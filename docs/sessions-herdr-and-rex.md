@@ -94,8 +94,8 @@ for `CEL_REX_DOWN_ALERT_SECS` (600), root gets one `blocked` item naming each
 such agent, why it failed and the line that brings it back by hand. That item
 stays open, and is updated only when the list or a reason changes, for as
 long as any retry keeps failing; it clears when they are back. `cel doctor`
-fails with the same list. Stopping or closing an agent (`cel ws down`, a
-restart, a retirement) cancels its debt, and so does:
+fails with the same list. Only an operator cancels a debt: `cel ws down` of
+its workspace, a team member's retirement, or:
 
 ```sh
 cel sessions owed                       # what is owed, why, and the line to run by hand

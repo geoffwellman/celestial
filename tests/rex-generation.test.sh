@@ -85,6 +85,14 @@ if [ -s "$REXT_SRV/attempts-$product" ]; then
   attempt="$(head -n 1 "$REXT_SRV/attempts-$product")"; sed -i 1d "$REXT_SRV/attempts-$product"
 fi
 case "$attempt" in refuse:*) echo "${attempt#refuse:}" >&2; exit 1 ;; esac
+# stopfail:<line>: the restart path - the dead launch's terminal is stopped
+# through rex_agent_stop - and then the relaunch fails with <line>
+case "$attempt" in stopfail:*)
+  [ -f "$REXT_SRV/receipt-$name" ] || cp "$CEL_REX_STATE/$name.json" "$REXT_SRV/receipt-$name"
+  . "$CEL_ROOT/lib/common.sh"; . "$CEL_ROOT/lib/run.sh"
+  rex_agent_stop "$(jq -r .pane_id "$CEL_REX_STATE/$name.json")"
+  echo "${attempt#stopfail:}" >&2; exit 1 ;;
+esac
 # A launch writes its whole receipt: the one it replaces may be gone.
 [ -f "$REXT_SRV/receipt-$name" ] || cp "$CEL_REX_STATE/$name.json" "$REXT_SRV/receipt-$name"
 agent=omp
@@ -894,10 +902,33 @@ test_rex_owed_resume_is_cancelled_by_a_drop_or_a_stop() {
   assert_eq "$(CEL_ROOT="$RT/celroot" rex_generation_tick)" ""
   [ ! -e "$REXT_LOG" ] || { echo "relaunched after a drop: $(cat "$REXT_LOG")"; _rg_down; return 1; }
   if (cmd_sessions owed --drop alpha-orch) >/dev/null 2>&1; then echo 'dropped a debt that is not owed'; _rg_down; return 1; fi
+  # `cel ws down` cancels its workspace's debts (rex_owed_names_in +
+  # rex_owed_cancel, under the generation lock); nothing is relaunched after
   _rg_owed beta-orch
-  rex_agent_stop "rex/session:beta-orch/block:beta-orch"
+  assert_eq "$(rex_owed_names_in "$RT/ws")" beta-orch
+  assert_eq "$(rex_owed_names_in "$RT/other")" ""
+  rex_owed_cancel $(rex_owed_names_in "$RT/ws")
   assert_eq "$(rex_resume_owed)" ""
   assert_eq "$(CEL_ROOT="$RT/celroot" rex_generation_tick)" ""
   [ ! -e "$REXT_LOG" ] || { echo "relaunched after a stop: $(cat "$REXT_LOG")"; _rg_down; return 1; }
+  _rg_down
+}
+
+# A retry's own relaunch line stops the dead launch's terminal (rex_agent_stop,
+# as `cel run --restart` does) before it relaunches. If that relaunch then
+# fails, the debt stands - one more try, the same since - and a later try
+# brings the agent back. Only an operator's stop cancels a debt.
+test_rex_owed_debt_survives_its_own_retry_stopping_the_dead_launch() {
+  _rg_setup
+  _rg_owed alpha-orch
+  local since; since="$(cut -f1 "$CEL_REX_STATE/resume-owed/alpha-orch.tsv")"
+  printf 'stopfail:cel run: the relaunch failed after stopping its terminal\n' > "$REXT_SRV/attempts-alpha"
+  local out; out="$(CEL_ROOT="$RT/celroot" rex_generation_tick)"
+  assert_contains "$out" "$(printf 'failed\talpha-orch\t%s\tcel run: the relaunch failed after stopping its terminal' "$RT/ws")"
+  [ ! -e "$CEL_REX_STATE/alpha-orch.json" ] || { echo 'the relaunch did not stop the dead launch'; _rg_down; return 1; }
+  assert_eq "$(rex_resume_owed | cut -f1,3,5)" "$(printf 'alpha-orch\t%s\t2' "$since")"
+  out="$(CEL_ROOT="$RT/celroot" rex_generation_tick)"
+  assert_contains "$out" "$(printf 'resumed\talpha-orch\t%s' "$RT/ws")"
+  assert_eq "$(rex_resume_owed)" ""
   _rg_down
 }

@@ -2601,6 +2601,10 @@ member_retire() { # <wsdir> <feature> <alias> [--keep]
   [ -n "$alias" ] && [ "$(cel_alias_norm "$alias")" = "$alias" ] || { _mr_refuse "'$alias' is not an agent alias"; return 1; }
   dir="$(run_team_dir "$wsdir" "$feature")"
   [ -d "$dir" ] || { _mr_refuse "no team directory $dir"; return 1; }
+  # Retiring a member cancels a resume still owed to it (only an operator's
+  # door does: lib/rex.sh rex_owed_cancel).
+  [ ! -f "$(_rex_owed_dir)/$alias.tsv" ] || rex_owed_cancel "$alias" \
+    || c_warn "could not cancel the resume owed to $alias - cel sessions owed --drop $alias"
   roster="$(cel_agent_list 2>/dev/null)" && printf '%s' "$roster" | jq -e '.result.agents | type == "array"' >/dev/null 2>&1 \
     || { _mr_refuse "the live agent inventory is unreadable, so which pane is $alias is unknown"; return 1; }
   rows="$(printf '%s' "$roster" | jq -c --arg a "$alias" '[.result.agents[] | select(.name == $a)]')"

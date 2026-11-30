@@ -496,8 +496,6 @@ rex_agent_stop() { # pane id, stop only an exact owned terminal
   for f in "$(_rex_state)"/*.json; do
     [ -f "$f" ] || continue
     [ "$(jq -r .pane_id "$f")" = "$pane" ] || continue
-    # A deliberate stop cancels any resume still owed to this agent.
-    _rex_owed_drop "$(basename "$f" .json)"
     # A retained terminal may have been repurposed after its runtime exited.
     # Without the original PID identity, clear bookkeeping only.
     if ! _rex_live "$f"; then rm -f "$f"; return 0; fi
@@ -603,7 +601,6 @@ _rex_launch_abandon() { # name session window block host [pid]; the caller holds
 rex_agent_close() { # <receipt>
   local f="$1" lock rc=0
   [ -f "$f" ] && [ ! -L "$f" ] && _rex_receipt_valid "$f" || return 3
-  _rex_owed_drop "$(basename "$f" .json)"   # closing it cancels a resume still owed
   jq -e "(.rex_session | type == \"string\" and length > 0) and (.rex_block | type == \"string\" and length > 0)
     and .pane_id == (\"rex/\" + .rex_session + \"/\" + .rex_block) and $_REX_SCOPE_JQ" "$f" >/dev/null 2>&1 || return 3
   exec {lock}>"$f.lock" || return 1
@@ -1154,6 +1151,31 @@ _rex_now() { # epoch seconds; CEL_REX_NOW pins it under the suite
 }
 _rex_owed_drop() { local d; d="$(_rex_owed_dir)"; rm -f -- "$d/$1.json" "$d/$1.tsv"; }
 
+# AN OPERATOR'S STOP CANCELS WHAT IS OWED - and only an operator's: `cel
+# sessions owed --drop`, `cel ws down`, a team member's retirement. Never
+# rex_agent_stop or rex_agent_close: a retry's own relaunch line (`cel run
+# ... --restart`) stops the dead launch's terminal through them, and a debt
+# dropped there would vanish the moment that relaunch failed. Taken under the
+# generation lock, so it never lands inside a steward's retry pass. rc 1 when
+# the lock could not be had within CEL_REX_OWED_LOCK_WAIT (60s).
+rex_owed_cancel() { # <name>...
+  local fd n
+  exec {fd}>>"$(_rex_generation_file).lock" || return 1
+  flock -w "${CEL_REX_OWED_LOCK_WAIT:-60}" "$fd" || { exec {fd}>&-; return 1; }
+  for n in "$@"; do _rex_owed_drop "$n"; done
+  exec {fd}>&-
+}
+
+# The resumes owed to launches of one workspace, by name.
+rex_owed_names_in() { # <wsdir>
+  local f
+  for f in "$(_rex_owed_dir)"/*.json; do
+    [ -f "$f" ] || continue
+    [ "$(jq -r '.workspace // ""' "$f" 2>/dev/null)" = "$1" ] && basename "$f" .json
+  done
+  return 0
+}
+
 _rex_owed_note() { # <restore/retry rows> [snapshot-dir]
   local row outcome name ws detail dir f now since attempts after tmp snap="${2:-}"
   dir="$(_rex_owed_dir)"; now="$(_rex_now)"
@@ -1640,7 +1662,7 @@ cmd_sessions() {
 # down). The drop waits for the generation lock, so it never lands in the
 # middle of a steward's retry that would write the debt back.
 _rex_owed_cmd() {
-  local rows name ws since last attempts reason line fd
+  local rows name ws since last attempts reason line
   case "${1:-}" in
     '')
       rows="$(rex_resume_owed)"
@@ -1652,11 +1674,8 @@ _rex_owed_cmd() {
     --drop)
       [ $# = 2 ] && [[ "$2" =~ ^[A-Za-z0-9._-]+$ ]] || die 'usage: cel sessions owed --drop <name>'
       [ -f "$(_rex_owed_dir)/$2.tsv" ] || die "cel sessions owed: no resume is owed to $2"
-      exec {fd}>>"$(_rex_generation_file).lock" || die 'cel sessions owed: the Rex generation lock cannot be opened'
-      flock -w "${CEL_REX_OWED_LOCK_WAIT:-60}" "$fd" || { exec {fd}>&-; die 'cel sessions owed: a steward pass holds the Rex generation lock - retry in a minute'; }
       line="$(jq -r '.relaunch // [] | join(" ")' "$(_rex_owed_dir)/$2.json" 2>/dev/null)"
-      _rex_owed_drop "$2"
-      exec {fd}>&-
+      rex_owed_cancel "$2" || die 'cel sessions owed: a steward pass holds the Rex generation lock - retry in a minute'
       c_ok "the steward will not resume $2${line:+ - bring it back by hand with: cel $line}" ;;
     *) die 'usage: cel sessions owed [--drop <name>]' ;;
   esac
