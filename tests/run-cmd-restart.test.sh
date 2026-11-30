@@ -160,6 +160,49 @@ test_run_orchestrator_refuses_a_session_another_pane_is_resuming() {
   orch_stub_teardown
 }
 
+# `claude -c` (any runtime's -c/--continue) takes its directory's newest
+# conversation: in an agent's directory, the session recorded for it. On 30
+# Nov 2026 one typed into a shell Rex had restored ran on a lane's
+# conversation unseen, and the lane's resume started a second writer beside
+# it. It is a resumer of that session now: the resume is refused, by its pane.
+test_run_orchestrator_refuses_while_a_continue_holds_the_directory_session() {
+  orch_stub_setup omp
+  printf '{"result":{"agents":[]}}\n' > "$T/roster.json"
+  _run_sessions_record "$T/ws/repos/widget" "$T/old.jsonl"
+  mkdir -p "$PROC/4270"
+  printf '%s\0' claude -c > "$PROC/4270/cmdline"
+  ln -sfn "$T/ws/repos/widget" "$PROC/4270/cwd"
+  printf 'REX_SESSION=session:old\0REX_BLOCK=block:old\0' > "$PROC/4270/environ"
+  local out
+  if out="$( (cd "$T/ws" && cmd_run orchestrator --dry-run) 2>&1)"; then
+    echo "resumed beside a continue on the same session: $out"; orch_stub_teardown; return 1
+  fi
+  assert_contains "$out" "another live process is already resuming $T/old.jsonl"
+  assert_contains "$out" "rex/session:old/block:old"
+  # doctor: two processes on one session, once the registered one runs too
+  source "$CEL_ROOT/lib/doctor.sh"
+  _resumer 4271 w1:p1 "$T/old.jsonl"
+  local rc=0; out="$(doctor_shared_session_lines 2>&1)" || rc=$?
+  assert_eq "$rc" 1
+  assert_contains "$out" "pid 4270"
+  orch_stub_teardown
+}
+
+# codex's -c is --config, and a continue in a directory with no recorded
+# session names no session: neither is counted.
+test_session_resumers_count_a_continue_only_where_it_names_a_session() {
+  orch_stub_setup omp
+  _run_sessions_record "$T/ws/repos/widget" "$T/old.jsonl"
+  mkdir -p "$PROC/4280" "$PROC/4281" "$T/elsewhere"
+  printf '%s\0' codex -c model=x > "$PROC/4280/cmdline"; ln -sfn "$T/ws/repos/widget" "$PROC/4280/cwd"
+  printf '%s\0' omp --continue > "$PROC/4281/cmdline"; ln -sfn "$T/elsewhere" "$PROC/4281/cwd"
+  : > "$PROC/4280/environ"; : > "$PROC/4281/environ"
+  assert_eq "$(run_session_resumers)" ""
+  ln -sfn "$T/ws/repos/widget" "$PROC/4281/cwd"
+  assert_eq "$(run_session_resumers)" "$(printf '%s\t4281\t-' "$T/old.jsonl")"
+  orch_stub_teardown
+}
+
 test_restart_refuses_when_a_second_pane_resumes_the_same_session() {
   orch_stub_setup omp
   local sess="$T/sessions/abc.jsonl" out

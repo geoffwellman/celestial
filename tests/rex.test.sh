@@ -254,6 +254,116 @@ test_rex_unknown_inventory_refuses_launch_and_preserves_corrupt_receipts() {
   _rext_down
 }
 
+# ── the inventory after a reboot ────────────────────────────────────────────
+# A receipt of a launch that died with its server, as every receipt is after
+# a reboot or a Rex restart.
+_rext_dead_receipt() { # <name> <cwd>
+  local pid start
+  sleep 300 & pid=$!; start="$(_rex_pid_start "$pid")"; kill "$pid"; wait "$pid" 2>/dev/null || true
+  jq -n --arg n "$1" --arg c "$2" --argjson pid "$pid" --arg start "$start" \
+    '{name:$n,agent:"omp",cwd:$c,role:"orchestrator",workspace:$c,backend:"rex",rex_session:"session:old",rex_block:"block:old",
+      pane_id:"rex/session:old/block:old",pid:$pid,pid_start:$start,agent_status:"idle"}' > "$CEL_REX_STATE/$1.json"
+}
+# herdr with no server, word for word as herdr 0.9.1 says it
+_rext_herdr_down() {
+  cat > "$RT/bin/herdr" <<'SH'
+#!/bin/bash
+printf '{"id":"cli:agent:list","error":{"code":"server_not_running","message":"no herdr server is running at /fixture/herdr.sock; run `herdr` to start or attach it"}}\n'
+exit 1
+SH
+  chmod +x "$RT/bin/herdr"
+}
+
+# Nothing starts the herdr server after a reboot. Its "no server" is no herdr
+# agent, not an unreadable inventory: on 29-30 Nov 2026 reading it as
+# unreadable refused every Rex agent's resume for 15 hours.
+test_rex_inventory_reads_no_herdr_server_as_no_herdr_agents() {
+  _rext_setup
+  _rext_herdr_down
+  export CEL_PROC_ROOT="$RT/proc"; mkdir -p "$CEL_PROC_ROOT"
+  _rext_dead_receipt widget-orch "$RT/ws/repos/widget"
+  local inv rc=0 out
+  inv="$(cel_agent_list)" || rc=$?
+  assert_eq "$rc" 0 || { unset CEL_PROC_ROOT; _rext_down; return 1; }
+  assert_eq "$(jq -c '.result.agents' <<<"$inv")" '[]' || { unset CEL_PROC_ROOT; _rext_down; return 1; }
+  # and the admission a resume goes through admits it
+  out="$(cd "$RT/ws" && cmd_run orchestrator --repo widget --session-backend rex --fresh 2>&1)" || rc=$?
+  [ "$rc" = 0 ] || { echo "refused with no herdr server: $out"; unset CEL_PROC_ROOT; _rext_down; return 1; }
+  case "$out" in *'inventory is unreadable'*) echo "$out"; unset CEL_PROC_ROOT; _rext_down; return 1 ;; esac
+  unset CEL_PROC_ROOT
+  _rext_down
+}
+
+# ...but a runtime still carrying a herdr pane identity (a server mid-handoff,
+# a pane process that outlived its server) may be a live herdr agent: unknown,
+# and admission stays refused. Inside a Rex terminal the identity is Rex's.
+test_rex_inventory_stays_unreadable_while_a_herdr_pane_runtime_survives_its_server() {
+  _rext_setup
+  _rext_herdr_down
+  export CEL_PROC_ROOT="$RT/proc"
+  mkdir -p "$CEL_PROC_ROOT/4100"
+  printf '%s\0' /usr/local/bin/omp --resume /s.jsonl > "$CEL_PROC_ROOT/4100/cmdline"
+  printf 'HOME=/h\0HERDR_PANE_ID=w1:p1\0' > "$CEL_PROC_ROOT/4100/environ"
+  if cel_agent_list >/dev/null 2>&1; then echo 'a surviving herdr pane runtime read as no herdr agent'; unset CEL_PROC_ROOT; _rext_down; return 1; fi
+  local out rc=0
+  out="$(cd "$RT/ws" && cmd_run orchestrator --repo widget --session-backend rex --fresh 2>&1)" || rc=$?
+  [ "$rc" != 0 ] || { echo 'admitted beside a possibly live herdr agent'; unset CEL_PROC_ROOT; _rext_down; return 1; }
+  assert_contains "$out" 'agent inventory is unreadable; refusing duplicate admission' || { unset CEL_PROC_ROOT; _rext_down; return 1; }
+  # the same identity inside a Rex terminal, or on a process that is no agent, is not one
+  printf 'HERDR_PANE_ID=w1:p1\0REX_SESSION=session:x\0' > "$CEL_PROC_ROOT/4100/environ"
+  mkdir -p "$CEL_PROC_ROOT/4101"
+  printf '%s\0' /usr/bin/zsh > "$CEL_PROC_ROOT/4101/cmdline"
+  printf 'HERDR_PANE_ID=w1:p2\0' > "$CEL_PROC_ROOT/4101/environ"
+  cel_agent_list >/dev/null 2>&1 || { echo 'a Rex terminal or a shell made herdr unreadable'; unset CEL_PROC_ROOT; _rext_down; return 1; }
+  unset CEL_PROC_ROOT
+  _rext_down
+}
+
+# Any other herdr failure is still unreadable.
+test_rex_inventory_stays_unreadable_on_any_other_herdr_failure() {
+  _rext_setup
+  export CEL_PROC_ROOT="$RT/proc"; mkdir -p "$CEL_PROC_ROOT"
+  local body
+  for body in '{"error":{"code":"timeout"}}' 'garbage' ''; do
+    printf '#!/bin/bash\nprintf %%s %q\nexit 1\n' "$body" > "$RT/bin/herdr"
+    if cel_agent_list >/dev/null 2>&1; then echo "herdr failure '$body' read as a roster"; unset CEL_PROC_ROOT; _rext_down; return 1; fi
+  done
+  unset CEL_PROC_ROOT
+  _rext_down
+}
+
+# The inventory never asks the Rex server: whether it is not running, still
+# starting, lists nothing, or errors, receipts of launches that died with it
+# read as absent (and so admissible), never as unreadable. Only a receipt that
+# does not parse is unknown.
+test_rex_inventory_is_independent_of_the_rex_server_state() {
+  _rext_setup
+  _rext_dead_receipt widget-orch "$RT/ws/repos/widget"
+  local mode rc
+  for mode in down starting empty error; do
+    cat > "$RT/bin/rex" <<SH
+#!/bin/bash
+printf '%s\n' "\$*" >> "$RT/rex.calls"
+case "$mode" in
+  down) echo 'Error: no Rex server is running' >&2; exit 1 ;;
+  starting) sleep 0.2; echo 'Error: server is starting' >&2; exit 1 ;;
+  empty) [ "\$1 \$2" = 'ls --json' ] && { printf '{"sessions":[]}'; exit 0; }; exit 1 ;;
+  error) echo 'Error: internal' >&2; exit 2 ;;
+esac
+SH
+    chmod +x "$RT/bin/rex"
+    rc=0; cel_agent_list >/dev/null 2>&1 || rc=$?
+    assert_eq "$rc" 0 || { echo "inventory unreadable with Rex $mode"; _rext_down; return 1; }
+    rc=0; _run_live_agent_in_cwd "$RT/ws/repos/widget" >/dev/null || rc=$?
+    assert_eq "$rc" 0 || { echo "admission refused with Rex $mode"; _rext_down; return 1; }
+  done
+  [ ! -s "$RT/rex.calls" ] || { echo "the inventory asked Rex: $(cat "$RT/rex.calls")"; _rext_down; return 1; }
+  printf '{broken' > "$CEL_REX_STATE/widget-orch.json"
+  if cel_agent_list >/dev/null 2>&1; then echo 'a receipt that does not parse read as absent'; _rext_down; return 1; fi
+  rm -f "$CEL_REX_STATE/widget-orch.json"
+  _rext_down
+}
+
 test_rex_live_receipt_without_turn_state_is_unknown_not_absent() {
   _rext_setup
   jq -n --argjson pid "$$" --arg start "$(_rex_pid_start "$$")" --arg w "$RT/ws" \

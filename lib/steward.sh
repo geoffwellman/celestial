@@ -2454,22 +2454,101 @@ _steward_rex_report() { # <headline> <rows> <what happened, for the agents>
   done < <(awk -F '\t' '$1 == "resumed"' <<<"$rows")
 }
 
-# The safety net: a restart this plane did not drive (see rex_generation_tick).
+# The safety net: a restart this plane did not drive (see rex_generation_tick),
+# and the later tries of the resumes it still owes.
 _steward_rex_generation() {
-  local out rc=0 old new rows
+  local out rc=0 kind old new cause rows headline
   out="$(rex_generation_tick)" || rc=$?
   [ "$rc" != 2 ] || c_warn "a Rex receipt is unreadable - Rex restart detection skipped this tick"
   [ -n "$out" ] || return 0
-  IFS=$'\t' read -r _ old new <<<"$(sed -n 1p <<<"$out")"
+  IFS=$'\t' read -r kind old new cause <<<"$(sed -n 1p <<<"$out")"
   rows="$(sed 1d <<<"$out")"
+  if [ "$kind" = owed ]; then _steward_rex_owed "$rows"; return 0; fi
   # Every restart gets its server facts logged; root hears only when an agent
   # was affected or the server needs a person.
   awk -F '\t' '$1 == "server" { print "the Rex server restarted: " $4 }' <<<"$rows" | while IFS= read -r l; do c_ok "$l"; done
   if ! awk -F '\t' '$1 != "server" { f = 1 } END { exit !f }' <<<"$rows"; then
     c_ok "the Rex server restarted ($old -> $new); no managed agent was live under it"; return 0
   fi
-  _steward_rex_report "steward: the Rex server restarted outside the managed upgrade (instance $old -> $new), ending every program in its sessions." \
-    "$rows" "the Rex server restarted"
+  # Said as what happened: a reboot is not a Rex restart, and no server at
+  # all is neither.
+  if [ "$cause" = boot ]; then
+    headline="steward: the box restarted (booted $(date -d "@$(awk '$1 == "btime" { print $2 }' /proc/stat)" '+%d %b %H:%M' 2>/dev/null)), and the Rex server with it (instance $old -> ${new/#-/none answering}), ending every program in its sessions."
+  elif [ "$new" = - ]; then
+    headline="steward: no Rex server was running - the last one (instance $old) had ended with every program in its sessions."
+  else
+    headline="steward: the Rex server restarted outside the managed upgrade (instance $old -> $new), ending every program in its sessions."
+  fi
+  _steward_rex_report "$headline" "$rows" "the Rex server restarted"
+}
+
+# THE LATER TRIES. Each one is logged; root hears only when one brought an
+# agent back (with what is still owed) - a try that failed again is what the
+# agents-down item (_steward_rex_agents_down) already says.
+_steward_rex_owed() { # <rows>
+  local rows="$1" outcome name ws detail
+  while IFS=$'\t' read -r outcome name ws detail; do
+    case "$outcome" in
+      resumed) c_ok "resumed $name on a later try after a Rex restart" ;;
+      failed|held) c_warn "the resume of $name after a Rex restart is still owed: $detail" ;;
+      skipped) c_ok "$name: $detail" ;;
+      server) c_ok "Rex server: $detail" ;;
+      server-failed) c_err "Rex server: $detail" ;;
+    esac
+  done <<<"$rows"
+  awk -F '\t' '$1 == "resumed" { f = 1 } END { exit !f }' <<<"$rows" || return 0
+  _steward_rex_report "steward: retried the resumes still owed after a Rex restart." "$rows" "an earlier Rex server restart"
+}
+
+# AGENTS THE PLANE COULD NOT BRING BACK, said to root once. Every resume still
+# owed after a Rex restart (rex_resume_owed) that has been owed for
+# CEL_REX_DOWN_ALERT_SECS (600) or more is named in ONE root item - why, since
+# when, and the line that brings it back by hand. The item is updated only
+# when that list or a reason changes (nothing in it drifts per tick), and comes
+# down with a `cleared:` line once nothing is owed. The dashboard shows it
+# (an open `blocked` item is an incident) and `cel doctor` lists the same
+# debts (doctor_rex_owed_lines).
+_steward_rex_agents_down() {
+  local ws rows now name w since last attempts reason line list="" n=0
+  ws="$(_steward_rex_ws)"; [ -n "$ws" ] || return 0
+  rows="$(rex_resume_owed)"
+  now="$(_rex_now)"
+  while IFS=$'\t' read -r name w since last attempts reason line; do
+    [ -n "$name" ] && [[ "$since" =~ ^[0-9]+$ ]] || continue
+    [ $((now - since)) -ge "${CEL_REX_DOWN_ALERT_SECS:-600}" ] || continue
+    n=$((n + 1))
+    list+="${list:+; }$name (down since $(date -d "@$since" '+%d %b %H:%M' 2>/dev/null || printf '%s' "$since"): $reason${line:+ - by hand: cel $line}"
+  done <<<"$rows"
+  if [ "$n" = 0 ]; then
+    _steward_clear "$ws" rex-agents-down "every agent whose resume after a Rex restart was owed is back, or no longer the steward's to resume"
+    return 0
+  fi
+  local msg="steward: $n managed agent(s) have stayed down after a Rex restart and are not back: $list. The steward keeps retrying (every tick for the first ${CEL_REX_RESUME_FAST_SECS:-600}s after the failure, then every ${CEL_REX_RESUME_SLOW_SECS:-1800}s) and never admits a second copy; this item clears when they are back."
+  c_err "$msg"
+  _steward_raise_on_change "$ws" rex-agents-down blocked "$msg"
+}
+
+# AN AGENT THAT RUNS TWICE, said to root once (run_lane_duplicates): a second
+# runtime the plane did not start stands in a managed agent's directory beside
+# its registered one, and both act on its work and its conversation. Updated
+# only when the set changes; cleared when none is left.
+_steward_lane_duplicates() {
+  local ws rows name cwd reg pid pane argv list="" msg
+  ws="$(_steward_rex_ws)"; [ -n "$ws" ] || return 0
+  if ! rows="$(run_lane_duplicates)"; then
+    c_warn "a Rex receipt is unreadable - the duplicate-runtime check skipped this tick"; return 0
+  fi
+  if [ -z "$rows" ]; then
+    _steward_clear "$ws" agent-duplicate "no managed agent has a second runtime any more"
+    return 0
+  fi
+  while IFS=$'\t' read -r name cwd reg pid pane argv; do
+    [ -n "$name" ] || continue
+    list+="${list:+; }$name in $cwd: registered pid $reg, and also pid $pid ($argv) in ${pane:--}"
+  done <<<"$rows"
+  msg="steward: an agent runs twice - a runtime Celestial did not start stands in a managed agent's directory beside its registered runtime, and both act on its work: $list. Check the unregistered one has nothing in flight and close it; never the registered one."
+  c_err "$msg"
+  _steward_raise_on_change "$ws" agent-duplicate blocked "$msg"
 }
 
 # A BLOCKED UPGRADE IS SAID ONCE PER VERSION. Its reason lists the agents and
@@ -2614,6 +2693,10 @@ cmd_steward() { # [--no-gc] [--install [--interval MIN] [--remove]]
   # 30 minutes, the managed rex upgrade (skipped while any Rex agent is busy).
   _steward_rex_generation
   if _STEWARD_WINDOW=1800 _steward_due rex-upgrade; then _steward_rex_upgrade; fi
+  # Then what neither brought back, and any agent running twice: root hears
+  # each once, and again only when it changes.
+  _steward_rex_agents_down
+  _steward_lane_duplicates
 
   # Under memory pressure the reap window collapses: idle agents are the
   # reclaimable mass on this box, and 2h idle is finished work, not a pause.

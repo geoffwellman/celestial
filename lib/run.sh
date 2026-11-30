@@ -1922,12 +1922,32 @@ _run_is_agent_argv() { # <cmdline-file>
   return 1
 }
 
+# The runtimes whose -c / --continue resumes the directory's newest session
+# (codex's -c is --config).
+_run_is_continue_argv() { # <cmdline-file>
+  local -a v=() ; local a n
+  mapfile -d '' -t v < "$1" 2>/dev/null || return 1
+  for a in "${v[0]:-}" "${v[1]:-}"; do
+    n="${a##*/}"; n="${n%% *}"
+    case "$n" in claude|omp|pi|opencode|omp.*|pi.*) return 0 ;; esac
+  done
+  return 1
+}
+
 # WHO IS RESUMING WHICH SESSION FILE. herdr's roster cannot see a nameless
 # pane's session, but /proc can: every live agent whose argv says `--resume
 # <file>` (or `--resume=`, `--session`, agy's `--conversation`), with the
 # pane it stands in (HERDR_PANE_ID from its environ; `-` when it has none).
+# A CONTINUE NAMES ITS SESSION BY ITS DIRECTORY. `claude -c` (omp, pi and
+# opencode's -c/--continue alike) takes the newest conversation of the
+# directory it starts in - in an agent's own directory, the session recorded
+# for it. On 30 Nov 2026 a `claude -c` typed into a shell Rex had restored in
+# a lane's old session went on that lane's conversation, invisible here, and
+# the lane's own resume started a second writer beside it; it now holds the
+# directory's recorded session. One in a directory with none recorded is
+# unattributable and is not counted (run_lane_duplicates still names it).
 run_session_resumers() { # -> native session<TAB>pid<TAB>pane, one per live holder
-  local d pid prev a sess pane item f anc hops held
+  local d pid prev a sess pane item f anc hops held cont
   local -A managed=() managed_pane=() cand=() cand_pane=()
   # Native hooks know the current conversation even when a runtime rewrites
   # argv, or Claude clears to a new UUID after its original --resume.
@@ -1945,17 +1965,21 @@ run_session_resumers() { # -> native session<TAB>pid<TAB>pane, one per live hold
     pid="${d##*/}"
     [ -z "${managed[$pid]:-}" ] || continue
     [ -r "$d/cmdline" ] || continue
-    sess="" prev=""
+    sess="" prev="" cont=0
     while IFS= read -r -d '' a; do
       case "$a" in
         --resume=*) sess="${a#--resume=}" ;;
         --session=*) sess="${a#--session=}" ;;
         --conversation=*) sess="${a#--conversation=}" ;;
+        -c|--continue) cont=1 ;;
         *) { [ "$prev" = --resume ] || [ "$prev" = --session ] || [ "$prev" = --conversation ]; } && sess="$a" ;;
       esac
       [ -n "$sess" ] && break
       prev="$a"
     done < "$d/cmdline" 2>/dev/null
+    if [ -z "$sess" ] && [ "$cont" = 1 ] && [ -O "$d/cmdline" ] && _run_is_continue_argv "$d/cmdline"; then
+      sess="$(_run_sessions_last "$(readlink "$d/cwd" 2>/dev/null)")"
+    fi
     [ -n "$sess" ] || continue
     # an AGENT resuming it, owned by this user - not a grep or an editor that
     # merely has the path in its argv
@@ -1985,6 +2009,59 @@ run_session_resumers() { # -> native session<TAB>pid<TAB>pane, one per live hold
       hops=$((hops+1))
     done
     [ -n "$held" ] || printf '%s\t%s\t%s\n' "$sess" "$pid" "${cand_pane[$pid]}"
+  done
+  return 0
+}
+
+# TWO RUNTIMES FOR ONE AGENT. A live managed Rex launch is the one runtime of
+# its directory: any other agent runtime of this user standing there - not a
+# managed launch itself, nothing under one - is a second copy the plane did not
+# start, acting on the same work (and, for a continue or a resume, the same
+# conversation). On 30 Nov 2026 `claude -c`, typed into the shell Rex had
+# restored in a lane's old session, ran for hours beside the lane's registered
+# runtime. One row per copy (its own children are that copy):
+#   agent<TAB>directory<TAB>registered pid<TAB>other pid<TAB>other pane|-<TAB>other argv (120 chars)
+# rc 1 when a receipt is unreadable. Herdr agents carry no runtime pid in the
+# roster, so only Rex launches are checked.
+run_lane_duplicates() {
+  local f pid cwd d c anc hops top item pane rs rb
+  local -A owner=() managed=() cand=()
+  for f in "$(_rex_state)"/*.json; do
+    [ -f "$f" ] || continue
+    _rex_receipt_valid "$f" || return 1
+    _rex_live "$f" || continue
+    pid="$(jq -r .pid "$f")"; cwd="$(jq -r '.cwd // empty' "$f")"
+    managed[$pid]=1
+    [ -z "$cwd" ] || [ -n "${owner[$cwd]:-}" ] || owner[$cwd]="$(jq -r .name "$f")"$'\t'"$pid"
+  done
+  [ "${#owner[@]}" -gt 0 ] || return 0
+  for d in "$(_run_proc_root)"/[0-9]*; do
+    pid="${d##*/}"
+    [ -z "${managed[$pid]:-}" ] || continue
+    [ -O "$d/cmdline" ] || continue
+    c="$(readlink "$d/cwd" 2>/dev/null)" || continue
+    [ -n "${owner[$c]:-}" ] || continue
+    _run_is_agent_argv "$d/cmdline" || continue
+    cand[$pid]="$c"
+  done
+  for pid in "${!cand[@]}"; do
+    anc="$pid" hops=0 top=1
+    while _run_ppid "$anc"; anc="$_RUN_PPID"; [ -n "$anc" ] && [ "$anc" -gt 1 ] 2>/dev/null && [ "$hops" -lt 64 ]; do
+      if [ -n "${managed[$anc]:-}" ] || [ -n "${cand[$anc]:-}" ]; then top=0; break; fi
+      hops=$((hops+1))
+    done
+    [ "$top" = 1 ] || continue
+    d="$(_run_proc_root)/$pid" pane="-" rs="" rb=""
+    while IFS= read -r -d '' item; do
+      case "$item" in
+        HERDR_PANE_ID=*) pane="${item#*=}" ;;
+        REX_SESSION=*) rs="${item#*=}" ;;
+        REX_BLOCK=*) rb="${item#*=}" ;;
+      esac
+    done < "$d/environ" 2>/dev/null
+    [ -z "$rs" ] || [ -z "$rb" ] || pane="rex/$rs/$rb"
+    printf '%s\t%s\t%s\t%s\t%s\t%s\n' "${owner[${cand[$pid]}]%%$'\t'*}" "${cand[$pid]}" "${owner[${cand[$pid]}]#*$'\t'}" "$pid" \
+      "$pane" "$(tr '\0\t\n' '   ' < "$d/cmdline" 2>/dev/null | sed 's/ *$//' | cut -c1-120)"
   done
   return 0
 }

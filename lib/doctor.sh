@@ -870,6 +870,37 @@ doctor_shared_session_lines() { # -> 1 when any session file has two resumers
   return "$bad"
 }
 
+# AN AGENT THAT RUNS TWICE: a runtime the plane did not start in a managed
+# agent's directory beside its registered one (run_lane_duplicates). A failure.
+doctor_lane_duplicate_lines() { # -> 1 when any managed agent has a second runtime
+  # shellcheck source=lib/run.sh
+  . "${BASH_SOURCE[0]%/*}/run.sh"
+  local rows name cwd reg pid pane argv bad=0
+  if ! rows="$(run_lane_duplicates)"; then
+    c_warn "a Rex receipt is unreadable - could not check for agents running twice"; return 0
+  fi
+  while IFS=$'\t' read -r name cwd reg pid pane argv; do
+    [ -n "$name" ] || continue
+    c_err "$name runs twice: registered pid $reg, and pid $pid ($argv) in ${pane:--}, which Celestial did not start, in $cwd - check it has nothing in flight and close it, never the registered one"
+    bad=1
+  done <<<"$rows"
+  return "$bad"
+}
+
+# AN AGENT THE STEWARD COULD NOT BRING BACK after a Rex restart, whose resume
+# it still owes and retries (lib/rex.sh rex_resume_owed). A failure.
+doctor_rex_owed_lines() { # -> 1 when any resume is owed
+  # shellcheck source=lib/run.sh
+  . "${BASH_SOURCE[0]%/*}/run.sh"
+  local name ws since last attempts reason line bad=0
+  while IFS=$'\t' read -r name ws since last attempts reason line; do
+    [ -n "$name" ] || continue
+    c_err "$name is down since a Rex restart ($(date -d "@$since" '+%d %b %H:%M' 2>/dev/null || printf '%s' "$since"), $attempts tries): $reason - the steward keeps retrying; by hand: cel $line"
+    bad=1
+  done < <(rex_resume_owed)
+  return "$bad"
+}
+
 # AN AGENT ON PATH THAT DOES NOT RUN IS NOT INSTALLED. A dead mise shim - its
 # npm package under a node that is no longer active (mise's `lts` alias moved)
 # - and a bin whose --version fails are named with the command that fixes
@@ -1063,11 +1094,14 @@ cmd_doctor() {
   check_liveness || fail=1
   # A stale launch line is a warning: the orchestrator works, it is just
   # missing what the last update added. A stripped inbox hook, a shared
-  # session file or overlapping agent roots are failures.
+  # session file, an agent running twice, an agent the steward could not
+  # bring back or overlapping agent roots are failures.
   c_hd "Orchestrators"
   doctor_stale_orchestrator_lines
   doctor_inbox_hook_lines || fail=1
   doctor_shared_session_lines || fail=1
+  doctor_lane_duplicate_lines || fail=1
+  doctor_rex_owed_lines || fail=1
   doctor_agent_roots_lines || fail=1
   # One line, never a failure: most boxes have no gateway, and a red doctor
   # for an optional door teaches people to ignore a red doctor.
