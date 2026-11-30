@@ -72,12 +72,94 @@ rex_agent_list() { # same roster shape as Herdr; unknown observation never means
   jq -cn --argjson a "$rows" '{result:{agents:$a}}'
 }
 
+# THE AGENT RUNTIMES, by argv[0], or argv[1] for a script node or bun runs;
+# prints the name it matched. One rule for every /proc scan that asks "is this
+# an agent?" (run_session_resumers, run_lane_duplicates, the herdr check below).
+# A runtime's internal helper is no agent: `omp __omp_worker_daemon` outlives
+# the pane that started it, still carrying that pane's HERDR_PANE_ID.
+cel_agent_argv_name() { # <cmdline-file>
+  local -a v=() ; local a n
+  mapfile -d '' -t v < "$1" 2>/dev/null || return 1
+  case "${v[1]:-}" in __*) return 1 ;; esac
+  for a in "${v[0]:-}" "${v[1]:-}"; do
+    n="${a##*/}"; n="${n%% *}"
+    case "$n" in omp|pi|claude|codex|opencode|agy|omp.*|pi.*|cli.js|cli.mjs) printf '%s' "$n"; return 0 ;; esac
+  done
+  return 1
+}
+
+# Where the box remembers each directory's last native session (cel run).
+_run_sessions_file() {
+  if [ -n "${CEL_ORCH_SESSIONS:-}" ]; then printf '%s' "$CEL_ORCH_SESSIONS"
+  elif [ -n "${CEL_TESTING:-}" ]; then printf '%s' "${TMPDIR:-/tmp}/cel-orch-sessions.json"
+  else printf '%s' "${XDG_STATE_HOME:-$HOME/.local/state}/cel/orch-sessions.json"; fi
+}
+
+# NO HERDR SERVER IS AN EMPTY HERDR ROSTER - when that is provably so. Nothing
+# starts the herdr server after a reboot until somebody attaches a client, and
+# until then `herdr agent list` exits 1 with the error code server_not_running.
+# Read as "unreadable", that refused every admission and so every Rex resume
+# for as long as herdr stayed closed: on 29-30 Nov 2026 the steward's resume
+# of every Rex agent failed with "agent inventory is unreadable" after two
+# reboots, and the agents stayed down 15 hours, until herdr was opened by
+# hand. A herdr pane is a terminal of its server, so with no server there is
+# no herdr agent - unless something still looks like one (a server mid `herdr
+# update --handoff`, a pane process that outlived its server, one whose
+# environment was cleared). Then herdr agents may be live, which is unknown,
+# and stays unreadable. A SURVIVOR is an agent runtime of this user that is
+# neither a live managed Rex launch nor under one, nor in a Rex terminal
+# (REX_SESSION), and either carries a herdr pane identity (HERDR_PANE_ID) or
+# stands in a managed agent's directory or a directory with a recorded
+# session. THE RESIDUAL RISK: a herdr agent run under a name not in
+# cel_agent_argv_name (a `node x.js` or `bun run` wrapper), outside those
+# directories, with its environment cleared, is not seen. A second copy of
+# such an agent is still bounded by run_session_resumers (`--resume`,
+# `--session`, or a continue in a directory with a recorded session) and the
+# session claim every resume takes. Any other herdr failure is unreadable too.
+_herdr_pane_survivor() { # -> 0 when some process may be a live herdr agent
+  local proc="${CEL_PROC_ROOT:-/proc}" d f c p hops pid
+  local -A dirs=() managed=()
+  for f in "$(_rex_state)"/*.json; do
+    [ -f "$f" ] || continue
+    c="$(jq -r '.cwd // empty' "$f" 2>/dev/null)"; [ -z "$c" ] || dirs[$c]=1
+    if _rex_receipt_valid "$f" && _rex_live "$f"; then managed[$(jq -r .pid "$f")]=1; fi
+  done
+  while IFS= read -r c; do [ -z "$c" ] || dirs[$c]=1; done \
+    < <(jq -r 'keys[]?' "$(_run_sessions_file)" 2>/dev/null)
+  for d in "$proc"/[0-9]*; do
+    pid="${d##*/}"
+    [ -z "${managed[$pid]:-}" ] && [ -O "$d/cmdline" ] || continue
+    cel_agent_argv_name "$d/cmdline" >/dev/null || continue
+    ! grep -qzs '^REX_SESSION=.' "$d/environ" || continue
+    if ! grep -qzs '^HERDR_PANE_ID=.' "$d/environ"; then
+      c="$(readlink "$d/cwd" 2>/dev/null)" || continue
+      [ -n "${dirs[$c]:-}" ] || continue
+    fi
+    # under a live managed launch (its subagents, its tools) is that launch
+    p="$pid" hops=0
+    while p="$(awk '$1 == "PPid:" { print $2; exit }' "$proc/$p/status" 2>/dev/null)"; [ -n "$p" ] && [ "$p" -gt 1 ] && [ "$hops" -lt 64 ]; do
+      [ -z "${managed[$p]:-}" ] || continue 2
+      hops=$((hops + 1))
+    done
+    return 0
+  done
+  return 1
+}
+_herdr_roster() {
+  local out rc=0
+  out="$(herdr agent list 2>/dev/null)" || rc=$?
+  if [ "$rc" = 0 ]; then printf '%s\n' "$out"; return 0; fi
+  jq -e '.error.code == "server_not_running"' >/dev/null 2>&1 <<<"$out" || return 1
+  ! _herdr_pane_survivor || return 1
+  printf '{"result":{"agents":[]}}\n'
+}
+
 # All launch/status/admission consumers share this observation; Herdr remains
 # unchanged when there are no managed Rex sessions.
 cel_agent_list() {
   local h='{"result":{"agents":[]}}' r
   if have herdr; then
-    h="$(herdr agent list 2>/dev/null)" || return 1
+    h="$(_herdr_roster)" || return 1
   fi
   jq -e '.result.agents | type == "array"' >/dev/null 2>&1 <<<"$h" || return 1
   local -a files=("$(_rex_state)"/*.json)
@@ -942,8 +1024,20 @@ _rex_server_ready() { # <tailscale-state-before>
 # the new generation, then resumes each one and confirms it stayed alive,
 # retrying once a resume that only ran out of time (_rex_resume_transient). With
 # no server, nothing is committed, so the launches wait for the next one.
+# Whatever it could not bring back stays owed (_rex_owed_note) and later ticks
+# retry it (_rex_resume_owed).
 _rex_restore() { # <old-generation-json>
-  local old="$1" name pid start row todo="" closed n attempt rows="" f ws outcome detail snap retry="" first
+  local out snap
+  # The receipts as they are before any attempt, for a retry's line.
+  snap="$(mktemp -d "$(_rex_state)/.resume.XXXXXX")" || snap=""
+  out="$(_rex_restore_pass "$1" "$snap")"
+  [ -z "$out" ] || printf '%s\n' "$out"
+  _rex_owed_note "$out" "$snap"
+  [ -z "$snap" ] || rm -rf -- "$snap"
+}
+
+_rex_restore_pass() { # <old-generation-json> <snapshot-dir|"">
+  local old="$1" snap="$2" name pid start row todo="" closed n attempt rows="" f ws outcome detail retry="" first
   while IFS=$'\t' read -r name pid start; do
     [ -n "$name" ] || continue
     row="$(_rex_resume_check "$name" "$pid" "$start")"
@@ -982,7 +1076,6 @@ _rex_restore() { # <old-generation-json>
     return 0
   fi
   # The receipts as they are before any attempt, for a retry's line.
-  snap="$(mktemp -d "$(_rex_state)/.resume.XXXXXX")" || snap=""
   while IFS=$'\t' read -r name pid; do
     [ -n "$name" ] || continue
     [ -z "$snap" ] || cp -- "$(_rex_file "$name")" "$snap/$name.json" 2>/dev/null || true
@@ -1033,29 +1126,271 @@ _rex_restore() { # <old-generation-json>
       printf '%s\n' "$row"
     done <<<"$(_rex_resume_confirm "$rows")"
   fi
-  [ -z "$snap" ] || rm -rf -- "$snap"
+}
+
+# ── resumes still owed ───────────────────────────────────────────────────────
+# A RESUME THAT FAILED IS NOT GIVEN UP ON. The restore commits the new
+# generation before it relaunches anything (ONCE), so a launch whose resume
+# failed was never looked at again: on 29 Nov 2026 every Rex agent's resume
+# was refused ("agent inventory is unreadable") on the one tick after a
+# reboot, and nothing retried them. Each one the restore (or a managed
+# upgrade) could not bring back is now OWED: the receipt it was relaunched
+# from and one line of bookkeeping, under <state>/resume-owed:
+#   <name>.json  the receipt before the first attempt - whose recorded line
+#                every retry runs (closing a dead launch's terminal removes the
+#                live receipt)
+#   <name>.tsv   since<TAB>last<TAB>attempts<TAB>after<TAB>reason - first
+#                owed, last tried (epoch), tries, the receipt's pid after the
+#                last try ("-" for none), the last reason in one line
+# A row that brings it back, or says it is no longer the plane's to resume
+# (live again, relaunched or stopped by someone else, retiring, vetoed), pays
+# the debt off.
+_rex_owed_dir() { printf '%s/resume-owed' "$(_rex_state)"; }
+_rex_now() { # epoch seconds; CEL_REX_NOW pins it under the suite
+  if [ -n "${CEL_TESTING:-}" ] && [ -n "${CEL_REX_NOW:-}" ]; then printf '%s' "$CEL_REX_NOW"; else printf '%(%s)T' -1; fi
+}
+_rex_owed_drop() { local d; d="$(_rex_owed_dir)"; rm -f -- "$d/$1.json" "$d/$1.tsv"; }
+
+# AN OPERATOR'S STOP CANCELS WHAT IS OWED - and only an operator's: `cel
+# sessions owed --drop`, `cel ws down`, a team member's retirement. Never
+# rex_agent_stop or rex_agent_close: a retry's own relaunch line (`cel run
+# ... --restart`) stops the dead launch's terminal through them, and a debt
+# dropped there would vanish the moment that relaunch failed. Taken under the
+# generation lock, so it never lands inside a steward's retry pass. rc 1 when
+# the lock could not be had within CEL_REX_OWED_LOCK_WAIT (60s).
+rex_owed_cancel() { # <name>...
+  local fd n
+  exec {fd}>>"$(_rex_generation_file).lock" || return 1
+  flock -w "${CEL_REX_OWED_LOCK_WAIT:-60}" "$fd" || { exec {fd}>&-; return 1; }
+  for n in "$@"; do _rex_owed_drop "$n"; done
+  exec {fd}>&-
+}
+
+# The resumes owed to launches of one workspace, by name.
+rex_owed_names_in() { # <wsdir>
+  local f
+  for f in "$(_rex_owed_dir)"/*.json; do
+    [ -f "$f" ] || continue
+    [ "$(jq -r '.workspace // ""' "$f" 2>/dev/null)" = "$1" ] && basename "$f" .json
+  done
+  return 0
+}
+
+_rex_owed_note() { # <restore/retry rows> [snapshot-dir]
+  local row outcome name ws detail dir f now since attempts after tmp snap="${2:-}"
+  dir="$(_rex_owed_dir)"; now="$(_rex_now)"
+  while IFS= read -r row; do
+    [ -n "$row" ] || continue
+    IFS=$'\t' read -r outcome name ws detail <<<"$row"
+    case "$outcome" in
+      failed) ;;
+      # not tried: the server or the record was missing - still owed
+      held) case "$detail" in 'no Rex server answered'*|'the new Rex server generation could not be recorded'*) ;;
+              *) _rex_owed_drop "$name"; continue ;; esac ;;
+      resumed|skipped) _rex_owed_drop "$name"; continue ;;
+      *) continue ;;
+    esac
+    [[ "$name" =~ ^[A-Za-z0-9._-]+$ ]] || continue
+    mkdir -p "$dir" && chmod 700 "$dir" || continue
+    f="$(_rex_file "$name")"
+    since="" attempts=0
+    if [ -f "$dir/$name.json" ] && [ -f "$dir/$name.tsv" ]; then
+      IFS=$'\t' read -r since _ attempts _ _ < "$dir/$name.tsv" || true
+    elif [ -n "$snap" ] && [ -f "$snap/$name.json" ]; then
+      cp -- "$snap/$name.json" "$dir/$name.json" || continue
+    elif [ -f "$f" ] && _rex_receipt_valid "$f"; then
+      cp -- "$f" "$dir/$name.json" || continue
+    else
+      continue   # no line to relaunch it from
+    fi
+    [[ "$since" =~ ^[0-9]+$ ]] || since="$now"
+    [[ "$attempts" =~ ^[0-9]+$ ]] || attempts=0
+    [ "$outcome" = held ] || attempts=$((attempts + 1))
+    after="-"; [ ! -f "$f" ] || after="$(jq -r '.pid // "?" | tostring' "$f" 2>/dev/null || printf '?')"
+    tmp="$(mktemp "$dir/.owed.XXXXXX")" || continue
+    printf '%s\t%s\t%s\t%s\t%s\n' "$since" "$now" "$attempts" "$after" "$(_rex_one_line <<<"$detail")" > "$tmp" \
+      && mv -f "$tmp" "$dir/$name.tsv" || rm -f "$tmp"
+  done <<<"$1"
+}
+
+# Every resume still owed: name<TAB>workspace<TAB>since<TAB>last<TAB>attempts<TAB>reason<TAB>line
+# (`cel <line>` brings it back by hand).
+rex_resume_owed() {
+  local dir f name since last attempts after reason
+  dir="$(_rex_owed_dir)"
+  for f in "$dir"/*.tsv; do
+    [ -f "$f" ] || continue
+    name="$(basename "$f" .tsv)"
+    [ -f "$dir/$name.json" ] || continue
+    ! _rex_owed_back "$name" || continue
+    IFS=$'\t' read -r since last attempts after reason < "$f" || continue
+    printf '%s\t%s\t%s\t%s\t%s\t%s\t%s\n' "$name" "$(jq -r '.workspace // ""' "$dir/$name.json" 2>/dev/null)" \
+      "$since" "$last" "$attempts" "$reason" \
+      "$(jq -r '.relaunch // [] | join(" ")' "$dir/$name.json" 2>/dev/null)"
+  done
+}
+
+# Back already (someone brought it up by hand): nothing is owed any more.
+_rex_owed_back() { # <name>
+  local f; f="$(_rex_file "$1")"
+  [ -f "$f" ] && _rex_receipt_valid "$f" && _rex_live "$f"
+}
+
+# THE RETRY of what is owed, on a later tick: every tick for
+# CEL_REX_RESUME_FAST_SECS (600) after it was first owed, then at most every
+# CEL_REX_RESUME_SLOW_SECS (1800), for as long as it is owed. Each try is
+# _rex_resume_retry, so never a duplicate - left alone when it is live again,
+# when its receipt is no longer the failed attempt's (relaunched or stopped
+# by someone since), when its retirement began - and never into another
+# conversation (vetoed again). The recorded line's own admission still stands
+# behind every try: an unreadable inventory, a live resumer of its session or
+# a session claim refuses it exactly as before, and it stays owed.
+# A SERVER FIRST: with none answering one is started (_rex_server_ready, a
+# persistent server in a scope of its own) - but only when no managed launch
+# is live. A live launch with no answering server is a server this client
+# cannot reach (hung, timing out, its socket gone), and a second server beside
+# it would be committed as the generation over its agents: the tries are held
+# instead, still owed. A server started here is recorded as the generation
+# before anything is relaunched under it, so the next tick does not take it
+# for a restart. Prints the server's rows and each try's.
+_rex_resume_owed() {
+  local dir f name since last attempts after reason now due="" rows="" tailnet n closed=""
+  dir="$(_rex_owed_dir)"
+  [ -d "$dir" ] || return 0
+  now="$(_rex_now)"
+  for f in "$dir"/*.tsv; do
+    [ -f "$f" ] || continue
+    name="$(basename "$f" .tsv)"
+    [ -f "$dir/$name.json" ] || { rm -f -- "$f"; continue; }
+    if _rex_owed_back "$name"; then
+      printf 'skipped\t%s\t%s\trunning again, so its owed resume is settled\n' "$name" "$(jq -r '.workspace // ""' "$dir/$name.json")"
+      _rex_owed_drop "$name"; continue
+    fi
+    IFS=$'\t' read -r since last attempts after reason < "$f" || continue
+    [[ "$since" =~ ^[0-9]+$ ]] && [[ "$last" =~ ^[0-9]+$ ]] || continue
+    if [ $((now - since)) -lt "${CEL_REX_RESUME_FAST_SECS:-600}" ] \
+       || [ $((now - last)) -ge "${CEL_REX_RESUME_SLOW_SECS:-1800}" ]; then
+      due+="$name"$'\t'"$after"$'\n'
+    fi
+  done
+  [ -n "$due" ] || return 0
+  local live="" hold=0 why='no Rex server answered; it resumes when one does'
+  if ! _rex_server_status >/dev/null; then
+    if ! live="$(_rex_live_generation)"; then
+      hold=1 why='no Rex server answered, and a Rex receipt is unreadable - no server was started'
+    elif [ "$(jq 'length' <<<"$live")" != 0 ]; then
+      hold=1 why='no Rex server answered, but a managed launch is still live (a server this client cannot reach) - no second server was started'
+    fi
+  fi
+  tailnet="$(jq -r '.tailscale // "off"' "$(_rex_generation_file)" 2>/dev/null)" || tailnet=off
+  if [ "$hold" = 1 ] || ! _rex_server_ready "${tailnet:-off}"; then
+    while IFS=$'\t' read -r name after; do
+      [ -z "$name" ] || rows+="$(printf 'held\t%s\t%s\t%s' \
+        "$name" "$(jq -r '.workspace // ""' "$dir/$name.json")" "$why")"$'\n'
+    done <<<"$due"
+    printf '%s' "$rows"; _rex_owed_note "$rows"
+    return 0
+  fi
+  if [ "$_REX_STARTED" = 1 ]; then
+    # the new server restored the saved sessions: close the dead ones of these
+    while IFS=$'\t' read -r name after; do
+      [ -n "$name" ] || continue
+      n="$(_rex_close_dead_duplicates "$name")"
+      [ "${n:-0}" = 0 ] || closed+="${closed:+, }$name ($n)"
+    done <<<"$due"
+    [ -z "$closed" ] || printf 'server\tshells\t\tclosed dead restored sessions: %s\n' "$closed"
+    if ! live="$(_rex_live_generation)" || ! _rex_generation_commit "$_REX_STATUS" "$live"; then
+      while IFS=$'\t' read -r name after; do
+        [ -z "$name" ] || rows+="$(printf 'held\t%s\t%s\tthe new Rex server generation could not be recorded, so nothing was resumed' \
+          "$name" "$(jq -r '.workspace // ""' "$dir/$name.json")")"$'\n'
+      done <<<"$due"
+      printf '%s' "$rows"; _rex_owed_note "$rows"
+      return 0
+    fi
+  fi
+  while IFS=$'\t' read -r name after; do
+    [ -n "$name" ] || continue
+    rows+="$(_rex_resume_retry "$name" "$dir/$name.json" "$after")"$'\n'
+  done <<<"$due"
+  rows="$(_rex_resume_confirm "$rows")"
+  printf '%s\n' "$rows"
+  _rex_owed_note "$rows"
+}
+
+# THE LAST SERVER'S LAUNCHES ARE ALL GONE: no managed launch is live, and at
+# least one recorded live under that server is dead with its receipt still
+# that launch. A reboot, or a server that ended and that nothing started
+# again. A live launch means a server is running that this client cannot
+# reach - nothing is started then. rc 2 when a receipt is unreadable.
+_rex_generation_orphaned() { # <generation-json>
+  local live name pid start f n=0
+  live="$(_rex_live_generation)" || return 2
+  [ "$(jq 'length' <<<"$live")" = 0 ] || return 1
+  while IFS=$'\t' read -r name pid start; do
+    [ -n "$name" ] || continue
+    f="$(_rex_file "$name")"
+    [ -f "$f" ] || continue
+    [ "$(jq -r '.pid | tostring' "$f")" = "$pid" ] && [ "$(jq -r '.pid_start' "$f")" = "$start" ] || continue
+    n=$((n + 1))
+  done < <(jq -r '.live[]? | [.name, (.pid | tostring), .pid_start] | @tsv' <<<"$1")
+  [ "$n" -gt 0 ]
+}
+
+# A REBOOT IS NOT A REX RESTART: "boot" when the box started after the old
+# generation was last observed (a tick commits it every few minutes), else
+# nothing. CEL_REX_BTIME pins the boot time under the suite.
+_rex_restart_cause() { # <old-generation-json>
+  local seen boot
+  seen="$(jq -r '.observed_at // "" | if . == "" then empty else (fromdateiso8601? // empty) end' <<<"$1" 2>/dev/null)"
+  if [ -n "${CEL_TESTING:-}" ] && [ -n "${CEL_REX_BTIME:-}" ]; then boot="$CEL_REX_BTIME"
+  else boot="$(awk '$1 == "btime" { print $2 }' /proc/stat 2>/dev/null)"; fi
+  [[ "$seen" =~ ^[0-9]+$ ]] && [[ "$boot" =~ ^[0-9]+$ ]] && [ "$boot" -gt "$seen" ] && printf boot
+  return 0
 }
 
 # THE SAFETY NET, for restarts nobody announced. Prints nothing unless the
 # server instance changed since the last tick; then a header row
-# "generation\t<old>\t<new>" and the restore's rows. No answering server is no
-# evidence (and asking with autostart would start one), and the first
-# observation has no previous generation to compare with.
+# "generation\t<old>\t<new>[\tboot]" and the restore's rows (boot: the box
+# itself restarted). The first observation has no previous generation to
+# compare with.
+# NO ANSWERING SERVER is no evidence of a restart (and asking with autostart
+# would start one) - unless every launch the last server ran is dead (a
+# reboot that nothing started Rex after): then the restore starts a server
+# before it resumes them, under the header "generation\t<old>\t-[\tboot]".
+# With no change, the resumes still owed are retried when due, under the
+# header "owed\t<instance|->\t-".
 rex_generation_tick() {
-  local status cur now prev old
+  local status cur now prev old out rc=0 cause
   [ -d "$(_rex_state)" ] && command -v "${CEL_REX_BIN:-rex}" >/dev/null 2>&1 || return 0
   _rex_generation_lock || return 0
-  if ! status="$(_rex_server_status)"; then _rex_generation_unlock; return 0; fi
-  cur="$(jq -r .instance_id <<<"$status")"
-  if ! now="$(_rex_live_generation)"; then _rex_generation_unlock; return 2; fi
   prev="$(jq -c 'select(type == "object" and (.instance | type) == "string" and (.live | type) == "array")' \
     "$(_rex_generation_file)" 2>/dev/null || true)"
   old="$(jq -r '.instance // ""' <<<"${prev:-null}")"
+  if ! status="$(_rex_server_status)"; then
+    if [ -n "$prev" ]; then _rex_generation_orphaned "$prev" || rc=$?; else rc=1; fi
+    case "$rc" in
+      0)
+        cause="$(_rex_restart_cause "$prev")"
+        printf 'generation\t%s\t-%s\n' "$old" "${cause:+$'\t'$cause}"
+        jq -r '.live[] | [.name, (.pid | tostring), .pid_start] | @tsv' <<<"$prev" | _rex_restore "$prev" ;;
+      2) _rex_generation_unlock; return 2 ;;
+      *)
+        out="$(_rex_resume_owed)"
+        [ -z "$out" ] || printf 'owed\t-\t-\n%s\n' "$out" ;;
+    esac
+    _rex_generation_unlock
+    return 0
+  fi
+  cur="$(jq -r .instance_id <<<"$status")"
+  if ! now="$(_rex_live_generation)"; then _rex_generation_unlock; return 2; fi
   if [ -z "$prev" ] || [ "$old" = "$cur" ]; then
     _rex_generation_commit "$status" "$now" || { _rex_generation_unlock; return 1; }
+    out="$(_rex_resume_owed)"
+    [ -z "$out" ] || printf 'owed\t%s\t-\n%s\n' "$cur" "$out"
     _rex_generation_unlock; return 0
   fi
-  printf 'generation\t%s\t%s\n' "$old" "$cur"
+  cause="$(_rex_restart_cause "$prev")"
+  printf 'generation\t%s\t%s%s\n' "$old" "$cur" "${cause:+$'\t'$cause}"
   jq -r '.live[] | [.name, (.pid | tostring), .pid_start] | @tsv' <<<"$prev" | _rex_restore "$prev"
   _rex_generation_unlock
 }
@@ -1316,8 +1651,33 @@ cmd_sessions() {
         *) die 'usage: cel sessions rex-upgrade [--check]' ;;
       esac ;;
     --json) cel_agent_list ;;
+    owed) shift; _rex_owed_cmd "$@" ;;
     '') cel_agent_list | jq -r '.result.agents[] | [ .name, (.backend // "herdr"), .agent, (.agent_status // "unknown"), .pane_id ] | @tsv' ;;
-    *) die 'usage: cel sessions [--json] | retire-reviewer <repo>#<pr> [--focus F | --qa F] [--workspace W] [--dry-run] | rex-upgrade [--check]' ;;
+    *) die 'usage: cel sessions [--json] | owed [--drop <name>] | retire-reviewer <repo>#<pr> [--focus F | --qa F] [--workspace W] [--dry-run] | rex-upgrade [--check]' ;;
+  esac
+}
+
+# `cel sessions owed`: the resumes the steward still owes after a Rex restart
+# and keeps retrying; `--drop <name>` cancels one (an agent meant to stay
+# down). The drop waits for the generation lock, so it never lands in the
+# middle of a steward's retry that would write the debt back.
+_rex_owed_cmd() {
+  local rows name ws since last attempts reason line
+  case "${1:-}" in
+    '')
+      rows="$(rex_resume_owed)"
+      if [ -z "$rows" ]; then printf 'no resume is owed\n'; return 0; fi
+      while IFS=$'\t' read -r name ws since last attempts reason line; do
+        printf '%s  down since %s, %s tries: %s\n    by hand: cel %s\n    stop retrying: cel sessions owed --drop %s\n' \
+          "$name" "$(date -d "@$since" '+%d %b %H:%M' 2>/dev/null || printf '%s' "$since")" "$attempts" "$reason" "$line" "$name"
+      done <<<"$rows" ;;
+    --drop)
+      [ $# = 2 ] && [[ "$2" =~ ^[A-Za-z0-9._-]+$ ]] || die 'usage: cel sessions owed --drop <name>'
+      [ -f "$(_rex_owed_dir)/$2.tsv" ] || die "cel sessions owed: no resume is owed to $2"
+      line="$(jq -r '.relaunch // [] | join(" ")' "$(_rex_owed_dir)/$2.json" 2>/dev/null)"
+      rex_owed_cancel "$2" || die 'cel sessions owed: a steward pass holds the Rex generation lock - retry in a minute'
+      c_ok "the steward will not resume $2${line:+ - bring it back by hand with: cel $line}" ;;
+    *) die 'usage: cel sessions owed [--drop <name>]' ;;
   esac
 }
 
