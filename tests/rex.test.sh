@@ -309,13 +309,51 @@ test_rex_inventory_stays_unreadable_while_a_herdr_pane_runtime_survives_its_serv
   out="$(cd "$RT/ws" && cmd_run orchestrator --repo widget --session-backend rex --fresh 2>&1)" || rc=$?
   [ "$rc" != 0 ] || { echo 'admitted beside a possibly live herdr agent'; unset CEL_PROC_ROOT; _rext_down; return 1; }
   assert_contains "$out" 'agent inventory is unreadable; refusing duplicate admission' || { unset CEL_PROC_ROOT; _rext_down; return 1; }
-  # the same identity inside a Rex terminal, or on a process that is no agent, is not one
+  # the same identity inside a Rex terminal, on a process that is no agent, or
+  # on a runtime's internal helper (omp's worker daemon outlives its pane) is not one
   printf 'HERDR_PANE_ID=w1:p1\0REX_SESSION=session:x\0' > "$CEL_PROC_ROOT/4100/environ"
-  mkdir -p "$CEL_PROC_ROOT/4101"
+  mkdir -p "$CEL_PROC_ROOT/4101" "$CEL_PROC_ROOT/4102"
   printf '%s\0' /usr/bin/zsh > "$CEL_PROC_ROOT/4101/cmdline"
   printf 'HERDR_PANE_ID=w1:p2\0' > "$CEL_PROC_ROOT/4101/environ"
-  cel_agent_list >/dev/null 2>&1 || { echo 'a Rex terminal or a shell made herdr unreadable'; unset CEL_PROC_ROOT; _rext_down; return 1; }
+  printf '%s\0' /home/u/.local/bin/omp __omp_worker_daemon > "$CEL_PROC_ROOT/4102/cmdline"
+  printf 'HERDR_PANE_ID=w1:p3\0' > "$CEL_PROC_ROOT/4102/environ"
+  cel_agent_list >/dev/null 2>&1 || { echo 'a Rex terminal, a shell or a daemon made herdr unreadable'; unset CEL_PROC_ROOT; _rext_down; return 1; }
   unset CEL_PROC_ROOT
+  _rext_down
+}
+
+# A herdr agent whose environment was cleared carries no pane identity, but
+# it still stands where an agent works: a runtime not started by a live Rex
+# launch in a managed agent's directory, or a directory with a recorded
+# session, keeps the inventory unreadable. Anywhere else, or under a live
+# managed launch (its subagents, its tools), it is no herdr agent.
+test_rex_inventory_stays_unreadable_while_an_env_cleared_runtime_stands_in_an_agent_directory() {
+  _rext_setup
+  _rext_herdr_down
+  export CEL_PROC_ROOT="$RT/proc" CEL_ORCH_SESSIONS="$RT/sessions.json"
+  local lane="$RT/ws/lane" rec="$RT/ws/recorded" d="$RT/proc/4200" dir live
+  mkdir -p "$lane" "$rec" "$RT/elsewhere" "$d"
+  _rext_dead_receipt widget-orch "$lane"
+  jq -n --arg r "$rec" '{($r): {session: "s-1", runtime: "claude"}}' > "$CEL_ORCH_SESSIONS"
+  printf '%s\0' node /opt/claude/cli.js --resume s-1 > "$d/cmdline"
+  printf 'Name:\tnode\nPPid:\t1\n' > "$d/status"
+  : > "$d/environ"
+  ln -sfn "$RT/elsewhere" "$d/cwd"
+  cel_agent_list >/dev/null 2>&1 || { echo 'a runtime elsewhere made herdr unreadable'; unset CEL_PROC_ROOT CEL_ORCH_SESSIONS; _rext_down; return 1; }
+  for dir in "$lane" "$rec"; do
+    ln -sfn "$dir" "$d/cwd"
+    if cel_agent_list >/dev/null 2>&1; then echo "an env-cleared runtime in $dir read as no herdr agent"; unset CEL_PROC_ROOT CEL_ORCH_SESSIONS; _rext_down; return 1; fi
+  done
+  # the same process under a live managed launch in that directory is that launch's
+  sleep 300 & live=$!
+  jq -n --arg c "$lane" --argjson pid "$live" --arg start "$(_rex_pid_start "$live")" \
+    '{name:"widget-orch",agent:"claude",cwd:$c,role:"orchestrator",workspace:$c,backend:"rex",rex_session:"session:l",rex_block:"block:l",
+      pane_id:"rex/session:l/block:l",pid:$pid,pid_start:$start,agent_status:"idle"}' > "$CEL_REX_STATE/widget-orch.json"
+  ln -sfn "$lane" "$d/cwd"; printf 'Name:\tnode\nPPid:\t%s\n' "$live" > "$d/status"
+  local rc=0; cel_agent_list >/dev/null 2>&1 || rc=$?
+  kill "$live" 2>/dev/null; wait "$live" 2>/dev/null || true
+  assert_eq "$rc" 0 || { echo 'a managed launch'"'"'s own child read as a herdr survivor'; unset CEL_PROC_ROOT CEL_ORCH_SESSIONS; _rext_down; return 1; }
+  unset CEL_PROC_ROOT CEL_ORCH_SESSIONS
   _rext_down
 }
 

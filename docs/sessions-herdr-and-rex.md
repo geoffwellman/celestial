@@ -82,6 +82,52 @@ started before any resume. If the old server served the tailnet and the new
 one does not, `rex server tailscale on` is run and verified. The summary names
 the server's version and API revision before and after.
 
+A resume that still fails is not dropped. Each agent the restore (or a
+managed upgrade) could not bring back stays **owed**: the steward tries its
+recorded line again on every tick for `CEL_REX_RESUME_FAST_SECS` (600) after
+the failure, then every `CEL_REX_RESUME_SLOW_SECS` (1800), until it is back.
+A retry never starts a second copy. An agent that is live again, was
+relaunched or stopped by someone else, is retiring, or whose saved session
+changed is settled instead, and every retry still passes the line's own
+duplicate, session-claim and inventory checks. Once an agent has been owed
+for `CEL_REX_DOWN_ALERT_SECS` (600), root gets one `blocked` item naming each
+such agent, why it failed and the line that brings it back by hand. That item
+stays open, and is updated only when the list or a reason changes, for as
+long as any retry keeps failing; it clears when they are back. `cel doctor`
+fails with the same list. Stopping or closing an agent (`cel ws down`, a
+restart, a retirement) cancels its debt, and so does:
+
+```sh
+cel sessions owed                       # what is owed, why, and the line to run by hand
+cel sessions owed --drop widget-orch    # stop retrying one that is meant to stay down
+```
+
+After a reboot, nothing starts the Herdr server until a client attaches, and
+`herdr agent list` answers `server_not_running`. Celestial reads that as no
+Herdr agents (a Herdr pane cannot outlive its server). The exception is a
+process that still looks like a Herdr agent: an agent runtime carrying a Herdr
+pane id outside a Rex terminal, or an agent runtime not started by a live Rex
+launch standing in a managed agent's directory or a directory with a recorded
+session. Then the inventory is unreadable, and every admission is refused
+until it reads. A runtime run under a name Celestial does not recognise (not
+`omp`, `pi`, `claude`, `codex`, `opencode`, `agy` or a `cli.js` script),
+outside those directories, with its environment cleared, is not seen. That gap
+is bounded by the session-resumer scan (`--resume`/`--session`, or `-c` in a
+directory with a recorded session) that every resume also passes.
+
+Herdr (0.9.1 and later) **resumes its own saved agents** when its server
+starts again and a client attaches: panes that reported a native session come
+back running, for example, `omp --resume=<file>` or `claude --resume <id>`, in
+their saved directories. Disable this with `[session] resume_agents_on_restore
+= false` in Herdr's `config.toml`. On 30 Nov 2026, opening Herdr after a
+reboot brought back three such omp panes. If those agents have since moved to
+Rex, each one is a second copy. The steward and `cel doctor` name it: an agent
+runtime Celestial did not start, in a managed agent's directory, beside its
+registered runtime ("runs twice"), or two processes on one session file. Root
+gets one `blocked` item until it is closed. The same check catches `claude -c`
+typed into a shell Rex restored in an agent's old session, and a resume of an
+agent whose session such a `-c` already holds is refused.
+
 The steward also keeps rex current, at most every 30 minutes:
 
 ```sh

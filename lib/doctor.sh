@@ -895,7 +895,7 @@ doctor_rex_owed_lines() { # -> 1 when any resume is owed
   local name ws since last attempts reason line bad=0
   while IFS=$'\t' read -r name ws since last attempts reason line; do
     [ -n "$name" ] || continue
-    c_err "$name is down since a Rex restart ($(date -d "@$since" '+%d %b %H:%M' 2>/dev/null || printf '%s' "$since"), $attempts tries): $reason - the steward keeps retrying; by hand: cel $line"
+    c_err "$name is down since a Rex restart ($(date -d "@$since" '+%d %b %H:%M' 2>/dev/null || printf '%s' "$since"), $attempts tries): $reason - the steward keeps retrying; by hand: cel $line; meant to stay down: cel sessions owed --drop $name"
     bad=1
   done < <(rex_resume_owed)
   return "$bad"

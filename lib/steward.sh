@@ -2523,7 +2523,7 @@ _steward_rex_agents_down() {
     _steward_clear "$ws" rex-agents-down "every agent whose resume after a Rex restart was owed is back, or no longer the steward's to resume"
     return 0
   fi
-  local msg="steward: $n managed agent(s) have stayed down after a Rex restart and are not back: $list. The steward keeps retrying (every tick for the first ${CEL_REX_RESUME_FAST_SECS:-600}s after the failure, then every ${CEL_REX_RESUME_SLOW_SECS:-1800}s) and never admits a second copy; this item clears when they are back."
+  local msg="steward: $n managed agent(s) have stayed down after a Rex restart and are not back: $list. The steward keeps retrying (every tick for the first ${CEL_REX_RESUME_FAST_SECS:-600}s after the failure, then every ${CEL_REX_RESUME_SLOW_SECS:-1800}s) and never admits a second copy; this item clears when they are back. One meant to stay down: cel sessions owed --drop <name>."
   c_err "$msg"
   _steward_raise_on_change "$ws" rex-agents-down blocked "$msg"
 }

@@ -1562,12 +1562,8 @@ _run_rex_relaunch() {
 # is a directory, not a name (see _run_live_agent_in_cwd) - so an
 # orchestrator that died can be brought back into its own conversation.
 # Each entry is {session, runtime}: only the runtime that wrote a session can
-# resume it. Older entries are a bare session string.
-_run_sessions_file() {
-  if [ -n "${CEL_ORCH_SESSIONS:-}" ]; then printf '%s' "$CEL_ORCH_SESSIONS"
-  elif [ -n "${CEL_TESTING:-}" ]; then printf '%s' "${TMPDIR:-/tmp}/cel-orch-sessions.json"
-  else printf '%s' "${XDG_STATE_HOME:-$HOME/.local/state}/cel/orch-sessions.json"; fi
-}
+# resume it. Older entries are a bare session string. Its path:
+# _run_sessions_file (lib/rex.sh, which the herdr check reads it through).
 
 _run_sessions_record() ( # <cwd> <session> [runtime]; lock the whole shared map update
   local f tmp cur fd
@@ -1910,26 +1906,32 @@ _run_cmdline() { # <pid> -> argv, one per line
   tr '\0' '\n' < "$(_run_proc_root)/$1/cmdline" 2>/dev/null || true
 }
 
-# The runtimes that resume a session, by the basename of argv[0] or (for a
-# script run by node/bun) argv[1].
-_run_is_agent_argv() { # <cmdline-file>
-  local -a v=() ; local a n
-  mapfile -d '' -t v < "$1" 2>/dev/null || return 1
-  for a in "${v[0]:-}" "${v[1]:-}"; do
-    n="${a##*/}"; n="${n%% *}"
-    case "$n" in omp|pi|claude|codex|opencode|agy|omp.*|pi.*|cli.js|cli.mjs) return 0 ;; esac
-  done
-  return 1
-}
+# The runtimes that resume a session: cel_agent_argv_name (lib/rex.sh).
+_run_is_agent_argv() { cel_agent_argv_name "$1" >/dev/null; } # <cmdline-file>
 
-# The runtimes whose -c / --continue resumes the directory's newest session
-# (codex's -c is --config).
+# A CONTINUE: a runtime whose -c / --continue resumes the directory's newest
+# session (every agent runtime but codex, whose -c is --config, and agy),
+# passing it as an option - before `--` and before the first positional. A
+# word right after an option is taken for that option's value, not a
+# positional (`--model x -c` continues; `opencode run -c` does not), so a
+# boolean option followed by a prompt over-counts - the safe direction: a
+# resume refused by name, never a second writer admitted.
 _run_is_continue_argv() { # <cmdline-file>
-  local -a v=() ; local a n
+  local -a v=() ; local n i start=1 a prev=""
+  n="$(cel_agent_argv_name "$1")" || return 1
+  case "$n" in codex|agy) return 1 ;; esac
   mapfile -d '' -t v < "$1" 2>/dev/null || return 1
-  for a in "${v[0]:-}" "${v[1]:-}"; do
-    n="${a##*/}"; n="${n%% *}"
-    case "$n" in claude|omp|pi|opencode|omp.*|pi.*) return 0 ;; esac
+  # a script node or bun runs takes its options after the script
+  a="${v[0]##*/}"; [ "${a%% *}" = "$n" ] || start=2
+  for ((i = start; i < ${#v[@]}; i++)); do
+    a="${v[i]}"
+    case "$a" in
+      --) return 1 ;;
+      -c|--continue) return 0 ;;
+      -*) ;;
+      *) case "$prev" in -*=*|'') return 1 ;; -*) ;; *) return 1 ;; esac ;;
+    esac
+    prev="$a"
   done
   return 1
 }

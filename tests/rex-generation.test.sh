@@ -759,6 +759,11 @@ test_steward_alerts_root_once_when_an_agent_stays_down_and_clears_when_back() {
   CEL_REX_NOW=1600 _steward_rex_agents_down >/dev/null 2>&1
   CEL_REX_NOW=1601 _steward_rex_agents_down >/dev/null 2>&1
   CEL_REX_NOW=1900 _steward_rex_agents_down >/dev/null 2>&1
+  # past the fast retry window, with the retries still failing, it stays open
+  # and unchanged - root is not told again, the agent is not forgotten
+  CEL_REX_NOW=2500 CEL_ROOT="$RT/celroot" _steward_rex_generation >/dev/null 2>&1
+  CEL_REX_NOW=2500 _steward_rex_agents_down >/dev/null 2>&1
+  assert_eq "$(jq -s '[.[] | select(.kind == "resolution")] | length' "$CEL_INBOX_DIR/alpha.jsonl")" 0
   assert_eq "$(_rg_root_items rex-agents-down | wc -l | tr -d ' ')" 1
   local item; item="$(_rg_root_items rex-agents-down)"
   assert_eq "$(jq -r .kind <<<"$item")" blocked
@@ -827,5 +832,72 @@ test_steward_and_doctor_name_an_agent_running_twice_once_and_clear_it() {
   assert_eq "$(jq -s '[.[] | select(.to == "root" and (.message | startswith("cleared: no managed agent has a second runtime")))] | length' "$CEL_INBOX_DIR/alpha.jsonl")" 1
   doctor_lane_duplicate_lines >/dev/null 2>&1 || { echo 'doctor still fails'; unset CEL_PROC_ROOT; _rg_down; return 1; }
   unset CEL_PROC_ROOT
+  _rg_down
+}
+
+# Herdr resumes its own saved agents when its server starts again (0.9.1,
+# `resume_agents_on_restore`, on by default): an `omp --resume=` in a herdr
+# pane, in the directory of an agent that now runs in Rex, is a second copy.
+test_lane_duplicates_name_an_agent_herdr_resumed_beside_its_rex_launch() {
+  _rg_setup
+  _rg_agent alpha-lane solo idle "$(_rg_line alpha)"
+  local reg cwd="$RT/ws/products/alpha"
+  reg="$(jq -r .pid "$CEL_REX_STATE/alpha-lane.json")"
+  export CEL_PROC_ROOT="$RT/proc"
+  _rg_fake_proc 4400 50 "$cwd" 'HERDR_PANE_ID=w2:p1\0' omp --resume="$RT/sessions/alpha-lane.jsonl"
+  assert_eq "$(run_lane_duplicates)" "$(printf 'alpha-lane\t%s\t%s\t4400\tw2:p1\tomp --resume=%s' "$cwd" "$reg" "$RT/sessions/alpha-lane.jsonl")"
+  unset CEL_PROC_ROOT
+  _rg_down
+}
+
+# An owed entry for a dead launch, made as the restore makes it.
+_rg_owed() { # <name> [gone]: gone = its receipt removed (a closed dead terminal)
+  local f="$CEL_REX_STATE/$1.json" snap="$RT/snap"
+  _rg_agent "$1" solo idle "$(_rg_line "${1%-orch}")"
+  CEL_ROOT="$RT/celroot" rex_generation_tick >/dev/null
+  kill "$(jq -r .pid "$f")"
+  for ((i = 0; i < 50; i++)); do _rex_live "$f" || break; sleep 0.05; done
+  mkdir -p "$snap"; cp "$f" "$snap/"
+  [ "${2:-}" != gone ] || rm -f "$f"
+  _rex_owed_note "$(printf 'failed\t%s\t%s\tcel run: the launch was refused' "$1" "$RT/ws")" "$snap"
+}
+
+# One live launch, no server answering (a server this client cannot reach),
+# a resume owed: no second server is started, nothing is relaunched, the debt
+# is held, still owed.
+test_rex_owed_retry_never_starts_a_server_beside_a_live_launch() {
+  _rg_setup
+  _rg_owed beta-orch
+  _rg_agent alpha-orch solo idle "$(_rg_line alpha)"
+  : > "$REXT_SRV/instance"
+  local out; out="$(CEL_ROOT="$RT/celroot" rex_generation_tick)"
+  assert_contains "$out" "$(printf 'held\tbeta-orch\t%s\tno Rex server answered, but a managed launch is still live' "$RT/ws")"
+  ! grep -q '^start' "$REXT_CALLS" 2>/dev/null || { echo "started a server: $(cat "$REXT_CALLS")"; _rg_down; return 1; }
+  [ ! -e "$REXT_LOG" ] || { echo "relaunched: $(cat "$REXT_LOG")"; _rg_down; return 1; }
+  assert_eq "$(rex_resume_owed | cut -f1)" beta-orch
+  _rg_down
+}
+
+# A deliberate stop cancels the debt, even when the failed attempt left no
+# receipt (after "-", which a retry cannot tell from a stop): the operator
+# drops it by name, and no tick relaunches it. A stop of a receipt still on
+# disk (cel ws down, a restart) drops it too.
+test_rex_owed_resume_is_cancelled_by_a_drop_or_a_stop() {
+  _rg_setup
+  _rg_owed alpha-orch gone
+  assert_eq "$(rex_resume_owed | cut -f1)" alpha-orch
+  assert_eq "$(cut -f4 "$CEL_REX_STATE/resume-owed/alpha-orch.tsv")" -
+  local out; out="$(cmd_sessions owed)"
+  assert_contains "$out" 'stop retrying: cel sessions owed --drop alpha-orch'
+  cmd_sessions owed --drop alpha-orch >/dev/null 2>&1
+  assert_eq "$(rex_resume_owed)" ""
+  assert_eq "$(CEL_ROOT="$RT/celroot" rex_generation_tick)" ""
+  [ ! -e "$REXT_LOG" ] || { echo "relaunched after a drop: $(cat "$REXT_LOG")"; _rg_down; return 1; }
+  if (cmd_sessions owed --drop alpha-orch) >/dev/null 2>&1; then echo 'dropped a debt that is not owed'; _rg_down; return 1; fi
+  _rg_owed beta-orch
+  rex_agent_stop "rex/session:beta-orch/block:beta-orch"
+  assert_eq "$(rex_resume_owed)" ""
+  assert_eq "$(CEL_ROOT="$RT/celroot" rex_generation_tick)" ""
+  [ ! -e "$REXT_LOG" ] || { echo "relaunched after a stop: $(cat "$REXT_LOG")"; _rg_down; return 1; }
   _rg_down
 }

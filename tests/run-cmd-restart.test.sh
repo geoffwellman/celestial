@@ -203,6 +203,27 @@ test_session_resumers_count_a_continue_only_where_it_names_a_session() {
   orch_stub_teardown
 }
 
+# A continue is an OPTION of a runtime that continues: the same runtimes the
+# resumer scan counts as agents (a node/bun-run cli.js too), before `--` and
+# before the first positional; a word right after an option is its value.
+test_continue_argv_is_an_option_of_a_runtime_that_continues() {
+  local T f argv; T="$(mktemp -d)"; f="$T/cmdline"
+  _c() { printf '%s\0' "$@" > "$f"; }
+  for argv in 'claude -c' 'claude --model opus --continue' 'node /x/cli.js -c' 'bun /x/cli.mjs --model m -c' \
+              'omp --thinking=low -c' 'claude -p x --foo -c'; do
+    # shellcheck disable=SC2086
+    _c $argv
+    _run_is_continue_argv "$f" || { echo "missed a continue: $argv"; rm -rf "$T"; return 1; }
+  done
+  for argv in 'codex -c model=x' 'opencode run -c' 'claude -- -c' 'claude prompt -c' 'node /x/other.js -c' \
+              'agy -c' 'claude --resume abc' 'vim -c'; do
+    # shellcheck disable=SC2086
+    _c $argv
+    if _run_is_continue_argv "$f"; then echo "counted as a continue: $argv"; rm -rf "$T"; return 1; fi
+  done
+  rm -rf "$T"
+}
+
 test_restart_refuses_when_a_second_pane_resumes_the_same_session() {
   orch_stub_setup omp
   local sess="$T/sessions/abc.jsonl" out
