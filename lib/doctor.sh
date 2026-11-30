@@ -1136,6 +1136,8 @@ cmd_doctor() {
   # sweep of its own - doctor must not take the registry lock to run.
   local gcline; gcline="$(gc_doctor_line)"
   [ -z "$gcline" ] || c_warn "$gcline"
+  # A Rex reviewer gc keeps as protected, with the reason it keeps it for.
+  while IFS= read -r gcline; do [ -z "$gcline" ] || c_warn "$gcline"; done < <(gc_doctor_reviewer_lines)
   # Per registered repo, wherever its clone lives: its worktrees, what the
   # last sweep removed and why it kept the rest.
   while IFS= read -r gcline; do [ -z "$gcline" ] || c_ok "$gcline"; done < <(gc_doctor_repo_lines)

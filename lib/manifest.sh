@@ -149,3 +149,27 @@ agent_update_get() { # <agent> <command|latest|rollback>
 agent_owned_children() { # <agent>
   _mq -r --arg a "$1" '.agents[$a].owned_children // [] | .[] | [(.argv0 // ""), (.argv_suffix // "")] | @tsv'
 }
+
+# The MCP servers of declared npm tools an agent keeps as direct children
+# (agents.yaml `owned_npm_mcp`), one per line as `npm-mcp<TAB>tool<TAB>
+# package<TAB>bin<TAB>config-dir env<TAB>config file<TAB>args`: the package
+# and bin from externals.yaml npm_tools (the base file only, as
+# install_npm_tools reads it), and only for a tool registered with this
+# agent. An undeclared tool or a malformed entry gives no line.
+agent_owned_npm_mcp() { # <agent>
+  local decl tools tool env file args
+  decl="$(_mq -r --arg a "$1" '.agents[$a].owned_npm_mcp // [] | .[]
+    | select((.npm_tool | type == "string") and (.npm_tool | test("^[a-z0-9][a-z0-9-]*$"))
+      and (.config_env | type == "string") and (.config_env | test("^[A-Z][A-Z0-9_]*$"))
+      and (.config | type == "string") and (.config | test("^[A-Za-z0-9][A-Za-z0-9_.-]*$"))
+      and (.args | type == "array") and all(.args[]; type == "string" and test("^[A-Za-z0-9][A-Za-z0-9_.=-]*$")))
+    | [.npm_tool, .config_env, .config, (.args | join(" "))] | @tsv')" || return
+  [ -n "$decl" ] && [ -f "$CEL_ROOT/externals.yaml" ] || return 0
+  tools="$(yq -c '.npm_tools // {}' "$CEL_ROOT/externals.yaml")" || return
+  while IFS=$'\t' read -r tool env file args; do
+    printf '%s' "$tools" | jq -r --arg t "$tool" --arg a "$1" --arg e "$env" --arg f "$file" --arg g "$args" '
+      .[$t] | select(type == "object" and (.package | type == "string") and (.bin | type == "string")
+        and any(.register.clients[]?; . == $a))
+      | ["npm-mcp", $t, .package, .bin, $e, $f, $g] | @tsv'
+  done <<<"$decl"
+}

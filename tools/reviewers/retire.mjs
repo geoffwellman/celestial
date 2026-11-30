@@ -70,14 +70,54 @@ function processIdentity(pid) {
   const argv = fs.readFileSync(`/proc/${pid}/cmdline`, 'utf8').split('\0').filter(Boolean);
   const cwd = fs.readlinkSync(`/proc/${pid}/cwd`);
   const exe = fs.readlinkSync(`/proc/${pid}/exe`);
-  const p = { pid, start: fields[19], ppid: Number(fields[1]), pgrp: Number(fields[2]), comm: stat.slice(stat.indexOf('(') + 1, end), argv, cwd, exe, env: selectedEnv(pid) };
+  const p = { pid, start: fields[19], ppid: Number(fields[1]), pgrp: Number(fields[2]), comm: stat.slice(stat.indexOf('(') + 1, end), argv, cwd, exe, env: selectedEnv(pid), deleted: [] };
   requireProof(/^\d+$/.test(p.start), 'malformed_kernel_identity');
+  // Open files whose name is gone: judged with the launch (validatedProcessEvidence).
+  // A deleted file shows as `<path> (deleted)`, a memfd as `/memfd:<name> (deleted)`;
+  // anon_inode:, socket: and pipe: entries were never files and carry no suffix.
   for (const fd of fs.readdirSync(`/proc/${pid}/fd`)) {
     let target;
     try { target = fs.readlinkSync(`/proc/${pid}/fd/${fd}`); } catch (error) { if (error.code === 'ENOENT') continue; throw error; }
-    requireProof(!target.endsWith(' (deleted)'), 'open_deleted_artifact', 'protected');
+    if (target.endsWith(' (deleted)')) p.deleted.push(target);
   }
   return p;
+}
+// A plane source file an update replaced under a running process (bash keeps
+// its script open: a watcher's `bin/cel` after `cel update`): bin/*, lib/*.sh
+// or tools/** of exactly the launch's installed root. Nothing else - review
+// checkouts, evidence, /tmp, memfd - is ever this.
+function replacedPlaneSource(target, rootPath) {
+  const file = target.slice(0, -' (deleted)'.length);
+  if (!path.isAbsolute(rootPath) || rootPath === path.sep || !path.isAbsolute(file) || path.normalize(file) !== file) return false;
+  const rel = path.relative(rootPath, file);
+  if (!rel || rel.startsWith('..') || path.isAbsolute(rel)) return false;
+  const parts = rel.split(path.sep);
+  return (parts[0] === 'bin' && parts.length === 2) || (parts[0] === 'lib' && parts.length === 2 && parts[1].endsWith('.sh')) || (parts[0] === 'tools' && parts.length >= 2);
+}
+// An MCP server a declared npm tool (externals.yaml npm_tools) runs for the
+// runtime: argv is exactly the server the launch's own runtime config
+// registers under the tool's name, and that registration names the bin npm
+// installed for the declared package beside the node that runs it, with
+// exactly the declared arguments. The config alone proves nothing - the agent
+// can edit it - so the bin must resolve into the package itself.
+// declaration: ['npm-mcp', tool, package, bin, config-dir env, config file, args]
+function registeredNpmMcp(p, root, declaration) {
+  const [kind, tool, pkg, bin, envKey, configFile, args = ''] = declaration;
+  if (kind !== 'npm-mcp' || !tool || !pkg || !bin || !configFile || configFile.includes('/') || configFile.startsWith('.')) return false;
+  const dir = root.env[envKey];
+  if (typeof dir !== 'string' || !path.isAbsolute(dir)) return false;
+  try {
+    const entry = JSON.parse(fs.readFileSync(path.join(dir, configFile), 'utf8'))?.mcpServers?.[tool];
+    const expected = args.split(' ').filter(Boolean);
+    if (!object(entry) || typeof entry.command !== 'string' || !Array.isArray(entry.args) || entry.args.length !== expected.length + 1) return false;
+    const [binPath, ...rest] = entry.args;
+    if (JSON.stringify(rest) !== JSON.stringify(expected) || JSON.stringify(p.argv) !== JSON.stringify([entry.command, ...entry.args])) return false;
+    if (!path.isAbsolute(entry.command) || !path.isAbsolute(binPath) || path.basename(binPath) !== bin || path.dirname(binPath) !== path.dirname(entry.command) || !path.basename(entry.command).startsWith('node')) return false;
+    const pkgDir = path.join(path.dirname(path.dirname(binPath)), 'lib', 'node_modules', pkg);
+    const manifest = JSON.parse(fs.readFileSync(path.join(pkgDir, 'package.json'), 'utf8'));
+    const target = typeof manifest.bin === 'string' ? manifest.bin : manifest.bin?.[bin];
+    return manifest.name === pkg && typeof target === 'string' && fs.realpathSync(binPath) === fs.realpathSync(path.join(pkgDir, target));
+  } catch { return false; }
 }
 function liveGeneration(p) {
   try {
@@ -108,8 +148,11 @@ export function validatedProcessEvidence(tree, r, declared, rootPath) {
   const root = tree[0];
   const watchers = new Set(), pollSleeps = new Set();
   const sameLaunch = p => p.env.CEL_REX_RECORD === root.env.CEL_REX_RECORD && p.env.CEL_ROOT === rootPath && p.env.CEL_AGENT_NAME === r.name && p.env.CEL_ROLE === 'reviewer' && p.env.CEL_WORKSPACE === r.workspace;
+  const deletedOk = p => (p.deleted || []).every(target => sameLaunch(p) && replacedPlaneSource(target, rootPath));
+  requireProof(deletedOk(root), 'open_deleted_artifact', 'protected');
   for (const p of tree.slice(1)) {
     requireProof(BigInt(p.start) >= BigInt(root.start) && sameLaunch(p), 'unowned_descendant', 'protected');
+    requireProof(deletedOk(p), 'open_deleted_artifact', 'protected');
     const a = p.argv;
     const watchPrefix = ['bash', path.join(rootPath, 'bin/cel'), 'inbox', 'watch'];
     const isWatch = a.length >= 6 && path.basename(a[0] || '') === watchPrefix[0] && a.slice(1, 4).every((v, i) => v === watchPrefix[i + 1]);
@@ -151,9 +194,14 @@ export function validatedProcessEvidence(tree, r, declared, rootPath) {
       if (sleep) pollSleeps.add(p.pid);
       continue;
     }
-    const mcp = p.ppid === root.pid && a.length === 2 && p.pgrp === root.pgrp && declared.some(([bin, suffix]) => {
+    // Pi starts an MCP server detached, leading its own process group (and
+    // session); a helper agents.yaml declares stays in the runtime's group.
+    const mcp = p.ppid === root.pid && declared.some(declaration => {
+      if (declaration[0] === 'npm-mcp') return (p.pgrp === root.pgrp || p.pgrp === p.pid) && registeredNpmMcp(p, root, declaration);
+      if (p.pgrp !== root.pgrp) return false;
+      const [bin, suffix] = declaration;
       const expected = `${process.env.HOME}${suffix}`;
-      if (path.basename(a[0]) !== bin || !fs.existsSync(expected) || !fs.existsSync(a[1])) return false;
+      if (a.length !== 2 || path.basename(a[0]) !== bin || !fs.existsSync(expected) || !fs.existsSync(a[1])) return false;
       return fs.realpathSync(a[1]) === fs.realpathSync(expected);
     });
     requireProof(mcp, 'active_or_unknown_descendant', 'protected');

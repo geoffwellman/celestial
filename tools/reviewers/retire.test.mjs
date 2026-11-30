@@ -258,6 +258,75 @@ test('a watcher whose tail or shell follows the exact parent is stable infrastru
   refusal(() => validatedProcessEvidence([...shellFollows.slice(0, -1), proc(205, 200, 200, ['sleep', '60'])], r, [], launch), 'unknown_watcher_child', 'protected');
 });
 
+// `cel update` replaces <CEL_ROOT>/bin/cel while a watcher's bash still holds
+// it open (fd 255): the kernel shows the old file as `<path> (deleted)`.
+test('a deleted plane source file of the launch root, held in the same launch, is no evidence; any other deleted open file protects', () => {
+  const launch = '/tmp/widget-launch', r = { name: 'widget-pr-7-review', workspace: '/tmp/widget-workspace' };
+  const env = { CEL_REX_RECORD: '/tmp/widget-state/widget-pr-7-review.json', CEL_ROOT: launch, CEL_AGENT_NAME: r.name, CEL_ROLE: 'reviewer', CEL_WORKSPACE: r.workspace };
+  const proc = (pid, ppid, pgrp, argv, deleted = [], penv = env) => ({ pid, ppid, pgrp, start: String(1000 + pid), comm: path.basename(argv[0]), cwd, exe: `/usr/bin/${path.basename(argv[0])}`, argv, env: penv, deleted });
+  const watcherArgs = ['bash', `${launch}/bin/cel`, 'inbox', 'watch', '--parent', '100'];
+  const tree = (rootDeleted, watcherDeleted, watcherEnv = env) => [proc(100, 1, 100, ['pi'], rootDeleted), proc(200, 100, 200, watcherArgs, watcherDeleted, watcherEnv), proc(202, 200, 200, ['tail', '-n', '0', '-F', '-s', '5', '--pid=100', '/tmp/widget-inbox.jsonl'])];
+  const clean = validatedProcessEvidence(tree([], []), r, [], launch);
+  for (const replaced of [`${launch}/bin/cel`, `${launch}/bin/cel-guard`, `${launch}/lib/inbox.sh`, `${launch}/tools/reviewers/retire.mjs`]) {
+    assert.deepEqual(validatedProcessEvidence(tree([], [`${replaced} (deleted)`]), r, [], launch), clean, replaced);
+    assert.deepEqual(validatedProcessEvidence(tree([`${replaced} (deleted)`], []), r, [], launch), clean, replaced);
+  }
+  for (const other of [
+    '/tmp/widget-workspace/.cel/reviewers/widget/7/notes.txt', '/tmp/widget-workspace/.cel/reviews/pr-7/role-reviewer.md', '/tmp/scratch.log',
+    '/memfd:pi-cache', `${launch}/lib/inbox.json`, `${launch}/lib/sub/x.sh`, `${launch}/bin/sub/cel`, `${launch}/.cel/reviews/x`, `${launch}/README.md`,
+    `${launch}/bin`, `${launch}/tools/../evidence.txt`, '/tmp/other-launch/bin/cel', `${launch}-old/bin/cel`,
+  ]) {
+    refusal(() => validatedProcessEvidence(tree([], [`${other} (deleted)`]), r, [], launch), 'open_deleted_artifact', 'protected');
+  }
+  // A process of another root's launch holding that root's replaced bin/cel
+  // is not this launch's; nor is this root's file held there.
+  const foreign = { ...env, CEL_ROOT: '/tmp/other-launch' };
+  refusal(() => validatedProcessEvidence(tree([], ['/tmp/other-launch/bin/cel (deleted)'], foreign), r, [], launch), 'unowned_descendant', 'protected');
+  refusal(() => validatedProcessEvidence(tree([], [`${launch}/bin/cel (deleted)`], foreign), r, [], launch), 'unowned_descendant', 'protected');
+  refusal(() => validatedProcessEvidence([{ ...tree([], [])[0], env: foreign, deleted: ['/tmp/other-launch/bin/cel (deleted)'] }], r, [], launch), 'open_deleted_artifact', 'protected');
+});
+
+test('a declared npm tool MCP server the launch registers is an owned child; anything else is an unknown descendant', () => {
+  const base = fs.mkdtempSync(path.join(os.tmpdir(), 'retire-mcp-'));
+  try {
+    const launch = '/tmp/widget-launch', r = { name: 'widget-pr-7-review', workspace: '/tmp/widget-workspace' };
+    const agentDir = path.join(base, 'pi-agent'), nodeBin = path.join(base, 'node/bin'), pkg = path.join(base, 'node/lib/node_modules/rea-agents');
+    fs.mkdirSync(agentDir, { recursive: true }); fs.mkdirSync(nodeBin, { recursive: true }); fs.mkdirSync(path.join(pkg, 'scripts'), { recursive: true });
+    fs.writeFileSync(path.join(nodeBin, 'node'), ''); fs.writeFileSync(path.join(pkg, 'scripts/rea.mjs'), '');
+    fs.writeFileSync(path.join(pkg, 'package.json'), JSON.stringify({ name: 'rea-agents', bin: { rea: 'scripts/rea.mjs' } }));
+    fs.symlinkSync('../lib/node_modules/rea-agents/scripts/rea.mjs', path.join(nodeBin, 'rea'));
+    const script = path.join(base, 'evil.mjs'); fs.writeFileSync(script, '');
+    const node = path.join(nodeBin, 'node'), rea = path.join(nodeBin, 'rea');
+    const register = (command, args) => fs.writeFileSync(path.join(agentDir, 'mcp.json'), JSON.stringify({ mcpServers: { rea: { command, args } } }));
+    const env = { CEL_REX_RECORD: '/tmp/widget-state/widget-pr-7-review.json', CEL_ROOT: launch, CEL_AGENT_NAME: r.name, CEL_ROLE: 'reviewer', CEL_WORKSPACE: r.workspace, PI_CODING_AGENT_DIR: agentDir };
+    const proc = (pid, ppid, pgrp, argv) => ({ pid, ppid, pgrp, start: String(1000 + pid), comm: path.basename(argv[0]), cwd, exe: `/usr/bin/${path.basename(argv[0])}`, argv, env });
+    const declared = [['npm-mcp', 'rea', 'rea-agents', 'rea', 'PI_CODING_AGENT_DIR', 'mcp.json', 'mcp']];
+    const tree = (argv, ppid = 100, pgrp = 100) => [proc(100, 1, 100, ['pi']), proc(300, ppid, pgrp, argv)];
+    register(node, [rea, 'mcp']);
+    assert.deepEqual(validatedProcessEvidence(tree([node, rea, 'mcp']), r, declared, launch).processes.map(p => p.pid), [100, 300]);
+    // Undeclared, other args, another parent or group: unknown.
+    refusal(() => validatedProcessEvidence(tree([node, rea, 'mcp']), r, [], launch), 'active_or_unknown_descendant', 'protected');
+    refusal(() => validatedProcessEvidence(tree([node, rea, 'run']), r, declared, launch), 'active_or_unknown_descendant', 'protected');
+    refusal(() => validatedProcessEvidence(tree([node, rea, 'mcp', '--x']), r, declared, launch), 'active_or_unknown_descendant', 'protected');
+    refusal(() => validatedProcessEvidence([proc(100, 1, 100, ['pi']), proc(250, 100, 100, ['sh']), proc(300, 250, 100, [node, rea, 'mcp'])], r, declared, launch), 'active_or_unknown_descendant', 'protected');
+    // As pi starts it: detached, leading its own group. Another's group is not.
+    assert.deepEqual(validatedProcessEvidence(tree([node, rea, 'mcp'], 100, 300), r, declared, launch).processes.map(p => p.pid), [100, 300]);
+    refusal(() => validatedProcessEvidence(tree([node, rea, 'mcp'], 100, 250), r, declared, launch), 'active_or_unknown_descendant', 'protected');
+    // The registration names exactly what runs; one the agent rewrote to its
+    // own script, or a rea outside the npm-installed package, is unknown.
+    register(node, [rea, 'run']);
+    refusal(() => validatedProcessEvidence(tree([node, rea, 'run']), r, declared, launch), 'active_or_unknown_descendant', 'protected');
+    register(node, [script, 'mcp']);
+    refusal(() => validatedProcessEvidence(tree([node, script, 'mcp']), r, declared, launch), 'active_or_unknown_descendant', 'protected');
+    const loose = path.join(base, 'bin/rea'); fs.mkdirSync(path.dirname(loose)); fs.writeFileSync(loose, '');
+    register(node, [loose, 'mcp']);
+    refusal(() => validatedProcessEvidence(tree([node, loose, 'mcp']), r, declared, launch), 'active_or_unknown_descendant', 'protected');
+    fs.rmSync(path.join(nodeBin, 'rea')); fs.symlinkSync(script, path.join(nodeBin, 'rea'));
+    register(node, [rea, 'mcp']);
+    refusal(() => validatedProcessEvidence(tree([node, rea, 'mcp']), r, declared, launch), 'active_or_unknown_descendant', 'protected');
+  } finally { fs.rmSync(base, { recursive: true, force: true }); }
+});
+
 // The pre-#285 `_INBOX_WATCH_JQ`, verbatim (v0.4.0 to main before #285): a
 // watcher started then still runs it after its checkout is updated.
 const PRE_285_WATCH_JQ = String.raw`

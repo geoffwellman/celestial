@@ -935,13 +935,24 @@ _gc_retire_note_locked() { # <wsdir-or-empty> <repo> <pr> <pane> <agent> <status
   # their reviewer, is not this one's history.
   cur="$(printf '%s' "$cur" | jq -c --arg k "$key" --arg p "$pane" \
     'with_entries(select(.key == $k or ((.value | type) == "object" and (.value.pane | type) == "string" and (.value.pane != $p or $p == "-"))))')" || return 0
+  if [ "$6" = protected ]; then
+    # Kept for a reason, not a failed attempt: no count, no report - but the
+    # reason stays, with when it was first kept for it, for cel doctor
+    # (gc_doctor_reviewer_lines). Retired or gone ends it.
+    printf '%s' "$cur" | jq --arg k "$key" --arg u "- - $2#$3" --arg p "$pane" --arg a "${5:-}" --arg repo "$2" --arg pr "$3" \
+      --arg r "${7:-protected}" --argjson now "$now" \
+      '(if .[$k].status == "protected" and .[$k].reason == $r and (.[$k].since | type) == "number" then .[$k].since else $now end) as $s
+       | del(.[$u]) | .[$k] = {pane:$p, agent:$a, repo:$repo, pr:$pr, status:"protected", since:$s, reason:$r}' | _gc_state_write "$f"
+    return 0
+  fi
   if [ "$6" != unknown ]; then
     printf '%s' "$cur" | jq --arg k "$key" --arg u "- - $2#$3" 'del(.[$k], .[$u])' | _gc_state_write "$f"
     return 0
   fi
   # No field is ever empty: read collapses the tabs around an empty one.
+  # A protected entry is no earlier failed attempt: a run starts afresh.
   IFS=$'\t' read -r since attempts reported < <(printf '%s' "$cur" | jq -r --arg k "$key" \
-    '.[$k] // {} | [(.since // 0 | tostring), (.attempts // 0 | tostring), (.reported // false | tostring)] | @tsv')
+    '.[$k] // {} | if .status == "protected" then {} else . end | [(.since // 0 | tostring), (.attempts // 0 | tostring), (.reported // false | tostring)] | @tsv')
   [[ "${since:-}" =~ ^[1-9][0-9]*$ ]] || since="$now"
   [[ "${attempts:-}" =~ ^[0-9]+$ ]] || attempts=0
   [ "${reported:-}" = true ] || reported=false
@@ -985,6 +996,26 @@ _gc_retire_prune_locked() {
           and ($e.pane == "-" or (.pane == $e.pane and (.agent // "") == ($e.agent // ""))))))')" || return 0
   [ "$next" = "$cur" ] || printf '%s\n' "$next" | _gc_state_write "$f"
   return 0
+}
+
+# The reviewers this sweep kept, each with why (reviewers_protected, set by
+# _gc_reviewers): `, N reviewer(s) kept (<repo>#<pr>: <reason>; ...)`.
+_gc_reviewers_protected_fragment() {
+  local n="${#reviewers_protected[@]}" out
+  [ "$n" -gt 0 ] || return 0
+  printf -v out '%s; ' "${reviewers_protected[@]}"
+  printf ', %d reviewer%s kept (%s)' "$n" "$([ "$n" -eq 1 ] || printf s)" "${out%; }"
+}
+
+# cel doctor: every Rex reviewer the last attempt kept as protected, with its
+# reason and since when - a reason that never clears is otherwise only a line
+# in gc's log. Warning lines; nothing when none.
+gc_doctor_reviewer_lines() {
+  local f; f="$(_gc_retire_file)"
+  [ -r "$f" ] || return 0
+  jq -r '.[]? | select(type == "object" and .status == "protected")
+    | "Rex reviewer \(.agent // .pane) for \(.repo)#\(.pr) kept since \(.since | strftime("%d %b %H:%M")) UTC: \(.reason) - cel gc retires it once that clears; by hand: cel sessions retire-reviewer \(.repo)#\(.pr) --dry-run"' \
+    "$f" 2>/dev/null || true
 }
 
 # Everything this sweep can see, from both directions: the rows `cel run`
@@ -1109,8 +1140,13 @@ _gc_reviewers() { # <dry> <agents-json>; sets reviewers_closed
         fi
       else
         _gc_reviewers_adopt
-        if [ "$retirement_status" != protected ]; then
-          retirement_reason="$(printf '%s' "$retirement" | jq -r '.reason // "native retirement proof unavailable"' 2>/dev/null)" || retirement_reason='native retirement proof unavailable'
+        retirement_reason="$(printf '%s' "$retirement" | jq -r '.reason // "native retirement proof unavailable"' 2>/dev/null)" || retirement_reason='native retirement proof unavailable'
+        if [ "$retirement_status" = protected ]; then
+          # Never silent: a reason that does not clear keeps a reviewer for
+          # good, so the log, the summary and cel doctor all name it.
+          c_warn "kept the native $who for $repo#$pr: $retirement_reason - gc retires it once that clears"
+          reviewers_protected+=("$repo#$pr: $retirement_reason")
+        else
           retirement_detail="$(printf '%s' "$retirement" | jq -r '.detail // ""' 2>/dev/null)" || retirement_detail=''
           c_warn "native reviewer retirement incomplete for $repo#$pr: $retirement_reason${retirement_detail:+ ($retirement_detail)}"
         fi
@@ -1118,7 +1154,7 @@ _gc_reviewers() { # <dry> <agents-json>; sets reviewers_closed
           local retire_ws; retire_ws="$(printf '%s' "$cand" | jq -r '.workspace // ""')"
           [ -n "$retire_ws" ] || retire_ws="$(_gc_reviewer_ws "$repo" "$repodir" | cut -f1)"
           if [ "$retirement_status" = protected ]; then
-            _gc_retire_note "$retire_ws" "$repo" "$pr" "$pane" "$agent" protected ""
+            _gc_retire_note "$retire_ws" "$repo" "$pr" "$pane" "$agent" protected "$retirement_reason"
           else
             _gc_retire_note "$retire_ws" "$repo" "$pr" "$pane" "$agent" unknown "$retirement_reason"
           fi
@@ -1292,7 +1328,8 @@ reviewer_retire_target() { # <wsdir> <repo> <pr> <dry 0|1> [focus] [kind]
   if [ "$dry" = 0 ]; then
     case "$rc:$status" in
       0:retired) _gc_retire_note "$wsdir" "$repo" "$pr" "$pane" "$agent" retired "" ;;
-      3:protected) _gc_retire_note "$wsdir" "$repo" "$pr" "$pane" "$agent" protected "" ;;
+      3:protected) _gc_retire_note "$wsdir" "$repo" "$pr" "$pane" "$agent" protected \
+           "$(printf '%s' "$result" | jq -r '.reason // "protected"' 2>/dev/null)" ;;
       *) _gc_retire_note "$wsdir" "$repo" "$pr" "$pane" "$agent" unknown \
            "$(printf '%s' "$result" | jq -r '.reason // "native retirement proof unavailable"' 2>/dev/null)" ;;
     esac
@@ -2259,6 +2296,7 @@ cmd_gc() ( # [--reap <hours>] [--orphans] [--box] [--dry-run]; subshell owns loc
     || { c_warn "herdr discovery unavailable - GC skipped"; return 0; }
 
   local removed=0 reaped=0 kept=0 reviewers_closed=0 managed=$'\n' candidates='[]'
+  local -a reviewers_protected=()
   local gc_row="" gc_claims="" gc_claims_known=0 gc_checkouts="" gc_inner="" all_panes_ok=0 pruned=0
   local -a repo_label=() repo_clone=() repo_common=() repo_wts=()
   _gc_keep_reset; _gc_cwd_reset
@@ -2383,8 +2421,8 @@ cmd_gc() ( # [--reap <hours>] [--orphans] [--box] [--dry-run]; subshell owns loc
   if [ "$box" -eq 1 ]; then box_sweep "$dry" || box_rc=$?; box_line="$(box_summary_fragment)"; fi
   local stale_fragment=""
   [ "$pruned" -eq 0 ] || stale_fragment=", $pruned stale worktree records $([ "$dry" -eq 0 ] || printf 'would be ')pruned"
-  printf 'gc: %d worktrees removed, %d reviewers closed, %d agents reaped, %d kept%s%s%s%s%s\n' \
-    "$removed" "$reviewers_closed" "$reaped" "$kept" "$(_gc_kept_line summary)" "$stale_fragment" "$rc_fragment" "$box_line" \
+  printf 'gc: %d worktrees removed, %d reviewers closed%s, %d agents reaped, %d kept%s%s%s%s%s\n' \
+    "$removed" "$reviewers_closed" "$(_gc_reviewers_protected_fragment)" "$reaped" "$kept" "$(_gc_kept_line summary)" "$stale_fragment" "$rc_fragment" "$box_line" \
     "$([ "$dry" -eq 1 ] && printf ' (dry run)')"
   # A BLIND GC MUST NOT LOOK LIKE AN IDLE ONE. Naming the directories is the
   # difference between "nothing to do" and "I cannot see anything".

@@ -205,6 +205,13 @@ agents:
     # direct child (`node <home>/.hindsight/coding-agents/dist/mcp-server.js`).
     owned_children:
       - { argv0: node, argv_suffix: /.hindsight/coding-agents/dist/mcp-server.js }
+    # The MCP servers of declared npm tools (externals.yaml npm_tools) this
+    # runtime keeps as direct children: REA, as `rea setup` registers it in
+    # <PI_CODING_AGENT_DIR>/mcp.json. Reviewer retirement accepts one only
+    # when that registration is exactly its argv and names the npm-installed
+    # bin of the declared package with exactly these args.
+    owned_npm_mcp:
+      - { npm_tool: rea, config_env: PI_CODING_AGENT_DIR, config: mcp.json, args: [mcp] }
     update:
       command: 'pi update --self'
       latest: 'npm view @earendil-works/pi-coding-agent version'
