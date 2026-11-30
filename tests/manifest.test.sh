@@ -159,6 +159,6 @@ test_manifest_owned_children_are_exact_argv_pairs() {
 # carries the package and bin externals.yaml declares. No other agent has one.
 test_manifest_owned_npm_mcp_resolves_the_declared_npm_tool() {
   CEL_MANIFEST="$CEL_ROOT/agents.yaml"
-  assert_eq "$(agent_owned_npm_mcp pi)" "$(printf 'npm-mcp\trea\trea-agents\trea\tPI_CODING_AGENT_DIR\tmcp.json\tmcp')" || return
+  assert_eq "$(agent_owned_npm_mcp pi)" "$(printf 'npm-mcp\trea\trea-agents\t6.10.1\trea\tPI_CODING_AGENT_DIR\tmcp.json\tmcp')" || return
   assert_eq "$(agent_owned_npm_mcp claude)" ""
 }

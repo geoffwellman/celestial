@@ -152,10 +152,10 @@ agent_owned_children() { # <agent>
 
 # The MCP servers of declared npm tools an agent keeps as direct children
 # (agents.yaml `owned_npm_mcp`), one per line as `npm-mcp<TAB>tool<TAB>
-# package<TAB>bin<TAB>config-dir env<TAB>config file<TAB>args`: the package
-# and bin from externals.yaml npm_tools (the base file only, as
-# install_npm_tools reads it), and only for a tool registered with this
-# agent. An undeclared tool or a malformed entry gives no line.
+# package<TAB>version<TAB>bin<TAB>config-dir env<TAB>config file<TAB>args`:
+# the package, pinned version and bin from externals.yaml npm_tools (the base
+# file only, as install_npm_tools reads it), and only for a tool registered
+# with this agent. An undeclared tool or a malformed entry gives no line.
 agent_owned_npm_mcp() { # <agent>
   local decl tools tool env file args
   decl="$(_mq -r --arg a "$1" '.agents[$a].owned_npm_mcp // [] | .[]
@@ -169,7 +169,7 @@ agent_owned_npm_mcp() { # <agent>
   while IFS=$'\t' read -r tool env file args; do
     printf '%s' "$tools" | jq -r --arg t "$tool" --arg a "$1" --arg e "$env" --arg f "$file" --arg g "$args" '
       .[$t] | select(type == "object" and (.package | type == "string") and (.bin | type == "string")
-        and any(.register.clients[]?; . == $a))
-      | ["npm-mcp", $t, .package, .bin, $e, $f, $g] | @tsv'
+        and (.version | type == "string") and any(.register.clients[]?; . == $a))
+      | ["npm-mcp", $t, .package, .version, .bin, $e, $f, $g] | @tsv'
   done <<<"$decl"
 }
