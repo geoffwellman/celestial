@@ -70,14 +70,72 @@ function processIdentity(pid) {
   const argv = fs.readFileSync(`/proc/${pid}/cmdline`, 'utf8').split('\0').filter(Boolean);
   const cwd = fs.readlinkSync(`/proc/${pid}/cwd`);
   const exe = fs.readlinkSync(`/proc/${pid}/exe`);
-  const p = { pid, start: fields[19], ppid: Number(fields[1]), pgrp: Number(fields[2]), comm: stat.slice(stat.indexOf('(') + 1, end), argv, cwd, exe, env: selectedEnv(pid) };
+  const p = { pid, start: fields[19], ppid: Number(fields[1]), pgrp: Number(fields[2]), comm: stat.slice(stat.indexOf('(') + 1, end), argv, cwd, exe, env: selectedEnv(pid), deleted: [] };
   requireProof(/^\d+$/.test(p.start), 'malformed_kernel_identity');
+  // Open files whose name is gone, with their open flags: judged with the
+  // launch (validatedProcessEvidence). A deleted file shows as
+  // `<path> (deleted)`, a memfd as `/memfd:<name> (deleted)`; anon_inode:,
+  // socket: and pipe: entries were never files and carry no suffix.
   for (const fd of fs.readdirSync(`/proc/${pid}/fd`)) {
-    let target;
-    try { target = fs.readlinkSync(`/proc/${pid}/fd/${fd}`); } catch (error) { if (error.code === 'ENOENT') continue; throw error; }
-    requireProof(!target.endsWith(' (deleted)'), 'open_deleted_artifact', 'protected');
+    let target, info;
+    try {
+      target = fs.readlinkSync(`/proc/${pid}/fd/${fd}`);
+      if (target.endsWith(' (deleted)')) info = fs.readFileSync(`/proc/${pid}/fdinfo/${fd}`, 'utf8');
+    } catch (error) { if (error.code === 'ENOENT') continue; throw error; }
+    if (info === undefined) continue;
+    const flags = info.match(/^flags:\s+([0-7]+)$/m)?.[1];
+    requireProof(flags !== undefined, 'malformed_kernel_identity');
+    p.deleted.push({ target, flags: parseInt(flags, 8) });
   }
   return p;
+}
+// A plane source file an update replaced under a running process (bash keeps
+// its script open: a watcher's `bin/cel` after `cel update`): bin/*, lib/*.sh
+// or tools/** of exactly the launch's installed root, open read-only, whose
+// path holds a regular file again (replaced, not removed) that git tracks in
+// that root. Nothing else - review checkouts, evidence, /tmp, memfd, a file
+// written through the fd, one removed or never part of the plane - is this.
+function replacedPlaneSource({ target, flags } = {}, rootPath) {
+  if (typeof target !== 'string' || !Number.isInteger(flags) || (flags & 3) !== 0) return false; // O_ACCMODE == O_RDONLY
+  const file = target.slice(0, -' (deleted)'.length);
+  if (!path.isAbsolute(rootPath) || rootPath === path.sep || !path.isAbsolute(file) || path.normalize(file) !== file) return false;
+  const rel = path.relative(rootPath, file);
+  if (!rel || rel.startsWith('..') || path.isAbsolute(rel)) return false;
+  const parts = rel.split(path.sep);
+  if (!((parts[0] === 'bin' && parts.length === 2) || (parts[0] === 'lib' && parts.length === 2 && parts[1].endsWith('.sh')) || (parts[0] === 'tools' && parts.length >= 2))) return false;
+  try { if (!fs.lstatSync(file).isFile()) return false; } catch { return false; }
+  const git = spawnSync('git', ['-C', rootPath, 'ls-files', '--error-unmatch', '--', rel], { encoding: 'utf8', stdio: ['ignore', 'pipe', 'ignore'], timeout: 5000, env: { PATH: process.env.PATH, HOME: process.env.HOME, GIT_CONFIG_NOSYSTEM: '1' } });
+  return !git.error && git.status === 0 && git.stdout.trim() === rel;
+}
+// An MCP server a declared npm tool (externals.yaml npm_tools) runs for the
+// runtime. Every path is derived from the node that runs the runtime itself
+// (root.exe, the kernel's answer): the child must be that same node binary,
+// run as `<its bin dir>/node <its bin dir>/<bin> <args>` where the bin
+// resolves into <its prefix>/lib/node_modules/<package> at exactly the
+// pinned version. The launch's runtime config (pi's mcp.json) is
+// agent-writable, so it only has to name that same argv - it never
+// supplies a path. LIMIT: the node prefix (a mise install) is writable by
+// this user, so these checks prove which package path runs, not that its
+// files were not edited after npm installed them.
+// declaration: ['npm-mcp', tool, package, version, bin, config-dir env, config file, args]
+function registeredNpmMcp(p, root, declaration) {
+  const [kind, tool, pkg, version, bin, envKey, configFile, args = ''] = declaration;
+  if (kind !== 'npm-mcp' || !tool || !pkg || !version || !bin || !configFile || configFile.includes('/') || configFile.startsWith('.')) return false;
+  const dir = root.env[envKey];
+  if (typeof dir !== 'string' || !path.isAbsolute(dir)) return false;
+  try {
+    const node = fs.realpathSync(root.exe);
+    if (path.basename(node) !== 'node' || fs.realpathSync(p.exe) !== node) return false;
+    const binDir = path.dirname(node), pkgDir = path.join(path.dirname(binDir), 'lib', 'node_modules', pkg);
+    const manifest = JSON.parse(fs.readFileSync(path.join(pkgDir, 'package.json'), 'utf8'));
+    const target = typeof manifest.bin === 'string' ? manifest.bin : manifest.bin?.[bin];
+    if (manifest.name !== pkg || manifest.version !== version || typeof target !== 'string') return false;
+    const expected = [path.join(binDir, 'node'), path.join(binDir, bin), ...args.split(' ').filter(Boolean)];
+    if (fs.realpathSync(expected[1]) !== fs.realpathSync(path.join(pkgDir, target))) return false;
+    const entry = JSON.parse(fs.readFileSync(path.join(dir, configFile), 'utf8'))?.mcpServers?.[tool];
+    if (!object(entry) || !Array.isArray(entry.args)) return false;
+    return JSON.stringify([entry.command, ...entry.args]) === JSON.stringify(expected) && JSON.stringify(p.argv) === JSON.stringify(expected);
+  } catch { return false; }
 }
 function liveGeneration(p) {
   try {
@@ -108,8 +166,11 @@ export function validatedProcessEvidence(tree, r, declared, rootPath) {
   const root = tree[0];
   const watchers = new Set(), pollSleeps = new Set();
   const sameLaunch = p => p.env.CEL_REX_RECORD === root.env.CEL_REX_RECORD && p.env.CEL_ROOT === rootPath && p.env.CEL_AGENT_NAME === r.name && p.env.CEL_ROLE === 'reviewer' && p.env.CEL_WORKSPACE === r.workspace;
+  const deletedOk = p => (p.deleted || []).every(target => sameLaunch(p) && replacedPlaneSource(target, rootPath));
+  requireProof(deletedOk(root), 'open_deleted_artifact', 'protected');
   for (const p of tree.slice(1)) {
     requireProof(BigInt(p.start) >= BigInt(root.start) && sameLaunch(p), 'unowned_descendant', 'protected');
+    requireProof(deletedOk(p), 'open_deleted_artifact', 'protected');
     const a = p.argv;
     const watchPrefix = ['bash', path.join(rootPath, 'bin/cel'), 'inbox', 'watch'];
     const isWatch = a.length >= 6 && path.basename(a[0] || '') === watchPrefix[0] && a.slice(1, 4).every((v, i) => v === watchPrefix[i + 1]);
@@ -151,9 +212,14 @@ export function validatedProcessEvidence(tree, r, declared, rootPath) {
       if (sleep) pollSleeps.add(p.pid);
       continue;
     }
-    const mcp = p.ppid === root.pid && a.length === 2 && p.pgrp === root.pgrp && declared.some(([bin, suffix]) => {
+    // Pi starts an MCP server detached, leading its own process group (and
+    // session); a helper agents.yaml declares stays in the runtime's group.
+    const mcp = p.ppid === root.pid && declared.some(declaration => {
+      if (declaration[0] === 'npm-mcp') return (p.pgrp === root.pgrp || p.pgrp === p.pid) && registeredNpmMcp(p, root, declaration);
+      if (p.pgrp !== root.pgrp) return false;
+      const [bin, suffix] = declaration;
       const expected = `${process.env.HOME}${suffix}`;
-      if (path.basename(a[0]) !== bin || !fs.existsSync(expected) || !fs.existsSync(a[1])) return false;
+      if (a.length !== 2 || path.basename(a[0]) !== bin || !fs.existsSync(expected) || !fs.existsSync(a[1])) return false;
       return fs.realpathSync(a[1]) === fs.realpathSync(expected);
     });
     requireProof(mcp, 'active_or_unknown_descendant', 'protected');

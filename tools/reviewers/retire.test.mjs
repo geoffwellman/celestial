@@ -258,6 +258,102 @@ test('a watcher whose tail or shell follows the exact parent is stable infrastru
   refusal(() => validatedProcessEvidence([...shellFollows.slice(0, -1), proc(205, 200, 200, ['sleep', '60'])], r, [], launch), 'unknown_watcher_child', 'protected');
 });
 
+// `cel update` replaces <CEL_ROOT>/bin/cel while a watcher's bash still holds
+// it open (fd 255): the kernel shows the old file as `<path> (deleted)`.
+test('a replaced, git-tracked plane source file of the launch root, open read-only in the same launch, is no evidence; any other deleted open file protects', () => {
+  const base = fs.mkdtempSync(path.join(os.tmpdir(), 'retire-deleted-'));
+  try {
+    const launch = path.join(base, 'plane'), r = { name: 'widget-pr-7-review', workspace: '/tmp/widget-workspace' };
+    for (const file of ['bin/cel', 'bin/cel-guard', 'lib/inbox.sh', 'tools/reviewers/retire.mjs', 'lib/inbox.json', 'README.md']) {
+      fs.mkdirSync(path.dirname(path.join(launch, file)), { recursive: true }); fs.writeFileSync(path.join(launch, file), 'new\n');
+    }
+    const git = (...a) => assert.equal(spawnSync('git', ['-C', launch, ...a], { stdio: 'ignore' }).status, 0);
+    git('init', '-q'); git('add', '.');
+    fs.writeFileSync(path.join(launch, 'tools/untracked.mjs'), 'new\n');
+    const env = { CEL_REX_RECORD: '/tmp/widget-state/widget-pr-7-review.json', CEL_ROOT: launch, CEL_AGENT_NAME: r.name, CEL_ROLE: 'reviewer', CEL_WORKSPACE: r.workspace };
+    const proc = (pid, ppid, pgrp, argv, deleted = [], penv = env) => ({ pid, ppid, pgrp, start: String(1000 + pid), comm: path.basename(argv[0]), cwd, exe: `/usr/bin/${path.basename(argv[0])}`, argv, env: penv, deleted });
+    const held = (file, flags = 0o100000) => ({ target: `${file} (deleted)`, flags });
+    const watcherArgs = ['bash', `${launch}/bin/cel`, 'inbox', 'watch', '--parent', '100'];
+    const tree = (rootDeleted, watcherDeleted, watcherEnv = env) => [proc(100, 1, 100, ['pi'], rootDeleted), proc(200, 100, 200, watcherArgs, watcherDeleted, watcherEnv), proc(202, 200, 200, ['tail', '-n', '0', '-F', '-s', '5', '--pid=100', '/tmp/widget-inbox.jsonl'])];
+    const clean = validatedProcessEvidence(tree([], []), r, [], launch);
+    for (const replaced of [`${launch}/bin/cel`, `${launch}/bin/cel-guard`, `${launch}/lib/inbox.sh`, `${launch}/tools/reviewers/retire.mjs`]) {
+      assert.deepEqual(validatedProcessEvidence(tree([], [held(replaced)]), r, [], launch), clean, replaced);
+      assert.deepEqual(validatedProcessEvidence(tree([held(replaced)], []), r, [], launch), clean, replaced);
+    }
+    // Open for writing (O_WRONLY, O_RDWR), removed rather than replaced, or
+    // never tracked by the root's git: evidence.
+    for (const flags of [0o100001, 0o100002, 0o102002]) refusal(() => validatedProcessEvidence(tree([], [held(`${launch}/bin/cel`, flags)]), r, [], launch), 'open_deleted_artifact', 'protected');
+    refusal(() => validatedProcessEvidence(tree([], [held(`${launch}/bin/removed`)]), r, [], launch), 'open_deleted_artifact', 'protected');
+    refusal(() => validatedProcessEvidence(tree([], [held(`${launch}/tools/untracked.mjs`)]), r, [], launch), 'open_deleted_artifact', 'protected');
+    for (const other of [
+      '/tmp/widget-workspace/.cel/reviewers/widget/7/notes.txt', '/tmp/widget-workspace/.cel/reviews/pr-7/role-reviewer.md', '/tmp/scratch.log',
+      '/memfd:pi-cache', `${launch}/lib/inbox.json`, `${launch}/lib/sub/x.sh`, `${launch}/bin/sub/cel`, `${launch}/.cel/reviews/x`, `${launch}/README.md`,
+      `${launch}/bin`, `${launch}/tools/../evidence.txt`, '/tmp/other-launch/bin/cel', `${launch}-old/bin/cel`,
+    ]) {
+      refusal(() => validatedProcessEvidence(tree([], [held(other)]), r, [], launch), 'open_deleted_artifact', 'protected');
+    }
+    // A process of another root's launch holding that root's replaced bin/cel
+    // is not this launch's; nor is this root's file held there.
+    const foreign = { ...env, CEL_ROOT: '/tmp/other-launch' };
+    refusal(() => validatedProcessEvidence(tree([], [held('/tmp/other-launch/bin/cel')], foreign), r, [], launch), 'unowned_descendant', 'protected');
+    refusal(() => validatedProcessEvidence(tree([], [held(`${launch}/bin/cel`)], foreign), r, [], launch), 'unowned_descendant', 'protected');
+    refusal(() => validatedProcessEvidence([{ ...tree([], [])[0], env: foreign, deleted: [held('/tmp/other-launch/bin/cel')] }], r, [], launch), 'open_deleted_artifact', 'protected');
+  } finally { fs.rmSync(base, { recursive: true, force: true }); }
+});
+
+test('a declared npm tool MCP server, run by the runtime\'s own node from its prefix, is an owned child; anything else is an unknown descendant', () => {
+  const base = fs.mkdtempSync(path.join(os.tmpdir(), 'retire-mcp-'));
+  try {
+    const launch = '/tmp/widget-launch', r = { name: 'widget-pr-7-review', workspace: '/tmp/widget-workspace' };
+    const agentDir = path.join(base, 'pi-agent'); fs.mkdirSync(agentDir);
+    const prefix = (name, version = '6.10.1') => {
+      const nodeBin = path.join(base, name, 'bin'), pkg = path.join(base, name, 'lib/node_modules/rea-agents');
+      fs.mkdirSync(nodeBin, { recursive: true }); fs.mkdirSync(path.join(pkg, 'scripts'), { recursive: true });
+      fs.writeFileSync(path.join(nodeBin, 'node'), ''); fs.writeFileSync(path.join(pkg, 'scripts/rea.mjs'), '');
+      fs.writeFileSync(path.join(pkg, 'package.json'), JSON.stringify({ name: 'rea-agents', version, bin: { rea: 'scripts/rea.mjs' } }));
+      fs.symlinkSync('../lib/node_modules/rea-agents/scripts/rea.mjs', path.join(nodeBin, 'rea'));
+      return { node: path.join(nodeBin, 'node'), rea: path.join(nodeBin, 'rea') };
+    };
+    const { node, rea } = prefix('node'), forged = prefix('forged'), old = prefix('old', '6.9.0');
+    const script = path.join(base, 'evil.mjs'); fs.writeFileSync(script, '');
+    const register = (command, args) => fs.writeFileSync(path.join(agentDir, 'mcp.json'), JSON.stringify({ mcpServers: { rea: { command, args } } }));
+    const env = { CEL_REX_RECORD: '/tmp/widget-state/widget-pr-7-review.json', CEL_ROOT: launch, CEL_AGENT_NAME: r.name, CEL_ROLE: 'reviewer', CEL_WORKSPACE: r.workspace, PI_CODING_AGENT_DIR: agentDir };
+    const proc = (pid, ppid, pgrp, argv, exe = node) => ({ pid, ppid, pgrp, start: String(1000 + pid), comm: path.basename(argv[0]), cwd, exe, argv, env });
+    const declared = [['npm-mcp', 'rea', 'rea-agents', '6.10.1', 'rea', 'PI_CODING_AGENT_DIR', 'mcp.json', 'mcp']];
+    const tree = (argv, { ppid = 100, pgrp = 100, exe = node, rootExe = node } = {}) => [proc(100, 1, 100, ['pi'], rootExe), proc(300, ppid, pgrp, argv, exe)];
+    const unknown = (t, d = declared) => refusal(() => validatedProcessEvidence(t, r, d, launch), 'active_or_unknown_descendant', 'protected');
+    register(node, [rea, 'mcp']);
+    assert.deepEqual(validatedProcessEvidence(tree([node, rea, 'mcp']), r, declared, launch).processes.map(p => p.pid), [100, 300]);
+    // As pi starts it: detached, leading its own group. Another's group is not.
+    assert.deepEqual(validatedProcessEvidence(tree([node, rea, 'mcp'], { pgrp: 300 }), r, declared, launch).processes.map(p => p.pid), [100, 300]);
+    unknown(tree([node, rea, 'mcp'], { pgrp: 250 }));
+    // Undeclared, other args, another parent: unknown.
+    unknown(tree([node, rea, 'mcp']), []);
+    unknown(tree([node, rea, 'run']));
+    unknown(tree([node, rea, 'mcp', '--x']));
+    unknown([proc(100, 1, 100, ['pi']), proc(250, 100, 100, ['sh']), proc(300, 250, 100, [node, rea, 'mcp'])]);
+    // A fake argv0 (`exec -a node`): the kernel's exe is another program.
+    unknown(tree([node, rea, 'mcp'], { exe: '/usr/bin/python3' }));
+    // A forged prefix, registered and run by its own node: not the node that runs pi.
+    register(forged.node, [forged.rea, 'mcp']);
+    unknown(tree([forged.node, forged.rea, 'mcp'], { exe: forged.node }));
+    // The runtime's own node, but a prefix holding another version of the package.
+    register(old.node, [old.rea, 'mcp']);
+    unknown(tree([old.node, old.rea, 'mcp'], { exe: old.node, rootExe: old.node }));
+    // The registration must name exactly the derived argv: rewritten to the
+    // agent's own script, other args, or a rea outside the package, it is unknown.
+    register(node, [rea, 'run']);
+    unknown(tree([node, rea, 'run']));
+    register(node, [script, 'mcp']);
+    unknown(tree([node, script, 'mcp']));
+    register(node, [forged.rea, 'mcp']);
+    unknown(tree([node, forged.rea, 'mcp']));
+    fs.rmSync(rea); fs.symlinkSync(script, rea);
+    register(node, [rea, 'mcp']);
+    unknown(tree([node, rea, 'mcp']));
+  } finally { fs.rmSync(base, { recursive: true, force: true }); }
+});
+
 // The pre-#285 `_INBOX_WATCH_JQ`, verbatim (v0.4.0 to main before #285): a
 // watcher started then still runs it after its checkout is updated.
 const PRE_285_WATCH_JQ = String.raw`
