@@ -604,6 +604,37 @@ test_gc_rex_protected_or_dry_retirement_is_not_a_failed_attempt() {
   _rr_cleanup
 }
 
+# A PROTECTED REVIEWER IS NEVER SILENT. gc names why it kept it - in its log,
+# in its summary line, and in the state cel doctor reads - so a reason that
+# never clears (a reviewer kept for good) is seen. `cel solo land`'s protected
+# attempt records its reason the same way.
+test_gc_rex_protected_retirement_reports_its_reason_in_summary_and_doctor() {
+  _rr_fixture
+  cmd_inbox() { printf '%s\n' "$*" >> "$RR_T/mail"; }
+  _rr_set '.mail=1'
+  local reviewers_protected=() out
+  _rr_gc; _rr_kept || return
+  assert_contains "$(cat "$RR_T/gc.out")" "kept the native reviewer for widget#71: pending_reviewer_mail" || return
+  assert_eq "${reviewers_protected[*]}" 'widget#71: pending_reviewer_mail' || return
+  assert_eq "$(_gc_reviewers_protected_fragment)" ', 1 reviewer kept (widget#71: pending_reviewer_mail)' || return
+  assert_eq "$(jq -r --arg k "$(_rr_key)" '.[$k] | [.status, .reason] | join(" ")' "$CEL_GC_RETIRE_STATE")" 'protected pending_reviewer_mail' || return
+  assert_eq "$(_rr_attempts)" 0 || return
+  out="$(gc_doctor_reviewer_lines)"
+  assert_contains "$out" "Rex reviewer $RR_ALIAS for widget#71 kept since" || return
+  assert_contains "$out" 'pending_reviewer_mail' || return
+  [ ! -s "$RR_T/mail" ] || return 1
+  # land's protected attempt keeps its reason too
+  rm -f "$CEL_GC_RETIRE_STATE"
+  cel_agent_list() { _rr_agents; }
+  _solo_land_retire_reviewer "$RR_WS" widget 71 >/dev/null 2>&1
+  assert_eq "$(jq -r --arg k "$(_rr_key)" '.[$k].reason' "$CEL_GC_RETIRE_STATE")" pending_reviewer_mail || return
+  # retired: nothing left to report
+  _rr_set '.mail=0'
+  _rr_gc; _rr_exited || return
+  assert_eq "$(gc_doctor_reviewer_lines)" '' || return
+  _rr_cleanup
+}
+
 # `cel solo land`'s own attempt is the first of the count gc carries on, and
 # its warning says what gc will do - retry every tick, and tell the product.
 test_solo_land_unknown_retirement_starts_the_count_gc_continues() {

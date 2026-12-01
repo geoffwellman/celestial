@@ -118,6 +118,9 @@ cel - the celestial plane
                                 (workspace default: session_backend: herdr)
   cel sessions rex-upgrade [--check]  upgrade rex once every Rex agent is idle,
                                 then resume them (the steward runs it every 30m)
+  cel sessions owed [--drop <name>]  the Rex agents the steward could not resume
+                                after a Rex restart and keeps retrying; --drop
+                                cancels one that is meant to stay down
   cel sessions retire-reviewer <repo>#<pr> [--focus f | --qa f] [--workspace w] [--dry-run]
                                 retire a PR's reviewer (or its --focus/--qa
                                 extra) and drop its registry row; a QA agent's

@@ -25,6 +25,7 @@ rex_reviewer_retire() ( # repo pr pane agent dry [repodir]
     forge="$(printf '%s' "$desc" | jq -er '.provider | select(. == "github" or . == "forgejo")' 2>/dev/null)" || resolved=0
     slug="$(printf '%s' "$desc" | jq -er '"\(.owner | strings)/\(.repo | strings)"' 2>/dev/null)" || resolved=0
     helpers="$(agent_owned_children pi 2>/dev/null)" || resolved=0
+    helpers="$helpers${helpers:+$'\n'}$(agent_owned_npm_mcp pi 2>/dev/null)" || resolved=0
     if declare -F ws_github_user >/dev/null; then user="$(ws_github_user "$workspace" 2>/dev/null)" || resolved=0; fi
     [ "$resolved" -eq 1 ] || slug="" forge=""
   fi

@@ -1562,12 +1562,8 @@ _run_rex_relaunch() {
 # is a directory, not a name (see _run_live_agent_in_cwd) - so an
 # orchestrator that died can be brought back into its own conversation.
 # Each entry is {session, runtime}: only the runtime that wrote a session can
-# resume it. Older entries are a bare session string.
-_run_sessions_file() {
-  if [ -n "${CEL_ORCH_SESSIONS:-}" ]; then printf '%s' "$CEL_ORCH_SESSIONS"
-  elif [ -n "${CEL_TESTING:-}" ]; then printf '%s' "${TMPDIR:-/tmp}/cel-orch-sessions.json"
-  else printf '%s' "${XDG_STATE_HOME:-$HOME/.local/state}/cel/orch-sessions.json"; fi
-}
+# resume it. Older entries are a bare session string. Its path:
+# _run_sessions_file (lib/rex.sh, which the herdr check reads it through).
 
 _run_sessions_record() ( # <cwd> <session> [runtime]; lock the whole shared map update
   local f tmp cur fd
@@ -1910,14 +1906,32 @@ _run_cmdline() { # <pid> -> argv, one per line
   tr '\0' '\n' < "$(_run_proc_root)/$1/cmdline" 2>/dev/null || true
 }
 
-# The runtimes that resume a session, by the basename of argv[0] or (for a
-# script run by node/bun) argv[1].
-_run_is_agent_argv() { # <cmdline-file>
-  local -a v=() ; local a n
+# The runtimes that resume a session: cel_agent_argv_name (lib/rex.sh).
+_run_is_agent_argv() { cel_agent_argv_name "$1" >/dev/null; } # <cmdline-file>
+
+# A CONTINUE: a runtime whose -c / --continue resumes the directory's newest
+# session (every agent runtime but codex, whose -c is --config, and agy),
+# passing it as an option - before `--` and before the first positional. A
+# word right after an option is taken for that option's value, not a
+# positional (`--model x -c` continues; `opencode run -c` does not), so a
+# boolean option followed by a prompt over-counts - the safe direction: a
+# resume refused by name, never a second writer admitted.
+_run_is_continue_argv() { # <cmdline-file>
+  local -a v=() ; local n i start=1 a prev=""
+  n="$(cel_agent_argv_name "$1")" || return 1
+  case "$n" in codex|agy) return 1 ;; esac
   mapfile -d '' -t v < "$1" 2>/dev/null || return 1
-  for a in "${v[0]:-}" "${v[1]:-}"; do
-    n="${a##*/}"; n="${n%% *}"
-    case "$n" in omp|pi|claude|codex|opencode|agy|omp.*|pi.*|cli.js|cli.mjs) return 0 ;; esac
+  # a script node or bun runs takes its options after the script
+  a="${v[0]##*/}"; [ "${a%% *}" = "$n" ] || start=2
+  for ((i = start; i < ${#v[@]}; i++)); do
+    a="${v[i]}"
+    case "$a" in
+      --) return 1 ;;
+      -c|--continue) return 0 ;;
+      -*) ;;
+      *) case "$prev" in -*=*|'') return 1 ;; -*) ;; *) return 1 ;; esac ;;
+    esac
+    prev="$a"
   done
   return 1
 }
@@ -1926,8 +1940,16 @@ _run_is_agent_argv() { # <cmdline-file>
 # pane's session, but /proc can: every live agent whose argv says `--resume
 # <file>` (or `--resume=`, `--session`, agy's `--conversation`), with the
 # pane it stands in (HERDR_PANE_ID from its environ; `-` when it has none).
+# A CONTINUE NAMES ITS SESSION BY ITS DIRECTORY. `claude -c` (omp, pi and
+# opencode's -c/--continue alike) takes the newest conversation of the
+# directory it starts in - in an agent's own directory, the session recorded
+# for it. On 30 Nov 2026 a `claude -c` typed into a shell Rex had restored in
+# a lane's old session went on that lane's conversation, invisible here, and
+# the lane's own resume started a second writer beside it; it now holds the
+# directory's recorded session. One in a directory with none recorded is
+# unattributable and is not counted (run_lane_duplicates still names it).
 run_session_resumers() { # -> native session<TAB>pid<TAB>pane, one per live holder
-  local d pid prev a sess pane item f anc hops held
+  local d pid prev a sess pane item f anc hops held cont
   local -A managed=() managed_pane=() cand=() cand_pane=()
   # Native hooks know the current conversation even when a runtime rewrites
   # argv, or Claude clears to a new UUID after its original --resume.
@@ -1945,17 +1967,21 @@ run_session_resumers() { # -> native session<TAB>pid<TAB>pane, one per live hold
     pid="${d##*/}"
     [ -z "${managed[$pid]:-}" ] || continue
     [ -r "$d/cmdline" ] || continue
-    sess="" prev=""
+    sess="" prev="" cont=0
     while IFS= read -r -d '' a; do
       case "$a" in
         --resume=*) sess="${a#--resume=}" ;;
         --session=*) sess="${a#--session=}" ;;
         --conversation=*) sess="${a#--conversation=}" ;;
+        -c|--continue) cont=1 ;;
         *) { [ "$prev" = --resume ] || [ "$prev" = --session ] || [ "$prev" = --conversation ]; } && sess="$a" ;;
       esac
       [ -n "$sess" ] && break
       prev="$a"
     done < "$d/cmdline" 2>/dev/null
+    if [ -z "$sess" ] && [ "$cont" = 1 ] && [ -O "$d/cmdline" ] && _run_is_continue_argv "$d/cmdline"; then
+      sess="$(_run_sessions_last "$(readlink "$d/cwd" 2>/dev/null)")"
+    fi
     [ -n "$sess" ] || continue
     # an AGENT resuming it, owned by this user - not a grep or an editor that
     # merely has the path in its argv
@@ -1985,6 +2011,59 @@ run_session_resumers() { # -> native session<TAB>pid<TAB>pane, one per live hold
       hops=$((hops+1))
     done
     [ -n "$held" ] || printf '%s\t%s\t%s\n' "$sess" "$pid" "${cand_pane[$pid]}"
+  done
+  return 0
+}
+
+# TWO RUNTIMES FOR ONE AGENT. A live managed Rex launch is the one runtime of
+# its directory: any other agent runtime of this user standing there - not a
+# managed launch itself, nothing under one - is a second copy the plane did not
+# start, acting on the same work (and, for a continue or a resume, the same
+# conversation). On 30 Nov 2026 `claude -c`, typed into the shell Rex had
+# restored in a lane's old session, ran for hours beside the lane's registered
+# runtime. One row per copy (its own children are that copy):
+#   agent<TAB>directory<TAB>registered pid<TAB>other pid<TAB>other pane|-<TAB>other argv (120 chars)
+# rc 1 when a receipt is unreadable. Herdr agents carry no runtime pid in the
+# roster, so only Rex launches are checked.
+run_lane_duplicates() {
+  local f pid cwd d c anc hops top item pane rs rb
+  local -A owner=() managed=() cand=()
+  for f in "$(_rex_state)"/*.json; do
+    [ -f "$f" ] || continue
+    _rex_receipt_valid "$f" || return 1
+    _rex_live "$f" || continue
+    pid="$(jq -r .pid "$f")"; cwd="$(jq -r '.cwd // empty' "$f")"
+    managed[$pid]=1
+    [ -z "$cwd" ] || [ -n "${owner[$cwd]:-}" ] || owner[$cwd]="$(jq -r .name "$f")"$'\t'"$pid"
+  done
+  [ "${#owner[@]}" -gt 0 ] || return 0
+  for d in "$(_run_proc_root)"/[0-9]*; do
+    pid="${d##*/}"
+    [ -z "${managed[$pid]:-}" ] || continue
+    [ -O "$d/cmdline" ] || continue
+    c="$(readlink "$d/cwd" 2>/dev/null)" || continue
+    [ -n "${owner[$c]:-}" ] || continue
+    _run_is_agent_argv "$d/cmdline" || continue
+    cand[$pid]="$c"
+  done
+  for pid in "${!cand[@]}"; do
+    anc="$pid" hops=0 top=1
+    while _run_ppid "$anc"; anc="$_RUN_PPID"; [ -n "$anc" ] && [ "$anc" -gt 1 ] 2>/dev/null && [ "$hops" -lt 64 ]; do
+      if [ -n "${managed[$anc]:-}" ] || [ -n "${cand[$anc]:-}" ]; then top=0; break; fi
+      hops=$((hops+1))
+    done
+    [ "$top" = 1 ] || continue
+    d="$(_run_proc_root)/$pid" pane="-" rs="" rb=""
+    while IFS= read -r -d '' item; do
+      case "$item" in
+        HERDR_PANE_ID=*) pane="${item#*=}" ;;
+        REX_SESSION=*) rs="${item#*=}" ;;
+        REX_BLOCK=*) rb="${item#*=}" ;;
+      esac
+    done < "$d/environ" 2>/dev/null
+    [ -z "$rs" ] || [ -z "$rb" ] || pane="rex/$rs/$rb"
+    printf '%s\t%s\t%s\t%s\t%s\t%s\n' "${owner[${cand[$pid]}]%%$'\t'*}" "${cand[$pid]}" "${owner[${cand[$pid]}]#*$'\t'}" "$pid" \
+      "$pane" "$(tr '\0\t\n' '   ' < "$d/cmdline" 2>/dev/null | sed 's/ *$//' | cut -c1-120)"
   done
   return 0
 }
@@ -2522,6 +2601,10 @@ member_retire() { # <wsdir> <feature> <alias> [--keep]
   [ -n "$alias" ] && [ "$(cel_alias_norm "$alias")" = "$alias" ] || { _mr_refuse "'$alias' is not an agent alias"; return 1; }
   dir="$(run_team_dir "$wsdir" "$feature")"
   [ -d "$dir" ] || { _mr_refuse "no team directory $dir"; return 1; }
+  # Retiring a member cancels a resume still owed to it (only an operator's
+  # door does: lib/rex.sh rex_owed_cancel).
+  [ ! -f "$(_rex_owed_dir)/$alias.tsv" ] || rex_owed_cancel "$alias" \
+    || c_warn "could not cancel the resume owed to $alias - cel sessions owed --drop $alias"
   roster="$(cel_agent_list 2>/dev/null)" && printf '%s' "$roster" | jq -e '.result.agents | type == "array"' >/dev/null 2>&1 \
     || { _mr_refuse "the live agent inventory is unreadable, so which pane is $alias is unknown"; return 1; }
   rows="$(printf '%s' "$roster" | jq -c --arg a "$alias" '[.result.agents[] | select(.name == $a)]')"

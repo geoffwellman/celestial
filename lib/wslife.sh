@@ -272,6 +272,14 @@ $held"
       || { c_warn "could not stop Rex agent $agent ($pane) - workspace teardown incomplete"; return 1; }
     _wslife_say "agent $agent" "closed ($pane)"
   done < <(printf '%s' "$agents" | jq -r '.[] | [.pane_id, .name] | @tsv')
+  # Down means down: none of this workspace's agents is resumed after it.
+  local owed
+  owed="$(rex_owed_names_in "$wsdir")"
+  if [ -n "$owed" ]; then
+    # shellcheck disable=SC2086 # names are [A-Za-z0-9._-]
+    if rex_owed_cancel $owed; then _wslife_say "owed resumes" "cancelled ($(printf '%s' "$owed" | tr '\n' ' ' | sed 's/ $//'))"
+    else c_warn "could not cancel the owed resumes of $(printf '%s' "$owed" | tr '\n' ' ')- a steward pass holds the Rex generation lock; cel sessions owed --drop <name>"; fi
+  fi
 
   local list p alias id closed=0
   list="$(_wslife_ws_json)"
