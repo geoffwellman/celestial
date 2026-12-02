@@ -104,11 +104,30 @@ test_daytona_image_agent_creates_boot_it_and_jobs_do_not() {
   _cel sandbox create --provider daytona --owner alice --purpose job >"$T/out" 2>"$T/err" || { echo "job create failed: $(cat "$T/err")"; return 1; }
   pid="$(jq -r .provider_id "$T/out")"
   assert_eq "$(jq -r 'has("image")' "$D/create-$pid.json")" false || { echo "a job create named an image"; return 1; }
-  # --image, then CEL_SANDBOX_DAYTONA_IMAGE, come before the registered one.
-  _cel sandbox create --provider daytona --owner alice --purpose agent --image my-own >"$T/out" 2>"$T/err" || { echo "create --image failed: $(cat "$T/err")"; return 1; }
-  assert_eq "$(jq -r .image "$D/create-$(jq -r .provider_id "$T/out").json")" my-own || return 1
+  rm -rf "$T"
+}
+
+test_daytona_image_order_is_flag_then_env_then_pushed() {
+  _di || return 1
+  local name out
+  _cel sandbox image push --provider daytona >"$T/out" 2>"$T/err" || { echo "push failed: $(cat "$T/err")"; return 1; }
+  name="$(jq -r .name "$T/out")"
+  [ -n "$name" ] && [ "$name" != null ] || { echo "push named no image"; return 1; }
+  # CEL_SANDBOX_DAYTONA_IMAGE beats the pushed image (the state file).
   out="$(CEL_SANDBOX_DAYTONA_IMAGE=from-env "$CEL_ROOT/bin/cel" sandbox create --provider daytona --owner alice --purpose agent 2>&1)" \
     || { echo "create with CEL_SANDBOX_DAYTONA_IMAGE failed: $out"; return 1; }
+  assert_eq "$(jq -r .image "$D/create-$(jq -r .provider_id <<<"$out").json")" from-env || return 1
+  # --image beats CEL_SANDBOX_DAYTONA_IMAGE.
+  out="$(CEL_SANDBOX_DAYTONA_IMAGE=from-env "$CEL_ROOT/bin/cel" sandbox create --provider daytona --owner alice --purpose agent --image my-own 2>&1)" \
+    || { echo "create with --image and CEL_SANDBOX_DAYTONA_IMAGE failed: $out"; return 1; }
+  assert_eq "$(jq -r .image "$D/create-$(jq -r .provider_id <<<"$out").json")" my-own || return 1
+  # --image beats the pushed image.
+  out="$(_cel sandbox create --provider daytona --owner alice --purpose agent --image my-own 2>&1)" || { echo "create --image failed: $out"; return 1; }
+  assert_eq "$(jq -r .image "$D/create-$(jq -r .provider_id <<<"$out").json")" my-own || return 1
+  # A job names whatever env names, as before.
+  out="$(CEL_SANDBOX_DAYTONA_IMAGE=from-env "$CEL_ROOT/bin/cel" sandbox create --provider daytona --owner alice --purpose job 2>&1)" \
+    || { echo "job create with CEL_SANDBOX_DAYTONA_IMAGE failed: $out"; return 1; }
+  assert_eq "$(jq -r .image "$D/create-$(jq -r .provider_id <<<"$out").json")" from-env || return 1
   rm -rf "$T"
 }
 
@@ -148,6 +167,85 @@ test_daytona_image_build_failure_is_reported_clearly() {
   rm -rf "$T"
 }
 
+_push_root() { # <Dockerfile text> [push args...] - push a Dockerfile from a root of its own; output in $T/out, rc in RC
+  local text="$1"; shift
+  mkdir -p "$T/root/docker/sandbox-base"
+  printf '%s' "$text" >"$T/root/docker/sandbox-base/Dockerfile"
+  RC=0
+  CEL_ROOT="$T/root" "$XDG_DATA_HOME/cel/bin/current/cel" sandbox image push --provider daytona "$@" >"$T/out" 2>&1 || RC=$?
+}
+
+test_daytona_image_an_error_or_unknown_status_is_refused_at_once() {
+  _di || return 1
+  local st t0 t1 name
+  for st in error quarantined; do
+    printf '%s\n' "$st" >"$D/build-end"
+    : >"$D/requests.log"
+    t0="$(date +%s)"
+    _push_root "FROM scratch
+LABEL status=$st
+" --timeout 20
+    t1="$(date +%s)"
+    name="cel-agent-$(sha256sum "$T/root/docker/sandbox-base/Dockerfile" | cut -d' ' -f1)"
+    assert_eq "$RC" 1 || { echo "status $st was not refused: $(cat "$T/out")"; return 1; }
+    [ $(( t1 - t0 )) -le 8 ] || { echo "status $st was waited on for $(( t1 - t0 ))s"; return 1; }
+    assert_contains "$(cat "$T/out")" "daytona image $name is $st" || return 1
+    assert_contains "$(cat "$T/out")" "daytona image delete $name" || return 1
+    assert_contains "$(cat "$T/out")" "push again" || return 1
+    [ ! -e "$SB/daytona-agent-image.json" ] || { echo "status $st was remembered"; return 1; }
+    # Found that way on a later push: refused at once too, nothing built.
+    : >"$D/requests.log"
+    _push_root "FROM scratch
+LABEL status=$st
+" --timeout 20
+    assert_eq "$RC" 1 || return 1
+    assert_eq "$(_builds)" 0 || return 1
+  done
+  rm -rf "$T"
+}
+
+test_daytona_image_a_dockerfile_needing_host_files_is_refused() {
+  _di || return 1
+  local df
+  for df in 'FROM debian:bookworm-slim
+COPY tools/thing /usr/local/bin/thing
+' 'FROM debian:bookworm-slim
+add https://example.com/x.tgz /tmp/
+' 'FROM debian:bookworm-slim AS base
+RUN true \
+ && true
+copy \
+  --chown=1000 ./x /x
+' 'FROM debian:bookworm-slim
+COPY --from=builder /x /x
+'; do
+    : >"$D/requests.log"
+    _push_root "$df"
+    assert_eq "$RC" 1 || { echo "pushed a Dockerfile needing host files:"; printf '%s\n' "$df"; return 1; }
+    assert_contains "$(cat "$T/out")" "copies files from this host" || return 1
+    assert_eq "$(_calls 'true')" 0 || { echo "Daytona was asked anyway"; return 1; }
+  done
+  # A COPY from an earlier stage, or from an image, is fine.
+  _push_root 'FROM node:22 AS node
+FROM debian:bookworm-slim
+COPY --from=node /usr/local/bin/node /usr/local/bin/node
+COPY --from=busybox:1 /bin/busybox /bin/busybox
+'
+  assert_eq "$RC" 0 || { echo "a stage COPY was refused: $(cat "$T/out")"; return 1; }
+  rm -rf "$T"
+}
+
+test_daytona_image_a_key_without_image_permissions_is_named() {
+  _di || return 1
+  local out rc=0
+  : >"$D/no-image-scope"
+  out="$(_cel sandbox image push --provider daytona 2>&1)" || rc=$?
+  assert_eq "$rc" 1 || return 1
+  assert_contains "$out" "the Daytona API key lacks the image permissions (read:images and write:images)" || return 1
+  case "$out" in *403*) echo "a bare 403 reached the owner: $out"; return 1 ;; esac
+  rm -rf "$T"
+}
+
 test_daytona_image_push_retries_and_ends_at_its_timeout() {
   _di || return 1
   local rc=0 out t0 t1
@@ -167,5 +265,12 @@ test_daytona_image_push_retries_and_ends_at_its_timeout() {
   [ $(( t1 - t0 )) -le 15 ] || { echo "a 3s push took $(( t1 - t0 ))s"; return 1; }
   assert_contains "$out" "still building" || return 1
   assert_contains "$out" "push again" || return 1
+  # The build finishes later: the next push waits for it, builds nothing, and
+  # says reused.
+  rm "$D/build-hang"
+  CEL_ROOT="$T/root" "$XDG_DATA_HOME/cel/bin/current/cel" sandbox image push --provider daytona >"$T/out" 2>"$T/err" \
+    || { echo "the push after the build finished failed: $(cat "$T/err")"; return 1; }
+  jq -e '.reused == true and .status == "ready"' "$T/out" >/dev/null || { echo "push printed:"; cat "$T/out"; return 1; }
+  assert_eq "$(_builds)" 2 || { echo "an image in progress was built again"; return 1; }
   rm -rf "$T"
 }

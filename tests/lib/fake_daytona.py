@@ -34,7 +34,10 @@ https://www.daytona.com/docs/api/daytona/images.md: POST /images with a JSON
 202 with the image's id; GET /images/<id or name> reads it, and each read
 moves it one step, pending -> building -> ready. A build started while
 <state dir>/build-fail exists ends `failed` with that file's text as its
-`error`; one started while <state dir>/build-hang exists stays `building`.
+`error`; one started while <state dir>/build-end exists ends in the status
+that file names; one stays `building` while <state dir>/build-hang exists.
+While <state dir>/no-image-scope exists, every image route answers 403, as
+for a key without read:images and write:images.
 """
 import base64
 import http.server
@@ -238,6 +241,8 @@ class H(http.server.BaseHTTPRequestHandler):
         return self.error(404, "NOT_FOUND", "no such route in the fake")
 
     def images(self, method, parts, q, raw):
+        if os.path.exists(os.path.join(STATE, "no-image-scope")):
+            return self.error(403, "FORBIDDEN", "the caller does not have access to this operation")
         if parts == ["images"] and method == "POST":
             body = json.loads(raw)
             name, df = body.get("name"), body.get("dockerfile")
@@ -252,6 +257,7 @@ class H(http.server.BaseHTTPRequestHandler):
                 iid = "img_" + "".join(random.choice("abcdefghjkmnpqrstuvwxyz23456789") for _ in range(16))
                 img = fixture("image.json")
                 fail = os.path.join(STATE, "build-fail")
+                end = os.path.join(STATE, "build-end")
                 img.update({
                     "id": iid, "name": name, "anonymous": False, "status": "pending", "error": None,
                     "bytes": None, "layer_count": None, "class": "linux", "origin": "dockerfile",
@@ -261,7 +267,7 @@ class H(http.server.BaseHTTPRequestHandler):
                     "region_ids": [body.get("region_id") or "us"], "created_at": now_iso(), "updated_at": now_iso(),
                     "dockerfile": df,
                     "fail": open(fail).read().strip() if os.path.exists(fail) else None,
-                    "hang": os.path.exists(os.path.join(STATE, "build-hang")),
+                    "end": open(end).read().strip() if os.path.exists(end) else "ready",
                 })
                 IMAGES[iid] = img
                 with open(os.path.join(STATE, "image-%s.json" % iid), "w") as f:
@@ -273,16 +279,17 @@ class H(http.server.BaseHTTPRequestHandler):
             img = IMAGES.get(parts[1]) or next((i for i in IMAGES.values() if i["name"] == parts[1]), None)
             if img is None:
                 return self.error(404, "IMAGE_NOT_FOUND", "image not found")
+            hang = os.path.exists(os.path.join(STATE, "build-hang"))
             with LOCK:
                 if img["status"] == "pending":
                     img["status"] = "building"
-                elif img["status"] == "building" and not img["hang"]:
+                elif img["status"] == "building" and not hang:
                     img.update({"status": "failed", "error": img["fail"]} if img["fail"] else
-                               {"status": "ready", "bytes": 1 << 30, "layer_count": 9})
+                               {"status": img["end"], "bytes": 1 << 30, "layer_count": 9})
                 img["updated_at"] = now_iso()
-            if q.get("wait") and img["status"] == "building" and img["hang"]:
+            if q.get("wait") and img["status"] == "building" and hang:
                 time.sleep(min(int(q.get("timeout_ms") or 30000), 1000) / 1000.0)
-            return self.reply(200, {k: v for k, v in img.items() if k not in ("dockerfile", "fail", "hang")})
+            return self.reply(200, {k: v for k, v in img.items() if k not in ("dockerfile", "fail", "end")})
         return self.error(404, "NOT_FOUND", "no such image route in the fake")
 
     def toolbox(self, method, sid, parts, q, raw):
