@@ -18,6 +18,7 @@ use std::os::unix::fs::MetadataExt;
 use std::path::Path;
 
 pub const PATH: &str = "/etc/cel/watchdog.conf";
+const PASSWD: &str = "/etc/passwd";
 
 #[derive(Debug, PartialEq)]
 pub struct Conf {
@@ -26,10 +27,32 @@ pub struct Conf {
     pub cel_root: String,
 }
 
+/// The config, read only if root's, and only if /etc/passwd agrees that
+/// `owner` has `uid`: a config naming one user and another's uid is refused.
 pub fn load(sys: &System) -> Result<Conf, String> {
     let path = sys.path(PATH);
     let text = read_trusted(&path, &sys.root, sys.euid)?;
-    parse(&text).map_err(|e| format!("{}: {e}", path.display()))
+    let conf = parse(&text).map_err(|e| format!("{}: {e}", path.display()))?;
+    let passwd = read_trusted(&sys.path(PASSWD), &sys.root, sys.euid)?;
+    check_passwd(&passwd, &conf)?;
+    Ok(conf)
+}
+
+/// `owner`'s line in /etc/passwd (name:password:uid:…) must carry `uid`.
+pub fn check_passwd(passwd: &str, conf: &Conf) -> Result<(), String> {
+    let line = passwd
+        .lines()
+        .map(|l| l.split(':').collect::<Vec<_>>())
+        .find(|f| f.first() == Some(&conf.owner.as_str()))
+        .ok_or_else(|| format!("no user {} in {PASSWD}", conf.owner))?;
+    match line.get(2).and_then(|u| u.parse::<u32>().ok()) {
+        Some(u) if u == conf.uid => Ok(()),
+        Some(u) => Err(format!(
+            "{PASSWD} gives {} uid {u}, the config says {} - refused",
+            conf.owner, conf.uid
+        )),
+        None => Err(format!("{PASSWD}: no uid for {}", conf.owner)),
+    }
 }
 
 /// Owned by root or `euid`, and not writable by group or others.
@@ -123,6 +146,7 @@ pub fn parse(text: &str) -> Result<Conf, String> {
     if !cel_root.starts_with('/')
         || cel_root.chars().any(char::is_control)
         || cel_root.split('/').any(|c| c == "..")
+        || cel_root.contains('=')
     {
         return Err(format!(
             "cel_root {cel_root:?} is not a plain absolute path"
@@ -176,9 +200,26 @@ mod tests {
             ),
             ("owner=alice\nuid=1000\ncel_root=/a/../etc\n", "dot-dot"),
             ("owner=alice\nuid=1000\ncel_root\n", "no ="),
+            ("owner=alice\nuid=1000\ncel_root=/a=b\n", "= in cel_root"),
         ] {
             assert!(parse(bad).is_err(), "accepted {why}: {bad:?}");
         }
+    }
+
+    #[test]
+    fn the_owner_and_uid_must_agree_with_passwd() {
+        let c = parse(GOOD).unwrap();
+        let pw = "root:x:0:0::/root:/bin/sh\nalice:x:1000:1000::/home/alice:/bin/bash\nbob:x:1001:1001::/home/bob:/bin/bash\n";
+        assert!(check_passwd(pw, &c).is_ok());
+        let swapped = Conf {
+            uid: 1001,
+            ..parse(GOOD).unwrap()
+        };
+        assert!(check_passwd(pw, &swapped).is_err());
+        let nobody = "root:x:0:0::/root:/bin/sh\n";
+        assert!(check_passwd(nobody, &c).is_err());
+        // a prefix of the name is not the name
+        assert!(check_passwd("alicex:x:1000:1000::/:/bin/sh\n", &c).is_err());
     }
 
     struct Tree(PathBuf);

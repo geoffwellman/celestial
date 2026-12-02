@@ -340,8 +340,8 @@ before anything runs. The binary itself is root's own build:
 
 ### Installing it
 
-Run once, from the owner's account, in a root shell (a password prompt is
-fine; `cel` asks for none itself):
+The **first** install runs from the owner's account, in a root shell (a
+password prompt is fine; `cel` asks for none itself):
 
 ```bash
 sudo "$CEL_ROOT/bin/cel" watchdog install    # CEL_ROOT: your checkout, e.g. ~/celestial
@@ -349,8 +349,7 @@ sudo "$CEL_ROOT/bin/cel" watchdog install    # CEL_ROOT: your checkout, e.g. ~/c
 
 It:
 
-1. clones the public repository over HTTPS into `/var/lib/cel/watchdog-src`
-   (later runs fetch);
+1. clones the public repository over HTTPS into `/var/lib/cel/watchdog-src`;
 2. reads the commit your checkout is on (as you, through `runuser`) and refuses
    unless that commit is on `origin/main`: root builds only reviewed commits;
 3. installs root's own Rust toolchain into `/opt/cel-rust` - rustup from the
@@ -361,13 +360,30 @@ It:
    environment, into `/var/lib/cel/watchdog-target`;
 5. installs `/usr/local/libexec/cel/cel-watchdog` (root, 0755) and writes
    `/usr/local/libexec/cel/COMMIT` (the commit and the binary's sha256), the
-   config, and the two units, each by one rename; it removes the older
-   unit-text watchdog (`cel-manager-watchdog`) if it is there.
+   config and the two units, each by one rename. It enables the new timer
+   first, and removes the older unit-text watchdog (`cel-manager-watchdog`)
+   only once the new timer is active, so a failure leaves the old one running.
+
+**The bootstrap trust anchor.** That first install runs your checkout's bash
+as root - there is nothing root-owned to run instead yet - so run it from a
+checkout you trust (one on `origin/main`, with no local changes). It is the
+only time root runs the owner's tree. Once it has completed, every later
+install runs root's own clone instead; the owner's checkout refuses and names
+it:
+
+```bash
+sudo /var/lib/cel/watchdog-src/bin/cel watchdog install [<commit>]
+```
+
+That root-owned copy fetches `origin` read-only, checks out the commit (by
+default the one your checkout is on, read as you; it must be on `origin/main`),
+re-executes itself from the freshly checked-out clone, and only then builds
+and installs as above.
 
 `cel watchdog print` shows the two units; `cel watchdog status` (the default)
-shows the same line as `cel doctor`; `sudo "$CEL_ROOT/bin/cel" watchdog
-uninstall` removes the units, the binary, the config, the clone, the build
-folder and the toolchain.
+shows the same line as `cel doctor`; `sudo /var/lib/cel/watchdog-src/bin/cel
+watchdog uninstall` removes the units, the binary, the config, the clone, the
+build folder and the toolchain.
 
 ### When to run it again
 
@@ -375,11 +391,12 @@ folder and the toolchain.
 bytes at any commit, in any folder (the suite checks this). After every build,
 `cel update` compares the sha256 of its own fresh `cel-watchdog` with the one
 in root's `COMMIT`, and prints `watchdog out of date: run sudo
-<CEL_ROOT>/bin/cel watchdog install` only when they differ - when the
-watchdog's code or the pinned compiler changed. `cel doctor` shows
+/var/lib/cel/watchdog-src/bin/cel watchdog install` only when they differ -
+when the watchdog's code or the pinned compiler changed. `cel doctor` shows
 `watchdog: <commit> sha <short>, checkout: <commit>, match: yes|no`. Until you
 rerun it, root keeps running its older copy; the tick touches only systemd and
-the `cel` command line, so that difference is safe.
+the `cel` command line, so that difference is safe. The tick also refuses a
+config whose `uid=` is not `owner=`'s uid in `/etc/passwd`.
 
 ### What it costs
 

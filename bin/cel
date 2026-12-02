@@ -415,8 +415,9 @@ cel - the celestial plane
                                 OOM-killer took it: status (the default) shows
                                 root's commit and whether it matches this
                                 checkout's build; install/uninstall run as
-                                root (sudo <CEL_ROOT>/bin/cel watchdog install);
-                                print shows the units install writes
+                                root (first: sudo <CEL_ROOT>/bin/cel watchdog
+                                install; later: sudo /var/lib/cel/watchdog-src/
+                                bin/cel watchdog install); print shows the units
   cel serve start <name> --owner <alias> --workspace <ws>
                                 [--ttl 8h] [--port N] -- <command>
   cel serve list [--json]      ledgered server memory, age, TTL (or permanent), last request

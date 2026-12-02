@@ -249,23 +249,32 @@ test_boxguard_psi_rounds_instead_of_truncating() {
 # has its log path written into it.
 _wd_fake() {
   T="$(mktemp -d)"; R="$T/root"
-  mkdir -p "$R/usr/bin" "$R/usr/sbin" "$R/etc/systemd/system" "$R/opt/cel-rust/cargo/bin" "$T/work/rust"
+  mkdir -p "$R/usr/bin" "$R/usr/sbin" "$R/etc/systemd/system" "$R/opt/cel-rust/cargo/bin" "$T/work/rust" "$T/work/bin"
   local g="git -C $T/work -c user.name=t -c user.email=t@example.invalid"
   git init -q -b main "$T/work"
   printf '[toolchain]\nchannel = "1.98.1"\n' > "$T/work/rust/rust-toolchain.toml"
+  # the repo's bin/cel: what root's clone re-execs - it records how it was run
+  cat > "$T/work/bin/cel" <<EOF
+#!/bin/bash
+echo "root-clone cel \$0 \$* sudo_user=\$SUDO_USER cwd=\$PWD" >> "$T/log"
+EOF
+  chmod 0755 "$T/work/bin/cel"
   $g add -A && $g commit -qm one
   ON_MAIN="$(git -C "$T/work" rev-parse HEAD)"
   $g checkout -q -b side && $g commit -q --allow-empty -m side
   OFF_MAIN="$(git -C "$T/work" rev-parse HEAD)"
   $g checkout -q main
   git clone -q --bare "$T/work" "$T/origin.git"
+  # per unit: enable --now makes it active (unless $T/fail-enable), disable
+  # --now makes it inactive
   cat > "$R/usr/bin/systemctl" <<EOF
 #!/bin/bash
 echo "systemctl \$*" >> "$T/log"
+u="\${@: -1}"
 case "\$*" in
-  *"enable --now"*) : > "$T/active" ;;
-  *"disable --now"*) rm -f "$T/active" ;;
-  *"is-active"*) [ -f "$T/active" ] ;;
+  *"enable --now"*) if [ -e "$T/fail-enable" ]; then echo "Failed to enable unit: \$u is masked" >&2; exit 1; fi; : > "$T/active.\$u" ;;
+  *"disable --now"*) rm -f "$T/active.\$u" ;;
+  *"is-active"*) [ -f "$T/active.\$u" ] ;;
 esac
 EOF
   cat > "$R/usr/sbin/runuser" <<EOF
@@ -313,8 +322,9 @@ test_watchdog_install_refuses_a_commit_not_on_origin_main() {
 
 test_watchdog_install_builds_root_owned_from_roots_own_clone() {
   _wd_fake
-  # the watchdog that came before: unit text only
+  # the watchdog that came before: unit text only, enabled and active
   : > "$R/etc/systemd/system/cel-manager-watchdog.timer"; : > "$R/etc/systemd/system/cel-manager-watchdog.service"
+  : > "$T/active.cel-manager-watchdog.timer"
   _wd_cmd "$ON_MAIN" install >/dev/null || { echo "install failed: $(cat "$T/log")"; return 1; }
   local me lib="$R/usr/local/libexec/cel" log sha
   me="$(id -u)"   # plays root in the fake root
@@ -339,11 +349,74 @@ test_watchdog_install_builds_root_owned_from_roots_own_clone() {
   assert_contains "$unit" "ExecStart=/usr/local/libexec/cel/cel-watchdog tick"
   case "$unit" in *"$T/work"*|*"$CEL_ROOT"*|*"$HOME"*) echo "the root unit names an owner path: $unit"; return 1;; esac
   assert_contains "$(cat "$R/etc/systemd/system/cel-watchdog.timer")" "OnUnitActiveSec=1min"
-  assert_contains "$log" "systemctl disable --now cel-manager-watchdog.timer"
   assert_contains "$log" "systemctl enable --now cel-watchdog.timer"
+  assert_contains "$log" "systemctl disable --now cel-manager-watchdog.timer"
+  # the old one went only once the new timer was active
+  local en dis
+  en="$(grep -n 'enable --now cel-watchdog.timer' "$T/log" | head -1 | cut -d: -f1)"
+  dis="$(grep -n 'disable --now cel-manager-watchdog.timer' "$T/log" | head -1 | cut -d: -f1)"
+  [ "$en" -lt "$dis" ] || { echo "the old watchdog was stopped before the new one was enabled: $log"; return 1; }
   [ ! -e "$R/etc/systemd/system/cel-manager-watchdog.timer" ] || { echo "old timer left behind"; return 1; }
-  # a second install of the same commit is a no-op rebuild, not a failure
-  _wd_cmd "$ON_MAIN" install >/dev/null || { echo "second install failed"; return 1; }
+  [ ! -e "$T/active.cel-manager-watchdog.timer" ] || { echo "old timer left active"; return 1; }
+  rm -rf "$T"
+}
+
+# A failing enable never leaves the box without a watchdog: the old units
+# stay, enabled and active, and the error says why.
+test_watchdog_install_failing_enable_keeps_the_old_watchdog() {
+  _wd_fake
+  : > "$R/etc/systemd/system/cel-manager-watchdog.timer"; : > "$R/etc/systemd/system/cel-manager-watchdog.service"
+  : > "$T/active.cel-manager-watchdog.timer"; : > "$T/fail-enable"
+  local out rc=0; out="$(_wd_cmd "$ON_MAIN" install 2>&1)" || rc=$?
+  [ "$rc" -ne 0 ] || { echo "install succeeded with a failing enable"; return 1; }
+  assert_contains "$out" "enable --now cel-watchdog.timer failed: Failed to enable unit: cel-watchdog.timer is masked"
+  [ -e "$R/etc/systemd/system/cel-manager-watchdog.timer" ] && [ -e "$R/etc/systemd/system/cel-manager-watchdog.service" ] \
+    || { echo "the old units were removed"; return 1; }
+  [ -e "$T/active.cel-manager-watchdog.timer" ] || { echo "the old timer was stopped"; return 1; }
+  ! grep -q 'disable --now cel-manager-watchdog' "$T/log" || { echo "the old timer was disabled"; return 1; }
+  rm -rf "$T"
+}
+
+# THE BOOTSTRAP TRUST ANCHOR: once root has its own clone, the owner's
+# checkout never runs as root again - it refuses and names root's copy.
+test_watchdog_second_install_from_the_owners_checkout_is_refused() {
+  _wd_fake
+  _wd_cmd "$ON_MAIN" install >/dev/null || { echo "first install failed: $(cat "$T/log")"; return 1; }
+  : > "$T/log"
+  local out rc=0; out="$(_wd_cmd "$ON_MAIN" install 2>&1)" || rc=$?
+  [ "$rc" -ne 0 ] || { echo "a second install ran the owner's checkout"; return 1; }
+  assert_contains "$out" "run: sudo $R/var/lib/cel/watchdog-src/bin/cel watchdog install"
+  ! grep -q '^cargo\|^runuser\|^systemctl' "$T/log" || { echo "it ran something: $(cat "$T/log")"; return 1; }
+  # and the reminders name root's copy
+  assert_contains "$(CEL_WATCHDOG_FAKE_ROOT="$R" _wd_install_cmd)" "sudo $R/var/lib/cel/watchdog-src/bin/cel watchdog install"
+  rm -rf "$T"
+}
+
+# From root's clone: fetch, check out the owner's commit, then re-exec the
+# clone's own bin/cel (here a recorder) with --from-clone <commit>.
+test_watchdog_install_from_roots_clone_reexecs_the_clone() {
+  _wd_fake
+  _wd_cmd "$ON_MAIN" install >/dev/null || { echo "first install failed: $(cat "$T/log")"; return 1; }
+  # the owner moves on to a new commit on main
+  local g="git -C $T/work -c user.name=t -c user.email=t@example.invalid" next src="$R/var/lib/cel/watchdog-src"
+  $g checkout -q main && $g commit -q --allow-empty -m two && next="$(git -C "$T/work" rev-parse HEAD)"
+  $g push -q "$T/origin.git" main
+  : > "$T/log"
+  ( export CEL_WATCHDOG_FAKE_ROOT="$R" CEL_WATCHDOG_REPO_URL="$T/origin.git" SUDO_USER="$(id -un)"
+    CEL_ROOT="$src"; cmd_watchdog install ) || { echo "install from root's clone failed: $(cat "$T/log")"; return 1; }
+  assert_eq "$(git -C "$src" rev-parse HEAD)" "$next"
+  assert_contains "$(cat "$T/log")" "root-clone cel $src/bin/cel watchdog install --from-clone $next sudo_user=$(id -un) cwd=/"
+  ! grep -q '^cargo' "$T/log" || { echo "built before the re-exec"; return 1; }
+  # the re-exec'd copy builds and installs, and keeps the owner's checkout in the config
+  ( export CEL_WATCHDOG_FAKE_ROOT="$R" SUDO_USER="$(id -un)"
+    CEL_ROOT="$src"; cmd_watchdog install --from-clone "$next" ) >/dev/null || { echo "--from-clone failed: $(cat "$T/log")"; return 1; }
+  assert_eq "$(cat "$R/usr/local/libexec/cel/cel-watchdog")" "watchdog $next"
+  assert_contains "$(cat "$R/etc/cel/watchdog.conf")" "cel_root=$T/work"
+  # a commit the clone is not at is refused
+  local out rc=0; out="$( (export CEL_WATCHDOG_FAKE_ROOT="$R" SUDO_USER="$(id -un)"
+    CEL_ROOT="$src"; cmd_watchdog install --from-clone "$ON_MAIN") 2>&1)" || rc=$?
+  [ "$rc" -ne 0 ] || { echo "--from-clone built a commit the clone is not at"; return 1; }
+  assert_contains "$out" "root's clone is not at ${ON_MAIN:0:12}"
   rm -rf "$T"
 }
 
@@ -450,6 +523,7 @@ test_watchdog_tick_hands_off_through_runuser() {
   printf '#!/bin/bash\necho "cel $* as $(id -un) runtime $XDG_RUNTIME_DIR" >> "%s/handoff"\n' "$T" > "$T/plane/bin/cel"
   chmod 0755 "$T/plane/bin/cel"
   printf 'owner=%s\nuid=%s\ncel_root=%s\n' "$me" "$uid" "$T/plane" > "$R/etc/cel/watchdog.conf"
+  printf 'root:x:0:0::/root:/bin/sh\n%s:x:%s:%s::/nonexistent:/bin/sh\n' "$me" "$uid" "$(id -g)" > "$R/etc/passwd"
   chmod -R go-w "$R"
   # the manager is down: is-system-running says offline until start
   cat > "$R/usr/bin/systemctl" <<EOF
@@ -476,8 +550,16 @@ EOF
   out="$(CEL_WATCHDOG_FAKE_ROOT="$R" "$bin" tick 2>&1)" || { echo "tick failed on a hung manager"; return 1; }
   assert_contains "$out" "left alone"
   ! grep -q 'start\|runuser' "$T/log" || { echo "restarted an active manager: $(cat "$T/log")"; return 1; }
+  # a config whose uid is not the owner's in /etc/passwd is refused
+  rm -f "$T/hung"; : > "$T/log"
+  printf 'root:x:0:0::/root:/bin/sh\n%s:x:%s:%s::/nonexistent:/bin/sh\n' "$me" "$((uid + 1))" "$(id -g)" > "$R/etc/passwd"
+  rc=0; out="$(CEL_WATCHDOG_FAKE_ROOT="$R" "$bin" tick 2>&1)" || rc=$?
+  assert_eq "$rc" 2
+  assert_contains "$out" "the config says $uid - refused"
+  [ ! -s "$T/log" ] || { echo "ran something with a uid/owner mismatch: $(cat "$T/log")"; return 1; }
+  printf 'root:x:0:0::/root:/bin/sh\n%s:x:%s:%s::/nonexistent:/bin/sh\n' "$me" "$uid" "$(id -g)" > "$R/etc/passwd"
   # a config the owner could rewrite is never read as root
-  rm -f "$T/hung"; : > "$T/log"; chmod 0666 "$R/etc/cel/watchdog.conf"
+  chmod 0666 "$R/etc/cel/watchdog.conf"
   rc=0; out="$(CEL_WATCHDOG_FAKE_ROOT="$R" "$bin" tick 2>&1)" || rc=$?
   assert_eq "$rc" 2
   assert_contains "$out" "writable by no one else"
