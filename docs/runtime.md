@@ -78,12 +78,26 @@ go through the table: they are what repairs the runtime.
   `current` to that commit's kept folder: no network, no rebuild. It builds
   only when that folder has been pruned.
 * **Units.** After a switch, `cel update` restarts the persistent Rust user
-  units listed in `RT_UNITS` (none yet).
+  units listed in `RT_UNITS`.
 * **Cleanup.** `cel gc` removes build-cache entries under
   `~/.cache/cel/target` older than the oldest of the 5 kept installs
   (`--dry-run` shows the count).
 * **`cel doctor`** shows `runtime: <commit> (checkout <commit>)`,
   `runtime folders: N kept` and `toolchain: <version>`.
+
+**The reconcile pass.** Every `cel update` ends its runtime work with one
+pass that brings the box to what the checkout wants: the runtime
+(`rt_ensure`: built only when `current` is not the checkout's), the sandbox
+units, a restart of the `RT_UNITS` when `current` moved during this update,
+the watchdog note, and the disk timers' drop-ins. It runs after a pull, with
+nothing to pull, and after a rollback. After a pull it is run by the code
+just pulled - the update re-executes the new `bin/cel` as the internal
+`cel update --reconcile` - so a setup step a commit adds runs in the update
+that brings it, not one update later; a rollback runs it in-process, because
+the code it returns to may predate the pass. Each step is a no-op when the
+box already matches: nothing is rewritten, reloaded or restarted, so
+running it again changes nothing, and a box that missed a step catches up
+on its next `cel update`.
 
 Blaze is never used by any of these paths, or by CI. A developer may use it by
 hand; a plain `cargo build` without `CARGO_TARGET_DIR` writes `rust/target/`,

@@ -561,11 +561,16 @@ setup_sandbox_units() {
   [ "$changed" -eq 0 ] || systemctl --user daemon-reload >/dev/null 2>&1 || true
   # `enable --now` starts a stopped unit but leaves a running one as it is:
   # a running proxy whose key file or unit changed, and a running lifecycle
-  # unit whose unit changed, are restarted to read them.
+  # unit whose unit changed, are restarted to read them. Units already
+  # enabled and running are not touched at all.
   local proxy_was life_was
   proxy_was="$(systemctl --user is-active cel-sandbox-proxy.service 2>/dev/null || true)"
   life_was="$(systemctl --user is-active cel-sandbox-lifecycle.service 2>/dev/null || true)"
-  if systemctl --user enable --now cel-sandbox-proxy.service cel-sandbox-lifecycle.service >/dev/null 2>&1; then
+  if [ "$proxy_was $life_was" = "active active" ] \
+    && systemctl --user is-enabled cel-sandbox-proxy.service >/dev/null 2>&1 \
+    && systemctl --user is-enabled cel-sandbox-lifecycle.service >/dev/null 2>&1; then
+    c_ok "sandbox units: cel-sandbox-proxy, cel-sandbox-lifecycle"
+  elif systemctl --user enable --now cel-sandbox-proxy.service cel-sandbox-lifecycle.service >/dev/null 2>&1; then
     c_ok "sandbox units: cel-sandbox-proxy, cel-sandbox-lifecycle"
   else
     c_warn "sandbox units installed in $dir but not started - see: systemctl --user status cel-sandbox-proxy cel-sandbox-lifecycle"
@@ -629,8 +634,14 @@ disk_unit_dropin_python() { # <mode> -> the drop-in the retired installer wrote
     "Environment=\"PATH=$(_disk_unit_escape "$HOME/.local/bin:$CEL_ROOT/bin:$HOME/.local/share/mise/shims:/usr/local/bin:/usr/bin:/bin")\""
 }
 
-# Does the runtime at <bin> have `cel disk`? A runtime from before it does not.
-_disk_runtime_has_disk() { "$1" disk 2>&1 | grep -q '^usage: cel disk'; }
+# Does the runtime at <bin> have `cel disk`? A runtime from before it does
+# not. Its output is read whole: `cel disk` alone exits 2 after its usage, and
+# under bin/cel's pipefail a pipeline would take that status as the answer.
+_disk_runtime_has_disk() {
+  local out
+  out="$("$1" disk 2>&1)" || true
+  grep -q '^usage: cel disk' <<<"$out"
+}
 
 _disk_dropin_ours() { # <file>
   local first

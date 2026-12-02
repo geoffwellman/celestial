@@ -1,0 +1,3 @@
+### Fixed
+- `cel update` ends every run - after a pull, with nothing to pull, and after a rollback - with one reconcile pass (runtime, sandbox units, Rust unit restarts when `current` moved, watchdog note, disk timer drop-ins). After a pull the pass is run by the freshly pulled `bin/cel`, so setup steps a commit adds (sandbox units, the disk timers' switch to `cel disk`) run in the update that brings it instead of being skipped. A second pass with nothing changed rewrites, reloads and restarts nothing.
+- The disk timers stayed on the Python controller after `cel update` and `cel setup`: under `bin/cel`'s pipefail, the check for `cel disk` read the usage's exit status 2 as "no `cel disk`".

@@ -49,14 +49,21 @@ rt_target_dir() { printf '%s' "${XDG_CACHE_HOME:-$HOME/.cache}/cel/target"; }
 # reads the gateway key, and nothing else, from it. Written whole by one
 # rename, 0600 in a 0700 folder; `cel setup`/`cel update` write it, and
 # `cel gateway rotate-key --finish` rewrites it when the old key stops working.
+# A file that already holds exactly that, 0600 in its 0700 folder, is left as
+# it is.
 rt_sandbox_keys_dir() { printf '%s/cel/sandbox/keys' "${XDG_DATA_HOME:-$HOME/.local/share}"; }
 rt_sandbox_proxy_env_write() { # <gateway key, or empty for none>
-  local d f t
+  local d f t want
   d="$(rt_sandbox_keys_dir)"; f="$d/proxy.env"; t="$f.tmp.$$"
+  want="# cel-sandbox-proxy.service: the gateway key, and nothing else."
+  [ -z "$1" ] || want+=$'\n'"CEL_GATEWAY_KEY=$1"
+  if [ "$(stat -c %a "$d" "$f" 2>/dev/null | tr '\n' ' ')" = "700 600 " ] \
+    && [ "$(cat "$f" 2>/dev/null)" = "$want" ]; then
+    return 0
+  fi
   ( umask 077
     mkdir -p "$d" && chmod 700 "$d" || exit 1
-    { printf '# cel-sandbox-proxy.service: the gateway key, and nothing else.\n'
-      [ -z "$1" ] || printf 'CEL_GATEWAY_KEY=%s\n' "$1"; } >"$t" && chmod 600 "$t" && mv -f "$t" "$f"
+    printf '%s\n' "$want" >"$t" && chmod 600 "$t" && mv -f "$t" "$f"
   ) || { rm -f "$t"; return 1; }
 }
 # Is there a user manager to act on? Under the suite only a fixture unit dir
