@@ -194,24 +194,36 @@ test_sandbox_run_carries_in_the_files_and_folders_a_host_launch_uses() {
   _srun_down
 }
 
-# Keys stay on the host: an argument naming the gateway key, a workspace's
-# env.local, or a folder that leads to one refuses the launch before anything
-# is made.
+# Keys stay on the host: an argument naming any credential store - the
+# gateway key, a workspace's env.local, an agent runtime's login, a cloud or
+# registry login, a package registry token - or a folder that holds or leads
+# to one refuses the launch before anything is made. Anything else goes in.
 test_sandbox_run_refuses_only_what_would_carry_the_hosts_keys() {
   _srun_setup || return 1
-  local out rc a
+  local out rc a h="$RT/home" f
   mkdir -p "$XDG_DATA_HOME/cel/gateway" "$RT/leaky"
   printf 'gw-secret\n' >"$XDG_DATA_HOME/cel/gateway/api-key"
   printf 'LINEAR_API_KEY=x\n' >"$RT/ws/env.local"
   ln -s "$XDG_DATA_HOME/cel/gateway/api-key" "$RT/leaky/key"
-  for a in "--settings=$XDG_DATA_HOME/cel/gateway/api-key" "$RT/ws/env.local" "$RT/leaky"; do
-    rc=0; out="$(cd "$RT/ws" && _run_sandbox_up fake widget-orch alpha widget-orch "$RT/ws/repos/widget" omp solo m1 10 10 10 \
+  # A home of the test's own, with one secret in each store.
+  for f in .claude/.credentials.json .claude/settings.json .pi/agent/auth.json .codex/auth.json .aws/credentials \
+    .config/gcloud/credentials.db .docker/config.json .config/op/config .kube/config .npmrc .pypirc; do
+    mkdir -p "$h/$(dirname "$f")" && printf 'secret\n' >"$h/$f"
+  done
+  for a in "--settings=$XDG_DATA_HOME/cel/gateway/api-key" "$RT/ws/env.local" "$RT/leaky" \
+    "$h/.claude/.credentials.json" "--auth=$h/.pi/agent/auth.json" "$h/.codex" "$h/.aws/credentials" \
+    "$h/.config/gcloud" "$h/.docker" "$h/.config/op/config" "$h/.kube/config" "$h/.npmrc" "--rc=$h/.pypirc"; do
+    rc=0; out="$(cd "$RT/ws" && HOME="$h" _run_sandbox_up fake widget-orch alpha widget-orch "$RT/ws/repos/widget" omp solo m1 10 10 10 \
       --add-dir "$a" 2>&1)" || rc=$?
     assert_eq "$rc" 1 || { echo "$a was let in"; rm -rf "$XDG_DATA_HOME/cel/gateway"; _srun_down; return 1; }
     assert_contains "$out" "keys stay on the host" || { rm -rf "$XDG_DATA_HOME/cel/gateway"; _srun_down; return 1; }
   done
   rm -rf "$XDG_DATA_HOME/cel/gateway"
   assert_eq "$(_sbx_count)" 0 || { echo "a sandbox was made anyway"; _srun_down; return 1; }
+  # A runtime's settings beside its login are not a key: they go in.
+  out="$(cd "$RT/ws" && HOME="$h" _run_sandbox_up fake widget-orch alpha widget-orch "$RT/ws/repos/widget" omp solo m1 10 10 10 \
+    --settings "$h/.claude/settings.json" 2>&1)" || { echo "$out"; _srun_down; return 1; }
+  assert_contains "$out" "copied $h/.claude/settings.json" || { _srun_down; return 1; }
   _srun_down
 }
 

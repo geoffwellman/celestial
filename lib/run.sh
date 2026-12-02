@@ -1638,17 +1638,28 @@ _run_sandbox_start() { # <id> - the runtime, in tmux session `agent`
 
 # KEYS STAY ON THE HOST: a sandbox is scaling compute, and its agent is
 # treated like one on the host - except that no machine away from the host
-# holds any of its keys. Is <real path> one of the places they live, or
-# inside one? The gateway key and Celestial's state (cel state folders), forge
-# and SSH credentials, and a workspace's env.local.
-_run_sandbox_secret() { # <real path>
+# holds any of its keys. The places they live, one real path a line: the
+# gateway key and Celestial's state (cel state folders, forge tokens), SSH
+# and git credentials, the agent runtimes' logins (claude, pi, codex), cloud
+# and registry logins (aws, gcloud, docker, 1Password, kube) and package
+# registry tokens (npm, PyPI). A workspace's env.local is one by its name.
+_run_sandbox_secret_roots() {
+  local c="${XDG_CONFIG_HOME:-$HOME/.config}" s
+  for s in "$HOME/.ssh" "$HOME/.git-credentials" "$HOME/.netrc" \
+    "$c/cel" "${XDG_DATA_HOME:-$HOME/.local/share}/cel" "${XDG_STATE_HOME:-$HOME/.local/state}/cel" \
+    ${CEL_GATEWAY_STATE:+"$CEL_GATEWAY_STATE"} \
+    "$HOME/.claude/.credentials.json" "$HOME/.claude/credentials.json" "$HOME/.pi/agent" "$HOME/.codex/auth.json" \
+    "$HOME/.aws" "$HOME/.docker/config.json" "$HOME/.kube/config" "$HOME/.npmrc" "$HOME/.pypirc" \
+    "$c/gh" "$c/gcloud" "$c/op" "$HOME/.config/gh" "$HOME/.config/gcloud" "$HOME/.config/op"; do
+    realpath -m -- "$s"
+  done
+}
+
+_run_sandbox_secret() { # <real path> - is it one of those places, or inside one?
   local p="$1" s
   [ "${p##*/}" != env.local ] || return 0
-  for s in "$HOME/.ssh" "$HOME/.git-credentials" "$HOME/.netrc" \
-    "${XDG_CONFIG_HOME:-$HOME/.config}/cel" "${XDG_CONFIG_HOME:-$HOME/.config}/gh" \
-    "${XDG_DATA_HOME:-$HOME/.local/share}/cel" "${XDG_STATE_HOME:-$HOME/.local/state}/cel" \
-    ${CEL_GATEWAY_STATE:+"$CEL_GATEWAY_STATE"}; do
-    s="$(realpath -m -- "$s")"
+  [ -n "${_SBX_KEY_ROOTS+x}" ] || mapfile -t _SBX_KEY_ROOTS < <(_run_sandbox_secret_roots)
+  for s in "${_SBX_KEY_ROOTS[@]}"; do
     if [ "$p" = "$s" ] || [[ "$p" == "$s"/* ]]; then return 0; fi
   done
   return 1
@@ -1670,16 +1681,15 @@ _run_sandbox_arg_file() { # <arg> -> the host file or folder to copy, or nothing
   _run_sandbox_secret "$real" \
     && _run_sandbox_fail "cel run --sandbox: the agent's arguments name $f, which holds the host's keys; keys stay on the host - nothing was made"
   if [ -d "$real" ]; then
-    for s in "$HOME/.ssh" "${XDG_CONFIG_HOME:-$HOME/.config}/cel" "${XDG_DATA_HOME:-$HOME/.local/share}/cel" \
-      "${XDG_STATE_HOME:-$HOME/.local/state}/cel"; do
-      s="$(realpath -m -- "$s")"
+    while IFS= read -r s; do
       [[ "$s" != "$real"/* ]] \
         || _run_sandbox_fail "cel run --sandbox: the agent's arguments name $f, and the host's keys are inside it ($s); keys stay on the host - nothing was made"
-    done
+    done < <(_run_sandbox_secret_roots)
+    # Every path in it, resolved as the copy will follow it (one realpath).
     while IFS= read -r -d '' s; do
-      ! _run_sandbox_secret "$(realpath -m -- "$s")" \
-        || _run_sandbox_fail "cel run --sandbox: the agent's arguments name $f, and $s in it leads to the host's keys; keys stay on the host - nothing was made"
-    done < <(find -L "$real" -print0 2>/dev/null)
+      ! _run_sandbox_secret "$s" \
+        || _run_sandbox_fail "cel run --sandbox: the agent's arguments name $f, and something in it leads to $s, the host's keys; keys stay on the host - nothing was made"
+    done < <(find -L "$real" -print0 2>/dev/null | xargs -0r realpath -mz --)
   fi
   printf '%s' "$f"
 }

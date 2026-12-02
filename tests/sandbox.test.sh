@@ -754,8 +754,13 @@ test_sandbox_collect_pushes_the_checked_branch_and_opens_its_pr_with_the_hosts_t
   mkdir -p "$ws/repos"
   printf 'name: forgetest\nrepos:\n  - name: widget\n    url: git@github.com:acme/widget.git\n' >"$ws/workspace.yaml"
   _repo "$ws/repos/widget" || return 1
-  # (a hardened host refuses bare repos it was not told about)
+  # A hardened host (safe.bareRepository=explicit) refuses a bare repository
+  # found by looking around: the test names it with --git-dir on every git
+  # call it makes there, and every git the host's tools run in this test is
+  # told the same through the environment (command-line scope, above any
+  # system or global setting).
   export GIT_CONFIG_COUNT=1 GIT_CONFIG_KEY_0=safe.bareRepository GIT_CONFIG_VALUE_0=all
+  _origin() { git --git-dir="$T/origin.git" "$@"; }
   git init -q --bare "$T/origin.git" && git -C "$ws/repos/widget" remote add origin "$T/origin.git" \
     && git -C "$ws/repos/widget" push -q origin main || return 1
   # The forge: gh, recorded.
@@ -782,11 +787,11 @@ SH
     --pr --forge-repo widget --title 'Docs fix' >/dev/null 2>&1 || rc=$?
   assert_eq "$rc" 1 || return 1
   [ ! -s "$T/gh.log" ] || { echo "a refused bundle reached the forge"; return 1; }
-  ! git -C "$T/origin.git" rev-parse -q --verify refs/heads/docs-fix >/dev/null || { echo "a refused bundle was pushed"; return 1; }
+  ! _origin rev-parse -q --verify refs/heads/docs-fix >/dev/null || { echo "a refused bundle was pushed"; return 1; }
   # A good one: checked, pushed with the host's git, its PR opened with cel forge.
   out="$(_cel sandbox collect "$id" --repo "$ws/repos/widget" --branch docs-fix --base main --allow 'docs/**' \
     --pr --forge-repo widget --title 'Docs fix')" || { echo "collect failed: $out"; cat "$T/gh.log" 2>/dev/null; return 1; }
-  assert_eq "$(git -C "$T/origin.git" rev-parse refs/heads/docs-fix)" "$(git -C "$T/w" rev-parse docs-fix)" || return 1
+  assert_eq "$(_origin rev-parse refs/heads/docs-fix)" "$(git -C "$T/w" rev-parse docs-fix)" || return 1
   assert_eq "$(jq -r '.pr.number' <<<"$out")" 12 || return 1
   grep -q '^pr create --repo acme/widget --head docs-fix --base main --title Docs fix --body-file ' "$T/gh.log" \
     || { echo "gh was not asked for the PR:"; cat "$T/gh.log"; return 1; }
