@@ -344,6 +344,10 @@ unset DBUS_SESSION_BUS_ADDRESS
 # there, so its directories are pinned to the real ones. herdr's socket is
 # not among them (see the fence above).
 _suite_real_config="${XDG_CONFIG_HOME:-$HOME/.config}"
+# The Rust step (below) builds into the box's real build cache and takes the
+# box's real build slot, so both are read before the XDG homes are replaced.
+_suite_real_data="${XDG_DATA_HOME:-$HOME/.local/share}"
+_suite_real_cache="${XDG_CACHE_HOME:-$HOME/.cache}"
 export MISE_DATA_DIR="${MISE_DATA_DIR:-${XDG_DATA_HOME:-$HOME/.local/share}/mise}"
 export MISE_CONFIG_DIR="${MISE_CONFIG_DIR:-$_suite_real_config/mise}"
 export MISE_CACHE_DIR="${MISE_CACHE_DIR:-${XDG_CACHE_HOME:-$HOME/.cache}/mise}"
@@ -535,6 +539,42 @@ for i in "${!FILES[@]}"; do
 done
 
 pass=0; fail=0
+
+# THE GATE COVERS RUST (docs/runtime.md), as one more file, before the bash
+# tests and only on an unfiltered run. The runtime is built for this checkout
+# through `cel build-slot` unless the box's `current` already is this commit -
+# into the box's build cache, never into the box's runtime folders: the suite
+# installs nothing. Then cargo's own tests, and the dependency fence.
+_suite_rust() { # -> 0 when it passed; the report on stdout
+  local head target bin
+  if ! command -v cargo >/dev/null 2>&1; then printf 'cargo not found: run cel setup\n'; return 1; fi
+  head="$(git -C "$CEL_ROOT" rev-parse HEAD)" || return 1
+  target="$_suite_real_cache/cel/target"
+  _suite_cargo() { # <cargo args...> - from rust/, in the box's build slot
+    ( cd "$CEL_ROOT/rust" && XDG_DATA_HOME="$_suite_real_data" CEL_BUILD_COMMIT="$head" CARGO_TARGET_DIR="$target" \
+        _suite_spawn "$SUITE_LOCK_FD" "$CEL_ROOT/bin/cel" build-slot -- cargo "$@" --locked --manifest-path Cargo.toml ) 2>&1
+  }
+  if [ "$(readlink "$_suite_real_data/cel/bin/current" 2>/dev/null)" = "$head" ] \
+    && [ -x "$_suite_real_data/cel/bin/current/cel" ]; then
+    bin="$_suite_real_data/cel/bin/current/cel"
+  else
+    _suite_cargo build --release --target x86_64-unknown-linux-musl || { printf 'cargo build failed\n'; return 1; }
+    bin="$target/x86_64-unknown-linux-musl/release/cel"
+  fi
+  "$bin" version --json | grep -qF "\"commit\":\"$head\"" \
+    || { printf '%s reports %s, not %s\n' "$bin" "$("$bin" version --json)" "$head"; return 1; }
+  _suite_cargo test || { printf 'cargo test failed\n'; return 1; }
+  python3 "$CEL_ROOT/tools/rust/deny-deps.py" --manifest-path "$CEL_ROOT/rust/Cargo.toml" 2>&1
+}
+if [ -z "$FILTER" ] && [ -z "$FILE_FILTER" ] && [ -f "$CEL_ROOT/rust/Cargo.toml" ]; then
+  if _suite_rust_out="$(_suite_rust)"; then
+    pass=$((pass + 1)); printf '  \033[32mok\033[0m   rust: runtime build, cargo test --locked, dependency fence\n'
+  else
+    fail=$((fail + 1))
+    printf '  \033[31mFAIL\033[0m rust: runtime build, cargo test --locked, dependency fence\n%s\n' \
+      "$(printf '%s' "$_suite_rust_out" | tail -n 40 | sed 's/^/       /')"
+  fi
+fi
 _report() { # <n> - print a finished file's report and add up its counts
   cat "$RESULTS/$1.out"
   local c; c="$(cat "$RESULTS/$1.count" 2>/dev/null || echo "0 1")"

@@ -512,6 +512,16 @@ install_npm_tools() {
   done <<< "$rows"
 }
 
+setup_runtime() {
+  # shellcheck source=lib/rt.sh
+  . "${BASH_SOURCE[0]%/*}/rt.sh"
+  [ -f "$CEL_ROOT/rust/Cargo.toml" ] || return 0
+  c_hd "Rust runtime"
+  rt_toolchain_install || return 1
+  rt_ensure || { c_err "the runtime did not build - see above"; return 1; }
+  c_ok "runtime $(rt_runtime_commit | cut -c1-12) ($(rt_bin_dir))"
+}
+
 cmd_setup() {
   local agents=""
   while [ $# -gt 0 ]; do
@@ -521,7 +531,11 @@ cmd_setup() {
     esac
   done
   install_base || return
-  export PATH="$HOME/.local/bin:$HOME/.local/share/mise/shims:$PATH"
+  export PATH="$HOME/.local/bin:$HOME/.local/share/mise/shims:$HOME/.cargo/bin:$PATH"
+  # THE RUST RUNTIME (docs/runtime.md): the compiler rust/rust-toolchain.toml
+  # pins, through the rustup base_tools installed above, then this commit's
+  # binaries - so a fresh box can run a ported command.
+  setup_runtime || return
   # one private shim-check record for the whole run (lib/common.sh)
   shim_record_open || true
   install_agents "$agents" || return

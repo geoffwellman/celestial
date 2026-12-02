@@ -18,7 +18,9 @@ runtime or an isolation boundary against the local user.
 ## Code and state
 
 - `bin/cel` performs the platform check, loads shell modules and dispatches
-  commands. `lib/` owns the mechanisms; `agents.yaml` describes the six
+  commands. A subcommand listed in `lib/rt.sh` is handed to the Rust `cel`
+  instead (none is yet); the Rust workspace under `rust/`, its build, install
+  and rollback are in [runtime.md](runtime.md). `lib/` owns the mechanisms; `agents.yaml` describes the six
   runtimes (`claude`, `omp`, `pi`, `codex`, `opencode`, `agy`): their
   commands, injection, resume and skill strategies and fresh-install pins.
   `externals.yaml` pins, by commit, the third-party plugins setup installs;
@@ -42,7 +44,10 @@ runtime or an isolation boundary against the local user.
 - `~/.local/share/cel/registry.yaml` locates workspaces. A workspace's `.cel/`
   holds its own machine state: solo review verdicts in `.cel/solo-reviews.json`,
   solo worktrees and lane directories under `.cel/solo/<product>/`.
-- `~/.local/share/cel/` also holds pages, logs and steward bookkeeping.
+- `~/.local/share/cel/` also holds pages, logs and steward bookkeeping, and
+  the Rust runtime's per-commit folders under `bin/` (`bin/current` is the
+  checkout's own; [runtime.md](runtime.md)). `~/.cache/cel/target` is its
+  cargo build cache.
   `~/.local/state/cel/gc-idle.json` holds observed-idle evidence. These paths
   are machine state, not publication inputs.
 

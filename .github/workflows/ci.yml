@@ -19,7 +19,7 @@ concurrency:
 
 # THE REQUIRED CHECK IS "Tests and publication hygiene" (branch protection
 # names it exactly). It is now the `verify` gate job below, which passes only
-# when BOTH the suite and the scans passed - so renaming it, or letting it
+# when the suite, the scans and the plain-cargo Rust job all passed - so renaming it, or letting it
 # pass while either is skipped or cancelled, silently drops the gate.
 # The suite and the scans are separate jobs with their own time limits, so a
 # slow suite can no longer get the scans cancelled. None of them runs on the
@@ -57,6 +57,11 @@ jobs:
           git config --global user.name 'Example Test Author'
           git config --global user.email 'tests@example.invalid'
           git config --global init.defaultBranch main
+      - name: Install the pinned Rust toolchain (rust/rust-toolchain.toml)
+        run: |
+          channel="$(sed -n 's/^channel *= *"\([^"]*\)".*/\1/p' rust/rust-toolchain.toml)"
+          rustup toolchain install "$channel" --profile minimal -c clippy -c rustfmt -t x86_64-unknown-linux-musl
+          echo "$HOME/.cargo/bin" >> "$GITHUB_PATH"
       - name: Run regression suite
         run: bash tests/run.sh
       - name: Run HTTP security regressions
@@ -112,9 +117,38 @@ jobs:
       - name: Scan complete Git history for credentials
         run: '"$RUNNER_TEMP/gitleaks-bin/gitleaks" git --redact --log-opts="--all" .'
 
+  rust:
+    name: Rust (plain cargo)
+    if: github.event_name != 'schedule'
+    runs-on: ubicloud-standard-2
+    # Plain cargo is the enforced path (docs/runtime.md); Blaze never runs in CI.
+    timeout-minutes: 20
+    defaults:
+      run:
+        working-directory: rust
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
+        with:
+          persist-credentials: false
+      - name: Install the pinned Rust toolchain (rust/rust-toolchain.toml)
+        run: |
+          channel="$(sed -n 's/^channel *= *"\([^"]*\)".*/\1/p' rust-toolchain.toml)"
+          rustup toolchain install "$channel" --profile minimal -c clippy -c rustfmt -t x86_64-unknown-linux-musl
+          echo "$HOME/.cargo/bin" >> "$GITHUB_PATH"
+      - name: Build the three binaries (static musl release)
+        run: cargo build --locked --release --target x86_64-unknown-linux-musl
+      - name: Test
+        run: cargo test --locked
+      - name: Lint
+        run: cargo clippy --locked --all-targets -- -D warnings
+      - name: Format
+        run: cargo fmt --check
+      - name: Dependency fence (deny-deps.toml)
+        run: python3 ../tools/rust/deny-deps.py --manifest-path Cargo.toml
+
   verify:
     name: Tests and publication hygiene
-    needs: [suite, hygiene]
+    needs: [suite, hygiene, rust]
     # always(): a failed or cancelled dependency must turn this check RED, not
     # skip it - GitHub counts a skipped required check as passing.
     if: always() && github.event_name != 'schedule'
@@ -125,9 +159,10 @@ jobs:
         env:
           SUITE: ${{ needs.suite.result }}
           HYGIENE: ${{ needs.hygiene.result }}
+          RUST: ${{ needs.rust.result }}
         run: |
-          echo "suite: $SUITE, scans: $HYGIENE"
-          [ "$SUITE" = success ] && [ "$HYGIENE" = success ]
+          echo "suite: $SUITE, scans: $HYGIENE, rust: $RUST"
+          [ "$SUITE" = success ] && [ "$HYGIENE" = success ] && [ "$RUST" = success ]
 
   every-ref-hygiene:
     name: Every-ref publication hygiene (nightly)

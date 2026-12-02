@@ -7,6 +7,8 @@ The repo is **mechanism only**. Your setup never lands in it:
 | The tool | `~/celestial` | public repo (this one) |
 | Which workspaces exist on this box | `~/.local/share/cel/registry.yaml` | never |
 | Published pages | `~/.local/share/cel/pages*` | never |
+| The Rust runtime, one folder per commit ([runtime](runtime.md)) | `~/.local/share/cel/bin/<commit>/`, `bin/current` | never (built by `cel update`) |
+| The runtime's cargo build cache | `~/.cache/cel/target` | never (pruned by `cel gc`) |
 | Workspace content + overrides | `~/ws/<name>` (own private repo) | yours |
 | Secrets | `<ws>/env.local` (gitignored) | never |
 

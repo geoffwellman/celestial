@@ -1,0 +1,118 @@
+# The Rust runtime
+
+Celestial is moving its background work from bash to Rust, one command at a
+time. This page is the one reference for how that runtime is built, installed
+and reached. Nothing is ported yet: every `cel` command still runs in bash, and
+the binaries below only report their version.
+
+## Three programs
+
+One Cargo workspace under [`rust/`](../rust) builds three binaries, each from
+its own crate:
+
+| Binary | What it is for | Where it lives |
+|---|---|---|
+| `cel` | Every user-side job; the job is its first argument | `~/.local/share/cel/bin/<commit>/cel` |
+| `cel-watchdog` | Root's watchdog tick (later phase). The user-side copy is only compared with root's; root never runs it | `~/.local/share/cel/bin/<commit>/cel-watchdog` |
+| `cel-agent` | The inbox and sessions subset of `cel`, run inside a sandbox (later phase) | `~/.local/share/cel/bin/<commit>/cel-agent` |
+
+`~/.local/share/cel/bin/current` is a link to the folder of the commit the
+checkout is at. Each binary answers `version [--json]` with the commit it was
+built from, the mailbox protocol version (1) and the build profile:
+
+```
+$ ~/.local/share/cel/bin/current/cel version --json
+{"program":"cel","commit":"<40-hex>","mailbox_protocol":1,"profile":"release"}
+```
+
+`cel-watchdog` and `cel-agent` may depend only on `cel-format`, `cel-proc` and
+`serde_json` (plus the standard library). [`rust/deny-deps.toml`](../rust/deny-deps.toml)
+lists that fence, and `tools/rust/deny-deps.py` fails CI and the gate when
+either crate gains anything else, however indirectly.
+
+## How a command reaches Rust
+
+`bin/cel` stays bash. Before its subcommand `case` it sources
+[`lib/rt.sh`](../lib/rt.sh), which holds the table of ported subcommands
+(`RT_PORTED`: `"<cmd>"` or `"<cmd> <verb>"`, for example `"inbox watch"`). For
+a listed command, `bin/cel` `exec`s `current/cel` with the same arguments, so
+the process keeps its argv and PID and no bash process stays behind.
+
+Before the `exec` it checks the runtime:
+
+* no runtime installed: it stops with `cel: runtime not built: run cel update`;
+* a runtime built from another commit: it stops with
+  `cel: runtime is <a>, checkout is <b>: run cel update`.
+
+A ported command has no bash left to fall back to, so there is no fallback.
+Only the test suite may run a skewed runtime, and only with
+`CEL_RT_ALLOW_SKEW=1`.
+
+`cel setup`, `cel update`, `cel version`, `cel doctor` and `cel shellenv` never
+go through the table: they are what repairs the runtime.
+
+## Build, update and rollback
+
+* **Toolchain.** [`rust/rust-toolchain.toml`](../rust/rust-toolchain.toml)
+  pins the compiler and the `x86_64-unknown-linux-musl` target. `cel setup`
+  installs it with the rustup that `agents.yaml` pins (entry `cargo`).
+* **Build.** `cel update` and `cel setup` run, from `rust/`:
+  `cel build-slot -- cargo build --release --locked --target x86_64-unknown-linux-musl --manifest-path Cargo.toml`,
+  with `CARGO_TARGET_DIR=~/.cache/cel/target` (outside the checkout, so the
+  update's clean-tree check still passes) and `CEL_BUILD_COMMIT` set to the
+  commit being built.
+* **Install.** The three binaries are copied into
+  `~/.local/share/cel/bin/<commit>/`, then `current` is switched by one
+  rename. The newest 5 folders are kept.
+* **A failed build** puts the checkout back at the commit it came from and
+  leaves `current` alone; `cel update` stops with the last lines of cargo's
+  output. The box never runs a checkout without its own runtime.
+* **Already current.** A `cel update` with nothing to pull still builds the
+  runtime when it is missing or stale.
+* **Rollback.** `cel update --rollback` resets the checkout and switches
+  `current` to that commit's kept folder: no network, no rebuild. It builds
+  only when that folder has been pruned.
+* **Units.** After a switch, `cel update` restarts the persistent Rust user
+  units listed in `RT_UNITS` (none yet).
+* **Cleanup.** `cel gc` removes build-cache entries under
+  `~/.cache/cel/target` older than the oldest of the 5 kept installs
+  (`--dry-run` shows the count).
+* **`cel doctor`** shows `runtime: <commit> (checkout <commit>)`,
+  `runtime folders: N kept` and `toolchain: <version>`.
+
+Blaze is never used by any of these paths, or by CI. A developer may use it by
+hand; a plain `cargo build` without `CARGO_TARGET_DIR` writes `rust/target/`,
+which is gitignored.
+
+## Testing
+
+`bash tests/run.sh` (unfiltered) builds the runtime for the checkout through
+`cel build-slot` unless the box's `current` already is that commit, runs
+`cargo test --locked` and the dependency fence, and counts all of it as one
+test. It installs nothing: the box's runtime folders are never written by the
+suite. Without cargo it fails with `cargo not found: run cel setup`.
+
+CI installs the pinned toolchain before the suite, and a separate `Rust (plain
+cargo)` job runs `cargo build --locked`, `cargo test --locked`,
+`cargo clippy -- -D warnings`, `cargo fmt --check` and the fence; the required
+check passes only when it does.
+
+## Adding a ported subcommand
+
+1. Implement it in the `cel` crate (a module the binary's dispatch calls),
+   with its cargo tests.
+2. Add `"<cmd>"` or `"<cmd> <verb>"` to `RT_PORTED` in `lib/rt.sh`. Entries are
+   only ever added.
+3. Delete the bash it replaces, and the internal tests that only covered that
+   bash; list each one in the PR with the test that now covers it. Outside-in
+   tests that drive `bin/cel` stay unchanged.
+4. Re-run `tools/baseline/measure.sh` and put its numbers in the PR.
+
+## Baseline measures
+
+`tools/baseline/measure.sh` records, per component (steward, gc, inbox
+watchers, idle-mail checker, disk controller, sandbox units), memory (PSS),
+processes started, CPU-seconds and fix commits per 30 days, over a 30-minute
+window (`--window` changes it). It writes one JSON file to
+`~/.local/share/cel/baseline/<date>-<commit>.json`. Commit tags come from
+subject keywords; `tools/baseline/fix-tags.txt` holds hand-checked overrides.

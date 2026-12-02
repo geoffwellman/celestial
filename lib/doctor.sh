@@ -1032,6 +1032,9 @@ cmd_doctor() {
   else
     c_ok "build v$(cel_build_version) ($(cel_build_sha)) · release channel: newest tag v${_latest:-unknown}"
   fi
+  # shellcheck source=lib/rt.sh
+  . "$CEL_ROOT/lib/rt.sh"
+  rt_doctor_lines
 
   c_hd "Base tools"
   for b in git jq yq gh node herdr cargo bun lazygit; do
