@@ -184,3 +184,39 @@ test_update_rt_keeps_five_folders_and_gc_prunes_the_cache_behind_them() {
   [ -x "$target/x86_64-unknown-linux-musl/release/cel" ] || { echo "gc removed a final binary"; _urt_cleanup; return 1; }
   _urt_cleanup
 }
+
+# A box without cargo must still update while nothing is ported: the code it
+# updates to is what `cel setup` uses to install the toolchain.
+_urt_no_cargo() { # -> a PATH and HOME under which no cargo can be found
+  rm -f "$T/bin/cargo"
+  mkdir -p "$T/home"
+  export HOME="$T/home" PATH="/usr/bin:/bin"
+}
+
+test_update_rt_without_cargo_updates_and_warns_while_nothing_is_ported() {
+  _urt_fixture || { _urt_cleanup; return 1; }
+  local keep_home="$HOME" keep_path="$PATH" out rc=0
+  _urt_no_cargo
+  out="$(cmd_update 2>&1)" || rc=$?
+  HOME="$keep_home" PATH="$keep_path"
+  assert_eq "$rc" 0 || { echo "$out"; _urt_cleanup; return 1; }
+  assert_eq "$(git -C "$ROOT" rev-parse HEAD)" "$B" || { _urt_cleanup; return 1; }
+  assert_contains "$out" "runtime not built: cargo not found, run cel setup" || { echo "$out"; _urt_cleanup; return 1; }
+  assert_eq "$(_urt_current)" "$A" || { _urt_cleanup; return 1; }
+  _urt_cleanup
+}
+
+test_update_rt_without_cargo_fails_and_resets_once_a_command_is_ported() {
+  _urt_fixture || { _urt_cleanup; return 1; }
+  local keep_home="$HOME" keep_path="$PATH" out rc=0
+  RT_PORTED=("rtprobe")
+  _urt_no_cargo
+  out="$(cmd_update 2>&1)" || rc=$?
+  HOME="$keep_home" PATH="$keep_path"
+  assert_eq "$rc" 1 || { echo "$out"; _urt_cleanup; return 1; }
+  assert_eq "$(git -C "$ROOT" rev-parse HEAD)" "$A" || { _urt_cleanup; return 1; }
+  assert_contains "$out" "cargo not found: run cel setup" || { echo "$out"; _urt_cleanup; return 1; }
+  assert_contains "$out" "back at" || { _urt_cleanup; return 1; }
+  assert_eq "$(_urt_current)" "$A" || { _urt_cleanup; return 1; }
+  _urt_cleanup
+}

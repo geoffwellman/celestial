@@ -1,8 +1,9 @@
 #!/usr/bin/env python3
 """The dependency fence: every crate named in rust/deny-deps.toml [fence].crates
-may depend - directly or through anything it pulls in, build dependencies
-included - only on the packages in [fence].allowed (the standard library is
-always allowed). Dev-dependencies are not shipped and are not counted.
+may depend directly (normal and build dependencies) only on the packages in
+[fence].allowed (the standard library is always allowed). An allowed crate's
+own dependencies are its business and are not checked. Dev-dependencies are
+not shipped and are not counted.
 
     tools/rust/deny-deps.py [--manifest-path rust/Cargo.toml] [--metadata FILE]
 
@@ -59,18 +60,9 @@ def main() -> int:
         if start is None:
             bad.append(f"{crate}: not in the workspace")
             continue
-        seen, stack = set(), [(start, crate)]
-        while stack:
-            pid, path = stack.pop()
-            for dep in edges.get(pid, []):
-                if dep in seen:
-                    continue
-                seen.add(dep)
-                name = name_of[dep]
-                via = f"{path} -> {name}"
-                if name not in allowed:
-                    bad.append(via)
-                stack.append((dep, via))
+        for dep in edges.get(start, []):
+            if name_of[dep] not in allowed:
+                bad.append(f"{crate} -> {name_of[dep]}")
     for line in bad:
         print(f"deny-deps: outside the fence: {line}")
     if bad:

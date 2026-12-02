@@ -122,6 +122,7 @@ jobs:
     if: github.event_name != 'schedule'
     runs-on: ubicloud-standard-2
     # Plain cargo is the enforced path (docs/runtime.md); Blaze never runs in CI.
+    # The release musl build is the suite's (tests/run.sh), not repeated here.
     timeout-minutes: 20
     defaults:
       run:
@@ -135,8 +136,6 @@ jobs:
           channel="$(sed -n 's/^channel *= *"\([^"]*\)".*/\1/p' rust-toolchain.toml)"
           rustup toolchain install "$channel" --profile minimal -c clippy -c rustfmt -t x86_64-unknown-linux-musl
           echo "$HOME/.cargo/bin" >> "$GITHUB_PATH"
-      - name: Build the three binaries (static musl release)
-        run: cargo build --locked --release --target x86_64-unknown-linux-musl
       - name: Test
         run: cargo test --locked
       - name: Lint

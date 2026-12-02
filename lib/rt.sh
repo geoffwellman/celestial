@@ -87,11 +87,19 @@ rt_exec() { # <original argv...>
 }
 
 # Builds the three binaries for the checkout's commit. 0 built; 1 failed, with
-# the tail of cargo's output on stderr; 2 when this checkout has no rust/ (a
-# commit from before the runtime existed - nothing to build).
+# the tail of cargo's output on stderr; 2 when there is nothing to build: this
+# checkout has no rust/ (a commit from before the runtime existed), or cargo
+# is missing while nothing is ported - a box without the toolchain must still
+# be able to update to the code whose `cel setup` installs it. Once a command
+# is ported, a missing cargo is a failure.
 rt_build() {
   [ -f "$CEL_ROOT/rust/Cargo.toml" ] || return 2
-  if ! have cargo; then c_err "cargo not found: run cel setup"; return 1; fi
+  # rustup installs with --no-modify-path, so its bin may not be on PATH yet
+  if [ -d "$HOME/.cargo/bin" ]; then case ":$PATH:" in *":$HOME/.cargo/bin:"*) ;; *) PATH="$HOME/.cargo/bin:$PATH" ;; esac; fi
+  if ! have cargo; then
+    if [ "${#RT_PORTED[@]}" -eq 0 ]; then c_warn "runtime not built: cargo not found, run cel setup"; return 2; fi
+    c_err "cargo not found: run cel setup"; return 1
+  fi
   local log rc=0 commit
   commit="$(rt_checkout_commit)" || { c_err "cannot read the checkout's commit"; return 1; }
   log="$(mktemp)"

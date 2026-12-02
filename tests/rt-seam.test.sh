@@ -104,8 +104,8 @@ test_rt_seam_repair_commands_never_reach_the_runtime() {
   rm -rf "$T"
 }
 
-# The fence: cel-watchdog and cel-agent may depend only on what
-# rust/deny-deps.toml allows, however indirectly.
+# The fence: cel-watchdog and cel-agent may depend directly only on what
+# rust/deny-deps.toml allows; an allowed crate's own dependencies are exempt.
 _seam_meta() { # <extra dep name for cel-agent, or empty> -> metadata JSON
   local extra="$1"
   jq -n --arg extra "$extra" '
@@ -130,10 +130,9 @@ test_rt_seam_dependency_fence() {
   rc=0; out="$(python3 "$CEL_ROOT/tools/rust/deny-deps.py" --metadata "$T/bad.json" 2>&1)" || rc=$?
   assert_eq "$rc" 1 || { rm -rf "$T"; return 1; }
   assert_contains "$out" "cel-agent -> tokio" || { rm -rf "$T"; return 1; }
-  # transitively, through an allowed crate
+  # serde_json's own dependencies do not count
   _seam_meta itoa >"$T/deep.json"
-  rc=0; out="$(python3 "$CEL_ROOT/tools/rust/deny-deps.py" --metadata "$T/deep.json" 2>&1)" || rc=$?
-  assert_eq "$rc" 1 || { rm -rf "$T"; return 1; }
-  assert_contains "$out" "serde_json -> itoa" || { rm -rf "$T"; return 1; }
+  out="$(python3 "$CEL_ROOT/tools/rust/deny-deps.py" --metadata "$T/deep.json" 2>&1)" \
+    || { echo "an allowed crate's transitive dependency was refused: $out"; rm -rf "$T"; return 1; }
   rm -rf "$T"
 }

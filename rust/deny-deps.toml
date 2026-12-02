@@ -1,7 +1,7 @@
 # The dependency fence for the programs that run outside the owner's user
 # session: root's watchdog and the agent inside a sandbox. Each may depend on
-# these packages and nothing else, directly or transitively (the standard
-# library is always allowed). tools/rust/deny-deps.py enforces it in CI and in
+# these packages directly and nothing else (the standard library is always
+# allowed); what an allowed crate itself pulls in is not checked. tools/rust/deny-deps.py enforces it in CI and in
 # tests/run.sh.
 [fence]
 crates = ["cel-watchdog", "cel-agent"]

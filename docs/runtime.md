@@ -28,7 +28,8 @@ $ ~/.local/share/cel/bin/current/cel version --json
 `cel-watchdog` and `cel-agent` may depend only on `cel-format`, `cel-proc` and
 `serde_json` (plus the standard library). [`rust/deny-deps.toml`](../rust/deny-deps.toml)
 lists that fence, and `tools/rust/deny-deps.py` fails CI and the gate when
-either crate gains anything else, however indirectly.
+either crate gains any other direct dependency (what an allowed crate pulls
+in is not checked).
 
 ## How a command reaches Rust
 
@@ -67,6 +68,10 @@ go through the table: they are what repairs the runtime.
 * **A failed build** puts the checkout back at the commit it came from and
   leaves `current` alone; `cel update` stops with the last lines of cargo's
   output. The box never runs a checkout without its own runtime.
+* **No cargo yet.** While nothing is ported, a box without cargo still
+  updates: `cel update` warns `runtime not built: cargo not found, run cel
+  setup` and goes on. Once a command is ported, a missing cargo is a failed
+  build.
 * **Already current.** A `cel update` with nothing to pull still builds the
   runtime when it is missing or stale.
 * **Rollback.** `cel update --rollback` resets the checkout and switches
@@ -92,8 +97,9 @@ which is gitignored.
 test. It installs nothing: the box's runtime folders are never written by the
 suite. Without cargo it fails with `cargo not found: run cel setup`.
 
-CI installs the pinned toolchain before the suite, and a separate `Rust (plain
-cargo)` job runs `cargo build --locked`, `cargo test --locked`,
+CI installs the pinned toolchain before the suite (whose Rust step makes the
+one release build), and a separate `Rust (plain cargo)` job runs
+`cargo test --locked`,
 `cargo clippy -- -D warnings`, `cargo fmt --check` and the fence; the required
 check passes only when it does.
 
