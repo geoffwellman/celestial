@@ -18,8 +18,8 @@ _RT_LIB="${BASH_SOURCE[0]%/*}"
 . "$_RT_LIB/common.sh"
 
 # The ported subcommands: "<cmd>" or "<cmd> <verb>" (for example
-# "inbox watch"). A phase adds entries; nothing removes one. Empty in R0.
-RT_PORTED=()
+# "inbox watch"). A phase adds entries; nothing removes one.
+RT_PORTED=(sandbox)
 # The suite's seam (tests/rt-seam.test.sh): extra comma-separated entries,
 # honoured only under tests/run.sh, so the seam is proven with nothing ported.
 if [ -n "${CEL_RT_TEST_PORTED:-}" ] && cel_under_suite; then
@@ -27,9 +27,9 @@ if [ -n "${CEL_RT_TEST_PORTED:-}" ] && cel_under_suite; then
   RT_PORTED+=("${_rt_extra[@]}")
   unset _rt_extra
 fi
-# The persistent Rust user units `cel update` restarts after a switch. Empty
-# until the sandbox units land (R3).
-RT_UNITS=()
+# The persistent Rust user units `cel update` restarts after a switch
+# (templates in systemd/, installed by setup_sandbox_units in lib/install.sh).
+RT_UNITS=(cel-sandbox-proxy.service cel-sandbox-lifecycle.service)
 # Commands that are never handed over, whatever the table says.
 RT_NEVER=" setup update version --version -v doctor shellenv "
 

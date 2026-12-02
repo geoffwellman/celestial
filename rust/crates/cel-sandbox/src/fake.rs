@@ -1,0 +1,265 @@
+//! THE `fake` PROVIDER, for tests. A sandbox is a folder under
+//! `$CEL_SANDBOX_FAKE_DIR/<provider id>/`: `meta.json` (labels, state, a cost
+//! the test may set) and `root/`, the sandbox's filesystem. `exec` runs the
+//! command on the host with its working directory mapped into `root/`, so
+//! commands use relative paths. Every call is logged to `calls.log`; `create`
+//! logs whether the receipt already existed, which is how the tests prove the
+//! receipt comes first. `CEL_SANDBOX_FAKE_FAIL=<op>` makes that op fail.
+//!
+//! It refuses to run without `CEL_SANDBOX_FAKE_DIR`, so it can never be
+//! mistaken for a real provider.
+
+use serde::{Deserialize, Serialize};
+use std::collections::BTreeMap;
+use std::fs;
+use std::io::Write;
+use std::path::PathBuf;
+use std::time::Duration;
+
+use crate::provider::{check_path, Capabilities, ExecOut, Info, Provider, Spec};
+use crate::{bail, receipt, Result};
+
+pub struct Fake {
+    dir: PathBuf,
+}
+
+#[derive(Debug, Serialize, Deserialize, Default)]
+pub struct Meta {
+    pub labels: BTreeMap<String, String>,
+    pub state: String,
+    #[serde(default)]
+    pub cost_usd: f64,
+}
+
+impl Fake {
+    pub fn open() -> Result<Fake> {
+        match std::env::var_os("CEL_SANDBOX_FAKE_DIR").filter(|v| !v.is_empty()) {
+            Some(d) => Ok(Fake {
+                dir: PathBuf::from(d),
+            }),
+            None => {
+                bail!("the fake provider needs CEL_SANDBOX_FAKE_DIR (it exists for tests only)")
+            }
+        }
+    }
+
+    fn log(&self, line: &str) {
+        let _ = fs::create_dir_all(&self.dir);
+        if let Ok(mut f) = fs::OpenOptions::new()
+            .create(true)
+            .append(true)
+            .open(self.dir.join("calls.log"))
+        {
+            let _ = writeln!(f, "{line}");
+        }
+    }
+
+    fn fail(&self, op: &str) -> Result<()> {
+        if std::env::var("CEL_SANDBOX_FAKE_FAIL").ok().as_deref() == Some(op) {
+            bail!("{op} failed (injected)");
+        }
+        Ok(())
+    }
+
+    fn box_dir(&self, pid: &str) -> Result<PathBuf> {
+        if !crate::util::valid_id(pid) {
+            bail!("no such sandbox {pid:?}");
+        }
+        let d = self.dir.join(pid);
+        if !d.join("meta.json").exists() {
+            bail!("no such sandbox {pid}");
+        }
+        Ok(d)
+    }
+
+    fn meta(&self, pid: &str) -> Result<Meta> {
+        Ok(serde_json::from_str(&fs::read_to_string(
+            self.box_dir(pid)?.join("meta.json"),
+        )?)?)
+    }
+
+    fn save(&self, pid: &str, m: &Meta) -> Result<()> {
+        fs::write(
+            self.dir.join(pid).join("meta.json"),
+            serde_json::to_string(m)?,
+        )?;
+        Ok(())
+    }
+
+    fn info(pid: &str, m: &Meta) -> Info {
+        Info {
+            provider_id: pid.into(),
+            cel_id: m.labels.get("cel.sandbox").cloned(),
+            owner: m.labels.get("cel.owner").cloned(),
+            state: m.state.clone(),
+        }
+    }
+
+    fn running(&self, pid: &str) -> Result<PathBuf> {
+        let m = self.meta(pid)?;
+        if m.state != "running" {
+            bail!("sandbox {pid} is {}", m.state);
+        }
+        Ok(self.dir.join(pid).join("root"))
+    }
+
+    fn map(root: &std::path::Path, path: &str) -> Result<PathBuf> {
+        check_path(path)?;
+        Ok(root.join(path.trim_start_matches('/')))
+    }
+}
+
+impl Provider for Fake {
+    fn name(&self) -> &'static str {
+        "fake"
+    }
+    fn capabilities(&self) -> Capabilities {
+        Capabilities {
+            attach: false,
+            billed: true,
+            stop_resume: true,
+        }
+    }
+
+    async fn create(&self, spec: &Spec) -> Result<String> {
+        let had = receipt::path(&spec.id).exists();
+        self.log(&format!(
+            "create {} receipt={}",
+            spec.id,
+            if had { "present" } else { "absent" }
+        ));
+        self.fail("create")?;
+        let pid = format!("fake-{}", spec.id);
+        fs::create_dir_all(self.dir.join(&pid).join("root/cel"))?;
+        let mut labels = BTreeMap::new();
+        labels.insert("cel.sandbox".into(), spec.id.clone());
+        labels.insert("cel.owner".into(), spec.owner.clone());
+        labels.insert("cel.workspace".into(), spec.workspace.clone());
+        self.save(
+            &pid,
+            &Meta {
+                labels,
+                state: "running".into(),
+                cost_usd: 0.0,
+            },
+        )?;
+        Ok(pid)
+    }
+
+    async fn resolve(&self, cel_id: &str) -> Result<Option<Info>> {
+        self.log(&format!("resolve {cel_id}"));
+        Ok(self
+            .list()
+            .await?
+            .into_iter()
+            .find(|i| i.cel_id.as_deref() == Some(cel_id)))
+    }
+
+    async fn status(&self, pid: &str) -> Result<Info> {
+        self.fail("status")?;
+        Ok(Self::info(pid, &self.meta(pid)?))
+    }
+
+    async fn list(&self) -> Result<Vec<Info>> {
+        self.fail("list")?;
+        let mut out = Vec::new();
+        let Ok(rd) = fs::read_dir(&self.dir) else {
+            return Ok(out);
+        };
+        let mut names: Vec<String> = rd
+            .flatten()
+            .filter_map(|e| e.file_name().into_string().ok())
+            .collect();
+        names.sort();
+        for n in names {
+            if let Ok(m) = self.meta(&n) {
+                out.push(Self::info(&n, &m));
+            }
+        }
+        Ok(out)
+    }
+
+    async fn exec(
+        &self,
+        pid: &str,
+        argv: &[String],
+        workdir: &str,
+        timeout: Duration,
+    ) -> Result<ExecOut> {
+        self.log(&format!("exec {pid} {}", argv.join(" ")));
+        self.fail("exec")?;
+        let root = self.running(pid)?;
+        let Some((prog, args)) = argv.split_first() else {
+            bail!("nothing to run")
+        };
+        let cwd = Self::map(&root, workdir)?;
+        fs::create_dir_all(&cwd)?;
+        let child = tokio::process::Command::new(prog)
+            .args(args)
+            .current_dir(&cwd)
+            .stdin(std::process::Stdio::null())
+            .kill_on_drop(true)
+            .output();
+        let out = match tokio::time::timeout(timeout, child).await {
+            Ok(o) => o?,
+            Err(_) => bail!("command ran past its {}s timeout", timeout.as_secs()),
+        };
+        Ok(ExecOut {
+            exit: out.status.code().map(i64::from).unwrap_or(-1),
+            stdout: String::from_utf8_lossy(&out.stdout).into_owned(),
+            stderr: String::from_utf8_lossy(&out.stderr).into_owned(),
+        })
+    }
+
+    async fn put(&self, pid: &str, path: &str, data: &[u8], mode: u32) -> Result<()> {
+        self.log(&format!("put {pid} {path}"));
+        self.fail("put")?;
+        let f = Self::map(&self.running(pid)?, path)?;
+        if let Some(d) = f.parent() {
+            fs::create_dir_all(d)?;
+        }
+        fs::write(&f, data)?;
+        use std::os::unix::fs::PermissionsExt;
+        fs::set_permissions(&f, fs::Permissions::from_mode(mode))?;
+        Ok(())
+    }
+
+    async fn get(&self, pid: &str, path: &str) -> Result<Vec<u8>> {
+        self.log(&format!("get {pid} {path}"));
+        self.fail("get")?;
+        let f = Self::map(&self.running(pid)?, path)?;
+        match fs::read(&f) {
+            Ok(b) => Ok(b),
+            Err(_) => bail!("no file {path} in sandbox {pid}"),
+        }
+    }
+
+    async fn stop(&self, pid: &str) -> Result<()> {
+        self.log(&format!("stop {pid}"));
+        self.fail("stop")?;
+        let mut m = self.meta(pid)?;
+        m.state = "stopped".into();
+        self.save(pid, &m)
+    }
+
+    async fn resume(&self, pid: &str) -> Result<()> {
+        self.log(&format!("resume {pid}"));
+        self.fail("resume")?;
+        let mut m = self.meta(pid)?;
+        m.state = "running".into();
+        self.save(pid, &m)
+    }
+
+    async fn destroy(&self, pid: &str) -> Result<()> {
+        self.log(&format!("destroy {pid}"));
+        self.fail("destroy")?;
+        let d = self.box_dir(pid)?;
+        fs::remove_dir_all(d)?;
+        Ok(())
+    }
+
+    async fn cost(&self, pid: &str) -> Result<f64> {
+        self.fail("cost")?;
+        Ok(self.meta(pid)?.cost_usd)
+    }
+}

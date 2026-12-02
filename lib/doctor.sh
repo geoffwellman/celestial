@@ -1002,6 +1002,38 @@ doctor_shim_lines() { # -> 1 when a plane npm tool's shim is dead
   return "$fail"
 }
 
+# SANDBOXES (docs/sandboxes.md): both units (active, heartbeat age), live
+# sandboxes, month-to-date spend and keep-and-alert records. Read straight
+# from the files, so it works whether or not the runtime is built.
+_doctor_sandbox_lines() {
+  local d u st hb age live=0 f usd alerts month now
+  d="${XDG_DATA_HOME:-$HOME/.local/share}/cel/sandbox"
+  [ -f "$CEL_ROOT/systemd/cel-sandbox-proxy.service" ] || return 0
+  c_hd "Sandboxes"
+  now="$(date +%s)"
+  for u in cel-sandbox-proxy cel-sandbox-lifecycle; do
+    st="$(systemctl --user is-active "$u.service" 2>/dev/null || true)"
+    hb="$(cat "$d/$u.heartbeat" 2>/dev/null || true)"
+    if [[ "$hb" =~ ^[0-9]+$ ]]; then age="$((now - hb))s ago"; else age="never"; fi
+    if [ "$st" = active ] && [[ "$hb" =~ ^[0-9]+$ ]] && [ $((now - hb)) -le 120 ]; then
+      c_ok "$u: active, heartbeat $age"
+    else
+      c_warn "$u: ${st:-unknown}, heartbeat $age - run: cel update (installs and starts it)"
+    fi
+  done
+  for f in "$d"/receipts/*.json; do
+    [ -f "$f" ] || continue
+    grep -qE '"state":"(destroyed|failed)"' "$f" || live=$((live + 1))
+  done
+  month="$(date -u +%Y-%m)"
+  usd="$(grep -F "\"month\":\"$month\"" "$d/spend.jsonl" 2>/dev/null \
+    | sed -n 's/.*"usd":\([0-9.eE+-]*\).*/\1/p' | awk '{s+=$1} END {printf "%.2f", s+0}')"
+  c_ok "sandboxes: $live live, USD ${usd:-0.00} spent in $month"
+  alerts="$(grep -c . "$d/alerts.jsonl" 2>/dev/null || true)"
+  [ "${alerts:-0}" -eq 0 ] || c_warn "sandbox alerts: ${alerts} kept-and-alerted records in $d/alerts.jsonl - inspect them"
+  return 0
+}
+
 cmd_doctor() {
   local fail=0
   # one private shim-check record for the whole run (lib/common.sh)
@@ -1035,6 +1067,7 @@ cmd_doctor() {
   # shellcheck source=lib/rt.sh
   . "$CEL_ROOT/lib/rt.sh"
   rt_doctor_lines
+  _doctor_sandbox_lines
 
   c_hd "Base tools"
   for b in git jq yq gh node herdr cargo bun lazygit; do

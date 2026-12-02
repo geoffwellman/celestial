@@ -520,6 +520,46 @@ setup_runtime() {
   rt_toolchain_install || return 1
   rt_ensure || { c_err "the runtime did not build - see above"; return 1; }
   c_ok "runtime $(rt_runtime_commit | cut -c1-12) ($(rt_bin_dir))"
+  setup_sandbox_units
+}
+
+# THE TWO SANDBOX UNITS (docs/sandboxes.md) are installed unit files, never
+# systemd-run transients (those vanish when the user manager restarts). Each
+# reads only its own key file: the proxy's holds the gateway key alone, the
+# lifecycle unit's the provider keys (none for local-docker). Key files are
+# rewritten every run, so a rotated gateway key reaches the proxy on the next
+# `cel update`. Under the suite only a fixture unit dir (CEL_SYSTEMD_DIR, with
+# a stub systemctl) is touched - never the live manager.
+_sandbox_unit_dir() { printf '%s' "${CEL_SYSTEMD_DIR:-$HOME/.config/systemd/user}"; }
+_sandbox_keys_dir() { printf '%s/cel/sandbox/keys' "${XDG_DATA_HOME:-$HOME/.local/share}"; }
+setup_sandbox_units() {
+  local src="$CEL_ROOT/systemd" dir keys u changed=0 gwkey
+  [ -f "$src/cel-sandbox-proxy.service" ] || return 0
+  if [ -n "${CEL_TESTING:-}" ] && [ -z "${CEL_SYSTEMD_DIR:-}" ]; then return 0; fi
+  have systemctl || { c_warn "sandbox units: no systemctl - not installed"; return 0; }
+  dir="$(_sandbox_unit_dir)"; keys="$(_sandbox_keys_dir)"
+  ( umask 077; mkdir -p "$keys" ) || { c_err "sandbox units: cannot make $keys"; return 1; }
+  chmod 700 "$keys"
+  gwkey="$(cat "${CEL_GATEWAY_STATE:-${XDG_DATA_HOME:-$HOME/.local/share}/cel/gateway}/api-key" 2>/dev/null || true)"
+  ( umask 077
+    { printf '# cel-sandbox-proxy.service: the gateway key, and nothing else.\n'
+      [ -z "$gwkey" ] || printf 'CEL_GATEWAY_KEY=%s\n' "$gwkey"; } >"$keys/proxy.env.tmp" \
+      && mv -f "$keys/proxy.env.tmp" "$keys/proxy.env"
+    [ -f "$keys/lifecycle.env" ] \
+      || printf '# cel-sandbox-lifecycle.service: provider keys only (none for local-docker).\n' >"$keys/lifecycle.env"
+  ) || { c_err "sandbox units: cannot write their key files in $keys"; return 1; }
+  mkdir -p "$dir"
+  for u in cel-sandbox-proxy.service cel-sandbox-lifecycle.service; do
+    if ! cmp -s "$src/$u" "$dir/$u"; then cp "$src/$u" "$dir/$u.tmp" && mv -f "$dir/$u.tmp" "$dir/$u" && changed=1; fi
+  done
+  [ "$changed" -eq 0 ] || systemctl --user daemon-reload >/dev/null 2>&1 || true
+  if systemctl --user enable --now cel-sandbox-proxy.service cel-sandbox-lifecycle.service >/dev/null 2>&1; then
+    c_ok "sandbox units: cel-sandbox-proxy, cel-sandbox-lifecycle"
+  else
+    c_warn "sandbox units installed in $dir but not started - see: systemctl --user status cel-sandbox-proxy cel-sandbox-lifecycle"
+  fi
+  [ -n "$gwkey" ] || c_warn "sandbox proxy: no gateway key yet (cel gateway) - it refuses to start until there is one"
+  return 0
 }
 
 cmd_setup() {

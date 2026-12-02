@@ -12,3 +12,5 @@ path = "src/main.rs"
 
 [dependencies]
 cel-format = { path = "../cel-format" }
+cel-sandbox = { path = "../cel-sandbox" }
+cel-proxy = { path = "../cel-proxy" }

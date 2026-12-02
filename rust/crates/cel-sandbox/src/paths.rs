@@ -1,0 +1,43 @@
+//! Where sandbox state lives: `${XDG_DATA_HOME:-~/.local/share}/cel/sandbox/`.
+//! Host-only: the guard refuses agent writes under it (lib/guard.sh).
+
+use std::path::PathBuf;
+
+pub fn root() -> PathBuf {
+    let data = std::env::var_os("XDG_DATA_HOME")
+        .filter(|v| !v.is_empty())
+        .map(PathBuf::from)
+        .unwrap_or_else(|| {
+            PathBuf::from(std::env::var_os("HOME").unwrap_or_default()).join(".local/share")
+        });
+    data.join("cel/sandbox")
+}
+
+pub fn receipts() -> PathBuf {
+    root().join("receipts")
+}
+/// The spend ledger, append-only under `flock`.
+pub fn spend() -> PathBuf {
+    root().join("spend.jsonl")
+}
+/// The proxy's audit rows, one before every upstream call (and one per refusal).
+pub fn audit() -> PathBuf {
+    root().join("audit.jsonl")
+}
+/// Keep-and-alert records from the reaper.
+pub fn alerts() -> PathBuf {
+    root().join("alerts.jsonl")
+}
+/// Files a dispatched job brought back.
+pub fn results(id: &str) -> PathBuf {
+    root().join("results").join(id)
+}
+/// `<unit>.heartbeat`, touched by each persistent unit's loop; `cel doctor`
+/// reads its age.
+pub fn heartbeat(unit: &str) -> PathBuf {
+    root().join(format!("{unit}.heartbeat"))
+}
+/// The units' key files (EnvironmentFile=), one per unit.
+pub fn keys() -> PathBuf {
+    root().join("keys")
+}
