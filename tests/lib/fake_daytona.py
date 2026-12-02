@@ -38,6 +38,7 @@ import sys
 import threading
 import time
 import urllib.parse
+import uuid
 
 STATE = sys.argv[1]
 FIX = os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "fixtures", "daytona")
@@ -87,7 +88,7 @@ def faults_for(key):
 
 
 def new_sandbox(labels, body):
-    sid = "sbx_" + "".join(random.choice("abcdefghjkmnpqrstuvwxyz23456789") for _ in range(16))
+    sid = str(uuid.uuid4())  # the bare UUID form the SSH docs name
     s = fixture("sandbox.json")
     s.pop("cursor", None)
     s.update({

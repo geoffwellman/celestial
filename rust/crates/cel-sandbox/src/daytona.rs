@@ -213,6 +213,16 @@ fn ssh_gateway(v: &Value) -> Result<(String, u16)> {
     }
 }
 
+/// Whether `pid` may be the sandbox half of the ssh user name. Daytona's
+/// OpenAPI gives the sandbox id no pattern (a plain string; the SSH docs say
+/// a region-tagged id or a bare UUID), so this is letters, digits and `-`,
+/// not starting with `-`: never an ssh option, never a `#` or `@`.
+fn ssh_id_ok(pid: &str) -> bool {
+    !pid.is_empty()
+        && !pid.starts_with('-')
+        && pid.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'-')
+}
+
 /// What the gateway's shell runs: `cd <workdir> && exec <argv...>`, each one
 /// a single shell word - the program local-docker's attach runs, in the same
 /// folder.
@@ -963,6 +973,9 @@ impl Provider for Daytona {
     /// with a token minted for this attach alone; ssh's exit status.
     async fn attach(&self, pid: &str, argv: &[String], workdir: &str) -> Result<i64> {
         check_path(workdir)?;
+        if !ssh_id_ok(pid) {
+            bail!("{pid:?} is not a Daytona sandbox id: no terminal to attach to");
+        }
         if argv.is_empty() {
             bail!("nothing to run");
         }
@@ -1025,7 +1038,7 @@ impl Provider for Daytona {
                 "-o",
                 "GlobalKnownHostsFile=/dev/null",
                 "-o",
-                "LogLevel=ERROR",
+                "LogLevel=QUIET",
                 "-p",
             ])
             .arg(port.to_string())
@@ -1320,6 +1333,15 @@ mod tests {
         ] {
             let e = g(h.clone(), p.clone()).unwrap_err().to_string();
             assert!(e.contains("no SSH gateway"), "{h} {p}: {e}");
+        }
+    }
+
+    #[test]
+    fn only_a_plain_id_becomes_the_ssh_user() {
+        assert!(ssh_id_ok("3f2a9c1e-7b4d-4e8a-9f00-1c2d3e4f5a6b"));
+        assert!(ssh_id_ok("us-3f2a9c1e"));
+        for bad in ["", "-oProxyCommand=sh", "a b", "x@y", "x#y", "x_y", "x/y"] {
+            assert!(!ssh_id_ok(bad), "{bad}");
         }
     }
 

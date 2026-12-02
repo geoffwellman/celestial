@@ -185,7 +185,7 @@ test_daytona_attach_is_ssh_through_the_gateway_with_a_fresh_token_each_time() {
   [ -n "$tok" ] || { echo "no access token was minted"; return 1; }
   kh="$SB/ssh/known_hosts"
   want="$(printf '%s\n' -F /dev/null -o "UserKnownHostsFile=$kh" -o StrictHostKeyChecking=accept-new -o IdentitiesOnly=yes \
-    -o IdentityFile=/dev/null -o GlobalKnownHostsFile=/dev/null -o LogLevel=ERROR -p 2222 -t "$pid#$tok@127.0.0.1" -- \
+    -o IdentityFile=/dev/null -o GlobalKnownHostsFile=/dev/null -o LogLevel=QUIET -p 2222 -t "$pid#$tok@127.0.0.1" -- \
     "cd '/cel' && exec 'tmux' 'attach-session' '-t' 'agent'")"
   assert_eq "$(cat "$T/ssh.argv")" "$want" || return 1
   # Our own known_hosts, in a folder of the host's alone.
@@ -207,6 +207,24 @@ test_daytona_attach_is_ssh_through_the_gateway_with_a_fresh_token_each_time() {
     ! grep -qF "$tok" "$T/out" "$T/err" || { echo "a token reached the output"; exit 1; }
   done || return 1
   _no_key_anywhere || return 1
+  rm -rf "$T"
+}
+
+test_daytona_attach_refuses_a_provider_id_that_is_not_a_daytona_id() {
+  _dt || return 1
+  local out id rc bad
+  out="$(_cel sandbox create --provider daytona --owner alice --purpose job 2>"$T/err")" || { echo "create failed: $(cat "$T/err")"; return 1; }
+  id="$(jq -r .id <<<"$out")"
+  _fake_ssh
+  # The id becomes the ssh user name: an option or a stray character never gets there.
+  for bad in '-oProxyCommand=sh' 'a b' 'x@evil' 'x#y'; do
+    jq --arg p "$bad" '.provider_id = $p' "$SB/receipts/$id.json" >"$T/r" && cp "$T/r" "$SB/receipts/$id.json"
+    rc=0; out="$(_cel sandbox attach "$id" </dev/null 2>&1)" || rc=$?
+    assert_eq "$rc" 1 || return 1
+    assert_contains "$out" "is not a Daytona sandbox id" || return 1
+  done
+  [ ! -e "$T/ssh.argv" ] || { echo "ssh ran for a bad id"; return 1; }
+  assert_eq "$(_tokens | grep -c .)" 0 || { echo "a token was minted for a bad id"; return 1; }
   rm -rf "$T"
 }
 
