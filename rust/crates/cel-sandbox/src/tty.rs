@@ -1,6 +1,6 @@
 //! The local terminal for `cel sandbox attach`: raw mode while attached
-//! (restored when dropped) and its size. Declared directly against the C
-//! library, which std already links.
+//! (restored when dropped), its size, and the sandbox's output copied to it.
+//! Declared directly against the C library, which std already links.
 
 use std::ffi::{c_int, c_ulong};
 
@@ -76,128 +76,21 @@ pub fn size() -> Option<Size> {
     (rc == 0 && s.rows > 0 && s.cols > 0).then_some(s)
 }
 
-/// What reaches this terminal from one in a sandbox: the sandbox's program
-/// is not trusted, and a terminal acts on some of what it is sent. Kept:
-/// text (UTF-8 passes whole), C0 controls, and ESC sequences that draw (CSI
-/// cursor, erase, SGR colour). Dropped: every OSC (title, clipboard
-/// read/write, hyperlinks...), DCS, SOS, PM and APC string, every 8-bit C1
-/// control, and the CSI queries that make a terminal answer (DA `c`, DSR
-/// `n`, window reports `t`, mode reports `$p`). A sequence split across reads
-/// is followed across them; one longer than SEQ_MAX is dropped whole.
-#[derive(Debug, Default)]
-pub struct Sanitize {
-    state: St,
-    seq: Vec<u8>,
-    /// UTF-8 continuation bytes still owed by the character being passed.
-    owed: u8,
-}
-
-#[derive(Debug, Default, Clone, Copy, PartialEq)]
-enum St {
-    #[default]
-    Ground,
-    Esc,
-    Csi,
-    /// Inside an OSC/DCS/SOS/PM/APC string; `true` after an ESC in it.
-    Str(bool),
-}
-
-const SEQ_MAX: usize = 256;
-
-impl Sanitize {
-    pub fn feed(&mut self, input: &[u8]) -> Vec<u8> {
-        let mut out = Vec::with_capacity(input.len());
-        for &b in input {
-            match self.state {
-                St::Ground => {
-                    if self.owed > 0 && (0x80..0xc0).contains(&b) {
-                        self.owed -= 1;
-                        out.push(b);
-                        continue;
-                    }
-                    self.owed = 0;
-                    match b {
-                        0x1b => self.state = St::Esc,
-                        0x9b => {
-                            self.seq.clear();
-                            self.state = St::Csi;
-                        }
-                        0x90 | 0x98 | 0x9d | 0x9e | 0x9f => self.state = St::Str(false),
-                        0x80..=0x9f => {}
-                        0xc2..=0xdf => {
-                            self.owed = 1;
-                            out.push(b);
-                        }
-                        0xe0..=0xef => {
-                            self.owed = 2;
-                            out.push(b);
-                        }
-                        0xf0..=0xf4 => {
-                            self.owed = 3;
-                            out.push(b);
-                        }
-                        _ => out.push(b),
-                    }
-                }
-                St::Esc => match b {
-                    b'[' => {
-                        self.seq.clear();
-                        self.seq.extend_from_slice(b"\x1b[");
-                        self.state = St::Csi;
-                    }
-                    b']' | b'P' | b'X' | b'^' | b'_' => self.state = St::Str(false),
-                    0x1b => {}
-                    _ => {
-                        out.extend_from_slice(&[0x1b, b]);
-                        self.state = St::Ground;
-                    }
-                },
-                St::Csi => {
-                    if self.seq.is_empty() {
-                        // an 8-bit CSI: never passed on
-                        self.seq.extend_from_slice(b"\x1b[");
-                        self.seq.push(0);
-                    }
-                    match b {
-                        0x20..=0x3f => {
-                            self.seq.push(b);
-                            if self.seq.len() > SEQ_MAX {
-                                self.seq.clear();
-                                self.state = St::Ground;
-                            }
-                        }
-                        0x40..=0x7e => {
-                            let query = matches!(b, b'c' | b'n' | b't')
-                                || (b == b'p' && self.seq.contains(&b'$'))
-                                || self.seq.contains(&0);
-                            if !query {
-                                out.extend_from_slice(&self.seq);
-                                out.push(b);
-                            }
-                            self.seq.clear();
-                            self.state = St::Ground;
-                        }
-                        _ => {
-                            // anything else ends the sequence, which is dropped
-                            self.seq.clear();
-                            self.state = St::Ground;
-                            if b < 0x20 && b != 0x1b {
-                                out.push(b);
-                            } else if b == 0x1b {
-                                self.state = St::Esc;
-                            }
-                        }
-                    }
-                }
-                St::Str(esc) => match b {
-                    0x07 | 0x9c => self.state = St::Ground,
-                    b'\\' if esc => self.state = St::Ground,
-                    0x1b => self.state = St::Str(true),
-                    _ => self.state = St::Str(false),
-                },
-            }
+/// What the sandbox's program writes reaches this terminal byte for byte,
+/// as a local agent's pane would: an agent in a sandbox is treated like one
+/// on the host. Each read is flushed at once, so the terminal keeps up.
+pub async fn pass_through<R, W>(mut from: R, mut to: W)
+where
+    R: tokio::io::AsyncRead + Unpin,
+    W: tokio::io::AsyncWrite + Unpin,
+{
+    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+    let mut buf = vec![0u8; 16 << 10];
+    while let Ok(n) = from.read(&mut buf).await {
+        if n == 0 || to.write_all(&buf[..n]).await.is_err() {
+            break;
         }
-        out
+        let _ = to.flush().await;
     }
 }
 
@@ -205,24 +98,24 @@ impl Sanitize {
 mod tests {
     use super::*;
 
-    const HOSTILE: &[u8] = b"hi \x1b]52;c;cGF5bG9hZA==\x07\x1b]52;c;?\x1b\\\x1b]0;owned title\x07\x1b]8;;http://x\x1b\\link\x1bP+q544e\x1b\\\x9d2;t\x9c\x9b6n\x1b[6n\x1b[c\x1b[>0c\x1b[14t\x1b[?1$p\xc3\xa9 \x1b[1;31mred\x1b[0m\x1b[2J\x1b[H\r\nend";
-    const SAFE: &[u8] = b"hi link\xc3\xa9 \x1b[1;31mred\x1b[0m\x1b[2J\x1b[H\r\nend";
-
-    #[test]
-    fn only_drawing_reaches_the_terminal() {
-        assert_eq!(Sanitize::default().feed(HOSTILE), SAFE);
-    }
-
-    #[test]
-    fn a_sequence_split_across_reads_is_still_caught() {
-        for cut in 0..HOSTILE.len() {
-            let mut s = Sanitize::default();
-            let mut out = s.feed(&HOSTILE[..cut]);
-            out.extend(s.feed(&HOSTILE[cut..]));
-            assert_eq!(out, SAFE, "cut at {cut}");
-        }
-        let mut s = Sanitize::default();
-        let out: Vec<u8> = HOSTILE.iter().flat_map(|b| s.feed(&[*b])).collect();
-        assert_eq!(out, SAFE);
+    #[tokio::test]
+    async fn the_sandbox_output_reaches_the_terminal_unchanged() {
+        // Every kind of sequence a terminal is sent: titles, clipboard,
+        // links, DCS, 8-bit C1, queries, colour, cursor, UTF-8, raw bytes.
+        let mut sent = b"hi \x1b]52;c;cGF5bG9hZA==\x07\x1b]0;title\x07\x1b]8;;https://x\x1b\\link\x1b]8;;\x1b\\\x1bP+q544e\x1b\\\x9d2;t\x9c\x1b[6n\x1b[c\x1b[1;31mred\x1b[0m\x1b[2J\x1b[H\xc3\xa9\r\nend".to_vec();
+        sent.extend((0..=255u8).cycle().take(40_000));
+        let (mut w, r) = tokio::io::duplex(1024);
+        let feed = sent.clone();
+        let writer = tokio::spawn(async move {
+            use tokio::io::AsyncWriteExt;
+            for piece in feed.chunks(7) {
+                w.write_all(piece).await.unwrap();
+            }
+        });
+        let mut got = Vec::new();
+        let copy = pass_through(r, &mut got);
+        let (_, done) = tokio::join!(copy, writer);
+        done.unwrap();
+        assert_eq!(got, sent);
     }
 }

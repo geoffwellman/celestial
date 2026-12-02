@@ -16,7 +16,6 @@ use hyper_util::rt::TokioIo;
 use serde_json::{json, Value};
 use std::path::PathBuf;
 use std::time::Duration;
-use tokio::io::AsyncWriteExt;
 use tokio::net::UnixStream;
 
 use crate::provider::{check_path, deadline, Capabilities, ExecOut, Info, Provider, Spec};
@@ -550,22 +549,10 @@ impl Provider for LocalDocker {
                 deadline().as_secs()
             ),
         };
-        let (mut rd, mut wr) = tokio::io::split(TokioIo::new(up));
+        let (rd, mut wr) = tokio::io::split(TokioIo::new(up));
         let raw = crate::tty::raw();
-        // What the sandbox's program writes is sanitised before this
-        // terminal sees it (crate::tty::Sanitize).
-        let out = async {
-            use tokio::io::AsyncReadExt;
-            let mut so = tokio::io::stdout();
-            let mut clean = crate::tty::Sanitize::default();
-            let mut buf = vec![0u8; 16 << 10];
-            while let Ok(n) = rd.read(&mut buf).await {
-                if n == 0 || so.write_all(&clean.feed(&buf[..n])).await.is_err() {
-                    break;
-                }
-                let _ = so.flush().await;
-            }
-        };
+        // The sandbox's output reaches this terminal unchanged.
+        let out = crate::tty::pass_through(rd, tokio::io::stdout());
         // stdin running dry ends nothing: the stream is left open (Docker
         // ends a terminal whose client half-closes it) until the program ends.
         let inp = async {

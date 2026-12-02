@@ -1624,9 +1624,10 @@ _run_core() { # <profile> <model-opt> <thinking-opt> <dry-run> <restart> <fresh>
 # /cel/work on its branch, its capped model token in state/model.env (0600),
 # and state/launch.sh, which opens the tunnel to the model proxy (socat, from
 # 127.0.0.1:8318 to the proxy's socket at /cel/run) and execs the runtime
-# with the agent's arguments - each one naming a file here carries the file
-# in. The runtime runs in the sandbox's tmux session `agent`; the Rex window
-# is `cel sandbox attach <id>`.
+# with the agent's arguments - each one naming a host file or folder carries
+# it in, as a host launch would use it, unless it would carry the host's keys.
+# The runtime runs in the sandbox's tmux session `agent`; the Rex window is
+# `cel sandbox attach <id>`.
 _run_sandbox_fail() { c_err "$*" >&2; exit 1; }
 
 _run_sandbox_start() { # <id> - the runtime, in tmux session `agent`
@@ -1635,32 +1636,60 @@ _run_sandbox_start() { # <id> - the runtime, in tmux session `agent`
     || _run_sandbox_fail "cel run --sandbox: the agent did not start in sandbox $1 (tmux)"
 }
 
-# A HOST FILE GOES IN ONLY IF CELESTIAL WROTE IT FOR THIS LAUNCH: the role
-# file (<allowed>), or a runtime config Celestial ships in its own public
-# core/ folder. Any other argument naming a host file or folder is refused -
-# settings, MCP configs, keys stay on the host.
-_run_sandbox_arg_file() { # <arg> <allowed file> -> the host file to copy, or nothing; exit on a refused one
-  local a="$1" f=""
+# KEYS STAY ON THE HOST: a sandbox is scaling compute, and its agent is
+# treated like one on the host - except that no machine away from the host
+# holds any of its keys. Is <real path> one of the places they live, or
+# inside one? The gateway key and Celestial's state (cel state folders), forge
+# and SSH credentials, and a workspace's env.local.
+_run_sandbox_secret() { # <real path>
+  local p="$1" s
+  [ "${p##*/}" != env.local ] || return 0
+  for s in "$HOME/.ssh" "$HOME/.git-credentials" "$HOME/.netrc" \
+    "${XDG_CONFIG_HOME:-$HOME/.config}/cel" "${XDG_CONFIG_HOME:-$HOME/.config}/gh" \
+    "${XDG_DATA_HOME:-$HOME/.local/share}/cel" "${XDG_STATE_HOME:-$HOME/.local/state}/cel" \
+    ${CEL_GATEWAY_STATE:+"$CEL_GATEWAY_STATE"}; do
+    s="$(realpath -m -- "$s")"
+    if [ "$p" = "$s" ] || [[ "$p" == "$s"/* ]]; then return 0; fi
+  done
+  return 1
+}
+
+# Each argument naming a host file or folder goes in with the launch (the
+# role file, Celestial's own configs, the workspace's skills, the runtime's
+# settings) - unless it would carry a key, which refuses the whole launch.
+# A folder is refused when a key lives inside it or anything in it leads to
+# one (its links are followed, as the copy follows them).
+_run_sandbox_arg_file() { # <arg> -> the host file or folder to copy, or nothing; exit on a refused one
+  local a="$1" f="" real s
   case "$a" in
     /*) f="$a" ;;
     --*=/*) f="${a#*=}" ;;
   esac
   [ -n "$f" ] && [ -e "$f" ] || return 0
-  local real; real="$(realpath -e -- "$f")"
-  if [ -f "$f" ] && { { [ -n "$2" ] && [ "$real" = "$(realpath -e -- "$2" 2>/dev/null)" ]; } \
-    || [[ "$real" == "$(realpath -e -- "$CEL_ROOT/core")"/* ]]; }; then
-    printf '%s' "$f"; return 0
+  real="$(realpath -e -- "$f")"
+  _run_sandbox_secret "$real" \
+    && _run_sandbox_fail "cel run --sandbox: the agent's arguments name $f, which holds the host's keys; keys stay on the host - nothing was made"
+  if [ -d "$real" ]; then
+    for s in "$HOME/.ssh" "${XDG_CONFIG_HOME:-$HOME/.config}/cel" "${XDG_DATA_HOME:-$HOME/.local/share}/cel" \
+      "${XDG_STATE_HOME:-$HOME/.local/state}/cel"; do
+      s="$(realpath -m -- "$s")"
+      [[ "$s" != "$real"/* ]] \
+        || _run_sandbox_fail "cel run --sandbox: the agent's arguments name $f, and the host's keys are inside it ($s); keys stay on the host - nothing was made"
+    done
+    while IFS= read -r -d '' s; do
+      ! _run_sandbox_secret "$(realpath -m -- "$s")" \
+        || _run_sandbox_fail "cel run --sandbox: the agent's arguments name $f, and $s in it leads to the host's keys; keys stay on the host - nothing was made"
+    done < <(find -L "$real" -print0 2>/dev/null)
   fi
-  _run_sandbox_fail "cel run --sandbox: the agent's arguments name a host file, $f; only the role file Celestial wrote for this launch (and its own core/ configs) goes into a sandbox - nothing was made"
+  printf '%s' "$f"
 }
 
-_run_sandbox_up() ( # provider name ws inbox-me cwd runtime env-role models tokens requests ttl mail-to role-file args... -> the sandbox id
+_run_sandbox_up() ( # provider name ws inbox-me cwd runtime env-role models tokens requests ttl args... -> the sandbox id
   local provider="$1" name="$2" ws="$3" me="$4" cwd="$5" rt="$6" env_role="$7" models="$8" tokens="$9" requests="${10}" ttl="${11}"
-  local mail_to="${12}" role_file="${13}"
-  shift 13
-  local cel="$CEL_ROOT/bin/cel" id state out tok bin tmp branch sha i a f want have
+  shift 11
+  local cel="$CEL_ROOT/bin/cel" id state out tok bin tmp branch sha i a f n want have
   # Refused before anything is made.
-  for a in "$@"; do _run_sandbox_arg_file "$a" "$role_file" >/dev/null; done
+  for a in "$@"; do _run_sandbox_arg_file "$a" >/dev/null; done
   id="$("$cel" sandbox list --owner "$name" | jq -r --arg p "$provider" --arg w "$ws" --arg a "$me" \
     '[.[] | select(.provider == $p and .purpose == "agent" and .workspace == $w and .agent == $a
        and (.state == "running" or .state == "stopped"))] | sort_by(.created_at) | last | .id // empty')" \
@@ -1691,7 +1720,7 @@ _run_sandbox_up() ( # provider name ws inbox-me cwd runtime env-role models toke
   branch="$(git -C "$cwd" symbolic-ref -q --short HEAD 2>/dev/null || true)"
   out="$("$cel" sandbox create --provider "$provider" --owner "$name" --workspace "$ws" --agent "$me" --purpose agent \
     --ttl "$ttl" --models "$models" --max-requests "$requests" --max-tokens "$tokens" \
-    ${mail_to:+--mail-to "$mail_to"} ${branch:+--branch "$branch"})" \
+    ${branch:+--branch "$branch"})" \
     || _run_sandbox_fail "cel run --sandbox: no sandbox was made on $provider"
   id="$(jq -r .id <<<"$out")"; tok="$(jq -r .token <<<"$out")"
   # Anything that fails from here leaves a sandbox no agent runs in: it goes.
@@ -1729,13 +1758,23 @@ _run_sandbox_up() ( # provider name ws inbox-me cwd runtime env-role models toke
     printf 'cd "$CEL_ROOT/work"\nexec %q' "$bin"
     i=0
     for a in "$@"; do
-      f="$(_run_sandbox_arg_file "$a" "$role_file")"
+      f="$(_run_sandbox_arg_file "$a")"
       if [ -n "$f" ]; then
-        "$cel" sandbox put "$id" "$f" "/cel/state/args/$i-${f##*/}" >/dev/null \
-          || _gone "cel run --sandbox: $f could not be put in"
+        n="${f%/}"; n="$i-${n##*/}"
+        if [ -d "$f" ]; then
+          # A folder goes in as one tar, its links followed, unpacked in place.
+          tar -C "$f" -chf "$tmp/$n.tar" . 2>/dev/null || _gone "cel run --sandbox: $f could not be packed"
+          "$cel" sandbox put "$id" "$tmp/$n.tar" "/cel/state/args/$n.tar" >/dev/null \
+            && "$cel" sandbox exec "$id" --workdir /cel -- sh -c \
+              'mkdir -p "state/args/$1" && tar -xf "state/args/$1.tar" -C "state/args/$1" && rm -f "state/args/$1.tar"' \
+              sh "$n" >/dev/null || _gone "cel run --sandbox: $f could not be put in"
+        else
+          "$cel" sandbox put "$id" "$f" "/cel/state/args/$n" >/dev/null \
+            || _gone "cel run --sandbox: $f could not be put in"
+        fi
         printf '  cel run --sandbox: copied %s into sandbox %s\n' "$f" "$id" >&2
-        if [ "$f" = "$a" ]; then printf ' "$CEL_ROOT"/state/args/%q' "$i-${f##*/}"
-        else printf ' %q"$CEL_ROOT"/state/args/%q' "${a%%=*}=" "$i-${f##*/}"; fi
+        if [ "$f" = "$a" ]; then printf ' "$CEL_ROOT"/state/args/%q' "$n"
+        else printf ' %q"$CEL_ROOT"/state/args/%q' "${a%%=*}=" "$n"; fi
       else
         printf ' %q' "$a"
       fi
@@ -3824,7 +3863,7 @@ $(_run_reviewer_focus_brief "$repo" "$pr" "$review_focus")"
       _rex_preflight "$agent_name" "$runtime"
       _REX_SANDBOX="$(_run_sandbox_up "$sandbox" "$agent_name" "$(ws_name "$wsdir")" "$inbox_me" "$cwd" \
         "$runtime" "$env_role" "$sandbox_models" "$sandbox_tokens" "$sandbox_requests" "$sandbox_ttl" \
-        "$([ -z "$product" ] || cel_alias_norm "$product-orch")" "$AGENT_ROLE_FILE" "${AGENT_ARGS[@]}")" \
+        "${AGENT_ARGS[@]}")" \
         || return 1
       printf 'Sandbox: %s (%s)\n' "$_REX_SANDBOX" "$sandbox"
     fi

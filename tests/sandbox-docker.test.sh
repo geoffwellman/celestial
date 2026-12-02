@@ -146,7 +146,7 @@ test_sandbox_docker_agent_mail_terminal_and_a_way_out_to_the_proxy_alone() {
 
     # An agent sandbox with a capped model token: cel-agent goes in at create,
     # and the proxy's socket folder is its only mount from the host.
-    out="$("$CEL_ROOT/bin/cel" sandbox create --provider local-docker --owner alice --workspace demo --agent w1 --mail-to boss \
+    out="$("$CEL_ROOT/bin/cel" sandbox create --provider local-docker --owner alice --workspace demo --agent w1 \
       --models m1 --max-requests 5 --max-tokens 100000)"
     id="$(jq -r .id <<<"$out")"; tok="$(jq -r .token <<<"$out")"; pid="$(jq -r .provider_id <<<"$out")"
     [ "$(jq -r .agent_sha256 <<<"$out")" = "$(sha256sum "$XDG_DATA_HOME/cel/bin/current/cel-agent" | cut -d' ' -f1)" ] \

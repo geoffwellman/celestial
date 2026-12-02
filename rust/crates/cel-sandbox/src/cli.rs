@@ -13,8 +13,7 @@ use crate::{bail, bundle, ledger, paths, reaper, util, Error, Result};
 const USAGE: &str = "usage: cel sandbox <op> ...
   create   --provider P --owner O [--workspace W] [--purpose job|agent] [--ttl MIN] [--idle MIN]
            [--max-usd N] [--image I] [--models a,b --max-requests N --max-tokens N [--token-ttl MIN]]
-           [--agent NAME [--mail-to a,b]]   (an agent sandbox whose mail the lifecycle unit relays; needs
-           --workspace; --mail-to names whom it may send to: its product's orchestrator, its team)
+           [--agent NAME]   (an agent sandbox whose mail the lifecycle unit relays; needs --workspace)
   resolve  <id>                 status <id>            list [--owner O] [--all]
   exec     <id> [--timeout S] [--workdir /cel] -- <argv...>
   attach   <id> [--workdir /cel] [-- <argv...>]   (a terminal; default: the agent's tmux session)
@@ -226,7 +225,6 @@ struct NewBox {
     image: Option<String>,
     token: Option<String>,
     agent: Option<String>,
-    mail_to: Vec<String>,
     branch: Option<String>,
 }
 
@@ -274,22 +272,6 @@ fn new_box(a: &Args, purpose: &str, owner: &str) -> Result<NewBox> {
             Some(n)
         }
     };
-    let mut mail_to = Vec::new();
-    for m in a
-        .one("mail-to")
-        .unwrap_or("")
-        .split(',')
-        .filter(|m| !m.trim().is_empty())
-    {
-        let n = cel_inbox::alias_norm(m.trim());
-        if n.is_empty() || matches!(n.as_str(), "all" | "root" | "console" | "owner") {
-            bail!("--mail-to names agents a sandbox may write to, never {m:?}");
-        }
-        mail_to.push(n);
-    }
-    if !mail_to.is_empty() && agent.is_none() {
-        bail!("--mail-to goes with --agent");
-    }
     Ok(NewBox {
         provider: a.need("provider")?.to_string(),
         owner: owner.to_string(),
@@ -302,7 +284,6 @@ fn new_box(a: &Args, purpose: &str, owner: &str) -> Result<NewBox> {
         image: a.one("image").map(String::from),
         token,
         agent,
-        mail_to,
         branch: a.one("branch").map(String::from),
     })
 }
@@ -339,7 +320,6 @@ async fn make(nb: NewBox) -> Result<(Receipt, Any, Option<String>)> {
         note: None,
         agent: nb.agent.clone(),
         session: None,
-        mail_to: nb.mail_to.clone(),
         branch: nb.branch.clone(),
     };
     receipt::create(&r)?;
@@ -400,7 +380,6 @@ async fn create(a: &Args) -> Out {
         "max-tokens",
         "token-ttl",
         "agent",
-        "mail-to",
         "branch",
     ])?;
     let nb = new_box(a, a.one("purpose").unwrap_or("agent"), a.need("owner")?)?;

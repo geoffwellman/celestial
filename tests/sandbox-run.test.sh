@@ -169,17 +169,48 @@ test_sandbox_run_refuses_what_a_sandbox_agent_cannot_be() {
   _srun_down
 }
 
-test_sandbox_run_refuses_a_host_file_the_launch_did_not_write() {
+# What a host launch would use goes in with it: a runtime config, the
+# workspace's skills folder (its links followed), a --flag=path value; each
+# copy is logged and the arguments name the sandbox's copies.
+test_sandbox_run_carries_in_the_files_and_folders_a_host_launch_uses() {
   _srun_setup || return 1
-  local out rc=0
-  printf '{"secret":"host"}\n' >"$RT/mcp.json"
-  out="$(cd "$RT/ws" && _run_sandbox_up fake widget-orch alpha widget-orch "$RT/ws/repos/widget" omp solo m1 10 10 10 widget-orch \
-    "$RT/ws/.cel/role-x.md" --mcp-config "$RT/mcp.json" 2>&1)" || rc=$?
-  assert_eq "$rc" 1 || { _srun_down; return 1; }
-  assert_contains "$out" "name a host file, $RT/mcp.json" || { _srun_down; return 1; }
-  rc=0; out="$(cd "$RT/ws" && _run_sandbox_up fake widget-orch alpha widget-orch "$RT/ws/repos/widget" omp solo m1 10 10 10 widget-orch \
-    "" "--settings=$RT/mcp.json" 2>&1)" || rc=$?
-  assert_eq "$rc" 1 || { _srun_down; return 1; }
+  local id root
+  printf '{"mcp":"host"}\n' >"$RT/mcp.json"
+  mkdir -p "$RT/ws/.cel/skills/skills/demo" "$RT/vendored"
+  printf 'the demo skill\n' >"$RT/vendored/SKILL.md"
+  ln -s "$RT/vendored/SKILL.md" "$RT/ws/.cel/skills/skills/demo/SKILL.md"
+  id="$(cd "$RT/ws" && _run_sandbox_up fake widget-orch alpha widget-orch "$RT/ws/repos/widget" omp solo m1 10 10 10 \
+    --mcp-config "$RT/mcp.json" --add-dir "$RT/ws/.cel/skills" "--settings=$RT/mcp.json" 2>"$RT/err")" \
+    || { cat "$RT/err"; _srun_down; return 1; }
+  root="$RT/fake/fake-$id/root/cel"
+  cmp -s "$root/state/args/1-mcp.json" "$RT/mcp.json" || { echo "the config did not go in"; _srun_down; return 1; }
+  assert_eq "$(cat "$root/state/args/3-skills/skills/demo/SKILL.md")" "the demo skill" || { _srun_down; return 1; }
+  [ ! -L "$root/state/args/3-skills/skills/demo/SKILL.md" ] || { echo "a host link went in, not its file"; _srun_down; return 1; }
+  cmp -s "$root/state/args/4-mcp.json" "$RT/mcp.json" || { _srun_down; return 1; }
+  assert_contains "$(cat "$root/state/launch.sh")" '--add-dir "$CEL_ROOT"/state/args/3-skills' || { _srun_down; return 1; }
+  assert_contains "$(cat "$root/state/launch.sh")" '--settings="$CEL_ROOT"/state/args/4-mcp.json' || { cat "$root/state/launch.sh"; _srun_down; return 1; }
+  assert_contains "$(cat "$RT/err")" "copied $RT/ws/.cel/skills into sandbox $id" || { _srun_down; return 1; }
+  assert_eq "$(grep -c '^  cel run --sandbox: copied ' "$RT/err")" 3 || { cat "$RT/err"; _srun_down; return 1; }
+  _srun_down
+}
+
+# Keys stay on the host: an argument naming the gateway key, a workspace's
+# env.local, or a folder that leads to one refuses the launch before anything
+# is made.
+test_sandbox_run_refuses_only_what_would_carry_the_hosts_keys() {
+  _srun_setup || return 1
+  local out rc a
+  mkdir -p "$XDG_DATA_HOME/cel/gateway" "$RT/leaky"
+  printf 'gw-secret\n' >"$XDG_DATA_HOME/cel/gateway/api-key"
+  printf 'LINEAR_API_KEY=x\n' >"$RT/ws/env.local"
+  ln -s "$XDG_DATA_HOME/cel/gateway/api-key" "$RT/leaky/key"
+  for a in "--settings=$XDG_DATA_HOME/cel/gateway/api-key" "$RT/ws/env.local" "$RT/leaky"; do
+    rc=0; out="$(cd "$RT/ws" && _run_sandbox_up fake widget-orch alpha widget-orch "$RT/ws/repos/widget" omp solo m1 10 10 10 \
+      --add-dir "$a" 2>&1)" || rc=$?
+    assert_eq "$rc" 1 || { echo "$a was let in"; rm -rf "$XDG_DATA_HOME/cel/gateway"; _srun_down; return 1; }
+    assert_contains "$out" "keys stay on the host" || { rm -rf "$XDG_DATA_HOME/cel/gateway"; _srun_down; return 1; }
+  done
+  rm -rf "$XDG_DATA_HOME/cel/gateway"
   assert_eq "$(_sbx_count)" 0 || { echo "a sandbox was made anyway"; _srun_down; return 1; }
   _srun_down
 }
