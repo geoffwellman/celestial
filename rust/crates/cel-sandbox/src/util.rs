@@ -41,6 +41,62 @@ fn civil_from_days(z: i64) -> (i64, u32, u32) {
     (if m <= 2 { y + 1 } else { y }, m, d)
 }
 
+// Howard Hinnant's civil-to-days algorithm.
+fn days_from_civil(y: i64, m: u32, d: u32) -> i64 {
+    let y = if m <= 2 { y - 1 } else { y };
+    let era = if y >= 0 { y } else { y - 399 } / 400;
+    let yoe = (y - era * 400) as u64;
+    let mp = if m > 2 { m - 3 } else { m + 9 } as u64;
+    let doy = (153 * mp + 2) / 5 + d as u64 - 1;
+    let doe = yoe * 365 + yoe / 4 - yoe / 100 + doy;
+    era * 146_097 + doe as i64 - 719_468
+}
+
+/// Unix seconds of an RFC 3339 time (`2026-12-03T10:00:00Z`, fractions and
+/// `±HH:MM` offsets allowed); None when it is not one.
+pub fn rfc3339(s: &str) -> Option<u64> {
+    let b = s.as_bytes();
+    if b.len() < 20 || b[4] != b'-' || b[7] != b'-' || !matches!(b[10], b'T' | b't' | b' ') {
+        return None;
+    }
+    let n = |r: std::ops::Range<usize>| s.get(r)?.parse::<u32>().ok();
+    let (y, mo, d, h, mi, se) = (
+        n(0..4)?,
+        n(5..7)?,
+        n(8..10)?,
+        n(11..13)?,
+        n(14..16)?,
+        n(17..19)?,
+    );
+    if !(1..=12).contains(&mo) || !(1..=31).contains(&d) || h > 23 || mi > 59 || se > 60 {
+        return None;
+    }
+    let mut rest = &s[19..];
+    if let Some(f) = rest.strip_prefix('.') {
+        let digits = f.bytes().take_while(u8::is_ascii_digit).count();
+        rest = &f[digits..];
+    }
+    let off: i64 = match rest {
+        "Z" | "z" => 0,
+        o if o.len() == 6 && matches!(o.as_bytes()[0], b'+' | b'-') && o.as_bytes()[3] == b':' => {
+            let v = i64::from(o.get(1..3)?.parse::<u32>().ok()?) * 3600
+                + i64::from(o.get(4..6)?.parse::<u32>().ok()?) * 60;
+            if o.starts_with('-') {
+                -v
+            } else {
+                v
+            }
+        }
+        _ => return None,
+    };
+    let t = days_from_civil(i64::from(y), mo, d) * 86_400
+        + i64::from(h) * 3600
+        + i64::from(mi) * 60
+        + i64::from(se)
+        - off;
+    u64::try_from(t).ok()
+}
+
 /// `n` random bytes from the kernel, as lowercase hex.
 pub fn random_hex(n: usize) -> Result<String> {
     let mut buf = vec![0u8; n];
@@ -79,6 +135,20 @@ mod tests {
         assert_eq!(month_of(0), "1970-01");
         assert_eq!(month_of(1_796_083_200), "2026-12"); // 2026-12-01T00:00Z
         assert_eq!(month_of(1_796_083_199), "2026-11");
+    }
+
+    #[test]
+    fn rfc3339_times() {
+        assert_eq!(rfc3339("1970-01-01T00:00:00Z"), Some(0));
+        assert_eq!(rfc3339("2026-12-01T00:00:00Z"), Some(1_796_083_200));
+        assert_eq!(
+            rfc3339("2026-12-01T01:00:00.123456+01:00"),
+            Some(1_796_083_200)
+        );
+        assert_eq!(rfc3339("2026-11-30T23:30:00-00:30"), Some(1_796_083_200));
+        assert_eq!(rfc3339("2026-13-01T00:00:00Z"), None);
+        assert_eq!(rfc3339("yesterday"), None);
+        assert_eq!(rfc3339("2026-12-01T00:00:00+é:00"), None);
     }
 
     #[test]

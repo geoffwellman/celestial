@@ -1,0 +1,342 @@
+# shellcheck shell=bash
+# THE DAYTONA PROVIDER, SPEND AND THE WORKSPACE SWITCH, FROM OUTSIDE
+# (docs/sandboxes.md "Daytona", "Spend", "Workspaces"). `bin/cel sandbox …`
+# reaches this checkout's Rust runtime (tests/lib/rt-fixture.sh). Daytona is
+# tests/lib/fake_daytona.py on loopback, answering with the documented example
+# bodies in tests/fixtures/daytona/; nothing here reaches the real Daytona or
+# spends anything. Spend and the ceiling use the `fake` provider (it bills
+# whatever its meta.json says).
+source "$CEL_ROOT/lib/common.sh"
+source "$CEL_ROOT/tests/lib/rt-fixture.sh"
+
+_cel() { "$CEL_ROOT/bin/cel" "$@"; }
+_wait_file() { local i; for i in $(seq 1 100); do [ -s "$1" ] && return 0; sleep 0.1; done; return 1; }
+
+_dt() { # -> T, SB, D (fake Daytona state); the fake Daytona up and the runtime installed
+  rt_fixture_install || return 1
+  T="$(mktemp -d)"; SB="$XDG_DATA_HOME/cel/sandbox"; D="$T/daytona"
+  mkdir -p "$D"
+  export DOCKER_HOST="unix://$T/no-docker.sock" CEL_INBOX_DIR="$T/inbox"
+  export FAKE_DAYTONA_KEY="dtn_test_key_$RANDOM$RANDOM" DAYTONA_API_KEY=""
+  unset CEL_SANDBOX_FAKE_DIR CEL_SANDBOX_FAKE_FAIL CEL_SANDBOX_NOW CEL_SANDBOX_DEADLINE_SECS CEL_SANDBOX_DAYTONA_RETRIES
+  python3 "$CEL_ROOT/tests/lib/fake_daytona.py" "$D" 2>"$T/fake.err" &
+  _wait_file "$D/port" || { echo "the fake Daytona did not start"; cat "$T/fake.err"; return 1; }
+  export DAYTONA_API_URL="http://127.0.0.1:$(cat "$D/port")"
+  # The key, where the owner puts it: the lifecycle unit's key file.
+  mkdir -p "$SB/keys" && chmod 700 "$SB/keys"
+  ( umask 077; printf '# provider keys\nDAYTONA_API_KEY=%s\n' "$FAKE_DAYTONA_KEY" >"$SB/keys/lifecycle.env" )
+}
+_calls() { # <jq select> -> how many requests matched
+  jq -c "select($1)" "$D/requests.log" 2>/dev/null | grep -c . || true
+}
+_field() { _cel sandbox status "$1" | jq -r ".$2"; }
+_no_key_anywhere() { # the key is in no output, receipt, ledger, alert or log of ours
+  if grep -rqF "$FAKE_DAYTONA_KEY" "$SB/receipts" "$SB"/*.jsonl "$T/out" "$T/err" 2>/dev/null; then
+    echo "the Daytona key leaked"; return 1
+  fi
+  [ -z "$(find "$SB/tmp" -type f 2>/dev/null)" ] || { echo "a request body was left in $SB/tmp"; return 1; }
+}
+
+test_daytona_create_exec_put_get_stop_resume_and_destroy() {
+  _dt || return 1
+  local id pid out rc
+  _cel sandbox create --provider daytona --owner alice --workspace demo --purpose job --ttl 60 >"$T/out" 2>"$T/err" \
+    || { echo "create failed: $(cat "$T/err")"; return 1; }
+  id="$(jq -r .id "$T/out")"; pid="$(jq -r .provider_id "$T/out")"
+  assert_eq "$(jq -r .state "$T/out")" running || return 1
+  # Labelled with its owner, workspace and receipt id; persistent; Daytona's
+  # own lifetime and idle limits just past the reaper's; no egress at all.
+  jq -e --arg id "$id" '.labels == {"cel.sandbox": $id, "cel.owner": "alice", "cel.workspace": "demo", "cel.managed": "celestial"}
+      and .persistent == true and .idempotency_key == $id
+      and .lifecycle_policy == {"timeout_seconds": 4200, "on_timeout": "delete", "idle_expiry_seconds": 7800, "on_idle_timeout": "stop"}
+      and .network_policy == {"block_all": true}' "$D/create-$pid.json" >/dev/null \
+    || { echo "create body wrong:"; cat "$D/create-$pid.json"; return 1; }
+  # /cel made by root for the sandbox's own user.
+  grep -qF 'mkdir -p /cel && chown' "$D/root.log" || { echo "/cel was not made as root"; return 1; }
+  assert_eq "$(_calls '.auth == false')" 0 || { echo "a request went without the key"; return 1; }
+  assert_eq "$(_field "$id" provider_state)" running || return 1
+  printf 'payload\n' >"$T/in.txt"
+  _cel sandbox put "$id" "$T/in.txt" /cel/data/in.txt --mode 0640 >>"$T/out" 2>>"$T/err" || { echo "put failed: $(cat "$T/err")"; return 1; }
+  assert_eq "$(stat -c %a "$D/sb/$pid/root/cel/data/in.txt")" 640 || return 1
+  out="$(_cel sandbox exec "$id" --workdir /cel/data -- sh -c 'cat in.txt; echo oops >&2; echo made >out.txt')" \
+    || { echo "exec failed: $out"; return 1; }
+  assert_eq "$(jq -r .stdout <<<"$out")" payload || return 1
+  assert_eq "$(jq -r .stderr <<<"$out")" oops || return 1
+  rc=0; out="$(_cel sandbox exec "$id" -- sh -c 'exit 3')" || rc=$?
+  assert_eq "$rc" 1 || return 1
+  assert_eq "$(jq -r .exit <<<"$out")" 3 || return 1
+  _cel sandbox get "$id" /cel/data/out.txt "$T/got.txt" >>"$T/out" 2>>"$T/err" || { echo "get failed: $(cat "$T/err")"; return 1; }
+  assert_eq "$(cat "$T/got.txt")" made || return 1
+  rc=0; _cel sandbox get "$id" /cel/data/nothing "$T/x" >/dev/null 2>"$T/e2" || rc=$?
+  assert_eq "$rc" 1 || return 1
+  assert_contains "$(cat "$T/e2")" "no file /cel/data/nothing" || return 1
+  _cel sandbox stop "$id" >>"$T/out" 2>>"$T/err" || { echo "stop failed: $(cat "$T/err")"; return 1; }
+  assert_eq "$(_field "$id" state)" stopped || return 1
+  assert_eq "$(_field "$id" provider_state)" stopped || return 1
+  _cel sandbox resume "$id" >>"$T/out" 2>>"$T/err" || { echo "resume failed: $(cat "$T/err")"; return 1; }
+  assert_eq "$(_field "$id" provider_state)" running || return 1
+  assert_eq "$(_calls '.method == "POST" and (.path | test("/sandboxes/[^/]+/start$"))')" 1 || return 1
+  # cost: size times running time, booked in the ledger
+  _cel sandbox cost "$id" >>"$T/out" 2>>"$T/err" || { echo "cost failed: $(cat "$T/err")"; return 1; }
+  _cel sandbox destroy "$id" >>"$T/out" 2>>"$T/err" || { echo "destroy failed: $(cat "$T/err")"; return 1; }
+  assert_eq "$(_field "$id" state)" destroyed || return 1
+  assert_eq "$(_calls '.method == "DELETE"')" 1 || return 1
+  _no_key_anywhere || return 1
+  rm -rf "$T"
+}
+
+test_daytona_reaper_keeps_and_alerts_on_unknown_daytona_sandboxes() {
+  _dt || return 1
+  local out id rogue
+  rogue="$(curl -s -X POST -d '{"labels":{"cel.sandbox":"sbx-rogue","cel.owner":"mallory"}}' "$DAYTONA_API_URL/_fake/seed" | jq -r .id)"
+  # Not ours at all: no Celestial label. Never listed, never touched.
+  curl -s -X POST -d '{"labels":{"team":"other"}}' "$DAYTONA_API_URL/_fake/seed" >/dev/null
+  id="$(_cel sandbox create --provider daytona --owner alice --purpose job | jq -r .id)"
+  [ -n "$id" ] && [ "$id" != null ] || { echo "create failed"; return 1; }
+  # No receipt names daytona for this pass: the key alone puts it in the pass.
+  out="$(_cel sandbox reap --once --owner mallory)" || { echo "reap failed: $out"; return 1; }
+  assert_eq "$(jq -r '.kept_unknown | join(",")' <<<"$out")" "$rogue" || return 1
+  out="$(_cel sandbox reap --once 2>"$T/err")" || { echo "reap failed: $out $(cat "$T/err")"; return 1; }
+  assert_eq "$(jq -r '.kept_unknown | join(",")' <<<"$out")" "$rogue" || return 1
+  assert_eq "$(_calls '.method == "DELETE"')" 0 || { echo "the reaper destroyed something"; return 1; }
+  jq -e --arg p "$rogue" 'select(.kind == "unknown_sandbox" and .provider == "daytona" and .provider_id == $p)' "$SB/alerts.jsonl" >/dev/null \
+    || { echo "no alert for the unknown Daytona sandbox"; return 1; }
+  assert_eq "$(jq -c 'select(.kind == "unknown_sandbox")' "$SB/alerts.jsonl" | grep -c .)" 1 || return 1
+  assert_eq "$(_field "$id" state)" running || return 1
+  # Past its expiry, ours goes; the unknown one stays.
+  out="$(CEL_SANDBOX_NOW=$(( $(date +%s) + 999999 )) _cel sandbox reap --once)" || return 1
+  assert_eq "$(jq -r '.destroyed | join(",")' <<<"$out")" "$id" || return 1
+  assert_eq "$(_calls '.method == "DELETE"')" 1 || return 1
+  ! jq -e --arg p "$rogue" 'select(.method == "DELETE" and (.path | endswith($p)))' "$D/requests.log" >/dev/null \
+    || { echo "the unknown sandbox was destroyed"; return 1; }
+  rm -rf "$T"
+}
+
+test_daytona_every_call_has_a_deadline_and_retries_5xx() {
+  _dt || return 1
+  local id out rc t0 t1
+  id="$(_cel sandbox create --provider daytona --owner alice --purpose job | jq -r .id)"
+  [ -n "$id" ] && [ "$id" != null ] || { echo "create failed"; return 1; }
+  # Two 503s, then an answer: retried within the budget.
+  printf '{"GET /sandboxes/": {"status": 503, "times": 2}}' >"$D/faults.json"
+  : >"$D/requests.log"
+  out="$(_cel sandbox status "$id" 2>&1)" || { echo "status failed after two 503s: $out"; return 1; }
+  assert_eq "$(jq -r .provider_state <<<"$out")" running || return 1
+  assert_eq "$(_calls '.method == "GET" and (.path | test("^/sandboxes/"))')" 3 || return 1
+  # A process start that fails with a 500 or a 503 may have run: never tried again.
+  local st
+  for st in 500 503; do
+    printf '{"POST /processes": {"status": %s}}' "$st" >"$D/faults.json"
+    : >"$D/requests.log"
+    rc=0; out="$(_cel sandbox exec "$id" -- true 2>&1)" || rc=$?
+    assert_eq "$rc" 1 || return 1
+    assert_eq "$(_calls '.method == "POST" and (.path | test("/processes"))')" 1 || { echo "a process start answered $st was tried again"; return 1; }
+  done
+  # An answer that never comes: the call ends at its deadline.
+  printf '{"GET /sandboxes/": {"hang": 30}}' >"$D/faults.json"
+  t0="$(date +%s)"; rc=0
+  out="$(CEL_SANDBOX_DEADLINE_SECS=3 _cel sandbox cost "$id" 2>&1)" || rc=$?
+  t1="$(date +%s)"
+  assert_eq "$rc" 1 || return 1
+  [ $(( t1 - t0 )) -le 10 ] || { echo "a hung call took $(( t1 - t0 ))s with a 3s deadline"; return 1; }
+  assert_contains "$out" "daytona cost" || return 1
+  # 503 every time: the budget (2 retries) runs out.
+  printf '{"GET /sandboxes/": {"status": 503}}' >"$D/faults.json"
+  : >"$D/requests.log"
+  rc=0; out="$(CEL_SANDBOX_DAYTONA_RETRIES=2 _cel sandbox cost "$id" 2>&1)" || rc=$?
+  assert_eq "$rc" 1 || return 1
+  assert_contains "$out" "after 3 attempts" || return 1
+  assert_contains "$out" "OVERLOADED" || return 1
+  assert_eq "$(_calls '.method == "GET"')" 3 || return 1
+  rm -f "$D/faults.json"
+  rm -rf "$T"
+}
+
+test_daytona_refuses_plain_http_and_a_missing_key() {
+  _dt || return 1
+  local rc=0 out
+  out="$(DAYTONA_API_URL=http://api.example.com _cel sandbox create --provider daytona --owner alice --purpose job 2>&1)" || rc=$?
+  assert_eq "$rc" 1 || return 1
+  assert_contains "$out" "must be https" || return 1
+  rm "$SB/keys/lifecycle.env"
+  rc=0; out="$(_cel sandbox create --provider daytona --owner alice --purpose job 2>&1)" || rc=$?
+  assert_eq "$rc" 1 || return 1
+  assert_contains "$out" "no DAYTONA_API_KEY" || return 1
+  rm -rf "$T"
+}
+
+# A gateway stand-in that records the path it was asked for.
+_fake_gateway() { # <port file> <seen file>
+  python3 - "$1" "$2" <<'PY' &
+import http.server, json, sys
+port_file, seen = sys.argv[1], sys.argv[2]
+class H(http.server.BaseHTTPRequestHandler):
+    def do_POST(self):
+        self.rfile.read(int(self.headers.get("content-length", 0)))
+        with open(seen, "a") as f:
+            f.write(self.path + "\n")
+        body = json.dumps({"ok": True, "usage": {"input_tokens": 3, "output_tokens": 4}}).encode()
+        self.send_response(200); self.send_header("content-type", "application/json")
+        self.send_header("content-length", str(len(body))); self.end_headers(); self.wfile.write(body)
+    def log_message(self, *a): pass
+s = http.server.ThreadingHTTPServer(("127.0.0.1", 0), H)
+open(port_file, "w").write(str(s.server_address[1]))
+s.serve_forever()
+PY
+}
+
+test_daytona_model_access_goes_through_the_public_proxy_path_alone() {
+  _dt || return 1
+  local out id pid tok pport i
+  _fake_gateway "$T/gport" "$T/seen"; _wait_file "$T/gport" || { echo "gateway stand-in did not start"; return 1; }
+  pport="$(python3 -c 'import socket; s=socket.socket(); s.bind(("127.0.0.1",0)); print(s.getsockname()[1])')"
+  CEL_GATEWAY_KEY=gw-secret CEL_SANDBOX_GATEWAY="http://127.0.0.1:$(cat "$T/gport")" CEL_SANDBOX_PROXY_ADDR="127.0.0.1:$pport" \
+    "$XDG_DATA_HOME/cel/bin/current/cel" sandbox-proxy 2>"$T/proxy.log" &
+  for i in $(seq 1 50); do grep -q listening "$T/proxy.log" && break; sleep 0.1; done
+  # The public URL a remote sandbox is given (here the proxy itself, on
+  # loopback, under the public prefix: what the funnel forwards to).
+  mkdir -p "$XDG_DATA_HOME/cel"
+  printf 'sandbox:\n  proxy_public_url: http://127.0.0.1:%s/cel-proxy\n' "$pport" >"$XDG_DATA_HOME/cel/config.yaml"
+  out="$(_cel sandbox create --provider daytona --owner alice --purpose job --models m1 --max-requests 2 --max-tokens 500 2>"$T/err")" \
+    || { echo "create failed: $(cat "$T/err")"; return 1; }
+  id="$(jq -r .id <<<"$out")"; pid="$(jq -r .provider_id <<<"$out")"; tok="$(jq -r .token <<<"$out")"
+  assert_eq "$(jq -r .model_base_url <<<"$out")" "http://127.0.0.1:$pport/cel-proxy" || return 1
+  # The network policy lets it reach the proxy's host and nothing else.
+  jq -e '.network_policy == {"block_all": true, "allow_domains": ["127.0.0.1"]}
+      and .env.CEL_MODEL_BASE_URL == "'"http://127.0.0.1:$pport/cel-proxy"'"' "$D/create-$pid.json" >/dev/null \
+    || { echo "create body wrong:"; cat "$D/create-$pid.json"; return 1; }
+  # The token is in the sandbox, 0600, beside the endpoint; never in Daytona's env.
+  assert_eq "$(stat -c %a "$D/sb/$pid/root/cel/state/model.env")" 600 || return 1
+  grep -qx "ANTHROPIC_AUTH_TOKEN=$tok" "$D/sb/$pid/root/cel/state/model.env" || { echo "no token in model.env"; return 1; }
+  ! grep -qF "$tok" "$D/create-$pid.json" || { echo "the token went into the create body"; return 1; }
+  # From inside: a model request through the public path reaches the gateway.
+  out="$(_cel sandbox exec "$id" --workdir /cel/work -- sh -c '. ../state/model.env && curl -s -o /dev/null -w "%{http_code}" \
+      -H "Authorization: Bearer $ANTHROPIC_AUTH_TOKEN" -H content-type:application/json \
+      -d "{\"model\":\"m1\",\"max_tokens\":5}" "$ANTHROPIC_BASE_URL/v1/messages"')" || { echo "exec failed: $out"; return 1; }
+  assert_eq "$(jq -r .stdout <<<"$out")" 200 || { echo "the model request was refused: $out"; cat "$T/proxy.log"; return 1; }
+  assert_eq "$(cat "$T/seen")" /v1/messages || return 1
+  rm -rf "$T"
+}
+
+test_daytona_model_token_without_a_public_url_is_refused() {
+  _dt || return 1
+  local rc=0 out
+  out="$(_cel sandbox create --provider daytona --owner alice --purpose job --models m1 --max-requests 1 --max-tokens 10 2>&1)" || rc=$?
+  assert_eq "$rc" 1 || return 1
+  assert_contains "$out" "sandbox.proxy_public_url is not set" || return 1
+  assert_eq "$(_calls '.method == "POST" and .path == "/sandboxes"')" 0 || { echo "a sandbox was made anyway"; return 1; }
+  rm -rf "$T"
+}
+
+# --- spend, the ceiling and the workspace switch (fake provider) ---
+
+_fk() { # -> T, SB; the fake provider
+  rt_fixture_install || return 1
+  T="$(mktemp -d)"; SB="$XDG_DATA_HOME/cel/sandbox"
+  export CEL_SANDBOX_FAKE_DIR="$T/fake" DOCKER_HOST="unix://$T/no-docker.sock" CEL_INBOX_DIR="$T/inbox" DAYTONA_API_KEY=""
+  unset CEL_SANDBOX_FAKE_FAIL CEL_SANDBOX_NOW DAYTONA_API_URL
+}
+_cost() { # <id> <usd> - the provider now says this sandbox has cost <usd>; booked
+  jq --argjson u "$2" '.cost_usd = $u' "$T/fake/fake-$1/meta.json" >"$T/m" && mv "$T/m" "$T/fake/fake-$1/meta.json"
+  _cel sandbox cost "$1" >/dev/null
+}
+_notices() { # how many spend notices the owner's mailbox holds (new items and updates)
+  cat "$T"/inbox/*.jsonl 2>/dev/null | jq -c 'select(.from == "cel-sandbox" and .to == "root")' | grep -c . || true
+}
+
+test_sandbox_spend_notice_once_per_50_crossing_and_not_again() {
+  _fk || return 1
+  local a b
+  a="$(_cel sandbox create --provider fake --owner alice --purpose job | jq -r .id)"
+  b="$(_cel sandbox create --provider fake --owner bob --purpose job | jq -r .id)"
+  _cost "$a" 30; assert_eq "$(_notices)" 0 || return 1
+  _cost "$b" 25; assert_eq "$(_notices)" 1 || { echo "no notice at USD 55"; return 1; }
+  local m; m="$(cat "$T"/inbox/*.jsonl | jq -r 'select(.from == "cel-sandbox") | .message' | tail -1)"
+  assert_contains "$m" "passed USD 50" || return 1
+  assert_contains "$m" "USD 55.00 so far" || return 1
+  assert_contains "$m" "alice USD 30.00, bob USD 25.00" || return 1
+  assert_contains "$m" "cel sandbox stop --all" || return 1
+  # Escalation: mail to root is read as one, never as status.
+  assert_eq "$(cat "$T"/inbox/*.jsonl | jq -r 'select(.from == "cel-sandbox") | .kind' | head -1)" escalation || return 1
+  # More spend in the same step, and booking again: nothing more.
+  _cost "$a" 40; _cost "$a" 40; _cel sandbox reap --once >/dev/null
+  assert_eq "$(_notices)" 1 || { echo "a notice without a new crossing"; return 1; }
+  # A new month starts over: its first crossing is said again.
+  CEL_SANDBOX_NOW=$(( $(date +%s) + 40 * 86400 )) _cost "$b" 90
+  assert_eq "$(_notices)" 2 || { echo "the next month's crossing was not said"; return 1; }
+  rm -rf "$T"
+}
+
+test_sandbox_ceiling_refuses_paid_creates_and_resumes_but_leaves_running_ones() {
+  _fk || return 1
+  local a b rc out
+  a="$(_cel sandbox create --provider fake --owner alice --purpose job | jq -r .id)"
+  b="$(_cel sandbox create --provider fake --owner bob --purpose job | jq -r .id)"
+  _cel sandbox stop "$b" >/dev/null || return 1
+  _cost "$a" 60; assert_eq "$(_notices)" 1 || return 1          # USD 50
+  _cost "$a" 101                                                  # past the default USD 100 ceiling
+  assert_eq "$(_notices)" 2 || return 1
+  assert_contains "$(cat "$T"/inbox/*.jsonl | jq -r 'select(.from == "cel-sandbox") | .message' | tail -1)" "reached the USD 100 ceiling" || return 1
+  # The USD 50 notice was never read: the ceiling notice is an item of its
+  # own, not an update rolled into it, and both are escalations.
+  assert_eq "$(cat "$T"/inbox/*.jsonl | jq -sc '[.[] | select(.from == "cel-sandbox") | .kind]')" '["escalation","escalation"]' || return 1
+  assert_eq "$(cat "$T"/inbox/*.jsonl | jq -sr '[.[] | select(.from == "cel-sandbox") | .fp] | unique | length')" 2 || return 1
+  rc=0; out="$(_cel sandbox create --provider fake --owner alice --purpose job 2>&1)" || rc=$?
+  assert_eq "$rc" 1 || return 1
+  assert_contains "$out" "USD 100.00 monthly ceiling" || return 1
+  assert_contains "$out" "sandbox.monthly_ceiling_usd" || return 1
+  assert_eq "$(ls "$SB/receipts"/*.json | wc -l)" 2 || { echo "a refused create left a receipt"; return 1; }
+  rc=0; out="$(_cel sandbox resume "$b" 2>&1)" || rc=$?
+  assert_eq "$rc" 1 || return 1
+  assert_contains "$out" "resume refused" || return 1
+  # The running one is untouched, by the refusals and by the reaper.
+  _cel sandbox reap --once >/dev/null
+  assert_eq "$(_cel sandbox status "$a" | jq -r '.state + " " + .provider_state')" "running running" || return 1
+  # One ceiling notice, however often it refuses.
+  assert_eq "$(_notices)" 2 || { echo "the ceiling was said more than once"; return 1; }
+  # The one-step stop the notice names.
+  out="$(_cel sandbox stop --all)" || { echo "stop --all failed: $out"; return 1; }
+  assert_eq "$(jq -r '.stopped | join(",")' <<<"$out")" "$a" || return 1
+  # The figure is the owner's: raised, creates go again; unreadable, they stop.
+  mkdir -p "$XDG_DATA_HOME/cel"
+  printf 'sandbox:\n  monthly_ceiling_usd: 500\n' >"$XDG_DATA_HOME/cel/config.yaml"
+  _cel sandbox create --provider fake --owner alice --purpose job >/dev/null || { echo "a raised ceiling still refused"; return 1; }
+  printf 'sandbox:\n  monthly_ceiling_usd: plenty\n' >"$XDG_DATA_HOME/cel/config.yaml"
+  rc=0; out="$(_cel sandbox create --provider fake --owner alice --purpose job 2>&1)" || rc=$?
+  assert_eq "$rc" 1 || return 1
+  assert_contains "$out" "cannot be read" || return 1
+  rm -rf "$T"
+}
+
+test_sandbox_workspace_that_turned_sandboxes_off_is_refused() {
+  _fk || return 1
+  local w rc out
+  for w in closed picky open; do mkdir -p "$T/ws/$w"; done
+  printf 'name: closed\nsandbox:\n  allowed: false\n' >"$T/ws/closed/workspace.yaml"
+  printf 'name: picky\nsandbox:\n  providers: [local-docker]\n' >"$T/ws/picky/workspace.yaml"
+  printf 'name: open\nkind: client\n' >"$T/ws/open/workspace.yaml"
+  mkdir -p "$XDG_DATA_HOME/cel"
+  printf 'workspaces:\n  closed:\n    path: %s\n  picky:\n    path: %s\n  open:\n    path: %s\n' \
+    "$T/ws/closed" "$T/ws/picky" "$T/ws/open" >"$XDG_DATA_HOME/cel/registry.yaml"
+  rc=0; out="$(_cel sandbox create --provider fake --owner alice --workspace closed --purpose job 2>&1)" || rc=$?
+  assert_eq "$rc" 1 || return 1
+  assert_contains "$out" "sandboxes are turned off for this workspace" || return 1
+  rc=0; out="$(_cel sandbox create --provider fake --owner alice --workspace picky --purpose job 2>&1)" || rc=$?
+  assert_eq "$rc" 1 || return 1
+  assert_contains "$out" "only on: local-docker" || return 1
+  # A job too: nothing leaves for a workspace that said no.
+  git init -q -b main "$T/repo" && printf 'x\n' >"$T/repo/f" && git -C "$T/repo" add f && git -C "$T/repo" commit -qm x
+  rc=0; out="$(_cel sandbox dispatch --provider fake --repo "$T/repo" --to x --workspace closed --cmd true 2>&1)" || rc=$?
+  assert_eq "$rc" 1 || return 1
+  assert_contains "$out" "sandboxes are turned off" || return 1
+  [ ! -d "$SB/receipts" ] || [ -z "$(ls "$SB/receipts"/*.json 2>/dev/null)" ] || { echo "a refused create left a receipt"; return 1; }
+  [ ! -f "$T/fake/calls.log" ] || { echo "the provider was asked anyway"; return 1; }
+  # On by default, client workspaces included.
+  _cel sandbox create --provider fake --owner alice --workspace open --purpose job >/dev/null || { echo "a default workspace was refused"; return 1; }
+  # A switch it cannot read refuses.
+  printf 'name: open\nsandbox:\n  allowed: maybe\n' >"$T/ws/open/workspace.yaml"
+  rc=0; out="$(_cel sandbox create --provider fake --owner alice --workspace open --purpose job 2>&1)" || rc=$?
+  assert_eq "$rc" 1 || return 1
+  assert_contains "$out" "sandbox.allowed must be true or false" || return 1
+  rm -rf "$T"
+}

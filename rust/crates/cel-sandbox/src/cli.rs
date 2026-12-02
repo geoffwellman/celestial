@@ -20,12 +20,14 @@ const USAGE: &str = "usage: cel sandbox <op> ...
   put      <id> <local-file> <sandbox-path> [--mode 0644]
   get      <id> <sandbox-path> <local-file>
   stop|resume|destroy|cost <id>
+  stop     --all                (every running paid sandbox: the one-step stop the spend notices name)
   dispatch --provider P --repo PATH --to REQUESTER --cmd 'COMMAND' [--ref REF] [--result PATH]...
            [--owner O] [--workspace W] [--timeout S] [--ttl MIN] [--max-usd N] [--image I]
   collect  <id> --repo PATH --branch B --base REF --allow GLOB... [--allow-mode symlink|gitlink|exec]...
            [--max-bytes N] [--path P]
            [--pr --forge-repo NAME --title T [--body-file F] [--workspace W] [--remote origin] [--pr-base B]]
-  reap     --once [--owner O]";
+  reap     --once [--owner O]
+  expose   status|print         (publishing the model proxy for remote sandboxes; changes nothing)";
 
 /// Parsed `--flag value` pairs (repeatable) and positionals; `--` ends flags.
 struct Args {
@@ -111,6 +113,9 @@ pub fn main(args: &[String]) -> i32 {
     if matches!(op.as_str(), "-h" | "--help" | "help") {
         println!("{USAGE}");
         return 0;
+    }
+    if op == "expose" {
+        return crate::expose::main(rest);
     }
     let a = match parse(rest) {
         Ok(a) => a,
@@ -288,15 +293,65 @@ fn new_box(a: &Args, purpose: &str, owner: &str) -> Result<NewBox> {
     })
 }
 
+/// Where a remote sandbox finds its model endpoint and capped token: the
+/// same variables local agents use, pointed at the public proxy path.
+const MODEL_ENV: &str = "/cel/state/model.env";
+
+/// The workspace's sandbox switch (lib/workspace.sh `ws_sandbox_allows`):
+/// on for every workspace unless its workspace.yaml turns it off. A
+/// workspace not in the registry, or none (`-`), has no switch to turn.
+fn workspace_allows(ws: &str, provider: &str) -> Result<()> {
+    if ws == "-" {
+        return Ok(());
+    }
+    let Some(root) = std::env::var_os("CEL_ROOT") else {
+        bail!("cannot read workspace {ws}'s sandbox setting: CEL_ROOT is not set (run through bin/cel)");
+    };
+    let script = r#". "$1/lib/registry.sh" && . "$1/lib/workspace.sh" || exit 3
+d="$(registry_path "$2")" || exit 3
+{ [ -n "$d" ] && [ -f "$d/workspace.yaml" ]; } || exit 0
+ws_sandbox_allows "$d" "$3""#;
+    let o = std::process::Command::new("bash")
+        .arg("-c")
+        .arg(script)
+        .arg("cel-sandbox")
+        .arg(&root)
+        .args([ws, provider])
+        .stdin(std::process::Stdio::null())
+        .output()?;
+    match o.status.code() {
+        Some(0) => Ok(()),
+        Some(1) => bail!(
+            "workspace {ws}: {}",
+            String::from_utf8_lossy(&o.stdout).trim()
+        ),
+        _ => bail!(
+            "cannot read workspace {ws}'s sandbox setting: {}",
+            String::from_utf8_lossy(&o.stderr).trim()
+        ),
+    }
+}
+
 /// Records the receipt, THEN asks the provider. A create that failed - or
 /// ran out of time, so may still finish - is handed to the reaper at once:
 /// it destroys whatever the provider made, now or when it shows up later
 /// (a listed sandbox whose receipt says destroyed is a leftover it destroys).
+/// Refused first, with nothing recorded: a workspace that turned sandboxes
+/// off (for this provider), and a paid provider at the monthly ceiling.
 async fn make(nb: NewBox) -> Result<(Receipt, Any, Option<String>)> {
     if !matches!(nb.purpose.as_str(), "job" | "agent") {
         bail!("--purpose is job or agent");
     }
+    workspace_allows(&nb.workspace, &nb.provider)?;
     let p = Any::open(&nb.provider)?;
+    crate::spend::admit(&p, "create")?;
+    // A remote sandbox reaches the proxy at its public path, and nothing else.
+    let model_url = match (&nb.token, nb.provider.as_str()) {
+        (Some(_), "daytona") => Some(crate::boxconfig::proxy_public_url()?.ok_or_else(|| {
+            Error::new("a daytona sandbox reaches models through the public proxy path, and sandbox.proxy_public_url is not set: see `cel sandbox expose print`")
+        })?),
+        _ => None,
+    };
     let id = util::new_id()?;
     let now = util::now();
     let r = Receipt {
@@ -323,19 +378,28 @@ async fn make(nb: NewBox) -> Result<(Receipt, Any, Option<String>)> {
         branch: nb.branch.clone(),
     };
     receipt::create(&r)?;
-    let env = match &nb.agent {
+    let mut env = match &nb.agent {
         Some(agent) => crate::relay::sandbox_env(&id, agent, &nb.workspace),
         None => Vec::new(),
     };
-    // A model token comes with the one way to use it: the proxy's socket.
-    let proxy_dir = match &nb.token {
-        Some(_) => {
+    // A model token comes with the one way to use it: on this host, the
+    // proxy's socket; on a remote provider, the public proxy path alone.
+    let proxy_dir = match (&nb.token, &model_url) {
+        (Some(_), None) => {
             let d = paths::proxy_dir();
             std::fs::create_dir_all(&d)?;
             Some(d)
         }
-        None => None,
+        _ => None,
     };
+    let egress: Vec<String> = model_url
+        .as_deref()
+        .and_then(crate::boxconfig::url_host)
+        .into_iter()
+        .collect();
+    if let Some(u) = &model_url {
+        env.push(("CEL_MODEL_BASE_URL".into(), u.clone()));
+    }
     let spec = Spec {
         id: id.clone(),
         owner: nb.owner,
@@ -343,8 +407,24 @@ async fn make(nb: NewBox) -> Result<(Receipt, Any, Option<String>)> {
         image: nb.image,
         env,
         proxy_dir,
+        ttl_secs: 60 * nb.ttl_min,
+        idle_secs: 60 * nb.idle_min,
+        egress,
     };
-    match p.create(&spec).await {
+    let made = async {
+        let pid = p.create(&spec).await?;
+        if let (Some(u), Some(t)) = (&model_url, &nb.token) {
+            let file = format!(
+                "ANTHROPIC_BASE_URL={u}\nANTHROPIC_AUTH_TOKEN={t}\nOPENAI_BASE_URL={u}/v1\nOPENAI_API_KEY={t}\n"
+            );
+            p.put(&pid, MODEL_ENV, file.as_bytes(), 0o600)
+                .await
+                .map_err(|e| Error(format!("the model token could not be put in: {e}")))?;
+        }
+        Ok::<_, Error>(pid)
+    }
+    .await;
+    match made {
         Ok(pid) => {
             let r = receipt::update(&id, |x| {
                 x.provider_id = Some(pid);
@@ -414,6 +494,10 @@ async fn create(a: &Args) -> Out {
     if let Some(t) = token {
         // Shown once; only its hash is kept.
         v["token"] = json!(t);
+        if r.provider == "daytona" {
+            v["model_base_url"] = json!(crate::boxconfig::proxy_public_url()?);
+            v["model_env"] = json!(MODEL_ENV);
+        }
     }
     ok(v)
 }
@@ -526,11 +610,20 @@ async fn get(a: &Args) -> Out {
 }
 
 async fn stop_resume(a: &Args, stop: bool) -> Out {
+    if stop && a.has("all") {
+        return stop_all(a).await;
+    }
     a.only(&[])?;
     let (r, p, pid) = open(a.id()?)?;
     let st = if stop {
         if r.state != State::Running {
             bail!("sandbox {} is {}", r.id, r.state.as_str());
+        }
+        // The run so far is booked first: the meter sees no more of it.
+        if p.capabilities().billed {
+            if let Err(e) = reaper::record_cost(&p, &r, &pid).await {
+                eprintln!("cel sandbox stop: its cost so far was not booked: {e}");
+            }
         }
         p.stop(&pid).await?;
         State::Stopped
@@ -541,6 +634,7 @@ async fn stop_resume(a: &Args, stop: bool) -> Out {
         if r.caps.max_usd > 0.0 && ledger::spent(&r.id)? >= r.caps.max_usd {
             bail!("sandbox {} is at its cap and stays stopped", r.id);
         }
+        crate::spend::admit(&p, "resume")?;
         p.resume(&pid).await?;
         State::Running
     };
@@ -550,6 +644,46 @@ async fn stop_resume(a: &Args, stop: bool) -> Out {
         Ok(())
     })?;
     ok(to_json(&r))
+}
+
+/// `stop --all`: every running sandbox of a paid provider, stopped. The one
+/// step the spend notices name; each sandbox is tried whatever the others do.
+async fn stop_all(a: &Args) -> Out {
+    a.only(&["all"])?;
+    if !a.pos.is_empty() {
+        bail!("stop --all takes no sandbox id");
+    }
+    let (rs, errs) = receipt::all();
+    let mut stopped = Vec::new();
+    let mut failed: Vec<Value> = errs.into_iter().map(|e| json!(e.0)).collect();
+    for r in rs.into_iter().filter(|r| r.state == State::Running) {
+        let (Ok(p), Some(pid)) = (Any::open(&r.provider), r.provider_id.clone()) else {
+            failed.push(json!(format!("{}: its provider cannot be reached", r.id)));
+            continue;
+        };
+        if !p.capabilities().billed {
+            continue;
+        }
+        if let Err(e) = reaper::record_cost(&p, &r, &pid).await {
+            eprintln!(
+                "cel sandbox stop: {}: its cost so far was not booked: {e}",
+                r.id
+            );
+        }
+        match p.stop(&pid).await {
+            Ok(()) => {
+                receipt::update(&r.id, |x| {
+                    x.state = State::Stopped;
+                    x.note = Some("stopped by stop --all".into());
+                    Ok(())
+                })?;
+                stopped.push(r.id);
+            }
+            Err(e) => failed.push(json!(format!("{}: {e}", r.id))),
+        }
+    }
+    let code = if failed.is_empty() { 0 } else { 1 };
+    Ok((json!({ "stopped": stopped, "errors": failed }), code))
 }
 
 /// Asks the reaper; it is the only code that destroys a sandbox.

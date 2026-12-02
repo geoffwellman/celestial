@@ -1,0 +1,11 @@
+### Added
+- The paid `daytona` sandbox provider (Daytona v2's HTTPS API): `cel sandbox create|exec|put|get|stop|resume|destroy|cost … --provider daytona`, with a deadline and a retry budget on every call, each sandbox labelled with its owner, workspace and receipt id, no network but the public model proxy, and Daytona's own lifetime and idle limits set as the backstop. The key is `DAYTONA_API_KEY` in the lifecycle unit's key file and is never printed or logged. The reaper also lists Daytona whenever the key is set, so a Daytona sandbox nobody recorded is kept and alerted on. See docs/sandboxes.md "Daytona".
+- Spend notices: the owner gets one inbox notice each time the month's sandbox spend crosses another USD 50 (the total, the top spenders and `cel sandbox stop --all`), and nothing else routine.
+- A monthly ceiling for paid sandboxes, `sandbox.monthly_ceiling_usd` in the box config (USD 100 by default): at or above it new paid sandboxes and resumes are refused, with one notice; running ones are left alone. A ceiling that cannot be read refuses.
+- `cel sandbox stop --all` stops every running paid sandbox.
+- A workspace can turn sandboxes off, or keep only some providers, with `sandbox: {allowed: false}` or `sandbox: {providers: [...]}` in its workspace.yaml; they are on by default.
+- `tests/manual/daytona-e2e.sh [--max-usd N]`: the live end-to-end test, run by hand only, checking its worst-case cost against the cap (USD 20 by default) before it makes anything.
+- Model access for Daytona sandboxes: the model proxy also answers under a public path prefix (`sandbox.proxy_public_prefix`, default `/cel-proxy`) for the box's Tailscale funnel, and `cel sandbox expose print|status` prints the funnel commands and checks the published path answers 401 without a token; it changes nothing itself. A Daytona sandbox with a model token gets the public URL (`sandbox.proxy_public_url`) and its capped token in `/cel/state/model.env`.
+
+### Changed
+- The model proxy answers every unauthenticated request (no token, unknown, expired, or a sandbox not running) with the same 401, rate-limited per source address and overall, and its error answers no longer carry internal detail; gateway errors reach the caller as their status with a fixed body (a 400 whole).

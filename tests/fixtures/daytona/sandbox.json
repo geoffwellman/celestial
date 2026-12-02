@@ -1,0 +1,60 @@
+{
+  "class": "linux",
+  "cores_max": 0.1,
+  "cpu": 0.1,
+  "create_timeout_at": "2019-08-24T14:15:22Z",
+  "created_at": "2019-08-24T14:15:22Z",
+  "data_policy": "standard",
+  "deleted_at": "2019-08-24T14:15:22Z",
+  "desktop": {
+    "environment": "xfce",
+    "resolution": {
+      "height": 0,
+      "width": 0
+    }
+  },
+  "disk_max_mib": 0,
+  "disk_mib": 0,
+  "error": "string",
+  "forked_from": "string",
+  "id": "string",
+  "image": null,
+  "image_build_id": "1e3d8f2d-6818-44ae-8d8a-cebebd30fb2f",
+  "image_ref": "string",
+  "imported_from": {
+    "id": "string",
+    "platform": "string"
+  },
+  "labels": {
+    "property1": "string",
+    "property2": "string"
+  },
+  "last_activity_at": "2019-08-24T14:15:22Z",
+  "lifecycle_policy": null,
+  "mac_boot_mode": "string",
+  "memory_max_mib": 0,
+  "memory_mib": 0,
+  "name": "string",
+  "persistent": true,
+  "port_map": [
+    {
+      "host_port": 1,
+      "proto": "tcp",
+      "vm_port": 1
+    }
+  ],
+  "region_id": "string",
+  "reservation_id": "string",
+  "snapshot": null,
+  "spot": true,
+  "spot_evicted_at": "2019-08-24T14:15:22Z",
+  "ssh_gateway_host": "string",
+  "ssh_gateway_port": 0,
+  "started_at": "2019-08-24T14:15:22Z",
+  "status": "string",
+  "stopped_at": "2019-08-24T14:15:22Z",
+  "toolbox_proxy_url": "string",
+  "updated_at": "2019-08-24T14:15:22Z",
+  "user": "string",
+  "cursor": "string"
+}

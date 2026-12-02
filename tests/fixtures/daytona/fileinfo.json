@@ -1,0 +1,12 @@
+{
+  "group": "string",
+  "isDir": true,
+  "modTime": "string",
+  "mode": "string",
+  "modifiedAt": "string",
+  "name": "string",
+  "owner": "string",
+  "path": "string",
+  "permissions": "string",
+  "size": 0
+}

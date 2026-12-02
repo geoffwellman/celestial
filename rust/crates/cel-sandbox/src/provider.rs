@@ -10,7 +10,7 @@ use serde::Serialize;
 use std::future::Future;
 use std::time::Duration;
 
-use crate::{bail, docker::LocalDocker, fake::Fake, Error, Result};
+use crate::{bail, daytona::Daytona, docker::LocalDocker, fake::Fake, Error, Result};
 
 /// What Celestial asks a provider to make.
 #[derive(Debug, Clone)]
@@ -27,6 +27,13 @@ pub struct Spec {
     /// `/cel/run`: the sandbox's one way to the model proxy (docs/sandboxes.md
     /// "Model access"). None for a sandbox without a model token.
     pub proxy_dir: Option<std::path::PathBuf>,
+    /// The receipt's lifetime and idle time: a remote provider sets its own
+    /// limits a little past them, the backstop if this host is gone.
+    pub ttl_secs: u64,
+    pub idle_secs: u64,
+    /// Hosts the sandbox may open connections to (the public model proxy);
+    /// none at all when empty. local-docker has no network either way.
+    pub egress: Vec<String>,
 }
 
 /// A provider's view of one sandbox.
@@ -88,11 +95,12 @@ pub trait Provider {
     async fn cost(&self, pid: &str) -> Result<f64>;
 }
 
-pub const NAMES: &[&str] = &["fake", "local-docker"];
+pub const NAMES: &[&str] = &["fake", "local-docker", "daytona"];
 
 pub enum Any {
     Fake(Fake),
     Docker(LocalDocker),
+    Daytona(Daytona),
 }
 
 /// The default deadline for one provider call; `CEL_SANDBOX_DEADLINE_SECS`
@@ -123,6 +131,7 @@ macro_rules! each {
         match $self {
             Any::Fake($p) => $e,
             Any::Docker($p) => $e,
+            Any::Daytona($p) => $e,
         }
     };
 }
@@ -132,6 +141,7 @@ impl Any {
         match name {
             "fake" => Ok(Any::Fake(Fake::open()?)),
             "local-docker" => Ok(Any::Docker(LocalDocker::open())),
+            "daytona" => Ok(Any::Daytona(Daytona::open()?)),
             _ => bail!("unknown provider {name:?} (known: {})", NAMES.join(", ")),
         }
     }
