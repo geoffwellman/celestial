@@ -1,0 +1,8 @@
+# The one compiler every build of these crates uses: the owner's `cel update`,
+# `cel setup`, CI and (from R4) root's watchdog build. rustup reads this file
+# from the working directory, so builds run from rust/ (see lib/rt.sh).
+[toolchain]
+channel = "1.98.1"
+profile = "minimal"
+components = ["clippy", "rustfmt"]
+targets = ["x86_64-unknown-linux-musl"]

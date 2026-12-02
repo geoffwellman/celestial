@@ -1,0 +1,8 @@
+# Hand overrides for tools/baseline/measure.sh's commit tagging. Keyword
+# tagging alone is not reliable, so a commit checked by hand is listed here:
+#
+#   <commit sha or prefix> <tag>   # why
+#
+# Tags: language-bug (bash itself caused it: quoting, word splitting, set -e,
+# subshells, descriptors, signals), rule-change (the behaviour asked for
+# changed), not-a-fix (a feature or docs change; left out of the count).

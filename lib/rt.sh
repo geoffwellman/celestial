@@ -1,0 +1,263 @@
+# shellcheck shell=bash
+# THE SEAM TO THE RUST RUNTIME (docs/runtime.md). `bin/cel` stays bash; a
+# subcommand listed in RT_PORTED below is handed to the Rust `cel` by `exec`,
+# so the process keeps its argv and PID and the bash process is gone. A ported
+# command has no bash left to fall back to, so a missing or stale binary is a
+# refusal naming the repair, never a silent fallback.
+#
+# The binaries are built from rust/ by `cel update` and `cel setup` (rt_build:
+# plain cargo, in the box-wide build slot, output outside the checkout) and
+# installed per commit under ~/.local/share/cel/bin/<commit>/, with `current`
+# switched by an atomic rename (rt_install). `cel setup`, `cel update`,
+# `cel version`, `cel doctor` and `cel shellenv` never go through the table:
+# they are what repairs the binary.
+[ -n "${_CEL_RT:-}" ] && return 0
+_CEL_RT=1
+_RT_LIB="${BASH_SOURCE[0]%/*}"
+# shellcheck source=lib/common.sh
+. "$_RT_LIB/common.sh"
+
+# The ported subcommands: "<cmd>" or "<cmd> <verb>" (for example
+# "inbox watch"). A phase adds entries; nothing removes one. Empty in R0.
+RT_PORTED=()
+# The suite's seam (tests/rt-seam.test.sh): extra comma-separated entries,
+# honoured only under tests/run.sh, so the seam is proven with nothing ported.
+if [ -n "${CEL_RT_TEST_PORTED:-}" ] && cel_under_suite; then
+  IFS=, read -r -a _rt_extra <<<"$CEL_RT_TEST_PORTED"
+  RT_PORTED+=("${_rt_extra[@]}")
+  unset _rt_extra
+fi
+# The persistent Rust user units `cel update` restarts after a switch. Empty
+# until the sandbox units land (R3).
+RT_UNITS=()
+# Commands that are never handed over, whatever the table says.
+RT_NEVER=" setup update version --version -v doctor shellenv "
+
+RT_TARGET=x86_64-unknown-linux-musl
+RT_BINARIES=(cel cel-watchdog cel-agent)
+RT_KEEP=5
+
+rt_bin_base() { printf '%s' "${XDG_DATA_HOME:-$HOME/.local/share}/cel/bin"; }
+rt_bin_dir() { printf '%s/current' "$(rt_bin_base)"; }
+# Our own cache folder, never an ambient CARGO_TARGET_DIR: `cel gc` prunes it.
+rt_target_dir() { printf '%s' "${XDG_CACHE_HOME:-$HOME/.cache}/cel/target"; }
+
+rt_units() { [ "${#RT_UNITS[@]}" -eq 0 ] || printf '%s\n' "${RT_UNITS[@]}"; }
+
+# Is `cel <args>` handed to Rust? Matches "<cmd>" or "<cmd> <verb>".
+rt_ported() { # <args...>
+  local one="${1:-}" two="${1:-} ${2:-}" e
+  [ -n "$one" ] || return 1
+  case "$RT_NEVER" in *" $one "*) return 1 ;; esac
+  for e in "${RT_PORTED[@]}"; do
+    [ "$e" = "$one" ] || [ "$e" = "$two" ] && return 0
+  done
+  return 1
+}
+
+rt_checkout_commit() { git -C "$CEL_ROOT" rev-parse HEAD 2>/dev/null; }
+
+# The commit `current` was built from: its folder's name (rt_install only ever
+# puts a commit's own build in that commit's folder). Fails when nothing is
+# installed.
+rt_runtime_commit() {
+  local link
+  link="$(readlink "$(rt_bin_dir)" 2>/dev/null)" || return 1
+  [ -x "$(rt_bin_base)/$link/cel" ] || return 1
+  printf '%s' "${link##*/}"
+}
+
+_rt_refuse() { printf '%s\n' "$*" >&2; exit 1; }
+
+# The binary must be the checkout's own build. A skew is allowed only to the
+# test suite, and only when it asks (CEL_RT_ALLOW_SKEW=1).
+rt_check_version() {
+  local have want short
+  have="$(rt_runtime_commit)" || _rt_refuse "cel: runtime not built: run cel update"
+  want="$(rt_checkout_commit)" || _rt_refuse "cel: cannot read the checkout's commit in $CEL_ROOT"
+  [ "$have" = "$want" ] && return 0
+  if [ "${CEL_RT_ALLOW_SKEW:-}" = 1 ] && cel_under_suite; then return 0; fi
+  short="$(git -C "$CEL_ROOT" rev-parse --short HEAD 2>/dev/null || printf '%s' "${want:0:7}")"
+  _rt_refuse "cel: runtime is ${have:0:${#short}}, checkout is $short: run cel update"
+}
+
+rt_exec() { # <original argv...>
+  rt_check_version
+  exec "$(rt_bin_dir)/cel" "$@"
+}
+
+# Builds the three binaries for the checkout's commit. 0 built; 1 failed, with
+# the tail of cargo's output on stderr; 2 when there is nothing to build: this
+# checkout has no rust/ (a commit from before the runtime existed), or cargo
+# is missing while nothing is ported - a box without the toolchain must still
+# be able to update to the code whose `cel setup` installs it. Once a command
+# is ported, a missing cargo is a failure.
+rt_build() {
+  [ -f "$CEL_ROOT/rust/Cargo.toml" ] || return 2
+  # rustup installs with --no-modify-path, so its bin may not be on PATH yet
+  if [ -d "$HOME/.cargo/bin" ]; then case ":$PATH:" in *":$HOME/.cargo/bin:"*) ;; *) PATH="$HOME/.cargo/bin:$PATH" ;; esac; fi
+  if ! have cargo; then
+    if [ "${#RT_PORTED[@]}" -eq 0 ]; then c_warn "runtime not built: cargo not found, run cel setup"; return 2; fi
+    c_err "cargo not found: run cel setup"; return 1
+  fi
+  local log rc=0 commit
+  commit="$(rt_checkout_commit)" || { c_err "cannot read the checkout's commit"; return 1; }
+  log="$(mktemp)"
+  # From rust/, so rustup reads rust/rust-toolchain.toml.
+  ( cd "$CEL_ROOT/rust" \
+      && . "$_RT_LIB/boxguard.sh" \
+      && CEL_BUILD_COMMIT="$commit" CARGO_TARGET_DIR="$(rt_target_dir)" \
+        cmd_build_slot -- cargo build --release --locked --target "$RT_TARGET" --manifest-path Cargo.toml
+  ) >"$log" 2>&1 || rc=$?
+  if [ "$rc" -ne 0 ]; then
+    c_err "runtime build failed at ${commit:0:12} (cargo exit $rc); the last lines:"
+    tail -n 30 "$log" | sed 's/^/    /' >&2
+    rm -f "$log"
+    return 1
+  fi
+  rm -f "$log"
+  return 0
+}
+
+# Points `current` at <commit>'s folder by one rename, then keeps the newest
+# RT_KEEP folders (and always the one `current` names).
+rt_switch() { # <commit>
+  local base tmp
+  base="$(rt_bin_base)"
+  [ -x "$base/$1/cel" ] || return 1
+  tmp="$base/.current.$$"
+  ln -sfn "$1" "$tmp" && mv -T "$tmp" "$base/current" || { rm -f "$tmp"; return 1; }
+  touch "$base/$1"
+  rt_prune
+}
+
+rt_folders() { # newest first; never `current` or a half-written install
+  local base; base="$(rt_bin_base)"
+  [ -d "$base" ] || return 0
+  ( cd "$base" && ls -1t ) | while IFS= read -r d; do
+    case "$d" in current|.*) continue ;; esac
+    [ -d "$base/$d" ] && [ ! -L "$base/$d" ] && printf '%s\n' "$d"
+  done
+}
+
+rt_prune() {
+  local base cur d n=0
+  base="$(rt_bin_base)"
+  cur="$(readlink "$base/current" 2>/dev/null || true)"
+  while IFS= read -r d; do
+    [ -n "$d" ] || continue
+    n=$((n + 1))
+    [ "$n" -le "$RT_KEEP" ] || [ "$d" = "$cur" ] || rm -rf "${base:?}/$d"
+  done < <(rt_folders)
+}
+
+# Copies the three binaries rt_build left in the target folder into
+# <commit>'s folder, whole or not at all, then switches to it. A folder that
+# already holds that commit's build is kept: the same commit builds the same
+# binaries, and replacing it under a running `current` would leave a moment
+# with none.
+rt_install() { # <commit>
+  local commit="$1" base src tmp b
+  base="$(rt_bin_base)"
+  src="$(rt_target_dir)/$RT_TARGET/release"
+  mkdir -p "$base" || return 1
+  if [ ! -x "$base/$commit/cel" ]; then
+    tmp="$(mktemp -d "$base/.install.XXXXXX")" || return 1
+    for b in "${RT_BINARIES[@]}"; do
+      install -m 0755 "$src/$b" "$tmp/$b" || { rm -rf "$tmp"; c_err "runtime install: $src/$b missing"; return 1; }
+    done
+    rm -rf "${base:?}/$commit"
+    mv -T "$tmp" "$base/$commit" || { rm -rf "$tmp"; return 1; }
+  fi
+  rt_switch "$commit"
+}
+
+# Restarts the persistent Rust units after a switch. None exist before R3.
+rt_restart_units() {
+  local u
+  while IFS= read -r u; do
+    [ -n "$u" ] || continue
+    systemctl --user try-restart "$u" 2>/dev/null || c_warn "$u did not restart - it picks up the new runtime on the next steward tick"
+  done < <(rt_units)
+  return 0
+}
+
+# The checkout's own build is `current`: switch to a kept folder, or build and
+# install. 0 when it is (or this checkout has no runtime), 1 when it could not
+# be made so.
+rt_ensure() {
+  local c rc=0
+  c="$(rt_checkout_commit)" || return 1
+  [ "$(rt_runtime_commit 2>/dev/null || true)" = "$c" ] && return 0
+  if [ -x "$(rt_bin_base)/$c/cel" ]; then rt_switch "$c"; return; fi
+  rt_build || rc=$?
+  case "$rc" in
+    0) rt_install "$c" ;;
+    2) return 0 ;;
+    *) return 1 ;;
+  esac
+}
+
+# The pinned compiler, from rust/rust-toolchain.toml.
+rt_toolchain_channel() {
+  sed -n 's/^channel *= *"\([^"]*\)".*/\1/p' "$CEL_ROOT/rust/rust-toolchain.toml" 2>/dev/null | head -1
+}
+
+# Installs the pinned toolchain and the musl target through rustup (itself
+# pinned in agents.yaml, entry `cargo`).
+rt_toolchain_install() {
+  local ch
+  ch="$(rt_toolchain_channel)"
+  [ -n "$ch" ] || return 0
+  if ! have rustup; then c_err "rustup not found - the cargo entry in agents.yaml installs it: cel setup"; return 1; fi
+  rustup toolchain install "$ch" --profile minimal -c clippy -c rustfmt -t "$RT_TARGET" >/dev/null \
+    || { c_err "rustup could not install toolchain $ch with $RT_TARGET"; return 1; }
+  c_ok "rust toolchain $ch ($RT_TARGET)"
+}
+
+# cel doctor's lines. Warnings only: nothing is ported yet, so a missing
+# runtime breaks no command; it says what `cel update` will do.
+rt_doctor_lines() {
+  local have want ch n
+  want="$(rt_checkout_commit 2>/dev/null || true)"
+  if [ ! -f "$CEL_ROOT/rust/Cargo.toml" ]; then return 0; fi
+  if have="$(rt_runtime_commit)"; then
+    if [ "$have" = "$want" ]; then c_ok "runtime: ${have:0:12} (checkout ${want:0:12})"
+    else c_warn "runtime: ${have:0:12} (checkout ${want:0:12}) - run: cel update"; fi
+  else
+    c_warn "runtime: not built (checkout ${want:0:12}) - run: cel update"
+  fi
+  n="$(rt_folders | grep -c . || true)"
+  c_ok "runtime folders: $n kept (at most $RT_KEEP, $(rt_bin_base))"
+  ch="$(rt_toolchain_channel)"
+  if have rustup && rustup toolchain list 2>/dev/null | grep -q "^$ch"; then
+    c_ok "toolchain: $ch"
+  else
+    c_warn "toolchain: $ch not installed - run: cel setup"
+  fi
+  return 0
+}
+
+# `cel gc`: the build cache keeps every intermediate a build ever made. What
+# no kept runtime folder can have used - entries older than the oldest of the
+# last RT_KEEP installs - is removed; cargo rebuilds anything it needs again.
+# Nothing is pruned until RT_KEEP folders exist, so a fresh box keeps its
+# cache. Prints one summary line when anything is (or would be) removed.
+rt_gc_target() { # <dry 0|1>
+  local dry="$1" target oldest n=0 e
+  target="$(rt_target_dir)"
+  [ -d "$target" ] || return 0
+  oldest="$(rt_folders | sed -n "${RT_KEEP}p")"
+  [ -n "$oldest" ] || return 0
+  oldest="$(rt_bin_base)/$oldest"
+  while IFS= read -r -d '' e; do
+    n=$((n + 1))
+    [ "$dry" -eq 1 ] || rm -rf "$e"
+  done < <(find "$target" -mindepth 3 -maxdepth 4 \
+    \( -path '*/deps/*' -o -path '*/build/*' -o -path '*/incremental/*' -o -path '*/.fingerprint/*' \) \
+    -not -path '*/deps/*/*' -not -path '*/build/*/*' -not -path '*/incremental/*/*' -not -path '*/.fingerprint/*/*' \
+    ! -newer "$oldest" -print0 2>/dev/null)
+  [ "$n" -eq 0 ] || printf 'gc: rust build cache: %d entries older than the last %d runtime installs %s\n' \
+    "$n" "$RT_KEEP" "$([ "$dry" -eq 1 ] && printf 'would be removed' || printf removed)"
+  return 0
+}

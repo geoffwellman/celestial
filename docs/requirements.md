@@ -8,6 +8,12 @@ optional, installed from its own apt source). A systemd user session is
 required only for the optional steward timer and per-agent Rex memory
 scopes. macOS and other kernels are rejected before CLI dispatch.
 
+The Rust runtime ([runtime](runtime.md)) needs the toolchain
+[`rust/rust-toolchain.toml`](../rust/rust-toolchain.toml) pins (Rust 1.98.1
+with the `x86_64-unknown-linux-musl` target), installed by `cel setup` through
+the pinned rustup, plus room for its build cache in `~/.cache/cel/target` and
+its binaries in `~/.local/share/cel/bin/`.
+
 `cel setup` installs missing prerequisites (git, jq, curl, tar, gzip and a C
 compiler) through apt when available, and Python yq through pipx;
 otherwise it tells you what to install manually. Fresh application versions

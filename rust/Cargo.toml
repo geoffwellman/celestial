@@ -1,0 +1,28 @@
+[workspace]
+resolver = "2"
+members = [
+    "crates/cel",
+    "crates/cel-format",
+    "crates/cel-proc",
+    "crates/cel-watchdog",
+    "crates/cel-agent",
+    "crates/cel-inbox",
+    "crates/cel-steward",
+    "crates/cel-gc",
+    "crates/cel-disk",
+    "crates/cel-sandbox",
+    "crates/cel-proxy",
+]
+
+[workspace.package]
+version = "0.0.0"
+edition = "2021"
+rust-version = "1.98.1"
+license = "MIT"
+publish = false
+
+[profile.release]
+lto = "thin"
+codegen-units = 1
+panic = "abort"
+strip = true

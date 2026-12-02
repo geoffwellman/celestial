@@ -2278,6 +2278,12 @@ cmd_gc() ( # [--reap <hours>] [--orphans] [--box] [--dry-run]; subshell owns loc
     return 0
   fi
 
+  # The Rust build cache needs nothing the worktree pass needs, so it is not
+  # skipped with it (lib/rt.sh rt_gc_target).
+  # shellcheck source=lib/rt.sh
+  . "${BASH_SOURCE[0]%/*}/rt.sh"
+  rt_gc_target "$dry"
+
   have herdr && have jq && have gh && have flock || die "cel gc: herdr, jq, gh and flock are required"
 
   # A missing registry or failed roster is not an empty fleet. The registry

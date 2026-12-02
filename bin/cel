@@ -439,6 +439,13 @@ cel - the celestial plane
 EOS
 }
 
+# THE SEAM (lib/rt.sh): a subcommand ported to Rust is handed to the Rust
+# `cel` by exec, with the same argv. setup, update, version, doctor and
+# shellenv never are - they repair the runtime.
+# shellcheck source=lib/rt.sh
+. "$CEL_ROOT/lib/rt.sh"
+if rt_ported "$@"; then rt_exec "$@"; fi
+
 case "${1:-help}" in
   setup)    shift; . "$CEL_ROOT/lib/install.sh"; . "$CEL_ROOT/lib/link.sh"; cmd_setup "$@";;
   plugins)  shift; . "$CEL_ROOT/lib/plugins.sh"; cmd_plugins "$@";;

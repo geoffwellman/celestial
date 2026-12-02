@@ -27,6 +27,37 @@ _CEL_UPDATE=1
 . "${BASH_SOURCE[0]%/*}/install.sh"   # extension_names
 # shellcheck source=lib/gateway.sh
 . "${BASH_SOURCE[0]%/*}/gateway.sh"   # gateway_refresh
+# shellcheck source=lib/rt.sh
+. "${BASH_SOURCE[0]%/*}/rt.sh"         # rt_build, rt_install, rt_ensure
+
+# THE BOX NEVER RUNS A CHECKOUT WITHOUT ITS OWN RUNTIME (docs/runtime.md).
+# Right after the checkout moved from <previous>: build the Rust binaries for
+# the new commit and switch `current` to them. A failed build puts the
+# checkout back at <previous> and leaves `current` alone, then stops the
+# update with cargo's own last lines.
+_update_runtime() { # <previous commit>
+  local rc=0
+  rt_build || rc=$?
+  case "$rc" in
+    2) return 0 ;; # this commit has no Rust runtime
+    0) rt_install "$(rt_checkout_commit)" && {
+         c_ok "runtime $(git -C "$CEL_ROOT" rev-parse --short HEAD) installed ($(rt_bin_dir))"
+         rt_restart_units
+         return 0
+       } ;;
+  esac
+  git -C "$CEL_ROOT" reset --hard -q "$1" || die "the runtime did not build, and the plane could not be put back at $1 - inspect above"
+  c_err "the runtime did not build, so the plane is back at $(git -C "$CEL_ROOT" rev-parse --short HEAD) and the runtime is unchanged - fix the cause above and rerun cel update"
+  return 1
+}
+
+# A current checkout whose runtime is missing or stale (a fresh box, or the
+# update that first brought rust/ ran the previous code) is brought up to it.
+_update_runtime_current() {
+  rt_ensure && return 0
+  c_err "the runtime for $(git -C "$CEL_ROOT" rev-parse --short HEAD) did not build - see above; ported commands refuse until it does"
+  return 1
+}
 
 _update_dir() { printf '%s' "${CEL_UPDATE_DIR:-${XDG_DATA_HOME:-$HOME/.local/share}/cel/update}"; }
 
@@ -665,6 +696,9 @@ _update_rollback() {
   if [ -n "$prev" ]; then
     _update_require_pristine
     git -C "$CEL_ROOT" reset --hard "$prev" -q || die "could not reset the plane to $prev"
+    # The kept folder for that commit, by rename: no network, no rebuild
+    # unless the folder was pruned.
+    _update_runtime_current || c_warn "rolled back without a runtime for $(git -C "$CEL_ROOT" rev-parse --short HEAD)"
     _update_reapply || die "rolled back to $prev but re-applying it failed - inspect above"
     c_ok "rolled back to $(git -C "$CEL_ROOT" rev-parse --short HEAD) (v$(cel_version))"
   fi
@@ -727,6 +761,7 @@ cmd_update() { # [--check [--agents] | --rollback | --components | --channel mai
       # CURRENT GIT IS NOT A CURRENT BOX: agents and gateway registrations
       # are still brought up to date.
       [ "$skip_components" -eq 1 ] || _update_components || crc=$?
+      _update_runtime_current || crc=1
       _update_stale_gateway_env
       _update_stale_orchestrators "$restart_orch"
       _update_finish "$crc"; return $?
@@ -737,6 +772,7 @@ cmd_update() { # [--check [--agents] | --rollback | --components | --channel mai
     git -C "$CEL_ROOT" pull --ff-only -q origin main \
       || die "could not fast-forward to origin/main from $before_main - this checkout has diverged from main"
     c_ok "$n commits applied - now $(cel_build_line)"
+    _update_runtime "$before_main" || return 1
     _update_reapply || die "update landed but re-applying it failed - inspect above, or: cel update --rollback"
     [ "$skip_components" -eq 1 ] || _update_components_fresh || crc=$?
     if ! _update_verify; then
@@ -757,6 +793,7 @@ cmd_update() { # [--check [--agents] | --rollback | --components | --channel mai
   if ! cel_version_lt "$inst" "$avail"; then
     c_ok "Celestial is current at v$inst"
     [ "$skip_components" -eq 1 ] || _update_components || crc=$?
+    _update_runtime_current || crc=1
     _update_stale_gateway_env
     _update_stale_orchestrators "$restart_orch"
     _update_finish "$crc"; return $?
@@ -770,6 +807,7 @@ cmd_update() { # [--check [--agents] | --rollback | --components | --channel mai
   git -C "$CEL_ROOT" merge --ff-only "v$avail" -q \
     || die "could not fast-forward to v$avail from $before - this checkout has diverged from the releases"
   c_ok "v$inst -> v$avail ($(git -C "$CEL_ROOT" rev-parse --short HEAD))"
+  _update_runtime "$before" || return 1
 
   _update_reapply || die "update landed but re-applying it failed - inspect above, or: cel update --rollback"
   [ "$skip_components" -eq 1 ] || _update_components_fresh || crc=$?
