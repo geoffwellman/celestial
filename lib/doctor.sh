@@ -1078,7 +1078,9 @@ _doctor_sandbox_lines() {
     grep -qE '"state":"(destroyed|failed)"' "$f" || live=$((live + 1))
   done
   month="$(date -u +%Y-%m)"
-  usd="$(grep -F "\"month\":\"$month\"" "$d/spend.jsonl" 2>/dev/null \
+  # No spend.jsonl yet (or no row this month) makes grep fail; under pipefail
+  # that would fail the assignment and set -e would end doctor here.
+  usd="$({ grep -F "\"month\":\"$month\"" "$d/spend.jsonl" 2>/dev/null || true; } \
     | sed -n 's/.*"usd":\([0-9.eE+-]*\).*/\1/p' | awk '{s+=$1} END {printf "%.2f", s+0}')"
   c_ok "sandboxes: $live live, USD ${usd:-0.00} spent in $month"
   alerts="$(grep -c . "$d/alerts.jsonl" 2>/dev/null || true)"

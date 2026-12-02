@@ -504,3 +504,21 @@ test_doctor_says_review_post_no_longer_posts_verdicts() {
   assert_contains "$out" "cel solo review" || { rm -rf "$w"; return 1; }
   rm -rf "$w"
 }
+
+# A box with the sandbox units but no sandbox spend yet: no spend.jsonl,
+# alerts.jsonl, receipts/ or heartbeats. Under bin/cel's `set -euo pipefail`
+# the Sandboxes section must still print its line and let doctor carry on.
+test_doctor_sandbox_lines_survive_a_fresh_sandbox_dir() {
+  local t out rc=0; t="$(mktemp -d)"
+  mkdir -p "$t/data/cel/sandbox" "$t/bin"
+  printf '#!/bin/sh\necho inactive\n' >"$t/bin/systemctl"; chmod +x "$t/bin/systemctl"
+  out="$(XDG_DATA_HOME="$t/data" PATH="$t/bin:$PATH" bash -c '
+    set -euo pipefail
+    source "$CEL_ROOT/lib/doctor.sh"
+    _doctor_sandbox_lines
+    echo "after-sandboxes"' 2>&1)" || rc=$?
+  rm -rf "$t"
+  assert_eq "$rc" 0 || { printf '%s\n' "$out"; return 1; }
+  assert_contains "$out" "sandboxes: 0 live, USD 0.00" || return 1
+  assert_contains "$out" "after-sandboxes"
+}
