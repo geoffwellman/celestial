@@ -56,8 +56,10 @@ if [ -e BREAK ]; then
 fi
 out="$CARGO_TARGET_DIR/x86_64-unknown-linux-musl/release"
 mkdir -p "$out"
+# rust/NOSANDBOX: a runtime from before the sandbox units' jobs
+if [ -e NOSANDBOX ]; then sb='echo "cel: usage: cel version [--json]" >&2; exit 2'; else sb='echo "usage: cel $1" >&2; exit 2'; fi
 for b in cel cel-watchdog cel-agent; do
-  printf '#!/bin/sh\n[ "$1" = disk ] && { echo "usage: cel disk <monitor|release-drain|drain|retire>" >&2; exit 2; }\necho %s %s\n' "$b" "$CEL_BUILD_COMMIT" >"$out/$b"
+  printf '#!/bin/sh\ncase "$1" in\n  disk) echo "usage: cel disk <monitor|release-drain|drain|retire>" >&2; exit 2 ;;\n  sandbox-proxy|sandbox-lifecycle) %s ;;\nesac\necho %s %s\n' "$sb" "$b" "$CEL_BUILD_COMMIT" >"$out/$b"
   chmod +x "$out/$b"
 done
 EOS
@@ -229,11 +231,13 @@ test_update_rt_without_cargo_fails_and_resets_once_a_command_is_ported() {
 # --- the reconcile pass ---
 
 # The box's four disk timers with the drop-ins the retired Python installer
-# left, that controller's wrapper, and a stub systemctl that logs argv and
-# reports the sandbox units enabled and active once `enable --now` ran.
+# left, that controller's wrapper, a gateway key, and a stub systemctl that
+# logs argv and reports the sandbox units enabled and active once
+# `enable --now` ran (until `disable --now`).
 _urt_disk_box() {
   export CEL_SYSTEMD_DIR="$T/units" URT_SYSTEMCTL_LOG="$T/systemctl.log" URT_STATE="$T"
-  mkdir -p "$CEL_SYSTEMD_DIR" "$HOME/.local/bin"
+  mkdir -p "$CEL_SYSTEMD_DIR" "$HOME/.local/bin" "$XDG_DATA_HOME/cel/gateway"
+  printf 'gw-key\n' >"$XDG_DATA_HOME/cel/gateway/api-key"
   : >"$URT_SYSTEMCTL_LOG"
   cat >"$T/bin/systemctl" <<'EOS'
 #!/usr/bin/env bash
@@ -241,6 +245,7 @@ printf '%s\n' "$*" >>"$URT_SYSTEMCTL_LOG"
 case "$*" in
   *is-active*) if [ -e "$URT_STATE/started" ]; then echo active; else echo inactive; exit 3; fi ;;
   *is-enabled*) if [ -e "$URT_STATE/started" ]; then echo enabled; else echo disabled; exit 1; fi ;;
+  *'disable --now'*) rm -f "$URT_STATE/started" ;;
   *'enable --now'*) : >"$URT_STATE/started" ;;
 esac
 exit 0
@@ -267,6 +272,17 @@ _urt_dropins_on_cel_disk() {
 # Every file the pass may write, with its inode and mtime: a rewrite of
 # identical bytes still shows.
 _urt_state() { find "$CEL_SYSTEMD_DIR" "$XDG_DATA_HOME/cel" -printf '%p %i %T@ %m\n' | sort; }
+# How often <unit> was restarted, by either verb.
+_urt_restarts() { grep -Ecx -- "--user (try-)?restart $1" "$URT_SYSTEMCTL_LOG" || true; }
+_urt_stamp() { cat "$XDG_DATA_HOME/cel/bin/.units-runtime" 2>/dev/null; }
+# A commit on the checkout that brings the sandbox units -> its sha.
+_urt_sandbox_commit() {
+  mkdir -p "$ROOT/systemd"
+  cp "$_URT_REPO"/systemd/cel-sandbox-proxy.service "$_URT_REPO"/systemd/cel-sandbox-lifecycle.service "$ROOT/systemd/"
+  git -C "$ROOT" add -A
+  git -C "$ROOT" commit -qm 'the sandbox units'
+  git -C "$ROOT" rev-parse HEAD
+}
 
 # The box after an update that pulled `cel disk` but ran the code from before
 # it: nothing left to pull, `current` has `cel disk`, the drop-ins still run
@@ -295,7 +311,7 @@ test_update_rt_a_step_the_pull_adds_runs_in_the_same_update() {
   mkdir -p "$ROOT/bin"
   cp "$_URT_REPO/bin/cel" "$ROOT/bin/cel"
   cp -R "$_URT_REPO/lib" "$ROOT/lib"
-  awk '{print} /^  _update_disk_units$/{print "  printf '"'"'new step: runtime %s\\n'"'"' \"$(rt_runtime_commit)\" >>\"$URT_MARK\""}' \
+  awk '{print} /^  _update_disk_units /{print "  printf '"'"'new step: runtime %s\\n'"'"' \"$(rt_runtime_commit)\" >>\"$URT_MARK\""}' \
     "$_URT_REPO/lib/update.sh" >"$ROOT/lib/update.sh"
   grep -q URT_MARK "$ROOT/lib/update.sh" || { echo "the fixture step was not added"; _urt_cleanup; return 1; }
   _urt_commit 0.3.0
@@ -311,20 +327,14 @@ test_update_rt_a_step_the_pull_adds_runs_in_the_same_update() {
   _urt_cleanup
 }
 
-# The pass converges: the first one after a switch installs and restarts
-# what it must; the second, with nothing changed, writes nothing and
-# restarts nothing.
+# The pass converges: the first one after a switch installs and starts what
+# it must; the second, with nothing changed, writes nothing and restarts
+# nothing.
 test_update_rt_reconcile_twice_changes_nothing_the_second_time() {
   _urt_fixture || { _urt_cleanup; return 1; }
   _urt_disk_box
-  mkdir -p "$XDG_DATA_HOME/cel/gateway"
-  printf 'gw-key\n' >"$XDG_DATA_HOME/cel/gateway/api-key"
-  mkdir -p "$ROOT/systemd"
-  cp "$_URT_REPO"/systemd/cel-sandbox-proxy.service "$_URT_REPO"/systemd/cel-sandbox-lifecycle.service "$ROOT/systemd/"
-  git -C "$ROOT" add -A
-  git -C "$ROOT" commit -qm 'the sandbox units'
   local c out rc=0 before
-  c="$(git -C "$ROOT" rev-parse HEAD)"
+  c="$(_urt_sandbox_commit)"
   out="$(cmd_update --reconcile 2>&1)" || rc=$?
   assert_eq "$rc" 0 || { echo "$out"; _urt_cleanup; return 1; }
   assert_eq "$(_urt_current)" "$c" || { _urt_cleanup; return 1; }
@@ -332,16 +342,153 @@ test_update_rt_reconcile_twice_changes_nothing_the_second_time() {
   cmp -s "$ROOT/systemd/cel-sandbox-proxy.service" "$CEL_SYSTEMD_DIR/cel-sandbox-proxy.service" || { echo "sandbox units not installed"; _urt_cleanup; return 1; }
   grep -q -- '--user enable --now cel-sandbox-proxy.service cel-sandbox-lifecycle.service' "$URT_SYSTEMCTL_LOG" \
     || { echo "sandbox units not started:"; cat "$URT_SYSTEMCTL_LOG"; _urt_cleanup; return 1; }
-  grep -qx -- '--user try-restart cel-sandbox-proxy.service' "$URT_SYSTEMCTL_LOG" \
-    || { echo "current moved but the Rust units were not restarted:"; cat "$URT_SYSTEMCTL_LOG"; _urt_cleanup; return 1; }
+  # started by this pass, so already on `current`: no restart on top
+  assert_eq "$(_urt_restarts cel-sandbox-proxy.service)" 0 || { cat "$URT_SYSTEMCTL_LOG"; _urt_cleanup; return 1; }
+  assert_eq "$(_urt_stamp)" "$c" || { _urt_cleanup; return 1; }
   before="$(_urt_state)"
   : >"$URT_SYSTEMCTL_LOG"
   rc=0; out="$(cmd_update --reconcile 2>&1)" || rc=$?
   assert_eq "$rc" 0 || { echo "$out"; _urt_cleanup; return 1; }
   assert_eq "$(_urt_state)" "$before" || { echo "the second pass rewrote something"; _urt_cleanup; return 1; }
-  if grep -Eq -- '(^| )(restart|try-restart|reload|daemon-reload|start|stop|enable)( |$)' "$URT_SYSTEMCTL_LOG"; then
+  if grep -Eq -- '(^| )(restart|try-restart|reload|daemon-reload|start|stop|enable|disable)( |$)' "$URT_SYSTEMCTL_LOG"; then
     echo "the second pass acted on units:"; cat "$URT_SYSTEMCTL_LOG"; _urt_cleanup; return 1
   fi
   assert_eq "$(_urt_builds)" 2 || { echo "the second pass built"; _urt_cleanup; return 1; }
+  _urt_cleanup
+}
+
+# Staleness is the box's state, not this run's: an update that died right
+# after the switch left the units on the old runtime, and the next update -
+# with nothing to pull - restarts them, once.
+test_update_rt_units_left_on_an_old_runtime_are_restarted_once_by_the_next_update() {
+  _urt_fixture || { _urt_cleanup; return 1; }
+  _urt_disk_box
+  git -C "$ROOT" reset -q --hard v0.2.0
+  local c1 c2 out rc=0
+  c1="$(_urt_sandbox_commit)"
+  cmd_update >/dev/null 2>&1 || { _urt_cleanup; return 1; }
+  assert_eq "$(_urt_stamp)" "$c1" || { _urt_cleanup; return 1; }
+  printf 'x\n' >"$ROOT/later"
+  git -C "$ROOT" add -A
+  git -C "$ROOT" commit -qm later
+  c2="$(git -C "$ROOT" rev-parse HEAD)"
+  _update_runtime "$c1" >/dev/null 2>&1 || { _urt_cleanup; return 1; } # ...and the update died here
+  assert_eq "$(_urt_current)" "$c2" || { _urt_cleanup; return 1; }
+  : >"$URT_SYSTEMCTL_LOG"
+  out="$(cmd_update 2>&1)" || rc=$?
+  assert_eq "$rc" 0 || { echo "$out"; _urt_cleanup; return 1; }
+  assert_contains "$out" "Celestial is current at v0.2.0" || { echo "$out"; _urt_cleanup; return 1; }
+  assert_eq "$(_urt_restarts cel-sandbox-proxy.service)" 1 || { cat "$URT_SYSTEMCTL_LOG"; _urt_cleanup; return 1; }
+  assert_eq "$(_urt_restarts cel-sandbox-lifecycle.service)" 1 || { cat "$URT_SYSTEMCTL_LOG"; _urt_cleanup; return 1; }
+  assert_eq "$(_urt_stamp)" "$c2" || { _urt_cleanup; return 1; }
+  : >"$URT_SYSTEMCTL_LOG"
+  cmd_update >/dev/null 2>&1 || { _urt_cleanup; return 1; }
+  assert_eq "$(_urt_restarts cel-sandbox-proxy.service)" 0 || { cat "$URT_SYSTEMCTL_LOG"; _urt_cleanup; return 1; }
+  _urt_cleanup
+}
+
+# A pull that both moves `current` and changes the proxy's unit restarts the
+# running proxy once, not once for the unit and again for the runtime.
+test_update_rt_a_pull_that_changes_the_proxy_unit_restarts_it_once() {
+  _urt_fixture || { _urt_cleanup; return 1; }
+  _urt_disk_box
+  git -C "$ROOT" reset -q --hard v0.2.0
+  local c1 c2 out rc=0
+  c1="$(_urt_sandbox_commit)"
+  cmd_update >/dev/null 2>&1 || { _urt_cleanup; return 1; }
+  printf '# a changed unit\n' >>"$ROOT/systemd/cel-sandbox-proxy.service"
+  _urt_commit 0.3.0
+  c2="$(git -C "$ROOT" rev-parse HEAD)"
+  git -C "$ROOT" push -q origin main --tags
+  git -C "$ROOT" reset -q --hard "$c1"
+  : >"$URT_SYSTEMCTL_LOG"
+  out="$(cmd_update 2>&1)" || rc=$?
+  assert_eq "$rc" 0 || { echo "$out"; _urt_cleanup; return 1; }
+  assert_eq "$(_urt_current)" "$c2" || { _urt_cleanup; return 1; }
+  cmp -s "$ROOT/systemd/cel-sandbox-proxy.service" "$CEL_SYSTEMD_DIR/cel-sandbox-proxy.service" || { echo "proxy unit not rewritten"; _urt_cleanup; return 1; }
+  assert_eq "$(_urt_restarts cel-sandbox-proxy.service)" 1 || { cat "$URT_SYSTEMCTL_LOG"; _urt_cleanup; return 1; }
+  assert_eq "$(_urt_restarts cel-sandbox-lifecycle.service)" 1 || { cat "$URT_SYSTEMCTL_LOG"; _urt_cleanup; return 1; }
+  _urt_cleanup
+}
+
+# A pulled bin/cel that cannot run the pass (broken, or from before
+# --reconcile) does not leave the box unreconciled: this update runs its own
+# pass instead, and says so.
+test_update_rt_a_pulled_bin_cel_that_cannot_reconcile_falls_back_in_process() {
+  _urt_fixture || { _urt_cleanup; return 1; }
+  _urt_disk_box
+  git -C "$ROOT" reset -q --hard v0.2.0
+  mkdir -p "$ROOT/bin"
+  printf '#!/bin/sh\necho "cel update: unknown argument" >&2\nexit 1\n' >"$ROOT/bin/cel"
+  chmod +x "$ROOT/bin/cel"
+  _urt_commit 0.3.0
+  local c; c="$(git -C "$ROOT" rev-parse HEAD)"
+  git -C "$ROOT" push -q origin main --tags
+  git -C "$ROOT" reset -q --hard v0.1.0
+  local out rc=0
+  out="$(cmd_update 2>&1)" || rc=$?
+  assert_eq "$rc" 0 || { echo "$out"; _urt_cleanup; return 1; }
+  assert_eq "$(_urt_current)" "$c" || { _urt_cleanup; return 1; }
+  assert_contains "$out" "the pulled bin/cel could not run the reconcile pass (exit 1) - running this update's own pass instead" || { echo "$out"; _urt_cleanup; return 1; }
+  _urt_dropins_on_cel_disk || { echo "$out"; _urt_cleanup; return 1; }
+  _urt_cleanup
+}
+
+# A rollback to a runtime without `cel sandbox-proxy`/`sandbox-lifecycle`
+# stops their units instead of restarting them onto it, and says sandboxes
+# are unavailable; moving forward again starts them.
+test_update_rt_rollback_to_a_runtime_without_sandbox_jobs_stops_their_units() {
+  _urt_fixture || { _urt_cleanup; return 1; }
+  _urt_disk_box
+  git -C "$ROOT" reset -q --hard v0.2.0
+  printf 'x\n' >"$ROOT/rust/NOSANDBOX"
+  git -C "$ROOT" add -A
+  git -C "$ROOT" commit -qm 'before the sandbox jobs'
+  local old new out rc=0
+  old="$(git -C "$ROOT" rev-parse HEAD)"
+  rt_ensure >/dev/null 2>&1 || { _urt_cleanup; return 1; }
+  git -C "$ROOT" rm -q rust/NOSANDBOX
+  new="$(_urt_sandbox_commit)"
+  mkdir -p "$CEL_UPDATE_DIR"
+  printf '%s\n' "$old" >"$CEL_UPDATE_DIR/previous"
+  _update_reconcile >/dev/null 2>&1 || { _urt_cleanup; return 1; }
+  [ -e "$T/started" ] || { echo "the units did not start on the new runtime"; _urt_cleanup; return 1; }
+  : >"$URT_SYSTEMCTL_LOG"
+  out="$(cmd_update --rollback 2>&1)" || rc=$?
+  assert_eq "$rc" 0 || { echo "$out"; _urt_cleanup; return 1; }
+  assert_eq "$(_urt_current)" "$old" || { _urt_cleanup; return 1; }
+  assert_contains "$out" "sandboxes are unavailable on this version" || { echo "$out"; _urt_cleanup; return 1; }
+  grep -qx -- '--user disable --now cel-sandbox-proxy.service cel-sandbox-lifecycle.service' "$URT_SYSTEMCTL_LOG" \
+    || { echo "the units were not stopped:"; cat "$URT_SYSTEMCTL_LOG"; _urt_cleanup; return 1; }
+  assert_eq "$(_urt_restarts cel-sandbox-proxy.service)" 0 || { cat "$URT_SYSTEMCTL_LOG"; _urt_cleanup; return 1; }
+  assert_eq "$(_urt_restarts cel-sandbox-lifecycle.service)" 0 || { cat "$URT_SYSTEMCTL_LOG"; _urt_cleanup; return 1; }
+  # stopped stays stopped, quietly
+  : >"$URT_SYSTEMCTL_LOG"
+  out="$(_update_reconcile 2>&1)" || { echo "$out"; _urt_cleanup; return 1; }
+  if grep -q 'disable' "$URT_SYSTEMCTL_LOG" || [[ $out == *unavailable* ]]; then echo "parked twice: $out"; _urt_cleanup; return 1; fi
+  # forward again
+  git -C "$ROOT" reset -q --hard "$new"
+  : >"$URT_SYSTEMCTL_LOG"
+  _update_reconcile >/dev/null 2>&1 || { _urt_cleanup; return 1; }
+  assert_eq "$(_urt_current)" "$new" || { _urt_cleanup; return 1; }
+  grep -q -- '--user enable --now cel-sandbox-proxy.service cel-sandbox-lifecycle.service' "$URT_SYSTEMCTL_LOG" \
+    || { echo "moving forward did not start the units:"; cat "$URT_SYSTEMCTL_LOG"; _urt_cleanup; return 1; }
+  _urt_cleanup
+}
+
+# A refused disk switch fails the pass, so the update reports incomplete.
+test_update_rt_a_refused_disk_switch_leaves_the_update_incomplete() {
+  _urt_fixture || { _urt_cleanup; return 1; }
+  git -C "$ROOT" reset -q --hard v0.2.0
+  rt_ensure >/dev/null 2>&1 || { _urt_cleanup; return 1; }
+  _urt_disk_box
+  mkdir -p "$HOME/.local/state/cel-disk-headroom"
+  local out rc=0
+  exec 9>"$HOME/.local/state/cel-disk-headroom/lock"; flock -n 9
+  out="$(cmd_update 2>&1)" || rc=$?
+  exec 9>&-
+  assert_eq "$rc" 1 || { echo "$out"; _urt_cleanup; return 1; }
+  assert_contains "$out" "finish later with: cel setup" || { echo "$out"; _urt_cleanup; return 1; }
+  assert_contains "$out" "update incomplete" || { echo "$out"; _urt_cleanup; return 1; }
   _urt_cleanup
 }

@@ -81,6 +81,20 @@ rt_sandbox_proxy_restart_if_active() {
 
 rt_units() { [ "${#RT_UNITS[@]}" -eq 0 ] || printf '%s\n' "${RT_UNITS[@]}"; }
 
+# Does the runtime at <bin> run the sandbox units' jobs? Each is asked with an
+# extra argument, which it refuses with its own usage before starting
+# anything; a runtime from before them answers with `cel version`'s usage.
+# The output is read whole: both exit 2, and under bin/cel's pipefail a
+# pipeline would take that status as the answer.
+rt_runtime_has_sandbox() { # <bin>
+  local j out
+  [ -x "$1" ] || return 1
+  for j in sandbox-proxy sandbox-lifecycle; do
+    out="$("$1" "$j" --probe 2>&1)" || true
+    grep -qx "usage: cel $j" <<<"$out" || return 1
+  done
+}
+
 # Is `cel <args>` handed to Rust? Matches "<cmd>" or "<cmd> <verb>".
 rt_ported() { # <args...>
   local one="${1:-}" two="${1:-} ${2:-}" e
@@ -209,14 +223,38 @@ rt_install() { # <commit>
   rt_switch "$commit"
 }
 
-# Restarts the persistent Rust units after a switch. None exist before R3.
-rt_restart_units() {
-  local u
+# THE PERSISTENT RUST UNITS RUN THE RUNTIME THEY WERE STARTED ON. This stamp
+# records the runtime commit they were last (re)started for; it is written
+# only once every running one was. So a switch whose restart never happened
+# (an update that died after it) is still seen as stale on the next run.
+rt_units_stamp() { printf '%s/.units-runtime' "$(rt_bin_base)"; }
+
+# Units the sandbox step of this pass started (they already run `current`)
+# and running units whose unit file or key file it changed: space-padded
+# names, filled by setup_sandbox_units --defer-restart.
+RT_UNITS_STARTED=" " RT_UNITS_STALE=" "
+
+# Restarts, once each, the running units that are not on `current`, or whose
+# files changed; then stamps `current`. 1 when one did not restart (the stamp
+# is left, so the next pass tries again).
+rt_units_follow_current() {
+  local cur stamp u ok=1 stale=0
+  rt_have_user_manager || return 0
+  cur="$(rt_runtime_commit 2>/dev/null)" || return 0
+  stamp="$(rt_units_stamp)"
+  [ "$(cat "$stamp" 2>/dev/null)" = "$cur" ] || stale=1
   while IFS= read -r u; do
     [ -n "$u" ] || continue
-    systemctl --user try-restart "$u" 2>/dev/null || c_warn "$u did not restart - it picks up the new runtime on the next steward tick"
+    case "$RT_UNITS_STARTED" in *" $u "*) continue ;; esac
+    if [ "$stale" = 1 ] || [[ $RT_UNITS_STALE == *" $u "* ]]; then
+      systemctl --user try-restart "$u" >/dev/null 2>&1 \
+        || { c_warn "$u did not restart onto runtime ${cur:0:12} - the next cel update tries again"; ok=0; }
+    fi
   done < <(rt_units)
-  return 0
+  [ "$ok" = 1 ] || return 1
+  [ "$stale" = 0 ] && return 0
+  printf '%s\n' "$cur" >"$stamp.tmp.$$" && mv -f "$stamp.tmp.$$" "$stamp" \
+    || { rm -f "$stamp.tmp.$$"; c_warn "could not record the units' runtime in $stamp"; return 1; }
 }
 
 # The checkout's own build is `current`: switch to a kept folder, or build and
