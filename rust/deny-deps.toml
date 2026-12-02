@@ -2,9 +2,14 @@
 # session: root's watchdog and the agent inside a sandbox. Each may reach only
 # these packages (the standard library is always allowed), through normal and
 # build dependencies. Workspace and path crates are followed, so a dependency
-# added to cel-format or cel-proc is checked too; only what an allowed EXTERNAL
-# crate (serde_json) itself pulls in is exempt. tools/rust/deny-deps.py
-# enforces it in CI and in tests/run.sh.
+# added to cel-format, cel-proc or cel-inbox is checked too; only what an
+# allowed EXTERNAL crate (serde_json) itself pulls in is exempt.
+# tools/rust/deny-deps.py enforces it in CI and in tests/run.sh.
+#
+# cel-inbox is allowed because it is std plus cel-format only (no async, no
+# network): cel-agent runs the host's own inbox code inside a sandbox, so
+# its output is the host's byte for byte. Being walked, cel-inbox can never
+# grow a dependency the fence would refuse.
 [fence]
 crates = ["cel-watchdog", "cel-agent"]
-allowed = ["cel-format", "cel-proc", "serde_json"]
+allowed = ["cel-format", "cel-proc", "cel-inbox", "serde_json"]

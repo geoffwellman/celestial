@@ -37,6 +37,10 @@ pub fn results(id: &str) -> PathBuf {
 pub fn heartbeat(unit: &str) -> PathBuf {
     root().join(format!("{unit}.heartbeat"))
 }
+/// The mail relay's cursors for one sandbox (relay.rs).
+pub fn relay(id: &str) -> PathBuf {
+    root().join("relay").join(format!("{id}.json"))
+}
 /// The units' key files (EnvironmentFile=), one per unit.
 pub fn keys() -> PathBuf {
     root().join("keys")

@@ -6,6 +6,7 @@ use crate::{die, ok_line, sys, warn_line, Arg, Args};
 use cel_format::json::Value;
 use cel_format::mailbox::{self, Scan};
 use cel_format::time::{id_now, iso_now};
+use std::path::Path;
 
 /// The ids of every OPEN item carrying condition key `fp` (from `from` to
 /// `to` when given), oldest first. Resolved items do not count: a condition
@@ -40,19 +41,118 @@ pub fn open_fp_ids(scan: &Scan, fp: &str, from: &str, to: &str) -> Vec<String> {
         .collect()
 }
 
-pub fn send(ctx: &Ctx, args: &[String]) -> i32 {
+/// THE RECIPIENT IS NORMALISED THE SAME WAY IT NORMALISES ITSELF.
+pub fn recipient(t: &str) -> String {
+    match t {
+        "all" => "all".to_string(),
+        // Core's pane is named core but its mailbox is root.
+        "core" => "root".to_string(),
+        t => alias_norm(t),
+    }
+}
+
+/// The kinds a sender may give.
+pub fn kind_ok(kind: &str) -> bool {
+    matches!(
+        kind,
+        "status" | "escalation" | "decision" | "blocked" | "owner"
+    )
+}
+
+/// One message to append.
+pub struct Message<'a> {
+    pub to: &'a str,
+    pub from: &'a str,
+    pub kind: &'a str,
+    pub message: &'a str,
+    pub fp: &'a str,
+    pub cwd: &'a str,
+    pub pane: &'a str,
+    /// Set by the host's sandbox relay: `<sandbox>/<the outbox record's id>`,
+    /// carried on the record so a relay that restarts after appending finds
+    /// it there and never appends the same message twice.
+    pub via: Option<&'a str>,
+}
+
+/// What became of a message.
+pub enum Sent {
+    /// A new item, with its id.
+    New(String),
+    /// An update rolled into the open item with this id.
+    RolledUp(String),
+    /// Its `via` was already there: nothing was written (the record's id).
+    Already(String),
+}
+
+/// Appends one message to `<dir>/<ws>.jsonl` under the mailbox lock (and,
+/// for mail that can roll into a `cel decide` question, decide's lock
+/// first): an update of the open item carrying the same condition key, or a
+/// new item. Err is the line for stderr. Reports about the mailbox (corrupt,
+/// unreadable) are said on stderr, as `cel inbox send` says them.
+pub fn append(dir: &Path, ws: &str, m: &Message) -> Result<Sent, String> {
+    // ONE OPEN ITEM PER CONDITION: the lookup and the append hold one lock.
+    // Mail to the owner (and any decision) can roll into a `cel decide`
+    // question, which decide checks under <ws>.decide.lock: take it first.
+    let _decide = (m.to == "owner" || m.kind == "decision").then(|| mail::decide_lock(dir, ws));
+    let mb = mailbox::lock_mailbox(dir, ws).map_err(|e| {
+        format!(
+            "cel inbox send: {}: {e}\n",
+            mailbox::mailbox_path(dir, ws).display()
+        )
+    })?;
+    let id = id_now();
+    // An unknown roll-up target (a corrupt mailbox, said on stderr) opens a
+    // new item rather than dropping the message.
+    let mut r = String::new();
+    if !m.fp.is_empty() || m.via.is_some() {
+        match mb.load() {
+            Ok(s) => {
+                if let Some(via) = m.via {
+                    let seen = s
+                        .entries
+                        .iter()
+                        .find(|e| e.value.get_str("via") == Some(via));
+                    if let Some(e) = seen {
+                        let id = e.value.get("id").map(Value::interp).unwrap_or_default();
+                        return Ok(Sent::Already(id));
+                    }
+                }
+                if !m.fp.is_empty() {
+                    if let Some(c) = &s.corrupt {
+                        mail::corrupt_report(&mb.path, c);
+                    } else if let Some(last) = open_fp_ids(&s, m.fp, m.from, m.to).pop() {
+                        r = last;
+                    }
+                }
+            }
+            Err(e) => sys::err(format!("cel inbox send: {}: {e}\n", mb.path.display()).as_bytes()),
+        }
+    }
+    let ts = iso_now();
+    let (mut line, sent) = if !r.is_empty() {
+        let l = mailbox::update(&id, &ts, m.to, m.from, &r, m.message);
+        (l, Sent::RolledUp(r))
+    } else {
+        let l = mailbox::new_item(
+            &id, &ts, m.to, m.from, m.kind, m.message, m.cwd, m.pane, m.fp,
+        );
+        (l, Sent::New(id))
+    };
+    if let Some(via) = m.via {
+        line.set("via", Value::str(via));
+    }
+    mb.append(&line.compact())
+        .map_err(|e| format!("cel inbox send: {}: {e}\n", mb.path.display()))?;
+    Ok(sent)
+}
+
+pub(crate) fn send(ctx: &Ctx, args: &[String]) -> i32 {
     if args.len() < 2 {
         return die(
             "usage: cel inbox send <to> <message> [--from x] [--kind status|escalation] [--fp key]",
         );
     }
-    // THE RECIPIENT IS NORMALISED THE SAME WAY IT NORMALISES ITSELF.
-    let to = match args[0].as_str() {
-        "all" => "all".to_string(),
-        // Core's pane is named core but its mailbox is root.
-        "core" => "root".to_string(),
-        t => alias_norm(t),
-    };
+    let to = recipient(&args[0]);
     let message = args[1].as_str();
     let mut a = Args::new("send", &args[2..]);
     let (mut from, mut ws, mut kind, mut fp) = (String::new(), "", "status", "");
@@ -74,13 +174,19 @@ pub fn send(ctx: &Ctx, args: &[String]) -> i32 {
             Arg::Flag(x) => return a.unknown(x),
         }
     }
-    if !matches!(
-        kind,
-        "status" | "escalation" | "decision" | "blocked" | "owner"
-    ) {
+    if !kind_ok(kind) {
         return die(&format!(
             "cel inbox send: --kind must be status, escalation, decision, blocked or owner (got '{kind}')"
         ));
+    }
+    // Inside a sandbox the outbox is the one workspace's: the relay carries
+    // nothing else up.
+    if let Some(own) = ctx.sandbox_ws() {
+        if !ws.is_empty() && ws != own {
+            return die(&format!(
+                "cel inbox send: inside a sandbox mail goes through its own workspace ({own}), not '{ws}'"
+            ));
+        }
     }
     if to == "root" && kind == "status" {
         sys::err(
@@ -94,53 +200,25 @@ pub fn send(ctx: &Ctx, args: &[String]) -> i32 {
     if from.is_empty() {
         from = ctx.me().to_string();
     }
-    // ONE OPEN ITEM PER CONDITION: the lookup and the append hold one lock.
-    // Mail to the owner (and any decision) can roll into a `cel decide`
-    // question, which decide checks under <ws>.decide.lock: take it first.
-    let _decide = (to == "owner" || kind == "decision").then(|| mail::decide_lock(ctx, &ws));
-    let mb = match mailbox::lock_mailbox(&ctx.dir, &ws) {
-        Ok(l) => l,
+    let pane = env("HERDR_PANE_ID").unwrap_or_default();
+    let m = Message {
+        to: &to,
+        from: &from,
+        kind,
+        message,
+        fp,
+        cwd: &ctx.pwd,
+        pane: &pane,
+        via: None,
+    };
+    let (said, printed) = match append(&ctx.out, &ws, &m) {
+        Ok(Sent::RolledUp(r)) => (format!("rolled up into {r} for {to} in {ws}"), r),
+        Ok(Sent::New(id) | Sent::Already(id)) => (format!("queued for {to} in {ws}"), id),
         Err(e) => {
-            sys::err(
-                format!(
-                    "cel inbox send: {}: {e}\n",
-                    mailbox::mailbox_path(&ctx.dir, &ws).display()
-                )
-                .as_bytes(),
-            );
+            sys::err(e.as_bytes());
             return 1;
         }
     };
-    let id = id_now();
-    // An unknown roll-up target (a corrupt mailbox, said on stderr) opens a
-    // new item rather than dropping the message.
-    let mut r = String::new();
-    if !fp.is_empty() {
-        match mb.load() {
-            Ok(s) => {
-                if let Some(c) = &s.corrupt {
-                    mail::corrupt_report(&mb.path, c);
-                } else if let Some(last) = open_fp_ids(&s, fp, &from, &to).pop() {
-                    r = last;
-                }
-            }
-            Err(e) => sys::err(format!("cel inbox send: {}: {e}\n", mb.path.display()).as_bytes()),
-        }
-    }
-    let ts = iso_now();
-    let (line, said, printed) = if !r.is_empty() {
-        let l = mailbox::update(&id, &ts, &to, &from, &r, message);
-        (l, format!("rolled up into {r} for {to} in {ws}"), r.clone())
-    } else {
-        let pane = env("HERDR_PANE_ID").unwrap_or_default();
-        let l = mailbox::new_item(&id, &ts, &to, &from, kind, message, &ctx.pwd, &pane, fp);
-        (l, format!("queued for {to} in {ws}"), id.clone())
-    };
-    if let Err(e) = mb.append(&line.compact()) {
-        sys::err(format!("cel inbox send: {}: {e}\n", mb.path.display()).as_bytes());
-        return 1;
-    }
-    drop(mb);
     sys::err(ok_line(&said).as_bytes());
     sys::out(format!("{printed}\n").as_bytes());
     0

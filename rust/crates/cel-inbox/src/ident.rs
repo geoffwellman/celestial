@@ -122,20 +122,57 @@ pub fn shell_quote(s: &str) -> String {
 
 /// Everything a command asks about who and where, each found once.
 pub struct Ctx {
+    /// Where mail is read: the inbox.
     pub dir: PathBuf,
+    /// Where `send` writes: the inbox itself on the host; inside a sandbox,
+    /// the outbox the host's relay carries up.
+    pub out: PathBuf,
     pub pwd: String,
+    /// Inside a sandbox (`cel-agent`): its one workspace, named by the
+    /// launcher. The registry is that workspace alone and nothing asks bash.
+    sandbox: Option<String>,
     me: OnceCell<String>,
     registry: OnceCell<Vec<String>>,
 }
 
 impl Ctx {
     pub fn new() -> Ctx {
+        let dir = cel_format::mailbox::inbox_dir();
         Ctx {
-            dir: cel_format::mailbox::inbox_dir(),
+            out: dir.clone(),
+            dir,
             pwd: pwd(),
+            sandbox: None,
             me: OnceCell::new(),
             registry: OnceCell::new(),
         }
+    }
+
+    /// The context inside a sandbox: who (`CEL_INBOX_ME`), which workspace
+    /// (`CEL_INBOX_WS`), the inbox (`CEL_INBOX_DIR`, filled by the host's
+    /// relay) and the outbox (`CEL_OUTBOX_DIR`, emptied by it). The sandbox
+    /// launcher sets all four; a missing one is refused, never guessed.
+    pub fn sandbox() -> Result<Ctx, String> {
+        let need = |k: &str| {
+            env(k).ok_or_else(|| format!("{k} is not set (the sandbox launcher sets it)"))
+        };
+        let ws = need("CEL_INBOX_WS")?;
+        need("CEL_INBOX_ME")?;
+        need("CEL_INBOX_DIR")?;
+        let out = PathBuf::from(need("CEL_OUTBOX_DIR")?);
+        Ok(Ctx {
+            dir: cel_format::mailbox::inbox_dir(),
+            out,
+            pwd: pwd(),
+            sandbox: Some(ws),
+            me: OnceCell::new(),
+            registry: OnceCell::new(),
+        })
+    }
+
+    /// The sandbox's own workspace; None on the host.
+    pub fn sandbox_ws(&self) -> Option<&str> {
+        self.sandbox.as_deref()
     }
 
     /// `_inbox_me`: CEL_INBOX_ME, the core and console roles and dirs, then
@@ -184,6 +221,9 @@ impl Ctx {
         if !name.is_empty() {
             return name.into();
         }
+        if let Some(w) = &self.sandbox {
+            return w.clone();
+        }
         if let Some(w) = env("CEL_INBOX_WS") {
             return w;
         }
@@ -194,18 +234,26 @@ impl Ctx {
     }
 
     /// `_inbox_ws_here`: the name given or the cwd's workspace; None when
-    /// standing here names none. A read must not guess.
+    /// standing here names none. A read must not guess. Inside a sandbox the
+    /// launcher has named it.
     pub fn ws_here(&self, name: &str) -> Option<String> {
         if !name.is_empty() {
             return Some(name.into());
+        }
+        if let Some(w) = &self.sandbox {
+            return Some(w.clone());
         }
         let n = ws_name(&ws_current(&self.pwd)?);
         (!n.is_empty()).then_some(n)
     }
 
-    /// The registered workspaces (`registry_names`), empty when unreadable.
+    /// The registered workspaces (`registry_names`), empty when unreadable;
+    /// inside a sandbox, its own workspace alone.
     pub fn registry(&self) -> &[String] {
         self.registry.get_or_init(|| {
+            if let Some(w) = &self.sandbox {
+                return vec![w.clone()];
+            }
             let (_, out) = bash(
                 ". \"$L/registry.sh\"; registry_names 2>/dev/null || true",
                 &[],
@@ -225,6 +273,23 @@ impl Ctx {
             v.push(extra.into());
         }
         v
+    }
+
+    /// The executables of the agent runtimes (`agent_get <a> bin` for every
+    /// manifest agent); inside a sandbox, `CEL_AGENT_RUNTIME_BINS`, which the
+    /// launcher sets, since the manifest is not there.
+    pub fn runtime_bins(&self) -> Vec<String> {
+        let list = if self.sandbox.is_some() {
+            env("CEL_AGENT_RUNTIME_BINS").unwrap_or_default()
+        } else {
+            bash(
+                ". \"$L/manifest.sh\"; for a in $(agent_names 2>/dev/null); do agent_get \"$a\" bin; done",
+                &[],
+                true,
+            )
+            .1
+        };
+        list.split_whitespace().map(str::to_string).collect()
     }
 }
 

@@ -13,6 +13,7 @@ use crate::{bail, bundle, ledger, paths, reaper, util, Error, Result};
 const USAGE: &str = "usage: cel sandbox <op> ...
   create   --provider P --owner O [--workspace W] [--purpose job|agent] [--ttl MIN] [--idle MIN]
            [--max-usd N] [--image I] [--models a,b --max-requests N --max-tokens N [--token-ttl MIN]]
+           [--agent NAME]   (an agent sandbox whose mail the lifecycle unit relays; needs --workspace)
   resolve  <id>                 status <id>            list [--owner O] [--all]
   exec     <id> [--timeout S] [--workdir /cel] -- <argv...>
   put      <id> <local-file> <sandbox-path> [--mode 0644]
@@ -215,6 +216,7 @@ struct NewBox {
     caps: Caps,
     image: Option<String>,
     token: Option<String>,
+    agent: Option<String>,
 }
 
 fn new_box(a: &Args, purpose: &str, owner: &str) -> Result<NewBox> {
@@ -242,10 +244,29 @@ fn new_box(a: &Args, purpose: &str, owner: &str) -> Result<NewBox> {
         caps.token_expires_at = util::now() + 60 * a.num("token-ttl", ttl_min)?;
         token = Some(format!("celsbx_{}", util::random_hex(32)?));
     }
+    let workspace = a.one("workspace").unwrap_or("-").to_string();
+    let agent = match a.one("agent") {
+        None => None,
+        Some(n) => {
+            let n = cel_inbox::alias_norm(n);
+            if n.is_empty() || matches!(n.as_str(), "all" | "root" | "console" | "owner") {
+                bail!(
+                    "--agent must name the agent itself, not {:?}",
+                    a.one("agent").unwrap_or("")
+                );
+            }
+            if purpose != "agent" || workspace == "-" {
+                bail!(
+                    "--agent needs --purpose agent and --workspace W: its mail is that workspace's"
+                );
+            }
+            Some(n)
+        }
+    };
     Ok(NewBox {
         provider: a.need("provider")?.to_string(),
         owner: owner.to_string(),
-        workspace: a.one("workspace").unwrap_or("-").to_string(),
+        workspace,
         purpose: purpose.into(),
         requester: a.one("to").map(String::from),
         ttl_min,
@@ -253,6 +274,7 @@ fn new_box(a: &Args, purpose: &str, owner: &str) -> Result<NewBox> {
         caps,
         image: a.one("image").map(String::from),
         token,
+        agent,
     })
 }
 
@@ -286,13 +308,20 @@ async fn make(nb: NewBox) -> Result<(Receipt, Any, Option<String>)> {
         expires_at: now + 60 * nb.ttl_min,
         idle_secs: 60 * nb.idle_min,
         note: None,
+        agent: nb.agent.clone(),
+        session: None,
     };
     receipt::create(&r)?;
+    let env = match &nb.agent {
+        Some(agent) => crate::relay::sandbox_env(&id, agent, &nb.workspace),
+        None => Vec::new(),
+    };
     let spec = Spec {
         id: id.clone(),
         owner: nb.owner,
         workspace: nb.workspace,
         image: nb.image,
+        env,
     };
     match p.create(&spec).await {
         Ok(pid) => {
@@ -329,6 +358,7 @@ async fn create(a: &Args) -> Out {
         "max-requests",
         "max-tokens",
         "token-ttl",
+        "agent",
     ])?;
     let nb = new_box(a, a.one("purpose").unwrap_or("agent"), a.need("owner")?)?;
     let (r, _, token) = make(nb).await?;

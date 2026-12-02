@@ -2,7 +2,7 @@
 //! kernel until the mailbox is written (inotify), the parent exits (pidfd)
 //! or INT/TERM arrives (signalfd). Neither polls nor starts processes.
 
-use crate::ident::{alias_norm, bash, env, Ctx};
+use crate::ident::{alias_norm, env, Ctx};
 use crate::mail;
 use crate::sys::{self, Fd, Parent};
 use crate::{die, Arg, Args};
@@ -410,21 +410,16 @@ pub fn watch(ctx: &Ctx, args: &[String]) -> i32 {
 }
 
 /// The agent that started this process: the nearest ancestor whose name is
-/// a manifest runtime's executable.
-fn runtime_ancestor() -> Option<i32> {
-    let (_, bins) = bash(
-        ". \"$L/manifest.sh\"; for a in $(agent_names 2>/dev/null); do agent_get \"$a\" bin; done",
-        &[],
-        true,
-    );
-    let bins: Vec<&str> = bins.split_whitespace().collect();
+/// a runtime's executable.
+fn runtime_ancestor(ctx: &Ctx) -> Option<i32> {
+    let bins = ctx.runtime_bins();
     let mut p = sys::parent_pid();
     for _ in 0..64 {
         if p <= 1 {
             return None;
         }
         let comm = std::fs::read_to_string(format!("/proc/{p}/comm")).ok()?;
-        if bins.contains(&comm.trim_end_matches('\n')) {
+        if bins.iter().any(|b| b == comm.trim_end_matches('\n')) {
             return Some(p);
         }
         let status = std::fs::read_to_string(format!("/proc/{p}/status")).ok()?;
@@ -502,7 +497,7 @@ pub fn wait(ctx: &Ctx, args: &[String]) -> i32 {
     }
     drop(gate);
     let parent = if parent.is_empty() {
-        runtime_ancestor()
+        runtime_ancestor(ctx)
     } else {
         parent.parse::<i32>().ok()
     };

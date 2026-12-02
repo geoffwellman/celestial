@@ -120,6 +120,26 @@ pub struct Receipt {
     /// The last thing that went wrong, for the person reading `status`.
     #[serde(default)]
     pub note: Option<String>,
+    /// The inbox name of the agent inside (purpose `agent`): the lifecycle
+    /// unit's relay carries its mail, and stamps it as the sender of
+    /// everything it sends. None for a job.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub agent: Option<String>,
+    /// What the agent's runtime hooks last reported inside
+    /// (`cel sessions note`), brought up by the relay.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub session: Option<SessionNote>,
+}
+
+#[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq)]
+pub struct SessionNote {
+    /// idle, working or blocked.
+    pub agent_status: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub agent_session: Option<String>,
+    /// When the hook reported it (unix seconds, the sandbox's clock).
+    #[serde(default)]
+    pub ts: u64,
 }
 
 pub fn path(id: &str) -> PathBuf {
@@ -296,6 +316,8 @@ pub(crate) mod tests {
             expires_at: u64::MAX,
             idle_secs: 0,
             note: None,
+            agent: None,
+            session: None,
         }
     }
 

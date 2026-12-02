@@ -64,11 +64,11 @@ pub fn recipient_cursors(ctx: &Ctx, ws: &str, who: &str) -> Vec<PathBuf> {
     v
 }
 
-/// `cel decide`'s lock, `<inbox>/<ws>.decide.lock` (lib/decide.sh
+/// `cel decide`'s lock, `<dir>/<ws>.decide.lock` (lib/decide.sh
 /// `_decide_locked`), held until the returned file is dropped. Taken before
 /// the mailbox lock, in decide's order; None when it cannot be opened.
-pub fn decide_lock(ctx: &Ctx, ws: &str) -> Option<std::fs::File> {
-    let f = cel_format::lock::open_append(&ctx.dir.join(format!("{ws}.decide.lock"))).ok()?;
+pub fn decide_lock(dir: &Path, ws: &str) -> Option<std::fs::File> {
+    let f = cel_format::lock::open_append(&dir.join(format!("{ws}.decide.lock"))).ok()?;
     cel_format::lock::lock(&f).ok()?;
     Some(f)
 }
