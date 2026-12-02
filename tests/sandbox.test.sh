@@ -401,3 +401,20 @@ EOS
     || { echo "a running proxy was not restarted:"; cat "$T/systemctl.log"; return 1; }
   rm -rf "$T"
 }
+
+# First install: proxy.env does not exist yet, and checking it must not print
+# the shell's "No such file or directory" for the missing redirect target.
+test_sandbox_setup_first_install_prints_no_error_line() {
+  _sbx || return 1
+  export CEL_SYSTEMD_DIR="$T/units" CEL_GATEWAY_STATE="$T/gw"
+  mkdir -p "$T/bin" "$CEL_GATEWAY_STATE"
+  printf '#!/usr/bin/env bash\ncase "$*" in *is-active*) echo inactive ;; esac\n' >"$T/bin/systemctl"
+  chmod +x "$T/bin/systemctl"
+  rm -f "$SB/keys/proxy.env"
+  local keep="$PATH" err; PATH="$T/bin:$PATH"
+  err="$( ( source "$CEL_ROOT/lib/install.sh"; setup_sandbox_units ) 2>&1 >/dev/null)"
+  PATH="$keep"
+  [ -f "$SB/keys/proxy.env" ] || { echo "proxy.env not written"; return 1; }
+  case "$err" in *"No such file"*) echo "first install printed: $err"; return 1 ;; esac
+  rm -rf "$T"
+}

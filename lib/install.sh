@@ -543,7 +543,9 @@ setup_sandbox_units() {
   fi
   dir="$(_sandbox_unit_dir)"; keys="$(rt_sandbox_keys_dir)"
   gwkey="$(cat "${CEL_GATEWAY_STATE:-${XDG_DATA_HOME:-$HOME/.local/share}/cel/gateway}/api-key" 2>/dev/null || true)"
-  before="$(cksum <"$keys/proxy.env" 2>/dev/null || true)"
+  # The `<` error is the shell's, not cksum's, so 2>/dev/null cannot hide it:
+  # guard it, or a first install prints "No such file or directory".
+  before=""; [ ! -f "$keys/proxy.env" ] || before="$(cksum <"$keys/proxy.env")"
   rt_sandbox_proxy_env_write "$gwkey" \
     && { [ -f "$keys/lifecycle.env" ] || ( umask 077
       printf '# cel-sandbox-lifecycle.service: provider keys only (none for local-docker).\n' >"$keys/lifecycle.env" ); } \
