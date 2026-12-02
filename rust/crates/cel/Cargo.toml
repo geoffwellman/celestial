@@ -11,6 +11,7 @@ name = "cel"
 path = "src/main.rs"
 
 [dependencies]
+cel-disk = { path = "../cel-disk" }
 cel-format = { path = "../cel-format" }
 cel-sandbox = { path = "../cel-sandbox" }
 cel-proxy = { path = "../cel-proxy" }
