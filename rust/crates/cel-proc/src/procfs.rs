@@ -2,12 +2,26 @@
 //! tree. Every reader fails quietly: a process can exit between two reads,
 //! and the caller decides what an unreadable answer means.
 
-use std::ffi::c_uint;
+use std::ffi::{c_int, c_long, c_uint};
 use std::fs;
+use std::io::Read;
+use std::os::unix::fs::MetadataExt;
 use std::path::{Path, PathBuf};
 
 extern "C" {
     fn geteuid() -> c_uint;
+    fn sysconf(name: c_int) -> c_long;
+}
+
+/// `_SC_CLK_TCK` on Linux (glibc and musl alike).
+const SC_CLK_TCK: c_int = 2;
+
+/// `getconf CLK_TCK`: the clock ticks per second `stat`'s times count in,
+/// None when the system will not say.
+pub fn clk_tck() -> Option<i64> {
+    // SAFETY: sysconf only reads a configuration value.
+    let n = unsafe { sysconf(SC_CLK_TCK) };
+    (n > 0).then_some(n as i64)
 }
 
 /// This process's effective uid, the one `pgrep -u "$(id -u)"` matches.
@@ -142,6 +156,121 @@ pub fn stat_tail(line: &str) -> Option<Vec<String>> {
     )
 }
 
+/// The bash readers lib/run-evidence.sh observes a process with, rule for
+/// rule. A pid is the text the shell had (`$root/$pid/...`), whatever it is.
+impl Proc {
+    fn at(&self, pid: &str) -> PathBuf {
+        self.root.join(pid)
+    }
+
+    /// `_run_evidence_start`: the kernel start time (field 22 of `stat`, in
+    /// clock ticks) of `IFS= read -r s < stat` - a first line that ends in a
+    /// newline - taken after its last ") "; None unless it is all digits.
+    pub fn start_time(&self, pid: &str) -> Option<String> {
+        let b = fs::read(self.at(pid).join("stat")).ok()?;
+        let s = String::from_utf8_lossy(first_line(&b)?);
+        let rest = s.rfind(") ").map_or(&*s, |i| &s[i + 2..]);
+        let f = ifs_words(rest).nth(19)?;
+        digits(f).then(|| f.to_string())
+    }
+
+    /// `mapfile -d '' -t args < cmdline`: argv, NUL-separated (an empty
+    /// file is no words); None when it cannot be read.
+    pub fn args(&self, pid: &str) -> Option<Vec<String>> {
+        let b = fs::read(self.at(pid).join("cmdline")).ok()?;
+        if b.is_empty() {
+            return Some(Vec::new());
+        }
+        let b = b.strip_suffix(b"\0").unwrap_or(&b);
+        Some(
+            b.split(|c| *c == 0)
+                .map(|a| String::from_utf8_lossy(a).into_owned())
+                .collect(),
+        )
+    }
+
+    /// `[ <root>/<pid>/cwd -ef <dir> ]`: both resolve to the same file.
+    pub fn cwd_is(&self, pid: &str, dir: &str) -> bool {
+        match (fs::metadata(self.at(pid).join("cwd")), fs::metadata(dir)) {
+            (Ok(a), Ok(b)) => a.dev() == b.dev() && a.ino() == b.ino(),
+            _ => false,
+        }
+    }
+
+    /// `_run_ppid`: the digits of the `PPid` line of `status`, read as
+    /// `while IFS=$':\t ' read -r k v`; empty when there is none.
+    pub fn ppid_digits(&self, pid: &str) -> String {
+        let Ok(b) = fs::read(self.at(pid).join("status")) else {
+            return String::new();
+        };
+        let text = String::from_utf8_lossy(&b);
+        // only lines that end in a newline: read fails on the last otherwise
+        let mut lines: Vec<&str> = text.split('\n').collect();
+        lines.pop();
+        for l in lines {
+            let l = l.trim_start_matches([' ', '\t']);
+            let end = l.find([':', '\t', ' ']).unwrap_or(l.len());
+            if &l[..end] == "PPid" {
+                return l[end..].chars().filter(char::is_ascii_digit).collect();
+            }
+        }
+        String::new()
+    }
+
+    /// `IFS=' .' read -r up _ < <root>/uptime`: the uptime's whole seconds
+    /// as written (the caller checks they are digits); None unreadable.
+    pub fn uptime_word(&self) -> Option<String> {
+        let b = fs::read(self.root.join("uptime")).ok()?;
+        let s = String::from_utf8_lossy(first_line(&b)?);
+        let s = s.trim_start_matches(' ');
+        Some(s[..s.find([' ', '.']).unwrap_or(s.len())].to_string())
+    }
+
+    /// The threads `<root>/<pid>/task/*/children` names (a glob: hidden
+    /// entries are not matched, and the file must exist), unordered.
+    pub fn threads_with_children(&self, pid: &str) -> Vec<String> {
+        let Ok(rd) = fs::read_dir(self.at(pid).join("task")) else {
+            return Vec::new();
+        };
+        rd.filter_map(|e| {
+            let e = e.ok()?;
+            let n = e.file_name().to_str()?.to_string();
+            (!n.starts_with('.') && fs::symlink_metadata(e.path().join("children")).is_ok())
+                .then_some(n)
+        })
+        .collect()
+    }
+
+    /// `[ -r <children> ]` then `IFS= read -r -n <max> line < <children>`:
+    /// the first line, cut at `max` characters; None when it cannot be read.
+    pub fn children(&self, pid: &str, tid: &str, max: usize) -> Option<String> {
+        let mut f = fs::File::open(self.at(pid).join("task").join(tid).join("children")).ok()?;
+        let mut b = Vec::new();
+        // a directory opens but does not read: an empty line, as `|| true` left it
+        if f.read_to_end(&mut b).is_err() {
+            return Some(String::new());
+        }
+        let line = b.split(|c| *c == b'\n').next().unwrap_or(&[]);
+        let line: Vec<u8> = line.iter().copied().filter(|c| *c != 0).collect();
+        Some(String::from_utf8_lossy(&line).chars().take(max).collect())
+    }
+}
+
+/// The first line, when it ends in a newline (`read` fails without one).
+fn first_line(b: &[u8]) -> Option<&[u8]> {
+    b.iter().position(|c| *c == b'\n').map(|i| &b[..i])
+}
+
+/// Word splitting with the default IFS (space, tab, newline).
+pub fn ifs_words(s: &str) -> impl Iterator<Item = &str> {
+    s.split([' ', '\t', '\n']).filter(|w| !w.is_empty())
+}
+
+/// `[[ $s =~ ^[0-9]+$ ]]`.
+pub fn digits(s: &str) -> bool {
+    !s.is_empty() && s.bytes().all(|c| c.is_ascii_digit())
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -203,6 +332,84 @@ mod tests {
         assert!(p.alive(10));
         assert!(!p.alive(11));
         assert_eq!(p.comm(10), "s");
+        fs::remove_dir_all(d).unwrap();
+    }
+
+    fn evidence_proc(root: &Path, pid: &str, ppid: &str, start: &str, cwd: &Path, argv: &[&str]) {
+        let p = root.join(pid);
+        fs::create_dir_all(p.join("task").join(pid)).unwrap();
+        let zeros = "0 ".repeat(17);
+        fs::write(
+            p.join("stat"),
+            format!("{pid} (a) b) S {ppid} {zeros}{start} 0\n"),
+        )
+        .unwrap();
+        fs::write(p.join("status"), format!("Name:\ta\nPPid:\t{ppid}\n")).unwrap();
+        let mut c = Vec::new();
+        for a in argv {
+            c.extend_from_slice(a.as_bytes());
+            c.push(0);
+        }
+        fs::write(p.join("cmdline"), c).unwrap();
+        std::os::unix::fs::symlink(cwd, p.join("cwd")).unwrap();
+        fs::write(p.join("task").join(pid).join("children"), "").unwrap();
+    }
+
+    #[test]
+    fn reads_a_process_as_run_evidence_does() {
+        let (d, p) = fixture("evidence");
+        let cwd = d.join("here");
+        fs::create_dir_all(&cwd).unwrap();
+        evidence_proc(&d, "40", "1", "777", &cwd, &["omp", "", "--x", ""]);
+        assert_eq!(p.start_time("40").as_deref(), Some("777"));
+        assert_eq!(p.args("40").unwrap(), ["omp", "", "--x", ""]);
+        assert!(p.cwd_is("40", cwd.to_str().unwrap()));
+        assert!(!p.cwd_is("40", d.to_str().unwrap()));
+        assert!(!p.cwd_is("41", cwd.to_str().unwrap()));
+        assert_eq!(p.ppid_digits("40"), "1");
+        assert_eq!(p.ppid_digits("41"), "");
+        // no trailing newline: read fails, so no start and no PPid
+        fs::write(
+            d.join("40/stat"),
+            "40 (a) S 1 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 9",
+        )
+        .unwrap();
+        assert_eq!(p.start_time("40"), None);
+        fs::write(d.join("40/status"), "PPid:\t12").unwrap();
+        assert_eq!(p.ppid_digits("40"), "");
+        fs::write(d.join("40/status"), "  PPid: x1y2\n").unwrap();
+        assert_eq!(p.ppid_digits("40"), "12");
+        // argv: an empty file is no words; one without a final NUL keeps its tail
+        fs::write(d.join("40/cmdline"), "").unwrap();
+        assert_eq!(p.args("40").unwrap(), Vec::<String>::new());
+        fs::write(d.join("40/cmdline"), "a\0b").unwrap();
+        assert_eq!(p.args("40").unwrap(), ["a", "b"]);
+        assert_eq!(p.args("41"), None);
+        fs::remove_dir_all(d).unwrap();
+    }
+
+    #[test]
+    fn reads_uptime_threads_and_bounded_children() {
+        let (d, p) = fixture("threads");
+        assert_eq!(p.uptime_word(), None);
+        fs::write(d.join("uptime"), "  12345.67 8.9\n").unwrap();
+        assert_eq!(p.uptime_word().as_deref(), Some("12345"));
+        fs::write(d.join("uptime"), "12345.67 8.9").unwrap();
+        assert_eq!(p.uptime_word(), None);
+        let t = d.join("40/task");
+        fs::create_dir_all(t.join("40")).unwrap();
+        fs::create_dir_all(t.join("41")).unwrap();
+        fs::create_dir_all(t.join(".42")).unwrap();
+        fs::write(t.join("40/children"), "5 6 ").unwrap();
+        fs::write(t.join(".42/children"), "7").unwrap();
+        assert_eq!(p.threads_with_children("40"), ["40"]);
+        assert_eq!(p.children("40", "40", 8192).as_deref(), Some("5 6 "));
+        assert_eq!(p.children("40", "41", 8192), None);
+        fs::write(t.join("40/children"), "1234\n99").unwrap();
+        assert_eq!(p.children("40", "40", 3).as_deref(), Some("123"));
+        assert_eq!(ifs_words(" a\tb\n c ").collect::<Vec<_>>(), ["a", "b", "c"]);
+        assert!(digits("012") && !digits("") && !digits("1a"));
+        assert!(clk_tck().is_some_and(|n| n > 0));
         fs::remove_dir_all(d).unwrap();
     }
 }

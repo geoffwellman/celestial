@@ -1,0 +1,650 @@
+//! `inbox_hooks` (was lib/steward.sh `_steward_inbox_hooks`,
+//! `_steward_orch_composer_empty` and `_steward_composer_empty_text`, with
+//! the rows lib/run.sh `run_stripped_orchestrators` and `_run_inbox_row`
+//! produced for it).
+//!
+//! A resumed orchestrator or solo lane without the canonical launch contract
+//! (a bare `omp --resume=<file>` after a herdr restart) cannot receive inbox
+//! hooks; one whose hook is loaded but whose `cel inbox watch --parent` child
+//! is gone (deaf) cannot either. Restart it through `cel run --restart` only
+//! when its composer is provably empty - losing a typed draft is worse than
+//! a missed wake; otherwise root is told, once.
+//!
+//! The evidence is read natively (src/steps/hooks/evidence.rs). Through the
+//! bridge, because the rules live in other bash: the roster
+//! (`cel_agent_list`, read afresh as run_stripped_orchestrators read its
+//! own), the registry and workspace YAML (`registry_names`, `registry_path`,
+//! `ws_product_names`, `ws_product_dir`, `ws_solo_dir`, `ws_runtime`), agent
+//! naming (`_run_agent_name`), the runtime's hook (`agent_inbox_hook`), the
+//! pane's process (`_run_pane_pid`, then `_RUN_PID`), the Rex receipt rules
+//! (`_run_evidence_rex_owned`) and the restart itself (`_steward_restart_orch`,
+//! which tests replace).
+
+mod evidence;
+
+use super::{read_fields, split_words, Step};
+use crate::say::{err, ok, warn};
+use crate::{End, Tick};
+use cel_format::json::{self, Value};
+use cel_format::time::epoch_secs;
+use evidence::{env_or, test_int, Argv, Inbox, Where};
+use std::process::{Command, Stdio};
+
+pub(crate) fn run(t: &mut Tick) -> End {
+    match sweep(t) {
+        Ok(()) | Err(End::Ok) => End::Ok,
+        Err(e) => e,
+    }
+}
+
+fn sweep(t: &mut Tick) -> Step<()> {
+    let mut deaf_seen: Vec<String> = Vec::new();
+    for row in rows(t)? {
+        let f = read_fields(&row, '\t', 8);
+        let [name, ws, p, pane, status, state, cmd, lane] = &f[..] else {
+            continue;
+        };
+        if name.is_empty() {
+            continue;
+        }
+        let lane = if lane == "-" { "" } else { lane.as_str() };
+        let unit = if lane.is_empty() {
+            p.clone()
+        } else {
+            format!("{p}-lane-{lane}")
+        };
+        let fp = format!("orch-nohook-{unit}");
+        let stuck = format!("orch-nohook-stuck-{unit}");
+        let key = format!("orch-hook-restart-{ws}-{unit}");
+        let seen = format!("orch-deaf-seen-{ws}-{unit}");
+        if state == "deaf" {
+            deaf_seen.push(seen.clone());
+        }
+        if state == "unknown" {
+            // Native title rewriting is not a negative hook observation.
+            // Withdraw the unsupported failure claim, but keep the
+            // uncertainty actionable.
+            let m =
+                format!("{name} missing-hook claim is unproven; native inbox evidence is unknown");
+            t.inbox.clear(ws, &fp, &m, "root");
+            t.inbox.clear(ws, &stuck, &m, "root");
+            warn(&format!(
+                "{name} inbox evidence is unknown; inspect its native session and owned watcher, not its rewritten argv"
+            ));
+            t.inbox.remind(
+                ws,
+                "root",
+                &format!("orch-hook-unverified-{unit}"),
+                "blocked",
+                &format!(
+                    "steward: {name} native inbox evidence is unverified. Rewritten or unreadable argv does not prove a missing hook; inspect its exact native session and owned watcher. No automatic restart or guard-enforcement claim."
+                ),
+            );
+            continue;
+        }
+        t.inbox.clear(
+            ws,
+            &format!("orch-hook-unverified-{unit}"),
+            &format!("{name} inbox evidence is observable again"),
+            "root",
+        );
+        if state == "ok" {
+            let m = format!("{name} inbox evidence is present; guard enforcement is not inferred");
+            t.inbox.clear(ws, &fp, &m, "root");
+            t.inbox.clear(ws, &stuck, &m, "root");
+            continue;
+        }
+        let w = match state.as_str() {
+            "stripped" => &STRIPPED,
+            "deaf" => {
+                // Deaf must outlast the hook's own restart backoff (60s).
+                // The sighting is recorded before the decision time is
+                // sampled, so its age is never negative.
+                let seen_at = t.state.first_seen(&seen);
+                let now = epoch_secs();
+                match test_int(&env_or("CEL_STEWARD_DEAF_CONFIRM", "120")) {
+                    Some(c) if now - seen_at >= c => {}
+                    _ => continue,
+                }
+                &DEAF
+            }
+            _ => continue,
+        };
+        // Once escalated, a human owns it: never loop restarts behind their
+        // back. A mailbox that does not parse cannot prove it was not.
+        match t.inbox.open_fp(ws, &stuck, "steward", "root") {
+            Some(None) => {}
+            _ => continue,
+        }
+        let now = epoch_secs();
+        let last = t
+            .state
+            .value(&key)
+            .map_or(0, |v| crate::state::num(&v) as i64);
+        if last > 0 && now - last < 1800 {
+            err(&format!(
+                "{name} was restarted and is {} - not restarting again: {cmd}",
+                w.still
+            ));
+            t.inbox.raise(
+                ws,
+                &stuck,
+                "blocked",
+                &format!(
+                    "steward: {name} was restarted {}m ago and came back {}, so it cannot receive mail. Not restarting it again - look at its pane and run: {cmd}",
+                    (now - last) / 60,
+                    w.still
+                ),
+            );
+            continue;
+        }
+        let why = if status != "idle" {
+            format!("it is {status}")
+        } else if !composer_empty(pane) {
+            "its composer may hold a draft".to_string()
+        } else {
+            String::new()
+        };
+        if why.is_empty() {
+            // claim before restarting: an overlapping tick leaves it to us
+            if !t.state.due(&key, 1800) {
+                continue;
+            }
+            let mut argv = vec!["_steward_restart_orch", p.as_str(), ws.as_str()];
+            if !lane.is_empty() {
+                argv.push(lane);
+            }
+            if t.ok(&argv)? {
+                ok(&format!("{name} {} - restarted it ({cmd})", w.gone));
+                t.inbox.send(
+                    ws,
+                    "root",
+                    "status",
+                    "",
+                    &format!("{name} {}{}; {}", w.gone, w.hint, w.fixed),
+                );
+                t.inbox
+                    .clear(ws, &fp, &format!("{name} {}", w.cleared), "root");
+                t.state.forget(&seen);
+            } else {
+                err(&format!(
+                    "{name} {} and the restart failed: {cmd}",
+                    w.has_no
+                ));
+                t.inbox.raise(
+                    ws,
+                    &stuck,
+                    "blocked",
+                    &format!(
+                        "steward: {name} {} and 'cel run --restart' failed, so it cannot receive mail. Run: {cmd}",
+                        w.has_no
+                    ),
+                );
+            }
+            continue;
+        }
+        warn(&format!(
+            "{name} {} and {why} - not restarting it: {cmd}",
+            w.has_no
+        ));
+        // Said once: a stripped or deaf agent stays so tick after tick.
+        match t.inbox.open_fp(ws, &fp, "steward", "root") {
+            Some(None) => {}
+            _ => continue,
+        }
+        t.inbox.remind(
+            ws,
+            "root",
+            &fp,
+            "blocked",
+            &format!(
+                "steward: {name} cannot receive mail - {}, and {why}, so the steward will not restart it. When it is safe, run: {cmd}",
+                w.lost
+            ),
+        );
+    }
+    // Deafness is confirmed across consecutive sightings only: an agent whose
+    // row vanished (gone, restarted, unreadable) and comes back deaf is new.
+    t.state.forget_unseen("orch-deaf-seen-", &deaf_seen);
+    Ok(())
+}
+
+/// How a state is worded.
+struct Words {
+    gone: &'static str,
+    hint: &'static str,
+    still: &'static str,
+    has_no: &'static str,
+    fixed: &'static str,
+    cleared: &'static str,
+    lost: &'static str,
+}
+
+const STRIPPED: Words = Words {
+    gone: "came back without its inbox hook",
+    hint: " (probably a herdr restart)",
+    still: "still without its inbox hook",
+    has_no: "has no inbox hook",
+    fixed: "restarted it with the full launch line",
+    cleared: "was restarted with its inbox hook",
+    lost: "its process came back without the inbox hook (probably a herdr restart)",
+};
+
+const DEAF: Words = Words {
+    gone: "has its inbox hook but no live inbox watcher",
+    hint: " (its cel inbox watch --parent child is gone)",
+    still: "still without a live inbox watcher",
+    has_no: "has no live inbox watcher",
+    fixed: "restarted it so its inbox hook starts a new watcher",
+    cleared: "was restarted so its hook starts a new watcher",
+    lost: "its inbox hook is loaded but its inbox watcher is gone",
+};
+
+/// `_steward_orch_composer_empty <pane>`: `herdr pane read`, then the rule.
+fn composer_empty(pane: &str) -> bool {
+    let herdr = env_or("CEL_STEWARD_HERDR", "herdr");
+    let Ok(o) = Command::new(herdr)
+        .args([
+            "pane",
+            "read",
+            pane,
+            "--source",
+            "detection",
+            "--lines",
+            "40",
+        ])
+        .stdin(Stdio::null())
+        .stderr(Stdio::null())
+        .output()
+    else {
+        return false;
+    };
+    if !o.status.success() {
+        return false;
+    }
+    let text = String::from_utf8_lossy(&o.stdout);
+    composer_empty_text(text.trim_end_matches('\n'))
+}
+
+/// `[[:space:]]` as gawk reads it in a UTF-8 locale (glibc's iswspace).
+fn space(c: char) -> bool {
+    matches!(c, ' ' | '\t' | '\n' | '\x0b' | '\x0c' | '\r' | '\u{1680}' | '\u{2000}'..='\u{2006}'
+        | '\u{2008}'..='\u{200a}' | '\u{2028}' | '\u{2029}' | '\u{205f}' | '\u{3000}')
+}
+
+/// `_steward_composer_empty_text`: EMPTY ONLY WHEN THE PANE PROVES IT. omp
+/// draws its editor between two divider lines (six or more of `─━═`, blanks
+/// around), and empty means nothing but whitespace or a prompt mark between
+/// the last two. No box, no text, or anything in it is a draft.
+fn composer_empty_text(text: &str) -> bool {
+    if text.is_empty() {
+        return false;
+    }
+    let (mut n, mut prev, mut cur) = (0, String::new(), String::new());
+    for line in text.split('\n') {
+        let mid = line.trim_matches(space);
+        if mid.chars().count() >= 6 && mid.chars().all(|c| matches!(c, '─' | '━' | '═')) {
+            n += 1;
+            prev = std::mem::take(&mut cur);
+        } else {
+            cur.push_str(line);
+            cur.push('\n');
+        }
+    }
+    n >= 2
+        && prev
+            .chars()
+            .all(|c| space(c) || matches!(c, '>' | '❯' | '›'))
+}
+
+/// `run_stripped_orchestrators`: one row per live orchestrator and solo lane
+/// whose runtime takes an inbox hook,
+/// `name<TAB>ws<TAB>product<TAB>pane<TAB>status<TAB>state<TAB>restart-command<TAB>lane`.
+/// An unguarded failure there ended its process substitution: the rows so
+/// far stand.
+fn rows(t: &mut Tick) -> Step<Vec<String>> {
+    let mut out = Vec::new();
+    if !t.ok(&["have", "jq"])? {
+        return Ok(out);
+    }
+    let r = t.ask_quiet(&["cel_agent_list"])?;
+    if !r.ok() {
+        return Ok(out);
+    }
+    // jq over a roster that does not parse finds nothing
+    let roster = json::parse(&r.out).ok();
+    let root = t.b.get("CEL_ROOT").map_err(|e| End::Fail(crate::died(e)))?;
+    let w = Where::new(root);
+    for ws in split_words(&t.ask_quiet(&["registry_names"])?.out) {
+        let wsdir = t.ask_quiet(&["registry_path", &ws])?;
+        if !wsdir.ok() {
+            continue;
+        }
+        let wsdir = wsdir.out;
+        if !std::path::Path::new(&format!("{wsdir}/workspace.yaml")).is_file() {
+            continue;
+        }
+        for p in split_words(&t.ask_quiet(&["ws_product_names", &wsdir])?.out) {
+            let name = t.ask(&["_run_agent_name", &format!("{p}/orch")])?;
+            if !name.ok() {
+                return Ok(out);
+            }
+            let cwd = t.ask(&["ws_product_dir", &wsdir, &p])?;
+            if !cwd.ok() {
+                return Ok(out);
+            }
+            let (name, cwd) = (name.out, cwd.out);
+            if let Some(live) = roster.as_ref().and_then(|r| live(r, &name, &cwd)) {
+                let f = read_fields(&live, '\t', 5);
+                let cmd = format!("cel run orchestrator --product {p} --workspace {ws} --restart");
+                let a = Agent {
+                    ws: &ws,
+                    wsdir: &wsdir,
+                    p: &p,
+                    lane: "-",
+                    name: &name,
+                    cwd: &cwd,
+                };
+                if !inbox_row(t, &w, &mut out, &a, &f, &cmd)? {
+                    return Ok(out);
+                }
+            }
+            // Solo lanes: agents standing in .cel/solo/<product>/lane-<lane>.
+            let solo = t.ask(&["ws_solo_dir", &wsdir, &p])?.out;
+            let lanes = roster
+                .as_ref()
+                .map(|r| lanes(r, &format!("{solo}/lane-")))
+                .unwrap_or_default();
+            for line in lanes {
+                let f = read_fields(&line, '\t', 6);
+                if f[0].is_empty() {
+                    continue;
+                }
+                let lane = &f[0];
+                let lname = t.ask(&["_run_agent_name", &format!("{p}/{lane}")])?.out;
+                let cmd =
+                    format!("cel run solo --product {p} --lane {lane} --workspace {ws} --restart");
+                let a = Agent {
+                    ws: &ws,
+                    wsdir: &wsdir,
+                    p: &p,
+                    lane,
+                    name: &lname,
+                    cwd: &f[5],
+                };
+                if !inbox_row(t, &w, &mut out, &a, &f[1..], &cmd)? {
+                    return Ok(out);
+                }
+            }
+        }
+    }
+    Ok(out)
+}
+
+struct Agent<'a> {
+    ws: &'a str,
+    wsdir: &'a str,
+    p: &'a str,
+    lane: &'a str,
+    name: &'a str,
+    cwd: &'a str,
+}
+
+/// `_run_inbox_row` with the roster's `lname lpane lstatus runtime lcwd`;
+/// false when it died (an unguarded `ws_runtime`).
+fn inbox_row(
+    t: &mut Tick,
+    w: &Where,
+    out: &mut Vec<String>,
+    a: &Agent,
+    live: &[String],
+    cmd: &str,
+) -> Step<bool> {
+    let (lname, lpane, lstatus, rt, lcwd) = (&live[0], &live[1], &live[2], &live[3], &live[4]);
+    let cwd = if lcwd.is_empty() {
+        a.cwd
+    } else {
+        lcwd.as_str()
+    };
+    let rt = if rt.is_empty() || rt == "-" {
+        let r = t.ask(&["ws_runtime", a.wsdir, "orchestrator"])?;
+        if !r.ok() {
+            return Ok(false);
+        }
+        r.out
+    } else {
+        rt.clone()
+    };
+    // Claude uses launch-time hooks, not this extension file
+    let hookfile = t.ask_quiet(&["agent_inbox_hook", &rt, "file"])?;
+    if !hookfile.ok() || hookfile.out.is_empty() {
+        return Ok(true);
+    }
+    if !t.ok(&["_run_pane_pid", lpane, cwd, &rt])? {
+        return Ok(true);
+    }
+    let pid = t.b.get("_RUN_PID").map_err(|e| End::Fail(crate::died(e)))?;
+    let lname = if lname == "-" { a.name } else { lname.as_str() };
+    let (argv, inbox) = evidence::runtime(t, w, &rt, lname, lpane, cwd, &pid)?;
+    // Only an argv-proven hook can be deaf; a bare Pi's ok IS its watcher.
+    let state = match inbox {
+        Inbox::Ok if argv == Argv::Observable && evidence::deaf(w, &pid) => "deaf",
+        Inbox::Ok => "ok",
+        Inbox::Stripped => "stripped",
+        Inbox::Unknown => "unknown",
+    };
+    out.push(format!(
+        "{lname}\t{}\t{}\t{lpane}\t{lstatus}\t{state}\t{cmd}\t{}",
+        a.ws, a.p, a.lane
+    ));
+    Ok(true)
+}
+
+/// `.result.agents[]?`: Err where jq fails.
+fn agents(roster: &Value) -> Result<Vec<&Value>, ()> {
+    let result = match roster {
+        Value::Obj(_) => roster.get("result"),
+        Value::Null => None,
+        _ => return Err(()),
+    };
+    let list = match result {
+        Some(r @ Value::Obj(_)) => r.get("agents"),
+        None | Some(Value::Null) => None,
+        Some(_) => return Err(()),
+    };
+    Ok(match list {
+        Some(Value::Arr(a)) => a.iter().collect(),
+        Some(Value::Obj(o)) => o.iter().map(|(_, v)| v).collect(),
+        _ => Vec::new(),
+    })
+}
+
+/// `.k` on an element: Err on anything but an object or null.
+fn field<'a>(e: &'a Value, k: &str) -> Result<Option<&'a Value>, ()> {
+    match e {
+        Value::Obj(_) => Ok(e.get(k).filter(|v| !matches!(v, Value::Null))),
+        Value::Null => Ok(None),
+        _ => Err(()),
+    }
+}
+
+/// `.k // d`.
+fn or<'a>(v: Option<&'a Value>, d: &'a Value) -> &'a Value {
+    v.filter(|v| v.truthy()).unwrap_or(d)
+}
+
+/// `select((.pane_id // "") != "")`.
+fn has_pane(e: &Value) -> Result<bool, ()> {
+    let empty = Value::str("");
+    Ok(*or(field(e, "pane_id")?, &empty) != empty)
+}
+
+/// `(.name // "") | if . == "" then "-" else . end`.
+fn dash(v: Option<&Value>) -> Value {
+    match v.filter(|v| v.truthy()) {
+        Some(Value::Str(s)) if s.is_empty() => Value::str("-"),
+        Some(v) => v.clone(),
+        None => Value::str("-"),
+    }
+}
+
+/// `@tsv`: None on an array or object.
+fn tsv(cells: &[Value]) -> Option<String> {
+    let mut out = Vec::with_capacity(cells.len());
+    for c in cells {
+        out.push(match c {
+            Value::Str(s) => s
+                .replace('\\', "\\\\")
+                .replace('\t', "\\t")
+                .replace('\r', "\\r")
+                .replace('\n', "\\n"),
+            Value::Null => String::new(),
+            Value::Arr(_) | Value::Obj(_) => return None,
+            v => v.interp(),
+        });
+    }
+    Some(out.join("\t"))
+}
+
+/// The roster's agent for the product: by name, else the one alone in its
+/// directory, as `name pane status runtime cwd` (@tsv).
+fn live(roster: &Value, name: &str, cwd: &str) -> Option<String> {
+    let mut a = Vec::new();
+    for e in agents(roster).ok()? {
+        if has_pane(e).ok()? {
+            a.push(e);
+        }
+    }
+    let empty = Value::str("");
+    let by_name: Vec<&Value> = a
+        .iter()
+        .copied()
+        .filter(|e| e.get("name") == Some(&Value::str(name)))
+        .collect();
+    let by_cwd: Vec<&Value> = a
+        .iter()
+        .copied()
+        .filter(|e| *or(e.get("cwd"), &empty) == Value::str(cwd))
+        .collect();
+    let e = if let Some(e) = by_name.first() {
+        *e
+    } else if by_cwd.len() == 1 {
+        by_cwd[0]
+    } else {
+        return None;
+    };
+    let unknown = Value::str("unknown");
+    tsv(&[
+        dash(e.get("name")),
+        e.get("pane_id").cloned().unwrap_or(Value::Null),
+        or(e.get("agent_status"), &unknown).clone(),
+        or(e.get("agent"), &empty).clone(),
+        or(e.get("cwd"), &empty).clone(),
+    ])
+}
+
+/// `^[a-z0-9]+(-[a-z0-9]+)*$`.
+fn lane_name(s: &str) -> bool {
+    !s.is_empty()
+        && s.split('-').all(|w| {
+            !w.is_empty()
+                && w.bytes()
+                    .all(|c| c.is_ascii_lowercase() || c.is_ascii_digit())
+        })
+}
+
+/// Every agent standing in `<prefix><lane>`, as `lane name pane status
+/// runtime cwd` (@tsv) - streamed, so an element jq fails on ends the list.
+fn lanes(roster: &Value, prefix: &str) -> Vec<String> {
+    let mut out = Vec::new();
+    let Ok(all) = agents(roster) else {
+        return out;
+    };
+    let empty = Value::str("");
+    for e in all {
+        let Ok(true) = has_pane(e) else {
+            if has_pane(e).is_err() {
+                break;
+            }
+            continue;
+        };
+        let cwd = match or(e.get("cwd"), &empty) {
+            Value::Str(s) => s.as_str(),
+            _ => break, // startswith on a non-string
+        };
+        if !cwd.starts_with(prefix) || cwd.ends_with(" (deleted)") {
+            continue;
+        }
+        let lane = &cwd[prefix.len()..];
+        if !lane_name(lane) {
+            continue;
+        }
+        let unknown = Value::str("unknown");
+        let Some(line) = tsv(&[
+            Value::str(lane),
+            dash(e.get("name")),
+            e.get("pane_id").cloned().unwrap_or(Value::Null),
+            or(e.get("agent_status"), &unknown).clone(),
+            dash(e.get("agent")),
+            Value::str(cwd),
+        ]) else {
+            break;
+        };
+        out.push(line);
+    }
+    out
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn composer_is_empty_only_when_provably_so() {
+        assert!(composer_empty_text(
+            "● done\n────────────\n\n────────────\n~/alpha  ctx 12%"
+        ));
+        assert!(composer_empty_text(
+            "x\n  ━━━━━━  \n  ❯ \n› >\n══════════\nfooter"
+        ));
+        assert!(!composer_empty_text(
+            "● done\n────────────\nhalf a thought\n────────────\nfooter"
+        ));
+        assert!(!composer_empty_text("● done\nno editor box here"));
+        assert!(!composer_empty_text("─────\n\n─────"));
+        assert!(!composer_empty_text(""));
+        // the last two dividers decide
+        assert!(composer_empty_text("──────\ntext\n──────\n\n──────"));
+    }
+
+    #[test]
+    fn roster_rows_read_as_jq_does() {
+        let r = json::parse(
+            r#"{"result":{"agents":[
+              {"name":"a-orch","pane_id":"w:1","agent_status":"idle","agent":"omp","cwd":"/p/a"},
+              {"name":"","pane_id":"w:2","agent":"","cwd":"/s/lane-x-1"},
+              {"name":"z","pane_id":"","cwd":"/s/lane-y"},
+              {"name":"t\tab","pane_id":"w:3","cwd":"/s/lane-Bad"}]}}"#,
+        )
+        .unwrap();
+        assert_eq!(
+            live(&r, "a-orch", "/q").unwrap(),
+            "a-orch\tw:1\tidle\tomp\t/p/a"
+        );
+        assert_eq!(
+            live(&r, "nobody", "/p/a").unwrap(),
+            "a-orch\tw:1\tidle\tomp\t/p/a"
+        );
+        assert_eq!(live(&r, "nobody", "/q"), None);
+        assert_eq!(
+            lanes(&r, "/s/lane-"),
+            ["x-1\t-\tw:2\tunknown\t-\t/s/lane-x-1"]
+        );
+        assert_eq!(tsv(&[Value::str("t\tab\\")]).unwrap(), "t\\tab\\\\");
+        // an element jq cannot index ends the stream there
+        let r = json::parse(r#"{"result":{"agents":[{"pane_id":"w","cwd":"/s/lane-a"},"x",{"pane_id":"w","cwd":"/s/lane-b"}]}}"#)
+            .unwrap();
+        assert_eq!(lanes(&r, "/s/lane-").len(), 1);
+        assert_eq!(live(&r, "n", "/s/lane-a"), None);
+    }
+}

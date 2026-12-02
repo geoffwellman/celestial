@@ -9,4 +9,6 @@ publish.workspace = true
 [dependencies]
 cel-format = { path = "../cel-format" }
 cel-gc = { path = "../cel-gc" }
+cel-inbox = { path = "../cel-inbox" }
 cel-proc = { path = "../cel-proc" }
+sha2 = "0.10"

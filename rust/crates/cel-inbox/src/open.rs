@@ -188,27 +188,70 @@ pub fn resolve(ctx: &Ctx, args: &[String]) -> i32 {
         by = ctx.me().to_string();
     }
     let f = mailbox::mailbox_path(&ctx.dir, &ws);
+    match resolve_id(&ctx.dir, &ws, id, &by) {
+        Ok(()) => {
+            sys::err(ok_line(&format!("resolved {id} (by {by})")).as_bytes());
+            0
+        }
+        Err(Refused::NoMailbox) => die(&format!("cel inbox resolve: no mailbox for {ws}")),
+        Err(Refused::Lock(e)) => {
+            sys::err(format!("cel inbox resolve: {}: {e}\n", f.display()).as_bytes());
+            1
+        }
+        Err(Refused::Unreadable | Refused::Write) => 1,
+        Err(Refused::Corrupt(c)) => {
+            mail::corrupt_report(&f, &c);
+            1
+        }
+        Err(Refused::NoSuch) => {
+            sys::err(
+                err_line(&format!(
+                    "cel inbox resolve: no decision or blocker with id {id} in {ws}"
+                ))
+                .as_bytes(),
+            );
+            1
+        }
+        Err(Refused::Already(by, ts)) => {
+            sys::err(
+                err_line(&format!(
+                    "cel inbox resolve: {id} in {ws} is already resolved (by {by} at {ts}); nothing recorded"
+                ))
+                .as_bytes(),
+            );
+            1
+        }
+    }
+}
+
+/// Why [`resolve_id`] recorded nothing.
+pub enum Refused {
+    NoMailbox,
+    Lock(std::io::Error),
+    Unreadable,
+    Corrupt(cel_format::mailbox::Corrupt),
+    /// No open decision, blocker or condition-keyed item has the id.
+    NoSuch,
+    /// Already resolved: by whom and when ("unknown" for either missing).
+    Already(String, String),
+    Write,
+}
+
+/// Resolves item `id` in `ws`'s mailbox as `by`, saying nothing: `cel
+/// inbox resolve <id> --by <by> --workspace <ws>` without its lines.
+pub fn resolve_id(dir: &std::path::Path, ws: &str, id: &str, by: &str) -> Result<(), Refused> {
+    let f = mailbox::mailbox_path(dir, ws);
     if !f.is_file() {
-        return die(&format!("cel inbox resolve: no mailbox for {ws}"));
+        return Err(Refused::NoMailbox);
     }
     // STILL OPEN NOW, UNDER THE LOCK: whoever got there first closed it.
     // `cel decide` checks and closes its questions under <ws>.decide.lock,
     // so a resolve takes that first, then the mailbox's (decide's order).
-    let _decide = mail::decide_lock(&ctx.dir, &ws);
-    let mb = match mailbox::lock_mailbox(&ctx.dir, &ws) {
-        Ok(l) => l,
-        Err(e) => {
-            sys::err(format!("cel inbox resolve: {}: {e}\n", f.display()).as_bytes());
-            return 1;
-        }
-    };
-    let scan = match mb.load() {
-        Ok(s) => s,
-        Err(_) => return 1,
-    };
-    if let Some(c) = &scan.corrupt {
-        mail::corrupt_report(&f, c);
-        return 1;
+    let _decide = mail::decide_lock(dir, ws);
+    let mb = mailbox::lock_mailbox(dir, ws).map_err(Refused::Lock)?;
+    let mut scan = mb.load().map_err(|_| Refused::Unreadable)?;
+    if let Some(c) = scan.corrupt.take() {
+        return Err(Refused::Corrupt(c));
     }
     let idv = Value::str(id);
     let done = scan
@@ -225,38 +268,17 @@ pub fn resolve(ctx: &Ctx, args: &[String]) -> i32 {
                     && !matches!(m.get_str("kind"), Some("update" | "resolution"))))
     });
     let Some(t) = target else {
-        sys::err(
-            err_line(&format!(
-                "cel inbox resolve: no decision or blocker with id {id} in {ws}"
-            ))
-            .as_bytes(),
-        );
-        return 1;
+        return Err(Refused::NoSuch);
     };
     if let Some(d) = done {
         let or_unknown = |k: &str| match d.get(k) {
             Some(v) if v.truthy() => v.interp(),
             _ => "unknown".into(),
         };
-        sys::err(
-            err_line(&format!(
-                "cel inbox resolve: {id} in {ws} is already resolved (by {} at {}); nothing recorded",
-                or_unknown("by"),
-                or_unknown("ts")
-            ))
-            .as_bytes(),
-        );
-        return 1;
+        return Err(Refused::Already(or_unknown("by"), or_unknown("ts")));
     }
-    if mb
-        .append(&resolution_line(id, &field(t, "to"), &by))
-        .is_err()
-    {
-        return 1;
-    }
-    drop(mb);
-    sys::err(ok_line(&format!("resolved {id} (by {by})")).as_bytes());
-    0
+    mb.append(&resolution_line(id, &field(t, "to"), by))
+        .map_err(|_| Refused::Write)
 }
 
 /// `resolve --all`: every open item matching every filter given, selected

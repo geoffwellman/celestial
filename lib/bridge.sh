@@ -20,6 +20,16 @@
 [ -n "${_CEL_BRIDGE:-}" ] && return 0
 _CEL_BRIDGE=1
 
+# THE SUITE'S STUBS. Under tests/run.sh only (cel_under_suite), a test may
+# name a file of bash function overrides in CEL_BRIDGE_TEST_STUBS; it is
+# sourced here, after every library the job sourced, so the bash helpers a
+# ported job asks through the bridge are the test's own - as a test of the
+# bash job overrode them in its own shell.
+if [ -n "${CEL_BRIDGE_TEST_STUBS:-}" ] && cel_under_suite; then
+  # shellcheck source=/dev/null
+  . "$CEL_BRIDGE_TEST_STUBS"
+fi
+
 # argv with each NAME=VALUE set (and exported) for its duration only, as
 # `NAME=VALUE fn` sets it.
 _cel_bridge_env() { # <n> <NAME=VALUE...> <argv...>

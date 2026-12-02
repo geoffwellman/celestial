@@ -90,6 +90,16 @@ pub enum Sent {
 /// new item. Err is the line for stderr. Reports about the mailbox (corrupt,
 /// unreadable) are said on stderr, as `cel inbox send` says them.
 pub fn append(dir: &Path, ws: &str, m: &Message) -> Result<Sent, String> {
+    append_as(dir, ws, m, true)
+}
+
+/// [`append`] saying nothing about the mailbox: `cel inbox send ...
+/// >/dev/null 2>&1`, as the steward sent.
+pub fn append_quiet(dir: &Path, ws: &str, m: &Message) -> Result<Sent, String> {
+    append_as(dir, ws, m, false)
+}
+
+fn append_as(dir: &Path, ws: &str, m: &Message, report: bool) -> Result<Sent, String> {
     // ONE OPEN ITEM PER CONDITION: the lookup and the append hold one lock.
     // Mail to the owner (and any decision) can roll into a `cel decide`
     // question, which decide checks under <ws>.decide.lock: take it first.
@@ -119,13 +129,18 @@ pub fn append(dir: &Path, ws: &str, m: &Message) -> Result<Sent, String> {
                 }
                 if !m.fp.is_empty() {
                     if let Some(c) = &s.corrupt {
-                        mail::corrupt_report(&mb.path, c);
+                        if report {
+                            mail::corrupt_report(&mb.path, c);
+                        }
                     } else if let Some(last) = open_fp_ids(&s, m.fp, m.from, m.to).pop() {
                         r = last;
                     }
                 }
             }
-            Err(e) => sys::err(format!("cel inbox send: {}: {e}\n", mb.path.display()).as_bytes()),
+            Err(e) if report => {
+                sys::err(format!("cel inbox send: {}: {e}\n", mb.path.display()).as_bytes())
+            }
+            Err(_) => {}
         }
     }
     let ts = iso_now();

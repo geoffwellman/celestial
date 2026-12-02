@@ -23,6 +23,11 @@ mod watch;
 
 pub use ident::alias_norm;
 use ident::Ctx;
+// For ported jobs that mailed through `cmd_inbox` (the steward): the same
+// records under the same locks, called in-process.
+pub use ident::pwd;
+pub use mail::corrupt_report;
+pub use open::{resolve_id, Refused};
 
 const USAGE: &str = include_str!("usage.txt");
 

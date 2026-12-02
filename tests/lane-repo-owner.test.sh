@@ -66,88 +66,6 @@ test_a_local_overlay_cannot_declare_a_repos_lane() {
   rm -rf "$T"
 }
 
-# --- the review sweep (forge review decision, red checks, no ticket) ---------
-_lo_pr() { # <num> <branch> <head> <APPROVED|CHANGES_REQUESTED|""> <failing 0|1>
-  jq -nc --argjson n "$1" --arg b "$2" --arg h "$3" --arg d "$4" --argjson f "$5" '
-    {number: $n, headRefName: $b, headRefOid: $h, reviewDecision: $d, isDraft: false,
-     statusCheckRollup: (if $f == 1 then [{conclusion: "FAILURE"}] else [] end),
-     createdAt: "2020-01-01T00:00:00Z", labels: [],
-     reviews: (if $d == "" then [] else [{state: $d, submittedAt: "2020-01-02T00:00:00Z", commit: {oid: $h}}] end)}'
-}
-_lo_gh() { # <widget-prs-json> <gadget-prs-json>
-  mkdir -p "$T/bin"
-  printf '%s' "$1" > "$T/widget.json"; printf '%s' "$2" > "$T/gadget.json"
-  cat > "$T/bin/gh" <<SH
-#!/usr/bin/env bash
-case "\$*" in
-  *"--repo someone/widget"*) cat "$T/widget.json" ;;
-  *"--repo someone/gadget"*) cat "$T/gadget.json" ;;
-  *) echo '[]' ;;
-esac
-SH
-  chmod +x "$T/bin/gh"
-}
-_lo_linear() {
-  yq -y '.tickets = {system: "linear"}' "$T/workspace.yaml" > "$T/w" && mv "$T/w" "$T/workspace.yaml"
-}
-
-test_review_sweep_sends_a_lane_owned_repos_pr_nudges_to_the_lane() {
-  _lo_ws; _lo_linear
-  _lo_gh "[$(_lo_pr 7 WG-1-a h7 APPROVED 0),$(_lo_pr 8 WG-2-b h8 CHANGES_REQUESTED 0),$(_lo_pr 9 WG-3-c h9 "" 1),$(_lo_pr 10 no-ticket h10 "" 0)]" \
-         "[$(_lo_pr 4 WGT-1-d h4 "" 1)]"
-  PATH="$T/bin:$PATH" _steward_review_sweep "$LANE_UP" >/dev/null
-  local lane orch
-  lane="$(grep '^send bundle-ui ' "$T/mail" || true)"; orch="$(grep '^send bundle-orch ' "$T/mail" || true)"
-  assert_contains "$lane" "PR #7 on widget is APPROVED" || { cat "$T/mail"; rm -rf "$T"; return 1; }
-  assert_contains "$lane" "PR #8 on widget has changes requested" || { rm -rf "$T"; return 1; }
-  assert_contains "$lane" "PR #9 on widget has FAILING checks" || { rm -rf "$T"; return 1; }
-  assert_contains "$lane" "PR #10 on widget (no-ticket) has no WG ticket" || { rm -rf "$T"; return 1; }
-  # other repos are unchanged: the product agent's
-  assert_contains "$orch" "PR #4 on gadget has FAILING checks" || { rm -rf "$T"; return 1; }
-  case "$orch" in *widget*) echo "a lane-owned PR went to the product agent: $orch"; rm -rf "$T"; return 1 ;; esac
-  case "$lane" in *gadget*) echo "another repo's PR went to the lane: $lane"; rm -rf "$T"; return 1 ;; esac
-  case "$(cat "$T/mail")" in *"not running"*) echo "a live lane was called down"; rm -rf "$T"; return 1 ;; esac
-  rm -rf "$T"
-}
-
-# The lane is not running: its nudges go to the product agent, and the first
-# one for each head says why - never silence, never the note twice for a head.
-test_review_sweep_falls_back_to_the_product_agent_with_a_note_once_per_head() {
-  _lo_ws
-  _lo_gh "[$(_lo_pr 9 WG-3-c h9 "" 1)]" "[]"
-  PATH="$T/bin:$PATH" _steward_review_sweep "$LANE_DOWN" >/dev/null
-  assert_eq "$(grep -c . "$T/mail")" 1 || { cat "$T/mail"; rm -rf "$T"; return 1; }
-  assert_contains "$(cat "$T/mail")" "send bundle-orch steward: PR #9 on widget has FAILING checks" || { cat "$T/mail"; rm -rf "$T"; return 1; }
-  assert_contains "$(cat "$T/mail")" "bundle-ui" || { rm -rf "$T"; return 1; }
-  assert_contains "$(cat "$T/mail")" "not running" || { rm -rf "$T"; return 1; }
-  assert_contains "$(cat "$T/mail")" "cel run solo --product bundle --lane ui" || { rm -rf "$T"; return 1; }
-  # the nudge's window passes (still the same head): the nudge again, no note
-  sed -i '/#9-red /d' "$T/state"
-  PATH="$T/bin:$PATH" _steward_review_sweep "$LANE_DOWN" >/dev/null
-  assert_eq "$(grep -c . "$T/mail")" 2 || { rm -rf "$T"; return 1; }
-  assert_contains "$(sed -n 2p "$T/mail")" "send bundle-orch steward: PR #9 on widget has FAILING checks" || { rm -rf "$T"; return 1; }
-  case "$(sed -n 2p "$T/mail")" in *"not running"*) echo "the note was said twice for one head"; rm -rf "$T"; return 1 ;; esac
-  # a push: a new head, the note once more
-  _lo_gh "[$(_lo_pr 9 WG-3-c h9b "" 1)]" "[]"
-  sed -i '/#9-red /d' "$T/state"
-  PATH="$T/bin:$PATH" _steward_review_sweep "$LANE_DOWN" >/dev/null
-  assert_contains "$(sed -n 3p "$T/mail")" "not running" || { cat "$T/mail"; rm -rf "$T"; return 1; }
-  assert_eq "$(grep -c '^send bundle-ui ' "$T/mail" || true)" 0
-  rm -rf "$T"
-}
-
-# A lane is running only as itself in its own directory: the right name in
-# a deleted directory is not it.
-test_a_lane_in_a_deleted_directory_is_not_running() {
-  _lo_ws
-  _lo_gh "[$(_lo_pr 9 WG-3-c h9 "" 1)]" "[]"
-  local roster
-  roster="$(jq -nc --arg c "$T/.cel/solo/bundle/lane-ui (deleted)" '{result: {agents: [{name: "bundle-ui", agent_status: "idle", pane_id: "w:p3", cwd: $c}]}}')"
-  PATH="$T/bin:$PATH" _steward_review_sweep "$roster" >/dev/null
-  assert_contains "$(cat "$T/mail")" "send bundle-orch " || { cat "$T/mail"; rm -rf "$T"; return 1; }
-  rm -rf "$T"
-}
-
 # --- the solo sweep (ready to land, recorded `changes` verdict) --------------
 _lo_solo() {
   source "$CEL_ROOT/lib/solo.sh"
@@ -224,22 +142,6 @@ test_reviewer_of_a_down_lanes_repo_names_the_lane_and_copies_the_product_agent()
   b="$(_run_reviewer_solo_brief "$T" widget 7)"
   assert_contains "$b" "send findings and your verdict to \`bundle-ui\`" || { rm -rf "$T"; return 1; }
   case "$b" in *"copy your verdict"*) echo "an unreadable roster read as a down lane"; rm -rf "$T"; return 1 ;; esac
-  rm -rf "$T"
-}
-
-# A lane-down note is said once per head - but only once it has been SAID: a
-# send that fails leaves it owed, so the next nudge for that head carries it.
-test_a_failed_send_does_not_spend_the_lane_down_note() {
-  _lo_ws
-  _lo_gh "[$(_lo_pr 9 WG-3-c h9 "" 1)]" "[]"
-  cmd_inbox() { return 1; }
-  PATH="$T/bin:$PATH" _steward_review_sweep "$LANE_DOWN" >/dev/null 2>&1
-  if grep -q '^lane-down-' "$T/state" 2>/dev/null; then echo "the note was marked sent by a failed send"; rm -rf "$T"; return 1; fi
-  cmd_inbox() { printf '%s\n' "$*" >> "$T/mail"; }
-  sed -i '/#9-red /d' "$T/state"
-  PATH="$T/bin:$PATH" _steward_review_sweep "$LANE_DOWN" >/dev/null
-  assert_contains "$(cat "$T/mail")" "not running" || { cat "$T/mail"; rm -rf "$T"; return 1; }
-  assert_contains "$(cat "$T/state")" "lane-down-" || { rm -rf "$T"; return 1; }
   rm -rf "$T"
 }
 

@@ -18,10 +18,25 @@
 //! step still runs under that errexit; its line now says
 //! `steward step <name> <ms>ms failed (exit N)` before the tick ends with N.
 //!
+//! THE NATIVE STEPS (src/steps/) are the bash step functions they replaced,
+//! decision for decision and message for message. Where a step depends on a
+//! rule other bash still holds (the registry and workspace YAML, the forge's
+//! PR listing, roster and quota helpers) it asks that bash function through
+//! the bridge rather than keep a second copy of the rule; mail goes through
+//! the Rust inbox in-process (src/say.rs) and the steward's state file is
+//! edited under the bash edits' own lock (src/state.rs).
+//!
 //! `--no-gc` skips the gc and box steps; `--install [--interval MIN]
-//! [--remove]` runs lib/steward.sh's _steward_install through the bridge.
+//! [--remove]` runs lib/steward.sh's _steward_install through the bridge;
+//! `--step <name>` runs that one step now, ungated and unstamped, under the
+//! tick's claim (after the roster and PR-listing loads it reads), to run or
+//! time it by hand.
 
 pub mod claim;
+mod forge;
+mod say;
+mod state;
+mod steps;
 
 use cel_format::json::{self, Value};
 use cel_proc::bridge::{Bridge, Error as BridgeError};
@@ -64,6 +79,12 @@ pub enum Native {
     HeldPrsLoad,
     BlockedAgents,
     PageFeedback,
+    ReviewSweep,
+    MailSweep,
+    ReadyTickets,
+    Quota,
+    InboxHooks,
+    UnledgeredReport,
 }
 
 #[derive(Clone, Copy, Debug)]
@@ -73,7 +94,14 @@ pub struct Step {
     pub gate: Gate,
 }
 
-const REUSE: &[(&str, &str)] = &[("_SOLO_OWNED_REUSE", "1"), ("_STEWARD_HELD_REUSE", "1")];
+/// The environment the review and solo sweeps run under: the tick's one PR
+/// listing per repo and one read of the held decisions are reused.
+pub(crate) const REUSE: &[(&str, &str)] =
+    &[("_SOLO_OWNED_REUSE", "1"), ("_STEWARD_HELD_REUSE", "1")];
+
+/// The libraries the bridge shell sources: lib/steward.sh, and what the
+/// native steps ask that it sourced only inside the bash steps they replaced.
+pub const LIBS: &[&str] = &["steward", "solo", "decide", "quota", "profiles"];
 
 const fn b(name: &'static str, f: &'static str) -> Step {
     Step {
@@ -131,15 +159,7 @@ pub const STEPS: &[Step] = &[
     // sweep reads it first, the solo sweep reuses it; and one read of the open
     // owner decisions, whose linked PRs no sweep nudges
     n("held_prs_load", Native::HeldPrsLoad),
-    Step {
-        name: "review_sweep",
-        kind: Kind::Bridge {
-            f: "_steward_review_sweep",
-            agents: true,
-            env: REUSE,
-        },
-        gate: Gate::Always,
-    },
+    n("review_sweep", Native::ReviewSweep),
     Step {
         name: "solo_sweep",
         kind: Kind::Bridge {
@@ -160,7 +180,7 @@ pub const STEPS: &[Step] = &[
     // blocked agents are the human's queue - named every tick, no dedup
     n("blocked_agents", Native::BlockedAgents),
     // STALE ACTIONABLE MAIL GETS A RATE-LIMITED INBOX REMINDER.
-    ba("mail_sweep", "_steward_mail_sweep"),
+    n("mail_sweep", Native::MailSweep),
     // page feedback whose publishing pane is gone queues here
     n("page_feedback", Native::PageFeedback),
     // Once a day: is the plane itself behind its latest release?
@@ -170,10 +190,10 @@ pub const STEPS: &[Step] = &[
     ),
     // The Linear board's trigger state, at most every 15 minutes.
     gated(
-        ba("ready_tickets", "_steward_ready_tickets"),
+        n("ready_tickets", Native::ReadyTickets),
         Gate::Every(Some(("CEL_STEWARD_READY_SECS", "900"))),
     ),
-    b("quota", "_steward_quota"),
+    n("quota", Native::Quota),
     b("subscriptions", "_steward_subscriptions"),
     b("orch_pool", "_steward_orch_pool"),
     b("usage_pace", "_steward_usage_pace"),
@@ -188,7 +208,7 @@ pub const STEPS: &[Step] = &[
     b("servers", "_steward_servers"),
     ba("orphan_servers", "_steward_orphan_servers"),
     ba("orchestrators", "_steward_orchestrators"),
-    b("inbox_hooks", "_steward_inbox_hooks"),
+    n("inbox_hooks", Native::InboxHooks),
     ba("sessions_note_roster", "run_sessions_note_roster"),
     // HYGIENE THAT NEED NOT BE FIVE MINUTES FRESH: launch lines older than
     // the installed build, previews of PRs that closed, long-lived servers
@@ -203,7 +223,7 @@ pub const STEPS: &[Step] = &[
         Gate::Every(None),
     ),
     gated(
-        b("unledgered_report", "_serve_unledgered_report"),
+        n("unledgered_report", Native::UnledgeredReport),
         Gate::Every(None),
     ),
     b("build_daemons", "_steward_build_daemons"),
@@ -225,7 +245,7 @@ pub fn state_file() -> PathBuf {
     data.join("cel/steward-state")
 }
 
-fn out(s: &str) {
+pub(crate) fn out(s: &str) {
     let mut o = std::io::stdout().lock();
     if o.write_all(s.as_bytes()).and_then(|_| o.flush()).is_err() {
         std::process::exit(141);
@@ -258,7 +278,7 @@ pub fn main(args: &[String]) -> i32 {
         let rest: Vec<&str> = std::iter::once("_steward_install")
             .chain(args[1..].iter().map(String::as_str))
             .collect();
-        return match Bridge::spawn(&root, &["steward"]) {
+        return match Bridge::spawn(&root, LIBS) {
             Ok(mut b) => match b.run(&rest) {
                 Ok(()) => {
                     b.close();
@@ -271,12 +291,33 @@ pub fn main(args: &[String]) -> i32 {
         };
     }
     let mut gc = true;
-    for a in args {
+    let mut only: Option<&'static Step> = None;
+    let mut it = args.iter();
+    while let Some(a) = it.next() {
         match a.as_str() {
             "--no-gc" => gc = false,
+            "--step" => {
+                let Some(name) = it.next() else {
+                    return die("cel steward: --step needs a step name");
+                };
+                match STEPS.iter().find(|s| s.name == name.as_str()) {
+                    Some(s) if s.kind != Kind::Native(Native::ReapWindow) => only = Some(s),
+                    _ => {
+                        return die(&format!(
+                            "cel steward: no step '{name}' (one of: {})",
+                            STEPS
+                                .iter()
+                                .filter(|s| s.kind != Kind::Native(Native::ReapWindow))
+                                .map(|s| s.name)
+                                .collect::<Vec<_>>()
+                                .join(" ")
+                        ))
+                    }
+                }
+            }
             _ => {
                 return die(&format!(
-                    "cel steward: unknown argument '{a}' (want --no-gc or --install)"
+                    "cel steward: unknown argument '{a}' (want --no-gc, --step <name> or --install)"
                 ))
             }
         }
@@ -297,39 +338,43 @@ pub fn main(args: &[String]) -> i32 {
             return die(&format!("cel steward: {msg} is not on PATH"));
         }
     }
-    let now = cel_format::time::iso_now();
-    out(&cel_format::term::hd(&format!(
-        "steward tick {} {}",
-        &now[..10],
-        &now[11..19]
-    )));
-    let bridge = match Bridge::spawn(&root, &["steward"]) {
+    if only.is_none() {
+        let now = cel_format::time::iso_now();
+        out(&cel_format::term::hd(&format!(
+            "steward tick {} {}",
+            &now[..10],
+            &now[11..19]
+        )));
+    }
+    let bridge = match Bridge::spawn(&root, LIBS) {
         Ok(b) => b,
         Err(e) => return die(&format!("cel steward: cannot start bash: {e}")),
     };
-    let mut tick = Tick {
-        b: bridge,
-        gc,
-        reap: String::new(),
-        agents: String::new(),
+    let mut tick = Tick::new(bridge, gc);
+    let code = match only {
+        Some(s) => tick.one(s),
+        None => tick.run(STEPS),
     };
-    let code = tick.run(STEPS);
     if code == 0 {
-        out(&cel_format::term::ok("tick complete"));
+        if only.is_none() {
+            out(&cel_format::term::ok("tick complete"));
+        }
         tick.b.close();
     }
     code
 }
 
-struct Tick {
-    b: Bridge,
+pub(crate) struct Tick {
+    pub(crate) b: Bridge,
     gc: bool,
     reap: String,
-    agents: String,
+    pub(crate) agents: String,
+    pub(crate) state: state::State,
+    pub(crate) inbox: say::Inbox,
 }
 
 /// How a step ended.
-enum End {
+pub(crate) enum End {
     Ok,
     /// The tick ends with this status.
     Fail(i32),
@@ -345,7 +390,7 @@ fn step_line(name: &str, t0: Instant, end: &End) {
     let _ = std::io::stderr().write_all(line.as_bytes());
 }
 
-fn bridged(r: Result<(), BridgeError>) -> End {
+pub(crate) fn bridged(r: Result<(), BridgeError>) -> End {
     match r {
         Ok(()) => End::Ok,
         Err(BridgeError::Died(c)) => End::Fail(c),
@@ -359,6 +404,54 @@ fn bridged(r: Result<(), BridgeError>) -> End {
 }
 
 impl Tick {
+    pub(crate) fn new(b: Bridge, gc: bool) -> Tick {
+        Tick {
+            b,
+            gc,
+            reap: String::new(),
+            agents: String::new(),
+            state: state::State::new(state_file()),
+            inbox: say::Inbox::default(),
+        }
+    }
+
+    /// `--step <name>`: the loads the step reads (the roster; for the
+    /// review and solo sweeps the PR listings and held decisions; for gc
+    /// the reap window), then the step itself, ungated and unstamped.
+    fn one(&mut self, s: &Step) -> i32 {
+        let roster = matches!(
+            s.kind,
+            Kind::Bridge { agents: true, .. }
+                | Kind::Native(
+                    Native::ReviewSweep
+                        | Native::MailSweep
+                        | Native::ReadyTickets
+                        | Native::BlockedAgents
+                )
+        );
+        if roster {
+            if let End::Fail(c) = self.step(&n("agent_list", Native::AgentList)) {
+                return c;
+            }
+        }
+        let listing = s.name == "review_sweep" || s.name == "solo_sweep";
+        if listing {
+            if let End::Fail(c) = self.step(&n("held_prs_load", Native::HeldPrsLoad)) {
+                return c;
+            }
+        }
+        if s.kind == Kind::Native(Native::Gc) {
+            self.reap_window();
+        }
+        let t0 = Instant::now();
+        let end = self.step(s);
+        step_line(s.name, t0, &end);
+        match end {
+            End::Ok => 0,
+            End::Fail(c) => c,
+        }
+    }
+
     /// Runs the steps; the tick's exit status.
     fn run(&mut self, steps: &[Step]) -> i32 {
         for s in steps {
@@ -464,6 +557,12 @@ impl Tick {
                 }
             },
             Kind::Native(Native::PageFeedback) => self.page_feedback(),
+            Kind::Native(Native::ReviewSweep) => steps::review::run(self),
+            Kind::Native(Native::MailSweep) => steps::mail_sweep::run(self),
+            Kind::Native(Native::ReadyTickets) => steps::ready::run(self),
+            Kind::Native(Native::Quota) => steps::quota::run(self),
+            Kind::Native(Native::InboxHooks) => steps::hooks::run(self),
+            Kind::Native(Native::UnledgeredReport) => steps::unledgered::run(self),
             Kind::Native(Native::ReapWindow) => End::Ok,
         }
     }
@@ -508,7 +607,7 @@ impl Tick {
     }
 }
 
-fn died(e: BridgeError) -> i32 {
+pub(crate) fn died(e: BridgeError) -> i32 {
     match e {
         BridgeError::Died(c) => c,
         BridgeError::Io(e) => {

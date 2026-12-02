@@ -354,27 +354,6 @@ test_conformance_a_prune_under_a_live_watch_re_announces_nothing() {
   rm -rf "$T"
 }
 
-# The steward's supersede (find every open reminder with the key, resolve
-# them, post the new one) holds the mailbox lock from the lookup to the last
-# write, so a `send --fp` of the same key cannot land in between: here the
-# send holds the lock while the steward starts, and the steward's lookup
-# still sees it. Exactly one reminder is left open.
-test_conformance_steward_supersede_waits_for_a_send_holding_the_lock() {
-  _conf_box /dev/null
-  local f="$CEL_INBOX_DIR/demo.jsonl" sv
-  exec 5>>"$f"; flock 5
-  ( exec 5>&-; source "$CEL_ROOT/lib/steward.sh"; _steward_remind demo root remind-open blocked "steward reminder" ) >/dev/null 2>&1 &
-  sv=$!
-  sleep 1
-  printf '%s\n' "$(jq -nc --arg id "$(date +%s%N)" --arg ts "$(date -Is)" \
-    '{id: $id, ts: $ts, to: "root", from: "steward", kind: "blocked", fp: "remind-open", message: "sent under the lock"}')" >&5
-  exec 5>&-
-  wait "$sv"
-  assert_eq "$(_inbox_open_fp_ids demo remind-open steward root | grep -c .)" 1 || {
-    jq -c '{id, kind, fp, ref}' "$f"; return 1; }
-  rm -rf "$T"
-}
-
 _conf_fingerprint() { # <rows as JSON lines on stdin> -> the idle-mail hook's sha256 of them
   python3 -c 'import hashlib, json, sys
 rows = [json.loads(l) for l in sys.stdin.read().splitlines()]

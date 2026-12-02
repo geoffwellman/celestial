@@ -390,8 +390,8 @@ def latest_checks: group_by([(.workflowName // ""), (.name // .context // "")])
 # first letter, cut to 32. A dash is stripped only when the result is SHORTER
 # than 32 - the dash at position 32 is the truncation boundary of an alias that
 # already exists and is kept, so no established alias is renamed. The bash
-# wrappers (_inbox_sanitise, _run_agent_name, _steward_agent_name) just call
-# this, and tools/dash/v2.mjs asks it rather than keep a copy.
+# wrappers (_inbox_sanitise, _run_agent_name) just call this, tools/dash/v2.mjs
+# asks it rather than keep a copy, and the Rust inbox's alias_norm is its port.
 cel_alias_norm() { # <string> -> alias
   local n="$1"
   # An already-clean name (the common case: an alias being re-normalised) is

@@ -262,6 +262,20 @@ solo_owned_prs_load() { # <wsdir> <repo> -> status 0 readable, 1 not
     _SOLO_OWNED[$key]="$all"
   fi
 }
+# THE STEWARD'S ONE QUERY PER ACCOUNT (rust/crates/cel-steward/src/forge.rs):
+# the tick lists every GitHub repo's open PRs in one GraphQL query per gh
+# account, through _forge_gh, and hands each repo's own - already filtered to
+# solo_pr_list_authors, in gh's `pr list --json` fields - to this, which keeps
+# them exactly as solo_owned_prs_load keeps a listing, so every load after it
+# in this tick answers from them. Nothing is kept when they do not convert:
+# the load then lists the repo itself, as before.
+solo_owned_prs_put() { # <wsdir> <repo> <gh-json-array>
+  local key="$1|$2" all forge
+  all="$(jq -c 'if type == "array" and all(.[]; (.number | type) == "number")
+      then unique_by(.number) | reverse else error("not a list of pull requests") end' <<<"$3" 2>/dev/null)" || return 1
+  forge="$(jq -c "$_FORGE_JQ_GH"' map(gh_pr)' <<<"$all" 2>/dev/null)" || return 1
+  _SOLO_OWNED[$key]="$forge" _SOLO_OWNED_GH[$key]="$all"
+}
 solo_owned_prs() { # <wsdir> <repo> -> JSON array (lib/forge.sh's PR shape)
   solo_owned_prs_load "$1" "$2" || return 1
   printf '%s\n' "${_SOLO_OWNED[$1|$2]}"

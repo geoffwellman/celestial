@@ -75,15 +75,29 @@ stamp-gated steps keep their stamps in `~/.local/share/cel/steward-state.every`.
 The tick runner and `cel gc` are Rust (`rust/crates/cel-steward`,
 `rust/crates/cel-gc`; [runtime.md](runtime.md#ported-commands)); the timer,
 its unit, `cel steward [--no-gc]`, `--install` and the tick claim are as
-they were. Steps not yet ported run as bash functions in one bridge shell
-per tick, in the same order. **A failing step ends the tick**, as it did
-under the bash tick's `set -e`: its line reads
-`steward step <name> <ms>ms failed (exit N)`, no later step runs, and the
-service exits N. To find slow or failing steps:
+they were. These steps are native Rust too: review sweep, stale mailboxes,
+ready tickets, API balances, inbox hooks and unledgered servers. The rest
+run as bash functions in one bridge shell per tick, in the same order.
+**A failing step ends the tick**, as it did under the bash tick's `set -e`:
+its line reads `steward step <name> <ms>ms failed (exit N)`, no later step
+runs, and the service exits N. To find slow or failing steps:
 
 ```bash
 journalctl --user -u cel-steward -o cat | grep '^steward step'
 ```
+
+To run or time one step by hand, under the tick's claim and without its
+interval stamp: `cel steward --step <name>` (the names are the ones on
+those lines, e.g. `cel steward --step review_sweep`).
+
+GitHub is asked **once per gh account per tick** for every repo's open PRs
+(one GraphQL query through the workspace's gh account), and the review and
+solo sweeps both read that answer; the ready-ticket sweep asks for every
+repo's branches the same way when a ticket needs them, instead of one
+`git ls-remote` per repo. A Forgejo repo, a checkout whose origin is another
+remote, or a query that fails is read per repo as before. Nothing the forge
+says is kept from one tick to the next: a finishing check does not change a
+PR's `updatedAt`, so a kept answer would hold back a red-gate nudge.
 
 `cel gc` reads `/proc` once per run, and keeps each kept worktree's keep
 decision in `~/.local/state/cel/gc-cache.json`, reused only while its branch,
