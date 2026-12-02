@@ -528,12 +528,17 @@ setup_runtime() {
 # systemd-run transients (those vanish when the user manager restarts). Each
 # reads only its own key file: the proxy's holds the gateway key alone, the
 # lifecycle unit's the provider keys (none for local-docker). Key files are
-# rewritten every run, so a rotated gateway key reaches the proxy on the next
-# `cel update`. Under the suite only a fixture unit dir (CEL_SYSTEMD_DIR, with
-# a stub systemctl) is touched - never the live manager.
+# checked every run and rewritten when they differ, so a rotated gateway key
+# reaches the proxy on the next `cel update`. Under the suite only a fixture
+# unit dir (CEL_SYSTEMD_DIR, with a stub systemctl) is touched - never the
+# live manager. With --defer-restart (cel update's reconcile pass) nothing is
+# restarted here: the units this run started go to RT_UNITS_STARTED, the
+# running ones it changed to RT_UNITS_STALE, and rt_units_follow_current
+# restarts each at most once.
 _sandbox_unit_dir() { printf '%s' "${CEL_SYSTEMD_DIR:-$HOME/.config/systemd/user}"; }
-setup_sandbox_units() {
-  local src="$CEL_ROOT/systemd" dir keys u changed=0 gwkey before proxy_changed=0 life_changed=0
+setup_sandbox_units() { # [--defer-restart]
+  local src="$CEL_ROOT/systemd" dir keys u changed=0 gwkey before proxy_changed=0 life_changed=0 defer=0
+  [ "${1:-}" = --defer-restart ] && defer=1
   [ -f "$src/cel-sandbox-proxy.service" ] || return 0
   # shellcheck source=lib/rt.sh
   . "${BASH_SOURCE[0]%/*}/rt.sh"
@@ -561,24 +566,58 @@ setup_sandbox_units() {
   [ "$changed" -eq 0 ] || systemctl --user daemon-reload >/dev/null 2>&1 || true
   # `enable --now` starts a stopped unit but leaves a running one as it is:
   # a running proxy whose key file or unit changed, and a running lifecycle
-  # unit whose unit changed, are restarted to read them.
+  # unit whose unit changed, are restarted to read them. Units already
+  # enabled and running are not touched at all.
   local proxy_was life_was
   proxy_was="$(systemctl --user is-active cel-sandbox-proxy.service 2>/dev/null || true)"
   life_was="$(systemctl --user is-active cel-sandbox-lifecycle.service 2>/dev/null || true)"
-  if systemctl --user enable --now cel-sandbox-proxy.service cel-sandbox-lifecycle.service >/dev/null 2>&1; then
+  if [ "$proxy_was $life_was" = "active active" ] \
+    && systemctl --user is-enabled cel-sandbox-proxy.service >/dev/null 2>&1 \
+    && systemctl --user is-enabled cel-sandbox-lifecycle.service >/dev/null 2>&1; then
     c_ok "sandbox units: cel-sandbox-proxy, cel-sandbox-lifecycle"
+  elif systemctl --user enable --now cel-sandbox-proxy.service cel-sandbox-lifecycle.service >/dev/null 2>&1; then
+    c_ok "sandbox units: cel-sandbox-proxy, cel-sandbox-lifecycle"
+    [ "$proxy_was" = active ] || RT_UNITS_STARTED+="cel-sandbox-proxy.service "
+    [ "$life_was" = active ] || RT_UNITS_STARTED+="cel-sandbox-lifecycle.service "
   else
     c_warn "sandbox units installed in $dir but not started - see: systemctl --user status cel-sandbox-proxy cel-sandbox-lifecycle"
   fi
-  if [ "$proxy_changed" -eq 1 ] && [ "$proxy_was" = active ]; then
-    systemctl --user restart cel-sandbox-proxy.service >/dev/null 2>&1 \
-      || c_warn "cel-sandbox-proxy did not restart onto its new key file - systemctl --user restart cel-sandbox-proxy"
-  fi
-  if [ "$life_changed" -eq 1 ] && [ "$life_was" = active ]; then
-    systemctl --user restart cel-sandbox-lifecycle.service >/dev/null 2>&1 \
-      || c_warn "cel-sandbox-lifecycle did not restart onto its new unit - systemctl --user restart cel-sandbox-lifecycle"
+  if [ "$defer" = 1 ]; then
+    [ "$proxy_changed" -eq 0 ] || [ "$proxy_was" != active ] || RT_UNITS_STALE+="cel-sandbox-proxy.service "
+    [ "$life_changed" -eq 0 ] || [ "$life_was" != active ] || RT_UNITS_STALE+="cel-sandbox-lifecycle.service "
+  else
+    if [ "$proxy_changed" -eq 1 ] && [ "$proxy_was" = active ]; then
+      systemctl --user restart cel-sandbox-proxy.service >/dev/null 2>&1 \
+        || c_warn "cel-sandbox-proxy did not restart onto its new key file - systemctl --user restart cel-sandbox-proxy"
+    fi
+    if [ "$life_changed" -eq 1 ] && [ "$life_was" = active ]; then
+      systemctl --user restart cel-sandbox-lifecycle.service >/dev/null 2>&1 \
+        || c_warn "cel-sandbox-lifecycle did not restart onto its new unit - systemctl --user restart cel-sandbox-lifecycle"
+    fi
   fi
   [ -n "$gwkey" ] || c_warn "sandbox proxy: no gateway key yet (cel gateway) - it refuses every request until there is one"
+  return 0
+}
+
+# A RUNTIME FROM BEFORE THE SANDBOX UNITS (a rollback past them) cannot run
+# their jobs: they are stopped and disabled - never restarted onto it, where
+# they would fail in a loop - and the update says sandboxes are unavailable.
+# Moving forward again starts them (setup_sandbox_units). Silent when they
+# are neither running nor enabled.
+sandbox_units_park() {
+  # shellcheck source=lib/rt.sh
+  . "${BASH_SOURCE[0]%/*}/rt.sh"
+  rt_have_user_manager || return 0
+  local u on=0
+  for u in cel-sandbox-proxy.service cel-sandbox-lifecycle.service; do
+    if systemctl --user is-active "$u" >/dev/null 2>&1 || systemctl --user is-enabled "$u" >/dev/null 2>&1; then on=1; fi
+  done
+  [ "$on" = 1 ] || return 0
+  if ! systemctl --user disable --now cel-sandbox-proxy.service cel-sandbox-lifecycle.service >/dev/null 2>&1; then
+    c_warn "sandboxes are unavailable on this version, and their units could not be stopped - systemctl --user disable --now cel-sandbox-proxy cel-sandbox-lifecycle"
+    return 1
+  fi
+  c_warn "sandboxes are unavailable on this version: runtime $(rt_runtime_commit 2>/dev/null | cut -c1-12) has no cel sandbox-proxy/sandbox-lifecycle, so their units are stopped and disabled; updating to a version that has them starts them again"
   return 0
 }
 
@@ -629,8 +668,14 @@ disk_unit_dropin_python() { # <mode> -> the drop-in the retired installer wrote
     "Environment=\"PATH=$(_disk_unit_escape "$HOME/.local/bin:$CEL_ROOT/bin:$HOME/.local/share/mise/shims:/usr/local/bin:/usr/bin:/bin")\""
 }
 
-# Does the runtime at <bin> have `cel disk`? A runtime from before it does not.
-_disk_runtime_has_disk() { "$1" disk 2>&1 | grep -q '^usage: cel disk'; }
+# Does the runtime at <bin> have `cel disk`? A runtime from before it does
+# not. Its output is read whole: `cel disk` alone exits 2 after its usage, and
+# under bin/cel's pipefail a pipeline would take that status as the answer.
+_disk_runtime_has_disk() {
+  local out
+  out="$("$1" disk 2>&1)" || true
+  grep -q '^usage: cel disk' <<<"$out"
+}
 
 _disk_dropin_ours() { # <file>
   local first
@@ -653,8 +698,10 @@ disk_dropins_name_current() {
 # writing nothing, while a disk pass holds the controller's lock, when a
 # 50-headroom.conf is not ours, or when a later drop-in (local or loaded by
 # the manager) sets ExecStart over ours. A failed write or reload restores
-# every drop-in it replaced, modes included, and reloads again.
+# every drop-in it replaced, modes included, and reloads again. Under the
+# suite only a fixture unit dir (CEL_SYSTEMD_DIR) is touched - never the box's.
 install_disk_units() { # [--python]: point the timers at the Python wrapper whatever `current` is
+  if [ -n "${CEL_TESTING:-}" ] && [ -z "${CEL_SYSTEMD_DIR:-}" ]; then return 0; fi
   local force_python=0
   [ "${1:-}" = --python ] && force_python=1
   local dir="${CEL_SYSTEMD_DIR:-$HOME/.config/systemd/user}" bin="$HOME/.local/share/cel/bin/current/cel"

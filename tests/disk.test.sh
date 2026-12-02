@@ -299,9 +299,9 @@ test_cel_update_moves_python_dropins_to_cel_disk_and_the_target_runs() {
   ln -sfn "$real" "$HOME/.local/share/cel/bin/current/cel"
   source "$CEL_ROOT/lib/update.sh"
   # Only the disk timers are under test here.
-  setup_sandbox_units() { :; }; boxguard_wd_update_note() { :; }
-  rt_build() { return 0; }; rt_install() { return 0; }; rt_restart_units() { :; }
-  _update_runtime "$(git -C "$CEL_ROOT" rev-parse HEAD)" >/dev/null
+  setup_sandbox_units() { :; }; sandbox_units_park() { :; }; boxguard_wd_update_note() { :; }
+  rt_ensure() { return 0; }; rt_units_follow_current() { :; }
+  _update_reconcile >/dev/null
   local pair u target rc out
   for pair in $DU_UNITS; do
     u="${pair%%:*}"
@@ -325,16 +325,16 @@ test_rollback_to_a_runtime_without_cel_disk_points_the_timers_back_at_python() {
   printf '#!/bin/sh\n' >"$HOME/.local/bin/cel-disk-headroom"; chmod +x "$HOME/.local/bin/cel-disk-headroom"
   source "$CEL_ROOT/lib/update.sh"
   # Only the disk timers are under test here.
-  setup_sandbox_units() { :; }; boxguard_wd_update_note() { :; }
-  rt_ensure() { return 0; }
-  _update_runtime_current >/dev/null
+  setup_sandbox_units() { :; }; sandbox_units_park() { :; }; boxguard_wd_update_note() { :; }
+  rt_ensure() { return 0; }; rt_units_follow_current() { :; }
+  _update_reconcile >/dev/null
   grep -qxF "ExecStart=\"$HOME/.local/bin/cel-disk-headroom\" handler ordinary-drain" "$(_du_dropin cel-disk-drain)"
   grep -qxF "ExecStart=\"$HOME/.local/bin/cel-disk-headroom\" run" "$(_du_dropin cel-disk-monitor)"
   local pair
   for pair in $DU_UNITS; do [ -x "$(_du_target "${pair%%:*}")" ]; done
   # Forward again: back to cel disk.
   printf '#!/bin/sh\n[ "$1" = disk ] && echo "usage: cel disk <monitor|release-drain|drain|retire>" >&2\nexit 2\n' >"$HOME/.local/share/cel/bin/current/cel"
-  _update_runtime_current >/dev/null
+  _update_reconcile >/dev/null
   grep -qx 'ExecStart=%h/.local/share/cel/bin/current/cel disk drain' "$(_du_dropin cel-disk-drain)"
   rm -rf "$T"
 }
@@ -350,18 +350,18 @@ test_rollback_without_cel_disk_or_python_keeps_the_dropins_and_says_so() {
   rm -rf "$T"
 }
 
-test_cel_update_says_how_to_finish_when_the_switch_is_refused() {
+test_cel_update_says_how_to_finish_when_the_switch_is_refused_and_fails_the_pass() {
   _du_setup; _du_python_dropins
   mkdir -p "$HOME/.local/state/cel-disk-headroom"
   exec 9>"$HOME/.local/state/cel-disk-headroom/lock"; flock -n 9
   source "$CEL_ROOT/lib/update.sh"
   # Only the disk timers are under test here.
-  setup_sandbox_units() { :; }; boxguard_wd_update_note() { :; }
-  rt_build() { return 0; }; rt_install() { return 0; }; rt_restart_units() { :; }
+  setup_sandbox_units() { :; }; sandbox_units_park() { :; }; boxguard_wd_update_note() { :; }
+  rt_ensure() { return 0; }; rt_units_follow_current() { :; }
   local out rc=0
-  out="$(_update_runtime "$(git -C "$CEL_ROOT" rev-parse HEAD)" 2>&1)" || rc=$?
+  out="$(_update_reconcile 2>&1)" || rc=$?
   exec 9>&-
-  assert_eq "$rc" 0
+  assert_eq "$rc" 1
   assert_contains "$out" "finish later with: cel setup"
   _du_unchanged
   rm -rf "$T"

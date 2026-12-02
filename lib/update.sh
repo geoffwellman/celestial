@@ -36,7 +36,8 @@ _CEL_UPDATE=1
 # Right after the checkout moved from <previous>: build the Rust binaries for
 # the new commit and switch `current` to them. A failed build puts the
 # checkout back at <previous> and leaves `current` alone, then stops the
-# update with cargo's own last lines.
+# update with cargo's own last lines. What follows a switch is the reconcile
+# pass below, run by the code just installed.
 _update_runtime() { # <previous commit>
   local rc=0
   rt_build || rc=$?
@@ -44,10 +45,6 @@ _update_runtime() { # <previous commit>
     2) return 0 ;; # this commit has no Rust runtime
     0) rt_install "$(rt_checkout_commit)" && {
          c_ok "runtime $(git -C "$CEL_ROOT" rev-parse --short HEAD) installed ($(rt_bin_dir))"
-         setup_sandbox_units
-         rt_restart_units
-         boxguard_wd_update_note "$(rt_bin_dir)/cel-watchdog"
-         _update_disk_units
          return 0
        } ;;
   esac
@@ -56,15 +53,64 @@ _update_runtime() { # <previous commit>
   return 1
 }
 
+# THE RECONCILE PASS (docs/runtime.md): every `cel update` ends its runtime
+# work here - after a pull, with nothing to pull, and after a rollback - so a
+# setup step a commit adds runs on the update that brings it, and a box that
+# missed one catches up on the next run. Each step converges on what the
+# checkout wants, judged from the box's state, and is a no-op when the box
+# already has it: the runtime (built only when `current` is not the
+# checkout's); the sandbox units (rewritten only when they or their key file
+# differ) - or, on a runtime without their jobs, stopped; the persistent Rust
+# units (each restarted at most once, only when the runtime they were last
+# started for is not `current`, or its files changed); the watchdog note; and
+# the disk timers' drop-ins (rewritten only when they differ). Every step runs
+# even when one before it failed; any failure fails the pass.
+_update_reconcile() {
+  local rc=0
+  if ! rt_ensure; then
+    c_err "the runtime for $(git -C "$CEL_ROOT" rev-parse --short HEAD) did not build - see above; ported commands refuse until it does"
+    rc=1
+  fi
+  RT_UNITS_STARTED=" " RT_UNITS_STALE=" "
+  if rt_runtime_has_sandbox "$(rt_bin_dir)/cel"; then
+    setup_sandbox_units --defer-restart || rc=1
+    rt_units_follow_current || rc=1
+  else
+    sandbox_units_park || rc=1
+  fi
+  boxguard_wd_update_note "$(rt_bin_dir)/cel-watchdog"
+  _update_disk_units || rc=1
+  return "$rc"
+}
+
+# The pass as the code JUST PULLED defines it: the process running this holds
+# the code from before the pull, whose pass would miss any step the pull
+# added. A child `cel update --reconcile` loads the new lib/; it exits 3 when
+# its pass ran but did not complete. Any other failure means the pulled code
+# could not run the pass at all (broken, or without --reconcile): this
+# process's own pass runs instead, so the box is never left unreconciled.
+_update_reconcile_fresh() {
+  local rc=0
+  if [ -x "$CEL_ROOT/bin/cel" ] && [ -z "${CEL_UPDATE_INPROC:-}" ]; then
+    "$CEL_ROOT/bin/cel" update --reconcile || rc=$?
+    case "$rc" in
+      0) return 0 ;;
+      3) return 1 ;;
+    esac
+    c_warn "the pulled bin/cel could not run the reconcile pass (exit $rc) - running this update's own pass instead"
+  fi
+  _update_reconcile
+}
+
 # THE DISK TIMERS FOLLOW `current` (docs/disk-headroom.md): after every
 # switch, their drop-ins point at `cel disk <mode>`, or back at the installed
 # Python controller when `current` predates `cel disk` (a rollback). A
-# refusal leaves the drop-ins as they were - each still runs something - and
-# says how to finish.
+# refusal leaves the drop-ins as they were - each still runs something -
+# says how to finish, and fails the pass, so the update reports incomplete.
 _update_disk_units() {
-  install_disk_units \
-    || c_warn "the disk timers were not switched (see above); they keep running their current command - finish later with: cel setup"
-  return 0
+  install_disk_units && return 0
+  c_warn "the disk timers were not switched (see above); they keep running their current command - finish later with: cel setup"
+  return 1
 }
 
 # BEFORE A ROLLBACK SWITCHES `current`: when the runtime it switches to has no
@@ -81,14 +127,6 @@ _update_disk_before_rollback() { # <commit>
   [ "$has" = 0 ] && disk_dropins_name_current || return 0
   install_disk_units --python && return 0
   c_err "rollback stopped: the runtime at ${1:0:12} has no cel disk, and the disk timers could not be pointed back at the Python controller (see above) - switching now would break all four timers. Fix the cause and rerun cel update --rollback, or run cel setup"
-  return 1
-}
-
-# A current checkout whose runtime is missing or stale (a fresh box, or the
-# update that first brought rust/ ran the previous code) is brought up to it.
-_update_runtime_current() {
-  rt_ensure && { setup_sandbox_units; boxguard_wd_update_note "$(rt_bin_dir)/cel-watchdog"; _update_disk_units; return 0; }
-  c_err "the runtime for $(git -C "$CEL_ROOT" rev-parse --short HEAD) did not build - see above; ported commands refuse until it does"
   return 1
 }
 
@@ -731,8 +769,10 @@ _update_rollback() {
     _update_disk_before_rollback "$prev" || return 1
     git -C "$CEL_ROOT" reset --hard "$prev" -q || die "could not reset the plane to $prev"
     # The kept folder for that commit, by rename: no network, no rebuild
-    # unless the folder was pruned.
-    _update_runtime_current || c_warn "rolled back without a runtime for $(git -C "$CEL_ROOT" rev-parse --short HEAD)"
+    # unless the folder was pruned. The pass runs in THIS process: the code
+    # rolled back to may predate it, and it knows the way back for the disk
+    # timers.
+    _update_reconcile || c_warn "rolled back to $(git -C "$CEL_ROOT" rev-parse --short HEAD), but its reconcile pass did not complete (see above) - finish with: cel setup"
     _update_reapply || die "rolled back to $prev but re-applying it failed - inspect above"
     c_ok "rolled back to $(git -C "$CEL_ROOT" rev-parse --short HEAD) (v$(cel_version))"
   fi
@@ -761,6 +801,9 @@ cmd_update() { # [--check [--agents] | --rollback | --components | --channel mai
       --components) mode=components; shift ;;
       --skip-agents) skip_components=1; shift ;;
       --rollback) mode=rollback; shift ;;
+      # Internal: the reconcile pass, run by the parent update with the code
+      # it just pulled. 3 when the pass ran but did not complete.
+      --reconcile) mode=reconcile; shift ;;
       --restart-orchestrators) restart_orch=1; shift ;;
       --channel)  mode=channel; chan="${2:-}"; [ -n "$chan" ] || die "cel update --channel: want main or release"; shift 2 ;;
       *) die "cel update: unknown argument '$1' (want --check [--agents], --components, --skip-agents, --rollback, --channel or --restart-orchestrators)" ;;
@@ -774,6 +817,7 @@ cmd_update() { # [--check [--agents] | --rollback | --components | --channel mai
   fi
   if [ "$mode" = rollback ]; then _update_rollback; return $?; fi
   if [ "$mode" = channel ]; then _update_set_channel "$chan"; return $?; fi
+  if [ "$mode" = reconcile ]; then _update_reconcile || return 3; return 0; fi
   if [ "$mode" = components ]; then
     _update_components || crc=$?
     _update_stale_agents
@@ -795,7 +839,7 @@ cmd_update() { # [--check [--agents] | --rollback | --components | --channel mai
       # CURRENT GIT IS NOT A CURRENT BOX: agents and gateway registrations
       # are still brought up to date.
       [ "$skip_components" -eq 1 ] || _update_components || crc=$?
-      _update_runtime_current || crc=1
+      _update_reconcile || crc=1
       _update_stale_gateway_env
       _update_stale_orchestrators "$restart_orch"
       _update_finish "$crc"; return $?
@@ -807,6 +851,7 @@ cmd_update() { # [--check [--agents] | --rollback | --components | --channel mai
       || die "could not fast-forward to origin/main from $before_main - this checkout has diverged from main"
     c_ok "$n commits applied - now $(cel_build_line)"
     _update_runtime "$before_main" || return 1
+    _update_reconcile_fresh || crc=1
     _update_reapply || die "update landed but re-applying it failed - inspect above, or: cel update --rollback"
     [ "$skip_components" -eq 1 ] || _update_components_fresh || crc=$?
     if ! _update_verify; then
@@ -827,7 +872,7 @@ cmd_update() { # [--check [--agents] | --rollback | --components | --channel mai
   if ! cel_version_lt "$inst" "$avail"; then
     c_ok "Celestial is current at v$inst"
     [ "$skip_components" -eq 1 ] || _update_components || crc=$?
-    _update_runtime_current || crc=1
+    _update_reconcile || crc=1
     _update_stale_gateway_env
     _update_stale_orchestrators "$restart_orch"
     _update_finish "$crc"; return $?
@@ -842,6 +887,7 @@ cmd_update() { # [--check [--agents] | --rollback | --components | --channel mai
     || die "could not fast-forward to v$avail from $before - this checkout has diverged from the releases"
   c_ok "v$inst -> v$avail ($(git -C "$CEL_ROOT" rev-parse --short HEAD))"
   _update_runtime "$before" || return 1
+  _update_reconcile_fresh || crc=1
 
   _update_reapply || die "update landed but re-applying it failed - inspect above, or: cel update --rollback"
   [ "$skip_components" -eq 1 ] || _update_components_fresh || crc=$?

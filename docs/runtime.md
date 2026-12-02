@@ -77,13 +77,37 @@ go through the table: they are what repairs the runtime.
 * **Rollback.** `cel update --rollback` resets the checkout and switches
   `current` to that commit's kept folder: no network, no rebuild. It builds
   only when that folder has been pruned.
-* **Units.** After a switch, `cel update` restarts the persistent Rust user
-  units listed in `RT_UNITS` (none yet).
+* **Units.** The persistent Rust user units listed in `RT_UNITS` run the
+  runtime they were last started on; `~/.local/share/cel/bin/.units-runtime`
+  records which. When it is not `current`, `cel update` restarts the running
+  ones, once each (see the reconcile pass).
 * **Cleanup.** `cel gc` removes build-cache entries under
   `~/.cache/cel/target` older than the oldest of the 5 kept installs
   (`--dry-run` shows the count).
 * **`cel doctor`** shows `runtime: <commit> (checkout <commit>)`,
   `runtime folders: N kept` and `toolchain: <version>`.
+
+**The reconcile pass.** Every `cel update` ends its runtime work with one
+pass that brings the box to what the checkout wants, judged from the box's
+state rather than from what this run did: the runtime (`rt_ensure`: built
+only when `current` is not the checkout's), the sandbox units, one restart of
+each running `RT_UNITS` unit whose recorded runtime is not `current` or whose
+unit or key file changed (units the pass itself started are already on
+`current`), the watchdog note, and the disk timers' drop-ins. A runtime
+whose binary has no sandbox proxy or lifecycle job (a rollback past them)
+gets the two sandbox units stopped and disabled, with a warning that
+sandboxes are unavailable on that version; moving forward starts them
+again. It runs after a pull, with nothing to pull, and after a rollback.
+After a pull it is run by the code just pulled - the update re-executes the
+new `bin/cel` as the internal `cel update --reconcile` - so a setup step a
+commit adds runs in the update that brings it, not one update later; if that
+`bin/cel` cannot run the pass, the update says so and runs its own. A
+rollback runs it in-process, because the code it returns to may predate the
+pass. Each step is a no-op when the box already matches: nothing is
+rewritten, reloaded or restarted, so running it again changes nothing, and a
+box that missed a step (an update that died after the switch, say) catches
+up on its next `cel update`. A step that fails - a refused disk-timer switch
+among them - fails the pass, and the update reports itself incomplete.
 
 Blaze is never used by any of these paths, or by CI. A developer may use it by
 hand; a plain `cargo build` without `CARGO_TARGET_DIR` writes `rust/target/`,
