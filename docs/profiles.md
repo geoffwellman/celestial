@@ -35,12 +35,11 @@ the workspace's gitignored `env.local`; nothing but the model id ever reaches
 this repo.
 
 A pi profile may also say which tools pi enables, with `tools:` - a list or
-a comma-separated string of `+name` (added to pi's defaults), `-name`
-(removed from them) or a bare `name` (then pi enables only the bare names
-listed). It becomes pi's `--tools`; entries are names only
-(`[+-]?[a-z][a-z0-9_-]*`), and a profile that sets `tools:` on any other
-runtime, or names a bad entry, is refused. The inbox and guard extensions
-load either way.
+a comma-separated string of `+name` (added to pi's defaults) or `-name`
+(removed from them). It becomes pi's `--tools`; entries are names only
+(`[+-][a-z][a-z0-9_-]*`). A bare `name` is refused - to pi it replaces the
+whole tool set - as is `tools:` on any other runtime. The inbox and guard
+extensions load either way.
 
 ```yaml
 worker_profiles:

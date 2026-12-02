@@ -780,9 +780,9 @@ test_malformed_local_file_falls_back_to_the_base_workspace() {
 
 # --- tools: pi's --tools, per profile ---------------------------------------
 # A profile may say which tools pi enables (`tools:`, a list or a comma string
-# of +name / -name / name). It renders as pi's --tools and nothing else: no
-# other runtime takes it, no entry is free-form, and the inbox and guard
-# extensions still load beside it.
+# of +name / -name). It renders as pi's --tools and nothing else: no other
+# runtime takes it, no entry is free-form, and the inbox and guard extensions
+# still load beside it.
 _tws() { # <worker_profiles body for workspace.local.yaml>
   _pws
   printf 'worker_profiles:\n%s\n' "$1" > "$T/workspace.local.yaml"
@@ -829,7 +829,21 @@ test_a_bad_tools_entry_is_refused() {
     _tws "  t: { runtime: pi, model: some-model, tools: [$entry] }"
     out="$(cd "$T" && _in_subshell cmd_run root --profile t --dry-run 2>&1)" \
       && { echo "bad tools entry $entry launched: $out"; rm -rf "$T"; return 1; }
-    assert_contains "$out" "is not +name, -name or name" || { rm -rf "$T"; return 1; }
+    assert_contains "$out" "is not +name or -name" || { rm -rf "$T"; return 1; }
+    rm -rf "$T"
+  done
+}
+# A bare name is pi's allowlist form: it replaces the whole tool set (read,
+# bash, edit and write gone), and pi refuses it mixed with +/- at launch.
+test_a_bare_tools_entry_is_refused() {
+  local list out
+  for list in '[codemode]' '[+codemode, bash]' '"+codemode,bash"'; do
+    _tws "  t: { runtime: pi, model: some-model, tools: $list }"
+    out="$(cd "$T" && _in_subshell cmd_run root --profile t --dry-run 2>&1)" \
+      && { echo "bare tools entry in $list launched: $out"; rm -rf "$T"; return 1; }
+    assert_contains "$out" "is not +name or -name (lowercase letters, digits, _ and -): a bare name would replace pi's whole tool set" \
+      || { rm -rf "$T"; return 1; }
+    case "$out" in *"agent start"*) echo "launched anyway: $out"; rm -rf "$T"; return 1 ;; esac
     rm -rf "$T"
   done
 }

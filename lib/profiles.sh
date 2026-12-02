@@ -220,12 +220,13 @@ profile_resolve() { # <wsdir> <name> [<default-runtime>]
 # `tools:` - which tools the runtime enables, rendered as its agents.yaml
 # `tools_flag` (pi's `--tools`; no other runtime declares one). A string
 # (comma-separated) or a list; each entry is `+name` (added to the runtime's
-# defaults), `-name` (removed from them) or a bare `name` (then pi enables
-# ONLY the bare names listed - an allowlist). Names only, never free-form
-# arguments. Tool selection does not touch --extension: the inbox and guard
-# extensions load either way (they register commands and event hooks, not
-# tools). Prints the comma-joined value (nothing when unset); status 1 with
-# the reason on stdout when the runtime takes no tools flag or an entry is bad.
+# defaults) or `-name` (removed from them). A bare name is refused: to pi it
+# replaces the whole tool set (read, bash, edit, write gone), and pi refuses
+# bare names mixed with +/- at launch. Names only, never free-form arguments.
+# Tool selection does not touch --extension: the inbox and guard extensions
+# load either way (they register commands and event hooks, not tools). Prints
+# the comma-joined value (nothing when unset); status 1 with the reason on
+# stdout when the runtime takes no tools flag or an entry is bad.
 profile_tools() { # <wsdir> <name> <runtime>
   local entries e out="" flag
   entries="$(_yqr_ws -r --arg n "$2" '.worker_profiles[$n].tools // empty
@@ -238,8 +239,8 @@ profile_tools() { # <wsdir> <name> <runtime>
     return 1
   fi
   while IFS= read -r e; do
-    if ! [[ "$e" =~ ^[+-]?[a-z][a-z0-9_-]*$ ]]; then
-      printf "profile '%s' tools entry '%s' is not +name, -name or name (lowercase letters, digits, _ and -)" "$2" "$e"
+    if ! [[ "$e" =~ ^[+-][a-z][a-z0-9_-]*$ ]]; then
+      printf "profile '%s' tools entry '%s' is not +name or -name (lowercase letters, digits, _ and -): a bare name would replace pi's whole tool set" "$2" "$e"
       return 1
     fi
     out="$out${out:+,}$e"

@@ -56,7 +56,7 @@
 #                      rejected at launch. Absent means the runtime has no
 #                      command-line thinking control.
 #   tools_flag         optional: how this CLI takes a profile's `tools:` (a
-#                      comma-joined list of +name/-name/name entries). Absent
+#                      comma-joined list of +name/-name entries). Absent
 #                      means a profile that sets tools: on this runtime is
 #                      refused. Only pi declares one.
 #   resume             optional: how cel run resumes a root/orchestrator
@@ -240,7 +240,7 @@ agents:
     # here meant `cel run --restart` could only start pi fresh).
     resume: { flag: --session, value: path }
     model_flag: --model
-    # A profile's `tools:` (+name / -name / name entries, lib/profiles.sh
+    # A profile's `tools:` (+name / -name entries, lib/profiles.sh
     # profile_tools): `--tools +codemode` adds codemode to pi's defaults.
     tools_flag: --tools
     # pi also understands the `provider/id:<thinking>` shorthand, but the plane
