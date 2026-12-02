@@ -651,12 +651,33 @@ test_sandbox_relay_up_is_capped_per_hour_and_an_oversized_outbox_never_wedges() 
   rm -rf "$T"
 }
 
+# The window that looks back behind the down cursor stops where the sandbox
+# was recorded: mail sent to the agent's name before then is not its own.
+test_sandbox_relay_never_delivers_mail_from_before_the_sandbox_existed() {
+  _sbx || return 1
+  local id root made
+  id="$(_new --agent w1 --mail-to boss)" || return 1
+  root="$T/fake/fake-$id/root/cel"
+  made="$(jq -r .created_at "$SB/receipts/$id.json")"
+  mkdir -p "$T/inbox"
+  printf '{"id":"%s","ts":"t","to":"w1","from":"boss","kind":"status","message":"before it","cwd":"/x","pane":""}\n' "$(( (made - 10) * 1000000000 ))" >>"$T/inbox/demo.jsonl"
+  printf '{"id":"%s","ts":"t","to":"w1","from":"boss","kind":"status","message":"after it","cwd":"/x","pane":""}\n' "$(date +%s%N)" >>"$T/inbox/demo.jsonl"
+  _life
+  _until "[ \"\$(_count_in '$root/inbox/demo.jsonl' 'after it')\" = 1 ]" || { kill "$LIFE"; return 1; }
+  sleep 1
+  kill "$LIFE"
+  assert_eq "$(_count_in "$root/inbox/demo.jsonl" 'before it')" 0 || { echo "mail from before the sandbox went down"; return 1; }
+  rm -rf "$T"
+}
+
 test_sandbox_relay_down_delivers_an_older_id_appended_after_a_newer_one() {
   _sbx || return 1
   local id root now
   id="$(_new --agent w1 --mail-to boss)" || return 1
   root="$T/fake/fake-$id/root/cel"
   mkdir -p "$T/inbox"
+  # The sandbox was recorded a minute ago, so both ids below are its own.
+  jq -c '.created_at -= 60' "$SB/receipts/$id.json" >"$T/r" && mv "$T/r" "$SB/receipts/$id.json"
   now="$(date +%s%N)"
   _life
   # A bash writer took its id before the lock, or the clock stepped back:

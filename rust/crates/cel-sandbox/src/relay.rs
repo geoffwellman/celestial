@@ -324,6 +324,14 @@ fn next_down(cur: u128, newest: u128, now_ns: u128) -> u128 {
     cur.max(newest.min(now_ns.saturating_sub(LAG_NS)))
 }
 
+/// The lowest id a pass looks at, exclusive: WINDOW_NS behind the cursor,
+/// but never before the second the sandbox was recorded - mail sent before
+/// it existed is not its own.
+fn down_floor(cur: u128, created_at: u64) -> u128 {
+    cur.saturating_sub(WINDOW_NS)
+        .max(u128::from(created_at) * 1_000_000_000)
+}
+
 /// May a sandbox send this? Its kind is an ordinary one and its recipient
 /// is on the receipt's list (its product's orchestrator, its team).
 pub fn up_allowed(r: &Receipt, to: &str, kind: &str) -> bool {
@@ -356,7 +364,7 @@ pub async fn pass(p: &Any, r: &Receipt, pid: &str) -> Result<Moved> {
         .map_err(|e| Error(e.to_string()))??;
     let mine = format!("{}/", r.id);
     let cur_num = id_num(&cur.down);
-    let floor = cur_num.map(|c| c.saturating_sub(WINDOW_NS));
+    let floor = cur_num.map(|c| down_floor(c, r.created_at));
     let fresh = |id: &str| match (id_num(id), floor) {
         (Some(n), Some(f)) => n > f,
         _ => after(&Value::str(id), &cur.down),
@@ -404,7 +412,7 @@ pub async fn pass(p: &Any, r: &Receipt, pid: &str) -> Result<Moved> {
         }
     }
     if let Some(c) = id_num(&cur.down) {
-        let f = c.saturating_sub(WINDOW_NS);
+        let f = down_floor(c, r.created_at);
         cur.down_seen.retain(|id| id_num(id).is_none_or(|n| n > f));
     }
     save_cursors(&r.id, &cur)?;
@@ -696,6 +704,18 @@ mod tests {
             Some(1_700_000_000_123_456_789)
         );
         assert_eq!(id_num("../x"), None);
+    }
+
+    #[test]
+    fn the_down_window_never_reaches_before_the_sandbox() {
+        let made = 1_700_000_000u64;
+        let made_ns = u128::from(made) * 1_000_000_000;
+        // a new sandbox: the window stops at its creation, not 60 s before
+        assert_eq!(down_floor(made_ns, made), made_ns);
+        assert_eq!(down_floor(made_ns + 5, made), made_ns);
+        // later on, the window is the full WINDOW_NS behind the cursor
+        let later = made_ns + 2 * WINDOW_NS;
+        assert_eq!(down_floor(later, made), later - WINDOW_NS);
     }
 
     #[test]

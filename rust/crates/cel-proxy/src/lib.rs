@@ -11,9 +11,10 @@
 //!   read: `Authorization: Bearer <token>`, whose sha256 names one receipt
 //!   (compared in constant time). Only a model API endpoint (POST to
 //!   [`ENDPOINTS`]) is forwarded.
-//! * The body is then read (at most 8 MiB, within 30 s), parsed and
+//! * The body is then read (at most 6 MiB, within 30 s), parsed and
 //!   re-serialised, so the gateway sees exactly the request that was judged.
-//!   Memory is bounded: at most MAX_CONNS connections hold a body each, and
+//!   Memory is bounded: at most MAX_CONNS connections hold a body each (two
+//!   copies while it is collected), and
 //!   only PARSE_SLOTS parse one at a time (see `fits_memory_max`).
 //!   Under the receipt's lock: the sandbox must be running, the token
 //!   unexpired, the model on the allowlist, the request cap not reached, and
@@ -56,7 +57,7 @@ pub const UNIT: &str = "cel-sandbox-proxy";
 /// The largest request body the proxy reads (it must read it to see the model).
 const MAX_BODY: usize = 6 << 20;
 /// Connections served at once; more wait for a slot.
-const MAX_CONNS: usize = 12;
+const MAX_CONNS: usize = 8;
 /// Requests one sandbox has in flight at once; past it, 429. Taken after the
 /// token is known, so one sandbox cannot hold every connection slot.
 const SANDBOX_CONNS: usize = 4;
@@ -96,20 +97,22 @@ pub const QUERY_KEYS: &[&str] = &["beta", "api-version"];
 
 /// THE MEMORY BOUND, worst case at once, kept under three quarters of the
 /// unit's MemoryMax (the rest is margin):
-/// * each of MAX_CONNS connections holds at most: its request body
-///   (MAX_BODY; after parsing only the re-encoding, no larger, is kept), its
-///   usage scanner (a line up to LINE_MAX, and the copy scanned: 2 x
-///   LINE_MAX), and the response frames queued for its caller (CHAN_FRAMES
-///   frames of at most FRAME_MAX, the upstream read buffer);
-/// * PARSE_SLOTS bodies being parsed, each taking up to four times its size
-///   for a moment (the bytes, the parsed value at about twice, the
-///   re-encoding);
+/// * each of MAX_CONNS connections holds at most: its request body twice
+///   (2 x MAX_BODY: `Limited::collect().to_bytes()` holds the collected
+///   chunks and the joined copy for a moment; after parsing only the
+///   re-encoding, no larger, is kept), its usage scanner (a line up to
+///   LINE_MAX, and the copy scanned: 2 x LINE_MAX), and the response frames
+///   queued for its caller (CHAN_FRAMES frames of at most FRAME_MAX, the
+///   upstream read buffer);
+/// * PARSE_SLOTS bodies being parsed, each taking up to three times its size
+///   more for a moment (the parsed value at about twice, the re-encoding;
+///   the bytes are already counted above);
 /// * 32 MiB for the runtime, buffers, receipts and audit writes.
 ///
-/// 12 x (6 + 2 + 1) + 2 x 4 x 6 + 32 = 188 MiB, under 192 MiB (75% of 256).
+/// 8 x (12 + 2 + 1) + 2 x 3 x 6 + 32 = 188 MiB, under 192 MiB (75% of 256).
 pub const fn fits_memory_max() -> bool {
-    MAX_CONNS * (MAX_BODY + 2 * LINE_MAX + CHAN_FRAMES * FRAME_MAX)
-        + PARSE_SLOTS * 4 * MAX_BODY
+    MAX_CONNS * (2 * MAX_BODY + 2 * LINE_MAX + CHAN_FRAMES * FRAME_MAX)
+        + PARSE_SLOTS * 3 * MAX_BODY
         + (32 << 20)
         <= MEMORY_MAX / 4 * 3
 }
