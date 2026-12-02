@@ -133,6 +133,10 @@ pub struct Receipt {
     /// orchestrator and its team. The relay refuses any other recipient.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub mail_to: Vec<String>,
+    /// The branch an agent sandbox works on (`create --branch`): what
+    /// `collect` takes out of it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub branch: Option<String>,
 }
 
 #[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq)]
@@ -323,6 +327,7 @@ pub(crate) mod tests {
             agent: None,
             session: None,
             mail_to: Vec::new(),
+            branch: None,
         }
     }
 

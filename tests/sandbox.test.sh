@@ -736,6 +736,8 @@ test_sandbox_collect_pushes_the_checked_branch_and_opens_its_pr_with_the_hosts_t
   mkdir -p "$ws/repos"
   printf 'name: forgetest\nrepos:\n  - name: widget\n    url: git@github.com:acme/widget.git\n' >"$ws/workspace.yaml"
   _repo "$ws/repos/widget" || return 1
+  # (a hardened host refuses bare repos it was not told about)
+  export GIT_CONFIG_COUNT=1 GIT_CONFIG_KEY_0=safe.bareRepository GIT_CONFIG_VALUE_0=all
   git init -q --bare "$T/origin.git" && git -C "$ws/repos/widget" remote add origin "$T/origin.git" \
     && git -C "$ws/repos/widget" push -q origin main || return 1
   # The forge: gh, recorded.
@@ -770,6 +772,12 @@ SH
   assert_eq "$(jq -r '.pr.number' <<<"$out")" 12 || return 1
   grep -q '^pr create --repo acme/widget --head docs-fix --base main --title Docs fix --body-file ' "$T/gh.log" \
     || { echo "gh was not asked for the PR:"; cat "$T/gh.log"; return 1; }
-  unset CEL_FORGE_GH
+  # The branch is the receipt's: a sandbox made for one branch gives no other.
+  local id2; id2="$(_new --agent w9 --branch docs-fix)" || return 1
+  _cel sandbox put "$id2" "$T/b.bundle" /cel/out/branch.bundle >/dev/null || return 1
+  rc=0; out="$(_cel sandbox collect "$id2" --repo "$ws/repos/widget" --branch other --base main --allow 'docs/**' 2>&1)" || rc=$?
+  assert_eq "$rc" 1 || return 1
+  assert_contains "$out" "works on docs-fix, not other" || return 1
+  unset CEL_FORGE_GH GIT_CONFIG_COUNT GIT_CONFIG_KEY_0 GIT_CONFIG_VALUE_0
   rm -rf "$T"
 }

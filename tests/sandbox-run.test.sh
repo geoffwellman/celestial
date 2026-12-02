@@ -168,3 +168,42 @@ test_sandbox_run_refuses_what_a_sandbox_agent_cannot_be() {
   assert_eq "$(_sbx_count)" 0 || { _srun_down; return 1; }
   _srun_down
 }
+
+test_sandbox_run_refuses_a_host_file_the_launch_did_not_write() {
+  _srun_setup || return 1
+  local out rc=0
+  printf '{"secret":"host"}\n' >"$RT/mcp.json"
+  out="$(cd "$RT/ws" && _run_sandbox_up fake widget-orch alpha widget-orch "$RT/ws/repos/widget" omp solo m1 10 10 10 widget-orch \
+    "$RT/ws/.cel/role-x.md" --mcp-config "$RT/mcp.json" 2>&1)" || rc=$?
+  assert_eq "$rc" 1 || { _srun_down; return 1; }
+  assert_contains "$out" "name a host file, $RT/mcp.json" || { _srun_down; return 1; }
+  rc=0; out="$(cd "$RT/ws" && _run_sandbox_up fake widget-orch alpha widget-orch "$RT/ws/repos/widget" omp solo m1 10 10 10 widget-orch \
+    "" "--settings=$RT/mcp.json" 2>&1)" || rc=$?
+  assert_eq "$rc" 1 || { _srun_down; return 1; }
+  assert_eq "$(_sbx_count)" 0 || { echo "a sandbox was made anyway"; _srun_down; return 1; }
+  _srun_down
+}
+
+test_sandbox_run_two_at_once_make_one_sandbox() {
+  _srun_setup || return 1
+  ( _srun >"$RT/one.out" ) & local a=$!
+  ( _srun >"$RT/two.out" ) & local b=$!
+  wait "$a" || true; wait "$b" || true
+  assert_eq "$(_sbx_count)" 1 || { cat "$RT/one.out" "$RT/two.out"; _srun_down; return 1; }
+  _srun_down
+}
+
+test_sandbox_run_reconnect_puts_the_current_cel_agent_back() {
+  _srun_setup || return 1
+  local out id rec
+  out="$(_srun)" || { echo "$out"; _srun_down; return 1; }
+  id="$("$CEL_ROOT/bin/cel" sandbox list | jq -r '.[0].id')"
+  rec="$CEL_REX_STATE/widget-orch.json"
+  kill "$(jq -r .pid "$rec")"
+  _until "! _rex_live '$rec'" || { _srun_down; return 1; }
+  printf '#!/bin/sh\necho stale\n' >"$RT/fake/fake-$id/root/cel/bin/cel"
+  out="$(_srun)" || { echo "$out"; _srun_down; return 1; }
+  cmp -s "$RT/fake/fake-$id/root/cel/bin/cel" "$XDG_DATA_HOME/cel/bin/current/cel-agent" \
+    || { echo "the stale cel-agent stayed"; _srun_down; return 1; }
+  _srun_down
+}

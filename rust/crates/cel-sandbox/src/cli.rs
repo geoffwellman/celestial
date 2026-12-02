@@ -227,6 +227,7 @@ struct NewBox {
     token: Option<String>,
     agent: Option<String>,
     mail_to: Vec<String>,
+    branch: Option<String>,
 }
 
 fn new_box(a: &Args, purpose: &str, owner: &str) -> Result<NewBox> {
@@ -302,6 +303,7 @@ fn new_box(a: &Args, purpose: &str, owner: &str) -> Result<NewBox> {
         token,
         agent,
         mail_to,
+        branch: a.one("branch").map(String::from),
     })
 }
 
@@ -338,6 +340,7 @@ async fn make(nb: NewBox) -> Result<(Receipt, Any, Option<String>)> {
         agent: nb.agent.clone(),
         session: None,
         mail_to: nb.mail_to.clone(),
+        branch: nb.branch.clone(),
     };
     receipt::create(&r)?;
     let env = match &nb.agent {
@@ -398,6 +401,7 @@ async fn create(a: &Args) -> Out {
         "token-ttl",
         "agent",
         "mail-to",
+        "branch",
     ])?;
     let nb = new_box(a, a.one("purpose").unwrap_or("agent"), a.need("owner")?)?;
     let (r, p, token) = make(nb).await?;
@@ -847,8 +851,17 @@ async fn collect(a: &Args) -> Out {
     std::fs::create_dir_all(&dir)?;
     let f = dir.join(format!("{}.bundle", r.id));
     std::fs::write(&f, &data)?;
+    // The branch is the receipt's when it names one; --branch must then agree.
+    let branch = match (&r.branch, a.one("branch")) {
+        (Some(b), Some(asked)) if b != asked => {
+            bail!("sandbox {} works on {b}, not {asked}", r.id)
+        }
+        (Some(b), _) => b.clone(),
+        (None, Some(asked)) => asked.to_string(),
+        (None, None) => bail!("--branch is required: sandbox {} names no branch", r.id),
+    };
     let rules = bundle::Rules {
-        branch: a.need("branch")?.to_string(),
+        branch,
         base: a.need("base")?.to_string(),
         allow,
         allow_modes,
@@ -939,7 +952,7 @@ fn open_pr(a: &Args, r: &Receipt, repo: &Path, acc: &bundle::Accepted) -> Result
             .collect::<Vec<_>>()
             .join(" ");
         bail!(
-            "{} was pushed, but cel forge pr create failed: {why}",
+            "{} was pushed, but cel forge pr create failed: {why} - run the same collect again: it is idempotent (the branch only moves forward and the push changes nothing)",
             acc.branch
         );
     }

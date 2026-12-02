@@ -552,10 +552,19 @@ impl Provider for LocalDocker {
         };
         let (mut rd, mut wr) = tokio::io::split(TokioIo::new(up));
         let raw = crate::tty::raw();
+        // What the sandbox's program writes is sanitised before this
+        // terminal sees it (crate::tty::Sanitize).
         let out = async {
+            use tokio::io::AsyncReadExt;
             let mut so = tokio::io::stdout();
-            let _ = tokio::io::copy(&mut rd, &mut so).await;
-            let _ = so.flush().await;
+            let mut clean = crate::tty::Sanitize::default();
+            let mut buf = vec![0u8; 16 << 10];
+            while let Ok(n) = rd.read(&mut buf).await {
+                if n == 0 || so.write_all(&clean.feed(&buf[..n])).await.is_err() {
+                    break;
+                }
+                let _ = so.flush().await;
+            }
         };
         // stdin running dry ends nothing: the stream is left open (Docker
         // ends a terminal whose client half-closes it) until the program ends.
