@@ -97,7 +97,7 @@ The four timers keep their names and schedules; only what their services run cha
 
 Each drop-in also sets `CEL_ROOT` to the live checkout, `TimeoutStartSec=2460`, `KillMode=control-group`, `SuccessExitStatus=75`, `UMask=0077` and PATH. Nothing is started, stopped, enabled or disabled; the next tick runs the new command. A box without the units, or without a built runtime, is left alone. The writer refuses, changing nothing, while a pass holds the controller lock, when a `50-headroom.conf` is not one it (or the retired Python installer) wrote, or when a later local or manager-loaded drop-in sets `ExecStart`. A failed write or `daemon-reload` restores every replaced drop-in, modes included, and reloads again; if that rollback fails it names the backup folder and the timers should be stopped until restored.
 
-Rollback to the Python controller: remove the four `50-headroom.conf` drop-ins and daemon-reload (the standalone scripts return), or restore the old ones. A runtime rolled back to a commit before `~/.local/share/cel/bin/current/cel disk` existed cannot run the timers; rerun `cel setup` after rolling forward.
+`cel update` runs the same writer after every runtime switch, `--rollback` included. When `current` is a runtime from without the `disk` job, the drop-ins point back at the Python controller's installed wrapper (`~/.local/bin/cel-disk-headroom`, outside the checkout, so it survives this change); without that wrapper they are left as they were, with a warning. A refused switch leaves every drop-in running what it ran before and prints how to finish (`cel setup`).
 
 ## Configuration and the approved runtime packet
 

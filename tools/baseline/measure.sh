@@ -48,7 +48,7 @@ COMPONENTS = {
     "gc": (["/cel-gc"], r"(^|/)cel gc( |$)", ["lib/gc.sh", "lib/orphans.sh"]),
     "inbox_watchers": ([], r"(^|/)cel inbox (watch|wait)( |$)", ["lib/inbox.sh", "lib/inbox-migrate.sh"]),
     "idle_mail_checker": ([], r"claude-idle-mail", ["tools/hooks/claude-session.sh"]),
-    "disk_controller": (["/cel-disk-"], r"disk-headroom/controller\.py", ["tools/disk-headroom/"]),
+    "disk_controller": (["/cel-disk-"], r"disk-headroom/controller\.py|(^|/)cel disk( |$)", ["tools/disk-headroom/", "rust/crates/cel-disk/"]),
     "sandbox_units": (["/cel-sandbox"], r"(^|/)cel(-agent)? sandbox( |$)", ["rust/crates/cel-sandbox/"]),
 }
 LANG_WORDS = re.compile(r"quot|word.?split|pipefail|set -e|subshell|\bIFS\b|unbound|glob|sigpipe|exit code|\btrap\b|descriptor|\bfd\b|race|flock|escap|hang|leak|zombie|orphan process|timeout", re.I)

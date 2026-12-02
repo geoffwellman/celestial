@@ -47,6 +47,7 @@ _update_runtime() { # <previous commit>
          setup_sandbox_units
          rt_restart_units
          boxguard_wd_update_note "$(rt_bin_dir)/cel-watchdog"
+         _update_disk_units
          return 0
        } ;;
   esac
@@ -55,10 +56,21 @@ _update_runtime() { # <previous commit>
   return 1
 }
 
+# THE DISK TIMERS FOLLOW `current` (docs/disk-headroom.md): after every
+# switch, their drop-ins point at `cel disk <mode>`, or back at the installed
+# Python controller when `current` predates `cel disk` (a rollback). A
+# refusal leaves the drop-ins as they were - each still runs something - and
+# says how to finish.
+_update_disk_units() {
+  install_disk_units \
+    || c_warn "the disk timers were not switched (see above); they keep running their current command - finish later with: cel setup"
+  return 0
+}
+
 # A current checkout whose runtime is missing or stale (a fresh box, or the
 # update that first brought rust/ ran the previous code) is brought up to it.
 _update_runtime_current() {
-  rt_ensure && { setup_sandbox_units; boxguard_wd_update_note "$(rt_bin_dir)/cel-watchdog"; return 0; }
+  rt_ensure && { setup_sandbox_units; boxguard_wd_update_note "$(rt_bin_dir)/cel-watchdog"; _update_disk_units; return 0; }
   c_err "the runtime for $(git -C "$CEL_ROOT" rev-parse --short HEAD) did not build - see above; ported commands refuse until it does"
   return 1
 }

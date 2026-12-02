@@ -606,6 +606,30 @@ disk_unit_dropin() { # <mode> -> the drop-in text
     "Environment=\"PATH=$(_disk_unit_escape "$HOME/.local/bin:$CEL_ROOT/bin:$HOME/.local/share/mise/shims:/usr/local/bin:/usr/bin:/bin")\""
 }
 
+# The Python controller's installed wrapper (outside the checkout, left by
+# the retired installer) and its verb per mode: where the timers point when
+# `current` is a runtime from before `cel disk` (a rollback).
+DISK_PY_WRAPPER_REL=.local/bin/cel-disk-headroom
+_disk_py_verb() { # <mode>
+  case "$1" in
+    monitor) printf 'run' ;;
+    release-drain) printf 'handler release-drain' ;;
+    drain) printf 'handler ordinary-drain' ;;
+    retire) printf 'handler preservation-retire' ;;
+  esac
+}
+
+disk_unit_dropin_python() { # <mode> -> the drop-in the retired installer wrote
+  printf '%s\n' "$DISK_DROPIN_LEGACY" \
+    '[Unit]' 'Description=Celestial serialized disk headroom maintenance' \
+    '[Service]' 'ExecStart=' "ExecStart=\"$(_disk_unit_escape "$HOME/$DISK_PY_WRAPPER_REL")\" $(_disk_py_verb "$1")" \
+    'TimeoutStartSec=2460' 'KillMode=control-group' 'SuccessExitStatus=75' 'UMask=0077' \
+    "Environment=\"PATH=$(_disk_unit_escape "$HOME/.local/bin:$CEL_ROOT/bin:$HOME/.local/share/mise/shims:/usr/local/bin:/usr/bin:/bin")\""
+}
+
+# Does the runtime at <bin> have `cel disk`? A runtime from before it does not.
+_disk_runtime_has_disk() { "$1" disk 2>&1 | grep -q '^usage: cel disk'; }
+
 _disk_dropin_ours() { # <file>
   local first
   IFS= read -r first < "$1" || return 1
@@ -630,9 +654,19 @@ install_disk_units() {
     [ -f "$dir/${pair%%:*}.service" ] && found+=("$pair")
   done
   [ "${#found[@]}" -gt 0 ] || return 0
+  local text=disk_unit_dropin
   if [ ! -x "$bin" ]; then
     c_warn "disk timers keep their command: the runtime is not built yet ($bin)"
     return 0
+  fi
+  if ! _disk_runtime_has_disk "$bin"; then
+    # A rollback to a runtime from before `cel disk`: back to the Python
+    # controller's installed wrapper, when the box still has it.
+    if [ ! -x "$HOME/$DISK_PY_WRAPPER_REL" ]; then
+      c_warn "the runtime at $bin has no cel disk and no Python controller is installed: disk timers keep their command"
+      return 0
+    fi
+    text=disk_unit_dropin_python
   fi
   mkdir -p "$state" || return 1
   (
@@ -640,12 +674,12 @@ install_disk_units() {
       c_err "a disk pass is running: the disk timers keep their command until the next cel setup"
       exit 1
     fi
-    _disk_units_apply "$dir" "${found[@]}"
+    _disk_units_apply "$dir" "$text" "${found[@]}"
   ) 9>>"$state/lock"
 }
 
-_disk_units_apply() { # <unit dir> <unit:mode>...
-  local dir="$1"; shift
+_disk_units_apply() { # <unit dir> <text function> <unit:mode>...
+  local dir="$1" text="$2"; shift 2
   local pair unit file later i backup reload=0 failure=""
   local -a files=() texts=() changed=()
   for pair; do
@@ -664,7 +698,7 @@ _disk_units_apply() { # <unit dir> <unit:mode>...
         return 1
       fi
     done
-    files+=("$file"); texts+=("$(disk_unit_dropin "${pair#*:}")")
+    files+=("$file"); texts+=("$("$text" "${pair#*:}")")
   done
   backup="$(mktemp -d)" || return 1
   for i in "${!files[@]}"; do
@@ -685,7 +719,7 @@ _disk_units_apply() { # <unit dir> <unit:mode>...
   fi
   if [ -z "$failure" ]; then
     rm -rf "$backup"
-    [ "$reload" = 1 ] && c_ok "disk timers run cel disk <mode> ($dir/*.service.d/$DISK_DROPIN)"
+    [ "$reload" = 1 ] && c_ok "disk timers run $([ "$text" = disk_unit_dropin ] && echo 'cel disk <mode>' || echo 'the Python controller') ($dir/*.service.d/$DISK_DROPIN)"
     return 0
   fi
   local restored=1

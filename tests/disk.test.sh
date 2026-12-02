@@ -110,7 +110,9 @@ _du_setup() {
   T="$(mktemp -d)"
   export HOME="$T/home" CEL_SYSTEMD_DIR="$T/units" DU_LOG="$T/systemctl.log" DU_SHOW="$T/show" DU_RELOAD_FAIL="$T/reload-fail"
   mkdir -p "$HOME/.local/share/cel/bin/current" "$CEL_SYSTEMD_DIR" "$T/bin"
-  printf '#!/bin/sh\n' >"$HOME/.local/share/cel/bin/current/cel"; chmod +x "$HOME/.local/share/cel/bin/current/cel"
+  # A runtime that has `cel disk` (it prints that usage).
+  printf '#!/bin/sh\n[ "$1" = disk ] && echo "usage: cel disk <monitor|release-drain|drain|retire>" >&2\nexit 2\n' >"$HOME/.local/share/cel/bin/current/cel"
+  chmod +x "$HOME/.local/share/cel/bin/current/cel"
   cat >"$T/bin/systemctl" <<'S'
 #!/usr/bin/env bash
 printf '%s\n' "$*" >>"$DU_LOG"
@@ -284,6 +286,77 @@ test_disk_units_skip_a_box_without_the_timers_or_the_runtime() {
   local out
   out="$(install_disk_units 2>&1)"
   assert_contains "$out" "runtime"
+  _du_unchanged
+  rm -rf "$T"
+}
+
+# The command a service's drop-in runs: ExecStart's executable, %h expanded.
+_du_target() { sed -n 's/^ExecStart=\(.\+\)$/\1/p' "$(_du_dropin "$1")" | sed 's/^"\([^"]*\)".*/\1/; s/ .*//; s|^%h|'"$HOME"'|'; }
+
+test_cel_update_moves_python_dropins_to_cel_disk_and_the_target_runs() {
+  local real; real="$(_disk_bin)"
+  _du_setup; _du_python_dropins
+  ln -sfn "$real" "$HOME/.local/share/cel/bin/current/cel"
+  source "$CEL_ROOT/lib/update.sh"
+  rt_build() { return 0; }; rt_install() { return 0; }; rt_restart_units() { :; }
+  _update_runtime "$(git -C "$CEL_ROOT" rev-parse HEAD)" >/dev/null
+  local pair u target rc out
+  for pair in $DU_UNITS; do
+    u="${pair%%:*}"
+    grep -qx "ExecStart=%h/.local/share/cel/bin/current/cel disk ${pair#*:}" "$(_du_dropin "$u")"
+    target="$(_du_target "$u")"
+    [ -x "$target" ] || { echo "$u runs a missing $target"; return 1; }
+  done
+  # What a timer tick starts: the real runtime's `cel disk`, here failing
+  # closed only because this private HOME has no configuration.
+  rc=0; out="$(HOME="$HOME" "$(_du_target cel-disk-monitor)" disk monitor 2>&1)" || rc=$?
+  assert_eq "$rc" 1
+  assert_contains "$out" "disk headroom FAILED CLOSED"
+  rm -rf "$T"
+}
+
+test_rollback_to_a_runtime_without_cel_disk_points_the_timers_back_at_python() {
+  _du_setup
+  install_disk_units >/dev/null
+  printf '#!/bin/sh\necho "usage: cel version [--json]" >&2\nexit 2\n' >"$HOME/.local/share/cel/bin/current/cel"
+  mkdir -p "$HOME/.local/bin"
+  printf '#!/bin/sh\n' >"$HOME/.local/bin/cel-disk-headroom"; chmod +x "$HOME/.local/bin/cel-disk-headroom"
+  source "$CEL_ROOT/lib/update.sh"
+  rt_ensure() { return 0; }
+  _update_runtime_current >/dev/null
+  grep -qxF "ExecStart=\"$HOME/.local/bin/cel-disk-headroom\" handler ordinary-drain" "$(_du_dropin cel-disk-drain)"
+  grep -qxF "ExecStart=\"$HOME/.local/bin/cel-disk-headroom\" run" "$(_du_dropin cel-disk-monitor)"
+  local pair
+  for pair in $DU_UNITS; do [ -x "$(_du_target "${pair%%:*}")" ]; done
+  # Forward again: back to cel disk.
+  printf '#!/bin/sh\n[ "$1" = disk ] && echo "usage: cel disk <monitor|release-drain|drain|retire>" >&2\nexit 2\n' >"$HOME/.local/share/cel/bin/current/cel"
+  _update_runtime_current >/dev/null
+  grep -qx 'ExecStart=%h/.local/share/cel/bin/current/cel disk drain' "$(_du_dropin cel-disk-drain)"
+  rm -rf "$T"
+}
+
+test_rollback_without_cel_disk_or_python_keeps_the_dropins_and_says_so() {
+  _du_setup
+  install_disk_units >/dev/null
+  _du_snap
+  printf '#!/bin/sh\nexit 2\n' >"$HOME/.local/share/cel/bin/current/cel"
+  local out; out="$(install_disk_units 2>&1)"
+  assert_contains "$out" "no cel disk"
+  _du_unchanged
+  rm -rf "$T"
+}
+
+test_cel_update_says_how_to_finish_when_the_switch_is_refused() {
+  _du_setup; _du_python_dropins
+  mkdir -p "$HOME/.local/state/cel-disk-headroom"
+  exec 9>"$HOME/.local/state/cel-disk-headroom/lock"; flock -n 9
+  source "$CEL_ROOT/lib/update.sh"
+  rt_build() { return 0; }; rt_install() { return 0; }; rt_restart_units() { :; }
+  local out rc=0
+  out="$(_update_runtime "$(git -C "$CEL_ROOT" rev-parse HEAD)" 2>&1)" || rc=$?
+  exec 9>&-
+  assert_eq "$rc" 0
+  assert_contains "$out" "finish later with: cel setup"
   _du_unchanged
   rm -rf "$T"
 }
