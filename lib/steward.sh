@@ -394,10 +394,9 @@ _steward_unread_actionable_all() { # <ws> <file> <who...>
 # earlier open one with the same key, with a resolution line naming its
 # replacement so nothing vanishes unexplained.
 _steward_remind() { # <ws> <who> <fp> <kind> <message>
-  local ws="$1" who="$2" fp="$3" kind="$4" msg="$5" f new prev id legacy=""
+  local ws="$1" who="$2" fp="$3" kind="$4" msg="$5" f legacy=""
   f="$(_inbox_file "$ws")"
   mkdir -p "$(dirname "$f")"
-  new="$(date +%s%N)"
   # Legacy reminders carry no fp, so they are recognised by their sentence -
   # otherwise the first reminder after an upgrade would leave every old one
   # open beside it.
@@ -405,22 +404,30 @@ _steward_remind() { # <ws> <who> <fp> <kind> <message>
     remind-open)   legacy="UNRESOLVED decision" ;;
     remind-unread) legacy="in your celestial inbox" ;;
   esac
+  # THE LOOKUP AND THE WRITES HOLD ONE MAILBOX LOCK, the one every sender
+  # takes (bash or the Rust `cel inbox send --fp`), so nothing can open a
+  # second item with this key between finding the old ones and replacing them.
+  _inbox_with_lock "$f" _steward_remind_locked "$f" "$who" "$fp" "$kind" "$msg" "$legacy"
+}
+_steward_remind_locked() { # <file> <who> <fp> <kind> <message> <legacy>  - under _inbox_with_lock
+  local f="$1" who="$2" fp="$3" kind="$4" msg="$5" legacy="$6" new prev id
+  new="$(date +%s%N)"
   prev="$(jq -r -s --arg fp "$fp" --arg to "$who" --arg legacy "$legacy" '
     ([.[] | select(.kind == "resolution") | .ref]) as $done
     | .[] | select(.from == "steward" and .to == $to and .kind != "resolution" and .kind != "update")
     | select((.fp // "") == $fp
              or ((.fp // "") == "" and $legacy != "" and ((.message // "") | contains($legacy))))
     | select([.id] | inside($done) | not) | .id' "$f" 2>/dev/null || true)"
-  # RESOLUTIONS FIRST. Interrupted between the two writes, this order leaves
-  # at most the new reminder missing - never two live ones - and a failed
+  # RESOLUTIONS FIRST. Interrupted between the writes, this order leaves at
+  # most the new reminder missing - never two live ones - and a failed
   # resolution fails the call rather than posting a duplicate beside it.
   for id in $prev; do
-    _inbox_append "$f" "$(jq -nc --arg id "$(date +%s%N)" --arg ts "$(date -Is)" --arg ref "$id" \
+    _inbox_write_line "$(jq -nc --arg id "$(date +%s%N)" --arg ts "$(date -Is)" --arg ref "$id" \
       --arg to "$who" --arg new "$new" \
       '{id: $id, ts: $ts, kind: "resolution", ref: $ref, by: "steward", to: $to, message: ("superseded by " + $new)}')" \
       || return 1
   done
-  _inbox_append "$f" "$(jq -nc --arg id "$new" --arg ts "$(date -Is)" --arg to "$who" \
+  _inbox_write_line "$(jq -nc --arg id "$new" --arg ts "$(date -Is)" --arg to "$who" \
     --arg kind "$kind" --arg msg "$msg" --arg fp "$fp" \
     '{id: $id, ts: $ts, to: $to, from: "steward", kind: $kind, message: $msg, fp: $fp}')" || return 1
   return 0
@@ -1251,27 +1258,34 @@ _steward_ready_ticket_lane_repo() { # <wsdir> <ticket-id> -> the lane-owned repo
 # here, as _steward_remind supersedes its legacy reminders. One `cleared:`
 # line to root, and only when something was taken down.
 _steward_ready_clear() { # <ws> <ticket-id> <message>
-  local ws="$1" id="$2" f items n=0 iid ito
+  local ws="$1" id="$2" f n=0
   f="$(_inbox_file "$ws")"
   [ -f "$f" ] || return 0
+  # Found and resolved under one mailbox lock, so a send racing it cannot be
+  # resolved unseen or leave one open beside it.
+  n="$(_inbox_with_lock "$f" _steward_ready_clear_locked "$f" "$id" "$3")" || return 0
+  [ "${n:-0}" -gt 0 ] || return 0
+  cmd_inbox send root "cleared: $3" --from steward --workspace "$ws" --kind status \
+    >/dev/null 2>&1 || true
+  c_ok "$ws: cleared - $3"
+}
+_steward_ready_clear_locked() { # <file> <ticket-id> <message> -> how many  - under _inbox_with_lock
+  local f="$1" id="$2" items n=0 iid ito
   items="$(jq -r -s --arg fp "ready-$id" --arg p "steward: $id is in '" '
     ([.[] | select(.kind == "resolution") | .ref]) as $done
     | .[] | select(.from == "steward" and .kind != "resolution" and .kind != "update")
     | select((.fp // "") == $fp
              or ((.fp // "") == "" and .kind == "status" and ((.message // "") | startswith($p))))
     | select([.id] | inside($done) | not)
-    | "\(.id)\t\(.to // "")"' "$f" 2>/dev/null)" || return 0
+    | "\(.id)\t\(.to // "")"' "$f" 2>/dev/null)" || { printf 0; return 0; }
   while IFS=$'\t' read -r iid ito; do
     [ -n "$iid" ] || continue
-    _inbox_append "$f" "$(jq -nc --arg id "$(date +%s%N)" --arg ts "$(date -Is)" --arg ref "$iid" \
+    _inbox_write_line "$(jq -nc --arg id "$(date +%s%N)" --arg ts "$(date -Is)" --arg ref "$iid" \
       --arg to "$ito" --arg msg "$3" \
       '{id: $id, ts: $ts, kind: "resolution", ref: $ref, by: "steward", to: $to, message: $msg}')" \
       && n=$((n + 1))
   done <<< "$items"
-  [ "$n" -gt 0 ] || return 0
-  cmd_inbox send root "cleared: $3" --from steward --workspace "$ws" --kind status \
-    >/dev/null 2>&1 || true
-  c_ok "$ws: cleared - $3"
+  printf '%s' "$n"
 }
 
 _steward_ready_ticket_dest() { # <resolved-product> <agents-json>

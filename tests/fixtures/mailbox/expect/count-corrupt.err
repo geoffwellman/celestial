@@ -1,0 +1,1 @@
+  [31m✗[0m inbox: @INBOX@/demo.jsonl is corrupt (jq: parse error: Expected separator between values at line 7, column 1) - its mail is unknown, not empty; nothing was marked read

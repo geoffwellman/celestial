@@ -731,7 +731,58 @@ _doctor_suite_lock_path() {
 
 # THE BOX'S EXEC RATE, COUNTED. Leaked `cel inbox watch` processes and the
 # fork rate they drive stay invisible until something counts them.
-_doctor_watch_count() { pgrep -cf 'cel inbox watch' 2>/dev/null || printf 0; }
+#
+# ONE WATCHER PER PARENT. `pgrep -cf 'cel inbox watch'` counted processes, and
+# a bash watcher's pipeline subshells carry its argv, so one watcher counted
+# two or three times. A watcher is any argv with the words `inbox watch`,
+# whatever argv[0] is - bash (`bash <root>/bin/cel inbox watch …`) or Rust
+# (`<bin dir>/cel inbox watch …`, one process) - counted once per distinct
+# parent: its `--parent N`, or its real parent when it names none, where a
+# process whose real parent is itself a watcher is that watcher's element.
+# The bash ones are counted the same way: the mixed-version window is closed
+# when none is left. One pass over /proc with builtins, no fork per pid; the
+# suite points it at a fixture tree (CEL_PROC_DIR, honoured only under
+# tests/run.sh, as lib/inbox.sh _inbox_console_live does).
+_doctor_watch_counts() { # -> "<watchers> <bash watchers>"
+  local proc=/proc d pid i w key stat comm
+  local -a a=()
+  local -A ppid_of=() key_of=() bash_of=() all=() bash_keys=()
+  if [ -n "${CEL_PROC_DIR:-}" ] && cel_under_suite; then proc="$CEL_PROC_DIR"; fi
+  for d in "$proc"/[0-9]*; do
+    a=(); { mapfile -d '' -t a <"$d/cmdline"; } 2>/dev/null || continue
+    w=-1
+    for ((i=0; i+1<${#a[@]}; i++)); do
+      if [ "${a[$i]}" = inbox ] && [ "${a[$((i+1))]}" = watch ]; then w=$i; break; fi
+    done
+    [ "$w" -ge 0 ] || continue
+    pid="${d##*/}"; stat=""
+    { IFS= read -r stat <"$d/stat"; } 2>/dev/null || continue
+    comm="${stat#*(}"; comm="${comm%) *}"
+    stat="${stat##*) }"; read -r _ "ppid_of[$pid]" _ <<<"$stat"
+    key=""
+    for ((i=w+2; i+1<${#a[@]}; i++)); do
+      [ "${a[$i]}" = --parent ] && key="${a[$((i+1))]}"
+    done
+    key_of[$pid]="$key"
+    case "${a[0]##*/}" in bash|sh) bash_of[$pid]=1 ;; esac
+    [ "$comm" = bash ] && bash_of[$pid]=1
+    if [ "$w" -ge 2 ] && [ "${a[$((w-1))]%/bin/cel}" != "${a[$((w-1))]}" ]; then
+      for ((i=0; i<w-1; i++)); do
+        case "${a[$i]##*/}" in bash|sh) bash_of[$pid]=1 ;; esac
+      done
+    fi
+  done
+  for pid in "${!key_of[@]}"; do
+    key="${key_of[$pid]}"
+    if [ -z "$key" ]; then
+      key="${ppid_of[$pid]:-0}"
+      [ -z "${key_of[$key]+x}" ] || continue
+    fi
+    all[$key]=1
+    [ -z "${bash_of[$pid]:-}" ] || bash_keys[$key]=1
+  done
+  printf '%s %s' "${#all[@]}" "${#bash_keys[@]}"
+}
 _doctor_fork_rate() { # processes created per second over a short sample
   local a b s="${CEL_DOCTOR_FORK_SECS:-2}"
   # The sample length is also the divisor: a whole number of seconds or the default.
@@ -743,10 +794,11 @@ _doctor_fork_rate() { # processes created per second over a short sample
   b="$(awk '/^processes/{print $2}' /proc/stat 2>/dev/null)" || { printf 0; return; }
   printf '%s' $(( (b - a) / s ))
 }
-doctor_exec_load_line() { # -> one line; 1 when over a bound
-  local w r wmax="${CEL_DOCTOR_WATCH_MAX:-60}" rmax="${CEL_DOCTOR_FORK_MAX:-200}"
-  w="$(_doctor_watch_count)"; r="$(_doctor_fork_rate)"
+doctor_exec_load_line() { # -> two lines (the load, then the bash watchers left); 1 when over a bound
+  local w b r wmax="${CEL_DOCTOR_WATCH_MAX:-60}" rmax="${CEL_DOCTOR_FORK_MAX:-200}"
+  read -r w b <<<"$(_doctor_watch_counts)"; r="$(_doctor_fork_rate)"
   printf 'inbox watchers: %s (bound %s), box fork rate: %s/sec (bound %s)\n' "$w" "$wmax" "$r" "$rmax"
+  printf 'bash watchers still running: %s\n' "$b"
   [ "$w" -le "$wmax" ] && [ "$r" -le "$rmax" ]
 }
 
@@ -1193,7 +1245,8 @@ cmd_doctor() {
   # one line only when the box-wide lock is held by something that is not
   # running tests - which blocks every gate on the box until it dies.
   local execline
-  if execline="$(doctor_exec_load_line)"; then c_ok "$execline"; else c_err "$execline"; fail=1; fi
+  if execline="$(doctor_exec_load_line)"; then c_ok "${execline%%$'\n'*}"; else c_err "${execline%%$'\n'*}"; fail=1; fi
+  c_ok "${execline#*$'\n'}"
   local lockline; lockline="$(doctor_suite_lock_line)"
   [ -z "$lockline" ] || c_warn "$lockline"
 

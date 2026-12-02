@@ -1,0 +1,312 @@
+//! Who is asking and which mailbox: the reader's identity from where it
+//! stands, the workspace, and the registry. Workspace and registry files
+//! are YAML that `lib/` reads through its JSON cache, so those answers come
+//! from the same bash helpers (a bridge), never a second YAML reader.
+
+use crate::sys;
+use cel_format::json::{self, Value};
+use std::cell::OnceCell;
+use std::path::{Path, PathBuf};
+use std::process::Stdio;
+
+pub fn env(k: &str) -> Option<String> {
+    std::env::var(k).ok().filter(|v| !v.is_empty())
+}
+
+pub fn data_home() -> String {
+    env("XDG_DATA_HOME")
+        .unwrap_or_else(|| format!("{}/.local/share", std::env::var("HOME").unwrap_or_default()))
+}
+
+/// `cel_alias_norm` (lib/common.sh): lowercase, `[a-z0-9_-]` with every
+/// other run squeezed to one dash, from the first letter on, at most 32
+/// characters, trailing dashes trimmed when shorter. Idempotent.
+pub fn alias_norm(s: &str) -> String {
+    let mut n = String::new();
+    for b in s.bytes() {
+        let c = b.to_ascii_lowercase();
+        let c = if c.is_ascii_lowercase() || c.is_ascii_digit() || c == b'_' || c == b'-' {
+            c as char
+        } else {
+            '-'
+        };
+        if c == '-' && n.ends_with('-') {
+            continue;
+        }
+        n.push(c);
+    }
+    let n = match n.find(|c: char| c.is_ascii_lowercase()) {
+        Some(i) => n[i..].to_string(),
+        None => String::new(),
+    };
+    if n.len() >= 32 {
+        // exactly 32 keeps a trailing dash: it is the alias herdr holds
+        n[..32].to_string()
+    } else {
+        n.trim_end_matches('-').to_string()
+    }
+}
+
+/// The shell's `$PWD`: the inherited one when it names this directory,
+/// else the real path.
+pub fn pwd() -> String {
+    use std::os::unix::fs::MetadataExt;
+    if let Some(p) = env("PWD") {
+        if p.starts_with('/') {
+            if let (Ok(a), Ok(b)) = (std::fs::metadata(&p), std::fs::metadata(".")) {
+                if a.dev() == b.dev() && a.ino() == b.ino() {
+                    return p;
+                }
+            }
+        }
+    }
+    std::env::current_dir()
+        .map(|p| p.to_string_lossy().into_owned())
+        .unwrap_or_default()
+}
+
+fn dirname(d: &str) -> String {
+    match d.rfind('/') {
+        Some(0) | None => "/".into(),
+        Some(i) => d[..i].to_string(),
+    }
+}
+
+/// `ws_current`: the nearest directory at or above `start` holding a
+/// workspace.yaml.
+pub fn ws_current(start: &str) -> Option<String> {
+    if !Path::new(start).is_dir() {
+        return None;
+    }
+    let mut d = start.trim_end_matches('/').to_string();
+    if d.is_empty() {
+        d = "/".into();
+    }
+    while d != "/" {
+        if Path::new(&d).join("workspace.yaml").is_file() {
+            return Some(d);
+        }
+        d = dirname(&d);
+    }
+    None
+}
+
+/// Runs `script` in bash with lib/ at hand, `$1..` = `args`; stdout with
+/// trailing newlines removed (as `$( )` does), and whether it succeeded.
+pub fn bash(script: &str, args: &[&str], quiet: bool) -> (bool, String) {
+    let root = std::env::var("CEL_ROOT").unwrap_or_default();
+    let mut c = sys::command("bash");
+    c.arg("-c")
+        .arg(format!("L={}/lib; {script}", shell_quote(&root)))
+        .arg("cel-inbox")
+        .args(args)
+        .stdin(Stdio::null());
+    if quiet {
+        c.stderr(Stdio::null());
+    }
+    match c.output() {
+        Ok(o) => {
+            let mut s = String::from_utf8_lossy(&o.stdout).into_owned();
+            while s.ends_with('\n') {
+                s.pop();
+            }
+            (o.status.success(), s)
+        }
+        Err(_) => (false, String::new()),
+    }
+}
+
+pub fn shell_quote(s: &str) -> String {
+    format!("'{}'", s.replace('\'', "'\\''"))
+}
+
+/// Everything a command asks about who and where, each found once.
+pub struct Ctx {
+    pub dir: PathBuf,
+    pub pwd: String,
+    me: OnceCell<String>,
+    registry: OnceCell<Vec<String>>,
+}
+
+impl Ctx {
+    pub fn new() -> Ctx {
+        Ctx {
+            dir: cel_format::mailbox::inbox_dir(),
+            pwd: pwd(),
+            me: OnceCell::new(),
+            registry: OnceCell::new(),
+        }
+    }
+
+    /// `_inbox_me`: CEL_INBOX_ME, the core and console roles and dirs, then
+    /// the workspace layout under the cwd, else the herdr pane's name.
+    pub fn me(&self) -> &str {
+        self.me.get_or_init(|| self.derive_me())
+    }
+
+    fn derive_me(&self) -> String {
+        if let Some(m) = env("CEL_INBOX_ME") {
+            return alias_norm(&m);
+        }
+        let p = &self.pwd;
+        match env("CEL_ROLE").as_deref() {
+            Some("core") => return "root".into(),
+            Some("console") => return "console".into(),
+            _ => {}
+        }
+        let under = |c: &str| p == c || p.starts_with(&format!("{c}/"));
+        let core = env("CEL_CORE_DIR").unwrap_or_else(|| format!("{}/cel/core", data_home()));
+        if under(&core) {
+            return "root".into();
+        }
+        let console =
+            env("CEL_CONSOLE_DIR").unwrap_or_else(|| format!("{}/cel/console", data_home()));
+        if under(&console) {
+            return "console".into();
+        }
+        let Some(d) = ws_current(p) else {
+            return pane_name();
+        };
+        for sub in ["products", "repos"] {
+            if let Some(rest) = p.strip_prefix(&format!("{d}/{sub}/")) {
+                let repo = rest.split('/').next().unwrap_or("");
+                if !repo.is_empty() {
+                    return alias_norm(&format!("{repo}-orch"));
+                }
+            }
+        }
+        "root".into()
+    }
+
+    /// `_inbox_ws`: the name given, CEL_INBOX_WS, the cwd's workspace, or
+    /// `default`. A send always has somewhere to go.
+    pub fn ws(&self, name: &str) -> String {
+        if !name.is_empty() {
+            return name.into();
+        }
+        if let Some(w) = env("CEL_INBOX_WS") {
+            return w;
+        }
+        match ws_current(&self.pwd).map(|d| ws_name(&d)) {
+            Some(n) if !n.is_empty() => n,
+            _ => "default".into(),
+        }
+    }
+
+    /// `_inbox_ws_here`: the name given or the cwd's workspace; None when
+    /// standing here names none. A read must not guess.
+    pub fn ws_here(&self, name: &str) -> Option<String> {
+        if !name.is_empty() {
+            return Some(name.into());
+        }
+        let n = ws_name(&ws_current(&self.pwd)?);
+        (!n.is_empty()).then_some(n)
+    }
+
+    /// The registered workspaces (`registry_names`), empty when unreadable.
+    pub fn registry(&self) -> &[String] {
+        self.registry.get_or_init(|| {
+            let (_, out) = bash(
+                ". \"$L/registry.sh\"; registry_names 2>/dev/null || true",
+                &[],
+                false,
+            );
+            out.lines()
+                .filter(|l| !l.is_empty())
+                .map(str::to_string)
+                .collect()
+        })
+    }
+
+    /// `_inbox_every_ws`: the registry, plus `extra` when it lists it not.
+    pub fn every_ws(&self, extra: &str) -> Vec<String> {
+        let mut v = self.registry().to_vec();
+        if !extra.is_empty() && !v.iter().any(|n| n == extra) {
+            v.push(extra.into());
+        }
+        v
+    }
+}
+
+impl Default for Ctx {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
+/// `ws_name <dir>`: the workspace's `name:`.
+pub fn ws_name(d: &str) -> String {
+    bash(". \"$L/workspace.sh\"; ws_name \"$1\"", &[d], false).1
+}
+
+/// Outside any workspace: the label a human sees for this herdr workspace,
+/// else the pane id, else `unknown`.
+pub fn pane_name() -> String {
+    let mut label = String::new();
+    if let Some(id) = env("HERDR_WORKSPACE_ID") {
+        if sys::have("herdr") && sys::have("jq") {
+            if let Ok(o) = sys::command("herdr")
+                .args(["workspace", "list"])
+                .stdin(Stdio::null())
+                .stderr(Stdio::null())
+                .output()
+            {
+                if let Ok(v) = json::parse(&String::from_utf8_lossy(&o.stdout)) {
+                    let found = match v.get("result").and_then(|r| r.get("workspaces")) {
+                        Some(Value::Arr(ws)) => ws
+                            .iter()
+                            .find(|w| w.get_str("workspace_id") == Some(id.as_str()))
+                            .and_then(|w| w.get("label"))
+                            .filter(|l| l.truthy())
+                            .map(Value::interp),
+                        _ => None,
+                    };
+                    label = found
+                        .unwrap_or_default()
+                        .lines()
+                        .next()
+                        .unwrap_or("")
+                        .to_string();
+                }
+            }
+        }
+    }
+    if label.is_empty() {
+        label = env("HERDR_PANE_ID").unwrap_or_else(|| "unknown".into());
+    }
+    alias_norm(&label)
+}
+
+/// Every managed agent's name, or None when discovery could not answer
+/// (`_inbox_roster`, kept in lib/inbox.sh).
+pub fn roster() -> Option<String> {
+    let (ok, out) = bash(". \"$L/inbox.sh\"; _inbox_roster", &[], false);
+    ok.then_some(out)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn alias_norm_is_the_shell_rule() {
+        assert_eq!(alias_norm("Games-Orch"), "games-orch");
+        assert_eq!(alias_norm("w1:p1"), "w1-p1");
+        assert_eq!(alias_norm("--9x  y--"), "x-y");
+        assert_eq!(alias_norm("123"), "");
+        assert_eq!(alias_norm("ä-b"), "b");
+        let long = "celestial-ah-261202-rust-r2-inbox-extra";
+        assert_eq!(alias_norm(long), "celestial-ah-261202-rust-r2-inbo");
+        // a cut that falls right after a dash keeps it, and stays put
+        let cut = "abcdefghij-abcdefghij-abcdefghi-xyz";
+        let once = alias_norm(cut);
+        assert_eq!(once, "abcdefghij-abcdefghij-abcdefghi-");
+        assert_eq!(alias_norm(&once), once);
+    }
+
+    #[test]
+    fn dirname_walks_to_root() {
+        assert_eq!(dirname("/a/b"), "/a");
+        assert_eq!(dirname("/a"), "/");
+    }
+}

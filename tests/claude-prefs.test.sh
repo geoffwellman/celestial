@@ -1,6 +1,8 @@
 # shellcheck shell=bash
 source "$CEL_ROOT/lib/common.sh"
 source "$CEL_ROOT/lib/link.sh"
+source "$CEL_ROOT/tests/lib/rt-fixture.sh"
+rt_fixture_install  # `cel inbox` is the Rust runtime (lib/rt.sh)
 
 # link_claude_prefs writes into $HOME - every test runs it against a fake one.
 _fake_home() { mktemp -d; }

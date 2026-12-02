@@ -1,0 +1,12 @@
+{"id":"1796205883421287586","ts":"2026-12-02T21:04:43+11:00","to":"root","from":"w1","kind":"status","message":"status to root","cwd":"/tmp","pane":""}
+{"id":"1796205883510948199","ts":"2026-12-02T21:04:43+11:00","to":"widget-lane-a","from":"root","kind":"status","message":"hello lane","cwd":"/tmp","pane":""}
+{"id":"1796205883597524842","ts":"2026-12-02T21:04:43+11:00","to":"all","from":"root","kind":"status","message":"broadcast\nwith a newline, \"quotes\", a tab\there and é","cwd":"/tmp","pane":""}
+{"id":"1796205883697429685","ts":"2026-12-02T21:04:43+11:00","to":"root","from":"w1","kind":"decision","message":"ship it?","cwd":"/tmp","pane":"","fp":"ship"}
+{"id":"1700000000000000000","to":"root",
+{"id":"1796205883833292393","ts":"2026-12-02T21:04:43+11:00","to":"root","from":"w1","kind":"update","ref":"1796205883697429685","message":"ship it? (again)"}
+{"id":"1796205883939515479","ts":"2026-12-02T21:04:43+11:00","to":"root","from":"w2","kind":"blocked","message":"blocked on review","cwd":"/tmp","pane":""}
+{"id":"1796205884048312121","ts":"2026-12-02T21:04:44+11:00","to":"root","from":"w3","kind":"decision","message":"old question","cwd":"/tmp","pane":""}
+{"id":"1796205884121008933","ts":"2026-12-02T21:04:44+11:00","kind":"resolution","ref":"1796205884048312121","by":"human","to":"root","message":"resolved by human"}
+{"id":"1796205884221942775","ts":"2026-12-02T21:04:44+11:00","to":"widget-lane-a","from":"w1","kind":"status","message":"second for lane","cwd":"/tmp","pane":""}
+{"id":"1796205884317857393","ts":"2026-12-02T21:04:44+11:00","to":"root","from":"w2","kind":"escalation","message":"escalate this","cwd":"/tmp","pane":""}
+{"id":"1796205884407029847","ts":"2026-12-02T21:04:44+11:00","to":"root","from":"w4","kind":"status","message":"status with key","cwd":"/tmp","pane":"","fp":"nightly"}

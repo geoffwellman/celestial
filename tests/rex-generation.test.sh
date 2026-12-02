@@ -3,6 +3,8 @@
 # fake Rex server, fake apt and a fake `cel` that plays the canonical launch.
 source "$CEL_ROOT/lib/common.sh"
 source "$CEL_ROOT/lib/steward.sh"
+source "$CEL_ROOT/tests/lib/rt-fixture.sh"
+rt_fixture_install  # the steward's alerts to root go through `cel inbox` (Rust)
 
 _rg_setup() {
   RT="$(mktemp -d)"

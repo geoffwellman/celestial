@@ -500,7 +500,6 @@ case "${1:-help}" in
   learn)    shift; . "$CEL_ROOT/lib/learn.sh";    cmd_learn "$@";;
   gc)       shift; . "$CEL_ROOT/lib/gc.sh";      cmd_gc "$@";;
   box)      shift; . "$CEL_ROOT/lib/box.sh";     cmd_box "$@";;
-  inbox)    shift; . "$CEL_ROOT/lib/inbox.sh";   cmd_inbox "$@";;
   drive)    shift; . "$CEL_ROOT/lib/drive.sh";   cmd_drive "$@";;
   decide)   shift; . "$CEL_ROOT/lib/decide.sh";  cmd_decide "$@";;
   services) shift; . "$CEL_ROOT/lib/services.sh"; cmd_services "$@";;

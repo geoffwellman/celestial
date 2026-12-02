@@ -2,6 +2,8 @@
 # Read-only observations, not launch-policy or guard-enforcement verdicts.
 [ -n "${_CEL_RUN_EVIDENCE:-}" ] && return 0
 _CEL_RUN_EVIDENCE=1
+# shellcheck source=lib/rt.sh
+. "${BASH_SOURCE[0]%/*}/rt.sh"   # rt_bin_dir: where the Rust watcher runs from
 
 _run_evidence_start() { # proc root, PID -> kernel start identity
   local s rest
@@ -33,8 +35,12 @@ _run_evidence_rex_owned() { # runtime name pane cwd pid start
   ' "$f" >/dev/null 2>&1
 }
 
+# The hook's watcher, in either shape (docs/mailbox-contract.md, "Process
+# shapes"): bash, `bash $CEL_ROOT/bin/cel inbox watch <options>`, or Rust,
+# `<rt_bin_dir>/cel inbox watch <options>` - bin/cel `exec`s the runtime, so
+# the Rust process keeps the hook's pid and argv but its own argv[0].
 _run_evidence_watcher() { # proc root, native PID, cwd; bounded direct children only
-  local root="$1" pid="$2" cwd="$3" children="" child start after i parents value
+  local root="$1" pid="$2" cwd="$3" children="" child start after i parents value rust
   local -a ids=() args=()
   [ -r "$root/$pid/task/$pid/children" ] || return 1
   # The runtime hook spawns bash directly, not a shell-wrapper descendant.
@@ -43,6 +49,7 @@ _run_evidence_watcher() { # proc root, native PID, cwd; bounded direct children 
   [ "${#children}" -lt 8192 ] || return 1
   read -r -a ids <<< "$children"
   [ "${#ids[@]}" -le 128 ] || return 1
+  rust="$(rt_bin_dir)/cel"
   for child in "${ids[@]}"; do
     [[ "$child" =~ ^[0-9]+$ ]] || continue
     _run_ppid "$child"; [ "$_RUN_PPID" = "$pid" ] || continue
@@ -50,11 +57,17 @@ _run_evidence_watcher() { # proc root, native PID, cwd; bounded direct children 
     start="$(_run_evidence_start "$root" "$child")" || continue
     args=()
     mapfile -d '' -t args < "$root/$child/cmdline" 2>/dev/null || continue
-    [ "${#args[@]}" -ge 6 ] || continue
-    [ "${args[0]##*/}" = bash ] && [ "${args[1]}" = "$CEL_ROOT/bin/cel" ] \
-      && [ "${args[2]}" = inbox ] && [ "${args[3]}" = watch ] || continue
+    if [ "${#args[@]}" -ge 6 ] && [ "${args[0]##*/}" = bash ] && [ "${args[1]}" = "$CEL_ROOT/bin/cel" ] \
+      && [ "${args[2]}" = inbox ] && [ "${args[3]}" = watch ]; then
+      i=4
+    elif [ "${#args[@]}" -ge 5 ] && [ "${args[0]}" = "$rust" ] \
+      && [ "${args[1]}" = inbox ] && [ "${args[2]}" = watch ]; then
+      i=3
+    else
+      continue
+    fi
     parents=0; value=""
-    for ((i=4; i<${#args[@]}; i++)); do
+    for ((; i<${#args[@]}; i++)); do
       case "${args[$i]}" in
         --parent) parents=$((parents+1)); i=$((i+1)); value="${args[$i]:-}" ;;
         --workspace|--for) i=$((i+1)); [ -n "${args[$i]:-}" ] || break ;;
@@ -77,11 +90,13 @@ _run_evidence_watcher() { # proc root, native PID, cwd; bounded direct children 
 # never came back is as deaf as one launched without the hook. Deaf needs ALL
 # of: the process has been up past the hook's own restart backoff (60s) plus
 # slack (CEL_INBOX_DEAF_GRACE, 180s), every thread's children list is readable
-# and bounded, and no child at all runs `inbox watch` - any watcher-shaped
-# child, exact or not, is enough not to call it deaf. Anything unreadable is
-# "cannot tell", never deaf.
+# and bounded, and no child at all has the words `inbox watch` and
+# `--parent <pid>` in its argv, whatever its argv[0] - the bash watcher
+# (`bash …/bin/cel inbox watch`) and the Rust one (`…/bin/current/cel inbox
+# watch`) alike; any such child, exact or not, is enough not to call it deaf.
+# Anything unreadable is "cannot tell", never deaf.
 run_evidence_deaf() { # native PID -> 0 when deaf
-  local pid="$1" root start after up ticks t children child n=0 i
+  local pid="$1" root start after up ticks t children child n=0 i w p
   local -a ids=() args=()
   [[ "$pid" =~ ^[0-9]+$ ]] && [ "$pid" -gt 1 ] || return 1
   root="$(_run_proc_root)"
@@ -102,9 +117,12 @@ run_evidence_deaf() { # native PID -> 0 when deaf
       [[ "$child" =~ ^[0-9]+$ ]] || continue
       args=()
       mapfile -d '' -t args < "$root/$child/cmdline" 2>/dev/null || return 1
+      w=0; p=0
       for ((i=0; i+1<${#args[@]}; i++)); do
-        [ "${args[$i]}" = inbox ] && [ "${args[$((i+1))]}" = watch ] && return 1
+        [ "${args[$i]}" = inbox ] && [ "${args[$((i+1))]}" = watch ] && w=1
+        [ "${args[$i]}" = --parent ] && [ "${args[$((i+1))]}" = "$pid" ] && p=1
       done
+      [ "$w$p" = 11 ] && return 1
     done
   done
   [ "$n" -gt 0 ] || return 1

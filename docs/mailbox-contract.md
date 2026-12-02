@@ -1,0 +1,265 @@
+# The mailbox contract
+
+**Mailbox protocol version 1.** Every program that reads or writes a Celestial
+mailbox follows this text: the bash `lib/inbox.sh` helpers other libraries
+still call, the Rust `cel inbox` (crate `cel-inbox`, formats in `cel-format`),
+the sandbox relay and `cel-agent` inside a sandbox. `cel version --json`
+reports the version as `mailbox_protocol`. A change that an older reader
+would misread is a new version; adding a field readers ignore is not.
+
+Reader-facing behaviour is in [inbox.md](inbox.md). This page is the on-disk
+format and the locking rules.
+
+## Files
+
+All files live in one directory, the **inbox directory**:
+`$CEL_INBOX_DIR`, else `${XDG_DATA_HOME:-$HOME/.local/share}/cel/inbox`.
+
+| File | What it is |
+|---|---|
+| `<ws>.jsonl` | The mailbox of workspace `<ws>`: one JSON object per line |
+| `<ws>.<recipient>.cursor` | The recipient's own read position |
+| `<ws>.<recipient>.<reader>.cursor` | The position of another reader of that mailbox (the console reading `root`, a monitor reading on a recipient's behalf) |
+| `<ws>.archive.jsonl` | Lines `prune` removed, appended verbatim |
+| `<ws>.migrate.pending` | The journal of an unfinished `migrate --apply` |
+| `migrate-backup/<ws>.<epoch>/` | The mailbox and cursors as they were before a migration |
+
+Names (`<ws>`, `<recipient>`, `<reader>`) never contain a dot. Recipients and
+readers are aliases normalised by `cel_alias_norm`: lowercase `[a-z0-9_-]`,
+starting with a letter, at most 32 characters, trailing dashes trimmed when
+shorter than 32.
+
+## Records
+
+Each line is one JSON object, compact (`jq -c` form), ending in `\n`. Fields:
+
+| Field | Type | Meaning |
+|---|---|---|
+| `id` | string | Fixed-width id, below |
+| `ts` | string | ISO 8601 with seconds and offset (`date -Is`): `2026-12-02T10:11:12+00:00` |
+| `to` | string | Recipient alias, `all` (broadcast) or `root` |
+| `from` | string | Sender, as given (`--from`) or derived from the sender's cwd |
+| `kind` | string | `status`, `escalation`, `decision`, `blocked`, `owner`, `update` or `resolution` |
+| `message` | string | The text; may contain any character, newlines included |
+| `cwd` | string | Sender's working directory (new items only) |
+| `pane` | string | Sender's `HERDR_PANE_ID`, or empty (new items only) |
+| `fp` | string | Condition key: present only when the sender gave one |
+| `ref` | string | On `update`: the open item it repeats. On `resolution`: the item it closes |
+| `by` | string | On `resolution`: who closed it |
+| `route` | object | On decisions filed by `cel decide`: `{role, product, people: [ids]}` |
+| `legacy_to` | string | Set by `migrate`: the recipient name the line had before |
+
+Key order as written is preserved by every rewrite. Readers ignore fields
+they do not know.
+
+* **New item:** `{id, ts, to, from, kind, message, cwd, pane}` plus `fp` when
+  given.
+* **Update** (a repeat of a still-open condition key, see below):
+  `{id, ts, to, from, kind: "update", ref, message}`.
+* **Resolution:** `{id, ts, kind: "resolution", ref, by, to, message}`.
+  Resolutions are never shown by `read`, `count` or `watch`.
+
+**Open items.** A `decision` or `blocked` item is open until a `resolution`
+names its id in `ref`, however often it is read. An item of any other kind
+with an `fp` is open the same way for roll-up and `resolve`, but it is not
+listed by `cel inbox open`.
+
+**Roll-up.** A send with `--fp K`, while an item from the same sender to the
+same recipient with `fp == K` (not an update, not a resolution) is open,
+appends an `update` whose `ref` is the newest such item. The lookup and the
+append hold one mailbox lock.
+
+## Ids: fixed-width `%s%N`
+
+An id is the decimal Unix time in seconds followed by the nanoseconds as
+exactly nine digits: `date +%s%N`, 19 digits until the year 2286. Because
+every id has the same width, **string order is time order**: a reader
+compares ids as strings, never as numbers. A writer never produces an id of
+another width.
+
+## The lock: `flock` on the mailbox file itself
+
+* Every writer, and every `read` that moves a cursor, takes an exclusive
+  `flock(2)` on the mailbox file `<ws>.jsonl` itself, opened for append
+  (creating it if absent). Rust takes it through `flock(2)` too, so bash and
+  Rust writers exclude each other.
+* The lock belongs to the file's **inode**. Nothing ever replaces the mailbox
+  by `rename` or by unlink-and-create: a sender waiting on the lock holds the
+  old inode and would append to a file nobody reads. Every rewrite (`prune`,
+  `migrate`) writes **in place** while holding the lock.
+* Under the lock a writer appends whole lines, each with one `write` of the
+  line and its `\n`.
+* Lookups that decide what to write (roll-up, `resolve`, `resolve --all`,
+  `prune`, `migrate`, the steward's reminder supersede and ready-clear) read
+  and write under one hold of the lock.
+* `cel decide` checks a question is still open and closes it under its own
+  lock, `<ws>.decide.lock` in the inbox directory, taken **before** the
+  mailbox lock. So `resolve`, and a send to `owner` or of kind `decision`,
+  take `<ws>.decide.lock` first too, then the mailbox lock, never the other
+  order.
+* `read --all`, `count`, `open` and `watch` take no lock: they write nothing.
+
+## The `migrate.pending` journal
+
+`cel inbox migrate --apply` repairs a mailbox split by an old alias rule. It
+is journalled so a run killed at any point is finished by the next lock
+holder.
+
+1. Under the lock, the mailbox and every `<ws>.*.cursor` are copied to
+   `migrate-backup/<ws>.<epoch>/`.
+2. The journal `<ws>.migrate.pending` is written (temp file, then rename):
+
+   ```
+   map {"<legacy>":"<canonical>",...}
+   bak <absolute backup directory>
+   ```
+
+3. **The mailbox phase.** Unless the journal has a line `file-done`: the
+   mailbox is restored from the backup when it differs, then every line whose
+   `to` is a key of the map is rewritten with `legacy_to` set to the old `to`
+   and `to` set to the canonical name (the object re-serialised compactly;
+   every other line byte for byte). The rewrite goes in place from the first
+   differing byte, so a `tail -F` sees growth, and truncates when the result
+   is shorter. Then `file-done` is appended to the journal.
+4. **The cursor phase.** For each (canonical name, reader) pair that has a
+   cursor of either name, one new cursor file is written to a temp file and
+   renamed over the canonical cursor (layout below, with a `#merged <legacy>`
+   line for each legacy name folded in); then the legacy cursors are removed.
+   A legacy name already listed as `#merged` is never folded in again.
+5. The journal is removed.
+
+**Completion rule.** Whoever takes the mailbox lock next - a send, a resolve,
+a prune, a moving `read` or another `migrate --apply` - finds the journal and
+runs steps 3 to 5 **before touching the mailbox**. No line is ever appended
+to a half-rewritten mailbox. A look (`read --all`, `count`, `open`, `watch`)
+does not finish a journal.
+
+## Prune rewrites in place
+
+`cel inbox prune` keeps every line addressed to `all`, `root`, `console`, a
+name ending in `-orch`, a live agent, or no recipient at all (a line that
+does not parse is kept as it is). Every other line is appended verbatim to
+`<ws>.archive.jsonl`, and the kept lines are written back over the mailbox
+**in place** (same inode), all under one hold of the lock: Rust writes them
+over the start of the file and only then cuts the file to their length, so
+the mailbox never looks empty to a watcher, and a crash between the two
+steps leaves every kept line on disk. Lines are copied raw, never
+re-serialised. Mail sent while a prune runs waits on the lock and lands
+after the rewrite. A prune changes the file's size, which invalidates every
+unread index (below).
+
+## Cursors: mark, holes, `#merged`
+
+A cursor file is one atomic unit, read line by line:
+
+```
+<mark>            line 1: the highest id this reader has read ("" = none)
+<id>              zero or more lines: ids BELOW the mark still unread (holes)
+#merged <name>    zero or more lines: legacy names already folded in
+```
+
+* A plain cursor is just the mark with **no trailing newline**. A cursor
+  written by `migrate` ends each line with `\n`.
+* Lines that are neither digits nor `#merged …` are ignored.
+* A message is **unread** by a reader when its id is greater than the mark
+  (string comparison) **or** is listed as a hole.
+* Several cursors can say a message was read; it is unread only if **every**
+  cursor consulted says unread. No cursor at all means everything is unread.
+  `count` consults the recipient's own cursor, the caller's per-reader cursor
+  and, for `root`, the console's (`<ws>.root.console.cursor`).
+* A moving `read` writes the cursor as one plain line: the larger of the old
+  mark and the last delivered id. The mark never moves back, and every hole
+  it had was delivered by that read.
+* A cursor is replaced only by writing it whole (`>`) or by rename; it is
+  never appended to.
+
+## A torn line versus a corrupt line
+
+* **Torn:** the **last** line of the mailbox has no `\n` yet. Every writer
+  appends under the lock, so a torn line is a write still in progress only
+  while **someone else holds the mailbox lock**. Then the Rust reader treats
+  it as not yet there: it is neither delivered nor reported, and is read
+  once its `\n` arrives. A watcher never emits a line before its `\n`.
+* **Corrupt:** a **complete** line (ending in `\n`) that is not a JSON
+  object, or a torn last line while the lock is free (or held by the reader
+  itself): no writer can still finish it. Then the mail is **unknown, not
+  empty**: `read` fails naming the file on stderr (`inbox: <file> is corrupt
+  (<reason>) - its mail is unknown, not empty; nothing was marked read`, the
+  reason being `jq -c .`'s own error for the file, or `a line is not a JSON
+  object` when jq parses it), exit 1, and moves no cursor; `read --json` also
+  prints `{"state":"corrupt",...,"file":"<file>",...}`; `count` prints the
+  unread count before the bad line (a floor) and exits 1; `open` and
+  `resolve` exit 1. Nothing repairs the file: which lines to keep is a
+  person's decision.
+
+The bash helpers (`jq` over the whole file) report a torn last line as
+corrupt even while a writer holds the lock; that is the one place the two
+implementations may differ, and only while a write is in flight.
+
+Empty lines, and lines holding just `null`, are skipped by every reader.
+
+## The watcher
+
+`cel inbox watch [--for X] [--workspace W | --all-workspaces] [--parent N]`
+prints one line per new item addressed to the reader or to `all`
+(resolutions excluded), as it is appended:
+
+```
+INBOX <kind> from <from>: <message>  (cel inbox read --for <who>)
+```
+
+* `<message>` has each `\n` replaced by a space.
+* With `--all-workspaces` every line is prefixed `[<ws>] `.
+* It reads nothing: no cursor moves.
+* For `escalation`, `decision` and `blocked` it also raises a desktop notice
+  (`herdr notification show "<kind> from <from> (<ws>)" --body <first 120
+  bytes>`) when `HERDR_ENV=1` and `CEL_INBOX_NOTIFY` is not `0`; a routed
+  decision (`route.people`) notifies only a login whose `me:` is one of them.
+  The notice runs beside the watcher in its own process group: the watcher
+  keeps reading mail and answering INT/TERM (exit 130) while it runs, kills
+  one still running after 20 seconds, and takes any left with it on exit.
+
+**One watcher per parent and reader.** With `--parent N` it takes an
+exclusive `flock` on
+
+```
+$XDG_RUNTIME_DIR/cel-inbox-watch/<who>.<N>.lock
+```
+
+(`$TMPDIR`, then `/tmp`, when `XDG_RUNTIME_DIR` is unset), waiting up to
+`CEL_INBOX_WATCH_LOCK_WAIT` seconds (default 1). A second watcher that cannot
+take it exits 0 without output. The watcher exits when process `N` exits.
+
+**Process shapes.** Recognisers (reviewer retirement, run evidence, the
+steward's hook check, `cel doctor`, orphan cleanup) accept both while any
+bash watcher may still run:
+
+* Rust: one process, argv `<bin dir>/cel inbox watch … --parent N`, no
+  children.
+* bash: argv `bash <root>/bin/cel inbox watch … --parent N` with `tail`, `jq`
+  (running the program whose sha256 is listed in
+  `tools/reviewers/inbox-watch-programs.mjs`) and line-loop children.
+
+## `cel inbox wait`
+
+One waiter per reader, by an exclusive `flock` on
+`$XDG_RUNTIME_DIR/cel-inbox-wait/<ws>.<who>.lock`, with a gate lock
+`<…>.lock.gate` that a `--check` probe and a waiter's attempt take turns on.
+`--check` exits 0 while a waiter holds the lock, 1 otherwise.
+
+## The unread index (Rust only)
+
+`cel inbox count` (and `wait`, and the "elsewhere" line of an empty read)
+keeps, per mailbox, a cache file
+`${XDG_CACHE_HOME:-$HOME/.cache}/cel/inbox-index/<ws>.<hash of the mailbox path>.idx`
+holding the mailbox's device, inode, size, modification and change times
+(nanoseconds), the length and hash of its last complete line, and the byte
+offset, id and recipient of every record that is not a resolution. A count
+reads only that index when inode, size and both times match, and parses only
+the bytes appended since when the size grew on the same inode and the old
+last line is unchanged. Any other change (a prune shrinks the file, a migrate
+moves its last line, an in-place rewrite of the same size moves the times, a
+new inode) rebuilds it. Every record read back through an offset must carry
+the id and recipient the index named, or the answer comes from a full scan.
+The index is a cache: deleting it is always safe, and it never decides
+anything the mailbox itself would not.

@@ -439,3 +439,28 @@ test_disk_units_compare_dropin_names_in_byte_order() {
   grep -qx 'ExecStart=%h/.local/share/cel/bin/current/cel disk drain' "$(_du_dropin cel-disk-drain)"
   rm -rf "$T"
 }
+
+# A DISK ALERT IS DELIVERED THROUGH THE RUST INBOX. The controller's notice
+# (controller.rs `notify`) runs `$CEL_ROOT/bin/cel inbox send <recipient>
+# <message> --from celestial-disk-cleanup --workspace plane --kind
+# status|escalation` with stdout and stderr on one pipe, and counts it
+# delivered only when that exits 0 and the output holds `queued for
+# <recipient> in plane`. Here is that exact call, through bin/cel to the
+# ported `cel inbox`, for both recipients.
+test_disk_alert_is_acknowledged_by_the_rust_inbox() {
+  source "$CEL_ROOT/tests/lib/rt-fixture.sh"
+  rt_fixture_install || return 1
+  T="$(mktemp -d)"
+  local r kind out rc
+  for r in celestial-disk-cleanup root; do
+    kind=status; [ "$r" = root ] && kind=escalation
+    rc=0
+    out="$(CEL_INBOX_DIR="$T/inbox" "$CEL_ROOT/bin/cel" inbox send "$r" "[disk maintenance] available=1B" \
+      --from celestial-disk-cleanup --workspace plane --kind "$kind" 2>&1)" || rc=$?
+    assert_eq "$rc" 0 || { echo "$out"; rm -rf "$T"; return 1; }
+    assert_contains "$out" "queued for $r in plane" || { rm -rf "$T"; return 1; }
+    assert_eq "$(jq -r --arg r "$r" 'select(.to == $r) | "\(.from) \(.kind) \(.message)"' "$T/inbox/plane.jsonl")" \
+      "celestial-disk-cleanup $kind [disk maintenance] available=1B" || { rm -rf "$T"; return 1; }
+  done
+  rm -rf "$T"
+}

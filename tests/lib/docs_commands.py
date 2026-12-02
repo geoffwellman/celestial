@@ -118,16 +118,33 @@ def _function(cel_root, name):
 
 
 def _ported(cel_root):
-    """The first words of lib/rt.sh's RT_PORTED entries: commands bin/cel hands
-    to the Rust runtime before its dispatch case (their verbs are not read)."""
+    """{command: {verb: True}} for the commands lib/rt.sh hands to the Rust
+    runtime: bin/cel has no arm for them. A command's verbs are the string
+    labels of its crate's dispatch match (rust/crates/cel-<cmd>/src/lib.rs, or
+    src/cli.rs where the crate keeps its command line apart)."""
     try:
         with open(os.path.join(cel_root, "lib", "rt.sh"), encoding="utf-8") as fh:
-            m = re.search(r"^RT_PORTED=\(([^)]*)\)", fh.read(), re.M)
+            text = fh.read()
     except OSError:
-        return set()
-    if not m:
-        return set()
-    return {w.strip("\"'").split(" ")[0] for w in re.findall(r"\"[^\"]*\"|'[^']*'|\S+", m.group(1))}
+        return {}
+    m = re.search(r"^RT_PORTED=\((.*?)\)", text, re.S | re.M)
+    out = {}
+    for line in (m.group(1).splitlines() if m else []):
+        words = line.split("#")[0].split()
+        if not words or not WORD_RE.match(words[0]) or len(words) > 1:
+            continue
+        verbs = {}
+        for name in ("lib.rs", "cli.rs"):
+            src = os.path.join(cel_root, "rust", "crates", "cel-" + words[0], "src", name)
+            if not os.path.exists(src):
+                continue
+            with open(src, encoding="utf-8") as fh:
+                for arm in re.findall(r'^\s*((?:"[^"\n]+"\s*\|\s*)*"[^"\n]+")\s*=>', fh.read(), re.M):
+                    for v in re.findall(r'"([^"\n]+)"', arm):
+                        if WORD_RE.match(v):
+                            verbs[v] = True
+        out[words[0]] = verbs
+    return out
 
 
 def commands(cel_root):
@@ -151,6 +168,10 @@ def commands(cel_root):
             if inner:
                 lines += _function(cel_root, inner.group(1))
         verbs[cmd], subs[cmd] = _labels(lines)
+    for cmd, vs in _ported(cel_root).items():
+        top[cmd] = True
+        if cmd in VERB_COMMANDS:
+            verbs[cmd], subs[cmd] = vs, {}
     return top, verbs, subs
 
 

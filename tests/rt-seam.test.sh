@@ -29,6 +29,17 @@ test_rt_seam_table_hands_sandbox_to_rust_and_restarts_its_units() {
   assert_eq "$u" "cel-sandbox-proxy.service cel-sandbox-lifecycle.service " || return 1
 }
 
+# A whole command in the table has no bash left behind it: bin/cel's own
+# dispatch no longer names it (clean cutover, docs/runtime.md).
+test_rt_seam_table_names_only_commands_bash_no_longer_runs() {
+  local e
+  while IFS= read -r e; do
+    [ -n "$e" ] || continue
+    case "$e" in *" "*) continue ;; esac
+    ! grep -qE "^  $e\)" "$CEL_ROOT/bin/cel" || { echo "bin/cel still runs '$e' in bash"; return 1; }
+  done < <(unset CEL_RT_TEST_PORTED; source "$CEL_ROOT/lib/rt.sh"; printf '%s\n' "${RT_PORTED[@]}")
+}
+
 test_rt_seam_hands_a_ported_command_over_with_the_same_argv_and_pid() {
   _seam_fixture "$(_seam_head)"
   local got

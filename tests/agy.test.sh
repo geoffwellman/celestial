@@ -440,9 +440,16 @@ test_agy_hooks_do_nothing_outside_a_cel_launch() {
 # --- cel inbox wait: the waiter ------------------------------------------------
 
 _aw_setup() {
-  source "$CEL_ROOT/lib/inbox.sh"
+  source "$CEL_ROOT/tests/lib/rt-fixture.sh"
+  rt_fixture_install
   CEL_INBOX_DIR="$(mktemp -d)"; XDG_RUNTIME_DIR="$(mktemp -d)"; export CEL_INBOX_DIR XDG_RUNTIME_DIR
 }
+# The waiter is the Rust `cel inbox wait`, driven as agy drives it. A waiter
+# started in the background is the command itself (`"$AW_CEL" inbox wait &`),
+# never this function: a function in the background is a subshell, and a
+# TERM to it can leave the waiter running beneath, holding its lock.
+AW_CEL="$CEL_ROOT/bin/cel"
+_aw_cel() { "$AW_CEL" inbox "$@"; }
 _aw_down() { rm -rf "$CEL_INBOX_DIR" "$XDG_RUNTIME_DIR"; }
 _aw_gone() { local i; for i in $(seq 1 40); do kill -0 "$1" 2>/dev/null || return 0; sleep 0.25; done; return 1; }
 # --check asked until it answers <rc> (0 armed, 1 not), for up to ~10s. Never
@@ -452,7 +459,7 @@ _aw_gone() { local i; for i in $(seq 1 40); do kill -0 "$1" 2>/dev/null || retur
 _aw_check_until() { # <rc>
   local i rc
   for i in $(seq 1 100); do
-    rc=0; _agy_sub _inbox_wait --check --for widget-lane-a --workspace demo || rc=$?
+    rc=0; _aw_cel wait --check --for widget-lane-a --workspace demo || rc=$?
     [ "$rc" -eq "$1" ] && return 0
     sleep 0.1
   done
@@ -461,22 +468,22 @@ _aw_check_until() { # <rc>
 
 test_inbox_wait_returns_at_once_for_waiting_mail_and_consumes_nothing() {
   _aw_setup
-  _inbox_send widget-lane-a "already here" --from root --workspace demo >/dev/null 2>&1
+  _aw_cel send widget-lane-a "already here" --from root --workspace demo >/dev/null 2>&1
   local out
-  out="$(timeout 10 bash -c 'source "$CEL_ROOT/lib/common.sh"; source "$CEL_ROOT/lib/inbox.sh"; _inbox_wait --for widget-lane-a --workspace demo')"
+  out="$(timeout 10 "$CEL_ROOT/bin/cel" inbox wait --for widget-lane-a --workspace demo)"
   assert_contains "$out" "widget-lane-a"
   assert_contains "$out" "cel inbox read --for widget-lane-a --workspace demo"
-  assert_eq "$(_inbox_count --for widget-lane-a --workspace demo)" 1
+  assert_eq "$(_aw_cel count --for widget-lane-a --workspace demo)" 1
   _aw_down
 }
 
 test_inbox_wait_blocks_until_mail_arrives_then_exits() {
   _aw_setup
   local o; o="$(mktemp)"
-  ( _inbox_wait --for widget-lane-a --workspace demo > "$o" 2>&1 ) & local w=$!
+  "$AW_CEL" inbox wait --for widget-lane-a --workspace demo > "$o" 2>&1 & local w=$!
   sleep 2
   kill -0 "$w" 2>/dev/null || { echo "the waiter returned with no mail"; cat "$o"; _aw_down; return 1; }
-  _inbox_send widget-lane-a "wake up" --from root --workspace demo >/dev/null 2>&1
+  _aw_cel send widget-lane-a "wake up" --from root --workspace demo >/dev/null 2>&1
   _aw_gone "$w" || { echo "the waiter did not wake on mail"; kill "$w"; _aw_down; return 1; }
   assert_contains "$(cat "$o")" "wake up"
   rm -f "$o"; _aw_down
@@ -484,16 +491,14 @@ test_inbox_wait_blocks_until_mail_arrives_then_exits() {
 
 # Under the suite's set -e a bare command that fails ends the test with no
 # message, so nothing here may fail by timing alone: the first waiter is
-# stopped by TERM only (its trap takes its tail with it) - killing its tail
-# first left it either no child to find or an exit of its own that beat the
-# kill aimed at it.
+# stopped by TERM only.
 test_inbox_wait_is_one_per_reader_and_check_says_whether_it_runs() {
   _aw_setup
-  _agy_sub _inbox_wait --check --for widget-lane-a --workspace demo && { echo "armed with no waiter"; _aw_down; return 1; }
-  ( _inbox_wait --for widget-lane-a --workspace demo >/dev/null 2>&1 ) & local w=$!
+  _aw_cel wait --check --for widget-lane-a --workspace demo && { echo "armed with no waiter"; _aw_down; return 1; }
+  "$AW_CEL" inbox wait --for widget-lane-a --workspace demo >/dev/null 2>&1 & local w=$!
   _aw_check_until 0 || { echo "check missed a live waiter"; kill "$w"; _aw_down; return 1; }
   local out rc=0
-  out="$(timeout 20 bash -c 'source "$CEL_ROOT/lib/common.sh"; source "$CEL_ROOT/lib/inbox.sh"; _inbox_wait --for widget-lane-a --workspace demo')" || rc=$?
+  out="$(timeout 20 "$CEL_ROOT/bin/cel" inbox wait --for widget-lane-a --workspace demo)" || rc=$?
   [ "$rc" -eq 0 ] || { echo "a second waiter was not refused (rc $rc)"; kill "$w"; _aw_down; return 1; }
   assert_contains "$out" "already"
   kill "$w" 2>/dev/null || { echo "the first waiter died"; _aw_down; return 1; }
@@ -502,29 +507,19 @@ test_inbox_wait_is_one_per_reader_and_check_says_whether_it_runs() {
   _aw_down
 }
 
-# A --check holds the lock for the moment it asks. A waiter that tries the
-# lock in that moment waits its turn and arms; it does not take the probe for
-# a waiter and stand down with nobody armed. The probe is held inside that
-# moment here (a flock shim on its PATH alone) until the waiter has made its
-# try: it is waiting on a flock of its own, or it has gone.
+# A --check holds the lock for the moment it asks, behind the gate. A waiter
+# that tries the lock in that moment waits its turn and arms; it does not
+# take the probe for a waiter and stand down with nobody armed. The probe is
+# held mid-ask here (gate and lock both taken) while the waiter starts.
 test_inbox_wait_is_not_stood_down_by_a_check_in_flight() {
   _aw_setup
-  # a reader that has had a waiter, so the lock is there for a probe to take
-  ( CEL_INBOX_WAIT_MAX=0 CEL_WATCH_PARENT_POLL=1 _inbox_wait --for widget-lane-a --workspace demo >/dev/null 2>&1 ) || true
-  local d i; d="$(mktemp -d)"
-  printf '#!/usr/bin/env bash\n%q "$@" || exit\n[ "$1" != -n ] && exit\n: > %q\nfor i in $(seq 1 100); do [ -e %q ] && exit; sleep 0.1; done\n' \
-    "$(command -v flock)" "$d/held" "$d/go" > "$d/flock"
-  chmod +x "$d/flock"
-  ( PATH="$d:$PATH"; _inbox_wait --check --for widget-lane-a --workspace demo ) & local p=$!
+  local d lk i; d="$(mktemp -d)"
+  lk="$XDG_RUNTIME_DIR/cel-inbox-wait/demo.widget-lane-a.lock"
+  mkdir -p "${lk%/*}"
+  flock "$lk.gate" flock "$lk" sh -c ': > "$1"; sleep 2' _ "$d/held" & local p=$!
   for i in $(seq 1 100); do [ ! -e "$d/held" ] || break; sleep 0.1; done
   [ -e "$d/held" ] || { echo "the probe never took the lock"; kill "$p"; rm -rf "$d"; _aw_down; return 1; }
-  ( _inbox_wait --for widget-lane-a --workspace demo > "$d/out" 2>&1 ) & local w=$!
-  for i in $(seq 1 100); do
-    { pgrep -P "$w" -x flock || ! kill -0 "$w"; } >/dev/null 2>&1 && break
-    sleep 0.1
-  done
-  : > "$d/go"
-  # the probe holds the lock until it is done, so ask only then
+  "$AW_CEL" inbox wait --for widget-lane-a --workspace demo > "$d/out" 2>&1 & local w=$!
   wait "$p" || true
   _aw_check_until 0 || { echo "a check in flight stood the waiter down: $(cat "$d/out")"; kill "$w" 2>/dev/null || true; rm -rf "$d"; _aw_down; return 1; }
   kill "$w"
@@ -535,7 +530,7 @@ test_inbox_wait_is_not_stood_down_by_a_check_in_flight() {
 test_inbox_wait_goes_when_its_parent_goes() {
   _aw_setup
   sleep 60 & local parent=$!
-  ( CEL_WATCH_PARENT_POLL=1 _inbox_wait --for widget-lane-a --workspace demo --parent "$parent" >/dev/null 2>&1 ) & local w=$!
+  ( CEL_WATCH_PARENT_POLL=1 _aw_cel wait --for widget-lane-a --workspace demo --parent "$parent" >/dev/null 2>&1 ) & local w=$!
   sleep 1.5
   kill -0 "$w" 2>/dev/null || { echo "the waiter did not start"; kill "$parent"; _aw_down; return 1; }
   kill "$parent"; wait "$parent" 2>/dev/null || true
@@ -548,27 +543,10 @@ test_inbox_wait_goes_when_its_parent_goes() {
 test_inbox_wait_orphan_is_bounded_and_stops_without_claiming_mail() {
   _aw_setup
   local o rc=0; o="$(mktemp)"
-  ( CEL_INBOX_WAIT_MAX=2 CEL_WATCH_PARENT_POLL=1 _inbox_wait --for widget-lane-a --workspace demo > "$o" 2>&1 ) || rc=$?
+  ( CEL_INBOX_WAIT_MAX=2 CEL_WATCH_PARENT_POLL=1 _aw_cel wait --for widget-lane-a --workspace demo > "$o" 2>&1 ) || rc=$?
   assert_eq "$rc" 3 || { cat "$o"; _aw_down; return 1; }
   assert_contains "$(cat "$o")" "stopped without mail"
-  _agy_sub _inbox_wait --check --for widget-lane-a --workspace demo && { echo "still armed"; _aw_down; return 1; }
-  rm -f "$o"; _aw_down
-}
-
-# A real `cel inbox wait` (cel's own set -e) whose mailbox tail ends says so
-# and exits 3. By the time it stops the tail, the tail is gone and reaped:
-# that kill failing must not end the waiter first, with 1 and nothing said.
-test_inbox_wait_whose_tail_ends_says_so_and_exits_3() {
-  _aw_setup
-  local o t="" i rc=0; o="$(mktemp)"
-  "$CEL_ROOT/bin/cel" inbox wait --for widget-lane-a --workspace demo > "$o" 2>&1 & local w=$!
-  for i in $(seq 1 100); do t="$(pgrep -P "$w" -f '^tail -n 0 -F')" && break; sleep 0.1; done
-  [ -n "$t" ] || { echo "the waiter never started its tail"; cat "$o"; kill "$w"; rm -f "$o"; _aw_down; return 1; }
-  kill "$t"
-  _aw_gone "$w" || { echo "the waiter outlived its tail"; kill "$w"; rm -f "$o"; _aw_down; return 1; }
-  wait "$w" || rc=$?
-  assert_eq "$rc" 3 || { cat "$o"; rm -f "$o"; _aw_down; return 1; }
-  assert_contains "$(cat "$o")" "stopped without mail for widget-lane-a in demo - its mailbox tail ended"
+  _aw_cel wait --check --for widget-lane-a --workspace demo && { echo "still armed"; _aw_down; return 1; }
   rm -f "$o"; _aw_down
 }
 
@@ -577,7 +555,7 @@ test_inbox_wait_whose_tail_ends_says_so_and_exits_3() {
 # preview the mail.
 test_inbox_wait_over_a_torn_mailbox_wakes_and_says_what_to_do() {
   _aw_setup
-  printf '{"to":"widget-lane-a","from":"root","message":"half\n' > "$(_inbox_file demo)"
+  printf '{"to":"widget-lane-a","from":"root","message":"half\n' > "$CEL_INBOX_DIR/demo.jsonl"
   local out rc=0
   out="$(timeout 20 "$CEL_ROOT/bin/cel" inbox wait --for widget-lane-a --workspace demo 2>&1)" || rc=$?
   assert_eq "$rc" 0 || { echo "$out"; _aw_down; return 1; }

@@ -4,7 +4,7 @@ import crypto from 'node:crypto';
 import { spawnSync } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
 import { reviewerRetirementPaths, reviewerRoleFile } from './retirement-protocol.mjs';
-import { INBOX_WATCH_PROGRAMS } from './inbox-watch-programs.mjs';
+import { INBOX_WATCH_PROGRAMS, inboxWatchShape } from './inbox-watch-programs.mjs';
 
 // Only the shell entrypoint holds the launcher's per-record flock. This module
 // owns one supported Rex kill; it never signals a PID or releases a checkout.
@@ -164,7 +164,7 @@ function descendants(root) {
 }
 export function validatedProcessEvidence(tree, r, declared, rootPath) {
   const root = tree[0];
-  const watchers = new Set(), pollSleeps = new Set();
+  const watchers = new Set(), rustWatchers = new Set(), pollSleeps = new Set();
   const sameLaunch = p => p.env.CEL_REX_RECORD === root.env.CEL_REX_RECORD && p.env.CEL_ROOT === rootPath && p.env.CEL_AGENT_NAME === r.name && p.env.CEL_ROLE === 'reviewer' && p.env.CEL_WORKSPACE === r.workspace;
   const deletedOk = p => (p.deleted || []).every(target => sameLaunch(p) && replacedPlaneSource(target, rootPath));
   requireProof(deletedOk(root), 'open_deleted_artifact', 'protected');
@@ -172,10 +172,11 @@ export function validatedProcessEvidence(tree, r, declared, rootPath) {
     requireProof(BigInt(p.start) >= BigInt(root.start) && sameLaunch(p), 'unowned_descendant', 'protected');
     requireProof(deletedOk(p), 'open_deleted_artifact', 'protected');
     const a = p.argv;
-    const watchPrefix = ['bash', path.join(rootPath, 'bin/cel'), 'inbox', 'watch'];
-    const isWatch = a.length >= 6 && path.basename(a[0] || '') === watchPrefix[0] && a.slice(1, 4).every((v, i) => v === watchPrefix[i + 1]);
-    if (p.ppid === root.pid && isWatch) {
-      const options = a.slice(4), pairs = new Map();
+    // A watcher is the runtime's direct child in either shape
+    // (inbox-watch-programs.mjs): bash, or the one-process Rust watcher.
+    const watch = inboxWatchShape(p, rootPath);
+    if (p.ppid === root.pid && watch) {
+      const options = watch.options, pairs = new Map();
       for (let i = 0; i < options.length;) {
         const key = options[i++];
         requireProof(['--for', '--workspace', '--parent', '--all-workspaces'].includes(key) && !pairs.has(key), 'unknown_inbox_watcher', 'protected');
@@ -185,11 +186,16 @@ export function validatedProcessEvidence(tree, r, declared, rootPath) {
       }
       requireProof(!pairs.has('--for') || pairs.get('--for') === r.name, 'foreign_inbox_watcher', 'protected');
       requireProof(pairs.get('--parent') === String(root.pid) && p.pgrp === p.pid, 'unbound_inbox_watcher', 'protected');
-      watchers.add(p.pid); continue;
+      watchers.add(p.pid);
+      if (watch.shape === 'rust') rustWatchers.add(p.pid);
+      continue;
     }
     // A shell function in the watcher pipeline inherits the watcher's argv;
     // its own descendants remain in that exact detached watcher process group.
     const watcher = tree.find(w => watchers.has(w.pid) && w.pgrp === p.pgrp);
+    // The Rust watcher starts no process at all: anything it started, or in
+    // its group, is no part of it.
+    requireProof(!rustWatchers.has(p.ppid) && !(watcher && rustWatchers.has(watcher.pid)), 'unknown_watcher_child', 'protected');
     if (watcher) {
       const basename = path.basename(a[0] || '');
       const ancestor = tree.find(x => x.pid === p.ppid);
@@ -204,10 +210,10 @@ export function validatedProcessEvidence(tree, r, declared, rootPath) {
       const follow = ['-s', poll, `--pid=${root.pid}`];
       const files = a.slice(4, 7).every((v, i) => v === follow[i]) ? a.slice(7) : a.slice(4);
       const tail = basename === 'tail' && a.length >= 5 && a[1] === '-n' && a[2] === '0' && a[3] === '-F' && files.length > 0 && files.every(filename => path.isAbsolute(filename) && filename.endsWith('.jsonl'));
-      // The jq program is the launch checkout's current _INBOX_WATCH_JQ, or
-      // one an earlier release started its watcher with (by exact hash).
-      const jq = ['jq', 'jaq'].includes(basename) && a.length === 10 && a[1] === '-nRr' && a[2] === '--unbuffered' && a[3] === '--arg' && a[4] === 'who' && a[5] === r.name && a[6] === '--arg' && a[7] === 'dir' && path.isAbsolute(a[8]) && a[8].endsWith('/') && (INBOX_WATCH_PROGRAMS.has(sha(a[9])) || fs.readFileSync(path.join(rootPath, 'lib/inbox.sh'), 'utf8').includes(`_INBOX_WATCH_JQ='${a[9]}'`));
-      const shell = isWatch && JSON.stringify(a) === JSON.stringify(watcher.argv);
+      // The jq program is one a release started its watcher with, by exact
+      // hash: lib/inbox.sh no longer holds it.
+      const jq = ['jq', 'jaq'].includes(basename) && a.length === 10 && a[1] === '-nRr' && a[2] === '--unbuffered' && a[3] === '--arg' && a[4] === 'who' && a[5] === r.name && a[6] === '--arg' && a[7] === 'dir' && path.isAbsolute(a[8]) && a[8].endsWith('/') && INBOX_WATCH_PROGRAMS.has(sha(a[9]));
+      const shell = watch?.shape === 'bash' && JSON.stringify(a) === JSON.stringify(watcher.argv);
       requireProof(sleep || tail || jq || shell, 'unknown_watcher_child', 'protected');
       if (sleep) pollSleeps.add(p.pid);
       continue;

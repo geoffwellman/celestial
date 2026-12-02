@@ -73,20 +73,26 @@ def atomic_state(path, state):
 
 
 def unread(root, target):
-    # Use the canonical hole-aware/migration-aware selector. This function is
-    # deliberately NOT `cel inbox read`, including on retry and error paths.
+    # The canonical hole-aware/migration-aware selector, as one process: the
+    # Rust `cel inbox count --json` (its unread index answers without
+    # re-parsing the mailbox). It is a look, never `cel inbox read`,
+    # including on retry and error paths.
     result = subprocess.run(
-        ["bash", "-c", 'source "$1/lib/inbox.sh"; inbox_unread_json "$2" "$3"',
-         "cel-claude-inbox", root, target["workspace"], target["name"]],
+        [str(Path(root) / "bin" / "cel"), "inbox", "count", "--json",
+         "--for", target["name"], "--workspace", target["workspace"]],
         capture_output=True, timeout=10)
-    if result.returncode != 0:
+    try:
+        answer = json.loads(result.stdout)
+    except ValueError:
+        answer = None
+    if result.returncode != 0 or not isinstance(answer, dict) or answer.get("state") != "ok":
         # A selector that FAILED (a corrupt mailbox exits 1 naming the file)
         # is unknown, not empty: wake, so the session's own read surfaces what
         # is wrong. The fingerprint is the mailbox's own, not the poll's, so
         # the wake is sent once for it - retried only until a native receipt,
         # like any unread set - and re-arms when the mailbox reads again.
         return hashlib.sha256(("unreadable-mailbox\0" + target["workspace"]).encode()).hexdigest()
-    rows = [json.loads(line) for line in result.stdout.splitlines()]
+    rows = answer["items"]
     if not rows:
         return None
     canonical = json.dumps(rows, sort_keys=True, separators=(",", ":")).encode()

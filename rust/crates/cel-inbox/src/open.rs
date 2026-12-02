@@ -1,0 +1,364 @@
+//! `cel inbox open` and `cel inbox resolve`: decisions are a ledger, not a
+//! queue. A decision or blocker stays open until a resolution names it.
+
+use crate::ident::{alias_norm, bash, Ctx};
+use crate::mail::{self, field, slice};
+use crate::{die, err_line, ok_line, sys, Arg, Args};
+use cel_format::json::Value;
+use cel_format::mailbox::{self, Scan};
+use cel_format::time::{id_now, iso_now};
+
+pub fn open(ctx: &Ctx, args: &[String]) -> i32 {
+    let mut a = Args::new("open", args);
+    let (mut who, mut ws, mut json, mut every, mut ranked) =
+        (String::new(), "", false, false, false);
+    loop {
+        match a.next() {
+            Arg::End => break,
+            Arg::Flag("--for") => match a.value("--for") {
+                Ok(v) => who = alias_norm(v),
+                Err(rc) => return rc,
+            },
+            Arg::Flag("--workspace") => match a.value("--workspace") {
+                Ok(v) => ws = v,
+                Err(rc) => return rc,
+            },
+            Arg::Flag("--all-workspaces") => every = true,
+            Arg::Flag("--json") => json = true,
+            Arg::Flag("--ranked") => ranked = true,
+            Arg::Flag(x) => return a.unknown(x),
+        }
+    }
+    if who.is_empty() {
+        who = ctx.me().to_string();
+    }
+    let j = if json { "1" } else { "0" };
+    // RANKED is lib/triage.sh's question (a decision model scores the
+    // unread); it stays bash and is reached through a bridge.
+    if ranked {
+        let triage = |w: &str| -> (bool, Vec<u8>) {
+            let mut c = sys::command("bash");
+            let root = std::env::var("CEL_ROOT").unwrap_or_default();
+            c.arg("-c")
+                .arg(format!(
+                    "set -euo pipefail; . {}/lib/triage.sh; triage_render \"$@\"",
+                    crate::ident::shell_quote(&root)
+                ))
+                .arg("cel-inbox")
+                .args([w, who.as_str(), j]);
+            match c.stderr(std::process::Stdio::inherit()).output() {
+                Ok(o) => (o.status.success(), o.stdout),
+                Err(_) => (false, Vec::new()),
+            }
+        };
+        if every {
+            let mut bad = false;
+            for m in ctx.every_ws(ws) {
+                let (ok, o) = triage(&m);
+                sys::out(&mail::prefix_lines(&o, &format!("[{m}] ")));
+                bad |= !ok;
+            }
+            return i32::from(bad);
+        }
+        let (ok, o) = triage(&ctx.ws(ws));
+        sys::out(&o);
+        return i32::from(!ok);
+    }
+    if every {
+        let mut bad = false;
+        for n in ctx.every_ws(ws) {
+            let mut o = Vec::new();
+            bad |= open_one(ctx, &n, &who, json, &mut o) != 0;
+            sys::out(&mail::prefix_lines(&o, &format!("[{n}] ")));
+        }
+        return i32::from(bad);
+    }
+    let mut o = Vec::new();
+    let rc = open_one(ctx, &ctx.ws(ws), &who, json, &mut o);
+    sys::out(&o);
+    rc
+}
+
+/// The open items for `who`, each with `count` (1 + its updates) and
+/// `last_ts` (when it was last said).
+fn open_items(scan: &Scan, who: &str) -> Vec<Value> {
+    let all: Vec<&Value> = scan.entries.iter().map(|e| &e.value).collect();
+    let done: Vec<&Value> = all
+        .iter()
+        .filter(|m| m.get_str("kind") == Some("resolution"))
+        .filter_map(|m| m.get("ref"))
+        .collect();
+    let (who_v, all_v) = (Value::str(who), Value::str("all"));
+    all.iter()
+        .filter(|m| matches!(m.get_str("kind"), Some("decision" | "blocked")))
+        .filter(|m| m.get("to") == Some(&who_v) || m.get("to") == Some(&all_v))
+        .filter(|m| !done.iter().any(|d| Some(*d) == m.get("id")))
+        .map(|m| {
+            let i = m.get("id").cloned().unwrap_or(Value::Null);
+            let u: Vec<&&Value> = all
+                .iter()
+                .filter(|x| {
+                    x.get_str("kind") == Some("update")
+                        && x.get("ref").cloned().unwrap_or(Value::Null) == i
+                })
+                .collect();
+            let last = u
+                .iter()
+                .map(|x| x.get("ts").cloned().unwrap_or(Value::Null))
+                .max_by(mail::jq_cmp)
+                .filter(Value::truthy)
+                .unwrap_or_else(|| m.get("ts").cloned().unwrap_or(Value::Null));
+            let mut v = (*m).clone();
+            v.set("count", Value::Num((1 + u.len()).to_string()));
+            v.set("last_ts", last);
+            v
+        })
+        .collect()
+}
+
+/// One mailbox's open items into `out`; 1 (said on stderr) when corrupt.
+fn open_one(ctx: &Ctx, ws: &str, who: &str, json: bool, out: &mut Vec<u8>) -> i32 {
+    let f = mailbox::mailbox_path(&ctx.dir, ws);
+    let scan = match mailbox::load(&f, false) {
+        Ok(Some(s)) => s,
+        _ => return 0,
+    };
+    if let Some(c) = &scan.corrupt {
+        mail::corrupt_report(&f, c);
+        return 1;
+    }
+    for v in open_items(&scan, who) {
+        let line = if json {
+            v.compact()
+        } else {
+            let count = v.get("count").map(Value::interp).unwrap_or_default();
+            let head = format!(
+                "[{}] {} {} from {}",
+                field(&v, "id"),
+                slice(v.get("ts"), 0, 16),
+                field(&v, "kind"),
+                field(&v, "from")
+            );
+            if count != "1" {
+                format!(
+                    "{head} (\u{d7}{count}, last {}): {}",
+                    slice(v.get("last_ts"), 11, 16),
+                    field(&v, "message")
+                )
+            } else {
+                format!("{head}: {}", field(&v, "message"))
+            }
+        };
+        out.extend_from_slice(line.as_bytes());
+        out.push(b'\n');
+    }
+    0
+}
+
+fn resolution_line(r: &str, to: &str, by: &str) -> String {
+    mailbox::resolution(&id_now(), &iso_now(), r, by, to).compact()
+}
+
+pub fn resolve(ctx: &Ctx, args: &[String]) -> i32 {
+    if args.is_empty() {
+        return die("usage: cel inbox resolve <id> [--by <who>] [--workspace w]");
+    }
+    if args[0] == "--all" {
+        return resolve_all(ctx, &args[1..]);
+    }
+    let id = args[0].as_str();
+    let mut a = Args::new("resolve", &args[1..]);
+    let (mut by, mut ws) = (String::new(), "");
+    loop {
+        match a.next() {
+            Arg::End => break,
+            Arg::Flag("--by") => match a.value("--by") {
+                Ok(v) => by = v.to_string(),
+                Err(rc) => return rc,
+            },
+            Arg::Flag("--workspace") => match a.value("--workspace") {
+                Ok(v) => ws = v,
+                Err(rc) => return rc,
+            },
+            Arg::Flag(x) => return a.unknown(x),
+        }
+    }
+    let ws = ctx.ws(ws);
+    if by.is_empty() {
+        by = ctx.me().to_string();
+    }
+    let f = mailbox::mailbox_path(&ctx.dir, &ws);
+    if !f.is_file() {
+        return die(&format!("cel inbox resolve: no mailbox for {ws}"));
+    }
+    // STILL OPEN NOW, UNDER THE LOCK: whoever got there first closed it.
+    // `cel decide` checks and closes its questions under <ws>.decide.lock,
+    // so a resolve takes that first, then the mailbox's (decide's order).
+    let _decide = mail::decide_lock(ctx, &ws);
+    let mb = match mailbox::lock_mailbox(&ctx.dir, &ws) {
+        Ok(l) => l,
+        Err(e) => {
+            sys::err(format!("cel inbox resolve: {}: {e}\n", f.display()).as_bytes());
+            return 1;
+        }
+    };
+    let scan = match mb.load() {
+        Ok(s) => s,
+        Err(_) => return 1,
+    };
+    if let Some(c) = &scan.corrupt {
+        mail::corrupt_report(&f, c);
+        return 1;
+    }
+    let idv = Value::str(id);
+    let done = scan
+        .entries
+        .iter()
+        .map(|e| &e.value)
+        .find(|m| m.get_str("kind") == Some("resolution") && m.get("ref") == Some(&idv));
+    let target = scan.entries.iter().map(|e| &e.value).find(|m| {
+        m.get("id") == Some(&idv)
+            && (matches!(m.get_str("kind"), Some("decision" | "blocked"))
+                || (m
+                    .get("fp")
+                    .is_some_and(|f| f.truthy() && *f != Value::str(""))
+                    && !matches!(m.get_str("kind"), Some("update" | "resolution"))))
+    });
+    let Some(t) = target else {
+        sys::err(
+            err_line(&format!(
+                "cel inbox resolve: no decision or blocker with id {id} in {ws}"
+            ))
+            .as_bytes(),
+        );
+        return 1;
+    };
+    if let Some(d) = done {
+        let or_unknown = |k: &str| match d.get(k) {
+            Some(v) if v.truthy() => v.interp(),
+            _ => "unknown".into(),
+        };
+        sys::err(
+            err_line(&format!(
+                "cel inbox resolve: {id} in {ws} is already resolved (by {} at {}); nothing recorded",
+                or_unknown("by"),
+                or_unknown("ts")
+            ))
+            .as_bytes(),
+        );
+        return 1;
+    }
+    if mb
+        .append(&resolution_line(id, &field(t, "to"), &by))
+        .is_err()
+    {
+        return 1;
+    }
+    drop(mb);
+    sys::err(ok_line(&format!("resolved {id} (by {by})")).as_bytes());
+    0
+}
+
+/// `resolve --all`: every open item matching every filter given, selected
+/// and closed under one hold of the lock.
+fn resolve_all(ctx: &Ctx, args: &[String]) -> i32 {
+    let mut a = Args::new("resolve", args);
+    let (mut who, mut ws, mut by, mut from, mut matching, mut kind, mut older) =
+        (String::new(), "", String::new(), "", "", "", "");
+    loop {
+        match a.next() {
+            Arg::End => break,
+            Arg::Flag(
+                f @ ("--from" | "--matching" | "--kind" | "--older-than" | "--for" | "--by"
+                | "--workspace"),
+            ) => {
+                let v = match a.value(f) {
+                    Ok(v) => v,
+                    Err(rc) => return rc,
+                };
+                match f {
+                    "--from" => from = v,
+                    "--matching" => matching = v,
+                    "--kind" => kind = v,
+                    "--older-than" => older = v,
+                    "--for" => who = alias_norm(v),
+                    "--by" => by = v.to_string(),
+                    _ => ws = v,
+                }
+            }
+            Arg::Flag(x) => return a.unknown(x),
+        }
+    }
+    if !matches!(kind, "" | "decision" | "blocked") {
+        return die(&format!(
+            "cel inbox resolve: --kind must be decision or blocked (got '{kind}')"
+        ));
+    }
+    let ws = ctx.ws(ws);
+    if who.is_empty() {
+        who = ctx.me().to_string();
+    }
+    if by.is_empty() {
+        by = ctx.me().to_string();
+    }
+    let f = mailbox::mailbox_path(&ctx.dir, &ws);
+    if !f.is_file() {
+        sys::out(ok_line(&format!("resolved 0 (by {by})")).as_bytes());
+        return 0;
+    }
+    let cutoff = if older.is_empty() {
+        String::new()
+    } else {
+        // date(1)'s own reading of "<n> hours ago", as before
+        let (ok, out) = bash("date -Is -d \"$1 hours ago\" 2>/dev/null", &[older], true);
+        if ok {
+            out
+        } else {
+            String::new()
+        }
+    };
+    let _decide = mail::decide_lock(ctx, &ws);
+    let mb = match mailbox::lock_mailbox(&ctx.dir, &ws) {
+        Ok(l) => l,
+        Err(_) => return 1,
+    };
+    let scan = match mb.load() {
+        Ok(s) => s,
+        Err(_) => return 1,
+    };
+    if let Some(c) = &scan.corrupt {
+        mail::corrupt_report(&f, c);
+        return 1;
+    }
+    let mut n = 0;
+    for v in open_items(&scan, &who) {
+        if !from.is_empty() && v.get_str("from") != Some(from) {
+            continue;
+        }
+        if !matching.is_empty() && !v.get_str("message").is_some_and(|m| m.contains(matching)) {
+            continue;
+        }
+        if !kind.is_empty() && v.get_str("kind") != Some(kind) {
+            continue;
+        }
+        if !cutoff.is_empty()
+            && v.get("ts").unwrap_or(&Value::Null).cmp_str(&cutoff) != std::cmp::Ordering::Less
+        {
+            continue;
+        }
+        let to = match v.get("to") {
+            Some(Value::Null) | None => String::new(),
+            Some(t) => t.interp(),
+        };
+        if mb
+            .append(&resolution_line(&field(&v, "id"), &to, &by))
+            .is_err()
+        {
+            return 1;
+        }
+        n += 1;
+    }
+    drop(mb);
+    sys::out(ok_line(&format!("resolved {n} (by {by})")).as_bytes());
+    0
+}

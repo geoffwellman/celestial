@@ -147,9 +147,48 @@ case "$1 $2" in
 esac
 "#;
 
+/// The runtime `bin/cel` hands `cel inbox` to (lib/rt.sh): a stand-in for the
+/// Rust `cel`, which this crate cannot build, that sends through the
+/// checkout's own bash `_inbox_send`. tests/disk.test.sh sends the
+/// controller's exact call through the real Rust `cel inbox`.
+const RUNTIME: &str = r#"#!/bin/bash
+set -euo pipefail
+source "$CEL_ROOT/lib/common.sh"
+source "$CEL_ROOT/lib/inbox.sh"
+[[ "$1" == inbox && "$2" == send ]] || exit 2
+shift 2
+_inbox_send "$@"
+"#;
+
+/// What `cel update` leaves behind: the checkout at a new commit and a
+/// runtime installed for exactly that commit as `current`.
+fn cel_update(checkout: &Path, h: &Path, data: &Path) {
+    git(checkout, h, &["add", "-A"]);
+    git(
+        checkout,
+        h,
+        &[
+            "-c",
+            "user.name=fixture",
+            "-c",
+            "user.email=fixture@example.invalid",
+            "commit",
+            "-qm",
+            "update",
+        ],
+    );
+    let head = git(checkout, h, &["rev-parse", "HEAD"]);
+    let bin = data.join("cel/bin");
+    write_mode(&bin.join(&head).join("cel"), RUNTIME, 0o700);
+    let current = bin.join("current");
+    let _ = fs::remove_file(&current);
+    std::os::unix::fs::symlink(&head, &current).unwrap();
+}
+
 #[test]
 fn alerts_arrive_through_the_live_checkout_across_a_source_update() {
-    // The timers' CEL_ROOT is the live checkout; `cel update` rewrites it.
+    // The timers' CEL_ROOT is the live checkout; `cel update` rewrites it and
+    // installs the runtime for its new commit, which `cel inbox` now runs in.
     // Mail sent before and after such an update both arrive, and the pinned
     // Docker packet answers its capability from its own copy.
     let mut fx = Fx::new();
@@ -172,6 +211,9 @@ fn alerts_arrive_through_the_live_checkout_across_a_source_update() {
         .insert("docker_runtime_sha256".into(), json!(digest));
     fx.configure();
     let inbox = isolate(&mut fx);
+    let xdg_data = fx.h.join("data");
+    git(&checkout, &fx.h, &["init", "-q"]);
+    cel_update(&checkout, &fx.h, &xdg_data);
     fx.env
         .insert("CEL_ROOT".into(), checkout.clone().into_os_string());
     let docker = fx.bin.join("docker");
@@ -200,6 +242,7 @@ fn alerts_arrive_through_the_live_checkout_across_a_source_update() {
         changed.extend_from_slice(b"\n# updated\n");
         write_mode(&checkout.join(relative), changed, mode(relative));
     }
+    cel_update(&checkout, &fx.h, &xdg_data);
     assert!(
         c.notify("root", "capacity", "after the update", 1800)
             .unwrap(),

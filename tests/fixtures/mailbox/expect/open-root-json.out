@@ -1,0 +1,2 @@
+{"id":"1796205883697429685","ts":"2026-12-02T21:04:43+11:00","to":"root","from":"w1","kind":"decision","message":"ship it?","cwd":"/tmp","pane":"","fp":"ship","count":2,"last_ts":"2026-12-02T21:04:43+11:00"}
+{"id":"1796205883939515479","ts":"2026-12-02T21:04:43+11:00","to":"root","from":"w2","kind":"blocked","message":"blocked on review","cwd":"/tmp","pane":"","count":1,"last_ts":"2026-12-02T21:04:43+11:00"}

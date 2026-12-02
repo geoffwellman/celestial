@@ -1,4 +1,6 @@
 # shellcheck shell=bash
+source "$CEL_ROOT/tests/lib/rt-fixture.sh"
+rt_fixture_install  # `cel inbox` is the Rust runtime (lib/rt.sh)
 # The drive core - read an orchestrator's conversation from its
 # session file and send to it only through the mailbox, with a receipt.
 FX="$CEL_ROOT/tests/fixtures/drive"

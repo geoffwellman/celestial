@@ -18,8 +18,11 @@ _RT_LIB="${BASH_SOURCE[0]%/*}"
 . "$_RT_LIB/common.sh"
 
 # The ported subcommands: "<cmd>" or "<cmd> <verb>" (for example
-# "inbox watch"). A phase adds entries; nothing removes one.
-RT_PORTED=(sandbox)
+# "inbox watch"), one per line. A phase adds entries; nothing removes one.
+RT_PORTED=(
+  sandbox
+  inbox # R2: docs/mailbox-contract.md
+)
 # The suite's seam (tests/rt-seam.test.sh): extra comma-separated entries,
 # honoured only under tests/run.sh, so the seam is proven with nothing ported.
 if [ -n "${CEL_RT_TEST_PORTED:-}" ] && cel_under_suite; then

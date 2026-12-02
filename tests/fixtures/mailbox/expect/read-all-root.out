@@ -1,0 +1,9 @@
+[21:04 status from w1] status to root
+[21:04 status from root] broadcast
+with a newline, "quotes", a tab	here and é
+[21:04 decision from w1] ship it?
+↻ w1 (×2): ship it? (again)
+[21:04 blocked from w2] blocked on review
+[21:04 decision from w3] old question
+[21:04 escalation from w2] escalate this
+[21:04 status from w4] status with key

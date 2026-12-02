@@ -2,8 +2,8 @@
 
 Celestial is moving its background work from bash to Rust, one command at a
 time. This page is the one reference for how that runtime is built, installed
-and reached. Nothing is ported yet: every `cel` command still runs in bash, and
-the binaries below only report their version.
+and reached. What is ported so far is listed under
+[Ported commands](#ported-commands); everything else still runs in bash.
 
 ## Three programs
 
@@ -140,6 +140,16 @@ watchdog itself changed. `tests/boxguard.test.sh` builds it twice - separate
 target folders, separate checkouts, different commits - and fails when the
 two differ. The fence also follows `cel-format` and `cel-proc` (and any other
 workspace crate) so a dependency added there cannot reach root unchecked.
+
+## Ported commands
+
+* **`cel inbox`** (R2), crate `cel-inbox` with the formats in `cel-format`:
+  every subcommand, output and exit status unchanged. The on-disk contract is
+  [mailbox-contract.md](mailbox-contract.md); the user-facing page is
+  [inbox.md](inbox.md#the-command-is-rust). `cel inbox open --ranked` still
+  asks `lib/triage.sh` through a bash bridge, and the workspace, registry
+  and roster lookups go through `lib/` helpers the same way. Bash libraries
+  that send or resolve call `cmd_inbox`, which now runs the Rust command.
 
 ## Baseline measures
 

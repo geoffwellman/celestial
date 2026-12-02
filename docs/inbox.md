@@ -71,3 +71,33 @@ supplies *only* that level; counts, ages, ordering, the cut and the caching
 are the code's. Below `triage.min_confidence` (0.6) a message keeps its kind's
 default rank, so an unreachable model degrades to the old ordering rather than
 losing messages.
+
+## The command is Rust
+
+`cel inbox` runs in the Rust `cel` ([runtime.md](runtime.md)); its output and
+exit statuses are the bash command's, byte for byte. The mailbox, cursor,
+lock and journal formats every implementation follows are written down in
+[mailbox-contract.md](mailbox-contract.md) (mailbox protocol version 1), and
+`tests/inbox-conformance.test.sh` runs one fixture set against the Rust
+command and the bash helpers other libraries still call.
+
+- **`cel inbox watch … --parent N` is one process** with no children. It
+  sleeps on inotify for the mailbox and on a pidfd for its parent, so it
+  neither polls nor starts processes, and it ends the moment the parent
+  does. Its lines (`INBOX <kind> from <from>: …`), its desktop notices and
+  its lock under `$XDG_RUNTIME_DIR/cel-inbox-watch/` are unchanged.
+- **`cel inbox count --json`** prints one object, `{state, reader,
+  workspace, unread, items}`, for a hook that wants the unread records
+  without moving a cursor: the reader's own unread mail (by its cursor, and
+  for root the console's too), whoever asks. Claude's idle-mail checker
+  (`tools/hooks/claude-idle-mail.py`) asks it once per check. Counts read a
+  per-mailbox unread index under `~/.cache/cel/inbox-index/`, so a large
+  mailbox is not re-parsed on every look.
+- **A torn last line** (no newline yet) is a write in progress while another
+  process holds the mailbox lock, and is not reported until it finishes.
+
+**The mixed-version window.** An agent started before this release keeps its
+bash watcher (`bash …/bin/cel inbox watch` with `tail` and `jq` children)
+until it restarts. Reviewer retirement, run evidence, the steward's hook
+check, `cel doctor` and orphan cleanup accept both shapes, and `cel doctor`
+says `bash watchers still running: N`; the window has closed when that is 0.

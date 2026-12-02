@@ -1,6 +1,8 @@
 # shellcheck shell=bash
 source "$CEL_ROOT/lib/common.sh"
 source "$CEL_ROOT/lib/steward.sh"
+source "$CEL_ROOT/tests/lib/rt-fixture.sh"
+rt_fixture_install  # `cel inbox` is the Rust runtime (lib/rt.sh)
 
 # The dedup window is what separates a reminder from spam: first call for a
 # key fires and records, an immediate second call for the same key does not,
@@ -2029,8 +2031,9 @@ test_cel82_old_reminder_is_resolved_before_the_new_one_is_written() {
   mkdir -p "$CEL_INBOX_DIR"
   _steward_remind alpha bundle-orch remind-open blocked "first"
   # fail every write after the first: the resolution must be that write
-  local real; real="$(declare -f _inbox_append)"
-  _inbox_append() { [ -e "$T/wrote" ] && return 1; : > "$T/wrote"; printf '%s\n' "$2" >> "$1"; }
+  # (the steward writes under the mailbox lock, through _inbox_write_line)
+  local real; real="$(declare -f _inbox_write_line)"
+  _inbox_write_line() { [ -e "$T/wrote" ] && return 1; : > "$T/wrote"; printf '%s\n' "$1" >&9; }
   assert_fails _steward_remind alpha bundle-orch remind-open blocked "second"
   eval "$real"
   assert_eq "$(cmd_inbox open --for bundle-orch --workspace alpha --json | grep -c . || true)" "0"

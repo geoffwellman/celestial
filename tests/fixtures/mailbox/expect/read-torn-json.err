@@ -1,0 +1,1 @@
+  [31m✗[0m inbox: @INBOX@/demo.jsonl is corrupt (jq: parse error: Unfinished string at EOF at line 12, column 8) - its mail is unknown, not empty; nothing was marked read

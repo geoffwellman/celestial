@@ -1,4 +1,6 @@
 # shellcheck shell=bash
+source "$CEL_ROOT/tests/lib/rt-fixture.sh"
+rt_fixture_install  # `cel inbox` is the Rust runtime (lib/rt.sh)
 # The omp inbox hook delivers mail out of band (ui.notify) and drains
 # it into the next turn exactly once - never through the composer. Driven by a
 # faithful harness of omp's hook API (pi.on + before_agent_start's
