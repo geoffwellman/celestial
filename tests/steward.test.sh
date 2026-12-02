@@ -1019,6 +1019,13 @@ test_steward_says_new_commits_on_main_once_as_a_status_line() {
 # is killed - and then the kernel picks what dies, not whatever was
 # expendable. These two sweeps warn first, and neither of them kills
 # anything: the steward reports, the orchestrator decides.
+# The box's herdr is never asked (its pane list feeds the orphan sweep): a
+# herdr that does not answer, as on a box with none.
+_steward_no_herdr() {
+  mkdir -p "$T/nohost-bin"
+  printf '#!/bin/sh\nexit 1\n' > "$T/nohost-bin/herdr"; chmod +x "$T/nohost-bin/herdr"
+  PATH="$T/nohost-bin:$PATH"
+}
 _mem_steward_fixture() { # <total-kb> <available-kb>
   T="$(mktemp -d)"
   export CEL_REGISTRY="$T/registry.yaml" CEL_INBOX_DIR="$T/inbox" CEL_INBOX_ME=steward
@@ -1029,6 +1036,7 @@ _mem_steward_fixture() { # <total-kb> <available-kb>
   CEL_STEWARD_STATE="$T/state"; _STEWARD_STATE="$T/state"
   printf 'MemTotal:       %s kB\nMemAvailable:   %s kB\n' "$1" "$2" > "$T/meminfo"
   export CEL_MEMINFO="$T/meminfo"
+  _steward_no_herdr
   # The walk itself is proved in tests/memory.test.sh against a real process;
   # here the question is which directory the steward attributes to whom.
   mem_tree_snapshot() { :; }
@@ -1582,6 +1590,7 @@ _orphan_steward_fixture() {
   printf 'name: alpha\nrepos: [{name: widget}]\n' > "$T/alpha/workspace.yaml"
   CEL_STEWARD_STATE="$T/state"; _STEWARD_STATE="$T/state"
   export CEL_PROC="$T/proc" CEL_ORPHAN_GRACE=1
+  _steward_no_herdr
 }
 
 test_steward_reaps_orphans_and_reports_one_rolled_up_line() {
@@ -3089,7 +3098,7 @@ test_regression_steward_tick_never_reads_the_retired_delegation_ledger() {
   printf '#!/usr/bin/env bash\ncase "$1 $2" in "agent list") echo %s ;; *) echo "{}" ;; esac\n' \
     "'{\"result\":{\"agents\":[]}}'" > "$T/bin/herdr"
   printf '#!/usr/bin/env bash\necho "[]"\n' > "$T/bin/gh"
-  local stub; for stub in omp tailscale systemctl systemd-run curl node; do
+  local stub; for stub in omp tailscale systemctl systemd-run curl node rex; do
     printf '#!/usr/bin/env bash\nexit 1\n' > "$T/bin/$stub"
   done
   printf '#!/usr/bin/env bash\ncase " $* " in *" fetch "*|*" ls-remote "*) exit 1 ;; esac\nexec %q "$@"\n' \

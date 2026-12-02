@@ -24,6 +24,8 @@ YAML
   RRP_HEAD="$(git -C "$RRP_REPO" rev-parse HEAD)"
   printf '{"result":{"agents":[]}}\n' > "$RRP_T/roster.json"
   cel_agent_list() { cat "$RRP_T/roster.json"; }
+  # a pane's processes are never read from the box's herdr: unknown, as with none
+  herdr() { return 1; }
 }
 _rrp_down() { rm -rf "$RRP_T"; }
 

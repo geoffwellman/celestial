@@ -7,8 +7,16 @@ source "$CEL_ROOT/lib/mode.sh"
 # owner's file must come back exactly as written, plus one line.
 _mws() {
   T="$(mktemp -d)"; cp "$CEL_ROOT/tests/fixtures/ws-products/workspace.yaml" "$T/"
-  mkdir -p "$T/repos/widget" "$T/repos/gadget" "$T/repos/lone" "$T/.cel"
+  mkdir -p "$T/repos/widget" "$T/repos/gadget" "$T/repos/lone" "$T/.cel" "$T/bin"
   ORIG="$T/orig.yaml"; cp "$T/workspace.yaml" "$ORIG"
+  # No fixture reads the box's live roster: an empty herdr unless a test
+  # stands up its own (_mode_stub_roster rewrites this file).
+  cat >"$T/bin/herdr" <<'EOF'
+#!/usr/bin/env bash
+[ "$1 $2" = "agent list" ] || exit 1
+printf '{"result":{"agents":[]}}\n'
+EOF
+  chmod +x "$T/bin/herdr"; PATH="$T/bin:$PATH"
 }
 # Both products still set to the retired `mode: fleet`, the one state left
 # that `cel mode <p> solo` has to write over.

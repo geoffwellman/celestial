@@ -22,6 +22,13 @@ _doctor_ws_setup() {
     printf '#!/bin/sh\nexit 0\n' > "$T/bin/$bin_"
     chmod +x "$T/bin/$bin_"
   done
+  # ...nor the box's live roster: an empty herdr.
+  cat >"$T/bin/herdr" <<'EOF'
+#!/bin/sh
+[ "$1 $2" = "agent list" ] || exit 1
+printf '{"result":{"agents":[]}}\n'
+EOF
+  chmod +x "$T/bin/herdr"
   PATH="$T/bin:$PATH"
   mkdir -p "$T/alpha/repos/widget"
   cp "$CEL_ROOT/tests/fixtures/ws-alpha/workspace.yaml" "$T/alpha/workspace.yaml"

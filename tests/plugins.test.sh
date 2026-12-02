@@ -300,7 +300,14 @@ test_optional_plugin_opencode_refuses_conflicts_and_leaves_config_unchanged() (
 # subagents through its serve API, unscoped and under a Celestial-style
 # OPENCODE_CONFIG_CONTENT whose default_agent must still win. No model call.
 test_optional_plugin_opencode_real_serve_lists_bundle_skills_and_subagents() (
-  local bin; bin="$(command -v opencode 2>/dev/null || ls "$HOME/.opencode/bin/opencode" 2>/dev/null)" || { echo "opencode not installed - skipped"; return 0; }
+  # The one deliberate real runtime under the suite: isolated (private XDG
+  # homes, a loopback server on port 0, no model), so it looks past the suite
+  # fence's opencode sentinel (tests/run.sh) for the installed binary.
+  local bin="" d
+  for d in ${PATH//:/ }; do
+    [ "$d" != "${CEL_SUITE_FENCE:-}/.fence-bin" ] && [ -x "$d/opencode" ] && { bin="$d/opencode"; break; }
+  done
+  [ -n "$bin" ] || { [ -x "$HOME/.opencode/bin/opencode" ] && bin="$HOME/.opencode/bin/opencode"; } || { echo "opencode not installed - skipped"; return 0; }
   _opencode_fixture
   unset -f opencode
   export PATH="${bin%/*}:$PATH" XDG_CACHE_HOME="$OPT_T/cache" XDG_STATE_HOME="$OPT_T/state"

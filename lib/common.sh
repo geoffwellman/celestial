@@ -16,6 +16,34 @@ c_hd()   { printf '\n\033[1m%s\033[0m\n' "$*"; }
 have()   { command -v "$1" >/dev/null 2>&1; }
 die()    { c_err "$*"; exit 1; }
 
+# THE SUITE NEVER REACHES A LIVE AGENT HOST. tests/run.sh sets CEL_SUITE_FENCE
+# to its run's own directory. Under it, the programs that start agents or talk
+# to the box's agent hosts - rex, herdr, its workspace manager, an agent
+# runtime - run only as a test's fake: a file under the run's directory or this
+# checkout's tests/, judged where it really is (a symlink is followed: a link
+# to the box's own rex IS the box's rex). Anything else is refused before it
+# runs, said on stderr and recorded in the run's .fence-hits, which fails the
+# run. A shell function is a fake and never reaches this check. Outside the
+# suite it costs one test of a variable and always answers 0.
+cel_suite_fence() { # <program name or path> -> 0 may run; 1 refused
+  local fence="${CEL_SUITE_FENCE:-}" p real
+  [ -n "$fence" ] || return 0
+  case "$1" in */*) p="$1" ;; *) p="$(type -P -- "$1")" || return 0 ;; esac
+  real="$(readlink -f -- "$p" 2>/dev/null)" || real="$p"
+  case "$real" in "$fence"/*) return 0 ;; esac
+  [ -n "${_CEL_SUITE_FAKES:-}" ] || _CEL_SUITE_FAKES="$(cd "$CEL_ROOT/tests" 2>/dev/null && pwd -P)" || _CEL_SUITE_FAKES=/nonexistent
+  case "$real" in "$_CEL_SUITE_FAKES"/*) return 0 ;; esac
+  printf 'cel test fence: refused to run %s (%s) under the test suite - this test reached a real agent host or runtime; give it a fake (a shell function, or a file under its own temporary directory)\n' "$1" "$real" >&2
+  printf '%s\t%s\t%s\n' "${CEL_SUITE_TEST:-?}" "$1" "$real" >> "$fence/.fence-hits" 2>/dev/null
+  return 1
+}
+# Every bare `herdr` call in the libraries goes through the fence under the
+# suite. Only when nothing has defined herdr yet: a fake function a test
+# exported to a child cel stays the fake.
+if [ -n "${CEL_SUITE_FENCE:-}" ] && ! declare -F herdr >/dev/null; then
+  herdr() { cel_suite_fence herdr || return 97; command herdr "$@"; }
+fi
+
 # A DEAD MISE SHIM IS NOT AN INSTALLED TOOL. An npm global lives under the
 # node that installed it (mise: installs/node/<release>/lib/node_modules); a
 # new release moving the `lts` alias leaves the tool's shim on PATH with

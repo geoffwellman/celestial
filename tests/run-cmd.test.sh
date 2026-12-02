@@ -4,16 +4,20 @@ source "$CEL_ROOT/lib/run.sh"
 
 _ws() {
   T="$(mktemp -d)"; cp "$CEL_ROOT/tests/fixtures/ws-alpha/workspace.yaml" "$T/"
-  mkdir -p "$T/repos/widget" "$T/bin"
-  # No fixture reads the live box's core/agent inventory. Tests that need a
-  # populated roster overwrite this executable or provide their own function.
-  cat > "$T/bin/herdr" <<'SH'
+  mkdir -p "$T/repos/widget"
+  _empty_roster "$T/bin"
+}
+# No fixture reads the live box's core/agent inventory. Tests that need a
+# populated roster overwrite this executable or provide their own function.
+_empty_roster() { # <bin dir> - an empty herdr roster, first on PATH
+  mkdir -p "$1"
+  cat > "$1/herdr" <<'SH'
 #!/usr/bin/env bash
 [ "$*" = 'agent list' ] || exit 1
 printf '{"result":{"agents":[]}}\n'
 SH
-  chmod +x "$T/bin/herdr"
-  export PATH="$T/bin:$PATH"
+  chmod +x "$1/herdr"
+  export PATH="$1:$PATH"
 }
 
 # cmd_run dies via die() (exit) on the failure paths below. assert_fails runs
@@ -415,6 +419,7 @@ test_run_gives_no_prewalk_flag_to_other_runtimes() {
 _ws_products() {
   T="$(mktemp -d)"; cp "$CEL_ROOT/tests/fixtures/ws-products/workspace.yaml" "$T/"
   mkdir -p "$T/repos/widget" "$T/repos/gadget" "$T/repos/lone"
+  _empty_roster "$T/bin"
 }
 test_run_orchestrator_targets_a_declared_product() {
   _ws_products; local out; out="$(cd "$T" && cmd_run orchestrator --product bundle --dry-run)"
@@ -595,6 +600,7 @@ test_run_reviewer_solo_brief_names_the_lane_that_asked() {
 # own tests below.
 _core() {
   CORE="$(mktemp -d)/core"
+  _empty_roster "${CORE%/core}/bin"
   _run_core_default() { case "$1" in runtime) echo omp ;; model) echo m/x ;; thinking) echo low ;; esac; }
   _run_live_names() { :; }
 }
@@ -3113,6 +3119,22 @@ test_run_member_spends_the_token_once() {
   # the same call again has nothing to spend
   rc=0; out="$(_member_run)" || rc=$?
   assert_eq "$rc" 1; assert_contains "$out" "no launch token"
+  rm -rf "$T"
+}
+# THE GATE THAT STARTED EIGHT REAL AGENTS. A caller living in Rex exports
+# CEL_SESSION_BACKEND=rex; it reached these fixtures, which fake herdr but not
+# rex, and the member opened on the live Rex server. Under the suite's fence a
+# rex that is no test's fake is refused before it runs: here a stand-in for the
+# box's rex, outside this test's own fence, records whether it ran.
+test_run_member_in_rex_with_no_fake_rex_is_refused_by_the_suite_fence() {
+  _team_fixture builder
+  mkdir -p "$T/fence" "$T/real-bin"
+  printf '#!/bin/sh\necho "$*" >> %s/real-rex-ran\n' "$T" > "$T/real-bin/rex"; chmod +x "$T/real-bin/rex"
+  local out rc=0
+  out="$(CEL_SUITE_FENCE="$T/fence" CEL_SESSION_BACKEND=rex PATH="$T/real-bin:$PATH" _member_run)" || rc=$?
+  [ "$rc" != 0 ] || { echo "a member launched into Rex with no fake rex: $out"; rm -rf "$T"; return 1; }
+  assert_contains "$out" "cel test fence: refused to run rex ($T/real-bin/rex)" || { rm -rf "$T"; return 1; }
+  [ ! -e "$T/real-rex-ran" ] || { echo "the box's rex ran: $(cat "$T/real-rex-ran")"; rm -rf "$T"; return 1; }
   rm -rf "$T"
 }
 test_run_member_builder_gets_its_worktree_at_base_sha() {

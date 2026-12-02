@@ -24,8 +24,10 @@ _rex_close_leases() {
 # only the time left, and none starts once it has passed: a wedged Rex server
 # or client cannot stretch a bounded wait. Coreutils timeout, not Rex's own
 # --timeout, which bounds each request but not a client that never returns.
+# Under the test suite only a fake rex runs (lib/common.sh cel_suite_fence).
 _rex_cli() (
   _rex_close_leases
+  cel_suite_fence "${CEL_REX_BIN:-rex}" || exit 97
   [ -n "${_REX_DEADLINE_MS:-}" ] || exec "${CEL_REX_BIN:-rex}" "$@"
   left=$(( _REX_DEADLINE_MS - $(_rex_now_ms) ))
   [ "$left" -gt 0 ] || exit 124
@@ -1432,6 +1434,7 @@ _rex_server_start_argv() { # <tailscale-state-before> -> one word per line
 }
 _rex_server_start() { # <tailscale-state-before>
   [ -z "${CEL_TESTING:-}" ] || return 1
+  cel_suite_fence "${CEL_REX_BIN:-rex}" || return 1
   local -a argv=()
   mapfile -t argv < <(_rex_server_start_argv "${1:-}")
   ( _rex_close_leases

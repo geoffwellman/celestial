@@ -32,6 +32,17 @@ Tests use temporary Git repositories, isolated state roots and executable
 fixtures for external CLIs. Preserve that isolation. Never point a regression
 fixture at a real workspace, provider account, private page store or live fleet.
 
+The runner fences the box's agent hosts off. Under it, `rex`, `herdr` and the
+Herdr workspace manager run only as a test's fake - a shell function, or a
+file under the test's own temporary directory or `tests/`; anything else is
+refused before it runs, and the refusal fails the test and the run, naming the
+program. Give the test a fake. The agent runtimes (`claude`, `pi`, `omp`,
+`opencode`, `codex`, `agy`) are as absent as on a box without them unless a
+test fakes them. The runner also gives the run its own `XDG_RUNTIME_DIR`, so no
+client finds a live Rex server or user bus, and it always runs in a real bash
+process: started by `sh` or an in-process interpreter, it starts itself again
+in one; sourced, it refuses.
+
 ## Changes
 
 - Keep mechanisms in `lib/` or the existing tool; keep workspace-specific

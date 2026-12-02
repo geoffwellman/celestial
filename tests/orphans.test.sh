@@ -174,6 +174,7 @@ _reap_fixture() { # -> T, P; one TERM-respecting child (WPID) and one that ignor
   _proc_add "$P" "$WPID" 1 bash 8000 "$T" cel inbox watch --for root
   _proc_add "$P" "$SPID" 1 sh 2000 "$T/gone" /bin/sh "$T/gone/bin/long-running"
   export CEL_PROC="$P" CEL_ORPHAN_GRACE=1
+  _herdr_stub "$T/bin"
 }
 
 test_orphans_reap_terminates_a_watcher_and_says_what_it_did() {
@@ -211,7 +212,7 @@ test_orphans_doctor_line_only_speaks_when_there_are_any() {
   _orphans_fixture
   assert_contains "$(orphans_doctor_line)" "orphans: 4 processes, 54 MB - cel gc --orphans"
   rm -rf "$T"
-  T="$(mktemp -d)"; mkdir -p "$T/proc"
+  T="$(mktemp -d)"; mkdir -p "$T/proc"; _herdr_stub "$T/bin"
   assert_eq "$(CEL_PROC="$T/proc" orphans_doctor_line)" ""
   rm -rf "$T"
 }
