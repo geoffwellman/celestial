@@ -7,22 +7,14 @@
 source "$CEL_ROOT/lib/common.sh"
 source "$CEL_ROOT/lib/install.sh"
 
-# The runtime built for this checkout: the suite's own build (tests/run.sh
-# builds into the box's cache, or uses `current` when it already is this
-# commit), or CEL_TEST_RT_BIN. A missing build is a failure, never a skip.
+# The runtime tests/run.sh built and verified for this checkout
+# (CEL_SUITE_RT_BIN). A missing build is a failure, never a skip.
 _disk_bin() {
-  local head c
-  head="$(git -C "$CEL_ROOT" rev-parse HEAD)"
-  for c in "${CEL_TEST_RT_BIN:-}" \
-    "$HOME/.local/share/cel/bin/current/cel" \
-    "$HOME/.cache/cel/target/x86_64-unknown-linux-musl/release/cel"; do
-    [ -n "$c" ] && [ -x "$c" ] || continue
-    if [ -n "${CEL_TEST_RT_BIN:-}" ] || "$c" version --json 2>/dev/null | grep -qF "\"commit\":\"$head\""; then
-      printf '%s' "$c"; return 0
-    fi
-  done
-  echo "no cel runtime built for $head: run the whole suite (it builds one) or set CEL_TEST_RT_BIN" >&2
-  return 1
+  if [ ! -x "${CEL_SUITE_RT_BIN:-}" ]; then
+    echo "no built runtime - CEL_SUITE_RT_BIN is unset (tests/run.sh sets it when cargo can build rust/)" >&2
+    return 1
+  fi
+  printf '%s' "$CEL_SUITE_RT_BIN"
 }
 
 # A private HOME holding a pinned fixture handler set and its configuration.
