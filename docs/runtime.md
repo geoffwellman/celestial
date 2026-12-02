@@ -91,11 +91,18 @@ which is gitignored.
 
 ## Testing
 
-`bash tests/run.sh` (unfiltered) builds the runtime for the checkout through
-`cel build-slot` unless the box's `current` already is that commit, runs
-`cargo test --locked` and the dependency fence, and counts all of it as one
-test. It installs nothing: the box's runtime folders are never written by the
-suite. Without cargo it fails with `cargo not found: run cel setup`.
+`/bin/bash tests/run.sh` (unfiltered) builds the runtime for the checkout
+through `cel build-slot` unless the box's `current` already is that commit,
+runs `cargo test --locked` and the dependency fence, and counts all of it as
+one test. It installs nothing: the box's runtime folders are never written by
+the suite. Without cargo it fails with `cargo not found: run cel setup`.
+
+Every run, filtered too, copies the verified binaries into its own directory
+and exports `CEL_SUITE_RT_BIN` (the `cel`; its siblings sit beside it). A test
+that drives a ported command from outside sources `tests/lib/rt-fixture.sh`
+and calls `rt_fixture_install`, which installs that set in the test's own
+`XDG_DATA_HOME/cel/bin/<HEAD>/` with `current` pointing at it, then runs
+`bin/cel <command>` as a user would.
 
 CI installs the pinned toolchain before the suite (whose Rust step makes the
 one release build), and a separate `Rust (plain cargo)` job runs

@@ -136,3 +136,25 @@ test_rt_seam_dependency_fence() {
     || { echo "an allowed crate's transitive dependency was refused: $out"; rm -rf "$T"; return 1; }
   rm -rf "$T"
 }
+
+# End to end with the REAL runtime this checkout builds (tests/lib/rt-fixture.sh):
+# installed as `cel update` would, an entry ported only for this test reaches
+# the Rust `cel` through bin/cel, past the real version check. R0's binary
+# answers only `version` (which is never routed), so what comes back for the
+# routed command is the Rust binary's own usage refusal - text no bash path
+# prints.
+test_rt_seam_reaches_the_real_built_runtime() {
+  source "$CEL_ROOT/tests/lib/rt-fixture.sh"
+  rt_fixture_install || return 1
+  local head out rc=0
+  head="$(git -C "$CEL_ROOT" rev-parse HEAD)"
+  out="$("$XDG_DATA_HOME/cel/bin/current/cel" version --json)"
+  assert_contains "$out" "\"commit\":\"$head\"" || return 1
+  assert_contains "$out" '"mailbox_protocol":1' || return 1
+  out="$(CEL_RT_TEST_PORTED=rtprobe "$CEL_ROOT/bin/cel" rtprobe --json 2>&1)" || rc=$?
+  assert_eq "$rc" 2 || return 1
+  assert_eq "$out" "cel: usage: cel version [--json]" || return 1
+  # without the entry, the same command is bash's unknown command
+  out="$("$CEL_ROOT/bin/cel" rtprobe 2>&1)" || true
+  assert_contains "$out" "unknown command: rtprobe"
+}

@@ -540,40 +540,63 @@ done
 
 pass=0; fail=0
 
-# THE GATE COVERS RUST (docs/runtime.md), as one more file, before the bash
-# tests and only on an unfiltered run. The runtime is built for this checkout
-# through `cel build-slot` unless the box's `current` already is this commit -
-# into the box's build cache, never into the box's runtime folders: the suite
-# installs nothing. Then cargo's own tests, and the dependency fence.
-_suite_rust() { # -> 0 when it passed; the report on stdout
-  local head target bin
+# THE GATE COVERS RUST (docs/runtime.md). The runtime is built for this
+# checkout through `cel build-slot` unless the box's `current` already is this
+# commit - into the box's build cache, never into the box's runtime folders:
+# the suite installs nothing. The verified binaries are copied into this run's
+# directory and named by CEL_SUITE_RT_BIN (the `cel`; its siblings beside it),
+# so a test can install them in its own XDG_DATA_HOME
+# (tests/lib/rt-fixture.sh) and call a ported command through bin/cel as a
+# user does. On an unfiltered run cargo's own tests and the dependency fence
+# follow, all of it counted as one more file.
+_SUITE_RT_DIR="$TMPDIR/.rt-bin"
+_suite_cargo() { # <head> <cargo args...> - from rust/, in the box's build slot
+  local head="$1"; shift
+  ( cd "$CEL_ROOT/rust" && XDG_DATA_HOME="$_suite_real_data" CEL_BUILD_COMMIT="$head" \
+      CARGO_TARGET_DIR="$_suite_real_cache/cel/target" \
+      _suite_spawn "$SUITE_LOCK_FD" "$CEL_ROOT/bin/cel" build-slot -- cargo "$@" --locked --manifest-path Cargo.toml ) 2>&1
+}
+_suite_rt_resolve() { # -> 0 with the binaries in $_SUITE_RT_DIR; the report on stdout
+  local head src b
   if ! command -v cargo >/dev/null 2>&1; then printf 'cargo not found: run cel setup\n'; return 1; fi
   head="$(git -C "$CEL_ROOT" rev-parse HEAD)" || return 1
-  target="$_suite_real_cache/cel/target"
-  _suite_cargo() { # <cargo args...> - from rust/, in the box's build slot
-    ( cd "$CEL_ROOT/rust" && XDG_DATA_HOME="$_suite_real_data" CEL_BUILD_COMMIT="$head" CARGO_TARGET_DIR="$target" \
-        _suite_spawn "$SUITE_LOCK_FD" "$CEL_ROOT/bin/cel" build-slot -- cargo "$@" --locked --manifest-path Cargo.toml ) 2>&1
-  }
   if [ "$(readlink "$_suite_real_data/cel/bin/current" 2>/dev/null)" = "$head" ] \
     && [ -x "$_suite_real_data/cel/bin/current/cel" ]; then
-    bin="$_suite_real_data/cel/bin/current/cel"
+    src="$_suite_real_data/cel/bin/current"
   else
-    _suite_cargo build --release --target x86_64-unknown-linux-musl || { printf 'cargo build failed\n'; return 1; }
-    bin="$target/x86_64-unknown-linux-musl/release/cel"
+    _suite_cargo "$head" build --release --target x86_64-unknown-linux-musl || { printf 'cargo build failed\n'; return 1; }
+    src="$_suite_real_cache/cel/target/x86_64-unknown-linux-musl/release"
   fi
-  "$bin" version --json | grep -qF "\"commit\":\"$head\"" \
-    || { printf '%s reports %s, not %s\n' "$bin" "$("$bin" version --json)" "$head"; return 1; }
-  _suite_cargo test || { printf 'cargo test failed\n'; return 1; }
+  mkdir -p "$_SUITE_RT_DIR"
+  for b in cel cel-watchdog cel-agent; do
+    install -m 0755 "$src/$b" "$_SUITE_RT_DIR/$b" || { printf 'cannot copy %s/%s\n' "$src" "$b"; return 1; }
+  done
+  "$_SUITE_RT_DIR/cel" version --json | grep -qF "\"commit\":\"$head\"" || {
+    printf '%s reports %s, not %s\n' "$src/cel" "$("$_SUITE_RT_DIR/cel" version --json)" "$head"
+    rm -rf "$_SUITE_RT_DIR"; return 1
+  }
+}
+_suite_rust() { # -> 0 when it passed; the report on stdout
+  local head
+  _suite_rt_resolve || return 1
+  head="$(git -C "$CEL_ROOT" rev-parse HEAD)" || return 1
+  _suite_cargo "$head" test || { printf 'cargo test failed\n'; return 1; }
   python3 "$CEL_ROOT/tools/rust/deny-deps.py" --manifest-path "$CEL_ROOT/rust/Cargo.toml" 2>&1
 }
-if [ -z "$FILTER" ] && [ -z "$FILE_FILTER" ] && [ -f "$CEL_ROOT/rust/Cargo.toml" ]; then
-  if _suite_rust_out="$(_suite_rust)"; then
-    pass=$((pass + 1)); printf '  \033[32mok\033[0m   rust: runtime build, cargo test --locked, dependency fence\n'
-  else
-    fail=$((fail + 1))
-    printf '  \033[31mFAIL\033[0m rust: runtime build, cargo test --locked, dependency fence\n%s\n' \
-      "$(printf '%s' "$_suite_rust_out" | tail -n 40 | sed 's/^/       /')"
+if [ -f "$CEL_ROOT/rust/Cargo.toml" ]; then
+  if [ -z "$FILTER" ] && [ -z "$FILE_FILTER" ]; then
+    if _suite_rust_out="$(_suite_rust)"; then
+      pass=$((pass + 1)); printf '  \033[32mok\033[0m   rust: runtime build, cargo test --locked, dependency fence\n'
+    else
+      fail=$((fail + 1))
+      printf '  \033[31mFAIL\033[0m rust: runtime build, cargo test --locked, dependency fence\n%s\n' \
+        "$(printf '%s' "$_suite_rust_out" | tail -n 40 | sed 's/^/       /')"
+    fi
+  elif ! _suite_rust_out="$(_suite_rt_resolve)"; then
+    # a filtered run says why a test that needs the runtime cannot have it
+    printf '  note: no runtime for tests/lib/rt-fixture.sh: %s\n' "$(printf '%s' "$_suite_rust_out" | tail -n 1)"
   fi
+  [ ! -x "$_SUITE_RT_DIR/cel" ] || export CEL_SUITE_RT_BIN="$_SUITE_RT_DIR/cel"
 fi
 _report() { # <n> - print a finished file's report and add up its counts
   cat "$RESULTS/$1.out"
