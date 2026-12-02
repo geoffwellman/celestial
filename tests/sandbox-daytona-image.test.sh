@@ -225,8 +225,9 @@ COPY --from=builder /x /x
     assert_contains "$(cat "$T/out")" "copies files from this host" || return 1
     assert_eq "$(_calls 'true')" 0 || { echo "Daytona was asked anyway"; return 1; }
   done
-  # A COPY from an earlier stage, or from an image, is fine.
+  # A COPY from an earlier stage, or from an image an earlier FROM names, is fine.
   _push_root 'FROM node:22 AS node
+FROM busybox:1
 FROM debian:bookworm-slim
 COPY --from=node /usr/local/bin/node /usr/local/bin/node
 COPY --from=busybox:1 /bin/busybox /bin/busybox
