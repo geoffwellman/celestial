@@ -146,7 +146,10 @@ for (const [kind, args] of [['fresh', ['--standalone', '--auto', '--prompt', 'ki
 // invalid value (true, a misspelt key) from a config document. Where the
 // binary is installed, the server's exact value must survive it.
 test('the native config decoder keeps the server location setting', async (t) => {
-  const binary = (process.env.PATH ?? '').split(':').map(dir => path.join(dir, 'opencode')).find(file => path.isAbsolute(file) && existsSync(file));
+  // Under tests/run.sh, past the suite fence's opencode sentinel: this check
+  // runs the installed binary isolated (private HOME and XDG, --standalone).
+  const fence = process.env.CEL_SUITE_FENCE ? path.join(process.env.CEL_SUITE_FENCE, '.fence-bin') : null;
+  const binary = (process.env.PATH ?? '').split(':').filter(dir => dir !== fence).map(dir => path.join(dir, 'opencode')).find(file => path.isAbsolute(file) && existsSync(file));
   if (!binary) { t.skip('opencode not installed'); return; }
   const { rows } = await run({}, ['--standalone', '--auto']);
   const { experimental } = rows.find(row => row.event === 'serve').config;

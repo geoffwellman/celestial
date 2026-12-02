@@ -571,6 +571,10 @@ test_regression_release_under_afk_records_the_dispatch_outcome() {
 test_release_tag_shows_as_available_on_the_release_channel() {
   local T ORIGIN A B rc out
   T="$(mktemp -d)"; ORIGIN="$T/origin.git"; A="$T/a"; B="$T/b"
+  # the update check never reads the box's live agent roster: an empty herdr
+  mkdir -p "$T/bin"
+  printf '#!/bin/sh\n[ "$1 $2" = "agent list" ] || exit 1\necho %s\n' "'{\"result\":{\"agents\":[]}}'" > "$T/bin/herdr"
+  chmod +x "$T/bin/herdr"; local PATH="$T/bin:$PATH"
   git init -q --bare -b main "$ORIGIN"
   git init -q -b main "$A"
   git -C "$A" config user.email t@example.com

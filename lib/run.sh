@@ -479,6 +479,11 @@ _run_pane_recheck() { # <pane> <ident>: the pane is still the same ready shell a
 # no second attempt, no clearing of input that may by now be somebody else's.
 _run_agent_start() { # <pane> <name> <kind> <agent-args...>
   local pane="$1" name="$2" kind="$3" out; shift 3
+  # Under the suite only a fake herdr starts an agent (cel_suite_fence); a
+  # function is one unless a spawn prefix makes the call an exec.
+  if [ -n "${_RUN_AGENT_SPAWN:-}" ] || ! declare -F "${_RUN_HERDR:-herdr}" >/dev/null; then
+    cel_suite_fence "${_RUN_HERDR:-herdr}" || die "cel run: refused to start $name - the test suite's fence (lib/common.sh cel_suite_fence)"
+  fi
   if out="$(${_RUN_AGENT_SPAWN:-} "${_RUN_HERDR:-herdr}" agent start "$name" --kind "$kind" --pane "$pane" -- "$@" 2>&1)"; then
     [ -n "${_RUN_AGENT_QUIET:-}" ] || printf '%s\n' "$out"
     return 0
@@ -494,12 +499,13 @@ _run_agent_start() { # <pane> <name> <kind> <agent-args...>
 # PATH by `herdr plugin install`, so fall back to its install location.
 _run_wsm_bin() {
   if have herdr-workspace-manager; then
+    cel_suite_fence herdr-workspace-manager || return 1
     command -v herdr-workspace-manager
     return 0
   fi
   local b
   for b in "$HOME"/.config/herdr/plugins/github/herdr-plugin-workspace-manager-*/bin/herdr-workspace-manager; do
-    [ -x "$b" ] && { printf '%s' "$b"; return 0; }
+    [ -x "$b" ] && { cel_suite_fence "$b" || return 1; printf '%s' "$b"; return 0; }
   done
   return 1
 }

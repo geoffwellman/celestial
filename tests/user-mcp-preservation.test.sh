@@ -19,6 +19,9 @@ _ump_setup() {
   export CEL_MANIFEST="$CEL_ROOT/agents.yaml" CEL_MANIFEST_CACHE="$T/cache"
   # agy is "installed" so the link pass writes its hooks.json entry
   printf '#!/bin/sh\nexit 0\n' > "$T/bin/agy"; chmod +x "$T/bin/agy"
+  # herdr answers no plugin directory: the link pass never writes into the
+  # box's own herdr plugin config
+  printf '#!/bin/sh\nexit 1\n' > "$T/bin/herdr"; chmod +x "$T/bin/herdr"
   export PATH="$T/bin:$PATH"
   source "$CEL_ROOT/lib/common.sh"
   source "$CEL_ROOT/lib/manifest.sh"

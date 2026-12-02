@@ -23,6 +23,34 @@ if [ -n "${BASH_ENV+x}${ENV+x}" ]; then
   printf 'tests/run.sh: refusing to run with BASH_ENV or ENV set - every bash the suite starts would source it inside the trust the test seams get; unset it and run the suite from a plain environment. No test ran.\n' >&2
   exit 2
 fi
+# THE SUITE RUNS IN A REAL BASH PROCESS. An agent's shell tool can run
+# `bash tests/run.sh` in an in-process interpreter whose `unset` does not
+# reach the environment of the programs it starts, whose $$ is no process at
+# all, and which reported a failing test as passed: the caller's
+# CEL_SESSION_BACKEND=rex and REX_SERVER then reached every test,
+# cel_under_suite found no runner above them, and a gate run from an agent
+# living in Rex started real team members, a product agent and a lane on the
+# live Rex server. So unless this process IS bash (not sh, not an
+# interpreter), the runner starts itself again in one, by the absolute env
+# (no interpreter's builtin), and stands nothing else up here. Written for
+# sh too: `sh tests/run.sh` reaches this block before any bash syntax.
+# A sourced runner would change and exit the shell that sourced it, and
+# re-executing would replace that shell: refused.
+_suite_self="$0"
+if [ -n "${BASH_VERSION:-}" ]; then eval '_suite_self="${BASH_SOURCE[0]:-$0}"'; fi
+if [ "$_suite_self" != "$0" ] || [ "${0##*/}" != run.sh ]; then
+  printf 'tests/run.sh: run the suite, never source it (/bin/bash tests/run.sh ...) - it changes and exits the shell it runs in. No test ran.\n' >&2
+  return 2 2>/dev/null || exit 2
+fi
+if [ -z "${BASH_VERSION:-}" ] || ! [ "/proc/$$/exe" -ef "${BASH:-/nonexistent}" ]; then
+  if [ -n "${_SUITE_REAL_BASH:-}" ]; then
+    printf 'tests/run.sh: still not a real bash process after starting one (/proc/%s/exe is not %s). No test ran.\n' "$$" "${BASH:-?}" >&2
+    exit 2
+  fi
+  exec /usr/bin/env _SUITE_REAL_BASH=1 bash "$(readlink -f "$_suite_self")" "$@"
+  exit $?   # an interpreter whose exec only runs the program returns here
+fi
+unset _SUITE_REAL_BASH _suite_self
 set -uo pipefail
 
 CEL_ROOT="$(cd "$(dirname "$(readlink -f "${BASH_SOURCE[0]}")")/.." && pwd)"
@@ -257,6 +285,53 @@ export TMPDIR="$(mktemp -d "${TMPDIR:-/tmp}/cel-tests.XXXXXX")"
 # a test launch must land in this run's directory, never the real file.
 export CLAUDE_CONFIG_DIR="$TMPDIR/claude-config"
 
+# NO TEST REACHES A LIVE AGENT HOST. A fixture that missed one fake once ran
+# the box's own rex: a gate started eight real agents (team members, with
+# their cwd in this run's directory) on the live Rex server. Three nets, each
+# enough on its own for an ordinary call:
+#   - CEL_SUITE_FENCE names this run's directory. lib/common.sh
+#     cel_suite_fence, called by the shared Rex, Herdr and agent-start helpers,
+#     refuses any rex, herdr or workspace manager that is not a test's fake (a
+#     file under this directory or tests/; a link to the box's binary is the
+#     box's binary).
+#   - First on PATH, a sentinel for each of those programs and for each agent
+#     runtime, so a bare call that bypasses the helpers is refused too. A host
+#     (rex, herdr, its workspace manager) refuses, says so and records the
+#     call. A runtime (claude, pi, omp, opencode, codex, agy) is as absent as
+#     on a box without it - CI's case: it says so and exits 127, and nothing
+#     real runs (a test that needs one gives it a fake).
+#   - No client finds a live server: XDG_RUNTIME_DIR (where rex finds
+#     rex/server.sock and systemctl --user the user manager's bus) and
+#     REX_RUNTIME_DIR are this run's own and DBUS_SESSION_BUS_ADDRESS is gone,
+#     and herdr's socket is no longer linked into a test's config home.
+# Every refused host call lands in .fence-hits and fails its test and the run.
+export CEL_SUITE_FENCE="$(cd "$TMPDIR" && pwd -P)"
+_SUITE_FENCE_HITS="$CEL_SUITE_FENCE/.fence-hits"
+mkdir -p "$CEL_SUITE_FENCE/.fence-bin/.run"
+chmod 700 "$CEL_SUITE_FENCE/.fence-bin/.run"
+for _b in rex herdr herdr-workspace-manager; do
+  cat > "$CEL_SUITE_FENCE/.fence-bin/$_b" <<EOF
+#!/bin/sh
+# tests/run.sh: the suite fence's sentinel for $_b, a live agent host
+printf 'cel test fence: refused $_b %s - this test reached the real program; give it a fake (a shell function, or a file under its own temporary directory)\n' "\$*" >&2
+printf '%s\t$_b\t%s\n' "\${CEL_SUITE_TEST:-?}" "\$*" >> '$_SUITE_FENCE_HITS'
+exit 97
+EOF
+done
+for _b in claude pi omp opencode codex agy; do
+  cat > "$CEL_SUITE_FENCE/.fence-bin/$_b" <<EOF
+#!/bin/sh
+# tests/run.sh: the suite fence's sentinel for $_b, an agent runtime
+printf 'cel test fence: $_b is not run under the test suite (as if not installed)\n' >&2
+exit 127
+EOF
+done
+chmod 755 "$CEL_SUITE_FENCE"/.fence-bin/*
+unset _b
+export PATH="$CEL_SUITE_FENCE/.fence-bin:$PATH"
+export XDG_RUNTIME_DIR="$CEL_SUITE_FENCE/.fence-bin/.run" REX_RUNTIME_DIR="$CEL_SUITE_FENCE/.fence-bin/.run/rex"
+unset DBUS_SESSION_BUS_ADDRESS
+
 # NO TEST READS OR WRITES THE BOX'S OWN STATE. The libraries keep AFK, inbox,
 # registry, gc and reviewer records, caches and config under the XDG base
 # directories (${XDG_DATA_HOME:-~/.local/share}/cel and its siblings); read
@@ -266,22 +341,16 @@ export CLAUDE_CONFIG_DIR="$TMPDIR/claude-config"
 #
 # The tools the tests run also find things through XDG, and stay where they
 # were: mise (behind the node and bun shims) keeps its installs and config
-# there, so its directories are pinned to the real ones; herdr finds its
-# server's socket at XDG_CONFIG_HOME/herdr/herdr.sock, so that socket - and
-# only it - is linked into each private config home and herdr answers as it
-# did before.
+# there, so its directories are pinned to the real ones. herdr's socket is
+# not among them (see the fence above).
 _suite_real_config="${XDG_CONFIG_HOME:-$HOME/.config}"
 export MISE_DATA_DIR="${MISE_DATA_DIR:-${XDG_DATA_HOME:-$HOME/.local/share}/mise}"
 export MISE_CONFIG_DIR="${MISE_CONFIG_DIR:-$_suite_real_config/mise}"
 export MISE_CACHE_DIR="${MISE_CACHE_DIR:-${XDG_CACHE_HOME:-$HOME/.cache}/mise}"
 export MISE_STATE_DIR="${MISE_STATE_DIR:-${XDG_STATE_HOME:-$HOME/.local/state}/mise}"
-_suite_herdr_sock="$_suite_real_config/herdr/herdr.sock"
 _suite_xdg() { # <dir> - this process's four XDG homes, under <dir>
   export XDG_DATA_HOME="$1/data" XDG_CONFIG_HOME="$1/config" \
          XDG_CACHE_HOME="$1/cache" XDG_STATE_HOME="$1/state"
-  if [ -S "$_suite_herdr_sock" ]; then
-    mkdir -p "$XDG_CONFIG_HOME/herdr" && ln -sfn "$_suite_herdr_sock" "$XDG_CONFIG_HOME/herdr/herdr.sock"
-  fi
 }
 # The run's own set, for the shells that source each file before any test.
 _suite_xdg "$TMPDIR/xdg/run"
@@ -299,14 +368,31 @@ _kill_current_group() {
   return 0
 }
 
-# AND EVERY PROCESS THAT ESCAPED ITS GROUP. Some tests (`last-words`) start
-# deliberately long-lived processes with setsid, which the group kill above
-# cannot reach. The CWD is the handle (lib/memory.sh makes the same argument for
-# measuring a worker): anything still sitting in this run's private TMPDIR was
-# started by this run and has nothing left to do, because its directory is about
-# to go.
+# AND EVERY PROCESS THAT ESCAPED ITS GROUP. Some tests (`last-words`, the
+# dashboard's) start long-lived processes with setsid, which the group kill
+# above cannot reach. Two handles find them. The environment: each test runs
+# with its own CEL_SUITE_TEST_ID - this run's directory plus the test's
+# number, so no other suite on the box (a --no-lock run, a gate a test starts)
+# ever holds the same one - and every process started in this run carries
+# CEL_SUITE_FENCE, so what outlives its test is killed when the test ends,
+# and what outlives the run when the run ends, wherever its cwd is. The
+# CWD (lib/memory.sh makes the same argument for measuring a worker): anything
+# still sitting in this run's private TMPDIR was started by this run and has
+# nothing left to do, because its directory is about to go.
+_kill_env_strays() { # <NAME=value> - every process whose environment holds it exactly
+  local f pid
+  local -a found=()
+  # Listed whole before any kill: grep itself carries the run's environment.
+  mapfile -d '' -t found < <(grep -lZzxF -- "$1" /proc/[0-9]*/environ 2>/dev/null)
+  for f in "${found[@]}"; do
+    pid="${f#/proc/}"; pid="${pid%/environ}"
+    [ "$pid" = "$$" ] || [ "$pid" = "${BASHPID:-}" ] || kill -KILL "$pid" 2>/dev/null
+  done
+  return 0
+}
 _kill_tmpdir_strays() {
   case "${TMPDIR:-}" in */cel-tests.*) ;; *) return 0;; esac
+  _kill_env_strays "CEL_SUITE_FENCE=$CEL_SUITE_FENCE"
   local link pid target
   for link in /proc/[0-9]*/cwd; do
     pid="${link#/proc/}"; pid="${pid%/cwd}"
@@ -387,19 +473,27 @@ _run_file() { # <n> <file>
     # timeout exits with it: nothing is left behind because nothing else was
     # started.
     ( [ -n "$SUITE_LOCK_FD" ] && exec {SUITE_LOCK_FD}>&-
-      # numbered, not named: a test's name in the path pushes herdr's socket
-      # past the 108 bytes a unix socket address can hold
+      # numbered, not named: a test's name in the path pushes a unix socket
+      # address under it past the 108 bytes it can hold
       _suite_xdg "$TMPDIR/xdg/$n.$k"
+      export CEL_SUITE_TEST="$base:$t" CEL_SUITE_TEST_ID="$CEL_SUITE_FENCE:$n.$k"
       exec setsid timeout -k 1 "$TEST_TIMEOUT" bash -c "$PRELUDE; source '$f'; $t" ) > "$tout" 2>&1 &
     CURRENT_GROUP=$!
     rc=0; wait "$CURRENT_GROUP" || rc=$?
     # 124: timed out on TERM; 137 from timeout itself: needed the KILL.
     case "$rc" in 124|137) : > "$limit_hit" ;; esac
     _kill_current_group
+    _kill_env_strays "CEL_SUITE_TEST_ID=$CEL_SUITE_FENCE:$n.$k"
     if [ -n "${CEL_TEST_TIMES:-}" ]; then
       printf '%s %s %s\n' "$(( ($(date +%s%N) - t0) / 1000000 ))" "$base" "$t" >> "$CEL_TEST_TIMES"
     fi
     out="$(cat "$tout")"; rm -f "$tout"
+    # A test the fence refused fails, whatever it asserted after.
+    local hits=""
+    hits="$(awk -F'\t' -v k="$base:$t" '$1 == k' "$_SUITE_FENCE_HITS" 2>/dev/null)" || hits=""
+    if [ -n "$hits" ] && [ ! -e "$limit_hit" ]; then
+      rc=97; out="${out:+$out$'\n'}the suite fence refused a real agent host or runtime:"$'\n'"$hits"
+    fi
     if [ -e "$limit_hit" ]; then
       rm -f "$limit_hit"
       fl=$((fl+1))
@@ -483,5 +577,12 @@ else
   done
 fi
 
+# The fence's refusals once more, whole: one made outside any test (a file's
+# own top level) fails the run too.
+if [ -s "$_SUITE_FENCE_HITS" ]; then
+  printf '\n  \033[31mFENCE\033[0m the suite refused %d call(s) to a real agent host or runtime (test, program, argv or path):\n%s\n' \
+    "$(wc -l < "$_SUITE_FENCE_HITS")" "$(sed 's/^/       /' "$_SUITE_FENCE_HITS")"
+  fail=$((fail + 1))
+fi
 printf '\n%d passed, %d failed\n' "$pass" "$fail"
 [ "$fail" -eq 0 ]

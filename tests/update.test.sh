@@ -67,6 +67,11 @@ EOS
   # main's commits instead. An absent config file is the release channel; an
   # absent registry has no workspaces to post to.
   export CEL_CONFIG_FILE="$T/config.yaml" CEL_REGISTRY="$T/registry.yaml" CEL_INBOX_DIR="$T/inbox" CEL_INBOX_ME=steward
+  # Nor the box's live agent roster (update lists the long-lived agents): an
+  # empty herdr, behind any stub a test puts first.
+  mkdir -p "$T/roster-bin"
+  printf '#!/bin/sh\n[ "$1 $2" = "agent list" ] || exit 1\necho %s\n' "'{\"result\":{\"agents\":[]}}'" > "$T/roster-bin/herdr"
+  chmod +x "$T/roster-bin/herdr"; PATH="$T/roster-bin:$PATH"
   # The two side effects are what the tests watch; the real ones re-link the
   # box and shell out to doctor, neither of which belongs in a unit test.
   _update_reapply() { printf 'reapply\n' >>"$LOG"; }
