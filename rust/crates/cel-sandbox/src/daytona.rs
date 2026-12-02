@@ -17,6 +17,7 @@
 //! | resume  | `POST /sandboxes/{id}/start` |
 //! | destroy | `DELETE /sandboxes/{id}` |
 //! | cost    | `GET /sandboxes/{id}`: size times running time at the published list prices |
+//! | attach  | `GET /sandboxes/{id}` (its SSH gateway), `POST /sandboxes/{id}/access-token`, then the system `ssh` |
 //!
 //! HTTP goes through the system `curl` (a static musl build carries no C TLS
 //! library): the key reaches it on stdin as a config line, never in argv,
@@ -33,6 +34,13 @@
 //! stop and resume), and given Daytona's own lifetime and idle limits as the
 //! backstop if this host is gone: deleted at its ttl plus 10 minutes, stopped
 //! after its idle time (2 hours when it has none) plus 10 minutes.
+//!
+//! A terminal (`attach`) is the system `ssh` (`CEL_SANDBOX_SSH` overrides
+//! it) through Daytona's SSH gateway, with a token minted for that attach
+//! alone: ssh only, five minutes (an open session outlives it). The token is
+//! the ssh user name, so it is on ssh's command line for its life; it is never
+//! printed, logged or written. ssh reads no user config and offers no key,
+//! and checks the gateway against a known_hosts file of our own.
 
 use serde_json::{json, Value};
 use std::fs;
@@ -63,6 +71,8 @@ const LOG_PAGES_MAX: usize = 10_000;
 /// Any other answer is refused past this size.
 const JSON_MAX: usize = 8 << 20;
 const RETRYABLE: &[u16] = &[429, 500, 502, 503, 504];
+/// An attach's token: ssh only, no preview ports, five minutes.
+const SSH_TOKEN_TTL: u64 = 300;
 /// The only environment the curl child gets: where programs, certificates
 /// and the box's own outbound proxy are. No credential is among them.
 const CURL_ENV: &[&str] = &[
@@ -181,6 +191,38 @@ pub fn usd_per_sec(v: &Value) -> f64 {
     let mem_gib = f("memory_max_mib").max(f("memory_mib")) / 1024.0;
     let disk_gib = f("disk_max_mib").max(f("disk_mib")) / 1024.0;
     (cores * CORE_USD_H + mem_gib * MEM_GIB_USD_H + disk_gib * DISK_GIB_USD_H) / 3600.0
+}
+
+/// The SSH gateway a sandbox names: its host and port.
+fn ssh_gateway(v: &Value) -> Result<(String, u16)> {
+    let host = v["ssh_gateway_host"].as_str().unwrap_or_default();
+    let port = v["ssh_gateway_port"]
+        .as_u64()
+        .and_then(|p| u16::try_from(p).ok())
+        .filter(|&p| p > 0);
+    let host_ok = !host.is_empty()
+        && !host.starts_with('-')
+        && host
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || b == b'.' || b == b'-');
+    match port {
+        Some(p) if host_ok => Ok((host.to_string(), p)),
+        _ => bail!(
+            "daytona names no SSH gateway for this sandbox, so there is no terminal to attach to"
+        ),
+    }
+}
+
+/// What the gateway's shell runs: `cd <workdir> && exec <argv...>`, each one
+/// a single shell word - the program local-docker's attach runs, in the same
+/// folder.
+fn remote_command(argv: &[String], workdir: &str) -> String {
+    let mut c = format!("cd {} && exec", util::sh_quote(workdir));
+    for a in argv {
+        c.push(' ');
+        c.push_str(&util::sh_quote(a));
+    }
+    c
 }
 
 /// One HTTP answer, or why there was none.
@@ -817,7 +859,7 @@ impl Provider for Daytona {
     }
     fn capabilities(&self) -> Capabilities {
         Capabilities {
-            attach: false,
+            attach: true,
             billed: true,
             stop_resume: true,
         }
@@ -917,10 +959,97 @@ impl Provider for Daytona {
         Ok(pid)
     }
 
-    /// No terminal yet (`capabilities().attach` is false): Daytona offers one
-    /// through its SSH gateway or a toolbox PTY, not wired here.
-    async fn attach(&self, _pid: &str, _argv: &[String], _workdir: &str) -> Result<i64> {
-        bail!("daytona sandboxes have no terminal attach yet: run jobs (exec, dispatch) on them")
+    /// The system `ssh` through the sandbox's SSH gateway, on this terminal,
+    /// with a token minted for this attach alone; ssh's exit status.
+    async fn attach(&self, pid: &str, argv: &[String], workdir: &str) -> Result<i64> {
+        check_path(workdir)?;
+        if argv.is_empty() {
+            bail!("nothing to run");
+        }
+        let until = Instant::now() + deadline();
+        let v = self.sandbox(pid, until).await?;
+        let st = v["status"].as_str().unwrap_or_default();
+        if st != "running" {
+            bail!(
+                "sandbox {pid} is {} at Daytona: resume it first",
+                state_word(st)
+            );
+        }
+        let (host, port) = ssh_gateway(&v)?;
+        // A fresh token every time; minting one is safe to retry.
+        let t = self
+            .api(
+                "POST",
+                &format!("/sandboxes/{}/access-token", q(pid)),
+                Some(&json!({ "operations": ["ssh"], "ports": [], "ttl_seconds": SSH_TOKEN_TTL })),
+                Retry::Safe,
+                until,
+            )
+            .await?;
+        let token = t["access_token"].as_str().unwrap_or_default();
+        // It is the ssh user name: one word, nothing ssh reads as a separator.
+        if token.is_empty() || !token.bytes().all(|b| b.is_ascii_graphic() && b != b'@') {
+            bail!("daytona minted no usable access token for sandbox {pid}");
+        }
+        // Our own known_hosts, in a folder of the host's alone.
+        let dir = paths::root().join("ssh");
+        fs::create_dir_all(&dir)?;
+        {
+            use std::os::unix::fs::PermissionsExt;
+            fs::set_permissions(&dir, fs::Permissions::from_mode(0o700))?;
+        }
+        let known = dir.join("known_hosts");
+        let known = known
+            .to_str()
+            .filter(|k| !k.bytes().any(|b| b.is_ascii_whitespace() || b == b'"'))
+            .ok_or_else(|| {
+                Error(format!(
+                    "{} cannot be an ssh option (spaces or quotes)",
+                    known.display()
+                ))
+            })?;
+        let ssh = std::env::var("CEL_SANDBOX_SSH")
+            .ok()
+            .filter(|v| !v.is_empty())
+            .unwrap_or_else(|| "ssh".into());
+        let mut c = tokio::process::Command::new(&ssh);
+        c.args(["-F", "/dev/null", "-o"])
+            .arg(format!("UserKnownHostsFile={known}"))
+            .args([
+                "-o",
+                "StrictHostKeyChecking=accept-new",
+                "-o",
+                "IdentitiesOnly=yes",
+                "-o",
+                "IdentityFile=/dev/null",
+                "-o",
+                "GlobalKnownHostsFile=/dev/null",
+                "-o",
+                "LogLevel=ERROR",
+                "-p",
+            ])
+            .arg(port.to_string())
+            .arg("-t")
+            .arg(format!("{pid}#{token}@{host}"))
+            .arg("--")
+            .arg(remote_command(argv, workdir))
+            // No agent to offer keys from, and no provider key in its env.
+            .env_remove("SSH_AUTH_SOCK")
+            .env_remove("DAYTONA_API_KEY")
+            .stdin(Stdio::inherit())
+            .stdout(Stdio::inherit())
+            .stderr(Stdio::inherit());
+        let st = c
+            .status()
+            .await
+            .map_err(|e| Error(format!("cannot run {ssh}: {e}")))?;
+        match st.code() {
+            Some(255) => bail!(
+                "ssh could not reach sandbox {pid} through Daytona's SSH gateway {host}:{port}, or lost it (ssh exit 255)"
+            ),
+            Some(c) => Ok(i64::from(c)),
+            None => bail!("ssh to sandbox {pid} ended by a signal"),
+        }
     }
 
     async fn resolve(&self, cel_id: &str) -> Result<Option<Info>> {
@@ -1169,6 +1298,50 @@ impl Provider for Daytona {
 mod tests {
     use super::*;
     use crate::receipt::tests::{tmp_home, ENV};
+
+    #[test]
+    fn the_ssh_gateway_must_be_named_and_plain() {
+        let g = |h: Value, p: Value| {
+            ssh_gateway(&json!({"ssh_gateway_host": h, "ssh_gateway_port": p}))
+        };
+        assert_eq!(
+            g(json!("ssh.app.daytona.io"), json!(2222)).unwrap(),
+            ("ssh.app.daytona.io".into(), 2222)
+        );
+        for (h, p) in [
+            (json!(null), json!(2222)),
+            (json!(""), json!(2222)),
+            (json!("ssh.example"), json!(null)),
+            (json!("ssh.example"), json!(0)),
+            (json!("ssh.example"), json!(70000)),
+            (json!("-oProxyCommand=x"), json!(22)),
+            (json!("a b"), json!(22)),
+            (json!("u@h"), json!(22)),
+        ] {
+            let e = g(h.clone(), p.clone()).unwrap_err().to_string();
+            assert!(e.contains("no SSH gateway"), "{h} {p}: {e}");
+        }
+    }
+
+    #[test]
+    fn the_remote_command_is_quoted_word_by_word() {
+        let argv: Vec<String> = ["tmux", "attach-session", "-t", "agent"]
+            .iter()
+            .map(|s| s.to_string())
+            .collect();
+        assert_eq!(
+            remote_command(&argv, "/cel"),
+            "cd '/cel' && exec 'tmux' 'attach-session' '-t' 'agent'"
+        );
+        let argv: Vec<String> = ["sh", "-c", "echo it's $HOME; rm -rf /"]
+            .iter()
+            .map(|s| s.to_string())
+            .collect();
+        assert_eq!(
+            remote_command(&argv, "/cel/a b"),
+            r"cd '/cel/a b' && exec 'sh' '-c' 'echo it'\''s $HOME; rm -rf /'"
+        );
+    }
 
     #[test]
     fn states_and_labels() {

@@ -1,0 +1,2 @@
+### Added
+- `cel sandbox attach` works on `daytona` sandboxes: the system `ssh` through Daytona's SSH gateway, with a fresh ssh-only token for each attach that lasts five minutes (an open session outlives it). ssh reads no user config or keys and checks the gateway against Celestial's own known_hosts. A stopped sandbox is refused. So `cel run … --sandbox daytona` can open its terminal too. See docs/sandboxes.md "Daytona".

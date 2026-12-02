@@ -11,7 +11,11 @@ with this sandbox's values.
 Writes <state dir>/port once listening. Every request is one JSON line in
 <state dir>/requests.log: method, path (with query) and whether it carried
 `Authorization: Bearer $FAKE_DAYTONA_KEY` (anything else is answered 401). A
-create's body is kept in <state dir>/create-<id>.json.
+create's body is kept in <state dir>/create-<id>.json. Each access token
+minted (`POST /sandboxes/<id>/access-token`, a random token in the documented
+body) is one JSON line in <state dir>/access-tokens.log: the sandbox, the
+request body and the token. A sandbox names an SSH gateway at 127.0.0.1:2222;
+nothing listens there (the tests' ssh is a stand-in).
 
 A sandbox's files live under <state dir>/sb/<id>/root/; a process runs on
 this host with its working directory (and a program or environment value
@@ -38,6 +42,7 @@ import urllib.parse
 STATE = sys.argv[1]
 FIX = os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "fixtures", "daytona")
 KEY = os.environ.get("FAKE_DAYTONA_KEY", "")
+SSH_PORT = 2222
 LOCK = threading.Lock()
 BOXES = {}  # id -> sandbox dict
 PROCS = {}  # id -> process dict
@@ -104,6 +109,8 @@ def new_sandbox(labels, body):
         "error": None,
         "lifecycle_policy": body.get("lifecycle_policy"),
         "toolbox_proxy_url": "http://127.0.0.1:%d/toolbox" % PORT,
+        "ssh_gateway_host": "127.0.0.1",
+        "ssh_gateway_port": SSH_PORT,
         "env": body.get("env") or {},
     })
     os.makedirs(root_of(sid), exist_ok=True)
@@ -200,6 +207,16 @@ class H(http.server.BaseHTTPRequestHandler):
                 with LOCK:
                     BOXES.pop(parts[1], None)
                 return self.reply(202, {"id": parts[1], "status": "deleting"})
+            if len(parts) == 3 and method == "POST" and parts[2] == "access-token":
+                body = json.loads(raw or b"null")
+                tok = fixture("access-token.json")
+                tok.update({"access_token": "dsat_" + "".join(random.choice("0123456789abcdef") for _ in range(32)),
+                            "expires_at": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime(time.time() + ((body or {}).get("ttl_seconds") or 3600))),
+                            "operations": (body or {}).get("operations") or ["ssh"], "ports": (body or {}).get("ports")})
+                with LOCK:
+                    with open(os.path.join(STATE, "access-tokens.log"), "a") as f:
+                        f.write(json.dumps({"sandbox": s["id"], "body": body, "token": tok["access_token"]}) + "\n")
+                return self.reply(201, tok)
             if len(parts) == 3 and method == "POST" and parts[2] in ("stop", "start"):
                 if parts[2] == "stop":
                     s.update({"status": "stopped", "stopped_at": now_iso()})
