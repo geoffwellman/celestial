@@ -116,6 +116,16 @@ removed, stale records pruned, left to the review-checkout pass, and kept by
 reason. `cel doctor` repeats them from the last sweep (`last gc sweep Nm
 ago`), read from `~/.local/state/cel/gc-kept.json`.
 
+A worktree kept as open-pr, no-pr or unlanded is not asked about again while
+nothing it was judged on has changed: `~/.local/state/cel/gc-cache.json`
+keeps its PR state, its ancestry of the remote default, the unlanded commit
+count and last commit time, keyed by its path, branch, HEAD and the default's
+commit. One listing per clone per sweep of the forge's most recently updated
+PRs must show no PR of the branch updated since, and an entry is read afresh
+at least every 6 hours (`CEL_GC_CACHE_MAX_AGE`). The working tree's status is
+read on every sweep, and a worktree is never removed on the cache's word:
+everything is asked again first.
+
 ## Private HTTP services
 
 Private pages and dashboard listeners are local/tailnet control surfaces, not

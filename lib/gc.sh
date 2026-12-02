@@ -142,7 +142,38 @@ _gc_panes_settled() { # <pane-list-json>
 # worktree immediately before any removal, so a process started mid-sweep is
 # still seen.
 _GC_CWDS="" _GC_CWDS_STATE="" _GC_CWD_SHARES=""
-_gc_cwd_reset() { _GC_CWDS="" _GC_CWDS_STATE="" _GC_CWD_SHARES="" _GC_SMB_STATE="" _GC_SMB_SHARES=""; }
+declare -gA _GC_CWD_IDX=()
+_gc_cwd_reset() { _GC_CWDS="" _GC_CWDS_STATE="" _GC_CWD_SHARES="" _GC_SMB_STATE="" _GC_SMB_SHARES=""; _GC_CWD_IDX=(); }
+# ONE LOOKUP, NOT A SCAN PER ROW. Every path in <paths> (and itself too, with
+# <with-self> 1) and every prefix of it that ends where it has a '/' - exactly
+# the <x> for which `case "$p" in "$x"/*)` (with self: `"$x"|"$x"/*`) matches
+# one of them. The row checks below ask the index the question they asked of
+# every path in turn.
+_gc_index_paths() { # <assoc-name> <with-self 0|1> <paths, one per line>
+  local -n _gc_ix="$1"; local p q
+  while IFS= read -r p; do
+    [ -n "$p" ] || continue
+    [ "$2" = 0 ] || _gc_ix["$p"]=1
+    q="$p"
+    while [[ "$q" == */* ]]; do q="${q%/*}"; [ -z "$q" ] || _gc_ix["$q"]=1; done
+  done <<< "$3"
+}
+# realpath -m of each path, asked once per gc run: cmd_gc sets _GC_RUN and
+# fills _GC_REALM for every row in one call (_gc_realpath_prefill); a path it
+# does not hold is asked on its own, as before.
+_gc_realpath_prefill() { # <paths, one per line>
+  local p i; local -a ps=() rs=()
+  while IFS= read -r p; do [ -z "$p" ] || ps+=("$p"); done <<< "$1"
+  [ "${#ps[@]}" -gt 0 ] || return 0
+  mapfile -t rs < <(realpath -m -- "${ps[@]}" 2>/dev/null)
+  [ "${#rs[@]}" -eq "${#ps[@]}" ] || return 0
+  for i in "${!ps[@]}"; do [ -z "${rs[$i]}" ] || _GC_REALM["${ps[$i]}"]="${rs[$i]}"; done
+}
+_gc_realpath_m_var() { # <var> <path>: <var> = realpath -m <path>, or fail
+  local -n _gc_rv="$1"
+  if [ -n "${_GC_RUN:-}" ] && [ -n "$2" ] && [ -n "${_GC_REALM[$2]+x}" ]; then _gc_rv="${_GC_REALM[$2]}"; return 0; fi
+  _gc_rv="$(realpath -m -- "$2" 2>/dev/null)"
+}
 # AN UNREADABLE cwd IS A VETO - EXCEPT FOR A FIXED SET OF SYSTEM PROCESSES,
 # AND SAMBA, WHICH OCCUPIES ONLY WHAT IT EXPORTS.
 # Our own uid runs privilege-separated or non-dumpable processes whose cwd the
@@ -309,31 +340,38 @@ _gc_overlaps() { # <dir> <paths, one per line>
 _gc_cwd_of() { readlink "/proc/$1/cwd" 2>/dev/null; }
 _gc_pid_exists() { [ -d "/proc/$1" ]; }
 _gc_comm_of() { local c=""; read -r c < "/proc/$1/comm" 2>/dev/null; printf '%s' "$c"; }
-_gc_cwd_load() { # fills _GC_CWDS with "pid<TAB>cwd" lines, _GC_CWD_SHARES; state ok|none|unknown
-  local pids pid cwd rc out="" occ=""
+_gc_cwd_load() { # fills _GC_CWDS with "pid<TAB>cwd" lines, _GC_CWD_SHARES, _GC_CWD_IDX; state ok|none|unknown
+  local pids pid cwd rc out="" occ="" cwds=""
   if pids="$(pgrep -u "$(id -u)" 2>/dev/null)"; then :; else
     rc=$?; [ "$rc" -eq 1 ] && { _GC_CWDS_STATE=none; return 0; }
     _GC_CWDS_STATE=unknown; return 0
   fi
   for pid in $pids; do
     if cwd="$(_gc_cwd_of "$pid")"; then
-      out="$out$pid"$'\t'"$cwd"$'\n'
+      out="$out$pid"$'\t'"$cwd"$'\n' cwds="$cwds$cwd"$'\n'
     elif _gc_pid_exists "$pid" && _gc_alive "$pid"; then
       _gc_unreadable_occupies "$pid" || { _GC_CWDS_STATE=unknown; return 0; }
       occ="$occ$_GC_OCCUPIES"
     fi
   done
+  _GC_CWD_IDX=()
+  _gc_index_paths _GC_CWD_IDX 1 "$cwds"
   _GC_CWDS="$out" _GC_CWD_SHARES="$occ" _GC_CWDS_STATE=ok
 }
 _gc_has_process() { # <worktree-dir> -> 0 present/unknown, 1 absent
   [ -n "$_GC_CWDS_STATE" ] || _gc_cwd_load
   case "$_GC_CWDS_STATE" in none) return 1;; unknown) return 0;; esac
   local line cwd
-  while IFS= read -r line; do
-    [ -n "$line" ] || continue
-    cwd="${line#*$'\t'}"
-    case "$cwd" in "$1"|"$1"/*) return 0;; esac
-  done <<< "$_GC_CWDS"
+  if [ -n "$1" ]; then
+    # a cwd that is the worktree or below it (_gc_index_paths)
+    [ -z "${_GC_CWD_IDX[$1]+x}" ] || return 0
+  else
+    while IFS= read -r line; do
+      [ -n "$line" ] || continue
+      cwd="${line#*$'\t'}"
+      case "$cwd" in "$1"|"$1"/*) return 0;; esac
+    done <<< "$_GC_CWDS"
+  fi
   _gc_overlaps "$1" "$_GC_CWD_SHARES" && return 0
   return 1
 }
@@ -341,6 +379,7 @@ _gc_has_process() { # <worktree-dir> -> 0 present/unknown, 1 absent
 # The live check, run only right before a removal: a fresh /proc walk.
 _gc_has_process_live() { # <worktree-dir> -> 0 present/unknown, 1 absent
   local _GC_CWDS="" _GC_CWDS_STATE="" _GC_CWD_SHARES="" _GC_SMB_STATE="" _GC_SMB_SHARES=""
+  local -A _GC_CWD_IDX=()
   _gc_has_process "$1"
 }
 
@@ -1986,7 +2025,11 @@ _gc_is_owner() { # <dir>
   real="$(readlink -f -- "$1" 2>/dev/null)" || real="$1"
   while IFS= read -r root; do
     [ -n "$root" ] || continue
-    rr="$(readlink -f -- "$root" 2>/dev/null)" || rr="$root"
+    if [ -n "${_GC_RUN:-}" ] && [ -n "${_GC_OWNER_RR[$root]+x}" ]; then rr="${_GC_OWNER_RR[$root]}"
+    else
+      rr="$(readlink -f -- "$root" 2>/dev/null)" || rr="$root"
+      [ -z "${_GC_RUN:-}" ] || _GC_OWNER_RR["$root"]="$rr"   # one resolution per gc run
+    fi
     case "$1" in "$root"|"$root"/*|"$rr"|"$rr"/*) return 0;; esac
     case "$real" in "$root"|"$root"/*|"$rr"|"$rr"/*) return 0;; esac
   done < <(_gc_owner_roots)
@@ -1994,14 +2037,33 @@ _gc_is_owner() { # <dir>
 }
 _gc_is_follow_main() { case "${1##*/}" in local-?*) return 0;; esac; return 1; }
 
+# One realpath for the whole list; per path when its answer does not line up.
 _gc_paths_both() { # paths on stdin -> each as given and resolved, one per line
-  local p r
-  while IFS= read -r p; do
-    [ -n "$p" ] || continue
+  local p r i
+  local -a ps=() rs=()
+  while IFS= read -r p; do [ -z "$p" ] || ps+=("$p"); done
+  [ "${#ps[@]}" -gt 0 ] || return 0
+  mapfile -t rs < <(realpath -m -- "${ps[@]}" 2>/dev/null)
+  for i in "${!ps[@]}"; do
+    p="${ps[$i]}"
     printf '%s\n' "$p"
-    r="$(realpath -m -- "$p" 2>/dev/null)" && [ "$r" != "$p" ] && printf '%s\n' "$r"
+    if [ "${#rs[@]}" -eq "${#ps[@]}" ]; then r="${rs[$i]}"
+    else r="$(realpath -m -- "$p" 2>/dev/null)" || continue; fi
+    [ "$r" != "$p" ] && printf '%s\n' "$r"
   done
   return 0
+}
+
+# The lists _gc_contains_other and _gc_occupied read, as _gc_index_paths
+# lookups; rebuilt whenever a list changed since the last build.
+_gc_claim_index() {
+  local src="${gc_checkouts:-}"$'\x1e'"${gc_inner:-}"$'\x1e'"${gc_claims:-}"
+  [ "${_GC_IX_SRC-$'\x1d'}" != "$src" ] || return 0
+  declare -gA _GC_IX_CO=() _GC_IX_IN=() _GC_IX_CL=()
+  _gc_index_paths _GC_IX_CO 1 "${gc_checkouts:-}"
+  _gc_index_paths _GC_IX_IN 0 "${gc_inner:-}"
+  _gc_index_paths _GC_IX_CL 1 "${gc_claims:-}"
+  _GC_IX_SRC="$src"
 }
 
 # 0 when <dir> (as given or resolved) is something else's: equal to or above a
@@ -2009,7 +2071,14 @@ _gc_paths_both() { # paths on stdin -> each as given and resolved, one per line
 # gc_checkouts/gc_inner from cmd_gc (_gc_repo_discover). Every row.
 _gc_contains_other() { # <dir>
   local d="$1" r p x
-  r="$(realpath -m -- "$d" 2>/dev/null)" || r="$d"
+  _gc_realpath_m_var r "$d" || r="$d"
+  if [ -n "$d" ] && [ -n "$r" ]; then
+    _gc_claim_index
+    for x in "$d" "$r"; do
+      [ -z "${_GC_IX_CO[$x]+x}" ] && [ -z "${_GC_IX_IN[$x]+x}" ] || return 0
+    done
+    return 1
+  fi
   while IFS= read -r p; do
     [ -n "$p" ] || continue
     for x in "$d" "$r"; do case "$p" in "$x"|"$x"/*) return 0;; esac; done
@@ -2026,7 +2095,12 @@ _gc_contains_other() { # <dir>
 _gc_occupied() { # <dir>
   local d="$1" r p x
   [ "${gc_claims_known:-0}" = 1 ] || return 0
-  r="$(realpath -m -- "$d" 2>/dev/null)" || r="$d"
+  _gc_realpath_m_var r "$d" || r="$d"
+  if [ -n "$d" ] && [ -n "$r" ]; then
+    _gc_claim_index
+    [ -z "${_GC_IX_CL[$d]+x}" ] && [ -z "${_GC_IX_CL[$r]+x}" ] || return 0
+    return 1
+  fi
   while IFS= read -r p; do
     [ -n "$p" ] || continue
     for x in "$d" "$r"; do case "$p" in "$x"|"$x"/*) return 0;; esac; done
@@ -2087,7 +2161,7 @@ _gc_repo_discover() { # reads/writes cmd_gc's candidates, managed, repo_*, gc_*
     [ -n "$d" ] || continue
     seen["$d"]="$d"
     r="$(readlink -f -- "$d" 2>/dev/null)" && seen["$r"]="$d"
-  done < <(printf '%s' "$candidates" | jq -r '.[].dir'; printf '%s' "$managed")
+  done < <(_gc_cand_dirs; printf '%s' "$managed")
   rd="$(readlink -f -- "$(_run_review_dir)" 2>/dev/null)" || rd=""
   # Registered checkouts: each clone, by its real path and as repos/<r>.
   gc_checkouts="$(while IFS=$'\t' read -r cl wsdir rp; do
@@ -2122,14 +2196,14 @@ _gc_repo_discover() { # reads/writes cmd_gc's candidates, managed, repo_*, gc_*
       elif [ -n "$rd" ] && [[ "$r" == "$rd"/* ]]; then kind=review
       else
         kind=row; seen["$p"]="$p"; seen["$r"]="$p"
-        candidates="$(printf '%s' "$candidates" | jq --arg d "$p" '. + [{workspace:"", dir:$d, solo:true, repo:true}]')"
+        candidates+="$p"$'\x1f\x1f'true$'\x1f'true$'\n'
       fi
       repo_wts[i]+="$kind"$'\x1f'"$p"$'\x1f'"$key"$'\n'
     done
   done < <(_gc_repo_clones)
   # What no tree may contain: every other worktree and candidate, the owner
   # roots, the review checkouts and every registered workspace.
-  gc_inner="$( { printf '%s' "$all"; printf '%s' "$candidates" | jq -r '.[].dir'; printf '%s' "$managed"
+  gc_inner="$( { printf '%s' "$all"; _gc_cand_dirs; printf '%s' "$managed"
       _gc_owner_roots; _run_review_dir; printf '\n'
       while IFS= read -r ws; do [ -z "$ws" ] || registry_path "$ws" 2>/dev/null; printf '\n'; done < <(registry_names 2>/dev/null)
     } | _gc_paths_both)"
@@ -2250,6 +2324,181 @@ _gc_repo_report() { # reads cmd_gc's dry and repo_*; sets GC_REPOS_JSON
   return 0
 }
 
+# cmd_gc's candidates: one "<dir>\x1f<workspace>\x1f<solo true|false>\x1f<repo
+# true|false>" record per line, built in bash - a jq per worktree to append to
+# a JSON array cost hundreds of process starts a tick.
+_gc_cand_dirs() { # reads cmd_gc's candidates -> one dir per line
+  local d rest
+  while IFS=$'\x1f' read -r d rest; do [ -z "$d" ] || printf '%s\n' "$d"; done <<< "${candidates:-}"
+}
+
+# ── the keep-decision cache ──────────────────────────────────────────────────
+#
+# A KEPT WORKTREE IS NOT RE-ASKED WHAT CANNOT HAVE CHANGED. Most of a sweep's
+# cost was asking GitHub, for every one of ~165 worktrees every tick, about
+# PRs that had not moved. The cache keeps what the keep rule read for a
+# worktree it KEPT as open-pr, no-pr or unlanded, and reuses it only while
+# every input it was derived from is unchanged:
+#   - path, and whether it is a solo/repo worktree (which PR rule applies)
+#   - the branch (symbolic-ref --short HEAD) and HEAD's commit
+#   - the remote default's commit (repo_default_ref): ancestry and the
+#     unlanded count are relative to it
+#   - the PR state, which lives on the forge: one listing per clone per sweep
+#     of its most recently updated PRs (any open, close, merge, reopen or push
+#     bumps updated_at) must show NO PR for the branch updated since the
+#     entry was read, and must reach back past that moment; a listing that
+#     fails, or a forge gh cannot list, means no entry of that clone is used.
+#   - and the entry is at most _GC_CACHE_MAX_AGE old, whatever else holds.
+# What is cached: the PR state, HEAD's ancestry of the default, whether the
+# forge attested this exact head merged, the unlanded commit count and the
+# last commit time. NOT cached, read every sweep as before: ownership,
+# claims, symlinks, processes, the gitdir and its lock, detached HEAD, and
+# the working tree's status (an edit or an untracked file changes no ref and
+# no index, so nothing cheaper can stand for it). The 2-day UNLANDED warning
+# is judged against the clock every sweep.
+# NEVER A REMOVAL ON THE CACHE'S WORD: an entry is only ever written for a
+# row that was kept, and a row the cached facts would let through to the
+# removal checks is re-read in full - PR state and all - first.
+_GC_CACHE_MAX_AGE="${CEL_GC_CACHE_MAX_AGE:-21600}"
+_GC_CACHE_SKEW=600   # seconds of clock and listing lag allowed for
+_gc_cache_file() { printf '%s' "${CEL_GC_CACHE_STATE:-${XDG_STATE_HOME:-$HOME/.local/state}/cel/gc-cache.json}"; }
+_gc_cache_load() { # fills _GC_CACHE (path -> record) from the file; an unreadable one is empty
+  local f p rec
+  declare -gA _GC_CACHE=() _GC_CACHE_NEW=() _GC_FEED=() _GC_FEED_OK=() _GC_DEF=()
+  f="$(_gc_cache_file)"
+  [ -s "$f" ] || return 0
+  while IFS=$'\t' read -r p rec; do
+    [ -n "$p" ] && _GC_CACHE["$p"]="$rec"
+  done < <(jq -r '(.rows // {}) | to_entries[]
+      | [.key, ([.value.solo, .value.branch, .value.head, .value.defsha, .value.state, .value.at,
+                 .value.anc, .value.merged, .value.n, .value.last] | map(tostring) | join("\u001f"))]
+      | @tsv' "$f" 2>/dev/null)
+  return 0
+}
+_gc_cache_save() { # writes the rows this sweep kept and read (_GC_CACHE_NEW), atomically
+  local f tmp="" p
+  f="$(_gc_cache_file)"
+  mkdir -p "$(dirname "$f")" && tmp="$(mktemp "$f.tmp.XXXXXX")" || return 0
+  if for p in "${!_GC_CACHE_NEW[@]}"; do printf '%s\t%s\n' "$p" "${_GC_CACHE_NEW[$p]}"; done \
+      | jq -Rn '{version: 1, rows: ([inputs | split("\t") | {key: .[0], value: (.[1] | split("\u001f")
+          | {solo: .[0], branch: .[1], head: .[2], defsha: .[3], state: .[4], at: .[5],
+             anc: .[6], merged: .[7], n: .[8], last: .[9]})}] | from_entries)}' > "$tmp"; then
+    mv -f -- "$tmp" "$f" || rm -f -- "$tmp"
+  else
+    rm -f -- "$tmp"
+  fi
+  return 0
+}
+# The remote default of a clone and its commit, once per sweep: refs/remotes
+# are the clone's, shared by all its worktrees. Empty when it cannot be said.
+_gc_cache_def() { # <common> <dir> -> sets r_def r_defsha
+  if [ -z "${_GC_DEF[$1]+x}" ]; then
+    local def sha=""
+    def="$(repo_default_ref "$2")" && sha="$(git -C "$2" rev-parse --verify --quiet "$def^{commit}" 2>/dev/null)" || def=""
+    _GC_DEF["$1"]="$def"$'\x1f'"$sha"
+  fi
+  IFS=$'\x1f' read -r r_def r_defsha <<< "${_GC_DEF[$1]}"
+}
+# The clone's PRs by last update, once per sweep: "<head branch>\t<epoch>" lines.
+_gc_feed() { # <common> <dir> -> 0 with _GC_FEED[common] read, 1 when the forge did not answer
+  if [ -z "${_GC_FEED_OK[$1]+x}" ]; then
+    local out
+    if out="$(_gc_gh "$2" api graphql -F owner='{owner}' -F name='{repo}' -f query='query($owner: String!, $name: String!) {
+        repository(owner: $owner, name: $name) { pullRequests(first: 100, orderBy: {field: UPDATED_AT, direction: DESC}) {
+          nodes { headRefName updatedAt } } } }' \
+        --jq '.data.repository.pullRequests.nodes[] | [.headRefName, (.updatedAt | fromdateiso8601)] | @tsv' 2>/dev/null)"; then
+      _GC_FEED_OK["$1"]=1 _GC_FEED["$1"]="$out"
+    else
+      _GC_FEED_OK["$1"]=0
+    fi
+  fi
+  [ "${_GC_FEED_OK[$1]}" = 1 ]
+}
+# 0 when no PR of <branch> can have changed since <at>.
+_gc_feed_quiet() { # <common> <dir> <branch> <at>
+  local ref t n=0 oldest="" since=$(( $4 - _GC_CACHE_SKEW ))
+  # an entry dated in the future (a clock that stepped back) is no entry
+  [ "$4" -le "$EPOCHSECONDS" ] && [ $(( EPOCHSECONDS - $4 )) -lt "$_GC_CACHE_MAX_AGE" ] || return 1
+  _gc_feed "$1" "$2" || return 1
+  while IFS=$'\t' read -r ref t; do
+    [ -n "$ref" ] || continue
+    [[ "$t" =~ ^[0-9]+$ ]] || return 1
+    n=$((n + 1)) oldest="$t"
+    [ "$ref" = "$3" ] && [ "$t" -ge "$since" ] && return 1
+  done <<< "${_GC_FEED[$1]}"
+  # a full page that does not reach back to <at> may have missed the branch's PR
+  [ "$n" -lt 100 ] || [ "$oldest" -lt "$since" ] || return 1
+  return 0
+}
+# The row's key facts and, when every one of them matches a cached entry whose
+# PRs are quiet, that entry's facts. Sets r_branch r_head r_def r_defsha, the
+# c_* facts (empty: not known) and r_hit 1|0; r_key 1 when the row can be cached.
+_gc_cache_row() { # <dir> <common> <solo true|false>
+  local rec solo branch head defsha
+  r_hit=0 r_key=0 r_branch="" r_head="" r_def="" r_defsha=""
+  c_state="" c_at="" c_anc="" c_merged="" c_n="" c_last="" c_status="" c_status_ok=""
+  r_branch="$(git -C "$1" symbolic-ref --quiet --short HEAD 2>/dev/null)" \
+    && r_head="$(git -C "$1" rev-parse --verify HEAD 2>/dev/null)" || return 0
+  _gc_cache_def "$2" "$1"
+  [ -n "$r_def" ] && [ -n "$r_defsha" ] || return 0
+  r_key=1
+  rec="${_GC_CACHE[$1]:-}"
+  [ -n "$rec" ] || return 0
+  IFS=$'\x1f' read -r solo branch head defsha c_state c_at c_anc c_merged c_n c_last <<< "$rec"
+  if [ "$solo" = "$3" ] && [ "$branch" = "$r_branch" ] && [ "$head" = "$r_head" ] && [ "$defsha" = "$r_defsha" ] \
+    && [[ "$c_state" =~ ^(MERGED|CLOSED|OPEN|NONE)$ && "$c_at" =~ ^[0-9]+$ ]] \
+    && _gc_feed_quiet "$2" "$1" "$r_branch" "$c_at"; then
+    r_hit=1
+  else
+    c_state="" c_at="" c_anc="" c_merged="" c_n="" c_last=""
+  fi
+}
+_gc_cache_keep() { # <dir> <solo true|false>: the row was kept; remember what was read
+  [ "$r_key" = 1 ] && [[ "$c_state" =~ ^(MERGED|CLOSED|OPEN|NONE)$ ]] || return 0
+  _GC_CACHE_NEW["$1"]="$2"$'\x1f'"$r_branch"$'\x1f'"$r_head"$'\x1f'"$r_defsha"$'\x1f'"$c_state"$'\x1f'"$c_at"$'\x1f'"$c_anc"$'\x1f'"$c_merged"$'\x1f'"$c_n"$'\x1f'"$c_last"
+}
+_gc_cache_status() { # <dir> -> the porcelain status, read once per row
+  if [ -z "$c_status_ok" ]; then
+    if c_status="$(git -C "$1" status --porcelain --untracked-files=all 2>/dev/null)"; then c_status_ok=1; else c_status_ok=0; fi
+  fi
+  [ "$c_status_ok" = 1 ]
+}
+# _gc_landed_clean on a row with key facts, filling the c_* facts it reads.
+_gc_cache_landed_clean() { # <dir> <state>
+  local pr rc=0
+  _gc_cache_status "$1" || return 1
+  [ -z "$c_status" ] || return 1
+  if [ -z "$c_anc" ]; then
+    git -C "$1" merge-base --is-ancestor HEAD "$r_def" 2>/dev/null || rc=$?
+    case "$rc" in 0) c_anc=1;; 1) c_anc=0;; esac
+  fi
+  [ "$c_anc" = 1 ] && return 0
+  [ "$2" = MERGED ] || return 1
+  if [ -z "$c_merged" ]; then
+    pr="$(_gc_gh "$1" pr view --json state,headRefOid 2>/dev/null)" || return 1
+    rc=0
+    printf '%s' "$pr" | jq -e --arg h "$r_head" '.state == "MERGED" and .headRefOid == $h' >/dev/null 2>&1 || rc=$?
+    case "$rc" in 0) c_merged=1;; 1) c_merged=0;; *) return 1;; esac
+  fi
+  [ "$c_merged" = 1 ]
+}
+# _gc_flag_unlanded on a row with key facts.
+_gc_cache_flag_unlanded() { # <dir>
+  local d="$1"
+  [[ "$c_n" =~ ^[0-9]+$ ]] || c_n="$(git -C "$d" rev-list --count "$r_def..HEAD" 2>/dev/null)" || c_n="?"
+  [[ "$c_last" =~ ^[0-9]+$ ]] || c_last="$(git -C "$d" log -1 --format=%ct 2>/dev/null)" || c_last="?"
+  [ "$c_status_ok" = 1 ] || { c_status_ok=""; _gc_cache_status "$d"; }
+  if [ "$c_n" = "?" ] || [ "$c_last" = "?" ] || [ "$c_status_ok" != 1 ]; then
+    [ "$c_n" != "?" ] || c_n=""
+    [ "$c_last" != "?" ] || c_last=""
+    c_warn "UNKNOWN: cannot inspect $d - kept"; return 0
+  fi
+  [[ "$c_n" =~ ^[0-9]+$ && "$c_last" =~ ^[0-9]+$ ]] || return 0
+  [ "$c_n" -gt 0 ] || [ -n "$c_status" ] || return 0
+  [ $(( EPOCHSECONDS - c_last )) -ge 172800 ] || return 0
+  c_warn "UNLANDED: $d holds $c_n commit(s) or uncommitted changes, last commit 2d+ ago - keep or explicitly discard it"
+}
+
 cmd_gc() ( # [--reap <hours>] [--orphans] [--box] [--dry-run]; subshell owns lock descriptors
   local reap_hours="" dry=0 orphans=0 box=0
   while [ $# -gt 0 ]; do
@@ -2301,7 +2550,7 @@ cmd_gc() ( # [--reap <hours>] [--orphans] [--box] [--dry-run]; subshell owns loc
     && printf '%s' "$agents" | jq -e '.result.agents | type == "array" and all(.[]; (.cwd | type == "string") and (.pane_id | type == "string") and (.agent_status | type == "string"))' >/dev/null \
     || { c_warn "herdr discovery unavailable - GC skipped"; return 0; }
 
-  local removed=0 reaped=0 kept=0 reviewers_closed=0 managed=$'\n' candidates='[]'
+  local removed=0 reaped=0 kept=0 reviewers_closed=0 managed=$'\n' candidates=''
   local -a reviewers_protected=()
   local gc_row="" gc_claims="" gc_claims_known=0 gc_checkouts="" gc_inner="" all_panes_ok=0 pruned=0
   local -a repo_label=() repo_clone=() repo_common=() repo_wts=()
@@ -2331,13 +2580,13 @@ cmd_gc() ( # [--reap <hours>] [--orphans] [--box] [--dry-run]; subshell owns loc
     case "$cwd" in "$HOME"/.herdr/worktrees/*) ;; *) continue;; esac
     managed="$managed$cwd"$'\n'
     _gc_panes_settled "$panes" || { gc_row="$cwd"; _gc_keep busy; gc_row=""; continue; }
-    candidates="$(printf '%s' "$candidates" | jq --arg w "$ws_id" --arg d "$cwd" '. + [{workspace:$w, dir:$d}]')"
+    candidates+="$cwd"$'\x1f'"$ws_id"$'\x1f'false$'\x1f'false$'\n'
   done <<< "$ids"
   local d
   for d in "$HOME"/.herdr/worktrees/*/*; do
     [ -d "$d" ] || continue
     case "$managed" in *$'\n'"$d"$'\n'*) continue;; esac
-    candidates="$(printf '%s' "$candidates" | jq --arg d "$d" '. + [{workspace:"", dir:$d}]')"
+    candidates+="$d"$'\x1f\x1f'false$'\x1f'false$'\n'
   done
   # A SOLO AGENT'S OWN WORKTREES (<ws>/.cel/solo/<product>/<branch>). They
   # must show a MERGED or CLOSED PR for their exact head: a clean worktree
@@ -2348,7 +2597,7 @@ cmd_gc() ( # [--reap <hours>] [--orphans] [--box] [--dry-run]; subshell owns loc
     wsdir="$(registry_path "$ws" 2>/dev/null)" || continue
     for sp in $(ws_product_names "$wsdir" 2>/dev/null); do
       while IFS= read -r sd; do
-        [ -n "$sd" ] && candidates="$(printf '%s' "$candidates" | jq --arg d "$sd" '. + [{workspace:"", dir:$d, solo:true}]')"
+        [ -n "$sd" ] && candidates+="$sd"$'\x1f\x1f'true$'\x1f'false$'\n'
       done < <(ws_solo_worktrees "$wsdir" "$sp")
     done
   done <<< "$names"
@@ -2357,9 +2606,13 @@ cmd_gc() ( # [--reap <hours>] [--orphans] [--box] [--dry-run]; subshell owns loc
   _gc_repo_discover
 
   local solo_wt repo_wt
-  while IFS= read -r row; do
-    IFS=$'\x1f' read -r cwd ws_id solo_wt repo_wt < <(printf '%s' "$row" | jq -r \
-      '[.dir, .workspace, (.solo // false), (.repo // false)] | map(tostring) | join("\u001f")')
+  local r_hit r_key r_branch r_head r_def r_defsha c_state c_at c_anc c_merged c_n c_last c_status c_status_ok
+  # one realpath and one owner-root resolution per run, not per row
+  local _GC_RUN=1; local -A _GC_REALM=() _GC_OWNER_RR=()
+  _gc_realpath_prefill "$(_gc_cand_dirs)"
+  _gc_cache_load
+  while IFS=$'\x1f' read -r cwd ws_id solo_wt repo_wt; do
+    [ -n "$cwd" ] || continue
     gc_row="$cwd"
     # Before any other rule, whatever the tree holds and whichever pass found
     # it: the owner's, follow-main's, and what something else claims.
@@ -2378,10 +2631,30 @@ cmd_gc() ( # [--reap <hours>] [--orphans] [--box] [--dry-run]; subshell owns loc
     # A lock is someone's claim, whatever would do the removing.
     if [ -e "$gitdir/locked" ]; then _gc_keep claimed; continue; fi
     if ! git -C "$cwd" symbolic-ref --quiet HEAD >/dev/null 2>&1; then _gc_keep detached; continue; fi
-    if [ "$solo_wt" = true ]; then state="$(_gc_solo_pr_state "$cwd")"; else state="$(_gc_pr_state "$cwd")"; fi
-    case "$state" in MERGED|CLOSED|NONE) ;; *) _gc_keep open-pr; continue;; esac
-    [ "$solo_wt" != true ] || [ "$state" != NONE ] || { _gc_keep no-pr; continue; }
-    _gc_landed_clean "$cwd" "$state" || { _gc_flag_unlanded "$cwd"; _gc_keep unlanded; continue; }
+    # The PR state and what follows from it: from the keep cache while every
+    # input it was read from is unchanged (_gc_cache_row), else asked afresh.
+    _gc_cache_row "$cwd" "$common" "$solo_wt"
+    if [ "$r_hit" = 1 ]; then
+      state="$c_state"
+    else
+      c_at="$EPOCHSECONDS"
+      if [ "$solo_wt" = true ]; then state="$(_gc_solo_pr_state "$cwd")"; else state="$(_gc_pr_state "$cwd")"; fi
+      c_state="$state"
+    fi
+    case "$state" in MERGED|CLOSED|NONE) ;; *) _gc_cache_keep "$cwd" "$solo_wt"; _gc_keep open-pr; continue;; esac
+    [ "$solo_wt" != true ] || [ "$state" != NONE ] || { _gc_cache_keep "$cwd" "$solo_wt"; _gc_keep no-pr; continue; }
+    if [ "$r_key" != 1 ]; then
+      _gc_landed_clean "$cwd" "$state" || { _gc_flag_unlanded "$cwd"; _gc_keep unlanded; continue; }
+    elif ! _gc_cache_landed_clean "$cwd" "$state"; then
+      _gc_cache_flag_unlanded "$cwd"; _gc_cache_keep "$cwd" "$solo_wt"; _gc_keep unlanded; continue
+    elif [ "$r_hit" = 1 ]; then
+      # NEVER A REMOVAL ON THE CACHE'S WORD: everything it supplied is read
+      # again before the removal checks below.
+      if [ "$solo_wt" = true ]; then state="$(_gc_solo_pr_state "$cwd")"; else state="$(_gc_pr_state "$cwd")"; fi
+      case "$state" in MERGED|CLOSED|NONE) ;; *) _gc_keep open-pr; continue;; esac
+      [ "$solo_wt" != true ] || [ "$state" != NONE ] || { _gc_keep no-pr; continue; }
+      _gc_landed_clean "$cwd" "$state" || { _gc_flag_unlanded "$cwd"; _gc_keep unlanded; continue; }
+    fi
     # Re-read the exact managed workspace; an orphan must have NO live agent
     # at its path. Unknown/blocked/working never age out of either veto.
     if [ -n "$ws_id" ]; then
@@ -2406,8 +2679,9 @@ cmd_gc() ( # [--reap <hours>] [--orphans] [--box] [--dry-run]; subshell owns loc
       c_ok "removed orphan $cwd"
     fi
     removed=$((removed+1)) GC_OUTCOME["$cwd"]=removed
-  done < <(printf '%s' "$candidates" | jq -c '.[]')
+  done <<< "$candidates"
   gc_row=""
+  _gc_cache_save
   _gc_repo_prune
   _gc_repo_report
   [ -z "$reap_hours" ] || _gc_reap "$reap_hours" "$dry" "$agents" "$names"

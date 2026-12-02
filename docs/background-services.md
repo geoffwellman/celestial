@@ -49,7 +49,7 @@ Each tick, in order:
 | **stale mailboxes** | an escalation, decision or blocker from someone else unread for 30 minutes gets an inbox reminder to its recipient, at most every 4 hours; the steward never types into a pane. Once a day root hears how many owner decisions are open, and each asker is asked to confirm or withdraw its questions idle for 3 days (`cel decide confirm` keeps one quiet for 7 days) |
 | **page feedback** | feedback whose publishing pane is gone stays a warning until someone drains it |
 | **updates** | once a day: on the `main` channel, one status item naming how many commits main is ahead of your build; on `release`, the newer tag is logged and written for the console |
-| **ready tickets** | Linear workspaces only: tickets in `tickets.trigger_state` (default `Ready`), unassigned or yours, with no branch anywhere, are handed to the product's agent, else root |
+| **ready tickets** | Linear workspaces only, at most every 15 minutes (`CEL_STEWARD_READY_SECS`): tickets in `tickets.trigger_state` (default `Ready`), unassigned or yours, with no branch anywhere, are handed to the product's agent, else root |
 | **API balances** | a provider below its floor that a profile routes to raises a blocker (profiles routed there are vetoed); one that recovers takes it down |
 | **subscriptions** | the 80% / 100% items per signed-in account, the orchestrators' own Claude pool, and the on-pace forecast ([Subscriptions](profiles.md#subscriptions)) |
 | **memory** | under 10% available, one blocker per workspace naming the largest trees and servers (cleared at 15%); under pressure each product agent is told once per condition. Nothing is killed |
@@ -60,12 +60,17 @@ Each tick, in order:
 | **orphan test servers** | a pages/dash server left running in a worktree with no live agent is reported, and stopped once it is an hour old |
 | **ensure product agents** | every product resolving `orchestrator: auto`, homed on this login, with no live agent gets one (`cel run orchestrator`), at most every 30 minutes; a failed start is not alerted while an open owner decision names that agent |
 | **inbox hooks** | an orchestrator or lane that came back without its inbox hook, or whose inbox watcher died, is restarted with its full launch line, only while it is idle and its composer is provably empty; otherwise root is told once |
-| **older launch lines** | after an update, agents still on an older launch line are named to root once per change (silenced while an owner decision names them) |
+| **older launch lines** | after an update, agents still on an older launch line are named to root once per change (silenced while an owner decision names them); at most every 30 minutes (`CEL_STEWARD_HYGIENE_SECS`) |
 | **ledgered servers** | `cel serve` servers past their TTL, idle, or whose checkout is gone are stopped and their owner mailed the restart command |
-| **previews** | previews of PRs that closed or merged are stopped and their checkouts removed |
-| **unledgered servers** | changes to the set of servers nobody registered go to root and to the owning agent |
+| **previews** | previews of PRs that closed or merged are stopped and their checkouts removed; at most every 30 minutes |
+| **unledgered servers** | changes to the set of servers nobody registered go to root and to the owning agent; at most every 30 minutes |
 | **build daemons** | idle Gradle/Kotlin daemons are reported to their owner once |
 | **fleet cache** | refilled in the background when stale, so the first console read is recent |
+
+Every step logs one journal line, `steward step <name> <ms>ms` (or
+`steward step <name> skipped` for a stamp-gated step inside its interval),
+so `journalctl --user -u cel-steward` shows where a slow tick went. The
+stamp-gated steps keep their stamps in `~/.local/share/cel/steward-state.every`.
 
 Nudges are **rate-limited per subject** (4 hours, `CEL_STEWARD_WINDOW`; the
 update check, 24) through `~/.local/share/cel/steward-state`, so a stuck agent
