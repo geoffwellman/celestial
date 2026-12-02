@@ -2864,7 +2864,11 @@ cmd_steward() { # [--no-gc] [--install [--interval MIN] [--remove]]
     _steward_step update_check _steward_update_check
   fi
 
-  _steward_step ready_tickets _steward_ready_tickets "$agents_json"
+  # The Linear board's trigger state is read at most every 15 minutes
+  # (CEL_STEWARD_READY_SECS): a ticket moved there is handed off within 15
+  # minutes rather than 5, and each look costs a Linear query per team and a
+  # remote branch listing per repo.
+  _STEWARD_HYGIENE_SECS="${CEL_STEWARD_READY_SECS:-900}" _steward_every ready_tickets _steward_ready_tickets "$agents_json"
   _steward_step quota _steward_quota
   _steward_step subscriptions _steward_subscriptions
   _steward_step orch_pool _steward_orch_pool
