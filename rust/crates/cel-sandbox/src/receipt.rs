@@ -129,6 +129,10 @@ pub struct Receipt {
     /// (`cel sessions note`), brought up by the relay.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub session: Option<SessionNote>,
+    /// Whom the agent inside may send to (`create --mail-to`): its product's
+    /// orchestrator and its team. The relay refuses any other recipient.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub mail_to: Vec<String>,
 }
 
 #[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq)]
@@ -318,6 +322,7 @@ pub(crate) mod tests {
             note: None,
             agent: None,
             session: None,
+            mail_to: Vec::new(),
         }
     }
 

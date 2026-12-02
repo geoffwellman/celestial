@@ -105,7 +105,7 @@ test_sandbox_docker_create_exec_put_get_dispatch_collect_and_destroy() {
 
     # An agent sandbox: the lifecycle unit puts cel-agent in and relays its
     # mail both ways, stamping what it sends with its own name.
-    out="$("$CEL_ROOT/bin/cel" sandbox create --provider local-docker --owner alice --workspace demo --agent w1)"
+    out="$("$CEL_ROOT/bin/cel" sandbox create --provider local-docker --owner alice --workspace demo --agent w1 --mail-to boss)"
     id="$(jq -r .id <<<"$out")"
     CEL_SANDBOX_RELAY_SECS=0.3 CEL_SANDBOX_REAP_SECS=3600 "$XDG_DATA_HOME/cel/bin/current/cel" sandbox-lifecycle 2>"$T/life.log" &
     life=$!

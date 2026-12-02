@@ -43,13 +43,32 @@ use crate::{bail, paths, util, Error, Result};
 pub const SUPPORTED: &[u32] = &[cel_format::build::MAILBOX_PROTOCOL];
 /// Where `cel-agent` lives in a sandbox: `$CEL_ROOT/bin/cel`.
 pub const AGENT_PATH: &str = "/cel/bin/cel";
-/// The most records carried down in one batch; the rest go next pass.
+/// The most records carried in one pass, each way; the rest go next pass.
 const BATCH_MAX: usize = 200;
-/// The largest outbox fetched; an agent past it is told so in its note.
-const OUTBOX_MAX: u64 = 4 << 20;
+/// The most of the outbox read in one pass (`CEL_SANDBOX_RELAY_OUTBOX_MAX`):
+/// a larger outbox is read in pieces, never refused whole.
+const OUTBOX_MAX: u64 = 1 << 20;
 const NOTE_MAX: u64 = 64 << 10;
 /// A message carried up is cut to this many bytes.
 const MESSAGE_MAX: usize = 64 << 10;
+/// Messages one sandbox may send up in an hour
+/// (`CEL_SANDBOX_RELAY_UP_PER_HOUR`); past it the relay stops and alerts once.
+const UP_PER_HOUR: u64 = 300;
+/// How far behind the down cursor each pass looks again (ids are
+/// nanoseconds): a bash writer takes its id before the lock, and a clock can
+/// step back, so an older id can land after a newer one.
+const WINDOW_NS: u128 = 60_000_000_000;
+/// The down cursor never passes a record younger than this.
+const LAG_NS: u128 = 5_000_000_000;
+/// The sent vias kept, newest last.
+const SENT_MAX: usize = 2000;
+/// The fields a record keeps on its way into a sandbox: never the host's
+/// working directory, pane or any other host detail.
+const DOWN_FIELDS: &[&str] = &[
+    "id", "ts", "to", "from", "kind", "message", "fp", "ref", "by",
+];
+/// The kinds a sandbox may send: never a decision or mail for the owner.
+pub const UP_KINDS: &[&str] = &["status", "escalation", "blocked"];
 /// The time allowed each relay step run inside the sandbox.
 const STEP: Duration = Duration::from_secs(30);
 /// The longest back-off after failures.
@@ -108,7 +127,19 @@ pub fn agent_binary() -> PathBuf {
 #[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq)]
 struct Cursors {
     down: String,
+    /// Ids carried down within the window behind `down`.
+    #[serde(default)]
+    down_seen: Vec<String>,
     up: String,
+    /// The vias appended to the host's mailbox, newest last (at most
+    /// SENT_MAX): a host prune that removed one never lets it be sent again.
+    #[serde(default)]
+    up_sent: Vec<String>,
+    /// The hour (unix hours) `hour_sent` counts in.
+    #[serde(default)]
+    hour: u64,
+    #[serde(default)]
+    hour_sent: u64,
 }
 
 fn load_cursors(r: &Receipt) -> Result<Cursors> {
@@ -118,7 +149,7 @@ fn load_cursors(r: &Receipt) -> Result<Cursors> {
         // (ids are `<seconds><nanoseconds>`), not the agent name's history.
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(Cursors {
             down: format!("{}000000000", r.created_at),
-            up: String::new(),
+            ..Cursors::default()
         }),
         Err(e) => Err(e.into()),
     }
@@ -261,6 +292,50 @@ fn text(v: &Value, k: &str) -> String {
         .unwrap_or_default()
 }
 
+fn env_num(k: &str, default: u64) -> u64 {
+    std::env::var(k)
+        .ok()
+        .and_then(|v| v.parse().ok())
+        .filter(|n| *n > 0)
+        .unwrap_or(default)
+}
+
+/// An id as a number (`<seconds><nanoseconds>`); None for anything else.
+fn id_num(s: &str) -> Option<u128> {
+    (!s.is_empty() && s.len() <= 30 && s.bytes().all(|b| b.is_ascii_digit()))
+        .then(|| s.parse().ok())
+        .flatten()
+}
+
+/// A host record as it goes into a sandbox: DOWN_FIELDS only.
+pub fn strip(v: &Value) -> Value {
+    let mut o = Value::Obj(Vec::new());
+    for k in DOWN_FIELDS {
+        if let Some(x) = v.get(k) {
+            o.set(k, x.clone());
+        }
+    }
+    o
+}
+
+/// Where the down cursor goes after a pass that carried every candidate:
+/// up to the newest id carried, never back, and never within LAG_NS of now.
+fn next_down(cur: u128, newest: u128, now_ns: u128) -> u128 {
+    cur.max(newest.min(now_ns.saturating_sub(LAG_NS)))
+}
+
+/// May a sandbox send this? Its kind is an ordinary one and its recipient
+/// is on the receipt's list (its product's orchestrator, its team).
+pub fn up_allowed(r: &Receipt, to: &str, kind: &str) -> bool {
+    UP_KINDS.contains(&kind)
+        && !matches!(to, "all" | "root" | "owner" | "console" | "")
+        && r.mail_to.iter().any(|m| m == to)
+}
+
+fn alert_once(r: &Receipt, pid: &str, kind: &str, msg: &str) {
+    let _ = crate::alert::raise(kind, &r.provider, pid, Some(&r.id), msg);
+}
+
 /// One pass of the relay for one sandbox (see the module comment).
 pub async fn pass(p: &Any, r: &Receipt, pid: &str) -> Result<Moved> {
     let agent = r
@@ -271,34 +346,43 @@ pub async fn pass(p: &Any, r: &Receipt, pid: &str) -> Result<Moved> {
     let dir = mailbox::inbox_dir();
     let mut cur = load_cursors(r)?;
     let mut moved = Moved::default();
+    let now_ns = u128::from(util::now()) * 1_000_000_000;
 
-    // 1. DOWN.
+    // 1. DOWN: everything after the window behind the cursor that was not
+    // carried yet; the sandbox's own inbox skips an id it holds.
     let host = mailbox::mailbox_path(&dir, &ws);
     let scan = tokio::task::spawn_blocking(move || mailbox::load(&host, false))
         .await
         .map_err(|e| Error(e.to_string()))??;
     let mine = format!("{}/", r.id);
-    let batch: Vec<(String, String)> = scan
+    let cur_num = id_num(&cur.down);
+    let floor = cur_num.map(|c| c.saturating_sub(WINDOW_NS));
+    let fresh = |id: &str| match (id_num(id), floor) {
+        (Some(n), Some(f)) => n > f,
+        _ => after(&Value::str(id), &cur.down),
+    };
+    let candidates: Vec<(String, String)> = scan
         .map(|s| s.entries)
         .unwrap_or_default()
         .into_iter()
         .map(|e| e.value)
-        .filter(|v| v.get("id").is_some_and(|i| after(i, &cur.down)))
         .filter(|v| matches!(v.get_str("to"), Some(t) if t == agent || t == "all"))
         .filter(|v| v.get_str("kind") != Some("resolution"))
         .filter(|v| !v.get_str("via").is_some_and(|w| w.starts_with(&mine)))
-        .take(BATCH_MAX)
-        .map(|v| (text(&v, "id"), v.compact()))
+        .map(|v| (text(&v, "id"), strip(&v).compact()))
+        .filter(|(id, _)| !id.is_empty() && fresh(id) && !cur.down_seen.contains(id))
         .collect();
+    let whole = candidates.len() <= BATCH_MAX;
+    let batch = &candidates[..candidates.len().min(BATCH_MAX)];
     if let Some((last, _)) = batch.last() {
         let mut body = String::new();
-        for (_, l) in &batch {
+        for (_, l) in batch {
             body.push_str(l);
             body.push('\n');
         }
         // Ids are digits (docs/mailbox-contract.md); anything else is not a
         // file name to trust.
-        let tag = if !last.is_empty() && last.bytes().all(|b| b.is_ascii_digit()) {
+        let tag = if id_num(last).is_some() {
             last.as_str()
         } else {
             "batch"
@@ -308,23 +392,72 @@ pub async fn pass(p: &Any, r: &Receipt, pid: &str) -> Result<Moved> {
             .await?;
         let o = agent_relay(p, pid, &["relay-in", "--dir", "inbox", "--ws", &ws, &name]).await?;
         die_after("down");
-        cur.down = last.clone();
-        save_cursors(&r.id, &cur)?;
         moved.down = parse_count(&o, "appended");
+        cur.down_seen.extend(batch.iter().map(|(id, _)| id.clone()));
     }
+    // A pass that carried every candidate moves the cursor (never within
+    // LAG_NS of now); one cut short by BATCH_MAX leaves it for the next.
+    if whole {
+        let newest = batch.iter().filter_map(|(id, _)| id_num(id)).max();
+        if let (Some(c), Some(n)) = (cur_num, newest) {
+            cur.down = next_down(c, n, now_ns).to_string();
+        }
+    }
+    if let Some(c) = id_num(&cur.down) {
+        let f = c.saturating_sub(WINDOW_NS);
+        cur.down_seen.retain(|id| id_num(id).is_none_or(|n| n > f));
+    }
+    save_cursors(&r.id, &cur)?;
 
-    // 2. UP.
-    let out = p
-        .get(pid, &format!("/cel/outbox/{ws}.jsonl"), OUTBOX_MAX)
+    // 2. UP: the outbox, read in pieces of at most OUTBOX_MAX.
+    let max = env_num("CEL_SANDBOX_RELAY_OUTBOX_MAX", OUTBOX_MAX);
+    let o = p
+        .exec(
+            pid,
+            &[
+                "sh".into(),
+                "-c".into(),
+                r#"f="outbox/$1.jsonl"; [ -f "$f" ] || : >"$f"; wc -c <"$f"; head -c "$2" "$f""#
+                    .into(),
+                "cel-relay".into(),
+                ws.clone(),
+                max.to_string(),
+            ],
+            "/cel",
+            STEP,
+        )
         .await?;
-    let scan = mailbox::scan(&out, 0, 1);
+    if o.exit != 0 {
+        return Err(failed("reading the outbox", &o));
+    }
+    let (size, out) = o.stdout.split_once('\n').unwrap_or(("0", ""));
+    let oversize = size.trim().parse::<u64>().unwrap_or(0) > max;
+    if oversize {
+        alert_once(r, pid, "outbox_over_limit", &format!(
+            "sandbox {} (agent {agent}) has an outbox of {} bytes, over {max}: it is carried up in pieces and lines over the relay's limit are cut",
+            r.id, size.trim()
+        ));
+    }
+    let scan = mailbox::scan(out.as_bytes(), 0, 1);
     let start_up = cur.up.clone();
+    let per_hour = env_num("CEL_SANDBOX_RELAY_UP_PER_HOUR", UP_PER_HOUR);
+    let hour = util::now() / 3600;
+    if cur.hour != hour {
+        cur.hour = hour;
+        cur.hour_sent = 0;
+    }
+    let mut taken = 0;
     for e in &scan.entries {
         let v = &e.value;
         let Some(id) = v.get("id").filter(|i| after(i, &cur.up)) else {
             continue;
         };
+        if taken >= BATCH_MAX {
+            break;
+        }
+        taken += 1;
         let sid = id.interp();
+        let via = format!("{mine}{sid}");
         // An update carries the condition of the item it rolled into.
         let item = if v.get_str("kind") == Some("update") {
             scan.entries
@@ -342,13 +475,22 @@ pub async fn pass(p: &Any, r: &Receipt, pid: &str) -> Result<Moved> {
         };
         let fp = item.map(|o| text(o, "fp")).unwrap_or_default();
         let to = inbox::recipient(&text(v, "to"));
-        if to.is_empty() || !inbox::kind_ok(&kind) {
-            eprintln!(
-                "cel sandbox-lifecycle: {}: outbox record {sid} skipped (to {:?}, kind {kind:?})",
+        if cur.up_sent.contains(&via) {
+            // already on the host (a pass that stopped before its cursor moved)
+        } else if !up_allowed(r, &to, &kind) {
+            alert_once(r, pid, "relay_refused", &format!(
+                "sandbox {} (agent {agent}) tried to send {kind:?} to {to:?}: refused - a sandbox sends only status, escalation or blocked, only to {}",
                 r.id,
-                text(v, "to")
-            );
+                if r.mail_to.is_empty() { "nobody (no --mail-to)".to_string() } else { r.mail_to.join(", ") }
+            ));
         } else {
+            if cur.hour_sent >= per_hour {
+                alert_once(r, pid, "relay_budget", &format!(
+                    "sandbox {} (agent {agent}) sent {per_hour} messages this hour: the rest wait for the next hour",
+                    r.id
+                ));
+                break;
+            }
             let mut message = text(v, "message");
             if message.len() > MESSAGE_MAX {
                 let mut cut = MESSAGE_MAX;
@@ -358,11 +500,7 @@ pub async fn pass(p: &Any, r: &Receipt, pid: &str) -> Result<Moved> {
                 message.truncate(cut);
                 message.push_str(" … (cut by the relay)");
             }
-            let (from, cwd, via) = (
-                agent.clone(),
-                format!("sandbox:{}", r.id),
-                format!("{}{sid}", mine),
-            );
+            let (from, cwd, via2) = (agent.clone(), format!("sandbox:{}", r.id), via.clone());
             let (d, w) = (dir.clone(), ws.clone());
             let sent = tokio::task::spawn_blocking(move || {
                 inbox::append(
@@ -376,7 +514,7 @@ pub async fn pass(p: &Any, r: &Receipt, pid: &str) -> Result<Moved> {
                         fp: &fp,
                         cwd: &cwd,
                         pane: "",
-                        via: Some(&via),
+                        via: Some(&via2),
                     },
                 )
             })
@@ -385,25 +523,28 @@ pub async fn pass(p: &Any, r: &Receipt, pid: &str) -> Result<Moved> {
             .map_err(|e| Error(e.trim_end().to_string()))?;
             if !matches!(sent, Sent::Already(_)) {
                 moved.up += 1;
+                cur.hour_sent += 1;
             }
             die_after("up");
+            cur.up_sent.push(via);
+            let n = cur.up_sent.len();
+            if n > SENT_MAX {
+                cur.up_sent.drain(..n - SENT_MAX);
+            }
         }
         cur.up = sid;
         save_cursors(&r.id, &cur)?;
     }
-    if cur.up != start_up {
+    if cur.up != start_up || oversize {
+        let upto = if cur.up.is_empty() {
+            "0".to_string()
+        } else {
+            cur.up.clone()
+        };
         agent_relay(
             p,
             pid,
-            &[
-                "relay-ack",
-                "--dir",
-                "outbox",
-                "--ws",
-                &ws,
-                "--upto",
-                &cur.up,
-            ],
+            &["relay-ack", "--dir", "outbox", "--ws", &ws, "--upto", &upto],
         )
         .await?;
     }
@@ -535,10 +676,51 @@ mod tests {
         let c2 = Cursors {
             down: "5".into(),
             up: "7".into(),
+            up_sent: vec!["sbx-r/7".into()],
+            ..Cursors::default()
         };
         save_cursors(&r.id, &c2).unwrap();
         assert_eq!(load_cursors(&r).unwrap(), c2);
         std::fs::remove_dir_all(d).unwrap();
+    }
+
+    #[test]
+    fn the_down_cursor_lags_and_never_moves_back() {
+        let now = 1_000_000_000_000_000_000u128;
+        // a record within LAG_NS of now holds the cursor below it
+        assert_eq!(next_down(10, now - 1, now), now - LAG_NS);
+        assert_eq!(next_down(10, 50, now), 50);
+        assert_eq!(next_down(70, 50, now), 70);
+        assert_eq!(
+            id_num("1700000000123456789"),
+            Some(1_700_000_000_123_456_789)
+        );
+        assert_eq!(id_num("../x"), None);
+    }
+
+    #[test]
+    fn host_only_fields_never_go_down() {
+        let v = cel_format::json::parse(
+            r#"{"id":"1","ts":"t","to":"w","from":"b","kind":"status","message":"m","cwd":"/home/x","pane":"p1","route":{"a":1}}"#,
+        )
+        .unwrap();
+        assert_eq!(
+            strip(&v).compact(),
+            r#"{"id":"1","ts":"t","to":"w","from":"b","kind":"status","message":"m"}"#
+        );
+    }
+
+    #[test]
+    fn a_sandbox_sends_only_ordinary_kinds_to_its_own() {
+        let mut r = sample("sbx-p");
+        r.mail_to = vec!["widget-orch".into()];
+        assert!(up_allowed(&r, "widget-orch", "status"));
+        assert!(up_allowed(&r, "widget-orch", "blocked"));
+        assert!(!up_allowed(&r, "widget-orch", "decision"));
+        assert!(!up_allowed(&r, "widget-orch", "owner"));
+        assert!(!up_allowed(&r, "root", "status"));
+        assert!(!up_allowed(&r, "all", "status"));
+        assert!(!up_allowed(&r, "other-orch", "status"));
     }
 
     #[test]

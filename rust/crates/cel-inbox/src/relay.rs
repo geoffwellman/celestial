@@ -53,9 +53,14 @@ pub fn accept(dir: &Path, ws: &str, batch: &[u8]) -> Result<usize, String> {
     Ok(n)
 }
 
+/// The longest line an outbox keeps: one longer can never be carried up
+/// whole, so `ack` cuts it rather than let it block the outbox.
+pub const LINE_MAX: usize = 256 << 10;
+
 /// Cuts from `<dir>/<ws>.jsonl` every record whose id is at or below `upto`,
-/// rewriting the file in place under its lock (as `prune` does). Lines that
-/// do not parse are kept. The count cut.
+/// and every line longer than LINE_MAX, rewriting the file in place under its
+/// lock (as `prune` does). Other lines that do not parse are kept. The count
+/// cut.
 pub fn ack(dir: &Path, ws: &str, upto: &str) -> Result<usize, String> {
     let path = mailbox::mailbox_path(dir, ws);
     if !path.is_file() {
@@ -66,8 +71,9 @@ pub fn ack(dir: &Path, ws: &str, upto: &str) -> Result<usize, String> {
     let (mut keep, mut cut) = (Vec::with_capacity(bytes.len()), 0);
     for raw in bytes.split_inclusive(|&b| b == b'\n') {
         let line = raw.strip_suffix(b"\n").unwrap_or(raw);
-        let done = matches!(parse_line(line), Ok(Some(v))
-            if v.get("id").is_some_and(|i| i.cmp_str(upto) != Ordering::Greater));
+        let done = line.len() > LINE_MAX
+            || matches!(parse_line(line), Ok(Some(v))
+                if v.get("id").is_some_and(|i| i.cmp_str(upto) != Ordering::Greater));
         if done {
             cut += 1;
         } else {
@@ -130,6 +136,14 @@ mod tests {
         assert_eq!(std::fs::metadata(&p).unwrap().ino(), ino);
         assert_eq!(ack(&d, "demo", "20").unwrap(), 0);
         assert_eq!(ack(&d, "none", "20").unwrap(), 0);
+        // a line too long to ever carry up is cut, whatever its id
+        let big = format!(
+            "{{\"id\":\"99\",\"message\":\"{}\"}}\n",
+            "x".repeat(LINE_MAX)
+        );
+        std::fs::write(&p, format!("{big}{{\"id\":\"40\"}}\n")).unwrap();
+        assert_eq!(ack(&d, "demo", "20").unwrap(), 1);
+        assert_eq!(std::fs::read_to_string(&p).unwrap(), "{\"id\":\"40\"}\n");
         std::fs::remove_dir_all(d).unwrap();
     }
 }

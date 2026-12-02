@@ -50,9 +50,16 @@ use cel_sandbox::{ledger, notify, paths, util};
 
 pub const UNIT: &str = "cel-sandbox-proxy";
 /// The largest request body the proxy reads (it must read it to see the model).
-const MAX_BODY: usize = 8 << 20;
+const MAX_BODY: usize = 6 << 20;
 /// Connections served at once; more wait for a slot.
-const MAX_CONNS: usize = 16;
+const MAX_CONNS: usize = 12;
+/// Requests one sandbox has in flight at once; past it, 429. Taken after the
+/// token is known, so one sandbox cannot hold every connection slot.
+const SANDBOX_CONNS: usize = 4;
+/// Response frames queued between the upstream reader and the caller.
+const CHAN_FRAMES: usize = 4;
+/// The upstream connection's read buffer, so the largest response frame.
+const FRAME_MAX: usize = 256 << 10;
 /// Bodies parsed and re-encoded at once (a parsed body takes several times
 /// its size for a moment).
 const PARSE_SLOTS: usize = 2;
@@ -83,12 +90,24 @@ pub const ENDPOINTS: &[&str] = &[
 /// style `api-version`), each with a plain value; any other is dropped.
 pub const QUERY_KEYS: &[&str] = &["beta", "api-version"];
 
-/// Peak memory, with every connection holding a body at the cap and
-/// PARSE_SLOTS of them parsing (a parsed body counted at three times its
-/// size, plus its re-encoding), inside the unit's MemoryMax with 32 MiB for
-/// everything else.
+/// THE MEMORY BOUND, worst case at once, kept under three quarters of the
+/// unit's MemoryMax (the rest is margin):
+/// * each of MAX_CONNS connections holds at most: its request body
+///   (MAX_BODY; after parsing only the re-encoding, no larger, is kept), its
+///   usage scanner (a line up to LINE_MAX, and the copy scanned: 2 x
+///   LINE_MAX), and the response frames queued for its caller (CHAN_FRAMES
+///   frames of at most FRAME_MAX, the upstream read buffer);
+/// * PARSE_SLOTS bodies being parsed, each taking up to four times its size
+///   for a moment (the bytes, the parsed value at about twice, the
+///   re-encoding);
+/// * 32 MiB for the runtime, buffers, receipts and audit writes.
+///
+/// 12 x (6 + 2 + 1) + 2 x 4 x 6 + 32 = 188 MiB, under 192 MiB (75% of 256).
 pub const fn fits_memory_max() -> bool {
-    MAX_CONNS * MAX_BODY + PARSE_SLOTS * 4 * MAX_BODY + (32 << 20) <= MEMORY_MAX
+    MAX_CONNS * (MAX_BODY + 2 * LINE_MAX + CHAN_FRAMES * FRAME_MAX)
+        + PARSE_SLOTS * 4 * MAX_BODY
+        + (32 << 20)
+        <= MEMORY_MAX / 4 * 3
 }
 const _: () = assert!(fits_memory_max());
 
@@ -97,6 +116,11 @@ struct Cfg {
     gateway_key: String,
     parse: Semaphore,
     unauth: Mutex<Window>,
+    /// Each sandbox's own request slots (SANDBOX_CONNS).
+    per_sandbox: Mutex<std::collections::HashMap<String, Arc<Semaphore>>>,
+    /// Each sandbox's own refusal-audit budget, as `unauth` is for callers
+    /// with no known token.
+    sandbox_audit: Mutex<std::collections::HashMap<String, Window>>,
 }
 
 /// The unauthenticated-refusal audit budget: the minute, the rows written in
@@ -188,6 +212,28 @@ async fn audit_refusal(sandbox: Option<String>, model: Option<String>, reason: S
         let _ = audit(&json!({"ts": util::now(), "sandbox": sandbox, "model": model, "decision": "refused", "reason": reason}));
     })
     .await;
+}
+
+/// A refusal of a known sandbox: audited within that sandbox's own minute
+/// budget (UNAUTH_PER_MIN), then one row saying how many were not.
+async fn audit_limited(cfg: &Cfg, sandbox: String, model: Option<String>, reason: String) {
+    let now = util::now();
+    let (write, dropped) = match cfg.sandbox_audit.lock() {
+        Ok(mut m) => m.entry(sandbox.clone()).or_default().admit(now),
+        Err(_) => (true, 0),
+    };
+    if dropped > 0 {
+        let row = json!({"ts": now, "sandbox": sandbox, "model": null, "decision": "refused",
+                         "reason": format!("{dropped} more refusals of this sandbox were not written a row each (at most {UNAUTH_PER_MIN} a minute)"),
+                         "suppressed": dropped});
+        blocking(move || {
+            let _ = audit(&row);
+        })
+        .await;
+    }
+    if write {
+        audit_refusal(Some(sandbox), model, reason).await;
+    }
 }
 
 /// A refusal before any token matched: audited within the minute's budget.
@@ -439,9 +485,22 @@ async fn handle(cfg: Arc<Cfg>, req: Request<Incoming>) -> Response<Body> {
         return refuse(StatusCode::UNAUTHORIZED, "unknown token");
     };
     let id = r.id.clone();
+    // 1b. This sandbox's own slot: one sandbox never holds every connection.
+    let slots = match cfg.per_sandbox.lock() {
+        Ok(mut m) => m
+            .entry(id.clone())
+            .or_insert_with(|| Arc::new(Semaphore::new(SANDBOX_CONNS)))
+            .clone(),
+        Err(_) => return refuse(StatusCode::INTERNAL_SERVER_ERROR, "admission failed"),
+    };
+    let Ok(sandbox_slot) = slots.try_acquire_owned() else {
+        let why = format!("this sandbox already has {SANDBOX_CONNS} requests in flight");
+        audit_limited(&cfg, id, None, why.clone()).await;
+        return refuse(StatusCode::TOO_MANY_REQUESTS, &why);
+    };
     // 2. Where to.
     if let Err(why) = endpoint_ok(&parts.method, &parts.uri) {
-        audit_refusal(Some(id), None, why.clone()).await;
+        audit_limited(&cfg, id, None, why.clone()).await;
         return refuse(StatusCode::NOT_FOUND, &why);
     }
     if cfg.gateway_key.is_empty() {
@@ -476,7 +535,7 @@ async fn handle(cfg: Arc<Cfg>, req: Request<Incoming>) -> Response<Body> {
     };
     drop(body);
     let Ok((encoded, model)) = parsed else {
-        audit_refusal(Some(id), None, "body is not JSON".into()).await;
+        audit_limited(&cfg, id, None, "body is not JSON".into()).await;
         return refuse(StatusCode::BAD_REQUEST, "request body is not JSON");
     };
     let Ok((reserve, out_body)) = encoded else {
@@ -487,7 +546,7 @@ async fn handle(cfg: Arc<Cfg>, req: Request<Incoming>) -> Response<Body> {
     let (owner, provider) = match admitted {
         Some(Ok(x)) => x,
         Some(Err(why)) => {
-            audit_refusal(Some(id), Some(model), why.clone()).await;
+            audit_limited(&cfg, id, Some(model), why.clone()).await;
             return refuse(StatusCode::FORBIDDEN, &why);
         }
         None => return refuse(StatusCode::INTERNAL_SERVER_ERROR, "admission failed"),
@@ -513,7 +572,9 @@ async fn handle(cfg: Arc<Cfg>, req: Request<Incoming>) -> Response<Body> {
         .collect();
     let upstream = async {
         let stream = TcpStream::connect(&cfg.gateway_host).await?;
-        let (mut tx, conn) = hyper::client::conn::http1::handshake(TokioIo::new(stream))
+        let (mut tx, conn) = hyper::client::conn::http1::Builder::new()
+            .max_buf_size(FRAME_MAX)
+            .handshake(TokioIo::new(stream))
             .await
             .map_err(std::io::Error::other)?;
         tokio::spawn(conn);
@@ -551,8 +612,10 @@ async fn handle(cfg: Arc<Cfg>, req: Request<Incoming>) -> Response<Body> {
     // upstream body is read to its end even when the caller has gone, so a
     // request the gateway ran is always booked.
     let (rparts, mut rbody) = resp.into_parts();
-    let (tx, rx) = tokio::sync::mpsc::channel::<Result<Frame<Bytes>, hyper::Error>>(16);
+    let (tx, rx) = tokio::sync::mpsc::channel::<Result<Frame<Bytes>, hyper::Error>>(CHAN_FRAMES);
     tokio::spawn(async move {
+        // The sandbox's slot is held until its response is read to the end.
+        let _slot = sandbox_slot;
         let mut scan = UsageScan::default();
         let mut caller = true;
         while let Some(f) = rbody.frame().await {
@@ -637,6 +700,8 @@ pub fn main(args: &[String]) -> i32 {
         gateway_key: key,
         parse: Semaphore::new(PARSE_SLOTS),
         unauth: Mutex::new(Window::default()),
+        per_sandbox: Mutex::new(std::collections::HashMap::new()),
+        sandbox_audit: Mutex::new(std::collections::HashMap::new()),
     });
     // Before listening: no request of this process is in flight, so any
     // reservation still held was left by one that stopped mid-request.
