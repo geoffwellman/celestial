@@ -152,4 +152,4 @@ subject keywords; `tools/baseline/fix-tags.txt` holds hand-checked overrides.
 
 ## Jobs called by path
 
-`cel disk <monitor|release-drain|drain|retire>` (crate `cel-disk`) is not a `bin/cel` subcommand and is not in `RT_PORTED`: the four `cel-disk-*` timers run `%h/.local/share/cel/bin/current/cel disk <mode>` directly, through drop-ins `cel setup` writes. See [disk-headroom.md](disk-headroom.md).
+`~/.local/share/cel/bin/current/cel disk <monitor|release-drain|drain|retire>` (crate `cel-disk`) is not a `bin/cel` subcommand and is not in `RT_PORTED`: the four `cel-disk-*` timers run `%h/.local/share/cel/bin/current/cel disk <mode>` directly, through drop-ins `cel setup` writes. See [disk-headroom.md](disk-headroom.md).

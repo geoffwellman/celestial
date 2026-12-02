@@ -1,6 +1,6 @@
 # Recurring disk headroom controller
 
-`cel disk <monitor|release-drain|drain|retire>` (the Rust controller, `rust/crates/cel-disk`) runs existing owner-approved handlers in order: producer release drain, ordinary manifest drain, preservation retirement, then the safe Docker-only sweep. It orchestrates existing deletion handlers; it does not infer new cleanup grants. The target is **20 GiB available to this user on `/`**, measured with `statvfs.f_bavail * f_frsize`, not root-reserved free blocks.
+`~/.local/share/cel/bin/current/cel disk <monitor|release-drain|drain|retire>` (the Rust controller, `rust/crates/cel-disk`) runs existing owner-approved handlers in order: producer release drain, ordinary manifest drain, preservation retirement, then the safe Docker-only sweep. It orchestrates existing deletion handlers; it does not infer new cleanup grants. The target is **20 GiB available to this user on `/`**, measured with `statvfs.f_bavail * f_frsize`, not root-reserved free blocks.
 
 The controller is not a capacity promise. A full recovery/monitor pass stops before the next handler once available space reaches 20 GiB. If the target cannot be reached, durable status reports the remaining byte deficit. The explicit daily preservation-retirement trigger is preventive maintenance: it may run while the floor is already met so the helper has room to archive safely. Sessions, media, evidence, databases, unpublished gate runs, tracing files and rollback prerequisites never become eligible merely because the disk is low.
 
@@ -11,7 +11,7 @@ The controller is not a capacity promise. A full recovery/monitor pass stops bef
 - Work that cannot be dispatched before the work deadline gets an explicit `skipped` producer status and next retry. A timeout is incomplete work, not proof that approved reclaim was exhausted. The remaining control-plane time stays available for diagnostics, lane messages and emergency escalation.
 - `cel-disk-monitor.service` becomes the controller entry point through a drop-in. Its existing timer remains the recurring scheduler; no new timer is created. Existing release/ordinary/retire service entry points use the same controller lock. Release, ordinary and Docker single-handler triggers skip dispatch when already at the floor. The explicit `handler preservation-retire` daily trigger still dispatches above the floor through the same reviewed adapter, timeout and helper guards. Healthy full monitor passes never dispatch reclaim. Standalone scripts and timers remain intact.
 - Managed services set `SuccessExitStatus=75`: expected overlap does not mark systemd failed, but the controller still prints the contention reason and returns 75. This means **another pass owns the lock**, not that the floor was reached. Read `status.json` for the owning pass's actual result. Other failure/deficit exit codes remain non-successful.
-- Direct standalone-script invocation bypasses the controller lock. Use the services, or `~/.local/share/cel/bin/current/cel disk <mode>`, not the original binaries directly. `cel disk` is run by path: `bin/cel` does not hand it over (it is not in `lib/rt.sh`).
+- Direct standalone-script invocation bypasses the controller lock. Use the services, or `~/.local/share/cel/bin/current/cel disk <mode>`, not the original binaries directly. `~/.local/share/cel/bin/current/cel disk` is run by path: `bin/cel` does not hand it over (it is not in `lib/rt.sh`).
 - Serialization is not global: the six-hour steward Docker sweep and this controller's Docker-only consumer share the separate Docker image lock; steward cache/“ours” sweeps remain independent. Deltas therefore remain observed windows, not exclusive reclaim attribution.
 
 ## Explicit reviewed adapter gates
@@ -91,18 +91,18 @@ The four timers keep their names and schedules; only what their services run cha
 | Timer | `ExecStart` |
 | --- | --- |
 | `cel-disk-monitor` | `%h/.local/share/cel/bin/current/cel disk monitor` (the full pass) |
-| `cel-disk-release-drain` | `... cel disk release-drain` |
-| `cel-disk-drain` | `... cel disk drain` (handler `ordinary-drain`) |
-| `cel-disk-retire` | `... cel disk retire` (handler `preservation-retire`) |
+| `cel-disk-release-drain` | `%h/.local/share/cel/bin/current/cel disk release-drain` |
+| `cel-disk-drain` | `%h/.local/share/cel/bin/current/cel disk drain` (handler `ordinary-drain`) |
+| `cel-disk-retire` | `%h/.local/share/cel/bin/current/cel disk retire` (handler `preservation-retire`) |
 
 Each drop-in also sets `TimeoutStartSec=2460`, `KillMode=control-group`, `SuccessExitStatus=75`, `UMask=0077` and PATH. Nothing is started, stopped, enabled or disabled; the next tick runs the new command. A box without the units, or without a built runtime, is left alone. The writer refuses, changing nothing, while a pass holds the controller lock, when a `50-headroom.conf` is not one it (or the retired Python installer) wrote, or when a later local or manager-loaded drop-in sets `ExecStart`. A failed write or `daemon-reload` restores every replaced drop-in, modes included, and reloads again; if that rollback fails it names the backup folder and the timers should be stopped until restored.
 
-Rollback to the Python controller: remove the four `50-headroom.conf` drop-ins and daemon-reload (the standalone scripts return), or restore the old ones. A runtime rolled back to a commit before `cel disk` existed cannot run the timers; rerun `cel setup` after rolling forward.
+Rollback to the Python controller: remove the four `50-headroom.conf` drop-ins and daemon-reload (the standalone scripts return), or restore the old ones. A runtime rolled back to a commit before `~/.local/share/cel/bin/current/cel disk` existed cannot run the timers; rerun `cel setup` after rolling forward.
 
 ## Configuration and the approved runtime packet
 
-The configuration file and the approved-runtime packet are unchanged and read exactly as before; the Python installer that wrote them is retired. Re-pinning is an owner step: copy the reviewed `bin/cel` and `lib/*.sh` into a new `~/.local/lib/cel-disk-headroom/approved-runtime/<digest>/` (`bin/cel` 0700, libraries 0600), print its digests with `cel disk describe-cel <that bin/cel>` (read only; prints `cel`, `cel_sha256`, `docker_runtime_sha256`), and edit `~/.config/cel/disk-headroom.json` (owner-only, mode 0600) to the reviewed values.
+The configuration file and the approved-runtime packet are unchanged and read exactly as before; the Python installer that wrote them is retired. Re-pinning is an owner step: copy the reviewed `bin/cel` and `lib/*.sh` into a new `~/.local/lib/cel-disk-headroom/approved-runtime/<digest>/` (`bin/cel` 0700, libraries 0600), print its digests with `~/.local/share/cel/bin/current/cel disk describe-cel <that bin/cel>` (read only; prints `cel`, `cel_sha256`, `docker_runtime_sha256`), and edit `~/.config/cel/disk-headroom.json` (owner-only, mode 0600) to the reviewed values.
 
 ## Isolated verification
 
-`cargo test -p cel-disk` (part of `bash tests/run.sh`) runs the controller against real fixture children in a private fake HOME: thresholds, partial failures, per-handler and whole-pass bounds, last-phase notification reserve, skipped-phase root deferral, emergency routing, lock overlap, idempotence, exact retry boundaries, missing/changed adapters, frozen CLI execution, sourced-library drift, follow-main and tracing-policy validation, and delivery through this checkout's real inbox and box libraries. `tests/disk.test.sh` drives the built `cel disk` from outside and the drop-in writer against a stub `systemctl`.
+`cargo test -p cel-disk` (part of `bash tests/run.sh`) runs the controller against real fixture children in a private fake HOME: thresholds, partial failures, per-handler and whole-pass bounds, last-phase notification reserve, skipped-phase root deferral, emergency routing, lock overlap, idempotence, exact retry boundaries, missing/changed adapters, frozen CLI execution, sourced-library drift, follow-main and tracing-policy validation, and delivery through this checkout's real inbox and box libraries. `tests/disk.test.sh` drives the built `~/.local/share/cel/bin/current/cel disk` from outside and the drop-in writer against a stub `systemctl`.
