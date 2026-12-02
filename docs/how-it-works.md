@@ -46,11 +46,31 @@ It runs the role in `core/roles/core.md` with no workspace policy block, in
 `~/.local/share/cel/core` (`CEL_CORE_DIR`), as `CEL_ROLE=core`; its alias is
 `core` and mail sent to `core` lands in `root`. Its runtime, model and effort
 come from `agents.yaml` `defaults.core` - out of the box omp,
-`anthropic/claude-opus-5-5`, `medium`, through the gateway (`via: gateway`
-is supported for core on omp only). `--model` and `--thinking` override
-them; `--profile` is refused, since profiles are bound per workspace. It
-resumes its last session and refuses a second copy; `cel core --restart`
-relaunches it, `--fresh` starts a new conversation.
+`anthropic/claude-opus-5-5`, `medium`, through the gateway. One box can run
+its own core differently without changing any other: a `core:` block in the
+box config (`~/.local/share/cel/config.yaml`) overrides `defaults.core` key by
+key (`runtime`, `model`, `thinking`, `via`):
+
+```yaml
+core:
+  runtime: pi
+  model: ompgw-claude/claude-opus-5-5
+  thinking: medium
+  via: gateway
+```
+
+`via: gateway` is supported for core on omp and pi: omp takes the scoped omp
+pool, pi the gateway providers in its `models.json` (written at launch), and a
+Claude model is the same model in either spelling (`anthropic/<id>` reaches pi
+as `ompgw-claude/<id>`). An unknown key, an unknown runtime, another `via`, or
+`via: gateway` on any other runtime is refused before anything stops or
+starts. `cel doctor` prints the settings core launches with and where each came
+from; `cel core --dry-run` prints the launch line. `--model` and `--thinking`
+override them; `--profile` is refused, since profiles are bound per workspace.
+It resumes its last session and refuses a second copy; `cel core --restart`
+relaunches it, `--fresh` starts a new conversation. A restart onto another
+runtime always starts fresh (one runtime cannot resume another's session; the
+old one stays on disk).
 
 Core does not build or land PRs. The guard treats it as a read-only
 coordinator (no repository or forge writes) and also refuses

@@ -34,6 +34,18 @@ primary's key is missing, the fallback is used and said out loud. Keys live in
 the workspace's gitignored `env.local`; nothing but the model id ever reaches
 this repo.
 
+A pi profile may also say which tools pi enables, with `tools:` - a list or
+a comma-separated string of `+name` (added to pi's defaults) or `-name`
+(removed from them). It becomes pi's `--tools`; entries are names only
+(`[+-][a-z][a-z0-9_-]*`). A bare `name` is refused - to pi it replaces the
+whole tool set - as is `tools:` on any other runtime. The inbox and guard
+extensions load either way.
+
+```yaml
+worker_profiles:
+  opus-pi-codemode: { runtime: pi, model: ompgw-claude/claude-opus-5-5, via: gateway, thinking: medium, tools: [+codemode] }
+```
+
 ## Team workspaces
 
 A team workspace has three layers:

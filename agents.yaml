@@ -55,6 +55,10 @@
 #                      clamped down the ladder rather than passed through and
 #                      rejected at launch. Absent means the runtime has no
 #                      command-line thinking control.
+#   tools_flag         optional: how this CLI takes a profile's `tools:` (a
+#                      comma-joined list of +name/-name entries). Absent
+#                      means a profile that sets tools: on this runtime is
+#                      refused. Only pi declares one.
 #   resume             optional: how cel run resumes a root/orchestrator
 #                      session. `flag` precedes the session herdr recorded
 #                      for the pane (agent_session.value); `value` says what
@@ -236,6 +240,9 @@ agents:
     # here meant `cel run --restart` could only start pi fresh).
     resume: { flag: --session, value: path }
     model_flag: --model
+    # A profile's `tools:` (+name / -name entries, lib/profiles.sh
+    # profile_tools): `--tools +codemode` adds codemode to pi's defaults.
+    tools_flag: --tools
     # pi also understands the `provider/id:<thinking>` shorthand, but the plane
     # always spells the level as its own flag so one profile field renders the
     # same way across every runtime.
@@ -470,6 +477,8 @@ defaults:
   # code to judge cross-product questions, so it gets an orchestrator's model,
   # and `via: gateway` routes it through the scoped omp pool exactly as an
   # orchestrator's `via: gateway` profile does (a veto refuses the launch).
+  # Every box's default: one box changes its own core with a `core:` block
+  # (the same keys) in its box config, ~/.local/share/cel/config.yaml.
   core: { runtime: omp, model: anthropic/claude-opus-5-5, thinking: medium, via: gateway }
 
 # Missing application tools install these exact releases (node alone follows

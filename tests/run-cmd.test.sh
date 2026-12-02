@@ -690,6 +690,114 @@ test_run_core_via_gateway_launches_the_routed_model() {
   ( cd /tmp && CEL_CORE_DIR="$CORE" assert_fails _cmd_run_in_subshell core --dry-run )
   rm -rf "${CORE%/core}"
 }
+# A BOX PUTS ITS OWN CORE ON ANOTHER RUNTIME through the `core:` block of its
+# box config (keys runtime, model, thinking, via), read key by key over
+# agents.yaml `defaults.core` - which every other box keeps. These use the
+# real settings reader against an isolated config and gateway.
+_core_box() { # <core: block for the box config, or "">
+  _reviewer_gateway_fixture
+  CORE="$(mktemp -d)/core"
+  _run_live_names() { :; }
+  [ -z "$1" ] || printf '%s\n' "$1" >> "$CEL_CONFIG_FILE"
+}
+_core_box_clean() { rm -rf "${CORE%/core}"; _ws_gateway_clean; }
+_CORE_ON_PI='core:
+  runtime: pi
+  model: ompgw-claude/claude-opus-5-5
+  thinking: medium
+  via: gateway'
+test_run_core_box_config_puts_core_on_pi_through_the_gateway() {
+  _core_box "$_CORE_ON_PI"
+  local out
+  out="$(cd /tmp && CEL_CORE_DIR="$CORE" cmd_run core --dry-run 2>&1)" \
+    || { printf 'core refused: %s\n' "$out" >&2; _core_box_clean; return 1; }
+  assert_contains "$out" "agent start core --kind pi" || { _core_box_clean; return 1; }
+  assert_contains "$out" "--model ompgw-claude/claude-opus-5-5 --thinking medium" || { _core_box_clean; return 1; }
+  # the gateway credentials and pi's own agent root ride on the launch line
+  assert_contains "$out" "OMP_GATEWAY_TOKEN=****" || { _core_box_clean; return 1; }
+  assert_contains "$out" "PI_CODING_AGENT_DIR=$CEL_PI_AGENT_DIR" || { _core_box_clean; return 1; }
+  # root's mail, core's guard and identity: the pi extensions, not omp's hooks
+  assert_contains "$out" "--extension $CEL_ROOT/tools/hooks/inbox.omp.ts" || { _core_box_clean; return 1; }
+  assert_contains "$out" "--extension $CEL_ROOT/tools/hooks/orchestrator-guard.omp.ts" || { _core_box_clean; return 1; }
+  assert_contains "$out" "CEL_ROLE=core" || { _core_box_clean; return 1; }
+  assert_contains "$out" "CEL_INBOX_ME=root" || { _core_box_clean; return 1; }
+  assert_contains "$out" "$CORE/role-core.md" || { _core_box_clean; return 1; }
+  ! grep -qe '--hook \|--no-prewalk\|omp-orchestrator.yml' <<<"$out" \
+    || { echo "pi core got omp-only flags: $out"; _core_box_clean; return 1; }
+  _core_box_clean
+}
+# Key by key: a box that names only the runtime keeps the shipped model,
+# thinking and route - the omp spelling of the Claude id reaches pi's gateway
+# provider as the same model.
+test_run_core_box_runtime_alone_keeps_the_shipped_model_and_thinking() {
+  _core_box 'core:
+  runtime: pi'
+  local out
+  out="$(cd /tmp && CEL_CORE_DIR="$CORE" cmd_run core --dry-run 2>&1)" \
+    || { printf 'core refused: %s\n' "$out" >&2; _core_box_clean; return 1; }
+  assert_contains "$out" "agent start core --kind pi" || { _core_box_clean; return 1; }
+  assert_contains "$out" "--model ompgw-claude/claude-opus-5-5 --thinking medium" || { _core_box_clean; return 1; }
+  _core_box_clean
+}
+# No override: the shipped default, omp through the omp gateway route.
+test_run_core_without_a_box_override_launches_the_shipped_omp_default() {
+  _core_box ''
+  _profile_gateway_route_omp() { PROFILE_MODEL="celgw/omp/$PROFILE_MODEL"; }
+  local out
+  out="$(cd /tmp && CEL_CORE_DIR="$CORE" cmd_run core --dry-run 2>&1)" \
+    || { printf 'core refused: %s\n' "$out" >&2; _core_box_clean; return 1; }
+  assert_contains "$out" "agent start core --kind omp" || { _core_box_clean; return 1; }
+  assert_contains "$out" "--model celgw/omp/claude-opus-5-5 --thinking medium" || { _core_box_clean; return 1; }
+  assert_contains "$out" "--hook $CEL_ROOT/tools/hooks/inbox.omp.ts" || { _core_box_clean; return 1; }
+  _core_box_clean
+}
+# An override core cannot launch with is refused by name, before anything moves.
+test_run_core_refuses_a_box_override_it_cannot_launch() {
+  local block want out
+  for block in 'core:\n  runtime: nosuch|is not a runtime this plane knows' \
+               'core:\n  runtime: claude|supports on omp and pi only' \
+               'core:\n  runtime: pi\n  via: direct|is not a route' \
+               'core:\n  runtim: pi|core.runtim in' \
+               'core: pi|is not a block'; do
+    want="${block#*|}"
+    _core_box "$(printf '%b' "${block%%|*}")"
+    out="$(cd /tmp && CEL_CORE_DIR="$CORE" _cmd_run_in_subshell core --dry-run 2>&1)" \
+      && { echo "core launched with a bad override (${block%%|*}): $out"; _core_box_clean; return 1; }
+    assert_contains "$out" "$want" || { _core_box_clean; return 1; }
+    case "$out" in *"agent start"*) echo "launched anyway: $out"; _core_box_clean; return 1 ;; esac
+    _core_box_clean
+  done
+}
+# A RUNTIME SWITCH NEVER RESUMES: the live omp core restarted onto pi starts
+# fresh in its own pane, its omp session left where it is.
+test_run_core_restart_onto_pi_starts_fresh_in_the_same_pane() {
+  _core_box "$_CORE_ON_PI"
+  _run_orch_agent() { printf 'core\tw9:p1\tidle\t/s/core.jsonl\tomp\n'; }
+  local out
+  out="$(have() { return 0; }; cd /tmp && CEL_PROC_ROOT="$(mktemp -d)" CEL_CORE_DIR="$CORE" cmd_run core --restart --dry-run 2>&1)" \
+    || { printf 'restart refused: %s\n' "$out" >&2; _core_box_clean; return 1; }
+  assert_contains "$out" "herdr pane send-keys w9:p1" || { _core_box_clean; return 1; }
+  assert_contains "$out" "agent start core --kind pi --pane w9:p1" || { _core_box_clean; return 1; }
+  assert_contains "$out" "core last ran on omp - pi cannot resume that session; starting fresh" || { _core_box_clean; return 1; }
+  case "$out" in *"--session /s/core.jsonl"*) echo "pi resumed omp's session: $out"; _core_box_clean; return 1 ;; esac
+  _core_box_clean
+}
+# cel doctor's core line: the resolved settings and where each came from.
+test_run_core_settings_line_names_each_settings_source() {
+  _core_box ''
+  local line
+  line="$(run_core_settings_line)" || { echo "$line"; _core_box_clean; return 1; }
+  assert_contains "$line" "runtime omp, model anthropic/claude-opus-5-5, thinking medium, via gateway" || { _core_box_clean; return 1; }
+  assert_contains "$line" "runtime, model, thinking, via from agents.yaml defaults.core" || { _core_box_clean; return 1; }
+  printf 'core:\n  runtime: pi\n  model: ompgw-claude/claude-opus-5-5\n' >> "$CEL_CONFIG_FILE"
+  line="$(run_core_settings_line)" || { echo "$line"; _core_box_clean; return 1; }
+  assert_contains "$line" "runtime pi, model ompgw-claude/claude-opus-5-5, thinking medium, via gateway" || { _core_box_clean; return 1; }
+  assert_contains "$line" "runtime, model from the box config $CEL_CONFIG_FILE core:; thinking, via from agents.yaml defaults.core" || { _core_box_clean; return 1; }
+  printf '  via: carrier-pigeon\n' >> "$CEL_CONFIG_FILE"
+  line="$(run_core_settings_line)" && { echo "a core that cannot launch read as fine: $line"; _core_box_clean; return 1; }
+  assert_contains "$line" "core cannot launch" || { _core_box_clean; return 1; }
+  _core_box_clean
+}
 # ONE CORE PER BOX: a live agent in core's directory refuses a second launch;
 # --restart relaunches the live one in its own pane on its own session.
 test_run_core_refuses_a_second_core_and_restarts_the_live_one() {
@@ -2397,6 +2505,26 @@ test_run_solo_lane_bare_rex_restart_keeps_native_runtime_and_model() {
   out="$(cd "$T" && cmd_run solo --product bundle --lane ui --restart --dry-run 2>&1)"
   assert_contains "$out" 'rex/session/block claude'
   assert_contains "$out" '--model claude-sonnet-5-5'
+  rm -rf "$T"
+}
+# A NEW PROFILE ON THE SAME RUNTIME RESUMES: a pi lane restarted onto another
+# pi profile (here one with tools: [+codemode]) comes back in its own pane on
+# its own session, with the new profile's flags - only a runtime switch
+# starts fresh (_run_resume_foreign).
+test_run_solo_lane_pi_profile_change_resumes_with_the_new_tools() {
+  _ws_solo bundle
+  printf 'worker_profiles:\n  plain-pi: { runtime: pi, model: some-model }\n  pi-cm: { runtime: pi, model: some-model, thinking: medium, tools: [+codemode] }\n' \
+    > "$T/workspace.local.yaml"
+  mkdir -p "$T/.cel/solo/bundle/lane-ui"
+  printf 'plain-pi\n' > "$T/.cel/solo/bundle/lane-ui/launch-profile"
+  _run_orch_agent() { printf 'bundle-ui\tw9:p1\tidle\t/s/lane.jsonl\tpi\n'; }
+  local out
+  out="$(have() { return 0; }; cd "$T" && CEL_PROC_ROOT="$(mktemp -d)" cmd_run solo --product bundle --lane ui --profile pi-cm --restart --dry-run 2>&1)" \
+    || { printf 'restart refused: %s\n' "$out"; rm -rf "$T"; return 1; }
+  assert_contains "$out" "agent start bundle-ui --kind pi --pane w9:p1" || { rm -rf "$T"; return 1; }
+  assert_contains "$out" "--session /s/lane.jsonl" || { rm -rf "$T"; return 1; }
+  assert_contains "$out" "--tools +codemode --model some-model --thinking medium" || { rm -rf "$T"; return 1; }
+  case "$out" in *"starting fresh"*) echo "a same-runtime profile change started fresh: $out"; rm -rf "$T"; return 1 ;; esac
   rm -rf "$T"
 }
 
