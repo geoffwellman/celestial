@@ -50,13 +50,15 @@ test_alias_normalisation_is_idempotent_and_keeps_established_aliases() {
             "widget-platform-workstream-0042-"
 }
 
-test_alias_rule_is_one_rule_across_inbox_run_and_steward() {
-  local s a b c
+# (The steward names mailboxes' agents with the Rust inbox's alias_norm, the
+# same rule: cel-inbox ident.rs alias_norm_is_the_shell_rule, and the CLI
+# sends below.)
+test_alias_rule_is_one_rule_across_inbox_and_run() {
+  local s a b
   for s in "$FULL" "widget-platform/workstream-0042-chat-launch" "$CANON"; do
     a="$(bash -c 'source "$1/lib/common.sh"; source "$1/lib/inbox.sh"; _inbox_sanitise "$2"' _ "$CEL_ROOT" "$s")"
     b="$(bash -c 'source "$1/lib/common.sh"; source "$1/lib/run.sh"; _run_agent_name "$2"' _ "$CEL_ROOT" "$s")"
-    c="$(bash -c 'source "$1/lib/common.sh"; source "$1/lib/steward.sh"; _steward_agent_name "$2"' _ "$CEL_ROOT" "$s")"
-    assert_eq "$b" "$a" && assert_eq "$c" "$a" || { echo "policies diverge for [$s]"; return 1; }
+    assert_eq "$b" "$a" || { echo "policies diverge for [$s]"; return 1; }
   done
 }
 

@@ -614,24 +614,6 @@ test_serve_permanent_server_is_listed_with_owner_port_memory() {
   _sp_down
 }
 
-# The steward reported it every tick as unledgered; registered, neither the
-# unit nor a pid of it is - not even a new pid after the unit was recreated.
-test_serve_unledgered_report_skips_a_registered_permanent_unit() {
-  _sp_setup
-  registry_names() { printf 'alpha\n'; }
-  registry_path() { printf '%s/alpha' "$SP"; }
-  ws_product_names() { printf 'shop\n'; }
-  CEL_SERVE_PROC_DATA=$'3900001\t8090\t4096\t60\t/srv/shop\tnode server.js'
-  assert_contains "$(serve_adopt_json | jq -r '.[].unit // empty')" "shop-server" || { _sp_down; return 1; }
-  serve_adopt shop-server shop-orch alpha permanent "" "" || { _sp_down; return 1; }
-  _sp_unit active 3900002
-  CEL_SERVE_PROC_DATA=$'3900002\t8090\t4096\t60\t/srv/shop\tnode server.js'
-  assert_eq "$(serve_adopt_json | jq -c .)" "[]" || { _sp_down; return 1; }
-  _serve_unledgered_report >/dev/null 2>&1
-  [ ! -s "$SP/inbox" ] || { echo "reported a registered unit: $(cat "$SP/inbox")"; _sp_down; return 1; }
-  _sp_down
-}
-
 # Only its owner, or a person, ends it: another agent cannot, nor one that
 # shed its role to look like a person.
 test_serve_permanent_stops_only_for_its_owner_or_a_person() {

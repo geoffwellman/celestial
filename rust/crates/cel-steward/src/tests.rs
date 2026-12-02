@@ -128,12 +128,7 @@ fn a_failing_step_ends_the_tick_unstamped() {
         b("c", "ok_step"),
     ];
     let bridge = Bridge::spawn(&root, &["steward"]).unwrap();
-    let mut tick = Tick {
-        b: bridge,
-        gc: false,
-        reap: String::new(),
-        agents: String::new(),
-    };
+    let mut tick = Tick::new(bridge, false);
     assert_eq!(tick.run(&steps), 1);
     assert_eq!(
         std::fs::read_to_string(&log).unwrap(),
@@ -170,12 +165,7 @@ fn a_background_child_lets_the_tick_end_and_release_its_claim() {
         _ => panic!("no claim"),
     };
     let t = Instant::now();
-    let mut tick = Tick {
-        b: Bridge::spawn(&root, &["steward"]).unwrap(),
-        gc: false,
-        reap: String::new(),
-        agents: String::new(),
-    };
+    let mut tick = Tick::new(Bridge::spawn(&root, &["steward"]).unwrap(), false);
     assert_eq!(tick.run(&[b("bg", "bg_step")]), 0);
     tick.b.close();
     drop(held);

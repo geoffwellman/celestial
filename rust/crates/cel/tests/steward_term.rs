@@ -20,6 +20,10 @@ fn sigterm_releases_the_tick_claim() {
         std::fs::create_dir_all(t.join(d)).unwrap();
     }
     std::fs::write(t.join("lib/common.sh"), "").unwrap();
+    // every library the steward's bridge sources, empty but for steward.sh
+    for l in cel_steward::LIBS {
+        std::fs::write(t.join(format!("lib/{l}.sh")), "").unwrap();
+    }
     std::fs::write(
         t.join("lib/bridge.sh"),
         include_str!("../../../../lib/bridge.sh"),

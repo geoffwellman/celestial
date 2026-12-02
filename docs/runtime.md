@@ -183,7 +183,14 @@ workspace crate) so a dependency added there cannot reach root unchecked.
   `lib/bridge.sh` sourced once under `set -euo pipefail`, which runs the
   functions in the job's order and keeps the shell state they shared in the
   bash job (`rust/crates/cel-proc/src/bridge.rs` has the request format).
-  Each later R1 PR ports steps by measured cost and deletes their bash.
+  Native steps (`rust/crates/cel-steward/src/steps/`) still ask that shell for
+  rules other bash holds (registry, workspace YAML, roster, quota, the forge's
+  gh account), mail through the Rust inbox in-process, and edit the steward's
+  state file under the bash edits' own lock. Under `tests/run.sh` only, a test
+  can stub those bash helpers: `lib/bridge.sh` sources the file named by
+  `CEL_BRIDGE_TEST_STUBS` after every library. Each later R1 PR ports steps
+  by measured cost and deletes their bash; `tests/lib/steward-parity.sh` runs
+  a ported step beside the bash it replaced.
 
 ## Baseline measures
 
