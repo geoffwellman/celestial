@@ -27,6 +27,7 @@ checksum = "776dfebd015e2d8732c684a2c71003674ccb49457b539b9e82151ba38e96dd7c"
 name = "cel"
 version = "0.0.0"
 dependencies = [
+ "cel-disk",
  "cel-format",
  "cel-proxy",
  "cel-sandbox",
@@ -42,6 +43,12 @@ dependencies = [
 [[package]]
 name = "cel-disk"
 version = "0.0.0"
+dependencies = [
+ "libc",
+ "serde",
+ "serde_json",
+ "sha2",
+]
 
 [[package]]
 name = "cel-format"

@@ -519,6 +519,7 @@ setup_runtime() {
   c_hd "Rust runtime"
   rt_toolchain_install || return 1
   rt_ensure || { c_err "the runtime did not build - see above"; return 1; }
+  install_disk_units || c_warn "the disk timers were left as they were - see above"
   c_ok "runtime $(rt_runtime_commit | cut -c1-12) ($(rt_bin_dir))"
   setup_sandbox_units
 }
@@ -577,6 +578,129 @@ setup_sandbox_units() {
   fi
   [ -n "$gwkey" ] || c_warn "sandbox proxy: no gateway key yet (cel gateway) - it refuses every request until there is one"
   return 0
+}
+
+# THE DISK-HEADROOM TIMERS RUN THE RUST CONTROLLER (docs/disk-headroom.md).
+# The four timers and their services are the box's own; this changes only
+# what each service runs, through one drop-in (50-headroom.conf). Names,
+# schedules and every other line stay as they are, and no unit is started,
+# stopped, enabled or disabled here: the next timer tick runs the new command.
+DISK_UNITS="cel-disk-monitor:monitor cel-disk-release-drain:release-drain cel-disk-drain:drain cel-disk-retire:retire"
+DISK_DROPIN=50-headroom.conf
+DISK_DROPIN_HEADER="# Managed by cel setup (lib/install.sh): this timer runs the Rust disk-headroom controller."
+# The retired Python installer's drop-ins are ours to replace.
+DISK_DROPIN_LEGACY="# Managed by Celestial disk-headroom installer. Standalone scripts remain unchanged."
+
+_disk_unit_escape() { # <value> -> the value inside a quoted systemd assignment
+  local v="$1"
+  v="${v//\\/\\\\}"; v="${v//\"/\\\"}"; v="${v//%/%%}"; v="${v//\$/\$\$}"
+  printf '%s' "$v"
+}
+
+disk_unit_dropin() { # <mode> -> the drop-in text
+  printf '%s\n' "$DISK_DROPIN_HEADER" \
+    '[Unit]' 'Description=Celestial serialized disk headroom maintenance' \
+    '[Service]' 'ExecStart=' "ExecStart=%h/.local/share/cel/bin/current/cel disk $1" \
+    'TimeoutStartSec=2460' 'KillMode=control-group' 'SuccessExitStatus=75' 'UMask=0077' \
+    "Environment=\"PATH=$(_disk_unit_escape "$HOME/.local/bin:$CEL_ROOT/bin:$HOME/.local/share/mise/shims:/usr/local/bin:/usr/bin:/bin")\""
+}
+
+_disk_dropin_ours() { # <file>
+  local first
+  IFS= read -r first < "$1" || return 1
+  [ "$first" = "$DISK_DROPIN_HEADER" ] || [ "$first" = "$DISK_DROPIN_LEGACY" ]
+}
+
+_disk_sets_execstart() { # <file> - an uncommented ExecStart= line
+  grep -Eq '^[[:space:]]*ExecStart[[:space:]]*=' "$1" 2>/dev/null
+}
+
+# Points every installed disk timer's service at `cel disk <mode>`. A box
+# without the units, or without a built runtime, is left as it is. Refuses,
+# writing nothing, while a disk pass holds the controller's lock, when a
+# 50-headroom.conf is not ours, or when a later drop-in (local or loaded by
+# the manager) sets ExecStart over ours. A failed write or reload restores
+# every drop-in it replaced, modes included, and reloads again.
+install_disk_units() {
+  local dir="${CEL_SYSTEMD_DIR:-$HOME/.config/systemd/user}" bin="$HOME/.local/share/cel/bin/current/cel"
+  local pair state="$HOME/.local/state/cel-disk-headroom"
+  local -a found=()
+  for pair in $DISK_UNITS; do
+    [ -f "$dir/${pair%%:*}.service" ] && found+=("$pair")
+  done
+  [ "${#found[@]}" -gt 0 ] || return 0
+  if [ ! -x "$bin" ]; then
+    c_warn "disk timers keep their command: the runtime is not built yet ($bin)"
+    return 0
+  fi
+  mkdir -p "$state" || return 1
+  (
+    if ! flock -n 9; then
+      c_err "a disk pass is running: the disk timers keep their command until the next cel setup"
+      exit 1
+    fi
+    _disk_units_apply "$dir" "${found[@]}"
+  ) 9>>"$state/lock"
+}
+
+_disk_units_apply() { # <unit dir> <unit:mode>...
+  local dir="$1"; shift
+  local pair unit file later i backup reload=0 failure=""
+  local -a files=() texts=() changed=()
+  for pair; do
+    unit="${pair%%:*}"
+    file="$dir/$unit.service.d/$DISK_DROPIN"
+    if [ -L "$file" ] || { [ -e "$file" ] && ! _disk_dropin_ours "$file"; }; then
+      c_err "conflicting drop-in, left as it is: $file"
+      return 1
+    fi
+    # Local drop-ins and the ones the manager has loaded from elsewhere.
+    for later in "$dir/$unit.service.d"/*.conf \
+      $(have systemctl && systemctl --user show "$unit.service" --property=DropInPaths 2>/dev/null | sed -n 's/^DropInPaths=//p'); do
+      [ -f "$later" ] && [[ "${later##*/}" > "$DISK_DROPIN" ]] || continue
+      if _disk_sets_execstart "$later"; then
+        c_err "a later drop-in overrides the controller's ExecStart: $later"
+        return 1
+      fi
+    done
+    files+=("$file"); texts+=("$(disk_unit_dropin "${pair#*:}")")
+  done
+  backup="$(mktemp -d)" || return 1
+  for i in "${!files[@]}"; do
+    file="${files[$i]}"
+    printf '%s\n' "${texts[$i]}" | cmp -s - "$file" 2>/dev/null && continue
+    if [ -e "$file" ]; then cp -p "$file" "$backup/$i" || { failure="cannot back up $file"; break; }; fi
+    changed+=("$i")
+    if ! { mkdir -p "${file%/*}" && later="$(mktemp "$file.XXXXXX" 2>/dev/null)" \
+        && printf '%s\n' "${texts[$i]}" > "$later" && chmod 644 "$later" && mv -f "$later" "$file"; }; then
+      [ -n "$later" ] && rm -f "$later"
+      failure="cannot write $file"; break
+    fi
+    later=""; reload=1
+  done
+  if [ -z "$failure" ] && [ "$reload" = 1 ] && have systemctl \
+    && ! systemctl --user daemon-reload >/dev/null 2>&1; then
+    failure="systemctl --user daemon-reload failed"
+  fi
+  if [ -z "$failure" ]; then
+    rm -rf "$backup"
+    [ "$reload" = 1 ] && c_ok "disk timers run cel disk <mode> ($dir/*.service.d/$DISK_DROPIN)"
+    return 0
+  fi
+  local restored=1
+  for i in "${changed[@]}"; do
+    file="${files[$i]}"
+    if [ -e "$backup/$i" ]; then cp -p "$backup/$i" "$file" || restored=0
+    else rm -f "$file" || restored=0; fi
+  done
+  if have systemctl && ! systemctl --user daemon-reload >/dev/null 2>&1; then restored=0; fi
+  if [ "$restored" = 1 ]; then
+    rm -rf "$backup"
+    c_err "disk timers: $failure; every drop-in restored as it was"
+  else
+    c_err "disk timers: $failure; rollback incomplete - the previous drop-ins are in $backup; stop the four cel-disk-* timers until they are restored"
+  fi
+  return 1
 }
 
 cmd_setup() {
