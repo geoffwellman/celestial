@@ -184,10 +184,24 @@ test_optional_plugin_pi_refuses_every_conflict_and_leaves_settings_unchanged() (
   rm -rf "$OPT_T"
 )
 
+# THE TWO DELIBERATE REAL RUNTIMES UNDER THE SUITE. Its fence (tests/run.sh)
+# puts a not-installed sentinel for every agent runtime first on PATH; these
+# tests run the installed binary on purpose, isolated and with no session or
+# model (Pi's rpc get_commands, OpenCode's loopback serve), so they look past
+# the sentinel - and skip, saying so, only where the box has none.
+_real_runtime() { # <name> -> the installed binary's path, never the fence's sentinel
+  local d sentinel="${CEL_SUITE_FENCE:-}/.fence-bin"
+  case "$(mise which "$1" 2>/dev/null)" in /*) mise which "$1"; return 0 ;; esac
+  for d in ${PATH//:/ }; do
+    [ "$d" != "$sentinel" ] && [ -x "$d/$1" ] && { printf '%s' "$d/$1"; return 0; }
+  done
+  return 1
+}
+
 # The REAL installed Pi, in an isolated root, discovers every bundle skill from
 # inside the bundle through rpc get_commands: no session, no model call.
 test_optional_plugin_pi_real_cli_discovers_every_bundle_skill() (
-  local bin; bin="$(mise which pi 2>/dev/null || command -v pi 2>/dev/null)" || { echo "pi not installed - skipped"; return 0; }
+  local bin; bin="$(_real_runtime pi)" || { echo "pi not installed - skipped"; return 0; }
   export PATH="${bin%/*}:$PATH" # node + pi without a HOME-bound version-manager shim
   _optional_fixture
   unset PI_CODING_AGENT_DIR
@@ -300,14 +314,7 @@ test_optional_plugin_opencode_refuses_conflicts_and_leaves_config_unchanged() (
 # subagents through its serve API, unscoped and under a Celestial-style
 # OPENCODE_CONFIG_CONTENT whose default_agent must still win. No model call.
 test_optional_plugin_opencode_real_serve_lists_bundle_skills_and_subagents() (
-  # The one deliberate real runtime under the suite: isolated (private XDG
-  # homes, a loopback server on port 0, no model), so it looks past the suite
-  # fence's opencode sentinel (tests/run.sh) for the installed binary.
-  local bin="" d
-  for d in ${PATH//:/ }; do
-    [ "$d" != "${CEL_SUITE_FENCE:-}/.fence-bin" ] && [ -x "$d/opencode" ] && { bin="$d/opencode"; break; }
-  done
-  [ -n "$bin" ] || { [ -x "$HOME/.opencode/bin/opencode" ] && bin="$HOME/.opencode/bin/opencode"; } || { echo "opencode not installed - skipped"; return 0; }
+  local bin; bin="$(_real_runtime opencode || ls "$HOME/.opencode/bin/opencode" 2>/dev/null)" || { echo "opencode not installed - skipped"; return 0; }
   _opencode_fixture
   unset -f opencode
   export PATH="${bin%/*}:$PATH" XDG_CACHE_HOME="$OPT_T/cache" XDG_STATE_HOME="$OPT_T/state"

@@ -371,9 +371,11 @@ _kill_current_group() {
 # AND EVERY PROCESS THAT ESCAPED ITS GROUP. Some tests (`last-words`, the
 # dashboard's) start long-lived processes with setsid, which the group kill
 # above cannot reach. Two handles find them. The environment: each test runs
-# with its own CEL_SUITE_TEST_ID, and every process started in this run
-# carries CEL_SUITE_FENCE, so what outlives its test is killed when the test
-# ends, and what outlives the run when the run ends, wherever its cwd is. The
+# with its own CEL_SUITE_TEST_ID - this run's directory plus the test's
+# number, so no other suite on the box (a --no-lock run, a gate a test starts)
+# ever holds the same one - and every process started in this run carries
+# CEL_SUITE_FENCE, so what outlives its test is killed when the test ends,
+# and what outlives the run when the run ends, wherever its cwd is. The
 # CWD (lib/memory.sh makes the same argument for measuring a worker): anything
 # still sitting in this run's private TMPDIR was started by this run and has
 # nothing left to do, because its directory is about to go.
@@ -474,21 +476,21 @@ _run_file() { # <n> <file>
       # numbered, not named: a test's name in the path pushes a unix socket
       # address under it past the 108 bytes it can hold
       _suite_xdg "$TMPDIR/xdg/$n.$k"
-      export CEL_SUITE_TEST="$base:$t" CEL_SUITE_TEST_ID="$n.$k"
+      export CEL_SUITE_TEST="$base:$t" CEL_SUITE_TEST_ID="$CEL_SUITE_FENCE:$n.$k"
       exec setsid timeout -k 1 "$TEST_TIMEOUT" bash -c "$PRELUDE; source '$f'; $t" ) > "$tout" 2>&1 &
     CURRENT_GROUP=$!
     rc=0; wait "$CURRENT_GROUP" || rc=$?
     # 124: timed out on TERM; 137 from timeout itself: needed the KILL.
     case "$rc" in 124|137) : > "$limit_hit" ;; esac
     _kill_current_group
-    _kill_env_strays "CEL_SUITE_TEST_ID=$n.$k"
+    _kill_env_strays "CEL_SUITE_TEST_ID=$CEL_SUITE_FENCE:$n.$k"
     if [ -n "${CEL_TEST_TIMES:-}" ]; then
       printf '%s %s %s\n' "$(( ($(date +%s%N) - t0) / 1000000 ))" "$base" "$t" >> "$CEL_TEST_TIMES"
     fi
     out="$(cat "$tout")"; rm -f "$tout"
     # A test the fence refused fails, whatever it asserted after.
     local hits=""
-    hits="$(grep -F -- "$base:$t"$'\t' "$_SUITE_FENCE_HITS" 2>/dev/null)" || hits=""
+    hits="$(awk -F'\t' -v k="$base:$t" '$1 == k' "$_SUITE_FENCE_HITS" 2>/dev/null)" || hits=""
     if [ -n "$hits" ] && [ ! -e "$limit_hit" ]; then
       rc=97; out="${out:+$out$'\n'}the suite fence refused a real agent host or runtime:"$'\n'"$hits"
     fi

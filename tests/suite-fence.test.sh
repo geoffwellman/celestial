@@ -155,6 +155,41 @@ test_b_finds_it_gone() {
   rm -rf "$T"
 }
 
+# ONLY ITS OWN. Two suites run at once (a --no-lock run beside a gate, or a
+# gate a test starts), and their tests carry the same file and test numbers:
+# the end of one suite's test kills what that test left, never what the
+# other suite's test is still using.
+test_runner_kills_only_its_own_strays_beside_a_concurrent_suite() {
+  local T s bpid i rc=0; T="$(mktemp -d)"; T="$(cd "$T" && pwd -P)"
+  for s in a b; do
+    mkdir -p "$T/$s/tests/lib"
+    cp "$CEL_ROOT/tests/run.sh" "$T/$s/tests/run.sh"
+    cp "$CEL_ROOT/tests/lib/assert.sh" "$T/$s/tests/lib/assert.sh"
+    cp -r "$CEL_ROOT/lib" "$T/$s/lib"
+  done
+  cat > "$T/a/tests/probe.test.sh" <<'EOF'
+test_a_leaves_one() { ( exec setsid sleep 300 >/dev/null 2>&1 < /dev/null ) & echo $! > "$REAL_T/a.pid"; }
+EOF
+  cat > "$T/b/tests/probe.test.sh" <<'EOF'
+test_b_keeps_its_own() {
+  ( exec setsid sleep 300 >/dev/null 2>&1 < /dev/null ) & echo $! > "$REAL_T/b.pid"
+  local i; for i in $(seq 600); do [ -e "$REAL_T/a.done" ] && break; sleep 0.1; done
+  [ -e "$REAL_T/a.done" ] || { echo "the other suite never finished"; return 1; }
+  kill -0 "$(cat "$REAL_T/b.pid")" || { echo "the other suite killed this test's process"; return 1; }
+  kill "$(cat "$REAL_T/b.pid")"
+}
+EOF
+  REAL_T="$T" bash "$T/b/tests/run.sh" --no-lock > "$T/b.out" 2>&1 & bpid=$!
+  for i in $(seq 300); do [ -s "$T/b.pid" ] && break; sleep 0.1; done
+  REAL_T="$T" bash "$T/a/tests/run.sh" --no-lock > "$T/a.out" 2>&1 || true
+  : > "$T/a.done"
+  wait "$bpid" || rc=$?
+  assert_eq "$rc" 0 || { sed 's/\x1b\[[0-9;]*m//g' "$T/b.out"; rm -rf "$T"; return 1; }
+  assert_contains "$(sed 's/\x1b\[[0-9;]*m//g' "$T/b.out")" "1 passed, 0 failed"
+  ! kill -0 "$(cat "$T/a.pid")" 2>/dev/null || { echo "suite a left its own process"; rm -rf "$T"; return 1; }
+  rm -rf "$T"
+}
+
 # NOT BASH, STILL BASH. Started by another interpreter (here sh), the runner
 # starts itself again in a real bash: a failing test still fails, the
 # caller's environment is still dropped, and the tests stand beneath a bash
