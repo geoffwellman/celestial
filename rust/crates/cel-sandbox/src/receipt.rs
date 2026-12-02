@@ -81,6 +81,10 @@ pub struct Usage {
     pub requests: u64,
     #[serde(default)]
     pub tokens: u64,
+    /// Tokens held for requests still in flight through the proxy: added
+    /// before a request goes upstream, released when its usage is booked.
+    #[serde(default)]
+    pub reserved: u64,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
@@ -229,12 +233,32 @@ pub fn all() -> (Vec<Receipt>, Vec<Error>) {
     (out, errs)
 }
 
-/// The receipt whose model token hashes to `sha`.
+/// The receipt whose model token hashes to `sha`. Every receipt's hash is
+/// compared in constant time, and the scan never stops early.
 pub fn by_token(sha: &str) -> Option<Receipt> {
-    all()
-        .0
-        .into_iter()
-        .find(|r| r.token_sha256.as_deref() == Some(sha))
+    let mut hit = None;
+    for r in all().0 {
+        let same = r
+            .token_sha256
+            .as_deref()
+            .is_some_and(|h| ct_eq(h.as_bytes(), sha.as_bytes()));
+        if same && hit.is_none() {
+            hit = Some(r);
+        }
+    }
+    hit
+}
+
+/// Equal-length byte strings compared without an early exit.
+pub fn ct_eq(a: &[u8], b: &[u8]) -> bool {
+    if a.len() != b.len() {
+        return false;
+    }
+    let mut d = 0u8;
+    for (x, y) in a.iter().zip(b) {
+        d |= x ^ y;
+    }
+    std::hint::black_box(d) == 0
 }
 
 #[cfg(test)]

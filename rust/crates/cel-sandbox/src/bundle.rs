@@ -5,7 +5,11 @@
 //!    `HEAD` naming the same commit is allowed);
 //! 3. the host repository has every commit the bundle builds on;
 //! 4. fast-forward: the branch's commit descends from the base;
-//! 5. paths: every file changed since the base matches an allowed glob.
+//! 5. paths: every path added, changed or deleted since the base (renames
+//!    count as both ends) matches an allowed glob; symlinks, gitlinks and new
+//!    executable bits need their own opt-in, and `.gitmodules` and
+//!    `.gitattributes` an `--allow` naming them exactly. Objects are fsck'd
+//!    as they are fetched.
 //!
 //! Only then is the commit fetched to `refs/heads/<branch>` in the host
 //! repository (refusing to move an existing branch anywhere but forward).
@@ -21,8 +25,76 @@ use crate::{bail, Error, Result};
 pub struct Rules {
     pub branch: String,
     pub base: String,
+    /// Globs every changed path (added, changed or deleted) must match. Never
+    /// empty: a caller names what a sandbox may touch.
     pub allow: Vec<String>,
+    /// Opt-ins for non-regular changes: `symlink`, `gitlink`, `exec`.
+    pub allow_modes: Vec<String>,
     pub max_bytes: u64,
+}
+
+/// One changed path, from `git diff --raw --no-renames`: a rename is a
+/// deletion plus an addition, so the old path is judged too.
+#[derive(Debug, Clone, PartialEq)]
+struct Change {
+    old_mode: String,
+    new_mode: String,
+    path: String,
+}
+
+fn changes(repo: &Path, base: &str, commit: &str) -> Result<Vec<Change>> {
+    let raw = git(
+        repo,
+        &[
+            "diff",
+            "--raw",
+            "--no-renames",
+            "--no-ext-diff",
+            "-z",
+            base,
+            commit,
+        ],
+    )?;
+    let mut out = Vec::new();
+    let mut it = raw.split('\0').filter(|s| !s.is_empty());
+    while let Some(meta) = it.next() {
+        let f: Vec<&str> = meta.trim_start_matches(':').split(' ').collect();
+        let Some(path) = it.next() else { break };
+        if f.len() < 2 {
+            bail!("refused: unreadable diff line {meta:?}");
+        }
+        out.push(Change {
+            old_mode: f[0].into(),
+            new_mode: f[1].into(),
+            path: path.into(),
+        });
+    }
+    Ok(out)
+}
+
+/// Files git itself acts on: allowed only when an `--allow` names the path
+/// exactly, never through a wildcard.
+const SPECIAL: &[&str] = &[".gitmodules", ".gitattributes"];
+
+/// Why this change is refused, if it is.
+fn refusal(c: &Change, rules: &Rules) -> Option<String> {
+    if !rules.allow.iter().any(|g| glob(g, &c.path)) {
+        return Some("not allowed".into());
+    }
+    let base = c.path.rsplit('/').next().unwrap_or(&c.path);
+    if SPECIAL.contains(&base) && !rules.allow.iter().any(|g| g == &c.path) {
+        return Some(format!("{base} needs an --allow naming it exactly"));
+    }
+    let opted = |m: &str| rules.allow_modes.iter().any(|x| x == m);
+    for (mode, what) in [("120000", "symlink"), ("160000", "gitlink")] {
+        if (c.old_mode == mode || c.new_mode == mode) && !opted(what) {
+            return Some(format!("a {what}; --allow-mode {what} permits it"));
+        }
+    }
+    if c.new_mode == "100755" && c.old_mode != "100755" && !opted("exec") {
+        return Some("an executable bit; --allow-mode exec permits it".into());
+    }
+    None
 }
 
 #[derive(Debug, Clone, Serialize, PartialEq)]
@@ -86,6 +158,9 @@ fn valid_branch(b: &str) -> bool {
 }
 
 pub fn check(bundle: &Path, repo: &Path, rules: &Rules, quarantine: &str) -> Result<Accepted> {
+    if rules.allow.is_empty() {
+        bail!("refused: no --allow given - name the paths this sandbox may change");
+    }
     if !valid_branch(&rules.branch) {
         bail!("refused: {:?} is not a branch name", rules.branch);
     }
@@ -132,9 +207,14 @@ pub fn check(bundle: &Path, repo: &Path, rules: &Rules, quarantine: &str) -> Res
         Error::new("refused: the bundle builds on commits this repository does not have")
     })?;
     let qref = format!("refs/cel-sandbox/{quarantine}");
+    // The bundle is untrusted: every object is checked as it is fetched.
     git(
         repo,
         &[
+            "-c",
+            "transfer.fsckObjects=true",
+            "-c",
+            "fetch.fsckObjects=true",
             "fetch",
             "-q",
             "--no-tags",
@@ -142,7 +222,12 @@ pub fn check(bundle: &Path, repo: &Path, rules: &Rules, quarantine: &str) -> Res
             bundle_s,
             &format!("{want}:{qref}"),
         ],
-    )?;
+    )
+    .map_err(|e| {
+        Error(format!(
+            "refused: the bundle's objects did not pass git's checks ({e})"
+        ))
+    })?;
     let res = (|| -> Result<Accepted> {
         let base = git(
             repo,
@@ -162,25 +247,21 @@ pub fn check(bundle: &Path, repo: &Path, rules: &Rules, quarantine: &str) -> Res
                 rules.base
             );
         }
-        let files: Vec<String> = git(repo, &["diff", "--name-only", "-z", &base, &commit])?
-            .split('\0')
-            .filter(|f| !f.is_empty())
-            .map(String::from)
-            .collect();
-        let bad: Vec<&String> = files
-            .iter()
-            .filter(|f| !rules.allow.iter().any(|g| glob(g, f)))
-            .collect();
+        let changes = changes(repo, &base, &commit)?;
+        let mut bad = Vec::new();
+        for c in &changes {
+            if let Some(why) = refusal(c, rules) {
+                bad.push(format!("{} ({why})", c.path));
+            }
+        }
         if !bad.is_empty() {
             bail!(
                 "refused: paths outside the allowed set ({}): {}",
                 rules.allow.join(" "),
-                bad.iter()
-                    .map(|s| s.as_str())
-                    .collect::<Vec<_>>()
-                    .join(", ")
+                bad.join(", ")
             );
         }
+        let files: Vec<String> = changes.into_iter().map(|c| c.path).collect();
         // Never move an existing branch anywhere but forward.
         if let Ok(old) = git(repo, &["rev-parse", "--verify", &want]) {
             if git(repo, &["merge-base", "--is-ancestor", old.trim(), &commit]).is_err() {

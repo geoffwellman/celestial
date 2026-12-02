@@ -977,7 +977,52 @@ _guard_cmd_reaches_launch() { # <command> -> 0 when it does
 # ... or the sandbox state folder?
 _guard_cmd_reaches_sandbox() { # <command> -> 0 when it does
   _guard_names_sandbox_state "$1" && return 0
-  _guard_cmd_reaches _guard_sandbox_path "$1"
+  _guard_cmd_reaches _guard_sandbox_path "$1" && return 0
+  _guard_glob_reaches_sandbox "$1"
+}
+# A GLOB HAS NO VALUE IN THE TEXT, so _guard_norm skips it: `cd
+# ~/.local/share/cel && cat s*/keys/*` names the key files all the same. A
+# word with a wildcard reaches the sandbox folder when its plain head
+# (resolved) is the folder or above it, and each wildcard component below
+# that head matches the folder's path component for component - so `*.txt`
+# in the home folder does not, and `s*/keys/*` beside the folder does.
+_guard_glob_reaches_sandbox() { # <command> -> 0 when a glob word does
+  local sb i w d head rest pat part k
+  local -a t ds pats parts
+  local -; set -f
+  sb="$(_guard_sandbox_dir)"
+  _guard_walk "$1"
+  for i in "${!_GW_SEG[@]}"; do
+    if [[ "${_GW_DIRS[i]}" == *$'\t'* ]]; then IFS=$'\t' read -r -a ds <<< "${_GW_DIRS[i]}"; else ds=("${_GW_DIRS[i]}"); fi
+    # shellcheck disable=SC2206 # word splitting is the point; globbing is off
+    t=(${_GW_SEG[i]})
+    for w in "${t[@]}"; do
+      w="${w#*=}"; w="${w##*[<>]}"
+      case "$w" in *'*'*|*'?'*|*'['*) ;; *) continue ;; esac
+      case "$w" in *'$'*|*'`'*) continue ;; esac
+      # the plain head (components before the first wildcard) and the rest
+      head="${w%%[*?[]*}"; head="${head%/*}"
+      [[ "$w" == */* && "${w%%[*?[]*}" == */* ]] || head=""
+      pat="${w#"$head"}"; pat="${pat#/}"
+      [ -n "$head" ] || { case "$w" in /*) head=/ ;; *) head=. ;; esac; }
+      for d in "${ds[@]}"; do
+        _guard_norm "$d" "$head" || continue
+        case "$sb/" in "$_GN"/*|"${_GN%/}"/*) ;; *) continue ;; esac
+        rest="${sb#"${_GN%/}"}"; rest="${rest#/}"
+        [ -n "$rest" ] || return 0
+        IFS=/ read -r -a pats <<< "$pat"
+        IFS=/ read -r -a parts <<< "$rest"
+        for k in "${!pats[@]}"; do
+          [ "$k" -lt "${#parts[@]}" ] || return 0
+          part="${parts[k]}"
+          # shellcheck disable=SC2053 # the component is a pattern on purpose
+          [[ "$part" == ${pats[k]} ]] || continue 2
+        done
+        return 0
+      done
+    done
+  done
+  return 1
 }
 # Does any word of the command, resolved against the directories it may run
 # in, satisfy <predicate> (a function of one absolute path)?

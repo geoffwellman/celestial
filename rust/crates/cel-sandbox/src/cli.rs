@@ -20,7 +20,8 @@ const USAGE: &str = "usage: cel sandbox <op> ...
   stop|resume|destroy|cost <id>
   dispatch --provider P --repo PATH --to REQUESTER --cmd 'COMMAND' [--ref REF] [--result PATH]...
            [--owner O] [--workspace W] [--timeout S] [--ttl MIN] [--max-usd N] [--image I]
-  collect  <id> --repo PATH --branch B --base REF [--allow GLOB]... [--max-bytes N] [--path P]
+  collect  <id> --repo PATH --branch B --base REF --allow GLOB... [--allow-mode symlink|gitlink|exec]...
+           [--max-bytes N] [--path P]
   reap     --once [--owner O]";
 
 /// Parsed `--flag value` pairs (repeatable) and positionals; `--` ends flags.
@@ -222,6 +223,12 @@ fn new_box(a: &Args, purpose: &str, owner: &str) -> Result<NewBox> {
         max_usd: a.num("max-usd", 0.0)?,
         ..Caps::default()
     };
+    // A USD cap covers what the provider bills (compute) only: model spend
+    // through the proxy has no price yet (R6), so the two are not offered
+    // together rather than one silently not counting.
+    if a.has("models") && a.has("max-usd") {
+        bail!("--max-usd caps compute spend only; model requests are capped by --max-requests and --max-tokens - use one or the other until model pricing lands");
+    }
     let mut token = None;
     if a.has("models") {
         caps.models = a
@@ -249,9 +256,10 @@ fn new_box(a: &Args, purpose: &str, owner: &str) -> Result<NewBox> {
     })
 }
 
-/// Records the receipt, THEN asks the provider. A failed create leaves the
-/// receipt as `failed` with the reason; a create that died midway is adopted
-/// or failed by the reaper.
+/// Records the receipt, THEN asks the provider. A create that failed - or
+/// ran out of time, so may still finish - is handed to the reaper at once:
+/// it destroys whatever the provider made, now or when it shows up later
+/// (a listed sandbox whose receipt says destroyed is a leftover it destroys).
 async fn make(nb: NewBox) -> Result<(Receipt, Any, Option<String>)> {
     if !matches!(nb.purpose.as_str(), "job" | "agent") {
         bail!("--purpose is job or agent");
@@ -297,11 +305,12 @@ async fn make(nb: NewBox) -> Result<(Receipt, Any, Option<String>)> {
         }
         Err(e) => {
             let _ = receipt::update(&id, |x| {
-                x.state = State::Failed;
-                x.note = Some(e.0.clone());
+                x.state = State::DestroyRequested;
+                x.note = Some(format!("create failed: {}", e.0));
                 Ok(())
             });
-            bail!("{e} (receipt {id} kept as failed)")
+            let _ = reaper::destroy_now(&id).await;
+            bail!("{e} (receipt {id} handed to the reaper)")
         }
     }
 }
@@ -410,7 +419,7 @@ async fn get(a: &Args) -> Out {
         bail!("usage: cel sandbox get <id> <sandbox-path> <local-file>");
     };
     let (r, p, pid) = open(a.id()?)?;
-    let data = p.get(&pid, src).await?;
+    let data = p.get(&pid, src, GET_MAX).await?;
     std::fs::write(local, &data).map_err(|e| Error(format!("{local}: {e}")))?;
     ok(json!({ "id": r.id, "path": src, "file": local, "bytes": data.len() }))
 }
@@ -588,7 +597,8 @@ async fn dispatch(a: &Args) -> Out {
         admit(&r)?;
         p.put(&pid, "/cel/in/job.bundle", &bundle, 0o644).await?;
         let checkout = format!(
-            "git init -q work && git -C work fetch -q ../in/job.bundle {git_ref} && git -C work checkout -q --detach FETCH_HEAD"
+            "git init -q work && git -C work fetch -q ../in/job.bundle {} && git -C work checkout -q --detach FETCH_HEAD",
+            sh_quote(&git_ref)
         );
         let co = p
             .exec(&pid, &["sh".into(), "-c".into(), checkout], "/cel", crate::provider::deadline())
@@ -602,7 +612,7 @@ async fn dispatch(a: &Args) -> Out {
         std::fs::create_dir_all(&dir)?;
         let mut files = Vec::new();
         for (path, name) in &results {
-            match p.get(&pid, &format!("/cel/work/{path}")).await {
+            match p.get(&pid, &format!("/cel/work/{path}"), RESULT_MAX).await {
                 Ok(b) => {
                     let f = dir.join(name);
                     std::fs::write(&f, b)?;
@@ -626,12 +636,20 @@ async fn dispatch(a: &Args) -> Out {
                 .rfind(|l| !l.trim().is_empty())
                 .unwrap_or("");
             let summary = format!(
-                "sandbox job {} {}: exit {} - `{cmd}` at {} on {}. {last}{}",
+                "sandbox job {} {}: exit {} - `{cmd}` at {} on {}.{}{}",
                 r.id,
                 if out.exit == 0 { "passed" } else { "failed" },
                 out.exit,
                 &commit[..12.min(commit.len())],
                 r.provider,
+                if last.trim().is_empty() {
+                    String::new()
+                } else {
+                    format!(
+                        " Last line of its output (untrusted): {}",
+                        untrusted_line(last)
+                    )
+                },
                 if files.is_empty() {
                     String::new()
                 } else {
@@ -670,27 +688,66 @@ async fn dispatch(a: &Args) -> Out {
 }
 
 async fn collect(a: &Args) -> Out {
-    a.only(&["repo", "branch", "base", "allow", "max-bytes", "path"])?;
+    a.only(&[
+        "repo",
+        "branch",
+        "base",
+        "allow",
+        "allow-mode",
+        "max-bytes",
+        "path",
+    ])?;
+    let allow = a.all("allow");
+    if allow.is_empty() {
+        bail!("--allow is required: name the paths this sandbox may change (for example --allow 'docs/**')");
+    }
+    let allow_modes = a.all("allow-mode");
+    if let Some(m) = allow_modes
+        .iter()
+        .find(|m| !matches!(m.as_str(), "symlink" | "gitlink" | "exec"))
+    {
+        bail!("--allow-mode is symlink, gitlink or exec, not {m:?}");
+    }
+    let max_bytes = a.num("max-bytes", 50u64 << 20)?;
     let (r, p, pid) = open(a.id()?)?;
     let src = a.one("path").unwrap_or("/cel/out/branch.bundle");
-    let data = p.get(&pid, src).await?;
+    let data = p.get(&pid, src, max_bytes).await?;
     let dir = paths::root().join("collect");
     std::fs::create_dir_all(&dir)?;
     let f = dir.join(format!("{}.bundle", r.id));
     std::fs::write(&f, &data)?;
-    let mut allow = a.all("allow");
-    if allow.is_empty() {
-        allow.push("**".into());
-    }
     let rules = bundle::Rules {
         branch: a.need("branch")?.to_string(),
         base: a.need("base")?.to_string(),
         allow,
-        max_bytes: a.num("max-bytes", 50u64 << 20)?,
+        allow_modes,
+        max_bytes,
     };
     let res = bundle::check(&f, Path::new(a.need("repo")?), &rules, &r.id);
     let _ = std::fs::remove_file(&f);
     ok(to_json(&res?))
+}
+
+/// The largest file `get` brings back, and the largest result file of a job.
+const GET_MAX: u64 = 1 << 30;
+const RESULT_MAX: u64 = 64 << 20;
+
+/// One line of a job's own output, made safe to mail: control characters
+/// dropped and cut to SUMMARY_LINE_MAX characters. It is the job's output,
+/// so the mail marks it as untrusted.
+const SUMMARY_LINE_MAX: usize = 200;
+fn untrusted_line(l: &str) -> String {
+    let clean: String = l.chars().filter(|c| !c.is_control()).collect();
+    let mut cut: String = clean.chars().take(SUMMARY_LINE_MAX).collect();
+    if clean.chars().count() > SUMMARY_LINE_MAX {
+        cut.push('…');
+    }
+    cut
+}
+
+/// `s` as one single-quoted shell word.
+fn sh_quote(s: &str) -> String {
+    format!("'{}'", s.replace('\'', r"'\''"))
 }
 
 #[cfg(test)]

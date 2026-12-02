@@ -9,20 +9,25 @@
 //! into the host. It is free, so `cost` is 0.
 
 use bytes::Bytes;
-use http_body_util::{BodyExt, Full};
-use hyper::{Method, Request, StatusCode};
+use http_body_util::{BodyExt, Full, Limited};
+use hyper::body::Incoming;
+use hyper::{Method, Request, Response, StatusCode};
 use hyper_util::rt::TokioIo;
 use serde_json::{json, Value};
 use std::path::PathBuf;
 use std::time::Duration;
 use tokio::net::UnixStream;
 
-use crate::provider::{check_path, Capabilities, ExecOut, Info, Provider, Spec};
+use crate::provider::{check_path, deadline, Capabilities, ExecOut, Info, Provider, Spec};
 use crate::{bail, Error, Result};
 
 pub const DEFAULT_IMAGE: &str = "cel-sandbox-base:local";
 /// Output kept per stream from one exec.
 const EXEC_OUT_MAX: usize = 4 << 20;
+/// Raw multiplexed exec output kept: both streams plus their frame headers.
+const RAW_MAX: usize = 2 * EXEC_OUT_MAX + (64 << 10);
+/// Any other Engine answer (JSON, listings) is refused past this size.
+const JSON_MAX: usize = 8 << 20;
 
 pub struct LocalDocker {
     sock: PathBuf,
@@ -121,49 +126,79 @@ impl LocalDocker {
         }
     }
 
-    /// One request on a fresh connection; the status and the whole body.
+    /// Connects and sends one request on a fresh connection, within `time`.
+    async fn send(
+        &self,
+        method: &Method,
+        path: &str,
+        body: Option<(&str, Bytes)>,
+        time: Duration,
+    ) -> Result<Response<Incoming>> {
+        let go = async {
+            let stream = UnixStream::connect(&self.sock).await.map_err(|e| {
+                Error(format!(
+                    "cannot reach Docker at {}: {e}",
+                    self.sock.display()
+                ))
+            })?;
+            let (mut tx, conn) = hyper::client::conn::http1::handshake(TokioIo::new(stream))
+                .await
+                .map_err(|e| Error(format!("docker handshake: {e}")))?;
+            tokio::spawn(conn);
+            let mut req = Request::builder()
+                .method(method.clone())
+                .uri(path)
+                .header("host", "docker");
+            let body = match body {
+                Some((ct, b)) => {
+                    req = req.header("content-type", ct);
+                    b
+                }
+                None => Bytes::new(),
+            };
+            let req = req
+                .body(Full::new(body))
+                .map_err(|e| Error(e.to_string()))?;
+            tx.send_request(req)
+                .await
+                .map_err(|e| Error(format!("docker {method} {path}: {e}")))
+        };
+        match tokio::time::timeout(time, go).await {
+            Ok(r) => r,
+            Err(_) => bail!(
+                "docker {method} {path}: no answer within {}s",
+                time.as_secs()
+            ),
+        }
+    }
+
+    /// One request: its status and its whole body, at most `limit` bytes, all
+    /// within the provider deadline - connect, send and read.
     async fn call(
         &self,
         method: Method,
         path: &str,
         body: Option<(&str, Bytes)>,
+        limit: usize,
     ) -> Result<(StatusCode, Bytes)> {
-        let stream = UnixStream::connect(&self.sock).await.map_err(|e| {
-            Error(format!(
-                "cannot reach Docker at {}: {e}",
-                self.sock.display()
-            ))
-        })?;
-        let (mut tx, conn) = hyper::client::conn::http1::handshake(TokioIo::new(stream))
-            .await
-            .map_err(|e| Error(format!("docker handshake: {e}")))?;
-        tokio::spawn(conn);
-        let mut req = Request::builder()
-            .method(method.clone())
-            .uri(path)
-            .header("host", "docker");
-        let body = match body {
-            Some((ct, b)) => {
-                req = req.header("content-type", ct);
-                b
-            }
-            None => Bytes::new(),
+        let time = deadline();
+        let go = async {
+            let resp = self.send(&method, path, body, time).await?;
+            let status = resp.status();
+            let bytes = Limited::new(resp.into_body(), limit)
+                .collect()
+                .await
+                .map_err(|e| Error(format!("docker {method} {path}: {e} (limit {limit} bytes)")))?
+                .to_bytes();
+            Ok((status, bytes))
         };
-        let req = req
-            .body(Full::new(body))
-            .map_err(|e| Error(e.to_string()))?;
-        let resp = tx
-            .send_request(req)
-            .await
-            .map_err(|e| Error(format!("docker {method} {path}: {e}")))?;
-        let status = resp.status();
-        let bytes = resp
-            .into_body()
-            .collect()
-            .await
-            .map_err(|e| Error(format!("docker {method} {path}: {e}")))?
-            .to_bytes();
-        Ok((status, bytes))
+        match tokio::time::timeout(time, go).await {
+            Ok(r) => r,
+            Err(_) => bail!(
+                "docker {method} {path}: no answer within {}s",
+                time.as_secs()
+            ),
+        }
     }
 
     async fn call_ok(
@@ -171,8 +206,9 @@ impl LocalDocker {
         method: Method,
         path: &str,
         body: Option<(&str, Bytes)>,
+        limit: usize,
     ) -> Result<Bytes> {
-        let (st, b) = self.call(method.clone(), path, body).await?;
+        let (st, b) = self.call(method, path, body, limit).await?;
         if !st.is_success() && st != StatusCode::NOT_MODIFIED {
             let msg = serde_json::from_slice::<Value>(&b)
                 .ok()
@@ -189,6 +225,7 @@ impl LocalDocker {
                 method,
                 path,
                 Some(("application/json", Bytes::from(body.to_string()))),
+                JSON_MAX,
             )
             .await?;
         if b.is_empty() {
@@ -204,12 +241,126 @@ impl LocalDocker {
                 Method::GET,
                 &format!("/containers/json?all=1&filters={}", q(&filters)),
                 None,
+                JSON_MAX,
             )
             .await?;
         let v: Value = serde_json::from_slice(&b)?;
         Ok(v.as_array()
             .map(|a| a.iter().map(info_of).collect())
             .unwrap_or_default())
+    }
+
+    /// Kills a timed-out exec's process and its children inside the container
+    /// (the wrapper in `exec` recorded its pid).
+    async fn kill_exec(&self, pid: &str, tag: &str) {
+        let script =
+            format!("p=$(cat /tmp/.cel-exec-{tag}) && pkill -KILL -P \"$p\"; kill -KILL \"$p\"");
+        let Ok(v) = self
+            .json(
+                Method::POST,
+                &format!("/containers/{}/exec", q(pid)),
+                json!({ "Cmd": ["sh", "-c", script] }),
+            )
+            .await
+        else {
+            return;
+        };
+        if let Some(eid) = v["Id"].as_str() {
+            let _ = self
+                .call(
+                    Method::POST,
+                    &format!("/exec/{eid}/start"),
+                    Some((
+                        "application/json",
+                        Bytes::from(json!({"Detach": true}).to_string()),
+                    )),
+                    JSON_MAX,
+                )
+                .await;
+        }
+    }
+
+    /// Runs argv to completion (or `timeout`), keeping at most EXEC_OUT_MAX of
+    /// each stream and draining the rest. `tag` names the pid file.
+    async fn run(
+        &self,
+        pid: &str,
+        argv: &[String],
+        workdir: &str,
+        timeout: Duration,
+        tag: Option<&str>,
+    ) -> Result<ExecOut> {
+        check_path(workdir)?;
+        let mut cmd: Vec<String> = Vec::new();
+        if let Some(tag) = tag {
+            cmd.extend([
+                "sh".into(),
+                "-c".into(),
+                format!("echo $$ >/tmp/.cel-exec-{tag}; exec \"$@\""),
+                "cel-exec".into(),
+            ]);
+        }
+        cmd.extend(argv.iter().cloned());
+        let v = self
+            .json(
+                Method::POST,
+                &format!("/containers/{}/exec", q(pid)),
+                json!({ "AttachStdout": true, "AttachStderr": true, "Cmd": cmd, "WorkingDir": workdir }),
+            )
+            .await?;
+        let eid = v["Id"]
+            .as_str()
+            .ok_or_else(|| Error::new("docker exec returned no Id"))?
+            .to_string();
+        let start_path = format!("/exec/{eid}/start");
+        let stream = async {
+            let resp = self
+                .send(
+                    &Method::POST,
+                    &start_path,
+                    Some((
+                        "application/json",
+                        Bytes::from(json!({"Detach": false, "Tty": false}).to_string()),
+                    )),
+                    deadline(),
+                )
+                .await?;
+            if !resp.status().is_success() {
+                bail!("docker exec start: {}", resp.status().as_u16());
+            }
+            let mut body = resp.into_body();
+            let mut raw: Vec<u8> = Vec::new();
+            while let Some(f) = body.frame().await {
+                let f = f.map_err(|e| Error(format!("docker exec stream: {e}")))?;
+                if let Some(d) = f.data_ref() {
+                    let room = RAW_MAX.saturating_sub(raw.len());
+                    raw.extend_from_slice(&d[..d.len().min(room)]);
+                }
+            }
+            Ok::<_, Error>(raw)
+        };
+        let raw = match tokio::time::timeout(timeout, stream).await {
+            Ok(r) => r?,
+            Err(_) => {
+                if let Some(tag) = tag {
+                    self.kill_exec(pid, tag).await;
+                }
+                bail!(
+                    "command ran past its {}s timeout and was killed",
+                    timeout.as_secs()
+                )
+            }
+        };
+        let (out, err) = demux(&raw);
+        let b = self
+            .call_ok(Method::GET, &format!("/exec/{eid}/json"), None, JSON_MAX)
+            .await?;
+        let st: Value = serde_json::from_slice(&b)?;
+        Ok(ExecOut {
+            exit: st["ExitCode"].as_i64().unwrap_or(-1),
+            stdout: String::from_utf8_lossy(&out).into_owned(),
+            stderr: String::from_utf8_lossy(&err).into_owned(),
+        })
     }
 }
 
@@ -227,6 +378,7 @@ impl Provider for LocalDocker {
 
     async fn create(&self, spec: &Spec) -> Result<String> {
         let image = spec.image.clone().unwrap_or_else(|| self.image.clone());
+        let mem: u64 = 4 << 30;
         let body = json!({
             "Image": image,
             "Cmd": ["sleep", "infinity"],
@@ -239,8 +391,10 @@ impl Provider for LocalDocker {
             "HostConfig": {
                 "NetworkMode": "none",
                 "Init": true,
-                "Memory": 4u64 << 30,
+                "Memory": mem,
+                "MemorySwap": mem,
                 "PidsLimit": 4096,
+                "CapDrop": ["ALL"],
                 "SecurityOpt": ["no-new-privileges"],
             },
         });
@@ -255,8 +409,28 @@ impl Provider for LocalDocker {
             .as_str()
             .ok_or_else(|| Error::new("docker create returned no Id"))?
             .to_string();
-        self.call_ok(Method::POST, &format!("/containers/{id}/start"), None)
-            .await?;
+        if let Err(e) = self
+            .call_ok(
+                Method::POST,
+                &format!("/containers/{id}/start"),
+                None,
+                JSON_MAX,
+            )
+            .await
+        {
+            // A container made but never started is removed here, so a failed
+            // create leaves nothing behind; if even this fails, the reaper
+            // finds it as a leftover of the receipt create handed it.
+            let _ = self
+                .call(
+                    Method::DELETE,
+                    &format!("/containers/{id}?force=1&v=1"),
+                    None,
+                    JSON_MAX,
+                )
+                .await;
+            bail!("start: {e}");
+        }
         Ok(id)
     }
 
@@ -270,7 +444,12 @@ impl Provider for LocalDocker {
 
     async fn status(&self, pid: &str) -> Result<Info> {
         let b = self
-            .call_ok(Method::GET, &format!("/containers/{}/json", q(pid)), None)
+            .call_ok(
+                Method::GET,
+                &format!("/containers/{}/json", q(pid)),
+                None,
+                JSON_MAX,
+            )
             .await?;
         let v: Value = serde_json::from_slice(&b)?;
         let labels = &v["Config"]["Labels"];
@@ -293,41 +472,8 @@ impl Provider for LocalDocker {
         workdir: &str,
         timeout: Duration,
     ) -> Result<ExecOut> {
-        check_path(workdir)?;
-        let v = self
-            .json(
-                Method::POST,
-                &format!("/containers/{}/exec", q(pid)),
-                json!({ "AttachStdout": true, "AttachStderr": true, "Cmd": argv, "WorkingDir": workdir }),
-            )
-            .await?;
-        let eid = v["Id"]
-            .as_str()
-            .ok_or_else(|| Error::new("docker exec returned no Id"))?
-            .to_string();
-        let start_path = format!("/exec/{eid}/start");
-        let start = self.call_ok(
-            Method::POST,
-            &start_path,
-            Some((
-                "application/json",
-                Bytes::from(json!({"Detach": false, "Tty": false}).to_string()),
-            )),
-        );
-        let raw = match tokio::time::timeout(timeout, start).await {
-            Ok(r) => r?,
-            Err(_) => bail!("command ran past its {}s timeout", timeout.as_secs()),
-        };
-        let (out, err) = demux(&raw);
-        let b = self
-            .call_ok(Method::GET, &format!("/exec/{eid}/json"), None)
-            .await?;
-        let st: Value = serde_json::from_slice(&b)?;
-        Ok(ExecOut {
-            exit: st["ExitCode"].as_i64().unwrap_or(-1),
-            stdout: String::from_utf8_lossy(&out).into_owned(),
-            stderr: String::from_utf8_lossy(&err).into_owned(),
-        })
+        let tag = crate::util::random_hex(6)?;
+        self.run(pid, argv, workdir, timeout, Some(&tag)).await
     }
 
     async fn put(&self, pid: &str, path: &str, data: &[u8], mode: u32) -> Result<()> {
@@ -335,11 +481,12 @@ impl Provider for LocalDocker {
         let (dir, name) = path.rsplit_once('/').unwrap_or(("", path));
         let dir = if dir.is_empty() { "/" } else { dir };
         let mk = self
-            .exec(
+            .run(
                 pid,
                 &["mkdir".into(), "-p".into(), dir.into()],
                 "/",
-                crate::provider::deadline(),
+                deadline(),
+                None,
             )
             .await?;
         if mk.exit != 0 {
@@ -350,18 +497,37 @@ impl Provider for LocalDocker {
             Method::PUT,
             &format!("/containers/{}/archive?path={}", q(pid), q(dir)),
             Some(("application/x-tar", Bytes::from(tar))),
+            JSON_MAX,
         )
         .await?;
         Ok(())
     }
 
-    async fn get(&self, pid: &str, path: &str) -> Result<Vec<u8>> {
+    async fn get(&self, pid: &str, path: &str, max: u64) -> Result<Vec<u8>> {
         check_path(path)?;
+        let at = format!("/containers/{}/archive?path={}", q(pid), q(path));
+        // The size first, from the stat header, so nothing over `max` is read.
+        let resp = self.send(&Method::HEAD, &at, None, deadline()).await?;
+        if !resp.status().is_success() {
+            bail!("no file {path} in the sandbox ({})", resp.status().as_u16());
+        }
+        let size = resp
+            .headers()
+            .get("x-docker-container-path-stat")
+            .and_then(|v| base64_decode(v.as_bytes()))
+            .and_then(|b| serde_json::from_slice::<Value>(&b).ok())
+            .and_then(|v| v["size"].as_u64())
+            .ok_or_else(|| Error(format!("docker did not say how large {path} is")))?;
+        if size > max {
+            bail!("{path} is {size} bytes, over the {max} byte limit");
+        }
+        // The tar around one file adds headers and padding: 64 KiB is ample.
         let b = self
             .call_ok(
                 Method::GET,
-                &format!("/containers/{}/archive?path={}", q(pid), q(path)),
+                &at,
                 None,
+                (max as usize).saturating_add(64 << 10),
             )
             .await?;
         untar_one(&b)
@@ -372,14 +538,20 @@ impl Provider for LocalDocker {
             Method::POST,
             &format!("/containers/{}/stop?t=5", q(pid)),
             None,
+            JSON_MAX,
         )
         .await?;
         Ok(())
     }
 
     async fn resume(&self, pid: &str) -> Result<()> {
-        self.call_ok(Method::POST, &format!("/containers/{}/start", q(pid)), None)
-            .await?;
+        self.call_ok(
+            Method::POST,
+            &format!("/containers/{}/start", q(pid)),
+            None,
+            JSON_MAX,
+        )
+        .await?;
         Ok(())
     }
 
@@ -389,6 +561,7 @@ impl Provider for LocalDocker {
                 Method::DELETE,
                 &format!("/containers/{}?force=1&v=1", q(pid)),
                 None,
+                JSON_MAX,
             )
             .await?;
         if st.is_success() || st == StatusCode::NOT_FOUND {
@@ -400,6 +573,31 @@ impl Provider for LocalDocker {
     async fn cost(&self, _pid: &str) -> Result<f64> {
         Ok(0.0)
     }
+}
+
+/// Standard base64 (Docker's stat header), padding optional.
+fn base64_decode(s: &[u8]) -> Option<Vec<u8>> {
+    let val = |c: u8| -> Option<u32> {
+        Some(match c {
+            b'A'..=b'Z' => c - b'A',
+            b'a'..=b'z' => c - b'a' + 26,
+            b'0'..=b'9' => c - b'0' + 52,
+            b'+' => 62,
+            b'/' => 63,
+            _ => return None,
+        } as u32)
+    };
+    let s: Vec<u8> = s.iter().copied().filter(|&c| c != b'=').collect();
+    let mut out = Vec::with_capacity(s.len() * 3 / 4);
+    for chunk in s.chunks(4) {
+        let mut n = 0u32;
+        for (i, &c) in chunk.iter().enumerate() {
+            n |= val(c)? << (18 - 6 * i);
+        }
+        let bytes = [(n >> 16) as u8, (n >> 8) as u8, n as u8];
+        out.extend_from_slice(&bytes[..chunk.len().saturating_sub(1)]);
+    }
+    Some(out)
 }
 
 #[cfg(test)]
@@ -425,5 +623,15 @@ mod tests {
     #[test]
     fn query_encoding() {
         assert_eq!(q(r#"{"a":["b=c"]}"#), "%7B%22a%22%3A%5B%22b%3Dc%22%5D%7D");
+    }
+
+    #[test]
+    fn base64_of_a_stat_header() {
+        assert_eq!(
+            base64_decode(b"eyJzaXplIjo1fQ==").unwrap(),
+            br#"{"size":5}"#
+        );
+        assert_eq!(base64_decode(b"YWI").unwrap(), b"ab");
+        assert!(base64_decode(b"!!").is_none());
     }
 }

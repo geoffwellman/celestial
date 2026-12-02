@@ -4,6 +4,8 @@
 //!
 //! One pass compares each provider's listing with the receipts:
 //! * a listed sandbox with no receipt is KEPT and alerted on - never deleted;
+//! * a listed sandbox whose receipt says it is gone (`failed`, `destroyed`)
+//!   is a leftover of ours: destroyed, and alerted on;
 //! * a receipt marked `destroy_requested`, or past `expires_at`, is destroyed
 //!   and marked `destroyed`;
 //! * a running sandbox over its hard spend cap is stopped and alerted on;
@@ -11,13 +13,14 @@
 //! * a live receipt whose sandbox is missing from a listing that succeeded is
 //!   marked `lost` and alerted on;
 //! * a `creating` receipt whose sandbox the provider has (a create that died
-//!   midway) is adopted.
+//!   midway) is adopted; one the provider never shows within 10 minutes is
+//!   marked `failed`.
 //!
 //! A provider whose listing fails is skipped for the pass: nothing is
 //! concluded from a listing that did not happen.
 
 use serde::Serialize;
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::BTreeSet;
 
 use crate::provider::{Any, Info};
 use crate::receipt::{self, Receipt, State};
@@ -77,7 +80,6 @@ pub async fn pass(opts: &Opts) -> Report {
         .filter(|r| mine(&r.owner))
         .filter(|r| opts.only.as_deref().is_none_or(|o| o == r.id))
         .collect();
-    let known: BTreeMap<&str, &Receipt> = receipts.iter().map(|r| (r.id.as_str(), r)).collect();
     let now = util::now();
 
     for name in providers(&receipts) {
@@ -97,45 +99,68 @@ pub async fn pass(opts: &Opts) -> Report {
             }
         };
 
-        // Listed, but no receipt accounts for it: keep and alert.
-        if opts.only.is_none() {
-            for i in &listing {
-                if !opts
-                    .owner
-                    .as_deref()
-                    .is_none_or(|o| i.owner.as_deref() == Some(o))
-                {
-                    continue;
+        // Each listed sandbox is accounted for by a live receipt (judged
+        // below), or is a leftover of a receipt that says it is gone (failed or
+        // destroyed: ours, unwanted, destroyed), or is unknown: kept and alerted.
+        for i in &listing {
+            if !opts
+                .owner
+                .as_deref()
+                .is_none_or(|o| i.owner.as_deref() == Some(o))
+            {
+                continue;
+            }
+            if opts.only.is_some() && i.cel_id != opts.only {
+                continue;
+            }
+            let rec = i
+                .cel_id
+                .as_deref()
+                .and_then(|c| receipt::load(c).ok())
+                .filter(|r| r.provider == name);
+            match rec {
+                Some(r) if r.state.live() => {}
+                Some(r) => match p.destroy(&i.provider_id).await {
+                    Ok(()) => {
+                        let msg = format!(
+                                "{name} sandbox {} still existed although receipt {} says {}: destroyed",
+                                i.provider_id,
+                                r.id,
+                                r.state.as_str()
+                            );
+                        if let Err(e) = alert::raise(
+                            "leftover_sandbox",
+                            &name,
+                            &i.provider_id,
+                            Some(&r.id),
+                            &msg,
+                        ) {
+                            rep.errors.push(e.0);
+                        }
+                        rep.destroyed.push(r.id.clone());
+                    }
+                    Err(e) => rep
+                        .errors
+                        .push(format!("{}: leftover {}: {e}", r.id, i.provider_id)),
+                },
+                None => {
+                    let msg = format!(
+                        "{name} sandbox {} (label cel.sandbox={}, owner {}) has no receipt: kept, not destroyed - inspect it and remove it by hand if it is not wanted",
+                        i.provider_id,
+                        i.cel_id.as_deref().unwrap_or("-"),
+                        i.owner.as_deref().unwrap_or("-")
+                    );
+                    if let Err(e) = alert::raise(
+                        "unknown_sandbox",
+                        &name,
+                        &i.provider_id,
+                        i.cel_id.as_deref(),
+                        &msg,
+                    ) {
+                        rep.errors.push(e.0);
+                    }
+                    rep.kept_unknown.push(i.provider_id.clone());
                 }
-                let accounted = i
-                    .cel_id
-                    .as_deref()
-                    .and_then(|c| known.get(c))
-                    .is_some_and(|r| r.provider == name);
-                // With an owner filter, a receipt of someone else's is not "unknown".
-                let elsewhere = opts.owner.is_some()
-                    && i.cel_id
-                        .as_deref()
-                        .is_some_and(|c| receipt::load(c).is_ok());
-                if accounted || elsewhere {
-                    continue;
-                }
-                let msg = format!(
-                    "{name} sandbox {} (label cel.sandbox={}, owner {}) has no receipt: kept, not destroyed - inspect it and remove it by hand if it is not wanted",
-                    i.provider_id,
-                    i.cel_id.as_deref().unwrap_or("-"),
-                    i.owner.as_deref().unwrap_or("-")
-                );
-                if let Err(e) = alert::raise(
-                    "unknown_sandbox",
-                    &name,
-                    &i.provider_id,
-                    i.cel_id.as_deref(),
-                    &msg,
-                ) {
-                    rep.errors.push(e.0);
-                }
-                rep.kept_unknown.push(i.provider_id.clone());
             }
         }
 

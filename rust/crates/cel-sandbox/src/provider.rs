@@ -68,7 +68,8 @@ pub trait Provider {
         timeout: Duration,
     ) -> Result<ExecOut>;
     async fn put(&self, pid: &str, path: &str, data: &[u8], mode: u32) -> Result<()>;
-    async fn get(&self, pid: &str, path: &str) -> Result<Vec<u8>>;
+    /// Refuses a file larger than `max` bytes before reading it.
+    async fn get(&self, pid: &str, path: &str, max: u64) -> Result<Vec<u8>>;
     async fn stop(&self, pid: &str) -> Result<()>;
     async fn resume(&self, pid: &str) -> Result<()>;
     async fn destroy(&self, pid: &str) -> Result<()>;
@@ -155,8 +156,8 @@ impl Any {
     pub async fn put(&self, pid: &str, path: &str, data: &[u8], mode: u32) -> Result<()> {
         each!(self, p => within(p.name(), "put", deadline(), p.put(pid, path, data, mode)).await)
     }
-    pub async fn get(&self, pid: &str, path: &str) -> Result<Vec<u8>> {
-        each!(self, p => within(p.name(), "get", deadline(), p.get(pid, path)).await)
+    pub async fn get(&self, pid: &str, path: &str, max: u64) -> Result<Vec<u8>> {
+        each!(self, p => within(p.name(), "get", deadline(), p.get(pid, path, max)).await)
     }
     pub async fn stop(&self, pid: &str) -> Result<()> {
         each!(self, p => within(p.name(), "stop", deadline(), p.stop(pid)).await)

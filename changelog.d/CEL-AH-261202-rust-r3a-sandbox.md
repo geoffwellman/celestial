@@ -5,4 +5,5 @@
 - `cel doctor` shows both units, live sandboxes, month-to-date spend and sandbox alerts. See docs/sandboxes.md.
 
 ### Changed
-- The guard refuses agent writes to sandbox receipts, the spend ledger and the units' key files.
+- The guard refuses agent writes to sandbox receipts, the spend ledger and the units' key files, including through a wildcard from a nearby folder.
+- Finishing a gateway key rotation refreshes the sandbox proxy's key file and restarts the proxy if it is running; `cel setup` and `cel update` restart a running proxy whose key file or unit changed.

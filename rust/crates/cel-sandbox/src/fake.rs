@@ -143,6 +143,9 @@ impl Provider for Fake {
                 cost_usd: 0.0,
             },
         )?;
+        // A create that made the sandbox but failed before answering (a
+        // deadline hit, a start that failed).
+        self.fail("create-late")?;
         Ok(pid)
     }
 
@@ -224,10 +227,15 @@ impl Provider for Fake {
         Ok(())
     }
 
-    async fn get(&self, pid: &str, path: &str) -> Result<Vec<u8>> {
+    async fn get(&self, pid: &str, path: &str, max: u64) -> Result<Vec<u8>> {
         self.log(&format!("get {pid} {path}"));
         self.fail("get")?;
         let f = Self::map(&self.running(pid)?, path)?;
+        if let Ok(m) = fs::metadata(&f) {
+            if m.len() > max {
+                bail!("{path} is {} bytes, over the {max} byte limit", m.len());
+            }
+        }
         match fs::read(&f) {
             Ok(b) => Ok(b),
             Err(_) => bail!("no file {path} in sandbox {pid}"),
