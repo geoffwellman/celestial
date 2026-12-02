@@ -21,7 +21,7 @@ both, for example:
 
 ```sh
 bash tests/run.sh gc_
-bash tests/run.sh disk_headroom
+bash tests/run.sh disk.test.sh
 bash tests/run.sh release.test.sh
 ```
 

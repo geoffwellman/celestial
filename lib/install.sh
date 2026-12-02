@@ -640,13 +640,21 @@ _disk_sets_execstart() { # <file> - an uncommented ExecStart= line
   grep -Eq '^[[:space:]]*ExecStart[[:space:]]*=' "$1" 2>/dev/null
 }
 
+# Does any disk timer's drop-in run `current`'s `cel disk`?
+disk_dropins_name_current() {
+  local dir="${CEL_SYSTEMD_DIR:-$HOME/.config/systemd/user}"
+  grep -lsx 'ExecStart=%h/.local/share/cel/bin/current/cel disk .*' "$dir"/cel-disk-*.service.d/"$DISK_DROPIN" >/dev/null
+}
+
 # Points every installed disk timer's service at `cel disk <mode>`. A box
 # without the units, or without a built runtime, is left as it is. Refuses,
 # writing nothing, while a disk pass holds the controller's lock, when a
 # 50-headroom.conf is not ours, or when a later drop-in (local or loaded by
 # the manager) sets ExecStart over ours. A failed write or reload restores
 # every drop-in it replaced, modes included, and reloads again.
-install_disk_units() {
+install_disk_units() { # [--python]: point the timers at the Python wrapper whatever `current` is
+  local force_python=0
+  [ "${1:-}" = --python ] && force_python=1
   local dir="${CEL_SYSTEMD_DIR:-$HOME/.config/systemd/user}" bin="$HOME/.local/share/cel/bin/current/cel"
   local pair state="$HOME/.local/state/cel-disk-headroom"
   local -a found=()
@@ -655,16 +663,16 @@ install_disk_units() {
   done
   [ "${#found[@]}" -gt 0 ] || return 0
   local text=disk_unit_dropin
-  if [ ! -x "$bin" ]; then
+  if [ ! -x "$bin" ] && [ "$force_python" = 0 ]; then
     c_warn "disk timers keep their command: the runtime is not built yet ($bin)"
     return 0
   fi
-  if ! _disk_runtime_has_disk "$bin"; then
+  if [ "$force_python" = 1 ] || ! _disk_runtime_has_disk "$bin"; then
     # A rollback to a runtime from before `cel disk`: back to the Python
     # controller's installed wrapper, when the box still has it.
     if [ ! -x "$HOME/$DISK_PY_WRAPPER_REL" ]; then
       c_warn "the runtime at $bin has no cel disk and no Python controller is installed: disk timers keep their command"
-      return 0
+      [ "$force_python" = 0 ]; return
     fi
     text=disk_unit_dropin_python
   fi
@@ -678,9 +686,11 @@ install_disk_units() {
   ) 9>>"$state/lock"
 }
 
+_disk_sorts_after() ( LC_ALL=C; [[ "$1" > "$2" ]] ) # byte order, as systemd sorts drop-ins
+
 _disk_units_apply() { # <unit dir> <text function> <unit:mode>...
   local dir="$1" text="$2"; shift 2
-  local pair unit file later i backup reload=0 failure=""
+  local pair unit file later tmp i backup reload=0 failure=""
   local -a files=() texts=() changed=()
   for pair; do
     unit="${pair%%:*}"
@@ -692,7 +702,7 @@ _disk_units_apply() { # <unit dir> <text function> <unit:mode>...
     # Local drop-ins and the ones the manager has loaded from elsewhere.
     for later in "$dir/$unit.service.d"/*.conf \
       $(have systemctl && systemctl --user show "$unit.service" --property=DropInPaths 2>/dev/null | sed -n 's/^DropInPaths=//p'); do
-      [ -f "$later" ] && [[ "${later##*/}" > "$DISK_DROPIN" ]] || continue
+      [ -f "$later" ] && _disk_sorts_after "${later##*/}" "$DISK_DROPIN" || continue
       if _disk_sets_execstart "$later"; then
         c_err "a later drop-in overrides the controller's ExecStart: $later"
         return 1
@@ -706,12 +716,14 @@ _disk_units_apply() { # <unit dir> <text function> <unit:mode>...
     printf '%s\n' "${texts[$i]}" | cmp -s - "$file" 2>/dev/null && continue
     if [ -e "$file" ]; then cp -p "$file" "$backup/$i" || { failure="cannot back up $file"; break; }; fi
     changed+=("$i")
-    if ! { mkdir -p "${file%/*}" && later="$(mktemp "$file.XXXXXX" 2>/dev/null)" \
-        && printf '%s\n' "${texts[$i]}" > "$later" && chmod 644 "$later" && mv -f "$later" "$file"; }; then
-      [ -n "$later" ] && rm -f "$later"
+    tmp=""
+    # Only a temporary this write created is ever removed.
+    if ! { mkdir -p "${file%/*}" && tmp="$(mktemp "$file.XXXXXX" 2>/dev/null)" \
+        && printf '%s\n' "${texts[$i]}" > "$tmp" && chmod 644 "$tmp" && mv -f "$tmp" "$file"; }; then
+      [ -n "$tmp" ] && rm -f "$tmp"
       failure="cannot write $file"; break
     fi
-    later=""; reload=1
+    reload=1
   done
   if [ -z "$failure" ] && [ "$reload" = 1 ] && have systemctl \
     && ! systemctl --user daemon-reload >/dev/null 2>&1; then

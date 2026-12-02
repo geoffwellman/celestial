@@ -360,3 +360,74 @@ test_cel_update_says_how_to_finish_when_the_switch_is_refused() {
   _du_unchanged
   rm -rf "$T"
 }
+
+# A box rolled forward to `cel disk`, with a kept runtime folder <commit>
+# from before it.
+_du_rollback_box() {
+  _du_setup
+  export XDG_DATA_HOME="$HOME/.local/share"
+  install_disk_units >/dev/null
+  OLD=0123456789abcdef0123456789abcdef01234567
+  mkdir -p "$XDG_DATA_HOME/cel/bin/$OLD"
+  printf '#!/bin/sh\necho "usage: cel version [--json]" >&2\nexit 2\n' >"$XDG_DATA_HOME/cel/bin/$OLD/cel"
+  chmod +x "$XDG_DATA_HOME/cel/bin/$OLD/cel"
+  mkdir -p "$HOME/.local/bin"
+  printf '#!/bin/sh\n' >"$HOME/.local/bin/cel-disk-headroom"; chmod +x "$HOME/.local/bin/cel-disk-headroom"
+  source "$CEL_ROOT/lib/update.sh"
+}
+
+test_rollback_past_cel_disk_points_the_timers_at_python_before_the_switch() {
+  _du_rollback_box
+  _update_disk_before_rollback "$OLD" >/dev/null
+  grep -qxF "ExecStart=\"$HOME/.local/bin/cel-disk-headroom\" run" "$(_du_dropin cel-disk-monitor)"
+  rm -rf "$T"
+}
+
+test_rollback_past_cel_disk_refuses_while_a_disk_pass_holds_the_lock() {
+  _du_rollback_box
+  _du_snap
+  mkdir -p "$HOME/.local/state/cel-disk-headroom"
+  exec 9>"$HOME/.local/state/cel-disk-headroom/lock"; flock -n 9
+  local rc=0 out
+  out="$(_update_disk_before_rollback "$OLD" 2>&1)" || rc=$?
+  exec 9>&-
+  assert_eq "$rc" 1
+  assert_contains "$out" "rollback stopped"
+  assert_contains "$out" "break all four timers"
+  _du_unchanged
+  rm -rf "$T"
+}
+
+test_rollback_to_a_runtime_with_cel_disk_leaves_the_dropins() {
+  _du_rollback_box
+  _du_snap
+  printf '#!/bin/sh\n[ "$1" = disk ] && echo "usage: cel disk <monitor|release-drain|drain|retire>" >&2\nexit 2\n' >"$XDG_DATA_HOME/cel/bin/$OLD/cel"
+  _update_disk_before_rollback "$OLD" >/dev/null
+  _du_unchanged
+  rm -rf "$T"
+}
+
+test_disk_units_a_failed_mkdir_removes_nothing_it_did_not_create() {
+  _du_setup
+  mkdir -p "$CEL_SYSTEMD_DIR/cel-disk-retire.service.d"
+  printf '[Service]\nNice=5\n' >"$CEL_SYSTEMD_DIR/cel-disk-retire.service.d/10-operator.conf"
+  _du_snap
+  chmod 555 "$CEL_SYSTEMD_DIR"
+  local rc=0
+  install_disk_units >/dev/null 2>&1 || rc=$?
+  chmod 755 "$CEL_SYSTEMD_DIR"
+  assert_eq "$rc" 1
+  _du_unchanged
+  rm -rf "$T"
+}
+
+test_disk_units_compare_dropin_names_in_byte_order() {
+  _du_setup
+  mkdir -p "$CEL_SYSTEMD_DIR/cel-disk-drain.service.d"
+  # "50-Override" sorts before "50-headroom" in byte order (as systemd reads
+  # them) though after it in many locales: it is not a later override.
+  printf '[Service]\nExecStart=\nExecStart=/old\n' >"$CEL_SYSTEMD_DIR/cel-disk-drain.service.d/50-Override.conf"
+  LC_ALL=en_US.UTF-8 install_disk_units >/dev/null
+  grep -qx 'ExecStart=%h/.local/share/cel/bin/current/cel disk drain' "$(_du_dropin cel-disk-drain)"
+  rm -rf "$T"
+}

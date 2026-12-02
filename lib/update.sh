@@ -67,6 +67,23 @@ _update_disk_units() {
   return 0
 }
 
+# BEFORE A ROLLBACK SWITCHES `current`: when the runtime it switches to has no
+# `cel disk` and the timers run `current`'s, the timers are first pointed back
+# at the Python controller. If that is refused, the rollback stops here with
+# `current` untouched - switching would leave all four timers failing.
+# A forward switch has no such window: the new runtime has `cel disk`, and a
+# drop-in still on Python keeps running Python until the writer moves it.
+_update_disk_before_rollback() { # <commit>
+  local bin has=1
+  bin="$(rt_bin_base)/$1/cel"
+  if [ -x "$bin" ]; then _disk_runtime_has_disk "$bin" || has=0
+  elif ! git -C "$CEL_ROOT" cat-file -e "$1:rust/crates/cel-disk/src/controller.rs" 2>/dev/null; then has=0; fi
+  [ "$has" = 0 ] && disk_dropins_name_current || return 0
+  install_disk_units --python && return 0
+  c_err "rollback stopped: the runtime at ${1:0:12} has no cel disk, and the disk timers could not be pointed back at the Python controller (see above) - switching now would break all four timers. Fix the cause and rerun cel update --rollback, or run cel setup"
+  return 1
+}
+
 # A current checkout whose runtime is missing or stale (a fresh box, or the
 # update that first brought rust/ ran the previous code) is brought up to it.
 _update_runtime_current() {
@@ -711,6 +728,7 @@ _update_rollback() {
   if [ -z "$prev" ] && [ ! -s "$(_update_dir)/agents-previous.json" ]; then die "no previous build recorded in $(_update_dir)/previous - nothing to roll back to"; fi
   if [ -n "$prev" ]; then
     _update_require_pristine
+    _update_disk_before_rollback "$prev" || return 1
     git -C "$CEL_ROOT" reset --hard "$prev" -q || die "could not reset the plane to $prev"
     # The kept folder for that commit, by rename: no network, no rebuild
     # unless the folder was pruned.
