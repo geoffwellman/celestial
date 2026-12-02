@@ -21,11 +21,12 @@ EOS
 }
 _seam_head() { git -C "$CEL_ROOT" rev-parse HEAD; }
 
-test_rt_seam_ships_with_an_empty_table() {
-  ( unset CEL_RT_TEST_PORTED; source "$CEL_ROOT/lib/rt.sh"; [ "${#RT_PORTED[@]}" -eq 0 ] ) \
-    || { echo "RT_PORTED is not empty: R0 ports nothing"; return 1; }
-  ( unset CEL_RT_TEST_PORTED; source "$CEL_ROOT/lib/rt.sh"; [ -z "$(rt_units)" ] ) \
-    || { echo "rt_units is not empty before R3"; return 1; }
+test_rt_seam_table_hands_sandbox_to_rust_and_restarts_its_units() {
+  ( unset CEL_RT_TEST_PORTED; source "$CEL_ROOT/lib/rt.sh"; rt_ported sandbox list ) \
+    || { echo "cel sandbox is not in RT_PORTED"; return 1; }
+  local u
+  u="$(unset CEL_RT_TEST_PORTED; source "$CEL_ROOT/lib/rt.sh"; rt_units | tr '\n' ' ')"
+  assert_eq "$u" "cel-sandbox-proxy.service cel-sandbox-lifecycle.service " || return 1
 }
 
 test_rt_seam_hands_a_ported_command_over_with_the_same_argv_and_pid() {

@@ -520,6 +520,63 @@ setup_runtime() {
   rt_toolchain_install || return 1
   rt_ensure || { c_err "the runtime did not build - see above"; return 1; }
   c_ok "runtime $(rt_runtime_commit | cut -c1-12) ($(rt_bin_dir))"
+  setup_sandbox_units
+}
+
+# THE TWO SANDBOX UNITS (docs/sandboxes.md) are installed unit files, never
+# systemd-run transients (those vanish when the user manager restarts). Each
+# reads only its own key file: the proxy's holds the gateway key alone, the
+# lifecycle unit's the provider keys (none for local-docker). Key files are
+# rewritten every run, so a rotated gateway key reaches the proxy on the next
+# `cel update`. Under the suite only a fixture unit dir (CEL_SYSTEMD_DIR, with
+# a stub systemctl) is touched - never the live manager.
+_sandbox_unit_dir() { printf '%s' "${CEL_SYSTEMD_DIR:-$HOME/.config/systemd/user}"; }
+setup_sandbox_units() {
+  local src="$CEL_ROOT/systemd" dir keys u changed=0 gwkey before proxy_changed=0 life_changed=0
+  [ -f "$src/cel-sandbox-proxy.service" ] || return 0
+  # shellcheck source=lib/rt.sh
+  . "${BASH_SOURCE[0]%/*}/rt.sh"
+  if ! rt_have_user_manager; then
+    [ -n "${CEL_TESTING:-}" ] || c_warn "sandbox units: no systemctl - not installed"
+    return 0
+  fi
+  dir="$(_sandbox_unit_dir)"; keys="$(rt_sandbox_keys_dir)"
+  gwkey="$(cat "${CEL_GATEWAY_STATE:-${XDG_DATA_HOME:-$HOME/.local/share}/cel/gateway}/api-key" 2>/dev/null || true)"
+  before="$(cksum <"$keys/proxy.env" 2>/dev/null || true)"
+  rt_sandbox_proxy_env_write "$gwkey" \
+    && { [ -f "$keys/lifecycle.env" ] || ( umask 077
+      printf '# cel-sandbox-lifecycle.service: provider keys only (none for local-docker).\n' >"$keys/lifecycle.env" ); } \
+    || { c_err "sandbox units: cannot write their key files in $keys"; return 1; }
+  [ "$before" = "$(cksum <"$keys/proxy.env" 2>/dev/null || true)" ] || proxy_changed=1
+  mkdir -p "$dir"
+  for u in cel-sandbox-proxy.service cel-sandbox-lifecycle.service; do
+    if ! cmp -s "$src/$u" "$dir/$u"; then
+      cp "$src/$u" "$dir/$u.tmp" && mv -f "$dir/$u.tmp" "$dir/$u" && changed=1
+      case "$u" in cel-sandbox-proxy.service) proxy_changed=1 ;; *) life_changed=1 ;; esac
+    fi
+  done
+  [ "$changed" -eq 0 ] || systemctl --user daemon-reload >/dev/null 2>&1 || true
+  # `enable --now` starts a stopped unit but leaves a running one as it is:
+  # a running proxy whose key file or unit changed, and a running lifecycle
+  # unit whose unit changed, are restarted to read them.
+  local proxy_was life_was
+  proxy_was="$(systemctl --user is-active cel-sandbox-proxy.service 2>/dev/null || true)"
+  life_was="$(systemctl --user is-active cel-sandbox-lifecycle.service 2>/dev/null || true)"
+  if systemctl --user enable --now cel-sandbox-proxy.service cel-sandbox-lifecycle.service >/dev/null 2>&1; then
+    c_ok "sandbox units: cel-sandbox-proxy, cel-sandbox-lifecycle"
+  else
+    c_warn "sandbox units installed in $dir but not started - see: systemctl --user status cel-sandbox-proxy cel-sandbox-lifecycle"
+  fi
+  if [ "$proxy_changed" -eq 1 ] && [ "$proxy_was" = active ]; then
+    systemctl --user restart cel-sandbox-proxy.service >/dev/null 2>&1 \
+      || c_warn "cel-sandbox-proxy did not restart onto its new key file - systemctl --user restart cel-sandbox-proxy"
+  fi
+  if [ "$life_changed" -eq 1 ] && [ "$life_was" = active ]; then
+    systemctl --user restart cel-sandbox-lifecycle.service >/dev/null 2>&1 \
+      || c_warn "cel-sandbox-lifecycle did not restart onto its new unit - systemctl --user restart cel-sandbox-lifecycle"
+  fi
+  [ -n "$gwkey" ] || c_warn "sandbox proxy: no gateway key yet (cel gateway) - it refuses every request until there is one"
+  return 0
 }
 
 cmd_setup() {

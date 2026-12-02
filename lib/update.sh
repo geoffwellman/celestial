@@ -44,6 +44,7 @@ _update_runtime() { # <previous commit>
     2) return 0 ;; # this commit has no Rust runtime
     0) rt_install "$(rt_checkout_commit)" && {
          c_ok "runtime $(git -C "$CEL_ROOT" rev-parse --short HEAD) installed ($(rt_bin_dir))"
+         setup_sandbox_units
          rt_restart_units
          boxguard_wd_update_note "$(rt_bin_dir)/cel-watchdog"
          return 0
@@ -57,7 +58,7 @@ _update_runtime() { # <previous commit>
 # A current checkout whose runtime is missing or stale (a fresh box, or the
 # update that first brought rust/ ran the previous code) is brought up to it.
 _update_runtime_current() {
-  rt_ensure && { boxguard_wd_update_note "$(rt_bin_dir)/cel-watchdog"; return 0; }
+  rt_ensure && { setup_sandbox_units; boxguard_wd_update_note "$(rt_bin_dir)/cel-watchdog"; return 0; }
   c_err "the runtime for $(git -C "$CEL_ROOT" rev-parse --short HEAD) did not build - see above; ported commands refuse until it does"
   return 1
 }

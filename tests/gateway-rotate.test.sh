@@ -249,6 +249,60 @@ test_rotate_finish_force_cuts_off_remaining_holders() {
   _rk_teardown
 }
 
+# THE SANDBOX PROXY FOLLOWS THE ROTATION: --finish rewrites its key file
+# (0600, whole) with the new key and restarts it only if it is running. The
+# user manager is a stub systemctl over a fixture unit dir: `is-active` answers
+# from $T/proxy-state and every call is logged.
+_rk_proxy_fixture() { # <active|inactive>
+  export CEL_SYSTEMD_DIR="$T/units"
+  mkdir -p "$CEL_SYSTEMD_DIR" "$T/bin"
+  printf '%s\n' "$1" >"$T/proxy-state"
+  cat >"$T/bin/systemctl" <<EOS
+#!/usr/bin/env bash
+printf '%s\n' "\$*" >>"$T/systemctl.log"
+case "\$*" in
+  *is-active*) cat "$T/proxy-state"; [ "\$(cat "$T/proxy-state")" = active ] ;;
+esac
+EOS
+  chmod +x "$T/bin/systemctl"
+  PATH="$T/bin:$PATH"
+  source "$CEL_ROOT/lib/rt.sh"
+  rt_sandbox_proxy_env_write "$OLD" || return 1
+}
+
+test_rotate_finish_refreshes_the_proxy_key_file_and_restarts_an_active_proxy() {
+  _rk_setup
+  _rk_proxy_fixture active || { _rk_teardown; return 1; }
+  _rk --stage >/dev/null || { _rk_teardown; return 1; }
+  NEW="$(cat "$CEL_GATEWAY_STATE/api-key")"
+  local f out
+  f="$XDG_DATA_HOME/cel/sandbox/keys/proxy.env"
+  grep -qxF "CEL_GATEWAY_KEY=$OLD" "$f" || { echo "the stage changed the proxy's key early"; _rk_teardown; return 1; }
+  out="$(_rk --finish)" || { echo "$out"; _rk_teardown; return 1; }
+  grep -qxF "CEL_GATEWAY_KEY=$NEW" "$f" || { echo "proxy.env does not hold the new key"; _rk_teardown; return 1; }
+  assert_eq "$(grep -c '^CEL_GATEWAY_KEY=' "$f")" 1 || { _rk_teardown; return 1; }
+  assert_eq "$(stat -c %a "$f")" 600 || { _rk_teardown; return 1; }
+  [ -z "$(find "${f%/*}" -name '*.tmp.*')" ] || { echo "a temporary key file was left"; _rk_teardown; return 1; }
+  grep -qx -- '--user restart cel-sandbox-proxy.service' "$T/systemctl.log" \
+    || { echo "an active proxy was not restarted:"; cat "$T/systemctl.log"; _rk_teardown; return 1; }
+  _rk_no_key_printed || { _rk_teardown; return 1; }
+  _rk_teardown
+}
+
+test_rotate_finish_refreshes_the_proxy_key_file_and_leaves_a_stopped_proxy_stopped() {
+  _rk_setup
+  _rk_proxy_fixture inactive || { _rk_teardown; return 1; }
+  _rk --stage >/dev/null || { _rk_teardown; return 1; }
+  NEW="$(cat "$CEL_GATEWAY_STATE/api-key")"
+  local out
+  out="$(_rk --finish)" || { echo "$out"; _rk_teardown; return 1; }
+  grep -qxF "CEL_GATEWAY_KEY=$NEW" "$XDG_DATA_HOME/cel/sandbox/keys/proxy.env" \
+    || { echo "proxy.env does not hold the new key"; _rk_teardown; return 1; }
+  ! grep -qE 'restart|start' "$T/systemctl.log" \
+    || { echo "a stopped proxy was started:"; cat "$T/systemctl.log"; _rk_teardown; return 1; }
+  _rk_teardown
+}
+
 test_rotate_abort_restores_the_old_key_as_the_only_key() {
   _rk_setup
   _rk --stage >/dev/null || { _rk_teardown; return 1; }

@@ -18,8 +18,8 @@ _RT_LIB="${BASH_SOURCE[0]%/*}"
 . "$_RT_LIB/common.sh"
 
 # The ported subcommands: "<cmd>" or "<cmd> <verb>" (for example
-# "inbox watch"). A phase adds entries; nothing removes one. Empty in R0.
-RT_PORTED=()
+# "inbox watch"). A phase adds entries; nothing removes one.
+RT_PORTED=(sandbox)
 # The suite's seam (tests/rt-seam.test.sh): extra comma-separated entries,
 # honoured only under tests/run.sh, so the seam is proven with nothing ported.
 if [ -n "${CEL_RT_TEST_PORTED:-}" ] && cel_under_suite; then
@@ -27,9 +27,9 @@ if [ -n "${CEL_RT_TEST_PORTED:-}" ] && cel_under_suite; then
   RT_PORTED+=("${_rt_extra[@]}")
   unset _rt_extra
 fi
-# The persistent Rust user units `cel update` restarts after a switch. Empty
-# until the sandbox units land (R3).
-RT_UNITS=()
+# The persistent Rust user units `cel update` restarts after a switch
+# (templates in systemd/, installed by setup_sandbox_units in lib/install.sh).
+RT_UNITS=(cel-sandbox-proxy.service cel-sandbox-lifecycle.service)
 # Commands that are never handed over, whatever the table says.
 RT_NEVER=" setup update version --version -v doctor shellenv "
 
@@ -41,6 +41,33 @@ rt_bin_base() { printf '%s' "${XDG_DATA_HOME:-$HOME/.local/share}/cel/bin"; }
 rt_bin_dir() { printf '%s/current' "$(rt_bin_base)"; }
 # Our own cache folder, never an ambient CARGO_TARGET_DIR: `cel gc` prunes it.
 rt_target_dir() { printf '%s' "${XDG_CACHE_HOME:-$HOME/.cache}/cel/target"; }
+
+# THE SANDBOX PROXY'S KEY FILE (docs/sandboxes.md): cel-sandbox-proxy.service
+# reads the gateway key, and nothing else, from it. Written whole by one
+# rename, 0600 in a 0700 folder; `cel setup`/`cel update` write it, and
+# `cel gateway rotate-key --finish` rewrites it when the old key stops working.
+rt_sandbox_keys_dir() { printf '%s/cel/sandbox/keys' "${XDG_DATA_HOME:-$HOME/.local/share}"; }
+rt_sandbox_proxy_env_write() { # <gateway key, or empty for none>
+  local d f t
+  d="$(rt_sandbox_keys_dir)"; f="$d/proxy.env"; t="$f.tmp.$$"
+  ( umask 077
+    mkdir -p "$d" && chmod 700 "$d" || exit 1
+    { printf '# cel-sandbox-proxy.service: the gateway key, and nothing else.\n'
+      [ -z "$1" ] || printf 'CEL_GATEWAY_KEY=%s\n' "$1"; } >"$t" && chmod 600 "$t" && mv -f "$t" "$f"
+  ) || { rm -f "$t"; return 1; }
+}
+# Is there a user manager to act on? Under the suite only a fixture unit dir
+# (CEL_SYSTEMD_DIR, with a stub systemctl) counts - never the live manager.
+rt_have_user_manager() {
+  if [ -n "${CEL_TESTING:-}" ] && [ -z "${CEL_SYSTEMD_DIR:-}" ]; then return 1; fi
+  have systemctl
+}
+# Restarts the proxy so it reads its key file again - only when it is running.
+rt_sandbox_proxy_restart_if_active() {
+  rt_have_user_manager || return 0
+  [ "$(systemctl --user is-active cel-sandbox-proxy.service 2>/dev/null)" = active ] || return 0
+  systemctl --user restart cel-sandbox-proxy.service >/dev/null 2>&1
+}
 
 rt_units() { [ "${#RT_UNITS[@]}" -eq 0 ] || printf '%s\n' "${RT_UNITS[@]}"; }
 

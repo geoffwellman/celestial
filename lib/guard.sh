@@ -888,6 +888,28 @@ _guard_launch_path() { # <absolute path> -> 0 when it is a launch dir or in one
 }
 _GUARD_LAUNCH_TOKEN_DENY='deny team launch tokens (<ws>/.cel/teams/<feature>/launch/) are written by cel team add and spent by its launcher only - no agent reads, lists or writes them'
 
+# SANDBOX STATE IS HOST-ONLY (docs/sandboxes.md): the receipts, the spend
+# ledger, the proxy's audit rows and the two units' key files live under
+# ${XDG_DATA_HOME:-~/.local/share}/cel/sandbox/ and are written by `cel
+# sandbox` and the units alone. An agent that could write a receipt could
+# lift its own caps; one that could read a key file holds the gateway key. A
+# shell command naming that folder is refused whole (it cannot be told whether
+# it reads or writes); an edit tool may not write under it, and a read tool
+# may not read the key files. Agents use `cel sandbox list|status|cost`.
+_guard_names_sandbox_state() { # <command-or-path> - the literal spelling
+  [[ "$1" =~ (^|/)cel/sandbox([^A-Za-z0-9_.-]|$) ]]
+}
+_guard_sandbox_dir() { printf '%s/cel/sandbox' "${XDG_DATA_HOME:-$HOME/.local/share}"; }
+_guard_sandbox_path() { # <absolute path> -> 0 when it is the sandbox state folder or in it
+  local d; d="$(_guard_sandbox_dir)"
+  [ "$1" = "$d" ] || [[ "$1" == "$d"/* ]]
+}
+_guard_sandbox_key_path() { # <absolute path> -> 0 when it is the key folder or in it
+  local d; d="$(_guard_sandbox_dir)/keys"
+  [ "$1" = "$d" ] || [[ "$1" == "$d"/* ]]
+}
+_GUARD_SANDBOX_DENY='deny sandbox receipts, the spend ledger and the sandbox units'"'"' key files (~/.local/share/cel/sandbox/) are host-only - read them with cel sandbox list|status|cost; nothing else writes them'
+
 # PATHS ARE COMPARED RESOLVED. _guard_norm makes a word absolute against a
 # base and folds `.`, `..` and `//` without touching the disk, into _GN. A word
 # whose value is not in the text - a variable, a glob, ~user, a substitution -
@@ -950,6 +972,62 @@ _guard_walk() { # <command>
 # Does any word of the command, resolved, name a launch directory?
 _guard_cmd_reaches_launch() { # <command> -> 0 when it does
   _guard_names_launch_token "$1" && return 0
+  _guard_cmd_reaches _guard_launch_path "$1"
+}
+# ... or the sandbox state folder?
+_guard_cmd_reaches_sandbox() { # <command> -> 0 when it does
+  _guard_names_sandbox_state "$1" && return 0
+  _guard_cmd_reaches _guard_sandbox_path "$1" && return 0
+  _guard_glob_reaches_sandbox "$1"
+}
+# A GLOB HAS NO VALUE IN THE TEXT, so _guard_norm skips it: `cd
+# ~/.local/share/cel && cat s*/keys/*` names the key files all the same. A
+# word with a wildcard reaches the sandbox folder when its plain head
+# (resolved) is the folder or above it, and each wildcard component below
+# that head matches the folder's path component for component - so `*.txt`
+# in the home folder does not, and `s*/keys/*` beside the folder does.
+_guard_glob_reaches_sandbox() { # <command> -> 0 when a glob word does
+  local sb i w d head rest pat part k
+  local -a t ds pats parts
+  local -; set -f
+  sb="$(_guard_sandbox_dir)"
+  _guard_walk "$1"
+  for i in "${!_GW_SEG[@]}"; do
+    if [[ "${_GW_DIRS[i]}" == *$'\t'* ]]; then IFS=$'\t' read -r -a ds <<< "${_GW_DIRS[i]}"; else ds=("${_GW_DIRS[i]}"); fi
+    # shellcheck disable=SC2206 # word splitting is the point; globbing is off
+    t=(${_GW_SEG[i]})
+    for w in "${t[@]}"; do
+      w="${w#*=}"; w="${w##*[<>]}"
+      case "$w" in *'*'*|*'?'*|*'['*) ;; *) continue ;; esac
+      case "$w" in *'$'*|*'`'*) continue ;; esac
+      # the plain head (components before the first wildcard) and the rest
+      head="${w%%[*?[]*}"; head="${head%/*}"
+      [[ "$w" == */* && "${w%%[*?[]*}" == */* ]] || head=""
+      pat="${w#"$head"}"; pat="${pat#/}"
+      [ -n "$head" ] || { case "$w" in /*) head=/ ;; *) head=. ;; esac; }
+      for d in "${ds[@]}"; do
+        _guard_norm "$d" "$head" || continue
+        case "$sb/" in "$_GN"/*|"${_GN%/}"/*) ;; *) continue ;; esac
+        rest="${sb#"${_GN%/}"}"; rest="${rest#/}"
+        [ -n "$rest" ] || return 0
+        IFS=/ read -r -a pats <<< "$pat"
+        IFS=/ read -r -a parts <<< "$rest"
+        for k in "${!pats[@]}"; do
+          [ "$k" -lt "${#parts[@]}" ] || return 0
+          part="${parts[k]}"
+          # shellcheck disable=SC2053 # the component is a pattern on purpose
+          [[ "$part" == ${pats[k]} ]] || continue 2
+        done
+        return 0
+      done
+    done
+  done
+  return 1
+}
+# Does any word of the command, resolved against the directories it may run
+# in, satisfy <predicate> (a function of one absolute path)?
+_guard_cmd_reaches() { # <predicate> <command> -> 0 when one does
+  local pred="$1"; shift
   local i w c d r k
   local -a t ds cands abs=()
   local -A seen=()
@@ -973,14 +1051,18 @@ _guard_cmd_reaches_launch() { # <command> -> 0 when it does
     done
   done
   [ "${#abs[@]}" -gt 0 ] || return 1
-  for r in "${abs[@]}"; do _guard_launch_path "$r" && return 0; done
-  while IFS= read -r r; do _guard_launch_path "$r" && return 0; done < <(_guard_resolve "${abs[@]}")
+  for r in "${abs[@]}"; do "$pred" "$r" && return 0; done
+  while IFS= read -r r; do "$pred" "$r" && return 0; done < <(_guard_resolve "${abs[@]}")
   return 1
 }
 _guard_path_reaches_launch() { # <file path> -> 0 when it is in a launch dir
   _guard_names_launch_token "$1" && return 0
   _guard_norm "${_GUARD_CWD:-$PWD}" "$1" || return 1
   _guard_launch_path "$_GN" || _guard_launch_path "$(_guard_resolve "$_GN")"
+}
+_guard_path_reaches() { # <predicate> <file path> -> 0 when the path, resolved, satisfies it
+  _guard_norm "${_GUARD_CWD:-$PWD}" "$2" || return 1
+  "$1" "$_GN" || "$1" "$(_guard_resolve "$_GN")"
 }
 
 # A GIT WRITE anywhere in the line. `git -C <dir> commit`, `git --git-dir=x
@@ -1739,6 +1821,7 @@ guard_classify() { # <role> <command>
   if _guard_suite_tamper "$raw"; then printf '%s' "$_GUARD_SUITE_TAMPER_DENY"; return 0; fi
   if _guard_gateway_rotate "$cmd"; then printf '%s' "$_GUARD_GATEWAY_ROTATE_DENY"; return 0; fi
   if _guard_cmd_reaches_launch "$raw"; then printf '%s' "$_GUARD_LAUNCH_TOKEN_DENY"; return 0; fi
+  if _guard_cmd_reaches_sandbox "$raw"; then printf '%s' "$_GUARD_SANDBOX_DENY"; return 0; fi
   # cel team add's launcher is not a door any agent opens by hand - `other`
   # (a reviewer) included: a member is added, and admitted against the box
   # budget, by `cel team add`.
@@ -1879,6 +1962,7 @@ guard_classify_path() { # <role> <file_path>
   local role="$1" path="$2"
   if _guard_names_forge_token "$path"; then printf '%s' "$_GUARD_TOKEN_DENY"; return 0; fi
   if _guard_path_reaches_launch "$path"; then printf '%s' "$_GUARD_LAUNCH_TOKEN_DENY"; return 0; fi
+  if _guard_path_reaches _guard_sandbox_path "$path"; then printf '%s' "$_GUARD_SANDBOX_DENY"; return 0; fi
   if [ "$role" = member ]; then _guard_member_path "$path"; return 0; fi
   # Core writes its own notes and nothing else: it has no workspace, so every
   # path outside its directory belongs to someone whose job it is not.
@@ -1901,5 +1985,6 @@ guard_classify_path() { # <role> <file_path>
 guard_classify_read() { # <role> <file_path>
   if _guard_names_forge_token "$2"; then printf '%s' "$_GUARD_TOKEN_DENY"; return 0; fi
   if _guard_path_reaches_launch "$2"; then printf '%s' "$_GUARD_LAUNCH_TOKEN_DENY"; return 0; fi
+  if _guard_path_reaches _guard_sandbox_key_path "$2"; then printf '%s' "$_GUARD_SANDBOX_DENY"; return 0; fi
   printf allow
 }

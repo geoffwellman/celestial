@@ -1,0 +1,787 @@
+//! `cel sandbox <op>`: one JSON object on stdout per operation; a refusal is
+//! one line on stderr and exit 1, a usage error exit 2.
+
+use serde_json::{json, Value};
+use std::collections::BTreeMap;
+use std::path::{Path, PathBuf};
+use std::time::Duration;
+
+use crate::provider::{Any, Spec};
+use crate::receipt::{self, Caps, Receipt, State, Usage};
+use crate::{bail, bundle, ledger, paths, reaper, util, Error, Result};
+
+const USAGE: &str = "usage: cel sandbox <op> ...
+  create   --provider P --owner O [--workspace W] [--purpose job|agent] [--ttl MIN] [--idle MIN]
+           [--max-usd N] [--image I] [--models a,b --max-requests N --max-tokens N [--token-ttl MIN]]
+  resolve  <id>                 status <id>            list [--owner O] [--all]
+  exec     <id> [--timeout S] [--workdir /cel] -- <argv...>
+  put      <id> <local-file> <sandbox-path> [--mode 0644]
+  get      <id> <sandbox-path> <local-file>
+  stop|resume|destroy|cost <id>
+  dispatch --provider P --repo PATH --to REQUESTER --cmd 'COMMAND' [--ref REF] [--result PATH]...
+           [--owner O] [--workspace W] [--timeout S] [--ttl MIN] [--max-usd N] [--image I]
+  collect  <id> --repo PATH --branch B --base REF --allow GLOB... [--allow-mode symlink|gitlink|exec]...
+           [--max-bytes N] [--path P]
+  reap     --once [--owner O]";
+
+/// Parsed `--flag value` pairs (repeatable) and positionals; `--` ends flags.
+struct Args {
+    flags: BTreeMap<String, Vec<String>>,
+    pos: Vec<String>,
+    rest: Vec<String>,
+}
+
+/// Flags that take no value.
+const SWITCHES: &[&str] = &["--once", "--all"];
+
+fn parse(args: &[String]) -> Result<Args> {
+    let mut a = Args {
+        flags: BTreeMap::new(),
+        pos: Vec::new(),
+        rest: Vec::new(),
+    };
+    let mut it = args.iter();
+    while let Some(s) = it.next() {
+        if s == "--" {
+            a.rest = it.cloned().collect();
+            break;
+        }
+        if let Some(f) = s.strip_prefix("--") {
+            if SWITCHES.contains(&s.as_str()) {
+                a.flags.entry(f.into()).or_default().push(String::new());
+            } else {
+                let v = it
+                    .next()
+                    .ok_or_else(|| Error(format!("{s} needs a value")))?;
+                a.flags.entry(f.into()).or_default().push(v.clone());
+            }
+        } else {
+            a.pos.push(s.clone());
+        }
+    }
+    Ok(a)
+}
+
+impl Args {
+    fn one(&self, f: &str) -> Option<&str> {
+        self.flags.get(f).and_then(|v| v.last()).map(String::as_str)
+    }
+    fn need(&self, f: &str) -> Result<&str> {
+        self.one(f)
+            .ok_or_else(|| Error(format!("--{f} is required")))
+    }
+    fn all(&self, f: &str) -> Vec<String> {
+        self.flags.get(f).cloned().unwrap_or_default()
+    }
+    fn has(&self, f: &str) -> bool {
+        self.flags.contains_key(f)
+    }
+    fn num<T: std::str::FromStr>(&self, f: &str, default: T) -> Result<T> {
+        match self.one(f) {
+            None => Ok(default),
+            Some(v) => v
+                .parse()
+                .map_err(|_| Error(format!("--{f}: not a number: {v}"))),
+        }
+    }
+    fn id(&self) -> Result<&str> {
+        match self.pos.first() {
+            Some(id) if util::valid_id(id) => Ok(id),
+            Some(id) => bail!("not a sandbox id: {id:?}"),
+            None => bail!("a sandbox id is required"),
+        }
+    }
+    /// Refuses flags this op does not take, so a typo is never ignored.
+    fn only(&self, ok: &[&str]) -> Result<()> {
+        if let Some(f) = self.flags.keys().find(|f| !ok.contains(&f.as_str())) {
+            bail!("unknown option --{f}");
+        }
+        Ok(())
+    }
+}
+
+pub fn main(args: &[String]) -> i32 {
+    let Some((op, rest)) = args.split_first() else {
+        eprintln!("{USAGE}");
+        return 2;
+    };
+    if matches!(op.as_str(), "-h" | "--help" | "help") {
+        println!("{USAGE}");
+        return 0;
+    }
+    let a = match parse(rest) {
+        Ok(a) => a,
+        Err(e) => {
+            eprintln!("cel sandbox {op}: {e}\n{USAGE}");
+            return 2;
+        }
+    };
+    let rt = match tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()
+    {
+        Ok(rt) => rt,
+        Err(e) => {
+            eprintln!("cel sandbox: {e}");
+            return 1;
+        }
+    };
+    let res = rt.block_on(async {
+        match op.as_str() {
+            "create" => create(&a).await,
+            "resolve" => resolve(&a).await,
+            "status" => status(&a).await,
+            "list" => list(&a),
+            "exec" => exec(&a).await,
+            "put" => put(&a).await,
+            "get" => get(&a).await,
+            "stop" => stop_resume(&a, true).await,
+            "resume" => stop_resume(&a, false).await,
+            "destroy" => destroy(&a).await,
+            "cost" => cost(&a).await,
+            "dispatch" => dispatch(&a).await,
+            "collect" => collect(&a).await,
+            "reap" => reap(&a).await,
+            "attach" => Err(Error::new("attach arrives with `cel run --sandbox` (R3b)")),
+            _ => Err(Error(format!("unknown op {op:?}\n{USAGE}"))),
+        }
+    });
+    match res {
+        Ok((v, code)) => {
+            println!("{v}");
+            code
+        }
+        Err(e) => {
+            eprintln!("cel sandbox {op}: {e}");
+            1
+        }
+    }
+}
+
+type Out = Result<(Value, i32)>;
+
+fn ok(v: Value) -> Out {
+    Ok((v, 0))
+}
+
+fn to_json<T: serde::Serialize>(v: &T) -> Value {
+    serde_json::to_value(v).unwrap_or(Value::Null)
+}
+
+/// The receipt and its provider, ready for an operation on a live sandbox.
+fn open(id: &str) -> Result<(Receipt, Any, String)> {
+    let r = receipt::load(id)?;
+    let p = Any::open(&r.provider)?;
+    let Some(pid) = r.provider_id.clone() else {
+        bail!(
+            "sandbox {id} is {} and has no provider id yet",
+            r.state.as_str()
+        );
+    };
+    Ok((r, p, pid))
+}
+
+/// Work may go on in this sandbox: it is running and under its hard cap.
+/// Marks it active for the reaper's idle rule.
+fn admit(r: &Receipt) -> Result<()> {
+    if r.state != State::Running {
+        bail!("sandbox {} is {}", r.id, r.state.as_str());
+    }
+    if r.caps.max_usd > 0.0 {
+        let spent = ledger::spent(&r.id)?;
+        if spent >= r.caps.max_usd {
+            bail!(
+                "sandbox {} is at its cap: USD {spent:.2} of {:.2}",
+                r.id,
+                r.caps.max_usd
+            );
+        }
+    }
+    receipt::update(&r.id, |x| {
+        x.last_active_at = util::now();
+        Ok(())
+    })?;
+    Ok(())
+}
+
+struct NewBox {
+    provider: String,
+    owner: String,
+    workspace: String,
+    purpose: String,
+    requester: Option<String>,
+    ttl_min: u64,
+    idle_min: u64,
+    caps: Caps,
+    image: Option<String>,
+    token: Option<String>,
+}
+
+fn new_box(a: &Args, purpose: &str, owner: &str) -> Result<NewBox> {
+    let ttl_min: u64 = a.num("ttl", 120)?;
+    let mut caps = Caps {
+        max_usd: a.num("max-usd", 0.0)?,
+        ..Caps::default()
+    };
+    // A USD cap covers what the provider bills (compute) only: model spend
+    // through the proxy has no price yet (R6), so the two are not offered
+    // together rather than one silently not counting.
+    if a.has("models") && a.has("max-usd") {
+        bail!("--max-usd caps compute spend only; model requests are capped by --max-requests and --max-tokens - use one or the other until model pricing lands");
+    }
+    let mut token = None;
+    if a.has("models") {
+        caps.models = a
+            .need("models")?
+            .split(',')
+            .filter(|m| !m.is_empty())
+            .map(String::from)
+            .collect();
+        caps.max_requests = a.num("max-requests", 0)?;
+        caps.max_tokens = a.num("max-tokens", 0)?;
+        caps.token_expires_at = util::now() + 60 * a.num("token-ttl", ttl_min)?;
+        token = Some(format!("celsbx_{}", util::random_hex(32)?));
+    }
+    Ok(NewBox {
+        provider: a.need("provider")?.to_string(),
+        owner: owner.to_string(),
+        workspace: a.one("workspace").unwrap_or("-").to_string(),
+        purpose: purpose.into(),
+        requester: a.one("to").map(String::from),
+        ttl_min,
+        idle_min: a.num("idle", 0)?,
+        caps,
+        image: a.one("image").map(String::from),
+        token,
+    })
+}
+
+/// Records the receipt, THEN asks the provider. A create that failed - or
+/// ran out of time, so may still finish - is handed to the reaper at once:
+/// it destroys whatever the provider made, now or when it shows up later
+/// (a listed sandbox whose receipt says destroyed is a leftover it destroys).
+async fn make(nb: NewBox) -> Result<(Receipt, Any, Option<String>)> {
+    if !matches!(nb.purpose.as_str(), "job" | "agent") {
+        bail!("--purpose is job or agent");
+    }
+    let p = Any::open(&nb.provider)?;
+    let id = util::new_id()?;
+    let now = util::now();
+    let r = Receipt {
+        schema: receipt::SCHEMA,
+        id: id.clone(),
+        owner: nb.owner.clone(),
+        workspace: nb.workspace.clone(),
+        provider: nb.provider.clone(),
+        provider_id: None,
+        purpose: nb.purpose,
+        requester: nb.requester,
+        state: State::Creating,
+        token_sha256: nb.token.as_deref().map(|t| util::sha256_hex(t.as_bytes())),
+        caps: nb.caps,
+        usage: Usage::default(),
+        created_at: now,
+        updated_at: now,
+        last_active_at: now,
+        expires_at: now + 60 * nb.ttl_min,
+        idle_secs: 60 * nb.idle_min,
+        note: None,
+    };
+    receipt::create(&r)?;
+    let spec = Spec {
+        id: id.clone(),
+        owner: nb.owner,
+        workspace: nb.workspace,
+        image: nb.image,
+    };
+    match p.create(&spec).await {
+        Ok(pid) => {
+            let r = receipt::update(&id, |x| {
+                x.provider_id = Some(pid);
+                x.state = State::Running;
+                Ok(())
+            })?;
+            Ok((r, p, nb.token))
+        }
+        Err(e) => {
+            let _ = receipt::update(&id, |x| {
+                x.state = State::DestroyRequested;
+                x.note = Some(format!("create failed: {}", e.0));
+                Ok(())
+            });
+            let _ = reaper::destroy_now(&id).await;
+            bail!("{e} (receipt {id} handed to the reaper)")
+        }
+    }
+}
+
+async fn create(a: &Args) -> Out {
+    a.only(&[
+        "provider",
+        "owner",
+        "workspace",
+        "purpose",
+        "ttl",
+        "idle",
+        "max-usd",
+        "image",
+        "models",
+        "max-requests",
+        "max-tokens",
+        "token-ttl",
+    ])?;
+    let nb = new_box(a, a.one("purpose").unwrap_or("agent"), a.need("owner")?)?;
+    let (r, _, token) = make(nb).await?;
+    let mut v = to_json(&r);
+    if let Some(t) = token {
+        // Shown once; only its hash is kept.
+        v["token"] = json!(t);
+    }
+    ok(v)
+}
+
+async fn resolve(a: &Args) -> Out {
+    a.only(&[])?;
+    let r = receipt::load(a.id()?)?;
+    let p = Any::open(&r.provider)?;
+    let found = p.resolve(&r.id).await?;
+    ok(json!({ "receipt": to_json(&r), "provider": found.map(|i| to_json(&i)) }))
+}
+
+async fn status(a: &Args) -> Out {
+    a.only(&[])?;
+    let r = receipt::load(a.id()?)?;
+    let live = match (&r.provider_id, r.state.live()) {
+        (Some(pid), true) => match Any::open(&r.provider)?.status(pid).await {
+            Ok(i) => json!(i.state),
+            Err(e) => json!(format!("unknown: {e}")),
+        },
+        _ => Value::Null,
+    };
+    let spent = ledger::spent(&r.id)?;
+    let mut v = to_json(&r);
+    v["provider_state"] = live;
+    v["spent_usd"] = json!(spent);
+    ok(v)
+}
+
+fn list(a: &Args) -> Out {
+    a.only(&["owner", "all"])?;
+    let (rs, errs) = receipt::all();
+    for e in &errs {
+        eprintln!("cel sandbox list: {e}");
+    }
+    let v: Vec<Value> = rs
+        .iter()
+        .filter(|r| a.one("owner").is_none_or(|o| o == r.owner))
+        .filter(|r| a.has("all") || r.state.live())
+        .map(to_json)
+        .collect();
+    ok(Value::Array(v))
+}
+
+async fn exec(a: &Args) -> Out {
+    a.only(&["timeout", "workdir"])?;
+    if a.rest.is_empty() {
+        bail!("nothing to run: cel sandbox exec <id> -- <argv...>");
+    }
+    let (r, p, pid) = open(a.id()?)?;
+    admit(&r)?;
+    let out = p
+        .exec(
+            &pid,
+            &a.rest,
+            a.one("workdir").unwrap_or("/cel"),
+            Duration::from_secs(a.num("timeout", 600)?),
+        )
+        .await?;
+    let code = if out.exit == 0 { 0 } else { 1 };
+    Ok((to_json(&out), code))
+}
+
+async fn put(a: &Args) -> Out {
+    a.only(&["mode"])?;
+    let [_, local, dest] = a.pos.as_slice() else {
+        bail!("usage: cel sandbox put <id> <local-file> <sandbox-path>");
+    };
+    let mode = u32::from_str_radix(a.one("mode").unwrap_or("0644"), 8)
+        .map_err(|_| Error::new("--mode is octal"))?;
+    let (r, p, pid) = open(a.id()?)?;
+    admit(&r)?;
+    let data = std::fs::read(local).map_err(|e| Error(format!("{local}: {e}")))?;
+    p.put(&pid, dest, &data, mode).await?;
+    ok(json!({ "id": r.id, "path": dest, "bytes": data.len() }))
+}
+
+async fn get(a: &Args) -> Out {
+    a.only(&[])?;
+    let [_, src, local] = a.pos.as_slice() else {
+        bail!("usage: cel sandbox get <id> <sandbox-path> <local-file>");
+    };
+    let (r, p, pid) = open(a.id()?)?;
+    let data = p.get(&pid, src, GET_MAX).await?;
+    std::fs::write(local, &data).map_err(|e| Error(format!("{local}: {e}")))?;
+    ok(json!({ "id": r.id, "path": src, "file": local, "bytes": data.len() }))
+}
+
+async fn stop_resume(a: &Args, stop: bool) -> Out {
+    a.only(&[])?;
+    let (r, p, pid) = open(a.id()?)?;
+    let st = if stop {
+        if r.state != State::Running {
+            bail!("sandbox {} is {}", r.id, r.state.as_str());
+        }
+        p.stop(&pid).await?;
+        State::Stopped
+    } else {
+        if r.state != State::Stopped {
+            bail!("sandbox {} is {}", r.id, r.state.as_str());
+        }
+        if r.caps.max_usd > 0.0 && ledger::spent(&r.id)? >= r.caps.max_usd {
+            bail!("sandbox {} is at its cap and stays stopped", r.id);
+        }
+        p.resume(&pid).await?;
+        State::Running
+    };
+    let r = receipt::update(&r.id, |x| {
+        x.state = st;
+        x.last_active_at = util::now();
+        Ok(())
+    })?;
+    ok(to_json(&r))
+}
+
+/// Asks the reaper; it is the only code that destroys a sandbox.
+async fn destroy(a: &Args) -> Out {
+    a.only(&[])?;
+    let id = a.id()?;
+    let rep = reaper::destroy_now(id).await?;
+    let r = receipt::load(id)?;
+    let code = if r.state == State::Destroyed { 0 } else { 1 };
+    Ok((
+        json!({ "receipt": to_json(&r), "reaper": to_json(&rep) }),
+        code,
+    ))
+}
+
+async fn cost(a: &Args) -> Out {
+    a.only(&[])?;
+    let (r, p, pid) = open(a.id()?)?;
+    let compute = if r.state.live() {
+        reaper::record_cost(&p, &r, &pid).await?
+    } else {
+        ledger::compute_spent(&r.id)?
+    };
+    ok(json!({
+        "id": r.id,
+        "compute_usd": compute,
+        "spent_usd": ledger::spent(&r.id)?,
+        "max_usd": r.caps.max_usd,
+        "month_to_date_usd": ledger::month_to_date(&util::month_of(util::now()))?,
+    }))
+}
+
+async fn reap(a: &Args) -> Out {
+    a.only(&["once", "owner"])?;
+    if !a.has("once") {
+        bail!("the reaper runs in the lifecycle unit; from the command line it is `reap --once`");
+    }
+    let rep = reaper::pass(&reaper::Opts {
+        owner: a.one("owner").map(String::from),
+        only: None,
+    })
+    .await;
+    let code = if rep.errors.is_empty() { 0 } else { 1 };
+    Ok((to_json(&rep), code))
+}
+
+fn git_out(repo: &Path, args: &[&str]) -> Result<String> {
+    let o = std::process::Command::new("git")
+        .arg("-C")
+        .arg(repo)
+        .args(args)
+        .output()?;
+    if !o.status.success() {
+        bail!(
+            "git {}: {}",
+            args.join(" "),
+            String::from_utf8_lossy(&o.stderr).trim()
+        );
+    }
+    Ok(String::from_utf8_lossy(&o.stdout).trim().to_string())
+}
+
+/// A result path, relative to the job's checkout, safe to fetch and to name a
+/// local file after.
+fn result_name(p: &str) -> Result<String> {
+    if p.is_empty() || p.starts_with('/') || p.split('/').any(|c| c == ".." || c.is_empty()) {
+        bail!("--result must be a relative path inside the checkout: {p:?}");
+    }
+    Ok(p.replace('/', "__"))
+}
+
+fn inbox_send(to: &str, msg: &str) -> Result<()> {
+    let root = std::env::var_os("CEL_ROOT")
+        .ok_or_else(|| Error::new("CEL_ROOT is not set: run through bin/cel"))?;
+    let o = std::process::Command::new(PathBuf::from(root).join("bin/cel"))
+        .args(["inbox", "send", to, msg, "--from", "cel-sandbox"])
+        .output()?;
+    if !o.status.success() {
+        bail!(
+            "cel inbox send {to}: {}",
+            String::from_utf8_lossy(&o.stderr).trim()
+        );
+    }
+    Ok(())
+}
+
+/// Runs one job in a fresh sandbox: create, put a git bundle of the commit,
+/// check it out, run the command, get the result files back, send the result
+/// to the requester, then have the reaper destroy the sandbox - whatever
+/// happened in between.
+async fn dispatch(a: &Args) -> Out {
+    a.only(&[
+        "provider",
+        "repo",
+        "to",
+        "cmd",
+        "ref",
+        "result",
+        "owner",
+        "workspace",
+        "timeout",
+        "ttl",
+        "max-usd",
+        "image",
+    ])?;
+    let repo = PathBuf::from(a.need("repo")?);
+    let to = a.need("to")?.to_string();
+    let cmd = a.need("cmd")?.to_string();
+    let git_ref = a.one("ref").unwrap_or("HEAD").to_string();
+    if git_ref.starts_with('-') {
+        bail!("--ref {git_ref:?} is not a ref");
+    }
+    let results: Vec<(String, String)> = a
+        .all("result")
+        .into_iter()
+        .map(|p| result_name(&p).map(|n| (p, n)))
+        .collect::<Result<_>>()?;
+    let timeout = Duration::from_secs(a.num("timeout", 1800)?);
+    let commit = git_out(
+        &repo,
+        &["rev-parse", "--verify", &format!("{git_ref}^{{commit}}")],
+    )?;
+    let tmp = std::env::temp_dir().join(format!(
+        "cel-dispatch-{}-{}.bundle",
+        std::process::id(),
+        util::random_hex(4)?
+    ));
+    git_out(
+        &repo,
+        &[
+            "bundle",
+            "create",
+            "-q",
+            tmp.to_str().unwrap_or_default(),
+            &git_ref,
+        ],
+    )?;
+    let bundle = std::fs::read(&tmp);
+    let _ = std::fs::remove_file(&tmp);
+    let bundle = bundle?;
+
+    let owner = a.one("owner").unwrap_or(&to).to_string();
+    let (r, p, _) = make(new_box(a, "job", &owner)?).await?;
+    let pid = r.provider_id.clone().unwrap_or_default();
+    let run = async {
+        admit(&r)?;
+        p.put(&pid, "/cel/in/job.bundle", &bundle, 0o644).await?;
+        let checkout = format!(
+            "git init -q work && git -C work fetch -q ../in/job.bundle {} && git -C work checkout -q --detach FETCH_HEAD",
+            sh_quote(&git_ref)
+        );
+        let co = p
+            .exec(&pid, &["sh".into(), "-c".into(), checkout], "/cel", crate::provider::deadline())
+            .await?;
+        if co.exit != 0 {
+            bail!("checkout in the sandbox failed: {}", co.stderr.trim());
+        }
+        admit(&r)?;
+        let out = p.exec(&pid, &["sh".into(), "-c".into(), cmd.clone()], "/cel/work", timeout).await?;
+        let dir = paths::results(&r.id);
+        std::fs::create_dir_all(&dir)?;
+        let mut files = Vec::new();
+        for (path, name) in &results {
+            match p.get(&pid, &format!("/cel/work/{path}"), RESULT_MAX).await {
+                Ok(b) => {
+                    let f = dir.join(name);
+                    std::fs::write(&f, b)?;
+                    files.push(json!({ "path": path, "file": f }));
+                }
+                Err(e) => files.push(json!({ "path": path, "missing": e.0 })),
+            }
+        }
+        Ok::<_, Error>((out, files))
+    }
+    .await;
+    // Destroyed whatever happened above; a failure here is for the reaper's next pass.
+    let rep = reaper::destroy_now(&r.id).await;
+
+    let (v, code, summary) = match run {
+        Ok((out, files)) => {
+            let last = out
+                .stdout
+                .lines()
+                .chain(out.stderr.lines())
+                .rfind(|l| !l.trim().is_empty())
+                .unwrap_or("");
+            let summary = format!(
+                "sandbox job {} {}: exit {} - `{cmd}` at {} on {}.{}{}",
+                r.id,
+                if out.exit == 0 { "passed" } else { "failed" },
+                out.exit,
+                &commit[..12.min(commit.len())],
+                r.provider,
+                if last.trim().is_empty() {
+                    String::new()
+                } else {
+                    format!(
+                        " Last line of its output (untrusted): {}",
+                        untrusted_line(last)
+                    )
+                },
+                if files.is_empty() {
+                    String::new()
+                } else {
+                    format!(" Results in {}", paths::results(&r.id).display())
+                }
+            );
+            let v = json!({ "id": r.id, "commit": commit, "exit": out.exit, "stdout": out.stdout,
+                            "stderr": out.stderr, "files": files, "summary": summary });
+            (v, if out.exit == 0 { 0 } else { 1 }, summary)
+        }
+        Err(e) => {
+            let summary = format!(
+                "sandbox job {} could not run `{cmd}` at {}: {e}",
+                r.id,
+                &commit[..12.min(commit.len())]
+            );
+            (
+                json!({ "id": r.id, "commit": commit, "error": e.0, "summary": summary }),
+                1,
+                summary,
+            )
+        }
+    };
+    let mut v = v;
+    match rep {
+        Ok(rep) => v["reaper"] = to_json(&rep),
+        Err(e) => v["reaper"] = json!({ "errors": [e.0] }),
+    }
+    if let Err(e) = inbox_send(&to, &summary) {
+        v["sent"] = json!(false);
+        eprintln!("cel sandbox dispatch: the result was not sent: {e}");
+        return Ok((v, 1));
+    }
+    v["sent"] = json!(true);
+    Ok((v, code))
+}
+
+async fn collect(a: &Args) -> Out {
+    a.only(&[
+        "repo",
+        "branch",
+        "base",
+        "allow",
+        "allow-mode",
+        "max-bytes",
+        "path",
+    ])?;
+    let allow = a.all("allow");
+    if allow.is_empty() {
+        bail!("--allow is required: name the paths this sandbox may change (for example --allow 'docs/**')");
+    }
+    let allow_modes = a.all("allow-mode");
+    if let Some(m) = allow_modes
+        .iter()
+        .find(|m| !matches!(m.as_str(), "symlink" | "gitlink" | "exec"))
+    {
+        bail!("--allow-mode is symlink, gitlink or exec, not {m:?}");
+    }
+    let max_bytes = a.num("max-bytes", 50u64 << 20)?;
+    let (r, p, pid) = open(a.id()?)?;
+    let src = a.one("path").unwrap_or("/cel/out/branch.bundle");
+    let data = p.get(&pid, src, max_bytes).await?;
+    let dir = paths::root().join("collect");
+    std::fs::create_dir_all(&dir)?;
+    let f = dir.join(format!("{}.bundle", r.id));
+    std::fs::write(&f, &data)?;
+    let rules = bundle::Rules {
+        branch: a.need("branch")?.to_string(),
+        base: a.need("base")?.to_string(),
+        allow,
+        allow_modes,
+        max_bytes,
+    };
+    let res = bundle::check(&f, Path::new(a.need("repo")?), &rules, &r.id);
+    let _ = std::fs::remove_file(&f);
+    ok(to_json(&res?))
+}
+
+/// The largest file `get` brings back, and the largest result file of a job.
+const GET_MAX: u64 = 1 << 30;
+const RESULT_MAX: u64 = 64 << 20;
+
+/// One line of a job's own output, made safe to mail: control characters
+/// dropped and cut to SUMMARY_LINE_MAX characters. It is the job's output,
+/// so the mail marks it as untrusted.
+const SUMMARY_LINE_MAX: usize = 200;
+fn untrusted_line(l: &str) -> String {
+    let clean: String = l.chars().filter(|c| !c.is_control()).collect();
+    let mut cut: String = clean.chars().take(SUMMARY_LINE_MAX).collect();
+    if clean.chars().count() > SUMMARY_LINE_MAX {
+        cut.push('…');
+    }
+    cut
+}
+
+/// `s` as one single-quoted shell word.
+fn sh_quote(s: &str) -> String {
+    format!("'{}'", s.replace('\'', r"'\''"))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn s(v: &[&str]) -> Vec<String> {
+        v.iter().map(|x| x.to_string()).collect()
+    }
+
+    #[test]
+    fn parses_flags_positionals_and_rest() {
+        let a = parse(&s(&[
+            "sbx-1",
+            "--timeout",
+            "5",
+            "--once",
+            "--",
+            "echo",
+            "--x",
+        ]))
+        .unwrap();
+        assert_eq!(a.pos, s(&["sbx-1"]));
+        assert_eq!(a.one("timeout"), Some("5"));
+        assert!(a.has("once"));
+        assert_eq!(a.rest, s(&["echo", "--x"]));
+        assert!(a.only(&["timeout"]).is_err());
+        assert!(parse(&s(&["--timeout"])).is_err());
+    }
+
+    #[test]
+    fn result_paths_stay_inside() {
+        assert_eq!(result_name("out/r.txt").unwrap(), "out__r.txt");
+        assert!(result_name("/etc/passwd").is_err());
+        assert!(result_name("../x").is_err());
+    }
+}

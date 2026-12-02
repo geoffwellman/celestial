@@ -196,6 +196,7 @@ _urt_no_cargo() { # -> a PATH and HOME under which no cargo can be found
 test_update_rt_without_cargo_updates_and_warns_while_nothing_is_ported() {
   _urt_fixture || { _urt_cleanup; return 1; }
   local keep_home="$HOME" keep_path="$PATH" out rc=0
+  RT_PORTED=() # the rule for a table with nothing in it
   _urt_no_cargo
   out="$(cmd_update 2>&1)" || rc=$?
   HOME="$keep_home" PATH="$keep_path"

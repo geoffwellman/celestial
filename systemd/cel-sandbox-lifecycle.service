@@ -1,0 +1,22 @@
+# THE SANDBOX LIFECYCLE UNIT (docs/sandboxes.md). Installed to
+# ~/.config/systemd/user/ by `cel setup` and `cel update`. It holds the
+# provider keys, from its own key file, and accepts no inbound connections.
+# It runs the reaper - the only code that destroys sandboxes; the relay tasks
+# join it later.
+[Unit]
+Description=celestial sandbox lifecycle (reaper; provider keys)
+After=network.target
+
+[Service]
+Type=notify
+NotifyAccess=main
+ExecStart=%h/.local/share/cel/bin/current/cel sandbox-lifecycle
+EnvironmentFile=%h/.local/share/cel/sandbox/keys/lifecycle.env
+Restart=always
+RestartSec=5
+WatchdogSec=60
+MemoryMax=256M
+NoNewPrivileges=yes
+
+[Install]
+WantedBy=default.target
