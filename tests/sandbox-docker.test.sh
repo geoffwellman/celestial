@@ -24,7 +24,14 @@ test_sandbox_docker_create_exec_put_get_dispatch_collect_and_destroy() {
     return 0
   fi
   rt_fixture_install || return 1
-  local T tag id out pid rc
+  local T tag id out pid rc old
+  # A run killed at its time limit cannot run its trap: its image is removed
+  # here by the next run, once the pid in its tag is gone.
+  for old in $(docker images --filter label=cel.test=true --format '{{.Repository}}:{{.Tag}}' 2>/dev/null); do
+    case "$old" in
+      cel-sandbox-base:test-*) kill -0 "$(printf '%s' "${old#*:test-}" | cut -d- -f1)" 2>/dev/null || _dk_cleanup "$old" ;;
+    esac
+  done
   T="$(mktemp -d)"
   tag="cel-sandbox-base:test-$$-$(date +%s)"
   trap "_dk_cleanup '$tag'; rm -rf '$T'" RETURN
