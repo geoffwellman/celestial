@@ -204,6 +204,68 @@ test_runtime_evidence_deaf_needs_an_old_process_and_no_watcher_child() (
   rm -rf "$RTE"
 )
 
+# The Rust watcher (R2): bin/cel `exec`s the runtime, so the hook's child is
+# `<rt_bin_dir>/cel inbox watch … --parent <pid>`, one process. It is the same
+# proof as the bash one, under the same exact parent, argv and cwd rules.
+test_runtime_evidence_rust_watcher_is_a_direct_native_watcher() (
+  _rte_setup; _rte_receipt
+  export XDG_DATA_HOME="$RTE/data"
+  local rust="$XDG_DATA_HOME/cel/bin/current/cel"
+  _rte_proc 411 410 778 "$rust" inbox watch --workspace widget --for widget-orch --parent 410
+  printf '411 ' > "$CEL_PROC_ROOT/410/task/410/children"
+  _rte_observe
+  assert_eq "$RUN_EVIDENCE_ARGV" rewritten
+  assert_eq "$RUN_EVIDENCE_INBOX" ok
+  printf '%s\0' "$rust" inbox watch --all-workspaces --parent 410 > "$CEL_PROC_ROOT/411/cmdline"
+  _rte_observe
+  assert_eq "$RUN_EVIDENCE_INBOX" ok
+  printf '%s\0' "$rust" inbox watch --parent 4100 > "$CEL_PROC_ROOT/411/cmdline"
+  _rte_observe
+  assert_eq "$RUN_EVIDENCE_INBOX" unknown
+  printf '%s\0' "$rust" inbox watch --parent 410 --parent 410 > "$CEL_PROC_ROOT/411/cmdline"
+  _rte_observe
+  assert_eq "$RUN_EVIDENCE_INBOX" unknown
+  # a runtime outside this user's bin dir, or a commit folder rather than current
+  printf '%s\0' /tmp/forged/cel/bin/current/cel inbox watch --parent 410 > "$CEL_PROC_ROOT/411/cmdline"
+  _rte_observe
+  assert_eq "$RUN_EVIDENCE_INBOX" unknown
+  printf '%s\0' "$XDG_DATA_HOME/cel/bin/0123abc/cel" inbox watch --parent 410 > "$CEL_PROC_ROOT/411/cmdline"
+  _rte_observe
+  assert_eq "$RUN_EVIDENCE_INBOX" unknown
+  printf '%s\0' "$rust" inbox watch --parent 410 > "$CEL_PROC_ROOT/411/cmdline"
+  printf 'PPid:\t409\n' > "$CEL_PROC_ROOT/411/status"
+  _rte_observe
+  assert_eq "$RUN_EVIDENCE_INBOX" unknown
+  printf 'PPid:\t410\n' > "$CEL_PROC_ROOT/411/status"
+  mkdir "$RTE/bundle"
+  rm "$CEL_PROC_ROOT/411/cwd"; ln -s "$RTE/bundle" "$CEL_PROC_ROOT/411/cwd"
+  _rte_observe
+  assert_eq "$RUN_EVIDENCE_INBOX" unknown
+  rm -rf "$RTE"
+)
+
+# Deaf matches the words `inbox watch` and `--parent <pid>` in a direct
+# child's argv, whatever argv[0] is: the Rust watcher hears, and so does any
+# watcher-shaped child of this pid; one following another pid, or none, does not.
+test_runtime_evidence_deaf_matches_inbox_watch_and_this_parent_whatever_argv0() (
+  _rte_setup
+  printf '100000.00 0.00\n' > "$CEL_PROC_ROOT/uptime"
+  _rte_proc 411 410 778 "$RTE/data/cel/bin/current/cel" inbox watch --for widget-orch --parent 410
+  printf '411 ' > "$CEL_PROC_ROOT/410/task/410/children"
+  ! run_evidence_deaf 410 || { echo "a Rust watcher child read deaf"; return 1; }
+  printf '%s\0' /somewhere/else/cel inbox watch --parent 410 > "$CEL_PROC_ROOT/411/cmdline"
+  ! run_evidence_deaf 410 || { echo "a watcher child with another argv[0] read deaf"; return 1; }
+  printf '%s\0' bash /old/root/bin/cel inbox watch --workspace widget --parent 410 > "$CEL_PROC_ROOT/411/cmdline"
+  ! run_evidence_deaf 410 || { echo "a bash watcher child read deaf"; return 1; }
+  printf '%s\0' "$RTE/data/cel/bin/current/cel" inbox watch --parent 999 > "$CEL_PROC_ROOT/411/cmdline"
+  run_evidence_deaf 410 || { echo "a watcher following another parent counted as hearing"; return 1; }
+  printf '%s\0' "$RTE/data/cel/bin/current/cel" inbox watch --for widget-orch > "$CEL_PROC_ROOT/411/cmdline"
+  run_evidence_deaf 410 || { echo "a watcher following no parent counted as hearing"; return 1; }
+  printf '%s\0' node build.mjs --parent 410 > "$CEL_PROC_ROOT/411/cmdline"
+  run_evidence_deaf 410 || { echo "a non-watcher child with --parent counted as hearing"; return 1; }
+  rm -rf "$RTE"
+)
+
 test_runtime_evidence_codex_is_observable_but_unsupported_runtime_is_unknown() (
   _rte_setup
   printf '%s\0' codex --model widget > "$CEL_PROC_ROOT/410/cmdline"

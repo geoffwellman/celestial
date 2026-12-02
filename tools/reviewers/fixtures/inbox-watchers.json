@@ -1,0 +1,115 @@
+{
+  "about": "Reviewer process trees for validatedProcessEvidence (retire.test.mjs). A process is [pid, ppid, pgrp, argv, exe?]; exe defaults to /usr/bin/<argv0 basename>. $ROOT is the launch root, $BIN the runtime bin base as argv names it (through a symlinked data dir), $REALBIN its real path, $COMMIT an installed commit, $WHO the reviewer, $JQ285/$JQPRE285 the listed jq programs. A case expects either the stable pids and watcher process groups, or a refusal.",
+  "cases": [
+    {
+      "name": "bash watcher with its tail, line-loop subshell and listed jq",
+      "tree": [[100, 1, 100, ["pi"]], [200, 100, 200, ["bash", "$ROOT/bin/cel", "inbox", "watch", "--parent", "100"]], [202, 200, 200, ["tail", "-n", "0", "-F", "-s", "5", "--pid=100", "/tmp/widget-inbox/widget.jsonl"]], [203, 200, 200, ["bash", "$ROOT/bin/cel", "inbox", "watch", "--parent", "100"]], [204, 200, 200, ["jq", "-nRr", "--unbuffered", "--arg", "who", "$WHO", "--arg", "dir", "/tmp/widget-inbox/", "$JQ285"]]],
+      "pids": [100, 200, 202, 203, 204], "groups": [200]
+    },
+    {
+      "name": "Rust watcher alone",
+      "tree": [[100, 1, 100, ["pi"]], [200, 100, 200, ["$BIN/current/cel", "inbox", "watch", "--for", "$WHO", "--workspace", "/tmp/widget-workspace", "--parent", "100"], "$REALBIN/$COMMIT/cel"]],
+      "pids": [100, 200], "groups": [200]
+    },
+    {
+      "name": "Rust watcher of every workspace, argv through the real data dir",
+      "tree": [[100, 1, 100, ["pi"]], [200, 100, 200, ["$REALBIN/current/cel", "inbox", "watch", "--all-workspaces", "--parent", "100"], "$REALBIN/$COMMIT/cel"]],
+      "pids": [100, 200], "groups": [200]
+    },
+    {
+      "name": "Rust watcher with a tail child",
+      "tree": [[100, 1, 100, ["pi"]], [200, 100, 200, ["$BIN/current/cel", "inbox", "watch", "--parent", "100"], "$REALBIN/$COMMIT/cel"], [202, 200, 200, ["tail", "-n", "0", "-F", "-s", "5", "--pid=100", "/tmp/widget-inbox/widget.jsonl"]]],
+      "refusal": "unknown_watcher_child"
+    },
+    {
+      "name": "Rust watcher with a listed jq child",
+      "tree": [[100, 1, 100, ["pi"]], [200, 100, 200, ["$BIN/current/cel", "inbox", "watch", "--parent", "100"], "$REALBIN/$COMMIT/cel"], [204, 200, 200, ["jq", "-nRr", "--unbuffered", "--arg", "who", "$WHO", "--arg", "dir", "/tmp/widget-inbox/", "$JQ285"]]],
+      "refusal": "unknown_watcher_child"
+    },
+    {
+      "name": "Rust watcher with a poll sleep child",
+      "tree": [[100, 1, 100, ["pi"]], [200, 100, 200, ["$BIN/current/cel", "inbox", "watch", "--parent", "100"], "$REALBIN/$COMMIT/cel"], [205, 200, 200, ["sleep", "5"]]],
+      "refusal": "unknown_watcher_child"
+    },
+    {
+      "name": "Rust watcher with a child carrying its own argv",
+      "tree": [[100, 1, 100, ["pi"]], [200, 100, 200, ["$BIN/current/cel", "inbox", "watch", "--parent", "100"], "$REALBIN/$COMMIT/cel"], [203, 200, 200, ["$BIN/current/cel", "inbox", "watch", "--parent", "100"], "$REALBIN/$COMMIT/cel"]],
+      "refusal": "unknown_watcher_child"
+    },
+    {
+      "name": "Rust watcher with a child that left its process group",
+      "tree": [[100, 1, 100, ["pi"]], [200, 100, 200, ["$BIN/current/cel", "inbox", "watch", "--parent", "100"], "$REALBIN/$COMMIT/cel"], [206, 200, 206, ["node", "build.mjs"]]],
+      "refusal": "unknown_watcher_child"
+    },
+    {
+      "name": "Rust watcher for another reader",
+      "tree": [[100, 1, 100, ["pi"]], [200, 100, 200, ["$BIN/current/cel", "inbox", "watch", "--for", "other-review", "--parent", "100"], "$REALBIN/$COMMIT/cel"]],
+      "refusal": "foreign_inbox_watcher"
+    },
+    {
+      "name": "Rust watcher following another parent",
+      "tree": [[100, 1, 100, ["pi"]], [200, 100, 200, ["$BIN/current/cel", "inbox", "watch", "--parent", "999"], "$REALBIN/$COMMIT/cel"]],
+      "refusal": "unbound_inbox_watcher"
+    },
+    {
+      "name": "Rust watcher following no parent",
+      "tree": [[100, 1, 100, ["pi"]], [200, 100, 200, ["$BIN/current/cel", "inbox", "watch", "--for", "$WHO", "--workspace", "/tmp/widget-workspace"], "$REALBIN/$COMMIT/cel"]],
+      "refusal": "unbound_inbox_watcher"
+    },
+    {
+      "name": "Rust watcher in the runtime's own process group",
+      "tree": [[100, 1, 100, ["pi"]], [200, 100, 100, ["$BIN/current/cel", "inbox", "watch", "--parent", "100"], "$REALBIN/$COMMIT/cel"]],
+      "refusal": "unbound_inbox_watcher"
+    },
+    {
+      "name": "Rust watcher with an unknown option",
+      "tree": [[100, 1, 100, ["pi"]], [200, 100, 200, ["$BIN/current/cel", "inbox", "watch", "--parent", "100", "--json"], "$REALBIN/$COMMIT/cel"]],
+      "refusal": "unknown_inbox_watcher"
+    },
+    {
+      "name": "a process named like the Rust watcher whose exe is another program",
+      "tree": [[100, 1, 100, ["pi"]], [200, 100, 200, ["$BIN/current/cel", "inbox", "watch", "--parent", "100"], "/usr/bin/python3"]],
+      "refusal": "active_or_unknown_descendant"
+    },
+    {
+      "name": "a process named like the Rust watcher whose exe is a cel outside the runtime bin base",
+      "tree": [[100, 1, 100, ["pi"]], [200, 100, 200, ["$BIN/current/cel", "inbox", "watch", "--parent", "100"], "/tmp/widget-forged/$COMMIT/cel"]],
+      "refusal": "active_or_unknown_descendant"
+    },
+    {
+      "name": "a Rust watcher whose installed runtime was removed",
+      "tree": [[100, 1, 100, ["pi"]], [200, 100, 200, ["$BIN/current/cel", "inbox", "watch", "--parent", "100"], "$REALBIN/$COMMIT/cel (deleted)"]],
+      "refusal": "active_or_unknown_descendant"
+    },
+    {
+      "name": "a runtime run by its commit path rather than the current link",
+      "tree": [[100, 1, 100, ["pi"]], [200, 100, 200, ["$BIN/$COMMIT/cel", "inbox", "watch", "--parent", "100"], "$REALBIN/$COMMIT/cel"]],
+      "refusal": "active_or_unknown_descendant"
+    },
+    {
+      "name": "a cel whose folder is not a commit",
+      "tree": [[100, 1, 100, ["pi"]], [200, 100, 200, ["$BIN/current/cel", "inbox", "watch", "--parent", "100"], "$REALBIN/latest/cel"]],
+      "refusal": "active_or_unknown_descendant"
+    },
+    {
+      "name": "mixed: a bash watcher on the #285 program beside a Rust watcher",
+      "tree": [[100, 1, 100, ["pi"]], [200, 100, 200, ["bash", "$ROOT/bin/cel", "inbox", "watch", "--parent", "100"]], [300, 100, 300, ["$BIN/current/cel", "inbox", "watch", "--for", "$WHO", "--parent", "100"], "$REALBIN/$COMMIT/cel"], [202, 200, 200, ["tail", "-n", "0", "-F", "-s", "5", "--pid=100", "/tmp/widget-inbox/widget.jsonl"]], [203, 200, 200, ["bash", "$ROOT/bin/cel", "inbox", "watch", "--parent", "100"]], [204, 200, 200, ["jq", "-nRr", "--unbuffered", "--arg", "who", "$WHO", "--arg", "dir", "/tmp/widget-inbox/", "$JQ285"]]],
+      "pids": [100, 200, 202, 203, 204, 300], "groups": [200, 300]
+    },
+    {
+      "name": "mixed: a bash watcher on the pre-#285 program polling with sleep, beside a Rust watcher",
+      "tree": [[100, 1, 100, ["pi"]], [200, 100, 200, ["bash", "$ROOT/bin/cel", "inbox", "watch", "--for", "$WHO", "--parent", "100"]], [300, 100, 300, ["$BIN/current/cel", "inbox", "watch", "--all-workspaces", "--parent", "100"], "$REALBIN/$COMMIT/cel"], [202, 200, 200, ["tail", "-n", "0", "-F", "/tmp/widget-inbox/widget.jsonl"]], [203, 200, 200, ["bash", "$ROOT/bin/cel", "inbox", "watch", "--for", "$WHO", "--parent", "100"]], [204, 200, 200, ["jq", "-nRr", "--unbuffered", "--arg", "who", "$WHO", "--arg", "dir", "/tmp/widget-inbox/", "$JQPRE285"]], [205, 200, 200, ["sleep", "5"]]],
+      "pids": [100, 200, 202, 203, 204, 300], "groups": [200, 300]
+    },
+    {
+      "name": "mixed: the Rust watcher has a child",
+      "tree": [[100, 1, 100, ["pi"]], [200, 100, 200, ["bash", "$ROOT/bin/cel", "inbox", "watch", "--parent", "100"]], [300, 100, 300, ["$BIN/current/cel", "inbox", "watch", "--parent", "100"], "$REALBIN/$COMMIT/cel"], [202, 200, 200, ["tail", "-n", "0", "-F", "-s", "5", "--pid=100", "/tmp/widget-inbox/widget.jsonl"]], [302, 300, 300, ["tail", "-n", "0", "-F", "-s", "5", "--pid=100", "/tmp/widget-inbox/widget.jsonl"]]],
+      "refusal": "unknown_watcher_child"
+    },
+    {
+      "name": "mixed: the bash watcher's jq runs an unlisted program",
+      "tree": [[100, 1, 100, ["pi"]], [200, 100, 200, ["bash", "$ROOT/bin/cel", "inbox", "watch", "--parent", "100"]], [300, 100, 300, ["$BIN/current/cel", "inbox", "watch", "--parent", "100"], "$REALBIN/$COMMIT/cel"], [204, 200, 200, ["jq", "-nRr", "--unbuffered", "--arg", "who", "$WHO", "--arg", "dir", "/tmp/widget-inbox/", "."]]],
+      "refusal": "unknown_watcher_child"
+    }
+  ]
+}

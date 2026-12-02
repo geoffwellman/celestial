@@ -287,20 +287,71 @@ test_doctor_ssh_alias_matches_regardless_of_case() {
 # counts watchers and samples the box's fork rate, and says so in red over a
 # bound.
 test_doctor_exec_load_is_quiet_green_under_the_bound() {
-  _doctor_watch_count() { printf 4; }
+  _doctor_watch_counts() { printf '4 1'; }
   _doctor_fork_rate() { printf 30; }
   local out; out="$(doctor_exec_load_line)"; local rc=$?
   assert_eq "$rc" "0"
   assert_contains "$out" "inbox watchers: 4"
   assert_contains "$out" "30/sec"
+  assert_contains "$out" "bash watchers still running: 1"
 }
 test_doctor_exec_load_is_red_over_the_bound() {
-  _doctor_watch_count() { printf 182; }
+  _doctor_watch_counts() { printf '182 0'; }
   _doctor_fork_rate() { printf 30; }
   assert_fails doctor_exec_load_line
-  _doctor_watch_count() { printf 4; }
+  _doctor_watch_counts() { printf '4 0'; }
   _doctor_fork_rate() { printf 600; }
   assert_fails doctor_exec_load_line
+}
+
+# ONE WATCHER PER PARENT, IN BOTH SHAPES. A fixture /proc (CEL_PROC_DIR, read
+# only under the suite): a bash watcher with its line-loop subshell, tail and
+# jq; a Rust watcher (one process) for another agent and, in the mixed
+# window, one for the bash watcher's agent too; a bash console watcher with
+# no --parent and its subshell; a Rust one with no --parent; a bash watcher
+# started through env; and processes that only mention the words.
+_doctor_watch_proc() { # <pid> <ppid> <comm> argv...
+  local d="$CEL_PROC_DIR/$1"
+  mkdir -p "$d"
+  printf '%s (%s) S %s %s 0 0\n' "$1" "$3" "$2" "$1" >"$d/stat"
+  printf '%s\0' "${@:4}" >"$d/cmdline"
+}
+_doctor_watch_fixture() {
+  T="$(mktemp -d)"
+  export CEL_PROC_DIR="$T/proc"
+  local root="$T/plane" rust="$T/data/cel/bin/current/cel"
+  _doctor_watch_proc 100 1 pi pi
+  _doctor_watch_proc 501 100 bash bash "$root/bin/cel" inbox watch --for a --parent 100
+  _doctor_watch_proc 502 501 bash bash "$root/bin/cel" inbox watch --for a --parent 100
+  _doctor_watch_proc 503 501 tail tail -n 0 -F -s 5 --pid=100 "$T/inbox/a.jsonl"
+  _doctor_watch_proc 504 501 jq jq -nRr --unbuffered --arg who a --arg dir "$T/inbox/" .
+  _doctor_watch_proc 200 1 omp omp
+  _doctor_watch_proc 601 200 cel "$rust" inbox watch --for b --workspace w --parent 200
+  _doctor_watch_proc 602 100 cel "$rust" inbox watch --for a --parent 100
+  _doctor_watch_proc 300 1 node node console.mjs
+  _doctor_watch_proc 701 300 bash bash "$root/bin/cel" inbox watch --for root --all-workspaces
+  _doctor_watch_proc 702 701 bash bash "$root/bin/cel" inbox watch --for root --all-workspaces
+  _doctor_watch_proc 801 400 cel "$rust" inbox watch --for root
+  _doctor_watch_proc 901 900 cel /usr/bin/env bash "$root/bin/cel" inbox watch --parent 900
+  _doctor_watch_proc 950 1 grep grep -c 'inbox watch' notes.txt
+  _doctor_watch_proc 951 1 vim vim inbox notes watch
+}
+test_doctor_counts_inbox_watchers_once_per_parent_in_both_shapes() {
+  _doctor_watch_fixture
+  # parents 100 (bash + Rust), 200 (Rust), 300 (bash console), 400 (Rust,
+  # no --parent), 900 (bash through env); bash at 100, 300 and 900
+  assert_eq "$(_doctor_watch_counts)" "5 3"
+  _doctor_fork_rate() { printf 30; }
+  local out; out="$(doctor_exec_load_line)"
+  assert_contains "$out" "inbox watchers: 5 (bound 60)"
+  assert_contains "$out" $'\nbash watchers still running: 3'
+  rm -rf "$T"
+}
+test_doctor_counts_no_bash_watchers_once_only_rust_ones_remain() {
+  _doctor_watch_fixture
+  rm -rf "$CEL_PROC_DIR"/{501,502,503,504,701,702,901}
+  assert_eq "$(_doctor_watch_counts)" "3 0"
+  rm -rf "$T"
 }
 # A sample length that is not a whole number of seconds is not a divisor: zero
 # and fractions fall back to the default sample instead of breaking doctor.

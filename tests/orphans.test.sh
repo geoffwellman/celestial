@@ -12,6 +12,8 @@
 # fixture then describes: the classification is fake, the kill is not.
 source "$CEL_ROOT/lib/common.sh"
 source "$CEL_ROOT/lib/orphans.sh"
+source "$CEL_ROOT/tests/lib/rt-fixture.sh"
+rt_fixture_install  # `cel inbox` is the Rust runtime (lib/rt.sh)
 
 # One fake process. `cwd` is a symlink like the kernel's, so a deleted
 # working directory is a dangling link exactly as it is on the box.
@@ -112,6 +114,46 @@ test_orphans_list_never_matches_what_still_has_an_owner() {
   assert_eq "$(_class_of "$rows" 4040)" ""   # claude bg-spare
   assert_eq "$(_class_of "$rows" 4041)" ""   # a box service
   assert_eq "$(_class_of "$rows" 4003)" ""   # the console itself
+  rm -rf "$T"
+}
+
+# BOTH WATCHER SHAPES (R2). The Rust watcher is one process, `<bin dir>/cel
+# inbox watch … --parent N`, named `cel`; the bash one is `bash …/bin/cel inbox
+# watch …` with a pipeline. Either is an orphan once its parent is gone:
+# reparented to init, or to a subreaper (systemd --user) whose pid is not 1
+# while the --parent it follows no longer exists. A live --parent, a live
+# console, or a bash watcher's own pipeline element is never one.
+test_orphans_list_finds_a_rust_watcher_whose_parent_is_gone() {
+  _orphans_fixture
+  local rust="$T/data/cel/bin/current/cel"
+  # the box's subreaper, and the agents: 4103 alive, 4199 and 4198 gone
+  _proc_add "$P" 4100 1 systemd 9000 / /usr/lib/systemd/systemd --user
+  _proc_add "$P" 4103 4100 pi 90000 "$T" pi
+  # Rust: reparented to init; to the subreaper; under its live agent;
+  # under the subreaper but following an agent that still runs
+  _proc_add "$P" 4101 1 cel 3000 "$T" "$rust" inbox watch --for root --parent 4199
+  _proc_add "$P" 4102 4100 cel 3000 "$T" "$rust" inbox watch --for widget-orch --workspace alpha --parent 4198
+  _proc_add "$P" 4104 4103 cel 3000 "$T" "$rust" inbox watch --for widget-orch --parent 4103
+  _proc_add "$P" 4105 4100 cel 3000 "$T" "$rust" inbox watch --for widget-orch --parent 4103
+  # bash beside it: under the subreaper with its agent gone, and its line-loop
+  # subshell, which is the watcher's element rather than a second orphan
+  _proc_add "$P" 4110 4100 bash 8000 "$T" bash "$T/root/bin/cel" inbox watch --for root --parent 4198
+  _proc_add "$P" 4111 4110 bash 8000 "$T" bash "$T/root/bin/cel" inbox watch --for root --parent 4198
+  # a console watcher with no --parent under the subreaper: not provably unowned
+  _proc_add "$P" 4112 4100 cel 3000 "$T" "$rust" inbox watch --for root --all-workspaces
+  # and something else under the subreaper that names a gone --parent
+  _proc_add "$P" 4113 4100 node 9000 "$T" node build.mjs --parent 4198
+  local rows; rows="$(orphans_list)"
+  assert_eq "$(_class_of "$rows" 4101)" "watcher"
+  assert_eq "$(_class_of "$rows" 4102)" "watcher"
+  assert_eq "$(_class_of "$rows" 4110)" "watcher"
+  assert_eq "$(_class_of "$rows" 4104)" ""   # its agent is alive
+  assert_eq "$(_class_of "$rows" 4105)" ""   # the agent it follows is alive
+  assert_eq "$(_class_of "$rows" 4111)" ""   # an element of watcher 4110
+  assert_eq "$(_class_of "$rows" 4112)" ""   # no --parent, parent not init
+  assert_eq "$(_class_of "$rows" 4113)" ""   # not a watcher
+  assert_eq "$(_class_of "$rows" 4100)" ""   # the subreaper itself
+  assert_eq "$(_class_of "$rows" 4001)" "watcher"   # the bash one, unchanged
   rm -rf "$T"
 }
 
@@ -291,76 +333,23 @@ test_inbox_watch_exits_when_its_parent_is_gone() {
   return 1
 }
 
-# NO ELEMENT OF A WATCHER MAY DIE AND LEAVE THE REST UNWATCHED. The parent
-# used to be followed by a subshell forking `sleep` every five seconds; one
-# transient fork failure killed it silently, the rest of the watcher lived on
-# with nothing following the agent, and when the agent died the watcher was
-# reparented to init - the "reaped 1 orphan (1 watcher), 3 MB" the steward
-# kept posting. So each element of a live watcher is killed in turn, then the
-# parent, and every process the watcher had must be gone - with a tail that
-# follows the parent itself (`--pid`), and with one that cannot.
-_inbox_watch_element_death() { # [dir to put first on PATH]
-  local T2; T2="$(mktemp -d)"
-  local k=0 parent w i kids victim desc tree pid left path="${1:+$1:}$PATH"
-  local -a elements
-  while :; do
-    sleep 60 & parent=$!
-    PATH="$path" CEL_INBOX_DIR="$T2" XDG_RUNTIME_DIR="$T2" CEL_WATCH_PARENT_POLL=1 \
-      "$CEL_ROOT/bin/cel" inbox watch --for root --workspace alpha --parent "$parent" >/dev/null 2>&1 &
-    w=$!
-    i=0
-    while [ "$i" -lt 50 ]; do
-      kids="$(cat "/proc/$w/task/$w/children" 2>/dev/null || true)"
-      read -r -a elements <<<"$kids"
-      [ "${#elements[@]}" -ge 3 ] && break
-      sleep 0.1; i=$((i + 1))
-    done
-    if [ "${#elements[@]}" -lt 3 ]; then
-      echo "the watcher never came up (children: ${elements[*]:-none})"
-      kill -TERM "$w" "$parent" 2>/dev/null || true; rm -rf "$T2"; return 1
-    fi
-    if [ "$k" -ge "${#elements[@]}" ]; then
-      kill -TERM "$w" "$parent" 2>/dev/null || true; rm -rf "$T2"; return 0
-    fi
-    sleep 0.3
-    tree="$w"
-    for pid in $(cat "/proc/$w/task/$w/children" 2>/dev/null); do
-      tree="$tree $pid $(cat "/proc/$pid/task/$pid/children" 2>/dev/null || true)"
-    done
-    victim="${elements[$k]}"
-    desc="$(tr '\0' ' ' <"/proc/$victim/cmdline" 2>/dev/null || true)"
-    kill -KILL "$victim" 2>/dev/null || true
-    sleep 0.3
-    kill "$parent" 2>/dev/null || true
-    i=0; left="$tree"
-    while [ "$i" -lt 40 ]; do
-      left=""
-      for pid in $tree; do kill -0 "$pid" 2>/dev/null && left="$left $pid"; done
-      [ -z "$left" ] && break
-      sleep 0.2; i=$((i + 1))
-    done
-    if [ -n "$left" ]; then
-      echo "element $k of the watcher ($desc) died first, and the watcher outlived its parent:$left"
-      # shellcheck disable=SC2086
-      kill -KILL $left 2>/dev/null || true; rm -rf "$T2"; return 1
-    fi
-    k=$((k + 1))
-  done
-}
-test_inbox_watch_goes_with_its_parent_whichever_element_died_first() {
-  _inbox_watch_element_death
-}
-# BusyBox's tail has no --pid: the watch finds that out and follows the
-# parent from its own shell, which is no side process either.
-test_inbox_watch_goes_with_its_parent_when_tail_cannot_follow_a_pid() {
-  local bin; bin="$(mktemp -d)"
-  printf '#!/bin/sh\nfor a in "$@"; do case "$a" in --pid*) echo "tail: unrecognized option $a" >&2; exit 1 ;; esac; done\nexec %s "$@"\n' \
-    "$(command -v tail)" > "$bin/tail"
-  chmod +x "$bin/tail"
-  local rc=0
-  _inbox_watch_element_death "$bin" || rc=$?
-  rm -rf "$bin"
-  return "$rc"
+# NO ELEMENT OF A WATCHER MAY DIE AND LEAVE THE REST UNWATCHED. The bash
+# watcher was a tail, a jq and a line loop, and each had to go with the
+# parent. The Rust watcher has no elements: it is one process, with no
+# child, that follows the parent through a pidfd.
+test_inbox_watch_is_one_process_with_no_child_and_goes_with_its_parent() {
+  local T2 parent w i; T2="$(mktemp -d)"
+  sleep 60 & parent=$!
+  CEL_INBOX_DIR="$T2" XDG_RUNTIME_DIR="$T2" \
+    "$CEL_ROOT/bin/cel" inbox watch --for root --workspace alpha --parent "$parent" >/dev/null 2>&1 &
+  w=$!
+  sleep 1
+  kill -0 "$w" 2>/dev/null || { echo "the watcher did not start"; kill "$parent"; rm -rf "$T2"; return 1; }
+  assert_eq "$(cat "/proc/$w/task/$w/children" 2>/dev/null | tr -d ' ')" "" || { kill "$w" "$parent"; rm -rf "$T2"; return 1; }
+  kill "$parent"; wait "$parent" 2>/dev/null || true
+  for i in $(seq 20); do kill -0 "$w" 2>/dev/null || break; sleep 0.1; done
+  ! kill -0 "$w" 2>/dev/null || { echo "the watcher outlived its parent"; kill -KILL "$w"; rm -rf "$T2"; return 1; }
+  rm -rf "$T2"
 }
 
 # --- box services are protected by IDENTITY, not by a hopeful substring ----

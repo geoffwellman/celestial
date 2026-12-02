@@ -364,41 +364,66 @@ const PRE_285_WATCH_JQ = String.raw`
       select(.m | type == "object") | .ws as $ws | .m
       | select(.kind != "resolution") | select(.to == $who or .to == "all")
       | [("w:" + $ws), .kind, .from, ((.message // "") | tostring | gsub("\n"; " "))] | @tsv)`;
-const repoRoot = path.resolve(path.dirname(new URL(import.meta.url).pathname), '../..');
-const currentWatchJq = () => {
-  const match = fs.readFileSync(path.join(repoRoot, 'lib/inbox.sh'), 'utf8').match(/^_INBOX_WATCH_JQ='([^']*)'$/m);
-  assert.ok(match, 'lib/inbox.sh defines _INBOX_WATCH_JQ');
-  return match[1];
-};
+// The #285 program (main from #285 until R2 deleted the bash watcher), copied
+// byte for byte from lib/inbox.sh `_INBOX_WATCH_JQ` before it was deleted.
+const WATCH_JQ_285 = fs.readFileSync(new URL('./fixtures/inbox-watch-jq-285.txt', import.meta.url), 'utf8');
 
 test('a watcher still running an earlier release jq program is recognised; a modified program is not', () => {
-  const launch = fs.mkdtempSync(path.join(os.tmpdir(), 'widget-launch-'));
-  try {
-    fs.mkdirSync(path.join(launch, 'lib'));
-    fs.copyFileSync(path.join(repoRoot, 'lib/inbox.sh'), path.join(launch, 'lib/inbox.sh'));
-    const r = { name: 'widget-pr-7-review', workspace: '/tmp/widget-workspace' };
-    const env = { CEL_REX_RECORD: '/tmp/widget-state/widget-pr-7-review.json', CEL_ROOT: launch, CEL_AGENT_NAME: r.name, CEL_ROLE: 'reviewer', CEL_WORKSPACE: r.workspace };
-    const proc = (pid, ppid, pgrp, argv) => ({ pid, ppid, pgrp, start: String(1000 + pid), comm: path.basename(argv[0]), cwd, exe: `/usr/bin/${path.basename(argv[0])}`, argv, env });
-    const watcherArgs = ['bash', `${launch}/bin/cel`, 'inbox', 'watch', '--parent', '100'];
-    const jq = program => proc(204, 200, 200, ['jq', '-nRr', '--unbuffered', '--arg', 'who', r.name, '--arg', 'dir', '/tmp/widget-inbox/', program]);
-    const tree = program => [proc(100, 1, 100, ['pi']), proc(200, 100, 200, watcherArgs), proc(202, 200, 200, ['tail', '-n', '0', '-F', '-s', '5', '--pid=100', '/tmp/widget-inbox.jsonl']), proc(203, 200, 200, watcherArgs), jq(program)];
-    assert.notEqual(currentWatchJq(), PRE_285_WATCH_JQ);
-    for (const program of [currentWatchJq(), PRE_285_WATCH_JQ]) {
-      assert.deepEqual(validatedProcessEvidence(tree(program), r, [], launch).processes.map(p => p.pid), [100, 200, 202, 203, 204]);
-    }
-    for (const modified of [PRE_285_WATCH_JQ.replace('.kind != "resolution"', '.kind != "status"'), `${PRE_285_WATCH_JQ} `, PRE_285_WATCH_JQ.slice(1), `${currentWatchJq()}\n`, '.']) {
-      refusal(() => validatedProcessEvidence(tree(modified), r, [], launch), 'unknown_watcher_child', 'protected');
-    }
-  } finally { fs.rmSync(launch, { recursive: true, force: true }); }
+  const launch = '/tmp/widget-launch';
+  const r = { name: 'widget-pr-7-review', workspace: '/tmp/widget-workspace' };
+  const env = { CEL_REX_RECORD: '/tmp/widget-state/widget-pr-7-review.json', CEL_ROOT: launch, CEL_AGENT_NAME: r.name, CEL_ROLE: 'reviewer', CEL_WORKSPACE: r.workspace };
+  const proc = (pid, ppid, pgrp, argv) => ({ pid, ppid, pgrp, start: String(1000 + pid), comm: path.basename(argv[0]), cwd, exe: `/usr/bin/${path.basename(argv[0])}`, argv, env });
+  const watcherArgs = ['bash', `${launch}/bin/cel`, 'inbox', 'watch', '--parent', '100'];
+  const jq = program => proc(204, 200, 200, ['jq', '-nRr', '--unbuffered', '--arg', 'who', r.name, '--arg', 'dir', '/tmp/widget-inbox/', program]);
+  const tree = program => [proc(100, 1, 100, ['pi']), proc(200, 100, 200, watcherArgs), proc(202, 200, 200, ['tail', '-n', '0', '-F', '-s', '5', '--pid=100', '/tmp/widget-inbox.jsonl']), proc(203, 200, 200, watcherArgs), jq(program)];
+  assert.notEqual(WATCH_JQ_285, PRE_285_WATCH_JQ);
+  for (const program of [WATCH_JQ_285, PRE_285_WATCH_JQ]) {
+    assert.deepEqual(validatedProcessEvidence(tree(program), r, [], launch).processes.map(p => p.pid), [100, 200, 202, 203, 204]);
+  }
+  for (const modified of [PRE_285_WATCH_JQ.replace('.kind != "resolution"', '.kind != "status"'), `${PRE_285_WATCH_JQ} `, PRE_285_WATCH_JQ.slice(1), `${WATCH_JQ_285}\n`, '.']) {
+    refusal(() => validatedProcessEvidence(tree(modified), r, [], launch), 'unknown_watcher_child', 'protected');
+  }
 });
 
-test('every inbox watch program is listed by hash: the one lib/inbox.sh runs now and the pre-#285 one', () => {
+test('every inbox watch program is listed by hash, and the jq child is recognised by that list alone', () => {
   const hash = text => createHash('sha256').update(text).digest('hex');
-  // Changing _INBOX_WATCH_JQ fails here until the new program's hash is added
-  // to inbox-watch-programs.mjs (beside the old one, which stays).
-  assert.ok(INBOX_WATCH_PROGRAMS.has(hash(currentWatchJq())), `add ${hash(currentWatchJq())} (lib/inbox.sh _INBOX_WATCH_JQ) to tools/reviewers/inbox-watch-programs.mjs`);
+  assert.ok(INBOX_WATCH_PROGRAMS.has(hash(WATCH_JQ_285)), 'the #285 program (fixtures/inbox-watch-jq-285.txt)');
   assert.ok(INBOX_WATCH_PROGRAMS.has(hash(PRE_285_WATCH_JQ)));
   for (const entry of INBOX_WATCH_PROGRAMS) assert.match(entry, /^[0-9a-f]{64}$/);
+  // lib/inbox.sh's _INBOX_WATCH_JQ is gone: nothing reads a program from it.
+  for (const file of ['./retire.mjs', './inbox-watch-programs.mjs']) {
+    const source = fs.readFileSync(new URL(file, import.meta.url), 'utf8');
+    assert.equal(/readFileSync\([^)]*lib\/inbox\.sh/.test(source), false, file);
+  }
+});
+
+// Both watcher shapes, alone and mixed (fixtures/inbox-watchers.json): bash
+// with its listed children, and the Rust watcher, one process with none.
+test('a bash watcher with its listed children and a Rust watcher with none are owned, alone or mixed; a Rust watcher with any child is not', () => {
+  const base = fs.mkdtempSync(path.join(os.tmpdir(), 'widget-watchers-'));
+  try {
+    const commit = 'c'.repeat(40);
+    fs.mkdirSync(path.join(base, 'data', 'cel', 'bin', commit), { recursive: true });
+    fs.symlinkSync(path.join(base, 'data'), path.join(base, 'data-link'));
+    const bin = path.join(base, 'data-link', 'cel', 'bin'), realBin = fs.realpathSync(path.join(base, 'data', 'cel', 'bin'));
+    const launch = '/tmp/widget-launch', r = { name: 'widget-pr-7-review', workspace: '/tmp/widget-workspace' };
+    const env = { CEL_REX_RECORD: '/tmp/widget-state/widget-pr-7-review.json', CEL_ROOT: launch, CEL_AGENT_NAME: r.name, CEL_ROLE: 'reviewer', CEL_WORKSPACE: r.workspace };
+    const values = { $REALBIN: realBin, $BIN: bin, $ROOT: launch, $COMMIT: commit, $WHO: r.name, $JQPRE285: PRE_285_WATCH_JQ, $JQ285: WATCH_JQ_285 };
+    const fill = text => text.replace(/\$(?:REALBIN|BIN|ROOT|COMMIT|WHO|JQPRE285|JQ285)/g, key => values[key]);
+    const proc = ([pid, ppid, pgrp, argv, exe]) => {
+      const filled = argv.map(fill);
+      return { pid, ppid, pgrp, start: String(1000 + pid), comm: path.basename(filled[0]), cwd, exe: exe ? fill(exe) : `/usr/bin/${path.basename(filled[0])}`, argv: filled, env };
+    };
+    const { cases } = JSON.parse(fs.readFileSync(new URL('./fixtures/inbox-watchers.json', import.meta.url), 'utf8'));
+    assert.ok(cases.some(c => c.name.startsWith('mixed')) && cases.some(c => c.name.startsWith('Rust')));
+    for (const c of cases) {
+      const tree = c.tree.map(proc);
+      if (c.refusal) { assert.throws(() => validatedProcessEvidence(tree, r, [], launch), e => e.message === c.refusal && e.status === 'protected', c.name); continue; }
+      const evidence = validatedProcessEvidence(tree, r, [], launch);
+      assert.deepEqual(evidence.processes.map(p => p.pid), c.pids, c.name);
+      assert.deepEqual(evidence.watcherGroups.map(g => g.pgrp), c.groups, c.name);
+    }
+  } finally { fs.rmSync(base, { recursive: true, force: true }); }
 });
 
 test('Rex UI revisions and clients do not substitute for exact terminal topology', () => {

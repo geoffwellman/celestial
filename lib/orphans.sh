@@ -158,6 +158,36 @@ _orphans_service_tree() { # <pid-ppid map> -> pid per line
   return 0
 }
 
+# A WATCHER WHOSE --parent IS GONE. `cel inbox watch … --parent N` exits with
+# N, in either shape (docs/mailbox-contract.md, "Process shapes"): bash,
+# `bash <root>/bin/cel inbox watch …` with its pipeline, or Rust,
+# `<bin dir>/cel inbox watch …`, one process. One still running after N went
+# is unowned wherever it was reparented: init, or a subreaper (systemd --user)
+# whose pid is not 1. N is gone only when no /proc/N exists - a reused pid
+# keeps the watcher. A bash watcher's pipeline subshells carry its argv under
+# it, so a process whose parent is itself a watcher is that watcher's element,
+# never an orphan of its own.
+_orphans_watch_parent() { # <cmdline file> -> 0 when its argv is `… inbox watch … --parent N`; N in _ORPHANS_WATCH_PARENT
+  local -a a=()
+  local i w=-1
+  _ORPHANS_WATCH_PARENT=""
+  { mapfile -d '' -t a <"$1"; } 2>/dev/null || return 1
+  for ((i=0; i+1<${#a[@]}; i++)); do
+    if [ "$w" -lt 0 ]; then
+      [ "${a[$i]}" = inbox ] && [ "${a[$((i+1))]}" = watch ] && w=$((i+1))
+    elif [ "${a[$i]}" = --parent ] && [[ "${a[$((i+1))]}" =~ ^[1-9][0-9]*$ ]]; then
+      _ORPHANS_WATCH_PARENT="${a[$((i+1))]}"
+    fi
+  done
+  [ -n "$_ORPHANS_WATCH_PARENT" ]
+}
+_orphans_watcher_unparented() { # <proc> <pid> <name> <ppid>
+  case "$3" in cel|bash) ;; *) return 1 ;; esac
+  _orphans_watch_parent "$1/$2/cmdline" || return 1
+  [ ! -e "$1/$_ORPHANS_WATCH_PARENT" ] || return 1
+  ! _orphans_watch_parent "$1/$4/cmdline"
+}
+
 # One row per orphan: class, pid, rss in kB, age in seconds, cwd, args.
 #
 # The age comes from the mtime of /proc/<pid>, which the kernel sets to the
@@ -217,7 +247,8 @@ orphans_list() { # -> class<TAB>pid<TAB>rss_kb<TAB>age_s<TAB>cwd<TAB>args
   local args part
   for pid in "${order[@]}"; do
     [ "${st_uid[$pid]}" = "$me" ] || continue
-    [ "${st_ppid[$pid]}" = 1 ] || continue
+    [ "${st_ppid[$pid]}" = 1 ] \
+      || _orphans_watcher_unparented "$proc" "$pid" "${st_name[$pid]}" "${st_ppid[$pid]}" || continue
     [ "$pid" = "$$" ] && continue
     case "$services" in *$'\n'"$pid"$'\n'*) continue ;; esac
     if [ -n "${perm_pids[$pid]:-}" ] && [ "$(_serve_pid_start_in "$proc" "$pid")" = "${perm_pids[$pid]}" ]; then continue; fi
@@ -257,7 +288,8 @@ orphans_list() { # -> class<TAB>pid<TAB>rss_kb<TAB>age_s<TAB>cwd<TAB>args
     _cel_hermes_desktop_server "${link_of[$d/exe]:-}" "$d/cmdline" && continue
 
     local class=""
-    # a. the watcher a console armed and never killed.
+    # a. the watcher a console armed and never killed, or one whose --parent
+    # is gone: bash (`bash …/bin/cel inbox watch`) or Rust (`…/cel inbox watch`).
     case "$args" in
       *cel*" watch"*|*cel*" watch") class=watcher ;;
     esac
