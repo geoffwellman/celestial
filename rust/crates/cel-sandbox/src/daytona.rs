@@ -24,8 +24,9 @@
 //! provider deadline, `CEL_SANDBOX_DEADLINE_SECS`) and a retry budget
 //! (`CEL_SANDBOX_DAYTONA_RETRIES`, default 3): a 429, 500, 502, 503 or 504, or a
 //! connection that never opened, is tried again with back-off while time is
-//! left - except a process start, which is retried only when it surely did not
-//! run (no connection, 429, 503), so a command never runs twice.
+//! left - except a process start, which is retried only when curl never
+//! connected: Daytona does not document that a 429 or 503 there means the
+//! command did not run, so a command never runs twice.
 //!
 //! Each sandbox is labelled `cel.sandbox` (the receipt id), `cel.owner`,
 //! `cel.workspace` and `cel.managed=celestial`, made persistent (so it can
@@ -62,6 +63,21 @@ const LOG_PAGES_MAX: usize = 10_000;
 /// Any other answer is refused past this size.
 const JSON_MAX: usize = 8 << 20;
 const RETRYABLE: &[u16] = &[429, 500, 502, 503, 504];
+/// The only environment the curl child gets: where programs, certificates
+/// and the box's own outbound proxy are. No credential is among them.
+const CURL_ENV: &[&str] = &[
+    "PATH",
+    "LANG",
+    "LC_ALL",
+    "TMPDIR",
+    "SSL_CERT_FILE",
+    "SSL_CERT_DIR",
+    "CURL_CA_BUNDLE",
+    "HTTPS_PROXY",
+    "https_proxy",
+    "NO_PROXY",
+    "no_proxy",
+];
 
 /// The API key; never printed (it has no Display, and Debug hides it).
 struct Key(String);
@@ -179,7 +195,8 @@ enum Once {
 enum Retry {
     /// Idempotent: any retryable answer or failure is tried again.
     Safe,
-    /// Not idempotent: only what surely did not run (no connection, 429, 503).
+    /// Not idempotent: only a request that never left (curl could not resolve
+    /// or connect).
     Unsent,
 }
 
@@ -293,6 +310,8 @@ impl Daytona {
             std::env::var("CEL_SANDBOX_CURL").unwrap_or_else(|_| "curl".into()),
         );
         c.args([
+            // No ~/.curlrc: what curl does is this argv and nothing else.
+            "--disable",
             "--silent",
             "--show-error",
             "--globoff",
@@ -331,6 +350,14 @@ impl Daytona {
             .stdout(Stdio::piped())
             .stderr(Stdio::piped())
             .kill_on_drop(true);
+        // Nothing of this process's environment but what curl needs: no
+        // credential (the Daytona key included) reaches the child.
+        c.env_clear();
+        for k in CURL_ENV {
+            if let Some(v) = std::env::var_os(k) {
+                c.env(k, v);
+            }
+        }
         let mut ch = match c.spawn() {
             Ok(ch) => ch,
             Err(e) => return Once::Failed(format!("cannot run curl: {e}")),
@@ -424,7 +451,7 @@ impl Daytona {
                 .await;
             let (again, hint, why) = match r {
                 Once::Answer(st, b) if RETRYABLE.contains(&st) => {
-                    let ok = retry == Retry::Safe || matches!(st, 429 | 503);
+                    let ok = retry == Retry::Safe;
                     let hint = serde_json::from_slice::<Value>(&b)
                         .ok()
                         .and_then(|v| v["retry_after_seconds"].as_u64())
@@ -724,7 +751,14 @@ impl Daytona {
     /// each run's last figure is banked when a new run is seen.
     fn meter(&self, pid: &str, v: &Value, now: u64) -> Result<f64> {
         let rate = usd_per_sec(v);
-        let started = v["started_at"].as_str().unwrap_or("").to_string();
+        // The latest run's start; one Daytona does not give (or garbles) is
+        // taken as the sandbox's creation, never as no time at all.
+        let started = [&v["started_at"], &v["created_at"]]
+            .iter()
+            .filter_map(|x| x.as_str())
+            .find(|x| util::rfc3339(x).is_some())
+            .unwrap_or("")
+            .to_string();
         let run_usd = match util::rfc3339(&started) {
             None => 0.0,
             Some(s) => {
@@ -1156,6 +1190,27 @@ mod tests {
         assert!(
             (h - (2.0 * CORE_USD_H + 4.0 * MEM_GIB_USD_H + 10.0 * DISK_GIB_USD_H)).abs() < 1e-12
         );
+    }
+
+    #[test]
+    fn a_run_without_a_readable_start_is_priced_from_creation_not_zero() {
+        let _g = ENV.lock().unwrap_or_else(|e| e.into_inner());
+        let d = tmp_home();
+        let dt = Daytona {
+            api: API_URL.into(),
+            key: Key("k".into()),
+            cores: 1.0,
+            memory_mib: 1024,
+            image: None,
+            region: None,
+        };
+        let mut v = json!({"cores_max": 1.0, "memory_max_mib": 1024, "status": "running"});
+        let rate = usd_per_sec(&v);
+        v["started_at"] = json!("string");
+        v["created_at"] = json!("2026-12-01T00:00:00Z");
+        let t0 = 1_796_083_200;
+        assert!((dt.meter("sbx_b", &v, t0 + 600).unwrap() - 600.0 * rate).abs() < 1e-9);
+        fs::remove_dir_all(d).unwrap();
     }
 
     #[test]

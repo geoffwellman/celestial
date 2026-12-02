@@ -2,11 +2,14 @@
 //! ceiling (docs/sandboxes.md "Spend").
 //!
 //! * A notice goes to the owner's inbox (`cel inbox send root … --kind
-//!   status`, in the box's first workspace) each time month-to-date spend
-//!   crosses another USD 50, and once when it reaches the monthly ceiling:
-//!   the total, the top spenders and the one command that stops every paid
-//!   sandbox. Nothing else routine is sent. What was said this month is kept
-//!   in `spend-notices.json`, under a lock, so each crossing is said exactly
+//!   escalation`, in the box's first workspace: mail to root is read when it
+//!   is an escalation, decision or blocker, never as status) each time
+//!   month-to-date spend crosses another USD 50, and once when it reaches
+//!   the monthly ceiling: the total, the top spenders and the one command
+//!   that stops every paid sandbox. Each is its own item (its own condition
+//!   key), so a later one never rolls into an earlier one left unread.
+//!   Nothing else routine is sent. What was said this month is kept in
+//!   `spend-notices.json`, under a lock, so each crossing is said exactly
 //!   once however many processes book spend; a jump across several steps is
 //!   one notice for the highest.
 //! * The ceiling (`sandbox.monthly_ceiling_usd` in the box config, default
@@ -120,25 +123,25 @@ pub fn notify() -> Result<Option<String>> {
         .collect::<Vec<_>>()
         .join(", ");
     let ceil = ceiling().ok();
-    let msg = match ceil {
+    let (msg, fp) = match ceil {
         Some(c) if mtd >= c && !said.ceiling => {
             said.ceiling = true;
             said.step = said.step.max(step);
-            format!(
+            (format!(
                 "Sandbox spend this month ({month}) reached the USD {c:.0} ceiling: USD {mtd:.2} so far. New paid sandboxes and resumes are refused; running ones keep running. Top spenders: {top}. To stop every running paid sandbox: {STOP_ALL}. To change the ceiling: sandbox.monthly_ceiling_usd in {}.",
                 boxconfig::path().display()
-            )
+            ), format!("sandbox-spend-{month}-ceiling"))
         }
         _ if step > said.step => {
             said.step = step;
-            format!(
-                "Sandbox spend this month ({month}) passed USD {:.0}: USD {mtd:.2} so far. Top spenders: {top}. To stop every running paid sandbox: {STOP_ALL}.",
-                step as f64 * STEP_USD
-            )
+            let at = step as f64 * STEP_USD;
+            (format!(
+                "Sandbox spend this month ({month}) passed USD {at:.0}: USD {mtd:.2} so far. Top spenders: {top}. To stop every running paid sandbox: {STOP_ALL}."
+            ), format!("sandbox-spend-{month}-{at:.0}"))
         }
         _ => return Ok(None),
     };
-    send(&msg, &month)?;
+    send(&msg, &fp)?;
     let tmp = paths::root().join(format!(".spend-notices.{}.tmp", std::process::id()));
     fs::write(&tmp, serde_json::to_string(&said)?)?;
     fs::rename(&tmp, paths::notices())?;
@@ -171,8 +174,8 @@ fn owner_ws() -> String {
     "default".into()
 }
 
-/// `cel inbox send root <msg> --kind status`, by this same binary.
-fn send(msg: &str, month: &str) -> Result<()> {
+/// `cel inbox send root <msg> --kind escalation --fp <fp>`, by this same binary.
+fn send(msg: &str, fp: &str) -> Result<()> {
     let me = std::env::current_exe()?;
     let o = std::process::Command::new(me)
         .args([
@@ -183,14 +186,9 @@ fn send(msg: &str, month: &str) -> Result<()> {
             "--from",
             "cel-sandbox",
             "--kind",
-            "status",
+            "escalation",
         ])
-        .args([
-            "--workspace",
-            &owner_ws(),
-            "--fp",
-            &format!("sandbox-spend-{month}"),
-        ])
+        .args(["--workspace", &owner_ws(), "--fp", fp])
         .stdin(std::process::Stdio::null())
         .output()?;
     if !o.status.success() {

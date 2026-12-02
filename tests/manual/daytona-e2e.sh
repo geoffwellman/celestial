@@ -8,8 +8,13 @@
 # --max-usd (default 20, the owner's test budget) is enforced BEFORE anything
 # is made: the run's worst case - the sandbox's size at Daytona's list prices
 # for its whole --ttl (default 30 minutes), doubled for margin - must fit
-# under it, and it is the sandbox's hard spend cap as well. Then it:
-#   1. creates one sandbox (daytona, owner daytona-e2e, a job);
+# under it; the spend is checked against it again before the sandbox goes.
+# It needs the model proxy published (sandbox.proxy_public_url; see
+# `cel sandbox expose print`). Then it:
+#   1. creates one sandbox (daytona, owner daytona-e2e, a job, a one-request
+#      model token so its network policy allows the proxy's host);
+#   1b. checks from inside that the proxy's host answers (401 without a
+#      token) and that another host (example.com) cannot be reached;
 #   2. runs a job in it: a git bundle of a scratch repository goes in, is
 #      cloned, a commit is made on a branch and bundled to /cel/out/branch.bundle;
 #   3. collects that branch back through every bundle check;
@@ -53,9 +58,10 @@ cleanup() {
 trap cleanup EXIT INT TERM
 
 # --- 1. one sandbox -------------------------------------------------------
-out="$(cel sandbox create --provider daytona --owner daytona-e2e --purpose job --ttl "$ttl" --idle 10 --max-usd "$max_usd")" \
+out="$(cel sandbox create --provider daytona --owner daytona-e2e --purpose job --ttl "$ttl" --idle 10 \
+  --models "${E2E_MODEL:-e2e-none}" --max-requests 1 --max-tokens 1)" \
   || die "create failed"
-id="$(jq -r .id <<<"$out")"
+id="$(jq -r .id <<<"$out")"; created="$out"
 [ -n "$id" ] && [ "$id" != null ] || die "create gave no id: $out"
 say "created $id ($(jq -r .provider_id <<<"$out"))"
 
@@ -79,6 +85,15 @@ echo job done'
 out="$(cel sandbox exec "$id" --timeout 600 -- sh -c "$job")" || die "the job failed: $out"
 [ "$(jq -r .stdout <<<"$out" | tail -1)" = "job done" ] || die "the job said: $out"
 say "job ran"
+
+# --- 1b. the network: the proxy's host, and nothing else -------------------
+url="$(jq -r .model_base_url <<<"$created")"
+[ -n "$url" ] && [ "$url" != null ] || die "create named no model_base_url"
+code="$(cel sandbox exec "$id" -- sh -c 'curl -s -o /dev/null -m 20 -w "%{http_code}" -X POST "$1/v1/messages"' sh "$url" | jq -r .stdout)" || true
+[ "$code" = 401 ] || die "the proxy's public path did not answer 401 from inside (got '$code')"
+code="$(cel sandbox exec "$id" -- sh -c 'curl -s -o /dev/null -m 10 -w "%{http_code}" https://example.com/ || echo blocked' | jq -r .stdout)" || true
+case "$code" in *blocked*|000) ;; *) die "example.com answered $code from inside: egress is not blocked" ;; esac
+say "network: the proxy's host answers 401, example.com is blocked"
 
 # --- 3. collect -----------------------------------------------------------
 out="$(cel sandbox collect "$id" --repo "$tmp/repo" --branch e2e --base main --allow 'docs/**')" || die "collect refused: $out"

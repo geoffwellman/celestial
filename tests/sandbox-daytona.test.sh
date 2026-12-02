@@ -123,12 +123,15 @@ test_daytona_every_call_has_a_deadline_and_retries_5xx() {
   out="$(_cel sandbox status "$id" 2>&1)" || { echo "status failed after two 503s: $out"; return 1; }
   assert_eq "$(jq -r .provider_state <<<"$out")" running || return 1
   assert_eq "$(_calls '.method == "GET" and (.path | test("^/sandboxes/"))')" 3 || return 1
-  # A process start that fails with a 500 may have run: never tried again.
-  printf '{"POST /processes": {"status": 500}}' >"$D/faults.json"
-  : >"$D/requests.log"
-  rc=0; out="$(_cel sandbox exec "$id" -- true 2>&1)" || rc=$?
-  assert_eq "$rc" 1 || return 1
-  assert_eq "$(_calls '.method == "POST" and (.path | test("/processes"))')" 1 || return 1
+  # A process start that fails with a 500 or a 503 may have run: never tried again.
+  local st
+  for st in 500 503; do
+    printf '{"POST /processes": {"status": %s}}' "$st" >"$D/faults.json"
+    : >"$D/requests.log"
+    rc=0; out="$(_cel sandbox exec "$id" -- true 2>&1)" || rc=$?
+    assert_eq "$rc" 1 || return 1
+    assert_eq "$(_calls '.method == "POST" and (.path | test("/processes"))')" 1 || { echo "a process start answered $st was tried again"; return 1; }
+  done
   # An answer that never comes: the call ends at its deadline.
   printf '{"GET /sandboxes/": {"hang": 30}}' >"$D/faults.json"
   t0="$(date +%s)"; rc=0
@@ -253,7 +256,8 @@ test_sandbox_spend_notice_once_per_50_crossing_and_not_again() {
   assert_contains "$m" "USD 55.00 so far" || return 1
   assert_contains "$m" "alice USD 30.00, bob USD 25.00" || return 1
   assert_contains "$m" "cel sandbox stop --all" || return 1
-  assert_eq "$(cat "$T"/inbox/*.jsonl | jq -r 'select(.from == "cel-sandbox") | .kind' | head -1)" status || return 1
+  # Escalation: mail to root is read as one, never as status.
+  assert_eq "$(cat "$T"/inbox/*.jsonl | jq -r 'select(.from == "cel-sandbox") | .kind' | head -1)" escalation || return 1
   # More spend in the same step, and booking again: nothing more.
   _cost "$a" 40; _cost "$a" 40; _cel sandbox reap --once >/dev/null
   assert_eq "$(_notices)" 1 || { echo "a notice without a new crossing"; return 1; }
@@ -273,6 +277,10 @@ test_sandbox_ceiling_refuses_paid_creates_and_resumes_but_leaves_running_ones() 
   _cost "$a" 101                                                  # past the default USD 100 ceiling
   assert_eq "$(_notices)" 2 || return 1
   assert_contains "$(cat "$T"/inbox/*.jsonl | jq -r 'select(.from == "cel-sandbox") | .message' | tail -1)" "reached the USD 100 ceiling" || return 1
+  # The USD 50 notice was never read: the ceiling notice is an item of its
+  # own, not an update rolled into it, and both are escalations.
+  assert_eq "$(cat "$T"/inbox/*.jsonl | jq -sc '[.[] | select(.from == "cel-sandbox") | .kind]')" '["escalation","escalation"]' || return 1
+  assert_eq "$(cat "$T"/inbox/*.jsonl | jq -sr '[.[] | select(.from == "cel-sandbox") | .fp] | unique | length')" 2 || return 1
   rc=0; out="$(_cel sandbox create --provider fake --owner alice --purpose job 2>&1)" || rc=$?
   assert_eq "$rc" 1 || return 1
   assert_contains "$out" "USD 100.00 monthly ceiling" || return 1
