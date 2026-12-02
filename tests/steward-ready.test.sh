@@ -297,6 +297,32 @@ test_ready_tickets_failed_ls_remote_is_not_kept() {
   sp_teardown
 }
 
+# The one branch query per account (gh api graphql through _forge_gh) is
+# asked with the workspace's env.local forge variables - GH_*, GIT_* and
+# FORGEJO_* - as the bash asked `git ls-remote` inside the workspace's
+# environment; nothing else of env.local (the Linear key, other names)
+# reaches it.
+test_ready_tickets_branch_query_carries_the_workspaces_forge_env() {
+  _ready_box || { sp_teardown; return 1; }
+  rm -rf "$SP_FX/alpha/repos/widget"
+  git init -q "$SP_FX/alpha/repos/widget" && git -C "$SP_FX/alpha/repos/widget" remote add origin git@github.com:someone/widget.git
+  printf 'LINEAR_API_KEY=fixture-alpha\nGH_TOKEN=tok-envlocal\nGIT_TERMINAL_PROMPT=0\nFORGEJO_TOKEN=fj-envlocal\nCEL_ISOLATION_MARKER=alpha\n' > "$SP_FX/alpha/env.local"
+  printf 'a\trefs/heads/WG-1-someone\n' > "$SP_FX/heads.widget"
+  cat > "$T/bin/gh" <<SH
+#!/usr/bin/env bash
+printf '%s\n' "\$1 \$2 GH_TOKEN=\${GH_TOKEN-<unset>} GIT_TERMINAL_PROMPT=\${GIT_TERMINAL_PROMPT-<unset>} FORGEJO_TOKEN=\${FORGEJO_TOKEN-<unset>} marker=\${CEL_ISOLATION_MARKER-<unset>} linear=\${LINEAR_API_KEY-<unset>}" >> "$SP_FX/gh.env"
+exec "$T/gh-fixture" "\$@"
+SH
+  chmod +x "$T/bin/gh"
+  ( unset GH_TOKEN GIT_TERMINAL_PROMPT FORGEJO_TOKEN LINEAR_API_KEY; export CEL_ISOLATION_MARKER=parent; _ready >/dev/null )
+  assert_eq "$(grep '^api graphql' "$SP_FX/gh.env" 2>/dev/null)" \
+    "api graphql GH_TOKEN=tok-envlocal GIT_TERMINAL_PROMPT=0 FORGEJO_TOKEN=fj-envlocal marker=parent linear=<unset>" \
+    || { cat "$SP_FX/gh.env" 2>/dev/null; sp_teardown; return 1; }
+  ! grep -qx widget "$SP_FX/lsr.log" 2>/dev/null || _fail "widget fell back to ls-remote" || return 1
+  ! _msgs | grep -q 'WG-1 is in' || _fail "WG-1 has a branch but was handed off" || return 1
+  sp_teardown
+}
+
 # The same box through the bash `_steward_ready_tickets` and the native step:
 # what each said, mailed and recorded is the same, case by case.
 test_ready_tickets_rust_matches_the_bash() {

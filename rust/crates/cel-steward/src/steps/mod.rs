@@ -28,7 +28,14 @@ impl Tick {
 
     /// `out="$(argv 2>/dev/null)"`.
     pub(crate) fn ask_quiet(&mut self, argv: &[&str]) -> Step<Reply> {
-        self.b.call_quiet(argv).map_err(|e| End::Fail(died(e)))
+        self.ask_quiet_env(&[], argv)
+    }
+
+    /// `out="$(NAME=VALUE... argv 2>/dev/null)"`.
+    pub(crate) fn ask_quiet_env(&mut self, env: &[(&str, &str)], argv: &[&str]) -> Step<Reply> {
+        self.b
+            .call_quiet_env(env, argv)
+            .map_err(|e| End::Fail(died(e)))
     }
 
     /// `out="$(argv)" || <fallback>`: the output when it succeeded.

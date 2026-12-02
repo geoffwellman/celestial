@@ -20,7 +20,11 @@
 //! subshell after evaluating `ws_env_exports`; here that environment is
 //! read from a bash that does exactly that and prints `env -0`, and it is
 //! given to the curl and `git ls-remote` children only - never to this
-//! process, another workspace, or the bridged helpers.
+//! process, another workspace, or the bridged helpers - save that the one
+//! branch query (`_forge_gh`, through the bridge) that stands in for
+//! `git ls-remote` is asked with the forge variables the workspace sets
+//! ([`forge_env`]: GH_*, GIT_*, FORGEJO_*), so a repo whose access rests on
+//! env.local reads as that workspace, as `ls-remote` did.
 //!
 //! Through the bridge, because the rules live in other bash: the registry,
 //! `ws_ticket`, `_yqr`, `ws_repo_names`, `ws_repo_prefixes`,
@@ -297,7 +301,10 @@ impl Sweep<'_> {
         let home = self.var("HOME").map(PathBuf::from).unwrap_or_default();
         if !self.batched {
             self.batched = true;
-            for (r, h) in crate::forge::heads(t, self.wsdir, repos)? {
+            let env = forge_env(&self.env);
+            let env: Vec<(&str, &str)> =
+                env.iter().map(|(k, v)| (k.as_str(), v.as_str())).collect();
+            for (r, h) in crate::forge::heads(t, &env, self.wsdir, repos)? {
                 self.heads_of.insert(r, h);
             }
         }
@@ -346,6 +353,28 @@ impl Sweep<'_> {
             Err(_) => (false, String::new()),
         }
     }
+}
+
+/// The forge variables (`GH_*`, `GIT_*`, `FORGEJO_*`) the workspace's
+/// environment sets or changes over this process's: what env.local (and
+/// workspace.yaml `env:`) give gh and git for this workspace. Nothing else -
+/// the Linear key, other names - and nothing this process already has.
+fn forge_env(ws: &[(OsString, OsString)]) -> Vec<(String, String)> {
+    forge_env_over(ws, |k| std::env::var_os(k))
+}
+
+fn forge_env_over(
+    ws: &[(OsString, OsString)],
+    own: impl Fn(&OsString) -> Option<OsString>,
+) -> Vec<(String, String)> {
+    ws.iter()
+        .filter(|(k, _)| {
+            k.to_str()
+                .is_some_and(|k| ["GH_", "GIT_", "FORGEJO_"].iter().any(|p| k.starts_with(p)))
+        })
+        .filter(|(k, v)| own(k).as_ref() != Some(v))
+        .filter_map(|(k, v)| Some((k.to_str()?.to_string(), v.to_str()?.to_string())))
+        .collect()
 }
 
 /// The workspace's environment: this process's, with `ws_env_exports`
@@ -661,6 +690,29 @@ mod tests {
         let a = alts("WG\nOLD", "WG-4");
         assert!(head_names("x\trefs/heads/old-4-thing", &a));
         assert_eq!(alts("", "AH-3"), vec![b"ah-3".to_vec()]);
+    }
+
+    #[test]
+    fn forge_env_is_the_workspaces_own_forge_variables() {
+        let o = |s: &str| OsString::from(s);
+        let ws = vec![
+            (o("GH_TOKEN"), o("tok-ws")),
+            (o("GIT_SSH_COMMAND"), o("ssh -i k")),
+            (o("FORGEJO_TOKEN"), o("fj")),
+            (o("GH_HOST"), o("github.com")),
+            (o("LINEAR_API_KEY"), o("lin")),
+            (o("PATH"), o("/x")),
+        ];
+        // GH_HOST is this process's own already: not repeated
+        let own = |k: &OsString| (k == "GH_HOST").then(|| o("github.com"));
+        assert_eq!(
+            forge_env_over(&ws, own),
+            vec![
+                ("GH_TOKEN".to_string(), "tok-ws".to_string()),
+                ("GIT_SSH_COMMAND".to_string(), "ssh -i k".to_string()),
+                ("FORGEJO_TOKEN".to_string(), "fj".to_string()),
+            ]
+        );
     }
 
     #[test]

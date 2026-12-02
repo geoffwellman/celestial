@@ -74,20 +74,24 @@ fn by_account(t: &mut Tick, wanted: &[(String, String)]) -> Step<BTreeMap<String
     Ok(groups)
 }
 
-/// One query through the account's `_forge_gh`; the `data` object, or None.
-/// A field GitHub refused (a repo this account cannot read) is null in a
-/// `data` that still answers the rest, and gh then exits non-zero: the rest
-/// is used, the refused field read per repo as before.
-fn graphql(t: &mut Tick, wsdir: &str, query: &str) -> Step<Option<Value>> {
-    let r = t.ask_quiet(&[
-        "_solo_forge",
-        "_forge_gh",
-        wsdir,
-        "api",
-        "graphql",
-        "-f",
-        &format!("query={query}"),
-    ])?;
+/// One query through the account's `_forge_gh`, with `env` set for it; the
+/// `data` object, or None. A field GitHub refused (a repo this account
+/// cannot read) is null in a `data` that still answers the rest, and gh then
+/// exits non-zero: the rest is used, the refused field read per repo as
+/// before.
+fn graphql(t: &mut Tick, env: &[(&str, &str)], wsdir: &str, query: &str) -> Step<Option<Value>> {
+    let r = t.ask_quiet_env(
+        env,
+        &[
+            "_solo_forge",
+            "_forge_gh",
+            wsdir,
+            "api",
+            "graphql",
+            "-f",
+            &format!("query={query}"),
+        ],
+    )?;
     Ok(json::parse(&r.out)
         .ok()
         .and_then(|v| v.get("data").cloned())
@@ -170,7 +174,7 @@ fn prs_of(t: &mut Tick, repos: &[Repo]) -> Step<()> {
         }
     }
     q.push('}');
-    let Some(data) = graphql(t, &call_dir, &q)? else {
+    let Some(data) = graphql(t, &[], &call_dir, &q)? else {
         return Ok(());
     };
     'repo: for (i, r) in repos.iter().enumerate() {
@@ -304,9 +308,15 @@ fn gh_pr_list_json(n: &Value) -> Option<Value> {
 
 /// THE BRANCH HEADS of each listed repo whose checkout's `origin` is the
 /// GitHub repo `forge_repo` names: `<sha>\trefs/heads/<name>` lines, by repo
-/// name. One query per account (more pages as needed); a repo left out is
-/// for `git ls-remote` as before.
-pub(crate) fn heads(t: &mut Tick, wsdir: &str, repos: &[String]) -> Step<BTreeMap<String, String>> {
+/// name. One query per account (more pages as needed), asked with `env` (the
+/// workspace's own forge variables, as `git ls-remote` would have had them);
+/// a repo left out is for `git ls-remote` as before.
+pub(crate) fn heads(
+    t: &mut Tick,
+    env: &[(&str, &str)],
+    wsdir: &str,
+    repos: &[String],
+) -> Step<BTreeMap<String, String>> {
     let wanted: Vec<(String, String)> = repos
         .iter()
         .map(|r| (wsdir.to_string(), r.clone()))
@@ -321,13 +331,18 @@ pub(crate) fn heads(t: &mut Tick, wsdir: &str, repos: &[String]) -> Step<BTreeMa
             }
         }
         for repos in mine.chunks(PER_QUERY) {
-            heads_of(t, repos, &mut out)?;
+            heads_of(t, env, repos, &mut out)?;
         }
     }
     Ok(out)
 }
 
-fn heads_of(t: &mut Tick, repos: &[Repo], out: &mut BTreeMap<String, String>) -> Step<()> {
+fn heads_of(
+    t: &mut Tick,
+    env: &[(&str, &str)],
+    repos: &[Repo],
+    out: &mut BTreeMap<String, String>,
+) -> Step<()> {
     {
         let Some(first) = repos.first() else {
             return Ok(());
@@ -347,7 +362,7 @@ fn heads_of(t: &mut Tick, repos: &[Repo], out: &mut BTreeMap<String, String>) ->
                 ));
             }
             q.push('}');
-            let Some(data) = graphql(t, &call_dir, &q)? else {
+            let Some(data) = graphql(t, env, &call_dir, &q)? else {
                 todo.iter().for_each(|&i| ok[i] = false);
                 break;
             };

@@ -206,7 +206,12 @@ impl Bridge {
 
     /// `out="$(argv 2>/dev/null)"`.
     pub fn call_quiet(&mut self, argv: &[&str]) -> Result<Reply, Error> {
-        self.send("callq", &[], argv)
+        self.call_quiet_env(&[], argv)
+    }
+
+    /// `out="$(NAME=VALUE... argv 2>/dev/null)"`.
+    pub fn call_quiet_env(&mut self, env: &[(&str, &str)], argv: &[&str]) -> Result<Reply, Error> {
+        self.send("callq", env, argv)
     }
 
     /// `if argv; ...`: the status; stdout is ours.
