@@ -88,8 +88,29 @@ pub fn overlaps(dir: &str, paths: &[String]) -> bool {
     })
 }
 
+/// How long an unreadable cwd is given before it is read again: an exiting
+/// process drops its cwd a moment before its /proc entry goes or it becomes
+/// a zombie.
+const REREAD: std::time::Duration = std::time::Duration::from_millis(20);
+
 impl Snapshot {
     pub fn load(proc: &Proc, shares: &mut dyn Shares) -> Snapshot {
+        Snapshot::load_with(proc, shares, &mut || std::thread::sleep(REREAD))
+    }
+
+    /// [`Snapshot::load`], with `pause` run before an unreadable cwd is read
+    /// again.
+    ///
+    /// AN EXITING PROCESS IS SKIPPED ONLY ON POSITIVE EVIDENCE. Its cwd link
+    /// goes unreadable while its stat still says it runs, so a process whose
+    /// unreadable cwd would veto is read once more after `pause`: a cwd that
+    /// reads now counts as any other's; a /proc entry now gone, or a state
+    /// now Z or X (`Proc::alive`), is an exited process and runs nothing.
+    /// Anything else - the cwd still unreadable on a process still there and
+    /// running, for whatever reason (EACCES included) - is the veto it always
+    /// was. The system processes and smbd, whose cwd is never readable, are
+    /// decided as before without the pause.
+    fn load_with(proc: &Proc, shares: &mut dyn Shares, pause: &mut dyn FnMut()) -> Snapshot {
         let pids = match proc.pids_of(euid()) {
             Ok(p) if p.is_empty() => return Snapshot::Empty,
             Ok(p) => p,
@@ -101,17 +122,23 @@ impl Snapshot {
         for pid in pids {
             if let Some(c) = proc.cwd(pid) {
                 cwds.push(c);
-            } else if proc.exists(pid) && proc.alive(pid) {
-                if is_system(&proc.comm(pid)) {
-                    continue;
-                }
-                if !is_smbd(proc, pid) {
-                    return Snapshot::Unknown;
-                }
+                continue;
+            }
+            if !(proc.exists(pid) && proc.alive(pid)) || is_system(&proc.comm(pid)) {
+                continue;
+            }
+            if is_smbd(proc, pid) {
                 match smb.get_or_insert_with(|| shares.samba_shares()) {
                     Some(s) => occ.extend(s.iter().cloned()),
                     None => return Snapshot::Unknown,
                 }
+                continue;
+            }
+            pause();
+            if let Some(c) = proc.cwd(pid) {
+                cwds.push(c);
+            } else if proc.exists(pid) && proc.alive(pid) {
+                return Snapshot::Unknown;
             }
         }
         let mut idx = HashSet::new();
@@ -208,6 +235,55 @@ mod tests {
         // any other unreadable live process vetoes
         pid(&r, 15, None, "S", "pi");
         assert!(Snapshot::load(&p, &mut sh).has_process("/w/a"));
+        fs::remove_dir_all(r).unwrap();
+    }
+
+    #[test]
+    fn an_unreadable_cwd_is_read_again_and_skipped_only_once_the_process_has_exited() {
+        let r = root("exiting");
+        let p = Proc::new(&r);
+        let load = |pause: &mut dyn FnMut()| Snapshot::load_with(&p, &mut NoShares(None, 0), pause);
+        pid(&r, 10, Some("/elsewhere"), "S", "bash");
+        // gone on the re-read: an exited process, skipped
+        pid(&r, 11, None, "R", "git");
+        let mut n = 0;
+        let s = load(&mut || {
+            n += 1;
+            fs::remove_dir_all(r.join("11")).unwrap();
+        });
+        assert_eq!(n, 1);
+        assert!(!s.has_process("/w/a"));
+        // a zombie (or dead) on the re-read: skipped
+        for st in ["Z", "X"] {
+            pid(&r, 11, None, "R", "git");
+            let s = load(&mut || {
+                let stat = format!("11 (git) {st} 1\n");
+                fs::write(r.join("11/stat"), &stat).unwrap();
+                fs::write(r.join("11/task/11/stat"), &stat).unwrap();
+            });
+            assert!(!s.has_process("/w/a"), "{st}");
+            fs::remove_dir_all(r.join("11")).unwrap();
+        }
+        // readable on the re-read: counted where it is
+        pid(&r, 11, None, "R", "git");
+        let s = load(&mut || std::os::unix::fs::symlink("/w/a/sub", r.join("11/cwd")).unwrap());
+        assert!(s.has_process("/w/a") && !s.has_process("/w/b"));
+        fs::remove_dir_all(r.join("11")).unwrap();
+        // still there, still running, still unreadable: everything is live
+        pid(&r, 11, None, "R", "git");
+        let mut n = 0;
+        let s = load(&mut || n += 1);
+        assert_eq!(n, 1);
+        assert!(s.has_process("/w/a") && s.has_process("/anything"));
+        // the system processes and smbd are decided without a pause
+        fs::remove_dir_all(r.join("11")).unwrap();
+        pid(&r, 12, None, "S", "systemd");
+        pid(&r, 13, None, "S", "smbd");
+        let mut n = 0;
+        let mut sh = NoShares(Some(vec!["/w/shared".into()]), 0);
+        let s = Snapshot::load_with(&p, &mut sh, &mut || n += 1);
+        assert_eq!(n, 0);
+        assert!(!s.has_process("/w/a"));
         fs::remove_dir_all(r).unwrap();
     }
 
