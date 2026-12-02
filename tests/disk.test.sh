@@ -163,6 +163,7 @@ test_disk_units_point_the_four_timers_at_cel_disk() {
     grep -qx 'KillMode=control-group' "$(_du_dropin "$u")"
     grep -qx 'SuccessExitStatus=75' "$(_du_dropin "$u")"
     grep -qx 'UMask=0077' "$(_du_dropin "$u")"
+    grep -qxF "Environment=\"CEL_ROOT=$CEL_ROOT\"" "$(_du_dropin "$u")"
     # Names and schedules are the timers' own; only ExecStart changes.
     cmp -s "$CEL_SYSTEMD_DIR/$u.timer" "$T/units.before/$u.timer"
     cmp -s "$CEL_SYSTEMD_DIR/$u.service" "$T/units.before/$u.service"

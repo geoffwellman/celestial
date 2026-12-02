@@ -246,6 +246,8 @@ impl Fx {
         }
         let mut env = Env::new();
         env.insert("FIXTURE_HOME".into(), h.clone().into_os_string());
+        // The live checkout mail goes through: the fixture `cel` in h/.local/bin.
+        env.insert("CEL_ROOT".into(), h.join(".local").into_os_string());
         env.insert(
             "PATH".into(),
             OsString::from(format!("{}:/usr/bin:/bin", bin.display())),

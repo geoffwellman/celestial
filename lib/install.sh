@@ -602,6 +602,7 @@ disk_unit_dropin() { # <mode> -> the drop-in text
     '[Unit]' 'Description=Celestial serialized disk headroom maintenance' \
     '[Service]' 'ExecStart=' "ExecStart=%h/.local/share/cel/bin/current/cel disk $1" \
     'TimeoutStartSec=2460' 'KillMode=control-group' 'SuccessExitStatus=75' 'UMask=0077' \
+    "Environment=\"CEL_ROOT=$(_disk_unit_escape "$CEL_ROOT")\"" \
     "Environment=\"PATH=$(_disk_unit_escape "$HOME/.local/bin:$CEL_ROOT/bin:$HOME/.local/share/mise/shims:/usr/local/bin:/usr/bin:/bin")\""
 }
 

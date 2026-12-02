@@ -643,7 +643,7 @@ fn capability_timeout_stays_timeout_not_completed_failure() {
 }
 
 #[test]
-fn inherited_cel_root_cannot_redirect_snapshot_or_notification() {
+fn inherited_cel_root_cannot_redirect_the_docker_snapshot() {
     let mut fx = Fx::new();
     let bad = fx.h.join("untrusted-root");
     fs::create_dir_all(&bad).unwrap();
@@ -655,24 +655,44 @@ fn inherited_cel_root_cannot_redirect_snapshot_or_notification() {
     .unwrap();
     fx.env.insert("CEL_ROOT".into(), bad.into_os_string());
     assert_eq!(fx.run(Some("docker-sweep")), 0);
-    let mut c = fx.controller();
-    c.load().unwrap();
-    assert!(c
-        .notify("root", "fixture", "private fixture enqueue", 1800)
-        .unwrap());
     assert!(!marker.exists());
     let roots: Vec<String> = fs::read_to_string(fx.h.join("cli-roots"))
         .unwrap()
         .lines()
         .map(str::to_owned)
         .collect();
-    assert_eq!(roots.len(), 3);
+    let c = fx.controller();
     let snapshot = format!("{}/docker-runtime-", c.directory.display());
-    assert!(
-        roots[..2].iter().all(|r| r.starts_with(&snapshot)),
-        "{roots:?}"
+    assert_eq!(roots.len(), 2);
+    assert!(roots.iter().all(|r| r.starts_with(&snapshot)), "{roots:?}");
+}
+
+#[test]
+fn mail_goes_through_the_live_checkout_not_the_pinned_packet() {
+    // The packet the config pins may go stale or vanish; mail still goes.
+    let mut fx = Fx::new();
+    fx.data.insert("cel".into(), json!("/nonexistent/bin/cel"));
+    fx.configure();
+    let mut c = fx.controller();
+    c.load().unwrap();
+    assert!(c
+        .notify("root", "fixture", "via the checkout", 1800)
+        .unwrap());
+    assert_eq!(
+        fs::read_to_string(fx.h.join("cli-roots")).unwrap().trim(),
+        fx.h.join(".local").display().to_string()
     );
-    assert_eq!(roots[2], fx.h.join(".local").display().to_string());
+    // Without a live checkout the alert stays as debt, never dropped.
+    fx.env.remove(std::ffi::OsStr::new("CEL_ROOT"));
+    let mut c = fx.controller();
+    c.load().unwrap();
+    assert!(!c
+        .notify("celestial-disk-cleanup", "k", "no checkout", 1800)
+        .unwrap());
+    assert_eq!(
+        fx.state()["notifications"]["celestial-disk-cleanup"]["debt"],
+        true
+    );
 }
 
 #[test]

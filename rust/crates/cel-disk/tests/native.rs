@@ -148,30 +148,32 @@ esac
 "#;
 
 #[test]
-fn approved_runtime_packet_delivers_mail_and_answers_docker_safety() {
-    // The configuration pins a reviewed packet of this checkout's bin/cel and
-    // lib/*.sh; notifications and the Docker capability run from it.
+fn alerts_arrive_through_the_live_checkout_across_a_source_update() {
+    // The timers' CEL_ROOT is the live checkout; `cel update` rewrites it.
+    // Mail sent before and after such an update both arrive, and the pinned
+    // Docker packet answers its capability from its own copy.
     let mut fx = Fx::new();
+    let checkout = fx.h.join("checkout");
     let packet = fx.h.join("approved-runtime");
     let (runtime, digest) = files::runtime_files(&repo_root().join("bin/cel"), uid()).unwrap();
+    let mode = |r: &str| if r == "bin/cel" { 0o700 } else { 0o600 };
     for (relative, data) in &runtime {
-        write_mode(
-            &packet.join(relative),
-            data,
-            if relative == "bin/cel" { 0o700 } else { 0o600 },
-        );
+        write_mode(&checkout.join(relative), data, mode(relative));
+        write_mode(&packet.join(relative), data, mode(relative));
     }
-    let cel = packet.join("bin/cel");
+    let pcel = packet.join("bin/cel");
     fx.data
-        .insert("cel".into(), json!(cel.display().to_string()));
+        .insert("cel".into(), json!(pcel.display().to_string()));
     fx.data.insert(
         "cel_sha256".into(),
-        json!(files::executable_digest(&cel, uid()).unwrap()),
+        json!(files::executable_digest(&pcel, uid()).unwrap()),
     );
     fx.data
         .insert("docker_runtime_sha256".into(), json!(digest));
     fx.configure();
     let inbox = isolate(&mut fx);
+    fx.env
+        .insert("CEL_ROOT".into(), checkout.clone().into_os_string());
     let docker = fx.bin.join("docker");
     write_mode(&docker, DOCKER, 0o700);
     let proc_dir = fx.h.join("proc");
@@ -185,15 +187,21 @@ fn approved_runtime_packet_delivers_mail_and_answers_docker_safety() {
         c.notify(
             "celestial-disk-cleanup",
             "maintenance",
-            "packet delivers lane mail",
+            "before the update",
             1800
         )
         .unwrap(),
         "{:?}",
         c.state["notifications"]
     );
+    // A source update: every library and the executable rewritten.
+    for (relative, data) in &runtime {
+        let mut changed = data.clone();
+        changed.extend_from_slice(b"\n# updated\n");
+        write_mode(&checkout.join(relative), changed, mode(relative));
+    }
     assert!(
-        c.notify("root", "capacity", "packet delivers owner mail", 1800)
+        c.notify("root", "capacity", "after the update", 1800)
             .unwrap(),
         "{:?}",
         c.state["notifications"]
@@ -201,16 +209,12 @@ fn approved_runtime_packet_delivers_mail_and_answers_docker_safety() {
     assert_eq!(
         rows(&inbox),
         vec![
-            triple(
-                "celestial-disk-cleanup",
-                "status",
-                "packet delivers lane mail"
-            ),
-            triple("root", "escalation", "packet delivers owner mail"),
+            triple("celestial-disk-cleanup", "status", "before the update"),
+            triple("root", "escalation", "after the update"),
         ]
     );
     let run = |args: &[&str]| {
-        let out = Command::new(&cel)
+        let out = Command::new(&pcel)
             .args(args)
             .env_clear()
             .envs(&fx.env)

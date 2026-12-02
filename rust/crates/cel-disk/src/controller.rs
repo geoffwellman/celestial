@@ -415,6 +415,30 @@ impl Controller {
         Ok(path)
     }
 
+    /// The live checkout's `bin/cel` (`$CEL_ROOT`, set by the timer's
+    /// drop-in): mail goes through the CLI `cel update` keeps current, so it
+    /// still arrives after a source update and after `inbox` moves to the Rust
+    /// runtime, which the checkout's own `current` serves. Only the Docker
+    /// sweep runs from the pinned approved-runtime packet.
+    pub fn live_cel(&self) -> Result<PathBuf, String> {
+        use std::os::unix::fs::MetadataExt;
+        let root = match self.env.get(std::ffi::OsStr::new("CEL_ROOT")) {
+            Some(r) if Path::new(r).is_absolute() => PathBuf::from(r),
+            _ => {
+                return Err(
+                    "CEL_ROOT is not an absolute path: no live checkout to send mail through"
+                        .into(),
+                )
+            }
+        };
+        let cel = root.join("bin/cel");
+        let meta = fs::metadata(&cel).map_err(|e| oserr(&e, &display(&cel)))?;
+        if !meta.file_type().is_file() || meta.uid() != self.sys.uid() || meta.mode() & 0o022 != 0 {
+            return Err("live checkout bin/cel must be an owner-controlled regular file".into());
+        }
+        Ok(cel)
+    }
+
     fn docker_handler(&self) -> Result<Obj, String> {
         if self.config.get("docker_opt_in") != Some(&Value::Bool(true)) {
             let mut r = Obj::new();
@@ -734,11 +758,9 @@ impl Controller {
             json!({"key": key, "message": message, "debt": true, "next_retry": now + 600});
         self.notifications().insert(recipient.into(), debt.clone());
         self.save()?;
-        let r = match self.cel_path() {
+        let r = match self.live_cel() {
             Ok(cel) => {
-                let mut env = self.env.clone();
-                let root = cel.parent().and_then(Path::parent).unwrap_or(Path::new(""));
-                env.insert("CEL_ROOT".into(), root.as_os_str().to_owned());
+                let env = self.env.clone();
                 let kind = if recipient == "root" {
                     "escalation"
                 } else {
