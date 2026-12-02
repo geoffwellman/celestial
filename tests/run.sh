@@ -550,10 +550,15 @@ pass=0; fail=0
 # user does. On an unfiltered run cargo's own tests and the dependency fence
 # follow, all of it counted as one more file.
 _SUITE_RT_DIR="$TMPDIR/.rt-bin"
+# The caller's own CARGO_TARGET_DIR when it set one (made absolute: cargo runs
+# from rust/), else the cache `cel update` builds into. Nothing is read from a
+# CEL_* variable: the caller cannot set one on a line that runs the suite.
+_SUITE_RT_TARGET="${CARGO_TARGET_DIR:-$_suite_real_cache/cel/target}"
+case "$_SUITE_RT_TARGET" in /*) ;; *) _SUITE_RT_TARGET="$PWD/$_SUITE_RT_TARGET" ;; esac
 _suite_cargo() { # <head> <cargo args...> - from rust/, in the box's build slot
   local head="$1"; shift
   ( cd "$CEL_ROOT/rust" && XDG_DATA_HOME="$_suite_real_data" CEL_BUILD_COMMIT="$head" \
-      CARGO_TARGET_DIR="$_suite_real_cache/cel/target" \
+      CARGO_TARGET_DIR="$_SUITE_RT_TARGET" \
       _suite_spawn "$SUITE_LOCK_FD" "$CEL_ROOT/bin/cel" build-slot -- cargo "$@" --locked --manifest-path Cargo.toml ) 2>&1
 }
 _suite_rt_resolve() { # -> 0 with the binaries in $_SUITE_RT_DIR; the report on stdout
@@ -565,7 +570,7 @@ _suite_rt_resolve() { # -> 0 with the binaries in $_SUITE_RT_DIR; the report on 
     src="$_suite_real_data/cel/bin/current"
   else
     _suite_cargo "$head" build --release --target x86_64-unknown-linux-musl || { printf 'cargo build failed\n'; return 1; }
-    src="$_suite_real_cache/cel/target/x86_64-unknown-linux-musl/release"
+    src="$_SUITE_RT_TARGET/x86_64-unknown-linux-musl/release"
   fi
   mkdir -p "$_SUITE_RT_DIR"
   for b in cel cel-watchdog cel-agent; do
