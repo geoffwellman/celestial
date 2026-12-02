@@ -1,0 +1,2 @@
+### Changed
+- `cel steward` and `cel gc` are now the Rust runtime (phase R1). The timer, flags, output lines, tick claim, keep cache and state files are unchanged, and both read `/proc` once per run. Steps and gc passes not yet ported run as bash functions in one bridge shell per run, in the same order. A failing step still ends the tick, and its journal line now says so: `steward step <name> <ms>ms failed (exit N)`.

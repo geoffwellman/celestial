@@ -7,3 +7,6 @@ license.workspace = true
 publish.workspace = true
 
 [dependencies]
+cel-format = { path = "../cel-format" }
+cel-gc = { path = "../cel-gc" }
+cel-proc = { path = "../cel-proc" }

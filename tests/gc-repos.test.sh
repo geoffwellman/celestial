@@ -2,23 +2,27 @@
 source "$CEL_ROOT/lib/common.sh"
 source "$CEL_ROOT/lib/registry.sh"
 source "$CEL_ROOT/lib/gc.sh"
+source "$CEL_ROOT/tests/lib/rt-fixture.sh"
 
 # EVERY REGISTERED REPO, BY ITS CLONE'S REAL PATH, AND EVERY WORKTREE GIT
 # RECORDS FOR IT, WHEREVER IT LIVES. The workspace's repos/widget is a symlink
 # to a clone outside the workspace, and its worktrees sit beside that clone,
 # under an owner tool's workspaces dir, in a fresh /tmp dir, and one is a
-# follow-main local-* tree. A seventh record's directory is gone. Real
-# linked worktrees and real /proc (this test's own session); only the forge,
-# herdr and the destructive `git worktree remove` are stubbed.
+# follow-main local-* tree. A seventh record's directory is gone. Driven
+# through `cel gc` as a user runs it: real linked worktrees and real /proc
+# (every process of this uid, as cel gc reads it); only the forge, herdr and
+# the destructive `git worktree remove` are stubbed, as executables first on
+# PATH whose state comes through exported variables. GR_GIT is the real git.
 _gr_fixture() {
   T="$(mktemp -d)"
   export HOME="$T/home" CEL_REGISTRY="$T/registry.yaml" CEL_GC_KEPT_STATE="$T/gc-kept.json" \
     CEL_REVIEW_DIR="$T/reviews" CEL_REVIEWERS_STATE="$T/reviewers.json" CEL_REX_STATE="$T/rex" \
-    CEL_GC_REVIEW_CHECKOUT_STATE="$T/rc-state.json" XDG_STATE_HOME="$T/state"
+    CEL_GC_REVIEW_CHECKOUT_STATE="$T/rc-state.json" XDG_STATE_HOME="$T/state" XDG_DATA_HOME="$T/data"
+  rt_fixture_install
   GR_WS="$T/workspace" GR_CLONE="$T/code/widget" GR_SIB="$T/code/widget-wt"
   GR_OWNER="$HOME/orca/workspaces/widget/Widget" GR_FM="$GR_SIB/local-0123456789ab"
   GR_TMPD="$(mktemp -d -p /tmp gc-repos.XXXXXX)"; GR_TMP="$GR_TMPD/widget-scratch"
-  mkdir -p "$GR_WS/repos" "$GR_CLONE" "$GR_SIB" "$(dirname "$GR_OWNER")"
+  mkdir -p "$GR_WS/repos" "$GR_CLONE" "$GR_SIB" "$(dirname "$GR_OWNER")" "$T/bin"
   git -C "$GR_CLONE" init -q
   git -C "$GR_CLONE" -c user.email=t@t -c user.name=t commit -q --allow-empty -m base
   git -C "$GR_CLONE" update-ref refs/remotes/origin/main HEAD
@@ -34,37 +38,44 @@ _gr_fixture() {
   git -C "$GR_CLONE" worktree add -q -b gone "$GR_SIB/gone"
   rm -rf "$GR_SIB/gone"
   _gr_age gone   # past the prune grace
-  GR_SINK="$T/sink"; : > "$GR_SINK"; GR_GH="$T/gh.log"; : > "$GR_GH"
-  GR_PANES='{"result":{"panes":[]}}' GR_AGENTS='{"result":{"agents":[]}}'
-  herdr() {
-    case "$1 $2" in
-      "workspace list") printf '{"result":{"workspaces":[]}}';;
-      "pane list") printf '%s' "$GR_PANES";;
-      "agent list") printf '%s' "$GR_AGENTS";;
-      *) return 1;;
-    esac
-  }
+  GR_GIT="$(command -v git)"
+  export GR_SINK="$T/sink" GR_GH="$T/gh.log" GR_CLONE GR_GIT
+  : > "$GR_SINK"; : > "$GR_GH"
+  export GR_PANES='{"result":{"panes":[]}}' GR_AGENTS='{"result":{"agents":[]}}'
+  cat > "$T/bin/herdr" <<'SH'
+#!/usr/bin/env bash
+case "$1 $2" in
+  "workspace list") printf '{"result":{"workspaces":[]}}';;
+  "pane list") printf '%s' "$GR_PANES";;
+  "agent list") printf '%s' "$GR_AGENTS";;
+  *) exit 1;;
+esac
+SH
   # Every PR merged at its branch's exact head, except branch `open`.
-  gh() {
-    printf '%s token=%s\n' "$*" "${GH_TOKEN:-}" >> "$GR_GH"
-    case "$1 $2" in
-      "auth token") printf 'second-account-token\n';;
-      "pr list")
-        local b="$4" s=MERGED
-        [ "$b" = open ] && s=OPEN
-        jq -n --arg s "$s" --arg h "$(command git -C "$GR_CLONE" rev-parse "refs/heads/$b")" \
-          '[{state:$s,headRefOid:$h,updatedAt:"2026-01-01T00:00:00Z"}]';;
-      *) return 1;;
-    esac
-  }
-  git() {
-    case " $* " in *" worktree remove "*) printf 'git remove %s\n' "${!#}" >> "$GR_SINK"; return 0;; esac
-    command git "$@"
-  }
-  pgrep() { command pgrep -s 0 "$@"; }
+  cat > "$T/bin/gh" <<'SH'
+#!/usr/bin/env bash
+printf '%s token=%s\n' "$*" "${GH_TOKEN:-}" >> "$GR_GH"
+case "$1 $2" in
+  "auth token") printf 'second-account-token\n';;
+  "pr list")
+    b="$4" s=MERGED
+    [ "$b" = open ] && s=OPEN
+    jq -n --arg s "$s" --arg h "$("$GR_GIT" -C "$GR_CLONE" rev-parse "refs/heads/$b")" \
+      '[{state:$s,headRefOid:$h,updatedAt:"2026-01-01T00:00:00Z"}]';;
+  *) exit 1;;
+esac
+SH
+  cat > "$T/bin/git" <<'SH'
+#!/usr/bin/env bash
+case " $* " in *" worktree remove "*) printf 'git remove %s\n' "${!#}" >> "$GR_SINK"; exit 0;; esac
+exec "$GR_GIT" "$@"
+SH
+  chmod +x "$T/bin/herdr" "$T/bin/gh" "$T/bin/git"
+  export PATH="$T/bin:$PATH"
 }
+cmd_gc() { "$CEL_ROOT/bin/cel" gc "$@"; }
 _gr_teardown() { rm -rf "$T" "$GR_TMPD"; }
-_gr_listed() { command git -C "$GR_CLONE" worktree list --porcelain | grep -qxF "worktree $1"; }
+_gr_listed() { git -C "$GR_CLONE" worktree list --porcelain | grep -qxF "worktree $1"; }
 # git prunes a record whose directory is gone only once its admin index is
 # older than the --expire grace.
 _gr_age() { touch -d '30 days ago' "$GR_CLONE/.git/worktrees/$1/index" "$GR_CLONE/.git/worktrees/$1/gitdir"; }
@@ -159,7 +170,7 @@ test_gc_keeps_stale_records_with_a_missing_parent_or_inside_the_grace() {
   assert_contains "$(cat "$out")" "gc: demo/widget ($GR_CLONE): 7 worktrees, 2 removed; kept 1 owner, 1 follow-main owned, 1 open-pr, 1 stale, 1 parent-missing" \
     || { cat "$out"; _gr_teardown; return 1; }
   # Inside the grace: the record stays, the parent exists, nothing holds.
-  command git -C "$GR_CLONE" worktree prune   # clear both, as a person would
+  git -C "$GR_CLONE" worktree prune   # clear both, as a person would
   git -C "$GR_CLONE" worktree add -q -b fresh "$GR_SIB/fresh"
   rm -rf "$GR_SIB/fresh"
   : > "$GR_SINK"
@@ -174,7 +185,7 @@ test_gc_keeps_stale_records_with_a_missing_parent_or_inside_the_grace() {
 # root, or another worktree, is kept - whichever pass found it.
 test_gc_keeps_a_worktree_that_contains_the_owner_root_or_another_worktree() {
   _gr_fixture
-  command git -C "$GR_CLONE" worktree remove "$GR_OWNER"
+  "$GR_GIT" -C "$GR_CLONE" worktree remove "$GR_OWNER"
   rm -rf "$HOME/orca"
   printf 'workspaces/\ninner/\n' >> "$GR_CLONE/.git/info/exclude"
   git -C "$GR_CLONE" worktree add -q -b hub "$HOME/orca"

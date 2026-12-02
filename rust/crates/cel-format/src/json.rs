@@ -99,6 +99,49 @@ impl Value {
         }
     }
 
+    /// jq's default output: two-space indent, `"key": value`, empty
+    /// containers as `{}` and `[]`; no trailing newline.
+    pub fn pretty(&self) -> String {
+        let mut s = String::new();
+        self.write_pretty(&mut s, 0);
+        s
+    }
+
+    fn write_pretty(&self, out: &mut String, depth: usize) {
+        let pad = |out: &mut String, d: usize| out.extend(std::iter::repeat_n("  ", d));
+        match self {
+            Value::Arr(a) if !a.is_empty() => {
+                out.push_str("[\n");
+                for (i, v) in a.iter().enumerate() {
+                    if i > 0 {
+                        out.push_str(",\n");
+                    }
+                    pad(out, depth + 1);
+                    v.write_pretty(out, depth + 1);
+                }
+                out.push('\n');
+                pad(out, depth);
+                out.push(']');
+            }
+            Value::Obj(p) if !p.is_empty() => {
+                out.push_str("{\n");
+                for (i, (k, v)) in p.iter().enumerate() {
+                    if i > 0 {
+                        out.push_str(",\n");
+                    }
+                    pad(out, depth + 1);
+                    escape_into(k, out);
+                    out.push_str(": ");
+                    v.write_pretty(out, depth + 1);
+                }
+                out.push('\n');
+                pad(out, depth);
+                out.push('}');
+            }
+            v => v.write(out),
+        }
+    }
+
     /// jq string interpolation `"\(.x)"` and `-r` output: a string as it
     /// is, anything else as its JSON text.
     pub fn interp(&self) -> String {

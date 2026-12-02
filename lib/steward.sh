@@ -2700,62 +2700,31 @@ _steward_rex_upgrade() {
   esac
 }
 
-# The claim is a pidfile, checked and written under a flock that is held for
-# that instant only. Holding the flock for the whole tick would hand the
-# descriptor to everything the tick starts - one long-lived child and no tick
-# would ever run again. A recorded pid that is gone, or is no longer a
-# steward, is stale and is taken over.
-_steward_tick_claim() {
-  local f="${CEL_STEWARD_LOCK:-$_STEWARD_STATE.tick.lock}" fd pid cmd rc=0
-  mkdir -p "${f%/*}" 2>/dev/null || true
-  exec {fd}>>"$f" || return 0
-  # No flock, no claim: whoever holds it is mid-claim, and reading the pidfile
-  # without it is exactly the race the lock exists to close.
-  if have flock && ! flock -w 5 "$fd"; then
-    printf 'steward: could not take the tick lock %s within 5s - this one exits\n' "$f"
-    exec {fd}>&-
-    return 1
-  fi
-  pid="$(head -c 32 "$f" 2>/dev/null | tr -dc 0-9)"
-  if [ -n "$pid" ] && [ "$pid" != "$$" ] && kill -0 "$pid" 2>/dev/null; then
-    cmd="$(tr '\0' ' ' < "/proc/$pid/cmdline" 2>/dev/null)"
-    case "$cmd" in *steward*) rc=1;; esac
-  fi
-  if [ "$rc" -eq 0 ]; then
-    printf '%s\n' "$$" > "$f"
-    trap '[ "$(head -c 32 "'"$f"'" 2>/dev/null | tr -dc 0-9)" = "'"$$"'" ] && : > "'"$f"'"' EXIT
-  else
-    printf 'steward: a tick is already running (pid %s) - this one exits\n' "$pid"
-  fi
-  exec {fd}>&-
-  return "$rc"
-}
-
 # AT MOST EVERY CEL_STEWARD_HYGIENE_SECS (default 1800: six ticks), through a
 # stamp file beside the state: a step whose stamp is missing - the first tick -
 # older than that, or dated in the future (a clock that stepped back) runs and
-# is timed (_steward_step); one inside its interval is skipped, and says so.
-# The stamp is written only once the step SUCCEEDED: one that failed or was
-# killed runs again next tick. A stamp that cannot be read or written never
-# skips a step.
+# is timed; one inside its interval is skipped, and says so. The tick (`cel
+# steward`, rust/crates/cel-steward) asks _steward_every_due before such a
+# step and calls _steward_every_done only once the step SUCCEEDED: one that
+# failed or was killed runs again next tick. A stamp that cannot be read or
+# written never skips a step.
 _STEWARD_HYGIENE_SECS="${CEL_STEWARD_HYGIENE_SECS:-1800}"
-_steward_every() { # <name> <cmd...>
-  local name="$1" f="$_STEWARD_STATE.every" rc
-  if [ -f "$f" ] && awk -v k="$name" -v now="$EPOCHSECONDS" -v w="$_STEWARD_HYGIENE_SECS" \
+_steward_every_due() { # <name> -> 0 when the step runs now; 1, and says so, inside its interval
+  local f="$_STEWARD_STATE.every"
+  if [ -f "$f" ] && awk -v k="$1" -v now="$EPOCHSECONDS" -v w="$_STEWARD_HYGIENE_SECS" \
       '$1 == k { t = $2 } END { exit !(t != "" && t + 0 <= now + 0 && now - t < w) }' "$f" 2>/dev/null; then
-    printf 'steward step %s skipped (runs every %ss)\n' "$name" "$_STEWARD_HYGIENE_SECS" >&2
-    return 0
+    printf 'steward step %s skipped (runs every %ss)\n' "$1" "$_STEWARD_HYGIENE_SECS" >&2
+    return 1
   fi
-  # a plain call, as the step would be unwrapped: errexit still applies to it
-  _steward_step "$@"
-  rc=$?
-  [ "$rc" -ne 0 ] || _steward_state_edit "$f" _steward_state_set "$name" "$EPOCHSECONDS" || true
-  return "$rc"
+  return 0
+}
+_steward_every_done() { # <name>
+  _steward_state_edit "$_STEWARD_STATE.every" _steward_state_set "$1" "$EPOCHSECONDS" || true
 }
 _steward_preview_sweep() { ( . "${BASH_SOURCE[0]%/*}/preview.sh"; preview_sweep ) || true; }
 
 # The YAML every sweep reads - the registry, the manifest, each workspace's
-# workspace.yaml and its local overlay - converted once in the tick's own
+# workspace.yaml and its local overlay - converted once in the tick's bridge
 # shell (lib/yaml.sh _yaml_json), so the subshells the sweeps start inherit it
 # instead of hashing each file again on every read. A file edited since still
 # reads its new text.
@@ -2773,165 +2742,10 @@ _steward_yaml_warm() {
   return 0
 }
 
-# WHAT A TICK COSTS, STEP BY STEP. Every step of cmd_steward logs one line,
-# `steward step <name> <ms>ms`, on stderr (the journal under the timer), so a
-# slow tick names its slow step. $EPOCHREALTIME: no process is started to
-# time one. The step runs exactly as it would unwrapped - same shell, same
-# errexit - and its status is returned.
-_steward_step() { # <name> <cmd...>
-  local _st_name="$1" _st_t0="$EPOCHREALTIME" _st_rc; shift
-  "$@"
-  _st_rc=$?
-  _steward_step_log "$_st_name" "$_st_t0"
-  return "$_st_rc"
-}
-_steward_step_log() { # <name> <start $EPOCHREALTIME>
-  local a="${2//[!0-9]/}" b="${EPOCHREALTIME//[!0-9]/}"
-  printf 'steward step %s %dms\n' "$1" $(( (10#$b - 10#$a) / 1000 )) >&2
-}
-
-cmd_steward() { # [--no-gc] [--install [--interval MIN] [--remove]]
-  local do_gc=1
-  if [ "${1:-}" = "--install" ]; then shift; _steward_install "$@"; return $?; fi
-  while [ $# -gt 0 ]; do
-    case "$1" in
-      --no-gc) do_gc=0; shift ;;
-      *) die "cel steward: unknown argument '$1' (want --no-gc or --install)" ;;
-    esac
-  done
-  # TICKS NEVER OVERLAP. A slow tick can outlive the timer interval, and
-  # overlapping stewards each walk /proc and every worktree. A tick that finds
-  # one running says so and goes.
-  _steward_tick_claim || return 0
-  have herdr || die "cel steward: herdr is not on PATH"
-  have jq    || die "cel steward: jq is not on PATH"
-  have gh    || die "cel steward: gh is not on PATH"
-  c_hd "steward tick $(date '+%F %T')"
-  _steward_step yaml_warm _steward_yaml_warm
-
-  # FIRST: a Rex server that restarted took its agents with it, and every
-  # sweep below would read their absence as the truth. Then, at most every
-  # 30 minutes, the managed rex upgrade (skipped while any Rex agent is busy).
-  _steward_step rex_generation _steward_rex_generation
-  if _STEWARD_WINDOW=1800 _steward_due rex-upgrade; then _steward_step rex_upgrade _steward_rex_upgrade; fi
-  # Then what neither brought back, and any agent running twice: root hears
-  # each once, and again only when it changes.
-  _steward_step rex_agents_down _steward_rex_agents_down
-  _steward_step lane_duplicates _steward_lane_duplicates
-
-  # Under memory pressure the reap window collapses: idle agents are the
-  # reclaimable mass on this box, and 2h idle is finished work, not a pause.
-  local reap="${CEL_STEWARD_REAP_HOURS:-12}" avail
-  avail="$(awk '/MemAvailable/{print $2}' /proc/meminfo 2>/dev/null || printf 9999999)"
-  if [ "$avail" -lt 2097152 ]; then
-    c_warn "memory pressure: $((avail / 1024))MB available - reap window drops to 2h"
-    reap=2
-  fi
-  [ "$do_gc" -eq 1 ] && _steward_step gc cmd_gc --reap "$reap"
-  [ "$do_gc" -eq 1 ] && _steward_step box _steward_box
-
-  local agents_json t0="$EPOCHREALTIME"
-  agents_json="$(cel_agent_list 2>/dev/null)" || { agents_json=""; c_warn "agent discovery unavailable - liveness observations skipped"; }
-  _steward_step_log agent_list "$t0"
-  _steward_step sample _steward_sample "$agents_json"
-
-  # one listing of our open PRs per repo for the whole tick (lib/solo.sh
-  # solo_owned_prs_load): the review sweep reads it first, the solo sweep reuses it
-  # shellcheck source=lib/solo.sh
-  . "${BASH_SOURCE[0]%/*}/solo.sh"
-  t0="$EPOCHREALTIME"
-  solo_owned_prs_reset
-  # and one read of the open owner decisions, whose linked PRs no sweep nudges
-  _steward_held_prs_load
-  _steward_step_log held_prs_load "$t0"
-  _SOLO_OWNED_REUSE=1 _STEWARD_HELD_REUSE=1 _steward_step review_sweep _steward_review_sweep "$agents_json"
-  _SOLO_OWNED_REUSE=1 _STEWARD_HELD_REUSE=1 _steward_step solo_sweep _steward_solo_sweep "$agents_json"
-  # feature teams: reservations nobody confirmed, verdicts a newer candidate
-  # outdated - the lead is told; nothing is retired
-  _steward_step team_sweep _steward_team_sweep
-  # (No ledger reconcile or stalled-worker sweep: fan-out was retired on
-  # 2026-11-08 and the steward reads no delegation ledger any more.)
-  # An item naming a pane that no longer exists cannot be acted on by anyone.
-  _steward_step clear_dead_panes _steward_clear_dead_panes
-  # And the mailbox itself: unread escalations with nobody alive to read them.
-  _steward_step root_unread _steward_root_unread
-  # ...and whether the mode that authorised any of tonight's autonomy has run out.
-  _steward_step afk_sweep _steward_afk_sweep
-
-  # blocked agents are the human's queue - name them every tick, no dedup
-  t0="$EPOCHREALTIME"
-  printf '%s' "$agents_json" | jq -r \
-    '.result.agents[] | select(.agent_status == "blocked") | "\(.pane_id) \(.cwd)"' \
-    | while read -r pane cwd; do c_warn "BLOCKED agent in $pane ($cwd) - needs input"; done
-  _steward_step_log blocked_agents "$t0"
-
-  # STALE ACTIONABLE MAIL GETS A RATE-LIMITED INBOX REMINDER. It never types into
-  # the recipient's pane; delivery still depends on the runtime's idle support.
-  _steward_step mail_sweep _steward_mail_sweep "$agents_json"
-
-  # page feedback whose publishing pane is gone queues here; it stays a
-  # warning every tick until someone drains the log
-  local fblog n
-  t0="$EPOCHREALTIME"
-  for fblog in "$(_pages_root)/.meta/feedback.log" "$(_pages_public_root)/.meta/feedback.log"; do
-    [ -s "$fblog" ] || continue
-    n="$(wc -l < "$fblog" | tr -d ' ')"
-    c_warn "$n undelivered page feedback item(s) in $fblog - deliver or clear"
-  done
-  _steward_step_log page_feedback "$t0"
-
-  # Once a day: is the plane itself behind its latest release? The steward
-  # is the thing the human actually reads, so the update notice lives here
-  # too, not only in doctor.
-  if _STEWARD_WINDOW=86400 _steward_due "cel-update-check"; then
-    _steward_step update_check _steward_update_check
-  fi
-
-  # The Linear board's trigger state is read at most every 15 minutes
-  # (CEL_STEWARD_READY_SECS): a ticket moved there is handed off within 15
-  # minutes rather than 5, and each look costs a Linear query per team and a
-  # remote branch listing per repo.
-  _STEWARD_HYGIENE_SECS="${CEL_STEWARD_READY_SECS:-900}" _steward_every ready_tickets _steward_ready_tickets "$agents_json"
-  _steward_step quota _steward_quota
-  _steward_step subscriptions _steward_subscriptions
-  _steward_step orch_pool _steward_orch_pool
-  _steward_step usage_pace _steward_usage_pace
-  # Before the server sweeps: a box at 5% available is why the next thing in
-  # this tick fails to start, and reading that warning after three failures is
-  # reading it in the wrong order.
-  _steward_step memory _steward_memory
-  # AND WHAT HAS NO PANE AT ALL. The sweep above groups by worktree and pane,
-  # so reparented watchers, dead-worktree fixtures and pane-less shells are
-  # invisible to it.
-  _steward_step orphans _steward_orphans
-  _steward_step services _steward_services
-  # And the other box-wide resource: one suite runs at a time, so a gate that
-  # is queued is not a gate that is stuck - but only if somebody says so.
-  _steward_step suite_lock _steward_suite_lock
-  _steward_step servers _steward_servers
-  _steward_step orphan_servers _steward_orphan_servers "$agents_json"
-  _steward_step orchestrators _steward_orchestrators "$agents_json"
-  _steward_step inbox_hooks _steward_inbox_hooks
-  _steward_step sessions_note_roster run_sessions_note_roster "$agents_json"
-  # HYGIENE THAT NEED NOT BE FIVE MINUTES FRESH (_steward_every): launch lines
-  # older than the installed build (they change with `cel update`), previews
-  # of PRs that closed (only a checkout left to tidy) and long-lived servers
-  # nobody ledgered (counted only after 15 minutes up). Each reports a change
-  # once; at most every CEL_STEWARD_HYGIENE_SECS it is looked for.
-  _steward_every stale_orchestrators _steward_stale_orchestrators
-  _steward_step serve_sweep serve_sweep
-  # previews of PRs that closed or merged, and checkouts of reaped previews
-  _steward_every preview_sweep _steward_preview_sweep
-  _steward_every unledgered_report _serve_unledgered_report
-  _steward_step build_daemons _steward_build_daemons
-  # Keep the fleet cache warm so the first console read after an idle
-  # spell serves a recent board. One detached refill, only when stale; the
-  # tick never waits on it.
-  t0="$EPOCHREALTIME"
-  ( . "${BASH_SOURCE[0]%/*}/fleet.sh" && fleet_cache_warm ) || true
-  _steward_step_log fleet_cache_warm "$t0"
-  c_ok "tick complete"
-}
+# The tick's last step: keep the fleet cache warm so the first console read
+# after an idle spell serves a recent board. One detached refill, only when
+# stale; the tick never waits on it.
+_steward_fleet_cache_warm() { ( . "${BASH_SOURCE[0]%/*}/fleet.sh" && fleet_cache_warm ) || true; }
 
 # ── idle build-tool daemons ──────────────────────────────────────────────────
 #

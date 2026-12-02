@@ -22,6 +22,8 @@ _RT_LIB="${BASH_SOURCE[0]%/*}"
 RT_PORTED=(
   sandbox
   inbox # R2: docs/mailbox-contract.md
+  steward # R1: the tick runner, rust/crates/cel-steward
+  gc # R1: rust/crates/cel-gc
 )
 # The suite's seam (tests/rt-seam.test.sh): extra comma-separated entries,
 # honoured only under tests/run.sh, so the seam is proven with nothing ported.

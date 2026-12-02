@@ -498,7 +498,6 @@ case "${1:-help}" in
   quota)    shift; . "$CEL_ROOT/lib/quota.sh";    cmd_quota "$@";;
   gateway)  shift; . "$CEL_ROOT/lib/gateway.sh";  cmd_gateway "$@";;
   learn)    shift; . "$CEL_ROOT/lib/learn.sh";    cmd_learn "$@";;
-  gc)       shift; . "$CEL_ROOT/lib/gc.sh";      cmd_gc "$@";;
   box)      shift; . "$CEL_ROOT/lib/box.sh";     cmd_box "$@";;
   drive)    shift; . "$CEL_ROOT/lib/drive.sh";   cmd_drive "$@";;
   decide)   shift; . "$CEL_ROOT/lib/decide.sh";  cmd_decide "$@";;
@@ -514,7 +513,6 @@ case "${1:-help}" in
   work|history)
             c_err "cel $1: fan-out was retired on 2026-11-08: build in the product's solo agent (or its feature team, cel team) - cel fleet, cel forge pr list and cel dash show products, PRs and mail"
             exit 2;;
-  steward)  shift; . "$CEL_ROOT/lib/steward.sh"; cmd_steward "$@";;
   afk)      shift; . "$CEL_ROOT/lib/afk.sh";     cmd_afk "$@";;
   dash)     shift; . "$CEL_ROOT/lib/dash.sh";    cmd_dash "$@";;
   pages)    shift; . "$CEL_ROOT/lib/pages.sh"
