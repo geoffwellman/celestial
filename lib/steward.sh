@@ -203,7 +203,7 @@ _steward_clear_dead_panes() {
 # typing into a pane; delivery behavior remains runtime-specific.
 _steward_mail_sweep() { # <agents-json>
   local agents_json="$1"
-  local ws wsdir who n oldest age pane
+  local ws wsdir who n oldest age pane row
   for ws in $(registry_names); do
     wsdir="$(registry_path "$ws")" || continue
     local f; f="$(_inbox_file "$ws")"
@@ -215,24 +215,33 @@ _steward_mail_sweep() { # <agents-json>
       c_warn "$ws: mailbox $f is corrupt - its unread mail is unknown"
       continue
     fi
-    for who in $(printf '%s\n' "$whos" | sort -u); do
+    whos="$(printf '%s\n' "$whos" | sort -u)"
+    # ONE READ OF THE MAILBOX FOR EVERY RECIPIENT. A jq per recipient re-read
+    # a 17 MB mailbox five hundred times a tick; this pass answers the same
+    # question (_steward_unread_actionable) for all of them at once.
+    local -A w_n=() w_ts=()
+    local rows
+    # shellcheck disable=SC2086 # split and globbed exactly as the loop below
+    if ! rows="$(_steward_unread_actionable_all "$ws" "$f" $whos)"; then
+      c_warn "$ws: mailbox $f is corrupt - its unread mail is unknown"
+      continue
+    fi
+    while IFS=$'\t' read -r who n row; do
+      [ -n "$who" ] || continue
+      w_n["$who"]="$n" w_ts["$who"]="$row"
+    done <<< "$rows"
+    for who in $whos; do
       case "$who" in *:*) continue;; esac   # pane-addressed, not a mailbox
       # the owner's queue is `cel decide`, summarised once a day below
       [ "$who" = owner ] && continue
       # ONLY MAIL THAT NEEDS SOMEONE: escalations, decisions and blockers from
       # other senders. Done-reports (`status`) and the steward's own earlier
       # reminders ask nothing of anyone.
-      local waiting
-      # (the file can tear between the two reads)
-      if ! waiting="$(_steward_unread_actionable "$ws" "$who")"; then
-        c_warn "$ws: mailbox $f is corrupt - its unread mail is unknown"
-        continue 2
-      fi
-      n="$(printf '%s\n' "$waiting" | grep -c . || true)"
+      n="${w_n[$who]:-0}"
       [ "${n:-0}" -gt 0 ] || continue
       # age of the OLDEST unread, not the newest: that is how long the
       # recipient has actually been behind
-      oldest="$(printf '%s\n' "$waiting" | jq -r '.ts' 2>/dev/null | sort | sed -n 1p)"
+      oldest="$(printf '%s\n' "${w_ts[$who]//$'\x1f'/$'\n'}" | sort | sed -n 1p)"
       [ -n "$oldest" ] || continue
       age=$(( $(date +%s) - $(date -d "$oldest" +%s 2>/dev/null || date +%s) ))
       [ "$age" -ge 1800 ] || continue
@@ -349,9 +358,36 @@ _steward_unread_actionable() { # <ws> <who>
   local items
   items="$(inbox_unread_json "$1" "$2" 2>/dev/null)" || return 1
   [ -n "$items" ] || return 0
-  printf '%s\n' "$items" | jq -c '
-    select(.kind == "escalation" or .kind == "decision" or .kind == "blocked")
-    | select(.from != "steward")' 2>/dev/null || true
+  printf '%s\n' "$items" | jq -c "$_STEWARD_JQ_ACTIONABLE"' select(actionable)' 2>/dev/null || true
+}
+_STEWARD_JQ_ACTIONABLE='def actionable: (.kind == "escalation" or .kind == "decision" or .kind == "blocked") and .from != "steward";'
+
+# The same answer for every <who> at once, from one read of <file>: a
+# "<who>\t<count>\t<ts>\x1f<ts>..." line per recipient with any (each ts as
+# `jq -r .ts` prints it). Unread is inbox_unread_json's rule, with each
+# recipient's own cursors (root's include the console's). Fails, printing
+# nothing, when the mailbox does not parse.
+_steward_unread_actionable_all() { # <ws> <file> <who...>
+  local ws="$1" f="$2" who d tbl; shift 2
+  d="$(_inbox_dir)"
+  tbl="$(for who in "$@"; do
+      printf '%s\t' "$who"
+      if [ "$who" = root ]; then _inbox_cursors_json "$d/$ws.$who.cursor" "$d/$ws.root.console.cursor"
+      else _inbox_cursors_json "$d/$ws.$who.cursor"; fi
+      printf '\n'
+    done)"
+  jq -nr --rawfile tbl <(printf '%s' "$tbl") "$_INBOX_UNREAD_DEF$_STEWARD_JQ_ACTIONABLE"'
+    ($tbl | split("\n") | map(select(length > 0) | index("\t") as $i
+      | {key: .[:$i], value: (.[$i + 1:] | fromjson)}) | from_entries) as $cs
+    | ($cs | keys_unsorted) as $all
+    | reduce (inputs | select(.kind != "resolution") | select(actionable)) as $m ({};
+        $m.to as $t
+        | (if $t == "all" then $all
+           elif ($t | type) == "string" and ($cs | has($t)) then [$t] else [] end) as $to
+        | reduce ($to[] | select(. as $w | $m | unread($cs[$w]))) as $w (.; .[$w] += [$m.ts]))
+    | to_entries[]
+    | [.key, (.value | length), (.value | map(if type == "string" then . else tojson end) | join("\u001f"))]
+    | @tsv' "$f" 2>/dev/null
 }
 
 # ONE LIVE REMINDER PER RECIPIENT AND KIND. Posting a new one resolves every
@@ -1263,6 +1299,10 @@ _steward_ready_tickets() { # [agents-json]
     teams="$(_yqr -r '[.repos[].linear_team // empty] | unique | .[]' "$wsdir/workspace.yaml" 2>/dev/null)"
     [ -n "$teams" ] || exit 0
     local -A owner_cards=()
+    # ONE LOOK PER REPO PER TICK, not per ticket: the remote's branches and the
+    # repo's prefixes do not change between two tickets of the same sweep.
+    local -A heads_of=() prefixes_of=()
+    local repos; repos="$(ws_repo_names "$wsdir")"
     for key in $teams; do
       # curl reads sensitive headers from stdin, not the process argument list.
       ids="$(printf 'Authorization: %s\n' "$LINEAR_API_KEY" |
@@ -1291,18 +1331,21 @@ _steward_ready_tickets() { # [agents-json]
         # no output saying why. Exactly the failure mode this whole sweep
         # exists to prevent, so the boundary is spelled out.
         found=0
-        for repo in $(ws_repo_names "$wsdir"); do
+        for repo in $repos; do
           # The ticket NUMBER is stable across a team re-key, the prefix is
           # not. Build every prefix form of this id (ABCD-3 and ABC-3) so a
           # branch cut before the rename still counts as "someone is on it" -
           # otherwise every in-flight ticket looks unstarted and gets handed to
           # root again, and root delegates a second worker onto live work.
-          local alt; alt="$(ws_repo_prefixes "$wsdir" "$repo" \
+          [ -n "${prefixes_of[$repo]+x}" ] || prefixes_of["$repo"]="$(ws_repo_prefixes "$wsdir" "$repo")"
+          local alt; alt="$({ [ -z "${prefixes_of[$repo]}" ] || printf '%s\n' "${prefixes_of[$repo]}"; } \
             | sed "s|\$|-${id##*-}|" | paste -sd'|' -)"
           [ -n "$alt" ] || alt="$id"
           [ -d "$HOME/.herdr/worktrees/$repo" ] && \
             ls "$HOME/.herdr/worktrees/$repo" 2>/dev/null | grep -qiE "^(${alt})([-_.]|$)" && found=1
-          git -C "$wsdir/repos/$repo" ls-remote --heads origin 2>/dev/null \
+          [ -n "${heads_of[$repo]+x}" ] \
+            || heads_of["$repo"]="$(git -C "$wsdir/repos/$repo" ls-remote --heads origin 2>/dev/null)"
+          printf '%s\n' "${heads_of[$repo]}" \
             | grep -qiE "refs/heads/(.*/)?(${alt})([-_./]|$)" && found=1
           [ "$found" = 1 ] && break
         done
@@ -2031,17 +2074,17 @@ _steward_memory() {
   # available would raise a blocker every tick on a perfectly healthy box.
   [ "${total:-0}" -gt 0 ] || return 0
   mem_tree_snapshot
-  local tracked untracked servers
-  tracked="$(serve_list_json 2>/dev/null || printf '[]')"
-  untracked="$(serve_adopt_json 2>/dev/null || printf '[]')"
-  servers="$(jq -cn --argjson tracked "$tracked" --argjson untracked "$untracked" '$tracked + ($untracked | map(. + {owner:"unledgered"})) | sort_by(-.memory_mb)')"
-
   local availpct=$(( avail * 100 / total )) ws
-  # Servers have their own cgroup attribution; include them beside process trees.
-  local server_top; server_top="$(printf '%s' "$servers" | jq -r '.[0:5][] | "\(.name // .unit // ("pid:"+(.pid|tostring))) \(.memory_mb)M[\(.owner // "unledgered")]"' | paste -sd', ' -)"
   # HYSTERESIS, 10% to raise and 15% to clear. A single threshold on a box
   # hovering at it would post and resolve the same item every tick.
   if [ "$availpct" -lt 10 ]; then
+    # Servers have their own cgroup attribution; include them beside process
+    # trees. Listed only here: they are only ever named in this message.
+    local tracked untracked servers server_top
+    tracked="$(serve_list_json 2>/dev/null || printf '[]')"
+    untracked="$(serve_adopt_json 2>/dev/null || printf '[]')"
+    servers="$(jq -cn --argjson tracked "$tracked" --argjson untracked "$untracked" '$tracked + ($untracked | map(. + {owner:"unledgered"})) | sort_by(-.memory_mb)')"
+    server_top="$(printf '%s' "$servers" | jq -r '.[0:5][] | "\(.name // .unit // ("pid:"+(.pid|tostring))) \(.memory_mb)M[\(.owner // "unledgered")]"' | paste -sd', ' -)"
     local trees top="" name mb n=0
     trees="$(_steward_mem_trees)"
     while IFS=$'\t' read -r name mb; do
@@ -2670,6 +2713,60 @@ _steward_tick_claim() {
   return "$rc"
 }
 
+# AT MOST EVERY CEL_STEWARD_HYGIENE_SECS (default 1800: six ticks), through a
+# stamp file beside the state: a step whose stamp is missing - the first tick -
+# or older than that runs (and is timed, _steward_step) and is stamped; one
+# inside it is skipped, and says so. A stamp that cannot be read or written
+# never skips a step.
+_STEWARD_HYGIENE_SECS="${CEL_STEWARD_HYGIENE_SECS:-1800}"
+_steward_every() { # <name> <cmd...>
+  local name="$1" f="$_STEWARD_STATE.every"
+  if [ -f "$f" ] && awk -v k="$name" -v now="$EPOCHSECONDS" -v w="$_STEWARD_HYGIENE_SECS" \
+      '$1 == k { t = $2 } END { exit !(t != "" && now - t < w) }' "$f" 2>/dev/null; then
+    printf 'steward step %s skipped (runs every %ss)\n' "$name" "$_STEWARD_HYGIENE_SECS" >&2
+    return 0
+  fi
+  _steward_state_edit "$f" _steward_state_set "$name" "$EPOCHSECONDS" || true
+  _steward_step "$@"
+}
+_steward_preview_sweep() { ( . "${BASH_SOURCE[0]%/*}/preview.sh"; preview_sweep ) || true; }
+
+# The YAML every sweep reads - the registry, the manifest, each workspace's
+# workspace.yaml and its local overlay - converted once in the tick's own
+# shell (lib/yaml.sh _yaml_json), so the subshells the sweeps start inherit it
+# instead of hashing each file again on every read. A file edited since still
+# reads its new text.
+_steward_yaml_warm() {
+  local ws wsdir f
+  for f in "$CEL_REGISTRY" "${CEL_MANIFEST:-}"; do
+    [ -n "$f" ] && [ -f "$f" ] && { _yaml_json "$f" >/dev/null 2>&1 || true; }
+  done
+  for ws in $(registry_names 2>/dev/null); do
+    wsdir="$(registry_path "$ws" 2>/dev/null)" || continue
+    for f in "$wsdir/workspace.yaml" "$wsdir/workspace.local.yaml"; do
+      [ -f "$f" ] && { _yaml_json "$f" >/dev/null 2>&1 || true; }
+    done
+  done
+  return 0
+}
+
+# WHAT A TICK COSTS, STEP BY STEP. Every step of cmd_steward logs one line,
+# `steward step <name> <ms>ms`, on stderr (the journal under the timer), so a
+# slow tick names its slow step. $EPOCHREALTIME: no process is started to
+# time one. The step runs exactly as it would unwrapped - same shell, same
+# errexit - and its status is returned.
+_steward_step() { # <name> <cmd...>
+  local _st_name="$1" _st_t0="$EPOCHREALTIME" _st_rc; shift
+  "$@"
+  _st_rc=$?
+  _steward_step_log "$_st_name" "$_st_t0"
+  return "$_st_rc"
+}
+_steward_step_log() { # <name> <start $EPOCHREALTIME>
+  local a="${2//[!0-9]/}" b="${EPOCHREALTIME//[!0-9]/}"
+  printf 'steward step %s %dms\n' "$1" $(( (10#$b - 10#$a) / 1000 )) >&2
+}
+
 cmd_steward() { # [--no-gc] [--install [--interval MIN] [--remove]]
   local do_gc=1
   if [ "${1:-}" = "--install" ]; then shift; _steward_install "$@"; return $?; fi
@@ -2687,16 +2784,17 @@ cmd_steward() { # [--no-gc] [--install [--interval MIN] [--remove]]
   have jq    || die "cel steward: jq is not on PATH"
   have gh    || die "cel steward: gh is not on PATH"
   c_hd "steward tick $(date '+%F %T')"
+  _steward_step yaml_warm _steward_yaml_warm
 
   # FIRST: a Rex server that restarted took its agents with it, and every
   # sweep below would read their absence as the truth. Then, at most every
   # 30 minutes, the managed rex upgrade (skipped while any Rex agent is busy).
-  _steward_rex_generation
-  if _STEWARD_WINDOW=1800 _steward_due rex-upgrade; then _steward_rex_upgrade; fi
+  _steward_step rex_generation _steward_rex_generation
+  if _STEWARD_WINDOW=1800 _steward_due rex-upgrade; then _steward_step rex_upgrade _steward_rex_upgrade; fi
   # Then what neither brought back, and any agent running twice: root hears
   # each once, and again only when it changes.
-  _steward_rex_agents_down
-  _steward_lane_duplicates
+  _steward_step rex_agents_down _steward_rex_agents_down
+  _steward_step lane_duplicates _steward_lane_duplicates
 
   # Under memory pressure the reap window collapses: idle agents are the
   # reclaimable mass on this box, and 2h idle is finished work, not a pause.
@@ -2706,91 +2804,105 @@ cmd_steward() { # [--no-gc] [--install [--interval MIN] [--remove]]
     c_warn "memory pressure: $((avail / 1024))MB available - reap window drops to 2h"
     reap=2
   fi
-  [ "$do_gc" -eq 1 ] && cmd_gc --reap "$reap"
-  [ "$do_gc" -eq 1 ] && _steward_box
+  [ "$do_gc" -eq 1 ] && _steward_step gc cmd_gc --reap "$reap"
+  [ "$do_gc" -eq 1 ] && _steward_step box _steward_box
 
-  local agents_json
+  local agents_json t0="$EPOCHREALTIME"
   agents_json="$(cel_agent_list 2>/dev/null)" || { agents_json=""; c_warn "agent discovery unavailable - liveness observations skipped"; }
-  _steward_sample "$agents_json"
+  _steward_step_log agent_list "$t0"
+  _steward_step sample _steward_sample "$agents_json"
 
   # one listing of our open PRs per repo for the whole tick (lib/solo.sh
   # solo_owned_prs_load): the review sweep reads it first, the solo sweep reuses it
   # shellcheck source=lib/solo.sh
   . "${BASH_SOURCE[0]%/*}/solo.sh"
+  t0="$EPOCHREALTIME"
   solo_owned_prs_reset
   # and one read of the open owner decisions, whose linked PRs no sweep nudges
   _steward_held_prs_load
-  _SOLO_OWNED_REUSE=1 _STEWARD_HELD_REUSE=1 _steward_review_sweep "$agents_json"
-  _SOLO_OWNED_REUSE=1 _STEWARD_HELD_REUSE=1 _steward_solo_sweep "$agents_json"
+  _steward_step_log held_prs_load "$t0"
+  _SOLO_OWNED_REUSE=1 _STEWARD_HELD_REUSE=1 _steward_step review_sweep _steward_review_sweep "$agents_json"
+  _SOLO_OWNED_REUSE=1 _STEWARD_HELD_REUSE=1 _steward_step solo_sweep _steward_solo_sweep "$agents_json"
   # feature teams: reservations nobody confirmed, verdicts a newer candidate
   # outdated - the lead is told; nothing is retired
-  _steward_team_sweep
+  _steward_step team_sweep _steward_team_sweep
   # (No ledger reconcile or stalled-worker sweep: fan-out was retired on
   # 2026-11-08 and the steward reads no delegation ledger any more.)
   # An item naming a pane that no longer exists cannot be acted on by anyone.
-  _steward_clear_dead_panes
+  _steward_step clear_dead_panes _steward_clear_dead_panes
   # And the mailbox itself: unread escalations with nobody alive to read them.
-  _steward_root_unread
+  _steward_step root_unread _steward_root_unread
   # ...and whether the mode that authorised any of tonight's autonomy has run out.
-  _steward_afk_sweep
+  _steward_step afk_sweep _steward_afk_sweep
 
   # blocked agents are the human's queue - name them every tick, no dedup
+  t0="$EPOCHREALTIME"
   printf '%s' "$agents_json" | jq -r \
     '.result.agents[] | select(.agent_status == "blocked") | "\(.pane_id) \(.cwd)"' \
     | while read -r pane cwd; do c_warn "BLOCKED agent in $pane ($cwd) - needs input"; done
+  _steward_step_log blocked_agents "$t0"
 
   # STALE ACTIONABLE MAIL GETS A RATE-LIMITED INBOX REMINDER. It never types into
   # the recipient's pane; delivery still depends on the runtime's idle support.
-  _steward_mail_sweep "$agents_json"
+  _steward_step mail_sweep _steward_mail_sweep "$agents_json"
 
   # page feedback whose publishing pane is gone queues here; it stays a
   # warning every tick until someone drains the log
   local fblog n
+  t0="$EPOCHREALTIME"
   for fblog in "$(_pages_root)/.meta/feedback.log" "$(_pages_public_root)/.meta/feedback.log"; do
     [ -s "$fblog" ] || continue
     n="$(wc -l < "$fblog" | tr -d ' ')"
     c_warn "$n undelivered page feedback item(s) in $fblog - deliver or clear"
   done
+  _steward_step_log page_feedback "$t0"
 
   # Once a day: is the plane itself behind its latest release? The steward
   # is the thing the human actually reads, so the update notice lives here
   # too, not only in doctor.
   if _STEWARD_WINDOW=86400 _steward_due "cel-update-check"; then
-    _steward_update_check
+    _steward_step update_check _steward_update_check
   fi
 
-  _steward_ready_tickets "$agents_json"
-  _steward_quota
-  _steward_subscriptions
-  _steward_orch_pool
-  _steward_usage_pace
+  _steward_step ready_tickets _steward_ready_tickets "$agents_json"
+  _steward_step quota _steward_quota
+  _steward_step subscriptions _steward_subscriptions
+  _steward_step orch_pool _steward_orch_pool
+  _steward_step usage_pace _steward_usage_pace
   # Before the server sweeps: a box at 5% available is why the next thing in
   # this tick fails to start, and reading that warning after three failures is
   # reading it in the wrong order.
-  _steward_memory
+  _steward_step memory _steward_memory
   # AND WHAT HAS NO PANE AT ALL. The sweep above groups by worktree and pane,
   # so reparented watchers, dead-worktree fixtures and pane-less shells are
   # invisible to it.
-  _steward_orphans
-  _steward_services
+  _steward_step orphans _steward_orphans
+  _steward_step services _steward_services
   # And the other box-wide resource: one suite runs at a time, so a gate that
   # is queued is not a gate that is stuck - but only if somebody says so.
-  _steward_suite_lock
-  _steward_servers
-  _steward_orphan_servers "$agents_json"
-  _steward_orchestrators "$agents_json"
-  _steward_inbox_hooks
-  run_sessions_note_roster "$agents_json"
-  _steward_stale_orchestrators
-  serve_sweep
+  _steward_step suite_lock _steward_suite_lock
+  _steward_step servers _steward_servers
+  _steward_step orphan_servers _steward_orphan_servers "$agents_json"
+  _steward_step orchestrators _steward_orchestrators "$agents_json"
+  _steward_step inbox_hooks _steward_inbox_hooks
+  _steward_step sessions_note_roster run_sessions_note_roster "$agents_json"
+  # HYGIENE THAT NEED NOT BE FIVE MINUTES FRESH (_steward_every): launch lines
+  # older than the installed build (they change with `cel update`), previews
+  # of PRs that closed (only a checkout left to tidy) and long-lived servers
+  # nobody ledgered (counted only after 15 minutes up). Each reports a change
+  # once; at most every CEL_STEWARD_HYGIENE_SECS it is looked for.
+  _steward_every stale_orchestrators _steward_stale_orchestrators
+  _steward_step serve_sweep serve_sweep
   # previews of PRs that closed or merged, and checkouts of reaped previews
-  ( . "${BASH_SOURCE[0]%/*}/preview.sh"; preview_sweep ) || true
-  _serve_unledgered_report
-  _steward_build_daemons
+  _steward_every preview_sweep _steward_preview_sweep
+  _steward_every unledgered_report _serve_unledgered_report
+  _steward_step build_daemons _steward_build_daemons
   # Keep the fleet cache warm so the first console read after an idle
   # spell serves a recent board. One detached refill, only when stale; the
   # tick never waits on it.
+  t0="$EPOCHREALTIME"
   ( . "${BASH_SOURCE[0]%/*}/fleet.sh" && fleet_cache_warm ) || true
+  _steward_step_log fleet_cache_warm "$t0"
   c_ok "tick complete"
 }
 

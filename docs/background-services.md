@@ -60,12 +60,17 @@ Each tick, in order:
 | **orphan test servers** | a pages/dash server left running in a worktree with no live agent is reported, and stopped once it is an hour old |
 | **ensure product agents** | every product resolving `orchestrator: auto`, homed on this login, with no live agent gets one (`cel run orchestrator`), at most every 30 minutes; a failed start is not alerted while an open owner decision names that agent |
 | **inbox hooks** | an orchestrator or lane that came back without its inbox hook, or whose inbox watcher died, is restarted with its full launch line, only while it is idle and its composer is provably empty; otherwise root is told once |
-| **older launch lines** | after an update, agents still on an older launch line are named to root once per change (silenced while an owner decision names them) |
+| **older launch lines** | after an update, agents still on an older launch line are named to root once per change (silenced while an owner decision names them); at most every 30 minutes (`CEL_STEWARD_HYGIENE_SECS`) |
 | **ledgered servers** | `cel serve` servers past their TTL, idle, or whose checkout is gone are stopped and their owner mailed the restart command |
-| **previews** | previews of PRs that closed or merged are stopped and their checkouts removed |
-| **unledgered servers** | changes to the set of servers nobody registered go to root and to the owning agent |
+| **previews** | previews of PRs that closed or merged are stopped and their checkouts removed; at most every 30 minutes |
+| **unledgered servers** | changes to the set of servers nobody registered go to root and to the owning agent; at most every 30 minutes |
 | **build daemons** | idle Gradle/Kotlin daemons are reported to their owner once |
 | **fleet cache** | refilled in the background when stale, so the first console read is recent |
+
+Every step logs one journal line, `steward step <name> <ms>ms` (or
+`steward step <name> skipped` for a 30-minute step inside its interval), so
+`journalctl --user -u cel-steward` shows where a slow tick went. The
+30-minute steps keep their stamps in `~/.local/share/cel/steward-state.every`.
 
 Nudges are **rate-limited per subject** (4 hours, `CEL_STEWARD_WINDOW`; the
 update check, 24) through `~/.local/share/cel/steward-state`, so a stuck agent

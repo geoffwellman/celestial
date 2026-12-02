@@ -26,8 +26,26 @@ _yaml_cache_put() { # <out> <fresh> <converter...> - converter's stdout becomes 
   rm -f "$tmp"
   [ -z "$fresh" ] && [ -s "$out" ] && jq -e . "$out" >/dev/null 2>&1
 }
+# THE SAME TEXT, ONCE PER PROCESS. A path this shell (or the shell it was
+# forked from) already converted, whose bytes read the same now, answers with
+# the entry it got then - read with builtins, so no hash process is started.
+# A different text is converted as below. A long-lived caller (the steward's
+# tick) warms it in its own shell so every subshell it starts inherits it.
+declare -gA _YAML_MEMO_TEXT=() _YAML_MEMO_OUT=()
+_yaml_text() { # <file> <var>: the file's whole text, or fail
+  local -n _yt="$2"
+  [ -f "$1" ] && [ -r "$1" ] || return 1
+  _yt=""
+  # a NUL ends `read` early (status 0): such a text is never remembered
+  { if IFS= read -r -d '' _yt; then return 1; fi; } < "$1" 2>/dev/null
+}
 _yaml_json() { # <file> -> path of the cached JSON
-  local f="$1" dir key sum fresh=""
+  local f="$1" dir key sum fresh="" before="" after=""
+  if [ -n "$f" ] && [ -n "${_YAML_MEMO_OUT[$f]+x}" ] && _yaml_text "$f" before \
+    && [ "$before" = "${_YAML_MEMO_TEXT[$f]}" ] && [ -s "${_YAML_MEMO_OUT[$f]}" ]; then
+    printf '%s' "${_YAML_MEMO_OUT[$f]}"; return 0
+  fi
+  _yaml_text "$f" before || before=""
   dir="${CEL_YAML_CACHE:-${XDG_CACHE_HOME:-$HOME/.cache}/cel/yaml-json}"
   # THE KEY IS THE TEXT. Inode, mtime and size do not identify it: an in-place
   # edit within one second, or a restored mtime, keeps all three. md5sum reads
@@ -44,6 +62,10 @@ _yaml_json() { # <file> -> path of the cached JSON
   if [ -n "$fresh" ] || [ ! -s "$out" ]; then
     mkdir -p "$dir"
     _yaml_cache_put "$out" "$fresh" yq -c . "$f" || return 1
+  fi
+  # remembered only when the text read the same on both sides of the hash
+  if [ -z "$fresh" ] && [ -n "$f" ] && _yaml_text "$f" after && [ "$after" = "$before" ]; then
+    _YAML_MEMO_TEXT["$f"]="$after" _YAML_MEMO_OUT["$f"]="$out"
   fi
   printf '%s' "$out"
 }
