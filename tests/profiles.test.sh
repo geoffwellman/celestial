@@ -777,3 +777,68 @@ test_malformed_local_file_falls_back_to_the_base_workspace() {
   assert_eq "$(profile_get "$T" swap model)" gpt-6-astra
   rm -rf "$T"
 }
+
+# --- tools: pi's --tools, per profile ---------------------------------------
+# A profile may say which tools pi enables (`tools:`, a list or a comma string
+# of +name / -name / name). It renders as pi's --tools and nothing else: no
+# other runtime takes it, no entry is free-form, and the inbox and guard
+# extensions still load beside it.
+_tws() { # <worker_profiles body for workspace.local.yaml>
+  _pws
+  printf 'worker_profiles:\n%s\n' "$1" > "$T/workspace.local.yaml"
+}
+test_a_pi_profile_with_tools_launches_with_pi_tools_flag() {
+  _tws '  cm: { runtime: pi, model: some-model, tools: [+codemode] }'
+  local out; out="$(cd "$T" && cmd_run root --profile cm --dry-run 2>&1)" \
+    || { printf 'refused: %s\n' "$out"; rm -rf "$T"; return 1; }
+  assert_contains "$out" "--kind pi" || { rm -rf "$T"; return 1; }
+  assert_contains "$out" "--tools +codemode --model some-model" || { rm -rf "$T"; return 1; }
+  assert_contains "$out" "--extension $CEL_ROOT/tools/hooks/inbox.omp.ts" || { rm -rf "$T"; return 1; }
+  assert_contains "$out" "--extension $CEL_ROOT/tools/hooks/orchestrator-guard.omp.ts" || { rm -rf "$T"; return 1; }
+  rm -rf "$T"
+}
+test_profile_tools_takes_a_comma_string_and_joins_a_list() {
+  _tws '  s: { runtime: pi, model: m, tools: "+codemode, -ask_question" }
+  l: { runtime: pi, model: m, tools: [+codemode, -ask_question] }'
+  assert_eq "$(profile_tools "$T" s pi)" "+codemode,-ask_question"
+  assert_eq "$(profile_tools "$T" l pi)" "+codemode,-ask_question"
+  rm -rf "$T"
+}
+test_a_profile_without_tools_launches_unchanged() {
+  _tws '  plain: { runtime: pi, model: some-model }'
+  local out; out="$(cd "$T" && cmd_run root --profile plain --dry-run 2>&1)" || { echo "$out"; rm -rf "$T"; return 1; }
+  assert_contains "$out" "--model some-model" || { rm -rf "$T"; return 1; }
+  case "$out" in *--tools*) echo "a profile with no tools: got --tools: $out"; rm -rf "$T"; return 1 ;; esac
+  assert_eq "$(profile_tools "$T" plain pi)" ""
+  rm -rf "$T"
+}
+test_tools_on_a_runtime_without_a_tools_flag_is_refused() {
+  local rt out
+  for rt in omp claude; do
+    _tws "  t: { runtime: $rt, model: some-model, tools: [+codemode] }"
+    out="$(cd "$T" && _in_subshell cmd_run root --profile t --dry-run 2>&1)" \
+      && { echo "tools: launched on $rt: $out"; rm -rf "$T"; return 1; }
+    assert_contains "$out" "only pi takes (its --tools) - this profile runs $rt" || { rm -rf "$T"; return 1; }
+    case "$out" in *"agent start"*) echo "launched anyway: $out"; rm -rf "$T"; return 1 ;; esac
+    rm -rf "$T"
+  done
+}
+test_a_bad_tools_entry_is_refused() {
+  local entry out
+  for entry in '"--no-mcp"' '"+Code Mode"' '"+a;rm -rf x"' '"+"' '{ a: b }'; do
+    _tws "  t: { runtime: pi, model: some-model, tools: [$entry] }"
+    out="$(cd "$T" && _in_subshell cmd_run root --profile t --dry-run 2>&1)" \
+      && { echo "bad tools entry $entry launched: $out"; rm -rf "$T"; return 1; }
+    assert_contains "$out" "is not +name, -name or name" || { rm -rf "$T"; return 1; }
+    rm -rf "$T"
+  done
+}
+test_cel_profiles_lists_a_profiles_tools_and_survives_a_bad_one() {
+  _tws '  cm: { runtime: pi, model: some-model, tools: [+codemode] }
+  bad: { runtime: omp, model: some-model, tools: [+codemode] }'
+  local out; out="$(cd "$T" && cmd_profiles 2>/dev/null)" || { echo "$out"; rm -rf "$T"; return 1; }
+  assert_contains "$out" "tools: +codemode" || { rm -rf "$T"; return 1; }
+  assert_contains "$out" "launch: --tools +codemode --model some-model" || { rm -rf "$T"; return 1; }
+  assert_contains "$out" "VETOED: profile 'bad' sets tools:, which only pi takes" || { rm -rf "$T"; return 1; }
+  rm -rf "$T"
+}

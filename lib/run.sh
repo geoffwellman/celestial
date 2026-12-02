@@ -3309,7 +3309,7 @@ _cmd_run() { # shared role/runtime resolution; cmd_run holds admission for actua
   [ -n "$profile" ] || profile="$(role_profile_for "$wsdir" "$tag" "$bind")"
 
   local PROFILE_RUNTIME PROFILE_MODEL PROFILE_THINKING PROFILE_NOTE PROFILE_ISOLATE="" PROFILE_VETO=""
-  local PROFILE_VIA="" PROFILE_WSDIR="" PROFILE_GATEWAY_ACCOUNTS=0
+  local PROFILE_VIA="" PROFILE_WSDIR="" PROFILE_GATEWAY_ACCOUNTS=0 PROFILE_TOOLS=""
   if [ -n "$profile" ]; then
     profile_resolve "$wsdir" "$profile" "$runtime"
     [ -z "$PROFILE_VETO" ] || die "cel run: profile '$profile' is vetoed - $PROFILE_VETO"
@@ -3454,10 +3454,11 @@ $(_run_reviewer_focus_brief "$repo" "$pr" "$review_focus")"
     || die "cel run: agy has no gateway route in cel yet - give its profile no via: gateway (it then uses agy's own sign-in)"
   _run_agent_args "$runtime" "$tag" "$RUN_BODY" "$dry_run" "$wsdir" "$bodyfile" "$agent_name"
 
-  # Model and thinking flags ride ahead of the role injection, spelled the way
-  # THIS runtime spells them (agents.yaml model_flag / thinking).
+  # Tools, model and thinking flags ride ahead of the role injection, spelled
+  # the way THIS runtime spells them (agents.yaml tools_flag / model_flag /
+  # thinking).
   local -a PROFILE_ARGS=()
-  profile_launch_args "$runtime" "$model" "$thinking" "${PROFILE_ISOLATE:-}"
+  profile_launch_args "$runtime" "$model" "$thinking" "${PROFILE_ISOLATE:-}" "${PROFILE_TOOLS:-}"
   [ "${#PROFILE_ARGS[@]}" -eq 0 ] || AGENT_ARGS=("${PROFILE_ARGS[@]}" "${AGENT_ARGS[@]}")
   if [ -n "$handoff" ]; then
     AGENT_ARGS+=(--prompt "Read the complete migration handoff at $handoff before acting. This is a NEW OpenCode-native session, not a native resume of the archived OMP history. Preserve the model, account route, approvals, data and dirty work in that handoff. Never dump environments, credentials, resolved provider configs or full debug/config responses: use explicit non-secret identity allowlists only. Acknowledge intake through cel inbox, then wait for core to release the migration hold.")

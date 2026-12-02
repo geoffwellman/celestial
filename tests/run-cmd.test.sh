@@ -2507,6 +2507,26 @@ test_run_solo_lane_bare_rex_restart_keeps_native_runtime_and_model() {
   assert_contains "$out" '--model claude-sonnet-5-5'
   rm -rf "$T"
 }
+# A NEW PROFILE ON THE SAME RUNTIME RESUMES: a pi lane restarted onto another
+# pi profile (here one with tools: [+codemode]) comes back in its own pane on
+# its own session, with the new profile's flags - only a runtime switch
+# starts fresh (_run_resume_foreign).
+test_run_solo_lane_pi_profile_change_resumes_with_the_new_tools() {
+  _ws_solo bundle
+  printf 'worker_profiles:\n  plain-pi: { runtime: pi, model: some-model }\n  pi-cm: { runtime: pi, model: some-model, thinking: medium, tools: [+codemode] }\n' \
+    > "$T/workspace.local.yaml"
+  mkdir -p "$T/.cel/solo/bundle/lane-ui"
+  printf 'plain-pi\n' > "$T/.cel/solo/bundle/lane-ui/launch-profile"
+  _run_orch_agent() { printf 'bundle-ui\tw9:p1\tidle\t/s/lane.jsonl\tpi\n'; }
+  local out
+  out="$(have() { return 0; }; cd "$T" && CEL_PROC_ROOT="$(mktemp -d)" cmd_run solo --product bundle --lane ui --profile pi-cm --restart --dry-run 2>&1)" \
+    || { printf 'restart refused: %s\n' "$out"; rm -rf "$T"; return 1; }
+  assert_contains "$out" "agent start bundle-ui --kind pi --pane w9:p1" || { rm -rf "$T"; return 1; }
+  assert_contains "$out" "--session /s/lane.jsonl" || { rm -rf "$T"; return 1; }
+  assert_contains "$out" "--tools +codemode --model some-model --thinking medium" || { rm -rf "$T"; return 1; }
+  case "$out" in *"starting fresh"*) echo "a same-runtime profile change started fresh: $out"; rm -rf "$T"; return 1 ;; esac
+  rm -rf "$T"
+}
 
 test_run_solo_lane_remember_current_model_is_bounded_and_never_launches() {
   _lane_model_setup

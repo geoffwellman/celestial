@@ -160,18 +160,25 @@ profile_clamp() { # <runtime> <level>
 #   PROFILE_NOTE     one line for logs/ledger, e.g. "fallback: DEEPSEEK_API_KEY unset"
 #   PROFILE_VIA      "gateway" when the model is reached through the box's
 #                    auth-gateway rather than a provider directly
+#   PROFILE_TOOLS    the profile's `tools:` as the runtime's tools flag takes
+#                    it (profile_tools), or empty
 # Fails only for a profile that does not exist; everything else degrades with a
 # warning, because refusing to start an agent is worse than starting a slower one.
 profile_resolve() { # <wsdir> <name> [<default-runtime>]
   local d="$1" name="$2" rt_default="${3:-}"
   PROFILE_WSDIR="$d"
-  PROFILE_RUNTIME=""; PROFILE_MODEL=""; PROFILE_THINKING=""; PROFILE_NOTE=""; PROFILE_VETO=""; PROFILE_VIA=""
+  PROFILE_RUNTIME=""; PROFILE_MODEL=""; PROFILE_THINKING=""; PROFILE_NOTE=""; PROFILE_VETO=""; PROFILE_VIA=""; PROFILE_TOOLS=""
   profile_exists "$d" "$name" \
     || die "no profile '$name' in $(ws_name "$d")/workspace.yaml worker_profiles (have: $(profile_names "$d" | tr '\n' ' '))"
 
   PROFILE_RUNTIME="$(profile_get "$d" "$name" runtime)"
   [ -n "$PROFILE_RUNTIME" ] || PROFILE_RUNTIME="$rt_default"
   [ -n "$PROFILE_RUNTIME" ] || die "profile '$name' names no runtime and no default applies"
+  # A tools: the runtime cannot take, or an entry that is not one, refuses the
+  # launch by name (cel run dies on the veto; cel profiles prints it).
+  local tools_why
+  if tools_why="$(profile_tools "$d" "$name" "$PROFILE_RUNTIME")"; then PROFILE_TOOLS="$tools_why"
+  else PROFILE_VETO="$tools_why"; PROFILE_NOTE="VETOED: $tools_why"; c_err "profile $name: $tools_why"; fi
 
   PROFILE_MODEL="$(profile_get "$d" "$name" model)"
   PROFILE_VIA="$(profile_get "$d" "$name" via)"
@@ -208,6 +215,36 @@ profile_resolve() { # <wsdir> <name> [<default-runtime>]
     || _profile_credential_check "$PROFILE_RUNTIME" "$(profile_provider "$PROFILE_MODEL")" "$d"
 
   _profile_quota_check "$d" "$name" "$fb"
+}
+
+# `tools:` - which tools the runtime enables, rendered as its agents.yaml
+# `tools_flag` (pi's `--tools`; no other runtime declares one). A string
+# (comma-separated) or a list; each entry is `+name` (added to the runtime's
+# defaults), `-name` (removed from them) or a bare `name` (then pi enables
+# ONLY the bare names listed - an allowlist). Names only, never free-form
+# arguments. Tool selection does not touch --extension: the inbox and guard
+# extensions load either way (they register commands and event hooks, not
+# tools). Prints the comma-joined value (nothing when unset); status 1 with
+# the reason on stdout when the runtime takes no tools flag or an entry is bad.
+profile_tools() { # <wsdir> <name> <runtime>
+  local entries e out="" flag
+  entries="$(_yqr_ws -r --arg n "$2" '.worker_profiles[$n].tools // empty
+    | if type == "array" then .[] elif type == "string" then split(",")[] else "<\(type)>" end
+    | if type == "string" then gsub("^\\s+|\\s+$"; "") else "<\(type)>" end' "$1")" || entries="<unreadable>"
+  [ -n "$entries" ] || return 0
+  flag="$(agent_get "$3" tools_flag)"
+  if [ -z "$flag" ]; then
+    printf "profile '%s' sets tools:, which only pi takes (its --tools) - this profile runs %s" "$2" "$3"
+    return 1
+  fi
+  while IFS= read -r e; do
+    if ! [[ "$e" =~ ^[+-]?[a-z][a-z0-9_-]*$ ]]; then
+      printf "profile '%s' tools entry '%s' is not +name, -name or name (lowercase letters, digits, _ and -)" "$2" "$e"
+      return 1
+    fi
+    out="$out${out:+,}$e"
+  done <<<"$entries"
+  printf '%s' "$out"
 }
 
 # `via: gateway` - the model is reached through this box's auth-gateway, which
@@ -425,12 +462,20 @@ _profile_credential_check() { # <runtime> <provider> <wsdir>
   c_err "  a different account will be billed. Either point the runtime's vault at the workspace key, or launch it with an isolated profile so the environment is used."
 }
 
-# Renders the model and thinking flags for a runtime into the PROFILE_ARGS
-# array. Empty for a runtime with no model_flag and no thinking block, so a
-# caller can always splice it in unconditionally.
-profile_launch_args() { # <runtime> <model> <thinking> [isolate-name]
-  local rt="$1" model="$2" want="$3" iso="${4:-}" flag strategy level
+# Renders the tools, model and thinking flags for a runtime into the
+# PROFILE_ARGS array. Empty for a runtime with no model_flag and no thinking
+# block, so a caller can always splice it in unconditionally.
+profile_launch_args() { # <runtime> <model> <thinking> [isolate-name] [tools]
+  local rt="$1" model="$2" want="$3" iso="${4:-}" tools="${5:-}" flag strategy level
   PROFILE_ARGS=()
+
+  # A profile's tools: (profile_tools, already validated against the
+  # profile's runtime). A launch whose runtime changed since takes none.
+  if [ -n "$tools" ]; then
+    flag="$(agent_get "$rt" tools_flag)"
+    [ -n "$flag" ] || die "cel run: the profile's tools: ($tools) is pi's --tools - runtime $rt takes no tools flag"
+    PROFILE_ARGS+=("$flag" "$tools")
+  fi
 
   # Native OpenCode v2 has no top-level model/thinking flags. Its admitted
   # scoped config owns the exact model object and medium base/variant settings;
@@ -501,12 +546,12 @@ EOS
   fi
 
   local n PROFILE_RUNTIME PROFILE_MODEL PROFILE_THINKING PROFILE_NOTE PROFILE_ARGS PROFILE_ISOLATE PROFILE_VETO
-  local PROFILE_VIA PROFILE_WSDIR PROFILE_GATEWAY_ACCOUNTS
+  local PROFILE_VIA PROFILE_WSDIR PROFILE_GATEWAY_ACCOUNTS PROFILE_TOOLS
   printf '%s (default thinking: %s)\n\n' "$(ws_name "$wsdir")" "$(ws_thinking "$wsdir")"
   for n in "${names[@]}"; do
     [ $# -eq 0 ] || [ "$n" = "$1" ] || continue
     profile_resolve "$wsdir" "$n" 2>/dev/null
-    profile_launch_args "$PROFILE_RUNTIME" "$PROFILE_MODEL" "$PROFILE_THINKING" "${PROFILE_ISOLATE:-}" 2>/dev/null
+    profile_launch_args "$PROFILE_RUNTIME" "$PROFILE_MODEL" "$PROFILE_THINKING" "${PROFILE_ISOLATE:-}" "${PROFILE_TOOLS:-}" 2>/dev/null
     local bal="" bp; bp="$(profile_provider "$PROFILE_MODEL")"
     if [ -n "$bp" ] && [ -n "$(provider_balance "$bp" url)" ]; then
       bal="$(quota_remaining "$bp" "$wsdir")"; [ "$bal" = unknown ] || bal="$(printf '%.2f' "$bal")"
@@ -523,6 +568,7 @@ EOS
     printf '  %-12s %-9s %s%s%s\n' "$n" "$PROFILE_RUNTIME" "${PROFILE_MODEL:-<runtime default>}" "$bal" "$origin"
     local for_; for_="$(profile_get "$wsdir" "$n" for)"
     [ -z "$for_" ] || printf '  %-12s for: %s\n' "" "$for_"
+    [ -z "$PROFILE_TOOLS" ] || printf '  %-12s tools: %s\n' "" "$PROFILE_TOOLS"
     printf '  %-12s %s\n' "" "launch: ${PROFILE_ARGS[*]}"
     [ -z "$PROFILE_NOTE" ] || printf '  %-12s %s\n' "" "$PROFILE_NOTE"
   done
