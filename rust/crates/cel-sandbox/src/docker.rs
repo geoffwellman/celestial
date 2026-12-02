@@ -712,7 +712,7 @@ impl Provider for LocalDocker {
 }
 
 /// Standard base64 (Docker's stat header), padding optional.
-fn base64_decode(s: &[u8]) -> Option<Vec<u8>> {
+pub(crate) fn base64_decode(s: &[u8]) -> Option<Vec<u8>> {
     let val = |c: u8| -> Option<u32> {
         Some(match c {
             b'A'..=b'Z' => c - b'A',

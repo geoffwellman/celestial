@@ -3,14 +3,31 @@
 
 use std::path::PathBuf;
 
-pub fn root() -> PathBuf {
-    let data = std::env::var_os("XDG_DATA_HOME")
+/// `${XDG_DATA_HOME:-~/.local/share}`.
+pub fn data_home() -> PathBuf {
+    std::env::var_os("XDG_DATA_HOME")
         .filter(|v| !v.is_empty())
         .map(PathBuf::from)
         .unwrap_or_else(|| {
             PathBuf::from(std::env::var_os("HOME").unwrap_or_default()).join(".local/share")
-        });
-    data.join("cel/sandbox")
+        })
+}
+
+pub fn root() -> PathBuf {
+    data_home().join("cel/sandbox")
+}
+
+/// What the spend notices have said this month (spend.rs).
+pub fn notices() -> PathBuf {
+    root().join("spend-notices.json")
+}
+/// Per-sandbox running-time meters of the daytona adapter (daytona.rs).
+pub fn meters() -> PathBuf {
+    root().join("meters")
+}
+/// Short-lived request bodies, 0600 in a 0700 folder, removed after use.
+pub fn tmp() -> PathBuf {
+    root().join("tmp")
 }
 
 pub fn receipts() -> PathBuf {

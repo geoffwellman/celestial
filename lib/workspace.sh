@@ -115,6 +115,35 @@ ws_env_exports() { # <wsdir>
 # The `review:` block configures local PR reviewer panes (cel run reviewer).
 ws_review() { _yqr -r --arg k "$2" '.review[$k] // "" | tostring' "$1/workspace.yaml"; }
 
+# THE SANDBOX SWITCH (docs/sandboxes.md "Workspaces"). Sandboxes, paid
+# providers included, are ON for every workspace (owner, 2026-12-03); a
+# workspace turns them off in its workspace.yaml:
+#   sandbox: { allowed: false }             no sandbox of any provider
+#   sandbox: { providers: [local-docker] }  only the providers listed
+# `cel sandbox create` asks here before anything is recorded. Refused: the
+# reason on stdout, status 1. A block it cannot read refuses too (status 1):
+# a typo must not quietly send code to a provider the workspace turned off.
+ws_sandbox_allows() { # <wsdir> <provider>
+  local v
+  v="$(_yqr -r --arg p "$2" '
+    .sandbox as $s
+    | if $s == null then "ok"
+      elif ($s | type) != "object" then "bad:sandbox: must be a map (allowed: false, or providers: [...])"
+      elif ($s | has("allowed")) and (($s.allowed | type) != "boolean") then "bad:sandbox.allowed must be true or false"
+      elif ($s | has("providers")) and ((($s.providers | type) != "array") or ($s.providers | any(type != "string"))) then "bad:sandbox.providers must be a list of provider names"
+      elif (($s | keys) - ["allowed", "providers"]) != [] then "bad:sandbox: unknown key(s) \(($s | keys) - ["allowed", "providers"] | join(", ")) - it takes allowed and providers"
+      elif $s.allowed == false then "off"
+      elif ($s | has("providers")) and (($s.providers | any(. == $p)) | not) then "list:\($s.providers | join(", "))"
+      else "ok" end' "$1/workspace.yaml")" || v="bad:its workspace.yaml cannot be read"
+  case "$v" in
+    ok) return 0 ;;
+    off) printf 'sandboxes are turned off for this workspace (sandbox: {allowed: false} in %s/workspace.yaml)\n' "$1" ;;
+    list:*) printf "this workspace allows sandboxes only on: %s (sandbox.providers in %s/workspace.yaml), not on %s\n" "${v#list:}" "$1" "$2" ;;
+    *) printf 'refused: %s (%s/workspace.yaml)\n' "${v#bad:}" "$1" ;;
+  esac
+  return 1
+}
+
 # Every ticket prefix this repo answers to, CURRENT ONE FIRST then any
 # `prefix_aliases`. Aliases exist because a Linear team can be re-keyed
 # (ABC -> ABCD) without renumbering its issues: Linear still resolves the old

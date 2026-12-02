@@ -1,0 +1,15 @@
+{
+  "bytes": 0,
+  "code": "ORG_SUSPENDED",
+  "current": 0,
+  "entitlement": "string",
+  "feature": "string",
+  "limit": "string",
+  "max": 0,
+  "max_bytes": 0,
+  "message": "string",
+  "replacement": "string",
+  "retry_after_seconds": 0,
+  "source": "string",
+  "trace_id": "string"
+}

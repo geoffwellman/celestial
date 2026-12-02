@@ -45,11 +45,15 @@ pub struct Report {
 }
 
 /// The providers a pass looks at: those named by a receipt, plus
-/// `local-docker` when its socket exists and `fake` when it is configured.
+/// `local-docker` when its socket exists, `daytona` when its key is
+/// configured, and `fake` when it is configured.
 fn providers(receipts: &[Receipt]) -> BTreeSet<String> {
     let mut s: BTreeSet<String> = receipts.iter().map(|r| r.provider.clone()).collect();
     if crate::docker::socket_path().exists() {
         s.insert("local-docker".into());
+    }
+    if crate::daytona::configured() {
+        s.insert("daytona".into());
     }
     if std::env::var_os("CEL_SANDBOX_FAKE_DIR").is_some_and(|v| !v.is_empty()) {
         s.insert("fake".into());
@@ -185,6 +189,12 @@ async fn judge(p: &Any, r: &Receipt, listing: &[Info], now: u64, rep: &mut Repor
     let wanted_gone = r.state == State::DestroyRequested || now >= r.expires_at;
     if wanted_gone {
         if let Some(i) = found {
+            // What it cost up to now is booked before it goes.
+            if p.capabilities().billed && i.state == "running" {
+                if let Err(e) = record_cost(p, r, &i.provider_id).await {
+                    rep.errors.push(format!("{}: last cost: {e}", r.id));
+                }
+            }
             p.destroy(&i.provider_id).await?;
         }
         mark(&r.id, State::Destroyed, None)?;
@@ -300,7 +310,8 @@ pub async fn destroy_now(id: &str) -> Result<Report> {
 }
 
 /// Asks the provider what a sandbox has cost so far and books the difference
-/// in the spend ledger. Returns the provider's cumulative figure.
+/// in the spend ledger, then sends the owner the spend notice that calls for,
+/// if any. Returns the provider's cumulative figure.
 pub async fn record_cost(p: &Any, r: &Receipt, pid: &str) -> Result<f64> {
     let total = p.cost(pid).await?;
     let delta = total - ledger::compute_spent(&r.id)?;
@@ -312,6 +323,9 @@ pub async fn record_cost(p: &Any, r: &Receipt, pid: &str) -> Result<f64> {
             "compute",
             delta,
         ))?;
+        if let Err(e) = crate::spend::notify() {
+            eprintln!("cel sandbox: the spend notice was not sent (next booking tries again): {e}");
+        }
     }
     Ok(total)
 }

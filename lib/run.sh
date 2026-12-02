@@ -1697,7 +1697,7 @@ _run_sandbox_arg_file() { # <arg> -> the host file or folder to copy, or nothing
 _run_sandbox_up() ( # provider name ws inbox-me cwd runtime env-role models tokens requests ttl args... -> the sandbox id
   local provider="$1" name="$2" ws="$3" me="$4" cwd="$5" rt="$6" env_role="$7" models="$8" tokens="$9" requests="${10}" ttl="${11}"
   shift 11
-  local cel="$CEL_ROOT/bin/cel" id state out tok bin tmp branch sha i a f n want have
+  local cel="$CEL_ROOT/bin/cel" id state out tok base bin tmp branch sha i a f n want have
   # Refused before anything is made.
   for a in "$@"; do _run_sandbox_arg_file "$a" >/dev/null; done
   id="$("$cel" sandbox list --owner "$name" | jq -r --arg p "$provider" --arg w "$ws" --arg a "$me" \
@@ -1733,6 +1733,10 @@ _run_sandbox_up() ( # provider name ws inbox-me cwd runtime env-role models toke
     ${branch:+--branch "$branch"})" \
     || _run_sandbox_fail "cel run --sandbox: no sandbox was made on $provider"
   id="$(jq -r .id <<<"$out")"; tok="$(jq -r .token <<<"$out")"
+  # Where the runtime finds the proxy: on this host, the tunnel to its socket
+  # (127.0.0.1:8318 inside); on a remote provider, the public proxy path its
+  # create named (CEL_MODEL_BASE_URL in the sandbox's environment).
+  base="$(jq -r '.model_base_url // "http://127.0.0.1:8318"' <<<"$out")"
   # Anything that fails from here leaves a sandbox no agent runs in: it goes.
   _gone() { "$cel" sandbox destroy "$id" >/dev/null 2>&1; _run_sandbox_fail "$@ (sandbox $id destroyed)"; }
   "$cel" sandbox exec "$id" --workdir /cel -- sh -c 'command -v "$1"' sh "$bin" >/dev/null 2>&1 \
@@ -1754,8 +1758,8 @@ _run_sandbox_up() ( # provider name ws inbox-me cwd runtime env-role models toke
   fi
   # The capped token, for the runtime alone.
   ( umask 077
-    printf 'ANTHROPIC_BASE_URL=http://127.0.0.1:8318\nANTHROPIC_AUTH_TOKEN=%s\nOPENAI_BASE_URL=http://127.0.0.1:8318/v1\nOPENAI_API_KEY=%s\n' \
-      "$tok" "$tok" >"$tmp/model.env" )
+    printf 'ANTHROPIC_BASE_URL=%s\nANTHROPIC_AUTH_TOKEN=%s\nOPENAI_BASE_URL=%s/v1\nOPENAI_API_KEY=%s\n' \
+      "$base" "$tok" "$base" "$tok" >"$tmp/model.env" )
   "$cel" sandbox put "$id" "$tmp/model.env" /cel/state/model.env --mode 0600 >/dev/null \
     || _gone "cel run --sandbox: the model token could not be put in"
   # The launch script: the tunnel, then the runtime and its arguments.

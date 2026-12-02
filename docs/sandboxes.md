@@ -2,7 +2,7 @@
 
 A sandbox is a short-lived machine where a job or an agent runs: it is there for scaling, more compute than the host has. Celestial makes it, records it, puts code in, takes results out and destroys it. An agent in a sandbox is treated like one on the host - the same mail, the same files, the same terminal - with one difference: **keys stay on the host**, so a machine away from it holds none (no gateway key, no forge or SSH credentials, no provider keys; a capped model token of its own is all it gets). Everything here is the Rust runtime (`docs/runtime.md`); `cel sandbox …` is handed to it by `bin/cel`.
 
-This release covers the free `local-docker` provider, jobs, and agents inside a sandbox: `cel run … --sandbox <provider>`, `cel sandbox attach`, `cel-agent` and the mail relays. The paid Daytona provider comes next.
+This release covers the free `local-docker` provider, the paid `daytona` provider, jobs, the month's spend notices and ceiling, and agents inside a sandbox: `cel run … --sandbox <provider>`, `cel sandbox attach`, `cel-agent` and the mail relays.
 
 ## `cel sandbox`
 
@@ -17,13 +17,15 @@ Every operation prints one JSON object. A refusal is one line on stderr and exit
 | `exec <id> [--timeout S] [--workdir /cel] -- <argv…>` | Runs a command; prints its exit code, stdout and stderr. Exit 1 when the command failed. |
 | `attach <id> [--workdir /cel] [-- <argv…>]` | A terminal in the sandbox, on this one: raw while it is a terminal, resized with it. By default it joins the agent's tmux session (`tmux attach-session -t agent`). It prints nothing of its own; exit 1 when the program failed. What the sandbox's program writes reaches this terminal byte for byte, as a local agent's pane would. `local-docker` runs it through the Engine API (an exec with a TTY, its stream attached). |
 | `put <id> <local> <sandbox-path>`, `get <id> <sandbox-path> <local>` | Copies one file in or out. |
-| `stop <id>`, `resume <id>` | Pauses and restarts it. A sandbox at its spend cap does not resume. |
+| `stop <id>`, `resume <id>` | Pauses and restarts it. A sandbox at its spend cap does not resume, nor does a paid one while the month is at its ceiling (see "Spend"). |
+| `stop --all` | Stops every running sandbox of a paid provider: the one-step stop the spend notices name. |
 | `destroy <id>` | Asks the reaper to destroy it now (see below). |
 | `cost <id>` | Books what the provider says it has cost into the spend ledger; prints the sandbox's spend, its cap and the month to date. |
 | `dispatch --provider P --repo PATH --to REQUESTER --cmd 'COMMAND' [--ref REF] [--result PATH]…` | Runs one job: a fresh sandbox, a `git bundle` of the commit checked out at `/cel/work`, the command run there, each `--result` file brought back to `~/.local/share/cel/sandbox/results/<id>/`, the result mailed to the requester (`cel inbox send`), and the sandbox destroyed, whatever happened. |
 | `collect <id> --repo PATH --branch B --base REF --allow GLOB… [--allow-mode symlink\|gitlink\|exec]… [--max-bytes N]` | Takes the bundle at `/cel/out/branch.bundle` out of the sandbox and checks it (below). |
 | `collect … --pr --forge-repo NAME --title T [--body-file F] [--workspace W] [--remote origin] [--pr-base B]` | After the checks, pushes the branch with the host's git and opens its PR with `cel forge pr create` (the host's credentials; the workspace's PR policy decides draft or ready). The forge's answer is in `pr`. The branch is the receipt's (`create --branch`, which `cel run --sandbox` sets); `--branch` must then agree. If the PR could not be opened after the push, run the same collect again: it is idempotent. |
 | `reap --once [--owner O]` | One reaper pass, for when the lifecycle unit is down. |
+| `expose status\|print` | How the model proxy is published for remote sandboxes (see "Model access on Daytona"). It changes nothing. |
 
 ### Code in and out
 
@@ -43,6 +45,7 @@ Only then is the commit written to `refs/heads/<branch>` in the host repository,
 | Provider | Cost | Notes |
 |---|---|---|
 | `local-docker` | free | The Docker Engine API over `/var/run/docker.sock` (or `DOCKER_HOST=unix://…`). A sandbox is a container of `cel-sandbox-base:local` (`CEL_SANDBOX_IMAGE` overrides it), built from `docker/sandbox-base/`, with no network (so it cannot open a connection into the host), every capability dropped, no new privileges, and memory (no swap beyond it) and process limits. A sandbox with a model token also gets the proxy's socket folder, read-only (see "Model access"). Files put in belong to the container's own user. |
+| `daytona` | paid | Daytona v2's HTTPS API; see "Daytona" below. A sandbox with a model token reaches the proxy at its public path instead (see "Model access on Daytona"). |
 | `fake` | test-set | Folders under `CEL_SANDBOX_FAKE_DIR`; for the test suite only. |
 
 Every provider call has a deadline (`CEL_SANDBOX_DEADLINE_SECS`, 120 by default; an `exec` adds its own timeout, and a command past it is killed inside the sandbox). Every answer read from Docker has a size limit.
@@ -62,6 +65,132 @@ The image carries git, tmux, socat, Node and npm, and the agent CLI (`claude`, f
 
 A sandbox with a model token gets the proxy's socket folder (`~/.local/share/cel/sandbox/proxy/`, holding only `proxy.sock`) mounted read-only at `/cel/run`, and nothing else from the host: on `local-docker` it keeps `NetworkMode: none`. Inside, `launch.sh` runs `socat` from `127.0.0.1:8318` to the socket, and the runtime is pointed at it (`ANTHROPIC_BASE_URL`, `OPENAI_BASE_URL`) with the capped token. So the only thing a sandbox can reach is the proxy, which checks the token as for any caller. An internal Docker network was not used: its containers can still reach the host's bridge address, and with it every service on the host listening on all addresses.
 
+## Daytona
+
+The `daytona` provider talks to **Daytona v2**: the platform API at `https://api.daytona.com` (`DAYTONA_API_URL` overrides it; anything but https is refused, apart from a test server on loopback) and each sandbox's toolbox API at `{toolbox_proxy_url}/{sandbox id}`. It was built from Daytona's published documents, read on 2026-12-03 (no live call was made while building it):
+
+* the API reference, https://www.daytona.com/docs/api/daytona/sandboxes.md and https://www.daytona.com/docs/api/toolbox/processes.md, files.md;
+* the OpenAPI documents https://www.daytona.com/docs/openapi.json (sha256 `ff995cfe…c75359e71`) and https://www.daytona.com/docs/toolbox-openapi.json (sha256 `9fe1597b…07132b132`), both `info.version` `0.0.0-dev`, OpenAPI 3.1;
+* https://www.daytona.com/docs/linux-sandboxes.md (sizes, lifetime and idle timeouts), ssh-access.md, network-limits.md, billing.md and https://www.daytona.com/pricing.
+
+The calls it makes, and nothing else:
+
+| Operation | Daytona call |
+|---|---|
+| `create` | `POST /sandboxes`, then `GET /sandboxes/{id}?wait=running`; `/cel` is made by a toolbox process run as root and given to the sandbox's user |
+| `status`, `resolve` | `GET /sandboxes/{id}`; `GET /sandboxes` |
+| `list` | `GET /sandboxes?limit=200&cursor=…` (`GET /sandboxes/search?labels={"cel.managed":"celestial"}` on a deployment that answers 410) |
+| `exec` | toolbox `POST /processes?waitMs=…` (argv, working directory, a timeout and a tag), `GET /processes/{id}/wait`, `GET /processes/{id}`, `GET /processes/{id}/logs?encoding=base64`; past its timeout, `POST /processes:kill` with the tag |
+| `put` | toolbox `POST /files/folder`, `POST /files/upload` (multipart, part `file`), `POST /files/permissions` |
+| `get` | toolbox `GET /files/info` (the size, checked against the limit before reading), `GET /files/download` |
+| `stop`, `resume` | `POST /sandboxes/{id}/stop`, `POST /sandboxes/{id}/start`, each followed by waiting for the state |
+| `destroy` | `DELETE /sandboxes/{id}` (only the reaper calls it) |
+| `cost` | `GET /sandboxes/{id}`, priced as below |
+
+* **The key** is `DAYTONA_API_KEY` in the lifecycle unit's key file, `~/.local/share/cel/sandbox/keys/lifecycle.env`: the unit has it in its environment, and `cel sandbox` reads it from that file. It goes to `curl` on its standard input as a header line, never on a command line, and is never printed, logged or written anywhere else. HTTP goes through the system `curl`, because the static musl build carries no TLS library.
+* **Deadlines and retries.** Every call ends by the provider deadline (`CEL_SANDBOX_DEADLINE_SECS`, 120 by default; an `exec` adds its own timeout). Within it, a 429, 500, 502, 503 or 504, or a connection that never opened, is tried again with back-off (half a second, doubling, or Daytona's `retry_after_seconds`), at most `CEL_SANDBOX_DAYTONA_RETRIES` (3) more times. Starting a process is the exception: it is tried again only when it surely did not run (no connection, 429, 503), so a command never runs twice. A create is safe to retry: it carries the receipt id as its idempotency key. Every answer has a size limit.
+* **Labels.** Each sandbox is labelled `cel.sandbox` (the receipt id), `cel.owner`, `cel.workspace` and `cel.managed=celestial`. The reaper lists every Daytona sandbox carrying `cel.sandbox` whenever the key is configured, so one nobody recorded is still seen, kept and alerted on.
+* **Size.** 1 core (2 vCPUs) and 4096 MiB (`CEL_SANDBOX_DAYTONA_CORES`, `CEL_SANDBOX_DAYTONA_MEMORY_MIB`), the platform's default image unless `--image` or `CEL_SANDBOX_DAYTONA_IMAGE` names one, the project's default region unless `CEL_SANDBOX_DAYTONA_REGION` names one. Sandboxes are persistent, which Daytona requires for stop and resume.
+* **Network.** A Daytona sandbox gets a network policy that blocks all egress (`block_all`); one with a model token may reach the public proxy's host and nothing else (`allow_domains`).
+* **Daytona's own limits are the backstop** if this host is gone: each sandbox is deleted at its `--ttl` plus 10 minutes (`lifecycle_policy.timeout_seconds`, `on_timeout: delete`) and stopped after its `--idle` time, or 2 hours when it has none, plus 10 minutes (`idle_expiry_seconds`, `on_idle_timeout: stop`). Daytona's lifetime limit is 24 hours, so a `--ttl` over 1430 minutes is refused. Prepaid credit is the last limit.
+* **Cost.** Daytona's per-sandbox cost lives in its analytics API, whose answer is not in the published OpenAPI, so the cost is computed: the sandbox's size times its running time at the list prices of 2026-12-03 (USD 0.0706 a core-hour at the lowest tier, 0.0113 a GiB-hour of memory, 0.000108 a GiB-hour of persistent disk; billed per second). The larger of its guarantee and its ceiling is used for CPU and memory, so the figure errs high. Daytona reports only a sandbox's latest run (`started_at`, `stopped_at`), so a meter per sandbox (`~/.local/share/cel/sandbox/meters/`) banks each run as the next begins; a stop or destroy through Celestial books the run first. Not counted: the persistent disk of a stopped sandbox (about USD 0.0035 an hour per 32 GiB) and region price multipliers.
+
+### Setting up Daytona
+
+1. A Daytona account and a project for Celestial. Prepaid credit, with **automatic top-up off**, so the credit is a hard limit. Keep the balance above the spend notices (see "Spend"), or the credit silently becomes the cap.
+2. A project API key with `read:sandboxes`, `write:sandboxes` and `delete:sandboxes` only.
+3. Put it in the lifecycle unit's key file, `DAYTONA_API_KEY=…` on its own line, and restart the unit: `systemctl --user restart cel-sandbox-lifecycle`.
+4. For agents with models: publish the model proxy (`cel sandbox expose print`) and set `sandbox.proxy_public_url` in `~/.local/share/cel/config.yaml`.
+5. Optionally a Daytona project budget (`/projects/{id}/budget`) as one more backstop.
+
+The live end-to-end test, `tests/manual/daytona-e2e.sh [--max-usd N]` (USD 20 by default, checked before anything is made), makes one sandbox, runs a job, collects its branch, destroys it and checks the reaper is clean. The gate never runs it.
+
+### Model access on Daytona
+
+A Daytona sandbox cannot be given a tunnel the host opens into it: Daytona's SSH gateway refuses remote forwarding (`-R`) and Unix-socket forwarding (https://www.daytona.com/docs/ssh-access.md, "Forward ports"); preview URLs and `-L` only carry traffic from the host into the sandbox; and a VPN or the network policy's `outbound_proxy` would have the sandbox dial a host address. So the owner chose (2026-12-03) to publish the proxy on the box's Tailscale funnel, under a path, and give each sandbox that URL and its own capped token.
+
+The funnel path is `https://<host>.<tailnet>.ts.net/cel-proxy`, going to `http://127.0.0.1:8318/cel-proxy`. Each sandbox gets that URL and its own capped token (`Authorization: Bearer celsbx_…`). Nothing else on the host is published by this.
+
+#### The funnel path
+
+The path is `sandbox.proxy_public_prefix` in the box config (default `/cel-proxy`; letters, digits, `/`, `-`, `_`, `.`). The public URL is `sandbox.proxy_public_url` (https, or plain http to loopback for a local test).
+
+The funnel strips its mount before it forwards, then joins the rest to the target's own path. So the target keeps the prefix: `/cel-proxy/v1/messages` reaches the proxy as `/cel-proxy/v1/messages`. The proxy takes the prefix off before it checks the endpoint and before it forwards, so the gateway sees `/v1/messages`. `/cel-proxy` alone, or a lookalike such as `/cel-proxyX/v1/messages`, is not taken off, and is refused as any unknown path is. Local callers keep the plain paths. A prefix that cannot be read or is invalid stops the proxy from starting, with one line on stderr.
+
+What the funnel sends on (read from Tailscale v1.104's source, `ipn/ipnlocal/serve.go`, https://github.com/tailscale/tailscale/blob/v1.104.5/ipn/ipnlocal/serve.go, and the docs at https://tailscale.com/docs/reference/tailscale-cli/funnel and https://tailscale.com/docs/features/tailscale-serve):
+
+- It connects from this host, so the proxy's TCP peer is loopback, as it is for local callers.
+- It sets `X-Forwarded-For` to the client's address, replacing any the client sent. It also sets `X-Forwarded-Host` (the funnel host), `X-Forwarded-Proto: https` and `Tailscale-Funnel-Request: ?1`.
+- It removes any `Tailscale-User-*` identity headers the client sent and adds none: funnel traffic carries no Tailscale identity.
+- The proxy never passes `X-Forwarded-*` or `Forwarded` on to the gateway.
+
+#### Hardening
+
+The path is on the internet, and the sandbox token is the only gate.
+
+- A request with no token, an unknown or expired token, or the token of a sandbox that is not running gets `401` with one fixed body, `{"error":{"type":"cel_sandbox_proxy","message":"unauthorized"}}`. It does not say which check failed. The reason is written to `audit.jsonl` with the source address.
+- Rate limits, counted per source address before any token is hashed or looked up:
+  - 60 `401`s a minute for one source (`SOURCE_FAILS_PER_MIN`). After that the source gets `429` for the rest of the minute, a good token included.
+  - 600 `401`s a minute for all sources together (`ALL_FAILS_PER_MIN`). After that only a source that showed a good token in the last 10 minutes (`AUTHED_KEEP_MIN`) is looked at; every other request gets `429`.
+  - At most 4096 sources are tracked in each table (`SOURCES_MAX`), so memory stays bounded. An IPv6 source is counted by its /64.
+- The source is the TCP peer. `X-Forwarded-For` is trusted only when the peer is loopback AND the request came by the public prefix. Only the funnel uses that path, and the funnel always sets the header. Then the header's last address is the source. Anywhere else the header is ignored, so a forged one buys no fresh budget.
+- Other refusals speak only of the caller's own request and sandbox: a model not allowed, a cap reached, too many requests in flight. Gateway addresses and errors, and the proxy's own failures, go to stderr, not to the caller.
+- A gateway error answer passes on as its status with a fixed body. A `400` (the request's own fault, such as a prompt too long, which an agent acts on) passes through whole. A gateway `401` or `403` refuses the proxy's key, not the caller's, so the caller sees `502`.
+- The body, connection and time caps (see "The proxy") are unchanged.
+
+#### Threat notes
+
+- The proxy is reachable from the internet on that one path. Only a valid token gets past it.
+- Anyone on this host can send a request with the prefix and a made-up `X-Forwarded-For`, and so spend a fresh per-source budget each time. The 600-a-minute cap for all sources still holds. Processes on this host are trusted no less than that.
+- A leaked token is limited by its receipt: its models, request and token caps, and its expiry. Destroying the sandbox ends it at once.
+- Remote sandboxes reach models only while this host and its funnel are up.
+- Funnel is per port. Once it is on for port 443 of the host, every path served on that port is public. If that port serves something meant for the tailnet only, publish on `--https=8443` or `--https=10000` instead and put the port in the URL.
+
+#### `cel sandbox expose print|status`
+
+Neither changes anything.
+
+`cel sandbox expose print` prints the commands to publish the path, the config lines, and how to undo it. The host comes from `sandbox.proxy_public_url`, else from `tailscale status --json`, else a placeholder:
+
+```
+tailscale funnel --bg --https=443 --set-path=/cel-proxy http://127.0.0.1:8318/cel-proxy
+```
+
+```yaml
+sandbox:
+  proxy_public_url: https://<host>.<tailnet>.ts.net/cel-proxy
+```
+
+To undo it, run `tailscale funnel --https=443 --set-path=/cel-proxy off` (that mount only) and remove `proxy_public_url`. If tailscale says access denied, run the command with `sudo`, or once `sudo tailscale set --operator=$USER`.
+
+`cel sandbox expose status` reads `tailscale funnel status --json`. It reports whether the prefix is published, with funnel on, to `http://<proxy address><prefix>`. A mount to the proxy's root is reported as wrong: the proxy would get paths without the prefix and would not trust their `X-Forwarded-For`. It then sends an unauthenticated `POST <proxy_public_url>/v1/messages` (10 s, no redirects) and expects the proxy's `401`. It exits 0 only when both hold; otherwise it exits 1 with the reason. No tailscale is an answer, not a crash. Run from this host, the probe may reach the mount over the tailnet rather than the internet: it proves the mount and the proxy, not the funnel's public edge.
+
+`CEL_TAILSCALE` names the tailscale binary (default: on `PATH`), `CEL_SANDBOX_CURL` the curl, and `CEL_SANDBOX_PROXY_ADDR` the proxy's address (default `127.0.0.1:8318`).
+
+#### What a Daytona sandbox gets
+
+With a model token, `cel sandbox create --provider daytona` needs `sandbox.proxy_public_url` and refuses without it. The sandbox's environment has `CEL_MODEL_BASE_URL`, its network policy allows that host alone, and `/cel/state/model.env` (0600) holds `ANTHROPIC_BASE_URL`, `ANTHROPIC_AUTH_TOKEN`, `OPENAI_BASE_URL` and `OPENAI_API_KEY` pointing at it. The token is put in as a file, never in Daytona's own environment settings. The host must be up, with the proxy running and the funnel published, for a remote agent to reach any model.
+
+#### Planned replacement: a host-opened relay (not built yet)
+
+The host opens the connection: an SSH session through Daytona's gateway (with a short-lived token minted per sandbox, operations `ssh` only) or a toolbox process stream runs `cel-agent` as a broker listening on the sandbox's `127.0.0.1:8318`, and every connection made to it there is carried back over host-opened links to the proxy. The proxy then never faces the internet, and the sandbox needs no address of the host at all. It waits because it makes `cel-agent` open a listener and carry model traffic, a protocol of its own between the host and `cel-agent` that has to be versioned, kept alive across drops and tested against Daytona's live gateway; the funnel path works with what exists today.
+
+## Spend
+
+* **Notices.** Each time month-to-date sandbox spend (the ledger, every provider) crosses another USD 50, the owner gets one notice in the inbox: `cel inbox send root … --kind status --from cel-sandbox`, in the box's first registered workspace, rolled into one item per month. It says the total, the three largest spenders by owner and the one-step stop, `cel sandbox stop --all`. A jump across several steps is one notice. What was said is kept in `spend-notices.json` under a lock, so each crossing is said once however many processes book spend, and a notice that could not be sent is tried again at the next booking. Nothing else routine goes to the inbox.
+* **The ceiling.** `sandbox.monthly_ceiling_usd` in `~/.local/share/cel/config.yaml`, USD 100 when unset. At or above it, a new sandbox of a paid provider (`create`, `dispatch`) and the resume of one are refused, saying the ceiling and where to change it; running sandboxes keep running, and the reaper treats them as always. Reaching it sends one notice of its own, in place of that step's (at the default: one notice at USD 50, then the ceiling notice at 100). A ceiling that cannot be read (an unreadable file, a value that is not a number) refuses every paid create.
+
+## Workspaces
+
+Sandboxes, paid ones included, are on for every workspace, client and assessment workspaces too (owner, 2026-12-03). A workspace turns them off in its `workspace.yaml`:
+
+```yaml
+sandbox:
+  allowed: false            # no sandbox of any provider
+```
+
+or keeps only some providers, `sandbox: {providers: [local-docker]}`. `cel sandbox create` and `dispatch` refuse, before anything is recorded, a workspace that turned off the provider asked for, and one whose `sandbox:` block cannot be read (`lib/workspace.sh` `ws_sandbox_allows`). A sandbox with no workspace, or a workspace not in the registry, has no switch to turn.
+
 ## The two units
 
 Both are installed unit files in `~/.config/systemd/user/`, written and started by `cel setup` and `cel update`, with `Restart=always`, a memory limit and a systemd watchdog. Each reads only its own key file under `~/.local/share/cel/sandbox/keys/`.
@@ -73,7 +202,7 @@ Both are installed unit files in `~/.config/systemd/user/`, written and started 
 
 ### The proxy
 
-A request carries `Authorization: Bearer <sandbox token>`. The proxy finds the receipt by the token's hash (compared in constant time) before it reads any body, and forwards only POSTs to the model endpoints (`/v1/chat/completions`, `/v1/completions`, `/v1/messages`, `/v1/messages/count_tokens`, `/v1/responses`, `/v1/embeddings`). It then reads the body (at most 6 MiB, within 30 s) and refuses unless the sandbox is running, the token has not expired, the requested `model` is on its allowlist, the request cap is not reached, and the token cap holds this request's reservation - its maximum output tokens (4096 when it names none) plus an estimate of its input - on top of the tokens used and held by requests in flight. It serves 8 connections at once, at most 4 for any one sandbox (a fifth is refused with 429), and parses two bodies at a time; with its response buffers bounded too, the worst case is 188 MiB, under three quarters of the unit's 256 MiB limit (the sum is in `cel-proxy`'s source, checked when it is built).
+A request carries `Authorization: Bearer <sandbox token>`. The proxy finds the receipt by the token's hash (compared in constant time) before it reads any body, and forwards only POSTs to the model endpoints (`/v1/chat/completions`, `/v1/completions`, `/v1/messages`, `/v1/messages/count_tokens`, `/v1/responses`, `/v1/embeddings`), under the public prefix too (see "Model access on Daytona"). No token, an unknown or expired one, or one whose sandbox is not running gets the same `401`, with per-source and global rate limits. It then reads the body (at most 6 MiB, within 30 s) and refuses unless the requested `model` is on its allowlist, the request cap is not reached, and the token cap holds this request's reservation - its maximum output tokens (4096 when it names none) plus an estimate of its input - on top of the tokens used and held by requests in flight. It serves 8 connections at once, at most 4 for any one sandbox (a fifth is refused with 429), and parses two bodies at a time; with its response buffers bounded too, the worst case is 188 MiB, under three quarters of the unit's 256 MiB limit (the sum is in `cel-proxy`'s source, checked when it is built).
 
 It writes an audit row to `audit.jsonl` before each call to the gateway (`127.0.0.1:8317`), and one for each refusal. Refusals are audited at most 20 a minute - those without a known token together, each sandbox's on its own - and the first row of the next minute says how many were not. The body is re-encoded before it is sent, so the gateway sees exactly the request that was judged; the caller's credentials, hop-by-hop and forwarding headers are dropped, and of the query string only `beta` and `api-version` with plain values are passed on. The response streams back; its usage is read event by event as it passes (Anthropic's prompt-cache reads and writes count as input), the stream is read to its end even if the caller disconnects, and the reservation is then settled with the tokens the gateway reported - or, when it reported none, the whole reservation. A reservation left by a proxy that stopped mid-request is settled the same way, whole, when the next one starts, before it listens.
 
