@@ -61,6 +61,18 @@ fn state_word(s: &str) -> String {
     }
 }
 
+/// Docker's own "No such image" (404) becomes the one thing to do about it:
+/// the default image is built by `cel update`, never pulled.
+fn no_image_refusal(image: &str, e: Error) -> Error {
+    if e.0.contains("No such image") {
+        Error::new(format!(
+            "no image {image} here - run: cel update (builds {DEFAULT_IMAGE})"
+        ))
+    } else {
+        e
+    }
+}
+
 fn info_of(c: &Value) -> Info {
     let labels = &c["Labels"];
     Info {
@@ -414,7 +426,8 @@ impl Provider for LocalDocker {
                 &format!("/containers/create?name=cel-{}", q(&spec.id)),
                 body,
             )
-            .await?;
+            .await
+            .map_err(|e| no_image_refusal(&image, e))?;
         let id = v["Id"]
             .as_str()
             .ok_or_else(|| Error::new("docker create returned no Id"))?
@@ -741,6 +754,20 @@ mod tests {
     fn tar_round_trip() {
         let t = tar_one("f.txt", b"data", 0o644).unwrap();
         assert_eq!(untar_one(&t).unwrap(), b"data");
+    }
+
+    #[test]
+    fn a_missing_image_names_the_command_that_builds_it() {
+        let e = no_image_refusal(
+            DEFAULT_IMAGE,
+            Error::new("No such image: cel-sandbox-base:local (404)"),
+        );
+        assert_eq!(
+            e.0,
+            "no image cel-sandbox-base:local here - run: cel update (builds cel-sandbox-base:local)"
+        );
+        let other = no_image_refusal(DEFAULT_IMAGE, Error::new("Conflict (409)"));
+        assert_eq!(other.0, "Conflict (409)");
     }
 
     #[test]

@@ -63,7 +63,9 @@ _update_runtime() { # <previous commit>
 # differ) - or, on a runtime without their jobs, stopped; the persistent Rust
 # units (each restarted at most once, only when the runtime they were last
 # started for is not `current`, or its files changed); the watchdog note; and
-# the disk timers' drop-ins (rewritten only when they differ). Every step runs
+# the disk timers' drop-ins (rewritten only when they differ); and the
+# local-docker image (built only when missing or from another Dockerfile,
+# skipped without Docker - sandbox_image_ensure). Every step runs
 # even when one before it failed; any failure fails the pass.
 _update_reconcile() {
   local rc=0
@@ -80,6 +82,7 @@ _update_reconcile() {
   fi
   boxguard_wd_update_note "$(rt_bin_dir)/cel-watchdog"
   _update_disk_units || rc=1
+  sandbox_image_ensure || rc=1
   return "$rc"
 }
 

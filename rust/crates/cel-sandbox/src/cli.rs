@@ -746,10 +746,7 @@ async fn dispatch(a: &Args) -> Out {
                 if last.trim().is_empty() {
                     String::new()
                 } else {
-                    format!(
-                        " Last line of its output (untrusted): {}",
-                        untrusted_line(last)
-                    )
+                    format!(" Last line of its output: {}", summary_line(last))
                 },
                 if files.is_empty() {
                     String::new()
@@ -944,10 +941,9 @@ const GET_MAX: u64 = 1 << 30;
 const RESULT_MAX: u64 = 64 << 20;
 
 /// One line of a job's own output, made safe to mail: control characters
-/// dropped and cut to SUMMARY_LINE_MAX characters. It is the job's output,
-/// so the mail marks it as untrusted.
+/// dropped and cut to SUMMARY_LINE_MAX characters.
 const SUMMARY_LINE_MAX: usize = 200;
-fn untrusted_line(l: &str) -> String {
+fn summary_line(l: &str) -> String {
     let clean: String = l.chars().filter(|c| !c.is_control()).collect();
     let mut cut: String = clean.chars().take(SUMMARY_LINE_MAX).collect();
     if clean.chars().count() > SUMMARY_LINE_MAX {

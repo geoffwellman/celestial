@@ -1,0 +1,3 @@
+### Fixed
+- `cel sandbox dispatch --provider local-docker` failed with `No such image: cel-sandbox-base:local` because nothing built the image outside the tests. `cel setup` and every `cel update` now build it from `docker/sandbox-base/` through `cel build-slot` when Docker is usable and the image is missing or was built from a different Dockerfile (labelled with its sha256 and `cel.keep=true`; the previous image stays until the new one builds; no Docker is one note, never a failure). `cel doctor` says whether it is present and current, and a create without it says `run: cel update (builds cel-sandbox-base:local)`.
+- A sandbox job's summary no longer calls its last output line "untrusted".
