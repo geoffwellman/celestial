@@ -3,7 +3,8 @@
 # no Celestial code - cel-agent and the checkout are put in when a sandbox is
 # created. socat carries the agent's model requests from 127.0.0.1:8318 to the
 # proxy's socket mounted at /cel/run (the container has no network). It is
-# built by the tests and CI only (tests/lib/sandbox-image.sh) and is never
+# built by cel setup and cel update (lib/install.sh) and by the tests and CI
+# (tests/lib/sandbox-image.sh), and is never
 # pushed anywhere. Each tool is its own layer, the slowest last, so a change
 # to one rebuilds only what follows it.
 FROM node:22-bookworm-slim@sha256:be979e5523c76fa4d5ca4ebd3099078f220aa47ec39c48ad5b5df9314debd6eb AS node

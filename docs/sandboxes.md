@@ -47,7 +47,7 @@ Only then is the commit written to `refs/heads/<branch>` in the host repository,
 
 Every provider call has a deadline (`CEL_SANDBOX_DEADLINE_SECS`, 120 by default; an `exec` adds its own timeout, and a command past it is killed inside the sandbox). Every answer read from Docker has a size limit.
 
-The image carries git, tmux, socat, Node and npm, and the agent CLI (`claude`, from `@anthropic-ai/claude-code`, pinned in the Dockerfile), each its own layer; no Celestial code. It is built only by the tests and CI (`tests/lib/sandbox-image.sh`, tagged by the content of `docker/sandbox-base/`) and is never pushed anywhere. To use `local-docker` on a box, build it once: `docker build -t cel-sandbox-base:local docker/sandbox-base`.
+The image carries git, tmux, socat, Node and npm, and the agent CLI (`claude`, from `@anthropic-ai/claude-code`, pinned in the Dockerfile), each its own layer; no Celestial code. `cel setup` and every `cel update` build `cel-sandbox-base:local` when Docker is usable and the image is missing or was built from a different Dockerfile (it carries the Dockerfile's sha256 as `cel.sandbox-base.sha256`), through `cel build-slot`; the previous image stays until the new build succeeds, and `cel.keep=true` keeps the steward's Docker sweep off it. Without Docker this is one note, never a failure. `cel doctor` says whether it is present and current, and a create without it says `run: cel update`. The tests and CI build their own (`tests/lib/sandbox-image.sh`, labelled `cel.test=true`); nothing is ever pushed.
 
 ## Agents: `cel run … --sandbox <provider>`
 

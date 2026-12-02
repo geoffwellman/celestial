@@ -522,6 +522,59 @@ setup_runtime() {
   install_disk_units || c_warn "the disk timers were left as they were - see above"
   c_ok "runtime $(rt_runtime_commit | cut -c1-12) ($(rt_bin_dir))"
   setup_sandbox_units
+  sandbox_image_ensure || c_warn "sandbox image: not built - see above; retry with: cel update"
+}
+
+# THE LOCAL-DOCKER SANDBOX IMAGE (docs/sandboxes.md): `cel-sandbox-base:local`,
+# built from docker/sandbox-base/ by `cel setup` and every `cel update`'s
+# reconcile pass. It carries the sha256 of the Dockerfile it was built from
+# (cel.sandbox-base.sha256) and is rebuilt only when that differs, so an
+# unchanged Dockerfile builds nothing. `docker build -t` moves the tag only
+# when the build succeeds: until then the previous image stays in use. It is
+# labelled cel.keep=true, so the steward's Docker sweep never deletes it. No
+# usable Docker is one quiet note, never a failure. Under the suite only the
+# docker named by CEL_SANDBOX_DOCKER (a stub) is ever called - never the box's.
+SANDBOX_BASE_IMAGE=cel-sandbox-base:local
+_sandbox_docker() { # -> the docker to call, or 1 when none is usable
+  local d=docker
+  if [ -n "${CEL_TESTING:-}" ]; then d="${CEL_SANDBOX_DOCKER:-}"; [ -n "$d" ] || return 1; fi
+  command -v "$d" >/dev/null 2>&1 && "$d" info >/dev/null 2>&1 || return 1
+  printf '%s' "$d"
+}
+sandbox_image_state() { # -> current | stale | missing | no-docker | none (no Dockerfile)
+  local df="$CEL_ROOT/docker/sandbox-base/Dockerfile" d have
+  [ -f "$df" ] || { printf none; return 0; }
+  d="$(_sandbox_docker)" || { printf no-docker; return 0; }
+  have="$("$d" image inspect -f '{{index .Config.Labels "cel.sandbox-base.sha256"}}' "$SANDBOX_BASE_IMAGE" 2>/dev/null)" \
+    || { printf missing; return 0; }
+  if [ "$have" = "$(sha256sum "$df" | cut -d' ' -f1)" ]; then printf current; else printf stale; fi
+}
+sandbox_image_ensure() {
+  local state d sum old log rc=0
+  state="$(sandbox_image_state)"
+  case "$state" in
+    none | current) return 0 ;;
+    no-docker) c_ok "sandbox image: no usable Docker here - $SANDBOX_BASE_IMAGE not built (only the local-docker provider needs it)"; return 0 ;;
+  esac
+  d="$(_sandbox_docker)" || return 0
+  # shellcheck source=lib/boxguard.sh
+  . "${BASH_SOURCE[0]%/*}/boxguard.sh"   # cmd_build_slot
+  sum="$(sha256sum "$CEL_ROOT/docker/sandbox-base/Dockerfile" | cut -d' ' -f1)"
+  old="$("$d" image inspect -f '{{.Id}}' "$SANDBOX_BASE_IMAGE" 2>/dev/null || true)"
+  log="$(mktemp)"
+  cmd_build_slot "$d" build -q --label cel.keep=true --label "cel.sandbox-base.sha256=$sum" \
+    -t "$SANDBOX_BASE_IMAGE" "$CEL_ROOT/docker/sandbox-base" >"$log" 2>&1 || rc=$?
+  if [ "$rc" -ne 0 ]; then
+    c_err "sandbox image: building $SANDBOX_BASE_IMAGE failed (exit $rc)$([ "$state" = stale ] && printf ' - the previous image stays in use'):"
+    tail -n 20 "$log" | sed 's/^/      /'
+    rm -f "$log"
+    return 1
+  fi
+  rm -f "$log"
+  # The image it replaced is untagged now; one a container still uses stays.
+  [ -z "$old" ] || [ "$old" = "$("$d" image inspect -f '{{.Id}}' "$SANDBOX_BASE_IMAGE" 2>/dev/null)" ] \
+    || "$d" rmi "$old" >/dev/null 2>&1 || true
+  c_ok "sandbox image: $SANDBOX_BASE_IMAGE built from docker/sandbox-base/Dockerfile (${sum:0:12})"
 }
 
 # THE TWO SANDBOX UNITS (docs/sandboxes.md) are installed unit files, never
