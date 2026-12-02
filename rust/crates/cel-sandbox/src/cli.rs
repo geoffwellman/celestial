@@ -27,6 +27,7 @@ const USAGE: &str = "usage: cel sandbox <op> ...
            [--max-bytes N] [--path P]
            [--pr --forge-repo NAME --title T [--body-file F] [--workspace W] [--remote origin] [--pr-base B]]
   reap     --once [--owner O]
+  image    push --provider daytona [--timeout S]   (registers the agent image; agent creates boot it)
   expose   status|print         (publishing the model proxy for remote sandboxes; changes nothing)";
 
 /// Parsed `--flag value` pairs (repeatable) and positionals; `--` ends flags.
@@ -153,6 +154,7 @@ pub fn main(args: &[String]) -> i32 {
             "dispatch" => dispatch(&a).await,
             "collect" => collect(&a).await,
             "reap" => reap(&a).await,
+            "image" => image(&a).await,
             _ => Err(Error(format!("unknown op {op:?}\n{USAGE}"))),
         }
     });
@@ -344,6 +346,12 @@ async fn make(nb: NewBox) -> Result<(Receipt, Any, Option<String>)> {
     }
     workspace_allows(&nb.workspace, &nb.provider)?;
     let p = Any::open(&nb.provider)?;
+    // An agent on Daytona boots the agent image (`image push`), never the
+    // platform's default; a job keeps the default unless it names one.
+    let image = match (&nb.image, nb.provider.as_str(), nb.purpose.as_str()) {
+        (None, "daytona", "agent") => crate::daytona::image::agent_image()?,
+        _ => nb.image.clone(),
+    };
     crate::spend::admit(&p, "create")?;
     // A remote sandbox reaches the proxy at its public path, and nothing else.
     let model_url = match (&nb.token, nb.provider.as_str()) {
@@ -404,7 +412,7 @@ async fn make(nb: NewBox) -> Result<(Receipt, Any, Option<String>)> {
         id: id.clone(),
         owner: nb.owner,
         workspace: nb.workspace,
-        image: nb.image,
+        image,
         env,
         proxy_dir,
         ttl_secs: 60 * nb.ttl_min,
@@ -728,6 +736,25 @@ async fn reap(a: &Args) -> Out {
     .await;
     let code = if rep.errors.is_empty() { 0 } else { 1 };
     Ok((to_json(&rep), code))
+}
+
+/// `image push --provider daytona`: registers the agent image with Daytona,
+/// or finds it registered, and remembers its name (docs/sandboxes.md "The
+/// agent image"). `--timeout` bounds the wait for its build (30 minutes).
+async fn image(a: &Args) -> Out {
+    a.only(&["provider", "timeout"])?;
+    if a.pos.as_slice() != ["push"] {
+        bail!("usage: cel sandbox image push --provider daytona [--timeout S]");
+    }
+    match a.need("provider")? {
+        "daytona" => {}
+        "local-docker" => bail!(
+            "local-docker builds its image on this host: cel update builds cel-sandbox-base:local"
+        ),
+        p => bail!("provider {p:?} has no image to push (only daytona)"),
+    }
+    let wait = Duration::from_secs(a.num("timeout", 1800)?);
+    ok(crate::daytona::image::push(wait).await?)
 }
 
 fn git_out(repo: &Path, args: &[&str]) -> Result<String> {
