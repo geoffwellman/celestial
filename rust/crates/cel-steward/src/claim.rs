@@ -163,6 +163,12 @@ mod tests {
         assert!(matches!(take(&f, Duration::from_secs(5)), Claim::Held(_)));
         // a live pid that is not a steward is stale too
         let mut other = Command::new("sleep").arg("30").spawn().unwrap();
+        // until it has exec'd: before that its argv is this test binary's,
+        // whose name holds the word
+        let argv = format!("/proc/{}/cmdline", other.id());
+        while !std::fs::read(&argv).is_ok_and(|b| b.starts_with(b"sleep")) {
+            std::thread::sleep(Duration::from_millis(10));
+        }
         std::fs::write(&f, format!("{}\n", other.id())).unwrap();
         assert!(matches!(take(&f, Duration::from_secs(5)), Claim::Held(_)));
         other.kill().unwrap();
