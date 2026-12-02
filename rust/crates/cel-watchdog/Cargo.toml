@@ -10,5 +10,6 @@ publish.workspace = true
 name = "cel-watchdog"
 path = "src/main.rs"
 
+# No dependencies: the fence (rust/deny-deps.toml) would allow cel-format,
+# cel-proc and serde_json, but the tick needs none of them.
 [dependencies]
-cel-format = { path = "../cel-format" }

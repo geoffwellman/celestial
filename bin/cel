@@ -410,12 +410,13 @@ cel - the celestial plane
                                 box-wide build slot: one at a time by default
                                 (build.slots), CARGO_BUILD_JOBS = half the cores
   cel watchdog [status|print|install|uninstall]
-                                a system timer that restarts this user's
+                                root's system timer that restarts this user's
                                 systemd manager (then dash and pages) if the
-                                OOM-killer took it: status says whether it
-                                is installed (the default); install/uninstall
-                                need passwordless sudo; print shows the
-                                one-time owner commands for a box without it
+                                OOM-killer took it: status (the default) shows
+                                root's commit and whether it matches this
+                                checkout's build; install/uninstall run as
+                                root (sudo <CEL_ROOT>/bin/cel watchdog install);
+                                print shows the units install writes
   cel serve start <name> --owner <alias> --workspace <ws>
                                 [--ttl 8h] [--port N] -- <command>
   cel serve list [--json]      ledgered server memory, age, TTL (or permanent), last request

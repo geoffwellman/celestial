@@ -118,23 +118,6 @@ test_build_slot_allows_n_concurrent_and_sets_cargo_jobs() {
   rm -rf "$T"
 }
 
-test_watchdog_print_and_status() {
-  T="$(mktemp -d)"
-  export CEL_WATCHDOG_UNIT_DIR="$T/sys"
-  local out; out="$(cmd_watchdog print)"
-  assert_contains "$out" "sudo tee $T/sys/cel-manager-watchdog.service"
-  # run as root: nothing a user can write may be executed - only system binaries
-  assert_contains "$out" "ExecStart=/usr/bin/systemctl start user@$(id -u).service"
-  assert_contains "$out" "/usr/sbin/runuser -u $(id -un) --"
-  case "$out" in *"ExecStart=$CEL_ROOT"*|*"ExecStart=$HOME"*|*.sh\ *) echo "root unit runs a user-writable path: $out"; return 1;; esac
-  assert_contains "$out" "OnUnitActiveSec=1min"
-  assert_contains "$out" "enable --now cel-manager-watchdog.timer"
-  boxguard_wd_installed && { echo "installed in an empty dir"; return 1; }
-  mkdir -p "$T/sys"; : > "$T/sys/cel-manager-watchdog.timer"
-  boxguard_wd_installed || { echo "installed timer not seen"; return 1; }
-  rm -rf "$T"
-}
-
 test_doctor_memory_line_names_free_swap_and_top() {
   _bg_meminfo 4194304 1000 500
   local out; out="$(CEL_BOXGUARD_TOP="$(printf '900\t/w/widget/b1')" boxguard_doctor_line)"
@@ -152,67 +135,6 @@ test_build_slot_is_reentrant_for_its_holder() {
   out="$(timeout 5 bash -c 'source "$CEL_ROOT/lib/common.sh"; source "$CEL_ROOT/lib/boxguard.sh"
     cmd_build_slot -- bash -c "source \"\$CEL_ROOT/lib/common.sh\"; source \"\$CEL_ROOT/lib/boxguard.sh\"; cmd_build_slot -- echo inner"')"
   assert_eq "$out" inner
-  rm -rf "$T"
-}
-
-# Stubs on a prepended PATH: sudo runs its argv (or refuses -n when a password
-# would be needed), systemctl logs and reports the timer active once enabled.
-_wd_stubs() {
-  T="$(mktemp -d)"; mkdir -p "$T/bin" "$T/sys"
-  export CEL_WATCHDOG_UNIT_DIR="$T/sys" STUB_LOG="$T/log" STUB_T="$T"
-  cat > "$T/bin/sudo" <<'EOF'
-#!/usr/bin/env bash
-echo "sudo $*" >> "$STUB_LOG"
-if [ "${1:-}" = -n ]; then shift; [ -n "${STUB_SUDO_PW:-}" ] && { echo "sudo: a password is required" >&2; exit 1; }; fi
-exec "$@"
-EOF
-  cat > "$T/bin/systemctl" <<'EOF'
-#!/usr/bin/env bash
-echo "systemctl $*" >> "$STUB_LOG"
-case "$*" in
-  *"enable --now"*) : > "$STUB_T/active";;
-  *"disable --now"*) rm -f "$STUB_T/active";;
-  *is-active*) [ -f "$STUB_T/active" ];;
-esac
-EOF
-  chmod +x "$T/bin/"*
-  export PATH="$T/bin:$PATH"
-}
-
-test_watchdog_printed_script_runs_and_writes_units_byte_for_byte() {
-  _wd_stubs
-  cmd_watchdog print > "$T/script.sh"
-  bash "$T/script.sh" || { echo "printed script failed"; return 1; }
-  boxguard_wd_service_text "$(id -un)" "$(id -u)" > "$T/want.service"
-  boxguard_wd_timer_text > "$T/want.timer"
-  cmp "$T/want.service" "$T/sys/cel-manager-watchdog.service" || { echo "service differs"; return 1; }
-  cmp "$T/want.timer" "$T/sys/cel-manager-watchdog.timer" || { echo "timer differs"; return 1; }
-  assert_contains "$(cat "$STUB_LOG")" "systemctl enable --now cel-manager-watchdog.timer"
-  rm -rf "$T"
-}
-
-test_watchdog_install_and_uninstall_are_idempotent() {
-  _wd_stubs
-  cmd_watchdog install >/dev/null || { echo "install failed"; return 1; }
-  cmd_watchdog install >/dev/null || { echo "second install failed"; return 1; }
-  boxguard_wd_service_text "$(id -un)" "$(id -u)" > "$T/want.service"
-  cmp "$T/want.service" "$T/sys/cel-manager-watchdog.service" || { echo "service differs"; return 1; }
-  local log; log="$(cat "$STUB_LOG")"
-  assert_contains "$log" "sudo -n systemctl daemon-reload"
-  assert_contains "$log" "systemctl is-active cel-manager-watchdog.timer"
-  cmd_watchdog uninstall >/dev/null || { echo "uninstall failed"; return 1; }
-  cmd_watchdog uninstall >/dev/null || { echo "second uninstall failed"; return 1; }
-  [ -e "$T/sys/cel-manager-watchdog.timer" ] && { echo "timer left behind"; return 1; }
-  [ -e "$T/sys/cel-manager-watchdog.service" ] && { echo "service left behind"; return 1; }
-  rm -rf "$T"
-}
-
-test_watchdog_install_refuses_when_sudo_needs_a_password() {
-  _wd_stubs
-  local out rc=0; out="$(STUB_SUDO_PW=1 cmd_watchdog install 2>&1)" || rc=$?
-  assert_eq "$rc" 1
-  assert_contains "$out" "cel watchdog print"
-  [ -e "$T/sys/cel-manager-watchdog.timer" ] && { echo "wrote without sudo"; return 1; }
   rm -rf "$T"
 }
 
@@ -314,4 +236,279 @@ test_boxguard_psi_rounds_instead_of_truncating() {
   _bg_psi 9.40 0
   boxguard_admit >/dev/null || { echo "9.4 read as 10"; unset CEL_PSI_MEMORY; return 1; }
   unset CEL_PSI_MEMORY; rm -rf "$T"
+}
+
+# ---- the root watchdog, in a fake root ---------------------------------------
+# CEL_WATCHDOG_FAKE_ROOT prefixes every system path (/etc, /var/lib, /opt,
+# /usr/local, /usr/bin, /usr/sbin) and makes the current user play root; both
+# lib/boxguard.sh and cel-watchdog honour it only under tests/run.sh. A small
+# local repo stands in for the public origin (CEL_WATCHDOG_REPO_URL, suite
+# only): `main` holds ON_MAIN, a `side` branch holds OFF_MAIN. The toolchain in
+# the fake /opt/cel-rust is a stub whose cargo "builds" a file naming the
+# commit. Stub logs go to $T/log; env -i clears the environment, so each stub
+# has its log path written into it.
+_wd_fake() {
+  T="$(mktemp -d)"; R="$T/root"
+  mkdir -p "$R/usr/bin" "$R/usr/sbin" "$R/etc/systemd/system" "$R/opt/cel-rust/cargo/bin" "$T/work/rust"
+  local g="git -C $T/work -c user.name=t -c user.email=t@example.invalid"
+  git init -q -b main "$T/work"
+  printf '[toolchain]\nchannel = "1.98.1"\n' > "$T/work/rust/rust-toolchain.toml"
+  $g add -A && $g commit -qm one
+  ON_MAIN="$(git -C "$T/work" rev-parse HEAD)"
+  $g checkout -q -b side && $g commit -q --allow-empty -m side
+  OFF_MAIN="$(git -C "$T/work" rev-parse HEAD)"
+  $g checkout -q main
+  git clone -q --bare "$T/work" "$T/origin.git"
+  cat > "$R/usr/bin/systemctl" <<EOF
+#!/bin/bash
+echo "systemctl \$*" >> "$T/log"
+case "\$*" in
+  *"enable --now"*) : > "$T/active" ;;
+  *"disable --now"*) rm -f "$T/active" ;;
+  *"is-active"*) [ -f "$T/active" ] ;;
+esac
+EOF
+  cat > "$R/usr/sbin/runuser" <<EOF
+#!/bin/bash
+echo "runuser \$*" >> "$T/log"
+while [ "\$#" -gt 0 ] && [ "\$1" != -- ]; do shift; done; shift
+exec "\$@"
+EOF
+  cat > "$R/opt/cel-rust/cargo/bin/rustup" <<EOF
+#!/bin/bash
+echo "rustup \$* home=\$RUSTUP_HOME" >> "$T/log"
+[ "\$1 \$2" != "toolchain list" ] || printf '1.98.1-x86_64-unknown-linux-gnu\n1.90.0-x86_64-unknown-linux-gnu\n'
+EOF
+  cat > "$R/opt/cel-rust/cargo/bin/cargo" <<EOF
+#!/bin/bash
+echo "cargo \$* cwd=\$PWD commit=\$CEL_BUILD_COMMIT rustup_home=\$RUSTUP_HOME" >> "$T/log"
+out="\$CARGO_TARGET_DIR/x86_64-unknown-linux-musl/release"
+mkdir -p "\$out" && printf 'watchdog %s\n' "\$CEL_BUILD_COMMIT" > "\$out/cel-watchdog"
+EOF
+  chmod 0755 "$R/usr/bin/systemctl" "$R/usr/sbin/runuser" "$R/opt/cel-rust/cargo/bin/"*
+  chmod -R go-w "$T"
+}
+
+# cmd_watchdog as `sudo cel watchdog <verb>` would run it, from the owner's
+# checkout $T/work at <commit>.
+_wd_cmd() { # <commit> <verb>
+  git -C "$T/work" checkout -q --detach "$1"
+  ( export CEL_WATCHDOG_FAKE_ROOT="$R" CEL_WATCHDOG_REPO_URL="$T/origin.git" SUDO_USER="$(id -un)"
+    CEL_ROOT="$T/work"; cmd_watchdog "$2" )
+}
+
+_wd_mode_owner() { stat -c '%a %u' "$1"; }
+
+test_watchdog_install_refuses_a_commit_not_on_origin_main() {
+  _wd_fake
+  local out rc=0; out="$(_wd_cmd "$OFF_MAIN" install 2>&1)" || rc=$?
+  [ "$rc" -ne 0 ] || { echo "installed a commit off origin/main"; return 1; }
+  assert_contains "$out" "${OFF_MAIN:0:12} is not on origin/main"
+  [ ! -e "$R/usr/local/libexec/cel/cel-watchdog" ] || { echo "a binary was installed"; return 1; }
+  [ ! -e "$R/etc/cel/watchdog.conf" ] || { echo "a config was written"; return 1; }
+  [ ! -e "$R/etc/systemd/system/cel-watchdog.service" ] || { echo "a unit was written"; return 1; }
+  ! grep -q '^cargo' "$T/log" 2>/dev/null || { echo "built a commit off origin/main"; return 1; }
+  rm -rf "$T"
+}
+
+test_watchdog_install_builds_root_owned_from_roots_own_clone() {
+  _wd_fake
+  # the watchdog that came before: unit text only
+  : > "$R/etc/systemd/system/cel-manager-watchdog.timer"; : > "$R/etc/systemd/system/cel-manager-watchdog.service"
+  _wd_cmd "$ON_MAIN" install >/dev/null || { echo "install failed: $(cat "$T/log")"; return 1; }
+  local me lib="$R/usr/local/libexec/cel" log sha
+  me="$(id -u)"   # plays root in the fake root
+  assert_eq "$(_wd_mode_owner "$lib/cel-watchdog")" "755 $me"
+  assert_eq "$(_wd_mode_owner "$lib")" "755 $me"
+  assert_eq "$(_wd_mode_owner "$R/etc/cel/watchdog.conf")" "644 $me"
+  assert_eq "$(_wd_mode_owner "$R/var/lib/cel/watchdog-src")" "755 $me"
+  assert_eq "$(cat "$lib/cel-watchdog")" "watchdog $ON_MAIN"
+  sha="$(sha256sum < "$lib/cel-watchdog")"
+  assert_eq "$(cat "$lib/COMMIT")" "$(printf 'commit %s\nsha256 %s' "$ON_MAIN" "${sha%% *}")"
+  assert_eq "$(git -C "$R/var/lib/cel/watchdog-src" rev-parse HEAD)" "$ON_MAIN"
+  assert_eq "$(grep -v '^#' "$R/etc/cel/watchdog.conf")" \
+    "$(printf 'owner=%s\nuid=%s\ncel_root=%s' "$(id -un)" "$(id -u)" "$T/work")"
+  log="$(cat "$T/log")"
+  # root's toolchain, root's clone, the watchdog only
+  assert_contains "$log" "rustup toolchain install 1.98.1 --profile minimal"
+  assert_contains "$log" "home=$R/opt/cel-rust/rustup"
+  assert_contains "$log" "rustup toolchain uninstall 1.90.0-x86_64-unknown-linux-gnu"
+  assert_contains "$log" "cargo build --release --locked --target x86_64-unknown-linux-musl -p cel-watchdog cwd=$R/var/lib/cel/watchdog-src/rust commit=$ON_MAIN rustup_home=$R/opt/cel-rust/rustup"
+  # the unit runs root's copy, never anything in the owner's checkout
+  local unit; unit="$(cat "$R/etc/systemd/system/cel-watchdog.service")"
+  assert_contains "$unit" "ExecStart=/usr/local/libexec/cel/cel-watchdog tick"
+  case "$unit" in *"$T/work"*|*"$CEL_ROOT"*|*"$HOME"*) echo "the root unit names an owner path: $unit"; return 1;; esac
+  assert_contains "$(cat "$R/etc/systemd/system/cel-watchdog.timer")" "OnUnitActiveSec=1min"
+  assert_contains "$log" "systemctl disable --now cel-manager-watchdog.timer"
+  assert_contains "$log" "systemctl enable --now cel-watchdog.timer"
+  [ ! -e "$R/etc/systemd/system/cel-manager-watchdog.timer" ] || { echo "old timer left behind"; return 1; }
+  # a second install of the same commit is a no-op rebuild, not a failure
+  _wd_cmd "$ON_MAIN" install >/dev/null || { echo "second install failed"; return 1; }
+  rm -rf "$T"
+}
+
+test_watchdog_uninstall_removes_binary_config_clone_and_toolchain() {
+  _wd_fake
+  _wd_cmd "$ON_MAIN" install >/dev/null || { echo "install failed"; return 1; }
+  _wd_cmd "$ON_MAIN" uninstall >/dev/null || { echo "uninstall failed"; return 1; }
+  local p
+  for p in usr/local/libexec/cel etc/cel/watchdog.conf var/lib/cel/watchdog-src var/lib/cel/watchdog-target \
+    opt/cel-rust etc/systemd/system/cel-watchdog.service etc/systemd/system/cel-watchdog.timer; do
+    [ ! -e "$R/$p" ] || { echo "$p left behind"; return 1; }
+  done
+  assert_contains "$(cat "$T/log")" "systemctl disable --now cel-watchdog.timer"
+  _wd_cmd "$ON_MAIN" uninstall >/dev/null || { echo "second uninstall failed"; return 1; }
+  rm -rf "$T"
+}
+
+test_watchdog_install_needs_root() {
+  [ "$(id -u)" != 0 ] || return 0
+  local out rc=0; out="$(unset CEL_WATCHDOG_FAKE_ROOT; cmd_watchdog install 2>&1)" || rc=$?
+  [ "$rc" -ne 0 ] || { echo "installed without root"; return 1; }
+  assert_contains "$out" "sudo $CEL_ROOT/bin/cel watchdog install"
+}
+
+test_watchdog_print_shows_the_unit() {
+  local out; out="$(cmd_watchdog print)"
+  assert_contains "$out" "ExecStart=/usr/local/libexec/cel/cel-watchdog tick"
+  assert_contains "$out" "OnUnitActiveSec=1min"
+  assert_contains "$out" "sudo $CEL_ROOT/bin/cel watchdog install"
+  case "$(printf '%s\n' "$out" | grep '^Exec')" in *"$CEL_ROOT"*|*"$HOME"*) echo "a root unit line names an owner path: $out"; return 1;; esac
+}
+
+# cel doctor and cel update compare the owner's fresh build with root's.
+test_watchdog_doctor_and_update_compare_with_roots_copy() {
+  _wd_fake
+  local out rc
+  export CEL_WATCHDOG_FAKE_ROOT="$R"
+  out="$(boxguard_wd_doctor_line "$T/none" "$ON_MAIN")" && { echo "not installed read as fine"; unset CEL_WATCHDOG_FAKE_ROOT; return 1; }
+  assert_contains "$out" "watchdog: not installed"
+  : > "$R/etc/systemd/system/cel-manager-watchdog.timer"
+  assert_contains "$(boxguard_wd_update_note "$T/none" 2>&1)" "watchdog out of date: run sudo"
+  rm -f "$R/etc/systemd/system/cel-manager-watchdog.timer"
+  ( unset CEL_WATCHDOG_FAKE_ROOT; _wd_cmd "$ON_MAIN" install >/dev/null ) || { echo "install failed"; unset CEL_WATCHDOG_FAKE_ROOT; return 1; }
+  cp "$R/usr/local/libexec/cel/cel-watchdog" "$T/mine"
+  out="$(boxguard_wd_doctor_line "$T/mine" "$OFF_MAIN")" || { echo "a matching copy warned: $out"; unset CEL_WATCHDOG_FAKE_ROOT; return 1; }
+  assert_contains "$out" "watchdog: ${ON_MAIN:0:12} sha "
+  assert_contains "$out" "checkout: ${OFF_MAIN:0:12}, match: yes"
+  assert_eq "$(boxguard_wd_update_note "$T/mine" 2>&1)" ""
+  echo changed > "$T/mine"
+  rc=0; out="$(boxguard_wd_doctor_line "$T/mine" "$OFF_MAIN")" || rc=$?
+  assert_eq "$rc" 1
+  assert_contains "$out" "match: no"
+  assert_contains "$(boxguard_wd_update_note "$T/mine" 2>&1)" "watchdog out of date: run sudo"
+  unset CEL_WATCHDOG_FAKE_ROOT; rm -rf "$T"
+}
+
+# Builds cel-watchdog alone, as root's install does, into a fresh target
+# folder, in the box's build slot. Prints the binary's path.
+_wd_cargo_build() { # <rust dir> <target dir> <commit>
+  ( cd "$1" && CEL_BUILD_COMMIT="$3" CARGO_TARGET_DIR="$2" \
+      cmd_build_slot -- cargo build --quiet --release --locked --target x86_64-unknown-linux-musl -p cel-watchdog ) >&2 \
+    || return 1
+  printf '%s/x86_64-unknown-linux-musl/release/cel-watchdog' "$2"
+}
+
+# THE REBUILD-ONLY-WHEN-CHANGED RULE. cel update compares the sha256 of the
+# owner's build with root's, so two clean builds of the same watchdog code
+# must agree: in separate target folders, from checkouts at different paths
+# (root's clone is not the owner's), and at different commits (the binary
+# embeds none). If this ever fails, cel update must switch to comparing the
+# watchdog's source-tree hash instead (docs/background-services.md, "The root watchdog").
+test_watchdog_build_is_reproducible() {
+  T="$(mktemp -d)"
+  mkdir -p "$T/elsewhere"
+  ( cd "$CEL_ROOT" && tar --exclude=./rust/target -cf - ./rust ) | tar -xf - -C "$T/elsewhere"
+  local a b
+  a="$(_wd_cargo_build "$CEL_ROOT/rust" "$T/a" 1111111111111111111111111111111111111111)" || { echo "first build failed"; return 1; }
+  b="$(_wd_cargo_build "$T/elsewhere/rust" "$T/b" 2222222222222222222222222222222222222222)" || { echo "second build failed"; return 1; }
+  local sa sb
+  sa="$(sha256sum < "$a")"; sb="$(sha256sum < "$b")"
+  assert_eq "${sb%% *}" "${sa%% *}" || { echo "cel-watchdog does not build reproducibly"; return 1; }
+  rm -rf "$T"
+}
+
+# The real tick, in the fake root: a down manager is started and the owner's
+# cel runs through runuser; an answering one, or an active unit, is left be;
+# a config others can write is refused before anything runs.
+test_watchdog_tick_hands_off_through_runuser() {
+  _wd_fake
+  local bin me uid out rc
+  bin="$(_wd_cargo_build "$CEL_ROOT/rust" "$T/target" "$ON_MAIN")" || { echo "build failed"; return 1; }
+  me="$(id -un)"; uid="$(id -u)"
+  mkdir -p "$R/etc/cel" "$T/plane/bin"
+  printf '#!/bin/bash\necho "cel $* as $(id -un) runtime $XDG_RUNTIME_DIR" >> "%s/handoff"\n' "$T" > "$T/plane/bin/cel"
+  chmod 0755 "$T/plane/bin/cel"
+  printf 'owner=%s\nuid=%s\ncel_root=%s\n' "$me" "$uid" "$T/plane" > "$R/etc/cel/watchdog.conf"
+  chmod -R go-w "$R"
+  # the manager is down: is-system-running says offline until start
+  cat > "$R/usr/bin/systemctl" <<EOF
+#!/bin/bash
+echo "systemctl \$*" >> "$T/log"
+case "\$*" in
+  *is-system-running*) if [ -f "$T/up" ]; then echo running; else echo offline; fi ;;
+  *is-active*) [ -f "$T/up" ] || [ -f "$T/hung" ] ;;
+  "start user@$uid.service") : > "$T/up" ;;
+  *) exit 1 ;;
+esac
+EOF
+  out="$(CEL_WATCHDOG_FAKE_ROOT="$R" "$bin" tick 2>&1)" || { echo "tick failed: $out"; return 1; }
+  assert_contains "$(cat "$T/log")" "systemctl --user -M $me@ is-system-running"
+  assert_contains "$(cat "$T/log")" "systemctl start user@$uid.service"
+  assert_contains "$(cat "$T/log")" "runuser -u $me -- /usr/bin/env XDG_RUNTIME_DIR=/run/user/$uid $T/plane/bin/cel dash --ensure"
+  assert_eq "$(cat "$T/handoff")" "$(printf 'cel dash --ensure as %s runtime /run/user/%s\ncel pages --ensure as %s runtime /run/user/%s' "$me" "$uid" "$me" "$uid")"
+  # up: nothing started, nothing handed off
+  : > "$T/log"; rm -f "$T/handoff"
+  CEL_WATCHDOG_FAKE_ROOT="$R" "$bin" tick >/dev/null 2>&1 || { echo "tick failed with the manager up"; return 1; }
+  ! grep -q 'start\|runuser' "$T/log" || { echo "acted on an answering manager: $(cat "$T/log")"; return 1; }
+  # active but silent: never restarted
+  rm -f "$T/up"; : > "$T/hung"; : > "$T/log"
+  out="$(CEL_WATCHDOG_FAKE_ROOT="$R" "$bin" tick 2>&1)" || { echo "tick failed on a hung manager"; return 1; }
+  assert_contains "$out" "left alone"
+  ! grep -q 'start\|runuser' "$T/log" || { echo "restarted an active manager: $(cat "$T/log")"; return 1; }
+  # a config the owner could rewrite is never read as root
+  rm -f "$T/hung"; : > "$T/log"; chmod 0666 "$R/etc/cel/watchdog.conf"
+  rc=0; out="$(CEL_WATCHDOG_FAKE_ROOT="$R" "$bin" tick 2>&1)" || rc=$?
+  assert_eq "$rc" 2
+  assert_contains "$out" "writable by no one else"
+  [ ! -s "$T/log" ] || { echo "ran something with an untrusted config: $(cat "$T/log")"; return 1; }
+  rm -rf "$T"
+}
+
+# The fence follows workspace and path crates, so a dependency added to a
+# shared library cannot reach root's watchdog unchecked; only what an allowed
+# EXTERNAL crate pulls in is exempt.
+_wd_meta() { # <extra edge "from:to", or empty>
+  jq -n --arg extra "$1" '
+    def pkg($n; $src): {id: ("p+" + $n), name: $n, source: $src};
+    def dep($n): {pkg: ("p+" + $n), dep_kinds: [{kind: null}]};
+    ($extra | split(":")) as $e
+    | { packages: [pkg("cel-watchdog"; null), pkg("cel-agent"; null), pkg("cel-format"; null), pkg("cel-proc"; null),
+                   pkg("cel-steward"; null), pkg("serde_json"; "registry+x"), pkg("itoa"; "registry+x"), pkg("libc"; "registry+x")],
+        workspace_members: ["p+cel-watchdog", "p+cel-agent", "p+cel-format", "p+cel-proc", "p+cel-steward"],
+        resolve: { nodes: ([
+          {id: "p+cel-watchdog", deps: [dep("cel-format")]},
+          {id: "p+cel-agent", deps: [dep("cel-format"), dep("cel-proc")]},
+          {id: "p+cel-format", deps: [dep("serde_json")]},
+          {id: "p+cel-proc", deps: []}, {id: "p+cel-steward", deps: [dep("libc")]},
+          {id: "p+serde_json", deps: [dep("itoa")]}, {id: "p+itoa", deps: []}, {id: "p+libc", deps: []} ]
+          | map(if ($e | length) == 2 and .id == ("p+" + $e[0]) then .deps += [dep($e[1])] else . end)) } }'
+}
+
+test_watchdog_fence_follows_path_crates() {
+  T="$(mktemp -d)"
+  local out rc
+  _wd_meta "" > "$T/ok.json"
+  out="$(python3 "$CEL_ROOT/tools/rust/deny-deps.py" --metadata "$T/ok.json" 2>&1)" \
+    || { echo "an in-fence graph (serde_json's own itoa aside) was refused: $out"; return 1; }
+  _wd_meta "cel-proc:libc" > "$T/deep.json"
+  rc=0; out="$(python3 "$CEL_ROOT/tools/rust/deny-deps.py" --metadata "$T/deep.json" 2>&1)" || rc=$?
+  assert_eq "$rc" 1
+  assert_contains "$out" "cel-agent -> cel-proc -> libc"
+  _wd_meta "cel-format:cel-steward" > "$T/local.json"
+  rc=0; out="$(python3 "$CEL_ROOT/tools/rust/deny-deps.py" --metadata "$T/local.json" 2>&1)" || rc=$?
+  assert_eq "$rc" 1
+  assert_contains "$out" "cel-watchdog -> cel-format -> cel-steward"
+  assert_contains "$out" "cel-watchdog -> cel-format -> cel-steward -> libc"
+  rm -rf "$T"
 }

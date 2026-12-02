@@ -311,6 +311,82 @@ actionable. Native OpenCode is not tested for Pi/OMP-only extension flags.
 Doctor reports unknown launches by name and never turns an empty inventory or
 the absence of known drift into an all-current confirmation.
 
+## The root watchdog
+
+The OOM-killer can take the owner's systemd user manager, and with it the
+steward's timer and every user service; a user unit cannot watch its own
+manager. So one **system** timer, `cel-watchdog.timer`, runs
+`/usr/local/libexec/cel/cel-watchdog tick` as root every minute (two minutes
+after boot):
+
+- it asks the owner's manager over its own bus
+  (`systemctl --user -M <owner>@ is-system-running`); any answer from a live
+  manager, `degraded` included, ends the tick silently;
+- when the manager does not answer and `user@<uid>.service` is inactive, it
+  starts that unit, waits up to 30 s for the manager, then hands off:
+  `runuser -u <owner> -- /usr/bin/env XDG_RUNTIME_DIR=/run/user/<uid>
+  <CEL_ROOT>/bin/cel dash --ensure`, and the same for `pages --ensure`;
+- when the unit is still active but its manager does not answer, it logs that
+  and does nothing: a restart would end every session on the box.
+
+Read what it did with `journalctl -u cel-watchdog`.
+
+**Root never runs anything the owner can write.** The tick reads one file,
+`/etc/cel/watchdog.conf` (`owner=`, `uid=`, `cel_root=`), and refuses it unless
+it and every folder above it are root's and writable by no one else. It runs
+only `/usr/bin/systemctl` and `/usr/sbin/runuser`, in an empty environment; the
+owner's `bin/cel` is only an argument to `runuser`, which drops to the owner
+before anything runs. The binary itself is root's own build:
+
+### Installing it
+
+Run once, from the owner's account, in a root shell (a password prompt is
+fine; `cel` asks for none itself):
+
+```bash
+sudo "$CEL_ROOT/bin/cel" watchdog install    # CEL_ROOT: your checkout, e.g. ~/celestial
+```
+
+It:
+
+1. clones the public repository over HTTPS into `/var/lib/cel/watchdog-src`
+   (later runs fetch);
+2. reads the commit your checkout is on (as you, through `runuser`) and refuses
+   unless that commit is on `origin/main`: root builds only reviewed commits;
+3. installs root's own Rust toolchain into `/opt/cel-rust` - rustup from the
+   `rustup-init` pinned with its sha256 in `agents.yaml`, and the compiler
+   pinned in `rust/rust-toolchain.toml`, both read from root's clone - and
+   removes any other compiler there;
+4. builds `cargo build --release --locked -p cel-watchdog` in an empty
+   environment, into `/var/lib/cel/watchdog-target`;
+5. installs `/usr/local/libexec/cel/cel-watchdog` (root, 0755) and writes
+   `/usr/local/libexec/cel/COMMIT` (the commit and the binary's sha256), the
+   config, and the two units, each by one rename; it removes the older
+   unit-text watchdog (`cel-manager-watchdog`) if it is there.
+
+`cel watchdog print` shows the two units; `cel watchdog status` (the default)
+shows the same line as `cel doctor`; `sudo "$CEL_ROOT/bin/cel" watchdog
+uninstall` removes the units, the binary, the config, the clone, the build
+folder and the toolchain.
+
+### When to run it again
+
+`cel-watchdog` embeds no commit, so the same watchdog code builds the same
+bytes at any commit, in any folder (the suite checks this). After every build,
+`cel update` compares the sha256 of its own fresh `cel-watchdog` with the one
+in root's `COMMIT`, and prints `watchdog out of date: run sudo
+<CEL_ROOT>/bin/cel watchdog install` only when they differ - when the
+watchdog's code or the pinned compiler changed. `cel doctor` shows
+`watchdog: <commit> sha <short>, checkout: <commit>, match: yes|no`. Until you
+rerun it, root keeps running its older copy; the tick touches only systemd and
+the `cel` command line, so that difference is safe.
+
+### What it costs
+
+Root's toolchain is a second copy of the pinned compiler: about 0.8 GB in
+`/opt/cel-rust` (minimal profile, the musl target, clippy and rustfmt). The
+clone is about 30 MB and the build folder a few MB. Uninstall removes all of it.
+
 ## Services
 
 `cel services` is one list of everything this box is running on a port: the

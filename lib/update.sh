@@ -29,6 +29,8 @@ _CEL_UPDATE=1
 . "${BASH_SOURCE[0]%/*}/gateway.sh"   # gateway_refresh
 # shellcheck source=lib/rt.sh
 . "${BASH_SOURCE[0]%/*}/rt.sh"         # rt_build, rt_install, rt_ensure
+# shellcheck source=lib/boxguard.sh
+. "${BASH_SOURCE[0]%/*}/boxguard.sh"   # boxguard_wd_update_note
 
 # THE BOX NEVER RUNS A CHECKOUT WITHOUT ITS OWN RUNTIME (docs/runtime.md).
 # Right after the checkout moved from <previous>: build the Rust binaries for
@@ -43,6 +45,7 @@ _update_runtime() { # <previous commit>
     0) rt_install "$(rt_checkout_commit)" && {
          c_ok "runtime $(git -C "$CEL_ROOT" rev-parse --short HEAD) installed ($(rt_bin_dir))"
          rt_restart_units
+         boxguard_wd_update_note "$(rt_bin_dir)/cel-watchdog"
          return 0
        } ;;
   esac
@@ -54,7 +57,7 @@ _update_runtime() { # <previous commit>
 # A current checkout whose runtime is missing or stale (a fresh box, or the
 # update that first brought rust/ ran the previous code) is brought up to it.
 _update_runtime_current() {
-  rt_ensure && return 0
+  rt_ensure && { boxguard_wd_update_note "$(rt_bin_dir)/cel-watchdog"; return 0; }
   c_err "the runtime for $(git -C "$CEL_ROOT" rev-parse --short HEAD) did not build - see above; ported commands refuse until it does"
   return 1
 }

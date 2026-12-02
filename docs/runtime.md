@@ -123,6 +123,24 @@ check passes only when it does.
    tests that drive `bin/cel` stay unchanged.
 4. Re-run `tools/baseline/measure.sh` and put its numbers in the PR.
 
+## Root's watchdog copy
+
+Root never runs the user-side `cel-watchdog`. `sudo <CEL_ROOT>/bin/cel watchdog
+install` builds its own copy, `-p cel-watchdog` only, from root's clone of a
+commit on `origin/main` with root's toolchain in `/opt/cel-rust`, and installs
+it as `/usr/local/libexec/cel/cel-watchdog`
+([The root watchdog](background-services.md#the-root-watchdog)).
+
+Unlike `cel` and `cel-agent`, **`cel-watchdog` embeds no commit**: its
+`version` prints only the profile. The same watchdog code then builds the same
+bytes at any commit and in any folder, so `cel update` compares the sha256 of
+the user-side copy with the one root recorded in
+`/usr/local/libexec/cel/COMMIT`, and asks for a reinstall only when the
+watchdog itself changed. `tests/boxguard.test.sh` builds it twice - separate
+target folders, separate checkouts, different commits - and fails when the
+two differ. The fence also follows `cel-format` and `cel-proc` (and any other
+workspace crate) so a dependency added there cannot reach root unchecked.
+
 ## Baseline measures
 
 `tools/baseline/measure.sh` records, per component (steward, gc, inbox
