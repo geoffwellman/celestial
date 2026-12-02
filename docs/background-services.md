@@ -367,9 +367,11 @@ It:
 **The bootstrap trust anchor.** That first install runs your checkout's bash
 as root - there is nothing root-owned to run instead yet - so run it from a
 checkout you trust (one on `origin/main`, with no local changes). It is the
-only time root runs the owner's tree. Once it has completed, every later
-install runs root's own clone instead; the owner's checkout refuses and names
-it:
+only time root is meant to run the owner's tree. Once it has completed, every
+later install runs root's own clone instead, and the owner's checkout refuses
+and names it. That refusal guards against accidents, not tampering: it is code
+in the owner's tree, so whoever can edit that tree can edit the refusal too.
+What protects root is running the command shown:
 
 ```bash
 sudo /var/lib/cel/watchdog-src/bin/cel watchdog install [<commit>]
@@ -379,6 +381,13 @@ That root-owned copy fetches `origin` read-only, checks out the commit (by
 default the one your checkout is on, read as you; it must be on `origin/main`),
 re-executes itself from the freshly checked-out clone, and only then builds
 and installs as above.
+
+As root, `cel` runs nothing but `cel watchdog ...`. Every other command is
+refused with `cel: run as your own user; only 'cel watchdog ...' runs as
+root`. Before it reads anything, `cel` re-executes itself with an empty
+environment (a fixed `PATH`, `HOME=/root`, `LANG` and sudo's `SUDO_USER`), so
+the owner's `HOME` and XDG folders, which sudo may pass on, are never read as
+root.
 
 `cel watchdog print` shows the two units; `cel watchdog status` (the default)
 shows the same line as `cel doctor`; `sudo /var/lib/cel/watchdog-src/bin/cel

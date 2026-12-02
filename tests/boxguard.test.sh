@@ -420,6 +420,36 @@ test_watchdog_install_from_roots_clone_reexecs_the_clone() {
   rm -rf "$T"
 }
 
+# As root, bin/cel runs only `cel watchdog ...`, and only after re-executing
+# itself in an environment of its own. CEL_AS_ROOT=1 takes the root path as
+# this user (it only restricts).
+test_watchdog_root_refuses_every_other_command() {
+  local c out rc
+  for c in version doctor "inbox read" "run core"; do
+    rc=0; out="$(CEL_AS_ROOT=1 "$CEL_ROOT/bin/cel" $c 2>&1)" || rc=$?
+    assert_eq "$rc" 1 || { echo "cel $c ran as root"; return 1; }
+    assert_contains "$out" "cel: run as your own user; only 'cel watchdog ...' runs as root"
+  done
+  CEL_AS_ROOT=1 "$CEL_ROOT/bin/cel" watchdog print >/dev/null || { echo "cel watchdog print refused as root"; return 1; }
+}
+
+# The owner's HOME and XDG dirs are what sudo may leave in root's
+# environment. A runtime planted there is read by the owner's own `cel
+# watchdog status` (it matches root's copy) and never by root's (no match).
+test_watchdog_root_startup_ignores_the_owners_home() {
+  _wd_fake
+  _wd_cmd "$ON_MAIN" install >/dev/null || { echo "install failed: $(cat "$T/log")"; return 1; }
+  local h="$T/ownerhome" out
+  mkdir -p "$h/.local/share/cel/bin/planted"
+  cp "$R/usr/local/libexec/cel/cel-watchdog" "$h/.local/share/cel/bin/planted/cel-watchdog"
+  ln -s planted "$h/.local/share/cel/bin/current"
+  out="$(HOME="$h" XDG_DATA_HOME="$h/.local/share" CEL_WATCHDOG_FAKE_ROOT="$R" "$CEL_ROOT/bin/cel" watchdog status 2>&1)" || true
+  assert_contains "$out" "match: yes" || { echo "the owner's status did not read the planted runtime"; return 1; }
+  out="$(HOME="$h" XDG_DATA_HOME="$h/.local/share" CEL_AS_ROOT=1 CEL_WATCHDOG_FAKE_ROOT="$R" "$CEL_ROOT/bin/cel" watchdog status 2>&1)" || true
+  assert_contains "$out" "match: no" || { echo "root's startup read the owner's HOME: $out"; return 1; }
+  rm -rf "$T"
+}
+
 test_watchdog_uninstall_removes_binary_config_clone_and_toolchain() {
   _wd_fake
   _wd_cmd "$ON_MAIN" install >/dev/null || { echo "install failed"; return 1; }
