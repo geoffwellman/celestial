@@ -548,7 +548,8 @@ test_sandbox_relay_replaces_a_stale_agent_and_one_broken_sandbox_stops_no_other(
   # good holds a cel-agent from a future mailbox protocol; bad cannot take a binary at all.
   printf '#!/bin/sh\necho %s\n' "'{\"program\":\"cel-agent\",\"mailbox_protocol\":99}'" >"$T/old-agent"
   _cel sandbox put "$good" "$T/old-agent" /cel/bin/cel --mode 0755 >/dev/null || return 1
-  : >"$T/fake/fake-$bad/root/cel/bin"
+  # (bad's cel-agent went in at create; a `bin` that is a file takes nothing more)
+  rm -rf "$T/fake/fake-$bad/root/cel/bin" && : >"$T/fake/fake-$bad/root/cel/bin"
   _life
   _until "cmp -s '$T/fake/fake-$good/root/cel/bin/cel' '$XDG_DATA_HOME/cel/bin/current/cel-agent'" || { kill "$LIFE"; return 1; }
   CEL_INBOX_ME=boss _cel inbox send w1 'for the good one' --workspace demo >/dev/null 2>&1
@@ -725,5 +726,50 @@ test_sandbox_proxy_gives_each_sandbox_its_own_slots_and_audit_budget() {
   [ "$(jq -r --arg id "$id" 'select(.sandbox == $id and (.reason | test("not allowed")))' "$SB/audit.jsonl" | grep -c '"refused"' || true)" -le 20 ] \
     && [ "$(jq -c --arg id "$id" 'select(.sandbox == $id and (.reason | test("not allowed")))' "$SB/audit.jsonl" | wc -l)" -le 20 ] \
     || { echo "a sandbox's refusals wrote a row each"; return 1; }
+  rm -rf "$T"
+}
+
+test_sandbox_collect_pushes_the_checked_branch_and_opens_its_pr_with_the_hosts_tools() {
+  _sbx || return 1
+  local id out ws="$T/ws" rc
+  # A workspace whose repo `widget` is on GitHub; its origin here is a bare repo.
+  mkdir -p "$ws/repos"
+  printf 'name: forgetest\nrepos:\n  - name: widget\n    url: git@github.com:acme/widget.git\n' >"$ws/workspace.yaml"
+  _repo "$ws/repos/widget" || return 1
+  git init -q --bare "$T/origin.git" && git -C "$ws/repos/widget" remote add origin "$T/origin.git" \
+    && git -C "$ws/repos/widget" push -q origin main || return 1
+  # The forge: gh, recorded.
+  mkdir -p "$T/bin"
+  cat >"$T/bin/gh" <<SH
+#!/usr/bin/env bash
+printf '%s\n' "\$*" >>"$T/gh.log"
+case "\$1 \$2" in
+  "pr create") echo "https://github.com/acme/widget/pull/12" ;;
+  "pr view") cat "$CEL_ROOT/tests/fixtures/forge/github/pr-view.json" ;;
+  *) echo "unexpected gh call: \$*" >&2; exit 9 ;;
+esac
+SH
+  chmod +x "$T/bin/gh"
+  export CEL_FORGE_GH="$T/bin/gh"
+  id="$(_new)"
+  # The sandbox's work: a branch of main, bundled.
+  git clone -q "$ws/repos/widget" "$T/w" && git -C "$T/w" checkout -qb docs-fix \
+    && mkdir -p "$T/w/docs" && printf 'doc\n' >"$T/w/docs/a.md" && git -C "$T/w" add docs \
+    && git -C "$T/w" commit -qm docs && git -C "$T/w" bundle create -q "$T/b.bundle" main..docs-fix || return 1
+  _cel sandbox put "$id" "$T/b.bundle" /cel/out/branch.bundle >/dev/null || return 1
+  # A bundle that fails a check pushes nothing and opens nothing.
+  rc=0; _cel sandbox collect "$id" --repo "$ws/repos/widget" --branch docs-fix --base main --allow 'src/**' \
+    --pr --forge-repo widget --title 'Docs fix' >/dev/null 2>&1 || rc=$?
+  assert_eq "$rc" 1 || return 1
+  [ ! -s "$T/gh.log" ] || { echo "a refused bundle reached the forge"; return 1; }
+  ! git -C "$T/origin.git" rev-parse -q --verify refs/heads/docs-fix >/dev/null || { echo "a refused bundle was pushed"; return 1; }
+  # A good one: checked, pushed with the host's git, its PR opened with cel forge.
+  out="$(_cel sandbox collect "$id" --repo "$ws/repos/widget" --branch docs-fix --base main --allow 'docs/**' \
+    --pr --forge-repo widget --title 'Docs fix')" || { echo "collect failed: $out"; cat "$T/gh.log" 2>/dev/null; return 1; }
+  assert_eq "$(git -C "$T/origin.git" rev-parse refs/heads/docs-fix)" "$(git -C "$T/w" rev-parse docs-fix)" || return 1
+  assert_eq "$(jq -r '.pr.number' <<<"$out")" 12 || return 1
+  grep -q '^pr create --repo acme/widget --head docs-fix --base main --title Docs fix --body-file ' "$T/gh.log" \
+    || { echo "gh was not asked for the PR:"; cat "$T/gh.log"; return 1; }
+  unset CEL_FORGE_GH
   rm -rf "$T"
 }

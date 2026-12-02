@@ -3,15 +3,18 @@
 # tests/sandbox.test.sh against the real Docker Engine API. Without a usable
 # Docker it says so and passes - CI runs it with Docker.
 #
-# The image is built here only (docker/sandbox-base/), tagged once per run and
-# labelled cel.test=true (its containers inherit the label); everything this
-# test makes - containers and images - is removed when it ends, pass, fail or
-# signal (an EXIT/INT/TERM trap in the test's own subshell). A run killed at
-# the suite's time limit cannot run its trap: the next run removes the images
-# of runs whose pid is gone. Nothing labelled cel.keep is ever removed, and
-# nothing is pushed anywhere.
+# The image is tests/lib/sandbox-image.sh's: built once per content of
+# docker/sandbox-base/ (CI builds it in a step before the suite, so these
+# tests only reuse it within their time limit) and labelled cel.test=true.
+# Everything a test makes - its sandboxes' containers, the broken image one
+# test builds - is removed when it ends, pass, fail or signal (an
+# EXIT/INT/TERM trap in the test's own subshell); the shared image stays for
+# the next run. A run killed at the suite's time limit cannot run its trap:
+# the next run removes the images of runs whose pid is gone. Nothing labelled
+# cel.keep is ever removed, and nothing is pushed anywhere.
 source "$CEL_ROOT/lib/common.sh"
 source "$CEL_ROOT/tests/lib/rt-fixture.sh"
+source "$CEL_ROOT/tests/lib/sandbox-image.sh"
 
 _dk_kept() { # <image> -> 0 when it carries cel.keep
   [ -n "$(docker image inspect -f '{{index .Config.Labels "cel.keep"}}' "$1" 2>/dev/null)" ]
@@ -27,6 +30,15 @@ _dk_cleanup() { # <image tag...>
   done
   return 0
 }
+_dk_ours() { # the containers of the sandboxes this test recorded
+  local id c
+  for id in $("$CEL_ROOT/bin/cel" sandbox list --all 2>/dev/null | jq -r '.[].id' 2>/dev/null); do
+    c="$(docker ps -aq --filter "label=cel.sandbox=$id" 2>/dev/null)"
+    # shellcheck disable=SC2086 # one id per word
+    [ -z "$c" ] || docker rm -f $c >/dev/null 2>&1
+  done
+  return 0
+}
 _dk_sweep() { # images a killed run left behind
   local old
   for old in $(docker images --filter label=cel.test=true --format '{{.Repository}}:{{.Tag}}' 2>/dev/null); do
@@ -35,6 +47,10 @@ _dk_sweep() { # images a killed run left behind
         kill -0 "$(printf '%s' "${old#*:test-}" | cut -d- -f1)" 2>/dev/null || _dk_cleanup "$old" ;;
     esac
   done
+}
+_dk_image() { # -> tag in $tag, or a failure that says why
+  tag="$(sandbox_image_tag)"
+  sandbox_image_build "$T/build.log" || { echo "image build failed:"; tail -20 "$T/build.log"; return 1; }
 }
 
 test_sandbox_docker_create_exec_put_get_dispatch_collect_and_destroy() {
@@ -46,13 +62,11 @@ test_sandbox_docker_create_exec_put_get_dispatch_collect_and_destroy() {
   _dk_sweep
   (
     T="$(mktemp -d)"
-    tag="cel-sandbox-base:test-$BASHPID-$(date +%s)"
     bad="cel-sandbox-bad:test-$BASHPID-$(date +%s)"
     life=""
-    trap '[ -z "$life" ] || kill "$life" 2>/dev/null; _dk_cleanup "$tag" "$bad"; rm -rf "$T"' EXIT
+    trap '[ -z "$life" ] || kill "$life" 2>/dev/null; _dk_ours; _dk_cleanup "$bad"; rm -rf "$T"' EXIT
     trap 'exit 130' INT TERM
-    docker build -q --label cel.test=true -t "$tag" "$CEL_ROOT/docker/sandbox-base" >"$T/build.log" 2>&1 \
-      || { echo "image build failed:"; tail -20 "$T/build.log"; exit 1; }
+    _dk_image || exit 1
     export CEL_SANDBOX_IMAGE="$tag" CEL_INBOX_DIR="$T/inbox"
     unset CEL_SANDBOX_FAKE_DIR
     set -e
@@ -103,10 +117,44 @@ test_sandbox_docker_create_exec_put_get_dispatch_collect_and_destroy() {
     grep -rqF "sandbox job $id passed" "$T/inbox" || { echo "no result mail"; exit 1; }
     [ -z "$(docker ps -aq --filter "label=cel.sandbox=$id")" ] || { echo "the job's container is still there"; exit 1; }
 
-    # An agent sandbox: the lifecycle unit puts cel-agent in and relays its
-    # mail both ways, stamping what it sends with its own name.
-    out="$("$CEL_ROOT/bin/cel" sandbox create --provider local-docker --owner alice --workspace demo --agent w1 --mail-to boss)"
-    id="$(jq -r .id <<<"$out")"
+    # A container that is made but cannot start is removed by create itself.
+    printf 'FROM %s\nUSER no-such-user\n' "$tag" \
+      | docker build -q --label cel.test=true -t "$bad" - >/dev/null 2>&1
+    rc=0; "$CEL_ROOT/bin/cel" sandbox create --provider local-docker --owner alice --image "$bad" >/dev/null 2>"$T/err" || rc=$?
+    assert_eq "$rc" 1
+    assert_contains "$(cat "$T/err")" "start"
+    [ -z "$(docker ps -aq --filter "ancestor=$bad")" ] || { echo "a container that never started was left"; exit 1; }
+  )
+}
+
+test_sandbox_docker_agent_mail_terminal_and_a_way_out_to_the_proxy_alone() {
+  if ! docker info >/dev/null 2>&1; then
+    echo "skipped: Docker is not usable here (docker info failed)"
+    return 0
+  fi
+  rt_fixture_install || return 1
+  (
+    T="$(mktemp -d)"
+    life="" proxy="" gw=""
+    trap 'for p in "$life" "$proxy" "$gw"; do [ -z "$p" ] || kill "$p" 2>/dev/null; done; _dk_ours; rm -rf "$T"' EXIT
+    trap 'exit 130' INT TERM
+    _dk_image || exit 1
+    export CEL_SANDBOX_IMAGE="$tag" CEL_INBOX_DIR="$T/inbox"
+    unset CEL_SANDBOX_FAKE_DIR
+    set -e
+    trap 'echo "failed at line $LINENO"' ERR
+
+    # An agent sandbox with a capped model token: cel-agent goes in at create,
+    # and the proxy's socket folder is its only mount from the host.
+    out="$("$CEL_ROOT/bin/cel" sandbox create --provider local-docker --owner alice --workspace demo --agent w1 --mail-to boss \
+      --models m1 --max-requests 5 --max-tokens 100000)"
+    id="$(jq -r .id <<<"$out")"; tok="$(jq -r .token <<<"$out")"; pid="$(jq -r .provider_id <<<"$out")"
+    [ "$(jq -r .agent_sha256 <<<"$out")" = "$(sha256sum "$XDG_DATA_HOME/cel/bin/current/cel-agent" | cut -d' ' -f1)" ] \
+      || { echo "cel-agent went in unchecked"; exit 1; }
+    assert_eq "$(docker inspect -f '{{.HostConfig.NetworkMode}} {{json .HostConfig.Binds}}' "$pid")" \
+      "none [\"$XDG_DATA_HOME/cel/sandbox/proxy:/cel/run:ro\"]"
+
+    # The lifecycle unit relays its mail both ways, stamping what it sends with its own name.
     CEL_SANDBOX_RELAY_SECS=0.3 CEL_SANDBOX_REAP_SECS=3600 "$XDG_DATA_HOME/cel/bin/current/cel" sandbox-lifecycle 2>"$T/life.log" &
     life=$!
     CEL_INBOX_ME=boss "$CEL_ROOT/bin/cel" inbox send w1 'down via docker' --workspace demo >/dev/null 2>&1
@@ -124,14 +172,50 @@ test_sandbox_docker_create_exec_put_get_dispatch_collect_and_destroy() {
     done
     assert_eq "$(jq -r 'select(.message == "up via docker") | .from' "$T/inbox/demo.jsonl")" w1
     kill "$life"; life=""
-    "$CEL_ROOT/bin/cel" sandbox destroy "$id" >/dev/null
 
-    # A container that is made but cannot start is removed by create itself.
-    printf 'FROM %s\nUSER no-such-user\n' "$tag" \
-      | docker build -q --label cel.test=true -t "$bad" - >/dev/null 2>&1
-    rc=0; "$CEL_ROOT/bin/cel" sandbox create --provider local-docker --owner alice --image "$bad" >/dev/null 2>"$T/err" || rc=$?
+    # attach: a terminal in the sandbox on this one; its exit status is the program's.
+    rc=0; out="$("$CEL_ROOT/bin/cel" sandbox attach "$id" -- sh -c 'echo "attached $((6 * 7)) $(tty)"; exit 3' </dev/null)" || rc=$?
     assert_eq "$rc" 1
-    assert_contains "$(cat "$T/err")" "start"
-    [ -z "$(docker ps -aq --filter "ancestor=$bad")" ] || { echo "a container that never started was left"; exit 1; }
+    assert_contains "$out" "attached 42 /dev/pts/"
+
+    # The way out is the proxy alone: no interface but loopback, nothing on
+    # the host or beyond reachable, and the capped token answered through
+    # the tunnel to the proxy's socket.
+    python3 - "$T/gport" <<'PY' &
+import http.server, json, sys
+class H(http.server.BaseHTTPRequestHandler):
+    def do_POST(self):
+        self.rfile.read(int(self.headers.get("content-length", 0)))
+        b = json.dumps({"ok": True, "usage": {"total_tokens": 3}}).encode()
+        self.send_response(200); self.send_header("content-length", str(len(b))); self.end_headers(); self.wfile.write(b)
+    def log_message(self, *a): pass
+s = http.server.ThreadingHTTPServer(("127.0.0.1", 0), H)
+open(sys.argv[1], "w").write(str(s.server_address[1]))
+s.serve_forever()
+PY
+    gw=$!
+    for i in $(seq 1 50); do [ -s "$T/gport" ] && break; sleep 0.1; done
+    pport="$(python3 -c 'import socket; s=socket.socket(); s.bind(("127.0.0.1",0)); print(s.getsockname()[1])')"
+    CEL_GATEWAY_KEY=gw-secret CEL_SANDBOX_GATEWAY="http://127.0.0.1:$(cat "$T/gport")" CEL_SANDBOX_PROXY_ADDR="127.0.0.1:$pport" \
+      "$XDG_DATA_HOME/cel/bin/current/cel" sandbox-proxy 2>"$T/proxy.log" &
+    proxy=$!
+    for i in $(seq 1 50); do grep -q listening "$T/proxy.log" && break; sleep 0.1; done
+    out="$("$CEL_ROOT/bin/cel" sandbox exec "$id" --timeout 60 -- sh -c '
+      socat TCP-LISTEN:8318,bind=127.0.0.1,fork,reuseaddr UNIX-CONNECT:/cel/run/proxy.sock </dev/null >/dev/null 2>&1 &
+      tun=$!; sleep 1
+      printf "proxy:%s\n" "$(curl -s -o /dev/null -w "%{http_code}" -H "Authorization: Bearer $1" \
+        -H content-type:application/json -d "{\"model\":\"m1\",\"max_tokens\":5}" http://127.0.0.1:8318/v1/messages)"
+      for u in http://1.1.1.1/ "http://172.17.0.1:$2/" "http://host.docker.internal:$2/" https://github.com/; do
+        curl -s -m 3 -o /dev/null "$u" && echo "reached $u"
+      done
+      echo "interfaces: $(ls /sys/class/net | tr "\n" " ")"
+      kill "$tun"' sh "$tok" "$pport")"
+    stdout="$(jq -r .stdout <<<"$out")"
+    assert_contains "$stdout" "proxy:200"
+    case "$stdout" in *reached*) echo "the sandbox reached past the proxy: $stdout"; exit 1 ;; esac
+    assert_contains "$stdout" "interfaces: lo "
+    jq -e --arg id "$id" 'select(.sandbox == $id and .decision == "forward")' "$XDG_DATA_HOME/cel/sandbox/audit.jsonl" >/dev/null
+
+    "$CEL_ROOT/bin/cel" sandbox destroy "$id" >/dev/null
   )
 }

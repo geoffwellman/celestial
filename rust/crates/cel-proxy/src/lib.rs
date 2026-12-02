@@ -1,8 +1,12 @@
 //! `cel sandbox-proxy`: the capped model proxy (systemd/cel-sandbox-proxy.service).
 //!
 //! * Listens on 127.0.0.1 only (`CEL_SANDBOX_PROXY_ADDR`, default
-//!   127.0.0.1:8318; any non-loopback address is refused), with a bound on
-//!   connections served at once and a time limit on reading headers and body.
+//!   127.0.0.1:8318; any non-loopback address is refused), and on a unix
+//!   socket (`~/.local/share/cel/sandbox/proxy/proxy.sock`,
+//!   `CEL_SANDBOX_PROXY_SOCKET`) whose folder is mounted read-only into each
+//!   sandbox with a model token - the sandbox's one way out. A bound on
+//!   connections served at once covers both, with a time limit on reading
+//!   headers and body.
 //! * A request is authenticated from its headers alone, before any body is
 //!   read: `Authorization: Bearer <token>`, whose sha256 names one receipt
 //!   (compared in constant time). Only a model API endpoint (POST to
@@ -42,7 +46,7 @@ use std::io::Write;
 use std::net::SocketAddr;
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
-use tokio::net::{TcpListener, TcpStream};
+use tokio::net::{TcpListener, TcpStream, UnixListener};
 use tokio::sync::Semaphore;
 
 use cel_sandbox::receipt::{self, State};
@@ -654,6 +658,40 @@ impl hyper::body::Body for Channel {
     }
 }
 
+/// One connection, served until it closes; it holds its slot meanwhile.
+async fn serve<S>(cfg: Arc<Cfg>, permit: tokio::sync::OwnedSemaphorePermit, s: S)
+where
+    S: tokio::io::AsyncRead + tokio::io::AsyncWrite + Unpin + Send + 'static,
+{
+    let _permit = permit;
+    let svc = hyper::service::service_fn(move |req| {
+        let cfg = cfg.clone();
+        async move { Ok::<_, std::convert::Infallible>(handle(cfg, req).await) }
+    });
+    let _ = hyper::server::conn::http1::Builder::new()
+        .timer(TokioTimer::new())
+        .header_read_timeout(HEADER_TIMEOUT)
+        .serve_connection(TokioIo::new(s), svc)
+        .await;
+}
+
+/// The unix socket sandboxes reach the proxy by: its folder made 0755 and
+/// the socket 0666 (the sandbox's user is not this one; the token is what
+/// admits a request), a stale socket from a stopped proxy replaced.
+fn bind_socket(path: &std::path::Path) -> std::io::Result<UnixListener> {
+    use std::os::unix::fs::{FileTypeExt, PermissionsExt};
+    if let Some(d) = path.parent() {
+        std::fs::create_dir_all(d)?;
+        std::fs::set_permissions(d, std::fs::Permissions::from_mode(0o755))?;
+    }
+    if std::fs::symlink_metadata(path).is_ok_and(|m| m.file_type().is_socket()) {
+        std::fs::remove_file(path)?;
+    }
+    let l = UnixListener::bind(path)?;
+    std::fs::set_permissions(path, std::fs::Permissions::from_mode(0o666))?;
+    Ok(l)
+}
+
 fn loopback_only(addr: &str) -> Result<SocketAddr, String> {
     let a: SocketAddr = addr
         .parse()
@@ -727,35 +765,46 @@ pub fn main(args: &[String]) -> i32 {
                 return 1;
             }
         };
-        eprintln!("cel sandbox-proxy: listening on {}", l.local_addr().map(|a| a.to_string()).unwrap_or_default());
+        let sock_path = std::env::var_os("CEL_SANDBOX_PROXY_SOCKET")
+            .filter(|v| !v.is_empty())
+            .map(std::path::PathBuf::from)
+            .unwrap_or_else(paths::proxy_socket);
+        let ul = match bind_socket(&sock_path) {
+            Ok(l) => l,
+            Err(e) => {
+                eprintln!("cel sandbox-proxy: cannot listen on {}: {e}", sock_path.display());
+                return 1;
+            }
+        };
+        eprintln!(
+            "cel sandbox-proxy: listening on {} and {}",
+            l.local_addr().map(|a| a.to_string()).unwrap_or_default(),
+            sock_path.display()
+        );
         notify::sd_notify("READY=1");
         let slots = Arc::new(Semaphore::new(MAX_CONNS));
+        let (s2, c2) = (slots.clone(), cfg.clone());
         let accept = tokio::spawn(async move {
             loop {
                 let Ok(permit) = slots.clone().acquire_owned().await else { return };
                 let Ok((s, _)) = l.accept().await else { continue };
-                let cfg = cfg.clone();
-                tokio::spawn(async move {
-                    let _permit = permit;
-                    let svc = hyper::service::service_fn(move |req| {
-                        let cfg = cfg.clone();
-                        async move { Ok::<_, std::convert::Infallible>(handle(cfg, req).await) }
-                    });
-                    let _ = hyper::server::conn::http1::Builder::new()
-                        .timer(TokioTimer::new())
-                        .header_read_timeout(HEADER_TIMEOUT)
-                        .serve_connection(TokioIo::new(s), svc)
-                        .await;
-                });
+                tokio::spawn(serve(cfg.clone(), permit, s));
             }
         });
-        // The watchdog is fed only while the accept loop lives; if it ends,
-        // so does the process, and systemd restarts the unit.
+        let accept_unix = tokio::spawn(async move {
+            loop {
+                let Ok(permit) = s2.clone().acquire_owned().await else { return };
+                let Ok((s, _)) = ul.accept().await else { continue };
+                tokio::spawn(serve(c2.clone(), permit, s));
+            }
+        });
+        // The watchdog is fed only while both accept loops live; if one
+        // ends, so does the process, and systemd restarts the unit.
         let mut t = tokio::time::interval(Duration::from_secs(15));
         loop {
             t.tick().await;
-            if accept.is_finished() {
-                eprintln!("cel sandbox-proxy: the accept loop ended - exiting so systemd restarts the unit");
+            if accept.is_finished() || accept_unix.is_finished() {
+                eprintln!("cel sandbox-proxy: an accept loop ended - exiting so systemd restarts the unit");
                 return 1;
             }
             notify::beat(UNIT);

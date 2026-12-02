@@ -112,6 +112,43 @@ impl Fake {
         check_path(path)?;
         Ok(root.join(path.trim_start_matches('/')))
     }
+
+    /// argv as the sandbox runs it: in `workdir` mapped into `root/`, a
+    /// relative program found there, the sandbox's environment on top of
+    /// this process's (its `/cel...` values mapped, its own `bin` put first
+    /// on this PATH).
+    fn command(
+        &self,
+        pid: &str,
+        argv: &[String],
+        workdir: &str,
+    ) -> Result<tokio::process::Command> {
+        let root = self.running(pid)?;
+        let Some((prog, args)) = argv.split_first() else {
+            bail!("nothing to run")
+        };
+        let cwd = Self::map(&root, workdir)?;
+        fs::create_dir_all(&cwd)?;
+        let prog = if prog.contains('/') && !prog.starts_with('/') {
+            cwd.join(prog)
+        } else {
+            PathBuf::from(prog)
+        };
+        let mut cmd = tokio::process::Command::new(prog);
+        for (k, v) in &self.meta(pid)?.env {
+            let v = if k == "PATH" {
+                let host = std::env::var("PATH").unwrap_or_default();
+                format!("{}:{host}", root.join("cel/bin").display())
+            } else if v == "/cel" || v.starts_with("/cel/") {
+                Self::map(&root, v)?.to_string_lossy().into_owned()
+            } else {
+                v.clone()
+            };
+            cmd.env(k, v);
+        }
+        cmd.args(args).current_dir(&cwd);
+        Ok(cmd)
+    }
 }
 
 impl Provider for Fake {
@@ -120,7 +157,7 @@ impl Provider for Fake {
     }
     fn capabilities(&self) -> Capabilities {
         Capabilities {
-            attach: false,
+            attach: true,
             billed: true,
             stop_resume: true,
         }
@@ -197,29 +234,8 @@ impl Provider for Fake {
     ) -> Result<ExecOut> {
         self.log(&format!("exec {pid} {}", argv.join(" ")));
         self.fail("exec")?;
-        let root = self.running(pid)?;
-        let Some((prog, args)) = argv.split_first() else {
-            bail!("nothing to run")
-        };
-        let cwd = Self::map(&root, workdir)?;
-        fs::create_dir_all(&cwd)?;
-        let prog = if prog.contains('/') && !prog.starts_with('/') {
-            cwd.join(prog)
-        } else {
-            PathBuf::from(prog)
-        };
-        let mut cmd = tokio::process::Command::new(prog);
-        for (k, v) in &self.meta(pid)?.env {
-            let v = if v == "/cel" || v.starts_with("/cel/") {
-                Self::map(&root, v)?.to_string_lossy().into_owned()
-            } else {
-                v.clone()
-            };
-            cmd.env(k, v);
-        }
+        let mut cmd = self.command(pid, argv, workdir)?;
         let child = cmd
-            .args(args)
-            .current_dir(&cwd)
             .stdin(std::process::Stdio::null())
             .kill_on_drop(true)
             .output();
@@ -232,6 +248,14 @@ impl Provider for Fake {
             stdout: String::from_utf8_lossy(&out.stdout).into_owned(),
             stderr: String::from_utf8_lossy(&out.stderr).into_owned(),
         })
+    }
+
+    /// The command runs here, on this process's own terminal.
+    async fn attach(&self, pid: &str, argv: &[String], workdir: &str) -> Result<i64> {
+        self.log(&format!("attach {pid} {}", argv.join(" ")));
+        self.fail("attach")?;
+        let st = self.command(pid, argv, workdir)?.status().await?;
+        Ok(st.code().map(i64::from).unwrap_or(-1))
     }
 
     async fn put(&self, pid: &str, path: &str, data: &[u8], mode: u32) -> Result<()> {

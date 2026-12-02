@@ -16,6 +16,7 @@ use hyper_util::rt::TokioIo;
 use serde_json::{json, Value};
 use std::path::PathBuf;
 use std::time::Duration;
+use tokio::io::AsyncWriteExt;
 use tokio::net::UnixStream;
 
 use crate::provider::{check_path, deadline, Capabilities, ExecOut, Info, Provider, Spec};
@@ -370,7 +371,7 @@ impl Provider for LocalDocker {
     }
     fn capabilities(&self) -> Capabilities {
         Capabilities {
-            attach: false,
+            attach: true,
             billed: false,
             stop_resume: true,
         }
@@ -380,6 +381,13 @@ impl Provider for LocalDocker {
         let image = spec.image.clone().unwrap_or_else(|| self.image.clone());
         let mem: u64 = 4 << 30;
         let env: Vec<String> = spec.env.iter().map(|(k, v)| format!("{k}={v}")).collect();
+        // The model proxy's socket is the only thing outside the container it
+        // can reach: NetworkMode stays `none`.
+        let binds: Vec<String> = spec
+            .proxy_dir
+            .iter()
+            .map(|d| format!("{}:/cel/run:ro", d.display()))
+            .collect();
         let body = json!({
             "Image": image,
             "Cmd": ["sleep", "infinity"],
@@ -392,6 +400,7 @@ impl Provider for LocalDocker {
             },
             "HostConfig": {
                 "NetworkMode": "none",
+                "Binds": binds,
                 "Init": true,
                 "Memory": mem,
                 "MemorySwap": mem,
@@ -478,6 +487,116 @@ impl Provider for LocalDocker {
         self.run(pid, argv, workdir, timeout, Some(&tag)).await
     }
 
+    async fn attach(&self, pid: &str, argv: &[String], workdir: &str) -> Result<i64> {
+        check_path(workdir)?;
+        let term = std::env::var("TERM")
+            .ok()
+            .filter(|t| !t.is_empty())
+            .unwrap_or_else(|| "xterm-256color".into());
+        let v = self
+            .json(
+                Method::POST,
+                &format!("/containers/{}/exec", q(pid)),
+                json!({ "AttachStdin": true, "AttachStdout": true, "AttachStderr": true, "Tty": true,
+                        "Cmd": argv, "WorkingDir": workdir, "Env": [format!("TERM={term}")] }),
+            )
+            .await?;
+        let eid = v["Id"]
+            .as_str()
+            .ok_or_else(|| Error::new("docker exec returned no Id"))?
+            .to_string();
+        // The exec's stream, hijacked: `Upgrade: tcp` turns the connection
+        // into the terminal's raw bytes, both ways.
+        let start = async {
+            let stream = UnixStream::connect(&self.sock).await.map_err(|e| {
+                Error(format!(
+                    "cannot reach Docker at {}: {e}",
+                    self.sock.display()
+                ))
+            })?;
+            let (mut tx, conn) = hyper::client::conn::http1::handshake(TokioIo::new(stream))
+                .await
+                .map_err(|e| Error(format!("docker handshake: {e}")))?;
+            tokio::spawn(conn.with_upgrades());
+            let req = Request::builder()
+                .method(Method::POST)
+                .uri(format!("/exec/{eid}/start"))
+                .header("host", "docker")
+                .header("content-type", "application/json")
+                .header("connection", "Upgrade")
+                .header("upgrade", "tcp")
+                .body(Full::new(Bytes::from(
+                    json!({"Detach": false, "Tty": true}).to_string(),
+                )))
+                .map_err(|e| Error(e.to_string()))?;
+            let resp = tx
+                .send_request(req)
+                .await
+                .map_err(|e| Error(format!("docker exec start: {e}")))?;
+            if resp.status() != StatusCode::SWITCHING_PROTOCOLS {
+                bail!(
+                    "docker exec start: {} (no terminal stream)",
+                    resp.status().as_u16()
+                );
+            }
+            hyper::upgrade::on(resp)
+                .await
+                .map_err(|e| Error(format!("docker exec stream: {e}")))
+        };
+        let up = match tokio::time::timeout(deadline(), start).await {
+            Ok(r) => r?,
+            Err(_) => bail!(
+                "docker exec start: no answer within {}s",
+                deadline().as_secs()
+            ),
+        };
+        let (mut rd, mut wr) = tokio::io::split(TokioIo::new(up));
+        let raw = crate::tty::raw();
+        let out = async {
+            let mut so = tokio::io::stdout();
+            let _ = tokio::io::copy(&mut rd, &mut so).await;
+            let _ = so.flush().await;
+        };
+        // stdin running dry ends nothing: the stream is left open (Docker
+        // ends a terminal whose client half-closes it) until the program ends.
+        let inp = async {
+            let mut si = tokio::io::stdin();
+            let _ = tokio::io::copy(&mut si, &mut wr).await;
+            std::future::pending::<()>().await
+        };
+        let sizes = async {
+            let mut last = None;
+            loop {
+                let now = crate::tty::size();
+                if now != last {
+                    if let Some(s) = now {
+                        let _ = self
+                            .call(
+                                Method::POST,
+                                &format!("/exec/{eid}/resize?h={}&w={}", s.rows, s.cols),
+                                None,
+                                JSON_MAX,
+                            )
+                            .await;
+                    }
+                    last = now;
+                }
+                tokio::time::sleep(Duration::from_millis(500)).await;
+            }
+        };
+        tokio::select! {
+            _ = out => {}
+            _ = inp => {}
+            _ = sizes => {}
+        }
+        drop(raw);
+        let b = self
+            .call_ok(Method::GET, &format!("/exec/{eid}/json"), None, JSON_MAX)
+            .await?;
+        let st: Value = serde_json::from_slice(&b)?;
+        Ok(st["ExitCode"].as_i64().unwrap_or(-1))
+    }
+
     async fn put(&self, pid: &str, path: &str, data: &[u8], mode: u32) -> Result<()> {
         check_path(path)?;
         let (dir, name) = path.rsplit_once('/').unwrap_or(("", path));
@@ -497,7 +616,13 @@ impl Provider for LocalDocker {
         let tar = tar_one(name, data, mode)?;
         self.call_ok(
             Method::PUT,
-            &format!("/containers/{}/archive?path={}", q(pid), q(dir)),
+            // copyUIDGID: the file belongs to the container's own user, as
+            // if it had written it (a 0600 file is still readable inside).
+            &format!(
+                "/containers/{}/archive?path={}&copyUIDGID=1",
+                q(pid),
+                q(dir)
+            ),
             Some(("application/x-tar", Bytes::from(tar))),
             JSON_MAX,
         )
