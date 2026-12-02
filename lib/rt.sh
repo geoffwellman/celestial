@@ -42,6 +42,33 @@ rt_bin_dir() { printf '%s/current' "$(rt_bin_base)"; }
 # Our own cache folder, never an ambient CARGO_TARGET_DIR: `cel gc` prunes it.
 rt_target_dir() { printf '%s' "${XDG_CACHE_HOME:-$HOME/.cache}/cel/target"; }
 
+# THE SANDBOX PROXY'S KEY FILE (docs/sandboxes.md): cel-sandbox-proxy.service
+# reads the gateway key, and nothing else, from it. Written whole by one
+# rename, 0600 in a 0700 folder; `cel setup`/`cel update` write it, and
+# `cel gateway rotate-key --finish` rewrites it when the old key stops working.
+rt_sandbox_keys_dir() { printf '%s/cel/sandbox/keys' "${XDG_DATA_HOME:-$HOME/.local/share}"; }
+rt_sandbox_proxy_env_write() { # <gateway key, or empty for none>
+  local d f t
+  d="$(rt_sandbox_keys_dir)"; f="$d/proxy.env"; t="$f.tmp.$$"
+  ( umask 077
+    mkdir -p "$d" && chmod 700 "$d" || exit 1
+    { printf '# cel-sandbox-proxy.service: the gateway key, and nothing else.\n'
+      [ -z "$1" ] || printf 'CEL_GATEWAY_KEY=%s\n' "$1"; } >"$t" && chmod 600 "$t" && mv -f "$t" "$f"
+  ) || { rm -f "$t"; return 1; }
+}
+# Is there a user manager to act on? Under the suite only a fixture unit dir
+# (CEL_SYSTEMD_DIR, with a stub systemctl) counts - never the live manager.
+rt_have_user_manager() {
+  if [ -n "${CEL_TESTING:-}" ] && [ -z "${CEL_SYSTEMD_DIR:-}" ]; then return 1; fi
+  have systemctl
+}
+# Restarts the proxy so it reads its key file again - only when it is running.
+rt_sandbox_proxy_restart_if_active() {
+  rt_have_user_manager || return 0
+  [ "$(systemctl --user is-active cel-sandbox-proxy.service 2>/dev/null)" = active ] || return 0
+  systemctl --user restart cel-sandbox-proxy.service >/dev/null 2>&1
+}
+
 rt_units() { [ "${#RT_UNITS[@]}" -eq 0 ] || printf '%s\n' "${RT_UNITS[@]}"; }
 
 # Is `cel <args>` handed to Rust? Matches "<cmd>" or "<cmd> <verb>".

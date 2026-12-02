@@ -30,6 +30,8 @@
 _CEL_GATEWAY_ROTATE=1
 # shellcheck source=lib/gateway.sh
 . "${BASH_SOURCE[0]%/*}/gateway.sh"
+# shellcheck source=lib/rt.sh
+. "${BASH_SOURCE[0]%/*}/rt.sh"               # the sandbox proxy's key file
 # shellcheck source=lib/review-policy.sh
 . "${BASH_SOURCE[0]%/*}/review-policy.sh"   # review_focus_valid: an extra reviewer's focus
 
@@ -513,7 +515,28 @@ _gwr_finish() { # <force 0|1>
   fi
   rm -f -- "$(_gateway_key_previous_file)"
   _gwr_step previous-removed
+  _gwr_sandbox_proxy_refresh
   c_ok "rotation finished: the old key gets HTTP $code_old, the new key HTTP $code_new; api-key.previous deleted"
+}
+
+# The sandbox proxy (cel-sandbox-proxy.service) holds the gateway key in its
+# own key file, and the old key now gets 401: the file gets the new key and a
+# running proxy is restarted to read it. A stopped proxy stays stopped. A box
+# without the sandbox units has no key file, and nothing is written.
+_gwr_sandbox_proxy_refresh() {
+  [ -f "$(rt_sandbox_keys_dir)/proxy.env" ] || return 0
+  local key
+  key="$(_gwr_read_key "$(_gateway_key_file)")" \
+    || { c_warn "sandbox proxy: api-key unreadable - its key file was not refreshed; run cel update"; return 0; }
+  if ! rt_sandbox_proxy_env_write "$key"; then
+    key=""
+    c_warn "sandbox proxy: its key file could not be rewritten - run cel update"
+    return 0
+  fi
+  key=""
+  rt_sandbox_proxy_restart_if_active \
+    || c_warn "sandbox proxy: did not restart onto the new key - systemctl --user restart cel-sandbox-proxy"
+  return 0
 }
 
 # Back to the old key alone, from a staged rotation or an interrupted stage.
