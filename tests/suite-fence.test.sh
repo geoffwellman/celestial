@@ -16,7 +16,7 @@ _fence_setup() {
   T="$(mktemp -d)"; T="$(cd "$T" && pwd -P)"
   mkdir -p "$T/real-bin" "$T/fence"
   local b
-  for b in rex herdr claude pi; do
+  for b in rex herdr claude pi sudo; do
     printf '#!/bin/sh\nprintf "%%s %%s\\n" %s "$*" >> %s/real-ran\n' "$b" "$T" > "$T/real-bin/$b"
     chmod +x "$T/real-bin/$b"
   done
@@ -101,8 +101,9 @@ _mini_suite() { # <probe file body> [interpreter, default bash] -> $T/out, $T/rc
   cp "$CEL_ROOT/tests/run.sh" "$T/suite/tests/run.sh"
   cp "$CEL_ROOT/tests/lib/assert.sh" "$T/suite/tests/lib/assert.sh"
   cp -r "$CEL_ROOT/lib" "$T/suite/lib"
+  cp -r "$CEL_ROOT/bin" "$T/suite/bin"
   local b
-  for b in rex herdr claude pi; do
+  for b in rex herdr claude pi sudo; do
     printf '#!/bin/sh\nprintf "%%s %%s\\n" %s "$*" >> %s/real-ran\n' "$b" "$T" > "$T/real-bin/$b"
     chmod +x "$T/real-bin/$b"
   done
@@ -224,5 +225,51 @@ test_runner_refuses_to_be_sourced() {
   assert_eq "$rc" 2
   assert_contains "$out" "never source it"
   [ ! -e "$T/ran" ] || { echo "a runner sourced by sh ran a test"; rm -rf "$T"; return 1; }
+  rm -rf "$T"
+}
+
+# --- sudo ------------------------------------------------------------------
+# Tests of the old `cel watchdog install|uninstall`, run against a copy of
+# that code, reached a box's passwordless sudo and removed its live system
+# units. Under the suite, sudo is fenced like rex: the libraries' `sudo` and a
+# bare one both refuse, record the call and run none of it.
+test_fence_refuses_a_real_sudo_and_runs_none_of_it() {
+  _fence_setup
+  local out rc=0
+  # common.sh's sudo is the fence's, while nothing fakes sudo
+  out="$(sudo -n true 2>&1)" || rc=$?
+  assert_eq "$rc" 97
+  assert_contains "$out" "cel test fence: refused to run sudo ($T/real-bin/sudo)"
+  assert_contains "$(cat "$T/fence/.fence-hits")" "sudo"$'\t'"$T/real-bin/sudo"
+  [ ! -e "$T/real-ran" ] || { echo "the real sudo ran: $(cat "$T/real-ran")"; rm -rf "$T"; return 1; }
+  # a fake under the fence runs
+  mkdir -p "$T/fence/bin"
+  printf '#!/bin/sh\necho fake-sudo "$@"\n' > "$T/fence/bin/sudo"; chmod +x "$T/fence/bin/sudo"
+  assert_eq "$(PATH="$T/fence/bin:$PATH"; sudo -n true)" "fake-sudo -n true"
+  rm -rf "$T"
+}
+
+# The incident, end to end: a mini suite whose tests run `cel watchdog
+# install|uninstall` on the bash path with no fake sudo, and sudo bare and
+# through the libraries, with a "real" sudo first on the caller's PATH. The
+# watchdog commands refuse (they are root's, and never call sudo); every sudo
+# call is refused by the fence and fails its test; the real one never runs.
+test_runner_fences_sudo_from_cel_watchdog_install() {
+  [ "$(id -u)" != 0 ] || return 0
+  _mini_suite 'test_a_watchdog_install() { "$CEL_ROOT/bin/cel" watchdog install; }
+test_b_watchdog_uninstall() { "$CEL_ROOT/bin/cel" watchdog uninstall; }
+test_c_a_bare_sudo() { sudo -n true || true; }
+test_d_sudo_through_the_libraries() { source "$CEL_ROOT/lib/common.sh"; sudo -n true || true; }'
+  local out; out="$(sed 's/\x1b\[[0-9;]*m//g' "$T/out")"
+  assert_eq "$(cat "$T/rc")" 1 || { printf '%s\n' "$out"; rm -rf "$T"; return 1; }
+  [ ! -e "$T/real-ran" ] || { echo "a real program ran: $(cat "$T/real-ran")"; rm -rf "$T"; return 1; }
+  assert_contains "$out" "FAIL test_a_watchdog_install"
+  assert_contains "$out" "cel watchdog install runs as root"
+  assert_contains "$out" "FAIL test_b_watchdog_uninstall"
+  assert_contains "$out" "cel watchdog uninstall runs as root"
+  assert_contains "$out" "FAIL test_c_a_bare_sudo"
+  assert_contains "$out" "FAIL test_d_sudo_through_the_libraries"
+  assert_contains "$out" "cel test fence: refused sudo -n true"
+  assert_contains "$out" "FENCE the suite refused 2 call(s)"
   rm -rf "$T"
 }

@@ -49,6 +49,33 @@ for _cel_f in $(compgen -A function); do unset -f "$_cel_f"; done
 unset _cel_f
 set -euo pipefail
 
+# ROOT RUNS ONLY THE WATCHDOG, IN AN ENVIRONMENT OF ITS OWN. Under sudo, HOME,
+# XDG_* and the rest may still be the owner's, so anything cel read at
+# startup could be the owner's to write. As root only `cel watchdog
+# [install|print|uninstall|status]` runs, and cel first re-executes itself
+# with an empty environment: a fixed PATH, HOME=/root, LANG and SUDO_USER (a
+# plain user name, or nothing). CEL_AS_ROOT=1 takes this path as any user - it
+# only ever restricts, so it needs no guard; the suite uses it. The
+# CEL_WATCHDOG_* fake-root seams and CEL_SUITE_FENCE pass through: lib/
+# boxguard.sh honours the seams only under tests/run.sh and never as root.
+if [[ ${EUID-} == 0 || ${CEL_AS_ROOT-} == 1 ]]; then
+  case "${1-} ${2-}" in
+    "watchdog "|"watchdog install"|"watchdog print"|"watchdog uninstall"|"watchdog status") ;;
+    *) printf "cel: run as your own user; only 'cel watchdog ...' runs as root\n" >&2; exit 1 ;;
+  esac
+  if [[ -z ${_CEL_ROOT_ENV-} ]]; then
+    _cel_keep=(PATH=/usr/sbin:/usr/bin:/sbin:/bin HOME=/root LANG=C.UTF-8 _CEL_ROOT_ENV=1)
+    if [[ ${SUDO_USER-} =~ ^[a-z_][a-z0-9_.-]*$ ]]; then _cel_keep+=("SUDO_USER=$SUDO_USER"); fi
+    if [[ ${CEL_AS_ROOT-} == 1 ]]; then _cel_keep+=(CEL_AS_ROOT=1); fi
+    for _cel_v in CEL_WATCHDOG_FAKE_ROOT CEL_WATCHDOG_REPO_URL CEL_SUITE_FENCE; do
+      if [[ -n ${!_cel_v-} ]]; then _cel_keep+=("$_cel_v=${!_cel_v}"); fi
+    done
+    _cel_self="$(/usr/bin/readlink -f -- "${BASH_SOURCE[0]}")"
+    exec /usr/bin/env -i "${_cel_keep[@]}" /bin/bash "$_cel_self" "$@"
+  fi
+  unset _CEL_ROOT_ENV
+fi
+
 # Check before loading runtime modules or using GNU-only path operations.
 if [ "$(uname -s)" != Linux ] || [ "$(uname -o 2>/dev/null || true)" != GNU/Linux ]; then
   printf 'cel requires GNU/Linux; this platform is unsupported. No action was taken.\n' >&2
@@ -410,12 +437,14 @@ cel - the celestial plane
                                 box-wide build slot: one at a time by default
                                 (build.slots), CARGO_BUILD_JOBS = half the cores
   cel watchdog [status|print|install|uninstall]
-                                a system timer that restarts this user's
+                                root's system timer that restarts this user's
                                 systemd manager (then dash and pages) if the
-                                OOM-killer took it: status says whether it
-                                is installed (the default); install/uninstall
-                                need passwordless sudo; print shows the
-                                one-time owner commands for a box without it
+                                OOM-killer took it: status (the default) shows
+                                root's commit and whether it matches this
+                                checkout's build; install/uninstall run as
+                                root (first: sudo <CEL_ROOT>/bin/cel watchdog
+                                install; later: sudo /var/lib/cel/watchdog-src/
+                                bin/cel watchdog install); print shows the units
   cel serve start <name> --owner <alias> --workspace <ws>
                                 [--ttl 8h] [--port N] -- <command>
   cel serve list [--json]      ledgered server memory, age, TTL (or permanent), last request

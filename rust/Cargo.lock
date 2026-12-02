@@ -51,6 +51,3 @@ version = "0.0.0"
 [[package]]
 name = "cel-watchdog"
 version = "0.0.0"
-dependencies = [
- "cel-format",
-]

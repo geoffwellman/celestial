@@ -1,15 +1,26 @@
 #!/usr/bin/env python3
 """The dependency fence: every crate named in rust/deny-deps.toml [fence].crates
-may depend directly (normal and build dependencies) only on the packages in
-[fence].allowed (the standard library is always allowed). An allowed crate's
-own dependencies are its business and are not checked. Dev-dependencies are
-not shipped and are not counted.
+may reach only the packages in [fence].allowed (the standard library is always
+allowed).
+
+The walk follows normal and build dependencies (build scripts run at build
+time, as root for the watchdog). Dev-dependencies are not shipped and are not
+counted. Every package reached is checked against the allow list:
+
+  - a workspace or path crate (cel-format, cel-proc) is checked and then
+    walked, so a dependency added to a shared library is caught on its way
+    to root's watchdog;
+  - an external crate (registry or git) is checked and not walked: what an
+    ALLOWED external crate (serde_json) itself pulls in is exempt.
 
     tools/rust/deny-deps.py [--manifest-path rust/Cargo.toml] [--metadata FILE]
 
 --metadata reads `cargo metadata --format-version 1` output from FILE instead
-of running cargo (the tests use it). Exit 0 when inside the fence, 1 with one
-line per offending dependency path otherwise, 2 on a usage or read error.
+of running cargo (the tests use it). A package counts as a path crate when it
+is a workspace member or its `source` is null; a package with no `source` key
+at all (a hand-written fixture) counts as external. Exit 0 when inside the
+fence, 1 with one line per offending dependency path otherwise, 2 on a usage
+or read error.
 """
 import argparse
 import json
@@ -45,7 +56,9 @@ def main() -> int:
         print(f"deny-deps: cannot read the fence or the metadata: {e}", file=sys.stderr)
         return 2
 
+    members = set(meta.get("workspace_members") or [])
     name_of = {p["id"]: p["name"] for p in meta["packages"]}
+    local = {p["id"] for p in meta["packages"] if p["id"] in members or ("source" in p and p["source"] is None)}
     edges = {}
     for node in meta["resolve"]["nodes"]:
         edges[node["id"]] = [
@@ -60,13 +73,25 @@ def main() -> int:
         if start is None:
             bad.append(f"{crate}: not in the workspace")
             continue
-        for dep in edges.get(start, []):
-            if name_of[dep] not in allowed:
-                bad.append(f"{crate} -> {name_of[dep]}")
+        # Breadth-first from the fenced crate; `via` is the path that reached
+        # each package, for the report. Each package is visited once.
+        seen = {start}
+        queue = [(start, [crate])]
+        while queue:
+            pkg, via = queue.pop(0)
+            for dep in edges.get(pkg, []):
+                if dep in seen:
+                    continue
+                seen.add(dep)
+                path = via + [name_of[dep]]
+                if name_of[dep] not in allowed:
+                    bad.append(" -> ".join(path))
+                if dep in local:
+                    queue.append((dep, path))
     for line in bad:
         print(f"deny-deps: outside the fence: {line}")
     if bad:
-        print(f"deny-deps: {', '.join(crates)} may depend only on {', '.join(sorted(allowed))} (rust/deny-deps.toml)")
+        print(f"deny-deps: {', '.join(crates)} may reach only {', '.join(sorted(allowed))} (rust/deny-deps.toml)")
         return 1
     print(f"deny-deps: {', '.join(crates)} inside the fence")
     return 0

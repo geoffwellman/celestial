@@ -1192,8 +1192,14 @@ cmd_doctor() {
   done < <(boxguard_top_trees 3 2>/dev/null || true)
   memline="$memline${top:+ - top: $top}"
   if boxguard_pressure; then c_warn "$memline"; else c_ok "$memline"; fi
-  if boxguard_wd_installed; then c_ok "manager watchdog: installed"
-  else c_warn "manager watchdog: not installed - run cel watchdog install (one-time owner command)"; fi
+  # root's watchdog: its commit and whether it is the binary this checkout
+  # builds (lib/boxguard.sh, boxguard_wd_doctor_line)
+  local wdline
+  if wdline="$(boxguard_wd_doctor_line "$(rt_bin_dir)/cel-watchdog" "$(rt_checkout_commit 2>/dev/null || true)")"; then
+    c_ok "$wdline"
+  else
+    c_warn "$wdline"
+  fi
 
   # A LIVE AGENT WITH NO HERDR NAME. Not a failure - the agent is working -
   # but it is invisible to everything that resolves an orchestrator by its
