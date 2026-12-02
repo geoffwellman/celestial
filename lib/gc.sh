@@ -2417,7 +2417,8 @@ _gc_feed() { # <common> <dir> -> 0 with _GC_FEED[common] read, 1 when the forge 
 # 0 when no PR of <branch> can have changed since <at>.
 _gc_feed_quiet() { # <common> <dir> <branch> <at>
   local ref t n=0 oldest="" since=$(( $4 - _GC_CACHE_SKEW ))
-  [ $(( EPOCHSECONDS - $4 )) -lt "$_GC_CACHE_MAX_AGE" ] || return 1
+  # an entry dated in the future (a clock that stepped back) is no entry
+  [ "$4" -le "$EPOCHSECONDS" ] && [ $(( EPOCHSECONDS - $4 )) -lt "$_GC_CACHE_MAX_AGE" ] || return 1
   _gc_feed "$1" "$2" || return 1
   while IFS=$'\t' read -r ref t; do
     [ -n "$ref" ] || continue

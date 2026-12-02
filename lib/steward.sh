@@ -1343,9 +1343,13 @@ _steward_ready_tickets() { # [agents-json]
           [ -n "$alt" ] || alt="$id"
           [ -d "$HOME/.herdr/worktrees/$repo" ] && \
             ls "$HOME/.herdr/worktrees/$repo" 2>/dev/null | grep -qiE "^(${alt})([-_.]|$)" && found=1
-          [ -n "${heads_of[$repo]+x}" ] \
-            || heads_of["$repo"]="$(git -C "$wsdir/repos/$repo" ls-remote --heads origin 2>/dev/null)"
-          printf '%s\n' "${heads_of[$repo]}" \
+          # only a listing that succeeded is kept: a failed one is asked again
+          # for the next ticket, as the per-ticket call always did
+          local heads
+          if [ -n "${heads_of[$repo]+x}" ]; then heads="${heads_of[$repo]}"
+          elif heads="$(git -C "$wsdir/repos/$repo" ls-remote --heads origin 2>/dev/null)"; then heads_of["$repo"]="$heads"
+          fi
+          printf '%s\n' "$heads" \
             | grep -qiE "refs/heads/(.*/)?(${alt})([-_./]|$)" && found=1
           [ "$found" = 1 ] && break
         done
@@ -2715,19 +2719,24 @@ _steward_tick_claim() {
 
 # AT MOST EVERY CEL_STEWARD_HYGIENE_SECS (default 1800: six ticks), through a
 # stamp file beside the state: a step whose stamp is missing - the first tick -
-# or older than that runs (and is timed, _steward_step) and is stamped; one
-# inside it is skipped, and says so. A stamp that cannot be read or written
-# never skips a step.
+# older than that, or dated in the future (a clock that stepped back) runs and
+# is timed (_steward_step); one inside its interval is skipped, and says so.
+# The stamp is written only once the step SUCCEEDED: one that failed or was
+# killed runs again next tick. A stamp that cannot be read or written never
+# skips a step.
 _STEWARD_HYGIENE_SECS="${CEL_STEWARD_HYGIENE_SECS:-1800}"
 _steward_every() { # <name> <cmd...>
-  local name="$1" f="$_STEWARD_STATE.every"
+  local name="$1" f="$_STEWARD_STATE.every" rc
   if [ -f "$f" ] && awk -v k="$name" -v now="$EPOCHSECONDS" -v w="$_STEWARD_HYGIENE_SECS" \
-      '$1 == k { t = $2 } END { exit !(t != "" && now - t < w) }' "$f" 2>/dev/null; then
+      '$1 == k { t = $2 } END { exit !(t != "" && t + 0 <= now + 0 && now - t < w) }' "$f" 2>/dev/null; then
     printf 'steward step %s skipped (runs every %ss)\n' "$name" "$_STEWARD_HYGIENE_SECS" >&2
     return 0
   fi
-  _steward_state_edit "$f" _steward_state_set "$name" "$EPOCHSECONDS" || true
+  # a plain call, as the step would be unwrapped: errexit still applies to it
   _steward_step "$@"
+  rc=$?
+  [ "$rc" -ne 0 ] || _steward_state_edit "$f" _steward_state_set "$name" "$EPOCHSECONDS" || true
+  return "$rc"
 }
 _steward_preview_sweep() { ( . "${BASH_SOURCE[0]%/*}/preview.sh"; preview_sweep ) || true; }
 

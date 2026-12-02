@@ -140,3 +140,15 @@ test_gc_cache_entries_expire() {
   assert_eq "$(_gcc_asked)" 2 || { rm -rf "$T"; return 1; }
   rm -rf "$T"
 }
+
+# An entry dated in the future (a clock that stepped back) is no entry: it
+# would move "since" past every PR update and never age out.
+test_gc_cache_future_dated_entry_is_read_afresh() {
+  _gcc_fixture
+  cmd_gc >/dev/null 2>&1
+  local f="$XDG_STATE_HOME/cel/gc-cache.json" tmp
+  tmp="$(jq --arg at "$((EPOCHSECONDS + 259200))" '.rows[].at = $at' "$f")" && printf '%s\n' "$tmp" > "$f"
+  cmd_gc >/dev/null 2>&1
+  assert_eq "$(_gcc_asked)" 2 || { echo "a future-dated entry was trusted"; rm -rf "$T"; return 1; }
+  rm -rf "$T"
+}

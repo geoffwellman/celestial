@@ -88,3 +88,63 @@ test_steward_unread_actionable_all_matches_the_per_recipient_answer() {
   if _steward_unread_actionable_all alpha "$f" a-orch >/dev/null 2>&1; then echo "a corrupt mailbox read as an answer"; rm -rf "$T"; return 1; fi
   rm -rf "$T"
 }
+
+# A stamp dated in the future (a clock that stepped back) never skips a step.
+test_steward_every_runs_past_a_future_stamp() {
+  local T; T="$(mktemp -d)"
+  local _STEWARD_STATE="$T/state" _STEWARD_HYGIENE_SECS=1800
+  _cost_count() { printf 'x' >> "$T/runs"; }
+  printf 'hygiene %s\n' "$((EPOCHSECONDS + 30 * 86400))" > "$T/state.every"
+  _steward_every hygiene _cost_count 2>/dev/null
+  assert_eq "$(cat "$T/runs" 2>/dev/null)" "x" || { echo "a future stamp skipped the step"; rm -rf "$T"; return 1; }
+  rm -rf "$T"
+}
+
+# The stamp is written only after the step succeeded: one that failed runs
+# again on the next tick.
+test_steward_every_reruns_a_failed_step_next_tick() {
+  local T; T="$(mktemp -d)"
+  local _STEWARD_STATE="$T/state" _STEWARD_HYGIENE_SECS=1800 rc=0
+  _cost_fail() { printf 'x' >> "$T/runs"; return 2; }
+  _steward_every hygiene _cost_fail 2>/dev/null || rc=$?
+  assert_eq "$rc" 2 || { rm -rf "$T"; return 1; }
+  _steward_every hygiene _cost_fail 2>/dev/null || true
+  assert_eq "$(cat "$T/runs")" "xx" || { echo "a failed step was stamped"; rm -rf "$T"; return 1; }
+  _cost_ok() { printf 'y' >> "$T/runs"; }
+  _steward_every hygiene _cost_ok 2>/dev/null
+  _steward_every hygiene _cost_ok 2>/dev/null
+  assert_eq "$(cat "$T/runs")" "xxy" || { echo "a succeeded step was not stamped"; rm -rf "$T"; return 1; }
+  rm -rf "$T"
+}
+
+# The ready-ticket sweep lists a repo's remote branches once per sweep - but
+# only a listing that succeeded is kept. One that failed is asked again for
+# the next ticket, so that ticket still sees the branch someone is on.
+test_ready_tickets_failed_ls_remote_is_not_kept() {
+  local T; T="$(mktemp -d)"
+  export CEL_REGISTRY="$T/registry.yaml" CEL_INBOX_DIR="$T/inbox" HOME="$T/home"
+  local _STEWARD_STATE="$T/state"
+  mkdir -p "$T/alpha/repos/widget" "$HOME" "$CEL_INBOX_DIR"
+  printf 'workspaces:\n  alpha: {path: "%s/alpha"}\n' "$T" > "$CEL_REGISTRY"
+  printf 'name: alpha\ntickets: {system: linear}\nproducts: [{name: bundle, repos: [widget], orchestrator: auto}]\nrepos: [{name: widget, prefix: WG, linear_team: WG}]\n' > "$T/alpha/workspace.yaml"
+  printf 'LINEAR_API_KEY=fixture\n' > "$T/alpha/env.local"
+  : > "$T/sent"
+  cmd_inbox() { printf '%s\n' "$3" >> "$T/sent"; }
+  curl() { cat >/dev/null; printf '{"data":{"issues":{"nodes":[{"identifier":"WG-1","title":"one"},{"identifier":"WG-2","title":"two"}]}}}'; }
+  git() {
+    case " $* " in
+      *" ls-remote "*)
+        local n; n=$(( $(cat "$T/lsr" 2>/dev/null || echo 0) + 1 )); echo "$n" > "$T/lsr"
+        [ "$n" -gt 1 ] || return 128
+        printf '0000000000000000000000000000000000000000\trefs/heads/WG-2-someone\n' ;;
+      *) command git "$@" ;;
+    esac
+  }
+  _steward_ready_tickets '{"result":{"agents":[]}}' >/dev/null 2>&1
+  assert_eq "$(cat "$T/lsr")" 2 || { echo "the failed listing was not asked again"; rm -rf "$T"; return 1; }
+  if grep -q 'WG-2 is in' "$T/sent"; then
+    echo "WG-2 has a branch but was handed off"; rm -rf "$T"; return 1
+  fi
+  grep -q 'WG-1 is in' "$T/sent" || { echo "WG-1 has no branch and was not handed off"; rm -rf "$T"; return 1; }
+  rm -rf "$T"
+}
