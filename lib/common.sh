@@ -33,7 +33,7 @@ cel_suite_fence() { # <program name or path> -> 0 may run; 1 refused
   case "$real" in "$fence"/*) return 0 ;; esac
   [ -n "${_CEL_SUITE_FAKES:-}" ] || _CEL_SUITE_FAKES="$(cd "$CEL_ROOT/tests" 2>/dev/null && pwd -P)" || _CEL_SUITE_FAKES=/nonexistent
   case "$real" in "$_CEL_SUITE_FAKES"/*) return 0 ;; esac
-  printf 'cel test fence: refused to run %s (%s) under the test suite - this test reached a real agent host or runtime; give it a fake (a shell function, or a file under its own temporary directory)\n' "$1" "$real" >&2
+  printf 'cel test fence: refused to run %s (%s) under the test suite - this test reached a real agent host, runtime or sudo; give it a fake (a shell function, or a file under its own temporary directory)\n' "$1" "$real" >&2
   printf '%s\t%s\t%s\n' "${CEL_SUITE_TEST:-?}" "$1" "$real" >> "$fence/.fence-hits" 2>/dev/null
   return 1
 }
@@ -42,6 +42,13 @@ cel_suite_fence() { # <program name or path> -> 0 may run; 1 refused
 # exported to a child cel stays the fake.
 if [ -n "${CEL_SUITE_FENCE:-}" ] && ! declare -F herdr >/dev/null; then
   herdr() { cel_suite_fence herdr || return 97; command herdr "$@"; }
+fi
+# sudo likewise. Tests of the old watchdog install, run against a copy of that
+# code, once reached a box's passwordless sudo and removed its live system
+# units: under the suite a bare `sudo`, wherever PATH finds it, runs only as a
+# test's fake.
+if [ -n "${CEL_SUITE_FENCE:-}" ] && ! declare -F sudo >/dev/null; then
+  sudo() { cel_suite_fence sudo || return 97; command sudo "$@"; }
 fi
 
 # A DEAD MISE SHIM IS NOT AN INSTALLED TOOL. An npm global lives under the

@@ -294,10 +294,12 @@ export CLAUDE_CONFIG_DIR="$TMPDIR/claude-config"
 #     refuses any rex, herdr or workspace manager that is not a test's fake (a
 #     file under this directory or tests/; a link to the box's binary is the
 #     box's binary).
-#   - First on PATH, a sentinel for each of those programs and for each agent
-#     runtime, so a bare call that bypasses the helpers is refused too. A host
-#     (rex, herdr, its workspace manager) refuses, says so and records the
-#     call. A runtime (claude, pi, omp, opencode, codex, agy) is as absent as
+#   - First on PATH, a sentinel for each of those programs, for sudo and for
+#     each agent runtime, so a bare call that bypasses the helpers is refused
+#     too. A host (rex, herdr, its workspace manager) or sudo refuses, says so
+#     and records the call (sudo: a test once reached the box's passwordless
+#     sudo and removed its live watchdog units). A runtime (claude, pi, omp,
+#     opencode, codex, agy) is as absent as
 #     on a box without it - CI's case: it says so and exits 127, and nothing
 #     real runs (a test that needs one gives it a fake).
 #   - No client finds a live server: XDG_RUNTIME_DIR (where rex finds
@@ -309,10 +311,10 @@ export CEL_SUITE_FENCE="$(cd "$TMPDIR" && pwd -P)"
 _SUITE_FENCE_HITS="$CEL_SUITE_FENCE/.fence-hits"
 mkdir -p "$CEL_SUITE_FENCE/.fence-bin/.run"
 chmod 700 "$CEL_SUITE_FENCE/.fence-bin/.run"
-for _b in rex herdr herdr-workspace-manager; do
+for _b in rex herdr herdr-workspace-manager sudo; do
   cat > "$CEL_SUITE_FENCE/.fence-bin/$_b" <<EOF
 #!/bin/sh
-# tests/run.sh: the suite fence's sentinel for $_b, a live agent host
+# tests/run.sh: the suite fence's sentinel for $_b, a live agent host or sudo
 printf 'cel test fence: refused $_b %s - this test reached the real program; give it a fake (a shell function, or a file under its own temporary directory)\n' "\$*" >&2
 printf '%s\t$_b\t%s\n' "\${CEL_SUITE_TEST:-?}" "\$*" >> '$_SUITE_FENCE_HITS'
 exit 97

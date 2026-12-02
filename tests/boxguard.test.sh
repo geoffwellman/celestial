@@ -401,13 +401,18 @@ test_watchdog_doctor_and_update_compare_with_roots_copy() {
 }
 
 # Builds cel-watchdog alone, as root's install does, into a fresh target
-# folder, in the box's build slot. Prints the binary's path.
+# folder, in the box's own build slot (a test's XDG_DATA_HOME is private).
+# Prints the binary's path.
 _wd_cargo_build() { # <rust dir> <target dir> <commit>
   ( cd "$1" && CEL_BUILD_COMMIT="$3" CARGO_TARGET_DIR="$2" \
+      CEL_BUILD_SLOT_DIR="${CEL_BUILD_SLOT_DIR:-$HOME/.local/share/cel/build-slot}" \
       cmd_build_slot -- cargo build --quiet --release --locked --target x86_64-unknown-linux-musl -p cel-watchdog ) >&2 \
     || return 1
   printf '%s/x86_64-unknown-linux-musl/release/cel-watchdog' "$2"
 }
+# The suite's own build of this checkout (the whole workspace, as cel update
+# builds it), when tests/run.sh made one.
+_wd_suite_watchdog() { [ -x "${CEL_SUITE_RT_BIN%/*}/cel-watchdog" ] && printf '%s' "${CEL_SUITE_RT_BIN%/*}/cel-watchdog"; }
 
 # THE REBUILD-ONLY-WHEN-CHANGED RULE. cel update compares the sha256 of the
 # owner's build with root's, so two clean builds of the same watchdog code
@@ -422,9 +427,14 @@ test_watchdog_build_is_reproducible() {
   local a b
   a="$(_wd_cargo_build "$CEL_ROOT/rust" "$T/a" 1111111111111111111111111111111111111111)" || { echo "first build failed"; return 1; }
   b="$(_wd_cargo_build "$T/elsewhere/rust" "$T/b" 2222222222222222222222222222222222222222)" || { echo "second build failed"; return 1; }
-  local sa sb
+  local sa sb sw w
   sa="$(sha256sum < "$a")"; sb="$(sha256sum < "$b")"
   assert_eq "${sb%% *}" "${sa%% *}" || { echo "cel-watchdog does not build reproducibly"; return 1; }
+  # and the owner's whole-workspace build (what cel update compares) agrees
+  if w="$(_wd_suite_watchdog)"; then
+    sw="$(sha256sum < "$w")"
+    assert_eq "${sw%% *}" "${sa%% *}" || { echo "the workspace build of cel-watchdog differs from the -p build"; return 1; }
+  fi
   rm -rf "$T"
 }
 
@@ -434,7 +444,7 @@ test_watchdog_build_is_reproducible() {
 test_watchdog_tick_hands_off_through_runuser() {
   _wd_fake
   local bin me uid out rc
-  bin="$(_wd_cargo_build "$CEL_ROOT/rust" "$T/target" "$ON_MAIN")" || { echo "build failed"; return 1; }
+  bin="$(_wd_suite_watchdog)" || bin="$(_wd_cargo_build "$CEL_ROOT/rust" "$T/target" "$ON_MAIN")" || { echo "build failed"; return 1; }
   me="$(id -un)"; uid="$(id -u)"
   mkdir -p "$R/etc/cel" "$T/plane/bin"
   printf '#!/bin/bash\necho "cel $* as $(id -un) runtime $XDG_RUNTIME_DIR" >> "%s/handoff"\n' "$T" > "$T/plane/bin/cel"
