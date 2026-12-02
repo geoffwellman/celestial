@@ -174,6 +174,16 @@ workspace crate) so a dependency added there cannot reach root unchecked.
   asks `lib/triage.sh` through a bash bridge, and the workspace, registry
   and roster lookups go through `lib/` helpers the same way. Bash libraries
   that send or resolve call `cmd_inbox`, which now runs the Rust command.
+* **`cel steward`** and **`cel gc`** (R1), crates `cel-steward` and `cel-gc`,
+  with `/proc` reading and the bash bridge in `cel-proc`. Their unit, flags,
+  output lines, tick claim, keep cache and state files are unchanged
+  ([background-services.md](background-services.md#the-steward--the-only-scheduled-process)).
+  Steps and gc passes not yet ported are bash functions run through the
+  bridge: **one bash per job**, with `lib/common.sh`, the job's library and
+  `lib/bridge.sh` sourced once under `set -euo pipefail`, which runs the
+  functions in the job's order and keeps the shell state they shared in the
+  bash job (`rust/crates/cel-proc/src/bridge.rs` has the request format).
+  Each later R1 PR ports steps by measured cost and deletes their bash.
 
 ## Baseline measures
 

@@ -15,6 +15,8 @@ fn main() {
         Some("sandbox-lifecycle") => cel_sandbox::lifecycle::main(&args[1..]),
         Some("sandbox-proxy") => cel_proxy::main(&args[1..]),
         Some("disk") => cel_disk::main(&args[1..]),
+        Some("gc") => cel_gc::main(&args[1..]),
+        Some("steward") => cel_steward::main(&args[1..]),
         _ => cel_format::version::main("cel", &args),
     };
     std::process::exit(code);

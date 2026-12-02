@@ -1,47 +1,54 @@
 # shellcheck shell=bash
 source "$CEL_ROOT/lib/common.sh"
 source "$CEL_ROOT/lib/registry.sh"
-source "$CEL_ROOT/lib/gc.sh"
+source "$CEL_ROOT/tests/lib/rt-fixture.sh"
 
-# THE KEEP CACHE (lib/gc.sh _gc_cache_*): a kept worktree is not asked about
-# its PR again while nothing it was judged on changed, and nothing is ever
-# removed on the cache's word. One managed herdr worktree, real git, a stub
-# herdr and a stub gh that logs every call; GC_FEED is the clone's PR listing
-# by last update ("<branch>\t<epoch>" lines), GC_FEED_FAIL makes it fail.
+# THE KEEP CACHE (rust/crates/cel-gc/src/cache.rs): a kept worktree is not
+# asked about its PR again while nothing it was judged on changed, and nothing
+# is ever removed on the cache's word. Driven through `cel gc` as a user runs
+# it: one managed herdr worktree, real git, a stub herdr and a stub gh that
+# logs every call; GC_FEED is the clone's PR listing by last update
+# ("<branch>\t<epoch>" lines), GC_FEED_FAIL makes it fail.
 _gcc_fixture() {
   T="$(mktemp -d)"
-  export HOME="$T/home" CEL_REGISTRY="$T/registry.yaml" XDG_STATE_HOME="$T/state"
+  export HOME="$T/home" CEL_REGISTRY="$T/registry.yaml" XDG_STATE_HOME="$T/state" XDG_DATA_HOME="$T/data"
+  rt_fixture_install
   GC_WS="$T/workspace"; GC_WT="$HOME/.herdr/worktrees/widget/task"
-  mkdir -p "$GC_WS/.cel" "$T/repo" "$(dirname "$GC_WT")"
+  mkdir -p "$GC_WS/.cel" "$T/repo" "$(dirname "$GC_WT")" "$T/bin"
   git -C "$T/repo" init -q
   git -C "$T/repo" -c user.email=t@t -c user.name=t commit -q --allow-empty -m base
   git -C "$T/repo" update-ref refs/remotes/origin/main HEAD
   git -C "$T/repo" symbolic-ref refs/remotes/origin/HEAD refs/remotes/origin/main
   git -C "$T/repo" worktree add -q -b task "$GC_WT"
   registry_add demo "$GC_WS" ""
-  GC_PR=OPEN GC_FEED="" GC_FEED_FAIL="" GC_LOG="$T/gh.log" GC_SINK="$T/sink"
+  export GC_PR=OPEN GC_FEED="" GC_FEED_FAIL="" GC_LOG="$T/gh.log" GC_SINK="$T/sink" GC_WT
   : > "$GC_LOG"; : > "$GC_SINK"
-  herdr() {
-    case "$1 $2" in
-      "workspace list") printf '{"result":{"workspaces":[{"workspace_id":"w1"}]}}';;
-      "pane list") jq -n --arg w "$GC_WT" '{result:{panes:[{pane_id:"w1:p1",cwd:$w,agent_status:"idle"}]}}';;
-      "pane process-info")
-        jq -n --argjson shell "$$" '{result:{process_info:{pane_id:"w1:p1",shell_pid:$shell,foreground_process_group_id:0,foreground_processes:[{pid:0}]}}}';;
-      "agent list") printf '{"result":{"agents":[]}}';;
-      "worktree remove") printf 'herdr remove\n' >> "$GC_SINK";;
-      *) return 1;;
-    esac
-  }
-  gh() {
-    printf '%s %s\n' "$1" "$2" >> "$GC_LOG"
-    case "$1 $2" in
-      "pr list") jq -n --arg s "$GC_PR" '[{state:$s,updatedAt:"2026-01-01T00:00:00Z"}]';;
-      "pr view") jq -n --arg s "$GC_PR" '{state:$s,headRefOid:"not-the-local-head"}';;
-      "api graphql") [ -z "$GC_FEED_FAIL" ] || return 1; [ -z "$GC_FEED" ] || printf '%s\n' "$GC_FEED";;
-      *) return 1;;
-    esac
-  }
+  cat > "$T/bin/herdr" <<'SH'
+#!/usr/bin/env bash
+case "$1 $2" in
+  "workspace list") printf '{"result":{"workspaces":[{"workspace_id":"w1"}]}}';;
+  "pane list") jq -n --arg w "$GC_WT" '{result:{panes:[{pane_id:"w1:p1",cwd:$w,agent_status:"idle"}]}}';;
+  "pane process-info")
+    jq -n --argjson shell "$$" '{result:{process_info:{pane_id:"w1:p1",shell_pid:$shell,foreground_process_group_id:0,foreground_processes:[{pid:0}]}}}';;
+  "agent list") printf '{"result":{"agents":[]}}';;
+  "worktree remove") printf 'herdr remove\n' >> "$GC_SINK";;
+  *) exit 1;;
+esac
+SH
+  cat > "$T/bin/gh" <<'SH'
+#!/usr/bin/env bash
+printf '%s %s\n' "$1" "$2" >> "$GC_LOG"
+case "$1 $2" in
+  "pr list") jq -n --arg s "$GC_PR" '[{state:$s,updatedAt:"2026-01-01T00:00:00Z"}]';;
+  "pr view") jq -n --arg s "$GC_PR" '{state:$s,headRefOid:"not-the-local-head"}';;
+  "api graphql") [ -z "$GC_FEED_FAIL" ] || exit 1; [ -z "$GC_FEED" ] || printf '%s\n' "$GC_FEED";;
+  *) exit 1;;
+esac
+SH
+  chmod +x "$T/bin/herdr" "$T/bin/gh"
+  export PATH="$T/bin:$PATH"
 }
+cmd_gc() { "$CEL_ROOT/bin/cel" gc "$@"; }
 _gcc_asked() { grep -c '^pr list' "$GC_LOG" || true; }   # how often the PR state was asked
 
 test_gc_cache_hit_skips_the_pr_recheck() {
@@ -77,7 +84,7 @@ test_gc_cache_changed_head_or_default_is_rechecked() {
 # ref, and the cache must not stand in for it.
 test_gc_cache_index_and_tree_changes_are_judged_every_sweep() {
   _gcc_fixture
-  GC_PR=MERGED
+  export GC_PR=MERGED
   printf 'x' > "$GC_WT/wip.txt"; git -C "$GC_WT" add wip.txt
   local out
   out="$(cmd_gc 2>&1)"
@@ -105,7 +112,7 @@ test_gc_cache_never_removes_on_the_cache_word() {
   assert_eq "$(_gcc_asked)" 2 || { echo "the removal path did not re-ask the forge"; rm -rf "$T"; return 1; }
   assert_contains "$out" "1 open-pr" || { rm -rf "$T"; return 1; }
   # and the cache never records a row that went on to the removal checks
-  GC_PR=MERGED
+  export GC_PR=MERGED
   cmd_gc >/dev/null 2>&1
   assert_eq "$(cat "$GC_SINK")" "herdr remove" || { rm -rf "$T"; return 1; }
   assert_eq "$(jq '.rows | length' "$f")" 0 || { rm -rf "$T"; return 1; }
@@ -117,16 +124,16 @@ test_gc_cache_never_removes_on_the_cache_word() {
 test_gc_cache_forge_changes_invalidate() {
   _gcc_fixture
   cmd_gc >/dev/null 2>&1
-  GC_FEED="$(printf 'task\t%s' "$EPOCHSECONDS")"
+  export GC_FEED="$(printf 'task\t%s' "$EPOCHSECONDS")"
   cmd_gc >/dev/null 2>&1
   assert_eq "$(_gcc_asked)" 2 || { echo "an updated PR on the branch reused the old state"; rm -rf "$T"; return 1; }
-  GC_FEED="$(printf 'other\t%s' "$EPOCHSECONDS")"
+  export GC_FEED="$(printf 'other\t%s' "$EPOCHSECONDS")"
   cmd_gc >/dev/null 2>&1
   assert_eq "$(_gcc_asked)" 2 || { echo "another branch's PR invalidated this one"; rm -rf "$T"; return 1; }
-  GC_FEED="$(for i in $(seq 1 100); do printf 'b%s\t%s\n' "$i" "$EPOCHSECONDS"; done)"
+  export GC_FEED="$(for i in $(seq 1 100); do printf 'b%s\t%s\n' "$i" "$EPOCHSECONDS"; done)"
   cmd_gc >/dev/null 2>&1
   assert_eq "$(_gcc_asked)" 3 || { echo "a full page that does not reach back was trusted"; rm -rf "$T"; return 1; }
-  GC_FEED="" GC_FEED_FAIL=1
+  export GC_FEED="" GC_FEED_FAIL=1
   cmd_gc >/dev/null 2>&1
   assert_eq "$(_gcc_asked)" 4 || { echo "a failed listing was trusted"; rm -rf "$T"; return 1; }
   rm -rf "$T"
@@ -136,7 +143,7 @@ test_gc_cache_forge_changes_invalidate() {
 test_gc_cache_entries_expire() {
   _gcc_fixture
   cmd_gc >/dev/null 2>&1
-  CEL_GC_CACHE_MAX_AGE=0 _GC_CACHE_MAX_AGE=0 cmd_gc >/dev/null 2>&1
+  CEL_GC_CACHE_MAX_AGE=0 cmd_gc >/dev/null 2>&1
   assert_eq "$(_gcc_asked)" 2 || { rm -rf "$T"; return 1; }
   rm -rf "$T"
 }

@@ -12,5 +12,6 @@ pub mod journal;
 pub mod json;
 pub mod lock;
 pub mod mailbox;
+pub mod term;
 pub mod time;
 pub mod version;

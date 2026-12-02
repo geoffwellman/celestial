@@ -3002,60 +3002,163 @@ test_steward_says_an_unread_spent_week_is_spent_as_of_its_last_reading() {
   rm -rf "$T"
 }
 
-# Ticks never overlap. A tick that finds one running exits at once,
-# before it touches herdr, gc or anything else.
-test_steward_tick_exits_when_another_holds_the_lock() {
-  have flock || return 0
-  local T; T="$(mktemp -d)"
-  export CEL_STEWARD_LOCK="$T/tick.lock"
-  herdr() { echo "herdr called" >> "$T/calls"; }
-  have() { return 0; }
-  bash -c 'exec -a "cel steward" sleep 3' &
-  printf '%s\n' "$!" > "$CEL_STEWARD_LOCK"
-  sleep 0.3
-  local out; out="$(cmd_steward --no-gc 2>&1)"; local rc=$?
-  assert_eq "$rc" "0"
-  assert_contains "$out" "already running"
-  [ ! -e "$T/calls" ] || { echo "a locked-out tick still ran"; return 1; }
-  wait
-  # and a dead holder's claim is stale, not a wedge
-  _steward_tick_claim || { echo "stale claim blocked a tick"; return 1; }
-  assert_eq "$(cat "$CEL_STEWARD_LOCK")" "$$"
-  rm -rf "$T"
+# ---- the tick, as `cel steward` runs it -------------------------------------
+# bin/cel hands the tick to the Rust runtime (rust/crates/cel-steward), which
+# runs the steps through one bridge shell with lib/steward.sh sourced. A tick
+# here runs exactly that, against a fixture box in the caller's $T: stub herdr
+# (each call logged to $T/herdr.calls), gh, omp, tailscale, systemd, node and
+# rex, a curl that reaches nothing but the box web servers (dash, pages) -
+# they already answer, so the tick starts none - and a git that cannot fetch
+# and whose origin lists one release tag, this build's own, so the daily
+# update check finds nothing newer. (A remote it cannot list at all ends the
+# tick at update_check: that step's `latest="$(ls-remote | ...)"` fails under
+# errexit and pipefail, as it did in the bash tick under bin/cel.)
+_stk_fixture() {
+  local real_git stub; real_git="$(command -v git)"
+  export HOME="$T/home" CEL_REGISTRY="$T/registry.yaml" CEL_INBOX_DIR="$T/inbox"
+  export CEL_STEWARD_STATE="$T/state" CEL_STEWARD_LOCK="$T/tick.lock"
+  export CEL_PROC="$T/proc" CEL_PROC_DIR="$T/proc" CEL_PROC_ROOT="$T/proc" CEL_SERVE_PROC_ROOT="$T/proc"
+  export CEL_SERVE_PROC_DATA='' CEL_SERVE_ADOPT_DATA='[]' CEL_SERVE_STATE="$T/serve"
+  export CEL_SERVE_SYSTEMCTL="$T/bin/systemctl" CEL_SYSTEMD_DIR="$T/systemd" CEL_SERVICES_D="$T/services.d"
+  export CEL_WORKTREE_ROOT="$T/wt" CEL_SUITE_LOCK="$T/suite.lock" CEL_UPDATE_DIR="$T/update"
+  export CEL_CONFIG_FILE="$T/config.yaml" CEL_MANIFEST="$T/agents.yaml" CEL_CACHE="$T/cache"
+  export CEL_STEWARD_HERDR="$T/bin/herdr" CEL_SERVICES_HERDR="$T/bin/herdr"
+  export CEL_PAGES_PORT=7780 CEL_PAGES_PUBLIC_PORT=7781 CEL_PAGES_HOST=127.0.0.1
+  mkdir -p "$HOME" "$T/bin" "$T/proc" "$T/inbox" "$T/cache" "$T/alpha/.cel"
+  printf 'workspaces:\n  alpha: {path: "%s/alpha"}\n' "$T" > "$CEL_REGISTRY"
+  printf 'name: alpha\nrepos: [{name: widget, prefix: WG}]\nproducts:\n  - {name: bundle, repos: [widget]}\n' \
+    > "$T/alpha/workspace.yaml"
+  printf '#!/usr/bin/env bash\nprintf "%%s\\n" "$*" >> %q\ncase "$1 $2" in "agent list") echo %s ;; *) echo "{}" ;; esac\n' \
+    "$T/herdr.calls" "'{\"result\":{\"agents\":[]}}'" > "$T/bin/herdr"
+  printf '#!/usr/bin/env bash\necho "[]"\n' > "$T/bin/gh"
+  for stub in omp tailscale systemctl systemd-run node rex; do
+    printf '#!/usr/bin/env bash\nexit 1\n' > "$T/bin/$stub"
+  done
+  # the dashboard (dash's default port: the fixture config sets none) and
+  # both pages tiers answer; nothing else does
+  printf '#!/usr/bin/env bash\nfor a; do case "$a" in %s|%s|%s) exit 0 ;; esac; done\nexit 1\n' \
+    "http://127.0.0.1:7770/api/session" "http://127.0.0.1:$CEL_PAGES_PORT/" "http://127.0.0.1:$CEL_PAGES_PUBLIC_PORT/" \
+    > "$T/bin/curl"
+  printf '#!/usr/bin/env bash\ncase " $* " in\n  *" fetch "*) exit 1 ;;\n  *" ls-remote "*) printf "%%s\\trefs/tags/v%%s\\n" 0000000000000000000000000000000000000000 %q; exit 0 ;;\nesac\nexec %q "$@"\n' \
+    "$(tr -d '[:space:]' < "$CEL_ROOT/VERSION")" "$real_git" > "$T/bin/git"
+  chmod +x "$T/bin/"*
+  export PATH="$T/bin:$PATH"
 }
 
-# The pidfile is read and written under the flock; a claimant that cannot take
-# the flock has not synchronised with whoever holds it, so it must not claim -
-# whatever the pidfile says.
-test_regression_steward_tick_does_not_claim_without_the_flock() {
-  have flock || return 0
-  local T holder i rc=0; T="$(mktemp -d)"
-  export CEL_STEWARD_LOCK="$T/tick.lock"
-  : > "$CEL_STEWARD_LOCK"
-  ( exec 9>>"$CEL_STEWARD_LOCK"; flock 9; exec sleep 30 ) &
-  holder=$!
-  for i in $(seq 1 50); do flock -n "$CEL_STEWARD_LOCK" -c true 2>/dev/null || break; sleep 0.1; done
-  local out; out="$(_steward_tick_claim 2>&1)" || rc=$?
-  kill "$holder" 2>/dev/null || true; wait "$holder" 2>/dev/null || true
-  [ "$rc" -ne 0 ] || { echo "claimed a tick without the flock: $out"; rm -rf "$T"; return 1; }
+# Every step of the tick, in the tick's order (yaml_warm first, the fleet
+# cache warm-up last), less gc and box, which --no-gc skips.
+_STK_STEPS="yaml_warm rex_generation rex_upgrade rex_agents_down lane_duplicates agent_list sample held_prs_load review_sweep solo_sweep team_sweep clear_dead_panes root_unread afk_sweep blocked_agents mail_sweep page_feedback update_check ready_tickets quota subscriptions orch_pool usage_pace memory orphans services suite_lock servers orphan_servers orchestrators inbox_hooks sessions_note_roster stale_orchestrators serve_sweep preview_sweep unledgered_report build_daemons fleet_cache_warm"
+
+# The names on a tick's `steward step <name> ...` lines, in order, one line.
+_stk_steps() { # <stderr file>
+  awk '/^steward step / { printf "%s%s", (n++ ? " " : ""), $3 }' "$1"
+}
+
+# Ticks never overlap. A tick that finds one running exits at once, with 0,
+# before it touches herdr, gc or anything else.
+test_steward_tick_exits_when_another_holds_the_lock() {
+  local T; T="$(mktemp -d)"
+  _stk_fixture
+  bash -c 'exec -a "cel steward" sleep 3' &
+  local holder=$!
+  printf '%s\n' "$holder" > "$CEL_STEWARD_LOCK"
+  sleep 0.3
+  local out rc=0; out="$("$CEL_ROOT/bin/cel" steward --no-gc 2>&1)" || rc=$?
+  assert_eq "$rc" "0" || { echo "$out"; rm -rf "$T"; return 1; }
+  assert_contains "$out" "a tick is already running (pid $holder) - this one exits" || { rm -rf "$T"; return 1; }
+  [ ! -e "$T/herdr.calls" ] || { echo "a locked-out tick still ran herdr"; rm -rf "$T"; return 1; }
+  if printf '%s' "$out" | grep -q 'steward tick\|steward step'; then echo "a locked-out tick started: $out"; rm -rf "$T"; return 1; fi
+  assert_eq "$(cat "$CEL_STEWARD_LOCK")" "$holder" || { rm -rf "$T"; return 1; }
+  wait "$holder"
+  # and a dead holder's claim is stale, not a wedge: the next tick runs, and
+  # gives its own claim back when it ends
+  rc=0; out="$("$CEL_ROOT/bin/cel" steward --no-gc 2>&1)" || rc=$?
+  assert_eq "$rc" "0" || { echo "$out"; rm -rf "$T"; return 1; }
+  assert_contains "$out" "tick complete" || { echo "stale claim blocked a tick"; rm -rf "$T"; return 1; }
   assert_eq "$(cat "$CEL_STEWARD_LOCK")" "" || { rm -rf "$T"; return 1; }
   rm -rf "$T"
 }
 
+# The pidfile is read and written under the flock; a tick that cannot take
+# the flock (within 5s) has not synchronised with whoever holds it, so it must
+# not claim - whatever the pidfile says - and goes.
+test_regression_steward_tick_does_not_claim_without_the_flock() {
+  have flock || return 0
+  local T holder i rc=0; T="$(mktemp -d)"
+  _stk_fixture
+  : > "$CEL_STEWARD_LOCK"
+  ( exec 9>>"$CEL_STEWARD_LOCK"; flock 9; exec sleep 30 ) &
+  holder=$!
+  for i in $(seq 1 50); do flock -n "$CEL_STEWARD_LOCK" -c true 2>/dev/null || break; sleep 0.1; done
+  local out; out="$("$CEL_ROOT/bin/cel" steward --no-gc 2>&1)" || rc=$?
+  kill "$holder" 2>/dev/null || true; wait "$holder" 2>/dev/null || true
+  assert_eq "$rc" "0" || { echo "$out"; rm -rf "$T"; return 1; }
+  assert_contains "$out" "could not take the tick lock $CEL_STEWARD_LOCK within 5s - this one exits" || { rm -rf "$T"; return 1; }
+  assert_eq "$(cat "$CEL_STEWARD_LOCK")" "" || { echo "claimed a tick without the flock: $out"; rm -rf "$T"; return 1; }
+  [ ! -e "$T/herdr.calls" ] || { echo "a tick without the flock still ran herdr"; rm -rf "$T"; return 1; }
+  rm -rf "$T"
+}
+
+# WHAT A TICK COSTS, STEP BY STEP: every step that runs logs `steward step
+# <name> <ms>ms` on stderr (the journal under the timer), in the tick's order;
+# --no-gc runs neither gc nor box. On the next tick a stamp-gated step inside
+# its interval says it was skipped, and a once-a-window step says nothing.
+test_steward_tick_logs_each_step_on_stderr() {
+  local T rc=0; T="$(mktemp -d)"
+  _stk_fixture
+  "$CEL_ROOT/bin/cel" steward --no-gc > "$T/out" 2> "$T/err" || rc=$?
+  assert_eq "$rc" "0" || { cat "$T/out" "$T/err"; rm -rf "$T"; return 1; }
+  assert_contains "$(cat "$T/out")" "tick complete" || { rm -rf "$T"; return 1; }
+  assert_eq "$(_stk_steps "$T/err")" "$_STK_STEPS" || { cat "$T/err"; rm -rf "$T"; return 1; }
+  if grep '^steward step ' "$T/err" | grep -vqE '^steward step [a-z_]+ [0-9]+ms$'; then
+    echo "a step line is not '<name> <ms>ms':"; grep '^steward step ' "$T/err" | grep -vE '^steward step [a-z_]+ [0-9]+ms$'
+    rm -rf "$T"; return 1
+  fi
+  # the second tick, inside every interval
+  rc=0; "$CEL_ROOT/bin/cel" steward --no-gc > "$T/out" 2> "$T/err" || rc=$?
+  assert_eq "$rc" "0" || { cat "$T/out" "$T/err"; rm -rf "$T"; return 1; }
+  assert_eq "$(_stk_steps "$T/err")" "$(printf '%s\n' $_STK_STEPS | grep -vxE 'rex_upgrade|update_check' | paste -sd' ')" \
+    || { cat "$T/err"; rm -rf "$T"; return 1; }
+  local s
+  for s in ready_tickets:900 stale_orchestrators:1800 preview_sweep:1800 unledgered_report:1800; do
+    grep -qxF "steward step ${s%%:*} skipped (runs every ${s#*:}s)" "$T/err" \
+      || { echo "no skipped line for ${s%%:*}:"; cat "$T/err"; rm -rf "$T"; return 1; }
+  done
+  rm -rf "$T"
+}
+
+# A FAILING STEP ENDS THE TICK, as it did under bin/cel's `set -e`: its line
+# says it failed and with what, no later step runs, and the tick exits with
+# that status. A reap window that is not a number of hours makes the gc step
+# refuse. (Under memory pressure the tick overrides the window with 2h and gc
+# would really run, so the case cannot be set up there.)
+test_steward_tick_ends_at_a_failing_step() {
+  local avail; avail="$(awk '/MemAvailable/ { print $2 }' /proc/meminfo)"
+  [ "${avail:-0}" -ge 4194304 ] || { echo "skipped: under 4 GiB available, the tick would override the reap window and run gc"; return 0; }
+  local T rc=0 n; T="$(mktemp -d)"
+  _stk_fixture
+  printf '#!/usr/bin/env bash\nexit 1\n' > "$T/bin/docker"; chmod +x "$T/bin/docker"
+  CEL_STEWARD_REAP_HOURS=bad "$CEL_ROOT/bin/cel" steward > "$T/out" 2> "$T/err" || rc=$?
+  assert_contains "$(cat "$T/out")" "cel gc: --reap requires a positive whole number of hours" || { cat "$T/out" "$T/err"; rm -rf "$T"; return 1; }
+  n="$(sed -nE 's/^steward step gc [0-9]+ms failed \(exit ([0-9]+)\)$/\1/p' "$T/err")"
+  [ -n "$n" ] || { echo "no failed gc step line:"; cat "$T/err"; rm -rf "$T"; return 1; }
+  assert_eq "$n" "1" || { rm -rf "$T"; return 1; }
+  assert_eq "$rc" "$n" || { rm -rf "$T"; return 1; }
+  assert_eq "$(_stk_steps "$T/err")" "yaml_warm rex_generation rex_upgrade rex_agents_down lane_duplicates gc" \
+    || { cat "$T/err"; rm -rf "$T"; return 1; }
+  if grep -q 'tick complete' "$T/out"; then echo "the tick went on past its failing step"; rm -rf "$T"; return 1; fi
+  rm -rf "$T"
+}
+
 # ---- the retired delegation ledger is never read ----------------------------
-# Fan-out was retired on 2026-11-08, so a whole tick - every sweep cmd_steward
-# runs, and the detached fleet refill it starts - must leave a workspace's old
-# `.cel/delegations.json` alone, however big it is. The tick runs in its own
-# bash against a fixture box: stub herdr, gh, omp, tailscale, systemd, curl and
-# node, a git that cannot reach the network, and the box web servers (dash,
-# pages) not started.
-_ledger_tick() { # [tracer argv...] - one real `cmd_steward --no-gc` tick, refill included
+# Fan-out was retired on 2026-11-08, so a whole tick - every step `cel
+# steward` runs, and the detached fleet refill it starts - must leave a
+# workspace's old `.cel/delegations.json` alone, however big it is. The tick
+# runs as `cel steward --no-gc` against the _stk_fixture box.
+_ledger_tick() { # [tracer argv...] - one real `cel steward --no-gc` tick, refill included
   local rc=0 i pid=""
   : > "$CEL_FLEET_REFILL_LOG"; rm -f "$CEL_CACHE/fleet.json"
-  timeout 60 "$@" bash -c '
-    source "$CEL_ROOT/lib/common.sh"; source "$CEL_ROOT/lib/steward.sh"
-    cmd_dash() { :; }; cmd_pages() { :; }
-    cmd_steward --no-gc' || rc=$?
+  timeout 60 "$@" "$CEL_ROOT/bin/cel" steward --no-gc || rc=$?
   # fleet_cache_warm hands the rebuild to a detached refill; it is part of the
   # tick, so it has finished, and written its cache, before anything is judged.
   for i in $(seq 1 120); do pid="$(head -n1 "$CEL_FLEET_REFILL_LOG" 2>/dev/null)"; [ -z "$pid" ] || break; sleep 0.5; done
@@ -3078,36 +3181,15 @@ _ledger_culprits() { # <strace -f output>
 }
 
 test_regression_steward_tick_never_reads_the_retired_delegation_ledger() {
-  local T real_git; T="$(mktemp -d)"; real_git="$(command -v git)"
-  export HOME="$T/home" CEL_REGISTRY="$T/registry.yaml" CEL_INBOX_DIR="$T/inbox"
-  export CEL_STEWARD_STATE="$T/state" CEL_STEWARD_LOCK="$T/tick.lock"
-  export CEL_PROC="$T/proc" CEL_PROC_DIR="$T/proc" CEL_PROC_ROOT="$T/proc" CEL_SERVE_PROC_ROOT="$T/proc"
-  export CEL_SERVE_PROC_DATA='' CEL_SERVE_ADOPT_DATA='[]' CEL_SERVE_STATE="$T/serve"
-  export CEL_SERVE_SYSTEMCTL="$T/bin/systemctl" CEL_SYSTEMD_DIR="$T/systemd" CEL_SERVICES_D="$T/services.d"
-  export CEL_WORKTREE_ROOT="$T/wt" CEL_SUITE_LOCK="$T/suite.lock" CEL_UPDATE_DIR="$T/update"
-  export CEL_CONFIG_FILE="$T/config.yaml" CEL_MANIFEST="$T/agents.yaml" CEL_CACHE="$T/cache"
-  export CEL_STEWARD_HERDR="$T/bin/herdr" CEL_SERVICES_HERDR="$T/bin/herdr"
+  local T; T="$(mktemp -d)"
+  _stk_fixture
   # The fleet cache ON, as on a box, so the tick's warm-up really refills.
   export CEL_FLEET_CACHE_SECS=30 CEL_FLEET_REFILL_LOG="$T/refill.log"
-  mkdir -p "$HOME" "$T/bin" "$T/proc" "$T/inbox" "$T/cache" "$T/alpha/.cel"
-  printf 'workspaces:\n  alpha: {path: "%s/alpha"}\n' "$T" > "$CEL_REGISTRY"
-  printf 'name: alpha\nrepos: [{name: widget, prefix: WG}]\nproducts:\n  - {name: bundle, repos: [widget]}\n' \
-    > "$T/alpha/workspace.yaml"
   # A big ledger whose every row is long over: what a retired box keeps.
   local led="$T/alpha/.cel/delegations.json"
   jq -n '[range(2000) | {id: "WG-\(.)-x", ticket: "WG-\(.)", repo: "widget", branch: "WG-\(.)-x",
     pane: "w:p\(.)", worktree: "/nonexistent/wg-\(.)", state: (["landed", "released", "abandoned"][. % 3])}]' > "$T/ledger.json"
   assert_eq "$(jq length "$T/ledger.json")" "2000" || { rm -rf "$T"; return 1; }
-  printf '#!/usr/bin/env bash\ncase "$1 $2" in "agent list") echo %s ;; *) echo "{}" ;; esac\n' \
-    "'{\"result\":{\"agents\":[]}}'" > "$T/bin/herdr"
-  printf '#!/usr/bin/env bash\necho "[]"\n' > "$T/bin/gh"
-  local stub; for stub in omp tailscale systemctl systemd-run curl node rex; do
-    printf '#!/usr/bin/env bash\nexit 1\n' > "$T/bin/$stub"
-  done
-  printf '#!/usr/bin/env bash\ncase " $* " in *" fetch "*|*" ls-remote "*) exit 1 ;; esac\nexec %q "$@"\n' \
-    "$real_git" > "$T/bin/git"
-  chmod +x "$T/bin/"*
-  export PATH="$T/bin:$PATH"
   local out rc sum
 
   # A: the ledger is a DIRECTORY holding the big ledger as a sentinel. A

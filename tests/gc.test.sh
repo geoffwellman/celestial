@@ -2,86 +2,73 @@
 source "$CEL_ROOT/lib/common.sh"
 source "$CEL_ROOT/lib/registry.sh"
 source "$CEL_ROOT/lib/gc.sh"
+source "$CEL_ROOT/tests/lib/rt-fixture.sh"
 
-# _gc_landed_clean is the gate on deleting no-PR worktrees: it must demand
-# BOTH that HEAD is already in origin's default and that nothing is
-# uncommitted - either alone is potential work loss.
-_gc_fixture() { # -> T with repo + origin/main at HEAD
-  T="$(mktemp -d)"
-  git -C "$T" init -q
-  git -C "$T" -c user.email=t@t -c user.name=t commit -q --allow-empty -m base
-  git -C "$T" update-ref refs/remotes/origin/main HEAD
-  git -C "$T" symbolic-ref refs/remotes/origin/HEAD refs/remotes/origin/main
-}
-test_landed_clean_accepts_ancestor_with_clean_tree() {
-  _gc_fixture
-  _gc_landed_clean "$T"
-  rm -rf "$T"
-}
-test_landed_clean_rejects_unique_commits() {
-  _gc_fixture
-  git -C "$T" -c user.email=t@t -c user.name=t commit -q --allow-empty -m extra
-  assert_fails _gc_landed_clean "$T"
-  rm -rf "$T"
-}
-test_landed_clean_rejects_dirty_tree() {
-  _gc_fixture
-  printf 'x' > "$T/uncommitted.txt"
-  assert_fails _gc_landed_clean "$T"
-  rm -rf "$T"
-}
+cmd_gc() { "$CEL_ROOT/bin/cel" gc "$@"; }
 
-# Real linked worktrees, with only the external discovery/destructive sinks
-# stubbed. A claimed deletion is observed even though no fixture is removed.
+# Real linked worktrees, driven through `cel gc` as a user runs it: herdr, gh
+# and the destructive `git worktree remove` are executables first on PATH
+# ($T/stub), their state passed through exported variables, so they reach the
+# runtime and its bridge shell alike. A claimed deletion is observed even
+# though no fixture is removed. GC_GIT is the real git.
 _gc_managed_fixture() {
   T="$(mktemp -d)"
-  export HOME="$T/home" CEL_REGISTRY="$T/registry.yaml"
+  export HOME="$T/home" CEL_REGISTRY="$T/registry.yaml" XDG_STATE_HOME="$T/state" XDG_DATA_HOME="$T/data"
+  rt_fixture_install
   GC_WS="$T/workspace"; GC_WT="$HOME/.herdr/worktrees/widget/task"
-  mkdir -p "$GC_WS/.cel" "$T/repo" "$(dirname "$GC_WT")"
+  mkdir -p "$GC_WS/.cel" "$T/repo" "$(dirname "$GC_WT")" "$T/stub"
   git -C "$T/repo" init -q
   git -C "$T/repo" -c user.email=t@t -c user.name=t commit -q --allow-empty -m base
   git -C "$T/repo" update-ref refs/remotes/origin/main HEAD
   git -C "$T/repo" symbolic-ref refs/remotes/origin/HEAD refs/remotes/origin/main
   git -C "$T/repo" worktree add -q -b task "$GC_WT"
   registry_add demo "$GC_WS" ""
-  GC_PR=MERGED; GC_STATUS=idle; GC_DISCOVERY_FAIL=""; GC_AGENTS='{"result":{"agents":[]}}'
-  GC_SINK="$T/sink"; : > "$GC_SINK"
-  herdr() {
-    case "$1 $2" in
-      "workspace list") [ "$GC_DISCOVERY_FAIL" != workspace ] || return 1
-        printf '{"result":{"workspaces":[{"workspace_id":"w1"}]}}';;
-      "pane list") [ "$GC_DISCOVERY_FAIL" != pane ] || return 1
-        jq -n --arg w "$GC_WT" --arg s "$GC_STATUS" '{result:{panes:[{pane_id:"w1:p1",cwd:$w,agent_status:$s}]}}';;
-      "pane process-info")
-        jq -n --argjson pid "${GC_PID:-0}" --argjson shell "$$" \
-          '{result:{process_info:{pane_id:"w1:p1",shell_pid:$shell,foreground_process_group_id:$pid,foreground_processes:[{pid:$pid}]}}}';;
-      "agent list") [ "$GC_DISCOVERY_FAIL" != agent ] || return 1
-        printf '%s' "$GC_AGENTS";;
-      "worktree remove") printf 'herdr remove\n' >> "$GC_SINK";;
-      *) return 1;;
-    esac
-  }
-  gh() {
-    [ "$GC_PR" != UNKNOWN ] || return 1
-    case "$1 $2" in
-      "pr list")
-        if [ "$GC_PR" = NONE ]; then printf '[]'; else
-          jq -n --arg s "$GC_PR" '[{state:$s,updatedAt:"2026-01-01T00:00:00Z"}]'
-        fi;;
-      "pr view")
-        if [ "$3" = --json ] && [ "$4" = state ]; then
-          [ "$GC_PR" != NONE ] || return 1
-          printf '%s' "$GC_PR"
-        else
-          jq -n --arg s "$GC_PR" '{state:$s,headRefOid:"not-the-local-head"}'
-        fi;;
-      *) return 1;;
-    esac
-  }
-  git() {
-    case " $* " in *" worktree remove "*) printf 'git remove\n' >> "$GC_SINK"; return 0;; esac
-    command git "$@"
-  }
+  GC_GIT="$(command -v git)"
+  export GC_PR=MERGED GC_STATUS=idle GC_DISCOVERY_FAIL="" GC_AGENTS='{"result":{"agents":[]}}' \
+    GC_PID=0 GC_SINK="$T/sink" GC_WT GC_GIT
+  : > "$GC_SINK"
+  cat > "$T/stub/herdr" <<'SH'
+#!/usr/bin/env bash
+case "$1 $2" in
+  "workspace list") [ "$GC_DISCOVERY_FAIL" != workspace ] || exit 1
+    printf '{"result":{"workspaces":[{"workspace_id":"w1"}]}}';;
+  "pane list") [ "$GC_DISCOVERY_FAIL" != pane ] || exit 1
+    jq -n --arg w "$GC_WT" --arg s "$GC_STATUS" '{result:{panes:[{pane_id:"w1:p1",cwd:$w,agent_status:$s}]}}';;
+  "pane process-info")
+    jq -n --argjson pid "${GC_PID:-0}" --argjson shell "$$" \
+      '{result:{process_info:{pane_id:"w1:p1",shell_pid:$shell,foreground_process_group_id:$pid,foreground_processes:[{pid:$pid}]}}}';;
+  "agent list") [ "$GC_DISCOVERY_FAIL" != agent ] || exit 1
+    printf '%s' "$GC_AGENTS";;
+  "worktree remove") printf 'herdr remove\n' >> "$GC_SINK";;
+  *) exit 1;;
+esac
+SH
+  # GC_MERGED_HEAD: the head the forge says the PR merged at.
+  cat > "$T/stub/gh" <<'SH'
+#!/usr/bin/env bash
+[ "$GC_PR" != UNKNOWN ] || exit 1
+case "$1 $2" in
+  "pr list")
+    if [ "$GC_PR" = NONE ]; then printf '[]'; else
+      jq -n --arg s "$GC_PR" '[{state:$s,updatedAt:"2026-01-01T00:00:00Z"}]'
+    fi;;
+  "pr view")
+    if [ "$3" = --json ] && [ "$4" = state ]; then
+      [ "$GC_PR" != NONE ] || exit 1
+      printf '%s' "$GC_PR"
+    else
+      jq -n --arg s "$GC_PR" --arg h "${GC_MERGED_HEAD:-not-the-local-head}" '{state:$s,headRefOid:$h}'
+    fi;;
+  *) exit 1;;
+esac
+SH
+  cat > "$T/stub/git" <<'SH'
+#!/usr/bin/env bash
+case " $* " in *" worktree remove "*) printf 'git remove\n' >> "$GC_SINK"; exit 0;; esac
+exec "$GC_GIT" "$@"
+SH
+  chmod +x "$T/stub/herdr" "$T/stub/gh" "$T/stub/git"
+  export PATH="$T/stub:$PATH"
 }
 
 test_gc_removes_only_proven_settled_clean_worktrees() {
@@ -91,47 +78,84 @@ test_gc_removes_only_proven_settled_clean_worktrees() {
   rm -rf "$T"
 }
 
+# A WORKTREE WITH NO PR goes only when it is landed clean: BOTH its HEAD
+# already in origin's default AND nothing uncommitted - either alone is
+# potential work loss.
+test_gc_removes_a_no_pr_worktree_whose_head_is_landed_and_tree_clean() {
+  _gc_managed_fixture
+  GC_PR=NONE
+  local out; out="$(cmd_gc 2>&1)"
+  assert_eq "$(cat "$GC_SINK")" "herdr remove" || { echo "$out"; rm -rf "$T"; return 1; }
+  rm -rf "$T"
+}
+test_gc_keeps_a_no_pr_worktree_with_unique_commits() {
+  _gc_managed_fixture
+  GC_PR=NONE
+  git -C "$GC_WT" -c user.email=t@t -c user.name=t commit -q --allow-empty -m extra
+  local out; out="$(cmd_gc 2>&1)"
+  assert_eq "$(cat "$GC_SINK")" "" || { echo "$out"; rm -rf "$T"; return 1; }
+  assert_contains "$out" "1 unlanded" || { rm -rf "$T"; return 1; }
+  rm -rf "$T"
+}
+test_gc_keeps_a_no_pr_worktree_with_a_dirty_tree() {
+  _gc_managed_fixture
+  GC_PR=NONE
+  printf 'x' > "$GC_WT/uncommitted.txt"
+  local out; out="$(cmd_gc 2>&1)"
+  assert_eq "$(cat "$GC_SINK")" "" || { echo "$out"; rm -rf "$T"; return 1; }
+  assert_contains "$out" "1 unlanded" || { rm -rf "$T"; return 1; }
+  rm -rf "$T"
+}
+
 # A SOLO AGENT'S OWN WORKTREES (<ws>/.cel/solo/<product>/<branch>) go when
 # their PR merged or closed and nothing is unsaved; a clean one with no PR
 # yet is kept - it may have just been made.
 _gc_solo_fixture() {
   _gc_managed_fixture
-  command git -C "$T/repo" worktree remove "$GC_WT"   # only the solo worktree is in play
+  "$GC_GIT" -C "$T/repo" worktree remove "$GC_WT"   # only the solo worktree is in play
   cp "$CEL_ROOT/tests/fixtures/ws-products/workspace.yaml" "$GC_WS/"
   sed -i 's/^    workers: 2$/    workers: 2\n    mode: solo/' "$GC_WS/workspace.yaml"
-  GC_SOLO="$GC_WS/.cel/solo/bundle/feat"
+  export GC_SOLO="$GC_WS/.cel/solo/bundle/feat"
   mkdir -p "$(dirname "$GC_SOLO")"
-  command git -C "$T/repo" worktree add -q -b feat "$GC_SOLO"
-  herdr() {
-    case "$1 $2" in
-      "workspace list") printf '{"result":{"workspaces":[]}}';;
-      "pane list") printf '{"result":{"panes":[]}}';;
-      "agent list") printf '%s' "$GC_AGENTS";;
-      "worktree remove") printf 'herdr remove\n' >> "$GC_SINK";;
-      *) return 1;;
-    esac
-  }
+  git -C "$T/repo" worktree add -q -b feat "$GC_SOLO"
+  cat > "$T/stub/herdr" <<'SH'
+#!/usr/bin/env bash
+case "$1 $2" in
+  "workspace list") printf '{"result":{"workspaces":[]}}';;
+  "pane list") printf '{"result":{"panes":[]}}';;
+  "agent list") printf '%s' "$GC_AGENTS";;
+  "worktree remove") printf 'herdr remove\n' >> "$GC_SINK";;
+  *) exit 1;;
+esac
+SH
   # A solo worktree's PR speaks for it only at its exact head (GC_PR_HEAD,
-  # default: the worktree's own HEAD).
-  gh() {
-    [ "$GC_PR" != UNKNOWN ] || return 1
-    local h="${GC_PR_HEAD:-$(command git -C "$GC_SOLO" rev-parse HEAD)}"
-    case "$1 $2" in
-      "pr list")
-        if [ "$GC_PR" = NONE ]; then printf '[]'; else
-          jq -n --arg s "$GC_PR" --arg h "$h" '[{state:$s,headRefOid:$h,updatedAt:"2026-01-01T00:00:00Z"}]'
-        fi;;
-      "pr view") jq -n --arg s "$GC_PR" --arg h "$h" '{state:$s,headRefOid:$h}';;
-      *) return 1;;
-    esac
-  }
+  # default: the worktree's own HEAD). GC_LATE, when set, names a file: the
+  # first PR lookup - after cel gc has read the process table - starts a
+  # process in the worktree and records its pid there.
+  cat > "$T/stub/gh" <<'SH'
+#!/usr/bin/env bash
+[ "$GC_PR" != UNKNOWN ] || exit 1
+h="${GC_PR_HEAD:-$(git -C "$GC_SOLO" rev-parse HEAD)}"
+if [ -n "${GC_LATE:-}" ] && [ ! -e "$GC_LATE" ]; then
+  ( cd "$GC_SOLO" && exec sleep 30 ) </dev/null >/dev/null 2>&1 &
+  printf '%s\n' "$!" > "$GC_LATE"
+  for _ in $(seq 200); do [ "$(readlink "/proc/$!/cwd")" = "$GC_SOLO" ] && break; sleep 0.01; done
+fi
+case "$1 $2" in
+  "pr list")
+    if [ "$GC_PR" = NONE ]; then printf '[]'; else
+      jq -n --arg s "$GC_PR" --arg h "$h" '[{state:$s,headRefOid:$h,updatedAt:"2026-01-01T00:00:00Z"}]'
+    fi;;
+  "pr view") jq -n --arg s "$GC_PR" --arg h "$h" '{state:$s,headRefOid:$h}';;
+  *) exit 1;;
+esac
+SH
 }
-# The deletion gate sweeps the box's process table; an unrelated same-uid
-# process whose cwd is unreadable reads as "unknown" and keeps the worktree.
-# Pin the table to this test's own shell, which sits outside the worktree.
+# The deletion gate reads every process of this uid on the box: one whose cwd
+# is unreadable and is neither a known system process nor Samba keeps every
+# worktree, so this passes only where nothing like that runs.
 test_gc_removes_a_merged_clean_solo_worktree() {
   _gc_solo_fixture
-  pgrep() { printf '%s\n' "$$"; }
   local out="$T/gc.out"
   GC_PR=MERGED cmd_gc >"$out" 2>&1
   [ "$(cat "$GC_SINK")" = "git remove" ] || {
@@ -165,9 +189,40 @@ test_gc_keeps_a_solo_worktree_with_a_live_process_in_it() {
   assert_eq "$(cat "$GC_SINK")" ""
   rm -rf "$T"
 }
+# The process table read once per sweep is the fast path, never the last word:
+# a process that starts in the worktree after it was read (here: while the PR
+# is being looked up) is seen by the live check right before the removal.
+test_gc_live_recheck_sees_a_process_the_snapshot_missed() {
+  _gc_solo_fixture
+  export GC_LATE="$T/late.pid"
+  local out p
+  out="$(GC_PR=MERGED cmd_gc 2>&1)"
+  p="$(cat "$GC_LATE" 2>/dev/null)" || { echo "the PR lookup never ran: $out"; rm -rf "$T"; return 1; }
+  kill "$p" 2>/dev/null || true
+  assert_eq "$(cat "$GC_SINK")" "" || { echo "removed under a process the snapshot missed: $out"; rm -rf "$T"; return 1; }
+  assert_contains "$out" "1 live" || { rm -rf "$T"; return 1; }
+  rm -rf "$T"
+}
+# A zombie keeps its /proc entry until reaped, but its cwd is gone for good:
+# one defunct herdr-core left unreaped since the day before kept all 306
+# worktrees "live". It runs nothing, so it vetoes nothing.
+test_gc_a_real_zombie_does_not_veto() {
+  _gc_solo_fixture
+  # The exec'd sleep never waits for its exited child: a real zombie.
+  bash -c 'sleep 0 & exec sleep 30' & local p=$! z="" i
+  for ((i=0; i<50; i++)); do
+    z="$(command pgrep -P "$p" 2>/dev/null)" && [ -n "$z" ] && [ "$(_gc_state_of "$z")" = Z ] && break
+    z=""; sleep 0.1
+  done
+  [ -n "$z" ] || { kill "$p"; echo "no zombie made"; rm -rf "$T"; return 1; }
+  local out; out="$(GC_PR=MERGED cmd_gc 2>&1)"
+  kill "$p"; wait "$p" 2>/dev/null || true
+  assert_eq "$(cat "$GC_SINK")" "git remove" || { echo "real zombie $z vetoed: $out"; rm -rf "$T"; return 1; }
+  rm -rf "$T"
+}
 test_gc_keeps_a_closed_solo_worktree_with_unmerged_commits() {
   _gc_solo_fixture
-  command git -C "$GC_SOLO" -c user.email=t@t -c user.name=t commit -q --allow-empty -m "never merged"
+  git -C "$GC_SOLO" -c user.email=t@t -c user.name=t commit -q --allow-empty -m "never merged"
   GC_PR=CLOSED cmd_gc >/dev/null 2>&1
   assert_eq "$(cat "$GC_SINK")" ""
   rm -rf "$T"
@@ -182,7 +237,6 @@ test_gc_keeps_a_closed_solo_worktree_with_unmerged_commits() {
 # strace, a regular ledger file whose access time must stay at the epoch.
 test_gc_never_reads_the_delegation_ledger() {
   _gc_solo_fixture
-  pgrep() { printf '%s\n' "$$"; }
   local ledger="$GC_WS/.cel/delegations.json" rows='[{"id":"X-1","state":"running","worktree":"/nowhere"}]'
   mkdir -p "$ledger" "$GC_WS/.cel/delegations.lock"
   printf '%s\n' "$rows" > "$ledger/rows.json"
@@ -195,12 +249,9 @@ test_gc_never_reads_the_delegation_ledger() {
   fi
   : > "$GC_SINK"; rc=0
   if command -v strace >/dev/null 2>&1; then
-    # A child shell, because strace may only trace its own descendants; it
-    # gets the fixture's stubs and state through the environment.
-    export -f herdr gh git pgrep
-    export GC_PR=MERGED GC_SINK GC_SOLO GC_AGENTS CEL_ROOT
-    strace -f -qq -e trace=%file -o "$T/trace" bash -c \
-      'source "$CEL_ROOT/lib/common.sh"; source "$CEL_ROOT/lib/registry.sh"; source "$CEL_ROOT/lib/gc.sh"; cmd_gc' \
+    # strace follows every process the sweep starts: cel, its bridge shell,
+    # git and the stubs.
+    GC_PR=MERGED strace -f -qq -e trace=%file -o "$T/trace" "$CEL_ROOT/bin/cel" gc \
       >"$out" 2>&1 || rc=$?
     assert_eq "$rc" 0 || { cat "$out"; return 1; }
     assert_eq "$(cat "$GC_SINK")" "git remove" || { cat "$out"; return 1; }
@@ -314,18 +365,22 @@ test_gc_resume_sequence_and_unknown_identity_reset_idle_observation() {
   assert_eq "$(jq '.idle | length' "${XDG_STATE_HOME:-$HOME/.local/state}/cel/gc-idle.json")" 0
 }
 
+# A real hand-started process in a /tmp directory, the only one the reap pass
+# is shown (a pgrep on PATH), under a working agent's pane: it is never
+# signalled - it is still running after the sweep.
 test_gc_never_reaps_day_old_working_or_hand_started_tmp_processes() {
   _gc_managed_fixture
   GC_PR=OPEN
-  GC_AGENTS='{"result":{"agents":[{"pane_id":"w9:p1","cwd":"/tmp/manual-agent","agent_status":"working"}]}}'
-  pgrep() { printf '987654321\n'; }
-  readlink() {
-    case "$*" in */proc/987654321/cwd*) printf '/tmp/manual-agent';; *) command readlink "$@";; esac
-  }
-  ps() { printf '172800\n'; }
-  kill() { printf '%s\n' "$*" >> "$GC_SINK"; }
-  cmd_gc --reap 1 >/dev/null
-  assert_eq "$(cat "$GC_SINK")" ""
+  local dir; dir="$(mktemp -d -p /tmp manual-agent.XXXXXX)"
+  ( cd "$dir" && exec sleep 60 ) & export GC_REAP_PID=$!
+  GC_AGENTS="$(jq -n --arg d "$dir" '{result:{agents:[{pane_id:"w9:p1",cwd:$d,agent_status:"working"}]}}')"
+  printf '#!/bin/sh\nprintf "%%s\\n" "$GC_REAP_PID"\n' > "$T/stub/pgrep"; chmod +x "$T/stub/pgrep"
+  local out alive=0
+  out="$(cmd_gc --reap 1 2>&1)"
+  kill -0 "$GC_REAP_PID" 2>/dev/null && alive=1
+  kill "$GC_REAP_PID" 2>/dev/null || true; wait "$GC_REAP_PID" 2>/dev/null || true; rm -rf "$dir"
+  assert_eq "$(cat "$GC_SINK")" "" || { echo "$out"; rm -rf "$T"; return 1; }
+  assert_eq "$alive" 1 || { echo "gc --reap signalled a hand-started process: $out"; rm -rf "$T"; return 1; }
   rm -rf "$T"
 }
 
@@ -345,13 +400,7 @@ test_gc_squash_merge_accepts_only_the_exact_clean_merged_head() {
   _gc_managed_fixture
   git -C "$GC_WT" -c user.email=t@t -c user.name=t commit -q --allow-empty -m feature
   local merged_head; merged_head="$(git -C "$GC_WT" rev-parse HEAD)"
-  gh() {
-    case "$1 $2" in
-      "pr list") printf '[{"state":"MERGED","updatedAt":"2026-01-01T00:00:00Z"}]';;
-      "pr view") jq -n --arg h "$merged_head" '{state:"MERGED",headRefOid:$h}';;
-      *) return 1;;
-    esac
-  }
+  export GC_MERGED_HEAD="$merged_head"
   cmd_gc >/dev/null
   assert_eq "$(cat "$GC_SINK")" "herdr remove"
   : > "$GC_SINK"
@@ -634,9 +683,11 @@ test_gc_box_never_touches_a_class_three_path_even_with_reap() {
 }
 
 test_gc_rejects_unknown_arguments_and_names_box() {
-  assert_fails cmd_gc --sweep-everything
+  _gc_managed_fixture
+  assert_fails cmd_gc --sweep-everything || { rm -rf "$T"; return 1; }
   local out; out="$(cmd_gc --nope 2>&1 || true)"
-  assert_contains "$out" "--box"
+  assert_contains "$out" "--box" || { rm -rf "$T"; return 1; }
+  rm -rf "$T"
 }
 
 # ------------------------------------------------------- the reviewer pass
@@ -1399,98 +1450,23 @@ test_an_adopted_rows_checkout_is_released_when_its_pane_is_gone() {
   rm -rf "$T"
 }
 
-# One /proc pass per gc run, not one per worktree.
-test_gc_has_process_reads_proc_once_per_run() {
-  local B; B="$(mktemp -d)"
-  printf '#!/bin/sh\necho x >> "%s/count"\nexec /usr/bin/readlink "$@"\n' "$B" > "$B/readlink"
-  chmod +x "$B/readlink"
-  _gc_cwd_reset
-  local here; here="$(pwd -P)"
-  PATH="$B:$PATH"
-  _gc_has_process "$here" || { echo "missed own cwd"; return 1; }
-  local first; first="$(wc -l < "$B/count")"
-  _gc_has_process "/nonexistent/one" || true
-  _gc_has_process "/nonexistent/two" || true
-  assert_eq "$(wc -l < "$B/count")" "$first"
-  rm -rf "$B"
-}
-
-# The snapshot is the fast path, never the last word. A
-# process that starts in a worktree after the table was read is still seen by
-# the live check that runs right before any removal.
-test_gc_live_recheck_sees_a_process_the_snapshot_missed() {
-  local d; d="$(mktemp -d)"
-  _gc_cwd_reset
-  _gc_has_process "$d" || true          # snapshot taken: nothing in $d yet
-  ( cd "$d" && exec sleep 20 ) & local p=$!
-  sleep 0.3
-  _gc_has_process_live "$d" || { echo "live recheck missed a process"; kill "$p"; return 1; }
-  kill "$p"; wait "$p" 2>/dev/null || true
-  rm -rf "$d"
-}
-
-# A process of our own uid whose cwd cannot be read (the user systemd
-# manager, ssh-agent, sshd-session...) vetoed EVERY worktree: gc kept 232
-# "live" and removed nothing. A fixed set of system processes that can never
-# be an agent in a worktree no longer vetoes; any other unreadable cwd does.
+# THE PROCESS TABLE `cel gc` judges worktrees by is read by the runtime
+# itself (rust/crates/cel-gc/src/procs.rs, cel-proc/src/procfs.rs): its rules
+# are cargo-tested there and driven outside-in above. What stays bash is the
+# liveness the reap and review-checkout passes ask (_gc_alive), shown one
+# fake pid with an unreadable cwd.
 _gc_fake_proc() { # <comm> [state] - one fake pid with an unreadable cwd beside our own
   pgrep() { printf '%s\n' 999001; }
-  _gc_cwd_of() { return 1; }
   eval "_gc_comm_of() { printf '%s' '$1'; }"
   eval "_gc_state_of() { printf '%s' '${2:-S}'; }"
   _gc_pid_exists() { return 0; }
   eval "_gc_task_states() { printf '%s\n' '${2:-S}'; }"
 }
-test_gc_unreadable_cwd_of_a_system_process_does_not_veto() {
-  local c
-  for c in systemd '(sd-pam)' ssh-agent sshd-session sftp-server; do
-    _gc_fake_proc "$c"; _gc_cwd_reset
-    _gc_has_process "/nonexistent/wt" && { echo "$c vetoed"; return 1; }
-  done
-  return 0
-}
-test_gc_unreadable_cwd_of_an_unknown_process_still_vetoes() {
-  _gc_fake_proc pi; _gc_cwd_reset
-  _gc_has_process "/nonexistent/wt" || { echo "unknown unreadable cwd no longer vetoes"; return 1; }
-}
-# A zombie (or a dead X) keeps its /proc entry until reaped, but its cwd is
-# gone for good: one defunct herdr-core left unreaped since the day before
-# kept all 306 worktrees "live". It runs nothing, so it vetoes nothing.
-test_gc_unreadable_cwd_of_a_dead_process_does_not_veto() {
-  local s
-  for s in Z X; do
-    _gc_fake_proc herdr-core "$s"; _gc_cwd_reset
-    _gc_has_process "/nonexistent/wt" && { echo "state $s vetoed"; return 1; }
-  done
-  return 0
-}
-test_gc_unreadable_cwd_of_a_live_unknown_process_still_vetoes() {
-  local s
-  for s in R S D T I; do
-    _gc_fake_proc herdr-core "$s"; _gc_cwd_reset
-    _gc_has_process "/nonexistent/wt" || { echo "state $s no longer vetoes"; return 1; }
-  done
-  return 0
-}
-test_gc_a_real_zombie_does_not_veto() {
-  # The exec'd sleep never waits for its exited child: a real zombie.
-  bash -c 'sleep 0 & exec sleep 5' & local p=$! z="" i
-  for ((i=0; i<50; i++)); do
-    z="$(command pgrep -P "$p" 2>/dev/null)" && [ -n "$z" ] && [ "$(_gc_state_of "$z")" = Z ] && break
-    z=""; sleep 0.1
-  done
-  [ -n "$z" ] || { kill "$p"; echo "no zombie made"; return 1; }
-  eval "pgrep() { printf '%s\n' $z; }"; _gc_cwd_reset
-  local rc=0; _gc_has_process "/nonexistent/wt" || rc=$?
-  kill "$p"; wait "$p" 2>/dev/null || true
-  [ "$rc" -eq 1 ] || { echo "real zombie $z vetoed (rc=$rc)"; return 1; }
-}
-# A thread-group leader that called pthread_exit shows Z with an unreadable
-# cwd while its other threads still run: the process is live and vetoes.
-test_gc_zombie_leader_with_a_running_thread_still_vetoes() {
-  _gc_fake_proc herdr-core Z; _gc_cwd_reset
+# A thread-group leader that called pthread_exit shows Z while its other
+# threads still run: the process is live.
+test_gc_zombie_leader_with_a_running_thread_is_alive() {
+  _gc_fake_proc herdr-core Z
   _gc_task_states() { printf '%s\n' Z S; }
-  _gc_has_process "/nonexistent/wt" || { echo "zombie leader with a live thread did not veto"; return 1; }
   _gc_alive 999001 || { echo "zombie leader with a live thread reported dead"; return 1; }
   _gc_task_states() { printf '%s\n' Z X Z; }
   _gc_alive 999001 && { echo "zombie with only dead threads reported alive"; return 1; }
@@ -1508,12 +1484,11 @@ ctypes.CDLL(None).pthread_exit(None)' & local p=$! i s=""
   [ "$rc" -eq 0 ] || { echo "real zombie leader $p with a live thread reported dead"; return 1; }
 }
 # A pid that still exists but whose state cannot be read is kept (fail
-# closed), so its unreadable cwd vetoes; a pid that is gone is dead.
+# closed); a pid that is gone is dead.
 test_gc_unreadable_state_of_an_existing_pid_is_alive() {
-  _gc_fake_proc herdr-core; _gc_cwd_reset
+  _gc_fake_proc herdr-core
   _gc_state_of() { return 1; }
   _gc_alive 999001 || { echo "existing pid with unreadable state reported dead"; return 1; }
-  _gc_has_process "/nonexistent/wt" || { echo "unreadable state did not veto"; return 1; }
   _gc_pid_exists() { return 1; }
   _gc_alive 999001 && { echo "gone pid reported alive"; return 1; }
   return 0
@@ -1523,6 +1498,9 @@ test_gc_unreadable_state_of_an_existing_pid_is_alive() {
 # open anywhere under what it exports, and nowhere else: so it occupies every
 # exported path - a worktree inside, equal to, or containing one is kept - and
 # vetoes nothing else. Unknown exports keep everything, as before.
+# The shares are named in bash: `cel gc` asks the bridge for them
+# (gc_bridge_samba_shares) and the review-checkout pass applies the same rule
+# (_gc_unreadable_occupies, _gc_overlaps).
 _gc_smb_fixture() { # <comm> [state] -> T with share at $T/srv/share, smb.conf stubs
   T="$(mktemp -d)"; mkdir -p "$T/srv/share/wt" "$T/srv/other" "$T/link-target"
   ln -s "$T/link-target" "$T/srv/linked"
@@ -1534,7 +1512,12 @@ _gc_smb_fixture() { # <comm> [state] -> T with share at $T/srv/share, smb.conf s
   mkdir -p "$T/us"; GC_US_MAX=0
   eval "_gc_testparm_param() { case \"\$1\" in 'usershare path') printf '%s' '$T/us';; 'usershare max shares') printf '%s' \"\$GC_US_MAX\";; *) return 1;; esac; }"
   _gc_pw_home() { printf '%s' /home/pw-owner; }
-  _gc_cwd_reset
+}
+# 0 when the fixture's unreadable pid keeps <dir>, the shares named afresh.
+_gc_smb_occupied() { # <dir>
+  local _GC_SMB_STATE="" _GC_SMB_SHARES=""
+  _gc_unreadable_occupies 999001 || return 0
+  _gc_overlaps "$1" "$_GC_OCCUPIES"
 }
 # A header may carry text after its `]`; a line that is neither a comment,
 # a header nor key = value makes the list unknown.
@@ -1556,43 +1539,44 @@ test_gc_smb_homes_is_the_passwd_home() {
 test_gc_unreadable_smbd_occupies_usershares() {
   _gc_smb_fixture smbd
   printf '#VERSION 2\npath=%s\ncomment=\n' "$T/srv/other" > "$T/us/one"
-  _gc_has_process "$T/srv/other" || { echo "usershare not occupied"; return 1; }
-  _gc_has_process "$T/link-target/y" || { echo "smb.conf share lost beside usershares"; return 1; }
-  _gc_cwd_reset; printf 'comment=no path\n' > "$T/us/two"
-  _gc_has_process "$T/elsewhere" || { echo "usershare without a path did not keep everything"; return 1; }
+  _gc_smb_occupied "$T/srv/other" || { echo "usershare not occupied"; return 1; }
+  _gc_smb_occupied "$T/link-target/y" || { echo "smb.conf share lost beside usershares"; return 1; }
+  printf 'comment=no path\n' > "$T/us/two"
+  _gc_smb_occupied "$T/elsewhere" || { echo "usershare without a path did not keep everything"; return 1; }
   rm -f "$T/us/two"
   if [ "$(id -u)" -ne 0 ]; then
-    _gc_cwd_reset; printf 'path=/x\n' > "$T/us/three"; chmod 000 "$T/us/three"
-    _gc_has_process "$T/elsewhere" || { echo "unreadable usershare did not keep everything"; return 1; }
+    printf 'path=/x\n' > "$T/us/three"; chmod 000 "$T/us/three"
+    _gc_smb_occupied "$T/elsewhere" || { echo "unreadable usershare did not keep everything"; return 1; }
     rm -f "$T/us/three"
     rm -f "$T/us/one"; chmod 000 "$T/us"
-    _gc_cwd_reset
-    _gc_has_process "$T/elsewhere" && { chmod 755 "$T/us"; echo "unlistable dir with usershares disabled vetoed"; return 1; }
-    _gc_cwd_reset; GC_US_MAX=100
-    _gc_has_process "$T/elsewhere" || { chmod 755 "$T/us"; echo "unlistable dir with usershares enabled did not keep everything"; return 1; }
+    _gc_smb_occupied "$T/elsewhere" && { chmod 755 "$T/us"; echo "unlistable dir with usershares disabled vetoed"; return 1; }
+    GC_US_MAX=100
+    _gc_smb_occupied "$T/elsewhere" || { chmod 755 "$T/us"; echo "unlistable dir with usershares enabled did not keep everything"; return 1; }
     chmod 755 "$T/us"
   fi
   rm -rf "$T"
 }
-# The live check right before a removal reads the shares afresh: a share
-# added since the run's first read is seen.
+# The live check right before a removal asks the bridge again, and it names
+# the shares afresh - whatever the shell already read: a share added since
+# the sweep's first read is seen.
 test_gc_live_recheck_rereads_the_shares() {
   _gc_smb_fixture smbd
-  _gc_has_process "$T/srv/other" && { echo "outside path vetoed"; return 1; }
+  _gc_samba_shares || { echo "the shares were not named"; return 1; }
+  _gc_overlaps "$T/srv/other" "$_GC_SMB_SHARES" && { echo "outside path occupied"; return 1; }
   printf 'path=%s\n' "$T/srv/other" > "$T/us/late"
-  _gc_has_process_live "$T/srv/other" || { echo "live recheck used the cached share list"; return 1; }
+  _gc_overlaps "$T/srv/other" "$(gc_bridge_samba_shares)" || { echo "live recheck used the cached share list"; return 1; }
   rm -rf "$T"
 }
 test_gc_unreadable_smbd_vetoes_only_exported_paths() {
   local c
   for c in 'smbd' 'smbd[192.0.2.7'; do
     _gc_smb_fixture "$c"
-    _gc_has_process "$T/srv/share/wt" || { echo "$c: worktree inside a share removable"; return 1; }
-    _gc_has_process "$T/srv/share" || { echo "$c: worktree equal to a share removable"; return 1; }
-    _gc_has_process "$T/srv" || { echo "$c: worktree containing a share removable"; return 1; }
-    _gc_has_process "$T/link-target/x" || { echo "$c: symlinked share not resolved"; return 1; }
-    _gc_has_process "$T/srv/other" && { echo "$c: worktree outside every share vetoed"; return 1; }
-    _gc_has_process "$T/srv/share-wt" && { echo "$c: sibling with a share's prefix vetoed"; return 1; }
+    _gc_smb_occupied "$T/srv/share/wt" || { echo "$c: worktree inside a share removable"; return 1; }
+    _gc_smb_occupied "$T/srv/share" || { echo "$c: worktree equal to a share removable"; return 1; }
+    _gc_smb_occupied "$T/srv" || { echo "$c: worktree containing a share removable"; return 1; }
+    _gc_smb_occupied "$T/link-target/x" || { echo "$c: symlinked share not resolved"; return 1; }
+    _gc_smb_occupied "$T/srv/other" && { echo "$c: worktree outside every share vetoed"; return 1; }
+    _gc_smb_occupied "$T/srv/share-wt" && { echo "$c: sibling with a share's prefix vetoed"; return 1; }
     rm -rf "$T"
   done
   return 0
@@ -1600,21 +1584,19 @@ test_gc_unreadable_smbd_vetoes_only_exported_paths() {
 test_gc_unreadable_smbd_matched_by_its_cmdline() {
   _gc_smb_fixture something-else
   _gc_argv0_of() { printf '%s' 'smbd: client [192.0.2.7]          '; }
-  _gc_has_process "$T/srv/other" && { echo "smbd by cmdline not recognised"; return 1; }
-  _gc_has_process "$T/srv/share/wt" || { echo "smbd by cmdline did not occupy its share"; return 1; }
+  _gc_smb_occupied "$T/srv/other" && { echo "smbd by cmdline not recognised"; return 1; }
+  _gc_smb_occupied "$T/srv/share/wt" || { echo "smbd by cmdline did not occupy its share"; return 1; }
   rm -rf "$T"
 }
 test_gc_unreadable_smbd_with_unknown_shares_keeps_everything() {
   _gc_smb_fixture smbd
   _gc_testparm() { return 1; }
-  _gc_has_process "$T/srv/other" || { echo "unknown share list did not keep everything"; return 1; }
+  _gc_smb_occupied "$T/srv/other" || { echo "unknown share list did not keep everything"; return 1; }
   # A path Samba substitutes per connection names no fixed directory.
-  _gc_cwd_reset
   _gc_testparm() { printf '[s]\n\tpath = /srv/%%U\n'; }
-  _gc_has_process "$T/srv/other" || { echo "macro share path did not keep everything"; return 1; }
-  _gc_cwd_reset
+  _gc_smb_occupied "$T/srv/other" || { echo "macro share path did not keep everything"; return 1; }
   _gc_testparm() { printf '[s]\n\tread only = No\n'; }
-  _gc_has_process "$T/srv/other" || { echo "share without a path did not keep everything"; return 1; }
+  _gc_smb_occupied "$T/srv/other" || { echo "share without a path did not keep everything"; return 1; }
   rm -rf "$T"
 }
 test_gc_unreadable_smbd_falls_back_to_smb_conf_and_includes() {
@@ -1623,21 +1605,15 @@ test_gc_unreadable_smbd_falls_back_to_smb_conf_and_includes() {
   printf '[global]\n  workgroup = WG\n  include = %s\n' "$T/inc.conf" > "$T/smb.conf"
   printf '; comment\n[s1]\n  Path = %s\n' "$T/srv/share" > "$T/inc.conf"
   eval "_gc_smb_conf() { printf '%s' '$T/smb.conf'; }"
-  _gc_has_process "$T/srv/other" && { echo "smb.conf fallback not used"; return 1; }
-  _gc_has_process "$T/srv/share/wt" || { echo "share from an include not occupied"; return 1; }
-  _gc_cwd_reset; rm -f "$T/inc.conf"
-  _gc_has_process "$T/srv/other" || { echo "unreadable include did not keep everything"; return 1; }
+  _gc_smb_occupied "$T/srv/other" && { echo "smb.conf fallback not used"; return 1; }
+  _gc_smb_occupied "$T/srv/share/wt" || { echo "share from an include not occupied"; return 1; }
+  rm -f "$T/inc.conf"
+  _gc_smb_occupied "$T/srv/other" || { echo "unreadable include did not keep everything"; return 1; }
   rm -rf "$T"
 }
 test_gc_unreadable_non_smbd_still_vetoes_with_known_shares() {
   _gc_smb_fixture herdr-core
-  _gc_has_process "$T/srv/other" || { echo "non-smbd unreadable process no longer vetoes"; return 1; }
-  rm -rf "$T"
-}
-test_gc_zombie_smbd_vetoes_nothing() {
-  _gc_smb_fixture smbd Z
-  _gc_testparm() { return 1; }
-  _gc_has_process "$T/srv/share/wt" && { echo "zombie smbd vetoed"; return 1; }
+  _gc_smb_occupied "$T/srv/other" || { echo "non-smbd unreadable process no longer vetoes"; return 1; }
   rm -rf "$T"
 }
 # The review-checkout pass reads cwd AND open files with one find: an smbd

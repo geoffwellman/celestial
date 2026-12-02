@@ -100,7 +100,7 @@ _box_docker_keep_patterns() {
 # fixture home at it, and so a sweeper on a box with a relocated home is
 # sweeping that home rather than somebody else's.
 #
-# Worktrees are deliberately NOT here. They stay in cmd_gc, whose logic
+# Worktrees are deliberately NOT here. They stay in the `cel gc` worktree pass (rust/crates/cel-gc), whose logic
 # carries PR-state and live-delegation vetoes that this file must not
 # duplicate or weaken.
 _box_policy() {

@@ -72,6 +72,25 @@ Every step logs one journal line, `steward step <name> <ms>ms` (or
 so `journalctl --user -u cel-steward` shows where a slow tick went. The
 stamp-gated steps keep their stamps in `~/.local/share/cel/steward-state.every`.
 
+The tick runner and `cel gc` are Rust (`rust/crates/cel-steward`,
+`rust/crates/cel-gc`; [runtime.md](runtime.md#ported-commands)); the timer,
+its unit, `cel steward [--no-gc]`, `--install` and the tick claim are as
+they were. Steps not yet ported run as bash functions in one bridge shell
+per tick, in the same order. **A failing step ends the tick**, as it did
+under the bash tick's `set -e`: its line reads
+`steward step <name> <ms>ms failed (exit N)`, no later step runs, and the
+service exits N. To find slow or failing steps:
+
+```bash
+journalctl --user -u cel-steward -o cat | grep '^steward step'
+```
+
+`cel gc` reads `/proc` once per run, and keeps each kept worktree's keep
+decision in `~/.local/state/cel/gc-cache.json`, reused only while its branch,
+HEAD, remote default and the forge's PRs for the branch are unchanged (at
+most 6 hours, `CEL_GC_CACHE_MAX_AGE`); nothing is ever removed on the
+cache's word.
+
 Nudges are **rate-limited per subject** (4 hours, `CEL_STEWARD_WINDOW`; the
 update check, 24) through `~/.local/share/cel/steward-state`, so a stuck agent
 is reminded rather than spammed; the solo "land it" and "changes" nudges and

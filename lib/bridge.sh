@@ -1,0 +1,50 @@
+# shellcheck shell=bash
+# THE BASH HALF OF THE RUST RUNTIME'S BRIDGE (rust/crates/cel-proc/src/
+# bridge.rs). A ported job (`cel steward`, `cel gc`) that still needs bash
+# functions starts ONE bash with lib/common.sh, its own library and this file
+# sourced, under bin/cel's `set -euo pipefail`, and asks it to run them one at
+# a time, in the job's order. The functions share this shell's state exactly
+# as they shared the bash job's.
+#
+# A request on stdin, NUL-separated: <mode> <n> <NAME=VALUE x n> <argc> <argv>.
+# The answer on fd 3: "R<status>" NUL <stdout> NUL. Modes:
+#   call   out="$(argv)" in an if       callq  the same, stderr discarded
+#   cond   argv in an if, stdout ours   run    argv as a plain statement:
+#                                              errexit applies, as to a step
+#   get    the value of variable argv[0]
+# argv[0] is always a name the Rust job wrote; nothing here evaluates text.
+# EVERY CALL RUNS WITH stdin FROM /dev/null AND fd 3 CLOSED: what it starts
+# can neither read the request pipe (a hung tick) nor hold the answer pipe
+# open after the job ends (a background child would keep the job, and the
+# tick's claim, alive). Only the answer itself is written to fd 3.
+[ -n "${_CEL_BRIDGE:-}" ] && return 0
+_CEL_BRIDGE=1
+
+# argv with each NAME=VALUE set (and exported) for its duration only, as
+# `NAME=VALUE fn` sets it.
+_cel_bridge_env() { # <n> <NAME=VALUE...> <argv...>
+  local _b_k="$1"; shift
+  while [ "$_b_k" -gt 0 ]; do local "$1"; export "${1%%=*}"; shift; _b_k=$((_b_k - 1)); done
+  "$@"
+}
+
+cel_bridge_serve() {
+  local _b_mode _b_n _b_c _b_x _b_out _b_rc
+  local -a _b_env _b_argv
+  while IFS= read -r -d '' _b_mode && IFS= read -r -d '' _b_n; do
+    _b_env=() _b_argv=()
+    while [ "$_b_n" -gt 0 ]; do IFS= read -r -d '' _b_x || return 1; _b_env+=("$_b_x"); _b_n=$((_b_n - 1)); done
+    IFS= read -r -d '' _b_c || return 1
+    while [ "$_b_c" -gt 0 ]; do IFS= read -r -d '' _b_x || return 1; _b_argv+=("$_b_x"); _b_c=$((_b_c - 1)); done
+    _b_out="" _b_rc=0
+    case "$_b_mode" in
+      call) if _b_out="$(_cel_bridge_env "${#_b_env[@]}" "${_b_env[@]}" "${_b_argv[@]}" </dev/null 3>&-)"; then :; else _b_rc=$?; fi ;;
+      callq) if _b_out="$(_cel_bridge_env "${#_b_env[@]}" "${_b_env[@]}" "${_b_argv[@]}" </dev/null 3>&- 2>/dev/null)"; then :; else _b_rc=$?; fi ;;
+      cond) if _cel_bridge_env "${#_b_env[@]}" "${_b_env[@]}" "${_b_argv[@]}" </dev/null 3>&-; then :; else _b_rc=$?; fi ;;
+      run) _cel_bridge_env "${#_b_env[@]}" "${_b_env[@]}" "${_b_argv[@]}" </dev/null 3>&- ;;
+      get) _b_out="${!_b_argv[0]-}" ;;
+      *) return 2 ;;
+    esac
+    printf 'R%s\0%s\0' "$_b_rc" "$_b_out" >&3
+  done
+}
