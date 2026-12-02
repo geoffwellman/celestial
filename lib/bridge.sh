@@ -13,6 +13,10 @@
 #                                              errexit applies, as to a step
 #   get    the value of variable argv[0]
 # argv[0] is always a name the Rust job wrote; nothing here evaluates text.
+# EVERY CALL RUNS WITH stdin FROM /dev/null AND fd 3 CLOSED: what it starts
+# can neither read the request pipe (a hung tick) nor hold the answer pipe
+# open after the job ends (a background child would keep the job, and the
+# tick's claim, alive). Only the answer itself is written to fd 3.
 [ -n "${_CEL_BRIDGE:-}" ] && return 0
 _CEL_BRIDGE=1
 
@@ -34,10 +38,10 @@ cel_bridge_serve() {
     while [ "$_b_c" -gt 0 ]; do IFS= read -r -d '' _b_x || return 1; _b_argv+=("$_b_x"); _b_c=$((_b_c - 1)); done
     _b_out="" _b_rc=0
     case "$_b_mode" in
-      call) if _b_out="$(_cel_bridge_env "${#_b_env[@]}" "${_b_env[@]}" "${_b_argv[@]}")"; then :; else _b_rc=$?; fi ;;
-      callq) if _b_out="$(_cel_bridge_env "${#_b_env[@]}" "${_b_env[@]}" "${_b_argv[@]}" 2>/dev/null)"; then :; else _b_rc=$?; fi ;;
-      cond) if _cel_bridge_env "${#_b_env[@]}" "${_b_env[@]}" "${_b_argv[@]}"; then :; else _b_rc=$?; fi ;;
-      run) _cel_bridge_env "${#_b_env[@]}" "${_b_env[@]}" "${_b_argv[@]}" ;;
+      call) if _b_out="$(_cel_bridge_env "${#_b_env[@]}" "${_b_env[@]}" "${_b_argv[@]}" </dev/null 3>&-)"; then :; else _b_rc=$?; fi ;;
+      callq) if _b_out="$(_cel_bridge_env "${#_b_env[@]}" "${_b_env[@]}" "${_b_argv[@]}" </dev/null 3>&- 2>/dev/null)"; then :; else _b_rc=$?; fi ;;
+      cond) if _cel_bridge_env "${#_b_env[@]}" "${_b_env[@]}" "${_b_argv[@]}" </dev/null 3>&-; then :; else _b_rc=$?; fi ;;
+      run) _cel_bridge_env "${#_b_env[@]}" "${_b_env[@]}" "${_b_argv[@]}" </dev/null 3>&- ;;
       get) _b_out="${!_b_argv[0]-}" ;;
       *) return 2 ;;
     esac

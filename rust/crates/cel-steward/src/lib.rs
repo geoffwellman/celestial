@@ -282,7 +282,10 @@ pub fn main(args: &[String]) -> i32 {
         }
     }
     let _held = match claim::take(&claim::path(), std::time::Duration::from_secs(5)) {
-        claim::Claim::Held(h) => Some(h),
+        claim::Claim::Held(h) => {
+            h.release_on_signal();
+            Some(h)
+        }
         claim::Claim::Unclaimed => None,
         claim::Claim::Refused(m) => {
             out(&m);

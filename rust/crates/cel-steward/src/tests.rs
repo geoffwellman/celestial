@@ -141,3 +141,51 @@ fn a_failing_step_ends_the_tick_unstamped() {
     );
     std::fs::remove_dir_all(root).unwrap();
 }
+
+/// A step that leaves a long-lived child behind (`sleep 300 &`) does not
+/// keep the tick, or its claim, alive.
+#[test]
+fn a_background_child_lets_the_tick_end_and_release_its_claim() {
+    let root = std::env::temp_dir().join(format!("cel-steward-bg-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&root);
+    std::fs::create_dir_all(root.join("lib")).unwrap();
+    let pid = root.join("pid");
+    std::fs::write(root.join("lib/common.sh"), "").unwrap();
+    std::fs::write(
+        root.join("lib/bridge.sh"),
+        include_str!("../../../../lib/bridge.sh"),
+    )
+    .unwrap();
+    std::fs::write(
+        root.join("lib/steward.sh"),
+        format!(
+            "bg_step() {{ sleep 300 & printf '%s' \"$!\" > {}; }}\n",
+            pid.display()
+        ),
+    )
+    .unwrap();
+    let lock = root.join("tick.lock");
+    let held = match claim::take(&lock, std::time::Duration::from_secs(5)) {
+        claim::Claim::Held(h) => h,
+        _ => panic!("no claim"),
+    };
+    let t = Instant::now();
+    let mut tick = Tick {
+        b: Bridge::spawn(&root, &["steward"]).unwrap(),
+        gc: false,
+        reap: String::new(),
+        agents: String::new(),
+    };
+    assert_eq!(tick.run(&[b("bg", "bg_step")]), 0);
+    tick.b.close();
+    drop(held);
+    assert!(
+        t.elapsed() < std::time::Duration::from_secs(5),
+        "the tick waited for a background child"
+    );
+    assert_eq!(std::fs::read_to_string(&lock).unwrap(), "");
+    let _ = std::process::Command::new("kill")
+        .arg(std::fs::read_to_string(&pid).unwrap().trim())
+        .status();
+    std::fs::remove_dir_all(root).unwrap();
+}

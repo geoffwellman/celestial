@@ -4,15 +4,36 @@
 //! child and no tick would ever run again. A recorded pid that is gone, or is
 //! no longer a steward (its argv lacks the word `steward`), is stale and is
 //! taken over. The same file, format and rules as the bash tick's.
+//!
+//! The claim is released when the tick ends - by returning, or on SIGTERM
+//! (systemd's stop at TimeoutStartSec), SIGINT or SIGHUP, as the bash tick's
+//! EXIT trap released it ([`Held::release_on_signal`]). A SIGKILL releases
+//! nothing: the recorded pid is then gone, so the next tick finds the claim
+//! stale and takes it over. Unlike the bash, which skipped the flock when no
+//! `flock` program was installed, the claim always takes it (flock(2)).
 
 use std::ffi::c_int;
 use std::fs::{File, OpenOptions};
 use std::io::{Read, Write};
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicI32, Ordering};
 use std::time::Duration;
 
 extern "C" {
     fn kill(pid: c_int, sig: c_int) -> c_int;
+    fn signal(sig: c_int, handler: extern "C" fn(c_int)) -> usize;
+    fn pipe2(fds: *mut c_int, flags: c_int) -> c_int;
+    fn write(fd: c_int, buf: *const u8, n: usize) -> isize;
+}
+
+const ENDING: [c_int; 3] = [1, 2, 15]; // SIGHUP, SIGINT, SIGTERM
+/// The write end of the pipe the handler wakes the releasing thread through.
+static WAKE: AtomicI32 = AtomicI32::new(-1);
+
+extern "C" fn on_signal(sig: c_int) {
+    let b = sig as u8;
+    // SAFETY: write(2) is async-signal-safe; the descriptor stays open.
+    unsafe { write(WAKE.load(Ordering::Relaxed), &b, 1) };
 }
 
 pub enum Claim {
@@ -30,10 +51,45 @@ pub struct Held {
     pid: u32,
 }
 
+fn release(path: &Path, pid: u32) {
+    if recorded_pid(path).as_deref() == Some(pid.to_string().as_str()) {
+        let _ = File::create(path);
+    }
+}
+
 impl Drop for Held {
     fn drop(&mut self) {
-        if recorded_pid(&self.path).as_deref() == Some(self.pid.to_string().as_str()) {
-            let _ = File::create(&self.path);
+        release(&self.path, self.pid);
+    }
+}
+
+impl Held {
+    /// From now on SIGTERM, SIGINT and SIGHUP release the claim and end the
+    /// process with 128+signal, as a shell they killed reports. A handler
+    /// (reset to the default in every program this one starts) wakes one
+    /// thread through a pipe; no signal is ever blocked, so nothing started
+    /// inherits a blocked TERM.
+    pub fn release_on_signal(&self) {
+        let (path, pid) = (self.path.clone(), self.pid);
+        let mut fds = [0 as c_int; 2];
+        // SAFETY: fds holds two descriptors for pipe2(2) to fill; close-on-exec,
+        // so no program this one starts holds either end.
+        if unsafe { pipe2(fds.as_mut_ptr(), 0o2000000) } != 0 {
+            return;
+        }
+        // SAFETY: pipe2(2) just returned this descriptor; nothing else owns it.
+        let mut reader = unsafe { <File as std::os::fd::FromRawFd>::from_raw_fd(fds[0]) };
+        WAKE.store(fds[1], Ordering::Relaxed);
+        std::thread::spawn(move || {
+            let mut b = [0u8; 1];
+            if reader.read_exact(&mut b).is_ok() {
+                release(&path, pid);
+                std::process::exit(128 + i32::from(b[0]));
+            }
+        });
+        for s in ENDING {
+            // SAFETY: the handler only calls write(2).
+            unsafe { signal(s, on_signal) };
         }
     }
 }
