@@ -816,6 +816,16 @@ doctor_stale_orchestrator_lines() {
   return 0
 }
 
+# WHAT CORE LAUNCHES WITH, and from where: agents.yaml `defaults.core`, or
+# this box's own `core:` block in the box config over it. An override core
+# cannot launch with is a failure - the next `cel core` would refuse.
+doctor_core_line() { # -> 1 when core's settings cannot launch
+  # shellcheck source=lib/run.sh
+  . "${BASH_SOURCE[0]%/*}/run.sh"
+  local line
+  if line="$(run_core_settings_line)"; then c_ok "$line"; else c_err "$line"; return 1; fi
+}
+
 # AN ORCHESTRATOR THAT CANNOT HEAR ITS MAIL. A FAILURE, unlike an older
 # launch line: a herdr restart can bring orchestrators back without their
 # inbox hook, and a session can keep its hook but lose the watcher the hook
@@ -1097,6 +1107,7 @@ cmd_doctor() {
   # session file, an agent running twice, an agent the steward could not
   # bring back or overlapping agent roots are failures.
   c_hd "Orchestrators"
+  doctor_core_line || fail=1
   doctor_stale_orchestrator_lines
   doctor_inbox_hook_lines || fail=1
   doctor_shared_session_lines || fail=1

@@ -227,6 +227,15 @@ _profile_gateway_route() { # <profile name> [runtime]
   PROFILE_THINKING="$(profile_get "$PROFILE_WSDIR" "$name" thinking)"
   [ -n "$PROFILE_THINKING" ] || PROFILE_THINKING="$(ws_thinking "$PROFILE_WSDIR")"
   PROFILE_ISOLATE=""
+  _profile_gateway_route_model "$name" "${2:-}"
+}
+
+# The model's half of a gateway route: PROFILE_MODEL respelled the way the
+# runtime's gateway provider lists it, PROFILE_GATEWAY_ACCOUNTS counted and
+# PROFILE_VETO set when the route cannot serve it. Core takes this alone - it
+# has no profile to read a thinking level from (lib/run.sh _run_core).
+_profile_gateway_route_model() { # <name> [runtime]
+  local name="$1"
   PROFILE_GATEWAY_ACCOUNTS=0
   # The runtime is passed, not read from PROFILE_RUNTIME: the reviewer path
   # routes a pi reviewer while PROFILE_RUNTIME still names the profile's own.

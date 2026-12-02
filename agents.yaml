@@ -470,6 +470,8 @@ defaults:
   # code to judge cross-product questions, so it gets an orchestrator's model,
   # and `via: gateway` routes it through the scoped omp pool exactly as an
   # orchestrator's `via: gateway` profile does (a veto refuses the launch).
+  # Every box's default: one box changes its own core with a `core:` block
+  # (the same keys) in its box config, ~/.local/share/cel/config.yaml.
   core: { runtime: omp, model: anthropic/claude-opus-5-5, thinking: medium, via: gateway }
 
 # Missing application tools install these exact releases (node alone follows

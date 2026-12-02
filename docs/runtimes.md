@@ -15,7 +15,7 @@ status and injection strategy.
 | **Restart (`--restart`)** | `--resume <session id>` | `--resume <session file>` | `--session <session file>` | cannot resume: starts fresh and says so | `--session ses_…` (an existing native v2 root with the same directory and agent); another runtime's history moves over only with `--fresh --handoff <file>` | `--conversation <id>`, refused unless that conversation exists |
 | **Woken by idle mail** | Rex only: a watcher notifies over Claude's native peer socket. In Herdr, mail is read when a turn is submitted and continues an active turn, but an idle agent is **not** woken | inbox extension (`inbox.omp.ts`): when idle with an empty composer it starts a turn with the mail | same extension | **no**: mail waits until the agent runs `cel inbox read` | the celestial plugin hands mail to the idle session as native input | its hooks keep a `cel inbox wait` running as an agy background task; its exit on new mail is the wake |
 | **Guard** | `tools/hooks/orchestrator-guard.sh` as a `PreToolUse` hook (Bash, Edit, Write, MultiEdit, NotebookEdit; reads are not checked), registered in `~/.claude/settings.json` by `cel setup`/`cel update` against the installed plane | `orchestrator-guard.omp.ts` on core, root, product-agent, member and reviewer launches (not a Direct pane): bash, edit, write, read | same, via `--extension` | **none** (codex has no hook API; its own workspace-write sandbox only) | plugin hooks: shell, write, edit and patch; reads are not checked | `agy-guard.sh` (`PreToolUse` in `~/.gemini/config/hooks.json`, every agy session); fails closed for an agent cel launched |
-| **Roles** | any but reviewer; the default `runtime:` for root and product agents | any but reviewer; core's default (`defaults.core`) | every role; the only reviewer runtime | any but reviewer | product agent (solo or lane) only | root, product agent, lane, member |
+| **Roles** | any but reviewer; the default `runtime:` for root and product agents | any but reviewer; core's default (`defaults.core`) | every role; the only reviewer runtime; core when the box config's `core:` says so | any but reviewer | product agent (solo or lane) only | root, product agent, lane, member |
 
 **MCP tool calls are guarded in no runtime.** Each adapter checks only the
 tools listed above: Claude's `mcp__*` tools fall outside its match, omp and pi
@@ -28,7 +28,8 @@ every guard.
   (default `claude`) unless a bound profile says otherwise; team members
   default to the orchestrator runtime. Reviewers and QA agents always run on
   pi, whatever `review.runtime` or a profile says - pi's inbox extension is
-  what wakes an idle reviewer. Core comes from `defaults.core`.
+  what wakes an idle reviewer. Core comes from `defaults.core`, or the box
+  config's `core:` block over it ([How it works](how-it-works.md)).
 - **Effort.** A level a runtime does not accept is clamped down its own
   ladder (agy: `xhigh` and `max` become `high`). A runtime with no model flag
   refuses a profile that names a model rather than ignoring it.

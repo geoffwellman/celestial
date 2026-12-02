@@ -15,6 +15,8 @@ _CEL_RUN=1
 . "${BASH_SOURCE[0]%/*}/profiles.sh"
 # shellcheck source=lib/gateway.sh
 . "${BASH_SOURCE[0]%/*}/gateway.sh"
+# shellcheck source=lib/config.sh
+. "${BASH_SOURCE[0]%/*}/config.sh"     # cel_config_get: the box's own core: settings
 # shellcheck source=lib/boxguard.sh
 . "${BASH_SOURCE[0]%/*}/boxguard.sh"
 # shellcheck source=lib/rex.sh
@@ -1339,9 +1341,78 @@ _run_core_dir() { printf '%s' "${CEL_CORE_DIR:-${XDG_DATA_HOME:-$HOME/.local/sha
 # does not have.
 _run_core_body() { cat "$CEL_ROOT/core/roles/core.md"; }
 
-# Core's launch settings come from agents.yaml `defaults.core`.
+# CORE'S LAUNCH SETTINGS, key by key: this box's own `core:` block in the box
+# config (cel_config_file; keys runtime, model, thinking, via), else agents.yaml
+# `defaults.core`. The shipped default is every box's; a box that wants core
+# on another runtime or model says so in its own config and moves no other box.
+_RUN_CORE_KEYS='runtime model thinking via'
 _run_core_default() { # <runtime|model|thinking|via>
-  manifest_default core | jq -r --arg k "$1" '.[$k] // empty' 2>/dev/null
+  local v; v="$(cel_config_get core "$1")"
+  [ -n "$v" ] || v="$(manifest_default core | jq -r --arg k "$1" '.[$k] // empty' 2>/dev/null)"
+  printf '%s' "$v"
+}
+_run_core_source() { # <key> -> where core's value for it comes from
+  if [ -n "$(cel_config_get core "$1")" ]; then printf '%s core.%s' "$(cel_config_file)" "$1"
+  else printf 'agents.yaml defaults.core.%s' "$1"; fi
+}
+
+# A CORE THAT CANNOT LAUNCH IS REFUSED BY NAME, before anything moves: a box
+# `core:` block that is not a block of the four keys, a runtime this plane
+# does not know, or a gateway route on a runtime core has none for (omp and pi
+# only: OpenCode's gateway config is per workspace, agy has none, claude and
+# codex take no gateway provider). Silent on success; the reason on stdout.
+_run_core_check() {
+  local f k keys rt via
+  f="$(cel_config_file)"
+  if [ -f "$f" ]; then
+    keys="$(yq -r '.core // {} | if type == "object" then keys[] else "!" end' "$f" 2>/dev/null)" || keys=""
+    for k in $keys; do
+      case " $_RUN_CORE_KEYS " in
+        *" $k "*) ;;
+        *) [ "$k" = '!' ] && printf 'core: in %s is not a block - give it runtime, model, thinking and via keys' "$f" \
+             || printf 'core.%s in %s is not a core setting (have: %s)' "$k" "$f" "${_RUN_CORE_KEYS// /, }"
+           return 1 ;;
+      esac
+    done
+  fi
+  rt="$(_run_core_default runtime)"
+  [ -n "$rt" ] || { printf 'agents.yaml declares no defaults.core.runtime'; return 1; }
+  if ! agent_names | grep -qxF -- "$rt"; then
+    printf "core's runtime '%s' (%s) is not a runtime this plane knows (have: %s)" \
+      "$rt" "$(_run_core_source runtime)" "$(agent_names | tr '\n' ' ' | sed 's/ $//')"
+    return 1
+  fi
+  via="$(_run_core_default via)"
+  case "$via" in
+    '') ;;
+    gateway)
+      case "$rt" in
+        omp|pi) ;;
+        *) printf "core says via: gateway (%s), which core supports on omp and pi only - its runtime is %s (%s)" \
+             "$(_run_core_source via)" "$rt" "$(_run_core_source runtime)"
+           return 1 ;;
+      esac ;;
+    *) printf "core's via '%s' (%s) is not a route - say gateway, or leave it out for the runtime's own sign-in" \
+         "$via" "$(_run_core_source via)"
+       return 1 ;;
+  esac
+}
+
+# One line for cel doctor: what core launches with and where each setting
+# came from, or why it cannot launch (status 1). `cel core --dry-run` shows
+# the launch line itself, the model as its gateway route spells it.
+run_core_settings_line() {
+  local why k v out="" box="" def=""
+  if ! why="$(_run_core_check)"; then printf 'core cannot launch: %s' "$why"; return 1; fi
+  for k in $_RUN_CORE_KEYS; do
+    v="$(_run_core_default "$k")"
+    [ -n "$v" ] || continue
+    out="$out${out:+, }$k $v"
+    if [ -n "$(cel_config_get core "$k")" ]; then box="$box${box:+, }$k"; else def="$def${def:+, }$k"; fi
+  done
+  printf 'core: %s - %s%s%s' "$out" \
+    "${box:+$box from the box config $(cel_config_file) core:}" "${box:+${def:+; }}" \
+    "${def:+$def from agents.yaml defaults.core}"
 }
 
 # ONE READER OF ROOT'S MAIL. Core reads `root` in every workspace under the
@@ -1403,10 +1474,10 @@ _run_core() { # <profile> <model-opt> <thinking-opt> <dry-run> <restart> <fresh>
   [ -z "$profile" ] || die "cel core: --profile is meaningless without a workspace (profiles are bound per workspace) - use --model/--thinking"
   have jq || die "cel core: jq is not on PATH"
 
-  local cwd runtime model thinking via
+  local cwd runtime model thinking via why
   cwd="$(_run_core_dir)"
+  why="$(_run_core_check)" || die "cel core: $why. Nothing was stopped, claimed or launched"
   runtime="$(_run_core_default runtime)"
-  [ -n "$runtime" ] || die "cel core: agents.yaml declares no defaults.core.runtime"
   model="$(_run_core_default model)"; thinking="$(_run_core_default thinking)"; via="$(_run_core_default via)"
   [ -z "$model_opt" ]    || model="$model_opt"
   [ -z "$thinking_opt" ] || thinking="$thinking_opt"
@@ -1431,14 +1502,18 @@ _run_core() { # <profile> <model-opt> <thinking-opt> <dry-run> <restart> <fresh>
     [ -z "$roots" ] || die "cel core: root agents are live (${roots% }) - core reads root's mail by the same cursor, so the two would take each other's messages. Core replaces them: close them first, or pass --force"
   fi
 
-  # THROUGH THE GATEWAY when defaults.core says so: the same omp route an
-  # orchestrator's `via: gateway` profile takes, fail-closed on a veto.
+  # THROUGH THE GATEWAY when core's settings say so: the route an
+  # orchestrator's `via: gateway` profile takes on the same runtime - omp's
+  # scoped pool, or pi's gateway providers (its models.json written and the
+  # model's registration checked below, _run_profile_gateway_setup) - fail-
+  # closed on a veto. A Claude model is one model in every spelling: the
+  # shipped anthropic/<id> reaches pi as ompgw-claude/<id>, omp as celgw/omp/<id>.
   local PROFILE_MODEL="$model" PROFILE_VIA="" PROFILE_VETO="" PROFILE_NOTE=""
   local PROFILE_GATEWAY_ACCOUNTS=0 PROFILE_ISOLATE="" PROFILE_THINKING="" PROFILE_WSDIR=""
   if [ "$via" = gateway ]; then
-    [ "$runtime" = omp ] || die "cel core: defaults.core says via: gateway, which core supports on omp only (runtime is $runtime)"
     PROFILE_VIA=gateway
-    _profile_gateway_route_omp core
+    case "$(gateway_model_bare_id "$model")" in claude-*) PROFILE_MODEL="$(gateway_model_bare_id "$model")" ;; esac
+    _profile_gateway_route_model core "$runtime"
     [ -z "$PROFILE_VETO" ] || die "cel core: $PROFILE_VETO"
     model="$PROFILE_MODEL"
   fi
