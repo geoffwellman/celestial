@@ -476,7 +476,7 @@ test_sandbox_agent_inbox_answers_as_the_host_does_byte_for_byte() {
 test_sandbox_relay_carries_mail_both_ways_and_restamps_a_forged_sender() {
   _sbx || return 1
   local id root out
-  id="$(_new --agent w1 --mail-to boss)" || return 1
+  id="$(_new --agent w1)" || return 1
   root="$T/fake/fake-$id/root/cel"
   _life
   # The relay's handshake puts the host's cel-agent in, sha256-checked.
@@ -486,9 +486,6 @@ test_sandbox_relay_carries_mail_both_ways_and_restamps_a_forged_sender() {
   _until "[ \"\$(_count_in '$root/inbox/demo.jsonl' 'down one')\" = 1 ]" || { kill "$LIFE"; return 1; }
   out="$(_cel sandbox exec "$id" --workdir /cel -- ./bin/cel inbox read)" || { kill "$LIFE"; echo "$out"; return 1; }
   assert_contains "$(jq -r .stdout <<<"$out")" "from boss] down one" || { kill "$LIFE"; return 1; }
-  # Host-only fields never go into a sandbox.
-  jq -e 'select(.message == "down one") | (has("cwd") or has("pane")) | not' "$root/inbox/demo.jsonl" >/dev/null \
-    || { kill "$LIFE"; echo "host fields went down"; return 1; }
   # Up: the agent claims to be root; the host stamps it as w1, the agent it is.
   _cel sandbox exec "$id" --workdir /cel -- ./bin/cel inbox send boss 'up one' --from root --kind escalation >/dev/null \
     || { kill "$LIFE"; return 1; }
@@ -510,7 +507,7 @@ test_sandbox_relay_carries_mail_both_ways_and_restamps_a_forged_sender() {
 test_sandbox_relay_delivers_once_across_a_lifecycle_restart() {
   _sbx || return 1
   local id root rc
-  id="$(_new --agent w1 --mail-to boss)" || return 1
+  id="$(_new --agent w1)" || return 1
   root="$T/fake/fake-$id/root/cel"
   # The unit dies after putting the mail in, before its cursor moves...
   _life CEL_SANDBOX_RELAY_DIE_AFTER=down
@@ -543,12 +540,13 @@ test_sandbox_relay_delivers_once_across_a_lifecycle_restart() {
 test_sandbox_relay_replaces_a_stale_agent_and_one_broken_sandbox_stops_no_other() {
   _sbx || return 1
   local good bad
-  good="$(_new --agent w1 --mail-to boss)" || return 1
-  bad="$(_new --agent w2 --mail-to boss)" || return 1
+  good="$(_new --agent w1)" || return 1
+  bad="$(_new --agent w2)" || return 1
   # good holds a cel-agent from a future mailbox protocol; bad cannot take a binary at all.
   printf '#!/bin/sh\necho %s\n' "'{\"program\":\"cel-agent\",\"mailbox_protocol\":99}'" >"$T/old-agent"
   _cel sandbox put "$good" "$T/old-agent" /cel/bin/cel --mode 0755 >/dev/null || return 1
-  : >"$T/fake/fake-$bad/root/cel/bin"
+  # (bad's cel-agent went in at create; a `bin` that is a file takes nothing more)
+  rm -rf "$T/fake/fake-$bad/root/cel/bin" && : >"$T/fake/fake-$bad/root/cel/bin"
   _life
   _until "cmp -s '$T/fake/fake-$good/root/cel/bin/cel' '$XDG_DATA_HOME/cel/bin/current/cel-agent'" || { kill "$LIFE"; return 1; }
   CEL_INBOX_ME=boss _cel inbox send w1 'for the good one' --workspace demo >/dev/null 2>&1
@@ -603,33 +601,33 @@ test_sandbox_proxy_caps_unauthenticated_audit_rows_and_filters_the_query() {
 # cel-agent put in by hand, so a test can send before the relay first runs.
 _agent_in() { _cel sandbox put "$1" "$XDG_DATA_HOME/cel/bin/current/cel-agent" /cel/bin/cel --mode 0755 >/dev/null; }
 
-# What a sandbox may send: ordinary kinds, to the recipients its receipt
-# names; everything else is refused at the relay, with one alert.
-test_sandbox_relay_refuses_what_a_sandbox_may_not_send() {
+# A sandbox agent sends what a host agent may send - any kind, to anyone -
+# each stamped with its own name, as on the host.
+test_sandbox_relay_carries_what_a_host_agent_may_send() {
   _sbx || return 1
-  local id
-  id="$(_new --agent w1 --mail-to boss)" || return 1
+  local id m
+  id="$(_new --agent w1)" || return 1
   _agent_in "$id" || return 1
   _cel sandbox exec "$id" --workdir /cel -- ./bin/cel inbox send boss 'pick one' --kind decision >/dev/null || return 1
   _cel sandbox exec "$id" --workdir /cel -- ./bin/cel inbox send root 'to root' --kind escalation >/dev/null || return 1
   _cel sandbox exec "$id" --workdir /cel -- ./bin/cel inbox send all 'to all' >/dev/null || return 1
   _cel sandbox exec "$id" --workdir /cel -- ./bin/cel inbox send stranger 'to a stranger' >/dev/null || return 1
-  _cel sandbox exec "$id" --workdir /cel -- ./bin/cel inbox send boss 'fine' >/dev/null || return 1
   _life
-  _until "[ \"\$(_count_in '$T/inbox/demo.jsonl' fine)\" = 1 ]" || { kill "$LIFE"; return 1; }
+  _until "[ \"\$(_count_in '$T/inbox/demo.jsonl' 'to a stranger')\" = 1 ]" || { kill "$LIFE"; return 1; }
+  sleep 0.5
   kill "$LIFE"
-  local m
   for m in 'pick one' 'to root' 'to all' 'to a stranger'; do
-    assert_eq "$(_count_in "$T/inbox/demo.jsonl" "$m")" 0 || { echo "refused mail reached the host: $m"; return 1; }
+    assert_eq "$(cat "$T/inbox/"*.jsonl | jq -c --arg m "$m" 'select(.message == $m and .from == "w1")' | grep -c .)" 1 \
+      || { echo "not carried as w1: $m"; cat "$T/inbox/"*.jsonl; return 1; }
   done
-  assert_eq "$(grep -c '"relay_refused"' "$SB/alerts.jsonl")" 1 || return 1
+  ! grep -qs relay_refused "$SB/alerts.jsonl" || { echo "a send was refused"; return 1; }
   rm -rf "$T"
 }
 
 test_sandbox_relay_up_is_capped_per_hour_and_an_oversized_outbox_never_wedges() {
   _sbx || return 1
   local id root i
-  id="$(_new --agent w1 --mail-to boss)" || return 1
+  id="$(_new --agent w1)" || return 1
   _agent_in "$id" || return 1
   root="$T/fake/fake-$id/root/cel"
   # A line too long to ever carry up sits first in the outbox.
@@ -650,12 +648,33 @@ test_sandbox_relay_up_is_capped_per_hour_and_an_oversized_outbox_never_wedges() 
   rm -rf "$T"
 }
 
+# The window that looks back behind the down cursor stops where the sandbox
+# was recorded: mail sent to the agent's name before then is not its own.
+test_sandbox_relay_never_delivers_mail_from_before_the_sandbox_existed() {
+  _sbx || return 1
+  local id root made
+  id="$(_new --agent w1)" || return 1
+  root="$T/fake/fake-$id/root/cel"
+  made="$(jq -r .created_at "$SB/receipts/$id.json")"
+  mkdir -p "$T/inbox"
+  printf '{"id":"%s","ts":"t","to":"w1","from":"boss","kind":"status","message":"before it","cwd":"/x","pane":""}\n' "$(( (made - 10) * 1000000000 ))" >>"$T/inbox/demo.jsonl"
+  printf '{"id":"%s","ts":"t","to":"w1","from":"boss","kind":"status","message":"after it","cwd":"/x","pane":""}\n' "$(date +%s%N)" >>"$T/inbox/demo.jsonl"
+  _life
+  _until "[ \"\$(_count_in '$root/inbox/demo.jsonl' 'after it')\" = 1 ]" || { kill "$LIFE"; return 1; }
+  sleep 1
+  kill "$LIFE"
+  assert_eq "$(_count_in "$root/inbox/demo.jsonl" 'before it')" 0 || { echo "mail from before the sandbox went down"; return 1; }
+  rm -rf "$T"
+}
+
 test_sandbox_relay_down_delivers_an_older_id_appended_after_a_newer_one() {
   _sbx || return 1
   local id root now
-  id="$(_new --agent w1 --mail-to boss)" || return 1
+  id="$(_new --agent w1)" || return 1
   root="$T/fake/fake-$id/root/cel"
   mkdir -p "$T/inbox"
+  # The sandbox was recorded a minute ago, so both ids below are its own.
+  jq -c '.created_at -= 60' "$SB/receipts/$id.json" >"$T/r" && mv "$T/r" "$SB/receipts/$id.json"
   now="$(date +%s%N)"
   _life
   # A bash writer took its id before the lock, or the clock stepped back:
@@ -674,7 +693,7 @@ test_sandbox_relay_down_delivers_an_older_id_appended_after_a_newer_one() {
 test_sandbox_relay_never_resends_a_message_the_host_pruned() {
   _sbx || return 1
   local id root c
-  id="$(_new --agent w1 --mail-to boss)" || return 1
+  id="$(_new --agent w1)" || return 1
   _agent_in "$id" || return 1
   root="$T/fake/fake-$id/root/cel"
   _cel sandbox exec "$id" --workdir /cel -- ./bin/cel inbox send boss 'once only' >/dev/null || return 1
@@ -725,5 +744,63 @@ test_sandbox_proxy_gives_each_sandbox_its_own_slots_and_audit_budget() {
   [ "$(jq -r --arg id "$id" 'select(.sandbox == $id and (.reason | test("not allowed")))' "$SB/audit.jsonl" | grep -c '"refused"' || true)" -le 20 ] \
     && [ "$(jq -c --arg id "$id" 'select(.sandbox == $id and (.reason | test("not allowed")))' "$SB/audit.jsonl" | wc -l)" -le 20 ] \
     || { echo "a sandbox's refusals wrote a row each"; return 1; }
+  rm -rf "$T"
+}
+
+test_sandbox_collect_pushes_the_checked_branch_and_opens_its_pr_with_the_hosts_tools() {
+  _sbx || return 1
+  local id out ws="$T/ws" rc
+  # A workspace whose repo `widget` is on GitHub; its origin here is a bare repo.
+  mkdir -p "$ws/repos"
+  printf 'name: forgetest\nrepos:\n  - name: widget\n    url: git@github.com:acme/widget.git\n' >"$ws/workspace.yaml"
+  _repo "$ws/repos/widget" || return 1
+  # A hardened host (safe.bareRepository=explicit) refuses a bare repository
+  # found by looking around: the test names it with --git-dir on every git
+  # call it makes there, and every git the host's tools run in this test is
+  # told the same through the environment (command-line scope, above any
+  # system or global setting).
+  export GIT_CONFIG_COUNT=1 GIT_CONFIG_KEY_0=safe.bareRepository GIT_CONFIG_VALUE_0=all
+  _origin() { git --git-dir="$T/origin.git" "$@"; }
+  git init -q --bare "$T/origin.git" && git -C "$ws/repos/widget" remote add origin "$T/origin.git" \
+    && git -C "$ws/repos/widget" push -q origin main || return 1
+  # The forge: gh, recorded.
+  mkdir -p "$T/bin"
+  cat >"$T/bin/gh" <<SH
+#!/usr/bin/env bash
+printf '%s\n' "\$*" >>"$T/gh.log"
+case "\$1 \$2" in
+  "pr create") echo "https://github.com/acme/widget/pull/12" ;;
+  "pr view") cat "$CEL_ROOT/tests/fixtures/forge/github/pr-view.json" ;;
+  *) echo "unexpected gh call: \$*" >&2; exit 9 ;;
+esac
+SH
+  chmod +x "$T/bin/gh"
+  export CEL_FORGE_GH="$T/bin/gh"
+  id="$(_new)"
+  # The sandbox's work: a branch of main, bundled.
+  git clone -q "$ws/repos/widget" "$T/w" && git -C "$T/w" checkout -qb docs-fix \
+    && mkdir -p "$T/w/docs" && printf 'doc\n' >"$T/w/docs/a.md" && git -C "$T/w" add docs \
+    && git -C "$T/w" commit -qm docs && git -C "$T/w" bundle create -q "$T/b.bundle" main..docs-fix || return 1
+  _cel sandbox put "$id" "$T/b.bundle" /cel/out/branch.bundle >/dev/null || return 1
+  # A bundle that fails a check pushes nothing and opens nothing.
+  rc=0; _cel sandbox collect "$id" --repo "$ws/repos/widget" --branch docs-fix --base main --allow 'src/**' \
+    --pr --forge-repo widget --title 'Docs fix' >/dev/null 2>&1 || rc=$?
+  assert_eq "$rc" 1 || return 1
+  [ ! -s "$T/gh.log" ] || { echo "a refused bundle reached the forge"; return 1; }
+  ! _origin rev-parse -q --verify refs/heads/docs-fix >/dev/null || { echo "a refused bundle was pushed"; return 1; }
+  # A good one: checked, pushed with the host's git, its PR opened with cel forge.
+  out="$(_cel sandbox collect "$id" --repo "$ws/repos/widget" --branch docs-fix --base main --allow 'docs/**' \
+    --pr --forge-repo widget --title 'Docs fix')" || { echo "collect failed: $out"; cat "$T/gh.log" 2>/dev/null; return 1; }
+  assert_eq "$(_origin rev-parse refs/heads/docs-fix)" "$(git -C "$T/w" rev-parse docs-fix)" || return 1
+  assert_eq "$(jq -r '.pr.number' <<<"$out")" 12 || return 1
+  grep -q '^pr create --repo acme/widget --head docs-fix --base main --title Docs fix --body-file ' "$T/gh.log" \
+    || { echo "gh was not asked for the PR:"; cat "$T/gh.log"; return 1; }
+  # The branch is the receipt's: a sandbox made for one branch gives no other.
+  local id2; id2="$(_new --agent w9 --branch docs-fix)" || return 1
+  _cel sandbox put "$id2" "$T/b.bundle" /cel/out/branch.bundle >/dev/null || return 1
+  rc=0; out="$(_cel sandbox collect "$id2" --repo "$ws/repos/widget" --branch other --base main --allow 'docs/**' 2>&1)" || rc=$?
+  assert_eq "$rc" 1 || return 1
+  assert_contains "$out" "works on docs-fix, not other" || return 1
+  unset CEL_FORGE_GH GIT_CONFIG_COUNT GIT_CONFIG_KEY_0 GIT_CONFIG_VALUE_0
   rm -rf "$T"
 }

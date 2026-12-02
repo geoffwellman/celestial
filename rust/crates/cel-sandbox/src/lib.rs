@@ -24,6 +24,7 @@ pub mod provider;
 pub mod reaper;
 pub mod receipt;
 pub mod relay;
+pub mod tty;
 pub mod util;
 
 pub use error::{Error, Result};

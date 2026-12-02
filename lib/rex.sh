@@ -173,7 +173,8 @@ cel_agent_list() {
 _rex_preflight() { # name runtime; checked before anything is created
   local file; file="$(_rex_file "$1")"
   command -v "${CEL_REX_BIN:-rex}" >/dev/null || die 'cel run: rex is not on PATH'
-  command -v "$(agent_get "$2" bin)" >/dev/null || die "cel run: executable for $2 is unavailable"
+  # An agent in a sandbox runs its runtime there, not here (_REX_EXEC).
+  [ -n "${_REX_SANDBOX:-}" ] || command -v "$(agent_get "$2" bin)" >/dev/null || die "cel run: executable for $2 is unavailable"
   if [ -f "$file" ]; then _rex_receipt_valid "$file" || die "cel run: unreadable Rex receipt for $1; refusing to replace it"; fi
   if [ -f "$file" ] && _rex_live "$file"; then die "cel run: $1 already runs in Rex"; fi
   [ ! -e "$file.pending" ] && [ ! -e "$file.pid" ] || die "cel run: previous Rex launch for $1 is unresolved; inspect rex ls before retrying ($file.pending)"
@@ -396,12 +397,16 @@ _rex_agent_scope() { # <agent name>
 
 # Callers name the product agent whose session a reviewer or member joins in
 # _REX_HOST (and a member's feature in _REX_TEAM); without one the agent opens
-# a session of its own.
+# a session of its own. An agent in a sandbox (cel run --sandbox) names its
+# sandbox in _REX_SANDBOX: its terminal runs `cel sandbox attach <id>`, the
+# agent's runtime being inside, so no runtime line and no native session here.
 _rex_launch() { # name runtime cwd label envprefix args...
   local name="$1" rt="$2" cwd="$3" label="$4" prefix="$5"; shift 5
-  local _REX_NATIVE native
-  _rex_launch_native "$rt" "$cwd" "$@"
-  native="$_REX_NATIVE"
+  local _REX_NATIVE native="" sandbox="${_REX_SANDBOX:-}"
+  if [ -z "$sandbox" ]; then
+    _rex_launch_native "$rt" "$cwd" "$@"
+    native="$_REX_NATIVE"
+  fi
   local d file script resp session block pid start bin window="" host="${_REX_HOST:-}" host_session=""
   local -a _REX_SCOPE=()
   d="$(_rex_state)"; mkdir -p "$d"; chmod 700 "$d"
@@ -412,7 +417,7 @@ _rex_launch() { # name runtime cwd label envprefix args...
   local _REX_LAUNCH_FD="$lock"
   _rex_preflight "$name" "$rt"
   rm -f "$file"
-  bin="$(command -v "$(agent_get "$rt" bin)")"
+  [ -n "$sandbox" ] || bin="$(command -v "$(agent_get "$rt" bin)")"
   script="$(mktemp "$d/.launch.XXXXXX")"; chmod 700 "$script"
   # No secret values in the roster or Rex command arguments. The private
   # one-shot script deletes itself once the terminal has opened it; one the
@@ -424,7 +429,11 @@ _rex_launch() { # name runtime cwd label envprefix args...
     printf 'for ((i=0;i<100;i++)); do [ -f %q ] && break; sleep 0.1; done\n' "$file"
     printf '[ -f %q ] || exit 1\n' "$file"
     _rex_launch_env "$name" "$cwd"
-    _rex_launch_line "$rt" "$prefix" "$bin" run "$@"; printf '\n'
+    if [ -n "$sandbox" ]; then
+      printf 'exec %q sandbox attach %q\n' "$CEL_ROOT/bin/cel" "$sandbox"
+    else
+      _rex_launch_line "$rt" "$prefix" "$bin" run "$@"; printf '\n'
+    fi
   } > "$script"
   printf '%s\n' "$script" > "$file.pending"; chmod 600 "$file.pending"
   _rex_agent_scope "$name"
@@ -476,11 +485,12 @@ _rex_launch() { # name runtime cwd label envprefix args...
   jq -n --arg name "$name" --arg rt "$rt" --arg cwd "$cwd" --arg session "$session" --arg block "$block" \
     --argjson pid "$pid" --arg start "$start" --arg role "${env_role:-${role:-core}}" --arg workspace "${wsdir:-$cwd}" \
     --arg repo "${repo:-}" --arg pr "${pr:-}" --arg native "$native" --argjson relaunch "${_REX_RELAUNCH:-null}" \
-    --arg window "$window" --arg host "$host" --arg team "${_REX_TEAM:-}" \
+    --arg window "$window" --arg host "$host" --arg team "${_REX_TEAM:-}" --arg sandbox "$sandbox" \
     '{name:$name,agent:$rt,cwd:$cwd,role:$role,workspace:$workspace,repo:$repo,pr:$pr,pane_id:("rex/"+$session+"/"+$block),backend:"rex",rex_session:$session,rex_block:$block,pid:$pid,pid_start:$start,agent_status:"working"}
       | if $host != "" then .rex_scope="window" | .rex_host=$host else .rex_scope="session" end
       | if $window != "" then .rex_window=$window else . end
       | if $team != "" then .team=$team else . end
+      | if $sandbox != "" then .sandbox=$sandbox else . end
       | if $native != "" then .agent_session={value:$native} else . end
       | if $relaunch != null then .relaunch=$relaunch else . end' > "$tmp"
   mv "$tmp" "$file"; rm -f "$file.pid" "$file.pending"

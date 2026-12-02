@@ -23,6 +23,10 @@ pub struct Spec {
     /// The environment every process in the sandbox starts with (an agent's
     /// identity and inbox folders; see relay::sandbox_env).
     pub env: Vec<(String, String)>,
+    /// A host folder holding the model proxy's socket, mounted read-only at
+    /// `/cel/run`: the sandbox's one way to the model proxy (docs/sandboxes.md
+    /// "Model access"). None for a sandbox without a model token.
+    pub proxy_dir: Option<std::path::PathBuf>,
 }
 
 /// A provider's view of one sandbox.
@@ -71,6 +75,10 @@ pub trait Provider {
         timeout: Duration,
     ) -> Result<ExecOut>;
     async fn put(&self, pid: &str, path: &str, data: &[u8], mode: u32) -> Result<()>;
+    /// Runs argv on a terminal in the sandbox, wired to this process's own
+    /// stdin and stdout (raw while it is a terminal, resized as it is), and
+    /// returns its exit code. Needs `capabilities().attach`.
+    async fn attach(&self, pid: &str, argv: &[String], workdir: &str) -> Result<i64>;
     /// Refuses a file larger than `max` bytes before reading it.
     async fn get(&self, pid: &str, path: &str, max: u64) -> Result<Vec<u8>>;
     async fn stop(&self, pid: &str) -> Result<()>;
@@ -158,6 +166,10 @@ impl Any {
     }
     pub async fn put(&self, pid: &str, path: &str, data: &[u8], mode: u32) -> Result<()> {
         each!(self, p => within(p.name(), "put", deadline(), p.put(pid, path, data, mode)).await)
+    }
+    /// Interactive: no deadline beyond the connection's own.
+    pub async fn attach(&self, pid: &str, argv: &[String], workdir: &str) -> Result<i64> {
+        each!(self, p => p.attach(pid, argv, workdir).await.map_err(|e| Error(format!("{} attach: {e}", p.name()))))
     }
     pub async fn get(&self, pid: &str, path: &str, max: u64) -> Result<Vec<u8>> {
         each!(self, p => within(p.name(), "get", deadline(), p.get(pid, path, max)).await)

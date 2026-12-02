@@ -1614,6 +1614,190 @@ _run_core() { # <profile> <model-opt> <thinking-opt> <dry-run> <restart> <fresh>
 # refusal stops the relaunch rather than killing a turn. A lane remembers its
 # own profile and model beside its role file, so they are left to that memory.
 # Reads the caller's (cmd_run / _run_core) resolved locals; prints a JSON array.
+# --- an agent in a sandbox (cel run --sandbox) -------------------------------
+# docs/sandboxes.md "Agents". The sandbox is the agent's for as long as its
+# receipt is live: reconnecting - a Rex restart, a dropped client, the same
+# line run again - finds it by owner (the agent's name), workspace and inbox
+# name, resumes it if it was stopped, and never makes a second. A new one gets
+# cel-agent as $CEL_ROOT/bin/cel (`create --agent` puts it in and checks its
+# sha256 against the host's current copy), a git bundle of the checkout at
+# /cel/work on its branch, its capped model token in state/model.env (0600),
+# and state/launch.sh, which opens the tunnel to the model proxy (socat, from
+# 127.0.0.1:8318 to the proxy's socket at /cel/run) and execs the runtime
+# with the agent's arguments - each one naming a host file or folder carries
+# it in, as a host launch would use it, unless it would carry the host's keys.
+# The runtime runs in the sandbox's tmux session `agent`; the Rex window is
+# `cel sandbox attach <id>`.
+_run_sandbox_fail() { c_err "$*" >&2; exit 1; }
+
+_run_sandbox_start() { # <id> - the runtime, in tmux session `agent`
+  "$CEL_ROOT/bin/cel" sandbox exec "$1" --workdir /cel -- \
+    sh -c 'exec tmux new-session -d -s agent -x 220 -y 50 bash "$CEL_ROOT/state/launch.sh"' >/dev/null \
+    || _run_sandbox_fail "cel run --sandbox: the agent did not start in sandbox $1 (tmux)"
+}
+
+# KEYS STAY ON THE HOST: a sandbox is scaling compute, and its agent is
+# treated like one on the host - except that no machine away from the host
+# holds any of its keys. The places they live, one real path a line: the
+# gateway key and Celestial's state (cel state folders, forge tokens), SSH
+# and git credentials, the agent runtimes' logins (claude, pi, codex), cloud
+# and registry logins (aws, gcloud, docker, 1Password, kube) and package
+# registry tokens (npm, PyPI). A workspace's env.local is one by its name.
+_run_sandbox_secret_roots() {
+  local c="${XDG_CONFIG_HOME:-$HOME/.config}" s
+  for s in "$HOME/.ssh" "$HOME/.git-credentials" "$HOME/.netrc" \
+    "$c/cel" "${XDG_DATA_HOME:-$HOME/.local/share}/cel" "${XDG_STATE_HOME:-$HOME/.local/state}/cel" \
+    ${CEL_GATEWAY_STATE:+"$CEL_GATEWAY_STATE"} \
+    "$HOME/.claude/.credentials.json" "$HOME/.claude/credentials.json" "$HOME/.pi/agent" "$HOME/.codex/auth.json" \
+    "$HOME/.aws" "$HOME/.docker/config.json" "$HOME/.kube/config" "$HOME/.npmrc" "$HOME/.pypirc" \
+    "$c/gh" "$c/gcloud" "$c/op" "$HOME/.config/gh" "$HOME/.config/gcloud" "$HOME/.config/op"; do
+    realpath -m -- "$s"
+  done
+}
+
+_run_sandbox_secret() { # <real path> - is it one of those places, or inside one?
+  local p="$1" s
+  [ "${p##*/}" != env.local ] || return 0
+  [ -n "${_SBX_KEY_ROOTS+x}" ] || mapfile -t _SBX_KEY_ROOTS < <(_run_sandbox_secret_roots)
+  for s in "${_SBX_KEY_ROOTS[@]}"; do
+    if [ "$p" = "$s" ] || [[ "$p" == "$s"/* ]]; then return 0; fi
+  done
+  return 1
+}
+
+# Each argument naming a host file or folder goes in with the launch (the
+# role file, Celestial's own configs, the workspace's skills, the runtime's
+# settings) - unless it would carry a key, which refuses the whole launch.
+# A folder is refused when a key lives inside it or anything in it leads to
+# one (its links are followed, as the copy follows them).
+_run_sandbox_arg_file() { # <arg> -> the host file or folder to copy, or nothing; exit on a refused one
+  local a="$1" f="" real s
+  case "$a" in
+    /*) f="$a" ;;
+    --*=/*) f="${a#*=}" ;;
+  esac
+  [ -n "$f" ] && [ -e "$f" ] || return 0
+  real="$(realpath -e -- "$f")"
+  _run_sandbox_secret "$real" \
+    && _run_sandbox_fail "cel run --sandbox: the agent's arguments name $f, which holds the host's keys; keys stay on the host - nothing was made"
+  if [ -d "$real" ]; then
+    while IFS= read -r s; do
+      [[ "$s" != "$real"/* ]] \
+        || _run_sandbox_fail "cel run --sandbox: the agent's arguments name $f, and the host's keys are inside it ($s); keys stay on the host - nothing was made"
+    done < <(_run_sandbox_secret_roots)
+    # Every path in it, resolved as the copy will follow it (one realpath).
+    while IFS= read -r -d '' s; do
+      ! _run_sandbox_secret "$s" \
+        || _run_sandbox_fail "cel run --sandbox: the agent's arguments name $f, and something in it leads to $s, the host's keys; keys stay on the host - nothing was made"
+    done < <(find -L "$real" -print0 2>/dev/null | xargs -0r realpath -mz --)
+  fi
+  printf '%s' "$f"
+}
+
+_run_sandbox_up() ( # provider name ws inbox-me cwd runtime env-role models tokens requests ttl args... -> the sandbox id
+  local provider="$1" name="$2" ws="$3" me="$4" cwd="$5" rt="$6" env_role="$7" models="$8" tokens="$9" requests="${10}" ttl="${11}"
+  shift 11
+  local cel="$CEL_ROOT/bin/cel" id state out tok bin tmp branch sha i a f n want have
+  # Refused before anything is made.
+  for a in "$@"; do _run_sandbox_arg_file "$a" >/dev/null; done
+  id="$("$cel" sandbox list --owner "$name" | jq -r --arg p "$provider" --arg w "$ws" --arg a "$me" \
+    '[.[] | select(.provider == $p and .purpose == "agent" and .workspace == $w and .agent == $a
+       and (.state == "running" or .state == "stopped"))] | sort_by(.created_at) | last | .id // empty')" \
+    || _run_sandbox_fail "cel run --sandbox: cannot list $name's sandboxes"
+  if [ -n "$id" ]; then
+    state="$("$cel" sandbox status "$id" | jq -r .state)" || _run_sandbox_fail "cel run --sandbox: cannot read sandbox $id"
+    if [ "$state" = stopped ]; then
+      "$cel" sandbox resume "$id" >/dev/null || _run_sandbox_fail "cel run --sandbox: sandbox $id is stopped and did not resume"
+    fi
+    # Its cel-agent is the host's current one, or is put in again and checked.
+    want="$(sha256sum "$XDG_DATA_HOME/cel/bin/current/cel-agent" 2>/dev/null | cut -d' ' -f1)"
+    have="$("$cel" sandbox exec "$id" --workdir /cel -- sha256sum bin/cel 2>/dev/null | jq -r '.stdout' | cut -d' ' -f1)"
+    if [ -n "$want" ] && [ "$have" != "$want" ]; then
+      "$cel" sandbox put "$id" "$XDG_DATA_HOME/cel/bin/current/cel-agent" /cel/bin/cel --mode 0755 >/dev/null \
+        || _run_sandbox_fail "cel run --sandbox: the current cel-agent could not be put into $id"
+      have="$("$cel" sandbox exec "$id" --workdir /cel -- sha256sum bin/cel | jq -r '.stdout' | cut -d' ' -f1)"
+      [ "$have" = "$want" ] || _run_sandbox_fail "cel run --sandbox: cel-agent in $id does not match the host's after it was put in again"
+      "$cel" sandbox exec "$id" --workdir /cel -- ./bin/cel version --json >/dev/null \
+        || _run_sandbox_fail "cel run --sandbox: the current cel-agent does not answer in $id"
+      c_ok "cel-agent in $id brought up to the host's ($want)" >&2
+    fi
+    # The agent is still in its tmux session unless the sandbox restarted.
+    "$cel" sandbox exec "$id" --workdir /cel -- tmux has-session -t agent >/dev/null 2>&1 || _run_sandbox_start "$id"
+    printf '%s' "$id"
+    exit 0
+  fi
+  bin="$(agent_get "$rt" bin)"
+  branch="$(git -C "$cwd" symbolic-ref -q --short HEAD 2>/dev/null || true)"
+  out="$("$cel" sandbox create --provider "$provider" --owner "$name" --workspace "$ws" --agent "$me" --purpose agent \
+    --ttl "$ttl" --models "$models" --max-requests "$requests" --max-tokens "$tokens" \
+    ${branch:+--branch "$branch"})" \
+    || _run_sandbox_fail "cel run --sandbox: no sandbox was made on $provider"
+  id="$(jq -r .id <<<"$out")"; tok="$(jq -r .token <<<"$out")"
+  # Anything that fails from here leaves a sandbox no agent runs in: it goes.
+  _gone() { "$cel" sandbox destroy "$id" >/dev/null 2>&1; _run_sandbox_fail "$@ (sandbox $id destroyed)"; }
+  "$cel" sandbox exec "$id" --workdir /cel -- sh -c 'command -v "$1"' sh "$bin" >/dev/null 2>&1 \
+    || _gone "cel run --sandbox: $provider's sandbox has no $bin for runtime $rt"
+  tmp="$(mktemp -d)"
+  trap 'rm -rf "$tmp"' EXIT
+  # The checkout, as a git bundle of its branch.
+  if git -C "$cwd" rev-parse --is-inside-work-tree >/dev/null 2>&1; then
+    sha="$(git -C "$cwd" rev-parse HEAD)" || _gone "cel run --sandbox: $cwd has no commit to bundle"
+    git -C "$cwd" bundle create -q "$tmp/checkout.bundle" HEAD ${branch:+"$branch"} \
+      || _gone "cel run --sandbox: git bundle of $cwd failed"
+    "$cel" sandbox put "$id" "$tmp/checkout.bundle" /cel/in/checkout.bundle >/dev/null \
+      || _gone "cel run --sandbox: the checkout could not be put in"
+    "$cel" sandbox exec "$id" --workdir /cel -- sh -c \
+      'git clone -q in/checkout.bundle work && cd work && if [ -n "$1" ]; then git checkout -q -B "$1" "$2"; else git checkout -q --detach "$2"; fi' \
+      sh "$branch" "$sha" >/dev/null || _gone "cel run --sandbox: the checkout did not clone in the sandbox"
+  else
+    "$cel" sandbox exec "$id" --workdir /cel -- mkdir -p work >/dev/null || _gone "cel run --sandbox: no work folder"
+  fi
+  # The capped token, for the runtime alone.
+  ( umask 077
+    printf 'ANTHROPIC_BASE_URL=http://127.0.0.1:8318\nANTHROPIC_AUTH_TOKEN=%s\nOPENAI_BASE_URL=http://127.0.0.1:8318/v1\nOPENAI_API_KEY=%s\n' \
+      "$tok" "$tok" >"$tmp/model.env" )
+  "$cel" sandbox put "$id" "$tmp/model.env" /cel/state/model.env --mode 0600 >/dev/null \
+    || _gone "cel run --sandbox: the model token could not be put in"
+  # The launch script: the tunnel, then the runtime and its arguments.
+  {
+    printf '#!/bin/bash\n# cel run --sandbox: the tunnel to the model proxy, then the runtime.\n'
+    printf 'set -a; . "$CEL_ROOT/state/model.env"; set +a\n'
+    printf 'if [ -S "$CEL_ROOT/run/proxy.sock" ] && command -v socat >/dev/null 2>&1; then\n'
+    printf '  socat TCP-LISTEN:8318,bind=127.0.0.1,fork,reuseaddr "UNIX-CONNECT:$CEL_ROOT/run/proxy.sock" >/dev/null 2>&1 &\nfi\n'
+    printf 'export CEL_ROLE=%q CEL_AGENT_NAME=%q\n' "$env_role" "$name"
+    printf 'cd "$CEL_ROOT/work"\nexec %q' "$bin"
+    i=0
+    for a in "$@"; do
+      f="$(_run_sandbox_arg_file "$a")"
+      if [ -n "$f" ]; then
+        n="${f%/}"; n="$i-${n##*/}"
+        if [ -d "$f" ]; then
+          # A folder goes in as one tar, its links followed, unpacked in place.
+          tar -C "$f" -chf "$tmp/$n.tar" . 2>/dev/null || _gone "cel run --sandbox: $f could not be packed"
+          "$cel" sandbox put "$id" "$tmp/$n.tar" "/cel/state/args/$n.tar" >/dev/null \
+            && "$cel" sandbox exec "$id" --workdir /cel -- sh -c \
+              'mkdir -p "state/args/$1" && tar -xf "state/args/$1.tar" -C "state/args/$1" && rm -f "state/args/$1.tar"' \
+              sh "$n" >/dev/null || _gone "cel run --sandbox: $f could not be put in"
+        else
+          "$cel" sandbox put "$id" "$f" "/cel/state/args/$n" >/dev/null \
+            || _gone "cel run --sandbox: $f could not be put in"
+        fi
+        printf '  cel run --sandbox: copied %s into sandbox %s\n' "$f" "$id" >&2
+        if [ "$f" = "$a" ]; then printf ' "$CEL_ROOT"/state/args/%q' "$n"
+        else printf ' %q"$CEL_ROOT"/state/args/%q' "${a%%=*}=" "$n"; fi
+      else
+        printf ' %q' "$a"
+      fi
+      i=$((i + 1))
+    done
+    printf '\n'
+  } >"$tmp/launch.sh"
+  "$cel" sandbox put "$id" "$tmp/launch.sh" /cel/state/launch.sh --mode 0755 >/dev/null \
+    || _gone "cel run --sandbox: the launch script could not be put in"
+  _run_sandbox_start "$id"
+  printf '%s' "$id"
+)
+
 _run_rex_relaunch() {
   local -a line=(run)
   case "$role" in
@@ -1630,6 +1814,8 @@ _run_rex_relaunch() {
     [ -z "${model_opt:-}" ] || line+=(--model "$model_opt")
   fi
   [ -z "${thinking_opt:-}" ] || line+=(--thinking "$thinking_opt")
+  [ -z "${sandbox:-}" ] || line+=(--sandbox "$sandbox" --sandbox-models "$sandbox_models" \
+    --sandbox-max-tokens "$sandbox_tokens" --sandbox-max-requests "$sandbox_requests" --sandbox-ttl "$sandbox_ttl")
   # Not `jq --args`: jq still parses a `--model` after it as its own option.
   printf '%s\0' "${line[@]}" | jq -Rsc 'split("\u0000") | .[:-1]'
 }
@@ -2859,6 +3045,7 @@ _run_lane_remember_current_model() { # cwd name runtime model pid dry
 _cmd_run() { # shared role/runtime resolution; cmd_run holds admission for actual starts
   local role="" repo="" product="" workspace="" branch="" pr="" dry_run=0 force=0
   local restart=0 fresh=0 pane_opt="" solo_forced=0 lane=""
+  local sandbox="" sandbox_models="" sandbox_tokens=2000000 sandbox_requests=1000 sandbox_ttl=1440
   local profile="" model_opt="" thinking_opt="" remember_model_pid="" handoff=""
   local CEL_OPENCODE_CONFIG_FILE="" CEL_OPENCODE_AGENT=""
   local session_backend="${CEL_SESSION_BACKEND:-}" backend_opt=""
@@ -2907,6 +3094,11 @@ _cmd_run() { # shared role/runtime resolution; cmd_run holds admission for actua
       --team)    team="$2"; shift 2 ;;
       --member)  member="$2"; shift 2 ;;
       --handoff) handoff="$2"; shift 2 ;;
+      --sandbox) sandbox="$2"; shift 2 ;;
+      --sandbox-models) sandbox_models="$2"; shift 2 ;;
+      --sandbox-max-tokens) sandbox_tokens="$2"; shift 2 ;;
+      --sandbox-max-requests) sandbox_requests="$2"; shift 2 ;;
+      --sandbox-ttl) sandbox_ttl="$2"; shift 2 ;;
       --focus)   [ "$review_kind" != qa ] || die "cel run reviewer: --focus and --qa name two different agents (an extra reviewer, a QA agent) - start each with its own call"
                  review_focus="$2"; review_kind=review; shift 2 ;;
       --qa)      [ "$review_kind" != review ] || die "cel run reviewer: --focus and --qa name two different agents (an extra reviewer, a QA agent) - start each with its own call"
@@ -2929,6 +3121,26 @@ _cmd_run() { # shared role/runtime resolution; cmd_run holds admission for actua
   fi
   session_backend="${backend_opt:-${session_backend:-herdr}}"
   case "$session_backend" in herdr|rex) ;; *) die 'cel run: --session-backend wants herdr or rex' ;; esac
+  # AN AGENT IN A SANDBOX (docs/sandboxes.md "Agents"): a product or root
+  # agent whose runtime runs in a sandbox, watched through a Rex window. Its
+  # conversation lives in the sandbox's tmux session, so it never resumes a
+  # native session here; reconnecting reuses the sandbox.
+  if [ -n "$sandbox" ]; then
+    case "$role" in root|orchestrator) ;; *) die "cel run --sandbox: only a product's agent or root runs in a sandbox" ;; esac
+    [ -z "$pane_opt$handoff$remember_model_pid" ] && [ "$restart" = 0 ] \
+      || die 'cel run --sandbox: --restart, --pane and --handoff are for agents on this host; to start the agent in its sandbox again, stop its Rex window and run the same line'
+    [ -z "$backend_opt" ] || [ "$backend_opt" = rex ] || die 'cel run --sandbox: an agent in a sandbox is watched through Rex (--session-backend rex)'
+    [ -n "$sandbox_models" ] \
+      || die 'cel run --sandbox: name the models its capped token may use (--sandbox-models a,b): the proxy refuses every other'
+    [[ "${sandbox_models//,/}" =~ [^[:space:]] ]] || die 'cel run --sandbox: --sandbox-models names no model'
+    local _sv
+    for _sv in "--sandbox-max-tokens=$sandbox_tokens" "--sandbox-max-requests=$sandbox_requests" "--sandbox-ttl=$sandbox_ttl"; do
+      [[ "${_sv#*=}" =~ ^[1-9][0-9]*$ ]] || die "cel run --sandbox: ${_sv%%=*} wants a whole number above 0, not '${_sv#*=}'"
+    done
+    session_backend=rex backend_opt=rex fresh=1
+  elif [ -n "$sandbox_models" ]; then
+    die 'cel run: --sandbox-models goes with --sandbox <provider>'
+  fi
 
   # Core resolves NO workspace - see _run_core. It has to return before the
   # resolution below, which would otherwise die for want of one.
@@ -3638,6 +3850,12 @@ $(_run_reviewer_focus_brief "$repo" "$pr" "$review_focus")"
     esac
     if [ "$dry_run" = 1 ]; then
       [ -z "$_REX_HOST" ] || host_session="$(_rex_host_session "$_REX_HOST" "$wsdir")" || host_session=""
+      if [ -n "$sandbox" ]; then
+        printf 'the %s sandbox of %s (made if it has none: cel sandbox create --provider %s --owner %s --workspace %s --agent %s --models %s ...), %s started in its tmux session\n' \
+          "$sandbox" "$agent_name" "$sandbox" "$agent_name" "$(ws_name "$wsdir")" "$inbox_me" "$sandbox_models" "$runtime"
+        printf 'rex new %s --cwd %s --shell=none -- cel sandbox attach <id>\n' "$agent_name" "$cwd"
+        return 0
+      fi
       # The exact line the private script runs, secret words masked.
       local dry_line; dry_line="$(_rex_launch_line "$runtime" "$dry_envprefix" "$runtime" run)"
       if [ -n "$host_session" ]; then
@@ -3648,6 +3866,16 @@ $(_run_reviewer_focus_brief "$repo" "$pr" "$review_focus")"
         printf 'rex new %s --cwd %s --shell=none -- <private launch script: %s%s>\n' "$agent_name" "$cwd" "$dry_line" "$(_run_dry_agent_args)"
       fi
       return 0
+    fi
+    # Set before the preflight: the runtime is the sandbox's, not this host's.
+    local _REX_SANDBOX="${sandbox:+pending}"
+    if [ -n "$sandbox" ]; then
+      _rex_preflight "$agent_name" "$runtime"
+      _REX_SANDBOX="$(_run_sandbox_up "$sandbox" "$agent_name" "$(ws_name "$wsdir")" "$inbox_me" "$cwd" \
+        "$runtime" "$env_role" "$sandbox_models" "$sandbox_tokens" "$sandbox_requests" "$sandbox_ttl" \
+        "${AGENT_ARGS[@]}")" \
+        || return 1
+      printf 'Sandbox: %s (%s)\n' "$_REX_SANDBOX" "$sandbox"
     fi
     _rex_preflight "$agent_name" "$runtime"
     mkdir -p "$cwd"

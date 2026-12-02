@@ -13,10 +13,10 @@ use crate::{bail, bundle, ledger, paths, reaper, util, Error, Result};
 const USAGE: &str = "usage: cel sandbox <op> ...
   create   --provider P --owner O [--workspace W] [--purpose job|agent] [--ttl MIN] [--idle MIN]
            [--max-usd N] [--image I] [--models a,b --max-requests N --max-tokens N [--token-ttl MIN]]
-           [--agent NAME [--mail-to a,b]]   (an agent sandbox whose mail the lifecycle unit relays; needs
-           --workspace; --mail-to names whom it may send to: its product's orchestrator, its team)
+           [--agent NAME]   (an agent sandbox whose mail the lifecycle unit relays; needs --workspace)
   resolve  <id>                 status <id>            list [--owner O] [--all]
   exec     <id> [--timeout S] [--workdir /cel] -- <argv...>
+  attach   <id> [--workdir /cel] [-- <argv...>]   (a terminal; default: the agent's tmux session)
   put      <id> <local-file> <sandbox-path> [--mode 0644]
   get      <id> <sandbox-path> <local-file>
   stop|resume|destroy|cost <id>
@@ -24,6 +24,7 @@ const USAGE: &str = "usage: cel sandbox <op> ...
            [--owner O] [--workspace W] [--timeout S] [--ttl MIN] [--max-usd N] [--image I]
   collect  <id> --repo PATH --branch B --base REF --allow GLOB... [--allow-mode symlink|gitlink|exec]...
            [--max-bytes N] [--path P]
+           [--pr --forge-repo NAME --title T [--body-file F] [--workspace W] [--remote origin] [--pr-base B]]
   reap     --once [--owner O]";
 
 /// Parsed `--flag value` pairs (repeatable) and positionals; `--` ends flags.
@@ -34,7 +35,7 @@ struct Args {
 }
 
 /// Flags that take no value.
-const SWITCHES: &[&str] = &["--once", "--all"];
+const SWITCHES: &[&str] = &["--once", "--all", "--pr"];
 
 fn parse(args: &[String]) -> Result<Args> {
     let mut a = Args {
@@ -129,6 +130,9 @@ pub fn main(args: &[String]) -> i32 {
         }
     };
     let res = rt.block_on(async {
+        if op == "attach" {
+            return attach(&a).await;
+        }
         match op.as_str() {
             "create" => create(&a).await,
             "resolve" => resolve(&a).await,
@@ -144,11 +148,14 @@ pub fn main(args: &[String]) -> i32 {
             "dispatch" => dispatch(&a).await,
             "collect" => collect(&a).await,
             "reap" => reap(&a).await,
-            "attach" => Err(Error::new("attach arrives with `cel run --sandbox` (R3b)")),
             _ => Err(Error(format!("unknown op {op:?}\n{USAGE}"))),
         }
     });
+    // A terminal's stdin reader may still be blocked in its own thread.
+    rt.shutdown_background();
     match res {
+        // `attach` has said everything on the terminal it gave.
+        Ok((Value::Null, code)) => code,
         Ok((v, code)) => {
             println!("{v}");
             code
@@ -218,7 +225,7 @@ struct NewBox {
     image: Option<String>,
     token: Option<String>,
     agent: Option<String>,
-    mail_to: Vec<String>,
+    branch: Option<String>,
 }
 
 fn new_box(a: &Args, purpose: &str, owner: &str) -> Result<NewBox> {
@@ -265,22 +272,6 @@ fn new_box(a: &Args, purpose: &str, owner: &str) -> Result<NewBox> {
             Some(n)
         }
     };
-    let mut mail_to = Vec::new();
-    for m in a
-        .one("mail-to")
-        .unwrap_or("")
-        .split(',')
-        .filter(|m| !m.trim().is_empty())
-    {
-        let n = cel_inbox::alias_norm(m.trim());
-        if n.is_empty() || matches!(n.as_str(), "all" | "root" | "console" | "owner") {
-            bail!("--mail-to names agents a sandbox may write to, never {m:?}");
-        }
-        mail_to.push(n);
-    }
-    if !mail_to.is_empty() && agent.is_none() {
-        bail!("--mail-to goes with --agent");
-    }
     Ok(NewBox {
         provider: a.need("provider")?.to_string(),
         owner: owner.to_string(),
@@ -293,7 +284,7 @@ fn new_box(a: &Args, purpose: &str, owner: &str) -> Result<NewBox> {
         image: a.one("image").map(String::from),
         token,
         agent,
-        mail_to,
+        branch: a.one("branch").map(String::from),
     })
 }
 
@@ -329,12 +320,21 @@ async fn make(nb: NewBox) -> Result<(Receipt, Any, Option<String>)> {
         note: None,
         agent: nb.agent.clone(),
         session: None,
-        mail_to: nb.mail_to.clone(),
+        branch: nb.branch.clone(),
     };
     receipt::create(&r)?;
     let env = match &nb.agent {
         Some(agent) => crate::relay::sandbox_env(&id, agent, &nb.workspace),
         None => Vec::new(),
+    };
+    // A model token comes with the one way to use it: the proxy's socket.
+    let proxy_dir = match &nb.token {
+        Some(_) => {
+            let d = paths::proxy_dir();
+            std::fs::create_dir_all(&d)?;
+            Some(d)
+        }
+        None => None,
     };
     let spec = Spec {
         id: id.clone(),
@@ -342,6 +342,7 @@ async fn make(nb: NewBox) -> Result<(Receipt, Any, Option<String>)> {
         workspace: nb.workspace,
         image: nb.image,
         env,
+        proxy_dir,
     };
     match p.create(&spec).await {
         Ok(pid) => {
@@ -379,16 +380,65 @@ async fn create(a: &Args) -> Out {
         "max-tokens",
         "token-ttl",
         "agent",
-        "mail-to",
+        "branch",
     ])?;
     let nb = new_box(a, a.one("purpose").unwrap_or("agent"), a.need("owner")?)?;
-    let (r, _, token) = make(nb).await?;
+    let (r, p, token) = make(nb).await?;
+    let mut r = r;
+    let mut agent_sha = None;
+    if r.agent.is_some() {
+        // An agent sandbox gets the host's cel-agent as its `cel` now,
+        // checked by sha256; one that cannot take it is handed to the reaper.
+        let pid = r.provider_id.clone().unwrap_or_default();
+        match crate::relay::install_agent(&p, &pid).await {
+            Ok(sha) => agent_sha = Some(sha),
+            Err(e) => {
+                let _ = receipt::update(&r.id, |x| {
+                    x.state = State::DestroyRequested;
+                    x.note = Some(format!("cel-agent could not be put in: {e}"));
+                    Ok(())
+                });
+                let _ = reaper::destroy_now(&r.id).await;
+                bail!(
+                    "cel-agent could not be put in: {e} (receipt {} handed to the reaper)",
+                    r.id
+                );
+            }
+        }
+        r = receipt::load(&r.id)?;
+    }
     let mut v = to_json(&r);
+    if let Some(sha) = agent_sha {
+        v["agent_sha256"] = json!(sha);
+    }
     if let Some(t) = token {
         // Shown once; only its hash is kept.
         v["token"] = json!(t);
     }
     ok(v)
+}
+
+/// A terminal in the sandbox, on this one; by default the agent's tmux
+/// session. Prints nothing of its own; the exit status is the program's.
+async fn attach(a: &Args) -> Out {
+    a.only(&["workdir"])?;
+    let (r, p, pid) = open(a.id()?)?;
+    admit(&r)?;
+    if !p.capabilities().attach {
+        bail!("{} sandboxes have no terminal to attach to", r.provider);
+    }
+    let argv: Vec<String> = if a.rest.is_empty() {
+        ["tmux", "attach-session", "-t", "agent"]
+            .iter()
+            .map(|s| s.to_string())
+            .collect()
+    } else {
+        a.rest.clone()
+    };
+    let code = p
+        .attach(&pid, &argv, a.one("workdir").unwrap_or("/cel"))
+        .await?;
+    Ok((Value::Null, if code == 0 { 0 } else { 1 }))
 }
 
 async fn resolve(a: &Args) -> Out {
@@ -747,7 +797,20 @@ async fn collect(a: &Args) -> Out {
         "allow-mode",
         "max-bytes",
         "path",
+        "pr",
+        "forge-repo",
+        "title",
+        "body-file",
+        "workspace",
+        "remote",
+        "pr-base",
     ])?;
+    let pr = a.has("pr");
+    if pr && (a.one("forge-repo").is_none() || a.one("title").is_none()) {
+        bail!(
+            "--pr needs --forge-repo NAME and --title T: the PR is opened with cel forge pr create"
+        );
+    }
     let allow = a.all("allow");
     if allow.is_empty() {
         bail!("--allow is required: name the paths this sandbox may change (for example --allow 'docs/**')");
@@ -767,16 +830,113 @@ async fn collect(a: &Args) -> Out {
     std::fs::create_dir_all(&dir)?;
     let f = dir.join(format!("{}.bundle", r.id));
     std::fs::write(&f, &data)?;
+    // The branch is the receipt's when it names one; --branch must then agree.
+    let branch = match (&r.branch, a.one("branch")) {
+        (Some(b), Some(asked)) if b != asked => {
+            bail!("sandbox {} works on {b}, not {asked}", r.id)
+        }
+        (Some(b), _) => b.clone(),
+        (None, Some(asked)) => asked.to_string(),
+        (None, None) => bail!("--branch is required: sandbox {} names no branch", r.id),
+    };
     let rules = bundle::Rules {
-        branch: a.need("branch")?.to_string(),
+        branch,
         base: a.need("base")?.to_string(),
         allow,
         allow_modes,
         max_bytes,
     };
-    let res = bundle::check(&f, Path::new(a.need("repo")?), &rules, &r.id);
+    let repo = PathBuf::from(a.need("repo")?);
+    let res = bundle::check(&f, &repo, &rules, &r.id);
     let _ = std::fs::remove_file(&f);
-    ok(to_json(&res?))
+    let acc = res?;
+    let mut v = to_json(&acc);
+    if pr {
+        v["pr"] = open_pr(a, &r, &repo, &acc)?;
+    }
+    ok(v)
+}
+
+/// After the checks: the branch pushed and its PR opened, both with the
+/// host's own credentials and tools (git, `cel forge pr create`); nothing of
+/// the sandbox's is used. The forge's answer.
+fn open_pr(a: &Args, r: &Receipt, repo: &Path, acc: &bundle::Accepted) -> Result<Value> {
+    let remote = a.one("remote").unwrap_or("origin");
+    if remote.starts_with('-') {
+        bail!("--remote {remote:?} is not a remote");
+    }
+    let head = format!("refs/heads/{}", acc.branch);
+    git_out(
+        repo,
+        &["push", "--quiet", remote, &format!("{head}:{head}")],
+    )?;
+    // The base as it was named (`main`, `origin/main`), not the commit it
+    // resolved to: the PR targets a branch.
+    let named = a.need("base")?;
+    let base = a.one("pr-base").map(String::from).unwrap_or_else(|| {
+        named
+            .trim_start_matches("refs/heads/")
+            .trim_start_matches(&format!("{remote}/"))
+            .to_string()
+    });
+    let tmp =
+        std::env::temp_dir().join(format!("cel-collect-{}-{}.md", r.id, util::random_hex(4)?));
+    let body = match a.one("body-file") {
+        Some(f) => PathBuf::from(f),
+        None => {
+            std::fs::write(
+                &tmp,
+                format!(
+                    "From sandbox {} ({}): {} at {}, a fast-forward of {}.\n\nChecked on the host before it was pushed: branch, fast-forward, allowed paths ({} file(s)), size ({} bytes).\n",
+                    r.id,
+                    r.provider,
+                    acc.branch,
+                    &acc.commit[..12.min(acc.commit.len())],
+                    acc.base,
+                    acc.files.len(),
+                    acc.bytes
+                ),
+            )?;
+            tmp.clone()
+        }
+    };
+    let root = std::env::var_os("CEL_ROOT")
+        .ok_or_else(|| Error::new("CEL_ROOT is not set: run through bin/cel"))?;
+    let mut cmd = std::process::Command::new(PathBuf::from(root).join("bin/cel"));
+    cmd.current_dir(repo).args([
+        "forge",
+        "pr",
+        "create",
+        a.need("forge-repo")?,
+        "--head",
+        &acc.branch,
+        "--base",
+        &base,
+        "--title",
+        a.need("title")?,
+        "--json",
+    ]);
+    cmd.arg("--body-file").arg(&body);
+    if let Some(w) = a.one("workspace") {
+        cmd.args(["--workspace", w]);
+    }
+    let o = cmd.output();
+    let _ = std::fs::remove_file(&tmp);
+    let o = o?;
+    if !o.status.success() {
+        let why = [o.stdout.as_slice(), o.stderr.as_slice()]
+            .iter()
+            .map(|b| String::from_utf8_lossy(b).trim().to_string())
+            .filter(|s| !s.is_empty())
+            .collect::<Vec<_>>()
+            .join(" ");
+        bail!(
+            "{} was pushed, but cel forge pr create failed: {why} - run the same collect again: it is idempotent (the branch only moves forward and the push changes nothing)",
+            acc.branch
+        );
+    }
+    let text = String::from_utf8_lossy(&o.stdout);
+    Ok(serde_json::from_str(text.trim()).unwrap_or_else(|_| json!(text.trim())))
 }
 
 /// The largest file `get` brings back, and the largest result file of a job.

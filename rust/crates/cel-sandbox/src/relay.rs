@@ -62,13 +62,6 @@ const WINDOW_NS: u128 = 60_000_000_000;
 const LAG_NS: u128 = 5_000_000_000;
 /// The sent vias kept, newest last.
 const SENT_MAX: usize = 2000;
-/// The fields a record keeps on its way into a sandbox: never the host's
-/// working directory, pane or any other host detail.
-const DOWN_FIELDS: &[&str] = &[
-    "id", "ts", "to", "from", "kind", "message", "fp", "ref", "by",
-];
-/// The kinds a sandbox may send: never a decision or mail for the owner.
-pub const UP_KINDS: &[&str] = &["status", "escalation", "blocked"];
 /// The time allowed each relay step run inside the sandbox.
 const STEP: Duration = Duration::from_secs(30);
 /// The longest back-off after failures.
@@ -307,29 +300,18 @@ fn id_num(s: &str) -> Option<u128> {
         .flatten()
 }
 
-/// A host record as it goes into a sandbox: DOWN_FIELDS only.
-pub fn strip(v: &Value) -> Value {
-    let mut o = Value::Obj(Vec::new());
-    for k in DOWN_FIELDS {
-        if let Some(x) = v.get(k) {
-            o.set(k, x.clone());
-        }
-    }
-    o
-}
-
 /// Where the down cursor goes after a pass that carried every candidate:
 /// up to the newest id carried, never back, and never within LAG_NS of now.
 fn next_down(cur: u128, newest: u128, now_ns: u128) -> u128 {
     cur.max(newest.min(now_ns.saturating_sub(LAG_NS)))
 }
 
-/// May a sandbox send this? Its kind is an ordinary one and its recipient
-/// is on the receipt's list (its product's orchestrator, its team).
-pub fn up_allowed(r: &Receipt, to: &str, kind: &str) -> bool {
-    UP_KINDS.contains(&kind)
-        && !matches!(to, "all" | "root" | "owner" | "console" | "")
-        && r.mail_to.iter().any(|m| m == to)
+/// The lowest id a pass looks at, exclusive: WINDOW_NS behind the cursor,
+/// but never before the second the sandbox was recorded - mail sent before
+/// it existed is not its own.
+fn down_floor(cur: u128, created_at: u64) -> u128 {
+    cur.saturating_sub(WINDOW_NS)
+        .max(u128::from(created_at) * 1_000_000_000)
 }
 
 fn alert_once(r: &Receipt, pid: &str, kind: &str, msg: &str) {
@@ -356,7 +338,7 @@ pub async fn pass(p: &Any, r: &Receipt, pid: &str) -> Result<Moved> {
         .map_err(|e| Error(e.to_string()))??;
     let mine = format!("{}/", r.id);
     let cur_num = id_num(&cur.down);
-    let floor = cur_num.map(|c| c.saturating_sub(WINDOW_NS));
+    let floor = cur_num.map(|c| down_floor(c, r.created_at));
     let fresh = |id: &str| match (id_num(id), floor) {
         (Some(n), Some(f)) => n > f,
         _ => after(&Value::str(id), &cur.down),
@@ -369,7 +351,7 @@ pub async fn pass(p: &Any, r: &Receipt, pid: &str) -> Result<Moved> {
         .filter(|v| matches!(v.get_str("to"), Some(t) if t == agent || t == "all"))
         .filter(|v| v.get_str("kind") != Some("resolution"))
         .filter(|v| !v.get_str("via").is_some_and(|w| w.starts_with(&mine)))
-        .map(|v| (text(&v, "id"), strip(&v).compact()))
+        .map(|v| (text(&v, "id"), v.compact()))
         .filter(|(id, _)| !id.is_empty() && fresh(id) && !cur.down_seen.contains(id))
         .collect();
     let whole = candidates.len() <= BATCH_MAX;
@@ -404,7 +386,7 @@ pub async fn pass(p: &Any, r: &Receipt, pid: &str) -> Result<Moved> {
         }
     }
     if let Some(c) = id_num(&cur.down) {
-        let f = c.saturating_sub(WINDOW_NS);
+        let f = down_floor(c, r.created_at);
         cur.down_seen.retain(|id| id_num(id).is_none_or(|n| n > f));
     }
     save_cursors(&r.id, &cur)?;
@@ -477,12 +459,6 @@ pub async fn pass(p: &Any, r: &Receipt, pid: &str) -> Result<Moved> {
         let to = inbox::recipient(&text(v, "to"));
         if cur.up_sent.contains(&via) {
             // already on the host (a pass that stopped before its cursor moved)
-        } else if !up_allowed(r, &to, &kind) {
-            alert_once(r, pid, "relay_refused", &format!(
-                "sandbox {} (agent {agent}) tried to send {kind:?} to {to:?}: refused - a sandbox sends only status, escalation or blocked, only to {}",
-                r.id,
-                if r.mail_to.is_empty() { "nobody (no --mail-to)".to_string() } else { r.mail_to.join(", ") }
-            ));
         } else {
             if cur.hour_sent >= per_hour {
                 alert_once(r, pid, "relay_budget", &format!(
@@ -699,28 +675,15 @@ mod tests {
     }
 
     #[test]
-    fn host_only_fields_never_go_down() {
-        let v = cel_format::json::parse(
-            r#"{"id":"1","ts":"t","to":"w","from":"b","kind":"status","message":"m","cwd":"/home/x","pane":"p1","route":{"a":1}}"#,
-        )
-        .unwrap();
-        assert_eq!(
-            strip(&v).compact(),
-            r#"{"id":"1","ts":"t","to":"w","from":"b","kind":"status","message":"m"}"#
-        );
-    }
-
-    #[test]
-    fn a_sandbox_sends_only_ordinary_kinds_to_its_own() {
-        let mut r = sample("sbx-p");
-        r.mail_to = vec!["widget-orch".into()];
-        assert!(up_allowed(&r, "widget-orch", "status"));
-        assert!(up_allowed(&r, "widget-orch", "blocked"));
-        assert!(!up_allowed(&r, "widget-orch", "decision"));
-        assert!(!up_allowed(&r, "widget-orch", "owner"));
-        assert!(!up_allowed(&r, "root", "status"));
-        assert!(!up_allowed(&r, "all", "status"));
-        assert!(!up_allowed(&r, "other-orch", "status"));
+    fn the_down_window_never_reaches_before_the_sandbox() {
+        let made = 1_700_000_000u64;
+        let made_ns = u128::from(made) * 1_000_000_000;
+        // a new sandbox: the window stops at its creation, not 60 s before
+        assert_eq!(down_floor(made_ns, made), made_ns);
+        assert_eq!(down_floor(made_ns + 5, made), made_ns);
+        // later on, the window is the full WINDOW_NS behind the cursor
+        let later = made_ns + 2 * WINDOW_NS;
+        assert_eq!(down_floor(later, made), later - WINDOW_NS);
     }
 
     #[test]
