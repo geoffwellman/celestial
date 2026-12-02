@@ -4,8 +4,13 @@
 //! directly.
 
 fn main() {
-    let args: Vec<String> = std::env::args().skip(1).collect();
+    // lossy, as jq's --arg reads a byte string that is not UTF-8
+    let args: Vec<String> = std::env::args_os()
+        .skip(1)
+        .map(|a| a.to_string_lossy().into_owned())
+        .collect();
     let code = match args.first().map(String::as_str) {
+        Some("inbox") => cel_inbox::main(&args[1..]),
         Some("sandbox") => cel_sandbox::cli::main(&args[1..]),
         Some("sandbox-lifecycle") => cel_sandbox::lifecycle::main(&args[1..]),
         Some("sandbox-proxy") => cel_proxy::main(&args[1..]),

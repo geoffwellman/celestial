@@ -7,6 +7,8 @@
 # workstream-0042-chat-launch: its full name is cut by the 32-character limit
 # exactly between two words, so the established alias ends in a dash.
 source "$CEL_ROOT/lib/common.sh"
+source "$CEL_ROOT/tests/lib/rt-fixture.sh"
+rt_fixture_install  # `cel inbox` is the Rust runtime (lib/rt.sh)
 
 FULL="widget-platform-workstream-0042-chat-launch"
 CANON="widget-platform-workstream-0042-"     # 32 characters, ends in a dash

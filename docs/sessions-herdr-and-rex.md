@@ -261,13 +261,14 @@ A kept checkout does not stay forever: `cel gc` removes reviewer checkouts
 their own - the full rule is in [What `cel gc` keeps](what-lives-where.md#what-cel-gc-keeps).
 The verdicts and evidence under the workspace's `.cel` stay.
 
-A reviewer's inbox watcher is owned infrastructure only while its every child
-is recognised. Its jq child counts if it runs the launch checkout's current
-`_INBOX_WATCH_JQ` (lib/inbox.sh) or a program an earlier release started
-watchers with, listed by sha256 in `tools/reviewers/inbox-watch-programs.mjs`;
-so a reviewer whose watcher predates a `cel update` can still be retired. Any
-other program keeps the reviewer `protected`. A change to `_INBOX_WATCH_JQ`
-adds its hash there, beside the old ones (retire.test.mjs fails until it does).
+A reviewer's inbox watcher is owned infrastructure in either of its two
+shapes ([inbox.md](inbox.md#the-command-is-rust)). The Rust watcher is one
+process, argv `…/cel inbox watch … --parent N`, with no children at all. A
+bash watcher, from before the port, counts only while its every child is
+recognised: its jq child must run a program a release started watchers with,
+listed by sha256 in `tools/reviewers/inbox-watch-programs.mjs`, so a reviewer
+whose watcher predates a `cel update` can still be retired. Any other child,
+or any child of a Rust watcher, keeps the reviewer `protected`.
 
 The command returns JSON with a status of `eligible` (dry run), `retired`,
 `protected` (outstanding work or an unsupported context) or `unknown` (missing

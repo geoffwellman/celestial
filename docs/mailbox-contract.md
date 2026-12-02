@@ -166,25 +166,28 @@ A cursor file is one atomic unit, read line by line:
 
 ## A torn line versus a corrupt line
 
-* **Torn:** the **last** line of the mailbox has no `\n` yet. It is a write
-  still in progress (or one killed mid-write). The Rust reader treats it as
-  not yet there: it is neither delivered nor reported, and is read once its
-  `\n` arrives. A watcher never emits it early.
+* **Torn:** the **last** line of the mailbox has no `\n` yet. Every writer
+  appends under the lock, so a torn line is a write still in progress only
+  while **someone else holds the mailbox lock**. Then the Rust reader treats
+  it as not yet there: it is neither delivered nor reported, and is read
+  once its `\n` arrives. A watcher never emits a line before its `\n`.
 * **Corrupt:** a **complete** line (ending in `\n`) that is not a JSON
-  object, or a torn line when no writer could still finish it. Then the mail
-  is **unknown, not empty**: `read` fails naming the file on stderr
-  (`inbox: <file> is corrupt (<reason>) - its mail is unknown, not empty;
-  nothing was marked read`), exit 1, and moves no cursor; `read --json` also
+  object, or a torn last line while the lock is free (or held by the reader
+  itself): no writer can still finish it. Then the mail is **unknown, not
+  empty**: `read` fails naming the file on stderr (`inbox: <file> is corrupt
+  (<reason>) - its mail is unknown, not empty; nothing was marked read`, the
+  reason being `jq -c .`'s own error for the file, or `a line is not a JSON
+  object` when jq parses it), exit 1, and moves no cursor; `read --json` also
   prints `{"state":"corrupt",...,"file":"<file>",...}`; `count` prints the
   unread count before the bad line (a floor) and exits 1; `open` and
   `resolve` exit 1. Nothing repairs the file: which lines to keep is a
   person's decision.
 
 The bash helpers (`jq` over the whole file) report a torn last line as
-corrupt too; that is the one place the two implementations may differ, and
-only while a write is in flight.
+corrupt even while a writer holds the lock; that is the one place the two
+implementations may differ, and only while a write is in flight.
 
-Empty lines are skipped by every reader.
+Empty lines, and lines holding just `null`, are skipped by every reader.
 
 ## The watcher
 
@@ -234,11 +237,14 @@ One waiter per reader, by an exclusive `flock` on
 
 ## The unread index (Rust only)
 
-`cel inbox count` keeps, per mailbox, a cache file in
-`${XDG_CACHE_HOME:-$HOME/.cache}/cel/inbox-index/<ws>.idx` holding the
-mailbox's inode and size and the byte offset of every record addressed to
-someone, with its id and recipient. A count reads only that index when inode
-and size match, and parses only the bytes appended since when the size grew
-on the same inode. Any other change (a prune, a migrate, a new inode) rebuilds
-it. The index is a cache: deleting it is always safe, and it never decides
+`cel inbox count` (and `wait`, and the "elsewhere" line of an empty read)
+keeps, per mailbox, a cache file
+`${XDG_CACHE_HOME:-$HOME/.cache}/cel/inbox-index/<ws>.<hash of the mailbox path>.idx`
+holding the mailbox's device, inode and size, the length and hash of its
+last complete line, and the byte offset, id and recipient of every record
+that is not a resolution. A count reads only that index when inode and size
+match, and parses only the bytes appended since when the size grew on the
+same inode and the old last line is unchanged. Any other change (a prune
+shrinks the file, a migrate moves its last line, a new inode) rebuilds it.
+The index is a cache: deleting it is always safe, and it never decides
 anything the mailbox itself would not.

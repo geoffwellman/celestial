@@ -1,0 +1,5 @@
+{"id":"1796205885917641456","ts":"2026-12-02T21:04:45+11:00","to":"abcdefghij-abcdefghij-abcdefghi","from":"root","kind":"status","message":"to the legacy name","cwd":"/tmp","pane":""}
+{"id":"1796205886002170489","ts":"2026-12-02T21:04:46+11:00","to":"abcdefghij-abcdefghij-abcdefghi","from":"root","kind":"status","message":"second to the legacy name","cwd":"/tmp","pane":""}
+{"id":"1796205886090491104","ts":"2026-12-02T21:04:46+11:00","to":"abcdefghij-abcdefghij-abcdefghi-","from":"root","kind":"status","message":"to the canonical name","cwd":"/tmp","pane":""}
+{"id":"1796205886168282543","ts":"2026-12-02T21:04:46+11:00","to":"all","from":"root","kind":"status","message":"to everyone","cwd":"/tmp","pane":""}
+{"id":"1796205886259908747","ts":"2026-12-02T21:04:46+11:00","to":"root","from":"w1","kind":"status","message":"not part of it","cwd":"/tmp","pane":""}

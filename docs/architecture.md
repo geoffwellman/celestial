@@ -121,7 +121,8 @@ reads it, and `_decide_by` enforces it for `answer|drop` - an agent is refused
 carrying it; core passes on an unrouted question only), `--by` must equal
 `me`, and an owner override is recorded as `<id> (owner)`. The guard denies
 `cel decide answer|drop` to solo, orchestrator, root, lead and member.
-`_inbox_notify` skips a routed decision whose route lacks this login's `me`.
+`cel inbox watch` skips the desktop notice for a routed decision whose route
+lacks this login's `me`.
 The dashboard (`decideOne`, `tools/dash/server.mjs`) passes `--by <me>` (or
 `dashboard` with no `me`, unrouted only).
 

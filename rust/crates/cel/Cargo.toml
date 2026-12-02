@@ -15,3 +15,4 @@ cel-disk = { path = "../cel-disk" }
 cel-format = { path = "../cel-format" }
 cel-sandbox = { path = "../cel-sandbox" }
 cel-proxy = { path = "../cel-proxy" }
+cel-inbox = { path = "../cel-inbox" }

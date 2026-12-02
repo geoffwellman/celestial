@@ -1,6 +1,8 @@
 # shellcheck shell=bash
 source "$CEL_ROOT/lib/common.sh"
 source "$CEL_ROOT/lib/steward.sh"
+source "$CEL_ROOT/tests/lib/rt-fixture.sh"
+rt_fixture_install  # `cel inbox` is the Rust runtime (lib/rt.sh)
 
 # The dedup window is what separates a reminder from spam: first call for a
 # key fires and records, an immediate second call for the same key does not,

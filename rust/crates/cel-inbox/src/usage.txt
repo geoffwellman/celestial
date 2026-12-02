@@ -1,0 +1,79 @@
+cel inbox - messages between agents that never type into a pane
+
+  cel inbox send <to> <message> [--from x] [--workspace w] [--kind status|escalation] [--fp <key>]
+      --fp is a CONDITION KEY. While an item with that key is still open, a
+      repeat is recorded as an update on it instead of a second item - the
+      same sentence said twenty-four times is one condition, not twenty-four.
+  cel inbox read [--for <who>] [--workspace w|--all-workspaces] [--all] [--json]
+      unread items; marks them read (cursor), --all is a look that does not.
+      --for defaults to WHO YOU ARE, derived from your cwd: a workspace root
+      is "root", <ws>/repos/<repo> and <ws>/products/<p> are "<name>-orch",
+      the console dir is "console". Override
+      with CEL_INBOX_ME.
+      --all-workspaces reads every registered mailbox, each line prefixed
+      [<ws>]. The cursor is per READER, so the console reading root's mail
+      does not consume it from under a root pane.
+      --workspace beside --all-workspaces adds that mailbox to the sweep
+      when the registry does not list it (read, count, watch, open).
+      NOTHING IS SAID OUT LOUD: with no unread mail the reader is told which
+      identity and which workspace it just asked about, whether that mailbox
+      has ever existed, and whether the same reader has mail in another
+      workspace. A cwd that names no workspace is REFUSED, not answered with
+      emptiness - pass --workspace or --all-workspaces. --json carries the
+      three states as {state: empty|no_mailbox|no_workspace, elsewhere: [...]}.
+      A mailbox holding a line that does not parse is CORRUPT, not empty:
+      the read fails naming the file and moves no cursor; --json says
+      {state: corrupt, file: ...}. `open` and `resolve` fail the same way.
+  cel inbox prune [--workspace w] [--dry-run]
+      archive mail addressed to a WORKER that no longer exists. Long-lived
+      recipients (root, <repo>-orch) are never pruned - they come back.
+  cel inbox count [--for <who>] [--workspace w|--all-workspaces]  unread count
+      stdout is the number; the state behind a 0 is said on stderr.
+      A corrupt mailbox exits 1 naming the file; stdout is still a number,
+      the unread items before the first bad line (a floor, not the backlog).
+      --json prints one object instead: {state: ok|corrupt|no_workspace,
+      reader, workspace, unread, items: [the unread records]}, same exits.
+  cel inbox watch [--for <who>] [--workspace w|--all-workspaces] [--parent <pid>]
+      tail new items, one line each for a runtime task that monitors stdout.
+      The command itself does not wake an agent. Decisions/blockers also raise
+      a desktop notification via herdr; set CEL_INBOX_NOTIFY=0 to silence it.
+  cel inbox wait [--for <who>] [--workspace w] [--parent <pid>] [--check]
+      block until the reader has unread mail, print one notice and exit 0.
+      It reads nothing (the cursor stays the reader's). For a runtime whose
+      wake for an idle conversation is one of its own background tasks
+      finishing (agy): the agent starts it as one. One per reader: a second
+      says it is already armed and exits; --check exits 0 while one runs.
+      It goes with --parent, by default the agent runtime it was started by,
+      and ends after CEL_INBOX_WAIT_MAX seconds (default 86400) regardless.
+      Stopping without mail says so and exits 3, never 0.
+  cel inbox open [--for <who>] [--workspace w|--all-workspaces] [--json] [--ranked]
+      UNRESOLVED decisions and blockers for that recipient - regardless of the
+      read cursor. Reading a decision does not resolve it; only `resolve` does.
+      A rolled-up item shows (×n, last HH:MM); --json carries count and
+      last_ts. --all-workspaces prefixes each line [<ws>].
+      --ranked asks a different question of the same mailbox: of the UNREAD
+      mail, what needs a person now. A decision model scores each message once
+      (lib/triage.sh) and the top `inbox.top_n` are shown, then `and N more`.
+      Looking, not reading: the cursor does not move.
+  cel inbox resolve <id> [--by <who>] [--workspace w]  close a decision/blocker
+      an id that is already resolved is refused, naming who closed it.
+  cel inbox resolve --all [--from <who>] [--matching <substr>] [--kind k]
+                    [--older-than <hours>] [--by <who>] [--workspace w]
+      close every open item that matches every filter given. No filter means
+      everything open for the reader; the count is printed either way.
+      Selecting and closing hold the mailbox lock, so resolvers running at
+      once close each item exactly once.
+  cel inbox migrate --workspace w [--apply] [--only <legacy-name>]
+      repair a mailbox the old alias sanitiser split in two (a 31-character
+      name beside its 32-character alias): merges mail AND each reader's
+      unread position, only on identity evidence, dry run unless --apply.
+      Mail is addressed by the canonical alias or by the full repo-branch
+      name - both reach the same mailbox.
+  cel inbox whoami                                    who this pane is, by cwd
+
+  kinds: status (default) | escalation | decision | blocked. A decision or
+  blocker stays in `open` until someone resolves it, however much mail lands
+  after it - a buried question is the failure this exists to prevent.
+  MAIL TO root IS FOR A PERSON: escalation, decision, blocked. Progress
+  belongs in durable state (PRs, `cel fleet`, the dashboard), which every
+  view already reads; `--kind status` to root warns and still sends.

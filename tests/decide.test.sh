@@ -1,6 +1,8 @@
 # shellcheck shell=bash
 source "$CEL_ROOT/lib/common.sh"
 source "$CEL_ROOT/lib/decide.sh"
+source "$CEL_ROOT/tests/lib/rt-fixture.sh"
+rt_fixture_install  # `cel inbox` is the Rust runtime (lib/rt.sh)
 
 # Two registered workspaces and a mailbox dir, nothing from the live box.
 _decide_fixture() {

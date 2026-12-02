@@ -2,8 +2,15 @@
 //! receipt, spend-ledger and claim files, with their flock helpers - and the
 //! build identity each binary reports.
 //!
-//! Only [`build`] and [`version`] exist in R0; the format modules arrive with
-//! the inbox port (R2).
+//! The mailbox formats follow docs/mailbox-contract.md (protocol version
+//! [`build::MAILBOX_PROTOCOL`]). Standard library only, so `cel-agent` and
+//! `cel-watchdog` can share it inside their dependency fence.
 
 pub mod build;
+pub mod cursor;
+pub mod journal;
+pub mod json;
+pub mod lock;
+pub mod mailbox;
+pub mod time;
 pub mod version;

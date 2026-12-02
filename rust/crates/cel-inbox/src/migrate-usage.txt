@@ -1,0 +1,12 @@
+cel inbox migrate --workspace <w> [--apply] [--only <legacy-name>]
+  Find mailboxes split by the old alias sanitiser (a 31-character name beside
+  its 32-character canonical alias, or a name that is not canonical) and, with
+  --apply --only <legacy-name>, merge that one into the canonical mailbox:
+  mail, original ids and every reader's unread position are kept. Without
+  --apply nothing is changed and the plan is printed. The canonical name must
+  be a live agent or own a worktree; a legacy name with any trace of its own
+  is `unsafe`; one with no trace is `unverified` (absence is not proof) and is
+  migrated only when named with --only. Refusals exit 1 and change nothing.
+  The original mailbox and cursors are copied to
+  <inbox>/migrate-backup/<w>.<time>/ first; a killed run is finished by the
+  next send, read or migrate.

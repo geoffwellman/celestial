@@ -29,6 +29,7 @@ version = "0.0.0"
 dependencies = [
  "cel-disk",
  "cel-format",
+ "cel-inbox",
  "cel-proxy",
  "cel-sandbox",
 ]
@@ -61,6 +62,9 @@ version = "0.0.0"
 [[package]]
 name = "cel-inbox"
 version = "0.0.0"
+dependencies = [
+ "cel-format",
+]
 
 [[package]]
 name = "cel-proc"

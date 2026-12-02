@@ -1,36 +1,10 @@
 # shellcheck shell=bash
-# cel inbox migrate - one-time repair of mailboxes an earlier alias sanitiser
-# split in two: a 31-character legacy name beside its 32-character canonical
-# alias (cel_alias_norm), or any name that is not canonical. Mail filed under
-# the legacy name is read by nobody. Runs only when invoked; dry run unless
-# --apply.
-#
-# WHAT IT DOES. For every legacy name S that has a canonical target T:
-#   * rewrites `to` from S to T in the mailbox file, keeping the original in
-#     `legacy_to`; ids, timestamps, senders, bodies and order are untouched;
-#   * merges S's reader cursors into T's. A cursor is a high-water mark of ids
-#     (plus holes, see lib/inbox.sh), so a merged mark would hide older mail
-#     that the reader never saw - those ids are recorded as holes and
-#     delivered once.
-#
-# WHEN IT REFUSES. A migration is a statement that S and T are one identity,
-# and the data cannot prove that - only disprove it. So:
-#   * T must be a PROVEN identity: a live herdr agent or a worktree whose alias
-#     it is. (A sender name or a cursor is self-asserted - anyone can type
-#     `--from X` or `read --for X` - so those never count as proof.)
-#   * S must show NO trace at all (agent, worktree, sends, cursor). Any trace
-#     is a collision: two real recipients, `unsafe`, nothing touched.
-#   * absence of a trace is still not proof: a genuine recipient that is dead
-#     and silent looks exactly like a phantom. Such a pair is `unverified` and
-#     is migrated only when the operator names it with --only <S>, which is
-#     the explicit attestation that S is the truncation of T.
-#   * no roster to ask => refuse. Dry run unless --apply.
-#
-# CRASH SAFETY. --apply is a journalled operation: the mailbox and cursors are
-# copied to <inbox>/migrate-backup/, then a journal (<ws>.migrate.pending)
-# records the decision. If the process dies at ANY point, the next lock holder
-# - a send, a read, or `migrate --apply` - finishes it first, before touching
-# the mailbox (lib/inbox.sh `_inbox_append` / `_inbox_read_one`):
+# Finishing a `cel inbox migrate --apply` that was killed half way, for the
+# bash writers that remain (lib/inbox.sh `_inbox_with_lock`). The command
+# itself - the plan, the refusals, the backup and the journal it writes - is
+# Rust (rust/crates/cel-inbox), and the journal and its completion rule are
+# docs/mailbox-contract.md "The migrate.pending journal". Whoever takes the
+# mailbox lock next finishes the journal before touching the mailbox:
 #   * the file rewrite is redone from the backed-up original unless the
 #     journal says it finished (nobody can have written to a half-rewritten
 #     file, because every writer finishes the journal first);
@@ -39,26 +13,7 @@
 #     and a reader's already-delivered mail is never delivered again.
 # The mailbox file is rewritten IN PLACE (never renamed: a sender waiting on
 # the old inode would append to a file nobody reads) from the first changed
-# byte, so a `tail -F` watcher sees growth rather than truncation; if the
-# rewrite is SHORTER (re-serialising a line with escapes) the file is truncated
-# to the new size.
-
-_inbox_migrate_usage() {
-  cat <<'EOS'
-cel inbox migrate --workspace <w> [--apply] [--only <legacy-name>]
-  Find mailboxes split by the old alias sanitiser (a 31-character name beside
-  its 32-character canonical alias, or a name that is not canonical) and, with
-  --apply --only <legacy-name>, merge that one into the canonical mailbox:
-  mail, original ids and every reader's unread position are kept. Without
-  --apply nothing is changed and the plan is printed. The canonical name must
-  be a live agent or own a worktree; a legacy name with any trace of its own
-  is `unsafe`; one with no trace is `unverified` (absence is not proof) and is
-  migrated only when named with --only. Refusals exit 1 and change nothing.
-  The original mailbox and cursors are copied to
-  <inbox>/migrate-backup/<w>.<time>/ first; a killed run is finished by the
-  next send, read or migrate.
-EOS
-}
+# byte; if the rewrite is SHORTER the file is truncated to the new size.
 
 # one cursor file -> "<recipient>\t<reader>" ; reader is empty for the
 # recipient's own cursor. Names never contain a dot, the workspace prefix is
@@ -82,137 +37,6 @@ _inbox_mig_cursor_file() { # <ws> <recipient> <reader|"">
 
 # TEST SEAM ONLY (CEL_TESTING): die here, as a kill -9 would.
 _inbox_mig_fail() { [ -n "${CEL_TESTING:-}" ] && [ "${CEL_INBOX_MIGRATE_FAIL:-}" = "$1" ] && exit 99; return 0; }
-
-# What shows <name> is an identity here? One reason per line, none = no trace.
-#   proof (counts for the target):   a live herdr agent, a worktree it owns
-#   traces only (refuse the source): a sender name, a cursor held as a reader -
-#   both are typed by whoever runs the command, so they can disprove a
-#   phantom but never prove a target.
-_inbox_mig_proof() { # <name> <roster> <worktree-aliases>
-  printf '%s\n' "$2" | grep -qxF "$1" && echo "a live herdr agent"
-  printf '%s\n' "$3" | grep -qxF "$1" && echo "owns a worktree"
-  return 0
-}
-_inbox_mig_traces() { # <name> <froms> <cursor-coords>
-  printf '%s\n' "$2" | grep -qxF "$1" && echo "has sent mail as itself"
-  printf '%s\n' "$3" | awk -F'\t' -v n="$1" '$2 == n || ($1 == n && $2 == "")' | grep -q . && echo "holds a cursor as a reader"
-  return 0
-}
-
-_inbox_migrate() {
-  local ws="" apply=0 only=""
-  while [ $# -gt 0 ]; do
-    case "$1" in
-      --workspace) ws="$2"; shift 2 ;;
-      --apply) apply=1; shift ;;
-      --only) only="$2"; shift 2 ;;
-      -h|--help) _inbox_migrate_usage; return 0 ;;
-      *) die "cel inbox migrate: unknown argument '$1'" ;;
-    esac
-  done
-  ws="$(_inbox_ws_here "$ws")" || {
-    c_err "cel inbox migrate: standing here names no workspace - pass --workspace <name>" >&2; return 2; }
-  local f dir pend; f="$(_inbox_file "$ws")"; dir="$(_inbox_dir)"; pend="$dir/$ws.migrate.pending"
-  [ -f "$f" ] || { printf 'no mailbox for %s - nothing to migrate\n' "$ws"; return 0; }
-  have jq || die "cel inbox migrate needs jq"
-
-  # The lock is taken first on --apply, so the plan is made against the state
-  # that is then changed. The roster is asked before it: it can be slow, and
-  # who is alive does not depend on the instant.
-  local roster="" roster_ok=1
-  roster="$(_inbox_roster)" || roster_ok=0
-
-  local lkfd=""
-  if [ "$apply" -eq 1 ] && have flock; then
-    exec {lkfd}>>"$f" || die "cel inbox migrate: cannot open $f"
-    flock "$lkfd"
-  fi
-  if [ -f "$pend" ]; then
-    if [ "$apply" -eq 1 ]; then
-      _inbox_migrate_resume "$ws"; printf '%s: finished an interrupted migration\n' "$ws"
-    else
-      printf '%s: an interrupted migration is pending; any send, read or `migrate --apply` finishes it\n' "$ws"
-    fi
-  fi
-
-  local coords="" cf co
-  for cf in "$dir/$ws".*.cursor; do
-    [ -f "$cf" ] || continue
-    co="$(_inbox_mig_coord "$ws" "$cf")" || continue
-    coords="$coords$co"$'\n'
-  done
-  local tos froms wt wtal=""
-  tos="$( { jq -Rr 'try (fromjson | objects | .to | strings) catch empty' "$f"
-            printf '%s' "$coords" | awk -F'\t' '{print $1; if ($2 != "") print $2}'; } | sort -u | grep -v '^$' || true)"
-  froms="$(jq -Rr 'try (fromjson | objects | .from | strings) catch empty' "$f" | sort -u)"
-  for wt in "${HOME:-/nonexistent}"/.herdr/worktrees/*/*; do
-    [ -d "$wt" ] || continue
-    wtal="$wtal$(cel_alias_norm "$(basename "$(dirname "$wt")")-$(basename "$wt")")"$'\n'
-  done
-
-  # Candidates: a name that is not canonical, or a 31-character name whose
-  # one-dash extension is a known name.
-  local -a src=() tgt=()
-  local n norm t
-  while IFS= read -r n; do
-    [ -n "$n" ] || continue
-    norm="$(cel_alias_norm "$n")"
-    if [ "$norm" != "$n" ]; then
-      [ -n "$norm" ] && { src+=("$n"); tgt+=("$norm"); }
-    elif [ "${#n}" -eq 31 ] && [ "${n%-}" = "$n" ]; then
-      t="$n-"
-      if printf '%s\n%s\n%s\n' "$tos" "$froms" "$roster" | grep -qxF "$t"; then src+=("$n"); tgt+=("$t"); fi
-    fi
-  done <<< "$tos"
-  if [ "${#src[@]}" -eq 0 ]; then
-    [ -z "$lkfd" ] || exec {lkfd}>&-
-    printf '%s: no split mailboxes - nothing to migrate\n' "$ws"; return 0
-  fi
-
-  local i s why pt ts bad=0 nmsg ncur label
-  local -a ok=()
-  printf '%s: %s legacy mailbox name(s)\n' "$ws" "${#src[@]}"
-  for i in "${!src[@]}"; do
-    s="${src[$i]}"; t="${tgt[$i]}"; why=""; label=""
-    nmsg="$(jq -Rr --arg s "$s" 'try (fromjson | objects | select(.to == $s) | 1) catch empty' "$f" | grep -c . || true)"
-    ncur="$(printf '%s' "$coords" | awk -F'\t' -v s="$s" '$1 == s' | grep -c . || true)"
-    ts="$( { _inbox_mig_proof "$s" "$roster" "$wtal"; _inbox_mig_traces "$s" "$froms" "$coords"; } | paste -sd, -)"
-    pt="$(_inbox_mig_proof "$t" "$roster" "$wtal" | paste -sd, -)"
-    if [ "$roster_ok" -eq 0 ]; then why="cannot verify who is alive (herdr roster unavailable)"
-    elif [ -n "$ts" ] && [ -n "$pt" ]; then why="both '$s' ($ts) and '$t' ($pt) are real identities - two recipients, not one"
-    elif [ -n "$ts" ]; then why="'$s' is a real identity ($ts) and '$t' is not proven to be one"
-    elif [ -z "$pt" ]; then why="'$t' is not proven to exist (no live agent, no worktree)"
-    fi
-    if [ -n "$why" ]; then
-      bad=1; printf '  %s -> %s: %s message(s), %s cursor(s) [unsafe: %s; left untouched]\n' "$s" "$t" "$nmsg" "$ncur" "$why"
-    elif [ "$only" = "$s" ]; then
-      ok+=("$i"); printf '  %s -> %s: %s message(s), %s cursor(s) [attested with --only; %s is %s]\n' "$s" "$t" "$nmsg" "$ncur" "$t" "$pt"
-    else
-      bad=1; printf '  %s -> %s: %s message(s), %s cursor(s) [unverified: %s is %s, and %s shows no trace of its own - but absence of a trace is not proof it is the same worker; name it with --only %s to attest; left untouched]\n' \
-        "$s" "$t" "$nmsg" "$ncur" "$t" "$pt" "$s" "$s"
-    fi
-  done
-  if [ "${#ok[@]}" -eq 0 ] || [ "$apply" -eq 0 ]; then
-    [ -z "$lkfd" ] || exec {lkfd}>&-
-    [ "$apply" -eq 1 ] || { printf 'dry run - nothing changed\n'; return 0; }
-    return "$bad"
-  fi
-
-  # ---- apply, all under the lock -------------------------------------------
-  local map="{}" bak
-  for i in "${ok[@]}"; do map="$(jq -c --arg s "${src[$i]}" --arg t "${tgt[$i]}" '. + {($s): $t}' <<< "$map")"; done
-  bak="$dir/migrate-backup/$ws.$(date +%s)"
-  mkdir -p "$bak"
-  cp -p "$f" "$bak/"
-  for cf in "$dir/$ws".*.cursor; do [ -f "$cf" ] && cp -p "$cf" "$bak/"; done
-  printf 'map %s\nbak %s\n' "$map" "$bak" > "$pend.tmp" && mv "$pend.tmp" "$pend"
-  _inbox_mig_fail pending
-  _inbox_migrate_run "$ws"
-  rm -f "$pend"
-  [ -z "$lkfd" ] || exec {lkfd}>&-
-  printf 'migrated %s pair(s); original mailbox and cursors saved in %s\n' "${#ok[@]}" "$bak"
-  return "$bad"
-}
 
 # Finish a journalled migration. The caller holds the mailbox lock.
 _inbox_migrate_resume() { # <ws>
