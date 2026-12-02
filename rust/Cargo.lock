@@ -39,6 +39,7 @@ name = "cel-agent"
 version = "0.0.0"
 dependencies = [
  "cel-format",
+ "cel-inbox",
 ]
 
 [[package]]
@@ -89,6 +90,7 @@ version = "0.0.0"
 dependencies = [
  "bytes",
  "cel-format",
+ "cel-inbox",
  "http-body-util",
  "hyper",
  "hyper-util",

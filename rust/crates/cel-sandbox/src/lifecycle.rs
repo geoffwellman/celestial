@@ -1,15 +1,21 @@
 //! `cel sandbox-lifecycle`: the lifecycle unit (systemd/cel-sandbox-lifecycle.service).
 //! It holds the provider keys (its EnvironmentFile) and accepts no inbound
-//! connections. In R3a it runs one task, the reaper, every
-//! `CEL_SANDBOX_REAP_SECS` (default 300); the relay tasks join it in R3b.
+//! connections. It runs:
+//! * the reaper, every `CEL_SANDBOX_REAP_SECS` (default 300);
+//! * the mail relays (relay.rs): one task per running agent sandbox, started
+//!   and ended by a supervisor that looks at the receipts every
+//!   `CEL_SANDBOX_RELAY_SECS` (default 5). A relay task that ends or fails
+//!   is that sandbox's alone; the supervisor starts it again next look.
+//!
 //! It pings the systemd watchdog and touches its heartbeat every 15 s, so a
-//! wedged pass gets the unit restarted.
+//! wedged reaper pass or a dead task gets the unit restarted.
 
 use std::cell::Cell;
+use std::collections::{BTreeSet, HashMap};
 use std::rc::Rc;
 use std::time::{Duration, Instant};
 
-use crate::{notify, reaper};
+use crate::{notify, reaper, receipt, relay};
 
 pub const UNIT: &str = "cel-sandbox-lifecycle";
 
@@ -58,15 +64,44 @@ pub fn main(args: &[String]) -> i32 {
                 }
             }
         });
-        // The watchdog is pinged only while the reaper is alive and its pass
-        // (if one is running) is younger than PASS_MAX: a reaper that died
-        // ends the process, and a wedged one stops the pings, so systemd
-        // restarts the unit either way.
+        // The relay supervisor: a task for each running agent sandbox; one
+        // whose sandbox is no longer that is ended, one that ended by itself
+        // is started again.
+        let relays = tokio::task::spawn_local(async move {
+            let mut tasks: HashMap<String, tokio::task::JoinHandle<()>> = HashMap::new();
+            let mut look = tokio::time::interval(relay::every());
+            look.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
+            loop {
+                look.tick().await;
+                let live: BTreeSet<String> = receipt::all()
+                    .0
+                    .into_iter()
+                    .filter(relay::relayable)
+                    .map(|r| r.id)
+                    .collect();
+                tasks.retain(|id, t| {
+                    if !live.contains(id) {
+                        t.abort();
+                        return false;
+                    }
+                    !t.is_finished()
+                });
+                for id in live {
+                    tasks
+                        .entry(id.clone())
+                        .or_insert_with(|| tokio::task::spawn_local(relay::run(id)));
+                }
+            }
+        });
+        // The watchdog is pinged only while the reaper and the relay
+        // supervisor are alive and a reaper pass (if one is running) is
+        // younger than PASS_MAX: a task that died ends the process, and a
+        // wedged pass stops the pings, so systemd restarts the unit.
         let mut beat = tokio::time::interval(Duration::from_secs(15));
         loop {
             beat.tick().await;
-            if reaper_task.is_finished() {
-                eprintln!("cel sandbox-lifecycle: the reaper task ended - exiting so systemd restarts the unit");
+            if reaper_task.is_finished() || relays.is_finished() {
+                eprintln!("cel sandbox-lifecycle: the reaper or the relay supervisor ended - exiting so systemd restarts the unit");
                 return 1;
             }
             if busy.get().is_none_or(|t| t.elapsed() < PASS_MAX) {

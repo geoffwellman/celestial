@@ -379,10 +379,12 @@ impl Provider for LocalDocker {
     async fn create(&self, spec: &Spec) -> Result<String> {
         let image = spec.image.clone().unwrap_or_else(|| self.image.clone());
         let mem: u64 = 4 << 30;
+        let env: Vec<String> = spec.env.iter().map(|(k, v)| format!("{k}={v}")).collect();
         let body = json!({
             "Image": image,
             "Cmd": ["sleep", "infinity"],
             "WorkingDir": "/cel",
+            "Env": env,
             "Labels": {
                 "cel.sandbox": spec.id,
                 "cel.owner": spec.owner,

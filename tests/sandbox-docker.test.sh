@@ -48,7 +48,8 @@ test_sandbox_docker_create_exec_put_get_dispatch_collect_and_destroy() {
     T="$(mktemp -d)"
     tag="cel-sandbox-base:test-$BASHPID-$(date +%s)"
     bad="cel-sandbox-bad:test-$BASHPID-$(date +%s)"
-    trap '_dk_cleanup "$tag" "$bad"; rm -rf "$T"' EXIT
+    life=""
+    trap '[ -z "$life" ] || kill "$life" 2>/dev/null; _dk_cleanup "$tag" "$bad"; rm -rf "$T"' EXIT
     trap 'exit 130' INT TERM
     docker build -q --label cel.test=true -t "$tag" "$CEL_ROOT/docker/sandbox-base" >"$T/build.log" 2>&1 \
       || { echo "image build failed:"; tail -20 "$T/build.log"; exit 1; }
@@ -101,6 +102,29 @@ test_sandbox_docker_create_exec_put_get_dispatch_collect_and_destroy() {
     assert_eq "$(tr -d ' ' <"$XDG_DATA_HOME/cel/sandbox/results/$id/lines.txt")" 1
     grep -rqF "sandbox job $id passed" "$T/inbox" || { echo "no result mail"; exit 1; }
     [ -z "$(docker ps -aq --filter "label=cel.sandbox=$id")" ] || { echo "the job's container is still there"; exit 1; }
+
+    # An agent sandbox: the lifecycle unit puts cel-agent in and relays its
+    # mail both ways, stamping what it sends with its own name.
+    out="$("$CEL_ROOT/bin/cel" sandbox create --provider local-docker --owner alice --workspace demo --agent w1 --mail-to boss)"
+    id="$(jq -r .id <<<"$out")"
+    CEL_SANDBOX_RELAY_SECS=0.3 CEL_SANDBOX_REAP_SECS=3600 "$XDG_DATA_HOME/cel/bin/current/cel" sandbox-lifecycle 2>"$T/life.log" &
+    life=$!
+    CEL_INBOX_ME=boss "$CEL_ROOT/bin/cel" inbox send w1 'down via docker' --workspace demo >/dev/null 2>&1
+    seen=""
+    for i in $(seq 1 100); do
+      out="$("$CEL_ROOT/bin/cel" sandbox exec "$id" -- cel inbox read --all 2>/dev/null || true)"
+      case "$(jq -r .stdout <<<"$out" 2>/dev/null)" in *"down via docker"*) seen=1; break ;; esac
+      sleep 0.3
+    done
+    [ -n "$seen" ] || { echo "the mail never came down:"; tail -5 "$T/life.log"; exit 1; }
+    "$CEL_ROOT/bin/cel" sandbox exec "$id" -- cel inbox send boss 'up via docker' --from root --kind escalation >/dev/null
+    for i in $(seq 1 100); do
+      jq -e 'select(.message == "up via docker")' "$T/inbox/demo.jsonl" >/dev/null 2>&1 && break
+      sleep 0.3
+    done
+    assert_eq "$(jq -r 'select(.message == "up via docker") | .from' "$T/inbox/demo.jsonl")" w1
+    kill "$life"; life=""
+    "$CEL_ROOT/bin/cel" sandbox destroy "$id" >/dev/null
 
     # A container that is made but cannot start is removed by create itself.
     printf 'FROM %s\nUSER no-such-user\n' "$tag" \

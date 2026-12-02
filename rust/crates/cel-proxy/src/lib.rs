@@ -7,8 +7,10 @@
 //!   read: `Authorization: Bearer <token>`, whose sha256 names one receipt
 //!   (compared in constant time). Only a model API endpoint (POST to
 //!   [`ENDPOINTS`]) is forwarded.
-//! * The body is then read (at most 32 MiB, within 30 s), parsed and
+//! * The body is then read (at most 8 MiB, within 30 s), parsed and
 //!   re-serialised, so the gateway sees exactly the request that was judged.
+//!   Memory is bounded: at most MAX_CONNS connections hold a body each, and
+//!   only PARSE_SLOTS parse one at a time (see `fits_memory_max`).
 //!   Under the receipt's lock: the sandbox must be running, the token
 //!   unexpired, the model on the allowlist, the request cap not reached, and
 //!   the token cap must hold this request's reservation (its max output tokens
@@ -18,11 +20,17 @@
 //! * The request goes to the gateway (`CEL_SANDBOX_GATEWAY`, default
 //!   http://127.0.0.1:8317) with the gateway key, the only secret this process
 //!   holds (`CEL_GATEWAY_KEY`, from its EnvironmentFile), and none of the
-//!   caller's credentials, hop-by-hop or forwarding headers. The response
+//!   caller's credentials, hop-by-hop or forwarding headers, and with only
+//!   the query parameters in [`QUERY_KEYS`]. The response
 //!   streams back; its usage is read event by event as it passes, the stream
 //!   is read to its end even when the caller leaves, and then the reservation
-//!   is settled: the reported tokens, or the whole reservation when none were
-//!   reported.
+//!   is settled: the reported tokens (Anthropic's cache reads and writes
+//!   included), or the whole reservation when none were reported.
+//! * A reservation left by a proxy that stopped mid-request is settled when
+//!   the next one starts, before it listens: booked whole, as a request
+//!   whose usage was never reported is.
+//! * Unauthenticated refusals are audited at most UNAUTH_PER_MIN a minute,
+//!   then one row saying how many were not, so a flood cannot fill the disk.
 
 use bytes::Bytes;
 use http_body_util::{BodyExt, Full, Limited};
@@ -32,7 +40,7 @@ use hyper_util::rt::{TokioIo, TokioTimer};
 use serde_json::{json, Value};
 use std::io::Write;
 use std::net::SocketAddr;
-use std::sync::Arc;
+use std::sync::{Arc, Mutex};
 use std::time::Duration;
 use tokio::net::{TcpListener, TcpStream};
 use tokio::sync::Semaphore;
@@ -42,9 +50,23 @@ use cel_sandbox::{ledger, notify, paths, util};
 
 pub const UNIT: &str = "cel-sandbox-proxy";
 /// The largest request body the proxy reads (it must read it to see the model).
-const MAX_BODY: usize = 32 << 20;
+const MAX_BODY: usize = 6 << 20;
 /// Connections served at once; more wait for a slot.
-const MAX_CONNS: usize = 32;
+const MAX_CONNS: usize = 12;
+/// Requests one sandbox has in flight at once; past it, 429. Taken after the
+/// token is known, so one sandbox cannot hold every connection slot.
+const SANDBOX_CONNS: usize = 4;
+/// Response frames queued between the upstream reader and the caller.
+const CHAN_FRAMES: usize = 4;
+/// The upstream connection's read buffer, so the largest response frame.
+const FRAME_MAX: usize = 256 << 10;
+/// Bodies parsed and re-encoded at once (a parsed body takes several times
+/// its size for a moment).
+const PARSE_SLOTS: usize = 2;
+/// The unit's MemoryMax (systemd/cel-sandbox-proxy.service).
+const MEMORY_MAX: usize = 256 << 20;
+/// Unauthenticated refusals audited per minute.
+const UNAUTH_PER_MIN: u32 = 20;
 const HEADER_TIMEOUT: Duration = Duration::from_secs(10);
 const BODY_TIMEOUT: Duration = Duration::from_secs(30);
 /// Output tokens reserved for a request that names no maximum.
@@ -64,9 +86,91 @@ pub const ENDPOINTS: &[&str] = &[
     "/v1/embeddings",
 ];
 
+/// The query parameters passed on to the gateway (Anthropic's `beta`, Azure
+/// style `api-version`), each with a plain value; any other is dropped.
+pub const QUERY_KEYS: &[&str] = &["beta", "api-version"];
+
+/// THE MEMORY BOUND, worst case at once, kept under three quarters of the
+/// unit's MemoryMax (the rest is margin):
+/// * each of MAX_CONNS connections holds at most: its request body
+///   (MAX_BODY; after parsing only the re-encoding, no larger, is kept), its
+///   usage scanner (a line up to LINE_MAX, and the copy scanned: 2 x
+///   LINE_MAX), and the response frames queued for its caller (CHAN_FRAMES
+///   frames of at most FRAME_MAX, the upstream read buffer);
+/// * PARSE_SLOTS bodies being parsed, each taking up to four times its size
+///   for a moment (the bytes, the parsed value at about twice, the
+///   re-encoding);
+/// * 32 MiB for the runtime, buffers, receipts and audit writes.
+///
+/// 12 x (6 + 2 + 1) + 2 x 4 x 6 + 32 = 188 MiB, under 192 MiB (75% of 256).
+pub const fn fits_memory_max() -> bool {
+    MAX_CONNS * (MAX_BODY + 2 * LINE_MAX + CHAN_FRAMES * FRAME_MAX)
+        + PARSE_SLOTS * 4 * MAX_BODY
+        + (32 << 20)
+        <= MEMORY_MAX / 4 * 3
+}
+const _: () = assert!(fits_memory_max());
+
 struct Cfg {
     gateway_host: String,
     gateway_key: String,
+    parse: Semaphore,
+    unauth: Mutex<Window>,
+    /// Each sandbox's own request slots (SANDBOX_CONNS).
+    per_sandbox: Mutex<std::collections::HashMap<String, Arc<Semaphore>>>,
+    /// Each sandbox's own refusal-audit budget, as `unauth` is for callers
+    /// with no known token.
+    sandbox_audit: Mutex<std::collections::HashMap<String, Window>>,
+}
+
+/// The unauthenticated-refusal audit budget: the minute, the rows written in
+/// it, and the refusals not written.
+#[derive(Default)]
+struct Window {
+    minute: u64,
+    rows: u32,
+    dropped: u64,
+}
+
+impl Window {
+    /// Whether this refusal gets a row, and how many before it did not (to
+    /// be said once, on the first row of a new minute).
+    fn admit(&mut self, now: u64) -> (bool, u64) {
+        let m = now / 60;
+        let mut said = 0;
+        if m != self.minute {
+            said = std::mem::take(&mut self.dropped);
+            self.minute = m;
+            self.rows = 0;
+        }
+        if self.rows >= UNAUTH_PER_MIN {
+            self.dropped += 1;
+            return (false, said);
+        }
+        self.rows += 1;
+        (true, said)
+    }
+}
+
+/// The query string passed on: only [`QUERY_KEYS`], each with a value of
+/// letters, digits, `.`, `_` or `-` (at most 64); `?` included when any.
+pub fn forward_query(q: Option<&str>) -> String {
+    let kept: Vec<&str> = q
+        .unwrap_or("")
+        .split('&')
+        .filter(|kv| {
+            let (k, v) = kv.split_once('=').unwrap_or((kv, ""));
+            QUERY_KEYS.contains(&k)
+                && v.len() <= 64
+                && v.bytes()
+                    .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'.' | b'_' | b'-'))
+        })
+        .collect();
+    if kept.is_empty() {
+        String::new()
+    } else {
+        format!("?{}", kept.join("&"))
+    }
 }
 
 type Body = http_body_util::combinators::BoxBody<Bytes, hyper::Error>;
@@ -110,6 +214,49 @@ async fn audit_refusal(sandbox: Option<String>, model: Option<String>, reason: S
     .await;
 }
 
+/// A refusal of a known sandbox: audited within that sandbox's own minute
+/// budget (UNAUTH_PER_MIN), then one row saying how many were not.
+async fn audit_limited(cfg: &Cfg, sandbox: String, model: Option<String>, reason: String) {
+    let now = util::now();
+    let (write, dropped) = match cfg.sandbox_audit.lock() {
+        Ok(mut m) => m.entry(sandbox.clone()).or_default().admit(now),
+        Err(_) => (true, 0),
+    };
+    if dropped > 0 {
+        let row = json!({"ts": now, "sandbox": sandbox, "model": null, "decision": "refused",
+                         "reason": format!("{dropped} more refusals of this sandbox were not written a row each (at most {UNAUTH_PER_MIN} a minute)"),
+                         "suppressed": dropped});
+        blocking(move || {
+            let _ = audit(&row);
+        })
+        .await;
+    }
+    if write {
+        audit_refusal(Some(sandbox), model, reason).await;
+    }
+}
+
+/// A refusal before any token matched: audited within the minute's budget.
+async fn audit_unauthenticated(cfg: &Cfg, reason: &str) {
+    let now = util::now();
+    let (write, dropped) = match cfg.unauth.lock() {
+        Ok(mut w) => w.admit(now),
+        Err(_) => (true, 0),
+    };
+    if dropped > 0 {
+        let row = json!({"ts": now, "sandbox": null, "model": null, "decision": "refused",
+                         "reason": format!("{dropped} more unauthenticated requests were refused without a row each (at most {UNAUTH_PER_MIN} a minute)"),
+                         "suppressed": dropped});
+        blocking(move || {
+            let _ = audit(&row);
+        })
+        .await;
+    }
+    if write {
+        audit_refusal(None, None, reason.into()).await;
+    }
+}
+
 /// Usage figures read from a response as it streams: each complete line (an
 /// SSE event, or a line of JSON) is scanned as it passes, and the largest
 /// value seen for each figure is kept - Anthropic reports input tokens in its
@@ -118,6 +265,10 @@ async fn audit_refusal(sandbox: Option<String>, model: Option<String>, reason: S
 pub struct UsageScan {
     buf: Vec<u8>,
     input: u64,
+    /// Anthropic's prompt-cache reads and writes, which its `input_tokens`
+    /// leaves out (OpenAI's `prompt_tokens` already includes cached input).
+    cache_read: u64,
+    cache_write: u64,
     output: u64,
     total: u64,
 }
@@ -144,7 +295,7 @@ impl UsageScan {
         if self.total > 0 {
             self.total
         } else {
-            self.input + self.output
+            self.input + self.cache_read + self.cache_write + self.output
         }
     }
 
@@ -170,6 +321,8 @@ impl UsageScan {
             .input
             .max(most("input_tokens"))
             .max(most("prompt_tokens"));
+        self.cache_read = self.cache_read.max(most("cache_read_input_tokens"));
+        self.cache_write = self.cache_write.max(most("cache_creation_input_tokens"));
         self.output = self
             .output
             .max(most("output_tokens"))
@@ -279,6 +432,39 @@ fn settle(id: &str, owner: &str, provider: &str, reserved: u64, used: u64) {
     let _ = ledger::append(&e);
 }
 
+/// Settles every reservation a stopped proxy left behind: booked whole, as
+/// a request whose usage was never reported is, with an audit row each.
+/// The sandboxes and token counts settled.
+pub fn release_orphans() -> Vec<(String, u64)> {
+    let mut out = Vec::new();
+    for r in receipt::all().0 {
+        if r.usage.reserved == 0 {
+            continue;
+        }
+        let mut held = 0;
+        let Ok(x) = receipt::update(&r.id, |x| {
+            held = std::mem::take(&mut x.usage.reserved);
+            x.usage.tokens += held;
+            Ok(())
+        }) else {
+            continue;
+        };
+        if held == 0 {
+            continue;
+        }
+        let mut e = ledger::Entry::new(&x.id, &x.owner, &x.provider, "model", 0.0);
+        e.tokens = held;
+        let _ = ledger::append(&e);
+        let _ = audit(
+            &json!({"ts": util::now(), "sandbox": x.id, "decision": "settled",
+                              "reason": "reservation left by a proxy that stopped mid-request, booked as used",
+                              "tokens": held}),
+        );
+        out.push((x.id, held));
+    }
+    out
+}
+
 async fn handle(cfg: Arc<Cfg>, req: Request<Incoming>) -> Response<Body> {
     let (parts, body) = req.into_parts();
     // 1. Who is asking - from the headers, before any body is read.
@@ -289,19 +475,32 @@ async fn handle(cfg: Arc<Cfg>, req: Request<Incoming>) -> Response<Body> {
         .and_then(|v| v.strip_prefix("Bearer "))
         .map(str::to_string);
     let Some(token) = token else {
-        audit_refusal(None, None, "no bearer token".into()).await;
+        audit_unauthenticated(&cfg, "no bearer token").await;
         return refuse(StatusCode::UNAUTHORIZED, "no bearer token");
     };
     let sha = util::sha256_hex(token.as_bytes());
     let found = blocking(move || receipt::by_token(&sha)).await.flatten();
     let Some(r) = found else {
-        audit_refusal(None, None, "unknown token".into()).await;
+        audit_unauthenticated(&cfg, "unknown token").await;
         return refuse(StatusCode::UNAUTHORIZED, "unknown token");
     };
     let id = r.id.clone();
+    // 1b. This sandbox's own slot: one sandbox never holds every connection.
+    let slots = match cfg.per_sandbox.lock() {
+        Ok(mut m) => m
+            .entry(id.clone())
+            .or_insert_with(|| Arc::new(Semaphore::new(SANDBOX_CONNS)))
+            .clone(),
+        Err(_) => return refuse(StatusCode::INTERNAL_SERVER_ERROR, "admission failed"),
+    };
+    let Ok(sandbox_slot) = slots.try_acquire_owned() else {
+        let why = format!("this sandbox already has {SANDBOX_CONNS} requests in flight");
+        audit_limited(&cfg, id, None, why.clone()).await;
+        return refuse(StatusCode::TOO_MANY_REQUESTS, &why);
+    };
     // 2. Where to.
     if let Err(why) = endpoint_ok(&parts.method, &parts.uri) {
-        audit_refusal(Some(id), None, why.clone()).await;
+        audit_limited(&cfg, id, None, why.clone()).await;
         return refuse(StatusCode::NOT_FOUND, &why);
     }
     if cfg.gateway_key.is_empty() {
@@ -311,6 +510,8 @@ async fn handle(cfg: Arc<Cfg>, req: Request<Incoming>) -> Response<Body> {
         );
     }
     // 3. The body, bounded in size and time, judged as it will be sent.
+    // Read outside the parse slots (MAX_CONNS bodies at most), parsed and
+    // re-encoded inside one.
     let body =
         match tokio::time::timeout(BODY_TIMEOUT, Limited::new(body, MAX_BODY).collect()).await {
             Ok(Ok(b)) => b.to_bytes(),
@@ -322,31 +523,35 @@ async fn handle(cfg: Arc<Cfg>, req: Request<Incoming>) -> Response<Body> {
             }
             Err(_) => return refuse(StatusCode::REQUEST_TIMEOUT, "request body not sent in time"),
         };
-    let Ok(v) = serde_json::from_slice::<Value>(&body) else {
-        audit_refusal(Some(id), None, "body is not JSON".into()).await;
+    let parsed = {
+        let Ok(_slot) = cfg.parse.acquire().await else {
+            return refuse(StatusCode::SERVICE_UNAVAILABLE, "the proxy is stopping");
+        };
+        serde_json::from_slice::<Value>(&body).map(|v| {
+            let out = serde_json::to_vec(&v);
+            let model = v["model"].as_str().unwrap_or("").to_string();
+            (out.map(|o| (reservation(&v, o.len()), o)), model)
+        })
+    };
+    drop(body);
+    let Ok((encoded, model)) = parsed else {
+        audit_limited(&cfg, id, None, "body is not JSON".into()).await;
         return refuse(StatusCode::BAD_REQUEST, "request body is not JSON");
     };
-    let model = v["model"].as_str().unwrap_or("").to_string();
-    let Ok(out_body) = serde_json::to_vec(&v) else {
+    let Ok((reserve, out_body)) = encoded else {
         return refuse(StatusCode::BAD_REQUEST, "request body cannot be re-encoded");
     };
-    let reserve = reservation(&v, out_body.len());
     let (i2, m2) = (id.clone(), model.clone());
     let admitted = blocking(move || admit(&i2, &m2, reserve)).await;
     let (owner, provider) = match admitted {
         Some(Ok(x)) => x,
         Some(Err(why)) => {
-            audit_refusal(Some(id), Some(model), why.clone()).await;
+            audit_limited(&cfg, id, Some(model), why.clone()).await;
             return refuse(StatusCode::FORBIDDEN, &why);
         }
         None => return refuse(StatusCode::INTERNAL_SERVER_ERROR, "admission failed"),
     };
-    let path = parts
-        .uri
-        .path_and_query()
-        .map(|p| p.as_str())
-        .unwrap_or("/")
-        .to_string();
+    let path = format!("{}{}", parts.uri.path(), forward_query(parts.uri.query()));
     // 4. THE AUDIT ROW COMES FIRST: no audit, no upstream call.
     let row = json!({"ts": util::now(), "sandbox": id, "model": model, "path": path,
                      "method": parts.method.as_str(), "reserved": reserve, "decision": "forward"});
@@ -367,7 +572,9 @@ async fn handle(cfg: Arc<Cfg>, req: Request<Incoming>) -> Response<Body> {
         .collect();
     let upstream = async {
         let stream = TcpStream::connect(&cfg.gateway_host).await?;
-        let (mut tx, conn) = hyper::client::conn::http1::handshake(TokioIo::new(stream))
+        let (mut tx, conn) = hyper::client::conn::http1::Builder::new()
+            .max_buf_size(FRAME_MAX)
+            .handshake(TokioIo::new(stream))
             .await
             .map_err(std::io::Error::other)?;
         tokio::spawn(conn);
@@ -405,8 +612,10 @@ async fn handle(cfg: Arc<Cfg>, req: Request<Incoming>) -> Response<Body> {
     // upstream body is read to its end even when the caller has gone, so a
     // request the gateway ran is always booked.
     let (rparts, mut rbody) = resp.into_parts();
-    let (tx, rx) = tokio::sync::mpsc::channel::<Result<Frame<Bytes>, hyper::Error>>(16);
+    let (tx, rx) = tokio::sync::mpsc::channel::<Result<Frame<Bytes>, hyper::Error>>(CHAN_FRAMES);
     tokio::spawn(async move {
+        // The sandbox's slot is held until its response is read to the end.
+        let _slot = sandbox_slot;
         let mut scan = UsageScan::default();
         let mut caller = true;
         while let Some(f) = rbody.frame().await {
@@ -489,7 +698,16 @@ pub fn main(args: &[String]) -> i32 {
     let cfg = Arc::new(Cfg {
         gateway_host: host,
         gateway_key: key,
+        parse: Semaphore::new(PARSE_SLOTS),
+        unauth: Mutex::new(Window::default()),
+        per_sandbox: Mutex::new(std::collections::HashMap::new()),
+        sandbox_audit: Mutex::new(std::collections::HashMap::new()),
     });
+    // Before listening: no request of this process is in flight, so any
+    // reservation still held was left by one that stopped mid-request.
+    for (id, n) in release_orphans() {
+        eprintln!("cel sandbox-proxy: {id}: {n} tokens were still reserved by a proxy that stopped - booked as used");
+    }
     let rt = match tokio::runtime::Builder::new_multi_thread()
         .worker_threads(2)
         .enable_all()
@@ -572,11 +790,58 @@ mod tests {
         );
         assert_eq!(scan(&["no usage"]), 0);
         // Anthropic: input in the first event, the running output count later;
-        // the input survives however much streams in between.
+        // the input survives however much streams in between, and the cache
+        // reads and writes (which its input_tokens leaves out) count too.
         let filler = format!("data: {{\"delta\":\"{}\"}}\n", "x".repeat(100_000));
-        let start = "event: message_start\ndata: {\"message\":{\"usage\":{\"input_tokens\":1200,\"cache_read_input_tokens\":99999,\"output_tokens\":1}}}\n";
+        let start = "event: message_start\ndata: {\"message\":{\"usage\":{\"input_tokens\":1200,\"cache_creation_input_tokens\":500,\"cache_read_input_tokens\":99999,\"output_tokens\":1}}}\n";
         let end = "event: message_delta\ndata: {\"usage\":{\"output_tokens\":300}}\n";
-        assert_eq!(scan(&[start, &filler, &filler, end]), 1500);
+        assert_eq!(
+            scan(&[start, &filler, &filler, end]),
+            1200 + 500 + 99_999 + 300
+        );
+        // OpenAI's prompt_tokens already holds its cached tokens: not added twice.
+        assert_eq!(
+            scan(&[
+                r#"{"usage":{"prompt_tokens":10,"prompt_tokens_details":{"cached_tokens":8},"completion_tokens":2}}"#
+            ]),
+            12
+        );
+    }
+
+    #[test]
+    fn passes_on_only_known_query_parameters() {
+        assert_eq!(forward_query(Some("beta=true")), "?beta=true");
+        assert_eq!(
+            forward_query(Some("beta=true&key=sk-x&api-version=2024-10")),
+            "?beta=true&api-version=2024-10"
+        );
+        assert_eq!(forward_query(Some("x=1")), "");
+        assert_eq!(forward_query(Some("beta=a%26b")), "");
+        assert_eq!(forward_query(None), "");
+    }
+
+    #[test]
+    fn unauthenticated_rows_are_capped_per_minute_and_the_rest_counted() {
+        let mut w = Window::default();
+        let t = 6_000;
+        for _ in 0..UNAUTH_PER_MIN {
+            assert_eq!(w.admit(t), (true, 0));
+        }
+        assert_eq!(w.admit(t + 1), (false, 0));
+        assert_eq!(w.admit(t + 2), (false, 0));
+        // the next minute's first row says how many were not written
+        assert_eq!(w.admit(t + 60), (true, 2));
+        assert_eq!(w.admit(t + 61), (true, 0));
+    }
+
+    #[test]
+    fn every_connection_holding_a_full_body_fits_the_units_memory() {
+        assert!(fits_memory_max());
+        let unit = include_str!("../../../../systemd/cel-sandbox-proxy.service");
+        assert!(
+            unit.contains("MemoryMax=256M"),
+            "MEMORY_MAX must follow the unit"
+        );
     }
 
     #[test]

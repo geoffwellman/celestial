@@ -7,6 +7,7 @@
 //! * [`reaper`]: the only code that destroys sandboxes. What it cannot
 //!   account for is kept and alerted on.
 //! * [`bundle`]: the checks on a git bundle leaving a sandbox.
+//! * [`relay`]: an agent sandbox's mail, carried both ways by the host.
 //! * [`cli`]: `cel sandbox <op>`; [`lifecycle`]: `cel sandbox-lifecycle`.
 
 pub mod alert;
@@ -22,6 +23,7 @@ pub mod paths;
 pub mod provider;
 pub mod reaper;
 pub mod receipt;
+pub mod relay;
 pub mod util;
 
 pub use error::{Error, Result};

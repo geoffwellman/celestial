@@ -20,6 +20,9 @@ pub struct Spec {
     pub owner: String,
     pub workspace: String,
     pub image: Option<String>,
+    /// The environment every process in the sandbox starts with (an agent's
+    /// identity and inbox folders; see relay::sandbox_env).
+    pub env: Vec<(String, String)>,
 }
 
 /// A provider's view of one sandbox.

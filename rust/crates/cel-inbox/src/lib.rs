@@ -3,6 +3,11 @@
 //! The port of lib/inbox.sh's command (phase R2). Every subcommand's output
 //! and exit status are the bash command's; the formats and locks are
 //! docs/mailbox-contract.md, implemented in `cel-format`.
+//!
+//! The same code runs inside a sandbox as `cel-agent`'s inbox
+//! ([`sandbox_main`]), and the host's sandbox relay appends with it
+//! ([`send::append`], [`relay`]). It depends on `cel-format` alone, so it
+//! stays inside `cel-agent`'s dependency fence (rust/deny-deps.toml).
 
 mod ident;
 mod index;
@@ -11,10 +16,12 @@ mod migrate;
 mod open;
 mod prune;
 mod read;
-mod send;
+pub mod relay;
+pub mod send;
 mod sys;
 mod watch;
 
+pub use ident::alias_norm;
 use ident::Ctx;
 
 const USAGE: &str = include_str!("usage.txt");
@@ -110,4 +117,45 @@ pub fn main(args: &[String]) -> i32 {
         }
     };
     r
+}
+
+/// The verbs a sandbox's `cel-agent` offers. Their output and exit status
+/// are the host's (the same code); the rest need the host and are refused.
+pub const SANDBOX_VERBS: &[&str] = &["read", "watch", "wait", "count", "send"];
+
+/// `cel inbox <sub> ...` inside a sandbox (`cel-agent`): the inbox is
+/// `CEL_INBOX_DIR`, filled by the host's relay, `send` writes to the outbox
+/// `CEL_OUTBOX_DIR`, which the relay carries up as this agent (whatever
+/// `--from` says), and the identity and workspace come from the launcher's
+/// environment, never from bash.
+pub fn sandbox_main(args: &[String]) -> i32 {
+    let (sub, rest) = match args.split_first() {
+        Some((s, r)) => (s.as_str(), r),
+        None => ("help", &[][..]),
+    };
+    if matches!(sub, "help" | "--help" | "-h") {
+        sys::out(USAGE.as_bytes());
+        return 0;
+    }
+    if !SANDBOX_VERBS.contains(&sub) {
+        sys::out(
+            err_line(&format!(
+                "cel inbox {sub}: not available inside a sandbox (it offers {})",
+                SANDBOX_VERBS.join(", ")
+            ))
+            .as_bytes(),
+        );
+        return 2;
+    }
+    let ctx = match Ctx::sandbox() {
+        Ok(c) => c,
+        Err(e) => return die(&format!("cel inbox {sub}: {e}")),
+    };
+    match sub {
+        "send" => send::send(&ctx, rest),
+        "read" => read::read(&ctx, rest),
+        "count" => read::count(&ctx, rest),
+        "watch" => watch::watch(&ctx, rest),
+        _ => watch::wait(&ctx, rest),
+    }
 }

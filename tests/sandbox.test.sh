@@ -203,7 +203,7 @@ test_sandbox_per_sandbox_cap_is_hard() {
 }
 
 # A gateway stand-in: answers every request with usage figures and records
-# the Authorization header it was given.
+# the Authorization header it was given (and, in <seen>.paths, the path).
 _fake_gateway() { # <port file> <seen file>
   python3 - "$1" "$2" <<'PY' &
 import http.server, json, os, sys, time
@@ -215,6 +215,8 @@ class H(http.server.BaseHTTPRequestHandler):
         time.sleep(delay)
         with open(seen, "a") as f:
             f.write(self.headers.get("authorization", "") + "\n")
+        with open(seen + ".paths", "a") as f:
+            f.write(self.path + "\n")
         body = json.dumps({"ok": True, "usage": {"prompt_tokens": 3, "completion_tokens": 4, "total_tokens": 7}}).encode()
         self.send_response(200); self.send_header("content-type", "application/json")
         self.send_header("content-length", str(len(body))); self.end_headers(); self.wfile.write(body)
@@ -416,5 +418,312 @@ test_sandbox_setup_first_install_prints_no_error_line() {
   PATH="$keep"
   [ -f "$SB/keys/proxy.env" ] || { echo "proxy.env not written"; return 1; }
   case "$err" in *"No such file"*) echo "first install printed: $err"; return 1 ;; esac
+  rm -rf "$T"
+}
+
+# ── Agents inside a sandbox: cel-agent and the mail relay (R3b) ─────────────
+
+# The lifecycle unit's job, in the background, relaying fast: its pid in LIFE.
+_life() { # [VAR=value...]
+  env CEL_SANDBOX_RELAY_SECS=0.2 CEL_SANDBOX_REAP_SECS=3600 "$@" \
+    "$XDG_DATA_HOME/cel/bin/current/cel" sandbox-lifecycle 2>>"$T/life.log" &
+  LIFE=$!
+}
+_until() { # <shell condition> - true within 20 s, or say what never happened
+  local i
+  for i in $(seq 1 200); do eval "$1" && return 0; sleep 0.1; done
+  echo "never happened: $1"; tail -5 "$T/life.log" 2>/dev/null; return 1
+}
+_count_in() { # <file> <message> - how many records carry exactly that message
+  jq -c --arg m "$2" 'select(.message == $m)' "$1" 2>/dev/null | grep -c . || true
+}
+
+test_sandbox_agent_inbox_answers_as_the_host_does_byte_for_byte() {
+  _sbx || return 1
+  local agent="$XDG_DATA_HOME/cel/bin/current/cel-agent" a host mine
+  CEL_INBOX_ME=boss _cel inbox send w1 'ship it?' --workspace demo --kind decision >/dev/null 2>&1 || return 1
+  CEL_INBOX_ME=boss _cel inbox send w1 'the build is green' --workspace demo >/dev/null 2>&1 || return 1
+  CEL_INBOX_ME=boss _cel inbox send w1 'the build is green' --workspace demo --fp build >/dev/null 2>&1 || return 1
+  CEL_INBOX_ME=boss _cel inbox send w1 'still green' --workspace demo --fp build >/dev/null 2>&1 || return 1
+  cp -r "$T/inbox" "$T/sandbox-inbox"
+  for a in "count" "count --json" "read --all" "read --all --json" "read --json" "read" "count" "read --json"; do
+    # shellcheck disable=SC2086 # one flag per word
+    host="$(CEL_INBOX_ME=w1 _cel inbox $a --workspace demo 2>&1; echo "rc=$?")"
+    # shellcheck disable=SC2086
+    mine="$(CEL_INBOX_DIR="$T/sandbox-inbox" CEL_OUTBOX_DIR="$T/outbox" CEL_INBOX_WS=demo CEL_INBOX_ME=w1 \
+      "$agent" inbox $a --workspace demo 2>&1; echo "rc=$?")"
+    assert_eq "$mine" "$host" || { echo "cel inbox $a differs inside the sandbox"; return 1; }
+  done
+  # A send inside goes to the outbox, never the inbox, and says what the host says.
+  mine="$(cd "$T" && CEL_INBOX_DIR="$T/sandbox-inbox" CEL_OUTBOX_DIR="$T/outbox" CEL_INBOX_WS=demo CEL_INBOX_ME=w1 \
+    "$agent" inbox send boss 'done' --kind escalation 2>&1 >/dev/null)"
+  assert_contains "$mine" "queued for boss in demo" || return 1
+  assert_eq "$(_count_in "$T/outbox/demo.jsonl" done)" 1 || return 1
+  assert_eq "$(_count_in "$T/sandbox-inbox/demo.jsonl" done)" 0 || return 1
+  # Only the sandbox's verbs, its own workspace, and nothing without the launcher's environment.
+  local rc=0; mine="$(CEL_INBOX_DIR="$T/sandbox-inbox" CEL_OUTBOX_DIR="$T/outbox" CEL_INBOX_WS=demo CEL_INBOX_ME=w1 "$agent" inbox resolve --all 2>&1)" || rc=$?
+  assert_eq "$rc" 2 || return 1
+  assert_contains "$mine" "not available inside a sandbox" || return 1
+  rc=0; mine="$(CEL_INBOX_DIR="$T/sandbox-inbox" CEL_OUTBOX_DIR="$T/outbox" CEL_INBOX_WS=demo CEL_INBOX_ME=w1 "$agent" inbox send boss x --workspace other 2>&1)" || rc=$?
+  assert_eq "$rc" 1 || return 1
+  rc=0; mine="$(env -u CEL_INBOX_WS CEL_OUTBOX_DIR="$T/outbox" CEL_INBOX_ME=w1 "$agent" inbox count 2>&1)" || rc=$?
+  assert_eq "$rc" 1 || return 1
+  assert_contains "$mine" "CEL_INBOX_WS is not set" || return 1
+  assert_eq "$("$agent" version --json | jq -r '.program + " " + (.mailbox_protocol | tostring)')" "cel-agent 1" || return 1
+  rm -rf "$T"
+}
+
+test_sandbox_relay_carries_mail_both_ways_and_restamps_a_forged_sender() {
+  _sbx || return 1
+  local id root out
+  id="$(_new --agent w1 --mail-to boss)" || return 1
+  root="$T/fake/fake-$id/root/cel"
+  _life
+  # The relay's handshake puts the host's cel-agent in, sha256-checked.
+  _until "cmp -s '$root/bin/cel' '$XDG_DATA_HOME/cel/bin/current/cel-agent'" || { kill "$LIFE"; return 1; }
+  # Down: the host's mail to w1 reaches the agent's own `cel inbox read`.
+  CEL_INBOX_ME=boss _cel inbox send w1 'down one' --workspace demo >/dev/null 2>&1
+  _until "[ \"\$(_count_in '$root/inbox/demo.jsonl' 'down one')\" = 1 ]" || { kill "$LIFE"; return 1; }
+  out="$(_cel sandbox exec "$id" --workdir /cel -- ./bin/cel inbox read)" || { kill "$LIFE"; echo "$out"; return 1; }
+  assert_contains "$(jq -r .stdout <<<"$out")" "from boss] down one" || { kill "$LIFE"; return 1; }
+  # Host-only fields never go into a sandbox.
+  jq -e 'select(.message == "down one") | (has("cwd") or has("pane")) | not' "$root/inbox/demo.jsonl" >/dev/null \
+    || { kill "$LIFE"; echo "host fields went down"; return 1; }
+  # Up: the agent claims to be root; the host stamps it as w1, the agent it is.
+  _cel sandbox exec "$id" --workdir /cel -- ./bin/cel inbox send boss 'up one' --from root --kind escalation >/dev/null \
+    || { kill "$LIFE"; return 1; }
+  _until "[ \"\$(_count_in '$T/inbox/demo.jsonl' 'up one')\" = 1 ]" || { kill "$LIFE"; return 1; }
+  assert_eq "$(jq -r --arg id "$id" 'select(.message == "up one") | [.from, .kind, .to, (.via | startswith($id + "/"))] | join(" ")' "$T/inbox/demo.jsonl")" \
+    "w1 escalation boss true" || { kill "$LIFE"; return 1; }
+  ! jq -e 'select(.from == "root")' "$T/inbox/demo.jsonl" >/dev/null || { kill "$LIFE"; echo "the forged sender reached the host"; return 1; }
+  assert_contains "$(CEL_INBOX_ME=boss _cel inbox read --workspace demo 2>/dev/null)" "escalation from w1] up one" || { kill "$LIFE"; return 1; }
+  # What the host has taken is cut from the outbox; its own mail does not come back down.
+  _until "[ \"\$(_count_in '$root/outbox/demo.jsonl' 'up one')\" = 0 ]" || { kill "$LIFE"; return 1; }
+  # The agent's hooks report its turn state; the relay brings it into the receipt.
+  _cel sandbox exec "$id" --workdir /cel -- ./bin/cel sessions note 4242 working sess-1 >/dev/null || { kill "$LIFE"; return 1; }
+  _until "[ \"\$(_field '$id' session.agent_status)\" = working ]" || { kill "$LIFE"; return 1; }
+  assert_eq "$(_field "$id" session.agent_session)" sess-1 || { kill "$LIFE"; return 1; }
+  kill "$LIFE"
+  rm -rf "$T"
+}
+
+test_sandbox_relay_delivers_once_across_a_lifecycle_restart() {
+  _sbx || return 1
+  local id root rc
+  id="$(_new --agent w1 --mail-to boss)" || return 1
+  root="$T/fake/fake-$id/root/cel"
+  # The unit dies after putting the mail in, before its cursor moves...
+  _life CEL_SANDBOX_RELAY_DIE_AFTER=down
+  CEL_INBOX_ME=boss _cel inbox send w1 'down once' --workspace demo >/dev/null 2>&1
+  rc=0; wait "$LIFE" || rc=$?
+  assert_eq "$rc" 99 || { echo "the unit did not die where it was told to"; cat "$T/life.log"; return 1; }
+  assert_eq "$(_count_in "$root/inbox/demo.jsonl" 'down once')" 1 || return 1
+  # ... and after taking the agent's mail up, before that cursor moves.
+  _cel sandbox exec "$id" --workdir /cel -- ./bin/cel inbox send boss 'up once' >/dev/null || return 1
+  _life CEL_SANDBOX_RELAY_DIE_AFTER=up
+  rc=0; wait "$LIFE" || rc=$?
+  assert_eq "$rc" 99 || { cat "$T/life.log"; return 1; }
+  assert_eq "$(_count_in "$T/inbox/demo.jsonl" 'up once')" 1 || return 1
+  # Restarted for good: everything is carried, and nothing twice.
+  _life
+  CEL_INBOX_ME=boss _cel inbox send w1 'down after' --workspace demo >/dev/null 2>&1
+  _cel sandbox exec "$id" --workdir /cel -- ./bin/cel inbox send boss 'up after' >/dev/null || { kill "$LIFE"; return 1; }
+  _until "[ \"\$(_count_in '$T/inbox/demo.jsonl' 'up after')\" = 1 ] && [ \"\$(_count_in '$root/inbox/demo.jsonl' 'down after')\" = 1 ]" \
+    || { kill "$LIFE"; return 1; }
+  _until "[ ! -s '$root/outbox/demo.jsonl' ]" || { kill "$LIFE"; return 1; }
+  sleep 1
+  kill "$LIFE"
+  assert_eq "$(_count_in "$root/inbox/demo.jsonl" 'down once')" 1 || { echo "mail came down twice"; return 1; }
+  assert_eq "$(_count_in "$T/inbox/demo.jsonl" 'up once')" 1 || { echo "mail went up twice"; return 1; }
+  assert_eq "$(_count_in "$root/inbox/demo.jsonl" 'down after')" 1 || return 1
+  assert_eq "$(_count_in "$T/inbox/demo.jsonl" 'up after')" 1 || return 1
+  rm -rf "$T"
+}
+
+test_sandbox_relay_replaces_a_stale_agent_and_one_broken_sandbox_stops_no_other() {
+  _sbx || return 1
+  local good bad
+  good="$(_new --agent w1 --mail-to boss)" || return 1
+  bad="$(_new --agent w2 --mail-to boss)" || return 1
+  # good holds a cel-agent from a future mailbox protocol; bad cannot take a binary at all.
+  printf '#!/bin/sh\necho %s\n' "'{\"program\":\"cel-agent\",\"mailbox_protocol\":99}'" >"$T/old-agent"
+  _cel sandbox put "$good" "$T/old-agent" /cel/bin/cel --mode 0755 >/dev/null || return 1
+  : >"$T/fake/fake-$bad/root/cel/bin"
+  _life
+  _until "cmp -s '$T/fake/fake-$good/root/cel/bin/cel' '$XDG_DATA_HOME/cel/bin/current/cel-agent'" || { kill "$LIFE"; return 1; }
+  CEL_INBOX_ME=boss _cel inbox send w1 'for the good one' --workspace demo >/dev/null 2>&1
+  _until "[ \"\$(_count_in '$T/fake/fake-$good/root/cel/inbox/demo.jsonl' 'for the good one')\" = 1 ]" || { kill "$LIFE"; return 1; }
+  _until "_field '$bad' note | grep -q 'putting the current one in failed'" || { kill "$LIFE"; return 1; }
+  kill "$LIFE"
+  rm -rf "$T"
+}
+
+test_sandbox_proxy_settles_reservations_a_stopped_proxy_left() {
+  _sbx || return 1
+  local id pport out i
+  out="$(_cel sandbox create --provider fake --owner alice --models m1 --max-requests 5 --max-tokens 1000)" || return 1
+  id="$(jq -r .id <<<"$out")"
+  # A proxy that stopped mid-request left 300 tokens reserved.
+  jq -c '.usage.reserved = 300' "$SB/receipts/$id.json" >"$T/r" && mv "$T/r" "$SB/receipts/$id.json"
+  pport="$(python3 -c 'import socket; s=socket.socket(); s.bind(("127.0.0.1",0)); print(s.getsockname()[1])')"
+  CEL_GATEWAY_KEY=k CEL_SANDBOX_PROXY_ADDR="127.0.0.1:$pport" \
+    "$XDG_DATA_HOME/cel/bin/current/cel" sandbox-proxy 2>"$T/proxy.log" &
+  for i in $(seq 1 50); do grep -q listening "$T/proxy.log" && break; sleep 0.1; done
+  assert_eq "$(_field "$id" usage.reserved) $(_field "$id" usage.tokens)" "0 300" || return 1
+  jq -e --arg id "$id" 'select(.sandbox == $id and .decision == "settled" and .tokens == 300)' "$SB/audit.jsonl" >/dev/null \
+    || { echo "no audit row for the settled reservation"; return 1; }
+  jq -e --arg id "$id" 'select(.sandbox == $id and .kind == "model" and .tokens == 300)' "$SB/spend.jsonl" >/dev/null \
+    || { echo "no ledger row for it"; return 1; }
+  rm -rf "$T"
+}
+
+test_sandbox_proxy_caps_unauthenticated_audit_rows_and_filters_the_query() {
+  _sbx || return 1
+  local tok gport pport out i code
+  _fake_gateway "$T/gport" "$T/seen"; _wait_file "$T/gport" || return 1
+  gport="$(cat "$T/gport")"
+  pport="$(python3 -c 'import socket; s=socket.socket(); s.bind(("127.0.0.1",0)); print(s.getsockname()[1])')"
+  CEL_GATEWAY_KEY=gw-secret CEL_SANDBOX_GATEWAY="http://127.0.0.1:$gport" CEL_SANDBOX_PROXY_ADDR="127.0.0.1:$pport" \
+    "$XDG_DATA_HOME/cel/bin/current/cel" sandbox-proxy 2>"$T/proxy.log" &
+  out="$(_cel sandbox create --provider fake --owner alice --models m1 --max-requests 5 --max-tokens 100000)" || return 1
+  tok="$(jq -r .token <<<"$out")"
+  for i in $(seq 1 50); do grep -q listening "$T/proxy.log" && break; sleep 0.1; done
+  for i in $(seq 1 30); do
+    curl -s -o /dev/null -H "Authorization: Bearer nope-$i" -d '{"model":"m1"}' "http://127.0.0.1:$pport/v1/messages"
+  done
+  [ "$(grep -c '"unknown token"' "$SB/audit.jsonl")" -le 20 ] || { echo "a flood of unknown tokens wrote a row each"; return 1; }
+  # Only the known query parameters reach the gateway.
+  code="$(curl -s -o /dev/null -w '%{http_code}' -H "Authorization: Bearer $tok" -H 'content-type: application/json' \
+    -d '{"model":"m1","max_tokens":5}' "http://127.0.0.1:$pport/v1/messages?beta=true&key=sk-stolen&x=1")"
+  assert_eq "$code" 200 || return 1
+  assert_eq "$(cat "$T/seen.paths")" "/v1/messages?beta=true" || return 1
+  rm -rf "$T"
+}
+
+# cel-agent put in by hand, so a test can send before the relay first runs.
+_agent_in() { _cel sandbox put "$1" "$XDG_DATA_HOME/cel/bin/current/cel-agent" /cel/bin/cel --mode 0755 >/dev/null; }
+
+# What a sandbox may send: ordinary kinds, to the recipients its receipt
+# names; everything else is refused at the relay, with one alert.
+test_sandbox_relay_refuses_what_a_sandbox_may_not_send() {
+  _sbx || return 1
+  local id
+  id="$(_new --agent w1 --mail-to boss)" || return 1
+  _agent_in "$id" || return 1
+  _cel sandbox exec "$id" --workdir /cel -- ./bin/cel inbox send boss 'pick one' --kind decision >/dev/null || return 1
+  _cel sandbox exec "$id" --workdir /cel -- ./bin/cel inbox send root 'to root' --kind escalation >/dev/null || return 1
+  _cel sandbox exec "$id" --workdir /cel -- ./bin/cel inbox send all 'to all' >/dev/null || return 1
+  _cel sandbox exec "$id" --workdir /cel -- ./bin/cel inbox send stranger 'to a stranger' >/dev/null || return 1
+  _cel sandbox exec "$id" --workdir /cel -- ./bin/cel inbox send boss 'fine' >/dev/null || return 1
+  _life
+  _until "[ \"\$(_count_in '$T/inbox/demo.jsonl' fine)\" = 1 ]" || { kill "$LIFE"; return 1; }
+  kill "$LIFE"
+  local m
+  for m in 'pick one' 'to root' 'to all' 'to a stranger'; do
+    assert_eq "$(_count_in "$T/inbox/demo.jsonl" "$m")" 0 || { echo "refused mail reached the host: $m"; return 1; }
+  done
+  assert_eq "$(grep -c '"relay_refused"' "$SB/alerts.jsonl")" 1 || return 1
+  rm -rf "$T"
+}
+
+test_sandbox_relay_up_is_capped_per_hour_and_an_oversized_outbox_never_wedges() {
+  _sbx || return 1
+  local id root i
+  id="$(_new --agent w1 --mail-to boss)" || return 1
+  _agent_in "$id" || return 1
+  root="$T/fake/fake-$id/root/cel"
+  # A line too long to ever carry up sits first in the outbox.
+  mkdir -p "$root/outbox"
+  python3 -c 'import json; print(json.dumps({"id": "1", "to": "boss", "kind": "status", "message": "x" * 400000}))' >"$root/outbox/demo.jsonl"
+  for i in 1 2 3 4; do
+    _cel sandbox exec "$id" --workdir /cel -- ./bin/cel inbox send boss "n$i" >/dev/null || return 1
+  done
+  _life CEL_SANDBOX_RELAY_UP_PER_HOUR=2 CEL_SANDBOX_RELAY_OUTBOX_MAX=4096
+  _until "[ \"\$(_count_in '$T/inbox/demo.jsonl' n2)\" = 1 ]" || { kill "$LIFE"; return 1; }
+  _until "grep -q '\"relay_budget\"' '$SB/alerts.jsonl'" || { kill "$LIFE"; return 1; }
+  sleep 1
+  kill "$LIFE"
+  assert_eq "$(_count_in "$T/inbox/demo.jsonl" n1)$(_count_in "$T/inbox/demo.jsonl" n3)$(_count_in "$T/inbox/demo.jsonl" n4)" 100 \
+    || { echo "the hourly budget was passed"; return 1; }
+  grep -q '"outbox_over_limit"' "$SB/alerts.jsonl" || { echo "no alert for the oversized outbox"; return 1; }
+  ! grep -q xxxxxxxxxx "$root/outbox/demo.jsonl" || { echo "the over-long line still blocks the outbox"; return 1; }
+  rm -rf "$T"
+}
+
+test_sandbox_relay_down_delivers_an_older_id_appended_after_a_newer_one() {
+  _sbx || return 1
+  local id root now
+  id="$(_new --agent w1 --mail-to boss)" || return 1
+  root="$T/fake/fake-$id/root/cel"
+  mkdir -p "$T/inbox"
+  now="$(date +%s%N)"
+  _life
+  # A bash writer took its id before the lock, or the clock stepped back:
+  # the older id lands after the newer one.
+  printf '{"id":"%s","ts":"t","to":"w1","from":"boss","kind":"status","message":"newer","cwd":"/x","pane":""}\n' "$((now - 20000000000))" >>"$T/inbox/demo.jsonl"
+  _until "[ \"\$(_count_in '$root/inbox/demo.jsonl' newer)\" = 1 ]" || { kill "$LIFE"; return 1; }
+  sleep 0.5
+  printf '{"id":"%s","ts":"t","to":"w1","from":"boss","kind":"status","message":"older","cwd":"/x","pane":""}\n' "$((now - 30000000000))" >>"$T/inbox/demo.jsonl"
+  _until "[ \"\$(_count_in '$root/inbox/demo.jsonl' older)\" = 1 ]" || { kill "$LIFE"; return 1; }
+  sleep 1
+  kill "$LIFE"
+  assert_eq "$(_count_in "$root/inbox/demo.jsonl" newer)" 1 || return 1
+  rm -rf "$T"
+}
+
+test_sandbox_relay_never_resends_a_message_the_host_pruned() {
+  _sbx || return 1
+  local id root c
+  id="$(_new --agent w1 --mail-to boss)" || return 1
+  _agent_in "$id" || return 1
+  root="$T/fake/fake-$id/root/cel"
+  _cel sandbox exec "$id" --workdir /cel -- ./bin/cel inbox send boss 'once only' >/dev/null || return 1
+  cp "$root/outbox/demo.jsonl" "$T/outbox.copy"
+  _life
+  _until "[ \"\$(_count_in '$T/inbox/demo.jsonl' 'once only')\" = 1 ]" || { kill "$LIFE"; return 1; }
+  _until "[ ! -s '$root/outbox/demo.jsonl' ]" || { kill "$LIFE"; return 1; }
+  kill "$LIFE"; wait "$LIFE" 2>/dev/null || true
+  # The host pruned it, and the relay's up cursor went back with the outbox
+  # record still there: its sent set still knows the message.
+  c="$SB/relay/$id.json"
+  jq -e --arg v "$id/" '.up_sent | any(startswith($v))' "$c" >/dev/null || { echo "no sent via kept"; return 1; }
+  jq -c '.up = ""' "$c" >"$T/c" && mv "$T/c" "$c"
+  cp "$T/outbox.copy" "$root/outbox/demo.jsonl"
+  jq -c 'select(.message != "once only")' "$T/inbox/demo.jsonl" >"$T/m" || true
+  cat "$T/m" >"$T/inbox/demo.jsonl"
+  _life
+  _until "[ ! -s '$root/outbox/demo.jsonl' ]" || { kill "$LIFE"; return 1; }
+  kill "$LIFE"
+  assert_eq "$(_count_in "$T/inbox/demo.jsonl" 'once only')" 0 || { echo "a pruned message was sent again"; return 1; }
+  rm -rf "$T"
+}
+
+test_sandbox_proxy_gives_each_sandbox_its_own_slots_and_audit_budget() {
+  _sbx || return 1
+  local tok id gport pport out i
+  CEL_FAKE_GW_DELAY=2 _fake_gateway "$T/gport" "$T/seen"; _wait_file "$T/gport" || return 1
+  gport="$(cat "$T/gport")"
+  pport="$(python3 -c 'import socket; s=socket.socket(); s.bind(("127.0.0.1",0)); print(s.getsockname()[1])')"
+  CEL_GATEWAY_KEY=gw-secret CEL_SANDBOX_GATEWAY="http://127.0.0.1:$gport" CEL_SANDBOX_PROXY_ADDR="127.0.0.1:$pport" \
+    "$XDG_DATA_HOME/cel/bin/current/cel" sandbox-proxy 2>"$T/proxy.log" &
+  out="$(_cel sandbox create --provider fake --owner alice --models m1 --max-requests 100 --max-tokens 10000000)" || return 1
+  tok="$(jq -r .token <<<"$out")"; id="$(jq -r .id <<<"$out")"
+  for i in $(seq 1 50); do grep -q listening "$T/proxy.log" && break; sleep 0.1; done
+  # Six at once from one sandbox: four go, two are told it has four in flight.
+  local -a pids=()
+  for i in 1 2 3 4 5 6; do
+    curl -s -o /dev/null -w '%{http_code}\n' -H "Authorization: Bearer $tok" -H 'content-type: application/json' \
+      -d '{"model":"m1","max_tokens":5}' "http://127.0.0.1:$pport/v1/messages" >>"$T/codes" &
+    pids+=("$!")
+  done
+  wait "${pids[@]}"
+  assert_eq "$(grep -c '^200$' "$T/codes") $(grep -c '^429$' "$T/codes")" "4 2" || { cat "$T/codes"; return 1; }
+  # Its refusals are audited within its own budget, not a row each.
+  for i in $(seq 1 30); do
+    curl -s -o /dev/null -H "Authorization: Bearer $tok" -d '{"model":"nope"}' "http://127.0.0.1:$pport/v1/messages"
+  done
+  [ "$(jq -r --arg id "$id" 'select(.sandbox == $id and (.reason | test("not allowed")))' "$SB/audit.jsonl" | grep -c '"refused"' || true)" -le 20 ] \
+    && [ "$(jq -c --arg id "$id" 'select(.sandbox == $id and (.reason | test("not allowed")))' "$SB/audit.jsonl" | wc -l)" -le 20 ] \
+    || { echo "a sandbox's refusals wrote a row each"; return 1; }
   rm -rf "$T"
 }

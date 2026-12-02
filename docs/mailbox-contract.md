@@ -48,6 +48,7 @@ Each line is one JSON object, compact (`jq -c` form), ending in `\n`. Fields:
 | `by` | string | On `resolution`: who closed it |
 | `route` | object | On decisions filed by `cel decide`: `{role, product, people: [ids]}` |
 | `legacy_to` | string | Set by `migrate`: the recipient name the line had before |
+| `via` | string | Set by the sandbox relay on mail an agent inside a sandbox sent: `<sandbox id>/<its outbox id>`, last on the record; the relay appends a `via` at most once (docs/sandboxes.md) |
 
 Key order as written is preserved by every rewrite. Readers ignore fields
 they do not know.

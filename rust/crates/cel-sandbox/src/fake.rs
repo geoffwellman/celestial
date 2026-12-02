@@ -2,7 +2,10 @@
 //! `$CEL_SANDBOX_FAKE_DIR/<provider id>/`: `meta.json` (labels, state, a cost
 //! the test may set) and `root/`, the sandbox's filesystem. `exec` runs the
 //! command on the host with its working directory mapped into `root/`, so
-//! commands use relative paths. Every call is logged to `calls.log`; `create`
+//! commands use relative paths (and a relative program, `./bin/cel`, is
+//! found there too). The sandbox's environment (`Spec::env`) is set on every
+//! exec, its `/cel...` values mapped into `root/`. Every call is logged to
+//! `calls.log`; `create`
 //! logs whether the receipt already existed, which is how the tests prove the
 //! receipt comes first. `CEL_SANDBOX_FAKE_FAIL=<op>` makes that op fail.
 //!
@@ -29,6 +32,8 @@ pub struct Meta {
     pub state: String,
     #[serde(default)]
     pub cost_usd: f64,
+    #[serde(default)]
+    pub env: BTreeMap<String, String>,
 }
 
 impl Fake {
@@ -141,6 +146,7 @@ impl Provider for Fake {
                 labels,
                 state: "running".into(),
                 cost_usd: 0.0,
+                env: spec.env.iter().cloned().collect(),
             },
         )?;
         // A create that made the sandbox but failed before answering (a
@@ -197,7 +203,21 @@ impl Provider for Fake {
         };
         let cwd = Self::map(&root, workdir)?;
         fs::create_dir_all(&cwd)?;
-        let child = tokio::process::Command::new(prog)
+        let prog = if prog.contains('/') && !prog.starts_with('/') {
+            cwd.join(prog)
+        } else {
+            PathBuf::from(prog)
+        };
+        let mut cmd = tokio::process::Command::new(prog);
+        for (k, v) in &self.meta(pid)?.env {
+            let v = if v == "/cel" || v.starts_with("/cel/") {
+                Self::map(&root, v)?.to_string_lossy().into_owned()
+            } else {
+                v.clone()
+            };
+            cmd.env(k, v);
+        }
+        let child = cmd
             .args(args)
             .current_dir(&cwd)
             .stdin(std::process::Stdio::null())
