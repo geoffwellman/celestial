@@ -90,7 +90,13 @@ another width.
 * Under the lock a writer appends whole lines, each with one `write` of the
   line and its `\n`.
 * Lookups that decide what to write (roll-up, `resolve`, `resolve --all`,
-  `prune`, `migrate`) read and write under one hold of the lock.
+  `prune`, `migrate`, the steward's reminder supersede and ready-clear) read
+  and write under one hold of the lock.
+* `cel decide` checks a question is still open and closes it under its own
+  lock, `<ws>.decide.lock` in the inbox directory, taken **before** the
+  mailbox lock. So `resolve`, and a send to `owner` or of kind `decision`,
+  take `<ws>.decide.lock` first too, then the mailbox lock, never the other
+  order.
 * `read --all`, `count`, `open` and `watch` take no lock: they write nothing.
 
 ## The `migrate.pending` journal
@@ -134,10 +140,13 @@ does not finish a journal.
 name ending in `-orch`, a live agent, or no recipient at all (a line that
 does not parse is kept as it is). Every other line is appended verbatim to
 `<ws>.archive.jsonl`, and the kept lines are written back over the mailbox
-**in place** (`cat keep > mailbox`, same inode), all under one hold of the
-lock. Lines are copied raw, never re-serialised. Mail sent while a prune runs
-waits on the lock and lands after the rewrite. A prune changes the file's
-size, which invalidates every unread index (below).
+**in place** (same inode), all under one hold of the lock: Rust writes them
+over the start of the file and only then cuts the file to their length, so
+the mailbox never looks empty to a watcher, and a crash between the two
+steps leaves every kept line on disk. Lines are copied raw, never
+re-serialised. Mail sent while a prune runs waits on the lock and lands
+after the rewrite. A prune changes the file's size, which invalidates every
+unread index (below).
 
 ## Cursors: mark, holes, `#merged`
 
@@ -206,6 +215,9 @@ INBOX <kind> from <from>: <message>  (cel inbox read --for <who>)
   (`herdr notification show "<kind> from <from> (<ws>)" --body <first 120
   bytes>`) when `HERDR_ENV=1` and `CEL_INBOX_NOTIFY` is not `0`; a routed
   decision (`route.people`) notifies only a login whose `me:` is one of them.
+  The notice runs beside the watcher in its own process group: the watcher
+  keeps reading mail and answering INT/TERM (exit 130) while it runs, kills
+  one still running after 20 seconds, and takes any left with it on exit.
 
 **One watcher per parent and reader.** With `--parent N` it takes an
 exclusive `flock` on
@@ -240,11 +252,14 @@ One waiter per reader, by an exclusive `flock` on
 `cel inbox count` (and `wait`, and the "elsewhere" line of an empty read)
 keeps, per mailbox, a cache file
 `${XDG_CACHE_HOME:-$HOME/.cache}/cel/inbox-index/<ws>.<hash of the mailbox path>.idx`
-holding the mailbox's device, inode and size, the length and hash of its
-last complete line, and the byte offset, id and recipient of every record
-that is not a resolution. A count reads only that index when inode and size
-match, and parses only the bytes appended since when the size grew on the
-same inode and the old last line is unchanged. Any other change (a prune
-shrinks the file, a migrate moves its last line, a new inode) rebuilds it.
+holding the mailbox's device, inode, size, modification and change times
+(nanoseconds), the length and hash of its last complete line, and the byte
+offset, id and recipient of every record that is not a resolution. A count
+reads only that index when inode, size and both times match, and parses only
+the bytes appended since when the size grew on the same inode and the old
+last line is unchanged. Any other change (a prune shrinks the file, a migrate
+moves its last line, an in-place rewrite of the same size moves the times, a
+new inode) rebuilds it. Every record read back through an offset must carry
+the id and recipient the index named, or the answer comes from a full scan.
 The index is a cache: deleting it is always safe, and it never decides
 anything the mailbox itself would not.

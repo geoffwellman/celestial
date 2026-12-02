@@ -10,6 +10,7 @@ use cel_format::json::{self, Value};
 use cel_format::{lock, mailbox};
 use std::fs::File;
 use std::os::unix::fs::{FileExt, MetadataExt};
+use std::os::unix::process::CommandExt;
 use std::path::{Path, PathBuf};
 use std::process::Stdio;
 use std::time::{Duration, Instant};
@@ -163,41 +164,85 @@ fn render(raw: &[u8], who: &str, file_ws: &str, single: bool) -> Option<(String,
 }
 
 /// A decision must not wait for the operator to change tabs: the kinds
-/// that block someone also raise a desktop notice. Best-effort.
-fn notify(kind: &str, from: &str, ws: &str, msg: &str, route: &str) {
-    if std::env::var("CEL_INBOX_NOTIFY").as_deref() == Ok("0")
-        || std::env::var("HERDR_ENV").as_deref() != Ok("1")
-        || !sys::have("herdr")
-    {
-        return;
-    }
-    // A routed decision wakes its own people (lib/decide.sh).
-    if !route.is_empty() {
-        let (_, me) = bash(
-            ". \"$L/registry.sh\"; . \"$L/workspace.sh\"; d=\"$(registry_path \"$1\" 2>/dev/null || true)\"; [ -z \"$d\" ] || ws_me \"$d\"",
-            &[ws],
-            true,
-        );
-        if !me.is_empty() && !format!(",{route},").contains(&format!(",{me},")) {
+/// that block someone also raise a desktop notice. Best-effort, and never
+/// in the watcher's way: each notice is a child in its own process group,
+/// started and left to run while the watcher keeps listening for mail, its
+/// parent and INT/TERM; one still running after NOTICE_SECS is killed with
+/// its group.
+struct Notices(Vec<(std::process::Child, Instant)>);
+
+const NOTICE_SECS: u64 = 20;
+
+/// The shell's `_inbox_notify`: the route check and the herdr call, as
+/// they were.
+const NOTIFY_SH: &str = r#"if [ -n "$5" ]; then
+  . "$L/registry.sh"; . "$L/workspace.sh"
+  d="$(registry_path "$3" 2>/dev/null || true)"; me="$([ -z "$d" ] || ws_me "$d")"
+  [ -z "$me" ] || [[ ",$5," == *",$me,"* ]] || exit 0
+fi
+exec herdr notification show "$1 from $2 ($3)" --body "$(printf '%.120s' "$4")""#;
+
+impl Notices {
+    fn raise(&mut self, kind: &str, from: &str, ws: &str, msg: &str, route: &str) {
+        if std::env::var("CEL_INBOX_NOTIFY").as_deref() == Ok("0")
+            || std::env::var("HERDR_ENV").as_deref() != Ok("1")
+            || !sys::have("herdr")
+        {
             return;
         }
+        let root = std::env::var("CEL_ROOT").unwrap_or_default();
+        let child = sys::command("bash")
+            .arg("-c")
+            .arg(format!(
+                "L={}/lib; {NOTIFY_SH}",
+                crate::ident::shell_quote(&root)
+            ))
+            .args(["cel-inbox", kind, from, ws, msg, route])
+            .stdin(Stdio::null())
+            .stdout(Stdio::null())
+            .stderr(Stdio::null())
+            .process_group(0)
+            .spawn();
+        if let Ok(c) = child {
+            self.0.push((c, Instant::now()));
+        }
     }
-    let body = &msg.as_bytes()[..msg.len().min(120)];
-    let _ = sys::command("herdr")
-        .args([
-            "notification",
-            "show",
-            &format!("{kind} from {from} ({ws})"),
-            "--body",
-        ])
-        .arg(std::ffi::OsStr::new(
-            std::str::from_utf8(body)
-                .unwrap_or_else(|e| std::str::from_utf8(&body[..e.valid_up_to()]).unwrap_or("")),
-        ))
-        .stdin(Stdio::null())
-        .stdout(Stdio::null())
-        .stderr(Stdio::null())
-        .status();
+
+    /// Reaps the finished, kills (with their groups) the overdue.
+    fn tend(&mut self) {
+        self.0.retain_mut(|(c, at)| {
+            if matches!(c.try_wait(), Ok(Some(_))) {
+                return false;
+            }
+            if at.elapsed() >= Duration::from_secs(NOTICE_SECS) {
+                sys::kill_group(c.id() as i32);
+                let _ = c.wait();
+                return false;
+            }
+            true
+        });
+    }
+
+    /// How long the watcher may sleep before tending them again.
+    fn next(&self) -> Duration {
+        if self.0.is_empty() {
+            Duration::from_secs(3600)
+        } else {
+            Duration::from_millis(500)
+        }
+    }
+}
+
+impl Drop for Notices {
+    /// A watch that ends takes its unfinished notices with it.
+    fn drop(&mut self) {
+        for (c, _) in self.0.iter_mut() {
+            if !matches!(c.try_wait(), Ok(Some(_))) {
+                sys::kill_group(c.id() as i32);
+                let _ = c.wait();
+            }
+        }
+    }
 }
 
 fn secs_env(k: &str, default: f64) -> f64 {
@@ -260,6 +305,8 @@ fn dirs_of(paths: &[&Path]) -> Vec<PathBuf> {
 }
 
 pub fn watch(ctx: &Ctx, args: &[String]) -> i32 {
+    // INT/TERM end the watch with 130 from its first moment, however early.
+    let Ok(sig) = sys::signals() else { return 1 };
     let mut a = Args::new("watch", args);
     let (mut ws, mut who, mut every, mut parent) = ("", String::new(), false, "");
     loop {
@@ -330,7 +377,7 @@ pub fn watch(ctx: &Ctx, args: &[String]) -> i32 {
     if matches!(parent, Some(Parent::Gone)) {
         return 0;
     }
-    let Ok(sig) = sys::signals() else { return 1 };
+    let mut notices = Notices(Vec::new());
     let paths: Vec<&Path> = followed.iter().map(|f| f.path.as_path()).collect();
     let Ok(ino) = sys::inotify(
         &dirs_of(&paths)
@@ -348,12 +395,13 @@ pub fn watch(ctx: &Ctx, args: &[String]) -> i32 {
                 {
                     sys::out(line.as_bytes());
                     if matches!(kind.as_str(), "escalation" | "decision" | "blocked") {
-                        notify(&kind, &from, &ws, &msg, &route);
+                        notices.raise(&kind, &from, &ws, &msg, &route);
                     }
                 }
             }
         }
-        match sleep_for(&ino, &sig, &parent, Duration::from_secs(3600)) {
+        notices.tend();
+        match sleep_for(&ino, &sig, &parent, notices.next()) {
             Woke::Signal => return 130,
             Woke::Parent => return 0,
             Woke::Mail | Woke::Timeout => {}
@@ -390,6 +438,8 @@ fn runtime_ancestor() -> Option<i32> {
 
 /// `cel inbox wait`: block until the reader has unread mail, say so, exit 0.
 pub fn wait(ctx: &Ctx, args: &[String]) -> i32 {
+    // INT/TERM end the wait with 130 from its first moment, however early.
+    let Ok(sig) = sys::signals() else { return 1 };
     let mut a = Args::new("wait", args);
     let (mut who, mut ws, mut parent, mut check) = (String::new(), "", String::new(), false);
     loop {
@@ -463,7 +513,6 @@ pub fn wait(ctx: &Ctx, args: &[String]) -> i32 {
     let f = mailbox::mailbox_path(&ctx.dir, &ws);
     let _ = lock::open_append(&f);
     let follow = parent.map(sys::follow);
-    let Ok(sig) = sys::signals() else { return 1 };
     let Ok(ino) = sys::inotify(
         &dirs_of(&[f.as_path()])
             .iter()

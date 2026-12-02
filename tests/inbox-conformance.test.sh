@@ -327,3 +327,97 @@ test_conformance_mixed_writers_of_one_condition_open_one_item() {
   assert_eq "$(jq -r 'select(.kind == "update") | .ref' "$CEL_INBOX_DIR/demo.jsonl" | sort -u | grep -c .)" 1 || return 1
   rm -rf "$T"
 }
+
+# A prune under a live watcher announces nothing again: the kept lines are
+# written over the start of the file before it is cut, so the watcher never
+# sees it empty and re-reads it from the top. With strace the write of the
+# kept lines is held back 0.8s, a window a truncate-first prune would leave
+# the watcher looking at an empty file. New mail after the prune is still
+# announced, once.
+test_conformance_a_prune_under_a_live_watch_re_announces_nothing() {
+  _conf_box
+  export XDG_RUNTIME_DIR="$T/run"; mkdir -p "$XDG_RUNTIME_DIR"
+  _cel_inbox send gone-worker "for nobody" --from w1 --workspace demo >/dev/null 2>&1
+  sleep 60 & local parent=$!
+  CEL_INBOX_ME=root CEL_INBOX_NOTIFY=0 _cel_inbox watch --for root --workspace demo --parent "$parent" > "$T/watch" 2>&1 &
+  local w=$! slow=()
+  command -v strace >/dev/null 2>&1 \
+    && slow=(strace -f -qq -o /dev/null -e trace=pwrite64 -e inject=pwrite64:delay_enter=800000)
+  sleep 1
+  _INBOX_ROSTER_OK=1 _INBOX_ROSTER_HELD=widget-lane-a "${slow[@]}" "$CEL_ROOT/bin/cel" inbox prune --workspace demo >/dev/null 2>&1
+  sleep 1
+  _cel_inbox send root "after the prune" --kind escalation --from w2 --workspace demo >/dev/null 2>&1
+  sleep 1.5
+  kill "$parent" 2>/dev/null || true; wait "$parent" 2>/dev/null || true; wait "$w" 2>/dev/null || true
+  assert_eq "$(cat "$T/watch")" "INBOX escalation from w2: after the prune  (cel inbox read --for root)" || return 1
+  assert_contains "$(cat "$CEL_INBOX_DIR/demo.archive.jsonl")" "for nobody" || return 1
+  rm -rf "$T"
+}
+
+# The steward's supersede (find every open reminder with the key, resolve
+# them, post the new one) holds the mailbox lock from the lookup to the last
+# write, so a `send --fp` of the same key cannot land in between: here the
+# send holds the lock while the steward starts, and the steward's lookup
+# still sees it. Exactly one reminder is left open.
+test_conformance_steward_supersede_waits_for_a_send_holding_the_lock() {
+  _conf_box /dev/null
+  local f="$CEL_INBOX_DIR/demo.jsonl" sv
+  exec 5>>"$f"; flock 5
+  ( exec 5>&-; source "$CEL_ROOT/lib/steward.sh"; _steward_remind demo root remind-open blocked "steward reminder" ) >/dev/null 2>&1 &
+  sv=$!
+  sleep 1
+  printf '%s\n' "$(jq -nc --arg id "$(date +%s%N)" --arg ts "$(date -Is)" \
+    '{id: $id, ts: $ts, to: "root", from: "steward", kind: "blocked", fp: "remind-open", message: "sent under the lock"}')" >&5
+  exec 5>&-
+  wait "$sv"
+  assert_eq "$(_inbox_open_fp_ids demo remind-open steward root | grep -c .)" 1 || {
+    jq -c '{id, kind, fp, ref}' "$f"; return 1; }
+  rm -rf "$T"
+}
+
+_conf_fingerprint() { # <rows as JSON lines on stdin> -> the idle-mail hook's sha256 of them
+  python3 -c 'import hashlib, json, sys
+rows = [json.loads(l) for l in sys.stdin.read().splitlines()]
+print(hashlib.sha256(json.dumps(rows, sort_keys=True, separators=(",", ":")).encode()).hexdigest() if rows else "none")'
+}
+
+# The idle-mail hook fingerprints the RECIPIENT's unread rows. It used to
+# take them from the bash inbox_unread_json and now takes `count --json`'s
+# items: for every reader, whoever asks - here a console that has itself
+# read the lane's mail, which moves only its own cursor - the two give the
+# same fingerprint, so a hook upgraded mid-session neither re-wakes nor
+# goes quiet.
+test_conformance_count_json_items_fingerprint_as_inbox_unread_json() {
+  _conf_box
+  _cel_inbox send widget-lane-a "a second for the lane" --from w1 --workspace demo >/dev/null 2>&1
+  _cel_inbox send all "for everyone" --from w2 --workspace demo >/dev/null 2>&1
+  CEL_INBOX_ME=console _cel_inbox read --for widget-lane-a --workspace demo >/dev/null 2>&1
+  local who old new
+  for who in root widget-lane-a nobody; do
+    old="$(inbox_unread_json demo "$who" | _conf_fingerprint)"
+    new="$(CEL_INBOX_ME=console _cel_inbox count --json --for "$who" --workspace demo | jq -c '.items[]' | _conf_fingerprint)"
+    assert_eq "$new" "$old" || { echo "fingerprints differ for $who"; return 1; }
+  done
+  assert_eq "$(inbox_unread_json demo nobody | grep -c . || true)" "2" || return 1
+  rm -rf "$T"
+}
+
+# What `cel inbox send` says is a contract, not decoration: the disk
+# controller (cel-disk) counts an alert as delivered only when the output
+# holds exactly `queued for <recipient> in <workspace>`. Byte for byte, as
+# the bash command said it: the line on stderr, the new id alone on stdout;
+# a repeat of an open condition says `rolled up into <id> for <to> in <ws>`.
+test_conformance_send_says_queued_byte_for_byte() {
+  _conf_box /dev/null
+  local ok=$'  \033[32m✓\033[0m ' out err id
+  out="$(_cel_inbox send celestial-disk-cleanup "disk is low" --from steward --workspace demo 2>"$T/err")"
+  assert_eq "$(cat "$T/err")" "${ok}queued for celestial-disk-cleanup in demo" || return 1
+  [[ "$out" =~ ^[0-9]{19}$ ]] || { echo "stdout is not one id: [$out]"; return 1; }
+  out="$(_inbox_send celestial-disk-cleanup "disk is low" --from steward --workspace demo 2>"$T/err.bash")"
+  assert_eq "$(od -c "$T/err")" "$(od -c "$T/err.bash")" || return 1
+  id="$(_cel_inbox send root "held" --kind blocked --from steward --fp disk-low --workspace demo 2>/dev/null)"
+  out="$(_cel_inbox send root "held again" --kind blocked --from steward --fp disk-low --workspace demo 2>"$T/err")"
+  assert_eq "$(cat "$T/err")" "${ok}rolled up into $id for root in demo" || return 1
+  assert_eq "$out" "$id" || return 1
+  rm -rf "$T"
+}

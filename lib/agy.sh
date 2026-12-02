@@ -86,7 +86,7 @@ agy_conversation_file() { # <conversation id>
 
 # HOW AN agy AGENT STAYS WAKEABLE. Its only wake while idle is one of its own
 # background tasks finishing, so it keeps `cel inbox wait` running as one
-# (lib/inbox.sh _inbox_wait). Said once here: the first turn and the Stop
+# (docs/mailbox-contract.md, `cel inbox wait`). Said once here: the first turn and the Stop
 # hook both say it.
 agy_wait_instruction() {
   printf '%s' 'Before you end your turn, start your inbox waiter: call run_command with CommandLine "cel inbox wait" and WaitMsBeforeAsync 500, without IsDaemon. It keeps running as a background task and finishes when mail arrives, which wakes you; do not wait for it, poll it or kill it. If it says it is already armed, nothing more is needed.'

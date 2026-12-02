@@ -88,7 +88,8 @@ command and the bash helpers other libraries still call.
   its lock under `$XDG_RUNTIME_DIR/cel-inbox-watch/` are unchanged.
 - **`cel inbox count --json`** prints one object, `{state, reader,
   workspace, unread, items}`, for a hook that wants the unread records
-  without moving a cursor; Claude's idle-mail checker
+  without moving a cursor: the reader's own unread mail (by its cursor, and
+  for root the console's too), whoever asks. Claude's idle-mail checker
   (`tools/hooks/claude-idle-mail.py`) asks it once per check. Counts read a
   per-mailbox unread index under `~/.cache/cel/inbox-index/`, so a large
   mailbox is not re-parsed on every look.

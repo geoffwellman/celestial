@@ -34,6 +34,10 @@ struct Saved {
     lines: usize,
     lastlen: u64,
     lasthash: u64,
+    /// Modification and change times, in nanoseconds: an in-place rewrite
+    /// that keeps the size and the last line still moves them.
+    mtime_ns: u64,
+    ctime_ns: u64,
     corrupt: Option<Corrupt>,
     items: Vec<Item>,
 }
@@ -60,7 +64,7 @@ const MAGIC: &str = "cel-inbox-index 1";
 
 fn render(path: &Path, s: &Saved) -> String {
     let mut o = format!(
-        "{MAGIC}\n{}\n{} {} {} {} {} {} {}\n",
+        "{MAGIC}\n{}\n{} {} {} {} {} {} {} {} {}\n",
         path.display(),
         s.dev,
         s.ino,
@@ -68,7 +72,9 @@ fn render(path: &Path, s: &Saved) -> String {
         s.end,
         s.lines,
         s.lastlen,
-        s.lasthash
+        s.lasthash,
+        s.mtime_ns,
+        s.ctime_ns
     );
     match &s.corrupt {
         Some(c) => o.push_str(&format!("corrupt {} {}\n", c.line, json::quote(&c.why))),
@@ -95,7 +101,7 @@ fn parse_saved(path: &Path, text: &str) -> Option<Saved> {
         .split(' ')
         .map(|x| x.parse().ok())
         .collect::<Option<Vec<u64>>>()?;
-    if n.len() != 7 {
+    if n.len() != 9 {
         return None;
     }
     let c = l.next()?.strip_prefix("corrupt ")?;
@@ -125,9 +131,23 @@ fn parse_saved(path: &Path, text: &str) -> Option<Saved> {
         lines: n[4] as usize,
         lastlen: n[5],
         lasthash: n[6],
+        mtime_ns: n[7],
+        ctime_ns: n[8],
         corrupt,
         items,
     })
+}
+
+fn stamps(st: &std::fs::Metadata) -> (u64, u64) {
+    let ns = |s: i64, n: i64| {
+        (s as u64)
+            .wrapping_mul(1_000_000_000)
+            .wrapping_add(n as u64)
+    };
+    (
+        ns(st.mtime(), st.mtime_nsec()),
+        ns(st.ctime(), st.ctime_nsec()),
+    )
 }
 
 fn items_of(scan: &Scan) -> impl Iterator<Item = Item> + '_ {
@@ -176,6 +196,8 @@ pub fn load(dir: &Path, ws: &str) -> io::Result<Option<Index>> {
         .ok()
         .and_then(|t| parse_saved(&path, &t))
         .filter(|s| s.dev == st.dev() && s.ino == st.ino() && st.size() >= s.size)
+        // the same size must be the same file: an in-place rewrite moves the times
+        .filter(|s| st.size() != s.size || (s.mtime_ns, s.ctime_ns) == stamps(&st))
         .filter(|s| {
             s.lastlen <= s.end && last_line(&f, s.end, s.end - s.lastlen) == (s.lastlen, s.lasthash)
         });
@@ -207,6 +229,7 @@ pub fn load(dir: &Path, ws: &str) -> io::Result<Option<Index>> {
             s.lines = t.lines;
             s.corrupt = t.corrupt.clone();
             s.size = st.size();
+            (s.mtime_ns, s.ctime_ns) = stamps(&st);
             save(&cache, &path, &s);
             (s, Some(t))
         }
@@ -225,6 +248,8 @@ pub fn load(dir: &Path, ws: &str) -> io::Result<Option<Index>> {
                 lines: t.lines,
                 lastlen,
                 lasthash,
+                mtime_ns: stamps(&st).0,
+                ctime_ns: stamps(&st).1,
                 corrupt: t.corrupt.clone(),
                 items: items_of(&t).collect(),
             };
@@ -286,12 +311,51 @@ mod tests {
     use super::*;
     use std::io::Write;
 
+    /// One cache root for every test in this process (the variable is global).
+    fn cache_root() {
+        std::env::set_var(
+            "XDG_CACHE_HOME",
+            std::env::temp_dir().join(format!("cel-index-cache-{}", std::process::id())),
+        );
+    }
+
+    #[test]
+    fn a_same_size_rewrite_that_keeps_the_last_line_is_not_served_stale() {
+        let d = std::env::temp_dir().join(format!("cel-index-same-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&d);
+        std::fs::create_dir_all(&d).unwrap();
+        cache_root();
+        let f = d.join("w.jsonl");
+        let last = "{\"id\":\"3\",\"to\":\"z\"}\n";
+        std::fs::write(&f, format!("{{\"id\":\"1\",\"to\":\"a\"}}\n{last}")).unwrap();
+        let i = load(&d, "w").unwrap().unwrap();
+        assert_eq!(i.items[0].to, "a");
+        // timestamps are coarse: let the clock move before the rewrite
+        std::thread::sleep(std::time::Duration::from_millis(30));
+        std::fs::OpenOptions::new()
+            .write(true)
+            .open(&f)
+            .unwrap()
+            .write_all_at(b"{\"id\":\"1\",\"to\":\"b\"}\n", 0)
+            .unwrap();
+        assert_eq!(
+            std::fs::read_to_string(&f).unwrap(),
+            format!("{{\"id\":\"1\",\"to\":\"b\"}}\n{last}")
+        );
+        let i = load(&d, "w").unwrap().unwrap();
+        assert_eq!(
+            i.items[0].to, "b",
+            "a same-size rewrite was served from the stale index"
+        );
+        std::fs::remove_dir_all(d).unwrap();
+    }
+
     #[test]
     fn appends_extend_and_rewrites_rebuild() {
         let d = std::env::temp_dir().join(format!("cel-index-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&d);
         std::fs::create_dir_all(&d).unwrap();
-        std::env::set_var("XDG_CACHE_HOME", d.join("cache"));
+        cache_root();
         let f = d.join("w.jsonl");
         std::fs::write(
             &f,

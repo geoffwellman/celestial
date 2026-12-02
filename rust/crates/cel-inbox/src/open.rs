@@ -192,6 +192,9 @@ pub fn resolve(ctx: &Ctx, args: &[String]) -> i32 {
         return die(&format!("cel inbox resolve: no mailbox for {ws}"));
     }
     // STILL OPEN NOW, UNDER THE LOCK: whoever got there first closed it.
+    // `cel decide` checks and closes its questions under <ws>.decide.lock,
+    // so a resolve takes that first, then the mailbox's (decide's order).
+    let _decide = mail::decide_lock(ctx, &ws);
     let mb = match mailbox::lock_mailbox(&ctx.dir, &ws) {
         Ok(l) => l,
         Err(e) => {
@@ -314,6 +317,7 @@ fn resolve_all(ctx: &Ctx, args: &[String]) -> i32 {
             String::new()
         }
     };
+    let _decide = mail::decide_lock(ctx, &ws);
     let mb = match mailbox::lock_mailbox(&ctx.dir, &ws) {
         Ok(l) => l,
         Err(_) => return 1,

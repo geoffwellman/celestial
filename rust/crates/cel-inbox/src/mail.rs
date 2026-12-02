@@ -64,6 +64,15 @@ pub fn recipient_cursors(ctx: &Ctx, ws: &str, who: &str) -> Vec<PathBuf> {
     v
 }
 
+/// `cel decide`'s lock, `<inbox>/<ws>.decide.lock` (lib/decide.sh
+/// `_decide_locked`), held until the returned file is dropped. Taken before
+/// the mailbox lock, in decide's order; None when it cannot be opened.
+pub fn decide_lock(ctx: &Ctx, ws: &str) -> Option<std::fs::File> {
+    let f = cel_format::lock::open_append(&ctx.dir.join(format!("{ws}.decide.lock"))).ok()?;
+    cel_format::lock::lock(&f).ok()?;
+    Some(f)
+}
+
 /// The cursors a count honours: the recipient's, the caller's, the console's.
 pub fn count_cursors(ctx: &Ctx, ws: &str, who: &str) -> Vec<PathBuf> {
     let mut v = vec![
@@ -97,26 +106,52 @@ pub fn unread(ctx: &Ctx, ws: &str, who: &str, cursors: &[PathBuf]) -> Option<Unr
     })
 }
 
-/// The records behind index items, in order.
-pub fn records(ctx: &Ctx, ws: &str, items: &[index::Item]) -> Vec<Value> {
+/// `inbox_unread_json`'s rows, exactly: the records addressed to `who` or
+/// `all` that the recipient's own cursor (and for root the console's) says
+/// are unread, in order, and the corruption that cut them short. The index
+/// finds them; every record read back must be the one the index named, or
+/// the mailbox moved under it and the answer comes from a full scan.
+pub fn unread_rows(ctx: &Ctx, ws: &str, who: &str) -> Option<(Vec<Value>, Option<Corrupt>)> {
+    let cursors = recipient_cursors(ctx, ws, who);
+    let u = unread(ctx, ws, who, &cursors)?;
     let p = mailbox::mailbox_path(&ctx.dir, ws);
-    items
+    let read: Option<Vec<Value>> = u
+        .items
         .iter()
-        .filter_map(|i| index::record_at(&p, i.offset))
-        .collect()
+        .map(|i| {
+            index::record_at(&p, i.offset).filter(|v| {
+                v.get("id").unwrap_or(&Value::Null) == &i.id
+                    && v.get_str("to") == Some(i.to.as_str())
+            })
+        })
+        .collect();
+    if let Some(rows) = read {
+        return Some((rows, u.corrupt));
+    }
+    let scan = mailbox::load(&p, false).ok()??;
+    let cs: Vec<Cursor> = cursor::read_all(&cursors);
+    let rows = scan
+        .entries
+        .into_iter()
+        .map(|e| e.value)
+        .filter(|m| m.get_str("kind") != Some("resolution"))
+        .filter(|m| matches!(m.get_str("to"), Some(t) if t == who || t == "all"))
+        .filter(|m| cursor::unread_by_all(&cs, m.get("id").unwrap_or(&Value::Null)))
+        .collect();
+    Some((rows, scan.corrupt))
 }
 
 /// `inbox_unread_json`: the unread records without touching a cursor. Err
 /// (said on stderr) when the mailbox is corrupt.
 pub fn unread_json(ctx: &Ctx, ws: &str, who: &str) -> Result<Vec<Value>, ()> {
-    let Some(u) = unread(ctx, ws, who, &recipient_cursors(ctx, ws, who)) else {
-        return Ok(Vec::new());
-    };
-    if let Some(c) = &u.corrupt {
-        corrupt_report(&mailbox::mailbox_path(&ctx.dir, ws), c);
-        return Err(());
+    match unread_rows(ctx, ws, who) {
+        None => Ok(Vec::new()),
+        Some((_, Some(c))) => {
+            corrupt_report(&mailbox::mailbox_path(&ctx.dir, ws), &c);
+            Err(())
+        }
+        Some((rows, None)) => Ok(rows),
     }
-    Ok(records(ctx, ws, &u.items))
 }
 
 /// `_inbox_count_one`: the count, and whether the mailbox is corrupt (then

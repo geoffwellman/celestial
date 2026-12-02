@@ -95,6 +95,9 @@ pub fn send(ctx: &Ctx, args: &[String]) -> i32 {
         from = ctx.me().to_string();
     }
     // ONE OPEN ITEM PER CONDITION: the lookup and the append hold one lock.
+    // Mail to the owner (and any decision) can roll into a `cel decide`
+    // question, which decide checks under <ws>.decide.lock: take it first.
+    let _decide = (to == "owner" || kind == "decision").then(|| mail::decide_lock(ctx, &ws));
     let mb = match mailbox::lock_mailbox(&ctx.dir, &ws) {
         Ok(l) => l,
         Err(e) => {

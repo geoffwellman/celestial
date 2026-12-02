@@ -610,6 +610,35 @@ test_watch_notifications_can_be_switched_off() {
   rm -rf "$NB" "$CEL_INBOX_DIR"
 }
 
+# A notice never holds the watcher: herdr runs beside it, so a herdr that
+# hangs leaves TERM working (130, at once) and new mail still announced,
+# and the hung notice goes with the watcher, its whole process group.
+test_a_hung_notice_does_not_hold_the_watch() {
+  _inbox_notify_fixture
+  cat > "$NB/herdr" <<'EOS'
+#!/usr/bin/env bash
+printf '%s\n' "$$" >> "$NB_LOG"
+sleep 300
+EOS
+  local out; out="$(mktemp)"
+  CEL_INBOX_ME=root "$CEL_ROOT/bin/cel" inbox watch --for root --workspace demo > "$out" 2>/dev/null &
+  local w=$!
+  sleep 1
+  ( CEL_INBOX_ME=t _cel_inbox send root "needs you" --kind decision --workspace demo ) >/dev/null 2>&1
+  sleep 1
+  ( CEL_INBOX_ME=t _cel_inbox send root "and this" --kind status --workspace demo ) >/dev/null 2>&1
+  sleep 1
+  local hung; hung="$(head -1 "$NB_LOG")"
+  assert_contains "$(cat "$out")" "and this" || { kill -9 "$w" "$hung" 2>/dev/null; return 1; }
+  local rc=0 t0=$SECONDS
+  kill -TERM "$w"; wait "$w" || rc=$?
+  assert_eq "$rc" "130" || return 1
+  [ $((SECONDS - t0)) -le 2 ] || { echo "TERM took $((SECONDS - t0))s"; return 1; }
+  sleep 0.2
+  assert_fails kill -0 "$hung" || { kill -9 "$hung" 2>/dev/null; return 1; }
+  rm -rf "$NB" "$CEL_INBOX_DIR" "$out"
+}
+
 # A ROUTED DECISION WAKES ITS OWN PEOPLE ONLY (spec B.4). A login whose me:
 # is on the route is notified; one whose me: is not stays quiet; an unrouted
 # decision, or a login that names no person, is notified as before.
@@ -760,10 +789,12 @@ test_resolve_all_counts_a_rolled_up_item_once() {
 
 # --- resolvers racing ----------------------------------------------------------
 # Two identical resolvers run at once against one mailbox. The test holds the
-# mailbox lock until both are waiting for it (the kernel's /proc/locks says
-# so). A resolver that chose its items before taking the lock has chosen them
-# by then, so the race the lock prevents is forced every run. Statuses land
-# in race.a/race.b, output in race.{a,b}.out.
+# mailbox lock until both are waiting on a lock (the kernel's /proc/locks
+# says so): a resolve takes `cel decide`'s <ws>.decide.lock first, so one
+# waits there and the other, holding it, waits for the mailbox. A resolver
+# that chose its items before taking the locks has chosen them by then, so
+# the race the locks prevent is forced every run. Statuses land in
+# race.a/race.b, output in race.{a,b}.out.
 _resolve_race() { # <cel inbox resolve args...>
   local f="$CEL_INBOX_DIR/demo.jsonl" lk who i
   exec {lk}>>"$f"
@@ -773,8 +804,9 @@ _resolve_race() { # <cel inbox resolve args...>
       rc=0; ( _cel_inbox resolve "$@" ) > "$CEL_INBOX_DIR/race.$who.out" 2>&1 || rc=$?
       printf '%s' "$rc" > "$CEL_INBOX_DIR/race.$who" ) &
   done
-  for i in $(seq 300); do [ "$(_inbox_lock_waiters "$f")" -ge 2 ] && break; sleep 0.1; done
-  [ "$(_inbox_lock_waiters "$f")" -ge 2 ] || { echo "a resolver never reached the mailbox lock"; exec {lk}>&-; wait; return 1; }
+  _waiting() { echo $(( $(_inbox_lock_waiters "$f") + $(_inbox_lock_waiters "$CEL_INBOX_DIR/demo.decide.lock") )); }
+  for i in $(seq 300); do [ "$(_waiting)" -ge 2 ] && break; sleep 0.1; done
+  [ "$(_waiting)" -ge 2 ] || { echo "a resolver never reached the locks"; exec {lk}>&-; wait; return 1; }
   exec {lk}>&-
   wait
 }

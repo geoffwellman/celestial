@@ -167,6 +167,31 @@ test_concurrent_answers_resolve_once() {
   rm -rf "$T"
 }
 
+# `cel decide answer|withdraw` (bash) checks a question is open and closes
+# it under <ws>.decide.lock; `cel inbox resolve` and owner mail (Rust) take
+# that lock first too, so neither can land between decide's check and its
+# write. While decide holds it, the Rust writers wait; then the question
+# closes once, whoever goes first.
+test_inbox_resolve_and_owner_mail_wait_for_the_decide_lock() {
+  _decide_fixture
+  local id rc i
+  id="$(_ask_as alpha-orch alpha --title "held" --option "a::x")"
+  exec 5>>"$CEL_INBOX_DIR/alpha.decide.lock"; flock 5
+  rc=0; timeout 2 "$CEL_ROOT/bin/cel" inbox resolve "$id" --by robot --workspace alpha >/dev/null 2>&1 || rc=$?
+  assert_eq "$rc" "124" || { exec 5>&-; rm -rf "$T"; return 1; }
+  rc=0; timeout 2 "$CEL_ROOT/bin/cel" inbox send owner "a note" --from robot --workspace alpha >/dev/null 2>&1 || rc=$?
+  assert_eq "$rc" "124" || { exec 5>&-; rm -rf "$T"; return 1; }
+  exec 5>&-
+  assert_eq "$(jq -c 'select(.kind == "resolution" or .message == "a note")' "$CEL_INBOX_DIR/alpha.jsonl" | grep -c . || true)" "0" || { rm -rf "$T"; return 1; }
+  for i in 1 2 3; do
+    ( CEL_INBOX_ME=ana cmd_decide answer "$id" 1 >/dev/null 2>&1 ) &
+    ( "$CEL_ROOT/bin/cel" inbox resolve "$id" --by robot --workspace alpha >/dev/null 2>&1 ) &
+  done
+  wait
+  assert_eq "$(jq -c --arg id "$id" 'select(.kind == "resolution" and .ref == $id)' "$CEL_INBOX_DIR/alpha.jsonl" | grep -c . || true)" "1" || { rm -rf "$T"; return 1; }
+  rm -rf "$T"
+}
+
 # --option is strict: a number naming no option is refused, not taken as text.
 test_answer_option_flag_refuses_a_missing_option() {
   _decide_fixture

@@ -6,7 +6,10 @@
 - Reviewer retirement, run evidence, the steward's inbox-hook check, `cel doctor` and orphan cleanup recognise both the Rust watcher and a bash one still running from before the update; `cel doctor` counts watchers once per parent (it counted each bash watcher twice) and says how many bash watchers remain.
 
 ### Added
-- `cel inbox count --json`: one object, `{state, reader, workspace, unread, items}`, with the unread records.
+- `cel inbox count --json`: one object, `{state, reader, workspace, unread, items}`, with the reader's own unread records (as the idle-mail checker saw them before).
 
 ### Fixed
 - A torn last line (a write still in progress under another process's lock) is no longer reported as a corrupt mailbox by `cel inbox` while that write can still finish.
+- The steward's reminder supersede and its "ready" clear find and close their reminders under the mailbox lock, so a reminder sent at the same moment can no longer be left open beside the new one.
+- `cel inbox resolve`, and mail to `owner` or of kind `decision`, wait for `cel decide`'s lock, so a question answered from the dashboard and resolved from the inbox at once is closed once.
+- A desktop notice that hangs no longer stops `cel inbox watch` from announcing mail or from exiting on INT/TERM.

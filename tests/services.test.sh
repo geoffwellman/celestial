@@ -7,6 +7,8 @@
 # fixture directory, and the registry points at a temporary workspace.
 source "$CEL_ROOT/lib/common.sh"
 source "$CEL_ROOT/lib/services.sh"
+source "$CEL_ROOT/tests/lib/rt-fixture.sh"
+rt_fixture_install  # the steward's service blockers go through `cel inbox` (Rust)
 
 CEL="$CEL_ROOT/bin/cel"
 

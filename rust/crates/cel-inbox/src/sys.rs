@@ -115,6 +115,14 @@ pub fn alive(pid: i32) -> bool {
         && (unsafe { kill(pid, 0) } == 0 || io::Error::last_os_error().raw_os_error() == Some(1))
 }
 
+/// SIGKILL to the process group `pgid` leads.
+pub fn kill_group(pgid: i32) {
+    if pgid > 1 {
+        // SAFETY: a negative pid names the group.
+        unsafe { kill(-pgid, 9) };
+    }
+}
+
 pub fn parent_pid() -> i32 {
     // SAFETY: no arguments.
     unsafe { getppid() }

@@ -444,8 +444,12 @@ _aw_setup() {
   rt_fixture_install
   CEL_INBOX_DIR="$(mktemp -d)"; XDG_RUNTIME_DIR="$(mktemp -d)"; export CEL_INBOX_DIR XDG_RUNTIME_DIR
 }
-# The waiter is the Rust `cel inbox wait`, driven as agy drives it.
-_aw_cel() { "$CEL_ROOT/bin/cel" inbox "$@"; }
+# The waiter is the Rust `cel inbox wait`, driven as agy drives it. A waiter
+# started in the background is the command itself (`"$AW_CEL" inbox wait &`),
+# never this function: a function in the background is a subshell, and a
+# TERM to it can leave the waiter running beneath, holding its lock.
+AW_CEL="$CEL_ROOT/bin/cel"
+_aw_cel() { "$AW_CEL" inbox "$@"; }
 _aw_down() { rm -rf "$CEL_INBOX_DIR" "$XDG_RUNTIME_DIR"; }
 _aw_gone() { local i; for i in $(seq 1 40); do kill -0 "$1" 2>/dev/null || return 0; sleep 0.25; done; return 1; }
 # --check asked until it answers <rc> (0 armed, 1 not), for up to ~10s. Never
@@ -476,7 +480,7 @@ test_inbox_wait_returns_at_once_for_waiting_mail_and_consumes_nothing() {
 test_inbox_wait_blocks_until_mail_arrives_then_exits() {
   _aw_setup
   local o; o="$(mktemp)"
-  ( _aw_cel wait --for widget-lane-a --workspace demo > "$o" 2>&1 ) & local w=$!
+  "$AW_CEL" inbox wait --for widget-lane-a --workspace demo > "$o" 2>&1 & local w=$!
   sleep 2
   kill -0 "$w" 2>/dev/null || { echo "the waiter returned with no mail"; cat "$o"; _aw_down; return 1; }
   _aw_cel send widget-lane-a "wake up" --from root --workspace demo >/dev/null 2>&1
@@ -491,7 +495,7 @@ test_inbox_wait_blocks_until_mail_arrives_then_exits() {
 test_inbox_wait_is_one_per_reader_and_check_says_whether_it_runs() {
   _aw_setup
   _aw_cel wait --check --for widget-lane-a --workspace demo && { echo "armed with no waiter"; _aw_down; return 1; }
-  _aw_cel wait --for widget-lane-a --workspace demo >/dev/null 2>&1 & local w=$!
+  "$AW_CEL" inbox wait --for widget-lane-a --workspace demo >/dev/null 2>&1 & local w=$!
   _aw_check_until 0 || { echo "check missed a live waiter"; kill "$w"; _aw_down; return 1; }
   local out rc=0
   out="$(timeout 20 "$CEL_ROOT/bin/cel" inbox wait --for widget-lane-a --workspace demo)" || rc=$?
@@ -515,7 +519,7 @@ test_inbox_wait_is_not_stood_down_by_a_check_in_flight() {
   flock "$lk.gate" flock "$lk" sh -c ': > "$1"; sleep 2' _ "$d/held" & local p=$!
   for i in $(seq 1 100); do [ ! -e "$d/held" ] || break; sleep 0.1; done
   [ -e "$d/held" ] || { echo "the probe never took the lock"; kill "$p"; rm -rf "$d"; _aw_down; return 1; }
-  _aw_cel wait --for widget-lane-a --workspace demo > "$d/out" 2>&1 & local w=$!
+  "$AW_CEL" inbox wait --for widget-lane-a --workspace demo > "$d/out" 2>&1 & local w=$!
   wait "$p" || true
   _aw_check_until 0 || { echo "a check in flight stood the waiter down: $(cat "$d/out")"; kill "$w" 2>/dev/null || true; rm -rf "$d"; _aw_down; return 1; }
   kill "$w"

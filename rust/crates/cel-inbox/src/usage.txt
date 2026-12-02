@@ -32,7 +32,8 @@ cel inbox - messages between agents that never type into a pane
       A corrupt mailbox exits 1 naming the file; stdout is still a number,
       the unread items before the first bad line (a floor, not the backlog).
       --json prints one object instead: {state: ok|corrupt|no_workspace,
-      reader, workspace, unread, items: [the unread records]}, same exits.
+      reader, workspace, unread, items: [the reader's unread records, by its
+      own cursor (and root's console's), whoever asks]}, same exits.
   cel inbox watch [--for <who>] [--workspace w|--all-workspaces] [--parent <pid>]
       tail new items, one line each for a runtime task that monitors stdout.
       The command itself does not wake an agent. Decisions/blockers also raise

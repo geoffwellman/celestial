@@ -276,20 +276,36 @@ pub fn count(ctx: &Ctx, args: &[String]) -> i32 {
         ]);
         sys::out(format!("{}\n", o.compact()).as_bytes());
     };
+    // --json is the hook's question: the RECIPIENT's unread rows (its own
+    // cursor, and for root the console's), as inbox_unread_json gives them,
+    // whoever asks. The plain count also honours the caller's own cursor.
+    let rows_of = |n: &str| match mail::unread_rows(ctx, n, &who) {
+        None => (Vec::new(), false),
+        Some((rows, corrupt)) => {
+            if let Some(c) = &corrupt {
+                mail::corrupt_report(&mailbox::mailbox_path(&ctx.dir, n), c);
+            }
+            (rows, corrupt.is_some())
+        }
+    };
     if every {
         // a hook wants ONE number; a corrupt mailbox adds its floor and
         // makes the status 1, the rest still count
         let (mut total, mut bad, mut recs) = (0, false, Vec::new());
         for n in ctx.every_ws(ws) {
-            let (c, items, corrupt) = mail::count_one(ctx, &n, &who);
-            total += c;
-            bad |= corrupt;
             if json {
-                recs.extend(mail::records(ctx, &n, &items));
+                let (rows, corrupt) = rows_of(&n);
+                bad |= corrupt;
+                recs.extend(rows);
+            } else {
+                let (c, _, corrupt) = mail::count_one(ctx, &n, &who);
+                total += c;
+                bad |= corrupt;
             }
         }
         if json {
-            report(if bad { "corrupt" } else { "ok" }, Value::Null, total, recs);
+            let n = recs.len();
+            report(if bad { "corrupt" } else { "ok" }, Value::Null, n, recs);
         } else {
             sys::out(format!("{total}\n").as_bytes());
         }
@@ -302,17 +318,18 @@ pub fn count(ctx: &Ctx, args: &[String]) -> i32 {
         }
         return 2;
     };
-    let (n, items, corrupt) = mail::count_one(ctx, &wsname, &who);
     if json {
-        let recs = mail::records(ctx, &wsname, &items);
+        let (rows, corrupt) = rows_of(&wsname);
+        let n = rows.len();
         report(
             if corrupt { "corrupt" } else { "ok" },
             Value::str(&wsname),
             n,
-            recs,
+            rows,
         );
         return i32::from(corrupt);
     }
+    let (n, _, corrupt) = mail::count_one(ctx, &wsname, &who);
     // STDOUT STAYS A NUMBER; the sentence goes to stderr beside it.
     sys::out(format!("{n}\n").as_bytes());
     if corrupt {
