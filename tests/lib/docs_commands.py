@@ -117,10 +117,26 @@ def _function(cel_root, name):
     return []
 
 
+def _ported(cel_root):
+    """The first words of lib/rt.sh's RT_PORTED entries: commands bin/cel hands
+    to the Rust runtime before its dispatch case (their verbs are not read)."""
+    try:
+        with open(os.path.join(cel_root, "lib", "rt.sh"), encoding="utf-8") as fh:
+            m = re.search(r"^RT_PORTED=\(([^)]*)\)", fh.read(), re.M)
+    except OSError:
+        return set()
+    if not m:
+        return set()
+    return {w.strip("\"'").split(" ")[0] for w in re.findall(r"\"[^\"]*\"|'[^']*'|\S+", m.group(1))}
+
+
 def commands(cel_root):
     """({command: live}, {command: {verb: live}}, {command: {verb: {sub: live}}})."""
     arms = _dispatch(cel_root)
     top = {w: "retired" not in b.lower() for w, b in arms.items()}
+    for w in _ported(cel_root):
+        if WORD_RE.match(w):
+            top[w] = True
     verbs, subs = {}, {}
     for cmd in VERB_COMMANDS:
         body = arms.get(cmd)

@@ -160,7 +160,7 @@ test_sandbox_per_sandbox_cap_is_hard() {
   _cel sandbox exec "$id" -- true >/dev/null || { echo "exec under the cap was refused"; return 1; }
   # The provider now reports USD 2 spent.
   jq '.cost_usd = 2' "$T/fake/fake-$id/meta.json" >"$T/m" && mv "$T/m" "$T/fake/fake-$id/meta.json"
-  assert_eq "$(_cel sandbox cost "$id" | jq -r .spent_usd)" 2 || return 1
+  assert_eq "$(_cel sandbox cost "$id" | jq ".spent_usd == 2")" true || return 1
   out="$(_cel sandbox exec "$id" -- true 2>&1)" || rc=$?
   assert_eq "$rc" 1 || return 1
   assert_contains "$out" "at its cap" || return 1
