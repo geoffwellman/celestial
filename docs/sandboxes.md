@@ -46,7 +46,7 @@ Only then is the commit written to `refs/heads/<branch>` in the host repository,
 | Provider | Cost | Notes |
 |---|---|---|
 | `local-docker` | free | The Docker Engine API over `/var/run/docker.sock` (or `DOCKER_HOST=unix://…`). A sandbox is a container of `cel-sandbox-base:local` (`CEL_SANDBOX_IMAGE` overrides it), built from `docker/sandbox-base/`, with no network (so it cannot open a connection into the host), every capability dropped, no new privileges, and memory (no swap beyond it) and process limits. A sandbox with a model token also gets the proxy's socket folder, read-only (see "Model access"). Files put in belong to the container's own user. |
-| `daytona` | paid | Daytona v2's HTTPS API; see "Daytona" below. A sandbox with a model token reaches the proxy at its public path instead (see "Model access on Daytona"). Its terminal is ssh through Daytona's gateway, so it can hold an agent too, given an image with the agent's runtime in it. |
+| `daytona` | paid | Daytona v2's HTTPS API; see "Daytona" below. A sandbox with a model token reaches the proxy at its public path instead (see "Model access on Daytona"). Its terminal is ssh through Daytona's gateway, so it can hold an agent too: an agent sandbox boots the agent image `cel sandbox image push --provider daytona` registers (see "The agent image"). |
 | `fake` | test-set | Folders under `CEL_SANDBOX_FAKE_DIR`; for the test suite only. |
 
 Every provider call has a deadline (`CEL_SANDBOX_DEADLINE_SECS`, 120 by default; an `exec` adds its own timeout, and a command past it is killed inside the sandbox). Every answer read from Docker has a size limit.
@@ -191,7 +191,7 @@ To undo it, run `tailscale funnel --https=443 --set-path=/cel-proxy off` (that m
 
 #### What a Daytona sandbox gets
 
-With a model token, `cel sandbox create --provider daytona` needs `sandbox.proxy_public_url` and refuses without it. The sandbox's environment has `CEL_MODEL_BASE_URL`, its network policy allows that host alone, and `/cel/state/model.env` (0600) holds `ANTHROPIC_BASE_URL`, `ANTHROPIC_AUTH_TOKEN`, `OPENAI_BASE_URL` and `OPENAI_API_KEY` pointing at it. The token is put in as a file, never in Daytona's own environment settings. The host must be up, with the proxy running and the funnel published, for a remote agent to reach any model. An agent (`cel run … --sandbox daytona`) gets its terminal through `cel sandbox attach`, as on `local-docker`. It also needs an image with its runtime, tmux and socat in it, named with `CEL_SANDBOX_DAYTONA_IMAGE`; building that image for Daytona is a separate change.
+With a model token, `cel sandbox create --provider daytona` needs `sandbox.proxy_public_url` and refuses without it. The sandbox's environment has `CEL_MODEL_BASE_URL`, its network policy allows that host alone, and `/cel/state/model.env` (0600) holds `ANTHROPIC_BASE_URL`, `ANTHROPIC_AUTH_TOKEN`, `OPENAI_BASE_URL` and `OPENAI_API_KEY` pointing at it. The token is put in as a file, never in Daytona's own environment settings. The host must be up, with the proxy running and the funnel published, for a remote agent to reach any model. An agent (`cel run … --sandbox daytona`) gets its terminal through `cel sandbox attach`, as on `local-docker`. It boots the agent image, with its runtime, tmux and socat in it: the one `cel sandbox image push --provider daytona` registered, unless `--image` or `CEL_SANDBOX_DAYTONA_IMAGE` names another (see "The agent image").
 
 #### Planned replacement: a host-opened relay (not built yet)
 
