@@ -308,9 +308,9 @@ fn gh_pr_list_json(n: &Value) -> Option<Value> {
 
 /// THE BRANCH HEADS of each listed repo whose checkout's `origin` is the
 /// GitHub repo `forge_repo` names: `<sha>\trefs/heads/<name>` lines, by repo
-/// name. One query per account (more pages as needed), asked with `env` (the
-/// workspace's own forge variables, as `git ls-remote` would have had them);
-/// a repo left out is for `git ls-remote` as before.
+/// name. One query per account (more pages as needed), asked with `env` set
+/// for it (the caller's choice of the workspace's own token); a repo left
+/// out is for `git ls-remote` as before.
 pub(crate) fn heads(
     t: &mut Tick,
     env: &[(&str, &str)],

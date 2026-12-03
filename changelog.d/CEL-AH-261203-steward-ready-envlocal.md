@@ -1,2 +1,2 @@
 ### Fixed
-- The steward's ready-ticket sweep reads a repo's branches with the workspace's own `GH_*`, `GIT_*` and `FORGEJO_*` settings from `env.local` again. A repo whose GitHub access depends on them is read as that workspace, instead of as the box's default account.
+- The steward's ready-ticket sweep reads a repo's branches with the workspace's `GH_TOKEN` from `env.local` again, as before the move to Rust. It does this only when the workspace declares no `github.user`, whose own token still wins. No other `env.local` variable reaches gh.

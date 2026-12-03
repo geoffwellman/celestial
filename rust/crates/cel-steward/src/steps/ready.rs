@@ -22,9 +22,9 @@
 //! given to the curl and `git ls-remote` children only - never to this
 //! process, another workspace, or the bridged helpers - save that the one
 //! branch query (`_forge_gh`, through the bridge) that stands in for
-//! `git ls-remote` is asked with the forge variables the workspace sets
-//! ([`forge_env`]: GH_*, GIT_*, FORGEJO_*), so a repo whose access rests on
-//! env.local reads as that workspace, as `ls-remote` did.
+//! `git ls-remote` is asked with env.local's `GH_TOKEN` when the workspace
+//! declares no `github.user` ([`forge_env`]), so a repo whose access rests on
+//! that token reads as that workspace, as `ls-remote` did.
 //!
 //! Through the bridge, because the rules live in other bash: the registry,
 //! `ws_ticket`, `_yqr`, `ws_repo_names`, `ws_repo_prefixes`,
@@ -301,7 +301,8 @@ impl Sweep<'_> {
         let home = self.var("HOME").map(PathBuf::from).unwrap_or_default();
         if !self.batched {
             self.batched = true;
-            let env = forge_env(&self.env);
+            let declared = !t.ask_quiet(&["ws_github_user", self.wsdir])?.out.is_empty();
+            let env = forge_env(&self.env, declared);
             let env: Vec<(&str, &str)> =
                 env.iter().map(|(k, v)| (k.as_str(), v.as_str())).collect();
             for (r, h) in crate::forge::heads(t, &env, self.wsdir, repos)? {
@@ -355,23 +356,30 @@ impl Sweep<'_> {
     }
 }
 
-/// The forge variables (`GH_*`, `GIT_*`, `FORGEJO_*`) the workspace's
-/// environment sets or changes over this process's: what env.local (and
-/// workspace.yaml `env:`) give gh and git for this workspace. Nothing else -
-/// the Linear key, other names - and nothing this process already has.
-fn forge_env(ws: &[(OsString, OsString)]) -> Vec<(String, String)> {
-    forge_env_over(ws, |k| std::env::var_os(k))
+/// What the branch query takes from the workspace's environment: `GH_TOKEN`
+/// alone, when env.local (or workspace.yaml `env:`) sets one this process
+/// does not already have - the token `git ls-remote` would have used. Nothing
+/// when the workspace declares a `github.user`: `ws_gh` asks for that
+/// account's token, and a GH_TOKEN in the environment would answer for it
+/// (`gh auth token`). Nothing else: the other GH_* can send gh to another
+/// host or account store, gh's graphql runs no git (GIT_*), and the query is
+/// GitHub's alone (FORGEJO_*).
+fn forge_env(ws: &[(OsString, OsString)], declared: bool) -> Vec<(String, String)> {
+    forge_env_over(ws, declared, |k| std::env::var_os(k))
 }
+
+const FORGE_ENV: &[&str] = &["GH_TOKEN"];
 
 fn forge_env_over(
     ws: &[(OsString, OsString)],
+    declared: bool,
     own: impl Fn(&OsString) -> Option<OsString>,
 ) -> Vec<(String, String)> {
+    if declared {
+        return Vec::new();
+    }
     ws.iter()
-        .filter(|(k, _)| {
-            k.to_str()
-                .is_some_and(|k| ["GH_", "GIT_", "FORGEJO_"].iter().any(|p| k.starts_with(p)))
-        })
+        .filter(|(k, _)| k.to_str().is_some_and(|k| FORGE_ENV.contains(&k)))
         .filter(|(k, v)| own(k).as_ref() != Some(v))
         .filter_map(|(k, v)| Some((k.to_str()?.to_string(), v.to_str()?.to_string())))
         .collect()
@@ -693,26 +701,28 @@ mod tests {
     }
 
     #[test]
-    fn forge_env_is_the_workspaces_own_forge_variables() {
+    fn forge_env_is_env_locals_gh_token_unless_a_user_is_declared() {
         let o = |s: &str| OsString::from(s);
         let ws = vec![
             (o("GH_TOKEN"), o("tok-ws")),
+            (o("GH_HOST"), o("ghe.example.com")),
+            (o("GH_CONFIG_DIR"), o("/elsewhere")),
+            (o("GH_ENTERPRISE_TOKEN"), o("tok-ghe")),
+            (o("GIT_ASKPASS"), o("/askpass")),
             (o("GIT_SSH_COMMAND"), o("ssh -i k")),
             (o("FORGEJO_TOKEN"), o("fj")),
-            (o("GH_HOST"), o("github.com")),
             (o("LINEAR_API_KEY"), o("lin")),
-            (o("PATH"), o("/x")),
         ];
-        // GH_HOST is this process's own already: not repeated
-        let own = |k: &OsString| (k == "GH_HOST").then(|| o("github.com"));
+        let none = |_: &OsString| None;
         assert_eq!(
-            forge_env_over(&ws, own),
-            vec![
-                ("GH_TOKEN".to_string(), "tok-ws".to_string()),
-                ("GIT_SSH_COMMAND".to_string(), "ssh -i k".to_string()),
-                ("FORGEJO_TOKEN".to_string(), "fj".to_string()),
-            ]
+            forge_env_over(&ws, false, none),
+            vec![("GH_TOKEN".to_string(), "tok-ws".to_string())]
         );
+        // the declared github.user's token wins
+        assert!(forge_env_over(&ws, true, none).is_empty());
+        // this process's own token already: not repeated
+        let own = |k: &OsString| (k == "GH_TOKEN").then(|| o("tok-ws"));
+        assert!(forge_env_over(&ws, false, own).is_empty());
     }
 
     #[test]
