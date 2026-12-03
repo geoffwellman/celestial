@@ -1,0 +1,9 @@
+{
+  "createdAt": "2025-01-01T11:00:00Z",
+  "expiresAt": "2025-01-01T12:00:00Z",
+  "id": "123e4567-e89b-12d3-a456-426614174000",
+  "sandboxId": "123e4567-e89b-12d3-a456-426614174000",
+  "sshCommand": "ssh -p 2222 token@localhost",
+  "token": "token",
+  "updatedAt": "2025-01-01T11:00:00Z"
+}

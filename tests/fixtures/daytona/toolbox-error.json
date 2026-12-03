@@ -1,0 +1,9 @@
+{
+  "code": "GIT_AUTH_FAILED",
+  "message": "Bad request",
+  "method": "GET",
+  "path": "/api/resource",
+  "source": "DAYTONA_DAEMON",
+  "statusCode": 400,
+  "timestamp": "2023-01-01T12:00:00Z"
+}

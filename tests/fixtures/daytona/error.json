@@ -1,15 +1,7 @@
 {
-  "bytes": 0,
-  "code": "ORG_SUSPENDED",
-  "current": 0,
-  "entitlement": "string",
-  "feature": "string",
-  "limit": "string",
-  "max": 0,
-  "max_bytes": 0,
-  "message": "string",
-  "replacement": "string",
-  "retry_after_seconds": 0,
-  "source": "string",
-  "trace_id": "string"
+  "error": "Not Found",
+  "message": "Sandbox with ID or name sandbox123 not found",
+  "path": "/api/sandbox/sandbox123",
+  "statusCode": 404,
+  "timestamp": "2024-10-01T12:00:00.000Z"
 }

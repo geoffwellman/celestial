@@ -1,0 +1,31 @@
+{
+  "buildInfo": "",
+  "cpu": 6.027456183070403,
+  "createdAt": "2000-01-23T04:56:07.000+00:00",
+  "disk": 5.637376656633329,
+  "entrypoint": [
+    "entrypoint",
+    "entrypoint"
+  ],
+  "errorReason": "errorReason",
+  "general": true,
+  "gpu": 1.4658129805029452,
+  "gpuType": "H100",
+  "id": "id",
+  "imageName": "imageName",
+  "initialRunnerId": "runner123",
+  "lastUsedAt": "2000-01-23T04:56:07.000+00:00",
+  "mem": 5.962133916683182,
+  "name": "name",
+  "organizationId": "organizationId",
+  "ref": "daytonaio/sandbox:latest",
+  "regionIds": [
+    "regionIds",
+    "regionIds"
+  ],
+  "sandboxClass": "linux-vm",
+  "size": 0.8008281904610115,
+  "sourceSandboxId": "sandbox123",
+  "state": "",
+  "updatedAt": "2000-01-23T04:56:07.000+00:00"
+}

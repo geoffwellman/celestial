@@ -1,0 +1,13 @@
+{
+  "createdAt": "2024-03-14T12:00:00Z",
+  "expiresAt": "2024-03-14T12:00:00Z",
+  "lastUsedAt": "2024-03-14T12:00:00Z",
+  "name": "My API Key",
+  "organizationId": "123e4567-e89b-12d3-a456-426614174000",
+  "permissions": [
+    "write:registries",
+    "write:registries"
+  ],
+  "userId": "123",
+  "value": "bb_********************def"
+}

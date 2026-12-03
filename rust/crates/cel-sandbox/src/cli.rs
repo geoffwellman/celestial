@@ -27,7 +27,8 @@ const USAGE: &str = "usage: cel sandbox <op> ...
            [--max-bytes N] [--path P]
            [--pr --forge-repo NAME --title T [--body-file F] [--workspace W] [--remote origin] [--pr-base B]]
   reap     --once [--owner O]
-  image    push --provider daytona [--timeout S]   (registers the agent image; agent creates boot it)
+  image    push --provider daytona [--timeout S]   (builds the agent snapshot; agent creates boot it)
+  provider-check --provider daytona   (read-only: what the account answers; makes and spends nothing)
   expose   status|print         (publishing the model proxy for remote sandboxes; changes nothing)";
 
 /// Parsed `--flag value` pairs (repeatable) and positionals; `--` ends flags.
@@ -155,6 +156,7 @@ pub fn main(args: &[String]) -> i32 {
             "collect" => collect(&a).await,
             "reap" => reap(&a).await,
             "image" => image(&a).await,
+            "provider-check" => provider_check(&a).await,
             _ => Err(Error(format!("unknown op {op:?}\n{USAGE}"))),
         }
     });
@@ -346,7 +348,7 @@ async fn make(nb: NewBox) -> Result<(Receipt, Any, Option<String>)> {
     }
     workspace_allows(&nb.workspace, &nb.provider)?;
     let p = Any::open(&nb.provider)?;
-    // An agent on Daytona boots the agent image (`image push`), never the
+    // An agent on Daytona boots the agent snapshot (`image push`), never the
     // platform's default; a job keeps the default unless it names one.
     let image = match (&nb.image, nb.provider.as_str(), nb.purpose.as_str()) {
         (None, "daytona", "agent") => crate::daytona::image::agent_image()?,
@@ -384,6 +386,7 @@ async fn make(nb: NewBox) -> Result<(Receipt, Any, Option<String>)> {
         agent: nb.agent.clone(),
         session: None,
         branch: nb.branch.clone(),
+        egress_verified: None,
     };
     receipt::create(&r)?;
     let mut env = match &nb.agent {
@@ -420,7 +423,8 @@ async fn make(nb: NewBox) -> Result<(Receipt, Any, Option<String>)> {
         egress,
     };
     let made = async {
-        let pid = p.create(&spec).await?;
+        let made = p.create(&spec).await?;
+        let pid = made.provider_id;
         if let (Some(u), Some(t)) = (&model_url, &nb.token) {
             let file = format!(
                 "ANTHROPIC_BASE_URL={u}\nANTHROPIC_AUTH_TOKEN={t}\nOPENAI_BASE_URL={u}/v1\nOPENAI_API_KEY={t}\n"
@@ -429,13 +433,15 @@ async fn make(nb: NewBox) -> Result<(Receipt, Any, Option<String>)> {
                 .await
                 .map_err(|e| Error(format!("the model token could not be put in: {e}")))?;
         }
-        Ok::<_, Error>(pid)
+        Ok::<_, Error>((pid, made.egress_verified, made.note))
     }
     .await;
     match made {
-        Ok(pid) => {
+        Ok((pid, verified, note)) => {
             let r = receipt::update(&id, |x| {
                 x.provider_id = Some(pid);
+                x.egress_verified = verified;
+                x.note = note;
                 x.state = State::Running;
                 Ok(())
             })?;
@@ -738,9 +744,9 @@ async fn reap(a: &Args) -> Out {
     Ok((to_json(&rep), code))
 }
 
-/// `image push --provider daytona`: registers the agent image with Daytona,
-/// or finds it registered, and remembers its name (docs/sandboxes.md "The
-/// agent image"). `--timeout` bounds the wait for its build (30 minutes).
+/// `image push --provider daytona`: has Daytona build the agent snapshot,
+/// or finds it built, and remembers its name (docs/sandboxes.md "The agent
+/// image"). `--timeout` bounds the wait for its build (30 minutes).
 async fn image(a: &Args) -> Out {
     a.only(&["provider", "timeout"])?;
     if a.pos.as_slice() != ["push"] {
@@ -755,6 +761,17 @@ async fn image(a: &Args) -> Out {
     }
     let wait = Duration::from_secs(a.num("timeout", 1800)?);
     ok(crate::daytona::image::push(wait).await?)
+}
+
+/// `provider-check --provider daytona`: read-only calls showing what the
+/// account answers (docs/sandboxes.md "Setting up Daytona"); nothing is made,
+/// changed or spent, and no secret is printed.
+async fn provider_check(a: &Args) -> Out {
+    a.only(&["provider"])?;
+    match a.need("provider")? {
+        "daytona" => ok(crate::daytona::check().await?),
+        p => bail!("provider {p:?} has no read-only check (only daytona)"),
+    }
 }
 
 fn git_out(repo: &Path, args: &[&str]) -> Result<String> {
