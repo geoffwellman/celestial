@@ -97,6 +97,11 @@ pub fn rfc3339(s: &str) -> Option<u64> {
     u64::try_from(t).ok()
 }
 
+/// `s` as one single-quoted shell word.
+pub fn sh_quote(s: &str) -> String {
+    format!("'{}'", s.replace('\'', r"'\''"))
+}
+
 /// `n` random bytes from the kernel, as lowercase hex.
 pub fn random_hex(n: usize) -> Result<String> {
     let mut buf = vec![0u8; n];

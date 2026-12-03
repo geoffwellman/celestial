@@ -833,7 +833,7 @@ async fn dispatch(a: &Args) -> Out {
         p.put(&pid, "/cel/in/job.bundle", &bundle, 0o644).await?;
         let checkout = format!(
             "git init -q work && git -C work fetch -q ../in/job.bundle {} && git -C work checkout -q --detach FETCH_HEAD",
-            sh_quote(&git_ref)
+            util::sh_quote(&git_ref)
         );
         let co = p
             .exec(&pid, &["sh".into(), "-c".into(), checkout], "/cel", crate::provider::deadline())
@@ -1084,11 +1084,6 @@ fn summary_line(l: &str) -> String {
         cut.push('…');
     }
     cut
-}
-
-/// `s` as one single-quoted shell word.
-fn sh_quote(s: &str) -> String {
-    format!("'{}'", s.replace('\'', r"'\''"))
 }
 
 #[cfg(test)]

@@ -165,6 +165,90 @@ test_daytona_refuses_plain_http_and_a_missing_key() {
   rm -rf "$T"
 }
 
+# A stand-in ssh: records its argv, one word a line, and exits $FAKE_SSH_EXIT.
+_fake_ssh() { # -> CEL_SANDBOX_SSH; each run's argv in $T/ssh.argv
+  printf '#!/bin/sh\nprintf "%%s\\n" "$@" >"%s/ssh.argv"\nexit "${FAKE_SSH_EXIT:-0}"\n' "$T" >"$T/ssh"
+  chmod +x "$T/ssh"
+  export CEL_SANDBOX_SSH="$T/ssh"
+}
+_tokens() { jq -r .token "$D/access-tokens.log" 2>/dev/null; }
+
+test_daytona_attach_is_ssh_through_the_gateway_with_a_fresh_token_each_time() {
+  _dt || return 1
+  local out id pid tok kh rc want
+  out="$(_cel sandbox create --provider daytona --owner alice --purpose job 2>"$T/err")" || { echo "create failed: $(cat "$T/err")"; return 1; }
+  id="$(jq -r .id <<<"$out")"; pid="$(jq -r .provider_id <<<"$out")"
+  _fake_ssh
+  # The default: the agent's tmux session, from /cel.
+  _cel sandbox attach "$id" </dev/null >"$T/out" 2>"$T/err" || { echo "attach failed: $(cat "$T/err")"; return 1; }
+  tok="$(_tokens | tail -1)"
+  [ -n "$tok" ] || { echo "no access token was minted"; return 1; }
+  kh="$SB/ssh/known_hosts"
+  want="$(printf '%s\n' -F /dev/null -o "UserKnownHostsFile=$kh" -o StrictHostKeyChecking=accept-new -o IdentitiesOnly=yes \
+    -o IdentityFile=/dev/null -o GlobalKnownHostsFile=/dev/null -o LogLevel=QUIET -p 2222 -t "$pid#$tok@127.0.0.1" -- \
+    "cd '/cel' && exec 'tmux' 'attach-session' '-t' 'agent'")"
+  assert_eq "$(cat "$T/ssh.argv")" "$want" || return 1
+  # Our own known_hosts, in a folder of the host's alone.
+  assert_eq "$(stat -c %a "$SB/ssh")" 700 || return 1
+  # A program of the caller's, each word quoted; its exit status passed on.
+  rc=0; FAKE_SSH_EXIT=7 _cel sandbox attach "$id" --workdir /cel/work -- sh -c "echo it's here" </dev/null >>"$T/out" 2>>"$T/err" || rc=$?
+  assert_eq "$rc" 1 || return 1
+  assert_eq "$(tail -1 "$T/ssh.argv")" "cd '/cel/work' && exec 'sh' '-c' 'echo it'\''s here'" || return 1
+  # Two attaches, two tokens: each ssh-only, five minutes, no ports.
+  assert_eq "$(_tokens | sort -u | grep -c .)" 2 || return 1
+  assert_eq "$(jq -c 'select(.sandbox == "'"$pid"'") | .body' "$D/access-tokens.log" | sort -u)" '{"operations":["ssh"],"ports":[],"ttl_seconds":300}' || return 1
+  grep -q "$(_tokens | tail -1)" "$T/ssh.argv" || { echo "the second attach did not use its own token"; return 1; }
+  # ssh's own failure (255) is an error of its own, without the token.
+  rc=0; FAKE_SSH_EXIT=255 _cel sandbox attach "$id" </dev/null >>"$T/out" 2>"$T/e255" || rc=$?
+  assert_eq "$rc" 1 || return 1
+  assert_contains "$(cat "$T/e255")" "ssh could not reach" || return 1
+  cat "$T/e255" >>"$T/err"
+  _tokens | while read -r tok; do
+    ! grep -qF "$tok" "$T/out" "$T/err" || { echo "a token reached the output"; exit 1; }
+  done || return 1
+  _no_key_anywhere || return 1
+  rm -rf "$T"
+}
+
+test_daytona_attach_refuses_a_provider_id_that_is_not_a_daytona_id() {
+  _dt || return 1
+  local out id rc bad
+  out="$(_cel sandbox create --provider daytona --owner alice --purpose job 2>"$T/err")" || { echo "create failed: $(cat "$T/err")"; return 1; }
+  id="$(jq -r .id <<<"$out")"
+  _fake_ssh
+  # The id becomes the ssh user name: an option or a stray character never gets there.
+  for bad in '-oProxyCommand=sh' 'a b' 'x@evil' 'x#y'; do
+    jq --arg p "$bad" '.provider_id = $p' "$SB/receipts/$id.json" >"$T/r" && cp "$T/r" "$SB/receipts/$id.json"
+    rc=0; out="$(_cel sandbox attach "$id" </dev/null 2>&1)" || rc=$?
+    assert_eq "$rc" 1 || return 1
+    assert_contains "$out" "is not a Daytona sandbox id" || return 1
+  done
+  [ ! -e "$T/ssh.argv" ] || { echo "ssh ran for a bad id"; return 1; }
+  assert_eq "$(_tokens | grep -c .)" 0 || { echo "a token was minted for a bad id"; return 1; }
+  rm -rf "$T"
+}
+
+test_daytona_attach_refuses_a_stopped_sandbox() {
+  _dt || return 1
+  local out id pid rc
+  out="$(_cel sandbox create --provider daytona --owner alice --purpose job 2>"$T/err")" || { echo "create failed: $(cat "$T/err")"; return 1; }
+  id="$(jq -r .id <<<"$out")"; pid="$(jq -r .provider_id <<<"$out")"
+  _fake_ssh
+  # Stopped by Daytona itself (its idle backstop): the receipt still says running.
+  curl -s -X POST -H "Authorization: Bearer $FAKE_DAYTONA_KEY" "$DAYTONA_API_URL/sandboxes/$pid/stop" >/dev/null
+  rc=0; out="$(_cel sandbox attach "$id" </dev/null 2>&1)" || rc=$?
+  assert_eq "$rc" 1 || return 1
+  assert_contains "$out" "is stopped" || return 1
+  # Stopped through Celestial.
+  _cel sandbox stop "$id" >/dev/null 2>&1 || { echo "stop failed"; return 1; }
+  rc=0; out="$(_cel sandbox attach "$id" </dev/null 2>&1)" || rc=$?
+  assert_eq "$rc" 1 || return 1
+  assert_contains "$out" "is stopped" || return 1
+  [ ! -e "$T/ssh.argv" ] || { echo "ssh ran for a stopped sandbox"; return 1; }
+  assert_eq "$(_tokens | grep -c .)" 0 || { echo "a token was minted for a stopped sandbox"; return 1; }
+  rm -rf "$T"
+}
+
 # A gateway stand-in that records the path it was asked for.
 _fake_gateway() { # <port file> <seen file>
   python3 - "$1" "$2" <<'PY' &
