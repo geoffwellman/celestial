@@ -138,6 +138,11 @@ pub struct Receipt {
     /// "Network"). None when the provider makes no such check.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub egress_verified: Option<bool>,
+    /// Whose network policy the sandbox is under: `sandbox` (the one
+    /// Celestial asked for) or `org` (the provider took none at the sandbox
+    /// level; daytona.io Tier 1 and 2). None for a provider without one.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub network_policy: Option<String>,
 }
 
 #[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq)]
@@ -329,6 +334,7 @@ pub(crate) mod tests {
             session: None,
             branch: None,
             egress_verified: None,
+            network_policy: None,
         }
     }
 

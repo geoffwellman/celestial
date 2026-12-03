@@ -62,6 +62,8 @@ pub struct ExecOut {
 pub struct Made {
     pub provider_id: String,
     pub egress_verified: Option<bool>,
+    /// Whose network policy it is under (`sandbox` or `org`), if it has one.
+    pub network_policy: Option<String>,
     pub note: Option<String>,
 }
 

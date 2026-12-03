@@ -240,6 +240,60 @@ test_daytona_a_model_proxy_the_sandbox_cannot_reach_is_refused() {
   rm -rf "$T"
 }
 
+_org_network_kept() { # <create output> <first-try field> - a Tier 1/2 org: two creates, the second bare
+  assert_eq "$(jq -r .network_policy <<<"$1")" org || return 1
+  assert_eq "$(jq -r .egress_verified <<<"$1")" false || return 1
+  assert_contains "$(jq -r .note <<<"$1")" "network lock-down not in force on this Daytona org (Tier 1/2)" || return 1
+  assert_eq "$(grep -c . "$D/sandbox-posts.log")" 2 || { echo "not exactly two creates:"; cat "$D/sandbox-posts.log"; return 1; }
+  sed -n 1p "$D/sandbox-posts.log" | jq -e --arg f "$2" 'has($f)' >/dev/null || { echo "the first create did not ask for $2"; return 1; }
+  sed -n 2p "$D/sandbox-posts.log" | jq -e 'has("networkBlockAll") or has("networkAllowList") or has("domainAllowList") | not' >/dev/null \
+    || { echo "the second create still carried a network field"; return 1; }
+  # The same receipt id, so the same name: one sandbox, not two.
+  assert_eq "$(jq -r .name "$D/sandbox-posts.log" | sort -u | grep -c .)" 1 || return 1
+  assert_eq "$(_destroys)" 0 || { echo "the sandbox was destroyed"; return 1; }
+}
+
+test_daytona_a_tier_locked_org_takes_a_job_without_its_network_fields() {
+  _dt || return 1
+  local out
+  # daytona.io Tier 1/2 refuses any sandbox-level network field with a 400:
+  # the owner's choice B makes the sandbox anyway, under the org's policy.
+  : >"$D/tier-locked"
+  out="$(_cel sandbox create --provider daytona --owner alice --purpose job 2>"$T/err")" || { echo "create failed: $(cat "$T/err")"; return 1; }
+  _org_network_kept "$out" networkBlockAll || return 1
+  assert_eq "$(_cel sandbox status "$(jq -r .id <<<"$out")" | jq -r .network_policy)" org || return 1
+  rm -rf "$T"
+}
+
+test_daytona_a_tier_locked_org_takes_a_token_sandbox_that_reaches_the_proxy() {
+  _dt || return 1
+  local out
+  : >"$D/tier-locked"
+  # The proxy's public URL: here the fake itself, which answers (401) - reached.
+  mkdir -p "$XDG_DATA_HOME/cel"
+  printf 'sandbox:\n  proxy_public_url: %s/cel-proxy\n' "$DAYTONA_API_URL" >"$XDG_DATA_HOME/cel/config.yaml"
+  out="$(_cel sandbox create --provider daytona --owner alice --purpose job --models m1 --max-requests 1 --max-tokens 10 2>"$T/err")" \
+    || { echo "create failed: $(cat "$T/err")"; return 1; }
+  _org_network_kept "$out" networkAllowList || return 1
+  # The proxy was probed from inside.
+  grep -qF "$DAYTONA_API_URL/cel-proxy" "$D/commands.log" || { echo "the proxy was not probed"; return 1; }
+  rm -rf "$T"
+}
+
+test_daytona_a_tier_locked_org_that_cannot_reach_the_proxy_is_refused() {
+  _dt || return 1
+  local rc=0 out
+  : >"$D/tier-locked"
+  mkdir -p "$XDG_DATA_HOME/cel"
+  printf 'sandbox:\n  proxy_public_url: http://127.0.0.1:1/cel-proxy\n' >"$XDG_DATA_HOME/cel/config.yaml"
+  out="$(_cel sandbox create --provider daytona --owner alice --purpose job --models m1 --max-requests 1 --max-tokens 10 2>&1)" || rc=$?
+  assert_eq "$rc" 1 || { echo "kept: $out"; return 1; }
+  assert_contains "$out" "does not let sandboxes reach the model proxy at 127.0.0.1" || return 1
+  _cel sandbox reap --once >/dev/null 2>&1 || true
+  assert_eq "$(_destroys)" 1 || { echo "the sandbox was not destroyed"; return 1; }
+  rm -rf "$T"
+}
+
 test_daytona_a_proxy_refusing_the_connect_counts_as_blocked() {
   _dt || return 1
   local out

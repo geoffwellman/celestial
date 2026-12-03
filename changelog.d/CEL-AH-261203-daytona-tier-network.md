@@ -1,0 +1,2 @@
+### Fixed
+- A Daytona sandbox can be made on a daytona.io Tier 1 or 2 org. Such an org refuses any sandbox-level network field (`networkBlockAll`, `networkAllowList`, `domainAllowList`) with a 400; the create is now made once more without them, under the org's own network policy, as the owner chose (B). The receipt says `network_policy: org` and `egress_verified: false`, and `create` prints that the lock-down is not in force. A sandbox with a model token must still reach the model proxy, or it is refused and destroyed. See docs/sandboxes.md "Network".

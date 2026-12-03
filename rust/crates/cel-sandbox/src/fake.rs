@@ -192,6 +192,7 @@ impl Provider for Fake {
         Ok(Made {
             provider_id: pid,
             egress_verified: None,
+            network_policy: None,
             note: None,
         })
     }
