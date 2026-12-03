@@ -212,21 +212,30 @@ mod tests {
     /// The reaper is the only code that destroys a sandbox.
     #[test]
     fn only_the_reaper_calls_destroy() {
-        let dir = concat!(env!("CARGO_MANIFEST_DIR"), "/src");
-        for e in std::fs::read_dir(dir).unwrap().flatten() {
-            let name = e.file_name().into_string().unwrap();
-            if matches!(name.as_str(), "reaper.rs" | "provider.rs") {
-                continue;
-            }
-            let text = std::fs::read_to_string(e.path()).unwrap();
-            for (n, l) in text.lines().enumerate() {
-                let code = l.split("//").next().unwrap_or("");
-                // adapters define `async fn destroy`; nobody else may call it
-                assert!(
-                    !code.contains(".destroy("),
-                    "{name}:{}: only reaper.rs may destroy a sandbox",
-                    n + 1
-                );
+        let mut dirs = vec![std::path::PathBuf::from(concat!(
+            env!("CARGO_MANIFEST_DIR"),
+            "/src"
+        ))];
+        while let Some(dir) = dirs.pop() {
+            for e in std::fs::read_dir(dir).unwrap().flatten() {
+                if e.path().is_dir() {
+                    dirs.push(e.path());
+                    continue;
+                }
+                let name = e.file_name().into_string().unwrap();
+                if matches!(name.as_str(), "reaper.rs" | "provider.rs") {
+                    continue;
+                }
+                let text = std::fs::read_to_string(e.path()).unwrap();
+                for (n, l) in text.lines().enumerate() {
+                    let code = l.split("//").next().unwrap_or("");
+                    // adapters define `async fn destroy`; nobody else may call it
+                    assert!(
+                        !code.contains(".destroy("),
+                        "{name}:{}: only reaper.rs may destroy a sandbox",
+                        n + 1
+                    );
+                }
             }
         }
     }

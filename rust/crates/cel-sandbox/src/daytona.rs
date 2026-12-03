@@ -53,6 +53,9 @@ use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use crate::provider::{check_path, deadline, Capabilities, ExecOut, Info, Provider, Spec};
 use crate::{bail, boxconfig, paths, util, Error, Result};
 
+/// `cel sandbox image push --provider daytona`: the agent image.
+pub mod image;
+
 pub const API_URL: &str = "https://api.daytona.com";
 /// Published list prices (https://www.daytona.com/pricing, 2026-12-03), USD
 /// per hour: a core (2 vCPUs) at the lowest tier (no CPU type requested),

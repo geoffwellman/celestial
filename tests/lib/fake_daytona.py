@@ -27,6 +27,17 @@ Faults, read from <state dir>/faults.json on each request:
 a key matches a request whose "METHOD path" starts with it (the toolbox
 prefix /toolbox/<id> removed); `times` counts down (absent: forever).
 Seeding a sandbox nobody recorded: POST /_fake/seed with its labels.
+
+Images (tests/sandbox-daytona-image.test.sh), from
+https://www.daytona.com/docs/api/daytona/images.md: POST /images with a JSON
+`name` and inline `dockerfile` (kept in <state dir>/image-<id>.json) answers
+202 with the image's id; GET /images/<id or name> reads it, and each read
+moves it one step, pending -> building -> ready. A build started while
+<state dir>/build-fail exists ends `failed` with that file's text as its
+`error`; one started while <state dir>/build-end exists ends in the status
+that file names; one stays `building` while <state dir>/build-hang exists.
+While <state dir>/no-image-scope exists, every image route answers 403, as
+for a key without read:images and write:images.
 """
 import base64
 import http.server
@@ -48,6 +59,7 @@ LOCK = threading.Lock()
 BOXES = {}  # id -> sandbox dict
 PROCS = {}  # id -> process dict
 CREATED = {}  # idempotency key -> sandbox id
+IMAGES = {}  # id -> image dict
 
 
 def fixture(name):
@@ -175,6 +187,8 @@ class H(http.server.BaseHTTPRequestHandler):
         return self.platform(method, parts, q, raw)
 
     def platform(self, method, parts, q, raw):
+        if parts and parts[0] == "images":
+            return self.images(method, parts, q, raw)
         if parts == ["sandboxes"] and method == "POST":
             body = json.loads(raw)
             with LOCK:
@@ -225,6 +239,58 @@ class H(http.server.BaseHTTPRequestHandler):
                     s.update({"status": "running", "started_at": now_iso()})
                 return self.reply(202, {"id": s["id"], "status": s["status"]})
         return self.error(404, "NOT_FOUND", "no such route in the fake")
+
+    def images(self, method, parts, q, raw):
+        if os.path.exists(os.path.join(STATE, "no-image-scope")):
+            return self.error(403, "FORBIDDEN", "the caller does not have access to this operation")
+        if parts == ["images"] and method == "POST":
+            body = json.loads(raw)
+            name, df = body.get("name"), body.get("dockerfile")
+            if not name or not df:
+                return self.error(400, "BAD_REQUEST", "the fake builds only a named inline dockerfile")
+            with LOCK:
+                old = next((i for i in IMAGES.values() if i["name"] == name), None)
+                if old is not None:
+                    if old["dockerfile"] != df:
+                        return self.error(409, "IMAGE_NAME_TAKEN", "the image name is taken by different content")
+                    return self.reply(202, {"id": old["id"], "status": old["status"]})
+                iid = "img_" + "".join(random.choice("abcdefghjkmnpqrstuvwxyz23456789") for _ in range(16))
+                img = fixture("image.json")
+                fail = os.path.join(STATE, "build-fail")
+                end = os.path.join(STATE, "build-end")
+                img.update({
+                    "id": iid, "name": name, "anonymous": False, "status": "pending", "error": None,
+                    "bytes": None, "layer_count": None, "class": "linux", "origin": "dockerfile",
+                    "default": False, "deprecated": False, "platform": False, "disk_mib": None,
+                    "expires_at": None, "format_outdated": False, "format_version": 2,
+                    "imported_from": None, "region_id": body.get("region_id") or "us",
+                    "region_ids": [body.get("region_id") or "us"], "created_at": now_iso(), "updated_at": now_iso(),
+                    "dockerfile": df,
+                    "fail": open(fail).read().strip() if os.path.exists(fail) else None,
+                    "end": open(end).read().strip() if os.path.exists(end) else "ready",
+                })
+                IMAGES[iid] = img
+                with open(os.path.join(STATE, "image-%s.json" % iid), "w") as f:
+                    json.dump(body, f)
+            op = fixture("image-accepted.json")
+            op.update({"id": iid, "status": "pending"})
+            return self.reply(202, op)
+        if len(parts) == 2 and method == "GET":
+            img = IMAGES.get(parts[1]) or next((i for i in IMAGES.values() if i["name"] == parts[1]), None)
+            if img is None:
+                return self.error(404, "IMAGE_NOT_FOUND", "image not found")
+            hang = os.path.exists(os.path.join(STATE, "build-hang"))
+            with LOCK:
+                if img["status"] == "pending":
+                    img["status"] = "building"
+                elif img["status"] == "building" and not hang:
+                    img.update({"status": "failed", "error": img["fail"]} if img["fail"] else
+                               {"status": img["end"], "bytes": 1 << 30, "layer_count": 9})
+                img["updated_at"] = now_iso()
+            if q.get("wait") and img["status"] == "building" and hang:
+                time.sleep(min(int(q.get("timeout_ms") or 30000), 1000) / 1000.0)
+            return self.reply(200, {k: v for k, v in img.items() if k not in ("dockerfile", "fail", "end")})
+        return self.error(404, "NOT_FOUND", "no such image route in the fake")
 
     def toolbox(self, method, sid, parts, q, raw):
         s = BOXES.get(sid)
