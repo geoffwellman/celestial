@@ -199,18 +199,45 @@ test_daytona_refuses_plain_http_and_a_missing_key() {
   rm -rf "$T"
 }
 
-test_daytona_a_model_proxy_the_sandbox_cannot_reach_is_refused() {
+test_daytona_a_model_token_goes_in_pointing_at_the_sandboxs_own_loopback() {
   _dt || return 1
-  local rc=0 out
-  # A model proxy the sandbox cannot reach: said loudly, and what Daytona
-  # made goes to the reaper.
-  mkdir -p "$XDG_DATA_HOME/cel"
-  printf 'sandbox:\n  proxy_public_url: http://127.0.0.1:1/cel-proxy\n' >"$XDG_DATA_HOME/cel/config.yaml"
-  out="$(_cel sandbox create --provider daytona --owner alice --purpose job --models m1 --max-requests 1 --max-tokens 10 2>&1)" || rc=$?
-  assert_eq "$rc" 1 || { echo "a token sandbox that cannot reach the proxy was kept: $out"; return 1; }
-  assert_contains "$out" "cannot reach the model proxy at 127.0.0.1" || return 1
-  _cel sandbox reap --once >/dev/null 2>&1 || true
-  assert_eq "$(_destroys)" 1 || { echo "the sandbox was not destroyed"; return 1; }
+  local out id pid tok
+  # No public URL is needed or read: the model link (tests/sandbox-model-relay.test.sh)
+  # carries the sandbox's 127.0.0.1:8318 to the proxy.
+  out="$(_cel sandbox create --provider daytona --owner alice --purpose job --models m1 --max-requests 2 --max-tokens 500 2>"$T/err")" \
+    || { echo "create failed: $(cat "$T/err")"; return 1; }
+  id="$(jq -r .id <<<"$out")"; pid="$(jq -r .provider_id <<<"$out")"; tok="$(jq -r .token <<<"$out")"
+  jq -e '.model_env == "/cel/state/model.env" and (has("model_base_url") | not)' <<<"$out" >/dev/null \
+    || { echo "create printed: $out"; return 1; }
+  # Nothing about the proxy in Daytona's environment, and no probe ran.
+  jq -e '.env | has("CEL_MODEL_BASE_URL") | not' "$D/create-$pid.json" >/dev/null \
+    || { echo "create body wrong:"; cat "$D/create-$pid.json"; return 1; }
+  ! grep -q curl "$D/commands.log" || { echo "a probe ran inside the sandbox"; return 1; }
+  # The token is in the sandbox, 0600; never in Daytona's env.
+  assert_eq "$(stat -c %a "$D/sb/$pid/root/cel/state/model.env")" 600 || return 1
+  assert_eq "$(cat "$D/sb/$pid/root/cel/state/model.env")" "$(printf 'ANTHROPIC_BASE_URL=http://127.0.0.1:8318\nANTHROPIC_AUTH_TOKEN=%s\nOPENAI_BASE_URL=http://127.0.0.1:8318/v1\nOPENAI_API_KEY=%s' "$tok" "$tok")" || return 1
+  ! grep -qF "$tok" "$D/create-$pid.json" || { echo "the token went into the create body"; return 1; }
+  # Nothing has linked it yet: no lifecycle unit runs here.
+  assert_eq "$(_field "$id" model_link)" null || return 1
+  rm -rf "$T"
+}
+
+test_daytona_a_sandbox_still_being_destroyed_is_gone_not_a_leftover() {
+  _dt || return 1
+  local out id
+  # daytona.io lists a deleted sandbox as `destroying` for a while.
+  : >"$D/slow-delete"
+  out="$(_cel sandbox create --provider daytona --owner alice --purpose job 2>"$T/err")" || { echo "create failed: $(cat "$T/err")"; return 1; }
+  id="$(jq -r .id <<<"$out")"
+  _cel sandbox destroy "$id" >/dev/null 2>"$T/err" || { echo "destroy failed: $(cat "$T/err")"; return 1; }
+  assert_eq "$(_destroys)" 1 || return 1
+  assert_eq "$(_field "$id" state)" destroyed || return 1
+  # The next pass sees it still listed: gone, not a leftover - no second
+  # DELETE, no alert.
+  out="$(_cel sandbox reap --once --owner alice 2>"$T/err")" || { echo "reap failed: $(cat "$T/err")"; return 1; }
+  jq -e '.destroyed == [] and .errors == [] and .kept_unknown == []' <<<"$out" >/dev/null || { echo "reap said: $out"; return 1; }
+  assert_eq "$(_destroys)" 1 || { echo "the sandbox was deleted again"; return 1; }
+  ! grep -q leftover_sandbox "$SB/alerts.jsonl" "$T/err" 2>/dev/null || { echo "a leftover alert was raised"; return 1; }
   rm -rf "$T"
 }
 
@@ -314,69 +341,6 @@ test_daytona_attach_refuses_a_stopped_sandbox() {
   assert_contains "$out" "is stopped" || return 1
   [ ! -e "$T/ssh.argv" ] || { echo "ssh ran for a stopped sandbox"; return 1; }
   assert_eq "$(_tokens | grep -c .)" 0 || { echo "a token was minted for a stopped sandbox"; return 1; }
-  rm -rf "$T"
-}
-
-# A gateway stand-in that records the path it was asked for.
-_fake_gateway() { # <port file> <seen file>
-  python3 - "$1" "$2" <<'PY' &
-import http.server, json, sys
-port_file, seen = sys.argv[1], sys.argv[2]
-class H(http.server.BaseHTTPRequestHandler):
-    def do_POST(self):
-        self.rfile.read(int(self.headers.get("content-length", 0)))
-        with open(seen, "a") as f:
-            f.write(self.path + "\n")
-        body = json.dumps({"ok": True, "usage": {"input_tokens": 3, "output_tokens": 4}}).encode()
-        self.send_response(200); self.send_header("content-type", "application/json")
-        self.send_header("content-length", str(len(body))); self.end_headers(); self.wfile.write(body)
-    def log_message(self, *a): pass
-s = http.server.ThreadingHTTPServer(("127.0.0.1", 0), H)
-open(port_file, "w").write(str(s.server_address[1]))
-s.serve_forever()
-PY
-}
-
-test_daytona_model_access_goes_through_the_public_proxy_path_alone() {
-  _dt || return 1
-  local out id pid tok pport i
-  _fake_gateway "$T/gport" "$T/seen"; _wait_file "$T/gport" || { echo "gateway stand-in did not start"; return 1; }
-  pport="$(python3 -c 'import socket; s=socket.socket(); s.bind(("127.0.0.1",0)); print(s.getsockname()[1])')"
-  CEL_GATEWAY_KEY=gw-secret CEL_SANDBOX_GATEWAY="http://127.0.0.1:$(cat "$T/gport")" CEL_SANDBOX_PROXY_ADDR="127.0.0.1:$pport" \
-    "$XDG_DATA_HOME/cel/bin/current/cel" sandbox-proxy 2>"$T/proxy.log" &
-  for i in $(seq 1 50); do grep -q listening "$T/proxy.log" && break; sleep 0.1; done
-  # The public URL a remote sandbox is given (here the proxy itself, on
-  # loopback, under the public prefix: what the funnel forwards to).
-  mkdir -p "$XDG_DATA_HOME/cel"
-  printf 'sandbox:\n  proxy_public_url: http://127.0.0.1:%s/cel-proxy\n' "$pport" >"$XDG_DATA_HOME/cel/config.yaml"
-  out="$(_cel sandbox create --provider daytona --owner alice --purpose job --models m1 --max-requests 2 --max-tokens 500 2>"$T/err")" \
-    || { echo "create failed: $(cat "$T/err")"; return 1; }
-  id="$(jq -r .id <<<"$out")"; pid="$(jq -r .provider_id <<<"$out")"; tok="$(jq -r .token <<<"$out")"
-  assert_eq "$(jq -r .model_base_url <<<"$out")" "http://127.0.0.1:$pport/cel-proxy" || return 1
-  # No network field: the org's normal network, the model base URL in its env.
-  jq -e '(has("networkBlockAll") or has("networkAllowList") or has("domainAllowList") | not)
-      and .env.CEL_MODEL_BASE_URL == "'"http://127.0.0.1:$pport/cel-proxy"'"' "$D/create-$pid.json" >/dev/null \
-    || { echo "create body wrong:"; cat "$D/create-$pid.json"; return 1; }
-  # The token is in the sandbox, 0600, beside the endpoint; never in Daytona's env.
-  assert_eq "$(stat -c %a "$D/sb/$pid/root/cel/state/model.env")" 600 || return 1
-  grep -qx "ANTHROPIC_AUTH_TOKEN=$tok" "$D/sb/$pid/root/cel/state/model.env" || { echo "no token in model.env"; return 1; }
-  ! grep -qF "$tok" "$D/create-$pid.json" || { echo "the token went into the create body"; return 1; }
-  # From inside: a model request through the public path reaches the gateway.
-  out="$(_cel sandbox exec "$id" --workdir /cel/work -- sh -c '. ../state/model.env && curl -s -o /dev/null -w "%{http_code}" \
-      -H "Authorization: Bearer $ANTHROPIC_AUTH_TOKEN" -H content-type:application/json \
-      -d "{\"model\":\"m1\",\"max_tokens\":5}" "$ANTHROPIC_BASE_URL/v1/messages"')" || { echo "exec failed: $out"; return 1; }
-  assert_eq "$(jq -r .stdout <<<"$out")" 200 || { echo "the model request was refused: $out"; cat "$T/proxy.log"; return 1; }
-  assert_eq "$(cat "$T/seen")" /v1/messages || return 1
-  rm -rf "$T"
-}
-
-test_daytona_model_token_without_a_public_url_is_refused() {
-  _dt || return 1
-  local rc=0 out
-  out="$(_cel sandbox create --provider daytona --owner alice --purpose job --models m1 --max-requests 1 --max-tokens 10 2>&1)" || rc=$?
-  assert_eq "$rc" 1 || return 1
-  assert_contains "$out" "sandbox.proxy_public_url is not set" || return 1
-  assert_eq "$(_calls '.method == "POST" and .path == "/sandbox"')" 0 || { echo "a sandbox was made anyway"; return 1; }
   rm -rf "$T"
 }
 

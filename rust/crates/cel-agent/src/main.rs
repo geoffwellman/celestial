@@ -1,16 +1,21 @@
 //! `cel-agent`: the `cel` inside a sandbox, installed there as
 //! `$CEL_ROOT/bin/cel` (docs/sandboxes.md "Inside a sandbox"). It works on
-//! local files only: it opens no listener and never connects to the host.
+//! local files, and never connects to the host: the host connects to it.
 //!
 //! * `inbox read|watch|wait|count|send`: the host's own inbox code
 //!   (`cel-inbox`), so the output is the host's byte for byte. The inbox is
 //!   filled, and the outbox emptied, by the host's relay.
 //! * `sessions note <pid> <state> <native-session>`: what the runtime hooks
 //!   report, kept in `$CEL_ROOT/state/session.json` for the relay to read.
-//! * `version [--json]`: the build and its mailbox protocol, which the relay
-//!   checks before it relays anything.
-//! * `relay-in`, `relay-ack`: the relay's own two steps inside the sandbox
-//!   (cel_inbox::relay), not for the agent.
+//! * `version [--json]`: the build, its mailbox protocol and its model relay
+//!   protocol, which the host checks before it relays anything.
+//! * `relay-in`, `relay-ack`: the mail relay's own two steps inside the
+//!   sandbox (cel_inbox::relay), not for the agent.
+//! * `relay`: the sandbox's end of the model link, run by the host over its
+//!   own session (docs/sandboxes.md "Model access"): it listens on
+//!   127.0.0.1:8318 (`CEL_RELAY_LISTEN`) and carries each connection made
+//!   there to the host over its stdin and stdout (cel-mux). It ends when
+//!   stdin ends. Its own words go to stderr only.
 
 use cel_format::json::Value;
 use std::path::PathBuf;
@@ -29,8 +34,9 @@ fn main() {
     let code = match args.first().map(String::as_str) {
         Some("inbox") => cel_inbox::sandbox_main(&args[1..]),
         Some("sessions") => sessions(&args[1..]),
-        Some("relay-in") => relay(&args[1..], true),
-        Some("relay-ack") => relay(&args[1..], false),
+        Some("relay") => model_relay(&args[1..]),
+        Some("relay-in") => mail_relay(&args[1..], true),
+        Some("relay-ack") => mail_relay(&args[1..], false),
         Some("version" | "--version") => cel_format::version::main("cel-agent", &args),
         _ => {
             eprintln!("{USAGE}");
@@ -105,7 +111,7 @@ fn sessions(args: &[String]) -> i32 {
 /// `relay-in --dir D --ws W <batch-file>` (mail coming down: the batch is
 /// taken in, then removed) or `relay-ack --dir D --ws W --upto ID` (the
 /// outbox up to ID has reached the host). One JSON object on stdout.
-fn relay(args: &[String], incoming: bool) -> i32 {
+fn mail_relay(args: &[String], incoming: bool) -> i32 {
     let (mut dir, mut ws, mut upto, mut file) = (None, None, None, None);
     let mut it = args.iter();
     while let Some(a) = it.next() {
@@ -153,5 +159,195 @@ fn relay(args: &[String], incoming: bool) -> i32 {
             eprintln!("cel-agent relay: {e}");
             1
         }
+    }
+}
+
+/// Where `relay` listens: where the sandbox's model.env points.
+const RELAY_LISTEN: &str = "127.0.0.1:8318";
+
+/// `relay`: listens, then carries each connection over stdin and stdout
+/// until the host's end goes. Exit 0 when stdin ended, 1 on anything else.
+fn model_relay(args: &[String]) -> i32 {
+    if !args.is_empty() {
+        eprintln!("usage: cel relay (run by the host, not by hand)");
+        return 2;
+    }
+    let addr = std::env::var("CEL_RELAY_LISTEN")
+        .ok()
+        .filter(|v| !v.is_empty())
+        .unwrap_or_else(|| RELAY_LISTEN.into());
+    let root = match relay_root(std::env::var_os("CEL_ROOT")) {
+        Ok(r) => r,
+        Err(e) => {
+            eprintln!("cel relay: {e}");
+            return 2;
+        }
+    };
+    // Listening first: a relay that cannot listen never says hello, and the
+    // host sees why on stderr.
+    let pidfile = root.join("run/relay.pid");
+    let l = match listen(&addr, &pidfile) {
+        Ok(l) => l,
+        Err(e) => {
+            eprintln!("cel relay: cannot listen on {addr}: {e}");
+            return 1;
+        }
+    };
+    let me = std::process::id();
+    let _ = std::fs::create_dir_all(root.join("run"))
+        .and_then(|_| std::fs::write(&pidfile, format!("{me}\n")));
+    let rt = match tokio::runtime::Builder::new_current_thread()
+        .enable_io()
+        .build()
+    {
+        Ok(rt) => rt,
+        Err(e) => {
+            eprintln!("cel relay: {e}");
+            return 1;
+        }
+    };
+    let code = rt.block_on(async {
+        let l = match l
+            .set_nonblocking(true)
+            .and_then(|_| tokio::net::TcpListener::from_std(l))
+        {
+            Ok(l) => l,
+            Err(e) => {
+                eprintln!("cel relay: {e}");
+                return 1;
+            }
+        };
+        let mux = cel_mux::Opener::new(tokio::io::stdin(), tokio::io::stdout());
+        loop {
+            tokio::select! {
+                why = mux.closed() => {
+                    eprintln!("cel relay: {why}");
+                    return i32::from(why != cel_mux::CLOSED);
+                }
+                c = l.accept() => match c {
+                    Ok((s, _)) => {
+                        let _ = s.set_nodelay(true);
+                        if let Err(e) = mux.open(s).await {
+                            eprintln!("cel relay: {e}");
+                        }
+                    }
+                    Err(e) => {
+                        // Out of descriptors, say: a moment, not a spin.
+                        eprintln!("cel relay: accept: {e}");
+                        std::thread::sleep(std::time::Duration::from_millis(100));
+                    }
+                },
+            }
+        }
+    });
+    // The pidfile goes with us, unless another relay has taken it since.
+    if std::fs::read_to_string(&pidfile).is_ok_and(|p| p.trim() == me.to_string()) {
+        let _ = std::fs::remove_file(&pidfile);
+    }
+    // At once: the reader of stdin is a blocking thread nothing can cancel.
+    std::process::exit(code)
+}
+
+/// Where the relay keeps its pidfile (`run/relay.pid` under it): CEL_ROOT,
+/// which must be absolute; unset, the sandbox's own `/cel`. Never anywhere
+/// relative to the working directory.
+fn relay_root(v: Option<std::ffi::OsString>) -> Result<PathBuf, String> {
+    match v.filter(|v| !v.is_empty()) {
+        None => Ok(PathBuf::from("/cel")),
+        Some(v) if std::path::Path::new(&v).is_absolute() => Ok(PathBuf::from(v)),
+        Some(v) => Err(format!(
+            "CEL_ROOT must be an absolute path, not {:?}",
+            v.to_string_lossy()
+        )),
+    }
+}
+
+/// Binds `addr`, retrying for `CEL_RELAY_BIND_SECS` (10) while it is in use.
+/// A relay of ours left behind holding it (its pid in `pidfile`, its command
+/// line `cel relay`) is asked to go first; anything else is never touched.
+fn listen(addr: &str, pidfile: &std::path::Path) -> std::io::Result<std::net::TcpListener> {
+    let secs = std::env::var("CEL_RELAY_BIND_SECS")
+        .ok()
+        .and_then(|v| v.parse::<u64>().ok())
+        .unwrap_or(10);
+    let until = std::time::Instant::now() + std::time::Duration::from_secs(secs);
+    let mut asked = false;
+    loop {
+        match std::net::TcpListener::bind(addr) {
+            Ok(l) => return Ok(l),
+            Err(e) if e.kind() == std::io::ErrorKind::AddrInUse => {
+                if !asked {
+                    asked = true;
+                    stop_stale(pidfile);
+                }
+                if std::time::Instant::now() >= until {
+                    return Err(e);
+                }
+                std::thread::sleep(std::time::Duration::from_millis(200));
+            }
+            Err(e) => return Err(e),
+        }
+    }
+}
+
+/// Asks the relay named in `pidfile` to exit (SIGTERM), when that pid's
+/// command line is a `cel relay` and not this process.
+fn stop_stale(pidfile: &std::path::Path) {
+    let Some(pid) = std::fs::read_to_string(pidfile)
+        .ok()
+        .and_then(|p| p.trim().parse::<i32>().ok())
+        .filter(|&p| p > 1 && p as u32 != std::process::id())
+    else {
+        return;
+    };
+    let cmdline = std::fs::read(format!("/proc/{pid}/cmdline")).unwrap_or_default();
+    let argv: Vec<&[u8]> = cmdline.split(|&b| b == 0).collect();
+    let prog = argv
+        .first()
+        .and_then(|a| a.rsplit(|&b| b == b'/').next())
+        .unwrap_or_default();
+    let ours = matches!(prog, b"cel" | b"cel-agent") && argv.get(1) == Some(&&b"relay"[..]);
+    if !ours {
+        eprintln!(
+            "cel relay: pid {pid} in {} is not a relay of ours: not touching it",
+            pidfile.display()
+        );
+        return;
+    }
+    extern "C" {
+        fn kill(pid: i32, sig: i32) -> i32;
+    }
+    // SAFETY: kill only sends a signal; 15 is SIGTERM.
+    if unsafe { kill(pid, 15) } == 0 {
+        eprintln!("cel relay: asked the previous relay (pid {pid}) to exit");
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    #[test]
+    fn the_relay_keeps_its_pidfile_under_an_absolute_root_only() {
+        use std::path::PathBuf;
+        // Unset: the sandbox's own /cel, never the working directory.
+        assert_eq!(super::relay_root(None).unwrap(), PathBuf::from("/cel"));
+        assert_eq!(
+            super::relay_root(Some("".into())).unwrap(),
+            PathBuf::from("/cel")
+        );
+        assert_eq!(
+            super::relay_root(Some("/x/cel".into())).unwrap(),
+            PathBuf::from("/x/cel")
+        );
+        let e = super::relay_root(Some("cel".into())).unwrap_err();
+        assert!(e.contains("absolute"), "{e}");
+    }
+
+    #[test]
+    fn the_version_names_the_relay_protocol_cel_mux_speaks() {
+        assert_eq!(cel_format::build::MODEL_RELAY_PROTOCOL, cel_mux::PROTOCOL);
+        assert_eq!(
+            cel_mux::MAGIC,
+            format!("CELMUX{}\n", cel_mux::PROTOCOL).as_bytes()
+        );
     }
 }

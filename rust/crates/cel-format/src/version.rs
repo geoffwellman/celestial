@@ -1,6 +1,6 @@
 //! `<program> version [--json]`, shared by all three binaries.
 
-use crate::build::{COMMIT, MAILBOX_PROTOCOL, PROFILE};
+use crate::build::{COMMIT, MAILBOX_PROTOCOL, MODEL_RELAY_PROTOCOL, PROFILE};
 
 /// The text form: one line.
 pub fn text(program: &str) -> String {
@@ -11,7 +11,7 @@ pub fn text(program: &str) -> String {
 /// written by hand rather than pulling in a serializer.
 pub fn json(program: &str) -> String {
     format!(
-        "{{\"program\":\"{program}\",\"commit\":\"{COMMIT}\",\"mailbox_protocol\":{MAILBOX_PROTOCOL},\"profile\":\"{PROFILE}\"}}"
+        "{{\"program\":\"{program}\",\"commit\":\"{COMMIT}\",\"mailbox_protocol\":{MAILBOX_PROTOCOL},\"model_relay\":{MODEL_RELAY_PROTOCOL},\"profile\":\"{PROFILE}\"}}"
     )
 }
 
@@ -62,7 +62,7 @@ mod tests {
         assert_eq!(
             j,
             format!(
-                "{{\"program\":\"cel-agent\",\"commit\":\"{COMMIT}\",\"mailbox_protocol\":1,\"profile\":\"{PROFILE}\"}}"
+                "{{\"program\":\"cel-agent\",\"commit\":\"{COMMIT}\",\"mailbox_protocol\":1,\"model_relay\":1,\"profile\":\"{PROFILE}\"}}"
             )
         );
     }

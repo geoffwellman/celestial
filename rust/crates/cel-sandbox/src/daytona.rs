@@ -8,7 +8,7 @@
 //!
 //! | op      | call |
 //! |---------|------|
-//! | create  | `POST /sandbox` (no network field: the org's network), then `GET /sandbox/{id}` until `started`; `/cel` made, then, with a model token, the proxy probe run, by toolbox session commands |
+//! | create  | `POST /sandbox` (no network field: the org's network), then `GET /sandbox/{id}` until `started`; `/cel` made by a toolbox session command |
 //! | status  | `GET /sandbox/{id}` |
 //! | resolve | `GET /sandbox/cel-{receipt id}` (the name it was made with) |
 //! | list    | `GET /sandbox?limit=200&includeErroredDeleted=true&cursor=…` |
@@ -19,7 +19,8 @@
 //! | resume  | `POST /sandbox/{id}/start` |
 //! | destroy | `DELETE /sandbox/{id}` |
 //! | cost    | `GET /sandbox/{id}`: size times running time at the published prices |
-//! | attach  | `GET /sandbox/{id}`, `POST /sandbox/{id}/ssh-access?expiresInMinutes=1`, then the system `ssh` |
+//! | attach  | `GET /sandbox/{id}`, `POST /sandbox/{id}/ssh-access?expiresInMinutes=1`, then the system `ssh -t` |
+//! | link    | as attach, with `ssh -T`: the program's stdin and stdout, raw |
 //!
 //! HTTP goes through the system `curl` (a static musl build carries no C TLS
 //! library): the key reaches it on stdin as a config line, never in argv,
@@ -42,13 +43,16 @@
 //! (`autoStopInterval`), never deleted for being stopped
 //! (`autoDeleteInterval: -1`).
 //!
-//! A terminal (`attach`) is the system `ssh` (`CEL_SANDBOX_SSH` overrides
-//! it) through daytona.io's SSH gateway, with a token minted for that attach
-//! alone, for one minute (the gateway checks it when ssh connects; an open
-//! session outlives it). The token is the ssh user name, so it is on ssh's
-//! command line for its life; it is never printed, logged or written. ssh
-//! reads no user config and offers no key, and checks the gateway against a
-//! known_hosts file of our own.
+//! A terminal (`attach`) and a model link (`link`, see link.rs) are each
+//! the system `ssh` (`CEL_SANDBOX_SSH` overrides it) through daytona.io's
+//! SSH gateway, with a token minted for that session alone, for one minute
+//! (the gateway checks it when ssh connects; an open session outlives it,
+//! and outlives the next token minted, which revokes it). The token is the
+//! ssh user name, so it is on ssh's command line for its life; it is never
+//! printed, logged or written. ssh reads no user config and offers no key,
+//! and checks the gateway against a known_hosts file of our own. The two
+//! differ only in `-t` (a terminal) and `-T` (none: the gateway's daemon
+//! then runs the command with plain pipes, so its bytes pass unchanged).
 
 use serde_json::{json, Value};
 use std::fs;
@@ -58,7 +62,9 @@ use std::process::Stdio;
 use std::time::{Duration, Instant};
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 
-use crate::provider::{check_path, deadline, Capabilities, ExecOut, Info, Provider, Spec};
+use crate::provider::{
+    check_path, deadline, Capabilities, ExecOut, Info, Keep, Link, Provider, Spec,
+};
 use crate::{bail, boxconfig, paths, util, Error, Result};
 
 /// `cel sandbox image push --provider daytona`: the agent snapshot.
@@ -228,54 +234,6 @@ pub fn usd_per_sec(v: &Value) -> f64 {
     (f("cpu") * VCPU_USD_H + f("memory") * MEM_GIB_USD_H + f("disk") * DISK_GIB_USD_H) / 3600.0
 }
 
-/// What the model-proxy probe found from inside a sandbox.
-#[derive(Debug, PartialEq)]
-enum Reach {
-    /// No answer from the host.
-    Blocked,
-    /// The host answered.
-    Open,
-    /// The sandbox has neither curl nor bash and timeout to look with.
-    Unknown,
-}
-
-/// The proxy probe, a shell command: the URL with curl (10 seconds), where
-/// any HTTP answer from the host - a 401 or 403 too - counts as reached, and
-/// `000` (no answer) as blocked; else, without curl, a TCP connection to the
-/// host with bash's `/dev/tcp` (10 seconds). It prints how it looked and
-/// whether the host answered: `curl no`, `tcp yes`, `none no`.
-fn probe_command(u: &str) -> Result<String> {
-    let host = boxconfig::url_host(u).unwrap_or_default();
-    let tail = u.split_once("://").map(|(_, r)| r).unwrap_or("");
-    let auth = tail.split(['/', '?', '#']).next().unwrap_or("");
-    let port = match auth.rsplit_once(':') {
-        Some((_, p)) => p.parse::<u16>().ok(),
-        None if u.starts_with("https://") => Some(443),
-        None if u.starts_with("http://") => Some(80),
-        None => None,
-    };
-    let host_ok = !host.is_empty()
-        && host
-            .bytes()
-            .all(|b| b.is_ascii_alphanumeric() || b == b'.' || b == b'-');
-    let Some(port) = port.filter(|_| host_ok) else {
-        bail!("the model proxy URL must be http(s) with a plain host: {u:?}");
-    };
-    Ok(format!(
-        "open=no; how=none\nif command -v curl >/dev/null 2>&1; then how=curl\n  c=$(curl -s -o /dev/null -m 10 -w '%{{http_code}}' {}); case \"$c\" in ''|000) ;; *) open=yes ;; esac\nelif command -v bash >/dev/null 2>&1 && command -v timeout >/dev/null 2>&1; then how=tcp\n  timeout 10 bash -c 'exec 3<>/dev/tcp/{host}/{port}' 2>/dev/null && open=yes\nfi\necho \"$how $open\"",
-        util::sh_quote(u)
-    ))
-}
-
-/// What the probe's output says.
-fn probe_result(out: &str) -> Reach {
-    match out.trim().split_once(' ') {
-        Some(("curl" | "tcp", "no")) => Reach::Blocked,
-        Some(("curl" | "tcp", "yes")) => Reach::Open,
-        _ => Reach::Unknown,
-    }
-}
-
 /// Whether `pid` may go into an API path and the attach's messages.
 /// daytona.io's OpenAPI gives the sandbox id no pattern (it is a UUID), so
 /// this is letters, digits and `-`, not starting with `-`.
@@ -313,7 +271,7 @@ fn ssh_target(cmd: &str, token: &str) -> Result<(String, u16)> {
             .all(|b| b.is_ascii_alphanumeric() || b == b'.' || b == b'-');
     match port {
         Some(p) if host_ok => Ok((host.to_string(), p)),
-        _ => bail!("daytona gave no SSH gateway Celestial can use for this sandbox, so there is no terminal to attach to"),
+        _ => bail!("daytona gave no SSH gateway Celestial can use for this sandbox"),
     }
 }
 
@@ -327,6 +285,45 @@ fn remote_command(argv: &[String], workdir: &str) -> String {
         c.push_str(&util::sh_quote(a));
     }
     c
+}
+
+/// ssh's arguments for a session through the gateway: no user config, no
+/// key offered, our own known_hosts, a terminal (`tty`) or none.
+fn ssh_args(
+    known: &str,
+    host: &str,
+    port: u16,
+    token: &str,
+    tty: bool,
+    remote: String,
+) -> Vec<String> {
+    let mut a: Vec<String> = ["-F", "/dev/null", "-o"].map(String::from).to_vec();
+    a.push(format!("UserKnownHostsFile={known}"));
+    for o in [
+        "StrictHostKeyChecking=accept-new",
+        "IdentitiesOnly=yes",
+        "IdentityFile=/dev/null",
+        "GlobalKnownHostsFile=/dev/null",
+        "LogLevel=QUIET",
+    ] {
+        a.extend(["-o".to_string(), o.to_string()]);
+    }
+    // A link (no terminal) learns of a silent drop from ssh itself too;
+    // a terminal is left as it always was.
+    if !tty {
+        for o in ["ServerAliveInterval=15", "ServerAliveCountMax=3"] {
+            a.extend(["-o".to_string(), o.to_string()]);
+        }
+    }
+    a.extend([
+        "-p".to_string(),
+        port.to_string(),
+        if tty { "-t" } else { "-T" }.to_string(),
+        format!("{token}@{host}"),
+        "--".to_string(),
+        remote,
+    ]);
+    a
 }
 
 /// An exec's toolbox command: the program in its folder, in a subshell (the
@@ -1010,6 +1007,86 @@ impl Daytona {
         fs::rename(&tmp, &f)?;
         Ok(total)
     }
+
+    /// The system `ssh` to run argv in a started sandbox through the gateway,
+    /// with a token minted for it alone; the command, and the gateway.
+    async fn ssh(
+        &self,
+        pid: &str,
+        argv: &[String],
+        workdir: &str,
+        tty: bool,
+    ) -> Result<(tokio::process::Command, String)> {
+        check_path(workdir)?;
+        if !ssh_id_ok(pid) {
+            bail!("{pid:?} is not a Daytona sandbox id");
+        }
+        if argv.is_empty() {
+            bail!("nothing to run");
+        }
+        let until = Instant::now() + deadline();
+        let v = self.sandbox(pid, until).await?;
+        let st = v["state"].as_str().unwrap_or_default();
+        if st != "started" {
+            bail!(
+                "sandbox {pid} is {} at Daytona: resume it first",
+                state_word(st)
+            );
+        }
+        // A fresh token every time (minting one revokes the sandbox's
+        // earlier ones; an open session goes on); safe to retry.
+        let a = self
+            .api(
+                "POST",
+                &format!(
+                    "/sandbox/{}/ssh-access?expiresInMinutes={SSH_TOKEN_MINUTES}",
+                    q(pid)
+                ),
+                None,
+                Retry::Safe,
+                until,
+            )
+            .await?;
+        let token = a["token"].as_str().unwrap_or_default();
+        if !ssh_token_ok(token) {
+            bail!("daytona minted no usable SSH token for sandbox {pid}");
+        }
+        let (host, port) = ssh_target(a["sshCommand"].as_str().unwrap_or_default(), token)?;
+        // Our own known_hosts, in a folder of the host's alone.
+        let dir = paths::root().join("ssh");
+        fs::create_dir_all(&dir)?;
+        {
+            use std::os::unix::fs::PermissionsExt;
+            fs::set_permissions(&dir, fs::Permissions::from_mode(0o700))?;
+        }
+        let known = dir.join("known_hosts");
+        let known = known
+            .to_str()
+            .filter(|k| !k.bytes().any(|b| b.is_ascii_whitespace() || b == b'"'))
+            .ok_or_else(|| {
+                Error(format!(
+                    "{} cannot be an ssh option (spaces or quotes)",
+                    known.display()
+                ))
+            })?;
+        let ssh = std::env::var("CEL_SANDBOX_SSH")
+            .ok()
+            .filter(|v| !v.is_empty())
+            .unwrap_or_else(|| "ssh".into());
+        let mut c = tokio::process::Command::new(&ssh);
+        c.args(ssh_args(
+            known,
+            &host,
+            port,
+            token,
+            tty,
+            remote_command(argv, workdir),
+        ))
+        // No agent to offer keys from, and no provider key in its env.
+        .env_remove("SSH_AUTH_SOCK")
+        .env_remove("DAYTONA_API_KEY");
+        Ok((c, format!("{host}:{port}")))
+    }
 }
 
 impl Provider for Daytona {
@@ -1026,12 +1103,6 @@ impl Provider for Daytona {
 
     async fn create(&self, spec: &Spec) -> Result<String> {
         let until = Instant::now() + deadline();
-        let model_url = spec
-            .env
-            .iter()
-            .find(|(k, _)| k == "CEL_MODEL_BASE_URL")
-            .map(|(_, v)| v.clone());
-        let probe = model_url.as_deref().map(probe_command).transpose()?;
         let idle = if spec.idle_secs > 0 {
             spec.idle_secs
         } else {
@@ -1100,121 +1171,51 @@ impl Provider for Daytona {
         if mk.exit != 0 {
             bail!("sandbox {pid}: cannot make /cel: {}", mk.stderr.trim());
         }
-        // A model token is no use without the proxy: one the sandbox cannot
-        // reach is said now, not found out by the agent.
-        if let (Some(url), Some(probe)) = (&model_url, &probe) {
-            let host = boxconfig::url_host(url).unwrap_or_default();
-            let p = self.run(&tb, probe, Duration::from_secs(25), until).await?;
-            match probe_result(&p.stdout) {
-                Reach::Open => {}
-                Reach::Blocked => {
-                    bail!("sandbox {pid} cannot reach the model proxy at {host} (cel sandbox expose status)")
-                }
-                Reach::Unknown => bail!(
-                    "sandbox {pid}: cannot check that it reaches the model proxy at {host} (it has no curl, nor bash and timeout)"
-                ),
-            }
-        }
         Ok(pid)
     }
 
     /// The system `ssh` through daytona.io's SSH gateway, on this terminal,
     /// with a token minted for this attach alone; ssh's exit status.
     async fn attach(&self, pid: &str, argv: &[String], workdir: &str) -> Result<i64> {
-        check_path(workdir)?;
-        if !ssh_id_ok(pid) {
-            bail!("{pid:?} is not a Daytona sandbox id: no terminal to attach to");
-        }
-        if argv.is_empty() {
-            bail!("nothing to run");
-        }
-        let until = Instant::now() + deadline();
-        let v = self.sandbox(pid, until).await?;
-        let st = v["state"].as_str().unwrap_or_default();
-        if st != "started" {
-            bail!(
-                "sandbox {pid} is {} at Daytona: resume it first",
-                state_word(st)
-            );
-        }
-        // A fresh token every time (minting one revokes the sandbox's
-        // earlier ones; an open session goes on); safe to retry.
-        let a = self
-            .api(
-                "POST",
-                &format!(
-                    "/sandbox/{}/ssh-access?expiresInMinutes={SSH_TOKEN_MINUTES}",
-                    q(pid)
-                ),
-                None,
-                Retry::Safe,
-                until,
-            )
-            .await?;
-        let token = a["token"].as_str().unwrap_or_default();
-        if !ssh_token_ok(token) {
-            bail!("daytona minted no usable SSH token for sandbox {pid}");
-        }
-        let (host, port) = ssh_target(a["sshCommand"].as_str().unwrap_or_default(), token)?;
-        // Our own known_hosts, in a folder of the host's alone.
-        let dir = paths::root().join("ssh");
-        fs::create_dir_all(&dir)?;
-        {
-            use std::os::unix::fs::PermissionsExt;
-            fs::set_permissions(&dir, fs::Permissions::from_mode(0o700))?;
-        }
-        let known = dir.join("known_hosts");
-        let known = known
-            .to_str()
-            .filter(|k| !k.bytes().any(|b| b.is_ascii_whitespace() || b == b'"'))
-            .ok_or_else(|| {
-                Error(format!(
-                    "{} cannot be an ssh option (spaces or quotes)",
-                    known.display()
-                ))
-            })?;
-        let ssh = std::env::var("CEL_SANDBOX_SSH")
-            .ok()
-            .filter(|v| !v.is_empty())
-            .unwrap_or_else(|| "ssh".into());
-        let mut c = tokio::process::Command::new(&ssh);
-        c.args(["-F", "/dev/null", "-o"])
-            .arg(format!("UserKnownHostsFile={known}"))
-            .args([
-                "-o",
-                "StrictHostKeyChecking=accept-new",
-                "-o",
-                "IdentitiesOnly=yes",
-                "-o",
-                "IdentityFile=/dev/null",
-                "-o",
-                "GlobalKnownHostsFile=/dev/null",
-                "-o",
-                "LogLevel=QUIET",
-                "-p",
-            ])
-            .arg(port.to_string())
-            .arg("-t")
-            .arg(format!("{token}@{host}"))
-            .arg("--")
-            .arg(remote_command(argv, workdir))
-            // No agent to offer keys from, and no provider key in its env.
-            .env_remove("SSH_AUTH_SOCK")
-            .env_remove("DAYTONA_API_KEY")
-            .stdin(Stdio::inherit())
+        let (mut c, gw) = self.ssh(pid, argv, workdir, true).await?;
+        c.stdin(Stdio::inherit())
             .stdout(Stdio::inherit())
             .stderr(Stdio::inherit());
         let st = c
             .status()
             .await
-            .map_err(|e| Error(format!("cannot run {ssh}: {e}")))?;
+            .map_err(|e| Error(format!("cannot run ssh: {e}")))?;
         match st.code() {
             Some(255) => bail!(
-                "ssh could not reach sandbox {pid} through Daytona's SSH gateway {host}:{port}, or lost it (ssh exit 255)"
+                "ssh could not reach sandbox {pid} through Daytona's SSH gateway {gw}, or lost it (ssh exit 255)"
             ),
             Some(c) => Ok(i64::from(c)),
             None => bail!("ssh to sandbox {pid} ended by a signal"),
         }
+    }
+
+    /// `ssh -T` through the gateway, with a token minted for this link
+    /// alone: the program's stdin and stdout as plain pipes.
+    async fn link(&self, pid: &str, argv: &[String], workdir: &str) -> Result<Link> {
+        let (mut c, _) = self.ssh(pid, argv, workdir, false).await?;
+        let mut child = c
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped())
+            .kill_on_drop(true)
+            .spawn()
+            .map_err(|e| Error(format!("cannot run ssh: {e}")))?;
+        let (Some(write), Some(read), Some(err)) =
+            (child.stdin.take(), child.stdout.take(), child.stderr.take())
+        else {
+            bail!("ssh's pipes were not made");
+        };
+        Ok(Link {
+            read: Box::new(read),
+            write: Box::new(write),
+            err: Box::new(err),
+            keep: Keep::Child(child),
+        })
     }
 
     async fn resolve(&self, cel_id: &str) -> Result<Option<Info>> {
@@ -1580,62 +1581,49 @@ mod tests {
     }
 
     #[test]
-    fn the_proxy_probe_tries_curl_else_bash() {
-        let c = probe_command("https://box.example.ts.net/cel-proxy").unwrap();
-        assert!(c.contains(
-            "curl -s -o /dev/null -m 10 -w '%{http_code}' 'https://box.example.ts.net/cel-proxy');"
-        ));
-        // Run with a stand-in curl that prints a given http_code: any answer
-        // is reached; 000 (no answer) is blocked.
-        let dir = std::env::temp_dir().join(format!("cel-probe-{}", util::random_hex(6).unwrap()));
-        fs::create_dir_all(&dir).unwrap();
-        let stub = dir.join("curl");
-        fs::write(
-            &stub,
-            "#!/bin/sh\nprintf '%s' \"$STUB_CODE\"\n[ \"$STUB_CODE\" = 000 ] && exit 56\nexit 0\n",
-        )
-        .unwrap();
-        {
-            use std::os::unix::fs::PermissionsExt;
-            fs::set_permissions(&stub, fs::Permissions::from_mode(0o755)).unwrap();
-        }
-        for (code, want) in [
-            ("000", Reach::Blocked),
-            ("401", Reach::Open),
-            ("200", Reach::Open),
-            ("503", Reach::Open),
-        ] {
-            let o = std::process::Command::new("/bin/sh")
-                .arg("-c")
-                .arg(&c)
-                .env("PATH", format!("{}:/usr/bin:/bin", dir.display()))
-                .env("STUB_CODE", code)
-                .output()
-                .unwrap();
-            assert_eq!(
-                probe_result(&String::from_utf8_lossy(&o.stdout)),
-                want,
-                "http_code {code}"
+    fn attach_and_link_share_every_ssh_option_but_the_terminal_and_keepalive() {
+        let remote = || "cd '/cel' && exec './bin/cel' 'relay'".to_string();
+        let t = ssh_args("/k", "ssh.app.daytona.io", 22, "tok", true, remote());
+        let l = ssh_args("/k", "ssh.app.daytona.io", 22, "tok", false, remote());
+        assert!(t.contains(&"-t".to_string()) && !t.contains(&"-T".to_string()));
+        assert!(l.contains(&"-T".to_string()) && !l.contains(&"-t".to_string()));
+        // The link alone keeps ssh's own liveness check.
+        for o in ["ServerAliveInterval=15", "ServerAliveCountMax=3"] {
+            assert!(l.contains(&o.to_string()), "{o}");
+            assert!(
+                !t.iter().any(|a| a.starts_with("ServerAlive")),
+                "attach has {o}"
             );
         }
-        fs::remove_dir_all(dir).unwrap();
-        assert!(c.contains("timeout 10 bash -c 'exec 3<>/dev/tcp/box.example.ts.net/443'"));
-        let c = probe_command("http://127.0.0.1:1/").unwrap();
-        assert!(c.contains("/dev/tcp/127.0.0.1/1'"));
-        for bad in [
-            "ftp://x/",
-            "https://a b/",
-            "https://[::1]/",
-            "https://h:99999/",
+        let rest = |a: &[String]| -> Vec<String> {
+            let mut v: Vec<String> = a
+                .iter()
+                .filter(|x| *x != "-t" && *x != "-T")
+                .cloned()
+                .collect();
+            while let Some(i) = v.iter().position(|x| x.starts_with("ServerAlive")) {
+                v.drain(i - 1..=i);
+            }
+            v
+        };
+        assert_eq!(rest(&t), rest(&l));
+        for o in [
+            "UserKnownHostsFile=/k",
+            "StrictHostKeyChecking=accept-new",
+            "IdentitiesOnly=yes",
+            "IdentityFile=/dev/null",
+            "GlobalKnownHostsFile=/dev/null",
+            "LogLevel=QUIET",
         ] {
-            assert!(probe_command(bad).is_err(), "{bad}");
+            assert!(l.contains(&o.to_string()), "{o}");
         }
-        assert_eq!(probe_result("curl no\n"), Reach::Blocked);
-        assert_eq!(probe_result("tcp no"), Reach::Blocked);
-        assert_eq!(probe_result("curl yes"), Reach::Open);
-        assert_eq!(probe_result("tcp yes"), Reach::Open);
-        assert_eq!(probe_result("none no"), Reach::Unknown);
-        assert_eq!(probe_result(""), Reach::Unknown);
+        assert_eq!(&l[..2], &["-F".to_string(), "/dev/null".to_string()]);
+        assert_eq!(l[l.len() - 3], "tok@ssh.app.daytona.io");
+        assert_eq!(l.last().unwrap(), &remote());
+        // No forwarding of any kind.
+        assert!(!l
+            .iter()
+            .any(|a| matches!(a.as_str(), "-L" | "-R" | "-D" | "-A")));
     }
 
     #[test]

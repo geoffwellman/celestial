@@ -23,14 +23,38 @@ pub struct Spec {
     /// The environment every process in the sandbox starts with (an agent's
     /// identity and inbox folders; see relay::sandbox_env).
     pub env: Vec<(String, String)>,
-    /// A host folder holding the model proxy's socket, mounted read-only at
-    /// `/cel/run`: the sandbox's one way to the model proxy (docs/sandboxes.md
-    /// "Model access"). None for a sandbox without a model token.
-    pub proxy_dir: Option<std::path::PathBuf>,
     /// The receipt's lifetime and idle time: a remote provider sets its own
     /// limits a little past them, the backstop if this host is gone.
     pub ttl_secs: u64,
     pub idle_secs: u64,
+}
+
+/// A byte link to a program running in a sandbox: its stdin (`write`), its
+/// stdout (`read`) and its stderr (`err`), raw both ways, open until the
+/// program ends or this is dropped (`keep` ends the session that carries it).
+pub struct Link {
+    pub read: Box<dyn tokio::io::AsyncRead + Send + Unpin>,
+    pub write: Box<dyn tokio::io::AsyncWrite + Send + Unpin>,
+    pub err: Box<dyn tokio::io::AsyncRead + Send + Unpin>,
+    pub keep: Keep,
+}
+
+/// What carries a [`Link`]: a local process (ssh, or the fake's program),
+/// killed when this is dropped, or a task, aborted then.
+pub enum Keep {
+    Child(tokio::process::Child),
+    Task(tokio::task::AbortHandle),
+}
+
+impl Drop for Keep {
+    fn drop(&mut self) {
+        match self {
+            Keep::Child(c) => {
+                let _ = c.start_kill();
+            }
+            Keep::Task(t) => t.abort(),
+        }
+    }
 }
 
 /// A provider's view of one sandbox.
@@ -84,6 +108,9 @@ pub trait Provider {
     /// stdin and stdout (raw while it is a terminal, resized as it is), and
     /// returns its exit code. Needs `capabilities().attach`.
     async fn attach(&self, pid: &str, argv: &[String], workdir: &str) -> Result<i64>;
+    /// Starts argv in the sandbox with its stdin and stdout as a [`Link`]:
+    /// no terminal, nothing translated, nothing buffered.
+    async fn link(&self, pid: &str, argv: &[String], workdir: &str) -> Result<Link>;
     /// Refuses a file larger than `max` bytes before reading it.
     async fn get(&self, pid: &str, path: &str, max: u64) -> Result<Vec<u8>>;
     async fn stop(&self, pid: &str) -> Result<()>;
@@ -174,6 +201,10 @@ impl Any {
     }
     pub async fn put(&self, pid: &str, path: &str, data: &[u8], mode: u32) -> Result<()> {
         each!(self, p => within(p.name(), "put", deadline(), p.put(pid, path, data, mode)).await)
+    }
+    /// The link's opening only: it then lasts as long as its program.
+    pub async fn link(&self, pid: &str, argv: &[String], workdir: &str) -> Result<Link> {
+        each!(self, p => within(p.name(), "link", deadline(), p.link(pid, argv, workdir)).await)
     }
     /// Interactive: no deadline beyond the connection's own.
     pub async fn attach(&self, pid: &str, argv: &[String], workdir: &str) -> Result<i64> {

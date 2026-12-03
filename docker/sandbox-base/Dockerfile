@@ -2,9 +2,8 @@
 # image on Daytona (docs/sandboxes.md). git, tmux and the basics agent
 # runtimes build on, Python with pip and venv, a C toolchain, Node, and the
 # agent CLIs (claude, pi); no Celestial code
-# - cel-agent and the checkout are put in when a sandbox is created. socat
-# carries the agent's model requests from 127.0.0.1:8318 to the proxy's
-# socket mounted at /cel/run. It is built by
+# - cel-agent and the checkout are put in when a sandbox is created, and
+# cel-agent carries the agent's model requests to the host. It is built by
 # cel setup and cel update (lib/install.sh) and by the tests and CI
 # (tests/lib/sandbox-image.sh); `cel sandbox image push --provider daytona`
 # sends this file's text to Daytona to build there, so it copies no file
@@ -16,7 +15,7 @@ FROM debian:bookworm-slim@sha256:e67eeead736ff7bbe258ef088bff683635c561b1fcfefad
 
 RUN apt-get update \
  && apt-get install -y --no-install-recommends \
-      bash ca-certificates curl git tmux procps socat \
+      bash ca-certificates curl git tmux procps \
       python3 python3-pip python3-venv build-essential unzip jq openssh-client \
  && rm -rf /var/lib/apt/lists/* \
  && useradd --create-home --uid 1000 --shell /bin/bash agent \

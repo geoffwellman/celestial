@@ -11,12 +11,12 @@
 # `cel sandbox provider-check`) at the published prices for its whole --ttl
 # (default 30 minutes), doubled for margin - must fit under it; the spend is
 # checked against it again before the sandbox goes.
-# It needs the model proxy published (sandbox.proxy_public_url; see
-# `cel sandbox expose print`). Then it:
+# It needs the lifecycle unit running this build (it holds the sandbox's
+# model link) and the model proxy up. Then it:
 #   1. creates one sandbox (daytona, owner daytona-e2e, a job, a one-request
-#      model token); the create checks from inside that it reaches the proxy;
-#   1b. checks from inside that the proxy's host answers (401 without a
-#      token) and that package managers work on the org's normal network:
+#      model token);
+#   1b. checks that its model link comes up and that, from inside, the proxy
+#      answers through it (401 without a token), and that package managers work on the org's normal network:
 #      `npm view left-pad version`, `pip download --no-deps six` and
 #      `git ls-remote https://github.com/git/git HEAD`, each only when the
 #      image has the tool (an absent one is said, not failed);
@@ -74,7 +74,7 @@ trap cleanup EXIT INT TERM
 out="$(cel sandbox create --provider daytona --owner daytona-e2e --purpose job --ttl "$ttl" --idle 10 --image "$snapshot" \
   --models "${E2E_MODEL:-e2e-none}" --max-requests 1 --max-tokens 1)" \
   || die "create failed"
-id="$(jq -r .id <<<"$out")"; created="$out"
+id="$(jq -r .id <<<"$out")"
 [ -n "$id" ] && [ "$id" != null ] || die "create gave no id: $out"
 say "created $id ($(jq -r .provider_id <<<"$out"))"
 
@@ -100,10 +100,14 @@ out="$(cel sandbox exec "$id" --timeout 600 -- sh -c "$job")" || die "the job fa
 say "job ran"
 
 # --- 1b. the network: the proxy, and package managers ---------------------
-url="$(jq -r .model_base_url <<<"$created")"
-[ -n "$url" ] && [ "$url" != null ] || die "create named no model_base_url"
-code="$(cel sandbox exec "$id" -- sh -c 'curl -s -o /dev/null -m 20 -w "%{http_code}" -X POST "$1/v1/messages"' sh "$url" | jq -r .stdout)" || true
-[ "$code" = 401 ] || die "the proxy's public path did not answer 401 from inside (got '$code')"
+for i in $(seq 1 60); do
+  [ "$(cel sandbox status "$id" | jq -r '.model_link.state // empty')" = up ] && break
+  sleep 1
+done
+[ "$(cel sandbox status "$id" | jq -r '.model_link.state // empty')" = up ] \
+  || die "the model link did not come up: $(cel sandbox status "$id" | jq -c .model_link)"
+code="$(cel sandbox exec "$id" -- sh -c '. /cel/state/model.env && curl -s -o /dev/null -m 20 -w "%{http_code}" -X POST "$ANTHROPIC_BASE_URL/v1/messages"' | jq -r .stdout)" || true
+[ "$code" = 401 ] || die "the proxy did not answer 401 through the model link (got '$code')"
 # Egress is open (docs/sandboxes.md "Network"): package managers and git work.
 for check in 'npm|npm view left-pad version' 'pip|pip download --no-deps six -d /tmp/x' \
   'git|git ls-remote https://github.com/git/git HEAD'; do

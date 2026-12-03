@@ -1,0 +1,250 @@
+# shellcheck shell=bash
+# THE MODEL LINK, END TO END (docs/sandboxes.md "Model access"): an agent's
+# model requests made inside a sandbox, to its own 127.0.0.1:8318, reach the
+# host's model proxy through the lifecycle unit's link - `ssh -T` through
+# Daytona's gateway running `cel relay` - with every byte unchanged.
+#
+# Daytona is tests/lib/fake_daytona.py on loopback. ssh is a stand-in that
+# checks it was asked for no terminal and the relay alone, finds the
+# sandbox by the token it was given (as the gateway does), and runs the real
+# `cel relay` in that sandbox's folder, listening on a free port. The model
+# proxy is a stand-in that records what reaches it and answers, streaming
+# one answer as server-sent events spaced out in time. The lifecycle unit
+# and cel-agent are this checkout's.
+source "$CEL_ROOT/lib/common.sh"
+source "$CEL_ROOT/tests/lib/rt-fixture.sh"
+
+_cel() { "$CEL_ROOT/bin/cel" "$@"; }
+_free_port() { python3 -c 'import socket; s=socket.socket(); s.bind(("127.0.0.1",0)); print(s.getsockname()[1])'; }
+_wait() { # <seconds> <command...> - until the command succeeds
+  local n="$1" i; shift
+  for i in $(seq 1 $((n * 10))); do "$@" && return 0; sleep 0.1; done
+  return 1
+}
+_link_state() { [ "$(_cel sandbox status "$1" | jq -r '.model_link.state // empty')" = "$2" ]; }
+_listening() { python3 -c 'import socket,sys; socket.create_connection(("127.0.0.1",int(sys.argv[1])),1)' "$1" 2>/dev/null; }
+
+_mr() { # -> T, SB, D, RPORT, PPORT; fake Daytona, stand-in ssh and proxy, the lifecycle unit
+  rt_fixture_install || return 1
+  T="$(mktemp -d)"; SB="$XDG_DATA_HOME/cel/sandbox"; D="$T/daytona"
+  mkdir -p "$D"
+  export DOCKER_HOST="unix://$T/no-docker.sock" CEL_INBOX_DIR="$T/inbox"
+  export FAKE_DAYTONA_KEY="dtn_test_key_$RANDOM$RANDOM" DAYTONA_API_KEY=""
+  unset CEL_SANDBOX_FAKE_DIR CEL_SANDBOX_FAKE_FAIL CEL_SANDBOX_NOW CEL_SANDBOX_DEADLINE_SECS CEL_SANDBOX_DAYTONA_RETRIES
+  python3 "$CEL_ROOT/tests/lib/fake_daytona.py" "$D" 2>"$T/fake.err" &
+  _MR_PIDS="$!"
+  _wait 10 test -s "$D/port" || { echo "the fake Daytona did not start"; cat "$T/fake.err"; return 1; }
+  export DAYTONA_API_URL="http://127.0.0.1:$(cat "$D/port")"
+  mkdir -p "$SB/keys" && chmod 700 "$SB/keys"
+  ( umask 077; printf '# provider keys\nDAYTONA_API_KEY=%s\n' "$FAKE_DAYTONA_KEY" >"$SB/keys/lifecycle.env" )
+  RPORT="$(_free_port)"
+  # The stand-in ssh: no terminal, no forwarding, the relay alone; then
+  # `cel relay` in the sandbox the token names.
+  cat >"$T/ssh" <<EOF
+#!/bin/bash
+printf '%s\n' "\$@" >>"$T/ssh.argv"
+dest="" tty=""
+for a in "\$@"; do
+  case "\$a" in -t|-T) tty="\$a" ;; -L|-R|-D|-A) exit 97 ;; *@127.0.0.1) dest="\$a" ;; esac
+done
+[ "\$tty" = -T ] || exit 98
+[ "\${!#}" = "cd '/cel' && exec './bin/cel' 'relay'" ] || exit 99
+sid="\$(jq -r --arg t "\${dest%@*}" 'select(.token == \$t) | .sandbox' "$D/access-tokens.log" | tail -1)"
+if [ -e "$T/flood-all" ] || [ -e "$T/flood-\$sid" ]; then exec python3 "$T/flood.py"; fi
+cd "$D/sb/\$sid/root/cel" || exit 96
+echo \$\$ >"$T/relay.pid"
+CEL_ROOT="$D/sb/\$sid/root/cel" CEL_RELAY_LISTEN=127.0.0.1:$RPORT exec ./bin/cel relay
+EOF
+  chmod +x "$T/ssh"
+  # A hostile sandbox side: hello, then streams opened and reset, forever.
+  cat >"$T/flood.py" <<'PY'
+import struct, sys
+o = sys.stdout.buffer
+o.write(b"CELMUX1\n")
+i = 1
+while True:
+    o.write(struct.pack(">IBI", i, 1, 0) + struct.pack(">IBI", i, 4, 0))
+    i += 1
+    if i % 512 == 0:
+        o.flush()
+PY
+  # The stand-in proxy: each request recorded whole; a streamed answer sent
+  # as four events 0.6 s apart.
+  python3 - "$T/pport" "$T/seen.jsonl" <<'PY' 2>"$T/stub.err" &
+import http.server, json, sys, time
+port_file, seen = sys.argv[1], sys.argv[2]
+class H(http.server.BaseHTTPRequestHandler):
+    protocol_version = "HTTP/1.1"
+    def do_POST(self):
+        body = self.rfile.read(int(self.headers.get("content-length", 0)))
+        with open(seen, "a") as f:
+            f.write(json.dumps({"path": self.path, "authorization": self.headers.get("authorization"),
+                                "x_api_key": self.headers.get("x-api-key"), "body": body.decode()}) + "\n")
+        req = json.loads(body)
+        if req.get("stream"):
+            self.send_response(200)
+            self.send_header("content-type", "text/event-stream")
+            self.send_header("transfer-encoding", "chunked")
+            self.end_headers()
+            for i in range(4):
+                ev = ("event: content_block_delta\ndata: " + json.dumps({"i": i}) + "\n\n").encode()
+                self.wfile.write(b"%x\r\n%s\r\n" % (len(ev), ev)); self.wfile.flush()
+                time.sleep(0.6)
+            self.wfile.write(b"0\r\n\r\n"); self.wfile.flush()
+            return
+        b = json.dumps({"id": "chatcmpl-1", "choices": [{"message": {"role": "assistant", "content": "hi"}}],
+                        "usage": {"prompt_tokens": 3, "completion_tokens": 1}}).encode()
+        self.send_response(200); self.send_header("content-type", "application/json")
+        self.send_header("content-length", str(len(b))); self.end_headers(); self.wfile.write(b)
+    def log_message(self, *a): pass
+s = http.server.ThreadingHTTPServer(("127.0.0.1", 0), H)
+open(port_file, "w").write(str(s.server_address[1]))
+s.serve_forever()
+PY
+  _MR_PIDS="$_MR_PIDS $!"
+  _wait 10 test -s "$T/pport" || { echo "the proxy stand-in did not start"; cat "$T/stub.err"; return 1; }
+  PPORT="$(cat "$T/pport")"
+  CEL_SANDBOX_SSH="$T/ssh" CEL_SANDBOX_PROXY_ADDR="127.0.0.1:$PPORT" CEL_SANDBOX_RELAY_SECS=0.2 CEL_SANDBOX_REAP_SECS=3600 \
+    "$XDG_DATA_HOME/cel/bin/current/cel" sandbox-lifecycle 2>"$T/life.log" &
+  _MR_PIDS="$_MR_PIDS $!"
+}
+_mr_down() {
+  local p
+  # shellcheck disable=SC2086 # one pid per word
+  for p in $_MR_PIDS; do kill "$p" 2>/dev/null || true; done
+  [ ! -s "$T/relay.pid" ] || kill "$(cat "$T/relay.pid")" 2>/dev/null || true
+  rm -rf "$T"
+}
+
+# Both API shapes, sent inside the sandbox to its 127.0.0.1:$RPORT: the
+# OpenAI one whole, the Anthropic one streamed (each event's arrival time
+# kept). Prints one JSON object.
+_ask() { # <token>
+  python3 - "$RPORT" "$1" <<'PY'
+import http.client, json, sys, time
+port, tok = int(sys.argv[1]), sys.argv[2]
+out = {}
+c = http.client.HTTPConnection("127.0.0.1", port, timeout=20)
+c.request("POST", "/v1/chat/completions", json.dumps({"model": "m1", "messages": [{"role": "user", "content": "hé"}]}),
+          {"Authorization": "Bearer " + tok, "content-type": "application/json"})
+r = c.getresponse()
+out["openai"] = {"status": r.status, "body": json.loads(r.read())}
+c.close()
+c = http.client.HTTPConnection("127.0.0.1", port, timeout=20)
+c.request("POST", "/v1/messages", json.dumps({"model": "m1", "max_tokens": 5, "stream": True, "messages": []}),
+          {"x-api-key": tok, "anthropic-version": "2023-06-01", "content-type": "application/json"})
+r = c.getresponse()
+events, at = [], []
+while True:
+    line = r.readline()
+    if not line:
+        break
+    if line.startswith(b"data: "):
+        events.append(json.loads(line[6:]))
+        at.append(time.monotonic())
+out["anthropic"] = {"status": r.status, "type": r.getheader("content-type"), "events": events,
+                    "spread": at[-1] - at[0] if at else 0}
+print(json.dumps(out))
+PY
+}
+
+test_model_link_carries_both_apis_unchanged_and_streams_unbuffered() {
+  _mr || { echo "setup failed"; _mr_down; return 1; }
+  local out id tok got
+  out="$(_cel sandbox create --provider daytona --owner alice --purpose job --models m1 --max-requests 9 --max-tokens 9000 2>"$T/err")" \
+    || { echo "create failed: $(cat "$T/err")"; _mr_down; return 1; }
+  id="$(jq -r .id <<<"$out")"; tok="$(jq -r .token <<<"$out")"
+  _wait 20 _link_state "$id" up || { echo "the link never came up:"; tail -5 "$T/life.log"; _mr_down; return 1; }
+  _wait 10 _listening "$RPORT" || { echo "cel relay is not listening"; _mr_down; return 1; }
+  # A job sandbox gets cel-agent from the link itself, sha256-checked.
+  assert_eq "$(sha256sum <"$D/sb/$(jq -r .provider_id <<<"$out")/root/cel/bin/cel")" \
+    "$(sha256sum <"$XDG_DATA_HOME/cel/bin/current/cel-agent")" || { _mr_down; return 1; }
+  got="$(_ask "$tok")" || { echo "the requests failed"; tail -5 "$T/life.log"; _mr_down; return 1; }
+  # The answers came back whole.
+  jq -e '.openai.status == 200 and .openai.body.choices[0].message.content == "hi"
+      and .anthropic.status == 200 and .anthropic.type == "text/event-stream"
+      and ([.anthropic.events[].i] == [0,1,2,3])' <<<"$got" >/dev/null \
+    || { echo "the answers: $got"; _mr_down; return 1; }
+  # Event by event: 1.8 s between the first and the last sent, so a relay
+  # that held them for a fuller buffer would bring them together.
+  jq -e '.anthropic.spread > 1.2' <<<"$got" >/dev/null || { echo "the stream came buffered: $got"; _mr_down; return 1; }
+  # The proxy saw each request as it was sent: the sandbox's own token in
+  # its own header, the body byte for byte.
+  assert_eq "$(jq -s length "$T/seen.jsonl")" 2 || { _mr_down; return 1; }
+  jq -se --arg t "$tok" '.[0].path == "/v1/chat/completions" and .[0].authorization == ("Bearer " + $t)
+      and .[0].body == "{\"model\": \"m1\", \"messages\": [{\"role\": \"user\", \"content\": \"h\\u00e9\"}]}"
+      and .[1].path == "/v1/messages" and .[1].x_api_key == $t and .[1].authorization == null
+      and .[1].body == "{\"model\": \"m1\", \"max_tokens\": 5, \"stream\": true, \"messages\": []}"' "$T/seen.jsonl" >/dev/null \
+    || { echo "the proxy saw:"; cat "$T/seen.jsonl"; _mr_down; return 1; }
+  # The link's ssh keeps its own liveness check.
+  grep -qx 'ServerAliveInterval=15' "$T/ssh.argv" && grep -qx 'ServerAliveCountMax=3' "$T/ssh.argv" \
+    || { echo "the link's ssh has no ServerAlive options"; _mr_down; return 1; }
+  # Its state, for the owner (written at most once a second): one link,
+  # three streams (the readiness probe above and the two requests).
+  _wait 5 bash -c '"$1" sandbox status "$2" | jq -e ".model_link.streams == 3" >/dev/null' _ "$CEL_ROOT/bin/cel" "$id" || true
+  _cel sandbox status "$id" | jq -e '.model_link.state == "up" and .model_link.opened == 1 and .model_link.streams == 3' >/dev/null \
+    || { echo "status: $(_cel sandbox status "$id" | jq -c .model_link)"; _mr_down; return 1; }
+  # One token minted, for one minute, and the token is in no output or log.
+  assert_eq "$(jq -r .expiresInMinutes "$D/access-tokens.log")" 1 || { _mr_down; return 1; }
+  ! grep -qF "$(jq -r .token "$D/access-tokens.log")" "$T/life.log" || { echo "the ssh token reached the log"; _mr_down; return 1; }
+  _mr_down
+}
+
+test_model_link_comes_back_after_a_drop_and_ends_with_the_sandbox() {
+  _mr || { echo "setup failed"; _mr_down; return 1; }
+  local out id tok rpid got
+  out="$(_cel sandbox create --provider daytona --owner alice --purpose job --models m1 --max-requests 9 --max-tokens 9000 2>"$T/err")" \
+    || { echo "create failed: $(cat "$T/err")"; _mr_down; return 1; }
+  id="$(jq -r .id <<<"$out")"; tok="$(jq -r .token <<<"$out")"
+  _wait 20 _link_state "$id" up || { echo "the link never came up:"; tail -5 "$T/life.log"; _mr_down; return 1; }
+  _wait 10 _listening "$RPORT" || { echo "cel relay is not listening"; tail -5 "$T/life.log"; _mr_down; return 1; }
+  # The session dies (as when the gateway drops it): in-flight requests
+  # fail, nothing is replayed, and a new session with a new token follows.
+  rpid="$(cat "$T/relay.pid")"
+  kill "$rpid"
+  _wait 10 _link_state "$id" down || { echo "the drop was not seen"; _mr_down; return 1; }
+  _cel sandbox status "$id" | jq -e '.model_link.error | length > 0' >/dev/null \
+    || { echo "no reason for the drop: $(_cel sandbox status "$id" | jq -c .model_link)"; _mr_down; return 1; }
+  _wait 20 _link_state "$id" up || { echo "the link did not come back:"; tail -5 "$T/life.log"; _mr_down; return 1; }
+  _wait 10 _listening "$RPORT" || { echo "the new cel relay is not listening"; tail -5 "$T/life.log"; _mr_down; return 1; }
+  [ "$(cat "$T/relay.pid")" != "$rpid" ] || { echo "the same relay?"; _mr_down; return 1; }
+  assert_eq "$(jq -r .token "$D/access-tokens.log" | sort -u | grep -c .)" 2 || { echo "no fresh token for the new session"; _mr_down; return 1; }
+  got="$(_ask "$tok")" || { echo "the requests failed after the drop"; tail -5 "$T/life.log"; _mr_down; return 1; }
+  jq -e '.openai.status == 200 and .anthropic.status == 200' <<<"$got" >/dev/null || { echo "after the drop: $got"; _mr_down; return 1; }
+  # The sandbox goes: so does its link, its relay and its state.
+  _cel sandbox destroy "$id" >/dev/null 2>"$T/err" || { echo "destroy failed: $(cat "$T/err")"; _mr_down; return 1; }
+  _wait 10 bash -c '! kill -0 "$1" 2>/dev/null' _ "$(cat "$T/relay.pid")" || { echo "the relay outlived its sandbox"; _mr_down; return 1; }
+  _wait 10 bash -c '[ ! -e "$1" ]' _ "$SB/link/$id.json" || { echo "the link state outlived its sandbox"; _mr_down; return 1; }
+  ! _listening "$RPORT" || { echo "something still listens for the sandbox"; _mr_down; return 1; }
+  _mr_down
+}
+
+test_model_link_a_flooding_sandbox_costs_the_host_bounded_work() {
+  _mr || { echo "setup failed"; _mr_down; return 1; }
+  local out bad good bpid tok life fds rss got
+  life="${_MR_PIDS##* }"
+  # A sandbox whose side opens and resets streams as fast as it can: cut
+  # off by the mux's bound on streams waiting, or by the opens-a-second limit.
+  : >"$T/flood-all"
+  out="$(_cel sandbox create --provider daytona --owner alice --purpose job --models m1 --max-requests 9 --max-tokens 9000 2>"$T/err")" \
+    || { echo "create failed: $(cat "$T/err")"; _mr_down; return 1; }
+  bad="$(jq -r .id <<<"$out")"; bpid="$(jq -r .provider_id <<<"$out")"
+  _wait 20 bash -c '"$1" sandbox status "$2" | jq -e ".model_link.error // \"\" | test(\"streams in a second|faster than they were taken\")" >/dev/null' _ "$CEL_ROOT/bin/cel" "$bad" \
+    || { echo "the flood was not cut off: $(_cel sandbox status "$bad" | jq -c .model_link)"; tail -5 "$T/life.log"; _mr_down; return 1; }
+  # It keeps flooding, link after link; a well-behaved sandbox beside it.
+  : >"$T/flood-$bpid"; rm "$T/flood-all"
+  out="$(_cel sandbox create --provider daytona --owner alice --purpose job --models m1 --max-requests 9 --max-tokens 9000 2>"$T/err")" \
+    || { echo "create failed: $(cat "$T/err")"; _mr_down; return 1; }
+  good="$(jq -r .id <<<"$out")"; tok="$(jq -r .token <<<"$out")"
+  _wait 20 _link_state "$good" up || { echo "the good link never came up beside the flood"; tail -5 "$T/life.log"; _mr_down; return 1; }
+  _wait 10 _listening "$RPORT" || { echo "cel relay is not listening"; _mr_down; return 1; }
+  got="$(_ask "$tok")" || { echo "the good sandbox's requests failed"; _mr_down; return 1; }
+  jq -e '.openai.status == 200 and .anthropic.status == 200' <<<"$got" >/dev/null || { echo "beside the flood: $got"; _mr_down; return 1; }
+  # The lifecycle unit is alive, and its descriptors and memory are bounded.
+  kill -0 "$life" || { echo "the lifecycle unit died"; _mr_down; return 1; }
+  fds="$(ls "/proc/$life/fd" | wc -l)"
+  rss="$(awk '/^VmRSS/ {print $2}' "/proc/$life/status")"
+  [ "$fds" -lt 100 ] || { echo "the lifecycle unit holds $fds descriptors"; _mr_down; return 1; }
+  [ "$rss" -lt 204800 ] || { echo "the lifecycle unit uses ${rss} KiB"; _mr_down; return 1; }
+  _mr_down
+}

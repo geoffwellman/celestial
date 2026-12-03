@@ -145,42 +145,17 @@ test_sandbox_docker_agent_mail_terminal_the_proxy_and_an_open_network() {
     trap 'echo "failed at line $LINENO"' ERR
 
     # An agent sandbox with a capped model token: cel-agent goes in at create,
-    # and the proxy's socket folder is its only mount from the host.
+    # and nothing from the host is mounted.
     out="$("$CEL_ROOT/bin/cel" sandbox create --provider local-docker --owner alice --workspace demo --agent w1 \
       --models m1 --max-requests 5 --max-tokens 100000)"
-    id="$(jq -r .id <<<"$out")"; tok="$(jq -r .token <<<"$out")"; pid="$(jq -r .provider_id <<<"$out")"
+    id="$(jq -r .id <<<"$out")"; pid="$(jq -r .provider_id <<<"$out")"
     [ "$(jq -r .agent_sha256 <<<"$out")" = "$(sha256sum "$XDG_DATA_HOME/cel/bin/current/cel-agent" | cut -d' ' -f1)" ] \
       || { echo "cel-agent went in unchecked"; exit 1; }
-    assert_eq "$(docker inspect -f '{{.HostConfig.NetworkMode}} {{json .HostConfig.Binds}}' "$pid")" \
-      "bridge [\"$XDG_DATA_HOME/cel/sandbox/proxy:/cel/run:ro\"]"
+    assert_eq "$(docker inspect -f '{{.HostConfig.NetworkMode}} {{json .HostConfig.Binds}}' "$pid")" "bridge null"
 
-    # The lifecycle unit relays its mail both ways, stamping what it sends with its own name.
-    CEL_SANDBOX_RELAY_SECS=0.3 CEL_SANDBOX_REAP_SECS=3600 "$XDG_DATA_HOME/cel/bin/current/cel" sandbox-lifecycle 2>"$T/life.log" &
-    life=$!
-    CEL_INBOX_ME=boss "$CEL_ROOT/bin/cel" inbox send w1 'down via docker' --workspace demo >/dev/null 2>&1
-    seen=""
-    for i in $(seq 1 100); do
-      out="$("$CEL_ROOT/bin/cel" sandbox exec "$id" -- cel inbox read --all 2>/dev/null || true)"
-      case "$(jq -r .stdout <<<"$out" 2>/dev/null)" in *"down via docker"*) seen=1; break ;; esac
-      sleep 0.3
-    done
-    [ -n "$seen" ] || { echo "the mail never came down:"; tail -5 "$T/life.log"; exit 1; }
-    "$CEL_ROOT/bin/cel" sandbox exec "$id" -- cel inbox send boss 'up via docker' --from root --kind escalation >/dev/null
-    for i in $(seq 1 100); do
-      jq -e 'select(.message == "up via docker")' "$T/inbox/demo.jsonl" >/dev/null 2>&1 && break
-      sleep 0.3
-    done
-    assert_eq "$(jq -r 'select(.message == "up via docker") | .from' "$T/inbox/demo.jsonl")" w1
-    kill "$life"; life=""
-
-    # attach: a terminal in the sandbox on this one; its exit status is the program's.
-    rc=0; out="$("$CEL_ROOT/bin/cel" sandbox attach "$id" -- sh -c 'echo "attached $((6 * 7)) $(tty)"; exit 3' </dev/null)" || rc=$?
-    assert_eq "$rc" 1
-    assert_contains "$out" "attached 42 /dev/pts/"
-
-    # The capped token answered through the tunnel to the proxy's socket,
-    # and the network is Docker's default bridge: the outside is reachable,
-    # so package managers work (docs/sandboxes.md "Network").
+    # The proxy (a gateway stand-in behind it), then the lifecycle unit: it
+    # relays the sandbox's mail and holds its model link (docker exec -i of
+    # `cel relay`), joined to the proxy.
     python3 - "$T/gport" <<'PY' &
 import http.server, json, sys
 class H(http.server.BaseHTTPRequestHandler):
@@ -200,13 +175,43 @@ PY
       "$XDG_DATA_HOME/cel/bin/current/cel" sandbox-proxy 2>"$T/proxy.log" &
     proxy=$!
     for i in $(seq 1 50); do grep -q listening "$T/proxy.log" && break; sleep 0.1; done
+    CEL_SANDBOX_RELAY_SECS=0.3 CEL_SANDBOX_REAP_SECS=3600 CEL_SANDBOX_PROXY_ADDR="127.0.0.1:$pport" \
+      "$XDG_DATA_HOME/cel/bin/current/cel" sandbox-lifecycle 2>"$T/life.log" &
+    life=$!
+    CEL_INBOX_ME=boss "$CEL_ROOT/bin/cel" inbox send w1 'down via docker' --workspace demo >/dev/null 2>&1
+    seen=""
+    for i in $(seq 1 100); do
+      out="$("$CEL_ROOT/bin/cel" sandbox exec "$id" -- cel inbox read --all 2>/dev/null || true)"
+      case "$(jq -r .stdout <<<"$out" 2>/dev/null)" in *"down via docker"*) seen=1; break ;; esac
+      sleep 0.3
+    done
+    [ -n "$seen" ] || { echo "the mail never came down:"; tail -5 "$T/life.log"; exit 1; }
+    "$CEL_ROOT/bin/cel" sandbox exec "$id" -- cel inbox send boss 'up via docker' --from root --kind escalation >/dev/null
+    for i in $(seq 1 100); do
+      jq -e 'select(.message == "up via docker")' "$T/inbox/demo.jsonl" >/dev/null 2>&1 && break
+      sleep 0.3
+    done
+    assert_eq "$(jq -r 'select(.message == "up via docker") | .from' "$T/inbox/demo.jsonl")" w1
+    for i in $(seq 1 100); do
+      [ "$("$CEL_ROOT/bin/cel" sandbox status "$id" | jq -r '.model_link.state // empty')" = up ] && break
+      sleep 0.3
+    done
+    assert_eq "$("$CEL_ROOT/bin/cel" sandbox status "$id" | jq -r '.model_link.state // empty')" up \
+      || { tail -5 "$T/life.log"; exit 1; }
+
+    # attach: a terminal in the sandbox on this one; its exit status is the program's.
+    rc=0; out="$("$CEL_ROOT/bin/cel" sandbox attach "$id" -- sh -c 'echo "attached $((6 * 7)) $(tty)"; exit 3' </dev/null)" || rc=$?
+    assert_eq "$rc" 1
+    assert_contains "$out" "attached 42 /dev/pts/"
+
+    # The capped token answered through the model link to the proxy, and the
+    # network is Docker's default bridge: the outside is reachable, so package
+    # managers work (docs/sandboxes.md "Network").
     out="$("$CEL_ROOT/bin/cel" sandbox exec "$id" --timeout 60 -- sh -c '
-      socat TCP-LISTEN:8318,bind=127.0.0.1,fork,reuseaddr UNIX-CONNECT:/cel/run/proxy.sock </dev/null >/dev/null 2>&1 &
-      tun=$!; sleep 1
-      printf "proxy:%s\n" "$(curl -s -o /dev/null -w "%{http_code}" -H "Authorization: Bearer $1" \
-        -H content-type:application/json -d "{\"model\":\"m1\",\"max_tokens\":5}" http://127.0.0.1:8318/v1/messages)"
-      curl -s -m 10 -o /dev/null https://github.com/ && echo "reached github"
-      kill "$tun"' sh "$tok")"
+      . /cel/state/model.env
+      printf "proxy:%s\n" "$(curl -s -o /dev/null -w "%{http_code}" -H "Authorization: Bearer $ANTHROPIC_AUTH_TOKEN" \
+        -H content-type:application/json -d "{\"model\":\"m1\",\"max_tokens\":5}" "$ANTHROPIC_BASE_URL/v1/messages")"
+      curl -s -m 10 -o /dev/null https://github.com/ && echo "reached github"')"
     stdout="$(jq -r .stdout <<<"$out")"
     assert_contains "$stdout" "proxy:200"
     # Only where this host itself reaches the outside.

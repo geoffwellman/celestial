@@ -35,3 +35,4 @@ tools/herdr/snapshots/
 
 # A developer build of the Rust runtime without CARGO_TARGET_DIR (docs/runtime.md)
 /rust/target/
+/run/

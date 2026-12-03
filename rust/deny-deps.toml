@@ -10,6 +10,10 @@
 # network): cel-agent runs the host's own inbox code inside a sandbox, so
 # its output is the host's byte for byte. Being walked, cel-inbox can never
 # grow a dependency the fence would refuse.
+#
+# cel-mux and tokio are allowed for `cel-agent relay`, the sandbox's end of
+# the model link (docs/sandboxes.md "Model access"): cel-mux is the link's
+# protocol, shared with the host, and depends on tokio alone.
 [fence]
 crates = ["cel-watchdog", "cel-agent"]
-allowed = ["cel-format", "cel-proc", "cel-inbox", "serde_json"]
+allowed = ["cel-format", "cel-proc", "cel-inbox", "cel-mux", "serde_json", "tokio"]

@@ -19,7 +19,7 @@ use std::io::Write;
 use std::path::PathBuf;
 use std::time::Duration;
 
-use crate::provider::{check_path, Capabilities, ExecOut, Info, Provider, Spec};
+use crate::provider::{check_path, Capabilities, ExecOut, Info, Keep, Link, Provider, Spec};
 use crate::{bail, receipt, Result};
 
 pub struct Fake {
@@ -256,6 +256,30 @@ impl Provider for Fake {
         self.fail("attach")?;
         let st = self.command(pid, argv, workdir)?.status().await?;
         Ok(st.code().map(i64::from).unwrap_or(-1))
+    }
+
+    /// argv run on the host as `exec` runs it, its pipes the link.
+    async fn link(&self, pid: &str, argv: &[String], workdir: &str) -> Result<Link> {
+        self.log(&format!("link {pid} {}", argv.join(" ")));
+        self.fail("link")?;
+        let mut c = self
+            .command(pid, argv, workdir)?
+            .stdin(std::process::Stdio::piped())
+            .stdout(std::process::Stdio::piped())
+            .stderr(std::process::Stdio::piped())
+            .kill_on_drop(true)
+            .spawn()?;
+        let (Some(write), Some(read), Some(err)) =
+            (c.stdin.take(), c.stdout.take(), c.stderr.take())
+        else {
+            bail!("the link's pipes were not made");
+        };
+        Ok(Link {
+            read: Box::new(read),
+            write: Box::new(write),
+            err: Box::new(err),
+            keep: Keep::Child(c),
+        })
     }
 
     async fn put(&self, pid: &str, path: &str, data: &[u8], mode: u32) -> Result<()> {

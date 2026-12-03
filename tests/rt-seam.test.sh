@@ -123,13 +123,13 @@ _seam_meta() { # <extra dep name for cel-agent, or empty> -> metadata JSON
   jq -n --arg extra "$extra" '
     def pkg($n): {id: ("p+" + $n), name: $n};
     def dep($n): {pkg: ("p+" + $n), dep_kinds: [{kind: null}]};
-    { packages: ([pkg("cel-agent"), pkg("cel-watchdog"), pkg("cel-format"), pkg("cel-proc"), pkg("serde_json"), pkg("itoa"), pkg("tokio")]),
+    { packages: ([pkg("cel-agent"), pkg("cel-watchdog"), pkg("cel-format"), pkg("cel-proc"), pkg("serde_json"), pkg("itoa"), pkg("hyper")]),
       resolve: { nodes: [
-        {id: "p+cel-agent", deps: ([dep("cel-format")] + (if $extra == "tokio" then [dep("tokio")] else [] end))},
-        {id: "p+cel-watchdog", deps: [dep("cel-proc"), {pkg: "p+tokio", dep_kinds: [{kind: "dev"}]}]},
+        {id: "p+cel-agent", deps: ([dep("cel-format")] + (if $extra == "hyper" then [dep("hyper")] else [] end))},
+        {id: "p+cel-watchdog", deps: [dep("cel-proc"), {pkg: "p+hyper", dep_kinds: [{kind: "dev"}]}]},
         {id: "p+cel-format", deps: [dep("serde_json")]},
         {id: "p+serde_json", deps: (if $extra == "itoa" then [dep("itoa")] else [] end)},
-        {id: "p+cel-proc", deps: []}, {id: "p+itoa", deps: []}, {id: "p+tokio", deps: []} ] } }'
+        {id: "p+cel-proc", deps: []}, {id: "p+itoa", deps: []}, {id: "p+hyper", deps: []} ] } }'
 }
 
 test_rt_seam_dependency_fence() {
@@ -138,10 +138,10 @@ test_rt_seam_dependency_fence() {
   _seam_meta "" >"$T/ok.json"
   out="$(python3 "$CEL_ROOT/tools/rust/deny-deps.py" --metadata "$T/ok.json" 2>&1)" \
     || { echo "an in-fence graph (a dev-dependency aside) was refused: $out"; rm -rf "$T"; return 1; }
-  _seam_meta tokio >"$T/bad.json"
+  _seam_meta hyper >"$T/bad.json"
   rc=0; out="$(python3 "$CEL_ROOT/tools/rust/deny-deps.py" --metadata "$T/bad.json" 2>&1)" || rc=$?
   assert_eq "$rc" 1 || { rm -rf "$T"; return 1; }
-  assert_contains "$out" "cel-agent -> tokio" || { rm -rf "$T"; return 1; }
+  assert_contains "$out" "cel-agent -> hyper" || { rm -rf "$T"; return 1; }
   # serde_json's own dependencies do not count
   _seam_meta itoa >"$T/deep.json"
   out="$(python3 "$CEL_ROOT/tools/rust/deny-deps.py" --metadata "$T/deep.json" 2>&1)" \
