@@ -1,10 +1,10 @@
 # shellcheck shell=bash
 # THE AGENT IMAGE ON DAYTONA, FROM OUTSIDE (docs/sandboxes.md "The agent
-# image"): `cel sandbox image push --provider daytona` registers
-# docker/sandbox-base/Dockerfile with Daytona under a name carrying its
-# sha256, reuses one already registered, and remembers the name; an agent
-# sandbox boots it, a job does not. Daytona is tests/lib/fake_daytona.py on
-# loopback, answering with the documented example bodies in
+# image"): `cel sandbox image push --provider daytona` builds
+# docker/sandbox-base/Dockerfile into a Daytona snapshot named with its
+# sha256, reuses one already there, and remembers the name; an agent sandbox
+# boots it, a job does not. Daytona (daytona.io) is tests/lib/fake_daytona.py
+# on loopback, answering with the documented example bodies in
 # tests/fixtures/daytona/; nothing here reaches the real Daytona or spends
 # anything.
 source "$CEL_ROOT/lib/common.sh"
@@ -19,6 +19,7 @@ _di() { # -> T, SB, D (fake Daytona state), SUM (the Dockerfile's sha256); the f
   mkdir -p "$D"
   export DOCKER_HOST="unix://$T/no-docker.sock" CEL_INBOX_DIR="$T/inbox"
   export FAKE_DAYTONA_KEY="dtn_test_key_$RANDOM$RANDOM" DAYTONA_API_KEY=""
+  export CEL_SANDBOX_DAYTONA_EGRESS_PROBES="http://127.0.0.1:1/"
   unset CEL_SANDBOX_FAKE_DIR CEL_SANDBOX_FAKE_FAIL CEL_SANDBOX_NOW CEL_SANDBOX_DEADLINE_SECS CEL_SANDBOX_DAYTONA_RETRIES CEL_SANDBOX_DAYTONA_IMAGE
   python3 "$CEL_ROOT/tests/lib/fake_daytona.py" "$D" 2>"$T/fake.err" &
   _wait_file "$D/port" || { echo "the fake Daytona did not start"; cat "$T/fake.err"; return 1; }
@@ -30,7 +31,7 @@ _di() { # -> T, SB, D (fake Daytona state), SUM (the Dockerfile's sha256); the f
 _calls() { # <jq select> -> how many requests matched
   jq -c "select($1)" "$D/requests.log" 2>/dev/null | grep -c . || true
 }
-_builds() { _calls '.method == "POST" and .path == "/images"'; }
+_builds() { _calls '.method == "POST" and .path == "/snapshots"'; }
 _no_key_anywhere() {
   if grep -rqF "$FAKE_DAYTONA_KEY" "$T/out" "$T/err" "$SB/daytona-agent-image.json" 2>/dev/null; then
     echo "the Daytona key leaked"; return 1
@@ -42,28 +43,30 @@ test_daytona_image_push_registers_once_and_reuses_it() {
   _di || return 1
   local id
   _cel sandbox image push --provider daytona >"$T/out" 2>"$T/err" || { echo "push failed: $(cat "$T/err")"; return 1; }
-  # One JSON object: the name carries the Dockerfile's sha256; built and ready.
+  # One JSON object: the name carries the Dockerfile's sha256; built and active.
   jq -e --arg n "cel-agent-$SUM" --arg s "$SUM" \
-    '.name == $n and .sha256 == $s and .reused == false and .status == "ready" and (.id | type == "string" and length > 0)' "$T/out" >/dev/null \
+    '.name == $n and .sha256 == $s and .reused == false and .status == "active" and (.id | type == "string" and length > 0)' "$T/out" >/dev/null \
     || { echo "push printed:"; cat "$T/out"; return 1; }
   assert_eq "$(grep -c . "$T/out")" 1 || return 1
   id="$(jq -r .id "$T/out")"
-  # The build request: the Dockerfile itself, under that name; nothing uploaded
-  # beside it, no registry named.
+  # The build request: the Dockerfile itself, under that name, a container
+  # snapshot of the configured size; no build context uploaded, no registry
+  # named.
   assert_eq "$(_builds)" 1 || return 1
   jq -e --arg n "cel-agent-$SUM" --rawfile df "$CEL_ROOT/docker/sandbox-base/Dockerfile" \
-    '.name == $n and .dockerfile == $df and (keys - ["name", "dockerfile"] == [])' "$D/image-$id.json" >/dev/null \
-    || { echo "build body wrong:"; cat "$D/image-$id.json"; return 1; }
-  assert_eq "$(_calls '.path | test("^/(build-contexts|registries)")')" 0 || return 1
-  # It waited for ready through Daytona's own long poll.
-  [ "$(_calls '.method == "GET" and (.path | test("^/images/[^/?]+\\?wait=ready"))')" -ge 1 ] || { echo "push did not wait for ready"; return 1; }
+    '.name == $n and .buildInfo == {"dockerfileContent": $df, "contextHashes": []} and .sandboxClass == "container"
+     and .cpu == 2 and .memory == 4 and (keys - ["name", "buildInfo", "sandboxClass", "cpu", "memory"] == [])' "$D/snapshot-$id.json" >/dev/null \
+    || { echo "build body wrong:"; cat "$D/snapshot-$id.json"; return 1; }
+  assert_eq "$(_calls '.path | test("^/(object-storage|docker-registry)")')" 0 || return 1
+  # It waited for active by reading the snapshot again.
+  [ "$(_calls '.method == "GET" and (.path | test("^/snapshots/[^/?]+$"))')" -ge 2 ] || { echo "push did not wait for active"; return 1; }
   # The name is remembered for agent creates.
   jq -e --arg n "cel-agent-$SUM" --arg i "$id" --arg s "$SUM" '.name == $n and .id == $i and .sha256 == $s' \
     "$SB/daytona-agent-image.json" >/dev/null || { echo "state file wrong:"; cat "$SB/daytona-agent-image.json"; return 1; }
   # Again with the same Dockerfile: found by name, reused - no second build.
   : >"$D/requests.log"
   _cel sandbox image push --provider daytona >"$T/out" 2>"$T/err" || { echo "second push failed: $(cat "$T/err")"; return 1; }
-  jq -e --arg i "$id" '.reused == true and .id == $i and .status == "ready"' "$T/out" >/dev/null || { echo "second push printed:"; cat "$T/out"; return 1; }
+  jq -e --arg i "$id" '.reused == true and .id == $i and .status == "active"' "$T/out" >/dev/null || { echo "second push printed:"; cat "$T/out"; return 1; }
   assert_eq "$(_builds)" 0 || { echo "the second push built again"; return 1; }
   assert_eq "$(_calls '.method != "GET"')" 0 || { echo "the second push changed something on Daytona"; return 1; }
   assert_eq "$(_calls '.auth == false')" 0 || { echo "a request went without the key"; return 1; }
@@ -99,11 +102,11 @@ test_daytona_image_agent_creates_boot_it_and_jobs_do_not() {
   name="$(jq -r .name "$T/out")"
   _cel sandbox create --provider daytona --owner alice --purpose agent >"$T/out" 2>"$T/err" || { echo "agent create failed: $(cat "$T/err")"; return 1; }
   pid="$(jq -r .provider_id "$T/out")"
-  assert_eq "$(jq -r .image "$D/create-$pid.json")" "$name" || { echo "the agent sandbox did not boot the registered image"; return 1; }
-  # A job keeps the platform's default image.
+  assert_eq "$(jq -r .snapshot "$D/create-$pid.json")" "$name" || { echo "the agent sandbox did not boot the registered snapshot"; return 1; }
+  # A job keeps the platform's default snapshot.
   _cel sandbox create --provider daytona --owner alice --purpose job >"$T/out" 2>"$T/err" || { echo "job create failed: $(cat "$T/err")"; return 1; }
   pid="$(jq -r .provider_id "$T/out")"
-  assert_eq "$(jq -r 'has("image")' "$D/create-$pid.json")" false || { echo "a job create named an image"; return 1; }
+  assert_eq "$(jq -r 'has("snapshot")' "$D/create-$pid.json")" false || { echo "a job create named a snapshot"; return 1; }
   rm -rf "$T"
 }
 
@@ -113,21 +116,21 @@ test_daytona_image_order_is_flag_then_env_then_pushed() {
   _cel sandbox image push --provider daytona >"$T/out" 2>"$T/err" || { echo "push failed: $(cat "$T/err")"; return 1; }
   name="$(jq -r .name "$T/out")"
   [ -n "$name" ] && [ "$name" != null ] || { echo "push named no image"; return 1; }
-  # CEL_SANDBOX_DAYTONA_IMAGE beats the pushed image (the state file).
+  # CEL_SANDBOX_DAYTONA_IMAGE beats the pushed snapshot (the state file).
   out="$(CEL_SANDBOX_DAYTONA_IMAGE=from-env "$CEL_ROOT/bin/cel" sandbox create --provider daytona --owner alice --purpose agent 2>&1)" \
     || { echo "create with CEL_SANDBOX_DAYTONA_IMAGE failed: $out"; return 1; }
-  assert_eq "$(jq -r .image "$D/create-$(jq -r .provider_id <<<"$out").json")" from-env || return 1
+  assert_eq "$(jq -r .snapshot "$D/create-$(jq -r .provider_id <<<"$out").json")" from-env || return 1
   # --image beats CEL_SANDBOX_DAYTONA_IMAGE.
   out="$(CEL_SANDBOX_DAYTONA_IMAGE=from-env "$CEL_ROOT/bin/cel" sandbox create --provider daytona --owner alice --purpose agent --image my-own 2>&1)" \
     || { echo "create with --image and CEL_SANDBOX_DAYTONA_IMAGE failed: $out"; return 1; }
-  assert_eq "$(jq -r .image "$D/create-$(jq -r .provider_id <<<"$out").json")" my-own || return 1
-  # --image beats the pushed image.
+  assert_eq "$(jq -r .snapshot "$D/create-$(jq -r .provider_id <<<"$out").json")" my-own || return 1
+  # --image beats the pushed snapshot.
   out="$(_cel sandbox create --provider daytona --owner alice --purpose agent --image my-own 2>&1)" || { echo "create --image failed: $out"; return 1; }
-  assert_eq "$(jq -r .image "$D/create-$(jq -r .provider_id <<<"$out").json")" my-own || return 1
+  assert_eq "$(jq -r .snapshot "$D/create-$(jq -r .provider_id <<<"$out").json")" my-own || return 1
   # A job names whatever env names, as before.
   out="$(CEL_SANDBOX_DAYTONA_IMAGE=from-env "$CEL_ROOT/bin/cel" sandbox create --provider daytona --owner alice --purpose job 2>&1)" \
     || { echo "job create with CEL_SANDBOX_DAYTONA_IMAGE failed: $out"; return 1; }
-  assert_eq "$(jq -r .image "$D/create-$(jq -r .provider_id <<<"$out").json")" from-env || return 1
+  assert_eq "$(jq -r .snapshot "$D/create-$(jq -r .provider_id <<<"$out").json")" from-env || return 1
   rm -rf "$T"
 }
 
@@ -136,9 +139,9 @@ test_daytona_image_agent_create_with_nothing_registered_is_refused() {
   local rc=0 out
   out="$(_cel sandbox create --provider daytona --owner alice --purpose agent 2>&1)" || rc=$?
   assert_eq "$rc" 1 || return 1
-  assert_contains "$out" "no agent image is registered with Daytona" || return 1
+  assert_contains "$out" "no agent snapshot is registered with Daytona" || return 1
   assert_contains "$out" "cel sandbox image push --provider daytona" || return 1
-  assert_eq "$(_calls '.method == "POST" and .path == "/sandboxes"')" 0 || { echo "a sandbox was made anyway"; return 1; }
+  assert_eq "$(_calls '.method == "POST" and .path == "/sandbox"')" 0 || { echo "a sandbox was made anyway"; return 1; }
   [ -z "$(ls "$SB/receipts"/*.json 2>/dev/null)" ] || { echo "a refused create left a receipt"; return 1; }
   # A job needs no agent image.
   _cel sandbox create --provider daytona --owner alice --purpose job >/dev/null 2>"$T/err" || { echo "job create failed: $(cat "$T/err")"; return 1; }
@@ -152,9 +155,9 @@ test_daytona_image_build_failure_is_reported_clearly() {
   out="$(_cel sandbox image push --provider daytona 2>&1)" || rc=$?
   assert_eq "$rc" 1 || return 1
   assert_contains "$out" "cel-agent-$SUM failed to build: npm ERR! 404 Not Found" || return 1
-  assert_contains "$out" "daytona image logs cel-agent-$SUM" || return 1
+  assert_contains "$out" "daytona-v0 snapshot delete cel-agent-$SUM" || return 1
   [ ! -e "$SB/daytona-agent-image.json" ] || { echo "a failed push was remembered"; return 1; }
-  # Pushed again: the failed image is reported, not built again.
+  # Pushed again: the failed snapshot is reported, not built again.
   rm "$D/build-fail"
   rc=0; out="$(_cel sandbox image push --provider daytona 2>&1)" || rc=$?
   assert_eq "$rc" 1 || return 1
@@ -189,8 +192,8 @@ LABEL status=$st
     name="cel-agent-$(sha256sum "$T/root/docker/sandbox-base/Dockerfile" | cut -d' ' -f1)"
     assert_eq "$RC" 1 || { echo "status $st was not refused: $(cat "$T/out")"; return 1; }
     [ $(( t1 - t0 )) -le 8 ] || { echo "status $st was waited on for $(( t1 - t0 ))s"; return 1; }
-    assert_contains "$(cat "$T/out")" "daytona image $name is $st" || return 1
-    assert_contains "$(cat "$T/out")" "daytona image delete $name" || return 1
+    assert_contains "$(cat "$T/out")" "daytona snapshot $name is $st" || return 1
+    assert_contains "$(cat "$T/out")" "daytona-v0 snapshot delete $name" || return 1
     assert_contains "$(cat "$T/out")" "push again" || return 1
     [ ! -e "$SB/daytona-agent-image.json" ] || { echo "status $st was remembered"; return 1; }
     # Found that way on a later push: refused at once too, nothing built.
@@ -236,13 +239,13 @@ COPY --from=busybox:1 /bin/busybox /bin/busybox
   rm -rf "$T"
 }
 
-test_daytona_image_a_key_without_image_permissions_is_named() {
+test_daytona_image_a_key_without_snapshot_permission_is_named() {
   _di || return 1
   local out rc=0
-  : >"$D/no-image-scope"
+  : >"$D/no-snapshot-scope"
   out="$(_cel sandbox image push --provider daytona 2>&1)" || rc=$?
   assert_eq "$rc" 1 || return 1
-  assert_contains "$out" "the Daytona API key lacks the image permissions (read:images and write:images)" || return 1
+  assert_contains "$out" "the Daytona API key lacks the snapshot permission (write:snapshots)" || return 1
   case "$out" in *403*) echo "a bare 403 reached the owner: $out"; return 1 ;; esac
   rm -rf "$T"
 }
@@ -251,7 +254,7 @@ test_daytona_image_push_retries_and_ends_at_its_timeout() {
   _di || return 1
   local rc=0 out t0 t1
   # Two 503s on the lookup, then an answer: retried within the budget.
-  printf '{"GET /images/": {"status": 503, "times": 2}}' >"$D/faults.json"
+  printf '{"GET /snapshots/": {"status": 503, "times": 2}}' >"$D/faults.json"
   _cel sandbox image push --provider daytona >"$T/out" 2>"$T/err" || { echo "push failed after two 503s: $(cat "$T/err")"; return 1; }
   assert_eq "$(_builds)" 1 || return 1
   rm -f "$D/faults.json"
@@ -271,7 +274,22 @@ test_daytona_image_push_retries_and_ends_at_its_timeout() {
   rm "$D/build-hang"
   CEL_ROOT="$T/root" "$XDG_DATA_HOME/cel/bin/current/cel" sandbox image push --provider daytona >"$T/out" 2>"$T/err" \
     || { echo "the push after the build finished failed: $(cat "$T/err")"; return 1; }
-  jq -e '.reused == true and .status == "ready"' "$T/out" >/dev/null || { echo "push printed:"; cat "$T/out"; return 1; }
+  jq -e '.reused == true and .status == "active"' "$T/out" >/dev/null || { echo "push printed:"; cat "$T/out"; return 1; }
   assert_eq "$(_builds)" 2 || { echo "an image in progress was built again"; return 1; }
+  rm -rf "$T"
+}
+
+test_daytona_image_an_inactive_snapshot_is_activated() {
+  _di || return 1
+  local name
+  # Daytona deactivates a snapshot unused for two weeks: a push finds it
+  # inactive, activates it and waits for it, building nothing.
+  printf 'inactive\n' >"$D/build-end"
+  _cel sandbox image push --provider daytona >"$T/out" 2>"$T/err" || { echo "push failed: $(cat "$T/err")"; return 1; }
+  name="$(jq -r .name "$T/out")"
+  assert_eq "$(_builds)" 1 || return 1
+  assert_eq "$(_calls '.method == "POST" and (.path | test("^/snapshots/[^/]+/activate$"))')" 1 || { echo "the inactive snapshot was not activated"; return 1; }
+  jq -e '.status == "active"' "$T/out" >/dev/null || { echo "push printed:"; cat "$T/out"; return 1; }
+  assert_eq "$(jq -r .name "$SB/daytona-agent-image.json")" "$name" || return 1
   rm -rf "$T"
 }

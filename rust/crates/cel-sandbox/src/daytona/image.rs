@@ -1,24 +1,27 @@
 //! THE AGENT IMAGE ON DAYTONA (docs/sandboxes.md "The agent image"):
-//! `cel sandbox image push --provider daytona` registers
-//! `docker/sandbox-base/Dockerfile` with Daytona, and an agent sandbox boots
-//! the image it registered.
+//! `cel sandbox image push --provider daytona` has daytona.io build
+//! `docker/sandbox-base/Dockerfile` into a snapshot, and an agent sandbox
+//! boots the snapshot it built.
 //!
-//! | step   | call |
-//! |--------|------|
-//! | lookup | `GET /images/{name}` (an image is found by its ID or its name) |
-//! | build  | `POST /images` with `name` and the inline `dockerfile` |
-//! | wait   | `GET /images/{id}?wait=ready&timeout_ms=…` while it is `pending` or `building` |
+//! | step     | call |
+//! |----------|------|
+//! | lookup   | `GET /snapshots/{name}` (a snapshot is found by its id or its name) |
+//! | build    | `POST /snapshots` with `name`, `buildInfo.dockerfileContent` (the Dockerfile's text, no `contextHashes`), `sandboxClass: container`, `cpu`, `memory` |
+//! | activate | `POST /snapshots/{id}/activate`, for one daytona.io deactivated |
+//! | wait     | `GET /snapshots/{id}` while it is `pending`, `building` or `pulling` |
 //!
 //! The Dockerfile copies no file from this host (its one `COPY` is from a
 //! build stage; [`host_copy`] refuses one that would), so its text is the
 //! whole build: no build context to upload, no registry and no registry
-//! credentials. The name is `cel-agent-` and the Dockerfile's sha256 (the
-//! label `cel update` puts on the local image), so an unchanged Dockerfile
-//! finds its image by name and nothing is uploaded or built again; Daytona
-//! also answers a repeat build under the same name with the existing image,
-//! so the build request is safe to retry. Only `ready` is used and only
-//! `pending` and `building` are waited on; `failed`, or any other status
-//! (Daytona's status list is open), is refused at once. The name registered
+//! credentials - the API key alone. The name is `cel-agent-` and the
+//! Dockerfile's sha256 (the label `cel update` puts on the local image), so
+//! an unchanged Dockerfile finds its snapshot by name and nothing is built
+//! again; a name is unique in the organization (a second create is 409, then
+//! read), so the build request is safe to retry. Only `active` is used, and
+//! only `pending`, `building` and `pulling` are waited on (`SnapshotState` in
+//! https://www.daytona.io/docs/openapi.json); `inactive` (daytona.io
+//! deactivates a snapshot unused for two weeks) is activated; `build_failed`,
+//! `error`, `removing` or any other state is refused at once. The name built
 //! last is kept in [`state_file`].
 
 use serde_json::{json, Value};
@@ -30,14 +33,12 @@ use super::{error_text, q, Body, Daytona, Retry, JSON_MAX};
 use crate::provider::deadline;
 use crate::{bail, paths, util, Error, Result};
 
-/// Every image `push` registers is named this, then the Dockerfile's sha256.
+/// Every snapshot `push` builds is named this, then the Dockerfile's sha256.
 pub const PREFIX: &str = "cel-agent-";
-/// Daytona's longest hold of one wait request.
-const WAIT_MS_MAX: u128 = 60_000;
-/// The statuses a build passes through on its way to `ready` (`ImageStatus`
-/// in https://www.daytona.com/docs/openapi.json: pending, building, ready,
-/// failed; an open enum).
-const IN_PROGRESS: &[&str] = &["pending", "building"];
+/// The states a build passes through on its way to `active`.
+const IN_PROGRESS: &[&str] = &["pending", "building", "pulling"];
+/// How often a build in progress is read again.
+const POLL: Duration = Duration::from_secs(2);
 
 /// The first instruction of a Dockerfile that would copy a file from this
 /// host into the image: any `ADD` (URLs too), or a `COPY` whose `--from=`
@@ -103,7 +104,7 @@ pub fn host_copy(text: &str) -> Option<String> {
     None
 }
 
-/// One image-API call; a key without the image permissions is said so.
+/// One snapshot-API call; a key without the permission is said so.
 async fn call(
     d: &Daytona,
     method: &str,
@@ -123,12 +124,12 @@ async fn call(
         )
         .await?;
     if st == 403 {
-        bail!("the Daytona API key lacks the image permissions (read:images and write:images): give the project API key both, beside its sandbox permissions, then push again");
+        bail!("the Daytona API key lacks the snapshot permission (write:snapshots): give the API key write:snapshots, beside its sandbox permissions, then push again");
     }
     Ok((st, out))
 }
 
-/// The image's JSON from a 2xx answer, else Daytona's reason.
+/// The snapshot's JSON from a 2xx answer, else Daytona's reason.
 fn answer(method: &str, path: &str, st: u16, b: &[u8]) -> Result<Value> {
     if !(200..300).contains(&st) {
         bail!("daytona {method} {path}: {}", error_text(st, b));
@@ -136,7 +137,7 @@ fn answer(method: &str, path: &str, st: u16, b: &[u8]) -> Result<Value> {
     Ok(serde_json::from_slice(b)?)
 }
 
-/// The image `push` registered last: its name, id and sha256.
+/// The snapshot `push` built last: its name, id and sha256.
 pub fn state_file() -> PathBuf {
     paths::root().join("daytona-agent-image.json")
 }
@@ -153,9 +154,9 @@ fn dockerfile() -> Result<String> {
     String::from_utf8(text).map_err(|_| Error(format!("{} is not UTF-8 text", p.display())))
 }
 
-/// The image an agent sandbox on Daytona boots when `--image` names none:
+/// The snapshot an agent sandbox on Daytona boots when `--image` names none:
 /// None when `CEL_SANDBOX_DAYTONA_IMAGE` is set (the adapter boots that),
-/// else the one `push` registered; refused when there is none.
+/// else the one `push` built; refused when there is none.
 pub fn agent_image() -> Result<Option<String>> {
     if std::env::var("CEL_SANDBOX_DAYTONA_IMAGE").is_ok_and(|v| !v.is_empty()) {
         return Ok(None);
@@ -164,7 +165,7 @@ pub fn agent_image() -> Result<Option<String>> {
     let text = match fs::read_to_string(&f) {
         Ok(t) => t,
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => bail!(
-            "no agent image is registered with Daytona: run `cel sandbox image push --provider daytona` (or name one with --image)"
+            "no agent snapshot is registered with Daytona: run `cel sandbox image push --provider daytona` (or name one with --image)"
         ),
         Err(e) => bail!("cannot read {}: {e}", f.display()),
     };
@@ -173,15 +174,24 @@ pub fn agent_image() -> Result<Option<String>> {
     match v["name"].as_str().filter(|n| !n.is_empty()) {
         Some(n) => Ok(Some(n.to_string())),
         None => bail!(
-            "{} names no image: run `cel sandbox image push --provider daytona`",
+            "{} names no snapshot: run `cel sandbox image push --provider daytona`",
             f.display()
         ),
     }
 }
 
-/// Registers the agent image, or finds it registered, and waits at most
-/// `wait` for it to be ready. One JSON object: name, id, sha256, reused,
-/// status.
+/// Reads snapshot `key` (an id or a name): None when there is none.
+async fn read(d: &Daytona, key: &str) -> Result<Option<Value>> {
+    let path = format!("/snapshots/{}", q(key));
+    let (st, b) = call(d, "GET", &path, None, Instant::now() + deadline()).await?;
+    if st == 404 {
+        return Ok(None);
+    }
+    Ok(Some(answer("GET", &format!("/snapshots/{key}"), st, &b)?))
+}
+
+/// Builds the agent snapshot, or finds it built, and waits at most `wait`
+/// for it to be active. One JSON object: name, id, sha256, reused, status.
 pub async fn push(wait: Duration) -> Result<Value> {
     let text = dockerfile()?;
     if let Some(i) = host_copy(&text) {
@@ -192,66 +202,87 @@ pub async fn push(wait: Duration) -> Result<Value> {
     let d = Daytona::open()?;
     let sha = util::sha256_hex(text.as_bytes());
     let name = format!("{PREFIX}{sha}");
-    let lookup = format!("/images/{}", q(&name));
-    let (st, b) = call(&d, "GET", &lookup, None, Instant::now() + deadline()).await?;
-    let (mut img, reused) = match st {
-        404 => {
-            let mut body = json!({ "name": name, "dockerfile": text });
+    let (mut snap, reused) = match read(&d, &name).await? {
+        Some(s) => (s, true),
+        None => {
+            let mut body = json!({
+                "name": name,
+                "buildInfo": { "dockerfileContent": text, "contextHashes": [] },
+                // Daytona builds a Dockerfile only for container sandboxes.
+                "sandboxClass": "container",
+                "cpu": d.vcpus,
+                "memory": d.memory_gib,
+            });
             if let Some(r) = &d.region {
                 // Where its sandboxes are made.
-                body["region_id"] = json!(r);
+                body["regionId"] = json!(r);
             }
             let (st, b) = call(
                 &d,
                 "POST",
-                "/images",
+                "/snapshots",
                 Some(&body),
                 Instant::now() + deadline(),
             )
             .await?;
-            (answer("POST", "/images", st, &b)?, false)
+            match st {
+                // Taken: by an earlier try of this push whose answer was lost.
+                409 => match read(&d, &name).await? {
+                    Some(s) => (s, true),
+                    None => bail!("daytona says snapshot {name} exists, then has none"),
+                },
+                _ => (answer("POST", "/snapshots", st, &b)?, false),
+            }
         }
-        _ => (answer("GET", &format!("/images/{name}"), st, &b)?, true),
     };
-    let Some(id) = img["id"]
+    let Some(id) = snap["id"]
         .as_str()
         .filter(|i| !i.is_empty())
         .map(String::from)
     else {
-        bail!("daytona named no id for image {name}");
+        bail!("daytona named no id for snapshot {name}");
     };
     let until = Instant::now() + wait;
+    let mut activated = false;
     loop {
-        let st = img["status"].as_str().unwrap_or_default().to_string();
-        let why = img["error"]
+        let st = snap["state"].as_str().unwrap_or_default().to_string();
+        let why = snap["errorReason"]
             .as_str()
             .map(str::trim)
             .filter(|e| !e.is_empty());
         match st.as_str() {
-            "ready" => break,
+            "active" => break,
             s if IN_PROGRESS.contains(&s) => {}
-            "failed" => bail!(
-                "daytona image {name} failed to build: {}. Its build log: `daytona image logs {name}`. Daytona keeps a failed image under its name: delete it (`daytona image delete {name}`), then push again",
+            "inactive" if !activated => {
+                activated = true;
+                let path = format!("/snapshots/{}/activate", q(&id));
+                let (code, b) =
+                    call(&d, "POST", &path, None, Instant::now() + deadline()).await?;
+                snap = answer("POST", "/snapshots/{id}/activate", code, &b)?;
+                continue;
+            }
+            "build_failed" => bail!(
+                "daytona snapshot {name} failed to build: {}. Its build log is in the Daytona dashboard (Snapshots). Daytona keeps a failed snapshot under its name: delete it (`daytona-v0 snapshot delete {name}`), then push again",
                 why.unwrap_or("no reason given")
             ),
             s => bail!(
-                "daytona image {name} is {}{}: not ready and not a status a build passes through (pending, building), so it is not waited on. Delete it (`daytona image delete {name}`), then push again",
-                if s.is_empty() { "without a status" } else { s },
+                "daytona snapshot {name} is {}{}: not active and not a state a build passes through (pending, building, pulling), so it is not waited on. Delete it (`daytona-v0 snapshot delete {name}`), then push again",
+                if s.is_empty() { "without a state" } else { s },
                 why.map(|e| format!(" ({e})")).unwrap_or_default()
             ),
         }
         let left = until.saturating_duration_since(Instant::now());
         if left.is_zero() {
             bail!(
-                "daytona image {name} is still {st} after {}s; Daytona goes on building it: push again to wait for it (it is not built twice)",
+                "daytona snapshot {name} is still {st} after {}s; Daytona goes on building it: push again to wait for it (it is not built twice)",
                 wait.as_secs()
             );
         }
-        let ms = left.as_millis().min(WAIT_MS_MAX);
-        let path = format!("/images/{}?wait=ready&timeout_ms={ms}", q(&id));
-        let until_call = Instant::now() + Duration::from_millis(ms as u64) + deadline();
-        let (code, b) = call(&d, "GET", &path, None, until_call).await?;
-        img = answer("GET", &format!("/images/{id}"), code, &b)?;
+        tokio::time::sleep(POLL.min(left)).await;
+        snap = match read(&d, &id).await? {
+            Some(s) => s,
+            None => bail!("daytona snapshot {name} is gone while it was being built: push again"),
+        };
     }
     remember(&name, &id, &sha)?;
     Ok(json!({
@@ -259,7 +290,7 @@ pub async fn push(wait: Duration) -> Result<Value> {
         "id": id,
         "sha256": sha,
         "reused": reused,
-        "status": "ready",
+        "status": "active",
     }))
 }
 
@@ -303,7 +334,7 @@ mod tests {
         host_copy(&fs::read_to_string(p).unwrap())
     }
 
-    /// The image Daytona builds is the Dockerfile's text alone: it must copy
+    /// The snapshot Daytona builds is the Dockerfile's text alone: it must copy
     /// nothing from this host.
     #[test]
     fn the_sandbox_dockerfile_copies_nothing_from_this_host() {

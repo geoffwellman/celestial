@@ -18,7 +18,7 @@ use std::path::PathBuf;
 use std::time::Duration;
 use tokio::net::UnixStream;
 
-use crate::provider::{check_path, deadline, Capabilities, ExecOut, Info, Provider, Spec};
+use crate::provider::{check_path, deadline, Capabilities, ExecOut, Info, Made, Provider, Spec};
 use crate::{bail, Error, Result};
 
 pub const DEFAULT_IMAGE: &str = "cel-sandbox-base:local";
@@ -388,7 +388,7 @@ impl Provider for LocalDocker {
         }
     }
 
-    async fn create(&self, spec: &Spec) -> Result<String> {
+    async fn create(&self, spec: &Spec) -> Result<Made> {
         let image = spec.image.clone().unwrap_or_else(|| self.image.clone());
         let mem: u64 = 4 << 30;
         let env: Vec<String> = spec.env.iter().map(|(k, v)| format!("{k}={v}")).collect();
@@ -454,7 +454,11 @@ impl Provider for LocalDocker {
                 .await;
             bail!("start: {e}");
         }
-        Ok(id)
+        Ok(Made {
+            provider_id: id,
+            egress_verified: None,
+            note: None,
+        })
     }
 
     async fn resolve(&self, cel_id: &str) -> Result<Option<Info>> {

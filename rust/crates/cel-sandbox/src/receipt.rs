@@ -133,6 +133,11 @@ pub struct Receipt {
     /// `collect` takes out of it.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub branch: Option<String>,
+    /// Whether the provider checked from inside that the sandbox's network
+    /// is locked down (daytona: its egress probe; docs/sandboxes.md
+    /// "Network"). None when the provider makes no such check.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub egress_verified: Option<bool>,
 }
 
 #[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq)]
@@ -323,6 +328,7 @@ pub(crate) mod tests {
             agent: None,
             session: None,
             branch: None,
+            egress_verified: None,
         }
     }
 

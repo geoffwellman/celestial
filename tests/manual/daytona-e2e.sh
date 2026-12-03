@@ -3,16 +3,20 @@
 # the gate (tests/run.sh runs tests/*.test.sh only). Run it on the box whose
 # lifecycle key file holds DAYTONA_API_KEY, only with the owner's go:
 #
-#   bash tests/manual/daytona-e2e.sh [--max-usd N] [--ttl MIN]
+#   bash tests/manual/daytona-e2e.sh [--max-usd N] [--ttl MIN] [--snapshot NAME]
 #
 # --max-usd (default 20, the owner's test budget) is enforced BEFORE anything
-# is made: the run's worst case - the sandbox's size at Daytona's list prices
-# for its whole --ttl (default 30 minutes), doubled for margin - must fit
-# under it; the spend is checked against it again before the sandbox goes.
+# is made: the run's worst case - the snapshot's size (one of daytona.io's
+# own, `--snapshot`, default daytona-small, read with the read-only
+# `cel sandbox provider-check`) at the published prices for its whole --ttl
+# (default 30 minutes), doubled for margin - must fit under it; the spend is
+# checked against it again before the sandbox goes.
 # It needs the model proxy published (sandbox.proxy_public_url; see
 # `cel sandbox expose print`). Then it:
 #   1. creates one sandbox (daytona, owner daytona-e2e, a job, a one-request
-#      model token so its network policy allows the proxy's host);
+#      model token so its firewall allows the proxy's host); the create
+#      itself checks from inside that registry.npmjs.org and pypi.org are
+#      out of reach, and the receipt says so (egress_verified);
 #   1b. checks from inside that the proxy's host answers (401 without a
 #      token) and that another host (example.com) cannot be reached;
 #   2. runs a job in it: a git bundle of a scratch repository goes in, is
@@ -24,12 +28,13 @@
 # Whatever fails, the sandbox is handed to the reaper on the way out.
 set -euo pipefail
 
-max_usd=20 ttl=30
+max_usd=20 ttl=30 snapshot=daytona-small
 while [ $# -gt 0 ]; do
   case "$1" in
     --max-usd) max_usd="$2"; shift 2 ;;
     --ttl) ttl="$2"; shift 2 ;;
-    -h|--help) sed -n '2,20p' "$0"; exit 0 ;;
+    --snapshot) snapshot="$2"; shift 2 ;;
+    -h|--help) sed -n '2,28p' "$0"; exit 0 ;;
     *) echo "daytona-e2e: unknown argument $1" >&2; exit 2 ;;
   esac
 done
@@ -39,12 +44,19 @@ say() { printf 'daytona-e2e: %s\n' "$*" >&2; }
 die() { say "FAIL: $*"; exit 1; }
 
 # --- the cap, before anything is made -------------------------------------
-cores="${CEL_SANDBOX_DAYTONA_CORES:-1}" mem="${CEL_SANDBOX_DAYTONA_MEMORY_MIB:-4096}"
-# List prices (docs/sandboxes.md "Daytona"): core-hour, GiB-hour of memory.
-worst="$(awk -v c="$cores" -v m="$mem" -v t="$ttl" 'BEGIN { printf "%.4f", 2 * (c * 0.0706 + m / 1024 * 0.0113) * t / 60 }')"
+# The snapshot's size, from Daytona: vCPUs, GiB of memory and of disk.
+size="$(cel sandbox provider-check --provider daytona | jq -c --arg s "$snapshot" '.snapshots.general[] | select(.name == $s)')" \
+  || die "provider-check failed"
+[ -n "$size" ] || die "daytona has no snapshot of its own named $snapshot"
+cpu="$(jq -r .cpu <<<"$size")" mem="$(jq -r .mem <<<"$size")" disk="$(jq -r .disk <<<"$size")"
+for n in "$cpu" "$mem" "$disk"; do
+  [[ "$n" =~ ^[0-9]+(\.[0-9]+)?$ ]] && [ "$n" != 0 ] || die "daytona gave $snapshot no usable size: $size"
+done
+# Published prices (docs/sandboxes.md "Daytona"): vCPU-hour, GiB-hour of memory, of storage.
+worst="$(awk -v c="$cpu" -v m="$mem" -v d="$disk" -v t="$ttl" 'BEGIN { printf "%.4f", 2 * (c * 0.0504 + m * 0.0162 + d * 0.000108) * t / 60 }')"
 awk -v w="$worst" -v cap="$max_usd" 'BEGIN { exit !(cap > 0 && w <= cap) }' \
-  || die "the run's worst case is USD $worst, over --max-usd $max_usd: lower --ttl or the size, or raise --max-usd"
-say "worst case USD $worst (cap USD $max_usd, ttl $ttl min, $cores core(s), $mem MiB)"
+  || die "the run's worst case is USD $worst, over --max-usd $max_usd: lower --ttl, pick a smaller --snapshot, or raise --max-usd"
+say "worst case USD $worst (cap USD $max_usd, ttl $ttl min, $snapshot: $cpu vCPU, $mem GiB, $disk GiB disk)"
 
 id="" tmp="$(mktemp -d)"
 cleanup() {
@@ -58,11 +70,12 @@ cleanup() {
 trap cleanup EXIT INT TERM
 
 # --- 1. one sandbox -------------------------------------------------------
-out="$(cel sandbox create --provider daytona --owner daytona-e2e --purpose job --ttl "$ttl" --idle 10 \
+out="$(cel sandbox create --provider daytona --owner daytona-e2e --purpose job --ttl "$ttl" --idle 10 --image "$snapshot" \
   --models "${E2E_MODEL:-e2e-none}" --max-requests 1 --max-tokens 1)" \
   || die "create failed"
 id="$(jq -r .id <<<"$out")"; created="$out"
 [ -n "$id" ] && [ "$id" != null ] || die "create gave no id: $out"
+[ "$(jq -r .egress_verified <<<"$out")" = true ] || die "the create did not verify the network lock-down: $out"
 say "created $id ($(jq -r .provider_id <<<"$out"))"
 
 # --- 2. a job -------------------------------------------------------------

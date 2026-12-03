@@ -1,49 +1,67 @@
 #!/usr/bin/env python3
-"""A FAKE DAYTONA v2 for the tests (tests/sandbox-daytona.test.sh): the platform
-API (`/sandboxes...`) and each sandbox's toolbox API (`/toolbox/<id>/...`) on
+"""A FAKE DAYTONA (daytona.io) for the tests (tests/sandbox-daytona*.test.sh): the
+platform API (`/sandbox...`, `/snapshots...`, `/api-keys/current`,
+`/organizations/<id>`) and each sandbox's toolbox API (`/toolbox/<id>/...`) on
 127.0.0.1, answering with the documented example bodies in
-tests/fixtures/daytona/ (copied from https://www.daytona.com/docs/api/daytona/sandboxes.md
-and https://www.daytona.com/docs/api/toolbox/processes.md, files.md) filled in
-with this sandbox's values.
+tests/fixtures/daytona/ (from https://www.daytona.io/docs/openapi.json; the
+toolbox ones derived from the schemas in
+https://www.daytona.io/docs/toolbox-openapi.json, which has no examples) filled
+in with this sandbox's values.
 
     fake_daytona.py <state dir>
 
 Writes <state dir>/port once listening. Every request is one JSON line in
 <state dir>/requests.log: method, path (with query) and whether it carried
-`Authorization: Bearer $FAKE_DAYTONA_KEY` (anything else is answered 401). A
-create's body is kept in <state dir>/create-<id>.json. Each access token
-minted (`POST /sandboxes/<id>/access-token`, a random token in the documented
-body) is one JSON line in <state dir>/access-tokens.log: the sandbox, the
-request body and the token. A sandbox names an SSH gateway at 127.0.0.1:2222;
-nothing listens there (the tests' ssh is a stand-in).
+`Authorization: Bearer $FAKE_DAYTONA_KEY` (anything else is answered 401) and
+any X-Daytona-Organization-ID header. A create's body is kept in
+<state dir>/create-<id>.json. Each SSH access minted
+(`POST /sandbox/<id>/ssh-access?expiresInMinutes=N`) is one JSON line in
+<state dir>/access-tokens.log: the sandbox, the expiry asked for and the token.
+The sshCommand names a gateway at 127.0.0.1:2222; nothing listens there (the
+tests' ssh is a stand-in).
 
-A sandbox's files live under <state dir>/sb/<id>/root/; a process runs on
-this host with its working directory (and a program or environment value
-under /cel) mapped into it. A process asked to run as root is not run: it is
-logged, and `mkdir -p /cel` is done in the mapped root.
+A sandbox moves one step per read: creating -> started, stopping -> stopped,
+starting -> started. Its name is unique: a second create of it is 409.
+
+A sandbox's files live under <state dir>/sb/<id>/root/. A session command runs
+on this host with `sh -c`, its text and the sandbox's environment values with
+every `/cel` path mapped into that root; each is one JSON line in
+<state dir>/commands.log (session, command as sent). Deleting a session kills
+what it runs.
 
 Faults, read from <state dir>/faults.json on each request:
-    {"GET /sandboxes/": {"status": 503, "times": 2}, "POST /processes": {"hang": 30}}
+    {"GET /sandbox/": {"status": 503, "times": 2}, "POST /process/session/": {"hang": 30}}
 a key matches a request whose "METHOD path" starts with it (the toolbox
 prefix /toolbox/<id> removed); `times` counts down (absent: forever).
-Seeding a sandbox nobody recorded: POST /_fake/seed with its labels.
+Seeding a sandbox nobody recorded: POST /_fake/seed with its labels. GET
+/_fake/ping answers 200 and GET /_fake/forbidden a 403 page, to anyone: egress
+probe hosts that are reached (CEL_SANDBOX_DAYTONA_EGRESS_PROBES). While
+<state dir>/connect-refused exists, a session command runs with HTTPS_PROXY
+pointing at this server, which refuses every CONNECT with 403, as an egress
+proxy refusing a blocked host would. `GET /organizations/<id>` answers 401
+to an API key, as daytona.io does (that endpoint takes a dashboard login).
+While <state dir>/policy-error exists a new sandbox carries a
+`networkPolicyError`.
 
-Images (tests/sandbox-daytona-image.test.sh), from
-https://www.daytona.com/docs/api/daytona/images.md: POST /images with a JSON
-`name` and inline `dockerfile` (kept in <state dir>/image-<id>.json) answers
-202 with the image's id; GET /images/<id or name> reads it, and each read
-moves it one step, pending -> building -> ready. A build started while
-<state dir>/build-fail exists ends `failed` with that file's text as its
-`error`; one started while <state dir>/build-end exists ends in the status
-that file names; one stays `building` while <state dir>/build-hang exists.
-While <state dir>/no-image-scope exists, every image route answers 403, as
-for a key without read:images and write:images.
+Snapshots (tests/sandbox-daytona-image.test.sh): POST /snapshots with a JSON
+`name` and `buildInfo.dockerfileContent` (kept in <state dir>/snapshot-<id>.json)
+answers the snapshot, `pending`; a name already taken is 409. GET
+/snapshots/<id or name> reads it, and each read moves it one step, pending ->
+building -> active. A build started while <state dir>/build-fail exists ends
+`build_failed` with that file's text as its `errorReason`; one started while
+<state dir>/build-end exists ends in the state that file names; one stays
+`building` while <state dir>/build-hang exists. POST /snapshots/<id>/activate
+moves an `inactive` one to `pending`. While <state dir>/no-snapshot-scope
+exists, creating or activating a snapshot answers 403, as for a key without
+write:snapshots.
 """
-import base64
 import http.server
 import json
 import os
 import random
+import re
+import signal
+import string
 import subprocess
 import sys
 import threading
@@ -54,12 +72,14 @@ import uuid
 STATE = sys.argv[1]
 FIX = os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "fixtures", "daytona")
 KEY = os.environ.get("FAKE_DAYTONA_KEY", "")
+ORG = "org-" + uuid.uuid4().hex[:12]
 SSH_PORT = 2222
 LOCK = threading.Lock()
 BOXES = {}  # id -> sandbox dict
-PROCS = {}  # id -> process dict
-CREATED = {}  # idempotency key -> sandbox id
-IMAGES = {}  # id -> image dict
+SESSIONS = {}  # (sandbox id, session id) -> {cmd id -> command dict}
+SNAPS = {}  # id -> snapshot dict
+# Where a /cel path starts: not inside a word, a path or a URL.
+CEL = re.compile(r"(?<![A-Za-z0-9_./:-])/cel(?=/|'|\"|\s|:|$)")
 
 
 def fixture(name):
@@ -68,7 +88,11 @@ def fixture(name):
 
 
 def now_iso():
-    return time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime())
+    return time.strftime("%Y-%m-%dT%H:%M:%S.000Z", time.gmtime())
+
+
+def exists(name):
+    return os.path.exists(os.path.join(STATE, name))
 
 
 def root_of(sid):
@@ -77,6 +101,10 @@ def root_of(sid):
 
 def mapped(sid, path):
     return os.path.join(root_of(sid), path.lstrip("/"))
+
+
+def map_text(sid, text):
+    return CEL.sub(lambda m: os.path.join(root_of(sid), "cel"), text)
 
 
 def faults_for(key):
@@ -99,40 +127,63 @@ def faults_for(key):
     return None
 
 
-def new_sandbox(labels, body):
-    sid = str(uuid.uuid4())  # the bare UUID form the SSH docs name
+def new_sandbox(body):
+    sid = str(uuid.uuid4())
     s = fixture("sandbox.json")
-    s.pop("cursor", None)
+    for k in ("nodes", "headSandboxId", "nodeRank", "linkedSandboxId", "warmPoolId", "spotEvictedAt",
+              "queueTimedOutAt", "outboundProxyUrl", "otelEndpointOverride", "errorReason",
+              "networkPolicyError", "backupCreatedAt", "autoDestroyAt"):
+        s.pop(k, None)
     s.update({
         "id": sid,
-        "name": body.get("name") or "sandbox-" + sid[4:10],
-        "labels": labels,
-        "status": "running",
-        "persistent": bool(body.get("persistent")),
-        "cores_max": body.get("cores_max") or 1,
-        "cpu": body.get("cores_max") or 1,
-        "memory_max_mib": body.get("memory_max_mib") or 1024,
-        "memory_mib": body.get("memory_max_mib") or 1024,
-        "disk_mib": 10240,
-        "disk_max_mib": 10240,
-        "created_at": now_iso(),
-        "started_at": os.environ.get("FAKE_DAYTONA_STARTED_AT") or now_iso(),
-        "stopped_at": None,
-        "deleted_at": None,
-        "error": None,
-        "lifecycle_policy": body.get("lifecycle_policy"),
-        "toolbox_proxy_url": "http://127.0.0.1:%d/toolbox" % PORT,
-        "ssh_gateway_host": "127.0.0.1",
-        "ssh_gateway_port": SSH_PORT,
+        "organizationId": ORG,
+        "name": body.get("name") or sid,
+        "labels": body.get("labels") or {},
+        "state": "creating",
+        "desiredState": "started",
+        "snapshot": body.get("snapshot") or "daytonaio/sandbox:0.4.3",
+        "cpu": 2, "memory": 4, "disk": 10, "gpu": 0,
         "env": body.get("env") or {},
+        "networkBlockAll": bool(body.get("networkBlockAll")),
+        "networkAllowList": body.get("networkAllowList"),
+        "domainAllowList": body.get("domainAllowList"),
+        "autoStopInterval": body.get("autoStopInterval", 15),
+        "autoArchiveInterval": body.get("autoArchiveInterval", 10080),
+        "autoDeleteInterval": body.get("autoDeleteInterval", -1),
+        "target": body.get("target") or "us",
+        "sandboxClass": "container",
+        "toolboxProxyUrl": "http://127.0.0.1:%d/toolbox" % PORT,
+        "createdAt": os.environ.get("FAKE_DAYTONA_CREATED_AT") or now_iso(),
+        "updatedAt": now_iso(),
+        "lastActivityAt": now_iso(),
     })
+    if body.get("ttlMinutes"):
+        s["autoDestroyAt"] = time.strftime("%Y-%m-%dT%H:%M:%S.000Z", time.gmtime(time.time() + 60 * body["ttlMinutes"]))
+    if exists("policy-error"):
+        s["networkPolicyError"] = "persist updated proxy policy binding: operation not permitted"
     os.makedirs(root_of(sid), exist_ok=True)
     BOXES[sid] = s
     return s
 
 
+def find_box(key):
+    return BOXES.get(key) or next((b for b in BOXES.values() if b["name"] == key), None)
+
+
+def advance(s):
+    step = {"creating": "started", "starting": "started", "stopping": "stopped"}
+    if s["state"] in step:
+        s["state"] = step[s["state"]]
+        s["updatedAt"] = now_iso()
+
+
 def public(s):
-    return {k: v for k, v in s.items() if k != "env"}
+    return dict(s)
+
+
+def listed(s):
+    # Never returned on list responses (the schema says so).
+    return {k: v for k, v in s.items() if k not in ("outboundProxyUrl", "otelEndpointOverride", "env")}
 
 
 class H(http.server.BaseHTTPRequestHandler):
@@ -149,9 +200,16 @@ class H(http.server.BaseHTTPRequestHandler):
         self.end_headers()
         self.wfile.write(data)
 
-    def error(self, code, ecode, msg):
+    def error(self, code, msg):
         e = fixture("error.json")
-        e.update({"code": ecode, "message": msg, "retry_after_seconds": 0, "source": "FAKE_DAYTONA"})
+        e.update({"path": self.path, "timestamp": now_iso(), "statusCode": code,
+                  "error": http.HTTPStatus(code).phrase, "message": msg})
+        self.reply(code, e)
+
+    def tb_error(self, code, ecode, msg):
+        e = fixture("toolbox-error.json")
+        e.update({"code": ecode, "message": msg, "method": self.command, "path": self.path,
+                  "statusCode": code, "timestamp": now_iso(), "source": "FAKE_DAYTONA"})
         self.reply(code, e)
 
     def body(self):
@@ -163,15 +221,23 @@ class H(http.server.BaseHTTPRequestHandler):
         q = dict(urllib.parse.parse_qsl(u.query, keep_blank_values=True))
         raw = self.body()
         auth = self.headers.get("authorization") == "Bearer " + KEY and KEY != ""
+        rec = {"method": method, "path": self.path, "auth": auth}
+        if self.headers.get("x-daytona-organization-id"):
+            rec["org_header"] = True
         with LOCK:
             with open(os.path.join(STATE, "requests.log"), "a") as f:
-                f.write(json.dumps({"method": method, "path": self.path, "auth": auth}) + "\n")
+                f.write(json.dumps(rec) + "\n")
         parts = [p for p in u.path.split("/") if p]
+        if parts[:2] == ["_fake", "ping"]:
+            return self.reply(200, {"ok": True})
+        if parts[:2] == ["_fake", "forbidden"]:
+            return self.reply(403, raw=b"<html>blocked</html>", ctype="text/html")
         if parts[:2] == ["_fake", "seed"]:
-            s = new_sandbox(json.loads(raw or b"{}").get("labels", {}), {})
+            s = new_sandbox({"labels": json.loads(raw or b"{}").get("labels", {})})
+            s["state"] = "started"
             return self.reply(200, public(s))
         if not auth:
-            return self.error(401, "UNAUTHORIZED", "missing or invalid authentication")
+            return self.error(401, "Unauthorized")
         sid = None
         if parts and parts[0] == "toolbox":
             sid, parts = parts[1], parts[2:]
@@ -181,171 +247,218 @@ class H(http.server.BaseHTTPRequestHandler):
             if "hang" in f:
                 time.sleep(f["hang"])
             if "status" in f:
-                return self.error(f["status"], "OVERLOADED", "the fake is overloaded (injected)")
+                if sid is not None:
+                    return self.tb_error(f["status"], "OVERLOADED", "the fake is overloaded (injected)")
+                return self.error(f["status"], "the fake is overloaded (injected)")
         if sid is not None:
             return self.toolbox(method, sid, parts, q, raw)
         return self.platform(method, parts, q, raw)
 
     def platform(self, method, parts, q, raw):
-        if parts and parts[0] == "images":
-            return self.images(method, parts, q, raw)
-        if parts == ["sandboxes"] and method == "POST":
+        if parts == ["api-keys", "current"] and method == "GET":
+            k = fixture("api-key.json")
+            k.update({"organizationId": ORG, "name": "fake", "value": "dtn_****************fake",
+                      "permissions": ["write:sandboxes", "delete:sandboxes", "write:snapshots"]})
+            return self.reply(200, k)
+        if len(parts) == 2 and parts[0] == "organizations" and method == "GET":
+            return self.error(401, "Invalid credentials")
+        if parts and parts[0] == "snapshots":
+            return self.snapshots(method, parts, q, raw)
+        if parts == ["sandbox"] and method == "POST":
             body = json.loads(raw)
+            set_ = [k for k in ("networkAllowList", "domainAllowList") if body.get(k)]
+            if len(set_) + (1 if body.get("networkBlockAll") else 0) > 1:
+                return self.error(400, "networkBlockAll, networkAllowList and domainAllowList are mutually exclusive")
             with LOCK:
-                ik = body.get("idempotency_key")
-                if ik and ik in CREATED:
-                    s = BOXES[CREATED[ik]]
-                else:
-                    s = new_sandbox(body.get("labels") or {}, body)
-                    if ik:
-                        CREATED[ik] = s["id"]
-                    with open(os.path.join(STATE, "create-%s.json" % s["id"]), "w") as f:
-                        json.dump(body, f)
-            op = fixture("create.json")
-            op.update({"id": s["id"], "name": s["name"], "status": "pending", "toolbox_proxy_url": s["toolbox_proxy_url"],
-                       "access_token": None, "access_token_expires_at": None, "lifecycle_policy": s["lifecycle_policy"]})
-            return self.reply(202, op)
-        if parts == ["sandboxes"] and method == "GET":
-            items = []
-            for s in BOXES.values():
-                it = public(s)
-                it["cursor"] = s["id"]
-                items.append(it)
-            return self.reply(200, {"sandboxes": items, "next_cursor": None})
-        if len(parts) >= 2 and parts[0] == "sandboxes":
-            s = BOXES.get(parts[1])
+                if body.get("name") and any(b["name"] == body["name"] for b in BOXES.values()):
+                    return self.error(409, "Sandbox with name %s already exists" % body["name"])
+                s = new_sandbox(body)
+                with open(os.path.join(STATE, "create-%s.json" % s["id"]), "w") as f:
+                    json.dump(body, f)
+            return self.reply(200, public(s))
+        if parts == ["sandbox"] and method == "GET":
+            page = fixture("list.json")
+            page.update({"items": [listed(s) for s in BOXES.values()
+                                   if s["state"] != "error" or q.get("includeErroredDeleted") == "true"],
+                         "nextCursor": None})
+            return self.reply(200, page)
+        if len(parts) >= 2 and parts[0] == "sandbox":
+            s = find_box(urllib.parse.unquote(parts[1]))
             if s is None:
-                return self.error(404, "NOT_FOUND", "sandbox not found")
+                return self.error(404, "Sandbox with ID or name %s not found" % parts[1])
             if len(parts) == 2 and method == "GET":
+                with LOCK:
+                    advance(s)
                 return self.reply(200, public(s))
             if len(parts) == 2 and method == "DELETE":
                 with LOCK:
-                    BOXES.pop(parts[1], None)
-                return self.reply(202, {"id": parts[1], "status": "deleting"})
-            if len(parts) == 3 and method == "POST" and parts[2] == "access-token":
-                body = json.loads(raw or b"null")
-                tok = fixture("access-token.json")
-                tok.update({"access_token": "dsat_" + "".join(random.choice("0123456789abcdef") for _ in range(32)),
-                            "expires_at": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime(time.time() + ((body or {}).get("ttl_seconds") or 3600))),
-                            "operations": (body or {}).get("operations") or ["ssh"], "ports": (body or {}).get("ports")})
+                    BOXES.pop(s["id"], None)
+                s = dict(s, state="destroying", desiredState="destroyed")
+                return self.reply(200, public(s))
+            if len(parts) == 3 and method == "POST" and parts[2] == "ssh-access":
+                tok = "".join(random.choice(string.ascii_letters + string.digits) for _ in range(32))
+                a = fixture("ssh-access.json")
+                mins = float(q.get("expiresInMinutes") or 60)
+                a.update({"id": str(uuid.uuid4()), "sandboxId": s["id"], "token": tok,
+                          "createdAt": now_iso(), "updatedAt": now_iso(),
+                          "expiresAt": time.strftime("%Y-%m-%dT%H:%M:%S.000Z", time.gmtime(time.time() + 60 * mins)),
+                          "sshCommand": "ssh -p %d %s@127.0.0.1" % (SSH_PORT, tok)})
                 with LOCK:
                     with open(os.path.join(STATE, "access-tokens.log"), "a") as f:
-                        f.write(json.dumps({"sandbox": s["id"], "body": body, "token": tok["access_token"]}) + "\n")
-                return self.reply(201, tok)
+                        f.write(json.dumps({"sandbox": s["id"], "expiresInMinutes": q.get("expiresInMinutes"), "token": tok}) + "\n")
+                return self.reply(200, a)
             if len(parts) == 3 and method == "POST" and parts[2] in ("stop", "start"):
-                if parts[2] == "stop":
-                    s.update({"status": "stopped", "stopped_at": now_iso()})
-                else:
-                    s.update({"status": "running", "started_at": now_iso()})
-                return self.reply(202, {"id": s["id"], "status": s["status"]})
-        return self.error(404, "NOT_FOUND", "no such route in the fake")
+                with LOCK:
+                    if parts[2] == "stop":
+                        s.update({"state": "stopping", "desiredState": "stopped", "updatedAt": now_iso()})
+                    else:
+                        s.update({"state": "starting", "desiredState": "started", "updatedAt": now_iso()})
+                return self.reply(200, public(s))
+        return self.error(404, "Cannot %s /%s" % (method, "/".join(parts)))
 
-    def images(self, method, parts, q, raw):
-        if os.path.exists(os.path.join(STATE, "no-image-scope")):
-            return self.error(403, "FORBIDDEN", "the caller does not have access to this operation")
-        if parts == ["images"] and method == "POST":
+    def snapshots(self, method, parts, q, raw):
+        if parts == ["snapshots"] and method == "GET":
+            page = fixture("snapshots.json")
+            items = [self.shown(i) for i in SNAPS.values()]
+            page.update({"items": items, "total": len(items), "page": 1, "totalPages": 1})
+            return self.reply(200, page)
+        if parts == ["snapshots"] and method == "POST":
+            if exists("no-snapshot-scope"):
+                return self.error(403, "Forbidden resource")
             body = json.loads(raw)
-            name, df = body.get("name"), body.get("dockerfile")
+            name = body.get("name")
+            df = (body.get("buildInfo") or {}).get("dockerfileContent")
             if not name or not df:
-                return self.error(400, "BAD_REQUEST", "the fake builds only a named inline dockerfile")
+                return self.error(400, "the fake builds only a named buildInfo.dockerfileContent")
             with LOCK:
-                old = next((i for i in IMAGES.values() if i["name"] == name), None)
-                if old is not None:
-                    if old["dockerfile"] != df:
-                        return self.error(409, "IMAGE_NAME_TAKEN", "the image name is taken by different content")
-                    return self.reply(202, {"id": old["id"], "status": old["status"]})
-                iid = "img_" + "".join(random.choice("abcdefghjkmnpqrstuvwxyz23456789") for _ in range(16))
-                img = fixture("image.json")
-                fail = os.path.join(STATE, "build-fail")
-                end = os.path.join(STATE, "build-end")
+                if any(i["name"] == name for i in SNAPS.values()):
+                    return self.error(409, 'Snapshot with name "%s" already exists for this organization' % name)
+                iid = str(uuid.uuid4())
+                img = fixture("snapshot.json")
                 img.update({
-                    "id": iid, "name": name, "anonymous": False, "status": "pending", "error": None,
-                    "bytes": None, "layer_count": None, "class": "linux", "origin": "dockerfile",
-                    "default": False, "deprecated": False, "platform": False, "disk_mib": None,
-                    "expires_at": None, "format_outdated": False, "format_version": 2,
-                    "imported_from": None, "region_id": body.get("region_id") or "us",
-                    "region_ids": [body.get("region_id") or "us"], "created_at": now_iso(), "updated_at": now_iso(),
-                    "dockerfile": df,
-                    "fail": open(fail).read().strip() if os.path.exists(fail) else None,
-                    "end": open(end).read().strip() if os.path.exists(end) else "ready",
+                    "id": iid, "organizationId": ORG, "general": False, "name": name, "imageName": None,
+                    "state": "pending", "errorReason": None, "size": None, "entrypoint": ["sleep", "infinity"],
+                    "cpu": body.get("cpu") or 1, "mem": body.get("memory") or 1, "disk": body.get("disk") or 3,
+                    "gpu": 0, "createdAt": now_iso(), "updatedAt": now_iso(), "lastUsedAt": None,
+                    "regionIds": [body.get("regionId") or "us"], "sourceSandboxId": None,
+                    "sandboxClass": body.get("sandboxClass") or "linux-vm",
+                    "fail": open(os.path.join(STATE, "build-fail")).read().strip() if exists("build-fail") else None,
+                    "end": open(os.path.join(STATE, "build-end")).read().strip() if exists("build-end") else "active",
                 })
-                IMAGES[iid] = img
-                with open(os.path.join(STATE, "image-%s.json" % iid), "w") as f:
+                img.pop("gpuType", None)
+                img.pop("initialRunnerId", None)
+                SNAPS[iid] = img
+                with open(os.path.join(STATE, "snapshot-%s.json" % iid), "w") as f:
                     json.dump(body, f)
-            op = fixture("image-accepted.json")
-            op.update({"id": iid, "status": "pending"})
-            return self.reply(202, op)
-        if len(parts) == 2 and method == "GET":
-            img = IMAGES.get(parts[1]) or next((i for i in IMAGES.values() if i["name"] == parts[1]), None)
+            return self.reply(200, self.shown(img))
+        if len(parts) == 3 and parts[2] == "activate" and method == "POST":
+            if exists("no-snapshot-scope"):
+                return self.error(403, "Forbidden resource")
+            img = SNAPS.get(parts[1])
             if img is None:
-                return self.error(404, "IMAGE_NOT_FOUND", "image not found")
-            hang = os.path.exists(os.path.join(STATE, "build-hang"))
+                return self.error(404, "Snapshot not found")
+            if img["state"] != "inactive":
+                return self.error(400, "Snapshot is already active, not in inactive state, or has associated snapshot runners")
+            img.update({"state": "pending", "end": "active", "fail": None})
+            return self.reply(200, self.shown(img))
+        if len(parts) == 2 and method == "GET":
+            key = urllib.parse.unquote(parts[1])
+            img = SNAPS.get(key) or next((i for i in SNAPS.values() if i["name"] == key), None)
+            if img is None:
+                return self.error(404, "Snapshot %s not found" % key)
+            hang = exists("build-hang")
             with LOCK:
-                if img["status"] == "pending":
-                    img["status"] = "building"
-                elif img["status"] == "building" and not hang:
-                    img.update({"status": "failed", "error": img["fail"]} if img["fail"] else
-                               {"status": img["end"], "bytes": 1 << 30, "layer_count": 9})
-                img["updated_at"] = now_iso()
-            if q.get("wait") and img["status"] == "building" and hang:
-                time.sleep(min(int(q.get("timeout_ms") or 30000), 1000) / 1000.0)
-            return self.reply(200, {k: v for k, v in img.items() if k not in ("dockerfile", "fail", "end")})
-        return self.error(404, "NOT_FOUND", "no such image route in the fake")
+                if img["state"] == "pending":
+                    img["state"] = "building"
+                elif img["state"] == "building" and not hang:
+                    img.update({"state": "build_failed", "errorReason": img["fail"]} if img["fail"] else
+                               {"state": img["end"], "size": 1.1})
+                img["updatedAt"] = now_iso()
+            return self.reply(200, self.shown(img))
+        return self.error(404, "Cannot %s /%s" % (method, "/".join(parts)))
+
+    @staticmethod
+    def shown(img):
+        return {k: v for k, v in img.items() if k not in ("fail", "end")}
 
     def toolbox(self, method, sid, parts, q, raw):
         s = BOXES.get(sid)
-        if s is None or s["status"] != "running":
-            return self.error(404, "NOT_FOUND", "sandbox not running")
-        if parts == ["processes"] and method == "POST":
-            return self.start(s, json.loads(raw), int(q.get("waitMs") or 0))
-        if parts == ["processes:kill"] and method == "POST":
-            tag = json.loads(raw).get("tag")
-            for p in PROCS.values():
-                if p["rec"].get("tag") == tag and p.get("popen"):
-                    p["popen"].kill()
-            return self.reply(200, {"killed": 0})
-        if len(parts) >= 2 and parts[0] == "processes":
-            p = PROCS.get(parts[1])
-            if p is None:
-                return self.error(404, "PROCESS_NOT_FOUND", "no such process")
-            if len(parts) == 2:
-                return self.reply(200, p["rec"])
-            if parts[2] == "wait":
-                p["done"].wait(int(q.get("timeoutMs") or 60000) / 1000.0)
-                r = p["rec"]
-                return self.reply(200, {"exitCode": r.get("exitCode"), "reason": r.get("reason") or "timed_out", "signal": None})
-            if parts[2] == "logs":
-                return self.reply(200, self.logs(p))
+        if s is None or s["state"] != "started":
+            return self.tb_error(404, "SANDBOX_NOT_FOUND", "sandbox not running")
+        if parts == ["process", "session"] and method == "POST":
+            name = json.loads(raw).get("sessionId")
+            with LOCK:
+                if (sid, name) in SESSIONS:
+                    return self.tb_error(409, "SESSION_ALREADY_EXISTS", "session already exists")
+                SESSIONS[(sid, name)] = {}
+            return self.reply(201, None)
+        if len(parts) >= 3 and parts[:2] == ["process", "session"]:
+            sess = SESSIONS.get((sid, parts[2]))
+            if sess is None:
+                return self.tb_error(404, "SESSION_NOT_FOUND", "session not found")
+            if len(parts) == 3 and method == "DELETE":
+                with LOCK:
+                    SESSIONS.pop((sid, parts[2]), None)
+                for c in sess.values():
+                    if c.get("popen") and c["popen"].poll() is None:
+                        os.killpg(c["popen"].pid, signal.SIGKILL)
+                return self.reply(204, None)
+            if len(parts) == 4 and parts[3] == "exec" and method == "POST":
+                req = json.loads(raw)
+                return self.start(s, parts[2], sess, req)
+            if len(parts) >= 5 and parts[3] == "command":
+                c = sess.get(parts[4])
+                if c is None:
+                    return self.tb_error(404, "COMMAND_NOT_FOUND", "command not found")
+                if len(parts) == 5:
+                    rec = fixture("command.json")
+                    rec.update({"id": c["id"], "command": c["command"]})
+                    if c["exit"] is None:
+                        rec.pop("exitCode", None)
+                    else:
+                        rec["exitCode"] = c["exit"]
+                    return self.reply(200, rec)
+                if parts[5] == "logs":
+                    out, err = c["out"], c["err"]
+                    if self.headers.get("x-daytona-sdk-version"):
+                        page = fixture("logs.json")
+                        page.update({"output": (out + err).decode(errors="replace"),
+                                     "stdout": out.decode(errors="replace"), "stderr": err.decode(errors="replace")})
+                        return self.reply(200, page)
+                    return self.reply(200, raw=out + err, ctype="text/plain")
         if parts == ["files", "folder"] and method == "POST":
+            if "mode" not in q:
+                return self.tb_error(400, "BAD_REQUEST", "mode is required")
             os.makedirs(mapped(sid, q["path"]), exist_ok=True)
             return self.reply(201, None)
-        if parts == ["files", "upload"] and method == "POST":
+        if parts == ["files", "upload-v2"] and method == "POST":
             data = self.multipart_file(raw)
             if data is None:
-                return self.error(400, "BAD_REQUEST", "missing file part")
+                return self.tb_error(400, "BAD_REQUEST", "missing file part")
             dst = mapped(sid, q["path"])
-            if not os.path.isdir(os.path.dirname(dst)):
-                return self.error(404, "FILE_NOT_FOUND", "parent missing")
+            os.makedirs(os.path.dirname(dst), exist_ok=True)
             with open(dst, "wb") as f:
                 f.write(data)
-            return self.reply(200, None)
+            up = fixture("uploaded-file.json")
+            up.update({"name": os.path.basename(dst), "path": q["path"], "type": "file"})
+            return self.reply(200, up)
         if parts == ["files", "permissions"] and method == "POST":
             os.chmod(mapped(sid, q["path"]), int(q.get("mode") or "644", 8))
             return self.reply(200, None)
         if parts == ["files", "info"] and method == "GET":
             p = mapped(sid, q["path"])
             if not os.path.exists(p):
-                return self.error(404, "FILE_NOT_FOUND", "no such file")
+                return self.tb_error(404, "FILE_NOT_FOUND", "no such file")
             info = fixture("fileinfo.json")
             info.update({"path": q["path"], "name": os.path.basename(p), "isDir": os.path.isdir(p), "size": os.path.getsize(p)})
             return self.reply(200, info)
         if parts == ["files", "download"] and method == "GET":
             p = mapped(sid, q["path"])
             if not os.path.isfile(p):
-                return self.error(404, "FILE_NOT_FOUND", "no such file")
+                return self.tb_error(404, "FILE_NOT_FOUND", "no such file")
             with open(p, "rb") as f:
                 return self.reply(200, raw=f.read(), ctype="application/octet-stream")
-        return self.error(404, "NOT_FOUND", "no such toolbox route in the fake")
+        return self.tb_error(404, "NOT_FOUND", "no such toolbox route in the fake")
 
     def multipart_file(self, raw):
         ct = self.headers.get("content-type", "")
@@ -358,67 +471,43 @@ class H(http.server.BaseHTTPRequestHandler):
                 return data[:-2] if data.endswith(b"\r\n") else data
         return None
 
-    def start(self, s, req, wait_ms):
+    def start(self, s, session, sess, req):
         sid = s["id"]
-        pid = "proc_%06d" % (len(PROCS) + 1)
-        rec = fixture("process.json")
-        rec.update({"id": pid, "argv": req.get("argv"), "cwd": req.get("cwd"), "tag": req.get("tag"),
-                    "user": req.get("user"), "state": "running", "createdAt": now_iso(), "startedAt": now_iso(),
-                    "timeoutMs": req.get("timeoutMs") or 0, "logs": None})
-        for k in ("exitCode", "exitedAt", "reason", "signal"):
-            rec.pop(k, None)
-        p = {"rec": rec, "frames": [], "done": threading.Event(), "popen": None}
-        PROCS[pid] = p
-        argv = list(req.get("argv") or [])
-        if req.get("user") == "root":
-            with LOCK:
-                with open(os.path.join(STATE, "root.log"), "a") as f:
-                    f.write(json.dumps(argv) + "\n")
-            os.makedirs(mapped(sid, "/cel"), exist_ok=True)
-            self.finish_proc(p, 0, b"", b"")
-        else:
-            threading.Thread(target=self.run_proc, args=(s, p, argv, req), daemon=True).start()
-            p["done"].wait(wait_ms / 1000.0)
-        return self.reply(201, rec)
-
-    @staticmethod
-    def finish_proc(p, code, out, err, reason="exited"):
-        n = 0
-        for ch, data in (("stdout", out), ("stderr", err)):
-            for i in range(0, len(data), 1000):
-                n += 1
-                p["frames"].append({"channel": ch, "cursor": str(n), "data": base64.b64encode(data[i:i + 1000]).decode(), "timestamp": 0})
-        p["rec"].update({"state": "terminal", "exitCode": code, "exitedAt": now_iso(), "reason": reason})
-        p["done"].set()
-
-    def run_proc(self, s, p, argv, req):
-        sid = s["id"]
-        cwd = mapped(sid, req.get("cwd") or "/")
-        os.makedirs(cwd, exist_ok=True)
-        if argv and argv[0].startswith("/cel"):
-            argv[0] = mapped(sid, argv[0])
+        cmd = req.get("command") or ""
+        with LOCK:
+            with open(os.path.join(STATE, "commands.log"), "a") as f:
+                f.write(json.dumps({"session": session, "command": cmd, "runAsync": req.get("runAsync")}) + "\n")
+        cid = str(uuid.uuid4())
+        c = {"id": cid, "command": cmd, "exit": None, "out": b"", "err": b"", "popen": None}
+        sess[cid] = c
         env = dict(os.environ)
         for k, v in (s.get("env") or {}).items():
-            env[k] = mapped(sid, v) if v == "/cel" or v.startswith("/cel/") else v
-        t = (req.get("timeoutMs") or 0) / 1000.0 or None
+            env[k] = map_text(sid, v)
+        if exists("connect-refused"):
+            env.update({"HTTPS_PROXY": "http://127.0.0.1:%d" % PORT, "https_proxy": "http://127.0.0.1:%d" % PORT})
+            env.pop("NO_PROXY", None)
+            env.pop("no_proxy", None)
         try:
-            pp = subprocess.Popen(argv, cwd=cwd, env=env, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.PIPE)
-            p["popen"] = pp
-            out, err = pp.communicate(timeout=t)
-            self.finish_proc(p, pp.returncode, out, err)
-        except subprocess.TimeoutExpired:
-            pp.kill()
-            out, err = pp.communicate()
-            self.finish_proc(p, None, out, err, reason="timed_out")
+            c["popen"] = subprocess.Popen(["sh", "-c", map_text(sid, cmd)], cwd=root_of(sid), env=env,
+                                          stdin=subprocess.DEVNULL, stdout=subprocess.PIPE,
+                                          stderr=subprocess.PIPE, start_new_session=True)
         except OSError as e:
-            self.finish_proc(p, 127, b"", str(e).encode())
+            c.update({"exit": 127, "err": str(e).encode()})
+        else:
+            threading.Thread(target=self.wait_proc, args=(c,), daemon=True).start()
+        if not req.get("runAsync"):
+            while c["exit"] is None:
+                time.sleep(0.05)
+            r = fixture("session-exec.json")
+            r.update({"cmdId": cid, "exitCode": c["exit"], "output": (c["out"] + c["err"]).decode(errors="replace"),
+                      "stdout": c["out"].decode(errors="replace"), "stderr": c["err"].decode(errors="replace")})
+            return self.reply(200, r)
+        return self.reply(202, {"cmdId": cid})
 
     @staticmethod
-    def logs(p):
-        page = fixture("logs.json")
-        page.update({"eof": p["done"].is_set(), "frames": p["frames"], "nextCursor": str(len(p["frames"])),
-                     "truncatedHead": False, "firstAvailableCursor": None})
-        return page
+    def wait_proc(c):
+        out, err = c["popen"].communicate()
+        c.update({"out": out, "err": err, "exit": c["popen"].returncode})
 
     def do_GET(self):
         self.handle_any("GET")
@@ -428,6 +517,12 @@ class H(http.server.BaseHTTPRequestHandler):
 
     def do_DELETE(self):
         self.handle_any("DELETE")
+
+    def do_CONNECT(self):
+        with LOCK:
+            with open(os.path.join(STATE, "requests.log"), "a") as f:
+                f.write(json.dumps({"method": "CONNECT", "path": self.path, "auth": False}) + "\n")
+        self.reply(403, raw=b"", ctype="text/plain")
 
 
 srv = http.server.ThreadingHTTPServer(("127.0.0.1", 0), H)
