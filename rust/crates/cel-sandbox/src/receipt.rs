@@ -133,16 +133,6 @@ pub struct Receipt {
     /// `collect` takes out of it.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub branch: Option<String>,
-    /// Whether the provider checked from inside that the sandbox's network
-    /// is locked down (daytona: its egress probe; docs/sandboxes.md
-    /// "Network"). None when the provider makes no such check.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub egress_verified: Option<bool>,
-    /// Whose network policy the sandbox is under: `sandbox` (the one
-    /// Celestial asked for) or `org` (the provider took none at the sandbox
-    /// level; daytona.io Tier 1 and 2). None for a provider without one.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub network_policy: Option<String>,
 }
 
 #[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq)]
@@ -333,9 +323,17 @@ pub(crate) mod tests {
             agent: None,
             session: None,
             branch: None,
-            egress_verified: None,
-            network_policy: None,
         }
+    }
+
+    #[test]
+    fn a_receipt_with_fields_since_dropped_still_reads() {
+        // egress_verified and network_policy, written before egress was opened.
+        let mut v = serde_json::to_value(sample("sbx-old")).unwrap();
+        v["egress_verified"] = serde_json::json!(false);
+        v["network_policy"] = serde_json::json!("org");
+        let r: Receipt = serde_json::from_value(v).unwrap();
+        assert_eq!(r, sample("sbx-old"));
     }
 
     #[test]

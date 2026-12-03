@@ -5,8 +5,8 @@
 //! A sandbox is a container of the general image (`CEL_SANDBOX_IMAGE`, default
 //! `cel-sandbox-base:local`, built from docker/sandbox-base/ and never pushed)
 //! running `sleep infinity`, labelled `cel.sandbox`, `cel.owner` and
-//! `cel.workspace`, with no network: a sandbox must never open a connection
-//! into the host. It is free, so `cost` is 0.
+//! `cel.workspace`, on Docker's default bridge network. It is free, so
+//! `cost` is 0.
 
 use bytes::Bytes;
 use http_body_util::{BodyExt, Full, Limited};
@@ -18,7 +18,7 @@ use std::path::PathBuf;
 use std::time::Duration;
 use tokio::net::UnixStream;
 
-use crate::provider::{check_path, deadline, Capabilities, ExecOut, Info, Made, Provider, Spec};
+use crate::provider::{check_path, deadline, Capabilities, ExecOut, Info, Provider, Spec};
 use crate::{bail, Error, Result};
 
 pub const DEFAULT_IMAGE: &str = "cel-sandbox-base:local";
@@ -388,12 +388,12 @@ impl Provider for LocalDocker {
         }
     }
 
-    async fn create(&self, spec: &Spec) -> Result<Made> {
+    async fn create(&self, spec: &Spec) -> Result<String> {
         let image = spec.image.clone().unwrap_or_else(|| self.image.clone());
         let mem: u64 = 4 << 30;
         let env: Vec<String> = spec.env.iter().map(|(k, v)| format!("{k}={v}")).collect();
-        // The model proxy's socket is the only thing outside the container it
-        // can reach: NetworkMode stays `none`.
+        // The model proxy's socket is the only host folder mounted; the
+        // network is Docker's default bridge (docs/sandboxes.md "Network").
         let binds: Vec<String> = spec
             .proxy_dir
             .iter()
@@ -410,7 +410,7 @@ impl Provider for LocalDocker {
                 "cel.workspace": spec.workspace,
             },
             "HostConfig": {
-                "NetworkMode": "none",
+                "NetworkMode": "bridge",
                 "Binds": binds,
                 "Init": true,
                 "Memory": mem,
@@ -454,12 +454,7 @@ impl Provider for LocalDocker {
                 .await;
             bail!("start: {e}");
         }
-        Ok(Made {
-            provider_id: id,
-            egress_verified: None,
-            network_policy: None,
-            note: None,
-        })
+        Ok(id)
     }
 
     async fn resolve(&self, cel_id: &str) -> Result<Option<Info>> {

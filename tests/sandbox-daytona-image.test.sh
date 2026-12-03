@@ -19,7 +19,6 @@ _di() { # -> T, SB, D (fake Daytona state), SUM (the Dockerfile's sha256); the f
   mkdir -p "$D"
   export DOCKER_HOST="unix://$T/no-docker.sock" CEL_INBOX_DIR="$T/inbox"
   export FAKE_DAYTONA_KEY="dtn_test_key_$RANDOM$RANDOM" DAYTONA_API_KEY=""
-  export CEL_SANDBOX_DAYTONA_EGRESS_PROBES="http://127.0.0.1:1/"
   unset CEL_SANDBOX_FAKE_DIR CEL_SANDBOX_FAKE_FAIL CEL_SANDBOX_NOW CEL_SANDBOX_DEADLINE_SECS CEL_SANDBOX_DAYTONA_RETRIES CEL_SANDBOX_DAYTONA_IMAGE
   python3 "$CEL_ROOT/tests/lib/fake_daytona.py" "$D" 2>"$T/fake.err" &
   _wait_file "$D/port" || { echo "the fake Daytona did not start"; cat "$T/fake.err"; return 1; }

@@ -18,8 +18,6 @@ _dt() { # -> T, SB, D (fake Daytona state); the fake Daytona up and the runtime 
   mkdir -p "$D"
   export DOCKER_HOST="unix://$T/no-docker.sock" CEL_INBOX_DIR="$T/inbox"
   export FAKE_DAYTONA_KEY="dtn_test_key_$RANDOM$RANDOM" DAYTONA_API_KEY=""
-  # The egress probe's hosts: a port nothing listens on, so locked down.
-  export CEL_SANDBOX_DAYTONA_EGRESS_PROBES="http://127.0.0.1:1/"
   unset CEL_SANDBOX_FAKE_DIR CEL_SANDBOX_FAKE_FAIL CEL_SANDBOX_NOW CEL_SANDBOX_DEADLINE_SECS CEL_SANDBOX_DAYTONA_RETRIES
   python3 "$CEL_ROOT/tests/lib/fake_daytona.py" "$D" 2>"$T/fake.err" &
   _wait_file "$D/port" || { echo "the fake Daytona did not start"; cat "$T/fake.err"; return 1; }
@@ -47,19 +45,23 @@ test_daytona_create_exec_put_get_stop_resume_and_destroy() {
     || { echo "create failed: $(cat "$T/err")"; return 1; }
   id="$(jq -r .id "$T/out")"; pid="$(jq -r .provider_id "$T/out")"
   assert_eq "$(jq -r .state "$T/out")" running || return 1
-  # The lock-down was checked from inside, and the receipt says so.
-  assert_eq "$(jq -r .egress_verified "$T/out")" true || return 1
-  grep -qF "curl -s -o /dev/null -m 10 -w '%{http_code}'" "$D/commands.log" || { echo "no egress probe ran"; return 1; }
+  # Egress open: no network check ran inside, and the receipt carries none.
+  ! grep -q curl "$D/commands.log" || { echo "a network probe ran inside the sandbox"; return 1; }
+  jq -e '(has("egress_verified") or has("network_policy")) | not' "$T/out" >/dev/null || { echo "the receipt has network fields"; return 1; }
+  jq -e '(has("egress_verified") or has("network_policy")) | not' "$SB/receipts/$id.json" >/dev/null || { echo "the stored receipt has network fields"; return 1; }
   # Labelled with its owner, workspace and receipt id; named by the receipt
   # id; Daytona's own lifetime and idle limits just past the reaper's (in
-  # minutes); never deleted for being stopped; no egress at all; no snapshot
+  # minutes); never deleted for being stopped; the org's normal network (no
+  # network field at all, on every create); no snapshot
   # named for a job.
   jq -e --arg id "$id" '.labels == {"cel.sandbox": $id, "cel.owner": "alice", "cel.workspace": "demo", "cel.managed": "celestial"}
       and .name == ("cel-" + $id)
       and .ttlMinutes == 70 and .autoStopInterval == 130 and .autoDeleteInterval == -1
-      and .networkBlockAll == true and (has("networkAllowList") | not) and (has("domainAllowList") | not)
+      and (has("networkBlockAll") or has("networkAllowList") or has("domainAllowList") | not)
       and (has("snapshot") | not)' "$D/create-$pid.json" >/dev/null \
     || { echo "create body wrong:"; cat "$D/create-$pid.json"; return 1; }
+  jq -se 'map(has("networkBlockAll") or has("networkAllowList") or has("domainAllowList")) | any | not' "$D/sandbox-posts.log" >/dev/null \
+    || { echo "a create carried a network field:"; cat "$D/sandbox-posts.log"; return 1; }
   # /cel made writable for the sandbox's own user, by a toolbox session command.
   grep -q 'mkdir -p /cel' "$D/commands.log" || { echo "/cel was not made"; return 1; }
   assert_eq "$(_calls '.auth == false')" 0 || { echo "a request went without the key"; return 1; }
@@ -197,113 +199,18 @@ test_daytona_refuses_plain_http_and_a_missing_key() {
   rm -rf "$T"
 }
 
-_not_locked_down_but_kept() { # <probe URLs> - the owner's choice B: kept, and said so
-  local out
-  export CEL_SANDBOX_DAYTONA_EGRESS_PROBES="$1"
-  out="$(_cel sandbox create --provider daytona --owner alice --purpose job 2>"$T/err")" \
-    || { echo "create failed: $(cat "$T/err")"; return 1; }
-  assert_eq "$(jq -r .egress_verified <<<"$out")" false || return 1
-  assert_contains "$(jq -r .note <<<"$out")" "network lock-down not in force on this Daytona org (Tier 1/2): the sandbox can reach Daytona's essential-services list" || return 1
-  assert_contains "$(jq -r .note <<<"$out")" "curl yes" || { echo "the probe's result is not on the receipt"; return 1; }
-  assert_eq "$(_cel sandbox status "$(jq -r .id <<<"$out")" | jq -r .egress_verified)" false || return 1
-  assert_eq "$(_destroys)" 0 || { echo "the sandbox was destroyed"; return 1; }
-}
-
-test_daytona_a_sandbox_that_reaches_the_probe_hosts_is_kept_and_marked() {
-  _dt || return 1
-  # Daytona's Tier 1 and 2: the organisation's own egress policy overrides a
-  # sandbox's, so a probe host answers from inside.
-  _not_locked_down_but_kept "http://127.0.0.1:1/,$DAYTONA_API_URL/_fake/ping" || return 1
-  rm -rf "$T"
-}
-
-test_daytona_a_probe_host_answering_an_http_error_counts_as_reached() {
-  _dt || return 1
-  # A 403 (or any HTTP answer) came from the host: the network let the
-  # sandbox out, so the lock-down is not in force.
-  _not_locked_down_but_kept "$DAYTONA_API_URL/_fake/forbidden" || return 1
-  rm -rf "$T"
-}
-
 test_daytona_a_model_proxy_the_sandbox_cannot_reach_is_refused() {
   _dt || return 1
   local rc=0 out
-  # The org's network keeps the sandbox from the model proxy: said loudly,
-  # and what Daytona made goes to the reaper.
+  # A model proxy the sandbox cannot reach: said loudly, and what Daytona
+  # made goes to the reaper.
   mkdir -p "$XDG_DATA_HOME/cel"
   printf 'sandbox:\n  proxy_public_url: http://127.0.0.1:1/cel-proxy\n' >"$XDG_DATA_HOME/cel/config.yaml"
   out="$(_cel sandbox create --provider daytona --owner alice --purpose job --models m1 --max-requests 1 --max-tokens 10 2>&1)" || rc=$?
   assert_eq "$rc" 1 || { echo "a token sandbox that cannot reach the proxy was kept: $out"; return 1; }
-  assert_contains "$out" "this Daytona org's network policy does not let sandboxes reach the model proxy at 127.0.0.1; options: Tier 3, or a per-sandbox OpenRouter key" || return 1
+  assert_contains "$out" "cannot reach the model proxy at 127.0.0.1" || return 1
   _cel sandbox reap --once >/dev/null 2>&1 || true
   assert_eq "$(_destroys)" 1 || { echo "the sandbox was not destroyed"; return 1; }
-  rm -rf "$T"
-}
-
-_org_network_kept() { # <create output> <first-try field> - a Tier 1/2 org: two creates, the second bare
-  assert_eq "$(jq -r .network_policy <<<"$1")" org || return 1
-  assert_eq "$(jq -r .egress_verified <<<"$1")" false || return 1
-  assert_contains "$(jq -r .note <<<"$1")" "network lock-down not in force on this Daytona org (Tier 1/2)" || return 1
-  assert_eq "$(grep -c . "$D/sandbox-posts.log")" 2 || { echo "not exactly two creates:"; cat "$D/sandbox-posts.log"; return 1; }
-  sed -n 1p "$D/sandbox-posts.log" | jq -e --arg f "$2" 'has($f)' >/dev/null || { echo "the first create did not ask for $2"; return 1; }
-  sed -n 2p "$D/sandbox-posts.log" | jq -e 'has("networkBlockAll") or has("networkAllowList") or has("domainAllowList") | not' >/dev/null \
-    || { echo "the second create still carried a network field"; return 1; }
-  # The same receipt id, so the same name: one sandbox, not two.
-  assert_eq "$(jq -r .name "$D/sandbox-posts.log" | sort -u | grep -c .)" 1 || return 1
-  assert_eq "$(_destroys)" 0 || { echo "the sandbox was destroyed"; return 1; }
-}
-
-test_daytona_a_tier_locked_org_takes_a_job_without_its_network_fields() {
-  _dt || return 1
-  local out
-  # daytona.io Tier 1/2 refuses any sandbox-level network field with a 400:
-  # the owner's choice B makes the sandbox anyway, under the org's policy.
-  : >"$D/tier-locked"
-  out="$(_cel sandbox create --provider daytona --owner alice --purpose job 2>"$T/err")" || { echo "create failed: $(cat "$T/err")"; return 1; }
-  _org_network_kept "$out" networkBlockAll || return 1
-  assert_eq "$(_cel sandbox status "$(jq -r .id <<<"$out")" | jq -r .network_policy)" org || return 1
-  rm -rf "$T"
-}
-
-test_daytona_a_tier_locked_org_takes_a_token_sandbox_that_reaches_the_proxy() {
-  _dt || return 1
-  local out
-  : >"$D/tier-locked"
-  # The proxy's public URL: here the fake itself, which answers (401) - reached.
-  mkdir -p "$XDG_DATA_HOME/cel"
-  printf 'sandbox:\n  proxy_public_url: %s/cel-proxy\n' "$DAYTONA_API_URL" >"$XDG_DATA_HOME/cel/config.yaml"
-  out="$(_cel sandbox create --provider daytona --owner alice --purpose job --models m1 --max-requests 1 --max-tokens 10 2>"$T/err")" \
-    || { echo "create failed: $(cat "$T/err")"; return 1; }
-  _org_network_kept "$out" networkAllowList || return 1
-  # The proxy was probed from inside.
-  grep -qF "$DAYTONA_API_URL/cel-proxy" "$D/commands.log" || { echo "the proxy was not probed"; return 1; }
-  rm -rf "$T"
-}
-
-test_daytona_a_tier_locked_org_that_cannot_reach_the_proxy_is_refused() {
-  _dt || return 1
-  local rc=0 out
-  : >"$D/tier-locked"
-  mkdir -p "$XDG_DATA_HOME/cel"
-  printf 'sandbox:\n  proxy_public_url: http://127.0.0.1:1/cel-proxy\n' >"$XDG_DATA_HOME/cel/config.yaml"
-  out="$(_cel sandbox create --provider daytona --owner alice --purpose job --models m1 --max-requests 1 --max-tokens 10 2>&1)" || rc=$?
-  assert_eq "$rc" 1 || { echo "kept: $out"; return 1; }
-  assert_contains "$out" "does not let sandboxes reach the model proxy at 127.0.0.1" || return 1
-  _cel sandbox reap --once >/dev/null 2>&1 || true
-  assert_eq "$(_destroys)" 1 || { echo "the sandbox was not destroyed"; return 1; }
-  rm -rf "$T"
-}
-
-test_daytona_a_proxy_refusing_the_connect_counts_as_blocked() {
-  _dt || return 1
-  local out
-  # An egress proxy that refuses the CONNECT (403): no answer from the host
-  # itself, so blocked.
-  : >"$D/connect-refused"
-  export CEL_SANDBOX_DAYTONA_EGRESS_PROBES="https://registry.example.invalid/"
-  out="$(_cel sandbox create --provider daytona --owner alice --purpose job 2>"$T/err")" || { echo "create failed: $(cat "$T/err")"; return 1; }
-  assert_eq "$(jq -r .egress_verified <<<"$out")" true || return 1
-  [ "$(_calls '.method == "CONNECT"')" -ge 1 ] || { echo "the probe did not go through the refusing proxy"; return 1; }
   rm -rf "$T"
 }
 
@@ -313,26 +220,14 @@ test_daytona_provider_check_reads_and_shows_no_secret() {
   curl -s -X POST -d '{"labels":{"cel.sandbox":"sbx-x","cel.owner":"secret-owner"}}' "$DAYTONA_API_URL/_fake/seed" >/dev/null
   out="$(_cel sandbox provider-check --provider daytona 2>"$T/err")" || { echo "provider-check failed: $(cat "$T/err")"; return 1; }
   jq -e '.auth == "ok" and .organization_header == "not sent" and .sandboxes.count == 1 and .sandboxes.celestial == 1
-      and .sandboxes.states == ["started"] and (.organization.error | test("HTTP 401"))
+      and .sandboxes.states == ["started"] and (has("organization") | not)
       and (.api_key.permissions | index("write:sandboxes"))' <<<"$out" >/dev/null \
     || { echo "provider-check printed: $out"; return 1; }
+  assert_eq "$(_calls '.path | test("^/organizations")')" 0 || { echo "provider-check read the organization"; return 1; }
   # Only reads; no key, no label value.
   assert_eq "$(_calls '.method != "GET"')" 1 || { echo "provider-check changed something"; return 1; }
   ! grep -qF "$FAKE_DAYTONA_KEY" <<<"$out" || { echo "the key reached the output"; return 1; }
   ! grep -qF secret-owner <<<"$out" || { echo "a label value reached the output"; return 1; }
-  rm -rf "$T"
-}
-
-test_daytona_a_network_policy_daytona_did_not_apply_is_refused() {
-  _dt || return 1
-  local rc=0 out
-  : >"$D/policy-error"
-  out="$(_cel sandbox create --provider daytona --owner alice --purpose job 2>&1)" || rc=$?
-  assert_eq "$rc" 1 || return 1
-  assert_contains "$out" "network policy" || return 1
-  # What Daytona made goes to the reaper.
-  _cel sandbox reap --once >/dev/null 2>&1 || true
-  assert_eq "$(_destroys)" 1 || { echo "the sandbox with no lock-down was not destroyed"; return 1; }
   rm -rf "$T"
 }
 
@@ -458,9 +353,8 @@ test_daytona_model_access_goes_through_the_public_proxy_path_alone() {
     || { echo "create failed: $(cat "$T/err")"; return 1; }
   id="$(jq -r .id <<<"$out")"; pid="$(jq -r .provider_id <<<"$out")"; tok="$(jq -r .token <<<"$out")"
   assert_eq "$(jq -r .model_base_url <<<"$out")" "http://127.0.0.1:$pport/cel-proxy" || return 1
-  # The firewall lets it reach the proxy's host and nothing else: an IPv4
-  # host is a /32 CIDR allow list (a name would be a domain allow list).
-  jq -e '.networkAllowList == "127.0.0.1/32" and (has("domainAllowList") | not) and (.networkBlockAll // false) == false
+  # No network field: the org's normal network, the model base URL in its env.
+  jq -e '(has("networkBlockAll") or has("networkAllowList") or has("domainAllowList") | not)
       and .env.CEL_MODEL_BASE_URL == "'"http://127.0.0.1:$pport/cel-proxy"'"' "$D/create-$pid.json" >/dev/null \
     || { echo "create body wrong:"; cat "$D/create-$pid.json"; return 1; }
   # The token is in the sandbox, 0600, beside the endpoint; never in Daytona's env.

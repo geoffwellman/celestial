@@ -19,7 +19,7 @@ use std::io::Write;
 use std::path::PathBuf;
 use std::time::Duration;
 
-use crate::provider::{check_path, Capabilities, ExecOut, Info, Made, Provider, Spec};
+use crate::provider::{check_path, Capabilities, ExecOut, Info, Provider, Spec};
 use crate::{bail, receipt, Result};
 
 pub struct Fake {
@@ -163,7 +163,7 @@ impl Provider for Fake {
         }
     }
 
-    async fn create(&self, spec: &Spec) -> Result<Made> {
+    async fn create(&self, spec: &Spec) -> Result<String> {
         let had = receipt::path(&spec.id).exists();
         self.log(&format!(
             "create {} receipt={}",
@@ -189,12 +189,7 @@ impl Provider for Fake {
         // A create that made the sandbox but failed before answering (a
         // deadline hit, a start that failed).
         self.fail("create-late")?;
-        Ok(Made {
-            provider_id: pid,
-            egress_verified: None,
-            network_policy: None,
-            note: None,
-        })
+        Ok(pid)
     }
 
     async fn resolve(&self, cel_id: &str) -> Result<Option<Info>> {

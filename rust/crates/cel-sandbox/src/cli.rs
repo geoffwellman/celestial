@@ -386,8 +386,6 @@ async fn make(nb: NewBox) -> Result<(Receipt, Any, Option<String>)> {
         agent: nb.agent.clone(),
         session: None,
         branch: nb.branch.clone(),
-        egress_verified: None,
-        network_policy: None,
     };
     receipt::create(&r)?;
     let mut env = match &nb.agent {
@@ -404,11 +402,6 @@ async fn make(nb: NewBox) -> Result<(Receipt, Any, Option<String>)> {
         }
         _ => None,
     };
-    let egress: Vec<String> = model_url
-        .as_deref()
-        .and_then(crate::boxconfig::url_host)
-        .into_iter()
-        .collect();
     if let Some(u) = &model_url {
         env.push(("CEL_MODEL_BASE_URL".into(), u.clone()));
     }
@@ -421,11 +414,9 @@ async fn make(nb: NewBox) -> Result<(Receipt, Any, Option<String>)> {
         proxy_dir,
         ttl_secs: 60 * nb.ttl_min,
         idle_secs: 60 * nb.idle_min,
-        egress,
     };
     let made = async {
-        let made = p.create(&spec).await?;
-        let pid = made.provider_id;
+        let pid = p.create(&spec).await?;
         if let (Some(u), Some(t)) = (&model_url, &nb.token) {
             let file = format!(
                 "ANTHROPIC_BASE_URL={u}\nANTHROPIC_AUTH_TOKEN={t}\nOPENAI_BASE_URL={u}/v1\nOPENAI_API_KEY={t}\n"
@@ -434,16 +425,13 @@ async fn make(nb: NewBox) -> Result<(Receipt, Any, Option<String>)> {
                 .await
                 .map_err(|e| Error(format!("the model token could not be put in: {e}")))?;
         }
-        Ok::<_, Error>((pid, made.egress_verified, made.network_policy, made.note))
+        Ok::<_, Error>(pid)
     }
     .await;
     match made {
-        Ok((pid, verified, network_policy, note)) => {
+        Ok(pid) => {
             let r = receipt::update(&id, |x| {
                 x.provider_id = Some(pid);
-                x.egress_verified = verified;
-                x.network_policy = network_policy;
-                x.note = note;
                 x.state = State::Running;
                 Ok(())
             })?;

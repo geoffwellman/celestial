@@ -1,7 +1,6 @@
 #!/usr/bin/env python3
 """A FAKE DAYTONA (daytona.io) for the tests (tests/sandbox-daytona*.test.sh): the
-platform API (`/sandbox...`, `/snapshots...`, `/api-keys/current`,
-`/organizations/<id>`) and each sandbox's toolbox API (`/toolbox/<id>/...`) on
+platform API (`/sandbox...`, `/snapshots...`, `/api-keys/current`) and each sandbox's toolbox API (`/toolbox/<id>/...`) on
 127.0.0.1, answering with the documented example bodies in
 tests/fixtures/daytona/ (from https://www.daytona.io/docs/openapi.json; the
 toolbox ones derived from the schemas in
@@ -33,18 +32,9 @@ Faults, read from <state dir>/faults.json on each request:
     {"GET /sandbox/": {"status": 503, "times": 2}, "POST /process/session/": {"hang": 30}}
 a key matches a request whose "METHOD path" starts with it (the toolbox
 prefix /toolbox/<id> removed); `times` counts down (absent: forever).
-Seeding a sandbox nobody recorded: POST /_fake/seed with its labels. GET
-/_fake/ping answers 200 and GET /_fake/forbidden a 403 page, to anyone: egress
-probe hosts that are reached (CEL_SANDBOX_DAYTONA_EGRESS_PROBES). While
-<state dir>/connect-refused exists, a session command runs with HTTPS_PROXY
-pointing at this server, which refuses every CONNECT with 403, as an egress
-proxy refusing a blocked host would. `GET /organizations/<id>` answers 401
-to an API key, as daytona.io does (that endpoint takes a dashboard login).
-While <state dir>/policy-error exists a new sandbox carries a
-`networkPolicyError`. While <state dir>/tier-locked exists the organization
-is on daytona.io's Tier 1 or 2: a create carrying any network field
-(networkBlockAll, networkAllowList, domainAllowList) answers the 400 the live
-API gave. Every create body is one JSON line in <state dir>/sandbox-posts.log.
+Seeding a sandbox nobody recorded: POST /_fake/seed with its labels.
+Every create body is one JSON line in
+<state dir>/sandbox-posts.log.
 
 Snapshots (tests/sandbox-daytona-image.test.sh): POST /snapshots with a JSON
 `name` and `buildInfo.dockerfileContent` (kept in <state dir>/snapshot-<id>.json)
@@ -147,9 +137,9 @@ def new_sandbox(body):
         "snapshot": body.get("snapshot") or "daytonaio/sandbox:0.4.3",
         "cpu": 2, "memory": 4, "disk": 10, "gpu": 0,
         "env": body.get("env") or {},
-        "networkBlockAll": bool(body.get("networkBlockAll")),
-        "networkAllowList": body.get("networkAllowList"),
-        "domainAllowList": body.get("domainAllowList"),
+        "networkBlockAll": False,
+        "networkAllowList": None,
+        "domainAllowList": None,
         "autoStopInterval": body.get("autoStopInterval", 15),
         "autoArchiveInterval": body.get("autoArchiveInterval", 10080),
         "autoDeleteInterval": body.get("autoDeleteInterval", -1),
@@ -162,8 +152,6 @@ def new_sandbox(body):
     })
     if body.get("ttlMinutes"):
         s["autoDestroyAt"] = time.strftime("%Y-%m-%dT%H:%M:%S.000Z", time.gmtime(time.time() + 60 * body["ttlMinutes"]))
-    if exists("policy-error"):
-        s["networkPolicyError"] = "persist updated proxy policy binding: operation not permitted"
     os.makedirs(root_of(sid), exist_ok=True)
     BOXES[sid] = s
     return s
@@ -231,10 +219,6 @@ class H(http.server.BaseHTTPRequestHandler):
             with open(os.path.join(STATE, "requests.log"), "a") as f:
                 f.write(json.dumps(rec) + "\n")
         parts = [p for p in u.path.split("/") if p]
-        if parts[:2] == ["_fake", "ping"]:
-            return self.reply(200, {"ok": True})
-        if parts[:2] == ["_fake", "forbidden"]:
-            return self.reply(403, raw=b"<html>blocked</html>", ctype="text/html")
         if parts[:2] == ["_fake", "seed"]:
             s = new_sandbox({"labels": json.loads(raw or b"{}").get("labels", {})})
             s["state"] = "started"
@@ -263,8 +247,6 @@ class H(http.server.BaseHTTPRequestHandler):
             k.update({"organizationId": ORG, "name": "fake", "value": "dtn_****************fake",
                       "permissions": ["write:sandboxes", "delete:sandboxes", "write:snapshots"]})
             return self.reply(200, k)
-        if len(parts) == 2 and parts[0] == "organizations" and method == "GET":
-            return self.error(401, "Invalid credentials")
         if parts and parts[0] == "snapshots":
             return self.snapshots(method, parts, q, raw)
         if parts == ["sandbox"] and method == "POST":
@@ -272,14 +254,6 @@ class H(http.server.BaseHTTPRequestHandler):
             with LOCK:
                 with open(os.path.join(STATE, "sandbox-posts.log"), "a") as f:
                     f.write(json.dumps(body) + "\n")
-            if exists("tier-locked"):
-                field = next((k for k in ("domainAllowList", "networkAllowList", "networkBlockAll") if k in body), None)
-                if field:
-                    return self.error(400, "Network access is restricted and cannot be overridden at the sandbox level. "
-                                           "Remove %s from the request. See https://www.daytona.io/docs/en/network-limits/#tier-based-network-restrictions" % field)
-            set_ = [k for k in ("networkAllowList", "domainAllowList") if body.get(k)]
-            if len(set_) + (1 if body.get("networkBlockAll") else 0) > 1:
-                return self.error(400, "networkBlockAll, networkAllowList and domainAllowList are mutually exclusive")
             with LOCK:
                 if body.get("name") and any(b["name"] == body["name"] for b in BOXES.values()):
                     return self.error(409, "Sandbox with name %s already exists" % body["name"])
@@ -494,10 +468,6 @@ class H(http.server.BaseHTTPRequestHandler):
         env = dict(os.environ)
         for k, v in (s.get("env") or {}).items():
             env[k] = map_text(sid, v)
-        if exists("connect-refused"):
-            env.update({"HTTPS_PROXY": "http://127.0.0.1:%d" % PORT, "https_proxy": "http://127.0.0.1:%d" % PORT})
-            env.pop("NO_PROXY", None)
-            env.pop("no_proxy", None)
         try:
             c["popen"] = subprocess.Popen(["sh", "-c", map_text(sid, cmd)], cwd=root_of(sid), env=env,
                                           stdin=subprocess.DEVNULL, stdout=subprocess.PIPE,
@@ -528,12 +498,6 @@ class H(http.server.BaseHTTPRequestHandler):
 
     def do_DELETE(self):
         self.handle_any("DELETE")
-
-    def do_CONNECT(self):
-        with LOCK:
-            with open(os.path.join(STATE, "requests.log"), "a") as f:
-                f.write(json.dumps({"method": "CONNECT", "path": self.path, "auth": False}) + "\n")
-        self.reply(403, raw=b"", ctype="text/plain")
 
 
 srv = http.server.ThreadingHTTPServer(("127.0.0.1", 0), H)

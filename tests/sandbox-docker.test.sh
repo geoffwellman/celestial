@@ -76,7 +76,7 @@ test_sandbox_docker_create_exec_put_get_dispatch_collect_and_destroy() {
       || { echo "create failed: $out"; exit 1; }
     id="$(jq -r .id <<<"$out")"; pid="$(jq -r .provider_id <<<"$out")"
     assert_eq "$(docker inspect -f '{{index .Config.Labels "cel.sandbox"}} {{index .Config.Labels "cel.test"}} {{.HostConfig.NetworkMode}} {{.HostConfig.CapDrop}}' "$pid")" \
-      "$id true none [ALL]"
+      "$id true bridge [ALL]"
     printf 'payload\n' >"$T/in.txt"
     "$CEL_ROOT/bin/cel" sandbox put "$id" "$T/in.txt" /cel/data/in.txt >/dev/null
     out="$("$CEL_ROOT/bin/cel" sandbox exec "$id" --workdir /cel/data -- sh -c 'cat in.txt; echo err >&2; tr a-z A-Z <in.txt >out.txt')"
@@ -127,7 +127,7 @@ test_sandbox_docker_create_exec_put_get_dispatch_collect_and_destroy() {
   )
 }
 
-test_sandbox_docker_agent_mail_terminal_and_a_way_out_to_the_proxy_alone() {
+test_sandbox_docker_agent_mail_terminal_the_proxy_and_an_open_network() {
   if ! docker info >/dev/null 2>&1; then
     echo "skipped: Docker is not usable here (docker info failed)"
     return 0
@@ -152,7 +152,7 @@ test_sandbox_docker_agent_mail_terminal_and_a_way_out_to_the_proxy_alone() {
     [ "$(jq -r .agent_sha256 <<<"$out")" = "$(sha256sum "$XDG_DATA_HOME/cel/bin/current/cel-agent" | cut -d' ' -f1)" ] \
       || { echo "cel-agent went in unchecked"; exit 1; }
     assert_eq "$(docker inspect -f '{{.HostConfig.NetworkMode}} {{json .HostConfig.Binds}}' "$pid")" \
-      "none [\"$XDG_DATA_HOME/cel/sandbox/proxy:/cel/run:ro\"]"
+      "bridge [\"$XDG_DATA_HOME/cel/sandbox/proxy:/cel/run:ro\"]"
 
     # The lifecycle unit relays its mail both ways, stamping what it sends with its own name.
     CEL_SANDBOX_RELAY_SECS=0.3 CEL_SANDBOX_REAP_SECS=3600 "$XDG_DATA_HOME/cel/bin/current/cel" sandbox-lifecycle 2>"$T/life.log" &
@@ -178,9 +178,9 @@ test_sandbox_docker_agent_mail_terminal_and_a_way_out_to_the_proxy_alone() {
     assert_eq "$rc" 1
     assert_contains "$out" "attached 42 /dev/pts/"
 
-    # The way out is the proxy alone: no interface but loopback, nothing on
-    # the host or beyond reachable, and the capped token answered through
-    # the tunnel to the proxy's socket.
+    # The capped token answered through the tunnel to the proxy's socket,
+    # and the network is Docker's default bridge: the outside is reachable,
+    # so package managers work (docs/sandboxes.md "Network").
     python3 - "$T/gport" <<'PY' &
 import http.server, json, sys
 class H(http.server.BaseHTTPRequestHandler):
@@ -205,15 +205,16 @@ PY
       tun=$!; sleep 1
       printf "proxy:%s\n" "$(curl -s -o /dev/null -w "%{http_code}" -H "Authorization: Bearer $1" \
         -H content-type:application/json -d "{\"model\":\"m1\",\"max_tokens\":5}" http://127.0.0.1:8318/v1/messages)"
-      for u in http://1.1.1.1/ "http://172.17.0.1:$2/" "http://host.docker.internal:$2/" https://github.com/; do
-        curl -s -m 3 -o /dev/null "$u" && echo "reached $u"
-      done
-      echo "interfaces: $(ls /sys/class/net | tr "\n" " ")"
-      kill "$tun"' sh "$tok" "$pport")"
+      curl -s -m 10 -o /dev/null https://github.com/ && echo "reached github"
+      kill "$tun"' sh "$tok")"
     stdout="$(jq -r .stdout <<<"$out")"
     assert_contains "$stdout" "proxy:200"
-    case "$stdout" in *reached*) echo "the sandbox reached past the proxy: $stdout"; exit 1 ;; esac
-    assert_contains "$stdout" "interfaces: lo "
+    # Only where this host itself reaches the outside.
+    if curl -s -o /dev/null -m 10 https://github.com/; then
+      assert_contains "$stdout" "reached github"
+    else
+      echo "skipped: no outside network"
+    fi
     jq -e --arg id "$id" 'select(.sandbox == $id and .decision == "forward")' "$XDG_DATA_HOME/cel/sandbox/audit.jsonl" >/dev/null
 
     "$CEL_ROOT/bin/cel" sandbox destroy "$id" >/dev/null
