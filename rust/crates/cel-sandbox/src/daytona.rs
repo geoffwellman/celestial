@@ -333,6 +333,33 @@ fn limited_egress_refuses(policy: LimitedEgress, verified: bool, model_token: bo
         }
 }
 
+/// Whether `POST /sandbox` was refused because the org (daytona.io Tier 1 or
+/// 2) takes no sandbox-level network field. The live API answers 400 with
+/// `{"path":"/api/sandbox","timestamp":…,"statusCode":400,"error":"Bad
+/// Request","message":"Network access is restricted and cannot be overridden
+/// at the sandbox level. Remove domainAllowList from the request. See
+/// https://www.daytona.io/docs/en/network-limits/#tier-based-network-restrictions"}`.
+/// The OpenAPI document gives errors no schema, and the body's only code is
+/// `error`, the HTTP status phrase ("Bad Request"), shared by every 400; so
+/// the message is the marker, matched without case on its middle.
+fn org_overrides_network(st: u16, b: &[u8]) -> bool {
+    if st != 400 {
+        return false;
+    }
+    let v: Value = serde_json::from_slice(b).unwrap_or(Value::Null);
+    let msg = match &v["message"] {
+        Value::String(s) => s.clone(),
+        Value::Array(a) => a
+            .iter()
+            .filter_map(Value::as_str)
+            .collect::<Vec<_>>()
+            .join(" "),
+        _ => String::from_utf8_lossy(b).into_owned(),
+    };
+    msg.to_ascii_lowercase()
+        .contains("cannot be overridden at the sandbox level")
+}
+
 /// What the egress probe found from inside a sandbox.
 #[derive(Debug, PartialEq)]
 enum Egress {
@@ -1187,16 +1214,38 @@ impl Provider for Daytona {
         if let Some(r) = &self.region {
             body["target"] = json!(r);
         }
-        let (st, b) = self
-            .http(
-                "POST",
-                &format!("{}/sandbox", self.api),
-                Body::Json(&body),
-                JSON_MAX,
-                Retry::Safe,
-                until,
-            )
-            .await?;
+        // An org on daytona.io's Tier 1 or 2 refuses any sandbox-level network
+        // field with a 400, making nothing. Under B the create is made once
+        // more without them, under the org's own policy; the name, so the
+        // 409 rule, is the same.
+        let mut org_policy = false;
+        let (st, b) = loop {
+            let (st, b) = self
+                .http(
+                    "POST",
+                    &format!("{}/sandbox", self.api),
+                    Body::Json(&body),
+                    JSON_MAX,
+                    Retry::Safe,
+                    until,
+                )
+                .await?;
+            if org_policy || !org_overrides_network(st, &b) {
+                break (st, b);
+            }
+            if limited_egress_refuses(LIMITED_EGRESS, false, !spec.egress.is_empty()) {
+                bail!(
+                    "this Daytona org (Tier 1/2) refuses a sandbox-level network policy, so Celestial cannot lock the sandbox down; nothing was made. Daytona said: {}",
+                    error_text(st, &b)
+                );
+            }
+            if let Some(o) = body.as_object_mut() {
+                for k in ["networkBlockAll", "networkAllowList", "domainAllowList"] {
+                    o.remove(k);
+                }
+            }
+            org_policy = true;
+        };
         let v: Value = match st {
             200..=299 => serde_json::from_slice(&b)?,
             // The name is taken: by this create, when an earlier try's answer
@@ -1217,7 +1266,11 @@ impl Provider for Daytona {
             bail!("daytona accepted the create but named no sandbox");
         };
         let v = self.wait_for(&pid, "started", until).await?;
-        net.check(&v)?;
+        // Read back: the policy asked for, applied - or, made under the org's
+        // policy, none of the sandbox's own.
+        if !org_policy {
+            net.check(&v)?;
+        }
         // `/cel` is Celestial's folder in every sandbox, its user's to write.
         let tb = Self::toolbox_of(&pid, &v)?;
         let mk = self
@@ -1231,7 +1284,7 @@ impl Provider for Daytona {
             .run(&tb, &probe, Duration::from_secs(40), until)
             .await?;
         let found = probe_result(&p.stdout);
-        let verified = found == Egress::Blocked;
+        let verified = !org_policy && found == Egress::Blocked;
         if limited_egress_refuses(LIMITED_EGRESS, verified, !spec.egress.is_empty()) {
             match found {
                 Egress::Unknown => bail!(
@@ -1243,14 +1296,19 @@ impl Provider for Daytona {
                 ),
             }
         }
-        let note = match found {
-            Egress::Blocked => None,
-            Egress::Open => Some(format!(
-                "network lock-down not in force on this Daytona org (Tier 1/2): the sandbox can reach Daytona's essential-services list (probe of {}: {})",
+        let note = match (org_policy, &found) {
+            (false, Egress::Blocked) => None,
+            (true, _) | (_, Egress::Open) => Some(format!(
+                "network lock-down not in force on this Daytona org (Tier 1/2): the sandbox can reach Daytona's essential-services list ({}probe of {}: {})",
+                if org_policy {
+                    "Daytona refused a sandbox-level network policy, so the org's applies; "
+                } else {
+                    ""
+                },
                 urls.join(", "),
                 p.stdout.trim()
             )),
-            Egress::Unknown => Some(format!(
+            (false, Egress::Unknown) => Some(format!(
                 "network lock-down not checked: the sandbox has no curl, nor bash and timeout (probe: {})",
                 p.stdout.trim()
             )),
@@ -1280,6 +1338,7 @@ impl Provider for Daytona {
         Ok(Made {
             provider_id: pid,
             egress_verified: Some(verified),
+            network_policy: Some(if org_policy { "org" } else { "sandbox" }.into()),
             note,
         })
     }
@@ -1805,6 +1864,31 @@ mod tests {
         assert!(Net::BlockAll
             .check(&json!({"networkBlockAll": false}))
             .is_err());
+    }
+
+    #[test]
+    fn a_tier_locked_org_is_known_by_its_400_alone() {
+        let live = br#"{"path":"/api/sandbox","timestamp":"2026-12-03T12:00:00.000Z","statusCode":400,"error":"Bad Request","message":"Network access is restricted and cannot be overridden at the sandbox level. Remove domainAllowList from the request. See https://www.daytona.io/docs/en/network-limits/#tier-based-network-restrictions"}"#;
+        assert!(org_overrides_network(400, live));
+        assert!(org_overrides_network(
+            400,
+            br#"{"message":["NETWORK access CANNOT BE OVERRIDDEN AT THE SANDBOX LEVEL"]}"#
+        ));
+        assert!(org_overrides_network(
+            400,
+            b"cannot be overridden at the sandbox level"
+        ));
+        // Another status, or another 400, is not it.
+        assert!(!org_overrides_network(403, live));
+        assert!(!org_overrides_network(409, live));
+        assert!(!org_overrides_network(400, br#"{"statusCode":400,"error":"Bad Request","message":"networkBlockAll, networkAllowList and domainAllowList are mutually exclusive"}"#));
+        // Under A the 400 is refused; under B it is retried bare; under C
+        // only a sandbox with a model token is refused.
+        use LimitedEgress::*;
+        assert!(limited_egress_refuses(A, false, false));
+        assert!(!limited_egress_refuses(B, false, true));
+        assert!(limited_egress_refuses(C, false, true));
+        assert!(!limited_egress_refuses(C, false, false));
     }
 
     #[test]

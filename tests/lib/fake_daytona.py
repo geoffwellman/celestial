@@ -41,7 +41,10 @@ pointing at this server, which refuses every CONNECT with 403, as an egress
 proxy refusing a blocked host would. `GET /organizations/<id>` answers 401
 to an API key, as daytona.io does (that endpoint takes a dashboard login).
 While <state dir>/policy-error exists a new sandbox carries a
-`networkPolicyError`.
+`networkPolicyError`. While <state dir>/tier-locked exists the organization
+is on daytona.io's Tier 1 or 2: a create carrying any network field
+(networkBlockAll, networkAllowList, domainAllowList) answers the 400 the live
+API gave. Every create body is one JSON line in <state dir>/sandbox-posts.log.
 
 Snapshots (tests/sandbox-daytona-image.test.sh): POST /snapshots with a JSON
 `name` and `buildInfo.dockerfileContent` (kept in <state dir>/snapshot-<id>.json)
@@ -266,6 +269,14 @@ class H(http.server.BaseHTTPRequestHandler):
             return self.snapshots(method, parts, q, raw)
         if parts == ["sandbox"] and method == "POST":
             body = json.loads(raw)
+            with LOCK:
+                with open(os.path.join(STATE, "sandbox-posts.log"), "a") as f:
+                    f.write(json.dumps(body) + "\n")
+            if exists("tier-locked"):
+                field = next((k for k in ("domainAllowList", "networkAllowList", "networkBlockAll") if k in body), None)
+                if field:
+                    return self.error(400, "Network access is restricted and cannot be overridden at the sandbox level. "
+                                           "Remove %s from the request. See https://www.daytona.io/docs/en/network-limits/#tier-based-network-restrictions" % field)
             set_ = [k for k in ("networkAllowList", "domainAllowList") if body.get(k)]
             if len(set_) + (1 if body.get("networkBlockAll") else 0) > 1:
                 return self.error(400, "networkBlockAll, networkAllowList and domainAllowList are mutually exclusive")

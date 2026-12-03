@@ -457,6 +457,7 @@ impl Provider for LocalDocker {
         Ok(Made {
             provider_id: id,
             egress_verified: None,
+            network_policy: None,
             note: None,
         })
     }

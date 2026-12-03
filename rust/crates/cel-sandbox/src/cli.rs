@@ -387,6 +387,7 @@ async fn make(nb: NewBox) -> Result<(Receipt, Any, Option<String>)> {
         session: None,
         branch: nb.branch.clone(),
         egress_verified: None,
+        network_policy: None,
     };
     receipt::create(&r)?;
     let mut env = match &nb.agent {
@@ -433,14 +434,15 @@ async fn make(nb: NewBox) -> Result<(Receipt, Any, Option<String>)> {
                 .await
                 .map_err(|e| Error(format!("the model token could not be put in: {e}")))?;
         }
-        Ok::<_, Error>((pid, made.egress_verified, made.note))
+        Ok::<_, Error>((pid, made.egress_verified, made.network_policy, made.note))
     }
     .await;
     match made {
-        Ok((pid, verified, note)) => {
+        Ok((pid, verified, network_policy, note)) => {
             let r = receipt::update(&id, |x| {
                 x.provider_id = Some(pid);
                 x.egress_verified = verified;
+                x.network_policy = network_policy;
                 x.note = note;
                 x.state = State::Running;
                 Ok(())
