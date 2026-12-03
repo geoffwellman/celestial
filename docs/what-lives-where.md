@@ -73,7 +73,11 @@ every tree, with three exceptions:
 - **A zombie or dead process** (`Z`/`X`) runs nothing and keeps nothing - unless
   it is a thread-group leader whose other threads still run: a `Z` leader with
   any thread that is not `Z`/`X` is alive. A pid whose state cannot be read
-  counts as alive.
+  counts as alive. An exiting process loses its cwd a moment before it turns
+  `Z` or leaves `/proc`, so an unreadable cwd that would keep every tree is
+  read once more after 20 ms: a process that is then gone or `Z`/`X` keeps
+  nothing, one whose cwd now reads keeps its own tree, and any other keeps
+  every tree as before.
 - **Fixed system processes:** the user's own `systemd`, `(sd-pam)`,
   `ssh-agent`, `sshd-session` and `sftp-server`, matched by exact name.
 - **An own-uid `smbd`** (Samba forks one per client, running as the connecting
