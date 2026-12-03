@@ -297,6 +297,85 @@ test_ready_tickets_failed_ls_remote_is_not_kept() {
   sp_teardown
 }
 
+# The one branch query per account (gh api graphql through _forge_gh) stands
+# in for `git ls-remote`, which the bash ran inside the workspace's
+# environment. Of env.local it gets GH_TOKEN alone, and only when the
+# workspace declares no github.user. Nothing that points gh at another host
+# or account store (GH_HOST, GH_CONFIG_DIR, GH_ENTERPRISE_TOKEN, ...), no
+# GIT_* (gh's graphql runs no git), no FORGEJO_* (the query is GitHub's), and
+# none of env.local's other names. Every gh call logs what it saw.
+_ready_env_box() { # <env.local lines>
+  _ready_box || return 1
+  rm -rf "$SP_FX/alpha/repos/widget"
+  git init -q "$SP_FX/alpha/repos/widget" && git -C "$SP_FX/alpha/repos/widget" remote add origin git@github.com:someone/widget.git
+  printf '%s' "$1" > "$SP_FX/alpha/env.local"
+  printf 'a\trefs/heads/WG-1-someone\n' > "$SP_FX/heads.widget"
+  local v vars=""
+  for v in GH_TOKEN GH_HOST GH_CONFIG_DIR GH_ENTERPRISE_TOKEN GH_REPO GIT_ASKPASS GIT_SSH_COMMAND GIT_EXEC_PATH FORGEJO_TOKEN FORGEJO_URL CEL_ISOLATION_MARKER LINEAR_API_KEY; do
+    vars+=" $v=\${$v-<unset>}"
+  done
+  cat > "$T/bin/gh" <<SH
+#!/usr/bin/env bash
+printf '%s\n' "\$1 \$2$vars" >> "$SP_FX/gh.env"
+if [ "\$1 \$2" = "auth token" ]; then [ "\${4:-}" = acct-b ] && { echo tok-declared; exit 0; }; exit 1; fi
+exec "$T/gh-fixture" "\$@"
+SH
+  chmod +x "$T/bin/gh"
+}
+_ready_clean() {
+  ( unset GH_TOKEN GH_HOST GH_CONFIG_DIR GH_ENTERPRISE_TOKEN GH_REPO GIT_ASKPASS GIT_SSH_COMMAND GIT_EXEC_PATH FORGEJO_TOKEN FORGEJO_URL LINEAR_API_KEY
+    export CEL_ISOLATION_MARKER=parent; _ready >/dev/null )
+}
+_gh_saw() { grep "^$1 " "$SP_FX/gh.env" 2>/dev/null; }
+_unset_but() { # <name=value...>: the expected log tail, every other name unset
+  local v out="" kv
+  for v in GH_TOKEN GH_HOST GH_CONFIG_DIR GH_ENTERPRISE_TOKEN GH_REPO GIT_ASKPASS GIT_SSH_COMMAND GIT_EXEC_PATH FORGEJO_TOKEN FORGEJO_URL CEL_ISOLATION_MARKER LINEAR_API_KEY; do
+    kv="$v=<unset>"
+    local a; for a; do [ "${a%%=*}" != "$v" ] || kv="$a"; done
+    out+=" $kv"
+  done
+  printf '%s' "$out"
+}
+
+test_ready_tickets_branch_query_gets_only_env_locals_gh_token() {
+  _ready_env_box 'LINEAR_API_KEY=fixture-alpha
+GH_TOKEN=tok-envlocal
+GH_HOST=ghe.example.com
+GH_CONFIG_DIR=/tmp/other-accounts
+GH_ENTERPRISE_TOKEN=tok-ghe
+GH_REPO=other/repo
+GIT_ASKPASS=/tmp/askpass
+GIT_SSH_COMMAND="ssh -i /tmp/k"
+GIT_EXEC_PATH=/tmp/git-core
+FORGEJO_TOKEN=fj-envlocal
+FORGEJO_URL=https://forgejo.example.com
+CEL_ISOLATION_MARKER=alpha
+' || { sp_teardown; return 1; }
+  _ready_clean
+  assert_eq "$(_gh_saw 'api graphql')" "api graphql$(_unset_but GH_TOKEN=tok-envlocal CEL_ISOLATION_MARKER=parent)" \
+    || { cat "$SP_FX/gh.env" 2>/dev/null; sp_teardown; return 1; }
+  ! grep -qx widget "$SP_FX/lsr.log" 2>/dev/null || _fail "widget fell back to ls-remote" || return 1
+  ! _msgs | grep -q 'WG-1 is in' || _fail "WG-1 has a branch but was handed off" || return 1
+  sp_teardown
+}
+
+# A declared github.user's token wins: env.local's GH_TOKEN reaches neither
+# the token lookup (`gh auth token --user` answers GH_TOKEN when it is set)
+# nor the query.
+test_ready_tickets_branch_query_uses_the_declared_users_token() {
+  _ready_env_box 'LINEAR_API_KEY=fixture-alpha
+GH_TOKEN=tok-envlocal
+' || { sp_teardown; return 1; }
+  printf 'github:\n  user: acct-b\n' >> "$SP_FX/alpha/workspace.yaml"
+  _ready_clean
+  assert_eq "$(_gh_saw 'auth token')" "auth token$(_unset_but CEL_ISOLATION_MARKER=parent)" \
+    || { cat "$SP_FX/gh.env" 2>/dev/null; sp_teardown; return 1; }
+  assert_eq "$(_gh_saw 'api graphql')" "api graphql$(_unset_but GH_TOKEN=tok-declared CEL_ISOLATION_MARKER=parent)" \
+    || { cat "$SP_FX/gh.env" 2>/dev/null; sp_teardown; return 1; }
+  ! grep -qx widget "$SP_FX/lsr.log" 2>/dev/null || _fail "widget fell back to ls-remote" || return 1
+  sp_teardown
+}
+
 # The same box through the bash `_steward_ready_tickets` and the native step:
 # what each said, mailed and recorded is the same, case by case.
 test_ready_tickets_rust_matches_the_bash() {
