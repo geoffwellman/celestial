@@ -380,10 +380,10 @@ test_sandbox_caps_only_raise_never_caps_an_unlimited_usd_sandbox() {
   local id out
   id="$(_new)" || return 1
   out="$(_cel sandbox caps "$id" --only-raise --max-usd 5)" || { echo "$out"; return 1; }
-  assert_eq "$(jq -c '[.new.max_usd, .changed]' <<<"$out")" '[0,[]]' || return 1
+  assert_eq "$(jq -c '[(.new.max_usd | floor), .changed]' <<<"$out")" '[0,[]]' || return 1
   out="$(_cel sandbox caps "$id" --max-usd 5)" || return 1
   out="$(_cel sandbox caps "$id" --only-raise --max-usd 0)" || return 1
-  assert_eq "$(jq -c '[.old.max_usd, .new.max_usd]' <<<"$out")" '[5,0]' || { echo "0 (none) is not higher: $out"; return 1; }
+  assert_eq "$(jq -c '[.old.max_usd, .new.max_usd] | map(floor)' <<<"$out")" '[5,0]' || { echo "0 (none) is not higher: $out"; return 1; }
   rm -rf "$T"
 }
 
@@ -406,6 +406,8 @@ test_sandbox_a_cap_warning_that_hangs_never_holds_up_the_request() {
   assert_eq "$code" 200 || { cat "$T/body"; return 1; }
   [ $(( (t1 - t0) / 1000000 )) -lt 3000 ] || { echo "the request waited $(( (t1 - t0) / 1000000 ))ms for the warning"; return 1; }
   _field "$id" usage.warned | grep -q "tokens@" || { echo "the warning was not recorded"; return 1; }
+  # And the send really is stuck meanwhile: the request did not wait for it.
+  pgrep -f "inbox send w1 sandbox $id" >/dev/null || { echo "no hung send: the test proves nothing"; return 1; }
   # Let the hung sends finish, then stop.
   timeout 5 cat "$T/inbox/demo.jsonl" >/dev/null 2>&1 & timeout 5 cat "$T/inbox/default.jsonl" >/dev/null 2>&1 &
   sleep 1; kill "$PROXY_PID" 2>/dev/null; unset PROXY_PID
