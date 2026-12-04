@@ -695,27 +695,58 @@ test_gc_rejects_unknown_arguments_and_names_box() {
 # closes the reviewer is done. Not idle-for-a-while, not probably-finished -
 # done, by a fact about the world. Cleanup never looked at them because a
 # reviewer runs in the orchestrator's own checkout, not under ~/.herdr/worktrees.
+#
+# Driven through `cel gc` as a user runs it: herdr and gh are executables
+# first on PATH ($T/stub); the bash rules the pass asks through its bridge
+# are overridden in $T/stubs.sh (CEL_BRIDGE_TEST_STUBS, the suite's bridge
+# seam). The roster gc reads is $T/roster.gc on its first ask, and what
+# `herdr agent list` says ($T/agents.json) on every later one - a release
+# asks again whether anything stands in the checkout it would drop.
 _gc_reviewer_fixture() {
   T="$(mktemp -d)"
-  export HOME="$T/home" CEL_REVIEWERS_STATE="$T/reviewers.json" CEL_REGISTRY="$T/registry.yaml"
-  mkdir -p "$HOME" "$T/ws/repos/widget"
+  export HOME="$T/home" CEL_REVIEWERS_STATE="$T/reviewers.json" CEL_REGISTRY="$T/registry.yaml" \
+    XDG_STATE_HOME="$T/state" XDG_DATA_HOME="$T/data" CEL_BRIDGE_TEST_STUBS="$T/stubs.sh" GC_T="$T"
+  rt_fixture_install
+  mkdir -p "$HOME" "$T/ws/repos/widget" "$T/stub"
   # gc asks only about a repo its workspace declares: widget on GitHub.
   printf 'name: rvws\nrepos:\n  - name: widget\n    url: git@github.com:acme/widget.git\n' > "$T/ws/workspace.yaml"
   registry_add rvws "$T/ws" ""
-  GC_SINK="$T/sink"; : > "$GC_SINK"
-  GC_PR_STATE=MERGED
+  export GC_SINK="$T/sink" GC_PR_STATE=MERGED GC_PR_HEAD="" GC_GH=""
+  : > "$GC_SINK"
   GC_REVIEW_STATUS=idle
   reviewers_record "$T/ws" widget 71 w1:p3 widget-pr-71-review
-  herdr() {
-    case "$1 $2" in
-      "pane close") printf 'close %s\n' "$3" >> "$GC_SINK";;
-      *) return 1;;
-    esac
-  }
-  gh() {
-    [ "$GC_PR_STATE" != UNKNOWN ] || return 1
-    jq -n --arg s "$GC_PR_STATE" '{state:$s}'
-  }
+  cat > "$CEL_BRIDGE_TEST_STUBS" <<'SH'
+cel_agent_list() {
+  local r
+  if [ -f "$GC_T/roster.gc" ]; then r="$(cat "$GC_T/roster.gc")"; rm -f "$GC_T/roster.gc"
+  else r="$(herdr agent list)" || return 1; fi
+  jq -e '.result.agents | type == "array"' >/dev/null 2>&1 <<<"$r" || return 1
+  printf '%s\n' "$r"
+}
+boxguard_pressure() { return 1; }
+SH
+  cat > "$T/stub/herdr" <<'SH'
+#!/usr/bin/env bash
+case "$1 $2" in
+  "workspace list") printf '{"result":{"workspaces":[]}}';;
+  "pane list") printf '{"result":{"panes":[]}}';;
+  "agent list") cat "$GC_T/agents.json";;
+  "pane close") printf 'close %s\n' "$3" >> "$GC_SINK";;
+  "pane process-info") exit 1;;  # a pane's process is not proven: no workspace attributed
+  *) printf 'herdr %s\n' "$*" >> "$GC_SINK"; exit 1;;
+esac
+SH
+  # GC_GH, when set, logs every ask; a repo named from a deleted folder or a
+  # checkout name is no repo gh knows.
+  cat > "$T/stub/gh" <<'SH'
+#!/usr/bin/env bash
+[ -z "$GC_GH" ] || printf '%s\n' "$*" >> "$GC_GH"
+case "$*" in *"(deleted)"*|*"widget-pr-"*) exit 1;; esac
+[ "$1 $2" = "pr view" ] && [ "$GC_PR_STATE" != UNKNOWN ] || exit 1
+jq -n --arg s "$GC_PR_STATE" --arg h "$GC_PR_HEAD" '{state:$s} + (if $h == "" then {} else {headRefOid:$h} end)'
+SH
+  chmod +x "$T/stub/herdr" "$T/stub/gh"
+  export PATH="$T/stub:$PATH"
 }
 
 _gc_reviewer_agents() { # the herdr roster this reviewer's pane appears in
@@ -723,17 +754,31 @@ _gc_reviewer_agents() { # the herdr roster this reviewer's pane appears in
     '{result:{agents:[{pane_id:"w1:p3",name:"widget-pr-71-review",cwd:"/w/repos/widget",agent_status:$s}]}}'
 }
 
+_gc_rv_stub() { printf '%s\n' "$1" >> "$CEL_BRIDGE_TEST_STUBS"; } # <bash>: a bridge override
+
+# One `cel gc`: <dry 0|1> [the roster gc reads] [the roster after that read,
+# else GC_LATER_ROSTER, else the same]
+_gc_rv_gc() {
+  local roster="${2:-$(_gc_reviewer_agents)}"
+  printf '%s' "$roster" > "$T/roster.gc"
+  printf '%s' "${3:-${GC_LATER_ROSTER:-$roster}}" > "$T/agents.json"
+  if [ "$1" = 1 ]; then cmd_gc --dry-run; else cmd_gc; fi
+}
+
+_gc_rv_closed() { # <gc output> -> its summary's count of reviewers closed
+  printf '%s\n' "$1" | sed -n 's/^gc: [0-9]* worktrees removed, \([0-9]*\) reviewers closed.*/\1/p'
+}
+
 test_gc_keeps_rex_reviewers_without_herdr_controls_or_checkout_release() {
   _gc_reviewer_fixture
-  local agents pane='rex/session:fixture/block:fixture'
+  local agents pane='rex/session:fixture/block:fixture' out
   reviewers_write "$(reviewers_rows | jq --arg p "$pane" 'map(.pane = $p | .backend = "rex")')"
   agents="$(_gc_reviewer_agents | jq --arg p "$pane" '.result.agents[0] |= (.pane_id = $p | .backend = "rex")')"
-  herdr() { printf '%s\n' "$*" >> "$GC_SINK"; return 1; }
-  reviewer_checkout_release() { printf 'release\n' >> "$GC_SINK"; }
-  _gc_reviewers 0 "$agents" >/dev/null 2>&1
+  _gc_rv_stub 'reviewer_checkout_release() { printf "release\n" >> "$GC_SINK"; }'
+  out="$(_gc_rv_gc 0 "$agents" 2>&1)"
   assert_eq "$(cat "$GC_SINK")" ''
   assert_eq "$(reviewers_find "$T/ws" widget 71 | jq -r .pane)" "$pane"
-  assert_eq "$reviewers_closed" 0
+  assert_eq "$(_gc_rv_closed "$out")" 0
   rm -rf "$T"
 }
 
@@ -742,8 +787,7 @@ test_gc_adopts_rex_reviewers_with_backend_identity_and_does_not_close_them() {
   local agents pane='rex/session:fixture/block:fixture'
   reviewers_write '[]'
   agents="$(_gc_reviewer_agents | jq --arg p "$pane" '.result.agents[0] |= (.pane_id = $p | .backend = "rex")')"
-  herdr() { printf '%s\n' "$*" >> "$GC_SINK"; return 1; }
-  _gc_reviewers 0 "$agents" >/dev/null 2>&1
+  _gc_rv_gc 0 "$agents" >/dev/null 2>&1
   assert_eq "$(cat "$GC_SINK")" ''
   assert_eq "$(reviewers_find "$T/ws" widget 71 | jq -r .backend)" rex
   assert_eq "$(reviewers_find "$T/ws" widget 71 | jq -r .pane)" "$pane"
@@ -752,8 +796,9 @@ test_gc_adopts_rex_reviewers_with_backend_identity_and_does_not_close_them() {
 
 test_gc_unreadable_roster_cannot_drop_reviewer_records_or_checkouts() {
   _gc_reviewer_fixture
-  reviewer_checkout_release() { printf 'release\n' >> "$GC_SINK"; }
-  _gc_reviewers 0 '{}' >/dev/null 2>&1
+  _gc_rv_stub 'reviewer_checkout_release() { printf "release\n" >> "$GC_SINK"; }'
+  local out; out="$(_gc_rv_gc 0 '{}' 2>&1)"
+  assert_contains "$out" "GC skipped"
   assert_eq "$(cat "$GC_SINK")" ''
   assert_eq "$(reviewers_rows | jq length)" 1
   rm -rf "$T"
@@ -767,13 +812,13 @@ test_gc_rebuilds_an_unreadable_reviewer_registry_from_the_live_roster() {
   _gc_reviewer_fixture
   GC_PR_STATE=OPEN
   printf 'not json' > "$CEL_REVIEWERS_STATE"
-  _gc_reviewers 0 "$(_gc_reviewer_agents)" >/dev/null 2>&1
+  _gc_rv_gc 0 >/dev/null 2>&1
   assert_eq "$(reviewers_rows | jq -c '[.[] | [.repo, (.pr | tostring), .pane]]')" '[["widget","71","w1:p3"]]' || { rm -rf "$T"; return 1; }
   assert_eq "$(cat "$CEL_REVIEWERS_STATE".corrupt-*)" 'not json' || { rm -rf "$T"; return 1; }
   rm -rf "$T"
   _gc_reviewer_fixture
   printf 'not json' > "$CEL_REVIEWERS_STATE"
-  _gc_reviewers 0 '{"result":{"agents":[]}}' >/dev/null 2>&1
+  _gc_rv_gc 0 '{"result":{"agents":[]}}' >/dev/null 2>&1
   assert_eq "$(reviewers_rows)" '[]' || { rm -rf "$T"; return 1; }
   rm -rf "$T"
 }
@@ -782,7 +827,7 @@ test_gc_rebuilds_an_unreadable_reviewer_registry_from_the_live_roster() {
 test_gc_dry_run_leaves_an_unreadable_reviewer_registry_alone() {
   _gc_reviewer_fixture
   printf 'not json' > "$CEL_REVIEWERS_STATE"
-  _gc_reviewers 1 "$(_gc_reviewer_agents)" >/dev/null 2>&1
+  _gc_rv_gc 1 >/dev/null 2>&1
   assert_eq "$(cat "$CEL_REVIEWERS_STATE")" 'not json'
   rm -rf "$T"
 }
@@ -810,7 +855,7 @@ test_gc_closes_a_reviewer_whose_pr_is_merged_or_closed() {
   for state in MERGED CLOSED; do
     _gc_reviewer_fixture
     GC_PR_STATE="$state"
-    _gc_reviewers 0 "$(_gc_reviewer_agents)" >/dev/null
+    _gc_rv_gc 0 >/dev/null
     assert_eq "$(cat "$GC_SINK")" "close w1:p3"
     assert_eq "$(reviewers_rows | jq -r length)" 0
     rm -rf "$T"
@@ -822,7 +867,7 @@ test_gc_leaves_an_open_prs_reviewer_alone_however_old_the_row() {
   _gc_reviewer_fixture
   GC_PR_STATE=OPEN
   reviewers_write "$(reviewers_rows | jq -c '[.[] | .started_at = 1]')"
-  _gc_reviewers 0 "$(_gc_reviewer_agents)" >/dev/null
+  _gc_rv_gc 0 >/dev/null
   assert_eq "$(cat "$GC_SINK")" ""
   assert_eq "$(reviewers_rows | jq -r length)" 1
   rm -rf "$T"
@@ -833,10 +878,10 @@ test_gc_leaves_an_open_prs_reviewer_alone_however_old_the_row() {
 test_gc_keeps_a_reviewer_whose_pr_state_cannot_be_read_and_names_it() {
   _gc_reviewer_fixture
   GC_PR_STATE=UNKNOWN
-  local out; out="$(_gc_reviewers 0 "$(_gc_reviewer_agents)" 2>&1)"
+  local out; out="$(_gc_rv_gc 0 2>&1)"
   assert_eq "$(cat "$GC_SINK")" ""
   assert_eq "$(reviewers_rows | jq -r length)" 1
-  assert_contains "$out" "widget#71"
+  assert_contains "$out" "UNKNOWN: cannot read the state of widget#71"
   rm -rf "$T"
 }
 
@@ -844,19 +889,19 @@ test_gc_keeps_a_reviewer_whose_pr_state_cannot_be_read_and_names_it() {
 test_gc_never_closes_a_working_reviewer_even_on_a_merged_pr() {
   _gc_reviewer_fixture
   GC_REVIEW_STATUS=working
-  _gc_reviewers 0 "$(_gc_reviewer_agents)" >/dev/null 2>&1
+  local out; out="$(_gc_rv_gc 0 2>&1)"
   assert_eq "$(cat "$GC_SINK")" ""
   assert_eq "$(reviewers_rows | jq -r length)" 1
+  assert_contains "$out" "reviewer for widget#71 is working on a MERGED PR - kept until it is idle"
   rm -rf "$T"
 }
 
 test_gc_reviewer_dry_run_closes_nothing_and_says_what_it_would_close() {
   _gc_reviewer_fixture
-  local out; out="$(_gc_reviewers 1 "$(_gc_reviewer_agents)")"
+  local out; out="$(_gc_rv_gc 1)"
   assert_eq "$(cat "$GC_SINK")" ""
   assert_eq "$(reviewers_rows | jq -r length)" 1
-  assert_contains "$out" "widget#71"
-  assert_contains "$out" MERGED
+  assert_contains "$out" "would close the reviewer for widget#71 (PR MERGED, pane w1:p3)"
   rm -rf "$T"
 }
 
@@ -864,7 +909,7 @@ test_gc_reviewer_dry_run_closes_nothing_and_says_what_it_would_close() {
 # not make `cel gc` fail, and must not survive the sweep either.
 test_gc_drops_a_reviewer_row_whose_pane_is_already_gone() {
   _gc_reviewer_fixture
-  _gc_reviewers 0 '{"result":{"agents":[]}}' >/dev/null
+  _gc_rv_gc 0 '{"result":{"agents":[]}}' >/dev/null
   assert_eq "$(cat "$GC_SINK")" ""
   assert_eq "$(reviewers_rows | jq -r length)" 0
   rm -rf "$T"
@@ -891,7 +936,7 @@ test_gc_summary_counts_reviewers_closed_even_when_there_were_none() {
 test_gc_closes_an_unrecorded_reviewer_pane_found_by_its_name() {
   _gc_reviewer_fixture
   reviewers_write '[]'
-  _gc_reviewers 0 "$(_gc_reviewer_agents)" >/dev/null
+  _gc_rv_gc 0 >/dev/null
   assert_eq "$(cat "$GC_SINK")" "close w1:p3"
   assert_eq "$(reviewers_rows | jq -r length)" 0
   rm -rf "$T"
@@ -904,7 +949,7 @@ test_gc_adopts_an_unrecorded_reviewer_whose_pr_is_still_open() {
   _gc_reviewer_fixture
   reviewers_write '[]'
   GC_PR_STATE=OPEN
-  _gc_reviewers 0 "$(_gc_reviewer_agents)" >/dev/null
+  _gc_rv_gc 0 >/dev/null
   assert_eq "$(cat "$GC_SINK")" ""
   assert_eq "$(reviewers_find "$T/ws" widget 71 | jq -r .pane)" w1:p3
   rm -rf "$T"
@@ -915,11 +960,11 @@ test_gc_never_closes_a_working_or_unreadable_unrecorded_reviewer() {
   _gc_reviewer_fixture
   reviewers_write '[]'
   GC_REVIEW_STATUS=working
-  _gc_reviewers 0 "$(_gc_reviewer_agents)" >/dev/null 2>&1
+  _gc_rv_gc 0 >/dev/null 2>&1
   assert_eq "$(cat "$GC_SINK")" ""
   GC_REVIEW_STATUS=idle GC_PR_STATE=UNKNOWN
   reviewers_write '[]'
-  local out; out="$(_gc_reviewers 0 "$(_gc_reviewer_agents)" 2>&1)"
+  local out; out="$(_gc_rv_gc 0 2>&1)"
   assert_eq "$(cat "$GC_SINK")" ""
   assert_contains "$out" "widget#71"
   rm -rf "$T"
@@ -929,9 +974,9 @@ test_gc_never_closes_a_working_or_unreadable_unrecorded_reviewer() {
 # pane must not be closed twice or counted twice.
 test_gc_counts_a_recorded_and_discovered_pane_once() {
   _gc_reviewer_fixture
-  _gc_reviewers 0 "$(_gc_reviewer_agents)" >/dev/null
+  local out; out="$(_gc_rv_gc 0)"
   assert_eq "$(cat "$GC_SINK")" "close w1:p3"
-  assert_eq "$reviewers_closed" 1
+  assert_eq "$(_gc_rv_closed "$out")" 1
   rm -rf "$T"
 }
 
@@ -943,12 +988,12 @@ test_gc_counts_a_recorded_and_discovered_pane_once() {
 # back merges under a lock instead of overwriting from a stale snapshot.
 test_gc_does_not_erase_a_reviewer_recorded_while_it_was_sweeping() {
   _gc_reviewer_fixture
-  gh() {
-    # `cel run reviewer --pr 99` lands while this sweep is mid-flight.
-    reviewers_record "$T/ws" gadget 99 w1:p9 gadget-pr-99-review
-    jq -n --arg s "$GC_PR_STATE" '{state:$s}'
-  }
-  _gc_reviewers 0 "$(_gc_reviewer_agents)" >/dev/null
+  # `cel run reviewer --pr 99` lands while this sweep asks the forge.
+  _gc_rv_stub 'ws_gh() {
+  [ "$2 $3" != "pr view" ] || reviewers_record "$GC_T/ws" gadget 99 w1:p9 gadget-pr-99-review >/dev/null
+  shift; gh "$@"
+}'
+  _gc_rv_gc 0 >/dev/null
   assert_eq "$(cat "$GC_SINK")" "close w1:p3"
   assert_eq "$(reviewers_find "$T/ws" gadget 99 | jq -r .pane)" w1:p9
   assert_fails reviewers_find "$T/ws" widget 71
@@ -975,130 +1020,155 @@ test_gc_rex_presence_vetoes_checkout_removal_without_herdr_process_info() {
 
 # THE EMPTY PANES. An agent that quit leaves its shell behind. Only a bare
 # shell in a clean checkout (or a deleted one) is empty - a service,
-# an editor, an owner's shell and a layout's pane are all kept.
+# an editor, an owner's shell and a layout's pane are all kept. Driven
+# through `cel gc`: herdr names the panes (GC_PANES_FILE) and each pane's
+# foreground ($GC_FG/<pane>: a process name; none: a bare zsh whose pid is
+# GC_SHELL, a real process of this test with no child). The fixture's
+# worktree itself is kept by its unreadable PR; closes go to GC_CLOSED.
 _gc_empty_fixture() {
-  _gc_shell_children() { :; }   # the stub shell has no children
-  T="$(mktemp -d)"
-  export HOME="$T/home"
-  mkdir -p "$T/repo" "$HOME/.herdr/worktrees/widget" "$HOME/ws/alpha"
-  git -C "$T/repo" init -q
-  git -C "$T/repo" -c user.email=t@t -c user.name=t commit -q --allow-empty -m base
-  git -C "$T/repo" update-ref refs/remotes/origin/main HEAD
-  GC_WT="$HOME/.herdr/worktrees/widget/task"
-  git -C "$T/repo" worktree add -q -b task "$GC_WT"
-  git -C "$GC_WT" update-ref refs/remotes/origin/task HEAD
-  mkdir -p "$GC_WT/.pi" "$GC_WT/.agent"; : > "$GC_WT/.agent/result.md"
-  GC_SINK="$T/sink"; : > "$GC_SINK"
-  GC_PANES='{"result":{"panes":[]}}'
-  declare -gA GC_PROC=()
-  herdr() {
-    case "$1 $2" in
-      "pane process-info")
-        local p="$4" n="${GC_PROC[$4]:-zsh}"
-        if [ "$n" = zsh ]; then
-          jq -n --arg p "$p" '{result:{process_info:{pane_id:$p,shell_pid:10,foreground_process_group_id:10,foreground_processes:[{pid:10,name:"zsh",argv:["/usr/bin/zsh"]}]}}}'
-        else
-          jq -n --arg p "$p" --arg n "$n" '{result:{process_info:{pane_id:$p,shell_pid:10,foreground_process_group_id:20,foreground_processes:[{pid:20,name:$n,argv:[$n]}]}}}'
-        fi;;
-      "pane close") printf 'close %s\n' "$3" >> "$GC_SINK";;
-      *) return 1;;
-    esac
-  }
+  _gc_managed_fixture
+  export GC_PR=UNKNOWN GC_PANES_FILE="$T/panes.json" GC_FG="$T/fg" GC_CLOSED="$T/closed"
+  mkdir -p "$GC_FG" "$HOME/ws/alpha" "$GC_WT/.pi" "$GC_WT/.agent"; : > "$GC_WT/.agent/result.md"
+  : > "$GC_CLOSED"
+  printf '{"result":{"panes":[]}}' > "$GC_PANES_FILE"
+  sleep 600 </dev/null >/dev/null 2>&1 &
+  export GC_SHELL=$!
+  cat > "$T/stub/herdr" <<'SH'
+#!/usr/bin/env bash
+case "$1 $2" in
+  "workspace list") printf '{"result":{"workspaces":[]}}';;
+  "agent list") printf '%s' "$GC_AGENTS";;
+  "pane list") cat "$GC_PANES_FILE";;
+  "pane process-info")
+    n="$(cat "$GC_FG/$4" 2>/dev/null)"
+    if [ -z "$n" ]; then
+      jq -n --arg p "$4" --argjson s "$GC_SHELL" '{result:{process_info:{pane_id:$p,shell_pid:$s,foreground_process_group_id:$s,foreground_processes:[{pid:$s,name:"zsh",argv:["/usr/bin/zsh"]}]}}}'
+    else
+      jq -n --arg p "$4" --arg n "$n" --argjson s "$GC_SHELL" '{result:{process_info:{pane_id:$p,shell_pid:$s,foreground_process_group_id:20,foreground_processes:[{pid:20,name:$n,argv:[$n]}]}}}'
+    fi;;
+  "pane close") printf 'close %s\n' "$3" >> "$GC_CLOSED";;
+  *) exit 1;;
+esac
+SH
 }
 _gc_empty_pane() { # <id> <cwd> [label]
-  GC_PANES="$(printf '%s' "$GC_PANES" | jq -c --arg p "$1" --arg c "$2" --arg l "${3:-}" \
-    '.result.panes += [{pane_id:$p,cwd:$c,agent_status:"unknown"} + (if $l == "" then {} else {label:$l} end)]')"
+  local p
+  p="$(jq -c --arg p "$1" --arg c "$2" --arg l "${3:-}" \
+    '.result.panes += [{pane_id:$p,cwd:$c,agent_status:"unknown"} + (if $l == "" then {} else {label:$l} end)]' "$GC_PANES_FILE")"
+  printf '%s' "$p" > "$GC_PANES_FILE"
+}
+_gc_empty_done() {
+  pkill -P "$GC_SHELL" 2>/dev/null || true; kill "$GC_SHELL" 2>/dev/null || true; wait "$GC_SHELL" 2>/dev/null || true
+  rm -rf "$T"
 }
 
 test_gc_closes_an_idle_shell_in_a_clean_worktree() {
   _gc_empty_fixture; _gc_empty_pane w1:p1 "$GC_WT"
-  local out; out="$(_gc_idle_panes 0 "$GC_PANES" 2>&1)"
-  assert_eq "$(cat "$GC_SINK")" "close w1:p1"
-  rm -rf "$T"
+  local out; out="$(cmd_gc 2>&1)"
+  assert_eq "$(cat "$GC_CLOSED")" "close w1:p1" || { echo "$out"; _gc_empty_done; return 1; }
+  assert_contains "$out" "closed empty pane w1:p1 ($GC_WT)" || { _gc_empty_done; return 1; }
+  assert_contains "$out" "gc: closed 1 empty panes, kept 0" || { _gc_empty_done; return 1; }
+  _gc_empty_done
 }
 test_gc_keeps_an_idle_shell_over_dirty_work() {
   _gc_empty_fixture; _gc_empty_pane w1:p1 "$GC_WT"; : > "$GC_WT/wip.txt"
-  local out; out="$(_gc_idle_panes 0 "$GC_PANES" 2>&1)"
-  assert_eq "$(cat "$GC_SINK")" ""
-  assert_contains "$out" "1 dirty"
-  rm -rf "$T"
+  local out; out="$(cmd_gc 2>&1)"
+  assert_eq "$(cat "$GC_CLOSED")" "" || { _gc_empty_done; return 1; }
+  assert_contains "$out" "gc: closed 0 empty panes, kept 1: 1 dirty" || { echo "$out"; _gc_empty_done; return 1; }
+  _gc_empty_done
 }
 test_gc_keeps_an_idle_shell_over_unpushed_commits() {
   _gc_empty_fixture; _gc_empty_pane w1:p1 "$GC_WT"
   git -C "$GC_WT" -c user.email=t@t -c user.name=t commit -q --allow-empty -m wip
-  _gc_idle_panes 0 "$GC_PANES" >/dev/null 2>&1
-  assert_eq "$(cat "$GC_SINK")" ""
-  rm -rf "$T"
+  local out; out="$(cmd_gc 2>&1)"
+  assert_eq "$(cat "$GC_CLOSED")" "" || { _gc_empty_done; return 1; }
+  assert_contains "$out" "1 dirty" || { echo "$out"; _gc_empty_done; return 1; }
+  _gc_empty_done
 }
 test_gc_keeps_a_service_running_in_a_worktree_pane() {
-  _gc_empty_fixture; _gc_empty_pane w1:p1 "$GC_WT"; GC_PROC[w1:p1]=gadget-server
-  local out; out="$(_gc_idle_panes 1 "$GC_PANES" 2>&1)"
-  assert_eq "$(cat "$GC_SINK")" ""
-  assert_contains "$out" "running gadget-server"
-  rm -rf "$T"
+  _gc_empty_fixture; _gc_empty_pane w1:p1 "$GC_WT"; printf gadget-server > "$GC_FG/w1:p1"
+  local out; out="$(cmd_gc --dry-run 2>&1)"
+  assert_eq "$(cat "$GC_CLOSED")" "" || { _gc_empty_done; return 1; }
+  assert_contains "$out" "  kept pane w1:p1 ($GC_WT): running gadget-server" || { echo "$out"; _gc_empty_done; return 1; }
+  _gc_empty_done
 }
 test_gc_keeps_an_owner_shell_outside_the_worktrees() {
   _gc_empty_fixture; _gc_empty_pane w1:p1 "$HOME/ws/alpha"
-  local out; out="$(_gc_idle_panes 0 "$GC_PANES" 2>&1)"
-  assert_eq "$(cat "$GC_SINK")" ""
-  assert_contains "$out" "1 owner shell"
-  rm -rf "$T"
+  local out; out="$(cmd_gc 2>&1)"
+  assert_eq "$(cat "$GC_CLOSED")" "" || { _gc_empty_done; return 1; }
+  assert_contains "$out" "kept 1: 1 owner shell" || { echo "$out"; _gc_empty_done; return 1; }
+  _gc_empty_done
 }
 test_gc_keeps_a_service_outside_the_worktrees() {
-  _gc_empty_fixture; _gc_empty_pane w1:p1 "$HOME/ws/alpha"; GC_PROC[w1:p1]=widget-proxy
-  local out; out="$(_gc_idle_panes 0 "$GC_PANES" 2>&1)"
-  assert_eq "$(cat "$GC_SINK")" ""
-  assert_contains "$out" "1 service"
-  rm -rf "$T"
+  _gc_empty_fixture; _gc_empty_pane w1:p1 "$HOME/ws/alpha"; printf widget-proxy > "$GC_FG/w1:p1"
+  local out; out="$(cmd_gc 2>&1)"
+  assert_eq "$(cat "$GC_CLOSED")" "" || { _gc_empty_done; return 1; }
+  assert_contains "$out" "kept 1: 1 service" || { echo "$out"; _gc_empty_done; return 1; }
+  _gc_empty_done
 }
 test_gc_closes_an_idle_shell_in_a_deleted_directory() {
-  _gc_empty_fixture; _gc_empty_pane w1:p1 "$HOME/.herdr/worktrees/widget/gone"
-  _gc_idle_panes 0 "$GC_PANES" >/dev/null 2>&1
-  assert_eq "$(cat "$GC_SINK")" "close w1:p1"
-  rm -rf "$T"
+  _gc_empty_fixture; _gc_empty_pane w1:p1 "$HOME/.herdr/worktrees/widget/gone (deleted)"
+  local out; out="$(cmd_gc 2>&1)"
+  assert_eq "$(cat "$GC_CLOSED")" "close w1:p1" || { echo "$out"; _gc_empty_done; return 1; }
+  assert_contains "$out" "closed empty pane w1:p1 ($HOME/.herdr/worktrees/widget/gone)" || { _gc_empty_done; return 1; }
+  _gc_empty_done
 }
 test_gc_keeps_a_layout_declared_pane() {
   _gc_empty_fixture; _gc_empty_pane w1:p1 "$GC_WT" notes
-  local out; out="$(_gc_idle_panes 0 "$GC_PANES" 2>&1)"
-  assert_eq "$(cat "$GC_SINK")" ""
-  assert_contains "$out" "1 declared"
-  rm -rf "$T"
+  local out; out="$(cmd_gc 2>&1)"
+  assert_eq "$(cat "$GC_CLOSED")" "" || { _gc_empty_done; return 1; }
+  assert_contains "$out" "kept 1: 1 declared" || { echo "$out"; _gc_empty_done; return 1; }
+  _gc_empty_done
 }
-test_gc_never_touches_a_pane_with_an_agent() {
-  _gc_empty_fixture; _gc_empty_pane w1:p1 "$GC_WT"
-  GC_PANES="$(printf '%s' "$GC_PANES" | jq -c '.result.panes[0].agent = "pi"')"
-  _gc_idle_panes 0 "$GC_PANES" >/dev/null 2>&1
-  assert_eq "$(cat "$GC_SINK")" ""
-  rm -rf "$T"
+test_gc_never_touches_a_pane_with_an_agent_and_keeps_a_rex_one() {
+  _gc_empty_fixture; _gc_empty_pane w1:p1 "$GC_WT"; _gc_empty_pane rex/s:1 "$GC_WT"
+  local p; p="$(jq -c '.result.panes[0].agent = "pi"' "$GC_PANES_FILE")"; printf '%s' "$p" > "$GC_PANES_FILE"
+  local out; out="$(cmd_gc 2>&1)"
+  assert_eq "$(cat "$GC_CLOSED")" "" || { _gc_empty_done; return 1; }
+  assert_contains "$out" "gc: closed 0 empty panes, kept 1: 1 unknown" || { echo "$out"; _gc_empty_done; return 1; }
+  _gc_empty_done
 }
+# The reasons are listed as the bash listed its associative array: bash's
+# own hash order, pinned here for four of them.
 test_gc_idle_pane_dry_run_lists_closes_and_keeps_with_reasons() {
   _gc_empty_fixture
   _gc_empty_pane w1:p1 "$GC_WT"; _gc_empty_pane w1:p2 "$HOME/ws/alpha"
-  local out; out="$(_gc_idle_panes 1 "$GC_PANES" 2>&1)"
-  assert_eq "$(cat "$GC_SINK")" ""
-  assert_contains "$out" "would close empty pane w1:p1"
-  assert_contains "$out" "kept pane w1:p2"
-  assert_contains "$out" "owner shell"
-  rm -rf "$T"
+  _gc_empty_pane w1:p3 "$GC_WT" notes; _gc_empty_pane w1:p4 "$HOME/ws/alpha"; printf vim > "$GC_FG/w1:p4"
+  _gc_empty_pane w1:p5 "$GC_WT"; printf vim > "$GC_FG/w1:p5"
+  local out; out="$(cmd_gc --dry-run 2>&1)"
+  assert_eq "$(cat "$GC_CLOSED")" "" || { _gc_empty_done; return 1; }
+  assert_contains "$out" "  would close empty pane w1:p1 ($GC_WT)" || { echo "$out"; _gc_empty_done; return 1; }
+  assert_contains "$out" "  kept pane w1:p2 ($HOME/ws/alpha): owner shell" || { _gc_empty_done; return 1; }
+  assert_contains "$out" "gc: would close 1 empty panes, kept 4: 1 owner shell, 1 running vim, 1 service, 1 declared" \
+    || { echo "$out"; _gc_empty_done; return 1; }
+  _gc_empty_done
 }
 
 # A shell with a background or stopped job ('sleep 100 &', a ^Z'd editor)
 # looks bare from the foreground group alone; its children say otherwise.
 test_gc_keeps_a_shell_with_a_background_child() {
   _gc_empty_fixture; _gc_empty_pane w1:p1 "$GC_WT"
-  _gc_shell_children() { printf 'sleep\n'; }
-  local out; out="$(_gc_idle_panes 1 "$GC_PANES" 2>&1)"
-  assert_eq "$(cat "$GC_SINK")" ""
-  assert_contains "$out" "running sleep"
-  rm -rf "$T"
+  kill "$GC_SHELL"; wait "$GC_SHELL" 2>/dev/null || true
+  /bin/sh -c 'sleep 600 & wait' </dev/null >/dev/null 2>&1 &
+  GC_SHELL=$!
+  local i; for ((i=0; i<50; i++)); do [ "$(ps -o comm= --ppid "$GC_SHELL")" = sleep ] && break; sleep 0.1; done
+  local out; out="$(cmd_gc --dry-run 2>&1)"
+  assert_eq "$(cat "$GC_CLOSED")" "" || { _gc_empty_done; return 1; }
+  assert_contains "$out" "running sleep" || { echo "$out"; _gc_empty_done; return 1; }
+  # a shell that is no longer running proves nothing
+  pkill -P "$GC_SHELL" || true; kill "$GC_SHELL"; wait "$GC_SHELL" 2>/dev/null || true
+  out="$(cmd_gc 2>&1)"
+  assert_eq "$(cat "$GC_CLOSED")" "" || { _gc_empty_done; return 1; }
+  assert_contains "$out" "kept 1: 1 unknown" || { echo "$out"; _gc_empty_done; return 1; }
+  _gc_empty_done
 }
 # A deleted directory outside the worker checkouts was the owner's.
 test_gc_keeps_a_shell_in_a_deleted_directory_outside_the_worktrees() {
   _gc_empty_fixture; _gc_empty_pane w1:p1 "$HOME/ws/alpha/gone"
-  local out; out="$(_gc_idle_panes 0 "$GC_PANES" 2>&1)"
-  assert_eq "$(cat "$GC_SINK")" ""
-  assert_contains "$out" "1 owner shell"
-  rm -rf "$T"
+  local out; out="$(cmd_gc 2>&1)"
+  assert_eq "$(cat "$GC_CLOSED")" "" || { _gc_empty_done; return 1; }
+  assert_contains "$out" "1 owner shell" || { echo "$out"; _gc_empty_done; return 1; }
+  _gc_empty_done
 }
 
 # The dry run and the real run go through ONE selection; only the
@@ -1218,29 +1288,14 @@ test_gc_box_docker_failure_warns_with_the_error_and_exits_nonzero() {
 # reports the pane's cwd with a literal ` (deleted)` suffix; the repo must
 # come from the declared url or the clone's origin, never that cwd.
 _gc_deleted_reviewer_fixture() {
-  T="$(mktemp -d)"
-  export HOME="$T/home" CEL_REVIEWERS_STATE="$T/reviewers.json" CEL_REGISTRY="$T/registry.yaml"
-  mkdir -p "$HOME" "$T/ws/repos/widget"
+  _gc_reviewer_fixture
   printf 'name: demo\n' > "$T/ws/workspace.yaml"
   git -C "$T/ws/repos/widget" init -q
   git -C "$T/ws/repos/widget" remote add origin git@github.com:acme/widget.git
-  registry_add demo "$T/ws" ""
   reviewers_write '[]'
-  GC_SINK="$T/sink"; : > "$GC_SINK"; GC_GH="$T/gh"; : > "$GC_GH"; GC_MAIL="$T/mail"; : > "$GC_MAIL"
-  GC_PR_STATE=MERGED
-  herdr() {
-    case "$1 $2" in
-      "pane close") printf 'close %s\n' "$3" >> "$GC_SINK";;
-      *) return 1;;
-    esac
-  }
-  gh() {
-    printf '%s\n' "$*" >> "$GC_GH"
-    case "$*" in *"(deleted)"*|*"widget-pr-"*) return 1;; esac
-    [ "$GC_PR_STATE" != UNKNOWN ] || return 1
-    jq -n --arg s "$GC_PR_STATE" '{state:$s}'
-  }
-  cmd_inbox() { printf '%s\n' "$*" >> "$GC_MAIL"; }
+  export GC_GH="$T/gh" GC_MAIL="$T/mail"; : > "$GC_GH"; : > "$GC_MAIL"
+  # a send fails while $T/mail-fails exists
+  _gc_rv_stub 'cmd_inbox() { printf "%s\n" "$*" >> "$GC_MAIL"; [ ! -e "$GC_T/mail-fails" ]; }'
 }
 
 _gc_deleted_reviewer_agents() {
@@ -1250,7 +1305,7 @@ _gc_deleted_reviewer_agents() {
 
 test_gc_closes_an_idle_reviewer_of_a_merged_pr_whose_folder_is_deleted() {
   _gc_deleted_reviewer_fixture
-  _gc_reviewers 0 "$(_gc_deleted_reviewer_agents)" >/dev/null 2>&1
+  _gc_rv_gc 0 "$(_gc_deleted_reviewer_agents)" >/dev/null 2>&1
   assert_eq "$(cat "$GC_SINK")" "close w1:p5"
   assert_contains "$(cat "$GC_GH")" "--repo acme/widget"
   rm -rf "$T"
@@ -1259,7 +1314,7 @@ test_gc_closes_an_idle_reviewer_of_a_merged_pr_whose_folder_is_deleted() {
 test_gc_keeps_a_deleted_folder_reviewer_whose_pr_is_open() {
   _gc_deleted_reviewer_fixture
   GC_PR_STATE=OPEN
-  _gc_reviewers 0 "$(_gc_deleted_reviewer_agents)" >/dev/null 2>&1
+  _gc_rv_gc 0 "$(_gc_deleted_reviewer_agents)" >/dev/null 2>&1
   assert_eq "$(cat "$GC_SINK")" ""
   assert_eq "$(reviewers_find "$T/ws" widget 41 | jq -r .pane)" w1:p5
   rm -rf "$T"
@@ -1268,7 +1323,7 @@ test_gc_keeps_a_deleted_folder_reviewer_whose_pr_is_open() {
 test_gc_keeps_an_unreadable_deleted_folder_reviewer_with_one_warning() {
   _gc_deleted_reviewer_fixture
   GC_PR_STATE=UNKNOWN
-  local out; out="$(_gc_reviewers 0 "$(_gc_deleted_reviewer_agents)" 2>&1)"
+  local out; out="$(_gc_rv_gc 0 "$(_gc_deleted_reviewer_agents)" 2>&1)"
   assert_eq "$(cat "$GC_SINK")" ""
   assert_eq "$(printf '%s\n' "$out" | grep -c UNKNOWN)" 1
   assert_contains "$out" "widget#41"
@@ -1285,14 +1340,14 @@ _gc_forgejo_reviewer_fixture() {
   _gc_deleted_reviewer_fixture
   printf 'name: demo\nrepos:\n  - name: widget\n    url: git@forgejo.example:acme/widget.git\n    forge: forgejo\n    host: http://forgejo.example\n' > "$T/ws/workspace.yaml"
   git -C "$T/ws/repos/widget" remote set-url origin git@forgejo.example:acme/widget.git
-  GC_FJ="$T/fj"; : > "$GC_FJ"; GC_FJ_URL="" GC_FJ_NUMBER=""
-  forge_pr_view() {
-    printf '%s\n' "$*" >> "$GC_FJ"
-    [ "$GC_PR_STATE" != UNKNOWN ] || return 1
-    jq -nc --arg s "$(printf '%s' "$GC_PR_STATE" | tr 'A-Z' 'a-z')" --argjson n "${GC_FJ_NUMBER:-41}" \
-      --arg u "${GC_FJ_URL:-http://forgejo.example/acme/widget/pulls/41}" \
-      '{number:$n, state:$s, head_sha:"1111111111111111111111111111111111111111", head_ref:"feature", url:$u}'
-  }
+  export GC_FJ="$T/fj" GC_FJ_URL="" GC_FJ_NUMBER=""; : > "$GC_FJ"
+  _gc_rv_stub 'forge_pr_view() {
+  printf "%s\n" "$*" >> "$GC_FJ"
+  [ "$GC_PR_STATE" != UNKNOWN ] || return 1
+  jq -nc --arg s "$(printf "%s" "$GC_PR_STATE" | tr "A-Z" "a-z")" --argjson n "${GC_FJ_NUMBER:-41}" \
+    --arg u "${GC_FJ_URL:-http://forgejo.example/acme/widget/pulls/41}" \
+    "{number:\$n, state:\$s, head_sha:\"1111111111111111111111111111111111111111\", head_ref:\"feature\", url:\$u}"
+}'
 }
 
 test_gc_herdr_reviewer_of_a_forgejo_repo_is_judged_by_forgejo() {
@@ -1302,7 +1357,7 @@ test_gc_herdr_reviewer_of_a_forgejo_repo_is_judged_by_forgejo() {
     IFS='|' read -r state url num want <<< "$c"
     _gc_forgejo_reviewer_fixture
     GC_PR_STATE="$state" GC_FJ_URL="$url" GC_FJ_NUMBER="$num"
-    out="$(_gc_reviewers 0 "$(_gc_deleted_reviewer_agents)" 2>&1)"
+    out="$(_gc_rv_gc 0 "$(_gc_deleted_reviewer_agents)" 2>&1)"
     assert_eq "$(cat "$GC_GH")" "" || { echo "$c: gh was asked"; rm -rf "$T"; return 1; }
     assert_eq "$(sort -u "$GC_FJ")" "$T/ws widget 41" || { echo "$c"; rm -rf "$T"; return 1; }
     case "$want" in
@@ -1329,7 +1384,7 @@ test_gc_unresolved_repo_reviewer_is_kept_and_gh_is_never_asked() {
     if [ "$yaml" = unregistered ]; then printf '' > "$CEL_REGISTRY"
     else printf '%s' "$yaml" > "$T/ws/workspace.yaml"; fi
     GC_PR_STATE=MERGED
-    out="$(_gc_reviewers 0 "$(_gc_deleted_reviewer_agents)" 2>&1)"
+    out="$(_gc_rv_gc 0 "$(_gc_deleted_reviewer_agents)" 2>&1)"
     assert_eq "$(cat "$GC_GH")" "" || { echo "gh was asked: $(cat "$GC_GH")"; rm -rf "$T"; return 1; }
     assert_eq "$(cat "$GC_FJ")" "" || { rm -rf "$T"; return 1; }
     assert_eq "$(cat "$GC_SINK")" "" || { echo "$out"; rm -rf "$T"; return 1; }
@@ -1346,8 +1401,8 @@ test_gc_reports_a_reviewer_unknown_for_a_day_to_root_once() {
   mkdir -p "${XDG_STATE_HOME:-$HOME/.local/state}/cel"
   jq -n --argjson t "$(( $(date +%s) - 90000 ))" '{"w1:p5 widget#41":{since:$t}}' \
     > "${XDG_STATE_HOME:-$HOME/.local/state}/cel/gc-reviewer-unknown.json"
-  _gc_reviewers 0 "$(_gc_deleted_reviewer_agents)" >/dev/null 2>&1
-  _gc_reviewers 0 "$(_gc_deleted_reviewer_agents)" >/dev/null 2>&1
+  _gc_rv_gc 0 "$(_gc_deleted_reviewer_agents)" >/dev/null 2>&1
+  _gc_rv_gc 0 "$(_gc_deleted_reviewer_agents)" >/dev/null 2>&1
   assert_eq "$(grep -c . "$GC_MAIL")" 1
   assert_contains "$(cat "$GC_MAIL")" "--kind blocked"
   assert_contains "$(cat "$GC_MAIL")" "w1:p5"
@@ -1363,7 +1418,7 @@ test_gc_unknown_clock_is_keyed_by_pane_and_reviewer() {
   mkdir -p "${XDG_STATE_HOME:-$HOME/.local/state}/cel"
   jq -n --argjson t "$(( $(date +%s) - 90000 ))" '{"w1:p5 gadget#9":{since:$t}, "w1:p5":{since:$t}}' \
     > "${XDG_STATE_HOME:-$HOME/.local/state}/cel/gc-reviewer-unknown.json"
-  _gc_reviewers 0 "$(_gc_deleted_reviewer_agents)" >/dev/null 2>&1
+  _gc_rv_gc 0 "$(_gc_deleted_reviewer_agents)" >/dev/null 2>&1
   assert_eq "$(cat "$GC_MAIL")" ""
   rm -rf "$T"
 }
@@ -1375,11 +1430,11 @@ test_gc_unknown_report_retries_when_the_send_fails() {
   mkdir -p "${XDG_STATE_HOME:-$HOME/.local/state}/cel"
   jq -n --argjson t "$(( $(date +%s) - 90000 ))" '{"w1:p5 widget#41":{since:$t}}' \
     > "${XDG_STATE_HOME:-$HOME/.local/state}/cel/gc-reviewer-unknown.json"
-  cmd_inbox() { printf '%s\n' "$*" >> "$GC_MAIL"; return 1; }
-  _gc_reviewers 0 "$(_gc_deleted_reviewer_agents)" >/dev/null 2>&1
-  cmd_inbox() { printf '%s\n' "$*" >> "$GC_MAIL"; }
-  _gc_reviewers 0 "$(_gc_deleted_reviewer_agents)" >/dev/null 2>&1
-  _gc_reviewers 0 "$(_gc_deleted_reviewer_agents)" >/dev/null 2>&1
+  : > "$T/mail-fails"
+  _gc_rv_gc 0 "$(_gc_deleted_reviewer_agents)" >/dev/null 2>&1
+  rm -f "$T/mail-fails"
+  _gc_rv_gc 0 "$(_gc_deleted_reviewer_agents)" >/dev/null 2>&1
+  _gc_rv_gc 0 "$(_gc_deleted_reviewer_agents)" >/dev/null 2>&1
   assert_eq "$(grep -c . "$GC_MAIL")" 2
   rm -rf "$T"
 }
@@ -1389,33 +1444,26 @@ test_gc_unknown_report_retries_when_the_send_fails() {
 # Liveness is asked of the herdr roster AT THE MOMENT OF DELETION,
 # never of the reviewer registry: a row can name a pane id that is gone while
 # a newer pane for the same PR is working in the very same directory.
-_gc_live_checkout_fixture() { # roster comes from GC_ROSTER
+_gc_live_checkout_fixture() { # what herdr lists once gc has read its roster comes from GC_ROSTER
   _gc_reviewer_fixture
   export CEL_REVIEW_DIR="$T/reviews"
   CO="$T/reviews/widget-pr-71"; mkdir -p "$CO/src"; : > "$CO/src/file"
   reviewers_record "$T/ws" widget 71 w1:p3 widget-pr-71-review "$CO" "" ""
   GC_ROSTER='{"result":{"agents":[]}}'
-  herdr() {
-    case "$1 $2" in
-      "pane close") printf 'close %s\n' "$3" >> "$GC_SINK";;
-      "agent list") printf '%s' "$GC_ROSTER";;
-      *) return 1;;
-    esac
-  }
 }
 
 test_gc_keeps_a_checkout_a_live_pane_is_standing_in_though_its_row_pane_is_gone() {
   _gc_live_checkout_fixture
   GC_ROSTER="$(jq -nc --arg c "$CO/src" \
     '{result:{agents:[{pane_id:"w1:p9",name:"widget-pr-71-review",cwd:$c,agent_status:"working"}]}}')"
-  _gc_reviewers 0 '{"result":{"agents":[]}}' >/dev/null 2>&1
+  _gc_rv_gc 0 '{"result":{"agents":[]}}' "$GC_ROSTER" >/dev/null 2>&1
   [ -e "$CO/src/file" ] || { echo "a live reviewer's checkout was deleted"; rm -rf "$T"; return 1; }
   rm -rf "$T"
 }
 
 test_gc_releases_the_checkout_once_no_pane_stands_in_it() {
   _gc_live_checkout_fixture
-  _gc_reviewers 0 '{"result":{"agents":[]}}' >/dev/null 2>&1
+  _gc_rv_gc 0 '{"result":{"agents":[]}}' "$GC_ROSTER" >/dev/null 2>&1
   [ ! -e "$CO" ] || { echo "an orphaned checkout survived gc"; rm -rf "$T"; return 1; }
   assert_eq "$(reviewers_rows | jq -r length)" 0
   rm -rf "$T"
@@ -1426,6 +1474,7 @@ test_relaunch_never_deletes_a_checkout_a_live_pane_stands_in() {
   _gc_live_checkout_fixture
   GC_ROSTER="$(jq -nc --arg c "$CO (deleted)" \
     '{result:{agents:[{pane_id:"w1:p9",name:"someone",cwd:$c,agent_status:"working"}]}}')"
+  printf '%s' "$GC_ROSTER" > "$T/agents.json"
   assert_fails reviewer_checkout_make "$T/nope" widget 71 deadbeef
   [ -e "$CO/src/file" ] || { echo "a relaunch deleted a live checkout"; rm -rf "$T"; return 1; }
   rm -rf "$T"
@@ -1437,7 +1486,7 @@ test_relaunch_never_deletes_a_checkout_a_live_pane_stands_in() {
 test_a_malformed_roster_keeps_the_checkout() {
   _gc_live_checkout_fixture
   GC_ROSTER='{"oops":true}'
-  _gc_reviewers 0 '{"result":{"agents":[]}}' >/dev/null 2>&1
+  _gc_rv_gc 0 '{"result":{"agents":[]}}' "$GC_ROSTER" >/dev/null 2>&1
   [ -e "$CO/src/file" ] || { echo "deleted on an unreadable roster"; rm -rf "$T"; return 1; }
   rm -rf "$T"
 }
@@ -1445,19 +1494,18 @@ test_a_malformed_roster_keeps_the_checkout() {
 test_an_adopted_rows_checkout_is_released_when_its_pane_is_gone() {
   _gc_live_checkout_fixture
   reviewers_record "$T/ws" widget 71 w1:p3 widget-pr-71-review
-  _gc_reviewers 0 '{"result":{"agents":[]}}' >/dev/null 2>&1
+  _gc_rv_gc 0 '{"result":{"agents":[]}}' "$GC_ROSTER" >/dev/null 2>&1
   [ ! -e "$CO" ] || { echo "an adopted reviewer's checkout outlived it"; rm -rf "$T"; return 1; }
   rm -rf "$T"
 }
 
-# THE PROCESS TABLE `cel gc` judges worktrees by is read by the runtime
-# itself (rust/crates/cel-gc/src/procs.rs, cel-proc/src/procfs.rs): its rules
-# are cargo-tested there and driven outside-in above. What stays bash is the
-# liveness the reap and review-checkout passes ask (_gc_alive), shown one
-# fake pid with an unreadable cwd.
-_gc_fake_proc() { # <comm> [state] - one fake pid with an unreadable cwd beside our own
-  pgrep() { printf '%s\n' 999001; }
-  eval "_gc_comm_of() { printf '%s' '$1'; }"
+# THE PROCESS TABLE `cel gc` judges worktrees and review checkouts by is read
+# by the runtime itself (rust/crates/cel-gc/src/procs.rs, cel-proc/src/
+# procfs.rs): its rules - who may be unreadable, what an smbd occupies - are
+# cargo-tested there and driven outside-in above and in
+# tests/gc-review-checkouts.test.sh. What stays bash is the liveness the reap
+# asks (_gc_alive), shown on one fake pid.
+_gc_fake_proc() { # <comm> [state] - one fake pid
   eval "_gc_state_of() { printf '%s' '${2:-S}'; }"
   _gc_pid_exists() { return 0; }
   eval "_gc_task_states() { printf '%s\n' '${2:-S}'; }"
@@ -1495,17 +1543,13 @@ test_gc_unreadable_state_of_an_existing_pid_is_alive() {
 }
 # A SAMBA SERVER is an own-uid process (smbd forks one per client, running as
 # the connecting user) whose cwd and fd table are unreadable. It may hold files
-# open anywhere under what it exports, and nowhere else: so it occupies every
-# exported path - a worktree inside, equal to, or containing one is kept - and
-# vetoes nothing else. Unknown exports keep everything, as before.
-# The shares are named in bash: `cel gc` asks the bridge for them
-# (gc_bridge_samba_shares) and the review-checkout pass applies the same rule
-# (_gc_unreadable_occupies, _gc_overlaps).
-_gc_smb_fixture() { # <comm> [state] -> T with share at $T/srv/share, smb.conf stubs
+# open anywhere under what it exports, and nowhere else: so `cel gc` lets it
+# occupy every exported path - a worktree inside, equal to, or containing one
+# is kept - and nothing else. Unknown exports keep everything. The shares are
+# named in bash, which `cel gc` asks through the bridge (gc_bridge_samba_shares).
+_gc_smb_fixture() { # -> T with share at $T/srv/share, smb.conf stubs
   T="$(mktemp -d)"; mkdir -p "$T/srv/share/wt" "$T/srv/other" "$T/link-target"
   ln -s "$T/link-target" "$T/srv/linked"
-  _gc_fake_proc "$1" "${2:-S}"
-  _gc_argv0_of() { return 1; }
   eval "_gc_testparm() { printf '[global]\n\tworkgroup = WG\n\n[s1]\n\tpath = %s\n\tread only = No\n\n[s2]\n\tpath = %s\n' '$T/srv/share' '$T/srv/linked'; }"
   eval "_gc_smb_conf() { printf '%s' '$T/none.conf'; }"
   # usershares: disabled, in a directory of the fixture's own
@@ -1513,11 +1557,17 @@ _gc_smb_fixture() { # <comm> [state] -> T with share at $T/srv/share, smb.conf s
   eval "_gc_testparm_param() { case \"\$1\" in 'usershare path') printf '%s' '$T/us';; 'usershare max shares') printf '%s' \"\$GC_US_MAX\";; *) return 1;; esac; }"
   _gc_pw_home() { printf '%s' /home/pw-owner; }
 }
-# 0 when the fixture's unreadable pid keeps <dir>, the shares named afresh.
+# 0 when an smbd would keep <dir>: inside, equal to or containing a share
+# named afresh - or the shares cannot be named.
 _gc_smb_occupied() { # <dir>
-  local _GC_SMB_STATE="" _GC_SMB_SHARES=""
-  _gc_unreadable_occupies 999001 || return 0
-  _gc_overlaps "$1" "$_GC_OCCUPIES"
+  local s shares
+  shares="$(gc_bridge_samba_shares)" || return 0
+  while IFS= read -r s; do
+    [ -n "$s" ] || continue
+    case "$s" in / | "$1" | "$1"/*) return 0 ;; esac
+    case "$1" in "$s"/*) return 0 ;; esac
+  done <<< "$shares"
+  return 1
 }
 # A header may carry text after its `]`; a line that is neither a comment,
 # a header nor key = value makes the list unknown.
@@ -1536,8 +1586,8 @@ test_gc_smb_homes_is_the_passwd_home() {
 # `net usershare` exports are not in smb.conf: each file's path= is a share;
 # a file that cannot be read or parsed, or an unlistable directory while
 # usershares are enabled, keeps everything.
-test_gc_unreadable_smbd_occupies_usershares() {
-  _gc_smb_fixture smbd
+test_gc_smbd_occupies_usershares() {
+  _gc_smb_fixture
   printf '#VERSION 2\npath=%s\ncomment=\n' "$T/srv/other" > "$T/us/one"
   _gc_smb_occupied "$T/srv/other" || { echo "usershare not occupied"; return 1; }
   _gc_smb_occupied "$T/link-target/y" || { echo "smb.conf share lost beside usershares"; return 1; }
@@ -1560,36 +1610,25 @@ test_gc_unreadable_smbd_occupies_usershares() {
 # the shares afresh - whatever the shell already read: a share added since
 # the sweep's first read is seen.
 test_gc_live_recheck_rereads_the_shares() {
-  _gc_smb_fixture smbd
+  _gc_smb_fixture
   _gc_samba_shares || { echo "the shares were not named"; return 1; }
-  _gc_overlaps "$T/srv/other" "$_GC_SMB_SHARES" && { echo "outside path occupied"; return 1; }
+  _gc_smb_occupied "$T/srv/other" && { echo "outside path occupied"; return 1; }
   printf 'path=%s\n' "$T/srv/other" > "$T/us/late"
-  _gc_overlaps "$T/srv/other" "$(gc_bridge_samba_shares)" || { echo "live recheck used the cached share list"; return 1; }
+  _gc_smb_occupied "$T/srv/other" || { echo "live recheck used the cached share list"; return 1; }
   rm -rf "$T"
 }
-test_gc_unreadable_smbd_vetoes_only_exported_paths() {
-  local c
-  for c in 'smbd' 'smbd[192.0.2.7'; do
-    _gc_smb_fixture "$c"
-    _gc_smb_occupied "$T/srv/share/wt" || { echo "$c: worktree inside a share removable"; return 1; }
-    _gc_smb_occupied "$T/srv/share" || { echo "$c: worktree equal to a share removable"; return 1; }
-    _gc_smb_occupied "$T/srv" || { echo "$c: worktree containing a share removable"; return 1; }
-    _gc_smb_occupied "$T/link-target/x" || { echo "$c: symlinked share not resolved"; return 1; }
-    _gc_smb_occupied "$T/srv/other" && { echo "$c: worktree outside every share vetoed"; return 1; }
-    _gc_smb_occupied "$T/srv/share-wt" && { echo "$c: sibling with a share's prefix vetoed"; return 1; }
-    rm -rf "$T"
-  done
-  return 0
-}
-test_gc_unreadable_smbd_matched_by_its_cmdline() {
-  _gc_smb_fixture something-else
-  _gc_argv0_of() { printf '%s' 'smbd: client [192.0.2.7]          '; }
-  _gc_smb_occupied "$T/srv/other" && { echo "smbd by cmdline not recognised"; return 1; }
-  _gc_smb_occupied "$T/srv/share/wt" || { echo "smbd by cmdline did not occupy its share"; return 1; }
+test_gc_smbd_occupies_only_exported_paths() {
+  _gc_smb_fixture
+  _gc_smb_occupied "$T/srv/share/wt" || { echo "worktree inside a share removable"; return 1; }
+  _gc_smb_occupied "$T/srv/share" || { echo "worktree equal to a share removable"; return 1; }
+  _gc_smb_occupied "$T/srv" || { echo "worktree containing a share removable"; return 1; }
+  _gc_smb_occupied "$T/link-target/x" || { echo "symlinked share not resolved"; return 1; }
+  _gc_smb_occupied "$T/srv/other" && { echo "worktree outside every share vetoed"; return 1; }
+  _gc_smb_occupied "$T/srv/share-wt" && { echo "sibling with a share's prefix vetoed"; return 1; }
   rm -rf "$T"
 }
-test_gc_unreadable_smbd_with_unknown_shares_keeps_everything() {
-  _gc_smb_fixture smbd
+test_gc_smbd_with_unknown_shares_keeps_everything() {
+  _gc_smb_fixture
   _gc_testparm() { return 1; }
   _gc_smb_occupied "$T/srv/other" || { echo "unknown share list did not keep everything"; return 1; }
   # A path Samba substitutes per connection names no fixed directory.
@@ -1599,8 +1638,8 @@ test_gc_unreadable_smbd_with_unknown_shares_keeps_everything() {
   _gc_smb_occupied "$T/srv/other" || { echo "share without a path did not keep everything"; return 1; }
   rm -rf "$T"
 }
-test_gc_unreadable_smbd_falls_back_to_smb_conf_and_includes() {
-  _gc_smb_fixture smbd
+test_gc_smbd_shares_fall_back_to_smb_conf_and_includes() {
+  _gc_smb_fixture
   _gc_testparm() { return 1; }
   printf '[global]\n  workgroup = WG\n  include = %s\n' "$T/inc.conf" > "$T/smb.conf"
   printf '; comment\n[s1]\n  Path = %s\n' "$T/srv/share" > "$T/inc.conf"
@@ -1609,31 +1648,6 @@ test_gc_unreadable_smbd_falls_back_to_smb_conf_and_includes() {
   _gc_smb_occupied "$T/srv/share/wt" || { echo "share from an include not occupied"; return 1; }
   rm -f "$T/inc.conf"
   _gc_smb_occupied "$T/srv/other" || { echo "unreadable include did not keep everything"; return 1; }
-  rm -rf "$T"
-}
-test_gc_unreadable_non_smbd_still_vetoes_with_known_shares() {
-  _gc_smb_fixture herdr-core
-  _gc_smb_occupied "$T/srv/other" || { echo "non-smbd unreadable process no longer vetoes"; return 1; }
-  rm -rf "$T"
-}
-# The review-checkout pass reads cwd AND open files with one find: an smbd
-# whose links are refused occupies its shares there too, and only them.
-_gc_smb_find() { # stub find: every link of pid 999001 refused
-  find() { printf "find: '/proc/999001/cwd': Permission denied\nfind: '/proc/999001/fd': Permission denied\n" >&2; return 1; }
-}
-test_gc_open_paths_smbd_occupies_only_its_shares() {
-  _gc_smb_fixture smbd; _gc_smb_find
-  local out
-  out="$(_gc_open_paths "$T/srv/other")" || { echo "smbd failed the read"; return 1; }
-  [ -z "$out" ] || { echo "checkout outside every share occupied: $out"; return 1; }
-  out="$(_gc_open_paths "$T/srv/share/wt")" && [ -n "$out" ] || { echo "checkout inside a share not occupied"; return 1; }
-  out="$(_gc_open_paths "$T/srv")" && [ -n "$out" ] || { echo "dir containing a share not occupied"; return 1; }
-  _gc_testparm() { return 1; }
-  assert_fails _gc_open_paths "$T/srv/other"
-  _gc_smb_fixture herdr-core; _gc_smb_find
-  assert_fails _gc_open_paths "$T/srv/other"
-  _gc_smb_fixture smbd Z; _gc_smb_find; _gc_testparm() { return 1; }
-  out="$(_gc_open_paths "$T/srv/share")" && [ -z "$out" ] || { echo "zombie smbd occupied or failed"; return 1; }
   rm -rf "$T"
 }
 # The reap wait is bounded: a pid whose state stays unreadable is waited
@@ -1655,26 +1669,21 @@ test_gc_reap_wait_on_an_unreadable_pid_is_bounded() {
 # for the PR's current head is done once quiet for the window - on facts.
 _gc_rv_fixture() { # <review-head> <pr-head>; verdict from GC_VERDICT (default approved)
   _gc_reviewer_fixture
-  export CEL_REGISTRY="$T/registry.yaml" CEL_GC_REVIEWER_STOP_STATE="$T/rv-stop.json" CEL_TESTING=1
+  export CEL_GC_REVIEWER_STOP_STATE="$T/rv-stop.json" CEL_TESTING=1
   GC_WS="$T/workspace"; mkdir -p "$GC_WS/.cel"
   registry_add demo "$GC_WS" ""
   jq -n --arg v "${GC_VERDICT:-approved}" --arg h "$1" \
     '{"widget#71": {verdict:$v, by:"widget-pr-71-review", head:$h, at:"2026-01-01T00:00:00Z"}}' > "$GC_WS/.cel/solo-reviews.json"
-  GC_PR_HEAD="$2"
-  gh() {
-    [ "$GC_PR_STATE" != UNKNOWN ] || return 1
-    jq -n --arg s "$GC_PR_STATE" --arg h "$GC_PR_HEAD" '{state:$s,headRefOid:$h}'
-  }
-  GC_PR_STATE=OPEN; GC_REVIEW_STATUS=done
+  GC_PR_HEAD="$2" GC_PR_STATE=OPEN GC_REVIEW_STATUS=done
 }
-_gc_rv_run() { # <minutes> -> observes at t0, then t0+minutes
-  CEL_GC_NOW=1000 CEL_GC_REVIEWER_STOP_MIN=30 _gc_reviewers 0 "$(_gc_reviewer_agents)" >/dev/null 2>&1
-  CEL_GC_NOW=$((1000 + $1 * 60)) CEL_GC_REVIEWER_STOP_MIN=30 _gc_reviewers 0 "$(_gc_reviewer_agents)" 2>&1
+_gc_rv_run() { # <minutes> [stop minutes, default 30] -> observes at t0, then t0+minutes
+  CEL_GC_NOW=1000 CEL_GC_REVIEWER_STOP_MIN="${2-30}" _gc_rv_gc 0 >/dev/null 2>&1
+  CEL_GC_NOW=$((1000 + $1 * 60)) CEL_GC_REVIEWER_STOP_MIN="${2-30}" _gc_rv_gc 0 2>&1
 }
 
 test_gc_closes_a_finished_reviewer_whose_verdict_is_for_the_current_head() {
   _gc_rv_fixture aaa111 aaa111
-  reviewer_checkout_release() { printf 'release %s\n' "$2" >> "$GC_SINK"; }
+  _gc_rv_stub 'reviewer_checkout_release() { printf "release %s\n" "$2" >> "$GC_SINK"; }'
   local out; out="$(_gc_rv_run 30)"
   assert_eq "$(cat "$GC_SINK")" "close w1:p3"
   assert_contains "$out" "verdict recorded"
@@ -1691,7 +1700,7 @@ test_gc_closes_a_finished_extra_reviewer_on_its_own_verdict_only() {
     jq -n --arg s "$GC_REVIEW_STATUS" \
       '{result:{agents:[{pane_id:"w1:p3",name:"widget-pr-71-review-security",cwd:"/w/reviews/widget-pr-71-review-security",agent_status:$s}]}}'
   }
-  reviewer_checkout_release() { printf 'release %s %s\n' "$2" "${4:-}" >> "$GC_SINK"; }
+  _gc_rv_stub 'reviewer_checkout_release() { printf "release %s %s\n" "$2" "${4:-}" >> "$GC_SINK"; }'
   _gc_rv_run 60 >/dev/null
   assert_eq "$(cat "$GC_SINK")" "" || { echo "closed on the plain reviewer's approval"; rm -rf "$T"; return 1; }
   jq '."widget#71/review-security" = {verdict:"approved", by:"widget-pr-71-review-security", head:"aaa111", at:"2026-01-01T00:00:00Z"}' \
@@ -1718,14 +1727,14 @@ _gc_qa_fixture() {
     '{name:"preview-widget-pr71-qa-browser", repo:"widget", pr:71, qa:"browser", head:"aaa111", repodir:$rd, worktree:$wt}' \
     > "$CEL_SERVE_STATE/previews/preview-widget-pr71-qa-browser.json"
   printf '{"name":"preview-widget-pr71-qa-browser"}' > "$CEL_SERVE_STATE/preview-widget-pr71-qa-browser.json"
-  serve_stop() { printf 'serve-stop %s\n' "$1" >> "$GC_SINK"; rm -f "$CEL_SERVE_STATE/$1.json"; }
+  _gc_rv_stub 'serve_stop() { printf "serve-stop %s\n" "$1" >> "$GC_SINK"; rm -f "$CEL_SERVE_STATE/$1.json"; }
+rex_reviewer_checkout_preserved() { return 1; }'
   _gc_reviewer_agents() {
     jq -n --arg s "$GC_REVIEW_STATUS" --arg c "$QA_CO" \
       '{result:{agents:[{pane_id:"w1:p3",name:"widget-pr-71-qa-browser",cwd:$c,agent_status:$s}]}}'
   }
   # once its pane is closed nobody stands in its checkout
-  cel_agent_list() { printf '{"result":{"agents":[]}}'; }
-  rex_reviewer_checkout_preserved() { return 1; }
+  GC_LATER_ROSTER='{"result":{"agents":[]}}'
 }
 _gc_qa_gone() { # -> 0 when the pane, the preview and both checkouts are gone
   assert_contains "$(cat "$GC_SINK")" "close w1:p3" || return 1
@@ -1748,7 +1757,7 @@ test_gc_retiring_a_qa_agent_stops_its_preview_and_removes_its_checkouts() {
   # its PR merged
   _gc_qa_fixture
   GC_PR_STATE=MERGED
-  out="$(_gc_reviewers 0 "$(_gc_reviewer_agents)" 2>&1)"
+  out="$(_gc_rv_gc 0 2>&1)"
   _gc_qa_gone || { echo "$out"; rm -rf "$T"; return 1; }
   rm -rf "$T"
   # blocked is not finished: it waits for whatever stopped it
@@ -1763,8 +1772,8 @@ test_gc_retiring_a_qa_agent_stops_its_preview_and_removes_its_checkouts() {
   _gc_qa_fixture
   local rp='rex/session:fixture/block:fixture'
   reviewers_write "$(reviewers_rows | jq --arg p "$rp" 'map(.pane = $p | .backend = "rex")')"
-  rex_reviewer_retire() { printf '{"status":"retired","reason":"runtime_exited_session_absent_evidence_preserved"}\n'; }
-  out="$(_gc_reviewers 0 "$(_gc_reviewer_agents | jq --arg p "$rp" '.result.agents[0] |= (.pane_id = $p | .backend = "rex")')" 2>&1)"
+  _gc_rv_stub 'rex_reviewer_retire() { printf "{\"status\":\"retired\",\"reason\":\"runtime_exited_session_absent_evidence_preserved\"}\n"; }'
+  out="$(_gc_rv_gc 0 "$(_gc_reviewer_agents | jq --arg p "$rp" '.result.agents[0] |= (.pane_id = $p | .backend = "rex")')" 2>&1)"
   assert_contains "$out" "retired native browser QA agent for widget#71" || { echo "$out"; rm -rf "$T"; return 1; }
   assert_contains "$(cat "$GC_SINK")" "serve-stop preview-widget-pr71-qa-browser" || { echo "the Rex QA agent's preview was not stopped"; rm -rf "$T"; return 1; }
   [ ! -e "$QA_PV" ] && [ ! -e "$QA_CO" ] || { echo "the Rex QA agent's checkouts outlived it"; rm -rf "$T"; return 1; }
@@ -1795,12 +1804,18 @@ test_gc_keeps_a_working_reviewer_with_a_recorded_verdict() {
   rm -rf "$T"
 }
 
+# gc.reviewer_stop_minutes, 30 when unset, drops to 5 under memory pressure.
 test_gc_reviewer_minutes_drop_under_pressure() {
   export CEL_CONFIG_FILE=/nonexistent
-  boxguard_pressure() { return 1; }
-  assert_eq "$(gc_reviewer_stop_minutes)" 30
-  boxguard_pressure() { return 0; }
-  assert_eq "$(gc_reviewer_stop_minutes)" 5
+  _gc_rv_fixture aaa111 aaa111
+  _gc_rv_run 29 '' >/dev/null
+  assert_eq "$(cat "$GC_SINK")" "" || { rm -rf "$T"; return 1; }
+  rm -rf "$T"
+  _gc_rv_fixture aaa111 aaa111
+  _gc_rv_stub 'boxguard_pressure() { return 0; }'
+  _gc_rv_run 5 '' >/dev/null
+  assert_eq "$(cat "$GC_SINK")" "close w1:p3" || { rm -rf "$T"; return 1; }
+  rm -rf "$T"
 }
 
 # A CHANGES verdict means the reviewer is waiting on the

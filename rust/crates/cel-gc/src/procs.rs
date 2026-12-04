@@ -161,6 +161,93 @@ impl Snapshot {
     }
 }
 
+/// What processes of ours hold at or below a prefix (`_gc_open_paths`): the
+/// cwd and open-file targets there, as the kernel shows them (a removed one
+/// keeps its " (deleted)"), and the exported paths overlapping it that a
+/// tolerated smbd occupies.
+#[derive(Debug, Default, PartialEq, Eq)]
+pub struct Open {
+    pub paths: Vec<String>,
+    pub shares: Vec<String>,
+}
+
+/// Every cwd and open file of this uid's processes at or below `prefix`, one
+/// walk of /proc. A pid or descriptor that has gone is nothing; a process
+/// whose cwd or descriptors cannot be read is tolerated only as the worktree
+/// pass tolerates it ([`Snapshot::load`]) - exited (read once more after a
+/// pause, as an exiting process drops them a moment before it goes), a system
+/// process, or smbd, which occupies the shares (read once per walk) that
+/// overlap `prefix`. Anything else unreadable is None: unknown is never
+/// "unused".
+pub fn open_paths(proc: &Proc, prefix: &str, shares: &mut dyn Shares) -> Option<Open> {
+    open_paths_with(proc, prefix, shares, &mut || std::thread::sleep(REREAD))
+}
+
+fn open_paths_with(
+    proc: &Proc,
+    prefix: &str,
+    shares: &mut dyn Shares,
+    pause: &mut dyn FnMut(),
+) -> Option<Open> {
+    let pids = proc.pids_of(euid()).ok()?;
+    let mut open = Open::default();
+    let mut smb: Option<Option<Vec<String>>> = None;
+    for pid in pids {
+        if links(proc, pid, prefix, &mut open.paths)
+            || !(proc.exists(pid) && proc.alive(pid))
+            || is_system(&proc.comm(pid))
+        {
+            continue;
+        }
+        if is_smbd(proc, pid) {
+            let s = smb.get_or_insert_with(|| shares.samba_shares()).as_ref()?;
+            for x in s {
+                if overlaps(prefix, std::slice::from_ref(x)) {
+                    open.shares.push(x.clone());
+                }
+            }
+            continue;
+        }
+        pause();
+        if !links(proc, pid, prefix, &mut open.paths) && proc.exists(pid) && proc.alive(pid) {
+            return None;
+        }
+    }
+    Some(open)
+}
+
+/// Adds a pid's cwd and open-file targets at or below `prefix` to `out`;
+/// false when one of them could not be read (gone is read: nothing).
+fn links(proc: &Proc, pid: u32, prefix: &str, out: &mut Vec<String>) -> bool {
+    let dir = proc.root().join(pid.to_string());
+    let mut link = |p: &std::path::Path| match std::fs::read_link(p) {
+        Ok(t) => {
+            let t = t.to_string_lossy();
+            if t.strip_prefix(prefix)
+                .is_some_and(|r| r.is_empty() || r.starts_with('/') || r == " (deleted)")
+            {
+                out.push(t.into_owned());
+            }
+            true
+        }
+        Err(e) => e.kind() == std::io::ErrorKind::NotFound,
+    };
+    let mut readable = link(&dir.join("cwd"));
+    match std::fs::read_dir(dir.join("fd")) {
+        Ok(rd) => {
+            for e in rd {
+                match e {
+                    Ok(e) => readable &= link(&e.path()),
+                    Err(_) => readable = false,
+                }
+            }
+        }
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
+        Err(_) => readable = false,
+    }
+    readable
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -341,5 +428,107 @@ mod tests {
 
     fn pid_fixture(r: &Path, n: u32, comm: &str) {
         pid(r, n, None, "S", comm);
+    }
+
+    /// A pid whose cwd and descriptors the kernel will not show: neither
+    /// link reads (a regular file in place of each).
+    fn unreadable(r: &Path, n: u32, state: &str, comm: &str) {
+        pid(r, n, None, state, comm);
+        fs::write(r.join(n.to_string()).join("cwd"), "").unwrap();
+        fs::write(r.join(n.to_string()).join("fd"), "").unwrap();
+    }
+
+    #[test]
+    fn open_paths_names_cwds_and_open_files_at_or_below_the_prefix() {
+        let r = root("open");
+        pid(&r, 10, Some("/w/a/sub"), "S", "bash");
+        pid(&r, 11, Some("/elsewhere"), "S", "sleep");
+        let fd = r.join("11/fd");
+        fs::create_dir_all(&fd).unwrap();
+        std::os::unix::fs::symlink("/w/a/README", fd.join("0")).unwrap();
+        std::os::unix::fs::symlink("/w/ab/x", fd.join("1")).unwrap();
+        std::os::unix::fs::symlink("/w/a (deleted)", fd.join("2")).unwrap();
+        // a descriptor that has gone is nothing
+        std::os::unix::fs::symlink("/w/a/gone", fd.join("3")).unwrap();
+        fs::remove_file(fd.join("3")).unwrap();
+        let p = Proc::new(&r);
+        let mut o = open_paths(&p, "/w/a", &mut NoShares(None, 0)).unwrap();
+        o.paths.sort();
+        assert_eq!(o.paths, ["/w/a (deleted)", "/w/a/README", "/w/a/sub"]);
+        assert!(o.shares.is_empty());
+        assert_eq!(
+            open_paths(&p, "/w/b", &mut NoShares(None, 0)).unwrap(),
+            Open::default()
+        );
+        fs::remove_dir_all(r).unwrap();
+    }
+
+    #[test]
+    fn open_paths_tolerates_only_exited_system_and_smbd_unreadables() {
+        let r = root("open-unreadable");
+        let p = Proc::new(&r);
+        unreadable(&r, 10, "S", "ssh-agent");
+        unreadable(&r, 11, "Z", "herdr-core");
+        assert_eq!(
+            open_paths(&p, "/srv/share", &mut NoShares(None, 0)),
+            Some(Open::default())
+        );
+        // smbd occupies the shares that overlap the prefix, read once
+        unreadable(&r, 12, "S", "smbd[192.0.2.7");
+        unreadable(&r, 13, "S", "smbd");
+        let mut sh = NoShares(Some(vec!["/srv/share".into(), "/other".into()]), 0);
+        assert_eq!(
+            open_paths(&p, "/srv/other", &mut sh).unwrap(),
+            Open::default()
+        );
+        assert_eq!(sh.1, 1);
+        // one line per smbd, as the bash printed them
+        for prefix in ["/srv/share/wt", "/srv", "/srv/share"] {
+            let o = open_paths(&p, prefix, &mut sh).unwrap();
+            assert_eq!(o.shares, ["/srv/share", "/srv/share"], "{prefix}");
+        }
+        // shares that cannot be named: unknown
+        assert_eq!(open_paths(&p, "/srv/other", &mut NoShares(None, 0)), None);
+        // a zombie smbd needs none
+        fs::remove_dir_all(r.join("12")).unwrap();
+        fs::remove_dir_all(r.join("13")).unwrap();
+        unreadable(&r, 12, "Z", "smbd");
+        assert_eq!(
+            open_paths(&p, "/srv/share", &mut NoShares(None, 0)),
+            Some(Open::default())
+        );
+        // any other unreadable live process: unknown
+        unreadable(&r, 14, "S", "pi");
+        assert_eq!(open_paths(&p, "/srv/other", &mut sh), None);
+        fs::remove_dir_all(r).unwrap();
+    }
+
+    #[test]
+    fn open_paths_reads_an_unreadable_process_again_and_skips_it_only_once_exited() {
+        let r = root("open-exiting");
+        let p = Proc::new(&r);
+        let load =
+            |pause: &mut dyn FnMut()| open_paths_with(&p, "/w/a", &mut NoShares(None, 0), pause);
+        // gone on the re-read: nothing
+        unreadable(&r, 11, "R", "du");
+        assert_eq!(
+            load(&mut || fs::remove_dir_all(r.join("11")).unwrap()),
+            Some(Open::default())
+        );
+        // readable on the re-read: counted where it is
+        unreadable(&r, 11, "R", "du");
+        let o = load(&mut || {
+            fs::remove_file(r.join("11/cwd")).unwrap();
+            fs::remove_file(r.join("11/fd")).unwrap();
+            std::os::unix::fs::symlink("/w/a/sub", r.join("11/cwd")).unwrap();
+        });
+        assert_eq!(o.unwrap().paths, ["/w/a/sub"]);
+        fs::remove_dir_all(r.join("11")).unwrap();
+        // still there, still running, still unreadable: unknown
+        unreadable(&r, 11, "R", "du");
+        let mut n = 0;
+        assert_eq!(load(&mut || n += 1), None);
+        assert_eq!(n, 1);
+        fs::remove_dir_all(r).unwrap();
     }
 }

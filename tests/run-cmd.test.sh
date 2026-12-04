@@ -1308,6 +1308,25 @@ test_workspace_less_reviewer_row_is_nobodys_while_two_workspaces_have_the_repo()
   rm -rf "$T"
 }
 
+# `cel gc` as a user runs it. Its herdr knows no workspace and no pane (the
+# fixtures' herdr executables answer for agents), and its gh answers nothing.
+_run_gc() {
+  local d="$T/gc-bin" real
+  real="$(type -P herdr)"
+  mkdir -p "$d"
+  cat > "$d/herdr" <<SH
+#!/usr/bin/env bash
+case "\$1 \$2" in
+  "workspace list") printf '{"result":{"workspaces":[]}}' ;;
+  "pane list") printf '{"result":{"panes":[]}}' ;;
+  *) exec $(printf '%q' "$real") "\$@" ;;
+esac
+SH
+  printf '#!/bin/sh\nexit 1\n' > "$d/gh"
+  chmod +x "$d/herdr" "$d/gh"
+  PATH="$d:$PATH" "$CEL_ROOT/bin/cel" gc >/dev/null 2>&1
+}
+
 # A corrupt registry rebuilt by `cel gc` keeps each live reviewer's
 # workspace when its process proves it (CEL_WORKSPACE in the environ of the
 # pane's foreground process). Workspace B, holding the same repo and asking
@@ -1315,7 +1334,7 @@ test_workspace_less_reviewer_row_is_nobodys_while_two_workspaces_have_the_repo()
 # reviewer. Unproven, the rebuilt row is nobody's and B is refused all the same.
 _reviewers_two_ws_rebuild() { # <proven 0|1> -> T (workspace A), RW_B (workspace B)
   _ws_review; _reviewers_fixture
-  . "$CEL_ROOT/lib/gc.sh"
+  . "$CEL_ROOT/lib/registry.sh"
   RW_B="$(mktemp -d)"; cp "$T/workspace.yaml" "$RW_B/"; mkdir -p "$RW_B/repos/widget"
   export CEL_REGISTRY="$T/registry.yaml" CEL_REVIEW_DIR="$T/reviews" CEL_PROC_DIR="$T/proc"
   registry_add alpha "$T" ""; registry_add beta "$RW_B" ""
@@ -1332,9 +1351,8 @@ case "\$1 \$2" in
 esac
 EOF
   chmod +x "$T/bin/herdr"
-  gh() { return 1; }
   printf 'not json' > "$CEL_REVIEWERS_STATE"
-  _gc_reviewers 0 "$(cel_agent_list)" >/dev/null 2>&1
+  _run_gc
 }
 
 test_gc_rebuild_keeps_a_proven_workspace_and_another_workspace_cannot_take_the_reviewer() {
@@ -1403,7 +1421,8 @@ test_second_reviewer_for_the_same_pr_reuses_the_pane_and_adds_no_row() {
 test_reviewer_relaunches_after_gc_drops_a_gone_rex_reviewers_row() {
   _reviewer_gateway_fixture; _reviewers_fixture
   printf 'review:\n  runtime: claude\n  model: claude-opus-5-5\n' >> "$T/workspace.yaml"
-  . "$CEL_ROOT/lib/gc.sh"
+  . "$CEL_ROOT/lib/registry.sh"
+  export CEL_REGISTRY="$T/registry.yaml"; registry_add alpha "$T" ""
   export CEL_REX_STATE="$T/rex"; mkdir -m 700 "$CEL_REX_STATE"
   local dead receipt="$T/rex/widget-pr-12-review.json" out rc=0
   bash -c 'exit 0' & dead=$!; wait "$dead"
@@ -1417,7 +1436,7 @@ test_reviewer_relaunches_after_gc_drops_a_gone_rex_reviewers_row() {
   out="$(cd "$T" && _cmd_run_in_subshell reviewer --repo widget --pr 12 --dry-run 2>&1)" || rc=$?
   [ "$rc" -ne 0 ] || { echo "a stale Rex row was reused: $out"; _ws_gateway_clean; return 1; }
   assert_contains "$out" "not confirmed live" || { _ws_gateway_clean; return 1; }
-  _gc_reviewers 0 "$(cel_agent_list)" >/dev/null 2>&1
+  _run_gc
   assert_eq "$(reviewers_rows | jq -r length)" 0 || { _ws_gateway_clean; return 1; }
   [ -f "$receipt" ] || { echo "gc removed the Rex receipt"; _ws_gateway_clean; return 1; }
   out="$(cd "$T" && _cmd_run_in_subshell reviewer --repo widget --pr 12 --dry-run 2>&1)" \

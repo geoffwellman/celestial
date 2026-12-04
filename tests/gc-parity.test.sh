@@ -34,6 +34,23 @@ source "$CEL_ROOT/tests/lib/rt-fixture.sh"
 # reader stays bash (tests/gc.test.sh).
 # Retire this file when gc's rules change on purpose: it pins the port, not
 # the rules.
+#
+# THE PASSES (test_gc_passes_rust_matches_the_bridged_bash): the same
+# mechanics against GC_PASSES_PARITY_BASE, the last commit whose reviewer,
+# review-checkout and empty-pane passes were bridged bash - cold and warm dry
+# runs, a real one, and a real one while another process holds the reviewer
+# launch lock - comparing as well each pass's state files (reviewers.json,
+# gc-reviewer-unknown/-retire/-stop.json, gc-idle-stop-last.txt,
+# gc-review-checkouts.json; their wall-clock fields as "<clock>") and what
+# was closed or removed. Rows: herdr reviewers idle on a MERGED PR, working
+# on a CLOSED one, finished (approved verdict for the head) past and inside
+# the stop window, a gone row, an unrecorded live one, one whose PR cannot be
+# read; review checkouts merged long ago, recent, with a recorded reviewer,
+# a pane in it, a live process in it, dirty, behind a failing forge, and the
+# launch lock busy; empty panes clean, labelled, with a child, dirty, outside
+# the worktrees and Rex's; and a repo whose batched query and per-call
+# lookups both fail. Each row's expected decision is asserted too (the want
+# list), so the comparison is proven to have reached every row.
 GC_PARITY_BASE=57428a9b4e164887c8be50d414a09bfa6d5d6fe9
 
 _gp_fixture() {
@@ -48,6 +65,8 @@ _gp_fixture() {
   git -C "$clone" -c user.email=t@t -c user.name=t commit -q --allow-empty -m base
   git -C "$clone" update-ref refs/remotes/origin/main HEAD
   git -C "$clone" symbolic-ref refs/remotes/origin/HEAD refs/remotes/origin/main
+  # its one remote, on GitHub: the Rust side asks its PRs in one batched query
+  git -C "$clone" remote add origin git@github.com:someone/widget.git
   printf 'name: demo\nrepos:\n  - name: widget\n    url: git@github.com:someone/widget.git\n' > "$ws/workspace.yaml"
   ln -s "$clone" "$ws/repos/widget"
   registry_add demo "$ws" ""
@@ -110,27 +129,63 @@ esac
 SH
   # Every PR by its branch's prefix, at the branch's exact head; none-* has
   # none; unknown-* cannot be asked; GP_FLIP names one branch now MERGED. The
-  # first look at merged-late starts a process in it (the live recheck).
+  # first look at merged-late starts a process in it (the live recheck). The
+  # Rust side's one batched `api graphql` answers each listing and PR the
+  # same way (an unknown-* listing null, so it is asked again per branch);
+  # every call is logged to GP_GHLOG.
   cat > "$T/bin/gh" <<'SH'
 #!/usr/bin/env bash
+printf '%s\n' "$1 $2" >> "${GP_GHLOG:-/dev/null}"
+_state() { # <branch> -> state, "" for none; fails for unknown-*
+  local s=""
+  case "$1" in merged-*) s=MERGED;; open-*) s=OPEN;; closed-*) s=CLOSED;; unknown-*) return 1;; esac
+  [ "$1" != "$GP_FLIP" ] || s=MERGED
+  if [ "$1" = merged-late ] && ! [ -s "$GP_PIDS.late" ]; then
+    # every descriptor past 2 closed: the bash gc's registry lock reaches
+    # what its gh starts, and a sleep holding it would skip the next sweep
+    (cd "$GP_WT/merged-late" || exit
+     for f in /proc/$BASHPID/fd/*; do n="${f##*/}"; [ "$n" -le 2 ] || eval "exec $n>&-"; done
+     exec sleep 600) >/dev/null 2>&1 &
+    printf '%s\n' "$!" > "$GP_PIDS.late"
+  fi
+  printf '%s' "$s"
+}
+_nodes() { # <branch> -> the listing's nodes
+  local s; s="$(_state "$1")" || return 1
+  [ -n "$s" ] || { echo '[]'; return 0; }
+  jq -nc --arg s "$s" --arg h "$(git -C "$GP_CLONE" rev-parse "refs/heads/$1")" \
+    '[{state:$s,headRefOid:$h,updatedAt:"2026-01-01T00:00:00Z"}]'
+}
+_feed() { # the feed's nodes, from GP_FEED's "<branch>\t<epoch>" lines
+  local b e
+  while IFS=$'\t' read -r b e; do
+    [ -n "$b" ] || continue
+    jq -nc --arg b "$b" --arg t "$(date -u -d "@$e" +%FT%TZ)" '{headRefName:$b,updatedAt:$t}'
+  done <<< "$GP_FEED" | jq -sc .
+}
 case "$1 $2" in
-  "pr list")
-    b="$4" s=""
-    case "$b" in merged-*) s=MERGED;; open-*) s=OPEN;; closed-*) s=CLOSED;; unknown-*) exit 1;; esac
-    [ "$b" != "$GP_FLIP" ] || s=MERGED
-    if [ "$b" = merged-late ] && ! [ -s "$GP_PIDS.late" ]; then
-      # every descriptor past 2 closed: the bash gc's registry lock reaches
-      # what its gh starts, and a sleep holding it would skip the next sweep
-      (cd "$GP_WT/merged-late" || exit
-       for f in /proc/$BASHPID/fd/*; do n="${f##*/}"; [ "$n" -le 2 ] || eval "exec $n>&-"; done
-       exec sleep 600) >/dev/null 2>&1 &
-      printf '%s\n' "$!" > "$GP_PIDS.late"
-    fi
-    [ -n "$s" ] || { echo '[]'; exit 0; }
-    jq -n --arg s "$s" --arg h "$(git -C "$GP_CLONE" rev-parse "refs/heads/$b")" \
-      '[{state:$s,headRefOid:$h,updatedAt:"2026-01-01T00:00:00Z"}]';;
+  "pr list") _nodes "$4" || exit 1;;
   "pr view") jq -n --arg h "$(git rev-parse HEAD)" '{state:"MERGED",headRefOid:$h}';;
-  "api graphql") [ -z "$GP_FEED_FAIL" ] || exit 1; [ -z "$GP_FEED" ] || printf '%s\n' "$GP_FEED";;
+  "api graphql")
+    [ -z "$GP_FEED_FAIL" ] || exit 1
+    case " $* " in
+      *" --jq "*) [ -z "$GP_FEED" ] || printf '%s\n' "$GP_FEED"; exit 0;;
+      *'repository(owner: $owner'*) _feed | jq -c '{data:{repository:{pullRequests:{nodes:.}}}}'; exit 0;;
+    esac
+    q="${*##*query=}" out='{}' rc=0
+    while read -r a kind arg; do
+      case "$kind" in
+        feed) v="$(_feed | jq -c '{nodes:.}')" ;;
+        head) if n="$(_nodes "$arg")"; then v="$(jq -nc --argjson n "$n" '{nodes:$n}')"; else v=null rc=1; fi ;;
+        pr) v="$(jq -nc --arg h "$(git rev-parse HEAD)" '{state:"MERGED",headRefOid:$h,closedAt:null,mergedAt:null,number:null,url:null}')" ;;
+      esac
+      out="$(jq -c --arg a "$a" --argjson v "$v" '.[$a] = $v' <<< "$out")"
+    done < <(grep -oE 'a[0-9]+: pullRequests?\((first|headRefName: "[^"]*"|number: [0-9]+)' <<< "$q" \
+      | sed -E 's/^(a[0-9]+): pullRequests\(first$/\1 feed/; s/^(a[0-9]+): pullRequests\(headRefName: "(.*)"$/\1 head \2/; s/^(a[0-9]+): pullRequest\(number: (.*)$/\1 pr \2/')
+    # one repository here: every alias answered under each repository alias
+    jq -nc --argjson o "$out" --args '{data: (reduce $ARGS.positional[] as $r ({}; .[$r] = $o))}' \
+      $(grep -oE 'r[0-9]+: repository' <<< "$q" | cut -d: -f1)
+    exit "$rc";;
   *) exit 1;;
 esac
 SH
@@ -166,7 +221,8 @@ _gp_restore() {
 _gp_sweep() { # <cel> <out dir> [gc args...]
   local cel="$1" o="$2"; shift 2
   mkdir -p "$o"
-  "$cel" gc --reap 12 "$@" >"$o/out" 2>"$o/err"
+  : > "$o/gh"
+  GP_GHLOG="$o/gh" "$cel" gc --reap 12 "$@" >"$o/out" 2>"$o/err"
   printf '%s\n' "$?" > "$o/rc"
   jq -S '.rows |= map_values(.at |= if test("^[0-9]+$") then "<clock>" else . end)' \
     "$XDG_STATE_HOME/cel/gc-cache.json" > "$o/cache" 2>/dev/null
@@ -243,5 +299,275 @@ test_gc_rust_matches_the_bash_on_every_row() {
   [ "$(jq '.rows | length' "$o/cold/cache")" -gt 0 ] || { echo "nothing cached"; _gp_teardown; return 1; }
   # the flipped PR, re-asked because the listing shows it moved, is landed now
   assert_contains "$(cat "$o/moved/out")" "would remove orphan ($GP_SIB/open-e2" || { _gp_teardown; return 1; }
+  # the Rust side asked the forge in one batched query, not per worktree
+  local warm_new warm_old
+  warm_new="$(wc -l < "$o/warm/gh")" warm_old="$(wc -l < "$T/old/r/warm/gh")"
+  echo "gh processes on a warm dry run: bash $warm_old, Rust $warm_new"
+  [ "$warm_new" -lt "$warm_old" ] || { echo "the Rust side did not batch its forge calls"; _gp_teardown; return 1; }
+  # only the listing the batch could not answer (unknown-u) is asked alone
+  [ "$(grep -cx 'pr list' "$o/cold/gh")" -le 1 ] \
+    || { echo "worktree PRs asked one by one:"; cat "$o/cold/gh"; _gp_teardown; return 1; }
   _gp_teardown
+}
+
+# ── the passes ───────────────────────────────────────────────────────────────
+GC_PASSES_PARITY_BASE=0fc590d19a66a0dfdcd20b4a495895bdc0801fc6
+
+_gpp_fixture() {
+  T="$(mktemp -d)"
+  local fx="$T/fx" ws clone gclone rv wt h c
+  export HOME="$fx/home" CEL_REGISTRY="$fx/registry.yaml" XDG_DATA_HOME="$fx/data" XDG_STATE_HOME="$fx/state" \
+    CEL_REVIEW_DIR="$fx/reviews" CEL_REVIEWERS_STATE="$fx/reviewers.json" CEL_REX_STATE="$fx/rex" \
+    CEL_GC_LAUNCH_LOCK_WAIT=1 CEL_GC_REVIEWER_STOP_MIN=30 CEL_GC_REVIEWER_STOP_PRESSURE_MIN=30
+  rt_fixture_install
+  ws="$fx/workspace" clone="$fx/code/widget" gclone="$fx/code/gadget" rv="$fx/reviews" wt="$fx/home/.herdr/worktrees"
+  mkdir -p "$ws/repos" "$ws/.cel" "$rv" "$fx/rex" "$wt/idle" "$wt/gadget" "$T/bin" "$fx/state/cel"
+  for c in "$clone" "$gclone"; do
+    mkdir -p "$c"
+    git -C "$c" init -q -b main
+    GIT_AUTHOR_DATE=@1700000000 GIT_COMMITTER_DATE=@1700000000 \
+      git -C "$c" -c user.email=t@t -c user.name=t commit -q --allow-empty -m base
+    git -C "$c" update-ref refs/remotes/origin/main HEAD
+    git -C "$c" symbolic-ref refs/remotes/origin/HEAD refs/remotes/origin/main
+    git -C "$c" remote add origin "git@github.com:someone/${c##*/}.git"
+  done
+  h="$(git -C "$clone" rev-parse HEAD)"
+  printf 'name: demo\nrepos:\n  - name: widget\n    url: git@github.com:someone/widget.git\n  - name: gadget\n    url: git@github.com:someone/gadget.git\n' > "$ws/workspace.yaml"
+  ln -s "$clone" "$ws/repos/widget"; ln -s "$gclone" "$ws/repos/gadget"
+  registry_add demo "$ws" ""
+  # review checkouts, oldest first in this order
+  local n i=0
+  for n in 71 73 75 76 77 78 81 82 83 84 86; do
+    git -C "$clone" worktree add -q --detach "$rv/widget-pr-$n" "$h"
+    touch -d "@$((1700000000 + i))" "$rv/widget-pr-$n"; i=$((i + 1))
+  done
+  git -C "$gclone" worktree add -q --detach "$rv/gadget-pr-92" HEAD
+  printf 'mine\n' > "$rv/widget-pr-78/notes.txt"
+  # the empty panes' checkouts, and the failing repo's worktree
+  git -C "$clone" worktree add -q -b idle-clean "$wt/idle/clean"
+  git -C "$clone" worktree add -q -b idle-busy "$wt/idle/busy"
+  git -C "$clone" worktree add -q -b idle-dirty "$wt/idle/dirty"
+  printf 'x\n' > "$wt/idle/dirty/wip.txt"
+  git -C "$gclone" worktree add -q -b merged-g "$wt/gadget/merged-g"
+  # a clone whose only remote is on a host gh does not know (a Forgejo one):
+  # gh refuses it, so its PR is UNKNOWN - and the Rust side knows without asking
+  mkdir -p "$fx/code/tool" "$wt/tool"
+  git -C "$fx/code/tool" init -q -b main
+  git -C "$fx/code/tool" -c user.email=t@t -c user.name=t commit -q --allow-empty -m base
+  git -C "$fx/code/tool" update-ref refs/remotes/origin/main HEAD
+  git -C "$fx/code/tool" remote add origin git@forgejo.example:geoff/tool.git
+  git -C "$fx/code/tool" worktree add -q -b merged-t "$wt/tool/merged-t"
+  # reviewers: recorded rows (85's pane w5:p9 is gone from the roster)
+  reviewers_record "$ws" widget 81 w5:p1 widget-pr-81-review "$rv/widget-pr-81" "$ws/repos/widget"
+  reviewers_record "$ws" widget 82 w5:p2 widget-pr-82-review "$rv/widget-pr-82" "$ws/repos/widget"
+  reviewers_record "$ws" widget 83 w5:p3 widget-pr-83-review "$rv/widget-pr-83" "$ws/repos/widget"
+  reviewers_record "$ws" widget 84 w5:p4 widget-pr-84-review "$rv/widget-pr-84" "$ws/repos/widget"
+  reviewers_record "$ws" widget 85 w5:p9 widget-pr-85-review "" "$ws/repos/widget"
+  reviewers_record "$ws" gadget 91 w5:p7 gadget-pr-91-review "" "$ws/repos/gadget"
+  # 83 and 84 approved at the head; 83's quiet clock started two hours ago
+  jq -n --arg h "$h" '{"widget#83":{verdict:"approved",head:$h},"widget#84":{verdict:"approved",head:$h}}' > "$ws/.cel/solo-reviews.json"
+  export GPP_NOW="$EPOCHSECONDS"
+  export CEL_GC_NOW="$GPP_NOW"
+  jq -n --arg k "w5:p3@$h" --argjson t "$((GPP_NOW - 7200))" '{($k): $t}' > "$fx/state/cel/gc-reviewer-stop.json"
+  export GPP_FX="$fx" GPP_HEAD="$h" GPP_RV="$rv" GPP_WT="$wt" GPP_PIDS="$T/pids" GPP_SINK="$T/sink" \
+    GPP_RECENT="$(date -u -d "@$((GPP_NOW - 3600))" +%FT%TZ)"
+  cat > "$T/bin/herdr" <<'SH'
+#!/usr/bin/env bash
+case "$1 $2" in
+  "workspace list") printf '{"result":{"workspaces":[]}}';;
+  "agent list")
+    jq -n --arg rv "$GPP_RV" '{result:{agents:[
+      {pane_id:"w5:p1",name:"widget-pr-81-review",cwd:"\($rv)/widget-pr-81",agent_status:"idle"},
+      {pane_id:"w5:p2",name:"widget-pr-82-review",cwd:"\($rv)/widget-pr-82",agent_status:"working"},
+      {pane_id:"w5:p3",name:"widget-pr-83-review",cwd:"\($rv)/widget-pr-83",agent_status:"idle"},
+      {pane_id:"w5:p4",name:"widget-pr-84-review",cwd:"\($rv)/widget-pr-84",agent_status:"idle"},
+      {pane_id:"w5:p6",name:"widget-pr-86-review",cwd:"\($rv)/widget-pr-86",agent_status:"idle"},
+      {pane_id:"w5:p7",name:"gadget-pr-91-review",cwd:"\($rv)/gadget-pr-91",agent_status:"idle"},
+      {pane_id:"w6:p1",name:"helper",cwd:"\($rv)/widget-pr-75",agent_status:"working"}]}}';;
+  "pane list")
+    [ "$3" = "" ] || { printf '{"result":{"panes":[]}}'; exit 0; }
+    jq -n --arg w "$GPP_WT" --arg h "$HOME" '{result:{panes:[
+      {pane_id:"i1",cwd:"\($w)/idle/clean"},
+      {pane_id:"i2",cwd:"\($w)/idle/clean",label:"notes"},
+      {pane_id:"i3",cwd:"\($w)/idle/busy"},
+      {pane_id:"i4",cwd:"\($w)/idle/dirty"},
+      {pane_id:"i5",cwd:$h},
+      {pane_id:"rex/i6",cwd:"\($w)/idle/clean"},
+      {pane_id:"w5:p1",cwd:"x",agent:"pi"}]}}';;
+  "pane process-info")
+    p="$4" s="$(sed -n 1p "$GPP_PIDS.shells")"
+    [ "$p" != i3 ] || s="$(sed -n 2p "$GPP_PIDS.shells")"
+    jq -n --arg p "$p" --argjson s "$s" '{result:{process_info:{pane_id:$p,shell_pid:$s,foreground_processes:[{pid:$s,name:"bash"}]}}}';;
+  "pane close") printf 'herdr close %s\n' "$3" >> "$GPP_SINK";;
+  "worktree remove") printf 'herdr remove %s\n' "$4" >> "$GPP_SINK";;
+  *) exit 1;;
+esac
+SH
+  # The forge: someone/gadget fails every way it is asked; widget's PRs by
+  # number from one table, its branches with no PR.
+  cat > "$T/bin/gh" <<'SH'
+#!/usr/bin/env bash
+printf '%s\n' "$1 $2" >> "${GPP_GHLOG:-/dev/null}"
+_pr() { # <repo> <n> -> the PR node, or fail
+  local s c=null
+  [ "$1" = widget ] || return 1
+  case "$2" in
+    71|75|76|77|78|81|85) s=MERGED c='"2025-01-01T00:00:00Z"';;
+    73) s=MERGED c="\"$GPP_RECENT\"";;
+    82) s=CLOSED c='"2025-01-01T00:00:00Z"';;
+    83|84|86) s=OPEN;;
+    *) return 1;;
+  esac
+  jq -nc --arg s "$s" --argjson c "$c" --arg h "$GPP_HEAD" --argjson n "$2" --arg r "$1" \
+    '{state:$s,headRefOid:$h,closedAt:$c,mergedAt:(if $s == "MERGED" then $c else null end),number:$n,url:"https://github.com/someone/\($r)/pull/\($n)"}'
+}
+_origin() { git remote get-url origin 2>/dev/null | sed -E 's|.*/||; s|\.git$||'; }
+case "$1 $2" in
+  "pr list") [ "$(_origin)" = widget ] || exit 1; echo '[]';;
+  "pr view")
+    n="$3" repo="${5#*/}" f="${7:-state}"
+    _pr "$repo" "$n" | jq -c --arg f "$f" '. as $o | reduce ($f | split(",")[]) as $k ({}; .[$k] = $o[$k])' || exit 1;;
+  "api graphql")
+    case " $* " in
+      *'repository(owner: $owner'*) [ "$(_origin)" = widget ] || exit 1
+        echo '{"data":{"repository":{"pullRequests":{"nodes":[]}}}}'; exit 0;;
+    esac
+    q="${*##*query=}" data='{}' rc=0
+    while IFS= read -r blk; do
+      rk="${blk%%:*}" name="$(sed -E 's/^[^)]*name: "([^"]*)".*/\1/' <<< "$blk")"
+      if [ "$name" != widget ]; then data="$(jq -c --arg r "$rk" '.[$r] = null' <<< "$data")"; rc=1; continue; fi
+      o='{}'
+      while read -r a kind arg; do
+        case "$kind" in
+          feed|head) v='{"nodes":[]}' ;;
+          pr) v="$(_pr widget "$arg")" || { v=null; rc=1; } ;;
+        esac
+        o="$(jq -c --arg a "$a" --argjson v "$v" '.[$a] = $v' <<< "$o")"
+      done < <(grep -oE 'a[0-9]+: pullRequests?\((first|headRefName: "[^"]*"|number: [0-9]+)' <<< "$blk" \
+        | sed -E 's/^(a[0-9]+): pullRequests\(first$/\1 feed/; s/^(a[0-9]+): pullRequests\(headRefName: "(.*)"$/\1 head \2/; s/^(a[0-9]+): pullRequest\(number: (.*)$/\1 pr \2/')
+      data="$(jq -c --arg r "$rk" --argjson o "$o" '.[$r] = $o' <<< "$data")"
+    done < <(sed -E 's/ (r[0-9]+: repository)/\n\1/g' <<< "$q" | grep -E '^r[0-9]+: repository')
+    jq -nc --argjson d "$data" '{data:$d}'
+    exit "$rc";;
+  *) exit 1;;
+esac
+SH
+  chmod +x "$T/bin/herdr" "$T/bin/gh"
+  PATH="$T/bin:$PATH"; export PATH
+  tar -C "$T" -cf "$T/fx.tar" fx
+  # The base's `cel gc` is already Rust (its passes bridged): its own checkout
+  # (a shared clone, HEAD the base) and its own runtime build, kept between
+  # runs in rust/target/gc-passes-parity, installed beside this checkout's.
+  git -C "$CEL_ROOT" cat-file -e "$GC_PASSES_PARITY_BASE^{commit}" 2>/dev/null \
+    || git -C "$CEL_ROOT" fetch -q origin "$GC_PASSES_PARITY_BASE" 2>/dev/null || true
+  git clone -q --shared --no-checkout "$CEL_ROOT" "$T/old" \
+    && git -C "$T/old" checkout -q --detach "$GC_PASSES_PARITY_BASE" || return 1
+  ln -sf "$CEL_ROOT/tests/run.sh" "$T/old/tests/run.sh"
+  local tgt="$CEL_ROOT/rust/target/gc-passes-parity"
+  ( cd "$T/old/rust" && CEL_BUILD_COMMIT="$GC_PASSES_PARITY_BASE" CARGO_TARGET_DIR="$tgt" \
+      "$CEL_ROOT/bin/cel" build-slot -- cargo build -q --locked --manifest-path Cargo.toml -p cel --bin cel ) >"$T/old-build.log" 2>&1 \
+    || { echo "the base's runtime did not build:"; tail -20 "$T/old-build.log"; return 1; }
+  mkdir -p "$XDG_DATA_HOME/cel/bin/$GC_PASSES_PARITY_BASE" \
+    && ln -sfn "$tgt/debug/cel" "$XDG_DATA_HOME/cel/bin/$GC_PASSES_PARITY_BASE/cel" || return 1
+  GPP_NEW_RT="$(readlink "$XDG_DATA_HOME/cel/bin/current")"
+}
+
+_gpp_kill() {
+  local p
+  for p in $(cat "$GPP_PIDS" 2>/dev/null); do kill "$p" 2>/dev/null; done
+  rm -f "$GPP_PIDS" "$GPP_PIDS.shells"
+}
+_gpp_teardown() { _gpp_kill; rm -rf "$T"; }
+
+# Back to the saved fixture: a process living in widget-pr-76, a childless
+# "shell" for the empty panes and one with a child.
+_gpp_restore() { # <runtime commit `current` names>
+  _gpp_kill
+  rm -rf "$GPP_FX" && tar -C "$T" -xf "$T/fx.tar" && : > "$GPP_SINK"
+  ln -sfn "$1" "$XDG_DATA_HOME/cel/bin/current"
+  (cd "$GPP_RV/widget-pr-76" && exec sleep 600) >/dev/null 2>&1 &
+  printf '%s\n' "$!" >> "$GPP_PIDS"
+  (cd / && exec sleep 600) >/dev/null 2>&1 &
+  printf '%s\n' "$!" >> "$GPP_PIDS"; printf '%s\n' "$!" > "$GPP_PIDS.shells"
+  (cd / && exec bash -c 'sleep 600; true') >/dev/null 2>&1 &
+  printf '%s\n' "$!" >> "$GPP_PIDS"; printf '%s\n' "$!" >> "$GPP_PIDS.shells"
+  sleep 0.2
+}
+
+_gpp_sweep() { # <cel> <out dir> [gc args...]
+  local cel="$1" o="$2" s="$XDG_STATE_HOME/cel" f rc=0; shift 2
+  mkdir -p "$o"; : > "$o/gh"
+  # its own session: the base's sweep signals its process group on the way out
+  GPP_GHLOG="$o/gh" setsid -w "$cel" gc "$@" >"$o/out" 2>"$o/err" || rc=$?
+  printf '%s\n' "$rc" > "$o/rc"
+  # a state file a run did not write reads as empty on both sides
+  _gpp_jq() { jq -S "$1" "$2" > "$3" 2>/dev/null || : > "$3"; }
+  _gpp_jq '.rows |= map_values(.at |= if test("^[0-9]+$") then "<clock>" else . end)' "$s/gc-cache.json" "$o/cache"
+  _gpp_jq 'del(.at)' "$s/gc-kept.json" "$o/kept"
+  _gpp_jq 'map(.started_at = "<clock>")' "$CEL_REVIEWERS_STATE" "$o/reviewers"
+  _gpp_jq 'map_values(.since = "<clock>")' "$s/gc-reviewer-unknown.json" "$o/unknown"
+  _gpp_jq 'map_values(if .since then .since = "<clock>" else . end)' "$s/gc-reviewer-retire.json" "$o/retire"
+  _gpp_jq . "$s/gc-reviewer-stop.json" "$o/stop"
+  _gpp_jq 'map_values(.at = "<clock>")' "$s/gc-review-checkouts.json" "$o/checkouts"
+  cat "$s/gc-idle-stop-last.txt" > "$o/idlelast" 2>/dev/null || : > "$o/idlelast"
+  { cat "$GPP_SINK"; for f in widget gadget; do git -C "$GPP_FX/code/$f" worktree list --porcelain | grep '^worktree ' || :; done
+    ls -a "$GPP_RV"; } > "$o/left"
+}
+
+_gpp_side() { # <cel> <runtime commit> <out dir>
+  local cel="$1" rt="$2" o="$3"
+  _gpp_restore "$rt"
+  _gpp_sweep "$cel" "$o/cold" --dry-run
+  _gpp_sweep "$cel" "$o/warm" --dry-run
+  _gpp_restore "$rt"
+  _gpp_sweep "$cel" "$o/real"
+  # another launch holds the reviewer launch lock throughout
+  _gpp_restore "$rt"
+  flock "$CEL_REX_STATE/launch.lock" sleep 600 >/dev/null 2>&1 &
+  printf '%s\n' "$!" >> "$GPP_PIDS"; sleep 0.2
+  _gpp_sweep "$cel" "$o/busy"
+}
+
+test_gc_passes_rust_matches_the_bridged_bash() {
+  _gpp_fixture || { _gpp_teardown; return 1; }
+  _gpp_side "$T/old/bin/cel" "$GC_PASSES_PARITY_BASE" "$T/old/r"
+  _gpp_side "$CEL_ROOT/bin/cel" "$GPP_NEW_RT" "$T/new/r"
+  local run f
+  for run in cold warm real busy; do
+    for f in rc out err cache kept reviewers unknown retire stop idlelast checkouts left; do
+      if ! diff -u "$T/old/r/$run/$f" "$T/new/r/$run/$f" > "$T/diff"; then
+        echo "$run: bash and Rust differ in $f:"; cat "$T/diff"; _gpp_teardown; return 1
+      fi
+    done
+  done
+  # every row reached, each with its decision
+  local o="$T/new/r" rv="$GPP_RV" want
+  for want in "would close the reviewer for widget#81 (PR MERGED, pane w5:p1)" \
+      "reviewer for widget#82 is working on a CLOSED PR - kept" \
+      "would close the finished reviewer for widget#83" \
+      "UNKNOWN: cannot read the state of gadget#91" \
+      "kept review checkout $rv/widget-pr-73: recent" "kept review checkout $rv/widget-pr-82: reviewer" \
+      "kept review checkout $rv/widget-pr-75: live" "kept review checkout $rv/widget-pr-76: live" \
+      "kept review checkout $rv/widget-pr-78: unique" "kept review checkout $rv/gadget-pr-92: unknown" \
+      "would remove review checkout $rv/widget-pr-71" \
+      "would close empty pane i1" "kept pane i2 " "declared" "kept pane i3 " "running sleep" \
+      "kept pane i4 " "dirty" "owner shell" "kept pane rex/i6 " \
+      "kept $GPP_WT/gadget/merged-g: open-pr" "kept $GPP_WT/tool/merged-t: open-pr"; do
+    assert_contains "$(cat "$o/cold/out" "$o/cold/err")" "$want" || { _gpp_teardown; return 1; }
+  done
+  if grep -q 'close the finished reviewer for widget#84' "$o/cold/out" "$o/cold/err"; then
+    echo "the reviewer inside its stop window was closed"; _gpp_teardown; return 1
+  fi
+  for want in "herdr close w5:p1" "herdr close w5:p3" "herdr close i1"; do
+    assert_contains "$(cat "$o/real/left")" "$want" || { _gpp_teardown; return 1; }
+  done
+  ! grep -qx "worktree $rv/widget-pr-71" "$o/real/left" || { echo "the long-merged checkout stayed"; _gpp_teardown; return 1; }
+  grep -qx "worktree $rv/widget-pr-71" "$o/busy/left" || { echo "removed while the launch lock was held"; _gpp_teardown; return 1; }
+  assert_contains "$(cat "$o/busy/out")" "busy" || { _gpp_teardown; return 1; }
+  # only gadget's refused listing is asked alone; the Forgejo worktree is not asked
+  [ "$(grep -cx 'pr list' "$o/cold/gh")" -eq 1 ] && [ "$(grep -cx 'pr list' "$T/old/r/cold/gh")" -ge 2 ] \
+    || { echo "per-call listings: bash $(grep -cx 'pr list' "$T/old/r/cold/gh"), Rust $(grep -cx 'pr list' "$o/cold/gh")"; _gpp_teardown; return 1; }
+  jq -e 'any(.[]; .pr == "86")' "$o/real/reviewers" >/dev/null || { echo "the unrecorded reviewer was not adopted"; _gpp_teardown; return 1; }
+  ! jq -e 'any(.[]; .pane == "w5:p9")' "$o/real/reviewers" >/dev/null || { echo "the gone row stayed"; _gpp_teardown; return 1; }
+  _gpp_teardown
 }

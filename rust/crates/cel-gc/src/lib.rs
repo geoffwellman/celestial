@@ -6,23 +6,32 @@
 //! Native here: the flags, the registry lock, discovery of every candidate
 //! worktree (herdr's, solo agents', every registered repo's), the worktree
 //! pass with its keep cache ([`cache`]) and its one /proc read ([`procs`]),
-//! the stale-record prune, the per-repo report, the summary and the
-//! gc-kept.json cel doctor reads.
+//! the stale-record prune, the per-repo report, the reviewer pass
+//! ([`reviewers`], with the gc state files' lock and write in [`state`]), the
+//! empty panes ([`panes`]), the review checkouts ([`checkouts`], their /proc
+//! read in [`procs`] too), the summary and the gc-kept.json cel doctor reads.
 //!
 //! Through the bash bridge (cel-proc), because the rules live in other bash
 //! libraries or in gc passes not yet ported: the registry and workspace
 //! readers (registry_names, registry_path, ws_name, ws_product_names,
 //! ws_solo_worktrees, _gc_rc_clones), the agent roster (cel_agent_list), the
-//! forge (_gc_pr_state, _gc_solo_pr_state, gc_forge_feed and `_gc_gh pr
-//! view` - gh as the workspace's account), repo_default_ref, process
+//! forge's per-call fallbacks (`_gc_gh` - gh as the workspace's account -
+//! and _gc_forge_pr_json; [`forge`] asks the rest in one query per account),
+//! repo_default_ref, process
 //! identity before a removal (_gc_agents_removable), Samba's exports
-//! (gc_bridge_samba_shares), and the passes: empty panes (_gc_idle_panes),
-//! idle agents (_gc_reap), reviewers (_gc_reviewers), review checkouts
-//! (_gc_review_checkouts), --box (box_sweep), --orphans (orphans_reap) and
+//! (gc_bridge_samba_shares), the reviewer and review-checkout rules other
+//! bash shares (see [`reviewers`] and [`checkouts`]), and the passes not
+//! ported: idle agents (_gc_reap), --box (box_sweep), --orphans
+//! (orphans_reap) and
 //! the Rust build cache (rt_gc_target).
 
 pub mod cache;
+mod checkouts;
+mod forge;
+mod panes;
 pub mod procs;
+mod reviewers;
+mod state;
 pub mod sys;
 
 use cache::{is_digits, is_state, Rec};
@@ -114,7 +123,9 @@ pub fn main(args: &[String]) -> i32 {
         ));
         return 1;
     };
-    let bridge = match Bridge::spawn(Path::new(&root), &["gc", "rt"]) {
+    // inbox: the reviewer reports (cmd_inbox) the bash sweep sent from its
+    // own process, which had every library loaded.
+    let bridge = match Bridge::spawn(Path::new(&root), &["gc", "rt", "inbox"]) {
         Ok(b) => b,
         Err(e) => {
             out(&cel_format::term::err(&format!(
@@ -192,6 +203,7 @@ struct Gc {
     snap: Option<Snapshot>,
     cache: HashMap<String, Rec>,
     cache_new: Vec<(String, Rec)>,
+    forge: forge::Forge,
     feed: HashMap<String, Option<String>>,
     defs: HashMap<String, (String, String)>,
     max_age: Option<i64>,
@@ -317,6 +329,7 @@ impl Gc {
             snap: None,
             cache: HashMap::new(),
             cache_new: Vec::new(),
+            forge: forge::Forge::default(),
             feed: HashMap::new(),
             defs: HashMap::new(),
             max_age: cache::max_age(),
@@ -448,7 +461,7 @@ impl Gc {
                 .is_ok_and(|v| matches!(path(&v, &["result", "panes"]), Some(Value::Arr(_)))))
         .then_some(all.out);
         match &all_panes {
-            Some(p) => self.b.run(&["_gc_idle_panes", dry, p])?,
+            Some(p) => self.idle_panes(p),
             None => warn("pane list unavailable - empty panes kept"),
         }
         // Complete discovery BEFORE removing anything. A failed pane read must
@@ -514,6 +527,12 @@ impl Gc {
             }
         }
         self.cache = cache::load(&self.cache_file());
+        // The /proc snapshot before the forge is asked, as before: a process
+        // entering a worktree after it is the live recheck's to see.
+        if self.cands.iter().any(|c| c.ws.is_empty()) {
+            self.snap_load()?;
+        }
+        self.forge_prefetch(&clones)?;
         let cands = std::mem::take(&mut self.cands);
         for c in &cands {
             self.row(c)?;
@@ -535,13 +554,9 @@ impl Gc {
         }
         // THE REVIEWERS, which no pass here ever looked at: a reviewer runs in
         // the orchestrator's own checkout.
-        let agents = self.agents.clone();
-        self.b.run(&["_gc_reviewers", dry, &agents])?;
-        let closed = self.b.get("reviewers_closed")?;
-        let protected = self.b.call(&["_gc_reviewers_protected_fragment"])?.out;
+        let swept = self.reviewers()?;
         // Their checkouts, once the PR is long settled: after the reviewer pass.
-        self.b.run(&["_gc_review_checkouts", dry])?;
-        let rc_fragment = self.b.get("rc_fragment")?;
+        let rc_fragment = self.review_checkouts(&clones)?;
         // AFTER the worktree pass, deliberately: a freed worktree may have been
         // the last reference to a cache entry.
         let (mut box_line, mut box_rc) = (String::new(), 0);
@@ -564,8 +579,8 @@ impl Gc {
         out(&format!(
             "gc: {} worktrees removed, {} reviewers closed{}, {} agents reaped, {} kept{}{}{}{}{}\n",
             self.removed,
-            closed.parse::<u64>().unwrap_or(0),
-            protected,
+            swept.closed,
+            swept.protected,
             reaped,
             self.kept,
             kept_line(&self.counts),
@@ -809,7 +824,7 @@ impl Gc {
         self.claims.contains(d) || self.claims.contains(&r)
     }
 
-    fn has_process(&mut self, d: &str) -> R<bool> {
+    fn snap_load(&mut self) -> R<()> {
         if self.snap.is_none() {
             let mut sh = BridgeShares(&mut self.b, None);
             let s = Snapshot::load(&self.proc, &mut sh);
@@ -818,6 +833,11 @@ impl Gc {
             }
             self.snap = Some(s);
         }
+        Ok(())
+    }
+
+    fn has_process(&mut self, d: &str) -> R<bool> {
+        self.snap_load()?;
         Ok(self.snap.as_ref().is_some_and(|s| s.has_process(d)))
     }
 
@@ -828,15 +848,6 @@ impl Gc {
             Some(e) => Err(e),
             None => Ok(live),
         }
-    }
-
-    fn pr_state(&mut self, d: &str, solo: bool) -> R<String> {
-        let f = if solo {
-            "_gc_solo_pr_state"
-        } else {
-            "_gc_pr_state"
-        };
-        Ok(self.b.call(&[f, d])?.out)
     }
 
     fn default_ref(&mut self, d: &str) -> R<Option<String>> {
@@ -974,9 +985,8 @@ impl Gc {
             return Ok(false);
         }
         if !self.feed.contains_key(common) {
-            let r = self.b.call_quiet(&["gc_forge_feed", d])?;
-            self.feed
-                .insert(common.to_string(), r.ok().then_some(r.out));
+            let f = self.forge_feed(d)?;
+            self.feed.insert(common.to_string(), f);
         }
         Ok(match &self.feed[common] {
             Some(f) => cache::feed_quiet(f, branch, at, now, self.max_age),

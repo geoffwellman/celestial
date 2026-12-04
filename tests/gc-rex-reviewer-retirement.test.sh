@@ -17,7 +17,8 @@ _rr_fixture() {
   trap '_rr_cleanup' EXIT
   export HOME="$RR_T/home" CEL_REGISTRY="$RR_T/registry.yaml"
   export CEL_REX_STATE="$RR_T/rex" CEL_REVIEWERS_STATE="$RR_T/reviewers.json"
-  export CEL_GC_REVIEWER_STOP_STATE="$RR_T/stop.json" CEL_GC_RETIRE_STATE="$RR_T/retire.json" RR_T
+  export CEL_GC_REVIEWER_STOP_STATE="$RR_T/stop.json" CEL_GC_RETIRE_STATE="$RR_T/retire.json" RR_T \
+    XDG_STATE_HOME="$RR_T/state"
   RR_STATUS=idle
   export CEL_ROOT="$RR_T/root"
   RR_WS="$RR_T/workspace" RR_CO="$RR_T/workspace/.cel/reviewers/widget/71"
@@ -39,6 +40,8 @@ NODE
   mkdir -m 700 "$RR_PROTOCOL_DIRECTORY"
   ln -s "$RR_SOURCE_ROOT/lib" "$CEL_ROOT/lib"
   ln -s "$RR_SOURCE_ROOT/tools" "$CEL_ROOT/tools"
+  # the agent manifest `cel gc`'s bridge reads the runtime's helpers from
+  ln -s "$RR_SOURCE_ROOT/agents.yaml" "$CEL_ROOT/agents.yaml"
   mkdir -p "$RR_WS/.cel/reviews/pr-71"
   printf 'Reviewer fixture role\n' > "$RR_WS/.cel/reviews/pr-71/role-reviewer.md"
   export PI_CODING_AGENT_DIR="$RR_T/pi"
@@ -224,6 +227,19 @@ NODE
   # An extensionless executable must be parsed as ESM on all supported Node versions.
   printf '{"type":"module"}\n' > "$RR_T/bin/package.json"
   ln -s boundary "$RR_T/bin/rex"; ln -s boundary "$RR_T/bin/gh"; ln -s boundary "$RR_T/bin/cel"
+  # herdr for `cel gc`: no workspace and no pane of its own; a close of the
+  # Herdr reviewer test's pane is recorded, any other control is forbidden.
+  cat > "$RR_T/bin/herdr" <<'SH'
+#!/usr/bin/env bash
+case "$1 $2" in
+  "workspace list") printf '{"result":{"workspaces":[]}}';;
+  "pane list") printf '{"result":{"panes":[]}}';;
+  "agent list") cat "$RR_T/agents.json";;
+  *) if [ "$1 $2 $3" = 'pane close window:pane' ]; then printf close > "$RR_T/herdr-close"; exit 0; fi
+     printf 'herdr %s\n' "$*" >> "$RR_T/forbidden"; exit 1;;
+esac
+SH
+  chmod 700 "$RR_T/bin/herdr"
   export PATH="$RR_T/bin:${RR_NODE%/*}:$PATH" CEL_REX_BIN="$RR_T/bin/rex" GH="$RR_T/bin/gh"
   # The capture is Pi 1.5's idle screen: an empty composer, then the footer -
   # the checkout and its branch, the stats line (tools/reviewers/fixtures).
@@ -298,9 +314,23 @@ _rr_agents() {
   jq -n --arg p "$RR_PANE" --arg n "$RR_ALIAS" --arg c "$RR_CO" --arg s "${RR_STATUS:-idle}" \
     '{result:{agents:[{pane_id:$p,name:$n,cwd:$c,agent_status:$s,backend:"rex"}]}}'
 }
+# One `cel gc` sweep [dry 0|1] [roster]: the runtime itself, as the steward
+# runs it (this fixture's bin/cel is the boundary, so the runtime is called
+# directly, with this fixture's CEL_ROOT); the roster is <roster>, and the
+# bash this test overrode (cmd_inbox, reviewer_checkout_release) is handed to
+# its bridge (CEL_BRIDGE_TEST_STUBS, the suite's bridge seam).
 _rr_gc() {
-  _gc_reviewers "${1:-0}" "${2:-$(_rr_agents)}" > "$RR_T/gc.out" 2>&1
+  local stubs="$RR_T/bridge-stubs.sh" dry=()
+  [ "${1:-0}" = 0 ] || dry=(--dry-run)
+  printf '%s' "${2:-$(_rr_agents)}" > "$RR_T/agents.json"
+  { printf 'cel_agent_list() { cat %q; }\n' "$RR_T/agents.json"
+    declare -f cmd_inbox reviewer_checkout_release || true; } > "$stubs"
+  CEL_BRIDGE_TEST_STUBS="$stubs" "$CEL_SUITE_RT_BIN" gc "${dry[@]}" > "$RR_T/gc.out" 2>&1 \
+    || printf 'cel gc exited %s\n' "$?" >> "$RR_T/gc.out"
   cat "$RR_T/gc.out" >&2
+}
+_rr_closed() { # the last sweep's count of reviewers closed
+  sed -n 's/^gc: [0-9]* worktrees removed, \([0-9]*\) reviewers closed.*/\1/p' "$RR_T/gc.out"
 }
 _rr_preserved() {
   [ -f "$RR_CO/artifacts/result.txt" ] || return 1
@@ -312,7 +342,7 @@ _rr_kept() {
   kill -0 "$RR_PID" || return 1
   [ -f "$RR_RECEIPT" ] || return 1
   assert_eq "$(reviewers_find "$RR_WS" widget 71 | jq -r .pane)" "$RR_PANE" || return
-  assert_eq "$reviewers_closed" 0 || return
+  [ ! -e "$RR_T/gc.out" ] || assert_eq "$(_rr_closed)" 0 || return
   [ "$(jq -s '[.[] | select(.cmd=="rex" and (.args|index("kill")))] | length' "$RR_T/calls.jsonl")" = 0 ] || return 1
   _rr_preserved
 }
@@ -350,7 +380,7 @@ test_gc_rex_completed_exact_head_approved_rounds_retire_and_preserve_evidence() 
     _rr_exited || return
     [ ! -e "$RR_RECEIPT" ] || return 1
     assert_eq "$(reviewers_rows | jq length)" 0 || return
-    assert_eq "$reviewers_closed" 1 || return
+    assert_eq "$(_rr_closed)" 1 || return
     assert_eq "$(sha256sum "$RR_NATIVE")" "$RR_NATIVE_BEFORE" || return
     _rr_preserved || return
     jq -se 'map(.type) as $events | ($events|index("inbox-stopped"))!=null and ($events|index("sdk-shutdown"))!=null and ($events|index("inbox-stopped"))<($events|index("sdk-shutdown"))' "$RR_T/producer-events.jsonl" >/dev/null || return
@@ -464,7 +494,7 @@ test_gc_rex_open_pr_keeps_a_completed_reviewer_untouched() {
 test_targeted_rex_reviewer_retirement_dry_run_then_retires() {
   _rr_fixture
   cel_agent_list() { _rr_agents; }
-  local out rc=0 reviewers_closed=0
+  local out rc=0
   out="$(reviewer_retire_target "$RR_WS" widget 71 1)" || rc=$?
   assert_eq "$rc" 0 || return
   assert_eq "$(printf '%s' "$out" | jq -r .status)" eligible || return
@@ -507,7 +537,7 @@ test_targeted_rex_reviewer_retirement_refuses_open_absent_and_herdr_targets() {
 test_solo_land_retirement_uses_the_shared_proof_and_never_fails_the_land() {
   _rr_fixture
   cel_agent_list() { _rr_agents; }
-  local out rc=0 reviewers_closed=0
+  local out rc=0
   _rr_set '.mail=1'
   out="$(_solo_land_retire_reviewer "$RR_WS" widget 71 2>&1)" || rc=$?
   assert_eq "$rc" 0 || return
@@ -612,11 +642,10 @@ test_gc_rex_protected_retirement_reports_its_reason_in_summary_and_doctor() {
   _rr_fixture
   cmd_inbox() { printf '%s\n' "$*" >> "$RR_T/mail"; }
   _rr_set '.mail=1'
-  local reviewers_protected=() out
+  local out
   _rr_gc; _rr_kept || return
   assert_contains "$(cat "$RR_T/gc.out")" "kept the native reviewer for widget#71: pending_reviewer_mail" || return
-  assert_eq "${reviewers_protected[*]}" 'widget#71: pending_reviewer_mail' || return
-  assert_eq "$(_gc_reviewers_protected_fragment)" ', 1 reviewer kept (widget#71: pending_reviewer_mail)' || return
+  assert_contains "$(cat "$RR_T/gc.out")" ', 1 reviewer kept (widget#71: pending_reviewer_mail)' || return
   assert_eq "$(jq -r --arg k "$(_rr_key)" '.[$k] | [.status, .reason] | join(" ")' "$CEL_GC_RETIRE_STATE")" 'protected pending_reviewer_mail' || return
   assert_eq "$(_rr_attempts)" 0 || return
   out="$(gc_doctor_reviewer_lines)"
@@ -711,12 +740,11 @@ test_gc_retire_counts_are_pruned_and_reset_with_the_reviewer() {
 # not reset. A roster that does list agents prunes as before.
 test_gc_retire_prune_skips_an_empty_roster() {
   _rr_fixture
-  local reviewers_closed=0
   reviewers_write '[]'
   jq -n '{"rex/gone/terminal widget-pr-9-review widget#9": {pane:"rex/gone/terminal", agent:"widget-pr-9-review", repo:"widget", pr:"9", since:1, attempts:3, reason:"x", reported:false}}' > "$CEL_GC_RETIRE_STATE"
-  _gc_reviewers 0 '{"result":{"agents":[]}}' >/dev/null 2>&1
+  _rr_gc 0 '{"result":{"agents":[]}}' 2>/dev/null
   assert_eq "$(jq 'keys | length' "$CEL_GC_RETIRE_STATE")" 1 || return
-  _gc_reviewers 0 '{"result":{"agents":[{"pane_id":"w:1","name":"widget-orch","agent_status":"idle","cwd":"/nowhere"}]}}' >/dev/null 2>&1
+  _rr_gc 0 '{"result":{"agents":[{"pane_id":"w:1","name":"widget-orch","agent_status":"idle","cwd":"/nowhere"}]}}' 2>/dev/null
   assert_eq "$(jq 'keys | length' "$CEL_GC_RETIRE_STATE")" 0 || return
   _rr_cleanup
 }
@@ -884,7 +912,7 @@ test_gc_rex_failed_close_and_surviving_process_never_drop_registry() {
     _rr_gc
     [ -f "$RR_RECEIPT" ] || return 1
     assert_eq "$(reviewers_find "$RR_WS" widget 71 | jq -r .pane)" "$RR_PANE" || return
-    assert_eq "$reviewers_closed" 0 || return
+    assert_eq "$(_rr_closed)" 0 || return
     _rr_preserved || return
     if [ "$condition" = '.processSurvives=true' ]; then
       kill -0 "$RR_PID" || return 1
@@ -915,7 +943,7 @@ test_gc_rex_forgejo_repo_reviewer_retires_from_its_forge() {
     _rr_exited || return
     [ ! -e "$RR_RECEIPT" ] || return 1
     assert_eq "$(reviewers_rows | jq length)" 0 || return
-    assert_eq "$reviewers_closed" 1 || return
+    assert_eq "$(_rr_closed)" 1 || return
     assert_eq "$(sha256sum "$RR_NATIVE")" "$RR_NATIVE_BEFORE" || return
     _rr_preserved || return
     assert_eq "$(jq -s '[.[] | select(.cmd=="gh")] | length' "$RR_T/calls.jsonl")" 0 || return
@@ -1047,7 +1075,7 @@ test_gc_herdr_reviewer_closed_pr_behavior_is_unchanged() {
   _rr_fixture
   reviewers_write "$(reviewers_rows | jq 'map(.pane="window:pane" | .backend="herdr")')"
   _rr_set '.prState="MERGED"'
-  herdr() { [ "$1 $2 $3" = 'pane close window:pane' ] || return 1; printf close > "$RR_T/herdr-close"; }
+  # its herdr records the close of window:pane ($RR_T/herdr-close)
   reviewer_checkout_release() { printf '%s#%s' "$1" "$2" > "$RR_T/herdr-release"; }
   _rr_gc 0 '{"result":{"agents":[{"pane_id":"window:pane","name":"widget-pr-71-review","agent_status":"idle","cwd":"/fixture","backend":"herdr"}]}}'
   assert_eq "$(cat "$RR_T/herdr-close")" close || return
@@ -1158,7 +1186,7 @@ test_gc_rex_unknown_exit_or_replacement_terminal_keeps_retirement_debt() {
     _rr_exited || return
     [ -f "$RR_RECEIPT" ] || return 1
     assert_eq "$(reviewers_find "$RR_WS" widget 71 | jq -r .pane)" "$RR_PANE" || return
-    assert_eq "$reviewers_closed" 0 || return
+    assert_eq "$(_rr_closed)" 0 || return
     assert_eq "$(jq -s '[.[]|select(.cmd=="rex" and (.args|index("kill"))!=null)]|length' "$RR_T/calls.jsonl")" 0 || return
     _rr_preserved || return
     _rr_cleanup
@@ -1230,7 +1258,7 @@ test_gc_rex_prepared_debt_without_valid_native_exit_proof_cannot_settle() {
     _rr_gc 0 '{"result":{"agents":[]}}'
     [ -f "$RR_RECEIPT" ] || return 1
     assert_eq "$(reviewers_find "$RR_WS" widget 71 | jq -r .pane)" "$RR_PANE" || return
-    assert_eq "$reviewers_closed" 0 || return
+    assert_eq "$(_rr_closed)" 0 || return
     assert_eq "$(jq -s '[.[]|select(.cmd=="rex" and (.args|index("kill"))!=null)]|length' "$RR_T/calls.jsonl")" 1 || return
     _rr_preserved || return
     _rr_cleanup
@@ -1244,7 +1272,7 @@ test_gc_rex_failed_empty_session_close_retries_without_native_shutdown_again() {
   _rr_exited || return
   [ -f "$RR_RECEIPT" ] || return 1
   assert_eq "$(reviewers_find "$RR_WS" widget 71 | jq -r .pane)" "$RR_PANE" || return
-  assert_eq "$reviewers_closed" 0 || return
+  assert_eq "$(_rr_closed)" 0 || return
   assert_eq "$(jq -s '[.[]|select(.type=="sdk-shutdown")]|length' "$RR_T/producer-events.jsonl")" 1 || return
   assert_eq "$(jq -s '[.[]|select(.cmd=="rex" and (.args|index("kill"))!=null)]|length' "$RR_T/calls.jsonl")" 1 || return
   _rr_set '.closeFailure=false'
@@ -1274,7 +1302,7 @@ test_gc_rex_failed_close_retry_protects_changed_or_unknown_terminal() {
     _rr_gc 0 '{"result":{"agents":[]}}'
     [ -f "$RR_RECEIPT" ] || return 1
     assert_eq "$(reviewers_find "$RR_WS" widget 71 | jq -r .pane)" "$RR_PANE" || return
-    assert_eq "$reviewers_closed" 0 || return
+    assert_eq "$(_rr_closed)" 0 || return
     assert_eq "$(jq -s '[.[]|select(.type=="sdk-shutdown")]|length' "$RR_T/producer-events.jsonl")" 1 || return
     assert_eq "$(jq -s '[.[]|select(.cmd=="rex" and (.args|index("kill"))!=null)]|length' "$RR_T/calls.jsonl")" 1 || return
     _rr_preserved || return
