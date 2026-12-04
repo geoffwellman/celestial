@@ -221,11 +221,13 @@ _run_agent_args() { # <runtime> <tag> <body> <dry-run 0|1> <wsdir> [rolefile] [a
 }
 
 # Prepend the runtime's inbox hook (agents.yaml inbox_hook) to AGENT_ARGS, if
-# it has one, so every role launched gets the same delivery.
-_run_inbox_hook_args() { # <runtime>  (mutates caller's AGENT_ARGS)
+# it has one, so every role launched gets the same delivery - except in a
+# sandbox, where cel-agent carries the mail (_run_sandbox_left_out).
+_run_inbox_hook_args() { # <runtime> [sandbox provider]  (mutates caller's AGENT_ARGS)
   local hflag hfile
   hflag="$(agent_inbox_hook "$1" flag)"; hfile="$(agent_inbox_hook "$1" file)"
   if [ -n "$hflag" ] && [ -n "$hfile" ]; then
+    if [ -n "${2:-}" ]; then _run_sandbox_left_out "$hflag $CEL_ROOT/$hfile"; return 0; fi
     AGENT_ARGS=("$hflag" "$CEL_ROOT/$hfile" "${AGENT_ARGS[@]}")
   fi
 }
@@ -1642,10 +1644,84 @@ _run_core() { # <profile> <model-opt> <thinking-opt> <dry-run> <restart> <fresh>
 # `cel sandbox attach <id>`.
 _run_sandbox_fail() { c_err "$*" >&2; exit 1; }
 
-_run_sandbox_start() { # <id> - the runtime, in tmux session `agent`
+_run_sandbox_start() { # <id> - the runtime, in tmux session `agent`, with the host terminal's terminfo
   "$CEL_ROOT/bin/cel" sandbox exec "$1" --workdir /cel -- \
-    sh -c 'exec tmux new-session -d -s agent -x 220 -y 50 bash "$CEL_ROOT/state/launch.sh"' >/dev/null \
+    sh -c 'if [ -d "$CEL_ROOT/state/terminfo" ]; then export TERMINFO="$CEL_ROOT/state/terminfo"; fi
+      exec tmux new-session -d -s agent -x 220 -y 50 bash "$CEL_ROOT/state/launch.sh"' >/dev/null \
     || _run_sandbox_fail "cel run --sandbox: the agent did not start in sandbox $1 (tmux)"
+}
+
+# HOST HOOKS STAY ON THE HOST. A runtime's guard and inbox hooks (pi's
+# --extension, omp's --hook, claude's --settings that registers hooks) are
+# host code: the files they load beside them are not in a sandbox, and
+# cel-agent carries the mail there. A sandboxed launch never gets them, and
+# says what it left out.
+_run_sandbox_left_out() { # <what>
+  printf '  cel run --sandbox: not passed in: %s (a host hook: host hooks do not run in a sandbox, and cel-agent carries its mail)\n' "$*" >&2
+}
+
+# The runtime-wide launch flags of a sandboxed launch: all but a --settings,
+# the way claude registers its host hooks. Reads and rewrites the caller's
+# launch_args.
+_run_sandbox_launch_args() {
+  local -a kept=()
+  local i=0 n="${#launch_args[@]}"
+  while [ "$i" -lt "$n" ]; do
+    case "${launch_args[$i]}" in
+      --settings) _run_sandbox_left_out "--settings (its hooks)"; i=$((i + 2)); continue ;;
+      --settings=*) _run_sandbox_left_out "--settings= (its hooks)" ;;
+      *) kept+=("${launch_args[$i]}") ;;
+    esac
+    i=$((i + 1))
+  done
+  launch_args=("${kept[@]}")
+}
+
+# THE MODEL IN A SANDBOX. The runtime there reaches the model proxy at
+# 127.0.0.1:8318 (model.env), not this host's gateway, so a profile's
+# gateway model (ompgw-claude/claude-opus-5-5) is the bare id the proxy
+# serves, which --sandbox-models must name. pi names it through the provider
+# its models config inside gives it (_run_sandbox_pi_models); claude takes
+# the id. Refused before anything is made.
+_run_sandbox_model() { # <runtime> <model> <sandbox-models> -> the caller's launch_model: the model as the runtime names it inside
+  local rt="$1" m="$2" list="$3" id x ok=0
+  [ -n "$m" ] || return 0
+  id="${m##*/}"
+  IFS=, read -ra _sbx_ids <<<"$list"
+  for x in "${_sbx_ids[@]}"; do x="${x//[[:space:]]/}"; [ "$x" != "$id" ] || ok=1; done
+  [ "$ok" = 1 ] || die "cel run --sandbox: the model $m is $id at the sandbox's proxy, and --sandbox-models ($list) does not name it: its capped token could not use it - nothing was made"
+  case "$rt" in
+    pi) if [[ "$id" =~ $GATEWAY_CODEX_ID_RE ]]; then launch_model="cel-proxy-openai/$id"; else launch_model="cel-proxy/$id"; fi ;;
+    claude) launch_model="$id" ;;
+    *) die "cel run --sandbox: runtime $rt has no way to name a model at the sandbox's proxy (pi and claude have) - nothing was made" ;;
+  esac
+}
+
+# pi's models config in a sandbox ($CEL_ROOT/state/pi, its agent dir): the
+# proxy as two providers, Anthropic's messages API at 127.0.0.1:8318 and
+# OpenAI's responses API at 127.0.0.1:8318/v1, each with the models
+# --sandbox-models names (their sizes and thinking as this host's pi knows
+# them). The key is the NAME of model.env's variable, sent as a bearer token;
+# the token itself is written nowhere else.
+_run_sandbox_pi_models() { # <sandbox-models> -> models.json
+  local host x
+  local -a ids=()
+  IFS=, read -ra _sbx_ids <<<"$1"
+  for x in "${_sbx_ids[@]}"; do x="${x//[[:space:]]/}"; [ -z "$x" ] || ids+=("$x"); done
+  host="$(gateway_pi_dir 2>/dev/null)/models.json"
+  [ -s "$host" ] && jq -e 'type == "object"' "$host" >/dev/null 2>&1 || host=/dev/null
+  jq -n --arg re "$GATEWAY_CODEX_ID_RE" --slurpfile host "$host" '
+    ([$host[0].providers // {} | .[] | .models[]?]) as $known
+    | def entry($id): (($known | map(select(.id == $id)) | .[0]) // {id: $id}) | del(.api);
+    ([$ARGS.positional[] | select(test($re) | not) | entry(.)]) as $claude
+    | ([$ARGS.positional[] | select(test($re)) | entry(.)]) as $codex
+    | {providers: ({}
+      + (if ($claude | length) > 0 then {"cel-proxy": {
+          name: "cel model proxy (anthropic)", baseUrl: "http://127.0.0.1:8318", api: "anthropic-messages",
+          apiKey: "$ANTHROPIC_AUTH_TOKEN", authHeader: true, models: $claude}} else {} end)
+      + (if ($codex | length) > 0 then {"cel-proxy-openai": {
+          name: "cel model proxy (openai)", baseUrl: "http://127.0.0.1:8318/v1", api: "openai-responses",
+          apiKey: "$OPENAI_API_KEY", authHeader: true, models: $codex}} else {} end))}' --args "${ids[@]}"
 }
 
 # KEYS STAY ON THE HOST: a sandbox is scaling compute, and its agent is
@@ -1709,9 +1785,72 @@ _run_sandbox_arg_file() { # <arg> -> the host file or folder to copy, or nothing
 _run_sandbox_up() ( # provider name ws inbox-me cwd runtime env-role models tokens requests ttl args... -> the sandbox id
   local provider="$1" name="$2" ws="$3" me="$4" cwd="$5" rt="$6" env_role="$7" models="$8" tokens="$9" requests="${10}" ttl="${11}"
   shift 11
-  local cel="$CEL_ROOT/bin/cel" id state out bin tmp branch sha i a f n want have
+  local cel="$CEL_ROOT/bin/cel" id state out bin tmp branch sha a want have
   # Refused before anything is made.
   for a in "$@"; do _run_sandbox_arg_file "$a" >/dev/null; done
+  bin="$(agent_get "$rt" bin)"
+  tmp="$(mktemp -d)"
+  trap 'rm -rf "$tmp"' EXIT
+  # THE LAUNCH, written by this cel each time the agent starts - in a new
+  # sandbox, and in one resumed or restarted whose tmux session is gone - so
+  # a sandbox made by an older cel starts from the current launch. It writes
+  # only $CEL_ROOT/state (the host terminal's terminfo, the runtime's models
+  # config, the agent's argument files, launch.sh); the checkout and anything
+  # else under /cel stay as they are. <fail> says why and stops: a new
+  # sandbox is destroyed with it, a resumed one never.
+  _launch() { # <fail> <args...>
+    local fail="$1" i=0 a f n ti
+    shift
+    "$cel" sandbox exec "$id" --workdir /cel -- sh -c 'command -v "$1"' sh "$bin" >/dev/null 2>&1 \
+      || "$fail" "cel run --sandbox: $provider's sandbox has no $bin for runtime $rt"
+    ti="$("$cel" sandbox terminfo "$id" 2>&1)" || "$fail" "cel run --sandbox: the terminal could not be given to sandbox $id: $ti"
+    if [ "$(jq -r '.term // empty' <<<"$ti")" != "" ] && [ "$(jq -r '.terminfo // empty' <<<"$ti")" = "" ]; then
+      printf '  cel run --sandbox: TERM %s: %s - the agent'"'"'s terminal is %s in sandbox %s\n' \
+        "$(jq -r .term <<<"$ti")" "$(jq -r .why <<<"$ti")" "$(jq -r .fallback <<<"$ti")" "$id" >&2
+    fi
+    if [ "$rt" = pi ]; then
+      _run_sandbox_pi_models "$models" >"$tmp/models.json" \
+        && "$cel" sandbox put "$id" "$tmp/models.json" /cel/state/pi/models.json --mode 0600 >/dev/null \
+        || "$fail" "cel run --sandbox: pi's models config could not be put in"
+    fi
+    # The launch script: the model token (model.env), then the runtime and
+    # its arguments.
+    {
+      printf '#!/bin/bash\n# cel run --sandbox: the model token, then the runtime.\n'
+      printf 'set -a; . "$CEL_ROOT/state/model.env"; set +a\n'
+      printf 'export CEL_ROLE=%q CEL_AGENT_NAME=%q\n' "$env_role" "$name"
+      printf 'if [ -d "$CEL_ROOT/state/terminfo" ]; then export TERMINFO="$CEL_ROOT/state/terminfo"; fi\n'
+      [ "$rt" != pi ] || printf 'export PI_CODING_AGENT_DIR="$CEL_ROOT/state/pi"\n'
+      printf 'cd "$CEL_ROOT/work"\nexec %q' "$bin"
+      for a in "$@"; do
+        f="$(_run_sandbox_arg_file "$a")"
+        if [ -n "$f" ]; then
+          n="${f%/}"; n="$i-${n##*/}"
+          if [ -d "$f" ]; then
+            # A folder goes in as one tar, its links followed, unpacked in place.
+            tar -C "$f" -chf "$tmp/$n.tar" . 2>/dev/null || "$fail" "cel run --sandbox: $f could not be packed"
+            "$cel" sandbox put "$id" "$tmp/$n.tar" "/cel/state/args/$n.tar" >/dev/null \
+              && "$cel" sandbox exec "$id" --workdir /cel -- sh -c \
+                'rm -rf "state/args/$1" && mkdir -p "state/args/$1" && tar -xf "state/args/$1.tar" -C "state/args/$1" && rm -f "state/args/$1.tar"' \
+                sh "$n" >/dev/null || "$fail" "cel run --sandbox: $f could not be put in"
+          else
+            "$cel" sandbox put "$id" "$f" "/cel/state/args/$n" >/dev/null \
+              || "$fail" "cel run --sandbox: $f could not be put in"
+          fi
+          printf '  cel run --sandbox: copied %s into sandbox %s\n' "$f" "$id" >&2
+          if [ "$f" = "$a" ]; then printf ' "$CEL_ROOT"/state/args/%q' "$n"
+          else printf ' %q"$CEL_ROOT"/state/args/%q' "${a%%=*}=" "$n"; fi
+        else
+          printf ' %q' "$a"
+        fi
+        i=$((i + 1))
+      done
+      printf '\n'
+    } >"$tmp/launch.sh"
+    "$cel" sandbox put "$id" "$tmp/launch.sh" /cel/state/launch.sh --mode 0755 >/dev/null \
+      || "$fail" "cel run --sandbox: the launch script could not be put in"
+    _run_sandbox_start "$id"
+  }
   id="$("$cel" sandbox list --owner "$name" | jq -r --arg p "$provider" --arg w "$ws" --arg a "$me" \
     '[.[] | select(.provider == $p and .purpose == "agent" and .workspace == $w and .agent == $a
        and (.state == "running" or .state == "stopped"))] | sort_by(.created_at) | last | .id // empty')" \
@@ -1733,12 +1872,13 @@ _run_sandbox_up() ( # provider name ws inbox-me cwd runtime env-role models toke
         || _run_sandbox_fail "cel run --sandbox: the current cel-agent does not answer in $id"
       c_ok "cel-agent in $id brought up to the host's ($want)" >&2
     fi
-    # The agent is still in its tmux session unless the sandbox restarted.
-    "$cel" sandbox exec "$id" --workdir /cel -- tmux has-session -t agent >/dev/null 2>&1 || _run_sandbox_start "$id"
+    # The agent is still in its tmux session unless the sandbox restarted;
+    # if it is gone, it starts again from the launch this cel writes.
+    "$cel" sandbox exec "$id" --workdir /cel -- tmux has-session -t agent >/dev/null 2>&1 \
+      || _launch _run_sandbox_fail "$@"
     printf '%s' "$id"
     exit 0
   fi
-  bin="$(agent_get "$rt" bin)"
   branch="$(git -C "$cwd" symbolic-ref -q --short HEAD 2>/dev/null || true)"
   out="$("$cel" sandbox create --provider "$provider" --owner "$name" --workspace "$ws" --agent "$me" --purpose agent \
     --ttl "$ttl" --models "$models" --max-requests "$requests" --max-tokens "$tokens" \
@@ -1747,10 +1887,6 @@ _run_sandbox_up() ( # provider name ws inbox-me cwd runtime env-role models toke
   id="$(jq -r .id <<<"$out")"
   # Anything that fails from here leaves a sandbox no agent runs in: it goes.
   _gone() { "$cel" sandbox destroy "$id" >/dev/null 2>&1; _run_sandbox_fail "$@ (sandbox $id destroyed)"; }
-  "$cel" sandbox exec "$id" --workdir /cel -- sh -c 'command -v "$1"' sh "$bin" >/dev/null 2>&1 \
-    || _gone "cel run --sandbox: $provider's sandbox has no $bin for runtime $rt"
-  tmp="$(mktemp -d)"
-  trap 'rm -rf "$tmp"' EXIT
   # The checkout, as a git bundle of its branch.
   if git -C "$cwd" rev-parse --is-inside-work-tree >/dev/null 2>&1; then
     sha="$(git -C "$cwd" rev-parse HEAD)" || _gone "cel run --sandbox: $cwd has no commit to bundle"
@@ -1764,42 +1900,7 @@ _run_sandbox_up() ( # provider name ws inbox-me cwd runtime env-role models toke
   else
     "$cel" sandbox exec "$id" --workdir /cel -- mkdir -p work >/dev/null || _gone "cel run --sandbox: no work folder"
   fi
-  # The launch script: the model token (model.env), then the runtime and
-  # its arguments.
-  {
-    printf '#!/bin/bash\n# cel run --sandbox: the model token, then the runtime.\n'
-    printf 'set -a; . "$CEL_ROOT/state/model.env"; set +a\n'
-    printf 'export CEL_ROLE=%q CEL_AGENT_NAME=%q\n' "$env_role" "$name"
-    printf 'cd "$CEL_ROOT/work"\nexec %q' "$bin"
-    i=0
-    for a in "$@"; do
-      f="$(_run_sandbox_arg_file "$a")"
-      if [ -n "$f" ]; then
-        n="${f%/}"; n="$i-${n##*/}"
-        if [ -d "$f" ]; then
-          # A folder goes in as one tar, its links followed, unpacked in place.
-          tar -C "$f" -chf "$tmp/$n.tar" . 2>/dev/null || _gone "cel run --sandbox: $f could not be packed"
-          "$cel" sandbox put "$id" "$tmp/$n.tar" "/cel/state/args/$n.tar" >/dev/null \
-            && "$cel" sandbox exec "$id" --workdir /cel -- sh -c \
-              'mkdir -p "state/args/$1" && tar -xf "state/args/$1.tar" -C "state/args/$1" && rm -f "state/args/$1.tar"' \
-              sh "$n" >/dev/null || _gone "cel run --sandbox: $f could not be put in"
-        else
-          "$cel" sandbox put "$id" "$f" "/cel/state/args/$n" >/dev/null \
-            || _gone "cel run --sandbox: $f could not be put in"
-        fi
-        printf '  cel run --sandbox: copied %s into sandbox %s\n' "$f" "$id" >&2
-        if [ "$f" = "$a" ]; then printf ' "$CEL_ROOT"/state/args/%q' "$n"
-        else printf ' %q"$CEL_ROOT"/state/args/%q' "${a%%=*}=" "$n"; fi
-      else
-        printf ' %q' "$a"
-      fi
-      i=$((i + 1))
-    done
-    printf '\n'
-  } >"$tmp/launch.sh"
-  "$cel" sandbox put "$id" "$tmp/launch.sh" /cel/state/launch.sh --mode 0755 >/dev/null \
-    || _gone "cel run --sandbox: the launch script could not be put in"
-  _run_sandbox_start "$id"
+  _launch _gone "$@"
   printf '%s' "$id"
 )
 
@@ -3681,7 +3782,10 @@ $(_run_reviewer_focus_brief "$repo" "$pr" "$review_focus")"
   # the way THIS runtime spells them (agents.yaml tools_flag / model_flag /
   # thinking).
   local -a PROFILE_ARGS=()
-  profile_launch_args "$runtime" "$model" "$thinking" "${PROFILE_ISOLATE:-}" "${PROFILE_TOOLS:-}"
+  # In a sandbox the model is named as its proxy serves it (_run_sandbox_model).
+  local launch_model="$model"
+  [ -z "$sandbox" ] || _run_sandbox_model "$runtime" "$model" "$sandbox_models"
+  profile_launch_args "$runtime" "$launch_model" "$thinking" "${PROFILE_ISOLATE:-}" "${PROFILE_TOOLS:-}"
   [ "${#PROFILE_ARGS[@]}" -eq 0 ] || AGENT_ARGS=("${PROFILE_ARGS[@]}" "${AGENT_ARGS[@]}")
   if [ -n "$handoff" ]; then
     AGENT_ARGS+=(--prompt "Read the complete migration handoff at $handoff before acting. This is a NEW OpenCode-native session, not a native resume of the archived OMP history. Preserve the model, account route, approvals, data and dirty work in that handoff. Never dump environments, credentials, resolved provider configs or full debug/config responses: use explicit non-secret identity allowlists only. Acknowledge intake through cel inbox, then wait for core to release the migration hold.")
@@ -3699,14 +3803,15 @@ $(_run_reviewer_focus_brief "$repo" "$pr" "$review_focus")"
       local gflag gfile
       gflag="$(agent_guard_hook "$runtime" flag)"; gfile="$(agent_guard_hook "$runtime" file)"
       if [ -n "$gflag" ] && [ -n "$gfile" ]; then
-        AGENT_ARGS=("$gflag" "$CEL_ROOT/$gfile" "${AGENT_ARGS[@]}")
+        if [ -n "$sandbox" ]; then _run_sandbox_left_out "$gflag $CEL_ROOT/$gfile"
+        else AGENT_ARGS=("$gflag" "$CEL_ROOT/$gfile" "${AGENT_ARGS[@]}"); fi
       fi
       ;;
   esac
   # Add runtime-specific inbox extension args to every role: reviewers and
   # their authors trade findings by mail. Claude's global UserPromptSubmit and
   # launch-time Stop hooks are configured elsewhere.
-  _run_inbox_hook_args "$runtime"
+  _run_inbox_hook_args "$runtime" "$sandbox"
   _run_keep_model_args "$runtime"
   _run_retry_overlay_args "$runtime" "$role"
 
@@ -3714,6 +3819,7 @@ $(_run_reviewer_focus_brief "$repo" "$pr" "$review_focus")"
   # role-injection args on every launch of that runtime.
   local -a launch_args=()
   mapfile -t launch_args < <(agent_launch_args "$runtime")
+  [ -z "$sandbox" ] || _run_sandbox_launch_args
   [ "${#launch_args[@]}" -eq 0 ] || AGENT_ARGS=("${launch_args[@]}" "${AGENT_ARGS[@]}")
 
   local envprefix; local inbox_me="" ; local -a LAUNCH_ENV_EXTRA=()

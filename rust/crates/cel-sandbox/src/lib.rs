@@ -8,6 +8,7 @@
 //!   account for is kept and alerted on.
 //! * [`bundle`]: the checks on a git bundle leaving a sandbox.
 //! * [`relay`]: an agent sandbox's mail, carried both ways by the host.
+//! * [`terminfo`]: the host terminal's terminfo compiled into a sandbox.
 //! * [`link`]: a sandbox's model link, the host-opened session that carries
 //!   its connections to the model proxy.
 //! * [`cli`]: `cel sandbox <op>`; [`lifecycle`]: `cel sandbox-lifecycle`.
@@ -32,6 +33,7 @@ pub mod reaper;
 pub mod receipt;
 pub mod relay;
 pub mod spend;
+pub mod terminfo;
 pub mod tty;
 pub mod util;
 

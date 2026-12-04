@@ -7,7 +7,8 @@ source "$CEL_ROOT/lib/common.sh"
 source "$CEL_ROOT/lib/run.sh"
 source "$CEL_ROOT/tests/lib/rt-fixture.sh"
 
-_srun_setup() {
+_srun_setup() { # [runtime: omp (default), pi or claude - each the recorder below]
+  local rt="${1:-omp}"
   rt_fixture_install || return 1
   RT="$(mktemp -d)"
   export CEL_REX_STATE="$RT/state" CEL_REX_BIN="$RT/bin/rex" CEL_MANIFEST="$RT/agents.yaml" CEL_MANIFEST_CACHE="$RT/cache"
@@ -21,10 +22,21 @@ agents:
     role_injection: { strategy: append_flag_file, flag: --append-system-prompt }
     model_flag: --model
     resume: { flag: --resume, value: path }
+  pi:
+    bin: "$RT/bin/runtime"
+    role_injection: { strategy: append_flag_file, flag: --append-system-prompt }
+    model_flag: --model
+    guard_hook: { flag: --extension, file: tools/hooks/orchestrator-guard.omp.ts }
+    inbox_hook: { flag: --extension, file: tools/hooks/inbox.omp.ts }
+  claude:
+    bin: "$RT/bin/runtime"
+    role_injection: { strategy: append_flag_file, flag: --append-system-prompt }
+    model_flag: --model
+    launch_args: ["--dangerously-skip-permissions", "--settings", '{"hooks":{"Stop":[{"hooks":[{"type":"command","command":"bash \$CEL_ROOT/tools/hooks/inbox-stop.sh"}]}]}}']
 YAML
-  cat > "$RT/ws/workspace.yaml" <<'YAML'
+  cat > "$RT/ws/workspace.yaml" <<YAML
 name: alpha
-runtime: { orchestrator: omp, worker: omp }
+runtime: { orchestrator: $rt, worker: $rt }
 repos:
   - name: widget
     url: git@github.com:acme/widget.git
@@ -58,7 +70,7 @@ case "$1" in
     ( "$@" ) >/dev/null 2>&1 </dev/null &
     ;;
   has-session) [ -f "$TMUX_FAKE_DIR/agent" ] ;;
-  attach-session) exec sleep 300 ;;
+  attach-session) printf '%s\n' "${TERMINFO:-}" "${TERM:-}" > "$TMUX_FAKE_DIR/attach.env"; exec sleep 300 ;;
   *) exit 1 ;;
 esac
 SH
@@ -73,6 +85,8 @@ SH
 printf '%s\n' "$$" >> "$TMUX_FAKE_DIR/runtime.pids"
 printf '%s\n' "$CEL_ROLE" "$CEL_INBOX_ME" "$PWD" "$ANTHROPIC_BASE_URL" > "$TMUX_FAKE_DIR/observed"
 printf '%s\n' "$@" > "$TMUX_FAKE_DIR/args"
+printf '%s\n' "TERMINFO=${TERMINFO:-}" "TERM=${TERM:-}" "PI_CODING_AGENT_DIR=${PI_CODING_AGENT_DIR:-}" \
+  "ANTHROPIC_AUTH_TOKEN=${ANTHROPIC_AUTH_TOKEN:-}" > "$TMUX_FAKE_DIR/env"
 exec sleep 300
 SH
   chmod +x "$RT/bin/"*
@@ -89,6 +103,7 @@ _srun_down() {
   fi
   export PATH="$SRUN_OLD_PATH"
   unset CEL_REX_STATE CEL_REX_BIN CEL_MANIFEST CEL_MANIFEST_CACHE CEL_SANDBOX_FAKE_DIR TMUX_FAKE_DIR
+  [ -z "${SRUN_OLD_TERM+x}" ] || { export TERM="$SRUN_OLD_TERM"; unset TERMINFO SRUN_OLD_TERM; }
   rm -rf "$RT"
 }
 
@@ -248,5 +263,105 @@ test_sandbox_run_reconnect_puts_the_current_cel_agent_back() {
   out="$(_srun)" || { echo "$out"; _srun_down; return 1; }
   cmp -s "$RT/fake/fake-$id/root/cel/bin/cel" "$XDG_DATA_HOME/cel/bin/current/cel-agent" \
     || { echo "the stale cel-agent stayed"; _srun_down; return 1; }
+  _srun_down
+}
+
+# A host terminal the image has never heard of (as Rex's `xterm-rex` is):
+# its entry compiled here only, under this test's own TERMINFO.
+_srun_odd_term() {
+  command -v tic >/dev/null && command -v infocmp >/dev/null || { echo "no tic/infocmp on this host"; return 1; }
+  printf 'celtest-term|a terminal only this test knows,\n\tuse=xterm-256color,\n' > "$RT/celtest.src"
+  tic -x -o "$RT/terminfo" "$RT/celtest.src" || return 1
+  SRUN_OLD_TERM="${TERM:-}"
+  export TERMINFO="$RT/terminfo" TERM=celtest-term
+}
+
+test_sandbox_run_a_pi_agent_gets_no_host_hook_the_proxys_model_and_its_terminal() {
+  _srun_setup pi || return 1
+  _srun_odd_term || { _srun_down; return 1; }
+  local out id root tok
+  out="$(_srun --sandbox-models claude-opus-5-5,m1 --model ompgw-claude/claude-opus-5-5)" || { echo "$out"; _srun_down; return 1; }
+  id="$("$CEL_ROOT/bin/cel" sandbox list | jq -r '.[0].id')"
+  root="$RT/fake/fake-$id/root/cel"
+  _until "[ -s '$TMUX_FAKE_DIR/env' ]" || { _srun_down; return 1; }
+  # No host hook or extension: they are host code, and cel-agent carries the
+  # mail. What was left out is said.
+  ! grep -qx -- '--extension' "$TMUX_FAKE_DIR/args" || { echo "a host extension went in:"; cat "$TMUX_FAKE_DIR/args"; _srun_down; return 1; }
+  ! grep -q 'tools/hooks' "$TMUX_FAKE_DIR/args" || { echo "a host hook went in"; _srun_down; return 1; }
+  assert_contains "$out" "not passed in: --extension $CEL_ROOT/tools/hooks/inbox.omp.ts" || { _srun_down; return 1; }
+  assert_contains "$out" "not passed in: --extension $CEL_ROOT/tools/hooks/orchestrator-guard.omp.ts" || { _srun_down; return 1; }
+  # The model as the proxy serves it, through a provider pi is given inside.
+  grep -qx -- '--model' "$TMUX_FAKE_DIR/args" && grep -qx 'cel-proxy/claude-opus-5-5' "$TMUX_FAKE_DIR/args" \
+    || { echo "model args:"; cat "$TMUX_FAKE_DIR/args"; _srun_down; return 1; }
+  ! grep -q 'ompgw' "$TMUX_FAKE_DIR/args" || { echo "the host gateway's provider went in"; _srun_down; return 1; }
+  grep -qx "PI_CODING_AGENT_DIR=$root/state/pi" "$TMUX_FAKE_DIR/env" || { cat "$TMUX_FAKE_DIR/env"; _srun_down; return 1; }
+  jq -e '.providers["cel-proxy"] | .baseUrl == "http://127.0.0.1:8318" and .api == "anthropic-messages"
+      and .apiKey == "$ANTHROPIC_AUTH_TOKEN" and .authHeader == true
+      and ([.models[].id] | sort) == ["claude-opus-5-5", "m1"]' "$root/state/pi/models.json" >/dev/null \
+    || { echo "models.json:"; cat "$root/state/pi/models.json"; _srun_down; return 1; }
+  # The key it names is the capped token, which is on no argument.
+  tok="$(sed -n 's/^ANTHROPIC_AUTH_TOKEN=//p' "$root/state/model.env")"
+  [ -n "$tok" ] && grep -qx "ANTHROPIC_AUTH_TOKEN=$tok" "$TMUX_FAKE_DIR/env" || { echo "the runtime has not the capped token"; _srun_down; return 1; }
+  ! grep -qF "$tok" "$TMUX_FAKE_DIR/args" "$root/state/launch.sh" "$root/state/pi/models.json" || { echo "the token is written out"; _srun_down; return 1; }
+  # Its terminal resolves inside: the host's entry compiled into the sandbox,
+  # for the runtime and for the window's tmux.
+  grep -qx "TERMINFO=$root/state/terminfo" "$TMUX_FAKE_DIR/env" || { cat "$TMUX_FAKE_DIR/env"; _srun_down; return 1; }
+  TERMINFO="$root/state/terminfo" infocmp celtest-term >/dev/null || { echo "celtest-term does not resolve in the sandbox's terminfo"; _srun_down; return 1; }
+  _until "[ -s '$TMUX_FAKE_DIR/attach.env' ]" || { _srun_down; return 1; }
+  assert_eq "$(head -1 "$TMUX_FAKE_DIR/attach.env")" "$root/state/terminfo" || { _srun_down; return 1; }
+  _srun_down
+}
+
+test_sandbox_run_refuses_a_model_the_capped_token_cannot_use() {
+  _srun_setup pi || return 1
+  local out
+  out="$(_srun --sandbox-models m1 --model ompgw-claude/claude-opus-5-5)" && { echo "launched with a model outside --sandbox-models"; _srun_down; return 1; }
+  assert_contains "$out" "--sandbox-models (m1) does not name it" || { _srun_down; return 1; }
+  assert_eq "$(_sbx_count)" 0 || { _srun_down; return 1; }
+  _srun_down
+}
+
+test_sandbox_run_a_claude_agent_gets_no_host_hook_settings_and_the_plain_model() {
+  _srun_setup claude || return 1
+  local out
+  out="$(_srun --sandbox-models claude-opus-5-5 --model ompgw-claude/claude-opus-5-5)" || { echo "$out"; _srun_down; return 1; }
+  _until "[ -s '$TMUX_FAKE_DIR/args' ]" || { _srun_down; return 1; }
+  ! grep -qx -- '--settings' "$TMUX_FAKE_DIR/args" || { echo "host hook settings went in:"; cat "$TMUX_FAKE_DIR/args"; _srun_down; return 1; }
+  grep -qx -- '--dangerously-skip-permissions' "$TMUX_FAKE_DIR/args" || { _srun_down; return 1; }
+  assert_contains "$out" "not passed in: --settings" || { _srun_down; return 1; }
+  grep -qx 'claude-opus-5-5' "$TMUX_FAKE_DIR/args" || { echo "model args:"; cat "$TMUX_FAKE_DIR/args"; _srun_down; return 1; }
+  _srun_down
+}
+
+test_sandbox_run_resuming_a_stopped_sandbox_relaunches_with_the_current_launch_and_keeps_its_files() {
+  _srun_setup pi || return 1
+  local out id root rec p
+  out="$(_srun --sandbox-models claude-opus-5-5 --model ompgw-claude/claude-opus-5-5)" || { echo "$out"; _srun_down; return 1; }
+  id="$("$CEL_ROOT/bin/cel" sandbox list | jq -r '.[0].id')"
+  root="$RT/fake/fake-$id/root/cel"
+  rec="$CEL_REX_STATE/widget-orch.json"
+  _until "[ -s '$TMUX_FAKE_DIR/env' ]" || { _srun_down; return 1; }
+  # As an older cel left it: a launch script of its own, things put in by
+  # hand beside the checkout - then the window, the agent and the sandbox
+  # stopped.
+  printf '#!/bin/bash\necho old launch > "%s/old-ran"\nexec sleep 300\n' "$TMUX_FAKE_DIR" > "$root/state/launch.sh"
+  rm -rf "$root/state/pi" "$root/state/terminfo"
+  mkdir -p "$root/mail-review" && printf 'keep me\n' > "$root/mail-review/marker"
+  kill "$(jq -r .pid "$rec")"; _until "! _rex_live '$rec'" || { _srun_down; return 1; }
+  while read -r p; do kill "$p" 2>/dev/null || true; done < "$TMUX_FAKE_DIR/runtime.pids"
+  : > "$TMUX_FAKE_DIR/runtime.pids"
+  rm -f "$TMUX_FAKE_DIR/agent" "$TMUX_FAKE_DIR/env" "$TMUX_FAKE_DIR/args"
+  "$CEL_ROOT/bin/cel" sandbox stop "$id" >/dev/null 2>"$RT/stop.err" || { echo "stop failed: $(cat "$RT/stop.err")"; _srun_down; return 1; }
+  # The same line: the same sandbox, resumed, its agent started from the
+  # launch this cel writes.
+  out="$(_srun --sandbox-models claude-opus-5-5 --model ompgw-claude/claude-opus-5-5)" || { echo "$out"; _srun_down; return 1; }
+  assert_eq "$(_sbx_count)" 1 || { _srun_down; return 1; }
+  assert_eq "$("$CEL_ROOT/bin/cel" sandbox status "$id" | jq -r .state)" running || { _srun_down; return 1; }
+  _until "[ -s '$TMUX_FAKE_DIR/env' ]" || { cat "$TMUX_FAKE_DIR/tmux.log"; _srun_down; return 1; }
+  [ ! -e "$TMUX_FAKE_DIR/old-ran" ] || { echo "the old launch script ran"; _srun_down; return 1; }
+  grep -qx 'cel-proxy/claude-opus-5-5' "$TMUX_FAKE_DIR/args" || { echo "after the resume, the runtime got:"; cat "$TMUX_FAKE_DIR/args"; _srun_down; return 1; }
+  [ -s "$root/state/pi/models.json" ] || { echo "no models config after the resume"; _srun_down; return 1; }
+  assert_eq "$(cat "$root/mail-review/marker")" "keep me" || { _srun_down; return 1; }
+  assert_eq "$(git -C "$root/work" branch --show-current)" main || { _srun_down; return 1; }
   _srun_down
 }
