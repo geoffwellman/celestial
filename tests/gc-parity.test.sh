@@ -454,7 +454,6 @@ esac
 SH
   chmod +x "$T/bin/herdr" "$T/bin/gh"
   PATH="$T/bin:$PATH"; export PATH
-  tar -C "$T" -cf "$T/fx.tar" fx
   # The base's `cel gc` is already Rust (its passes bridged): its own checkout
   # (a shared clone, HEAD the base) and its own runtime build, kept between
   # runs in rust/target/gc-passes-parity, installed beside this checkout's.
@@ -467,9 +466,14 @@ SH
   ( cd "$T/old/rust" && CEL_BUILD_COMMIT="$GC_PASSES_PARITY_BASE" CARGO_TARGET_DIR="$tgt" \
       "$CEL_ROOT/bin/cel" build-slot -- cargo build -q --locked --manifest-path Cargo.toml -p cel --bin cel ) >"$T/old-build.log" 2>&1 \
     || { echo "the base's runtime did not build:"; tail -20 "$T/old-build.log"; return 1; }
+  # Installed in the saved fixture, beside this checkout's own: every restore
+  # brings both back, and `current` names the side's (_gpp_restore). This
+  # checkout at the base itself would compare the new runtime with itself.
+  GPP_NEW_RT="$(readlink "$XDG_DATA_HOME/cel/bin/current")"
+  [ "$GPP_NEW_RT" != "$GC_PASSES_PARITY_BASE" ] || { echo "this checkout is the parity base: nothing to compare"; return 1; }
   mkdir -p "$XDG_DATA_HOME/cel/bin/$GC_PASSES_PARITY_BASE" \
     && ln -sfn "$tgt/debug/cel" "$XDG_DATA_HOME/cel/bin/$GC_PASSES_PARITY_BASE/cel" || return 1
-  GPP_NEW_RT="$(readlink "$XDG_DATA_HOME/cel/bin/current")"
+  tar -C "$T" -cf "$T/fx.tar" fx
 }
 
 _gpp_kill() {
@@ -530,6 +534,11 @@ _gpp_side() { # <cel> <runtime commit> <out dir>
 
 test_gc_passes_rust_matches_the_bridged_bash() {
   _gpp_fixture || { _gpp_teardown; return 1; }
+  # each side runs its own commit's runtime, never the other's
+  local b="$XDG_DATA_HOME/cel/bin"
+  [ -x "$b/$GC_PASSES_PARITY_BASE/cel" ] && [ -x "$b/$GPP_NEW_RT/cel" ] \
+    && ! cmp -s "$b/$GC_PASSES_PARITY_BASE/cel" "$b/$GPP_NEW_RT/cel" \
+    || { echo "the two sides do not each have their own runtime"; _gpp_teardown; return 1; }
   _gpp_side "$T/old/bin/cel" "$GC_PASSES_PARITY_BASE" "$T/old/r"
   _gpp_side "$CEL_ROOT/bin/cel" "$GPP_NEW_RT" "$T/new/r"
   local run f
