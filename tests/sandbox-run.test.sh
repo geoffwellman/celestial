@@ -176,6 +176,30 @@ test_sandbox_run_reconnect_reuses_the_sandbox_and_never_makes_a_second() {
   _srun_down
 }
 
+test_sandbox_run_reconnect_raises_caps_never_lowers_them_and_keeps_the_token() {
+  _srun_setup || return 1
+  local out id rec sha
+  out="$(_srun)" || { echo "$out"; _srun_down; return 1; }
+  id="$("$CEL_ROOT/bin/cel" sandbox list | jq -r '.[0].id')"
+  rec="$CEL_REX_STATE/widget-orch.json"
+  # An agent's caps: 100M tokens and 100k requests a day.
+  "$CEL_ROOT/bin/cel" sandbox status "$id" | jq -e '.caps.max_tokens == 100000000 and .caps.max_requests == 100000 and .caps.window_secs == 86400' >/dev/null \
+    || { "$CEL_ROOT/bin/cel" sandbox status "$id" | jq .caps; _srun_down; return 1; }
+  sha="$("$CEL_ROOT/bin/cel" sandbox status "$id" | jq -r .token_sha256)"
+  kill "$(jq -r .pid "$rec")"; _until "! _rex_live '$rec'" || { _srun_down; return 1; }
+  out="$(_srun --sandbox-max-tokens 300000000)" || { echo "$out"; _srun_down; return 1; }
+  assert_contains "$out" "sandbox $id caps raised: max_tokens 100000000 -> 300000000" || { _srun_down; return 1; }
+  assert_eq "$("$CEL_ROOT/bin/cel" sandbox status "$id" | jq -r .caps.max_tokens)" 300000000 || { _srun_down; return 1; }
+  kill "$(jq -r .pid "$rec")"; _until "! _rex_live '$rec'" || { _srun_down; return 1; }
+  out="$(_srun --sandbox-max-tokens 5 --sandbox-max-requests 3)" || { echo "$out"; _srun_down; return 1; }
+  case "$out" in *"caps raised"*) echo "a lower line said it raised: $out"; _srun_down; return 1 ;; esac
+  "$CEL_ROOT/bin/cel" sandbox status "$id" | jq -e '.caps.max_tokens == 300000000 and .caps.max_requests == 100000' >/dev/null \
+    || { echo "a lower line lowered the caps"; _srun_down; return 1; }
+  assert_eq "$("$CEL_ROOT/bin/cel" sandbox status "$id" | jq -r .token_sha256)" "$sha" || { echo "the token changed"; _srun_down; return 1; }
+  assert_eq "$(_sbx_count)" 1 || { _srun_down; return 1; }
+  _srun_down
+}
+
 test_sandbox_run_refuses_what_a_sandbox_agent_cannot_be() {
   _srun_setup || return 1
   local out rc

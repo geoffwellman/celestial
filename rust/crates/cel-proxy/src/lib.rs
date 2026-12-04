@@ -74,7 +74,7 @@ use tokio::net::{TcpListener, TcpStream};
 use tokio::sync::Semaphore;
 
 use cel_sandbox::receipt::{self, State};
-use cel_sandbox::{ledger, link, notify, paths, util};
+use cel_sandbox::{ledger, link, notify, paths, spend, util};
 
 pub const UNIT: &str = "cel-sandbox-proxy";
 /// The largest request body the proxy reads (it must read it to see the model).
@@ -525,53 +525,72 @@ enum Refusal {
 fn admit(id: &str, model: &str, reserve: u64) -> Result<(String, String), Refusal> {
     let now = util::now();
     let mut verdict = None;
-    let res = receipt::update(id, |x| {
-        let mut say = |r: Refusal| {
-            verdict = Some(r);
-            Err(cel_sandbox::Error(String::new()))
-        };
-        if x.state != State::Running {
-            return say(Refusal::Dead(format!("sandbox is {}", x.state.as_str())));
-        }
-        if now >= x.caps.token_expires_at {
-            return say(Refusal::Dead("token expired".into()));
-        }
-        if !x.caps.models.iter().any(|m| m == model) {
-            return say(Refusal::Denied(format!(
-                "model {model:?} is not allowed for this sandbox"
+    let mut warnings = Vec::new();
+    let res =
+        receipt::update(id, |x| {
+            let mut say = |r: Refusal| {
+                verdict = Some(r);
+                Err(cel_sandbox::Error(String::new()))
+            };
+            if x.state != State::Running {
+                return say(Refusal::Dead(format!("sandbox is {}", x.state.as_str())));
+            }
+            if now >= x.caps.token_expires_at {
+                return say(Refusal::Dead("token expired".into()));
+            }
+            x.roll_window(now);
+            if !x.caps.models.iter().any(|m| m == model) {
+                return say(Refusal::Denied(format!(
+                    "model {model:?} is not allowed for this sandbox"
+                )));
+            }
+            if x.usage.requests >= x.caps.max_requests {
+                return say(Refusal::Denied(format!(
+                    "request cap reached ({} of {})",
+                    x.usage.requests, x.caps.max_requests
+                )));
+            }
+            let held = x.usage.tokens + x.usage.reserved;
+            if held + reserve > x.caps.max_tokens {
+                return say(Refusal::Denied(format!(
+                "token cap: {held} used or held, this request reserves {reserve}, the cap is {}{}",
+                x.caps.max_tokens,
+                if x.caps.window_secs == 0 { "" } else { " a day" }
             )));
-        }
-        if x.usage.requests >= x.caps.max_requests {
-            return say(Refusal::Denied(format!(
-                "request cap reached ({} of {})",
-                x.usage.requests, x.caps.max_requests
-            )));
-        }
-        let held = x.usage.tokens + x.usage.reserved;
-        if held + reserve > x.caps.max_tokens {
-            return say(Refusal::Denied(format!(
-                "token cap: {held} used or held, this request reserves {reserve}, the cap is {}",
-                x.caps.max_tokens
-            )));
-        }
-        x.usage.requests += 1;
-        x.usage.reserved += reserve;
-        x.last_active_at = now;
-        Ok(())
-    });
+            }
+            x.usage.requests += 1;
+            x.usage.reserved += reserve;
+            x.last_active_at = now;
+            warnings = x.cap_warnings(now);
+            Ok(())
+        });
     match res {
-        Ok(x) => Ok((x.owner, x.provider)),
+        Ok(x) => {
+            for w in &warnings {
+                spend::warn_cap(&x, w);
+            }
+            Ok((x.owner, x.provider))
+        }
         Err(e) => Err(verdict.unwrap_or(Refusal::Failed(e.0))),
     }
 }
 
 /// Releases a request's reservation and books what it used.
 fn settle(id: &str, owner: &str, provider: &str, reserved: u64, used: u64) {
-    let _ = receipt::update(id, |x| {
+    let mut warnings = Vec::new();
+    let now = util::now();
+    let res = receipt::update(id, |x| {
         x.usage.reserved = x.usage.reserved.saturating_sub(reserved);
+        x.roll_window(now);
         x.usage.tokens += used;
+        warnings = x.cap_warnings(now);
         Ok(())
     });
+    if let Ok(x) = res {
+        for w in &warnings {
+            spend::warn_cap(&x, w);
+        }
+    }
     let mut e = ledger::Entry::new(id, owner, provider, "model", 0.0);
     e.tokens = used;
     e.requests = 1;

@@ -259,6 +259,114 @@ test_sandbox_proxy_enforces_caps_and_audits_before_forwarding() {
   rm -rf "$T"
 }
 
+test_sandbox_caps_raise_a_live_token_and_the_proxy_admits_at_once() {
+  _sbx || return 1
+  local tok id gport pport out code sha rc=0
+  _fake_gateway "$T/gport" "$T/seen"; _wait_file "$T/gport" || { echo "gateway stand-in did not start"; return 1; }
+  gport="$(cat "$T/gport")"
+  pport="$(python3 -c 'import socket; s=socket.socket(); s.bind(("127.0.0.1",0)); print(s.getsockname()[1])')"
+  CEL_GATEWAY_KEY=gw-secret CEL_SANDBOX_GATEWAY="http://127.0.0.1:$gport" CEL_SANDBOX_PROXY_ADDR="127.0.0.1:$pport" \
+    "$XDG_DATA_HOME/cel/bin/current/cel" sandbox-proxy 2>"$T/proxy.log" &
+  out="$(_cel sandbox create --provider fake --owner alice --models m1 --max-requests 5 --max-tokens 15)" || return 1
+  tok="$(jq -r .token <<<"$out")"; id="$(jq -r .id <<<"$out")"
+  sha="$(_field "$id" token_sha256)"
+  local i; for i in $(seq 1 50); do grep -q listening "$T/proxy.log" && break; sleep 0.1; done
+  _post() { curl -s -o "$T/body" -w '%{http_code}' -H "Authorization: Bearer $tok" \
+    -H 'content-type: application/json' -d '{"model":"m1","max_tokens":10}' "http://127.0.0.1:$pport/v1/chat/completions"; }
+  code="$(_post)"; assert_eq "$code" 200 || return 1
+  for i in $(seq 1 50); do [ "$(_field "$id" usage.tokens)" = 7 ] && break; sleep 0.1; done
+  code="$(_post)"; assert_eq "$code" 403 || return 1   # 7 used + 10 reserved > 15
+  assert_contains "$(cat "$T/body")" "token cap" || return 1
+  # Below what is used is refused, and says so; nothing changes.
+  out="$(_cel sandbox caps "$id" --max-tokens 6 2>&1)" || rc=$?
+  assert_eq "$rc" 1 || return 1
+  assert_contains "$out" "below what sandbox $id has already used or held: 7 tokens" || return 1
+  assert_eq "$(_field "$id" caps.max_tokens)" 15 || return 1
+  rc=0; out="$(_cel sandbox caps "$id" --max-requests 0 2>&1)" || rc=$?
+  assert_eq "$rc" 1 || return 1
+  assert_contains "$out" "already used: 2 requests" || return 1
+  rc=0; out="$(_cel sandbox caps "$id" --max-tokens lots 2>&1)" || rc=$?
+  assert_eq "$rc" 1 || return 1
+  assert_contains "$out" "not a number: lots" || return 1
+  rc=0; out="$(_cel sandbox caps "$id" --max-usd 5 2>&1)" || rc=$?
+  assert_eq "$rc" 1 || { echo "a USD cap was put on a model token"; return 1; }
+  # Raised: the old and new caps are printed, and the very next request is admitted.
+  out="$(_cel sandbox caps "$id" --max-tokens 1000 --token-ttl 60)" || { echo "$out"; return 1; }
+  assert_eq "$(jq -c '[.old.max_tokens, .new.max_tokens, .changed]' <<<"$out")" '[15,1000,["max_tokens","token_expires_at"]]' || return 1
+  [ "$(jq '.new.token_expires_at - now | floor' <<<"$out")" -gt 3500 ] || { echo "token life not extended: $out"; return 1; }
+  code="$(_post)"; assert_eq "$code" 200 || { cat "$T/body"; return 1; }
+  # The same token: never re-minted.
+  assert_eq "$(_field "$id" token_sha256)" "$sha" || { echo "the token changed"; return 1; }
+  # --only-raise never lowers.
+  out="$(_cel sandbox caps "$id" --only-raise --max-tokens 500 --max-requests 9)" || return 1
+  assert_eq "$(jq -c '[.new.max_tokens, .new.max_requests, .changed]' <<<"$out")" '[1000,9,["max_requests"]]' || return 1
+  # A destroyed sandbox's caps no longer change.
+  _cel sandbox destroy "$id" >/dev/null || return 1
+  rc=0; out="$(_cel sandbox caps "$id" --max-tokens 5000 2>&1)" || rc=$?
+  assert_eq "$rc" 1 || return 1
+  assert_contains "$out" "is destroyed" || return 1
+  assert_eq "$(_field "$id" caps.max_tokens)" 1000 || return 1
+  rm -rf "$T"
+}
+
+test_sandbox_caps_extend_the_sandboxs_own_life() {
+  _sbx || return 1
+  local id out was
+  id="$(_new --models m1 --max-requests 5 --max-tokens 100 --ttl 30)" || return 1
+  was="$(_field "$id" expires_at)"
+  out="$(_cel sandbox caps "$id" --ttl 600)" || { echo "$out"; return 1; }
+  assert_eq "$(jq -c '.changed' <<<"$out")" '["expires_at"]' || return 1
+  [ "$(_field "$id" expires_at)" -ge "$((was + 500 * 60))" ] || { echo "expiry not extended"; return 1; }
+  # --only-raise with a life no longer than it had changes nothing.
+  out="$(_cel sandbox caps "$id" --only-raise --ttl 30 --token-ttl 30)" || return 1
+  assert_eq "$(jq -c '.changed' <<<"$out")" '[]' || return 1
+  rm -rf "$T"
+}
+
+_proxy_at() { # <now> - (re)starts the proxy on $pport against $gport
+  [ -z "${PROXY_PID:-}" ] || { kill "$PROXY_PID" 2>/dev/null; wait "$PROXY_PID" 2>/dev/null; }
+  : >"$T/proxy.log"
+  env CEL_SANDBOX_NOW="$1" CEL_REGISTRY="$T/no-registry.yaml" CEL_GATEWAY_KEY=gw-secret \
+    CEL_SANDBOX_GATEWAY="http://127.0.0.1:$gport" CEL_SANDBOX_PROXY_ADDR="127.0.0.1:$pport" \
+    "$XDG_DATA_HOME/cel/bin/current/cel" sandbox-proxy 2>"$T/proxy.log" &
+  PROXY_PID=$!
+  local i; for i in $(seq 1 50); do grep -q listening "$T/proxy.log" && return 0; sleep 0.1; done
+  echo "proxy did not start"; return 1
+}
+
+test_sandbox_per_day_caps_start_again_each_day_and_warn_at_80_percent() {
+  _sbx || return 1
+  local tok id gport pport out code t0
+  _fake_gateway "$T/gport" "$T/seen"; _wait_file "$T/gport" || { echo "gateway stand-in did not start"; return 1; }
+  gport="$(cat "$T/gport")"
+  pport="$(python3 -c 'import socket; s=socket.socket(); s.bind(("127.0.0.1",0)); print(s.getsockname()[1])')"
+  t0="$(date +%s)"
+  out="$(env CEL_SANDBOX_NOW="$t0" "$CEL_ROOT/bin/cel" sandbox create --provider fake --owner w1 --purpose agent --workspace demo \
+    --agent w1 --models m1 --max-requests 100 --max-tokens 12 --per-day --ttl 4320)" || return 1
+  tok="$(jq -r .token <<<"$out")"; id="$(jq -r .id <<<"$out")"
+  assert_eq "$(_field "$id" caps.window_secs)" 86400 || return 1
+  _post() { curl -s -o "$T/body" -w '%{http_code}' -H "Authorization: Bearer $tok" \
+    -H 'content-type: application/json' -d '{"model":"m1","max_tokens":10}' "http://127.0.0.1:$pport/v1/chat/completions"; }
+  _proxy_at "$t0" || return 1
+  code="$(_post)"; assert_eq "$code" 200 || return 1
+  local i; for i in $(seq 1 50); do [ "$(_field "$id" usage.tokens)" = 7 ] && break; sleep 0.1; done
+  code="$(_post)"; assert_eq "$code" 403 || return 1
+  assert_contains "$(cat "$T/body")" "a day" || return 1
+  # Past 80% of the day's tokens: one note to the agent (the relay carries it in) and one to root, with the command.
+  assert_eq "$(jq -r 'select(.to == "w1") | .message' "$T/inbox/demo.jsonl" | grep -c "sandbox $id is at 80% of a cap: .* model tokens today; raise it: cel sandbox caps $id --max-tokens 24")" 1 \
+    || { echo "agent note:"; cat "$T/inbox/demo.jsonl" 2>/dev/null; return 1; }
+  assert_eq "$(jq -r 'select(.to == "root") | .message' "$T/inbox/default.jsonl" | grep -c "model tokens today")" 1 \
+    || { echo "root note:"; cat "$T/inbox/default.jsonl" 2>/dev/null; return 1; }
+  # A day on, the count starts again: admitted, and warned once for the new day.
+  _proxy_at "$((t0 + 86400 + 5))" || return 1
+  code="$(_post)"; assert_eq "$code" 200 || { cat "$T/body"; return 1; }
+  for i in $(seq 1 50); do [ "$(_field "$id" usage.tokens)" = 7 ] && break; sleep 0.1; done
+  code="$(_post)"; assert_eq "$code" 403 || return 1
+  assert_eq "$(grep -c "model tokens today" "$T/inbox/demo.jsonl")" 2 || return 1
+  kill "$PROXY_PID" 2>/dev/null; unset PROXY_PID
+  rm -rf "$T"
+}
+
 test_sandbox_proxy_listens_on_loopback_only() {
   _sbx || return 1
   local rc=0 out

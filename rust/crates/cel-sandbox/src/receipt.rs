@@ -73,6 +73,15 @@ pub struct Caps {
     /// When the model token stops working (unix seconds).
     #[serde(default)]
     pub token_expires_at: u64,
+    /// The window `max_tokens` and `max_requests` count over, in seconds:
+    /// 86400 is a day, after which the count starts again; 0 (receipts made
+    /// before windows) is the sandbox's whole life.
+    #[serde(default, skip_serializing_if = "is_zero")]
+    pub window_secs: u64,
+}
+
+fn is_zero(n: &u64) -> bool {
+    *n == 0
 }
 
 #[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq)]
@@ -85,6 +94,88 @@ pub struct Usage {
     /// before a request goes upstream, released when its usage is booked.
     #[serde(default)]
     pub reserved: u64,
+    /// When the current cap window began (unix seconds); `requests` and
+    /// `tokens` are its counts. 0 with no window.
+    #[serde(default, skip_serializing_if = "is_zero")]
+    pub window_start: u64,
+    /// The 80% warnings already sent, one key per cap per window.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub warned: Vec<String>,
+}
+
+impl Receipt {
+    /// Starts a new cap window when the current one has ended: its counts go
+    /// back to 0 (a reservation in flight stays held), and so do its warnings.
+    pub fn roll_window(&mut self, now: u64) {
+        let w = self.caps.window_secs;
+        if w == 0 {
+            return;
+        }
+        if self.usage.window_start == 0 {
+            self.usage.window_start = now;
+        } else if now >= self.usage.window_start + w {
+            self.usage.window_start = now - (now - self.usage.window_start) % w;
+            self.usage.tokens = 0;
+            self.usage.requests = 0;
+            self.usage.warned.retain(|k| k.starts_with("token_ttl@"));
+        }
+    }
+
+    /// The caps this use has just passed 80% of, each said once per cap per
+    /// window (and the token's life once per expiry): what to tell the agent
+    /// and the owner, with the command that raises it.
+    pub fn cap_warnings(&mut self, now: u64) -> Vec<String> {
+        if self.token_sha256.is_none() {
+            return Vec::new();
+        }
+        let per = if self.caps.window_secs == 0 {
+            ""
+        } else {
+            " today"
+        };
+        let ws = self.usage.window_start;
+        let held = self.usage.tokens + self.usage.reserved;
+        let life = self.caps.token_expires_at.saturating_sub(self.created_at);
+        let lived = now.saturating_sub(self.created_at);
+        let id = self.id.clone();
+        let checks = [
+            (
+                format!("tokens@{ws}"),
+                held * 5 >= self.caps.max_tokens * 4,
+                format!(
+                    "{held} of its {} model tokens{per}; raise it: cel sandbox caps {id} --max-tokens {}",
+                    self.caps.max_tokens,
+                    self.caps.max_tokens.saturating_mul(2).max(1)
+                ),
+            ),
+            (
+                format!("requests@{ws}"),
+                self.usage.requests * 5 >= self.caps.max_requests * 4,
+                format!(
+                    "{} of its {} model requests{per}; raise it: cel sandbox caps {id} --max-requests {}",
+                    self.usage.requests,
+                    self.caps.max_requests,
+                    self.caps.max_requests.saturating_mul(2).max(1)
+                ),
+            ),
+            (
+                format!("token_ttl@{}", self.caps.token_expires_at),
+                life > 0 && lived * 5 >= life * 4,
+                format!(
+                    "its model token expires in {} minutes; extend it: cel sandbox caps {id} --token-ttl 1440 --ttl 1440",
+                    self.caps.token_expires_at.saturating_sub(now) / 60
+                ),
+            ),
+        ];
+        let mut out = Vec::new();
+        for (key, hit, what) in checks {
+            if hit && !self.usage.warned.contains(&key) {
+                self.usage.warned.push(key);
+                out.push(format!("sandbox {id} is at 80% of a cap: {what}"));
+            }
+        }
+        out
+    }
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
@@ -422,5 +513,55 @@ pub(crate) mod tests {
         }
         assert_eq!(load("sbx-c").unwrap().usage.requests, 200);
         fs::remove_dir_all(d).unwrap();
+    }
+
+    #[test]
+    fn a_day_window_starts_again_and_warns_once_per_cap_per_day() {
+        let mut r = sample("sbx-w");
+        r.token_sha256 = Some("x".into());
+        r.caps = Caps {
+            max_tokens: 100,
+            max_requests: 10,
+            window_secs: 86400,
+            token_expires_at: 1_000_000,
+            ..Caps::default()
+        };
+        r.roll_window(1000);
+        assert_eq!(r.usage.window_start, 1000);
+        r.usage.tokens = 79;
+        assert!(r.cap_warnings(1000).is_empty());
+        r.usage.tokens = 80;
+        let w = r.cap_warnings(1000);
+        assert_eq!(w.len(), 1);
+        assert!(
+            w[0].contains("cel sandbox caps sbx-w --max-tokens 200"),
+            "{w:?}"
+        );
+        assert!(r.cap_warnings(1001).is_empty(), "warned twice in one day");
+        r.usage.reserved = 3;
+        r.roll_window(1000 + 86400 * 2 + 7);
+        assert_eq!(r.usage.window_start, 1000 + 86400 * 2);
+        assert_eq!(
+            (r.usage.tokens, r.usage.requests, r.usage.reserved),
+            (0, 0, 3)
+        );
+        r.usage.tokens = 90;
+        assert_eq!(r.cap_warnings(1000 + 86400 * 2 + 8).len(), 1);
+        // The token's life: once, at 80% of it.
+        assert!(r.cap_warnings(800_000).is_empty());
+        assert!(r.cap_warnings(800_001)[0].contains("--token-ttl"));
+        assert!(r.cap_warnings(800_002).is_empty());
+    }
+
+    #[test]
+    fn a_receipt_without_windows_reads_as_a_whole_life_count() {
+        let mut v = serde_json::to_value(sample("sbx-h")).unwrap();
+        v["caps"] = serde_json::json!({"max_tokens": 100000000u64, "max_requests": 100000, "models": ["m"], "token_expires_at": 9});
+        v["usage"] = serde_json::json!({"requests": 3, "tokens": 5, "reserved": 0});
+        let mut r: Receipt = serde_json::from_value(v).unwrap();
+        assert_eq!(r.caps.window_secs, 0);
+        r.roll_window(10_000_000);
+        assert_eq!((r.usage.tokens, r.usage.window_start), (5, 0));
+        assert!(!serde_json::to_string(&r).unwrap().contains("window"));
     }
 }

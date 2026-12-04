@@ -22,7 +22,7 @@ use std::collections::BTreeMap;
 use std::fs;
 
 use crate::provider::Any;
-use crate::{bail, boxconfig, ledger, paths, util, Error, Result};
+use crate::{bail, boxconfig, ledger, paths, receipt, util, Error, Result};
 
 pub const STEP_USD: f64 = 50.0;
 pub const CEILING_DEFAULT_USD: f64 = 100.0;
@@ -176,24 +176,38 @@ fn owner_ws() -> String {
 
 /// `cel inbox send root <msg> --kind escalation --fp <fp>`, by this same binary.
 fn send(msg: &str, fp: &str) -> Result<()> {
+    send_to("root", &owner_ws(), msg, fp)
+}
+
+/// A cap warning (receipt::cap_warnings) to the agent in the sandbox, whose
+/// mail the relay carries in, and to root.
+pub fn warn_cap(r: &receipt::Receipt, msg: &str) {
+    let fp = format!("sandbox-cap:{}:{msg}", r.id);
+    if let Some(a) = &r.agent {
+        let _ = send_to(a, &r.workspace, msg, &fp);
+    }
+    let _ = send(msg, &fp);
+}
+
+fn send_to(to: &str, ws: &str, msg: &str, fp: &str) -> Result<()> {
     let me = std::env::current_exe()?;
     let o = std::process::Command::new(me)
         .args([
             "inbox",
             "send",
-            "root",
+            to,
             msg,
             "--from",
             "cel-sandbox",
             "--kind",
             "escalation",
         ])
-        .args(["--workspace", &owner_ws(), "--fp", fp])
+        .args(["--workspace", ws, "--fp", fp])
         .stdin(std::process::Stdio::null())
         .output()?;
     if !o.status.success() {
         bail!(
-            "cel inbox send root: {}",
+            "cel inbox send {to}: {}",
             String::from_utf8_lossy(&o.stderr).trim()
         );
     }
