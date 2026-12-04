@@ -6,6 +6,35 @@ use std::time::{SystemTime, UNIX_EPOCH};
 
 use crate::Result;
 
+/// The variables a cel launch gives an agent (`CEL_ROLE` every launch,
+/// `CEL_INBOX_ME` and `CEL_SESSION_ID` an agent's identity,
+/// `CEL_SANDBOX_ID` one inside a sandbox) and a coding runtime gives the
+/// commands it runs. None is in a person's own shell.
+const AGENT_MARKS: &[&str] = &[
+    "CEL_ROLE",
+    "CEL_INBOX_ME",
+    "CEL_SESSION_ID",
+    "CEL_SANDBOX_ID",
+    "CEL_AGENT_NAME",
+    "CEL_AGENT_PID",
+    "CLAUDECODE",
+    "OMPCODE",
+    "PI_SESSION_ID",
+    "CODEX_SANDBOX",
+];
+
+/// Run from a person's own shell: its stdin is a terminal (a systemd unit,
+/// a hook and an agent's tool call have none, or a pipe), and it carries
+/// none of [`AGENT_MARKS`] (the guard refuses a command line that sets or
+/// clears a `CEL_*` variable, so an agent cannot shed its own).
+pub fn human_shell() -> bool {
+    use std::io::IsTerminal;
+    std::io::stdin().is_terminal()
+        && AGENT_MARKS
+            .iter()
+            .all(|k| std::env::var_os(k).is_none_or(|v| v.is_empty()))
+}
+
 /// Seconds since the epoch; `CEL_SANDBOX_NOW` overrides it under tests so
 /// expiry and idleness can be proven without sleeping.
 pub fn now() -> u64 {

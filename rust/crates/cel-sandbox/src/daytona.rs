@@ -20,7 +20,7 @@
 //! | destroy | `DELETE /sandbox/{id}` |
 //! | cost    | `GET /sandbox/{id}`: size times running time at the published prices |
 //! | refresh_activity | `POST /sandbox/{id}/last-activity` (operationId updateLastActivity) |
-//! | clear_end | `POST /sandbox/{id}/ttl/0` (no wall-clock TTL) |
+//! | set_end | `POST /sandbox/{id}/ttl/{minutes}` (its wall-clock TTL, from now) |
 //! | attach  | `GET /sandbox/{id}`, `POST /sandbox/{id}/ssh-access?expiresInMinutes=1`, then the system `ssh -t` |
 //! | link    | as attach, with `ssh -T`: the program's stdin and stdout, raw |
 //!
@@ -40,9 +40,9 @@
 //! organization, so a retried create finds the first), labelled
 //! `cel.sandbox` (the receipt id), `cel.owner`, `cel.workspace` and
 //! `cel.managed=celestial`, and given daytona.io's own limits as the backstop
-//! if this host is gone: destroyed at its ttl plus 10 minutes (`ttlMinutes`;
-//! an agent sandbox gets none: its end is this host's, agentlife.rs),
-//! stopped after its idle time (2 hours when it has none) plus 10 minutes
+//! if this host is gone: destroyed at its ttl plus 10 minutes (`ttlMinutes`,
+//! kept 10 minutes past the receipt's end as that moves: reaper.rs), stopped
+//! after its idle time (2 hours when it has none) plus 10 minutes
 //! (`autoStopInterval`), never deleted for being stopped
 //! (`autoDeleteInterval: -1`).
 //!
@@ -81,7 +81,7 @@ pub const MEM_GIB_USD_H: f64 = 0.0162;
 pub const DISK_GIB_USD_H: f64 = 0.000108;
 
 /// Daytona's limits sit this far past the reaper's, so the reaper acts first.
-const BACKSTOP_MARGIN: u64 = 600;
+const BACKSTOP_MARGIN: u64 = crate::provider::END_MARGIN;
 const IDLE_BACKSTOP: u64 = 7_200;
 /// Output kept per stream from one exec, and the most command logs read.
 const EXEC_OUT_MAX: usize = 4 << 20;
@@ -1511,9 +1511,11 @@ impl Provider for Daytona {
         .map(|_| ())
     }
 
-    /// `POST /sandbox/{id}/ttl/0`: no wall-clock TTL.
-    async fn clear_end(&self, pid: &str) -> Result<()> {
-        let path = format!("/sandbox/{}/ttl/0", q(pid));
+    /// `POST /sandbox/{id}/ttl/{minutes}`: its wall-clock TTL runs out at
+    /// `at`, a minute from now at the soonest (whole minutes, rounded up).
+    async fn set_end(&self, pid: &str, at: u64) -> Result<()> {
+        let mins = minutes(at.saturating_sub(util::now())).max(1);
+        let path = format!("/sandbox/{}/ttl/{mins}", q(pid));
         self.api(
             "POST",
             &path,

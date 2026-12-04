@@ -141,9 +141,9 @@ pub trait Provider {
     async fn refresh_activity(&self, _pid: &str) -> Result<()> {
         Ok(())
     }
-    /// Takes away the provider's own end of life for the sandbox (its
-    /// `ends_at`). Nothing for one that sets none.
-    async fn clear_end(&self, _pid: &str) -> Result<()> {
+    /// Sets the provider's own end of life for the sandbox (its `ends_at`)
+    /// to `at` (unix seconds). Nothing for one that sets none.
+    async fn set_end(&self, _pid: &str, _at: u64) -> Result<()> {
         Ok(())
     }
 }
@@ -155,6 +155,11 @@ pub enum Any {
     Docker(LocalDocker),
     Daytona(Daytona),
 }
+
+/// A provider's own limits sit this far past the receipt's (its end of
+/// life, its idle time), so the reaper acts first and they are the backstop
+/// if this host is gone (seconds).
+pub const END_MARGIN: u64 = 600;
 
 /// The default deadline for one provider call; `CEL_SANDBOX_DEADLINE_SECS`
 /// overrides it.
@@ -320,8 +325,8 @@ impl Any {
     pub async fn refresh_activity(&self, pid: &str) -> Result<()> {
         each!(self, p => within(p.name(), "refresh_activity", deadline(), p.refresh_activity(pid)).await)
     }
-    pub async fn clear_end(&self, pid: &str) -> Result<()> {
-        each!(self, p => within(p.name(), "clear_end", deadline(), p.clear_end(pid)).await)
+    pub async fn set_end(&self, pid: &str, at: u64) -> Result<()> {
+        each!(self, p => within(p.name(), "set_end", deadline(), p.set_end(pid, at)).await)
     }
     pub async fn cost(&self, pid: &str) -> Result<f64> {
         each!(self, p => within(p.name(), "cost", deadline(), p.cost(pid)).await)
