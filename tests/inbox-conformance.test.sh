@@ -231,6 +231,26 @@ test_conformance_a_journal_left_behind_is_finished_by_either_side() {
   rm -rf "$T"
 }
 
+# A journal that cannot be finished refuses the operation on either side:
+# nothing is appended to the mailbox it would have rewritten, and the
+# journal stays for the next lock holder. Here the generation cannot move
+# (its temporary file is a directory), so the rewrite never begins.
+test_conformance_a_journal_that_cannot_be_finished_refuses_the_write() {
+  local rc
+  _conf_journal
+  mkdir "$CEL_INBOX_DIR/demo.generation.tmp"
+  cp "$CEL_INBOX_DIR/demo.jsonl" "$T/before"
+  rc=0; _inbox_append "$CEL_INBOX_DIR/demo.jsonl" '{"id":"1999999999000000001","to":"root","kind":"status","message":"bash"}' 2>/dev/null || rc=$?
+  [ "$rc" -ne 0 ] || { echo "bash appended past a journal it could not finish"; return 1; }
+  cmp -s "$T/before" "$CEL_INBOX_DIR/demo.jsonl" || { echo "bash changed the mailbox"; return 1; }
+  [ -e "$CEL_INBOX_DIR/demo.migrate.pending" ] || { echo "bash dropped the journal"; return 1; }
+  rc=0; _cel_inbox send root "rust" --kind escalation --workspace demo >/dev/null 2>&1 || rc=$?
+  [ "$rc" -ne 0 ] || { echo "rust sent past a journal it could not finish"; return 1; }
+  cmp -s "$T/before" "$CEL_INBOX_DIR/demo.jsonl" || { echo "rust changed the mailbox"; return 1; }
+  [ -e "$CEL_INBOX_DIR/demo.migrate.pending" ] || { echo "rust dropped the journal"; return 1; }
+  rm -rf "$T"
+}
+
 # The journal fixture's mailbox before any migration, as `migrate --apply
 # --only` accepts it: the legacy name holds no cursor of its own (that would
 # be a trace of a second identity), but the console reads both names.
