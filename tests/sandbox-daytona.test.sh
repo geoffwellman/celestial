@@ -446,6 +446,123 @@ test_daytona_attach_refuses_a_stopped_sandbox() {
   rm -rf "$T"
 }
 
+_receipt_set() { # <id> <jq filter> [jq args...] - the receipt changed as the relay or the proxy would
+  local f="$SB/receipts/$1.json" q="$2"; shift 2
+  jq "$@" "$q" "$f" >"$f.t" && mv "$f.t" "$f"
+}
+
+# While the lifecycle judges an agent sandbox in use, each reaper pass tells
+# Daytona so (POST /sandbox/<id>/last-activity), so its auto-stop never
+# stops the agent mid-work; one not in use gets no refresh, and its finite
+# auto-stop interval (made with it) stays the backstop if this host is gone.
+test_daytona_an_agent_sandbox_in_use_has_its_activity_refreshed() {
+  _dt || return 1
+  local id pid n
+  _cel sandbox create --provider daytona --owner w1 --workspace demo --agent w1 --image cel-test-snapshot \
+    >"$T/out" 2>"$T/err" || { echo "create failed: $(cat "$T/err")"; return 1; }
+  id="$(jq -r .id "$T/out")"; pid="$(jq -r .provider_id "$T/out")"
+  jq -e '.autoStopInterval == 130' "$D/create-$pid.json" >/dev/null || { echo "create body wrong:"; cat "$D/create-$pid.json"; return 1; }
+  n="$(date +%s)"
+  # A model request a minute ago: in use.
+  _receipt_set "$id" '.last_active_at = ($n - 60)' --argjson n "$n"
+  _cel sandbox reap --once --owner w1 >"$T/reap.json" 2>"$T/err" || { echo "reap failed: $(cat "$T/err")"; return 1; }
+  assert_eq "$(_calls ".method == \"POST\" and .path == \"/sandbox/$pid/last-activity\"")" 1 || { cat "$T/reap.json" "$T/err"; return 1; }
+  _cel sandbox reap --once --owner w1 >"$T/reap.json" 2>"$T/err" || return 1
+  assert_eq "$(_calls ".method == \"POST\" and .path == \"/sandbox/$pid/last-activity\"")" 2 || return 1
+  # Nothing through it for 20 minutes and no heartbeat: not in use (nor
+  # idle by every rule, so not stopped either) - no refresh.
+  _receipt_set "$id" '.last_active_at = ($n - 1200)' --argjson n "$n"
+  _cel sandbox reap --once --owner w1 >"$T/reap.json" 2>"$T/err" || return 1
+  assert_eq "$(_calls ".method == \"POST\" and .path == \"/sandbox/$pid/last-activity\"")" 2 || return 1
+  assert_eq "$(_field "$id" state)" running || return 1
+  _no_key_anywhere || return 1
+  rm -rf "$T"
+}
+
+# An agent sandbox has no Daytona end of life (its end is this host's: it is
+# extended in use and kept for unsaved work). One that has one - made by an
+# older cel, or set by hand - has it cleared by the reaper, once; a job's
+# stays, its backstop.
+test_daytona_an_agent_sandboxs_daytona_end_of_life_is_cleared() {
+  _dt || return 1
+  local id pid jpid
+  _cel sandbox create --provider daytona --owner w1 --workspace demo --agent w1 --image cel-test-snapshot \
+    >"$T/out" 2>"$T/err" || { echo "create failed: $(cat "$T/err")"; return 1; }
+  id="$(jq -r .id "$T/out")"; pid="$(jq -r .provider_id "$T/out")"
+  jpid="$(_cel sandbox create --provider daytona --owner w1 --workspace demo --purpose job --ttl 60 | jq -r .provider_id)"
+  curl -s -X POST -H "Authorization: Bearer $FAKE_DAYTONA_KEY" "$DAYTONA_API_URL/sandbox/$pid/ttl/30" >/dev/null
+  _cel sandbox reap --once --owner w1 >"$T/reap.json" 2>"$T/err" || { echo "reap failed: $(cat "$T/err")"; return 1; }
+  jq -e '.errors == []' "$T/reap.json" >/dev/null || { cat "$T/reap.json"; return 1; }
+  assert_eq "$(_calls ".method == \"POST\" and .path == \"/sandbox/$pid/ttl/0\"")" 1 || { cat "$T/reap.json" "$T/err"; return 1; }
+  curl -s -H "Authorization: Bearer $FAKE_DAYTONA_KEY" "$DAYTONA_API_URL/sandbox/$pid" | jq -e 'has("autoDestroyAt") | not' >/dev/null \
+    || { echo "the agent sandbox still has a Daytona end of life"; return 1; }
+  assert_eq "$(_calls ".method == \"POST\" and (.path | startswith(\"/sandbox/$jpid/ttl\"))")" 0 || { echo "a job's end of life was touched"; return 1; }
+  curl -s -H "Authorization: Bearer $FAKE_DAYTONA_KEY" "$DAYTONA_API_URL/sandbox/$jpid" | jq -e 'has("autoDestroyAt")' >/dev/null || return 1
+  _cel sandbox reap --once --owner w1 >"$T/reap.json" 2>"$T/err" || return 1
+  assert_eq "$(_calls ".method == \"POST\" and (.path | test(\"/ttl/\"))")" 2 || { echo "cleared again"; return 1; }
+  assert_eq "$(_field "$id" state)" running || return 1
+  rm -rf "$T"
+}
+
+# Daytona, not the receipt, says whether a sandbox is stopped: a resume of
+# one Daytona stopped while the receipt said running resumes it, and a stop
+# of one already stopped there is a stop done; both record it. A stop
+# refused for any other reason is still an error.
+test_daytona_resume_and_stop_believe_daytona_over_the_receipt() {
+  _dt || return 1
+  local out id pid rc
+  out="$(_cel sandbox create --provider daytona --owner alice --purpose job 2>"$T/err")" || { echo "create failed: $(cat "$T/err")"; return 1; }
+  id="$(jq -r .id <<<"$out")"; pid="$(jq -r .provider_id <<<"$out")"
+  curl -s -X POST -H "Authorization: Bearer $FAKE_DAYTONA_KEY" "$DAYTONA_API_URL/sandbox/$pid/stop" >/dev/null
+  _cel sandbox resume "$id" >"$T/out" 2>"$T/err" || { echo "resume failed: $(cat "$T/err")"; return 1; }
+  assert_eq "$(_field "$id" state)" running || return 1
+  assert_eq "$(_field "$id" provider_state)" running || return 1
+  assert_eq "$(_field "$id" life.provider_stop.by)" daytona || { _cel sandbox status "$id"; return 1; }
+  assert_eq "$(_calls ".method == \"POST\" and .path == \"/sandbox/$pid/start\"")" 1 || return 1
+  # Stopped there again; Daytona refuses a second stop (400): it is stopped.
+  curl -s -X POST -H "Authorization: Bearer $FAKE_DAYTONA_KEY" "$DAYTONA_API_URL/sandbox/$pid/stop" >/dev/null
+  curl -s -H "Authorization: Bearer $FAKE_DAYTONA_KEY" "$DAYTONA_API_URL/sandbox/$pid" >/dev/null
+  _receipt_set "$id" 'del(.life.provider_stop)'
+  _cel sandbox stop "$id" >"$T/out" 2>"$T/err" || { echo "stop failed: $(cat "$T/err")"; return 1; }
+  assert_eq "$(_field "$id" state)" stopped || return 1
+  [ "$(_field "$id" life.provider_stop.at)" -gt 0 ] || { _cel sandbox status "$id"; return 1; }
+  # And one of a sandbox stopped through Celestial already: the same.
+  _receipt_set "$id" '.state = "running"'
+  _cel sandbox stop "$id" >"$T/out" 2>"$T/err" || { echo "stop failed: $(cat "$T/err")"; return 1; }
+  assert_eq "$(_field "$id" state)" stopped || return 1
+  _cel sandbox resume "$id" >"$T/out" 2>"$T/err" || { echo "resume failed: $(cat "$T/err")"; return 1; }
+  # A 400 for another reason, while it runs: an error, and it stays running.
+  printf '{"POST /sandbox/%s/stop": {"status": 400}}' "$pid" >"$D/faults.json"
+  rc=0; _cel sandbox stop "$id" >"$T/out" 2>"$T/e400" || rc=$?
+  assert_eq "$rc" 1 || return 1
+  assert_eq "$(_field "$id" state)" running || return 1
+  rm -f "$D/faults.json"
+  _no_key_anywhere || return 1
+  rm -rf "$T"
+}
+
+# A program cannot be written over while it runs (Linux: ETXTBSY); a put of
+# an executable goes in beside it under a temporary name and is renamed over
+# it, so a running cel relay keeps the old file until it starts again.
+# Leftovers of earlier tries (.prev-*, old temporary names) are removed.
+test_daytona_an_executable_is_put_beside_a_busy_one_and_renamed_over_it() {
+  _dt || return 1
+  local out id pid bin
+  out="$(_cel sandbox create --provider daytona --owner alice --purpose job 2>"$T/err")" || { echo "create failed: $(cat "$T/err")"; return 1; }
+  id="$(jq -r .id <<<"$out")"; pid="$(jq -r .provider_id <<<"$out")"
+  bin="$D/sb/$pid/root/cel/bin"
+  printf 'one\n' >"$T/one"; printf 'two\n' >"$T/two"
+  _cel sandbox put "$id" "$T/one" /cel/bin/cel --mode 0755 >/dev/null 2>"$T/err" || { echo "put failed: $(cat "$T/err")"; return 1; }
+  printf '/cel/bin/cel\n' >"$D/busy"
+  : >"$bin/cel.prev-261205"
+  _cel sandbox put "$id" "$T/two" /cel/bin/cel --mode 0755 >/dev/null 2>"$T/err" || { echo "put over a busy program failed: $(cat "$T/err")"; return 1; }
+  assert_eq "$(cat "$bin/cel")" two || return 1
+  assert_eq "$(stat -c %a "$bin/cel")" 755 || return 1
+  [ ! -e "$bin/cel.prev-261205" ] || { echo "a .prev leftover was kept"; return 1; }
+  assert_eq "$(find "$bin" -name '.cel.*' | grep -c .)" 0 || { echo "a temporary file was left:"; ls -la "$bin"; return 1; }
+  rm -rf "$T"
+}
+
 # --- spend, the ceiling and the workspace switch (fake provider) ---
 
 _fk() { # -> T, SB; the fake provider
