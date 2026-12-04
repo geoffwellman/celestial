@@ -10,6 +10,13 @@
 //! when its composer is provably empty - losing a typed draft is worse than
 //! a missed wake; otherwise root is told, once.
 //!
+//! AN AGENT IN A SANDBOX is none of that: its Rex window runs `cel sandbox
+//! attach`, and host hooks never go into a sandbox, so a restart would bring
+//! no hook either. It is known by its Rex receipt naming a sandbox whose own
+//! receipt is live, of purpose agent, and names this agent. It is left alone:
+//! its old missing-hook alerts are withdrawn, and root is told once per
+//! sandbox that its in-sandbox wake is not built yet.
+//!
 //! The evidence is read natively (src/steps/hooks/evidence.rs). Through the
 //! bridge, because the rules live in other bash: the roster
 //! (`cel_agent_list`, read afresh as run_stripped_orchestrators read its
@@ -57,6 +64,28 @@ fn sweep(t: &mut Tick) -> Step<()> {
         let stuck = format!("orch-nohook-stuck-{unit}");
         let key = format!("orch-hook-restart-{ws}-{unit}");
         let seen = format!("orch-deaf-seen-{ws}-{unit}");
+        if state == "sandbox" {
+            // The row's command field carries the sandbox id.
+            let id = cmd;
+            let m =
+                format!("{name} runs in sandbox {id}: host inbox hooks never go into a sandbox");
+            t.inbox.clear(ws, &fp, &m, "root");
+            t.inbox.clear(ws, &stuck, &m, "root");
+            t.inbox
+                .clear(ws, &format!("orch-hook-unverified-{unit}"), &m, "root");
+            if t.state.note(&format!("orch-sandbox-note-{id}")) {
+                t.inbox.send(
+                    ws,
+                    "root",
+                    "status",
+                    "",
+                    &format!(
+                        "steward: {name} runs in sandbox {id}: host inbox hooks never go into a sandbox, and its in-sandbox wake is not built yet - it reads mail when it takes a turn; type to it until then"
+                    ),
+                );
+            }
+            continue;
+        }
         if state == "deaf" {
             deaf_seen.push(seen.clone());
         }
@@ -401,6 +430,16 @@ fn inbox_row(
     cmd: &str,
 ) -> Step<bool> {
     let (lname, lpane, lstatus, rt, lcwd) = (&live[0], &live[1], &live[2], &live[3], &live[4]);
+    if lpane.starts_with("rex/") {
+        let n = if lname == "-" { a.name } else { lname.as_str() };
+        if let Some(id) = sandbox_of(&rex_state(), &sandbox_receipts(), n) {
+            out.push(format!(
+                "{n}\t{}\t{}\t{lpane}\t{lstatus}\tsandbox\t{id}\t{}",
+                a.ws, a.p, a.lane
+            ));
+            return Ok(true);
+        }
+    }
     let cwd = if lcwd.is_empty() {
         a.cwd
     } else {
@@ -438,6 +477,57 @@ fn inbox_row(
         a.ws, a.p, a.lane
     ));
     Ok(true)
+}
+
+/// lib/rex.sh `_rex_state`: where Rex receipts are.
+fn rex_state() -> std::path::PathBuf {
+    let env = |k: &str| std::env::var(k).ok().filter(|v| !v.is_empty());
+    if let Some(d) = env("CEL_REX_STATE") {
+        return d.into();
+    }
+    if env("CEL_TESTING").is_some() {
+        return format!("{}/cel-rex", env("TMPDIR").unwrap_or_else(|| "/tmp".into())).into();
+    }
+    let state = env("XDG_STATE_HOME")
+        .unwrap_or_else(|| format!("{}/.local/state", env("HOME").unwrap_or_default()));
+    format!("{state}/cel/rex").into()
+}
+
+/// cel-sandbox's receipts folder: `${XDG_DATA_HOME:-~/.local/share}/cel/sandbox/receipts`.
+fn sandbox_receipts() -> std::path::PathBuf {
+    let env = |k: &str| std::env::var(k).ok().filter(|v| !v.is_empty());
+    let data = env("XDG_DATA_HOME")
+        .unwrap_or_else(|| format!("{}/.local/share", env("HOME").unwrap_or_default()));
+    format!("{data}/cel/sandbox/receipts").into()
+}
+
+/// The sandbox agent `name` runs in: its Rex receipt names a sandbox, and
+/// that sandbox's receipt is live (running or stopped), of purpose agent,
+/// and names this agent. Anything unreadable proves nothing.
+fn sandbox_of(rex: &std::path::Path, receipts: &std::path::Path, name: &str) -> Option<String> {
+    let read = |p: std::path::PathBuf| {
+        std::fs::read_to_string(p)
+            .ok()
+            .and_then(|t| json::parse_object(&t))
+    };
+    if name.is_empty() || name.contains('/') {
+        return None;
+    }
+    let rec = read(rex.join(format!("{name}.json")))?;
+    let id = rec.get_str("sandbox")?.to_string();
+    if id.is_empty()
+        || !id
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || b == b'-' || b == b'_')
+    {
+        return None;
+    }
+    let r = read(receipts.join(format!("{id}.json")))?;
+    (r.get_str("id") == Some(id.as_str())
+        && r.get_str("purpose") == Some("agent")
+        && r.get_str("agent") == Some(name)
+        && matches!(r.get_str("state"), Some("running" | "stopped")))
+    .then_some(id)
 }
 
 /// `.result.agents[]?`: Err where jq fails.
@@ -615,6 +705,57 @@ mod tests {
         assert!(!composer_empty_text(""));
         // the last two dividers decide
         assert!(composer_empty_text("──────\ntext\n──────\n\n──────"));
+    }
+
+    #[test]
+    fn a_sandbox_agent_is_known_by_both_receipts() {
+        let d = std::env::temp_dir().join(format!("cel-steward-sbx-{}", std::process::id()));
+        let (rex, rec) = (d.join("rex"), d.join("receipts"));
+        std::fs::create_dir_all(&rex).unwrap();
+        std::fs::create_dir_all(&rec).unwrap();
+        let write = |p: std::path::PathBuf, s: &str| std::fs::write(p, s).unwrap();
+        let receipt = |state: &str, agent: &str, purpose: &str| {
+            format!(r#"{{"id":"sbx-1","purpose":"{purpose}","agent":"{agent}","state":"{state}"}}"#)
+        };
+        write(
+            rex.join("a-orch.json"),
+            r#"{"name":"a-orch","sandbox":"sbx-1"}"#,
+        );
+        write(
+            rec.join("sbx-1.json"),
+            &receipt("running", "a-orch", "agent"),
+        );
+        assert_eq!(sandbox_of(&rex, &rec, "a-orch").as_deref(), Some("sbx-1"));
+        write(
+            rec.join("sbx-1.json"),
+            &receipt("stopped", "a-orch", "agent"),
+        );
+        assert_eq!(sandbox_of(&rex, &rec, "a-orch").as_deref(), Some("sbx-1"));
+        // Gone, a job, another agent's: not this agent's sandbox.
+        for (st, ag, pu) in [
+            ("destroyed", "a-orch", "agent"),
+            ("running", "a-orch", "job"),
+            ("running", "b-orch", "agent"),
+        ] {
+            write(rec.join("sbx-1.json"), &receipt(st, ag, pu));
+            assert_eq!(sandbox_of(&rex, &rec, "a-orch"), None, "{st} {ag} {pu}");
+        }
+        write(
+            rec.join("sbx-1.json"),
+            &receipt("running", "a-orch", "agent"),
+        );
+        // No Rex receipt, none naming a sandbox, or a name that is no id.
+        assert_eq!(sandbox_of(&rex, &rec, "c-orch"), None);
+        write(rex.join("a-orch.json"), r#"{"name":"a-orch"}"#);
+        assert_eq!(sandbox_of(&rex, &rec, "a-orch"), None);
+        write(
+            rex.join("a-orch.json"),
+            r#"{"name":"a-orch","sandbox":"../sbx-1"}"#,
+        );
+        assert_eq!(sandbox_of(&rex, &rec, "a-orch"), None);
+        write(rex.join("a-orch.json"), "not json");
+        assert_eq!(sandbox_of(&rex, &rec, "a-orch"), None);
+        let _ = std::fs::remove_dir_all(&d);
     }
 
     #[test]
