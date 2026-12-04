@@ -393,7 +393,45 @@ function taskMetadata(cwd, native, pid, finalAt) {
   }
   return { root: path.join(base, root), files: evidence };
 }
-function artifacts(cwd) {
+// A CACHE DIRECTORY IS NOT EVIDENCE. A directory holding a regular-file
+// CACHEDIR.TAG whose first line is the cachedir.org signature (cargo writes one
+// at the top of every target dir) is regenerable: it is inventoried as ONE
+// entry, its byte total from a bounded walk that hashes nothing, and does not
+// count toward the evidence byte cap. It is removed with the checkout as
+// before. A tag that is a symlink, unreadable, or carries any other first line
+// leaves the directory inventoried file by file. The checkout itself is never
+// a cache. Packet version 1 predates this: its inventory is rebuilt the old way.
+export const PREPARED_VERSION = 2;
+const preparedVersion = version => version === 1 || version === PREPARED_VERSION;
+const CACHEDIR_SIGNATURE = 'Signature: 8a477f597d28d172789f06886806bc55';
+const MAX_CACHE_ENTRIES = 2000000;
+function cacheDirectory(directory) {
+  const tag = path.join(directory, 'CACHEDIR.TAG');
+  let fd;
+  try {
+    if (!fs.lstatSync(tag).isFile()) return false;
+    fd = fs.openSync(tag, fs.constants.O_RDONLY | fs.constants.O_NOFOLLOW);
+    if (!fs.fstatSync(fd).isFile()) return false;
+    const head = Buffer.alloc(CACHEDIR_SIGNATURE.length + 1);
+    const read = fs.readSync(fd, head, 0, head.length, 0), text = head.subarray(0, read).toString('latin1');
+    return text === CACHEDIR_SIGNATURE || text === `${CACHEDIR_SIGNATURE}\n`;
+  } catch { return false; } finally { if (fd !== undefined) fs.closeSync(fd); }
+}
+function cacheBytes(directory) {
+  const queue = [directory];
+  let bytes = 0, seen = 0;
+  while (queue.length) {
+    const current = queue.pop();
+    for (const entry of fs.readdirSync(current, { withFileTypes: true })) {
+      requireProof(++seen <= MAX_CACHE_ENTRIES, 'cache_inventory_too_large');
+      const filename = path.join(current, entry.name);
+      if (entry.isDirectory()) queue.push(filename);
+      else if (entry.isFile()) bytes += fs.lstatSync(filename).size;
+    }
+  }
+  return bytes;
+}
+export function artifacts(cwd, version = PREPARED_VERSION) {
   const entries = [];
   try { fs.lstatSync(cwd); } catch (error) {
     if (error.code === 'ENOENT') return { cwd, exists: false, entries };
@@ -404,6 +442,10 @@ function artifacts(cwd) {
   while (queue.length) {
     const rel = queue.shift(), filename = path.join(cwd, rel), stat = fs.lstatSync(filename);
     requireProof(entries.length < 20000, 'artifact_inventory_too_large');
+    if (version >= 2 && rel !== '' && stat.isDirectory() && cacheDirectory(filename)) {
+      entries.push({ path: rel, kind: 'cache', bytes: cacheBytes(filename) });
+      continue;
+    }
     let hash;
     if (stat.isFile()) {
       requireProof((totalBytes += stat.size) <= 1024 * 1024 * 1024, 'artifact_byte_inventory_too_large');
@@ -484,7 +526,7 @@ function archivedInstructionsPreserved(evidence) {
 function preservedEvidence(first, inventory) {
   const nativeLength = nativePrefixPreserved(first);
   archivedInstructionsPreserved(first);
-  requireProof(JSON.stringify(artifacts(first.checkout.path)) === JSON.stringify(inventory), 'checkout_artifacts_not_preserved');
+  requireProof(JSON.stringify(artifacts(first.checkout.path, first.version ?? PREPARED_VERSION)) === JSON.stringify(inventory), 'checkout_artifacts_not_preserved');
   return nativeLength;
 }
 
@@ -618,7 +660,7 @@ export function validateNativeResponse(response, request, now = Date.now()) {
 export function validateExitCommitment(exit, preparedPath, prepared) {
   try {
     const inspect = prepared.handshake?.inspect, request = exit.request;
-    requireProof(prepared.version === 1 && prepared.stage === 'prepared' && prepared.identity?.role === 'reviewer' && prepared.identity.agent === 'pi' && prepared.identity.backend === 'rex' && inspect?.request?.phase === 'inspect' && inspect.request.version === 1 && inspect.request.type === 'cel-reviewer-retirement-request', 'invalid_native_inspection_proof');
+    requireProof(preparedVersion(prepared.version) && prepared.stage === 'prepared' && prepared.identity?.role === 'reviewer' && prepared.identity.agent === 'pi' && prepared.identity.backend === 'rex' && inspect?.request?.phase === 'inspect' && inspect.request.version === 1 && inspect.request.type === 'cel-reviewer-retirement-request', 'invalid_native_inspection_proof');
     requireProof(typeof inspect.request.nonce === 'string' && inspect.request.nonce.length > 0 && inspect.request.nonce.length <= 128, 'unbound_native_inspection_nonce');
     requireProof(protocolIdentity(inspect.request, prepared.identity) && protocolIdentity(inspect.response, prepared.identity) && prepared.native?.path === prepared.identity.agent_session.value, 'native_inspection_identity_mismatch');
     requireProof(exit.version === 1 && exit.stage === 'native-exit-committed' && exit.prepared === preparedPath && request?.version === 1 && request.type === 'cel-reviewer-retirement-request' && request.phase === 'exit' && request.nonce === inspect.request.nonce && protocolIdentity(request, prepared.identity), 'native_exit_proof_identity_mismatch');
@@ -823,7 +865,7 @@ export async function retire(options) {
         let saved;
         try { saved = jsonFile(candidatePath, true); } catch { continue; }
         const candidate = saved.value, identity = candidate.identity;
-        if (candidate.version !== 1 || candidate.stage !== 'prepared' || identity?.name !== agent || identity.repo !== repo || String(identity.pr) !== number || identity.pane_id !== pane || candidate.receipt?.path !== receipt || !Array.isArray(candidate.processes) || !candidate.processes.length) continue;
+        if (!preparedVersion(candidate.version) || candidate.stage !== 'prepared' || identity?.name !== agent || identity.repo !== repo || String(identity.pr) !== number || identity.pane_id !== pane || candidate.receipt?.path !== receipt || !Array.isArray(candidate.processes) || !candidate.processes.length) continue;
         // Interrupted post-close verification must not need a second close.
         // A still-live prepared attempt is NOT retirement authority.
         if (retirementProcessesPresent(candidate)) continue;
@@ -836,7 +878,7 @@ export async function retire(options) {
     }
     if (completion) {
       const prepared = jsonFile(completion.prepared, true), original = prepared.value;
-      requireProof(prepared.hash === completion.preparedHash && original.version === 1 && original.stage === 'prepared' && original.identity?.name === agent && original.identity.repo === repo && String(original.identity.pr) === number && original.identity.pane_id === pane && original.receipt.path === receipt && original.processes?.length > 0 && original.processes[0].pid === original.identity.pid && original.processes[0].start === original.identity.pid_start, 'retirement_proof_identity_mismatch');
+      requireProof(prepared.hash === completion.preparedHash && preparedVersion(original.version) && original.stage === 'prepared' && original.identity?.name === agent && original.identity.repo === repo && String(original.identity.pr) === number && original.identity.pane_id === pane && original.receipt.path === receipt && original.processes?.length > 0 && original.processes[0].pid === original.identity.pid && original.processes[0].start === original.identity.pid_start, 'retirement_proof_identity_mismatch');
       requireProof(!repodir || path.resolve(repodir) === path.join(original.identity.workspace, 'repos', repo), 'requested_workspace_repository_mismatch');
       proofPath = completion.prepared;
       const nativeExit = savedExitCommitment(proofPath, original, !dry);
@@ -849,7 +891,7 @@ export async function retire(options) {
         requireProof(!completedAlreadyRecorded, 'completed_rex_session_reappeared', 'protected');
         // Resume only this previously accepted native EXIT's empty container.
         // No new native request, verdict, mailbox read, or live-program kill.
-        requireProof(JSON.stringify(artifacts(original.checkout.path)) === JSON.stringify(original.artifacts), 'checkout_artifacts_changed', 'protected');
+        requireProof(JSON.stringify(artifacts(original.checkout.path, original.version)) === JSON.stringify(original.artifacts), 'checkout_artifacts_changed', 'protected');
         nativePrefixPreserved(original);
         emptyRexContainer(rex, original);
         requireProof(!retirementProcessesPresent(original), 'native_generation_reappeared');
@@ -893,7 +935,7 @@ export async function retire(options) {
     requireProof(proofStat.isDirectory() && proofStat.uid === uid && (proofStat.mode & 0o077) === 0, 'unsafe_retirement_proof_directory');
     const proofStem = path.join(proofDir, `${agent}-${first.identity.pid}-${first.identity.pid_start}-${crypto.randomUUID()}`);
     proofPath = `${proofStem}.json`;
-    saveProof(proofPath, { version: 1, stage: 'prepared', at: new Date().toISOString(), ...first, artifacts: inventory });
+    saveProof(proofPath, { version: PREPARED_VERSION, stage: 'prepared', at: new Date().toISOString(), ...first, artifacts: inventory });
     requireProof(JSON.stringify(artifacts(first.checkout.path)) === JSON.stringify(inventory), 'checkout_artifacts_changed', 'protected');
     const fresh = snapshot(inspect);
     requireProof(JSON.stringify(fresh) === JSON.stringify(first), 'retirement_identity_or_round_changed', 'protected');
@@ -942,7 +984,7 @@ export function checkoutPreserved(checkout, state) {
       let packet;
       try { packet = jsonFile(path.join(directory, filename), true).value; } catch { continue; }
       const r = packet.identity;
-      if (packet.version === 1 && packet.stage === 'prepared' && r?.backend === 'rex' && r.role === 'reviewer' && r.agent === 'pi' && packet.checkout?.path === checkout && r.cwd === checkout && packet.artifacts?.cwd === checkout && packet.receipt?.path === path.join(state, `${r.name}.json`)) return true;
+      if (preparedVersion(packet.version) && packet.stage === 'prepared' && r?.backend === 'rex' && r.role === 'reviewer' && r.agent === 'pi' && packet.checkout?.path === checkout && r.cwd === checkout && packet.artifacts?.cwd === checkout && packet.receipt?.path === path.join(state, `${r.name}.json`)) return true;
     }
   } catch { /* An unknown lookup is not close authority. */ }
   return false;

@@ -1,0 +1,3 @@
+### Fixed
+- A reviewer that runs `cargo test` no longer leaves a build in its checkout: every reviewer launch (Herdr or Rex) sets `CARGO_TARGET_DIR` to `~/.cache/cel/target-review-<repo>`, one folder the repo's reviewers share, so builds are reused and `cel gc` leaves it alone.
+- Reviewer retirement no longer refuses with `artifact_byte_inventory_too_large` because of a cargo target dir in the checkout: a directory carrying a valid `CACHEDIR.TAG` is recorded as one cache entry with its size, not hashed file by file, and does not count toward the 1 GiB evidence cap. A tag that is a symlink, unreadable or has another signature is still inventoried in full.

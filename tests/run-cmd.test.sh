@@ -2006,10 +2006,11 @@ EOF
   rm -rf "$T"
 }
 # The launch also names the reviewer's own checkout, the one place git -C may
-# point (lib/guard.sh _guard_reviewer_git).
+# point (lib/guard.sh _guard_reviewer_git), and builds cargo OUTSIDE it, in
+# one target folder its repo's reviewers share (_run_reviewer_cargo_target).
 test_reviewer_launch_names_its_checkout() {
   _ws_pr_fixture
-  _probe_runtime "$T/agent-env" CEL_REVIEW_CHECKOUT GIT_PAGER
+  _probe_runtime "$T/agent-env" CEL_REVIEW_CHECKOUT GIT_PAGER CARGO_TARGET_DIR
   local typed_prefix=""
   herdr() {
     printf '%s\n' "$*" >> "$HERDR_LOG"
@@ -2024,8 +2025,10 @@ test_reviewer_launch_names_its_checkout() {
     esac
   }
   ( cd "$T" && cmd_run reviewer --repo widget --pr 12 ) >/dev/null
-  assert_eq "$(cat "$T/agent-env")" "$(_expect_probe "CEL_REVIEW_CHECKOUT=$(reviewer_checkout_path widget 12)" GIT_PAGER=cat)" \
+  local co; co="$(reviewer_checkout_path widget 12)"
+  assert_eq "$(cat "$T/agent-env")" "$(_expect_probe "CEL_REVIEW_CHECKOUT=$co" GIT_PAGER=cat "CARGO_TARGET_DIR=${XDG_CACHE_HOME:-$HOME/.cache}/cel/target-review-widget")" \
     || { reviewer_checkout_release widget 12; _ws_gateway_clean; return 1; }
+  case "${XDG_CACHE_HOME:-$HOME/.cache}/" in "$co"/*) echo "the cargo target is inside the checkout"; reviewer_checkout_release widget 12; _ws_gateway_clean; return 1 ;; esac
   reviewer_checkout_release widget 12
   _ws_gateway_clean
 }

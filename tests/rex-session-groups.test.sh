@@ -162,6 +162,8 @@ EOS
   local out host; host="$(_sg_field widget-orch .rex_session)"
   out="$(cd "$WS" && cmd_run reviewer --repo widget --pr 7 --dry-run 2>&1)" || { echo "$out"; _sg_down; return 1; }
   assert_contains "$out" "rex window new -s $host widget-pr-7-review"
+  # a Rex reviewer's launch line builds cargo outside its checkout too
+  assert_contains "$out" "CARGO_TARGET_DIR=${XDG_CACHE_HOME:-$HOME/.cache}/cel/target-review-widget"
   kill "$(_sg_field widget-orch .pid)"; sleep 0.2
   out="$(cd "$WS" && cmd_run reviewer --repo widget --pr 7 --dry-run 2>&1)" || { echo "$out"; _sg_down; return 1; }
   assert_contains "$out" '(widget-orch has no provable live Rex session: widget-pr-7-review opens in a session of its own)'

@@ -509,6 +509,49 @@ test_targeted_rex_reviewer_retirement_dry_run_then_retires() {
   _rr_preserved
 }
 
+# A cargo target dir in the checkout is regenerable cache, not evidence: with
+# a valid CACHEDIR.TAG it is one inventory entry and past the 1 GiB evidence
+# cap it still retires. The 1.5 GiB in it is one sparse file.
+_rr_cargo_target() { # valid|bad|symlink
+  local t="$RR_CO/rust/target" sig='Signature: 8a477f597d28d172789f06886806bc55'
+  mkdir -p "$t/debug/deps"
+  truncate -s 1536M "$t/debug/deps/libbig.rlib"
+  case "$1" in
+    valid) printf '%s\n# This file is a cache directory tag created by cargo.\n' "$sig" > "$t/CACHEDIR.TAG" ;;
+    bad) printf 'Signature: 00000000000000000000000000000000\n' > "$t/CACHEDIR.TAG" ;;
+    symlink) printf '%s\n' "$sig" > "$RR_T/elsewhere.tag"; ln -s "$RR_T/elsewhere.tag" "$t/CACHEDIR.TAG" ;;
+  esac
+}
+test_targeted_rex_reviewer_retirement_counts_a_tagged_cargo_target_as_one_cache_entry() {
+  _rr_fixture
+  cel_agent_list() { _rr_agents; }
+  _rr_cargo_target valid
+  local out rc=0 packet
+  out="$(reviewer_retire_target "$RR_WS" widget 71 0)" || rc=$?
+  assert_eq "$rc" 0 || { echo "$out"; return 1; }
+  assert_eq "$(printf '%s' "$out" | jq -r .status)" retired || return
+  _rr_exited || return
+  _rr_preserved || return
+  packet="$(printf '%s' "$out" | jq -r .prepared)"
+  assert_eq "$(jq -c '[.version, [.artifacts.entries[] | select(.kind == "cache")]]' "$packet")" \
+    "[2,[{\"path\":\"rust/target\",\"kind\":\"cache\",\"bytes\":$((1536 * 1024 * 1024 + $(stat -c %s "$RR_CO/rust/target/CACHEDIR.TAG")))}]]" || return
+  assert_eq "$(jq '[.artifacts.entries[] | select(.path | startswith("rust/target/"))] | length' "$packet")" 0 || return
+  _rr_cleanup
+}
+test_targeted_rex_reviewer_retirement_inventories_an_untrusted_cargo_tag_and_refuses_past_the_cap() {
+  local kind out rc
+  for kind in bad symlink; do
+    _rr_fixture
+    cel_agent_list() { _rr_agents; }
+    _rr_cargo_target "$kind"
+    rc=0; out="$(reviewer_retire_target "$RR_WS" widget 71 0)" || rc=$?
+    [ "$rc" -ne 0 ] || { echo "$kind: retired"; return 1; }
+    assert_eq "$(printf '%s' "$out" | jq -r .reason)" artifact_byte_inventory_too_large || { echo "$kind: $out"; return 1; }
+    _rr_kept || return
+    _rr_cleanup
+  done
+}
+
 test_targeted_rex_reviewer_retirement_refuses_open_absent_and_herdr_targets() {
   _rr_fixture
   cel_agent_list() { _rr_agents; }
