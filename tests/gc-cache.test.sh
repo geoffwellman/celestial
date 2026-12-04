@@ -41,7 +41,11 @@ printf '%s %s\n' "$1" "$2" >> "$GC_LOG"
 case "$1 $2" in
   "pr list") jq -n --arg s "$GC_PR" '[{state:$s,updatedAt:"2026-01-01T00:00:00Z"}]';;
   "pr view") jq -n --arg s "$GC_PR" '{state:$s,headRefOid:"not-the-local-head"}';;
-  "api graphql") [ -z "$GC_FEED_FAIL" ] || exit 1; [ -z "$GC_FEED" ] || printf '%s\n' "$GC_FEED";;
+  "api graphql")
+    [ -z "$GC_FEED_FAIL" ] || exit 1
+    while IFS=$'\t' read -r b e; do
+      [ -z "$b" ] || jq -nc --arg b "$b" --arg t "$(date -u -d "@$e" +%FT%TZ)" '{headRefName:$b,updatedAt:$t}'
+    done <<< "$GC_FEED" | jq -sc '{data:{repository:{pullRequests:{nodes:.}}}}';;
   *) exit 1;;
 esac
 SH

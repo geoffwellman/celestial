@@ -103,7 +103,12 @@ PR's `updatedAt`, so a kept answer would hold back a red-gate nudge.
 decision in `~/.local/state/cel/gc-cache.json`, reused only while its branch,
 HEAD, remote default and the forge's PRs for the branch are unchanged (at
 most 6 hours, `CEL_GC_CACHE_MAX_AGE`); nothing is ever removed on the
-cache's word.
+cache's word. Its reviewer, review-checkout and empty-pane passes are Rust
+too. Every GitHub PR it needs for one sweep - each worktree's PRs by branch,
+each clone's recent updates, each reviewer's and review checkout's PR - is
+asked in one GraphQL query per gh account. A clone with more than one remote,
+a Forgejo repo, or a query that fails is asked per item, as before. Nothing
+is kept from one sweep to the next.
 
 Nudges are **rate-limited per subject** (4 hours, `CEL_STEWARD_WINDOW`; the
 update check, 24) through `~/.local/share/cel/steward-state`, so a stuck agent

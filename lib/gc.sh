@@ -30,15 +30,22 @@ _CEL_GC=1
 # Without a workspace it is plain gh - the box's (cel_gh_bin), never one the
 # caller's PATH offers.
 _gc_gh() { # <dir> <gh args...> - run in <dir>, as its workspace's account
-  local d="$1" w bin rc=0; shift
-  if ! w="$(ws_of_checkout "$d")"; then
-    w="$(_gc_clone_wsdir "$d")" || rc=$?
-    [ "$rc" -ne 2 ] || return 1
-    [ "$rc" -eq 0 ] || w=""
-  fi
+  local d="$1" w bin; shift
+  w="$(_gc_gh_ws "$d")" || return 1
   if [ -n "$w" ]; then (cd "$d" && ws_gh "$w" "$@"); return; fi
   bin="$(cel_gh_bin)" || return 1
   (cd "$d" && cel_gh_run "$bin" "$@")
+}
+
+# The workspace _gc_gh asks about <dir> as: "" when none; fails when two
+# workspaces with different accounts register its clone.
+_gc_gh_ws() { # <dir> -> wsdir
+  local w rc=0
+  if w="$(ws_of_checkout "$1")"; then printf '%s' "$w"; return 0; fi
+  w="$(_gc_clone_wsdir "$1")" || rc=$?
+  [ "$rc" -ne 2 ] || return 1
+  [ "$rc" -ne 0 ] || printf '%s' "$w"
+  return 0
 }
 
 # The workspace that registers the clone <dir> is a checkout of, by the real
@@ -58,71 +65,13 @@ _gc_clone_wsdir() { # <dir> -> wsdir, or fail (1 none, 2 ambiguous)
   printf '%s' "$hit"
 }
 
-_gc_pr_state() { # <worktree-dir> -> MERGED|CLOSED|OPEN|NONE|UNKNOWN
-  local branch rows
-  branch="$(git -C "$1" symbolic-ref --quiet --short HEAD 2>/dev/null)" \
-    || { printf UNKNOWN; return 0; }
-  # Unlike pr view, a successful empty list distinguishes no PR from an API
-  # outage. A later PR on a reused branch takes precedence over an older one.
-  rows="$(_gc_gh "$1" pr list --head "$branch" --state all --limit 100 --json state,updatedAt 2>/dev/null)" \
-    || { printf UNKNOWN; return 0; }
-  printf '%s' "$rows" | jq -er '
-    if type != "array" then "UNKNOWN"
-    elif length == 0 then "NONE"
-    elif all(.[]; (.state == "MERGED" or .state == "CLOSED" or .state == "OPEN") and (.updatedAt | type == "string"))
-    then sort_by(.updatedAt) | last | .state else "UNKNOWN" end' 2>/dev/null || printf UNKNOWN
-}
-
-# A SOLO WORKTREE'S PR, BY ITS EXACT HEAD. `cel solo land` deletes the merged
-# branch, so an agent that reuses the name for a fresh worktree would inherit
-# the old PR's MERGED - and a fresh worktree at an ancestor of main reads as
-# landed clean - and gc would remove it from under the agent. Only a PR whose
-# head IS this worktree's HEAD speaks for it; anything else is NONE (kept).
-_gc_solo_pr_state() { # <worktree-dir> -> MERGED|CLOSED|OPEN|NONE|UNKNOWN
-  local branch head rows
-  branch="$(git -C "$1" symbolic-ref --quiet --short HEAD 2>/dev/null)" \
-    && head="$(git -C "$1" rev-parse --verify HEAD 2>/dev/null)" \
-    || { printf UNKNOWN; return 0; }
-  rows="$(_gc_gh "$1" pr list --head "$branch" --state all --limit 100 --json state,headRefOid 2>/dev/null)" \
-    || { printf UNKNOWN; return 0; }
-  printf '%s' "$rows" | jq -er --arg h "$head" '
-    if type != "array" then "UNKNOWN"
-    else [.[] | select(.headRefOid == $h) | .state] as $s
-      | if ($s | index("MERGED")) then "MERGED" elif ($s | index("OPEN")) then "OPEN"
-        elif ($s | index("CLOSED")) then "CLOSED" else "NONE" end end' 2>/dev/null || printf UNKNOWN
-}
-
-# AN UNREADABLE cwd IS A VETO - EXCEPT FOR A FIXED SET OF SYSTEM PROCESSES,
-# AND SAMBA, WHICH OCCUPIES ONLY WHAT IT EXPORTS.
-# Our own uid runs privilege-separated or non-dumpable processes whose cwd the
-# kernel will not show us: the user systemd manager and its (sd-pam),
-# ssh-agent, sshd-session, sftp-server. Left as vetoes, any one of them would
-# keep EVERY worktree live. These are matched by
-# exact comm and none of them is an agent, a runtime or a tool that could sit
-# in a worktree. A zombie or dead (X) pid is skipped too: it runs nothing, its
-# cwd is gone for good, and one unreaped defunct child kept all 306 worktrees.
-# Kernel threads never appear: pgrep -u lists only our own uid.
-# Anything else unreadable, an agent included, still vetoes.
-# Chosen over an environ PWD fallback: environ is unreadable for exactly the
-# same processes, and PWD is only where the process started, not where it is now.
-_gc_unreadable_is_system() { # <comm>
-  case "$1" in systemd|'(sd-pam)'|ssh-agent|sshd-session|sftp-server) return 0;; esac
-  return 1
-}
-# smbd forks one server per client that runs as the connecting user, so a
-# Samba share served to the owner is an own-uid process with an unreadable cwd
-# and fd table - and it can hold files open anywhere under the shares it
-# exports, a shared checkout included. It is not ignored: it occupies every
-# exported path, so a worktree inside, equal to or containing one is kept, and
-# nothing else is. When the exports cannot be named it vetoes, as before.
-# Its comm is `smbd` or, once it names its client, `smbd[<client ip>`
-# (truncated); its argv `smbd: client [<ip>]`.
-_gc_argv0_of() { local a=""; { IFS= read -r -d '' a < "/proc/$1/cmdline"; } 2>/dev/null; [ -n "$a" ] && printf '%s' "$a"; }
-_gc_is_smbd() { # <pid>
-  case "$(_gc_comm_of "$1")" in smbd|smbd\[*) return 0;; esac
-  case "$(_gc_argv0_of "$1")" in smbd|smbd:*|*/smbd) return 0;; esac
-  return 1
-}
+# SAMBA'S EXPORTS. smbd forks one server per client that runs as the
+# connecting user, so a Samba share served to the owner is an own-uid process
+# whose cwd and fd table cannot be read - and it can hold files open anywhere
+# under the shares it exports. `cel gc` (rust/crates/cel-gc/src/procs.rs)
+# lets such an smbd occupy every exported path, and nothing else; when the
+# exports cannot be named it keeps everything. The readers below name them
+# (gc_bridge_samba_shares).
 _gc_testparm() { have testparm || return 1; timeout 20 testparm -s 2>/dev/null; }
 _gc_smb_conf() { printf /etc/samba/smb.conf; }
 # smb.conf with continuation lines joined and every `include` inlined where it
@@ -233,30 +182,7 @@ _gc_samba_shares() {
   done <<< "$raw"$'\n'"$us"
   _GC_SMB_SHARES="$out" _GC_SMB_STATE=ok
 }
-# THE ONE RULE both passes apply to a live own-uid pid whose cwd or files
-# cannot be read: 0 when it can be tolerated, with the paths it may still
-# occupy in _GC_OCCUPIES (none for a system process, the shares for smbd);
-# 1 when it must keep everything.
-_GC_OCCUPIES=""
-_gc_unreadable_occupies() { # <pid>
-  _GC_OCCUPIES=""
-  _gc_unreadable_is_system "$(_gc_comm_of "$1")" && return 0
-  _gc_is_smbd "$1" && _gc_samba_shares || return 1
-  _GC_OCCUPIES="$_GC_SMB_SHARES"
-}
-# 0 when <dir> is one of <paths>, inside one, or contains one.
-_gc_overlaps() { # <dir> <paths, one per line>
-  local p
-  while IFS= read -r p; do
-    [ -n "$p" ] || continue
-    [ "$p" = / ] && return 0
-    case "$p" in "$1"|"$1"/*) return 0;; esac
-    case "$1" in "$p"/*) return 0;; esac
-  done <<< "$2"
-  return 1
-}
 _gc_pid_exists() { [ -d "/proc/$1" ]; }
-_gc_comm_of() { local c=""; read -r c < "/proc/$1/comm" 2>/dev/null; printf '%s' "$c"; }
 
 # The variables `cel run` puts in every agent's environment (lib/run.sh).
 # /proc/<pid>/environ is fixed at exec, so they survive a runtime that
@@ -652,38 +578,6 @@ _gc_reap() { # <hours> <dry> <agents-json> <registry-names>; sets reaped
   return 0
 }
 
-# THE STATE OF ONE PULL REQUEST, asked of its forge directly rather than
-# inferred from a branch: a reviewer has no worktree and no branch of its
-# own, only the PR number it was started for. Anything that is not one of the
-# three states the forge actually returns is UNKNOWN, and unknown is never
-# closed - this file's whole history is bugs where "could not tell" was
-# treated as "nothing there".
-_gc_reviewer_pr_state() { # <repo> <pr> [cwd] [repodir] -> MERGED|CLOSED|OPEN|UNKNOWN
-  local out state
-  out="$(_gc_reviewer_pr_json "$1" "$2" "${3:-}" "${4:-}" state)" || { printf UNKNOWN; return 0; }
-  state="$(printf '%s' "$out" | jq -r 'if (.state | type) == "string" then .state else "UNKNOWN" end' 2>/dev/null)" \
-    || state=UNKNOWN
-  case "$state" in MERGED|CLOSED|OPEN) printf '%s' "$state";; *) printf UNKNOWN;; esac
-}
-
-_gc_reviewer_pr_json() { # <repo> <pr> <cwd> <repodir> <fields> -> PR JSON in gh's words, or fail
-  local cwd wsdir="" rd=""
-  cwd="$(pane_cwd "${3:-}")"
-  # THE REPO IS ASKED OF THE FORGE ITS WORKSPACE DECLARES, by owner/name, or
-  # not at all. Its forge is forge_repo's answer for the reviewer's workspace
-  # (its checkout's, else the row's recorded clone's): a Forgejo repo's PR
-  # is asked of Forgejo, a GitHub repo's of gh by its declared slug. A repo
-  # no workspace resolves - forge_repo refused it, or the workspace is not
-  # known - is never guessed at by name: GitHub's same-named repo (the old
-  # mirror of a repo that moved to Forgejo) numbers other PRs the same, and
-  # a merged mirror PR would close the reviewer of an open one. Unresolved
-  # is a failure, which every caller reads as UNKNOWN: kept.
-  if [ -n "$cwd" ] && [ -d "$cwd" ]; then wsdir="$(ws_of_checkout "$cwd")" || wsdir=""; fi
-  [ -n "$wsdir" ] || IFS=$'\t' read -r wsdir rd < <(_gc_reviewer_ws "$1" "${4:-}") || true
-  [ -n "$wsdir" ] || return 1
-  _gc_forge_pr_json "$wsdir" "$1" "${rd:-${4:-$wsdir/repos/$1}}" "$2" "$5"
-}
-
 # One PR of a repo a workspace declares, asked of that repo's forge by
 # forge_repo's owner/name: gh's own fields for GitHub, the Forgejo answer
 # translated into them. Fails on anything else. With `verify`, a GitHub answer
@@ -728,30 +622,6 @@ _gc_reviewer_forgejo_pr() { # <wsdir> <repo> <pr> <forge_repo descriptor>
     | {state: (.state | ascii_upcase), headRefOid: .head_sha, closedAt: (.closed_at // null), mergedAt: (.merged_at // null)}' 2>/dev/null
 }
 
-# Which workspace a reviewer's repo belongs to, and the clone to read it
-# from: the row's recorded clone first, else the first registered workspace
-# with that repo.
-_gc_reviewer_ws() { # <repo> [repodir] -> wsdir<TAB>repodir, or fail
-  local repo="$1" repodir="${2:-}" wsdir="" ws
-  if [ -n "$repodir" ] && [ -d "$repodir" ]; then wsdir="$(ws_of_checkout "$repodir")" || wsdir=""; fi
-  if [ -z "$wsdir" ]; then
-    repodir=""
-    while IFS= read -r ws; do
-      [ -n "$ws" ] || continue
-      ws="$(registry_path "$ws" 2>/dev/null)" || continue
-      if [ -n "$ws" ] && [ -d "$ws/repos/$repo" ]; then wsdir="$ws"; repodir="$ws/repos/$repo"; break; fi
-    done < <(registry_names 2>/dev/null || true)
-  fi
-  [ -n "$wsdir" ] || return 1
-  printf '%s\t%s\n' "$wsdir" "$repodir"
-}
-
-# KEPT AS UNKNOWN FOR A DAY IS A BLOCKER. The fail-safe keeps a reviewer
-# whose PR cannot be read; warning every steward tick is noise. Past 24h the
-# pane is reported to root once, keyed by a condition fp so a repeat
-# supersedes rather than stacks, and marked reported so later ticks stay quiet.
-_gc_unknown_file() { printf '%s' "${CEL_GC_UNKNOWN_STATE:-${XDG_STATE_HOME:-$HOME/.local/state}/cel/gc-reviewer-unknown.json}"; }
-
 # ONE WRITER OF A GC STATE FILE AT A TIME. `cel gc` and `cel solo land` both
 # read-modify-write the same file; each runs its whole look-then-write under
 # an exclusive flock on a sidecar `<file>.lock`, and the new contents go to a
@@ -774,39 +644,6 @@ _gc_state_write() { # <file>; new contents on stdin
   rm -f -- "$tmp"; return 1
 }
 
-# Keyed by pane AND reviewer: herdr reuses pane ids, and a reused pane is a
-# different reviewer whose clock starts fresh.
-_gc_unknown_note() { _gc_state_locked "$(_gc_unknown_file)" _gc_unknown_note_locked "$@"; }
-_gc_unknown_note_locked() { # <pane> <repo> <pr> <wsdir-or-empty>
-  local f now cur since reported ws="" key="$1 $2#$3"
-  f="$(_gc_unknown_file)"; now="$(date +%s)"
-  cur="$(jq -c . "$f" 2>/dev/null)" || cur='{}'
-  [ -n "$cur" ] || cur='{}'
-  since="$(printf '%s' "$cur" | jq -r --arg p "$key" '.[$p].since // empty')"
-  reported="$(printf '%s' "$cur" | jq -r --arg p "$key" '.[$p].reported // false')"
-  [[ "$since" =~ ^[0-9]+$ ]] || since="$now"
-  if [ "$reported" != true ] && [ $((now - since)) -ge 86400 ]; then
-    [ -n "${4:-}" ] && ws="$(ws_name "$4" 2>/dev/null)" || true
-    cmd_inbox send root "reviewer pane $1 for $2#$3 has been kept as UNKNOWN for over 24h - its PR state cannot be read; close it by hand or fix the lookup" \
-      --from gc ${ws:+--workspace "$ws"} --kind blocked --fp "gc-reviewer-unknown-$1-$2-$3" >/dev/null 2>&1 9>&- \
-      && reported=true   # a send that failed was not a report; the next tick retries
-  fi
-  printf '%s' "$cur" | jq --arg p "$key" --argjson s "$since" --argjson r "$reported" \
-    '.[$p] = {since:$s, reported:$r}' 2>/dev/null | _gc_state_write "$f"
-  return 0
-}
-
-_gc_unknown_clear() { # <pane> <repo> <pr>
-  [ -f "$(_gc_unknown_file)" ] || return 0
-  _gc_state_locked "$(_gc_unknown_file)" _gc_unknown_clear_locked "$@"
-}
-_gc_unknown_clear_locked() {
-  local f; f="$(_gc_unknown_file)"
-  [ -f "$f" ] || return 0
-  jq --arg p "$1 $2#$3" 'del(.[$p])' "$f" 2>/dev/null | _gc_state_write "$f"
-  return 0
-}
-
 # A RETIREMENT THAT KEEPS FAILING IS SAID, ONCE. A Rex reviewer whose
 # retirement answers `unknown` - no proof either way: a footer this code
 # cannot read, a forge that does not answer, a roster or registry that cannot
@@ -822,7 +659,8 @@ _gc_unknown_clear_locked() {
 # after) - ends the run, and the PR's unidentified count with it.
 # A pane id that now carries another reviewer starts afresh: its old entries
 # go. Every gc pass also drops the entries of reviewers that are on neither
-# the registry nor the roster any more (_gc_retire_prune).
+# the registry nor the roster any more (cel gc's reviewer pass,
+# rust/crates/cel-gc/src/reviewers.rs).
 _gc_retire_file() { printf '%s' "${CEL_GC_RETIRE_STATE:-${XDG_STATE_HOME:-$HOME/.local/state}/cel/gc-reviewer-retire.json}"; }
 
 _gc_retire_note() { _gc_state_locked "$(_gc_retire_file)" _gc_retire_note_locked "$@"; }
@@ -879,35 +717,6 @@ _gc_retire_note_locked() { # <wsdir-or-empty> <repo> <pr> <pane> <agent> <status
   return 0
 }
 
-# A reviewer that went some other way - its row dropped, its pane closed by
-# hand - is never retired by gc, so its entry would stay forever. Each gc pass
-# keeps only the entries of reviewers still on the registry or the roster
-# (<candidates>: the pane/agent/repo/pr of every one it saw); an unidentified
-# entry stays while its PR still has a reviewer.
-_gc_retire_prune() { # <candidates-json-array>
-  [ -f "$(_gc_retire_file)" ] || return 0
-  _gc_state_locked "$(_gc_retire_file)" _gc_retire_prune_locked "$1"
-}
-_gc_retire_prune_locked() {
-  local f cur next; f="$(_gc_retire_file)"
-  cur="$(jq -c 'if type == "object" then . else {} end' "$f" 2>/dev/null)" || return 0
-  next="$(printf '%s' "$cur" | jq -c --argjson c "$1" '
-    with_entries(select((.value | type) == "object" and (.value.pane | type) == "string") | .value as $e
-      | select(any($c[]; .repo == $e.repo and (.pr | tostring) == ($e.pr | tostring)
-          and ($e.pane == "-" or (.pane == $e.pane and (.agent // "") == ($e.agent // ""))))))')" || return 0
-  [ "$next" = "$cur" ] || printf '%s\n' "$next" | _gc_state_write "$f"
-  return 0
-}
-
-# The reviewers this sweep kept, each with why (reviewers_protected, set by
-# _gc_reviewers): `, N reviewer(s) kept (<repo>#<pr>: <reason>; ...)`.
-_gc_reviewers_protected_fragment() {
-  local n="${#reviewers_protected[@]}" out
-  [ "$n" -gt 0 ] || return 0
-  printf -v out '%s; ' "${reviewers_protected[@]}"
-  printf ', %d reviewer%s kept (%s)' "$n" "$([ "$n" -eq 1 ] || printf s)" "${out%; }"
-}
-
 # cel doctor: every Rex reviewer the last attempt kept as protected, with its
 # reason and since when - a reason that never clears is otherwise only a line
 # in gc's log. Warning lines; nothing when none.
@@ -959,206 +768,6 @@ _gc_reviewer_candidates() { # <rows> <agents-json> -> one JSON object per line
 _gc_reviewer_cwd() { # <agents-json> <pane> -> the pane's cwd, or empty
   printf '%s' "$1" | jq -r --arg p "$2" \
     '[.result.agents[]? | select(.pane_id == $p)][0].cwd // ""' 2>/dev/null | { IFS= read -r c || true; pane_cwd "${c:-}"; }
-}
-
-# A reviewer exists to review one pull request, and when that pull request
-# closes the reviewer is done. Not idle-for-a-while, not probably-finished -
-# done, by a fact about the world. The vetoes are the worktree pass's own:
-# a reviewer mid-sentence on a PR that merged a second ago keeps its pane,
-# and a PR whose state cannot be read keeps its reviewer and says so.
-#
-# A reviewer that survives is WRITTEN BACK, recorded or not: the index
-# catches up with the box, so the next `cel run reviewer` for that PR reuses
-# the pane instead of splitting another one beside it.
-#
-# THE WRITE BACK IS A MERGE, NOT A SNAPSHOT. This sweep reads the rows once
-# and then spends seconds in `gh` per reviewer; a snapshot write would erase
-# a `cel run reviewer` landing in that window, and the next call for its PR
-# would split a duplicate pane. So the sweep carries only the two facts it
-# actually established - which panes it closed or found gone, and which live
-# panes had no row - and applies them under the registry lock to whatever
-# the file says by then. A row this sweep never saw is never touched.
-_gc_reviewers() { # <dry> <agents-json>; sets reviewers_closed
-  local dry="$1" agents="$2" rows cand drop='[]' adopt='[]' attrib='[]' repo pr pane agent status cwd state repodir backend focus kind who recover=() seen=""
-  reviewers_closed=0
-  printf '%s' "$agents" | jq -e '.result.agents | type == "array"' >/dev/null 2>&1 || return 0
-  local rv_what="" rv_prev='{}' rv_next='{}' rv_file
-  rv_file="$(_gc_reviewer_stop_state)"
-  [ -f "$rv_file" ] && rv_prev="$(jq -c 'if type == "object" then . else {} end' "$rv_file" 2>/dev/null || printf '{}')"
-  # An unreadable registry refuses `cel run reviewer`; this pass is what
-  # recovers it. Every live reviewer is then unrecorded, so the ones this
-  # sweep keeps are adopted, and the write below rebuilds the index from them.
-  rows="$(reviewers_rows)" || { rows='[]'; recover=(--recover); }
-  while IFS= read -r cand; do
-    [ -n "$cand" ] || continue
-    seen="$seen$cand"$'\n'
-    IFS=$'\t' read -r repo pr pane agent status cwd < <(printf '%s' "$cand" \
-      | jq -r '[.repo, .pr, .pane, .agent, .status, .cwd] | @tsv')
-    backend="$(printf '%s' "$cand" | jq -r '.backend // "herdr"')"
-    repodir="$(printf '%s' "$cand" | jq -r '.repodir // ""')"
-    # An extra reviewer (`cel run reviewer --focus`) or QA agent (`--qa`) is
-    # closed by the same facts as the plain one; only its verdict and its
-    # checkout are its own - and a QA agent's preview, which goes with it.
-    focus="$(printf '%s' "$cand" | jq -r '.focus // ""')"
-    kind="$(printf '%s' "$cand" | jq -r '.kind // "review"')"
-    who="reviewer"
-    if [ "$kind" = qa ]; then who="$focus QA agent"; elif [ -n "$focus" ]; then who="$focus reviewer"; fi
-    if [ "$backend" = rex ] || [[ "$pane" == rex/* ]]; then
-      local retirement retirement_rc=0 retirement_status retirement_reason retirement_detail
-      retirement="$(rex_reviewer_retire "$repo" "$pr" "$pane" "$agent" "$dry" "$repodir")" || retirement_rc=$?
-      retirement_status="$(printf '%s' "$retirement" | jq -er '.status | select(type == "string")' 2>/dev/null)" || retirement_status=unknown
-      if [ "$retirement_rc" = 0 ] && [ "$dry" = 1 ] && [ "$retirement_status" = retired ]; then
-        c_ok "would reconcile completed native retirement for $repo#$pr (pane $pane; no runtime close)"
-        continue
-      fi
-      if [ "$retirement_rc" = 0 ] && [ "$dry" = 1 ] && [ "$retirement_status" = eligible ]; then
-        c_ok "would retire completed native reviewer for $repo#$pr (pane $pane; evidence and checkout kept)"
-      elif [ "$retirement_rc" = 0 ] && [ "$dry" = 0 ] && [ "$retirement_status" = retired ]; then
-        drop="$(printf '%s' "$drop" | jq -c --arg p "$pane" '. + [$p]')"
-        reviewers_closed=$((reviewers_closed + 1))
-        # The runtime is retired. A QA agent's preview has nobody driving it
-        # and its checkout is not its evidence (that was copied with its
-        # verdict): both go the way the Herdr paths take them
-        # (reviewer_checkout_release), the checkout still subject to the
-        # retained-native-evidence and occupant vetoes.
-        if [ "$kind" = qa ]; then
-          reviewer_checkout_release "$repo" "$pr" "$pane"
-          c_ok "retired native $who for $repo#$pr (pane $pane; native evidence kept, preview stopped, checkout released)"
-        else
-          c_ok "retired native $who for $repo#$pr (pane $pane; native evidence and checkout kept)"
-        fi
-        _gc_retire_note "" "$repo" "$pr" "$pane" "$agent" retired ""
-      elif [ "$status" = gone ] && _gc_rex_row_runtime_gone "$agent" "$pane" "$retirement"; then
-        # Gone by other means, with no retirement of ours in flight: the row
-        # is bookkeeping, and keeping it would refuse every relaunch for the
-        # PR. Only the row goes - receipt, checkout and native log stay.
-        if [ "$dry" -eq 1 ]; then
-          c_ok "would drop the stale row for $repo#$pr (Rex pane $pane gone, runtime exited; evidence kept)"
-        else
-          drop="$(printf '%s' "$drop" | jq -c --arg p "$pane" '. + [$p]')"
-          c_ok "dropped the stale row for $repo#$pr (Rex pane $pane gone, runtime exited; evidence kept)"
-          _gc_retire_note "" "$repo" "$pr" "$pane" "$agent" gone ""
-        fi
-      else
-        _gc_reviewers_adopt
-        retirement_reason="$(printf '%s' "$retirement" | jq -r '.reason // "native retirement proof unavailable"' 2>/dev/null)" || retirement_reason='native retirement proof unavailable'
-        if [ "$retirement_status" = protected ]; then
-          # Never silent: a reason that does not clear keeps a reviewer for
-          # good, so the log, the summary and cel doctor all name it.
-          c_warn "kept the native $who for $repo#$pr: $retirement_reason - gc retires it once that clears"
-          reviewers_protected+=("$repo#$pr: $retirement_reason")
-        else
-          retirement_detail="$(printf '%s' "$retirement" | jq -r '.detail // ""' 2>/dev/null)" || retirement_detail=''
-          c_warn "native reviewer retirement incomplete for $repo#$pr: $retirement_reason${retirement_detail:+ ($retirement_detail)}"
-        fi
-        if [ "$dry" -eq 0 ]; then
-          local retire_ws; retire_ws="$(printf '%s' "$cand" | jq -r '.workspace // ""')"
-          [ -n "$retire_ws" ] || retire_ws="$(_gc_reviewer_ws "$repo" "$repodir" | cut -f1)"
-          if [ "$retirement_status" = protected ]; then
-            _gc_retire_note "$retire_ws" "$repo" "$pr" "$pane" "$agent" protected "$retirement_reason"
-          else
-            _gc_retire_note "$retire_ws" "$repo" "$pr" "$pane" "$agent" unknown "$retirement_reason"
-          fi
-        fi
-      fi
-      continue
-    fi
-    if [ "$status" = gone ]; then
-      # A recorded pane that is no longer on the roster has gone by other
-      # means. Dropping the row is bookkeeping, not a closure - but its
-      # checkout is now owned by nobody, so it goes too.
-      [ "$dry" -eq 1 ] || { reviewer_checkout_release "$repo" "$pr" "$pane"
-        drop="$(printf '%s' "$drop" | jq -c --arg p "$pane" '. + [$p]')"; }
-      continue
-    fi
-    state="$(_gc_reviewer_pr_state "$repo" "$pr" "$cwd" "$repodir")"
-    if [ "$state" = UNKNOWN ]; then
-      [ "$dry" -eq 1 ] || _gc_unknown_note "$pane" "$repo" "$pr" \
-        "$(_gc_reviewer_ws "$repo" "$repodir" | cut -f1)"
-    else
-      [ "$dry" -eq 1 ] || _gc_unknown_clear "$pane" "$repo" "$pr"
-    fi
-    case "$state" in
-      OPEN)
-        # FINISHED IS A FACT TOO: idle, an approved verdict recorded for
-        # the head GitHub shows now, and quiet for the window. A reviewer's
-        # checkout is kept - `cel run reviewer --repo --pr` brings it back; a
-        # QA agent's preview is stopped and its checkout removed, since a
-        # re-test is a new head and a new preview anyway.
-        if _gc_reviewer_finished "$repo" "$pr" "$cwd" "$repodir" "$pane" "$status" "$focus" "$kind"; then
-          if [ "$dry" -eq 1 ]; then
-            c_ok "would close the finished $who for $repo#$pr (verdict recorded, pane $pane)"
-          elif lock_spawn "${lock_fd:-}" herdr pane close "$pane" >/dev/null 2>&1; then
-            local mbr; mbr="$(mem_tree_rss_mb "$cwd" 2>/dev/null || printf 0)"; [[ "$mbr" =~ ^[0-9]+$ ]] || mbr=0
-            if [ "$kind" = qa ]; then
-              reviewer_checkout_release "$repo" "$pr" "$pane"
-              c_ok "closed the $who for $repo#$pr (verdict recorded for the current head, pane $pane, freed ~${mbr}M; preview stopped, checkout removed)"
-            else
-              c_ok "closed the $who for $repo#$pr (verdict recorded for the current head, pane $pane, freed ~${mbr}M; checkout kept)"
-            fi
-            drop="$(printf '%s' "$drop" | jq -c --arg p "$pane" '. + [$p]')"
-            reviewers_closed=$((reviewers_closed + 1))
-            rv_what="$rv_what${rv_what:+, }$repo#$pr $who ~${mbr}M"
-            continue
-          else
-            c_warn "could not close pane $pane for $repo#$pr - kept"
-          fi
-        fi
-        _gc_reviewers_adopt; continue ;;
-      UNKNOWN)
-        _gc_reviewers_adopt
-        c_warn "UNKNOWN: cannot read the state of $repo#$pr - its reviewer is kept"; continue ;;
-    esac
-    case "$status" in
-      idle|done|none) ;;
-      *) _gc_reviewers_adopt
-         c_warn "reviewer for $repo#$pr is $status on a $state PR - kept until it is idle"; continue ;;
-    esac
-    if [ "$dry" -eq 1 ]; then
-      c_ok "would close the reviewer for $repo#$pr (PR $state, pane $pane)"
-      continue
-    fi
-    if ! lock_spawn "${lock_fd:-}" herdr pane close "$pane" >/dev/null 2>&1; then
-      _gc_reviewers_adopt
-      c_warn "could not close pane $pane for $repo#$pr - kept"
-      continue
-    fi
-    drop="$(printf '%s' "$drop" | jq -c --arg p "$pane" '. + [$p]')"
-    # The pane is gone; its checkout goes with it - a reviewer checkout that
-    # outlives its reviewer is litter. Released before the row is dropped,
-    # because the row is where the path is written down.
-    reviewer_checkout_release "$repo" "$pr" "$pane"
-    c_ok "closed the $who for $repo#$pr (PR $state, pane $pane)"
-    reviewers_closed=$((reviewers_closed + 1))
-  done < <(_gc_reviewer_candidates "$rows" "$agents")
-  # A dry run establishes nothing to write: it closes no pane, drops no
-  # stale row and adopts nothing.
-  [ "$dry" -eq 1 ] && return 0
-  # Every reviewer on the registry or the roster was seen above; a retire
-  # count for any other has nobody left to retire. An unreadable registry,
-  # an empty roster (a momentary one would reset every 24h clock), or rows
-  # that produced no candidate at all prove nothing about who is gone.
-  if [ "${#recover[@]}" -eq 0 ] && printf '%s' "$agents" | jq -e '.result.agents | length > 0' >/dev/null 2>&1 \
-    && { [ -n "$seen" ] || [ "$(printf '%s' "$rows" | jq 'length' 2>/dev/null)" = 0 ]; }; then
-    _gc_retire_prune "$(printf '%s' "$seen" | jq -sc 'map({repo, pr, pane, agent})')"
-  fi
-  mkdir -p "$(dirname "$rv_file")" 2>/dev/null && printf '%s\n' "$rv_next" > "$rv_file" 2>/dev/null || true
-  # The steward's pressure warning names what this sweep stopped; an empty
-  # file says nothing was. Best effort: stderr is redirected before the file
-  # is opened, so a write that cannot open it stays quiet.
-  local idle_last; idle_last="$(_gc_idle_stop_last)"
-  mkdir -p "$(dirname "$idle_last")" 2>/dev/null || true
-  if [ -n "$rv_what" ]; then printf '%s\n' "$rv_what" 2>/dev/null > "$idle_last" || true
-  else : 2>/dev/null > "$idle_last" || true; fi
-  [ "${#recover[@]}" -gt 0 ] || printf '%s' "$drop$adopt$attrib" | grep -q '[^][]' || return 0
-  reviewers_update "${recover[@]}" --argjson drop "$drop" --argjson adopt "$adopt" --argjson attrib "$attrib" \
-    'map(select((.pane as $p | $drop | index($p)) == null))
-     | map(. as $row | ([$attrib[] | select(.pane == $row.pane)][0]) as $a
-           | if $a != null and (($row.workspace // "") == "") then .workspace = $a.workspace else . end)
-     | . as $cur
-     | $cur + [$adopt[] | select((.pane as $p | $cur | map(.pane) | index($p)) == null)]' \
-    || c_warn "could not update the reviewer registry - stale rows remain"
-  return 0
 }
 
 # A recorded Rex reviewer whose pane left the roster is gone only when all of
@@ -1287,271 +896,16 @@ cmd_reviewer_retire() { # repo#pr [--focus F | --qa F] [--workspace W] [--dry-ru
   return "$rc"
 }
 
-# THE FINISHED REVIEWER. A reviewer whose approved verdict is recorded (the
-# solo verdict file) for the PR's CURRENT head has nothing left to do until the
-# author pushes again - and a push is a new head, which its recorded verdict
-# no longer covers. N minutes quiet (gc.reviewer_stop_minutes, default 30;
-# ~5 under memory pressure) and its pane goes.
-_gc_reviewer_stop_state() { printf '%s' "${CEL_GC_REVIEWER_STOP_STATE:-${XDG_STATE_HOME:-$HOME/.local/state}/cel/gc-reviewer-stop.json}"; }
-
-gc_reviewer_stop_minutes() {
-  local n="${CEL_GC_REVIEWER_STOP_MIN:-}"
-  [[ "$n" =~ ^[0-9]+$ ]] || n="$(cel_config_get gc reviewer_stop_minutes 2>/dev/null || true)"
-  [[ "$n" =~ ^[0-9]+$ ]] || n=30
-  if boxguard_pressure; then
-    local p="${CEL_GC_REVIEWER_STOP_PRESSURE_MIN:-5}"
-    [ "$p" -lt "$n" ] && n="$p"
-  fi
-  printf '%s' "$n"
-}
-
-# Reads/writes rv_prev/rv_next from _gc_reviewers. The clock is keyed by pane
-# AND head, so a push restarts it.
-_gc_reviewer_finished() { # <repo> <pr> <cwd> <repodir> <pane> <status> [focus] [kind]
-  local repo="$1" pr="$2" cwd="$3" repodir="$4" pane="$5" now since key out head mins
-  case "$6" in idle|done) ;; *) return 1 ;; esac
-  out="$(_gc_reviewer_pr_json "$repo" "$pr" "$cwd" "$repodir" headRefOid)" || return 1
-  head="$(printf '%s' "$out" | jq -r '.headRefOid // empty' 2>/dev/null)"
-  [ -n "$head" ] || return 1
-  _gc_verdict_recorded "$repo" "$pr" "$head" "${7:-}" "${8:-}" || return 1
-  now="${CEL_GC_NOW:-$(date +%s)}"; key="$pane@$head"
-  since="$(printf '%s' "$rv_prev" | jq -r --arg k "$key" '.[$k] // empty')"
-  [[ "$since" =~ ^[0-9]+$ ]] && [ "$since" -le "$now" ] || since="$now"
-  mins="$(gc_reviewer_stop_minutes)"
-  if [ $(( now - since )) -lt $(( mins * 60 )) ]; then
-    rv_next="$(printf '%s' "$rv_next" | jq -c --arg k "$key" --argjson n "$since" '.[$k] = $n')"
-    return 1
-  fi
-  return 0
-}
-
-# An APPROVED verdict for exactly this head, in any workspace, as `cel solo
-# review` records it (solo_review_get, lib/solo.sh) - a finished reviewer
-# must not wait for the merge to be closed. An extra agent's is its own
-# slot's (`<repo>#<n>/review-<focus>`, `<repo>#<n>/qa-<focus>`). A CHANGES
-# verdict is a reviewer waiting on a re-push, and a QA agent's BLOCKED one is
-# waiting for what stopped it: closing either would leave the next "pushed -
-# re-test" with nobody to read it.
-_gc_verdict_recorded() { # <repo> <pr> <head> [focus] [kind]
-  local ws wsdir slot=""
-  [ -z "${4:-}" ] || slot="$(review_slot "$4" "${5:-review}")"
-  while IFS= read -r ws; do
-    [ -n "$ws" ] || continue
-    wsdir="$(registry_path "$ws" 2>/dev/null)" || continue
-    solo_review_get "$wsdir" "$1" "$2" "$slot" | jq -e --arg h "$3" \
-      'type == "object" and .verdict == "approved" and .head == $h' >/dev/null 2>&1 && return 0
-  done < <(registry_names 2>/dev/null || true)
-  return 1
-}
-
-# A reviewer that is staying and has no row gets one, with the facts the
-# roster gave us and the workspace its live process proves, if any - a row
-# without one belongs to no workspace while another also has the repo
-# (lib/run.sh _reviewers_here). A recorded one is left exactly as it is: its
-# started-at is when it started, not when a sweep noticed it - except that a
-# row with no workspace gets the one its process proved.
-_gc_reviewers_adopt() { # reads repo/pr/pane/agent/cand from its caller
-  [ "$dry" -eq 0 ] || return 0
-  if printf '%s' "$cand" | jq -e '.recorded' >/dev/null 2>&1; then
-    printf '%s' "$cand" | jq -e '.attributed == true' >/dev/null 2>&1 || return 0
-    attrib="$(printf '%s' "$attrib" | jq -c --argjson c "$cand" '. + [{pane:$c.pane, workspace:$c.workspace}]')"
-    return 0
-  fi
-  local ws; ws="$(printf '%s' "$cand" | jq -r '.workspace // ""')"
-  local checkout base suffix
-  checkout="$(printf '%s' "$cand" | jq -r '.cwd // ""')"
-  checkout="$(pane_cwd "$checkout")"
-  base="$(reviewer_checkout_path "$repo" "$pr" "${focus:-}" "${kind:-review}")"
-  case "$checkout" in
-    "$base") ;;
-    "$base".round.*)
-      suffix="${checkout#"$base.round."}"; suffix="${suffix%%/*}"
-      checkout="$base.round.$suffix" ;;
-    *) checkout="" ;;
-  esac
-  adopt="$(printf '%s' "$adopt" | jq -c --arg r "$repo" --arg p "$pr" --arg pane "$pane" --arg f "${focus:-}" --arg k "${kind:-review}" \
-    --arg a "$agent" --arg b "${backend:-herdr}" --arg co "$checkout" --arg rd "${repodir:-}" --arg ws "$ws" --argjson t "$(date +%s)" \
-    '. + [{repo:$r, pr:$p, pane:$pane, agent:$a, backend:$b, started_at:$t}
-      + (if $f != "" then {focus:$f} else {} end)
-      + (if $k != "review" then {kind:$k} else {} end)
-      + (if $ws != "" then {workspace:$ws} else {} end)
-      + (if $co != "" then {checkout:$co} else {} end)
-      + (if $rd != "" then {repodir:$rd} else {} end)]')"
-  return 0
-}
-
-# THE EMPTY PANES. An agent that already QUIT leaves its shell
-# behind. Agentless panes also host proxies, scripts, editors and the owner's
-# own shells - so "no agent" alone is never enough. A pane is empty only when herdr reports no
-# agent, its foreground is a bare interactive shell with no child, it sits in
-# a checkout under ~/.herdr/worktrees (or a directory
-# that no longer exists), that checkout holds nothing uncommitted or unpushed
-# beyond .pi/ and .agent/ scratch, and no layout declared it. Closing a pane
-# never removes its worktree; that stays the worktree pass's own decision.
-_gc_idle_kept() { # <reason>; reads why/idle_kept/dry/pane from its caller
-  why[$1]=$(( ${why[$1]:-0} + 1 )); idle_kept=$((idle_kept + 1))
-  [ "$dry" -eq 1 ] && printf '  kept pane %s (%s): %s\n' "$pane" "$cwd" "$1"
-  return 0
-}
-
-_gc_worktree_clean() { # <dir> -> 0 when nothing but .pi/.agent scratch is unsaved
-  local st up
-  st="$(git -C "$1" status --porcelain --untracked-files=all 2>/dev/null)" || return 1
-  st="$(printf '%s\n' "$st" | grep -Ev '^.. "?\.(pi|agent)/' | grep . || true)"
-  up="$(git -C "$1" rev-list HEAD --not --remotes 2>/dev/null)" || return 1
-  [ -z "$st" ] && [ -z "$up" ]
-}
-
-_gc_shell_children() { # <shell-pid> -> one command name per child process
-  [[ "$1" =~ ^[0-9]+$ ]] && [ -d "/proc/$1" ] || return 1
-  ps -o comm= --ppid "$1" 2>/dev/null || true
-}
-
-_gc_idle_panes() { # <dry> <pane-list-json>; sets idle_closed
-  local dry="$1" panes="$2" row pane cwd label info name inwt n
-  local -A why=()
-  idle_closed=0
-  local idle_kept=0
-  while IFS= read -r row; do
-    [ -n "$row" ] || continue
-    IFS=$'\x1f' read -r pane cwd label \
-      <<< "$(printf '%s' "$row" | jq -r '[.pane_id, (.cwd // ""), (.label // "")] | join("\u001f")')" || true
-    [ -n "$pane" ] || continue
-    case "$pane" in rex/*) _gc_idle_kept unknown; continue;; esac
-    cwd="$(pane_cwd "$cwd")"
-    # A layout names the panes it owns (services, dash, pr-watch, notes);
-    # herdr carries that name as the label. A named pane was meant to stay.
-    if [ -n "$label" ]; then _gc_idle_kept declared; continue; fi
-    case "$cwd" in "$HOME"/.herdr/worktrees/*) inwt=1 ;; *) inwt=0 ;; esac
-    info="$(lock_spawn "${lock_fd:-}" herdr pane process-info --pane "$pane" 2>/dev/null)" \
-      && name="$(printf '%s' "$info" | jq -er '.result.process_info
-        | if (.foreground_processes | length) == 1
-             and .foreground_processes[0].pid == .shell_pid
-             and (.foreground_processes[0].name | IN("zsh", "bash", "sh", "fish"))
-          then "" else ([.foreground_processes[]?.name] | first // "unknown") end')" \
-      || { _gc_idle_kept unknown; continue; }
-    # The foreground group misses a background or stopped job ('sleep 100 &',
-    # a suspended editor): the shell is in front, but it is not idle.
-    if [ -z "$name" ]; then
-      name="$(_gc_shell_children "$(printf '%s' "$info" | jq -r '.result.process_info.shell_pid')")" \
-        || { _gc_idle_kept unknown; continue; }
-      name="${name%%$'\n'*}"
-    fi
-    if [ -n "$name" ]; then
-      if [ "$inwt" -eq 1 ]; then _gc_idle_kept "running $name"; else _gc_idle_kept service; fi
-      continue
-    fi
-    [ "$inwt" -eq 1 ] || { _gc_idle_kept "owner shell"; continue; }
-    if [ -d "$cwd" ] && ! _gc_worktree_clean "$cwd"; then _gc_idle_kept dirty; continue; fi
-    if [ "$dry" -eq 1 ]; then
-      printf '  would close empty pane %s (%s)\n' "$pane" "$cwd"
-      idle_closed=$((idle_closed + 1)); continue
-    fi
-    if lock_spawn "${lock_fd:-}" herdr pane close "$pane" >/dev/null 2>&1; then
-      c_ok "closed empty pane $pane ($cwd)"
-      idle_closed=$((idle_closed + 1))
-    else
-      c_warn "could not close pane $pane - kept"; _gc_idle_kept refused
-    fi
-  done < <(printf '%s' "$panes" | jq -c '.result.panes[]? | select((.agent // "") == "")')
-  local parts="" r
-  for r in "${!why[@]}"; do parts="${parts:+$parts, }${why[$r]} $r"; done
-  printf 'gc: %s %d empty panes, kept %d%s\n' "$([ "$dry" -eq 1 ] && printf 'would close' || printf closed)" \
-    "$idle_closed" "$idle_kept" "${parts:+: $parts}"
-  return 0
-}
-
-# The last sweep's stops, one line - the finished reviewers it closed - read
-# by the steward's pressure warning so it can name what was done rather than
-# promise it.
+# The last sweep's stops, one line - the finished reviewers it closed, as
+# cel gc's reviewer pass writes it (rust/crates/cel-gc/src/reviewers.rs) -
+# read by the steward's pressure warning so it can name what was done rather
+# than promise it.
 _gc_idle_stop_last() { printf '%s' "${CEL_GC_IDLE_STOP_LAST:-${XDG_STATE_HOME:-$HOME/.local/state}/cel/gc-idle-stop-last.txt}"; }
 
-# REVIEWER CHECKOUTS, LONG AFTER THEIR REVIEW. A finished reviewer's checkout
-# is kept on purpose (`cel run reviewer` for its PR brings it back) and a live
-# reviewer's is never touched, so the checkouts under <reviews> (lib/run.sh
-# reviewer_checkout_path) only ever grew - by the hundred. One goes when every
-# one of these is a fact:
-#   - gc can name it: a directory directly under <reviews>, not a symlink, a
-#     git checkout (linked worktree or private clone) of a repo a registered
-#     workspace declares, named <repo>-pr-<n>[-<kind>-<focus>][.round.<x>];
-#   - no reviewer of that PR is recorded (reviewers.json), and no pane, and no
-#     process of this user - its cwd or an open file - is in it (only this
-#     user's processes are visible in /proc; one whose cwd or files cannot be
-#     read keeps every checkout, bar a zombie, a system process
-#     _gc_unreadable_is_system names, and smbd, which keeps only a checkout
-#     inside, equal to or containing a share it exports: _gc_unreadable_occupies);
-#   - its PR is merged or closed, asked of the repo's own forge as the
-#     reviewer pass asks (GitHub by its declared owner/name, Forgejo through
-#     forge_pr_view), the answer naming exactly that PR, and closed - an
-#     ISO-8601 instant from 2000 on (_gc_rc_epoch) - more than
-#     CEL_REVIEW_CHECKOUT_KEEP_DAYS days ago (default 3); unreadable is kept;
-#   - nothing in it is its own: no untracked or modified file (ignored build
-#     output is not), no commit only it has, and a private clone proves it is
-#     the PR's - one that cannot is kept and named;
-#   - no retained Rex retirement packet cites it (#284's evidence rule,
-#     rex_reviewer_checkout_preserved).
-# The pass reads all this once to choose; then, under the agent launch lock
-# a reviewer's start holds, _gc_rc_final asks every question again right
-# before the remove. A linked worktree goes by a plain `git worktree remove`,
-# which itself refuses one that changed since; a private clone by rm. The
-# verdicts and evidence in the workspace (.cel/reviews, .cel/solo-reviews.json)
-# are never touched.
-# ONE PASS IS BOUNDED: at most CEL_GC_REVIEW_CHECKOUT_CAP (default 30)
-# checkouts are asked of the forge per pass, oldest first. What the forge said
-# is remembered (gc-review-checkouts.json) only to skip asking again - an open
-# PR for an hour, a recent close until its window ends; a removal always rests
-# on a fresh answer.
-_gc_rc_state() { printf '%s' "${CEL_GC_REVIEW_CHECKOUT_STATE:-${XDG_STATE_HOME:-$HOME/.local/state}/cel/gc-review-checkouts.json}"; }
-
-# Every path under <prefix> that a process of this user has as its cwd or holds
-# open, one find over /proc. A pid that has gone is nothing; a zombie has no
-# files; any other process whose cwd or files cannot be read fails the read,
-# unless _gc_unreadable_occupies tolerates it - unknown is never "unused". The
-# paths a tolerated one may occupy (smbd's shares) that overlap <prefix> come
-# out as "smbd:<pid><TAB><share>" lines: one may be above <prefix>.
-_gc_open_paths() { # <prefix> -> "<proc link><TAB><target>" lines, or fail
-  local pids pid err out line pat="$1" rc args=() s occ=""
-  # Called right before a removal too: the shares are read afresh.
-  local -A seen=()
-  local _GC_SMB_STATE="" _GC_SMB_SHARES=""
-  if pids="$(pgrep -u "$(id -u)" 2>/dev/null)"; then :; else
-    rc=$?; [ "$rc" -eq 1 ] && return 0
-    return 1
-  fi
-  for pid in $pids; do args+=("/proc/$pid/cwd" "/proc/$pid/fd"); done
-  # -lname takes a glob: the prefix is matched literally.
-  pat="${pat//\\/\\\\}"; pat="${pat//\*/\\*}"; pat="${pat//\?/\\?}"; pat="${pat//\[/\\[}"
-  err="$(mktemp)" || return 1
-  out="$(LC_ALL=C find "${args[@]}" -maxdepth 1 \( -lname "$pat" -o -lname "$pat/*" -o -lname "$pat (deleted)" \) \
-    -printf '%p\t%l\n' 2>"$err")"
-  while IFS= read -r line; do
-    [[ "$line" =~ /proc/([0-9]+)/ ]] || { rm -f -- "$err"; return 1; }
-    pid="${BASH_REMATCH[1]}"
-    case "$line" in *'No such file or directory'*) continue ;; esac
-    [ -z "${seen[$pid]:-}" ] || continue
-    seen[$pid]=1
-    _gc_pid_exists "$pid" && _gc_alive "$pid" || continue
-    _gc_unreadable_occupies "$pid" || { rm -f -- "$err"; return 1; }
-    while IFS= read -r s; do
-      [ -n "$s" ] && _gc_overlaps "$1" "$s" && occ="${occ}smbd:$pid"$'\t'"$s"$'\n'
-    done <<< "$_GC_OCCUPIES"
-  done < "$err"
-  rm -f -- "$err"
-  [ -z "$out" ] || printf '%s\n' "$out"
-  [ -z "$occ" ] || printf '%s' "$occ"
-}
-
-_gc_rc_in() { # <dir> <paths, one per line> -> 0 when one is <dir> or below it
-  local p
-  while IFS= read -r p; do
-    p="${p% (deleted)}"
-    case "$p" in "$1"|"$1"/*) return 0 ;; esac
-  done <<< "$2"
-  return 1
-}
-
 # Every repo every registered workspace declares, by the real path of its
-# clone (repos/<r> may be a symlink to a clone elsewhere).
+# clone (repos/<r> may be a symlink to a clone elsewhere). `cel gc` reads them
+# once a sweep (gc_bridge_init's _GC_CLONES) for its repo and review-checkout
+# passes; _gc_clone_wsdir here.
 _gc_rc_clones() { # -> "<real clone path><TAB><wsdir><TAB><repo>" lines
   local ws wsdir r real
   while IFS= read -r ws; do
@@ -1563,292 +917,6 @@ _gc_rc_clones() { # -> "<real clone path><TAB><wsdir><TAB><repo>" lines
       printf '%s\t%s\t%s\n' "$real" "$wsdir" "$r"
     done < <(ws_repo_names "$wsdir" 2>/dev/null)
   done < <(registry_names 2>/dev/null)
-}
-
-# Whose checkout this is: the one declared repo whose clone it is a worktree
-# of (a private clone: whose name it carries), and the PR its name gives.
-# Anything else - not a checkout's top level, no repo or two of them, a name
-# that is not <repo>-pr-<n>... - fails, and is kept.
-_gc_rc_identify() { # <checkout> <clones> -> wsdir<US>repo<US>pr<US>common-git-dir ("" for a private clone)
-  local d="$1" b="${1##*/}" gitdir common real="" cl ws r rest n=0 hit=""
-  gitdir="$(git -C "$d" rev-parse --absolute-git-dir 2>/dev/null)" \
-    && common="$(git -C "$d" rev-parse --path-format=absolute --git-common-dir 2>/dev/null)" \
-    && [ "$(git -C "$d" rev-parse --show-toplevel 2>/dev/null)" = "$d" ] || return 1
-  if [ "$gitdir" = "$common" ]; then
-    [ "$gitdir" = "$d/.git" ] || return 1
-  else
-    real="$(readlink -f -- "$(dirname "$common")" 2>/dev/null)" || return 1
-  fi
-  while IFS=$'\t' read -r cl ws r; do
-    [ -n "$r" ] || continue
-    case "$b" in "$r"-pr-*) ;; *) continue ;; esac
-    [ -z "$real" ] || [ "$cl" = "$real" ] || continue
-    rest="${b#"$r"-pr-}"
-    [[ "$rest" =~ ^([1-9][0-9]*)($|-(review|qa)-.|\.round\.) ]] || continue
-    n=$((n + 1)); hit="$ws"$'\x1f'"$r"$'\x1f'"${BASH_REMATCH[1]}"
-  done <<< "$2"
-  [ "$n" -eq 1 ] || return 1
-  printf '%s\x1f%s\n' "$hit" "$([ -z "$real" ] || printf '%s' "$common")"
-}
-
-# What only this checkout holds: an untracked or modified file (ignored build
-# output is not its own), or a retained Rex retirement packet citing it.
-# Prints "<reason><US><what it holds>" and succeeds when either vetoes; an
-# unreadable status is a veto too. GIT_OPTIONAL_LOCKS=0: reading the status
-# must not write the index.
-_gc_rc_holds() { # <checkout>
-  local st n first
-  st="$(GIT_OPTIONAL_LOCKS=0 git -C "$1" status --porcelain --untracked-files=all 2>/dev/null)" \
-    || { printf 'unknown\x1f\n'; return 0; }
-  if [ -n "$st" ]; then
-    n="$(printf '%s\n' "$st" | grep -c .)"
-    first="$(printf '%s\n' "$st" | head -3 | cut -c4- | paste -sd, - | sed 's/,/, /g')"
-    printf 'unique\x1f%s (%s untracked or modified: %s%s)\n' "$1" "$n" "$first" "$([ "$n" -le 3 ] || printf ', ...')"
-    return 0
-  fi
-  if rex_reviewer_checkout_preserved "$1"; then printf 'evidence\x1f\n'; return 0; fi
-  return 1
-}
-
-# A commit only this checkout has. A reviewer runs read-only git, so this is
-# the belt to that brace: HEAD that no branch, tag or remote reaches and that
-# is not the PR's head, made here (its reflog says commit/merge/...); and in a
-# private clone, any branch commit no remote has. 0 has, 1 not, 2 unknown.
-_gc_rc_own_commits() { # <checkout> <pr head> <common git dir, "" for a private clone>
-  local head out gitdir
-  head="$(git -C "$1" rev-parse --verify -q HEAD 2>/dev/null)" || return 2
-  if [ -z "$3" ]; then
-    out="$(git -C "$1" rev-list -n1 --branches --tags --not --remotes 2>/dev/null)" || return 2
-    [ -z "$out" ] || return 0
-  fi
-  [ "$head" != "$2" ] || return 1
-  out="$(git -C "$1" rev-list -n1 HEAD --not --branches --tags --remotes 2>/dev/null)" || return 2
-  [ -n "$out" ] || return 1
-  gitdir="$(git -C "$1" rev-parse --absolute-git-dir 2>/dev/null)" || return 2
-  [ -f "$gitdir/logs/HEAD" ] || return 1
-  grep -qE $'\t''(commit|merge|cherry-pick|rebase|revert|am)' "$gitdir/logs/HEAD"
-}
-
-# A PRIVATE CLONE IS NAMED BY ITS DIRECTORY ALONE, so before it goes it must
-# also prove it is that PR's: its HEAD is the PR's head or an ancestor of it,
-# or its origin is the repo's (the url the workspace declares, or its clone's
-# origin).
-_gc_rc_clone_is_pr() { # <checkout> <wsdir> <repo> <pr head>
-  local u want
-  if [ -n "$4" ] && git -C "$1" merge-base --is-ancestor HEAD "$4" 2>/dev/null; then return 0; fi
-  u="$(git -C "$1" remote get-url origin 2>/dev/null)" && [ -n "$u" ] || return 1
-  want="$(ws_repo_get "$2" "$3" url 2>/dev/null)" || want=""
-  [ -n "$want" ] && [ "$u" = "$want" ] && return 0
-  want="$(git -C "$2/repos/$3" remote get-url origin 2>/dev/null)" || want=""
-  [ -n "$want" ] && [ "$u" = "$want" ]
-}
-
-# WHEN THE PR CLOSED, as an instant the forge stated: an ISO-8601 date-time
-# (Z or a numeric offset) from 2000 on. `date -d` reads "now", "@0" and
-# "1 year ago" too, and Forgejo's zero time (0001-01-01) parses as ancient -
-# each would read as closed long ago. Anything else fails: kept.
-_gc_rc_epoch() { # <timestamp> -> seconds since the epoch, or fail
-  local e
-  [[ "$1" =~ ^([0-9]{4})-[0-9]{2}-[0-9]{2}T[0-9:]{8}(\.[0-9]+)?(Z|[+-][0-9:]{5})$ ]] || return 1
-  [ "$((10#${BASH_REMATCH[1]}))" -ge 2000 ] || return 1
-  e="$(date -d "$1" +%s 2>/dev/null)" && [[ "$e" =~ ^[0-9]+$ ]] || return 1
-  printf '%s' "$e"
-}
-
-# THE LAST WORD, run right before the removal and adjacent to it - nothing
-# else runs between these checks and the remove. Every veto of the pass is
-# taken again here: the directory is still itself (no symlink, the same
-# checkout of the same repo and PR), no reviewer of the PR is recorded, no
-# pane stands in it (a fresh roster), no process has its cwd or an open file
-# in it (a fresh /proc walk - of this user's processes only: another uid's
-# are not visible, and are not ours to wait on), it holds nothing of its own,
-# no commit only it has, and a private clone proves it is the PR's. A dry run
-# stops before the remove. Prints "<reason><US><detail>" and fails on a keep.
-# The caller holds the agent launch lock around it (_gc_review_checkouts).
-_gc_rc_final() { # <checkout> <identity> <clones> <pr head> <dry>
-  local d="$1" ident="$2" wsdir repo pr common rows out oc=0
-  IFS=$'\x1f' read -r wsdir repo pr common <<< "$ident"
-  [ -d "$d" ] && [ ! -L "$d" ] && [ "$(readlink -f -- "$d" 2>/dev/null)" = "$d" ] \
-    || { printf 'unresolved\x1f\n'; return 1; }
-  [ "$(_gc_rc_identify "$d" "$3")" = "$ident" ] || { printf 'unresolved\x1f\n'; return 1; }
-  rows="$(reviewers_rows 2>/dev/null)" || { printf 'unknown\x1f\n'; return 1; }
-  if printf '%s' "$rows" | jq -e --arg r "$repo" --arg p "$pr" 'any(.[]; .repo == $r and (.pr | tostring) == $p)' >/dev/null 2>&1; then
-    printf 'reviewer\x1f\n'; return 1
-  fi
-  if _reviewer_checkout_occupant "$d" >/dev/null; then printf 'live\x1f\n'; return 1; fi
-  out="$(_gc_open_paths "$d")" && [ -z "$out" ] || { printf 'live\x1f\n'; return 1; }
-  if out="$(_gc_rc_holds "$d")"; then printf '%s\n' "$out"; return 1; fi
-  _gc_rc_own_commits "$d" "$4" "$common" || oc=$?
-  case "$oc" in
-    0) printf 'unique\x1f%s (commits no branch, tag or remote has)\n' "$d"; return 1 ;;
-    2) printf 'unknown\x1f\n'; return 1 ;;
-  esac
-  if [ -z "$common" ] && ! _gc_rc_clone_is_pr "$d" "$wsdir" "$repo" "$4"; then
-    printf 'unproven\x1f%s (a private clone neither at %s#%s'"'"'s head nor cloned from %s)\n' "$d" "$repo" "$pr" "$repo"
-    return 1
-  fi
-  [ "$5" -eq 0 ] || return 0
-  if [ -n "$common" ]; then
-    git --git-dir="$common" worktree remove "$d" >/dev/null 2>&1 || { printf 'refused\x1f\n'; return 1; }
-  else
-    rm -rf -- "$d" || { printf 'refused\x1f\n'; return 1; }
-  fi
-}
-
-_gc_rc_size() { # <KiB> -> human size
-  numfmt --to=iec --from-unit=1024 "$1" 2>/dev/null || printf '%sK' "$1"
-}
-
-_gc_rc_keep() { # <reason>; reads d/dry, counts into rc_why
-  rc_why[$1]=$(( ${rc_why[$1]:-0} + 1 ))
-  [ "$dry" -eq 1 ] && printf '  kept review checkout %s: %s\n' "$d" "$1"
-  return 0
-}
-
-# A keep the final check or _gc_rc_holds printed: "<reason><US><detail>";
-# a detail names something the owner may want, and is listed at the end.
-_gc_rc_note() { # <result>; reads d/dry, writes rc_why/rc_own
-  local reason detail
-  IFS=$'\x1f' read -r reason detail <<< "$1"
-  [ -n "$detail" ] && rc_own+=("$detail")
-  _gc_rc_keep "${reason:-unknown}"
-}
-
-_gc_rc_blind() { # <reason>: nothing could be proven this pass
-  c_warn "review checkouts: $1 - every one kept"
-  rc_fragment=", review checkouts kept ($1)"
-}
-
-# THE SAME LOCK A REVIEWER'S LAUNCH HOLDS. `cel run` (lib/run.sh cmd_run)
-# holds <rex state>/launch.lock from its roster check through
-# reviewer_checkout_make to the agent standing in its pane, so a reviewer
-# being started for this PR right now either finishes first - and the final
-# check sees its row, its pane or its process - or waits until the remove is
-# done and makes a fresh checkout. Not had within CEL_GC_LAUNCH_LOCK_WAIT
-# seconds (default 10): the checkout is kept as busy. Opened here, released by
-# _gc_rc_unlock; never inherited by what the final check spawns (lock_spawn).
-_gc_rc_lock() { # sets rc_lfd, or fails
-  local ld
-  ld="$(_rex_state)" && (umask 077 && mkdir -p -- "$ld") 2>/dev/null || return 1
-  exec {rc_lfd}>>"$ld/launch.lock" || return 1
-  flock -w "${CEL_GC_LAUNCH_LOCK_WAIT:-10}" "$rc_lfd" && return 0
-  exec {rc_lfd}>&-; rc_lfd=""
-  return 1
-}
-_gc_rc_unlock() { [ -z "${rc_lfd:-}" ] || { flock -u "$rc_lfd"; exec {rc_lfd}>&-; rc_lfd=""; }; }
-
-_gc_review_checkouts() { # <dry>; sets rc_removed rc_kib rc_fragment
-  local dry="$1" dir rows roster panes open shares clones cache='{}' now days cap looked=0 f
-  local d ident wsdir repo pr common cstate cached_at cclosed old out state ts head closed kib age res frc rc_lfd=""
-  local -A rc_why=()
-  local -a rc_own=() items=()
-  rc_removed=0 rc_kib=0 rc_fragment=", 0 review checkouts removed"
-  dir="$(_run_review_dir)"
-  [ -d "$dir" ] || return 0
-  dir="$(readlink -f -- "$dir")" || return 0
-  days="${CEL_REVIEW_CHECKOUT_KEEP_DAYS:-3}"; [[ "$days" =~ ^[0-9]+$ ]] || days=3
-  cap="${CEL_GC_REVIEW_CHECKOUT_CAP:-30}"; [[ "$cap" =~ ^[1-9][0-9]*$ ]] || cap=30
-  now="$(date +%s)"
-  rows="$(reviewers_rows 2>/dev/null)" || { _gc_rc_blind "the reviewer registry is unreadable"; return 0; }
-  roster="$(lock_spawn "${lock_fd:-}" cel_agent_list 2>/dev/null)" \
-    && printf '%s' "$roster" | jq -e '.result.agents | type == "array"' >/dev/null 2>&1 \
-    && panes="$(printf '%s' "$roster" | jq -r '.result.agents[] | .cwd // "" | strings')" \
-    || { _gc_rc_blind "the agent roster is unreadable"; return 0; }
-  open="$(_gc_open_paths "$dir")" || { _gc_rc_blind "cannot read every process's cwd and open files"; return 0; }
-  # smbd's shares overlap the reviews dir, so one may contain a checkout.
-  shares="$(printf '%s' "$open" | awk -F'\t' '$1 ~ /^smbd:/' | cut -f2-)"
-  open="$(printf '%s' "$open" | awk -F'\t' '$1 !~ /^smbd:/' | cut -f2-)"
-  clones="$(_gc_rc_clones)"
-  f="$(_gc_rc_state)"
-  if [ -s "$f" ]; then cache="$(jq -c 'if type == "object" then . else {} end' "$f" 2>/dev/null)" || cache='{}'; fi
-  [ -n "$cache" ] || cache='{}'
-  # Oldest first: the longest-settled checkouts go first under the cap.
-  mapfile -t items < <(stat -c $'%Y\t%n' -- "$dir"/*/ 2>/dev/null | sort -n | cut -f2-)
-  for d in "${items[@]}"; do
-    d="${d%/}"
-    [ -d "$d" ] && [ ! -L "$d" ] || continue
-    ident="$(_gc_rc_identify "$d" "$clones")" || { _gc_rc_keep unresolved; continue; }
-    IFS=$'\x1f' read -r wsdir repo pr common <<< "$ident"
-    if printf '%s' "$rows" | jq -e --arg r "$repo" --arg p "$pr" 'any(.[]; .repo == $r and (.pr | tostring) == $p)' >/dev/null 2>&1; then
-      _gc_rc_keep reviewer; continue
-    fi
-    if _gc_rc_in "$d" "$panes" || _gc_rc_in "$d" "$open" || _gc_overlaps "$d" "$shares"; then _gc_rc_keep live; continue; fi
-    cstate=- cached_at=0 cclosed=0
-    IFS=$'\x1f' read -r cstate cached_at cclosed < <(printf '%s' "$cache" | jq -r --arg k "$d" \
-      '.[$k] // {} | [(.state // "-"), (.at // 0 | tostring), (.closed // 0 | tostring)] | join("\u001f")')
-    [[ "$cached_at" =~ ^[0-9]+$ ]] || cached_at=0
-    [[ "$cclosed" =~ ^[0-9]+$ ]] || cclosed=0
-    if [ "$cstate" = OPEN ] && [ "$cached_at" -le "$now" ] && [ $((now - cached_at)) -lt 3600 ]; then _gc_rc_keep open-pr; continue; fi
-    old=0
-    case "$cstate" in
-      MERGED|CLOSED) [ $((now - cclosed)) -lt $((days * 86400)) ] && { _gc_rc_keep recent; continue; }; old=1 ;;
-    esac
-    # Known settled long ago: what it holds is read before the forge is asked
-    # again, so a checkout kept for its own files spends no lookup per pass.
-    if [ "$old" -eq 1 ] && res="$(_gc_rc_holds "$d")"; then _gc_rc_note "$res"; continue; fi
-    if [ "$looked" -ge "$cap" ]; then _gc_rc_keep deferred; continue; fi
-    looked=$((looked + 1))
-    state=UNKNOWN ts="" head=""
-    if out="$(_gc_forge_pr_json "$wsdir" "$repo" "$wsdir/repos/$repo" "$pr" state,closedAt,mergedAt,headRefOid verify)"; then
-      IFS=$'\x1f' read -r state ts head < <(printf '%s' "$out" | jq -r \
-        'def s: if type == "string" then . else "" end;
-         [(.state | s), ((.closedAt | s) as $c | if $c != "" then $c else (.mergedAt | s) end), (.headRefOid | s)] | join("\u001f")' 2>/dev/null) \
-        || state=UNKNOWN
-    fi
-    case "$state" in
-      OPEN)
-        cache="$(printf '%s' "$cache" | jq -c --arg k "$d" --argjson at "$now" '.[$k] = {state:"OPEN", at:$at}')"
-        _gc_rc_keep open-pr; continue ;;
-      MERGED|CLOSED)
-        closed="$(_gc_rc_epoch "$ts")" || { _gc_rc_keep unknown; continue; }
-        cache="$(printf '%s' "$cache" | jq -c --arg k "$d" --arg s "$state" --argjson at "$now" --argjson c "$closed" \
-          '.[$k] = {state:$s, at:$at, closed:$c}')" ;;
-      *) _gc_rc_keep unknown; continue ;;
-    esac
-    [ $((now - closed)) -ge $((days * 86400)) ] || { _gc_rc_keep recent; continue; }
-    kib="$(du -sk -- "$d" 2>/dev/null | cut -f1)"; [[ "$kib" =~ ^[0-9]+$ ]] || kib=0
-    age=$(( (now - closed) / 86400 ))
-    # Every veto again, adjacent to the remove (_gc_rc_final). A real removal
-    # holds the launch lock around it; a dry run takes no lock and removes
-    # nothing, but asks the same questions.
-    frc=0
-    if [ "$dry" -eq 1 ]; then
-      res="$(lock_spawn "${lock_fd:-}" _gc_rc_final "$d" "$ident" "$clones" "$head" 1)" || frc=$?
-    elif _gc_rc_lock; then
-      res="$(lock_spawn "${lock_fd:-} $rc_lfd" _gc_rc_final "$d" "$ident" "$clones" "$head" 0)" || frc=$?
-      _gc_rc_unlock
-    else
-      res=$'busy\x1f' frc=1
-    fi
-    if [ "$frc" -ne 0 ]; then
-      case "$res" in refused*) c_warn "$d: git worktree remove refused - kept" ;; esac
-      _gc_rc_note "$res"; continue
-    fi
-    if [ "$dry" -eq 1 ]; then
-      c_ok "would remove review checkout $d ($repo#$pr $state ${age}d ago, ~$(_gc_rc_size "$kib"))"
-    else
-      c_ok "removed review checkout $d ($repo#$pr $state ${age}d ago, ~$(_gc_rc_size "$kib") freed)"
-    fi
-    rc_removed=$((rc_removed + 1)) rc_kib=$((rc_kib + kib))
-  done
-  if [ "$dry" -eq 0 ]; then
-    # Only the answers about checkouts still here are worth remembering.
-    local keep; keep="$(for d in "${items[@]}"; do d="${d%/}"; [ -d "$d" ] && printf '%s\n' "$d"; done | jq -Rsc 'split("\n") | map(select(length > 0))')"
-    mkdir -p "$(dirname "$f")" 2>/dev/null \
-      && printf '%s' "$cache" | jq -c --argjson e "$keep" 'with_entries(select(.key as $k | $e | index($k)))' | _gc_state_write "$f" \
-      || true
-  fi
-  local r parts="" kept=0
-  for r in reviewer live busy open-pr recent unknown unique unproven evidence deferred refused unresolved; do
-    [ "${rc_why[$r]:-0}" -gt 0 ] || continue
-    parts="${parts:+$parts, }${rc_why[$r]} $r"; kept=$((kept + rc_why[$r]))
-  done
-  printf 'gc: review checkouts: %s %d (~%s), kept %d%s\n' "$([ "$dry" -eq 1 ] && printf 'would remove' || printf removed)" \
-    "$rc_removed" "$(_gc_rc_size "$rc_kib")" "$kept" "${parts:+ ($parts)}"
-  for r in "${rc_own[@]}"; do c_warn "review checkout kept - look at it: $r"; done
-  if [ "$dry" -eq 1 ]; then rc_fragment=", $rc_removed review checkouts would be removed (~$(_gc_rc_size "$rc_kib"))"
-  else rc_fragment=", $rc_removed review checkouts removed (~$(_gc_rc_size "$rc_kib") freed)"; fi
-  return 0
 }
 
 # cel doctor's line per repo (gc_doctor_repo_lines), from the last sweep's
@@ -1865,16 +933,14 @@ _gc_repo_render() { # <repo json> -> its one line
 # ── what `cel gc` still asks of bash ─────────────────────────────────────────
 #
 # `cel gc` is Rust (rust/crates/cel-gc). It runs the functions in this file
-# that are still bash - the passes not yet ported (_gc_idle_panes, _gc_reap,
-# _gc_reviewers, _gc_review_checkouts) and the rules other libraries own -
-# through its bridge shell (lib/bridge.sh), which has this file sourced.
-# These few set up and read what those functions shared with the bash sweep.
+# that are still bash - the pass not yet ported (_gc_reap) and the rules
+# other libraries own - through its bridge shell (lib/bridge.sh), which has
+# this file sourced. These few set up and read what those functions shared
+# with the bash sweep.
 
 # The sweep's state the bridged passes read and set, as the bash sweep began it.
 gc_bridge_init() { # <dry 0|1>
-  dry="$1" kept=0 reaped=0 reviewers_closed=0 idle_closed=0
-  rc_removed=0 rc_kib=0 rc_fragment=""
-  reviewers_protected=()
+  dry="$1" kept=0 reaped=0
   _gc_keep_reset
   _GC_SMB_STATE="" _GC_SMB_SHARES=""
   _GC_CLONES="$(_gc_rc_clones)"
@@ -1900,13 +966,55 @@ gc_bridge_solo_worktrees() { # <registry names, one per line>
   done <<< "$1"
 }
 
-# The clone's PRs by last update, for the keep cache's quiet-feed rule:
-# "<head branch>\t<epoch>" lines; fails when the forge did not answer.
-gc_forge_feed() { # <dir>
-  _gc_gh "$1" api graphql -F owner='{owner}' -F name='{repo}' -f query='query($owner: String!, $name: String!) {
-      repository(owner: $owner, name: $name) { pullRequests(first: 100, orderBy: {field: UPDATED_AT, direction: DESC}) {
-        nodes { headRefName updatedAt } } } }' \
-    --jq '.data.repository.pullRequests.nodes[] | [.headRefName, (.updatedAt | fromdateiso8601)] | @tsv'
+# THE ONE FORGE QUERY PER ACCOUNT (rust/crates/cel-gc forge.rs) asks these
+# what to ask and as whom; anything they leave out is asked as before.
+#
+# For each "<dir>\t<remote url>" line: "<dir><US><wsdir><US><gh account><US><owner/name>"
+# - the workspace _gc_gh would ask as, and the url's GitHub slug under that
+# workspace's ssh alias ("" when not GitHub). A dir with no workspace, or two
+# that disagree, is left out.
+gc_bridge_gh_accounts() { # <lines>
+  local d url w slug
+  while IFS=$'\t' read -r d url; do
+    [ -n "$d" ] || continue
+    w="$(_gc_gh_ws "$d")" && [ -n "$w" ] || continue
+    slug="$(github_slug_from_url "$url" "$(ws_github_ssh_host "$w" 2>/dev/null)")" || slug=""
+    printf '%s\x1f%s\x1f%s\x1f%s\n' "$d" "$w" "$(ws_github_user "$w" 2>/dev/null)" "$slug"
+  done <<< "$1"
+  return 0
+}
+
+# For each "<wsdir>\t<repo>\t<repodir>" line, forge_repo's answer as
+# "<provider>\t<owner>/<name>\t<gh account>", or an empty line when it refuses.
+gc_bridge_forge_of() { # <lines>
+  local w r rd desc
+  while IFS=$'\t' read -r w r rd; do
+    [ -n "$w" ] || continue
+    if desc="$(forge_repo "$w" "$r" "$rd" 2>/dev/null)"; then
+      printf '%s' "$desc" | jq -r --arg u "$(ws_github_user "$w" 2>/dev/null)" \
+        'if (.owner | type) == "string" and (.repo | type) == "string"
+         then [(.provider // "" | tostring), "\(.owner)/\(.repo)", $u] | @tsv else "" end' 2>/dev/null || printf '\n'
+    else
+      printf '\n'
+    fi
+  done <<< "$1"
+  return 0
+}
+
+# The PR of every reviewer the sweep will ask the forge about - a Herdr one,
+# recorded or not, whose pane is on the roster (a gone row is dropped
+# unasked; a Rex one is rex_reviewer_retire's to read):
+# "<repo>\t<pr>\t<recorded repodir>".
+gc_bridge_reviewer_prs() { # <agents-json>
+  local rows
+  rows="$(reviewers_rows 2>/dev/null)" \
+    && printf '%s' "$rows" | jq -r --argjson a "$1" '
+      ($a.result.agents // []) as $ag | .[]?
+      | . as $r | ([$ag[] | select(.pane_id == $r.pane)][0]) as $live
+      | select($live != null and ($live.backend // $r.backend // "herdr") != "rex" and ($r.pane | startswith("rex/") | not))
+      | [.repo, (.pr | tostring), (.repodir // "")] | @tsv' 2>/dev/null
+  reviewers_discover "$1" 2>/dev/null | awk -F'\t' '$6 != "rex" && $3 !~ /^rex\// { print $1 "\t" $2 }'
+  return 0
 }
 
 # Samba's exported directories, read afresh, one per line; fails when they

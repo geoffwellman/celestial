@@ -2,6 +2,7 @@
 source "$CEL_ROOT/lib/common.sh"
 source "$CEL_ROOT/lib/registry.sh"
 source "$CEL_ROOT/lib/gc.sh"
+source "$CEL_ROOT/tests/lib/rt-fixture.sh"
 
 # REVIEWER CHECKOUTS GO WHEN THEIR PR IS LONG SETTLED. A finished reviewer's
 # checkout is kept (`cel run reviewer` brings it back), so nothing removed
@@ -10,14 +11,18 @@ source "$CEL_ROOT/lib/gc.sh"
 # keeps it), more than CEL_REVIEW_CHECKOUT_KEEP_DAYS ago, no recorded reviewer
 # of the PR, no pane, process cwd or open file in it, no retained Rex
 # retirement packet citing it, and nothing of its own beyond ignored build
-# output. Real linked worktrees; only the forge, the roster and the clock are
-# stubbed.
+# output. Driven through `cel gc` (rust/crates/cel-gc/src/checkouts.rs) on
+# real linked worktrees and the real /proc; only herdr (the roster) and gh
+# (the forge) are executables stubbed first on PATH. Which own-uid processes
+# may be unreadable, and what an smbd occupies, is cargo-tested in procs.rs.
 _rc_fixture() { # [forge: github|forgejo]
   T="$(mktemp -d)"
   export HOME="$T/home" CEL_REVIEWERS_STATE="$T/reviewers.json" CEL_REGISTRY="$T/registry.yaml" \
-    CEL_REVIEW_DIR="$T/reviews" CEL_REX_STATE="$T/rex" CEL_GC_REVIEW_CHECKOUT_STATE="$T/rc-state.json"
+    CEL_REVIEW_DIR="$T/reviews" CEL_REX_STATE="$T/rex" CEL_GC_REVIEW_CHECKOUT_STATE="$T/rc-state.json" \
+    XDG_STATE_HOME="$T/state" XDG_DATA_HOME="$T/data"
   unset CEL_REVIEW_CHECKOUT_KEEP_DAYS CEL_GC_REVIEW_CHECKOUT_CAP
-  mkdir -p "$HOME" "$T/ws/repos/widget" "$T/reviews" "$T/ws/.cel/reviews/pr-71"
+  rt_fixture_install
+  mkdir -p "$HOME" "$T/ws/repos/widget" "$T/reviews" "$T/ws/.cel/reviews/pr-71" "$T/bin"
   if [ "${1:-github}" = forgejo ]; then
     printf 'name: rcws\nrepos:\n  - name: widget\n    url: git@forgejo.example:acme/widget.git\n    forge: forgejo\n    host: http://forgejo.example\n' > "$T/ws/workspace.yaml"
   else
@@ -33,31 +38,49 @@ _rc_fixture() { # [forge: github|forgejo]
   # the verdict and evidence that live elsewhere, which nothing here touches
   printf '{"widget#71":{"verdict":"approved","head":"x"}}\n' > "$T/ws/.cel/solo-reviews.json"
   printf 'notes\n' > "$T/ws/.cel/reviews/pr-71/role-reviewer.md"
-  GC_PR_STATE=MERGED GC_CLOSED_DAYS=10 GC_GH="$T/gh"; : > "$GC_GH"
   # GC_CLOSED_RAW, when set, is the closedAt the forge states verbatim;
   # GC_GH_NUMBER/GC_GH_URL override the PR it names; GC_GH_SIDE runs while
   # the forge is being asked - something changing between the pass's first
-  # look and the removal.
-  unset GC_CLOSED_RAW GC_GH_NUMBER GC_GH_URL GC_GH_SIDE
-  RC_ROSTER='{"result":{"agents":[]}}'
-  cel_agent_list() { printf '%s' "$RC_ROSTER"; }
-  # /proc is real, but only THIS test's processes are asked about: each test
-  # runs in its own session (tests/run.sh: setsid), and the box's own
-  # processes - an smbd or sshd-session whose cwd this uid cannot read -
-  # would otherwise keep every checkout and fail the test on that box only.
-  pgrep() { command pgrep -s 0 "$@"; }
-  gh() {
-    printf '%s\n' "$*" >> "$GC_GH"
-    [ -z "${GC_GH_SIDE:-}" ] || eval "$GC_GH_SIDE"
-    [ "$GC_PR_STATE" != UNKNOWN ] || return 1
-    local at="" n="${GC_GH_NUMBER:-$3}"
-    [ "$GC_PR_STATE" = OPEN ] || at="$(date -u -d "-$GC_CLOSED_DAYS days" +%Y-%m-%dT%H:%M:%SZ)"
-    [ -z "${GC_CLOSED_RAW+set}" ] || at="$GC_CLOSED_RAW"
-    jq -n --arg s "$GC_PR_STATE" --arg at "$at" --arg h "$(command git -C "$T/ws/repos/widget" rev-parse HEAD)" \
-      --argjson n "$n" --arg u "${GC_GH_URL:-https://github.com/acme/widget/pull/$n}" \
-      '{state:$s, closedAt:(if $at == "" then null else $at end), mergedAt:(if $s == "MERGED" and $at != "" then $at else null end),
-        headRefOid:$h, number:$n, url:$u}'
-  }
+  # look and the removal. RC_CO is the checkout a side effect acts on.
+  unset GC_CLOSED_RAW GC_GH_NUMBER GC_GH_URL GC_GH_SIDE RC_CO
+  export GC_PR_STATE=MERGED GC_CLOSED_DAYS=10 GC_GH="$T/gh" GC_CLONE="$r" T \
+    GC_CLOSED_RAW GC_GH_NUMBER GC_GH_URL GC_GH_SIDE RC_CO
+  : > "$GC_GH"
+  printf '{"result":{"agents":[]}}' > "$T/roster.json"
+  # The roster: $T/roster.json; once $T/roster.later exists, every read after
+  # the sweep's first gets that instead.
+  cat > "$T/bin/herdr" <<'SH'
+#!/usr/bin/env bash
+case "$1 $2" in
+  "workspace list") printf '{"result":{"workspaces":[]}}';;
+  "pane list") printf '{"result":{"panes":[]}}';;
+  "agent list")
+    if [ -f "$T/roster.later" ] && [ -f "$T/roster.seen" ]; then cat "$T/roster.later"
+    else : > "$T/roster.seen"; cat "$T/roster.json"; fi;;
+  *) exit 1;;
+esac
+SH
+  # One PR asked by number (`pr view N --repo S --json F`), logged to GC_GH;
+  # the batched GraphQL lookup is refused, so the per-PR call answers.
+  cat > "$T/bin/gh" <<'SH'
+#!/usr/bin/env bash
+case "$1 $2" in
+  "pr view") ;;
+  *) exit 1;;
+esac
+printf '%s\n' "$*" >> "$GC_GH"
+[ -z "${GC_GH_SIDE:-}" ] || eval "$GC_GH_SIDE"
+[ "$GC_PR_STATE" != UNKNOWN ] || exit 1
+at="" n="${GC_GH_NUMBER:-$3}"
+[ "$GC_PR_STATE" = OPEN ] || at="$(date -u -d "-$GC_CLOSED_DAYS days" +%Y-%m-%dT%H:%M:%SZ)"
+[ -z "${GC_CLOSED_RAW+set}" ] || at="$GC_CLOSED_RAW"
+jq -n --arg s "$GC_PR_STATE" --arg at "$at" --arg h "$(git -C "$GC_CLONE" rev-parse HEAD)" \
+  --argjson n "$n" --arg u "${GC_GH_URL:-https://github.com/acme/widget/pull/$n}" \
+  '{state:$s, closedAt:(if $at == "" then null else $at end), mergedAt:(if $s == "MERGED" and $at != "" then $at else null end),
+    headRefOid:$h, number:$n, url:$u}'
+SH
+  chmod +x "$T/bin/herdr" "$T/bin/gh"
+  export PATH="$T/bin:$PATH"
 }
 
 _rc_checkout() { # <name> -> path: a detached linked worktree, as reviewer_checkout_make makes it
@@ -67,9 +90,19 @@ _rc_checkout() { # <name> -> path: a detached linked worktree, as reviewer_check
   printf '%s' "$p"
 }
 
-_rc_run() { # <dry 0|1> -> output in $T/out; rc_* left set in this shell
-  _gc_review_checkouts "$1" > "$T/out" 2>&1
+_rc_run() { # <dry 0|1> -> `cel gc`'s output in $T/out; the pass's line in $T/line
+  local a=()
+  rm -f "$T/roster.seen"
+  [ "$1" -eq 0 ] || a=(--dry-run)
+  "$CEL_ROOT/bin/cel" gc "${a[@]}" > "$T/out" 2>&1
+  grep '^gc: review checkouts:' "$T/out" > "$T/line" || : > "$T/line"
 }
+
+# What the pass removed (or would), from its summary line.
+_rc_removed() { sed -nE 's/^gc: review checkouts: (would remove|removed) ([0-9]+) .*/\2/p' "$T/line"; }
+
+# The forge lookups this pass made (its fields name closedAt).
+_rc_asked() { grep -c 'closedAt' "$GC_GH"; }
 
 _rc_gone() { # <path>: removed from disk AND from the clone's worktree list
   [ ! -e "$1" ] || { echo "$1 still on disk"; return 1; }
@@ -82,12 +115,17 @@ test_rc_removes_a_merged_checkout_closed_longer_ago_than_the_window() {
   local co; co="$(_rc_checkout widget-pr-71)"
   _rc_run 0
   _rc_gone "$co" || { cat "$T/out"; rm -rf "$T"; return 1; }
-  assert_eq "$rc_removed" 1 || { rm -rf "$T"; return 1; }
-  [ "$rc_kib" -gt 0 ] || { echo "no space counted"; rm -rf "$T"; return 1; }
+  assert_eq "$(_rc_removed)" 1 || { cat "$T/out"; rm -rf "$T"; return 1; }
+  ! grep -q '(~0)' "$T/line" || { echo "no space counted"; cat "$T/line"; rm -rf "$T"; return 1; }
+  # (its age: the pass's clock is read before the forge is asked, so 9 or 10 days)
+  assert_contains "$(cat "$T/out")" "removed review checkout $co (widget#71 MERGED " || { cat "$T/out"; rm -rf "$T"; return 1; }
+  grep -qE 'MERGED (9|10)d ago, ~[0-9.]+K freed\)$' "$T/out" || { cat "$T/out"; rm -rf "$T"; return 1; }
   assert_contains "$(cat "$GC_GH")" "pr view 71 --repo acme/widget" || { rm -rf "$T"; return 1; }
   # the verdict file and the evidence directory are untouched
   assert_eq "$(cat "$T/ws/.cel/solo-reviews.json")" '{"widget#71":{"verdict":"approved","head":"x"}}' || { rm -rf "$T"; return 1; }
   assert_eq "$(cat "$T/ws/.cel/reviews/pr-71/role-reviewer.md")" notes || { rm -rf "$T"; return 1; }
+  # only answers about checkouts still here are remembered
+  assert_eq "$(cat "$CEL_GC_REVIEW_CHECKOUT_STATE")" '{}' || { rm -rf "$T"; return 1; }
   rm -rf "$T"
 }
 
@@ -106,8 +144,10 @@ test_rc_keeps_an_open_prs_checkout() {
   GC_PR_STATE=OPEN
   _rc_run 0
   [ -d "$co" ] || { echo "an open PR's checkout was removed"; rm -rf "$T"; return 1; }
-  assert_eq "$rc_removed" 0 || { rm -rf "$T"; return 1; }
-  assert_contains "$(cat "$T/out")" "1 open-pr" || { cat "$T/out"; rm -rf "$T"; return 1; }
+  assert_eq "$(cat "$T/line")" "gc: review checkouts: removed 0 (~0), kept 1 (1 open-pr)" || { cat "$T/out"; rm -rf "$T"; return 1; }
+  assert_contains "$(cat "$T/out")" ", 0 review checkouts removed (~0 freed)" || { cat "$T/out"; rm -rf "$T"; return 1; }
+  # what the forge said is remembered, keyed by the checkout
+  assert_eq "$(jq -r --arg k "$co" '.[$k].state' "$CEL_GC_REVIEW_CHECKOUT_STATE")" OPEN || { rm -rf "$T"; return 1; }
   rm -rf "$T"
 }
 
@@ -117,7 +157,7 @@ test_rc_keeps_a_checkout_whose_pr_closed_inside_the_window() {
   GC_CLOSED_DAYS=1
   _rc_run 0
   [ -d "$co" ] || { echo "a PR closed a day ago lost its checkout"; rm -rf "$T"; return 1; }
-  assert_contains "$(cat "$T/out")" "1 recent" || { cat "$T/out"; rm -rf "$T"; return 1; }
+  assert_contains "$(cat "$T/line")" "1 recent" || { cat "$T/out"; rm -rf "$T"; return 1; }
   # the window is the knob: at 0 days the same checkout goes
   : > "$CEL_GC_REVIEW_CHECKOUT_STATE"
   CEL_REVIEW_CHECKOUT_KEEP_DAYS=0 _rc_run 0
@@ -130,13 +170,13 @@ test_rc_keeps_a_checkout_a_process_stands_in_or_holds_a_file_open() {
   local co p how
   for how in cwd fd; do
     co="$(_rc_checkout "widget-pr-7$([ "$how" = cwd ] && echo 1 || echo 2)")"
-    if [ "$how" = cwd ]; then ( cd "$co" && exec sleep 30 ) & p=$!
-    else ( cd / && exec sleep 30 < "$co/README" ) & p=$!; fi
+    if [ "$how" = cwd ]; then ( cd "$co" && exec sleep 30 ) >/dev/null 2>&1 & p=$!
+    else ( cd / && exec sleep 30 < "$co/README" ) >/dev/null 2>&1 & p=$!; fi
     sleep 0.3
     _rc_run 0
     kill "$p" 2>/dev/null; wait "$p" 2>/dev/null || true
     [ -d "$co" ] || { echo "$how: removed under a live process"; cat "$T/out"; rm -rf "$T"; return 1; }
-    assert_contains "$(cat "$T/out")" "1 live" || { echo "$how"; cat "$T/out"; rm -rf "$T"; return 1; }
+    assert_contains "$(cat "$T/line")" "1 live" || { echo "$how"; cat "$T/out"; rm -rf "$T"; return 1; }
     command git -C "$T/ws/repos/widget" worktree remove --force "$co"
   done
   rm -rf "$T"
@@ -145,76 +185,33 @@ test_rc_keeps_a_checkout_a_process_stands_in_or_holds_a_file_open() {
 test_rc_keeps_a_checkout_a_pane_stands_in_or_a_reviewer_is_recorded_for() {
   _rc_fixture
   local co; co="$(_rc_checkout widget-pr-71)"
-  RC_ROSTER="$(jq -nc --arg c "$co/src" '{result:{agents:[{pane_id:"w1:p9",name:"widget-pr-71-review",cwd:$c,agent_status:"idle"}]}}')"
+  jq -nc --arg c "$co/src" '{result:{agents:[{pane_id:"w1:p9",name:"editor",cwd:$c,agent_status:"working"}]}}' > "$T/roster.json"
   _rc_run 0
   [ -d "$co" ] || { echo "removed under a pane"; rm -rf "$T"; return 1; }
-  RC_ROSTER='{"result":{"agents":[]}}'
+  assert_contains "$(cat "$T/line")" "1 live" || { cat "$T/out"; rm -rf "$T"; return 1; }
+  # a reviewer at work elsewhere, recorded for the PR
+  jq -nc --arg c "$T/ws" '{result:{agents:[{pane_id:"w1:p3",name:"widget-pr-71-review",cwd:$c,agent_status:"working"}]}}' > "$T/roster.json"
   reviewers_record "$T/ws" widget 71 w1:p3 widget-pr-71-review "$co"
   _rc_run 0
   [ -d "$co" ] || { echo "removed under a recorded reviewer"; rm -rf "$T"; return 1; }
-  assert_eq "$(cat "$GC_GH")" "" || { echo "the forge was asked for a checkout already kept"; rm -rf "$T"; return 1; }
+  assert_contains "$(cat "$T/line")" "1 reviewer" || { cat "$T/out"; rm -rf "$T"; return 1; }
+  assert_eq "$(_rc_asked)" 0 || { echo "the forge was asked for a checkout already kept"; rm -rf "$T"; return 1; }
   # an unreadable roster proves nothing: kept
-  reviewers_write '[]'; RC_ROSTER='{"oops":true}'
+  reviewers_write '[]'; printf '{"oops":true}' > "$T/roster.later"
   _rc_run 0
   [ -d "$co" ] || { echo "removed on an unreadable roster"; rm -rf "$T"; return 1; }
-  rm -rf "$T"
-}
-
-# An own-uid smbd's cwd and open files are unreadable. It no longer blinds the
-# whole pass: it occupies what Samba exports (a checkout inside, equal to or
-# containing a share is kept live) and nothing else. Unknown exports: blind.
-_rc_smbd() { # <share path, or "" when testparm and smb.conf both fail>
-  pgrep() { printf '%s\n' 999001; }
-  _gc_comm_of() { printf '%s' 'smbd[192.0.2.7'; }
-  _gc_pid_exists() { return 0; }
-  _gc_alive() { return 0; }
-  find() {
-    if [ "${1:-}" = /proc/999001/cwd ]; then
-      printf "find: '/proc/999001/cwd': Permission denied\nfind: '/proc/999001/fd': Permission denied\n" >&2; return 1
-    fi
-    command find "$@"
-  }
-  _gc_smb_conf() { printf '%s' "$T/none.conf"; }
-  eval "_gc_testparm_param() { [ \"\$1\" = 'usershare path' ] && printf '%s' '$T/no-usershares'; }"
-  if [ -n "$1" ]; then eval "_gc_testparm() { printf '[s]\n\tpath = %s\n' '$1'; }"
-  else _gc_testparm() { return 1; }; fi
-  _GC_SMB_STATE="" _GC_SMB_SHARES=""   # a fresh read of the shares
-}
-test_rc_unreadable_smbd_keeps_only_checkouts_under_its_shares() {
-  _rc_fixture
-  local co; co="$(_rc_checkout widget-pr-71)"
-  _rc_smbd "$co"
-  _rc_run 0
-  [ -d "$co" ] || { echo "removed a checkout Samba exports"; cat "$T/out"; rm -rf "$T"; return 1; }
-  assert_contains "$(cat "$T/out")" "1 live" || { cat "$T/out"; rm -rf "$T"; return 1; }
-  _rc_smbd "$co/src"
-  _rc_run 0
-  [ -d "$co" ] || { echo "removed a checkout containing a share"; cat "$T/out"; rm -rf "$T"; return 1; }
-  _rc_smbd "$T"
-  _rc_run 0
-  [ -d "$co" ] || { echo "removed a checkout inside a share"; cat "$T/out"; rm -rf "$T"; return 1; }
-  assert_contains "$(cat "$T/out")" "1 live" || { cat "$T/out"; rm -rf "$T"; return 1; }
-  _rc_smbd ""
-  _rc_run 0
-  [ -d "$co" ] || { echo "removed with the share list unknown"; cat "$T/out"; rm -rf "$T"; return 1; }
-  assert_contains "$(cat "$T/out")" "cannot read every process" || { cat "$T/out"; rm -rf "$T"; return 1; }
-  _rc_smbd "$T/elsewhere"
-  _rc_run 0
-  _rc_gone "$co" || { echo "a share elsewhere still blocked removal"; cat "$T/out"; rm -rf "$T"; return 1; }
+  assert_contains "$(cat "$T/out")" "review checkouts: the agent roster is unreadable - every one kept" || { cat "$T/out"; rm -rf "$T"; return 1; }
+  assert_contains "$(cat "$T/out")" ", review checkouts kept (the agent roster is unreadable)" || { rm -rf "$T"; return 1; }
   rm -rf "$T"
 }
 
 test_rc_keeps_a_checkout_a_retained_rex_retirement_packet_cites() {
   _rc_fixture
   local co; co="$(_rc_checkout widget-pr-71)"
-  (umask 077 && mkdir -p "$T/rex/retirements")
-  jq -n --arg c "$co" --arg r "$T/rex/widget-pr-71-review.json" \
-    '{version:1, stage:"prepared", identity:{backend:"rex", role:"reviewer", agent:"pi", name:"widget-pr-71-review", cwd:$c},
-      checkout:{path:$c}, artifacts:{cwd:$c}, receipt:{path:$r}}' > "$T/rex/retirements/widget-pr-71-review.json"
-  chmod 600 "$T/rex/retirements/widget-pr-71-review.json"
+  _rc_packet "$co" widget-pr-71-review
   _rc_run 0
   [ -d "$co" ] || { echo "removed a checkout a retirement packet cites"; cat "$T/out"; rm -rf "$T"; return 1; }
-  assert_contains "$(cat "$T/out")" "1 evidence" || { cat "$T/out"; rm -rf "$T"; return 1; }
+  assert_contains "$(cat "$T/line")" "1 evidence" || { cat "$T/out"; rm -rf "$T"; return 1; }
   rm -rf "$T"
 }
 
@@ -224,7 +221,7 @@ test_rc_keeps_a_checkout_whose_pr_state_cannot_be_read() {
   GC_PR_STATE=UNKNOWN
   _rc_run 0
   [ -d "$co" ] || { echo "removed on an unreadable PR"; rm -rf "$T"; return 1; }
-  assert_contains "$(cat "$T/out")" "1 unknown" || { cat "$T/out"; rm -rf "$T"; return 1; }
+  assert_contains "$(cat "$T/line")" "1 unknown" || { cat "$T/out"; rm -rf "$T"; return 1; }
   rm -rf "$T"
 }
 
@@ -232,17 +229,19 @@ test_rc_keeps_a_checkout_whose_pr_state_cannot_be_read() {
 # never of gh, whose mirror numbers other PRs the same; the answer must name
 # exactly this owner/name and PR.
 test_rc_resolves_a_forgejo_repo_through_its_forge() {
-  local url want co
+  local url co
   for url in http://forgejo.example/acme/widget/pulls/71 http://forgejo.example/other/widget/pulls/71; do
     _rc_fixture forgejo
     co="$(_rc_checkout widget-pr-71)"
-    GC_FJ="$T/fj"; : > "$GC_FJ"; GC_FJ_URL="$url"
-    forge_pr_view() {
-      printf '%s\n' "$*" >> "$GC_FJ"
-      jq -nc --arg u "$GC_FJ_URL" --arg at "$(date -u -d '-10 days' +%Y-%m-%dT%H:%M:%SZ)" \
-        '{number:71, state:"merged", head_sha:"1111111111111111111111111111111111111111", head_ref:"feature", url:$u, merged_at:$at, closed_at:$at}'
-    }
-    _rc_run 0
+    export GC_FJ="$T/fj" GC_FJ_URL="$url"; : > "$GC_FJ"
+    cat > "$T/stubs.sh" <<'SH'
+forge_pr_view() {
+  printf '%s\n' "$*" >> "$GC_FJ"
+  jq -nc --arg u "$GC_FJ_URL" --arg at "$(date -u -d '-10 days' +%Y-%m-%dT%H:%M:%SZ)" \
+    '{number:71, state:"merged", head_sha:"1111111111111111111111111111111111111111", head_ref:"feature", url:$u, merged_at:$at, closed_at:$at}'
+}
+SH
+    CEL_BRIDGE_TEST_STUBS="$T/stubs.sh" _rc_run 0
     assert_eq "$(cat "$GC_GH")" "" || { echo "gh was asked"; rm -rf "$T"; return 1; }
     assert_eq "$(sort -u "$GC_FJ")" "$T/ws widget 71" || { rm -rf "$T"; return 1; }
     case "$url" in
@@ -261,8 +260,8 @@ test_rc_keeps_and_lists_a_checkout_with_files_of_its_own() {
   printf 'my notes\n' > "$co/notes.txt"
   _rc_run 0
   [ -e "$co/notes.txt" ] || { echo "an untracked file was deleted"; rm -rf "$T"; return 1; }
-  assert_contains "$(cat "$T/out")" "$co" || { cat "$T/out"; rm -rf "$T"; return 1; }
-  assert_contains "$(cat "$T/out")" "notes.txt" || { cat "$T/out"; rm -rf "$T"; return 1; }
+  assert_contains "$(cat "$T/out")" "review checkout kept - look at it: $co (1 untracked or modified: notes.txt)" \
+    || { cat "$T/out"; rm -rf "$T"; return 1; }
   rm "$co/notes.txt"; printf 'changed\n' > "$co/README"
   _rc_run 0
   assert_eq "$(cat "$co/README")" changed || { rm -rf "$T"; return 1; }
@@ -279,11 +278,11 @@ test_rc_one_pass_asks_and_removes_at_most_the_cap() {
   b="$(_rc_checkout widget-pr-72)"; touch -d '-2 days' "$b"
   c="$(_rc_checkout widget-pr-73)"; touch -d '-1 days' "$c"
   CEL_GC_REVIEW_CHECKOUT_CAP=2 _rc_run 0
-  assert_eq "$rc_removed" 2 || { cat "$T/out"; rm -rf "$T"; return 1; }
-  assert_eq "$(grep -c 'pr view' "$GC_GH")" 2 || { rm -rf "$T"; return 1; }
+  assert_eq "$(_rc_removed)" 2 || { cat "$T/out"; rm -rf "$T"; return 1; }
+  assert_eq "$(_rc_asked)" 2 || { rm -rf "$T"; return 1; }
   _rc_gone "$a" && _rc_gone "$b" || { rm -rf "$T"; return 1; }
   [ -d "$c" ] || { echo "the newest went first"; rm -rf "$T"; return 1; }
-  assert_contains "$(cat "$T/out")" "1 deferred" || { cat "$T/out"; rm -rf "$T"; return 1; }
+  assert_contains "$(cat "$T/line")" "1 deferred" || { cat "$T/out"; rm -rf "$T"; return 1; }
   rm -rf "$T"
 }
 
@@ -295,11 +294,11 @@ test_rc_remembers_open_and_recent_answers_between_passes() {
   local co; co="$(_rc_checkout widget-pr-71)"
   GC_PR_STATE=OPEN
   _rc_run 0; _rc_run 0
-  assert_eq "$(grep -c 'pr view' "$GC_GH")" 1 || { rm -rf "$T"; return 1; }
+  assert_eq "$(_rc_asked)" 1 || { rm -rf "$T"; return 1; }
   GC_PR_STATE=MERGED GC_CLOSED_DAYS=1
   jq '.[].at -= 7200' "$CEL_GC_REVIEW_CHECKOUT_STATE" > "$T/s" && mv "$T/s" "$CEL_GC_REVIEW_CHECKOUT_STATE"
   _rc_run 0; _rc_run 0
-  assert_eq "$(grep -c 'pr view' "$GC_GH")" 2 || { rm -rf "$T"; return 1; }
+  assert_eq "$(_rc_asked)" 2 || { rm -rf "$T"; return 1; }
   [ -d "$co" ] || { rm -rf "$T"; return 1; }
   rm -rf "$T"
 }
@@ -310,82 +309,51 @@ test_rc_dry_run_removes_nothing_writes_nothing_and_says_what_would_go() {
   _rc_run 1
   [ -d "$co" ] || { echo "a dry run removed a checkout"; rm -rf "$T"; return 1; }
   [ ! -e "$CEL_GC_REVIEW_CHECKOUT_STATE" ] || { echo "a dry run wrote state"; rm -rf "$T"; return 1; }
-  assert_eq "$rc_removed" 1 || { rm -rf "$T"; return 1; }
-  assert_contains "$(cat "$T/out")" "would remove" || { cat "$T/out"; rm -rf "$T"; return 1; }
-  assert_contains "$(cat "$T/out")" "widget#71" || { rm -rf "$T"; return 1; }
-  assert_contains "$rc_fragment" "1 review checkouts would be removed" || { echo "$rc_fragment"; rm -rf "$T"; return 1; }
+  assert_eq "$(_rc_removed)" 1 || { cat "$T/out"; rm -rf "$T"; return 1; }
+  assert_contains "$(cat "$T/out")" "would remove review checkout $co (widget#71 MERGED " || { cat "$T/out"; rm -rf "$T"; return 1; }
+  assert_contains "$(cat "$T/out")" ", 1 review checkouts would be removed (~" || { cat "$T/out"; rm -rf "$T"; return 1; }
   rm -rf "$T"
 }
 
-# A process this user owns whose open files cannot be read could be standing in
-# any checkout: every checkout is kept. A zombie, or one of the fixed system
-# processes gc already knows cannot be an agent, is not that.
-test_rc_an_unreadable_process_keeps_every_checkout() {
-  _rc_fixture
-  local co; co="$(_rc_checkout widget-pr-71)"
-  pgrep() { printf '%s\n' 999001; }
-  find() { printf "find: '/proc/999001/fd': Permission denied\n" >&2; return 1; }
-  _gc_pid_exists() { return 0; }
-  _gc_alive() { return 0; }
-  _gc_comm_of() { printf pi; }
-  _rc_run 0
-  [ -d "$co" ] || { echo "removed while a process could not be read"; rm -rf "$T"; return 1; }
-  assert_contains "$(cat "$T/out")" "cannot read" || { cat "$T/out"; rm -rf "$T"; return 1; }
-  _gc_comm_of() { printf ssh-agent; }
-  _rc_run 0
-  _rc_gone "$co" || { cat "$T/out"; rm -rf "$T"; return 1; }
-  rm -rf "$T"
-}
-
-test_rc_a_zombie_with_unreadable_files_does_not_keep_checkouts() {
-  _rc_fixture
-  local co; co="$(_rc_checkout widget-pr-71)"
-  pgrep() { printf '%s\n' 999001; }
-  find() { printf "find: '/proc/999001/fd': Permission denied\n" >&2; return 1; }
-  _gc_pid_exists() { return 0; }
-  _gc_alive() { return 1; }
-  _gc_comm_of() { printf herdr-core; }
-  _rc_run 0
-  _rc_gone "$co" || { cat "$T/out"; rm -rf "$T"; return 1; }
-  rm -rf "$T"
-}
-
-_rc_packet() { # <checkout>: a retained Rex retirement packet citing it
+_rc_packet() { # <checkout> <file name>: a retained Rex retirement packet citing it
   (umask 077 && mkdir -p "$T/rex/retirements")
   jq -n --arg c "$1" --arg r "$T/rex/widget-pr-71-review.json" \
     '{version:1, stage:"prepared", identity:{backend:"rex", role:"reviewer", agent:"pi", name:"widget-pr-71-review", cwd:$c},
-      checkout:{path:$c}, artifacts:{cwd:$c}, receipt:{path:$r}}' > "$T/rex/retirements/late.json"
-  chmod 600 "$T/rex/retirements/late.json"
+      checkout:{path:$c}, artifacts:{cwd:$c}, receipt:{path:$r}}' > "$T/rex/retirements/$2.json"
+  chmod 600 "$T/rex/retirements/$2.json"
 }
 
 # EVERY VETO IS ASKED AGAIN RIGHT BEFORE THE REMOVE. The pass reads a checkout
 # once to choose it (here: already known merged long ago, so what it holds is
 # read before the forge is asked), then spends a forge lookup; whatever
 # appears in that window - a file, a commit, a retirement packet, a reviewer
-# row, a process, a symlink in its place - keeps it.
+# row, a process, a symlink in its place - keeps it. The side effect runs in
+# the gh stub, a process of its own: what it needs is ready made.
 test_rc_every_veto_is_taken_again_adjacent_to_the_removal() {
   local c co want
   for c in 'late.txt|unique' 'commit|unique' 'packet|evidence' 'row|reviewer' 'process|live' 'symlink|unresolved'; do
     _rc_fixture
-    co="$(_rc_checkout widget-pr-71)"
+    co="$(_rc_checkout widget-pr-71)"; RC_CO="$co"
     jq -n --arg k "$co" --argjson c "$(( $(date +%s) - 864000 ))" '{($k): {state:"MERGED", at:0, closed:$c}}' > "$CEL_GC_REVIEW_CHECKOUT_STATE"
     want="${c#*|}"
     case "${c%%|*}" in
-      late.txt) GC_GH_SIDE='printf "mine\n" > "$co/late.txt"' ;;
-      commit)   GC_GH_SIDE='command git -C "$co" -c user.email=t@t -c user.name=t commit -q --allow-empty -m mine' ;;
-      packet)   GC_GH_SIDE='_rc_packet "$co"' ;;
-      row)      GC_GH_SIDE='reviewers_record "$T/ws" widget 71 w1:p3 widget-pr-71-review "$co"' ;;
-      process)  GC_GH_SIDE='( cd "$co" && exec sleep 30 ) >/dev/null 2>&1 & printf "%s" "$!" > "$T/late.pid"; sleep 0.3' ;;
-      symlink)  GC_GH_SIDE='mv "$co" "$co.real" && ln -s "$co.real" "$co"' ;;
+      late.txt) GC_GH_SIDE='printf "mine\n" > "$RC_CO/late.txt"' ;;
+      commit)   GC_GH_SIDE='git -C "$RC_CO" -c user.email=t@t -c user.name=t commit -q --allow-empty -m mine' ;;
+      packet)   (_rc_packet "$co" late && mv "$T/rex/retirements/late.json" "$T/late.json")
+                GC_GH_SIDE='mv "$T/late.json" "$T/rex/retirements/late.json"' ;;
+      row)      CEL_REVIEWERS_STATE="$T/late-rows.json" reviewers_record "$T/ws" widget 71 w1:p3 widget-pr-71-review "$co"
+                GC_GH_SIDE='cp "$T/late-rows.json" "$CEL_REVIEWERS_STATE"' ;;
+      process)  GC_GH_SIDE='( cd "$RC_CO" && exec sleep 30 ) >/dev/null 2>&1 & printf "%s" "$!" > "$T/late.pid"; sleep 0.3' ;;
+      symlink)  GC_GH_SIDE='mv "$RC_CO" "$RC_CO.real" && ln -s "$RC_CO.real" "$RC_CO"' ;;
     esac
     rm -f "$T/late.pid"
     _rc_run 0
     [ ! -s "$T/late.pid" ] || kill "$(cat "$T/late.pid")" 2>/dev/null || true
-    assert_eq "$(grep -c 'pr view' "$GC_GH")" 1 || { echo "$c: the forge was not asked"; rm -rf "$T"; return 1; }
-    assert_eq "$rc_removed" 0 || { echo "$c: removed"; cat "$T/out"; rm -rf "$T"; return 1; }
+    assert_eq "$(_rc_asked)" 1 || { echo "$c: the forge was not asked"; cat "$T/out"; rm -rf "$T"; return 1; }
+    assert_eq "$(_rc_removed)" 0 || { echo "$c: removed"; cat "$T/out"; rm -rf "$T"; return 1; }
     if [ "${c%%|*}" = symlink ]; then [ -d "$co.real" ] || { echo "symlink: target removed"; rm -rf "$T"; return 1; }
     else [ -d "$co" ] && [ ! -L "$co" ] || { echo "$c: checkout gone"; rm -rf "$T"; return 1; }; fi
-    assert_contains "$(cat "$T/out")" "1 $want" || { echo "$c"; cat "$T/out"; rm -rf "$T"; return 1; }
+    assert_contains "$(cat "$T/line")" "1 $want" || { echo "$c"; cat "$T/out"; rm -rf "$T"; return 1; }
     rm -rf "$T"
   done
 }
@@ -402,7 +370,7 @@ test_rc_only_an_iso_close_time_from_2000_on_counts() {
     GC_CLOSED_RAW="$raw"
     _rc_run 0
     [ -d "$co" ] || { echo "removed on closedAt '$raw'"; rm -rf "$T"; return 1; }
-    assert_contains "$(cat "$T/out")" "1 unknown" || { echo "'$raw'"; cat "$T/out"; rm -rf "$T"; return 1; }
+    assert_contains "$(cat "$T/line")" "1 unknown" || { echo "'$raw'"; cat "$T/out"; rm -rf "$T"; return 1; }
     rm -rf "$T"
   done
   _rc_fixture
@@ -420,12 +388,12 @@ test_rc_a_launch_in_progress_keeps_the_checkout() {
   _rc_fixture
   local co p; co="$(_rc_checkout widget-pr-71)"
   (umask 077 && mkdir -p "$T/rex")
-  ( exec 9>>"$T/rex/launch.lock"; flock 9; exec sleep 30 ) & p=$!
+  ( exec 9>>"$T/rex/launch.lock"; flock 9; exec sleep 30 ) >/dev/null 2>&1 & p=$!
   sleep 0.3
   CEL_GC_LAUNCH_LOCK_WAIT=1 _rc_run 0
   kill "$p" 2>/dev/null; wait "$p" 2>/dev/null || true
   [ -d "$co" ] || { echo "removed while a launch held the lock"; rm -rf "$T"; return 1; }
-  assert_contains "$(cat "$T/out")" "1 busy" || { cat "$T/out"; rm -rf "$T"; return 1; }
+  assert_contains "$(cat "$T/line")" "1 busy" || { cat "$T/out"; rm -rf "$T"; return 1; }
   _rc_run 0
   _rc_gone "$co" || { cat "$T/out"; rm -rf "$T"; return 1; }
   rm -rf "$T"
@@ -441,7 +409,7 @@ test_rc_a_github_answer_naming_another_pr_or_repo_keeps_the_checkout() {
     case "${c%%|*}" in number) GC_GH_NUMBER="${c#*|}" ;; url) GC_GH_URL="${c#*|}" ;; esac
     _rc_run 0
     [ -d "$co" ] || { echo "$c: removed"; rm -rf "$T"; return 1; }
-    assert_contains "$(cat "$T/out")" "1 unknown" || { echo "$c"; cat "$T/out"; rm -rf "$T"; return 1; }
+    assert_contains "$(cat "$T/line")" "1 unknown" || { echo "$c"; cat "$T/out"; rm -rf "$T"; return 1; }
     assert_contains "$(cat "$GC_GH")" "number,url" || { rm -rf "$T"; return 1; }
     rm -rf "$T"
   done
@@ -463,7 +431,21 @@ test_rc_a_private_clone_goes_only_when_it_is_the_prs() {
   _rc_run 0
   [ ! -e "$ok" ] || { echo "the PR's own clone was kept"; cat "$T/out"; rm -rf "$T"; return 1; }
   [ -d "$other/.git" ] || { echo "a clone not proven to be the PR's was removed"; rm -rf "$T"; return 1; }
-  assert_contains "$(cat "$T/out")" "1 unproven" || { cat "$T/out"; rm -rf "$T"; return 1; }
-  assert_contains "$(cat "$T/out")" "$other" || { cat "$T/out"; rm -rf "$T"; return 1; }
+  assert_contains "$(cat "$T/line")" "1 unproven" || { cat "$T/out"; rm -rf "$T"; return 1; }
+  assert_contains "$(cat "$T/out")" "look at it: $other (a private clone neither at widget#76's head nor cloned from widget)" \
+    || { cat "$T/out"; rm -rf "$T"; return 1; }
+  rm -rf "$T"
+}
+
+# Names gc cannot attribute to one declared repo's PR are kept, unresolved.
+test_rc_a_checkout_it_cannot_name_is_kept() {
+  _rc_fixture
+  local co; co="$(_rc_checkout widget-pr-071)"
+  mkdir -p "$T/reviews/notes"
+  _rc_run 1
+  [ -d "$co" ] || { rm -rf "$T"; return 1; }
+  assert_contains "$(cat "$T/out")" "  kept review checkout $T/reviews/notes: unresolved" || { cat "$T/out"; rm -rf "$T"; return 1; }
+  assert_contains "$(cat "$T/line")" "kept 2 (2 unresolved)" || { cat "$T/out"; rm -rf "$T"; return 1; }
+  assert_eq "$(_rc_asked)" 0 || { rm -rf "$T"; return 1; }
   rm -rf "$T"
 }
