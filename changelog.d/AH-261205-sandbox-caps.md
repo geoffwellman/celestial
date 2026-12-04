@@ -1,0 +1,4 @@
+### Added
+- `cel sandbox caps <id> [--max-tokens N] [--max-requests N] [--per-day] [--token-ttl MIN] [--ttl MIN] [--max-usd N] [--only-raise]` changes a live sandbox's caps without re-minting its token: the proxy holds the very next request to them. It refuses a destroyed sandbox, non-numbers, and a cap below what is already used or held, and prints the old and new caps.
+- Agent sandboxes (`cel run … --sandbox`) now default to 100,000,000 model tokens and 100,000 requests a day, counted per day rather than over the sandbox's life; job sandboxes keep their caps. Running the launch line again on a reused sandbox raises its caps to the line's where those are higher, and says so; it never lowers them.
+- At 80% of a token, request or token-life cap, the agent in the sandbox and root each get one inbox note with the command that raises it, instead of only a 403 later.

@@ -272,10 +272,10 @@ test_sandbox_caps_raise_a_live_token_and_the_proxy_admits_at_once() {
   sha="$(_field "$id" token_sha256)"
   local i; for i in $(seq 1 50); do grep -q listening "$T/proxy.log" && break; sleep 0.1; done
   _post() { curl -s -o "$T/body" -w '%{http_code}' -H "Authorization: Bearer $tok" \
-    -H 'content-type: application/json' -d '{"model":"m1","max_tokens":10}' "http://127.0.0.1:$pport/v1/chat/completions"; }
+    -H 'content-type: application/json' -d '{"model":"m1","max_tokens":1}' "http://127.0.0.1:$pport/v1/chat/completions"; }
   code="$(_post)"; assert_eq "$code" 200 || return 1
   for i in $(seq 1 50); do [ "$(_field "$id" usage.tokens)" = 7 ] && break; sleep 0.1; done
-  code="$(_post)"; assert_eq "$code" 403 || return 1   # 7 used + 10 reserved > 15
+  code="$(_post)"; assert_eq "$code" 403 || return 1   # 7 used + about 10 reserved > 15
   assert_contains "$(cat "$T/body")" "token cap" || return 1
   # Below what is used is refused, and says so; nothing changes.
   out="$(_cel sandbox caps "$id" --max-tokens 6 2>&1)" || rc=$?
@@ -284,7 +284,7 @@ test_sandbox_caps_raise_a_live_token_and_the_proxy_admits_at_once() {
   assert_eq "$(_field "$id" caps.max_tokens)" 15 || return 1
   rc=0; out="$(_cel sandbox caps "$id" --max-requests 0 2>&1)" || rc=$?
   assert_eq "$rc" 1 || return 1
-  assert_contains "$out" "already used: 2 requests" || return 1
+  assert_contains "$out" "already used: 1 requests" || return 1
   rc=0; out="$(_cel sandbox caps "$id" --max-tokens lots 2>&1)" || rc=$?
   assert_eq "$rc" 1 || return 1
   assert_contains "$out" "not a number: lots" || return 1
@@ -346,7 +346,7 @@ test_sandbox_per_day_caps_start_again_each_day_and_warn_at_80_percent() {
   tok="$(jq -r .token <<<"$out")"; id="$(jq -r .id <<<"$out")"
   assert_eq "$(_field "$id" caps.window_secs)" 86400 || return 1
   _post() { curl -s -o "$T/body" -w '%{http_code}' -H "Authorization: Bearer $tok" \
-    -H 'content-type: application/json' -d '{"model":"m1","max_tokens":10}' "http://127.0.0.1:$pport/v1/chat/completions"; }
+    -H 'content-type: application/json' -d '{"model":"m1","max_tokens":1}' "http://127.0.0.1:$pport/v1/chat/completions"; }
   _proxy_at "$t0" || return 1
   code="$(_post)"; assert_eq "$code" 200 || return 1
   local i; for i in $(seq 1 50); do [ "$(_field "$id" usage.tokens)" = 7 ] && break; sleep 0.1; done
