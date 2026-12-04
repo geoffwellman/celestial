@@ -104,7 +104,7 @@ function replacedPlaneSource({ target, flags } = {}, rootPath) {
   const parts = rel.split(path.sep);
   if (!((parts[0] === 'bin' && parts.length === 2) || (parts[0] === 'lib' && parts.length === 2 && parts[1].endsWith('.sh')) || (parts[0] === 'tools' && parts.length >= 2))) return false;
   try { if (!fs.lstatSync(file).isFile()) return false; } catch { return false; }
-  const git = spawnSync('git', ['-C', rootPath, 'ls-files', '--error-unmatch', '--', rel], { encoding: 'utf8', stdio: ['ignore', 'pipe', 'ignore'], timeout: 5000, env: { PATH: process.env.PATH, HOME: process.env.HOME, GIT_CONFIG_NOSYSTEM: '1' } });
+  const git = spawnSync('git', ['-C', rootPath, 'ls-files', '--error-unmatch', '--', rel], { encoding: 'utf8', stdio: ['ignore', 'pipe', 'ignore'], timeout: 5000, env: fixedGitEnv() });
   return !git.error && git.status === 0 && git.stdout.trim() === rel;
 }
 // An MCP server a declared npm tool (externals.yaml npm_tools) runs for the
@@ -393,20 +393,26 @@ function taskMetadata(cwd, native, pid, finalAt) {
   }
   return { root: path.join(base, root), files: evidence };
 }
-// A CACHE DIRECTORY IS NOT EVIDENCE. A directory holding a regular-file
+// A CARGO TARGET DIR IS NOT EVIDENCE. A directory below the checkout root that
+// is named `target`, is gitignored in the checkout, and holds a regular-file
 // CACHEDIR.TAG whose first line is the cachedir.org signature (cargo writes one
 // at the top of every target dir) is regenerable: it is inventoried as ONE
-// entry, its byte total from a bounded walk that hashes nothing, and does not
-// count toward the evidence byte cap. It is removed with the checkout as
-// before. A tag that is a symlink, unreadable, or carries any other first line
+// entry, its byte total from a walk that hashes nothing, and does not count
+// toward the evidence byte cap. It is removed with the checkout as before.
+// All three are required: a tag alone, which a PR or a reviewer can write
+// anywhere, would hide real files from the inventory that guards their
+// deletion. A tag that is a symlink, unreadable, or carries any other first
+// line, a folder of another name, one git does not ignore, or any git error,
 // leaves the directory inventoried file by file. The checkout itself is never
 // a cache. Packet version 1 predates this: its inventory is rebuilt the old way.
 export const PREPARED_VERSION = 2;
 const preparedVersion = version => version === 1 || version === PREPARED_VERSION;
 const CACHEDIR_SIGNATURE = 'Signature: 8a477f597d28d172789f06886806bc55';
-const MAX_CACHE_ENTRIES = 2000000;
-function cacheDirectory(directory) {
-  const tag = path.join(directory, 'CACHEDIR.TAG');
+// The same fixed environment as every other git call here.
+const fixedGitEnv = () => ({ PATH: process.env.PATH, HOME: process.env.HOME, GIT_CONFIG_NOSYSTEM: '1' });
+function cacheDirectory(cwd, rel) {
+  if (path.basename(rel) !== 'target') return false;
+  const tag = path.join(cwd, rel, 'CACHEDIR.TAG');
   let fd;
   try {
     if (!fs.lstatSync(tag).isFile()) return false;
@@ -414,16 +420,21 @@ function cacheDirectory(directory) {
     if (!fs.fstatSync(fd).isFile()) return false;
     const head = Buffer.alloc(CACHEDIR_SIGNATURE.length + 1);
     const read = fs.readSync(fd, head, 0, head.length, 0), text = head.subarray(0, read).toString('latin1');
-    return text === CACHEDIR_SIGNATURE || text === `${CACHEDIR_SIGNATURE}\n`;
+    if (text !== CACHEDIR_SIGNATURE && text !== `${CACHEDIR_SIGNATURE}\n`) return false;
   } catch { return false; } finally { if (fd !== undefined) fs.closeSync(fd); }
+  const git = spawnSync('git', ['-C', cwd, 'check-ignore', '-q', '--no-index', '--', rel], { stdio: 'ignore', timeout: 5000, env: fixedGitEnv() });
+  return !git.error && git.status === 0;
 }
-function cacheBytes(directory) {
+// The entry count is bounded; the byte total is not, on purpose: the bytes are
+// regenerable cache, never evidence, so their size is reported, not capped.
+// Symlinks inside are counted, never followed.
+function cacheBytes(directory, maxEntries) {
   const queue = [directory];
   let bytes = 0, seen = 0;
   while (queue.length) {
     const current = queue.pop();
     for (const entry of fs.readdirSync(current, { withFileTypes: true })) {
-      requireProof(++seen <= MAX_CACHE_ENTRIES, 'cache_inventory_too_large');
+      requireProof(++seen <= maxEntries, 'cache_inventory_too_large');
       const filename = path.join(current, entry.name);
       if (entry.isDirectory()) queue.push(filename);
       else if (entry.isFile()) bytes += fs.lstatSync(filename).size;
@@ -431,7 +442,7 @@ function cacheBytes(directory) {
   }
   return bytes;
 }
-export function artifacts(cwd, version = PREPARED_VERSION) {
+export function artifacts(cwd, version = PREPARED_VERSION, { maxCacheEntries = 2000000 } = {}) {
   const entries = [];
   try { fs.lstatSync(cwd); } catch (error) {
     if (error.code === 'ENOENT') return { cwd, exists: false, entries };
@@ -442,8 +453,8 @@ export function artifacts(cwd, version = PREPARED_VERSION) {
   while (queue.length) {
     const rel = queue.shift(), filename = path.join(cwd, rel), stat = fs.lstatSync(filename);
     requireProof(entries.length < 20000, 'artifact_inventory_too_large');
-    if (version >= 2 && rel !== '' && stat.isDirectory() && cacheDirectory(filename)) {
-      entries.push({ path: rel, kind: 'cache', bytes: cacheBytes(filename) });
+    if (version >= 2 && rel !== '' && stat.isDirectory() && cacheDirectory(cwd, rel)) {
+      entries.push({ path: rel, kind: 'cache', bytes: cacheBytes(filename, maxCacheEntries) });
       continue;
     }
     let hash;

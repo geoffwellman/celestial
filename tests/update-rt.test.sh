@@ -185,9 +185,14 @@ test_update_rt_keeps_five_folders_and_gc_prunes_the_cache_behind_them() {
   # predates the oldest kept install
   assert_contains "$(rt_gc_target 1)" "1 entries older than the last 5 runtime installs would be removed" || { _urt_cleanup; return 1; }
   [ -e "$target/x86_64-unknown-linux-musl/release/deps/libold-1.rlib" ] || { _urt_cleanup; return 1; }
+  # a reviewer's shared target (lib/run.sh _run_reviewer_cargo_target) is not
+  # this cache: as old, it survives
+  local rv="$XDG_CACHE_HOME/cel/target-review-x/debug/deps"
+  mkdir -p "$rv"; : >"$rv/libold-1.rlib"; touch -d '2 days ago' "$rv/libold-1.rlib"
   rt_gc_target 0 >/dev/null
   [ ! -e "$target/x86_64-unknown-linux-musl/release/deps/libold-1.rlib" ] || { echo "old cache entry kept"; _urt_cleanup; return 1; }
   [ -x "$target/x86_64-unknown-linux-musl/release/cel" ] || { echo "gc removed a final binary"; _urt_cleanup; return 1; }
+  [ -e "$rv/libold-1.rlib" ] || { echo "gc pruned a reviewer's shared cargo target"; _urt_cleanup; return 1; }
   _urt_cleanup
 }
 

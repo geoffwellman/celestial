@@ -514,6 +514,8 @@ test_targeted_rex_reviewer_retirement_dry_run_then_retires() {
 # cap it still retires. The 1.5 GiB in it is one sparse file.
 _rr_cargo_target() { # valid|bad|symlink
   local t="$RR_CO/rust/target" sig='Signature: 8a477f597d28d172789f06886806bc55'
+  # a checkout that ignores its cargo target, as celestial's does
+  git init -q "$RR_CO"; printf 'target/\n' > "$RR_CO/.gitignore"
   mkdir -p "$t/debug/deps"
   truncate -s 1536M "$t/debug/deps/libbig.rlib"
   case "$1" in
