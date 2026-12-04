@@ -354,17 +354,25 @@ _wd_root_owned() { # <path>
   ids="$(_wd_root_ids)"
   [ "${st%% *}" = "${ids%%:*}" ] && (( (8#${st##* } & 8#022) == 0 ))
 }
-# Every existing folder above <path> (resolved), up to and including <top>, is
-# root's and writable by nobody else. Otherwise prints the first that is not
-# (or <path> itself, resolved, when it is not under <top>).
-_wd_root_parents() { # <path> <top>
-  local p top; p="$(readlink -m -- "$1")"; top="$(readlink -m -- "$2")"
+# Every existing folder above <path> (resolved), up to and including <top>,
+# passes <check> (default _wd_root_owned). Otherwise prints the first that
+# does not (or <path> itself, resolved, when it is not under <top>).
+_wd_root_parents() { # <path> <top> [<check>]
+  local p top check="${3:-_wd_root_owned}"; p="$(readlink -m -- "$1")"; top="$(readlink -m -- "$2")"
   while [ "$p" != / ]; do
     p="$(dirname -- "$p")"
-    [ ! -e "$p" ] || _wd_root_owned "$p" || { printf '%s' "$p"; return 1; }
+    [ ! -e "$p" ] || "$check" "$p" || { printf '%s' "$p"; return 1; }
     [ "$p" != "$top" ] || return 0
   done
   readlink -m -- "$1"; return 1
+}
+# A system folder above root's own: root's and writable by nobody else, except
+# root's own group (gid 0 holds only root). Debian's 2775 root:staff /usr/local
+# fails: anyone in staff could plant /usr/local/libexec/cel before root.
+_wd_root_above() { # <dir>
+  local st u g m ids; st="$(stat -c '%u %g %a' -- "$1" 2>/dev/null)" || return 1
+  read -r u g m <<< "$st"; ids="$(_wd_root_ids)"
+  [ "$u" = "${ids%%:*}" ] && (( (8#$m & 8#002) == 0 )) && { (( (8#$m & 8#020) == 0 )) || [ "$g" = "${ids##*:}" ]; }
 }
 # Root's, or one of rustup's proxies (cargo -> rustup): a link of root's whose
 # target is one hop away, inside <dir>, a file of root's itself, and in
@@ -381,11 +389,16 @@ _wd_root_owned_in() { # <path> <dir>
   t="$(readlink -e -- "$t")" && d="$(readlink -e -- "$2")" || return 1
   [[ "$t" == "$d"/* ]] && _wd_root_owned "$t" && _wd_root_parents "$t" "$d" >/dev/null
 }
-# Dies, naming the folder, unless every folder above <dir> is root's.
+# Dies, naming the folder and what to do, unless every folder above <dir> is
+# root's.
 _wd_root_parents_ok() { # <dir>
-  local bad
-  bad="$(_wd_root_parents "$1" "$(_wd_path /)")" \
-    || die "cel watchdog install: $bad is not root's, or others can write to it (it holds $1) - fix it first"
+  local bad st u grp m ids
+  bad="$(_wd_root_parents "$1" "$(_wd_path /)" _wd_root_above)" && return 0
+  st="$(stat -c '%u %G %a' -- "$bad" 2>/dev/null)"; read -r u grp m <<< "$st"; ids="$(_wd_root_ids)"
+  if [ "$u" = "${ids%%:*}" ] && [ -n "$m" ] && (( (8#$m & 8#002) == 0 )); then
+    die "cel watchdog install: $bad is writable by group $grp (Debian ships /usr/local this way), so anyone in $grp could plant what root runs from $1: run \`sudo chmod g-w $bad\` and rerun"
+  fi
+  die "cel watchdog install: $bad is not root's, or others can write to it (it holds $1) - fix it first"
 }
 # A folder of root's: created 0755, or accepted only if it already is root's;
 # either way only under folders of root's.

@@ -397,6 +397,21 @@ It:
    first, and removes the older unit-text watchdog (`cel-manager-watchdog`)
    only once the new timer is active, so a failure leaves the old one running.
 
+**Root-only folders.** Every folder above `/opt/cel-rust`, `/var/lib/cel`,
+`/etc/cel` and `/usr/local/libexec/cel`, up to `/`, must be owned by root and
+writable by nobody else. Group-writable is accepted only when the group is
+root's (gid 0). The stock Ubuntu 0755 layout passes. Debian ships `/usr/local`
+as 2775 root:staff, and anyone in `staff` could create
+`/usr/local/libexec/cel` before root does, so install refuses and says what
+to do:
+
+```bash
+sudo chmod g-w /usr/local
+```
+
+There is no setting to move the binary elsewhere: the unit's `ExecStart` path
+is fixed.
+
 **The bootstrap trust anchor.** That first install runs your checkout's bash
 as root - there is nothing root-owned to run instead yet - so run it from a
 checkout you trust (one on `origin/main`, with no local changes). It is the

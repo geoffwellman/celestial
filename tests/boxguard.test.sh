@@ -430,28 +430,56 @@ test_watchdog_install_refuses_a_cargo_symlink_into_a_folder_others_can_write() {
 }
 
 # The folders above root's own (/opt, /var/lib, /usr/local/libexec, / itself)
-# are root's and writable by nobody else, or install refuses and names one.
-_wd_refused_parent() { # <folder> <what>
+# are root's and writable by nobody else but root's group, or install refuses
+# and names one.
+_wd_refused_parent() { # <message part> <what>
   local out rc=0; out="$(_wd_cmd "$ON_MAIN" install 2>&1)" || rc=$?
   [ "$rc" -ne 0 ] || { echo "installed under $2"; return 1; }
-  assert_contains "$out" "$1 is not root's" || return 1
+  assert_contains "$out" "$1" || return 1
   ! grep -q '^cargo' "$T/log" 2>/dev/null || { echo "built under $2"; return 1; }
   [ ! -e "$R/usr/local/libexec/cel/cel-watchdog" ] || { echo "a binary was installed under $2"; return 1; }
 }
 
+# The fake root only exists for a suite user who is not root: as uid 0 every
+# path would be the real one, so these say so and stand down.
+_wd_not_as_root() { # <test>
+  [ "$(id -u)" = 0 ] || return 1
+  echo "  skip $1: the fake root needs a non-root suite user (running as uid 0)" >&2
+}
+
 test_watchdog_install_refuses_folders_above_roots_that_are_not_roots() {
+  ! _wd_not_as_root "${FUNCNAME[0]}" || return 0
   _wd_fake
   chmod 0757 "$R/opt"
-  _wd_refused_parent "$R/opt" "an /opt others can write" || return 1
-  chmod 0755 "$R/opt"; mkdir -p "$R/var/lib"; chmod 0775 "$R/var/lib"
-  _wd_refused_parent "$R/var/lib" "a /var/lib its group can write" || return 1
-  chmod 0755 "$R/var/lib"; chmod 0757 "$R"
-  _wd_refused_parent "$R" "a / others can write" || return 1
+  _wd_refused_parent "$R/opt is not root's" "an /opt others can write" || return 1
+  chmod 0755 "$R/opt"; chmod 0757 "$R"
+  _wd_refused_parent "$R is not root's" "a / others can write" || return 1
   chmod 0755 "$R"
   # owned by someone else: the suite's user plays root, so a folder of the
-  # real root's is "not root's" here
+  # real root's (uid 0, never the suite's user here) is "not root's"
   ln -s /usr/share "$R/usr/local"
-  _wd_refused_parent "/usr/share" "a /usr/local of someone else's" || return 1
+  _wd_refused_parent "/usr/share is not root's" "a /usr/local of someone else's" || return 1
+  rm -rf "$T"
+}
+
+# Group-writable is fine for root's own group (gid 0 holds only root), and
+# refused with the fix for any other group - Debian's 2775 root:staff
+# /usr/local.
+test_watchdog_install_group_writable_folders_above_roots() {
+  ! _wd_not_as_root "${FUNCNAME[0]}" || return 0
+  _wd_fake
+  mkdir -p "$R/usr/local" && chmod 2775 "$R/usr/local"   # group: the suite user's, i.e. root's
+  _wd_cmd "$ON_MAIN" install >/dev/null 2>&1 || { echo "refused a /usr/local writable only by root's group"; return 1; }
+  rm -rf "$T"
+  local staff g
+  for g in $(id -G); do [ "$g" = "$(id -g)" ] || { staff="$g"; break; }; done
+  if [ -z "$staff" ]; then
+    echo "  skip the other-group case: the suite user is in no group but its own" >&2; return 0
+  fi
+  _wd_fake
+  mkdir -p "$R/usr/local" && chgrp "$staff" "$R/usr/local" && chmod 2775 "$R/usr/local"
+  _wd_refused_parent "$R/usr/local is writable by group $(getent group "$staff" | cut -d: -f1)" "a /usr/local its other group can write" || return 1
+  _wd_refused_parent "run \`sudo chmod g-w $R/usr/local\`" "a /usr/local its other group can write" || return 1
   rm -rf "$T"
 }
 
@@ -577,15 +605,20 @@ test_watchdog_uninstall_removes_binary_config_clone_and_toolchain() {
   rm -rf "$T"
 }
 
+# Neither reads the live /var/lib/cel: a box where the owner has run sudo cel
+# watchdog install (even half-way) has root's clone there, and the advice
+# then names it instead of $CEL_ROOT.
 test_watchdog_install_needs_root() {
   [ "$(id -u)" != 0 ] || return 0
-  local out rc=0; out="$(unset CEL_WATCHDOG_FAKE_ROOT; cmd_watchdog install 2>&1)" || rc=$?
+  local out rc=0
+  out="$(unset CEL_WATCHDOG_FAKE_ROOT; _wd_installed_once() { return 1; }; cmd_watchdog install 2>&1)" || rc=$?
   [ "$rc" -ne 0 ] || { echo "installed without root"; return 1; }
   assert_contains "$out" "sudo $CEL_ROOT/bin/cel watchdog install"
 }
 
 test_watchdog_print_shows_the_unit() {
-  local out; out="$(cmd_watchdog print)"
+  local out r; r="$(mktemp -d)"
+  out="$(CEL_WATCHDOG_FAKE_ROOT="$r" cmd_watchdog print)"; rm -rf "$r"
   assert_contains "$out" "ExecStart=/usr/local/libexec/cel/cel-watchdog tick"
   assert_contains "$out" "OnUnitActiveSec=1min"
   assert_contains "$out" "sudo $CEL_ROOT/bin/cel watchdog install"
