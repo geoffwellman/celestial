@@ -312,7 +312,10 @@ _run_reviewer_cargo_target() { # <repo>
 # script, where the runtime starts, it builds the PATH as
 #   $CEL_ROOT/bin, its Linear skill bin   leading: `cel` must be the plane's
 #                                         (a reviewer's: tools/reviewers/bin
-#                                         first, for its `cargo`)
+#                                         first, for its `cargo`, and rustup's
+#                                         ${CARGO_HOME:-~/.cargo}/bin last, for
+#                                         the real one - a launch's PATH need
+#                                         not hold it)
 #   the PATH the runtime would otherwise have had, in its own order
 #   mise shims, ~/.local/bin              appended, only when absent
 # each directory once (its first place), and execs the rest of the line under
@@ -325,6 +328,7 @@ _run_reviewer_cargo_target() { # <repo>
 _run_launch_path_lead() { # [role]
   [ "${1:-}" != reviewer ] || printf '%s/tools/reviewers/bin:' "$CEL_ROOT"
   printf '%s/bin:%s/core/skills/linear/bin' "$CEL_ROOT" "$CEL_ROOT"
+  [ "${1:-}" != reviewer ] || printf ':%s/bin' "${CARGO_HOME:-$HOME/.cargo}"
 }
 _run_launch_path_tail() {
   [ ! -d "$HOME/.local/share/mise/shims" ] || printf '%s/.local/share/mise/shims:' "$HOME"

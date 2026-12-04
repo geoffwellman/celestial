@@ -4,9 +4,13 @@
 # (_run_reviewer_cargo_target), and cargo takes a workspace crate's last
 # compile from any checkout as fresh while this checkout's files are older - so
 # one PR's review would build and test another PR's crates. This runs the real
-# cargo, the next one on PATH, through rt_cargo (lib/rt.sh), which cleans the
-# workspace's crates whenever another checkout or commit built there last.
-# Without a target folder it is the real cargo, untouched.
+# cargo through rt_cargo (lib/rt.sh), which cleans the workspace's crates
+# whenever another checkout or commit built there last. Without a target
+# folder it is the real cargo, untouched.
+# THE REAL CARGO IS RUSTUP'S: ${CARGO_HOME:-~/.cargo}/bin/cargo, whatever the
+# launch's PATH held (a Rex script's or the steward's need not hold that
+# folder); else the next cargo on PATH; else it says where it looked, and
+# fails. Its folder leads the PATH cargo and rt_cargo run with.
 here="$(cd "${BASH_SOURCE[0]%/*}" && pwd -P)" || exit 1
 path="" d=""
 IFS=: read -ra dirs <<<"$PATH"
@@ -14,8 +18,15 @@ for d in "${dirs[@]}"; do
   [ -n "$d" ] && [ "$(cd "$d" 2>/dev/null && pwd -P)" = "$here" ] && continue
   path="$path${path:+:}$d"
 done
-export PATH="$path"
-[ -n "${CARGO_TARGET_DIR:-}" ] || exec cargo "$@"
+home_bin="${CARGO_HOME:-$HOME/.cargo}/bin"
+if [ -x "$home_bin/cargo" ]; then real="$home_bin/cargo"
+else real="$(PATH="$path" command -v cargo)" || real=""; fi
+if [ -z "$real" ]; then
+  printf 'cargo: no cargo for this reviewer - none in %s (rustup'"'"'s; CARGO_HOME, else ~/.cargo) or on PATH; install the toolchain: cel setup\n' "$home_bin" >&2
+  exit 127
+fi
+export PATH="${real%/*}:$path"
+[ -n "${CARGO_TARGET_DIR:-}" ] || exec "$real" "$@"
 # shellcheck source=lib/rt.sh
 . "$here/../../../lib/rt.sh" || exit 1
 rt_cargo "$@"
