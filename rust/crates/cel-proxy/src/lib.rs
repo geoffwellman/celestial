@@ -550,8 +550,8 @@ fn admit(id: &str, model: &str, reserve: u64) -> Result<(String, String), Refusa
                     x.usage.requests, x.caps.max_requests
                 )));
             }
-            let held = x.usage.tokens + x.usage.reserved;
-            if held + reserve > x.caps.max_tokens {
+            let held = x.usage.tokens.saturating_add(x.usage.reserved);
+            if held.saturating_add(reserve) > x.caps.max_tokens {
                 return say(Refusal::Denied(format!(
                 "token cap: {held} used or held, this request reserves {reserve}, the cap is {}{}",
                 x.caps.max_tokens,
@@ -582,7 +582,7 @@ fn settle(id: &str, owner: &str, provider: &str, reserved: u64, used: u64) {
     let res = receipt::update(id, |x| {
         x.usage.reserved = x.usage.reserved.saturating_sub(reserved);
         x.roll_window(now);
-        x.usage.tokens += used;
+        x.usage.tokens = x.usage.tokens.saturating_add(used);
         warnings = x.cap_warnings(now);
         Ok(())
     });

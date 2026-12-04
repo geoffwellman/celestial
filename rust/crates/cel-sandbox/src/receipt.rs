@@ -80,6 +80,12 @@ pub struct Caps {
     pub window_secs: u64,
 }
 
+/// `used` is at least 80% of `cap`, in arithmetic that cannot overflow
+/// (a cap may be u64::MAX).
+fn at80(used: u64, cap: u64) -> bool {
+    u128::from(used) * 5 >= u128::from(cap) * 4
+}
+
 fn is_zero(n: &u64) -> bool {
     *n == 0
 }
@@ -113,7 +119,7 @@ impl Receipt {
         }
         if self.usage.window_start == 0 {
             self.usage.window_start = now;
-        } else if now >= self.usage.window_start + w {
+        } else if now >= self.usage.window_start.saturating_add(w) {
             self.usage.window_start = now - (now - self.usage.window_start) % w;
             self.usage.tokens = 0;
             self.usage.requests = 0;
@@ -134,14 +140,14 @@ impl Receipt {
             " today"
         };
         let ws = self.usage.window_start;
-        let held = self.usage.tokens + self.usage.reserved;
+        let held = self.usage.tokens.saturating_add(self.usage.reserved);
         let life = self.caps.token_expires_at.saturating_sub(self.created_at);
         let lived = now.saturating_sub(self.created_at);
         let id = self.id.clone();
         let checks = [
             (
                 format!("tokens@{ws}"),
-                held * 5 >= self.caps.max_tokens * 4,
+                at80(held, self.caps.max_tokens),
                 format!(
                     "{held} of its {} model tokens{per}; raise it: cel sandbox caps {id} --max-tokens {}",
                     self.caps.max_tokens,
@@ -150,7 +156,7 @@ impl Receipt {
             ),
             (
                 format!("requests@{ws}"),
-                self.usage.requests * 5 >= self.caps.max_requests * 4,
+                at80(self.usage.requests, self.caps.max_requests),
                 format!(
                     "{} of its {} model requests{per}; raise it: cel sandbox caps {id} --max-requests {}",
                     self.usage.requests,
@@ -160,7 +166,7 @@ impl Receipt {
             ),
             (
                 format!("token_ttl@{}", self.caps.token_expires_at),
-                life > 0 && lived * 5 >= life * 4,
+                life > 0 && at80(lived, life),
                 format!(
                     "its model token expires in {} minutes; extend it: cel sandbox caps {id} --token-ttl 1440 --ttl 1440",
                     self.caps.token_expires_at.saturating_sub(now) / 60
@@ -563,5 +569,20 @@ pub(crate) mod tests {
         r.roll_window(10_000_000);
         assert_eq!((r.usage.tokens, r.usage.window_start), (5, 0));
         assert!(!serde_json::to_string(&r).unwrap().contains("window"));
+        // Extreme values never panic: in the proxy that would be a 500.
+        r.token_sha256 = Some("x".into());
+        r.caps.max_tokens = u64::MAX;
+        r.caps.max_requests = u64::MAX;
+        r.caps.token_expires_at = u64::MAX;
+        r.caps.window_secs = u64::MAX;
+        r.usage = Usage {
+            tokens: u64::MAX,
+            reserved: u64::MAX,
+            requests: u64::MAX,
+            window_start: u64::MAX,
+            ..Usage::default()
+        };
+        r.roll_window(u64::MAX);
+        assert_eq!(r.cap_warnings(u64::MAX).len(), 2);
     }
 }

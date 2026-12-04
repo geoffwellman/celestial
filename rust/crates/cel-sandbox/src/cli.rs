@@ -817,7 +817,7 @@ fn caps(a: &Args) -> Out {
         if usd.is_some() && model {
             bail!("--max-usd caps compute spend only, and sandbox {id} has a model token: its model use is capped by --max-tokens and --max-requests");
         }
-        let held = x.usage.tokens + x.usage.reserved;
+        let held = x.usage.tokens.saturating_add(x.usage.reserved);
         if let Some(n) = tokens {
             if !(raise && n <= x.caps.max_tokens) {
                 if n < held {
@@ -843,13 +843,13 @@ fn caps(a: &Args) -> Out {
                 .saturating_sub(x.created_at)
                 .div_ceil(60);
             if !(raise && m <= life) {
-                x.caps.token_expires_at = now + m * 60;
+                x.caps.token_expires_at = now.saturating_add(m.saturating_mul(60));
             }
         }
         if let Some(m) = life {
             let had = x.expires_at.saturating_sub(x.created_at).div_ceil(60);
             if !(raise && m <= had) {
-                x.expires_at = now + m * 60;
+                x.expires_at = now.saturating_add(m.saturating_mul(60));
             }
         }
         if let Some(u) = usd {
