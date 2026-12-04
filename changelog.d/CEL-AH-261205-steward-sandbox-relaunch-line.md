@@ -1,0 +1,3 @@
+### Fixed
+- A solo lane's Rex relaunch line now names the profile it runs on (the one named at launch, or the one the lane remembers), so a Rex restore and the steward's fix for an agent in a sandbox say what it runs on. Naming the profile a lane already keeps is no new choice: a model the lane remembers (a live switch) still stands.
+- The steward's fix for an agent in a sandbox whose inbox wake is not running no longer prints the launch's `--sandbox-max-tokens`, `--sandbox-max-requests` or `--sandbox-ttl`: the line reuses the running sandbox, which takes those only when it is made, so its own caps (its receipt's) stand.

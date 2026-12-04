@@ -1943,6 +1943,12 @@ _run_sandbox_up() ( # provider name ws inbox-me cwd runtime env-role models toke
   printf '%s' "$id"
 )
 
+# A Rex receipt's relaunch line: the role, product, lane, workspace, Rex and
+# the profile/model/thinking the owner named - for a lane, the profile it
+# runs on, named or remembered, so the line says what it runs on (a Rex
+# restore runs it; the steward's fix for an agent in a sandbox prints it).
+# A lane's model stays with the lane's memory (launch-model): a live switch
+# remembered after this line was recorded must not be undone by it.
 _run_rex_relaunch() {
   local -a line=(run)
   case "$role" in
@@ -1954,10 +1960,8 @@ _run_rex_relaunch() {
   esac
   [ "$role" = core ] || line+=(--workspace "${workspace:-$(ws_name "$wsdir")}")
   line+=(--session-backend rex)
-  if [ -z "${lane:-}" ]; then
-    [ -z "${profile_opt:-}" ] || line+=(--profile "$profile_opt")
-    [ -z "${model_opt:-}" ] || line+=(--model "$model_opt")
-  fi
+  [ -z "${profile_opt:-}" ] || line+=(--profile "$profile_opt")
+  [ -n "${lane:-}" ] || [ -z "${model_opt:-}" ] || line+=(--model "$model_opt")
   [ -z "${thinking_opt:-}" ] || line+=(--thinking "$thinking_opt")
   [ -z "${sandbox:-}" ] || line+=(--sandbox "$sandbox" --sandbox-models "$sandbox_models" \
     --sandbox-max-tokens "$sandbox_tokens" --sandbox-max-requests "$sandbox_requests" --sandbox-ttl "$sandbox_ttl")
@@ -3650,15 +3654,21 @@ _cmd_run() { # shared role/runtime resolution; cmd_run holds admission for actua
   # flag - would otherwise come back on the product's default, a different
   # runtime, and its session would not resume. The launch writes the choice
   # beside the lane's role file; a later --profile replaces it, including any
-  # old explicit model. Model overrides are lane-local, never profile edits.
-  local lane_profile_file="" lane_profile_explicit="" lane_model_explicit=""
+  # old explicit model. Naming the profile it already keeps is no new choice
+  # (its Rex relaunch line names it): its remembered model stands. Model
+  # overrides are lane-local, never profile edits.
+  local lane_profile_file="" lane_profile_explicit="" lane_model_explicit="" lane_profile_kept=""
   [ -z "$lane" ] || lane_profile_file="$cwd/launch-profile"
   [ -z "$lane" ] || lane_model_explicit="$model_opt"
   # Only choices the owner NAMED are remembered, not workspace defaults.
   [ -z "$lane_profile_file" ] || lane_profile_explicit="$profile"
-  if [ -z "$profile" ] && [ -n "$lane_profile_file" ] && [ -s "$lane_profile_file" ]; then
-    IFS= read -r profile < "$lane_profile_file"
+  if [ -n "$lane_profile_file" ] && [ -s "$lane_profile_file" ]; then
+    IFS= read -r lane_profile_kept < "$lane_profile_file" || true
   fi
+  [ "$lane_profile_explicit" != "$lane_profile_kept" ] || lane_profile_explicit=""
+  [ -n "$profile" ] || profile="$lane_profile_kept"
+  # A lane's relaunch line names the profile it runs on (_run_rex_relaunch).
+  [ -z "$lane" ] || profile_opt="$profile"
   if [ -z "$profile" ] && [ "$solo" -eq 1 ]; then
     profile="$(role_profile_for "$wsdir" solo "$bind")"
   fi

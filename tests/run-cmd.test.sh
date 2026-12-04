@@ -2537,6 +2537,34 @@ test_run_solo_lane_bare_rex_restart_keeps_native_runtime_and_model() {
   assert_contains "$out" '--model claude-sonnet-5-5'
   rm -rf "$T"
 }
+# A LANE'S REX RELAUNCH LINE NAMES ITS PROFILE: the one named at launch, or,
+# launched without one, the one the lane remembers - so the line a Rex
+# restore runs, and the steward's fix for an agent in a sandbox, says what it
+# runs on. Naming the profile the lane already keeps is no new choice: a
+# model the lane remembers (a live switch, --remember-current-model) stands.
+# A workspace default is never pinned in it.
+test_run_solo_lane_rex_relaunch_line_names_its_profile() {
+  _lane_model_setup
+  local cwd="$T/.cel/solo/bundle/lane-ui" out
+  _rex_preflight() { :; }
+  _rex_launch() { printf 'relaunch=%s\nargs=%s\n' "$_REX_RELAUNCH" "${*:6}"; }
+  out="$(cd "$T" && cmd_run solo --product bundle --lane ui --session-backend rex --profile claude-lane 2>&1)"
+  assert_contains "$out" '"--lane","ui","--workspace","'"$(ws_name "$T")"'","--session-backend","rex","--profile","claude-lane"]' || { rm -rf "$T"; return 1; }
+  out="$(cd "$T" && cmd_run solo --product bundle --lane ui --session-backend rex 2>&1)"
+  assert_contains "$out" '"--profile","claude-lane"]' || { rm -rf "$T"; return 1; }
+  # Its remembered model survives the line naming the same profile...
+  _run_lane_choices_commit "$cwd" '' claude-sonnet-5-5 claude 0
+  out="$(cd "$T" && cmd_run solo --product bundle --lane ui --session-backend rex --profile claude-lane 2>&1)"
+  assert_contains "$out" '--model claude-sonnet-5-5' || { rm -rf "$T"; return 1; }
+  assert_eq "$(jq -r .model "$cwd/launch-model" 2>/dev/null)" claude-sonnet-5-5 || { rm -rf "$T"; return 1; }
+  case "$out" in *'"--model"'*) echo "the lane's model was pinned in its line: $out"; rm -rf "$T"; return 1 ;; esac
+  # ...and a lane on the workspace default names no profile.
+  rm -f "$cwd/launch-profile" "$cwd/launch-model"
+  out="$(cd "$T" && cmd_run solo --product bundle --lane ui --session-backend rex 2>&1)"
+  assert_contains "$out" 'relaunch=["run","solo"' || { echo "$out"; rm -rf "$T"; return 1; }
+  case "$out" in *'"--profile"'*) echo "a workspace default was pinned: $out"; rm -rf "$T"; return 1 ;; esac
+  rm -rf "$T"
+}
 # A NEW PROFILE ON THE SAME RUNTIME RESUMES: a pi lane restarted onto another
 # pi profile (here one with tools: [+codemode]) comes back in its own pane on
 # its own session, with the new profile's flags - only a runtime switch
