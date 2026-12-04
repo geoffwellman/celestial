@@ -86,10 +86,6 @@ fn at80(used: u64, cap: u64) -> bool {
     u128::from(used) * 5 >= u128::from(cap) * 4
 }
 
-fn is_zero(n: &u64) -> bool {
-    *n == 0
-}
-
 #[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq)]
 pub struct Usage {
     #[serde(default)]
@@ -110,17 +106,21 @@ pub struct Usage {
 }
 
 impl Receipt {
-    /// Starts a new cap window when the current one has ended: its counts go
+    /// The daily window, resetting every 24h (window_secs) from its start:
+    /// starts a new cap window when the current one has ended: its counts go
     /// back to 0 (a reservation in flight stays held), and so do its warnings.
     pub fn roll_window(&mut self, now: u64) {
         let w = self.caps.window_secs;
         if w == 0 {
             return;
         }
-        if self.usage.window_start == 0 {
+        // A start not yet come (an edited receipt, a clock set back) is now.
+        // A new window starts from now, so the count starts again at most
+        // once per window_secs.
+        if self.usage.window_start == 0 || self.usage.window_start > now {
             self.usage.window_start = now;
         } else if now >= self.usage.window_start.saturating_add(w) {
-            self.usage.window_start = now - (now - self.usage.window_start) % w;
+            self.usage.window_start = now;
             self.usage.tokens = 0;
             self.usage.requests = 0;
             self.usage.warned.retain(|k| k.starts_with("token_ttl@"));
@@ -546,11 +546,19 @@ pub(crate) mod tests {
         assert!(r.cap_warnings(1001).is_empty(), "warned twice in one day");
         r.usage.reserved = 3;
         r.roll_window(1000 + 86400 * 2 + 7);
-        assert_eq!(r.usage.window_start, 1000 + 86400 * 2);
+        assert_eq!(r.usage.window_start, 1000 + 86400 * 2 + 7);
         assert_eq!(
             (r.usage.tokens, r.usage.requests, r.usage.reserved),
             (0, 0, 3)
         );
+        // A start in the future is now, keeping the count; the next reset is
+        // a whole window on.
+        r.usage.tokens = 3;
+        r.usage.window_start = u64::MAX - 1;
+        r.roll_window(5000);
+        assert_eq!((r.usage.window_start, r.usage.tokens), (5000, 3));
+        r.roll_window(5000 + 86399);
+        assert_eq!(r.usage.tokens, 3);
         r.usage.tokens = 90;
         assert_eq!(r.cap_warnings(1000 + 86400 * 2 + 8).len(), 1);
         // The token's life: once, at 80% of it.

@@ -352,18 +352,63 @@ test_sandbox_per_day_caps_start_again_each_day_and_warn_at_80_percent() {
   local i; for i in $(seq 1 50); do [ "$(_field "$id" usage.tokens)" = 7 ] && break; sleep 0.1; done
   code="$(_post)"; assert_eq "$code" 403 || return 1
   assert_contains "$(cat "$T/body")" "a day" || return 1
+  local j; for j in $(seq 1 50); do [ -s "$T/inbox/default.jsonl" ] && [ "$(grep -c "model tokens today" "$T/inbox/demo.jsonl" 2>/dev/null)" = 1 ] && break; sleep 0.1; done
   # Past 80% of the day's tokens: one note to the agent (the relay carries it in) and one to root, with the command.
   assert_eq "$(jq -r 'select(.to == "w1") | .message' "$T/inbox/demo.jsonl" | grep -c "sandbox $id is at 80% of a cap: .* model tokens today; raise it: cel sandbox caps $id --max-tokens 24")" 1 \
     || { echo "agent note:"; cat "$T/inbox/demo.jsonl" 2>/dev/null; return 1; }
   assert_eq "$(jq -r 'select(.to == "root") | .message' "$T/inbox/default.jsonl" | grep -c "model tokens today")" 1 \
     || { echo "root note:"; cat "$T/inbox/default.jsonl" 2>/dev/null; return 1; }
+  # Raised the same day: a new note at the new level.
+  _cel sandbox caps "$id" --max-tokens 20 >/dev/null || return 1
+  code="$(_post)"; assert_eq "$code" 200 || { cat "$T/body"; return 1; }
+  _until_count() { local i; for i in $(seq 1 50); do [ "$(grep -c "$1" "$T/inbox/demo.jsonl")" = "$2" ] && return 0; sleep 0.1; done; return 1; }
+  _until_count "cel sandbox caps $id --max-tokens 40" 1 || { echo "no note at the raised level"; cat "$T/inbox/demo.jsonl"; return 1; }
   # A day on, the count starts again: admitted, and warned once for the new day.
   _proxy_at "$((t0 + 86400 + 5))" || return 1
   code="$(_post)"; assert_eq "$code" 200 || { cat "$T/body"; return 1; }
   for i in $(seq 1 50); do [ "$(_field "$id" usage.tokens)" = 7 ] && break; sleep 0.1; done
+  code="$(_post)"; assert_eq "$code" 200 || return 1   # 7 + about 10 within the raised 20
+  for i in $(seq 1 50); do [ "$(_field "$id" usage.tokens)" = 14 ] && break; sleep 0.1; done
   code="$(_post)"; assert_eq "$code" 403 || return 1
-  assert_eq "$(grep -c "model tokens today" "$T/inbox/demo.jsonl")" 2 || return 1
+  _until_count "model tokens today" 3 || { echo "the new day was not warned once"; grep "model tokens today" "$T/inbox/demo.jsonl"; return 1; }
   kill "$PROXY_PID" 2>/dev/null; unset PROXY_PID
+  rm -rf "$T"
+}
+
+test_sandbox_caps_only_raise_never_caps_an_unlimited_usd_sandbox() {
+  _sbx || return 1
+  local id out
+  id="$(_new)" || return 1
+  out="$(_cel sandbox caps "$id" --only-raise --max-usd 5)" || { echo "$out"; return 1; }
+  assert_eq "$(jq -c '[.new.max_usd, .changed]' <<<"$out")" '[0,[]]' || return 1
+  out="$(_cel sandbox caps "$id" --max-usd 5)" || return 1
+  out="$(_cel sandbox caps "$id" --only-raise --max-usd 0)" || return 1
+  assert_eq "$(jq -c '[.old.max_usd, .new.max_usd]' <<<"$out")" '[5,0]' || { echo "0 (none) is not higher: $out"; return 1; }
+  rm -rf "$T"
+}
+
+test_sandbox_a_cap_warning_that_hangs_never_holds_up_the_request() {
+  _sbx || return 1
+  local tok id gport pport out code t0 t1
+  _fake_gateway "$T/gport" "$T/seen"; _wait_file "$T/gport" || { echo "gateway stand-in did not start"; return 1; }
+  gport="$(cat "$T/gport")"
+  pport="$(python3 -c 'import socket; s=socket.socket(); s.bind(("127.0.0.1",0)); print(s.getsockname()[1])')"
+  out="$(_cel sandbox create --provider fake --owner w1 --purpose agent --workspace demo --agent w1 \
+    --models m1 --max-requests 100 --max-tokens 12 --per-day)" || return 1
+  tok="$(jq -r .token <<<"$out")"; id="$(jq -r .id <<<"$out")"
+  # Root's and the agent's mailboxes are pipes nobody reads: a send hangs.
+  mkdir -p "$T/inbox"; mkfifo "$T/inbox/demo.jsonl" "$T/inbox/default.jsonl"
+  _proxy_at "" || return 1
+  t0="$(date +%s%N)"
+  code="$(curl -s -m 10 -o "$T/body" -w '%{http_code}' -H "Authorization: Bearer $tok" -H 'content-type: application/json' \
+    -d '{"model":"m1","max_tokens":1}' "http://127.0.0.1:$pport/v1/chat/completions")"
+  t1="$(date +%s%N)"
+  assert_eq "$code" 200 || { cat "$T/body"; return 1; }
+  [ $(( (t1 - t0) / 1000000 )) -lt 3000 ] || { echo "the request waited $(( (t1 - t0) / 1000000 ))ms for the warning"; return 1; }
+  _field "$id" usage.warned | grep -q "tokens@" || { echo "the warning was not recorded"; return 1; }
+  # Let the hung sends finish, then stop.
+  timeout 5 cat "$T/inbox/demo.jsonl" >/dev/null 2>&1 & timeout 5 cat "$T/inbox/default.jsonl" >/dev/null 2>&1 &
+  sleep 1; kill "$PROXY_PID" 2>/dev/null; unset PROXY_PID
   rm -rf "$T"
 }
 

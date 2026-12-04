@@ -852,9 +852,11 @@ fn caps(a: &Args) -> Out {
                 x.expires_at = now.saturating_add(m.saturating_mul(60));
             }
         }
+        // A USD cap of 0 is none at all: higher than any number.
         if let Some(u) = usd {
-            if !(raise && u <= x.caps.max_usd) {
-                if u < spent {
+            let higher = |a: f64, b: f64| (a == 0.0 && b != 0.0) || (b != 0.0 && a > b);
+            if !(raise && !higher(u, x.caps.max_usd)) {
+                if u != 0.0 && u < spent {
                     bail!("--max-usd {u} is below what sandbox {id} has already spent: USD {spent:.2}");
                 }
                 x.caps.max_usd = u;
@@ -872,6 +874,13 @@ fn caps(a: &Args) -> Out {
             if was != is {
                 changed.push(k);
             }
+        }
+        // A raised cap may be warned about again at its new level.
+        if x.caps.max_tokens > old.max_tokens {
+            x.usage.warned.retain(|k| !k.starts_with("tokens@"));
+        }
+        if x.caps.max_requests > old.max_requests {
+            x.usage.warned.retain(|k| !k.starts_with("requests@"));
         }
         if old.window_secs != x.caps.window_secs {
             changed.push("window_secs");

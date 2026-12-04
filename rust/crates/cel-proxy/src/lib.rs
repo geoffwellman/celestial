@@ -566,9 +566,7 @@ fn admit(id: &str, model: &str, reserve: u64) -> Result<(String, String), Refusa
         });
     match res {
         Ok(x) => {
-            for w in &warnings {
-                spend::warn_cap(&x, w);
-            }
+            spend::warn_cap(&x, warnings);
             Ok((x.owner, x.provider))
         }
         Err(e) => Err(verdict.unwrap_or(Refusal::Failed(e.0))),
@@ -587,9 +585,7 @@ fn settle(id: &str, owner: &str, provider: &str, reserved: u64, used: u64) {
         Ok(())
     });
     if let Ok(x) = res {
-        for w in &warnings {
-            spend::warn_cap(&x, w);
-        }
+        spend::warn_cap(&x, warnings);
     }
     let mut e = ledger::Entry::new(id, owner, provider, "model", 0.0);
     e.tokens = used;

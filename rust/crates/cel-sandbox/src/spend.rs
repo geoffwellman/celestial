@@ -181,12 +181,26 @@ fn send(msg: &str, fp: &str) -> Result<()> {
 
 /// A cap warning (receipt::cap_warnings) to the agent in the sandbox, whose
 /// mail the relay carries in, and to root.
-pub fn warn_cap(r: &receipt::Receipt, msg: &str) {
-    let fp = format!("sandbox-cap:{}:{msg}", r.id);
-    if let Some(a) = &r.agent {
-        let _ = send_to(a, &r.workspace, msg, &fp);
+///
+/// Detached: the sends run on a thread of their own, which waits for each
+/// `cel inbox send` (so none is left a zombie), and the caller - a model
+/// request in the proxy - never waits for them, however slow they are.
+pub fn warn_cap(r: &receipt::Receipt, msgs: Vec<String>) {
+    if msgs.is_empty() {
+        return;
     }
-    let _ = send(msg, &fp);
+    let (id, agent, ws) = (r.id.clone(), r.agent.clone(), r.workspace.clone());
+    let _ = std::thread::Builder::new()
+        .name("cap-warning".into())
+        .spawn(move || {
+            for msg in msgs {
+                let fp = format!("sandbox-cap:{id}:{msg}");
+                if let Some(a) = &agent {
+                    let _ = send_to(a, &ws, &msg, &fp);
+                }
+                let _ = send(&msg, &fp);
+            }
+        });
 }
 
 fn send_to(to: &str, ws: &str, msg: &str, fp: &str) -> Result<()> {
