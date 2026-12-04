@@ -42,6 +42,8 @@ version = "0.0.0"
 dependencies = [
  "cel-format",
  "cel-inbox",
+ "cel-mux",
+ "tokio",
 ]
 
 [[package]]
@@ -74,6 +76,13 @@ dependencies = [
 ]
 
 [[package]]
+name = "cel-mux"
+version = "0.0.0"
+dependencies = [
+ "tokio",
+]
+
+[[package]]
 name = "cel-proc"
 version = "0.0.0"
 
@@ -97,6 +106,7 @@ dependencies = [
  "bytes",
  "cel-format",
  "cel-inbox",
+ "cel-mux",
  "http-body-util",
  "hyper",
  "hyper-util",

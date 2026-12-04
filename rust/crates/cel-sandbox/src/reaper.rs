@@ -5,7 +5,8 @@
 //! One pass compares each provider's listing with the receipts:
 //! * a listed sandbox with no receipt is KEPT and alerted on - never deleted;
 //! * a listed sandbox whose receipt says it is gone (`failed`, `destroyed`)
-//!   is a leftover of ours: destroyed, and alerted on;
+//!   is a leftover of ours: destroyed, and alerted on - unless the provider
+//!   says it is being destroyed already (`destroying`), which counts as gone;
 //! * a receipt marked `destroy_requested`, or past `expires_at`, is destroyed
 //!   and marked `destroyed`;
 //! * a running sandbox over its hard spend cap is stopped and alerted on;
@@ -25,6 +26,10 @@ use std::collections::BTreeSet;
 use crate::provider::{Any, Info};
 use crate::receipt::{self, Receipt, State};
 use crate::{alert, ledger, util, Result};
+
+/// The state word of a sandbox a provider is already taking down (Daytona's
+/// `destroying`, Docker's `removing`): gone, for every judgement here.
+pub const DESTROYING: &str = "destroying";
 
 #[derive(Debug, Default, Clone)]
 pub struct Opts {
@@ -124,6 +129,8 @@ pub async fn pass(opts: &Opts) -> Report {
                 .filter(|r| r.provider == name);
             match rec {
                 Some(r) if r.state.live() => {}
+                // Still listed while the provider takes it down: gone.
+                Some(_) if i.state == DESTROYING => {}
                 Some(r) => match p.destroy(&i.provider_id).await {
                     Ok(()) => {
                         let msg = format!(
@@ -188,7 +195,7 @@ async fn judge(p: &Any, r: &Receipt, listing: &[Info], now: u64, rep: &mut Repor
 
     let wanted_gone = r.state == State::DestroyRequested || now >= r.expires_at;
     if wanted_gone {
-        if let Some(i) = found {
+        if let Some(i) = found.filter(|i| i.state != DESTROYING) {
             // What it cost up to now is booked before it goes.
             if p.capabilities().billed && i.state == "running" {
                 if let Err(e) = record_cost(p, r, &i.provider_id).await {

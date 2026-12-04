@@ -28,8 +28,7 @@ const USAGE: &str = "usage: cel sandbox <op> ...
            [--pr --forge-repo NAME --title T [--body-file F] [--workspace W] [--remote origin] [--pr-base B]]
   reap     --once [--owner O]
   image    push --provider daytona [--timeout S]   (builds the agent snapshot; agent creates boot it)
-  provider-check --provider daytona   (read-only: what the account answers; makes and spends nothing)
-  expose   status|print         (publishing the model proxy for remote sandboxes; changes nothing)";
+  provider-check --provider daytona   (read-only: what the account answers; makes and spends nothing)";
 
 /// Parsed `--flag value` pairs (repeatable) and positionals; `--` ends flags.
 struct Args {
@@ -115,9 +114,6 @@ pub fn main(args: &[String]) -> i32 {
     if matches!(op.as_str(), "-h" | "--help" | "help") {
         println!("{USAGE}");
         return 0;
-    }
-    if op == "expose" {
-        return crate::expose::main(rest);
     }
     let a = match parse(rest) {
         Ok(a) => a,
@@ -297,9 +293,11 @@ fn new_box(a: &Args, purpose: &str, owner: &str) -> Result<NewBox> {
     })
 }
 
-/// Where a remote sandbox finds its model endpoint and capped token: the
-/// same variables local agents use, pointed at the public proxy path.
+/// Where a sandbox with a model token finds its model endpoint and token:
+/// the variables local agents use, pointed at 127.0.0.1:8318 in the
+/// sandbox, where its model link listens (link.rs).
 const MODEL_ENV: &str = "/cel/state/model.env";
+const MODEL_URL: &str = "http://127.0.0.1:8318";
 
 /// The workspace's sandbox switch (lib/workspace.sh `ws_sandbox_allows`):
 /// on for every workspace unless its workspace.yaml turns it off. A
@@ -355,13 +353,6 @@ async fn make(nb: NewBox) -> Result<(Receipt, Any, Option<String>)> {
         _ => nb.image.clone(),
     };
     crate::spend::admit(&p, "create")?;
-    // A remote sandbox reaches models through the proxy's public path.
-    let model_url = match (&nb.token, nb.provider.as_str()) {
-        (Some(_), "daytona") => Some(crate::boxconfig::proxy_public_url()?.ok_or_else(|| {
-            Error::new("a daytona sandbox reaches models through the public proxy path, and sandbox.proxy_public_url is not set: see `cel sandbox expose print`")
-        })?),
-        _ => None,
-    };
     let id = util::new_id()?;
     let now = util::now();
     let r = Receipt {
@@ -388,38 +379,24 @@ async fn make(nb: NewBox) -> Result<(Receipt, Any, Option<String>)> {
         branch: nb.branch.clone(),
     };
     receipt::create(&r)?;
-    let mut env = match &nb.agent {
+    let env = match &nb.agent {
         Some(agent) => crate::relay::sandbox_env(&id, agent, &nb.workspace),
         None => Vec::new(),
     };
-    // A model token comes with the one way to use it: on this host, the
-    // proxy's socket; on a remote provider, the public proxy path alone.
-    let proxy_dir = match (&nb.token, &model_url) {
-        (Some(_), None) => {
-            let d = paths::proxy_dir();
-            std::fs::create_dir_all(&d)?;
-            Some(d)
-        }
-        _ => None,
-    };
-    if let Some(u) = &model_url {
-        env.push(("CEL_MODEL_BASE_URL".into(), u.clone()));
-    }
     let spec = Spec {
         id: id.clone(),
         owner: nb.owner,
         workspace: nb.workspace,
         image,
         env,
-        proxy_dir,
         ttl_secs: 60 * nb.ttl_min,
         idle_secs: 60 * nb.idle_min,
     };
     let made = async {
         let pid = p.create(&spec).await?;
-        if let (Some(u), Some(t)) = (&model_url, &nb.token) {
+        if let Some(t) = &nb.token {
             let file = format!(
-                "ANTHROPIC_BASE_URL={u}\nANTHROPIC_AUTH_TOKEN={t}\nOPENAI_BASE_URL={u}/v1\nOPENAI_API_KEY={t}\n"
+                "ANTHROPIC_BASE_URL={MODEL_URL}\nANTHROPIC_AUTH_TOKEN={t}\nOPENAI_BASE_URL={MODEL_URL}/v1\nOPENAI_API_KEY={t}\n"
             );
             p.put(&pid, MODEL_ENV, file.as_bytes(), 0o600)
                 .await
@@ -498,10 +475,7 @@ async fn create(a: &Args) -> Out {
     if let Some(t) = token {
         // Shown once; only its hash is kept.
         v["token"] = json!(t);
-        if r.provider == "daytona" {
-            v["model_base_url"] = json!(crate::boxconfig::proxy_public_url()?);
-            v["model_env"] = json!(MODEL_ENV);
-        }
+        v["model_env"] = json!(MODEL_ENV);
     }
     ok(v)
 }
@@ -551,6 +525,7 @@ async fn status(a: &Args) -> Out {
     let mut v = to_json(&r);
     v["provider_state"] = live;
     v["spent_usd"] = json!(spent);
+    v["model_link"] = json!(crate::link::status(&r.id));
     ok(v)
 }
 

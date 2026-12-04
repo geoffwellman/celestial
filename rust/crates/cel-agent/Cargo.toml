@@ -13,3 +13,5 @@ path = "src/main.rs"
 [dependencies]
 cel-format = { path = "../cel-format" }
 cel-inbox = { path = "../cel-inbox" }
+cel-mux = { path = "../cel-mux" }
+tokio = { version = "1", features = ["rt", "net", "io-std", "io-util", "macros"] }

@@ -21,6 +21,8 @@ tests' ssh is a stand-in).
 
 A sandbox moves one step per read: creating -> started, stopping -> stopped,
 starting -> started. Its name is unique: a second create of it is 409.
+DELETE removes it at once; while <state dir>/slow-delete exists, it stays
+listed as `destroying` instead, as daytona.io's does for a while.
 
 A sandbox's files live under <state dir>/sb/<id>/root/. A session command runs
 on this host with `sh -c`, its text and the sandbox's environment values with
@@ -277,6 +279,9 @@ class H(http.server.BaseHTTPRequestHandler):
                 return self.reply(200, public(s))
             if len(parts) == 2 and method == "DELETE":
                 with LOCK:
+                    if os.path.exists(os.path.join(STATE, "slow-delete")):
+                        s.update({"state": "destroying", "desiredState": "destroyed", "updatedAt": now_iso()})
+                        return self.reply(200, public(s))
                     BOXES.pop(s["id"], None)
                 s = dict(s, state="destroying", desiredState="destroyed")
                 return self.reply(200, public(s))

@@ -58,13 +58,10 @@ pub fn heartbeat(unit: &str) -> PathBuf {
 pub fn relay(id: &str) -> PathBuf {
     root().join("relay").join(format!("{id}.json"))
 }
-/// The folder holding the model proxy's unix socket, mounted read-only
-/// into each sandbox with a model token (docs/sandboxes.md "Model access").
-pub fn proxy_dir() -> PathBuf {
-    root().join("proxy")
-}
-pub fn proxy_socket() -> PathBuf {
-    proxy_dir().join("proxy.sock")
+/// The model link's state for one sandbox (link.rs), read by `cel sandbox
+/// status`.
+pub fn link(id: &str) -> PathBuf {
+    root().join("link").join(format!("{id}.json"))
 }
 /// The units' key files (EnvironmentFile=), one per unit.
 pub fn keys() -> PathBuf {

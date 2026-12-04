@@ -1,16 +1,21 @@
 //! `cel sandbox-proxy`: the capped model proxy (systemd/cel-sandbox-proxy.service).
 //!
 //! * Listens on 127.0.0.1 only (`CEL_SANDBOX_PROXY_ADDR`, default
-//!   127.0.0.1:8318; any non-loopback address is refused), and on a unix
-//!   socket (`~/.local/share/cel/sandbox/proxy/proxy.sock`,
-//!   `CEL_SANDBOX_PROXY_SOCKET`) whose folder is mounted read-only into each
-//!   sandbox with a model token - the sandbox's one way out. A bound on
-//!   connections served at once covers both, with a time limit on reading
-//!   headers and body.
+//!   127.0.0.1:8318; any non-loopback address is refused). Sandboxes reach it
+//!   through their model links, which the lifecycle unit holds open
+//!   (cel_sandbox::link): each connection made inside a sandbox to its own
+//!   127.0.0.1:8318 arrives here as a connection from this host. A bound on
+//!   connections served at once, with a time limit on reading headers and
+//!   body.
 //! * A request is authenticated from its headers alone, before any body is
 //!   read: `Authorization: Bearer <token>`, whose sha256 names one receipt
 //!   (compared in constant time). Only a model API endpoint (POST to
 //!   [`ENDPOINTS`]) is forwarded.
+//! * A refusal given before the body is read (a bad token, an endpoint not
+//!   forwarded, a body said to be too large) reads and discards the body, at
+//!   most DRAIN_MAX within DRAIN_TIME, so a kept-alive connection serves its
+//!   next request. A body it cannot drain so, or one cut off while being
+//!   read, closes the connection, and the refusal says `connection: close`.
 //! * The body is then read (at most 6 MiB, within 30 s), parsed and
 //!   re-serialised, so the gateway sees exactly the request that was judged.
 //!   Memory is bounded: at most MAX_CONNS connections hold a body each (two
@@ -36,24 +41,15 @@
 //!   whose usage was never reported is.
 //! * Unauthenticated refusals are audited at most UNAUTH_PER_MIN a minute,
 //!   then one row saying how many were not, so a flood cannot fill the disk.
-//! * THE PUBLIC PATH. The box's Tailscale funnel publishes the mount
-//!   `sandbox.proxy_public_prefix` (default /cel-proxy) to
-//!   `http://127.0.0.1:8318<prefix>` (`cel sandbox expose print`): the funnel
-//!   strips its mount and joins the rest to the target's path, so a remote
-//!   sandbox's `<prefix>/v1/messages` arrives here as that path. The prefix is
-//!   taken off before the endpoint check and the forward; `<prefix>` alone or
-//!   a lookalike (`<prefix>X/...`) is not, and so is refused. Local callers
-//!   keep the plain paths. A prefix setting that cannot be read or is invalid
-//!   stops the proxy from starting.
-//! * THE GATE (that path is on the internet). Each request is counted
-//!   against its source: the TCP peer; or, when the peer is loopback AND the
-//!   request came by the public prefix - which only the funnel's local proxy
-//!   sends, and it sets X-Forwarded-For to the client it took the connection
-//!   from - that header's address. IPv6 sources are counted by their /64. A
-//!   source given SOURCE_FAILS_PER_MIN 401s this minute, or any source once
-//!   ALL_FAILS_PER_MIN were given (save one that authenticated in the last
-//!   AUTHED_KEEP_MIN minutes), gets 429 before its token is even hashed. At
-//!   most SOURCES_MAX sources are tracked.
+//! * THE FAILED-AUTH BOUND. Every caller is local, so there is no
+//!   per-source gate: a caller is known by its token alone, and a valid
+//!   token is always looked at and served. Failed requests, all callers
+//!   together, get at most ALL_FAILS_PER_MIN 401s (each audited within the
+//!   unauthenticated budget) a minute; past it, a failed request gets a
+//!   bare 429 with no audit row of its own, until the minute ends, so a
+//!   loop with a bad token costs bounded work and never locks out a good
+//!   one. How many were refused so is one audit row, written at the next
+//!   failure after the minute or by a timer each minute.
 //! * A missing, unknown or expired token, or one of a sandbox that is not
 //!   running, gets 401 with one fixed body that says nothing of which. Other
 //!   refusals speak only of the caller's own request and sandbox: gateway
@@ -71,14 +67,14 @@ use hyper_util::rt::{TokioIo, TokioTimer};
 use serde_json::{json, Value};
 use std::collections::HashMap;
 use std::io::Write;
-use std::net::{IpAddr, Ipv6Addr, SocketAddr};
+use std::net::{IpAddr, SocketAddr};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
-use tokio::net::{TcpListener, TcpStream, UnixListener};
+use tokio::net::{TcpListener, TcpStream};
 use tokio::sync::Semaphore;
 
 use cel_sandbox::receipt::{self, State};
-use cel_sandbox::{boxconfig, expose, ledger, notify, paths, util};
+use cel_sandbox::{ledger, link, notify, paths, util};
 
 pub const UNIT: &str = "cel-sandbox-proxy";
 /// The largest request body the proxy reads (it must read it to see the model).
@@ -99,26 +95,22 @@ const PARSE_SLOTS: usize = 2;
 const MEMORY_MAX: usize = 256 << 20;
 /// Unauthenticated refusals audited per minute.
 const UNAUTH_PER_MIN: u32 = 20;
-/// THE GATE (docs/sandboxes.md): 401s one source is given in a minute; then
-/// 429 for the rest of it, before its token is looked at. An honest caller
-/// with a bad token needs a few; a guesser gets one a second.
-const SOURCE_FAILS_PER_MIN: u32 = 60;
-/// 401s given to all sources together in a minute; past it, only a source
-/// that authenticated lately has its token looked at.
-const ALL_FAILS_PER_MIN: u32 = 600;
-/// Minutes a source that authenticated stays past ALL_FAILS_PER_MIN.
-const AUTHED_KEEP_MIN: u64 = 10;
-/// Sources tracked at once, in each of the gate's two tables (about 100 KiB
-/// together).
-const SOURCES_MAX: usize = 4096;
 /// The one message of every 401, whatever check failed.
 const UNAUTHORIZED: &str = "unauthorized";
-/// The message of the gate's 429.
+/// 401s given to failed requests in a minute, all callers together; past
+/// it, failed requests get a bare 429 until the minute ends (THE FAILED-AUTH
+/// BOUND). A valid token is never held to it.
+const ALL_FAILS_PER_MIN: u32 = 600;
+/// The message of that 429.
 const BUSY: &str = "too many unauthenticated requests; try again in a minute";
 /// The message when the proxy itself cannot serve (details on stderr).
 const UNAVAILABLE: &str = "the model proxy is unavailable";
 const HEADER_TIMEOUT: Duration = Duration::from_secs(10);
 const BODY_TIMEOUT: Duration = Duration::from_secs(30);
+/// The most of an unread body a refusal reads and discards, and for how
+/// long, to keep the connection for its next request (see `handle`).
+const DRAIN_MAX: u64 = 64 << 10;
+const DRAIN_TIME: Duration = Duration::from_secs(1);
 /// Output tokens reserved for a request that names no maximum.
 const DEFAULT_MAX_OUT: u64 = 4096;
 /// A line of response longer than this is scanned and cut, so one huge line
@@ -166,11 +158,9 @@ const _: () = assert!(fits_memory_max());
 struct Cfg {
     gateway_host: String,
     gateway_key: String,
-    /// `sandbox.proxy_public_prefix`, read once at start.
-    prefix: String,
     parse: Semaphore,
     unauth: Mutex<Window>,
-    gate: Mutex<Gate>,
+    fails: Mutex<Fails>,
     /// Each sandbox's own request slots (SANDBOX_CONNS).
     per_sandbox: Mutex<HashMap<String, Arc<Semaphore>>>,
     /// Each sandbox's own refusal-audit budget, as `unauth` is for callers
@@ -228,92 +218,50 @@ pub fn forward_query(q: Option<&str>) -> String {
     }
 }
 
-/// The gate's minute: the 401s given, per source and in all, and the sources
-/// that authenticated lately (with the minute they last did).
+/// The failed-auth bound's minute: the failures in it, and those past the
+/// bound that are still to be said in one audit row.
 #[derive(Default)]
-struct Gate {
+struct Fails {
     minute: u64,
-    all: u32,
-    fails: HashMap<IpAddr, u32>,
-    authed: HashMap<IpAddr, u64>,
+    count: u32,
+    unsaid: u64,
 }
 
-impl Gate {
-    fn roll(&mut self, now: u64) {
-        let m = now / 60;
-        if m != self.minute {
-            self.minute = m;
-            self.all = 0;
-            self.fails.clear();
-            self.authed
-                .retain(|_, at| m.saturating_sub(*at) < AUTHED_KEEP_MIN);
+impl Fails {
+    /// The suppressed count of a minute that has ended, to be audited.
+    fn roll(&mut self, now: u64) -> u64 {
+        if now / 60 != self.minute {
+            self.minute = now / 60;
+            self.count = 0;
+            return std::mem::take(&mut self.unsaid);
         }
+        0
     }
-
-    /// Whether a request from `src` may have its token looked at.
-    fn admit(&mut self, src: IpAddr, now: u64) -> bool {
-        self.roll(now);
-        let own = match self.fails.get(&src) {
-            Some(&n) => n < SOURCE_FAILS_PER_MIN,
-            // A source the full table cannot count is refused, not forgotten.
-            None => self.fails.len() < SOURCES_MAX,
-        };
-        own && (self.all < ALL_FAILS_PER_MIN || self.authed.contains_key(&src))
-    }
-
-    /// A 401 given to `src`.
-    fn failed(&mut self, src: IpAddr, now: u64) {
-        self.roll(now);
-        self.all = self.all.saturating_add(1);
-        if let Some(n) = self.fails.get_mut(&src) {
-            *n = n.saturating_add(1);
-        } else if self.fails.len() < SOURCES_MAX {
-            self.fails.insert(src, 1);
+    /// A failed request: whether it is within the bound (a 401, audited),
+    /// and the suppressed count of an ended minute to audit now.
+    fn failed(&mut self, now: u64) -> (bool, u64) {
+        let said = self.roll(now);
+        self.count = self.count.saturating_add(1);
+        if self.count > ALL_FAILS_PER_MIN {
+            self.unsaid += 1;
+            return (false, said);
         }
-    }
-
-    /// `src` showed a good token.
-    fn authenticated(&mut self, src: IpAddr, now: u64) {
-        self.roll(now);
-        if self.authed.len() < SOURCES_MAX || self.authed.contains_key(&src) {
-            self.authed.insert(src, self.minute);
-        }
+        (true, said)
     }
 }
 
-/// The path with the public prefix taken off, and whether it had it: only
-/// `<prefix>/...` does; `<prefix>` alone or `<prefix>X/...` keep their path.
-pub fn unprefixed<'a>(path: &'a str, prefix: &str) -> (&'a str, bool) {
-    match path.strip_prefix(prefix) {
-        Some(rest) if rest.starts_with('/') => (rest, true),
-        _ => (path, false),
+/// The audit row for failed requests refused past the bound.
+async fn audit_suppressed(n: u64) {
+    if n == 0 {
+        return;
     }
-}
-
-/// The source a request is counted against: the TCP peer, or - when the peer
-/// is loopback and the request came by the public prefix (the funnel's local
-/// proxy, which sets X-Forwarded-For to its client, dropping any the client
-/// sent) - the header's last address. IPv6 by its /64, which one holder
-/// usually has whole.
-pub fn source(peer: IpAddr, public: bool, forwarded_for: Option<&str>) -> IpAddr {
-    let ip = match forwarded_for {
-        Some(v) if public && peer.is_loopback() => v
-            .rsplit(',')
-            .next()
-            .and_then(|s| s.trim().parse().ok())
-            .unwrap_or(peer),
-        _ => peer,
-    };
-    match ip {
-        IpAddr::V6(v6) => match v6.to_ipv4_mapped() {
-            Some(v4) => IpAddr::V4(v4),
-            None => {
-                let s = v6.segments();
-                IpAddr::V6(Ipv6Addr::new(s[0], s[1], s[2], s[3], 0, 0, 0, 0))
-            }
-        },
-        v4 => v4,
-    }
+    let row = json!({"ts": util::now(), "sandbox": null, "model": null, "decision": "refused",
+                     "reason": format!("{n} more failed requests were refused with 429 past the failed-auth bound ({ALL_FAILS_PER_MIN} a minute), without a row each"),
+                     "suppressed": n});
+    blocking(move || {
+        let _ = audit(&row);
+    })
+    .await;
 }
 
 /// How a gateway answer reaches the caller: None to pass it through
@@ -394,7 +342,7 @@ async fn audit_limited(cfg: &Cfg, sandbox: String, model: Option<String>, reason
 }
 
 /// A refusal before any token was good: audited within the minute's budget,
-/// with the source it was counted against.
+/// with the peer it came from.
 async fn audit_unauthenticated(cfg: &Cfg, src: IpAddr, sandbox: Option<String>, reason: &str) {
     let now = util::now();
     let (write, dropped) = match cfg.unauth.lock() {
@@ -420,16 +368,20 @@ async fn audit_unauthenticated(cfg: &Cfg, src: IpAddr, sandbox: Option<String>, 
     }
 }
 
-/// THE 401: one body whatever failed; the failure counted against the
-/// source and the reason audited, never sent.
+/// THE 401: one body whatever failed; the reason audited, never sent.
 async fn unauthorized(
     cfg: &Cfg,
     src: IpAddr,
     sandbox: Option<String>,
     reason: &str,
 ) -> Response<Body> {
-    if let Ok(mut g) = cfg.gate.lock() {
-        g.failed(src, util::now());
+    let (within, said) = match cfg.fails.lock() {
+        Ok(mut f) => f.failed(util::now()),
+        Err(_) => (true, 0),
+    };
+    audit_suppressed(said).await;
+    if !within {
+        return refuse(StatusCode::TOO_MANY_REQUESTS, BUSY);
     }
     audit_unauthenticated(cfg, src, sandbox, reason).await;
     refuse(StatusCode::UNAUTHORIZED, UNAUTHORIZED)
@@ -543,8 +495,7 @@ fn forwardable(name: &str, connection_listed: &[String]) -> bool {
         || connection_listed.contains(&n))
 }
 
-/// Only POST to an allowed endpoint, in origin form, with a plain path
-/// (`path`: the request's, the public prefix taken off).
+/// Only POST to an allowed endpoint, in origin form, with a plain path.
 pub fn endpoint_ok(method: &Method, uri: &hyper::Uri, path: &str) -> Result<(), String> {
     if method != Method::POST {
         return Err(format!("method {method} is not allowed"));
@@ -660,27 +611,69 @@ pub fn release_orphans() -> Vec<(String, u64)> {
     out
 }
 
+/// A request answered: a refusal given before its body was read reads and
+/// discards that body (at most DRAIN_MAX, within DRAIN_TIME), so a kept-alive
+/// connection goes on to its next request. A body it cannot drain so closes
+/// the connection, and the refusal says `connection: close`, so the client
+/// opens another rather than finding this one gone.
 async fn handle(cfg: Arc<Cfg>, peer: SocketAddr, req: Request<Incoming>) -> Response<Body> {
     let (parts, body) = req.into_parts();
-    // 0. The path, the public prefix taken off, and the source the request
-    // is counted against - the gate comes before any token is hashed.
-    let (path, public) = unprefixed(parts.uri.path(), &cfg.prefix);
-    let forwarded_for = parts
-        .headers
-        .get_all("x-forwarded-for")
-        .iter()
-        .next_back()
-        .and_then(|v| v.to_str().ok());
-    let src = source(peer.ip(), public, forwarded_for);
-    let open = cfg
-        .gate
-        .lock()
-        .map(|mut g| g.admit(src, util::now()))
-        .unwrap_or(false);
-    if !open {
-        audit_unauthenticated(&cfg, src, None, "too many unauthenticated requests").await;
-        return refuse(StatusCode::TOO_MANY_REQUESTS, BUSY);
+    let mut body = Some(body);
+    let r = answer(cfg, peer, &parts, &mut body).await;
+    match body {
+        Some(b) => {
+            if drained(b).await {
+                r
+            } else {
+                closing(r)
+            }
+        }
+        None => r,
     }
+}
+
+/// Whether an unread request body ended within the drain's bounds.
+async fn drained(mut b: Incoming) -> bool {
+    if hyper::body::Body::is_end_stream(&b) {
+        return true;
+    }
+    if hyper::body::Body::size_hint(&b).lower() > DRAIN_MAX {
+        return false;
+    }
+    let mut n = 0u64;
+    let read = async {
+        while let Some(f) = b.frame().await {
+            let Ok(f) = f else { return false };
+            if let Some(d) = f.data_ref() {
+                n += d.len() as u64;
+                if n > DRAIN_MAX {
+                    return false;
+                }
+            }
+        }
+        true
+    };
+    tokio::time::timeout(DRAIN_TIME, read)
+        .await
+        .unwrap_or(false)
+}
+
+/// A response after which the connection closes, saying so.
+fn closing(mut r: Response<Body>) -> Response<Body> {
+    r.headers_mut()
+        .insert("connection", "close".parse().expect("static"));
+    r
+}
+
+async fn answer(
+    cfg: Arc<Cfg>,
+    peer: SocketAddr,
+    parts: &hyper::http::request::Parts,
+    body: &mut Option<Incoming>,
+) -> Response<Body> {
+    // 0. The path, and the peer the request came from (for the audit).
+    let path = parts.uri.path();
+    let src = peer.ip();
     // 1. Who is asking - from the headers, before any body is read.
     let token = parts
         .headers
@@ -703,9 +696,6 @@ async fn handle(cfg: Arc<Cfg>, peer: SocketAddr, req: Request<Incoming>) -> Resp
     }
     if util::now() >= r.caps.token_expires_at {
         return unauthorized(&cfg, src, Some(id), "token expired").await;
-    }
-    if let Ok(mut g) = cfg.gate.lock() {
-        g.authenticated(src, util::now());
     }
     // 1b. This sandbox's own slot: one sandbox never holds every connection.
     let slots = match cfg.per_sandbox.lock() {
@@ -732,16 +722,37 @@ async fn handle(cfg: Arc<Cfg>, peer: SocketAddr, req: Request<Incoming>) -> Resp
     // 3. The body, bounded in size and time, judged as it will be sent.
     // Read outside the parse slots (MAX_CONNS bodies at most), parsed and
     // re-encoded inside one.
+    // A body said to be larger than that is refused unread (and, too large
+    // to drain, closes the connection).
+    if body
+        .as_ref()
+        .is_some_and(|b| hyper::body::Body::size_hint(b).lower() > MAX_BODY as u64)
+    {
+        return refuse(StatusCode::PAYLOAD_TOO_LARGE, "request body too large");
+    }
+    let Some(body) = body.take() else {
+        return refuse(
+            StatusCode::INTERNAL_SERVER_ERROR,
+            "request body already read",
+        );
+    };
+    // Past here the body is read; a refusal while reading it leaves the
+    // rest unread, so the connection closes.
     let body =
         match tokio::time::timeout(BODY_TIMEOUT, Limited::new(body, MAX_BODY).collect()).await {
             Ok(Ok(b)) => b.to_bytes(),
             Ok(Err(_)) => {
-                return refuse(
+                return closing(refuse(
                     StatusCode::PAYLOAD_TOO_LARGE,
                     "request body too large or unreadable",
-                )
+                ))
             }
-            Err(_) => return refuse(StatusCode::REQUEST_TIMEOUT, "request body not sent in time"),
+            Err(_) => {
+                return closing(refuse(
+                    StatusCode::REQUEST_TIMEOUT,
+                    "request body not sent in time",
+                ))
+            }
         };
     let parsed = {
         let Ok(_slot) = cfg.parse.acquire().await else {
@@ -903,8 +914,6 @@ impl hyper::body::Body for Channel {
 }
 
 /// One connection, served until it closes; it holds its slot meanwhile.
-/// `peer` is the TCP peer; a socket connection is given the unspecified
-/// address, which is never loopback, so it never earns X-Forwarded-For trust.
 async fn serve<S>(cfg: Arc<Cfg>, permit: tokio::sync::OwnedSemaphorePermit, peer: SocketAddr, s: S)
 where
     S: tokio::io::AsyncRead + tokio::io::AsyncWrite + Unpin + Send + 'static,
@@ -919,23 +928,6 @@ where
         .header_read_timeout(HEADER_TIMEOUT)
         .serve_connection(TokioIo::new(s), svc)
         .await;
-}
-
-/// The unix socket sandboxes reach the proxy by: its folder made 0755 and
-/// the socket 0666 (the sandbox's user is not this one; the token is what
-/// admits a request), a stale socket from a stopped proxy replaced.
-fn bind_socket(path: &std::path::Path) -> std::io::Result<UnixListener> {
-    use std::os::unix::fs::{FileTypeExt, PermissionsExt};
-    if let Some(d) = path.parent() {
-        std::fs::create_dir_all(d)?;
-        std::fs::set_permissions(d, std::fs::Permissions::from_mode(0o755))?;
-    }
-    if std::fs::symlink_metadata(path).is_ok_and(|m| m.file_type().is_socket()) {
-        std::fs::remove_file(path)?;
-    }
-    let l = UnixListener::bind(path)?;
-    std::fs::set_permissions(path, std::fs::Permissions::from_mode(0o666))?;
-    Ok(l)
 }
 
 fn loopback_only(addr: &str) -> Result<SocketAddr, String> {
@@ -955,18 +947,10 @@ pub fn main(args: &[String]) -> i32 {
         eprintln!("usage: cel sandbox-proxy");
         return 2;
     }
-    let addr = match loopback_only(&expose::proxy_addr()) {
+    let addr = match loopback_only(&link::proxy_addr()) {
         Ok(a) => a,
         Err(e) => {
             eprintln!("cel sandbox-proxy: {e}");
-            return 2;
-        }
-    };
-    // Read once: which requests came by the funnel is judged by it.
-    let prefix = match boxconfig::proxy_public_prefix() {
-        Ok(p) => p,
-        Err(e) => {
-            eprintln!("cel sandbox-proxy: {e} - not starting");
             return 2;
         }
     };
@@ -988,10 +972,9 @@ pub fn main(args: &[String]) -> i32 {
     let cfg = Arc::new(Cfg {
         gateway_host: host,
         gateway_key: key,
-        prefix,
         parse: Semaphore::new(PARSE_SLOTS),
         unauth: Mutex::new(Window::default()),
-        gate: Mutex::new(Gate::default()),
+        fails: Mutex::new(Fails::default()),
         per_sandbox: Mutex::new(HashMap::new()),
         sandbox_audit: Mutex::new(HashMap::new()),
     });
@@ -1019,26 +1002,23 @@ pub fn main(args: &[String]) -> i32 {
                 return 1;
             }
         };
-        let sock_path = std::env::var_os("CEL_SANDBOX_PROXY_SOCKET")
-            .filter(|v| !v.is_empty())
-            .map(std::path::PathBuf::from)
-            .unwrap_or_else(paths::proxy_socket);
-        let ul = match bind_socket(&sock_path) {
-            Ok(l) => l,
-            Err(e) => {
-                eprintln!("cel sandbox-proxy: cannot listen on {}: {e}", sock_path.display());
-                return 1;
-            }
-        };
         eprintln!(
-            "cel sandbox-proxy: listening on {} and {} (public prefix {})",
-            l.local_addr().map(|a| a.to_string()).unwrap_or_default(),
-            sock_path.display(),
-            cfg.prefix
+            "cel sandbox-proxy: listening on {}",
+            l.local_addr().map(|a| a.to_string()).unwrap_or_default()
         );
         notify::sd_notify("READY=1");
+        // The suppressed count of an ended minute is said even when no
+        // failure follows it.
+        let c3 = cfg.clone();
+        tokio::spawn(async move {
+            let mut t = tokio::time::interval(Duration::from_secs(60));
+            loop {
+                t.tick().await;
+                let n = c3.fails.lock().map(|mut f| f.roll(util::now())).unwrap_or(0);
+                audit_suppressed(n).await;
+            }
+        });
         let slots = Arc::new(Semaphore::new(MAX_CONNS));
-        let (s2, c2) = (slots.clone(), cfg.clone());
         let accept = tokio::spawn(async move {
             loop {
                 let Ok(permit) = slots.clone().acquire_owned().await else { return };
@@ -1046,20 +1026,13 @@ pub fn main(args: &[String]) -> i32 {
                 tokio::spawn(serve(cfg.clone(), permit, peer, s));
             }
         });
-        let accept_unix = tokio::spawn(async move {
-            loop {
-                let Ok(permit) = s2.clone().acquire_owned().await else { return };
-                let Ok((s, _)) = ul.accept().await else { continue };
-                tokio::spawn(serve(c2.clone(), permit, SocketAddr::from(([0, 0, 0, 0], 0)), s));
-            }
-        });
-        // The watchdog is fed only while both accept loops live; if one
-        // ends, so does the process, and systemd restarts the unit.
+        // The watchdog is fed only while the accept loop lives; if it ends,
+        // so does the process, and systemd restarts the unit.
         let mut t = tokio::time::interval(Duration::from_secs(15));
         loop {
             t.tick().await;
-            if accept.is_finished() || accept_unix.is_finished() {
-                eprintln!("cel sandbox-proxy: an accept loop ended - exiting so systemd restarts the unit");
+            if accept.is_finished() {
+                eprintln!("cel sandbox-proxy: the accept loop ended - exiting so systemd restarts the unit");
                 return 1;
             }
             notify::beat(UNIT);
@@ -1202,110 +1175,25 @@ mod tests {
     }
 
     #[test]
-    fn takes_off_the_public_prefix_only_before_a_slash() {
-        let p = "/cel-proxy";
-        assert_eq!(
-            unprefixed("/cel-proxy/v1/messages", p),
-            ("/v1/messages", true)
-        );
-        assert_eq!(unprefixed("/cel-proxy/", p), ("/", true));
-        assert_eq!(unprefixed("/cel-proxy", p), ("/cel-proxy", false));
-        assert_eq!(
-            unprefixed("/cel-proxyX/v1/messages", p),
-            ("/cel-proxyX/v1/messages", false)
-        );
-        assert_eq!(unprefixed("/v1/messages", p), ("/v1/messages", false));
-        assert!(!unprefixed("/x/cel-proxy/v1/messages", p).1);
-        // Taken off once: what is left is judged as any path is.
-        let u: hyper::Uri = "/cel-proxy/v1/messages".parse().unwrap();
-        let (rest, _) = unprefixed("/cel-proxy/cel-proxy/v1/messages", p);
-        assert!(endpoint_ok(&Method::POST, &u, rest).is_err());
-        let (rest, _) = unprefixed("/cel-proxy//v1/messages", p);
-        assert!(endpoint_ok(&Method::POST, &u, rest).is_err());
-        let (rest, _) = unprefixed("/cel-proxy/v1/messages", p);
-        assert!(endpoint_ok(&Method::POST, &u, rest).is_ok());
-    }
-
-    #[test]
-    fn trusts_forwarded_for_only_from_loopback_on_the_public_prefix() {
-        let lo: IpAddr = "127.0.0.1".parse().unwrap();
-        let ip = |s: &str| s.parse::<IpAddr>().unwrap();
-        assert_eq!(source(lo, true, Some("203.0.113.7")), ip("203.0.113.7"));
-        // off the public prefix, or from another peer: the peer
-        assert_eq!(source(lo, false, Some("203.0.113.7")), lo);
-        assert_eq!(
-            source(ip("192.0.2.1"), true, Some("203.0.113.7")),
-            ip("192.0.2.1")
-        );
-        // none, or not an address: the peer
-        assert_eq!(source(lo, true, None), lo);
-        assert_eq!(source(lo, true, Some("not an ip")), lo);
-        // the nearest proxy's entry is the last
-        assert_eq!(
-            source(lo, true, Some("198.51.100.1, 203.0.113.9")),
-            ip("203.0.113.9")
-        );
-        // IPv6 by its /64; a mapped IPv4 as itself
-        assert_eq!(
-            source(lo, true, Some("2001:db8:1:2:aaaa::1")),
-            ip("2001:db8:1:2::")
-        );
-        assert_eq!(
-            source(lo, true, Some("2001:db8:1:2:bbbb::9")),
-            source(lo, true, Some("2001:db8:1:2:aaaa::1"))
-        );
-        assert_eq!(
-            source(lo, true, Some("::ffff:203.0.113.7")),
-            ip("203.0.113.7")
-        );
-    }
-
-    #[test]
-    fn the_gate_limits_each_source_and_all_of_them_and_stays_bounded() {
-        let ip = |n: u32| IpAddr::from(std::net::Ipv4Addr::from(0x0a00_0000 + n));
+    fn failed_auth_past_the_bound_is_bare_and_counted_once_per_minute() {
         let t = 60 * 1000;
-        let mut g = Gate::default();
-        // one source: SOURCE_FAILS_PER_MIN failures, then shut out; others not
-        for _ in 0..SOURCE_FAILS_PER_MIN {
-            assert!(g.admit(ip(1), t));
-            g.failed(ip(1), t);
+        let mut f = Fails::default();
+        for _ in 0..ALL_FAILS_PER_MIN {
+            assert_eq!(f.failed(t), (true, 0));
         }
-        assert!(!g.admit(ip(1), t + 5));
-        assert!(g.admit(ip(2), t + 5));
-        // the next minute it may try again
-        assert!(g.admit(ip(1), t + 60));
-
-        // all sources: past ALL_FAILS_PER_MIN only one that authenticated lately
-        let mut g = Gate::default();
-        g.authenticated(ip(9999), t);
-        for n in 0..ALL_FAILS_PER_MIN {
-            assert!(g.admit(ip(n), t));
-            g.failed(ip(n), t);
+        // Past the bound: a bare refusal, counted, not audited each.
+        for _ in 0..100 {
+            assert_eq!(f.failed(t + 30), (false, 0));
         }
-        assert!(!g.admit(ip(100_000), t));
-        assert!(g.admit(ip(9999), t));
-        // it stays exempt AUTHED_KEEP_MIN minutes, no longer
-        let later = t + 60 * (AUTHED_KEEP_MIN - 1);
-        for n in 0..ALL_FAILS_PER_MIN {
-            g.failed(ip(n), later);
+        // The next minute's first failure says the 100, once.
+        assert_eq!(f.failed(t + 60), (true, 100));
+        assert_eq!(f.failed(t + 61), (true, 0));
+        // A minute that ends with nobody failing is said by the timer.
+        for _ in 0..ALL_FAILS_PER_MIN + 3 {
+            f.failed(t + 120);
         }
-        assert!(g.admit(ip(9999), later));
-        let gone = t + 60 * AUTHED_KEEP_MIN;
-        for n in 0..ALL_FAILS_PER_MIN {
-            g.failed(ip(n), gone);
-        }
-        assert!(!g.admit(ip(9999), gone));
-
-        // bounded: neither table grows past SOURCES_MAX, and a source the
-        // full table cannot count is refused
-        let mut g = Gate::default();
-        for n in 0..(SOURCES_MAX as u32 + 100) {
-            g.failed(ip(n), t);
-            g.authenticated(ip(n), t);
-        }
-        assert_eq!(g.fails.len(), SOURCES_MAX);
-        assert_eq!(g.authed.len(), SOURCES_MAX);
-        assert!(!g.admit(ip(SOURCES_MAX as u32 + 50), t));
+        assert_eq!(f.roll(t + 185), 3);
+        assert_eq!(f.roll(t + 186), 0);
     }
 
     #[test]
@@ -1328,5 +1216,237 @@ mod tests {
             shown_status(StatusCode::INTERNAL_SERVER_ERROR),
             Some(StatusCode::INTERNAL_SERVER_ERROR)
         );
+    }
+
+    /// A connection read as raw bytes, so no client library hides what the
+    /// proxy does with it.
+    struct Raw {
+        s: tokio::net::TcpStream,
+        buf: Vec<u8>,
+    }
+
+    impl Raw {
+        async fn fill(&mut self) -> bool {
+            use tokio::io::AsyncReadExt;
+            let mut b = [0u8; 4096];
+            match tokio::time::timeout(Duration::from_secs(5), self.s.read(&mut b)).await {
+                Ok(Ok(0)) | Ok(Err(_)) => false,
+                Ok(Ok(n)) => {
+                    self.buf.extend_from_slice(&b[..n]);
+                    true
+                }
+                Err(_) => panic!("the proxy neither answered nor closed the connection"),
+            }
+        }
+        /// The next response's status and lowercased headers; None at a
+        /// close.
+        async fn response(&mut self) -> Option<(u16, String)> {
+            let end = loop {
+                if let Some(i) = self.buf.windows(4).position(|w| w == b"\r\n\r\n") {
+                    break i + 4;
+                }
+                if !self.fill().await {
+                    assert!(self.buf.is_empty(), "a response cut short");
+                    return None;
+                }
+            };
+            let head = String::from_utf8_lossy(&self.buf[..end]).to_ascii_lowercase();
+            self.buf.drain(..end);
+            let status = head[9..12].parse().unwrap();
+            let len = head
+                .lines()
+                .find_map(|l| l.strip_prefix("content-length:"))
+                .map(|v| v.trim().parse::<usize>().unwrap());
+            match len {
+                Some(n) => {
+                    while self.buf.len() < n {
+                        assert!(self.fill().await, "a body cut short");
+                    }
+                    self.buf.drain(..n);
+                }
+                None => {
+                    // Chunked: to its last chunk.
+                    while !self.buf.windows(5).any(|w| w == b"0\r\n\r\n") {
+                        assert!(self.fill().await, "a body cut short");
+                    }
+                    let i = self.buf.windows(5).position(|w| w == b"0\r\n\r\n").unwrap();
+                    self.buf.drain(..i + 5);
+                }
+            }
+            Some((status, head))
+        }
+        /// Whether the proxy closes the connection (EOF, nothing more sent).
+        async fn closed(&mut self) -> bool {
+            !self.fill().await && self.buf.is_empty()
+        }
+    }
+
+    fn post(path: &str, token: &str, body: &str) -> Vec<u8> {
+        format!(
+            "POST {path} HTTP/1.1\r\nhost: x\r\nauthorization: Bearer {token}\r\ncontent-type: application/json\r\ncontent-length: {}\r\n\r\n{body}",
+            body.len()
+        )
+        .into_bytes()
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn a_kept_alive_connection_gets_its_next_answer_after_a_refusal() {
+        use tokio::io::{AsyncReadExt, AsyncWriteExt};
+        let d = std::env::temp_dir().join(format!("cel-proxy-ka-{}", std::process::id()));
+        std::fs::create_dir_all(&d).unwrap();
+        std::env::set_var("XDG_DATA_HOME", &d);
+        let good = "celsbx_good";
+        let r: receipt::Receipt = serde_json::from_value(json!({
+            "schema": receipt::SCHEMA, "id": "sbx-ka", "owner": "alice", "workspace": "ws",
+            "provider": "fake", "purpose": "job", "state": "running",
+            "token_sha256": util::sha256_hex(good.as_bytes()),
+            "caps": {"max_requests": 100, "max_tokens": 1000000, "models": ["m1"],
+                     "token_expires_at": u64::MAX},
+            "created_at": 1, "updated_at": 1, "last_active_at": 1, "expires_at": u64::MAX
+        }))
+        .unwrap();
+        receipt::create(&r).unwrap();
+
+        // A gateway that answers each request 200 and closes.
+        let gw = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let gw_addr = gw.local_addr().unwrap();
+        tokio::spawn(async move {
+            while let Ok((mut s, _)) = gw.accept().await {
+                tokio::spawn(async move {
+                    let mut buf = Vec::new();
+                    let mut b = [0u8; 4096];
+                    loop {
+                        let n = s.read(&mut b).await.unwrap_or(0);
+                        if n == 0 {
+                            return;
+                        }
+                        buf.extend_from_slice(&b[..n]);
+                        if let Some(i) = buf.windows(4).position(|w| w == b"\r\n\r\n") {
+                            let head = String::from_utf8_lossy(&buf[..i]).to_ascii_lowercase();
+                            let len: usize = head
+                                .lines()
+                                .find_map(|l| l.strip_prefix("content-length:"))
+                                .map(|v| v.trim().parse().unwrap())
+                                .unwrap_or(0);
+                            if buf.len() >= i + 4 + len {
+                                break;
+                            }
+                        }
+                    }
+                    let body = r#"{"usage":{"input_tokens":1,"output_tokens":1}}"#;
+                    let _ = s
+                        .write_all(
+                            format!("HTTP/1.1 200 OK\r\ncontent-type: application/json\r\ncontent-length: {}\r\nconnection: close\r\n\r\n{body}", body.len())
+                                .as_bytes(),
+                        )
+                        .await;
+                });
+            }
+        });
+
+        let cfg = Arc::new(Cfg {
+            gateway_host: gw_addr.to_string(),
+            gateway_key: "gw-key".into(),
+            parse: Semaphore::new(PARSE_SLOTS),
+            unauth: Mutex::new(Window::default()),
+            fails: Mutex::new(Fails::default()),
+            per_sandbox: Mutex::new(HashMap::new()),
+            sandbox_audit: Mutex::new(HashMap::new()),
+        });
+        let l = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = l.local_addr().unwrap();
+        let slots = Arc::new(Semaphore::new(MAX_CONNS));
+        tokio::spawn(async move {
+            while let Ok((s, peer)) = l.accept().await {
+                let permit = slots.clone().acquire_owned().await.unwrap();
+                tokio::spawn(serve(cfg.clone(), permit, peer, s));
+            }
+        });
+        let ok = r#"{"model":"m1","max_tokens":5}"#;
+        let connect = || async {
+            Raw {
+                s: tokio::net::TcpStream::connect(addr).await.unwrap(),
+                buf: Vec::new(),
+            }
+        };
+
+        // Each refusal that answers before the body is read, then a good
+        // request on the same connection: it gets its answer, or the
+        // refusal said `connection: close` and the connection then closes,
+        // so a client knows to open another.
+        for (what, first) in [
+            ("a bad token", post("/v1/messages", "celsbx_bad", ok)),
+            (
+                "no token",
+                format!(
+                    "POST /v1/messages HTTP/1.1\r\nhost: x\r\ncontent-length: {}\r\n\r\n{ok}",
+                    ok.len()
+                )
+                .into_bytes(),
+            ),
+            ("an endpoint not forwarded", post("/v1/files", good, ok)),
+        ] {
+            let mut c = connect().await;
+            c.s.write_all(&first).await.unwrap();
+            let (code, head) = c.response().await.expect(what);
+            assert!(code >= 400, "{what}: {code}");
+            c.s.write_all(&post("/v1/messages", good, ok))
+                .await
+                .unwrap();
+            if head.contains("connection: close") {
+                assert!(
+                    c.closed().await,
+                    "{what}: said close but kept the connection"
+                );
+            } else {
+                let next = c.response().await;
+                assert_eq!(
+                    next.map(|x| x.0),
+                    Some(200),
+                    "{what}: the next request on the connection got no answer"
+                );
+            }
+        }
+
+        // A client that sends its headers and waits for the answer before
+        // the body (an `expect: 100-continue` it did not write, or a slow
+        // one): the refusal comes first, and the body after it must not be
+        // read as the next request.
+        let mut c = connect().await;
+        let full = post("/v1/messages", "celsbx_bad", ok);
+        let cut = full.len() - ok.len();
+        c.s.write_all(&full[..cut]).await.unwrap();
+        let (code, head) = c.response().await.expect("a body sent late");
+        assert_eq!(code, 401);
+        let _ = c.s.write_all(ok.as_bytes()).await;
+        let _ = c.s.write_all(&post("/v1/messages", good, ok)).await;
+        if head.contains("connection: close") {
+            assert!(c.closed().await, "said close but kept the connection");
+        } else {
+            let next = c.response().await;
+            assert_eq!(
+                next.map(|x| x.0),
+                Some(200),
+                "a body sent late: the next request on the connection got no answer"
+            );
+        }
+
+        // A body larger than the proxy reads: refused, and the connection
+        // closed with that said, since the rest of the body is never read.
+        let mut c = connect().await;
+        c.s.write_all(
+            format!(
+                "POST /v1/messages HTTP/1.1\r\nhost: x\r\nauthorization: Bearer {good}\r\ncontent-length: {}\r\n\r\n{{",
+                MAX_BODY + 1
+            )
+            .as_bytes(),
+        )
+        .await
+        .unwrap();
+        let (code, head) = c.response().await.expect("an oversized body");
+        assert_eq!(code, 413);
+        assert!(head.contains("connection: close"), "{head}");
+        assert!(c.closed().await);
+        let _ = std::fs::remove_dir_all(&d);
     }
 }

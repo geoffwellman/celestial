@@ -8,11 +8,11 @@
 //!   account for is kept and alerted on.
 //! * [`bundle`]: the checks on a git bundle leaving a sandbox.
 //! * [`relay`]: an agent sandbox's mail, carried both ways by the host.
+//! * [`link`]: a sandbox's model link, the host-opened session that carries
+//!   its connections to the model proxy.
 //! * [`cli`]: `cel sandbox <op>`; [`lifecycle`]: `cel sandbox-lifecycle`.
 //! * [`spend`]: the month's spend notices and the paid-sandbox ceiling;
 //!   [`boxconfig`]: the box config file, read-only.
-//! * [`expose`]: `cel sandbox expose`, publishing the model proxy for remote
-//!   sandboxes.
 
 pub mod alert;
 pub mod boxconfig;
@@ -21,10 +21,10 @@ pub mod cli;
 pub mod daytona;
 pub mod docker;
 pub mod error;
-pub mod expose;
 pub mod fake;
 pub mod ledger;
 pub mod lifecycle;
+pub mod link;
 pub mod notify;
 pub mod paths;
 pub mod provider;

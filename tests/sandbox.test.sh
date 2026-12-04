@@ -598,6 +598,39 @@ test_sandbox_proxy_caps_unauthenticated_audit_rows_and_filters_the_query() {
   rm -rf "$T"
 }
 
+# All traffic reaches the proxy from this host, so the failed-auth bound
+# caps the work spent on bad tokens and never refuses a good one.
+test_sandbox_proxy_a_bad_token_loop_never_blocks_a_good_token() {
+  _sbx || return 1
+  local tok gport pport out i code
+  _fake_gateway "$T/gport" "$T/seen"; _wait_file "$T/gport" || return 1
+  gport="$(cat "$T/gport")"
+  pport="$(python3 -c 'import socket; s=socket.socket(); s.bind(("127.0.0.1",0)); print(s.getsockname()[1])')"
+  CEL_GATEWAY_KEY=gw-secret CEL_SANDBOX_GATEWAY="http://127.0.0.1:$gport" CEL_SANDBOX_PROXY_ADDR="127.0.0.1:$pport" \
+    "$XDG_DATA_HOME/cel/bin/current/cel" sandbox-proxy 2>"$T/proxy.log" &
+  out="$(_cel sandbox create --provider fake --owner alice --models m1 --max-requests 5 --max-tokens 100000)" || return 1
+  tok="$(jq -r .token <<<"$out")"
+  for i in $(seq 1 50); do grep -q listening "$T/proxy.log" && break; sleep 0.1; done
+  # 700 requests with a bad token, past the bound of 600 a minute.
+  python3 - "$pport" >"$T/codes" <<'PY'
+import http.client, sys
+for _ in range(700):
+    c = http.client.HTTPConnection("127.0.0.1", int(sys.argv[1]), timeout=10)
+    c.request("POST", "/v1/messages", '{"model":"m1"}', {"Authorization": "Bearer celsbx_nope"})
+    print(c.getresponse().status)
+    c.close()
+PY
+  assert_eq "$(grep -vc '^401$\|^429$' "$T/codes")" 0 || { sort "$T/codes" | uniq -c; return 1; }
+  assert_eq "$(grep -c '^401$' "$T/codes")" 600 || { sort "$T/codes" | uniq -c; return 1; }
+  # A good token is still served.
+  code="$(curl -s -o /dev/null -w '%{http_code}' -H "Authorization: Bearer $tok" -H 'content-type: application/json' \
+    -d '{"model":"m1","max_tokens":5}' "http://127.0.0.1:$pport/v1/messages")"
+  assert_eq "$code" 200 || { echo "a good token was refused past the failed-auth bound"; return 1; }
+  # The failures wrote a bounded number of audit rows, not one each.
+  [ "$(grep -c '"decision":"refused"' "$SB/audit.jsonl")" -le 25 ] || { echo "the failures wrote $(grep -c refused "$SB/audit.jsonl") rows"; return 1; }
+  rm -rf "$T"
+}
+
 # cel-agent put in by hand, so a test can send before the relay first runs.
 _agent_in() { _cel sandbox put "$1" "$XDG_DATA_HOME/cel/bin/current/cel-agent" /cel/bin/cel --mode 0755 >/dev/null; }
 

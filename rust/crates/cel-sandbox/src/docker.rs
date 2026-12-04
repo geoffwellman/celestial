@@ -18,7 +18,9 @@ use std::path::PathBuf;
 use std::time::Duration;
 use tokio::net::UnixStream;
 
-use crate::provider::{check_path, deadline, Capabilities, ExecOut, Info, Provider, Spec};
+use crate::provider::{
+    check_path, deadline, Capabilities, ExecOut, Info, Keep, Link, Provider, Spec,
+};
 use crate::{bail, Error, Result};
 
 pub const DEFAULT_IMAGE: &str = "cel-sandbox-base:local";
@@ -57,6 +59,8 @@ fn state_word(s: &str) -> String {
     match s {
         "running" => "running".into(),
         "exited" | "created" => "stopped".into(),
+        // On its way out: gone, as far as the reaper is concerned.
+        "removing" => "destroying".into(),
         other => other.into(),
     }
 }
@@ -125,6 +129,37 @@ fn demux(raw: &[u8]) -> (Vec<u8>, Vec<u8>) {
         i = end;
     }
     (out, err)
+}
+
+/// Docker's multiplexed stream, read as it comes: stdout frames written to
+/// `out`, stderr frames to `err`. Ends at the stream's end, or when `out`
+/// is gone.
+async fn demux_stream<R, O, E>(mut rd: R, mut out: O, mut err: E)
+where
+    R: tokio::io::AsyncRead + Unpin,
+    O: tokio::io::AsyncWrite + Unpin,
+    E: tokio::io::AsyncWrite + Unpin,
+{
+    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+    let mut h = [0u8; 8];
+    const BUF: usize = 16 << 10;
+    let mut buf = vec![0u8; BUF];
+    while rd.read_exact(&mut h).await.is_ok() {
+        let mut left = u32::from_be_bytes([h[4], h[5], h[6], h[7]]) as usize;
+        while left > 0 {
+            let n = match rd.read(&mut buf[..left.min(BUF)]).await {
+                Ok(0) | Err(_) => return,
+                Ok(n) => n,
+            };
+            left -= n;
+            if h[0] == 2 {
+                // Nobody reading stderr loses only stderr.
+                let _ = err.write_all(&buf[..n]).await;
+            } else if out.write_all(&buf[..n]).await.is_err() || out.flush().await.is_err() {
+                return;
+            }
+        }
+    }
 }
 
 impl LocalDocker {
@@ -374,6 +409,52 @@ impl LocalDocker {
             stderr: String::from_utf8_lossy(&err).into_owned(),
         })
     }
+
+    /// An exec's stream, hijacked: `Upgrade: tcp` turns the connection into
+    /// the exec's own bytes, both ways (multiplexed out of Docker when it has
+    /// no terminal).
+    async fn hijack(&self, eid: &str, tty: bool) -> Result<hyper::upgrade::Upgraded> {
+        let start = async {
+            let stream = UnixStream::connect(&self.sock).await.map_err(|e| {
+                Error(format!(
+                    "cannot reach Docker at {}: {e}",
+                    self.sock.display()
+                ))
+            })?;
+            let (mut tx, conn) = hyper::client::conn::http1::handshake(TokioIo::new(stream))
+                .await
+                .map_err(|e| Error(format!("docker handshake: {e}")))?;
+            tokio::spawn(conn.with_upgrades());
+            let req = Request::builder()
+                .method(Method::POST)
+                .uri(format!("/exec/{eid}/start"))
+                .header("host", "docker")
+                .header("content-type", "application/json")
+                .header("connection", "Upgrade")
+                .header("upgrade", "tcp")
+                .body(Full::new(Bytes::from(
+                    json!({"Detach": false, "Tty": tty}).to_string(),
+                )))
+                .map_err(|e| Error(e.to_string()))?;
+            let resp = tx
+                .send_request(req)
+                .await
+                .map_err(|e| Error(format!("docker exec start: {e}")))?;
+            if resp.status() != StatusCode::SWITCHING_PROTOCOLS {
+                bail!("docker exec start: {} (no stream)", resp.status().as_u16());
+            }
+            hyper::upgrade::on(resp)
+                .await
+                .map_err(|e| Error(format!("docker exec stream: {e}")))
+        };
+        match tokio::time::timeout(deadline(), start).await {
+            Ok(r) => r,
+            Err(_) => bail!(
+                "docker exec start: no answer within {}s",
+                deadline().as_secs()
+            ),
+        }
+    }
 }
 
 impl Provider for LocalDocker {
@@ -392,13 +473,8 @@ impl Provider for LocalDocker {
         let image = spec.image.clone().unwrap_or_else(|| self.image.clone());
         let mem: u64 = 4 << 30;
         let env: Vec<String> = spec.env.iter().map(|(k, v)| format!("{k}={v}")).collect();
-        // The model proxy's socket is the only host folder mounted; the
-        // network is Docker's default bridge (docs/sandboxes.md "Network").
-        let binds: Vec<String> = spec
-            .proxy_dir
-            .iter()
-            .map(|d| format!("{}:/cel/run:ro", d.display()))
-            .collect();
+        // No host folder is mounted; the network is Docker's default bridge
+        // (docs/sandboxes.md "Network").
         let body = json!({
             "Image": image,
             "Cmd": ["sleep", "infinity"],
@@ -411,7 +487,6 @@ impl Provider for LocalDocker {
             },
             "HostConfig": {
                 "NetworkMode": "bridge",
-                "Binds": binds,
                 "Init": true,
                 "Memory": mem,
                 "MemorySwap": mem,
@@ -517,51 +592,7 @@ impl Provider for LocalDocker {
             .as_str()
             .ok_or_else(|| Error::new("docker exec returned no Id"))?
             .to_string();
-        // The exec's stream, hijacked: `Upgrade: tcp` turns the connection
-        // into the terminal's raw bytes, both ways.
-        let start = async {
-            let stream = UnixStream::connect(&self.sock).await.map_err(|e| {
-                Error(format!(
-                    "cannot reach Docker at {}: {e}",
-                    self.sock.display()
-                ))
-            })?;
-            let (mut tx, conn) = hyper::client::conn::http1::handshake(TokioIo::new(stream))
-                .await
-                .map_err(|e| Error(format!("docker handshake: {e}")))?;
-            tokio::spawn(conn.with_upgrades());
-            let req = Request::builder()
-                .method(Method::POST)
-                .uri(format!("/exec/{eid}/start"))
-                .header("host", "docker")
-                .header("content-type", "application/json")
-                .header("connection", "Upgrade")
-                .header("upgrade", "tcp")
-                .body(Full::new(Bytes::from(
-                    json!({"Detach": false, "Tty": true}).to_string(),
-                )))
-                .map_err(|e| Error(e.to_string()))?;
-            let resp = tx
-                .send_request(req)
-                .await
-                .map_err(|e| Error(format!("docker exec start: {e}")))?;
-            if resp.status() != StatusCode::SWITCHING_PROTOCOLS {
-                bail!(
-                    "docker exec start: {} (no terminal stream)",
-                    resp.status().as_u16()
-                );
-            }
-            hyper::upgrade::on(resp)
-                .await
-                .map_err(|e| Error(format!("docker exec stream: {e}")))
-        };
-        let up = match tokio::time::timeout(deadline(), start).await {
-            Ok(r) => r?,
-            Err(_) => bail!(
-                "docker exec start: no answer within {}s",
-                deadline().as_secs()
-            ),
-        };
+        let up = self.hijack(&eid, true).await?;
         let (rd, mut wr) = tokio::io::split(TokioIo::new(up));
         let raw = crate::tty::raw();
         // The sandbox's output reaches this terminal unchanged.
@@ -604,6 +635,35 @@ impl Provider for LocalDocker {
             .await?;
         let st: Value = serde_json::from_slice(&b)?;
         Ok(st["ExitCode"].as_i64().unwrap_or(-1))
+    }
+
+    /// An exec with no terminal, its stream hijacked: stdin raw one way, the
+    /// multiplexed stdout and stderr split the other.
+    async fn link(&self, pid: &str, argv: &[String], workdir: &str) -> Result<Link> {
+        check_path(workdir)?;
+        let v = self
+            .json(
+                Method::POST,
+                &format!("/containers/{}/exec", q(pid)),
+                json!({ "AttachStdin": true, "AttachStdout": true, "AttachStderr": true, "Tty": false,
+                        "Cmd": argv, "WorkingDir": workdir }),
+            )
+            .await?;
+        let eid = v["Id"]
+            .as_str()
+            .ok_or_else(|| Error::new("docker exec returned no Id"))?
+            .to_string();
+        let up = self.hijack(&eid, false).await?;
+        let (rd, wr) = tokio::io::split(TokioIo::new(up));
+        let (out, read) = tokio::io::duplex(64 << 10);
+        let (err, err_rd) = tokio::io::duplex(16 << 10);
+        let task = tokio::spawn(demux_stream(rd, out, err));
+        Ok(Link {
+            read: Box::new(read),
+            write: Box::new(wr),
+            err: Box::new(err_rd),
+            keep: Keep::Task(task.abort_handle()),
+        })
     }
 
     async fn put(&self, pid: &str, path: &str, data: &[u8], mode: u32) -> Result<()> {
