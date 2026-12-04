@@ -247,7 +247,7 @@ test_update_rt_without_cargo_fails_and_resets_once_a_command_is_ported() {
 #   v0.4.0 (P)  state start_time   <- the plane, built
 #   v0.5.0 (C)  no Rust change     <- what cel update pulls
 #   W           P in state wip: a worker's checkout
-source "$_URT_REPO/tests/lib/cargo-ws.sh"
+source "${BASH_SOURCE[0]%/*}/lib/cargo-ws.sh" # beside this file, whatever CEL_ROOT names
 _urt_cargo_fixture() { # -> as _urt_fixture, plus O P C W; the plane at P with its runtime built
   _urt_fixture || return 1
   rm -f "$T/bin/cargo"
@@ -331,6 +331,26 @@ test_update_rt_cache_recompiles_a_same_path_checkout_at_another_commit() {
   rt_build || { _urt_cleanup; return 1; }
   assert_eq "$("$XDG_CACHE_HOME/cel/target/x86_64-unknown-linux-musl/release/cel")" "cel $W wip" || { _urt_cleanup; return 1; }
   _urt_cleanup
+}
+
+# THE FOLDER'S LOCK ENDS WITH THE BUILD, not with whatever the build started: a
+# test that leaves a child running (a server, a sleep) must not keep every
+# later build of the folder waiting.
+test_update_rt_cache_lock_is_not_held_by_a_child_the_build_leaves() {
+  local d rc=0
+  d="$(mktemp -d)"; mkdir -p "$d/bin" "$d/ws"
+  cat >"$d/bin/cargo" <<'EOS'
+#!/usr/bin/env bash
+[ "$1" != locate-project ] || { printf '%s/Cargo.toml\n' "$PWD"; exit 0; }
+sleep 30 </dev/null >/dev/null 2>&1 &
+printf '%s\n' "$!" >"$CHILD_PID"
+EOS
+  chmod +x "$d/bin/cargo"
+  ( cd "$d/ws" && PATH="$d/bin:$PATH" CARGO_TARGET_DIR="$d/target" CHILD_PID="$d/child" rt_cargo test ) || { rm -rf "$d"; return 1; }
+  flock -n "$d/target/.cel-checkout.lock" true || rc=$?
+  kill "$(cat "$d/child")" 2>/dev/null
+  rm -rf "$d"
+  assert_eq "$rc" 0 || { echo "a child the build left holds the folder's lock"; return 1; }
 }
 
 # --- the reconcile pass ---

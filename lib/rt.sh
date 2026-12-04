@@ -160,6 +160,9 @@ rt_exec() { # <original argv...>
 # --manifest-path) into $CARGO_TARGET_DIR, holding the cache's lock
 # throughout. `cel update`, `cel setup` and the suite run it inside the build
 # slot; a reviewer's `cargo` is tools/reviewers/bin/cargo, which runs it.
+# The lock is this subshell's alone: cargo runs with its descriptor closed, so
+# a child the build leaves behind (a test's server or sleep) cannot hold the
+# folder after cargo is done.
 # RE-ENTRANT: a cargo run under it that reaches rt_cargo again for the same
 # folder - the reviewer's shim, found on PATH by the suite's own rt_cargo, or
 # a build script running cargo - is plain cargo; its caller holds the lock and
@@ -197,12 +200,12 @@ rt_cargo() ( # <cargo args...>
       d="${d%/.fingerprint}"; d="${d#"$t"/}"
       p="${d##*/}"; [ "$p" != debug ] || p=dev
       at=(--profile "$p"); [ "$d" = "${d#*/}" ] || at+=(--target "${d%%/*}")
-      cargo clean --workspace --quiet --manifest-path "$ws/Cargo.toml" ${opt[@]+"${opt[@]}"} "${at[@]}" && continue
+      cargo clean --workspace --quiet --manifest-path "$ws/Cargo.toml" ${opt[@]+"${opt[@]}"} "${at[@]}" {fd}>&- && continue
       # a custom profile this workspace does not define is one it cannot build
       case "$p" in dev|release) exit 1 ;; esac
     done
   fi
-  cargo "$@" || rc=$?
+  cargo "$@" {fd}>&- || rc=$?
   { printf '%s\n%s\n' "$ws" "$commit" >"$rec.new" && mv -f "$rec.new" "$rec"; } 2>/dev/null || rm -f "$rec.new"
   exit "$rc"
 )

@@ -11,10 +11,11 @@
 #   wip         start_time answers "wip" (a worker's change)
 
 # The toolchain is found through the HOME the test started with (a fixture may
-# move HOME), and the pinned compiler through this repo's own toolchain file (a
-# fixture may move CEL_ROOT).
+# move HOME), and the pinned compiler through the toolchain file of the
+# checkout this file is in (a fixture may move CEL_ROOT, and a reviewer's
+# CEL_ROOT names the plane).
 _CARGO_WS_RUSTUP_HOME="${RUSTUP_HOME:-$HOME/.rustup}" _CARGO_WS_CARGO_HOME="${CARGO_HOME:-$HOME/.cargo}"
-_CARGO_WS_TOOLCHAIN="$CEL_ROOT/rust/rust-toolchain.toml"
+_CARGO_WS_TOOLCHAIN="$(cd "${BASH_SOURCE[0]%/*}/../.." && pwd)/rust/rust-toolchain.toml"
 cargo_ws_env() { # -> the real cargo on PATH, its homes exported; 1 when there is none
   unset CARGO_LOG # a fake cargo's log elsewhere; the real cargo reads it as a log filter
   export RUSTUP_HOME="$_CARGO_WS_RUSTUP_HOME" CARGO_HOME="$_CARGO_WS_CARGO_HOME" PATH="$_CARGO_WS_CARGO_HOME/bin:$PATH"

@@ -1775,63 +1775,129 @@ _GUARD_REVIEWER_GH='^gh$|^gh (help|version|status|search|browse|auth status|api|
 # launch set (lib/run.sh _run_reviewer_cargo_target), through its own `cargo`
 # (tools/reviewers/bin/cargo, which keeps another PR's crates out of the
 # build): `cel build-slot [--] cargo test|clippy|fmt --check`. Nothing else
-# runs in the slot - no other command, no fmt that rewrites the PR's files,
-# no other directory, no manifest, target folder, config, unstable flag or
-# toolchain from elsewhere, and nothing in front of cel or expanded by the
-# shell. Sets _GRS to the command refused.
+# runs in the slot. The PR shapes the checkout, so:
+#   - every word of the cel command and of each cd in its line is literal: no
+#     quote, backslash, glob, tilde, brace, $ or backquote (a `*` would pick
+#     up a file the PR named --target-dir=..., a `--tar\get-dir` would pass a
+#     check of the word as written), and nothing in front of cel;
+#   - where it runs and the manifest are judged by the REAL filesystem path
+#     (realpath -e, both for bash's logical cd and for cd -P), so a symlink
+#     the PR commits leads nowhere outside the checkout;
+#   - no target folder, config, unstable flag, -C or toolchain; at most one
+#     --manifest-path, with a value inside the checkout;
+#   - nothing that rewrites the PR's files: no clippy --fix (or the flags
+#     that come with it), after its `--` only lint levels; fmt is `--check`
+#     with -p/--package/--all and nothing else, no `--`.
+# ACCEPTED, NOT SANDBOXED: cargo still runs the PR's own code as the reviewer -
+# its build scripts, proc macros and tests, and its .cargo/config.toml
+# (runner, rustc-wrapper, rustflags, env, even target-dir). A reviewer already
+# runs the PR's shell code through tests/run.sh; this rule keeps the
+# reviewer's own command from reaching further, it is not a jail for the PR.
+# Sets _GRS to the command refused.
 _guard_reviewer_slots() { # <command> -> 0 when every `cel build-slot` in it is one a reviewer may run
-  local i co
-  local -a ds
+  local i n seg w co l p
+  local -a t lg ph nlg nph
   _GRS=""
   _guard_reviewer_pieces "$1"
   for i in "${!_GRP_RAW[@]}"; do
-    case "${_GRP_NORM[i]-}" in "cel build-slot"|"cel build-slot "*) ;; *) continue ;; esac
-    _GRS="${_GRP_RAW[i]}"
-    [[ "$_GRS" =~ ^[[:space:]]*([^[:space:]]*/)?cel[[:space:]] ]] && ! _guard_word_expands "$_GRS" || return 1
+    case "${_GRP_NORM[i]-}" in
+      "cel build-slot"|"cel build-slot "*)
+        _GRS="${_GRP_RAW[i]}"
+        [[ "$_GRS" =~ ^[[:space:]]*([^[:space:]]*/)?cel[[:space:]] ]] && _guard_slot_literal "$_GRS" || return 1 ;;
+      cd|"cd "*|pushd|"pushd "*|popd|"popd "*)
+        _GRS="${_GRP_RAW[i]}"
+        _guard_slot_literal "$_GRS" || return 1 ;;
+    esac
   done
-  [ -n "${CEL_REVIEW_CHECKOUT:-}" ] && _guard_norm / "$CEL_REVIEW_CHECKOUT" || return 1
-  co="$(_guard_resolve "$_GN")"
-  _guard_walk "$1"
-  for i in "${!_GW_SEG[@]}"; do
-    case "${_GW_SEG[i]}" in "cel build-slot"|"cel build-slot "*) ;; *) continue ;; esac
-    _GRS="${_GW_SEG[i]}"
-    IFS=$'\t' read -r -a ds <<<"${_GW_DIRS[i]}"
-    _guard_reviewer_slot "${_GW_SEG[i]}" "$co" "${ds[@]}" || return 1
-  done
+  [ -n "${CEL_REVIEW_CHECKOUT:-}" ] && co="$(realpath -e -- "$CEL_REVIEW_CHECKOUT" 2>/dev/null)" || return 1
+  # every directory the command may run in, as bash names it and as it is
+  lg=("${_GUARD_CWD:-$PWD}"); ph=("$(realpath -e -- "${lg[0]}" 2>/dev/null || printf '?')")
+  while IFS= read -r seg || [ -n "$seg" ]; do
+    case "$seg" in
+      cd|"cd "*|pushd|"pushd "*|popd|"popd "*)
+        read -r -a t <<<"$seg"
+        w="${t[1]:-}"; case "$w" in -[LPe@]) w="${t[2]:-}" ;; esac
+        [ "${t[0]}" != popd ] || w=""
+        nlg=() nph=()
+        for n in "${!lg[@]}"; do
+          if [ -z "$w" ] || [ "$w" = - ] || [ "${ph[n]}" = '?' ] || ! _guard_norm "${lg[n]}" "$w"; then
+            nlg+=('?'); nph+=('?'); continue
+          fi
+          l="$_GN"
+          case "$w" in /*) p="$w" ;; *) p="${ph[n]}/$w" ;; esac
+          nlg+=("$l" "$l"); nph+=("$(realpath -e -- "$l" 2>/dev/null || printf '?')" "$(realpath -e -- "$p" 2>/dev/null || printf '?')")
+        done
+        lg+=("${nlg[@]}"); ph+=("${nph[@]}") ;;
+      "cel build-slot"|"cel build-slot "*)
+        _GRS="$seg"
+        _guard_reviewer_slot "$seg" "$co" "${ph[@]}" || return 1 ;;
+    esac
+  done < <(_guard_segments "$(printf '%s' "$1" | sed -E 's/[0-9]*>&[0-9-]+/ /g; s/\|&/|/g; s/&>/>/g')")
 }
-_guard_reviewer_slot() { # <normalised command> <checkout, resolved> <directory it may run in...> -> 0 when allowed
-  local a d sub prev="" mp="" check=0 dd=0 i=2 co="$2"
-  local -a t
+_guard_slot_literal() { # <one command, as written> -> 0 when the shell reads its words as written
+  case "$1" in *\\*|*\'*|*\"*|*\**|*\?*|*\[*|*\]*|*\~*|*\{*|*\}*|*\$*|*\`*) return 1 ;; esac
+}
+_guard_reviewer_slot() { # <command> <checkout, real> <real directory it may run in...> -> 0 when allowed
+  local a d p sub mp="" mps=0 check=0 dd=0 i=2 k co="$2"
+  local -a t args=()
   read -r -a t <<<"$1"; shift 2
-  _guard_reviewer_slot_inside "$co" "$@" || return 1
+  for d in "$@"; do _guard_slot_inside "$co" "$d" || return 1; done
   [ "${t[i]:-}" != -- ] || i=3
   [ "${t[i]:-}" = cargo ] || return 1
   sub="${t[i+1]:-}"
-  case "$sub" in test|clippy|fmt) ;; *) return 1 ;; esac
-  for a in "${t[@]:i+2}"; do
+  # the command's own words, without its redirections (a reviewer may write notes)
+  for ((k = i + 2; k < ${#t[@]}; k++)); do
+    case "${t[k]}" in
+      *[\<\>]) k=$((k + 1)) ;;
+      *[\<\>]*) ;;
+      *) args+=("${t[k]}") ;;
+    esac
+  done
+  case "$sub" in
+    fmt)
+      for ((k = 0; k < ${#args[@]}; k++)); do
+        case "${args[k]}" in
+          --check) check=1 ;;
+          --all|--package=?*|-p?*) ;;
+          -p|--package) k=$((k + 1)); [[ -n "${args[k]:-}" && "${args[k]}" != -* ]] || return 1 ;;
+          *) return 1 ;;
+        esac
+      done
+      [ "$check" = 1 ]; return ;;
+    test|clippy) ;;
+    *) return 1 ;;
+  esac
+  for ((k = 0; k < ${#args[@]}; k++)); do
+    a="${args[k]}"
+    case "$a" in --fix|--fix=*|--allow-dirty|--allow-staged|--allow-no-vcs|--broken-code) return 1 ;; esac
     if [ "$a" = -- ]; then dd=1; continue; fi
-    [ "$a" != --check ] || check=1
-    [ "$dd" = 0 ] || continue  # what follows -- is the test binary's or the linter's
-    [ "$prev" != --manifest-path ] || mp="$a"
+    if [ "$dd" = 1 ]; then
+      # after clippy's --, lint levels only; after test's, the harness's own
+      [ "$sub" = clippy ] || continue
+      case "$a" in
+        -[DWAF]) k=$((k + 1)); [[ "${args[k]:-}" =~ ^[A-Za-z_:-]+$ ]] || return 1 ;;
+        -[DWAF][A-Za-z_:-]*|--cap-lints=*) ;;
+        *) return 1 ;;
+      esac
+      continue
+    fi
     case "$a" in
-      --manifest-path=*) mp="${a#*=}" ;;
+      --manifest-path) mps=$((mps + 1)); k=$((k + 1)); mp="${args[k]:-}"; [[ -n "$mp" && "$mp" != -* ]] || return 1 ;;
+      --manifest-path=*) mps=$((mps + 1)); mp="${a#*=}"; [ -n "$mp" ] || return 1 ;;
       --target-dir|--target-dir=*|--config|--config=*|-Z*|-C*|+*) return 1 ;;
     esac
-    prev="$a"
   done
-  [ "$sub" != fmt ] || [ "$check" = 1 ] || return 1
+  [ "$mps" -le 1 ] || return 1
   [ -n "$mp" ] || return 0
   for d in "$@"; do
-    _guard_norm "$d" "$mp" && _guard_reviewer_slot_inside "$co" "$_GN" || return 1
+    case "$mp" in /*) p="$mp" ;; *) p="$d/$mp" ;; esac
+    _guard_slot_inside "$co" "$(realpath -e -- "$p" 2>/dev/null || printf '?')" || return 1
   done
 }
-_guard_reviewer_slot_inside() { # <checkout, resolved> <path...> -> 0 when each, resolved, is in it
-  local co="$1" p; shift
-  for p in "$@"; do
-    [ "$p" != '?' ] || return 1
-    p="$(_guard_resolve "$p")"
-    case "$p/" in "$co"/*) ;; *) return 1 ;; esac
-  done
+_guard_slot_inside() { # <checkout, real> <real path, or ?> -> 0 when the path is in the checkout
+  [ "$2" != '?' ] || return 1
+  case "$2/" in "$1"/*) return 0 ;; esac
+  return 1
 }
 _guard_reviewer() { # <command> -> allow | deny <reason>
   local seg _GRG="" _GRS=""

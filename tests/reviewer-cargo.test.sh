@@ -9,7 +9,7 @@
 # launch prefix (_run_launch_env), as a command it types would.
 source "$CEL_ROOT/lib/common.sh"
 source "$CEL_ROOT/lib/run.sh"
-source "$CEL_ROOT/tests/lib/cargo-ws.sh"
+source "${BASH_SOURCE[0]%/*}/lib/cargo-ws.sh" # beside this file, whatever CEL_ROOT names
 
 _rc_as() { # <role> <target dir> <command...> - run under that role's launch prefix, its cargo target set as a reviewer's launch sets it
   local role="$1" tgt="$2"; shift 2
