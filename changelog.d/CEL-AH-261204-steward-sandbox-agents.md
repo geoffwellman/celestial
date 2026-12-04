@@ -1,0 +1,2 @@
+### Fixed
+- The steward's inbox-hooks check no longer flags an agent in a sandbox as "came back without its inbox hook" or tells root to `--restart` it: host hooks never go into a sandbox. Such an agent (its Rex receipt names a live agent sandbox whose receipt names it) is left alone, its old missing-hook alerts are withdrawn, and root is told once per sandbox that its in-sandbox wake is not built yet.

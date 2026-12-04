@@ -111,6 +111,58 @@ _root_open() { cmd_inbox open --for root --workspace alpha --json 2>/dev/null | 
 _seen_old() { sed -i "s/^\\($1\\) .*/\\1 1/" "$CEL_STEWARD_STATE"; }   # a sighting long ago
 _fresh() { rm -f "$CEL_STEWARD_STATE" "$SP_FX/steward/restarted" "$SP_FX/restart-fails"; rm -rf "${CEL_INBOX_DIR:?}"/*; }
 
+# An agent in a sandbox (docs/sandboxes.md "Agents"): its Rex window runs
+# `cel sandbox attach`, so no host runtime carries the hook - and host hooks
+# never go into a sandbox. Its Rex receipt names the sandbox, and that
+# sandbox's live receipt names the agent.
+_sandbox_agent() { # <state: running|stopped|destroyed> [rex receipt's sandbox]
+  local id=sbx-1-abc state="$1" named="${2:-sbx-1-abc}"
+  export CEL_REX_STATE="$SP_FX/rex"
+  mkdir -p "$CEL_REX_STATE" "$XDG_DATA_HOME/cel/sandbox/receipts"
+  _roster "bundle-orch|rex/session:1/block:1|idle|pi|$SP_FX/alpha/products/bundle"
+  _pane rex/session:1/block:1 4242 "$_HOOK_FRAME_EMPTY"
+  _agent "$XDG_DATA_HOME/cel/bin/current/cel" sandbox attach "$id"
+  # A valid receipt, its process not proven live here: the roster stays the
+  # fixture's.
+  jq -n --arg s "$named" '{name: "bundle-orch", agent: "pi", backend: "rex", pane_id: "rex/session:1/block:1",
+      pid: 999999, pid_start: "0", sandbox: $s}' \
+    > "$CEL_REX_STATE/bundle-orch.json"
+  jq -n --arg id "$id" --arg st "$state" '{schema: 1, id: $id, owner: "bundle-orch", workspace: "alpha", provider: "daytona",
+      purpose: "agent", agent: "bundle-orch", state: $st}' > "$XDG_DATA_HOME/cel/sandbox/receipts/$id.json"
+}
+
+test_inbox_hooks_an_agent_in_a_sandbox_is_left_alone_with_one_note() {
+  _hooks_box || { sp_teardown; return 1; }
+  _sandbox_agent running
+  # An alert from before the steward knew it is withdrawn.
+  cmd_inbox send root "steward: bundle-orch cannot receive mail" --kind blocked --workspace alpha \
+    --from steward --fp orch-nohook-bundle >/dev/null 2>&1
+  _hooks >/dev/null 2>&1
+  _hooks >/dev/null 2>&1
+  assert_eq "$(_restarted)" "" || { sp_teardown; return 1; }
+  assert_eq "$(_root_open)" "0" || { echo "open:"; cmd_inbox open --for root --workspace alpha --json; sp_teardown; return 1; }
+  assert_eq "$(_root_mail | grep -c 'in-sandbox wake is not built yet' || true)" "1" || { _root_mail; sp_teardown; return 1; }
+  assert_contains "$(_root_mail)" "host inbox hooks never go into a sandbox, and its in-sandbox wake is not built yet - it reads mail when it takes a turn; type to it until then" || { sp_teardown; return 1; }
+  ! _root_mail | grep -q -- '--restart' || { echo "a --restart was suggested for a sandbox agent"; sp_teardown; return 1; }
+  sp_teardown
+}
+
+test_inbox_hooks_a_sandbox_that_is_gone_or_not_its_own_proves_nothing() {
+  _hooks_box || { sp_teardown; return 1; }
+  # Destroyed: no longer the agent's sandbox, so the usual rules apply.
+  _sandbox_agent destroyed
+  _hooks >/dev/null 2>&1
+  ! _root_mail | grep -q 'runs in sandbox' || { echo "a destroyed sandbox exempted it"; sp_teardown; return 1; }
+  _fresh
+  # A live sandbox whose receipt names another agent proves nothing either.
+  _sandbox_agent running
+  jq '.agent = "someone-else"' "$XDG_DATA_HOME/cel/sandbox/receipts/sbx-1-abc.json" > "$SP_FX/r" \
+    && mv "$SP_FX/r" "$XDG_DATA_HOME/cel/sandbox/receipts/sbx-1-abc.json"
+  _hooks >/dev/null 2>&1
+  ! _root_mail | grep -q 'runs in sandbox' || { echo "another agent's sandbox exempted it"; sp_teardown; return 1; }
+  sp_teardown
+}
+
 test_inbox_hooks_restarts_a_stripped_idle_orchestrator_once_and_tells_root() {
   _hooks_box || { sp_teardown; return 1; }
   local out; out="$(_hooks 2>/dev/null)"
