@@ -146,14 +146,12 @@ fn run(ctx: &Ctx, ws: &str, live: &[&str], held: Option<mailbox::Locked>) -> i32
     // cut to their length, so it never looks empty: a watcher sees it shrink
     // once (and announces nothing again), and a crash between the two steps
     // leaves every kept line on disk.
-    let rewritten = std::fs::OpenOptions::new()
-        .write(true)
-        .open(&f)
-        .and_then(|m| {
-            use std::os::unix::fs::FileExt;
-            m.write_all_at(&keep, 0)?;
-            m.set_len(keep.len() as u64)
-        });
+    let rewritten = mailbox::rewrite_in_place(&ctx.dir, ws, || {
+        use std::os::unix::fs::FileExt;
+        let m = std::fs::OpenOptions::new().write(true).open(&f)?;
+        m.write_all_at(&keep, 0)?;
+        m.set_len(keep.len() as u64)
+    });
     if let Err(e) = rewritten {
         sys::err(format!("cel inbox prune: {}: {e}\n", f.display()).as_bytes());
         return 1;

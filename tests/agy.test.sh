@@ -507,19 +507,25 @@ test_inbox_wait_is_one_per_reader_and_check_says_whether_it_runs() {
   _aw_down
 }
 
-# A --check holds the lock for the moment it asks, behind the gate. A waiter
-# that tries the lock in that moment waits its turn and arms; it does not
-# take the probe for a waiter and stand down with nobody armed. The probe is
-# held mid-ask here (gate and lock both taken) while the waiter starts.
+# A --check takes the lock only behind the gate, for the moment it asks. A
+# waiter tries the lock only behind the gate too, so a lock it finds held is
+# another waiter's - however long a probe takes to let go. Here a probe is
+# held mid-ask (gate and lock both taken) while the waiter starts, and goes
+# on holding past the 5s a waiter once allowed the gate before trying the
+# lock without it: held until the waiter has stood down (it found the
+# probe's lock and took it for a waiter's) or 7s have passed. Then the waiter
+# takes its turn and arms; nobody is left believing a waiter is armed.
 test_inbox_wait_is_not_stood_down_by_a_check_in_flight() {
   _aw_setup
   local d lk i; d="$(mktemp -d)"
   lk="$XDG_RUNTIME_DIR/cel-inbox-wait/demo.widget-lane-a.lock"
   mkdir -p "${lk%/*}"
-  flock "$lk.gate" flock "$lk" sh -c ': > "$1"; sleep 2' _ "$d/held" & local p=$!
+  flock "$lk.gate" flock "$lk" sh -c ': > "$1"; while [ ! -e "$2" ]; do sleep 0.1; done' _ "$d/held" "$d/go" & local p=$!
   for i in $(seq 1 100); do [ ! -e "$d/held" ] || break; sleep 0.1; done
-  [ -e "$d/held" ] || { echo "the probe never took the lock"; kill "$p"; rm -rf "$d"; _aw_down; return 1; }
+  [ -e "$d/held" ] || { echo "the probe never took the lock"; kill "$p" 2>/dev/null || true; rm -rf "$d"; _aw_down; return 1; }
   "$AW_CEL" inbox wait --for widget-lane-a --workspace demo > "$d/out" 2>&1 & local w=$!
+  for i in $(seq 1 70); do kill -0 "$w" 2>/dev/null || break; sleep 0.1; done
+  : > "$d/go"
   wait "$p" || true
   _aw_check_until 0 || { echo "a check in flight stood the waiter down: $(cat "$d/out")"; kill "$w" 2>/dev/null || true; rm -rf "$d"; _aw_down; return 1; }
   kill "$w"

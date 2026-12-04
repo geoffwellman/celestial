@@ -86,14 +86,12 @@ pub fn ack(dir: &Path, ws: &str, upto: &str) -> Result<usize, String> {
     // In place, not a rename: a sender waiting on the lock holds this inode.
     // A handle of its own: the lock's is O_APPEND, where pwrite appends.
     use std::os::unix::fs::FileExt;
-    std::fs::OpenOptions::new()
-        .write(true)
-        .open(&path)
-        .and_then(|f| {
-            f.write_all_at(&keep, 0)?;
-            f.set_len(keep.len() as u64)
-        })
-        .map_err(|e| format!("{}: {e}", path.display()))?;
+    mailbox::rewrite_in_place(dir, ws, || {
+        let f = std::fs::OpenOptions::new().write(true).open(&path)?;
+        f.write_all_at(&keep, 0)?;
+        f.set_len(keep.len() as u64)
+    })
+    .map_err(|e| format!("{}: {e}", path.display()))?;
     drop(mb);
     Ok(cut)
 }

@@ -149,29 +149,32 @@ fn run(dir: &Path, ws: &str) -> io::Result<()> {
                 bak.join(format!("{ws}.jsonl")).display()
             ))
         })?;
-        let file = OpenOptions::new().read(true).write(true).open(&f)?;
-        if fs::read(&f)? != orig {
-            file.set_len(0)?;
-            file.write_all_at(&orig, 0)?;
-        }
-        let new = rewrite(&orig, &map);
-        let old = orig.len();
-        let first = orig.iter().zip(new.iter()).position(|(a, b)| a != b);
-        if first.is_some() || old != new.len() {
-            let first = first.unwrap_or(old.min(new.len()));
-            if new.len() > first {
-                // forward, in two halves, so the test seam can die in the middle
-                let rest = &new[first..];
-                let half = rest.len() / 2;
-                file.write_all_at(&rest[..half], first as u64)?;
-                fail_point("file-partial");
-                file.write_all_at(&rest[half..], (first + half) as u64)?;
+        crate::mailbox::rewrite_in_place(dir, ws, || {
+            let file = OpenOptions::new().read(true).write(true).open(&f)?;
+            if fs::read(&f)? != orig {
+                file.set_len(0)?;
+                file.write_all_at(&orig, 0)?;
             }
-            // a SHORTER rewrite leaves the old tail behind
-            if new.len() < old {
-                file.set_len(new.len() as u64)?;
+            let new = rewrite(&orig, &map);
+            let old = orig.len();
+            let first = orig.iter().zip(new.iter()).position(|(a, b)| a != b);
+            if first.is_some() || old != new.len() {
+                let first = first.unwrap_or(old.min(new.len()));
+                if new.len() > first {
+                    // forward, in two halves, so the test seam can die in the middle
+                    let rest = &new[first..];
+                    let half = rest.len() / 2;
+                    file.write_all_at(&rest[..half], first as u64)?;
+                    fail_point("file-partial");
+                    file.write_all_at(&rest[half..], (first + half) as u64)?;
+                }
+                // a SHORTER rewrite leaves the old tail behind
+                if new.len() < old {
+                    file.set_len(new.len() as u64)?;
+                }
             }
-        }
+            Ok(())
+        })?;
         fail_point("file");
         OpenOptions::new()
             .append(true)
@@ -362,7 +365,10 @@ mod tests {
         fs::copy(&f, bak.join("w.jsonl")).unwrap();
         let map = Value::obj([("old", Value::str("old-"))]);
         write_pending(&d, "w", &map, &bak).unwrap();
+        assert_eq!(crate::mailbox::generation(&d, "w"), Some(0));
         finish_pending(&d, "w").unwrap();
+        // the mailbox was rewritten in place: every unread index is stale
+        assert!(crate::mailbox::generation(&d, "w").unwrap() > 0);
         assert!(!pending_path(&d, "w").exists());
         let out = fs::read_to_string(&f).unwrap();
         assert!(out.starts_with(

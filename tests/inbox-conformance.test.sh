@@ -189,6 +189,7 @@ test_conformance_prune_under_a_reader_rewrites_in_place() {
   assert_eq "$before" "" || { echo "prune did not wait for the reader"; return 1; }
   assert_contains "$(cat "$T/prune")" "archived 1 message(s)" || return 1
   assert_eq "$(stat -c %i "$f")" "$ino" || { echo "prune replaced the mailbox"; return 1; }
+  [[ "$(cat "$CEL_INBOX_DIR/demo.generation" 2>/dev/null)" =~ ^[1-9][0-9]*$ ]] || { echo "prune did not move the generation"; return 1; }
   assert_eq "$(jq -r .to "$CEL_INBOX_DIR/demo.archive.jsonl")" gone-worker || return 1
   assert_contains "$(inbox_unread_json demo widget-lane-a | jq -r .message)" "sent during the prune" || return 1
   assert_contains "$(CEL_INBOX_ME=x _cel_inbox read --for widget-lane-a --all --workspace demo)" "sent during the prune" || return 1
@@ -204,8 +205,12 @@ _conf_journal() { # -> a box holding the journal fixture, its journal pointing a
   sed -i "s#@BAK@#$T/bak#" "$CEL_INBOX_DIR/demo.migrate.pending"
 }
 _conf_journal_done() { # the mailbox (but its last, new line) and cursors are the bash completion's
-  local c
+  local c g
   [ ! -e "$CEL_INBOX_DIR/demo.migrate.pending" ] || { echo "journal left behind"; return 1; }
+  # the mailbox was rewritten in place, so its generation moved: every
+  # unread index taken before is stale (docs/mailbox-contract.md)
+  g="$(cat "$CEL_INBOX_DIR/demo.generation" 2>/dev/null)" || g=0
+  [[ "$g" =~ ^[1-9][0-9]*$ ]] || { echo "the rewrite left the generation at '$g'"; return 1; }
   assert_eq "$(sed '$d' "$CEL_INBOX_DIR/demo.jsonl")" "$(sed '$d' "$FX/journal/expect/demo.jsonl")" || return 1
   for c in "$FX"/journal/expect/*.cursor; do
     cmp -s "$c" "$CEL_INBOX_DIR/${c##*/}" || { echo "cursor ${c##*/} differs"; return 1; }

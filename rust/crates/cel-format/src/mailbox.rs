@@ -249,6 +249,56 @@ impl Locked {
     }
 }
 
+/// `<ws>.generation`: moved by every rewrite of the mailbox in place.
+pub fn generation_path(dir: &Path, ws: &str) -> PathBuf {
+    dir.join(format!("{ws}.generation"))
+}
+
+/// The mailbox's generation: 0 until its first rewrite in place, None when
+/// the file is there but does not read as one (then nothing is trusted).
+pub fn generation(dir: &Path, ws: &str) -> Option<u64> {
+    match std::fs::read_to_string(generation_path(dir, ws)) {
+        Ok(t) => t.trim_end().parse().ok(),
+        Err(e) if e.kind() == io::ErrorKind::NotFound => Some(0),
+        Err(_) => None,
+    }
+}
+
+/// Moves the generation, by rename: above the old one and above the clock
+/// in nanoseconds, so a generation file removed by hand never brings back
+/// a value an unread index was saved under.
+fn move_generation(dir: &Path, ws: &str) -> io::Result<()> {
+    let p = generation_path(dir, ws);
+    let now = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map_or(0, |d| d.as_nanos() as u64);
+    let next = generation(dir, ws).unwrap_or(0).max(now).wrapping_add(1);
+    let tmp = dir.join(format!("{ws}.generation.tmp"));
+    std::fs::write(&tmp, format!("{next}\n"))
+        .and_then(|()| std::fs::rename(&tmp, &p))
+        .map_err(|e| io::Error::new(e.kind(), format!("{}: {e}", p.display())))
+}
+
+/// Runs `rewrite`, a rewrite of `<dir>/<ws>.jsonl` in place, under the
+/// mailbox lock the caller holds. The generation moves before the first byte
+/// changes and again after the last, so an unread index taken from the file
+/// as it was, or half way through, is never trusted again: whatever size the
+/// file ends at, whatever line ends it, in whichever clock tick. A rewrite
+/// killed half way has still moved it once, past every index taken before
+/// it began.
+pub fn rewrite_in_place<T>(
+    dir: &Path,
+    ws: &str,
+    rewrite: impl FnOnce() -> io::Result<T>,
+) -> io::Result<T> {
+    move_generation(dir, ws)?;
+    let done = rewrite();
+    let moved = move_generation(dir, ws);
+    let v = done?;
+    moved?;
+    Ok(v)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

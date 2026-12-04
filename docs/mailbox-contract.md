@@ -22,6 +22,7 @@ All files live in one directory, the **inbox directory**:
 | `<ws>.<recipient>.<reader>.cursor` | The position of another reader of that mailbox (the console reading `root`, a monitor reading on a recipient's behalf) |
 | `<ws>.archive.jsonl` | Lines `prune` removed, appended verbatim |
 | `<ws>.migrate.pending` | The journal of an unfinished `migrate --apply` |
+| `<ws>.generation` | One decimal number, moved by every rewrite in place (written to `<ws>.generation.tmp`, then renamed) |
 | `migrate-backup/<ws>.<epoch>/` | The mailbox and cursors as they were before a migration |
 
 Names (`<ws>`, `<recipient>`, `<reader>`) never contain a dot. Recipients and
@@ -87,7 +88,12 @@ another width.
 * The lock belongs to the file's **inode**. Nothing ever replaces the mailbox
   by `rename` or by unlink-and-create: a sender waiting on the lock holds the
   old inode and would append to a file nobody reads. Every rewrite (`prune`,
-  `migrate`) writes **in place** while holding the lock.
+  `migrate`, the sandbox relay's cut of an acknowledged outbox) writes **in
+  place** while holding the lock, and moves `<ws>.generation` before its
+  first byte changes and again after its last (see "The unread index").
+  The new value is above the old one and above the clock in nanoseconds
+  (`date +%s%N`), so a generation file removed by hand never brings an old
+  value back.
 * Under the lock a writer appends whole lines, each with one `write` of the
   line and its `\n`.
 * Lookups that decide what to write (roll-up, `resolve`, `resolve --all`,
@@ -146,8 +152,8 @@ over the start of the file and only then cuts the file to their length, so
 the mailbox never looks empty to a watcher, and a crash between the two
 steps leaves every kept line on disk. Lines are copied raw, never
 re-serialised. Mail sent while a prune runs waits on the lock and lands
-after the rewrite. A prune changes the file's size, which invalidates every
-unread index (below).
+after the rewrite. A prune moves the mailbox's generation, which
+invalidates every unread index (below).
 
 ## Cursors: mark, holes, `#merged`
 
@@ -248,19 +254,33 @@ One waiter per reader, by an exclusive `flock` on
 `<…>.lock.gate` that a `--check` probe and a waiter's attempt take turns on.
 `--check` exits 0 while a waiter holds the lock, 1 otherwise.
 
+A probe can ask the lock only by taking it for a moment, so **neither a
+probe nor a waiter touches the lock without holding the gate**: behind the
+gate, a lock held is an armed waiter's, never a probe's. A waiter waits for
+the gate as long as its holder keeps it (still ending on INT/TERM, its
+parent's exit and `CEL_INBOX_WAIT_MAX`), then tries the lock once and, when
+it is held, stands down: `already armed … - nothing started`. A probe waits
+up to 5 seconds for the gate; one not let go by then is answered 1 (not
+armed) without asking the lock.
+
 ## The unread index (Rust only)
 
 `cel inbox count` (and `wait`, and the "elsewhere" line of an empty read)
 keeps, per mailbox, a cache file
 `${XDG_CACHE_HOME:-$HOME/.cache}/cel/inbox-index/<ws>.<hash of the mailbox path>.idx`
-holding the mailbox's device, inode, size, modification and change times
-(nanoseconds), the length and hash of its last complete line, and the byte
-offset, id and recipient of every record that is not a resolution. A count
-reads only that index when inode, size and both times match, and parses only
-the bytes appended since when the size grew on the same inode and the old
-last line is unchanged. Any other change (a prune shrinks the file, a migrate
-moves its last line, an in-place rewrite of the same size moves the times, a
-new inode) rebuilds it. Every record read back through an offset must carry
-the id and recipient the index named, or the answer comes from a full scan.
-The index is a cache: deleting it is always safe, and it never decides
-anything the mailbox itself would not.
+holding the mailbox's generation, device, inode, size, modification and
+change times (nanoseconds), the length and hash of its last complete line,
+and the byte offset, id and recipient of every record that is not a
+resolution. The generation is read before the mailbox, so an index taken
+before or during a rewrite in place never matches once the rewrite has
+begun: whatever size the file ends at, whatever line ends it, and in
+whatever clock tick (a coarse clock gives every write in one tick the same
+times). A count reads only the index when the generation, inode, size and
+both times match, and parses only the bytes appended since when the
+generation and inode match, the size grew and the old last line is
+unchanged. The times and the last line catch an edit by hand, which moves
+no generation. Any other change rebuilds it. A generation file that does
+not read as a number trusts no index and saves none. Every record read back
+through an offset must carry the id and recipient the index named, or the
+answer comes from a full scan. The index is a cache: deleting it is always
+safe, and it never decides anything the mailbox itself would not.

@@ -260,9 +260,10 @@ enum Woke {
     Timeout,
 }
 
-/// Sleeps until a mailbox write, the parent's exit, INT/TERM or `timeout`.
-fn sleep_for(ino: &Fd, sig: &Fd, parent: &Option<Parent>, timeout: Duration) -> Woke {
-    let mut fds = vec![ino.0, sig.0];
+/// Sleeps until a mailbox write (when `ino` watches one), the parent's
+/// exit, INT/TERM or `timeout`.
+fn sleep_for(ino: Option<&Fd>, sig: &Fd, parent: &Option<Parent>, timeout: Duration) -> Woke {
+    let mut fds = vec![sig.0];
     let mut step = timeout;
     match parent {
         Some(Parent::Fd(p)) => fds.push(p.0),
@@ -274,12 +275,16 @@ fn sleep_for(ino: &Fd, sig: &Fd, parent: &Option<Parent>, timeout: Duration) -> 
         }
         _ => {}
     }
+    let pidfd = fds.len() == 2;
+    if let Some(i) = ino {
+        fds.push(i.0);
+    }
     let ms = i32::try_from(step.as_millis()).unwrap_or(i32::MAX);
     let r = sys::wait_readable(&fds, ms);
-    if r[1] {
+    if r[0] {
         return Woke::Signal;
     }
-    if r.get(2) == Some(&true) {
+    if pidfd && r[1] {
         return Woke::Parent;
     }
     if let Some(Parent::Poll(pid)) = parent {
@@ -287,9 +292,11 @@ fn sleep_for(ino: &Fd, sig: &Fd, parent: &Option<Parent>, timeout: Duration) -> 
             return Woke::Parent;
         }
     }
-    if r[0] {
-        ino.drain();
-        return Woke::Mail;
+    if let Some(i) = ino {
+        if r[fds.len() - 1] {
+            i.drain();
+            return Woke::Mail;
+        }
     }
     Woke::Timeout
 }
@@ -401,7 +408,7 @@ pub fn watch(ctx: &Ctx, args: &[String]) -> i32 {
             }
         }
         notices.tend();
-        match sleep_for(&ino, &sig, &parent, notices.next()) {
+        match sleep_for(Some(&ino), &sig, &parent, notices.next()) {
             Woke::Signal => return 130,
             Woke::Parent => return 0,
             Woke::Mail | Woke::Timeout => {}
@@ -430,6 +437,9 @@ fn runtime_ancestor(ctx: &Ctx) -> Option<i32> {
     }
     None
 }
+
+/// How often a waiter asks for its turn on the gate.
+const GATE_STEP: Duration = Duration::from_millis(10);
 
 /// `cel inbox wait`: block until the reader has unread mail, say so, exit 0.
 pub fn wait(ctx: &Ctx, args: &[String]) -> i32 {
@@ -464,8 +474,11 @@ pub fn wait(ctx: &Ctx, args: &[String]) -> i32 {
         .join("cel-inbox-wait")
         .join(format!("{}.{who}.lock", alias_norm(&ws)));
     let gate_path = PathBuf::from(format!("{}.gate", lock_path.display()));
-    // A PROBE NEVER REFUSES A WAITER: a probe and a waiter's try take turns
-    // on a gate beside the lock, each holding it only across its one try.
+    // A PROBE NEVER REFUSES A WAITER. --check can ask the lock only by taking
+    // it for a moment, so a probe and a waiter's try take turns on a gate
+    // beside the lock, each holding it only across its one try, and NEITHER
+    // TOUCHES THE LOCK WITHOUT THE GATE: behind the gate, a held lock is an
+    // armed waiter's, never a probe's.
     if check {
         if !lock_path.exists() {
             return 1;
@@ -474,12 +487,18 @@ pub fn wait(ctx: &Ctx, args: &[String]) -> i32 {
         else {
             return 1;
         };
-        let _ = lock::lock_within(&gate, Duration::from_secs(5));
-        return if lock::try_lock(&l).unwrap_or(false) {
-            1
-        } else {
-            0
-        };
+        // A gate not let go in 5s (its holder stopped mid-try) is answered
+        // "not armed" without asking the lock: sending an agent back to
+        // start a waiter costs a turn, while standing a starting waiter down
+        // would leave it idle with nobody armed.
+        if !lock::lock_within(&gate, Duration::from_secs(5)).unwrap_or(false) {
+            return 1;
+        }
+        let armed = !lock::try_lock(&l).unwrap_or(false);
+        // the lock before the gate: a waiter next in line finds it free
+        drop(l);
+        drop(gate);
+        return if armed { 0 } else { 1 };
     }
     let (Ok(gate), Ok(l)) = (lock::open_append(&gate_path), lock::open_append(&lock_path)) else {
         return die(&format!(
@@ -487,15 +506,6 @@ pub fn wait(ctx: &Ctx, args: &[String]) -> i32 {
             lock_path.display()
         ));
     };
-    let _ = lock::lock_within(&gate, Duration::from_secs(5));
-    if !lock::try_lock(&l).unwrap_or(false) {
-        sys::out(
-            format!("cel inbox wait: already armed for {who} in {ws} - nothing started\n")
-                .as_bytes(),
-        );
-        return 0;
-    }
-    drop(gate);
     let parent = if parent.is_empty() {
         runtime_ancestor(ctx)
     } else {
@@ -505,18 +515,7 @@ pub fn wait(ctx: &Ctx, args: &[String]) -> i32 {
     let max_raw = env("CEL_INBOX_WAIT_MAX").unwrap_or_else(|| "86400".into());
     let deadline = Instant::now()
         + Duration::from_secs_f64(max_raw.parse::<f64>().unwrap_or(86400.0).max(0.0));
-    let f = mailbox::mailbox_path(&ctx.dir, &ws);
-    let _ = lock::open_append(&f);
     let follow = parent.map(sys::follow);
-    let Ok(ino) = sys::inotify(
-        &dirs_of(&[f.as_path()])
-            .iter()
-            .map(PathBuf::as_path)
-            .collect::<Vec<_>>(),
-    ) else {
-        return 1;
-    };
-    let backstop = Duration::from_secs_f64(secs_env("CEL_INBOX_WAIT_POLL", 30.0).max(0.1));
     let stopped = |why: String| {
         sys::out(
             format!(
@@ -526,6 +525,60 @@ pub fn wait(ctx: &Ctx, args: &[String]) -> i32 {
         );
         3
     };
+    let gone = || {
+        stopped(format!(
+            "the agent that started it ({}) is gone",
+            parent.unwrap_or(0)
+        ))
+    };
+    // ITS TURN ON THE GATE, HOWEVER LONG IT TAKES: a probe keeps the gate
+    // for one try, and a waiter that went ahead without it would take that
+    // probe's moment on the lock for another waiter's and stand down with
+    // nobody armed. Waiting, it still ends on INT/TERM, its parent's exit
+    // and its limit.
+    loop {
+        match lock::try_lock(&gate) {
+            Ok(true) => break,
+            Ok(false) => {}
+            Err(e) => {
+                return die(&format!(
+                    "cel inbox wait: cannot lock {}: {e}",
+                    gate_path.display()
+                ))
+            }
+        }
+        if matches!(follow, Some(Parent::Gone)) {
+            return gone();
+        }
+        let now = Instant::now();
+        if now >= deadline {
+            return stopped(format!("it reached its {max_raw}s limit"));
+        }
+        match sleep_for(None, &sig, &follow, GATE_STEP.min(deadline - now)) {
+            Woke::Signal => return 130,
+            Woke::Parent => return gone(),
+            Woke::Mail | Woke::Timeout => {}
+        }
+    }
+    if !lock::try_lock(&l).unwrap_or(false) {
+        sys::out(
+            format!("cel inbox wait: already armed for {who} in {ws} - nothing started\n")
+                .as_bytes(),
+        );
+        return 0;
+    }
+    drop(gate);
+    let f = mailbox::mailbox_path(&ctx.dir, &ws);
+    let _ = lock::open_append(&f);
+    let Ok(ino) = sys::inotify(
+        &dirs_of(&[f.as_path()])
+            .iter()
+            .map(PathBuf::as_path)
+            .collect::<Vec<_>>(),
+    ) else {
+        return 1;
+    };
+    let backstop = Duration::from_secs_f64(secs_env("CEL_INBOX_WAIT_POLL", 30.0).max(0.1));
     let n = loop {
         // a mailbox that does not parse is something to read, not nothing
         let (n, _, corrupt) = {
@@ -539,23 +592,15 @@ pub fn wait(ctx: &Ctx, args: &[String]) -> i32 {
             break n;
         }
         if matches!(follow, Some(Parent::Gone)) {
-            return stopped(format!(
-                "the agent that started it ({}) is gone",
-                parent.unwrap_or(0)
-            ));
+            return gone();
         }
         let now = Instant::now();
         if now >= deadline {
             return stopped(format!("it reached its {max_raw}s limit"));
         }
-        match sleep_for(&ino, &sig, &follow, backstop.min(deadline - now)) {
+        match sleep_for(Some(&ino), &sig, &follow, backstop.min(deadline - now)) {
             Woke::Signal => return 130,
-            Woke::Parent => {
-                return stopped(format!(
-                    "the agent that started it ({}) is gone",
-                    parent.unwrap_or(0)
-                ))
-            }
+            Woke::Parent => return gone(),
             Woke::Mail | Woke::Timeout => {}
         }
     };

@@ -38,11 +38,27 @@ _inbox_mig_cursor_file() { # <ws> <recipient> <reader|"">
 # TEST SEAM ONLY (CEL_TESTING): die here, as a kill -9 would.
 _inbox_mig_fail() { [ -n "${CEL_TESTING:-}" ] && [ "${CEL_INBOX_MIGRATE_FAIL:-}" = "$1" ] && exit 99; return 0; }
 
-# Finish a journalled migration. The caller holds the mailbox lock.
+# A REWRITE IN PLACE MOVES THE MAILBOX'S GENERATION (docs/mailbox-contract.md
+# "The unread index"), before its first byte and after its last, so no unread
+# index taken from the file as it was, or half way, is trusted again. The
+# value rises past the old one and past the clock (date +%s%N), so a file
+# removed by hand never brings an old value back. Under the mailbox lock.
+_inbox_generation_move() { # <ws>
+  local p g now
+  p="$(_inbox_dir)/$1.generation"
+  g="$(cat "$p" 2>/dev/null)" || g=0
+  [[ "$g" =~ ^[0-9]+$ ]] || g=0
+  now="$(date +%s%N)"
+  [ "$now" -le "$g" ] || g="$now"
+  printf '%s\n' "$(( g + 1 ))" > "$p.tmp" && mv -f "$p.tmp" "$p"
+}
+
+# Finish a journalled migration. The caller holds the mailbox lock. A
+# generation that cannot move leaves the journal for the next lock holder.
 _inbox_migrate_resume() { # <ws>
   local pend; pend="$(_inbox_dir)/$1.migrate.pending"
   [ -f "$pend" ] || return 0
-  _inbox_migrate_run "$1"
+  _inbox_migrate_run "$1" || return 1
   rm -f "$pend"
 }
 
@@ -55,6 +71,7 @@ _inbox_migrate_run() { # <ws>
 
   # ---- 1. the mailbox
   if ! grep -qx 'file-done' "$pend"; then
+    _inbox_generation_move "$ws" || return 1
     # a killed rewrite left a mixture; no writer has touched it since (every
     # writer finishes this journal first), so the backup IS the original
     cmp -s "$bak/$ws.jsonl" "$f" || cat "$bak/$ws.jsonl" > "$f"
@@ -81,6 +98,7 @@ _inbox_migrate_run() { # <ws>
       [ "$new" -ge "$old" ] || truncate -s "$new" "$f"
     fi
     rm -f "$tmp"
+    _inbox_generation_move "$ws" || return 1
     _inbox_mig_fail file
     echo file-done >> "$pend"
   fi
