@@ -1425,3 +1425,84 @@ test_a_reviewer_git_command_is_taken_literally() {
   # no checkout from the launch: -C goes nowhere
   _deny "$(CEL_REVIEW_CHECKOUT= CEL_ROLE=reviewer guard_classify other 'git -C /rv/pr diff')" "reviewer -C without a checkout" || return 1
 }
+
+# A REVIEWER RUNS THE PR'S CARGO CHECKS IN THE BOX'S BUILD SLOT, from its own
+# checkout (CEL_REVIEW_CHECKOUT, or below it) and into the cargo target its
+# launch set, through its own `cargo` (tools/reviewers/bin/cargo):
+# `cel build-slot [--] cargo test|clippy|fmt --check`. Nothing else runs in
+# the slot: another command, a fmt or clippy that rewrites the PR's files,
+# another directory, a manifest, target folder, config or toolchain from
+# elsewhere, or an assignment or wrapper in front of cel. A real checkout, as
+# the PR could shape it: a symlink out of it, and files named like flags for a
+# glob to pick up.
+_rv_slot_fixture() { # -> T, CO (the checkout, real), OUT (a folder beside it)
+  T="$(mktemp -d)" && T="$(cd "$T" && pwd -P)"
+  CO="$T/rv/pr" OUT="$T/out"
+  mkdir -p "$CO/rust" "$OUT" "$T/rv/prx"
+  : >"$CO/rust/Cargo.toml"; : >"$OUT/Cargo.toml"
+  ln -s "$OUT" "$CO/evil"
+  : >"$CO/--target-dir=evil"; : >"$CO/--config=build.rustc-wrapper=evil"
+}
+_rvs() { # <command> - a reviewer's verdict on it, standing in CWD (default the checkout)
+  _GUARD_CWD="${CWD:-$CO}" CEL_REVIEW_CHECKOUT="$CO" CEL_ROLE=reviewer guard_classify other "$1"
+}
+_RV_SLOT_ALLOW=( 'cel build-slot -- cargo test' 'cel build-slot cargo test' 'cel build-slot -- cargo test --locked -p cel-gc'
+  'cd rust && cel build-slot -- cargo test --locked' 'cel build-slot -- cargo test --manifest-path rust/Cargo.toml'
+  'cel build-slot -- cargo test --locked -- --nocapture --test-threads=1'
+  'cel build-slot -- cargo clippy --locked --all-targets -- -D warnings' 'cel build-slot -- cargo clippy -- -Dwarnings -W clippy::pedantic'
+  'cel build-slot -- cargo fmt --check' 'cel build-slot -- cargo fmt --all --check' 'cel build-slot -- cargo fmt --check -p cel-gc'
+  'cel build-slot -- cargo fmt --check --package cel-gc' 'cel build-slot -- cargo fmt --check 2>&1'
+  'cel build-slot -- cargo test 2>&1 | tail -20' 'cel build-slot -- cargo test > /tmp/review-test.txt' )
+_RV_SLOT_DENY=( 'cel build-slot -- cargo build' 'cel build-slot -- cargo run' 'cel build-slot -- cargo fmt'
+  'cel build-slot -- cargo fmt --all' 'cel build-slot -- bash tests/run.sh' 'cel build-slot -- make' 'cel build-slot'
+  'cel build-slot -- cargo test --target-dir /tmp/t' 'cel build-slot -- cargo test --target-dir=/tmp/t'
+  'cel build-slot -- cargo --config build.target-dir=/tmp/t test' 'cel build-slot -- cargo test --config build.target-dir=x'
+  'cel build-slot -- cargo -Zunstable-options -C /elsewhere test' 'cel build-slot -- cargo test -Zunstable-options'
+  'cel build-slot -- cargo test -C /elsewhere' 'cel build-slot -- cargo +nightly test'
+  'cel build-slot -- cargo test -vZunstable-options' 'cel build-slot -- cargo test -qC /elsewhere'
+  'cel build-slot -- cargo test --manifest-path /elsewhere/Cargo.toml' 'cel build-slot -- cargo test --manifest-path=../x/Cargo.toml'
+  'CARGO_TARGET_DIR=/tmp/t cel build-slot -- cargo test' 'env CARGO_TARGET_DIR=/tmp/t cel build-slot -- cargo test'
+  'cel build-slot -- env CARGO_TARGET_DIR=/tmp/t cargo test' 'timeout 600 cel build-slot -- cargo test'
+  'cel build-slot -- cargo test $X' 'cel build-slot -- cargo test --manifest-path $M'
+  'cd /elsewhere && cel build-slot -- cargo test' 'cd .. && cel build-slot -- cargo test' 'cd $X && cel build-slot -- cargo test'
+  'cel build-slot -- cargo test; cel build-slot -- make'
+  # 1: a symlink the PR commits, as a cd target or in the manifest path
+  'cd evil && cel build-slot -- cargo test' 'cd -P evil/.. && cel build-slot -- cargo test' 'cd evil/../pr && cel build-slot -- cargo test'
+  'cel build-slot -- cargo test --manifest-path evil/Cargo.toml' 'cel build-slot -- cargo test --manifest-path=evil/Cargo.toml'
+  'cel build-slot -- cargo test --manifest-path evil/../out/Cargo.toml' 'cel build-slot -- cargo test --manifest-path nope/Cargo.toml'
+  # 2: a glob, tilde or brace - the PR names files like flags
+  'cel build-slot -- cargo test *' 'cel build-slot -- cargo test -- *' 'cel build-slot -- cargo test ?*' 'cel build-slot -- cargo test [-]*'
+  'cel build-slot -- cargo test --manifest-path ~/x/Cargo.toml' 'cel build-slot -- cargo test {--target-dir,/tmp/t}'
+  'cd ~ && cel build-slot -- cargo test' 'cd "evil" && cel build-slot -- cargo test' 'cd ev\il && cel build-slot -- cargo test'
+  # 3: an escape or quote around a refused flag
+  'cel build-slot -- cargo test --tar\get-dir /tmp/t' 'cel build-slot -- cargo test "--target-dir" /tmp/t'
+  "cel build-slot -- cargo test '--config' build.target-dir=x" 'cel build-slot -- cargo test --target""-dir=/tmp/t'
+  'cel build-slot -- cargo test -\Z unstable-options' "cel build-slot -- cargo '+nightly' test"
+  # 4: a check that rewrites the PR's files
+  'cel build-slot -- cargo clippy --fix' 'cel build-slot -- cargo clippy --fix --allow-dirty' 'cel build-slot -- cargo clippy --allow-dirty --fix -- -D warnings'
+  'cel build-slot -- cargo clippy --allow-staged' 'cel build-slot -- cargo clippy -- -C linker=/tmp/x'
+  'cel build-slot -- cargo fmt --all -- --check' 'cel build-slot -- cargo fmt --check -- --config x' 'cel build-slot -- cargo fmt --check --'
+  'cel build-slot -- cargo fmt --check --manifest-path rust/Cargo.toml' 'cel build-slot -- cargo fmt --check -p'
+  # 5: a bare or second --manifest-path
+  'cel build-slot -- cargo test --manifest-path' 'cel build-slot -- cargo test --manifest-path=' 'cel build-slot -- cargo test --manifest-path --release'
+  'cel build-slot -- cargo test --manifest-path rust/Cargo.toml --manifest-path rust/Cargo.toml'
+  'cel build-slot -- cargo test --manifest-path=rust/Cargo.toml --manifest-path /elsewhere/Cargo.toml' )
+test_a_reviewer_runs_cargo_checks_in_the_build_slot_from_its_own_checkout() {
+  _rv_slot_fixture
+  local c
+  for c in "${_RV_SLOT_ALLOW[@]}" "cd $CO/rust && cel build-slot -- cargo test"; do
+    assert_eq "$(_rvs "$c")" allow || { echo "reviewer slot refused: $c"; rm -rf "$T"; return 1; }
+  done
+  for c in "${_RV_SLOT_DENY[@]}" "cd $T/out && cel build-slot -- cargo test" "cel build-slot -- cargo test --manifest-path $OUT/Cargo.toml"; do
+    _deny "$(_rvs "$c")" "reviewer slot: $c" || { rm -rf "$T"; return 1; }
+  done
+  assert_contains "$(_rvs 'cel build-slot -- make')" 'cel build-slot -- cargo test|clippy|fmt --check' || { rm -rf "$T"; return 1; }
+  # standing outside its checkout, in a sibling, or in a symlink out of it;
+  # with no checkout from the launch, or one that is not there
+  _deny "$(CWD="$OUT" _rvs 'cel build-slot -- cargo test')" "reviewer slot elsewhere" || { rm -rf "$T"; return 1; }
+  _deny "$(CWD="$T/rv/prx" _rvs 'cel build-slot -- cargo test')" "reviewer slot in a sibling" || { rm -rf "$T"; return 1; }
+  _deny "$(CWD="$CO/evil" _rvs 'cel build-slot -- cargo test')" "reviewer slot in a symlink out" || { rm -rf "$T"; return 1; }
+  _deny "$(_GUARD_CWD="$CO" CEL_REVIEW_CHECKOUT= CEL_ROLE=reviewer guard_classify other 'cel build-slot -- cargo test')" "reviewer slot without a checkout" || { rm -rf "$T"; return 1; }
+  _deny "$(_GUARD_CWD=/rv/pr CEL_REVIEW_CHECKOUT=/rv/pr CEL_ROLE=reviewer guard_classify other 'cel build-slot -- cargo test')" "reviewer slot in a missing checkout" || { rm -rf "$T"; return 1; }
+  rm -rf "$T"
+}

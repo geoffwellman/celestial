@@ -922,9 +922,11 @@ git, cel and gh are allowlists for it (git read verbs after any global
 option, `-c` refused, `fetch` only into remote-tracking refs; cel `solo
 review|approvals`, `review sync` - the one door that moves its own checkout
 to the PR's current head, `lib/review.sh`, refused to every other role -
-`inbox`, `preview`, `serve list|start|stop`, forge and fleet reads; gh reads
-and comments), herdr agent and pane writes and forge
-writes by hand are refused, and `guard_override_honoured` gives it no one-off
+`inbox`, `preview`, `serve list|start|stop`, forge and fleet reads, and
+`cel build-slot -- cargo test|clippy|fmt --check` from its own checkout
+(`_guard_reviewer_slots`); gh reads and comments), herdr agent and pane
+writes and forge writes by hand are refused, and
+`guard_override_honoured` gives it no one-off
 override. A QA preview's evidence binding, private `HOME` and stop retry live
 in `lib/solo.sh` (`cel solo review --qa` needs the slot's preview record at
 that head; evidence is copied with sha256 and size) and `lib/preview.sh` (a

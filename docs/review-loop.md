@@ -192,9 +192,20 @@ expansion or unquoted glob before `--`, and no `VAR=` or `env`, `command`,
 a bare-repository-shaped directory a PR commits runs nothing when the
 reviewer stands in it. Then cel `solo review|approvals`, `review sync`,
 `inbox`, `preview`, `serve list|start|stop`, forge reads, `fleet`, `status`,
-`profiles`, `budget`, `people`, `decide|learn list` and `help`; gh reads, `gh
-pr comment` and `gh pr review --comment`. Everything else - pushes, merges by
-any tool, `cel solo land`, `cel afk|release|update|learn add|mode|decide
+`profiles`, `budget`, `people`, `decide|learn list` and `help`, and the PR's
+cargo checks in the box's build slot - `cel build-slot -- cargo
+test|clippy|fmt --check` only (fmt with `-p`/`--all` and nothing after `--`,
+clippy without `--fix` and only lint levels after `--`), standing in its own
+checkout or below it by its real path (a symlink the PR commits does not
+count), every word literal (no quote, backslash, glob, `~`, brace or `$`),
+with no target folder, config, `-Z`, `-C` or toolchain, at most one
+`--manifest-path` inside the checkout, and nothing in front of `cel` (its
+`cargo` is the plane's shim, which keeps another PR's crates out of the
+shared target:
+[docs/what-lives-where.md](what-lives-where.md#reviewers-cargo-builds));
+gh reads, `gh pr comment` and `gh pr review --comment`. Everything else -
+pushes, merges by any tool, `cel solo land`, `cel afk|release|update|learn
+add|mode|decide
 ask|ws|team|run|gc`, starting or stopping agents or panes - is refused, and
 no `CEL_GUARD_ALLOW_ONCE=1` override is honoured for a reviewer: nobody
 stands over its pane to approve one.
@@ -208,6 +219,13 @@ changes (untracked files included), in any directory but the checkout its
 launch named (`CEL_REVIEW_CHECKOUT`), and for any launch role but reviewer;
 the guard refuses `cel review` to every other role. `git checkout` and `git
 switch` stay refused to a reviewer.
+
+A reviewer's cargo checks still run the PR's own code as the reviewer -
+its build scripts, proc macros and tests, and its `.cargo/config.toml`
+(runner, rustc-wrapper, rustflags, env, target-dir, and an alias that turns
+`clippy` or `fmt` into another command) - as `tests/run.sh`
+already does. That is accepted, not sandboxed: the rule above keeps the
+reviewer's own command from reaching further, it does not jail the PR.
 
 The guard's job for a reviewer is no git or forge writes and no merges; it is
 not a filesystem sandbox. A reviewer may write files - notes, QA evidence -

@@ -290,6 +290,13 @@ _run_reviewer_git_env() { # -> `env -u ... K=V ...` for the end of a reviewer's 
 # builds, so two reviewers at once wait for each other rather than collide.
 # It is not ~/.cache/cel/target, the runtime's own build cache that `cel gc`
 # prunes (lib/rt.sh rt_gc_target): nothing sweeps this one.
+# ONE FOLDER, ONE PR'S CRATES AT A TIME. Cargo would take a crate another PR's
+# checkout compiled there as this one's whenever this checkout's files are
+# older, so a reviewer's `cargo` is the plane's tools/reviewers/bin/cargo,
+# first on its PATH (_run_launch_path_lead): it runs the real one through
+# rt_cargo (lib/rt.sh), which recompiles the workspace's crates when another
+# checkout or commit built there last. A folder per PR would build every
+# review's dependencies from nothing again and leave one unswept folder per PR.
 _run_reviewer_cargo_target() { # <repo>
   printf '%s/cel/target-review-%s' "${XDG_CACHE_HOME:-$HOME/.cache}" "$1"
 }
@@ -304,6 +311,8 @@ _run_reviewer_cargo_target() { # <repo>
 # (_run_launch_env) runs this step after its K=V words: in the pane or the Rex
 # script, where the runtime starts, it builds the PATH as
 #   $CEL_ROOT/bin, its Linear skill bin   leading: `cel` must be the plane's
+#                                         (a reviewer's: tools/reviewers/bin
+#                                         first, for its `cargo`)
 #   the PATH the runtime would otherwise have had, in its own order
 #   mise shims, ~/.local/bin              appended, only when absent
 # each directory once (its first place), and execs the rest of the line under
@@ -313,14 +322,17 @@ _run_reviewer_cargo_target() { # <repo>
 # caller's environment is taken or dropped. No single quote inside: the
 # program is one single-quoted word in the pane. A CEL_ROOT or HOME holding a
 # ':' is not supported (PATH cannot hold one either); spaces are.
-_run_launch_path_lead() { printf '%s/bin:%s/core/skills/linear/bin' "$CEL_ROOT" "$CEL_ROOT"; }
+_run_launch_path_lead() { # [role]
+  [ "${1:-}" != reviewer ] || printf '%s/tools/reviewers/bin:' "$CEL_ROOT"
+  printf '%s/bin:%s/core/skills/linear/bin' "$CEL_ROOT" "$CEL_ROOT"
+}
 _run_launch_path_tail() {
   [ ! -d "$HOME/.local/share/mise/shims" ] || printf '%s/.local/share/mise/shims:' "$HOME"
   printf '%s/.local/bin' "$HOME"
 }
-_run_launch_path() { # -> `/bin/bash -c '<build>' cel-launch-path <lead> <tail>` for an env prefix
+_run_launch_path() { # [role] -> `/bin/bash -c '<build>' cel-launch-path <lead> <tail>` for an env prefix
   printf "/bin/bash -c 'set -f; IFS=:; p=; for d in \$1 \$PATH \$2; do [ -n \"\$d\" ] || continue; case :\$p: in *:\"\$d\":*) ;; *) p=\$p\${p:+:}\$d ;; esac; done; export PATH=\"\$p\"; shift 2; exec \"\$@\"' cel-launch-path %q %q" \
-    "$(_run_launch_path_lead)" "$(_run_launch_path_tail)"
+    "$(_run_launch_path_lead "${1:-}")" "$(_run_launch_path_tail)"
 }
 
 # The one credential a direct (non-gateway) profile authenticates with: its
@@ -385,7 +397,7 @@ _run_launch_env() { # <role> <wsdir> [rolefile] [inbox-me] [runtime] -> `env K=V
     out="$(opencode_launch_guard "$CEL_OPENCODE_CONFIG_FILE")$out $(opencode_launch_env)"
     [ "${session_backend:-herdr}" = rex ] || oc_cmd="$(opencode_launch_command)"
   fi
-  out="$out $(_run_launch_path)$omp_unset"
+  out="$out $(_run_launch_path "$role")$omp_unset"
   case "$role" in
     reviewer)
       # shellcheck disable=SC2086  # $sets is a word list on purpose

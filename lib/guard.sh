@@ -1770,9 +1770,144 @@ _guard_reviewer_env_tamper() { # (after _guard_reviewer_pieces) -> 0 when a piec
 }
 _GUARD_REVIEWER_CEL='^cel$|^cel (help|version|status|fleet|profiles|budget|people)( |$)|^cel solo (review|approvals)( |$)|^cel review sync$|^cel inbox( |$)|^cel preview( |$)|^cel serve (list|start|stop)( |$)|^cel forge (pr (view|checks|reviews|list)|run (list|view|logs)|repo|whoami)( |$)|^cel (decide|learn) list( |$)|^cel sessions( --json)?$'
 _GUARD_REVIEWER_GH='^gh$|^gh (help|version|status|search|browse|auth status|api|pr (view|diff|checks|list|status|comment|review)|issue (view|list|comment)|run (view|list|watch)|repo view)( |$)'
+# A REVIEWER RUNS THE PR'S CARGO CHECKS IN THE BOX'S BUILD SLOT, from its own
+# checkout (CEL_REVIEW_CHECKOUT, or below it) and into the cargo target its
+# launch set (lib/run.sh _run_reviewer_cargo_target), through its own `cargo`
+# (tools/reviewers/bin/cargo, which keeps another PR's crates out of the
+# build): `cel build-slot [--] cargo test|clippy|fmt --check`. Nothing else
+# runs in the slot. The PR shapes the checkout, so:
+#   - every word of the cel command and of each cd in its line is literal: no
+#     quote, backslash, glob, tilde, brace, $ or backquote (a `*` would pick
+#     up a file the PR named --target-dir=..., a `--tar\get-dir` would pass a
+#     check of the word as written), and nothing in front of cel;
+#   - where it runs and the manifest are judged by the REAL filesystem path
+#     (realpath -e, both for bash's logical cd and for cd -P), so a symlink
+#     the PR commits leads nowhere outside the checkout;
+#   - no target folder, config, unstable flag, -C or toolchain (a short
+#     option cluster holding Z or C included); at most one --manifest-path,
+#     with a value inside the checkout;
+#   - nothing that rewrites the PR's files: no clippy --fix (or the flags
+#     that come with it), after its `--` only lint levels; fmt is `--check`
+#     with -p/--package/--all and nothing else, no `--`.
+# ACCEPTED, NOT SANDBOXED: cargo still runs the PR's own code as the reviewer -
+# its build scripts, proc macros and tests, and its .cargo/config.toml
+# (runner, rustc-wrapper, rustflags, env, even target-dir, and an alias that
+# turns `clippy` or `fmt` into another command). A reviewer already runs the
+# PR's shell code through tests/run.sh; this rule keeps the reviewer's own
+# command from reaching further, it is not a jail for the PR.
+# Sets _GRS to the command refused.
+_guard_reviewer_slots() { # <command> -> 0 when every `cel build-slot` in it is one a reviewer may run
+  local i n seg w co l p
+  local -a t lg ph nlg nph
+  _GRS=""
+  _guard_reviewer_pieces "$1"
+  for i in "${!_GRP_RAW[@]}"; do
+    case "${_GRP_NORM[i]-}" in
+      "cel build-slot"|"cel build-slot "*)
+        _GRS="${_GRP_RAW[i]}"
+        [[ "$_GRS" =~ ^[[:space:]]*([^[:space:]]*/)?cel[[:space:]] ]] && _guard_slot_literal "$_GRS" || return 1 ;;
+      cd|"cd "*|pushd|"pushd "*|popd|"popd "*)
+        _GRS="${_GRP_RAW[i]}"
+        _guard_slot_literal "$_GRS" || return 1 ;;
+    esac
+  done
+  [ -n "${CEL_REVIEW_CHECKOUT:-}" ] && co="$(realpath -e -- "$CEL_REVIEW_CHECKOUT" 2>/dev/null)" || return 1
+  # every directory the command may run in, as bash names it and as it is
+  lg=("${_GUARD_CWD:-$PWD}"); ph=("$(realpath -e -- "${lg[0]}" 2>/dev/null || printf '?')")
+  while IFS= read -r seg || [ -n "$seg" ]; do
+    case "$seg" in
+      cd|"cd "*|pushd|"pushd "*|popd|"popd "*)
+        read -r -a t <<<"$seg"
+        w="${t[1]:-}"; case "$w" in -[LPe@]) w="${t[2]:-}" ;; esac
+        [ "${t[0]}" != popd ] || w=""
+        nlg=() nph=()
+        for n in "${!lg[@]}"; do
+          if [ -z "$w" ] || [ "$w" = - ] || [ "${ph[n]}" = '?' ] || ! _guard_norm "${lg[n]}" "$w"; then
+            nlg+=('?'); nph+=('?'); continue
+          fi
+          l="$_GN"
+          case "$w" in /*) p="$w" ;; *) p="${ph[n]}/$w" ;; esac
+          nlg+=("$l" "$l"); nph+=("$(realpath -e -- "$l" 2>/dev/null || printf '?')" "$(realpath -e -- "$p" 2>/dev/null || printf '?')")
+        done
+        lg+=("${nlg[@]}"); ph+=("${nph[@]}") ;;
+      "cel build-slot"|"cel build-slot "*)
+        _GRS="$seg"
+        _guard_reviewer_slot "$seg" "$co" "${ph[@]}" || return 1 ;;
+    esac
+  done < <(_guard_segments "$(printf '%s' "$1" | sed -E 's/[0-9]*>&[0-9-]+/ /g; s/\|&/|/g; s/&>/>/g')")
+}
+_guard_slot_literal() { # <one command, as written> -> 0 when the shell reads its words as written
+  case "$1" in *\\*|*\'*|*\"*|*\**|*\?*|*\[*|*\]*|*\~*|*\{*|*\}*|*\$*|*\`*) return 1 ;; esac
+}
+_guard_reviewer_slot() { # <command> <checkout, real> <real directory it may run in...> -> 0 when allowed
+  local a d p sub mp="" mps=0 check=0 dd=0 i=2 k co="$2"
+  local -a t args=()
+  read -r -a t <<<"$1"; shift 2
+  for d in "$@"; do _guard_slot_inside "$co" "$d" || return 1; done
+  [ "${t[i]:-}" != -- ] || i=3
+  [ "${t[i]:-}" = cargo ] || return 1
+  sub="${t[i+1]:-}"
+  # the command's own words, without its redirections (a reviewer may write notes)
+  for ((k = i + 2; k < ${#t[@]}; k++)); do
+    case "${t[k]}" in
+      *[\<\>]) k=$((k + 1)) ;;
+      *[\<\>]*) ;;
+      *) args+=("${t[k]}") ;;
+    esac
+  done
+  case "$sub" in
+    fmt)
+      for ((k = 0; k < ${#args[@]}; k++)); do
+        case "${args[k]}" in
+          --check) check=1 ;;
+          --all|--package=?*|-p?*) ;;
+          -p|--package) k=$((k + 1)); [[ -n "${args[k]:-}" && "${args[k]}" != -* ]] || return 1 ;;
+          *) return 1 ;;
+        esac
+      done
+      [ "$check" = 1 ]; return ;;
+    test|clippy) ;;
+    *) return 1 ;;
+  esac
+  for ((k = 0; k < ${#args[@]}; k++)); do
+    a="${args[k]}"
+    case "$a" in --fix|--fix=*|--allow-dirty|--allow-staged|--allow-no-vcs|--broken-code) return 1 ;; esac
+    if [ "$a" = -- ]; then dd=1; continue; fi
+    if [ "$dd" = 1 ]; then
+      # after clippy's --, lint levels only; after test's, the harness's own
+      [ "$sub" = clippy ] || continue
+      case "$a" in
+        -[DWAF]) k=$((k + 1)); [[ "${args[k]:-}" =~ ^[A-Za-z_:-]+$ ]] || return 1 ;;
+        -[DWAF][A-Za-z_:-]*|--cap-lints=*) ;;
+        *) return 1 ;;
+      esac
+      continue
+    fi
+    case "$a" in
+      --manifest-path) mps=$((mps + 1)); k=$((k + 1)); mp="${args[k]:-}"; [[ -n "$mp" && "$mp" != -* ]] || return 1 ;;
+      --manifest-path=*) mps=$((mps + 1)); mp="${a#*=}"; [ -n "$mp" ] || return 1 ;;
+      --target-dir|--target-dir=*|--config|--config=*|-Z*|-C*|-[!-]*[ZC]*|+*) return 1 ;;
+    esac
+  done
+  [ "$mps" -le 1 ] || return 1
+  [ -n "$mp" ] || return 0
+  for d in "$@"; do
+    case "$mp" in /*) p="$mp" ;; *) p="$d/$mp" ;; esac
+    _guard_slot_inside "$co" "$(realpath -e -- "$p" 2>/dev/null || printf '?')" || return 1
+  done
+}
+_guard_slot_inside() { # <checkout, real> <real path, or ?> -> 0 when the path is in the checkout
+  [ "$2" != '?' ] || return 1
+  case "$2/" in "$1"/*) return 0 ;; esac
+  return 1
+}
 _guard_reviewer() { # <command> -> allow | deny <reason>
-  local seg _GRG=""
+  local seg _GRG="" _GRS=""
   local -a _GRP_RAW=() _GRP_NORM=()
+  if [[ "$1" == *build-slot* ]] && ! _guard_reviewer_slots "$1"; then
+    printf 'deny a reviewer runs in the build slot only `cel build-slot -- cargo test|clippy|fmt --check`, from its own checkout or below it and into the cargo target its launch set - no other command, no fmt that rewrites files, no directory, manifest, target folder, config or toolchain from elsewhere, and nothing in front of cel or expanded by the shell: %s' "$_GRS"
+    return 0
+  fi
   if _guard_forge_raw_write "$1" || _guard_gh_api_writes "$1"; then
     printf 'deny a reviewer changes no forge state by hand - it records its own verdict (cel solo review) and reports to the product'"'"'s agent'
     return 0
@@ -1793,8 +1928,9 @@ _guard_reviewer() { # <command> -> allow | deny <reason>
     case "$seg" in
       git|git\ *)
         _guard_reviewer_git "$seg" || { printf 'deny a reviewer runs read-only git (diff, log, show, status, rev-parse, ls-files, cat-file, blame, grep, merge-base, describe, fetch into remote-tracking refs), and none of the flags that write a file, run a program or pager, change config or point git at another repository (--output, --ext-diff, --textconv, --filters, grep -O/--open-files-in-pager, --show-signature, -p/--paginate, --help, --upload-pack, --set-upstream, fetch --recurse-submodules, -c, --git-dir, --work-tree, --namespace, -C outside its own checkout) - it writes no repository and judges the PR as pushed: %s' "$seg"; return 0; } ;;
+      "cel build-slot"|"cel build-slot "*) ;; # checked above (_guard_reviewer_slots)
       cel|cel\ *)
-        [[ "$seg" =~ $_GUARD_REVIEWER_CEL ]] || { printf 'deny a reviewer runs only cel solo review|approvals, review sync, inbox, preview, serve list|start|stop, forge reads, fleet, status, profiles, budget, people, decide|learn list and help - the product'"'"'s agent does the rest: %s' "$seg"; return 0; } ;;
+        [[ "$seg" =~ $_GUARD_REVIEWER_CEL ]] || { printf 'deny a reviewer runs only cel solo review|approvals, review sync, inbox, preview, serve list|start|stop, forge reads, fleet, status, profiles, budget, people, decide|learn list, help and its cargo checks in the build slot (cel build-slot -- cargo test|clippy|fmt --check) - the product'"'"'s agent does the rest: %s' "$seg"; return 0; } ;;
       gh\ *)
         [[ "$seg" =~ $_GUARD_REVIEWER_GH ]] || { printf 'deny a reviewer runs only gh reads, gh pr comment and gh pr review --comment - merging, closing, editing and checking out are the product'"'"'s agent'"'"'s: %s' "$seg"; return 0; } ;;
       herdr\ *)
