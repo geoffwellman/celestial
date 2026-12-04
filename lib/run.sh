@@ -1833,6 +1833,8 @@ _run_sandbox_up() ( # provider name ws inbox-me cwd runtime env-role models toke
       printf 'if [ -d "$CEL_ROOT/state/terminfo" ]; then export TERMINFO="$CEL_ROOT/state/terminfo"; fi\n'
       [ "$rt" != pi ] || printf 'export PI_CODING_AGENT_DIR="$CEL_ROOT/state/pi"\n'
       printf 'export CEL_IN_SANDBOX=1\n'
+      # The runtime's pid, for its hooks: this script becomes it (exec).
+      printf 'export CEL_AGENT_PID=$$\n'
       printf 'cd "$CEL_ROOT/work"\nexec %q' "$bin"
       for a in "${hook_args[@]}"; do
         case "$a" in state/*) printf ' "$CEL_ROOT"/%q' "$a" ;; *) printf ' %q' "$a" ;; esac

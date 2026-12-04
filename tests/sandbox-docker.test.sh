@@ -277,3 +277,53 @@ test_sandbox_docker_pi_loads_the_in_sandbox_inbox_wake() {
     ! jq -r .stdout <<<"$out" | grep -qi 'cannot find module\|failed to load' || { jq -r .stdout <<<"$out"; exit 1; }
   )
 }
+
+# THE IMAGE'S claude TAKES THE IN-SANDBOX HOOKS (docs/sandboxes.md "Mail"):
+# the settings cel-agent writes (`cel hooks write claude`) load in the
+# image's claude, its SessionStart hook reports the turn state with the
+# session's id, it publishes its native peer socket
+# (CLAUDE_CODE_MESSAGING_SOCKET), and the watcher says it is watching
+# (state/wake.json). Print mode: no terminal, and no model is reached.
+test_sandbox_docker_claude_takes_the_in_sandbox_inbox_wake() {
+  if ! docker info >/dev/null 2>&1; then
+    echo "skipped: Docker is not usable here (docker info failed)"
+    return 0
+  fi
+  rt_fixture_install || return 1
+  (
+    T="$(mktemp -d)"
+    trap '_dk_ours; rm -rf "$T"' EXIT
+    trap 'exit 130' INT TERM
+    _dk_image || exit 1
+    export CEL_SANDBOX_IMAGE="$tag" CEL_INBOX_DIR="$T/inbox"
+    unset CEL_SANDBOX_FAKE_DIR
+    set -e
+    trap 'echo "failed at line $LINENO"' ERR
+    out="$("$CEL_ROOT/bin/cel" sandbox create --provider local-docker --owner alice --workspace demo --agent w1 \
+      --models m1 --max-requests 5 --max-tokens 100000)"
+    id="$(jq -r .id <<<"$out")"
+    out="$("$CEL_ROOT/bin/cel" sandbox exec "$id" -- cel hooks write claude)"
+    assert_eq "$(jq -r .stdout <<<"$out" | jq -c .args)" '["--settings","state/hooks/claude-settings.json"]'
+    out="$("$CEL_ROOT/bin/cel" sandbox exec "$id" --timeout 120 -- sh -c '
+      export CEL_IN_SANDBOX=1
+      set -a; . /cel/state/model.env; set +a
+      sh -c "export CEL_AGENT_PID=\$\$; exec claude -p hi --settings /cel/state/hooks/claude-settings.json" >/tmp/c.out 2>&1 &
+      c=$!
+      for i in $(seq 1 150); do grep -q watching state/wake.json 2>/dev/null && break; sleep 0.2; done
+      echo "wake: $(cat state/wake.json 2>/dev/null || echo none)"
+      echo "session: $(cat state/session.json 2>/dev/null || echo none)"
+      echo "pid: $c"
+      cat state/claude-wake/state.json 2>/dev/null; echo
+      kill "$c" 2>/dev/null; wait "$c" 2>/dev/null
+      echo "--- claude"; head -20 /tmp/c.out')"
+    so="$(jq -r .stdout <<<"$out")"
+    pid="$(sed -n 's/^pid: //p' <<<"$so")"
+    wake="$(sed -n 's/^wake: //p' <<<"$so")"
+    sess="$(sed -n 's/^session: //p' <<<"$so")"
+    assert_eq "$(jq -r .state <<<"$wake" 2>/dev/null)" watching || { echo "the wake never said watching:"; echo "$so"; exit 1; }
+    assert_eq "$(jq -r .pid <<<"$wake")" "$pid" || { echo "$so"; exit 1; }
+    assert_eq "$(jq -r .pid <<<"$sess")" "$pid" || { echo "$so"; exit 1; }
+    # Print mode submits its prompt at once: the state is idle, then working.
+    jq -e '(.agent_status == "idle" or .agent_status == "working") and (.agent_session | test("^[0-9a-f-]{36}$"))' <<<"$sess" >/dev/null || { echo "$so"; exit 1; }
+  )
+}
