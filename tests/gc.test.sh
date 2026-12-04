@@ -1148,7 +1148,7 @@ test_gc_idle_pane_dry_run_lists_closes_and_keeps_with_reasons() {
 # looks bare from the foreground group alone; its children say otherwise.
 test_gc_keeps_a_shell_with_a_background_child() {
   _gc_empty_fixture; _gc_empty_pane w1:p1 "$GC_WT"
-  kill "$GC_SHELL"; wait "$GC_SHELL" 2>/dev/null || true
+  kill "$GC_SHELL" 2>/dev/null || true; wait "$GC_SHELL" 2>/dev/null || true
   /bin/sh -c 'sleep 600 & wait' </dev/null >/dev/null 2>&1 &
   GC_SHELL=$!
   local i; for ((i=0; i<50; i++)); do [ "$(ps -o comm= --ppid "$GC_SHELL")" = sleep ] && break; sleep 0.1; done
@@ -1156,7 +1156,7 @@ test_gc_keeps_a_shell_with_a_background_child() {
   assert_eq "$(cat "$GC_CLOSED")" "" || { _gc_empty_done; return 1; }
   assert_contains "$out" "running sleep" || { echo "$out"; _gc_empty_done; return 1; }
   # a shell that is no longer running proves nothing
-  pkill -P "$GC_SHELL" || true; kill "$GC_SHELL"; wait "$GC_SHELL" 2>/dev/null || true
+  pkill -P "$GC_SHELL" 2>/dev/null || true; kill "$GC_SHELL" 2>/dev/null || true; wait "$GC_SHELL" 2>/dev/null || true
   out="$(cmd_gc 2>&1)"
   assert_eq "$(cat "$GC_CLOSED")" "" || { _gc_empty_done; return 1; }
   assert_contains "$out" "kept 1: 1 unknown" || { echo "$out"; _gc_empty_done; return 1; }
