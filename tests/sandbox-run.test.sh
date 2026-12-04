@@ -90,7 +90,8 @@ printf '%s\n' "$$" >> "$TMUX_FAKE_DIR/runtime.pids"
 printf '%s\n' "$CEL_ROLE" "$CEL_INBOX_ME" "$PWD" "$ANTHROPIC_BASE_URL" > "$TMUX_FAKE_DIR/observed"
 printf '%s\n' "$@" > "$TMUX_FAKE_DIR/args"
 printf '%s\n' "TERMINFO=${TERMINFO:-}" "TERM=${TERM:-}" "PI_CODING_AGENT_DIR=${PI_CODING_AGENT_DIR:-}" \
-  "ANTHROPIC_AUTH_TOKEN=${ANTHROPIC_AUTH_TOKEN:-}" "CEL_IN_SANDBOX=${CEL_IN_SANDBOX:-}" > "$TMUX_FAKE_DIR/env"
+  "ANTHROPIC_AUTH_TOKEN=${ANTHROPIC_AUTH_TOKEN:-}" "CEL_IN_SANDBOX=${CEL_IN_SANDBOX:-}" \
+  "CEL_AGENT_PID=${CEL_AGENT_PID:-}" "PID=$$" > "$TMUX_FAKE_DIR/env"
 exec sleep 300
 SH
   chmod +x "$RT/bin/"*
@@ -351,14 +352,31 @@ test_sandbox_run_refuses_a_model_the_capped_token_cannot_use() {
   _srun_down
 }
 
-test_sandbox_run_a_claude_agent_gets_no_host_hook_settings_and_the_plain_model() {
+test_sandbox_run_a_claude_agent_gets_its_in_sandbox_hooks_not_the_hosts_and_the_plain_model() {
   _srun_setup claude || return 1
-  local out
+  local out id root f settings
   out="$(_srun --sandbox-models claude-opus-5-5 --model ompgw-claude/claude-opus-5-5)" || { echo "$out"; _srun_down; return 1; }
-  _until "[ -s '$TMUX_FAKE_DIR/args' ]" || { _srun_down; return 1; }
-  ! grep -qx -- '--settings' "$TMUX_FAKE_DIR/args" || { echo "host hook settings went in:"; cat "$TMUX_FAKE_DIR/args"; _srun_down; return 1; }
-  grep -qx -- '--dangerously-skip-permissions' "$TMUX_FAKE_DIR/args" || { _srun_down; return 1; }
+  id="$("$CEL_ROOT/bin/cel" sandbox list | jq -r '.[0].id')"
+  root="$RT/fake/fake-$id/root/cel"
+  _until "[ -s '$TMUX_FAKE_DIR/env' ]" || { _srun_down; return 1; }
+  # The host's hook settings stay out; the one --settings is the sandbox's
+  # own, which cel-agent wrote with the hooks it names - the host's files,
+  # byte for byte.
   assert_contains "$out" "not passed in: --settings" || { _srun_down; return 1; }
+  assert_eq "$(grep -c -x -- '--settings' "$TMUX_FAKE_DIR/args")" 1 || { cat "$TMUX_FAKE_DIR/args"; _srun_down; return 1; }
+  settings="$(grep -A1 -x -- '--settings' "$TMUX_FAKE_DIR/args" | tail -1)"
+  assert_eq "$settings" "$root/state/hooks/claude-settings.json" || { _srun_down; return 1; }
+  ! grep -q 'tools/hooks' "$TMUX_FAKE_DIR/args" "$settings" || { echo "a host hook went in"; _srun_down; return 1; }
+  jq -e '[.hooks.SessionStart, .hooks.UserPromptSubmit, .hooks.Stop] | all(length > 0)' "$settings" >/dev/null \
+    || { cat "$settings"; _srun_down; return 1; }
+  for f in claude-idle-mail.py inbox-drain.sh inbox-stop.sh; do
+    cmp -s "$root/state/hooks/$f" "$CEL_ROOT/tools/hooks/$f" || { echo "the in-sandbox $f is not the host's file"; _srun_down; return 1; }
+  done
+  grep -qx 'CEL_IN_SANDBOX=1' "$TMUX_FAKE_DIR/env" || { cat "$TMUX_FAKE_DIR/env"; _srun_down; return 1; }
+  # The hooks know the runtime by its pid: launch.sh's own, as it becomes it.
+  assert_eq "$(sed -n 's/^CEL_AGENT_PID=//p' "$TMUX_FAKE_DIR/env")" "$(sed -n 's/^PID=//p' "$TMUX_FAKE_DIR/env")" \
+    || { cat "$TMUX_FAKE_DIR/env"; _srun_down; return 1; }
+  grep -qx -- '--dangerously-skip-permissions' "$TMUX_FAKE_DIR/args" || { _srun_down; return 1; }
   grep -qx 'claude-opus-5-5' "$TMUX_FAKE_DIR/args" || { echo "model args:"; cat "$TMUX_FAKE_DIR/args"; _srun_down; return 1; }
   _srun_down
 }

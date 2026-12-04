@@ -98,9 +98,44 @@ const PI_HOOKS: Hooks = (
     &["--extension", "state/hooks/inbox.omp.ts"],
 );
 
+/// claude's three inbox hooks are the host's own files, registered by a
+/// settings file of the sandbox's own: SessionStart reports the turn state
+/// and keeps the idle watcher (it wakes claude through its native peer
+/// socket, never its terminal), UserPromptSubmit drains the mail into the
+/// turn, and Stop holds the turn for mail that came in during it. The
+/// watcher and the state reports run in claude-idle-mail.py's sandbox mode.
+const CLAUDE_HOOKS: Hooks = (
+    &[
+        (
+            "claude-idle-mail.py",
+            include_str!("../../../../tools/hooks/claude-idle-mail.py"),
+        ),
+        (
+            "inbox-drain.sh",
+            include_str!("../../../../tools/hooks/inbox-drain.sh"),
+        ),
+        (
+            "inbox-stop.sh",
+            include_str!("../../../../tools/hooks/inbox-stop.sh"),
+        ),
+        ("claude-settings.json", CLAUDE_SETTINGS),
+    ],
+    &["--settings", "state/hooks/claude-settings.json"],
+);
+
+const CLAUDE_SETTINGS: &str = concat!(
+    r#"{"hooks":{"#,
+    r#""SessionStart":[{"hooks":[{"type":"command","command":"python3 \"$CEL_ROOT/state/hooks/claude-idle-mail.py\" sandbox SessionStart","async":true}]}],"#,
+    r#""UserPromptSubmit":[{"hooks":[{"type":"command","command":"bash \"$CEL_ROOT/state/hooks/inbox-drain.sh\"","timeout":10},"#,
+    r#"{"type":"command","command":"python3 \"$CEL_ROOT/state/hooks/claude-idle-mail.py\" sandbox UserPromptSubmit","async":true}]}],"#,
+    r#""Stop":[{"hooks":[{"type":"command","command":"bash \"$CEL_ROOT/state/hooks/inbox-stop.sh\"","timeout":10}]}]"#,
+    "}}\n"
+);
+
 fn runtime_hooks(rt: &str) -> Option<Hooks> {
     match rt {
         "pi" => Some(PI_HOOKS),
+        "claude" => Some(CLAUDE_HOOKS),
         _ => None,
     }
 }
@@ -474,5 +509,27 @@ mod tests {
             cel_mux::MAGIC,
             format!("CELMUX{}\n", cel_mux::PROTOCOL).as_bytes()
         );
+    }
+
+    #[test]
+    fn claudes_settings_are_json_and_name_only_hooks_cel_agent_writes() {
+        let (files, args) = super::runtime_hooks("claude").unwrap();
+        let v =
+            cel_format::json::parse(super::CLAUDE_SETTINGS).expect("claude-settings.json is JSON");
+        let names: Vec<&str> = files.iter().map(|(n, _)| *n).collect();
+        assert_eq!(args, ["--settings", "state/hooks/claude-settings.json"]);
+        assert!(names.contains(&"claude-settings.json"));
+        for ev in ["SessionStart", "UserPromptSubmit", "Stop"] {
+            assert!(v.get("hooks").and_then(|h| h.get(ev)).is_some(), "{ev}");
+        }
+        // Each command names one of the files written beside it, never a host hook.
+        assert!(!super::CLAUDE_SETTINGS.contains("tools/hooks"));
+        for part in super::CLAUDE_SETTINGS
+            .split("$CEL_ROOT/state/hooks/")
+            .skip(1)
+        {
+            let file = part.split('\\').next().unwrap();
+            assert!(names.contains(&file), "{file}");
+        }
     }
 }

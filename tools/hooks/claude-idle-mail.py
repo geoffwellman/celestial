@@ -3,6 +3,14 @@
 
 The socket is a notification transport, NOT a delivery acknowledgement. Only
 Claude's normal inbox read/Stop hook consumes mail. This process never does.
+
+IN A SANDBOX (docs/sandboxes.md "Mail") cel-agent writes this same file
+(`cel hooks write claude`) and a settings file that runs `sandbox <event>`
+from claude's own hooks. There is no Rex receipt inside: the runtime is the
+process launch.sh became (CEL_AGENT_PID), its turn state is what these hooks
+report through `cel sessions note` ($CEL_ROOT/state/session.json, which the
+watcher reads in place of the receipt), and the watcher says how it is
+(`cel sessions wake`) for the host's steward to see.
 """
 import fcntl
 import hashlib
@@ -19,6 +27,7 @@ import uuid
 
 POLL_SECONDS = 5
 RETRY_SECONDS = (0, 30, 120)
+HEARTBEAT_SECONDS = 60
 
 def proc_identity(pid):
     fields = Path(f"/proc/{pid}/stat").read_text().rsplit(") ", 1)[1].split()
@@ -37,16 +46,29 @@ def read_record(path):
     return record
 
 
+def sandbox_record(path, target):
+    # The runtime's own report, written by `cel sessions note` from its hooks.
+    record = json.loads(Path(path).read_text())
+    if record.get("pid") != target["pid"] or proc_identity(target["pid"])[1] != target["pid_start"]:
+        raise ValueError("runtime process was replaced")
+    if record.get("agent_session") != target["session"]:
+        raise ValueError("native session changed")
+    return record
+
+
 def validate_target(path, target):
-    record = read_record(path)
-    expected = {"pid": record["pid"], "pid_start": record["pid_start"],
-                "session": record.get("agent_session", {}).get("value"),
-                "name": record["name"], "cwd": record["cwd"]}
-    if any(target.get(key) != value for key, value in expected.items()):
-        raise ValueError("native session or receipt changed")
+    if target.get("sandbox"):
+        record = sandbox_record(path, target)
+    else:
+        record = read_record(path)
+        expected = {"pid": record["pid"], "pid_start": record["pid_start"],
+                    "session": record.get("agent_session", {}).get("value"),
+                    "name": record["name"], "cwd": record["cwd"]}
+        if any(target.get(key) != value for key, value in expected.items()):
+            raise ValueError("native session or receipt changed")
     if not isinstance(target["session"], str) or str(uuid.UUID(target["session"])) != target["session"].lower():
         raise ValueError("invalid native conversation identity")
-    if record["workspace"] != target["workspace_path"]:
+    if not target.get("sandbox") and record["workspace"] != target["workspace_path"]:
         raise ValueError("workspace receipt changed")
     return record
 
@@ -251,9 +273,11 @@ def watch(root, record_path, state_path, target, lock_fd):
     if state.get("target") != target:
         state = {"target": target, "attempts": 0}
     state["watcher"] = {"pid": os.getpid(), "pid_start": proc_identity(os.getpid())[1]}
+    beat = None
     while True:
+        now = time.time()
         try:
-            tick(root, record_path, state_path, target, state, time.time())
+            tick(root, record_path, state_path, target, state, now)
         except (OSError, ValueError, KeyError, subprocess.SubprocessError) as error:
             # Receipt replacement ends this owner. Selector outages leave
             # canonical inbox debt untouched and can recover on a later poll.
@@ -263,9 +287,28 @@ def watch(root, record_path, state_path, target, lock_fd):
                 return
             mark_blocked(state, "blocked_read_error", "Cannot inspect native/inbox state; unread mail is retained: " + str(error))
             atomic_state(state_path, state)
+        # In a sandbox the wake says how it is, once a minute: a blocked one
+        # cannot wake its session.
+        if target.get("sandbox") and (beat is None or now - beat >= HEARTBEAT_SECONDS):
+            beat = now
+            wake_note(root, target["pid"], "deaf" if state.get("status", "").startswith("blocked") else "watching")
         time.sleep(POLL_SECONDS)
 
 
+def wake_note(root, pid, word):
+    # `cel sessions wake`, for the relay to bring up; the wake works on without it.
+    try:
+        subprocess.run([str(Path(root) / "bin" / "cel"), "sessions", "wake", str(pid), word],
+                       capture_output=True, timeout=10)
+    except (OSError, subprocess.SubprocessError):
+        pass
+
+
+def descends_from(pid):
+    ancestor = os.getpid()
+    while ancestor > 1 and ancestor != pid:
+        ancestor = proc_identity(ancestor)[0]
+    return ancestor == pid
 
 
 def start(native, pid, transcript):
@@ -273,10 +316,7 @@ def start(native, pid, transcript):
     record = read_record(record_path)
     if record["pid"] != pid:
         raise ValueError("reporter and receipt process differ")
-    ancestor = os.getpid()
-    while ancestor > 1 and ancestor != pid:
-        ancestor = proc_identity(ancestor)[0]
-    if ancestor != pid:
+    if not descends_from(pid):
         raise ValueError("watcher launch is not a child of its target")
     root = os.environ["CEL_ROOT"]
     resolved = subprocess.run(
@@ -295,7 +335,10 @@ def start(native, pid, transcript):
     validate_target(record_path, target)
     if not Path(transcript).is_absolute() or Path(transcript).name != native + ".jsonl":
         raise ValueError("exact native hook transcript path is required for retry reconciliation")
-    directory = Path(record_path + ".inbox")
+    own(root, record_path, Path(record_path + ".inbox"), target)
+
+
+def own(root, record_path, directory, target):
     directory.mkdir(mode=0o700, exist_ok=True)
     os.chmod(directory, 0o700)
     state_path = directory / "state.json"
@@ -320,6 +363,8 @@ def start(native, pid, transcript):
         if not target["socket"]:
             atomic_state(state_path, {"target": target, "status": "unavailable",
                          "error": "Claude did not publish CLAUDE_CODE_MESSAGING_SOCKET; native peer messaging is required. Inbox remains unread."})
+            if target.get("sandbox"):
+                wake_note(root, target["pid"], "deaf")
             return
         # Keep the native async hook ancestry for the whole watcher lifetime.
         # External attach cannot safely prove effective native permission
@@ -327,10 +372,61 @@ def start(native, pid, transcript):
         watch(root, record_path, state_path, target, lock.fileno())
 
 
+SANDBOX_STATES = {"UserPromptSubmit": "working"}
+
+
+def sandbox_hook(event, verdict=None):
+    """claude's hook `event` in a sandbox, its payload on stdin: the turn
+    state through `cel sessions note`, then (session start and each prompt)
+    the watcher, kept as this hook's own process, as on the host."""
+    payload = json.loads(sys.stdin.read())
+    # A subagent's turns are not the agent's.
+    if not isinstance(payload, dict) or payload.get("agent_id"):
+        return
+    native = payload.get("session_id")
+    if payload.get("hook_event_name") != event:
+        raise ValueError("hook payload is for another event")
+    if not isinstance(native, str) or str(uuid.UUID(native)) != native.lower():
+        raise ValueError("invalid native conversation identity")
+    if event == "SessionStart":
+        state = {"startup": "idle", "resume": "idle", "clear": "idle", "compact": "working"}.get(payload.get("source"))
+    elif event == "Stop":
+        # Stop's inbox handler decides whether this is really idle or continuing.
+        state = verdict if verdict in ("idle", "working") else None
+    elif event in SANDBOX_STATES:
+        state = SANDBOX_STATES[event]
+    else:
+        raise ValueError("unknown hook event")
+    if state is None:
+        return
+    root = os.environ["CEL_ROOT"]
+    pid = int(os.environ["CEL_AGENT_PID"])
+    if pid <= 1 or not descends_from(pid):
+        raise ValueError("this hook is not a child of its runtime (CEL_AGENT_PID)")
+    record_path = Path(root) / "state" / "session.json"
+    subprocess.run([str(Path(root) / "bin" / "cel"), "sessions", "note", str(pid), state, native],
+                   capture_output=True, timeout=10, check=True)
+    if event == "Stop":
+        return
+    name, workspace = os.environ["CEL_INBOX_ME"], os.environ["CEL_INBOX_WS"]
+    if not name or not workspace or not all(c.isalnum() or c in "-_" for c in name + workspace):
+        raise ValueError("ambiguous inbox identity")
+    transcript = payload.get("transcript_path") or ""
+    if not Path(transcript).is_absolute() or Path(transcript).name != native + ".jsonl":
+        raise ValueError("exact native hook transcript path is required for retry reconciliation")
+    target = {"sandbox": True, "pid": pid, "pid_start": proc_identity(pid)[1], "session": native,
+              "name": name, "workspace": workspace,
+              "socket": os.environ.get("CLAUDE_CODE_MESSAGING_SOCKET", ""), "transcript": transcript}
+    validate_target(record_path, target)
+    own(root, str(record_path), Path(root) / "state" / "claude-wake", target)
+
+
 if __name__ == "__main__":
     try:
         if sys.argv[1] == "run":
             start(sys.argv[2], int(sys.argv[3]), sys.argv[4])
+        elif sys.argv[1] == "sandbox":
+            sandbox_hook(sys.argv[2], sys.argv[3] if len(sys.argv) > 3 else None)
         else:
             raise ValueError("unknown idle mail operation")
     except (OSError, ValueError, KeyError, subprocess.SubprocessError) as error:

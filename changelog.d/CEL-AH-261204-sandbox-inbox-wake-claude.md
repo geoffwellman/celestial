@@ -1,0 +1,2 @@
+### Added
+- A claude agent in a sandbox wakes on mail: `cel-agent hooks write claude` writes the host's three inbox hooks and a settings file that loads them. An idle claude is woken through its own peer socket, never its terminal, once per mail; each prompt takes the mail in, and a turn's end is held once for mail that came in during it. Its turn state and its wake are reported for the relay to bring up, so the steward's check covers it as it covers pi.
