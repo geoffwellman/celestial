@@ -5,7 +5,7 @@ import os from 'node:os';
 import path from 'node:path';
 import { createHash } from 'node:crypto';
 import { spawnSync } from 'node:child_process';
-import { parseNative as parseNativeAtLeaf, emptyComposer, checkoutPreserved, validateNativeResponse, validateExitCommitment, validateArchivedRole, validatedProcessEvidence, sessionTopology, selectedRound, durableRound, githubBinary, githubEnv } from './retire.mjs';
+import { parseNative as parseNativeAtLeaf, emptyComposer, checkoutPreserved, validateNativeResponse, validateExitCommitment, validateArchivedRole, validatedProcessEvidence, sessionTopology, selectedRound, durableRound, githubBinary, githubEnv, artifacts } from './retire.mjs';
 import { INBOX_WATCH_PROGRAMS } from './inbox-watch-programs.mjs';
 
 // These are parser/preservation fixtures, not evidence of real review quality
@@ -552,4 +552,73 @@ test('gh and the git it starts run on the tool path the bash side passed, never 
     const ghBody = source.slice(source.indexOf('const gh = () => {'), source.indexOf('const snapshot ='));
     assert.equal((ghBody.match(/env: githubEnv\(toolPath/g) || []).length, 2);
   } finally { fs.rmSync(root, { recursive: true, force: true }); }
+});
+
+// A cargo target dir is cache only when it is named target, gitignored in the
+// checkout, and tagged: a tag anywhere else hides nothing from the inventory.
+const CACHE_TAG = 'Signature: 8a477f597d28d172789f06886806bc55\n# cargo\n';
+const cacheCheckout = () => {
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), 'retire-cache-'));
+  assert.equal(spawnSync('git', ['init', '-q', root]).status, 0);
+  fs.writeFileSync(path.join(root, '.gitignore'), 'target/\nbuild/\n');
+  return root;
+};
+const tagged = (root, rel, body = 'real evidence') => {
+  fs.mkdirSync(path.join(root, rel), { recursive: true });
+  fs.writeFileSync(path.join(root, rel, 'CACHEDIR.TAG'), CACHE_TAG);
+  fs.writeFileSync(path.join(root, rel, 'file.txt'), body);
+};
+const cacheEntries = inventory => inventory.entries.filter(e => e.kind === 'cache').map(e => e.path);
+const hashed = (inventory, rel) => inventory.entries.some(e => e.path === rel && typeof e.hash === 'string');
+
+test('only an ignored, tagged folder named target is one cache entry', () => {
+  const root = cacheCheckout();
+  try {
+    tagged(root, 'rust/target');
+    const inventory = artifacts(root);
+    assert.deepEqual(cacheEntries(inventory), ['rust/target']);
+    assert.equal(inventory.entries.find(e => e.path === 'rust/target').bytes, CACHE_TAG.length + 'real evidence'.length);
+    assert.ok(!inventory.entries.some(e => e.path.startsWith('rust/target/')));
+  } finally { fs.rmSync(root, { recursive: true, force: true }); }
+});
+
+test('a tag in rust/, in an ignored folder not named target, in an unignored target, or at the root is inventoried in full', () => {
+  for (const rel of ['rust', 'build', 'kept/target', '']) {
+    const root = cacheCheckout();
+    try {
+      // for kept/target, the checkout ignores rust/target/ only
+      if (rel === 'kept/target') fs.writeFileSync(path.join(root, '.gitignore'), 'rust/target/\n');
+      tagged(root, rel);
+      const inventory = artifacts(root);
+      assert.deepEqual(cacheEntries(inventory), [], rel);
+      assert.ok(hashed(inventory, path.join(rel, 'file.txt')), rel);
+    } finally { fs.rmSync(root, { recursive: true, force: true }); }
+  }
+});
+
+test('a cache walk past its entry bound refuses; a symlinked folder inside is counted, never followed', () => {
+  const root = cacheCheckout(), outside = fs.mkdtempSync(path.join(os.tmpdir(), 'retire-outside-'));
+  try {
+    tagged(root, 'target');
+    fs.writeFileSync(path.join(outside, 'huge'), Buffer.alloc(4096));
+    fs.symlinkSync(outside, path.join(root, 'target', 'link'));
+    const entry = artifacts(root).entries.find(e => e.kind === 'cache');
+    assert.equal(entry.bytes, CACHE_TAG.length + 'real evidence'.length);
+    refusal(() => artifacts(root, undefined, { maxCacheEntries: 2 }), 'cache_inventory_too_large');
+  } finally { fs.rmSync(root, { recursive: true, force: true }); fs.rmSync(outside, { recursive: true, force: true }); }
+});
+
+test('a version 1 packet re-inventories a tagged target the old way and refuses past the cap', () => {
+  const root = cacheCheckout(), dir = fs.mkdtempSync(path.join(os.tmpdir(), 'retire-v1-'));
+  try {
+    tagged(root, 'rust/target');
+    const fd = fs.openSync(path.join(root, 'rust/target/big'), 'w');
+    fs.ftruncateSync(fd, 1536 * 1024 * 1024); fs.closeSync(fd);
+    const packetPath = path.join(dir, 'prepared.json');
+    fs.writeFileSync(packetPath, JSON.stringify({ version: 1, stage: 'prepared', checkout: { path: root }, artifacts: { cwd: root, exists: true, entries: [] } }));
+    const packet = JSON.parse(fs.readFileSync(packetPath, 'utf8'));
+    refusal(() => artifacts(packet.checkout.path, packet.version), 'artifact_byte_inventory_too_large');
+    // the same checkout under the current version is one cache entry
+    assert.deepEqual(cacheEntries(artifacts(root)), ['rust/target']);
+  } finally { fs.rmSync(root, { recursive: true, force: true }); fs.rmSync(dir, { recursive: true, force: true }); }
 });

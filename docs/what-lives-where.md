@@ -9,12 +9,24 @@ The repo is **mechanism only**. Your setup never lands in it:
 | Published pages | `~/.local/share/cel/pages*` | never |
 | The Rust runtime, one folder per commit ([runtime](runtime.md)) | `~/.local/share/cel/bin/<commit>/`, `bin/current` | never (built by `cel update`) |
 | The runtime's cargo build cache | `~/.cache/cel/target` | never (pruned by `cel gc`) |
+| Reviewers' cargo builds, one folder per repo shared by its reviewers | `~/.cache/cel/target-review-<repo>` | never (see below) |
 | Workspace content + overrides | `~/ws/<name>` (own private repo) | yours |
 | Secrets | `<ws>/env.local` (gitignored) | never |
 
 Workspace files always win over plane defaults: `layouts.yml` over the plane's
 layouts, `externals.yaml` additively, `env:`/`env.local` over your profile,
 workspace `skills/` scoped to that workspace's repos only.
+
+## Reviewers' cargo builds
+
+Every reviewer launch sets `CARGO_TARGET_DIR` to `~/.cache/cel/target-review-<repo>`,
+so a `cargo test` in a review checkout builds there, not in the checkout, and
+the repo's next reviewer reuses it. Nothing prunes these folders: `cel gc`
+sweeps only `~/.cache/cel/target`, and cannot tell whether a reviewer is
+building in one. They grow without bound as dependencies and toolchains
+change. Check them with `du -sh ~/.cache/cel/target-review-*`; clear one when
+no reviewer of that repo is running with `rm -rf ~/.cache/cel/target-review-<repo>`
+(cargo rebuilds it on the next review).
 
 ## Cleanup safety
 

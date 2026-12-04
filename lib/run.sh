@@ -280,6 +280,18 @@ _run_reviewer_git_env() { # -> `env -u ... K=V ...` for the end of a reviewer's 
   printf '%s GIT_PAGER=cat PAGER=cat GIT_CONFIG_COUNT=3 GIT_CONFIG_KEY_0=safe.bareRepository GIT_CONFIG_VALUE_0=explicit GIT_CONFIG_KEY_1=core.fsmonitor GIT_CONFIG_VALUE_1=false GIT_CONFIG_KEY_2=core.pager GIT_CONFIG_VALUE_2=cat' "$out"
 }
 
+# A REVIEWER BUILDS OUTSIDE ITS CHECKOUT. A `cargo test` in a checkout left
+# 1.4G of rust/target there, past what retirement inventories
+# (tools/reviewers/retire.mjs), and every review of the repo rebuilt it from
+# nothing. So every reviewer launch, Herdr or Rex, sets CARGO_TARGET_DIR to one
+# folder per repo that its reviewers share. Cargo locks a target dir while it
+# builds, so two reviewers at once wait for each other rather than collide.
+# It is not ~/.cache/cel/target, the runtime's own build cache that `cel gc`
+# prunes (lib/rt.sh rt_gc_target): nothing sweeps this one.
+_run_reviewer_cargo_target() { # <repo>
+  printf '%s/cel/target-review-%s' "${XDG_CACHE_HOME:-$HOME/.cache}" "$1"
+}
+
 # THE AGENT'S PATH IS THE PLANE'S, whoever launched it. An agent runs `cel`
 # and the tools in ~/.local/bin by bare name. A login shell finds them because
 # the owner's rc evaluates `cel shellenv`; a launch gets its caller's PATH
@@ -3714,8 +3726,10 @@ $(_run_reviewer_focus_brief "$repo" "$pr" "$review_focus")"
       [ -z "$lane" ] || LAUNCH_ENV_EXTRA+=("CEL_LANE=$lane") ;;
     # Pane alias is the reader identity, passed explicitly so delivery never
     # depends on the pane's cwd.
-    # Its checkout is the one directory its git -C may name (lib/guard.sh).
-    reviewer) inbox_me="$agent_name"; LAUNCH_ENV_EXTRA=("CEL_REVIEW_CHECKOUT=$(printf '%q' "$cwd")") ;;
+    # Its checkout is the one directory its git -C may name (lib/guard.sh),
+    # and its cargo builds go outside it (_run_reviewer_cargo_target).
+    reviewer) inbox_me="$agent_name"
+      LAUNCH_ENV_EXTRA=("CEL_REVIEW_CHECKOUT=$(printf '%q' "$cwd")" "CARGO_TARGET_DIR=$(printf '%q' "$(_run_reviewer_cargo_target "$repo")")") ;;
     # A team member: its alias is its mailbox, and the guard reads its team
     # and role from these.
     member) inbox_me="$agent_name"
