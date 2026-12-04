@@ -49,8 +49,10 @@ function wakeNote(state: string): void {
 }
 // Rex hosts the runtime directly rather than through Herdr's integration.
 // Report only state observed by the runtime, never guessed from screen text.
+// In a sandbox it is reported too: the relay brings it up, and the sandbox
+// lifecycle stops only a runtime idle at its prompt (docs/sandboxes.md).
 function rexNote(state, ctx): void {
-  if (process.env.CEL_SESSION_BACKEND !== "rex") return;
+  if (process.env.CEL_SESSION_BACKEND !== "rex" && !SANDBOX) return;
   try {
     const native = ctx?.sessionManager?.getSessionFile?.() || "";
     execFileSync(celBin(), ["sessions", "note", String(process.pid), state, native], {

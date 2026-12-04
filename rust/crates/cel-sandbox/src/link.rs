@@ -330,6 +330,7 @@ mod tests {
             pending_since: None,
             wake: None,
             relayed_at: 0,
+            life: Default::default(),
         };
         assert!(linkable(&r));
         r.state = State::Stopped;

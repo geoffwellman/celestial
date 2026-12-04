@@ -1,0 +1,536 @@
+# shellcheck shell=bash
+# AN AGENT SANDBOX'S LIFECYCLE (docs/sandboxes.md "Idle, expiry and resume"):
+# stopped when idle, its life extended while in use, its branches saved to
+# the host before it stops or goes, kept (stopped) when they cannot be,
+# resumed by mail or an attach. Against the `fake` provider, whose sandboxes
+# are folders under CEL_SANDBOX_FAKE_DIR, with a fake tmux on PATH; time is
+# CEL_SANDBOX_NOW for the reaper.
+source "$CEL_ROOT/lib/common.sh"
+source "$CEL_ROOT/tests/lib/rt-fixture.sh"
+
+_lc() { # -> T, SB, TMUXF; a fresh fake provider, a fake tmux, a box config
+  rt_fixture_install || return 1
+  T="$(mktemp -d)"
+  SB="$XDG_DATA_HOME/cel/sandbox"
+  export CEL_SANDBOX_FAKE_DIR="$T/fake" DOCKER_HOST="unix://$T/no-docker.sock" CEL_INBOX_DIR="$T/inbox" \
+    CEL_CONFIG_FILE="$T/config.yaml" TMUXF="$T/tmux"
+  unset CEL_SANDBOX_FAKE_FAIL CEL_SANDBOX_NOW
+  mkdir -p "$T/bin" "$TMUXF"
+  # tmux in the sandbox: `new-session` runs its command in the background
+  # and marks the session up.
+  cat >"$T/bin/tmux" <<'SH'
+#!/bin/bash
+printf '%s\n' "$*" >>"$TMUXF/tmux.log"
+case "$1" in
+  new-session)
+    while [ $# -gt 0 ] && [ "$1" != bash ]; do shift; done
+    touch "$TMUXF/agent"
+    ( "$@" ) >/dev/null 2>&1 </dev/null &
+    printf '%s\n' "$!" >>"$TMUXF/pids" ;;
+  has-session) [ -f "$TMUXF/agent" ] ;;
+  kill-session) rm -f "$TMUXF/agent" ;;
+  attach-session) exit 0 ;;
+  *) exit 1 ;;
+esac
+SH
+  chmod +x "$T/bin/tmux"
+  # git, as the sandbox runs it: when a test has written $T/inject.sh, the
+  # save's first look at a checkout's refs runs it once - activity while the
+  # save is under way.
+  cat >"$T/bin/git" <<SH
+#!/bin/bash
+if [ "\${3:-}" = for-each-ref ] && [ -f '$T/inject.sh' ] && mkdir '$T/injected' 2>/dev/null; then
+  bash '$T/inject.sh' >>'$T/inject.log' 2>&1
+fi
+exec '$(command -v git)' "\$@"
+SH
+  chmod +x "$T/bin/git"
+  LC_OLD_PATH="$PATH"; export PATH="$T/bin:$PATH"
+}
+_lc_down() {
+  local p
+  [ -z "${LIFE:-}" ] || kill "$LIFE" 2>/dev/null
+  if [ -f "$TMUXF/pids" ]; then while read -r p; do kill "$p" 2>/dev/null; done <"$TMUXF/pids"; fi
+  export PATH="$LC_OLD_PATH"
+  unset CEL_SANDBOX_FAKE_DIR CEL_CONFIG_FILE TMUXF LIFE
+  rm -rf "$T"
+}
+_cel() { "$CEL_ROOT/bin/cel" "$@"; }
+_agent() { # [create flags...] -> an agent sandbox for w1 in demo
+  _cel sandbox create --provider fake --owner w1 --workspace demo --purpose agent --agent w1 "$@" | jq -r .id
+}
+_field() { _cel sandbox status "$1" | jq -r ".$2"; }
+_rset() { # <id> <jq filter> [jq args...] - the receipt changed as a relay or a proxy would
+  local f="$SB/receipts/$1.json" q="$2"; shift 2
+  jq "$@" "$q" "$f" >"$f.t" && mv "$f.t" "$f"
+}
+# All four idle conditions at time N: the runtime idle at its prompt with a
+# fresh heartbeat, no model request for 20 minutes (no attach or exec is
+# held unless a test holds one).
+_idle_at() { # <id> <N>
+  _rset "$1" '.session = {agent_status: "idle", ts: $n} | .wake = {state: "watching", ts: $n, seen_at: ($n - 30)}
+    | .relayed_at = ($n - 30) | .last_active_at = ($n - 1200)' --argjson n "$2"
+}
+_reap() { CEL_SANDBOX_NOW="$1" _cel sandbox reap --once >"$T/reap.json" 2>"$T/reap.err"; }
+_in() { # <id> <shell> - run in the sandbox's /cel
+  _cel sandbox exec "$1" --workdir /cel -- sh -c "$2" >/dev/null
+}
+_git_id='git -c user.name=agent -c user.email=agent@sandbox.invalid'
+_root_notes() { jq -c 'select(.to == "root")' "$T/inbox/demo.jsonl" 2>/dev/null; }
+_life() {
+  env CEL_SANDBOX_RELAY_SECS=0.2 CEL_SANDBOX_REAP_SECS=3600 "$@" \
+    "$XDG_DATA_HOME/cel/bin/current/cel" sandbox-lifecycle 2>>"$T/life.log" &
+  LIFE=$!
+}
+_until() { # <shell condition> - true within 20 s, or say what never happened
+  local i
+  for i in $(seq 1 200); do eval "$1" && return 0; sleep 0.1; done
+  echo "never happened: $1"; tail -5 "$T/life.log" 2>/dev/null; return 1
+}
+
+test_sandbox_life_idle_stop_only_when_all_four_hold() {
+  _lc || return 1
+  local id n
+  id="$(_agent)" || { _lc_down; return 1; }
+  n=$(( $(date +%s) + 1200 ))
+  # Mid-turn: not idle, whatever else holds.
+  _idle_at "$id" "$n"; _rset "$id" '.session.agent_status = "working"'
+  _reap "$n"; assert_eq "$(_field "$id" state)" running || { cat "$T/reap.err"; _lc_down; return 1; }
+  # No model call for 20 minutes is never enough alone: without a fresh
+  # heartbeat it is not idle...
+  _idle_at "$id" "$n"; _rset "$id" '.wake.seen_at = ($n - 1200)' --argjson n "$n"
+  _reap "$n"; assert_eq "$(_field "$id" state)" running || { _lc_down; return 1; }
+  _idle_at "$id" "$n"; _rset "$id" 'del(.wake)'
+  _reap "$n"; assert_eq "$(_field "$id" state)" running || { _lc_down; return 1; }
+  # ...nor with no turn state reported, nor with a model request 5 minutes ago.
+  _idle_at "$id" "$n"; _rset "$id" 'del(.session)'
+  _reap "$n"; assert_eq "$(_field "$id" state)" running || { _lc_down; return 1; }
+  _idle_at "$id" "$n"; _rset "$id" '.last_active_at = ($n - 300)' --argjson n "$n"
+  _reap "$n"; assert_eq "$(_field "$id" state)" running || { _lc_down; return 1; }
+  # A hold whose process is gone counts for nothing; all four: stopped,
+  # through the provider's stop.
+  _idle_at "$id" "$n"; _rset "$id" '.life.holds = [{kind: "attach", pid: 999999, start: 1, since: 1}]'
+  _reap "$n"; assert_eq "$(_field "$id" state)" stopped || { cat "$T/reap.json" "$T/reap.err"; _lc_down; return 1; }
+  grep -q "^stop fake-$id" "$T/fake/calls.log" || { echo "the provider's stop was not used"; _lc_down; return 1; }
+  assert_contains "$(_field "$id" note)" "stopped while idle" || { _lc_down; return 1; }
+  # sandbox.idle_stop_min sets the quiet time: 5 minutes here.
+  id="$(_agent)" || { _lc_down; return 1; }
+  _idle_at "$id" "$n"; _rset "$id" '.last_active_at = ($n - 400)' --argjson n "$n"
+  _reap "$n"; assert_eq "$(_field "$id" state)" running || { _lc_down; return 1; }
+  printf 'sandbox:\n  idle_stop_min: 5\n' >"$CEL_CONFIG_FILE"
+  _reap "$n"; assert_eq "$(_field "$id" state)" stopped || { cat "$T/reap.err"; _lc_down; return 1; }
+  _lc_down
+}
+
+test_sandbox_life_a_long_exec_or_an_attached_client_blocks_the_idle_stop() {
+  _lc || return 1
+  local id n w
+  id="$(_agent)" || { _lc_down; return 1; }
+  n=$(( $(date +%s) + 1200 ))
+  for w in exec attach; do
+    _cel sandbox "$w" "$id" -- sleep 3 >/dev/null 2>&1 </dev/null &
+    _until "[ \"\$(jq '.life.holds | length' '$SB/receipts/$id.json')\" = 1 ]" || { _lc_down; return 1; }
+    assert_eq "$(jq -r '.life.holds[0].kind' "$SB/receipts/$id.json")" "$w" || { _lc_down; return 1; }
+    _idle_at "$id" "$n"
+    _reap "$n"; assert_eq "$(_field "$id" state)" running || { echo "stopped under a running $w"; _lc_down; return 1; }
+    wait
+    # Ended: its hold goes with it.
+    assert_eq "$(jq '.life.holds // [] | length' "$SB/receipts/$id.json")" 0 || { _lc_down; return 1; }
+  done
+  _idle_at "$id" "$n"
+  _reap "$n"; assert_eq "$(_field "$id" state)" stopped || { _lc_down; return 1; }
+  _lc_down
+}
+
+test_sandbox_life_an_active_sandbox_gets_its_ttls_extended() {
+  _lc || return 1
+  local id quiet n exp tok
+  id="$(_agent --ttl 20 --models m1 --max-requests 10 --max-tokens 100)" || { _lc_down; return 1; }
+  quiet="$(_agent --ttl 20)" || { _lc_down; return 1; }
+  exp="$(_field "$id" expires_at)"; tok="$(_field "$id" caps.token_expires_at)"
+  n=$(( $(date +%s) + 120 ))
+  # A model request a minute ago, under 30 minutes left: an hour more, for
+  # the sandbox and its token.
+  _rset "$id" '.last_active_at = ($n - 60)' --argjson n "$n"
+  _reap "$n"
+  assert_eq "$(_field "$id" expires_at)" "$((exp + 3600))" || { cat "$T/reap.err"; _lc_down; return 1; }
+  assert_eq "$(_field "$id" caps.token_expires_at)" "$((tok + 3600))" || { _lc_down; return 1; }
+  assert_eq "$(_field "$id" life.extended)" 1 || { _lc_down; return 1; }
+  # More than 30 minutes left now: nothing more.
+  _reap "$n"; assert_eq "$(_field "$id" expires_at)" "$((exp + 3600))" || { _lc_down; return 1; }
+  # Nothing in use (no heartbeat, no request for 20 minutes): not extended.
+  exp="$(_field "$quiet" expires_at)"
+  _rset "$quiet" '.last_active_at = ($n - 1200)' --argjson n "$n"
+  _reap "$n"; assert_eq "$(_field "$quiet" expires_at)" "$exp" || { _lc_down; return 1; }
+  _lc_down
+}
+
+test_sandbox_life_expiry_with_unsaved_commits_stops_it_and_tells_root_once() {
+  _lc || return 1
+  local id n
+  id="$(_agent)" || { _lc_down; return 1; }
+  # Work with no remote and no host checkout to save it in.
+  _in "$id" "git init -q -b main work && cd work && echo one >f && git add f && $_git_id commit -qm one" || { _lc_down; return 1; }
+  n=$(( $(_field "$id" expires_at) + 10 ))
+  _reap "$n"
+  assert_eq "$(_field "$id" state)" stopped || { cat "$T/reap.json" "$T/reap.err"; _lc_down; return 1; }
+  ! grep -q "^destroy fake-$id" "$T/fake/calls.log" || { echo "destroyed with work not saved"; _lc_down; return 1; }
+  [ -n "$(find "$SB/saved/$id" -name '*.bundle' 2>/dev/null)" ] || { echo "no bundle kept on the host"; _lc_down; return 1; }
+  _reap "$((n + 600))"
+  assert_eq "$(_field "$id" state)" stopped || { _lc_down; return 1; }
+  assert_eq "$(_root_notes | grep -c "$id")" 1 || { _root_notes; _lc_down; return 1; }
+  assert_contains "$(_root_notes)" "work main" || { _lc_down; return 1; }
+  assert_contains "$(_root_notes)" "cel sandbox destroy $id --discard" || { _lc_down; return 1; }
+  _lc_down
+}
+
+test_sandbox_life_branches_are_saved_to_the_host_before_a_stop_or_a_destroy() {
+  _lc || return 1
+  local id n tip scratch
+  git init -q -b main "$T/repo" && printf 'one\n' >"$T/repo/README" && git -C "$T/repo" add README \
+    && git -C "$T/repo" commit -qm one || { _lc_down; return 1; }
+  id="$(_agent --host-repo "$T/repo")" || { _lc_down; return 1; }
+  _in "$id" "git clone -q '$T/repo' work && cd work && git checkout -q -b feature && echo two >f && git add f && $_git_id commit -qm two" || { _lc_down; return 1; }
+  _in "$id" "git init -q -b main scratch && cd scratch && echo s >s && git add s && $_git_id commit -qm s" || { _lc_down; return 1; }
+  tip="$(git -C "$T/fake/fake-$id/root/cel/work" rev-parse feature)"
+  scratch="$(git -C "$T/fake/fake-$id/root/cel/scratch" rev-parse main)"
+  n=$(( $(date +%s) + 1200 ))
+  _idle_at "$id" "$n"
+  _reap "$n"
+  assert_eq "$(_field "$id" state)" stopped || { cat "$T/reap.err"; _lc_down; return 1; }
+  assert_eq "$(git -C "$T/repo" rev-parse "refs/cel-sandbox/$id/heads/feature")" "$tip" || { _lc_down; return 1; }
+  assert_eq "$(git -C "$T/repo" rev-parse "refs/cel-sandbox/$id/checkouts/scratch/heads/main")" "$scratch" || { _lc_down; return 1; }
+  # Main has nothing its remote lacks: nothing to save.
+  ! git -C "$T/repo" rev-parse -q --verify "refs/cel-sandbox/$id/heads/main" >/dev/null || { echo "main was saved"; _lc_down; return 1; }
+  # Nothing reached a remote.
+  assert_eq "$(git -C "$T/repo" for-each-ref --format='%(refname)' refs/heads)" refs/heads/main || { _lc_down; return 1; }
+  assert_eq "$(_field "$id" life.saved.complete)" true || { _lc_down; return 1; }
+  # Saved, it may go.
+  _cel sandbox destroy "$id" >/dev/null || { _cel sandbox status "$id"; _lc_down; return 1; }
+  assert_eq "$(_field "$id" state)" destroyed || { _lc_down; return 1; }
+  _lc_down
+}
+
+test_sandbox_life_a_failed_save_blocks_a_destroy_but_never_a_stop() {
+  _lc || return 1
+  local id n rc=0 out
+  mkdir -p "$T/not-a-repo"
+  id="$(_agent --host-repo "$T/not-a-repo")" || { _lc_down; return 1; }
+  _in "$id" "git init -q -b main work && cd work && echo one >f && git add f && $_git_id commit -qm one" || { _lc_down; return 1; }
+  n=$(( $(date +%s) + 1200 ))
+  _idle_at "$id" "$n"
+  _reap "$n"
+  assert_eq "$(_field "$id" state)" stopped || { cat "$T/reap.err"; _lc_down; return 1; }
+  assert_eq "$(_field "$id" life.saved.complete)" false || { _lc_down; return 1; }
+  out="$(_cel sandbox destroy "$id" 2>&1)" || rc=$?
+  assert_eq "$rc" 1 || { echo "$out"; _lc_down; return 1; }
+  assert_eq "$(_field "$id" state)" stopped || { _lc_down; return 1; }
+  assert_contains "$out" "--discard" || { _lc_down; return 1; }
+  _cel sandbox destroy "$id" --discard >/dev/null || { _lc_down; return 1; }
+  assert_eq "$(_field "$id" state)" destroyed || { _lc_down; return 1; }
+  _lc_down
+}
+
+# The launch `cel run --sandbox` writes, as a stand-in: it says how it was
+# started, and the in-sandbox wake reports.
+_launch_in() { # <id>
+  printf '#!/bin/bash\nprintf "%%s\\n" "$*" >>"$TMUXF/launched"\n"$CEL_ROOT/bin/cel" sessions wake $$ watching\nexec sleep 300\n' >"$T/launch.sh"
+  _cel sandbox put "$1" "$T/launch.sh" /cel/state/launch.sh --mode 0755 >/dev/null
+}
+
+test_sandbox_life_mail_to_a_stopped_agent_sandbox_resumes_and_relaunches_it_and_times_it() {
+  _lc || return 1
+  local id
+  id="$(_agent)" || { _lc_down; return 1; }
+  _launch_in "$id" || { _lc_down; return 1; }
+  _cel sandbox stop "$id" >/dev/null || { _lc_down; return 1; }
+  _life
+  CEL_INBOX_ME=boss _cel inbox send w1 'wake up and read this' --workspace demo >/dev/null 2>&1 || { _lc_down; return 1; }
+  _until "[ \"\$(_field '$id' state)\" = running ]" || { _lc_down; return 1; }
+  # The runtime starts again from its launch, continuing its conversation,
+  # and the mail reaches it.
+  _until "grep -qx -- '--continue' '$TMUXF/launched' 2>/dev/null" || { cat "$TMUXF/tmux.log"; _lc_down; return 1; }
+  _until "grep -q 'wake up and read this' '$T/fake/fake-$id/root/cel/inbox/demo.jsonl' 2>/dev/null" || { _lc_down; return 1; }
+  # Resume to agent-ready, recorded and shown.
+  _until "[ \"\$(_field '$id' life.resume.ready_ms)\" -gt 0 ]" || { _cel sandbox status "$id"; _lc_down; return 1; }
+  assert_eq "$(_field "$id" life.resume.by)" mail || { _lc_down; return 1; }
+  _cel sandbox status "$id" | jq -e '.resume_secs >= 0 and .ready_secs >= .resume_secs' >/dev/null \
+    || { _cel sandbox status "$id"; _lc_down; return 1; }
+  # Mail to everyone wakes no stopped sandbox; it waits for the next resume.
+  _cel sandbox stop "$id" >/dev/null || { _lc_down; return 1; }
+  CEL_INBOX_ME=boss _cel inbox send all 'for everyone' --workspace demo >/dev/null 2>&1 || { _lc_down; return 1; }
+  sleep 2
+  assert_eq "$(_field "$id" state)" stopped || { _lc_down; return 1; }
+  _lc_down
+}
+
+test_sandbox_life_attach_on_a_stopped_sandbox_resumes_it_first() {
+  _lc || return 1
+  local id
+  id="$(_agent)" || { _lc_down; return 1; }
+  _launch_in "$id" || { _lc_down; return 1; }
+  _cel sandbox stop "$id" >/dev/null || { _lc_down; return 1; }
+  _cel sandbox attach "$id" </dev/null >/dev/null 2>"$T/attach.err" || { cat "$T/attach.err"; _lc_down; return 1; }
+  assert_eq "$(_field "$id" state)" running || { _lc_down; return 1; }
+  assert_eq "$(_field "$id" life.resume.by)" attach || { _lc_down; return 1; }
+  grep -q '^new-session .*launch.sh --continue' "$TMUXF/tmux.log" || { cat "$TMUXF/tmux.log"; _lc_down; return 1; }
+  grep -q '^attach-session -t agent' "$TMUXF/tmux.log" || { _lc_down; return 1; }
+  _lc_down
+}
+
+_host_repo() { # -> $T/repo, a host checkout with one commit on main
+  git init -q -b main "$T/repo" && printf 'one\n' >"$T/repo/README" && git -C "$T/repo" add README \
+    && git -C "$T/repo" commit -qm one
+}
+
+# Work not committed, files not tracked and a detached HEAD are saved too:
+# the uncommitted state as a commit made with a temporary index (the agent's
+# branch, index and refs untouched), fetched as refs/cel-sandbox/<id>/wip-<ts>;
+# a detached HEAD as refs/cel-sandbox/<id>/checkouts/<checkout>/HEAD-<sha>.
+test_sandbox_life_uncommitted_untracked_and_detached_work_is_saved_before_a_destroy() {
+  _lc || return 1
+  local id wip det before after
+  _host_repo || { _lc_down; return 1; }
+  id="$(_agent --host-repo "$T/repo")" || { _lc_down; return 1; }
+  _in "$id" "git clone -q '$T/repo' work && cd work && echo changed >README && echo new >new.txt && mkdir -p sub && echo deep >sub/x.txt" || { _lc_down; return 1; }
+  _in "$id" "git clone -q '$T/repo' det && cd det && git checkout -q --detach && echo d >d && git add d && $_git_id commit -qm detached" || { _lc_down; return 1; }
+  det="$(git -C "$T/fake/fake-$id/root/cel/det" rev-parse HEAD)"
+  before="$(git -C "$T/fake/fake-$id/root/cel/work" status --porcelain)"
+  _cel sandbox save "$id" >"$T/save.json" || { cat "$T/save.json"; _lc_down; return 1; }
+  wip="$(git -C "$T/repo" for-each-ref --format='%(refname)' "refs/cel-sandbox/$id/wip-*")"
+  [ -n "$wip" ] || { echo "no wip ref"; git -C "$T/repo" for-each-ref; cat "$T/save.json"; _lc_down; return 1; }
+  assert_eq "$(git -C "$T/repo" show "$wip:README")" changed || { _lc_down; return 1; }
+  assert_eq "$(git -C "$T/repo" show "$wip:new.txt")" new || { _lc_down; return 1; }
+  assert_eq "$(git -C "$T/repo" show "$wip:sub/x.txt")" deep || { _lc_down; return 1; }
+  assert_eq "$(git -C "$T/repo" rev-parse "refs/cel-sandbox/$id/checkouts/det/HEAD-${det:0:12}")" "$det" || { git -C "$T/repo" for-each-ref; _lc_down; return 1; }
+  # The agent's own state as it was: nothing staged, nothing committed, no
+  # ref left behind.
+  after="$(git -C "$T/fake/fake-$id/root/cel/work" status --porcelain)"
+  assert_eq "$after" "$before" || { _lc_down; return 1; }
+  assert_eq "$(git -C "$T/fake/fake-$id/root/cel/work" diff --cached --name-only)" "" || { _lc_down; return 1; }
+  assert_eq "$(git -C "$T/fake/fake-$id/root/cel/work" for-each-ref | grep -vc 'refs/remotes/\|refs/heads/main')" 0 || { _lc_down; return 1; }
+  # The same state again is the same snapshot: no second wip ref.
+  _cel sandbox save "$id" >/dev/null || { _lc_down; return 1; }
+  assert_eq "$(git -C "$T/repo" for-each-ref "refs/cel-sandbox/$id/wip-*" | wc -l)" 1 || { _lc_down; return 1; }
+  # All of it saved: it may go.
+  _cel sandbox destroy "$id" >/dev/null || { _cel sandbox status "$id"; _lc_down; return 1; }
+  assert_eq "$(_field "$id" state)" destroyed || { _lc_down; return 1; }
+  _lc_down
+}
+
+# Uncommitted work that is not saved blocks every destroy: the end of life
+# (stopped, kept, root told) and an explicit one; only --discard goes on. A
+# work tree past the snapshot's bound is not saved either.
+test_sandbox_life_uncommitted_work_not_saved_blocks_every_destroy() {
+  _lc || return 1
+  local id n rc=0 out
+  id="$(_agent)" || { _lc_down; return 1; }
+  _in "$id" "git init -q -b main work && cd work && echo one >f && git add f && $_git_id commit -qm one && git update-ref refs/remotes/origin/main HEAD && echo two >f" || { _lc_down; return 1; }
+  n=$(( $(_field "$id" expires_at) + 10 ))
+  _reap "$n"
+  assert_eq "$(_field "$id" state)" stopped || { cat "$T/reap.json" "$T/reap.err"; _lc_down; return 1; }
+  assert_eq "$(_root_notes | grep -c "$id")" 1 || { _root_notes; _lc_down; return 1; }
+  assert_contains "$(_root_notes)" "uncommitted" || { _root_notes; _lc_down; return 1; }
+  out="$(_cel sandbox destroy "$id" 2>&1)" || rc=$?
+  assert_eq "$rc" 1 || { echo "$out"; _lc_down; return 1; }
+  assert_eq "$(_field "$id" state)" stopped || { _lc_down; return 1; }
+  _cel sandbox destroy "$id" --discard >/dev/null || { _lc_down; return 1; }
+  assert_eq "$(_field "$id" state)" destroyed || { _lc_down; return 1; }
+  # Bounded: more changed files than the snapshot takes is not saved.
+  _host_repo || { _lc_down; return 1; }
+  id="$(_agent --host-repo "$T/repo")" || { _lc_down; return 1; }
+  _in "$id" "git clone -q '$T/repo' work && cd work && echo a >a && echo b >b && echo c >c" || { _lc_down; return 1; }
+  rc=0; out="$(CEL_SANDBOX_WIP_FILES_MAX=2 _cel sandbox destroy "$id" 2>&1)" || rc=$?
+  assert_eq "$rc" 1 || { echo "$out"; _lc_down; return 1; }
+  assert_eq "$(_field "$id" state)" stopped || { _lc_down; return 1; }
+  _lc_down
+}
+
+# A hard maximum lifetime (sandbox.max_lifetime_days, 7): extensions never
+# pass it, and past it a sandbox in use is stopped and kept - never
+# destroyed - root told once, and nothing resumes it.
+test_sandbox_life_a_maximum_lifetime_stops_it_and_never_destroys_it() {
+  _lc || return 1
+  local id n made rc=0 out
+  id="$(_agent --ttl 20)" || { _lc_down; return 1; }
+  n=$(( $(date +%s) + 120 ))
+  made=$(( n - 7 * 86400 + 600 ))
+  # In use, near its end, 10 minutes short of 7 days old: extended to the
+  # maximum, no further.
+  _rset "$id" '.created_at = $m | .expires_at = ($n + 60) | .last_active_at = ($n - 60)' --argjson n "$n" --argjson m "$made"
+  _reap "$n"
+  assert_eq "$(_field "$id" expires_at)" "$((made + 7 * 86400))" || { cat "$T/reap.err"; _lc_down; return 1; }
+  # Past it, still in use: stopped, kept, root told once.
+  _rset "$id" '.last_active_at = ($n - 60)' --argjson n "$((n + 700))"
+  _reap "$((n + 700))"
+  assert_eq "$(_field "$id" state)" stopped || { cat "$T/reap.json" "$T/reap.err"; _lc_down; return 1; }
+  _reap "$((n + 7200))"
+  _reap "$((n + 86400))"
+  assert_eq "$(_field "$id" state)" stopped || { _lc_down; return 1; }
+  ! grep -q "^destroy fake-$id" "$T/fake/calls.log" || { echo "destroyed past its maximum lifetime"; _lc_down; return 1; }
+  assert_eq "$(_root_notes | grep -c "$id")" 1 || { _root_notes; _lc_down; return 1; }
+  assert_contains "$(_root_notes)" "maximum lifetime" || { _lc_down; return 1; }
+  # Nothing resumes it: not an attach.
+  out="$(_cel sandbox attach "$id" </dev/null 2>&1)" || rc=$?
+  assert_eq "$rc" 1 || { echo "$out"; _lc_down; return 1; }
+  assert_contains "$out" "maximum lifetime" || { _lc_down; return 1; }
+  # The owner's explicit destroy still goes (its work saved: nothing in it).
+  _cel sandbox destroy "$id" >/dev/null || { _lc_down; return 1; }
+  # sandbox.max_lifetime_days sets it: 1 day here.
+  printf 'sandbox:\n  max_lifetime_days: 1\n' >"$CEL_CONFIG_FILE"
+  id="$(_agent)" || { _lc_down; return 1; }
+  _rset "$id" '.created_at = ($n - 86400 - 10) | .last_active_at = ($n - 60)' --argjson n "$n"
+  _reap "$n"
+  assert_eq "$(_field "$id" state)" stopped || { cat "$T/reap.err"; _lc_down; return 1; }
+  _lc_down
+}
+
+# The idle stop is decided again after the save, which takes a while: any
+# activity during it - a model request, an attach, an exec, the runtime
+# going busy - and the sandbox is not stopped.
+test_sandbox_life_activity_during_the_save_aborts_the_idle_stop() {
+  _lc || return 1
+  local id n what f host_cel="$XDG_DATA_HOME/cel/bin/current/cel"
+  _host_repo || { _lc_down; return 1; }
+  n=$(( $(date +%s) + 1200 ))
+  for what in request attach exec busy; do
+    id="$(_agent --host-repo "$T/repo")" || { _lc_down; return 1; }
+    _in "$id" "git clone -q '$T/repo' work && cd work && git checkout -q -b feature && echo two >f && git add f && $_git_id commit -qm two" || { _lc_down; return 1; }
+    f="$SB/receipts/$id.json"
+    case "$what" in
+      request) printf 'jq ".last_active_at = %s" %q >%q.t && mv %q.t %q\n' "$n" "$f" "$f" "$f" "$f" >"$T/inject.sh" ;;
+      busy) printf 'jq ".session.agent_status = \\"working\\"" %q >%q.t && mv %q.t %q\n' "$f" "$f" "$f" "$f" >"$T/inject.sh" ;;
+      *) printf 'env -u CEL_ROOT %q sandbox %s %q -- sleep 5 >/dev/null 2>&1 </dev/null &\nfor i in $(seq 1 50); do [ "$(jq ".life.holds | length" %q)" = 1 ] && exit 0; sleep 0.1; done\n' \
+           "$host_cel" "$what" "$id" "$f" >"$T/inject.sh" ;;
+    esac
+    rmdir "$T/injected" 2>/dev/null || true
+    _idle_at "$id" "$n"
+    _reap "$n"
+    [ -d "$T/injected" ] || { echo "$what: the save never ran"; _lc_down; return 1; }
+    assert_eq "$(_field "$id" state)" running || { echo "$what during the save, and it was stopped"; cat "$T/inject.log" "$T/reap.err"; _lc_down; return 1; }
+    # The save itself happened.
+    git -C "$T/repo" rev-parse -q --verify "refs/cel-sandbox/$id/heads/feature" >/dev/null || { echo "$what: not saved"; _lc_down; return 1; }
+    wait
+  done
+  # Nothing during the save: stopped.
+  rm -f "$T/inject.sh"
+  _idle_at "$id" "$n"
+  _reap "$n"
+  assert_eq "$(_field "$id" state)" stopped || { cat "$T/reap.err"; _lc_down; return 1; }
+  _lc_down
+}
+
+# Saved refs keep git's namespaces apart: a branch named tags/x and a tag
+# named x are two refs on the host, never one.
+test_sandbox_life_saved_refs_keep_branches_and_tags_apart() {
+  _lc || return 1
+  local id b t
+  _host_repo || { _lc_down; return 1; }
+  id="$(_agent --host-repo "$T/repo")" || { _lc_down; return 1; }
+  _in "$id" "git clone -q '$T/repo' work && cd work && git checkout -q -b tags/x && echo b >f && git add f && $_git_id commit -qm b && git checkout -q main && echo t >g && git add g && $_git_id commit -qm t && git tag x && git reset -q --hard origin/main" || { _lc_down; return 1; }
+  b="$(_cel sandbox exec "$id" --workdir /cel -- sh -c 'cd work && git rev-parse refs/heads/tags/x' | jq -r .stdout | tr -d '\n')" || { _lc_down; return 1; }
+  t="$(_cel sandbox exec "$id" --workdir /cel -- sh -c 'cd work && git rev-parse refs/tags/x' | jq -r .stdout | tr -d '\n')" || { _lc_down; return 1; }
+  [ -n "$b" ] && [ "$b" != "$t" ] || { echo "setup: $b $t"; _lc_down; return 1; }
+  _cel sandbox stop "$id" >/dev/null 2>"$T/stop.err" || { cat "$T/stop.err"; _lc_down; return 1; }
+  assert_eq "$(git -C "$T/repo" rev-parse -q --verify "refs/cel-sandbox/$id/heads/tags/x")" "$b" || { git -C "$T/repo" for-each-ref; _lc_down; return 1; }
+  assert_eq "$(git -C "$T/repo" rev-parse -q --verify "refs/cel-sandbox/$id/tags/x")" "$t" || { git -C "$T/repo" for-each-ref; _lc_down; return 1; }
+  assert_eq "$(_field "$id" life.saved.complete)" true || { _cel sandbox status "$id"; _lc_down; return 1; }
+  _lc_down
+}
+
+# A destroy refused for unsaved work keeps the sandbox stopped for it: mail
+# and an attach do not resume it; an explicit resume does, and --discard
+# still destroys.
+test_sandbox_life_a_refused_destroy_keeps_it_from_mail_and_attach() {
+  _lc || return 1
+  local id rc=0 out
+  id="$(_agent)" || { _lc_down; return 1; }
+  _launch_in "$id" || { _lc_down; return 1; }
+  _in "$id" "git init -q -b main work && cd work && echo one >f && git add f && $_git_id commit -qm one && git update-ref refs/remotes/origin/main HEAD && echo two >f" || { _lc_down; return 1; }
+  out="$(_cel sandbox destroy "$id" 2>&1)" || rc=$?
+  assert_eq "$rc" 1 || { echo "$out"; _lc_down; return 1; }
+  assert_eq "$(_field "$id" state)" stopped || { _lc_down; return 1; }
+  _life
+  CEL_INBOX_ME=boss _cel inbox send w1 'are you there' --workspace demo >/dev/null 2>&1 || { _lc_down; return 1; }
+  sleep 2
+  assert_eq "$(_field "$id" state)" stopped || { echo "mail resumed a sandbox kept for its work"; _lc_down; return 1; }
+  rc=0; out="$(_cel sandbox attach "$id" </dev/null 2>&1)" || rc=$?
+  [ "$rc" != 0 ] || { echo "an attach resumed a sandbox kept for its work"; _lc_down; return 1; }
+  assert_contains "$out" "cel sandbox resume $id" || { _lc_down; return 1; }
+  assert_eq "$(_field "$id" state)" stopped || { _lc_down; return 1; }
+  _cel sandbox resume "$id" >/dev/null || { _lc_down; return 1; }
+  assert_eq "$(_field "$id" state)" running || { _lc_down; return 1; }
+  _cel sandbox destroy "$id" --discard >/dev/null || { _lc_down; return 1; }
+  assert_eq "$(_field "$id" state)" destroyed || { _lc_down; return 1; }
+  _lc_down
+}
+
+# Mail the relay cannot carry down wakes the sandbox once, not in a loop
+# (resume, idle, stop, resume): a stopped sandbox is woken only for mail
+# newer than its last wake - even by a lifecycle unit that restarted.
+test_sandbox_life_mail_the_relay_cannot_carry_wakes_it_once() {
+  _lc || return 1
+  local id b
+  id="$(_agent)" || { _lc_down; return 1; }
+  _launch_in "$id" || { _lc_down; return 1; }
+  # The sandbox's cel-agent refuses the relay: the mail stays waiting.
+  b="$T/fake/fake-$id/root/cel/bin/cel"
+  mv "$b" "$b.real" && printf '#!/bin/bash\ncase "$1" in relay*) exit 1 ;; esac\nexec "$0.real" "$@"\n' >"$b" && chmod +x "$b" || { _lc_down; return 1; }
+  _cel sandbox stop "$id" >/dev/null || { _lc_down; return 1; }
+  _life
+  CEL_INBOX_ME=boss _cel inbox send w1 'one' --workspace demo >/dev/null 2>&1 || { _lc_down; return 1; }
+  _until "[ \"\$(_field '$id' state)\" = running ]" || { _lc_down; return 1; }
+  _cel sandbox stop "$id" >/dev/null || { _lc_down; return 1; }
+  kill "$LIFE"; wait "$LIFE" 2>/dev/null || true; _life
+  sleep 2
+  assert_eq "$(_field "$id" state)" stopped || { echo "woken again for the same mail"; _lc_down; return 1; }
+  assert_eq "$(grep -c '^resume ' "$T/fake/calls.log")" 1 || { _lc_down; return 1; }
+  # Newer mail wakes it again.
+  CEL_INBOX_ME=boss _cel inbox send w1 'two' --workspace demo >/dev/null 2>&1 || { _lc_down; return 1; }
+  _until "[ \"\$(_field '$id' state)\" = running ]" || { _lc_down; return 1; }
+  assert_eq "$(grep -c '^resume ' "$T/fake/calls.log")" 2 || { _lc_down; return 1; }
+  _lc_down
+}
+
+# A mail wake that fails is tried again later and later; after three
+# failures root is told, once. A wake that works ends it.
+test_sandbox_life_failed_mail_wakes_back_off_and_tell_root_once() {
+  _lc || return 1
+  local id
+  id="$(_agent)" || { _lc_down; return 1; }
+  _launch_in "$id" || { _lc_down; return 1; }
+  _cel sandbox stop "$id" >/dev/null || { _lc_down; return 1; }
+  _life CEL_SANDBOX_FAKE_FAIL=resume CEL_SANDBOX_WAKE_RETRY_SECS=1
+  CEL_INBOX_ME=boss _cel inbox send w1 'wake' --workspace demo >/dev/null 2>&1 || { _lc_down; return 1; }
+  _until "[ \"\$(_root_notes | grep -c '$id')\" = 1 ]" || { _lc_down; return 1; }
+  assert_contains "$(_root_notes)" "did not resume" || { _root_notes; _lc_down; return 1; }
+  # Backed off: a try, then one a second later, two, four - not one a look.
+  [ "$(grep -c '^resume ' "$T/fake/calls.log")" -le 4 ] || { grep -c '^resume ' "$T/fake/calls.log"; _lc_down; return 1; }
+  sleep 3
+  assert_eq "$(_root_notes | grep -c "$id")" 1 || { _root_notes; _lc_down; return 1; }
+  kill "$LIFE"; wait "$LIFE" 2>/dev/null || true; _life CEL_SANDBOX_WAKE_RETRY_SECS=1
+  _until "[ \"\$(_field '$id' state)\" = running ]" || { _lc_down; return 1; }
+  assert_eq "$(_field "$id" life.wake_failures)" null || { _lc_down; return 1; }
+  _lc_down
+}
+
+# An attach and a mail wake at once resume the sandbox once: the second
+# waits for the first and joins it.
+test_sandbox_life_an_attach_and_a_mail_wake_resume_it_once() {
+  _lc || return 1
+  local id rc=0
+  id="$(_agent)" || { _lc_down; return 1; }
+  _launch_in "$id" || { _lc_down; return 1; }
+  _cel sandbox stop "$id" >/dev/null || { _lc_down; return 1; }
+  _life CEL_SANDBOX_FAKE_RESUME_SECS=2
+  CEL_INBOX_ME=boss _cel inbox send w1 'wake' --workspace demo >/dev/null 2>&1 || { _lc_down; return 1; }
+  sleep 0.5
+  CEL_SANDBOX_FAKE_RESUME_SECS=2 _cel sandbox attach "$id" </dev/null >/dev/null 2>"$T/attach.err" || rc=$?
+  assert_eq "$rc" 0 || { cat "$T/attach.err"; _lc_down; return 1; }
+  assert_eq "$(_field "$id" state)" running || { _lc_down; return 1; }
+  sleep 3
+  assert_eq "$(grep -c '^resume ' "$T/fake/calls.log")" 1 || { cat "$T/fake/calls.log"; _lc_down; return 1; }
+  assert_eq "$(grep -c '^new-session' "$TMUXF/tmux.log")" 1 || { cat "$TMUXF/tmux.log"; _lc_down; return 1; }
+  grep -q '^attach-session -t agent' "$TMUXF/tmux.log" || { _lc_down; return 1; }
+  _lc_down
+}

@@ -1651,10 +1651,13 @@ _run_core() { # <profile> <model-opt> <thinking-opt> <dry-run> <restart> <fresh>
 # `cel sandbox attach <id>`.
 _run_sandbox_fail() { c_err "$*" >&2; exit 1; }
 
-_run_sandbox_start() { # <id> - the runtime, in tmux session `agent`, with the host terminal's terminfo
+# With --continue (a sandbox it ran in before: reconnected, resumed), the
+# runtime takes up its conversation (launch.sh --continue);
+# agentlife::relaunch starts it the same way when the lifecycle resumes it.
+_run_sandbox_start() { # <id> [--continue] - the runtime, in tmux session `agent`, with the host terminal's terminfo
   "$CEL_ROOT/bin/cel" sandbox exec "$1" --workdir /cel -- \
     sh -c 'if [ -d "$CEL_ROOT/state/terminfo" ]; then export TERMINFO="$CEL_ROOT/state/terminfo"; fi
-      exec tmux new-session -d -s agent -x 220 -y 50 bash "$CEL_ROOT/state/launch.sh"' >/dev/null \
+      exec tmux new-session -d -s agent -x 220 -y 50 bash "$CEL_ROOT/state/launch.sh" "$@"' sh ${2:+"$2"} >/dev/null \
     || _run_sandbox_fail "cel run --sandbox: the agent did not start in sandbox $1 (tmux)"
 }
 
@@ -1792,7 +1795,7 @@ _run_sandbox_arg_file() { # <arg> -> the host file or folder to copy, or nothing
 _run_sandbox_up() ( # provider name ws inbox-me cwd runtime env-role models tokens requests ttl args... -> the sandbox id
   local provider="$1" name="$2" ws="$3" me="$4" cwd="$5" rt="$6" env_role="$7" models="$8" tokens="$9" requests="${10}" ttl="${11}"
   shift 11
-  local cel="$CEL_ROOT/bin/cel" id state out bin tmp branch sha a want have agent_bin
+  local cel="$CEL_ROOT/bin/cel" id state out bin tmp branch sha a want have agent_bin host_repo cont=""
   # Refused before anything is made.
   for a in "$@"; do _run_sandbox_arg_file "$a" >/dev/null; done
   bin="$(agent_get "$rt" bin)"
@@ -1832,7 +1835,12 @@ _run_sandbox_up() ( # provider name ws inbox-me cwd runtime env-role models toke
     [ "${#hook_args[@]}" -gt 0 ] \
       || printf '  cel run --sandbox: runtime %s has no in-sandbox inbox wake; it reads its mail when it takes a turn\n' "$rt" >&2
     # The launch script: the model token (model.env), then the runtime and
-    # its arguments.
+    # its arguments. `launch.sh --continue` (a runtime started again in a
+    # sandbox it ran in) passes the runtime's --continue, which takes up the
+    # newest conversation in /cel/work - the agent's own, the only one there -
+    # and leaves out a lane's first-turn kickoff (_run_lane_kickoff).
+    local kick=""
+    for a in "$@"; do case "$a" in "You have just started as "*) kick="$a" ;; esac; done
     {
       printf '#!/bin/bash\n# cel run --sandbox: the model token, then the runtime.\n'
       printf 'set -a; . "$CEL_ROOT/state/model.env"; set +a\n'
@@ -1842,7 +1850,8 @@ _run_sandbox_up() ( # provider name ws inbox-me cwd runtime env-role models toke
       printf 'export CEL_IN_SANDBOX=1\n'
       # The runtime's pid, for its hooks: this script becomes it (exec).
       printf 'export CEL_AGENT_PID=$$\n'
-      printf 'cd "$CEL_ROOT/work"\nexec %q' "$bin"
+      printf 'c=() first=(%q)\n[ "${1:-}" != --continue ] || { c=(--continue); first=(); }\n' "$kick"
+      printf 'cd "$CEL_ROOT/work"\nexec %q "${c[@]}"' "$bin"
       for a in "${hook_args[@]}"; do
         case "$a" in state/*) printf ' "$CEL_ROOT"/%q' "$a" ;; *) printf ' %q' "$a" ;; esac
       done
@@ -1864,6 +1873,8 @@ _run_sandbox_up() ( # provider name ws inbox-me cwd runtime env-role models toke
           printf '  cel run --sandbox: copied %s into sandbox %s\n' "$f" "$id" >&2
           if [ "$f" = "$a" ]; then printf ' "$CEL_ROOT"/state/args/%q' "$n"
           else printf ' %q"$CEL_ROOT"/state/args/%q' "${a%%=*}=" "$n"; fi
+        elif [ -n "$kick" ] && [ "$a" = "$kick" ]; then
+          printf ' "${first[@]}"'
         else
           printf ' %q' "$a"
         fi
@@ -1873,7 +1884,7 @@ _run_sandbox_up() ( # provider name ws inbox-me cwd runtime env-role models toke
     } >"$tmp/launch.sh"
     "$cel" sandbox put "$id" "$tmp/launch.sh" /cel/state/launch.sh --mode 0755 >/dev/null \
       || "$fail" "cel run --sandbox: the launch script could not be put in"
-    _run_sandbox_start "$id"
+    _run_sandbox_start "$id" ${cont:+--continue}
   }
   id="$("$cel" sandbox list --owner "$name" | jq -r --arg p "$provider" --arg w "$ws" --arg a "$me" \
     '[.[] | select(.provider == $p and .purpose == "agent" and .workspace == $w and .agent == $a
@@ -1912,20 +1923,26 @@ _run_sandbox_up() ( # provider name ws inbox-me cwd runtime env-role models toke
       printf '  cel run --sandbox: stopped the runtime in sandbox %s, to start it again\n' "$id" >&2
     fi
     # The agent is still in its tmux session unless the sandbox restarted;
-    # if it is gone, it starts again from the launch this cel writes.
+    # if it is gone, it starts again from the launch this cel writes, taking
+    # up its conversation - unless --restart asked for a fresh start.
+    [ "${sandbox_restart:-0}" = 1 ] || cont=1
     "$cel" sandbox exec "$id" --workdir /cel -- tmux has-session -t agent >/dev/null 2>&1 \
       || _launch _run_sandbox_fail "$@"
     printf '%s' "$id"
     exit 0
   fi
   branch="$(git -C "$cwd" symbolic-ref -q --short HEAD 2>/dev/null || true)"
+  # The host checkout the agent's branches are saved into before its sandbox
+  # stops or goes (docs/sandboxes.md "Idle, expiry and resume").
+  host_repo="$(git -C "$cwd" rev-parse --show-toplevel 2>/dev/null || true)"
   out="$("$cel" sandbox create --provider "$provider" --owner "$name" --workspace "$ws" --agent "$me" --purpose agent \
     --ttl "$ttl" --models "$models" --max-requests "$requests" --max-tokens "$tokens" --per-day \
-    ${branch:+--branch "$branch"})" \
+    ${branch:+--branch "$branch"} ${host_repo:+--host-repo "$host_repo"})" \
     || _run_sandbox_fail "cel run --sandbox: no sandbox was made on $provider"
   id="$(jq -r .id <<<"$out")"
-  # Anything that fails from here leaves a sandbox no agent runs in: it goes.
-  _gone() { "$cel" sandbox destroy "$id" >/dev/null 2>&1; _run_sandbox_fail "$@ (sandbox $id destroyed)"; }
+  # Anything that fails from here leaves a sandbox no agent runs in: it goes,
+  # with nothing of its own to save.
+  _gone() { "$cel" sandbox destroy "$id" --discard >/dev/null 2>&1; _run_sandbox_fail "$@ (sandbox $id destroyed)"; }
   # The checkout, as a git bundle of its branch.
   if git -C "$cwd" rev-parse --is-inside-work-tree >/dev/null 2>&1; then
     sha="$(git -C "$cwd" rev-parse HEAD)" || _gone "cel run --sandbox: $cwd has no commit to bundle"

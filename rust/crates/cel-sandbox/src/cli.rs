@@ -14,18 +14,22 @@ const USAGE: &str = "usage: cel sandbox <op> ...
   create   --provider P --owner O [--workspace W] [--purpose job|agent] [--ttl MIN] [--idle MIN]
            [--max-usd N] [--image I] [--models a,b --max-requests N --max-tokens N [--token-ttl MIN] [--per-day]]
            [--agent NAME]   (an agent sandbox whose mail the lifecycle unit relays; needs --workspace)
+           [--host-repo PATH]   (the host checkout its branches are saved into before it stops or goes)
   resolve  <id>                 status <id>            list [--owner O] [--all]
   exec     <id> [--timeout S] [--workdir /cel] -- <argv...>
-  attach   <id> [--workdir /cel] [-- <argv...>]   (a terminal; default: the agent's tmux session)
+  attach   <id> [--workdir /cel] [-- <argv...>]   (a terminal; default: the agent's tmux session;
+           a stopped agent sandbox is resumed and its runtime started again first)
   terminfo <id>                 (this terminal's $TERM compiled into the sandbox's /cel/state/terminfo)
   put      <id> <local-file> <sandbox-path> [--mode 0644]
   get      <id> <sandbox-path> <local-file>
-  stop|resume|destroy|cost <id>
+  stop|resume|cost <id>         destroy <id> [--discard]
   caps     <id> [--max-tokens N] [--max-requests N] [--per-day] [--token-ttl MIN] [--ttl MIN]
            [--max-usd N] [--only-raise]
            (a live sandbox's caps, under its receipt's lock: the token is not changed; --token-ttl
            and --ttl make the token and the sandbox last MIN minutes from now; --per-day counts
            tokens and requests per day; --only-raise keeps any cap that is already higher)
+  save     <id> [--repo PATH]   (an agent sandbox's branches fetched into the host checkout as
+           refs/cel-sandbox/<id>/heads/<branch> etc.; a stopped one is resumed for it and stopped again)
   stop     --all                (every running paid sandbox: the one-step stop the spend notices name)
   dispatch --provider P --repo PATH --to REQUESTER --cmd 'COMMAND' [--ref REF] [--result PATH]...
            [--owner O] [--workspace W] [--timeout S] [--ttl MIN] [--max-usd N] [--image I]
@@ -44,7 +48,14 @@ struct Args {
 }
 
 /// Flags that take no value.
-const SWITCHES: &[&str] = &["--once", "--all", "--pr", "--only-raise", "--per-day"];
+const SWITCHES: &[&str] = &[
+    "--once",
+    "--all",
+    "--pr",
+    "--only-raise",
+    "--per-day",
+    "--discard",
+];
 
 fn parse(args: &[String]) -> Result<Args> {
     let mut a = Args {
@@ -154,6 +165,7 @@ pub fn main(args: &[String]) -> i32 {
             "stop" => stop_resume(&a, true).await,
             "resume" => stop_resume(&a, false).await,
             "destroy" => destroy(&a).await,
+            "save" => save(&a).await,
             "cost" => cost(&a).await,
             "caps" => caps(&a),
             "dispatch" => dispatch(&a).await,
@@ -239,6 +251,7 @@ struct NewBox {
     token: Option<String>,
     agent: Option<String>,
     branch: Option<String>,
+    host_repo: Option<String>,
 }
 
 fn new_box(a: &Args, purpose: &str, owner: &str) -> Result<NewBox> {
@@ -301,6 +314,15 @@ fn new_box(a: &Args, purpose: &str, owner: &str) -> Result<NewBox> {
         token,
         agent,
         branch: a.one("branch").map(String::from),
+        host_repo: match a.one("host-repo") {
+            None => None,
+            Some(p) => Some(
+                std::fs::canonicalize(p)
+                    .map_err(|e| Error(format!("--host-repo {p}: {e}")))?
+                    .display()
+                    .to_string(),
+            ),
+        },
     })
 }
 
@@ -391,6 +413,10 @@ async fn make(nb: NewBox) -> Result<(Receipt, Any, Option<String>)> {
         pending_since: None,
         wake: None,
         relayed_at: 0,
+        life: receipt::Life {
+            host_repo: nb.host_repo.clone(),
+            ..receipt::Life::default()
+        },
     };
     receipt::create(&r)?;
     let env = match &nb.agent {
@@ -403,7 +429,17 @@ async fn make(nb: NewBox) -> Result<(Receipt, Any, Option<String>)> {
         workspace: nb.workspace,
         image,
         env,
-        ttl_secs: 60 * nb.ttl_min,
+        // The provider's own end of life is a backstop for a host that is
+        // gone. An agent sandbox's end is this host's alone: the reaper
+        // extends it while in use (up to its maximum lifetime) and keeps it
+        // while its work is not saved, and a provider's fixed end could not
+        // follow either - so it gets none (0), and the provider never
+        // destroys it. Its idle backstop still stops it.
+        ttl_secs: if nb.agent.is_some() {
+            0
+        } else {
+            60 * nb.ttl_min
+        },
         idle_secs: 60 * nb.idle_min,
     };
     let made = async {
@@ -432,6 +468,7 @@ async fn make(nb: NewBox) -> Result<(Receipt, Any, Option<String>)> {
             let _ = receipt::update(&id, |x| {
                 x.state = State::DestroyRequested;
                 x.note = Some(format!("create failed: {}", e.0));
+                x.life.discard_work = true;
                 Ok(())
             });
             let _ = reaper::destroy_now(&id).await;
@@ -457,6 +494,7 @@ async fn create(a: &Args) -> Out {
         "per-day",
         "agent",
         "branch",
+        "host-repo",
     ])?;
     let nb = new_box(a, a.one("purpose").unwrap_or("agent"), a.need("owner")?)?;
     let (r, p, token) = make(nb).await?;
@@ -472,6 +510,7 @@ async fn create(a: &Args) -> Out {
                 let _ = receipt::update(&r.id, |x| {
                     x.state = State::DestroyRequested;
                     x.note = Some(format!("cel-agent could not be put in: {e}"));
+                    x.life.discard_work = true;
                     Ok(())
                 });
                 let _ = reaper::destroy_now(&r.id).await;
@@ -496,11 +535,22 @@ async fn create(a: &Args) -> Out {
 }
 
 /// A terminal in the sandbox, on this one; by default the agent's tmux
-/// session. Prints nothing of its own; the exit status is the program's.
+/// session. A stopped agent sandbox is resumed first, and its runtime
+/// started again if its tmux session is gone. It holds the sandbox while it
+/// runs (no idle stop). Prints nothing of its own; the exit status is the
+/// program's.
 async fn attach(a: &Args) -> Out {
     a.only(&["workdir"])?;
-    let (r, p, pid) = open(a.id()?)?;
+    let id = a.id()?;
+    let r = receipt::load(id)?;
+    if r.state == State::Stopped && crate::agentlife::is_agent(&r) {
+        crate::agentlife::wake(id, "attach").await?;
+    }
+    let (r, p, pid) = open(id)?;
     admit(&r)?;
+    let _held = crate::agentlife::is_agent(&r)
+        .then(|| crate::agentlife::hold(&r.id, "attach"))
+        .transpose()?;
     if !p.capabilities().attach {
         bail!("{} sandboxes have no terminal to attach to", r.provider);
     }
@@ -567,6 +617,16 @@ async fn status(a: &Args) -> Out {
     v["provider_state"] = live;
     v["spent_usd"] = json!(spent);
     v["model_link"] = json!(crate::link::status(&r.id));
+    // The last resume: the provider's part, and to the agent ready.
+    if let Some(res) = &r.life.resume {
+        let secs = |ms: u64| (ms.saturating_sub(res.started_ms) as f64) / 1000.0;
+        if res.resumed_ms > 0 {
+            v["resume_secs"] = json!(secs(res.resumed_ms));
+        }
+        if res.ready_ms > 0 {
+            v["ready_secs"] = json!(secs(res.ready_ms));
+        }
+    }
     ok(v)
 }
 
@@ -592,6 +652,9 @@ async fn exec(a: &Args) -> Out {
     }
     let (r, p, pid) = open(a.id()?)?;
     admit(&r)?;
+    let _held = crate::agentlife::is_agent(&r)
+        .then(|| crate::agentlife::hold(&r.id, "exec"))
+        .transpose()?;
     let out = p
         .exec(
             &pid,
@@ -635,18 +698,27 @@ async fn stop_resume(a: &Args, stop: bool) -> Out {
     }
     a.only(&[])?;
     let (r, p, pid) = open(a.id()?)?;
-    let st = if stop {
+    let r = if stop {
         if r.state != State::Running {
             bail!("sandbox {} is {}", r.id, r.state.as_str());
         }
-        // The run so far is booked first: the meter sees no more of it.
-        if p.capabilities().billed {
-            if let Err(e) = reaper::record_cost(&p, &r, &pid).await {
-                eprintln!("cel sandbox stop: its cost so far was not booked: {e}");
+        if crate::agentlife::is_agent(&r) {
+            // Its branches saved first; a failed save never blocks a stop.
+            crate::agentlife::stop(&p, &r, &pid, "stopped by cel sandbox stop").await?
+        } else {
+            // The run so far is booked first: the meter sees no more of it.
+            if p.capabilities().billed {
+                if let Err(e) = reaper::record_cost(&p, &r, &pid).await {
+                    eprintln!("cel sandbox stop: its cost so far was not booked: {e}");
+                }
             }
+            p.stop(&pid).await?;
+            receipt::update(&r.id, |x| {
+                x.state = State::Stopped;
+                x.last_active_at = util::now();
+                Ok(())
+            })?
         }
-        p.stop(&pid).await?;
-        State::Stopped
     } else {
         if r.state != State::Stopped {
             bail!("sandbox {} is {}", r.id, r.state.as_str());
@@ -655,14 +727,8 @@ async fn stop_resume(a: &Args, stop: bool) -> Out {
             bail!("sandbox {} is at its cap and stays stopped", r.id);
         }
         crate::spend::admit(&p, "resume")?;
-        p.resume(&pid).await?;
-        State::Running
+        crate::agentlife::resume(&p, &r, &pid, "resume").await?
     };
-    let r = receipt::update(&r.id, |x| {
-        x.state = st;
-        x.last_active_at = util::now();
-        Ok(())
-    })?;
     ok(to_json(&r))
 }
 
@@ -706,12 +772,26 @@ async fn stop_all(a: &Args) -> Out {
     Ok((json!({ "stopped": stopped, "errors": failed }), code))
 }
 
-/// Asks the reaper; it is the only code that destroys a sandbox.
+/// Asks the reaper; it is the only code that destroys a sandbox. An agent
+/// sandbox goes only once its branches are saved to the host, unless
+/// `--discard`; one that cannot be saved is kept, stopped.
 async fn destroy(a: &Args) -> Out {
-    a.only(&[])?;
+    a.only(&["discard"])?;
     let id = a.id()?;
+    if a.has("discard") {
+        receipt::update(id, |x| {
+            x.life.discard_work = true;
+            Ok(())
+        })?;
+    }
     let rep = reaper::destroy_now(id).await?;
     let r = receipt::load(id)?;
+    if r.state != State::Destroyed && rep.kept.iter().any(|k| k == id) {
+        eprintln!(
+            "cel sandbox destroy: {id} was not destroyed: {} - save it (cel sandbox save {id} [--repo PATH]), or destroy it with its work: cel sandbox destroy {id} --discard",
+            r.note.as_deref().unwrap_or("its work is not all saved")
+        );
+    }
     let code = if r.state == State::Destroyed { 0 } else { 1 };
     Ok((
         json!({ "receipt": to_json(&r), "reaper": to_json(&rep) }),
@@ -900,6 +980,42 @@ fn caps(a: &Args) -> Out {
         "changed": changed,
         "usage": to_json(&r.usage),
     }))
+}
+
+/// `save <id> [--repo PATH]`: an agent sandbox's branches with commits not
+/// on their remote fetched into the host checkout (agentlife::save); a
+/// stopped one is resumed for it, without its runtime, and stopped again.
+/// Exit 1 when not all of its work was saved.
+async fn save(a: &Args) -> Out {
+    a.only(&["repo"])?;
+    let id = a.id()?;
+    if let Some(repo) = a.one("repo") {
+        let repo = std::fs::canonicalize(repo)
+            .map_err(|e| Error(format!("--repo {repo}: {e}")))?
+            .display()
+            .to_string();
+        receipt::update(id, |x| {
+            x.life.host_repo = Some(repo);
+            Ok(())
+        })?;
+    }
+    let (r, p, pid) = open(id)?;
+    if !crate::agentlife::is_agent(&r) {
+        bail!("sandbox {id} is not an agent sandbox");
+    }
+    let s = match r.state {
+        State::Running => crate::agentlife::save(&p, &r, &pid).await,
+        State::Stopped => {
+            crate::spend::admit(&p, "resume")?;
+            p.resume(&pid).await?;
+            let s = crate::agentlife::save(&p, &r, &pid).await;
+            p.stop(&pid).await?;
+            s
+        }
+        st => bail!("sandbox {id} is {}", st.as_str()),
+    };
+    let code = if s.complete { 0 } else { 1 };
+    Ok((json!({ "id": id, "saved": to_json(&s) }), code))
 }
 
 async fn cost(a: &Args) -> Out {

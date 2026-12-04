@@ -244,6 +244,123 @@ pub struct Receipt {
     /// at most once a minute: what says the relay, and so `wake`, is current.
     #[serde(default, skip_serializing_if = "is_zero")]
     pub relayed_at: u64,
+    /// An agent sandbox's lifecycle (agentlife.rs): who is using it from
+    /// this host, its last save, its last resume.
+    #[serde(default, skip_serializing_if = "Life::is_empty")]
+    pub life: Life,
+}
+
+/// What the lifecycle of an agent sandbox keeps (agentlife.rs).
+#[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq)]
+pub struct Life {
+    /// Host processes using the sandbox now (`attach`, `exec`), each
+    /// removed when it ends; one whose process is gone counts for nothing.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub holds: Vec<Hold>,
+    /// The host checkout the sandbox's work came from (`create
+    /// --host-repo`): where its branches are saved.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub host_repo: Option<String>,
+    /// The last save of its branches; cleared when it runs again.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub saved: Option<Saved>,
+    /// When root was told the sandbox is kept, stopped, for work not saved
+    /// (unix seconds); 0 never.
+    #[serde(default, skip_serializing_if = "is_zero")]
+    pub kept_at: u64,
+    /// Its last resume and how long the agent took to be ready.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub resume: Option<Resume>,
+    /// Destroyed without saving its work (`destroy --discard`, or a create
+    /// or launch that failed before any work).
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub discard_work: bool,
+    /// How many times its life (and its token's) was extended while in use.
+    #[serde(default, skip_serializing_if = "is_zero_u32")]
+    pub extended: u32,
+    /// When it was stopped at its maximum lifetime and root told (unix
+    /// seconds): kept, never destroyed for its age, never resumed; 0 never.
+    #[serde(default, skip_serializing_if = "is_zero")]
+    pub retired_at: u64,
+    /// When a destroy asked for was refused for its unsaved work (unix
+    /// seconds): kept stopped, not resumed by mail or an attach, until an
+    /// explicit `resume` or `destroy --discard`; 0 never.
+    #[serde(default, skip_serializing_if = "is_zero")]
+    pub destroy_pending_at: u64,
+    /// The newest mail waiting when mail last woke it (its id): only newer
+    /// mail wakes it again.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub woke_for: Option<String>,
+    /// Mail wakes that failed in a row, the last one's time (unix seconds),
+    /// and whether root was told; all cleared by a wake that works.
+    #[serde(default, skip_serializing_if = "is_zero_u32")]
+    pub wake_failures: u32,
+    #[serde(default, skip_serializing_if = "is_zero")]
+    pub wake_failed_at: u64,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub wake_told: bool,
+    /// The one resume under way (by pid and process start time): another
+    /// waits for it and joins it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub resuming: Option<Hold>,
+}
+
+impl Life {
+    pub fn is_empty(&self) -> bool {
+        *self == Life::default()
+    }
+}
+
+fn is_zero_u32(n: &u32) -> bool {
+    *n == 0
+}
+
+/// A host process using a sandbox: `kind` is `attach` or `exec`; `start` is
+/// the process's start time (/proc/<pid>/stat), so a reused pid is not it.
+#[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq)]
+pub struct Hold {
+    pub kind: String,
+    pub pid: u32,
+    pub start: u64,
+    pub since: u64,
+}
+
+/// One save of an agent sandbox's branches (agentlife::save).
+#[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq)]
+pub struct Saved {
+    pub at: u64,
+    /// Every commit not on its remote is under refs/cel-sandbox in the host
+    /// checkout: nothing would be lost if the sandbox went.
+    pub complete: bool,
+    /// The refs it fetched (or found already there).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub refs: Vec<String>,
+    /// Branches with commits not saved: `<checkout> <branch> (<n> commits)`.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub unsaved: Vec<String>,
+    /// Where its bundles were kept, when no host checkout took them.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub stored: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub error: Option<String>,
+}
+
+/// A resume, in milliseconds since the epoch: asked, the provider done,
+/// the agent ready (its model link up, if it has one, and a heartbeat from
+/// the runtime started after the resume). 0 is not yet.
+#[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq)]
+pub struct Resume {
+    /// `mail`, `attach` or `resume` (the command).
+    pub by: String,
+    pub started_ms: u64,
+    #[serde(default)]
+    pub resumed_ms: u64,
+    #[serde(default)]
+    pub ready_ms: u64,
+    /// The wake report's sandbox time before the resume: a later one is the
+    /// new runtime's.
+    #[serde(default)]
+    pub wake_ts_before: u64,
 }
 
 fn is_zero(n: &u64) -> bool {
@@ -454,6 +571,7 @@ pub(crate) mod tests {
             pending_since: None,
             wake: None,
             relayed_at: 0,
+            life: Life::default(),
         }
     }
 

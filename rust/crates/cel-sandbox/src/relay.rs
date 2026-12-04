@@ -22,6 +22,13 @@
 //!    from a missing one without calling the provider. A wake.json that
 //!    could not be read keeps the last report (it goes stale only if the
 //!    reads keep failing); only one that is not there clears it.
+//! 5. After a resume, the pass that first sees the agent ready (a heartbeat
+//!    from its new runtime, its model link up) records when
+//!    (`life.resume.ready_ms`); until then passes come every quarter second.
+//!
+//! Mail to a stopped agent sandbox's agent is looked for here too
+//! ([`mail_waiting`]): the lifecycle unit resumes the sandbox for it
+//! (agentlife::wake_on_mail).
 //!
 //! Before its first pass (and after any failure) a task checks the
 //! sandbox's `cel-agent` with `cel version --json`: a mailbox protocol this
@@ -324,6 +331,61 @@ fn alert_once(r: &Receipt, pid: &str, kind: &str, msg: &str) {
     let _ = crate::alert::raise(kind, &r.provider, pid, Some(&r.id), msg);
 }
 
+/// The host's mail the next pass would carry down: to the agent (and to
+/// `all` when `everyone`), not a resolution, not the sandbox's own, past
+/// the window behind the cursor and not carried yet; `(id, line)`.
+fn down_candidates(
+    entries: Vec<Value>,
+    r: &Receipt,
+    cur: &Cursors,
+    agent: &str,
+    everyone: bool,
+) -> Vec<(String, String)> {
+    let mine = format!("{}/", r.id);
+    let cur_num = id_num(&cur.down);
+    let floor = cur_num.map(|c| down_floor(c, r.created_at));
+    let fresh = |id: &str| match (id_num(id), floor) {
+        (Some(n), Some(f)) => n > f,
+        _ => after(&Value::str(id), &cur.down),
+    };
+    entries
+        .into_iter()
+        .filter(|v| matches!(v.get_str("to"), Some(t) if t == agent || (everyone && t == "all")))
+        .filter(|v| v.get_str("kind") != Some("resolution"))
+        .filter(|v| !v.get_str("via").is_some_and(|w| w.starts_with(&mine)))
+        .map(|v| (text(&v, "id"), v.compact()))
+        .filter(|(id, _)| !id.is_empty() && fresh(id) && !cur.down_seen.contains(id))
+        .collect()
+}
+
+/// The newest mail to this agent, by name, waiting on the host for its
+/// relay to carry down (its id), or None (agentlife::wake_on_mail; mail to
+/// `all` waits for the next resume).
+pub async fn mail_waiting(r: &Receipt) -> Result<Option<String>> {
+    let agent = r
+        .agent
+        .clone()
+        .ok_or_else(|| Error(format!("sandbox {} has no agent", r.id)))?;
+    let cur = load_cursors(r)?;
+    let host = mailbox::mailbox_path(&mailbox::inbox_dir(), &r.workspace);
+    let scan = tokio::task::spawn_blocking(move || mailbox::load(&host, false))
+        .await
+        .map_err(|e| Error(e.to_string()))??;
+    let entries = scan
+        .map(|s| s.entries.into_iter().map(|e| e.value).collect())
+        .unwrap_or_default();
+    Ok(down_candidates(entries, r, &cur, &agent, false)
+        .pop()
+        .map(|(id, _)| id))
+}
+
+/// When the host's mailbox for `ws` last changed; None when it has none.
+pub fn mailbox_mtime(ws: &str) -> Option<std::time::SystemTime> {
+    std::fs::metadata(mailbox::mailbox_path(&mailbox::inbox_dir(), ws))
+        .and_then(|m| m.modified())
+        .ok()
+}
+
 /// One pass of the relay for one sandbox (see the module comment).
 pub async fn pass(p: &Any, r: &Receipt, pid: &str) -> Result<Moved> {
     let agent = r
@@ -344,22 +406,10 @@ pub async fn pass(p: &Any, r: &Receipt, pid: &str) -> Result<Moved> {
         .map_err(|e| Error(e.to_string()))??;
     let mine = format!("{}/", r.id);
     let cur_num = id_num(&cur.down);
-    let floor = cur_num.map(|c| down_floor(c, r.created_at));
-    let fresh = |id: &str| match (id_num(id), floor) {
-        (Some(n), Some(f)) => n > f,
-        _ => after(&Value::str(id), &cur.down),
-    };
-    let candidates: Vec<(String, String)> = scan
-        .map(|s| s.entries)
-        .unwrap_or_default()
-        .into_iter()
-        .map(|e| e.value)
-        .filter(|v| matches!(v.get_str("to"), Some(t) if t == agent || t == "all"))
-        .filter(|v| v.get_str("kind") != Some("resolution"))
-        .filter(|v| !v.get_str("via").is_some_and(|w| w.starts_with(&mine)))
-        .map(|v| (text(&v, "id"), v.compact()))
-        .filter(|(id, _)| !id.is_empty() && fresh(id) && !cur.down_seen.contains(id))
-        .collect();
+    let entries = scan
+        .map(|s| s.entries.into_iter().map(|e| e.value).collect())
+        .unwrap_or_default();
+    let candidates = down_candidates(entries, r, &cur, &agent, true);
     let whole = candidates.len() <= BATCH_MAX;
     let batch = &candidates[..candidates.len().min(BATCH_MAX)];
     if let Some((last, _)) = batch.last() {
@@ -559,6 +609,19 @@ pub async fn pass(p: &Any, r: &Receipt, pid: &str) -> Result<Moved> {
             Ok(())
         })?;
     }
+    // 5. After a resume, the moment the agent is ready (agentlife::ready).
+    if resume_pending(r) {
+        let cur = receipt::load(&r.id)?;
+        if crate::agentlife::ready(&cur) {
+            let at = crate::agentlife::now_ms();
+            receipt::update(&r.id, |x| {
+                if let Some(res) = x.life.resume.as_mut().filter(|res| res.ready_ms == 0) {
+                    res.ready_ms = at;
+                }
+                Ok(())
+            })?;
+        }
+    }
     if moved.down + moved.up > 0 {
         receipt::update(&r.id, |x| {
             x.last_active_at = util::now();
@@ -695,8 +758,22 @@ pub async fn run(id: String) {
                 wait = (wait * 2).min(BACKOFF_MAX);
             }
         }
-        tokio::time::sleep(wait).await;
+        // Waiting for a resumed agent to be ready: passes come quicker, so
+        // its time to ready is measured to a quarter second.
+        let nap = if resume_pending(&r) && wait == every {
+            wait.min(Duration::from_millis(250))
+        } else {
+            wait
+        };
+        tokio::time::sleep(nap).await;
     }
+}
+
+/// A resume whose agent is not ready yet, asked for in the last two minutes.
+fn resume_pending(r: &Receipt) -> bool {
+    r.life.resume.as_ref().is_some_and(|x| {
+        x.ready_ms == 0 && crate::agentlife::now_ms().saturating_sub(x.started_ms) < 120_000
+    })
 }
 
 #[cfg(test)]

@@ -14,7 +14,10 @@
 //! * [`cli`]: `cel sandbox <op>`; [`lifecycle`]: `cel sandbox-lifecycle`.
 //! * [`spend`]: the month's spend notices and the paid-sandbox ceiling;
 //!   [`boxconfig`]: the box config file, read-only.
+//! * [`agentlife`]: an agent sandbox's idle stop, extension, saves, keeping
+//!   and resume.
 
+pub mod agentlife;
 pub mod alert;
 pub mod boxconfig;
 pub mod bundle;
