@@ -354,6 +354,20 @@ _wd_root_owned() { # <path>
   ids="$(_wd_root_ids)"
   [ "${st%% *}" = "${ids%%:*}" ] && (( (8#${st##* } & 8#022) == 0 ))
 }
+# Root's, or one of rustup's proxies (cargo -> rustup): a link of root's whose
+# target is one hop away, inside <dir>, and a file of root's itself.
+_wd_root_owned_in() { # <path> <dir>
+  [ -L "$1" ] || { _wd_root_owned "$1"; return; }
+  local u ids t d
+  u="$(stat -c '%u' -- "$1" 2>/dev/null)" || return 1
+  ids="$(_wd_root_ids)"
+  [ "$u" = "${ids%%:*}" ] || return 1
+  t="$(readlink -- "$1")" || return 1
+  [[ "$t" == /* ]] || t="$(dirname -- "$1")/$t"
+  [ -f "$t" ] && [ ! -L "$t" ] || return 1
+  t="$(readlink -e -- "$t")" && d="$(readlink -e -- "$2")" || return 1
+  [[ "$t" == "$d"/* ]] && _wd_root_owned "$t"
+}
 # A folder of root's: created 0755, or accepted only if it already is root's.
 _wd_root_dir() { # <dir>
   if [ -e "$1" ] || [ -L "$1" ]; then
@@ -404,7 +418,10 @@ _wd_rustup_init() { # <root's clone>
     rm -rf "$tmp"; die "cel watchdog install: could not download rustup-init with the pinned sha256 ($url)"
   fi
   chmod 0755 "$tmp/rustup-init"
-  _wd_rust_env "$tmp/rustup-init" -y --quiet --profile minimal --default-toolchain none --no-modify-path >/dev/null \
+  # Its sudo check compares HOME with root's passwd home and, under -y, only
+  # prints errors. HOME=/var/lib/cel is deliberate (root's, like every root
+  # command here) and RUSTUP_HOME/CARGO_HOME keep rustup out of any HOME.
+  _wd_rust_env RUSTUP_INIT_SKIP_SUDO_CHECK=yes "$tmp/rustup-init" -y --quiet --profile minimal --default-toolchain none --no-modify-path >/dev/null \
     || { rm -rf "$tmp"; die "cel watchdog install: rustup-init failed"; }
   rm -rf "$tmp"
 }
@@ -418,7 +435,7 @@ _wd_toolchain() { # <root's clone>
   _wd_root_dir "$tc"
   [ -x "$tc/cargo/bin/rustup" ] || _wd_rustup_init "$1"
   for p in "$tc/cargo" "$tc/cargo/bin" "$tc/cargo/bin/rustup" "$tc/cargo/bin/cargo"; do
-    _wd_root_owned "$p" || die "cel watchdog install: $p is not root's - remove $tc and rerun"
+    _wd_root_owned_in "$p" "$tc" || die "cel watchdog install: $p is not root's - remove $tc and rerun"
   done
   _wd_rust_env rustup toolchain install "$ch" --profile minimal -c clippy -c rustfmt -t "$_BOXGUARD_WD_TARGET" >/dev/null \
     || die "cel watchdog install: rustup could not install $ch with $_BOXGUARD_WD_TARGET"
