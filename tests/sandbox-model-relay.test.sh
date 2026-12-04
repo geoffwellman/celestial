@@ -97,7 +97,11 @@ class H(http.server.BaseHTTPRequestHandler):
         self.send_response(200); self.send_header("content-type", "application/json")
         self.send_header("content-length", str(len(b))); self.end_headers(); self.wfile.write(b)
     def log_message(self, *a): pass
-s = http.server.ThreadingHTTPServer(("127.0.0.1", 0), H)
+# A listen backlog like a real server's (socketserver's default is 5), so a
+# burst of connections is taken at once rather than over SYN retries.
+class S(http.server.ThreadingHTTPServer):
+    request_queue_size = 512
+s = S(("127.0.0.1", 0), H)
 open(port_file, "w").write(str(s.server_address[1]))
 s.serve_forever()
 PY
@@ -246,5 +250,46 @@ test_model_link_a_flooding_sandbox_costs_the_host_bounded_work() {
   rss="$(awk '/^VmRSS/ {print $2}' "/proc/$life/status")"
   [ "$fds" -lt 100 ] || { echo "the lifecycle unit holds $fds descriptors"; _mr_down; return 1; }
   [ "$rss" -lt 204800 ] || { echo "the lifecycle unit uses ${rss} KiB"; _mr_down; return 1; }
+  _mr_down
+}
+
+test_model_link_a_stalled_host_drains_a_backlog_and_keeps_the_link() {
+  _mr || { echo "setup failed"; _mr_down; return 1; }
+  local out id tok life holder got
+  life="${_MR_PIDS##* }"
+  out="$(_cel sandbox create --provider daytona --owner alice --purpose job --models m1 --max-requests 9 --max-tokens 9000 2>"$T/err")" \
+    || { echo "create failed: $(cat "$T/err")"; _mr_down; return 1; }
+  id="$(jq -r .id <<<"$out")"; tok="$(jq -r .token <<<"$out")"
+  _wait 20 _link_state "$id" up || { echo "the link never came up:"; tail -5 "$T/life.log"; _mr_down; return 1; }
+  _wait 10 _listening "$RPORT" || { echo "cel relay is not listening"; _mr_down; return 1; }
+  # The host stops (starved of CPU, swapped out) while the sandbox's agents
+  # go on connecting, 100 a second, well under the limit: 230 streams wait
+  # for it in the link.
+  kill -STOP "$life"
+  python3 - "$RPORT" "$T/held" <<'PY' &
+import socket, sys, time
+port, done = int(sys.argv[1]), sys.argv[2]
+held = []
+for _ in range(230):
+    held.append(socket.create_connection(("127.0.0.1", port)))
+    time.sleep(0.01)
+open(done, "w").close()
+time.sleep(3600)
+PY
+  holder="$!"
+  if ! _wait 20 test -e "$T/held"; then
+    kill -CONT "$life"; kill "$holder"; echo "the connections were not made"; _mr_down; return 1
+  fi
+  # Running again, it takes the 230 at once: a backlog, not a flood.
+  kill -CONT "$life"
+  if ! _wait 20 bash -c '"$1" sandbox status "$2" | jq -e ".model_link.streams >= 231" >/dev/null' _ "$CEL_ROOT/bin/cel" "$id"; then
+    echo "the backlog was not taken: $(_cel sandbox status "$id" | jq -c .model_link)"; kill "$holder"; _mr_down; return 1
+  fi
+  if ! _cel sandbox status "$id" | jq -e '.model_link.state == "up" and .model_link.opened == 1 and (.model_link.error // "") == ""' >/dev/null; then
+    echo "the link was closed: $(_cel sandbox status "$id" | jq -c .model_link)"; kill "$holder"; _mr_down; return 1
+  fi
+  got="$(_ask "$tok")" || { echo "the requests failed after the backlog"; kill "$holder"; _mr_down; return 1; }
+  jq -e '.openai.status == 200 and .anthropic.status == 200' <<<"$got" >/dev/null || { echo "after the backlog: $got"; kill "$holder"; _mr_down; return 1; }
+  kill "$holder"
   _mr_down
 }

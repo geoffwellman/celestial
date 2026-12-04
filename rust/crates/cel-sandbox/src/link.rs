@@ -184,13 +184,13 @@ async fn one(id: &str, r: &Receipt, st: &mut Status) -> Result<String> {
     st.opened += 1;
     set(id, st, "up", None);
     let addr = proxy_addr();
-    // Streams a second past which the sandbox is flooding the host.
+    // Streams a second past which the sandbox is flooding the host (Opens).
     let limit: u32 = std::env::var("CEL_SANDBOX_LINK_OPENS_PER_SEC")
         .ok()
         .and_then(|v| v.parse().ok())
         .filter(|&n| n > 0)
         .unwrap_or(200);
-    let mut second = (Instant::now(), 0u32);
+    let mut opens = Opens::new(limit, Instant::now());
     let connects = std::sync::Arc::new(tokio::sync::Semaphore::new(CONNECTS));
     // The state file is written at most once a second, however many streams.
     let mut flush = tokio::time::interval(Duration::from_secs(1));
@@ -205,13 +205,9 @@ async fn one(id: &str, r: &Receipt, st: &mut Status) -> Result<String> {
             }
             inc = mux.accept() => {
                 let Some(inc) = inc else { break mux.closed().await };
-                if second.0.elapsed() >= Duration::from_secs(1) {
-                    second = (Instant::now(), 0);
-                }
-                second.1 += 1;
-                if second.1 > limit {
+                if !opens.take(Instant::now()) {
                     break format!(
-                        "the sandbox opened more than {limit} streams in a second (CEL_SANDBOX_LINK_OPENS_PER_SEC): link closed"
+                        "the sandbox kept opening more than {limit} streams in a second (CEL_SANDBOX_LINK_OPENS_PER_SEC): link closed"
                     );
                 }
                 st.streams += 1;
@@ -248,6 +244,48 @@ async fn one(id: &str, r: &Receipt, st: &mut Status) -> Result<String> {
     drop(keep);
     logger.abort();
     Ok(why)
+}
+
+/// The flood check on a link's streams: a bucket that fills at `per_sec`
+/// streams a second, up to `cap`, and gives one for each stream the host
+/// takes. A sandbox that keeps opening more than `per_sec` a second empties
+/// it and is cut off. A backlog the host drains at once, after it was itself
+/// stalled, does not: the bucket filled while the host waited, at least as
+/// fast as the sandbox opened, and holds at least as many streams as can
+/// wait to be taken (the mux's bound, STREAMS_MAX). Counted in billionths of
+/// a stream, so a steady pace at the limit itself is never cut off.
+struct Opens {
+    per_sec: u128,
+    cap: u128,
+    have: u128,
+    at: Instant,
+}
+
+/// One stream, in [`Opens`]' units.
+const ONE_STREAM: u128 = 1_000_000_000;
+
+impl Opens {
+    fn new(per_sec: u32, now: Instant) -> Opens {
+        let cap = u128::from(per_sec.max(cel_mux::STREAMS_MAX as u32)) * ONE_STREAM;
+        Opens {
+            per_sec: per_sec.into(),
+            cap,
+            have: cap,
+            at: now,
+        }
+    }
+
+    /// Takes one stream at `now`; false when the sandbox is flooding.
+    fn take(&mut self, now: Instant) -> bool {
+        let gained = now.saturating_duration_since(self.at).as_nanos() * self.per_sec;
+        self.have = self.have.saturating_add(gained).min(self.cap);
+        self.at = now;
+        if self.have < ONE_STREAM {
+            return false;
+        }
+        self.have -= ONE_STREAM;
+        true
+    }
 }
 
 fn set(id: &str, st: &mut Status, state: &str, error: Option<String>) {
@@ -338,5 +376,66 @@ mod tests {
         r.state = State::Running;
         r.token_sha256 = None;
         assert!(!linkable(&r));
+    }
+
+    /// Streams taken at `per_sec` a second for `secs` seconds from `from`:
+    /// whether all were let through, and when the time ran out.
+    fn steady(o: &mut Opens, from: Instant, per_sec: u32, secs: u32) -> (bool, Instant) {
+        let gap = Duration::from_secs(1) / per_sec;
+        let mut at = from;
+        for _ in 0..per_sec * secs {
+            if !o.take(at) {
+                return (false, at);
+            }
+            at += gap;
+        }
+        (true, at)
+    }
+
+    #[test]
+    fn a_backlog_drained_after_a_host_stall_keeps_the_link() {
+        // The sandbox opens 100 streams a second throughout. The host takes
+        // them as they come, then stalls for 2.5 s (starved, swapped out)
+        // while 250 queue in the mux, then takes all 250 at once.
+        let t0 = Instant::now();
+        let mut o = Opens::new(200, t0);
+        let (ok, at) = steady(&mut o, t0, 100, 10);
+        assert!(ok);
+        let back = at + Duration::from_millis(2500);
+        for i in 0..250u32 {
+            assert!(
+                o.take(back + Duration::from_micros(u64::from(i) * 100)),
+                "stream {i} of the drained backlog was taken for a flood"
+            );
+        }
+        let (ok, _) = steady(&mut o, back + Duration::from_millis(30), 100, 10);
+        assert!(ok, "the sandbox's steady pace was cut off after the drain");
+    }
+
+    #[test]
+    fn streams_at_the_limit_itself_are_never_cut_off() {
+        let t0 = Instant::now();
+        let mut o = Opens::new(200, t0);
+        assert!(steady(&mut o, t0, 200, 60).0);
+    }
+
+    #[test]
+    fn a_sandbox_opening_faster_than_the_limit_is_cut_off() {
+        // 400 a second, from a link's first moment: cut off within two
+        // seconds; and a sandbox just past the limit is cut off too, later.
+        let t0 = Instant::now();
+        let mut o = Opens::new(200, t0);
+        let (ok, at) = steady(&mut o, t0, 400, 60);
+        assert!(!ok, "a flood of 400 a second was let through");
+        assert!(
+            at - t0 < Duration::from_secs(2),
+            "cut off after {:?}",
+            at - t0
+        );
+        let mut o = Opens::new(200, t0);
+        assert!(
+            !steady(&mut o, t0, 250, 60).0,
+            "250 a second was let through"
+        );
     }
 }

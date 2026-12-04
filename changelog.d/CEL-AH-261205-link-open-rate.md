@@ -1,0 +1,2 @@
+### Fixed
+- A host that stalls (starved of CPU, swapped out) while a sandbox keeps opening model streams at a normal pace no longer closes that sandbox's model link when it catches up. The 200-streams-a-second flood check counted the streams the host took in each second, so a backlog it took all at once read as a flood. It is now a bucket: a burst of 256 (or the rate, if higher), then 200 a second. The allowance builds up while the host waits, and a sandbox that keeps opening faster than the rate is still cut off.
