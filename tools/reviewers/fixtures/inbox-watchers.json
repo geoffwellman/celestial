@@ -1,5 +1,5 @@
 {
-  "about": "Reviewer process trees for validatedProcessEvidence (retire.test.mjs). A process is [pid, ppid, pgrp, argv, exe?]; exe defaults to /usr/bin/<argv0 basename>. $ROOT is the launch root, $BIN the runtime bin base as argv names it (through a symlinked data dir), $REALBIN its real path, $COMMIT an installed commit, $WHO the reviewer, $JQ285/$JQPRE285 the listed jq programs. A case expects either the stable pids and watcher process groups, or a refusal.",
+  "about": "Reviewer process trees for validatedProcessEvidence (retire.test.mjs). A process is [pid, ppid, pgrp, argv, exe?, unlinked?]; exe defaults to /usr/bin/<argv0 basename>, and unlinked (default false) is the kernel's word that the exe has no name left (link count 0). $ROOT is the launch root (a git repository), $BIN the runtime bin base as argv names it (through a symlinked data dir), $REALBIN its real path, $COMMIT an installed commit, $RELEASE a commit of the launch root's git, $WHO the reviewer, $JQ285/$JQPRE285 the listed jq programs. A case expects either the stable pids and watcher process groups, or a refusal.",
   "cases": [
     {
       "name": "bash watcher with its tail, line-loop subshell and listed jq",
@@ -77,9 +77,29 @@
       "refusal": "active_or_unknown_descendant"
     },
     {
-      "name": "a Rust watcher whose installed runtime was removed",
-      "tree": [[100, 1, 100, ["pi"]], [200, 100, 200, ["$BIN/current/cel", "inbox", "watch", "--parent", "100"], "$REALBIN/$COMMIT/cel (deleted)"]],
+      "name": "a Rust watcher whose runtime folder a later cel update pruned (the reviewer's live shape)",
+      "tree": [[100, 1, 100, ["pi"]], [200, 100, 200, ["$BIN/current/cel", "inbox", "watch", "--all-workspaces", "--workspace", "plane", "--for", "$WHO", "--parent", "100"], "$REALBIN/$RELEASE/cel (deleted)", true]],
+      "pids": [100, 200], "groups": [200]
+    },
+    {
+      "name": "a removed runtime the kernel does not call unlinked (a file named `cel (deleted)`)",
+      "tree": [[100, 1, 100, ["pi"]], [200, 100, 200, ["$BIN/current/cel", "inbox", "watch", "--parent", "100"], "$REALBIN/$RELEASE/cel (deleted)"]],
       "refusal": "active_or_unknown_descendant"
+    },
+    {
+      "name": "a removed runtime whose folder names no commit of the launch root",
+      "tree": [[100, 1, 100, ["pi"]], [200, 100, 200, ["$BIN/current/cel", "inbox", "watch", "--parent", "100"], "$REALBIN/$COMMIT/cel (deleted)", true]],
+      "refusal": "active_or_unknown_descendant"
+    },
+    {
+      "name": "a removed cel outside the runtime bin base",
+      "tree": [[100, 1, 100, ["pi"]], [200, 100, 200, ["$BIN/current/cel", "inbox", "watch", "--parent", "100"], "/tmp/widget-forged/$RELEASE/cel (deleted)", true]],
+      "refusal": "active_or_unknown_descendant"
+    },
+    {
+      "name": "a removed runtime's watcher with a child",
+      "tree": [[100, 1, 100, ["pi"]], [200, 100, 200, ["$BIN/current/cel", "inbox", "watch", "--parent", "100"], "$REALBIN/$RELEASE/cel (deleted)", true], [202, 200, 200, ["tail", "-n", "0", "-F", "-s", "5", "--pid=100", "/tmp/widget-inbox/widget.jsonl"]]],
+      "refusal": "unknown_watcher_child"
     },
     {
       "name": "a runtime run by its commit path rather than the current link",

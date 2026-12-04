@@ -70,7 +70,10 @@ function processIdentity(pid) {
   const argv = fs.readFileSync(`/proc/${pid}/cmdline`, 'utf8').split('\0').filter(Boolean);
   const cwd = fs.readlinkSync(`/proc/${pid}/cwd`);
   const exe = fs.readlinkSync(`/proc/${pid}/exe`);
-  const p = { pid, start: fields[19], ppid: Number(fields[1]), pgrp: Number(fields[2]), comm: stat.slice(stat.indexOf('(') + 1, end), argv, cwd, exe, env: selectedEnv(pid), deleted: [] };
+  // A program removed while it runs reads `<path> (deleted)`; the kernel's
+  // link count (0) tells it from a file merely named so.
+  const exeUnlinked = exe.endsWith(' (deleted)') && fs.statSync(`/proc/${pid}/exe`).nlink === 0;
+  const p = { pid, start: fields[19], ppid: Number(fields[1]), pgrp: Number(fields[2]), comm: stat.slice(stat.indexOf('(') + 1, end), argv, cwd, exe, exeUnlinked, env: selectedEnv(pid), deleted: [] };
   requireProof(/^\d+$/.test(p.start), 'malformed_kernel_identity');
   // Open files whose name is gone, with their open flags: judged with the
   // launch (validatedProcessEvidence). A deleted file shows as
@@ -106,6 +109,13 @@ function replacedPlaneSource({ target, flags } = {}, rootPath) {
   try { if (!fs.lstatSync(file).isFile()) return false; } catch { return false; }
   const git = spawnSync('git', ['-C', rootPath, 'ls-files', '--error-unmatch', '--', rel], { encoding: 'utf8', stdio: ['ignore', 'pipe', 'ignore'], timeout: 5000, env: fixedGitEnv() });
   return !git.error && git.status === 0 && git.stdout.trim() === rel;
+}
+// A commit of exactly the launch's installed root, by its git: what a removed
+// runtime folder must be named for (inbox-watch-programs.mjs).
+function rootCommit(rootPath, commit) {
+  if (!path.isAbsolute(rootPath) || rootPath === path.sep) return false;
+  const git = spawnSync('git', ['-C', rootPath, 'cat-file', '-e', `${commit}^{commit}`], { stdio: 'ignore', timeout: 5000, env: fixedGitEnv() });
+  return !git.error && git.status === 0;
 }
 // An MCP server a declared npm tool (externals.yaml npm_tools) runs for the
 // runtime. Every path is derived from the node that runs the runtime itself
@@ -174,7 +184,7 @@ export function validatedProcessEvidence(tree, r, declared, rootPath) {
     const a = p.argv;
     // A watcher is the runtime's direct child in either shape
     // (inbox-watch-programs.mjs): bash, or the one-process Rust watcher.
-    const watch = inboxWatchShape(p, rootPath);
+    const watch = inboxWatchShape(p, rootPath, commit => rootCommit(rootPath, commit));
     if (p.ppid === root.pid && watch) {
       const options = watch.options, pairs = new Map();
       for (let i = 0; i < options.length;) {
