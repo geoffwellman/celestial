@@ -17,6 +17,7 @@ const USAGE: &str = "usage: cel sandbox <op> ...
   resolve  <id>                 status <id>            list [--owner O] [--all]
   exec     <id> [--timeout S] [--workdir /cel] -- <argv...>
   attach   <id> [--workdir /cel] [-- <argv...>]   (a terminal; default: the agent's tmux session)
+  terminfo <id>                 (this terminal's $TERM compiled into the sandbox's /cel/state/terminfo)
   put      <id> <local-file> <sandbox-path> [--mode 0644]
   get      <id> <sandbox-path> <local-file>
   stop|resume|destroy|cost <id>
@@ -143,6 +144,7 @@ pub fn main(args: &[String]) -> i32 {
             "list" => list(&a),
             "exec" => exec(&a).await,
             "put" => put(&a).await,
+            "terminfo" => terminfo(&a).await,
             "get" => get(&a).await,
             "stop" => stop_resume(&a, true).await,
             "resume" => stop_resume(&a, false).await,
@@ -498,10 +500,36 @@ async fn attach(a: &Args) -> Out {
     } else {
         a.rest.clone()
     };
+    // This terminal, given to the sandbox first: a resumed sandbox made
+    // before its image knew the terminal gets it too.
+    let t = crate::terminfo::install(&p, &pid).await;
+    if let crate::terminfo::Term::Fallback(term, why) = &t {
+        eprintln!(
+            "cel sandbox attach: TERM {term}: {why} - the terminal is {} in the sandbox",
+            crate::terminfo::FALLBACK
+        );
+    }
+    let argv = crate::terminfo::wrap(&argv, &t);
     let code = p
         .attach(&pid, &argv, a.one("workdir").unwrap_or("/cel"))
         .await?;
     Ok((Value::Null, if code == 0 { 0 } else { 1 }))
+}
+
+/// This terminal's `$TERM` compiled into the sandbox (crate::terminfo), for
+/// the agent's tmux and runtime: where it is, or why it is not.
+async fn terminfo(a: &Args) -> Out {
+    a.only(&[])?;
+    let (r, p, pid) = open(a.id()?)?;
+    admit(&r)?;
+    use crate::terminfo::{Term, DIR, FALLBACK};
+    ok(match crate::terminfo::install(&p, &pid).await {
+        Term::None => json!({ "id": r.id, "term": null, "terminfo": null }),
+        Term::Installed(t) => json!({ "id": r.id, "term": t, "terminfo": DIR }),
+        Term::Fallback(t, why) => {
+            json!({ "id": r.id, "term": t, "terminfo": null, "fallback": FALLBACK, "why": why })
+        }
+    })
 }
 
 async fn resolve(a: &Args) -> Out {
