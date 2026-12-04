@@ -79,15 +79,32 @@ rex_agent_list() { # same roster shape as Herdr; unknown observation never means
 # an agent?" (run_session_resumers, run_lane_duplicates, the herdr check below).
 # A runtime's internal helper is no agent: `omp __omp_worker_daemon` outlives
 # the pane that started it, still carrying that pane's HERDR_PANE_ID.
+# A PROCESS THAT REWROTE ITS ARGV leaves one string, its words joined by
+# spaces (Chrome's helpers do): that string is split into words, and each
+# word is named by its own last path part. On 5 Dec 2026 the last path part
+# of the WHOLE string was taken instead, and omp's headless Chrome, whose
+# argv ends in `--user-data-dir=.../omp.browser.headless.profile`, read as omp.
+_cel_argv_words() { # <cmdline-file> -> _CEL_ARGV
+  _CEL_ARGV=()
+  mapfile -d '' -t _CEL_ARGV < "$1" 2>/dev/null || return 1
+  [ "${#_CEL_ARGV[@]}" != 1 ] || read -r -a _CEL_ARGV <<<"${_CEL_ARGV[0]}"
+}
+_cel_agent_word() { # <argv word> -> the runtime it names
+  local n="${1##*/}"
+  case "$n" in omp|pi|claude|codex|opencode|agy|omp.*|pi.*|cli.js|cli.mjs) printf '%s' "$n" ;; *) return 1 ;; esac
+}
 cel_agent_argv_name() { # <cmdline-file>
-  local -a v=() ; local a n
-  mapfile -d '' -t v < "$1" 2>/dev/null || return 1
-  case "${v[1]:-}" in __*) return 1 ;; esac
-  for a in "${v[0]:-}" "${v[1]:-}"; do
-    n="${a##*/}"; n="${n%% *}"
-    case "$n" in omp|pi|claude|codex|opencode|agy|omp.*|pi.*|cli.js|cli.mjs) printf '%s' "$n"; return 0 ;; esac
-  done
-  return 1
+  local -a _CEL_ARGV
+  _cel_argv_words "$1" || return 1
+  case "${_CEL_ARGV[1]:-}" in __*) return 1 ;; esac
+  _cel_agent_word "${_CEL_ARGV[0]:-}" || _cel_agent_word "${_CEL_ARGV[1]:-}"
+}
+# A runtime's internal helper (`omp __omp_worker_daemon`): what it starts - the
+# shared headless browser, its MCP servers - belongs to no lane.
+cel_agent_helper_argv() { # <cmdline-file>
+  local -a _CEL_ARGV
+  _cel_argv_words "$1" || return 1
+  case "${_CEL_ARGV[1]:-}" in __*) _cel_agent_word "${_CEL_ARGV[0]:-}" >/dev/null ;; *) return 1 ;; esac
 }
 
 # Where the box remembers each directory's last native session (cel agent start).
