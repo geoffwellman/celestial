@@ -3,7 +3,7 @@
 # runtimes build on, Node, and the agent CLIs (claude, pi); no Celestial code
 # - cel-agent and the checkout are put in when a sandbox is created. socat
 # carries the agent's model requests from 127.0.0.1:8318 to the proxy's
-# socket mounted at /cel/run (the container has no network). It is built by
+# socket mounted at /cel/run. It is built by
 # cel setup and cel update (lib/install.sh) and by the tests and CI
 # (tests/lib/sandbox-image.sh); `cel sandbox image push --provider daytona`
 # sends this file's text to Daytona to build there, so it copies no file

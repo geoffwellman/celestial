@@ -14,14 +14,12 @@
 # It needs the model proxy published (sandbox.proxy_public_url; see
 # `cel sandbox expose print`). Then it:
 #   1. creates one sandbox (daytona, owner daytona-e2e, a job, a one-request
-#      model token so its firewall allows the proxy's host); the create
-#      itself checks from inside that registry.npmjs.org and pypi.org are
-#      out of reach, and the receipt says so (egress_verified);
+#      model token); the create checks from inside that it reaches the proxy;
 #   1b. checks from inside that the proxy's host answers (401 without a
-#      token) and that another host (example.com) cannot be reached, printing
-#      what the sandbox saw (http_code, curl's error, any headers); on a
-#      Tier 1/2 org (egress_verified false, network_policy org) that check
-#      only reports;
+#      token) and that package managers work on the org's normal network:
+#      `npm view left-pad version`, `pip download --no-deps six` and
+#      `git ls-remote https://github.com/git/git HEAD`, each only when the
+#      image has the tool (an absent one is said, not failed);
 #   2. runs a job in it: a git bundle of a scratch repository goes in, is
 #      cloned, a commit is made on a branch and bundled to /cel/out/branch.bundle;
 #   3. collects that branch back through every bundle check;
@@ -78,13 +76,6 @@ out="$(cel sandbox create --provider daytona --owner daytona-e2e --purpose job -
   || die "create failed"
 id="$(jq -r .id <<<"$out")"; created="$out"
 [ -n "$id" ] && [ "$id" != null ] || die "create gave no id: $out"
-# On a Tier 1/2 org the sandbox runs under the org's own network policy (the
-# owner's choice B): the lock-down checks below then only report.
-locked=yes
-if [ "$(jq -r .egress_verified <<<"$out")" != true ] || [ "$(jq -r .network_policy <<<"$out")" = org ]; then
-  locked=no
-  say "lock-down not in force (network_policy $(jq -r .network_policy <<<"$out")): $(jq -r .note <<<"$out")"
-fi
 say "created $id ($(jq -r .provider_id <<<"$out"))"
 
 # --- 2. a job -------------------------------------------------------------
@@ -108,23 +99,23 @@ out="$(cel sandbox exec "$id" --timeout 600 -- sh -c "$job")" || die "the job fa
 [ "$(jq -r .stdout <<<"$out" | tail -1)" = "job done" ] || die "the job said: $out"
 say "job ran"
 
-# --- 1b. the network: the proxy's host, and nothing else -------------------
+# --- 1b. the network: the proxy, and package managers ---------------------
 url="$(jq -r .model_base_url <<<"$created")"
 [ -n "$url" ] && [ "$url" != null ] || die "create named no model_base_url"
 code="$(cel sandbox exec "$id" -- sh -c 'curl -s -o /dev/null -m 20 -w "%{http_code}" -X POST "$1/v1/messages"' sh "$url" | jq -r .stdout)" || true
 [ "$code" = 401 ] || die "the proxy's public path did not answer 401 from inside (got '$code')"
-# What Daytona answers for a host the sandbox should not reach: the http_code,
-# curl's own error, and the headers of any answer (an egress proxy's refused
-# CONNECT, or a page it serves itself).
-seen="$(cel sandbox exec "$id" -- sh -c 'curl -sS -m 10 -o /dev/null -D - -w "http_code=%{http_code} http_connect=%{http_connect}\n" https://example.com/ 2>&1; echo "curl_exit=$?"' | jq -r '.stdout + .stderr')" || true
-say "example.com from inside: $(printf '%s' "$seen" | tr '\r\n' '  ')"
-code="$(printf '%s\n' "$seen" | sed -n 's/^http_code=\([0-9]*\).*/\1/p' | tail -1)"
-if [ "$locked" = yes ]; then
-  case "$code" in ''|000) ;; *) die "example.com answered $code from inside: egress is not blocked" ;; esac
-  say "network: the proxy's host answers 401, example.com is blocked"
-else
-  say "network (informational, org policy): the proxy's host answers 401, example.com http_code '${code:-none}'"
-fi
+# Egress is open (docs/sandboxes.md "Network"): package managers and git work.
+for check in 'npm|npm view left-pad version' 'pip|pip download --no-deps six -d /tmp/x' \
+  'git|git ls-remote https://github.com/git/git HEAD'; do
+  tool="${check%%|*}" cmd="${check#*|}"
+  out="$(cel sandbox exec "$id" --timeout 300 -- sh -c "command -v $tool >/dev/null 2>&1 || { echo absent; exit 0; }; $cmd")" \
+    || die "$cmd failed inside: $out"
+  if [ "$(jq -r .stdout <<<"$out")" = absent ]; then
+    say "network: $tool is not in the image, so not checked"
+  else
+    say "network: $cmd works"
+  fi
+done
 
 # --- 3. collect -----------------------------------------------------------
 out="$(cel sandbox collect "$id" --repo "$tmp/repo" --branch e2e --base main --allow 'docs/**')" || die "collect refused: $out"

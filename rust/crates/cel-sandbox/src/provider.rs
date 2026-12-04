@@ -31,9 +31,6 @@ pub struct Spec {
     /// limits a little past them, the backstop if this host is gone.
     pub ttl_secs: u64,
     pub idle_secs: u64,
-    /// Hosts the sandbox may open connections to (the public model proxy);
-    /// none at all when empty. local-docker has no network either way.
-    pub egress: Vec<String>,
 }
 
 /// A provider's view of one sandbox.
@@ -54,19 +51,6 @@ pub struct ExecOut {
     pub stderr: String,
 }
 
-/// What a create made: the provider's id for it, whether the provider
-/// checked from inside that its network is locked down (None: no check, as
-/// for local-docker, whose sandboxes have no network at all), and anything
-/// the receipt's reader should know about it.
-#[derive(Debug, Clone, PartialEq)]
-pub struct Made {
-    pub provider_id: String,
-    pub egress_verified: Option<bool>,
-    /// Whose network policy it is under (`sandbox` or `org`), if it has one.
-    pub network_policy: Option<String>,
-    pub note: Option<String>,
-}
-
 #[derive(Debug, Clone, Copy, Serialize, PartialEq)]
 pub struct Capabilities {
     /// An interactive terminal (`attach`), needed by `cel run --sandbox`.
@@ -81,7 +65,8 @@ pub struct Capabilities {
 pub trait Provider {
     fn name(&self) -> &'static str;
     fn capabilities(&self) -> Capabilities;
-    async fn create(&self, spec: &Spec) -> Result<Made>;
+    /// Makes the sandbox; the provider's id for it.
+    async fn create(&self, spec: &Spec) -> Result<String>;
     /// The sandbox labelled with receipt `cel_id`, if the provider has one.
     async fn resolve(&self, cel_id: &str) -> Result<Option<Info>>;
     async fn status(&self, pid: &str) -> Result<Info>;
@@ -165,7 +150,7 @@ impl Any {
     pub fn capabilities(&self) -> Capabilities {
         each!(self, p => p.capabilities())
     }
-    pub async fn create(&self, spec: &Spec) -> Result<Made> {
+    pub async fn create(&self, spec: &Spec) -> Result<String> {
         each!(self, p => within(p.name(), "create", deadline(), p.create(spec)).await)
     }
     pub async fn resolve(&self, cel_id: &str) -> Result<Option<Info>> {

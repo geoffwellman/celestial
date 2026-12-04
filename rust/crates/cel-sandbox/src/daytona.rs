@@ -8,7 +8,7 @@
 //!
 //! | op      | call |
 //! |---------|------|
-//! | create  | `POST /sandbox`, then `GET /sandbox/{id}` until `started`; `/cel` made, then the egress probe run, by toolbox session commands |
+//! | create  | `POST /sandbox` (no network field: the org's network), then `GET /sandbox/{id}` until `started`; `/cel` made, then, with a model token, the proxy probe run, by toolbox session commands |
 //! | status  | `GET /sandbox/{id}` |
 //! | resolve | `GET /sandbox/cel-{receipt id}` (the name it was made with) |
 //! | list    | `GET /sandbox?limit=200&includeErroredDeleted=true&cursor=…` |
@@ -53,13 +53,12 @@
 use serde_json::{json, Value};
 use std::fs;
 use std::io::Write;
-use std::net::Ipv4Addr;
 use std::path::PathBuf;
 use std::process::Stdio;
 use std::time::{Duration, Instant};
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 
-use crate::provider::{check_path, deadline, Capabilities, ExecOut, Info, Made, Provider, Spec};
+use crate::provider::{check_path, deadline, Capabilities, ExecOut, Info, Provider, Spec};
 use crate::{bail, boxconfig, paths, util, Error, Result};
 
 /// `cel sandbox image push --provider daytona`: the agent snapshot.
@@ -71,32 +70,6 @@ pub const API_URL: &str = "https://app.daytona.io/api";
 pub const VCPU_USD_H: f64 = 0.0504;
 pub const MEM_GIB_USD_H: f64 = 0.0162;
 pub const DISK_GIB_USD_H: f64 = 0.000108;
-
-/// What a create does with a sandbox whose network lock-down is not in
-/// force: the egress probe reached a host it should not, or could not run.
-/// daytona.io's Tier 1 and 2 keep their "essential services" reachable
-/// whatever a sandbox asks (network-limits.md), and the organization's
-/// `sandboxLimitedNetworkEgress` cannot be read with an API key (401), so the
-/// probe looks from inside (docs/sandboxes.md "Network").
-#[derive(Clone, Copy, Debug, PartialEq)]
-pub enum LimitedEgress {
-    /// Refuse every such sandbox (it goes to the reaper).
-    A,
-    /// Keep it: it reaches what the organization's policy allows.
-    B,
-    /// Refuse one with a model token; keep one without.
-    C,
-}
-/// The owner's choice (2026-12-03): B. Tier 3 needs a USD 500 top-up, a
-/// sandbox holds no host key (only its capped model token), and a sandbox
-/// with a model token is refused when it cannot reach the proxy, so model
-/// access fails loudly rather than silently (docs/sandboxes.md "Network").
-pub const LIMITED_EGRESS: LimitedEgress = LimitedEgress::B;
-/// Hosts on daytona.io's essential-services list, which a Tier 1 or 2
-/// organization keeps reachable: if either answers from inside, the
-/// lock-down is not in force. `CEL_SANDBOX_DAYTONA_EGRESS_PROBES`
-/// (comma-separated URLs) replaces them, for tests.
-const EGRESS_PROBES: &[&str] = &["https://registry.npmjs.org/", "https://pypi.org/simple/"];
 
 /// Daytona's limits sit this far past the reaper's, so the reaper acts first.
 const BACKSTOP_MARGIN: u64 = 600;
@@ -255,178 +228,51 @@ pub fn usd_per_sec(v: &Value) -> f64 {
     (f("cpu") * VCPU_USD_H + f("memory") * MEM_GIB_USD_H + f("disk") * DISK_GIB_USD_H) / 3600.0
 }
 
-/// The egress a sandbox is given: none at all, or the hosts the spec names
-/// (the public model proxy) and nothing else. daytona.io takes one of the
-/// three: `networkBlockAll`, an IPv4 CIDR list or a domain list.
+/// What the model-proxy probe found from inside a sandbox.
 #[derive(Debug, PartialEq)]
-enum Net {
-    BlockAll,
-    Cidrs(String),
-    Domains(String),
-}
-
-impl Net {
-    fn of(egress: &[String]) -> Result<Net> {
-        if egress.is_empty() {
-            return Ok(Net::BlockAll);
-        }
-        let mut cidrs = Vec::new();
-        let mut domains = Vec::new();
-        for h in egress {
-            if let Ok(ip) = h.parse::<Ipv4Addr>() {
-                cidrs.push(format!("{ip}/32"));
-            } else if !h.is_empty()
-                && !h.starts_with(['-', '.'])
-                && h.bytes()
-                    .all(|b| b.is_ascii_alphanumeric() || b == b'.' || b == b'-')
-            {
-                domains.push(h.clone());
-            } else {
-                bail!("daytona's firewall takes IPv4 addresses and domain names, not {h:?}");
-            }
-        }
-        match (cidrs.is_empty(), domains.is_empty()) {
-            (false, true) => Ok(Net::Cidrs(cidrs.join(","))),
-            (true, false) => Ok(Net::Domains(domains.join(","))),
-            _ => bail!("daytona's firewall takes addresses or domain names, not both at once"),
-        }
-    }
-
-    /// The create body's fields.
-    fn apply(&self, body: &mut Value) {
-        match self {
-            Net::BlockAll => body["networkBlockAll"] = json!(true),
-            Net::Cidrs(c) => body["networkAllowList"] = json!(c),
-            Net::Domains(d) => body["domainAllowList"] = json!(d),
-        }
-    }
-
-    /// Whether the made sandbox carries exactly this policy, applied.
-    fn check(&self, v: &Value) -> Result<()> {
-        let pid = v["id"].as_str().unwrap_or_default();
-        if let Some(e) = v["networkPolicyError"].as_str().filter(|e| !e.is_empty()) {
-            bail!("daytona did not apply sandbox {pid}'s network policy: {e}");
-        }
-        let same = |k: &str, want: &str| {
-            v[k].as_str().map(|s| s.replace(' ', "")).as_deref() == Some(want)
-        };
-        let kept = match self {
-            Net::BlockAll => v["networkBlockAll"] == json!(true),
-            Net::Cidrs(c) => same("networkAllowList", c),
-            Net::Domains(d) => same("domainAllowList", d),
-        };
-        if !kept {
-            bail!("daytona did not keep the network policy asked for sandbox {pid} ({self:?})");
-        }
-        Ok(())
-    }
-}
-
-/// Whether a sandbox whose lock-down is not verified is refused, under
-/// `policy`, with or without a model token.
-fn limited_egress_refuses(policy: LimitedEgress, verified: bool, model_token: bool) -> bool {
-    !verified
-        && match policy {
-            LimitedEgress::A => true,
-            LimitedEgress::B => false,
-            LimitedEgress::C => model_token,
-        }
-}
-
-/// Whether `POST /sandbox` was refused because the org (daytona.io Tier 1 or
-/// 2) takes no sandbox-level network field. The live API answers 400 with
-/// `{"path":"/api/sandbox","timestamp":…,"statusCode":400,"error":"Bad
-/// Request","message":"Network access is restricted and cannot be overridden
-/// at the sandbox level. Remove domainAllowList from the request. See
-/// https://www.daytona.io/docs/en/network-limits/#tier-based-network-restrictions"}`.
-/// The OpenAPI document gives errors no schema, and the body's only code is
-/// `error`, the HTTP status phrase ("Bad Request"), shared by every 400; so
-/// the message is the marker, matched without case on its middle.
-fn org_overrides_network(st: u16, b: &[u8]) -> bool {
-    if st != 400 {
-        return false;
-    }
-    let v: Value = serde_json::from_slice(b).unwrap_or(Value::Null);
-    let msg = match &v["message"] {
-        Value::String(s) => s.clone(),
-        Value::Array(a) => a
-            .iter()
-            .filter_map(Value::as_str)
-            .collect::<Vec<_>>()
-            .join(" "),
-        _ => String::from_utf8_lossy(b).into_owned(),
-    };
-    msg.to_ascii_lowercase()
-        .contains("cannot be overridden at the sandbox level")
-}
-
-/// What the egress probe found from inside a sandbox.
-#[derive(Debug, PartialEq)]
-enum Egress {
-    /// No probe host answered: the lock-down is in force.
+enum Reach {
+    /// No answer from the host.
     Blocked,
-    /// A probe host answered.
+    /// The host answered.
     Open,
     /// The sandbox has neither curl nor bash and timeout to look with.
     Unknown,
 }
 
-/// The probe's URLs.
-fn probe_urls() -> Vec<String> {
-    match std::env::var("CEL_SANDBOX_DAYTONA_EGRESS_PROBES") {
-        Ok(v) if !v.trim().is_empty() => v.split(',').map(|s| s.trim().to_string()).collect(),
-        _ => EGRESS_PROBES.iter().map(|s| s.to_string()).collect(),
-    }
-}
-
-/// The probe, a shell command: each URL with curl (10 seconds), where any
-/// HTTP answer from the host - a 403 page too - counts as reached, and
-/// `000` (no answer: a timeout, a refused connection, or a proxy that
-/// refused the CONNECT, `%{http_connect}` 403) as blocked; else, without
-/// curl, a TCP connection to each host with bash's `/dev/tcp` (10 seconds
-/// each). It prints how it looked and whether anything answered: `curl no`,
-/// `tcp yes`, `none no`. Not yet seen live: whether daytona.io's egress
-/// proxy refuses a blocked host's CONNECT (blocked, as assumed here) or
-/// serves a 403 page of its own, which this would read as reached, refusing
-/// every create under A. tests/manual/daytona-e2e.sh must confirm it.
-fn probe_command(urls: &[String]) -> Result<String> {
-    let (mut curl, mut tcp) = (String::new(), String::new());
-    for u in urls {
-        let host = boxconfig::url_host(u).unwrap_or_default();
-        let tail = u.split_once("://").map(|(_, r)| r).unwrap_or("");
-        let auth = tail.split(['/', '?', '#']).next().unwrap_or("");
-        let port = match auth.rsplit_once(':') {
-            Some((_, p)) => p.parse::<u16>().ok(),
-            None if u.starts_with("https://") => Some(443),
-            None if u.starts_with("http://") => Some(80),
-            None => None,
-        };
-        let host_ok = !host.is_empty()
-            && host
-                .bytes()
-                .all(|b| b.is_ascii_alphanumeric() || b == b'.' || b == b'-');
-        let Some(port) = port.filter(|_| host_ok) else {
-            bail!("an egress probe must be an http(s) URL with a plain host: {u:?}");
-        };
-        curl.push_str(&format!(
-            "  c=$(curl -s -o /dev/null -m 10 -w '%{{http_code}}' {}); case \"$c\" in ''|000) ;; *) open=yes ;; esac\n",
-            util::sh_quote(u)
-        ));
-        tcp.push_str(&format!(
-            "  timeout 10 bash -c 'exec 3<>/dev/tcp/{host}/{port}' 2>/dev/null && open=yes\n"
-        ));
-    }
+/// The proxy probe, a shell command: the URL with curl (10 seconds), where
+/// any HTTP answer from the host - a 401 or 403 too - counts as reached, and
+/// `000` (no answer) as blocked; else, without curl, a TCP connection to the
+/// host with bash's `/dev/tcp` (10 seconds). It prints how it looked and
+/// whether the host answered: `curl no`, `tcp yes`, `none no`.
+fn probe_command(u: &str) -> Result<String> {
+    let host = boxconfig::url_host(u).unwrap_or_default();
+    let tail = u.split_once("://").map(|(_, r)| r).unwrap_or("");
+    let auth = tail.split(['/', '?', '#']).next().unwrap_or("");
+    let port = match auth.rsplit_once(':') {
+        Some((_, p)) => p.parse::<u16>().ok(),
+        None if u.starts_with("https://") => Some(443),
+        None if u.starts_with("http://") => Some(80),
+        None => None,
+    };
+    let host_ok = !host.is_empty()
+        && host
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || b == b'.' || b == b'-');
+    let Some(port) = port.filter(|_| host_ok) else {
+        bail!("the model proxy URL must be http(s) with a plain host: {u:?}");
+    };
     Ok(format!(
-        "open=no; how=none\nif command -v curl >/dev/null 2>&1; then how=curl\n{curl}elif command -v bash >/dev/null 2>&1 && command -v timeout >/dev/null 2>&1; then how=tcp\n{tcp}fi\necho \"$how $open\""
+        "open=no; how=none\nif command -v curl >/dev/null 2>&1; then how=curl\n  c=$(curl -s -o /dev/null -m 10 -w '%{{http_code}}' {}); case \"$c\" in ''|000) ;; *) open=yes ;; esac\nelif command -v bash >/dev/null 2>&1 && command -v timeout >/dev/null 2>&1; then how=tcp\n  timeout 10 bash -c 'exec 3<>/dev/tcp/{host}/{port}' 2>/dev/null && open=yes\nfi\necho \"$how $open\"",
+        util::sh_quote(u)
     ))
 }
 
 /// What the probe's output says.
-fn probe_result(out: &str) -> Egress {
+fn probe_result(out: &str) -> Reach {
     match out.trim().split_once(' ') {
-        Some(("curl" | "tcp", "no")) => Egress::Blocked,
-        Some(("curl" | "tcp", "yes")) => Egress::Open,
-        _ => Egress::Unknown,
+        Some(("curl" | "tcp", "no")) => Reach::Blocked,
+        Some(("curl" | "tcp", "yes")) => Reach::Open,
+        _ => Reach::Unknown,
     }
 }
 
@@ -1178,11 +1024,14 @@ impl Provider for Daytona {
         }
     }
 
-    async fn create(&self, spec: &Spec) -> Result<Made> {
+    async fn create(&self, spec: &Spec) -> Result<String> {
         let until = Instant::now() + deadline();
-        let net = Net::of(&spec.egress)?;
-        let urls = probe_urls();
-        let probe = probe_command(&urls)?;
+        let model_url = spec
+            .env
+            .iter()
+            .find(|(k, _)| k == "CEL_MODEL_BASE_URL")
+            .map(|(_, v)| v.clone());
+        let probe = model_url.as_deref().map(probe_command).transpose()?;
         let idle = if spec.idle_secs > 0 {
             spec.idle_secs
         } else {
@@ -1207,45 +1056,22 @@ impl Provider for Daytona {
             "autoStopInterval": minutes(idle + BACKSTOP_MARGIN),
             "autoDeleteInterval": -1,
         });
-        net.apply(&mut body);
         if let Some(s) = spec.image.as_ref().or(self.image.as_ref()) {
             body["snapshot"] = json!(s);
         }
         if let Some(r) = &self.region {
             body["target"] = json!(r);
         }
-        // An org on daytona.io's Tier 1 or 2 refuses any sandbox-level network
-        // field with a 400, making nothing. Under B the create is made once
-        // more without them, under the org's own policy; the name, so the
-        // 409 rule, is the same.
-        let mut org_policy = false;
-        let (st, b) = loop {
-            let (st, b) = self
-                .http(
-                    "POST",
-                    &format!("{}/sandbox", self.api),
-                    Body::Json(&body),
-                    JSON_MAX,
-                    Retry::Safe,
-                    until,
-                )
-                .await?;
-            if org_policy || !org_overrides_network(st, &b) {
-                break (st, b);
-            }
-            if limited_egress_refuses(LIMITED_EGRESS, false, !spec.egress.is_empty()) {
-                bail!(
-                    "this Daytona org (Tier 1/2) refuses a sandbox-level network policy, so Celestial cannot lock the sandbox down; nothing was made. Daytona said: {}",
-                    error_text(st, &b)
-                );
-            }
-            if let Some(o) = body.as_object_mut() {
-                for k in ["networkBlockAll", "networkAllowList", "domainAllowList"] {
-                    o.remove(k);
-                }
-            }
-            org_policy = true;
-        };
+        let (st, b) = self
+            .http(
+                "POST",
+                &format!("{}/sandbox", self.api),
+                Body::Json(&body),
+                JSON_MAX,
+                Retry::Safe,
+                until,
+            )
+            .await?;
         let v: Value = match st {
             200..=299 => serde_json::from_slice(&b)?,
             // The name is taken: by this create, when an earlier try's answer
@@ -1266,11 +1092,6 @@ impl Provider for Daytona {
             bail!("daytona accepted the create but named no sandbox");
         };
         let v = self.wait_for(&pid, "started", until).await?;
-        // Read back: the policy asked for, applied - or, made under the org's
-        // policy, none of the sandbox's own.
-        if !org_policy {
-            net.check(&v)?;
-        }
         // `/cel` is Celestial's folder in every sandbox, its user's to write.
         let tb = Self::toolbox_of(&pid, &v)?;
         let mk = self
@@ -1279,68 +1100,22 @@ impl Provider for Daytona {
         if mk.exit != 0 {
             bail!("sandbox {pid}: cannot make /cel: {}", mk.stderr.trim());
         }
-        // Looked at from inside: is the lock-down in force?
-        let p = self
-            .run(&tb, &probe, Duration::from_secs(40), until)
-            .await?;
-        let found = probe_result(&p.stdout);
-        let verified = !org_policy && found == Egress::Blocked;
-        if limited_egress_refuses(LIMITED_EGRESS, verified, !spec.egress.is_empty()) {
-            match found {
-                Egress::Unknown => bail!(
-                    "sandbox {pid}: its network lock-down cannot be checked (it has no curl, nor bash and timeout), so it is not used (docs/sandboxes.md \"Network\")"
-                ),
-                _ => bail!(
-                    "sandbox {pid} reaches {} although its network policy blocks it: the Daytona organization's own egress policy (daytona.io Tier 1 and 2) overrides a sandbox's, so Celestial cannot lock it down, and it is not used (docs/sandboxes.md \"Network\")",
-                    urls.join(" or ")
-                ),
-            }
-        }
-        let note = match (org_policy, &found) {
-            (false, Egress::Blocked) => None,
-            (true, _) | (_, Egress::Open) => Some(format!(
-                "network lock-down not in force on this Daytona org (Tier 1/2): the sandbox can reach Daytona's essential-services list ({}probe of {}: {})",
-                if org_policy {
-                    "Daytona refused a sandbox-level network policy, so the org's applies; "
-                } else {
-                    ""
-                },
-                urls.join(", "),
-                p.stdout.trim()
-            )),
-            (false, Egress::Unknown) => Some(format!(
-                "network lock-down not checked: the sandbox has no curl, nor bash and timeout (probe: {})",
-                p.stdout.trim()
-            )),
-        };
         // A model token is no use without the proxy: one the sandbox cannot
         // reach is said now, not found out by the agent.
-        if let Some(host) = spec.egress.first() {
-            let url = spec
-                .env
-                .iter()
-                .find(|(k, _)| k == "CEL_MODEL_BASE_URL")
-                .map(|(_, v)| v.clone())
-                .unwrap_or_else(|| format!("https://{host}/"));
-            let p = self
-                .run(&tb, &probe_command(&[url])?, Duration::from_secs(25), until)
-                .await?;
+        if let (Some(url), Some(probe)) = (&model_url, &probe) {
+            let host = boxconfig::url_host(url).unwrap_or_default();
+            let p = self.run(&tb, probe, Duration::from_secs(25), until).await?;
             match probe_result(&p.stdout) {
-                Egress::Open => {}
-                Egress::Blocked => bail!(
-                    "this Daytona org's network policy does not let sandboxes reach the model proxy at {host}; options: Tier 3, or a per-sandbox OpenRouter key"
-                ),
-                Egress::Unknown => bail!(
+                Reach::Open => {}
+                Reach::Blocked => {
+                    bail!("sandbox {pid} cannot reach the model proxy at {host} (cel sandbox expose status)")
+                }
+                Reach::Unknown => bail!(
                     "sandbox {pid}: cannot check that it reaches the model proxy at {host} (it has no curl, nor bash and timeout)"
                 ),
             }
         }
-        Ok(Made {
-            provider_id: pid,
-            egress_verified: Some(verified),
-            network_policy: Some(if org_policy { "org" } else { "sandbox" }.into()),
-            note,
-        })
+        Ok(pid)
     }
 
     /// The system `ssh` through daytona.io's SSH gateway, on this terminal,
@@ -1680,28 +1455,6 @@ pub async fn check() -> Result<Value> {
     let key = d
         .api("GET", "/api-keys/current", None, Retry::Safe, until)
         .await?;
-    let org = key["organizationId"]
-        .as_str()
-        .unwrap_or_default()
-        .to_string();
-    let organization = if org.is_empty() {
-        json!({"error": "the API key names no organization"})
-    } else {
-        match d
-            .api(
-                "GET",
-                &format!("/organizations/{}", q(&org)),
-                None,
-                Retry::Safe,
-                until,
-            )
-            .await
-        {
-            Ok(o) => json!({"sandboxLimitedNetworkEgress": o["sandboxLimitedNetworkEgress"]}),
-            // The organization's id stays out of the output.
-            Err(e) => json!({"error": e.0.replace(org.as_str(), "{id}")}),
-        }
-    };
     let page = d
         .api(
             "GET",
@@ -1732,7 +1485,6 @@ pub async fn check() -> Result<Value> {
             "fields": fields(std::slice::from_ref(&key)),
             "permissions": key["permissions"],
         },
-        "organization": organization,
         "sandboxes": {
             "count": boxes.len(),
             "more": page["nextCursor"].is_string(),
@@ -1828,99 +1580,13 @@ mod tests {
     }
 
     #[test]
-    fn the_network_policy_is_block_all_or_the_hosts_named() {
-        assert_eq!(Net::of(&[]).unwrap(), Net::BlockAll);
-        assert_eq!(
-            Net::of(&["box.tail1234.ts.net".into()]).unwrap(),
-            Net::Domains("box.tail1234.ts.net".into())
-        );
-        assert_eq!(
-            Net::of(&["203.0.113.7".into()]).unwrap(),
-            Net::Cidrs("203.0.113.7/32".into())
-        );
-        for bad in [
-            vec!["::1".to_string()],
-            vec!["a,b".into()],
-            vec!["h.example".into(), "203.0.113.7".into()],
-        ] {
-            assert!(Net::of(&bad).is_err(), "{bad:?}");
-        }
-        let mut b = json!({});
-        Net::Domains("h.example".into()).apply(&mut b);
-        assert_eq!(b, json!({"domainAllowList": "h.example"}));
-        let n = Net::Domains("h.example".into());
-        n.check(&json!({"id": "x", "domainAllowList": "h.example"}))
-            .unwrap();
-        for v in [
-            json!({"id": "x", "domainAllowList": "other.example"}),
-            json!({"id": "x", "networkBlockAll": true}),
-            json!({"id": "x", "domainAllowList": "h.example", "networkPolicyError": "no"}),
-        ] {
-            assert!(n.check(&v).unwrap_err().0.contains("network policy"), "{v}");
-        }
-        Net::BlockAll
-            .check(&json!({"networkBlockAll": true}))
-            .unwrap();
-        assert!(Net::BlockAll
-            .check(&json!({"networkBlockAll": false}))
-            .is_err());
-    }
-
-    #[test]
-    fn a_tier_locked_org_is_known_by_its_400_alone() {
-        let live = br#"{"path":"/api/sandbox","timestamp":"2026-12-03T12:00:00.000Z","statusCode":400,"error":"Bad Request","message":"Network access is restricted and cannot be overridden at the sandbox level. Remove domainAllowList from the request. See https://www.daytona.io/docs/en/network-limits/#tier-based-network-restrictions"}"#;
-        assert!(org_overrides_network(400, live));
-        assert!(org_overrides_network(
-            400,
-            br#"{"message":["NETWORK access CANNOT BE OVERRIDDEN AT THE SANDBOX LEVEL"]}"#
-        ));
-        assert!(org_overrides_network(
-            400,
-            b"cannot be overridden at the sandbox level"
-        ));
-        // Another status, or another 400, is not it.
-        assert!(!org_overrides_network(403, live));
-        assert!(!org_overrides_network(409, live));
-        assert!(!org_overrides_network(400, br#"{"statusCode":400,"error":"Bad Request","message":"networkBlockAll, networkAllowList and domainAllowList are mutually exclusive"}"#));
-        // Under A the 400 is refused; under B it is retried bare; under C
-        // only a sandbox with a model token is refused.
-        use LimitedEgress::*;
-        assert!(limited_egress_refuses(A, false, false));
-        assert!(!limited_egress_refuses(B, false, true));
-        assert!(limited_egress_refuses(C, false, true));
-        assert!(!limited_egress_refuses(C, false, false));
-    }
-
-    #[test]
-    fn an_unverified_lock_down_is_refused_as_the_owner_chose() {
-        use LimitedEgress::*;
-        // Verified: never refused.
-        for p in [A, B, C] {
-            for tok in [false, true] {
-                assert!(!limited_egress_refuses(p, true, tok));
-            }
-        }
-        assert!(limited_egress_refuses(A, false, false));
-        assert!(limited_egress_refuses(A, false, true));
-        assert!(!limited_egress_refuses(B, false, false));
-        assert!(!limited_egress_refuses(B, false, true));
-        assert!(!limited_egress_refuses(C, false, false));
-        assert!(limited_egress_refuses(C, false, true));
-    }
-
-    #[test]
-    fn the_egress_probe_tries_each_host_with_curl_else_bash() {
-        let urls: Vec<String> = EGRESS_PROBES.iter().map(|s| s.to_string()).collect();
-        let c = probe_command(&urls).unwrap();
+    fn the_proxy_probe_tries_curl_else_bash() {
+        let c = probe_command("https://box.example.ts.net/cel-proxy").unwrap();
         assert!(c.contains(
-            "curl -s -o /dev/null -m 10 -w '%{http_code}' 'https://registry.npmjs.org/');"
+            "curl -s -o /dev/null -m 10 -w '%{http_code}' 'https://box.example.ts.net/cel-proxy');"
         ));
-        assert!(
-            c.contains("curl -s -o /dev/null -m 10 -w '%{http_code}' 'https://pypi.org/simple/');")
-        );
         // Run with a stand-in curl that prints a given http_code: any answer
-        // is reached; 000 (no answer, or a proxy that refused the CONNECT)
-        // is blocked.
+        // is reached; 000 (no answer) is blocked.
         let dir = std::env::temp_dir().join(format!("cel-probe-{}", util::random_hex(6).unwrap()));
         fs::create_dir_all(&dir).unwrap();
         let stub = dir.join("curl");
@@ -1934,10 +1600,10 @@ mod tests {
             fs::set_permissions(&stub, fs::Permissions::from_mode(0o755)).unwrap();
         }
         for (code, want) in [
-            ("000", Egress::Blocked),
-            ("403", Egress::Open),
-            ("200", Egress::Open),
-            ("503", Egress::Open),
+            ("000", Reach::Blocked),
+            ("401", Reach::Open),
+            ("200", Reach::Open),
+            ("503", Reach::Open),
         ] {
             let o = std::process::Command::new("/bin/sh")
                 .arg("-c")
@@ -1953,9 +1619,8 @@ mod tests {
             );
         }
         fs::remove_dir_all(dir).unwrap();
-        assert!(c.contains("timeout 10 bash -c 'exec 3<>/dev/tcp/registry.npmjs.org/443'"));
-        assert!(c.contains("/dev/tcp/pypi.org/443'"));
-        let c = probe_command(&["http://127.0.0.1:1/".into()]).unwrap();
+        assert!(c.contains("timeout 10 bash -c 'exec 3<>/dev/tcp/box.example.ts.net/443'"));
+        let c = probe_command("http://127.0.0.1:1/").unwrap();
         assert!(c.contains("/dev/tcp/127.0.0.1/1'"));
         for bad in [
             "ftp://x/",
@@ -1963,14 +1628,14 @@ mod tests {
             "https://[::1]/",
             "https://h:99999/",
         ] {
-            assert!(probe_command(&[bad.into()]).is_err(), "{bad}");
+            assert!(probe_command(bad).is_err(), "{bad}");
         }
-        assert_eq!(probe_result("curl no\n"), Egress::Blocked);
-        assert_eq!(probe_result("tcp no"), Egress::Blocked);
-        assert_eq!(probe_result("curl yes"), Egress::Open);
-        assert_eq!(probe_result("tcp yes"), Egress::Open);
-        assert_eq!(probe_result("none no"), Egress::Unknown);
-        assert_eq!(probe_result(""), Egress::Unknown);
+        assert_eq!(probe_result("curl no\n"), Reach::Blocked);
+        assert_eq!(probe_result("tcp no"), Reach::Blocked);
+        assert_eq!(probe_result("curl yes"), Reach::Open);
+        assert_eq!(probe_result("tcp yes"), Reach::Open);
+        assert_eq!(probe_result("none no"), Reach::Unknown);
+        assert_eq!(probe_result(""), Reach::Unknown);
     }
 
     #[test]
