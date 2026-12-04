@@ -878,6 +878,21 @@ test_lane_duplicates_skip_the_omp_daemons_browser_but_not_a_second_omp() {
   rows="$(run_lane_duplicates)"
   assert_eq "$rows" "$(printf 'alpha-lane\t%s\t%s\t4406\t-\tomp --continue' "$cwd" "$reg")" \
     || { unset CEL_PROC_ROOT; _rg_down; return 1; }
+  rm -rf "$CEL_PROC_ROOT/4406"
+  # an option is never a runtime, wherever it points: a Chrome whose first
+  # flag is the profile, outside the daemon, as one string and NUL-separated
+  _rg_fake_proc 4407 1 "$cwd" '' "/opt/chrome --user-data-dir=/x/omp.browser.headless.profile"
+  _rg_fake_proc 4408 1 "$cwd" '' chrome --user-data-dir=/x/omp
+  _rg_fake_proc 4409 1 "$cwd" '' /opt/chrome --user-data-dir=/x/omp.browser.headless.profile --headless=new
+  rows="$(run_lane_duplicates)"
+  assert_eq "$rows" "" || { unset CEL_PROC_ROOT; _rg_down; return 1; }
+  # only the named daemon's subtree is skipped: an omp main under any other
+  # `omp __x` process is still a second runtime
+  _rg_fake_proc 4410 1 /home/u '' /home/u/.local/bin/omp __something_else
+  _rg_fake_proc 4411 4410 "$cwd" '' /home/u/.local/bin/omp --resume /s/a.jsonl
+  rows="$(run_lane_duplicates)"
+  assert_eq "$rows" "$(printf 'alpha-lane\t%s\t%s\t4411\t-\t/home/u/.local/bin/omp --resume /s/a.jsonl' "$cwd" "$reg")" \
+    || { unset CEL_PROC_ROOT; _rg_down; return 1; }
   unset CEL_PROC_ROOT
   _rg_down
 }
