@@ -16,6 +16,12 @@
 //!    so a relay that dies after appending finds it there and does not append
 //!    it again. The outbox is then cut up to the cursor (`relay-ack`).
 //! 3. The agent's last `cel sessions note` is brought up into the receipt.
+//! 4. So is its inbox wake's last `cel sessions wake` (`wake`, with when the
+//!    relay first saw that report), and that the pass happened (`relayed_at`,
+//!    at most once a minute): the steward reads both to tell a live wake
+//!    from a missing one without calling the provider. A wake.json that
+//!    could not be read keeps the last report (it goes stale only if the
+//!    reads keep failing); only one that is not there clears it.
 //!
 //! Before its first pass (and after any failure) a task checks the
 //! sandbox's `cel-agent` with `cel version --json`: a mailbox protocol this
@@ -36,7 +42,7 @@ use cel_format::mailbox;
 use cel_inbox::send::{self as inbox, Message, Sent};
 
 use crate::provider::{Any, ExecOut};
-use crate::receipt::{self, Receipt, SessionNote, State};
+use crate::receipt::{self, Receipt, SessionNote, State, Wake};
 use crate::{bail, paths, util, Error, Result};
 
 /// The mailbox protocols this host relays for.
@@ -540,6 +546,19 @@ pub async fn pass(p: &Any, r: &Receipt, pid: &str) -> Result<Moved> {
             })?;
         }
     }
+    // 4. The inbox wake, and this pass. A wake that could not be read this
+    // pass keeps the last one: only a wake.json that is not there clears it.
+    let now = util::now();
+    let wake = next_wake(r.wake.as_ref(), wake_note(p, pid).await, now);
+    if wake.is_some() || now.saturating_sub(r.relayed_at) >= RELAYED_EVERY {
+        receipt::update(&r.id, |x| {
+            x.relayed_at = now;
+            if let Some(w) = &wake {
+                x.wake = w.clone();
+            }
+            Ok(())
+        })?;
+    }
     if moved.down + moved.up > 0 {
         receipt::update(&r.id, |x| {
             x.last_active_at = util::now();
@@ -547,6 +566,52 @@ pub async fn pass(p: &Any, r: &Receipt, pid: &str) -> Result<Moved> {
         })?;
     }
     Ok(moved)
+}
+
+/// How often a pass that changes nothing still says it happened (seconds).
+const RELAYED_EVERY: u64 = 60;
+
+/// `$CEL_ROOT/state/wake.json`, as `cel sessions wake` wrote it: its state
+/// and the sandbox's time. None only when there is no such file; a read that
+/// failed, or a file that is not a report (`cel sessions wake` writes only
+/// these three states), is an error.
+async fn wake_note(p: &Any, pid: &str) -> Result<Option<(String, u64)>> {
+    let Some(b) = p.get_if_any(pid, "/cel/state/wake.json", NOTE_MAX).await? else {
+        return Ok(None);
+    };
+    let v: serde_json::Value = serde_json::from_slice(&b)?;
+    let state = v["state"].as_str().unwrap_or("");
+    if !matches!(state, "watching" | "deaf" | "off") {
+        bail!("state/wake.json is not an inbox wake's report");
+    }
+    Ok(Some((state.into(), v["ts"].as_u64().unwrap_or(0))))
+}
+
+/// What a pass makes of the receipt's `wake`: None to leave it as it is,
+/// else its new value. A read error leaves it (one failed read must not read
+/// as a wake that stopped reporting; a lasting one shows as a report that
+/// goes stale); a definite absence clears it; a new report replaces it,
+/// seen `now`.
+fn next_wake(
+    last: Option<&Wake>,
+    read: Result<Option<(String, u64)>>,
+    now: u64,
+) -> Option<Option<Wake>> {
+    match read {
+        Err(_) => None,
+        Ok(None) => last.map(|_| None),
+        Ok(Some((state, ts))) => {
+            if last.is_some_and(|w| w.state == state && w.ts == ts) {
+                None
+            } else {
+                Some(Some(Wake {
+                    state,
+                    ts,
+                    seen_at: now,
+                }))
+            }
+        }
+    }
 }
 
 async fn agent_relay(p: &Any, pid: &str, args: &[&str]) -> Result<ExecOut> {
@@ -697,5 +762,78 @@ mod tests {
         assert!(relayable(&r));
         r.state = State::Stopped;
         assert!(!relayable(&r));
+    }
+
+    fn w(state: &str, ts: u64, seen_at: u64) -> Wake {
+        Wake {
+            state: state.into(),
+            ts,
+            seen_at,
+        }
+    }
+
+    #[test]
+    fn a_wake_that_cannot_be_read_keeps_the_last_and_only_an_absent_one_clears_it() {
+        let last = w("watching", 100, 1_000);
+        // A read that failed: the last report stays as it was, first seen
+        // when it was - one bad pass never reads as "deaf".
+        assert_eq!(
+            next_wake(Some(&last), Err(Error::new("get failed (injected)")), 2_000),
+            None
+        );
+        // No wake.json at all: cleared.
+        assert_eq!(next_wake(Some(&last), Ok(None), 2_000), Some(None));
+        assert_eq!(next_wake(None, Ok(None), 2_000), None);
+        // A new report replaces it, seen now.
+        assert_eq!(
+            next_wake(Some(&last), Ok(Some(("deaf".into(), 160))), 2_000),
+            Some(Some(w("deaf", 160, 2_000)))
+        );
+        assert_eq!(
+            next_wake(None, Ok(Some(("watching".into(), 160))), 2_000),
+            Some(Some(w("watching", 160, 2_000)))
+        );
+        // The same report again: unchanged, still first seen at 1_000.
+        assert_eq!(
+            next_wake(Some(&last), Ok(Some(("watching".into(), 100))), 2_000),
+            None
+        );
+    }
+
+    #[test]
+    fn the_wake_read_tells_a_failed_read_from_an_absent_file() {
+        let _g = ENV.lock().unwrap_or_else(|e| e.into_inner());
+        let d = tmp_home();
+        let fake = d.join("fake");
+        let pid = "fake-sbx-wake";
+        let state = fake.join(pid).join("root/cel/state");
+        std::fs::create_dir_all(&state).unwrap();
+        std::fs::write(
+            fake.join(pid).join("meta.json"),
+            r#"{"labels":{},"state":"running"}"#,
+        )
+        .unwrap();
+        std::env::set_var("CEL_SANDBOX_FAKE_DIR", &fake);
+        let p = Any::open("fake").unwrap();
+        let rt = tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+            .unwrap();
+        let read = || rt.block_on(wake_note(&p, pid));
+        // No file: a definite absence.
+        assert!(matches!(read(), Ok(None)));
+        std::fs::write(state.join("wake.json"), r#"{"state":"watching","ts":7}"#).unwrap();
+        assert_eq!(read().unwrap(), Some(("watching".to_string(), 7)));
+        // A read that fails is an error, never an absent file.
+        std::env::set_var("CEL_SANDBOX_FAKE_FAIL", "get");
+        assert!(read().is_err());
+        std::env::remove_var("CEL_SANDBOX_FAKE_FAIL");
+        // Nor is a report that is not one (torn, or a state it never writes).
+        std::fs::write(state.join("wake.json"), r#"{"state":"watch"#).unwrap();
+        assert!(read().is_err());
+        std::fs::write(state.join("wake.json"), r#"{"state":"asleep","ts":8}"#).unwrap();
+        assert!(read().is_err());
+        std::env::remove_var("CEL_SANDBOX_FAKE_DIR");
+        std::fs::remove_dir_all(d).unwrap();
     }
 }

@@ -11,11 +11,17 @@
 //! a missed wake; otherwise root is told, once.
 //!
 //! AN AGENT IN A SANDBOX is none of that: its Rex window runs `cel sandbox
-//! attach`, and host hooks never go into a sandbox, so a restart would bring
-//! no hook either. It is known by its Rex receipt naming a sandbox whose own
-//! receipt is live, of purpose agent, and names this agent. It is left alone:
-//! its old missing-hook alerts are withdrawn, and root is told once per
-//! sandbox that its in-sandbox wake is not built yet.
+//! attach`, and host hooks never go into a sandbox. It is known by its Rex
+//! receipt naming a sandbox whose own receipt is live, of purpose agent, and
+//! names this agent; its old missing-hook alerts are withdrawn. What is
+//! checked instead is its in-sandbox inbox wake, from the receipt alone (no
+//! provider call): while the sandbox runs and its mail relay passes
+//! (`relayed_at` within RELAY_FRESH), the wake must have said `watching`
+//! within WAKE_STALE (`wake`, which the relay brings up). One that has not,
+//! for the deaf confirmation, is told to root once, with the fix: close its
+//! Rex window (it only detaches), then run its relaunch line with
+//! `--restart`, which starts only the runtime again in the same sandbox and
+//! never stops or destroys it. Never restarted here: that would end a turn.
 //!
 //! The evidence is read natively (src/steps/hooks/evidence.rs). Through the
 //! bridge, because the rules live in other bash: the roster
@@ -46,9 +52,10 @@ pub(crate) fn run(t: &mut Tick) -> End {
 
 fn sweep(t: &mut Tick) -> Step<()> {
     let mut deaf_seen: Vec<String> = Vec::new();
+    let mut sandbox_seen: Vec<String> = Vec::new();
     for row in rows(t)? {
-        let f = read_fields(&row, '\t', 8);
-        let [name, ws, p, pane, status, state, cmd, lane] = &f[..] else {
+        let f = read_fields(&row, '\t', 10);
+        let [name, ws, p, pane, status, state, cmd, lane, sbx, why] = &f[..] else {
             continue;
         };
         if name.is_empty() {
@@ -64,25 +71,69 @@ fn sweep(t: &mut Tick) -> Step<()> {
         let stuck = format!("orch-nohook-stuck-{unit}");
         let key = format!("orch-hook-restart-{ws}-{unit}");
         let seen = format!("orch-deaf-seen-{ws}-{unit}");
-        if state == "sandbox" {
-            // The row's command field carries the sandbox id.
-            let id = cmd;
+        if let Some(verdict) = state.strip_prefix("sandbox-") {
+            let id = sbx;
             let m =
                 format!("{name} runs in sandbox {id}: host inbox hooks never go into a sandbox");
             t.inbox.clear(ws, &fp, &m, "root");
             t.inbox.clear(ws, &stuck, &m, "root");
             t.inbox
                 .clear(ws, &format!("orch-hook-unverified-{unit}"), &m, "root");
-            if t.state.note(&format!("orch-sandbox-note-{id}")) {
-                t.inbox.send(
-                    ws,
-                    "root",
-                    "status",
-                    "",
-                    &format!(
-                        "steward: {name} runs in sandbox {id}: host inbox hooks never go into a sandbox, and its in-sandbox wake is not built yet - it reads mail when it takes a turn; type to it until then"
-                    ),
-                );
+            let wfp = format!("orch-sandbox-wake-{unit}");
+            let wseen = format!("orch-sandbox-deaf-seen-{ws}-{unit}");
+            match verdict {
+                "ok" => {
+                    t.state.forget(&wseen);
+                    t.inbox.clear(
+                        ws,
+                        &wfp,
+                        &format!("{name}'s in-sandbox inbox wake is running"),
+                        "root",
+                    );
+                }
+                "deaf" => {
+                    sandbox_seen.push(wseen.clone());
+                    let seen_at = t.state.first_seen(&wseen);
+                    match test_int(&env_or("CEL_STEWARD_DEAF_CONFIRM", "120")) {
+                        Some(c) if epoch_secs() - seen_at >= c => {}
+                        _ => continue,
+                    }
+                    match t.inbox.open_fp(ws, &wfp, "steward", "root") {
+                        Some(None) => {}
+                        _ => continue,
+                    }
+                    warn(&format!(
+                        "{name}'s in-sandbox inbox wake is not running ({why}) - not restarting it: {cmd}"
+                    ));
+                    // The fix (`cmd`, from sandbox_fix) keeps `--restart`.
+                    // Without it the relaunch line starts the runtime only
+                    // when its tmux session is gone (lib/run.sh
+                    // _run_sandbox_up: "still in its tmux session unless the
+                    // sandbox restarted"), so a deaf runtime still in tmux
+                    // would be left as it is. With `--sandbox`, cmd_run turns
+                    // `--restart` into sandbox_restart and clears the host
+                    // restart; _run_sandbox_up then finds the agent's
+                    // sandbox (it runs: nothing is said otherwise), reuses
+                    // it, and only kills its tmux session `agent` and starts
+                    // it again from the current launch. Nothing on that path
+                    // stops or destroys a sandbox (only the reaper destroys
+                    // one). Closing the Rex window first is
+                    // needed - the launch refuses while it is live, before
+                    // it touches the sandbox - and harmless: the window is
+                    // `cel sandbox attach`, a tmux client of that session.
+                    t.inbox.remind(
+                        ws,
+                        "root",
+                        &wfp,
+                        "blocked",
+                        &format!(
+                            "steward: {name} runs in sandbox {id} and its in-sandbox inbox wake is not running ({why}), so mail does not wake it. To start only its runtime again, in the same sandbox: close its Rex window (that only detaches from the sandbox, which keeps running with its files), then run this, which ends and starts again only the runtime's tmux session there and never stops, recreates or destroys the sandbox: {cmd}"
+                        ),
+                    );
+                }
+                // The relay is not current, or the sandbox does not run: no
+                // claim either way.
+                _ => {}
             }
             continue;
         }
@@ -235,6 +286,8 @@ fn sweep(t: &mut Tick) -> Step<()> {
     // Deafness is confirmed across consecutive sightings only: an agent whose
     // row vanished (gone, restarted, unreadable) and comes back deaf is new.
     t.state.forget_unseen("orch-deaf-seen-", &deaf_seen);
+    t.state
+        .forget_unseen("orch-sandbox-deaf-seen-", &sandbox_seen);
     Ok(())
 }
 
@@ -432,9 +485,11 @@ fn inbox_row(
     let (lname, lpane, lstatus, rt, lcwd) = (&live[0], &live[1], &live[2], &live[3], &live[4]);
     if lpane.starts_with("rex/") {
         let n = if lname == "-" { a.name } else { lname.as_str() };
-        if let Some(id) = sandbox_of(&rex_state(), &sandbox_receipts(), n) {
+        if let Some((id, rex, rec)) = sandbox_of(&rex_state(), &sandbox_receipts(), n) {
+            let (verdict, why) = wake_verdict(&rec, epoch_secs());
+            let fix = sandbox_fix(&rex, &rec, cmd);
             out.push(format!(
-                "{n}\t{}\t{}\t{lpane}\t{lstatus}\tsandbox\t{id}\t{}",
+                "{n}\t{}\t{}\t{lpane}\t{lstatus}\tsandbox-{verdict}\t{fix}\t{}\t{id}\t{why}",
                 a.ws, a.p, a.lane
             ));
             return Ok(true);
@@ -473,7 +528,7 @@ fn inbox_row(
         Inbox::Unknown => "unknown",
     };
     out.push(format!(
-        "{lname}\t{}\t{}\t{lpane}\t{lstatus}\t{state}\t{cmd}\t{}",
+        "{lname}\t{}\t{}\t{lpane}\t{lstatus}\t{state}\t{cmd}\t{}\t-\t-",
         a.ws, a.p, a.lane
     ));
     Ok(true)
@@ -501,10 +556,87 @@ fn sandbox_receipts() -> std::path::PathBuf {
     format!("{data}/cel/sandbox/receipts").into()
 }
 
-/// The sandbox agent `name` runs in: its Rex receipt names a sandbox, and
-/// that sandbox's receipt is live (running or stopped), of purpose agent,
-/// and names this agent. Anything unreadable proves nothing.
-fn sandbox_of(rex: &std::path::Path, receipts: &std::path::Path, name: &str) -> Option<String> {
+/// A mail relay whose last pass is older than this is not current: the
+/// wake it brought up proves nothing (seconds).
+const RELAY_FRESH: i64 = 180;
+/// A wake that has not reported for this long is not running (seconds).
+const WAKE_STALE: i64 = 600;
+
+/// The sandbox receipt's word on its agent's inbox wake at `now`: `ok`,
+/// `deaf` with why, or `quiet` (no claim: the sandbox does not run, or its
+/// relay is not current).
+fn wake_verdict(rec: &Value, now: i64) -> (&'static str, String) {
+    let n = |v: Option<&Value>| v.and_then(|v| v.interp().parse::<i64>().ok()).unwrap_or(0);
+    match rec.get_str("state") {
+        Some("running") => {}
+        st => {
+            return (
+                "quiet",
+                format!("the sandbox is {}", st.unwrap_or("unknown")),
+            )
+        }
+    }
+    let relayed = n(rec.get("relayed_at"));
+    if relayed <= 0 || now - relayed > RELAY_FRESH {
+        return ("quiet", "its mail relay has not passed lately".into());
+    }
+    let Some(w @ Value::Obj(_)) = rec.get("wake") else {
+        return ("deaf", "no in-sandbox inbox wake has reported".into());
+    };
+    let st = w.get_str("state").unwrap_or("");
+    if st != "watching" {
+        return ("deaf", format!("its inbox wake says {st}"));
+    }
+    let age = now - n(w.get("seen_at"));
+    if age > WAKE_STALE {
+        return (
+            "deaf",
+            format!("its inbox wake has not reported for {} minutes", age / 60),
+        );
+    }
+    ("ok", String::new())
+}
+
+/// The fix's command: the agent's Rex relaunch line with `--restart`, else
+/// the host line with the sandbox's provider and models.
+fn sandbox_fix(rex: &Value, rec: &Value, host_cmd: &str) -> String {
+    let word = |s: &str| -> String {
+        if !s.is_empty()
+            && s.bytes()
+                .all(|b| b.is_ascii_alphanumeric() || b"-_./,:=@+".contains(&b))
+        {
+            s.to_string()
+        } else {
+            format!("'{}'", s.replace('\'', "'\\''"))
+        }
+    };
+    if let Some(Value::Arr(a)) = rex.get("relaunch") {
+        let words: Vec<String> = a.iter().filter_map(|v| v.as_str().map(word)).collect();
+        if words.len() == a.len() && !words.is_empty() {
+            return format!("cel {} --restart", words.join(" "));
+        }
+    }
+    let models: Vec<&str> = match rec.get("caps").and_then(|c| c.get("models")) {
+        Some(Value::Arr(a)) => a.iter().filter_map(Value::as_str).collect(),
+        _ => Vec::new(),
+    };
+    format!(
+        "{} --sandbox {} --sandbox-models {}",
+        host_cmd,
+        word(rec.get_str("provider").unwrap_or("")),
+        word(&models.join(","))
+    )
+}
+
+/// The sandbox agent `name` runs in, with its Rex receipt and the sandbox's:
+/// its Rex receipt names a sandbox, and that sandbox's receipt is live
+/// (running or stopped), of purpose agent, and names this agent. Anything
+/// unreadable proves nothing.
+fn sandbox_of(
+    rex: &std::path::Path,
+    receipts: &std::path::Path,
+    name: &str,
+) -> Option<(String, Value, Value)> {
     let read = |p: std::path::PathBuf| {
         std::fs::read_to_string(p)
             .ok()
@@ -523,11 +655,11 @@ fn sandbox_of(rex: &std::path::Path, receipts: &std::path::Path, name: &str) -> 
         return None;
     }
     let r = read(receipts.join(format!("{id}.json")))?;
-    (r.get_str("id") == Some(id.as_str())
+    let mine = r.get_str("id") == Some(id.as_str())
         && r.get_str("purpose") == Some("agent")
         && r.get_str("agent") == Some(name)
-        && matches!(r.get_str("state"), Some("running" | "stopped")))
-    .then_some(id)
+        && matches!(r.get_str("state"), Some("running" | "stopped"));
+    mine.then_some((id, rec, r))
 }
 
 /// `.result.agents[]?`: Err where jq fails.
@@ -725,12 +857,18 @@ mod tests {
             rec.join("sbx-1.json"),
             &receipt("running", "a-orch", "agent"),
         );
-        assert_eq!(sandbox_of(&rex, &rec, "a-orch").as_deref(), Some("sbx-1"));
+        assert_eq!(
+            sandbox_of(&rex, &rec, "a-orch").map(|x| x.0).as_deref(),
+            Some("sbx-1")
+        );
         write(
             rec.join("sbx-1.json"),
             &receipt("stopped", "a-orch", "agent"),
         );
-        assert_eq!(sandbox_of(&rex, &rec, "a-orch").as_deref(), Some("sbx-1"));
+        assert_eq!(
+            sandbox_of(&rex, &rec, "a-orch").map(|x| x.0).as_deref(),
+            Some("sbx-1")
+        );
         // Gone, a job, another agent's: not this agent's sandbox.
         for (st, ag, pu) in [
             ("destroyed", "a-orch", "agent"),
@@ -738,24 +876,81 @@ mod tests {
             ("running", "b-orch", "agent"),
         ] {
             write(rec.join("sbx-1.json"), &receipt(st, ag, pu));
-            assert_eq!(sandbox_of(&rex, &rec, "a-orch"), None, "{st} {ag} {pu}");
+            assert!(sandbox_of(&rex, &rec, "a-orch").is_none(), "{st} {ag} {pu}");
         }
         write(
             rec.join("sbx-1.json"),
             &receipt("running", "a-orch", "agent"),
         );
         // No Rex receipt, none naming a sandbox, or a name that is no id.
-        assert_eq!(sandbox_of(&rex, &rec, "c-orch"), None);
+        assert!(sandbox_of(&rex, &rec, "c-orch").is_none());
         write(rex.join("a-orch.json"), r#"{"name":"a-orch"}"#);
-        assert_eq!(sandbox_of(&rex, &rec, "a-orch"), None);
+        assert!(sandbox_of(&rex, &rec, "a-orch").is_none());
         write(
             rex.join("a-orch.json"),
             r#"{"name":"a-orch","sandbox":"../sbx-1"}"#,
         );
-        assert_eq!(sandbox_of(&rex, &rec, "a-orch"), None);
+        assert!(sandbox_of(&rex, &rec, "a-orch").is_none());
         write(rex.join("a-orch.json"), "not json");
-        assert_eq!(sandbox_of(&rex, &rec, "a-orch"), None);
+        assert!(sandbox_of(&rex, &rec, "a-orch").is_none());
         let _ = std::fs::remove_dir_all(&d);
+    }
+
+    #[test]
+    fn a_sandbox_agents_wake_is_judged_from_its_receipt_alone() {
+        let now = 1_000_000;
+        let r = |s: &str| json::parse(s).unwrap();
+        let v = |s: &str| wake_verdict(&r(s), now);
+        assert_eq!(v(r#"{"state":"stopped","relayed_at":999990}"#).0, "quiet");
+        assert_eq!(v(r#"{"state":"running"}"#).0, "quiet");
+        assert_eq!(v(r#"{"state":"running","relayed_at":999000}"#).0, "quiet");
+        assert_eq!(
+            v(r#"{"state":"running","relayed_at":999990}"#),
+            ("deaf", "no in-sandbox inbox wake has reported".into())
+        );
+        assert_eq!(
+            v(
+                r#"{"state":"running","relayed_at":999990,"wake":{"state":"deaf","seen_at":999990}}"#
+            ),
+            ("deaf", "its inbox wake says deaf".into())
+        );
+        assert_eq!(
+            v(
+                r#"{"state":"running","relayed_at":999990,"wake":{"state":"watching","seen_at":998800}}"#
+            ),
+            (
+                "deaf",
+                "its inbox wake has not reported for 20 minutes".into()
+            )
+        );
+        assert_eq!(
+            v(r#"{"state":"running","relayed_at":999990,"wake":{"state":"watching","seen_at":999900}}"#).0,
+            "ok"
+        );
+    }
+
+    #[test]
+    fn a_sandbox_agents_fix_is_its_relaunch_line_with_restart() {
+        let r = |s: &str| json::parse(s).unwrap();
+        let rec = r(r#"{"provider":"daytona","caps":{"models":["a","b c"]}}"#);
+        assert_eq!(
+            sandbox_fix(
+                &r(
+                    r#"{"relaunch":["run","solo","--lane","mail","--sandbox-models","claude-opus-5-5"]}"#
+                ),
+                &rec,
+                "x"
+            ),
+            "cel run solo --lane mail --sandbox-models claude-opus-5-5 --restart"
+        );
+        assert_eq!(
+            sandbox_fix(&r(r#"{"relaunch":["run","it's"]}"#), &rec, "x"),
+            r"cel run 'it'\''s' --restart"
+        );
+        assert_eq!(
+            sandbox_fix(&r("{}"), &rec, "cel run orchestrator --product p --workspace w --restart"),
+            "cel run orchestrator --product p --workspace w --restart --sandbox daytona --sandbox-models 'a,b c'"
+        );
     }
 
     #[test]

@@ -7,6 +7,14 @@
 //!   filled, and the outbox emptied, by the host's relay.
 //! * `sessions note <pid> <state> <native-session>`: what the runtime hooks
 //!   report, kept in `$CEL_ROOT/state/session.json` for the relay to read.
+//! * `sessions wake <pid> <watching|deaf|off>`: the in-sandbox inbox wake's
+//!   own state, kept in `$CEL_ROOT/state/wake.json` for the relay to bring
+//!   up, so the host's steward can tell a live wake from a missing one.
+//! * `hooks write <runtime>`: the runtime's in-sandbox hooks, written under
+//!   `$CEL_ROOT/state/hooks/` from the copies built into this binary (the
+//!   host's own tools/hooks files, byte for byte), and the runtime arguments
+//!   that load them, as JSON, paths relative to `$CEL_ROOT`. Host hooks never
+//!   go into a sandbox; these are the sandbox's.
 //! * `version [--json]`: the build, its mailbox protocol and its model relay
 //!   protocol, which the host checks before it relays anything.
 //! * `relay-in`, `relay-ack`: the mail relay's own two steps inside the
@@ -23,6 +31,8 @@ use std::path::PathBuf;
 const USAGE: &str = "usage (inside a sandbox):
   cel inbox read|watch|wait|count|send ...
   cel sessions note <pid> <state> <native-session>
+  cel sessions wake <pid> <watching|deaf|off>
+  cel hooks write <runtime>
   cel version [--json]";
 
 fn main() {
@@ -34,6 +44,7 @@ fn main() {
     let code = match args.first().map(String::as_str) {
         Some("inbox") => cel_inbox::sandbox_main(&args[1..]),
         Some("sessions") => sessions(&args[1..]),
+        Some("hooks") => hooks(&args[1..]),
         Some("relay") => model_relay(&args[1..]),
         Some("relay-in") => mail_relay(&args[1..], true),
         Some("relay-ack") => mail_relay(&args[1..], false),
@@ -63,12 +74,126 @@ fn root() -> PathBuf {
         .unwrap_or_else(|| PathBuf::from("/cel"))
 }
 
+/// The in-sandbox hooks of each runtime: (file under `state/hooks/`, its
+/// text), and the runtime arguments that load them.
+type Hooks = (
+    &'static [(&'static str, &'static str)],
+    &'static [&'static str],
+);
+
+/// pi's inbox extension is the host's own file. Its sibling
+/// `reviewer-retirement.mjs` is host-only (a reviewer's retirement through
+/// its Rex receipt): in a sandbox it is this, which never starts one.
+const PI_HOOKS: Hooks = (
+    &[
+        (
+            "inbox.omp.ts",
+            include_str!("../../../../tools/hooks/inbox.omp.ts"),
+        ),
+        (
+            "reviewer-retirement.mjs",
+            "// cel-agent: a reviewer's retirement is host-only; a sandbox has none.\nexport function startReviewerRetirement() { return null; }\n",
+        ),
+    ],
+    &["--extension", "state/hooks/inbox.omp.ts"],
+);
+
+fn runtime_hooks(rt: &str) -> Option<Hooks> {
+    match rt {
+        "pi" => Some(PI_HOOKS),
+        _ => None,
+    }
+}
+
+/// `cel hooks write <runtime>`: the files, then `{"runtime","args"}`.
+fn hooks(args: &[String]) -> i32 {
+    let [verb, rt] = args else {
+        eprintln!("{USAGE}");
+        return 2;
+    };
+    if verb != "write" {
+        eprintln!("{USAGE}");
+        return 2;
+    }
+    // A runtime with none gets no arguments: it reads its mail when it takes
+    // a turn.
+    let (files, argv) = runtime_hooks(rt).unwrap_or((&[], &[]));
+    let dir = root().join("state/hooks");
+    if let Err(e) = std::fs::create_dir_all(&dir) {
+        return die(&format!("hooks write: {}: {e}", dir.display()));
+    }
+    for (name, text) in files {
+        if let Err(e) = write_whole(&dir.join(name), text.as_bytes()) {
+            return die(&format!("hooks write: {name}: {e}"));
+        }
+    }
+    let v = Value::obj([
+        ("runtime", Value::str(rt.as_str())),
+        (
+            "args",
+            Value::Arr(argv.iter().map(|a| Value::str(*a)).collect()),
+        ),
+    ]);
+    println!("{}", v.compact());
+    0
+}
+
+/// A file written whole: a temporary file beside it, renamed over it.
+fn write_whole(f: &std::path::Path, data: &[u8]) -> std::io::Result<()> {
+    let tmp = f.with_extension(format!("tmp.{}", std::process::id()));
+    let res = std::fs::write(&tmp, data).and_then(|_| std::fs::rename(&tmp, f));
+    if res.is_err() {
+        let _ = std::fs::remove_file(&tmp);
+    }
+    res
+}
+
+fn now_secs() -> u64 {
+    std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|d| d.as_secs())
+        .unwrap_or(0)
+}
+
+/// `cel sessions wake <pid> <watching|deaf|off>`: the inbox wake's state.
+fn wake(pid: &str, state: &str) -> i32 {
+    let Ok(pid) = pid.parse::<u32>() else {
+        return 1;
+    };
+    if !matches!(state, "watching" | "deaf" | "off") {
+        return 1;
+    }
+    let v = Value::obj([
+        ("pid", Value::Num(pid.to_string())),
+        ("state", Value::str(state)),
+        ("ts", Value::Num(now_secs().to_string())),
+    ]);
+    let dir = root().join("state");
+    match std::fs::create_dir_all(&dir).and_then(|_| {
+        write_whole(
+            &dir.join("wake.json"),
+            format!("{}\n", v.compact()).as_bytes(),
+        )
+    }) {
+        Ok(()) => 0,
+        Err(_) => 1,
+    }
+}
+
 /// `cel sessions note <pid> <state> <native-session>`: the turn state a
 /// runtime hook reports, written whole (a temporary file renamed over it).
 fn sessions(args: &[String]) -> i32 {
+    if let [verb, pid, state] = args {
+        if verb == "wake" {
+            return wake(pid, state);
+        }
+    }
     let [verb, pid, state, native] = args else {
         if args.first().map(String::as_str) == Some("note") {
             return die("sessions note: pid state native-session");
+        }
+        if args.first().map(String::as_str) == Some("wake") {
+            return die("sessions wake: pid watching|deaf|off");
         }
         eprintln!("{USAGE}");
         return 2;

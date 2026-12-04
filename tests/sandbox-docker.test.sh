@@ -225,3 +225,55 @@ PY
     "$CEL_ROOT/bin/cel" sandbox destroy "$id" >/dev/null
   )
 }
+
+# THE IMAGE'S pi LOADS THE IN-SANDBOX INBOX WAKE (docs/sandboxes.md "Mail"):
+# the extension cel-agent writes (`cel hooks write pi`) loads in the pinned pi,
+# its session starts, its watcher runs on cel-agent's inbox, and it says so
+# (state/wake.json). The pi API it uses is there: idle, the composer's text,
+# and a message that starts a turn.
+test_sandbox_docker_pi_loads_the_in_sandbox_inbox_wake() {
+  if ! docker info >/dev/null 2>&1; then
+    echo "skipped: Docker is not usable here (docker info failed)"
+    return 0
+  fi
+  rt_fixture_install || return 1
+  (
+    T="$(mktemp -d)"
+    trap '_dk_ours; rm -rf "$T"' EXIT
+    trap 'exit 130' INT TERM
+    _dk_image || exit 1
+    export CEL_SANDBOX_IMAGE="$tag" CEL_INBOX_DIR="$T/inbox"
+    unset CEL_SANDBOX_FAKE_DIR
+    set -e
+    trap 'echo "failed at line $LINENO"' ERR
+    out="$("$CEL_ROOT/bin/cel" sandbox create --provider local-docker --owner alice --workspace demo --agent w1 \
+      --models m1 --max-requests 5 --max-tokens 100000)"
+    id="$(jq -r .id <<<"$out")"
+    out="$("$CEL_ROOT/bin/cel" sandbox exec "$id" -- cel hooks write pi)"
+    assert_eq "$(jq -r .stdout <<<"$out" | jq -c .args)" '["--extension","state/hooks/inbox.omp.ts"]'
+    # The API the extension calls, in the pinned pi's own build.
+    out="$("$CEL_ROOT/bin/cel" sandbox exec "$id" -- sh -c '
+      d="$(npm root -g)/@earendil-works/pi-coding-agent/dist"
+      for w in isIdle getEditorText sendMessage triggerTurn before_agent_start agent_end session_start session_shutdown; do
+        grep -rqF "$w" "$d" || echo "missing $w"
+      done; pi --version')"
+    assert_eq "$(jq -r .stdout <<<"$out" | grep -c missing || true)" 0 || { jq -r .stdout <<<"$out"; exit 1; }
+    # pi with the extension, in RPC mode (no terminal, no model call): its
+    # session starts and the wake says it is watching.
+    printf '{"providers":{"cel-proxy":{"baseUrl":"http://127.0.0.1:8318","api":"anthropic-messages","apiKey":"$ANTHROPIC_AUTH_TOKEN","authHeader":true,"models":[{"id":"m1"}]}}}' > "$T/models.json"
+    "$CEL_ROOT/bin/cel" sandbox put "$id" "$T/models.json" /cel/state/pi/models.json --mode 0600 >/dev/null
+    out="$("$CEL_ROOT/bin/cel" sandbox exec "$id" --timeout 120 -- sh -c '
+      export CEL_IN_SANDBOX=1 PI_CODING_AGENT_DIR=/cel/state/pi
+      set -a; . /cel/state/model.env; set +a
+      (printf "{\"type\":\"get_state\"}\n"; sleep 15) | timeout 40 pi --mode rpc --no-session --model cel-proxy/m1 \
+        --extension /cel/state/hooks/inbox.omp.ts >/tmp/pi.out 2>/tmp/pi.err &
+      for i in $(seq 1 100); do grep -q watching state/wake.json 2>/dev/null && break; sleep 0.2; done
+      cat state/wake.json 2>/dev/null || echo "no wake.json"
+      pgrep -f "inbox watch" >/dev/null && echo "watcher up"
+      wait
+      echo "--- pi stderr"; head -20 /tmp/pi.err')"
+    jq -r .stdout <<<"$out" | grep -q '"state":"watching"' || { echo "the wake never said watching:"; jq -r .stdout <<<"$out"; exit 1; }
+    jq -r .stdout <<<"$out" | grep -qx 'watcher up' || { jq -r .stdout <<<"$out"; exit 1; }
+    ! jq -r .stdout <<<"$out" | grep -qi 'cannot find module\|failed to load' || { jq -r .stdout <<<"$out"; exit 1; }
+  )
+}

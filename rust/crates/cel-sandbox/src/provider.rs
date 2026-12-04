@@ -122,8 +122,10 @@ pub trait Provider {
     /// Starts argv in the sandbox with its stdin and stdout as a [`Link`]:
     /// no terminal, nothing translated, nothing buffered.
     async fn link(&self, pid: &str, argv: &[String], workdir: &str) -> Result<Link>;
-    /// Refuses a file larger than `max` bytes before reading it.
-    async fn get(&self, pid: &str, path: &str, max: u64) -> Result<Vec<u8>>;
+    /// Refuses a file larger than `max` bytes before reading it. None only
+    /// when the provider says there is no such file: anything that could
+    /// not be read is an error.
+    async fn get(&self, pid: &str, path: &str, max: u64) -> Result<Option<Vec<u8>>>;
     async fn stop(&self, pid: &str) -> Result<()>;
     async fn resume(&self, pid: &str) -> Result<()>;
     async fn destroy(&self, pid: &str) -> Result<Destroyed>;
@@ -222,6 +224,12 @@ impl Any {
         each!(self, p => p.attach(pid, argv, workdir).await.map_err(|e| Error(format!("{} attach: {e}", p.name()))))
     }
     pub async fn get(&self, pid: &str, path: &str, max: u64) -> Result<Vec<u8>> {
+        self.get_if_any(pid, path, max)
+            .await?
+            .ok_or_else(|| Error(format!("no file {path} in the sandbox")))
+    }
+    /// The file, or None when there is definitely none (see [`Provider::get`]).
+    pub async fn get_if_any(&self, pid: &str, path: &str, max: u64) -> Result<Option<Vec<u8>>> {
         each!(self, p => within(p.name(), "get", deadline(), p.get(pid, path, max)).await)
     }
     pub async fn stop(&self, pid: &str) -> Result<()> {

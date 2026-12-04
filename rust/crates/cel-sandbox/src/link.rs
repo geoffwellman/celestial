@@ -328,6 +328,8 @@ mod tests {
             session: None,
             branch: None,
             pending_since: None,
+            wake: None,
+            relayed_at: 0,
         };
         assert!(linkable(&r));
         r.state = State::Stopped;

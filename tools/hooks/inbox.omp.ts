@@ -15,11 +15,18 @@
 // Recipient and workspace come from the launch context: `cel` derives the
 // reader from cwd/CEL_ROLE, and CEL_WORKSPACE names the mailbox when set.
 // Fails open everywhere: an inbox problem must never take the agent down.
+//
+// IN A SANDBOX (CEL_IN_SANDBOX=1, docs/sandboxes.md "Mail") this same file
+// is written by cel-agent (`cel hooks write pi`) and its `cel` is cel-agent,
+// a binary run as it is, whose inbox knows its reader: no workspace flags,
+// no `cel here` commands (host commands), and the wake says how it is
+// (`cel sessions wake`) for the host's steward to see.
 // @ts-nocheck
 import { execFileSync, spawn } from "node:child_process";
 import { readFileSync } from "node:fs";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
+// static import; inside a sandbox cel-agent writes a stub sibling
 import { startReviewerRetirement } from "./reviewer-retirement.mjs";
 
 function celRoot(): string {
@@ -27,6 +34,19 @@ function celRoot(): string {
   return path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..", "..");
 }
 function celBin(): string { return path.join(celRoot(), "bin", "cel"); }
+const SANDBOX = process.env.CEL_IN_SANDBOX === "1";
+// The command that runs `cel <args>`: the host's cel is a bash script,
+// cel-agent in a sandbox a binary.
+function celCmd(args: string[]): [string, string[]] {
+  return SANDBOX ? [celBin(), args] : ["bash", [celBin(), ...args]];
+}
+// The in-sandbox wake's state, for the relay to bring up; nothing on the host.
+function wakeNote(state: string): void {
+  if (!SANDBOX) return;
+  try {
+    execFileSync(celBin(), ["sessions", "wake", String(process.pid), state], { timeout: 3000, stdio: "ignore" });
+  } catch { /* the wake works on without its report */ }
+}
 // Rex hosts the runtime directly rather than through Herdr's integration.
 // Report only state observed by the runtime, never guessed from screen text.
 function rexNote(state, ctx): void {
@@ -50,6 +70,7 @@ function rexNote(state, ctx): void {
 // no CEL_INBOX_ME and keep cwd-derived single-workspace scoping.
 function wsArgs(): string[] {
   const a = [];
+  if (SANDBOX) return a;
   const me = process.env.CEL_INBOX_ME;
   if (me && process.env.CEL_INBOX_ALL_WS !== "0") a.push("--all-workspaces");
   if (process.env.CEL_INBOX_WS) a.push("--workspace", process.env.CEL_INBOX_WS);
@@ -104,7 +125,7 @@ export default function celestialInbox(pi): void {
       getNativeTurnActive: () => nativeTurnActive,
       // Retirement cannot turn a failed/malformed count into an empty mailbox.
       countUnread: () => {
-        const value = execFileSync("bash", [celBin(), "inbox", "count", ...wsArgs()], {
+        const value = execFileSync(...celCmd(["inbox", "count", ...wsArgs()]), {
           cwd: lastCtx.cwd, encoding: "utf8", timeout: 5000,
           stdio: ["ignore", "pipe", "ignore"],
         }).trim();
@@ -235,6 +256,9 @@ export default function celestialInbox(pi): void {
     wakeForBacklog(ctx);
   }
 
+  // The wake's state as it is now (in a sandbox only).
+  function heartbeat(): void { wakeNote(stopped ? "off" : watcherAlive(watcher) ? "watching" : "deaf"); }
+
   function stopWatcher(): void {
     if (idleCheck) { clearInterval(idleCheck); idleCheck = null; }
     if (wakeTimer) { clearTimeout(wakeTimer); wakeTimer = null; }
@@ -250,7 +274,7 @@ export default function celestialInbox(pi): void {
     // Native main-session lifetime, not a task's managed timer scope. Arm
     // only after a main event; ignored child factories own no timers/listeners.
     if (!idleCheck) {
-      idleCheck = setInterval(() => { if (!restartTimer) ensureWatcher(lastCtx); }, envMs("CEL_INBOX_WATCH_CHECK_MS", 60000));
+      idleCheck = setInterval(() => { if (!restartTimer) ensureWatcher(lastCtx); heartbeat(); }, envMs("CEL_INBOX_WATCH_CHECK_MS", 60000));
       try { idleCheck.unref(); } catch {}
     }
     if (!exitHandlerInstalled) {
@@ -260,7 +284,7 @@ export default function celestialInbox(pi): void {
     const w0 = watcher; watcher = null;
     if (ownsPid(w0)) { try { process.kill(-w0.pid, "SIGTERM"); } catch {} }
     try {
-      const w = spawn("bash", [celBin(), "inbox", "watch", ...wsArgs(), "--parent", String(process.pid)], {
+      const w = spawn(...celCmd(["inbox", "watch", ...wsArgs(), "--parent", String(process.pid)]), {
         cwd: (ctx && ctx.cwd) || process.cwd(),
         detached: true, // own process group, so shutdown can kill the pipeline
         stdio: ["ignore", "pipe", "ignore"],
@@ -298,7 +322,7 @@ export default function celestialInbox(pi): void {
   // not empty, so the wake still reads, and the read says what is wrong.
   function unreadCount(ctx): number {
     try {
-      const n = execFileSync("bash", [celBin(), "inbox", "count", ...wsArgs()], {
+      const n = execFileSync(...celCmd(["inbox", "count", ...wsArgs()]), {
         cwd: (ctx && ctx.cwd) || process.cwd(),
         encoding: "utf8", timeout: 15000, stdio: ["ignore", "pipe", "ignore"],
       }).trim();
@@ -341,7 +365,7 @@ export default function celestialInbox(pi): void {
   function drain(ctx): string {
     let out;
     try {
-      out = execFileSync("bash", [celBin(), "inbox", "read", "--json", ...wsArgs()], {
+      out = execFileSync(...celCmd(["inbox", "read", "--json", ...wsArgs()]), {
         cwd: (ctx && ctx.cwd) || process.cwd(),
         encoding: "utf8", timeout: 15000, stdio: ["ignore", "pipe", "ignore"],
       });
@@ -392,7 +416,7 @@ export default function celestialInbox(pi): void {
     const out = boundedOutput(envMs("CEL_HERE_OUTPUT_MAX", 64 * 1024));
     let child;
     try {
-      child = spawn("bash", [celBin(), "here", verb, ...args.split(/\s+/).filter(Boolean)], {
+      child = spawn(...celCmd(["here", verb, ...args.split(/\s+/).filter(Boolean)]), {
         cwd: (ctx && ctx.cwd) || process.cwd(), stdio: ["ignore", "pipe", "pipe"], env: process.env,
       });
     } catch (e) { resolve(`cel here ${verb}: could not start (${e})`); return promise; }
@@ -413,6 +437,7 @@ export default function celestialInbox(pi): void {
   }
   function registerHereCommands(pi): void {
     const role = process.env.CEL_ROLE || "";
+    if (SANDBOX) return; // `cel here` is the host's
     if (!["core", "root", "orchestrator", "solo"].includes(role)) return;
     if (typeof pi.registerCommand !== "function") return;
     const verbs = role === "core" ? { ...HERE_VERBS, ...HERE_CORE_VERBS } : HERE_VERBS;
@@ -450,13 +475,14 @@ export default function celestialInbox(pi): void {
     lastCtx = ctx; nativeTurnActive = false; rexNote("idle", ctx); waking = false;
     if (!shutDown) ensureWatcher(ctx);
     if (owed && lastCtx) scheduleWake(lastCtx);
+    heartbeat();
   });
   // A turn STARTING after session_shutdown proves the session resumed.
   const resumed = (ctx) => {
     if (!shutDown || retiring || exiting) return;
     shutDown = false; stopped = false; ensureWatcher(ctx);
   };
-  onMain("session_start", (_e, ctx) => { rexNote("idle", ctx); shutDown = false; stopped = false; nativeTurnActive = false; lastCtx = ctx; startWatcher(ctx); wakeForBacklog(ctx); startRetirement(ctx); });
+  onMain("session_start", (_e, ctx) => { rexNote("idle", ctx); shutDown = false; stopped = false; nativeTurnActive = false; lastCtx = ctx; startWatcher(ctx); heartbeat(); wakeForBacklog(ctx); startRetirement(ctx); });
   onMain("session_tree", (_e, ctx) => { lastCtx = ctx; });
   onMain("agent_start", (_e, ctx) => { lastCtx = ctx; nativeTurnActive = true; resumed(ctx); });
   onMain("before_agent_start", (_e, ctx) => {
@@ -475,5 +501,5 @@ export default function celestialInbox(pi): void {
       },
     };
   });
-  onMain("session_shutdown", () => { reviewerRetirement?.dispose(); reviewerRetirement = null; shutDown = true; stopped = true; stopWatcher(); });
+  onMain("session_shutdown", () => { reviewerRetirement?.dispose(); reviewerRetirement = null; shutDown = true; stopped = true; stopWatcher(); heartbeat(); });
 }
