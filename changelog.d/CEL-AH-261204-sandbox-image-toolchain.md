@@ -1,0 +1,2 @@
+### Changed
+- The sandbox image (local-docker, and the Daytona agent snapshot) now has Python 3 with pip and venv, a C toolchain (`build-essential`), jq, unzip and the ssh client. `pip install --user` works for the agent, and its `~/.local/bin` is on `PATH`. The image is rebuilt by the next `cel update`, and the next `cel sandbox image push --provider daytona` makes a new snapshot. See docs/sandboxes.md.
