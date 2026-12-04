@@ -1,6 +1,7 @@
 //! `cel-agent relay` taking 127.0.0.1:8318 over from a relay of its own
 //! left behind, and never touching a process that is not one.
 
+use std::io::{BufRead, BufReader, Read};
 use std::net::{TcpListener, TcpStream};
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Stdio};
@@ -13,12 +14,25 @@ fn scratch(tag: &str) -> PathBuf {
     d
 }
 
-fn free_port() -> u16 {
-    TcpListener::bind("127.0.0.1:0")
-        .unwrap()
-        .local_addr()
-        .unwrap()
-        .port()
+/// The port a relay said it listens on (its first line on stderr); the rest
+/// of its stderr is read on, so its later lines never meet a closed pipe.
+fn said_port(r: &mut Child) -> u16 {
+    let err = r.stderr.take().unwrap();
+    let (tx, rx) = std::sync::mpsc::channel();
+    std::thread::spawn(move || {
+        let mut err = BufReader::new(err);
+        let mut line = String::new();
+        let _ = err.read_line(&mut line);
+        let _ = tx.send(line);
+        let _ = err.read_to_end(&mut Vec::new());
+    });
+    let line = rx
+        .recv_timeout(Duration::from_secs(10))
+        .expect("the relay said nothing on stderr for 10 s");
+    line.trim_end()
+        .strip_prefix("cel relay: listening on 127.0.0.1:")
+        .and_then(|p| p.parse().ok())
+        .unwrap_or_else(|| panic!("the relay's first line was {line:?}"))
 }
 
 fn relay(root: &Path, port: u16, bind_secs: &str) -> Child {
@@ -54,10 +68,24 @@ fn pid_in(root: &Path) -> Option<u32> {
 }
 
 #[test]
+fn a_relay_given_port_0_says_the_port_the_system_chose() {
+    let root = scratch("port0");
+    let mut r = relay(&root, 0, "1");
+    let port = said_port(&mut r);
+    assert_ne!(port, 0);
+    assert!(TcpStream::connect(("127.0.0.1", port)).is_ok());
+    assert_eq!(pid_in(&root), Some(r.id()));
+    let _ = r.kill();
+    let _ = r.wait();
+    let _ = std::fs::remove_dir_all(&root);
+}
+
+#[test]
 fn a_new_relay_takes_over_from_a_stale_one_of_its_own() {
     let root = scratch("takeover");
-    let port = free_port();
-    let mut old = relay(&root, port, "10");
+    // A port the system chose, read back: no other listener can hold it.
+    let mut old = relay(&root, 0, "10");
+    let port = said_port(&mut old);
     assert!(
         until(5, || pid_in(&root) == Some(old.id())),
         "the first relay wrote no pidfile"
