@@ -668,3 +668,25 @@ test_rex_server_starts_in_its_own_scope_with_oom_policy_continue() {
   words="$(_rex_server_start_argv off)"
   case "$words" in *--tailscale*) echo 'a server that did not serve the tailnet came back serving it'; return 1 ;; esac
 }
+
+# A sandbox named for one launch (cel run --sandbox, in _REX_SANDBOX) is that
+# launch's alone: the launch clears it, so the next launch from the same shell
+# - even with the value left global and exported - runs its runtime here.
+test_rex_launch_clears_the_sandbox_it_was_given() {
+  _rext_setup
+  local fr="$RT/fakeroot" rc=0 i
+  mkdir -p "$fr/bin"
+  printf '#!/bin/bash\nprintf "%%s\\n" "$*" > "$CEL_REX_STATE/attached"\nexec sleep 300\n' > "$fr/bin/cel"
+  chmod +x "$fr/bin/cel"
+  export _REX_SANDBOX=sb-one
+  CEL_ROOT="$fr" _rex_launch sb-agent omp "$RT/ws/repos/widget" sb-agent "" > "$RT/out" 2>&1 || rc=$?
+  [ "$rc" = 0 ] || { cat "$RT/out"; unset _REX_SANDBOX; _rext_down; return 1; }
+  [ -z "${_REX_SANDBOX+set}" ] || { echo "the launch left _REX_SANDBOX=$_REX_SANDBOX behind"; unset _REX_SANDBOX; _rext_down; return 1; }
+  ! env | grep -q '^_REX_SANDBOX=' || { echo 'the launch left _REX_SANDBOX in the environment'; _rext_down; return 1; }
+  for ((i=0;i<50;i++)); do [ -s "$CEL_REX_STATE/attached" ] && break; sleep 0.1; done
+  assert_eq "$(cat "$CEL_REX_STATE/attached" 2>/dev/null)" "sandbox attach sb-one" || { _rext_down; return 1; }
+  _rex_launch plain-agent omp "$RT/ws/repos/widget" plain-agent "" > "$RT/out" 2>&1 || rc=$?
+  [ "$rc" = 0 ] || { cat "$RT/out"; _rext_down; return 1; }
+  _rext_wait_runtime || { echo 'the next launch did not start its runtime here'; _rext_down; return 1; }
+  _rext_down
+}

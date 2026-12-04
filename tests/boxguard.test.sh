@@ -310,9 +310,28 @@ _wd_cmd() { # <commit> <verb>
     CEL_ROOT="$T/work"; cmd_watchdog "$2" )
 }
 
+# The fake root only exists for a suite user who is not root: as uid 0 every
+# path would be the real one (/opt, /var/lib/cel, /etc, /usr/local), so every
+# test that uses it says so and stands down first.
+_wd_not_as_root() { # <test>
+  [ "$(id -u)" = 0 ] || return 1
+  echo "  skip $1: the fake root needs a non-root suite user (running as uid 0)" >&2
+}
+# Every test here that builds the fake root or names it stands down as root -
+# a new one that forgets would install into the real system paths.
+test_watchdog_every_fake_root_test_stands_down_as_root() {
+  local missing
+  missing="$(perl -0ne 'while (/^(test_\w+)\(\) \{\n(.*?)^\}\n/msg) { my ($n, $b) = ($1, $2);
+      next if $n eq "test_watchdog_every_fake_root_test_stands_down_as_root";
+      print "$n\n" if $b =~ /_wd_fake\b|_wd_cmd\b|CEL_WATCHDOG_FAKE_ROOT/ && $b !~ /\A  ! _wd_not_as_root "\$\{FUNCNAME\[0\]\}" \|\| return 0\n/ }' \
+    "$CEL_ROOT/tests/boxguard.test.sh")"
+  [ -z "$missing" ] || { echo "fake-root tests that would run as root: $missing"; return 1; }
+}
+
 _wd_mode_owner() { stat -c '%a %u' "$1"; }
 
 test_watchdog_install_refuses_a_commit_not_on_origin_main() {
+  ! _wd_not_as_root "${FUNCNAME[0]}" || return 0
   _wd_fake
   local out rc=0; out="$(_wd_cmd "$OFF_MAIN" install 2>&1)" || rc=$?
   [ "$rc" -ne 0 ] || { echo "installed a commit off origin/main"; return 1; }
@@ -325,6 +344,7 @@ test_watchdog_install_refuses_a_commit_not_on_origin_main() {
 }
 
 test_watchdog_install_builds_root_owned_from_roots_own_clone() {
+  ! _wd_not_as_root "${FUNCNAME[0]}" || return 0
   _wd_fake
   # the watchdog that came before: unit text only, enabled and active
   : > "$R/etc/systemd/system/cel-manager-watchdog.timer"; : > "$R/etc/systemd/system/cel-manager-watchdog.service"
@@ -369,6 +389,7 @@ test_watchdog_install_builds_root_owned_from_roots_own_clone() {
 # cargo is rustup's proxy symlink. A rerun reuses /opt/cel-rust as it is - no
 # second rustup-init - and builds through the proxy.
 test_watchdog_install_reuses_a_toolchain_with_rustups_proxy_symlinks() {
+  ! _wd_not_as_root "${FUNCNAME[0]}" || return 0
   _wd_fake
   local tc="$R/opt/cel-rust" out
   curl() { echo "curl $*" >> "$T/log"; return 1; }
@@ -393,6 +414,7 @@ _wd_refused_proxy() { # <what> - install must refuse and build nothing
 }
 
 test_watchdog_install_refuses_a_cargo_symlink_out_of_the_toolchain() {
+  ! _wd_not_as_root "${FUNCNAME[0]}" || return 0
   _wd_fake
   local bin="$R/opt/cel-rust/cargo/bin"
   mkdir -p "$T/elsewhere" && cp "$bin/rustup" "$T/elsewhere/cargo" && chmod 0755 "$T/elsewhere/cargo"
@@ -405,6 +427,7 @@ test_watchdog_install_refuses_a_cargo_symlink_out_of_the_toolchain() {
 }
 
 test_watchdog_install_refuses_a_cargo_symlink_to_a_file_others_can_write() {
+  ! _wd_not_as_root "${FUNCNAME[0]}" || return 0
   _wd_fake
   local bin="$R/opt/cel-rust/cargo/bin"
   cp "$bin/rustup" "$bin/cargo-real" && chmod 0757 "$bin/cargo-real"
@@ -418,6 +441,7 @@ test_watchdog_install_refuses_a_cargo_symlink_to_a_file_others_can_write() {
 # ...and every folder from that file up to the toolchain is root's too: a
 # folder others can write lets them swap the file under root.
 test_watchdog_install_refuses_a_cargo_symlink_into_a_folder_others_can_write() {
+  ! _wd_not_as_root "${FUNCNAME[0]}" || return 0
   _wd_fake
   local bin="$R/opt/cel-rust/cargo/bin"
   mkdir "$bin/sub" && cp "$bin/rustup" "$bin/sub/cargo-real" && chmod 0755 "$bin/sub/cargo-real"
@@ -438,13 +462,6 @@ _wd_refused_parent() { # <message part> <what>
   assert_contains "$out" "$1" || return 1
   ! grep -q '^cargo' "$T/log" 2>/dev/null || { echo "built under $2"; return 1; }
   [ ! -e "$R/usr/local/libexec/cel/cel-watchdog" ] || { echo "a binary was installed under $2"; return 1; }
-}
-
-# The fake root only exists for a suite user who is not root: as uid 0 every
-# path would be the real one, so these say so and stand down.
-_wd_not_as_root() { # <test>
-  [ "$(id -u)" = 0 ] || return 1
-  echo "  skip $1: the fake root needs a non-root suite user (running as uid 0)" >&2
 }
 
 test_watchdog_install_refuses_folders_above_roots_that_are_not_roots() {
@@ -487,6 +504,7 @@ test_watchdog_install_group_writable_folders_above_roots() {
 # command gets), not root's passwd home; its sudo check is skipped, not left
 # to print errors that read like the install failed.
 test_watchdog_rustup_init_skips_its_sudo_check_and_keeps_roots_home() {
+  ! _wd_not_as_root "${FUNCNAME[0]}" || return 0
   _wd_fake
   local arch stub="$T/stub-init" sum
   case "$(uname -m)" in x86_64|amd64) arch=x64 ;; *) arch=arm64 ;; esac
@@ -505,6 +523,7 @@ test_watchdog_rustup_init_skips_its_sudo_check_and_keeps_roots_home() {
 # A failing enable never leaves the box without a watchdog: the old units
 # stay, enabled and active, and the error says why.
 test_watchdog_install_failing_enable_keeps_the_old_watchdog() {
+  ! _wd_not_as_root "${FUNCNAME[0]}" || return 0
   _wd_fake
   : > "$R/etc/systemd/system/cel-manager-watchdog.timer"; : > "$R/etc/systemd/system/cel-manager-watchdog.service"
   : > "$T/active.cel-manager-watchdog.timer"; : > "$T/fail-enable"
@@ -521,6 +540,7 @@ test_watchdog_install_failing_enable_keeps_the_old_watchdog() {
 # THE BOOTSTRAP TRUST ANCHOR: once root has its own clone, the owner's
 # checkout never runs as root again - it refuses and names root's copy.
 test_watchdog_second_install_from_the_owners_checkout_is_refused() {
+  ! _wd_not_as_root "${FUNCNAME[0]}" || return 0
   _wd_fake
   _wd_cmd "$ON_MAIN" install >/dev/null || { echo "first install failed: $(cat "$T/log")"; return 1; }
   : > "$T/log"
@@ -536,6 +556,7 @@ test_watchdog_second_install_from_the_owners_checkout_is_refused() {
 # From root's clone: fetch, check out the owner's commit, then re-exec the
 # clone's own bin/cel (here a recorder) with --from-clone <commit>.
 test_watchdog_install_from_roots_clone_reexecs_the_clone() {
+  ! _wd_not_as_root "${FUNCNAME[0]}" || return 0
   _wd_fake
   _wd_cmd "$ON_MAIN" install >/dev/null || { echo "first install failed: $(cat "$T/log")"; return 1; }
   # the owner moves on to a new commit on main
@@ -574,10 +595,26 @@ test_watchdog_root_refuses_every_other_command() {
   CEL_AS_ROOT=1 "$CEL_ROOT/bin/cel" watchdog print >/dev/null || { echo "cel watchdog print refused as root"; return 1; }
 }
 
+# The re-exec's marker (_CEL_ROOT_ENV) is no way past the clean environment:
+# one handed in with anything else - here the owner's HOME and XDG dirs, as
+# sudo -E or env_keep would leave them - is refused before anything runs. The
+# same command without it re-executes cleanly and runs.
+test_watchdog_root_refuses_a_forged_clean_environment_marker() {
+  local h out rc=0
+  h="$(mktemp -d)"
+  out="$(_CEL_ROOT_ENV=1 HOME="$h" XDG_DATA_HOME="$h/.local/share" CEL_AS_ROOT=1 "$CEL_ROOT/bin/cel" watchdog print 2>&1)" || rc=$?
+  rm -rf "$h"
+  assert_eq "$rc" 1 || { echo "a forged marker ran root's cel: $out"; return 1; }
+  assert_contains "$out" "refusing to run as root" || return 1
+  case "$out" in *ExecStart=*) echo "it printed the unit anyway: $out"; return 1 ;; esac
+  CEL_AS_ROOT=1 "$CEL_ROOT/bin/cel" watchdog print >/dev/null || { echo "cel watchdog print refused without the marker"; return 1; }
+}
+
 # The owner's HOME and XDG dirs are what sudo may leave in root's
 # environment. A runtime planted there is read by the owner's own `cel
 # watchdog status` (it matches root's copy) and never by root's (no match).
 test_watchdog_root_startup_ignores_the_owners_home() {
+  ! _wd_not_as_root "${FUNCNAME[0]}" || return 0
   _wd_fake
   _wd_cmd "$ON_MAIN" install >/dev/null || { echo "install failed: $(cat "$T/log")"; return 1; }
   local h="$T/ownerhome" out
@@ -592,6 +629,7 @@ test_watchdog_root_startup_ignores_the_owners_home() {
 }
 
 test_watchdog_uninstall_removes_binary_config_clone_and_toolchain() {
+  ! _wd_not_as_root "${FUNCNAME[0]}" || return 0
   _wd_fake
   _wd_cmd "$ON_MAIN" install >/dev/null || { echo "install failed"; return 1; }
   _wd_cmd "$ON_MAIN" uninstall >/dev/null || { echo "uninstall failed"; return 1; }
@@ -609,7 +647,7 @@ test_watchdog_uninstall_removes_binary_config_clone_and_toolchain() {
 # watchdog install (even half-way) has root's clone there, and the advice
 # then names it instead of $CEL_ROOT.
 test_watchdog_install_needs_root() {
-  [ "$(id -u)" != 0 ] || return 0
+  ! _wd_not_as_root "${FUNCNAME[0]}" || return 0
   local out rc=0
   out="$(unset CEL_WATCHDOG_FAKE_ROOT; _wd_installed_once() { return 1; }; cmd_watchdog install 2>&1)" || rc=$?
   [ "$rc" -ne 0 ] || { echo "installed without root"; return 1; }
@@ -617,6 +655,7 @@ test_watchdog_install_needs_root() {
 }
 
 test_watchdog_print_shows_the_unit() {
+  ! _wd_not_as_root "${FUNCNAME[0]}" || return 0
   local out r; r="$(mktemp -d)"
   out="$(CEL_WATCHDOG_FAKE_ROOT="$r" cmd_watchdog print)"; rm -rf "$r"
   assert_contains "$out" "ExecStart=/usr/local/libexec/cel/cel-watchdog tick"
@@ -627,6 +666,7 @@ test_watchdog_print_shows_the_unit() {
 
 # cel doctor and cel update compare the owner's fresh build with root's.
 test_watchdog_doctor_and_update_compare_with_roots_copy() {
+  ! _wd_not_as_root "${FUNCNAME[0]}" || return 0
   _wd_fake
   local out rc
   export CEL_WATCHDOG_FAKE_ROOT="$R"
@@ -691,6 +731,7 @@ test_watchdog_build_is_reproducible() {
 # cel runs through runuser; an answering one, or an active unit, is left be;
 # a config others can write is refused before anything runs.
 test_watchdog_tick_hands_off_through_runuser() {
+  ! _wd_not_as_root "${FUNCNAME[0]}" || return 0
   _wd_fake
   local bin me uid out rc
   bin="$(_wd_suite_watchdog)" || bin="$(_wd_cargo_build "$CEL_ROOT/rust" "$T/target" "$ON_MAIN")" || { echo "build failed"; return 1; }
