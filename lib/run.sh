@@ -1877,6 +1877,15 @@ _run_sandbox_up() ( # provider name ws inbox-me cwd runtime env-role models toke
     if [ "$state" = stopped ]; then
       "$cel" sandbox resume "$id" >/dev/null || _run_sandbox_fail "cel run --sandbox: sandbox $id is stopped and did not resume"
     fi
+    # The line's caps apply to the reused sandbox where they are higher than
+    # its own (never lower): a token near its cap gets more by running the
+    # line again with a bigger --sandbox-max-tokens. The token is unchanged.
+    out="$("$cel" sandbox caps "$id" --only-raise --per-day --max-tokens "$tokens" --max-requests "$requests" \
+      --token-ttl "$ttl" --ttl "$ttl")" \
+      || _run_sandbox_fail "cel run --sandbox: the caps of sandbox $id could not be applied"
+    if [ "$(jq '.changed | length' <<<"$out")" -gt 0 ]; then
+      c_ok "sandbox $id caps raised: $(jq -r '[.changed[] as $k | "\($k) \(.old[$k]) -> \(.new[$k])"] | join(", ")' <<<"$out")" >&2
+    fi
     # Its cel-agent is the host's current one, or is put in again and checked.
     agent_bin="${XDG_DATA_HOME:-$HOME/.local/share}/cel/bin/current/cel-agent"
     want="$(sha256sum "$agent_bin" 2>/dev/null | cut -d' ' -f1)"
@@ -1904,7 +1913,7 @@ _run_sandbox_up() ( # provider name ws inbox-me cwd runtime env-role models toke
   fi
   branch="$(git -C "$cwd" symbolic-ref -q --short HEAD 2>/dev/null || true)"
   out="$("$cel" sandbox create --provider "$provider" --owner "$name" --workspace "$ws" --agent "$me" --purpose agent \
-    --ttl "$ttl" --models "$models" --max-requests "$requests" --max-tokens "$tokens" \
+    --ttl "$ttl" --models "$models" --max-requests "$requests" --max-tokens "$tokens" --per-day \
     ${branch:+--branch "$branch"})" \
     || _run_sandbox_fail "cel run --sandbox: no sandbox was made on $provider"
   id="$(jq -r .id <<<"$out")"
@@ -3174,7 +3183,7 @@ _run_lane_remember_current_model() { # cwd name runtime model pid dry
 _cmd_run() { # shared role/runtime resolution; cmd_run holds admission for actual starts
   local role="" repo="" product="" workspace="" branch="" pr="" dry_run=0 force=0
   local restart=0 fresh=0 pane_opt="" solo_forced=0 lane=""
-  local sandbox="" sandbox_models="" sandbox_tokens=2000000 sandbox_requests=1000 sandbox_ttl=1440 sandbox_restart=0
+  local sandbox="" sandbox_models="" sandbox_tokens=100000000 sandbox_requests=100000 sandbox_ttl=1440 sandbox_restart=0
   local profile="" model_opt="" thinking_opt="" remember_model_pid="" handoff=""
   local CEL_OPENCODE_CONFIG_FILE="" CEL_OPENCODE_AGENT=""
   local session_backend="${CEL_SESSION_BACKEND:-}" backend_opt=""

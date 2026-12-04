@@ -22,7 +22,7 @@ use std::collections::BTreeMap;
 use std::fs;
 
 use crate::provider::Any;
-use crate::{bail, boxconfig, ledger, paths, util, Error, Result};
+use crate::{bail, boxconfig, ledger, paths, receipt, util, Error, Result};
 
 pub const STEP_USD: f64 = 50.0;
 pub const CEILING_DEFAULT_USD: f64 = 100.0;
@@ -176,24 +176,52 @@ fn owner_ws() -> String {
 
 /// `cel inbox send root <msg> --kind escalation --fp <fp>`, by this same binary.
 fn send(msg: &str, fp: &str) -> Result<()> {
+    send_to("root", &owner_ws(), msg, fp)
+}
+
+/// A cap warning (receipt::cap_warnings) to the agent in the sandbox, whose
+/// mail the relay carries in, and to root.
+///
+/// Detached: the sends run on a thread of their own, which waits for each
+/// `cel inbox send` (so none is left a zombie), and the caller - a model
+/// request in the proxy - never waits for them, however slow they are.
+pub fn warn_cap(r: &receipt::Receipt, msgs: Vec<String>) {
+    if msgs.is_empty() {
+        return;
+    }
+    let (id, agent, ws) = (r.id.clone(), r.agent.clone(), r.workspace.clone());
+    let _ = std::thread::Builder::new()
+        .name("cap-warning".into())
+        .spawn(move || {
+            for msg in msgs {
+                let fp = format!("sandbox-cap:{id}:{msg}");
+                if let Some(a) = &agent {
+                    let _ = send_to(a, &ws, &msg, &fp);
+                }
+                let _ = send(&msg, &fp);
+            }
+        });
+}
+
+fn send_to(to: &str, ws: &str, msg: &str, fp: &str) -> Result<()> {
     let me = std::env::current_exe()?;
     let o = std::process::Command::new(me)
         .args([
             "inbox",
             "send",
-            "root",
+            to,
             msg,
             "--from",
             "cel-sandbox",
             "--kind",
             "escalation",
         ])
-        .args(["--workspace", &owner_ws(), "--fp", fp])
+        .args(["--workspace", ws, "--fp", fp])
         .stdin(std::process::Stdio::null())
         .output()?;
     if !o.status.success() {
         bail!(
-            "cel inbox send root: {}",
+            "cel inbox send {to}: {}",
             String::from_utf8_lossy(&o.stderr).trim()
         );
     }

@@ -12,7 +12,7 @@ use crate::{bail, bundle, ledger, paths, reaper, util, Error, Result};
 
 const USAGE: &str = "usage: cel sandbox <op> ...
   create   --provider P --owner O [--workspace W] [--purpose job|agent] [--ttl MIN] [--idle MIN]
-           [--max-usd N] [--image I] [--models a,b --max-requests N --max-tokens N [--token-ttl MIN]]
+           [--max-usd N] [--image I] [--models a,b --max-requests N --max-tokens N [--token-ttl MIN] [--per-day]]
            [--agent NAME]   (an agent sandbox whose mail the lifecycle unit relays; needs --workspace)
   resolve  <id>                 status <id>            list [--owner O] [--all]
   exec     <id> [--timeout S] [--workdir /cel] -- <argv...>
@@ -21,6 +21,11 @@ const USAGE: &str = "usage: cel sandbox <op> ...
   put      <id> <local-file> <sandbox-path> [--mode 0644]
   get      <id> <sandbox-path> <local-file>
   stop|resume|destroy|cost <id>
+  caps     <id> [--max-tokens N] [--max-requests N] [--per-day] [--token-ttl MIN] [--ttl MIN]
+           [--max-usd N] [--only-raise]
+           (a live sandbox's caps, under its receipt's lock: the token is not changed; --token-ttl
+           and --ttl make the token and the sandbox last MIN minutes from now; --per-day counts
+           tokens and requests per day; --only-raise keeps any cap that is already higher)
   stop     --all                (every running paid sandbox: the one-step stop the spend notices name)
   dispatch --provider P --repo PATH --to REQUESTER --cmd 'COMMAND' [--ref REF] [--result PATH]...
            [--owner O] [--workspace W] [--timeout S] [--ttl MIN] [--max-usd N] [--image I]
@@ -39,7 +44,7 @@ struct Args {
 }
 
 /// Flags that take no value.
-const SWITCHES: &[&str] = &["--once", "--all", "--pr"];
+const SWITCHES: &[&str] = &["--once", "--all", "--pr", "--only-raise", "--per-day"];
 
 fn parse(args: &[String]) -> Result<Args> {
     let mut a = Args {
@@ -150,6 +155,7 @@ pub fn main(args: &[String]) -> i32 {
             "resume" => stop_resume(&a, false).await,
             "destroy" => destroy(&a).await,
             "cost" => cost(&a).await,
+            "caps" => caps(&a),
             "dispatch" => dispatch(&a).await,
             "collect" => collect(&a).await,
             "reap" => reap(&a).await,
@@ -258,6 +264,9 @@ fn new_box(a: &Args, purpose: &str, owner: &str) -> Result<NewBox> {
         caps.max_requests = a.num("max-requests", 0)?;
         caps.max_tokens = a.num("max-tokens", 0)?;
         caps.token_expires_at = util::now() + 60 * a.num("token-ttl", ttl_min)?;
+        if a.has("per-day") {
+            caps.window_secs = DAY;
+        }
         token = Some(format!("celsbx_{}", util::random_hex(32)?));
     }
     let workspace = a.one("workspace").unwrap_or("-").to_string();
@@ -445,6 +454,7 @@ async fn create(a: &Args) -> Out {
         "max-requests",
         "max-tokens",
         "token-ttl",
+        "per-day",
         "agent",
         "branch",
     ])?;
@@ -707,6 +717,189 @@ async fn destroy(a: &Args) -> Out {
         json!({ "receipt": to_json(&r), "reaper": to_json(&rep) }),
         code,
     ))
+}
+
+const DAY: u64 = 86400;
+
+/// The caps a sandbox is held to, as `caps` reports them.
+fn caps_json(c: &Caps, expires_at: u64) -> Value {
+    json!({
+        "max_tokens": c.max_tokens,
+        "max_requests": c.max_requests,
+        "window_secs": c.window_secs,
+        "token_expires_at": c.token_expires_at,
+        "expires_at": expires_at,
+        "max_usd": c.max_usd,
+    })
+}
+
+/// Changes a live sandbox's caps in its receipt, under its lock, where the
+/// proxy reads them on every request: the next request is held to them.
+/// The token itself, and everything else in the receipt, stay as they are.
+/// A cap below what is already used or held is refused. With `--only-raise`
+/// (the launch line on a reused sandbox) a cap is only ever raised: a lower
+/// value keeps the current one, and `--token-ttl` counts only when it is
+/// longer than the token's life so far (expiry minus creation).
+fn caps(a: &Args) -> Out {
+    a.only(&[
+        "max-tokens",
+        "max-requests",
+        "per-day",
+        "token-ttl",
+        "ttl",
+        "max-usd",
+        "only-raise",
+    ])?;
+    let id = a.id()?;
+    let raise = a.has("only-raise");
+    let tokens: Option<u64> = a
+        .has("max-tokens")
+        .then(|| a.num("max-tokens", 0))
+        .transpose()?;
+    let requests: Option<u64> = a
+        .has("max-requests")
+        .then(|| a.num("max-requests", 0))
+        .transpose()?;
+    let ttl: Option<u64> = a
+        .has("token-ttl")
+        .then(|| a.num("token-ttl", 0))
+        .transpose()?;
+    let life: Option<u64> = a.has("ttl").then(|| a.num("ttl", 0)).transpose()?;
+    let usd: Option<f64> = a
+        .has("max-usd")
+        .then(|| a.num("max-usd", 0.0))
+        .transpose()?;
+    let per_day = a.has("per-day");
+    if tokens.is_none()
+        && requests.is_none()
+        && ttl.is_none()
+        && life.is_none()
+        && usd.is_none()
+        && !per_day
+    {
+        bail!("name a cap to change: --max-tokens, --max-requests, --per-day, --token-ttl, --ttl or --max-usd");
+    }
+    if ttl == Some(0) || life == Some(0) {
+        bail!("--token-ttl and --ttl want minutes above 0");
+    }
+    if usd.is_some_and(|u| !u.is_finite() || u < 0.0) {
+        bail!("--max-usd wants a number of dollars, 0 or more");
+    }
+    // The ledger has its own lock; what it holds only grows, so a value
+    // above it now stays above it.
+    let spent = if usd.is_some() {
+        ledger::spent(id)?
+    } else {
+        0.0
+    };
+    let now = util::now();
+    let mut old = Caps::default();
+    let mut old_expires = 0;
+    let mut changed = Vec::new();
+    let r = receipt::update(id, |x| {
+        if !x.state.live() || x.state == State::DestroyRequested {
+            bail!(
+                "sandbox {id} is {}: its caps can no longer change",
+                x.state.as_str()
+            );
+        }
+        old = x.caps.clone();
+        old_expires = x.expires_at;
+        let model = x.token_sha256.is_some();
+        if (tokens.is_some() || requests.is_some() || ttl.is_some() || per_day) && !model {
+            bail!("sandbox {id} has no model token: --max-tokens, --max-requests, --per-day and --token-ttl cap one");
+        }
+        // A whole-life count becomes the first day's: never a lower cap.
+        if per_day && x.caps.window_secs == 0 {
+            x.caps.window_secs = DAY;
+        }
+        x.roll_window(now);
+        if usd.is_some() && model {
+            bail!("--max-usd caps compute spend only, and sandbox {id} has a model token: its model use is capped by --max-tokens and --max-requests");
+        }
+        let held = x.usage.tokens.saturating_add(x.usage.reserved);
+        if let Some(n) = tokens {
+            if !(raise && n <= x.caps.max_tokens) {
+                if n < held {
+                    bail!("--max-tokens {n} is below what sandbox {id} has already used or held: {held} tokens");
+                }
+                x.caps.max_tokens = n;
+            }
+        }
+        if let Some(n) = requests {
+            if !(raise && n <= x.caps.max_requests) {
+                if n < x.usage.requests {
+                    bail!("--max-requests {n} is below what sandbox {id} has already used: {} requests", x.usage.requests);
+                }
+                x.caps.max_requests = n;
+            }
+        }
+        if let Some(m) = ttl {
+            // In whole minutes, as it was given: created_at is stamped a
+            // moment after the expiry was worked out.
+            let life = x
+                .caps
+                .token_expires_at
+                .saturating_sub(x.created_at)
+                .div_ceil(60);
+            if !(raise && m <= life) {
+                x.caps.token_expires_at = now.saturating_add(m.saturating_mul(60));
+            }
+        }
+        if let Some(m) = life {
+            let had = x.expires_at.saturating_sub(x.created_at).div_ceil(60);
+            if !(raise && m <= had) {
+                x.expires_at = now.saturating_add(m.saturating_mul(60));
+            }
+        }
+        // A USD cap of 0 is none at all: higher than any number.
+        if let Some(u) = usd {
+            let higher = |a: f64, b: f64| (a == 0.0 && b != 0.0) || (b != 0.0 && a > b);
+            if !(raise && !higher(u, x.caps.max_usd)) {
+                if u != 0.0 && u < spent {
+                    bail!("--max-usd {u} is below what sandbox {id} has already spent: USD {spent:.2}");
+                }
+                x.caps.max_usd = u;
+            }
+        }
+        for (k, was, is) in [
+            ("max_tokens", old.max_tokens, x.caps.max_tokens),
+            ("max_requests", old.max_requests, x.caps.max_requests),
+            (
+                "token_expires_at",
+                old.token_expires_at,
+                x.caps.token_expires_at,
+            ),
+        ] {
+            if was != is {
+                changed.push(k);
+            }
+        }
+        // A raised cap may be warned about again at its new level.
+        if x.caps.max_tokens > old.max_tokens {
+            x.usage.warned.retain(|k| !k.starts_with("tokens@"));
+        }
+        if x.caps.max_requests > old.max_requests {
+            x.usage.warned.retain(|k| !k.starts_with("requests@"));
+        }
+        if old.window_secs != x.caps.window_secs {
+            changed.push("window_secs");
+        }
+        if old_expires != x.expires_at {
+            changed.push("expires_at");
+        }
+        if old.max_usd != x.caps.max_usd {
+            changed.push("max_usd");
+        }
+        Ok(())
+    })?;
+    ok(json!({
+        "id": r.id,
+        "old": caps_json(&old, old_expires),
+        "new": caps_json(&r.caps, r.expires_at),
+        "changed": changed,
+        "usage": to_json(&r.usage),
+    }))
 }
 
 async fn cost(a: &Args) -> Out {
