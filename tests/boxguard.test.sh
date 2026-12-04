@@ -415,6 +415,46 @@ test_watchdog_install_refuses_a_cargo_symlink_to_a_file_others_can_write() {
   rm -rf "$T"
 }
 
+# ...and every folder from that file up to the toolchain is root's too: a
+# folder others can write lets them swap the file under root.
+test_watchdog_install_refuses_a_cargo_symlink_into_a_folder_others_can_write() {
+  _wd_fake
+  local bin="$R/opt/cel-rust/cargo/bin"
+  mkdir "$bin/sub" && cp "$bin/rustup" "$bin/sub/cargo-real" && chmod 0755 "$bin/sub/cargo-real"
+  rm "$bin/cargo" && ln -s sub/cargo-real "$bin/cargo"
+  chmod 0757 "$bin/sub"
+  _wd_refused_proxy "a link into a folder others can write" || return 1
+  chmod 0775 "$bin/sub"
+  _wd_refused_proxy "a link into a folder its group can write" || return 1
+  rm -rf "$T"
+}
+
+# The folders above root's own (/opt, /var/lib, /usr/local/libexec, / itself)
+# are root's and writable by nobody else, or install refuses and names one.
+_wd_refused_parent() { # <folder> <what>
+  local out rc=0; out="$(_wd_cmd "$ON_MAIN" install 2>&1)" || rc=$?
+  [ "$rc" -ne 0 ] || { echo "installed under $2"; return 1; }
+  assert_contains "$out" "$1 is not root's" || return 1
+  ! grep -q '^cargo' "$T/log" 2>/dev/null || { echo "built under $2"; return 1; }
+  [ ! -e "$R/usr/local/libexec/cel/cel-watchdog" ] || { echo "a binary was installed under $2"; return 1; }
+}
+
+test_watchdog_install_refuses_folders_above_roots_that_are_not_roots() {
+  _wd_fake
+  chmod 0757 "$R/opt"
+  _wd_refused_parent "$R/opt" "an /opt others can write" || return 1
+  chmod 0755 "$R/opt"; mkdir -p "$R/var/lib"; chmod 0775 "$R/var/lib"
+  _wd_refused_parent "$R/var/lib" "a /var/lib its group can write" || return 1
+  chmod 0755 "$R/var/lib"; chmod 0757 "$R"
+  _wd_refused_parent "$R" "a / others can write" || return 1
+  chmod 0755 "$R"
+  # owned by someone else: the suite's user plays root, so a folder of the
+  # real root's is "not root's" here
+  ln -s /usr/share "$R/usr/local"
+  _wd_refused_parent "/usr/share" "a /usr/local of someone else's" || return 1
+  rm -rf "$T"
+}
+
 # rustup-init runs with HOME=/var/lib/cel (root's, the one HOME every root
 # command gets), not root's passwd home; its sudo check is skipped, not left
 # to print errors that read like the install failed.

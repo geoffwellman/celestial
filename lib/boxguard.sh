@@ -354,8 +354,21 @@ _wd_root_owned() { # <path>
   ids="$(_wd_root_ids)"
   [ "${st%% *}" = "${ids%%:*}" ] && (( (8#${st##* } & 8#022) == 0 ))
 }
+# Every existing folder above <path> (resolved), up to and including <top>, is
+# root's and writable by nobody else. Otherwise prints the first that is not
+# (or <path> itself, resolved, when it is not under <top>).
+_wd_root_parents() { # <path> <top>
+  local p top; p="$(readlink -m -- "$1")"; top="$(readlink -m -- "$2")"
+  while [ "$p" != / ]; do
+    p="$(dirname -- "$p")"
+    [ ! -e "$p" ] || _wd_root_owned "$p" || { printf '%s' "$p"; return 1; }
+    [ "$p" != "$top" ] || return 0
+  done
+  readlink -m -- "$1"; return 1
+}
 # Root's, or one of rustup's proxies (cargo -> rustup): a link of root's whose
-# target is one hop away, inside <dir>, and a file of root's itself.
+# target is one hop away, inside <dir>, a file of root's itself, and in
+# folders of root's all the way up to <dir>.
 _wd_root_owned_in() { # <path> <dir>
   [ -L "$1" ] || { _wd_root_owned "$1"; return; }
   local u ids t d
@@ -366,10 +379,18 @@ _wd_root_owned_in() { # <path> <dir>
   [[ "$t" == /* ]] || t="$(dirname -- "$1")/$t"
   [ -f "$t" ] && [ ! -L "$t" ] || return 1
   t="$(readlink -e -- "$t")" && d="$(readlink -e -- "$2")" || return 1
-  [[ "$t" == "$d"/* ]] && _wd_root_owned "$t"
+  [[ "$t" == "$d"/* ]] && _wd_root_owned "$t" && _wd_root_parents "$t" "$d" >/dev/null
 }
-# A folder of root's: created 0755, or accepted only if it already is root's.
+# Dies, naming the folder, unless every folder above <dir> is root's.
+_wd_root_parents_ok() { # <dir>
+  local bad
+  bad="$(_wd_root_parents "$1" "$(_wd_path /)")" \
+    || die "cel watchdog install: $bad is not root's, or others can write to it (it holds $1) - fix it first"
+}
+# A folder of root's: created 0755, or accepted only if it already is root's;
+# either way only under folders of root's.
 _wd_root_dir() { # <dir>
+  _wd_root_parents_ok "$1"
   if [ -e "$1" ] || [ -L "$1" ]; then
     { [ -d "$1" ] && [ ! -L "$1" ] && _wd_root_owned "$1"; } \
       || die "cel watchdog install: $1 exists and is not a root-owned folder - remove it first"
@@ -534,8 +555,9 @@ _wd_install() { # [<commit> | --from-clone <commit>]
 # the box with the watchdog it had.
 _wd_build_install() { # <owner> <uid> <cel_root> <commit>
   local owner="$1" uid="$2" cel_root="$3" commit="$4" ids src tgt lib built sha units out
-  ids="$(_wd_root_ids)"
+  ids="$(_wd_root_ids)"; lib="$(_wd_path "${_BOXGUARD_WD_EXEC%/*}")"
   src="$(_wd_path /var/lib/cel/watchdog-src)"; tgt="$(_wd_path /var/lib/cel/watchdog-target)"
+  _wd_root_parents_ok "$lib"   # before the build: nothing built goes under someone else's folder
   _wd_toolchain "$src"
   _wd_root_dir "$tgt"
   ( cd "$src/rust" && _wd_rust_env CARGO_TARGET_DIR="$tgt" CEL_BUILD_COMMIT="$commit" CARGO_BUILD_JOBS="$(boxguard_cargo_jobs)" \
@@ -544,7 +566,6 @@ _wd_build_install() { # <owner> <uid> <cel_root> <commit>
   built="$tgt/$_BOXGUARD_WD_TARGET/release/cel-watchdog"
   [ -s "$built" ] || die "cel watchdog install: the build left no $built"
 
-  lib="$(_wd_path "${_BOXGUARD_WD_EXEC%/*}")"
   _wd_root_dir "$lib"
   { install -o "${ids%%:*}" -g "${ids##*:}" -m 0755 "$built" "$lib/.cel-watchdog.new" \
       && mv -fT "$lib/.cel-watchdog.new" "$lib/cel-watchdog"; } \
