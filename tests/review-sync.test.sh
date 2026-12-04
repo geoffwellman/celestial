@@ -96,3 +96,40 @@ test_review_sync_refuses_another_reviewers_checkout() {
   assert_eq "$(git -C "$mine" rev-parse HEAD)" "$OLD" || { rm -rf "$T"; return 1; }
   rm -rf "$T"
 }
+
+# What the forge names must be a full commit id, and it must arrive: a head
+# the fetch did not bring is not checked out on trust.
+test_review_sync_refuses_a_head_it_cannot_trust() {
+  _rs_setup
+  local co="$CEL_REVIEW_DIR/widget-pr-12" out h
+  for h in "${NEW:0:12}" "zz${NEW:2}"; do
+    printf '%s' "$h" > "$T/head"
+    if out="$(_rs_sync "$co" "$co")"; then echo "moved to forge head '$h': $out"; rm -rf "$T"; return 1; fi
+    assert_contains "$out" "not a full commit id" || { rm -rf "$T"; return 1; }
+    assert_eq "$(git -C "$co" rev-parse HEAD)" "$OLD" || { rm -rf "$T"; return 1; }
+  done
+  # a forge answer with no head at all is no answer
+  : > "$T/head"
+  if out="$(_rs_sync "$co" "$co")"; then echo "moved with no forge head: $out"; rm -rf "$T"; return 1; fi
+  assert_contains "$out" "cannot read widget#12" || { rm -rf "$T"; return 1; }
+  # a well-formed head the forge's pull ref does not carry
+  printf '%s' 0123456789abcdef0123456789abcdef01234567 > "$T/head"
+  if out="$(_rs_sync "$co" "$co")"; then echo "moved to a head that never arrived: $out"; rm -rf "$T"; return 1; fi
+  assert_contains "$out" "did not arrive" || { rm -rf "$T"; return 1; }
+  assert_eq "$(git -C "$co" rev-parse HEAD)" "$OLD" || { rm -rf "$T"; return 1; }
+  rm -rf "$T"
+}
+
+# A QA agent's checkout is <repo>-pr-<n>-qa-<focus> (reviewer_checkout_path):
+# its own QA agent moves it like any reviewer's.
+test_review_sync_moves_a_qa_agents_own_checkout() {
+  _rs_setup
+  local co="$CEL_REVIEW_DIR/widget-pr-12-qa-browser" out
+  git -C "$T/ws/repos/widget" worktree add -q --detach "$co" "$OLD"
+  out="$(_rs_sync "$co" "$co")" || { echo "refused a QA agent's own checkout: $out"; rm -rf "$T"; return 1; }
+  assert_eq "$(git -C "$co" rev-parse HEAD)" "$NEW" || { rm -rf "$T"; return 1; }
+  assert_contains "$out" "widget#12" || { rm -rf "$T"; return 1; }
+  # and not the plain reviewer's beside it
+  assert_eq "$(git -C "$CEL_REVIEW_DIR/widget-pr-12" rev-parse HEAD)" "$OLD" || { rm -rf "$T"; return 1; }
+  rm -rf "$T"
+}

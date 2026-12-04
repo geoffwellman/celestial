@@ -1850,6 +1850,13 @@ guard_classify() { # <role> <command>
   if [ "${CEL_ROLE:-}" = reviewer ]; then _guard_reviewer "$cmd"; return 0; fi
   # A REVIEWER'S CHECKOUT IS MOVED BY ITS REVIEWER ALONE (lib/review.sh): no
   # other role runs `cel review`, wherever it stands.
+  # KNOWN GAP: this matches the command as written, so a non-reviewer that
+  # reaches cel another way - `bash -c 'cel review sync'`, `command cel review
+  # sync`, a path to bin/cel - is not refused here. That is not the control:
+  # review_sync itself refuses unless CEL_ROLE=reviewer and the cwd is the
+  # checkout CEL_REVIEW_CHECKOUT names, and no agent's line may set either
+  # (_guard_cel_env_tamper). This rule only turns a doomed call into a
+  # refusal with a reason.
   if _guard_starts "$cmd" 'cel review'; then
     printf 'deny cel review sync is a PR reviewer'"'"'s own, run in the checkout cel run reviewer made for it - ask the PR'"'"'s reviewer to re-review'
     return 0
