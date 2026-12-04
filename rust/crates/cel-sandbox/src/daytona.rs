@@ -19,6 +19,8 @@
 //! | resume  | `POST /sandbox/{id}/start` |
 //! | destroy | `DELETE /sandbox/{id}` |
 //! | cost    | `GET /sandbox/{id}`: size times running time at the published prices |
+//! | refresh_activity | `POST /sandbox/{id}/last-activity` (operationId updateLastActivity) |
+//! | clear_end | `POST /sandbox/{id}/ttl/0` (no wall-clock TTL) |
 //! | attach  | `GET /sandbox/{id}`, `POST /sandbox/{id}/ssh-access?expiresInMinutes=1`, then the system `ssh -t` |
 //! | link    | as attach, with `ssh -T`: the program's stdin and stdout, raw |
 //!
@@ -231,6 +233,8 @@ fn info_of(v: &Value) -> Info {
         } else {
             state_word(st)
         },
+        // Its wall-clock TTL (`ttlMinutes`, `POST /sandbox/{id}/ttl/{m}`).
+        ends_at: v["autoDestroyAt"].as_str().and_then(util::rfc3339),
     }
 }
 
@@ -1490,6 +1494,35 @@ impl Provider for Daytona {
     async fn cost(&self, pid: &str) -> Result<f64> {
         let v = self.sandbox(pid, Instant::now() + deadline()).await?;
         self.meter(pid, &v, util::now())
+    }
+
+    /// `POST /sandbox/{id}/last-activity`: daytona.io's auto-stop counts
+    /// from the sandbox's last activity, which this sets to now.
+    async fn refresh_activity(&self, pid: &str) -> Result<()> {
+        let path = format!("/sandbox/{}/last-activity", q(pid));
+        self.api(
+            "POST",
+            &path,
+            None,
+            Retry::Safe,
+            Instant::now() + deadline(),
+        )
+        .await
+        .map(|_| ())
+    }
+
+    /// `POST /sandbox/{id}/ttl/0`: no wall-clock TTL.
+    async fn clear_end(&self, pid: &str) -> Result<()> {
+        let path = format!("/sandbox/{}/ttl/0", q(pid));
+        self.api(
+            "POST",
+            &path,
+            None,
+            Retry::Safe,
+            Instant::now() + deadline(),
+        )
+        .await
+        .map(|_| ())
     }
 }
 

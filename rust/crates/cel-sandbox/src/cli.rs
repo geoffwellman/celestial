@@ -692,12 +692,26 @@ async fn get(a: &Args) -> Out {
     ok(json!({ "id": r.id, "path": src, "file": local, "bytes": data.len() }))
 }
 
+/// `stop` and `resume` go by what the provider says, not the receipt alone:
+/// a sandbox the receipt says is running that the provider has stopped on
+/// its own is recorded stopped (`life.provider_stop`) - a stop is then done,
+/// and a resume resumes it.
 async fn stop_resume(a: &Args, stop: bool) -> Out {
     if stop && a.has("all") {
         return stop_all(a).await;
     }
     a.only(&[])?;
     let (r, p, pid) = open(a.id()?)?;
+    let r = if r.state == State::Running && p.status(&pid).await?.state == "stopped" {
+        reaper::record_provider_stop(&r.id, &r.provider, util::now(), false)?;
+        let r = receipt::load(&r.id)?;
+        if stop {
+            return ok(to_json(&r));
+        }
+        r
+    } else {
+        r
+    };
     let r = if stop {
         if r.state != State::Running {
             bail!("sandbox {} is {}", r.id, r.state.as_str());

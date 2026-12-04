@@ -922,27 +922,34 @@ fn not_resumable(r: &Receipt, now: u64) -> Option<String> {
 }
 
 fn tell_root(ws: &str, msg: &str, fp: &str) -> Result<()> {
+    tell("root", ws, msg, fp)
+}
+
+/// Inbox mail from `cel-sandbox` to `to` in workspace `ws`, under condition
+/// key `fp`; to root it is an escalation.
+pub(crate) fn tell(to: &str, ws: &str, msg: &str, fp: &str) -> Result<()> {
     let me = std::env::current_exe()?;
     let mut cmd = std::process::Command::new(me);
     cmd.args([
         "inbox",
         "send",
-        "root",
+        to,
         msg,
         "--from",
         "cel-sandbox",
-        "--kind",
-        "escalation",
         "--fp",
         fp,
     ]);
+    if to == "root" {
+        cmd.args(["--kind", "escalation"]);
+    }
     if ws != "-" {
         cmd.args(["--workspace", ws]);
     }
     let o = cmd.stdin(std::process::Stdio::null()).output()?;
     if !o.status.success() {
         bail!(
-            "cel inbox send root: {}",
+            "cel inbox send {to}: {}",
             String::from_utf8_lossy(&o.stderr).trim()
         );
     }
