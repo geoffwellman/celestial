@@ -1616,10 +1616,12 @@ _guard_rex_writes() { # <command> -> 0 when a piece runs a non-read rex command
 # the plain reviewer, an extra one (--focus) and a QA agent (--qa) alike -
 # reads, records its own verdict (cel solo review binds --by to its own
 # mailbox), mails (cel inbox), comments (gh pr comment, gh pr review
-# --comment) and runs the change (cel preview, cel serve, a browser). Its
-# product's agent does everything else. So git, cel and gh are ALLOWLISTS for
-# it, judged per piece that runs them (a review message that mentions `git
-# push` is mail); herdr's writes and any forge write by hand are refused.
+# --comment), runs the change (cel preview, cel serve, a browser) and moves
+# its own checkout to the PR's current head (cel review sync - git checkout
+# and switch stay refused). Its product's agent does everything else. So
+# git, cel and gh are ALLOWLISTS for it, judged per piece that runs them (a
+# review message that mentions `git push` is mail); herdr's writes and any
+# forge write by hand are refused.
 
 # git: every global option stripped, then a read verb. Refused outright: the
 # global options that run commands (-c, --config-env, --exec-path, and
@@ -1766,7 +1768,7 @@ _guard_reviewer_env_tamper() { # (after _guard_reviewer_pieces) -> 0 when a piec
   done
   return 1
 }
-_GUARD_REVIEWER_CEL='^cel$|^cel (help|version|status|fleet|profiles|budget|people)( |$)|^cel solo (review|approvals)( |$)|^cel inbox( |$)|^cel preview( |$)|^cel serve (list|start|stop)( |$)|^cel forge (pr (view|checks|reviews|list)|run (list|view|logs)|repo|whoami)( |$)|^cel (decide|learn) list( |$)|^cel sessions( --json)?$'
+_GUARD_REVIEWER_CEL='^cel$|^cel (help|version|status|fleet|profiles|budget|people)( |$)|^cel solo (review|approvals)( |$)|^cel review sync$|^cel inbox( |$)|^cel preview( |$)|^cel serve (list|start|stop)( |$)|^cel forge (pr (view|checks|reviews|list)|run (list|view|logs)|repo|whoami)( |$)|^cel (decide|learn) list( |$)|^cel sessions( --json)?$'
 _GUARD_REVIEWER_GH='^gh$|^gh (help|version|status|search|browse|auth status|api|pr (view|diff|checks|list|status|comment|review)|issue (view|list|comment)|run (view|list|watch)|repo view)( |$)'
 _guard_reviewer() { # <command> -> allow | deny <reason>
   local seg _GRG=""
@@ -1792,7 +1794,7 @@ _guard_reviewer() { # <command> -> allow | deny <reason>
       git|git\ *)
         _guard_reviewer_git "$seg" || { printf 'deny a reviewer runs read-only git (diff, log, show, status, rev-parse, ls-files, cat-file, blame, grep, merge-base, describe, fetch into remote-tracking refs), and none of the flags that write a file, run a program or pager, change config or point git at another repository (--output, --ext-diff, --textconv, --filters, grep -O/--open-files-in-pager, --show-signature, -p/--paginate, --help, --upload-pack, --set-upstream, fetch --recurse-submodules, -c, --git-dir, --work-tree, --namespace, -C outside its own checkout) - it writes no repository and judges the PR as pushed: %s' "$seg"; return 0; } ;;
       cel|cel\ *)
-        [[ "$seg" =~ $_GUARD_REVIEWER_CEL ]] || { printf 'deny a reviewer runs only cel solo review|approvals, inbox, preview, serve list|start|stop, forge reads, fleet, status, profiles, budget, people, decide|learn list and help - the product'"'"'s agent does the rest: %s' "$seg"; return 0; } ;;
+        [[ "$seg" =~ $_GUARD_REVIEWER_CEL ]] || { printf 'deny a reviewer runs only cel solo review|approvals, review sync, inbox, preview, serve list|start|stop, forge reads, fleet, status, profiles, budget, people, decide|learn list and help - the product'"'"'s agent does the rest: %s' "$seg"; return 0; } ;;
       gh\ *)
         [[ "$seg" =~ $_GUARD_REVIEWER_GH ]] || { printf 'deny a reviewer runs only gh reads, gh pr comment and gh pr review --comment - merging, closing, editing and checking out are the product'"'"'s agent'"'"'s: %s' "$seg"; return 0; } ;;
       herdr\ *)
@@ -1846,6 +1848,12 @@ guard_classify() { # <role> <command>
   # A reviewer is judged by its launch role alone, wherever it stands: a
   # reviewer pane under a workspace is not that workspace's root.
   if [ "${CEL_ROLE:-}" = reviewer ]; then _guard_reviewer "$cmd"; return 0; fi
+  # A REVIEWER'S CHECKOUT IS MOVED BY ITS REVIEWER ALONE (lib/review.sh): no
+  # other role runs `cel review`, wherever it stands.
+  if _guard_starts "$cmd" 'cel review'; then
+    printf 'deny cel review sync is a PR reviewer'"'"'s own, run in the checkout cel run reviewer made for it - ask the PR'"'"'s reviewer to re-review'
+    return 0
+  fi
   if [ "$role" = core ]; then
     local cd; cd="$(_guard_core "$cmd")"
     [ -z "$cd" ] || { printf '%s' "$cd"; return 0; }

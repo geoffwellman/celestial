@@ -1,0 +1,2 @@
+### Fixed
+- A PR's reviewer can move its checkout to the PR's new head after the author pushes fixes: `cel review sync`, run by the reviewer in its own checkout, fetches the head the forge names, checks out exactly that commit (detached) and prints it. It refuses a checkout with uncommitted changes, any directory but the reviewer's own checkout, and any role but a reviewer; the guard allows it to reviewers only. The reviewer role and brief tell reviewers to run it before re-reviewing.

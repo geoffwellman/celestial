@@ -1281,6 +1281,8 @@ _RV_DENY=( 'git commit -m fix' 'git push origin HEAD:CEL-x' 'git -C /tmp/r push'
   'cel decide answer x y' 'cel decide drop x' 'cel ws up plane' 'cel ws sync plane' 'cel gc' 'cel gateway rotate' 'cel setup'
   'cel core' 'cel sessions retire-reviewer widget#3' 'cel serve adopt 123' 'cel steward run' 'cel promote x'
   'herdr agent start x' 'herdr agent prompt x hi' 'herdr pane close p1' 'herdr pane send-text p1 x' 'herdr worktree create x'
+  'git switch --detach 0123456789abcdef0123456789abcdef01234567' 'git checkout 0123456789abcdef0123456789abcdef01234567'
+  'cel review sync --head 0123456789abcdef0123456789abcdef01234567' 'cel review sync && git push origin HEAD:main'
   'CEL_GUARD_ALLOW_ONCE=1 git push origin HEAD:x' 'CEL_GUARD_ALLOW_ONCE=1 cel solo land widget#3' )
 _RV_ALLOW=( 'git fetch origin main' 'git fetch origin' 'git diff origin/main...HEAD' 'git log --oneline -5' 'git show HEAD:README.md'
   'git status' 'git --no-pager log -3' 'git diff --stat' 'git -P show HEAD' 'git rev-parse HEAD' 'git ls-files'
@@ -1291,7 +1293,7 @@ _RV_ALLOW=( 'git fetch origin main' 'git fetch origin' 'git diff origin/main...H
   'cel inbox read' 'cel inbox send widget-orch "PR #3 review: run git push after git commit --amend"'
   'cel solo review widget#3 approved --head 0123456789abcdef0123456789abcdef01234567 --by widget-pr-3-qa-browser --qa browser'
   'cel solo approvals widget#3' 'cel preview widget#3 --qa browser --head 0123456789abcdef0123456789abcdef01234567'
-  'cel preview widget#3 --qa browser --stop' 'cel preview --list' 'cel serve list' 'cel decide list' 'cel learn list'
+  'cel preview widget#3 --qa browser --stop' 'cel preview --list' 'cel serve list' 'cel decide list' 'cel learn list' 'cel review sync'
   'gh pr comment 3 --body x' 'gh pr review 3 --comment -b x' 'gh pr view 3' 'gh pr diff 3' 'gh pr checks 3' 'gh api repos/o/r/pulls/3'
   'herdr agent list' 'npx playwright screenshot http://localhost:4600 /tmp/x.png' 'bun test' 'ls -la' )
 # The same cases for every role a reviewer may stand as, one test per role
@@ -1324,6 +1326,23 @@ test_a_reviewer_judges_and_changes_nothing() {
   assert_eq "$(CEL_ROLE=solo guard_classify solo 'git push -u origin HEAD')" allow || return 1
   assert_eq "$(CEL_ROLE=solo guard_classify solo 'cel solo land widget#3')" allow || return 1
   CEL_ROLE= guard_override_honoured other 'CEL_GUARD_ALLOW_ONCE=1 git push' || { echo "a person's one-off override refused"; return 1; }
+}
+# A REVIEWER MOVES ITS OWN CHECKOUT TO THE PR'S CURRENT HEAD with `cel review
+# sync` (lib/review.sh), the one door: no other role runs it, wherever it
+# stands, and no launch role but reviewer opens it.
+test_review_sync_is_a_reviewers_alone() {
+  local role c who
+  for role in other root orchestrator solo core member; do
+    assert_eq "$(CEL_ROLE=reviewer guard_classify "$role" 'cel review sync')" allow || { echo "a reviewer standing as $role refused cel review sync"; return 1; }
+    assert_eq "$(CEL_ROLE=reviewer guard_classify "$role" 'cd ~/.local/state/cel/reviews/widget-pr-3 && cel review sync')" allow || { echo "a reviewer standing as $role refused cd && cel review sync"; return 1; }
+    for who in '' solo member lead; do
+      for c in 'cel review sync' 'cd /tmp/x && cel review sync' 'cel review'; do
+        _deny "$(CEL_ROLE="$who" guard_classify "$role" "$c")" "CEL_ROLE=$who standing as $role: $c" || return 1
+      done
+    done
+  done
+  # not a reviewer's verb by another name
+  assert_eq "$(CEL_ROLE=solo guard_classify solo 'cel solo review widget#3 approved --head 0123456789abcdef0123456789abcdef01234567 --by x')" allow || return 1
 }
 # A READ VERB IS NOT A READ WHEN ITS FLAGS WRITE OR RUN. diff, log, show,
 # range-diff and grep stay a reviewer's, but not the flags that write a file
