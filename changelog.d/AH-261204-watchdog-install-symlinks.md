@@ -1,0 +1,3 @@
+### Fixed
+- `sudo cel watchdog install` no longer refuses root's own toolchain because cargo is one of rustup's proxy symlinks: a symlink in /opt/cel-rust is accepted when the link is root's and its single-hop target is a file inside /opt/cel-rust, root's and writable by nobody else; a link leaving /opt/cel-rust, a chain of links, or a target others can write is still refused. A rerun reuses an existing /opt/cel-rust as it is.
+- rustup-init no longer prints "$HOME differs from euid-obtained home directory" during `cel watchdog install` (its sudo check is skipped; HOME stays root's /var/lib/cel).

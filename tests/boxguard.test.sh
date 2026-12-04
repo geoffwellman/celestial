@@ -244,9 +244,11 @@ test_boxguard_psi_rounds_instead_of_truncating() {
 # lib/boxguard.sh and cel-watchdog honour it only under tests/run.sh. A small
 # local repo stands in for the public origin (CEL_WATCHDOG_REPO_URL, suite
 # only): `main` holds ON_MAIN, a `side` branch holds OFF_MAIN. The toolchain in
-# the fake /opt/cel-rust is a stub whose cargo "builds" a file naming the
-# commit. Stub logs go to $T/log; env -i clears the environment, so each stub
-# has its log path written into it.
+# the fake /opt/cel-rust is laid out as rustup lays it out: one rustup binary,
+# with cargo and cargo-clippy as symlinks to it (its proxies), dispatching on
+# the name it was run by. As cargo it "builds" a file naming the commit. Stub
+# logs go to $T/log; env -i clears the environment, so each stub has its log
+# path written into it.
 _wd_fake() {
   T="$(mktemp -d)"; R="$T/root"
   mkdir -p "$R/usr/bin" "$R/usr/sbin" "$R/etc/systemd/system" "$R/opt/cel-rust/cargo/bin" "$T/work/rust" "$T/work/bin"
@@ -285,16 +287,18 @@ exec "\$@"
 EOF
   cat > "$R/opt/cel-rust/cargo/bin/rustup" <<EOF
 #!/bin/bash
+if [ "\${0##*/}" = cargo ]; then
+  echo "cargo \$* cwd=\$PWD commit=\$CEL_BUILD_COMMIT rustup_home=\$RUSTUP_HOME" >> "$T/log"
+  out="\$CARGO_TARGET_DIR/x86_64-unknown-linux-musl/release"
+  mkdir -p "\$out" && printf 'watchdog %s\n' "\$CEL_BUILD_COMMIT" > "\$out/cel-watchdog"
+  exit
+fi
 echo "rustup \$* home=\$RUSTUP_HOME" >> "$T/log"
 [ "\$1 \$2" != "toolchain list" ] || printf '1.98.1-x86_64-unknown-linux-gnu\n1.90.0-x86_64-unknown-linux-gnu\n'
 EOF
-  cat > "$R/opt/cel-rust/cargo/bin/cargo" <<EOF
-#!/bin/bash
-echo "cargo \$* cwd=\$PWD commit=\$CEL_BUILD_COMMIT rustup_home=\$RUSTUP_HOME" >> "$T/log"
-out="\$CARGO_TARGET_DIR/x86_64-unknown-linux-musl/release"
-mkdir -p "\$out" && printf 'watchdog %s\n' "\$CEL_BUILD_COMMIT" > "\$out/cel-watchdog"
-EOF
-  chmod 0755 "$R/usr/bin/systemctl" "$R/usr/sbin/runuser" "$R/opt/cel-rust/cargo/bin/"*
+  ln -s rustup "$R/opt/cel-rust/cargo/bin/cargo"
+  ln -s rustup "$R/opt/cel-rust/cargo/bin/cargo-clippy"
+  chmod 0755 "$R/usr/bin/systemctl" "$R/usr/sbin/runuser" "$R/opt/cel-rust/cargo/bin/rustup"
   chmod -R go-w "$T"
 }
 
@@ -358,6 +362,75 @@ test_watchdog_install_builds_root_owned_from_roots_own_clone() {
   [ "$en" -lt "$dis" ] || { echo "the old watchdog was stopped before the new one was enabled: $log"; return 1; }
   [ ! -e "$R/etc/systemd/system/cel-manager-watchdog.timer" ] || { echo "old timer left behind"; return 1; }
   [ ! -e "$T/active.cel-manager-watchdog.timer" ] || { echo "old timer left active"; return 1; }
+  rm -rf "$T"
+}
+
+# The owner's next step after a half-done install: rustup-init already ran,
+# cargo is rustup's proxy symlink. A rerun reuses /opt/cel-rust as it is - no
+# second rustup-init - and builds through the proxy.
+test_watchdog_install_reuses_a_toolchain_with_rustups_proxy_symlinks() {
+  _wd_fake
+  local tc="$R/opt/cel-rust" out
+  curl() { echo "curl $*" >> "$T/log"; return 1; }
+  out="$(_wd_cmd "$ON_MAIN" install 2>&1)" || { unset -f curl; echo "install failed: $out"; return 1; }
+  unset -f curl
+  [ -L "$tc/cargo/bin/cargo" ] || { echo "the fixture lost its proxy symlink"; return 1; }
+  assert_eq "$(readlink "$tc/cargo/bin/cargo")" "rustup"
+  ! grep -q '^curl' "$T/log" || { echo "rustup-init was fetched again over an existing toolchain"; return 1; }
+  assert_contains "$(cat "$T/log")" "cargo build --release --locked"
+  assert_eq "$(cat "$R/usr/local/libexec/cel/cel-watchdog")" "watchdog $ON_MAIN"
+  rm -rf "$T"
+}
+
+# A symlink is root's only if it is a link of root's to a file of root's,
+# writable by nobody else, inside root's toolchain.
+_wd_refused_proxy() { # <what> - install must refuse and build nothing
+  local out rc=0; out="$(_wd_cmd "$ON_MAIN" install 2>&1)" || rc=$?
+  [ "$rc" -ne 0 ] || { echo "installed through $1"; return 1; }
+  assert_contains "$out" "$R/opt/cel-rust/cargo/bin/cargo is not root's"
+  ! grep -q '^cargo' "$T/log" 2>/dev/null || { echo "built through $1"; return 1; }
+  [ ! -e "$R/usr/local/libexec/cel/cel-watchdog" ] || { echo "a binary was installed through $1"; return 1; }
+}
+
+test_watchdog_install_refuses_a_cargo_symlink_out_of_the_toolchain() {
+  _wd_fake
+  local bin="$R/opt/cel-rust/cargo/bin"
+  mkdir -p "$T/elsewhere" && cp "$bin/rustup" "$T/elsewhere/cargo" && chmod 0755 "$T/elsewhere/cargo"
+  rm "$bin/cargo" && ln -s "$T/elsewhere/cargo" "$bin/cargo"
+  _wd_refused_proxy "a link out of /opt/cel-rust" || return 1
+  # nor by way of a second link that leaves it
+  rm "$bin/cargo" && ln -s "$T/elsewhere/hop" "$bin/cargo" && ln -s "$bin/rustup" "$T/elsewhere/hop"
+  _wd_refused_proxy "a chain of links through another folder" || return 1
+  rm -rf "$T"
+}
+
+test_watchdog_install_refuses_a_cargo_symlink_to_a_file_others_can_write() {
+  _wd_fake
+  local bin="$R/opt/cel-rust/cargo/bin"
+  cp "$bin/rustup" "$bin/cargo-real" && chmod 0757 "$bin/cargo-real"
+  rm "$bin/cargo" && ln -s cargo-real "$bin/cargo"
+  _wd_refused_proxy "a link to a file others can write" || return 1
+  chmod 0775 "$bin/cargo-real"
+  _wd_refused_proxy "a link to a file its group can write" || return 1
+  rm -rf "$T"
+}
+
+# rustup-init runs with HOME=/var/lib/cel (root's, the one HOME every root
+# command gets), not root's passwd home; its sudo check is skipped, not left
+# to print errors that read like the install failed.
+test_watchdog_rustup_init_skips_its_sudo_check_and_keeps_roots_home() {
+  _wd_fake
+  local arch stub="$T/stub-init" sum
+  case "$(uname -m)" in x86_64|amd64) arch=x64 ;; *) arch=arm64 ;; esac
+  printf '#!/bin/bash\necho "rustup-init $* home=$HOME skip=$RUSTUP_INIT_SKIP_SUDO_CHECK rustup_home=$RUSTUP_HOME cargo_home=$CARGO_HOME" >> "%s"\n' "$T/log" > "$stub"
+  sum="$(sha256sum < "$stub")"; sum="${sum%% *}"
+  printf 'tools:\n  cargo:\n    %s: { url: "https://static.rust-lang.org/rustup/archive/9.9.9/x/rustup-init", sha256: %s }\n' "$arch" "$sum" > "$T/work/agents.yaml"
+  mkdir -p "$R/var/lib/cel"
+  curl() { while [ "$1" != -o ]; do shift; done; cp "$stub" "$2"; }
+  local rc=0; ( export CEL_WATCHDOG_FAKE_ROOT="$R"; _wd_rustup_init "$T/work" ) || rc=$?
+  unset -f curl
+  [ "$rc" -eq 0 ] || { echo "rustup-init failed: $(cat "$T/log")"; return 1; }
+  assert_contains "$(cat "$T/log")" "rustup-init -y --quiet --profile minimal --default-toolchain none --no-modify-path home=$R/var/lib/cel skip=yes rustup_home=$R/opt/cel-rust/rustup cargo_home=$R/opt/cel-rust/cargo"
   rm -rf "$T"
 }
 
