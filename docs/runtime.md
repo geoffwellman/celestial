@@ -62,6 +62,18 @@ go through the table: they are what repairs the runtime.
   with `CARGO_TARGET_DIR=~/.cache/cel/target` (outside the checkout, so the
   update's clean-tree check still passes) and `CEL_BUILD_COMMIT` set to the
   commit being built.
+* **One checkout's crates in the cache.** The suite builds whichever checkout
+  runs it into the same cache, and cargo takes a workspace crate's last
+  compile as fresh while the crate's files are older than it - mtimes alone,
+  with the same artifact names from every checkout. So `cel update`,
+  `cel setup` and the suite run cargo through `rt_cargo` (`lib/rt.sh`), which
+  records the checkout that built into the cache last (`.cel-checkout` in it).
+  When that is another checkout, or anything was compiled there since, it
+  first runs `cargo clean --workspace` for the runtime's build and for the
+  suite's `cargo test`, so cargo compiles the workspace's crates from the
+  checkout being built; dependencies stay. Without this, an update after another
+  checkout's build linked that checkout's crates: another commit's code in the
+  runtime, or `E0599` on a method the commit has.
 * **Install.** The three binaries are copied into
   `~/.local/share/cel/bin/<commit>/`, then `current` is switched by one
   rename. The newest 5 folders are kept.
@@ -122,7 +134,8 @@ one test. It installs nothing: the box's runtime folders are never written by
 the suite. Without cargo it fails with `cargo not found: run cel setup`.
 
 Every run, filtered too, resolves the runtime itself (building into the
-caller's `CARGO_TARGET_DIR` when set, else `~/.cache/cel/target`), copies the
+caller's `CARGO_TARGET_DIR` when set, else `~/.cache/cel/target`, through
+`rt_cargo` as `cel update` does), copies the
 verified binaries into its own directory and exports `CEL_SUITE_RT_BIN` (the
 `cel`; its siblings sit beside it). A test
 that drives a ported command from outside sources `tests/lib/rt-fixture.sh`

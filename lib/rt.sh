@@ -139,6 +139,46 @@ rt_exec() { # <original argv...>
   exec "$(rt_bin_dir)/cel" "$@"
 }
 
+# THE BUILD CACHE HOLDS ONE CHECKOUT'S CRATES AT A TIME. Cargo takes a
+# workspace crate's last compile as fresh while the crate's files are older
+# than that compile - mtimes alone - and names its artifacts the same from
+# every checkout of this workspace (it hashes paths relative to the workspace).
+# So a compile from another checkout into the same cache (the suite in a
+# worktree or in a reviewer's checkout, a hand build of a `git archive`) passes
+# for this checkout's own wherever this checkout's files are older: the runtime
+# gets the other commit's code, or a crate that changed here is compiled
+# against one that did not and fails with E0599 on a method this commit has.
+# So the cache names the checkout that built into it last (.cel-checkout); when
+# that is another one, or anything was compiled after it was written, the
+# workspace's own crates are cleaned first - for both builds that share the
+# cache, the runtime's and the suite's `cargo test` - and cargo compiles them
+# from this checkout. Dependencies are keyed by their version and stay.
+# Runs `cargo <args>` for the workspace in $PWD into $CARGO_TARGET_DIR, holding
+# the cache's lock throughout; callers run it inside the build slot.
+rt_cargo() ( # <cargo args...>
+  local t="${CARGO_TARGET_DIR:?rt_cargo needs CARGO_TARGET_DIR}" here rec fd why="" rc=0
+  local -a fps
+  here="$(pwd -P)" rec="$t/.cel-checkout"
+  mkdir -p "$t" && exec {fd}>>"$t/.cel-checkout.lock" && flock "$fd" || exit 1
+  shopt -s nullglob
+  fps=("$t"/*/.fingerprint "$t"/*/*/.fingerprint)
+  if [ "${#fps[@]}" -gt 0 ]; then
+    if [ "$(cat "$rec" 2>/dev/null)" != "$here" ]; then
+      why="last built from $(cat "$rec" 2>/dev/null || printf 'an unrecorded checkout')"
+    elif [ -n "$(find "${fps[@]}" -newer "$rec" -print -quit 2>/dev/null || echo x)" ]; then
+      why="written by another build since this checkout's last"
+    fi
+  fi
+  if [ -n "$why" ]; then
+    printf "build cache %s: %s - compiling this checkout's crates afresh\n" "$t" "$why" >&2
+    cargo clean --workspace --locked --quiet --release --target "$RT_TARGET" \
+      && cargo clean --workspace --locked --quiet || exit 1
+  fi
+  cargo "$@" || rc=$?
+  { printf '%s\n' "$here" >"$rec.new" && mv -f "$rec.new" "$rec"; } 2>/dev/null || rm -f "$rec.new"
+  exit "$rc"
+)
+
 # Builds the three binaries for the checkout's commit. 0 built; 1 failed, with
 # the tail of cargo's output on stderr; 2 when there is nothing to build: this
 # checkout has no rust/ (a commit from before the runtime existed), or cargo
@@ -160,7 +200,7 @@ rt_build() {
   ( cd "$CEL_ROOT/rust" \
       && . "$_RT_LIB/boxguard.sh" \
       && CEL_BUILD_COMMIT="$commit" CARGO_TARGET_DIR="$(rt_target_dir)" \
-        cmd_build_slot -- cargo build --release --locked --target "$RT_TARGET" --manifest-path Cargo.toml
+        cmd_build_slot -- rt_cargo build --release --locked --target "$RT_TARGET" --manifest-path Cargo.toml
   ) >"$log" 2>&1 || rc=$?
   if [ "$rc" -ne 0 ]; then
     c_err "runtime build failed at ${commit:0:12} (cargo exit $rc); the last lines:"
