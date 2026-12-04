@@ -23,10 +23,14 @@ const AGENT_MARKS: &[&str] = &[
     "CODEX_SANDBOX",
 ];
 
-/// Run from a person's own shell: its stdin is a terminal (a systemd unit,
-/// a hook and an agent's tool call have none, or a pipe), and it carries
-/// none of [`AGENT_MARKS`] (the guard refuses a command line that sets or
-/// clears a `CEL_*` variable, so an agent cannot shed its own).
+/// Run from a person's own shell, as far as this process can tell: its
+/// stdin is a terminal (a systemd unit, a hook and an agent's tool call have
+/// none, or a pipe), and it carries none of [`AGENT_MARKS`]. A BEST EFFORT
+/// against mistakes, not a proof: a process of the same Unix user can make
+/// a terminal and shed the marks. The guard refuses the spellings an agent
+/// would use (lib/guard.sh _guard_cel_sandbox_owner); the owner's
+/// authoritative resume is his start at the provider's dashboard
+/// (reaper::provider_start).
 pub fn human_shell() -> bool {
     use std::io::IsTerminal;
     std::io::stdin().is_terminal()
@@ -50,10 +54,28 @@ pub fn now() -> u64 {
         .unwrap_or(0)
 }
 
+/// "YYYY-MM-DD" (UTC) of a timestamp.
+pub fn date_of(ts: u64) -> String {
+    let (y, m, d) = civil_from_days((ts / 86_400) as i64);
+    format!("{y:04}-{m:02}-{d:02}")
+}
+
 /// "YYYY-MM" (UTC) of a timestamp: the spend ledger's month key.
 pub fn month_of(ts: u64) -> String {
     let (y, m, _) = civil_from_days((ts / 86_400) as i64);
     format!("{y:04}-{m:02}")
+}
+
+/// "YYYY-MM-DDTHH:MM:SSZ" (UTC) of a timestamp: [`rfc3339`]'s inverse.
+pub fn rfc3339_of(ts: u64) -> String {
+    let s = ts % 86_400;
+    format!(
+        "{}T{:02}:{:02}:{:02}Z",
+        date_of(ts),
+        s / 3600,
+        s % 3600 / 60,
+        s % 60
+    )
 }
 
 // Howard Hinnant's days-to-civil algorithm.

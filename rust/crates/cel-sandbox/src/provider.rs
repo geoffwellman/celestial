@@ -100,6 +100,29 @@ pub struct Capabilities {
     pub stop_resume: bool,
 }
 
+/// A start of a sandbox in its provider's own audit log.
+#[derive(Debug, Clone, Serialize, PartialEq)]
+pub struct Start {
+    /// When (unix seconds).
+    pub at: u64,
+    /// The person, by the provider's account (an email, or its id).
+    pub user: String,
+    /// Made with an API key (as this host's own calls are), not a person's
+    /// login: never the owner's own start.
+    pub api_key: bool,
+    /// Made through a partner application's token: not the dashboard.
+    pub partner: bool,
+    pub user_agent: String,
+}
+
+impl Start {
+    /// A person at the provider's dashboard: a user, no API key, no partner
+    /// application. Agents hold the API key only, never the owner's login.
+    pub fn by_dashboard(&self) -> bool {
+        !self.api_key && !self.partner && !self.user.is_empty()
+    }
+}
+
 /// The operations. `path`s are absolute paths inside the sandbox.
 #[allow(async_fn_in_trait)]
 pub trait Provider {
@@ -145,6 +168,12 @@ pub trait Provider {
     /// to `at` (unix seconds). Nothing for one that sets none.
     async fn set_end(&self, _pid: &str, _at: u64) -> Result<()> {
         Ok(())
+    }
+    /// The newest successful start of the sandbox at or after `since` (unix
+    /// seconds) in the provider's own audit log; None when it has none, or
+    /// keeps no such log. An error when the log could not be read.
+    async fn last_start(&self, _pid: &str, _since: u64) -> Result<Option<Start>> {
+        Ok(None)
     }
 }
 
@@ -330,6 +359,9 @@ impl Any {
     }
     pub async fn cost(&self, pid: &str) -> Result<f64> {
         each!(self, p => within(p.name(), "cost", deadline(), p.cost(pid)).await)
+    }
+    pub async fn last_start(&self, pid: &str, since: u64) -> Result<Option<Start>> {
+        each!(self, p => within(p.name(), "last_start", deadline(), p.last_start(pid, since)).await)
     }
 }
 

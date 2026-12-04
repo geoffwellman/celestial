@@ -21,6 +21,7 @@
 //! | cost    | `GET /sandbox/{id}`: size times running time at the published prices |
 //! | refresh_activity | `POST /sandbox/{id}/last-activity` (operationId updateLastActivity) |
 //! | set_end | `POST /sandbox/{id}/ttl/{minutes}` (its wall-clock TTL, from now) |
+//! | last_start | `GET /sandbox/{id}` (its `organizationId`), then `GET /audit/organizations/{org}?targetId[eq]=…&action[eq]=start&createdAt[gte]=…&limit=200` (read-only; operationId getOrganizationAuditLogs) |
 //! | attach  | `GET /sandbox/{id}`, `POST /sandbox/{id}/ssh-access?expiresInMinutes=1`, then the system `ssh -t` |
 //! | link    | as attach, with `ssh -T`: the program's stdin and stdout, raw |
 //!
@@ -66,7 +67,7 @@ use std::time::{Duration, Instant};
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 
 use crate::provider::{
-    check_path, deadline, Capabilities, Destroyed, ExecOut, Info, Keep, Link, Provider, Spec,
+    check_path, deadline, Capabilities, Destroyed, ExecOut, Info, Keep, Link, Provider, Spec, Start,
 };
 use crate::{bail, boxconfig, paths, util, Error, Result};
 
@@ -244,6 +245,40 @@ fn info_of(v: &Value) -> Info {
 fn being_destroyed(v: &Value) -> bool {
     v["desiredState"] == "destroyed"
         || matches!(v["state"].as_str(), Some("destroying" | "destroyed"))
+}
+
+/// The newest start of sandbox `pid` at or after `since` in a page of
+/// daytona.io's audit log (`PaginatedAuditLogs`): action `start`, target
+/// `pid`, a 2xx `statusCode`. An entry missing any of these, or its time,
+/// is not counted. An error when the page has no `items`: a log that cannot
+/// be read is never taken for one with no start in it.
+fn newest_start(page: &Value, pid: &str, since: u64) -> Result<Option<Start>> {
+    let Some(items) = page["items"].as_array() else {
+        bail!("daytona's audit log answered with no items");
+    };
+    let s = |v: &Value, k: &str| v[k].as_str().unwrap_or_default().to_string();
+    Ok(items
+        .iter()
+        .filter(|v| v["action"] == "start" && v["targetId"] == pid)
+        .filter(|v| {
+            v["statusCode"]
+                .as_f64()
+                .is_some_and(|c| (200.0..300.0).contains(&c))
+        })
+        .filter_map(|v| {
+            let at = v["createdAt"].as_str().and_then(util::rfc3339)?;
+            (at >= since).then(|| Start {
+                at,
+                user: Some(s(v, "actorEmail"))
+                    .filter(|e| !e.is_empty())
+                    .unwrap_or_else(|| s(v, "actorId")),
+                api_key: !s(v, "actorApiKeyPrefix").is_empty()
+                    || !s(v, "actorApiKeySuffix").is_empty(),
+                partner: !s(v, "actorPartner").is_empty(),
+                user_agent: s(v, "userAgent"),
+            })
+        })
+        .max_by_key(|x| x.at))
 }
 
 /// What a sandbox of this size costs per second at the published prices:
@@ -1526,6 +1561,25 @@ impl Provider for Daytona {
         .await
         .map(|_| ())
     }
+
+    /// daytona.io's audit log, read-only: whoever started the sandbox last
+    /// since `since`. A start at its dashboard is a user's with no API key;
+    /// this host's own (and any agent's) carry the API key.
+    async fn last_start(&self, pid: &str, since: u64) -> Result<Option<Start>> {
+        let until = Instant::now() + deadline();
+        let v = self.sandbox(pid, until).await?;
+        let Some(org) = v["organizationId"].as_str().filter(|o| !o.is_empty()) else {
+            bail!("sandbox {pid} names no organization: its audit log cannot be read");
+        };
+        let path = format!(
+            "/audit/organizations/{}?targetId%5Beq%5D={}&action%5Beq%5D=start&createdAt%5Bgte%5D={}&limit=200",
+            q(org),
+            q(pid),
+            q(&util::rfc3339_of(since))
+        );
+        let page = self.api("GET", &path, None, Retry::Safe, until).await?;
+        newest_start(&page, pid, since)
+    }
 }
 
 /// The distinct values of `key` across `items`, sorted.
@@ -1844,6 +1898,65 @@ mod tests {
         assert_eq!(
             error_text(503, br#"{"code":"OVERLOADED","message":"busy"}"#),
             "busy (OVERLOADED, HTTP 503)"
+        );
+    }
+
+    #[test]
+    fn the_newest_start_since_a_stop_and_who_made_it() {
+        let e = |at: &str, extra: Value| {
+            let mut v = json!({"id": "a", "actorId": "u1", "actorEmail": "owner@example.com",
+                "action": "start", "targetType": "sandbox", "targetId": "sb1",
+                "statusCode": 200, "userAgent": "Mozilla/5.0", "createdAt": at});
+            for (k, x) in extra.as_object().unwrap() {
+                v[k] = x.clone();
+            }
+            v
+        };
+        let since = util::rfc3339("2026-12-05T10:00:00Z").unwrap();
+        let page = json!({"items": [
+            e("2026-12-05T09:59:00Z", json!({})),
+            e("2026-12-05T10:05:00Z", json!({"actorApiKeyPrefix": "dtn_ab", "actorApiKeySuffix": "wxyz"})),
+            e("2026-12-05T10:07:00Z", json!({})),
+            e("2026-12-05T10:09:00Z", json!({"statusCode": 409})),
+            e("2026-12-05T10:09:30Z", json!({"targetId": "sb2"})),
+            e("2026-12-05T10:09:40Z", json!({"action": "stop"})),
+        ], "total": 6, "page": 1, "totalPages": 1});
+        let s = newest_start(&page, "sb1", since).unwrap().unwrap();
+        assert_eq!(s.at, since + 420);
+        assert_eq!(s.user, "owner@example.com");
+        assert!(s.by_dashboard());
+        // The newest is a start with the API key: never the owner's.
+        let page = json!({"items": [
+            e("2026-12-05T10:07:00Z", json!({})),
+            e("2026-12-05T10:08:00Z", json!({"actorApiKeySuffix": "wxyz"})),
+        ]});
+        let s = newest_start(&page, "sb1", since).unwrap().unwrap();
+        assert!(s.api_key && !s.by_dashboard());
+        let page = json!({"items": [e("2026-12-05T10:07:00Z", json!({"actorPartner": "app"}))]});
+        assert!(!newest_start(&page, "sb1", since)
+            .unwrap()
+            .unwrap()
+            .by_dashboard());
+        let page =
+            json!({"items": [e("2026-12-05T10:07:00Z", json!({"actorEmail": "", "actorId": ""}))]});
+        assert!(!newest_start(&page, "sb1", since)
+            .unwrap()
+            .unwrap()
+            .by_dashboard());
+        // None since; and a page that is not one is an error, not "none".
+        assert_eq!(
+            newest_start(
+                &json!({"items": [e("2026-12-05T09:00:00Z", json!({}))]}),
+                "sb1",
+                since
+            )
+            .unwrap(),
+            None
+        );
+        assert!(newest_start(&json!({"message": "x"}), "sb1", since).is_err());
+        assert_eq!(
+            util::rfc3339(&util::rfc3339_of(since + 61)),
+            Some(since + 61)
         );
     }
 }

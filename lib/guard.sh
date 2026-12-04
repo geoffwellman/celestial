@@ -796,7 +796,10 @@ _GUARD_FORGE_LIB_DENY='deny lib/forge.sh is cel'"'"'s own code - an agent does n
 # variables (unset, env -u, env -i, setsid) is not refused here: cel forge
 # and cel team act only for a positively identified agent, and both check the
 # identity against its launch's environ (lib/identity.sh cel_launch_identity),
-# whose test seam no variable can turn on (cel_under_suite).
+# whose test seam no variable can turn on (cel_under_suite) - shedding marks
+# in front of them gains nothing. `cel sandbox` is the exception: it tells
+# the owner from an agent by the environment and a terminal, so shedding in
+# front of it is refused (_guard_cel_sandbox_shed).
 _guard_cel_env_tamper() { # <command> -> 0 when it does
   local s="${1//CEL_GUARD_ALLOW_ONCE=/}" re='(^|[^A-Za-z0-9_.-])cel([[:space:]]|$)'
   [[ "$s" =~ $re ]] || return 1
@@ -830,6 +833,64 @@ _guard_env_name_expansion() { # <command> -> 0 when it sets one
   [[ "$s" =~ $re ]]
 }
 _GUARD_CEL_ENV_DENY='deny cel reads who is asking from its environment - a line that runs cel while setting, emptying, exporting or declaring a CEL_* or HERDR_* variable, a variable whose name is an expansion ($X, ${X}, $(...)) or a nameref, or shell code for it (BASH_ENV, ENV, SHELLOPTS, BASHOPTS, BASH_FUNC_*, export -f), is refused for every agent; run cel as you are (--workspace <name> picks a workspace, cel inbox send --from names a sender)'
+
+# THE OWNER'S OWN SANDBOX COMMANDS (docs/sandboxes.md "Idle, expiry and
+# resume", "What an agent can and cannot do").
+# `cel sandbox resume <id> --owner` is the owner at his own terminal, and a
+# `cel sandbox stop` from there is his final stop. cel tells him from an
+# agent by a terminal and the absence of an agent's marks in the
+# environment (util::human_shell) - a best effort against mistakes, not
+# against a process of the same Unix user, which can make a terminal and
+# shed marks; his authoritative resume is his start at the provider's
+# dashboard, which no agent can make. This rule refuses the spellings an
+# agent would use, for every role: `cel sandbox ... resume ... --owner`
+# outright, and any line that runs `cel sandbox` while shedding its
+# environment (env -i, env -u, `env -`, unset, export -n, a value for an
+# agent mark that is not a CEL_ name - CLAUDECODE, OMPCODE, PI_SESSION_ID,
+# CODEX_SANDBOX; the CEL_ ones are refused above) or under a program that
+# gives it a terminal or a new session (script, unbuffer, socat, expect,
+# setsid, tmux, screen, dtach, abduco, a pty from python, perl or node).
+# Shedding stays open for every other line: cel forge and cel team check
+# the launch's environ, and `env -u X gh ...` or `setsid` detaching a box
+# service are not this rule's concern, nor is a line that only names `cel
+# sandbox` in text (`cel inbox send root '... cel sandbox resume X --owner'`):
+# the command, as the segmenter reads it, must be `cel sandbox`, or a
+# terminal maker running it. A tripwire like the rest: a script file still
+# runs.
+_guard_cel_sandbox_owner() { # <commands> -> 0 when one is cel sandbox resume --owner
+  local seg
+  while IFS= read -r seg || [ -n "$seg" ]; do
+    [[ "$seg" =~ ^cel\ sandbox\ resume(\ |$) ]] || continue
+    [[ "$seg" =~ \ --owner(=|\ |$) ]] && return 0
+  done < <(_guard_segments "$1")
+  return 1
+}
+_GUARD_SANDBOX_TERM='script|unbuffer|socat|expect|setsid|tmux|screen|dtach|abduco'
+_guard_cel_sandbox_shed() { # <command> <commands> -> 0 when it runs cel sandbox shedding marks or under a terminal maker
+  local s="$1" seg runs=1 re
+  local pty='pty\.(spawn|fork|openpty)|import[[:space:]]+pty|from[[:space:]]+pty[[:space:]]|openpty|forkpty|IO::Pty|node-pty|posix_openpt'
+  # A command that is `cel sandbox`, or another that runs it (a terminal
+  # maker, a wrapper the segmenter leaves: `env -`, `env -iu X`). A cel
+  # command that only names it (an inbox message) does not.
+  while IFS= read -r seg || [ -n "$seg" ]; do
+    [[ "$seg" =~ ^cel\ sandbox(\ |$) ]] && runs=0
+    [[ ! "$seg" =~ ^cel\  && "$seg" =~ (^|[^A-Za-z0-9_.-])cel\ (.*\ )?sandbox(\ |,|$) ]] && runs=0
+  done < <(_guard_segments "$2")
+  # A pty made in a program's own code: cel and sandbox anywhere in it.
+  re='(^|[^A-Za-z0-9_.-])cel[^A-Za-z0-9_.-]+([^;&|]*[^A-Za-z0-9_-])?sandbox([^A-Za-z0-9_-]|$)'
+  [[ "$s" =~ $pty && "$s" =~ $re ]] && return 0
+  [ "$runs" = 0 ] || return 1
+  re='(^|[[:space:];&|(/"'"'"'])env[[:space:]]([^;&|]*[[:space:]])?(-[A-Za-z]*[iu][A-Za-z]*|-|--ignore-environment|--unset(=[^[:space:]]*)?)([[:space:]]|$)'
+  [[ "$s" =~ $re ]] && return 0
+  re='(^|[[:space:];&|(])(unset|export[[:space:]]+-n)[[:space:]]'
+  [[ "$s" =~ $re ]] && return 0
+  re='(^|[^A-Za-z0-9_])(CLAUDECODE|OMPCODE|PI_SESSION_ID|CODEX_SANDBOX)([^A-Za-z0-9_]|$)'
+  [[ "$s" =~ $re ]] && return 0
+  re='(^|[[:space:];&|(/"'"'"'])('"$_GUARD_SANDBOX_TERM"')([[:space:]"'"'"']|$)'
+  [[ "$s" =~ $re ]]
+}
+_GUARD_SANDBOX_OWNER_DENY='deny cel sandbox resume --owner is the owner himself, at his own terminal - no agent runs it, however it is wrapped; the owner resumes a sandbox he stopped by pressing Start in the Daytona dashboard (or with --owner from his own terminal). Tell root, which tells the owner'
+_GUARD_SANDBOX_SHED_DENY='deny cel sandbox tells the owner from an agent by its terminal and the agent'"'"'s marks in its environment - a line that runs cel sandbox while shedding its environment (env -i, env -u, env -, unset, export -n, CLAUDECODE/OMPCODE/PI_SESSION_ID/CODEX_SANDBOX) or under a program that makes a terminal or a session (script, unbuffer, socat, expect, setsid, tmux, screen, dtach, abduco, a pty) is refused for every agent; run cel sandbox as you are'
 
 # NOR DOES THE SUITE RUN UNDER A HOOK. Every process beneath a checkout's
 # tests/run.sh is trusted with the test seams (lib/common.sh
@@ -1956,6 +2017,8 @@ guard_classify() { # <role> <command>
   if _guard_gh_alias_write "$cmd"; then printf '%s' "$_GUARD_GH_ALIAS_DENY"; return 0; fi
   if _guard_forge_lib "$raw"; then printf '%s' "$_GUARD_FORGE_LIB_DENY"; return 0; fi
   if _guard_cel_env_tamper "$raw"; then printf '%s' "$_GUARD_CEL_ENV_DENY"; return 0; fi
+  if _guard_cel_sandbox_owner "$cmd"; then printf '%s' "$_GUARD_SANDBOX_OWNER_DENY"; return 0; fi
+  if _guard_cel_sandbox_shed "$raw" "$cmd"; then printf '%s' "$_GUARD_SANDBOX_SHED_DENY"; return 0; fi
   if _guard_suite_tamper "$raw"; then printf '%s' "$_GUARD_SUITE_TAMPER_DENY"; return 0; fi
   if _guard_gateway_rotate "$cmd"; then printf '%s' "$_GUARD_GATEWAY_ROTATE_DENY"; return 0; fi
   if _guard_cmd_reaches_launch "$raw"; then printf '%s' "$_GUARD_LAUNCH_TOKEN_DENY"; return 0; fi

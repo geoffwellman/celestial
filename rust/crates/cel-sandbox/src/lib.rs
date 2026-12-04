@@ -22,6 +22,7 @@ pub mod alert;
 pub mod boxconfig;
 pub mod bundle;
 pub mod cli;
+pub mod daily;
 pub mod daytona;
 pub mod docker;
 pub mod error;
