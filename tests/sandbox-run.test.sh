@@ -266,6 +266,28 @@ test_sandbox_run_reconnect_puts_the_current_cel_agent_back() {
   _srun_down
 }
 
+# A launch from a shell without XDG_DATA_HOME (a login shell, Rex's relaunch)
+# finds the host's cel-agent under $HOME/.local/share, under `set -u` too.
+test_sandbox_run_reconnect_without_xdg_data_home() {
+  _srun_setup || return 1
+  local out id rec data="$XDG_DATA_HOME"
+  out="$(_srun)" || { echo "$out"; _srun_down; return 1; }
+  id="$("$CEL_ROOT/bin/cel" sandbox list | jq -r '.[0].id')"
+  rec="$CEL_REX_STATE/widget-orch.json"
+  kill "$(jq -r .pid "$rec")"
+  _until "! _rex_live '$rec'" || { _srun_down; return 1; }
+  printf '#!/bin/sh\necho stale\n' >"$RT/fake/fake-$id/root/cel/bin/cel"
+  # The same data folder, reached as $HOME/.local/share.
+  mkdir -p "$RT/home/.local" && ln -s "$data" "$RT/home/.local/share"
+  out="$(HOME="$RT/home" XDG_DATA_HOME="" bash -c 'set -u; unset XDG_DATA_HOME; cd "$1/ws" && source "$2/lib/common.sh" && source "$2/lib/run.sh" \
+    && cmd_run orchestrator --repo widget --sandbox fake --sandbox-models m1' _ "$RT" "$CEL_ROOT" 2>&1)" \
+    || { echo "$out"; _srun_down; return 1; }
+  case "$out" in *"unbound variable"*) echo "$out"; _srun_down; return 1 ;; esac
+  cmp -s "$RT/fake/fake-$id/root/cel/bin/cel" "$data/cel/bin/current/cel-agent" \
+    || { echo "the stale cel-agent stayed: $out"; _srun_down; return 1; }
+  _srun_down
+}
+
 # A host terminal the image has never heard of (as Rex's `xterm-rex` is):
 # its entry compiled here only, under this test's own TERMINFO.
 _srun_odd_term() {

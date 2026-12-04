@@ -589,8 +589,13 @@ sandbox_image_ensure() {
 # running ones it changed to RT_UNITS_STALE, and rt_units_follow_current
 # restarts each at most once.
 _sandbox_unit_dir() { printf '%s' "${CEL_SYSTEMD_DIR:-$HOME/.config/systemd/user}"; }
+_sandbox_proxy_gateway_env() { printf '%s/cel/sandbox/proxy-gateway.env' "${XDG_DATA_HOME:-$HOME/.local/share}"; }
+_SANDBOX_HAND_GATEWAY_DROPIN='[Service]
+# Temporary (celestial-orch, 2026-12-04): the proxy defaults to 8317, this box gateway is on gateway.port. Removed when install writes CEL_SANDBOX_GATEWAY itself.
+Environment=CEL_SANDBOX_GATEWAY=http://127.0.0.1:47411
+'
 setup_sandbox_units() { # [--defer-restart]
-  local src="$CEL_ROOT/systemd" dir keys u changed=0 gwkey before proxy_changed=0 life_changed=0 defer=0
+  local src="$CEL_ROOT/systemd" dir keys u changed=0 gwkey before proxy_changed=0 life_changed=0 defer=0 gwenv want
   [ "${1:-}" = --defer-restart ] && defer=1
   [ -f "$src/cel-sandbox-proxy.service" ] || return 0
   # shellcheck source=lib/rt.sh
@@ -609,7 +614,25 @@ setup_sandbox_units() { # [--defer-restart]
       printf '# cel-sandbox-lifecycle.service: provider keys only (none for local-docker).\n' >"$keys/lifecycle.env" ); } \
     || { c_err "sandbox units: cannot write their key files in $keys"; return 1; }
   [ "$before" = "$(cksum <"$keys/proxy.env" 2>/dev/null || true)" ] || proxy_changed=1
+  # The gateway's address (gateway.port, lib/gateway.sh), in a file of its
+  # own beside the key folder: it is no secret. A changed port rewrites it,
+  # and a running proxy is restarted below to read it.
+  gwenv="$(_sandbox_proxy_gateway_env)"
+  want="# cel-sandbox-proxy.service: the gateway's address (gateway.port); no secret."$'\n'"CEL_SANDBOX_GATEWAY=$(gateway_url)"
+  if [ "$(cat "$gwenv" 2>/dev/null)" != "$want" ]; then
+    { printf '%s\n' "$want" >"$gwenv.tmp.$$" && mv -f "$gwenv.tmp.$$" "$gwenv"; } \
+      || { rm -f "$gwenv.tmp.$$"; c_err "sandbox units: cannot write $gwenv"; return 1; }
+    proxy_changed=1
+  fi
   mkdir -p "$dir"
+  # The drop-in written by hand on one live box before setup wrote the
+  # address itself: removed only when it is exactly that, byte for byte.
+  if [ -f "$dir/cel-sandbox-proxy.service.d/gateway.conf" ] \
+    && [ "$(cat "$dir/cel-sandbox-proxy.service.d/gateway.conf"; printf x)" = "$_SANDBOX_HAND_GATEWAY_DROPIN"x ]; then
+    rm -f "$dir/cel-sandbox-proxy.service.d/gateway.conf"
+    rmdir "$dir/cel-sandbox-proxy.service.d" 2>/dev/null || true
+    changed=1 proxy_changed=1
+  fi
   for u in cel-sandbox-proxy.service cel-sandbox-lifecycle.service; do
     if ! cmp -s "$src/$u" "$dir/$u"; then
       cp "$src/$u" "$dir/$u.tmp" && mv -f "$dir/$u.tmp" "$dir/$u" && changed=1

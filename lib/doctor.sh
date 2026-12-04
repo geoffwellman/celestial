@@ -1073,6 +1073,20 @@ _doctor_sandbox_lines() {
       c_warn "$u: ${st:-unknown}, heartbeat $age - run: cel update (installs and starts it)"
     fi
   done
+  # Where the proxy forwards: its environment file, else an Environment= of
+  # the unit's (a drop-in), else its built-in default. It must be the
+  # gateway gateway.port names.
+  local fwd gw
+  fwd="$(sed -n 's/^CEL_SANDBOX_GATEWAY=//p' "$(_sandbox_proxy_gateway_env)" 2>/dev/null | tail -1 || true)"
+  [ -n "$fwd" ] || fwd="$(systemctl --user show -p Environment cel-sandbox-proxy.service 2>/dev/null \
+    | tr ' ' '\n' | sed -n 's/^\(Environment=\)\{0,1\}CEL_SANDBOX_GATEWAY=//p' | tail -1 || true)"
+  fwd="${fwd:-http://127.0.0.1:8317}"
+  gw="$(gateway_url)"
+  if [ "$fwd" = "$gw" ]; then
+    c_ok "cel-sandbox-proxy: forwards to the gateway at $gw"
+  else
+    c_warn "cel-sandbox-proxy: forwards to $fwd, not the gateway at $gw - run: cel update"
+  fi
   for f in "$d"/receipts/*.json; do
     [ -f "$f" ] || continue
     grep -qE '"state":"(destroyed|failed)"' "$f" || live=$((live + 1))

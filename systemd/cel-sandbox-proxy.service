@@ -1,7 +1,8 @@
 # THE CAPPED MODEL PROXY for sandboxes (docs/sandboxes.md). Installed to
 # ~/.config/systemd/user/ by `cel setup` and `cel update`. It holds only the
-# gateway key, from its own key file; it never sees a provider key. It
-# listens on 127.0.0.1 only.
+# gateway key, from its own key file; it never sees a provider key. The
+# gateway's address (gateway.port) is in a file of its own, written by the
+# same setup. It listens on 127.0.0.1 only.
 [Unit]
 Description=celestial sandbox model proxy (gateway key only)
 After=network.target
@@ -11,6 +12,7 @@ Type=notify
 NotifyAccess=main
 ExecStart=%h/.local/share/cel/bin/current/cel sandbox-proxy
 EnvironmentFile=%h/.local/share/cel/sandbox/keys/proxy.env
+EnvironmentFile=%h/.local/share/cel/sandbox/proxy-gateway.env
 Restart=always
 RestartSec=3
 WatchdogSec=60
