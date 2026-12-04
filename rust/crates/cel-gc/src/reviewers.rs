@@ -24,9 +24,14 @@
 //! reviewer_checkout_path), verdicts (solo_review_get, review_slot), the
 //! registry and workspaces (registry_path, ws_of_checkout, ws_name), memory
 //! (mem_tree_rss_mb, boxguard_pressure), config (cel_config_get) and the
-//! inbox (cmd_inbox). Where the bash sweep's errexit ended it (a failed
-//! write of the unknown clock, an unreadable one), this pass ends the same
-//! way, with the same status.
+//! inbox (cmd_inbox).
+//!
+//! DELIBERATELY KEPT FROM THE BASH: where the bash sweep's errexit ended it
+//! mid-sweep (a failed write of the unknown clock, an unreadable one, a Rex
+//! reviewer whose repo no workspace resolves), this pass ends the same way,
+//! with the same status - unlike the review-checkout pass, which carries on
+//! (checkouts.rs). The exit status is what the steward reads, so it stays
+//! the bash's.
 
 use crate::{path, state, sys, Gc, R};
 use cel_format::json::{self, Value};

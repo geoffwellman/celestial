@@ -114,6 +114,11 @@ also be the PR's (HEAD at or behind the PR's head, or cloned from the repo).
 All of it is asked again right before the remove, under the lock `cel run`
 holds while it starts a reviewer. At most `CEL_GC_REVIEW_CHECKOUT_CAP`
 (default 30) are asked of the forge per pass, oldest first.
+A malformed entry in `~/.local/state/cel/gc-review-checkouts.json` reads as
+unknown and that PR is asked of the forge afresh; the bash sweep stopped there.
+The reviewer pass still stops mid-sweep, with the bash's exit status, where the
+bash did: an unreadable or unwritable `gc-reviewer-unknown.json`, or a Rex
+reviewer whose repo no workspace resolves.
 
 Each sweep prints one line per registered repo with worktrees: total,
 removed, stale records pruned, left to the review-checkout pass, and kept by

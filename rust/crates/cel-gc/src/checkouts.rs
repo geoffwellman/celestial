@@ -657,6 +657,11 @@ fn recorded(rows: &Value, repo: &str, pr: &str) -> bool {
 
 /// The cache's answer for `d`: its state ("" or "-" when none), when it was
 /// read, and when the PR closed (bash's `0` for anything not digits).
+///
+/// DELIBERATE DEVIATION FROM THE BASH: a malformed entry (not an object, or
+/// a state that is not text) made the bash sweep stop under `set -e`; here
+/// it reads as no state at all, so the PR is asked of the forge afresh and
+/// the keep/remove decision is the one a missing entry would get.
 fn cached(cache: &Value, d: &str) -> (String, Option<i64>, i64) {
     let e = match cache.get(d) {
         None | Some(Value::Null | Value::Bool(false)) => return ("-".into(), Some(0), 0),
@@ -998,6 +1003,10 @@ fn native_epoch(ts: &str, zone_at: usize) -> Option<i64> {
 }
 
 /// `du -sk -- <d> | cut -f1`, 0 when it says nothing usable.
+///
+/// DELIBERATE DEVIATION FROM THE BASH: a failing `du` stopped the bash sweep
+/// under `set -e`; here it counts as 0 KiB and the pass carries on - the size
+/// is only reported, never a reason to keep or remove.
 fn du_k(d: &str) -> u64 {
     let r = sys::run("du", &["-sk", "--", d], false);
     r.out
