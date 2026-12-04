@@ -1785,7 +1785,7 @@ _run_sandbox_arg_file() { # <arg> -> the host file or folder to copy, or nothing
 _run_sandbox_up() ( # provider name ws inbox-me cwd runtime env-role models tokens requests ttl args... -> the sandbox id
   local provider="$1" name="$2" ws="$3" me="$4" cwd="$5" rt="$6" env_role="$7" models="$8" tokens="$9" requests="${10}" ttl="${11}"
   shift 11
-  local cel="$CEL_ROOT/bin/cel" id state out bin tmp branch sha a want have
+  local cel="$CEL_ROOT/bin/cel" id state out bin tmp branch sha a want have agent_bin
   # Refused before anything is made.
   for a in "$@"; do _run_sandbox_arg_file "$a" >/dev/null; done
   bin="$(agent_get "$rt" bin)"
@@ -1861,10 +1861,11 @@ _run_sandbox_up() ( # provider name ws inbox-me cwd runtime env-role models toke
       "$cel" sandbox resume "$id" >/dev/null || _run_sandbox_fail "cel run --sandbox: sandbox $id is stopped and did not resume"
     fi
     # Its cel-agent is the host's current one, or is put in again and checked.
-    want="$(sha256sum "$XDG_DATA_HOME/cel/bin/current/cel-agent" 2>/dev/null | cut -d' ' -f1)"
+    agent_bin="${XDG_DATA_HOME:-$HOME/.local/share}/cel/bin/current/cel-agent"
+    want="$(sha256sum "$agent_bin" 2>/dev/null | cut -d' ' -f1)"
     have="$("$cel" sandbox exec "$id" --workdir /cel -- sha256sum bin/cel 2>/dev/null | jq -r '.stdout' | cut -d' ' -f1)"
     if [ -n "$want" ] && [ "$have" != "$want" ]; then
-      "$cel" sandbox put "$id" "$XDG_DATA_HOME/cel/bin/current/cel-agent" /cel/bin/cel --mode 0755 >/dev/null \
+      "$cel" sandbox put "$id" "$agent_bin" /cel/bin/cel --mode 0755 >/dev/null \
         || _run_sandbox_fail "cel run --sandbox: the current cel-agent could not be put into $id"
       have="$("$cel" sandbox exec "$id" --workdir /cel -- sha256sum bin/cel | jq -r '.stdout' | cut -d' ' -f1)"
       [ "$have" = "$want" ] || _run_sandbox_fail "cel run --sandbox: cel-agent in $id does not match the host's after it was put in again"

@@ -421,6 +421,76 @@ test_sandbox_setup_first_install_prints_no_error_line() {
   rm -rf "$T"
 }
 
+# The proxy forwards to the gateway the box config names (gateway.port), not
+# to its built-in default: setup writes the address to the unit's own
+# environment file and restarts a running proxy when it changes.
+_gw_units() { # -> T/bin/systemctl stub (proxy active), CEL_SYSTEMD_DIR, a gateway key
+  export CEL_SYSTEMD_DIR="$T/units" CEL_GATEWAY_STATE="$T/gw"
+  mkdir -p "$T/bin" "$CEL_GATEWAY_STATE" "$XDG_DATA_HOME/cel"
+  cat >"$T/bin/systemctl" <<EOS
+#!/usr/bin/env bash
+printf '%s\n' "\$*" >>"$T/systemctl.log"
+case "\$*" in *is-active*) echo active ;; esac
+EOS
+  chmod +x "$T/bin/systemctl"
+  ( umask 077; printf 'key-one\n' >"$CEL_GATEWAY_STATE/api-key" )
+}
+_gw_setup() { ( PATH="$T/bin:$PATH"; source "$CEL_ROOT/lib/install.sh"; setup_sandbox_units ) >/dev/null 2>&1; }
+
+test_sandbox_setup_gives_the_proxy_the_configured_gateway_address() {
+  _sbx || return 1
+  _gw_units
+  printf 'gateway:\n  port: 47411\n' >"$XDG_DATA_HOME/cel/config.yaml"
+  _gw_setup
+  grep -qx 'CEL_SANDBOX_GATEWAY=http://127.0.0.1:47411' "$SB/proxy-gateway.env" \
+    || { echo "proxy-gateway.env:"; cat "$SB/proxy-gateway.env" 2>&1; return 1; }
+  grep -qx 'EnvironmentFile=%h/.local/share/cel/sandbox/proxy-gateway.env' "$T/units/cel-sandbox-proxy.service" \
+    || { echo "the unit does not read it"; return 1; }
+  # Unchanged: the running proxy is left alone.
+  : >"$T/systemctl.log"; _gw_setup
+  ! grep -q 'restart cel-sandbox-proxy' "$T/systemctl.log" || { echo "restarted with nothing changed"; return 1; }
+  # A new gateway.port: the file is rewritten and the running proxy restarted.
+  printf 'gateway:\n  port: 47500\n' >"$XDG_DATA_HOME/cel/config.yaml"
+  _gw_setup
+  grep -qx 'CEL_SANDBOX_GATEWAY=http://127.0.0.1:47500' "$SB/proxy-gateway.env" || { echo "not rewritten"; return 1; }
+  grep -qx -- '--user restart cel-sandbox-proxy.service' "$T/systemctl.log" \
+    || { echo "a running proxy was not restarted:"; cat "$T/systemctl.log"; return 1; }
+  rm -rf "$T" "$XDG_DATA_HOME/cel/config.yaml"
+}
+
+test_sandbox_setup_removes_the_hand_made_gateway_drop_in_and_keeps_any_other() {
+  _sbx || return 1
+  _gw_units
+  local dd="$T/units/cel-sandbox-proxy.service.d"
+  mkdir -p "$dd"
+  # Exactly what was written by hand on a live box before setup did this itself.
+  printf '[Service]\n# Temporary (celestial-orch, 2026-12-04): the proxy defaults to 8317, this box gateway is on gateway.port. Removed when install writes CEL_SANDBOX_GATEWAY itself.\nEnvironment=CEL_SANDBOX_GATEWAY=http://127.0.0.1:47411\n' >"$dd/gateway.conf"
+  printf '[Service]\nMemoryMax=512M\n' >"$dd/mine.conf"
+  : >"$T/systemctl.log"; _gw_setup
+  [ ! -e "$dd/gateway.conf" ] || { echo "the hand-made drop-in stayed"; return 1; }
+  [ -f "$dd/mine.conf" ] || { echo "another drop-in was removed"; return 1; }
+  grep -qx -- '--user daemon-reload' "$T/systemctl.log" || { echo "no daemon-reload"; return 1; }
+  # The same name with other content is the owner's own: kept.
+  printf '[Service]\nEnvironment=CEL_SANDBOX_GATEWAY=http://127.0.0.1:9999\n' >"$dd/gateway.conf"
+  _gw_setup
+  [ -f "$dd/gateway.conf" ] || { echo "a different gateway.conf was removed"; return 1; }
+  rm -rf "$T"
+}
+
+test_sandbox_doctor_flags_a_proxy_gateway_that_is_not_the_configured_one() {
+  _sbx || return 1
+  mkdir -p "$SB" "$XDG_DATA_HOME/cel"
+  printf 'gateway:\n  port: 47411\n' >"$XDG_DATA_HOME/cel/config.yaml"
+  local out
+  _doc() { bash -c 'source "$1/lib/doctor.sh"; systemctl() { echo inactive; }; _doctor_sandbox_lines' _ "$CEL_ROOT" 2>&1; }
+  out="$(_doc)"
+  assert_contains "$out" "cel-sandbox-proxy: forwards to http://127.0.0.1:8317, not the gateway at http://127.0.0.1:47411 - run: cel update" || return 1
+  printf 'CEL_SANDBOX_GATEWAY=http://127.0.0.1:47411\n' >"$SB/proxy-gateway.env"
+  out="$(_doc)"
+  assert_contains "$out" "cel-sandbox-proxy: forwards to the gateway at http://127.0.0.1:47411" || return 1
+  rm -rf "$T" "$SB/proxy-gateway.env" "$XDG_DATA_HOME/cel/config.yaml"
+}
+
 # ── Agents inside a sandbox: cel-agent and the mail relay (R3b) ─────────────
 
 # The lifecycle unit's job, in the background, relaying fast: its pid in LIFE.

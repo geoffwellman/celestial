@@ -1,0 +1,3 @@
+### Fixed
+- The sandbox model proxy forwards to the gateway on the box's `gateway.port`, not always to port 8317: `cel setup` and `cel update` write the address to the proxy unit's own environment file (`proxy-gateway.env`) and restart a running proxy when it changes. `cel doctor` warns when the proxy's gateway address and the gateway's differ. The hand-written `gateway.conf` drop-in that worked around this on one box is removed when its content is exactly that; any other drop-in is kept.
+- `cel run --sandbox` no longer fails with `XDG_DATA_HOME: unbound variable` when reconnecting from a shell without `XDG_DATA_HOME`.
