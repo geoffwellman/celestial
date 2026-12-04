@@ -60,7 +60,7 @@ EOF
   cat >"$T/flood.py" <<'PY'
 import struct, sys
 o = sys.stdout.buffer
-o.write(b"CELMUX1\n")
+o.write(b"CELMUX2\n")
 i = 1
 while True:
     o.write(struct.pack(">IBI", i, 1, 0) + struct.pack(">IBI", i, 4, 0))

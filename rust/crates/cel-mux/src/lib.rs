@@ -16,6 +16,8 @@
 //! | 3    | END    | none: the sender's half is done (a half-close) |
 //! | 4    | RESET  | none: the stream is dropped both ways |
 //! | 5    | WINDOW | u32: this many more bytes may be sent on the stream |
+//! | 6    | PING   | none (id 0): the host asks for a PONG |
+//! | 7    | PONG   | none (id 0): the answer to a PING |
 //!
 //! FLOW CONTROL. Each stream may have at most [`WINDOW`] bytes in flight each
 //! way: a sender spends credit on DATA and waits when it has none; a receiver
@@ -38,27 +40,40 @@
 //! server-sent-events response reaches the client event by event.
 //!
 //! LIVENESS. A link can die without an EOF (a network that drops packets).
-//! The host's end ([`Acceptor::with_liveness`]) sends PING every so often,
-//! the other end answers PONG, and a link that hears nothing back across
-//! the deadline's worth of PINGs is declared dead, so its requests fail and
-//! it is opened again rather than left hanging. The PINGs are counted, not
-//! the clock: time the host itself was stalled (starved of CPU, swapped out)
-//! sent no PING, so it is not taken for the peer's silence; and what has
-//! already arrived is read before the link is judged.
+//! The host's end ([`Acceptor::with_liveness`]) sends a PING every interval
+//! and the other end answers each with a PONG; both ends send PING and PONG
+//! ahead of the frames still queued, and never drop one. A PONG is the proof
+//! of life: the link is declared dead once the deadline's worth of intervals
+//! has gone by with a PING out and no PONG back, whatever other frames come
+//! meanwhile, so its requests fail and it is opened again rather than left
+//! hanging. One kind of interval is not counted: one in which part of a frame
+//! came and no whole frame did, since a PONG cannot pass a frame on the wire
+//! and the bytes show the link moving; so one large frame crawling over a
+//! slow link does not end it, while a peer that sends whole frames but no
+//! PONG does end it. The intervals are counted, not the clock: a host stalled
+//! for a while (starved of CPU, swapped out) sent no PING meanwhile, and the
+//! stall counts as one interval at most; and what has already arrived is read
+//! before the link is judged.
 
 use std::collections::HashMap;
 use std::future::Future;
 use std::io;
+use std::pin::Pin;
+use std::sync::atomic::{AtomicU64, AtomicU8, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard};
+use std::task::{Context, Poll};
 use std::time::Duration;
-use tokio::io::{AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt, BufReader, BufWriter};
-use tokio::sync::{mpsc, watch, Semaphore};
+use tokio::io::{
+    AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt, BufReader, BufWriter, ReadBuf,
+};
+use tokio::sync::{mpsc, watch, Notify, Semaphore};
 use tokio::task::AbortHandle;
 
 /// What each side sends first: the protocol and its version.
-pub const MAGIC: &[u8; 8] = b"CELMUX1\n";
+pub const MAGIC: &[u8; 8] = b"CELMUX2\n";
 /// The protocol version in [`MAGIC`], as `cel version --json` reports it.
-pub const PROTOCOL: u32 = 1;
+/// 2: a PONG is never dropped, and is the host's proof of life.
+pub const PROTOCOL: u32 = 2;
 /// The most bytes one DATA frame carries.
 pub const FRAME_MAX: usize = 16 * 1024;
 /// The bytes a stream may have in flight each way.
@@ -81,6 +96,10 @@ const RESET: u8 = 4;
 const CREDIT: u8 = 5;
 const PING: u8 = 6;
 const PONG: u8 = 7;
+
+/// [`Shared::urgent`] bits: a PING, a PONG owed to the peer.
+const OWE_PING: u8 = 1;
+const OWE_PONG: u8 = 2;
 
 #[derive(Debug, PartialEq, Eq)]
 enum Frame {
@@ -220,6 +239,12 @@ struct Shared {
     out: mpsc::Sender<Frame>,
     inner: Mutex<Inner>,
     dead: watch::Sender<Option<String>>,
+    /// PING and PONG owed to the peer (`OWE_*` bits): the link writer sends
+    /// them ahead of the frames queued and never drops one; `nudge` wakes it.
+    urgent: AtomicU8,
+    nudge: Notify,
+    /// Bytes read off the link.
+    got: AtomicU64,
 }
 
 /// Why a stream's task stopped early.
@@ -261,6 +286,9 @@ impl Shared {
                 queued: 0,
             }),
             dead: watch::channel(None).0,
+            urgent: AtomicU8::new(0),
+            nudge: Notify::new(),
+            got: AtomicU64::new(0),
         });
         let w = tokio::spawn(write_link(write, out_rx, s.clone()));
         let r = tokio::spawn(read_link(read, s.clone(), live));
@@ -434,14 +462,19 @@ impl Shared {
                 }
                 s.credit.add_permits(n as usize);
             }
-            // Answered when there is room: a link too busy to queue a PONG
-            // is not silent.
-            Frame::Ping => {
-                let _ = self.out.try_send(Frame::Pong);
-            }
+            // Always answered, ahead of what is queued: a PONG is the host's
+            // proof of life.
+            Frame::Ping => self.urge(OWE_PONG),
             Frame::Pong => {}
         }
         Ok(())
+    }
+
+    /// Has the link writer send a PING or a PONG (an `OWE_*` bit) ahead of
+    /// the frames queued.
+    fn urge(&self, bit: u8) {
+        self.urgent.fetch_or(bit, Ordering::Relaxed);
+        self.nudge.notify_one();
     }
 
     /// Drops a stream that is not yet carried, telling the peer.
@@ -561,14 +594,35 @@ async fn write_link<W: AsyncWrite + Unpin>(w: W, mut rx: mpsc::Receiver<Frame>, 
     let r: io::Result<()> = async {
         w.write_all(MAGIC).await?;
         w.flush().await?;
-        while let Some(f) = rx.recv().await {
-            f.write_to(&mut w).await?;
-            // Nothing waits behind it: out it goes now.
-            if rx.is_empty() {
+        loop {
+            let owed = s.urgent.swap(0, Ordering::Relaxed);
+            if owed & OWE_PING != 0 {
+                Frame::Ping.write_to(&mut w).await?;
+            }
+            if owed & OWE_PONG != 0 {
+                Frame::Pong.write_to(&mut w).await?;
+            }
+            if owed != 0 {
                 w.flush().await?;
             }
+            let f = match rx.try_recv() {
+                Ok(f) => f,
+                Err(mpsc::error::TryRecvError::Disconnected) => return Ok(()),
+                Err(mpsc::error::TryRecvError::Empty) => {
+                    // Nothing waits behind what is written: out it goes now.
+                    w.flush().await?;
+                    tokio::select! {
+                        biased;
+                        () = s.nudge.notified() => continue,
+                        f = rx.recv() => match f {
+                            Some(f) => f,
+                            None => return Ok(()),
+                        },
+                    }
+                }
+            };
+            f.write_to(&mut w).await?;
         }
-        Ok(())
     }
     .await;
     s.fail(match r {
@@ -577,17 +631,44 @@ async fn write_link<W: AsyncWrite + Unpin>(w: W, mut rx: mpsc::Receiver<Frame>, 
     });
 }
 
+/// The link's read half, counting what comes in ([`Shared::got`]): part of a
+/// frame arriving shows the link moving.
+struct Counted<R> {
+    inner: R,
+    s: Arc<Shared>,
+}
+
+impl<R: AsyncRead + Unpin> AsyncRead for Counted<R> {
+    fn poll_read(
+        mut self: Pin<&mut Self>,
+        cx: &mut Context<'_>,
+        buf: &mut ReadBuf<'_>,
+    ) -> Poll<io::Result<()>> {
+        let had = buf.filled().len();
+        let r = Pin::new(&mut self.inner).poll_read(cx, buf);
+        let n = (buf.filled().len() - had) as u64;
+        self.s.got.fetch_add(n, Ordering::Relaxed);
+        r
+    }
+}
+
 /// The host's watch on a link ([`Acceptor::with_liveness`]), kept by the
-/// link reader: a PING every `every`, and the link dead once `dead` of them
-/// have gone by with nothing heard. Missed ticks are not made up, so a stall
-/// of this process counts as one.
+/// link reader (see LIVENESS). Missed ticks are not made up, so a stall of
+/// this process counts as one interval.
 struct Liveness {
     tick: tokio::time::Interval,
     every: Duration,
     dead: Duration,
-    /// PING time gone by with nothing heard.
-    silent: Duration,
-    heard: bool,
+    /// Intervals gone by with a PING out and no PONG back, as time.
+    owed: Duration,
+    /// A PING has gone out.
+    pinged: bool,
+    /// A PONG came since the last tick.
+    answered: bool,
+    /// Whole reads done: the hello, then frames.
+    reads: u64,
+    /// `reads` and the link's bytes at the last tick.
+    seen: (u64, u64),
 }
 
 impl Liveness {
@@ -598,9 +679,11 @@ impl Liveness {
             tick,
             every,
             dead,
-            silent: Duration::ZERO,
-            // Nothing is owed before the first PING.
-            heard: true,
+            owed: Duration::ZERO,
+            pinged: false,
+            answered: false,
+            reads: 0,
+            seen: (0, 0),
         }
     }
 }
@@ -621,29 +704,39 @@ async fn listen<F: Future>(
             // What has arrived is read before the link is judged.
             biased;
             v = &mut read => {
-                l.heard = true;
+                l.reads += 1;
                 return Ok(v);
             }
             _ = l.tick.tick() => {
-                if std::mem::take(&mut l.heard) {
-                    l.silent = Duration::ZERO;
-                } else {
-                    l.silent += l.every;
+                let now = (l.reads, s.got.load(Ordering::Relaxed));
+                // Part of a frame came and no whole one: a PONG cannot pass
+                // a frame on the wire, and the link is moving.
+                let moving = now.0 == l.seen.0 && now.1 != l.seen.1;
+                l.seen = now;
+                if std::mem::take(&mut l.answered) {
+                    l.owed = Duration::ZERO;
+                } else if l.pinged && !moving {
+                    l.owed += l.every;
                 }
-                if l.silent >= l.dead {
+                if l.owed >= l.dead {
                     return Err(format!(
-                        "relay link silent for {}s: declared dead",
+                        "relay link answered no PING for {}s: declared dead",
                         l.dead.as_secs_f64()
                     ));
                 }
-                let _ = s.out.try_send(Frame::Ping);
+                s.urge(OWE_PING);
+                l.pinged = true;
             }
         }
     }
 }
 
 async fn read_link<R: AsyncRead + Unpin>(r: R, s: Arc<Shared>, mut live: Option<Liveness>) {
-    let mut r = BufReader::with_capacity(LINK_BUF, r);
+    let counted = Counted {
+        inner: r,
+        s: s.clone(),
+    };
+    let mut r = BufReader::with_capacity(LINK_BUF, counted);
     let why = async {
         let mut m = [0u8; MAGIC.len()];
         match listen(&mut live, &s, r.read_exact(&mut m)).await {
@@ -663,6 +756,9 @@ async fn read_link<R: AsyncRead + Unpin>(r: R, s: Arc<Shared>, mut live: Option<
                 Err(why) => return why,
                 Ok(Ok(None)) => return CLOSED.to_string(),
                 Ok(Ok(Some(f))) => {
+                    if let (Frame::Pong, Some(l)) = (&f, &mut live) {
+                        l.answered = true;
+                    }
                     if let Err(why) = s.on_frame(f) {
                         return format!("relay link broken: {why}");
                     }
