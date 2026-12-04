@@ -44,7 +44,8 @@ the dashboard), and Herdr's pane cleanup never closes a Rex terminal.
 A Rex server restart ends every program in its sessions. Each core, root,
 orchestrator and solo-lane receipt records the `cel run` line that brings it
 back (its role, product, lane, workspace and the profile/model/thinking you
-named; a lane keeps its remembered choices). Every steward tick records the
+named; a lane's line names the profile it runs on, named or remembered, and
+leaves its model to the lane's memory). Every steward tick records the
 running server instance and the live managed agents; when the instance changes,
 each agent that was live under the old server and was not stopped, retired or
 relaunched since is resumed ONCE through that line, into its saved session, and

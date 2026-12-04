@@ -123,13 +123,15 @@ _sandbox_agent() { # <state: running|stopped|destroyed> [rex receipt's sandbox]
   _pane rex/session:1/block:1 4242 "$_HOOK_FRAME_EMPTY"
   _agent "$XDG_DATA_HOME/cel/bin/current/cel" sandbox attach "$id"
   # A valid receipt, its process not proven live here: the roster stays the
-  # fixture's. Its relaunch line is the one the fix names.
+  # fixture's. Its relaunch line is the one the fix names: launched with a
+  # profile on the default caps, which were raised by hand on the sandbox since.
   jq -n --arg s "$named" '{name: "bundle-orch", agent: "pi", backend: "rex", pane_id: "rex/session:1/block:1",
       pid: 999999, pid_start: "0", sandbox: $s,
-      relaunch: ["run", "orchestrator", "--product", "bundle", "--workspace", "alpha", "--sandbox", "daytona", "--sandbox-models", "m1"]}' \
+      relaunch: ["run", "orchestrator", "--product", "bundle", "--workspace", "alpha", "--profile", "pi-x", "--sandbox", "daytona", "--sandbox-models", "m1",
+        "--sandbox-max-tokens", "2000000", "--sandbox-max-requests", "1000", "--sandbox-ttl", "1440"]}' \
     > "$CEL_REX_STATE/bundle-orch.json"
   jq -n --arg id "$id" --arg st "$state" '{schema: 1, id: $id, owner: "bundle-orch", workspace: "alpha", provider: "daytona",
-      purpose: "agent", agent: "bundle-orch", state: $st, caps: {models: ["m1"]}}' > "$XDG_DATA_HOME/cel/sandbox/receipts/$id.json"
+      purpose: "agent", agent: "bundle-orch", state: $st, caps: {models: ["m1"], max_tokens: 100000000, max_requests: 100000}}' > "$XDG_DATA_HOME/cel/sandbox/receipts/$id.json"
 }
 _sandbox_relayed() { # <seconds ago the relay passed> [wake state] [seconds ago it was seen]
   local f="$XDG_DATA_HOME/cel/sandbox/receipts/sbx-1-abc.json" now; now="$(date +%s)"
@@ -164,8 +166,11 @@ test_inbox_hooks_an_agent_in_a_sandbox_without_its_wake_is_told_once_with_the_sa
   assert_eq "$(_root_mail | grep -c 'in-sandbox inbox wake is not running' || true)" 1 || { _root_mail; sp_teardown; return 1; }
   assert_contains "$(_root_mail)" "runs in sandbox sbx-1-abc and its in-sandbox inbox wake is not running (no in-sandbox inbox wake has reported)" || { sp_teardown; return 1; }
   # The fix restarts only the runtime, in the same sandbox, and says so: it
-  # never tells the owner to do anything that loses the sandbox.
-  assert_contains "$(_root_mail)" "To start only its runtime again, in the same sandbox: close its Rex window (that only detaches from the sandbox, which keeps running with its files), then run this, which ends and starts again only the runtime's tmux session there and never stops, recreates or destroys the sandbox: cel run orchestrator --product bundle --workspace alpha --sandbox daytona --sandbox-models m1 --restart" || { _root_mail; sp_teardown; return 1; }
+  # never tells the owner to do anything that loses the sandbox. It keeps the
+  # profile the agent was launched on, and names no caps: the reused
+  # sandbox keeps its own (never the launch's old defaults).
+  assert_contains "$(_root_mail)" "To start only its runtime again, in the same sandbox: close its Rex window (that only detaches from the sandbox, which keeps running with its files), then run this, which ends and starts again only the runtime's tmux session there and never stops, recreates or destroys the sandbox: cel run orchestrator --product bundle --workspace alpha --profile pi-x --sandbox daytona --sandbox-models m1 --restart" || { _root_mail; sp_teardown; return 1; }
+  ! _root_mail | grep -Eq -- '--sandbox-max-|2000000' || { echo "the fix names the launch's caps"; _root_mail; sp_teardown; return 1; }
   # A wake that went deaf, or stopped reporting, is the same.
   _fresh; _sandbox_relayed 5 deaf 30
   CEL_STEWARD_DEAF_CONFIRM=0 _hooks >/dev/null 2>&1

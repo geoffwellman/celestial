@@ -599,7 +599,20 @@ fn wake_verdict(rec: &Value, now: i64) -> (&'static str, String) {
 
 /// The fix's command: the agent's Rex relaunch line with `--restart`, else
 /// the host line with the sandbox's provider and models.
+///
+/// The relaunch line is as lib/run.sh `_run_rex_relaunch` recorded it,
+/// `--profile` included, less the flags a sandbox takes only when it is made
+/// (`--sandbox-max-tokens`, `--sandbox-max-requests`, `--sandbox-ttl`): the
+/// fix runs while its sandbox runs, so the line reuses it (lib/run.sh
+/// `_run_sandbox_up`, which passes them to `cel sandbox create` alone), and
+/// the caps that stand are the sandbox's own - its receipt's, perhaps raised
+/// since - never the launch's.
 fn sandbox_fix(rex: &Value, rec: &Value, host_cmd: &str) -> String {
+    const CREATE_ONLY: [&str; 3] = [
+        "--sandbox-max-tokens",
+        "--sandbox-max-requests",
+        "--sandbox-ttl",
+    ];
     let word = |s: &str| -> String {
         if !s.is_empty()
             && s.bytes()
@@ -611,8 +624,17 @@ fn sandbox_fix(rex: &Value, rec: &Value, host_cmd: &str) -> String {
         }
     };
     if let Some(Value::Arr(a)) = rex.get("relaunch") {
-        let words: Vec<String> = a.iter().filter_map(|v| v.as_str().map(word)).collect();
-        if words.len() == a.len() && !words.is_empty() {
+        let argv: Vec<&str> = a.iter().filter_map(Value::as_str).collect();
+        if argv.len() == a.len() && !argv.is_empty() {
+            let mut words = Vec::with_capacity(argv.len());
+            let mut it = argv.into_iter();
+            while let Some(w) = it.next() {
+                if CREATE_ONLY.contains(&w) {
+                    it.next();
+                } else {
+                    words.push(word(w));
+                }
+            }
             return format!("cel {} --restart", words.join(" "));
         }
     }
@@ -951,6 +973,37 @@ mod tests {
             sandbox_fix(&r("{}"), &rec, "cel run orchestrator --product p --workspace w --restart"),
             "cel run orchestrator --product p --workspace w --restart --sandbox daytona --sandbox-models 'a,b c'"
         );
+    }
+
+    // Launched with `--profile X` on the default caps, its sandbox's caps
+    // raised by hand since: the fix keeps the profile and names no caps, so
+    // the reused sandbox's own (its receipt's) stand - never the old
+    // defaults the launch recorded.
+    #[test]
+    fn a_sandbox_agents_fix_keeps_its_profile_and_never_the_launch_caps() {
+        let r = |s: &str| json::parse(s).unwrap();
+        let rex = r(
+            r#"{"relaunch":["run","solo","--product","spikes","--lane","mail","--workspace","sandbox",
+            "--session-backend","rex","--profile","X","--sandbox","daytona","--sandbox-models","claude-opus-5-5",
+            "--sandbox-max-tokens","2000000","--sandbox-max-requests","1000","--sandbox-ttl","1440"]}"#,
+        );
+        let rec = r(
+            r#"{"provider":"daytona","caps":{"models":["claude-opus-5-5"],"max_tokens":100000000,"max_requests":100000}}"#,
+        );
+        let fix = sandbox_fix(&rex, &rec, "x");
+        assert_eq!(
+            fix,
+            "cel run solo --product spikes --lane mail --workspace sandbox --session-backend rex --profile X --sandbox daytona --sandbox-models claude-opus-5-5 --restart"
+        );
+        for old in [
+            "2000000",
+            "1000",
+            "--sandbox-max-tokens",
+            "--sandbox-max-requests",
+            "--sandbox-ttl",
+        ] {
+            assert!(!fix.split(' ').any(|w| w == old), "{old} in {fix}");
+        }
     }
 
     #[test]
