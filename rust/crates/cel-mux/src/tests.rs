@@ -9,12 +9,20 @@ const SOON: Duration = Duration::from_secs(5);
 /// An opener and an acceptor joined by a cable; aborting the cable drops
 /// the link under both.
 fn pair() -> (Opener, Acceptor, tokio::task::JoinHandle<()>) {
+    joined(None)
+}
+
+/// [`pair`], the acceptor watching liveness (`every`, `dead`) when given.
+fn joined(live: Option<(Duration, Duration)>) -> (Opener, Acceptor, tokio::task::JoinHandle<()>) {
     let (o_link, c1) = duplex(PIPE);
     let (a_link, c2) = duplex(PIPE);
     let (r, w) = split(o_link);
     let opener = Opener::new(r, w);
     let (r, w) = split(a_link);
-    let acceptor = Acceptor::new(r, w);
+    let acceptor = match live {
+        Some((every, dead)) => Acceptor::with_liveness(r, w, every, dead),
+        None => Acceptor::new(r, w),
+    };
     let cable = tokio::spawn(async move {
         let (mut a, mut b) = (c1, c2);
         let _ = tokio::io::copy_bidirectional(&mut a, &mut b).await;
@@ -130,7 +138,14 @@ async fn the_server_half_closes_first_and_still_gets_the_rest() {
     assert_eq!(read_all(&mut server).await, b"late");
 }
 
-#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+/// Returns once every task on this runtime is waiting. On the paused clock
+/// (`start_paused`, one thread) a sleep ends only when nothing else can run,
+/// so this marks a point, not a length of time.
+async fn settle() {
+    tokio::time::sleep(Duration::from_millis(1)).await;
+}
+
+#[tokio::test(start_paused = true)]
 async fn a_large_body_waits_for_credit_and_arrives_whole() {
     const LEN: usize = 8 << 20;
     let (o, a, _cable) = pair();
@@ -150,7 +165,7 @@ async fn a_large_body_waits_for_credit_and_arrives_whole() {
     let mut server = serve(&a).await;
     // Nobody reads at the far end: the writer stalls once the window, the
     // frame in hand and the pipes either side are full.
-    tokio::time::sleep(Duration::from_millis(300)).await;
+    settle().await;
     let stalled = written.load(Ordering::SeqCst);
     let bound = WINDOW as usize + 2 * FRAME_MAX + 2 * PIPE + 4096;
     assert!(stalled > 0, "nothing was written");
@@ -158,7 +173,7 @@ async fn a_large_body_waits_for_credit_and_arrives_whole() {
         stalled <= bound,
         "{stalled} bytes buffered past the window (bound {bound})"
     );
-    tokio::time::sleep(Duration::from_millis(200)).await;
+    settle().await;
     assert_eq!(
         written.load(Ordering::SeqCst),
         stalled,
@@ -187,13 +202,14 @@ async fn a_large_body_waits_for_credit_and_arrives_whole() {
     assert!(back == sent[..LEN / 2], "the reply came through changed");
 }
 
-#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+#[tokio::test(start_paused = true)]
 async fn a_trickle_arrives_chunk_by_chunk() {
     let (o, a, _cable) = pair();
     let mut client = connect(&o).await;
     let mut server = serve(&a).await;
     // Each event must reach the client before the next one is written:
-    // anything held back for a fuller buffer times out here.
+    // anything held back for a fuller buffer leaves the runtime idle, the
+    // paused clock runs on, and the wait times out.
     for i in 0..20 {
         let ev = format!("data: {i}\n\n");
         server.write_all(ev.as_bytes()).await.unwrap();
@@ -206,7 +222,7 @@ async fn a_trickle_arrives_chunk_by_chunk() {
     }
 }
 
-#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+#[tokio::test(start_paused = true)]
 async fn a_dropped_link_fails_every_open_stream() {
     let (o, a, cable) = pair();
     echo(a.clone());
@@ -222,10 +238,11 @@ async fn a_dropped_link_fails_every_open_stream() {
         assert_eq!(b, [i]);
         open.push(c);
     }
-    // one more in the middle of a body nobody reads back
+    // one more in the middle of a body nobody reads back: its writer waits
+    // for credit
     let (mut big_r, mut big_w) = split(connect(&o).await);
     let big = tokio::spawn(async move { big_w.write_all(&body(4 << 20, 9)).await });
-    tokio::time::sleep(Duration::from_millis(100)).await;
+    settle().await;
     cable.abort();
     for (i, c) in open.iter_mut().enumerate() {
         let mut v = Vec::new();
@@ -303,6 +320,8 @@ async fn frames_round_trip_and_end_cleanly_only_between_frames() {
         Frame::Data(1, vec![0, 13, 10, 255]),
         Frame::Window(1, 4),
         Frame::End(1),
+        Frame::Pong,
+        Frame::Answers,
         Frame::Reset(u32::MAX),
     ];
     let wire = frames(&fs).await;
@@ -312,7 +331,7 @@ async fn frames_round_trip_and_end_cleanly_only_between_frames() {
     }
     assert_eq!(Frame::read_from(&mut r).await.unwrap(), None);
     let mut cut = &wire[..wire.len() - 3];
-    for _ in 0..4 {
+    for _ in 0..fs.len() - 1 {
         Frame::read_from(&mut cut).await.unwrap();
     }
     assert!(Frame::read_from(&mut cut).await.is_err());
@@ -410,38 +429,223 @@ async fn an_opener_refuses_streams_opened_by_its_peer() {
     assert!(why.contains("open only from this end"), "{why}");
 }
 
-// Liveness, the frame cap and resets seen before a connect.
+// Liveness, the frame cap and resets seen before a connect. The liveness
+// tests run on tokio's paused clock, with the host's own interval and
+// deadline: nothing in them depends on how fast this machine is.
 
-#[tokio::test]
-async fn a_silent_peer_is_declared_dead() {
-    // The pipe stays open, the peer said hello, then nothing.
-    let (ours, mut peer) = duplex(PIPE);
+const PING_EVERY: Duration = Duration::from_secs(15);
+const PING_DEAD: Duration = Duration::from_secs(45);
+
+/// [`raw_peer`], the acceptor watching liveness as the host does.
+fn watched_raw_peer() -> (Acceptor, DuplexStream) {
+    let (ours, theirs) = duplex(PIPE);
     let (r, w) = split(ours);
-    let a = Acceptor::with_liveness(r, w, Duration::from_millis(50), Duration::from_millis(300));
-    peer.write_all(MAGIC).await.unwrap();
-    let why = tokio::time::timeout(SOON, a.closed())
-        .await
-        .expect("a silent link was never declared dead");
-    assert!(why.contains("silent"), "{why}");
+    (Acceptor::with_liveness(r, w, PING_EVERY, PING_DEAD), theirs)
+}
+
+/// What a peer of this version sends first: the hello, and its word that it
+/// answers every PING.
+async fn pledged(fs: &[Frame]) -> Vec<u8> {
+    let mut wire = MAGIC.to_vec();
+    wire.extend(frames(&[Frame::Answers]).await);
+    wire.extend(frames(fs).await);
+    wire
+}
+
+/// `elapsed` is the deadline, give or take the clock's millisecond ticks.
+fn at_the_deadline(elapsed: Duration) -> bool {
+    (PING_DEAD..PING_DEAD + Duration::from_secs(1)).contains(&elapsed)
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_silent_peer_is_declared_dead_after_three_unanswered_pings() {
+    // The pipe stays open, the peer said hello, then nothing: the PINGs at
+    // 0, 15 and 30 s go unanswered, and at 45 s the link is dead.
+    let (a, mut peer) = watched_raw_peer();
+    peer.write_all(&pledged(&[]).await).await.unwrap();
+    let t0 = tokio::time::Instant::now();
+    let why = a.closed().await;
+    assert!(why.contains("answered no PING for 45s"), "{why}");
+    assert!(at_the_deadline(t0.elapsed()), "{:?}", t0.elapsed());
     drop(peer);
 }
 
-#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+#[tokio::test(start_paused = true)]
+async fn a_ping_goes_out_every_interval_and_answered_ones_keep_the_link() {
+    let (a, peer) = watched_raw_peer();
+    let (mut pr, mut pw) = split(peer);
+    pw.write_all(&pledged(&[]).await).await.unwrap();
+    let mut m = [0u8; MAGIC.len()];
+    pr.read_exact(&mut m).await.unwrap();
+    let t0 = tokio::time::Instant::now();
+    let mut at = Vec::new();
+    // Ten minutes, each PING answered.
+    let _ = tokio::time::timeout(Duration::from_secs(610), async {
+        while let Some(f) = Frame::read_from(&mut pr).await.unwrap() {
+            if f == Frame::Ping {
+                at.push(t0.elapsed());
+                pw.write_all(&frames(&[Frame::Pong]).await).await.unwrap();
+            }
+        }
+    })
+    .await;
+    assert_eq!(at.len(), 41, "{at:?}");
+    for (i, t) in at.iter().enumerate() {
+        let due = PING_EVERY * i as u32;
+        assert!((due..due + Duration::from_secs(1)).contains(t), "{at:?}");
+    }
+    assert_eq!(*a.shared.dead.borrow(), None);
+}
+
+#[tokio::test(start_paused = true)]
 async fn a_live_peer_answers_pings_and_stays_up() {
-    let (o_link, a_link) = duplex(PIPE);
-    let (r, w) = split(o_link);
-    let o = Opener::new(r, w);
-    let (r, w) = split(a_link);
-    let a = Acceptor::with_liveness(r, w, Duration::from_millis(50), Duration::from_millis(300));
-    // An idle second, several deadlines long: the pongs keep it up.
-    assert!(tokio::time::timeout(Duration::from_secs(1), a.closed())
-        .await
-        .is_err());
+    let (o, a, _cable) = joined(Some((PING_EVERY, PING_DEAD)));
+    // Ten idle minutes, many deadlines long: the PONGs keep it up.
+    if let Ok(why) = tokio::time::timeout(Duration::from_secs(600), a.closed()).await {
+        panic!("the link was ended: {why}");
+    }
     let mut client = connect(&o).await;
     let mut server = serve(&a).await;
     client.write_all(b"still up").await.unwrap();
     client.shutdown().await.unwrap();
     assert_eq!(read_all(&mut server).await, b"still up");
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_peer_that_sends_frames_but_answers_no_ping_is_declared_dead() {
+    // Whole frames keep coming, a stream's data each second, but no PONG: a
+    // PONG is the proof of life, so the PINGs at 0, 15 and 30 s go
+    // unanswered and at 45 s the link is dead.
+    let (a, mut peer) = watched_raw_peer();
+    peer.write_all(&pledged(&[Frame::Open(1)]).await)
+        .await
+        .unwrap();
+    let mut server = serve(&a).await;
+    let t0 = tokio::time::Instant::now();
+    let sender = tokio::spawn(async move {
+        let data = frames(&[Frame::Data(1, vec![7; 1000])]).await;
+        while peer.write_all(&data).await.is_ok() {
+            tokio::time::sleep(Duration::from_secs(1)).await;
+        }
+    });
+    let drain = tokio::spawn(async move {
+        let mut v = Vec::new();
+        let _ = server.read_to_end(&mut v).await;
+        v.len()
+    });
+    let why = tokio::time::timeout(Duration::from_secs(600), a.closed())
+        .await
+        .expect("a peer that answers no PING was kept");
+    assert!(why.contains("answered no PING for 45s"), "{why}");
+    assert!(at_the_deadline(t0.elapsed()), "{:?}", t0.elapsed());
+    sender.abort();
+    assert!(
+        drain.await.unwrap() >= 45_000,
+        "the data did not come through"
+    );
+}
+
+#[tokio::test(start_paused = true)]
+async fn one_frame_crawling_in_for_minutes_keeps_the_link() {
+    // A slow link: one full DATA frame takes over two minutes to come, a
+    // little each second. No PONG can pass it on the wire, but its bytes show
+    // the link moving, so the intervals it spans are not counted. The peer
+    // answers the PINGs once it is through, and the link stays up.
+    let (a, peer) = watched_raw_peer();
+    let (mut pr, mut pw) = split(peer);
+    pw.write_all(&pledged(&[Frame::Open(1)]).await)
+        .await
+        .unwrap();
+    let mut server = serve(&a).await;
+    let big = frames(&[Frame::Data(1, vec![9; FRAME_MAX])]).await;
+    for piece in big.chunks(128) {
+        pw.write_all(piece).await.unwrap();
+        tokio::time::sleep(Duration::from_secs(1)).await;
+    }
+    let answering = tokio::spawn(async move {
+        let mut m = [0u8; MAGIC.len()];
+        pr.read_exact(&mut m).await.unwrap();
+        while let Ok(Some(f)) = Frame::read_from(&mut pr).await {
+            if f == Frame::Ping && pw.write_all(&frames(&[Frame::Pong]).await).await.is_err() {
+                return;
+            }
+        }
+    });
+    let mut got = vec![0u8; FRAME_MAX];
+    server.read_exact(&mut got).await.unwrap();
+    assert!(
+        got.iter().all(|&b| b == 9),
+        "the frame came through changed"
+    );
+    if let Ok(why) = tokio::time::timeout(Duration::from_secs(300), a.closed()).await {
+        panic!("the link was ended: {why}");
+    }
+    answering.abort();
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_relay_from_before_keeps_working_with_this_host() {
+    // A sandbox still running a relay from before this host: the same hello,
+    // no word that it answers every PING, and a PONG dropped whenever its
+    // queue is full. Its requests go through, its data keeps the link up
+    // with no PONG at all, and only silence ends the link.
+    let (a, peer) = watched_raw_peer();
+    let (mut pr, mut pw) = split(peer);
+    let mut wire = MAGIC.to_vec();
+    let request = [
+        Frame::Open(1),
+        Frame::Data(1, b"request".to_vec()),
+        Frame::End(1),
+    ];
+    wire.extend(frames(&request).await);
+    pw.write_all(&wire).await.unwrap();
+    let mut server = serve(&a).await;
+    assert_eq!(read_all(&mut server).await, b"request");
+    server.write_all(b"reply").await.unwrap();
+    server.shutdown().await.unwrap();
+    // The host's hello, then (past its word, which such a relay takes for a
+    // PONG, and its PINGs) the reply.
+    let mut m = [0u8; MAGIC.len()];
+    pr.read_exact(&mut m).await.unwrap();
+    assert_eq!(&m, MAGIC);
+    let mut reply = Vec::new();
+    loop {
+        match Frame::read_from(&mut pr).await.unwrap() {
+            Some(Frame::Data(1, p)) => reply.extend(p),
+            Some(Frame::End(1)) => break,
+            Some(_) => {}
+            None => panic!("the link closed: {}", a.closed().await),
+        }
+    }
+    assert_eq!(reply, b"reply");
+    // Two minutes of data and no PONG: the link stays up.
+    pw.write_all(&frames(&[Frame::Open(2)]).await)
+        .await
+        .unwrap();
+    let mut sink = serve(&a).await;
+    let drain = tokio::spawn(async move {
+        let mut v = Vec::new();
+        let _ = sink.read_to_end(&mut v).await;
+        v.len()
+    });
+    let data = frames(&[Frame::Data(2, vec![5; 1000])]).await;
+    for _ in 0..120 {
+        tokio::time::sleep(Duration::from_secs(1)).await;
+        pw.write_all(&data).await.unwrap();
+    }
+    assert_eq!(*a.shared.dead.borrow(), None);
+    // Then silence: once 45 s of PINGs have heard nothing, the link is dead.
+    let quiet = tokio::time::Instant::now();
+    let why = tokio::time::timeout(Duration::from_secs(600), a.closed())
+        .await
+        .expect("a silent relay was kept");
+    assert!(why.contains("heard nothing for 45s"), "{why}");
+    let after = quiet.elapsed();
+    assert!(
+        (PING_DEAD..PING_DEAD + PING_EVERY).contains(&after),
+        "{after:?}"
+    );
+    assert_eq!(drain.await.unwrap(), 120_000);
 }
 
 #[tokio::test]
@@ -496,4 +700,214 @@ async fn opens_reset_at_once_and_never_taken_stay_bounded() {
     let mut wire = MAGIC.to_vec();
     wire.extend(frames(&fs).await);
     link_fails_with(wire, "faster than they were taken").await;
+}
+
+// Concurrency: opens from many tasks, streams at the limit; a stalled host.
+
+#[tokio::test]
+async fn an_open_kept_waiting_still_reaches_the_peer_before_later_ones() {
+    // Two opens at once, the first made to wait at the link's queue, as a
+    // busy runtime can make it (here its task's budget is spent, so tokio has
+    // it yield there). Its OPEN must still reach the peer before the second
+    // one's, whose id is higher: a peer whose ids go backwards ends the link.
+    let (o, a, _cable) = pair();
+    echo(a);
+    let first = {
+        let o = o.clone();
+        tokio::spawn(async move {
+            while tokio::task::coop::has_budget_remaining() {
+                tokio::task::coop::consume_budget().await;
+            }
+            connect(&o).await
+        })
+    };
+    let second = {
+        let o = o.clone();
+        tokio::spawn(async move { connect(&o).await })
+    };
+    for (i, c) in [first, second].into_iter().enumerate() {
+        let mut c = c.await.unwrap();
+        let _ = c.write_all(b"both").await;
+        let _ = c.shutdown().await;
+        let mut v = Vec::new();
+        let _ = tokio::time::timeout(SOON, c.read_to_end(&mut v))
+            .await
+            .unwrap();
+        assert_eq!(v, b"both", "stream {i}: {:?}", o.0.dead.borrow().clone());
+    }
+}
+
+#[tokio::test]
+async fn a_stream_ended_both_ways_frees_its_place_before_the_next_open() {
+    // At the limit, the opener frees a stream's place once END has gone both
+    // ways, and may send the next OPEN right behind its END. The acceptor must
+    // count the place free then too, not only once its own task for the
+    // stream has finished writing.
+    let (a, mut peer) = raw_peer();
+    let max = STREAMS_MAX as u32;
+    let mut wire = MAGIC.to_vec();
+    wire.extend(frames(&(1..=max).map(Frame::Open).collect::<Vec<_>>()).await);
+    peer.write_all(&wire).await.unwrap();
+    let mut servers = Vec::new();
+    for _ in 0..max {
+        let inc = tokio::time::timeout(SOON, a.accept())
+            .await
+            .unwrap()
+            .unwrap();
+        let (mut server, ours) = duplex(PIPE);
+        inc.pipe(ours);
+        // Answered: the server's half ends first, as an HTTP server's does.
+        server.shutdown().await.unwrap();
+        servers.push(server);
+    }
+    let mut m = [0u8; MAGIC.len()];
+    peer.read_exact(&mut m).await.unwrap();
+    loop {
+        match tokio::time::timeout(SOON, Frame::read_from(&mut peer))
+            .await
+            .unwrap()
+            .unwrap()
+        {
+            Some(Frame::End(1)) => break,
+            Some(_) => {}
+            None => panic!("the link closed: {}", a.closed().await),
+        }
+    }
+    peer.write_all(&frames(&[Frame::End(1), Frame::Open(max + 1)]).await)
+        .await
+        .unwrap();
+    match tokio::time::timeout(SOON, a.accept()).await.unwrap() {
+        Some(inc) => assert!(inc.is_open()),
+        None => panic!("the link closed: {}", a.closed().await),
+    }
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_host_stalled_past_the_deadline_keeps_a_link_whose_peer_answers() {
+    // The host's process stops for longer than the deadline (starved of CPU,
+    // swapped out): here the clock jumps five minutes with no task run. It
+    // sent no PING meanwhile, so the peer owed no PONG: the stall counts as
+    // one interval, the host pings again, the peer answers, and the link
+    // stays up.
+    let (o, a, _cable) = joined(Some((PING_EVERY, PING_DEAD)));
+    tokio::time::sleep(Duration::from_secs(20)).await;
+    tokio::time::advance(Duration::from_secs(300)).await;
+    if let Ok(why) = tokio::time::timeout(Duration::from_secs(120), a.closed()).await {
+        panic!("the link was ended: {why}");
+    }
+    let mut client = connect(&o).await;
+    let mut server = serve(&a).await;
+    client.write_all(b"still up").await.unwrap();
+    client.shutdown().await.unwrap();
+    assert_eq!(read_all(&mut server).await, b"still up");
+}
+
+// Stress: every stream at once the limit allows, bodies from nothing to
+// hundreds of KiB, either end of a stream closing first, the host pinging
+// throughout. It asserts only that every byte comes back intact and the link
+// stays up, nothing about timing (its deadline is an hour).
+
+const LONG: Duration = Duration::from_secs(60);
+
+/// Every stream the acceptor gets, answered as a server does. A request is a
+/// mode byte, a length and that many bytes, echoed as they come; the server
+/// then ends its half after the client's (mode 0) or first (mode 1, as an
+/// HTTP server does once it has answered).
+fn answer(a: Acceptor) {
+    tokio::spawn(async move {
+        while let Some(inc) = a.accept().await {
+            let (server, ours) = duplex(PIPE);
+            inc.pipe(ours);
+            tokio::spawn(async move {
+                let (mut r, mut w) = split(server);
+                let mut head = [0u8; 5];
+                r.read_exact(&mut head).await?;
+                let mut left = u32::from_be_bytes([head[1], head[2], head[3], head[4]]) as usize;
+                let mut buf = vec![0u8; FRAME_MAX];
+                while left > 0 {
+                    let n = r.read(&mut buf[..left.min(FRAME_MAX)]).await?;
+                    if n == 0 {
+                        return Err(io::ErrorKind::UnexpectedEof.into());
+                    }
+                    w.write_all(&buf[..n]).await?;
+                    left -= n;
+                }
+                if head[0] == 1 {
+                    w.shutdown().await?;
+                }
+                while r.read(&mut buf).await? > 0 {}
+                w.shutdown().await?;
+                Ok::<(), io::Error>(())
+            });
+        }
+    });
+}
+
+/// One request of `len` bytes through the opener, the server ending its half
+/// first when `server_first`; what comes back must be what went. A stream
+/// refused because all STREAMS_MAX are in use is asked again, as a client
+/// would.
+async fn ask(o: &Opener, len: usize, seed: u32, server_first: bool) {
+    let client = loop {
+        let (client, ours) = duplex(PIPE);
+        match o.open(ours).await {
+            Ok(()) => break client,
+            Err(e) if e.kind() == io::ErrorKind::Other => tokio::task::yield_now().await,
+            Err(e) => panic!("request {seed}: {e}"),
+        }
+    };
+    let sent = Arc::new(body(len, seed));
+    let (mut r, mut w) = split(client);
+    let up = sent.clone();
+    let writer = tokio::spawn(async move {
+        w.write_all(&[u8::from(server_first)]).await?;
+        w.write_all(&(len as u32).to_be_bytes()).await?;
+        w.write_all(&up).await?;
+        if !server_first {
+            w.shutdown().await?;
+        }
+        Ok::<_, io::Error>(w)
+    });
+    let mut got = Vec::with_capacity(len);
+    let read = r.read_to_end(&mut got).await;
+    let wrote = writer.await.unwrap();
+    let why = o.0.dead.borrow().clone();
+    assert!(
+        read.is_ok() && wrote.is_ok(),
+        "request {seed}: {read:?} {:?} ({why:?})",
+        wrote.err()
+    );
+    assert_eq!(got.len(), len, "request {seed} ({why:?})");
+    assert!(got == *sent, "request {seed} came back changed");
+}
+
+/// `clients` at once, each asking `rounds` times, the sizes taken in turn;
+/// the link must stay up throughout.
+async fn stress(clients: usize, rounds: usize, sizes: &'static [usize]) {
+    let (o, a, _cable) = joined(Some((Duration::from_millis(5), Duration::from_secs(3600))));
+    answer(a.clone());
+    let jobs: Vec<_> = (0..clients)
+        .map(|c| {
+            let o = o.clone();
+            tokio::spawn(async move {
+                for r in 0..rounds {
+                    let k = c * rounds + r;
+                    ask(&o, sizes[k % sizes.len()], k as u32, k % 2 == 1).await;
+                }
+            })
+        })
+        .collect();
+    for j in jobs {
+        tokio::time::timeout(LONG, j)
+            .await
+            .expect("a client hung")
+            .unwrap();
+    }
+    assert_eq!(*o.0.dead.borrow(), None);
+    assert_eq!(*a.shared.dead.borrow(), None);
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn stress_many_streams_at_the_limit_carry_their_bytes_intact() {
+    stress(STREAMS_MAX, 4, &[0, 1, 700, 9_000, 300_000]).await;
 }

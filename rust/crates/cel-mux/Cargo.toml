@@ -10,4 +10,4 @@ publish.workspace = true
 tokio = { version = "1", features = ["rt", "io-util", "sync", "macros", "time"] }
 
 [dev-dependencies]
-tokio = { version = "1", features = ["rt", "rt-multi-thread", "io-util", "sync", "macros", "time"] }
+tokio = { version = "1", features = ["rt", "rt-multi-thread", "io-util", "sync", "macros", "time", "test-util"] }
