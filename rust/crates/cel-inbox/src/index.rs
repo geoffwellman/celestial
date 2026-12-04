@@ -1,8 +1,9 @@
 //! The unread index (docs/mailbox-contract.md "The unread index"): per
 //! mailbox, the byte offset, id and recipient of every record that can be
 //! unread, cached under ~/.cache/cel/inbox-index/ and keyed by the file's
-//! inode and size. A count reads the index, parses only what was appended
-//! since, and rebuilds it whenever the file changed any other way.
+//! inode, size and generation (moved by every rewrite in place). A count
+//! reads the index, parses only what was appended since, and rebuilds it
+//! whenever the file changed any other way.
 
 use cel_format::json::{self, Value};
 use cel_format::mailbox::{self, Corrupt, Scan};
@@ -34,8 +35,14 @@ struct Saved {
     lines: usize,
     lastlen: u64,
     lasthash: u64,
-    /// Modification and change times, in nanoseconds: an in-place rewrite
-    /// that keeps the size and the last line still moves them.
+    /// Moved by every rewrite in place (`mailbox::rewrite_in_place`), read
+    /// before the mailbox: whatever the rewrite left, an index taken before
+    /// or during it no longer matches.
+    generation: u64,
+    /// Modification and change times, in nanoseconds: an edit by hand that
+    /// keeps the size and the last line still moves them, a clock tick
+    /// later at least. A rewrite cel makes is the generation's to catch,
+    /// since a coarse clock gives every write in one tick the same times.
     mtime_ns: u64,
     ctime_ns: u64,
     corrupt: Option<Corrupt>,
@@ -60,11 +67,11 @@ fn cache_file(path: &Path, ws: &str) -> PathBuf {
     ))
 }
 
-const MAGIC: &str = "cel-inbox-index 1";
+const MAGIC: &str = "cel-inbox-index 2";
 
 fn render(path: &Path, s: &Saved) -> String {
     let mut o = format!(
-        "{MAGIC}\n{}\n{} {} {} {} {} {} {} {} {}\n",
+        "{MAGIC}\n{}\n{} {} {} {} {} {} {} {} {} {}\n",
         path.display(),
         s.dev,
         s.ino,
@@ -74,7 +81,8 @@ fn render(path: &Path, s: &Saved) -> String {
         s.lastlen,
         s.lasthash,
         s.mtime_ns,
-        s.ctime_ns
+        s.ctime_ns,
+        s.generation
     );
     match &s.corrupt {
         Some(c) => o.push_str(&format!("corrupt {} {}\n", c.line, json::quote(&c.why))),
@@ -101,7 +109,7 @@ fn parse_saved(path: &Path, text: &str) -> Option<Saved> {
         .split(' ')
         .map(|x| x.parse().ok())
         .collect::<Option<Vec<u64>>>()?;
-    if n.len() != 9 {
+    if n.len() != 10 {
         return None;
     }
     let c = l.next()?.strip_prefix("corrupt ")?;
@@ -133,6 +141,7 @@ fn parse_saved(path: &Path, text: &str) -> Option<Saved> {
         lasthash: n[6],
         mtime_ns: n[7],
         ctime_ns: n[8],
+        generation: n[9],
         corrupt,
         items,
     })
@@ -185,6 +194,10 @@ fn line_start_before(bytes: &[u8], end: usize) -> usize {
 /// mailbox. A torn tail is settled as every lock-free reader settles it.
 pub fn load(dir: &Path, ws: &str) -> io::Result<Option<Index>> {
     let path = mailbox::mailbox_path(dir, ws);
+    // Read BEFORE the mailbox: a rewrite that begins after this moves it, so
+    // what this look saves is not trusted once that rewrite has begun. None
+    // (a generation that does not read): nothing is trusted or saved.
+    let generation = mailbox::generation(dir, ws);
     let mut f = match File::open(&path) {
         Ok(f) => f,
         Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(None),
@@ -195,8 +208,9 @@ pub fn load(dir: &Path, ws: &str) -> io::Result<Option<Index>> {
     let old = std::fs::read_to_string(&cache)
         .ok()
         .and_then(|t| parse_saved(&path, &t))
+        .filter(|s| Some(s.generation) == generation)
         .filter(|s| s.dev == st.dev() && s.ino == st.ino() && st.size() >= s.size)
-        // the same size must be the same file: an in-place rewrite moves the times
+        // the same size must be the same file: an edit by hand moves the times
         .filter(|s| st.size() != s.size || (s.mtime_ns, s.ctime_ns) == stamps(&st))
         .filter(|s| {
             s.lastlen <= s.end && last_line(&f, s.end, s.end - s.lastlen) == (s.lastlen, s.lasthash)
@@ -250,10 +264,13 @@ pub fn load(dir: &Path, ws: &str) -> io::Result<Option<Index>> {
                 lasthash,
                 mtime_ns: stamps(&st).0,
                 ctime_ns: stamps(&st).1,
+                generation: generation.unwrap_or_default(),
                 corrupt: t.corrupt.clone(),
                 items: items_of(&t).collect(),
             };
-            save(&cache, &path, &s);
+            if generation.is_some() {
+                save(&cache, &path, &s);
+            }
             (s, Some(t))
         }
     };
@@ -319,8 +336,97 @@ mod tests {
         );
     }
 
+    fn mailbox_dir(tag: &str) -> PathBuf {
+        let d = std::env::temp_dir().join(format!("cel-index-{tag}-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&d);
+        std::fs::create_dir_all(&d).unwrap();
+        cache_root();
+        d
+    }
+
+    fn append(f: &Path, b: &str) {
+        std::fs::OpenOptions::new()
+            .append(true)
+            .open(f)
+            .unwrap()
+            .write_all(b.as_bytes())
+            .unwrap();
+    }
+
+    fn tos(d: &Path) -> Vec<String> {
+        load(d, "w")
+            .unwrap()
+            .unwrap()
+            .items
+            .into_iter()
+            .map(|i| i.to)
+            .collect()
+    }
+
+    /// The index as a coarse clock leaves it when it was taken in the tick
+    /// the mailbox last changed in: every write in one tick has the same
+    /// modification and change times, so the saved times match the file's.
+    fn taken_in_the_same_tick(d: &Path) {
+        let path = mailbox::mailbox_path(d, "w");
+        let cache = cache_file(&path, "w");
+        let (m, c) = stamps(&std::fs::metadata(&path).unwrap());
+        let text = std::fs::read_to_string(&cache).unwrap();
+        let mut lines: Vec<String> = text.lines().map(str::to_string).collect();
+        let mut key: Vec<String> = lines[2].split(' ').map(str::to_string).collect();
+        (key[7], key[8]) = (m.to_string(), c.to_string());
+        lines[2] = key.join(" ");
+        std::fs::write(&cache, lines.join("\n") + "\n").unwrap();
+    }
+
+    // Lines of 20, 11 and 9 bytes, so a rewrite can put the old last line
+    // back where it was: [x][y] becomes [y][9 bytes][y].
+    const X: &str = "{\"id\":\"1\",\"to\":\"x\"}\n";
+    const Y: &str = "{\"to\":\"y\"}\n";
+    const PAD: &str = "{\"a\":12}\n";
+
     #[test]
-    fn a_same_size_rewrite_that_keeps_the_last_line_is_not_served_stale() {
+    fn a_rewrite_in_the_clock_tick_the_index_was_taken_in_is_not_served_stale() {
+        let d = mailbox_dir("tick");
+        let f = d.join("w.jsonl");
+        std::fs::write(&f, format!("{X}{Y}")).unwrap();
+        assert_eq!(tos(&d), ["x", "y"]);
+        // a rewrite in place cuts x; two appends restore the size and the
+        // last line, all within the tick the index was taken in
+        assert_eq!(crate::relay::ack(&d, "w", "1").unwrap(), 1);
+        append(&f, &format!("{PAD}{Y}"));
+        assert_eq!(
+            std::fs::read_to_string(&f).unwrap().len(),
+            X.len() + Y.len()
+        );
+        taken_in_the_same_tick(&d);
+        assert_eq!(
+            tos(&d),
+            ["y", "y"],
+            "the rewrite was served from the stale index"
+        );
+        std::fs::remove_dir_all(d).unwrap();
+    }
+
+    #[test]
+    fn a_rewrite_then_a_larger_append_is_not_read_as_growth() {
+        let d = mailbox_dir("grow");
+        let f = d.join("w.jsonl");
+        std::fs::write(&f, format!("{X}{Y}")).unwrap();
+        assert_eq!(tos(&d), ["x", "y"]);
+        // cut x in place, then grow past the old size with the old last
+        // line back at its old offset: the only line the growth check reads
+        assert_eq!(crate::relay::ack(&d, "w", "1").unwrap(), 1);
+        append(&f, &format!("{PAD}{Y}{{\"id\":\"3\",\"to\":\"z\"}}\n"));
+        assert_eq!(
+            tos(&d),
+            ["y", "y", "z"],
+            "a rewrite followed by growth was read as appends only"
+        );
+        std::fs::remove_dir_all(d).unwrap();
+    }
+
+    #[test]
+    fn a_same_size_edit_by_hand_that_keeps_the_last_line_is_not_served_stale() {
         let d = std::env::temp_dir().join(format!("cel-index-same-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&d);
         std::fs::create_dir_all(&d).unwrap();
@@ -330,7 +436,8 @@ mod tests {
         std::fs::write(&f, format!("{{\"id\":\"1\",\"to\":\"a\"}}\n{last}")).unwrap();
         let i = load(&d, "w").unwrap().unwrap();
         assert_eq!(i.items[0].to, "a");
-        // timestamps are coarse: let the clock move before the rewrite
+        // an edit by hand moves no generation, only the times, and those are
+        // coarse: the clock moves on before a person's edit lands
         std::thread::sleep(std::time::Duration::from_millis(30));
         std::fs::OpenOptions::new()
             .write(true)

@@ -405,14 +405,18 @@ _inbox_with_lock() { # <file> <cmd...>
   mkdir -p "$(dirname "$f")"
   # A MIGRATION THAT WAS KILLED HALF WAY (cel inbox migrate) leaves a pending
   # journal; whoever takes the lock next finishes it BEFORE touching the file,
-  # so nothing is ever appended to a half-rewritten mailbox.
+  # so nothing is ever appended to a half-rewritten mailbox. One it cannot
+  # finish refuses the operation (status 1), as the Rust lock does: the
+  # journal stays for the next lock holder and nothing is written.
   local pend="${f%.jsonl}.migrate.pending"
   if have flock; then
     ( flock 9
-      [ ! -f "$pend" ] || _inbox_migrate_resume "$(basename "${f%.jsonl}")"
+      [ ! -f "$pend" ] || _inbox_migrate_resume "$(basename "${f%.jsonl}")" \
+        || { printf 'inbox: %s: its unfinished migration could not be finished - nothing written\n' "$f" >&2; exit 1; }
       "$@" ) 9>>"$f"
   else
-    [ ! -f "$pend" ] || _inbox_migrate_resume "$(basename "${f%.jsonl}")"
+    [ ! -f "$pend" ] || _inbox_migrate_resume "$(basename "${f%.jsonl}")" \
+      || { printf 'inbox: %s: its unfinished migration could not be finished - nothing written\n' "$f" >&2; return 1; }
     "$@" 9>>"$f"
   fi
 }
