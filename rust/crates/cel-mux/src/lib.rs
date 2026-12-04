@@ -24,18 +24,30 @@
 //! than a window per stream. A peer that sends past its window, or breaks the
 //! wire in any way, ends the link.
 //!
+//! STREAMS. At most [`STREAMS_MAX`] are open at once. A stream is open from
+//! its OPEN until END has gone each way, or a RESET either way, and each end
+//! counts it so as it queues its own frames and reads the peer's: the end
+//! that opens never counts fewer than the end that accepts, so it may send the
+//! next OPEN right behind the frame that freed a place. An id is given and
+//! its OPEN queued in one step, so OPENs reach the peer in rising order
+//! however many tasks open streams at once.
+//!
 //! FAILURE. When the link ends (EOF, an error, a broken frame), every open
 //! stream ends with it: its connection is closed at once, with nothing more
 //! written. Nothing is replayed. Bytes are written on as they come, so a
 //! server-sent-events response reaches the client event by event.
 //!
 //! LIVENESS. A link can die without an EOF (a network that drops packets).
-//! The host's end ([`Acceptor::with_liveness`]) sends PING when it is due,
-//! the other end answers PONG, and a link that has received nothing at all
-//! for the deadline is declared dead, so its requests fail and it is opened
-//! again rather than left hanging.
+//! The host's end ([`Acceptor::with_liveness`]) sends PING every so often,
+//! the other end answers PONG, and a link that hears nothing back across
+//! the deadline's worth of PINGs is declared dead, so its requests fail and
+//! it is opened again rather than left hanging. The PINGs are counted, not
+//! the clock: time the host itself was stalled (starved of CPU, swapped out)
+//! sent no PING, so it is not taken for the peer's silence; and what has
+//! already arrived is read before the link is judged.
 
 use std::collections::HashMap;
+use std::future::Future;
 use std::io;
 use std::sync::{Arc, Mutex, MutexGuard};
 use std::time::Duration;
@@ -157,11 +169,20 @@ struct Stream {
     credit: Arc<Semaphore>,
     /// Bytes the peer may still send.
     window: u32,
+    /// The peer's END came.
     ended: bool,
+    /// This side's END is queued.
+    done: bool,
     task: Option<AbortHandle>,
 }
 
 impl Stream {
+    /// Whether it holds one of the [`STREAMS_MAX`] places: until END has gone
+    /// each way.
+    fn holds(&self) -> bool {
+        !(self.ended && self.done)
+    }
+
     fn stop(self) {
         self.credit.close();
         if let Some(t) = self.task {
@@ -172,6 +193,8 @@ impl Stream {
 
 struct Inner {
     streams: HashMap<u32, Stream>,
+    /// The streams holding a place (see [`Stream::holds`]).
+    open: usize,
     /// Every id below this was opened (by this side, or by the peer).
     next: u32,
     accept: Option<mpsc::UnboundedSender<Incoming>>,
@@ -181,15 +204,22 @@ struct Inner {
     queued: usize,
 }
 
+impl Inner {
+    /// Takes stream `id` out, freeing its place if it held one.
+    fn remove(&mut self, id: u32) -> Option<Stream> {
+        let s = self.streams.remove(&id)?;
+        if s.holds() {
+            self.open -= 1;
+        }
+        Some(s)
+    }
+}
+
 struct Shared {
     accepts: bool,
     out: mpsc::Sender<Frame>,
     inner: Mutex<Inner>,
     dead: watch::Sender<Option<String>>,
-    /// When the link started, and the milliseconds since then that the
-    /// last byte was received.
-    born: std::time::Instant,
-    heard: std::sync::atomic::AtomicU64,
 }
 
 /// Why a stream's task stopped early.
@@ -205,6 +235,7 @@ impl Shared {
         read: R,
         write: W,
         accepts: bool,
+        live: Option<Liveness>,
     ) -> (Arc<Shared>, Option<mpsc::UnboundedReceiver<Incoming>>)
     where
         R: AsyncRead + Send + Unpin + 'static,
@@ -222,6 +253,7 @@ impl Shared {
             out,
             inner: Mutex::new(Inner {
                 streams: HashMap::new(),
+                open: 0,
                 next: 1,
                 accept: atx,
                 link: Vec::new(),
@@ -229,11 +261,9 @@ impl Shared {
                 queued: 0,
             }),
             dead: watch::channel(None).0,
-            born: std::time::Instant::now(),
-            heard: std::sync::atomic::AtomicU64::new(0),
         });
         let w = tokio::spawn(write_link(write, out_rx, s.clone()));
-        let r = tokio::spawn(read_link(read, s.clone()));
+        let r = tokio::spawn(read_link(read, s.clone(), live));
         let mut g = s.lock();
         if g.dead {
             w.abort();
@@ -249,20 +279,6 @@ impl Shared {
         self.inner.lock().unwrap_or_else(|e| e.into_inner())
     }
 
-    /// Something came in: the link is alive.
-    fn heard(&self) {
-        let ms = self.born.elapsed().as_millis() as u64;
-        self.heard.store(ms, std::sync::atomic::Ordering::Relaxed);
-    }
-
-    /// How long since anything came in.
-    fn quiet(&self) -> std::time::Duration {
-        let at = self.heard.load(std::sync::atomic::Ordering::Relaxed);
-        self.born
-            .elapsed()
-            .saturating_sub(std::time::Duration::from_millis(at))
-    }
-
     /// Ends the link and every stream on it, once.
     fn fail(&self, why: String) {
         let (streams, link) = {
@@ -272,6 +288,7 @@ impl Shared {
             }
             g.dead = true;
             g.accept = None;
+            g.open = 0;
             (std::mem::take(&mut g.streams), std::mem::take(&mut g.link))
         };
         for s in streams.into_values() {
@@ -301,6 +318,21 @@ impl Shared {
         self.out.send(f).await.map_err(|_| Fault::Gone)
     }
 
+    /// Changes the streams and queues the frame that tells the peer, in one
+    /// step: `step` gives the frame and what it took, or None to send
+    /// nothing. So frames reach the peer in the order the streams changed:
+    /// an END or RESET that frees a place before any OPEN that takes it.
+    async fn queue<T>(
+        &self,
+        step: impl FnOnce(&mut Inner) -> Option<(Frame, T)>,
+    ) -> Result<Option<T>, Fault> {
+        let room = self.out.reserve().await.map_err(|_| Fault::Gone)?;
+        Ok(step(&mut self.lock()).map(|(f, t)| {
+            room.send(f);
+            t
+        }))
+    }
+
     /// A frame from the peer; Err ends the link with that reason.
     fn on_frame(self: &Arc<Self>, f: Frame) -> Result<(), String> {
         let mut g = self.lock();
@@ -321,7 +353,7 @@ impl Shared {
                 if id < g.next {
                     return Err(format!("stream {id} opened twice or out of order"));
                 }
-                if g.streams.len() >= STREAMS_MAX {
+                if g.open >= STREAMS_MAX {
                     return Err(format!("the peer opened more than {STREAMS_MAX} streams"));
                 }
                 // Opened and reset at once, over and over: still bounded.
@@ -340,9 +372,11 @@ impl Shared {
                         credit: credit.clone(),
                         window: WINDOW,
                         ended: false,
+                        done: false,
                         task: None,
                     },
                 );
+                g.open += 1;
                 g.queued += 1;
                 let accept = g.accept.clone();
                 drop(g);
@@ -380,8 +414,11 @@ impl Shared {
                 }
                 s.ended = true;
                 let _ = s.tx.send(Chunk::End);
+                if s.done {
+                    g.open -= 1;
+                }
             }
-            Frame::Reset(id) => match g.streams.remove(&id) {
+            Frame::Reset(id) => match g.remove(id) {
                 Some(s) => {
                     drop(g);
                     s.stop();
@@ -409,10 +446,11 @@ impl Shared {
 
     /// Drops a stream that is not yet carried, telling the peer.
     async fn reset(&self, id: u32) {
-        let s = self.lock().streams.remove(&id);
-        if let Some(s) = s {
+        let taken = self
+            .queue(|g| g.remove(id).map(|s| (Frame::Reset(id), s)))
+            .await;
+        if let Ok(Some(s)) = taken {
             s.stop();
-            let _ = self.send(Frame::Reset(id)).await;
         }
     }
 
@@ -430,11 +468,16 @@ impl Shared {
         let s = self.clone();
         let task = tokio::spawn(async move {
             let (rd, wr) = tokio::io::split(conn);
-            let r = tokio::try_join!(s.up(id, rd, &credit), s.down(id, wr, rx));
-            let mine = s.lock().streams.remove(&id);
-            if let (Err(Fault::Local), Some(st)) = (r, mine) {
-                st.credit.close();
-                let _ = s.send(Frame::Reset(id)).await;
+            match tokio::try_join!(s.up(id, rd, &credit), s.down(id, wr, rx)) {
+                // Its place is freed as the RESET is queued, not before.
+                Err(Fault::Local) => {
+                    let _ = s
+                        .queue(|g| g.remove(id).map(|_| (Frame::Reset(id), ())))
+                        .await;
+                }
+                _ => {
+                    s.lock().remove(id);
+                }
             }
         });
         let mut g = self.lock();
@@ -459,7 +502,20 @@ impl Shared {
                 .await
                 .map_err(|_| Fault::Local)?;
             if n == 0 {
-                return self.send(Frame::End(id)).await;
+                // This half is done; the stream's place goes with it if the
+                // peer's half is done too.
+                let queued = self.queue(|g| {
+                    let st = g.streams.get_mut(&id)?;
+                    st.done = true;
+                    if st.ended {
+                        g.open -= 1;
+                    }
+                    Some((Frame::End(id), ()))
+                });
+                return match queued.await? {
+                    Some(()) => Ok(()),
+                    None => Err(Fault::Gone),
+                };
             }
             credit
                 .acquire_many(n as u32)
@@ -521,32 +577,97 @@ async fn write_link<W: AsyncWrite + Unpin>(w: W, mut rx: mpsc::Receiver<Frame>, 
     });
 }
 
-async fn read_link<R: AsyncRead + Unpin>(r: R, s: Arc<Shared>) {
+/// The host's watch on a link ([`Acceptor::with_liveness`]), kept by the
+/// link reader: a PING every `every`, and the link dead once `dead` of them
+/// have gone by with nothing heard. Missed ticks are not made up, so a stall
+/// of this process counts as one.
+struct Liveness {
+    tick: tokio::time::Interval,
+    every: Duration,
+    dead: Duration,
+    /// PING time gone by with nothing heard.
+    silent: Duration,
+    heard: bool,
+}
+
+impl Liveness {
+    fn new(every: Duration, dead: Duration) -> Liveness {
+        let mut tick = tokio::time::interval(every);
+        tick.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
+        Liveness {
+            tick,
+            every,
+            dead,
+            silent: Duration::ZERO,
+            // Nothing is owed before the first PING.
+            heard: true,
+        }
+    }
+}
+
+/// `read` to its end, the link's liveness kept meanwhile; Err when the link
+/// is declared dead.
+async fn listen<F: Future>(
+    live: &mut Option<Liveness>,
+    s: &Shared,
+    read: F,
+) -> Result<F::Output, String> {
+    let Some(l) = live else {
+        return Ok(read.await);
+    };
+    tokio::pin!(read);
+    loop {
+        tokio::select! {
+            // What has arrived is read before the link is judged.
+            biased;
+            v = &mut read => {
+                l.heard = true;
+                return Ok(v);
+            }
+            _ = l.tick.tick() => {
+                if std::mem::take(&mut l.heard) {
+                    l.silent = Duration::ZERO;
+                } else {
+                    l.silent += l.every;
+                }
+                if l.silent >= l.dead {
+                    return Err(format!(
+                        "relay link silent for {}s: declared dead",
+                        l.dead.as_secs_f64()
+                    ));
+                }
+                let _ = s.out.try_send(Frame::Ping);
+            }
+        }
+    }
+}
+
+async fn read_link<R: AsyncRead + Unpin>(r: R, s: Arc<Shared>, mut live: Option<Liveness>) {
     let mut r = BufReader::with_capacity(LINK_BUF, r);
     let why = async {
         let mut m = [0u8; MAGIC.len()];
-        if let Err(e) = r.read_exact(&mut m).await {
-            return if e.kind() == io::ErrorKind::UnexpectedEof {
-                "relay link closed before the other end said hello".to_string()
-            } else {
-                format!("relay link read failed: {e}")
-            };
+        match listen(&mut live, &s, r.read_exact(&mut m)).await {
+            Err(why) => return why,
+            Ok(Err(e)) if e.kind() == io::ErrorKind::UnexpectedEof => {
+                return "relay link closed before the other end said hello".to_string();
+            }
+            Ok(Err(e)) => return format!("relay link read failed: {e}"),
+            Ok(Ok(_)) => {}
         }
         if &m != MAGIC {
             return "the other end of the relay link is not a cel-mux relay of this version"
                 .to_string();
         }
-        s.heard();
         loop {
-            match Frame::read_from(&mut r).await {
-                Ok(None) => return CLOSED.to_string(),
-                Ok(Some(f)) => {
-                    s.heard();
+            match listen(&mut live, &s, Frame::read_from(&mut r)).await {
+                Err(why) => return why,
+                Ok(Ok(None)) => return CLOSED.to_string(),
+                Ok(Ok(Some(f))) => {
                     if let Err(why) = s.on_frame(f) {
                         return format!("relay link broken: {why}");
                     }
                 }
-                Err(e) => return format!("relay link read failed: {e}"),
+                Ok(Err(e)) => return format!("relay link read failed: {e}"),
             }
         }
     }
@@ -565,7 +686,7 @@ impl Opener {
         R: AsyncRead + Send + Unpin + 'static,
         W: AsyncWrite + Send + Unpin + 'static,
     {
-        Opener(Shared::start(read, write, false).0)
+        Opener(Shared::start(read, write, false, None).0)
     }
 
     /// Carries `conn` as a new stream. Refused, with `conn` closed, once the
@@ -575,13 +696,18 @@ impl Opener {
         C: AsyncRead + AsyncWrite + Send + 'static,
     {
         let s = &self.0;
+        // Room in the queue first, then the id and its OPEN in one step: an
+        // open kept waiting never sends its OPEN after a later one's.
+        let Ok(room) = s.out.reserve().await else {
+            return Err(s.gone());
+        };
         let (id, rx, credit) = {
             let mut g = s.lock();
             if g.dead {
                 drop(g);
                 return Err(s.gone());
             }
-            if g.streams.len() >= STREAMS_MAX {
+            if g.open >= STREAMS_MAX {
                 return Err(io::Error::other(format!(
                     "{STREAMS_MAX} streams are open on the relay link"
                 )));
@@ -599,14 +725,14 @@ impl Opener {
                     credit: credit.clone(),
                     window: WINDOW,
                     ended: false,
+                    done: false,
                     task: None,
                 },
             );
+            g.open += 1;
+            room.send(Frame::Open(id));
             (id, rx, credit)
         };
-        if s.send(Frame::Open(id)).await.is_err() {
-            return Err(s.gone());
-        }
         s.carry(id, conn, rx, credit);
         Ok(())
     }
@@ -631,46 +757,32 @@ impl Acceptor {
         R: AsyncRead + Send + Unpin + 'static,
         W: AsyncWrite + Send + Unpin + 'static,
     {
-        let (shared, rx) = Shared::start(read, write, true);
+        Acceptor::start(read, write, None)
+    }
+
+    /// As [`new`](Acceptor::new), and PINGs the peer every `every`; a link
+    /// that hears nothing back across `dead` of PINGs is declared dead (see
+    /// LIVENESS in the crate's docs).
+    pub fn with_liveness<R, W>(read: R, write: W, every: Duration, dead: Duration) -> Acceptor
+    where
+        R: AsyncRead + Send + Unpin + 'static,
+        W: AsyncWrite + Send + Unpin + 'static,
+    {
+        Acceptor::start(read, write, Some(Liveness::new(every, dead)))
+    }
+
+    fn start<R, W>(read: R, write: W, live: Option<Liveness>) -> Acceptor
+    where
+        R: AsyncRead + Send + Unpin + 'static,
+        W: AsyncWrite + Send + Unpin + 'static,
+    {
+        let (shared, rx) = Shared::start(read, write, true, live);
         Acceptor {
             shared,
             rx: Arc::new(tokio::sync::Mutex::new(
                 rx.unwrap_or_else(|| mpsc::unbounded_channel().1),
             )),
         }
-    }
-
-    /// As [`new`](Acceptor::new), and PINGs the peer every `every`; a link
-    /// that receives nothing for `dead` is declared dead.
-    pub fn with_liveness<R, W>(read: R, write: W, every: Duration, dead: Duration) -> Acceptor
-    where
-        R: AsyncRead + Send + Unpin + 'static,
-        W: AsyncWrite + Send + Unpin + 'static,
-    {
-        let a = Acceptor::new(read, write);
-        let s = a.shared.clone();
-        let keeper = tokio::spawn(async move {
-            let mut tick = tokio::time::interval(every);
-            loop {
-                tick.tick().await;
-                if s.quiet() >= dead {
-                    s.fail(format!(
-                        "relay link silent for {}s: declared dead",
-                        dead.as_secs_f64()
-                    ));
-                    return;
-                }
-                let _ = s.out.try_send(Frame::Ping);
-            }
-        });
-        let mut g = a.shared.lock();
-        if g.dead {
-            keeper.abort();
-        } else {
-            g.link.push(keeper.abort_handle());
-        }
-        drop(g);
-        a
     }
 
     /// The next stream the peer opened; None once the link is down.

@@ -9,12 +9,20 @@ const SOON: Duration = Duration::from_secs(5);
 /// An opener and an acceptor joined by a cable; aborting the cable drops
 /// the link under both.
 fn pair() -> (Opener, Acceptor, tokio::task::JoinHandle<()>) {
+    joined(None)
+}
+
+/// [`pair`], the acceptor watching liveness (`every`, `dead`) when given.
+fn joined(live: Option<(Duration, Duration)>) -> (Opener, Acceptor, tokio::task::JoinHandle<()>) {
     let (o_link, c1) = duplex(PIPE);
     let (a_link, c2) = duplex(PIPE);
     let (r, w) = split(o_link);
     let opener = Opener::new(r, w);
     let (r, w) = split(a_link);
-    let acceptor = Acceptor::new(r, w);
+    let acceptor = match live {
+        Some((every, dead)) => Acceptor::with_liveness(r, w, every, dead),
+        None => Acceptor::new(r, w),
+    };
     let cable = tokio::spawn(async move {
         let (mut a, mut b) = (c1, c2);
         let _ = tokio::io::copy_bidirectional(&mut a, &mut b).await;
@@ -496,4 +504,270 @@ async fn opens_reset_at_once_and_never_taken_stay_bounded() {
     let mut wire = MAGIC.to_vec();
     wire.extend(frames(&fs).await);
     link_fails_with(wire, "faster than they were taken").await;
+}
+
+// Concurrency: opens from many tasks, streams at the limit, a stalled host.
+
+#[tokio::test]
+async fn an_open_kept_waiting_still_reaches_the_peer_before_later_ones() {
+    // Two opens at once, the first made to wait at the link's queue, as a
+    // busy runtime can make it (here its task's budget is spent, so tokio has
+    // it yield there). Its OPEN must still reach the peer before the second
+    // one's, whose id is higher: a peer whose ids go backwards ends the link.
+    let (o, a, _cable) = pair();
+    echo(a);
+    let first = {
+        let o = o.clone();
+        tokio::spawn(async move {
+            while tokio::task::coop::has_budget_remaining() {
+                tokio::task::coop::consume_budget().await;
+            }
+            connect(&o).await
+        })
+    };
+    let second = {
+        let o = o.clone();
+        tokio::spawn(async move { connect(&o).await })
+    };
+    for (i, c) in [first, second].into_iter().enumerate() {
+        let mut c = c.await.unwrap();
+        let _ = c.write_all(b"both").await;
+        let _ = c.shutdown().await;
+        let mut v = Vec::new();
+        let _ = tokio::time::timeout(SOON, c.read_to_end(&mut v))
+            .await
+            .unwrap();
+        assert_eq!(v, b"both", "stream {i}: {:?}", o.0.dead.borrow().clone());
+    }
+}
+
+#[tokio::test]
+async fn a_stream_ended_both_ways_frees_its_place_before_the_next_open() {
+    // At the limit, the opener frees a stream's place once END has gone both
+    // ways, and may send the next OPEN right behind its END. The acceptor must
+    // count the place free then too, not only once its own task for the
+    // stream has finished writing.
+    let (a, mut peer) = raw_peer();
+    let max = STREAMS_MAX as u32;
+    let mut wire = MAGIC.to_vec();
+    wire.extend(frames(&(1..=max).map(Frame::Open).collect::<Vec<_>>()).await);
+    peer.write_all(&wire).await.unwrap();
+    let mut servers = Vec::new();
+    for _ in 0..max {
+        let inc = tokio::time::timeout(SOON, a.accept())
+            .await
+            .unwrap()
+            .unwrap();
+        let (mut server, ours) = duplex(PIPE);
+        inc.pipe(ours);
+        // Answered: the server's half ends first, as an HTTP server's does.
+        server.shutdown().await.unwrap();
+        servers.push(server);
+    }
+    let mut m = [0u8; MAGIC.len()];
+    peer.read_exact(&mut m).await.unwrap();
+    loop {
+        match tokio::time::timeout(SOON, Frame::read_from(&mut peer))
+            .await
+            .unwrap()
+            .unwrap()
+        {
+            Some(Frame::End(1)) => break,
+            Some(_) => {}
+            None => panic!("the link closed: {}", a.closed().await),
+        }
+    }
+    peer.write_all(&frames(&[Frame::End(1), Frame::Open(max + 1)]).await)
+        .await
+        .unwrap();
+    match tokio::time::timeout(SOON, a.accept()).await.unwrap() {
+        Some(inc) => assert!(inc.is_open()),
+        None => panic!("the link closed: {}", a.closed().await),
+    }
+}
+
+#[tokio::test]
+async fn a_host_stalled_past_the_deadline_keeps_a_link_whose_peer_answers() {
+    // The host's process stops for longer than the deadline (starved of CPU,
+    // swapped out). It sent no PING meanwhile, so the peer owed no answer and
+    // its quiet is not silence: once running again the host pings, the peer
+    // answers, and the link stays up.
+    let (o, a, _cable) = joined(Some((
+        Duration::from_millis(100),
+        Duration::from_millis(300),
+    )));
+    // The first PING is answered...
+    tokio::time::sleep(Duration::from_millis(30)).await;
+    // ...then the whole runtime stops: no task runs, no PING goes out.
+    std::thread::sleep(Duration::from_millis(500));
+    if let Ok(why) = tokio::time::timeout(Duration::from_secs(1), a.closed()).await {
+        panic!("the link was ended: {why}");
+    }
+    let mut client = connect(&o).await;
+    let mut server = serve(&a).await;
+    client.write_all(b"still up").await.unwrap();
+    client.shutdown().await.unwrap();
+    assert_eq!(read_all(&mut server).await, b"still up");
+}
+
+// Stress: more streams and larger bodies than above, either end of a stream
+// closing first, on several threads, on one, and on starved ones, the host
+// end watching liveness. Each is meant to pass hundreds of runs in a row on
+// a loaded machine.
+
+const EVERY: Duration = Duration::from_millis(10);
+/// The deadline on one thread, where the hog's stalls overrun it: the
+/// whole runtime stops, as a stalled host does.
+const DEAD: Duration = Duration::from_millis(50);
+/// The deadline on several threads. There a thread the OS has put aside, or
+/// a hog holds, stops the peer (in this same process) while the reader goes
+/// on, as a silent network would, so these stay clear of such delays; a
+/// stall of the whole host is the one-thread runs' to prove.
+const DEAD_THREADS: Duration = Duration::from_secs(2);
+/// The longest a hog blocks its thread: three one-thread deadlines.
+const STALL: Duration = Duration::from_millis(150);
+const LONG: Duration = Duration::from_secs(60);
+const SIZES: &[usize] = &[0, 1, 5_000, 70_000, 300_000, 1_200_000];
+
+/// Every stream the acceptor gets, answered as a server does. A request is a
+/// mode byte, a length and that many bytes, echoed as they come; the server
+/// then ends its half after the client's (mode 0) or first (mode 1, as an
+/// HTTP server does once it has answered).
+fn answer(a: Acceptor) {
+    tokio::spawn(async move {
+        while let Some(inc) = a.accept().await {
+            let (server, ours) = duplex(PIPE);
+            inc.pipe(ours);
+            tokio::spawn(async move {
+                let (mut r, mut w) = split(server);
+                let mut head = [0u8; 5];
+                r.read_exact(&mut head).await?;
+                let mut left = u32::from_be_bytes([head[1], head[2], head[3], head[4]]) as usize;
+                let mut buf = vec![0u8; FRAME_MAX];
+                while left > 0 {
+                    let n = r.read(&mut buf[..left.min(FRAME_MAX)]).await?;
+                    if n == 0 {
+                        return Err(io::ErrorKind::UnexpectedEof.into());
+                    }
+                    w.write_all(&buf[..n]).await?;
+                    left -= n;
+                }
+                if head[0] == 1 {
+                    w.shutdown().await?;
+                }
+                while r.read(&mut buf).await? > 0 {}
+                w.shutdown().await?;
+                Ok::<(), io::Error>(())
+            });
+        }
+    });
+}
+
+/// One request of `len` bytes through the opener, the server ending its half
+/// first when `server_first`; what comes back must be what went. A stream
+/// refused because all STREAMS_MAX are in use is asked again, as a client
+/// would.
+async fn ask(o: &Opener, len: usize, seed: u32, server_first: bool) {
+    let client = loop {
+        let (client, ours) = duplex(PIPE);
+        match o.open(ours).await {
+            Ok(()) => break client,
+            Err(e) if e.kind() == io::ErrorKind::Other => tokio::task::yield_now().await,
+            Err(e) => panic!("request {seed}: {e}"),
+        }
+    };
+    let sent = Arc::new(body(len, seed));
+    let (mut r, mut w) = split(client);
+    let up = sent.clone();
+    let writer = tokio::spawn(async move {
+        w.write_all(&[u8::from(server_first)]).await?;
+        w.write_all(&(len as u32).to_be_bytes()).await?;
+        w.write_all(&up).await?;
+        if !server_first {
+            w.shutdown().await?;
+        }
+        Ok::<_, io::Error>(w)
+    });
+    let mut got = Vec::with_capacity(len);
+    let read = r.read_to_end(&mut got).await;
+    let wrote = writer.await.unwrap();
+    let why = o.0.dead.borrow().clone();
+    assert!(
+        read.is_ok() && wrote.is_ok(),
+        "request {seed}: {read:?} {:?} ({why:?})",
+        wrote.err()
+    );
+    assert_eq!(got.len(), len, "request {seed} ({why:?})");
+    assert!(got == *sent, "request {seed} came back changed");
+}
+
+/// `clients` at once, each asking `rounds` times, the sizes taken in turn,
+/// the host declaring the link dead after `dead`; it must stay up
+/// throughout.
+async fn stress(clients: usize, rounds: usize, sizes: &'static [usize], dead: Duration) {
+    let (o, a, _cable) = joined(Some((EVERY, dead)));
+    answer(a.clone());
+    let jobs: Vec<_> = (0..clients)
+        .map(|c| {
+            let o = o.clone();
+            tokio::spawn(async move {
+                for r in 0..rounds {
+                    let k = c * rounds + r;
+                    ask(&o, sizes[k % sizes.len()], k as u32, k % 2 == 1).await;
+                }
+            })
+        })
+        .collect();
+    for j in jobs {
+        tokio::time::timeout(LONG, j)
+            .await
+            .expect("a client hung")
+            .unwrap();
+    }
+    assert_eq!(*o.0.dead.borrow(), None);
+    assert_eq!(*a.shared.dead.borrow(), None);
+}
+
+/// Starves the runtime it runs on, as a loaded host does: blocks its thread
+/// for up to STALL at a time, again and again.
+fn hog() -> tokio::task::JoinHandle<()> {
+    tokio::spawn(async {
+        let mut x = 0x9e37_79b9u32;
+        loop {
+            x ^= x << 13;
+            x ^= x >> 17;
+            x ^= x << 5;
+            std::thread::sleep(STALL * (x % 16) / 15);
+            tokio::time::sleep(EVERY * (1 + (x >> 8) % 2)).await;
+        }
+    })
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn stress_many_threads() {
+    stress(48, 3, SIZES, DEAD_THREADS).await;
+}
+
+#[tokio::test]
+async fn stress_one_thread() {
+    stress(48, 3, SIZES, DEAD).await;
+}
+
+#[tokio::test]
+async fn stress_starved_thread() {
+    let h = hog();
+    stress(16, 4, &SIZES[..5], DEAD).await;
+    h.abort();
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn stress_starved_threads() {
+    let h = [hog(), hog()];
+    stress(16, 4, &SIZES[..5], DEAD_THREADS).await;
+    h.iter().for_each(|h| h.abort());
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn stress_at_the_stream_limit() {
+    stress(STREAMS_MAX, 4, &[0, 1, 700, 9_000], DEAD_THREADS).await;
 }
