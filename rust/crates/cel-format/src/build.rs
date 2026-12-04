@@ -8,7 +8,7 @@ pub const COMMIT: &str = env!("CEL_BUILD_COMMIT");
 pub const MAILBOX_PROTOCOL: u32 = 1;
 
 /// The model relay protocol `cel-agent relay` speaks (cel-mux's `PROTOCOL`).
-pub const MODEL_RELAY_PROTOCOL: u32 = 2;
+pub const MODEL_RELAY_PROTOCOL: u32 = 1;
 
 /// `release` or `debug`.
 pub const PROFILE: &str = if cfg!(debug_assertions) {

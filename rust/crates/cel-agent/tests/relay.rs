@@ -77,7 +77,7 @@ fn a_new_relay_takes_over_from_a_stale_one_of_its_own() {
     {
         use std::io::Write;
         let mut i = new.stdin.take().unwrap();
-        i.write_all(cel_mux::MAGIC).unwrap();
+        i.write_all(b"CELMUX1\n").unwrap();
     }
     assert!(until(5, || new.try_wait().unwrap().is_some()));
     assert_eq!(new.wait().unwrap().code(), Some(0));

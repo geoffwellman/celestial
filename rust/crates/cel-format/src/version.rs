@@ -62,7 +62,7 @@ mod tests {
         assert_eq!(
             j,
             format!(
-                "{{\"program\":\"cel-agent\",\"commit\":\"{COMMIT}\",\"mailbox_protocol\":1,\"model_relay\":2,\"profile\":\"{PROFILE}\"}}"
+                "{{\"program\":\"cel-agent\",\"commit\":\"{COMMIT}\",\"mailbox_protocol\":1,\"model_relay\":1,\"profile\":\"{PROFILE}\"}}"
             )
         );
     }

@@ -17,7 +17,7 @@
 //! | 4    | RESET  | none: the stream is dropped both ways |
 //! | 5    | WINDOW | u32: this many more bytes may be sent on the stream |
 //! | 6    | PING   | none (id 0): the host asks for a PONG |
-//! | 7    | PONG   | none (id 0): the answer to a PING |
+//! | 7    | PONG   | none: the answer to a PING (id 0); with id 1, sent once right after the hello, this end's word that it answers every PING |
 //!
 //! FLOW CONTROL. Each stream may have at most [`WINDOW`] bytes in flight each
 //! way: a sender spends credit on DATA and waits when it has none; a receiver
@@ -41,19 +41,22 @@
 //!
 //! LIVENESS. A link can die without an EOF (a network that drops packets).
 //! The host's end ([`Acceptor::with_liveness`]) sends a PING every interval
-//! and the other end answers each with a PONG; both ends send PING and PONG
-//! ahead of the frames still queued, and never drop one. A PONG is the proof
-//! of life: the link is declared dead once the deadline's worth of intervals
-//! has gone by with a PING out and no PONG back, whatever other frames come
-//! meanwhile, so its requests fail and it is opened again rather than left
-//! hanging. One kind of interval is not counted: one in which part of a frame
-//! came and no whole frame did, since a PONG cannot pass a frame on the wire
-//! and the bytes show the link moving; so one large frame crawling over a
-//! slow link does not end it, while a peer that sends whole frames but no
-//! PONG does end it. The intervals are counted, not the clock: a host stalled
-//! for a while (starved of CPU, swapped out) sent no PING meanwhile, and the
-//! stall counts as one interval at most; and what has already arrived is read
-//! before the link is judged.
+//! and the other end answers each with a PONG. Both ends send PING and PONG
+//! ahead of the frames still queued and never drop one, and say so once,
+//! right after the hello (a PONG with id 1). From a peer that said so, a PONG
+//! is the proof of life: the link is declared dead once the deadline's worth
+//! of intervals has gone by with a PING out and no PONG back, whatever other
+//! frames come meanwhile, so its requests fail and it is opened again rather
+//! than left hanging. One kind of interval is not counted: one in which part
+//! of a frame came and no whole frame did, since a PONG cannot pass a frame
+//! on the wire and the bytes show the link moving. So one large frame
+//! crawling over a slow link does not end it; a peer that drips out a frame
+//! to stay up holds only its own link. A peer that never said so (a relay
+//! from before this, which drops a PONG when its queue is full) keeps the
+//! older rule: anything that arrives shows it alive. The intervals are
+//! counted, not the clock: a host stalled for a while (starved of CPU,
+//! swapped out) sent no PING meanwhile, and the stall counts as one interval
+//! at most; and what has already arrived is read before the link is judged.
 
 use std::collections::HashMap;
 use std::future::Future;
@@ -70,10 +73,9 @@ use tokio::sync::{mpsc, watch, Notify, Semaphore};
 use tokio::task::AbortHandle;
 
 /// What each side sends first: the protocol and its version.
-pub const MAGIC: &[u8; 8] = b"CELMUX2\n";
+pub const MAGIC: &[u8; 8] = b"CELMUX1\n";
 /// The protocol version in [`MAGIC`], as `cel version --json` reports it.
-/// 2: a PONG is never dropped, and is the host's proof of life.
-pub const PROTOCOL: u32 = 2;
+pub const PROTOCOL: u32 = 1;
 /// The most bytes one DATA frame carries.
 pub const FRAME_MAX: usize = 16 * 1024;
 /// The bytes a stream may have in flight each way.
@@ -110,6 +112,8 @@ enum Frame {
     Window(u32, u32),
     Ping,
     Pong,
+    /// A PONG with id 1: the sender answers every PING, never dropping one.
+    Answers,
 }
 
 fn bad(msg: String) -> io::Error {
@@ -130,6 +134,7 @@ impl Frame {
             }
             Frame::Ping => (0, PING, &[]),
             Frame::Pong => (0, PONG, &[]),
+            Frame::Answers => (1, PONG, &[]),
         };
         let mut h = [0u8; HEADER];
         h[..4].copy_from_slice(&id.to_be_bytes());
@@ -166,6 +171,7 @@ impl Frame {
             END => Frame::End(id),
             RESET => Frame::Reset(id),
             PING => Frame::Ping,
+            PONG if id == 1 => Frame::Answers,
             PONG => Frame::Pong,
             _ => match u32::from_be_bytes([p[0], p[1], p[2], p[3]]) {
                 0 => return Err(bad(format!("stream {id} was granted nothing"))),
@@ -465,7 +471,7 @@ impl Shared {
             // Always answered, ahead of what is queued: a PONG is the host's
             // proof of life.
             Frame::Ping => self.urge(OWE_PONG),
-            Frame::Pong => {}
+            Frame::Pong | Frame::Answers => {}
         }
         Ok(())
     }
@@ -593,6 +599,7 @@ async fn write_link<W: AsyncWrite + Unpin>(w: W, mut rx: mpsc::Receiver<Frame>, 
     let mut w = BufWriter::with_capacity(LINK_BUF, w);
     let r: io::Result<()> = async {
         w.write_all(MAGIC).await?;
+        Frame::Answers.write_to(&mut w).await?;
         w.flush().await?;
         loop {
             let owed = s.urgent.swap(0, Ordering::Relaxed);
@@ -665,6 +672,10 @@ struct Liveness {
     pinged: bool,
     /// A PONG came since the last tick.
     answered: bool,
+    /// The peer said it answers every PING ([`Frame::Answers`]), so a PONG is
+    /// its proof of life. One that did not (a relay from before that) may
+    /// drop a PONG on a busy link, so anything that arrives keeps it.
+    strict: bool,
     /// Whole reads done: the hello, then frames.
     reads: u64,
     /// `reads` and the link's bytes at the last tick.
@@ -682,6 +693,7 @@ impl Liveness {
             owed: Duration::ZERO,
             pinged: false,
             answered: false,
+            strict: false,
             reads: 0,
             seen: (0, 0),
         }
@@ -709,18 +721,22 @@ async fn listen<F: Future>(
             }
             _ = l.tick.tick() => {
                 let now = (l.reads, s.got.load(Ordering::Relaxed));
+                let moved = now.1 != l.seen.1;
                 // Part of a frame came and no whole one: a PONG cannot pass
                 // a frame on the wire, and the link is moving.
-                let moving = now.0 == l.seen.0 && now.1 != l.seen.1;
+                let crawling = moved && now.0 == l.seen.0;
                 l.seen = now;
-                if std::mem::take(&mut l.answered) {
+                let answered = std::mem::take(&mut l.answered);
+                let alive = if l.strict { answered } else { moved };
+                if alive {
                     l.owed = Duration::ZERO;
-                } else if l.pinged && !moving {
+                } else if l.pinged && !crawling {
                     l.owed += l.every;
                 }
                 if l.owed >= l.dead {
+                    let what = if l.strict { "answered no PING" } else { "heard nothing" };
                     return Err(format!(
-                        "relay link answered no PING for {}s: declared dead",
+                        "relay link {what} for {}s: declared dead",
                         l.dead.as_secs_f64()
                     ));
                 }
@@ -756,8 +772,12 @@ async fn read_link<R: AsyncRead + Unpin>(r: R, s: Arc<Shared>, mut live: Option<
                 Err(why) => return why,
                 Ok(Ok(None)) => return CLOSED.to_string(),
                 Ok(Ok(Some(f))) => {
-                    if let (Frame::Pong, Some(l)) = (&f, &mut live) {
-                        l.answered = true;
+                    if let Some(l) = &mut live {
+                        match f {
+                            Frame::Pong => l.answered = true,
+                            Frame::Answers => l.strict = true,
+                            _ => {}
+                        }
                     }
                     if let Err(why) = s.on_frame(f) {
                         return format!("relay link broken: {why}");
