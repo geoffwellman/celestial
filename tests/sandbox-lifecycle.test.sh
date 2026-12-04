@@ -76,7 +76,8 @@ _in() { # <id> <shell> - run in the sandbox's /cel
   _cel sandbox exec "$1" --workdir /cel -- sh -c "$2" >/dev/null
 }
 _git_id='git -c user.name=agent -c user.email=agent@sandbox.invalid'
-_root_notes() { jq -c 'select(.to == "root")' "$T/inbox/demo.jsonl" 2>/dev/null; }
+_root_notes() { jq -c 'select(.to == "root" and .kind != "status")' "$T/inbox/demo.jsonl" 2>/dev/null; }
+_root_status() { jq -c 'select(.to == "root" and .kind == "status")' "$T/inbox/demo.jsonl" 2>/dev/null; }
 _life() {
   env CEL_SANDBOX_RELAY_SECS=0.2 CEL_SANDBOX_REAP_SECS=3600 "$@" \
     "$XDG_DATA_HOME/cel/bin/current/cel" sandbox-lifecycle 2>>"$T/life.log" &
@@ -760,8 +761,8 @@ test_sandbox_life_a_daily_line_to_root_per_workspace() {
   } >>"$SB/spend.jsonl"
   _reap "$now"
   _reap "$now"
-  assert_eq "$(_root_notes | grep -c .)" 1 || { _root_notes; cat "$T/reap.err"; _lc_down; return 1; }
-  line="$(_root_notes)"
+  assert_eq "$(_root_status | grep -c .)" 1 || { _root_status; cat "$T/reap.err"; _lc_down; return 1; }
+  line="$(_root_status)"
   assert_eq "$(jq -r .kind <<<"$line")" status || { _lc_down; return 1; }
   assert_contains "$line" "$(date -u -d "@$d" +%F)" || { _lc_down; return 1; }
   assert_contains "$line" "$a" || { _lc_down; return 1; }
