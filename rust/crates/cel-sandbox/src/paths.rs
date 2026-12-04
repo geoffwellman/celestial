@@ -63,6 +63,11 @@ pub fn relay(id: &str) -> PathBuf {
 pub fn link(id: &str) -> PathBuf {
     root().join("link").join(format!("{id}.json"))
 }
+/// Bundles of an agent sandbox's branches that no host checkout took
+/// (agentlife.rs).
+pub fn saved(id: &str) -> PathBuf {
+    root().join("saved").join(id)
+}
 /// The units' key files (EnvironmentFile=), one per unit.
 pub fn keys() -> PathBuf {
     root().join("keys")

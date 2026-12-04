@@ -4,7 +4,9 @@
 //! * the reaper, every `CEL_SANDBOX_REAP_SECS` (default 300);
 //! * the mail relays (relay.rs): one task per running agent sandbox;
 //! * the model links (link.rs): one task per running sandbox with a model
-//!   token.
+//!   token;
+//! * the mail wake (agentlife.rs): a stopped agent sandbox whose agent has
+//!   mail waiting is resumed and its runtime started again.
 //!
 //! Each kind of task is started and ended by its own supervisor, which looks
 //! at the receipts every `CEL_SANDBOX_RELAY_SECS` (default 5). A task that
@@ -21,7 +23,7 @@ use std::rc::Rc;
 use std::time::{Duration, Instant};
 
 use crate::receipt::Receipt;
-use crate::{link, notify, reaper, receipt, relay};
+use crate::{agentlife, link, notify, reaper, receipt, relay};
 
 pub const UNIT: &str = "cel-sandbox-lifecycle";
 
@@ -72,6 +74,7 @@ pub fn main(args: &[String]) -> i32 {
         });
         let relays = tokio::task::spawn_local(supervise(relay::relayable, relay::run, |_| {}));
         let links = tokio::task::spawn_local(supervise(link::linkable, link::run, link::forget));
+        let mail_wake = tokio::task::spawn_local(agentlife::wake_on_mail());
         // The watchdog is pinged only while the reaper and the supervisors
         // are alive and a reaper pass (if one is running) is younger than
         // PASS_MAX: a task that died ends the process, and a wedged pass
@@ -79,7 +82,11 @@ pub fn main(args: &[String]) -> i32 {
         let mut beat = tokio::time::interval(Duration::from_secs(15));
         loop {
             beat.tick().await;
-            if reaper_task.is_finished() || relays.is_finished() || links.is_finished() {
+            if reaper_task.is_finished()
+                || relays.is_finished()
+                || links.is_finished()
+                || mail_wake.is_finished()
+            {
                 eprintln!("cel sandbox-lifecycle: the reaper or a supervisor ended - exiting so systemd restarts the unit");
                 return 1;
             }

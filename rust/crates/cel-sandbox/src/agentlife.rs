@@ -1,0 +1,1426 @@
+//! AN AGENT SANDBOX'S LIFECYCLE (docs/sandboxes.md "Idle, expiry and
+//! resume"). Resuming a stopped sandbox is cheap, so an agent sandbox stops
+//! soon after it goes idle and starts again when it is wanted:
+//!
+//! * IDLE STOP: the reaper stops it after `sandbox.idle_stop_min` (15) when
+//!   all of these hold: its runtime is idle at its prompt (the turn state
+//!   its hooks report, with a heartbeat from its inbox wake no older than
+//!   HEARTBEAT_STALE); nothing went through it for that long (no model
+//!   request, mail, attach or exec: `last_active_at`); no `cel sandbox
+//!   attach` and no `cel sandbox exec` runs on this host (each holds the
+//!   sandbox while it runs, by pid and process start time, so one that
+//!   crashed holds nothing). No heartbeat, or a stale one, is never idle.
+//! * IN USE, its life and its token's are extended by EXTEND_BY whenever
+//!   less than EXTEND_WHEN_LEFT is left - on positive evidence only (a
+//!   hold, a request within the idle time, a turn running with a fresh
+//!   heartbeat) - but never past its MAXIMUM LIFETIME
+//!   (`sandbox.max_lifetime_days`, 7). Past that it is stopped (saved
+//!   first), kept and never destroyed by the reaper; root is told once. The
+//!   monthly ceiling still refuses an extension; caps stay hard. The
+//!   provider is given no end of life of its own for an agent sandbox, so it
+//!   never destroys one before this host does.
+//! * SAVED BEFORE IT STOPS OR GOES: for every git checkout under /cel, every
+//!   ref with commits not on its remote (branches, tags, the stash), a
+//!   detached HEAD's commits on no ref, and the uncommitted and untracked
+//!   work as one snapshot commit (made with a temporary index: the agent's
+//!   branch, index and refs are untouched; at most WIP_FILES_MAX files) are
+//!   fetched, as one git bundle per checkout, into the host checkout it came
+//!   from (`create --host-repo`) under `refs/cel-sandbox/<id>/` (another
+//!   checkout's one level deeper): `<branch>`, `tags/<tag>`, `stash`,
+//!   `HEAD-<sha>`, `wip-<ts>`. Nothing is pushed anywhere. With no host
+//!   checkout the bundles are kept under the sandbox state folder.
+//! * KEPT, NOT DESTROYED: at its end of life (or a destroy) a sandbox whose
+//!   work is not all saved is stopped instead, and root told once; only the
+//!   owner's `destroy --discard` goes on. A failed save never blocks a stop.
+//!   An idle stop is decided again after its save, which takes a while.
+//! * RESUMED by mail to the agent (the lifecycle unit's `wake_on_mail`) or
+//!   by `cel sandbox attach`; the runtime starts again from the launch in
+//!   the sandbox, continuing its conversation, and the time to agent-ready
+//!   is recorded.
+
+use std::collections::HashMap;
+use std::time::{Duration, Instant, SystemTime};
+
+use crate::provider::{Any, Info};
+use crate::receipt::{self, Hold, Receipt, Resume, Saved, State};
+use crate::{bail, boxconfig, paths, relay, util, Error, Result};
+
+/// The idle time when `sandbox.idle_stop_min` is not set (seconds).
+const IDLE_DEFAULT: u64 = 15 * 60;
+/// A heartbeat (the wake's report, and the relay that brings it) older than
+/// this is none (seconds).
+pub const HEARTBEAT_STALE: u64 = 180;
+/// Extended when less than this is left (seconds)...
+pub const EXTEND_WHEN_LEFT: u64 = 30 * 60;
+/// ...by this much.
+pub const EXTEND_BY: u64 = 60 * 60;
+/// A mail wake that failed is tried again after this, doubled for each
+/// failure in a row up to WAKE_RETRY_MAX (`CEL_SANDBOX_WAKE_RETRY_SECS` sets
+/// it for tests); at WAKE_TELL failures in a row root is told, once.
+const WAKE_RETRY: u64 = 60;
+const WAKE_RETRY_MAX: u64 = 3600;
+const WAKE_TELL: u32 = 3;
+/// How long a resume that finds another under way waits for it.
+const RESUME_JOIN: Duration = Duration::from_secs(300);
+/// The largest bundle a save brings back.
+const BUNDLE_MAX: u64 = 1 << 30;
+/// The longest an agent sandbox lives when `sandbox.max_lifetime_days` is
+/// not set (seconds).
+const MAX_LIFE_DEFAULT: u64 = 7 * 86400;
+/// The most changed or untracked files the uncommitted-work snapshot takes
+/// from one checkout; more is not saved (and keeps the sandbox).
+/// `CEL_SANDBOX_WIP_FILES_MAX` sets it for tests.
+const WIP_FILES_MAX: u64 = 20_000;
+
+pub fn is_agent(r: &Receipt) -> bool {
+    r.purpose == "agent" && r.agent.is_some()
+}
+
+/// `sandbox.idle_stop_min` in seconds: 15 minutes when unset, 0 never. A
+/// value that is not a number is said and the default used.
+pub fn idle_stop_secs() -> u64 {
+    match boxconfig::get("sandbox", "idle_stop_min") {
+        Ok(None) => IDLE_DEFAULT,
+        Ok(Some(v)) => match v.trim().parse::<u64>() {
+            Ok(m) => m.saturating_mul(60),
+            Err(_) => {
+                eprintln!("cel sandbox: sandbox.idle_stop_min {v:?} is not a whole number of minutes: using 15");
+                IDLE_DEFAULT
+            }
+        },
+        Err(e) => {
+            eprintln!("cel sandbox: {e}: no idle stop this pass");
+            0
+        }
+    }
+}
+
+pub fn now_ms() -> u64 {
+    if std::env::var_os("CEL_SANDBOX_NOW").is_some() {
+        return util::now().saturating_mul(1000);
+    }
+    SystemTime::now()
+        .duration_since(SystemTime::UNIX_EPOCH)
+        .map(|d| d.as_millis() as u64)
+        .unwrap_or(0)
+}
+
+// ── Holds: attach and exec, by pid and process start ─────────────────────
+
+/// Field 22 of /proc/<pid>/stat: when the process started (clock ticks
+/// since boot), so a pid used again is not the same process.
+fn proc_start(pid: u32) -> Option<u64> {
+    let s = std::fs::read_to_string(format!("/proc/{pid}/stat")).ok()?;
+    let rest = s.get(s.rfind(')')? + 2..)?;
+    rest.split_whitespace().nth(19)?.parse().ok()
+}
+
+/// Is the process that took this hold still running?
+pub fn alive(h: &Hold) -> bool {
+    h.start != 0 && proc_start(h.pid) == Some(h.start)
+}
+
+/// The sandbox held by this process while the guard lives.
+pub struct HoldGuard {
+    id: String,
+    hold: Hold,
+}
+
+pub fn hold(id: &str, kind: &str) -> Result<HoldGuard> {
+    let pid = std::process::id();
+    let h = Hold {
+        kind: kind.into(),
+        pid,
+        start: proc_start(pid).unwrap_or(0),
+        since: util::now(),
+    };
+    receipt::update(id, |x| {
+        x.life.holds.retain(alive);
+        x.life.holds.push(h.clone());
+        Ok(())
+    })?;
+    Ok(HoldGuard {
+        id: id.into(),
+        hold: h,
+    })
+}
+
+impl Drop for HoldGuard {
+    fn drop(&mut self) {
+        let h = &self.hold;
+        let _ = receipt::update(&self.id, |x| {
+            x.life.holds.retain(|o| o != h);
+            Ok(())
+        });
+    }
+}
+
+// ── Idle, in use, extended ───────────────────────────────────────────────
+
+/// What the lifecycle makes of an agent sandbox at `now`: idle (it may be
+/// stopped), in use (its life may be extended), and why it is not idle.
+#[derive(Debug, PartialEq)]
+pub struct Use {
+    pub idle: bool,
+    pub in_use: bool,
+    pub why: String,
+}
+
+/// `idle_secs` 0 means never idle; `alive` says whether a hold's process
+/// still runs.
+pub fn judge_use(r: &Receipt, now: u64, idle_secs: u64, alive: impl Fn(&Hold) -> bool) -> Use {
+    let window = if idle_secs > 0 {
+        idle_secs
+    } else {
+        IDLE_DEFAULT
+    };
+    let held = r
+        .life
+        .holds
+        .iter()
+        .find(|h| alive(h))
+        .map(|h| h.kind.clone());
+    let quiet = now.saturating_sub(r.last_active_at);
+    let heartbeat = r.wake.as_ref().is_some_and(|w| {
+        matches!(w.state.as_str(), "watching" | "deaf")
+            && now.saturating_sub(w.seen_at) <= HEARTBEAT_STALE
+    }) && r.relayed_at > 0
+        && now.saturating_sub(r.relayed_at) <= HEARTBEAT_STALE;
+    let status = r.session.as_ref().map(|s| s.agent_status.as_str());
+    let turn = heartbeat && matches!(status, Some("working" | "blocked"));
+    let in_use = held.is_some() || quiet < window || turn;
+    let why = if idle_secs == 0 {
+        "the idle stop is off (sandbox.idle_stop_min 0)".to_string()
+    } else if let Some(k) = held {
+        format!("a cel sandbox {k} runs")
+    } else if quiet < idle_secs {
+        format!("used {} s ago", quiet)
+    } else if !heartbeat {
+        "no current heartbeat from its runtime".to_string()
+    } else if status != Some("idle") {
+        format!(
+            "its runtime is {}",
+            status.unwrap_or("not reporting its turn")
+        )
+    } else {
+        String::new()
+    };
+    Use {
+        idle: why.is_empty(),
+        in_use,
+        why,
+    }
+}
+
+/// `sandbox.max_lifetime_days` in seconds: 7 days when unset; a value that
+/// is not a whole number of days above 0 is said and the default used.
+pub fn max_lifetime_secs() -> u64 {
+    match boxconfig::get("sandbox", "max_lifetime_days") {
+        Ok(None) => MAX_LIFE_DEFAULT,
+        Ok(Some(v)) => match v.trim().parse::<u64>() {
+            Ok(d) if d > 0 => d.saturating_mul(86400),
+            _ => {
+                eprintln!("cel sandbox: sandbox.max_lifetime_days {v:?} is not a whole number of days above 0: using 7");
+                MAX_LIFE_DEFAULT
+            }
+        },
+        Err(e) => {
+            eprintln!("cel sandbox: {e}: the maximum lifetime is 7 days");
+            MAX_LIFE_DEFAULT
+        }
+    }
+}
+
+/// When its maximum lifetime ends (unix seconds).
+pub fn life_end(r: &Receipt) -> u64 {
+    r.created_at.saturating_add(max_lifetime_secs())
+}
+
+/// The sandbox's and its token's new ends when either has less than
+/// EXTEND_WHEN_LEFT left, never past `max_end`, or None. Saturating: a
+/// receipt's numbers are never trusted to be small.
+pub fn extension(r: &Receipt, now: u64, max_end: u64) -> Option<(u64, u64)> {
+    let near = |end: u64| end.saturating_sub(now) < EXTEND_WHEN_LEFT;
+    let longer = |end: u64| end.max(now).saturating_add(EXTEND_BY).min(max_end).max(end);
+    let e = r.expires_at;
+    let t = r.caps.token_expires_at;
+    let token = r.token_sha256.is_some() && t > 0;
+    let (ne, nt) = (
+        if near(e) { longer(e) } else { e },
+        if token && near(t) { longer(t) } else { t },
+    );
+    (ne != e || nt != t).then_some((ne, nt))
+}
+
+/// For the reaper: a running agent sandbox in use, near its end, given
+/// another EXTEND_BY (its token too), never past its maximum lifetime, and
+/// not when the monthly ceiling refuses.
+pub fn extend(p: &Any, r: &Receipt, now: u64) -> Result<Option<Receipt>> {
+    if !judge_use(r, now, idle_stop_secs(), alive).in_use {
+        return Ok(None);
+    }
+    let Some((e, t)) = extension(r, now, life_end(r)) else {
+        return Ok(None);
+    };
+    if let Err(e) = crate::spend::admit(p, "extending its life") {
+        eprintln!("cel sandbox: {}: not extended: {e}", r.id);
+        return Ok(None);
+    }
+    let x = receipt::update(&r.id, |x| {
+        x.expires_at = x.expires_at.max(e);
+        x.caps.token_expires_at = x.caps.token_expires_at.max(t);
+        x.life.extended = x.life.extended.saturating_add(1);
+        Ok(())
+    })?;
+    eprintln!(
+        "cel sandbox: {} is in use: its life now ends at {}, its token's at {}",
+        r.id, x.expires_at, x.caps.token_expires_at
+    );
+    Ok(Some(x))
+}
+
+// ── Save: the agent's work into the host checkout ───────────────────────
+
+/// For every git checkout under /cel (not Celestial's own folders), one
+/// line per thing to look at, `<kind> <tab> checkout <tab> name <tab> sha
+/// <tab> n`:
+/// * `R`: a ref (not a remote-tracking one), with how many of its commits
+///   its remotes lack;
+/// * `H`: a detached HEAD, with how many of its commits no remote, branch
+///   or tag holds;
+/// * `D`: how many files are changed or untracked (`n`; ignored ones aside).
+///
+/// n -1: not counted.
+const INVENTORY: &str = r#"find . -maxdepth 4 \( -path ./state -o -path ./bin -o -path ./inbox -o -path ./outbox -o -path ./out -o -path ./in \) -prune -o -name .git -print 2>/dev/null | sort | while IFS= read -r g; do
+  d="${g%/.git}"; d="${d#./}"
+  { [ -n "$d" ] && [ "$d" != . ]; } || continue
+  git -C "$d" for-each-ref --format='%(refname)' | while IFS= read -r ref; do
+    case "$ref" in refs/remotes/*|refs/cel-save/*) continue ;; esac
+    s="$(git -C "$d" rev-parse "$ref")" || continue
+    n="$(git -C "$d" rev-list --count "$ref" --not --remotes 2>/dev/null)" || n=-1
+    printf 'R\t%s\t%s\t%s\t%s\n' "$d" "$ref" "$s" "$n"
+  done
+  if ! git -C "$d" symbolic-ref -q HEAD >/dev/null && s="$(git -C "$d" rev-parse -q --verify HEAD)"; then
+    n="$(git -C "$d" rev-list --count HEAD --not --remotes --branches --tags 2>/dev/null)" || n=-1
+    printf 'H\t%s\tHEAD\t%s\t%s\n' "$d" "$s" "$n"
+  fi
+  n="$(git -C "$d" status --porcelain --untracked-files=all 2>/dev/null | wc -l)" || n=-1
+  printf 'D\t%s\t-\t-\t%s\n' "$d" "$n"
+done"#;
+
+/// The uncommitted and untracked work of the checkout `$1` as one commit,
+/// made with a copy of its index (the agent's own index, branch and HEAD
+/// are untouched), with fixed dates so the same work is the same commit;
+/// held by `refs/cel-save/wip` until it is bundled. Prints the commit.
+const SNAPSHOT: &str = r#"cd "$1" || exit 3
+idx="$(mktemp)" || exit 3
+trap 'rm -f "$idx"' EXIT
+gi="$(git rev-parse --git-path index)" || exit 3
+if [ -f "$gi" ]; then cp "$gi" "$idx" || exit 3; else rm -f "$idx"; fi
+export GIT_INDEX_FILE="$idx" GIT_AUTHOR_NAME=cel-sandbox GIT_AUTHOR_EMAIL=cel-sandbox@sandbox.invalid \
+  GIT_COMMITTER_NAME=cel-sandbox GIT_COMMITTER_EMAIL=cel-sandbox@sandbox.invalid \
+  GIT_AUTHOR_DATE=1970-01-01T00:00:00Z GIT_COMMITTER_DATE=1970-01-01T00:00:00Z
+git add -A . >/dev/null || exit 4
+t="$(git write-tree)" || exit 4
+p="$(git rev-parse -q --verify HEAD)"
+c="$(git commit-tree "$t" ${p:+-p "$p"} -m "cel sandbox: the uncommitted work in $1")" || exit 4
+git update-ref refs/cel-save/wip "$c" || exit 4
+printf '%s\n' "$c""#;
+
+#[derive(Debug, Clone, PartialEq)]
+enum Kind {
+    /// A ref, by its full name.
+    Ref(String),
+    /// A detached HEAD.
+    Head,
+    /// The uncommitted and untracked work: how many files.
+    Dirty,
+}
+
+#[derive(Debug, Clone)]
+struct Item {
+    checkout: String,
+    kind: Kind,
+    sha: String,
+    n: i64,
+}
+
+fn inventory(out: &str) -> Vec<Item> {
+    out.lines()
+        .filter_map(|l| {
+            let f: Vec<&str> = l.split('\t').collect();
+            let [k, c, name, sha, n] = f.as_slice() else {
+                return None;
+            };
+            let kind = match *k {
+                "R" => Kind::Ref(name.to_string()),
+                "H" => Kind::Head,
+                "D" => Kind::Dirty,
+                _ => return None,
+            };
+            Some(Item {
+                checkout: c.to_string(),
+                kind,
+                sha: sha.to_string(),
+                n: n.trim().parse().unwrap_or(-1),
+            })
+        })
+        .collect()
+}
+
+/// Where a sandbox checkout's work is saved on the host: `/cel/work`'s
+/// under `refs/cel-sandbox/<id>/`, another checkout's under
+/// `refs/cel-sandbox/<id>/checkouts/<checkout>/` (its path %-encoded, so no
+/// two checkouts share one).
+fn save_root(id: &str, checkout: &str) -> String {
+    if checkout == "work" {
+        return format!("refs/cel-sandbox/{id}/");
+    }
+    let mut c = String::new();
+    for b in checkout.bytes() {
+        if b.is_ascii_alphanumeric() || b == b'-' || b == b'_' {
+            c.push(char::from(b));
+        } else {
+            c.push_str(&format!("%{b:02X}"));
+        }
+    }
+    format!("refs/cel-sandbox/{id}/checkouts/{c}/")
+}
+
+/// The host ref one thing is saved under: `name` is a saved ref's name
+/// (`saved_name`), `HEAD-<sha>` or `wip-<ts>`. Each kind has its own
+/// namespace, so a branch `tags/x` and a tag `x` never meet.
+pub fn save_ref(id: &str, checkout: &str, name: &str) -> String {
+    format!("{}{name}", save_root(id, checkout))
+}
+
+/// A sandbox ref's name under the save: `refs/heads/b` is `heads/b`,
+/// `refs/tags/t` is `tags/t`, any other `refs/x` is `other/x`.
+fn saved_name(full: &str) -> String {
+    match full.strip_prefix("refs/") {
+        Some(r) if r.starts_with("heads/") || r.starts_with("tags/") => r.to_string(),
+        Some(r) => format!("other/{r}"),
+        None => format!("other/{full}"),
+    }
+}
+
+/// A ref's name as people read it: `refs/heads/b` is `b`; any other drops
+/// `refs/` (`tags/v1`, `stash`).
+fn ref_name(full: &str) -> &str {
+    full.strip_prefix("refs/heads/")
+        .or_else(|| full.strip_prefix("refs/"))
+        .unwrap_or(full)
+}
+
+fn git(repo: &str, args: &[&str]) -> Result<String> {
+    let o = std::process::Command::new("git")
+        .arg("-C")
+        .arg(repo)
+        .args(args)
+        .stdin(std::process::Stdio::null())
+        .output()?;
+    if !o.status.success() {
+        bail!(
+            "git {}: {}",
+            args.first().unwrap_or(&""),
+            String::from_utf8_lossy(&o.stderr).trim()
+        );
+    }
+    Ok(String::from_utf8_lossy(&o.stdout).trim().to_string())
+}
+
+fn wip_files_max() -> u64 {
+    std::env::var("CEL_SANDBOX_WIP_FILES_MAX")
+        .ok()
+        .and_then(|v| v.parse().ok())
+        .filter(|n| *n > 0)
+        .unwrap_or(WIP_FILES_MAX)
+}
+
+/// Saves the sandbox's work (see the module comment) and records the save
+/// on its receipt. Never an error: what could not be saved is in the record
+/// (`complete` false, `unsaved`, `error`).
+pub async fn save(p: &Any, r: &Receipt, pid: &str) -> Saved {
+    let s = save_inner(p, r, pid).await;
+    let msg = if s.complete && s.refs.is_empty() {
+        "nothing to save".to_string()
+    } else if s.complete {
+        format!("saved {}", s.refs.join(", "))
+    } else {
+        format!(
+            "not all saved ({}){}{}",
+            s.unsaved.join("; "),
+            s.stored
+                .as_deref()
+                .map(|d| format!(", bundles kept in {d}"))
+                .unwrap_or_default(),
+            s.error
+                .as_deref()
+                .map(|e| format!(": {e}"))
+                .unwrap_or_default()
+        )
+    };
+    eprintln!("cel sandbox: {}: {msg}", r.id);
+    let rec = s.clone();
+    if let Err(e) = receipt::update(&r.id, |x| {
+        x.life.saved = Some(rec);
+        Ok(())
+    }) {
+        eprintln!("cel sandbox: {}: the save was not recorded: {e}", r.id);
+    }
+    s
+}
+
+/// What could not be saved, as root reads it.
+fn unsaved_text(i: &Item, files_max: u64) -> String {
+    let n = if i.n < 0 {
+        "?".to_string()
+    } else {
+        i.n.to_string()
+    };
+    match &i.kind {
+        Kind::Ref(full) => format!("{} {} ({n} commits)", i.checkout, ref_name(full)),
+        Kind::Head => format!(
+            "{} detached HEAD {} ({n} commits)",
+            i.checkout,
+            short(&i.sha)
+        ),
+        Kind::Dirty if i.n > files_max as i64 => format!(
+            "{} uncommitted work ({n} files, over the {files_max} a snapshot takes)",
+            i.checkout
+        ),
+        Kind::Dirty => format!("{} uncommitted work ({n} files)", i.checkout),
+    }
+}
+
+fn short(sha: &str) -> &str {
+    &sha[..sha.len().min(12)]
+}
+
+async fn save_inner(p: &Any, r: &Receipt, pid: &str) -> Saved {
+    let mut s = Saved {
+        at: util::now(),
+        ..Saved::default()
+    };
+    let argv = |script: &str, args: &[&str]| {
+        let mut v = vec![
+            "sh".to_string(),
+            "-c".to_string(),
+            script.to_string(),
+            "cel-save".to_string(),
+        ];
+        v.extend(args.iter().map(|a| a.to_string()));
+        v
+    };
+    let inv = match p
+        .exec(
+            pid,
+            &argv(INVENTORY, &[]),
+            "/cel",
+            crate::provider::deadline(),
+        )
+        .await
+    {
+        Ok(o) if o.exit == 0 => inventory(&o.stdout),
+        Ok(o) => {
+            s.error = Some(format!(
+                "listing its checkouts exited {}: {}",
+                o.exit,
+                o.stderr.trim()
+            ));
+            return s;
+        }
+        Err(e) => {
+            s.error = Some(format!("listing its checkouts: {e}"));
+            return s;
+        }
+    };
+    let files_max = wip_files_max();
+    // Uncommitted work past the bound is not taken: said, and not saved.
+    for i in inv.iter().filter(|i| i.kind == Kind::Dirty) {
+        if i.n < 0 || i.n > files_max as i64 {
+            s.unsaved.push(unsaved_text(i, files_max));
+        }
+    }
+    let todo: Vec<&Item> = inv
+        .iter()
+        .filter(|i| match i.kind {
+            Kind::Dirty => i.n > 0 && i.n <= files_max as i64,
+            _ => i.n != 0,
+        })
+        .collect();
+    // The host checkout, if it is one.
+    let host = r
+        .life
+        .host_repo
+        .clone()
+        .filter(|h| git(h, &["rev-parse", "--git-dir"]).is_ok());
+    let dir = paths::saved(&r.id);
+    let mut checkouts: Vec<&str> = todo.iter().map(|i| i.checkout.as_str()).collect();
+    checkouts.dedup();
+    let ts = util::now();
+    for (k, c) in checkouts.iter().enumerate() {
+        let mut mine: Vec<Item> = todo
+            .iter()
+            .filter(|i| i.checkout == *c)
+            .map(|i| (*i).clone())
+            .collect();
+        // Its uncommitted work, as a commit held by refs/cel-save/wip.
+        if let Some(d) = mine.iter_mut().find(|i| i.kind == Kind::Dirty) {
+            match p
+                .exec(
+                    pid,
+                    &argv(SNAPSHOT, &[c]),
+                    "/cel",
+                    crate::provider::deadline(),
+                )
+                .await
+            {
+                Ok(o) if o.exit == 0 && !o.stdout.trim().is_empty() => {
+                    d.sha = o.stdout.trim().to_string()
+                }
+                Ok(o) => {
+                    s.error = Some(format!(
+                        "the snapshot of {c}'s uncommitted work exited {}: {}",
+                        o.exit,
+                        o.stderr.trim()
+                    ));
+                    s.unsaved.push(unsaved_text(d, files_max));
+                    d.n = 0;
+                }
+                Err(e) => {
+                    s.error = Some(format!("the snapshot of {c}'s uncommitted work: {e}"));
+                    s.unsaved.push(unsaved_text(d, files_max));
+                    d.n = 0;
+                }
+            }
+            mine.retain(|i| !(i.kind == Kind::Dirty && i.n == 0));
+        }
+        if mine.is_empty() {
+            continue;
+        }
+        // What each goes to on the host. The same uncommitted work saved
+        // before keeps its ref.
+        let root = save_root(&r.id, c);
+        let host_wip: Vec<(String, String)> = host
+            .as_deref()
+            .and_then(|h| {
+                git(
+                    h,
+                    &["for-each-ref", "--format=%(objectname) %(refname)", &root],
+                )
+                .ok()
+            })
+            .map(|out| {
+                out.lines()
+                    .filter_map(|l| l.split_once(' '))
+                    .filter(|(_, rf)| {
+                        rf.strip_prefix(root.as_str())
+                            .is_some_and(|n| n.starts_with("wip-") && !n.contains('/'))
+                    })
+                    .map(|(sha, rf)| (sha.to_string(), rf.to_string()))
+                    .collect()
+            })
+            .unwrap_or_default();
+        let mut plan: Vec<(Item, String, String)> = Vec::new(); // (item, sandbox ref, host ref)
+        for i in &mine {
+            let (from, to) = match &i.kind {
+                Kind::Ref(full) => (full.clone(), save_ref(&r.id, c, &saved_name(full))),
+                Kind::Head => (
+                    "HEAD".to_string(),
+                    save_ref(&r.id, c, &format!("HEAD-{}", short(&i.sha))),
+                ),
+                Kind::Dirty => (
+                    "refs/cel-save/wip".to_string(),
+                    host_wip
+                        .iter()
+                        .find(|(sha, _)| *sha == i.sha)
+                        .map(|(_, rf)| rf.clone())
+                        .unwrap_or_else(|| save_ref(&r.id, c, &format!("wip-{ts}"))),
+                ),
+            };
+            plan.push((i.clone(), from, to));
+        }
+        // One bundle of all of it past the remotes, made in the sandbox and
+        // brought here; the snapshot's ref goes whatever happened.
+        let name = format!("out/cel-save/{k}.bundle");
+        let mut script = format!(
+            "mkdir -p out/cel-save && rm -f {n} && git -C {cq} bundle create -q \"$PWD/\"{n}",
+            n = util::sh_quote(&name),
+            cq = util::sh_quote(c)
+        );
+        for (_, from, _) in &plan {
+            script.push(' ');
+            script.push_str(&util::sh_quote(from));
+        }
+        script.push_str(&format!(
+            " --not --remotes; rc=$?; git -C {} update-ref -d refs/cel-save/wip 2>/dev/null; exit $rc",
+            util::sh_quote(c)
+        ));
+        let made = p
+            .exec(
+                pid,
+                &argv(&script, &[]),
+                "/cel",
+                crate::provider::deadline(),
+            )
+            .await;
+        let bytes = match made {
+            Ok(o) if o.exit == 0 => p.get(pid, &format!("/cel/{name}"), BUNDLE_MAX).await,
+            Ok(o) => Err(Error(format!(
+                "git bundle in {c} exited {}: {}",
+                o.exit,
+                o.stderr.trim()
+            ))),
+            Err(e) => Err(e),
+        };
+        let unsaved = |s: &mut Saved, plan: &[(Item, String, String)]| {
+            for (i, _, _) in plan {
+                s.unsaved.push(unsaved_text(i, files_max));
+            }
+        };
+        let bytes = match bytes {
+            Ok(b) => b,
+            Err(e) => {
+                s.error = Some(e.0);
+                unsaved(&mut s, &plan);
+                continue;
+            }
+        };
+        let f = dir.join(format!("{k}.bundle"));
+        if let Err(e) = std::fs::create_dir_all(&dir).and_then(|_| std::fs::write(&f, &bytes)) {
+            s.error = Some(format!("{}: {e}", f.display()));
+            unsaved(&mut s, &plan);
+            continue;
+        }
+        let Some(h) = &host else {
+            s.stored = Some(dir.display().to_string());
+            unsaved(&mut s, &plan);
+            continue;
+        };
+        let refspecs: Vec<String> = plan
+            .iter()
+            .map(|(_, from, to)| format!("+{from}:{to}"))
+            .collect();
+        let mut args = vec!["fetch", "-q", "--no-tags", "--no-write-fetch-head"];
+        let fs = f.to_string_lossy().into_owned();
+        args.push(&fs);
+        args.extend(refspecs.iter().map(String::as_str));
+        if let Err(e) = git(h, &args) {
+            s.error = Some(e.0);
+            s.stored = Some(dir.display().to_string());
+            unsaved(&mut s, &plan);
+            continue;
+        }
+        // Each saved only when the host ref is at what the sandbox has.
+        for (i, _, to) in &plan {
+            match git(h, &["rev-parse", "-q", "--verify", to]) {
+                Ok(sha) if sha == i.sha => s.refs.push(to.clone()),
+                _ => s.unsaved.push(unsaved_text(i, files_max)),
+            }
+        }
+    }
+    let anything = !todo.is_empty() || !s.unsaved.is_empty();
+    if anything && r.life.host_repo.is_some() && host.is_none() {
+        s.error.get_or_insert_with(|| {
+            format!(
+                "{} is not a git checkout",
+                r.life.host_repo.as_deref().unwrap_or_default()
+            )
+        });
+    } else if anything && host.is_none() {
+        s.error.get_or_insert_with(|| {
+            "no host checkout is recorded for it (create --host-repo)".to_string()
+        });
+    }
+    s.complete = s.unsaved.is_empty() && s.error.is_none();
+    if s.complete {
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+    s
+}
+
+// ── Stop, keep, destroy ──────────────────────────────────────────────────
+
+/// Saved first (a failed save never blocks it), its cost so far booked,
+/// then the provider's stop; the receipt says why.
+pub async fn stop(p: &Any, r: &Receipt, pid: &str, why: &str) -> Result<Receipt> {
+    let s = save(p, r, pid).await;
+    stop_saved(p, r, pid, why, &s).await
+}
+
+/// The stop after its save `s`: its cost so far booked, the provider's
+/// stop, the receipt saying why (and what is not saved).
+pub async fn stop_saved(p: &Any, r: &Receipt, pid: &str, why: &str, s: &Saved) -> Result<Receipt> {
+    if p.capabilities().billed {
+        if let Err(e) = crate::reaper::record_cost(p, r, pid).await {
+            eprintln!("cel sandbox: {}: its cost so far was not booked: {e}", r.id);
+        }
+    }
+    p.stop(pid).await?;
+    let note = if s.complete {
+        why.to_string()
+    } else {
+        format!(
+            "{why}; its work is not all saved ({})",
+            s.unsaved.join("; ")
+        )
+    };
+    receipt::update(&r.id, |x| {
+        x.state = State::Stopped;
+        x.note = Some(note);
+        Ok(())
+    })
+}
+
+#[derive(Debug, PartialEq, Eq)]
+pub enum Go {
+    Destroy,
+    Kept,
+}
+
+/// For the reaper, before an agent sandbox is destroyed (its end of life,
+/// or a destroy asked for): saved; if its work is not all saved it is
+/// stopped instead, and at its end of life root is told, once.
+pub async fn before_destroy(p: &Any, r: &Receipt, found: Option<&Info>, now: u64) -> Result<Go> {
+    if !is_agent(r) || r.life.discard_work {
+        return Ok(Go::Destroy);
+    }
+    let Some(i) = found else {
+        return Ok(Go::Destroy);
+    };
+    let asked = r.state == State::DestroyRequested;
+    let saved = if i.state == "running" {
+        let s = save(p, r, &i.provider_id).await;
+        if !s.complete {
+            if p.capabilities().billed {
+                if let Err(e) = crate::reaper::record_cost(p, r, &i.provider_id).await {
+                    eprintln!("cel sandbox: {}: its cost so far was not booked: {e}", r.id);
+                }
+            }
+            p.stop(&i.provider_id).await?;
+        }
+        s
+    } else {
+        r.life.saved.clone().unwrap_or_else(|| Saved {
+            error: Some("it was stopped without a save".into()),
+            ..Saved::default()
+        })
+    };
+    if saved.complete {
+        return Ok(Go::Destroy);
+    }
+    let what = if saved.unsaved.is_empty() {
+        saved.error.clone().unwrap_or_default()
+    } else {
+        saved.unsaved.join("; ")
+    };
+    let note = format!(
+        "kept, stopped: its work is not all saved ({what}) - cel sandbox save {id}, or cel sandbox destroy {id} --discard",
+        id = r.id
+    );
+    let x = receipt::update(&r.id, |x| {
+        x.state = State::Stopped;
+        x.note = Some(note.clone());
+        if asked {
+            x.life.destroy_pending_at = now.max(1);
+        }
+        Ok(())
+    })?;
+    if !asked && x.life.kept_at == 0 {
+        let msg = format!(
+            "sandbox {id} (agent {agent}, workspace {ws}) reached the end of its life with work not saved to the host: {what}.{kept} It is stopped, not destroyed. To save it: cel sandbox save {id} [--repo <host checkout>] (it fetches its work under refs/cel-sandbox/{id}/ and pushes nothing), then cel sandbox destroy {id}. To destroy it without saving: cel sandbox destroy {id} --discard",
+            id = r.id,
+            agent = r.agent.as_deref().unwrap_or("-"),
+            ws = r.workspace,
+            kept = saved
+                .stored
+                .as_deref()
+                .map(|d| format!(" Its bundles are on the host in {d}."))
+                .unwrap_or_default(),
+        );
+        match tell_root(&r.workspace, &msg, &format!("sandbox-kept-{}", r.id)) {
+            Ok(()) => {
+                receipt::update(&r.id, |x| {
+                    x.life.kept_at = now.max(1);
+                    Ok(())
+                })?;
+            }
+            Err(e) => eprintln!("cel sandbox: {}: root was not told it is kept: {e}", r.id),
+        }
+    }
+    Ok(Go::Kept)
+}
+
+/// For the reaper: an agent sandbox past its maximum lifetime
+/// (`sandbox.max_lifetime_days`) is stopped (saved first), and kept: the
+/// reaper never destroys it for its age, and nothing resumes it. Root is
+/// told once. A destroy asked for is not this. True when it applied.
+pub async fn past_max_life(p: &Any, r: &Receipt, found: Option<&Info>, now: u64) -> Result<bool> {
+    if !is_agent(r) || r.state == State::DestroyRequested {
+        return Ok(false);
+    }
+    if r.life.retired_at == 0 && now < life_end(r) {
+        return Ok(false);
+    }
+    let days = max_lifetime_secs() / 86400;
+    let mut saved = r.life.saved.clone();
+    if let Some(i) = found.filter(|i| i.state == "running") {
+        let x = stop(
+            p,
+            r,
+            &i.provider_id,
+            &format!(
+                "stopped at its maximum lifetime of {days} days; kept, never destroyed for it"
+            ),
+        )
+        .await?;
+        saved = x.life.saved;
+    }
+    if r.life.retired_at == 0 {
+        let work = match &saved {
+            Some(s) if s.complete => "its work is saved to the host".to_string(),
+            Some(s) => format!("its work is not all saved ({})", s.unsaved.join("; ")),
+            None => "it had no save".to_string(),
+        };
+        let msg = format!(
+            "sandbox {id} (agent {agent}, workspace {ws}) reached its maximum lifetime of {days} days (sandbox.max_lifetime_days): it is stopped and kept - never destroyed for its age, and not resumed - and {work}. Start the agent again in a new sandbox with its cel run ... --sandbox line; when this one is no longer wanted: cel sandbox save {id}, then cel sandbox destroy {id}",
+            id = r.id,
+            agent = r.agent.as_deref().unwrap_or("-"),
+            ws = r.workspace,
+        );
+        match tell_root(&r.workspace, &msg, &format!("sandbox-max-life-{}", r.id)) {
+            Ok(()) => {
+                receipt::update(&r.id, |x| {
+                    x.life.retired_at = now.max(1);
+                    Ok(())
+                })?;
+            }
+            Err(e) => eprintln!(
+                "cel sandbox: {}: root was not told it reached its maximum lifetime: {e}",
+                r.id
+            ),
+        }
+    }
+    Ok(true)
+}
+
+/// Why a stopped agent sandbox may not be resumed for its own sake (mail,
+/// an attach), or None.
+fn not_resumable(r: &Receipt, now: u64) -> Option<String> {
+    let id = &r.id;
+    if r.life.retired_at > 0 || now >= life_end(r) {
+        return Some(format!("sandbox {id} reached its maximum lifetime and is kept stopped: start the agent in a new sandbox"));
+    }
+    if now >= r.expires_at {
+        return Some(format!("sandbox {id} is past its end of life and kept stopped for its work: cel sandbox save {id}, then destroy it"));
+    }
+    if r.life.destroy_pending_at > 0 {
+        return Some(format!("sandbox {id} is kept stopped for its unsaved work after a destroy was refused: cel sandbox save {id}, then destroy it; or cel sandbox resume {id} to use it again"));
+    }
+    None
+}
+
+fn tell_root(ws: &str, msg: &str, fp: &str) -> Result<()> {
+    let me = std::env::current_exe()?;
+    let mut cmd = std::process::Command::new(me);
+    cmd.args([
+        "inbox",
+        "send",
+        "root",
+        msg,
+        "--from",
+        "cel-sandbox",
+        "--kind",
+        "escalation",
+        "--fp",
+        fp,
+    ]);
+    if ws != "-" {
+        cmd.args(["--workspace", ws]);
+    }
+    let o = cmd.stdin(std::process::Stdio::null()).output()?;
+    if !o.status.success() {
+        bail!(
+            "cel inbox send root: {}",
+            String::from_utf8_lossy(&o.stderr).trim()
+        );
+    }
+    Ok(())
+}
+
+// ── Resume: by mail, by attach ───────────────────────────────────────────
+
+/// The one resume under way for a sandbox, claimed on its receipt; dropped,
+/// the claim goes.
+struct Claim(String);
+
+impl Drop for Claim {
+    fn drop(&mut self) {
+        let me = std::process::id();
+        let _ = receipt::update(&self.0, |x| {
+            if x.life.resuming.as_ref().is_some_and(|h| h.pid == me) {
+                x.life.resuming = None;
+            }
+            Ok(())
+        });
+    }
+}
+
+/// Claims the resume of stopped sandbox `id`, or, when another process's
+/// resume is under way, waits for it to finish (up to RESUME_JOIN) and
+/// returns the receipt as it left it: one resume per sandbox at a time.
+async fn claim(id: &str, kind: &str) -> Result<std::result::Result<Claim, Receipt>> {
+    let pid = std::process::id();
+    let me = Hold {
+        kind: kind.into(),
+        pid,
+        start: proc_start(pid).unwrap_or(0),
+        since: util::now(),
+    };
+    let until = Instant::now() + RESUME_JOIN;
+    loop {
+        let mut mine = false;
+        let x = receipt::update(id, |x| {
+            let busy = x.life.resuming.as_ref().is_some_and(alive);
+            if x.state == State::Stopped && !busy {
+                x.life.resuming = Some(me.clone());
+                mine = true;
+            }
+            Ok(())
+        })?;
+        if mine {
+            return Ok(Ok(Claim(id.to_string())));
+        }
+        if !x.life.resuming.as_ref().is_some_and(alive) {
+            return Ok(Err(x));
+        }
+        if Instant::now() >= until {
+            bail!("sandbox {id} is being resumed by another process that has not finished");
+        }
+        tokio::time::sleep(Duration::from_millis(250)).await;
+    }
+}
+
+/// The provider's resume, timed: the receipt says running, its last save
+/// no longer holds, and `life.resume` starts the clock to agent-ready. An
+/// explicit `resume` takes a sandbox kept after a refused destroy back.
+/// One resume at a time: another under way is joined.
+pub async fn resume(p: &Any, r: &Receipt, pid: &str, by: &str) -> Result<Receipt> {
+    let _claim = match claim(&r.id, by).await? {
+        Ok(c) => c,
+        Err(x) if x.state == State::Running => return Ok(x),
+        Err(x) => bail!("sandbox {} is {}", x.id, x.state.as_str()),
+    };
+    resume_claimed(p, r, pid, by).await
+}
+
+async fn resume_claimed(p: &Any, r: &Receipt, pid: &str, by: &str) -> Result<Receipt> {
+    let started = now_ms();
+    p.resume(pid).await?;
+    let done = now_ms();
+    receipt::update(&r.id, |x| {
+        x.state = State::Running;
+        x.last_active_at = util::now();
+        x.life.saved = None;
+        x.life.kept_at = 0;
+        if by == "resume" {
+            x.life.destroy_pending_at = 0;
+        }
+        x.life.resume = Some(Resume {
+            by: by.into(),
+            started_ms: started,
+            resumed_ms: done,
+            ready_ms: 0,
+            wake_ts_before: x.wake.as_ref().map(|w| w.ts).unwrap_or(0),
+        });
+        Ok(())
+    })
+}
+
+/// The runtime started again in its tmux session `agent` when that is gone,
+/// from the launch `cel run --sandbox` wrote, continuing its conversation -
+/// as lib/run.sh `_run_sandbox_start` starts it. True when it was started.
+pub async fn relaunch(p: &Any, pid: &str) -> Result<bool> {
+    let script = r#"tmux has-session -t agent 2>/dev/null && exit 0
+[ -f state/launch.sh ] || { echo "it has no state/launch.sh: start it with its cel run ... --sandbox line" >&2; exit 3; }
+if [ -d "$CEL_ROOT/state/terminfo" ]; then export TERMINFO="$CEL_ROOT/state/terminfo"; fi
+tmux new-session -d -s agent -x 220 -y 50 bash "$CEL_ROOT/state/launch.sh" --continue && echo started"#;
+    let o = p
+        .exec(
+            pid,
+            &["sh".into(), "-c".into(), script.into()],
+            "/cel",
+            crate::provider::deadline(),
+        )
+        .await?;
+    if o.exit != 0 {
+        bail!("its runtime did not start: {}", o.stderr.trim());
+    }
+    Ok(o.stdout.contains("started"))
+}
+
+/// A stopped agent sandbox resumed and its runtime started again. Refused
+/// past its maximum lifetime or its end of life, after a refused destroy
+/// (it is kept for its work; `save` it), at its cap, or at the monthly
+/// ceiling. One at a time: a wake that finds another resume under way
+/// waits for it - its runtime started too - and goes on with it.
+pub async fn wake(id: &str, by: &str) -> Result<Receipt> {
+    let r = receipt::load(id)?;
+    if !is_agent(&r) {
+        bail!("sandbox {id} is not an agent sandbox");
+    }
+    let _claim = match claim(id, by).await? {
+        Ok(c) => c,
+        Err(x) if x.state == State::Running => return Ok(x),
+        Err(x) => bail!("sandbox {id} is {}", x.state.as_str()),
+    };
+    let r = receipt::load(id)?;
+    if let Some(why) = not_resumable(&r, util::now()) {
+        bail!("{why}");
+    }
+    if r.caps.max_usd > 0.0 && crate::ledger::spent(id)? >= r.caps.max_usd {
+        bail!("sandbox {id} is at its cap and stays stopped");
+    }
+    let p = Any::open(&r.provider)?;
+    let Some(pid) = r.provider_id.clone() else {
+        bail!("sandbox {id} has no provider id");
+    };
+    crate::spend::admit(&p, "resume")?;
+    let r = resume_claimed(&p, &r, &pid, by).await?;
+    if relaunch(&p, &pid).await? {
+        eprintln!("cel sandbox: {id} resumed ({by}); its runtime started again");
+    }
+    Ok(r)
+}
+
+/// How long after `n` mail wakes failed in a row the next is tried.
+fn wake_backoff(n: u32) -> u64 {
+    let base = std::env::var("CEL_SANDBOX_WAKE_RETRY_SECS")
+        .ok()
+        .and_then(|v| v.parse().ok())
+        .unwrap_or(WAKE_RETRY);
+    base.saturating_mul(1 << n.saturating_sub(1).min(16))
+        .min(WAKE_RETRY_MAX)
+}
+
+/// Is the agent ready since its last resume: a heartbeat from the runtime
+/// started after it, and its model link up if it has one?
+pub fn ready(r: &Receipt) -> bool {
+    let Some(res) = &r.life.resume else {
+        return false;
+    };
+    let beat = r
+        .wake
+        .as_ref()
+        .is_some_and(|w| w.ts > res.wake_ts_before && w.state == "watching");
+    let link = r.token_sha256.is_none()
+        || crate::link::status(&r.id).is_some_and(|s| {
+            s.state == "up" && s.since.saturating_mul(1000) + 1000 >= res.started_ms
+        });
+    res.ready_ms == 0 && beat && link
+}
+
+/// The lifecycle unit's task: a stopped agent sandbox with mail to its
+/// agent (by name; mail to `all` waits for its next resume) is resumed -
+/// once for a piece of mail: only mail newer than what its last wake was
+/// for wakes it again, so mail its relay cannot carry never wakes it in a
+/// loop. A failed wake is tried again later and later (wake_backoff), and
+/// at WAKE_TELL failures in a row root is told, once. Its mailbox is read
+/// again only when it changed.
+pub async fn wake_on_mail() {
+    let mut seen: HashMap<String, SystemTime> = HashMap::new();
+    let mut look = tokio::time::interval(relay::every());
+    look.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
+    loop {
+        look.tick().await;
+        let now = util::now();
+        for r in receipt::all().0 {
+            if !is_agent(&r) || r.state != State::Stopped || not_resumable(&r, now).is_some() {
+                seen.remove(&r.id);
+                continue;
+            }
+            let failed = r.life.wake_failures;
+            if failed > 0 && now < r.life.wake_failed_at.saturating_add(wake_backoff(failed)) {
+                continue;
+            }
+            let m = relay::mailbox_mtime(&r.workspace);
+            if failed == 0 && m.is_some() && seen.get(&r.id) == m.as_ref() {
+                continue;
+            }
+            let newest = match relay::mail_waiting(&r).await {
+                Ok(Some(n)) if r.life.woke_for.as_deref() != Some(n.as_str()) => n,
+                Ok(_) => {
+                    if let Some(m) = m {
+                        seen.insert(r.id.clone(), m);
+                    }
+                    continue;
+                }
+                Err(e) => {
+                    eprintln!(
+                        "cel sandbox-lifecycle: {}: its mail cannot be read: {e}",
+                        r.id
+                    );
+                    continue;
+                }
+            };
+            seen.remove(&r.id);
+            match wake(&r.id, "mail").await {
+                Ok(_) => {
+                    let _ = receipt::update(&r.id, |x| {
+                        x.life.woke_for = Some(newest);
+                        x.life.wake_failures = 0;
+                        x.life.wake_failed_at = 0;
+                        x.life.wake_told = false;
+                        Ok(())
+                    });
+                }
+                Err(e) => {
+                    let msg = format!("mail is waiting and it did not resume: {e}");
+                    eprintln!("cel sandbox-lifecycle: {} {msg}", r.id);
+                    let x = receipt::update(&r.id, |x| {
+                        x.note = Some(msg.clone());
+                        x.life.wake_failures = x.life.wake_failures.saturating_add(1);
+                        x.life.wake_failed_at = util::now();
+                        Ok(())
+                    });
+                    let Ok(x) = x else { continue };
+                    if x.life.wake_failures >= WAKE_TELL && !x.life.wake_told {
+                        let note = format!(
+                            "sandbox {id} (agent {agent}, workspace {ws}): {msg} - {n} tries in a row; tried again later and later, up to once an hour. Look at it with cel sandbox status {id}.",
+                            id = x.id,
+                            agent = x.agent.as_deref().unwrap_or("-"),
+                            ws = x.workspace,
+                            n = x.life.wake_failures,
+                        );
+                        match tell_root(
+                            &x.workspace,
+                            &note,
+                            &format!("sandbox-wake-failed-{}", x.id),
+                        ) {
+                            Ok(()) => {
+                                let _ = receipt::update(&x.id, |y| {
+                                    y.life.wake_told = true;
+                                    Ok(())
+                                });
+                            }
+                            Err(e) => {
+                                eprintln!("cel sandbox-lifecycle: {}: root was not told: {e}", x.id)
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::receipt::tests::sample;
+    use crate::receipt::{SessionNote, Wake};
+
+    const N: u64 = 1_800_000_000;
+
+    /// An agent sandbox meeting every idle condition at N.
+    fn idle_box() -> Receipt {
+        let mut r = sample("sbx-i");
+        r.purpose = "agent".into();
+        r.agent = Some("w1".into());
+        r.state = State::Running;
+        r.last_active_at = N - 1200;
+        r.relayed_at = N - 30;
+        r.wake = Some(Wake {
+            state: "watching".into(),
+            ts: N,
+            seen_at: N - 30,
+        });
+        r.session = Some(SessionNote {
+            agent_status: "idle".into(),
+            agent_session: None,
+            ts: N - 600,
+        });
+        r
+    }
+
+    fn verdict(r: &Receipt) -> Use {
+        judge_use(r, N, 900, |h| h.pid != 0)
+    }
+
+    #[test]
+    fn idle_only_when_all_four_hold() {
+        let r = idle_box();
+        assert_eq!(
+            verdict(&r),
+            Use {
+                idle: true,
+                in_use: false,
+                why: String::new()
+            }
+        );
+        // Mid-turn, with a fresh heartbeat: not idle, and in use.
+        let mut x = idle_box();
+        x.session.as_mut().unwrap().agent_status = "working".into();
+        let u = verdict(&x);
+        assert!(!u.idle && u.in_use, "{u:?}");
+        // A model request (or mail, an attach, an exec) within the idle time.
+        let mut x = idle_box();
+        x.last_active_at = N - 300;
+        let u = verdict(&x);
+        assert!(!u.idle && u.in_use, "{u:?}");
+        // A live hold; a dead one is nothing.
+        let mut x = idle_box();
+        x.life.holds.push(Hold {
+            kind: "exec".into(),
+            pid: 7,
+            start: 1,
+            since: N,
+        });
+        let u = verdict(&x);
+        assert!(!u.idle && u.in_use && u.why.contains("exec"), "{u:?}");
+        x.life.holds[0].pid = 0;
+        assert!(verdict(&x).idle);
+    }
+
+    #[test]
+    fn no_heartbeat_is_never_idle_and_quiet_alone_is_not_in_use() {
+        for f in [
+            |r: &mut Receipt| r.wake = None,
+            |r: &mut Receipt| r.wake.as_mut().unwrap().seen_at = N - 600,
+            |r: &mut Receipt| r.relayed_at = N - 600,
+            |r: &mut Receipt| r.wake.as_mut().unwrap().state = "off".into(),
+            |r: &mut Receipt| r.session = None,
+        ] {
+            let mut x = idle_box();
+            f(&mut x);
+            let u = verdict(&x);
+            assert!(!u.idle, "{u:?}");
+            assert!(!u.in_use, "{u:?}");
+        }
+        // A turn with no fresh heartbeat proves nothing either way.
+        let mut x = idle_box();
+        x.session.as_mut().unwrap().agent_status = "working".into();
+        x.wake = None;
+        let u = verdict(&x);
+        assert!(!u.idle && !u.in_use, "{u:?}");
+        // Off: never idle.
+        assert!(!judge_use(&idle_box(), N, 0, |_| false).idle);
+    }
+
+    #[test]
+    fn the_life_and_the_token_are_extended_near_their_ends_only() {
+        let far = u64::MAX;
+        let mut r = idle_box();
+        r.expires_at = N + 3 * 3600;
+        assert_eq!(extension(&r, N, far), None);
+        r.expires_at = N + 600;
+        assert_eq!(extension(&r, N, far), Some((N + 600 + EXTEND_BY, 0)));
+        // A token near its end too; one far from it stays.
+        r.token_sha256 = Some("ab".into());
+        r.caps.token_expires_at = N + 60;
+        assert_eq!(
+            extension(&r, N, far),
+            Some((N + 600 + EXTEND_BY, N + 60 + EXTEND_BY))
+        );
+        r.caps.token_expires_at = N + 5 * 3600;
+        assert_eq!(
+            extension(&r, N, far),
+            Some((N + 600 + EXTEND_BY, N + 5 * 3600))
+        );
+        // Already past: from now, never from the past.
+        r.expires_at = N - 10;
+        assert_eq!(extension(&r, N, far).unwrap().0, N + EXTEND_BY);
+        r.expires_at = u64::MAX - 1;
+        r.caps.token_expires_at = u64::MAX - 1;
+        assert_eq!(
+            extension(&r, u64::MAX - 100, far),
+            Some((u64::MAX, u64::MAX))
+        );
+    }
+
+    #[test]
+    fn never_extended_past_the_maximum_lifetime() {
+        let mut r = idle_box();
+        r.token_sha256 = Some("ab".into());
+        r.expires_at = N + 600;
+        r.caps.token_expires_at = N + 600;
+        // Up to the maximum, no further...
+        assert_eq!(extension(&r, N, N + 900), Some((N + 900, N + 900)));
+        // ...and at it, nothing.
+        r.expires_at = N + 900;
+        r.caps.token_expires_at = N + 900;
+        assert_eq!(extension(&r, N, N + 900), None);
+        // A maximum already behind never shortens it.
+        assert_eq!(extension(&r, N, N - 100), None);
+    }
+
+    #[test]
+    fn saved_refs_and_the_inventory() {
+        // Each kind of ref in its own namespace: a branch tags/x and a tag x
+        // are two refs.
+        assert_eq!(saved_name("refs/heads/tags/x"), "heads/tags/x");
+        assert_eq!(saved_name("refs/tags/x"), "tags/x");
+        assert_eq!(saved_name("refs/stash"), "other/stash");
+        assert_eq!(saved_name("refs/notes/commits"), "other/notes/commits");
+        assert_eq!(
+            save_ref("sbx-1", "work", &saved_name("refs/heads/feature/x")),
+            "refs/cel-sandbox/sbx-1/heads/feature/x"
+        );
+        assert_eq!(
+            save_ref("sbx-1", "scratch", "HEAD-0123456789ab"),
+            "refs/cel-sandbox/sbx-1/checkouts/scratch/HEAD-0123456789ab"
+        );
+        // Checkouts never share a root: `a/b` and `a_b` and `a.b` differ.
+        assert_eq!(
+            save_ref("sbx-1", "a b/c", "wip-1"),
+            "refs/cel-sandbox/sbx-1/checkouts/a%20b%2Fc/wip-1"
+        );
+        assert_ne!(save_root("sbx-1", "a/b"), save_root("sbx-1", "a_b"));
+        assert_ne!(save_root("sbx-1", "heads"), save_root("sbx-1", "work"));
+        assert_eq!(ref_name("refs/heads/feature/x"), "feature/x");
+        assert_eq!(ref_name("refs/tags/v1"), "tags/v1");
+        assert_eq!(ref_name("refs/stash"), "stash");
+        // Failed mail wakes: a minute, then doubled, never past an hour.
+        assert_eq!(
+            (wake_backoff(1), wake_backoff(2), wake_backoff(3)),
+            (60, 120, 240)
+        );
+        assert_eq!(wake_backoff(40), WAKE_RETRY_MAX);
+        let inv = inventory(
+            "R\twork\trefs/heads/main\tabc\t0\nnoise\nR\twork\trefs/heads/feature\tdef\t2\nH\tdet\tHEAD\t123\t1\nD\twork\t-\t-\t 3\nR\tx\trefs/heads/y\tz\toops\n",
+        );
+        assert_eq!(inv.len(), 5);
+        assert_eq!(inv[1].kind, Kind::Ref("refs/heads/feature".into()));
+        assert_eq!(inv[1].n, 2);
+        assert_eq!(
+            (inv[2].kind.clone(), inv[2].sha.as_str()),
+            (Kind::Head, "123")
+        );
+        assert_eq!((inv[3].kind.clone(), inv[3].n), (Kind::Dirty, 3));
+        assert_eq!(inv[4].n, -1);
+        assert_eq!(unsaved_text(&inv[1], 10), "work feature (2 commits)");
+        assert_eq!(
+            unsaved_text(&inv[3], 2),
+            "work uncommitted work (3 files, over the 2 a snapshot takes)"
+        );
+    }
+
+    #[test]
+    fn ready_needs_a_new_heartbeat() {
+        let mut r = idle_box();
+        assert!(!ready(&r));
+        r.life.resume = Some(Resume {
+            by: "mail".into(),
+            started_ms: N * 1000,
+            resumed_ms: N * 1000 + 2400,
+            ready_ms: 0,
+            wake_ts_before: N,
+        });
+        assert!(!ready(&r), "the heartbeat from before the resume");
+        r.wake.as_mut().unwrap().ts = N + 5;
+        assert!(ready(&r));
+        r.life.resume.as_mut().unwrap().ready_ms = N * 1000 + 6000;
+        assert!(!ready(&r), "already recorded");
+    }
+}

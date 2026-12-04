@@ -24,7 +24,9 @@ pub struct Spec {
     /// identity and inbox folders; see relay::sandbox_env).
     pub env: Vec<(String, String)>,
     /// The receipt's lifetime and idle time: a remote provider sets its own
-    /// limits a little past them, the backstop if this host is gone.
+    /// limits a little past them, the backstop if this host is gone. A
+    /// lifetime of 0 asks for none (an agent sandbox, whose end is the
+    /// host's alone).
     pub ttl_secs: u64,
     pub idle_secs: u64,
 }

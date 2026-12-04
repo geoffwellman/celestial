@@ -324,6 +324,14 @@ impl Provider for Fake {
     async fn resume(&self, pid: &str) -> Result<()> {
         self.log(&format!("resume {pid}"));
         self.fail("resume")?;
+        // `CEL_SANDBOX_FAKE_RESUME_SECS` makes a resume take that long, as a
+        // real one does, so two at once can be tested.
+        if let Some(s) = std::env::var("CEL_SANDBOX_FAKE_RESUME_SECS")
+            .ok()
+            .and_then(|v| v.parse::<f64>().ok())
+        {
+            tokio::time::sleep(Duration::from_secs_f64(s)).await;
+        }
         let mut m = self.meta(pid)?;
         m.state = "running".into();
         self.save(pid, &m)

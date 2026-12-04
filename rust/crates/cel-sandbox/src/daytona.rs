@@ -38,7 +38,8 @@
 //! organization, so a retried create finds the first), labelled
 //! `cel.sandbox` (the receipt id), `cel.owner`, `cel.workspace` and
 //! `cel.managed=celestial`, and given daytona.io's own limits as the backstop
-//! if this host is gone: destroyed at its ttl plus 10 minutes (`ttlMinutes`),
+//! if this host is gone: destroyed at its ttl plus 10 minutes (`ttlMinutes`;
+//! an agent sandbox gets none: its end is this host's, agentlife.rs),
 //! stopped after its idle time (2 hours when it has none) plus 10 minutes
 //! (`autoStopInterval`), never deleted for being stopped
 //! (`autoDeleteInterval: -1`).
@@ -1189,10 +1190,13 @@ impl Provider for Daytona {
                 "cel.managed": "celestial",
             },
             "env": env,
-            "ttlMinutes": minutes(spec.ttl_secs + BACKSTOP_MARGIN),
             "autoStopInterval": minutes(idle + BACKSTOP_MARGIN),
             "autoDeleteInterval": -1,
         });
+        // No end of life asked (an agent sandbox): Daytona is given none.
+        if spec.ttl_secs > 0 {
+            body["ttlMinutes"] = json!(minutes(spec.ttl_secs + BACKSTOP_MARGIN));
+        }
         if let Some(s) = spec.image.as_ref().or(self.image.as_ref()) {
             body["snapshot"] = json!(s);
         }

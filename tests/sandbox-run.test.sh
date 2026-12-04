@@ -432,6 +432,8 @@ test_sandbox_run_resuming_a_stopped_sandbox_relaunches_with_the_current_launch_a
   _until "[ -s '$TMUX_FAKE_DIR/env' ]" || { cat "$TMUX_FAKE_DIR/tmux.log"; _srun_down; return 1; }
   [ ! -e "$TMUX_FAKE_DIR/old-ran" ] || { echo "the old launch script ran"; _srun_down; return 1; }
   grep -qx 'cel-proxy/claude-opus-5-5' "$TMUX_FAKE_DIR/args" || { echo "after the resume, the runtime got:"; cat "$TMUX_FAKE_DIR/args"; _srun_down; return 1; }
+  # Started again in the sandbox it ran in, it takes up its conversation.
+  assert_eq "$(head -1 "$TMUX_FAKE_DIR/args")" --continue || { cat "$TMUX_FAKE_DIR/args"; _srun_down; return 1; }
   [ -s "$root/state/pi/models.json" ] || { echo "no models config after the resume"; _srun_down; return 1; }
   assert_eq "$(cat "$root/mail-review/marker")" "keep me" || { _srun_down; return 1; }
   assert_eq "$(git -C "$root/work" branch --show-current)" main || { _srun_down; return 1; }
@@ -472,6 +474,8 @@ test_sandbox_run_restart_starts_the_runtime_in_its_sandbox_again() {
   assert_eq "$(grep -c '^new-session' "$TMUX_FAKE_DIR/tmux.log")" 2 || { _srun_down; return 1; }
   _until "[ -s '$TMUX_FAKE_DIR/env' ]" || { _srun_down; return 1; }
   [ "$(tail -1 "$TMUX_FAKE_DIR/runtime.pids")" != "$first" ] || { echo "the same runtime"; _srun_down; return 1; }
+  # --restart starts it fresh.
+  ! grep -qx -- --continue "$TMUX_FAKE_DIR/args" || { echo "--restart continued the conversation"; _srun_down; return 1; }
   assert_eq "$(_sbx_count)" 1 || { _srun_down; return 1; }
   assert_eq "$(jq -r .sandbox "$rec")" "$id" || { _srun_down; return 1; }
   assert_eq "$("$CEL_ROOT/bin/cel" sandbox status "$id" | jq -r .state)" running || { _srun_down; return 1; }

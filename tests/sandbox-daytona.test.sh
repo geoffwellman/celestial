@@ -222,6 +222,24 @@ test_daytona_a_model_token_goes_in_pointing_at_the_sandboxs_own_loopback() {
   rm -rf "$T"
 }
 
+# An agent sandbox's end is this host's to decide (docs/sandboxes.md "Idle,
+# expiry and resume"): the reaper ends it at its --ttl, later when it was
+# extended in use (never past its maximum lifetime), or keeps it while its
+# work is not saved. Daytona is given no end of life (`ttlMinutes`) to
+# destroy it by: it cannot be moved when the life is extended, and it would
+# destroy a kept sandbox. Its idle backstop still stops it.
+test_daytona_an_agent_sandboxs_end_is_this_hosts_to_decide() {
+  _dt || return 1
+  local id pid
+  _cel sandbox create --provider daytona --owner w1 --workspace demo --agent w1 --image cel-test-snapshot --ttl 60 \
+    >"$T/out" 2>"$T/err" || { echo "create failed: $(cat "$T/err")"; return 1; }
+  id="$(jq -r .id "$T/out")"; pid="$(jq -r .provider_id "$T/out")"
+  jq -e '(has("ttlMinutes") | not) and .autoStopInterval == 130 and .autoDeleteInterval == -1' "$D/create-$pid.json" >/dev/null \
+    || { echo "create body wrong:"; cat "$D/create-$pid.json"; return 1; }
+  assert_eq "$(( $(_field "$id" expires_at) - $(_field "$id" created_at) ))" 3600 || return 1
+  rm -rf "$T"
+}
+
 _reap_clean() { # [env...] -> the reap report, which must have no errors, destroys or unknowns
   local out
   out="$(env "$@" "$CEL_ROOT/bin/cel" sandbox reap --once --owner alice 2>"$T/err")" || { echo "reap failed: $(cat "$T/err")"; return 1; }

@@ -11,9 +11,14 @@
 //!   again on later passes, and alerted on only once it is still there
 //!   PENDING_MAX after it was first seen so (`pending_since`);
 //! * a receipt marked `destroy_requested`, or past `expires_at`, is destroyed
-//!   and marked `destroyed`;
+//!   and marked `destroyed` - an agent sandbox only once its work is saved
+//!   to the host (agentlife::before_destroy); one whose work is not is
+//!   stopped and kept instead, and at its end of life root is told once;
 //! * a running sandbox over its hard spend cap is stopped and alerted on;
-//! * a running sandbox idle past `idle_secs` is stopped;
+//! * a running agent sandbox in use near its end of life has it extended,
+//!   its token's too (agentlife::extend); one idle by every rule of
+//!   agentlife (sandbox.idle_stop_min) is saved and stopped;
+//! * any other running sandbox idle past `idle_secs` is stopped;
 //! * a live receipt whose sandbox is missing from a listing that succeeded is
 //!   marked `lost` and alerted on;
 //! * a `creating` receipt whose sandbox the provider has (a create that died
@@ -26,6 +31,7 @@
 use serde::Serialize;
 use std::collections::BTreeSet;
 
+use crate::agentlife::{self, Go};
 use crate::provider::{Any, Destroyed, Info};
 use crate::receipt::{self, Receipt, State};
 use crate::{alert, ledger, util, Result};
@@ -53,6 +59,10 @@ pub struct Report {
     pub lost: Vec<String>,
     /// Provider ids kept because nothing accounts for them.
     pub kept_unknown: Vec<String>,
+    /// Agent sandboxes stopped and kept, not destroyed: work not saved.
+    pub kept: Vec<String>,
+    /// Agent sandboxes in use whose life was extended.
+    pub extended: Vec<String>,
     pub errors: Vec<String>,
 }
 
@@ -237,9 +247,35 @@ async fn judge(p: &Any, r: &Receipt, listing: &[Info], now: u64, rep: &mut Repor
         r.provider_id.as_deref() == Some(i.provider_id.as_str())
             || i.cel_id.as_deref() == Some(r.id.as_str())
     });
+    let agent = agentlife::is_agent(r);
+
+    // An agent sandbox in use is never let run out mid-work.
+    let extended;
+    let r = if agent && r.state == State::Running && found.is_some_and(|i| i.state == "running") {
+        extended = agentlife::extend(p, r, now)?;
+        match &extended {
+            Some(x) => {
+                rep.extended.push(x.id.clone());
+                x
+            }
+            None => r,
+        }
+    } else {
+        r
+    };
+
+    // Past its maximum lifetime: stopped and kept, never destroyed for it.
+    if agent && agentlife::past_max_life(p, r, found, now).await? {
+        rep.kept.push(r.id.clone());
+        return Ok(());
+    }
 
     let wanted_gone = r.state == State::DestroyRequested || now >= r.expires_at;
     if wanted_gone {
+        if agent && agentlife::before_destroy(p, r, found, now).await? == Go::Kept {
+            rep.kept.push(r.id.clone());
+            return Ok(());
+        }
         if let Some(i) = found.filter(|i| i.state != DESTROYING) {
             // What it cost up to now is booked before it goes.
             if p.capabilities().billed && i.state == "running" {
@@ -341,6 +377,39 @@ async fn judge(p: &Any, r: &Receipt, listing: &[Info], now: u64, rep: &mut Repor
             rep.stopped.push(r.id.clone());
             return Ok(());
         }
+    }
+    if agent {
+        let secs = agentlife::idle_stop_secs();
+        if !agentlife::judge_use(r, now, secs, agentlife::alive).idle {
+            return Ok(());
+        }
+        // The save takes a while, and the agent may be wanted meanwhile: the
+        // stop is decided again on the receipt as it is after the save.
+        let saved = agentlife::save(p, r, &i.provider_id).await;
+        let r = receipt::load(&r.id)?;
+        let again = agentlife::judge_use(&r, util::now(), secs, agentlife::alive);
+        if !again.idle {
+            let msg = format!("idle stop called off after its save: {}", again.why);
+            eprintln!("cel sandbox: {}: {msg}", r.id);
+            receipt::update(&r.id, |x| {
+                x.note = Some(msg);
+                Ok(())
+            })?;
+            return Ok(());
+        }
+        agentlife::stop_saved(
+            p,
+            &r,
+            &i.provider_id,
+            &format!(
+                "stopped while idle: its runtime idle at its prompt, nothing through it for {} minutes",
+                now.saturating_sub(r.last_active_at) / 60
+            ),
+            &saved,
+        )
+        .await?;
+        rep.stopped.push(r.id.clone());
+        return Ok(());
     }
     if r.idle_secs > 0 && now.saturating_sub(r.last_active_at) >= r.idle_secs {
         p.stop(&i.provider_id).await?;
