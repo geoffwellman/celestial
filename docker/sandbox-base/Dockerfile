@@ -1,6 +1,7 @@
 # THE ONE GENERAL SANDBOX IMAGE for the local-docker provider, and the agent
 # image on Daytona (docs/sandboxes.md). git, tmux and the basics agent
-# runtimes build on, Node, and the agent CLIs (claude, pi); no Celestial code
+# runtimes build on, Python with pip and venv, a C toolchain, Node, and the
+# agent CLIs (claude, pi); no Celestial code
 # - cel-agent and the checkout are put in when a sandbox is created. socat
 # carries the agent's model requests from 127.0.0.1:8318 to the proxy's
 # socket mounted at /cel/run. It is built by
@@ -16,6 +17,7 @@ FROM debian:bookworm-slim@sha256:e67eeead736ff7bbe258ef088bff683635c561b1fcfefad
 RUN apt-get update \
  && apt-get install -y --no-install-recommends \
       bash ca-certificates curl git tmux procps socat \
+      python3 python3-pip python3-venv build-essential unzip jq openssh-client \
  && rm -rf /var/lib/apt/lists/* \
  && useradd --create-home --uid 1000 --shell /bin/bash agent \
  && mkdir -p /cel \
@@ -57,6 +59,13 @@ RUN cd /tmp \
  && npm install -g --no-fund --no-audit "/tmp/$(cat /tmp/pack.name)" \
  && rm -f /tmp/*.tgz /tmp/pack.name && npm cache clean --force \
  && claude --version
+
+# `pip install --user` works for the agent: Debian marks its Python as
+# externally managed, and the user's scripts are on PATH. /home/agent is
+# the agent user's home; /home/daytona is the home of Daytona's own user,
+# in case a Daytona sandbox runs its commands as that.
+ENV PIP_BREAK_SYSTEM_PACKAGES=1 \
+    PATH=/home/agent/.local/bin:/home/daytona/.local/bin:/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin
 
 USER agent
 WORKDIR /cel
