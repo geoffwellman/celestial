@@ -68,6 +68,17 @@ pub struct Info {
     pub state: String,
 }
 
+/// What a destroy came to.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Destroyed {
+    /// Gone, or taken down at this call.
+    Done,
+    /// Not refused, but not taken either: the provider is busy with the
+    /// sandbox (taking it down already, or another state change in
+    /// progress). The reaper asks again on a later pass.
+    Pending,
+}
+
 #[derive(Debug, Clone, Serialize, PartialEq)]
 pub struct ExecOut {
     pub exit: i64,
@@ -115,7 +126,7 @@ pub trait Provider {
     async fn get(&self, pid: &str, path: &str, max: u64) -> Result<Vec<u8>>;
     async fn stop(&self, pid: &str) -> Result<()>;
     async fn resume(&self, pid: &str) -> Result<()>;
-    async fn destroy(&self, pid: &str) -> Result<()>;
+    async fn destroy(&self, pid: &str) -> Result<Destroyed>;
     /// Cumulative USD this sandbox has cost so far.
     async fn cost(&self, pid: &str) -> Result<f64>;
 }
@@ -220,7 +231,7 @@ impl Any {
         each!(self, p => within(p.name(), "resume", deadline(), p.resume(pid)).await)
     }
     /// Only the reaper calls this.
-    pub(crate) async fn destroy(&self, pid: &str) -> Result<()> {
+    pub(crate) async fn destroy(&self, pid: &str) -> Result<Destroyed> {
         each!(self, p => within(p.name(), "destroy", deadline(), p.destroy(pid)).await)
     }
     pub async fn cost(&self, pid: &str) -> Result<f64> {

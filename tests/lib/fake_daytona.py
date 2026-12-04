@@ -21,8 +21,11 @@ tests' ssh is a stand-in).
 
 A sandbox moves one step per read: creating -> started, stopping -> stopped,
 starting -> started. Its name is unique: a second create of it is 409.
-DELETE removes it at once; while <state dir>/slow-delete exists, it stays
-listed as `destroying` instead, as daytona.io's does for a while.
+DELETE removes it at once. While <state dir>/slow-delete exists, it is
+soft-deleted instead, as daytona.io's DELETE does: `pending`, `desiredState`
+`destroyed`, its state unchanged (or `destroying`, when that file says so),
+and still listed; a stop, start or DELETE of it then is 409 "Sandbox state
+change in progress". It goes once that file is removed.
 
 A sandbox's files live under <state dir>/sb/<id>/root/. A session command runs
 on this host with `sh -c`, its text and the sandbox's environment values with
@@ -165,6 +168,8 @@ def find_box(key):
 
 def advance(s):
     step = {"creating": "started", "starting": "started", "stopping": "stopped"}
+    if s.get("pending"):
+        return
     if s["state"] in step:
         s["state"] = step[s["state"]]
         s["updatedAt"] = now_iso()
@@ -263,6 +268,11 @@ class H(http.server.BaseHTTPRequestHandler):
                 with open(os.path.join(STATE, "create-%s.json" % s["id"]), "w") as f:
                     json.dump(body, f)
             return self.reply(200, public(s))
+        with LOCK:
+            # A soft-deleted sandbox goes once slow-delete is removed.
+            if not exists("slow-delete"):
+                for k in [k for k, b in BOXES.items() if b.get("desiredState") == "destroyed"]:
+                    BOXES.pop(k, None)
         if parts == ["sandbox"] and method == "GET":
             page = fixture("list.json")
             page.update({"items": [listed(s) for s in BOXES.values()
@@ -277,10 +287,17 @@ class H(http.server.BaseHTTPRequestHandler):
                 with LOCK:
                     advance(s)
                 return self.reply(200, public(s))
+            busy = s.get("pending") and method != "GET"
+            if busy and (len(parts) == 2 or parts[2:] in (["stop"], ["start"])):
+                return self.error(409, "Sandbox state change in progress")
             if len(parts) == 2 and method == "DELETE":
                 with LOCK:
-                    if os.path.exists(os.path.join(STATE, "slow-delete")):
-                        s.update({"state": "destroying", "desiredState": "destroyed", "updatedAt": now_iso()})
+                    if exists("slow-delete"):
+                        with open(os.path.join(STATE, "slow-delete")) as f:
+                            word = f.read().strip()
+                        s.update({"pending": True, "desiredState": "destroyed", "updatedAt": now_iso()})
+                        if word:
+                            s["state"] = word
                         return self.reply(200, public(s))
                     BOXES.pop(s["id"], None)
                 s = dict(s, state="destroying", desiredState="destroyed")

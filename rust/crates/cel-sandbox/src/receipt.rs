@@ -133,6 +133,12 @@ pub struct Receipt {
     /// `collect` takes out of it.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub branch: Option<String>,
+    /// When the provider was first seen still holding this sandbox after the
+    /// receipt said it is gone, while it takes it down or refuses the
+    /// DELETE as busy (unix seconds). The reaper alerts once that is 10
+    /// minutes old.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub pending_since: Option<u64>,
 }
 
 #[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq)]
@@ -323,6 +329,7 @@ pub(crate) mod tests {
             agent: None,
             session: None,
             branch: None,
+            pending_since: None,
         }
     }
 

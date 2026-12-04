@@ -6,7 +6,10 @@
 //! * a listed sandbox with no receipt is KEPT and alerted on - never deleted;
 //! * a listed sandbox whose receipt says it is gone (`failed`, `destroyed`)
 //!   is a leftover of ours: destroyed, and alerted on - unless the provider
-//!   says it is being destroyed already (`destroying`), which counts as gone;
+//!   is taking it down already (`destroying`), or refuses the DELETE as busy
+//!   with another change: pending, neither an error nor an alert, asked
+//!   again on later passes, and alerted on only once it is still there
+//!   PENDING_MAX after it was first seen so (`pending_since`);
 //! * a receipt marked `destroy_requested`, or past `expires_at`, is destroyed
 //!   and marked `destroyed`;
 //! * a running sandbox over its hard spend cap is stopped and alerted on;
@@ -23,13 +26,17 @@
 use serde::Serialize;
 use std::collections::BTreeSet;
 
-use crate::provider::{Any, Info};
+use crate::provider::{Any, Destroyed, Info};
 use crate::receipt::{self, Receipt, State};
 use crate::{alert, ledger, util, Result};
 
 /// The state word of a sandbox a provider is already taking down (Daytona's
 /// `destroying`, Docker's `removing`): gone, for every judgement here.
 pub const DESTROYING: &str = "destroying";
+
+/// How long a sandbox may stay pending after its receipt said it is gone
+/// before that is alerted on (seconds).
+const PENDING_MAX: u64 = 600;
 
 #[derive(Debug, Default, Clone)]
 pub struct Opts {
@@ -129,10 +136,15 @@ pub async fn pass(opts: &Opts) -> Report {
                 .filter(|r| r.provider == name);
             match rec {
                 Some(r) if r.state.live() => {}
-                // Still listed while the provider takes it down: gone.
-                Some(_) if i.state == DESTROYING => {}
+                // Still listed while the provider takes it down.
+                Some(r) if i.state == DESTROYING => pending(&name, &r, i, now, &mut rep),
                 Some(r) => match p.destroy(&i.provider_id).await {
-                    Ok(()) => {
+                    Ok(Destroyed::Pending) => pending(&name, &r, i, now, &mut rep),
+                    // A destroy this reaper already asked for, done now.
+                    Ok(Destroyed::Done) if r.pending_since.is_some() => {
+                        rep.destroyed.push(r.id.clone());
+                    }
+                    Ok(Destroyed::Done) => {
                         let msg = format!(
                                 "{name} sandbox {} still existed although receipt {} says {}: destroyed",
                                 i.provider_id,
@@ -187,6 +199,39 @@ pub async fn pass(opts: &Opts) -> Report {
     rep
 }
 
+/// A sandbox still at the provider after its receipt said it is gone, which
+/// the provider is busy taking down: noted the first time, alerted on once
+/// that is PENDING_MAX old.
+fn pending(name: &str, r: &Receipt, i: &Info, now: u64, rep: &mut Report) {
+    let since = match r.pending_since {
+        Some(t) => t,
+        None => {
+            if let Err(e) = receipt::update(&r.id, |x| {
+                x.pending_since.get_or_insert(now);
+                Ok(())
+            }) {
+                rep.errors.push(format!("{}: {e}", r.id));
+            }
+            now
+        }
+    };
+    let age = now.saturating_sub(since);
+    if age < PENDING_MAX {
+        return;
+    }
+    let msg = format!(
+        "{name} sandbox {} is still being destroyed {} minutes after receipt {} said {} ({}): check it at {name}",
+        i.provider_id,
+        age / 60,
+        r.id,
+        r.state.as_str(),
+        i.state
+    );
+    if let Err(e) = alert::raise("leftover_sandbox", name, &i.provider_id, Some(&r.id), &msg) {
+        rep.errors.push(e.0);
+    }
+}
+
 async fn judge(p: &Any, r: &Receipt, listing: &[Info], now: u64, rep: &mut Report) -> Result<()> {
     let found = listing.iter().find(|i| {
         r.provider_id.as_deref() == Some(i.provider_id.as_str())
@@ -202,7 +247,12 @@ async fn judge(p: &Any, r: &Receipt, listing: &[Info], now: u64, rep: &mut Repor
                     rep.errors.push(format!("{}: last cost: {e}", r.id));
                 }
             }
-            p.destroy(&i.provider_id).await?;
+            if p.destroy(&i.provider_id).await? == Destroyed::Pending {
+                receipt::update(&r.id, |x| {
+                    x.pending_since.get_or_insert(now);
+                    Ok(())
+                })?;
+            }
         }
         mark(&r.id, State::Destroyed, None)?;
         rep.destroyed.push(r.id.clone());

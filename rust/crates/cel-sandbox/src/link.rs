@@ -327,6 +327,7 @@ mod tests {
             agent: None,
             session: None,
             branch: None,
+            pending_since: None,
         };
         assert!(linkable(&r));
         r.state = State::Stopped;

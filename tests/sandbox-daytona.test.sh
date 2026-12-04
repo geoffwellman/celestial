@@ -222,10 +222,19 @@ test_daytona_a_model_token_goes_in_pointing_at_the_sandboxs_own_loopback() {
   rm -rf "$T"
 }
 
+_reap_clean() { # [env...] -> the reap report, which must have no errors, destroys or unknowns
+  local out
+  out="$(env "$@" "$CEL_ROOT/bin/cel" sandbox reap --once --owner alice 2>"$T/err")" || { echo "reap failed: $(cat "$T/err")"; return 1; }
+  jq -e '.destroyed == [] and .errors == [] and .kept_unknown == []' <<<"$out" >/dev/null || { echo "reap said: $out"; return 1; }
+}
+_no_leftover_alert() { ! grep -q leftover_sandbox "$SB/alerts.jsonl" "$T/err" 2>/dev/null || { echo "a leftover alert was raised"; return 1; }; }
+
 test_daytona_a_sandbox_still_being_destroyed_is_gone_not_a_leftover() {
   _dt || return 1
   local out id
-  # daytona.io lists a deleted sandbox as `destroying` for a while.
+  # daytona.io's DELETE soft-deletes: the sandbox keeps its state for a
+  # while, `desiredState` `destroyed` and a change pending, and a second
+  # DELETE is 409 "Sandbox state change in progress".
   : >"$D/slow-delete"
   out="$(_cel sandbox create --provider daytona --owner alice --purpose job 2>"$T/err")" || { echo "create failed: $(cat "$T/err")"; return 1; }
   id="$(jq -r .id <<<"$out")"
@@ -233,11 +242,86 @@ test_daytona_a_sandbox_still_being_destroyed_is_gone_not_a_leftover() {
   assert_eq "$(_destroys)" 1 || return 1
   assert_eq "$(_field "$id" state)" destroyed || return 1
   # The next pass sees it still listed: gone, not a leftover - no second
-  # DELETE, no alert.
-  out="$(_cel sandbox reap --once --owner alice 2>"$T/err")" || { echo "reap failed: $(cat "$T/err")"; return 1; }
-  jq -e '.destroyed == [] and .errors == [] and .kept_unknown == []' <<<"$out" >/dev/null || { echo "reap said: $out"; return 1; }
+  # DELETE, no error, no alert.
+  _reap_clean || return 1
   assert_eq "$(_destroys)" 1 || { echo "the sandbox was deleted again"; return 1; }
-  ! grep -q leftover_sandbox "$SB/alerts.jsonl" "$T/err" 2>/dev/null || { echo "a leftover alert was raised"; return 1; }
+  _no_leftover_alert || return 1
+  # Once Daytona has taken it down, the pass after is clean too.
+  rm -f "$D/slow-delete"
+  _reap_clean || return 1
+  _no_leftover_alert || return 1
+  rm -rf "$T"
+}
+
+test_daytona_a_sandbox_listed_as_destroying_is_not_a_leftover() {
+  _dt || return 1
+  local out id
+  printf destroying >"$D/slow-delete"
+  out="$(_cel sandbox create --provider daytona --owner alice --purpose job 2>"$T/err")" || { echo "create failed: $(cat "$T/err")"; return 1; }
+  id="$(jq -r .id <<<"$out")"
+  _cel sandbox destroy "$id" >/dev/null 2>"$T/err" || { echo "destroy failed: $(cat "$T/err")"; return 1; }
+  _reap_clean || return 1
+  assert_eq "$(_destroys)" 1 || { echo "the sandbox was deleted again"; return 1; }
+  _no_leftover_alert || return 1
+  rm -rf "$T"
+}
+
+test_daytona_a_409_on_delete_is_pending_and_retried_on_a_later_pass() {
+  _dt || return 1
+  local out id
+  out="$(_cel sandbox create --provider daytona --owner alice --purpose job 2>"$T/err")" || { echo "create failed: $(cat "$T/err")"; return 1; }
+  id="$(jq -r .id <<<"$out")"
+  # Daytona refuses every DELETE with 409 while some other state change of
+  # the sandbox is in progress.
+  printf '{"DELETE /sandbox/": {"status": 409}}' >"$D/faults.json"
+  out="$(CEL_SANDBOX_DEADLINE_SECS=4 "$CEL_ROOT/bin/cel" sandbox destroy "$id" 2>"$T/err")" || { echo "destroy failed: $(cat "$T/err") $out"; return 1; }
+  assert_eq "$(_field "$id" state)" destroyed || return 1
+  # Still there, the DELETE still refused: pending - no error, no alert.
+  _reap_clean CEL_SANDBOX_DEADLINE_SECS=4 || return 1
+  _no_leftover_alert || return 1
+  # The change done, the next pass's DELETE is taken: gone, and still no
+  # alert (it was never a surprise).
+  rm -f "$D/faults.json"
+  out="$(_cel sandbox reap --once --owner alice 2>"$T/err")" || { echo "reap failed: $(cat "$T/err")"; return 1; }
+  jq -e '.errors == [] and .kept_unknown == []' <<<"$out" >/dev/null || { echo "reap said: $out"; return 1; }
+  _reap_clean || return 1
+  [ "$(curl -s -o /dev/null -w '%{http_code}' -H "Authorization: Bearer $FAKE_DAYTONA_KEY" "$DAYTONA_API_URL/sandbox/cel-$id")" = 404 ] || { echo "the sandbox is still at Daytona"; return 1; }
+  _no_leftover_alert || return 1
+  rm -rf "$T"
+}
+
+test_daytona_a_destroy_still_pending_past_its_bound_alerts() {
+  _dt || return 1
+  local out id
+  : >"$D/slow-delete"
+  out="$(_cel sandbox create --provider daytona --owner alice --purpose job 2>"$T/err")" || { echo "create failed: $(cat "$T/err")"; return 1; }
+  id="$(jq -r .id <<<"$out")"
+  _cel sandbox destroy "$id" >/dev/null 2>"$T/err" || { echo "destroy failed: $(cat "$T/err")"; return 1; }
+  _reap_clean || return 1
+  _no_leftover_alert || return 1
+  # Still pending within 10 minutes: no alert.
+  _reap_clean CEL_SANDBOX_NOW=$(($(date +%s) + 500)) || return 1
+  _no_leftover_alert || return 1
+  # Still listed past them: alerted, once.
+  _reap_clean CEL_SANDBOX_NOW=$(($(date +%s) + 700)) || return 1
+  grep -q '"kind":"leftover_sandbox".*still being destroyed' "$SB/alerts.jsonl" || { echo "no alert: $(cat "$SB/alerts.jsonl" 2>/dev/null)"; return 1; }
+  _reap_clean CEL_SANDBOX_NOW=$(($(date +%s) + 800)) || return 1
+  assert_eq "$(grep -c leftover_sandbox "$SB/alerts.jsonl")" 1 || return 1
+  assert_eq "$(_destroys)" 1 || { echo "the sandbox was deleted again"; return 1; }
+  rm -rf "$T"
+}
+
+test_daytona_stop_waits_out_a_state_change_in_progress() {
+  _dt || return 1
+  local out id
+  out="$(_cel sandbox create --provider daytona --owner alice --purpose job 2>"$T/err")" || { echo "create failed: $(cat "$T/err")"; return 1; }
+  id="$(jq -r .id <<<"$out")"
+  printf '{"POST /sandbox/": {"status": 409, "times": 2}}' >"$D/faults.json"
+  _cel sandbox stop "$id" >/dev/null 2>"$T/err" || { echo "stop failed: $(cat "$T/err")"; return 1; }
+  assert_eq "$(_field "$id" state)" stopped || return 1
+  printf '{"POST /sandbox/": {"status": 409, "times": 2}}' >"$D/faults.json"
+  _cel sandbox resume "$id" >/dev/null 2>"$T/err" || { echo "resume failed: $(cat "$T/err")"; return 1; }
+  assert_eq "$(_field "$id" state)" running || return 1
   rm -rf "$T"
 }
 
