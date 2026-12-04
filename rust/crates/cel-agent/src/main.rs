@@ -357,6 +357,11 @@ fn model_relay(args: &[String]) -> i32 {
     let me = std::process::id();
     let _ = std::fs::create_dir_all(root.join("run"))
         .and_then(|_| std::fs::write(&pidfile, format!("{me}\n")));
+    // Where it listens, said once: given port 0, the port the system chose
+    // is known only here, and no other listener can have taken it.
+    if let Ok(a) = l.local_addr() {
+        eprintln!("cel relay: listening on {a}");
+    }
     let rt = match tokio::runtime::Builder::new_current_thread()
         .enable_io()
         .build()
