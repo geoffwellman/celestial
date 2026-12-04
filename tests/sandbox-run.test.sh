@@ -440,6 +440,28 @@ test_sandbox_run_resuming_a_stopped_sandbox_relaunches_with_the_current_launch_a
   _srun_down
 }
 
+# A sandbox its provider stopped on its own is the owner's to resume: the
+# agent's line run again does not take it up, and says how it comes back.
+test_sandbox_run_a_sandbox_its_provider_stopped_is_not_resumed_by_the_line() {
+  _srun_setup pi || return 1
+  local out id rec p m rc
+  out="$(_srun --sandbox-models claude-opus-5-5 --model ompgw-claude/claude-opus-5-5)" || { echo "$out"; _srun_down; return 1; }
+  id="$("$CEL_ROOT/bin/cel" sandbox list | jq -r '.[0].id')"
+  rec="$CEL_REX_STATE/widget-orch.json"
+  _until "[ -s '$TMUX_FAKE_DIR/env' ]" || { _srun_down; return 1; }
+  kill "$(jq -r .pid "$rec")"; _until "! _rex_live '$rec'" || { _srun_down; return 1; }
+  while read -r p; do kill "$p" 2>/dev/null || true; done < "$TMUX_FAKE_DIR/runtime.pids"
+  : > "$TMUX_FAKE_DIR/runtime.pids"
+  m="$RT/fake/fake-$id/meta.json"
+  jq '.state = "stopped"' "$m" >"$m.t" && mv "$m.t" "$m"
+  rc=0; out="$(_srun --sandbox-models claude-opus-5-5 --model ompgw-claude/claude-opus-5-5)" || rc=$?
+  [ "$rc" != 0 ] || { echo "the line went on with a sandbox its provider stopped: $out"; _srun_down; return 1; }
+  assert_contains "$out" "until the owner resumes it" || { _srun_down; return 1; }
+  ! grep -q '^resume ' "$RT/fake/calls.log" || { echo "it was resumed"; _srun_down; return 1; }
+  assert_eq "$(_sbx_count)" 1 || { _srun_down; return 1; }
+  _srun_down
+}
+
 test_sandbox_run_restart_starts_the_runtime_in_its_sandbox_again() {
   _srun_setup pi || return 1
   local out id root rec first

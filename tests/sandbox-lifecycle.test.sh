@@ -569,16 +569,25 @@ test_sandbox_life_a_sandbox_its_provider_stopped_is_recorded_once_and_left_alone
   sleep 1
   assert_eq "$(_root_notes | grep -c "$id")" 1 || { _root_notes; _lc_down; return 1; }
   assert_eq "$(_notes_to boss | grep -c "$id")" 1 || { _notes_to boss; _lc_down; return 1; }
+  assert_contains "$(_root_notes)" "stays stopped until the owner resumes it" || { _lc_down; return 1; }
   assert_eq "$(_notes_to w1 | grep -c .)" 0 || { _lc_down; return 1; }
   assert_eq "$(_field "$id" state)" stopped || { _lc_down; return 1; }
   _lc_down
 }
 
-# Mail to an agent sandbox its provider stopped resumes it, as for one this
-# host stopped - unless it is kept stopped for a refused destroy.
-test_sandbox_life_mail_resumes_a_sandbox_its_provider_stopped_unless_a_destroy_waits() {
+_human() { # <cel args...> - cel from a terminal with no agent's marks: the owner at his own shell
+  env -u CEL_ROLE -u CEL_INBOX_ME -u CEL_SESSION_ID -u CEL_SANDBOX_ID -u CEL_AGENT_NAME -u CEL_AGENT_PID \
+    -u CLAUDECODE -u OMPCODE -u PI_SESSION_ID -u CODEX_SANDBOX \
+    script -qec "$(printf '%q ' "$CEL_ROOT/bin/cel" "$@")" /dev/null </dev/null
+}
+
+# A sandbox its provider stopped on its own is the owner's stop: nothing
+# resumes it - mail to its agent waits, an attach and `cel sandbox resume`
+# from an agent or a unit are refused - until the owner resumes it from his
+# own shell. Then the mail that waited is carried down.
+test_sandbox_life_a_sandbox_its_provider_stopped_stays_stopped_until_the_owner_resumes_it() {
   _lc || return 1
-  local id
+  local id rc out
   id="$(_agent)" || { _lc_down; return 1; }
   _launch_in "$id" || { _lc_down; return 1; }
   _life
@@ -586,16 +595,24 @@ test_sandbox_life_mail_resumes_a_sandbox_its_provider_stopped_unless_a_destroy_w
   _provider_stops "$id"
   _until "[ \"\$(_field '$id' state)\" = stopped ]" || { _lc_down; return 1; }
   CEL_INBOX_ME=boss _cel inbox send w1 'are you there' --workspace demo >/dev/null 2>&1 || { _lc_down; return 1; }
-  _until "[ \"\$(_field '$id' state)\" = running ]" || { _lc_down; return 1; }
-  assert_eq "$(_field "$id" life.resume.by)" mail || { _lc_down; return 1; }
-  _until "grep -q 'are you there' '$T/fake/fake-$id/root/cel/inbox/demo.jsonl' 2>/dev/null" || { _lc_down; return 1; }
-  _provider_stops "$id"
-  _until "[ \"\$(_field '$id' state)\" = stopped ]" || { _lc_down; return 1; }
-  _rset "$id" '.life.destroy_pending_at = 1'
-  CEL_INBOX_ME=boss _cel inbox send w1 'and now' --workspace demo >/dev/null 2>&1 || { _lc_down; return 1; }
   sleep 2
-  assert_eq "$(_field "$id" state)" stopped || { echo "mail resumed a sandbox kept for its work"; _lc_down; return 1; }
-  assert_eq "$(grep -c '^resume ' "$T/fake/calls.log")" 1 || { _lc_down; return 1; }
+  assert_eq "$(_field "$id" state)" stopped || { echo "mail resumed a sandbox its provider stopped"; _lc_down; return 1; }
+  assert_eq "$(grep -c '^resume ' "$T/fake/calls.log")" 0 || { _lc_down; return 1; }
+  grep -q 'are you there' "$T/inbox/demo.jsonl" || { echo "the mail did not queue"; _lc_down; return 1; }
+  rc=0; out="$(_cel sandbox attach "$id" </dev/null 2>&1)" || rc=$?
+  [ "$rc" != 0 ] || { echo "an attach resumed it"; _lc_down; return 1; }
+  assert_contains "$out" "until the owner resumes it" || { _lc_down; return 1; }
+  rc=0; out="$(_cel sandbox resume "$id" </dev/null 2>&1)" || rc=$?
+  [ "$rc" != 0 ] || { echo "a resume from no terminal resumed it"; _lc_down; return 1; }
+  assert_contains "$out" "until the owner resumes it" || { _lc_down; return 1; }
+  rc=0; out="$(CEL_ROLE=core script -qec "$CEL_ROOT/bin/cel sandbox resume $id" /dev/null </dev/null 2>&1)" || rc=$?
+  [ "$rc" != 0 ] || { echo "an agent's resume resumed it"; _lc_down; return 1; }
+  assert_eq "$(_field "$id" state)" stopped || { _lc_down; return 1; }
+  # The owner, at his own shell.
+  _human sandbox resume "$id" >"$T/human.out" 2>&1 || { cat "$T/human.out"; _lc_down; return 1; }
+  assert_eq "$(_field "$id" state)" running || { _lc_down; return 1; }
+  assert_eq "$(_field "$id" life.provider_stop)" null || { _lc_down; return 1; }
+  _until "grep -q 'are you there' '$T/fake/fake-$id/root/cel/inbox/demo.jsonl' 2>/dev/null" || { _lc_down; return 1; }
   _lc_down
 }
 

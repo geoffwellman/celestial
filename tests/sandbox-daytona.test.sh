@@ -234,7 +234,7 @@ test_daytona_an_agent_sandboxs_end_is_this_hosts_to_decide() {
   _cel sandbox create --provider daytona --owner w1 --workspace demo --agent w1 --image cel-test-snapshot --ttl 60 \
     >"$T/out" 2>"$T/err" || { echo "create failed: $(cat "$T/err")"; return 1; }
   id="$(jq -r .id "$T/out")"; pid="$(jq -r .provider_id "$T/out")"
-  jq -e '(has("ttlMinutes") | not) and .autoStopInterval == 130 and .autoDeleteInterval == -1' "$D/create-$pid.json" >/dev/null \
+  jq -e '.ttlMinutes == 70 and .autoStopInterval == 130 and .autoDeleteInterval == -1' "$D/create-$pid.json" >/dev/null \
     || { echo "create body wrong:"; cat "$D/create-$pid.json"; return 1; }
   assert_eq "$(( $(_field "$id" expires_at) - $(_field "$id" created_at) ))" 3600 || return 1
   rm -rf "$T"
@@ -370,6 +370,8 @@ _tokens() { jq -r .token "$D/access-tokens.log" 2>/dev/null; }
 
 test_daytona_attach_is_ssh_through_the_gateway_with_a_fresh_token_each_time() {
   _dt || return 1
+  # No terminal of the caller's to give the sandbox: the argv is ssh's alone.
+  export TERM=dumb
   local out id pid tok kh rc want
   out="$(_cel sandbox create --provider daytona --owner alice --purpose job 2>"$T/err")" || { echo "create failed: $(cat "$T/err")"; return 1; }
   id="$(jq -r .id <<<"$out")"; pid="$(jq -r .provider_id <<<"$out")"
@@ -446,6 +448,11 @@ test_daytona_attach_refuses_a_stopped_sandbox() {
   rm -rf "$T"
 }
 
+_human() { # <cel args...> - cel from a terminal with no agent's marks: the owner at his own shell
+  env -u CEL_ROLE -u CEL_INBOX_ME -u CEL_SESSION_ID -u CEL_SANDBOX_ID -u CEL_AGENT_NAME -u CEL_AGENT_PID \
+    -u CLAUDECODE -u OMPCODE -u PI_SESSION_ID -u CODEX_SANDBOX \
+    script -qec "$(printf '%q ' "$CEL_ROOT/bin/cel" "$@")" /dev/null </dev/null
+}
 _receipt_set() { # <id> <jq filter> [jq args...] - the receipt changed as the relay or the proxy would
   local f="$SB/receipts/$1.json" q="$2"; shift 2
   jq "$@" "$q" "$f" >"$f.t" && mv "$f.t" "$f"
@@ -479,28 +486,44 @@ test_daytona_an_agent_sandbox_in_use_has_its_activity_refreshed() {
   rm -rf "$T"
 }
 
-# An agent sandbox has no Daytona end of life (its end is this host's: it is
-# extended in use and kept for unsaved work). One that has one - made by an
-# older cel, or set by hand - has it cleared by the reaper, once; a job's
-# stays, its backstop.
-test_daytona_an_agent_sandboxs_daytona_end_of_life_is_cleared() {
+# Daytona's own end of life (its TTL) is the backstop if this host is gone:
+# 10 minutes past the receipt's, from the create on, and moved with it - by
+# `caps --ttl` at once, by the reaper's extension, and for an older sandbox
+# made without one. One in step is left alone.
+_ends() { # <provider id> -> Daytona's autoDestroyAt, in unix seconds
+  date -d "$(curl -s -H "Authorization: Bearer $FAKE_DAYTONA_KEY" "$DAYTONA_API_URL/sandbox/$1" | jq -r .autoDestroyAt)" +%s
+}
+_near() { # <a> <b> - within two minutes of each other
+  [ "$(( $1 > $2 ? $1 - $2 : $2 - $1 ))" -le 120 ] || { echo "$1 is not within 2 minutes of $2"; return 1; }
+}
+_ttl_sets() { _calls ".method == \"POST\" and (.path | test(\"^/sandbox/$1/ttl/[1-9]\"))"; }
+test_daytona_daytonas_end_of_life_follows_the_receipts() {
   _dt || return 1
-  local id pid jpid
-  _cel sandbox create --provider daytona --owner w1 --workspace demo --agent w1 --image cel-test-snapshot \
+  local id pid jpid n
+  _cel sandbox create --provider daytona --owner w1 --workspace demo --agent w1 --image cel-test-snapshot --ttl 60 \
     >"$T/out" 2>"$T/err" || { echo "create failed: $(cat "$T/err")"; return 1; }
   id="$(jq -r .id "$T/out")"; pid="$(jq -r .provider_id "$T/out")"
+  jq -e '.ttlMinutes == 70' "$D/create-$pid.json" >/dev/null || { echo "create body wrong:"; cat "$D/create-$pid.json"; return 1; }
   jpid="$(_cel sandbox create --provider daytona --owner w1 --workspace demo --purpose job --ttl 60 | jq -r .provider_id)"
-  curl -s -X POST -H "Authorization: Bearer $FAKE_DAYTONA_KEY" "$DAYTONA_API_URL/sandbox/$pid/ttl/30" >/dev/null
   _cel sandbox reap --once --owner w1 >"$T/reap.json" 2>"$T/err" || { echo "reap failed: $(cat "$T/err")"; return 1; }
   jq -e '.errors == []' "$T/reap.json" >/dev/null || { cat "$T/reap.json"; return 1; }
-  assert_eq "$(_calls ".method == \"POST\" and .path == \"/sandbox/$pid/ttl/0\"")" 1 || { cat "$T/reap.json" "$T/err"; return 1; }
-  curl -s -H "Authorization: Bearer $FAKE_DAYTONA_KEY" "$DAYTONA_API_URL/sandbox/$pid" | jq -e 'has("autoDestroyAt") | not' >/dev/null \
-    || { echo "the agent sandbox still has a Daytona end of life"; return 1; }
-  assert_eq "$(_calls ".method == \"POST\" and (.path | startswith(\"/sandbox/$jpid/ttl\"))")" 0 || { echo "a job's end of life was touched"; return 1; }
-  curl -s -H "Authorization: Bearer $FAKE_DAYTONA_KEY" "$DAYTONA_API_URL/sandbox/$jpid" | jq -e 'has("autoDestroyAt")' >/dev/null || return 1
+  assert_eq "$(_ttl_sets "$pid")" 0 || { echo "an end of life in step was set again"; return 1; }
+  # An older agent sandbox made without one gets one.
+  curl -s -X POST -H "Authorization: Bearer $FAKE_DAYTONA_KEY" "$DAYTONA_API_URL/sandbox/$pid/ttl/0" >/dev/null
   _cel sandbox reap --once --owner w1 >"$T/reap.json" 2>"$T/err" || return 1
-  assert_eq "$(_calls ".method == \"POST\" and (.path | test(\"/ttl/\"))")" 2 || { echo "cleared again"; return 1; }
-  assert_eq "$(_field "$id" state)" running || return 1
+  assert_eq "$(_ttl_sets "$pid")" 1 || { cat "$T/reap.json" "$T/err"; return 1; }
+  _near "$(_ends "$pid")" "$(( $(_field "$id" expires_at) + 600 ))" || return 1
+  # caps --ttl moves it at once.
+  _cel sandbox caps "$id" --ttl 180 >/dev/null 2>"$T/err" || { echo "caps failed: $(cat "$T/err")"; return 1; }
+  _near "$(_ends "$pid")" "$(( $(_field "$id" expires_at) + 600 ))" || return 1
+  # The reaper's extension of one in use moves it too.
+  n="$(date +%s)"
+  _receipt_set "$id" '.expires_at = ($n + 600) | .last_active_at = ($n - 60)' --argjson n "$n"
+  _cel sandbox reap --once --owner w1 >"$T/reap.json" 2>"$T/err" || return 1
+  assert_eq "$(_field "$id" life.extended)" 1 || { cat "$T/reap.json"; return 1; }
+  _near "$(_ends "$pid")" "$(( $(_field "$id" expires_at) + 600 ))" || return 1
+  # The job's, in step all along, was never set again.
+  assert_eq "$(_ttl_sets "$jpid")" 0 || return 1
   rm -rf "$T"
 }
 
@@ -514,10 +537,18 @@ test_daytona_resume_and_stop_believe_daytona_over_the_receipt() {
   out="$(_cel sandbox create --provider daytona --owner alice --purpose job 2>"$T/err")" || { echo "create failed: $(cat "$T/err")"; return 1; }
   id="$(jq -r .id <<<"$out")"; pid="$(jq -r .provider_id <<<"$out")"
   curl -s -X POST -H "Authorization: Bearer $FAKE_DAYTONA_KEY" "$DAYTONA_API_URL/sandbox/$pid/stop" >/dev/null
-  _cel sandbox resume "$id" >"$T/out" 2>"$T/err" || { echo "resume failed: $(cat "$T/err")"; return 1; }
+  # The owner's stop: an agent's or a unit's resume records it and refuses.
+  rc=0; _cel sandbox resume "$id" </dev/null >"$T/out" 2>"$T/e1" || rc=$?
+  assert_eq "$rc" 1 || return 1
+  assert_contains "$(cat "$T/e1")" "until the owner resumes it" || return 1
+  assert_eq "$(_field "$id" state)" stopped || return 1
+  assert_eq "$(_field "$id" life.provider_stop.by)" daytona || { _cel sandbox status "$id"; return 1; }
+  assert_eq "$(_calls ".method == \"POST\" and .path == \"/sandbox/$pid/start\"")" 0 || return 1
+  # The owner's own, from his shell, resumes it.
+  _human sandbox resume "$id" >"$T/out" 2>&1 || { echo "resume failed: $(cat "$T/out")"; return 1; }
   assert_eq "$(_field "$id" state)" running || return 1
   assert_eq "$(_field "$id" provider_state)" running || return 1
-  assert_eq "$(_field "$id" life.provider_stop.by)" daytona || { _cel sandbox status "$id"; return 1; }
+  assert_eq "$(_field "$id" life.provider_stop)" null || return 1
   assert_eq "$(_calls ".method == \"POST\" and .path == \"/sandbox/$pid/start\"")" 1 || return 1
   # Stopped there again; Daytona refuses a second stop (400): it is stopped.
   curl -s -X POST -H "Authorization: Bearer $FAKE_DAYTONA_KEY" "$DAYTONA_API_URL/sandbox/$pid/stop" >/dev/null
@@ -530,7 +561,7 @@ test_daytona_resume_and_stop_believe_daytona_over_the_receipt() {
   _receipt_set "$id" '.state = "running"'
   _cel sandbox stop "$id" >"$T/out" 2>"$T/err" || { echo "stop failed: $(cat "$T/err")"; return 1; }
   assert_eq "$(_field "$id" state)" stopped || return 1
-  _cel sandbox resume "$id" >"$T/out" 2>"$T/err" || { echo "resume failed: $(cat "$T/err")"; return 1; }
+  _human sandbox resume "$id" >"$T/out" 2>&1 || { echo "resume failed: $(cat "$T/out")"; return 1; }
   # A 400 for another reason, while it runs: an error, and it stays running.
   printf '{"POST /sandbox/%s/stop": {"status": 400}}' "$pid" >"$D/faults.json"
   rc=0; _cel sandbox stop "$id" >"$T/out" 2>"$T/e400" || rc=$?
