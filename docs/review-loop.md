@@ -192,9 +192,16 @@ expansion or unquoted glob before `--`, and no `VAR=` or `env`, `command`,
 a bare-repository-shaped directory a PR commits runs nothing when the
 reviewer stands in it. Then cel `solo review|approvals`, `review sync`,
 `inbox`, `preview`, `serve list|start|stop`, forge reads, `fleet`, `status`,
-`profiles`, `budget`, `people`, `decide|learn list` and `help`; gh reads, `gh
-pr comment` and `gh pr review --comment`. Everything else - pushes, merges by
-any tool, `cel solo land`, `cel afk|release|update|learn add|mode|decide
+`profiles`, `budget`, `people`, `decide|learn list` and `help`, and the PR's
+cargo checks in the box's build slot - `cel build-slot -- cargo
+test|clippy|fmt --check` only, standing in its own checkout or below it, with
+no target folder, manifest, config or toolchain from elsewhere and nothing in
+front of `cel` (its `cargo` is the plane's shim, which keeps another PR's
+crates out of the shared target:
+[docs/what-lives-where.md](what-lives-where.md#reviewers-cargo-builds));
+gh reads, `gh pr comment` and `gh pr review --comment`. Everything else -
+pushes, merges by any tool, `cel solo land`, `cel afk|release|update|learn
+add|mode|decide
 ask|ws|team|run|gc`, starting or stopping agents or panes - is refused, and
 no `CEL_GUARD_ALLOW_ONCE=1` override is honoured for a reviewer: nobody
 stands over its pane to approve one.

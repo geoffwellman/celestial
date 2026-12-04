@@ -1770,9 +1770,76 @@ _guard_reviewer_env_tamper() { # (after _guard_reviewer_pieces) -> 0 when a piec
 }
 _GUARD_REVIEWER_CEL='^cel$|^cel (help|version|status|fleet|profiles|budget|people)( |$)|^cel solo (review|approvals)( |$)|^cel review sync$|^cel inbox( |$)|^cel preview( |$)|^cel serve (list|start|stop)( |$)|^cel forge (pr (view|checks|reviews|list)|run (list|view|logs)|repo|whoami)( |$)|^cel (decide|learn) list( |$)|^cel sessions( --json)?$'
 _GUARD_REVIEWER_GH='^gh$|^gh (help|version|status|search|browse|auth status|api|pr (view|diff|checks|list|status|comment|review)|issue (view|list|comment)|run (view|list|watch)|repo view)( |$)'
+# A REVIEWER RUNS THE PR'S CARGO CHECKS IN THE BOX'S BUILD SLOT, from its own
+# checkout (CEL_REVIEW_CHECKOUT, or below it) and into the cargo target its
+# launch set (lib/run.sh _run_reviewer_cargo_target), through its own `cargo`
+# (tools/reviewers/bin/cargo, which keeps another PR's crates out of the
+# build): `cel build-slot [--] cargo test|clippy|fmt --check`. Nothing else
+# runs in the slot - no other command, no fmt that rewrites the PR's files,
+# no other directory, no manifest, target folder, config, unstable flag or
+# toolchain from elsewhere, and nothing in front of cel or expanded by the
+# shell. Sets _GRS to the command refused.
+_guard_reviewer_slots() { # <command> -> 0 when every `cel build-slot` in it is one a reviewer may run
+  local i co
+  local -a ds
+  _GRS=""
+  _guard_reviewer_pieces "$1"
+  for i in "${!_GRP_RAW[@]}"; do
+    case "${_GRP_NORM[i]-}" in "cel build-slot"|"cel build-slot "*) ;; *) continue ;; esac
+    _GRS="${_GRP_RAW[i]}"
+    [[ "$_GRS" =~ ^[[:space:]]*([^[:space:]]*/)?cel[[:space:]] ]] && ! _guard_word_expands "$_GRS" || return 1
+  done
+  [ -n "${CEL_REVIEW_CHECKOUT:-}" ] && _guard_norm / "$CEL_REVIEW_CHECKOUT" || return 1
+  co="$(_guard_resolve "$_GN")"
+  _guard_walk "$1"
+  for i in "${!_GW_SEG[@]}"; do
+    case "${_GW_SEG[i]}" in "cel build-slot"|"cel build-slot "*) ;; *) continue ;; esac
+    _GRS="${_GW_SEG[i]}"
+    IFS=$'\t' read -r -a ds <<<"${_GW_DIRS[i]}"
+    _guard_reviewer_slot "${_GW_SEG[i]}" "$co" "${ds[@]}" || return 1
+  done
+}
+_guard_reviewer_slot() { # <normalised command> <checkout, resolved> <directory it may run in...> -> 0 when allowed
+  local a d sub prev="" mp="" check=0 dd=0 i=2 co="$2"
+  local -a t
+  read -r -a t <<<"$1"; shift 2
+  _guard_reviewer_slot_inside "$co" "$@" || return 1
+  [ "${t[i]:-}" != -- ] || i=3
+  [ "${t[i]:-}" = cargo ] || return 1
+  sub="${t[i+1]:-}"
+  case "$sub" in test|clippy|fmt) ;; *) return 1 ;; esac
+  for a in "${t[@]:i+2}"; do
+    if [ "$a" = -- ]; then dd=1; continue; fi
+    [ "$a" != --check ] || check=1
+    [ "$dd" = 0 ] || continue  # what follows -- is the test binary's or the linter's
+    [ "$prev" != --manifest-path ] || mp="$a"
+    case "$a" in
+      --manifest-path=*) mp="${a#*=}" ;;
+      --target-dir|--target-dir=*|--config|--config=*|-Z*|-C*|+*) return 1 ;;
+    esac
+    prev="$a"
+  done
+  [ "$sub" != fmt ] || [ "$check" = 1 ] || return 1
+  [ -n "$mp" ] || return 0
+  for d in "$@"; do
+    _guard_norm "$d" "$mp" && _guard_reviewer_slot_inside "$co" "$_GN" || return 1
+  done
+}
+_guard_reviewer_slot_inside() { # <checkout, resolved> <path...> -> 0 when each, resolved, is in it
+  local co="$1" p; shift
+  for p in "$@"; do
+    [ "$p" != '?' ] || return 1
+    p="$(_guard_resolve "$p")"
+    case "$p/" in "$co"/*) ;; *) return 1 ;; esac
+  done
+}
 _guard_reviewer() { # <command> -> allow | deny <reason>
-  local seg _GRG=""
+  local seg _GRG="" _GRS=""
   local -a _GRP_RAW=() _GRP_NORM=()
+  if [[ "$1" == *build-slot* ]] && ! _guard_reviewer_slots "$1"; then
+    printf 'deny a reviewer runs in the build slot only `cel build-slot -- cargo test|clippy|fmt --check`, from its own checkout or below it and into the cargo target its launch set - no other command, no fmt that rewrites files, no directory, manifest, target folder, config or toolchain from elsewhere, and nothing in front of cel or expanded by the shell: %s' "$_GRS"
+    return 0
+  fi
   if _guard_forge_raw_write "$1" || _guard_gh_api_writes "$1"; then
     printf 'deny a reviewer changes no forge state by hand - it records its own verdict (cel solo review) and reports to the product'"'"'s agent'
     return 0
@@ -1793,8 +1860,9 @@ _guard_reviewer() { # <command> -> allow | deny <reason>
     case "$seg" in
       git|git\ *)
         _guard_reviewer_git "$seg" || { printf 'deny a reviewer runs read-only git (diff, log, show, status, rev-parse, ls-files, cat-file, blame, grep, merge-base, describe, fetch into remote-tracking refs), and none of the flags that write a file, run a program or pager, change config or point git at another repository (--output, --ext-diff, --textconv, --filters, grep -O/--open-files-in-pager, --show-signature, -p/--paginate, --help, --upload-pack, --set-upstream, fetch --recurse-submodules, -c, --git-dir, --work-tree, --namespace, -C outside its own checkout) - it writes no repository and judges the PR as pushed: %s' "$seg"; return 0; } ;;
+      "cel build-slot"|"cel build-slot "*) ;; # checked above (_guard_reviewer_slots)
       cel|cel\ *)
-        [[ "$seg" =~ $_GUARD_REVIEWER_CEL ]] || { printf 'deny a reviewer runs only cel solo review|approvals, review sync, inbox, preview, serve list|start|stop, forge reads, fleet, status, profiles, budget, people, decide|learn list and help - the product'"'"'s agent does the rest: %s' "$seg"; return 0; } ;;
+        [[ "$seg" =~ $_GUARD_REVIEWER_CEL ]] || { printf 'deny a reviewer runs only cel solo review|approvals, review sync, inbox, preview, serve list|start|stop, forge reads, fleet, status, profiles, budget, people, decide|learn list, help and its cargo checks in the build slot (cel build-slot -- cargo test|clippy|fmt --check) - the product'"'"'s agent does the rest: %s' "$seg"; return 0; } ;;
       gh\ *)
         [[ "$seg" =~ $_GUARD_REVIEWER_GH ]] || { printf 'deny a reviewer runs only gh reads, gh pr comment and gh pr review --comment - merging, closing, editing and checking out are the product'"'"'s agent'"'"'s: %s' "$seg"; return 0; } ;;
       herdr\ *)

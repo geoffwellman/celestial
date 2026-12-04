@@ -70,3 +70,15 @@ test_reviewer_cargo_inside_rt_cargo_is_the_real_cargo() {
   assert_eq "$("$TGT/debug/cel")" "cel review start_time" || { rm -rf "$T"; return 1; }
   rm -rf "$T"
 }
+
+# The one build-slot command a reviewer's guard lets through (lib/guard.sh
+# _guard_reviewer_slots), `cel build-slot -- cargo ...`, runs that same
+# cargo: the slot finds the shim on the reviewer's PATH.
+test_reviewer_cargo_in_the_build_slot_is_the_shim() {
+  _rc_prs || { rm -rf "$T"; return 1; }
+  _rc_as reviewer "$TGT" /bin/bash -c "cd '$T/pr-1/rust' && CEL_BUILD_COMMIT=review cel build-slot -- cargo build --quiet" || { rm -rf "$T"; return 1; }
+  assert_eq "$("$TGT/debug/cel")" "cel review wip" || { rm -rf "$T"; return 1; }
+  _rc_as reviewer "$TGT" /bin/bash -c "cd '$T/pr-2/rust' && CEL_BUILD_COMMIT=review cel build-slot -- cargo build --quiet" || { rm -rf "$T"; return 1; }
+  assert_eq "$("$TGT/debug/cel")" "cel review start_time" || { rm -rf "$T"; return 1; }
+  rm -rf "$T"
+}

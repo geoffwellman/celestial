@@ -1425,3 +1425,43 @@ test_a_reviewer_git_command_is_taken_literally() {
   # no checkout from the launch: -C goes nowhere
   _deny "$(CEL_REVIEW_CHECKOUT= CEL_ROLE=reviewer guard_classify other 'git -C /rv/pr diff')" "reviewer -C without a checkout" || return 1
 }
+
+# A REVIEWER RUNS THE PR'S CARGO CHECKS IN THE BOX'S BUILD SLOT, from its own
+# checkout (CEL_REVIEW_CHECKOUT, or below it) and into the cargo target its
+# launch set, through its own `cargo` (tools/reviewers/bin/cargo):
+# `cel build-slot [--] cargo test|clippy|fmt --check`. Nothing else runs in
+# the slot: another command, a fmt that rewrites the PR's files, another
+# directory, a manifest, target folder, config or toolchain from elsewhere, or
+# an assignment or wrapper in front of cel.
+_RV_SLOT_ALLOW=( 'cel build-slot -- cargo test' 'cel build-slot cargo test' 'cel build-slot -- cargo test --locked -p cel-gc'
+  'cd rust && cel build-slot -- cargo test --locked' 'cd /rv/pr/rust && cel build-slot -- cargo test'
+  'cel build-slot -- cargo clippy --locked --all-targets -- -D warnings' 'cel build-slot -- cargo fmt --check'
+  'cel build-slot -- cargo fmt --all -- --check' 'cel build-slot -- cargo test --manifest-path rust/Cargo.toml'
+  'cel build-slot -- cargo test 2>&1 | tail -20' 'cel build-slot -- cargo test > /tmp/review-test.txt' )
+_RV_SLOT_DENY=( 'cel build-slot -- cargo build' 'cel build-slot -- cargo run' 'cel build-slot -- cargo fmt'
+  'cel build-slot -- cargo fmt --all' 'cel build-slot -- bash tests/run.sh' 'cel build-slot -- make' 'cel build-slot'
+  'cel build-slot -- cargo test --target-dir /tmp/t' 'cel build-slot -- cargo test --target-dir=/tmp/t'
+  'cel build-slot -- cargo --config build.target-dir=/tmp/t test' 'cel build-slot -- cargo test --config build.target-dir=x'
+  'cel build-slot -- cargo -Zunstable-options -C /elsewhere test' 'cel build-slot -- cargo +nightly test'
+  'cel build-slot -- cargo test --manifest-path /elsewhere/Cargo.toml' 'cel build-slot -- cargo test --manifest-path=../x/Cargo.toml'
+  'CARGO_TARGET_DIR=/tmp/t cel build-slot -- cargo test' 'env CARGO_TARGET_DIR=/tmp/t cel build-slot -- cargo test'
+  'cel build-slot -- env CARGO_TARGET_DIR=/tmp/t cargo test' 'timeout 600 cel build-slot -- cargo test'
+  'cel build-slot -- cargo test $X' 'cel build-slot -- cargo test --manifest-path $M'
+  'cd /elsewhere && cel build-slot -- cargo test' 'cd .. && cel build-slot -- cargo test' 'cd $X && cel build-slot -- cargo test'
+  'cel build-slot -- cargo test; cel build-slot -- make' )
+test_a_reviewer_runs_cargo_checks_in_the_build_slot_from_its_own_checkout() {
+  local c
+  for c in "${_RV_SLOT_ALLOW[@]}"; do
+    assert_eq "$(_GUARD_CWD=/rv/pr CEL_REVIEW_CHECKOUT=/rv/pr CEL_ROLE=reviewer guard_classify other "$c")" allow \
+      || { echo "reviewer slot refused: $c"; return 1; }
+  done
+  for c in "${_RV_SLOT_DENY[@]}"; do
+    _deny "$(_GUARD_CWD=/rv/pr CEL_REVIEW_CHECKOUT=/rv/pr CEL_ROLE=reviewer guard_classify other "$c")" "reviewer slot: $c" || return 1
+  done
+  assert_contains "$(_GUARD_CWD=/rv/pr CEL_REVIEW_CHECKOUT=/rv/pr CEL_ROLE=reviewer guard_classify other 'cel build-slot -- make')" \
+    'cel build-slot -- cargo test|clippy|fmt --check' || return 1
+  # standing outside its checkout, or with no checkout from the launch
+  _deny "$(_GUARD_CWD=/elsewhere CEL_REVIEW_CHECKOUT=/rv/pr CEL_ROLE=reviewer guard_classify other 'cel build-slot -- cargo test')" "reviewer slot elsewhere" || return 1
+  _deny "$(_GUARD_CWD=/rv/prx CEL_REVIEW_CHECKOUT=/rv/pr CEL_ROLE=reviewer guard_classify other 'cel build-slot -- cargo test')" "reviewer slot in a sibling" || return 1
+  _deny "$(_GUARD_CWD=/rv/pr CEL_REVIEW_CHECKOUT= CEL_ROLE=reviewer guard_classify other 'cel build-slot -- cargo test')" "reviewer slot without a checkout" || return 1
+}
