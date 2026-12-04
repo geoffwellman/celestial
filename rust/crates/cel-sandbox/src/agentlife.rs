@@ -17,7 +17,7 @@
 //!   (`sandbox.max_lifetime_days`, 7). Past that it is stopped (saved
 //!   first), kept and never destroyed by the reaper; root is told once. The
 //!   monthly ceiling still refuses an extension; caps stay hard. The
-//!   provider is given no end of life of its own for an agent sandbox, so it
+//!   provider's own end of life follows it, 10 minutes past (reaper.rs), so it
 //!   never destroys one before this host does.
 //! * SAVED BEFORE IT STOPS OR GOES: for every git checkout under /cel, every
 //!   ref with commits not on its remote (branches, tags, the stash), a
