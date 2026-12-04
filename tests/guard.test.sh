@@ -1341,8 +1341,10 @@ test_review_sync_is_a_reviewers_alone() {
       done
     done
   done
-  # not a reviewer's verb by another name
-  assert_eq "$(CEL_ROLE=solo guard_classify solo 'cel solo review widget#3 approved --head 0123456789abcdef0123456789abcdef01234567 --by x')" allow || return 1
+  # the rule reads the command, not a word in it: other cel commands that
+  # name a review stay what they were
+  assert_eq "$(CEL_ROLE=solo guard_classify solo 'cel solo approvals widget#3')" allow || return 1
+  assert_eq "$(CEL_ROLE=solo guard_classify solo 'cel inbox send widget-pr-3-review "pushed abc - re-review; run cel review sync"')" allow || return 1
 }
 # A READ VERB IS NOT A READ WHEN ITS FLAGS WRITE OR RUN. diff, log, show,
 # range-diff and grep stay a reviewer's, but not the flags that write a file
