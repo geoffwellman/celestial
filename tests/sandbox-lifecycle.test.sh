@@ -50,7 +50,7 @@ SH
 _lc_down() {
   local p
   [ -z "${LIFE:-}" ] || kill "$LIFE" 2>/dev/null
-  if [ -f "$TMUXF/pids" ]; then while read -r p; do kill "$p" 2>/dev/null; done <"$TMUXF/pids"; fi
+  if [ -f "$TMUXF/pids" ]; then while read -r p; do kill "$p" 2>/dev/null || true; done <"$TMUXF/pids"; fi
   export PATH="$LC_OLD_PATH"
   unset CEL_SANDBOX_FAKE_DIR CEL_CONFIG_FILE TMUXF LIFE
   rm -rf "$T"
@@ -105,7 +105,7 @@ test_sandbox_life_idle_stop_only_when_all_four_hold() {
   # ...nor with no turn state reported, nor with a model request 5 minutes ago.
   _idle_at "$id" "$n"; _rset "$id" 'del(.session)'
   _reap "$n"; assert_eq "$(_field "$id" state)" running || { _lc_down; return 1; }
-  _idle_at "$id" "$n"; _rset "$id" '.last_active_at = ($n - 300)' --argjson n "$n"
+  _idle_at "$id" "$n"; _rset "$id" '.last_active_at = ($n - 120)' --argjson n "$n"
   _reap "$n"; assert_eq "$(_field "$id" state)" running || { _lc_down; return 1; }
   # A hold whose process is gone counts for nothing; all four: stopped,
   # through the provider's stop.
@@ -113,8 +113,9 @@ test_sandbox_life_idle_stop_only_when_all_four_hold() {
   _reap "$n"; assert_eq "$(_field "$id" state)" stopped || { cat "$T/reap.json" "$T/reap.err"; _lc_down; return 1; }
   grep -q "^stop fake-$id" "$T/fake/calls.log" || { echo "the provider's stop was not used"; _lc_down; return 1; }
   assert_contains "$(_field "$id" note)" "stopped while idle" || { _lc_down; return 1; }
-  # sandbox.idle_stop_min sets the quiet time: 5 minutes here.
+  # sandbox.idle_stop_min sets the quiet time: 10 minutes, then 5, here.
   id="$(_agent)" || { _lc_down; return 1; }
+  printf 'sandbox:\n  idle_stop_min: 10\n' >"$CEL_CONFIG_FILE"
   _idle_at "$id" "$n"; _rset "$id" '.last_active_at = ($n - 400)' --argjson n "$n"
   _reap "$n"; assert_eq "$(_field "$id" state)" running || { _lc_down; return 1; }
   printf 'sandbox:\n  idle_stop_min: 5\n' >"$CEL_CONFIG_FILE"
@@ -608,8 +609,11 @@ test_sandbox_life_a_sandbox_its_provider_stopped_stays_stopped_until_the_owner_r
   rc=0; out="$(CEL_ROLE=core script -qec "$CEL_ROOT/bin/cel sandbox resume $id" /dev/null </dev/null 2>&1)" || rc=$?
   [ "$rc" != 0 ] || { echo "an agent's resume resumed it"; _lc_down; return 1; }
   assert_eq "$(_field "$id" state)" stopped || { _lc_down; return 1; }
-  # The owner, at his own shell.
-  _human sandbox resume "$id" >"$T/human.out" 2>&1 || { cat "$T/human.out"; _lc_down; return 1; }
+  # The owner, at his own shell, saying so.
+  rc=0; _human sandbox resume "$id" >"$T/human.out" 2>&1 || rc=$?
+  [ "$rc" != 0 ] || { echo "a resume without --owner resumed it"; _lc_down; return 1; }
+  assert_contains "$(cat "$T/human.out")" "--owner" || { _lc_down; return 1; }
+  _human sandbox resume "$id" --owner >"$T/human.out" 2>&1 || { cat "$T/human.out"; _lc_down; return 1; }
   assert_eq "$(_field "$id" state)" running || { _lc_down; return 1; }
   assert_eq "$(_field "$id" life.provider_stop)" null || { _lc_down; return 1; }
   _until "grep -q 'are you there' '$T/fake/fake-$id/root/cel/inbox/demo.jsonl' 2>/dev/null" || { _lc_down; return 1; }
@@ -628,5 +632,143 @@ test_sandbox_life_a_job_its_provider_stopped_is_recorded_by_the_reaper() {
   _reap "$(date +%s)"
   assert_eq "$(_root_notes | grep -c "$id")" 1 || { _root_notes; _lc_down; return 1; }
   assert_eq "$(_notes_to boss | grep -c "$id")" 1 || { _lc_down; return 1; }
+  _lc_down
+}
+
+# A stop at the provider's dashboard is the owner's: no mail wakes it -
+# not ordinary mail, and not mail that says it is the owner's (`--kind
+# owner --from owner` or `--from root`: any agent can write those, and core
+# sends as root). It queues, and root is told ONCE for the stop how the
+# owner resumes it. Nothing was saved before that stop, and the receipt
+# says so.
+test_sandbox_life_no_mail_wakes_an_owner_stop_and_root_is_told_once() {
+  _lc || return 1
+  local id m
+  id="$(_agent)" || { _lc_down; return 1; }
+  _launch_in "$id" || { _lc_down; return 1; }
+  _life
+  _until "[ \"\$(_asks '$id')\" -gt 4 ]" || { _lc_down; return 1; }
+  _provider_stops "$id"
+  _until "[ \"\$(_field '$id' state)\" = stopped ]" || { _lc_down; return 1; }
+  assert_eq "$(_field "$id" life.stopped_by)" owner || { _cel sandbox status "$id"; _lc_down; return 1; }
+  [ "$(_field "$id" life.stopped_at)" -gt 0 ] || { _lc_down; return 1; }
+  assert_eq "$(_field "$id" life.saved.complete)" false || { _lc_down; return 1; }
+  assert_contains "$(_field "$id" life.saved.error)" "nothing was saved" || { _lc_down; return 1; }
+  CEL_INBOX_ME=boss _cel inbox send w1 'ordinary' --workspace demo >/dev/null 2>&1 || { _lc_down; return 1; }
+  CEL_INBOX_ME=boss _cel inbox send w1 'pretending' --kind owner --workspace demo >/dev/null 2>&1 || { _lc_down; return 1; }
+  _cel inbox send w1 'as the owner' --kind owner --from owner --workspace demo >/dev/null 2>&1 || { _lc_down; return 1; }
+  _until "[ \"\$(_root_notes | grep -c 'is stopped by the owner;')\" -ge 1 ]" || { _root_notes; _lc_down; return 1; }
+  _cel inbox send w1 'as root' --kind owner --from root --workspace demo >/dev/null 2>&1 || { _lc_down; return 1; }
+  sleep 2
+  assert_eq "$(_field "$id" state)" stopped || { echo "mail woke an owner's stop"; _lc_down; return 1; }
+  assert_eq "$(grep -c '^resume ' "$T/fake/calls.log")" 0 || { _lc_down; return 1; }
+  assert_eq "$(_notes_to w1 | grep -c 'as root')" 1 || { echo "the mail did not queue"; _lc_down; return 1; }
+  m="$(_root_notes | grep 'is stopped by the owner;')"
+  assert_eq "$(grep -c . <<<"$m")" 1 || { echo "root was told more than once:"; echo "$m"; _lc_down; return 1; }
+  assert_contains "$m" "w1 is stopped by the owner; resume it with cel sandbox resume $id --owner from your own terminal" || { _lc_down; return 1; }
+  # The owner's own resume carries the mail down.
+  _human sandbox resume "$id" --owner >"$T/human.out" 2>&1 || { cat "$T/human.out"; _lc_down; return 1; }
+  assert_eq "$(_field "$id" life.resumed_by)" "owner (shell)" || { _lc_down; return 1; }
+  _until "grep -q 'as root' '$T/fake/fake-$id/root/cel/inbox/demo.jsonl' 2>/dev/null" || { _lc_down; return 1; }
+  _lc_down
+}
+
+# `cel sandbox stop` from the owner's own shell is his stop: saved first,
+# then final - no resume from an agent or a unit, none without --owner, no
+# attach - until he resumes it himself with --owner. A stop from an agent is
+# no owner's, and is resumed as before.
+test_sandbox_life_an_owner_stop_is_final_but_for_the_owner_himself() {
+  _lc || return 1
+  local id rc out
+  id="$(_agent)" || { _lc_down; return 1; }
+  _launch_in "$id" || { _lc_down; return 1; }
+  _human sandbox stop "$id" >"$T/human.out" 2>&1 || { cat "$T/human.out"; _lc_down; return 1; }
+  assert_eq "$(_field "$id" state)" stopped || { _lc_down; return 1; }
+  assert_eq "$(_field "$id" life.stopped_by)" owner || { _cel sandbox status "$id"; _lc_down; return 1; }
+  [ "$(_field "$id" life.saved.at)" -gt 0 ] || { echo "it was not saved before the stop"; _lc_down; return 1; }
+  rc=0; out="$(_cel sandbox resume "$id" </dev/null 2>&1)" || rc=$?
+  [ "$rc" != 0 ] || { echo "a unit's resume resumed it"; _lc_down; return 1; }
+  assert_contains "$out" "stopped by the owner" || { _lc_down; return 1; }
+  rc=0; _human sandbox resume "$id" >"$T/human.out" 2>&1 || rc=$?
+  [ "$rc" != 0 ] || { echo "a resume without --owner resumed it"; _lc_down; return 1; }
+  assert_contains "$(cat "$T/human.out")" "--owner" || { _lc_down; return 1; }
+  rc=0; out="$(CEL_ROLE=core script -qec "$CEL_ROOT/bin/cel sandbox resume $id --owner" /dev/null </dev/null 2>&1)" || rc=$?
+  [ "$rc" != 0 ] || { echo "an agent's --owner resumed it"; _lc_down; return 1; }
+  assert_contains "$out" "own shell" || { _lc_down; return 1; }
+  rc=0; out="$(_cel sandbox resume "$id" --owner </dev/null 2>&1)" || rc=$?
+  [ "$rc" != 0 ] || { echo "--owner with no terminal resumed it"; _lc_down; return 1; }
+  rc=0; out="$(_cel sandbox attach "$id" </dev/null 2>&1)" || rc=$?
+  [ "$rc" != 0 ] || { echo "an attach resumed it"; _lc_down; return 1; }
+  assert_eq "$(grep -c '^resume ' "$T/fake/calls.log")" 0 || { _lc_down; return 1; }
+  _human sandbox resume "$id" --owner >"$T/human.out" 2>&1 || { cat "$T/human.out"; _lc_down; return 1; }
+  assert_eq "$(_field "$id" state)" running || { _lc_down; return 1; }
+  assert_eq "$(_field "$id" life.stopped_by)" null || { _lc_down; return 1; }
+  _cel sandbox stop "$id" </dev/null >/dev/null 2>&1 || { _lc_down; return 1; }
+  assert_eq "$(_field "$id" life.stopped_by)" null || { echo "an agent's stop was taken for the owner's"; _lc_down; return 1; }
+  _cel sandbox resume "$id" </dev/null >/dev/null 2>"$T/r.err" || { cat "$T/r.err"; _lc_down; return 1; }
+  assert_eq "$(_field "$id" state)" running || { _lc_down; return 1; }
+  _lc_down
+}
+
+# The idle stop comes 5 minutes after the agent's turn ends when
+# sandbox.idle_stop_min is unset.
+test_sandbox_life_the_idle_stop_comes_five_minutes_after_the_turn() {
+  _lc || return 1
+  local id n
+  id="$(_agent)" || { _lc_down; return 1; }
+  n=$(( $(date +%s) + 1200 ))
+  _idle_at "$id" "$n"; _rset "$id" '.last_active_at = ($n - 200)' --argjson n "$n"
+  _reap "$n"; assert_eq "$(_field "$id" state)" running || { _lc_down; return 1; }
+  _idle_at "$id" "$n"; _rset "$id" '.last_active_at = ($n - 330)' --argjson n "$n"
+  _reap "$n"; assert_eq "$(_field "$id" state)" stopped || { cat "$T/reap.json" "$T/reap.err"; _lc_down; return 1; }
+  _lc_down
+}
+
+# `stop --all` saves an agent sandbox's work before it stops it, as every
+# other stop does.
+test_sandbox_life_stop_all_saves_an_agent_sandbox_first() {
+  _lc || return 1
+  local id
+  id="$(_agent)" || { _lc_down; return 1; }
+  _in "$id" "git init -q -b main work && cd work && echo one >f && git add f && $_git_id commit -qm one" || { _lc_down; return 1; }
+  _cel sandbox stop --all >"$T/out" 2>"$T/err" || { cat "$T/out" "$T/err"; _lc_down; return 1; }
+  assert_eq "$(_field "$id" state)" stopped || { _lc_down; return 1; }
+  [ "$(_field "$id" life.saved.at)" -gt 0 ] || { echo "stop --all did not save it first"; _cel sandbox status "$id"; _lc_down; return 1; }
+  _lc_down
+}
+
+# Once a day root gets one line per workspace: each sandbox's running hours
+# that day (UTC), from its receipt's history, and its USD that day and to
+# date, from the ledger. A workspace with no sandbox time that day gets
+# nothing, and the line is sent once however many passes run.
+test_sandbox_life_a_daily_line_to_root_per_workspace() {
+  _lc || return 1
+  local now d a b q month line
+  now="$(date +%s)"; d=$(( now / 86400 * 86400 - 86400 ))
+  month="$(date -u -d "@$d" +%Y-%m)"
+  a="$(_cel sandbox create --provider fake --owner boss --workspace demo --purpose job | jq -r .id)" || { _lc_down; return 1; }
+  b="$(_cel sandbox create --provider fake --owner boss --workspace demo --purpose job | jq -r .id)" || { _lc_down; return 1; }
+  q="$(_cel sandbox create --provider fake --owner boss --workspace quiet --purpose job | jq -r .id)" || { _lc_down; return 1; }
+  for x in "$a" "$b" "$q"; do _cel sandbox stop "$x" </dev/null >/dev/null || { _lc_down; return 1; }; done
+  # a ran 3 hours yesterday, and a minute today.
+  _rset "$a" '.life.history = [{at: ($d + 3600), state: "running"}, {at: ($d + 14400), state: "stopped"},
+    {at: ($d + 86460), state: "running"}, {at: ($d + 86520), state: "stopped"}]' --argjson d "$d"
+  {
+    printf '{"ts":%d,"month":"%s","sandbox":"%s","owner":"boss","provider":"fake","kind":"compute","usd":0.5}\n' "$(( d - 3600 ))" "$(date -u -d "@$(( d - 3600 ))" +%Y-%m)" "$a"
+    printf '{"ts":%d,"month":"%s","sandbox":"%s","owner":"boss","provider":"fake","kind":"compute","usd":1.5}\n' "$(( d + 7200 ))" "$month" "$a"
+    printf '{"ts":%d,"month":"%s","sandbox":"%s","owner":"boss","provider":"fake","kind":"compute","usd":0.25}\n' "$(( d + 86500 ))" "$(date -u -d "@$(( d + 86500 ))" +%Y-%m)" "$a"
+  } >>"$SB/spend.jsonl"
+  _reap "$now"
+  _reap "$now"
+  assert_eq "$(_root_notes | grep -c .)" 1 || { _root_notes; cat "$T/reap.err"; _lc_down; return 1; }
+  line="$(_root_notes)"
+  assert_eq "$(jq -r .kind <<<"$line")" status || { _lc_down; return 1; }
+  assert_contains "$line" "$(date -u -d "@$d" +%F)" || { _lc_down; return 1; }
+  assert_contains "$line" "$a" || { _lc_down; return 1; }
+  assert_contains "$line" "3.0 h" || { _lc_down; return 1; }
+  assert_contains "$line" "USD 1.50 that day" || { _lc_down; return 1; }
+  assert_contains "$line" "USD 2.00 to date" || { _lc_down; return 1; }
+  ! grep -q "$b" <<<"$line" || { echo "a sandbox with no time that day was listed"; _lc_down; return 1; }
+  [ -z "$(jq -c 'select(.to == "root")' "$T/inbox/quiet.jsonl" 2>/dev/null)" ] || { echo "a quiet workspace got a line"; _lc_down; return 1; }
   _lc_down
 }

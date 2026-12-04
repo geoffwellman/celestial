@@ -489,6 +489,32 @@ test_sandbox_run_a_sandbox_its_provider_stopped_is_not_resumed_by_the_line() {
   _srun_down
 }
 
+# A sandbox the owner stopped from his own shell is his to resume: the
+# agent's line run again, --restart or not, refuses to take it up.
+test_sandbox_run_an_owner_stop_is_not_undone_by_the_line_or_restart() {
+  _srun_setup pi || return 1
+  local out id rec p rc
+  out="$(_srun --sandbox-models claude-opus-5-5 --model ompgw-claude/claude-opus-5-5)" || { echo "$out"; _srun_down; return 1; }
+  id="$("$CEL_ROOT/bin/cel" sandbox list | jq -r '.[0].id')"
+  rec="$CEL_REX_STATE/widget-orch.json"
+  _until "[ -s '$TMUX_FAKE_DIR/env' ]" || { _srun_down; return 1; }
+  kill "$(jq -r .pid "$rec")"; _until "! _rex_live '$rec'" || { _srun_down; return 1; }
+  while read -r p; do kill "$p" 2>/dev/null || true; done < "$TMUX_FAKE_DIR/runtime.pids"
+  : > "$TMUX_FAKE_DIR/runtime.pids"
+  env -u CEL_ROLE -u CEL_INBOX_ME -u CEL_SESSION_ID -u CEL_SANDBOX_ID -u CEL_AGENT_NAME -u CEL_AGENT_PID \
+    -u CLAUDECODE -u OMPCODE -u PI_SESSION_ID -u CODEX_SANDBOX \
+    script -qec "$CEL_ROOT/bin/cel sandbox stop $id" /dev/null </dev/null >"$RT/stop.out" 2>&1 \
+    || { cat "$RT/stop.out"; _srun_down; return 1; }
+  assert_eq "$("$CEL_ROOT/bin/cel" sandbox status "$id" | jq -r .life.stopped_by)" owner || { _srun_down; return 1; }
+  for x in "" --restart; do
+    rc=0; out="$(_srun --sandbox-models claude-opus-5-5 --model ompgw-claude/claude-opus-5-5 $x)" || rc=$?
+    [ "$rc" != 0 ] || { echo "the line ${x:-again} took up an owner-stopped sandbox: $out"; _srun_down; return 1; }
+    assert_contains "$out" "stopped by the owner" || { _srun_down; return 1; }
+  done
+  ! grep -q '^resume ' "$RT/fake/calls.log" || { echo "it was resumed"; _srun_down; return 1; }
+  _srun_down
+}
+
 test_sandbox_run_restart_starts_the_runtime_in_its_sandbox_again() {
   _srun_setup pi || return 1
   local out id root rec first

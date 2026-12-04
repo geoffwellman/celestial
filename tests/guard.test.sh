@@ -415,6 +415,45 @@ test_cel_with_a_tampered_cel_environment_is_refused() {
     case "$(guard_classify solo "$c")" in "deny cel reads who is asking"*) echo "refused: $c"; return 1;; esac
   done
 }
+# `cel sandbox` tells the owner from an agent by a terminal and the agent's
+# marks in its environment (best effort; the owner's authoritative resume is
+# his start at Daytona's dashboard). So no agent runs `cel sandbox resume
+# --owner`, however it is wrapped, and no line runs `cel sandbox` while
+# shedding its environment or under a program that makes it a terminal or a
+# session. Shedding stays open for the lines it exists for - cel forge and
+# cel team check the launch's environ, so `env -u`/`env -i` in front of
+# them gains nothing - and for other commands; a line that only names `cel
+# sandbox` in a message is no run of it.
+test_cel_sandbox_owner_commands_are_refused_to_agents() {
+  local role c
+  for role in orchestrator root core solo other member; do
+    for c in 'cel sandbox resume sbx-1 --owner' '/home/u/celestial/bin/cel sandbox resume sbx-1 --owner' \
+             'cel --workspace plane sandbox resume sbx-1 --owner' "bash -c 'cel sandbox resume sbx-1 --owner'" \
+             'cd /tmp && cel sandbox resume --owner sbx-1' 'env -u CEL_ROLE cel sandbox resume sbx-1 --owner'; do
+      case "$(guard_classify "$role" "$c")" in "deny cel sandbox resume --owner is the owner himself"*) ;; *) echo "$role allowed: $c"; return 1;; esac
+    done
+    for c in 'env -i PATH=/usr/bin HOME=/home/u cel sandbox stop sbx-1' 'env -u CLAUDECODE cel sandbox stop sbx-1' \
+             'env - cel sandbox stop sbx-1' 'env --unset=OMPCODE cel sandbox stop sbx-1' 'env -iu X /usr/bin/cel sandbox stop sbx-1' \
+             'unset OMPCODE; cel sandbox stop sbx-1' 'export -n PI_SESSION_ID && cel sandbox stop sbx-1' \
+             'CLAUDECODE= cel sandbox stop sbx-1' 'PI_SESSION_ID= cel sandbox stop --all' 'env CODEX_SANDBOX= cel sandbox stop sbx-1' \
+             "script -qec 'cel sandbox stop sbx-1' /dev/null" "script -qc 'env -i cel sandbox resume sbx-1 --owner' /dev/null" \
+             'unbuffer cel sandbox stop sbx-1' "socat - EXEC:'cel sandbox stop sbx-1',pty" \
+             "expect -c 'spawn cel sandbox stop sbx-1; interact'" 'setsid cel sandbox stop sbx-1' 'setsid -w cel sandbox stop --all' \
+             "tmux new-session -d 'cel sandbox stop sbx-1'" "screen -dm cel sandbox stop sbx-1" \
+             "python3 -c 'import pty; pty.spawn([\"cel\", \"sandbox\", \"stop\", \"sbx-1\"])'" \
+             "perl -MIO::Pty -e 'system qw(cel sandbox stop sbx-1)'"; do
+      case "$(guard_classify "$role" "$c")" in "deny cel sandbox"*) ;; *) echo "$role allowed: $c"; return 1;; esac
+    done
+  done
+  for c in 'cel sandbox resume sbx-1' 'cel sandbox stop sbx-1' 'cel sandbox status sbx-1 | jq .life' 'cel sandbox list' \
+           'env -u CEL_ROLE cel forge pr close gizmo#3' 'env -i PATH=/usr/bin cel forge pr close gizmo#3' \
+           'unset CEL_INBOX_ME CEL_ROLE && cel forge run list gizmo' 'setsid -f cel serve start docs' \
+           'env -u X gh pr view 5' 'script -q /tmp/typescript ls' \
+           "cel inbox send root 'w1 is stopped by the owner; resume it with cel sandbox resume sbx-1 --owner from your own terminal'" \
+           "cel inbox send root 'expect the script to unset nothing in cel sandbox land'"; do
+    case "$(guard_classify solo "$c")" in "deny cel sandbox"*) echo "refused: $c"; return 1;; esac
+  done
+}
 # The suite trusts every process beneath tests/run.sh with its test seams, so
 # no agent runs it under a hook: BASH_ENV, ENV or PATH set or exported on the
 # line, or an exported function handed to it - however the runner is reached.

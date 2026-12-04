@@ -48,6 +48,18 @@ Seeding a sandbox nobody recorded: POST /_fake/seed with its labels.
 Every create body is one JSON line in
 <state dir>/sandbox-posts.log.
 
+The audit log (GET /audit/organizations/<org>, read-only; the org is the
+sandboxes' organizationId, any other is 404) answers `PaginatedAuditLogs`
+(tests/fixtures/daytona/audit-logs.json), its entries `AuditLog`s filtered
+by the query's targetId[eq], action[eq] and createdAt[gte]. A start through
+the API (POST /sandbox/<id>/start with the key) is entered as daytona.io
+enters it: the key's user (actorId, actorEmail) AND the key
+(actorApiKeyPrefix, actorApiKeySuffix), a client userAgent. POST
+/_fake/start {"id": <sandbox>, "by": "dashboard"|"none"} starts a sandbox
+as its owner does at the dashboard: started at once, entered as a user
+(actorId, actorEmail, a browser userAgent) with no API key - or, for
+"none", not entered at all.
+
 Snapshots (tests/sandbox-daytona-image.test.sh): POST /snapshots with a JSON
 `name` and `buildInfo.dockerfileContent` (kept in <state dir>/snapshot-<id>.json)
 answers the snapshot, `pending`; a name already taken is 409. GET
@@ -83,6 +95,8 @@ LOCK = threading.Lock()
 BOXES = {}  # id -> sandbox dict
 SESSIONS = {}  # (sandbox id, session id) -> {cmd id -> command dict}
 SNAPS = {}  # id -> snapshot dict
+AUDIT = []  # AuditLog entries, oldest first
+OWNER = {"actorId": "user-" + uuid.uuid4().hex[:8], "actorEmail": "owner@example.com"}
 # Where a /cel path starts: not inside a word, a path or a URL.
 CEL = re.compile(r"(?<![A-Za-z0-9_./:-])/cel(?=/|'|\"|\s|:|$)")
 
@@ -191,6 +205,24 @@ def listed(s):
     return {k: v for k, v in s.items() if k not in ("outboundProxyUrl", "otelEndpointOverride", "env")}
 
 
+def audit(s, action, key):
+    """One AuditLog entry, as daytona.io writes it: from the documented
+    example, with this action's values."""
+    e = dict(fixture("audit-logs.json")["items"][0])
+    e.update(OWNER)
+    e.update({"id": str(uuid.uuid4()), "organizationId": ORG, "action": action,
+              "targetType": "sandbox", "targetId": s["id"], "statusCode": 200,
+              "errorMessage": None, "ipAddress": "203.0.113.7", "source": "api",
+              "metadata": {}, "createdAt": now_iso()})
+    if key:
+        e.update({"actorApiKeyPrefix": KEY[:6], "actorApiKeySuffix": KEY[-4:], "userAgent": "curl/8.5.0"})
+    else:
+        e.update({"userAgent": "Mozilla/5.0 (X11; Linux x86_64) Firefox/140.0", "source": "dashboard"})
+        for k in ("actorApiKeyPrefix", "actorApiKeySuffix", "actorPartner"):
+            e.pop(k, None)
+    AUDIT.append(e)
+
+
 class H(http.server.BaseHTTPRequestHandler):
     protocol_version = "HTTP/1.1"
 
@@ -237,6 +269,16 @@ class H(http.server.BaseHTTPRequestHandler):
             s = new_sandbox({"labels": json.loads(raw or b"{}").get("labels", {})})
             s["state"] = "started"
             return self.reply(200, public(s))
+        if parts[:2] == ["_fake", "start"]:
+            b = json.loads(raw or b"{}")
+            s = find_box(b.get("id", ""))
+            if s is None:
+                return self.error(404, "no such sandbox")
+            with LOCK:
+                s.update({"state": "started", "desiredState": "started", "updatedAt": now_iso()})
+                if b.get("by", "dashboard") != "none":
+                    audit(s, "start", key=False)
+            return self.reply(200, public(s))
         if not auth:
             return self.error(401, "Unauthorized")
         sid = None
@@ -261,6 +303,19 @@ class H(http.server.BaseHTTPRequestHandler):
             k.update({"organizationId": ORG, "name": "fake", "value": "dtn_****************fake",
                       "permissions": ["write:sandboxes", "delete:sandboxes", "write:snapshots"]})
             return self.reply(200, k)
+        if len(parts) == 3 and parts[0] == "audit" and parts[1] == "organizations" and method == "GET":
+            if parts[2] != ORG:
+                return self.error(404, "Organization not found")
+            want = {k: q.get(k + "[eq]") for k in ("targetId", "action")}
+            since = q.get("createdAt[gte]")
+            with LOCK:
+                items = [e for e in AUDIT
+                         if all(v is None or e.get(k) == v for k, v in want.items())
+                         and (since is None or e["createdAt"][:19] >= since[:19])]
+            page = fixture("audit-logs.json")
+            page.update({"items": items[::-1], "total": len(items), "page": 1, "totalPages": 1})
+            page.pop("nextToken", None)
+            return self.reply(200, page)
         if parts and parts[0] == "snapshots":
             return self.snapshots(method, parts, q, raw)
         if parts == ["sandbox"] and method == "POST":
@@ -341,6 +396,7 @@ class H(http.server.BaseHTTPRequestHandler):
                         s.update({"state": "stopping", "desiredState": "stopped", "updatedAt": now_iso()})
                     else:
                         s.update({"state": "starting", "desiredState": "started", "updatedAt": now_iso()})
+                        audit(s, "start", key=True)
                 return self.reply(200, public(s))
         return self.error(404, "Cannot %s /%s" % (method, "/".join(parts)))
 
