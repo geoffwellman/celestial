@@ -222,7 +222,8 @@ switch` stay refused to a reviewer.
 
 A reviewer's cargo checks still run the PR's own code as the reviewer -
 its build scripts, proc macros and tests, and its `.cargo/config.toml`
-(runner, rustc-wrapper, rustflags, env, target-dir) - as `tests/run.sh`
+(runner, rustc-wrapper, rustflags, env, target-dir, and an alias that turns
+`clippy` or `fmt` into another command) - as `tests/run.sh`
 already does. That is accepted, not sandboxed: the rule above keeps the
 reviewer's own command from reaching further, it does not jail the PR.
 

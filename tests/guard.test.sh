@@ -1459,6 +1459,7 @@ _RV_SLOT_DENY=( 'cel build-slot -- cargo build' 'cel build-slot -- cargo run' 'c
   'cel build-slot -- cargo --config build.target-dir=/tmp/t test' 'cel build-slot -- cargo test --config build.target-dir=x'
   'cel build-slot -- cargo -Zunstable-options -C /elsewhere test' 'cel build-slot -- cargo test -Zunstable-options'
   'cel build-slot -- cargo test -C /elsewhere' 'cel build-slot -- cargo +nightly test'
+  'cel build-slot -- cargo test -vZunstable-options' 'cel build-slot -- cargo test -qC /elsewhere'
   'cel build-slot -- cargo test --manifest-path /elsewhere/Cargo.toml' 'cel build-slot -- cargo test --manifest-path=../x/Cargo.toml'
   'CARGO_TARGET_DIR=/tmp/t cel build-slot -- cargo test' 'env CARGO_TARGET_DIR=/tmp/t cel build-slot -- cargo test'
   'cel build-slot -- env CARGO_TARGET_DIR=/tmp/t cargo test' 'timeout 600 cel build-slot -- cargo test'

@@ -1783,16 +1783,18 @@ _GUARD_REVIEWER_GH='^gh$|^gh (help|version|status|search|browse|auth status|api|
 #   - where it runs and the manifest are judged by the REAL filesystem path
 #     (realpath -e, both for bash's logical cd and for cd -P), so a symlink
 #     the PR commits leads nowhere outside the checkout;
-#   - no target folder, config, unstable flag, -C or toolchain; at most one
-#     --manifest-path, with a value inside the checkout;
+#   - no target folder, config, unstable flag, -C or toolchain (a short
+#     option cluster holding Z or C included); at most one --manifest-path,
+#     with a value inside the checkout;
 #   - nothing that rewrites the PR's files: no clippy --fix (or the flags
 #     that come with it), after its `--` only lint levels; fmt is `--check`
 #     with -p/--package/--all and nothing else, no `--`.
 # ACCEPTED, NOT SANDBOXED: cargo still runs the PR's own code as the reviewer -
 # its build scripts, proc macros and tests, and its .cargo/config.toml
-# (runner, rustc-wrapper, rustflags, env, even target-dir). A reviewer already
-# runs the PR's shell code through tests/run.sh; this rule keeps the
-# reviewer's own command from reaching further, it is not a jail for the PR.
+# (runner, rustc-wrapper, rustflags, env, even target-dir, and an alias that
+# turns `clippy` or `fmt` into another command). A reviewer already runs the
+# PR's shell code through tests/run.sh; this rule keeps the reviewer's own
+# command from reaching further, it is not a jail for the PR.
 # Sets _GRS to the command refused.
 _guard_reviewer_slots() { # <command> -> 0 when every `cel build-slot` in it is one a reviewer may run
   local i n seg w co l p
@@ -1884,7 +1886,7 @@ _guard_reviewer_slot() { # <command> <checkout, real> <real directory it may run
     case "$a" in
       --manifest-path) mps=$((mps + 1)); k=$((k + 1)); mp="${args[k]:-}"; [[ -n "$mp" && "$mp" != -* ]] || return 1 ;;
       --manifest-path=*) mps=$((mps + 1)); mp="${a#*=}"; [ -n "$mp" ] || return 1 ;;
-      --target-dir|--target-dir=*|--config|--config=*|-Z*|-C*|+*) return 1 ;;
+      --target-dir|--target-dir=*|--config|--config=*|-Z*|-C*|-[!-]*[ZC]*|+*) return 1 ;;
     esac
   done
   [ "$mps" -le 1 ] || return 1
