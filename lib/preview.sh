@@ -180,7 +180,9 @@ preview_start() { # <wsdir> <repo> <pr> <port|0> <ttl-seconds> <wait 0|1> [qa-fo
   # A moved head (or a dead server) starts over from the new head.
   _preview_teardown "$name"
 
-  git -C "$repodir" fetch -q origin "+refs/pull/$pr/head:refs/cel/preview/$name" \
+  # No maintenance from this fetch: it would race the worktree add below
+  # (lib/run.sh reviewer_checkout_make).
+  git -C "$repodir" -c maintenance.auto=false fetch -q origin "+refs/pull/$pr/head:refs/cel/preview/$name" \
     || die "cel preview: could not fetch $slug#$pr"
   [ "$(git -C "$repodir" rev-parse "refs/cel/preview/$name")" = "$head" ] \
     || die "cel preview: fetched head is not the PR's head ${head:0:12} - the PR moved; run it again"

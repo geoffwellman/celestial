@@ -653,6 +653,11 @@ _run_reviewer_pr_facts() { # <wsdir> <repo> <pr> -> head<TAB>base
 # The PR head reaches a fork's commits too, which is why this fetches
 # `pull/<n>/head` rather than the branch name: a contributor's branch does not
 # exist in origin at all. GitHub and Forgejo both serve that ref.
+# A FETCH RIGHT BEFORE `git worktree add` STARTS NO MAINTENANCE. A fetch ends
+# by starting `git maintenance run --auto` in the background, which since git
+# 2.54 prunes worktrees: it can take the new worktree's half-made entry in
+# .git/worktrees for a stale one and delete it under `worktree add` ("could
+# not open .../locked for writing"). The repo's own commands still maintain it.
 reviewer_checkout_make() { # <repodir> <repo> <pr> <head> [focus] [kind] -> path
   local repodir="$1" repo="$2" pr="$3" head="$4" path reserved=0 who
   path="$(reviewer_checkout_path "$repo" "$pr" "${5:-}" "${6:-}")"
@@ -667,7 +672,7 @@ reviewer_checkout_make() { # <repodir> <repo> <pr> <head> [focus] [kind] -> path
     path="$(mktemp -d "$path.round.XXXXXX")" || return 1
     reserved=1
   fi
-  git -C "$repodir" fetch -q origin "pull/$pr/head" 2>/dev/null || true
+  git -C "$repodir" -c maintenance.auto=false fetch -q origin "pull/$pr/head" 2>/dev/null || true
   if ! git -C "$repodir" worktree add -q --detach "$path" "$head" 2>/dev/null; then
     [ "$reserved" = 0 ] || rmdir -- "$path" 2>/dev/null || true
     return 1
@@ -3003,7 +3008,8 @@ _run_member_worktree() { # <repodir> <worktree> <branch> <base> <dry>
   fi
   git -C "$repodir" show-ref --verify -q "refs/heads/$branch" \
     && die "cel run member: branch $branch already exists in $repodir without its worktree - nothing started"
-  git -C "$repodir" cat-file -e "$base^{commit}" 2>/dev/null || git -C "$repodir" fetch -q origin 2>/dev/null || true
+  git -C "$repodir" cat-file -e "$base^{commit}" 2>/dev/null \
+    || git -C "$repodir" -c maintenance.auto=false fetch -q origin 2>/dev/null || true # no maintenance: reviewer_checkout_make
   git -C "$repodir" cat-file -e "$base^{commit}" 2>/dev/null \
     || die "cel run member: base $base is not in $repodir (fetched origin) - push the integration head first"
   mkdir -p "$(dirname "$wt")"
