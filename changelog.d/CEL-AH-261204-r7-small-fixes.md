@@ -1,0 +1,4 @@
+### Fixed
+- `cel watchdog` as root no longer trusts its clean-environment marker on sight: the marker counts only in the environment the process was started with (read from `/proc`) and only when nothing else came with it, so a marker handed in through `sudo -E`, `env_keep` or a wrapper alongside the owner's HOME/XDG/PATH is refused instead of skipping the clean re-exec.
+- A Rex launch clears the sandbox it was given (`_REX_SANDBOX`), so a later launch from the same shell starts its runtime on the host instead of attaching to an earlier launch's sandbox.
+- The suite: every watchdog fake-root test stands down when the suite runs as root (it would otherwise install into the real `/opt`, `/var/lib/cel`, `/etc` and `/usr/local`), and the runtime fixture's links are made atomically, so files sourced side by side no longer fail with "ln: ... Already exists".

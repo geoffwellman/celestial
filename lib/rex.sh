@@ -400,9 +400,14 @@ _rex_agent_scope() { # <agent name>
 # a session of its own. An agent in a sandbox (cel run --sandbox) names its
 # sandbox in _REX_SANDBOX: its terminal runs `cel sandbox attach <id>`, the
 # agent's runtime being inside, so no runtime line and no native session here.
+# The launch takes the value and clears it, in the caller's scope and in the
+# environment too: a sandbox named for one launch never reaches the next one
+# (nor the agent it starts); this launch's preflight sees its own copy.
 _rex_launch() { # name runtime cwd label envprefix args...
   local name="$1" rt="$2" cwd="$3" label="$4" prefix="$5"; shift 5
   local _REX_NATIVE native="" sandbox="${_REX_SANDBOX:-}"
+  unset _REX_SANDBOX
+  local _REX_SANDBOX="$sandbox"
   if [ -z "$sandbox" ]; then
     _rex_launch_native "$rt" "$cwd" "$@"
     native="$_REX_NATIVE"

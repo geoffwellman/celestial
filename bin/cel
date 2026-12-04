@@ -58,12 +58,34 @@ set -euo pipefail
 # only ever restricts, so it needs no guard; the suite uses it. The
 # CEL_WATCHDOG_* fake-root seams and CEL_SUITE_FENCE pass through: lib/
 # boxguard.sh honours the seams only under tests/run.sh and never as root.
+# The re-exec marks itself with _CEL_ROOT_ENV, and the mark counts only in the
+# environ this process was started with (from /proc, as above) and only when
+# that environ holds nothing the re-exec would not have passed. A marker that
+# came with anything else was not set by the re-exec - sudo's SETENV or
+# env_keep, `sudo -E`, or a wrapper can hand one in alongside the owner's
+# HOME, XDG_*, PATH - and is refused: it would skip the clean environment.
 if [[ ${EUID-} == 0 || ${CEL_AS_ROOT-} == 1 ]]; then
   case "${1-} ${2-}" in
     "watchdog "|"watchdog install"|"watchdog print"|"watchdog uninstall"|"watchdog status") ;;
     *) printf "cel: run as your own user; only 'cel watchdog ...' runs as root\n" >&2; exit 1 ;;
   esac
-  if [[ -z ${_CEL_ROOT_ENV-} ]]; then
+  _cel_renv=() _cel_marked='' _cel_other=''
+  { mapfile -d '' -t _cel_renv < "/proc/$$/environ"; } 2>/dev/null \
+    || { printf 'cel: cannot read /proc/%s/environ, so cannot tell whether this is a clean root environment; nothing ran\n' "$$" >&2; exit 1; }
+  for _cel_e in ${_cel_renv[@]+"${_cel_renv[@]}"}; do
+    case $_cel_e in
+      _CEL_ROOT_ENV=1) _cel_marked=1 ;;
+      PATH=/usr/sbin:/usr/bin:/sbin:/bin|HOME=/root|LANG=C.UTF-8|CEL_AS_ROOT=1) ;;
+      CEL_WATCHDOG_FAKE_ROOT=*|CEL_WATCHDOG_REPO_URL=*|CEL_SUITE_FENCE=*) ;;
+      SUDO_USER=*) [[ ${_cel_e#SUDO_USER=} =~ ^[a-z_][a-z0-9_.-]*$ ]] || _cel_other=1 ;;
+      *) _cel_other=1 ;;
+    esac
+  done
+  if [[ -n $_cel_marked && -n $_cel_other ]]; then
+    printf "cel: refusing to run as root - this environment carries cel's root marker (_CEL_ROOT_ENV) but more than cel's own clean root environment; run it without the marker; nothing ran\n" >&2
+    exit 1
+  fi
+  if [[ -z $_cel_marked ]]; then
     _cel_keep=(PATH=/usr/sbin:/usr/bin:/sbin:/bin HOME=/root LANG=C.UTF-8 _CEL_ROOT_ENV=1)
     if [[ ${SUDO_USER-} =~ ^[a-z_][a-z0-9_.-]*$ ]]; then _cel_keep+=("SUDO_USER=$SUDO_USER"); fi
     if [[ ${CEL_AS_ROOT-} == 1 ]]; then _cel_keep+=(CEL_AS_ROOT=1); fi
@@ -73,7 +95,7 @@ if [[ ${EUID-} == 0 || ${CEL_AS_ROOT-} == 1 ]]; then
     _cel_self="$(/usr/bin/readlink -f -- "${BASH_SOURCE[0]}")"
     exec /usr/bin/env -i "${_cel_keep[@]}" /bin/bash "$_cel_self" "$@"
   fi
-  unset _CEL_ROOT_ENV
+  unset _CEL_ROOT_ENV _cel_renv _cel_e _cel_marked _cel_other
 fi
 
 # Check before loading runtime modules or using GNU-only path operations.
