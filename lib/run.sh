@@ -749,14 +749,16 @@ reviewer_checkout_release() { # <repo> <pr> [pane] [focus] [kind]
 
 # WHAT THE REVIEWER IS TOLD IT IS READING. Appended to the role body so the
 # facts arrive with the agent rather than in whatever an orchestrator happens
-# to type: the head SHA, the base it compares against, and the command that
-# tells it the head has moved - reviewing an older head is fine, silently is not.
+# to type: the head SHA, the base it compares against, the command that
+# tells it the head has moved - reviewing an older head is fine, silently is
+# not - and the one that moves its checkout to the new head (lib/review.sh).
 _run_reviewer_brief() { # <repo> <pr> <head> <base> <path>
   cat <<EOF
 
 ## This review
 You are reading a checkout of your own, detached at this pull request's head.
-It is not the orchestrator's working copy and nothing moves it under you.
+It is not the orchestrator's working copy and nothing moves it under you:
+only you move it, with \`cel review sync\` run in it.
 
 - repo: \`$1\`, pull request: #$2
 - head you are reading: \`$3\` (in \`$5\`)
@@ -764,9 +766,14 @@ It is not the orchestrator's working copy and nothing moves it under you.
   directory, and anchor every claim about the base to that ref.
 
 Before you conclude anything, check the head has not moved:
-\`cel forge pr view $1#$2 --json\` (its \`head_sha\`). If it differs from \`$3\`, say so
-in your verdict - you are reviewing an older head, which is a fact about the
-review, not a detail. Nothing here is a branch, so there is nothing to push.
+\`cel forge pr view $1#$2 --json\` (its \`head_sha\`). If it differs from the head
+your checkout is at, run \`cel review sync\` in \`$5\` before you review or test
+again - it fetches the PR's current head, checks out exactly that commit,
+detached, and prints it; that is the head you now review and pass as
+\`--head\`. It refuses while the checkout has uncommitted changes. A head you
+did not move to is an older head: say so in your verdict, which is a fact
+about the review, not a detail. Nothing here is a branch, so there is
+nothing to push.
 EOF
 }
 

@@ -250,6 +250,11 @@ cel - the celestial plane
   cel solo approvals <repo>#<pr>... [--json]
                                 every reviewer a PR needs and its word on the
                                 current head, by land's rule
+  cel review sync               (a PR's reviewer, in its own checkout) move the
+                                checkout to the PR's current head: fetched
+                                from the forge, checked out detached, printed;
+                                refuses uncommitted changes and any other
+                                directory
   cel team start|add|ack|event|verdict|status|retire|close|cap <feature> ...
                                 a feature team under the product's lead: the
                                 lead starts it and adds scoped members (each
@@ -515,6 +520,7 @@ case "${1:-help}" in
   mode)     shift; . "$CEL_ROOT/lib/mode.sh";    cmd_mode "$@";;
   here)     shift; . "$CEL_ROOT/lib/here.sh";    cmd_here "$@";;
   solo)     shift; . "$CEL_ROOT/lib/solo.sh";    cmd_solo "$@";;
+  review)   shift; . "$CEL_ROOT/lib/review.sh";  cmd_review "$@";;
   team)     shift; . "$CEL_ROOT/lib/team.sh";    cmd_team "$@";;
   forge)    shift; . "$CEL_ROOT/lib/forge.sh";   cmd_forge "$@";;
   profiles) shift; . "$CEL_ROOT/lib/profiles.sh"; cmd_profiles "$@";;

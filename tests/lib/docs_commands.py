@@ -45,8 +45,8 @@ import sys
 # Commands whose first argument, when it is a word, must be one of their verbs.
 VERB_COMMANDS = {
     "afk", "box", "decide", "drive", "effects", "forge", "gateway", "here",
-    "inbox", "learn", "pages", "plugins", "run", "serve", "services",
-    "sessions", "solo", "team", "watchdog", "ws",
+    "inbox", "learn", "pages", "plugins", "review", "run", "serve",
+    "services", "sessions", "solo", "team", "watchdog", "ws",
 }
 
 LABEL_ALT = r"""(?:"[^"\n]*"|'[^'\n]*'|[A-Za-z0-9_.*-]+)"""

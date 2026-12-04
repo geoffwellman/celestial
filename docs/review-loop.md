@@ -190,14 +190,24 @@ expansion or unquoted glob before `--`, and no `VAR=` or `env`, `command`,
 `safe.bareRepository=explicit`, no `GIT_EXTERNAL_DIFF` or `GIT_SSH_COMMAND`;
 [docs/architecture.md](architecture.md#launch-environment-by-role)), so
 a bare-repository-shaped directory a PR commits runs nothing when the
-reviewer stands in it. Then cel `solo review|approvals`, `inbox`, `preview`,
-`serve list|start|stop`, forge reads, `fleet`, `status`, `profiles`,
-`budget`, `people`, `decide|learn list` and `help`; gh reads, `gh pr comment`
-and `gh pr review --comment`. Everything else - pushes, merges by any tool,
-`cel solo land`, `cel afk|release|update|learn add|mode|decide
+reviewer stands in it. Then cel `solo review|approvals`, `review sync`,
+`inbox`, `preview`, `serve list|start|stop`, forge reads, `fleet`, `status`,
+`profiles`, `budget`, `people`, `decide|learn list` and `help`; gh reads, `gh
+pr comment` and `gh pr review --comment`. Everything else - pushes, merges by
+any tool, `cel solo land`, `cel afk|release|update|learn add|mode|decide
 ask|ws|team|run|gc`, starting or stopping agents or panes - is refused, and
 no `CEL_GUARD_ALLOW_ONCE=1` override is honoured for a reviewer: nobody
 stands over its pane to approve one.
+
+A reviewer's checkout moves only through `cel review sync` (`lib/review.sh`),
+run in it: after the author pushes fixes, it asks the PR's forge for the
+current head, fetches `pull/<n>/head` and checks out exactly that commit,
+detached, then prints it - the head the re-review reads, tests and passes to
+`cel solo review --head`. It refuses while the checkout has uncommitted
+changes (untracked files included), in any directory but the checkout its
+launch named (`CEL_REVIEW_CHECKOUT`), and for any launch role but reviewer;
+the guard refuses `cel review` to every other role. `git checkout` and `git
+switch` stay refused to a reviewer.
 
 The guard's job for a reviewer is no git or forge writes and no merges; it is
 not a filesystem sandbox. A reviewer may write files - notes, QA evidence -
