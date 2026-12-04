@@ -19,7 +19,7 @@ use std::time::Duration;
 use tokio::net::UnixStream;
 
 use crate::provider::{
-    check_path, deadline, Capabilities, ExecOut, Info, Keep, Link, Provider, Spec,
+    check_path, deadline, Capabilities, Destroyed, ExecOut, Info, Keep, Link, Provider, Spec,
 };
 use crate::{bail, Error, Result};
 
@@ -751,7 +751,7 @@ impl Provider for LocalDocker {
         Ok(())
     }
 
-    async fn destroy(&self, pid: &str) -> Result<()> {
+    async fn destroy(&self, pid: &str) -> Result<Destroyed> {
         let (st, b) = self
             .call(
                 Method::DELETE,
@@ -761,7 +761,11 @@ impl Provider for LocalDocker {
             )
             .await?;
         if st.is_success() || st == StatusCode::NOT_FOUND {
-            return Ok(());
+            return Ok(Destroyed::Done);
+        }
+        // "removal of container ... is already in progress".
+        if st == StatusCode::CONFLICT {
+            return Ok(Destroyed::Pending);
         }
         bail!("{} ({})", String::from_utf8_lossy(&b).trim(), st.as_u16())
     }

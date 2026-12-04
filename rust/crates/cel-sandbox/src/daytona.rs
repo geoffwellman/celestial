@@ -63,7 +63,7 @@ use std::time::{Duration, Instant};
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 
 use crate::provider::{
-    check_path, deadline, Capabilities, ExecOut, Info, Keep, Link, Provider, Spec,
+    check_path, deadline, Capabilities, Destroyed, ExecOut, Info, Keep, Link, Provider, Spec,
 };
 use crate::{bail, boxconfig, paths, util, Error, Result};
 
@@ -218,12 +218,27 @@ fn state_word(s: &str) -> String {
 
 fn info_of(v: &Value) -> Info {
     let labels = &v["labels"];
+    let st = v["state"].as_str().unwrap_or_default();
     Info {
         provider_id: v["id"].as_str().unwrap_or_default().to_string(),
         cel_id: labels["cel.sandbox"].as_str().map(String::from),
         owner: labels["cel.owner"].as_str().map(String::from),
-        state: state_word(v["state"].as_str().unwrap_or_default()),
+        // DELETE only marks it (`desiredState` `destroyed`, a change
+        // pending); its `state` stays what it was until Daytona gets to it.
+        state: if being_destroyed(v) && st != "destroyed" {
+            crate::reaper::DESTROYING.into()
+        } else {
+            state_word(st)
+        },
     }
+}
+
+/// Whether daytona.io is taking the sandbox down, or has: a DELETE
+/// accepted sets `desiredState` to `destroyed` and leaves `state` as it
+/// was, then `destroying`, then `destroyed`.
+fn being_destroyed(v: &Value) -> bool {
+    v["desiredState"] == "destroyed"
+        || matches!(v["state"].as_str(), Some("destroying" | "destroyed"))
 }
 
 /// What a sandbox of this size costs per second at the published prices:
@@ -736,6 +751,57 @@ impl Daytona {
         .await
     }
 
+    /// One stop, start or DELETE: whether it was taken (a DELETE of a
+    /// sandbox already gone counts), or refused with 409 because another
+    /// state change of the sandbox is in progress.
+    async fn ask(&self, method: &str, path: &str, until: Instant) -> Result<bool> {
+        let (st, b) = self
+            .http(
+                method,
+                &format!("{}{path}", self.api),
+                Body::None,
+                JSON_MAX,
+                Retry::Safe,
+                until,
+            )
+            .await?;
+        match st {
+            200..=299 => Ok(true),
+            404 if method == "DELETE" => Ok(true),
+            409 => Ok(false),
+            _ => bail!("daytona {method} {}: {}", shown(path), error_text(st, &b)),
+        }
+    }
+
+    /// A stop or start (`verb`), asked again with pauses while daytona.io
+    /// refuses it with 409 for another change in progress, then waited for
+    /// until the sandbox is `want`.
+    async fn change(&self, pid: &str, verb: &str, want: &str) -> Result<()> {
+        let until = Instant::now() + deadline();
+        let path = format!("/sandbox/{}/{verb}", q(pid));
+        let mut pause = Duration::from_millis(500);
+        while !self.ask("POST", &path, until).await? {
+            let v = self.sandbox(pid, until).await?;
+            if being_destroyed(&v) {
+                bail!("sandbox {pid} is being destroyed: no {verb}");
+            }
+            // Already on its way there.
+            if v["desiredState"] == want {
+                break;
+            }
+            if Instant::now() + pause >= until {
+                bail!(
+                    "daytona refused to {verb} sandbox {pid} until the deadline: another state change was in progress (it is {})",
+                    v["state"].as_str().unwrap_or("unknown")
+                );
+            }
+            tokio::time::sleep(pause).await;
+            pause = (pause * 2).min(Duration::from_secs(4));
+        }
+        self.wait_for(pid, want, until).await?;
+        Ok(())
+    }
+
     /// Reads the sandbox until it is `want` (`stopped` takes `archived`
     /// too), or ends somewhere it cannot leave.
     async fn wait_for(&self, pid: &str, want: &str, until: Instant) -> Result<Value> {
@@ -746,7 +812,7 @@ impl Daytona {
             if st == want || (want == "stopped" && st == "archived") {
                 return Ok(v);
             }
-            if matches!(st, "error" | "build_failed" | "destroyed" | "destroying") {
+            if matches!(st, "error" | "build_failed") || being_destroyed(&v) {
                 let why = v["errorReason"].as_str().unwrap_or("");
                 bail!(
                     "sandbox {pid} is {st} while waiting for {want}{}",
@@ -1372,49 +1438,48 @@ impl Provider for Daytona {
     }
 
     async fn stop(&self, pid: &str) -> Result<()> {
-        let until = Instant::now() + deadline();
-        self.api(
-            "POST",
-            &format!("/sandbox/{}/stop", q(pid)),
-            None,
-            Retry::Safe,
-            until,
-        )
-        .await?;
-        self.wait_for(pid, "stopped", until).await?;
-        Ok(())
+        self.change(pid, "stop", "stopped").await
     }
 
     async fn resume(&self, pid: &str) -> Result<()> {
-        let until = Instant::now() + deadline();
-        self.api(
-            "POST",
-            &format!("/sandbox/{}/start", q(pid)),
-            None,
-            Retry::Safe,
-            until,
-        )
-        .await?;
-        self.wait_for(pid, "started", until).await?;
-        Ok(())
+        self.change(pid, "start", "started").await
     }
 
-    async fn destroy(&self, pid: &str) -> Result<()> {
-        let until = Instant::now() + deadline();
-        let (st, b) = self
-            .http(
-                "DELETE",
-                &format!("{}/sandbox/{}", self.api, q(pid)),
-                Body::None,
-                JSON_MAX,
-                Retry::Safe,
-                until,
-            )
-            .await?;
-        if (200..300).contains(&st) || st == 404 {
-            return Ok(());
+    /// DELETE. A 409 ("state change in progress") of a sandbox already being
+    /// destroyed is Pending at once; of one busy with another change, the
+    /// DELETE is asked again with pauses, for half the deadline, then
+    /// Pending: the reaper asks again on a later pass.
+    async fn destroy(&self, pid: &str) -> Result<Destroyed> {
+        let until = Instant::now() + deadline() / 2;
+        let path = format!("/sandbox/{}", q(pid));
+        let mut pause = Duration::from_millis(500);
+        loop {
+            if self.ask("DELETE", &path, until).await? {
+                return Ok(Destroyed::Done);
+            }
+            let (st, b) = self
+                .http(
+                    "GET",
+                    &format!("{}{path}", self.api),
+                    Body::None,
+                    JSON_MAX,
+                    Retry::Safe,
+                    until,
+                )
+                .await?;
+            if st == 404 {
+                return Ok(Destroyed::Done);
+            }
+            if !(200..300).contains(&st) {
+                bail!("daytona GET /sandbox/{pid}: {}", error_text(st, &b));
+            }
+            let v: Value = serde_json::from_slice(&b)?;
+            if being_destroyed(&v) || Instant::now() + pause >= until {
+                return Ok(Destroyed::Pending);
+            }
+            tokio::time::sleep(pause).await;
+            pause = (pause * 2).min(Duration::from_secs(4));
         }
-        bail!("daytona DELETE /sandbox/{pid}: {}", error_text(st, &b))
     }
 
     async fn cost(&self, pid: &str) -> Result<f64> {
@@ -1537,6 +1602,17 @@ mod tests {
             assert!(e.contains("no SSH gateway"), "{bad}: {e}");
             assert!(!e.contains(t), "the token reached the message");
         }
+    }
+
+    #[test]
+    fn a_sandbox_deleted_but_not_yet_taken_down_lists_as_destroying() {
+        let v = |st: &str, want: &str| json!({"id": "x", "state": st, "desiredState": want});
+        // DELETE leaves `state` as it was, with `desiredState` `destroyed`.
+        assert_eq!(info_of(&v("started", "destroyed")).state, "destroying");
+        assert_eq!(info_of(&v("stopping", "destroyed")).state, "destroying");
+        assert_eq!(info_of(&v("destroying", "destroyed")).state, "destroying");
+        assert_eq!(info_of(&v("started", "started")).state, "running");
+        assert_eq!(info_of(&v("stopping", "stopped")).state, "stopped");
     }
 
     #[test]

@@ -377,6 +377,7 @@ async fn make(nb: NewBox) -> Result<(Receipt, Any, Option<String>)> {
         agent: nb.agent.clone(),
         session: None,
         branch: nb.branch.clone(),
+        pending_since: None,
     };
     receipt::create(&r)?;
     let env = match &nb.agent {

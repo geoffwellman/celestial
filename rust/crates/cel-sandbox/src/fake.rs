@@ -19,7 +19,9 @@ use std::io::Write;
 use std::path::PathBuf;
 use std::time::Duration;
 
-use crate::provider::{check_path, Capabilities, ExecOut, Info, Keep, Link, Provider, Spec};
+use crate::provider::{
+    check_path, Capabilities, Destroyed, ExecOut, Info, Keep, Link, Provider, Spec,
+};
 use crate::{bail, receipt, Result};
 
 pub struct Fake {
@@ -326,12 +328,12 @@ impl Provider for Fake {
         self.save(pid, &m)
     }
 
-    async fn destroy(&self, pid: &str) -> Result<()> {
+    async fn destroy(&self, pid: &str) -> Result<Destroyed> {
         self.log(&format!("destroy {pid}"));
         self.fail("destroy")?;
         let d = self.box_dir(pid)?;
         fs::remove_dir_all(d)?;
-        Ok(())
+        Ok(Destroyed::Done)
     }
 
     async fn cost(&self, pid: &str) -> Result<f64> {

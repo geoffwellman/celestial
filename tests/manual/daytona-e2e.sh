@@ -24,8 +24,9 @@
 #      cloned, a commit is made on a branch and bundled to /cel/out/branch.bundle;
 #   3. collects that branch back through every bundle check;
 #   4. books its cost and destroys it (the reaper does);
-#   5. checks the reaper is clean: the receipt destroyed, no live daytona
-#      sandbox recorded, no unknown one at Daytona, no reaper errors.
+#   5. checks the reaper is clean for owner daytona-e2e: the receipt
+#      destroyed, no live daytona sandbox of that owner recorded, no unknown
+#      one labelled with that owner at Daytona, no reaper errors.
 # Whatever fails, the sandbox is handed to the reaper on the way out.
 set -euo pipefail
 
@@ -86,7 +87,9 @@ git -C "$tmp/repo" -c user.name=e2e -c user.email=e2e@example.invalid commit -qm
 git -C "$tmp/repo" bundle create -q "$tmp/in.bundle" main
 cel sandbox put "$id" "$tmp/in.bundle" /cel/in/repo.bundle >/dev/null || die "put failed"
 job='set -e
-git clone -q /cel/in/repo.bundle /cel/work
+# -b main: the bundle carries no HEAD, and newer git checks nothing out
+# without it (no local main for main..e2e below).
+git clone -q -b main /cel/in/repo.bundle /cel/work
 cd /cel/work
 git checkout -q -b e2e
 mkdir -p docs && printf "made in daytona\n" >docs/e2e.md
@@ -96,7 +99,8 @@ mkdir -p /cel/out
 git bundle create -q /cel/out/branch.bundle main..e2e
 echo job done'
 out="$(cel sandbox exec "$id" --timeout 600 -- sh -c "$job")" || die "the job failed: $out"
-[ "$(jq -r .stdout <<<"$out" | tail -1)" = "job done" ] || die "the job said: $out"
+# Whole lines: stdout ends in a newline.
+jq -r .stdout <<<"$out" | grep -qx "job done" || die "the job said: $out"
 say "job ran"
 
 # --- 1b. the network: the proxy, and package managers ---------------------
@@ -108,13 +112,14 @@ done
   || die "the model link did not come up: $(cel sandbox status "$id" | jq -c .model_link)"
 code="$(cel sandbox exec "$id" -- sh -c '. /cel/state/model.env && curl -s -o /dev/null -m 20 -w "%{http_code}" -X POST "$ANTHROPIC_BASE_URL/v1/messages"' | jq -r .stdout)" || true
 [ "$code" = 401 ] || die "the proxy did not answer 401 through the model link (got '$code')"
+say "model link up; proxy answered 401 through it"
 # Egress is open (docs/sandboxes.md "Network"): package managers and git work.
 for check in 'npm|npm view left-pad version' 'pip|pip download --no-deps six -d /tmp/x' \
   'git|git ls-remote https://github.com/git/git HEAD'; do
   tool="${check%%|*}" cmd="${check#*|}"
   out="$(cel sandbox exec "$id" --timeout 300 -- sh -c "command -v $tool >/dev/null 2>&1 || { echo absent; exit 0; }; $cmd")" \
     || die "$cmd failed inside: $out"
-  if [ "$(jq -r .stdout <<<"$out")" = absent ]; then
+  if jq -r .stdout <<<"$out" | grep -qx absent; then
     say "network: $tool is not in the image, so not checked"
   else
     say "network: $cmd works"
@@ -136,9 +141,14 @@ gone="$id"; id=""
 say "destroyed $gone"
 
 # --- 5. the reaper is clean -----------------------------------------------
-out="$(cel sandbox reap --once)" || die "the reaper reported errors: $out"
+# Only this run's owner: other owners' sandboxes (real agents) may be live
+# beside it. With --owner the reaper judges only receipts of that owner and
+# only listed sandboxes labelled cel.owner=daytona-e2e, so kept_unknown holds
+# only those (its entries are bare provider ids).
+out="$(cel sandbox reap --once --owner daytona-e2e)" || die "the reaper reported errors: $out"
 [ "$(jq '.errors | length' <<<"$out")" = 0 ] || die "reaper errors: $out"
-[ "$(jq '.kept_unknown | length' <<<"$out")" = 0 ] || die "Daytona holds sandboxes nobody recorded: $out"
-[ "$(cel sandbox list | jq '[.[] | select(.provider == "daytona")] | length')" = 0 ] || die "a daytona sandbox is still recorded live"
+[ "$(jq '.kept_unknown | length' <<<"$out")" = 0 ] || die "Daytona holds daytona-e2e sandboxes nobody recorded: $out"
+[ "$(cel sandbox list --owner daytona-e2e | jq '[.[] | select(.provider == "daytona")] | length')" = 0 ] \
+  || die "a daytona-e2e sandbox is still recorded live"
 [ "$(cel sandbox status "$gone" | jq -r .state)" = destroyed ] || die "$gone is not destroyed"
 say "PASS: reaper clean, nothing left at Daytona"
