@@ -21,10 +21,16 @@ workspace `skills/` scoped to that workspace's repos only.
 
 Every reviewer launch sets `CARGO_TARGET_DIR` to `~/.cache/cel/target-review-<repo>`,
 so a `cargo test` in a review checkout builds there, not in the checkout, and
-the repo's next reviewer reuses it. Nothing prunes these folders: `cel gc`
-sweeps only `~/.cache/cel/target`, and cannot tell whether a reviewer is
-building in one. They grow without bound as dependencies and toolchains
-change. Check them with `du -sh ~/.cache/cel/target-review-*`; clear one when
+the repo's next reviewer reuses its dependencies. Cargo would also take a
+workspace crate another PR's checkout compiled there as this one's whenever
+this checkout's files are older, so a reviewer's `cargo` is the plane's
+`tools/reviewers/bin/cargo`, first on its PATH: it runs the real cargo through
+`rt_cargo` (`lib/rt.sh`), which recompiles the workspace's own crates when
+another checkout or commit built there last ([runtime](runtime.md)). Nothing
+prunes these folders: `cel gc` sweeps only `~/.cache/cel/target`, and cannot
+tell whether a reviewer is building in one. They grow without bound as
+dependencies and toolchains change. Check them with
+`du -sh ~/.cache/cel/target-review-*`; clear one when
 no reviewer of that repo is running with `rm -rf ~/.cache/cel/target-review-<repo>`
 (cargo rebuilds it on the next review).
 

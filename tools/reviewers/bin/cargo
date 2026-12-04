@@ -1,0 +1,21 @@
+#!/usr/bin/env bash
+# A REVIEWER'S `cargo` (first on its PATH: lib/run.sh _run_launch_path_lead).
+# Every reviewer of a repo builds into one shared CARGO_TARGET_DIR
+# (_run_reviewer_cargo_target), and cargo takes a workspace crate's last
+# compile from any checkout as fresh while this checkout's files are older - so
+# one PR's review would build and test another PR's crates. This runs the real
+# cargo, the next one on PATH, through rt_cargo (lib/rt.sh), which cleans the
+# workspace's crates whenever another checkout or commit built there last.
+# Without a target folder it is the real cargo, untouched.
+here="$(cd "${BASH_SOURCE[0]%/*}" && pwd -P)" || exit 1
+path="" d=""
+IFS=: read -ra dirs <<<"$PATH"
+for d in "${dirs[@]}"; do
+  [ -n "$d" ] && [ "$(cd "$d" 2>/dev/null && pwd -P)" = "$here" ] && continue
+  path="$path${path:+:}$d"
+done
+export PATH="$path"
+[ -n "${CARGO_TARGET_DIR:-}" ] || exec cargo "$@"
+# shellcheck source=lib/rt.sh
+. "$here/../../../lib/rt.sh" || exit 1
+rt_cargo "$@"

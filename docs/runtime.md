@@ -66,14 +66,18 @@ go through the table: they are what repairs the runtime.
   runs it into the same cache, and cargo takes a workspace crate's last
   compile as fresh while the crate's files are older than it - mtimes alone,
   with the same artifact names from every checkout. So `cel update`,
-  `cel setup` and the suite run cargo through `rt_cargo` (`lib/rt.sh`), which
-  records the checkout that built into the cache last (`.cel-checkout` in it).
-  When that is another checkout, or anything was compiled there since, it
-  first runs `cargo clean --workspace` for the runtime's build and for the
-  suite's `cargo test`, so cargo compiles the workspace's crates from the
-  checkout being built; dependencies stay. Without this, an update after another
-  checkout's build linked that checkout's crates: another commit's code in the
-  runtime, or `E0599` on a method the commit has.
+  `cel setup`, the suite and every reviewer's `cargo` (see
+  [what-lives-where](what-lives-where.md#reviewers-cargo-builds)) run cargo
+  through `rt_cargo` (`lib/rt.sh`), which records the workspace and the commit
+  that built into the cache last (`.cel-checkout` in it). When that is another
+  workspace or commit, the workspace is not a git checkout, or anything was
+  compiled there since, it first runs `cargo clean --workspace` for every
+  profile and target the cache holds, so cargo compiles the workspace's crates
+  from what is checked out; dependencies stay. The commit catches a checkout
+  put back at the same path with old mtimes (`cp -p`, `rsync -a`, an archive).
+  Without this, an update after another checkout's build linked that
+  checkout's crates: another commit's code in the runtime, or `E0599` on a
+  method the commit has.
 * **Install.** The three binaries are copied into
   `~/.local/share/cel/bin/<commit>/`, then `current` is switched by one
   rename. The newest 5 folders are kept.

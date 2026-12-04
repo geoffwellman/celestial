@@ -142,40 +142,68 @@ rt_exec() { # <original argv...>
 # THE BUILD CACHE HOLDS ONE CHECKOUT'S CRATES AT A TIME. Cargo takes a
 # workspace crate's last compile as fresh while the crate's files are older
 # than that compile - mtimes alone - and names its artifacts the same from
-# every checkout of this workspace (it hashes paths relative to the workspace).
+# every checkout of the workspace (it hashes paths relative to the workspace).
 # So a compile from another checkout into the same cache (the suite in a
 # worktree or in a reviewer's checkout, a hand build of a `git archive`) passes
 # for this checkout's own wherever this checkout's files are older: the runtime
 # gets the other commit's code, or a crate that changed here is compiled
 # against one that did not and fails with E0599 on a method this commit has.
-# So the cache names the checkout that built into it last (.cel-checkout); when
-# that is another one, or anything was compiled after it was written, the
-# workspace's own crates are cleaned first - for both builds that share the
-# cache, the runtime's and the suite's `cargo test` - and cargo compiles them
-# from this checkout. Dependencies are keyed by their version and stay.
-# Runs `cargo <args>` for the workspace in $PWD into $CARGO_TARGET_DIR, holding
-# the cache's lock throughout; callers run it inside the build slot.
+# The same goes for one checkout put back at another commit with old mtimes
+# (cp -p, rsync -a, an archive). So the cache names the workspace and the
+# commit that built into it last (.cel-checkout). When that is another
+# workspace or commit, the workspace is not a git checkout (nothing says which
+# code it holds), or anything was compiled after the record was written, the
+# workspace's own crates are cleaned first, in every profile and target the
+# cache holds, and cargo compiles them from what is checked out. Dependencies
+# are keyed by their version and stay. Outside a workspace it is plain cargo.
+# Runs `cargo <args>` (the workspace is the one cargo finds, from $PWD or
+# --manifest-path) into $CARGO_TARGET_DIR, holding the cache's lock
+# throughout. `cel update`, `cel setup` and the suite run it inside the build
+# slot; a reviewer's `cargo` is tools/reviewers/bin/cargo, which runs it.
+# RE-ENTRANT: a cargo run under it that reaches rt_cargo again for the same
+# folder - the reviewer's shim, found on PATH by the suite's own rt_cargo, or
+# a build script running cargo - is plain cargo; its caller holds the lock and
+# has already fenced, and waiting for that lock would deadlock.
 rt_cargo() ( # <cargo args...>
-  local t="${CARGO_TARGET_DIR:?rt_cargo needs CARGO_TARGET_DIR}" here rec fd why="" rc=0
-  local -a fps
-  here="$(pwd -P)" rec="$t/.cel-checkout"
+  local t="${CARGO_TARGET_DIR:?rt_cargo needs CARGO_TARGET_DIR}" a prev="" mp="" ws commit rec fd d p why="" rc=0
+  local -a opt=() fps=() at=()
+  [ "${CEL_RT_CARGO_HELD:-}" != "$t" ] || exec cargo "$@"
+  export CEL_RT_CARGO_HELD="$t"
+  for a in "$@"; do # what the build was told about its manifest and the network
+    [ "$a" != -- ] || break
+    [ "$prev" != --manifest-path ] || mp="$a"
+    case "$a" in --manifest-path=*) mp="${a#*=}" ;; --locked|--offline|--frozen) opt+=("$a") ;; esac
+    prev="$a"
+  done
+  ws="$(cargo locate-project --workspace --message-format plain ${mp:+--manifest-path "$mp"} 2>/dev/null)" \
+    && ws="$(cd "${ws%/*}" && pwd -P)" || exec cargo "$@"
+  commit="$(git -C "$ws" rev-parse -q --verify HEAD 2>/dev/null)" || commit=""
+  rec="$t/.cel-checkout"
   mkdir -p "$t" && exec {fd}>>"$t/.cel-checkout.lock" && flock "$fd" || exit 1
   shopt -s nullglob
   fps=("$t"/*/.fingerprint "$t"/*/*/.fingerprint)
   if [ "${#fps[@]}" -gt 0 ]; then
-    if [ "$(cat "$rec" 2>/dev/null)" != "$here" ]; then
-      why="last built from $(cat "$rec" 2>/dev/null || printf 'an unrecorded checkout')"
+    if [ -z "$commit" ]; then
+      why="$ws is not a git checkout, so nothing says which code was built"
+    elif [ "$(cat "$rec" 2>/dev/null)" != "$ws"$'\n'"$commit" ]; then
+      why="last built from $(paste -sd@ "$rec" 2>/dev/null || printf 'an unrecorded checkout')"
     elif [ -n "$(find "${fps[@]}" -newer "$rec" -print -quit 2>/dev/null || echo x)" ]; then
       why="written by another build since this checkout's last"
     fi
   fi
   if [ -n "$why" ]; then
-    printf "build cache %s: %s - compiling this checkout's crates afresh\n" "$t" "$why" >&2
-    cargo clean --workspace --locked --quiet --release --target "$RT_TARGET" \
-      && cargo clean --workspace --locked --quiet || exit 1
+    printf "build cache %s: %s - compiling %s@%s's crates afresh\n" "$t" "$why" "$ws" "${commit:0:12}" >&2
+    for d in "${fps[@]}"; do # <profile> or <triple>/<profile>
+      d="${d%/.fingerprint}"; d="${d#"$t"/}"
+      p="${d##*/}"; [ "$p" != debug ] || p=dev
+      at=(--profile "$p"); [ "$d" = "${d#*/}" ] || at+=(--target "${d%%/*}")
+      cargo clean --workspace --quiet --manifest-path "$ws/Cargo.toml" ${opt[@]+"${opt[@]}"} "${at[@]}" && continue
+      # a custom profile this workspace does not define is one it cannot build
+      case "$p" in dev|release) exit 1 ;; esac
+    done
   fi
   cargo "$@" || rc=$?
-  { printf '%s\n' "$here" >"$rec.new" && mv -f "$rec.new" "$rec"; } 2>/dev/null || rm -f "$rec.new"
+  { printf '%s\n%s\n' "$ws" "$commit" >"$rec.new" && mv -f "$rec.new" "$rec"; } 2>/dev/null || rm -f "$rec.new"
   exit "$rc"
 )
 

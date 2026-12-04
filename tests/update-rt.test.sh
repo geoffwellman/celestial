@@ -46,10 +46,12 @@ _urt_fixture() { # -> T, ROOT, LOG, CARGO_LOG, A (installed commit), B (newest t
   # The fake compiler: records how it was called and leaves three binaries
   # that report the commit they were built for, and answer `disk` the way a
   # runtime with `cel disk` does (usage, exit 2). rust/BREAK in the checkout
-  # makes it fail the way cargo does.
+  # makes it fail the way cargo does. It names the workspace for rt_cargo
+  # (locate-project) without counting that as a build.
   mkdir -p "$T/bin"
   cat >"$T/bin/cargo" <<'EOS'
 #!/usr/bin/env bash
+[ "$1" != locate-project ] || { printf '%s/Cargo.toml\n' "$PWD"; exit 0; }
 printf '%s|%s|%s|%s\n' "$PWD" "$CEL_BUILD_COMMIT" "$CARGO_TARGET_DIR" "$*" >>"$CARGO_LOG"
 if [ -e BREAK ]; then
   printf '   Compiling cel v0.0.0\nerror[E0425]: cannot find value `boom` in this scope\nerror: could not compile `cel`\n' >&2
@@ -239,84 +241,24 @@ test_update_rt_without_cargo_fails_and_resets_once_a_command_is_ported() {
 # THE CACHE `cel update` BUILDS INTO IS NOT ITS ALONE: the suite builds
 # whichever checkout runs it into the same folder (a reviewer's at an old PR
 # head, a worker's), and anyone may build a `git archive` there by hand. These
-# tests build a real, tiny workspace with the real cargo, in the shape behind
-# cel update's E0599 at 9f925aa: cel-proc is a leaf crate that nothing
-# commit-stamped is upstream of, so only mtimes tell cargo whether it is
-# fresh, while the binaries embed the commit and compile again at every one.
-#   v0.3.0 (O)  Proc::comm only, and the binaries print it
-#   v0.4.0 (P)  adds Proc::start_time; the binaries print that   <- the plane, built
-#   v0.5.0 (C)  no Rust change                                    <- what cel update pulls
-#   W           P with start_time answering "wip": a worker's checkout
-_URT_RUSTUP_HOME="${RUSTUP_HOME:-$HOME/.rustup}" _URT_CARGO_HOME="${CARGO_HOME:-$HOME/.cargo}"
-_urt_rs() { mkdir -p "$(dirname "$ROOT/rust/$1")" && cat >"$ROOT/rust/$1"; } # <path under rust/> < content
+# tests build the real, tiny workspace of tests/lib/cargo-ws.sh with the real
+# cargo:
+#   v0.3.0 (O)  state comm
+#   v0.4.0 (P)  state start_time   <- the plane, built
+#   v0.5.0 (C)  no Rust change     <- what cel update pulls
+#   W           P in state wip: a worker's checkout
+source "$_URT_REPO/tests/lib/cargo-ws.sh"
 _urt_cargo_fixture() { # -> as _urt_fixture, plus O P C W; the plane at P with its runtime built
   _urt_fixture || return 1
   rm -f "$T/bin/cargo"
-  unset CARGO_LOG # the fake's log; the real cargo reads it as a log filter
-  export RUSTUP_HOME="$_URT_RUSTUP_HOME" CARGO_HOME="$_URT_CARGO_HOME" PATH="$_URT_CARGO_HOME/bin:$PATH"
-  command -v cargo >/dev/null || { echo "no cargo: these tests need the real one"; return 1; }
-  cp "$_URT_REPO/rust/rust-toolchain.toml" "$ROOT/rust/rust-toolchain.toml"
-  _urt_rs Cargo.toml <<'EOF'
-[workspace]
-resolver = "2"
-members = ["crates/cel", "crates/cel-proc"]
-EOF
-  _urt_rs crates/cel-proc/Cargo.toml <<'EOF'
-[package]
-name = "cel-proc"
-version = "0.0.0"
-edition = "2021"
-EOF
-  _urt_rs crates/cel-proc/src/lib.rs <<'EOF'
-pub struct Proc;
-impl Proc {
-    pub fn comm(&self) -> &'static str { "comm" }
-}
-EOF
-  _urt_rs crates/cel/Cargo.toml <<'EOF'
-[package]
-name = "cel"
-version = "0.0.0"
-edition = "2021"
-[dependencies]
-cel-proc = { path = "../cel-proc" }
-[[bin]]
-name = "cel"
-path = "src/main.rs"
-[[bin]]
-name = "cel-watchdog"
-path = "src/watchdog.rs"
-[[bin]]
-name = "cel-agent"
-path = "src/agent.rs"
-EOF
-  printf 'include!("main.rs");\n' | _urt_rs crates/cel/src/watchdog.rs
-  printf 'include!("main.rs");\n' | _urt_rs crates/cel/src/agent.rs
-  # answers the reconcile pass's probes as a runtime with `cel disk` and the
-  # sandbox jobs does
-  _urt_rs crates/cel/src/main.rs <<'EOF'
-fn main() {
-    let arg = std::env::args().nth(1).unwrap_or_default();
-    if arg == "disk" || arg.starts_with("sandbox-") {
-        eprintln!("usage: cel {arg}");
-        std::process::exit(2);
-    }
-    println!("{} {} {}", env!("CARGO_BIN_NAME"), env!("CEL_BUILD_COMMIT"), cel_proc::Proc.comm());
-}
-EOF
-  ( cd "$ROOT/rust" && cargo generate-lockfile --offline --quiet ) || return 1
+  cargo_ws_env || return 1
+  rm -rf "$ROOT/rust"
+  cargo_ws_write "$ROOT/rust" comm || return 1
   _urt_commit 0.3.0; O="$(git -C "$ROOT" rev-parse HEAD)"
-  _urt_rs crates/cel-proc/src/lib.rs <<'EOF'
-pub struct Proc;
-impl Proc {
-    pub fn comm(&self) -> &'static str { "comm" }
-    pub fn start_time(&self) -> &'static str { "start_time" }
-}
-EOF
-  sed -i 's/Proc\.comm()/Proc.start_time()/' "$ROOT/rust/crates/cel/src/main.rs"
+  cargo_ws_write "$ROOT/rust" start_time || return 1
   _urt_commit 0.4.0; P="$(git -C "$ROOT" rev-parse HEAD)"
   git -C "$ROOT" checkout -q -b wip
-  sed -i 's/"start_time" }/"wip" }/' "$ROOT/rust/crates/cel-proc/src/lib.rs"
+  cargo_ws_write "$ROOT/rust" wip || return 1
   git -C "$ROOT" commit -qam wip; W="$(git -C "$ROOT" rev-parse HEAD)"
   git -C "$ROOT" checkout -q main
   _urt_commit 0.5.0; C="$(git -C "$ROOT" rev-parse HEAD)"
@@ -372,9 +314,22 @@ test_update_rt_cache_recompiles_only_after_another_checkout_built() {
   rt_build || { _urt_cleanup; return 1; }
   assert_eq "$(_urt_proc_rlib)" "$before" || { echo "the same checkout's rebuild compiled cel-proc again"; _urt_cleanup; return 1; }
   _urt_other_build "$W" rt_cargo || { _urt_cleanup; return 1; }
-  assert_eq "$(cat "$XDG_CACHE_HOME/cel/target/.cel-checkout")" "$(cd "$T/other/rust" && pwd -P)" || { _urt_cleanup; return 1; }
+  assert_eq "$(cat "$XDG_CACHE_HOME/cel/target/.cel-checkout")" "$(cd "$T/other/rust" && pwd -P)"$'\n'"$W" || { _urt_cleanup; return 1; }
   cmd_update >/dev/null 2>&1 || { _urt_cleanup; return 1; }
   assert_eq "$("$XDG_DATA_HOME/cel/bin/current/cel")" "cel $C start_time" || { _urt_cleanup; return 1; }
+  _urt_cleanup
+}
+
+# A checkout put back at the same path with old mtimes (cp -p, rsync -a, an
+# archive) and another commit: the path is the recorded one, and cargo sees
+# files older than its last compile. The commit is not, so the workspace's
+# crates are compiled again from what is there now.
+test_update_rt_cache_recompiles_a_same_path_checkout_at_another_commit() {
+  _urt_cargo_fixture || { _urt_cleanup; return 1; }
+  git -C "$ROOT" checkout -q --detach "$W"
+  find "$ROOT/rust" -type f -exec touch -d '1 hour ago' {} +
+  rt_build || { _urt_cleanup; return 1; }
+  assert_eq "$("$XDG_CACHE_HOME/cel/target/x86_64-unknown-linux-musl/release/cel")" "cel $W wip" || { _urt_cleanup; return 1; }
   _urt_cleanup
 }
 
