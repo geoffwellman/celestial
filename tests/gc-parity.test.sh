@@ -536,7 +536,9 @@ test_gc_passes_rust_matches_the_bridged_bash() {
   for run in cold warm real busy; do
     for f in rc out err cache kept reviewers unknown retire stop idlelast checkouts left; do
       if ! diff -u "$T/old/r/$run/$f" "$T/new/r/$run/$f" > "$T/diff"; then
-        echo "$run: bash and Rust differ in $f:"; cat "$T/diff"; _gpp_teardown; return 1
+        echo "$run: bash and Rust differ in $f:"; cat "$T/diff"
+        echo "-- bash stderr:"; tail -n 30 "$T/old/r/$run/err"; echo "-- Rust stderr:"; tail -n 30 "$T/new/r/$run/err"
+        _gpp_teardown; return 1
       fi
     done
   done
