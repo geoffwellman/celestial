@@ -355,7 +355,7 @@ async fn make(nb: NewBox) -> Result<(Receipt, Any, Option<String>)> {
         _ => nb.image.clone(),
     };
     crate::spend::admit(&p, "create")?;
-    // A remote sandbox reaches the proxy at its public path, and nothing else.
+    // A remote sandbox reaches models through the proxy's public path.
     let model_url = match (&nb.token, nb.provider.as_str()) {
         (Some(_), "daytona") => Some(crate::boxconfig::proxy_public_url()?.ok_or_else(|| {
             Error::new("a daytona sandbox reaches models through the public proxy path, and sandbox.proxy_public_url is not set: see `cel sandbox expose print`")
