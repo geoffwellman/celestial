@@ -699,13 +699,20 @@ impl Provider for LocalDocker {
         Ok(())
     }
 
-    async fn get(&self, pid: &str, path: &str, max: u64) -> Result<Vec<u8>> {
+    async fn get(&self, pid: &str, path: &str, max: u64) -> Result<Option<Vec<u8>>> {
         check_path(path)?;
         let at = format!("/containers/{}/archive?path={}", q(pid), q(path));
         // The size first, from the stat header, so nothing over `max` is read.
         let resp = self.send(&Method::HEAD, &at, None, deadline()).await?;
+        // 404: no such path (the container answered the calls before this).
+        if resp.status().as_u16() == 404 {
+            return Ok(None);
+        }
         if !resp.status().is_success() {
-            bail!("no file {path} in the sandbox ({})", resp.status().as_u16());
+            bail!(
+                "cannot read {path} in the sandbox ({})",
+                resp.status().as_u16()
+            );
         }
         let size = resp
             .headers()
@@ -726,7 +733,7 @@ impl Provider for LocalDocker {
                 (max as usize).saturating_add(64 << 10),
             )
             .await?;
-        untar_one(&b)
+        untar_one(&b).map(Some)
     }
 
     async fn stop(&self, pid: &str) -> Result<()> {

@@ -574,6 +574,29 @@ test_sandbox_relay_carries_mail_both_ways_and_restamps_a_forged_sender() {
   rm -rf "$T"
 }
 
+# The in-sandbox inbox wake says how it is (`cel sessions wake`); the relay
+# brings that up into the receipt, with when it first saw it, and says that
+# its passes happen (`relayed_at`) - what the steward reads.
+test_sandbox_relay_brings_up_the_inbox_wake_and_that_it_passes() {
+  _sbx || return 1
+  local id root
+  id="$(_new --agent w1)" || return 1
+  root="$T/fake/fake-$id/root/cel"
+  _life
+  _until "cmp -s '$root/bin/cel' '$XDG_DATA_HOME/cel/bin/current/cel-agent'" || { kill "$LIFE"; return 1; }
+  _until "[ \"\$(_field '$id' relayed_at)\" != null ] && [ \"\$(_field '$id' relayed_at)\" -gt 0 ]" || { kill "$LIFE"; return 1; }
+  assert_eq "$(_field "$id" wake)" null || { kill "$LIFE"; return 1; }
+  _cel sandbox exec "$id" --workdir /cel -- ./bin/cel sessions wake 4242 watching >/dev/null || { kill "$LIFE"; return 1; }
+  _until "[ \"\$(_field '$id' wake.state)\" = watching ]" || { kill "$LIFE"; return 1; }
+  [ "$(_field "$id" wake.seen_at)" -gt 0 ] && [ "$(_field "$id" wake.ts)" -gt 0 ] || { kill "$LIFE"; echo "wake: $(_field "$id" wake)"; return 1; }
+  _cel sandbox exec "$id" --workdir /cel -- ./bin/cel sessions wake 4242 deaf >/dev/null || { kill "$LIFE"; return 1; }
+  _until "[ \"\$(_field '$id' wake.state)\" = deaf ]" || { kill "$LIFE"; return 1; }
+  # Only its own words.
+  ! _cel sandbox exec "$id" --workdir /cel -- ./bin/cel sessions wake 4242 asleep >/dev/null 2>&1 || { kill "$LIFE"; echo "an unknown wake state was taken"; return 1; }
+  kill "$LIFE"
+  rm -rf "$T"
+}
+
 test_sandbox_relay_delivers_once_across_a_lifecycle_restart() {
   _sbx || return 1
   local id root rc

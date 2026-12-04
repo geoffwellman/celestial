@@ -70,6 +70,10 @@ case "$1" in
     ( "$@" ) >/dev/null 2>&1 </dev/null &
     ;;
   has-session) [ -f "$TMUX_FAKE_DIR/agent" ] ;;
+  kill-session)
+    rm -f "$TMUX_FAKE_DIR/agent"
+    while read -r p; do kill "$p" 2>/dev/null || true; done < "$TMUX_FAKE_DIR/runtime.pids"
+    : > "$TMUX_FAKE_DIR/runtime.pids" ;;
   attach-session) printf '%s\n' "${TERMINFO:-}" "${TERM:-}" > "$TMUX_FAKE_DIR/attach.env"; exec sleep 300 ;;
   *) exit 1 ;;
 esac
@@ -86,7 +90,7 @@ printf '%s\n' "$$" >> "$TMUX_FAKE_DIR/runtime.pids"
 printf '%s\n' "$CEL_ROLE" "$CEL_INBOX_ME" "$PWD" "$ANTHROPIC_BASE_URL" > "$TMUX_FAKE_DIR/observed"
 printf '%s\n' "$@" > "$TMUX_FAKE_DIR/args"
 printf '%s\n' "TERMINFO=${TERMINFO:-}" "TERM=${TERM:-}" "PI_CODING_AGENT_DIR=${PI_CODING_AGENT_DIR:-}" \
-  "ANTHROPIC_AUTH_TOKEN=${ANTHROPIC_AUTH_TOKEN:-}" > "$TMUX_FAKE_DIR/env"
+  "ANTHROPIC_AUTH_TOKEN=${ANTHROPIC_AUTH_TOKEN:-}" "CEL_IN_SANDBOX=${CEL_IN_SANDBOX:-}" > "$TMUX_FAKE_DIR/env"
 exec sleep 300
 SH
   chmod +x "$RT/bin/"*
@@ -306,9 +310,13 @@ test_sandbox_run_a_pi_agent_gets_no_host_hook_the_proxys_model_and_its_terminal(
   id="$("$CEL_ROOT/bin/cel" sandbox list | jq -r '.[0].id')"
   root="$RT/fake/fake-$id/root/cel"
   _until "[ -s '$TMUX_FAKE_DIR/env' ]" || { _srun_down; return 1; }
-  # No host hook or extension: they are host code, and cel-agent carries the
-  # mail. What was left out is said.
-  ! grep -qx -- '--extension' "$TMUX_FAKE_DIR/args" || { echo "a host extension went in:"; cat "$TMUX_FAKE_DIR/args"; _srun_down; return 1; }
+  # No host hook or extension: they are host code. What was left out is
+  # said. The one extension is the sandbox's own inbox wake, which cel-agent
+  # wrote there - the host's file, byte for byte.
+  assert_eq "$(grep -c -x -- '--extension' "$TMUX_FAKE_DIR/args")" 1 || { cat "$TMUX_FAKE_DIR/args"; _srun_down; return 1; }
+  assert_eq "$(grep -A1 -x -- '--extension' "$TMUX_FAKE_DIR/args" | tail -1)" "$root/state/hooks/inbox.omp.ts" || { _srun_down; return 1; }
+  cmp -s "$root/state/hooks/inbox.omp.ts" "$CEL_ROOT/tools/hooks/inbox.omp.ts" || { echo "the in-sandbox hook is not the host's file"; _srun_down; return 1; }
+  grep -qx 'CEL_IN_SANDBOX=1' "$TMUX_FAKE_DIR/env" || { cat "$TMUX_FAKE_DIR/env"; _srun_down; return 1; }
   ! grep -q 'tools/hooks' "$TMUX_FAKE_DIR/args" || { echo "a host hook went in"; _srun_down; return 1; }
   assert_contains "$out" "not passed in: --extension $CEL_ROOT/tools/hooks/inbox.omp.ts" || { _srun_down; return 1; }
   assert_contains "$out" "not passed in: --extension $CEL_ROOT/tools/hooks/orchestrator-guard.omp.ts" || { _srun_down; return 1; }
@@ -385,5 +393,50 @@ test_sandbox_run_resuming_a_stopped_sandbox_relaunches_with_the_current_launch_a
   [ -s "$root/state/pi/models.json" ] || { echo "no models config after the resume"; _srun_down; return 1; }
   assert_eq "$(cat "$root/mail-review/marker")" "keep me" || { _srun_down; return 1; }
   assert_eq "$(git -C "$root/work" branch --show-current)" main || { _srun_down; return 1; }
+  _srun_down
+}
+
+test_sandbox_run_restart_starts_the_runtime_in_its_sandbox_again() {
+  _srun_setup pi || return 1
+  local out id root rec first
+  local -a line
+  out="$(_srun --sandbox-models claude-opus-5-5 --model ompgw-claude/claude-opus-5-5)" || { echo "$out"; _srun_down; return 1; }
+  id="$("$CEL_ROOT/bin/cel" sandbox list | jq -r '.[0].id')"
+  root="$RT/fake/fake-$id/root/cel"
+  rec="$CEL_REX_STATE/widget-orch.json"
+  _until "[ -s '$TMUX_FAKE_DIR/env' ]" || { _srun_down; return 1; }
+  first="$(tail -1 "$TMUX_FAKE_DIR/runtime.pids")"
+  kill "$(jq -r .pid "$rec")"; _until "! _rex_live '$rec'" || { _srun_down; return 1; }
+  # Its tmux session survived: the same line alone keeps the agent as it is...
+  out="$(_srun --sandbox-models claude-opus-5-5 --model ompgw-claude/claude-opus-5-5)" || { echo "$out"; _srun_down; return 1; }
+  assert_eq "$(grep -c '^new-session' "$TMUX_FAKE_DIR/tmux.log")" 1 || { _srun_down; return 1; }
+  kill "$(jq -r .pid "$rec")"; _until "! _rex_live '$rec'" || { _srun_down; return 1; }
+  # ...and the steward's fix for a deaf wake (cel-steward `sandbox_fix`):
+  # its Rex window closed (above: that only ends `cel sandbox attach`), the
+  # Rex relaunch line with --restart. The runtime there starts again, from
+  # the launch this cel writes; the fake tmux's kill-session is the runtime's
+  # end. The sandbox is the same one, running, with its files: nothing more
+  # is made, and nothing is stopped or destroyed.
+  mkdir -p "$root/keep" && printf 'keep me\n' > "$root/keep/marker"
+  printf 'half done\n' > "$root/work/unsaved"
+  mapfile -t line < <(jq -r '.relaunch[]' "$rec")
+  assert_eq "${line[0]}" run || { _srun_down; return 1; }
+  rm -f "$TMUX_FAKE_DIR/env"
+  # The line names its workspace, as registered.
+  printf 'workspaces:\n  alpha: { path: %s }\n' "$RT/ws" > "$RT/registry.yaml"
+  out="$(cd "$RT/ws" && CEL_REGISTRY="$RT/registry.yaml" cmd_run "${line[@]:1}" --restart 2>&1)" || { echo "$out"; _srun_down; return 1; }
+  assert_contains "$out" "stopped the runtime in sandbox $id, to start it again" || { _srun_down; return 1; }
+  grep -q '^kill-session -t agent' "$TMUX_FAKE_DIR/tmux.log" || { cat "$TMUX_FAKE_DIR/tmux.log"; _srun_down; return 1; }
+  assert_eq "$(grep -c '^new-session' "$TMUX_FAKE_DIR/tmux.log")" 2 || { _srun_down; return 1; }
+  _until "[ -s '$TMUX_FAKE_DIR/env' ]" || { _srun_down; return 1; }
+  [ "$(tail -1 "$TMUX_FAKE_DIR/runtime.pids")" != "$first" ] || { echo "the same runtime"; _srun_down; return 1; }
+  assert_eq "$(_sbx_count)" 1 || { _srun_down; return 1; }
+  assert_eq "$(jq -r .sandbox "$rec")" "$id" || { _srun_down; return 1; }
+  assert_eq "$("$CEL_ROOT/bin/cel" sandbox status "$id" | jq -r .state)" running || { _srun_down; return 1; }
+  assert_eq "$(cat "$root/keep/marker")" "keep me" || { _srun_down; return 1; }
+  assert_eq "$(cat "$root/work/unsaved")" "half done" || { _srun_down; return 1; }
+  assert_eq "$(grep -c '^create ' "$RT/fake/calls.log")" 1 || { _srun_down; return 1; }
+  ! grep -Eq '^(stop|destroy) ' "$RT/fake/calls.log" \
+    || { echo "the sandbox itself was touched:"; grep -E '^(stop|destroy) ' "$RT/fake/calls.log"; _srun_down; return 1; }
   _srun_down
 }

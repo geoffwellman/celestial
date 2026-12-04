@@ -1395,7 +1395,7 @@ impl Provider for Daytona {
         Ok(())
     }
 
-    async fn get(&self, pid: &str, path: &str, max: u64) -> Result<Vec<u8>> {
+    async fn get(&self, pid: &str, path: &str, max: u64) -> Result<Option<Vec<u8>>> {
         check_path(path)?;
         let until = Instant::now() + deadline();
         let tb = self.toolbox(pid, until).await?;
@@ -1410,7 +1410,7 @@ impl Provider for Daytona {
             )
             .await?;
         if st == 404 {
-            bail!("no file {path} in the sandbox");
+            return Ok(None);
         }
         if !(200..300).contains(&st) {
             bail!("daytona toolbox GET /files/info: {}", error_text(st, &b));
@@ -1435,6 +1435,7 @@ impl Provider for Daytona {
             until,
         )
         .await
+        .map(Some)
     }
 
     async fn stop(&self, pid: &str) -> Result<()> {

@@ -123,27 +123,76 @@ _sandbox_agent() { # <state: running|stopped|destroyed> [rex receipt's sandbox]
   _pane rex/session:1/block:1 4242 "$_HOOK_FRAME_EMPTY"
   _agent "$XDG_DATA_HOME/cel/bin/current/cel" sandbox attach "$id"
   # A valid receipt, its process not proven live here: the roster stays the
-  # fixture's.
+  # fixture's. Its relaunch line is the one the fix names.
   jq -n --arg s "$named" '{name: "bundle-orch", agent: "pi", backend: "rex", pane_id: "rex/session:1/block:1",
-      pid: 999999, pid_start: "0", sandbox: $s}' \
+      pid: 999999, pid_start: "0", sandbox: $s,
+      relaunch: ["run", "orchestrator", "--product", "bundle", "--workspace", "alpha", "--sandbox", "daytona", "--sandbox-models", "m1"]}' \
     > "$CEL_REX_STATE/bundle-orch.json"
   jq -n --arg id "$id" --arg st "$state" '{schema: 1, id: $id, owner: "bundle-orch", workspace: "alpha", provider: "daytona",
-      purpose: "agent", agent: "bundle-orch", state: $st}' > "$XDG_DATA_HOME/cel/sandbox/receipts/$id.json"
+      purpose: "agent", agent: "bundle-orch", state: $st, caps: {models: ["m1"]}}' > "$XDG_DATA_HOME/cel/sandbox/receipts/$id.json"
 }
+_sandbox_relayed() { # <seconds ago the relay passed> [wake state] [seconds ago it was seen]
+  local f="$XDG_DATA_HOME/cel/sandbox/receipts/sbx-1-abc.json" now; now="$(date +%s)"
+  jq --argjson r "$((now - $1))" --arg w "${2:-}" --argjson s "$((now - ${3:-0}))" \
+    '.relayed_at = $r | if $w == "" then del(.wake) else .wake = {state: $w, ts: 1, seen_at: $s} end' "$f" > "$SP_FX/r" && mv "$SP_FX/r" "$f"
+}
+_wake_open() { cmd_inbox open --for root --workspace alpha --json 2>/dev/null | jq -s '[.[] | select(.fp == "orch-sandbox-wake-bundle")] | length'; }
 
-test_inbox_hooks_an_agent_in_a_sandbox_is_left_alone_with_one_note() {
+test_inbox_hooks_an_agent_in_a_sandbox_whose_wake_reports_is_left_alone() {
   _hooks_box || { sp_teardown; return 1; }
   _sandbox_agent running
+  _sandbox_relayed 5 watching 30
   # An alert from before the steward knew it is withdrawn.
   cmd_inbox send root "steward: bundle-orch cannot receive mail" --kind blocked --workspace alpha \
     --from steward --fp orch-nohook-bundle >/dev/null 2>&1
-  _hooks >/dev/null 2>&1
-  _hooks >/dev/null 2>&1
+  CEL_STEWARD_DEAF_CONFIRM=0 _hooks >/dev/null 2>&1
+  CEL_STEWARD_DEAF_CONFIRM=0 _hooks >/dev/null 2>&1
   assert_eq "$(_restarted)" "" || { sp_teardown; return 1; }
   assert_eq "$(_root_open)" "0" || { echo "open:"; cmd_inbox open --for root --workspace alpha --json; sp_teardown; return 1; }
-  assert_eq "$(_root_mail | grep -c 'in-sandbox wake is not built yet' || true)" "1" || { _root_mail; sp_teardown; return 1; }
-  assert_contains "$(_root_mail)" "host inbox hooks never go into a sandbox, and its in-sandbox wake is not built yet - it reads mail when it takes a turn; type to it until then" || { sp_teardown; return 1; }
-  ! _root_mail | grep -q -- '--restart' || { echo "a --restart was suggested for a sandbox agent"; sp_teardown; return 1; }
+  ! _root_mail | grep -q -- '--restart' || { echo "a restart was suggested"; _root_mail; sp_teardown; return 1; }
+  sp_teardown
+}
+
+test_inbox_hooks_an_agent_in_a_sandbox_without_its_wake_is_told_once_with_the_sandbox_fix() {
+  _hooks_box || { sp_teardown; return 1; }
+  _sandbox_agent running
+  _sandbox_relayed 5
+  CEL_STEWARD_DEAF_CONFIRM=0 _hooks >/dev/null 2>&1
+  CEL_STEWARD_DEAF_CONFIRM=0 _hooks >/dev/null 2>&1
+  assert_eq "$(_restarted)" "" || { echo "the steward restarted it"; sp_teardown; return 1; }
+  assert_eq "$(_wake_open)" 1 || { _root_mail; sp_teardown; return 1; }
+  assert_eq "$(_root_mail | grep -c 'in-sandbox inbox wake is not running' || true)" 1 || { _root_mail; sp_teardown; return 1; }
+  assert_contains "$(_root_mail)" "runs in sandbox sbx-1-abc and its in-sandbox inbox wake is not running (no in-sandbox inbox wake has reported)" || { sp_teardown; return 1; }
+  # The fix restarts only the runtime, in the same sandbox, and says so: it
+  # never tells the owner to do anything that loses the sandbox.
+  assert_contains "$(_root_mail)" "To start only its runtime again, in the same sandbox: close its Rex window (that only detaches from the sandbox, which keeps running with its files), then run this, which ends and starts again only the runtime's tmux session there and never stops, recreates or destroys the sandbox: cel run orchestrator --product bundle --workspace alpha --sandbox daytona --sandbox-models m1 --restart" || { _root_mail; sp_teardown; return 1; }
+  # A wake that went deaf, or stopped reporting, is the same.
+  _fresh; _sandbox_relayed 5 deaf 30
+  CEL_STEWARD_DEAF_CONFIRM=0 _hooks >/dev/null 2>&1
+  assert_contains "$(_root_mail)" "its inbox wake says deaf" || { _root_mail; sp_teardown; return 1; }
+  _fresh; _sandbox_relayed 5 watching 1200
+  CEL_STEWARD_DEAF_CONFIRM=0 _hooks >/dev/null 2>&1
+  assert_contains "$(_root_mail)" "its inbox wake has not reported for 20 minutes" || { _root_mail; sp_teardown; return 1; }
+  # Back: the alert is withdrawn.
+  _sandbox_relayed 5 watching 10
+  CEL_STEWARD_DEAF_CONFIRM=0 _hooks >/dev/null 2>&1
+  assert_eq "$(_wake_open)" 0 || { _root_mail; sp_teardown; return 1; }
+  sp_teardown
+}
+
+test_inbox_hooks_a_sandbox_agent_is_not_judged_without_a_current_relay_or_while_stopped() {
+  _hooks_box || { sp_teardown; return 1; }
+  _sandbox_agent running
+  _sandbox_relayed 900
+  CEL_STEWARD_DEAF_CONFIRM=0 _hooks >/dev/null 2>&1
+  assert_eq "$(_root_open)" 0 || { _root_mail; sp_teardown; return 1; }
+  _fresh; _sandbox_agent stopped; _sandbox_relayed 5
+  CEL_STEWARD_DEAF_CONFIRM=0 _hooks >/dev/null 2>&1
+  assert_eq "$(_root_open)" 0 || { _root_mail; sp_teardown; return 1; }
+  # A missing wake is said only once it has stayed missing (120 s by default).
+  _fresh; _sandbox_agent running; _sandbox_relayed 5
+  _hooks >/dev/null 2>&1
+  assert_eq "$(_wake_open)" 0 || { _root_mail; sp_teardown; return 1; }
   sp_teardown
 }
 

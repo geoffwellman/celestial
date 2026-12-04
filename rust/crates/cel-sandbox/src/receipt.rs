@@ -139,6 +139,31 @@ pub struct Receipt {
     /// minutes old.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub pending_since: Option<u64>,
+    /// The agent's in-sandbox inbox wake, as it last said (`cel sessions
+    /// wake`), brought up by the mail relay.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub wake: Option<Wake>,
+    /// When the mail relay last finished a pass (this host's clock), written
+    /// at most once a minute: what says the relay, and so `wake`, is current.
+    #[serde(default, skip_serializing_if = "is_zero")]
+    pub relayed_at: u64,
+}
+
+fn is_zero(n: &u64) -> bool {
+    *n == 0
+}
+
+/// An in-sandbox inbox wake's report.
+#[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq)]
+pub struct Wake {
+    /// `watching` (its watcher is alive), `deaf` (it is not), `off`.
+    pub state: String,
+    /// When the sandbox wrote it (the sandbox's clock).
+    #[serde(default)]
+    pub ts: u64,
+    /// When the relay first brought this report up (this host's clock).
+    #[serde(default)]
+    pub seen_at: u64,
 }
 
 #[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq)]
@@ -330,6 +355,8 @@ pub(crate) mod tests {
             session: None,
             branch: None,
             pending_since: None,
+            wake: None,
+            relayed_at: 0,
         }
     }
 

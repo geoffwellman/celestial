@@ -297,7 +297,7 @@ impl Provider for Fake {
         Ok(())
     }
 
-    async fn get(&self, pid: &str, path: &str, max: u64) -> Result<Vec<u8>> {
+    async fn get(&self, pid: &str, path: &str, max: u64) -> Result<Option<Vec<u8>>> {
         self.log(&format!("get {pid} {path}"));
         self.fail("get")?;
         let f = Self::map(&self.running(pid)?, path)?;
@@ -307,8 +307,9 @@ impl Provider for Fake {
             }
         }
         match fs::read(&f) {
-            Ok(b) => Ok(b),
-            Err(_) => bail!("no file {path} in sandbox {pid}"),
+            Ok(b) => Ok(Some(b)),
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(None),
+            Err(e) => bail!("cannot read {path} in sandbox {pid}: {e}"),
         }
     }
 

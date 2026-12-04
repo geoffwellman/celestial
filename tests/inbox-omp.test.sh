@@ -710,3 +710,167 @@ test_omp_inbox_busy_owner_mail_waits_for_agent_end_and_carries_id() {
   assert_contains "$(jq -r '.sent[0].m.content' <<<"$out")" "[$id]"
   assert_contains "$(jq -r '.sent[0].m.content' <<<"$out")" "owner says hi"
 }
+
+# IN A SANDBOX (docs/sandboxes.md "Mail"): the same hook, written there by
+# cel-agent (`cel hooks write pi`), with cel-agent as its `cel` and the
+# sandbox's own inbox, filled by the host's relay (`relay-in`). Host hooks
+# never go in; this is the one copy cel-agent carries, byte for byte. It
+# wakes an idle agent with an empty composer, once; never a busy one or one
+# with a draft; and says it is watching ($CEL_ROOT/state/wake.json).
+_omp_sandbox() { # -> SBX: a sandbox's /cel, with cel-agent as bin/cel
+  SBX="$(mktemp -d)"
+  mkdir -p "$SBX/bin" "$SBX/inbox" "$SBX/outbox"
+  cp "$XDG_DATA_HOME/cel/bin/current/cel-agent" "$SBX/bin/cel"
+  # Mail for the agent: the host's record, carried down as the relay carries
+  # it - one relay pass per message, 0.4 s apart (a burst the watcher sees
+  # as separate arrivals).
+  cat > "$SBX/mail.sh" <<SH
+#!/bin/bash
+i=0
+for m in "\$@"; do
+  h="\$(mktemp -d)"
+  CEL_INBOX_DIR="\$h" "$CEL_ROOT/bin/cel" inbox send widget-orch "\$m" --workspace demo --from alpha-orch >/dev/null 2>&1
+  find "\$h" -name '*.jsonl' -exec cat {} + > "$SBX/batch-\$i.jsonl"
+  rm -rf "\$h"; i=\$((i + 1))
+done
+for ((j = 0; j < i; j++)); do
+  [ "\$j" = 0 ] || sleep 0.4
+  "$SBX/bin/cel" relay-in --dir "$SBX/inbox" --ws demo "$SBX/batch-\$j.jsonl" >/dev/null
+done
+SH
+  chmod +x "$SBX/mail.sh"
+}
+_omp_sandbox_env() { env CEL_ROOT="$SBX" CEL_IN_SANDBOX=1 CEL_INBOX_DIR="$SBX/inbox" CEL_OUTBOX_DIR="$SBX/outbox" \
+  CEL_INBOX_WS=demo CEL_INBOX_ME=widget-orch CEL_WATCH_PARENT_POLL=1 "$@"; }
+# <scenario: idle|draft|busy|sendfails|burst> -> JSON report. sendfails: the
+# runtime refuses the first message. sendfails and burst follow the wake
+# with the turn it starts (before_agent_start, agent_end) and then watch
+# that nothing more is sent.
+_omp_sandbox_harness() {
+  _omp_sandbox_env CEL_INBOX_WAKE_MS="${WAKE_MS:-100}" CEL_INBOX_RETRY_MS=300 HOOK="$SBX/state/hooks/inbox.omp.ts" SCEN="$1" \
+    node --no-warnings - <<'JS'
+const { execFile } = require('node:child_process');
+(async () => {
+  const scen = process.env.SCEN;
+  const handlers = {};
+  const sent = [];
+  const state = { idle: scen !== 'busy', draft: scen === 'draft' ? 'half a thought' : '' };
+  const pi = {
+    on: (ev, fn) => { (handlers[ev] ||= []).push(fn); },
+    sendUserMessage: () => { throw new Error('typed into the composer'); },
+    sendMessage: (m, o) => {
+      const failed = scen === 'sendfails' && sent.length === 0;
+      sent.push({ content: m.content, triggerTurn: !!(o && o.triggerTurn), failed });
+      if (failed) throw new Error('the runtime refused the message');
+    },
+  };
+  const ctx = {
+    cwd: process.env.CEL_ROOT, hasUI: true, isIdle: () => state.idle,
+    ui: { notify: () => {}, getEditorText: () => state.draft, setEditorText: () => { throw new Error('composer touched'); } },
+  };
+  const fire = async (ev, e) => { let r; for (const fn of handlers[ev] || []) { const x = await fn({ type: ev, ...e }, ctx); if (x) r = x; } return r; };
+  const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
+  const until = async (ms, ok) => { for (let i = 0; i < ms / 100 && !ok(); i++) await sleep(100); };
+  const mod = await import(process.env.HOOK);
+  mod.default(pi);
+  await fire('session_start', {});
+  await sleep(1200); // the watcher must be attached
+  const mail = scen === 'burst' ? ['burst one', 'burst two', 'burst three'] : ['pick up WG-9 next'];
+  // Not blocking: the hook sees each arrival while the mail comes in.
+  await new Promise((r) => execFile(process.env.CEL_ROOT + '/mail.sh', mail, () => r()));
+  let before, turn = null;
+  if (scen === 'sendfails' || scen === 'burst') {
+    // The wake; after a failed send, its retry (no new mail, no turn between).
+    await until(5000, () => sent.some((s) => !s.failed));
+    before = sent.length;
+    // The turn the wake started, and its end; then nothing more comes.
+    turn = (await fire('before_agent_start', { prompt: '', systemPrompt: [] })) || null;
+    await fire('agent_end', {});
+    await sleep(1500);
+  } else {
+    await until(2500, () => sent.length > 0);
+    before = sent.length;
+    // The draft is sent, or the turn ends: the wake that was held back goes now.
+    state.draft = ''; state.idle = true;
+    await fire('agent_end', {});
+    await until(3000, () => sent.length > 0);
+  }
+  const wake = JSON.parse(require('node:fs').readFileSync(process.env.CEL_ROOT + '/state/wake.json', 'utf8'));
+  await fire('session_shutdown', {});
+  console.log(JSON.stringify({ before, sent, turn, wake }));
+  process.exit(0);
+})().catch((e) => { console.log(JSON.stringify({ error: String(e && e.stack || e) })); process.exit(0); });
+JS
+}
+
+test_omp_inbox_hook_in_a_sandbox_is_written_by_cel_agent_and_wakes_an_idle_agent_once() {
+  command -v node >/dev/null || return 0
+  _omp_sandbox
+  local out args
+  args="$(_omp_sandbox_env "$SBX/bin/cel" hooks write pi)" || { echo "cel hooks write pi failed: $args"; rm -rf "$SBX"; return 1; }
+  assert_eq "$(jq -c .args <<<"$args")" '["--extension","state/hooks/inbox.omp.ts"]' || { rm -rf "$SBX"; return 1; }
+  cmp -s "$SBX/state/hooks/inbox.omp.ts" "$HOOK" || { echo "the hook cel-agent wrote is not tools/hooks/inbox.omp.ts"; rm -rf "$SBX"; return 1; }
+  out="$(_omp_sandbox_harness idle)"
+  assert_eq "$(jq -r '.error // ""' <<<"$out")" "" || { rm -rf "$SBX"; return 1; }
+  assert_eq "$(jq '.sent | length' <<<"$out")" 1 || { echo "$out"; rm -rf "$SBX"; return 1; }
+  assert_contains "$(jq -r '.sent[0].content' <<<"$out")" "pick up WG-9 next" || { rm -rf "$SBX"; return 1; }
+  assert_eq "$(jq -r '.sent[0].triggerTurn' <<<"$out")" true || { rm -rf "$SBX"; return 1; }
+  assert_eq "$(_omp_sandbox_env "$SBX/bin/cel" inbox count)" 0 || { rm -rf "$SBX"; return 1; }
+  # It says it is watching, for the host's steward to see.
+  assert_eq "$(jq -r .wake.state <<<"$out")" watching || { echo "$out"; rm -rf "$SBX"; return 1; }
+  rm -rf "$SBX"
+}
+
+test_omp_inbox_hook_in_a_sandbox_never_wakes_over_a_draft_or_a_busy_turn() {
+  command -v node >/dev/null || return 0
+  local scen out
+  for scen in draft busy; do
+    _omp_sandbox
+    _omp_sandbox_env "$SBX/bin/cel" hooks write pi >/dev/null || { echo "cel hooks write pi failed"; rm -rf "$SBX"; return 1; }
+    out="$(_omp_sandbox_harness "$scen")"
+    assert_eq "$(jq -r '.error // ""' <<<"$out")" "" || { rm -rf "$SBX"; return 1; }
+    # Held back while the draft is there or the turn runs...
+    assert_eq "$(jq -r .before <<<"$out")" 0 || { echo "$scen: woke anyway: $out"; rm -rf "$SBX"; return 1; }
+    # ...then delivered once.
+    assert_eq "$(jq '.sent | length' <<<"$out")" 1 || { echo "$scen: $out"; rm -rf "$SBX"; return 1; }
+    rm -rf "$SBX"
+  done
+}
+
+# A send the runtime refuses loses nothing: the mail stays owed and the wake
+# is retried on its own (no new mail, no turn), delivering it once.
+test_omp_inbox_hook_in_a_sandbox_keeps_mail_owed_after_a_failed_send_and_delivers_it_once() {
+  command -v node >/dev/null || return 0
+  _omp_sandbox
+  local out
+  _omp_sandbox_env "$SBX/bin/cel" hooks write pi >/dev/null || { echo "cel hooks write pi failed"; rm -rf "$SBX"; return 1; }
+  out="$(_omp_sandbox_harness sendfails)"
+  assert_eq "$(jq -r '.error // ""' <<<"$out")" "" || { rm -rf "$SBX"; return 1; }
+  assert_eq "$(jq -c '[.sent[] | .failed]' <<<"$out")" '[true,false]' || { echo "$out"; rm -rf "$SBX"; return 1; }
+  assert_eq "$(jq -r '.sent[1].triggerTurn' <<<"$out")" true || { rm -rf "$SBX"; return 1; }
+  assert_eq "$(jq -r '.sent[1].content' <<<"$out" | grep -o 'pick up WG-9 next' | wc -l)" 1 || { echo "$out"; rm -rf "$SBX"; return 1; }
+  # Not again at the turn it started, and none of it left unread.
+  assert_eq "$(jq -c .turn <<<"$out")" null || { echo "$out"; rm -rf "$SBX"; return 1; }
+  assert_eq "$(_omp_sandbox_env "$SBX/bin/cel" inbox count)" 0 || { rm -rf "$SBX"; return 1; }
+  assert_eq "$(jq -r .wake.state <<<"$out")" watching || { echo "$out"; rm -rf "$SBX"; return 1; }
+  rm -rf "$SBX"
+}
+
+# Several messages in a row, each its own relay pass: one wake, carrying
+# each once; the turn it starts and the time after bring none of it again.
+test_omp_inbox_hook_in_a_sandbox_wakes_once_for_a_burst_and_drains_it_once() {
+  command -v node >/dev/null || return 0
+  _omp_sandbox
+  local out m
+  _omp_sandbox_env "$SBX/bin/cel" hooks write pi >/dev/null || { echo "cel hooks write pi failed"; rm -rf "$SBX"; return 1; }
+  out="$(WAKE_MS=2000 _omp_sandbox_harness burst)"
+  assert_eq "$(jq -r '.error // ""' <<<"$out")" "" || { rm -rf "$SBX"; return 1; }
+  assert_eq "$(jq '.sent | length' <<<"$out")" 1 || { echo "$out"; rm -rf "$SBX"; return 1; }
+  assert_eq "$(jq -r '.sent[0].triggerTurn' <<<"$out")" true || { rm -rf "$SBX"; return 1; }
+  for m in 'burst one' 'burst two' 'burst three'; do
+    assert_eq "$(jq -r '.sent[0].content' <<<"$out" | grep -o "$m" | wc -l)" 1 || { echo "$m: $out"; rm -rf "$SBX"; return 1; }
+  done
+  assert_eq "$(jq -c .turn <<<"$out")" null || { echo "$out"; rm -rf "$SBX"; return 1; }
+  assert_eq "$(_omp_sandbox_env "$SBX/bin/cel" inbox count)" 0 || { rm -rf "$SBX"; return 1; }
+  rm -rf "$SBX"
+}

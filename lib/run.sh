@@ -1799,7 +1799,8 @@ _run_sandbox_up() ( # provider name ws inbox-me cwd runtime env-role models toke
   # else under /cel stay as they are. <fail> says why and stops: a new
   # sandbox is destroyed with it, a resumed one never.
   _launch() { # <fail> <args...>
-    local fail="$1" i=0 a f n ti
+    local fail="$1" i=0 a f n ti hk
+    local -a hook_args=()
     shift
     "$cel" sandbox exec "$id" --workdir /cel -- sh -c 'command -v "$1"' sh "$bin" >/dev/null 2>&1 \
       || "$fail" "cel run --sandbox: $provider's sandbox has no $bin for runtime $rt"
@@ -1813,6 +1814,16 @@ _run_sandbox_up() ( # provider name ws inbox-me cwd runtime env-role models toke
         && "$cel" sandbox put "$id" "$tmp/models.json" /cel/state/pi/models.json --mode 0600 >/dev/null \
         || "$fail" "cel run --sandbox: pi's models config could not be put in"
     fi
+    # THE INBOX WAKE IN THE SANDBOX: the runtime's own hooks, which cel-agent
+    # carries (the host's files, byte for byte) and writes under
+    # $CEL_ROOT/state/hooks; the arguments that load them come back with
+    # paths relative to $CEL_ROOT. A runtime with none reads its mail when it
+    # takes a turn, and that is said.
+    hk="$("$cel" sandbox exec "$id" --workdir /cel -- ./bin/cel hooks write "$rt" 2>/dev/null | jq -r .stdout)" \
+      && mapfile -t hook_args < <(jq -er '.args[]' <<<"$hk" 2>/dev/null) && jq -e '.args' <<<"$hk" >/dev/null 2>&1 \
+      || "$fail" "cel run --sandbox: cel-agent could not write the in-sandbox hooks for $rt in sandbox $id"
+    [ "${#hook_args[@]}" -gt 0 ] \
+      || printf '  cel run --sandbox: runtime %s has no in-sandbox inbox wake; it reads its mail when it takes a turn\n' "$rt" >&2
     # The launch script: the model token (model.env), then the runtime and
     # its arguments.
     {
@@ -1821,7 +1832,11 @@ _run_sandbox_up() ( # provider name ws inbox-me cwd runtime env-role models toke
       printf 'export CEL_ROLE=%q CEL_AGENT_NAME=%q\n' "$env_role" "$name"
       printf 'if [ -d "$CEL_ROOT/state/terminfo" ]; then export TERMINFO="$CEL_ROOT/state/terminfo"; fi\n'
       [ "$rt" != pi ] || printf 'export PI_CODING_AGENT_DIR="$CEL_ROOT/state/pi"\n'
+      printf 'export CEL_IN_SANDBOX=1\n'
       printf 'cd "$CEL_ROOT/work"\nexec %q' "$bin"
+      for a in "${hook_args[@]}"; do
+        case "$a" in state/*) printf ' "$CEL_ROOT"/%q' "$a" ;; *) printf ' %q' "$a" ;; esac
+      done
       for a in "$@"; do
         f="$(_run_sandbox_arg_file "$a")"
         if [ -n "$f" ]; then
@@ -1872,6 +1887,11 @@ _run_sandbox_up() ( # provider name ws inbox-me cwd runtime env-role models toke
       "$cel" sandbox exec "$id" --workdir /cel -- ./bin/cel version --json >/dev/null \
         || _run_sandbox_fail "cel run --sandbox: the current cel-agent does not answer in $id"
       c_ok "cel-agent in $id brought up to the host's ($want)" >&2
+    fi
+    # --restart: the runtime in it goes first, so it starts again below.
+    if [ "${sandbox_restart:-0}" = 1 ]; then
+      "$cel" sandbox exec "$id" --workdir /cel -- tmux kill-session -t agent >/dev/null 2>&1 || true
+      printf '  cel run --sandbox: stopped the runtime in sandbox %s, to start it again\n' "$id" >&2
     fi
     # The agent is still in its tmux session unless the sandbox restarted;
     # if it is gone, it starts again from the launch this cel writes.
@@ -3152,7 +3172,7 @@ _run_lane_remember_current_model() { # cwd name runtime model pid dry
 _cmd_run() { # shared role/runtime resolution; cmd_run holds admission for actual starts
   local role="" repo="" product="" workspace="" branch="" pr="" dry_run=0 force=0
   local restart=0 fresh=0 pane_opt="" solo_forced=0 lane=""
-  local sandbox="" sandbox_models="" sandbox_tokens=2000000 sandbox_requests=1000 sandbox_ttl=1440
+  local sandbox="" sandbox_models="" sandbox_tokens=2000000 sandbox_requests=1000 sandbox_ttl=1440 sandbox_restart=0
   local profile="" model_opt="" thinking_opt="" remember_model_pid="" handoff=""
   local CEL_OPENCODE_CONFIG_FILE="" CEL_OPENCODE_AGENT=""
   local session_backend="${CEL_SESSION_BACKEND:-}" backend_opt=""
@@ -3234,8 +3254,11 @@ _cmd_run() { # shared role/runtime resolution; cmd_run holds admission for actua
   # native session here; reconnecting reuses the sandbox.
   if [ -n "$sandbox" ]; then
     case "$role" in root|orchestrator) ;; *) die "cel run --sandbox: only a product's agent or root runs in a sandbox" ;; esac
-    [ -z "$pane_opt$handoff$remember_model_pid" ] && [ "$restart" = 0 ] \
-      || die 'cel run --sandbox: --restart, --pane and --handoff are for agents on this host; to start the agent in its sandbox again, stop its Rex window and run the same line'
+    [ -z "$pane_opt$handoff$remember_model_pid" ] \
+      || die 'cel run --sandbox: --pane and --handoff are for agents on this host; to start the agent in its sandbox again, stop its Rex window and run the same line'
+    # --restart starts the runtime in its sandbox again (its tmux session
+    # goes first); nothing on this host is restarted in place.
+    sandbox_restart="$restart" restart=0
     [ -z "$backend_opt" ] || [ "$backend_opt" = rex ] || die 'cel run --sandbox: an agent in a sandbox is watched through Rex (--session-backend rex)'
     [ -n "$sandbox_models" ] \
       || die 'cel run --sandbox: name the models its capped token may use (--sandbox-models a,b): the proxy refuses every other'
