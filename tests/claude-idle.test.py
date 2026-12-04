@@ -350,8 +350,14 @@ esac
             state["status"] = next(states)
 
         sleeps = []
+        real_sleep = idle.time.sleep
 
+        # idle.time IS the time module, so this patch is everyone's sleep:
+        # subprocess.run(timeout=...) in the wake note sleeps while its child
+        # exits. Only the watcher's poll counts; any other sleep is real.
         def sleep(seconds):
+            if seconds != idle.POLL_SECONDS:
+                return real_sleep(seconds)
             sleeps.append(seconds)
             if len(sleeps) == 3:
                 raise StopIteration
