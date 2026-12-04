@@ -114,8 +114,10 @@ PY
 }
 _mr_down() {
   local p
+  # Continued first: a test that stopped the lifecycle unit (SIGSTOP) and
+  # ended before it sent SIGCONT would leave it stopped, its SIGTERM pending.
   # shellcheck disable=SC2086 # one pid per word
-  for p in $_MR_PIDS; do kill "$p" 2>/dev/null || true; done
+  for p in $_MR_PIDS; do kill -CONT "$p" 2>/dev/null || true; kill "$p" 2>/dev/null || true; done
   [ ! -s "$T/relay.pid" ] || kill "$(cat "$T/relay.pid")" 2>/dev/null || true
   rm -rf "$T"
 }
