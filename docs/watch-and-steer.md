@@ -9,10 +9,13 @@
   `box 6.9G free of 24G` on each workspace's head line; `--json` carries the
   numbers and a `box` block. The steward raises one blocker under 10% naming
   the largest trees (cleared at 15%) — it never kills anything.
-- **`cel dash`** — one dashboard for the whole box: an attention queue ("needs
-  you"), every in-flight branch joined with its agent + PR + CI state across
-  every workspace, sticky filters, and a composer that mails a product agent.
-  The old `/classic` page is retired and redirects to `/`.
+- **`cel dash`** — one dashboard for the whole box. Its front door is the
+  factory home: every product with its product agent, the other agents
+  running for it (long- and short-lived), its open PRs and worktrees, what
+  needs you, and the subscription windows, filtered by workspace. The
+  pipelines, runs, decisions and risk checkpoint screens are placeholders
+  for now. The classic page - attention queue, decisions board, composer,
+  rooms - stays at `/classic` for one release; answer decisions there.
 - **`cel publish <file>`** — self-hosted pages server (tailnet-private by
   default, per-document promotion to a public tier). Published pages carry a
   feedback widget that routes straight back to the agent that published them —

@@ -7,7 +7,7 @@
 // a pane: a dashboard that could would be a remote shell behind a cookie.
 import { existsSync, readFileSync, readdirSync, writeFileSync, appendFileSync, mkdirSync } from 'node:fs';
 import { join, dirname, resolve } from 'node:path';
-import { homedir, cpus, loadavg, totalmem, freemem, networkInterfaces } from 'node:os';
+import { homedir, hostname, cpus, loadavg, totalmem, freemem, networkInterfaces } from 'node:os';
 import { connect } from 'node:net';
 import { execFile } from 'node:child_process';
 import { randomBytes } from 'node:crypto';
@@ -29,7 +29,7 @@ const STUCK = {
   merge_conflict: 'has merge conflicts - rebase it',
 };
 
-export const createV2 = ({ cfg, run, cached, cache, CEL_ROOT, INBOX_DIR, REGISTRY, agents: agentsCold, STATE_DIR, saved }) => {
+export const createV2 = ({ cfg, run, cached, cache, CEL_ROOT, INBOX_DIR, REGISTRY, agents: agentsCold, STATE_DIR, saved, decisions = async () => null }) => {
   const SAMPLES = () => process.env.CEL_SAMPLES_FILE || join(process.env.XDG_DATA_HOME || join(homedir(), '.local/share'), 'cel/samples.jsonl');
   const ACTIVITY = () => join(STATE_DIR, 'dash-activity.jsonl');
   const SEEN = () => join(STATE_DIR, 'dash-seen.json');
@@ -440,7 +440,7 @@ export const createV2 = ({ cfg, run, cached, cache, CEL_ROOT, INBOX_DIR, REGISTR
     const mains = []; const lanes = []; const reviewers = []; const rest = []; const keys = [];
     for (const a of ag) {
       const cwd = a.cwd;
-      const me = { name: a.name, status: a.status, pane: a.pane, backend: a.backend, cwd };
+      const me = { name: a.name, status: a.status, pane: a.pane, backend: a.backend, runtime: a.runtime || null, cwd };
       if (!me.name) continue;
       // a pane whose directory was deleted is no live lane (lib/mode.sh)
       const lane = [];
@@ -642,6 +642,102 @@ export const createV2 = ({ cfg, run, cached, cache, CEL_ROOT, INBOX_DIR, REGISTR
     const id = await identities(wss);
     const pulls = await open(wss);
     return fleetOf(id, pulls, await approvals(wss, pulls));
+  };
+
+  // ---- home: the factory screen (tools/dash/app) ----------------------------
+  // One answer for the app's home, joined from reads the cards above already
+  // make - the roster, the gh pass, `cel solo approvals`, `cel quota` - plus
+  // `cel fleet --json` for what only it knows: each product agent's model,
+  // start and unread mail, each product's worktree count, the box's memory.
+  // A read with no answer within the fast wait is named in `loading` (its
+  // run carries on behind), one that failed in `unavailable`: the page says
+  // which, rather than drawing a calm zero. The PR pass and the approvals
+  // are kept whole per scope: a repo gh cannot read is retried per pass, and
+  // a pass that waits on it must still reach the next ask.
+  const boxFleet = () => slow('home:fleet', 15000, async () => {
+    const out = await run(CEL(), ['fleet', '--json'], 30000);
+    try { const j = JSON.parse(out || ''); return j && Array.isArray(j.workspaces) ? j : null; } catch { return null; }
+  });
+  const within = (p, ms) => Promise.race([Promise.resolve(p).then((v) => ({ v }), () => ({ v: null })), sleep(ms).then(() => null)]);
+  const home = async (wss, all) => {
+    const wait = FAST_WAIT();
+    const loading = []; const unavailable = [];
+    const read = async (name, p) => {
+      const r = await within(p, wait);
+      if (!r) { loading.push(name); return null; }
+      if (r.v === null || r.v === undefined) { unavailable.push(name); return null; }
+      return r.v;
+    };
+    const k = wsKey(wss);
+    const [id, doc, needs, pulls, use] = await Promise.all([
+      read('agents', identities(wss)), read('fleet', boxFleet()), read('decisions', decisions()),
+      read('prs', slow(`home:open:${k}`, 60000, () => open(wss))), read('usage', usage(wss)),
+    ]);
+    // a repo gh could not list (and never has) is named, not drawn as no PRs
+    for (const ws of wss) for (const r of ws.repos) if (r && r.slug && failing.has(`gh:open:${r.slug}`)) unavailable.push(`prs:${r.name}`);
+    const appr = pulls ? await read('approvals', slow(`home:approvals:${k}`, 60000, () => approvals(wss, pulls))) : null;
+    if (use && failing.has('quota')) unavailable.push('usage');
+    const f = fleetOf(id || { mains: [], lanes: [], reviewers: [] }, pulls || [], appr || new Map());
+    const docWs = (n) => ((doc && doc.workspaces) || []).find((x) => x.name === n) || {};
+    const isoSecs = (s) => (Number(s) > 0 ? new Date(Number(s) * 1000).toISOString() : null);
+    const agentsOut = [];
+    const products = [];
+    for (const ws of wss) {
+      const dw = docWs(ws.name);
+      const units = dw.units || [];
+      const orchs = dw.orchestrators || [];
+      const reposOf = (p) => {
+        const u = units.find((x) => x.name === p);
+        if (u && Array.isArray(u.repos) && u.repos.length) return u.repos;
+        return ws.repos.some((r) => r && r.name === p) ? [p] : [];
+      };
+      const productOfRepo = (repo) => (ws.products.find((p) => reposOf(p.name).includes(repo)) || {}).name || null;
+      for (const o of f.orchestrators.filter((x) => x.ws === ws.name)) {
+        const d = orchs.find((x) => x.name === o.name) || {};
+        agentsOut.push({ name: o.name, ws: ws.name, product: o.product || (o.repo ? productOfRepo(o.repo) : null),
+          role: o.lane ? 'lane' : o.product ? 'product agent' : 'workspace agent', ...(o.lane ? { lane: o.lane } : {}),
+          status: o.status || 'unknown', runtime: o.runtime || null, backend: o.backend || null,
+          model: d.model && d.model !== '-' ? d.model : null, since: isoSecs(d.since), unread: Number(d.unread) || 0,
+          ...(o.branch ? { branch: o.branch } : {}), ...(o.pr ? { pr: o.pr, repo: o.repo } : {}) });
+      }
+      for (const r of f.reviewers.filter((x) => x.ws === ws.name)) {
+        agentsOut.push({ name: r.name, ws: ws.name, product: productOfRepo(r.repo), role: r.kind === 'qa' ? 'QA' : 'reviewer',
+          status: r.status || 'unknown', runtime: r.runtime || null, backend: r.backend || null, repo: r.repo, pr: r.pr,
+          ...(r.focus ? { focus: r.focus } : {}), ...(r.title ? { title: r.title } : {}) });
+      }
+      for (const p of ws.products) {
+        const u = units.find((x) => x.name === p.name) || null;
+        const d = orchs.find((x) => x.product === p.name || x.name === `${p.name}-orch`) || null;
+        const mine = agentsOut.filter((a) => a.ws === ws.name && a.product === p.name);
+        const main = mine.find((a) => a.role === 'product agent') || null;
+        const repos = reposOf(p.name);
+        const prs = f.prs.filter((x) => x.ws === ws.name && repos.includes(x.repo));
+        products.push({ ws: ws.name, name: p.name, mode: p.mode, repos,
+          agent: main ? { name: main.name, status: main.status, model: main.model, since: main.since, unread: main.unread }
+            : d ? { name: d.name, status: 'down', model: d.model && d.model !== '-' ? d.model : null, since: null, unread: Number(d.unread) || 0 } : null,
+          lanes: mine.filter((a) => a.role === 'lane').map((a) => ({ name: a.name, lane: a.lane, status: a.status })),
+          worktrees: u && Number.isFinite(Number(u.solo_worktrees)) ? Number(u.solo_worktrees) : null,
+          agents: { total: mine.length, working: mine.filter((a) => a.status === 'working').length, blocked: mine.filter((a) => a.status === 'blocked').length },
+          prs: { open: prs.length, approved: prs.filter((x) => x.review === 'APPROVED').length,
+            changes: prs.filter((x) => x.review === 'CHANGES_REQUESTED').length, draft: prs.filter((x) => x.draft).length,
+            conflicting: prs.filter((x) => x.mergeable === 'CONFLICTING').length } });
+      }
+    }
+    const open_ = (needs || []).filter((d) => d && (all || wss.some((w) => w.name === d.workspace)));
+    const byWs = new Map();
+    for (const d of open_) { const k = d.workspace || '?'; const e = byWs.get(k) || { ws: k, n: 0, urgent: 0 }; e.n++; if (d.urgent) e.urgent++; byWs.set(k, e); }
+    const box = doc && doc.box ? { host: hostname(), total_mb: doc.box.total_mb ?? null, used_pct: doc.box.used_pct ?? null,
+      agents_rss_mb: doc.box.agents_rss_mb ?? null } : { host: hostname() };
+    return {
+      at: new Date().toISOString(), workspaces: wss.map((w) => w.name), registry: (await workspaces()).map((w) => w.name),
+      products, agents: agentsOut,
+      prs: f.prs.map((p) => ({ ...p, product: (products.find((x) => x.ws === p.ws && x.repos.includes(p.repo)) || {}).name || null })),
+      needsYou: needs ? { total: open_.length, urgent: open_.filter((d) => d.urgent).length, by: [...byWs.values()] } : null,
+      usage: use && !failing.has('quota') ? { summary: use.summary, groups: use.groups.map((g) => ({ provider: g.provider, title: g.title,
+        accounts: g.accounts.map((a) => ({ who: a.who, state: a.state, reason: a.reason, at_risk: a.at_risk, tags: a.tags,
+          windows: a.windows.map(({ history, ...w }) => w) })) })), balances: use.balances } : null,
+      box, loading, unavailable,
+    };
   };
 
   // ---- feature teams --------------------------------------------------------
@@ -1220,7 +1316,7 @@ export const createV2 = ({ cfg, run, cached, cache, CEL_ROOT, INBOX_DIR, REGISTR
   // one feed's answer as { v, t }: `since` is per browser (its cookie and
   // ?at), so it is built fresh from the cached activity and stuck lists; every
   // other feed is cached whole per (feed, query)
-  const FEED_NAMES = new Set(['since', 'activity', 'stuck', 'lanes', 'load', 'merges', 'cycle', 'heat', 'usage', 'fleet', 'services', 'teams']);
+  const FEED_NAMES = new Set(['since', 'activity', 'stuck', 'lanes', 'load', 'merges', 'cycle', 'heat', 'usage', 'fleet', 'services', 'teams', 'home']);
   const answer = async (name, req, url, wss, peek = false) => {
     if (name === 'since') {
       const v = await since(req, url, wss, peek === 'now' ? 'now' : false);
@@ -1237,6 +1333,7 @@ export const createV2 = ({ cfg, run, cached, cache, CEL_ROOT, INBOX_DIR, REGISTR
     if (name === 'merges') q.set('days', n('days', 14, 1, 90));
     if (name === 'cycle') q.set('days', n('days', 30, 1, 365));
     if (name === 'heat') q.set('days', n('days', 28, 1, 365));
+    if (name === 'home' && filterOf(url) === 'all') q.set('all', '1');
     const key = `${name}:${wsKey(wss)}?${q}`;
     const raw = url;
     url = new URL(`http://localhost/?${q}`);
@@ -1258,6 +1355,9 @@ export const createV2 = ({ cfg, run, cached, cache, CEL_ROOT, INBOX_DIR, REGISTR
       case 'heat': return feed(key, () => heat(url, wss), peek);
       case 'usage': return feed(key, () => usage(wss), peek);
       case 'fleet': return feed(key, () => fleet(wss), peek);
+      // Not a `feed`: home names its own failed and pending reads, so one gh
+      // failure elsewhere must not hold its next answer back as degraded.
+      case 'home': { const v = await slow(`homefeed:${key}`, 3000, () => home(wss, q.has('all'))); return v && { v, at: Date.parse(v.at) }; }
       case 'teams': return feed(key, () => teams(wss), peek);
       default: return feed(key, () => services(wss), peek);
     }

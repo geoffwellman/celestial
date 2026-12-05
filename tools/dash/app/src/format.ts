@@ -1,0 +1,20 @@
+export function ago(at: string | null | undefined, now = Date.now()) {
+  if (!at) return ""
+  const secs = Math.max(0, (now - new Date(at).getTime()) / 1000)
+  if (!Number.isFinite(secs)) return ""
+  if (secs < 90) return "just now"
+  if (secs < 5400) return `${Math.round(secs / 60)} min`
+  if (secs < 129600) return `${Math.round(secs / 3600)} h`
+  return `${Math.round(secs / 86400)} d`
+}
+
+export function plural(n: number, one: string, many = `${one}s`) {
+  return `${n} ${n === 1 ? one : many}`
+}
+
+export function clock(at: string | null | undefined) {
+  if (!at) return ""
+  return new Date(at).toLocaleTimeString([], { hour: "2-digit", minute: "2-digit", second: "2-digit" })
+}
+
+export const LONG_LIVED = new Set(["product agent", "workspace agent", "lane"])

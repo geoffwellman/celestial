@@ -1,0 +1,135 @@
+import { useEffect, useState } from "react"
+
+export interface Agent {
+  name: string
+  ws: string
+  product: string | null
+  role: "product agent" | "workspace agent" | "lane" | "reviewer" | "QA"
+  lane?: string
+  status: string
+  runtime: string | null
+  backend: string | null
+  model?: string | null
+  since?: string | null
+  unread?: number
+  branch?: string
+  pr?: number
+  repo?: string
+  focus?: string
+  title?: string
+}
+
+export interface Product {
+  ws: string
+  name: string
+  mode: string
+  repos: string[]
+  agent: { name: string; status: string; model: string | null; since: string | null; unread: number } | null
+  lanes: { name: string; lane: string; status: string }[]
+  worktrees: number | null
+  agents: { total: number; working: number; blocked: number }
+  prs: { open: number; approved: number; changes: number; draft: number; conflicting: number }
+}
+
+export interface PullRequest {
+  ws: string
+  repo: string
+  number: number
+  title: string
+  url: string
+  branch: string
+  review: string
+  mergeable: string
+  draft: boolean
+  waiting?: string[]
+  product: string | null
+}
+
+export interface UsageWindow {
+  label: string
+  name: string
+  scope: string | null
+  used_pct: number
+  projected_pct: number
+  level: "ok" | "warn" | "bad"
+  at_risk: boolean
+  resets: string | null
+}
+
+export interface UsageAccount {
+  who: string
+  state: string
+  reason: string
+  at_risk: boolean
+  tags: string[]
+  windows: UsageWindow[]
+}
+
+export interface Usage {
+  summary: {
+    at_risk: { who: string; provider: string; window: string }[]
+    orch: { serving: number; of: number }
+    below_floor: number
+    funded: number
+    funded_by: string[]
+  }
+  groups: { provider: string; title: string; accounts: UsageAccount[] }[]
+  balances: { provider: string; workspaces: string[]; remaining: number | null; vetoed: boolean }[]
+}
+
+export interface Home {
+  at: string
+  workspaces: string[]
+  registry: string[]
+  products: Product[]
+  agents: Agent[]
+  prs: PullRequest[]
+  needsYou: { total: number; urgent: number; by: { ws: string; n: number; urgent: number }[] } | null
+  usage: Usage | null
+  box: { host: string; total_mb?: number | null; used_pct?: number | null; agents_rss_mb?: number | null }
+  loading: string[]
+  unavailable: string[]
+}
+
+const REFRESH_MS = 8000
+const LOADING_REFRESH_MS = 2000
+
+export interface Feed {
+  data: Home | null
+  error: string | null
+}
+
+// One poll per workspace filter. While the server is still reading a source
+// it says so in `loading`, and the next ask comes sooner.
+export function useHome(ws: string): Feed {
+  const [state, setState] = useState<Feed & { ws: string }>({ data: null, error: null, ws })
+  useEffect(() => {
+    let alive = true
+    let timer: ReturnType<typeof setTimeout> | undefined
+    const controller = new AbortController()
+    const tick = async () => {
+      let next = REFRESH_MS
+      try {
+        const response = await fetch(`/api/v2/home?ws=${encodeURIComponent(ws)}`, {
+          signal: controller.signal,
+          headers: { accept: "application/json" },
+        })
+        if (!response.ok) throw new Error(`${response.status} ${(await response.text()).slice(0, 120)}`)
+        const data = (await response.json()) as Home
+        if (data.loading.length) next = LOADING_REFRESH_MS
+        if (alive) setState({ data, error: null, ws })
+      } catch (error) {
+        if (!alive || controller.signal.aborted) return
+        setState((s) => ({ ...s, ws, error: error instanceof Error ? error.message : String(error) }))
+      }
+      if (alive) timer = setTimeout(tick, next)
+    }
+    void tick()
+    return () => {
+      alive = false
+      controller.abort()
+      clearTimeout(timer)
+    }
+  }, [ws])
+  return state.ws === ws ? state : { data: null, error: null }
+}

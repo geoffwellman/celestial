@@ -65,13 +65,12 @@ test_dash_one_old_ports_are_closed() {
   _do_down
 }
 
-# /classic is retired and only redirects to / (docs/watch-and-steer.md still documents it).
-test_dash_one_classic_redirects_to_the_front_door() {
+# /classic serves the classic page for one release beside the app at /.
+test_dash_one_classic_is_served_beside_the_app() {
   _do_setup
   "$CEL_ROOT/bin/cel" dash --ensure >/dev/null 2>&1
-  local hdr; hdr="$(curl -s -m 3 -o /dev/null -D - "http://127.0.0.1:$PA/classic?ws=beta" | tr -d '\r')"
-  assert_contains "$hdr" "302"
-  assert_contains "$hdr" "location: /"
+  assert_contains "$(curl -s -m 3 "http://127.0.0.1:$PA/classic?ws=beta")" 'src="/v2.js"'
+  assert_contains "$(curl -s -m 3 "http://127.0.0.1:$PA/")" 'id="root"'
   assert_eq "$(curl -sf "http://127.0.0.1:$PA/api/state?ws=beta" | jq -r .workspace)" "beta"
   _do_down
 }

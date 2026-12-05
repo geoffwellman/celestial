@@ -1,0 +1,6 @@
+### Added
+- `cel dash` opens on the factory home, a new app on UI SDK (`@ui-sdk/core` and `@ui-sdk/react` 0.1.0-beta.24, React 19, built with Vite in `tools/dash/app`; P4 1/6 of the factory plan). Every product with its product agent (status, model, unread mail), the other agents running for it, its open PRs and worktree count; every running agent as long- or short-lived; the Needs-you count; the subscription windows from `cel quota`; filtered by workspace (`?ws=<name>`). A source still being read or unreadable says so rather than showing none. Pipelines, Runs, Decisions and Risk checkpoint have their paths (`/pipelines`, `/runs`, `/decisions`, `/risk`) and are placeholders for now.
+- `/api/v2/home`: the home's one feed, joined from the roster, `cel fleet --json`, the gh pass, `cel solo approvals`, `cel decide list` and `cel quota`.
+- The app's build (`tools/dash/app/dist`) is committed: a box serves what it pulled, with no npm or network at install or update. CI rebuilds it and fails when it differs.
+### Changed
+- The classic page is back at `/classic` for one release beside the app (it was a redirect to `/`): answer decisions, open rooms and send work there until the app does. The dashboard's URL is unchanged; an old `/#room=<name>` link opens the room on `/classic`.

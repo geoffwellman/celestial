@@ -45,6 +45,7 @@ if [ "\$1" = services ]; then
 fi
 if [ "\$1" = quota ] && [ -f "$T/quota.json" ]; then cat "$T/quota.json"; exit 0; fi
 if [ "\$1" = quota ]; then printf '%s' '{"subscriptions":[{"provider":"claude","label":"alpha@example.invalid","windows":[{"name":"5h","scope":null,"used_pct":40,"resets_at":"$(date -u -d '@'$(( $(date +%s) + 9000 )) +%Y-%m-%dT%H:%M:%SZ)"}]}]}'; exit 0; fi
+if [ "\$1" = fleet ]; then printf '%s' '{"workspaces":[{"name":"alpha","units":[{"name":"widget","mode":"solo","repos":["widget"],"solo_worktrees":3}],"orchestrators":[{"name":"widget-orch","ws":"alpha","product":"widget","model":"gw/claude-opus","since":1795000000,"unread":2}]}],"box":{"total_mb":8192,"used_pct":40,"agents_rss_mb":1024}}'; exit 0; fi
 exec "$CEL_ROOT/bin/cel" "\$@"
 EOF
   chmod +x "$T/bin/herdr" "$T/bin/gh" "$T/bin/cel"
@@ -450,6 +451,50 @@ test_v2_fleet_lists_orchestrators_and_prs_across_workspaces() {
   f="$(_v2_get "$(_v2_url 'fleet?ws=bundle')")"
   assert_eq "$(printf '%s' "$f" | jq -r '[.orchestrators[].name] | join(",")')" "bundle-orch"
   assert_eq "$(printf '%s' "$f" | jq '.prs | length')" "0"
+  _v2_down
+}
+
+# The app's home: one answer joining the roster, `cel fleet --json`, the gh
+# pass, decisions and `cel quota` - per product its agent (with the model,
+# start and unread mail only `cel fleet` knows), its other agents, its PRs
+# and its worktree count. Polled until nothing is still loading.
+_v2_home() { # <query> -> the first answer with nothing loading
+  local h i
+  for i in $(seq 1 60); do
+    h="$(_v2_get "$(_v2_url "home?$1")")"
+    [ "$(printf '%s' "$h" | jq -c .loading)" = "[]" ] && { printf '%s' "$h"; return 0; }
+    sleep 0.5
+  done
+  echo "home still loading: $h" >&2; return 1
+}
+test_v2_home_joins_products_agents_prs_needs_and_usage() {
+  _v2_boot
+  printf '#!/usr/bin/env bash\necho %s\n' "'{\"result\":{\"agents\":[{\"name\":\"widget-orch\",\"agent\":\"omp\",\"agent_status\":\"working\",\"cwd\":\"$T/alpha\",\"pane_id\":\"w0:p1\"},{\"name\":\"stranger\",\"agent\":\"pi\",\"agent_status\":\"idle\",\"cwd\":\"/elsewhere\",\"pane_id\":\"w9:p1\"}],\"workspaces\":[]}}'" > "$T/bin/herdr"
+  local h
+  h="$(_v2_home 'ws=all')" || { _v2_down; return 1; }
+  assert_eq "$(printf '%s' "$h" | jq -c '.workspaces, .registry')" "$(printf '["alpha","bundle"]\n["alpha","bundle"]')"
+  assert_eq "$(printf '%s' "$h" | jq -c '.unavailable')" "[]"
+  assert_eq "$(printf '%s' "$h" | jq -c '[.products[] | {ws, name, repos, worktrees, agent: .agent.name, status: .agent.status, model: .agent.model, unread: .agent.unread, open: .prs.open, changes: .prs.changes, conflicting: .prs.conflicting}]')" \
+    '[{"ws":"alpha","name":"widget","repos":["widget"],"worktrees":3,"agent":"widget-orch","status":"working","model":"gw/claude-opus","unread":2,"open":2,"changes":1,"conflicting":1}]'
+  assert_eq "$(printf '%s' "$h" | jq -c '[.agents[] | {name, product, role, status, runtime, since}]')" \
+    "$(jq -nc --arg s "$(date -u -d @1795000000 +%Y-%m-%dT%H:%M:%S.000Z)" '[{name:"widget-orch",product:"widget",role:"product agent",status:"working",runtime:"omp",since:$s}]')"
+  assert_eq "$(printf '%s' "$h" | jq -r '[.prs[] | .repo + "#" + (.number|tostring) + ":" + .product] | sort | join(",")')" "widget#10:widget,widget#9:widget"
+  assert_eq "$(printf '%s' "$h" | jq -c '.needsYou | {total, urgent}')" '{"total":0,"urgent":0}'
+  assert_eq "$(printf '%s' "$h" | jq -r '.usage.groups[0].accounts[0].who + " " + (.usage.groups[0].accounts[0].windows[0].used_pct|tostring)')" "alpha@example.invalid 40"
+  assert_eq "$(printf '%s' "$h" | jq -c '.box | {total_mb, used_pct, agents_rss_mb}')" '{"total_mb":8192,"used_pct":40,"agents_rss_mb":1024}'
+  assert_contains "$(cat "$T/cel.log")" "fleet --json"
+  # one workspace: only its own
+  h="$(_v2_home 'ws=bundle')" || { _v2_down; return 1; }
+  assert_eq "$(printf '%s' "$h" | jq -c '[.workspaces, (.products | length), (.prs | length)]')" '[["bundle"],0,0]'
+  _v2_down
+}
+
+# A repo gh cannot list is named, never drawn as a repo with no PRs.
+test_v2_home_names_a_repo_gh_cannot_list() {
+  _v2_boot_failing_gh
+  local h
+  h="$(_v2_home 'ws=alpha')" || { _v2_down; return 1; }
+  assert_eq "$(printf '%s' "$h" | jq -c '.unavailable')" '["prs:widget"]'
   _v2_down
 }
 
@@ -986,7 +1031,7 @@ test_v2_state_is_served_warm_and_needs_you_never_paints_zero_before_data() {
   b="$(curl -sf -m 20 -D - -o /dev/null "http://127.0.0.1:$DASH_PORT/api/state" | tr -d '\r' | grep -i '^x-cel-computed-at:' || true)"
   assert_contains "$a" "x-cel-computed-at"
   assert_eq "$b" "$a"
-  local html; html="$(curl -sf -m 20 "http://127.0.0.1:$DASH_PORT/")"
+  local html; html="$(curl -sf -m 20 "http://127.0.0.1:$DASH_PORT/classic")"
   assert_eq "$(printf '%s' "$html" | grep -c 'id="nyc">0<' || true)" "0"
   _v2_down
 }

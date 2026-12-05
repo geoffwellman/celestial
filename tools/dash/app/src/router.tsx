@@ -1,0 +1,66 @@
+import { useSyncExternalStore, type AnchorHTMLAttributes, type Ref } from "react"
+
+export const SCREENS = [
+  { path: "/", label: "Factory" },
+  { path: "/pipelines", label: "Pipelines" },
+  { path: "/runs", label: "Runs" },
+  { path: "/decisions", label: "Decisions" },
+  { path: "/risk", label: "Risk checkpoint" },
+] as const
+
+export type ScreenPath = (typeof SCREENS)[number]["path"]
+
+const listeners = new Set<() => void>()
+const notify = () => {
+  for (const listener of listeners) listener()
+}
+window.addEventListener("popstate", notify)
+
+const subscribe = (listener: () => void) => {
+  listeners.add(listener)
+  return () => {
+    listeners.delete(listener)
+  }
+}
+
+const here = () => location.pathname + location.search
+
+export function useLocation() {
+  const at = useSyncExternalStore(subscribe, here)
+  const url = new URL(at, location.origin)
+  return { path: url.pathname, ws: url.searchParams.get("ws") || "all" }
+}
+
+export function navigate(to: string, replace = false) {
+  if (to === here()) return
+  if (replace) history.replaceState(null, "", to)
+  else history.pushState(null, "", to)
+  notify()
+}
+
+export function hrefFor(path: string, ws: string) {
+  return ws === "all" ? path : `${path}?ws=${encodeURIComponent(ws)}`
+}
+
+type LinkProps = AnchorHTMLAttributes<HTMLAnchorElement> & {
+  href: string
+  ref?: Ref<HTMLAnchorElement>
+}
+
+// A plain click routes in the page; a modified one (new tab, download) keeps
+// the browser's own behavior.
+export function Link({ href, onClick, ...rest }: LinkProps) {
+  return (
+    <a
+      href={href}
+      {...rest}
+      onClick={(event) => {
+        onClick?.(event)
+        if (event.defaultPrevented || event.button !== 0) return
+        if (event.metaKey || event.ctrlKey || event.shiftKey || event.altKey) return
+        event.preventDefault()
+        navigate(href)
+      }}
+    />
+  )
+}

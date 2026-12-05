@@ -1,0 +1,184 @@
+import { render, screen, waitFor, within } from "@testing-library/react"
+import userEvent from "@testing-library/user-event"
+import { createAgent } from "@ui-sdk/react/agent"
+import { beforeEach, expect, test, vi } from "vitest"
+import type { Home } from "../api"
+import { App } from "../App"
+import { home } from "./fixture"
+
+const agent = createAgent({ allow: () => true })
+let feed: Home | Error = home()
+const asked: string[] = []
+
+beforeEach(() => {
+  feed = home()
+  asked.length = 0
+  history.replaceState(null, "", "/")
+  vi.stubGlobal(
+    "fetch",
+    vi.fn(async (url: string) => {
+      asked.push(String(url))
+      if (feed instanceof Error) throw feed
+      return new Response(JSON.stringify(feed), { status: 200, headers: { "content-type": "application/json" } })
+    })
+  )
+})
+
+const ready = async () => {
+  render(<App />)
+  return screen.findByRole("region", { name: "Products" })
+}
+const rowOf = (region: HTMLElement, name: string) =>
+  within(region).getByRole("rowheader", { name: new RegExp(name) }).closest("tr") as HTMLElement
+const runningNames = () =>
+  within(screen.getByRole("region", { name: "Running now" }))
+    .getAllByRole("rowheader")
+    .map((th) => th.getAttribute("title"))
+
+test("home draws products, agents, PRs, needs-you and usage from the feed", async () => {
+  const products = await ready()
+  expect(asked[0]).toBe("/api/v2/home?ws=all")
+
+  const widget = rowOf(products, "widget")
+  expect(widget).toHaveTextContent("alpha")
+  expect(within(widget).getByText("working")).toHaveAttribute("data-status", "working")
+  expect(widget).toHaveTextContent("claude-opus, 2 unread")
+  expect(widget).toHaveTextContent("31 working")
+  expect(widget).toHaveTextContent("2 open, 1 approved, 1 changes")
+  const gadget = rowOf(products, "gadget")
+  expect(gadget).toHaveTextContent("none")
+  expect(gadget).toHaveTextContent("?")
+
+  const summary = screen.getByRole("region", { name: "Summary" })
+  expect(summary).toHaveTextContent("Needs you31 urgent, across 2 workspaces")
+  expect(summary).toHaveTextContent("Agents running31 working, 1 blocked. 2 long-lived, 1 short-lived")
+  expect(summary).toHaveTextContent("Open PRs21 approved, 1 with changes requested, 1 conflicting")
+  expect(summary).toHaveTextContent("Usage1window at risk")
+
+  expect(runningNames()).toEqual(["widget-pr-8-review", "widget-orch", "widget-docs"])
+  expect(screen.getByRole("link", { name: "widget#7" })).toHaveAttribute("href", "https://example.invalid/pr/7")
+  expect(screen.getByRole("meter", { name: "one@example.invalid Week" })).toHaveAttribute("aria-valuenow", "80")
+  expect(screen.getByText("on pace for 130% before it resets")).toBeInTheDocument()
+  expect(screen.getByRole("region", { name: "This box" })).toHaveTextContent("box-1")
+  expect(screen.getByRole("link", { name: "Decisions" })).toHaveAccessibleDescription("3 decisions need you")
+  expect(screen.getByRole("link", { name: "Factory" })).toHaveAttribute("aria-current", "page")
+  expect(screen.getByRole("link", { name: "Decisions" })).not.toHaveAttribute("aria-current")
+  expect(screen.getByRole("link", { name: "Classic dashboard" })).toHaveAttribute("href", "/classic")
+  expect(screen.getByRole("status")).toBeEmptyDOMElement()
+})
+
+test("a source still loading or unavailable is said, never drawn as none", async () => {
+  feed = home({ loading: ["prs"], unavailable: ["usage", "prs:gadget"], usage: null, prs: [] })
+  await ready()
+  const status = screen.getByRole("status")
+  expect(status).toHaveTextContent("Still reading open PRs.")
+  expect(status).toHaveTextContent("Unavailable: usage, open PRs of gadget.")
+  expect(screen.getByRole("region", { name: "Summary" })).toHaveTextContent("Open PRs?Reading the PR lists")
+  expect(screen.getByRole("region", { name: "Open PRs" })).toHaveTextContent("Reading the PR lists.")
+  expect(screen.getByRole("region", { name: "Usage" })).toHaveTextContent("cel quota could not be read.")
+})
+
+test("a server that does not answer is said", async () => {
+  feed = new Error("connection refused")
+  render(<App />)
+  expect(await screen.findByRole("status")).toHaveTextContent("The dashboard server did not answer (connection refused)")
+})
+
+test("an agent can find every control by name and use them", async () => {
+  await ready()
+  const components = agent.snapshot().filter((entry) => !entry.offPage && entry.component !== "more")
+  for (const entry of components) expect(entry.label, `${entry.component} ${entry.ref} has no name`).toBeTruthy()
+  const labels = components.map((entry) => entry.label)
+  for (const label of [
+    "Workspace",
+    "Screens",
+    "Factory",
+    "Pipelines",
+    "Runs",
+    "Decisions",
+    "Risk checkpoint",
+    "Classic dashboard",
+    "See what needs you",
+    "Show agents",
+    "one@example.invalid Week",
+  ]) {
+    expect(labels, `${label} is missing from the snapshot`).toContain(label)
+  }
+
+  const show = components.find((entry) => entry.label === "Show agents")!
+  const short = show.items!.find((item) => item.label === "Short-lived")!
+  let result = await agent.act({ steps: [{ ref: "Show agents", action: "setValue", args: [short.value] }] })
+  expect(result.ok, result.error?.message).toBe(true)
+  expect(runningNames()).toEqual(["widget-pr-8-review"])
+
+  const found = await agent.query({ within: "Workspace", text: "beta" })
+  if ("error" in found) throw new Error(found.error)
+  result = await agent.act({ steps: [{ ref: "Workspace", action: "setValue", args: [found[0].items![0].value] }] })
+  expect(result.ok, result.error?.message).toBe(true)
+  expect(location.search).toBe("?ws=beta")
+  await waitFor(() => expect(asked.at(-1)).toBe("/api/v2/home?ws=beta"))
+
+  result = await agent.act({ steps: [{ ref: "Pipelines", action: "press" }] })
+  expect(result.ok, result.error?.message).toBe(true)
+  expect(location.pathname + location.search).toBe("/pipelines?ws=beta")
+  expect(screen.getByRole("heading", { level: 1 })).toHaveTextContent("Pipelines")
+
+  result = await agent.act({ steps: [{ ref: "Decisions", action: "press" }] })
+  expect(result.ok, result.error?.message).toBe(true)
+  expect(screen.getByRole("heading", { level: 1 })).toHaveTextContent("Decisions")
+  expect(screen.getByText("3 decisions need you, 1 urgent.")).toBeInTheDocument()
+  expect(screen.getByRole("link", { name: "Answer them in Classic" })).toHaveAttribute("href", "/classic")
+})
+
+test("the keyboard reaches every control, moves through the screens and lands focus on each heading", async () => {
+  const user = userEvent.setup()
+  await ready()
+
+  await user.tab()
+  expect(screen.getByRole("link", { name: "Skip to content" })).toHaveFocus()
+  await user.tab()
+  const workspace = screen.getByRole("combobox", { name: "Workspace" })
+  expect(workspace).toHaveFocus()
+
+  await user.keyboard("{Enter}")
+  const list = await screen.findByRole("listbox")
+  expect(within(list).getAllByRole("option").map((o) => o.textContent)).toEqual(["All workspaces", "alpha", "beta"])
+  await user.keyboard("{ArrowDown}{Enter}")
+  expect(location.search).toBe("?ws=alpha")
+  await waitFor(() => expect(workspace).toHaveFocus())
+
+  await user.tab()
+  expect(screen.getByRole("link", { name: "Classic dashboard" })).toHaveFocus()
+  await user.tab()
+  expect(screen.getByRole("link", { name: "Factory" })).toHaveFocus()
+  await user.keyboard("{ArrowDown}")
+  expect(screen.getByRole("link", { name: "Pipelines" })).toHaveFocus()
+  await user.keyboard("{ArrowDown}{ArrowDown}")
+  expect(screen.getByRole("link", { name: "Decisions" })).toHaveFocus()
+  await user.keyboard("{Enter}")
+  expect(location.pathname + location.search).toBe("/decisions?ws=alpha")
+  const heading = screen.getByRole("heading", { level: 1 })
+  expect(heading).toHaveTextContent("Decisions")
+  expect(heading).toHaveFocus()
+  expect(screen.getByRole("link", { name: "Decisions" })).toHaveAttribute("aria-current", "page")
+
+  await user.keyboard("{Shift>}{Tab}{/Shift}")
+  expect(screen.getByRole("link", { name: "Risk checkpoint" })).toHaveFocus()
+  await user.keyboard("{Home}")
+  expect(screen.getByRole("link", { name: "Factory" })).toHaveFocus()
+  await user.keyboard("{Enter}")
+  expect(location.pathname).toBe("/")
+  await screen.findByRole("region", { name: "Products" })
+  expect(screen.getByRole("heading", { level: 1 })).toHaveFocus()
+
+  await user.tab()
+  expect(screen.getByRole("link", { name: "See what needs you" })).toHaveFocus()
+  await user.tab()
+  const all = screen.getByRole("radio", { name: "All agents" })
+  expect(all).toHaveFocus()
+  await user.keyboard("{ArrowRight}")
+  expect(screen.getByRole("radio", { name: "Long-lived" })).toBeChecked()
+  expect(runningNames()).toEqual(["widget-orch", "widget-docs"])
+  await user.keyboard("{ArrowRight}")
+  expect(runningNames()).toEqual(["widget-pr-8-review"])
+})
