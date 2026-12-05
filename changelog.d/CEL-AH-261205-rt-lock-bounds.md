@@ -1,0 +1,2 @@
+### Fixed
+- A build into a cargo cache whose lock another build holds no longer waits forever: it gives up after `CEL_RT_CARGO_LOCK_WAIT` seconds (30 minutes by default) and says which process holds the lock (its pid and command), so a hung build can no longer hold the build slot, `cel update` and every ported command indefinitely. A caller that took the lock under another name for the same file (a hard link) is now recognised as the caller, and is never waited for.

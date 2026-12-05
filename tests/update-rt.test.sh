@@ -353,6 +353,58 @@ EOS
   assert_eq "$rc" 0 || { echo "a child the build left holds the folder's lock"; return 1; }
 }
 
+# A fake cargo that records what it ran, in a folder of its own. -> D (the
+# folder: bin/, ws/, target/, ran)
+_urt_lock_fixture() {
+  D="$(mktemp -d)" && D="$(cd "$D" && pwd -P)"
+  mkdir -p "$D/bin" "$D/ws" "$D/target"
+  cat >"$D/bin/cargo" <<EOS
+#!/usr/bin/env bash
+[ "\$1" != locate-project ] || { printf '%s/Cargo.toml\n' "\$PWD"; exit 0; }
+printf '%s\n' "\$*" >>'$D/ran'
+EOS
+  chmod +x "$D/bin/cargo"
+  : >"$D/target/.cel-checkout.lock"
+}
+
+# THE CALLER'S LOCK IS KNOWN BY THE FILE, not by its name: a caller that took
+# it through another name for the same file (a hard link) holds the same
+# lock, and waiting for it is the same deadlock.
+test_update_rt_cache_lock_a_caller_holds_under_another_name_is_not_waited_for() {
+  _urt_lock_fixture
+  ln "$D/target/.cel-checkout.lock" "$D/alias.lock"
+  local rc=0
+  ( exec {fd}>>"$D/alias.lock" && flock "$fd" || exit 1
+    cd "$D/ws" && PATH="$D/bin:$PATH" CARGO_TARGET_DIR="$D/target" CEL_RT_CARGO_LOCK_WAIT=600 \
+      timeout 20 bash -c '. "$1" && rt_cargo test' _ "$_URT_REPO/lib/rt.sh" ) || rc=$?
+  assert_eq "$rc" 0 || { echo "rt_cargo waited for the lock its caller holds through a hard link"; rm -rf "$D"; return 1; }
+  assert_eq "$(cat "$D/ran")" test || { rm -rf "$D"; return 1; }
+  rm -rf "$D"
+}
+
+# A BUILD THAT HANGS MUST NOT HOLD THE FOLDER, and with it the build slot,
+# cel update and every ported command, forever: the wait is bounded
+# (CEL_RT_CARGO_LOCK_WAIT seconds, 30 minutes by default) and its end says
+# who holds the lock.
+test_update_rt_cache_lock_wait_is_bounded_and_names_the_holder() {
+  _urt_lock_fixture
+  flock -o "$D/target/.cel-checkout.lock" sleep 60 </dev/null >/dev/null 2>&1 &
+  local holder=$! out rc=0 t0
+  sleep 0.5
+  t0=$SECONDS
+  out="$(cd "$D/ws" && PATH="$D/bin:$PATH" CARGO_TARGET_DIR="$D/target" CEL_RT_CARGO_LOCK_WAIT=2 \
+    timeout 20 bash -c '. "$1" && rt_cargo test' _ "$_URT_REPO/lib/rt.sh" 2>&1)" || rc=$?
+  local took=$((SECONDS - t0))
+  pkill -P "$holder" 2>/dev/null || true; kill "$holder" 2>/dev/null || true; wait "$holder" 2>/dev/null || true
+  [ "$rc" -ne 0 ] && [ "$rc" -ne 124 ] || { echo "rc=$rc: the wait was not bounded"; rm -rf "$D"; return 1; }
+  [ "$took" -le 10 ] || { echo "gave up after ${took}s"; rm -rf "$D"; return 1; }
+  [ ! -e "$D/ran" ] || { echo "cargo ran without the lock"; rm -rf "$D"; return 1; }
+  assert_contains "$out" "$D/target" || { rm -rf "$D"; return 1; }
+  assert_contains "$out" "sleep 60" || { echo "the holder's command is not named"; rm -rf "$D"; return 1; }
+  assert_contains "$out" "CEL_RT_CARGO_LOCK_WAIT" || { rm -rf "$D"; return 1; }
+  rm -rf "$D"
+}
+
 # --- the reconcile pass ---
 
 # The box's four disk timers with the drop-ins the retired Python installer
