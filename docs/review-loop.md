@@ -193,7 +193,7 @@ a bare-repository-shaped directory a PR commits runs nothing when the
 reviewer stands in it. Then cel `solo review|approvals`, `review sync`,
 `inbox`, `preview`, `serve list|start|stop`, forge reads, `fleet`, `status`,
 `profiles`, `budget`, `people`, `decide|learn list` and `help`, and the PR's
-cargo checks in the box's build slot - `cel host build-slot -- cargo
+cargo checks in the box's build slot - `cel box build-slot -- cargo
 test|clippy|fmt --check` only (fmt with `-p`/`--all` and nothing after `--`,
 clippy without `--fix` and only lint levels after `--`), standing in its own
 checkout or below it by its real path (a symlink the PR commits does not

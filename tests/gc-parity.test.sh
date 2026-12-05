@@ -464,7 +464,7 @@ SH
   ln -sf "$CEL_ROOT/tests/run.sh" "$T/old/tests/run.sh"
   local tgt="$CEL_ROOT/rust/target/gc-passes-parity"
   ( cd "$T/old/rust" && CEL_BUILD_COMMIT="$GC_PASSES_PARITY_BASE" CARGO_TARGET_DIR="$tgt" \
-      "$CEL_ROOT/bin/cel" host build-slot -- cargo build -q --locked --manifest-path Cargo.toml -p cel --bin cel ) >"$T/old-build.log" 2>&1 \
+      "$CEL_ROOT/bin/cel" box build-slot -- cargo build -q --locked --manifest-path Cargo.toml -p cel --bin cel ) >"$T/old-build.log" 2>&1 \
     || { echo "the base's runtime did not build:"; tail -20 "$T/old-build.log"; return 1; }
   # Installed in the saved fixture, beside this checkout's own: every restore
   # brings both back, and `current` names the side's (_gpp_restore). This

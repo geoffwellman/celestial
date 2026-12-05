@@ -118,7 +118,7 @@ budget:
 ```
 
 Both values above are the defaults. Product agents and core are never
-counted. `cel host budget` shows what is live against both limits.
+counted. `cel box budget` shows what is live against both limits.
 
 Then, from the workspace:
 

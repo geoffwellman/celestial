@@ -7,14 +7,14 @@ fn s(v: &[&str]) -> Vec<String> {
 #[test]
 fn flags_and_their_refusals() {
     assert_eq!(parse(&s(&[])).unwrap(), Opts::default());
-    let o = parse(&s(&["--reap", "12", "--dry-run", "--host"])).unwrap();
+    let o = parse(&s(&["--reap", "12", "--dry-run", "--box"])).unwrap();
     assert_eq!(
-        (o.reap.as_deref(), o.dry, o.box_sweep, o.orphans, o.old_box),
+        (o.reap.as_deref(), o.dry, o.box_sweep, o.orphans, o.old_host),
         (Some("12"), true, true, false, false)
     );
     // the old spelling sweeps the same and is marked for its warning
-    let o = parse(&s(&["--box"])).unwrap();
-    assert!(o.box_sweep && o.old_box);
+    let o = parse(&s(&["--host"])).unwrap();
+    assert!(o.box_sweep && o.old_host);
     assert!(parse(&s(&["--orphans"])).unwrap().orphans);
     for bad in [
         &["--reap"][..],
@@ -29,7 +29,7 @@ fn flags_and_their_refusals() {
     }
     assert_eq!(
         parse(&s(&["--nope"])).unwrap_err(),
-        "cel gc: unknown argument '--nope' (want --reap <hours>, --orphans, --host, --dry-run)"
+        "cel gc: unknown argument '--nope' (want --reap <hours>, --orphans, --box, --dry-run)"
     );
 }
 

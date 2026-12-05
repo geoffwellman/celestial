@@ -182,7 +182,7 @@ test_dash_proxy_never_logs_the_control_token() {
 # Box-level rows (box services, subscriptions) belong to the box, not to a
 # workspace: one Box panel, never repeated in a workspace's services list.
 #
-# Two workspaces, two host services (one tagged with the old "box" value) and
+# Two workspaces, two box services (one tagged with the one-day "host" value) and
 # one workspace service, so the partition is visible in one fixture.
 _dash_box_boot() { # <this-workspace>
   local me="$1"
@@ -228,8 +228,8 @@ EOF
   STATE="$(curl -sf "http://127.0.0.1:$DASH_PORT/api/state")"
 }
 
-# The host rows are in the Box panel, never in the workspace's own services
-# list - tagged "host", or "box" as they were before the rename - and the
+# The box rows are in the Box panel, never in the workspace's own services
+# list - tagged "box", or "host" as they were for one day - and the
 # subscriptions come with them.
 test_dash_box_panel_is_drawn_once_apart_from_workspace_services() {
   _dash_box_boot alpha

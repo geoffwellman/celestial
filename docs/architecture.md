@@ -161,7 +161,7 @@ agent) are held under `budget.max_live_agents` (default 8) and the members
 under `budget.max_team_members` (default 4) in the box config, then
 `boxguard_admit` answers for the memory floor; an unreadable inventory
 refuses. Product agents (`*-orch`, solo lanes) and core are shown by
-`cel host budget` but never counted - a box running ten products keeps the whole
+`cel box budget` but never counted - a box running ten products keeps the whole
 helper budget for their reviewers - and a product launch is never blocked,
 only warned by the memory floor. Team members start through one door,
 `cel team add`, which reserves the member row and writes a one-time launch
@@ -922,7 +922,7 @@ option, `-c` refused, `fetch` only into remote-tracking refs; cel `solo
 review|approvals`, `review sync` - the one door that moves its own checkout
 to the PR's current head, `lib/review.sh`, refused to every other role -
 `inbox`, `preview`, `serve list|start|stop`, forge and fleet reads, and
-`cel host build-slot -- cargo test|clippy|fmt --check` from its own checkout
+`cel box build-slot -- cargo test|clippy|fmt --check` from its own checkout
 (`_guard_reviewer_slots`); gh reads and comments), herdr agent and pane
 writes and forge writes by hand are refused, and
 `guard_override_honoured` gives it no one-off

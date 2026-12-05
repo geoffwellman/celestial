@@ -8,7 +8,7 @@ _CEL_COMMON=1
 CEL_ROOT="${CEL_ROOT:-$(cd "$(dirname "$(readlink -f "${BASH_SOURCE[0]}")")/.." && pwd)}"
 export CEL_ROOT
 # shellcheck source=lib/renames.sh
-. "${BASH_SOURCE[0]%/*}/renames.sh"   # cel_host_env: CEL_HOST_*, else the old CEL_BOX_*
+. "${BASH_SOURCE[0]%/*}/renames.sh"   # cel_box_env: CEL_BOX_*, else CEL_HOST_*
 
 c_ok()   { printf '  \033[32m✓\033[0m %s\n' "$*"; }
 c_warn() { printf '  \033[33m!\033[0m %s\n' "$*"; }

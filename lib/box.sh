@@ -31,12 +31,12 @@ _BOX_DOCKER_AGE_DAYS=14
 # deliberately not resolvable - the "docker absent is a normal box" case - and
 # so no test can ever reach the real daemon by accident. Production leaves it
 # unset and resolves plain `docker` on PATH.
-_box_docker_bin() { local d; d="$(cel_host_env DOCKER)" || d=""; printf '%s' "${d:-docker}"; }
+_box_docker_bin() { local d; d="$(cel_box_env DOCKER)" || d=""; printf '%s' "${d:-docker}"; }
 
 # Each producer publishes its own complete file under the shared image lock.
 # The legacy file remains operator-owned; declarations are data, never code.
-_box_docker_keep_file() { local f; f="$(cel_host_env DOCKER_KEEP_FILE)" || f=""; printf '%s' "${f:-${XDG_CONFIG_HOME:-$HOME/.config}/cel/docker-keep-patterns}"; }
-_box_docker_keep_dir() { local d; d="$(cel_host_env DOCKER_KEEP_DIR)" || d=""; printf '%s' "${d:-${XDG_CONFIG_HOME:-$HOME/.config}/cel/docker-keep-patterns.d}"; }
+_box_docker_keep_file() { local f; f="$(cel_box_env DOCKER_KEEP_FILE)" || f=""; printf '%s' "${f:-${XDG_CONFIG_HOME:-$HOME/.config}/cel/docker-keep-patterns}"; }
+_box_docker_keep_dir() { local d; d="$(cel_box_env DOCKER_KEEP_DIR)" || d=""; printf '%s' "${d:-${XDG_CONFIG_HOME:-$HOME/.config}/cel/docker-keep-patterns.d}"; }
 _box_docker_lock_file() { printf '%s' "${XDG_STATE_HOME:-$HOME/.local/state}/cel/docker-images.lock"; }
 _box_docker_keep_path() { # reject symlinks and inaccessible ancestors, including dangling links
   local path="$1"
@@ -54,7 +54,7 @@ _box_docker_keep_patterns() {
   file="$(_box_docker_keep_file)"; dir="$(_box_docker_keep_dir)"
   _box_docker_keep_path "$file" && _box_docker_keep_path "$dir" || return 1
   if [ -e "$file" ]; then files+=("$file")
-  elif cel_host_env DOCKER_KEEP_FILE >/dev/null; then
+  elif cel_box_env DOCKER_KEEP_FILE >/dev/null; then
     printf 'box: declared docker keep file is missing: %s\n' "$file" >&2; return 1
   fi
   if [ -e "$dir" ]; then
@@ -63,7 +63,7 @@ _box_docker_keep_patterns() {
       [ -e "$file" ] || [ -L "$file" ] || continue
       files+=("$file")
     done
-  elif cel_host_env DOCKER_KEEP_DIR >/dev/null; then
+  elif cel_box_env DOCKER_KEEP_DIR >/dev/null; then
     printf 'box: declared docker keep directory is missing: %s\n' "$dir" >&2; return 1
   fi
   for file in "${files[@]}"; do
@@ -221,7 +221,7 @@ _box_rm() { # <path>
     case "$p" in "$root"/*) ok=1; break;; esac
   done < <(_box_policy)
   [ "$ok" -eq 1 ] || { c_warn "box: refused to remove $p - not inside a sweepable root"; return 1; }
-  local rmlog; rmlog="$(cel_host_env RM_LOG)" || rmlog=""
+  local rmlog; rmlog="$(cel_box_env RM_LOG)" || rmlog=""
   if [ -n "$rmlog" ]; then printf '%s\n' "$p" >> "$rmlog"; fi
   rm -rf -- "$p"
 }
@@ -630,7 +630,7 @@ _box_proc() { printf '%s' "${CEL_PROC:-/proc}"; }
 # because the plain query took 14 s on the loaded box on 2026-11-03, and a
 # bound that drops the answer on exactly the busy box that needs it is no use.
 _box_diag_timeout() {
-  local t; t="$(cel_host_env DIAG_TIMEOUT)" || t=30
+  local t; t="$(cel_box_env DIAG_TIMEOUT)" || t=30
   case "$t" in ''|*[!0-9]*|0) t=30 ;; esac
   printf '%s' "$t"
 }
@@ -827,7 +827,7 @@ box_diag() { # -> at most two lines; always exits 0
   return 0
 }
 
-cmd_host() { # space [--json] | diag | docker-safety | sweep-docker [--dry-run]
+cmd_box() { # space [--json] | diag | docker-safety | sweep-docker [--dry-run]
   # (build-slot and budget are dispatched by bin/cel to lib/boxguard.sh and lib/budget.sh)
   local verb="${1:-space}"
   shift || true
@@ -836,22 +836,22 @@ cmd_host() { # space [--json] | diag | docker-safety | sweep-docker [--dry-run]
       case "${1:-}" in
         --json) box_space_json ;;
         '') _box_space_table ;;
-        *) die "cel host space: unknown argument '$1' (want --json)" ;;
+        *) die "cel box space: unknown argument '$1' (want --json)" ;;
       esac ;;
     diag)
-      [ $# -eq 0 ] || die "cel host diag: unknown argument '$1' (takes none)"
+      [ $# -eq 0 ] || die "cel box diag: unknown argument '$1' (takes none)"
       box_diag ;;
     docker-safety)
-      [ $# -eq 0 ] || die "cel host docker-safety: takes no arguments"
+      [ $# -eq 0 ] || die "cel box docker-safety: takes no arguments"
       jq -n --arg keep_file "$(_box_docker_keep_file)" --arg keep_dir "$(_box_docker_keep_dir)" --arg lock_file "$(_box_docker_lock_file)" \
         '{version:1,keep_label:"cel.keep=true",keep_file:$keep_file,keep_dir:$keep_dir,lock_file:$lock_file}' ;;
     sweep-docker)
       case "$#:${1:-}" in
         0:) _box_sweep_docker 0 ;;
         1:--dry-run) _box_sweep_docker 1 ;;
-        *) die "cel host sweep-docker: want only --dry-run" ;;
+        *) die "cel box sweep-docker: want only --dry-run" ;;
       esac ;;
-    *) die "cel host: unknown subcommand '$verb' (want space, diag, docker-safety, sweep-docker, build-slot or budget)" ;;
+    *) die "cel box: unknown subcommand '$verb' (want space, diag, docker-safety, sweep-docker, build-slot or budget)" ;;
   esac
 }
 
@@ -861,7 +861,7 @@ cmd_host() { # space [--json] | diag | docker-safety | sweep-docker [--dry-run]
 # look up is half a diagnosis.
 box_doctor_line() {
   local floor free json largest remedy
-  floor="$(cel_host_env FREE_FLOOR_GB)" || floor=""
+  floor="$(cel_box_env FREE_FLOOR_GB)" || floor=""
   floor="${floor:-20}"
   case "$floor" in ''|*[!0-9]*) return 0;; esac
   free="$(_box_free_bytes)" || return 0
@@ -874,10 +874,10 @@ box_doctor_line() {
     | sort_by(-.bytes) | .[0] // {name:"nothing", bytes:0}
     | "\(.name) \(.bytes)"')"
   # THE REMEDY BELONGS IN THE FINDING. Finished reviewers are closed by the
-  # plain sweep, not by `--host`, so the remedy names that.
-  remedy="cel gc --host clears it, cel host space shows the rest"
+  # plain sweep, not by `--box`, so the remedy names that.
+  remedy="cel gc --box clears it, cel box space shows the rest"
   case "${largest% *}" in
-    "reviewer panes") remedy="cel gc closes every reviewer whose PR is merged or closed; cel host space shows the rest" ;;
+    "reviewer panes") remedy="cel gc closes every reviewer whose PR is merged or closed; cel box space shows the rest" ;;
   esac
   printf 'box: %s free (floor %sG) - largest reclaimable is %s; %s' \
     "$(box_human "$free")" "$floor" \

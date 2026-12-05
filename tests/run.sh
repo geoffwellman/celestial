@@ -543,7 +543,7 @@ done
 pass=0; fail=0
 
 # THE GATE COVERS RUST (docs/runtime.md). The runtime is built for this
-# checkout through `cel host build-slot` unless the box's `current` already is this
+# checkout through `cel box build-slot` unless the box's `current` already is this
 # commit - into the box's build cache, never into the box's runtime folders:
 # the suite installs nothing. The verified binaries are copied into this run's
 # directory and named by CEL_SUITE_RT_BIN (the `cel`; its siblings beside it),
@@ -564,7 +564,7 @@ _suite_cargo() { # <head> <cargo args...> - from rust/, in the box's build slot
   local head="$1"; shift
   ( cd "$CEL_ROOT/rust" && XDG_DATA_HOME="$_suite_real_data" CEL_BUILD_COMMIT="$head" \
       CARGO_TARGET_DIR="$_SUITE_RT_TARGET" \
-      _suite_spawn "$SUITE_LOCK_FD" "$CEL_ROOT/bin/cel" host build-slot -- \
+      _suite_spawn "$SUITE_LOCK_FD" "$CEL_ROOT/bin/cel" box build-slot -- \
         bash -c '. "$1" && shift && rt_cargo "$@"' _ "$CEL_ROOT/lib/rt.sh" "$@" --locked --manifest-path Cargo.toml ) 2>&1
 }
 _suite_rt_resolve() { # -> 0 with the binaries in $_SUITE_RT_DIR; the report on stdout

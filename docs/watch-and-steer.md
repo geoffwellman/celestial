@@ -38,8 +38,8 @@
   [What `cel gc` keeps](what-lives-where.md#what-cel-gc-keeps). `cel gc` prints, and
   `cel doctor` repeats from the last sweep, one line per repo: worktrees,
   removed, stale records pruned, kept by reason.
-- **`cel host space`** / **`cel gc --host`** — the box is a resource the factory
-  spends. `cel host space` measures what is large, what of it is reclaimable,
+- **`cel box space`** / **`cel gc --box`** — the box is a resource the factory
+  spends. `cel box space` measures what is large, what of it is reclaimable,
   and which of three classes it is in: **ours** (`~/.cache/cel` entries older
   than 7 days, `~/.local/state/cel/scratch` older than 3), **regenerable**
   (docker images and build cache; bun, npm, uv and pip caches older than 14
@@ -48,18 +48,18 @@
   `~/backups` — reported with an age and a suggestion, and never swept by
   anything). It also shows the reviewer panes and the memory they hold.
   Worktrees are not a box class: only `cel gc`'s worktree pass removes them.
-  `cel gc --host` sweeps the first two after the worktree pass; only direct
+  `cel gc --box` sweeps the first two after the worktree pass; only direct
   children of a cache root go, never the root. Docker removes only
   unreferenced, unprotected full image IDs (without force), plus build cache;
   there is no image age filter. `--dry-run` reports the same policy without
   deleting. The steward sweeps on a six-hour cadence
   (`CEL_STEWARD_BOX_WINDOW`) and `cel doctor` warns below a free-space floor
-  (`CEL_HOST_FREE_FLOOR_GB`, default 20; every `CEL_HOST_*` variable is
-  still read under its old name, `CEL_BOX_*`, until v0.7), naming the largest reclaimable class
-  and the command that clears it. `cel host diag` is the
+  (`CEL_BOX_FREE_FLOOR_GB`, default 20; every `CEL_BOX_*` variable is
+  still read under its one-day name, `CEL_HOST_*`, until v0.7), naming the largest reclaimable class
+  and the command that clears it. `cel box diag` is the
   same question asked by an alert: at most two bounded lines - docker's own
   images / build cache / volumes summary (left out when docker is absent,
-  slow past `CEL_HOST_DIAG_TIMEOUT` seconds, default 30, or not this user's to
+  slow past `CEL_BOX_DIAG_TIMEOUT` seconds, default 30, or not this user's to
   query) and every running `docker build` / `buildx` with the agent whose pane
   or working directory it runs in - secret values in the build's argv
   (`--build-arg`, `--secret`, `-e`/`--env`, any `KEY=VALUE`) printed as `***`,

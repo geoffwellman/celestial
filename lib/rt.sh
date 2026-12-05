@@ -176,7 +176,7 @@ rt_exec() { # <original argv...>
 # checkout's suite, whose rt_cargo set no marker and left the descriptor open
 # for cargo) is known by the lock file itself: this process or one above it
 # has it open (_rt_lock_open_above). On 2026-12-05 that case waited forever
-# inside cel host build-slot, and every build on the box queued behind it.
+# inside cel box build-slot, and every build on the box queued behind it.
 _rt_lock_open_above() { # <lock file> -> 0 when this process or an ancestor has it open
   local lock p=$BASHPID n=0 fdl stat
   lock="$(realpath -e -- "$1" 2>/dev/null)" || return 1

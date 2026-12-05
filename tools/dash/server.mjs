@@ -529,12 +529,12 @@ const state = async (req, w, fast = false) => {
     slowRead('subscriptions', 'subs', subscriptions, []), slowRead('services', `services:${w.name}`, () => services(w), []),
     slowRead('gatewayPanel', 'gwpanel', gatewayPanel, null), meOf(w)]);
   // A partition, not a new query: `cel services --json` tags every row with
-  // the workspace that owns it, and `host` (`box` before the rename, still
-  // read) is the tag for what belongs to nobody. A workspace's panel lists
-  // its own rows only.
-  const onHost = (x) => x.workspace === 'host' || x.workspace === 'box';
-  const wsServices = svcs.filter((x) => !onHost(x));
-  const boxServices = svcs.filter(onHost);
+  // the workspace that owns it, and `box` (`host` for one day, still read)
+  // is the tag for what belongs to nobody. A workspace's panel lists its own
+  // rows only.
+  const onBox = (x) => x.workspace === 'box' || x.workspace === 'host';
+  const wsServices = svcs.filter((x) => !onBox(x));
+  const boxServices = svcs.filter(onBox);
   // an inbox line addressed to or from a pane shows that pane's name
   for (const m2 of mail.items) {
     m2.fromName = /^[A-Za-z0-9]+:[A-Za-z0-9]+$/.test(m2.from) ? (pnames[m2.from] || m2.from) : m2.from;

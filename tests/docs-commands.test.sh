@@ -164,21 +164,21 @@ test_docs_check_reports_old_names_with_their_new_ones() {
   local T; T="$(mktemp -d)"
   cat >"$T/doc.md" <<'MD'
 ```sh
-cel box space --json
+cel host space --json
 cel build-slot -- cargo test
 cel budget --json
-cel host space · diag · docker-safety · sweep-docker
-cel host build-slot -- cargo test && cel host budget --json
-cel host nosuch
+cel box space · diag · docker-safety · sweep-docker
+cel box build-slot -- cargo test && cel box budget --json
+cel box nosuch
 ```
-Renamed: `cel box` is `cel host`, and `cel build-slot` is `cel host build-slot`.
+Renamed: `cel host` is `cel box`, and `cel build-slot` is `cel box build-slot`.
 MD
   local out rc=0
   out="$(_docs_check "$T/doc.md" 2>/dev/null)" || rc=$?
   assert_eq "$rc" 1 || { rm -rf "$T"; return 1; }
   local w
-  for w in "doc.md:2: cel box: renamed - now cel host" "doc.md:3: cel build-slot: renamed - now cel host build-slot" \
-           "doc.md:4: cel budget: renamed - now cel host budget" "doc.md:7: cel host nosuch: no such verb"; do
+  for w in "doc.md:2: cel host: renamed - now cel box" "doc.md:3: cel build-slot: renamed - now cel box build-slot" \
+           "doc.md:4: cel budget: renamed - now cel box budget" "doc.md:7: cel box nosuch: no such verb"; do
     assert_contains "$out" "$w" || { rm -rf "$T"; return 1; }
   done
   assert_eq "$(printf '%s\n' "$out" | wc -l | tr -d ' ')" 4 || { printf '%s\n' "$out" >&2; rm -rf "$T"; return 1; }

@@ -4,7 +4,7 @@
 # One row per old spelling, "<old words>=<new words>": the first one or two
 # words of a `cel` command line as they were, and what they are now. bin/cel
 # looks the line up before it dispatches; on a hit it says, once on stderr,
-#   cel box is now cel host (old name works until v0.7)
+#   cel budget is now cel box budget (old name works until v0.7)
 # and runs the new command with the rest of the arguments - same output, same
 # exit code. An agent sees the warning in its tool output and learns the new
 # word; one still running on old instructions keeps working.
@@ -28,9 +28,9 @@ _CEL_RENAMES=1
 
 CEL_RENAMES_UNTIL=v0.7
 CEL_RENAMES=(
-  "box=host"
-  "build-slot=host build-slot"
-  "budget=host budget"
+  "host=box"
+  "build-slot=box build-slot"
+  "budget=box budget"
   "watchdog=steward guard"
 )
 
@@ -51,10 +51,11 @@ cel_rename_lookup() { # <w1> [<w2>]
   return 1
 }
 
-# CEL_HOST_<NAME>, else the old CEL_BOX_<NAME>: its value, and 0 when either
-# is set (even to the empty string); 1 when neither is.
-cel_host_env() { # <NAME>
-  local n="CEL_HOST_$1" o="CEL_BOX_$1"
+# CEL_BOX_<NAME>, else CEL_HOST_<NAME> (the one-day-old `host` spelling, read
+# until CEL_RENAMES_UNTIL): its value, and 0 when either is set (even to the
+# empty string); 1 when neither is.
+cel_box_env() { # <NAME>
+  local n="CEL_BOX_$1" o="CEL_HOST_$1"
   if [ -n "${!n+x}" ]; then printf '%s' "${!n}"; return 0; fi
   if [ -n "${!o+x}" ]; then printf '%s' "${!o}"; return 0; fi
   return 1
