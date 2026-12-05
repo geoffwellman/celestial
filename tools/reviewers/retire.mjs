@@ -351,7 +351,7 @@ export function parseNative(bytes, cwd, roundAt, leaf) {
 // extension status that merely carries a usage-like token).
 const PI_CWD_SUFFIX = /^(?: \(\S+\))?(?: • \S.*)?$/;
 const PI_STATS_LINE = /^(?:(?:[↑↓RW]\d+(?:\.\d+)?[kM]?|CH\d+(?:\.\d+)?%|\$\d+(?:\.\d+)?(?: \(sub\))?) )*(?:\d+(?:\.\d+)?%|\?)\/\d+(?:\.\d+)?[kM]?(?: \(auto\))?(?: {2,}(\S.*))?$/;
-const PI_BUSY = /working|thinking|compacting|queued|pending|retrying|running/i;
+const PI_BUSY = /working|thinking|compacting|queued|pending|retry|running/i;
 function piFooterCwd(line, cwd) {
   const home = process.env.HOME ? path.resolve(process.env.HOME) : '';
   const forms = [cwd];

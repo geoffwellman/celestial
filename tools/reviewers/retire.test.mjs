@@ -148,6 +148,7 @@ test('every Pi 1.5 footer variant of this checkout is recognized, nothing else i
   for (const footer of unknown) refusal(() => emptyComposer(capture('', footer), cwd), 'unknown_pi_footer');
   // A status line still says when something is under way.
   refusal(() => emptyComposer(capture('', `${cwd} (review-widget)\n${stats}\ninbox: 1 pending`), cwd), 'unsettled_terminal_tail', 'protected');
+  refusal(() => emptyComposer(capture('', `${cwd} (review-widget)\n${stats}\nci: retry 2/3`), cwd), 'unsettled_terminal_tail', 'protected');
   // The stats line is Pi's own shape from its start - counters, then the
   // usage - not any line with a usage-like token in it: a 2-line footer whose
   // second line is an extension status is not Pi's stats line.
@@ -231,6 +232,7 @@ test('every pi-statusline footer of this checkout is recognized, nothing else is
     [row(head, dir, git, `⌨ waiting for select · Pick one ${ctx}`)],
     [row(head, dir, git, `💭 thinking ${ctx}`)],
     [row(head, dir, git, ctx), '🔌  bg 1 running · Shift↓'],
+    [row(head, dir, git, ctx), 'gateway: retry in 5s'],
   ];
   for (const lines of busy) refusal(() => emptyComposer(footer(...lines), checkout), 'unsettled_terminal_tail', 'protected');
 });
