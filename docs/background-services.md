@@ -349,17 +349,27 @@ actionable. Native OpenCode is not tested for Pi/OMP-only extension flags.
 Doctor reports unknown launches by name and never turns an empty inventory or
 the absence of known drift into an all-current confirmation.
 
-## The root watchdog
+## The steward guard
 
 The OOM-killer can take the owner's systemd user manager, and with it the
 steward's timer and every user service; a user unit cannot watch its own
-manager. So one **system** timer, `cel-watchdog.timer`, runs
+manager. So one **system** timer, `cel-steward-guard.timer`, runs
 `/usr/local/libexec/cel/cel-watchdog tick` as root every minute (two minutes
-after boot):
+after boot). Its command is `cel steward guard` and its units
+`cel-steward-guard.{service,timer}` (renamed: `cel watchdog` still works,
+with a warning, until v0.7, and an install removes the old cel-watchdog units). The binary,
+`/etc/cel/watchdog.conf` and root's clone keep their names.
 
 - it asks the owner's manager over its own bus
-  (`systemctl --user -M <owner>@ is-system-running`); any answer from a live
-  manager, `degraded` included, ends the tick silently;
+  (`systemctl --user -M <owner>@ is-system-running`); while a live manager
+  answers (`degraded` included) it asks after the steward's timer
+  (`show cel-steward.timer`): when the timer is loaded but stopped, or last
+  fired over 15 minutes ago, it hands off to the owner's
+  `runuser -u <owner> -- /usr/bin/env XDG_RUNTIME_DIR=/run/user/<uid>
+  <CEL_ROOT>/bin/cel steward guard check`, which judges the timer by its own
+  interval (three of them, or no next trigger - what `cel doctor` reports),
+  restarts it (its next tick is a minute later) and files one blocker to
+  root (key `steward-timer-stale`); otherwise the tick ends silently;
 - when the manager does not answer and `user@<uid>.service` is inactive, it
   starts that unit, waits up to 30 s for the manager, then hands off:
   `runuser -u <owner> -- /usr/bin/env XDG_RUNTIME_DIR=/run/user/<uid>
@@ -367,7 +377,14 @@ after boot):
 - when the unit is still active but its manager does not answer, it logs that
   and does nothing: a restart would end every session on the box.
 
-Read what it did with `journalctl -u cel-watchdog`.
+The steward's own service also files one notice when its ticks keep failing:
+each failure starts `cel-steward-failed.service` (`OnFailure=`), which counts
+it in `~/.local/state/cel/steward-failures`; the third in a row files one
+blocker to root (key `steward-tick-failing`), and a tick that succeeds clears
+the count. `cel steward --install`, `cel doctor` and `cel update` write both
+units.
+
+Read what it did with `journalctl -u cel-steward-guard`.
 
 **Root never runs anything the owner can write.** The tick reads one file,
 `/etc/cel/watchdog.conf` (`owner=`, `uid=`, `cel_root=`), and refuses it unless
@@ -382,7 +399,7 @@ The **first** install runs from the owner's account, in a root shell (a
 password prompt is fine; `cel` asks for none itself):
 
 ```bash
-sudo "$CEL_ROOT/bin/cel" watchdog install    # CEL_ROOT: your checkout, e.g. ~/celestial
+sudo "$CEL_ROOT/bin/cel" steward guard install    # CEL_ROOT: your checkout, e.g. ~/celestial
 ```
 
 It:
@@ -399,7 +416,7 @@ It:
 5. installs `/usr/local/libexec/cel/cel-watchdog` (root, 0755) and writes
    `/usr/local/libexec/cel/COMMIT` (the commit and the binary's sha256), the
    config and the two units, each by one rename. It enables the new timer
-   first, and removes the older unit-text watchdog (`cel-manager-watchdog`)
+   first, and removes the units it replaces (`cel-watchdog`, and the older unit-text `cel-manager-watchdog`)
    only once the new timer is active, so a failure leaves the old one running.
 
 **Root-only folders.** Every folder above `/opt/cel-rust`, `/var/lib/cel`,
@@ -427,7 +444,7 @@ in the owner's tree, so whoever can edit that tree can edit the refusal too.
 What protects root is running the command shown:
 
 ```bash
-sudo /var/lib/cel/watchdog-src/bin/cel watchdog install [<commit>]
+sudo /var/lib/cel/watchdog-src/bin/cel steward guard install [<commit>]
 ```
 
 That root-owned copy fetches `origin` read-only, checks out the commit (by
@@ -435,16 +452,16 @@ default the one your checkout is on, read as you; it must be on `origin/main`),
 re-executes itself from the freshly checked-out clone, and only then builds
 and installs as above.
 
-As root, `cel` runs nothing but `cel watchdog ...`. Every other command is
-refused with `cel: run as your own user; only 'cel watchdog ...' runs as
+As root, `cel` runs nothing but `cel steward guard ...` (or its old name, renamed: `cel watchdog ...`). Every other command is
+refused with `cel: run as your own user; only 'cel steward guard ...' runs as
 root`. Before it reads anything, `cel` re-executes itself with an empty
 environment (a fixed `PATH`, `HOME=/root`, `LANG` and sudo's `SUDO_USER`), so
 the owner's `HOME` and XDG folders, which sudo may pass on, are never read as
 root.
 
-`cel watchdog print` shows the two units; `cel watchdog status` (the default)
+`cel steward guard print` shows the two units; `cel steward guard status` (the default)
 shows the same line as `cel doctor`; `sudo /var/lib/cel/watchdog-src/bin/cel
-watchdog uninstall` removes the units, the binary, the config, the clone, the
+steward guard uninstall` removes the units, the binary, the config, the clone, the
 build folder and the toolchain.
 
 ### When to run it again
@@ -452,10 +469,10 @@ build folder and the toolchain.
 `cel-watchdog` embeds no commit, so the same watchdog code builds the same
 bytes at any commit, in any folder (the suite checks this). After every build,
 `cel update` compares the sha256 of its own fresh `cel-watchdog` with the one
-in root's `COMMIT`, and prints `watchdog out of date: run sudo
-/var/lib/cel/watchdog-src/bin/cel watchdog install` only when they differ -
+in root's `COMMIT`, and prints `steward guard out of date: run sudo
+/var/lib/cel/watchdog-src/bin/cel steward guard install` only when they differ -
 when the watchdog's code or the pinned compiler changed. `cel doctor` shows
-`watchdog: <commit> sha <short>, checkout: <commit>, match: yes|no`. Until you
+`steward guard: <commit> sha <short>, checkout: <commit>, match: yes|no`. Until you
 rerun it, root keeps running its older copy; the tick touches only systemd and
 the `cel` command line, so that difference is safe. The tick also refuses a
 config whose `uid=` is not `owner=`'s uid in `/etc/passwd`.

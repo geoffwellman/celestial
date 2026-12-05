@@ -9,7 +9,7 @@
 #   - the warning line: below it the steward warns the product agents and gc
 #     stops idle agents sooner (boxguard_pressure);
 #   - one heavy build at a time across the box (cel host build-slot -- <cmd>);
-#   - a system-level watchdog for the user manager (cel watchdog).
+#   - a system-level watchdog for the user manager (cel steward guard), which also restarts a stopped steward timer.
 [ -n "${_CEL_BOXGUARD:-}" ] && return 0
 _CEL_BOXGUARD=1
 # shellcheck source=lib/common.sh
@@ -234,23 +234,31 @@ cmd_build_slot() { # [--] <cmd...>
   done
 }
 
-# ── the root watchdog ────────────────────────────────────────────────────────
+# ── the steward guard (root) ─────────────────────────────────────────────────
 # Nothing restarts the user manager when the OOM-killer takes it, and a user
-# unit cannot watch its own manager, so a SYSTEM timer runs root's own
-# `cel-watchdog tick` every minute (docs/background-services.md, "The root
-# watchdog"). ROOT NEVER RUNS WHAT THE OWNER CAN WRITE:
-#   - `sudo cel watchdog install` builds that binary in root's own clone
+# unit cannot watch its own manager, so a SYSTEM timer (cel-steward-guard)
+# runs root's own `cel-watchdog tick` every minute (docs/background-services.md,
+# "The steward guard"). Each tick also asks the owner's manager whether the
+# steward's timer still fires, and hands a stopped or stale one to the owner's
+# `cel steward guard check` (lib/steward_timer.sh), which restarts it and files
+# one notice. Its command was `cel watchdog` and its units cel-watchdog (and,
+# before them, the unit-text cel-manager-watchdog); the binary, its config and
+# root's clone keep their names. ROOT NEVER RUNS WHAT THE OWNER CAN WRITE:
+#   - `sudo cel steward guard install` builds that binary in root's own clone
 #     (/var/lib/cel/watchdog-src, fetched over HTTPS from the public repo) at
 #     the owner's commit, only once that commit is on origin/main, with root's
 #     own toolchain (/opt/cel-rust) and an empty environment;
 #   - the owner's checkout is read only through runuser, as the owner;
 #   - the tick reads only root-owned /etc/cel/watchdog.conf, and runs the
 #     owner's `cel` only through runuser.
+# Run as the owner, install and uninstall never call sudo: they print the
+# exact command for the owner to run.
 # The suite runs all of it in a fake root: CEL_WATCHDOG_FAKE_ROOT prefixes
 # every system path and the current user plays root. It, and
 # CEL_WATCHDOG_REPO_URL, are honoured only under tests/run.sh and never as root.
-BOXGUARD_WD_UNIT=cel-watchdog
-_BOXGUARD_WD_OLD=cel-manager-watchdog     # the unit-text watchdog this replaces
+BOXGUARD_WD_UNIT=cel-steward-guard
+# the units this one replaces: the guard's old name, and the unit-text watchdog
+_BOXGUARD_WD_OLDS=(cel-watchdog cel-manager-watchdog)
 _BOXGUARD_WD_EXEC=/usr/local/libexec/cel/cel-watchdog
 _BOXGUARD_WD_REPO=https://github.com/geoffwellman/celestial.git
 _BOXGUARD_WD_TARGET=x86_64-unknown-linux-musl
@@ -275,9 +283,18 @@ _wd_repo_url() {
 # own clone runs as root: the owner's checkout refuses and names that copy.
 _wd_root_cel() { printf '%s/bin/cel' "$(_wd_path /var/lib/cel/watchdog-src)"; }
 _wd_installed_once() { [ -d "$(_wd_path /var/lib/cel/watchdog-src)/.git" ] && [ -f "$(_wd_path /etc/cel/watchdog.conf)" ]; }
+# The words root's clone answers to as root: `steward guard` once it has the
+# rename (its lib/renames.sh row), `watchdog` while it is a clone from before.
+_wd_root_verb() {
+  if grep -qx '  "watchdog=steward guard"' "$(_wd_path /var/lib/cel/watchdog-src)/lib/renames.sh" 2>/dev/null; then
+    printf 'steward guard'
+  else
+    printf watchdog
+  fi
+}
 _wd_install_cmd() {
-  if _wd_installed_once; then printf 'sudo %s watchdog install' "$(_wd_root_cel)"
-  else printf 'sudo %s/bin/cel watchdog install' "$CEL_ROOT"; fi
+  if _wd_installed_once; then printf 'sudo %s %s install' "$(_wd_root_cel)" "$(_wd_root_verb)"
+  else printf 'sudo %s/bin/cel steward guard install' "$CEL_ROOT"; fi
 }
 # Is this command running from root's own clone?
 _wd_running_root_clone() {
@@ -294,7 +311,7 @@ _wd_conf_get() { # <key>
 
 boxguard_wd_service_text() {
   printf '%s' "[Unit]
-Description=celestial: restart the owner's user manager if it died, then its dashboard and pages
+Description=celestial steward guard: restart the owner's user manager if it died (then its dashboard and pages), and the steward's timer if it stopped firing
 After=systemd-user-sessions.service
 
 [Service]
@@ -306,7 +323,7 @@ TimeoutStartSec=120
 
 boxguard_wd_timer_text() {
   printf '%s' "[Unit]
-Description=celestial: root watchdog for the owner's user manager
+Description=celestial steward guard: root's watch on the owner's user manager and steward timer
 
 [Timer]
 OnBootSec=2min
@@ -323,38 +340,49 @@ _wd_commit_field() { # <field>
   v="$(sed -n "s/^$1 //p" "$(_wd_path "${_BOXGUARD_WD_EXEC%/*}")/COMMIT" 2>/dev/null | head -1)"
   [ -n "$v" ] && printf '%s' "$v"
 }
+# A unit this one replaces, still installed: its name, or fails.
 _wd_old_installed() {
-  local u; u="$(_wd_path /etc/systemd/system)/$_BOXGUARD_WD_OLD"
-  [ -e "$u.timer" ] || [ -e "$u.service" ]
+  local u d; d="$(_wd_path /etc/systemd/system)"
+  for u in "${_BOXGUARD_WD_OLDS[@]}"; do
+    if [ -e "$d/$u.timer" ] || [ -e "$d/$u.service" ]; then printf '%s' "$u"; return 0; fi
+  done
+  return 1
 }
+_wd_unit_installed() { [ -e "$(_wd_path /etc/systemd/system)/$BOXGUARD_WD_UNIT.timer" ]; }
 _wd_sha() { local s; s="$(sha256sum < "$1" 2>/dev/null)" && printf '%s' "${s%% *}"; }
 
-# cel doctor: `watchdog: <commit> sha <short>, checkout: <commit>, match:
+# cel doctor: `steward guard: <commit> sha <short>, checkout: <commit>, match:
 # yes|no` - whether root's copy is the same binary as the owner's own build of
 # the checkout (cel-watchdog embeds no commit, so the same code builds the same
-# bytes at any commit). 0 when it matches.
+# bytes at any commit), installed under the guard's own units. 0 when it is.
 boxguard_wd_doctor_line() { # <owner's cel-watchdog> <checkout commit>
-  local c s m=no
+  local c s m=no old
   if ! c="$(_wd_commit_field commit)" || ! s="$(_wd_commit_field sha256)"; then
-    if _wd_old_installed; then printf 'watchdog: the old unit-text watchdog (%s) - run: %s' "$_BOXGUARD_WD_OLD" "$(_wd_install_cmd)"
-    else printf 'watchdog: not installed - run: %s (one-time owner command)' "$(_wd_install_cmd)"; fi
+    if old="$(_wd_old_installed)"; then printf 'steward guard: an old watchdog (%s), not the guard - run: %s' "$old" "$(_wd_install_cmd)"
+    else printf 'steward guard: not installed - run: %s (one-time owner command)' "$(_wd_install_cmd)"; fi
     return 1
   fi
   [ "$(_wd_sha "$1")" = "$s" ] && m=yes
-  printf 'watchdog: %s sha %s, checkout: %s, match: %s' "${c:0:12}" "${s:0:12}" "${2:0:12}" "$m"
+  printf 'steward guard: %s sha %s, checkout: %s, match: %s' "${c:0:12}" "${s:0:12}" "${2:0:12}" "$m"
+  if ! _wd_unit_installed && old="$(_wd_old_installed)"; then
+    printf ' - still under its old unit name %s, which cannot restart a stopped steward timer - run: %s' "$old" "$(_wd_install_cmd)"
+    return 1
+  fi
   [ "$m" = yes ] || { printf ' - run: %s' "$(_wd_install_cmd)"; return 1; }
 }
 
-# cel update, after installing a runtime: one line when root's watchdog is
-# not the binary this checkout builds. Silent when root has none (cel doctor
-# says so) or the checkout built none.
+# cel update, after installing a runtime: one line when root's guard is not
+# the binary this checkout builds, or still runs under an old unit name.
+# Silent when root has none (cel doctor says so) or the checkout built none.
 boxguard_wd_update_note() { # <owner's cel-watchdog>
   local s
-  [ -f "$1" ] || { _wd_old_installed && c_warn "watchdog out of date: run $(_wd_install_cmd)"; return 0; }
+  [ -f "$1" ] || { _wd_old_installed >/dev/null && c_warn "steward guard out of date: run $(_wd_install_cmd)"; return 0; }
   if s="$(_wd_commit_field sha256)"; then
-    [ "$(_wd_sha "$1")" = "$s" ] || c_warn "watchdog out of date: run $(_wd_install_cmd)"
-  elif _wd_old_installed; then
-    c_warn "watchdog out of date: run $(_wd_install_cmd)"
+    if [ "$(_wd_sha "$1")" != "$s" ] || { ! _wd_unit_installed && _wd_old_installed >/dev/null; }; then
+      c_warn "steward guard out of date: run $(_wd_install_cmd)"
+    fi
+  elif _wd_old_installed >/dev/null; then
+    c_warn "steward guard out of date: run $(_wd_install_cmd)"
   fi
   return 0
 }
@@ -407,9 +435,9 @@ _wd_root_parents_ok() { # <dir>
   bad="$(_wd_root_parents "$1" "$(_wd_path /)" _wd_root_above)" && return 0
   st="$(stat -c '%u %G %a' -- "$bad" 2>/dev/null)"; read -r u grp m <<< "$st"; ids="$(_wd_root_ids)"
   if [ "$u" = "${ids%%:*}" ] && [ -n "$m" ] && (( (8#$m & 8#002) == 0 )); then
-    die "cel watchdog install: $bad is writable by group $grp (Debian ships /usr/local this way), so anyone in $grp could plant what root runs from $1: run \`sudo chmod g-w $bad\` and rerun"
+    die "cel steward guard install: $bad is writable by group $grp (Debian ships /usr/local this way), so anyone in $grp could plant what root runs from $1: run \`sudo chmod g-w $bad\` and rerun"
   fi
-  die "cel watchdog install: $bad is not root's, or others can write to it (it holds $1) - fix it first"
+  die "cel steward guard install: $bad is not root's, or others can write to it (it holds $1) - fix it first"
 }
 # A folder of root's: created 0755, or accepted only if it already is root's;
 # either way only under folders of root's.
@@ -417,16 +445,16 @@ _wd_root_dir() { # <dir>
   _wd_root_parents_ok "$1"
   if [ -e "$1" ] || [ -L "$1" ]; then
     { [ -d "$1" ] && [ ! -L "$1" ] && _wd_root_owned "$1"; } \
-      || die "cel watchdog install: $1 exists and is not a root-owned folder - remove it first"
+      || die "cel steward guard install: $1 exists and is not a root-owned folder - remove it first"
   else
-    { mkdir -p -m 0755 "$1" && chown "$(_wd_root_ids)" "$1"; } || die "cel watchdog install: cannot create $1"
+    { mkdir -p -m 0755 "$1" && chown "$(_wd_root_ids)" "$1"; } || die "cel steward guard install: cannot create $1"
   fi
 }
 # A root-owned 0644 file, replaced by one rename.
 _wd_write() { # <file> <content>
   local tmp="$1.new.$$"
   { printf '%s\n' "$2" > "$tmp" && chown "$(_wd_root_ids)" "$tmp" && chmod 0644 "$tmp" && mv -fT "$tmp" "$1"; } \
-    || { rm -f "$tmp"; die "cel watchdog install: cannot write $1"; }
+    || { rm -f "$tmp"; die "cel steward guard install: cannot write $1"; }
 }
 # Root's commands run with an empty environment: nothing the caller exported
 # (RUSTFLAGS, RUSTC_WRAPPER, GIT_*, a PATH of the owner's) reaches them.
@@ -443,7 +471,7 @@ _wd_rust_env() {
 # AT THE VERIFIED COMMIT - never the owner's ~/.cargo/bin/rustup.
 _wd_rustup_init() { # <root's clone>
   local arch pin url sum tmp
-  case "$(uname -m)" in x86_64|amd64) arch=x64 ;; aarch64|arm64) arch=arm64 ;; *) die "cel watchdog install: no pinned rustup for $(uname -m)" ;; esac
+  case "$(uname -m)" in x86_64|amd64) arch=x64 ;; aarch64|arm64) arch=arm64 ;; *) die "cel steward guard install: no pinned rustup for $(uname -m)" ;; esac
   pin="$(awk -v a="$arch" '
     /^  cargo:/ { c = 1; next }
     c && /^  [^ ]/ { c = 0 }
@@ -454,20 +482,20 @@ _wd_rustup_init() { # <root's clone>
     }' "$1/agents.yaml" 2>/dev/null)"
   url="${pin% *}"; sum="${pin##* }"
   [[ "$url" == https://static.rust-lang.org/* && "$sum" =~ ^[0-9a-f]{64}$ ]] \
-    || die "cel watchdog install: no pinned rustup-init for $arch in agents.yaml"
+    || die "cel steward guard install: no pinned rustup-init for $arch in agents.yaml"
   # in a folder of root's, from /: nothing here runs where the owner can write
-  cd / || die "cel watchdog install: cannot cd /"
-  tmp="$(mktemp -d -p "$(_wd_path /var/lib/cel)")" || die "cel watchdog install: no temporary folder"
+  cd / || die "cel steward guard install: cannot cd /"
+  tmp="$(mktemp -d -p "$(_wd_path /var/lib/cel)")" || die "cel steward guard install: no temporary folder"
   if ! curl -fsSL --proto '=https' --tlsv1.2 -o "$tmp/rustup-init" "$url" \
     || [ "$(_wd_sha "$tmp/rustup-init")" != "$sum" ]; then
-    rm -rf "$tmp"; die "cel watchdog install: could not download rustup-init with the pinned sha256 ($url)"
+    rm -rf "$tmp"; die "cel steward guard install: could not download rustup-init with the pinned sha256 ($url)"
   fi
   chmod 0755 "$tmp/rustup-init"
   # Its sudo check compares HOME with root's passwd home and, under -y, only
   # prints errors. HOME=/var/lib/cel is deliberate (root's, like every root
   # command here) and RUSTUP_HOME/CARGO_HOME keep rustup out of any HOME.
   _wd_rust_env RUSTUP_INIT_SKIP_SUDO_CHECK=yes "$tmp/rustup-init" -y --quiet --profile minimal --default-toolchain none --no-modify-path >/dev/null \
-    || { rm -rf "$tmp"; die "cel watchdog install: rustup-init failed"; }
+    || { rm -rf "$tmp"; die "cel steward guard install: rustup-init failed"; }
   rm -rf "$tmp"
 }
 
@@ -476,14 +504,14 @@ _wd_toolchain() { # <root's clone>
   local tc ch p t
   tc="$(_wd_path /opt/cel-rust)"
   ch="$(sed -n 's/^channel *= *"\([^"]*\)".*/\1/p' "$1/rust/rust-toolchain.toml" 2>/dev/null | head -1)"
-  [[ "$ch" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]] || die "cel watchdog install: cannot read the pinned compiler from rust/rust-toolchain.toml"
+  [[ "$ch" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]] || die "cel steward guard install: cannot read the pinned compiler from rust/rust-toolchain.toml"
   _wd_root_dir "$tc"
   [ -x "$tc/cargo/bin/rustup" ] || _wd_rustup_init "$1"
   for p in "$tc/cargo" "$tc/cargo/bin" "$tc/cargo/bin/rustup" "$tc/cargo/bin/cargo"; do
-    _wd_root_owned_in "$p" "$tc" || die "cel watchdog install: $p is not root's - remove $tc and rerun"
+    _wd_root_owned_in "$p" "$tc" || die "cel steward guard install: $p is not root's - remove $tc and rerun"
   done
   _wd_rust_env rustup toolchain install "$ch" --profile minimal -c clippy -c rustfmt -t "$_BOXGUARD_WD_TARGET" >/dev/null \
-    || die "cel watchdog install: rustup could not install $ch with $_BOXGUARD_WD_TARGET"
+    || die "cel steward guard install: rustup could not install $ch with $_BOXGUARD_WD_TARGET"
   while read -r t _; do
     case "$t" in "$ch"-*) ;; *-*-*-*) _wd_rust_env rustup toolchain uninstall "$t" >/dev/null || c_warn "could not remove root's old toolchain $t" ;; esac
   done < <(_wd_rust_env rustup toolchain list 2>/dev/null)
@@ -497,22 +525,22 @@ _wd_fetch_checkout() { # <commit, full or abbreviated>
   src="$(_wd_path /var/lib/cel/watchdog-src)"
   _wd_root_dir "$(_wd_path /var/lib/cel)"
   if [ -e "$src" ]; then
-    { [ -d "$src/.git" ] && _wd_root_owned "$src"; } || die "cel watchdog install: $src is not root's clone - remove it first"
+    { [ -d "$src/.git" ] && _wd_root_owned "$src"; } || die "cel steward guard install: $src is not root's clone - remove it first"
     _wd_env git -C "$src" remote set-url origin "$(_wd_repo_url)" \
       && _wd_env git -C "$src" fetch --quiet --prune origin \
-      || die "cel watchdog install: cannot fetch $(_wd_repo_url)"
+      || die "cel steward guard install: cannot fetch $(_wd_repo_url)"
   else
-    _wd_env git clone --quiet --no-checkout "$(_wd_repo_url)" "$src" || die "cel watchdog install: cannot clone $(_wd_repo_url)"
+    _wd_env git clone --quiet --no-checkout "$(_wd_repo_url)" "$src" || die "cel steward guard install: cannot clone $(_wd_repo_url)"
   fi
   full="$(_wd_env git -C "$src" rev-parse --verify --quiet "$1^{commit}" 2>/dev/null)" || full="$1"
   { [[ "$full" =~ ^[0-9a-f]{40}$ ]] && _wd_env git -C "$src" merge-base --is-ancestor "$full" origin/main 2>/dev/null; } \
-    || die "cel watchdog install: ${1:0:12} is not on origin/main - root builds only reviewed commits: land it (or check out main) and rerun"
+    || die "cel steward guard install: ${1:0:12} is not on origin/main - root builds only reviewed commits: land it (or check out main) and rerun"
   _wd_env git -C "$src" -c advice.detachedHead=false checkout --quiet --force --detach "$full" \
-    && _wd_env git -C "$src" clean -fdxq || die "cel watchdog install: cannot check out ${full:0:12}"
+    && _wd_env git -C "$src" clean -fdxq || die "cel steward guard install: cannot check out ${full:0:12}"
   _WD_COMMIT="$full"
 }
 
-# `sudo cel watchdog install`, as root. Three entries:
+# `sudo cel steward guard install`, as root. Three entries:
 #   - from the owner's checkout: the FIRST install only (the bootstrap trust
 #     anchor); afterwards it refuses and names root's clone;
 #   - from root's clone, `install [<commit>]`: fetch origin, check out the
@@ -523,42 +551,48 @@ _wd_install() { # [<commit> | --from-clone <commit>]
   local PATH ids owner uid commit src cel_root
   PATH="$(_wd_sys_path)"; umask 022
   ids="$(_wd_root_ids)"
-  [ "$(id -u)" = "${ids%%:*}" ] || die "cel watchdog install runs as root: $(_wd_install_cmd)"
+  # Run as the owner it never escalates: it prints the exact command, and the
+  # owner runs it (sudo asks the owner, not cel).
+  if [ "$(id -u)" != "${ids%%:*}" ]; then
+    c_err "cel steward guard install runs as root, and cel never calls sudo itself - run it yourself:"
+    printf '    %s\n' "$(_wd_install_cmd)"
+    exit 1
+  fi
   src="$(_wd_path /var/lib/cel/watchdog-src)"
   if ! _wd_running_root_clone; then
-    _wd_installed_once && die "cel watchdog install: root has its own clone now, and only that copy runs as root - run: sudo $(_wd_root_cel) watchdog install"
-    [ "$#" -eq 0 ] || die "cel watchdog install: the first install takes no arguments - it builds the commit $CEL_ROOT is on"
+    _wd_installed_once && die "cel steward guard install: root has its own clone now, and only that copy runs as root - run: sudo $(_wd_root_cel) $(_wd_root_verb) install"
+    [ "$#" -eq 0 ] || die "cel steward guard install: the first install takes no arguments - it builds the commit $CEL_ROOT is on"
     owner="${SUDO_USER:-}"
-    [ -n "$owner" ] || die "cel watchdog install: run it with sudo from the owner's account, so it knows whose manager to watch: $(_wd_install_cmd)"
-    [[ "$owner" =~ ^[a-z_][a-z0-9_.-]*$ ]] || die "cel watchdog install: $owner is not a plain user name"
-    uid="$(id -u "$owner" 2>/dev/null)" || die "cel watchdog install: no user $owner"
-    [ "$uid" != 0 ] || die "cel watchdog install: the owner is never root - run it with sudo from the owner's account"
+    [ -n "$owner" ] || die "cel steward guard install: run it with sudo from the owner's account, so it knows whose manager to watch: $(_wd_install_cmd)"
+    [[ "$owner" =~ ^[a-z_][a-z0-9_.-]*$ ]] || die "cel steward guard install: $owner is not a plain user name"
+    uid="$(id -u "$owner" 2>/dev/null)" || die "cel steward guard install: no user $owner"
+    [ "$uid" != 0 ] || die "cel steward guard install: the owner is never root - run it with sudo from the owner's account"
     [[ "$CEL_ROOT" == /* && "$CEL_ROOT" != *$'\n'* && "$CEL_ROOT" != *..* && "$CEL_ROOT" != *=* ]] \
-      || die "cel watchdog install: $CEL_ROOT is not a plain absolute path"
+      || die "cel steward guard install: $CEL_ROOT is not a plain absolute path"
     # The owner's commit, read AS THE OWNER: root runs nothing in that tree.
     commit="$(runuser -u "$owner" -- git -C "$CEL_ROOT" rev-parse HEAD 2>/dev/null)"
-    [[ "$commit" =~ ^[0-9a-f]{40}$ ]] || die "cel watchdog install: cannot read the commit $CEL_ROOT is on"
+    [[ "$commit" =~ ^[0-9a-f]{40}$ ]] || die "cel steward guard install: cannot read the commit $CEL_ROOT is on"
     _wd_fetch_checkout "$commit"; commit="$_WD_COMMIT"
     _wd_build_install "$owner" "$uid" "$CEL_ROOT" "$commit"
     return
   fi
   # Root's clone: whose manager, and which checkout, come from root's config.
   { owner="$(_wd_conf_get owner)" && uid="$(_wd_conf_get uid)" && cel_root="$(_wd_conf_get cel_root)"; } \
-    || die "cel watchdog install: no root-owned $(_wd_path /etc/cel/watchdog.conf) - run sudo $(_wd_root_cel) watchdog uninstall, then the first install from your checkout"
-  [ -z "${SUDO_USER:-}" ] || [ "$SUDO_USER" = "$owner" ] || die "cel watchdog install: this watchdog watches $owner, not $SUDO_USER"
+    || die "cel steward guard install: no root-owned $(_wd_path /etc/cel/watchdog.conf) - run sudo $(_wd_root_cel) $(_wd_root_verb) uninstall, then the first install from your checkout"
+  [ -z "${SUDO_USER:-}" ] || [ "$SUDO_USER" = "$owner" ] || die "cel steward guard install: this watchdog watches $owner, not $SUDO_USER"
   if [ "${1:-}" = --from-clone ]; then
     commit="${2:-}"
-    [[ "$commit" =~ ^[0-9a-f]{40}$ ]] || die "cel watchdog install: --from-clone takes a full commit"
-    [ "$(_wd_env git -C "$src" rev-parse HEAD 2>/dev/null)" = "$commit" ] || die "cel watchdog install: root's clone is not at ${commit:0:12}"
+    [[ "$commit" =~ ^[0-9a-f]{40}$ ]] || die "cel steward guard install: --from-clone takes a full commit"
+    [ "$(_wd_env git -C "$src" rev-parse HEAD 2>/dev/null)" = "$commit" ] || die "cel steward guard install: root's clone is not at ${commit:0:12}"
     _wd_env git -C "$src" merge-base --is-ancestor "$commit" origin/main 2>/dev/null \
-      || die "cel watchdog install: ${commit:0:12} is not on origin/main"
+      || die "cel steward guard install: ${commit:0:12} is not on origin/main"
     _wd_build_install "$owner" "$uid" "$cel_root" "$commit"
     return
   fi
-  [ "$#" -le 1 ] || die "usage: sudo $(_wd_root_cel) watchdog install [<commit>]"
+  [ "$#" -le 1 ] || die "usage: sudo $(_wd_root_cel) $(_wd_root_verb) install [<commit>]"
   commit="${1:-}"
   [ -n "$commit" ] || commit="$(runuser -u "$owner" -- git -C "$cel_root" rev-parse HEAD 2>/dev/null)"
-  [[ "$commit" =~ ^[0-9a-f]{7,40}$ ]] || die "cel watchdog install: cannot read the commit $cel_root is on - pass one: sudo $(_wd_root_cel) watchdog install <commit>"
+  [[ "$commit" =~ ^[0-9a-f]{7,40}$ ]] || die "cel steward guard install: cannot read the commit $cel_root is on - pass one: sudo $(_wd_root_cel) $(_wd_root_verb) install <commit>"
   _wd_fetch_checkout "$commit"; commit="$_WD_COMMIT"
   # Re-exec root's copy at that commit, in a clean environment, so the build
   # and install below run the reviewed code, not the code that fetched it.
@@ -568,8 +602,8 @@ _wd_install() { # [<commit> | --from-clone <commit>]
     [ -z "${CEL_WATCHDOG_REPO_URL:-}" ] || keep+=(CEL_WATCHDOG_REPO_URL="$CEL_WATCHDOG_REPO_URL")
   fi
   [ -z "${CEL_SUITE_FENCE:-}" ] || keep+=(CEL_SUITE_FENCE="$CEL_SUITE_FENCE")
-  cd / || die "cel watchdog install: cannot cd /"
-  exec env -i "${keep[@]}" "$src/bin/cel" watchdog install --from-clone "$commit"
+  cd / || die "cel steward guard install: cannot cd /"
+  exec env -i "${keep[@]}" "$src/bin/cel" $(_wd_root_verb) install --from-clone "$commit"
 }
 
 # Toolchain, build, binary, COMMIT, config, units - from root's clone, which
@@ -586,46 +620,48 @@ _wd_build_install() { # <owner> <uid> <cel_root> <commit>
   _wd_root_dir "$tgt"
   ( cd "$src/rust" && _wd_rust_env CARGO_TARGET_DIR="$tgt" CEL_BUILD_COMMIT="$commit" CARGO_BUILD_JOBS="$(boxguard_cargo_jobs)" \
       cargo build --release --locked --target "$_BOXGUARD_WD_TARGET" -p cel-watchdog ) \
-    || die "cel watchdog install: the build failed at ${commit:0:12} (above); nothing was installed"
+    || die "cel steward guard install: the build failed at ${commit:0:12} (above); nothing was installed"
   built="$tgt/$_BOXGUARD_WD_TARGET/release/cel-watchdog"
-  [ -s "$built" ] || die "cel watchdog install: the build left no $built"
+  [ -s "$built" ] || die "cel steward guard install: the build left no $built"
 
   _wd_root_dir "$lib"
   { install -o "${ids%%:*}" -g "${ids##*:}" -m 0755 "$built" "$lib/.cel-watchdog.new" \
       && mv -fT "$lib/.cel-watchdog.new" "$lib/cel-watchdog"; } \
-    || { rm -f "$lib/.cel-watchdog.new"; die "cel watchdog install: cannot install $lib/cel-watchdog"; }
+    || { rm -f "$lib/.cel-watchdog.new"; die "cel steward guard install: cannot install $lib/cel-watchdog"; }
   sha="$(_wd_sha "$lib/cel-watchdog")"
   _wd_write "$lib/COMMIT" "$(printf 'commit %s\nsha256 %s' "$commit" "$sha")"
   _wd_root_dir "$(_wd_path /etc/cel)"
   _wd_write "$(_wd_path /etc/cel/watchdog.conf)" \
-    "$(printf "# written by sudo cel watchdog install; the only file root's cel-watchdog tick reads\nowner=%s\nuid=%s\ncel_root=%s" "$owner" "$uid" "$cel_root")"
+    "$(printf "# written by sudo cel steward guard install; the only file root's cel-watchdog tick reads\nowner=%s\nuid=%s\ncel_root=%s" "$owner" "$uid" "$cel_root")"
 
   # New units first; the old ones go only once the new timer is active.
   units="$(_wd_path /etc/systemd/system)"
   _wd_write "$units/$BOXGUARD_WD_UNIT.service" "$(boxguard_wd_service_text)"
   _wd_write "$units/$BOXGUARD_WD_UNIT.timer" "$(boxguard_wd_timer_text)"
-  out="$(systemctl daemon-reload 2>&1)" || die "cel watchdog install: daemon-reload failed: $out"
+  out="$(systemctl daemon-reload 2>&1)" || die "cel steward guard install: daemon-reload failed: $out"
   out="$(systemctl enable --now "$BOXGUARD_WD_UNIT.timer" 2>&1)" \
-    || die "cel watchdog install: enable --now $BOXGUARD_WD_UNIT.timer failed: $out - any old watchdog is left running"
+    || die "cel steward guard install: enable --now $BOXGUARD_WD_UNIT.timer failed: $out - any old watchdog is left running"
   systemctl is-active --quiet "$BOXGUARD_WD_UNIT.timer" \
-    || die "cel watchdog install: $BOXGUARD_WD_UNIT.timer is not active - any old watchdog is left running"
-  if _wd_old_installed; then
-    systemctl disable --now "$_BOXGUARD_WD_OLD.timer" >/dev/null 2>&1 || true
-    rm -f "$units/$_BOXGUARD_WD_OLD.timer" "$units/$_BOXGUARD_WD_OLD.service"
+    || die "cel steward guard install: $BOXGUARD_WD_UNIT.timer is not active - any old watchdog is left running"
+  local old
+  for old in "${_BOXGUARD_WD_OLDS[@]}"; do
+    [ -e "$units/$old.timer" ] || [ -e "$units/$old.service" ] || continue
+    systemctl disable --now "$old.timer" >/dev/null 2>&1 || true
+    rm -f "$units/$old.timer" "$units/$old.service"
     systemctl daemon-reload >/dev/null 2>&1 || true
-  fi
-  c_ok "root watchdog ${commit:0:12} installed (sha256 ${sha:0:12}, $lib/cel-watchdog); $BOXGUARD_WD_UNIT.timer active"
+  done
+  c_ok "steward guard ${commit:0:12} installed (sha256 ${sha:0:12}, $lib/cel-watchdog); $BOXGUARD_WD_UNIT.timer active"
 }
 
-# `sudo cel watchdog uninstall`: the units (this one and the old unit-text
-# one), the binary, the config, root's clone, its build folder and toolchain.
+# `sudo cel steward guard uninstall`: the units (this one and the ones it
+# replaced), the binary, the config, root's clone, its build folder and toolchain.
 _wd_uninstall() {
   local PATH ids units u
   PATH="$(_wd_sys_path)"
   ids="$(_wd_root_ids)"
-  [ "$(id -u)" = "${ids%%:*}" ] || die "cel watchdog uninstall runs as root: sudo $CEL_ROOT/bin/cel watchdog uninstall"
+  [ "$(id -u)" = "${ids%%:*}" ] || die "cel steward guard uninstall runs as root, and never calls sudo itself - run: sudo $CEL_ROOT/bin/cel steward guard uninstall"
   units="$(_wd_path /etc/systemd/system)"
-  for u in "$BOXGUARD_WD_UNIT" "$_BOXGUARD_WD_OLD"; do
+  for u in "$BOXGUARD_WD_UNIT" "${_BOXGUARD_WD_OLDS[@]}"; do
     [ -e "$units/$u.timer" ] || [ -e "$units/$u.service" ] || continue
     systemctl disable --now "$u.timer" >/dev/null 2>&1 || true
     rm -f "$units/$u.timer" "$units/$u.service"
@@ -635,13 +671,13 @@ _wd_uninstall() {
     "$(_wd_path /var/lib/cel/watchdog-target)" "$(_wd_path /opt/cel-rust)"
   rm -f "$(_wd_path /etc/cel/watchdog.conf)"
   rmdir "$(_wd_path /etc/cel)" "$(_wd_path /var/lib/cel)" 2>/dev/null || true
-  c_ok "root watchdog removed (units, binary, config, clone, build folder, toolchain)"
+  c_ok "steward guard removed (units, binary, config, clone, build folder, toolchain)"
 }
 
-cmd_watchdog() { # [status|print|install|uninstall]
+cmd_steward_guard() { # [status|print|install|uninstall|check]
   case "${1:-status}" in
     print)
-      printf '# the root watchdog: %s builds %s and writes these to /etc/systemd/system\n' "$(_wd_install_cmd)" "$_BOXGUARD_WD_EXEC"
+      printf '# the steward guard: %s builds %s and writes these to /etc/systemd/system\n' "$(_wd_install_cmd)" "$_BOXGUARD_WD_EXEC"
       printf '# --- %s.service\n' "$BOXGUARD_WD_UNIT"; boxguard_wd_service_text
       printf '# --- %s.timer\n' "$BOXGUARD_WD_UNIT"; boxguard_wd_timer_text
       ;;
@@ -654,7 +690,21 @@ cmd_watchdog() { # [status|print|install|uninstall]
       if line="$(boxguard_wd_doctor_line "$(rt_bin_dir)/cel-watchdog" "$(rt_checkout_commit 2>/dev/null || true)")"; then c_ok "$line"
       else c_warn "$line"; return 1; fi
       ;;
-    *) die "cel watchdog: want status, print, install or uninstall" ;;
+    # internal: root's tick hands a stopped or stale steward timer here,
+    # through runuser, as the owner (lib/steward_timer.sh)
+    check)
+      shift; [ $# -eq 0 ] || die "cel steward guard check: takes no arguments"
+      # root's hand-off (runuser, an empty environment) sets no HOME; the
+      # owner's units live under it, so it is the owner's passwd home
+      if [ -z "${HOME:-}" ]; then
+        HOME="$(getent passwd "$(id -un)" | cut -d: -f6)"
+        [ -n "$HOME" ] || die "cel steward guard check: no HOME, and none in passwd for $(id -un)"
+        export HOME
+      fi
+      # shellcheck source=lib/steward_timer.sh
+      . "${BASH_SOURCE[0]%/*}/steward_timer.sh"
+      steward_guard_check ;;
+    *) die "cel steward guard: want status, print, install, uninstall or check" ;;
   esac
 }
 

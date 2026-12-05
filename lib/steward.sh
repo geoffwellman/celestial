@@ -1480,26 +1480,15 @@ _steward_install() { # [--interval MIN] [--remove]
 
   if [ "$remove" -eq 1 ]; then
     systemctl --user disable --now "$_STEWARD_UNIT.timer" >/dev/null 2>&1 || true
-    rm -f "$d/$_STEWARD_UNIT.service" "$d/$_STEWARD_UNIT.timer"
+    rm -f "$d/$_STEWARD_UNIT.service" "$d/$_STEWARD_UNIT.timer" "$d/$STEWARD_FAILED_UNIT.service"
     systemctl --user daemon-reload >/dev/null 2>&1 || true
     c_ok "removed the $_STEWARD_UNIT timer"
     return 0
   fi
 
-  printf '%s' "[Unit]
-Description=celestial steward - one proactive tick over the fleet
-After=default.target
-
-[Service]
-Type=oneshot
-# A login shell, because the tick needs the per-workspace env that carries
-# LINEAR_API_KEY. But a NON-INTERACTIVE login shell does not activate mise, so
-# node and bun are missing from PATH and every server check fails - the shim
-# directory is prepended explicitly rather than relying on shell rc files that
-# only run for interactive sessions.
-ExecStart=/bin/bash -lc 'export PATH=\"\$HOME/.local/share/mise/shims:\$HOME/.local/bin:\$PATH\"; exec \"$CEL_ROOT/bin/cel\" steward'
-TimeoutStartSec=600
-" > "$d/$_STEWARD_UNIT.service"
+  # the tick's service, and the one that counts its failures (lib/steward_timer.sh)
+  steward_service_unit > "$d/$_STEWARD_UNIT.service"
+  steward_failed_unit > "$d/$STEWARD_FAILED_UNIT.service"
 
   steward_timer_unit "$mins" > "$d/$_STEWARD_UNIT.timer"
 

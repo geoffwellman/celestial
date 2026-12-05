@@ -1,4 +1,4 @@
-//! `/etc/cel/watchdog.conf`, written by `sudo cel watchdog install`:
+//! `/etc/cel/watchdog.conf`, written by `sudo cel steward guard install`:
 //!
 //! ```text
 //! # comment

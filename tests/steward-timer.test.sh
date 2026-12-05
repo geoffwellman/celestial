@@ -125,3 +125,107 @@ test_doctor_reads_a_tick_in_progress_as_armed() {
   TZ=UTC steward_timer_health >/dev/null
   _st_teardown
 }
+
+# THREE FAILED TICKS IN A ROW FILE ONE NOTICE. The service names the counter
+# (OnFailure=cel-steward-failed.service) and clears it after a tick that
+# succeeds (ExecStartPost); `cel steward failed` counts, and only the third
+# in a row says anything.
+test_steward_service_counts_failures_and_clears_them_on_success() {
+  _st_setup
+  local s; s="$(steward_service_unit)"
+  assert_contains "$s" "OnFailure=cel-steward-failed.service"
+  assert_contains "$s" "ExecStartPost=-/bin/rm -f %S/cel/steward-failures"
+  assert_contains "$(steward_failed_unit)" "steward failed %S/cel/steward-failures"
+  _steward_timer_notice() { printf '%s|%s\n' "$1" "$2" >> "$T/notices"; }
+  cmd_steward_failed "$T/state/cel/steward-failures"
+  cmd_steward_failed "$T/state/cel/steward-failures"
+  [ ! -e "$T/notices" ] || { echo "a notice before the third failure"; _st_teardown; return 1; }
+  cmd_steward_failed "$T/state/cel/steward-failures"
+  cmd_steward_failed "$T/state/cel/steward-failures"
+  assert_eq "$(wc -l < "$T/notices" | tr -d ' ')" 1 || { _st_teardown; return 1; }
+  assert_contains "$(cat "$T/notices")" "steward-tick-failing|steward: its last 3 ticks failed in a row" || { _st_teardown; return 1; }
+  # a success clears the count (the unit's ExecStartPost); three more file again
+  rm -f "$T/state/cel/steward-failures"; : > "$T/notices"
+  cmd_steward_failed "$T/state/cel/steward-failures"
+  assert_eq "$(cat "$T/notices")" "" || { _st_teardown; return 1; }
+  _st_teardown
+}
+
+# An installed service from before files nothing when ticks keep failing:
+# doctor and update rewrite it, and write the counter's unit beside it.
+test_upgrade_rewrites_a_service_without_its_failure_notice() {
+  _st_setup
+  steward_timer_unit 5 > "$CEL_SYSTEMD_DIR/cel-steward.timer"
+  printf '[Unit]\nDescription=old\n[Service]\nExecStart=/bin/true\n' > "$CEL_SYSTEMD_DIR/cel-steward.service"
+  assert_contains "$(steward_timer_upgrade)" "so three failed ticks in a row file a notice"
+  assert_contains "$(cat "$CEL_SYSTEMD_DIR/cel-steward.service")" "OnFailure=cel-steward-failed.service"
+  [ -e "$CEL_SYSTEMD_DIR/cel-steward-failed.service" ] || { echo "no failure unit"; _st_teardown; return 1; }
+  assert_contains "$(cat "$ST_LOG")" "--user daemon-reload"
+  : > "$ST_LOG"
+  assert_eq "$(steward_timer_upgrade)" ""
+  assert_eq "$(cat "$ST_LOG")" ""
+  _st_teardown
+}
+
+# THE GUARD'S CHECK (root's tick hands a stopped or stale timer here): a
+# timer that has stopped firing is restarted, with one notice; a healthy one,
+# or none installed, is left alone and says nothing.
+test_steward_guard_check_restarts_a_stopped_timer_with_one_notice() {
+  _st_setup
+  CEL_STEWARD_NOW="$(TZ=UTC date -d '2026-10-03 09:00:00' +%s)"
+  _steward_timer_notice() { printf '%s|%s\n' "$1" "$2" >> "$T/notices"; }
+  # none installed
+  steward_guard_check
+  assert_eq "$(cat "$ST_LOG" 2>/dev/null)" "" || { _st_teardown; return 1; }
+  steward_timer_unit 5 > "$CEL_SYSTEMD_DIR/cel-steward.timer"
+  # healthy: a tick two minutes ago, armed
+  printf 'LastTriggerUSec=Sat 2026-10-03 08:58:00 UTC\nNextElapseUSecRealtime=Sat 2026-10-03 09:03:00 UTC\n' > "$ST_SHOW"
+  TZ=UTC steward_guard_check
+  case "$(cat "$ST_LOG")" in *restart*) echo "restarted a healthy timer"; _st_teardown; return 1 ;; esac
+  [ ! -e "$T/notices" ] || { echo "noticed a healthy timer"; _st_teardown; return 1; }
+  # killed: a recent tick, but no next trigger
+  printf 'LastTriggerUSec=Sat 2026-10-03 08:58:00 UTC\nNextElapseUSecRealtime=n/a\n' > "$ST_SHOW"
+  local out; out="$(TZ=UTC steward_guard_check)"
+  assert_contains "$out" "restarted cel-steward.timer" || { _st_teardown; return 1; }
+  assert_contains "$(cat "$ST_LOG")" "--user restart cel-steward.timer" || { _st_teardown; return 1; }
+  assert_contains "$(cat "$T/notices")" "steward-timer-stale-$(TZ=UTC date -d '2026-10-03 08:58:00' +%s)|steward guard: steward timer has no next trigger. I restarted cel-steward.timer" || { _st_teardown; return 1; }
+  # stale: the last tick over three intervals ago
+  printf 'LastTriggerUSec=Sat 2026-10-03 08:40:00 UTC\nNextElapseUSecRealtime=Sat 2026-10-03 09:03:00 UTC\n' > "$ST_SHOW"
+  assert_contains "$(TZ=UTC steward_guard_check)" "steward last tick 20m ago" || { _st_teardown; return 1; }
+  _st_teardown
+}
+
+# A RESTART IS A REPAIR IN PROGRESS. Restarting leaves LastTriggerUSec as it
+# was, and the first tick comes a minute later: a timer that became active
+# under three minutes ago, armed, is left alone - the next guard tick must not
+# restart it again (resetting its countdown) or file another notice. Past the
+# grace with still no tick, it is restarted again, under the same episode's
+# notice key.
+test_steward_guard_check_leaves_a_just_restarted_timer_alone() {
+  _st_setup
+  CEL_STEWARD_NOW="$(TZ=UTC date -d '2026-10-03 09:00:00' +%s)"
+  _steward_timer_notice() { printf '%s|%s\n' "$1" "$2" >> "$T/notices"; }
+  steward_timer_unit 5 > "$CEL_SYSTEMD_DIR/cel-steward.timer"
+  printf 'LastTriggerUSec=Sat 2026-10-03 08:40:00 UTC\nActiveEnterTimestamp=Sat 2026-10-03 08:59:00 UTC\nNextElapseUSecMonotonic=1min\n' > "$ST_SHOW"
+  assert_eq "$(TZ=UTC steward_guard_check)" "" || { _st_teardown; return 1; }
+  case "$(cat "$ST_LOG")" in *restart*) echo "restarted a timer whose repair is pending"; _st_teardown; return 1 ;; esac
+  [ ! -e "$T/notices" ] || { echo "noticed a pending repair"; _st_teardown; return 1; }
+  # past the grace, still no tick: restarted again, same episode key
+  printf 'LastTriggerUSec=Sat 2026-10-03 08:40:00 UTC\nActiveEnterTimestamp=Sat 2026-10-03 08:56:00 UTC\nNextElapseUSecMonotonic=1min\n' > "$ST_SHOW"
+  assert_contains "$(TZ=UTC steward_guard_check)" "restarted cel-steward.timer" || { _st_teardown; return 1; }
+  assert_contains "$(cat "$T/notices")" "steward-timer-stale-$(TZ=UTC date -d '2026-10-03 08:40:00' +%s)|" || { _st_teardown; return 1; }
+  _st_teardown
+}
+
+# Root's hand-off runs `runuser ... env XDG_RUNTIME_DIR=... cel steward guard
+# check` with no HOME: the check takes the owner's passwd home, never dies on
+# an unset HOME (which once exited 0 having checked nothing).
+test_steward_guard_check_runs_without_home() {
+  _st_setup
+  local out rc=0
+  out="$(env -i PATH="$T/bin:/usr/sbin:/usr/bin:/sbin:/bin" LANG=C CEL_TESTING=1 ST_LOG="$ST_LOG" ST_SHOW="$ST_SHOW" \
+    "$CEL_ROOT/bin/cel" steward guard check 2>&1)" || rc=$?
+  assert_eq "$rc" 0 || { echo "$out"; _st_teardown; return 1; }
+  case "$out" in *unbound*|*HOME*) echo "$out"; _st_teardown; return 1 ;; esac
+  _st_teardown
+}

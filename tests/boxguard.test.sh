@@ -340,12 +340,12 @@ EOF
   chmod -R go-w "$T"
 }
 
-# cmd_watchdog as `sudo cel watchdog <verb>` would run it, from the owner's
+# cmd_steward_guard as `sudo cel watchdog <verb>` would run it, from the owner's
 # checkout $T/work at <commit>.
 _wd_cmd() { # <commit> <verb>
   git -C "$T/work" checkout -q --detach "$1"
   ( export CEL_WATCHDOG_FAKE_ROOT="$R" CEL_WATCHDOG_REPO_URL="$T/origin.git" SUDO_USER="$(id -un)"
-    CEL_ROOT="$T/work"; cmd_watchdog "$2" )
+    CEL_ROOT="$T/work"; cmd_steward_guard "$2" )
 }
 
 # The fake root only exists for a suite user who is not root: as uid 0 every
@@ -376,7 +376,7 @@ test_watchdog_install_refuses_a_commit_not_on_origin_main() {
   assert_contains "$out" "${OFF_MAIN:0:12} is not on origin/main"
   [ ! -e "$R/usr/local/libexec/cel/cel-watchdog" ] || { echo "a binary was installed"; return 1; }
   [ ! -e "$R/etc/cel/watchdog.conf" ] || { echo "a config was written"; return 1; }
-  [ ! -e "$R/etc/systemd/system/cel-watchdog.service" ] || { echo "a unit was written"; return 1; }
+  [ ! -e "$R/etc/systemd/system/cel-steward-guard.service" ] || { echo "a unit was written"; return 1; }
   ! grep -q '^cargo' "$T/log" 2>/dev/null || { echo "built a commit off origin/main"; return 1; }
   rm -rf "$T"
 }
@@ -385,7 +385,7 @@ test_watchdog_install_builds_root_owned_from_roots_own_clone() {
   ! _wd_not_as_root "${FUNCNAME[0]}" || return 0
   _wd_fake
   # the watchdog that came before: unit text only, enabled and active
-  : > "$R/etc/systemd/system/cel-manager-watchdog.timer"; : > "$R/etc/systemd/system/cel-manager-watchdog.service"
+  : > "$R/etc/systemd/system/cel-manager-watchdog.timer"; : > "$R/etc/systemd/system/cel-manager-watchdog.service"; : > "$R/etc/systemd/system/cel-watchdog.timer"; : > "$R/etc/systemd/system/cel-watchdog.service"
   : > "$T/active.cel-manager-watchdog.timer"
   _wd_cmd "$ON_MAIN" install >/dev/null || { echo "install failed: $(cat "$T/log")"; return 1; }
   local me lib="$R/usr/local/libexec/cel" log sha
@@ -407,17 +407,19 @@ test_watchdog_install_builds_root_owned_from_roots_own_clone() {
   assert_contains "$log" "rustup toolchain uninstall 1.90.0-x86_64-unknown-linux-gnu"
   assert_contains "$log" "cargo build --release --locked --target x86_64-unknown-linux-musl -p cel-watchdog cwd=$R/var/lib/cel/watchdog-src/rust commit=$ON_MAIN rustup_home=$R/opt/cel-rust/rustup"
   # the unit runs root's copy, never anything in the owner's checkout
-  local unit; unit="$(cat "$R/etc/systemd/system/cel-watchdog.service")"
+  local unit; unit="$(cat "$R/etc/systemd/system/cel-steward-guard.service")"
   assert_contains "$unit" "ExecStart=/usr/local/libexec/cel/cel-watchdog tick"
   case "$unit" in *"$T/work"*|*"$CEL_ROOT"*|*"$HOME"*) echo "the root unit names an owner path: $unit"; return 1;; esac
-  assert_contains "$(cat "$R/etc/systemd/system/cel-watchdog.timer")" "OnUnitActiveSec=1min"
-  assert_contains "$log" "systemctl enable --now cel-watchdog.timer"
+  assert_contains "$(cat "$R/etc/systemd/system/cel-steward-guard.timer")" "OnUnitActiveSec=1min"
+  assert_contains "$log" "systemctl enable --now cel-steward-guard.timer"
   assert_contains "$log" "systemctl disable --now cel-manager-watchdog.timer"
   # the old one went only once the new timer was active
   local en dis
-  en="$(grep -n 'enable --now cel-watchdog.timer' "$T/log" | head -1 | cut -d: -f1)"
+  en="$(grep -n 'enable --now cel-steward-guard.timer' "$T/log" | head -1 | cut -d: -f1)"
   dis="$(grep -n 'disable --now cel-manager-watchdog.timer' "$T/log" | head -1 | cut -d: -f1)"
   [ "$en" -lt "$dis" ] || { echo "the old watchdog was stopped before the new one was enabled: $log"; return 1; }
+  [ ! -e "$R/etc/systemd/system/cel-watchdog.timer" ] && [ ! -e "$R/etc/systemd/system/cel-watchdog.service" ] || { echo "the guard's old cel-watchdog units were left behind"; return 1; }
+  assert_contains "$log" "systemctl disable --now cel-watchdog.timer"
   [ ! -e "$R/etc/systemd/system/cel-manager-watchdog.timer" ] || { echo "old timer left behind"; return 1; }
   [ ! -e "$T/active.cel-manager-watchdog.timer" ] || { echo "old timer left active"; return 1; }
   rm -rf "$T"
@@ -567,7 +569,7 @@ test_watchdog_install_failing_enable_keeps_the_old_watchdog() {
   : > "$T/active.cel-manager-watchdog.timer"; : > "$T/fail-enable"
   local out rc=0; out="$(_wd_cmd "$ON_MAIN" install 2>&1)" || rc=$?
   [ "$rc" -ne 0 ] || { echo "install succeeded with a failing enable"; return 1; }
-  assert_contains "$out" "enable --now cel-watchdog.timer failed: Failed to enable unit: cel-watchdog.timer is masked"
+  assert_contains "$out" "enable --now cel-steward-guard.timer failed: Failed to enable unit: cel-steward-guard.timer is masked"
   [ -e "$R/etc/systemd/system/cel-manager-watchdog.timer" ] && [ -e "$R/etc/systemd/system/cel-manager-watchdog.service" ] \
     || { echo "the old units were removed"; return 1; }
   [ -e "$T/active.cel-manager-watchdog.timer" ] || { echo "the old timer was stopped"; return 1; }
@@ -603,18 +605,18 @@ test_watchdog_install_from_roots_clone_reexecs_the_clone() {
   $g push -q "$T/origin.git" main
   : > "$T/log"
   ( export CEL_WATCHDOG_FAKE_ROOT="$R" CEL_WATCHDOG_REPO_URL="$T/origin.git" SUDO_USER="$(id -un)"
-    CEL_ROOT="$src"; cmd_watchdog install ) || { echo "install from root's clone failed: $(cat "$T/log")"; return 1; }
+    CEL_ROOT="$src"; cmd_steward_guard install ) || { echo "install from root's clone failed: $(cat "$T/log")"; return 1; }
   assert_eq "$(git -C "$src" rev-parse HEAD)" "$next"
   assert_contains "$(cat "$T/log")" "root-clone cel $src/bin/cel watchdog install --from-clone $next sudo_user=$(id -un) cwd=/"
   ! grep -q '^cargo' "$T/log" || { echo "built before the re-exec"; return 1; }
   # the re-exec'd copy builds and installs, and keeps the owner's checkout in the config
   ( export CEL_WATCHDOG_FAKE_ROOT="$R" SUDO_USER="$(id -un)"
-    CEL_ROOT="$src"; cmd_watchdog install --from-clone "$next" ) >/dev/null || { echo "--from-clone failed: $(cat "$T/log")"; return 1; }
+    CEL_ROOT="$src"; cmd_steward_guard install --from-clone "$next" ) >/dev/null || { echo "--from-clone failed: $(cat "$T/log")"; return 1; }
   assert_eq "$(cat "$R/usr/local/libexec/cel/cel-watchdog")" "watchdog $next"
   assert_contains "$(cat "$R/etc/cel/watchdog.conf")" "cel_root=$T/work"
   # a commit the clone is not at is refused
   local out rc=0; out="$( (export CEL_WATCHDOG_FAKE_ROOT="$R" SUDO_USER="$(id -un)"
-    CEL_ROOT="$src"; cmd_watchdog install --from-clone "$ON_MAIN") 2>&1)" || rc=$?
+    CEL_ROOT="$src"; cmd_steward_guard install --from-clone "$ON_MAIN") 2>&1)" || rc=$?
   [ "$rc" -ne 0 ] || { echo "--from-clone built a commit the clone is not at"; return 1; }
   assert_contains "$out" "root's clone is not at ${ON_MAIN:0:12}"
   rm -rf "$T"
@@ -628,9 +630,51 @@ test_watchdog_root_refuses_every_other_command() {
   for c in version doctor "inbox read" "run core"; do
     rc=0; out="$(CEL_AS_ROOT=1 "$CEL_ROOT/bin/cel" $c 2>&1)" || rc=$?
     assert_eq "$rc" 1 || { echo "cel $c ran as root"; return 1; }
-    assert_contains "$out" "cel: run as your own user; only 'cel watchdog ...' runs as root"
+    assert_contains "$out" "cel: run as your own user; only 'cel steward guard ...' runs as root"
   done
   CEL_AS_ROOT=1 "$CEL_ROOT/bin/cel" watchdog print >/dev/null || { echo "cel watchdog print refused as root"; return 1; }
+  # the new name runs as root too (the old one says the new name once), and
+  # no other steward word does
+  local new old err T; T="$(mktemp -d)"
+  new="$(CEL_AS_ROOT=1 "$CEL_ROOT/bin/cel" steward guard print)" || { echo "cel steward guard print refused as root"; rm -rf "$T"; return 1; }
+  assert_contains "$new" "# --- cel-steward-guard.timer" || { rm -rf "$T"; return 1; }
+  old="$(CEL_AS_ROOT=1 "$CEL_ROOT/bin/cel" watchdog print 2>"$T/err")"; err="$(cat "$T/err")"; rm -rf "$T"
+  assert_eq "$old" "$new" || return 1
+  assert_eq "$err" "cel watchdog is now cel steward guard (old name works until v0.7)" || return 1
+  for c in "steward" "steward guard check" "steward failed x" "steward --install"; do
+    rc=0; out="$(CEL_AS_ROOT=1 "$CEL_ROOT/bin/cel" $c 2>&1)" || rc=$?
+    assert_eq "$rc" 1 || { echo "cel $c ran as root"; return 1; }
+  done
+}
+
+# `cel steward guard` (root's) and `cel steward failed` stay in bash: every
+# other steward word goes to the Rust runtime, and root never runs that.
+test_steward_guard_is_never_handed_to_the_runtime() {
+  ( unset CEL_RT_TEST_PORTED; source "$CEL_ROOT/lib/rt.sh"
+    rt_ported steward || { echo "cel steward is not ported"; exit 1; }
+    rt_ported steward --no-gc || { echo "cel steward --no-gc is not ported"; exit 1; }
+    ! rt_ported steward guard install || { echo "cel steward guard was handed to Rust"; exit 1; }
+    ! rt_ported steward failed x || { echo "cel steward failed was handed to Rust"; exit 1; } )
+}
+
+# Run as the owner, install never calls sudo: it prints the exact command.
+test_steward_guard_install_as_owner_prints_the_sudo_command() {
+  ! _wd_not_as_root "${FUNCNAME[0]}" || return 0
+  local out rc=0 R
+  out="$("$CEL_ROOT/bin/cel" steward guard install 2>&1)" || rc=$?
+  assert_eq "$rc" 1 || return 1
+  assert_contains "$out" "never calls sudo itself" || return 1
+  assert_contains "$out" "    sudo " || return 1
+  # the words in it: this checkout's for a first install; root's clone's own
+  # after that - `watchdog` from before the rename, `steward guard` once it has it
+  R="$(mktemp -d)"
+  assert_eq "$(CEL_WATCHDOG_FAKE_ROOT="$R" _wd_install_cmd)" "sudo $CEL_ROOT/bin/cel steward guard install" || { rm -rf "$R"; return 1; }
+  mkdir -p "$R/var/lib/cel/watchdog-src/.git" "$R/var/lib/cel/watchdog-src/lib" "$R/etc/cel"
+  : > "$R/etc/cel/watchdog.conf"
+  assert_eq "$(CEL_WATCHDOG_FAKE_ROOT="$R" _wd_install_cmd)" "sudo $R/var/lib/cel/watchdog-src/bin/cel watchdog install" || { rm -rf "$R"; return 1; }
+  printf '  "watchdog=steward guard"\n' > "$R/var/lib/cel/watchdog-src/lib/renames.sh"
+  assert_eq "$(CEL_WATCHDOG_FAKE_ROOT="$R" _wd_install_cmd)" "sudo $R/var/lib/cel/watchdog-src/bin/cel steward guard install" || { rm -rf "$R"; return 1; }
+  rm -rf "$R"
 }
 
 # The re-exec's marker (_CEL_ROOT_ENV) is no way past the clean environment:
@@ -673,10 +717,10 @@ test_watchdog_uninstall_removes_binary_config_clone_and_toolchain() {
   _wd_cmd "$ON_MAIN" uninstall >/dev/null || { echo "uninstall failed"; return 1; }
   local p
   for p in usr/local/libexec/cel etc/cel/watchdog.conf var/lib/cel/watchdog-src var/lib/cel/watchdog-target \
-    opt/cel-rust etc/systemd/system/cel-watchdog.service etc/systemd/system/cel-watchdog.timer; do
+    opt/cel-rust etc/systemd/system/cel-steward-guard.service etc/systemd/system/cel-steward-guard.timer; do
     [ ! -e "$R/$p" ] || { echo "$p left behind"; return 1; }
   done
-  assert_contains "$(cat "$T/log")" "systemctl disable --now cel-watchdog.timer"
+  assert_contains "$(cat "$T/log")" "systemctl disable --now cel-steward-guard.timer"
   _wd_cmd "$ON_MAIN" uninstall >/dev/null || { echo "second uninstall failed"; return 1; }
   rm -rf "$T"
 }
@@ -687,18 +731,18 @@ test_watchdog_uninstall_removes_binary_config_clone_and_toolchain() {
 test_watchdog_install_needs_root() {
   ! _wd_not_as_root "${FUNCNAME[0]}" || return 0
   local out rc=0
-  out="$(unset CEL_WATCHDOG_FAKE_ROOT; _wd_installed_once() { return 1; }; cmd_watchdog install 2>&1)" || rc=$?
+  out="$(unset CEL_WATCHDOG_FAKE_ROOT; _wd_installed_once() { return 1; }; cmd_steward_guard install 2>&1)" || rc=$?
   [ "$rc" -ne 0 ] || { echo "installed without root"; return 1; }
-  assert_contains "$out" "sudo $CEL_ROOT/bin/cel watchdog install"
+  assert_contains "$out" "sudo $CEL_ROOT/bin/cel steward guard install"
 }
 
 test_watchdog_print_shows_the_unit() {
   ! _wd_not_as_root "${FUNCNAME[0]}" || return 0
   local out r; r="$(mktemp -d)"
-  out="$(CEL_WATCHDOG_FAKE_ROOT="$r" cmd_watchdog print)"; rm -rf "$r"
+  out="$(CEL_WATCHDOG_FAKE_ROOT="$r" cmd_steward_guard print)"; rm -rf "$r"
   assert_contains "$out" "ExecStart=/usr/local/libexec/cel/cel-watchdog tick"
   assert_contains "$out" "OnUnitActiveSec=1min"
-  assert_contains "$out" "sudo $CEL_ROOT/bin/cel watchdog install"
+  assert_contains "$out" "sudo $CEL_ROOT/bin/cel steward guard install"
   case "$(printf '%s\n' "$out" | grep '^Exec')" in *"$CEL_ROOT"*|*"$HOME"*) echo "a root unit line names an owner path: $out"; return 1;; esac
 }
 
@@ -709,21 +753,21 @@ test_watchdog_doctor_and_update_compare_with_roots_copy() {
   local out rc
   export CEL_WATCHDOG_FAKE_ROOT="$R"
   out="$(boxguard_wd_doctor_line "$T/none" "$ON_MAIN")" && { echo "not installed read as fine"; unset CEL_WATCHDOG_FAKE_ROOT; return 1; }
-  assert_contains "$out" "watchdog: not installed"
+  assert_contains "$out" "steward guard: not installed"
   : > "$R/etc/systemd/system/cel-manager-watchdog.timer"
-  assert_contains "$(boxguard_wd_update_note "$T/none" 2>&1)" "watchdog out of date: run sudo"
+  assert_contains "$(boxguard_wd_update_note "$T/none" 2>&1)" "steward guard out of date: run sudo"
   rm -f "$R/etc/systemd/system/cel-manager-watchdog.timer"
   ( unset CEL_WATCHDOG_FAKE_ROOT; _wd_cmd "$ON_MAIN" install >/dev/null ) || { echo "install failed"; unset CEL_WATCHDOG_FAKE_ROOT; return 1; }
   cp "$R/usr/local/libexec/cel/cel-watchdog" "$T/mine"
   out="$(boxguard_wd_doctor_line "$T/mine" "$OFF_MAIN")" || { echo "a matching copy warned: $out"; unset CEL_WATCHDOG_FAKE_ROOT; return 1; }
-  assert_contains "$out" "watchdog: ${ON_MAIN:0:12} sha "
+  assert_contains "$out" "steward guard: ${ON_MAIN:0:12} sha "
   assert_contains "$out" "checkout: ${OFF_MAIN:0:12}, match: yes"
   assert_eq "$(boxguard_wd_update_note "$T/mine" 2>&1)" ""
   echo changed > "$T/mine"
   rc=0; out="$(boxguard_wd_doctor_line "$T/mine" "$OFF_MAIN")" || rc=$?
   assert_eq "$rc" 1
   assert_contains "$out" "match: no"
-  assert_contains "$(boxguard_wd_update_note "$T/mine" 2>&1)" "watchdog out of date: run sudo"
+  assert_contains "$(boxguard_wd_update_note "$T/mine" 2>&1)" "steward guard out of date: run sudo"
   unset CEL_WATCHDOG_FAKE_ROOT; rm -rf "$T"
 }
 

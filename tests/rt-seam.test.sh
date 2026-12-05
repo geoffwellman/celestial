@@ -31,11 +31,24 @@ test_rt_seam_table_hands_sandbox_to_rust_and_restarts_its_units() {
 
 # A whole command in the table has no bash left behind it: bin/cel's own
 # dispatch no longer names it (clean cutover, docs/runtime.md).
+# A ported command has no arm in bin/cel - unless lib/rt.sh's RT_NEVER_VERBS
+# keeps some of its verbs in bash (`steward guard`, root's, which never runs
+# the owner's runtime): then the arm is there for those verbs alone, and
+# refuses every other word.
 test_rt_seam_table_names_only_commands_bash_no_longer_runs() {
-  local e
+  local e kept v
+  kept="$(unset CEL_RT_TEST_PORTED; source "$CEL_ROOT/lib/rt.sh"; printf '%s\n' "${RT_NEVER_VERBS[@]}")"
   while IFS= read -r e; do
     [ -n "$e" ] || continue
     case "$e" in *" "*) continue ;; esac
+    if grep -q "^$e " <<<"$kept"; then
+      grep -qE "^  $e\)" "$CEL_ROOT/bin/cel" || { echo "bin/cel has no arm for the verbs of '$e' it keeps"; return 1; }
+      while IFS= read -r v; do
+        [ -n "$v" ] || continue
+        grep -q "^$e $v\$" <<<"$kept" || { echo "bin/cel runs '$e $v' in bash, which RT_NEVER_VERBS does not keep"; return 1; }
+      done < <(sed -n "/^  $e)/,/esac;;\$/p" "$CEL_ROOT/bin/cel" | sed 1d | sed -nE 's/^ +([a-z][a-z-]*)\) +shift.*/\1/p')
+      continue
+    fi
     ! grep -qE "^  $e\)" "$CEL_ROOT/bin/cel" || { echo "bin/cel still runs '$e' in bash"; return 1; }
   done < <(unset CEL_RT_TEST_PORTED; source "$CEL_ROOT/lib/rt.sh"; printf '%s\n' "${RT_PORTED[@]}")
 }

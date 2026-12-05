@@ -49,10 +49,11 @@ for _cel_f in $(compgen -A function); do unset -f "$_cel_f"; done
 unset _cel_f
 set -euo pipefail
 
-# ROOT RUNS ONLY THE WATCHDOG, IN AN ENVIRONMENT OF ITS OWN. Under sudo, HOME,
-# XDG_* and the rest may still be the owner's, so anything cel read at
-# startup could be the owner's to write. As root only `cel watchdog
-# [install|print|uninstall|status]` runs, and cel first re-executes itself
+# ROOT RUNS ONLY THE STEWARD GUARD, IN AN ENVIRONMENT OF ITS OWN. Under sudo,
+# HOME, XDG_* and the rest may still be the owner's, so anything cel read at
+# startup could be the owner's to write. As root only `cel steward guard
+# [install|print|uninstall|status]` (or its old name, `cel watchdog ...`, which
+# a root clone built before the rename still re-executes) runs, and cel first re-executes itself
 # with an empty environment: a fixed PATH, HOME=/root, LANG and SUDO_USER (a
 # plain user name, or nothing). CEL_AS_ROOT=1 takes this path as any user - it
 # only ever restricts, so it needs no guard; the suite uses it. The
@@ -67,7 +68,12 @@ set -euo pipefail
 if [[ ${EUID-} == 0 || ${CEL_AS_ROOT-} == 1 ]]; then
   case "${1-} ${2-}" in
     "watchdog "|"watchdog install"|"watchdog print"|"watchdog uninstall"|"watchdog status") ;;
-    *) printf "cel: run as your own user; only 'cel watchdog ...' runs as root\n" >&2; exit 1 ;;
+    "steward guard")
+      case "${3-}" in
+        ""|install|print|uninstall|status) ;;
+        *) printf "cel: run as your own user; only 'cel steward guard install|print|uninstall|status' runs as root\n" >&2; exit 1 ;;
+      esac ;;
+    *) printf "cel: run as your own user; only 'cel steward guard ...' runs as root\n" >&2; exit 1 ;;
   esac
   _cel_renv=() _cel_marked='' _cel_other=''
   { mapfile -d '' -t _cel_renv < "/proc/$$/environ"; } 2>/dev/null \
@@ -418,7 +424,26 @@ cel - the celestial plane
                                 servers, and orchestrator and Rex liveness
   cel steward --install         run it every 5 min via a systemd user timer -
                                 without this NOTHING is proactive; --interval
-                                <min> to retune, --remove to stop
+                                <min> to retune, --remove to stop. Three
+                                failed ticks in a row file one notice to root
+                                (cel-steward-failed.service runs the internal
+                                cel steward failed <counter-file>)
+  cel steward guard [status|print|install|uninstall]
+                                root's system timer (cel-steward-guard) that
+                                restarts this user's systemd manager (then dash
+                                and pages) if the OOM-killer took it, and
+                                restarts the steward's timer - with one notice
+                                to root - when it has stopped firing (it asks
+                                the owner's internal cel steward guard check).
+                                status (the default) shows root's commit and
+                                whether it matches this checkout's build;
+                                install/uninstall run as root and never call
+                                sudo themselves: run as you, install prints
+                                the exact sudo command (first: sudo
+                                <CEL_ROOT>/bin/cel steward guard install;
+                                later: sudo /var/lib/cel/watchdog-src/bin/cel
+                                steward guard install); print shows the units
+                                (renamed: cel watchdog still works until v0.7)
   cel gc [--reap <hours>]       remove merged/closed solo worktrees, and
                                 close the reviewer panes whose PR is merged
                                 or closed (an open PR's reviewer is left
@@ -466,15 +491,6 @@ cel - the celestial plane
                                 see an orchestrator's conversation (from its
                                 session file) and mail it as owner, with a
                                 receipt; never types into a pane
-  cel watchdog [status|print|install|uninstall]
-                                root's system timer that restarts this user's
-                                systemd manager (then dash and pages) if the
-                                OOM-killer took it: status (the default) shows
-                                root's commit and whether it matches this
-                                checkout's build; install/uninstall run as
-                                root (first: sudo <CEL_ROOT>/bin/cel watchdog
-                                install; later: sudo /var/lib/cel/watchdog-src/
-                                bin/cel watchdog install); print shows the units
   cel serve start <name> --owner <alias> --workspace <ws>
                                 [--ttl 8h] [--port N] -- <command>
   cel serve list [--json]      ledgered server memory, age, TTL (or permanent), last request
@@ -566,7 +582,14 @@ case "${1:-help}" in
             esac;;
   publish)  shift; . "$CEL_ROOT/lib/pages.sh";   cmd_publish "$@";;
   spike)    shift; . "$CEL_ROOT/lib/spike.sh";   cmd_spike "$@";;
-  watchdog) shift; . "$CEL_ROOT/lib/boxguard.sh"; cmd_watchdog "$@";;
+  steward)  shift
+            # Only `guard` and the internal `failed` reach here: every other
+            # steward word went to the Rust runtime above (lib/rt.sh).
+            case "${1:-}" in
+              guard)  shift; . "$CEL_ROOT/lib/boxguard.sh"; cmd_steward_guard "$@" ;;
+              failed) shift; . "$CEL_ROOT/lib/steward_timer.sh"; cmd_steward_failed "$@" ;;
+              *) c_err "cel steward: unknown argument '${1:-}'"; exit 2 ;;
+            esac;;
   promote)  shift; . "$CEL_ROOT/lib/spike.sh";   cmd_promote "$@";;
   help|-h|--help) usage;;
   *)        c_err "unknown command: $1"; echo; usage; exit 2;;

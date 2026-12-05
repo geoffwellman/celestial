@@ -10,6 +10,41 @@ _CEL_STEWARD_TIMER=1
 . "${BASH_SOURCE[0]%/*}/common.sh"
 
 STEWARD_TIMER_UNIT="cel-steward"
+STEWARD_FAILED_UNIT="cel-steward-failed"
+
+# The tick's service. Three failed ticks in a row file one notice: each
+# failure starts cel-steward-failed.service (OnFailure), which counts it in
+# %S/cel/steward-failures (cel steward failed), and a tick that succeeds
+# clears the count (ExecStartPost runs only after a successful ExecStart).
+steward_service_unit() {
+  printf '%s' "[Unit]
+Description=celestial steward - one proactive tick over the fleet
+After=default.target
+OnFailure=$STEWARD_FAILED_UNIT.service
+
+[Service]
+Type=oneshot
+# A login shell, because the tick needs the per-workspace env that carries
+# LINEAR_API_KEY. But a NON-INTERACTIVE login shell does not activate mise, so
+# node and bun are missing from PATH and every server check fails - the shim
+# directory is prepended explicitly rather than relying on shell rc files that
+# only run for interactive sessions.
+ExecStart=/bin/bash -lc 'export PATH=\"\$HOME/.local/share/mise/shims:\$HOME/.local/bin:\$PATH\"; exec \"$CEL_ROOT/bin/cel\" steward'
+ExecStartPost=-/bin/rm -f %S/cel/steward-failures
+TimeoutStartSec=600
+"
+}
+
+steward_failed_unit() {
+  printf '%s' "[Unit]
+Description=celestial steward - count a failed tick; three in a row file one notice to root
+
+[Service]
+Type=oneshot
+ExecStart=/bin/bash -lc 'exec \"$CEL_ROOT/bin/cel\" steward failed %S/cel/steward-failures'
+TimeoutStartSec=60
+"
+}
 
 steward_timer_dir() { printf '%s' "${CEL_SYSTEMD_DIR:-$HOME/.config/systemd/user}"; }
 
@@ -58,23 +93,102 @@ steward_timer_interval() { # <timer-file> -> minutes (default 5)
   printf '%s' "${m:-5}"
 }
 
-# Rewrite an installed timer that does not rearm itself. Silent and a
-# no-op when no timer is installed or it is already current.
+# Rewrite an installed timer that does not rearm itself, and an installed
+# service that files nothing when ticks keep failing. Silent and a no-op when
+# no timer is installed or both are already current.
 steward_timer_upgrade() {
-  local f; f="$(steward_timer_dir)/$STEWARD_TIMER_UNIT.timer"
+  local d f s files="" what=""
+  d="$(steward_timer_dir)"; f="$d/$STEWARD_TIMER_UNIT.timer"; s="$d/$STEWARD_TIMER_UNIT.service"
   [ -e "$f" ] || return 0
-  steward_timer_rearms "$f" && return 0
-  steward_timer_unit "$(steward_timer_interval "$f")" > "$f"
+  if ! steward_timer_rearms "$f"; then
+    steward_timer_unit "$(steward_timer_interval "$f")" > "$f"
+    files="$f"; what="so it rearms after a manager restart"
+  fi
+  if [ -e "$s" ] && ! grep -qx "OnFailure=$STEWARD_FAILED_UNIT.service" "$s"; then
+    steward_service_unit > "$s"
+    steward_failed_unit > "$d/$STEWARD_FAILED_UNIT.service"
+    files="${files:+$files and }$s"; what="${what:+$what, and }so three failed ticks in a row file a notice"
+  fi
+  [ -n "$files" ] || return 0
   if have systemctl; then
     # A failed reload leaves the manager on the old unit, and a recent tick
     # from it would let the health check pass over a repair never applied.
     if ! systemctl --user daemon-reload >/dev/null 2>&1 \
       || ! systemctl --user restart "$STEWARD_TIMER_UNIT.timer" >/dev/null 2>&1; then
-      printf 'rewrote %s but systemd did not reload it - run: systemctl --user daemon-reload && systemctl --user restart %s.timer' "$f" "$STEWARD_TIMER_UNIT"
+      printf 'rewrote %s but systemd did not reload it - run: systemctl --user daemon-reload && systemctl --user restart %s.timer' "$files" "$STEWARD_TIMER_UNIT"
       return 1
     fi
   fi
-  printf 'rewrote %s so it rearms after a manager restart' "$f"
+  printf 'rewrote %s %s' "$files" "$what"
+}
+
+# One notice to root, in the box's first registered workspace, under a fixed
+# key: an open item with the key takes it, so one condition is one item.
+_steward_timer_notice() { # <key> <message>
+  local ws
+  # shellcheck source=lib/registry.sh
+  . "${BASH_SOURCE[0]%/*}/registry.sh"
+  ws="$(registry_names 2>/dev/null | head -n1)"
+  [ -n "$ws" ] || return 0
+  "$CEL_ROOT/bin/cel" inbox send root "$2" --from steward --workspace "$ws" --kind blocked --fp "$1" >/dev/null 2>&1 || true
+}
+
+# `cel steward failed <counter-file>` (internal, cel-steward-failed.service):
+# one more failed tick; the third in a row files one notice. The count is
+# cleared by the next tick that succeeds (the service's ExecStartPost).
+cmd_steward_failed() { # <counter-file>
+  [ $# -eq 1 ] && [ -n "$1" ] || die "usage: cel steward failed <counter-file> (internal: $STEWARD_FAILED_UNIT.service)"
+  local f="$1" n
+  mkdir -p "${f%/*}" || return 1
+  n="$(cat "$f" 2>/dev/null || true)"; [[ "$n" =~ ^[0-9]+$ ]] || n=0
+  n=$((n + 1))
+  printf '%s\n' "$n" > "$f"
+  [ "$n" -eq 3 ] || return 0
+  _steward_timer_notice steward-tick-failing \
+    "steward: its last 3 ticks failed in a row - read journalctl --user -u $STEWARD_TIMER_UNIT. The next tick that succeeds clears the count."
+}
+
+# How long a just-restarted timer counts as repaired: its OnActiveSec=1min
+# (+30s accuracy) first tick, with room to spare. Restarting leaves
+# LastTriggerUSec as it was, so without this the next once-a-minute guard tick
+# would see the same old trigger, restart the timer again and reset its
+# countdown - and the timer might never fire. tick.rs REPAIR_GRACE_SECS too.
+STEWARD_TIMER_REPAIR_GRACE=180
+
+# `cel steward guard check` (internal): root's guard tick found the steward's
+# timer stopped or its last tick old, and asks here, as the owner. The verdict
+# is steward_timer_health's (three intervals, or no next trigger); a failing
+# one is repaired by restarting the timer - its OnActiveSec ticks a minute
+# later - with one notice to root per stale episode (keyed by the last
+# trigger the timer had, which no restart moves). A timer active for under
+# STEWARD_TIMER_REPAIR_GRACE seconds and armed is that repair still pending:
+# left alone. Healthy, or no timer installed: nothing.
+steward_guard_check() {
+  local line out ae next mono now le
+  [ -e "$(steward_timer_dir)/$STEWARD_TIMER_UNIT.timer" ] || return 0
+  line="$(steward_timer_health)" && return 0
+  out="$(systemctl --user show "$STEWARD_TIMER_UNIT.timer" -p ActiveEnterTimestamp -p LastTriggerUSec -p NextElapseUSecRealtime -p NextElapseUSecMonotonic 2>/dev/null || true)"
+  ae="$(_steward_timer_epoch "$(printf '%s\n' "$out" | sed -n 's/^ActiveEnterTimestamp=//p' | head -1)")"
+  le="$(_steward_timer_epoch "$(printf '%s\n' "$out" | sed -n 's/^LastTriggerUSec=//p' | head -1)")"
+  next="$(printf '%s\n' "$out" | sed -n 's/^NextElapseUSecRealtime=//p' | head -1)"
+  mono="$(printf '%s\n' "$out" | sed -n 's/^NextElapseUSecMonotonic=//p' | head -1)"
+  case "$next" in n/a|0) next="" ;; esac
+  case "$mono" in 0|infinity|n/a) mono="" ;; esac
+  # test-only seam, honoured only under the suite
+  now=""; [ -n "${CEL_TESTING:-}" ] && now="${CEL_STEWARD_NOW:-}"
+  [ -n "$now" ] || now="$(date +%s)"
+  if [ -n "$ae" ] && [ $((now - ae)) -lt "$STEWARD_TIMER_REPAIR_GRACE" ] && [ -n "$next$mono" ]; then
+    return 0
+  fi
+  steward_timer_upgrade >/dev/null || true
+  if systemctl --user restart "$STEWARD_TIMER_UNIT.timer" >/dev/null 2>&1; then
+    _steward_timer_notice "steward-timer-stale-${le:-never}" "steward guard: ${line%% - *}. I restarted $STEWARD_TIMER_UNIT.timer; its next tick is due within a minute."
+    printf 'steward guard: %s - restarted %s.timer\n' "${line%% - *}" "$STEWARD_TIMER_UNIT"
+    return 0
+  fi
+  _steward_timer_notice "steward-timer-stale-${le:-never}" "steward guard: ${line%% - *}, and restarting $STEWARD_TIMER_UNIT.timer failed - repair it by hand: ${line##*[Rr]epair: }"
+  printf 'steward guard: %s - could not restart %s.timer\n' "${line%% - *}" "$STEWARD_TIMER_UNIT" >&2
+  return 1
 }
 
 # systemd timestamp ("<Day> YYYY-MM-DD HH:MM:SS <TZ>") -> epoch; empty for
