@@ -286,6 +286,56 @@ function nativeStructure(bytes, cwd) {
   return { header, entries, byId };
 }
 
+// The custom entries pi extensions (tools/pi/extensions.txt) append to a
+// session hold their state; each is replayed last-write-wins along the branch
+// (the extension's own restore), so every entry must have the writer's exact
+// shape and the latest one per extension must be idle. Known writers:
+// - pi-background-tasks `pipeline-anthropic-cache-retention`: a preference.
+// - @plannotator/pi-extension `plannotator` (persistState): idle is phase
+//   `idle` with nothing of a phase left and no plan-mode-off notice still owed
+//   to the model (`idleNoticePending`); planning/executing/reviewing is plan
+//   mode on, awaiting the owner or a plan. Its `plannotator-handoff` and
+//   `plannotator-execute` markers only exist around plan mode: unknown.
+// - @juicesharp/rpiv-todo `rpiv-todo-state` (TaskDetails): a `pending` or
+//   `in_progress` item is work the reviewer set itself and did not finish.
+// - pi-subagents `subagent_supervisor_reply` / `subagent_watchdog_warning`: a
+//   child run was asked about, or flagged; nothing here proves it over -
+//   unknown. (A running subagent or background task is also a live
+//   descendant, or a background-store task, and keeps the reviewer there.)
+// pi-statusline, pi-memory, pi-web-search and pi-anthropic-auth append none.
+const PLANNOTATOR_KEYS = ['framingDelivered', 'idleNoticePending', 'lastSubmittedPath', 'phase', 'phaseAddedTools', 'savedState'];
+const TODO_STATUSES = ['pending', 'in_progress', 'completed', 'deleted'];
+const TODO_ACTIONS = ['create', 'update', 'list', 'get', 'delete', 'clear'];
+const onlyKeys = (value, required, optional = []) => object(value) && required.every(k => Object.hasOwn(value, k)) && Object.keys(value).every(k => required.includes(k) || optional.includes(k));
+const integers = value => Array.isArray(value) && value.every(Number.isInteger);
+function todoTask(t) {
+  return onlyKeys(t, ['id', 'subject', 'status'], ['description', 'activeForm', 'blockedBy', 'owner', 'metadata'])
+    && Number.isInteger(t.id) && t.id > 0 && typeof t.subject === 'string' && TODO_STATUSES.includes(t.status)
+    && ['description', 'activeForm', 'owner'].every(k => t[k] === undefined || typeof t[k] === 'string')
+    && (t.blockedBy === undefined || integers(t.blockedBy)) && (t.metadata === undefined || object(t.metadata));
+}
+function extensionState(e) {
+  const d = e.data;
+  if (e.customType === 'pipeline-anthropic-cache-retention') {
+    return d?.schema_version === 'pipeline.anthropic_cache_retention.v1' && ['default', 'short', 'long'].includes(d.retention);
+  }
+  if (e.customType === 'plannotator') {
+    if (!(onlyKeys(d, PLANNOTATOR_KEYS) && ['idle', 'planning', 'executing', 'reviewing'].includes(d.phase)
+      && typeof d.framingDelivered === 'boolean' && typeof d.idleNoticePending === 'boolean'
+      && (d.lastSubmittedPath === null || typeof d.lastSubmittedPath === 'string')
+      && Array.isArray(d.phaseAddedTools) && d.phaseAddedTools.every(t => typeof t === 'string')
+      && (d.savedState === null || object(d.savedState)))) return false;
+    // returnToIdle leaves nothing of a phase behind
+    return d.phase !== 'idle' || (!d.framingDelivered && d.lastSubmittedPath === null && d.savedState === null && d.phaseAddedTools.length === 0);
+  }
+  if (e.customType === 'rpiv-todo-state') {
+    return onlyKeys(d, ['action', 'params', 'tasks', 'nextId'], ['error']) && TODO_ACTIONS.includes(d.action) && object(d.params)
+      && Array.isArray(d.tasks) && d.tasks.every(todoTask) && Number.isInteger(d.nextId) && d.nextId > 0
+      && (d.error === undefined || typeof d.error === 'string');
+  }
+  return false;
+}
+
 export function parseNative(bytes, cwd, roundAt, leaf) {
   const { header, byId } = nativeStructure(bytes, cwd);
   // The persisted last append is not necessarily SessionManager's live leaf
@@ -299,7 +349,7 @@ export function parseNative(bytes, cwd, roundAt, leaf) {
     current = current.parentId === null ? null : byId.get(current.parentId);
   }
   branch.reverse();
-  const pending = new Set(), calls = new Set();
+  const pending = new Set(), calls = new Set(), latest = new Map();
   let lastConversation, final;
   for (const e of branch) {
     if (e.type === 'message') {
@@ -324,7 +374,8 @@ export function parseNative(bytes, cwd, roundAt, leaf) {
       // Inbox and background notifications are actual work, not passive metadata.
       lastConversation = e;
     } else if (e.type === 'custom') {
-      requireProof(e.customType === 'pipeline-anthropic-cache-retention' && e.data?.schema_version === 'pipeline.anthropic_cache_retention.v1' && ['default', 'short', 'long'].includes(e.data.retention), 'unknown_native_custom_state');
+      requireProof(extensionState(e), 'unknown_native_custom_state');
+      latest.set(e.customType, e.data);
     } else {
       requireProof(['model_change', 'thinking_level_change', 'session_info', 'label', 'compaction', 'branch_summary', 'context_edit', 'usage'].includes(e.type), 'unknown_native_entry_type');
       if (['compaction', 'branch_summary', 'context_edit'].includes(e.type)) lastConversation = e;
@@ -333,6 +384,10 @@ export function parseNative(bytes, cwd, roundAt, leaf) {
   requireProof(pending.size === 0, 'pending_native_tools', 'protected');
   requireProof(final && lastConversation === final && final.message.stopReason === 'stop' && !final.message.content.some(c => c.type === 'toolCall'), 'native_round_not_completed', 'protected');
   requireProof(timestamp(final.timestamp) >= roundAt && timestamp(final.timestamp) <= Date.now(), 'native_stop_not_after_verdict', 'protected');
+  const plan = latest.get('plannotator');
+  requireProof(!plan || plan.phase === 'idle', 'plannotator_plan_mode_active', 'protected');
+  requireProof(!plan || !plan.idleNoticePending, 'plannotator_notice_owed', 'protected');
+  requireProof(!(latest.get('rpiv-todo-state')?.tasks ?? []).some(t => t.status === 'pending' || t.status === 'in_progress'), 'open_todo_items', 'protected');
   return { id: header.id, leaf, final: final.id, finalAt: timestamp(final.timestamp) };
 }
 
