@@ -84,6 +84,15 @@ pub enum Destroyed {
     Pending,
 }
 
+/// What a sandbox has cost so far, and what a second of its running costs:
+/// the running time a charge is for is the charge over the rate.
+#[derive(Debug, Clone, Copy, Default, PartialEq)]
+pub struct Cost {
+    pub usd: f64,
+    /// 0 for one whose running time is not metered.
+    pub usd_per_sec: f64,
+}
+
 #[derive(Debug, Clone, Serialize, PartialEq)]
 pub struct ExecOut {
     pub exit: i64,
@@ -157,8 +166,8 @@ pub trait Provider {
     async fn stop(&self, pid: &str) -> Result<()>;
     async fn resume(&self, pid: &str) -> Result<()>;
     async fn destroy(&self, pid: &str) -> Result<Destroyed>;
-    /// Cumulative USD this sandbox has cost so far.
-    async fn cost(&self, pid: &str) -> Result<f64>;
+    /// Cumulative USD this sandbox has cost so far, and its rate.
+    async fn cost(&self, pid: &str) -> Result<Cost>;
     /// Tells a provider that stops sandboxes it thinks idle that this one is
     /// in use. Nothing for one that never does.
     async fn refresh_activity(&self, _pid: &str) -> Result<()> {
@@ -357,7 +366,7 @@ impl Any {
     pub async fn set_end(&self, pid: &str, at: u64) -> Result<()> {
         each!(self, p => within(p.name(), "set_end", deadline(), p.set_end(pid, at)).await)
     }
-    pub async fn cost(&self, pid: &str) -> Result<f64> {
+    pub async fn cost(&self, pid: &str) -> Result<Cost> {
         each!(self, p => within(p.name(), "cost", deadline(), p.cost(pid)).await)
     }
     pub async fn last_start(&self, pid: &str, since: u64) -> Result<Option<Start>> {

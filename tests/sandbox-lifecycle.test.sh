@@ -773,3 +773,50 @@ test_sandbox_life_a_daily_line_to_root_per_workspace() {
   [ -z "$(jq -c 'select(.to == "root")' "$T/inbox/quiet.jsonl" 2>/dev/null)" ] || { echo "a quiet workspace got a line"; _lc_down; return 1; }
   _lc_down
 }
+
+_meter() { # <id> <usd> - the fake provider's meter: USD so far, at USD 0.36 an hour
+  local m="$T/fake/fake-$1/meta.json"
+  jq --argjson u "$2" '.cost_usd = $u | .usd_per_sec = 0.0001' "$m" >"$m.t" && mv "$m.t" "$m"
+}
+_line_of() { _root_status | grep -F "$(date -u -d "@$1" +%F)"; } # <a time that day>
+
+# The hours in the daily line are the running time its USD was metered for:
+# each compute charge books the seconds it is for, up to its booking, so a
+# run from 10:00 to 02:00 the next day is 14 h and 2 h, at its rate.
+test_sandbox_life_the_daily_hours_are_the_metered_running_time() {
+  _lc || return 1
+  local d a line
+  d=$(( $(date +%s) / 86400 * 86400 - 3 * 86400 ))
+  a="$(_cel sandbox create --provider fake --owner boss --workspace demo --purpose job | jq -r .id)" || { _lc_down; return 1; }
+  # Booked at 12:00 (2 h), 23:00 (11 h), 00:30 (1.5 h, 1 h of it the day
+  # before) and 02:00 (1.5 h), when it stops.
+  _meter "$a" 0; _reap $(( d + 36000 ))
+  _meter "$a" 0.72; _reap $(( d + 43200 ))
+  _meter "$a" 4.68; _reap $(( d + 82800 ))
+  _meter "$a" 5.22; _reap $(( d + 88200 ))
+  _meter "$a" 5.76; _reap $(( d + 93600 ))
+  _cel sandbox stop "$a" </dev/null >/dev/null || { _lc_down; return 1; }
+  _reap $(( d + 2 * 86400 + 60 ))
+  line="$(_line_of "$d")"
+  assert_contains "$line" "$a (job of boss) 14.0 h, USD 5.04 that day, USD 5.04 to date" || { _root_status; cat "$T/reap.err"; _lc_down; return 1; }
+  line="$(_line_of $(( d + 86400 )))"
+  assert_contains "$line" "$a (job of boss) 2.0 h, USD 0.72 that day, USD 5.76 to date" || { _root_status; _lc_down; return 1; }
+  _lc_down
+}
+
+# A receipt from before its history was kept (none at all, stopped since)
+# still gets that day's hours: the ledger's metered running time.
+test_sandbox_life_a_receipt_with_no_history_gets_its_metered_hours() {
+  _lc || return 1
+  local d a
+  d=$(( $(date +%s) / 86400 * 86400 - 3 * 86400 ))
+  a="$(_cel sandbox create --provider fake --owner boss --workspace demo --purpose job | jq -r .id)" || { _lc_down; return 1; }
+  _rset "$a" 'del(.life.history)'
+  _meter "$a" 0; _reap $(( d + 3600 ))
+  _meter "$a" 1.08; _reap $(( d + 14400 ))
+  _cel sandbox stop "$a" </dev/null >/dev/null || { _lc_down; return 1; }
+  _rset "$a" 'del(.life.history)'
+  _reap $(( d + 86400 + 60 ))
+  assert_contains "$(_line_of "$d")" "$a (job of boss) 3.0 h, USD 1.08 that day" || { _root_status; cat "$T/reap.err"; _lc_down; return 1; }
+  _lc_down
+}
