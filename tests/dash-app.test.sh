@@ -126,5 +126,7 @@ test_dash_app_keyboard_walk_and_both_schemes_in_a_real_browser() {
     "ArrowRight -> radio Long-lived @ /?ws=alpha"
   ]')"
   assert_eq "$(j -c .longLived)" '["widget-orch","widget-docs"]'
+  assert_eq "$(j .room)" "/classic?ws=alpha#room=alpha-orch"
+  assert_eq "$(j .roomFresh)" "/classic#room=bundle-orch"
   _da_down
 }

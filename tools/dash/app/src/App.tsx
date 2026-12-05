@@ -32,7 +32,11 @@ function HostCard({ data }: { data: HomeData | null }) {
   return (
     <section className="host" aria-label="This box">
       <h2>{box.host}</h2>
-      <p>{plural(data.agents.length, "agent")} on this box</p>
+      <p>
+        {data.loading.includes("agents") || data.unavailable.includes("agents")
+          ? "Agents on this box unknown"
+          : `${plural(data.agents.length, "agent")} on this box`}
+      </p>
       {box.used_pct != null && (
         <p>
           RAM {box.used_pct}% of {gb(box.total_mb)}

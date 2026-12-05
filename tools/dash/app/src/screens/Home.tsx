@@ -26,6 +26,16 @@ const REVIEW: Record<string, string> = {
   REVIEW_REQUIRED: "awaiting review",
 }
 
+// A source still being read, or one that failed, is unknown: never drawn as
+// zero, none or "No ...".
+const pending = (d: HomeData, name: string) => d.loading.includes(name) || d.unavailable.includes(name)
+const rosterKnown = (d: HomeData) => !pending(d, "agents")
+const unreadRepos = (d: HomeData, repos: string[]) =>
+  pending(d, "prs") ? repos : repos.filter((r) => pending(d, `prs:${r}`))
+const prGaps = (d: HomeData) =>
+  pending(d, "prs") ? ["every repo"] : [...d.loading, ...d.unavailable].filter((n) => n.startsWith("prs:")).map((n) => n.slice(4))
+const reading = (d: HomeData, name: string) => d.loading.includes(name)
+
 function Status({ status }: { status: string }) {
   return (
     <span className="status" data-status={status}>
@@ -58,7 +68,9 @@ function Stats({ d, ws }: { d: HomeData; ws: string }) {
   const approved = d.prs.filter((p) => p.review === "APPROVED").length
   const changes = d.prs.filter((p) => p.review === "CHANGES_REQUESTED").length
   const conflicting = d.prs.filter((p) => p.mergeable === "CONFLICTING").length
-  const prsKnown = !d.loading.includes("prs")
+  const roster = rosterKnown(d)
+  const prsKnown = !pending(d, "prs")
+  const prsGaps = prsKnown ? prGaps(d) : []
   const u = d.usage
   return (
     <section className="stats" aria-label="Summary">
@@ -76,18 +88,24 @@ function Stats({ d, ws }: { d: HomeData; ws: string }) {
       </div>
       <div className="stat">
         <h2>Agents running</h2>
-        <p className="big">{d.agents.length}</p>
+        <p className="big">{roster ? d.agents.length : "?"}</p>
         <p>
-          {working} working{blocked ? `, ${blocked} blocked` : ""}. {long} long-lived, {d.agents.length - long} short-lived
+          {roster
+            ? `${working} working${blocked ? `, ${blocked} blocked` : ""}. ${long} long-lived, ${d.agents.length - long} short-lived`
+            : reading(d, "agents")
+              ? "Reading the agent roster"
+              : "The agent roster could not be read"}
         </p>
       </div>
       <div className="stat">
         <h2>Open PRs</h2>
-        <p className="big">{prsKnown ? d.prs.length : "?"}</p>
+        <p className="big">{!prsKnown ? "?" : prsGaps.length ? (d.prs.length ? `${d.prs.length}+` : "?") : d.prs.length}</p>
         <p>
-          {prsKnown
-            ? `${approved} approved, ${changes} with changes requested${conflicting ? `, ${conflicting} conflicting` : ""}`
-            : "Reading the PR lists"}
+          {!prsKnown
+            ? reading(d, "prs")
+              ? "Reading the PR lists"
+              : "The PR lists could not be read"
+            : `${approved} approved, ${changes} with changes requested${conflicting ? `, ${conflicting} conflicting` : ""}${prsGaps.length ? `. Unknown for ${prsGaps.join(", ")}` : ""}`}
         </p>
       </div>
       <div className="stat">
@@ -118,6 +136,7 @@ function PrStrip({ prs }: { prs: PullRequest[] }) {
 
 function Products({ d }: { d: HomeData }) {
   const prsOf = (p: Product) => d.prs.filter((x) => x.ws === p.ws && p.repos.includes(x.repo))
+  const roster = rosterKnown(d)
   return (
     <section className="panel" aria-labelledby="products-h">
       <header>
@@ -149,24 +168,30 @@ function Products({ d }: { d: HomeData }) {
                   <td>
                     {p.agent ? (
                       <>
-                        <Status status={p.agent.status} />
+                        <Status status={roster ? p.agent.status : "unknown"} />
                         <span className="meta">
                           {[shortModel(p.agent.model), p.agent.unread ? `${p.agent.unread} unread` : ""].filter(Boolean).join(", ")}
                         </span>
                       </>
-                    ) : (
+                    ) : roster ? (
                       <span className="meta">none</span>
+                    ) : (
+                      <Status status="unknown" />
                     )}
                   </td>
                   <td>
-                    {p.agents.total}
-                    {p.agents.working > 0 && <span className="meta">{p.agents.working} working</span>}
+                    {roster ? p.agents.total : "?"}
+                    {roster && p.agents.working > 0 && <span className="meta">{p.agents.working} working</span>}
                   </td>
                   <td>
                     <PrStrip prs={prsOf(p)} />
-                    {p.prs.open
-                      ? `${p.prs.open} open${p.prs.approved ? `, ${p.prs.approved} approved` : ""}${p.prs.changes ? `, ${p.prs.changes} changes` : ""}`
-                      : "none"}
+                    {unreadRepos(d, p.repos).length
+                      ? p.prs.open
+                        ? `${p.prs.open}+ open, unknown for ${unreadRepos(d, p.repos).join(", ")}`
+                        : "unknown"
+                      : p.prs.open
+                        ? `${p.prs.open} open${p.prs.approved ? `, ${p.prs.approved} approved` : ""}${p.prs.changes ? `, ${p.prs.changes} changes` : ""}`
+                        : "none"}
                   </td>
                   <td className="num">{p.worktrees ?? "?"}</td>
                 </tr>
@@ -321,7 +346,11 @@ function Running({ d }: { d: HomeData }) {
         </table>
       ) : (
         <p className="empty">
-          {d.loading.includes("agents") ? "Reading the agent roster." : "No agent is running here."}
+          {reading(d, "agents")
+            ? "Reading the agent roster."
+            : !rosterKnown(d)
+              ? "The agent roster could not be read, so who is running is unknown."
+              : "No agent is running here."}
         </p>
       )}
     </section>
@@ -330,12 +359,22 @@ function Running({ d }: { d: HomeData }) {
 
 function Prs({ d }: { d: HomeData }) {
   const rows = [...d.prs].sort((a, b) => a.ws.localeCompare(b.ws) || a.repo.localeCompare(b.repo) || b.number - a.number)
+  const gaps = prGaps(d)
   return (
     <section className="panel" aria-labelledby="prs-h">
       <header>
         <h2 id="prs-h">Open PRs</h2>
         <p>Approved means approved by the rule that lands it</p>
       </header>
+      {gaps.length > 0 && (
+        <p className="empty">
+          {pending(d, "prs")
+            ? reading(d, "prs")
+              ? "Reading the PR lists."
+              : "The PR lists could not be read, so open PRs are unknown."
+            : `Open PRs are unknown for ${gaps.join(", ")}: their lists could not be read.`}
+        </p>
+      )}
       {rows.length ? (
         <table>
           <thead>
@@ -372,7 +411,7 @@ function Prs({ d }: { d: HomeData }) {
           </tbody>
         </table>
       ) : (
-        <p className="empty">{d.loading.includes("prs") ? "Reading the PR lists." : "No open PRs."}</p>
+        gaps.length === 0 && <p className="empty">No open PRs.</p>
       )}
     </section>
   )

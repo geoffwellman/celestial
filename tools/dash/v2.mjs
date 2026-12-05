@@ -713,8 +713,9 @@ export const createV2 = ({ cfg, run, cached, cache, CEL_ROOT, INBOX_DIR, REGISTR
         const repos = reposOf(p.name);
         const prs = f.prs.filter((x) => x.ws === ws.name && repos.includes(x.repo));
         products.push({ ws: ws.name, name: p.name, mode: p.mode, repos,
+          // `down` only when the roster was read and it is not on it
           agent: main ? { name: main.name, status: main.status, model: main.model, since: main.since, unread: main.unread }
-            : d ? { name: d.name, status: 'down', model: d.model && d.model !== '-' ? d.model : null, since: null, unread: Number(d.unread) || 0 } : null,
+            : d ? { name: d.name, status: id ? 'down' : 'unknown', model: d.model && d.model !== '-' ? d.model : null, since: null, unread: Number(d.unread) || 0 } : null,
           lanes: mine.filter((a) => a.role === 'lane').map((a) => ({ name: a.name, lane: a.lane, status: a.status })),
           worktrees: u && Number.isFinite(Number(u.solo_worktrees)) ? Number(u.solo_worktrees) : null,
           agents: { total: mine.length, working: mine.filter((a) => a.status === 'working').length, blocked: mine.filter((a) => a.status === 'blocked').length },

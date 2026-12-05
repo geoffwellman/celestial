@@ -97,6 +97,19 @@ const main = async () => {
     await step('Tab');
     await step('ArrowRight');
     out.longLived = await ev(`[...document.querySelectorAll('section[aria-labelledby=running-h] tbody th')].map((e) => e.title)`);
+    // an old room bookmark on / opens that room on the classic page
+    const appErrors = [...out.errors];
+    // typed over the open app (a hash change, no reload)
+    await send('Page.navigate', { url: base + '/?ws=alpha#room=alpha-orch' });
+    await until(`location.pathname === '/classic'`);
+    out.room = await ev('location.pathname + location.search + location.hash');
+    // and loaded fresh, as a bookmark is
+    await send('Page.navigate', { url: 'about:blank' });
+    await until(`location.href === 'about:blank'`);
+    await send('Page.navigate', { url: base + '/#room=bundle-orch' });
+    await until(`location.pathname === '/classic'`);
+    out.roomFresh = await ev('location.pathname + location.search + location.hash');
+    out.errors = appErrors;
   } finally { chrome.kill('SIGKILL'); }
   console.log(JSON.stringify(out));
 };

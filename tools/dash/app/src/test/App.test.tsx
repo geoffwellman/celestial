@@ -78,6 +78,48 @@ test("a source still loading or unavailable is said, never drawn as none", async
   expect(screen.getByRole("region", { name: "Usage" })).toHaveTextContent("cel quota could not be read.")
 })
 
+// A source still loading or unavailable is unknown everywhere it shows: never
+// 0, none or "No ..." in the summary, the product rows or the panels.
+const calm = (text: string) => [/\bnone\b/, /\bNo [a-z]/, /Nothing/].filter((re) => re.test(text))
+const big = (title: string) =>
+  within(screen.getByRole("region", { name: "Summary" })).getByRole("heading", { name: title }).parentElement!.querySelector(".big")!.textContent
+
+test.each([
+  { name: "the PR lists", over: { unavailable: ["prs"], prs: [] }, tile: "Open PRs" },
+  { name: "the agent roster", over: { unavailable: ["agents"], agents: [] }, tile: "Agents running" },
+  { name: "one repo's PRs", over: { unavailable: ["prs:widget"], prs: [] }, tile: "Open PRs" },
+])("$name unavailable reads as unknown, never calm", async ({ over, tile }) => {
+  const base = home()
+  feed = home({
+    ...over,
+    products: base.products.map((p) => ({
+      ...p,
+      agent: "agents" in over ? (p.agent ? { ...p.agent, status: "unknown" } : null) : p.agent,
+      agents: "agents" in over ? { total: 0, working: 0, blocked: 0 } : p.agents,
+      prs: "prs" in over ? { open: 0, approved: 0, changes: 0, draft: 0, conflicting: 0 } : p.prs,
+    })),
+  } as Partial<Home>)
+  await ready()
+  expect(big(tile)).toBe("?")
+  const products = screen.getByRole("region", { name: "Products" })
+  const widget = rowOf(products, "widget")
+  expect(calm(widget.textContent!), widget.textContent!).toEqual([])
+  if ("agents" in over) {
+    const [agent, count] = [...rowOf(products, "gadget").querySelectorAll("td")]
+    expect(agent).toHaveTextContent("unknown")
+    expect(count).toHaveTextContent("?")
+    expect(within(widget).getByText("unknown")).toHaveAttribute("data-status", "unknown")
+    expect(screen.getByRole("region", { name: "Running now" })).toHaveTextContent("could not be read")
+    expect(calm(screen.getByRole("region", { name: "Running now" }).textContent!)).toEqual([])
+  } else {
+    expect(widget).toHaveTextContent("unknown")
+    const prs = screen.getByRole("region", { name: "Open PRs" })
+    expect(prs).toHaveTextContent(/unknown/)
+    expect(calm(prs.textContent!)).toEqual([])
+  }
+  expect(calm(screen.getByRole("region", { name: "Summary" }).textContent!.replace("Nothing is waiting on you", ""))).toEqual([])
+})
+
 test("a server that does not answer is said", async () => {
   feed = new Error("connection refused")
   render(<App />)
