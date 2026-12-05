@@ -711,6 +711,48 @@ test_config_set_and_section_copy_racing_keep_both_edits() {
   _upd_cleanup
 }
 
+# The retired delegation ledger is archived by the reconcile pass: the ledger,
+# its backups and both lock files move under their own names into
+# .cel/archive/ - a file or a directory alike - and nothing else in .cel moves.
+# A name the archive already holds leaves its source in place with a warning;
+# a second pass moves nothing; nothing ever fails the pass.
+test_reconcile_archives_the_retired_delegation_ledger_once() {
+  _upd_channel_fixture
+  mkdir -p "$T/beta/.cel/archive" "$T/gamma"
+  printf 'workspaces:\n  alpha: {path: "%s/alpha"}\n  beta: {path: "%s/beta"}\n  gamma: {path: "%s/gamma"}\n  gone: {path: "%s/gone"}\n' \
+    "$T" "$T" "$T" "$T" >"$CEL_REGISTRY"
+  local a="$T/alpha/.cel" b="$T/beta/.cel" f out
+  mkdir -p "$a/delegations.lock"
+  printf '[{"id":"X-1"}]\n' >"$a/delegations.json"
+  printf 'one\n' >"$a/delegations.json.bak-1"
+  printf 'two\n' >"$a/delegations.json.bak-2"
+  : >"$a/delegations.json.lock"
+  printf 'keep\n' >"$a/role-orchestrator.md"
+  # beta: a directory-shaped ledger whose name the archive already holds
+  mkdir -p "$b/delegations.json"; printf 'rows\n' >"$b/delegations.json/rows.json"
+  printf 'older\n' >"$b/archive/delegations.json"
+  : >"$b/delegations.lock"
+
+  out="$(_update_archive_ledgers 2>&1)" || { echo "$out"; _upd_cleanup; return 1; }
+  for f in delegations.json delegations.json.bak-1 delegations.json.bak-2 delegations.json.lock delegations.lock; do
+    [ ! -e "$a/$f" ] && [ -e "$a/archive/$f" ] || { echo "alpha: $f not archived"; _upd_cleanup; return 1; }
+  done
+  assert_eq "$(cat "$a/archive/delegations.json")" '[{"id":"X-1"}]' || { _upd_cleanup; return 1; }
+  [ -d "$a/archive/delegations.lock" ] || { echo "the lock directory was not moved whole"; _upd_cleanup; return 1; }
+  [ -f "$a/role-orchestrator.md" ] || { echo "a file that is not the ledger moved"; _upd_cleanup; return 1; }
+  assert_eq "$(cat "$b/delegations.json/rows.json")" "rows" || { _upd_cleanup; return 1; }
+  assert_eq "$(cat "$b/archive/delegations.json")" "older" || { _upd_cleanup; return 1; }
+  [ -e "$b/archive/delegations.lock" ] && [ ! -e "$b/delegations.lock" ] || { echo "beta: lock not archived"; _upd_cleanup; return 1; }
+  assert_contains "$out" "$b/archive/delegations.json already exists" || { _upd_cleanup; return 1; }
+  [ ! -e "$T/gamma/.cel" ] || { echo "the pass created .cel in a workspace without one"; _upd_cleanup; return 1; }
+
+  local before; before="$(cd "$T" && find alpha beta -print | sort)"
+  out="$(_update_archive_ledgers 2>&1)" || { _upd_cleanup; return 1; }
+  assert_eq "$(cd "$T" && find alpha beta -print | sort)" "$before" || { _upd_cleanup; return 1; }
+  case "$out" in *archived*) echo "the second pass moved something: $out"; _upd_cleanup; return 1 ;; esac
+  _upd_cleanup
+}
+
 # What the steward writes is what the dashboard chip shows, so on main it has
 # to be the distance and the sha rather than a version that has not happened.
 test_steward_marks_main_commits_and_clears_when_caught_up() {

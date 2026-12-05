@@ -414,8 +414,8 @@ agents:
 # the workspace's gitignored env.local (see lib/workspace.sh ws_env_exports).
 # `auth: cli` means the runtime carries its own OAuth session and there is no
 # key to test, so a profile on that provider is always considered reachable.
-# `api:` is the provider's chat endpoint; liveness and triage derive their
-# decisions endpoint from it. One endpoint per provider, so the box has ONE
+# `api:` is the provider's chat endpoint; triage derives its decisions
+# endpoint from it. One endpoint per provider, so the box has ONE
 # answer to "how do I reach <provider>" and a moved endpoint is one edit.
 # Anthropic speaks its own Messages API; everything else here is
 # OpenAI-compatible chat completions.

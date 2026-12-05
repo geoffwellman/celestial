@@ -63,10 +63,11 @@ _update_runtime() { # <previous commit>
 # differ) - or, on a runtime without their jobs, stopped; the persistent Rust
 # units (each restarted at most once, only when the runtime they were last
 # started for is not `current`, or its files changed); the watchdog note; and
-# the disk timers' drop-ins (rewritten only when they differ); and the
+# the disk timers' drop-ins (rewritten only when they differ); the
 # local-docker image (built only when missing or from another Dockerfile,
-# skipped without Docker - sandbox_image_ensure); and the config sections
-# renamed since the box was configured (_update_config_sections). Every step
+# skipped without Docker - sandbox_image_ensure); the config sections
+# renamed since the box was configured (_update_config_sections); and the
+# retired delegation ledgers, archived (_update_archive_ledgers). Every step
 # runs even when one before it failed; any failure fails the pass.
 _update_reconcile() {
   local rc=0
@@ -85,10 +86,11 @@ _update_reconcile() {
   boxguard_wd_update_note "$(rt_bin_dir)/cel-watchdog"
   _update_disk_units || rc=1
   sandbox_image_ensure || rc=1
+  _update_archive_ledgers
   return "$rc"
 }
 
-# CONFIG SECTIONS THAT WERE RENAMED. The liveness and triage classifiers read
+# CONFIG SECTIONS THAT WERE RENAMED. The triage classifier reads
 # `classifier:`; a box configured before the rename holds the same keys under
 # `console:`. That section is COPIED to `classifier:` - its keys (the provider
 # key among them) and comments as they are, the file still 0600 - and
@@ -96,14 +98,47 @@ _update_reconcile() {
 # rename brings back code that reads `console:` only. Once: a box that already
 # holds `classifier:` is left alone, and told only when the two differ
 # (merging would mean guessing which key wins). Never a failure of the pass -
-# an uncopied section only leaves the classifiers on their defaults.
+# an uncopied section only leaves the classifier on its defaults.
 _update_config_sections() {
   local rc=0
   cel_config_copy_section console classifier || rc=$?
   case "$rc" in
-    1) c_warn "$(cel_config_file) has console: and classifier: with different values - the classifiers read classifier: only; reconcile them by hand" ;;
-    2) c_warn "could not copy console: to classifier: in $(cel_config_file) - the classifiers stay on their defaults until the next cel update" ;;
+    1) c_warn "$(cel_config_file) has console: and classifier: with different values - the classifier reads classifier: only; reconcile them by hand" ;;
+    2) c_warn "could not copy console: to classifier: in $(cel_config_file) - the classifier stays on its defaults until the next cel update" ;;
   esac
+  return 0
+}
+
+# THE RETIRED FAN-OUT LEDGER, ARCHIVED. Nothing reads a workspace's
+# .cel/delegations.json since fan-out was retired, but every workspace that
+# ran workers still holds it, its backups and its lock files. Each is moved,
+# under its own name, into .cel/archive/ - never deleted, never written over:
+# a name already taken in the archive leaves the source where it is, with a
+# warning. A second pass finds nothing to move. Never a failure of the pass:
+# a ledger left in place is only clutter.
+_update_archive_ledgers() {
+  local ws wsdir cel f name n
+  while IFS= read -r ws; do
+    [ -n "$ws" ] || continue
+    wsdir="$(registry_path "$ws" 2>/dev/null)" || continue
+    cel="$wsdir/.cel"
+    [ -n "$wsdir" ] && [ -d "$cel" ] || continue
+    n=0
+    for f in "$cel/delegations.json" "$cel"/delegations.json.bak* "$cel/delegations.json.lock" "$cel/delegations.lock"; do
+      [ -e "$f" ] || [ -L "$f" ] || continue
+      name="${f##*/}"
+      if [ -e "$cel/archive/$name" ] || [ -L "$cel/archive/$name" ]; then
+        c_warn "$ws: $cel/archive/$name already exists - $f is left where it is; move it by hand"
+        continue
+      fi
+      if mkdir -p "$cel/archive" && mv -- "$f" "$cel/archive/$name"; then
+        n=$((n + 1))
+      else
+        c_warn "$ws: could not move $f into $cel/archive/"
+      fi
+    done
+    [ "$n" -eq 0 ] || c_ok "$ws: archived the retired delegation ledger ($n file(s)) in $cel/archive/"
+  done < <(registry_names 2>/dev/null)
   return 0
 }
 

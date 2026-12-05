@@ -5,16 +5,6 @@
   its agent and lanes are live, PRs, and root's mail. Token-free and free of
   agent judgement; `--json` for scripts. `cel core` answers from this, never
   from memory.
-- **Liveness: what the pane is doing, not how long it has been quiet.** A
-  runtime's own status can be wrong — a suite hung while herdr said
-  `working`, an agent burned cores while it said `idle`. Code filters first,
-  and each candidate costs one decision request carrying the last lines of its
-  pane. The answer (`working`, `waiting_on_input`, `looping`, `crashed`,
-  `finished`, `unclear`) is only ever REPORTED — no path from an answer to a
-  kill or a prompt — and the timers decide alone whenever there is no model
-  or the answer is below `liveness.min_confidence`. Configure under
-  `liveness:` in `~/.local/share/cel/config.yaml`; `cel doctor` says whether
-  it is on and which model answers.
 - **Memory is part of that read.** `cel fleet` prints `mem` per product and
   `box 6.9G free of 24G` on each workspace's head line; `--json` carries the
   numbers and a `box` block. The steward raises one blocker under 10% naming

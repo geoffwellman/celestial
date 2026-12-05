@@ -350,19 +350,6 @@ test_reset_does_not_start_up_after_a_rex_stop_failure() {
   _wslife_teardown
 }
 
-# FAN-OUT WAS RETIRED: `down` reads no delegation ledger. A ledger that cannot
-# be read at all (here a directory where the file would be) changes nothing.
-test_down_ignores_the_retired_delegation_ledger() {
-  _wslife_setup
-  cmd_ws_up alpha >/dev/null
-  : >"$STUB_DIR/calls.log"
-  mkdir -p "$T/alpha/.cel/delegations.json"
-  printf '[{"id":"SENTINEL","state":"running"}]\n' > "$T/alpha/.cel/delegations.json/sentinel"
-  local out; out="$(cmd_ws_down alpha)" || { _wslife_teardown; return 1; }
-  assert_contains "$out" "closed"
-  _wslife_teardown
-}
-
 # NOTHING HELD IS A YES: a workspace whose solo worktrees are clean closes its
 # panes without --force.
 test_down_proceeds_when_nothing_is_held() {

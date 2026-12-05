@@ -55,7 +55,7 @@ set -uo pipefail
 
 CEL_ROOT="$(cd "$(dirname "$(readlink -f "${BASH_SOURCE[0]}")")/.." && pwd)"
 export CEL_ROOT
-# test-only seams (e.g. CEL_LIVENESS_NOW) are honoured only when this is set
+# test-only seams are honoured only when this is set
 export CEL_TESTING=1
 # `cel fleet` caches its document; a suite that mutates a fixture and
 # re-reads must see the change, so the cache is off unless a test turns it on.
