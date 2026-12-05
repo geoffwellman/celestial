@@ -992,6 +992,60 @@ _guard_sandbox_key_path() { # <absolute path> -> 0 when it is the key folder or 
 }
 _GUARD_SANDBOX_DENY='deny sandbox receipts, the spend ledger and the sandbox units'"'"' key files (~/.local/share/cel/sandbox/) are host-only - read them with cel sandbox list|status|cost; nothing else writes them'
 
+# THE DECIDE BRIDGE IS THE HOST'S (lib/decide_bridge.sh): its Focus Flow token,
+# answers cursor and card state live under
+# ${XDG_DATA_HOME:-~/.local/share}/cel/decide-bridge/, read and written by
+# its timer's pass alone. An agent holding the token would post and withdraw
+# the owner's cards. A shell command naming that folder - spelt out, by a
+# glob, as a quoted `decide-bridge` component, or built from a variable or
+# pieces under the data folder - is refused whole, and no tool reads or
+# writes under it. This is BEST-EFFORT: an agent runs as the same user, and
+# a path assembled cleverly enough escapes any text rule. Nothing else
+# relies on it - the owner's answers are recorded only in-process by the
+# bridge's pass (no `cel decide` argv records one), and a pass does only what
+# his Focus Flow answers say. Running the bridge (an early poll, at most) and
+# the refused `--via`/`--answer-id` are refused to every agent here too.
+_guard_bridge_dir() { printf '%s/cel/decide-bridge' "${XDG_DATA_HOME:-$HOME/.local/share}"; }
+_guard_names_bridge_state() { # <command-or-path> - the literal spelling
+  [[ "$1" =~ (^|/)cel/decide-bridge([^A-Za-z0-9_.-]|$) ]] && return 0
+  # the folder's name as a path component of its own ("decide-bridge",
+  # decide-bridge/token), not cel-decide-bridge.timer or decide-bridge.test.sh
+  local re='(^|[^A-Za-z0-9_-])decide-bridge(/|["'"'"'[:space:]),;]|$)'
+  [[ "$1" =~ $re ]] && return 0
+  # built from the data folder and pieces: "$XDG_DATA_HOME/cel/" + "decide" ...
+  [[ "$1" =~ (XDG_DATA_HOME|\.local/share|share/cel) ]] && [[ "$1" == *decide* ]] && [[ "$1" == *bridge* ]]
+}
+_guard_bridge_path() { # <absolute path> -> 0 when it is the bridge's folder or in it
+  local d; d="$(_guard_bridge_dir)"
+  [ "$1" = "$d" ] || [[ "$1" == "$d"/* ]]
+}
+_GUARD_BRIDGE_DENY='deny the decide bridge'"'"'s token, cursor and state (~/.local/share/cel/decide-bridge/) are host-only - cel doctor shows how it is doing; its timer alone reads and writes them'
+_GUARD_BRIDGE_RUN_DENY='deny cel decide bridge is the host'"'"'s decide bridge (the cel-decide-bridge timer), and cel decide answer takes no --via/--answer-id - the owner answers in Focus Flow or on the dashboard'
+_guard_decide_bridge_run() { # <command lines> -> 0 when one runs the bridge or answers as it
+  _guard_starts "$1" 'cel decide bridge' && return 0
+  local seg
+  while IFS= read -r seg || [ -n "$seg" ]; do
+    [[ "$seg" =~ ^cel\ decide\ answer( |$) ]] || continue
+    [[ "$seg" =~ (^|[[:space:]])--(via|answer-id)([[:space:]=]|$) ]] && return 0
+  done < <(_guard_segments "$1")
+  return 1
+}
+
+# ANOTHER PROCESS'S ENVIRONMENT AND ARGV ARE NOT AN AGENT'S TO READ: a
+# service's environ or command line can carry what it was started with (a
+# token, a key). Any line naming /proc together with environ or cmdline is
+# refused, and so is a read tool on /proc/<pid>/environ|cmdline. Best-effort,
+# like every same-user rule here.
+_guard_reads_proc_env() { # <command> -> 0 when it does
+  [[ "$1" == */proc* ]] && [[ "$1" =~ (environ|cmdline) ]]
+}
+_guard_proc_env_path() { # <path> -> 0 when it is a process's environ or cmdline
+  local p="$1"
+  _guard_norm "${_GUARD_CWD:-$PWD}" "$1" && p="$_GN"
+  [[ "$p" =~ ^/proc/[^/]+(/task/[^/]+)?/(environ|cmdline)$ ]]
+}
+_GUARD_PROC_ENV_DENY='deny another process'"'"'s environment and command line (/proc/<pid>/environ, cmdline) are not an agent'"'"'s to read - ps and cel fleet show what runs'
+
 # PATHS ARE COMPARED RESOLVED. _guard_norm makes a word absolute against a
 # base and folds `.`, `..` and `//` without touching the disk, into _GN. A word
 # whose value is not in the text - a variable, a glob, ~user, a substitution -
@@ -1060,20 +1114,26 @@ _guard_cmd_reaches_launch() { # <command> -> 0 when it does
 _guard_cmd_reaches_sandbox() { # <command> -> 0 when it does
   _guard_names_sandbox_state "$1" && return 0
   _guard_cmd_reaches _guard_sandbox_path "$1" && return 0
-  _guard_glob_reaches_sandbox "$1"
+  _guard_glob_reaches "$(_guard_sandbox_dir)" "$1"
+}
+# ... or the decide bridge's folder?
+_guard_cmd_reaches_bridge() { # <command> -> 0 when it does
+  _guard_names_bridge_state "$1" && return 0
+  _guard_cmd_reaches _guard_bridge_path "$1" && return 0
+  _guard_glob_reaches "$(_guard_bridge_dir)" "$1"
 }
 # A GLOB HAS NO VALUE IN THE TEXT, so _guard_norm skips it: `cd
 # ~/.local/share/cel && cat s*/keys/*` names the key files all the same. A
-# word with a wildcard reaches the sandbox folder when its plain head
+# word with a wildcard reaches a host-only folder when its plain head
 # (resolved) is the folder or above it, and each wildcard component below
 # that head matches the folder's path component for component - so `*.txt`
 # in the home folder does not, and `s*/keys/*` beside the folder does.
-_guard_glob_reaches_sandbox() { # <command> -> 0 when a glob word does
+_guard_glob_reaches() { # <folder> <command> -> 0 when a glob word does
   local sb i w d head rest pat part k
   local -a t ds pats parts
   local -; set -f
-  sb="$(_guard_sandbox_dir)"
-  _guard_walk "$1"
+  sb="$1"
+  _guard_walk "$2"
   for i in "${!_GW_SEG[@]}"; do
     if [[ "${_GW_DIRS[i]}" == *$'\t'* ]]; then IFS=$'\t' read -r -a ds <<< "${_GW_DIRS[i]}"; else ds=("${_GW_DIRS[i]}"); fi
     # shellcheck disable=SC2206 # word splitting is the point; globbing is off
@@ -2050,6 +2110,9 @@ guard_classify() { # <role> <command>
   if _guard_gateway_rotate "$cmd"; then printf '%s' "$_GUARD_GATEWAY_ROTATE_DENY"; return 0; fi
   if _guard_cmd_reaches_launch "$raw"; then printf '%s' "$_GUARD_LAUNCH_TOKEN_DENY"; return 0; fi
   if _guard_cmd_reaches_sandbox "$raw"; then printf '%s' "$_GUARD_SANDBOX_DENY"; return 0; fi
+  if _guard_cmd_reaches_bridge "$raw"; then printf '%s' "$_GUARD_BRIDGE_DENY"; return 0; fi
+  if _guard_reads_proc_env "$raw"; then printf '%s' "$_GUARD_PROC_ENV_DENY"; return 0; fi
+  if _guard_decide_bridge_run "$cmd"; then printf '%s' "$_GUARD_BRIDGE_RUN_DENY"; return 0; fi
   # cel team add's launcher is not a door any agent opens by hand - `other`
   # (a reviewer) included: a member is added, and admitted against the box
   # budget, by `cel team add`.
@@ -2204,6 +2267,7 @@ guard_classify_path() { # <role> <file_path>
   if _guard_names_forge_token "$path"; then printf '%s' "$_GUARD_TOKEN_DENY"; return 0; fi
   if _guard_path_reaches_launch "$path"; then printf '%s' "$_GUARD_LAUNCH_TOKEN_DENY"; return 0; fi
   if _guard_path_reaches _guard_sandbox_path "$path"; then printf '%s' "$_GUARD_SANDBOX_DENY"; return 0; fi
+  if _guard_path_reaches _guard_bridge_path "$path"; then printf '%s' "$_GUARD_BRIDGE_DENY"; return 0; fi
   if [ "$role" = member ]; then _guard_member_path "$path"; return 0; fi
   # Core writes its own notes and nothing else: it has no workspace, so every
   # path outside its directory belongs to someone whose job it is not.
@@ -2222,10 +2286,13 @@ guard_classify_path() { # <role> <file_path>
 }
 
 # For the native read tools (Read, read): every role reads freely - except the
-# forge token and the team launch tokens.
+# forge token, the team launch tokens, the sandbox key files, the decide
+# bridge's folder and another process's environ or cmdline.
 guard_classify_read() { # <role> <file_path>
   if _guard_names_forge_token "$2"; then printf '%s' "$_GUARD_TOKEN_DENY"; return 0; fi
   if _guard_path_reaches_launch "$2"; then printf '%s' "$_GUARD_LAUNCH_TOKEN_DENY"; return 0; fi
   if _guard_path_reaches _guard_sandbox_key_path "$2"; then printf '%s' "$_GUARD_SANDBOX_DENY"; return 0; fi
+  if _guard_path_reaches _guard_bridge_path "$2"; then printf '%s' "$_GUARD_BRIDGE_DENY"; return 0; fi
+  if _guard_proc_env_path "$2"; then printf '%s' "$_GUARD_PROC_ENV_DENY"; return 0; fi
   printf allow
 }
