@@ -327,6 +327,56 @@ test_serve_agent_harness_browsers_are_not_unledgered_servers() {
   rm -rf "$t"
 }
 
+# CELESTIAL'S OWN SERVICES ARE NEVER UNLEDGERED, by the user unit their
+# process runs in (its cgroup), never by port: on 5 Dec 2026 the steward named
+# `cel on port 8318 in /home/geoff` - cel-sandbox-proxy.service's own process,
+# caught while `cel update` restarted the unit. The listener was listed alive
+# and judged after it had exited: its cgroup could no longer be read, so it
+# counted as a loose preview. A row whose pid is gone, or is another process
+# by now (a different start time), is not reported - the next scan sees
+# whatever runs there then. The same port from a foreign process is reported.
+test_serve_celestials_own_units_and_vanished_listeners_are_not_unledgered() {
+  local t out; t="$(mktemp -d)"
+  export CEL_SERVE_STATE="$t/state" CEL_SERVE_PROC_ROOT="$t/proc" CEL_SERVE_SYSTEMCTL="$t/systemctl"
+  export CEL_CONFIG_FILE="$t/config.yaml" CEL_SERVE_PROC_DATA=''
+  mkdir -p "$CEL_SERVE_STATE" "$CEL_SERVE_PROC_ROOT"
+  printf '{}\n' > "$CEL_CONFIG_FILE"
+  printf '#!/usr/bin/env bash\nexit 0\n' > "$CEL_SERVE_SYSTEMCTL"; chmod +x "$CEL_SERVE_SYSTEMCTL"
+  local app="/user.slice/user-1000.slice/user@1000.service/app.slice" cel="/home/u/.local/share/cel/bin/current/cel"
+  _serve_live() { # <pid> <start> <cgroup>
+    local d="$CEL_SERVE_PROC_ROOT/$1"; mkdir -p "$d"
+    printf '%s (x) S 1 1 1 0 -1 0 0 0 0 0 0 0 0 0 20 0 1 0 %s 0 0\n' "$1" "$2" > "$d/stat"
+    printf '0::%s\n' "$3" > "$d/cgroup"
+  }
+  _serve_row() { # <pid> <start> <port> <command>
+    jq -cn --argjson pid "$1" --arg s "$2" --argjson port "$3" --arg c "$4" \
+      '{pid:$pid,pid_start:$s,port:$port,memory_mb:1,age_seconds:2400,worktree:"/home/u",command:$c}'
+  }
+  # the sandbox proxy, alive in its own unit
+  _serve_live 3001 700 "$app/cel-sandbox-proxy.service"
+  # one of Celestial's units even if its name reads like a preview's
+  _serve_live 3002 700 "$app/cel-dev-server.service"
+  # the proxy listed alive, gone by the time it is judged (a unit restart)
+  # a pid listed alive that is another process by the time it is judged
+  _serve_live 3004 999 "/user.slice/user-1000.slice/session-4.scope"
+  # a foreign process on the same port, in a login session: reported
+  _serve_live 3005 700 "/user.slice/user-1000.slice/session-4.scope"
+  # and one in a cel-serve-* unit Celestial ran but has no record of
+  _serve_live 3006 700 "$app/cel-serve-demo.service"
+  CEL_SERVE_ADOPT_DATA="$(jq -sc . <<<"$(_serve_row 3001 700 8318 "$cel sandbox-proxy")
+$(_serve_row 3002 700 8320 "$cel pages")
+$(_serve_row 3003 700 8318 "$cel sandbox-proxy")
+$(_serve_row 3004 700 8318 "node server.js")
+$(_serve_row 3005 700 8318 "node squat.js --port 8318")
+$(_serve_row 3006 700 8400 "node demo.js")")"
+  export CEL_SERVE_ADOPT_DATA
+  out="$(serve_adopt_json)"
+  assert_eq "$(printf '%s' "$out" | jq -c '[.[].pid] | sort')" '[3005,3006]' \
+    || { unset CEL_SERVE_STATE CEL_SERVE_PROC_ROOT CEL_SERVE_SYSTEMCTL CEL_CONFIG_FILE CEL_SERVE_ADOPT_DATA CEL_SERVE_PROC_DATA; rm -rf "$t"; return 1; }
+  unset CEL_SERVE_STATE CEL_SERVE_PROC_ROOT CEL_SERVE_SYSTEMCTL CEL_CONFIG_FILE CEL_SERVE_ADOPT_DATA CEL_SERVE_PROC_DATA
+  rm -rf "$t"
+}
+
 # A REGISTERED SERVER'S OWN CHILDREN ARE COVERED. A bun API registered by pid
 # (`cel serve adopt <pid>`) that starts Vite has a node child listening on its
 # own port; that child is the registered server's, not a new unledgered one.
@@ -660,6 +710,9 @@ test_serve_a_vanished_permanent_server_is_dropped_with_one_note_never_restarted(
   _sp_acted && { echo "a vanished server was acted on: $(cat "$SP_CALLS")"; _sp_down; return 1; }
   # a permanent pid that exited goes at once: a pid never comes back
   local pid; sleep 60 & pid=$!
+  # the fake /proc shows it alive too: a listed pid is judged only while its
+  # start time is still the one it was listed with
+  mkdir -p "$CEL_SERVE_PROC_ROOT/$pid"; cp "/proc/$pid/stat" "$CEL_SERVE_PROC_ROOT/$pid/stat"
   CEL_SERVE_ADOPT_DATA="$(jq -cn --argjson pid "$pid" --arg s "$(_serve_pid_start "$pid")" \
     '[{pid:$pid,pid_start:$s,port:0,memory_mb:1,age_seconds:1,worktree:"/srv",command:"sleep",managed:false}]')"
   serve_adopt "$pid" shop-orch alpha permanent 0 "" || { kill "$pid"; _sp_down; return 1; }

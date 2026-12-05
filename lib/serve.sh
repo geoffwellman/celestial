@@ -336,7 +336,7 @@ _serve_adopt_rows() {
       [ -n "$pid" ] || continue
       jq -cn --argjson pid "$pid" --argjson port "${port:-0}" --argjson mem "$(( ${rss:-0} / 1024 ))" \
         --argjson age "${elapsed:-0}" --arg cwd "$cwd" --arg command "$command" \
-        --arg pid_start "$(_serve_pid_start "$pid")" \
+        --arg pid_start "$(_serve_pid_start_in "${CEL_SERVE_PROC_ROOT:-/proc}" "$pid")" \
         '{pid:$pid,pid_start:$pid_start,port:$port,memory_mb:$mem,age_seconds:$age,worktree:$cwd,command:$command,managed:false}'
     done <<<"$CEL_SERVE_PROC_DATA"
   else
@@ -537,9 +537,13 @@ _serve_not_a_preview() { # <pid> <command> [port]
     cg="$(awk -F: '$1 == "0" {print $3; exit}' "$proc/$pid/cgroup" 2>/dev/null || true)"
     unit="${cg##*/}"
     # only services of the user's own manager - a system service (a CI
-    # runner, sshd) says nothing about what the process inside it serves
+    # runner, sshd) says nothing about what the process inside it serves.
+    # Celestial's own units (cel-sandbox-proxy, cel-dash, cel-pages, the
+    # gateway, ...) are the plane whatever their names say, as in the unit
+    # pass; only a cel-serve-* unit is a server it ran for someone.
     case "$cg" in
       */user@*.service/*.service)
+        case "$unit" in cel-serve-*) ;; cel-*) return 0 ;; esac
         case "$unit" in *cel-serve-*|*server*|*preview*|*dev*|*wrangler*|*vite*|*playground*) ;; *) return 0 ;; esac ;;
     esac
   fi
@@ -627,7 +631,7 @@ _serve_covering_server() { # <pid> -> name, or status 1
 }
 
 serve_adopt_json() {
-  local rows row pid unit id f kind
+  local rows row pid unit id f kind start
   local -a ledger_units=() ledger_starts=()
   local -A ledger_pids=() ledger_names=() covered=()
   mapfile -t ledger_starts < <(_serve_ledgered_pid_starts)
@@ -657,6 +661,13 @@ serve_adopt_json() {
       [[ -n "${ledger_pids[$pid]:-}" ]] && continue
       [[ -n "${covered[$pid]:-}" ]] && continue
       if [ "${#ledger_units[@]}" -gt 0 ] && _serve_pid_in_ledgered_unit "$pid" "${ledger_units[@]}"; then continue; fi
+      # A PROCESS LISTED ALIVE THAT HAS GONE SINCE, or is another process by
+      # now (a different start time), is not judged: its cgroup and argv can
+      # no longer be read, and a unit restarting mid-scan (cel update) would
+      # otherwise leave its own service reported as a loose preview. The next
+      # scan sees whatever listens there then.
+      start="$(jq -r '.pid_start // ""' <<<"$row")"
+      [ -z "$start" ] || [ "$(_serve_pid_start_in "${CEL_SERVE_PROC_ROOT:-/proc}" "$pid")" = "$start" ] || continue
     fi
     # a unit row is already judged by its name (and the ignore list); a loose
     # pid is judged here
