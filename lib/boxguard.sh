@@ -8,7 +8,7 @@
 #     read - with swap mostly used (boxguard_admit);
 #   - the warning line: below it the steward warns the product agents and gc
 #     stops idle agents sooner (boxguard_pressure);
-#   - one heavy build at a time across the box (cel host build-slot -- <cmd>);
+#   - one heavy build at a time across the box (cel box build-slot -- <cmd>);
 #   - a system-level watchdog for the user manager (cel steward guard), which also restarts a stopped steward timer.
 [ -n "${_CEL_BOXGUARD:-}" ] && return 0
 _CEL_BOXGUARD=1
@@ -26,21 +26,22 @@ _boxguard_cfg() { # <env value> <section> <key> <default>
   _boxguard_num "$v" "$4"
 }
 
-# The memory thresholds: CEL_HOST_<NAME> (else the old CEL_BOX_<NAME>), then
-# the config's `host:` section, then its old `box:` section (cel doctor warns
-# while one is left), then the default. host wins wherever both are set.
-_boxguard_host_cfg() { # <NAME> <key> <default>
+# The memory thresholds: CEL_BOX_<NAME> (else CEL_HOST_<NAME>), then the
+# config's `box:` section, then a `host:` section (the one-day-old spelling,
+# read until CEL_RENAMES_UNTIL; cel doctor warns while one is left), then the
+# default. box wins wherever both are set.
+_boxguard_box_cfg() { # <NAME> <key> <default>
   local v
-  v="$(cel_host_env "$1")" || v=""
-  [ -n "$v" ] || v="$(cel_config_get host "$2" 2>/dev/null || true)"
+  v="$(cel_box_env "$1")" || v=""
   [ -n "$v" ] || v="$(cel_config_get box "$2" 2>/dev/null || true)"
+  [ -n "$v" ] || v="$(cel_config_get host "$2" 2>/dev/null || true)"
   _boxguard_num "$v" "$3"
 }
 
-# Thresholds: env first (the suite), then config (host), then the default.
-boxguard_min_avail_mb() { _boxguard_host_cfg MIN_AVAIL_MB min_available_mb 3072; }
-boxguard_max_swap_pct() { _boxguard_host_cfg MAX_SWAP_PCT max_swap_pct 80; }
-boxguard_warn_avail_mb() { _boxguard_host_cfg WARN_AVAIL_MB warn_available_mb 5120; }
+# Thresholds: env first (the suite), then config (box), then the default.
+boxguard_min_avail_mb() { _boxguard_box_cfg MIN_AVAIL_MB min_available_mb 3072; }
+boxguard_max_swap_pct() { _boxguard_box_cfg MAX_SWAP_PCT max_swap_pct 80; }
+boxguard_warn_avail_mb() { _boxguard_box_cfg WARN_AVAIL_MB warn_available_mb 5120; }
 boxguard_build_slots() { _boxguard_cfg "${CEL_BUILD_SLOTS:-}" build slots 1; }
 
 # `avail_mb swap_pct` - from the same CEL_MEMINFO seam lib/memory.sh reads.
@@ -77,8 +78,8 @@ boxguard_psi_field() { # some|full -> integer avg60, or return 1 when unreadable
 }
 boxguard_psi_full() { boxguard_psi_field full; }
 boxguard_psi_some() { boxguard_psi_field some; }
-boxguard_psi_some_pct() { _boxguard_host_cfg PSI_SOME_PCT psi_some_pct 10; }
-boxguard_psi_full_pct() { _boxguard_host_cfg PSI_FULL_PCT psi_full_pct 10; }
+boxguard_psi_some_pct() { _boxguard_box_cfg PSI_SOME_PCT psi_some_pct 10; }
+boxguard_psi_full_pct() { _boxguard_box_cfg PSI_FULL_PCT psi_full_pct 10; }
 
 # 0 = stalling now (some or full avg60 at its threshold), 1 = PSI readable and
 # calm, 2 = PSI unreadable. Prints the stall sentence fragment when stalling.
@@ -98,10 +99,10 @@ _boxguard_stalls() {
 # ~0. A swap clause would double both lines permanently. The rule:
 #   pressured below <line>  =  avail < line,
 #                           or avail < 2*line AND the kernel shows stalls
-#                              (PSI some/full avg60 at host.psi_some_pct /
-#                              host.psi_full_pct, default 10 each),
+#                              (PSI some/full avg60 at box.psi_some_pct /
+#                              box.psi_full_pct, default 10 each),
 #                           or avail < 2*line, PSI UNREADABLE and swap over
-#                              host.max_swap_pct (so a box without PSI keeps
+#                              box.max_swap_pct (so a box without PSI keeps
 #                              its protection).
 # High swap with plenty available, or with calm PSI, is doctor info only.
 # Admission and the warning line both go through this one helper.
@@ -127,7 +128,7 @@ _boxguard_driver() { # <avail> <swap> <line-mb>
 }
 
 # THE DOUBLED BAND: PSI readable -> it applies only while memory stalls reach
-# the thresholds; unreadable -> the swap rule, which is off at host.max_swap_pct
+# the thresholds; unreadable -> the swap rule, which is off at box.max_swap_pct
 # >= 100 (swap can never exceed 100%), leaving the plain floor and nothing else.
 # Every sentence says so instead of naming a band that cannot fire.
 _boxguard_band_text() { # "<or X GB while ...>" or nothing
@@ -205,7 +206,7 @@ _boxguard_slot_dir() { printf '%s' "${CEL_BUILD_SLOT_DIR:-${XDG_DATA_HOME:-$HOME
 
 cmd_build_slot() { # [--] <cmd...>
   [ "${1:-}" = "--" ] && shift
-  [ $# -gt 0 ] || die "usage: cel host build-slot -- <command...>   (one heavy build at a time across the host)"
+  [ $# -gt 0 ] || die "usage: cel box build-slot -- <command...>   (one heavy build at a time across the box)"
   # RE-ENTRANT: a heavy command that itself calls build-slot (a make target
   # wrapping cargo) already holds a slot through its caller; waiting for
   # another would deadlock at one slot.

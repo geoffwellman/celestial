@@ -32,7 +32,7 @@ _box_fixture() {
   DOCKER_LOG="$T/docker.argv"
   : > "$DOCKER_LOG"
   # AND THE ROSTER, for every test in this file rather than the few that
-  # think about it. `cel host space` and `box_doctor_line` ask herdr which
+  # think about it. `cel box space` and `box_doctor_line` ask herdr which
   # panes are reviewers; without this stub each of them reads the LIVE box's
   # agents, which is the convention this suite exists to keep. A test that
   # wants a roster with something in it overrides this after the fixture.
@@ -90,7 +90,7 @@ _box_prune_calls() { grep -E 'prune|image rm' "$DOCKER_LOG" || true; }
 test_box_space_reports_all_three_classes_and_exits_zero() {
   _box_fixture
   _box_stub_docker
-  local out; out="$(cmd_host space)"
+  local out; out="$(cmd_box space)"
   assert_contains "$out" regenerable
   assert_contains "$out" ours
   assert_contains "$out" "$HOME/restore"
@@ -103,7 +103,7 @@ test_box_space_reports_all_three_classes_and_exits_zero() {
 test_box_space_json_shape_is_frozen() {
   _box_fixture
   _box_stub_docker
-  local json; json="$(cmd_host space --json)"
+  local json; json="$(cmd_box space --json)"
   printf '%s' "$json" | jq -e '
     (.paths | type == "array" and length > 0 and all(.[];
       (.path | type == "string") and (.class | IN("ours","regenerable","someones"))
@@ -123,7 +123,7 @@ test_box_space_sorts_by_reclaimable_not_total() {
   dd if=/dev/zero of="$HOME/restore/huge.img" bs=1024 count=512 status=none
   touch -d '400 days ago' "$HOME/restore/huge.img"
   local first
-  first="$(cmd_host space --json | jq -r '.paths[0].reclaimable as $r
+  first="$(cmd_box space --json | jq -r '.paths[0].reclaimable as $r
     | if (.paths | all(.[]; .reclaimable <= $r)) then "sorted" else "unsorted" end')"
   assert_eq "$first" sorted
   rm -rf "$T"
@@ -132,8 +132,8 @@ test_box_space_sorts_by_reclaimable_not_total() {
 # Docker absent is a normal box, not a fault.
 test_box_space_without_docker_exits_zero_with_no_docker_rows() {
   _box_fixture
-  local out; out="$(CEL_BOX_DOCKER=cel-no-such-docker cmd_host space)"
-  assert_contains "$(CEL_BOX_DOCKER=cel-no-such-docker cmd_host space --json | jq -r '.docker')" null
+  local out; out="$(CEL_BOX_DOCKER=cel-no-such-docker cmd_box space)"
+  assert_contains "$(CEL_BOX_DOCKER=cel-no-such-docker cmd_box space --json | jq -r '.docker')" null
   case "$out" in *docker*) printf 'docker rows present with no docker\n' >&2; return 1;; esac
   rm -rf "$T"
 }
@@ -258,7 +258,7 @@ test_doctor_line_fires_below_the_floor_and_names_the_remedy() {
   _box_stub_docker
   local line
   line="$(CEL_BOX_FREE_FLOOR_GB=999999 box_doctor_line)"
-  assert_contains "$line" "cel gc --host"
+  assert_contains "$line" "cel gc --box"
   assert_eq "$(CEL_BOX_FREE_FLOOR_GB=0 box_doctor_line)" ""
   rm -rf "$T"
 }
@@ -280,11 +280,11 @@ _box_reviewer_rows() {
 test_box_space_reports_reviewer_panes_and_their_rss() {
   _box_fixture
   _box_reviewer_rows
-  local json; json="$(CEL_BOX_DOCKER=cel-no-such-docker cmd_host space --json)"
+  local json; json="$(CEL_BOX_DOCKER=cel-no-such-docker cmd_box space --json)"
   assert_eq "$(printf '%s' "$json" | jq -r '.reviewers.count')" 1
   [ "$(printf '%s' "$json" | jq -r '.reviewers.bytes')" -gt 0 ] \
     || { printf 'a live reviewer pane measured as zero RSS\n' >&2; return 1; }
-  assert_contains "$(CEL_BOX_DOCKER=cel-no-such-docker cmd_host space)" reviewers
+  assert_contains "$(CEL_BOX_DOCKER=cel-no-such-docker cmd_box space)" reviewers
   unset -f herdr
   rm -rf "$T"
 }
@@ -293,10 +293,10 @@ test_box_space_reports_reviewer_panes_and_their_rss() {
 # the report leaves open.
 test_box_space_reports_zero_reviewers_cleanly() {
   _box_fixture
-  local json; json="$(CEL_BOX_DOCKER=cel-no-such-docker cmd_host space --json)"
+  local json; json="$(CEL_BOX_DOCKER=cel-no-such-docker cmd_box space --json)"
   assert_eq "$(printf '%s' "$json" | jq -r '.reviewers.count')" 0
   assert_eq "$(printf '%s' "$json" | jq -r '.reviewers.bytes')" 0
-  assert_contains "$(CEL_BOX_DOCKER=cel-no-such-docker cmd_host space)" "0 reviewer panes"
+  assert_contains "$(CEL_BOX_DOCKER=cel-no-such-docker cmd_box space)" "0 reviewer panes"
   rm -rf "$T"
 }
 
@@ -310,7 +310,7 @@ test_box_space_counts_an_unrecorded_reviewer_pane_too() {
       *) jq -n --argjson pid "$$" '{result:{process_info:{foreground_processes:[{pid:$pid}]}}}';;
     esac
   }
-  local json; json="$(CEL_BOX_DOCKER=cel-no-such-docker cmd_host space --json)"
+  local json; json="$(CEL_BOX_DOCKER=cel-no-such-docker cmd_box space --json)"
   assert_eq "$(printf '%s' "$json" | jq -r '.reviewers.count')" 1
   unset -f herdr
   rm -rf "$T"
@@ -330,7 +330,7 @@ test_box_rex_reviewer_rss_uses_the_roster_pid_not_herdr() {
 }
 
 # NEVER TOUCH THE LIVE BOX. box_reviewers_json asks the roster which panes
-# are reviewers, so every test that reaches cmd_host space or box_doctor_line
+# are reviewers, so every test that reaches cmd_box space or box_doctor_line
 # reads the live herdr unless the fixture itself stubs it - and most of the
 # tests above predate that call and never stubbed anything. The stub belongs
 # in the fixture, not in the three tests that happened to notice.
@@ -338,13 +338,13 @@ test_box_fixture_stubs_the_roster_so_no_test_reads_the_live_one() {
   _box_fixture
   assert_eq "$(type -t herdr)" function
   assert_eq "$(herdr agent list | jq -r '.result.agents | length')" 0
-  assert_eq "$(CEL_BOX_DOCKER=cel-no-such-docker cmd_host space --json | jq -r '.reviewers.count')" 0
+  assert_eq "$(CEL_BOX_DOCKER=cel-no-such-docker cmd_box space --json | jq -r '.reviewers.count')" 0
   rm -rf "$T"
 }
 
 # ------------------------------------------------------------- the diagnosis
 
-# A fixture /proc as well as a fixture home: `cel host diag` walks every
+# A fixture /proc as well as a fixture home: `cel box diag` walks every
 # process, and a docker build running on the box the suite runs on must not
 # turn up in a fixture's output.
 _box_diag_fixture() {
@@ -369,7 +369,7 @@ _box_fake_proc() { # <pid> <ppid> <cwd|-> <space-separated environ|-> <argv...>
 test_box_diag_summarises_docker_images_build_cache_and_volumes() {
   _box_diag_fixture
   _box_stub_docker
-  local out; out="$(cmd_host diag)"
+  local out; out="$(cmd_box diag)"
   assert_eq "$out" "docker: images 41.2 GB (8.7 GB reclaimable), build cache 8.7 GB (8.7 GB reclaimable), volumes 1.0 GB (0 B reclaimable)
 docker builds: none running"
   assert_contains "$(cat "$DOCKER_LOG")" "system df --format json"
@@ -379,7 +379,7 @@ docker builds: none running"
 # No docker is a normal box: nothing is said and the alert carries on.
 test_box_diag_without_docker_says_nothing_and_exits_zero() {
   _box_diag_fixture
-  local out; out="$(CEL_BOX_DOCKER=cel-no-such-docker cmd_host diag 2>&1)"
+  local out; out="$(CEL_BOX_DOCKER=cel-no-such-docker cmd_box diag 2>&1)"
   assert_eq "$out" ""
   rm -rf "$T"
 }
@@ -395,7 +395,7 @@ exit 1
 EOS
   chmod +x "$BOX_STUB_BIN/docker"
   PATH="$BOX_STUB_BIN:$PATH"
-  local out; out="$(cmd_host diag 2>&1)"
+  local out; out="$(cmd_box diag 2>&1)"
   assert_eq "$out" ""
   rm -rf "$T"
 }
@@ -410,7 +410,7 @@ EOS
   chmod +x "$BOX_STUB_BIN/docker"
   PATH="$BOX_STUB_BIN:$PATH"
   local start=$SECONDS out
-  out="$(CEL_BOX_DIAG_TIMEOUT=1 cmd_host diag 2>&1)"
+  out="$(CEL_BOX_DIAG_TIMEOUT=1 cmd_box diag 2>&1)"
   assert_eq "$out" ""
   [ $((SECONDS - start)) -lt 10 ] || { printf 'diag took %ss behind a hung docker\n' "$((SECONDS - start))" >&2; return 1; }
   rm -rf "$T"
@@ -457,7 +457,7 @@ test_box_diag_names_running_builds_with_their_owning_agent() {
   _box_fake_proc 500 1 "$T/wt/rex" "REX_SESSION=s1 REX_BLOCK=b2" docker image build .
   # not a build
   _box_fake_proc 300 1 "$T/wt/alpha" "HERDR_PANE_ID=wA:p1" docker ps
-  local builds; builds="$(cmd_host diag | sed -n 2p)"
+  local builds; builds="$(cmd_box diag | sed -n 2p)"
   assert_contains "$builds" "docker builds: 4 running - "
   assert_contains "$builds" "pid 102 agent=worker-alpha cwd=$T/wt/beta/sub: docker buildx build -t img ."
   assert_contains "$builds" "pid 200 agent=worker-beta (by cwd) cwd=$T/wt/beta: docker build ."
@@ -474,7 +474,7 @@ test_box_diag_bounds_the_builds_line() {
   for i in 11 12 13 14 15 16 17 18; do
     _box_fake_proc "$i" 1 - - docker build --tag "$long" .
   done
-  local out; out="$(CEL_BOX_DOCKER=cel-no-such-docker cmd_host diag)"
+  local out; out="$(CEL_BOX_DOCKER=cel-no-such-docker cmd_box diag)"
   assert_eq "$(printf '%s\n' "$out" | wc -l | tr -d ' ')" 1
   assert_contains "$out" "docker builds: 8 running - pid 11 agent=? cwd=?: docker build --tag AAA"
   assert_contains "$out" "...; pid 12 "
@@ -493,7 +493,7 @@ test_box_diag_redacts_secret_values_from_build_argv() {
     --secret id=npm,src=/run/s3cr3t-c --secret=s3cr3t-d .
   _box_fake_proc 22 1 - - docker build -e API=s3cr3t-e --env=s3cr3t-f \
     --env s3cr3t-g PASSWORD=s3cr3t-h -t img:latest .
-  local out; out="$(CEL_BOX_DOCKER=cel-no-such-docker CEL_BOX_DIAG_TIMEOUT=1 cmd_host diag)"
+  local out; out="$(CEL_BOX_DOCKER=cel-no-such-docker CEL_BOX_DIAG_TIMEOUT=1 cmd_box diag)"
   case "$out" in *s3cr3t*) printf 'a secret reached the diagnosis: %s\n' "$out" >&2; return 1;; esac
   assert_contains "$out" "pid 21 agent=? cwd=?: docker buildx build --build-arg TOKEN=*** --build-arg=NPM=*** --secret id=*** --secret=*** .;"
   assert_contains "$out" "pid 22 agent=? cwd=?: docker build -e API=*** --env=*** --env *** PASSWORD=*** -t img:latest ."
@@ -513,7 +513,7 @@ EOS
   PATH="$BOX_STUB_BIN:$PATH"
   _box_fake_proc 31 1 "$T/wt/alpha" "HERDR_PANE_ID=wA:p1" docker build .
   local start=$SECONDS out
-  out="$(CEL_BOX_DOCKER=cel-no-such-docker CEL_BOX_DIAG_TIMEOUT=1 cmd_host diag 2>&1)"
+  out="$(CEL_BOX_DOCKER=cel-no-such-docker CEL_BOX_DIAG_TIMEOUT=1 cmd_box diag 2>&1)"
   [ $((SECONDS - start)) -lt 10 ] || { printf 'diag took %ss behind a hung herdr\n' "$((SECONDS - start))" >&2; return 1; }
   assert_eq "$out" "docker builds: 1 running - pid 31 agent=? pane=wA:p1 cwd=$T/wt/alpha: docker build ."
   rm -rf "$T"
@@ -521,7 +521,7 @@ EOS
 
 test_box_diag_takes_no_arguments() {
   _box_diag_fixture
-  if (cmd_host diag --json) >/dev/null 2>&1; then printf 'diag accepted an argument\n' >&2; return 1; fi
+  if (cmd_box diag --json) >/dev/null 2>&1; then printf 'diag accepted an argument\n' >&2; return 1; fi
   rm -rf "$T"
 }
 
@@ -583,7 +583,7 @@ EOS
 
 test_docker_retention_containerless_label_and_configured_rollback_survive() {
   _box_retention_fixture
-  cmd_host sweep-docker >/dev/null
+  cmd_box sweep-docker >/dev/null
   assert_eq "$(grep 'image rm' "$DOCKER_LOG")" 'image rm sha256:ddd'
   case "$(_box_prune_calls)" in *'image prune'*|*'system prune'*|*'image rm --force'*) return 1 ;; esac
   rm -rf "$T"
@@ -594,7 +594,7 @@ test_docker_retention_unknown_inspection_and_inventory_refuse_all_mutation() {
   for failure in image-ls image-json image-inspect labels container-ls container-inspect; do
     _box_retention_fixture
     export BOX_DOCKER_FAIL="$failure"
-    rc=0; cmd_host sweep-docker >/dev/null 2>&1 || rc=$?
+    rc=0; cmd_box sweep-docker >/dev/null 2>&1 || rc=$?
     [ "$rc" -ne 0 ] || { printf 'accepted unknown %s\n' "$failure" >&2; return 1; }
     assert_eq "$(_box_prune_calls)" ''
     rm -rf "$T"
@@ -611,7 +611,7 @@ test_docker_retention_unreadable_and_missing_declarations_refuse_mutation() {
       malformed) printf 'not a repo tag\n' > "$CEL_BOX_DOCKER_KEEP_FILE" ;;
       dangling) ln -s "$T/nonexistent" "$CEL_BOX_DOCKER_KEEP_FILE" ;;
     esac
-    rc=0; cmd_host sweep-docker >/dev/null 2>&1 || rc=$?
+    rc=0; cmd_box sweep-docker >/dev/null 2>&1 || rc=$?
     [ "$rc" -ne 0 ] || return 1
     assert_eq "$(_box_prune_calls)" ''
     rm -rf "$T"
@@ -623,7 +623,7 @@ test_docker_retention_rechecks_late_tags_labels_and_actual_container_ids() {
   for late in tag label container; do
     _box_retention_fixture
     export BOX_DOCKER_LATE="$late"
-    cmd_host sweep-docker >/dev/null
+    cmd_box sweep-docker >/dev/null
     assert_eq "$(grep 'image rm' "$DOCKER_LOG" || true)" ''
     rm -rf "$T"
   done
@@ -632,7 +632,7 @@ test_docker_retention_rechecks_late_tags_labels_and_actual_container_ids() {
 test_docker_retention_unknown_recheck_refuses_image_and_cache_mutation() {
   _box_retention_fixture
   export BOX_DOCKER_LATE=inspect
-  local rc=0; cmd_host sweep-docker >/dev/null 2>&1 || rc=$?
+  local rc=0; cmd_box sweep-docker >/dev/null 2>&1 || rc=$?
   [ "$rc" -ne 0 ] || return 1
   assert_eq "$(_box_prune_calls)" ''
   rm -rf "$T"
@@ -642,11 +642,11 @@ test_docker_retention_live_build_and_unreadable_process_preserve_images() {
   _box_retention_fixture
   mkdir -p "$CEL_PROC/123"
   printf 'docker\0build\0.\0' > "$CEL_PROC/123/cmdline"
-  local rc=0; cmd_host sweep-docker >/dev/null 2>&1 || rc=$?
+  local rc=0; cmd_box sweep-docker >/dev/null 2>&1 || rc=$?
   [ "$rc" -ne 0 ] || return 1
   assert_eq "$(_box_prune_calls)" ''
   rm "$CEL_PROC/123/cmdline"
-  rc=0; cmd_host sweep-docker >/dev/null 2>&1 || rc=$?
+  rc=0; cmd_box sweep-docker >/dev/null 2>&1 || rc=$?
   [ "$rc" -ne 0 ] || return 1
   assert_eq "$(_box_prune_calls)" ''
   rm -rf "$T"
@@ -657,53 +657,55 @@ test_docker_retention_producer_lock_excludes_sweep() {
   local lock; lock="$(_box_docker_lock_file)"
   mkdir -p "${lock%/*}"
   exec 8>>"$lock"; flock -x 8
-  local rc=0; cmd_host sweep-docker >/dev/null 2>&1 || rc=$?
+  local rc=0; cmd_box sweep-docker >/dev/null 2>&1 || rc=$?
   exec 8>&-
   [ "$rc" -ne 0 ] || return 1
   assert_eq "$(_box_prune_calls)" ''
-  cmd_host sweep-docker >/dev/null
+  cmd_box sweep-docker >/dev/null
   assert_eq "$(grep 'image rm' "$DOCKER_LOG")" 'image rm sha256:ddd'
   rm -rf "$T"
 }
 
 test_docker_retention_public_safety_contract_and_dry_run() {
   _box_retention_fixture
-  local contract; contract="$(cmd_host docker-safety)"
+  local contract; contract="$(cmd_box docker-safety)"
   assert_eq "$(printf '%s' "$contract" | jq -r '.version')" 1
   assert_eq "$(printf '%s' "$contract" | jq -r '.keep_label')" cel.keep=true
   assert_eq "$(printf '%s' "$contract" | jq -r '.lock_file')" "$(_box_docker_lock_file)"
   assert_eq "$(printf '%s' "$contract" | jq -r '.keep_dir')" "$(_box_docker_keep_dir)"
-  assert_eq "$(cmd_host sweep-docker --dry-run)" 1
+  assert_eq "$(cmd_box sweep-docker --dry-run)" 1
   assert_eq "$(_box_prune_calls)" ''
   rm -rf "$T"
 }
 
-# `cel box` IS NOW `cel host` (lib/renames.sh): the old word runs the new
-# command - same stdout, same exit code - and says the new name once on
-# stderr. A refusal is refused the same way under either name.
-test_old_box_name_runs_host_with_the_same_output_and_one_warning() {
+# `cel box` STAYS THE NAME; `cel host` (its name for one day, lib/renames.sh)
+# runs the same command - same stdout, same exit code - and says the name
+# once on stderr. A refusal is refused the same way under either name.
+test_host_name_runs_box_with_the_same_output_and_one_warning() {
   _box_retention_fixture
   local new old err rc=0 orc=0
-  new="$("$CEL_ROOT/bin/cel" host docker-safety)"
-  old="$("$CEL_ROOT/bin/cel" box docker-safety 2>"$T/err")"
+  new="$("$CEL_ROOT/bin/cel" box docker-safety 2>"$T/err")"
+  assert_eq "$(cat "$T/err")" "" || { rm -rf "$T"; return 1; }
+  old="$("$CEL_ROOT/bin/cel" host docker-safety 2>"$T/err")"
   err="$(cat "$T/err")"
   assert_eq "$old" "$new" || { rm -rf "$T"; return 1; }
-  assert_eq "$err" "cel box is now cel host (old name works until v0.7)" || { rm -rf "$T"; return 1; }
-  new="$("$CEL_ROOT/bin/cel" host space --bogus 2>/dev/null)" || rc=$?
-  old="$("$CEL_ROOT/bin/cel" box space --bogus 2>/dev/null)" || orc=$?
+  assert_eq "$err" "cel host is now cel box (old name works until v0.7)" || { rm -rf "$T"; return 1; }
+  new="$("$CEL_ROOT/bin/cel" box space --bogus 2>/dev/null)" || rc=$?
+  old="$("$CEL_ROOT/bin/cel" host space --bogus 2>/dev/null)" || orc=$?
   assert_eq "$orc" "$rc" || { rm -rf "$T"; return 1; }
-  [ "$rc" -ne 0 ] || { echo "host space --bogus was accepted" >&2; rm -rf "$T"; return 1; }
+  [ "$rc" -ne 0 ] || { echo "box space --bogus was accepted" >&2; rm -rf "$T"; return 1; }
   assert_eq "$old" "$new" || { rm -rf "$T"; return 1; }
   rm -rf "$T"
 }
 
-# CEL_HOST_* wins; the old CEL_BOX_* still works while it is the only one.
-test_host_env_wins_over_the_old_box_env() {
+# CEL_BOX_* wins; CEL_HOST_* (the one-day-old spelling) still works while it
+# is the only one.
+test_box_env_wins_over_the_host_env() {
   _box_fixture
-  assert_eq "$(CEL_BOX_DOCKER_KEEP_DIR=/old _box_docker_keep_dir)" /old || { rm -rf "$T"; return 1; }
-  assert_eq "$(CEL_HOST_DOCKER_KEEP_DIR=/new CEL_BOX_DOCKER_KEEP_DIR=/old _box_docker_keep_dir)" /new || { rm -rf "$T"; return 1; }
-  assert_eq "$(CEL_HOST_DIAG_TIMEOUT=7 CEL_BOX_DIAG_TIMEOUT=9 _box_diag_timeout)" 7 || { rm -rf "$T"; return 1; }
-  assert_eq "$(CEL_BOX_DIAG_TIMEOUT=9 _box_diag_timeout)" 9 || { rm -rf "$T"; return 1; }
+  assert_eq "$(CEL_HOST_DOCKER_KEEP_DIR=/host _box_docker_keep_dir)" /host || { rm -rf "$T"; return 1; }
+  assert_eq "$(CEL_BOX_DOCKER_KEEP_DIR=/box CEL_HOST_DOCKER_KEEP_DIR=/host _box_docker_keep_dir)" /box || { rm -rf "$T"; return 1; }
+  assert_eq "$(CEL_BOX_DIAG_TIMEOUT=7 CEL_HOST_DIAG_TIMEOUT=9 _box_diag_timeout)" 7 || { rm -rf "$T"; return 1; }
+  assert_eq "$(CEL_HOST_DIAG_TIMEOUT=9 _box_diag_timeout)" 9 || { rm -rf "$T"; return 1; }
   rm -rf "$T"
 }
 
@@ -711,7 +713,7 @@ test_docker_retention_docker_omitted_empty_labels_are_known_absent() {
   _box_retention_fixture
   jq 'map(if .Id == "sha256:ddd" then .Config={} else . end)' "$BOX_DOCKER_IMAGES" > "$BOX_DOCKER_IMAGES.next"
   mv "$BOX_DOCKER_IMAGES.next" "$BOX_DOCKER_IMAGES"
-  cmd_host sweep-docker >/dev/null
+  cmd_box sweep-docker >/dev/null
   assert_eq "$(grep 'image rm' "$DOCKER_LOG")" 'image rm sha256:ddd'
   rm -rf "$T"
 }
@@ -728,7 +730,7 @@ test_docker_retention_namespaced_producers_union_and_bound_executor_cleanup() {
     {Id:"sha256:222",RepoTags:["other/producer:release"],Size:1,Config:{Labels:null}}
   ] | map(if .Id == "sha256:ddd" then .RepoTags=["slot-studio-local/media-executor:superseded"] else . end)' "$BOX_DOCKER_IMAGES" > "$BOX_DOCKER_IMAGES.next"
   mv "$BOX_DOCKER_IMAGES.next" "$BOX_DOCKER_IMAGES"
-  cmd_host sweep-docker >/dev/null
+  cmd_box sweep-docker >/dev/null
   assert_eq "$(grep 'image rm' "$DOCKER_LOG")" 'image rm sha256:ddd'
   assert_eq "$(cat "$dir/other.patterns")" 'other/producer:release'
   assert_eq "$(cat "$(_box_docker_keep_file)")" 'retained/release:rollback-*'
@@ -756,7 +758,7 @@ test_docker_retention_invalid_namespaced_declarations_refuse_all_mutation() {
           unreadable-dir) chmod 000 "$CEL_BOX_DOCKER_KEEP_DIR" ;;
         esac ;;
     esac
-    rc=0; cmd_host sweep-docker >/dev/null 2>&1 || rc=$?
+    rc=0; cmd_box sweep-docker >/dev/null 2>&1 || rc=$?
     [ "$rc" -ne 0 ] || { printf 'accepted %s keep directory\n' "$declaration" >&2; return 1; }
     assert_eq "$(_box_prune_calls)" ''
     chmod -R u+rwX "$CEL_BOX_DOCKER_KEEP_DIR" 2>/dev/null || true
@@ -772,12 +774,12 @@ test_docker_retention_publication_lock_preserves_other_producer() {
   printf 'other:release\n' > "$dir/other.patterns"
   exec 8>>"$lock"; flock -x 8
   printf 'slot-studio-local/media-executor:rollback-42\n' > "$dir/.follow-main.next"
-  cmd_host sweep-docker >/dev/null 2>&1 || rc=$?
+  cmd_box sweep-docker >/dev/null 2>&1 || rc=$?
   [ "$rc" -ne 0 ] || return 1
   assert_eq "$(_box_prune_calls)" ''
   mv "$dir/.follow-main.next" "$dir/slot-studio-executors.patterns"
   exec 8>&-
-  cmd_host sweep-docker >/dev/null
+  cmd_box sweep-docker >/dev/null
   assert_eq "$(cat "$dir/other.patterns")" 'other:release'
   assert_eq "$(grep 'image rm' "$DOCKER_LOG")" 'image rm sha256:ddd'
   rm -rf "$T"
@@ -794,7 +796,7 @@ test_docker_retention_missing_executor_declaration_preserves_namespace() {
       touch "$(_box_docker_keep_dir)/producer.patterns"
       [ "$declaration" != unrelated ] || printf 'other:current\n' > "$(_box_docker_keep_dir)/producer.patterns"
     fi
-    cmd_host sweep-docker >/dev/null
+    cmd_box sweep-docker >/dev/null
     assert_eq "$(grep 'image rm' "$DOCKER_LOG" || true)" ''
     rm -rf "$T"
   done
@@ -803,7 +805,7 @@ test_docker_retention_missing_executor_declaration_preserves_namespace() {
 test_docker_retention_legacy_bracket_globs_remain_supported() {
   _box_retention_fixture
   printf 'retained/release:rollback-[0-9][0-9]\n' > "$(_box_docker_keep_file)"
-  cmd_host sweep-docker >/dev/null
+  cmd_box sweep-docker >/dev/null
   assert_eq "$(grep 'image rm' "$DOCKER_LOG")" 'image rm sha256:ddd'
   rm -rf "$T"
 }
@@ -822,7 +824,7 @@ test_docker_retention_only_reserved_complete_set_can_narrow_executor_namespace()
       empty-authority) printf '# no complete executor set\n' > "$dir/slot-studio-executors.patterns" ;;
       unrelated-authority) printf 'other:release\n' > "$dir/slot-studio-executors.patterns" ;;
     esac
-    cmd_host sweep-docker >/dev/null
+    cmd_box sweep-docker >/dev/null
     assert_eq "$(grep 'image rm' "$DOCKER_LOG" || true)" ''
     rm -rf "$T"
   done

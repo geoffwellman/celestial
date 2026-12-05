@@ -293,14 +293,14 @@ doctor_review_post_line() { # <wsdir> <workspace name> -> one warning line or no
   printf '%s: review.post: %s no longer posts verdicts - a reviewer records its verdict with cel solo review and reports it by inbox; on the forge an agent only comments. Remove review.post\n' "$2" "$p"
 }
 
-# The host's own settings moved from `box:` to `host:` in config.yaml
-# (lib/renames.sh). Both are read for one release - host wins wherever both
-# set a key - so a file still holding `box:` is told to rename it.
+# The box's own settings are `box:` in config.yaml. For one day they were
+# `host:` (lib/renames.sh), so `host:` is still read for one release - box
+# wins wherever both set a key - and a file holding it is told to rename it.
 doctor_box_config_line() { # -> one warning line or nothing
   local f; f="$(cel_config_file)"
   [ -f "$f" ] || return 0
-  [ "$(yq -r 'has("box")' "$f" 2>/dev/null)" = true ] || return 0
-  printf 'config: %s still has a box: section - it is now host: (rename it; box: is read until %s, and host: wins where both set a key)\n' "$f" "$CEL_RENAMES_UNTIL"
+  [ "$(yq -r 'has("host")' "$f" 2>/dev/null)" = true ] || return 0
+  printf 'config: %s has a host: section - the name is box: (rename it; host: is read until %s, and box: wins where both set a key)\n' "$f" "$CEL_RENAMES_UNTIL"
 }
 
 # A REPO A LANE OWNS (repos[].lane, lib/workspace.sh ws_repo_pr_owner) has to
@@ -1329,8 +1329,8 @@ cmd_doctor() {
   # reclaimable class and the command that clears it.
   local boxline; boxline="$(box_doctor_line)"
   [ -z "$boxline" ] || c_warn "$boxline"
-  local hostcfg; hostcfg="$(doctor_box_config_line)"
-  [ -z "$hostcfg" ] || c_warn "$hostcfg"
+  local boxcfg; boxcfg="$(doctor_box_config_line)"
+  [ -z "$boxcfg" ] || c_warn "$boxcfg"
 
   # MEMORY AND WHO HOLDS IT, and whether anything will restart the
   # user manager if the OOM-killer takes it. Warnings: neither is a defect.

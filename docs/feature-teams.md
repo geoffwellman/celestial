@@ -10,7 +10,7 @@ Members are short-lived scoped agents, admitted against the box-wide helper
 budget that every product's reviewers and team members share - by default 8
 helpers and 4 team members in all (`budget.max_live_agents`,
 `budget.max_team_members`; `cel run reviewer` can be refused too). Product
-agents (`<product>-orch`, solo lanes) and core are shown by `cel host budget` but
+agents (`<product>-orch`, solo lanes) and core are shown by `cel box budget` but
 never counted: a box running ten products still has all 8 helpers for their
 reviewers. Only the product's orchestrator (`<product>-orch`, `CEL_ROLE` solo
 or orchestrator and its product proven by `CEL_PRODUCT` or its mailbox)

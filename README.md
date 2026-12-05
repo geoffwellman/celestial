@@ -165,9 +165,8 @@ and `cel update`.
 command's old name still runs for one release and says its new name once on
 stderr (the table is `lib/renames.sh`):
 
-- renamed: `cel box` is `cel host`
-- renamed: `cel build-slot` is `cel host build-slot`, `cel budget` is `cel host budget`
-- renamed: `cel gc --box` is `cel gc --host`
+- renamed: `cel build-slot` is `cel box build-slot`, `cel budget` is `cel box budget`
+- renamed: `cel host` (the name for one day) is `cel box`, and `cel gc --host` is `cel gc --box`
 - renamed: `cel watchdog` is `cel steward guard`
 
 | Command | What |
@@ -180,14 +179,14 @@ stderr (the table is `lib/renames.sh`):
 | `cel fleet [--json] [--workspace w]` | the whole box in one deterministic read: per product its mode, agent and lane liveness and memory, and root's mail per workspace |
 | `cel dash [--port n] [--ensure·--restart]` | the box's one dashboard |
 | `cel sessions [--json]` · `cel sessions rex-upgrade [--check]` · `cel sessions retire-reviewer <repo>#<n>` | live Herdr and managed Rex agent sessions / the managed rex upgrade / retire a finished Rex reviewer ([Sessions](docs/sessions-herdr-and-rex.md#sessions-herdr-and-rex)) |
-| `cel host budget [--json]` | live helpers (reviewers, team members, other) against `budget.max_live_agents` (default 8) and team members against `budget.max_team_members` (default 4); product agents and core shown, not counted; and the memory floor |
+| `cel box budget [--json]` | live helpers (reviewers, team members, other) against `budget.max_live_agents` (default 8) and team members against `budget.max_team_members` (default 4); product agents and core shown, not counted; and the memory floor |
 | `cel quota [provider] [--json]` | the signed-in subscriptions — every window, its percentage and when it resets — above the credit left per API provider; a route below its floor, or on a spent 5h window, is vetoed before a pane spawns |
 | `cel gateway install · status · login · logout · panel · refresh · pi-models · omp-scope · opencode-models · rotate-key` | [several subscriptions behind one door](docs/gateway.md#gateway--several-subscriptions-behind-one-door) |
 | `cel steward [--no-gc]` · `cel steward --install [--interval m] \| --remove` | one proactive tick over the whole box / run it on a timer (the thing that makes any of it proactive) |
 | `cel gc [--reap h] [--orphans] [--host] [--dry-run]` | reclaim merged worktrees, closed PRs' reviewers and checkouts, idle agents; `--orphans` reaps processes with no owner; `--host` sweeps docker and toolchain caches ([what it keeps](docs/what-lives-where.md#what-cel-gc-keeps)) |
-| `cel host space [--json]` · `cel host diag` | what is large, what is reclaimable and what is nobody's to delete / two bounded lines for a disk alert |
-| `cel host docker-safety` · `cel host sweep-docker [--dry-run]` | the versioned Docker retention contract / the Docker-only fail-closed sweep |
-| `cel host build-slot -- <cmd>` | run a heavy build in the box-wide slot: one at a time by default (`build.slots` / `CEL_BUILD_SLOTS`); sets `CARGO_BUILD_JOBS` to half the cores unless already set; the slot is held while anything the command forked still runs |
+| `cel box space [--json]` · `cel box diag` | what is large, what is reclaimable and what is nobody's to delete / two bounded lines for a disk alert |
+| `cel box docker-safety` · `cel box sweep-docker [--dry-run]` | the versioned Docker retention contract / the Docker-only fail-closed sweep |
+| `cel box build-slot -- <cmd>` | run a heavy build in the box-wide slot: one at a time by default (`build.slots` / `CEL_BUILD_SLOTS`); sets `CARGO_BUILD_JOBS` to half the cores unless already set; the slot is held while anything the command forked still runs |
 | `cel steward guard [status·print·install·uninstall]` | root's timer that restarts the user manager after an OOM kill, then `cel dash --ensure` and `cel pages --ensure`, and restarts a stopped steward timer with one notice to root; the first `sudo <CEL_ROOT>/bin/cel steward guard install` builds root's own copy from a commit on `origin/main`, and later installs run root's own `/var/lib/cel/watchdog-src/bin/cel` ([The steward guard](docs/background-services.md#the-steward-guard)); `cel doctor` and `cel update` say when root's copy is out of date |
 | `cel services [--json]` · `start · stop · restart · logs · open <name>` | everything this box runs on a port ([Services](docs/background-services.md#services)) |
 | `cel serve start · list · stop · adopt` | the ledger of agents' own servers ([Servers](docs/background-services.md#servers--started-on-demand-kept-alive-by-the-steward)) |

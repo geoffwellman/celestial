@@ -423,7 +423,7 @@ _team_add_locked() { # <dir> <role> <focus> <repo> <owns-csv> <model> <base> <ta
   [ "$state" = open ] || _team_fail "cel team add: team is $state"
   held="$(jq '[.members[] | select(.state != "retired")] | length' "$dir/team.json")"
   [ "$held" -lt "$max" ] \
-    || _team_fail "cel team add: refused - this team already holds $held member(s) (reserved ones count) and budget.max_team_members is $max; retire one first (cel host budget). Nothing was reserved"
+    || _team_fail "cel team add: refused - this team already holds $held member(s) (reserved ones count) and budget.max_team_members is $max; retire one first (cel box budget). Nothing was reserved"
   alias="$(_team_next_alias "$dir" "$role")" || _team_fail "cel team add: $alias"
   local -a owns=()
   [ -z "$owns_csv" ] || mapfile -t owns < <(_team_owns_list "$owns_csv")

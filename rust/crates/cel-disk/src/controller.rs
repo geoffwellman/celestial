@@ -480,11 +480,14 @@ impl Controller {
         let cel = display(&root.join("bin/cel"));
         let mut env = self.env.clone();
         env.insert("CEL_ROOT".into(), root.as_os_str().to_owned());
-        // `cel host ...` (`cel box` until lib/renames.sh renamed it). A packet
-        // reviewed and pinned before the rename knows only `box`, and a new
-        // one would print the old name's warning into the JSON read below, so
-        // the noun follows the packet's own bytes: renames.sh means `host`.
-        let noun = if runtime.iter().any(|(r, _)| r == "lib/renames.sh") {
+        // `cel box ...`, which every pinned packet knows. Only a packet pinned
+        // in the one day `host` was the name (its lib/renames.sh renames
+        // `box` to `host`) would print that rename's warning into the JSON
+        // read below, so that packet alone is asked in its own word.
+        let noun = if runtime
+            .iter()
+            .any(|(r, d)| r == "lib/renames.sh" && d.windows(10).any(|w| w == b"\"box=host\""))
+        {
             "host"
         } else {
             "box"

@@ -271,11 +271,11 @@ fn alerts_arrive_through_the_live_checkout_across_a_source_update() {
         );
         String::from_utf8(out.stdout).unwrap()
     };
-    let capability: Value = serde_json::from_str(&run(&["host", "docker-safety"])).unwrap();
+    let capability: Value = serde_json::from_str(&run(&["box", "docker-safety"])).unwrap();
     assert_eq!(capability["version"], 1);
-    assert_eq!(run(&["host", "sweep-docker", "--dry-run"]).trim(), "4096");
-    // the old spelling still answers, with the same stdout
     assert_eq!(run(&["box", "sweep-docker", "--dry-run"]).trim(), "4096");
+    // the one-day-old spelling still answers, with the same stdout
+    assert_eq!(run(&["host", "sweep-docker", "--dry-run"]).trim(), "4096");
 }
 
 fn git(repo: &Path, h: &Path, args: &[&str]) -> String {

@@ -598,17 +598,13 @@ fn installed_cli_change_between_capability_and_sweep_cannot_swap_runtime() {
         .any(|c| c.len() >= 3 && c[1..3] == ["box", "sweep-docker"]));
 }
 
-// A packet pinned from a checkout that has lib/renames.sh knows `cel host`;
-// one pinned before it (the fixture above) only `cel box`. Each is asked in
-// its own words, so neither sees an unknown command or a rename warning.
-#[test]
-fn packet_with_renames_is_asked_as_host() {
+// Every packet is asked `cel box ...`, except one pinned in the one day
+// `host` was the name: its lib/renames.sh renames `box` to `host`, so `box`
+// would print a rename warning into the capability JSON, and it is asked in
+// its own word. A renames.sh without that row (today's) is asked `box`.
+fn packet_with_renames(renames: &str) -> Vec<Vec<String>> {
     let mut fx = Fx::new();
-    write_mode(
-        &fx.h.join(".local/lib/renames.sh"),
-        "# private fixture library\n",
-        0o600,
-    );
+    write_mode(&fx.h.join(".local/lib/renames.sh"), renames, 0o600);
     let uid = unsafe { libc::getuid() };
     let digest = files::runtime_files(&fx.bin.join("cel"), uid).unwrap().1;
     fx.data
@@ -616,7 +612,12 @@ fn packet_with_renames_is_asked_as_host() {
     fx.configure();
     assert_eq!(fx.run(Some("docker-sweep")), 0);
     assert_eq!(fx.state()["producers"]["docker-sweep"]["status"], "ok");
-    let cmds = fx.commands();
+    fx.commands()
+}
+
+#[test]
+fn a_packet_from_the_host_day_is_asked_as_host() {
+    let cmds = packet_with_renames("CEL_RENAMES=(\n  \"box=host\"\n)\n");
     assert!(cmds
         .iter()
         .any(|c| c.len() >= 3 && c[1..3] == ["host", "docker-safety"]));
@@ -624,6 +625,18 @@ fn packet_with_renames_is_asked_as_host() {
         .iter()
         .any(|c| c.len() >= 3 && c[1..3] == ["host", "sweep-docker"]));
     assert!(!cmds.iter().any(|c| c.len() >= 2 && c[1] == "box"));
+}
+
+#[test]
+fn a_packet_with_todays_renames_is_asked_as_box() {
+    let cmds = packet_with_renames("CEL_RENAMES=(\n  \"host=box\"\n)\n");
+    assert!(cmds
+        .iter()
+        .any(|c| c.len() >= 3 && c[1..3] == ["box", "docker-safety"]));
+    assert!(cmds
+        .iter()
+        .any(|c| c.len() >= 3 && c[1..3] == ["box", "sweep-docker"]));
+    assert!(!cmds.iter().any(|c| c.len() >= 2 && c[1] == "host"));
 }
 
 #[test]

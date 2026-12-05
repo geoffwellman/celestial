@@ -309,7 +309,7 @@ cel - the celestial plane
                                 (--model sonnet|opus: the gateway's newest
                                 Claude Sonnet id / Opus 5.5; needs cel gateway)
                                 a NEW reviewer starts only inside the box
-                                agent budget (cel host budget)
+                                agent budget (cel box budget)
   cel run member --workspace w --team f --member a
                                 internal: cel team add's launcher for one team
                                 member; refused without the one-time launch
@@ -457,35 +457,35 @@ cel - the celestial plane
                                 --orphans: reap processes with no owner at all
                                 (watchers whose agent exited, fixtures whose
                                 worktree is gone, shells on dead ptys, killed
-                                gate runners); --host: also sweep docker (as
-                                cel host sweep-docker), package and browser
+                                gate runners); --box: also sweep docker (as
+                                cel box sweep-docker), package and browser
                                 caches and what the factory itself made
                                 (never a volume, a kept or in-use image, or
                                 anything irreplaceable); --dry-run to see them first
-  cel host space [--json]       what is large on this host, what of it is
+  cel box space [--json]        what is large on this box, what of it is
                                 reclaimable, and which of it the janitor may
                                 delete - ours, regenerable, or someone's
                                 (someone's is reported, never swept), plus
                                 the reviewer panes and the RSS they hold
-  cel host diag                 two bounded lines for a disk alert: docker's
+  cel box diag                  two bounded lines for a disk alert: docker's
                                 images / build cache / volumes, and running
                                 docker builds with the agent that owns each
-  cel host docker-safety        the version-1 Docker retention contract (JSON:
+  cel box docker-safety         the version-1 Docker retention contract (JSON:
                                 keep label, keep file/dir, producer lock file)
-  cel host sweep-docker [--dry-run]
+  cel box sweep-docker [--dry-run]
                                 only the Docker sweep: unused, unkept images
                                 and the build cache; prints the bytes freed
                                 (an upper bound in a dry run); exit 2 = no docker
-  cel host budget [--json]      live helpers host-wide (reviewers, team members,
+  cel box budget [--json]       live helpers box-wide (reviewers, team members,
                                 other) against budget.max_live_agents (8) and
                                 budget.max_team_members (4), and the memory
                                 floor; team members and reviewers start only
                                 inside it; product agents and core are shown,
                                 never counted, only warned by memory
-  cel host build-slot -- <cmd>  run a heavy build (cargo build/test...) in the
-                                host-wide build slot: one at a time by default
+  cel box build-slot -- <cmd>   run a heavy build (cargo build/test...) in the
+                                box-wide build slot: one at a time by default
                                 (build.slots), CARGO_BUILD_JOBS = half the cores
-                                (renamed: cel box, cel budget and cel build-slot
+                                (renamed: cel host, cel budget and cel build-slot
                                 still work, with a warning, until v0.7)
   cel drive list|tail|send|receipt
                                 see an orchestrator's conversation (from its
@@ -555,11 +555,11 @@ case "${1:-help}" in
   quota)    shift; . "$CEL_ROOT/lib/quota.sh";    cmd_quota "$@";;
   gateway)  shift; . "$CEL_ROOT/lib/gateway.sh";  cmd_gateway "$@";;
   learn)    shift; . "$CEL_ROOT/lib/learn.sh";    cmd_learn "$@";;
-  host)     shift
+  box)      shift
             case "${1:-}" in
               build-slot) shift; . "$CEL_ROOT/lib/boxguard.sh"; cmd_build_slot "$@" ;;
               budget) shift; . "$CEL_ROOT/lib/budget.sh"; cmd_budget "$@" ;;
-              *) . "$CEL_ROOT/lib/box.sh"; cmd_host "$@" ;;
+              *) . "$CEL_ROOT/lib/box.sh"; cmd_box "$@" ;;
             esac;;
   drive)    shift; . "$CEL_ROOT/lib/drive.sh";   cmd_drive "$@";;
   decide)   shift; . "$CEL_ROOT/lib/decide.sh";  cmd_decide "$@";;

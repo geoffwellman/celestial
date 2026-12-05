@@ -138,23 +138,23 @@ test_build_slot_is_reentrant_for_its_holder() {
   rm -rf "$T"
 }
 
-# THE HOST'S SETTINGS ARE `host:` IN config.yaml; `box:` (their old name) is
-# still read for one release, and host wins wherever both set a key. In the
-# environment CEL_HOST_* wins over the old CEL_BOX_*.
-test_boxguard_reads_host_config_and_still_the_old_box_section() {
+# THE BOX'S SETTINGS ARE `box:` IN config.yaml; `host:` (their name for one
+# day) is still read for one release, and box wins wherever both set a key.
+# In the environment CEL_BOX_* wins over CEL_HOST_*.
+test_boxguard_reads_box_config_and_still_a_host_section() {
   T="$(mktemp -d)"
   export CEL_CONFIG_FILE="$T/config.yaml"
-  printf 'box:\n  min_available_mb: 1111\n  warn_available_mb: 2222\n' >"$CEL_CONFIG_FILE"
+  printf 'host:\n  min_available_mb: 1111\n  warn_available_mb: 2222\n' >"$CEL_CONFIG_FILE"
   assert_eq "$(boxguard_min_avail_mb)" 1111 || { rm -rf "$T"; return 1; }
-  printf 'host:\n  min_available_mb: 3333\nbox:\n  min_available_mb: 1111\n  warn_available_mb: 2222\n' >"$CEL_CONFIG_FILE"
+  printf 'box:\n  min_available_mb: 3333\nhost:\n  min_available_mb: 1111\n  warn_available_mb: 2222\n' >"$CEL_CONFIG_FILE"
   assert_eq "$(boxguard_min_avail_mb)" 3333 || { rm -rf "$T"; return 1; }
   assert_eq "$(boxguard_warn_avail_mb)" 2222 || { rm -rf "$T"; return 1; }
-  assert_eq "$(CEL_BOX_MIN_AVAIL_MB=44 boxguard_min_avail_mb)" 44 || { rm -rf "$T"; return 1; }
-  assert_eq "$(CEL_HOST_MIN_AVAIL_MB=55 CEL_BOX_MIN_AVAIL_MB=44 boxguard_min_avail_mb)" 55 || { rm -rf "$T"; return 1; }
+  assert_eq "$(CEL_HOST_MIN_AVAIL_MB=44 boxguard_min_avail_mb)" 44 || { rm -rf "$T"; return 1; }
+  assert_eq "$(CEL_BOX_MIN_AVAIL_MB=55 CEL_HOST_MIN_AVAIL_MB=44 boxguard_min_avail_mb)" 55 || { rm -rf "$T"; return 1; }
   rm -rf "$T"
 }
 
-# `cel build-slot -- <cmd>` IS NOW `cel host build-slot -- <cmd>`. Reviewers,
+# `cel build-slot -- <cmd>` IS NOW `cel box build-slot -- <cmd>`. Reviewers,
 # role files and every running agent's habit say the old words, so they must
 # run the same command in the same slot, with the same output and exit code,
 # and say the new name once on stderr.
@@ -163,20 +163,26 @@ test_old_build_slot_runs_the_command_in_the_slot_with_its_exit_code() {
   export CEL_BUILD_SLOT_DIR="$T/slots" CEL_CONFIG_FILE="$T/none.yaml"
   local job='printf "%s\n" "held=$CEL_BUILD_SLOT_HELD"; exit 3'
   local new old err rc=0 orc=0
-  new="$("$CEL_ROOT/bin/cel" host build-slot -- bash -c "$job" 2>/dev/null)" || rc=$?
+  new="$("$CEL_ROOT/bin/cel" box build-slot -- bash -c "$job" 2>"$T/err")" || rc=$?
+  assert_eq "$(cat "$T/err")" "" || { rm -rf "$T"; return 1; }
   old="$("$CEL_ROOT/bin/cel" build-slot -- bash -c "$job" 2>"$T/err")" || orc=$?
   err="$(cat "$T/err")"
   assert_eq "$new" "held=1" || { rm -rf "$T"; return 1; }
   assert_eq "$old" "$new" || { rm -rf "$T"; return 1; }
   assert_eq "$rc" 3 || { rm -rf "$T"; return 1; }
   assert_eq "$orc" 3 || { rm -rf "$T"; return 1; }
-  assert_eq "$err" "cel build-slot is now cel host build-slot (old name works until v0.7)" || { rm -rf "$T"; return 1; }
+  assert_eq "$err" "cel build-slot is now cel box build-slot (old name works until v0.7)" || { rm -rf "$T"; return 1; }
+  # and its one-day name, cel host build-slot
+  old="$("$CEL_ROOT/bin/cel" host build-slot -- bash -c "$job" 2>"$T/err")" || orc=$?
+  assert_eq "$old" "$new" || { rm -rf "$T"; return 1; }
+  assert_eq "$orc" 3 || { rm -rf "$T"; return 1; }
+  assert_eq "$(cat "$T/err")" "cel host is now cel box (old name works until v0.7)" || { rm -rf "$T"; return 1; }
   # without the -- too, as `cel build-slot cargo test` was written
   assert_eq "$("$CEL_ROOT/bin/cel" build-slot echo plain 2>/dev/null)" plain || { rm -rf "$T"; return 1; }
   rm -rf "$T"
 }
 
-# With host.max_swap_pct at 100 the doubled band cannot fire, so the
+# With box.max_swap_pct at 100 the doubled band cannot fire, so the
 # refusal and the doctor sentence must not name one; the floor itself is kept.
 test_boxguard_text_names_no_swap_band_when_it_is_disabled() {
   _bg_meminfo 1048576 8388608 838860    # 1 GB free, below any floor

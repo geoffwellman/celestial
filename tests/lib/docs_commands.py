@@ -34,7 +34,7 @@ itself says "retired" - the one place the docs record what went. Only that
 command is exempt: anything else on the line is checked as usual, and a
 command that does not exist is reported wherever it appears.
 
-RENAMED. An old name in lib/renames.sh (`cel box`, now `cel host`) still
+RENAMED. An old name in lib/renames.sh (`cel budget`, now `cel box budget`) still
 runs, with a warning, for one release - so the docs show the new name. An old
 name may be shown only on a source line that itself says "renamed"; anywhere
 else it is reported with its new name.
@@ -49,8 +49,8 @@ import sys
 
 # Commands whose first argument, when it is a word, must be one of their verbs.
 VERB_COMMANDS = {
-    "afk", "decide", "drive", "effects", "forge", "gateway", "here",
-    "host", "inbox", "learn", "pages", "plugins", "review", "run", "serve",
+    "afk", "box", "decide", "drive", "effects", "forge", "gateway", "here",
+    "inbox", "learn", "pages", "plugins", "review", "run", "serve",
     "services", "sessions", "solo", "team", "ws",
 }
 

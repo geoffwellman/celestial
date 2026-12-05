@@ -9,7 +9,7 @@
 # A helper is what a product launches beside itself: reviewers, team members
 # and any other agent on the roster. Product agents (<product>-orch, solo
 # lanes) and core are the box's standing crew, not helpers: they are
-# shown (cel host budget) but never counted, so a box running ten products still
+# shown (cel box budget) but never counted, so a box running ten products still
 # has the whole helper budget for their reviewers. Product agents are never
 # blocked; only the memory floor warns them (lib/run.sh).
 #
@@ -109,12 +109,12 @@ budget_admit() { # <kind> [agents-json] [--pending N]
   members=$(( $(printf '%s' "$counts" | jq -r .members) + pending ))
   [ "$pending" -eq 0 ] || held=" ($pending reserved, not launched yet)"
   if [ "$kind" != product ] && [ "$helpers" -ge "$max" ]; then
-    printf 'box agent budget: %s helper agents live%s, the limit is %s (%s) - %s; retire a team member or a finished reviewer first (cel host budget; budget.max_live_agents in %s)\n' \
+    printf 'box agent budget: %s helper agents live%s, the limit is %s (%s) - %s; retire a team member or a finished reviewer first (cel box budget; budget.max_live_agents in %s)\n' \
       "$helpers" "$held" "$max" "$(_budget_breakdown "$counts")" "$verdict" "$(cel_config_file)"
     return 1
   fi
   if [ "$kind" = team-member ] && [ "$members" -ge "$max_members" ]; then
-    printf 'box agent budget: %s team members live%s, the limit is %s - not starting another; retire one first (cel host budget; budget.max_team_members in %s)\n' \
+    printf 'box agent budget: %s team members live%s, the limit is %s - not starting another; retire one first (cel box budget; budget.max_team_members in %s)\n' \
       "$members" "$held" "$max_members" "$(cel_config_file)"
     return 1
   fi
@@ -129,20 +129,20 @@ budget_admit() { # <kind> [agents-json] [--pending N]
   return 0
 }
 
-# `cel host budget [--json]`: helpers against the limits, every live agent by role
+# `cel box budget [--json]`: helpers against the limits, every live agent by role
 # (product agents and core shown, not counted), and the memory floor.
 cmd_budget() {
   local json=0 counts max max_members mem="" admit=true
   while [ $# -gt 0 ]; do
     case "$1" in
       --json) json=1; shift ;;
-      -h|--help) printf 'usage: cel host budget [--json]\n'; return 0 ;;
-      *) die "cel host budget: unknown argument '$1' (usage: cel host budget [--json])" ;;
+      -h|--help) printf 'usage: cel box budget [--json]\n'; return 0 ;;
+      *) die "cel box budget: unknown argument '$1' (usage: cel box budget [--json])" ;;
     esac
   done
-  have jq || die "cel host budget: jq is not on PATH"
+  have jq || die "cel box budget: jq is not on PATH"
   counts="$(budget_counts)" && [ -n "$counts" ] \
-    || die "cel host budget: the live agent inventory is unreadable - every team-member and reviewer launch is refused until it reads"
+    || die "cel box budget: the live agent inventory is unreadable - every team-member and reviewer launch is refused until it reads"
   max="$(budget_max_live_agents)"; max_members="$(budget_max_team_members)"
   mem="$(boxguard_admit)" || admit=false
   if [ "$json" = 1 ]; then

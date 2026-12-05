@@ -257,10 +257,10 @@ test_host_services_are_listed_outside_any_workspace() {
   printf '{"name":"cel-auth-broker","url":"http://127.0.0.1:47311","cmd":"omp auth-broker serve","health":"/"}\n' \
     > "$CEL_SERVICES_D/cel-auth-broker.json"
   local out; out="$(cd "$T" && "$CEL" services 2>&1)"
-  assert_contains "$out" "services - host"
+  assert_contains "$out" "services - box"
   assert_contains "$out" "cel-auth-broker"
   local js; js="$(cd "$T" && "$CEL" services --json)"
-  assert_eq "$(printf '%s' "$js" | jq -r '.[0].workspace')" host
+  assert_eq "$(printf '%s' "$js" | jq -r '.[0].workspace')" box
   _svc_teardown
 }
 
@@ -275,10 +275,10 @@ test_host_services_follow_the_workspace_rows_inside_a_workspace() {
   assert_eq "$(printf '%s' "$js" | jq -r '.[0].name')" builder
   assert_eq "$(printf '%s' "$js" | jq -r '.[0].workspace')" alpha
   assert_eq "$(printf '%s' "$js" | jq -r '.[1].name')" cel-auth-gateway
-  assert_eq "$(printf '%s' "$js" | jq -r '.[1].workspace')" host
+  assert_eq "$(printf '%s' "$js" | jq -r '.[1].workspace')" box
   # a bare `port:` is a url: the port is the handle everything else keys off
   assert_eq "$(printf '%s' "$js" | jq -r '.[1].port')" 47411
-  assert_contains "$("$CEL" services --workspace alpha)" "services - host"
+  assert_contains "$("$CEL" services --workspace alpha)" "services - box"
   _svc_teardown
 }
 

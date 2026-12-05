@@ -503,16 +503,16 @@ test_doctor_says_review_post_no_longer_posts_verdicts() {
   rm -rf "$w"
 }
 
-# The host's settings moved from config.yaml's `box:` to `host:`; while the
-# old section is there, doctor says to rename it (it is still read).
-test_doctor_warns_while_config_still_has_box() {
+# The box's settings are config.yaml's `box:`; for one day they were `host:`.
+# While a `host:` section is there, doctor says to rename it (it is still read).
+test_doctor_warns_while_config_has_host() {
   _doctor_setup
   assert_eq "$(doctor_box_config_line)" "" || { _doctor_teardown; return 1; }
-  printf 'host:\n  min_available_mb: 3072\n' >"$CEL_CONFIG_FILE"
+  printf 'box:\n  min_available_mb: 3072\n' >"$CEL_CONFIG_FILE"
   assert_eq "$(doctor_box_config_line)" "" || { _doctor_teardown; return 1; }
-  printf 'box:\n  min_available_mb: 3072\n' >>"$CEL_CONFIG_FILE"
+  printf 'host:\n  min_available_mb: 3072\n' >>"$CEL_CONFIG_FILE"
   local out; out="$(doctor_box_config_line)"
-  assert_contains "$out" "still has a box: section - it is now host:" || { _doctor_teardown; return 1; }
+  assert_contains "$out" "has a host: section - the name is box:" || { _doctor_teardown; return 1; }
   assert_contains "$out" "until v0.7" || { _doctor_teardown; return 1; }
   _doctor_teardown
 }

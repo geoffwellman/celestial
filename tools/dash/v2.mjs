@@ -785,9 +785,9 @@ export const createV2 = ({ cfg, run, cached, cache, CEL_ROOT, INBOX_DIR, REGISTR
   };
   const pagesRow = () => once('pages', async () => {
     const pagesPort = Number(process.env.CEL_PAGES_PORT) || 7780;
-    return [{ name: 'pages', ws: 'host', port: pagesPort, state: (await answers(pagesPort, process.env.CEL_PAGES_HOST)) ? 'up' : 'down', url: '' }];
+    return [{ name: 'pages', ws: 'box', port: pagesPort, state: (await answers(pagesPort, process.env.CEL_PAGES_HOST)) ? 'up' : 'down', url: '' }];
   });
-  const dash = [{ name: 'dashboard', ws: 'host', port: cfg.port || 7770, state: 'up', url: '' }];
+  const dash = [{ name: 'dashboard', ws: 'box', port: cfg.port || 7770, state: 'up', url: '' }];
 
   const wsRows = (ws) => once(`ws:${ws.name}`, async () => {
     const out = await run(CEL(), ['services', '--workspace', ws.name, '--json'], 15000);
@@ -796,8 +796,8 @@ export const createV2 = ({ cfg, run, cached, cache, CEL_ROOT, INBOX_DIR, REGISTR
     try { list = JSON.parse(out || '[]'); } catch { list = []; }
     for (const r of Array.isArray(list) ? list : []) {
       const st = String(r.state || '');
-      // `host` is what belongs to nobody (`box` before the rename, still read)
-      rows.push({ name: r.name, ws: r.workspace === 'host' || r.workspace === 'box' ? 'host' : ws.name, port: r.port || null,
+      // `box` is what belongs to nobody (`host` for one day, still read)
+      rows.push({ name: r.name, ws: r.workspace === 'box' || r.workspace === 'host' ? 'box' : ws.name, port: r.port || null,
         state: /healthy|up|running/.test(st) ? 'up' : st || 'unknown', url: r.reach || '' });
     }
     return rows;
@@ -808,10 +808,10 @@ export const createV2 = ({ cfg, run, cached, cache, CEL_ROOT, INBOX_DIR, REGISTR
     const served = await run(CEL(), ['serve', 'list', '--json'], 15000).then((x) => JSON.parse(x || '[]')).catch(() => []);
     const unknown = await run(CEL(), ['serve', 'adopt', '--json'], 15000).then((x) => JSON.parse(x || '[]')).catch(() => []);
     const serverItems = [
-      ...served.map((x) => ({ name: x.name, ws: 'host', port: x.port || null, state: 'up', url: '', kind: 'preview', memory_mb: x.memory_mb, age_seconds: x.age_seconds, owner: x.owner,
+      ...served.map((x) => ({ name: x.name, ws: 'box', port: x.port || null, state: 'up', url: '', kind: 'preview', memory_mb: x.memory_mb, age_seconds: x.age_seconds, owner: x.owner,
         // what a permanent registration shields from every sweep, in view
         permanent: x.permanent === true, ...(x.permanent === true ? { dir: x.working_directory || x.worktree || '', command: x.command || '' } : {}) })),
-      ...unknown.map((x) => ({ name: x.unit || `pid:${x.pid}`, ws: 'host', port: x.port || null, state: 'unledgered', url: '', kind: 'unledgered', memory_mb: x.memory_mb, age_seconds: x.age_seconds }))
+      ...unknown.map((x) => ({ name: x.unit || `pid:${x.pid}`, ws: 'box', port: x.port || null, state: 'unledgered', url: '', kind: 'unledgered', memory_mb: x.memory_mb, age_seconds: x.age_seconds }))
     ];
     const parts = await Promise.all([dash, pagesRow(), serverItems, ...wss.map(wsRows)]);
     const seen = new Set(); const items = [];
