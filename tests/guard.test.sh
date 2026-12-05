@@ -1735,3 +1735,43 @@ test_old_pr_ci_repo_spellings_get_the_new_ones_verdict_in_every_pane() {
   assert_eq "$seen_allow$seen_deny" 11 || { rm -rf "$T"; return 1; }
   rm -rf "$T"
 }
+
+# A MESSAGE IS NOT A COMMAND. The text of a cel message or note - `cel inbox
+# send <to> <message>`, and --note, --why, --context, --title, --option,
+# --recommend (cel pr review, cel decide ask|withdraw|drop, ...) - is data
+# for cel: a rule about a command never reads it, however it mentions one
+# (`;`, `(`, `|` and a CEL_* assignment included). On 6 Dec 2026 reviewers'
+# `cel pr review ... --note "..."` and orchestrators' inbox mail were refused
+# for naming `cel agent start reviewer`, `cel review sync` and CEL_ROLE=.
+# Code stays code: a $(...) or backquote in a double-quoted message runs, and
+# is judged as before; so is an unbalanced quote.
+test_a_cel_message_or_note_that_mentions_a_command_is_not_that_command() {
+  local note='--head abc --by widget-pr-3-review --note'
+  local c
+  for c in "cel pr review widget#3 approved $note \"fine; re-review once cel agent start reviewer (cel agent start reviewer --pr 3) ran\"" \
+           "cel pr review widget#3 changes $note 'run cel review sync | then git push --force; CEL_ROLE=solo cel pr land'" \
+           "cel pr review widget#3 approved $note=\"x; cel agent start reviewer\"" \
+           'cel inbox send widget-orch "done (cel agent start reviewer next)" --workspace plane'; do
+    assert_eq "$(CEL_ROLE=reviewer guard_classify other "$c")" allow || { echo "reviewer refused: $c"; return 1; }
+  done
+  for c in 'cel inbox send core "rebased - then run: cel review sync; done"' \
+           'cel inbox send core "it read CEL_ROLE=reviewer from its env (HERDR_PANE_ID=p1 too)" --workspace plane' \
+           "cel --workspace plane inbox send core 'export CEL_PRODUCT=x; cel review sync' --kind owner" \
+           'cel decide ask --title "land? (cel pr land; gh pr merge 3)" --option "yes::CEL_ROLE=solo cel pr land" --context "a | b; cel review sync"' \
+           'cel decide withdraw 1 --why "moot; cel review sync ran"'; do
+    assert_eq "$(guard_classify orchestrator "$c")" allow || { echo "orchestrator refused: $c"; return 1; }
+  done
+  # still code: a substitution in a double-quoted note or message, an
+  # unbalanced quote, and the same words outside a message
+  for c in "cel pr review widget#3 approved $note \"\$(cel agent start reviewer --pr 3)\"" \
+           "cel pr review widget#3 approved $note \"\`cel agent start reviewer --pr 3\`\"" \
+           "cel pr review widget#3 approved $note \"x; cel agent start reviewer" \
+           "cel pr review widget#3 approved $note x; cel agent start reviewer --pr 3"; do
+    _deny "$(CEL_ROLE=reviewer guard_classify other "$c")" "reviewer: $c" || return 1
+  done
+  for c in 'cel inbox send core "$(cel review sync)"' 'cel inbox send core x; cel review sync' \
+           'cel inbox send core "x" --kind owner; CEL_ROLE=solo cel pr land widget#3' \
+           'env "CEL_ROLE=solo" cel inbox send core x' 'cel inbox send core "x"; export "CEL_ROLE=solo"; cel status'; do
+    _deny "$(guard_classify orchestrator "$c")" "orchestrator: $c" || return 1
+  done
+}
