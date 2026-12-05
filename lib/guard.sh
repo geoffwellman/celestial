@@ -179,9 +179,11 @@ _guard_orch_owns_checkout() { # <command> -> 0 = allow
 # Arithmetic - $((...)), ((...)), $[...] and a [...] subscript - opens no
 # heredoc. A line this reading cannot be sure of - a quote, an expansion or a
 # heredoc left open, a heredoc opened inside a heredoc, a heredoc delimiter
-# with `$`, `[` or `]` in it, a `<<` inside a word's [...] - is read the
-# cautious way instead: every newline and separator ends a command and
-# nothing is data.
+# with `$`, `[` or `]` in it, a `<<` inside a word's [...], or bash 5.3's
+# command substitution in the current shell (`${ cmd; }`, `${| cmd; }`: a `${`
+# followed by a space, tab, newline or `|`) - is read the cautious way
+# instead: every newline and separator ends a command, and so does such a
+# `${`, and nothing is data.
 read -r -d '' _GUARD_LINES_AWK <<'AWK' || :
 # A heredoc body that is data is quiet: only the commands its $(...) and
 # backquotes run are written out.
@@ -352,7 +354,11 @@ function lex(   li, line, m, cont, ci, c, nx, pv, t, k, b) {
       if (c == "$" && nx == "(" && substr(line, ci + 2, 1) == "(") { emit("$(("); push("A", 0, ")"); ci += 2; continue }
       if (c == "$" && nx == "[") { emit("$["); push("A", 0, "]"); ci++; continue }
       if (c == "$" && nx == "(") { emit("$("); push("C", 0, ")"); brk("("); ci++; continue }
-      if (c == "$" && nx == "{") { emit("${"); push("P", 0, "}"); ci++; ws = 0; continue }
+      if (c == "$" && nx == "{") {
+        # bash 5.3: ${ cmd; } and ${| cmd; } run commands - read cautiously
+        if (ci + 1 == m || substr(line, ci + 2, 1) ~ /[ \t|]/) bad = 1
+        emit("${"); push("P", 0, "}"); ci++; ws = 0; continue
+      }
       if (c == "`") {
         if (t == "B") { brk("`"); pop(); emit(c); ws = 0 } else { emit(c); push("B", 0, "`"); brk("`") }
         continue
@@ -444,7 +450,7 @@ END {
   # not sure of it: every newline and separator ends a command
   if (bad || d != 0 || hact || pass == 8) {
     gsub(/\\\n/, "", s)
-    gsub(/[;&|()`\n]+|\$[([]/, "\n", s)
+    gsub(/[;&|()`\n]+|\$[([]|\$\{[ \t\n|]/, "\n", s)
     out = s
   }
   printf "%s", out
@@ -455,6 +461,7 @@ _guard_lines() { # <command> [join] -> the commands it runs, one per line
   local s
   s="$(printf '%s' "$1" | LC_ALL=C awk -v J="${2- }" "$_GUARD_LINES_AWK" 2>/dev/null)" && { printf '%s' "$s"; return 0; }
   s="${1//$'\\\n'/}"; s="${s//\$\(/$'\n'}"; s="${s//\$\[/$'\n'}"
+  s="${s//\$\{[[:space:]|]/$'\n'}"
   printf '%s' "${s//[;&|()\`]/$'\n'}"
 }
 
@@ -467,12 +474,20 @@ _guard_lines() { # <command> [join] -> the commands it runs, one per line
 # them. So before the command rules read a line, each such argument is
 # replaced by `_` (`--note=x` by `--note=_`), found by a real shell-word split:
 # quotes ('', "", $'') and backslashes as bash reads them, a new simple
-# command at a newline, ;, &, |, ( or ), leading VAR= assignments and cel's
-# global -C/--workspace skipped, and only for a command whose program is cel.
-# FAIL-CLOSED: a line with any code the split does not follow - $(...) or a
-# backquote outside single quotes (a double-quoted message expands them), a
-# process substitution <(...) >(...), a heredoc, or an unbalanced quote - is
-# left exactly as written, and the rules read it as before. The name
+# command at a newline, ;, &, |, ( or ), and only for a command whose
+# program word is exactly `cel` - unquoted, no path, no VAR= in front, after
+# cel's global -C/--workspace. `cel inbox send` takes the recipient and the
+# message as its first two arguments (cel-inbox send.rs); a flag before them
+# is cel's own error, and leaves the message where this does not look.
+# FAIL-CLOSED: a line with any code the split does not follow - $(...), a
+# backquote, or bash 5.3's ${ cmd; } / ${| cmd; } outside single quotes (a
+# double-quoted message expands them), a process substitution <(...) >(...),
+# a heredoc, or an unbalanced quote - is left exactly as written, and the
+# rules read it as before. So is a line that could make `cel` some other
+# program: one that defines a function named cel (`cel()`, `function cel`),
+# or uses alias, hash or enable, or names PATH at all. (A shell an earlier
+# call changed is the tripwire's known limit: a cel function or PATH set
+# there already runs whatever it likes, with or without a message.) The name
 # tripwires (forge token, lib/forge.sh, launch and sandbox paths, the
 # suite's environment) still read every character of the line as written.
 read -r -d '' _GUARD_DATA_AWK <<'AWK' || :
@@ -484,13 +499,11 @@ function mark(k, prefix) {
   if (k < 1 || k > nw) return
   nr++; rs[nr] = wsA[k]; re[nr] = weA[k]; rt[nr] = prefix "_"
 }
-function flush(   i, j, k, p, b) {
+function flush(   j, k, p) {
   if (nw > 0) {
-    i = 1
-    while (i <= nw && wv[i] ~ /^[A-Za-z_][A-Za-z0-9_]*=/) i++
-    b = wv[i]; sub(/.*\//, "", b)
-    if (i <= nw && b == "cel") {
-      j = i + 1
+    # the program word, as written: cel itself, never a path or VAR=x cel
+    if (substr(s, wsA[1], weA[1] - wsA[1] + 1) == "cel") {
+      j = 2
       while (j <= nw) {
         if (wv[j] == "-C" || wv[j] == "--workspace") j += 2
         else if (wv[j] ~ /^--workspace=/) j++
@@ -511,6 +524,7 @@ function scan(   i, j, c, nx, pv, ch) {
   for (i = 1; i <= n; i++) {
     c = substr(s, i, 1); nx = substr(s, i + 1, 1); pv = i > 1 ? substr(s, i - 1, 1) : ""
     if (c == "`" || (c == "$" && nx == "(") || (c == "<" && nx == "<") || ((c == "<" || c == ">") && nx == "(")) return 0
+    if (c == "$" && nx == "{" && (i + 1 == n || substr(s, i + 2, 1) ~ /[ \t\n|]/)) return 0
     # 2>&1, &>: a redirection, not a separator
     red = c == "&" && (pv == ">" || pv == "<" || nx == ">")
     sep = !red && (c == "\n" || c == ";" || c == "&" || c == "|" || c == "(" || c == ")")
@@ -543,6 +557,7 @@ function scan(   i, j, c, nx, pv, ch) {
         ch = substr(s, i, 1)
         if (ch == "\\") { val = val substr(s, i + 1, 1); i++; continue }
         if (ch == "`" || (ch == "$" && substr(s, i + 1, 1) == "(")) return 0
+        if (ch == "$" && substr(s, i + 1, 1) == "{" && (i + 1 == n || substr(s, i + 2, 1) ~ /[ \t\n|]/)) return 0
         if (ch == "\"") break
         val = val ch
       }
@@ -556,6 +571,9 @@ function scan(   i, j, c, nx, pv, ch) {
 }
 { s = NR > 1 ? s "\n" $0 : $0 }
 END {
+  # a line that could make `cel` another program blanks nothing
+  if (s ~ /(^|[^A-Za-z0-9_.-])cel[ \t]*\(/ || s ~ /(^|[^A-Za-z0-9_])function[ \t\n]+cel([^A-Za-z0-9_.-]|$)/ \
+      || s ~ /(^|[^A-Za-z0-9_])(alias|hash|enable)([ \t\n]|$)/ || s ~ /(^|[^A-Za-z0-9_])PATH([^A-Za-z0-9_]|$)/) { printf "%s", s; exit }
   if (!scan() || nr == 0) { printf "%s", s; exit }
   out = ""; at = 1
   for (k = 1; k <= nr; k++) { out = out substr(s, at, rs[k] - at) rt[k]; at = re[k] + 1 }
