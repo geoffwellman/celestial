@@ -175,7 +175,7 @@ impl Ctx {
         self.sandbox.as_deref()
     }
 
-    /// `_inbox_me`: CEL_INBOX_ME, the core and console roles and dirs, then
+    /// `_inbox_me`: CEL_INBOX_ME, the core role and dir, then
     /// the workspace layout under the cwd, else the herdr pane's name.
     pub fn me(&self) -> &str {
         self.me.get_or_init(|| self.derive_me())
@@ -186,20 +186,13 @@ impl Ctx {
             return alias_norm(&m);
         }
         let p = &self.pwd;
-        match env("CEL_ROLE").as_deref() {
-            Some("core") => return "root".into(),
-            Some("console") => return "console".into(),
-            _ => {}
+        if env("CEL_ROLE").as_deref() == Some("core") {
+            return "root".into();
         }
         let under = |c: &str| p == c || p.starts_with(&format!("{c}/"));
         let core = env("CEL_CORE_DIR").unwrap_or_else(|| format!("{}/cel/core", data_home()));
         if under(&core) {
             return "root".into();
-        }
-        let console =
-            env("CEL_CONSOLE_DIR").unwrap_or_else(|| format!("{}/cel/console", data_home()));
-        if under(&console) {
-            return "console".into();
         }
         let Some(d) = ws_current(p) else {
             return pane_name();

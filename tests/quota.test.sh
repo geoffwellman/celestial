@@ -200,7 +200,7 @@ test_two_claude_logins_with_different_windows_stay_two_rows() {
 }
 
 # AN UNREADABLE ACCOUNT IS A ROW, NOT A SILENCE. Without the row, `cel fleet`
-# and the console list nothing for the account while the dashboard shows it.
+# lists nothing for the account while the dashboard shows it.
 # A row that says why is the only version of this an operator can act on.
 test_codex_unreadable_is_still_a_row_with_its_reason() {
   _quota_setup
@@ -463,7 +463,7 @@ test_cmd_quota_json_carries_subscriptions() {
 }
 
 # The fleet path never asks a provider: it reads the cache and folds exactly
-# as the live path does, or the console and `cel quota` disagree about how
+# as the live path does, or `cel fleet` and `cel quota` disagree about how
 # many subscriptions this box has - which is the bug this ticket exists for.
 test_the_cached_list_is_the_same_list_as_the_live_one() {
   _quota_setup
@@ -713,7 +713,7 @@ test_a_box_without_omp_falls_back_in_silence() {
 }
 
 # The warning is about a source that answered badly, and the cached path asks
-# nobody: the console's refresh loop and the dashboard's poll must not print a
+# nobody: the dashboard's poll must not print a
 # line per draw about a tool they never ran.
 test_the_cached_path_never_warns_about_omp() {
   _quota_setup
@@ -1223,7 +1223,7 @@ _cache_file_for() { # <account>
 
 # A READER MID-PUBLICATION SEES A WHOLE FILE. A file rewritten in place is
 # empty for an instant, and the fleet path folding one bad file used to blank
-# every subscription on the console.
+# every subscription on the dashboard.
 test_a_cache_rewrite_replaces_the_file_rather_than_truncating_it() {
   _quota_setup
   _cpa_stub_server "$(_cpa_claude_body)" "$(_codex_body)" "$(_cpa_opencode_body)"
@@ -1367,7 +1367,7 @@ test_opencode_still_reports_beside_the_vault_accounts() {
   _quota_teardown
 }
 
-# THE RENDERERS DO NOT CHANGE. The console's QUOTA view and the dash card read
+# THE RENDERERS DO NOT CHANGE. The dash card reads
 # the row shape `_sub_omp_rows` produced; a new source that answers a different
 # shape is a silent regression on three surfaces at once.
 test_the_vault_rows_have_the_same_shape_as_the_omp_rows() {

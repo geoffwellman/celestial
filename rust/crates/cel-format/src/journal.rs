@@ -342,8 +342,8 @@ mod tests {
             Some(("root".into(), "".into()))
         );
         assert_eq!(
-            coord("w", &p("/i/w.root.console.cursor")),
-            Some(("root".into(), "console".into()))
+            coord("w", &p("/i/w.root.monitor.cursor")),
+            Some(("root".into(), "monitor".into()))
         );
         assert_eq!(
             coord("w", &p("/i/w.a.a.cursor")),

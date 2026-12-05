@@ -631,7 +631,7 @@ test_update_on_main_channel_pulls_the_tip_and_records_previous() {
   _upd_cleanup
 }
 
-# The config file holds the console's provider key in another section, so
+# The config file holds the classifier's provider key in another section, so
 # anything that creates it creates it unreadable by anyone else.
 test_update_channel_flag_writes_the_config_file_0600() {
   _upd_channel_fixture
@@ -642,14 +642,46 @@ test_update_channel_flag_writes_the_config_file_0600() {
   assert_eq "$(cel_config_get update channel)" "main" || { _upd_cleanup; return 1; }
 
   # writing it again keeps neighbouring sections and flips the value
-  printf 'console:\n  provider: widget\nupdate:\n  channel: main\n' >"$CEL_CONFIG_FILE"
+  printf 'classifier:\n  provider: widget\nupdate:\n  channel: main\n' >"$CEL_CONFIG_FILE"
   cmd_update --channel release >/dev/null 2>&1 || { _upd_cleanup; return 1; }
   assert_eq "$(cel_config_get update channel)" "release" || { _upd_cleanup; return 1; }
-  assert_eq "$(cel_config_get console provider)" "widget" || { _upd_cleanup; return 1; }
+  assert_eq "$(cel_config_get classifier provider)" "widget" || { _upd_cleanup; return 1; }
 
   rc=0
   out="$(cmd_update --channel sideways 2>&1)" || rc=$?
   assert_eq "$rc" 1 || { _upd_cleanup; return 1; }
+  _upd_cleanup
+}
+
+# The classifiers' section was `console:` before it was `classifier:`. The
+# reconcile pass renames the header in place, once: the keys under it (the
+# provider key among them), its comments, every other section and the 0600
+# mode are untouched, a second pass changes nothing, and a file holding both
+# names is left exactly as it was.
+test_reconcile_renames_the_console_config_section_once() {
+  _upd_channel_fixture
+  local legacy="console" before
+  printf '# box config\n%s:  # the router\n  key: sk-test\n  router:\n    model: a/b\nupdate:\n  channel: main\n' \
+    "$legacy" >"$CEL_CONFIG_FILE"
+  chmod 600 "$CEL_CONFIG_FILE"
+  _update_config_sections >/dev/null 2>&1 || { _upd_cleanup; return 1; }
+  assert_eq "$(cat "$CEL_CONFIG_FILE")" "$(printf '# box config\nclassifier:  # the router\n  key: sk-test\n  router:\n    model: a/b\nupdate:\n  channel: main')" \
+    || { _upd_cleanup; return 1; }
+  assert_eq "$(stat -c '%a' "$CEL_CONFIG_FILE")" "600" || { _upd_cleanup; return 1; }
+  assert_eq "$(cel_config_get classifier.router model)" "a/b" || { _upd_cleanup; return 1; }
+  before="$(cat "$CEL_CONFIG_FILE")"
+  _update_config_sections >/dev/null 2>&1 || { _upd_cleanup; return 1; }
+  assert_eq "$(cat "$CEL_CONFIG_FILE")" "$before" || { _upd_cleanup; return 1; }
+
+  printf '%s:\n  key: old\nclassifier:\n  key: new\n' "$legacy" >"$CEL_CONFIG_FILE"
+  before="$(cat "$CEL_CONFIG_FILE")"
+  local out; out="$(_update_config_sections 2>&1)" || { _upd_cleanup; return 1; }
+  assert_eq "$(cat "$CEL_CONFIG_FILE")" "$before" || { _upd_cleanup; return 1; }
+  assert_contains "$out" "both" || { _upd_cleanup; return 1; }
+
+  rm -f "$CEL_CONFIG_FILE"
+  _update_config_sections >/dev/null 2>&1 || { _upd_cleanup; return 1; }
+  [ ! -e "$CEL_CONFIG_FILE" ] || { echo "the pass created a config file"; _upd_cleanup; return 1; }
   _upd_cleanup
 }
 

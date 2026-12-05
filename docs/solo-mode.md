@@ -15,10 +15,9 @@ products:
 editing that one line of `workspace.yaml` in place (comments and layout
 untouched) and restarting the product's live agent **on the same session**
 once its current turn ends — so an agent can set its own mode.
-`--no-restart` leaves the live agent alone until its next launch. Fan-out was
-retired: a legacy `mode: fleet` is refused at launch (`cel run orchestrator`
-names `cel mode <p> solo`), and `cel mode <p> fleet` is refused and writes
-nothing. `cel run solo` starts the solo agent directly.
+`--no-restart` leaves the live agent alone until its next launch. A product
+set to any other mode is refused at launch (`cel run orchestrator` names
+`cel mode <p> solo`). `cel run solo` starts the solo agent directly.
 
 The solo agent is still *the product's agent*: same directory, pane name and
 mailbox (`<product>-orch`) as an orchestrator, so mail, decisions, the

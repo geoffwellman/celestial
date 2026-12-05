@@ -65,10 +65,12 @@ _update_runtime() { # <previous commit>
 # started for is not `current`, or its files changed); the watchdog note; and
 # the disk timers' drop-ins (rewritten only when they differ); and the
 # local-docker image (built only when missing or from another Dockerfile,
-# skipped without Docker - sandbox_image_ensure). Every step runs
-# even when one before it failed; any failure fails the pass.
+# skipped without Docker - sandbox_image_ensure); and the config sections
+# renamed since the box was configured (_update_config_sections). Every step
+# runs even when one before it failed; any failure fails the pass.
 _update_reconcile() {
   local rc=0
+  _update_config_sections
   if ! rt_ensure; then
     c_err "the runtime for $(git -C "$CEL_ROOT" rev-parse --short HEAD) did not build - see above; ported commands refuse until it does"
     rc=1
@@ -84,6 +86,19 @@ _update_reconcile() {
   _update_disk_units || rc=1
   sandbox_image_ensure || rc=1
   return "$rc"
+}
+
+# CONFIG SECTIONS THAT WERE RENAMED. The liveness and triage classifiers read
+# `classifier:`; a box configured before the rename holds the same keys under
+# `console:`, whose header is renamed in place - once, its keys (the provider
+# key among them), comments and mode untouched. A box holding both is told
+# and left alone: merging would mean guessing which key wins. Never a
+# failure of the pass - an unrenamed section only leaves the classifiers on
+# their defaults.
+_update_config_sections() {
+  cel_config_rename_section console classifier \
+    || c_warn "$(cel_config_file) has both console: and classifier: - the classifiers read classifier: only; move what console: holds into it by hand"
+  return 0
 }
 
 # The pass as the code JUST PULLED defines it: the process running this holds

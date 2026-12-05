@@ -124,7 +124,7 @@ _svc_shell_value() { # <declared value> -> the value, expanded if it is such a f
 # UP IS NOT HEALTHY. A dev server binds its port long before it can answer,
 # and a process wedged mid-compile keeps the socket open - so a declared
 # `health:` path is asked, with a short budget: a probe that can block for
-# thirty seconds turns one sick service into a console that will not draw.
+# thirty seconds turns one sick service into a dashboard that will not draw.
 #
 # The declaration may be a path OR a whole URL, and it may name a bearer: the
 # broker and the gateway answer 401 to an unauthenticated read. The token
@@ -534,7 +534,7 @@ svc_stop() { # [wsdir] <name>
   c_ok "$name stopped ($pane)"
 }
 
-# OPEN IT. `o` in the console and the `open_service` intent both land here:
+# OPEN IT. The `open_service` intent lands here:
 # the reach URL is opened on the box AND printed, because the operator is
 # usually on a laptop looking at this through herdr, where a printed URL is a
 # clickable OSC 8 link and an xdg-open on this box is a window nobody sees.

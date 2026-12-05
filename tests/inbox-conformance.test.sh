@@ -134,7 +134,7 @@ test_conformance_a_resolution_from_either_side_closes_for_the_other() {
 # the lock it is a write in flight: Rust counts what is complete, the bash
 # helpers still say corrupt (the one difference the contract allows).
 test_conformance_a_torn_last_line() {
-  _conf_box "$FX/torn.jsonl"; rm -f "$CEL_INBOX_DIR/demo.root.console.cursor"   # as recorded
+  _conf_box "$FX/torn.jsonl"
   CEL_INBOX_ME=root _conf_expect count-torn count --for root --workspace demo || return 1
   CEL_INBOX_ME=root _conf_expect read-torn read --for root --workspace demo || return 1
   CEL_INBOX_ME=root _conf_expect read-torn-json read --for root --json --workspace demo || return 1
@@ -156,7 +156,7 @@ test_conformance_a_torn_last_line() {
 # A complete line that does not parse: both sides fail naming the file, with
 # the same floor, and no cursor moves.
 test_conformance_a_corrupt_line() {
-  _conf_box "$FX/corrupt.jsonl"; rm -f "$CEL_INBOX_DIR/demo.root.console.cursor"   # as recorded
+  _conf_box "$FX/corrupt.jsonl"
   CEL_INBOX_ME=root _conf_expect count-corrupt count --for root --workspace demo || return 1
   CEL_INBOX_ME=root _conf_expect read-corrupt read --for root --workspace demo || return 1
   CEL_INBOX_ME=root _conf_expect read-corrupt-json read --for root --json --workspace demo || return 1
@@ -253,14 +253,14 @@ test_conformance_a_journal_that_cannot_be_finished_refuses_the_write() {
 
 # The journal fixture's mailbox before any migration, as `migrate --apply
 # --only` accepts it: the legacy name holds no cursor of its own (that would
-# be a trace of a second identity), but the console reads both names.
+# be a trace of a second identity), but another reader reads both names.
 _conf_premigrate() { # -> T, CEL_INBOX_DIR
   T="$(mktemp -d)"
   CEL_INBOX_DIR="$T/inbox"; export CEL_INBOX_DIR
   mkdir -p "$CEL_INBOX_DIR"
   cp "$FX"/journal/bak/demo.* "$CEL_INBOX_DIR/"
-  mv "$CEL_INBOX_DIR/demo.$LEGACY.cursor" "$CEL_INBOX_DIR/demo.$LEGACY.console.cursor"
-  cp "$CEL_INBOX_DIR/demo.$LEGACY-.cursor" "$CEL_INBOX_DIR/demo.$LEGACY-.console.cursor"
+  mv "$CEL_INBOX_DIR/demo.$LEGACY.cursor" "$CEL_INBOX_DIR/demo.$LEGACY.monitor.cursor"
+  cp "$CEL_INBOX_DIR/demo.$LEGACY-.cursor" "$CEL_INBOX_DIR/demo.$LEGACY-.monitor.cursor"
 }
 _conf_migrate() { # [fail stage] -> the command's status
   local rc=0
@@ -387,7 +387,7 @@ print(hashlib.sha256(json.dumps(rows, sort_keys=True, separators=(",", ":")).enc
 
 # The idle-mail hook fingerprints the RECIPIENT's unread rows. It used to
 # take them from the bash inbox_unread_json and now takes `count --json`'s
-# items: for every reader, whoever asks - here a console that has itself
+# items: for every reader, whoever asks - here a monitor that has itself
 # read the lane's mail, which moves only its own cursor - the two give the
 # same fingerprint, so a hook upgraded mid-session neither re-wakes nor
 # goes quiet.
@@ -395,11 +395,11 @@ test_conformance_count_json_items_fingerprint_as_inbox_unread_json() {
   _conf_box
   _cel_inbox send widget-lane-a "a second for the lane" --from w1 --workspace demo >/dev/null 2>&1
   _cel_inbox send all "for everyone" --from w2 --workspace demo >/dev/null 2>&1
-  CEL_INBOX_ME=console _cel_inbox read --for widget-lane-a --workspace demo >/dev/null 2>&1
+  CEL_INBOX_ME=monitor _cel_inbox read --for widget-lane-a --workspace demo >/dev/null 2>&1
   local who old new
   for who in root widget-lane-a nobody; do
     old="$(inbox_unread_json demo "$who" | _conf_fingerprint)"
-    new="$(CEL_INBOX_ME=console _cel_inbox count --json --for "$who" --workspace demo | jq -c '.items[]' | _conf_fingerprint)"
+    new="$(CEL_INBOX_ME=monitor _cel_inbox count --json --for "$who" --workspace demo | jq -c '.items[]' | _conf_fingerprint)"
     assert_eq "$new" "$old" || { echo "fingerprints differ for $who"; return 1; }
   done
   assert_eq "$(inbox_unread_json demo nobody | grep -c . || true)" "2" || return 1

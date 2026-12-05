@@ -19,7 +19,7 @@ All files live in one directory, the **inbox directory**:
 |---|---|
 | `<ws>.jsonl` | The mailbox of workspace `<ws>`: one JSON object per line |
 | `<ws>.<recipient>.cursor` | The recipient's own read position |
-| `<ws>.<recipient>.<reader>.cursor` | The position of another reader of that mailbox (the console reading `root`, a monitor reading on a recipient's behalf) |
+| `<ws>.<recipient>.<reader>.cursor` | The position of another reader of that mailbox (a monitor reading on a recipient's behalf) |
 | `<ws>.archive.jsonl` | Lines `prune` removed, appended verbatim |
 | `<ws>.migrate.pending` | The journal of an unfinished `migrate --apply` |
 | `<ws>.generation` | One decimal number, moved by every rewrite in place (written to `<ws>.generation.tmp`, then renamed) |
@@ -143,7 +143,7 @@ does not finish a journal.
 
 ## Prune rewrites in place
 
-`cel inbox prune` keeps every line addressed to `all`, `root`, `console`, a
+`cel inbox prune` keeps every line addressed to `all`, `root`, a
 name ending in `-orch`, a live agent, or no recipient at all (a line that
 does not parse is kept as it is). Every other line is appended verbatim to
 `<ws>.archive.jsonl`, and the kept lines are written back over the mailbox
@@ -172,8 +172,8 @@ A cursor file is one atomic unit, read line by line:
   (string comparison) **or** is listed as a hole.
 * Several cursors can say a message was read; it is unread only if **every**
   cursor consulted says unread. No cursor at all means everything is unread.
-  `count` consults the recipient's own cursor, the caller's per-reader cursor
-  and, for `root`, the console's (`<ws>.root.console.cursor`).
+  `count` consults the recipient's own cursor and the caller's per-reader
+  cursor.
 * A moving `read` writes the cursor as one plain line: the larger of the old
   mark and the last delivered id. The mark never moves back, and every hole
   it had was delivered by that read.

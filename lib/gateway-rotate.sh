@@ -224,7 +224,7 @@ _gwr_plan_row() { # role name ws product team cwd comm
   local role="$1" name="$2" ws="$3" product="$4" team="$5" cwd="$6" comm="$7" wsopt="" p lane repo pr
   [ "$ws" = - ] || wsopt=" --workspace $ws"
   case "$role" in
-    core|console) printf '9\tcel core --restart' ;;
+    core) printf '9\tcel core --restart' ;;
     root) printf '8\tcel run root%s --restart' "$wsopt" ;;
     orchestrator|solo)
       p="$product"

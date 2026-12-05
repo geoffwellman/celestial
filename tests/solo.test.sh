@@ -276,12 +276,12 @@ test_solo_land_refuses_someone_elses_pr_a_draft_and_humans_only() {
   ! _land widget#7 >/dev/null 2>&1 && ! _merged || { echo "landed under humans-only"; rm -rf "$T"; return 1; }
   rm -rf "$T"
 }
-# A product still declared `mode: fleet` is refused with the retirement line.
-test_solo_refuses_a_legacy_fleet_products_pr() {
+# A product declaring any mode but solo is refused.
+test_solo_refuses_a_pr_of_a_product_not_in_solo_mode() {
   _solo_setup fleetbot APPROVED
-  local out; out="$( ws_build_mode() { [ "$2" = lone ] && printf fleet || printf solo; }; _land lone#7 2>&1 )" \
-    && { echo "landed a fleet PR"; rm -rf "$T"; return 1; }
-  assert_contains "$out" "fan-out was retired on 2026-11-08" || { rm -rf "$T"; return 1; }
+  local out; out="$( ws_build_mode() { [ "$2" = lone ] && printf sideways || printf solo; }; _land lone#7 2>&1 )" \
+    && { echo "landed a PR of a product not in solo mode"; rm -rf "$T"; return 1; }
+  assert_contains "$out" "not in solo mode" || { rm -rf "$T"; return 1; }
   ! _merged || { rm -rf "$T"; return 1; }
   rm -rf "$T"
 }

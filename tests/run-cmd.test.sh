@@ -54,36 +54,6 @@ test_run_orchestrator_targets_repo() {
   assert_contains "$out" "--append-system-prompt"
   rm -rf "$T"
 }
-# FAN-OUT IS RETIRED. The old worker/scout/spike roles are refused for a
-# release with an answer, not a launch, and the cel-fanout stub says the same.
-_FANOUT_RETIRED="fan-out was retired on 2026-11-08: build in the product's solo agent (or its feature team, cel team)"
-test_run_worker_is_refused_as_retired() {
-  _ws; local out
-  out="$(cd "$T" && _cmd_run_in_subshell worker --repo widget --dry-run 2>&1)" \
-    && { echo "cel run worker launched: $out"; rm -rf "$T"; return 1; }
-  assert_contains "$out" "$_FANOUT_RETIRED"
-  rm -rf "$T"
-}
-test_run_scout_is_refused_as_retired() {
-  _ws; local out
-  out="$(cd "$T" && _cmd_run_in_subshell scout --repo widget --dry-run 2>&1)" \
-    && { echo "cel run scout launched: $out"; rm -rf "$T"; return 1; }
-  assert_contains "$out" "$_FANOUT_RETIRED"
-  rm -rf "$T"
-}
-test_run_spike_is_refused_as_retired() {
-  _ws; local out
-  out="$(cd "$T" && _cmd_run_in_subshell spike --repo widget --dry-run 2>&1)" \
-    && { echo "cel run spike launched: $out"; rm -rf "$T"; return 1; }
-  assert_contains "$out" "$_FANOUT_RETIRED"
-  rm -rf "$T"
-}
-test_cel_fanout_is_refused_as_retired() {
-  local out
-  out="$("$CEL_ROOT/bin/cel-fanout" delegate x 2>&1)" \
-    && { echo "cel-fanout delegate succeeded: $out"; return 1; }
-  assert_contains "$out" "$_FANOUT_RETIRED"
-}
 test_run_outside_a_workspace_dies() {
   ( cd /tmp && assert_fails _cmd_run_in_subshell --dry-run )
 }
@@ -511,20 +481,6 @@ test_run_a_product_with_no_mode_launches_solo() {
   done
   rm -rf "$T"
 }
-# A product still set to the retired `mode: fleet` is refused - by both doors
-# - with the retirement and the command that switches it.
-test_run_refuses_a_product_still_set_to_fleet() {
-  _ws_products
-  sed -i 's/^    workers: 2$/    workers: 2\n    mode: fleet/' "$T/workspace.yaml"
-  local role out
-  for role in orchestrator solo; do
-    out="$(cd "$T" && _cmd_run_in_subshell "$role" --product bundle --dry-run 2>&1)" \
-      && { echo "cel run $role launched a fleet product: $out"; rm -rf "$T"; return 1; }
-    assert_contains "$out" "$_FANOUT_RETIRED" || { rm -rf "$T"; return 1; }
-    assert_contains "$out" "cel mode bundle solo" || { rm -rf "$T"; return 1; }
-  done
-  rm -rf "$T"
-}
 test_run_refuses_an_unknown_build_mode() {
   _ws_products
   sed -i 's/^    workers: 2$/    workers: 2\n    mode: sideways/' "$T/workspace.yaml"
@@ -620,26 +576,17 @@ test_run_core_needs_no_workspace_and_has_a_dir_of_its_own() {
   assert_contains "$out" "agent start core --kind omp"
   rm -rf "${CORE%/core}"
 }
-test_run_console_is_an_alias_of_core() {
-  _core
-  local out; out="$(cd /tmp && CEL_CORE_DIR="$CORE" cmd_run console --dry-run 2>/dev/null)"
-  assert_contains "$out" "agent start core --kind omp"
-  rm -rf "${CORE%/core}"
-}
-# Top-level `cel console` is a permanent alias of `cel core`: the CLI hands
-# both the same argv on the one run path. The run library is stubbed so the
-# test sees exactly what the dispatcher passed.
-test_cel_console_dispatches_exactly_like_cel_core() {
+# `cel core` hands its argv to the one run path as `cmd_run core`. The run
+# library is stubbed so the test sees exactly what the dispatcher passed.
+test_cel_core_dispatches_to_cmd_run_core() {
   local root; root="$(mktemp -d)"
   mkdir -p "$root/bin"
   cp "$CEL_ROOT/bin/cel" "$root/bin/cel"
   cp -r "$CEL_ROOT/lib" "$root/lib"
   cp "$CEL_ROOT/VERSION" "$root/" 2>/dev/null || true
   printf 'cmd_run() { printf "%%s\\n" "$@"; }\n' > "$root/lib/run.sh"
-  local core console
+  local core
   core="$("$root/bin/cel" core --restart --model x/y --dry-run 2>&1)"
-  console="$("$root/bin/cel" console --restart --model x/y --dry-run 2>&1)"
-  assert_eq "$console" "$core"
   assert_eq "$core" "$(printf 'core\n--restart\n--model\nx/y\n--dry-run')"
   rm -rf "$root"
 }

@@ -1,11 +1,11 @@
 # shellcheck shell=bash
-# The box-level config file: `~/.local/share/cel/config.yaml`, two levels deep,
-# one section per subject (`console:`, `update:`), a section then indented
-# scalar keys, nothing nested further.
+# The box-level config file: `~/.local/share/cel/config.yaml`, one section per
+# subject (`classifier:`, `update:`), a section then indented keys.
 #
-# The file can hold a provider key (`console.key`), so anything that CREATES it
-# creates it 0600. A config file holding `key:` that is world-readable is an
-# API key readable by every process on a box that runs other people's agents.
+# The file can hold a provider key (`classifier.key`), so anything that
+# CREATES it creates it 0600. A config file holding `key:` that is
+# world-readable is an API key readable by every process on a box that runs
+# other people's agents.
 [ -n "${_CEL_CONFIG:-}" ] && return 0
 _CEL_CONFIG=1
 
@@ -23,8 +23,9 @@ cel_config_get() { # <section> <key>
   return 0
 }
 
-# Rewrites one key in place and leaves every other section alone: the console's
-# provider and key live in this file too, and a writer that rebuilt the whole
+# Rewrites one key in place and leaves every other section alone: the
+# classifier's provider and key live in this file too, and a writer that
+# rebuilt the whole
 # document from yq would drop the comments and reorder the sections of a file
 # a human maintains by hand.
 cel_config_set() { # <section> <key> <value>
@@ -54,6 +55,26 @@ cel_config_set() { # <section> <key> <value>
       if (insec && !done) emit()
       else if (!seen) { printf "%s:\n  %s: %s\n", want, key, val }
     }' "$f" >"$tmp" && mv "$tmp" "$f"
+  chmod 600 "$f"
+  return 0
+}
+
+# Renames a section's header line in place - `<old>:` becomes `<new>:` - and
+# leaves its keys, its comments and every other section as they are. Nothing
+# when <old> is absent. Returns 1, writing nothing, when <new> already exists:
+# two sections are not merged by guessing which key wins.
+cel_config_rename_section() { # <old> <new>
+  local f dir tmp
+  f="$(cel_config_file)"
+  [ -f "$f" ] || return 0
+  grep -q "^$1:" "$f" || return 0
+  ! grep -q "^$2:" "$f" || return 1
+  dir="$(dirname "$f")"
+  tmp="$(mktemp "$dir/.config.XXXXXX")"
+  chmod 600 "$tmp"
+  awk -v old="$1:" -v new="$2:" \
+    'index($0, old) == 1 { $0 = new substr($0, length(old) + 1) } { print }' "$f" >"$tmp" \
+    && mv "$tmp" "$f"
   chmod 600 "$f"
   return 0
 }

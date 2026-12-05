@@ -8,11 +8,10 @@ cel inbox - messages between agents that never type into a pane
       unread items; marks them read (cursor), --all is a look that does not.
       --for defaults to WHO YOU ARE, derived from your cwd: a workspace root
       is "root", <ws>/repos/<repo> and <ws>/products/<p> are "<name>-orch",
-      the console dir is "console". Override
-      with CEL_INBOX_ME.
+      core's dir is "root". Override with CEL_INBOX_ME.
       --all-workspaces reads every registered mailbox, each line prefixed
-      [<ws>]. The cursor is per READER, so the console reading root's mail
-      does not consume it from under a root pane.
+      [<ws>]. The cursor is per READER, so a Monitor reading root's mail on
+      core's behalf does not consume it from under core.
       --workspace beside --all-workspaces adds that mailbox to the sweep
       when the registry does not list it (read, count, watch, open).
       NOTHING IS SAID OUT LOUD: with no unread mail the reader is told which
@@ -33,7 +32,7 @@ cel inbox - messages between agents that never type into a pane
       the unread items before the first bad line (a floor, not the backlog).
       --json prints one object instead: {state: ok|corrupt|no_workspace,
       reader, workspace, unread, items: [the reader's unread records, by its
-      own cursor (and root's console's), whoever asks]}, same exits.
+      own cursor, whoever asks]}, same exits.
   cel inbox watch [--for <who>] [--workspace w|--all-workspaces] [--parent <pid>]
       tail new items, one line each for a runtime task that monitors stdout.
       The command itself does not wake an agent. Decisions/blockers also raise

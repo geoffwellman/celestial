@@ -42,12 +42,9 @@ _inbox_ws() { # [name]
 #   <ws>                        -> root
 #   <ws>/products/<product>     -> <product>-orch
 #   <ws>/repos/<repo>           -> <repo>-orch
-#   the console directory       -> console   (also CEL_ROLE=console)
 #   the core directory          -> root      (also CEL_ROLE=core): core IS the
 #                                  reader of root's mailbox in every workspace
-# The console stands outside every workspace, so it has its own rule rather
-# than falling through to root. No workspace.yaml lookup on purpose: the path
-# IS the answer.
+# No workspace.yaml lookup on purpose: the path IS the answer.
 _inbox_me() {
   # An explicit identity goes through the same rule as every other name: a
   # canonical alias is unchanged (the rule is idempotent), and one that was
@@ -56,11 +53,8 @@ _inbox_me() {
   local p rest repo d c
   p="$PWD"
   [ "${CEL_ROLE:-}" = core ] && { printf 'root'; return 0; }
-  [ "${CEL_ROLE:-}" = console ] && { printf 'console'; return 0; }
   c="${CEL_CORE_DIR:-${XDG_DATA_HOME:-$HOME/.local/share}/cel/core}"
   { [ "$p" = "$c" ] || [ "${p#"$c/"}" != "$p" ]; } && { printf 'root'; return 0; }
-  c="${CEL_CONSOLE_DIR:-${XDG_DATA_HOME:-$HOME/.local/share}/cel/console}"
-  { [ "$p" = "$c" ] || [ "${p#"$c/"}" != "$p" ]; } && { printf 'console'; return 0; }
   d="$(ws_current 2>/dev/null)" || { _inbox_pane_name; return 0; }
   if [ "${p#"$d/products/"}" != "$p" ]; then
     rest="${p#"$d/products/"}"
@@ -127,13 +121,13 @@ _inbox_ws_known() { # <ws>
 
 # Has <who> EVER been a mailbox in <ws>? A `--for` typo names a recipient that
 # is empty by construction, which must not read as "no mail". Evidence is a
-# message ever addressed to the name, or a cursor left by a past read. `root`,
-# `console` and `all` are addresses, not agents, and exist by definition.
+# message ever addressed to the name, or a cursor left by a past read. `root`
+# and `all` are addresses, not agents, and exist by definition.
 _inbox_known() { # <ws> <who>
-  # The workspace is checked before the reader: root/console/all exist by
-  # definition, but only in a workspace that exists.
+  # The workspace is checked before the reader: root/all exist by definition,
+  # but only in a workspace that exists.
   _inbox_ws_known "$1" || return 1
-  case "$2" in root|console|all) return 0 ;; esac
+  case "$2" in root|all) return 0 ;; esac
   local c; for c in "$(_inbox_dir)/$1.$2.cursor" "$(_inbox_dir)/$1.$2."*.cursor; do
     [ -f "$c" ] && return 0
   done
@@ -157,7 +151,7 @@ _inbox_elsewhere() { # <ws> <who>
 }
 
 # WHAT NOTHING LOOKS LIKE, SAID OUT LOUD. The text goes to stderr on purpose:
-# stdout is the drain hook's and the console's channel and carries MESSAGES,
+# stdout is the drain hook's and the watcher's channel and carries MESSAGES,
 # so a no-mail sentence there would be injected into every turn as if someone
 # had said it. --json is asked for deliberately, so its state object is stdout.
 #
@@ -230,21 +224,6 @@ _inbox_roster() {
   printf '%s' "$out" | jq -r '.result.agents[]?.name // empty'
 }
 
-# The console stands outside every workspace and has no pane alias, so the
-# roster cannot see it. Its CEL_ROLE=console marker can: `cel console` exports
-# it, and /proc/<pid>/environ is fixed at exec, so it survives a
-# runtime that rewrites its own argv (the reason lib/gc.sh reads environ too).
-# CEL_PROC_DIR is the seam a test drives this through, honoured only under
-# this checkout's own suite (cel_under_suite); nothing else moves it.
-_inbox_console_live() {
-  # One grep over every environ, not forks per process: per-pid forks cost
-  # seconds on a loaded box. -z makes NUL the record separator, so -x still
-  # matches a whole variable.
-  local d=/proc
-  if [ -n "${CEL_PROC_DIR:-}" ] && cel_under_suite; then d="$CEL_PROC_DIR"; fi
-  grep -qszx 'CEL_ROLE=console' "$d"/[0-9]*/environ 2>/dev/null
-}
-
 # The herdr agent name that would be standing in a mailbox: the inverse of
 # _inbox_me. Kept here beside the derivation it inverts, because the two
 # drifting apart is how a live pane reads as nobody.
@@ -266,9 +245,6 @@ inbox_reader_of() { # <ws> <mailbox> -> reader name, or empty
   if [ "$box" = root ] && printf '%s\n' "$roster" | grep -qxF core; then printf 'core'; return 0; fi
   want="$(_inbox_agent_want "$box" "$ws")"
   if [ -n "$want" ] && printf '%s\n' "$roster" | grep -qxF "$want"; then printf '%s' "$want"; return 0; fi
-  # The console drains every workspace's ROOT mailbox and no other, so it is
-  # a reader of root and is not evidence for anybody else's.
-  if [ "$box" = root ] && _inbox_console_live; then printf 'console'; return 0; fi
   return 0
 }
 
@@ -280,8 +256,7 @@ inbox_unread_json() { # <ws> <who>
   local f cs out
   f="$(_inbox_file "$1")"
   [ -f "$f" ] || return 0
-  cs="$(_inbox_cursors_json "$(_inbox_dir)/$1.$2.cursor" \
-          $([ "$2" = root ] && printf '%s' "$(_inbox_dir)/$1.root.console.cursor"))"
+  cs="$(_inbox_cursors_json "$(_inbox_dir)/$1.$2.cursor")"
   # Captured, not streamed: a line that does not parse makes the whole answer
   # unknown, not the prefix before it passed off as all the unread mail.
   out="$(jq -c --arg who "$2" --argjson cs "$cs" "$_INBOX_UNREAD_DEF"'
@@ -365,9 +340,9 @@ inbox_mail_json() { # <ws> [who]
 }
 
 # ONE CURSOR PER READER, NOT PER MAILBOX. A mailbox such as root can have
-# several readers (a root pane, the console); a shared cursor would let
-# whichever looked first consume the other's mail. When the reader IS the
-# recipient the plain <ws>.<who>.cursor name is used.
+# several readers (core, a Monitor reading on its behalf); a shared cursor
+# would let whichever looked first consume the other's mail. When the reader
+# IS the recipient the plain <ws>.<who>.cursor name is used.
 _inbox_cursor() { # <ws> <recipient>
   local reader; reader="$(_inbox_me)"
   if [ -n "$reader" ] && [ "$reader" != "$2" ]; then
@@ -377,8 +352,8 @@ _inbox_cursor() { # <ws> <recipient>
   fi
 }
 
-# Every registered workspace, for the console: mailboxes are per workspace and
-# the console belongs to none of them, so it drains them all. Output lines are
+# Every registered workspace, for core: mailboxes are per workspace and core
+# belongs to none of them, so it drains them all. Output lines are
 # prefixed [<ws>] because "a decision from games-orch" means nothing without
 # knowing which box it came from.
 _inbox_all_ws() { registry_names 2>/dev/null || true; }
@@ -566,13 +541,11 @@ _inbox_count_one() { # <ws> <who>
   local f cs out rc=0
   f="$(_inbox_file "$ws")"
   [ -f "$f" ] || { printf '0\n'; return 0; }
-  # THE RECIPIENT'S BACKLOG, NOT THE CALLER'S. Three cursors can each prove
-  # the mail was read: the recipient's own, the caller's per-reader one (a
-  # Monitor that read on the recipient's behalf), and for root the console's.
-  # The furthest along wins - ids are fixed-width digits, so string order is
-  # time order.
-  cs="$(_inbox_cursors_json "$(_inbox_dir)/$ws.$who.cursor" "$(_inbox_cursor "$ws" "$who")" \
-          $([ "$who" = root ] && printf '%s' "$(_inbox_dir)/$ws.root.console.cursor"))"
+  # THE RECIPIENT'S BACKLOG, NOT THE CALLER'S. Two cursors can each prove the
+  # mail was read: the recipient's own and the caller's per-reader one (a
+  # Monitor that read on the recipient's behalf). The furthest along wins -
+  # ids are fixed-width digits, so string order is time order.
+  cs="$(_inbox_cursors_json "$(_inbox_dir)/$ws.$who.cursor" "$(_inbox_cursor "$ws" "$who")")"
   out="$(jq -c --arg who "$who" --argjson cs "$cs" "$_INBOX_UNREAD_DEF"'
     select(.kind != "resolution") | select(.to == $who or .to == "all") | select(unread($cs))' "$f" 2>/dev/null)" || rc=$?
   if [ -n "$out" ]; then printf '%s\n' "$out" | wc -l | tr -d ' '; else printf '0\n'; fi
@@ -679,7 +652,7 @@ _inbox_append_resolution() { # <file> <ref> <to> <by>
 cmd_inbox() {
   (
     local v
-    for v in CEL_INBOX_DIR CEL_INBOX_ME CEL_INBOX_WS CEL_ROLE CEL_CORE_DIR CEL_CONSOLE_DIR \
+    for v in CEL_INBOX_DIR CEL_INBOX_ME CEL_INBOX_WS CEL_ROLE CEL_CORE_DIR \
       CEL_REGISTRY CEL_INBOX_NOTIFY CEL_INBOX_WATCH_LOCK_WAIT CEL_WATCH_PARENT_POLL \
       CEL_INBOX_WAIT_MAX CEL_INBOX_WAIT_POLL CEL_INBOX_MIGRATE_FAIL _INBOX_ROSTER_OK _INBOX_ROSTER_HELD; do
       [ -z "${!v+x}" ] || export "${v?}"

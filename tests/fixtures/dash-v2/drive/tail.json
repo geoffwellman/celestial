@@ -31,7 +31,7 @@
    "fold": true,
    "tool": {
     "name": "bash",
-    "summary": "bash: cel-fanout delegate widget ABC-12",
+    "summary": "bash: git push -u origin ABC-12-widget",
     "isError": false
    }
   },

@@ -109,7 +109,10 @@ state rather than from what this run did: the runtime (`rt_ensure`: built
 only when `current` is not the checkout's), the sandbox units, one restart of
 each running `RT_UNITS` unit whose recorded runtime is not `current` or whose
 unit or key file changed (units the pass itself started are already on
-`current`), the watchdog note, and the disk timers' drop-ins. A runtime
+`current`), the watchdog note, the disk timers' drop-ins, and the box
+config's renamed sections (a `console:` section from before the rename
+becomes `classifier:`, the section the liveness and triage classifiers read;
+a box holding both is warned and left alone). A runtime
 whose binary has no sandbox proxy or lifecycle job (a rollback past them)
 gets the two sandbox units stopped and disabled, with a warning that
 sandboxes are unavailable on that version; moving forward starts them

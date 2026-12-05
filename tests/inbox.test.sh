@@ -56,14 +56,14 @@ test_inbox_count_is_zero_for_an_empty_mailbox() {
 }
 
 # A count is the RECIPIENT's backlog: the same number from any caller, and
-# root's mail drained by the console counts as read.
-test_inbox_count_is_the_recipients_backlog_and_the_console_reads_for_root() {
+# root's mail drained by root's own reader counts as read for every caller.
+test_inbox_count_is_the_recipients_backlog() {
   _inbox_sandbox
   _cel_inbox send root "one" --workspace demo >/dev/null 2>&1
   _cel_inbox send root "two" --workspace demo >/dev/null 2>&1
   assert_eq "$(CEL_INBOX_ME=someone-else _cel_inbox count --for root --workspace demo)" "2"
   local last; last="$(jq -r 'select(.to=="root") | .id' "$CEL_INBOX_DIR/demo.jsonl" | tail -1)"
-  printf '%s' "$last" > "$CEL_INBOX_DIR/demo.root.console.cursor"
+  printf '%s' "$last" > "$CEL_INBOX_DIR/demo.root.cursor"
   assert_eq "$(CEL_INBOX_ME=someone-else _cel_inbox count --for root --workspace demo)" "0"
   assert_eq "$(CEL_INBOX_ME=steward _cel_inbox count --for root --workspace demo)" "0"
   rm -rf "$CEL_INBOX_DIR"
@@ -141,18 +141,18 @@ test_inbox_read_all_workspaces_delivers_past_a_corrupt_mailbox() {
   ( CEL_INBOX_ME=t _cel_inbox send root "from alpha" --workspace alpha ) >/dev/null 2>&1
   printf '{"id":"9' >> "$CEL_INBOX_DIR/alpha.jsonl"
   local out err
-  out="$(CEL_INBOX_ME=console _cel_inbox read --for root --all-workspaces 2>"$CEL_INBOX_DIR/err")"
+  out="$(CEL_INBOX_ME=monitor _cel_inbox read --for root --all-workspaces 2>"$CEL_INBOX_DIR/err")"
   err="$(cat "$CEL_INBOX_DIR/err")"
   assert_contains "$out" "[beta]"
   assert_contains "$out" "from beta"
   assert_contains "$err" "$CEL_INBOX_DIR/alpha.jsonl is corrupt"
   # with nothing else to deliver, the sweep fails rather than say "no mail"
   local rc=0
-  out="$(CEL_INBOX_ME=console _cel_inbox read --for root --all-workspaces 2>"$CEL_INBOX_DIR/err")" || rc=$?
+  out="$(CEL_INBOX_ME=monitor _cel_inbox read --for root --all-workspaces 2>"$CEL_INBOX_DIR/err")" || rc=$?
   [ "$rc" -ne 0 ] || { echo "a sweep that could not read a mailbox exited 0"; return 1; }
   ! grep -q 'no unread mail' "$CEL_INBOX_DIR/err" || { echo "a corrupt sweep reported as no unread mail"; return 1; }
   # --json names the corrupt mailbox on stdout, for hooks that never see stderr
-  out="$(CEL_INBOX_ME=console _cel_inbox read --for root --all-workspaces --json 2>/dev/null)" || true
+  out="$(CEL_INBOX_ME=monitor _cel_inbox read --for root --all-workspaces --json 2>/dev/null)" || true
   assert_eq "$(printf '%s' "$out" | sed 's/^\[alpha\] //' | jq -r '.state + " " + .file')" "corrupt $CEL_INBOX_DIR/alpha.jsonl"
   rm -rf "$CEL_INBOX_DIR" "$REG"
 }
@@ -189,7 +189,7 @@ test_inbox_count_all_workspaces_sums_past_a_corrupt_mailbox() {
   ( CEL_INBOX_ME=t _cel_inbox send root "two" --workspace beta ) >/dev/null 2>&1
   ( CEL_INBOX_ME=t _cel_inbox send root "three" --workspace beta ) >/dev/null 2>&1
   local out rc=0
-  out="$(CEL_INBOX_ME=console _cel_inbox count --for root --all-workspaces 2>"$CEL_INBOX_DIR/err")" || rc=$?
+  out="$(CEL_INBOX_ME=monitor _cel_inbox count --for root --all-workspaces 2>"$CEL_INBOX_DIR/err")" || rc=$?
   [ "$rc" -ne 0 ] || { echo "a sum over a corrupt mailbox exited 0"; return 1; }
   assert_eq "$out" "3"
   assert_contains "$(cat "$CEL_INBOX_DIR/err")" "$CEL_INBOX_DIR/alpha.jsonl is corrupt"
@@ -493,18 +493,6 @@ test_inbox_me_still_knows_repos_and_root() {
   rm -rf "$IT"
 }
 
-# --- the console stands outside every workspace ------------------------------
-# Identity comes from where an agent stands, and the console stands nowhere:
-# its directory is not a workspace, so it needs a case of its own rather than
-# falling through to "root".
-test_inbox_me_is_console_from_its_directory_or_its_role() {
-  local C; C="$(mktemp -d)"
-  assert_eq "$(CEL_INBOX_ME='' CEL_CONSOLE_DIR="$C" bash -c 'cd "$1"; "$2/bin/cel" inbox whoami' _ "$C" "$CEL_ROOT")" "console"
-  mkdir -p "$C/sub"
-  assert_eq "$(CEL_INBOX_ME='' CEL_CONSOLE_DIR="$C" bash -c 'cd "$1/sub"; "$2/bin/cel" inbox whoami' _ "$C" "$CEL_ROOT")" "console"
-  assert_eq "$(CEL_INBOX_ME='' CEL_ROLE=console "$CEL_ROOT/bin/cel" inbox whoami)" "console"
-  rm -rf "$C"
-}
 # Core's mailbox IS root: from its directory or its launch role it reads root.
 test_inbox_me_is_root_for_core() {
   local C; C="$(mktemp -d)"; mkdir -p "$C/sub"
@@ -522,7 +510,7 @@ test_mail_to_core_lands_in_roots_mailbox() {
 
 # TWO READERS OF ONE MAILBOX MUST NOT SHARE A CURSOR. "root" is the address
 # orchestrators escalate to - the top, whoever is listening - and both a
-# standing root pane and the console read it. One cursor between them means
+# standing reader (core) and a monitor read it. One cursor between them means
 # whichever looked first consumed the other's mail.
 test_inbox_cursors_are_per_reader() {
   _inbox_sandbox
@@ -530,11 +518,11 @@ test_inbox_cursors_are_per_reader() {
   assert_contains "$(CEL_INBOX_ME=root _cel_inbox read --for root --workspace demo)" "a question"
   [ -f "$CEL_INBOX_DIR/demo.root.cursor" ] || { echo "no recipient cursor"; return 1; }
   assert_eq "$(CEL_INBOX_ME=root _cel_inbox read --for root --workspace demo)" ""
-  # the console reads the same mailbox and still sees it, on its own cursor
-  assert_contains "$(CEL_INBOX_ME=console _cel_inbox read --for root --workspace demo)" "a question"
-  [ -f "$CEL_INBOX_DIR/demo.root.console.cursor" ] || { echo "no per-reader cursor"; return 1; }
-  assert_eq "$(CEL_INBOX_ME=console _cel_inbox read --for root --workspace demo)" ""
-  assert_eq "$(CEL_INBOX_ME=console _cel_inbox count --for root --workspace demo)" "0"
+  # a monitor reads the same mailbox and still sees it, on its own cursor
+  assert_contains "$(CEL_INBOX_ME=monitor _cel_inbox read --for root --workspace demo)" "a question"
+  [ -f "$CEL_INBOX_DIR/demo.root.monitor.cursor" ] || { echo "no per-reader cursor"; return 1; }
+  assert_eq "$(CEL_INBOX_ME=monitor _cel_inbox read --for root --workspace demo)" ""
+  assert_eq "$(CEL_INBOX_ME=monitor _cel_inbox count --for root --workspace demo)" "0"
   rm -rf "$CEL_INBOX_DIR"
 }
 
@@ -548,7 +536,7 @@ test_inbox_read_all_workspaces_prefixes_every_line() {
   _inbox_registry_fixture
   ( CEL_INBOX_ME=t _cel_inbox send root "from alpha" --workspace alpha ) >/dev/null 2>&1
   ( CEL_INBOX_ME=t _cel_inbox send root "from beta"  --workspace beta  ) >/dev/null 2>&1
-  local out; out="$(CEL_INBOX_ME=console _cel_inbox read --for root --all-workspaces)"
+  local out; out="$(CEL_INBOX_ME=monitor _cel_inbox read --for root --all-workspaces)"
   assert_contains "$out" "[alpha]"
   assert_contains "$out" "from alpha"
   assert_contains "$out" "[beta]"
@@ -560,15 +548,15 @@ test_inbox_count_all_workspaces_sums_every_mailbox() {
   ( CEL_INBOX_ME=t _cel_inbox send root "one" --workspace alpha ) >/dev/null 2>&1
   ( CEL_INBOX_ME=t _cel_inbox send root "two" --workspace beta  ) >/dev/null 2>&1
   ( CEL_INBOX_ME=t _cel_inbox send root "three" --workspace beta ) >/dev/null 2>&1
-  assert_eq "$(CEL_INBOX_ME=console _cel_inbox count --for root --all-workspaces)" "3"
+  assert_eq "$(CEL_INBOX_ME=monitor _cel_inbox count --for root --all-workspaces)" "3"
   rm -rf "$CEL_INBOX_DIR" "$REG"
 }
 # A decision landing in one workspace must not wait for the operator to be on
-# that tab: the console tails every mailbox at once.
+# that tab: core tails every mailbox at once.
 test_inbox_watch_all_workspaces_sees_a_new_line_from_either() {
   _inbox_registry_fixture
   local out; out="$(mktemp)"
-  ( CEL_INBOX_ME=console CEL_INBOX_NOTIFY=0 timeout 5 "$CEL_ROOT/bin/cel" inbox watch --for root --all-workspaces > "$out" 2>/dev/null & )
+  ( CEL_INBOX_ME=monitor CEL_INBOX_NOTIFY=0 timeout 5 "$CEL_ROOT/bin/cel" inbox watch --for root --all-workspaces > "$out" 2>/dev/null & )
   sleep 1.5
   ( CEL_INBOX_ME=t _cel_inbox send root "late news" --workspace beta ) >/dev/null 2>&1
   sleep 2
@@ -670,7 +658,7 @@ test_watch_notifies_a_routed_decision_only_to_its_people() {
   rm -rf "$NB" "$CEL_INBOX_DIR" "$W"
 }
 
-# The console has no cwd to derive a workspace from, so every cel-linear
+# Core has no cwd to derive a workspace from, so every cel-linear
 # subcommand takes --workspace and resolves the key from THAT workspace's
 # env.local rather than from whatever the pane's shell happened to inherit.
 test_cel_linear_workspace_flag_loads_that_workspaces_key() {
@@ -836,7 +824,7 @@ test_inbox_open_all_workspaces_prefixes_every_line() {
   _inbox_registry_fixture
   ( CEL_INBOX_ME=t _cel_inbox send root "alpha question" --kind decision --workspace alpha ) >/dev/null 2>&1
   ( CEL_INBOX_ME=t _cel_inbox send root "beta blocker"   --kind blocked  --workspace beta  ) >/dev/null 2>&1
-  local out; out="$(CEL_INBOX_ME=console _cel_inbox open --for root --all-workspaces)"
+  local out; out="$(CEL_INBOX_ME=monitor _cel_inbox open --for root --all-workspaces)"
   assert_contains "$out" "[alpha]"
   assert_contains "$out" "alpha question"
   assert_contains "$out" "[beta]"
@@ -868,9 +856,9 @@ test_status_to_root_warns_and_still_delivers() {
   rm -rf "$CEL_INBOX_DIR"
 }
 
-# WHO IS ALIVE TO READ IT. A live pane whose alias matches the mailbox, a live
-# console, or nobody - and "nobody" is what turns an unread escalation into a
-# fault instead of silence.
+# WHO IS ALIVE TO READ IT. A live pane whose alias matches the mailbox, or
+# nobody - and "nobody" is what turns an unread escalation into a fault
+# instead of silence.
 _inbox_reader_fixture() {
   _inbox_sandbox
   RB="$(mktemp -d)"; PATH="$RB:$PATH"; export PATH
@@ -884,7 +872,7 @@ EOS
   export STUB_AGENTS='{"result":{"agents":[]}}'
 }
 
-test_inbox_reader_of_sees_a_pane_a_console_or_nobody() {
+test_inbox_reader_of_sees_a_pane_or_nobody() {
   _inbox_reader_fixture
   assert_eq "$(inbox_reader_of alpha root)" ""
   export STUB_AGENTS='{"result":{"agents":[{"name":"alpha-root"}]}}'
@@ -892,11 +880,6 @@ test_inbox_reader_of_sees_a_pane_a_console_or_nobody() {
   export STUB_AGENTS='{"result":{"agents":[{"name":"widget-orch"}]}}'
   assert_eq "$(inbox_reader_of alpha widget-orch)" "widget-orch"
   assert_eq "$(inbox_reader_of alpha root)" ""
-  # the console watches every workspace's root mailbox at once, and its
-  # CEL_ROLE=console environ marker is what proves one is actually running
-  mkdir -p "$CEL_PROC_DIR/4242"
-  printf 'CEL_ROLE=console\0HOME=/tmp\0' > "$CEL_PROC_DIR/4242/environ"
-  assert_eq "$(inbox_reader_of alpha root)" "console"
   rm -rf "$RB" "$CEL_INBOX_DIR"
 }
 
@@ -970,7 +953,7 @@ test_a_below_threshold_answer_keeps_its_kinds_default_rank() {
   rm -rf "$TB" "$CEL_INBOX_DIR"
 }
 
-# A message is scored ONCE. The console redraws every ten seconds; a score per
+# A message is scored ONCE. The dashboard polls every few seconds; a score per
 # draw is a provider bill per operator per day. This holds however the answer
 # came back: a confident score AND a below-floor one are each asked about at
 # most once, because the fallback is remembered too - the model stays unsure
@@ -1142,7 +1125,7 @@ test_inbox_read_for_a_name_no_mailbox_ever_had_is_a_distinct_message() {
   rm -rf "$CEL_INBOX_DIR"
 }
 
-# The console and the steward must be able to tell the three states apart too.
+# Core and the steward must be able to tell the three states apart too.
 test_inbox_read_json_distinguishes_the_three_states_by_field() {
   _inbox_registry_fixture
   ( CEL_INBOX_ME=t _cel_inbox send widget-orch "over here" --workspace beta ) >/dev/null 2>&1
@@ -1163,8 +1146,8 @@ test_inbox_read_json_distinguishes_the_three_states_by_field() {
   rm -rf "$d" "$CEL_INBOX_DIR" "$REG"
 }
 
-# A TYPO IN --workspace IS THE SAME FAULT ONE ARGUMENT TO THE LEFT. root,
-# console and all are addresses that exist before their first message - but
+# A TYPO IN --workspace IS THE SAME FAULT ONE ARGUMENT TO THE LEFT. root and
+# all are addresses that exist before their first message - but
 # only in a workspace that exists, so an unknown --workspace is never "no
 # unread mail", even for root.
 test_inbox_read_does_not_call_an_unregistered_workspace_empty_for_root() {
@@ -1181,7 +1164,7 @@ test_inbox_read_does_not_call_an_unregistered_workspace_empty_for_root() {
   assert_contains "$ghost" "ghost-ws"
   # every reader identity, not just the ones that are not special-cased
   local who
-  for who in root console all someagent; do
+  for who in root all someagent; do
     assert_eq "$(CEL_INBOX_ME=$who _cel_inbox read --for "$who" --workspace ghost-ws --json 2>/dev/null | jq -r '.state' || true)" "no_workspace"
   done
   rm -rf "$CEL_INBOX_DIR" "$REG"
@@ -1246,7 +1229,7 @@ test_concurrent_sends_of_one_fingerprint_open_one_item() {
 # ONE WATCH IS ONE SMALL PROCESS GROUP, NOT A TREE PER WORKSPACE: a single
 # merged tail stays bounded however many workspaces are registered.
 _inbox_watch_bg() { # <parent-pid> <outfile> -> prints the watcher's pgid
-  CEL_INBOX_ME=console CEL_INBOX_NOTIFY=0 CEL_WATCH_PARENT_POLL=1 \
+  CEL_INBOX_ME=monitor CEL_INBOX_NOTIFY=0 CEL_WATCH_PARENT_POLL=1 \
     setsid "$CEL_ROOT/bin/cel" inbox watch --for root --all-workspaces --parent "$1" > "$2" 2>/dev/null &
   printf '%s' "$!"
 }
@@ -1306,7 +1289,7 @@ test_inbox_watch_all_workspaces_with_one_workspace_names_it() {
   REG="$(mktemp -d)"; export CEL_REGISTRY="$REG/registry.yaml"
   mkdir -p "$REG/alpha"; printf 'workspaces:\n  alpha:\n    path: %s\n' "$REG/alpha" > "$CEL_REGISTRY"
   local out; out="$(mktemp)"
-  ( CEL_INBOX_ME=console CEL_INBOX_NOTIFY=0 timeout 5 "$CEL_ROOT/bin/cel" inbox watch --for root --all-workspaces > "$out" 2>/dev/null & )
+  ( CEL_INBOX_ME=monitor CEL_INBOX_NOTIFY=0 timeout 5 "$CEL_ROOT/bin/cel" inbox watch --for root --all-workspaces > "$out" 2>/dev/null & )
   sleep 1.5
   ( CEL_INBOX_ME=t _cel_inbox send root "solo" --workspace alpha ) >/dev/null 2>&1
   sleep 2

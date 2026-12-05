@@ -1378,9 +1378,9 @@ _run_dry_agent_args() {
 # directory the operator happened to start it from would silently become the
 # default for every command that takes a --workspace. It gets a directory of
 # its own instead, outside every checkout, where its notes and its role file
-# live and where the guard lets it write. `cel run console` (and `cel run
-# core`) start the same pane; its alias is `core` and its mailbox is `root`
-# in every workspace.
+# live and where the guard lets it write. `cel core` and `cel run core` start
+# the same pane; its alias is `core` and its mailbox is `root` in every
+# workspace.
 _run_core_dir() { printf '%s' "${CEL_CORE_DIR:-${XDG_DATA_HOME:-$HOME/.local/share}/cel/core}"; }
 
 # No policy block. Every other role's body ends with the workspace's policy
@@ -3258,10 +3258,7 @@ _cmd_run() { # shared role/runtime resolution; cmd_run holds admission for actua
       root|orchestrator|reviewer) role="$1"; shift ;;
       # cel team add's launcher; see _run_member_token_spend.
       member) role=member; shift ;;
-      # Retired with fan-out; refused for one release so a habit gets an answer.
-      worker|scout|spike) die "cel run $1: fan-out was retired on 2026-11-08: build in the product's solo agent (or its feature team, cel team)" ;;
-      # `console` is core's old name and stays an alias of it.
-      core|console) role=core; shift ;;
+      core) role=core; shift ;;
       # SOLO IS THE PRODUCT'S AGENT, not a new kind of pane: same directory,
       # mailbox, alias, resume and one-per-product refusal whether it is
       # started as `cel run solo` or `cel run orchestrator`.
@@ -3448,15 +3445,11 @@ _cmd_run() { # shared role/runtime resolution; cmd_run holds admission for actua
       cwd="$(ws_product_dir "$wsdir" "$product")"
       runtime="$(ws_runtime "$wsdir" orchestrator)"
       # Every product's agent is its solo agent: it builds and ships the
-      # product itself. A product still set to the retired `mode: fleet` is
-      # refused rather than started as something it no longer is; an unknown
-      # value is refused too - guessing would hand a product to the wrong agent.
+      # product itself. Any other mode is refused - guessing would hand a
+      # product to the wrong agent.
       build_mode="$(ws_build_mode "$wsdir" "$product")"
-      case "$build_mode" in
-        solo) ;;
-        fleet) die "cel run: $product is set to mode: fleet - fan-out was retired on 2026-11-08: build in the product's solo agent (or its feature team, cel team). Switch it with: cel mode $product solo" ;;
-        *) die "cel run: product '$product' has mode '$build_mode' - want solo (workspace.yaml)" ;;
-      esac
+      [ "$build_mode" = solo ] \
+        || die "cel run: product '$product' has mode '$build_mode' - want solo (workspace.yaml; cel mode $product solo)"
       solo=1
       rolefile="$CEL_ROOT/core/roles/solo.md"
       # A LANE is a second (third, ...) solo agent on the same product, for a
@@ -4214,7 +4207,7 @@ $(_run_reviewer_focus_brief "$repo" "$pr" "$review_focus")"
 # above the shell is consulted - an ancestor like `systemd --user` is every pane's.
 #
 # BUILTINS ONLY in the walk. `cel fleet` reads this for every orchestrator on
-# every console refresh, within a spawn budget (tests/fleet.test.sh): the cwd is
+# every dashboard refresh, within a spawn budget (tests/fleet.test.sh): the cwd is
 # compared with `-ef`, argv and PPid are read with `read`.
 _run_ppid() { # <pid> -> sets _RUN_PPID
   local k v
@@ -4239,7 +4232,7 @@ _run_descends() { # <pid> <ancestor> -> sets _RUN_DEPTH (hops up to it)
 #
 # THIS IS THE ONE ANSWER to "which process is this pane's orchestrator":
 # `cel update --check`, --restart-orchestrators, doctor, the steward's repair
-# and the console all ask it. It takes the runtime process NEAREST the pane's
+# and the dashboard all ask it. It takes the runtime process NEAREST the pane's
 # shell, newest pid only between equals: omp's own helpers are omp too.
 _run_pane_pid() { # <pane> <cwd> <runtime>
   local info shell d pid a0 a1 best=""
@@ -4423,7 +4416,7 @@ _run_orch_verdict() { # ws role product name pane cwd runtime [session-file|-]
 #
 # The candidates and their live agents come from ONE jq per workspace over the
 # workspace's JSON and the roster - the same program `cel fleet` runs, so the
-# console and `cel update` cannot disagree about who is which.
+# dashboard and `cel update` cannot disagree about who is which.
 #
 # One row per root/orchestrator, live or (for an `auto` product) missing:
 #   name ws pane status since model launch detail cmd role product

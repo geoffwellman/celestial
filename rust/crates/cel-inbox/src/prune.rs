@@ -58,7 +58,7 @@ pub fn prune(ctx: &Ctx, args: &[String]) -> i32 {
     }
 }
 
-/// Kept: no recipient (or a line that does not parse), all, root, console,
+/// Kept: no recipient (or a line that does not parse), all, root,
 /// an orchestrator, or a live agent.
 fn kept(line: &str, live: &[&str]) -> bool {
     let t = match json::parse(line) {
@@ -69,7 +69,7 @@ fn kept(line: &str, live: &[&str]) -> bool {
         _ => String::new(),
     };
     t.is_empty()
-        || matches!(t.as_str(), "all" | "root" | "console")
+        || matches!(t.as_str(), "all" | "root")
         || t.ends_with("-orch")
         || live.contains(&t.as_str())
 }

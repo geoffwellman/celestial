@@ -36,16 +36,11 @@ _CEL_GUARD=1
 # path alone would read as root.
 guard_role_of() { # <cwd>
   local p="$1"
-  # A console launched before its retirement carries CEL_ROLE=console and
-  # stands in the old console dir; it is guarded as core, never as `other`.
-  case "${CEL_ROLE:-}" in core|console) printf core; return 0;; esac
-  # worker|scout|spike are retired fan-out roles; a process still carrying one
-  # stays restricted as solo, never `other`.
-  case "${CEL_ROLE:-}" in solo|worker|scout|spike) printf solo; return 0;; esac
+  case "${CEL_ROLE:-}" in core) printf core; return 0;; esac
+  case "${CEL_ROLE:-}" in solo) printf solo; return 0;; esac
   case "${CEL_ROLE:-}" in member) printf member; return 0;; esac
   local core="${CEL_CORE_DIR:-${XDG_DATA_HOME:-$HOME/.local/share}/cel/core}"
-  local cons="${XDG_DATA_HOME:-$HOME/.local/share}/cel/console"
-  case "$p" in "$core"|"$core"/*|"$cons"|"$cons"/*) printf core; return 0;; esac
+  case "$p" in "$core"|"$core"/*) printf core; return 0;; esac
   local d="$p"
   while [ -n "$d" ] && [ "$d" != "/" ]; do
     if [ -f "$d/workspace.yaml" ]; then
@@ -1149,7 +1144,7 @@ _guard_git_writes() { # <command> -> 0 when it writes to a git repository
 # its own PR, or merge by hand: the solo merge door is `cel solo land`, which
 # checks review of the exact head and CI.
 _guard_solo() { # <command> -> allow | deny <reason>
-  if _guard_starts "$1" 'cel run (orchestrator|root|console|core|solo)' 'cel (core|console)' 'herdr agent start' 'herdr worktree (create|open)'; then
+  if _guard_starts "$1" 'cel run (orchestrator|root|core|solo)' 'cel core' 'herdr agent start' 'herdr worktree (create|open)'; then
     printf 'deny a solo agent starts no other Celestial agents or panes (only `cel run reviewer` for its own PR)'
     return 0
   fi
@@ -1557,7 +1552,7 @@ _guard_member() { # <command> -> allow | deny <reason>
   _guard_member_scope || { printf '%s' "$_GUARD_MEMBER_NO_SCOPE"; return 0; }
   # Every member, whatever its role. (Rex controls: _guard_rex_writes, in
   # guard_classify, for members and reviewers alike.)
-  if _guard_starts "$cmd" 'cel run' 'cel (core|console)' 'cel ws (up|down|reset)' 'cel team (start|add|retire|close|cap)' \
+  if _guard_starts "$cmd" 'cel run' 'cel core' 'cel ws (up|down|reset)' 'cel team (start|add|retire|close|cap)' \
        'herdr agent (start|stop)' 'herdr worktree' 'herdr pane (close|split|send-text|send-keys|run)' 'herdr (tab|workspace) (create|close)'; then
     printf 'deny a team member starts and stops no agents or panes and runs no lead verb - ask the lead (cel team event %s <type> --to <lead>)' "$_GM_TEAM"
     return 0

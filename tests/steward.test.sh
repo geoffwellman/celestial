@@ -1321,7 +1321,7 @@ test_steward_failed_roster_cannot_reap_orphan_servers() {
 }
 
 # --- a mailbox with no reader must not swallow an escalation -----------------
-# Nothing is obliged to read root's mailbox: a root pane or the console may not
+# Nothing is obliged to read root's mailbox: a root pane or core may not
 # be running. So when root mail sits unread with no live reader, the steward
 # escalates the FACT - once per workspace, rolled up, self-clearing - as a
 # `blocked` item, which is the kind that already raises a desktop notification.
