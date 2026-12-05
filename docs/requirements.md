@@ -44,40 +44,59 @@ tool calls** ([Runtimes](runtimes.md#runtimes)). `cel update` runs the
 same step, so a tool missing from the active node's global root (after mise's
 `lts` alias moved to a new node release) is installed there again.
 
-**npm-global agents follow the active node.** Pi is an npm global
-(`npm_package` in [`agents.yaml`](../agents.yaml)), installed under the node that
-was active when it was installed. A new node release moving mise's `lts` alias
-leaves its mise shim on PATH with nothing behind it: `command -v pi` succeeds
-and `pi` prints `No version is set for shim: pi`. A dead shim is not a working
-agent, so `cel setup` and `cel update` reinstall it under the active node, at
-the newer of the pin and the release the previous node still holds, before
-`cel update` runs its updater. A working agent is retained whatever its
-release. `cel doctor` names every dead shim: an agent's or a plane npm tool's
-is a failure with `cel setup` as the fix; any other tool's (graphite's `gt`,
-for example) is a warning with the exact `npm install -g <package>@<version>`.
-`cel run` (and `--restart`) refuses a runtime whose bin is a dead shim before
-it stops the agent, claims its session or opens a terminal. `cel setup`,
-`cel update` and `cel doctor` check in the global mise context (`$HOME`);
-`cel run` checks from the launch's own directory, where a workspace's mise
-config applies; when only that directory's node lacks the agent, its refusal
-names the directory and node and gives the install that works there (`cel
-setup` repairs only the global node). Each check is bounded (5s,
-`CEL_SHIM_CHECK_SECS`): a mise that does not answer is a warning, never a
+**Pi versions sit side by side.** pi loads parts of itself lazily (chunks
+named by content hash), so an upgrade that replaces its files in place kills
+every running pi at its next load (`Cannot find module
+…/dist/bundle/chunks/…`). `cel setup` and `cel update` therefore install each
+pi version into its own directory, `~/.local/share/cel/tools/pi/<version>/`
+(an `npm install -g --prefix` of the scoped package, renamed into place only
+once complete; [`tools/pi/install.sh`](../tools/pi/install.sh)), point
+`~/.local/share/cel/tools/pi/current` at it with one rename, and run pi
+through the launcher `~/.local/bin/pi`. The launcher resolves `current` once,
+exports `CEL_PI_TREE=<that version's directory>` and runs that version, so a
+new launch gets the new version and a running pi keeps its own files. An old
+version is removed by a later `cel update` only once no process uses it:
+none runs from it, holds it open or maps it, and none carries its
+`CEL_PI_TREE` (pi renames itself `pi`, so its command line cannot say which
+version it runs). Nothing is restarted. The launcher refuses `pi update` of pi
+itself (`--self`, `--all`, `self`, `pi`, `--force`, or no target), pointing at
+`cel update`; updating extensions or model catalogs goes through. A box
+whose pi npm installed under a mise node, as before, keeps that copy's files
+until no pi started without the launcher runs on a mise node; its bin link
+and mise shim go at the first update, so launches reach the launcher. A pi
+running from its own directory needs only `node` on PATH, so a node switch
+no longer strands it.
+
+**npm-global agents follow the active node.** An agent declared with
+`npm_package` in [`agents.yaml`](../agents.yaml) is an npm global, installed
+under the node that was active when it was installed (none of the runtimes
+cel ships is, since pi moved to its own directories). A new node release
+moving mise's `lts` alias leaves its mise shim on PATH with nothing behind
+it, and running it prints `No version is set for shim: <bin>`. A dead shim is
+not a working agent, so `cel setup` and `cel update` reinstall it under the
+active node, at the newer of the pin and the release the previous node still
+holds, before `cel update` runs its updater. A working agent is retained
+whatever its release. `cel doctor` names every dead shim: an agent's or a
+plane npm tool's is a failure with `cel setup` as the fix; any other tool's
+(graphite's `gt`, for example) is a warning with the exact `npm install -g
+<package>@<version>`. `cel run` (and `--restart`) refuses a runtime whose bin
+is a dead shim before it stops the agent, claims its session or opens a
+terminal. `cel setup`, `cel update` and `cel doctor` check in the global mise
+context (`$HOME`); `cel run` checks from the launch's own directory, where a
+workspace's mise config applies; when only that directory's node lacks the
+agent, its refusal names the directory and node and gives the install that
+works there (`cel setup` repairs only the global node). Each check is bounded
+(5s, `CEL_SHIM_CHECK_SECS`): a mise that does not answer is a warning, never a
 refused launch or a reinstall, and an agent `cel update` therefore skipped
-makes it exit non-zero. Pinning node per
-tool (mise's `npm:` backend, or a fixed node path) was not chosen: it would
-write the mise config that `cel update` leaves alone, bypass the integrity
-check `npm_tools` installs through, and split Pi from `pi update --self`, which
-installs into the active node's global prefix.
+makes it exit non-zero.
 
 The current pins are Claude Code 2.1.300, omp 18.14.0, pi 1.4.0, codex
-0.154.0, OpenCode 2.2.5 and agy 1.5.14 ([Runtimes](runtimes.md#runtimes)). Updating Pi
-on an already-configured box is explicit because `cel setup` keeps installed
-runtime versions. Apply the pin in [`agents.yaml`](../agents.yaml) with its
-scoped npm installer (currently
-`npm install -g --ignore-scripts "@earendil-works/pi-coding-agent@1.4.0"`),
-then restart existing Pi panes and verify `pi --version`. Do not install the
-unrelated bare `pi` npm package.
+0.154.0, OpenCode 2.2.5 and agy 1.5.14 ([Runtimes](runtimes.md#runtimes)). `cel
+setup` keeps installed runtime versions; `cel update` moves pi to the latest
+release, beside the one running. To put a box on a given pi release, run
+`tools/pi/install.sh install <version>` from the plane checkout: running
+panes keep theirs until they restart. Do not install the unrelated bare `pi`
+npm package.
 Gateway-backed Pi upgrades are a matched rollout: `gateway_pi_models_write`
 must emit the provider key, protocol, URL, and model list consumed by the same
 revision's `cel run`, whose shell launch line exports that key. Update them

@@ -544,6 +544,9 @@ gateway_pi_catalog_json() {
   if [ "${real##*/}" = mise ]; then
     exe="$(mise which pi)" || return 1
     real="$(readlink -f "$exe")" || return 1
+  elif grep -qF '# cel pi launcher' "$real" 2>/dev/null; then
+    # the launcher's version: what a new pi launch runs (tools/pi/install.sh)
+    real="$("$CEL_ROOT/tools/pi/install.sh" cli)" || return 1
   fi
   node "$CEL_ROOT/tools/pi/codex-catalog.mjs" "$real"
 }
