@@ -791,3 +791,77 @@ test('a version 1 packet re-inventories a tagged target the old way and refuses 
     assert.deepEqual(cacheEntries(artifacts(root)), ['rust/target']);
   } finally { fs.rmSync(root, { recursive: true, force: true }); fs.rmSync(dir, { recursive: true, force: true }); }
 });
+
+// A dependency folder an install wrote (`bun install`, `uv sync`) is cache
+// only when it is gitignored and sits directly beside its ecosystem's
+// manifest and a lockfile: nothing else hides files from the inventory.
+const installed = (root, rel, files) => {
+  for (let i = 0; i < files; i++) {
+    const dir = path.join(root, rel, `pkg-${Math.floor(i / 100)}`);
+    if (i % 100 === 0) fs.mkdirSync(dir, { recursive: true });
+    fs.writeFileSync(path.join(dir, `f${i % 100}.js`), 'x');
+  }
+};
+const jsCheckout = ({ lock = 'bun.lock', ignore = 'node_modules/\n' } = {}) => {
+  const root = cacheCheckout();
+  fs.writeFileSync(path.join(root, '.gitignore'), ignore);
+  fs.writeFileSync(path.join(root, 'package.json'), '{"name":"widget"}\n');
+  if (lock) fs.writeFileSync(path.join(root, lock), 'lock\n');
+  return root;
+};
+
+test('a 25000-file node_modules beside package.json and its lockfile is one cache entry; without the lockfile it is walked and hits the cap', () => {
+  for (const lock of ['bun.lock', 'bun.lockb', 'package-lock.json', 'pnpm-lock.yaml', 'yarn.lock']) {
+    const root = jsCheckout({ lock });
+    try {
+      installed(root, 'node_modules', lock === 'bun.lock' ? 25000 : 10);
+      const inventory = artifacts(root);
+      assert.deepEqual(cacheEntries(inventory), ['node_modules'], lock);
+      assert.ok(!inventory.entries.some(e => e.path.startsWith('node_modules/')), lock);
+      assert.ok(hashed(inventory, lock) && hashed(inventory, 'package.json'), lock);
+    } finally { fs.rmSync(root, { recursive: true, force: true }); }
+  }
+  const root = jsCheckout({ lock: null });
+  try {
+    installed(root, 'node_modules', 25000);
+    refusal(() => artifacts(root), 'artifact_inventory_too_large');
+  } finally { fs.rmSync(root, { recursive: true, force: true }); }
+});
+
+test('a node_modules not ignored, away from its lockfile, beside a symlinked lockfile, or under a version 2 packet is inventoried file by file', () => {
+  const cases = {
+    'not ignored': root => fs.writeFileSync(path.join(root, '.gitignore'), ''),
+    'a workspace member, the lockfile at the root': root => { fs.mkdirSync(path.join(root, 'packages/a'), { recursive: true }); fs.writeFileSync(path.join(root, 'packages/a/package.json'), '{}'); return 'packages/a/node_modules'; },
+    'a symlinked lockfile': root => { fs.rmSync(path.join(root, 'bun.lock')); fs.writeFileSync(path.join(root, 'elsewhere.lock'), 'lock\n'); fs.symlinkSync('elsewhere.lock', path.join(root, 'bun.lock')); },
+    'a symlinked manifest': root => { fs.renameSync(path.join(root, 'package.json'), path.join(root, 'real.json')); fs.symlinkSync('real.json', path.join(root, 'package.json')); },
+    'a lockfile with no manifest': root => fs.rmSync(path.join(root, 'package.json')),
+    'version 2': () => 2,
+  };
+  for (const [name, arrange] of Object.entries(cases)) {
+    const root = jsCheckout();
+    try {
+      const got = arrange(root);
+      const rel = typeof got === 'string' ? got : 'node_modules', version = typeof got === 'number' ? got : undefined;
+      installed(root, rel, 3);
+      const inventory = artifacts(root, version);
+      assert.deepEqual(cacheEntries(inventory), [], name);
+      assert.ok(hashed(inventory, path.join(rel, 'pkg-0', 'f0.js')), name);
+    } finally { fs.rmSync(root, { recursive: true, force: true }); }
+  }
+});
+
+test('a .venv beside pyproject.toml and its lockfile is one cache entry; without a lockfile it is walked', () => {
+  for (const lock of ['uv.lock', 'poetry.lock', 'pdm.lock', null]) {
+    const root = cacheCheckout();
+    try {
+      fs.writeFileSync(path.join(root, '.gitignore'), '.venv/\n');
+      fs.writeFileSync(path.join(root, 'pyproject.toml'), '[project]\nname = "widget"\n');
+      if (lock) fs.writeFileSync(path.join(root, lock), 'lock\n');
+      installed(root, '.venv', 3);
+      fs.symlinkSync('pkg-0', path.join(root, '.venv', 'lib64'));
+      const inventory = artifacts(root);
+      assert.deepEqual(cacheEntries(inventory), lock ? ['.venv'] : [], String(lock));
+      assert.equal(hashed(inventory, '.venv/pkg-0/f0.js'), !lock, String(lock));
+    } finally { fs.rmSync(root, { recursive: true, force: true }); }
+  }
+});
