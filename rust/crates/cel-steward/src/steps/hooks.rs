@@ -418,7 +418,9 @@ fn rows(t: &mut Tick) -> Step<Vec<String>> {
             let (name, cwd) = (name.out, cwd.out);
             if let Some(live) = roster.as_ref().and_then(|r| live(r, &name, &cwd)) {
                 let f = read_fields(&live, '\t', 5);
-                let cmd = format!("cel agent start orchestrator --product {p} --workspace {ws} --restart");
+                let cmd = format!(
+                    "cel agent start orchestrator --product {p} --workspace {ws} --restart"
+                );
                 let a = Agent {
                     ws: &ws,
                     wsdir: &wsdir,
@@ -444,8 +446,9 @@ fn rows(t: &mut Tick) -> Step<Vec<String>> {
                 }
                 let lane = &f[0];
                 let lname = t.ask(&["_run_agent_name", &format!("{p}/{lane}")])?.out;
-                let cmd =
-                    format!("cel agent start solo --product {p} --lane {lane} --workspace {ws} --restart");
+                let cmd = format!(
+                    "cel agent start solo --product {p} --lane {lane} --workspace {ws} --restart"
+                );
                 let a = Agent {
                     ws: &ws,
                     wsdir: &wsdir,
