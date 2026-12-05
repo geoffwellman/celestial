@@ -71,7 +71,7 @@ old one stays on disk).
 Core does not build or land PRs. The guard treats it as a read-only
 coordinator (no repository or forge writes) and also refuses
 `cel solo land|review`, `cel spike`, `cel forge pr close|ready`,
-`cel forge run rerun`, `cel run reviewer|root`, `herdr agent start`,
+`cel forge run rerun`, `cel run reviewer`, `herdr agent start`,
 `herdr worktree create|open|remove` and `cel learn|release|promote|update|setup`,
 naming the product agent's route instead. Its one configuration write is
 `cel mode`.
