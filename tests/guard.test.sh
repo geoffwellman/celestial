@@ -610,6 +610,8 @@ test_core_may_read_coordinate_and_switch_mode() {
   for c in 'cel fleet --json' 'cel inbox send games-orch "x" --workspace w' 'cel decide list' \
            'cel mode games solo --workspace w' \
            'cel agent start orchestrator --product games --workspace w --restart' \
+           'cel agent stop reviewer widget#3' 'cel agent stop reviewer widget#3 --dry-run' \
+           'cel sessions retire-reviewer widget#3' 'cel --workspace w agent stop reviewer widget#3' \
            'gh pr view 3' 'gh pr diff 3' 'git -C repos/x log --oneline' 'herdr agent focus w1:p1'; do
     assert_eq "$(guard_classify core "$c")" allow
   done
@@ -618,15 +620,15 @@ test_core_does_not_build_review_or_land() {
   local c
   for c in 'cel solo land celestial#3' 'cel solo review celestial#3 approved' 'cel agent start reviewer --repo x --pr 1' \
            'cel agent restart reviewer --repo x --pr 1' 'cel agent start reviewer --repo x --pr 1 --restart' \
-           'cel agent stop reviewer x#1' 'cel run reviewer --repo x --pr 1' 'cel run reviewer --repo x --pr 1 --restart' \
-           'cel sessions retire-reviewer x#1' 'cel --workspace w agent restart reviewer --repo x --pr 1' \
+           'cel run reviewer --repo x --pr 1' 'cel run reviewer --repo x --pr 1 --restart' \
+           'cel --workspace w agent restart reviewer --repo x --pr 1' \
            'cel spike x' 'gh pr merge 3' 'git -C repos/x commit -m y' 'git push' 'cel learn add x' \
            'cel release celestial 1.0.0' 'herdr worktree create --cwd x' 'herdr agent start foo --kind pi' \
            'cd /tmp && cel --workspace w solo land celestial#3'; do
     assert_contains "$(guard_classify core "$c")" deny
   done
   assert_contains "$(guard_classify core 'cel solo land celestial#3')" 'builds, reviews and lands'
-  assert_contains "$(guard_classify core 'cel agent restart reviewer --repo x --pr 1')" 'reviewers - starting, restarting and stopping them'
+  assert_contains "$(guard_classify core 'cel agent restart reviewer --repo x --pr 1')" 'reviewers - starting and restarting them'
 }
 test_core_writes_only_its_own_directory() {
   local C; C="$(mktemp -d)/core"

@@ -1207,11 +1207,13 @@ _guard_core() { # <command> -> deny <reason>, or nothing
     printf 'deny core closes, readies and reruns nothing on a forge; the product'"'"'s own agent does - ask it: cel inbox send <product>-orch "<what you want>" --workspace <w>'
     return 0
   fi
-  # Reviewers are the product agent's to start, relaunch and retire - as
-  # `cel run reviewer` (with or without --restart) was refused before the
-  # rename, so is every `cel agent` verb that names one.
-  if _guard_starts "$1" 'cel agent (start|restart|stop) reviewer' 'herdr agent start' 'herdr worktree (create|open|remove)'; then
-    printf 'deny core starts product agents only (cel agent start orchestrator --product <p> --workspace <w>, add --restart to relaunch one); reviewers - starting, restarting and stopping them - are the product agent'"'"'s'
+  # Reviewers are the product agent's to start and relaunch - as `cel run
+  # reviewer` (with or without --restart) was refused before the rename, so
+  # are `cel agent start|restart reviewer`. Retiring one (`cel agent stop
+  # reviewer`, once `cel sessions retire-reviewer`) stays core's: it refuses
+  # a working reviewer, and core clears stale ones with it.
+  if _guard_starts "$1" 'cel agent (start|restart) reviewer' 'herdr agent start' 'herdr worktree (create|open|remove)'; then
+    printf 'deny core starts product agents only (cel agent start orchestrator --product <p> --workspace <w>, add --restart to relaunch one); reviewers - starting and restarting them - are the product agent'"'"'s'
     return 0
   fi
   if _guard_starts "$1" 'cel (learn|release|promote|update|setup)'; then
