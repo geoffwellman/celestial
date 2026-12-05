@@ -166,11 +166,30 @@ rt_exec() { # <original argv...>
 # RE-ENTRANT: a cargo run under it that reaches rt_cargo again for the same
 # folder - the reviewer's shim, found on PATH by the suite's own rt_cargo, or
 # a build script running cargo - is plain cargo; its caller holds the lock and
-# has already fenced, and waiting for that lock would deadlock.
+# has already fenced, and waiting for that lock would deadlock. The marker
+# says so for a caller of this version; a caller of any other version (an old
+# checkout's suite, whose rt_cargo set no marker and left the descriptor open
+# for cargo) is known by the lock file itself: this process or one above it
+# has it open (_rt_lock_open_above). On 2026-12-05 that case waited forever
+# inside cel build-slot, and every build on the box queued behind it.
+_rt_lock_open_above() { # <lock file> -> 0 when this process or an ancestor has it open
+  local lock p=$BASHPID n=0 fdl stat
+  lock="$(realpath -e -- "$1" 2>/dev/null)" || return 1
+  while [ "$p" -gt 1 ] 2>/dev/null && [ "$n" -lt 64 ]; do
+    for fdl in /proc/"$p"/fd/*; do
+      [ "$(readlink "$fdl" 2>/dev/null)" != "$lock" ] || return 0
+    done
+    stat="$(cat "/proc/$p/stat" 2>/dev/null)" || return 1
+    stat="${stat##*) }"; read -r _ p _ <<<"$stat"
+    n=$((n + 1))
+  done
+  return 1
+}
 rt_cargo() ( # <cargo args...>
   local t="${CARGO_TARGET_DIR:?rt_cargo needs CARGO_TARGET_DIR}" a prev="" mp="" ws commit rec fd d p why="" rc=0
   local -a opt=() fps=() at=()
   [ "${CEL_RT_CARGO_HELD:-}" != "$t" ] || exec cargo "$@"
+  ! _rt_lock_open_above "$t/.cel-checkout.lock" || exec cargo "$@"
   export CEL_RT_CARGO_HELD="$t"
   for a in "$@"; do # what the build was told about its manifest and the network
     [ "$a" != -- ] || break
