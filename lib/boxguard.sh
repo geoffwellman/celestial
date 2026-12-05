@@ -204,6 +204,39 @@ boxguard_cargo_jobs() {
 # ── one heavy build at a time ────────────────────────────────────────────────
 _boxguard_slot_dir() { printf '%s' "${CEL_BUILD_SLOT_DIR:-${XDG_DATA_HOME:-$HOME/.local/share}/cel/build-slot}"; }
 
+# Who holds a slot: `slot-N.holder`, written (0600) by the holder once it has
+# the lock and removed when its command returns - its pid and that pid's
+# kernel start time, when it took the slot, its working directory and a label
+# (CEL_BUILD_SLOT_LABEL, else the command's name; never its arguments, which
+# can carry anything). A waiter names a holder only while that slot's lock is
+# really held and the recorded pid is still the same process (pid and start
+# time): a file a dead holder left, or a pid the kernel gave to another
+# process since, names nobody.
+_boxguard_pid_start() { # <pid> -> its kernel start time (stat field 22)
+  local stat f
+  read -r stat <"/proc/$1/stat" 2>/dev/null || return 1
+  read -ra f <<<"${stat##*) }"
+  [[ "${f[19]:-}" =~ ^[0-9]+$ ]] && printf '%s' "${f[19]}"
+}
+_boxguard_slot_record() { # <file> <pid> <label>
+  local start tmp="$1.$2.tmp"
+  start="$(_boxguard_pid_start "$2")" || return 0
+  ( umask 077
+    printf '%s\t%s\t%s\t%s\t%s\n' "$2" "$start" "$(date +%s)" "${PWD//[$'\t\n']/ }" "$3" >"$tmp" && mv -f "$tmp" "$1"
+  ) 2>/dev/null || rm -f "$tmp"
+}
+_boxguard_slot_holders() { # <dir> <slots> -> "pid P since HH:MM in DIR: LABEL" lines
+  local i fd pid start since cwd label
+  for ((i = 0; i < $2; i++)); do
+    exec {fd}>"$1/slot-$i.lock" || continue
+    if flock -n "$fd"; then exec {fd}>&-; continue; fi   # free now: nobody to name
+    exec {fd}>&-
+    IFS=$'\t' read -r pid start since cwd label <"$1/slot-$i.holder" 2>/dev/null || continue
+    [[ "$pid" =~ ^[0-9]+$ ]] && [ "$(_boxguard_pid_start "$pid")" = "$start" ] || continue
+    printf 'pid %s since %s in %s: %s\n' "$pid" "$(date -d "@$since" '+%H:%M' 2>/dev/null || printf '%s' "$since")" "$cwd" "$label"
+  done
+}
+
 cmd_build_slot() { # [--] <cmd...>
   [ "${1:-}" = "--" ] && shift
   [ $# -gt 0 ] || die "usage: cel box build-slot -- <command...>   (one heavy build at a time across the box)"
@@ -211,24 +244,33 @@ cmd_build_slot() { # [--] <cmd...>
   # wrapping cargo) already holds a slot through its caller; waiting for
   # another would deadlock at one slot.
   if [ -n "${CEL_BUILD_SLOT_HELD:-}" ]; then "$@"; return; fi
-  local dir slots i fd="" said=0
+  local dir slots i fd="" said=0 held line label hf
   dir="$(_boxguard_slot_dir)"; mkdir -p "$dir" || die "build-slot: cannot create $dir"
   slots="$(boxguard_build_slots)"; [ "$slots" -ge 1 ] || slots=1
+  label="${CEL_BUILD_SLOT_LABEL:-${1##*/}}"; label="${label//[^A-Za-z0-9 ._+-]/_}"; label="${label:0:80}"
   while :; do
     for ((i = 0; i < slots; i++)); do
       exec {fd}>"$dir/slot-$i.lock" || continue
       if flock -n "$fd"; then
         [ -n "${CARGO_BUILD_JOBS:-}" ] || export CARGO_BUILD_JOBS="$(boxguard_cargo_jobs)"
+        hf="$dir/slot-$i.holder"
         # The command inherits the descriptor, so the slot is held exactly as
-        # long as the build (and anything it forked) runs.
-        local rc=0; CEL_BUILD_SLOT_HELD=1 "$@" || rc=$?
+        # long as the build (and anything it forked) runs. Its holder record
+        # goes when it returns, while the slot is still ours.
+        local rc=0
+        ( trap 'rm -f -- "$hf"' EXIT; trap 'exit 130' INT; trap 'exit 143' TERM
+          _boxguard_slot_record "$hf" "$BASHPID" "$label"
+          CEL_BUILD_SLOT_HELD=1 "$@" ) || rc=$?
+        rm -f -- "$hf"
         exec {fd}>&-
         return "$rc"
       fi
       exec {fd}>&-
     done
     if [ "$said" -eq 0 ]; then
-      printf 'build-slot: waiting for a build slot (%s in use box-wide) - not starting a second heavy build\n' "$slots" >&2
+      held=""
+      while IFS= read -r line; do held+="${held:+; }$line"; done < <(_boxguard_slot_holders "$dir" "$slots")
+      printf 'build-slot: waiting for a build slot (%s in use box-wide%s) - not starting a second heavy build\n' "$slots" "${held:+, held by $held}" >&2
       said=1
     fi
     sleep "${CEL_BUILD_SLOT_POLL:-2}"
