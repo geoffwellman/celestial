@@ -8,12 +8,14 @@
 # stdout. Silence is never an answer.
 #
 #   forge_pr_view   <wsdir> <repo> <number>
-#       {number, state: open|closed|merged, head_sha, head_ref, base_ref,
+#       {number, title, state: open|closed|merged, head_sha, head_ref, base_ref,
 #        author, draft, mergeable: clean|conflicting|behind|unknown,
-#        merged_at, closed_at, url, labels: [name, ...]}
+#        created_at, updated_at, merged_at, closed_at, url, labels: [name, ...]}
 #       (closed_at: when it closed, merged or not; null while open)
-#   forge_pr_list   <wsdir> <repo> <open|closed|merged|all> [--author LOGIN|@me] [--head BRANCH] [--limit N]
+#   forge_pr_list   <wsdir> <repo> <open|closed|merged|all> [--author LOGIN|@me] [--head BRANCH] [--limit N] [--since YYYY-MM-DD]
 #       [<the forge_pr_view object>, ...]
+#       --since keeps the PRs merged (for merged) or updated (otherwise) on or
+#       after that day, and stops reading pages once they are older.
 #   forge_pr_checks <wsdir> <repo> <number>
 #       {head_sha, base_ref, checks: [{name, status: queued|in_progress|completed,
 #        conclusion, url}], required: [name, ...],
@@ -243,7 +245,7 @@ _forge_gh() { # <wsdir> <gh args...>
   CEL_WS_GH_BIN="${CEL_FORGE_GH:-}" ws_gh "$@"
 }
 
-_FORGE_GH_PR_FIELDS=number,state,headRefOid,headRefName,baseRefName,author,isDraft,mergeable,mergeStateStatus,mergedAt,closedAt,url,labels
+_FORGE_GH_PR_FIELDS=number,title,state,headRefOid,headRefName,baseRefName,author,isDraft,mergeable,mergeStateStatus,createdAt,updatedAt,mergedAt,closedAt,url,labels
 
 # GitHub's PR fields in Celestial's words. An empty string is absence (null),
 # and anything gh did not state plainly is `unknown`, never `clean`: GitHub
@@ -252,7 +254,7 @@ _FORGE_JQ_GH='
 def _s: if . == null or . == "" then null else . end;
 def gh_pr:
   if type == "object" and (.number | type) == "number" then . else error("not a pull request") end
-  | { number,
+  | { number, title: (.title | _s),
       state: (.state | _s | if . == null then null else ascii_downcase end),
       head_sha: (.headRefOid | _s), head_ref: (.headRefName | _s), base_ref: (.baseRefName | _s),
       author: (.author.login | _s),
@@ -261,6 +263,7 @@ def gh_pr:
                   elif .mergeable == "MERGEABLE" and .mergeStateStatus == "BEHIND" then "behind"
                   elif .mergeable == "MERGEABLE" then "clean"
                   else "unknown" end),
+      created_at: (.createdAt | _s), updated_at: (.updatedAt | _s),
       merged_at: (.mergedAt | _s), closed_at: (.closedAt | _s), url: (.url | _s),
       labels: [(.labels // [])[]? | .name? | strings] };
 def gh_check:
@@ -302,9 +305,9 @@ _forge_github_pr_view() { # <wsdir> <slug> <number>
 }
 
 # pr_list's arguments, one reading for both backends: sets _FL_STATE,
-# _FL_AUTHOR, _FL_HEAD and _FL_LIMIT (default 30).
-_forge_list_args() { # <state> [--author L] [--head B] [--limit N]
-  _FL_STATE="${1:-}" _FL_AUTHOR="" _FL_HEAD="" _FL_LIMIT=30
+# _FL_AUTHOR, _FL_HEAD, _FL_LIMIT (default 30) and _FL_SINCE.
+_forge_list_args() { # <state> [--author L] [--head B] [--limit N] [--since YYYY-MM-DD]
+  _FL_STATE="${1:-}" _FL_AUTHOR="" _FL_HEAD="" _FL_LIMIT=30 _FL_SINCE=""
   case "$_FL_STATE" in open|closed|merged|all) ;; *) printf "forge pr_list: state must be open, closed, merged or all (got: '%s')\n" "$_FL_STATE" >&2; return 1 ;; esac
   shift
   while [ $# -gt 0 ]; do
@@ -313,18 +316,23 @@ _forge_list_args() { # <state> [--author L] [--head B] [--limit N]
                        if [ "$1" = --author ]; then _FL_AUTHOR="$2"; else _FL_HEAD="$2"; fi; shift 2 ;;
       --limit) [[ "${2:-}" =~ ^[1-9][0-9]*$ ]] || { printf "forge pr_list: --limit needs a positive number (got: '%s')\n" "${2:-}" >&2; return 1; }
                _FL_LIMIT="$2"; shift 2 ;;
+      --since) [[ "${2:-}" =~ ^[0-9]{4}-[0-9]{2}-[0-9]{2}$ ]] || { printf "forge pr_list: --since needs a day as YYYY-MM-DD (got: '%s')\n" "${2:-}" >&2; return 1; }
+               _FL_SINCE="$2"; shift 2 ;;
       *) printf 'forge pr_list: unknown argument: %s\n' "$1" >&2; return 1 ;;
     esac
   done
 }
 
-_forge_github_pr_list() { # <wsdir> <slug> <state> [--author L] [--head B] [--limit N]
-  local wsdir="$1" slug="$2" out _FL_STATE _FL_AUTHOR _FL_HEAD _FL_LIMIT
+_forge_github_pr_list() { # <wsdir> <slug> <state> [--author L] [--head B] [--limit N] [--since D]
+  local wsdir="$1" slug="$2" out _FL_STATE _FL_AUTHOR _FL_HEAD _FL_LIMIT _FL_SINCE
   shift 2
   _forge_list_args "$@" || return 1
   local -a args=(pr list --repo "$slug" --state "$_FL_STATE")
   [ -z "$_FL_AUTHOR" ] || args+=(--author "$_FL_AUTHOR")
   [ -z "$_FL_HEAD" ] || args+=(--head "$_FL_HEAD")
+  if [ -n "$_FL_SINCE" ]; then
+    if [ "$_FL_STATE" = merged ]; then args+=(--search "merged:>=$_FL_SINCE"); else args+=(--search "updated:>=$_FL_SINCE"); fi
+  fi
   out="$(_forge_gh "$wsdir" "${args[@]}" --limit "$_FL_LIMIT" --json "$_FORGE_GH_PR_FIELDS")" || return 1
   printf '%s' "$out" | jq -c "$_FORGE_JQ_GH"' if type == "array" then map(gh_pr) else error("not a list") end'
 }
@@ -617,8 +625,11 @@ _forge_fj_get() { # <op> <host> <url> -> the JSON answer
 # MAX_RESPONSE_ITEMS - or [max] items are in. <field> names the list inside
 # an object answer (`statuses` of a combined status), `.` a bare list. A
 # server that answers every page alike is refused, not read forever.
-_forge_fj_pages() { # <op> <host> <url> <field> [max]
-  local op="$1" host="$2" url="$3" field="$4" max="${5:-0}" page=1 all='[]' items prev="" sep='?'
+# [max] stops once `count` (a jq filter over everything read, default
+# `length`) reaches it; [since] (YYYY-MM-DD) once a whole page was updated
+# before that day - for a list sorted most recently updated first.
+_forge_fj_pages() { # <op> <host> <url> <field> [max] [since] [count]
+  local op="$1" host="$2" url="$3" field="$4" max="${5:-0}" since="${6:-}" count="${7:-length}" page=1 all='[]' items prev="" sep='?'
   case "$url" in *\?*) sep='&' ;; esac
   while :; do
     _forge_fj "$host" GET "$url${sep}limit=50&page=$page" || { _forge_fj_fail "$op"; return 1; }
@@ -631,7 +642,8 @@ _forge_fj_pages() { # <op> <host> <url> <field> [max]
     # On stdin, never as an argument: one page of Actions runs (each with its
     # repository and event payload) outgrows the kernel's argument limit.
     all="$(printf '%s\n%s' "$all" "$items" | jq -sc '.[0] + .[1]')"
-    [ "$max" -eq 0 ] || [ "$(jq length <<<"$all")" -lt "$max" ] || break
+    [ "$max" -eq 0 ] || [ "$(jq "$count" <<<"$all")" -lt "$max" ] || break
+    [ -z "$since" ] || [ "$(jq -r --arg d "$since" '[.[] | (.updated_at // "") ] | max // "" | . >= $d' <<<"$items")" = true ] || break
     page=$((page + 1))
     [ "$page" -le "${CEL_FORGE_MAX_PAGES:-100}" ] \
       || { printf 'forge %s: %s has more than %s pages - refused rather than read part of it\n' "$op" "$url" "$((page - 1))" >&2; return 1; }
@@ -649,7 +661,7 @@ _FORGE_JQ_FJ='
 def _s: if . == null or . == "" then null else . end;
 def fj_pr:
   if type == "object" and (.number | type) == "number" then . else error("not a pull request") end
-  | { number,
+  | { number, title: (.title | _s),
       state: (if .merged == true then "merged" elif .state == "open" or .state == "closed" then .state else null end),
       head_sha: (.head.sha | _s), head_ref: (.head.ref | _s), base_ref: (.base.ref | _s),
       author: (.user.login | _s),
@@ -657,6 +669,7 @@ def fj_pr:
       mergeable: (if .state != "open" or .merged == true or .mergeable != true then "unknown"
                   elif (.merge_base | _s) != null and (.base.sha | _s) != null and .merge_base != .base.sha then "behind"
                   else "clean" end),
+      created_at: (.created_at | _s), updated_at: (.updated_at | _s),
       merged_at: (.merged_at | _s), closed_at: (.closed_at | _s), url: (.html_url | _s),
       labels: [(.labels // [])[]? | .name? | strings] };
 def fj_latest: group_by(.context // "") | map(max_by(.id // 0));
@@ -720,8 +733,8 @@ _forge_forgejo_pr_view() { # <wsdir> <desc> <number>
 
 # `closed` includes merged, as on GitHub; `merged` is closed AND merged. The
 # author is filtered by the server (`poster`) and again here, the head here.
-_forge_forgejo_pr_list() { # <wsdir> <desc> <state> [--author L] [--head B] [--limit N]
-  local wsdir="$1" desc="$2" q pulls me max _FL_STATE _FL_AUTHOR _FL_HEAD _FL_LIMIT
+_forge_forgejo_pr_list() { # <wsdir> <desc> <state> [--author L] [--head B] [--limit N] [--since D]
+  local wsdir="$1" desc="$2" q pulls me max count=length _FL_STATE _FL_AUTHOR _FL_HEAD _FL_LIMIT _FL_SINCE
   shift 2
   _forge_list_args "$@" || return 1
   case "$_FL_STATE" in merged) q="state=closed" ;; *) q="state=$_FL_STATE" ;; esac
@@ -730,11 +743,15 @@ _forge_forgejo_pr_list() { # <wsdir> <desc> <state> [--author L] [--head B] [--l
     _FL_AUTHOR="$(printf '%s' "$me" | jq -r .login)"
   fi
   [ -z "$_FL_AUTHOR" ] || q="$q&poster=$(jq -rn --arg a "$_FL_AUTHOR" '$a | @uri')"
+  [ -z "$_FL_SINCE" ] || q="$q&sort=recentupdate"
+  # merged is a filter over closed: the limit counts merged ones only
   max="$_FL_LIMIT"
-  [ "$_FL_STATE" != merged ] && [ -z "$_FL_HEAD" ] || max=0
-  pulls="$(_forge_fj_pages pr_list "$(_forge_fj_host "$desc")" "$(_forge_fj_api "$desc")/pulls?$q" . "$max")" || return 1
-  printf '%s' "$pulls" | jq -c --arg s "$_FL_STATE" --arg a "$_FL_AUTHOR" --arg h "$_FL_HEAD" --argjson n "$_FL_LIMIT" "$_FORGE_JQ_FJ"'
+  [ "$_FL_STATE" != merged ] || count='[.[] | select(.merged == true)] | length'
+  [ -z "$_FL_HEAD" ] || max=0
+  pulls="$(_forge_fj_pages pr_list "$(_forge_fj_host "$desc")" "$(_forge_fj_api "$desc")/pulls?$q" . "$max" "$_FL_SINCE" "$count")" || return 1
+  printf '%s' "$pulls" | jq -c --arg s "$_FL_STATE" --arg a "$_FL_AUTHOR" --arg h "$_FL_HEAD" --arg d "$_FL_SINCE" --argjson n "$_FL_LIMIT" "$_FORGE_JQ_FJ"'
     [.[] | select($s != "merged" or .merged == true)
+         | select($d == "" or ((if $s == "merged" then .merged_at else .updated_at end) // "") >= $d)
          | select($a == "" or .user.login == $a)
          | select($h == "" or .head.ref == $h)]
     | unique_by(.number) | sort_by(-.number) | .[:$n] | map(fj_pr)'
@@ -997,7 +1014,7 @@ _forge_forgejo_whoami() { # <wsdir> <desc>
 #   cel repo info   <repo>                          the descriptor (JSON)
 #   cel repo whoami <repo> [--json]
 #   cel pr view|checks|reviews <repo>#<n> [--json]
-#   cel pr list <repo> [open|closed|merged|all] [--author L|@me] [--head B] [--limit N] [--json]
+#   cel pr list <repo> [open|closed|merged|all] [--author L|@me] [--head B] [--limit N] [--since YYYY-MM-DD] [--json]
 #   cel pr open <repo> --head <branch> --base <branch> --title <t> --body-file <f> [--json]
 #   cel pr close <repo>#<n> [--comment-file <f>] [--json]
 #   cel pr ready <repo>#<n> [--json]
@@ -1114,17 +1131,17 @@ _cmd_forge() { # <pr|ci|repo> [verb] [args...]
     *" help"|*" -h"|*" --help"|*" ") printf '%s\n' "$usage"; return 0 ;;
     *) die "cel $noun: unknown command '$verb' - $usage" ;;
   esac
-  local workspace="" json=0 raw=0 head="" base="" title="" bodyf="" author="" limit="" commentf="" branch="" tail="" sha=""
+  local workspace="" json=0 raw=0 head="" base="" title="" bodyf="" author="" limit="" since="" commentf="" branch="" tail="" sha=""
   local -a pos=()
   while [ $# -gt 0 ]; do
     case "$1" in
       --json) json=1; shift ;;
       --raw) raw=1; shift ;;
-      --workspace|--head|--base|--title|--body-file|--author|--limit|--comment-file|--branch|--tail|--sha)
+      --workspace|--head|--base|--title|--body-file|--author|--limit|--since|--comment-file|--branch|--tail|--sha)
         [ $# -ge 2 ] || die "cel $noun $verb: $1 needs a value"
         case "$1" in
           --workspace) workspace="$2" ;; --head) head="$2" ;; --base) base="$2" ;; --title) title="$2" ;;
-          --body-file) bodyf="$2" ;; --author) author="$2" ;; --limit) limit="$2" ;;
+          --body-file) bodyf="$2" ;; --author) author="$2" ;; --limit) limit="$2" ;; --since) since="$2" ;;
           --comment-file) commentf="$2" ;; --branch) branch="$2" ;; --tail) tail="$2" ;; --sha) sha="$2" ;;
         esac
         shift 2 ;;
@@ -1175,6 +1192,7 @@ _cmd_forge() { # <pr|ci|repo> [verb] [args...]
       [ -z "$author" ] || la+=(--author "$author")
       [ -z "$head" ] || la+=(--head "$head")
       [ -z "$limit" ] || la+=(--limit "$limit")
+      [ -z "$since" ] || la+=(--since "$since")
       out="$(forge_pr_list "$wsdir" "$repo" "${la[@]}")" || exit 1
       if [ "$json" = 1 ]; then printf '%s\n' "$out"; else printf '%s\n' "$out" | jq -r '
         .[] | "#\(.number)  \(.state)\(if .draft then " (draft)" else "" end)  \(.head_ref // "?") -> \(.base_ref // "?")  \(.author // "?")  \(.url // "")"'; fi ;;

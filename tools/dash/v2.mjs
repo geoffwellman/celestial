@@ -12,6 +12,7 @@ import { connect } from 'node:net';
 import { execFile } from 'node:child_process';
 import { randomBytes } from 'node:crypto';
 import { store } from './store.mjs';
+import { createForge } from './forge.mjs';
 
 const DAY = 86400e3;
 const iso = (v) => { if (v === null || v === undefined || v === "") return null; const d = new Date(v); return Number.isNaN(d.getTime()) ? null : d.toISOString(); };
@@ -34,6 +35,7 @@ export const createV2 = ({ cfg, run, cached, cache, CEL_ROOT, INBOX_DIR, REGISTR
   const ACTIVITY = () => join(STATE_DIR, 'dash-activity.jsonl');
   const SEEN = () => join(STATE_DIR, 'dash-seen.json');
   const CEL = () => process.env.CEL_DASH_CEL || join(CEL_ROOT, 'bin/cel');
+  const forge = createForge({ CEL_ROOT, cel: CEL });
 
   // ---- where to look ------------------------------------------------------
   const BOOT = new Date().toISOString();
@@ -217,87 +219,109 @@ export const createV2 = ({ cfg, run, cached, cache, CEL_ROOT, INBOX_DIR, REGISTR
   // read fresh; a restart forgets the roster again once it has run.
   const forgetAgents = () => { delete flights.agents; delete cache.agents; };
   const forgetForWrite = () => { forgetAgents(); delete flights.v2ws; delete flights['drive:list']; };
-  const ghParse = (out) => { try { const j = JSON.parse(out); return Array.isArray(j) ? j : null; } catch { return null; } };
-  const ghList = async (slug, st, fields) => {
-    const v = await slow(`gh:${st}:${slug}`, 600000, async () => {
-      const out = await run('gh', ['pr', 'list', '--repo', slug, '--state', st, '--json', fields, '--limit', '200'], 30000);
-      return out === null ? null : ghParse(out);
+  // Each repo is read the way cel reads it (forge.mjs): GitHub as the
+  // workspace's own account, Forgejo through `cel pr list`. How a repo is
+  // read is asked once per ten minutes, per repo. A repo nothing can read
+  // says why, kept apart for the open and the merged reads (`denied`, keyed
+  // kind:ws/repo). A read that failed is not asked again for
+  // CEL_DASH_REPO_RETRY_MS (default 3 min). An ask reads its repos four at a
+  // time and waits CEL_DASH_REPO_BUDGET_MS (default 20 s) in all: a repo not
+  // answered by then is `reading` while its read carries on, so one hung
+  // repo never holds the others up.
+  const REPO_RETRY = () => Number(process.env.CEL_DASH_REPO_RETRY_MS) || 180000;
+  const REPO_BUDGET = () => Number(process.env.CEL_DASH_REPO_BUDGET_MS) || 20000;
+  const backoff = new Map();
+  const repoRead = (key, ttl, fn) => {
+    const f = flights[key];
+    if (!(f && f.v !== undefined) && (backoff.get(key) || 0) > Date.now()) return Promise.resolve(null);
+    return slow(key, ttl, async () => {
+      const v = await fn();
+      if (v === null || v === undefined) backoff.set(key, Date.now() + REPO_RETRY()); else backoff.delete(key);
+      return v;
     });
-    if (!v) upstreamFailures++;
-    return note(`gh:${st}:${slug}`, v);
   };
-  // Merged PRs are fetched BY DATE, not by count, so a busy repo's oldest
-  // days never quietly empty. Every card the page shows asks 90 days or less,
-  // so they share ONE 90-day fetch per repo; a longer ask (heat?days=365)
-  // fetches its own window on demand and never widens the shared one.
-  // GitHub's search answers at most 1000 per query: a full page is followed
-  // by another ending at the oldest day seen, and PRs are de-duplicated by number.
+  const accessOf = (ws, r) => repoRead(`access:${ws.name}/${r.name}`, 600000, () => forge.access(ws, r));
+  // each item's answer, or null for one not answered within the ask's budget
+  const readAll = (items, fn) => {
+    let running = 0; const waiting = [];
+    const next = () => { running--; const go = waiting.shift(); if (go) go(); };
+    const slot = () => (running < 4 ? (running++, Promise.resolve()) : new Promise((go) => waiting.push(() => { running++; go(); })));
+    const deadline = sleep(REPO_BUDGET()).then(() => null);
+    return Promise.all(items.map((it) => {
+      const p = slot().then(() => fn(it)).finally(next);
+      return Promise.race([p.then((v) => ({ v }), () => ({ v: null })), deadline]);
+    }));
+  };
+  const pairs = (wss) => wss.flatMap((ws) => ws.repos.filter((r) => r && r.name).map((r) => [ws, r]));
+  const denied = new Map();
+  const reading = new Set();
+  // { rows } | { denied } | null (failed) | { pending: true } (past the budget)
+  const settle = (kind, ws, r, key, got) => {
+    const k = `${kind}:${ws.name}/${r.name}`;
+    if (!got) { reading.add(k); return { pending: true }; }
+    reading.delete(k);
+    const v = got.v;
+    if (v && v.denied) denied.set(k, v.denied); else if (v) denied.delete(k);
+    if (!v) upstreamFailures++;
+    return note(key, v);
+  };
+  const readRepos = async (kind, ps, keyOf, fn) => {
+    const got = await readAll(ps, ([ws, r]) => repoRead(keyOf(ws, r), 600000, () => fn(ws, r)));
+    return ps.map(([ws, r], j) => settle(kind, ws, r, keyOf(ws, r), got[j]));
+  };
+  // the fields the fleet, the home and the classic page's list all read
+  const OPEN_FIELDS = 'number,title,url,headRefName,mergeable,reviewDecision,updatedAt,isDraft,statusCheckRollup,author';
+  const openKey = (ws, r) => `prs:open:${ws.name}/${r.name}`;
+  const openRead = async (ws, r) => forge.openPrs(ws, r, await accessOf(ws, r), OPEN_FIELDS);
+  // Merged PRs are fetched BY DATE, not by count (forge.mjs). Every card the
+  // page shows asks 90 days or less, so they share ONE 90-day fetch per repo;
+  // a longer ask (heat?days=365) fetches its own window on demand and never
+  // widens the shared one.
   const SHARED_WINDOW = 90;
-  const MERGE_PAGE = 1000;
-  const ymdUtc = (t) => new Date(t).toISOString().slice(0, 10);
-  // gh with its stderr, so a refusal can be told from a blip
-  const ghTry = (args, timeout) => new Promise((resolve) => {
-    execFile('gh', args, { timeout, maxBuffer: 64 * 1024 * 1024 }, (err, out, errOut) =>
-      resolve(err ? { ok: false, err: String(errOut || err.message || '') } : { ok: true, out }));
-  });
-  // Only GitHub saying the repo does not exist or is not ours to read is "no
-  // access"; a rate limit, a timeout or a network blip is not - that is a
-  // failure, never cached, and the last good answer stands.
-  const DENIED = /Could not resolve to a Repository|cannot be searched|Resource not accessible|HTTP 404|Not Found/i;
-  const mergedList = async (slug, days) => {
-    const v = await slow(`gh:merged:${slug}:${days}`, 600000, async () => {
-      const start = ymdUtc(Date.now() - days * DAY);
-      const seen = new Map();
-      let end = null;
-      for (let page = 0; page < 50; page++) {
-        const q = end ? `merged:${start}..${end}` : `merged:>=${start}`;
-        const r = await ghTry(['pr', 'list', '--repo', slug, '--state', 'merged', '--search', q,
-          '--json', 'number,title,url,headRefName,createdAt,mergedAt', '--limit', String(MERGE_PAGE)], 60000);
-        if (!r.ok) return DENIED.test(r.err) ? { denied: true } : null;
-        const rows = ghParse(r.out);
-        if (!rows) return null;
-        const before = seen.size;
-        for (const p of rows) seen.set(p.number, p);
-        if (rows.length < MERGE_PAGE || seen.size === before) break;
-        const oldest = rows.reduce((m, p) => (p.mergedAt && p.mergedAt < m ? p.mergedAt : m), rows[0].mergedAt || '');
-        if (!oldest) break;
-        end = ymdUtc(oldest);
-      }
-      // GitHub's search answers a repo we cannot read with an empty list and
-      // exit 0, so an empty answer is checked against the repo itself.
-      if (!seen.size) {
-        const r = await ghTry(['repo', 'view', slug, '--json', 'name'], 30000);
-        if (!r.ok) return DENIED.test(r.err) ? { denied: true } : null;
-      }
-      return { rows: [...seen.values()] };
-    });
-    if (!v) upstreamFailures++;
-    return note(`gh:merged:${slug}:${days}`, v);
-  };
-  // per repo: merges, "no access" (GitHub refused), or "unavailable" (gh
-  // failed and there is no earlier answer to stand on)
+  const mergedKey = (days) => (ws, r) => `prs:merged:${ws.name}/${r.name}:${days}`;
+  const mergedRead = (days) => async (ws, r) => forge.mergedPrs(ws, r, await accessOf(ws, r), Date.now() - days * DAY);
+  // per repo: merges, "no access" (no account the workspace declares can read
+  // it), "unavailable" (the read failed and there is no earlier answer to
+  // stand on) or "reading" (past the budget, still being read)
   const mergedInfo = async (wss, days = 0) => {
     const window = days > SHARED_WINDOW ? Math.min(365, days) : SHARED_WINDOW;
-    const list = []; const noAccess = []; const unavailable = [];
-    for (const ws of wss) for (const r of ws.repos) {
-      if (!r.slug) continue;
-      const v = await mergedList(r.slug, window);
-      if (!v) { unavailable.push(r.name); continue; }
-      if (v.denied) { noAccess.push(r.name); continue; }
-      for (const p of v.rows) if (p.mergedAt) list.push({ ...p, ws: ws.name, repo: r.name });
-    }
-    return { list, noAccess, unavailable };
+    const list = []; const noAccess = []; const unavailable = []; const pendingRepos = [];
+    const ps = pairs(wss);
+    const got = await readRepos('merged', ps, mergedKey(window), mergedRead(window));
+    ps.forEach(([ws, r], i) => {
+      const v = got[i];
+      if (!v) unavailable.push(r.name);
+      else if (v.pending) pendingRepos.push(r.name);
+      else if (v.denied) noAccess.push(r.name);
+      else for (const p of v.rows) if (p.mergedAt) list.push({ ...p, ws: ws.name, repo: r.name });
+    });
+    return { list, noAccess, unavailable, reading: pendingRepos };
   };
   const merged = async (wss, days) => (await mergedInfo(wss, days)).list;
+  // One repo's failure never fails the list: its PRs are absent, and
+  // `openAccess` / `openReading` say which repos and why.
   const open = async (wss) => {
-    const out = [];
-    for (const ws of wss) for (const r of ws.repos) {
-      if (!r.slug) continue;
-      for (const p of (await ghList(r.slug, 'open', 'number,title,url,headRefName,mergeable,reviewDecision,updatedAt,isDraft')) || []) {
-        out.push({ ...p, ws: ws.name, repo: r.name });
-      }
-    }
-    return out;
+    const ps = pairs(wss);
+    const got = await readRepos('open', ps, openKey, openRead);
+    return ps.flatMap(([ws, r], i) => ((got[i] && got[i].rows) || []).map((p) => ({ ...p, ws: ws.name, repo: r.name })));
+  };
+  // the repos `open` could not list: [{ws, repo, reason}], reason the
+  // denial's why, or 'unavailable' for a failed read
+  const openAccess = (wss) => pairs(wss).flatMap(([ws, r]) => {
+    const k = `${ws.name}/${r.name}`;
+    if (denied.has(`open:${k}`)) return [{ ws: ws.name, repo: r.name, reason: denied.get(`open:${k}`) }];
+    return failing.has(`prs:open:${k}`) && !reading.has(`open:${k}`) ? [{ ws: ws.name, repo: r.name, reason: 'unavailable' }] : [];
+  });
+  // the repos whose open PRs are still being read, past the budget
+  const openReading = (wss) => pairs(wss).filter(([ws, r]) => reading.has(`open:${ws.name}/${r.name}`))
+    .map(([ws, r]) => ({ ws: ws.name, repo: r.name }));
+  // one workspace's open PRs and the repos it could not list, for the
+  // classic page's list (server.mjs), from the same reads and caches
+  const openFor = async (name) => {
+    const ws = (await workspaces()).find((w) => w.name === name);
+    if (!ws) return null;
+    const rows = await open([ws]);
+    return { rows, unreadable: openAccess([ws]), reading: openReading([ws]), repos: ws.repos.filter((r) => r && r.name).length };
   };
 
   // ---- activity -----------------------------------------------------------
@@ -641,7 +665,8 @@ export const createV2 = ({ cfg, run, cached, cache, CEL_ROOT, INBOX_DIR, REGISTR
   const fleet = async (wss) => {
     const id = await identities(wss);
     const pulls = await open(wss);
-    return fleetOf(id, pulls, await approvals(wss, pulls));
+    // the repos whose PRs could not be listed, and why
+    return { ...fleetOf(id, pulls, await approvals(wss, pulls)), unreadable: openAccess(wss), reading: openReading(wss) };
   };
 
   // ---- home: the factory screen (tools/dash/app) ----------------------------
@@ -673,8 +698,14 @@ export const createV2 = ({ cfg, run, cached, cache, CEL_ROOT, INBOX_DIR, REGISTR
       read('agents', identities(wss)), read('fleet', boxFleet()), read('decisions', decisions()),
       read('prs', slow(`home:open:${k}`, 60000, () => open(wss))), read('usage', usage(wss)),
     ]);
-    // a repo gh could not list (and never has) is named, not drawn as no PRs
-    for (const ws of wss) for (const r of ws.repos) if (r && r.slug && failing.has(`gh:open:${r.slug}`)) unavailable.push(`prs:${r.name}`);
+    // a repo whose PRs could not be listed is named, not drawn as no PRs,
+    // with why when no declared account can read it
+    const reasons = {};
+    for (const u of openAccess(wss)) {
+      unavailable.push(`prs:${u.repo}`);
+      if (u.reason !== 'unavailable') reasons[`prs:${u.repo}`] = u.reason;
+    }
+    for (const u of openReading(wss)) loading.push(`prs:${u.repo}`);
     const appr = pulls ? await read('approvals', slow(`home:approvals:${k}`, 60000, () => approvals(wss, pulls))) : null;
     if (use && failing.has('quota')) unavailable.push('usage');
     const f = fleetOf(id || { mains: [], lanes: [], reviewers: [] }, pulls || [], appr || new Map());
@@ -737,7 +768,7 @@ export const createV2 = ({ cfg, run, cached, cache, CEL_ROOT, INBOX_DIR, REGISTR
       usage: use && !failing.has('quota') ? { summary: use.summary, groups: use.groups.map((g) => ({ provider: g.provider, title: g.title,
         accounts: g.accounts.map((a) => ({ who: a.who, state: a.state, reason: a.reason, at_risk: a.at_risk, tags: a.tags,
           windows: a.windows.map(({ history, ...w }) => w) })) })), balances: use.balances } : null,
-      box, loading, unavailable,
+      box, loading, unavailable, reasons,
     };
   };
 
@@ -941,7 +972,7 @@ export const createV2 = ({ cfg, run, cached, cache, CEL_ROOT, INBOX_DIR, REGISTR
   const localDay = (t) => { const d = new Date(t); return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`; };
   const merges = async (url, wss) => {
     const days = Math.min(90, Math.max(1, Number(url.searchParams.get('days')) || 14));
-    const { list, noAccess, unavailable } = await mergedInfo(wss, days);
+    const { list, noAccess, unavailable, reading: stillReading } = await mergedInfo(wss, days);
     const out = [];
     const today = new Date(); today.setHours(12, 0, 0, 0);
     for (let i = days - 1; i >= 0; i--) out.push({ day: localDay(today.getTime() - i * DAY), counts: {} });
@@ -953,7 +984,7 @@ export const createV2 = ({ cfg, run, cached, cache, CEL_ROOT, INBOX_DIR, REGISTR
     // days are the box's local calendar days (the owner reads the
     // chart in local time); GitHub's own search buckets by UTC, so a merge
     // near midnight can sit one day apart from github.com - by design
-    return { days: out, timezone: TZ_NAME, no_access: noAccess, unavailable };
+    return { days: out, timezone: TZ_NAME, no_access: noAccess, unavailable, reading: stillReading };
   };
   const cycle = async (url, wss) => {
     const days = Math.min(365, Math.max(1, Number(url.searchParams.get('days')) || 30));
@@ -1568,6 +1599,6 @@ export const createV2 = ({ cfg, run, cached, cache, CEL_ROOT, INBOX_DIR, REGISTR
     setInterval(feedWarm, Number(process.env.CEL_DASH_FEED_WARM_MS) || 5000).unref();
   };
   // test seam: drop the slow caches so a test can watch a cold start
-  if (process.env.CEL_TESTING) process.on('SIGUSR2', () => { for (const k of Object.keys(flights)) delete flights[k]; feedDrop(); });
-  return { handle };
+  if (process.env.CEL_TESTING) process.on('SIGUSR2', () => { for (const k of Object.keys(flights)) delete flights[k]; backoff.clear(); feedDrop(); });
+  return { handle, openFor };
 };

@@ -137,30 +137,27 @@ const wsLabels = () => cached('wslabels', 30000, async () => {
   return m;
 }, {});
 
+// The classic page's in-flight list: one workspace's open PRs from the v2
+// reads (v2.mjs openFor) - the same per-repo reader and caches as every
+// other card - with the repos it could not list and why.
 const prs = (w) => cached(`prs:${w.name}`, 60000, async () => {
-  const fields = 'number,title,headRefName,isDraft,reviewDecision,url,statusCheckRollup,author';
-  const all = [];
-  let asked = 0, answered = 0;
-  await Promise.all((w.repos || []).map(async (r) => {
-    if (!r.slug) return;
-    asked++;
-    const out = await run('gh', ['pr', 'list', '--repo', r.slug, '--json', fields, '--limit', '30'], 20000);
-    let list = [];
-    try { const j = JSON.parse(out); if (Array.isArray(j)) { list = j; answered++; } } catch { /* gh error page */ }
-    for (const p of list) {
-      const checks = p.statusCheckRollup || [];
-      const bad = checks.filter((c) => ['FAILURE', 'ERROR'].includes(c.conclusion || c.state)).length;
-      const pending = checks.filter((c) => !c.conclusion && (c.status || c.state) !== 'COMPLETED' && c.state !== 'SUCCESS').length;
-      all.push({
-        repo: r.name, number: p.number, title: p.title, branch: p.headRefName,
-        url: p.url, draft: p.isDraft, review: p.reviewDecision || 'NONE',
-        author: p.author?.login || '',
-        checks: checks.length === 0 ? 'none' : bad ? 'failing' : pending ? 'pending' : 'green',
-      });
-    }
-  }));
+  const got = await v2.openFor(w.name);
+  if (!got) return undefined;
+  const all = got.rows.map((p) => {
+    // Forgejo's list carries no check rollup: its checks are unknown, never none
+    const checks = p.statusCheckRollup || [];
+    const bad = checks.filter((c) => ['FAILURE', 'ERROR'].includes(c.conclusion || c.state)).length;
+    const pending = checks.filter((c) => !c.conclusion && (c.status || c.state) !== 'COMPLETED' && c.state !== 'SUCCESS').length;
+    return {
+      repo: p.repo, number: p.number, title: p.title, branch: p.headRefName,
+      url: p.url, draft: p.isDraft, review: p.reviewDecision || 'NONE',
+      author: p.author?.login || '',
+      checks: !p.statusCheckRollup ? 'unknown' : checks.length === 0 ? 'none' : bad ? 'failing' : pending ? 'pending' : 'green',
+    };
+  });
   // every repo unreadable is a failed read; one of several is a partial list
-  return asked && !answered ? undefined : all;
+  if (got.repos && got.unreadable.length === got.repos) return undefined;
+  return Object.assign(all, { unreadable: got.unreadable });
 }, []);
 
 const worktreeRows = async (w) => {
@@ -597,6 +594,8 @@ const state = async (req, w, fast = false) => {
   return {
     workspace: w.name, workspaces: WORKSPACES.map((x) => x.name), updated: new Date().toISOString(), viewer: me, me: person,
     attention, inflight, stale: stale.map((w) => `${w.repo}/${w.branch}`),
+    // the repos whose PRs could not be listed, and why
+    prsUnreadable: prList.unreadable || [],
     agents: ags, services: wsServices, boxServices, backlog: bl, inbox: mail.items, inboxBy: mail.byWho, inboxOpen: mail.open || [], needsYou, needsYouGroups, linear: lin,
     // One list, two doors: a signed-in subscription and a gateway account are
     // the same thing to whoever is reading the card - `source` says which, and
