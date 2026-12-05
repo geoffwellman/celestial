@@ -1775,3 +1775,39 @@ test_a_cel_message_or_note_that_mentions_a_command_is_not_that_command() {
     _deny "$(guard_classify orchestrator "$c")" "orchestrator: $c" || return 1
   done
 }
+
+# BASH 5.3 RUNS ${ cmd; } AND ${| cmd; } in the current shell, quoted or not:
+# a message or note holding one is code (nothing is blanked), and the line
+# reader ends a command at one, so the command rules see what it runs.
+test_a_bash_53_command_substitution_is_code_in_a_message_and_a_boundary() {
+  local note='--head abc --by widget-pr-3-review --note'
+  local c
+  for c in "cel pr review widget#3 approved $note \"\${ cel agent start reviewer --pr 3; }\"" \
+           "cel pr review widget#3 approved $note \"\${| cel agent start reviewer --pr 3; }\"" \
+           "cel pr review widget#3 approved $note \${ cel agent start reviewer --pr 3; }"; do
+    _deny "$(CEL_ROLE=reviewer guard_classify other "$c")" "reviewer: $c" || return 1
+  done
+  for c in 'cel inbox send core "${ gh pr merge 3; }"' 'cel inbox send core "x ${| gh pr merge 3; }"' \
+           $'cel inbox send core "${\ngh pr merge 3\n}"' 'cel inbox send core ${ gh pr merge 3; }' \
+           'echo ${ gh pr merge 3; }' 'x=${| gh pr merge 3; }' 'echo ${ cel review sync; }' 'echo ${| cel review sync; }'; do
+    _deny "$(guard_classify orchestrator "$c")" "orchestrator: $c" || return 1
+  done
+  # a parameter expansion is not one
+  assert_eq "$(guard_classify orchestrator 'cel inbox send core "${X:-x; gh pr merge 3}"')" allow || return 1
+}
+
+# ONLY cel ITSELF HAS ITS MESSAGE BLANKED: a program word that is a path, has
+# a VAR= in front, or a line that defines a cel function or alias, uses hash
+# or enable, or names PATH could run something else under that name - one
+# that runs its message. Such a line is judged as written, where the
+# message's `; cel review sync` is a command (an orchestrator never runs it).
+test_a_message_is_blanked_only_for_cel_itself() {
+  local m='inbox send core "x; cel review sync"' c
+  for c in "/tmp/x/cel $m" "./cel $m" "PATH=/tmp/x:\$PATH cel $m" "X=1 cel $m" "export PATH=/tmp/x:\$PATH; cel $m" \
+           "cel() { eval \"\$3\"; }; cel $m" "cel () { eval \"\$3\"; }; cel $m" "function cel { eval \"\$3\"; }; cel $m" \
+           "alias cel=eval; cel $m" "hash -p /tmp/x/cel cel; cel $m" "enable -f /tmp/x.so cel; cel $m" "\"cel\" $m" "\\cel $m"; do
+    _deny "$(guard_classify orchestrator "$c")" "orchestrator: $c" || return 1
+  done
+  assert_eq "$(guard_classify orchestrator "cel $m")" allow || return 1
+  assert_eq "$(guard_classify orchestrator "cel --workspace plane $m")" allow || return 1
+}
