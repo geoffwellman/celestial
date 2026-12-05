@@ -892,6 +892,53 @@ _disk_units_apply() { # <unit dir> <text function> <unit:mode>...
   return 1
 }
 
+# THE DECIDE BRIDGE'S TIMER (lib/decide_bridge.sh): a oneshot service running
+# `cel decide bridge tick` every minute. Installed by `cel setup` and every
+# `cel update`; the pass itself is a no-op until the box config names a Focus
+# Flow, so installing it changes nothing on a box without one. Written only
+# when the text differs, and enabled only then: a timer the owner disabled
+# stays disabled until the unit changes. One that could not be enabled is
+# removed, so the next update tries again. Under the suite only a fixture
+# unit dir (CEL_SYSTEMD_DIR) is touched.
+DECIDE_BRIDGE_UNIT=cel-decide-bridge
+decide_bridge_service_unit() {
+  printf '%s\n' '# Managed by cel setup and cel update (lib/install.sh): the decide bridge.' \
+    '[Unit]' 'Description=celestial decide bridge - one pass mirroring owner decisions into Focus Flow' \
+    '[Service]' 'Type=oneshot' \
+    "ExecStart=\"$(_disk_unit_escape "$CEL_ROOT/bin/cel")\" decide bridge tick" \
+    'TimeoutStartSec=300' 'UMask=0077' \
+    "Environment=\"PATH=$(_disk_unit_escape "$HOME/.local/bin:$CEL_ROOT/bin:$HOME/.local/share/mise/shims:/usr/local/bin:/usr/bin:/bin")\""
+}
+decide_bridge_timer_unit() {
+  printf '%s\n' '# Managed by cel setup and cel update (lib/install.sh): the decide bridge, every minute.' \
+    '[Unit]' 'Description=run the celestial decide bridge every minute' \
+    '[Timer]' 'OnBootSec=1min' 'OnActiveSec=1min' 'OnUnitActiveSec=60s' 'AccuracySec=10s' \
+    '[Install]' 'WantedBy=timers.target'
+}
+install_decide_bridge_units() {
+  if [ -n "${CEL_TESTING:-}" ] && [ -z "${CEL_SYSTEMD_DIR:-}" ]; then return 0; fi
+  have systemctl || return 0
+  local dir="${CEL_SYSTEMD_DIR:-$HOME/.config/systemd/user}" u f tmp changed=0
+  mkdir -p "$dir" || return 1
+  for u in service timer; do
+    f="$dir/$DECIDE_BRIDGE_UNIT.$u"
+    "decide_bridge_${u}_unit" | cmp -s - "$f" 2>/dev/null && continue
+    tmp="$(mktemp "$f.XXXXXX")" || return 1
+    if ! { "decide_bridge_${u}_unit" > "$tmp" && chmod 644 "$tmp" && mv -f "$tmp" "$f"; }; then
+      rm -f "$tmp"; c_warn "decide bridge: cannot write $f"; return 1
+    fi
+    changed=1
+  done
+  [ "$changed" = 1 ] || return 0
+  if ! systemctl --user daemon-reload >/dev/null 2>&1 \
+    || ! systemctl --user enable --now "$DECIDE_BRIDGE_UNIT.timer" >/dev/null 2>&1; then
+    rm -f "$dir/$DECIDE_BRIDGE_UNIT.timer"
+    c_warn "decide bridge: its timer was not started - the next cel update tries again (systemctl --user status $DECIDE_BRIDGE_UNIT.timer)"
+    return 1
+  fi
+  c_ok "decide bridge timer: every minute ($DECIDE_BRIDGE_UNIT.timer; a no-op until its URL and token are in ~/.local/share/cel/decide-bridge/)"
+}
+
 cmd_setup() {
   local agents=""
   while [ $# -gt 0 ]; do
@@ -906,6 +953,7 @@ cmd_setup() {
   # pins, through the rustup base_tools installed above, then this commit's
   # binaries - so a fresh box can run a ported command.
   setup_runtime || return
+  install_decide_bridge_units || true
   # one private shim-check record for the whole run (lib/common.sh)
   shim_record_open || true
   install_agents "$agents" || return

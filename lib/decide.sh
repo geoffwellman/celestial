@@ -114,13 +114,18 @@ _decide_by() { # <verb> <record> <--by value or ""> -> by
   printf '%s' "$by"
 }
 
+# A decision record as it reads now (jq, over the whole mailbox as $all): a
+# re-ask is an `update` naming the record, and its fields win.
+_DECIDE_LATEST_JQ='def _latest($all): .id as $i
+  | ([$all[] | select(.kind == "update" and .ref == $i and has("title"))] | last) as $u
+  | (if $u then . + ($u | {title, options, recommended, context, blocks}) + (if ($u | has("prs")) then {prs: $u.prs} else {} end) + (if $u.urgent == true then {urgent: true} else {} end) + {updated: $u.ts} else . end);'
+
 # The open owner decisions in one workspace, one JSON object per line, oldest
-# first. A re-ask is an `update` naming the record; its fields win, so the
-# record reads as the latest version of the question.
+# first, each as its latest version.
 decide_open_json() { # <ws>
   local f; f="$(_inbox_file "$1")"
   [ -f "$f" ] || return 0
-  jq -cs --arg ws "$1" --arg now "$(date +%s)" '
+  jq -cs --arg ws "$1" --arg now "$(date +%s)" "$_DECIDE_LATEST_JQ"'
     # date -Is carries a +HH:MM offset that fromdateiso8601 will not parse
     def _epoch: ((try (.[0:19] + "Z" | fromdateiso8601) catch null) // ($now | tonumber))
       - ((try (.[19:] | capture("^(?<s>[+-])(?<h>[0-9]{2}):(?<m>[0-9]{2})")
@@ -131,8 +136,7 @@ decide_open_json() { # <ws>
     | [ .[] | select(.kind == "decision" and .to == "owner" and has("title"))
         | select([.id] | inside($done) | not)
         | .id as $i
-        | ([$all[] | select(.kind == "update" and .ref == $i and has("title"))] | last) as $u
-        | (if $u then . + ($u | {title, options, recommended, context, blocks}) + (if ($u | has("prs")) then {prs: $u.prs} else {} end) + (if $u.urgent == true then {urgent: true} else {} end) + {updated: $u.ts} else . end)
+        | _latest($all)
         # the latest confirm (still needs the owner), counted only
         # when it is newer than the last change to the question
         | ([$all[] | select(.kind == "confirm" and .ref == $i)] | last) as $c
@@ -174,6 +178,11 @@ _decide_locked() { # <ws> <cmd...>
   if have flock; then ( flock 8; "$@" ) 8>>"$lock"; else "$@"; fi
 }
 
+# THE DECIDE BRIDGE'S FOLDER (lib/decide_bridge.sh): its Focus Flow token, its
+# cursor and its state. Host-only - the guard keeps agents out of it
+# (lib/guard.sh), best-effort: an agent runs as the same user.
+_decide_bridge_dir() { printf '%s/cel/decide-bridge' "${XDG_DATA_HOME:-$HOME/.local/share}"; }
+
 cmd_decide() {
   local sub="${1:-help}"; shift 2>/dev/null || true
   case "$sub" in
@@ -184,6 +193,10 @@ cmd_decide() {
     withdraw) _decide_withdraw "$@" ;;
     confirm) _decide_confirm "$@" ;;
     migrate) _decide_migrate "$@" ;;
+    bridge)
+      # shellcheck source=lib/decide_bridge.sh
+      . "${BASH_SOURCE[0]%/*}/decide_bridge.sh"
+      cmd_decide_bridge "$@" ;;
     help|--help|-h) _decide_usage ;;
     *) c_err "cel decide: unknown subcommand '$sub'"; _decide_usage; return 2 ;;
   esac
@@ -222,6 +235,8 @@ cel decide - the owner's one queue of decisions, across every workspace
       A person answers, never an agent. With me: set the answer is recorded
       as me (--by may only repeat it); a routed question is answered by its
       people, or by an owner, recorded as "<id> (owner)".
+      There is no command-line way to record an answer as given in Focus
+      Flow: --via and --answer-id are refused.
   cel decide drop <id> --why <text> [--by who]
       resolve a question that no longer matters; the asker is told why. Who
       may drop it is who may answer it.
@@ -234,6 +249,11 @@ cel decide - the owner's one queue of decisions, across every workspace
   cel decide migrate [--apply]
       resolve open steward REMINDER items (never real decisions). A dry run
       unless --apply is given.
+  cel decide bridge tick
+      one pass of the Focus Flow bridge: the open owner decisions mirrored
+      into the owner's Focus Flow Inbox, his answers recorded back. Run by
+      the cel-decide-bridge timer; a no-op until the owner writes the Focus
+      Flow URL and token into ~/.local/share/cel/decide-bridge/ (url, token).
 EOS
 }
 
@@ -429,22 +449,24 @@ _decide_find() { # <id> -> record json
 }
 
 # Resolve the record and mail the asker. One function so answer and drop
-# cannot drift apart on what "closed" means.
-_decide_close() { # <record> <by> <field> <value> <message-to-asker>
+# cannot drift apart on what "closed" means. [extra-json] is merged into the
+# resolution (the bridge's via and answer_id).
+_decide_close() { # <record> <by> <field> <value> <message-to-asker> [extra-json]
   local ws; ws="$(jq -r .workspace <<< "$1")"
   _decide_locked "$ws" _decide_close_locked "$@"
 }
 
 _decide_close_locked() {
-  local rec="$1" by="$2" field="$3" value="$4" msg="$5" ws id asker f
+  local rec="$1" by="$2" field="$3" value="$4" msg="$5" extra="${6:-}" ws id asker f
+  [ -n "$extra" ] || extra='{}'
   ws="$(jq -r .workspace <<< "$rec")"; id="$(jq -r .id <<< "$rec")"; asker="$(jq -r .asker <<< "$rec")"
   f="$(_inbox_file "$ws")"
   # still open NOW, under the lock: whoever got here first answered it
   decide_open_json "$ws" | jq -e --arg id "$id" 'select(.id == $id)' >/dev/null 2>&1 \
     || { c_err "cel decide: $id was already answered or dropped" >&2; return 1; }
   _inbox_append "$f" "$(jq -nc --arg id "$(date +%s%N)" --arg ts "$(date -Is)" --arg ref "$id" \
-    --arg by "$by" --arg k "$field" --arg v "$value" \
-    '{id: $id, ts: $ts, kind: "resolution", ref: $ref, by: $by, to: "owner", message: ("resolved by " + $by)} + {($k): $v}')"
+    --arg by "$by" --arg k "$field" --arg v "$value" --argjson x "$extra" \
+    '{id: $id, ts: $ts, kind: "resolution", ref: $ref, by: $by, to: "owner", message: ("resolved by " + $by)} + {($k): $v} + $x')"
   cmd_inbox send "$asker" "$msg" --from "$by" --workspace "$ws" --kind status >/dev/null 2>&1 \
     || c_warn "resolved $id but could not mail $asker in $ws" >&2
   c_ok "$id resolved; told $asker in $ws" >&2
@@ -452,7 +474,15 @@ _decide_close_locked() {
 
 _decide_answer() {
   [ $# -ge 2 ] || die "usage: cel decide answer <id> <option-number|\"free text\"|--text <text>> [--by who]"
-  local id="$1" ans="" by="" free=0; shift
+  local id="$1" ans="" by="" free=0 a; shift
+  # An answer the owner gave in Focus Flow is recorded by the decide bridge's
+  # own pass, in-process (_decide_answer_as_owner) - never from a command line.
+  for a in "$@"; do
+    case "$a" in
+      --via|--via=*|--answer-id|--answer-id=*)
+        die "cel decide answer: $a is not an option - the owner's Focus Flow answers are recorded by the decide bridge alone (its timer), never from a command line" ;;
+    esac
+  done
   # --option <n> is strict (the dashboard's buttons): a number naming no
   # option is refused rather than recorded as the text "9".
   if [ "$1" = --text ]; then free=1; ans="${2:-}"; shift 2 || true
@@ -469,6 +499,30 @@ _decide_answer() {
   [ -n "$rec" ] || die "cel decide answer: no open owner decision with id $id"
   # a refusal is die's line, captured here: printed as die prints it
   by="$(_decide_by answer "$rec" "$by")" || { printf '%s\n' "$by"; exit 1; }
+  _decide_answer_record "$rec" "$by" "$free" "$ans" "" ""
+}
+
+# THE OWNER'S ANSWER IN FOCUS FLOW (lib/decide_bridge.sh). Not a cel decide
+# verb and reached by no argv: the bridge's pass calls it in-process, with
+# what the owner's Focus Flow answer says. Recorded as him (me:, else
+# owner), via focus_flow, with the answer's id; only a question that is his
+# (unrouted, or routed to this login's person).
+_decide_answer_as_owner() { # <id> --option <n>|--text <text> <answer-id>
+  local id="$1" mode="$2" ans="$3" aid="$4" free rec ann by
+  case "$mode" in --option) free=2 ;; --text) free=1 ;; *) die "_decide_answer_as_owner: --option or --text" ;; esac
+  [ -n "$ans" ] && [ -n "$aid" ] || die "_decide_answer_as_owner: an answer and its id are required"
+  rec="$(_decide_find "$id")"
+  [ -n "$rec" ] || die "cel decide: no open owner decision with id $id"
+  ann="$(_decide_annotate "$rec")"
+  jq -e .mine <<< "$ann" >/dev/null || die "cel decide: $id is routed to someone other than the owner"
+  by="$(jq -r '.me // "owner"' <<< "$ann")"
+  _decide_answer_record "$rec" "$by" "$free" "$ans" " via Focus Flow" \
+    "$(jq -nc --arg a "$aid" '{via: "focus_flow", answer_id: $a}')"
+}
+
+_decide_answer_record() { # <record> <by> <free: 0|1 text|2 option> <answer> <" via ..."> <extra-json>
+  local rec="$1" by="$2" free="$3" ans="$4" id
+  id="$(jq -r .id <<< "$rec")"
   # All digits is an option number only when that option exists; otherwise
   # it is the answer itself ("2026"). --text says so outright.
   local text="$ans" picked=""
@@ -484,7 +538,7 @@ _decide_answer() {
     esac
   fi
   local title; title="$(jq -r .title <<< "$rec")"
-  _decide_close "$rec" "$by" answer "$text" "ANSWER to \"$title\": $text (decision $id, from $by)"
+  _decide_close "$rec" "$by" answer "$text" "ANSWER to \"$title\": $text (decision $id, from $by$5)" "$6"
 }
 
 _decide_drop() {

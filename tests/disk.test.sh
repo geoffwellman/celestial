@@ -299,7 +299,7 @@ test_cel_update_moves_python_dropins_to_cel_disk_and_the_target_runs() {
   ln -sfn "$real" "$HOME/.local/share/cel/bin/current/cel"
   source "$CEL_ROOT/lib/update.sh"
   # Only the disk timers are under test here.
-  setup_sandbox_units() { :; }; sandbox_units_park() { :; }; boxguard_wd_update_note() { :; }
+  setup_sandbox_units() { :; }; sandbox_units_park() { :; }; boxguard_wd_update_note() { :; }; install_decide_bridge_units() { :; }
   rt_ensure() { return 0; }; rt_units_follow_current() { :; }
   _update_reconcile >/dev/null
   local pair u target rc out
@@ -325,7 +325,7 @@ test_rollback_to_a_runtime_without_cel_disk_points_the_timers_back_at_python() {
   printf '#!/bin/sh\n' >"$HOME/.local/bin/cel-disk-headroom"; chmod +x "$HOME/.local/bin/cel-disk-headroom"
   source "$CEL_ROOT/lib/update.sh"
   # Only the disk timers are under test here.
-  setup_sandbox_units() { :; }; sandbox_units_park() { :; }; boxguard_wd_update_note() { :; }
+  setup_sandbox_units() { :; }; sandbox_units_park() { :; }; boxguard_wd_update_note() { :; }; install_decide_bridge_units() { :; }
   rt_ensure() { return 0; }; rt_units_follow_current() { :; }
   _update_reconcile >/dev/null
   grep -qxF "ExecStart=\"$HOME/.local/bin/cel-disk-headroom\" handler ordinary-drain" "$(_du_dropin cel-disk-drain)"
@@ -356,7 +356,7 @@ test_cel_update_says_how_to_finish_when_the_switch_is_refused_and_fails_the_pass
   exec 9>"$HOME/.local/state/cel-disk-headroom/lock"; flock -n 9
   source "$CEL_ROOT/lib/update.sh"
   # Only the disk timers are under test here.
-  setup_sandbox_units() { :; }; sandbox_units_park() { :; }; boxguard_wd_update_note() { :; }
+  setup_sandbox_units() { :; }; sandbox_units_park() { :; }; boxguard_wd_update_note() { :; }; install_decide_bridge_units() { :; }
   rt_ensure() { return 0; }; rt_units_follow_current() { :; }
   local out rc=0
   out="$(_update_reconcile 2>&1)" || rc=$?
