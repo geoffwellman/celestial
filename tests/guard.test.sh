@@ -195,6 +195,23 @@ test_solo_may_not_merge_by_hand() {
     case "$(guard_classify solo "$c")" in deny*) ;; *) echo "solo allowed: $c"; return 1;; esac
   done
 }
+# A role the guard does not know - a retired one (worker, console) or a typo -
+# fails closed as solo wherever it stands, never as the orchestrator or root
+# the path would say, so it is never handed a merge.
+test_unknown_role_fails_closed_as_solo() {
+  _gws
+  local r p role
+  for r in worker console some-unknown; do
+    for p in "$T/repos/widget" "$T" /tmp; do
+      role="$(CEL_ROLE="$r" guard_role_of "$p")"
+      assert_eq "$role" solo || { rm -rf "$T"; return 1; }
+      case "$(CEL_ROLE="$r" guard_classify "$role" 'gh pr merge 12 --squash')" in
+        deny*) ;; *) echo "CEL_ROLE=$r allowed a merge at $p"; rm -rf "$T"; return 1;;
+      esac
+    done
+  done
+  rm -rf "$T"
+}
 # `cel forge` is a door on both forges: its reads are everyone's, opening a
 # PR is the builder's (solo) and never an orchestrator's, and the
 # same writes by hand - tea, or curl at a forge's API - stay refused.

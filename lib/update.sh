@@ -90,14 +90,20 @@ _update_reconcile() {
 
 # CONFIG SECTIONS THAT WERE RENAMED. The liveness and triage classifiers read
 # `classifier:`; a box configured before the rename holds the same keys under
-# `console:`, whose header is renamed in place - once, its keys (the provider
-# key among them), comments and mode untouched. A box holding both is told
-# and left alone: merging would mean guessing which key wins. Never a
-# failure of the pass - an unrenamed section only leaves the classifiers on
-# their defaults.
+# `console:`. That section is COPIED to `classifier:` - its keys (the provider
+# key among them) and comments as they are, the file still 0600 - and
+# `console:` stays, because `cel update --rollback` to a version before the
+# rename brings back code that reads `console:` only. Once: a box that already
+# holds `classifier:` is left alone, and told only when the two differ
+# (merging would mean guessing which key wins). Never a failure of the pass -
+# an uncopied section only leaves the classifiers on their defaults.
 _update_config_sections() {
-  cel_config_rename_section console classifier \
-    || c_warn "$(cel_config_file) has both console: and classifier: - the classifiers read classifier: only; move what console: holds into it by hand"
+  local rc=0
+  cel_config_copy_section console classifier || rc=$?
+  case "$rc" in
+    1) c_warn "$(cel_config_file) has console: and classifier: with different values - the classifiers read classifier: only; reconcile them by hand" ;;
+    2) c_warn "could not copy console: to classifier: in $(cel_config_file) - the classifiers stay on their defaults until the next cel update" ;;
+  esac
   return 0
 }
 

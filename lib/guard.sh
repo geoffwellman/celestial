@@ -33,12 +33,18 @@ _CEL_GUARD=1
 # exactly where an orchestrator stands (the product's directory), so only the
 # launch can say which of the two it is. CEL_ROLE=member is a team member
 # (`cel run member`): it stands in its team's directory or worktree, which
-# path alone would read as root.
+# path alone would read as root. CEL_ROLE=reviewer and CEL_ROLE=lead are read
+# by guard_classify itself, and orchestrator is what the path says; any OTHER
+# non-empty CEL_ROLE (a retired role such as worker or console, a typo) fails
+# closed as solo - builder verbs, never a merge - rather than falling back to
+# the path, where it could read as an orchestrator or root.
 guard_role_of() { # <cwd>
   local p="$1"
-  case "${CEL_ROLE:-}" in core) printf core; return 0;; esac
-  case "${CEL_ROLE:-}" in solo) printf solo; return 0;; esac
-  case "${CEL_ROLE:-}" in member) printf member; return 0;; esac
+  case "${CEL_ROLE:-}" in
+    core|solo|member) printf '%s' "$CEL_ROLE"; return 0;;
+    ''|reviewer|lead|orchestrator) ;;
+    *) printf solo; return 0;;
+  esac
   local core="${CEL_CORE_DIR:-${XDG_DATA_HOME:-$HOME/.local/share}/cel/core}"
   case "$p" in "$core"|"$core"/*) printf core; return 0;; esac
   local d="$p"

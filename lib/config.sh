@@ -25,56 +25,70 @@ cel_config_get() { # <section> <key>
 
 # Rewrites one key in place and leaves every other section alone: the
 # classifier's provider and key live in this file too, and a writer that
-# rebuilt the whole
-# document from yq would drop the comments and reorder the sections of a file
-# a human maintains by hand.
+# rebuilt the whole document from yq would drop the comments and reorder the
+# sections of a file a human maintains by hand. The read, the rewrite and the
+# rename all happen under an flock on "<file>.lock", so two writers (a channel
+# switch and the reconcile pass's section copy) never lose each other's edit.
+# Non-zero when the write fails.
 cel_config_set() { # <section> <key> <value>
   local f dir
   f="$(cel_config_file)"
   dir="$(dirname "$f")"
-  mkdir -p "$dir"
-  if [ ! -f "$f" ]; then
-    (umask 077; printf '%s:\n  %s: %s\n' "$1" "$2" "$3" >"$f")
+  mkdir -p "$dir" || return 1
+  (
+    flock -x 9 || exit 1
+    if [ ! -f "$f" ]; then
+      (umask 077; printf '%s:\n  %s: %s\n' "$1" "$2" "$3" >"$f") || exit 1
+      chmod 600 "$f"
+      exit 0
+    fi
+    tmp="$(mktemp "$dir/.config.XXXXXX")" || exit 1
+    chmod 600 "$tmp"
+    awk -v want="$1" -v key="$2" -v val="$3" '
+      function emit() { if (!done) { printf "  %s: %s\n", key, val; done = 1 } }
+      /^[A-Za-z0-9_.-]+:/ {
+        if (insec && !done) emit()
+        insec = (index($0, want ":") == 1)
+        if (insec) seen = 1
+        print; next
+      }
+      insec && $0 ~ ("^[ \t]+" key ":") { emit(); next }
+      { print }
+      END {
+        if (insec && !done) emit()
+        else if (!seen) { printf "%s:\n  %s: %s\n", want, key, val }
+      }' "$f" >"$tmp" && mv -f "$tmp" "$f" || { rm -f "$tmp"; exit 1; }
     chmod 600 "$f"
-    return 0
-  fi
-  local tmp
-  tmp="$(mktemp "$dir/.config.XXXXXX")"
-  chmod 600 "$tmp"
-  awk -v want="$1" -v key="$2" -v val="$3" '
-    function emit() { if (!done) { printf "  %s: %s\n", key, val; done = 1 } }
-    /^[A-Za-z0-9_.-]+:/ {
-      if (insec && !done) emit()
-      insec = (index($0, want ":") == 1)
-      if (insec) seen = 1
-      print; next
-    }
-    insec && $0 ~ ("^[ \t]+" key ":") { emit(); next }
-    { print }
-    END {
-      if (insec && !done) emit()
-      else if (!seen) { printf "%s:\n  %s: %s\n", want, key, val }
-    }' "$f" >"$tmp" && mv "$tmp" "$f"
-  chmod 600 "$f"
-  return 0
+  ) 9>"$f.lock"
 }
 
-# Renames a section's header line in place - `<old>:` becomes `<new>:` - and
-# leaves its keys, its comments and every other section as they are. Nothing
-# when <old> is absent. Returns 1, writing nothing, when <new> already exists:
-# two sections are not merged by guessing which key wins.
-cel_config_rename_section() { # <old> <new>
-  local f dir tmp
+# Appends a copy of section <from> under the header <to> - its keys and
+# comments as they are - and leaves <from> and every other section in place,
+# so code that still reads <from> (a rollback to before a section rename)
+# keeps working. Nothing when the file or <from> is absent, or when <to>
+# already exists holding the same values. Returns 1, writing nothing, when
+# both exist and differ (two sections are not merged by guessing which key
+# wins); 2 when the write fails. Under the same lock as cel_config_set.
+cel_config_copy_section() { # <from> <to>
+  local f dir
   f="$(cel_config_file)"
   [ -f "$f" ] || return 0
-  grep -q "^$1:" "$f" || return 0
-  ! grep -q "^$2:" "$f" || return 1
   dir="$(dirname "$f")"
-  tmp="$(mktemp "$dir/.config.XXXXXX")"
-  chmod 600 "$tmp"
-  awk -v old="$1:" -v new="$2:" \
-    'index($0, old) == 1 { $0 = new substr($0, length(old) + 1) } { print }' "$f" >"$tmp" \
-    && mv "$tmp" "$f"
-  chmod 600 "$f"
-  return 0
+  (
+    flock -x 9 || exit 2
+    [ -f "$f" ] || exit 0
+    grep -q "^$1:" "$f" || exit 0
+    if grep -q "^$2:" "$f"; then
+      [ "$(yq -c ".$1" "$f" 2>/dev/null)" = "$(yq -c ".$2" "$f" 2>/dev/null)" ] && exit 0
+      exit 1
+    fi
+    tmp="$(mktemp "$dir/.config.XXXXXX")" || exit 2
+    chmod 600 "$tmp"
+    { cat "$f"
+      awk -v from="$1:" -v to="$2:" '
+        /^[A-Za-z0-9_.-]+:/ { insec = (index($0, from) == 1); if (insec) $0 = to substr($0, length(from) + 1) }
+        insec { print }' "$f"
+    } >"$tmp" && mv -f "$tmp" "$f" || { rm -f "$tmp"; exit 2; }
+    chmod 600 "$f"
+  ) 9>"$f.lock"
 }
