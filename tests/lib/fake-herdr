@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # An isolated fake herdr for the launch-readiness tests. No socket,
-# no real panes, no tokens: it answers the handful of calls `cel run` makes and
+# no real panes, no tokens: it answers the handful of calls `cel agent start` makes and
 # models ONE pane whose shell is slow to come up. State lives in $PF_DIR.
 #
 # Behaviour knobs (environment):

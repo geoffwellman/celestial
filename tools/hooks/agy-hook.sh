@@ -35,7 +35,7 @@ note() { # <idle|working>
     . "$CEL_ROOT/lib/rex.sh" 2>/dev/null || exit 0
     jq -e '.agent == "agy" and .backend == "rex"' "$CEL_REX_RECORD" >/dev/null 2>&1 || exit 0
     pid="$(rex_reporter_pid)" || exit 0
-    "$CEL_ROOT/bin/cel" sessions note "$pid" "$1" "$conv" >/dev/null 2>&1
+    "$CEL_ROOT/bin/cel" agent note "$pid" "$1" "$conv" >/dev/null 2>&1
   ) || true
 }
 mail() { "$CEL_ROOT/bin/cel" inbox read --for "$me" --workspace "$ws" 2>/dev/null || true; }

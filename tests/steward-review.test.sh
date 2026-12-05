@@ -336,7 +336,7 @@ test_review_sweep_falls_back_to_the_product_agent_with_a_note_once_per_head() {
   assert_contains "$(_rv_sent)" "bundle-orch steward: PR #9 on slots has FAILING checks" || { _rv_sent; sp_teardown; return 1; }
   assert_contains "$(_rv_sent)" "bundle-ui" || { sp_teardown; return 1; }
   assert_contains "$(_rv_sent)" "not running" || { sp_teardown; return 1; }
-  assert_contains "$(_rv_sent)" "cel run solo --product bundle --lane ui" || { sp_teardown; return 1; }
+  assert_contains "$(_rv_sent)" "cel agent start solo --product bundle --lane ui" || { sp_teardown; return 1; }
   # the nudge's window passes (still the same head): the nudge again, no note
   sed -i '/#9-red /d' "$CEL_STEWARD_STATE"
   _rv >/dev/null 2>&1
@@ -445,7 +445,7 @@ test_review_sweep_rust_matches_the_bash() {
   for c in first again laneup noroster; do sp_same "$c" || { sp_teardown; return 1; }; done
   local mail; mail="$(sp_got first mail)"
   assert_contains "$mail" "steward: PR #7 on widget is APPROVED - action it now (merge per policy, or surface for the human)." || { sp_teardown; return 1; }
-  assert_contains "$mail" "steward: PR #11 on widget has changes requested at its current head - address them on WG-5-e, push, and ask its reviewer to re-review (cel run reviewer --repo widget --pr 11 if none is running)." || { sp_teardown; return 1; }
+  assert_contains "$mail" "steward: PR #11 on widget has changes requested at its current head - address them on WG-5-e, push, and ask its reviewer to re-review (cel agent start reviewer --repo widget --pr 11 if none is running)." || { sp_teardown; return 1; }
   assert_contains "$mail" "PR #13 on widget has changes requested at its current head" || { sp_teardown; return 1; }
   assert_contains "$mail" "steward: PR #12 on widget has FAILING checks on WG-6-f - a red gate is a finding: fix it on the branch and push." || { sp_teardown; return 1; }
   assert_contains "$mail" "steward: PR #17 on widget (noticket) has no WG ticket in its branch name, so Linear cannot link it and it is invisible on the board. Find or create the ticket (cel-linear search / create), comment the PR link on it, and set its state. Name future branches WG-<n>-<slug>." || { sp_teardown; return 1; }

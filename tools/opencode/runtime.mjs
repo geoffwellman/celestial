@@ -81,7 +81,7 @@ export async function createPlugin(context, deps = {}) {
     notes = notes.then(async () => {
       try {
         const record = await ownedReceipt();
-        if (record) await run(cel, ['sessions', 'note', String(record.pid), next, native]);
+        if (record) await run(cel, ['agent', 'note', String(record.pid), next, native]);
       } catch { /* failed observation is not evidence of a native state */ }
     });
     return notes;
@@ -333,7 +333,7 @@ export async function createPlugin(context, deps = {}) {
       // replace it, including an unrelated root whose idle event arrives first.
       if (resumeCandidate || resumeError || sessionID) return;
       // Read the launch proof now rather than drop a root whose creation
-      // beat the first observer tick: a kickoff on the launch line (`cel run
+      // beat the first observer tick: a kickoff on the launch line (`cel agent start
       // --fresh --handoff`) creates and prompts the root about a second after
       // the launcher writes the proof, and a root dropped here is never bound
       // - its first turn and all later ones refused, no mail delivered. A root

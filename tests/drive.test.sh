@@ -131,7 +131,7 @@ console.log([coldBytes <= 2.1e6, cold.every(l => l.startsWith("{")), more.length
 }
 
 # ---- CLI: list / tail / send / receipt against a stubbed inventory ----
-# The roster is `cel sessions --json`: the stub herdr's agents plus the managed
+# The roster is `cel agent list --json`: the stub herdr's agents plus the managed
 # Rex receipts under $T/rex (none unless a test records one).
 _drive_fixture() { # -> sets T; herdr stub prints canned agent+pane lists
   T="$(mktemp -d)"; mkdir -p "$T/bin" "$T/inbox" "$T/ws/alpha/repos/widget"
@@ -161,7 +161,7 @@ _cel() { PATH="$T/bin:$PATH" CEL_INBOX_DIR="$T/inbox" CEL_REGISTRY="$T/registry.
 test_drive_list_reads_the_inventory_not_fleet() {
   command -v node >/dev/null || return 0
   _drive_fixture
-  local out; out="$(_cel drive list --json)"
+  local out; out="$(_cel agent list --orchestrators --json)"
   assert_eq "$(jq -r 'length' <<<"$out")" "1"
   assert_eq "$(jq -r '.[0].name' <<<"$out")" "widget-orch"
   assert_eq "$(jq -r '.[0].workspace' <<<"$out")" "alpha"
@@ -176,11 +176,11 @@ test_drive_list_reads_the_inventory_not_fleet() {
 test_drive_tail_json_and_since() {
   command -v node >/dev/null || return 0
   _drive_fixture
-  local out; out="$(_cel drive tail widget-orch --json)"
+  local out; out="$(_cel agent tail widget-orch --json)"
   assert_eq "$(jq -sr 'map(.kind)|join(",")' <<<"$out")" "user,thinking,assistant,tool,compaction,system,assistant"
-  out="$(_cel drive tail widget-orch --json --since x1)"
+  out="$(_cel agent tail widget-orch --json --since x1)"
   assert_eq "$(jq -sr 'map(.id)|join(",")' <<<"$out")" "a4"
-  out="$(_cel drive tail widget-orch)"
+  out="$(_cel agent tail widget-orch)"
   assert_contains "$out" "build the widget"
   rm -rf "$T"
 }
@@ -203,7 +203,7 @@ _drive_fixture_procs() {
 # stops and joins the whole group.
 _drive_follow_start() { # <tail args...> -> prints the group leader pid; output in $T/out
   setsid env PATH="$T/bin:$PATH" CEL_INBOX_DIR="$T/inbox" CEL_REGISTRY="$T/registry.yaml" CEL_REX_STATE="$T/rex" CEL_DRIVE_POLL_MS=100 \
-    "$CEL_ROOT/bin/cel" drive tail widget-orch --json --follow "$@" > "$T/out" 2>&1 &
+    "$CEL_ROOT/bin/cel" agent tail widget-orch --json --follow "$@" > "$T/out" 2>&1 &
   printf '%s' "$!"
 }
 _drive_follow_stop() { # <pid>
@@ -235,29 +235,29 @@ test_drive_tail_follow_sees_new_turns_and_session_swap() {
 test_drive_send_is_owner_mail_with_three_receipt_states() {
   command -v node >/dev/null || return 0
   _drive_fixture
-  local id; id="$(_cel drive send widget-orch "ship WG-9" --json 2>/dev/null | jq -r .id)"
+  local id; id="$(_cel agent send widget-orch "ship WG-9" --json 2>/dev/null | jq -r .id)"
   [ -n "$id" ] && [ "$id" != null ] || { echo "no id"; rm -rf "$T"; return 1; }
   # mail, from owner, kind owner - and never a keystroke into a pane
   assert_eq "$(jq -r 'select(.id=="'"$id"'") | "\(.from) \(.kind) \(.to)"' "$T/inbox/alpha.jsonl")" "owner owner widget-orch"
   if grep -Eq 'prompt|send-keys|send-text' "$T/herdr.log"; then echo "typed into a pane"; rm -rf "$T"; return 1; fi
-  assert_eq "$(_cel drive receipt "$id" --json | jq -r .state)" "queued"
+  assert_eq "$(_cel inbox receipt "$id" --json | jq -r .state)" "queued"
   _cel inbox read --for widget-orch --workspace alpha >/dev/null 2>&1
-  assert_eq "$(_cel drive receipt "$id" --json | jq -r .state)" "delivered"
+  assert_eq "$(_cel inbox receipt "$id" --json | jq -r .state)" "delivered"
   printf '{"type":"custom_message","id":"y1","parentId":"a4","customType":"cel-inbox","display":true,"content":"[%s] ship WG-9"}\n' "$id" >> "$T/session.jsonl"
-  assert_eq "$(_cel drive receipt "$id" --json | jq -r .state)" "in-conversation"
+  assert_eq "$(_cel inbox receipt "$id" --json | jq -r .state)" "in-conversation"
   rm -rf "$T"
 }
 
 test_drive_send_refuses_an_unknown_orchestrator() {
   command -v node >/dev/null || return 0
   _drive_fixture
-  assert_fails _cel drive send nobody-orch "hi"
+  assert_fails _cel agent send nobody-orch "hi"
   [ ! -s "$T/inbox/alpha.jsonl" ] || { echo "mailed a stranger"; rm -rf "$T"; return 1; }
   rm -rf "$T"
 }
 
 # A Rex orchestrator is a room like a Herdr one: listed from the one inventory
-# (`cel sessions --json`), its conversation read from the session its receipt
+# (`cel agent list --json`), its conversation read from the session its receipt
 # records, and owner mail to it accepted - never a keystroke into either.
 test_drive_lists_tails_and_mails_a_rex_orchestrator() {
   command -v node >/dev/null || return 0
@@ -269,15 +269,15 @@ test_drive_lists_tails_and_mails_a_rex_orchestrator() {
     '{name: "gadget-orch", agent: "omp", agent_status: "working", cwd: $c, workspace: $w, role: "solo", backend: "rex",
       rex_session: "session:g", rex_block: "block:g", pane_id: "rex/session:g/block:g", pid: $pid, pid_start: $ps,
       agent_session: {value: $s}}' > "$T/rex/gadget-orch.json"
-  local out; out="$(_cel drive list --json)"
+  local out; out="$(_cel agent list --orchestrators --json)"
   assert_eq "$(jq -r '[.[] | "\(.name):\(.backend):\(.workspace):\(.product):\(.status)"] | sort | join(",")' <<<"$out")" \
     "gadget-orch:rex:alpha:gadget:working,widget-orch:herdr:alpha:widget:idle"
   assert_eq "$(jq -r '.[] | select(.name == "gadget-orch") | "\(.session) \(.pane)"' <<<"$out")" "$T/rex-session.jsonl rex/session:g/block:g"
   # a Herdr pane's sidebar label is Herdr's; a Rex block has none
   assert_eq "$(jq -r '[.[] | "\(.name)=\(.label)"] | sort | join(",")' <<<"$out")" "gadget-orch=null,widget-orch=widget orchestrator"
-  out="$(_cel drive tail gadget-orch --json)"
+  out="$(_cel agent tail gadget-orch --json)"
   assert_eq "$(jq -sr 'map(.kind)|join(",")' <<<"$out")" "user,thinking,assistant,tool,compaction,system,assistant"
-  local id; id="$(_cel drive send gadget-orch "ship WG-10" --json 2>/dev/null | jq -r .id)"
+  local id; id="$(_cel agent send gadget-orch "ship WG-10" --json 2>/dev/null | jq -r .id)"
   [ -n "$id" ] && [ "$id" != null ] || { echo "no id"; rm -rf "$T"; return 1; }
   assert_eq "$(jq -r 'select(.id=="'"$id"'") | "\(.from) \(.kind) \(.to)"' "$T/inbox/alpha.jsonl")" "owner owner gadget-orch"
   if grep -Eq 'prompt|send-keys|send-text' "$T/herdr.log"; then echo "typed into a pane"; rm -rf "$T"; return 1; fi

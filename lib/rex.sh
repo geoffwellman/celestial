@@ -90,7 +90,7 @@ cel_agent_argv_name() { # <cmdline-file>
   return 1
 }
 
-# Where the box remembers each directory's last native session (cel run).
+# Where the box remembers each directory's last native session (cel agent start).
 _run_sessions_file() {
   if [ -n "${CEL_ORCH_SESSIONS:-}" ]; then printf '%s' "$CEL_ORCH_SESSIONS"
   elif [ -n "${CEL_TESTING:-}" ]; then printf '%s' "${TMPDIR:-/tmp}/cel-orch-sessions.json"
@@ -172,12 +172,12 @@ cel_agent_list() {
 
 _rex_preflight() { # name runtime; checked before anything is created
   local file; file="$(_rex_file "$1")"
-  command -v "${CEL_REX_BIN:-rex}" >/dev/null || die 'cel run: rex is not on PATH'
+  command -v "${CEL_REX_BIN:-rex}" >/dev/null || die 'cel agent start: rex is not on PATH'
   # An agent in a sandbox runs its runtime there, not here (_REX_EXEC).
-  [ -n "${_REX_SANDBOX:-}" ] || command -v "$(agent_get "$2" bin)" >/dev/null || die "cel run: executable for $2 is unavailable"
-  if [ -f "$file" ]; then _rex_receipt_valid "$file" || die "cel run: unreadable Rex receipt for $1; refusing to replace it"; fi
-  if [ -f "$file" ] && _rex_live "$file"; then die "cel run: $1 already runs in Rex"; fi
-  [ ! -e "$file.pending" ] && [ ! -e "$file.pid" ] || die "cel run: previous Rex launch for $1 is unresolved; inspect rex ls before retrying ($file.pending)"
+  [ -n "${_REX_SANDBOX:-}" ] || command -v "$(agent_get "$2" bin)" >/dev/null || die "cel agent start: executable for $2 is unavailable"
+  if [ -f "$file" ]; then _rex_receipt_valid "$file" || die "cel agent start: unreadable Rex receipt for $1; refusing to replace it"; fi
+  if [ -f "$file" ] && _rex_live "$file"; then die "cel agent start: $1 already runs in Rex"; fi
+  [ ! -e "$file.pending" ] && [ ! -e "$file.pid" ] || die "cel agent start: previous Rex launch for $1 is unresolved; inspect rex ls before retrying ($file.pending)"
 }
 
 rex_native_session_valid() { # runtime native id
@@ -240,17 +240,17 @@ _rex_launch_native() { # runtime cwd args...
       previous="$a"
     done
     [ -z "$_REX_NATIVE" ] || rex_native_session_valid "$rt" "$_REX_NATIVE" \
-      || die "cel run: $rt native resume must name its exact native session identity"
+      || die "cel agent start: $rt native resume must name its exact native session identity"
   fi
   if [ "$rt" = opencode ] && [ "$native_requested" = 1 ]; then
     # A v2 --session may CREATE a missing ID. Direct callers must carry the
     # same prepared scope as cmd_run; never infer it from an old receipt.
     [ -n "${CEL_OPENCODE_AGENT:-}" ] && [ -n "${AGENT_ROLE_FILE:-}" ] && [ -n "${CEL_OPENCODE_CONFIG_FILE:-}" ] \
-      || die 'cel run: OpenCode native resume requires the prepared scoped agent/config'
+      || die 'cel agent start: OpenCode native resume requires the prepared scoped agent/config'
     opencode_validate_config "${CEL_OPENCODE_AGENT#cel-}" "$AGENT_ROLE_FILE" "$CEL_OPENCODE_CONFIG_FILE" \
-      || die 'cel run: OpenCode native resume scope is not canonical'
+      || die 'cel agent start: OpenCode native resume scope is not canonical'
     opencode_validate_session "$_REX_NATIVE" "$cwd" "$CEL_OPENCODE_AGENT" "${wsdir:-}" \
-      || die 'cel run: refusing to publish an absent, mismatched, or unmigrated OpenCode native v2 root'
+      || die 'cel agent start: refusing to publish an absent, mismatched, or unmigrated OpenCode native v2 root'
   fi
 }
 
@@ -291,7 +291,7 @@ rex_launch_check() { # name runtime cwd prefix args...
   local name="$1" rt="$2" cwd="$3" prefix="$4" bin d script rc=0; shift 4
   [ "$rt" = opencode ] || return 0
   _rex_launch_native "$rt" "$cwd" "$@"
-  bin="$(command -v "$(agent_get "$rt" bin)")" || die "cel run: executable for $rt is unavailable"
+  bin="$(command -v "$(agent_get "$rt" bin)")" || die "cel agent start: executable for $rt is unavailable"
   d="$(_rex_state)"; mkdir -p "$d"; chmod 700 "$d"
   # A private file, as the real script: env.local values never ride an argv.
   script="$(mktemp "$d/.check.XXXXXX")" || return 1
@@ -397,7 +397,7 @@ _rex_agent_scope() { # <agent name>
 
 # Callers name the product agent whose session a reviewer or member joins in
 # _REX_HOST (and a member's feature in _REX_TEAM); without one the agent opens
-# a session of its own. An agent in a sandbox (cel run --sandbox) names its
+# a session of its own. An agent in a sandbox (cel agent start --sandbox) names its
 # sandbox in _REX_SANDBOX: its terminal runs `cel sandbox attach <id>`, the
 # agent's runtime being inside, so no runtime line and no native session here.
 # The launch takes the value and clears it, in the caller's scope and in the
@@ -418,7 +418,7 @@ _rex_launch() { # name runtime cwd label envprefix args...
   file="$(_rex_file "$name")"
   local lock
   exec {lock}>"$file.lock"
-  flock -n "$lock" || die "cel run: another Rex launch owns $name"
+  flock -n "$lock" || die "cel agent start: another Rex launch owns $name"
   local _REX_LAUNCH_FD="$lock"
   _rex_preflight "$name" "$rt"
   rm -f "$file"
@@ -448,7 +448,7 @@ _rex_launch() { # name runtime cwd label envprefix args...
   fi
   if [ -n "$host_session" ]; then
     if ! resp="$(_rex_cli window new -s "$host_session" "$name" --cwd "$cwd" --shell=none --keep-open --focus=false --json -- ${_REX_SCOPE[@]+"${_REX_SCOPE[@]}"} /bin/bash "$script")"; then
-      die "cel run: Rex launch was not acknowledged; inspect rex window ls -s $host_session before retrying ($name)"
+      die "cel agent start: Rex launch was not acknowledged; inspect rex window ls -s $host_session before retrying ($name)"
     fi
     session="$host_session"
     window="$(jq -er '.window_id | select(type == "string" and length > 0)' <<<"$resp")" || die 'Rex returned no window identity'
@@ -458,7 +458,7 @@ _rex_launch() { # name runtime cwd label envprefix args...
     if ! resp="$(_rex_cli new "$name" --cwd "$cwd" --window "$label" --shell=none --keep-open --json -- ${_REX_SCOPE[@]+"${_REX_SCOPE[@]}"} /bin/bash "$script")"; then
       # A timeout can have created a session: keep the script and pid receipt,
       # and refuse a blind retry; do not destroy an unobserved session.
-      die "cel run: Rex launch was not acknowledged; inspect rex ls before retrying ($name)"
+      die "cel agent start: Rex launch was not acknowledged; inspect rex ls before retrying ($name)"
     fi
     session="$(jq -er '.session_id' <<<"$resp")" || die 'Rex returned no session identity'
     block="$(jq -er '.initial_windows[0].block_ids[0]' <<<"$resp")" || die 'Rex returned no terminal identity'
@@ -479,11 +479,11 @@ _rex_launch() { # name runtime cwd label envprefix args...
     # closed keeps the pending markers: a blind retry stays refused.
     if _rex_launch_abandon "$name" "$session" "$window" "$block" "$host" "$pid"; then
       rm -f -- "$file.pid" "$file.pending" "$script"; exec {lock}>&-
-      c_err "cel run: Rex session $session $why ($name); its terminal was closed"
+      c_err "cel agent start: Rex session $session $why ($name); its terminal was closed"
       return 1
     fi
     exec {lock}>&-
-    c_err "cel run: Rex session $session $why ($name) and its terminal could not be closed; inspect rex capture -s $session -b $block, close it, then remove $file.pending before retrying"
+    c_err "cel agent start: Rex session $session $why ($name) and its terminal could not be closed; inspect rex capture -s $session -b $block, close it, then remove $file.pending before retrying"
     return 2
   fi
   local tmp; tmp="$(mktemp "$d/.record.XXXXXX")"; chmod 600 "$tmp"
@@ -733,7 +733,7 @@ rex_session_note() { # pid state [native session file/id]
 # changes, the runtimes that were live under the old one and whose receipts
 # are still that same launch - not stopped or retired (both remove the
 # receipt), not relaunched since (a new PID) - died with that server, and each
-# is resumed ONCE through the `cel run` line its own launch recorded: the
+# is resumed ONCE through the `cel agent start` line its own launch recorded: the
 # canonical door, with all its refusals, into its saved session, with its
 # explicit profile/model/thinking (a lane keeps its remembered choices). The
 # new generation is committed BEFORE any resume, so a later tick never
@@ -825,14 +825,14 @@ _rex_resume_veto() { # <receipt>
       reviewer)
         repo="$(jq -r '.repo // ""' "$f")"; pr="$(jq -r '.pr // "" | tostring' "$f")"
         ws="$(ws_name "$(jq -r '.workspace // ""' "$f")" 2>/dev/null || true)"
-        printf 'reviewers never resume - if %s#%s is still open: cel run reviewer --repo %s --pr %s%s' \
+        printf 'reviewers never resume - if %s#%s is still open: cel agent start reviewer --repo %s --pr %s%s' \
           "$repo" "$pr" "$repo" "$pr" "${ws:+ --workspace $ws}" ;;
       # A member's only door is cel team add (a one-time token), which is
       # the lead's: it opens the member as a window in the lead's session again.
       member)
         printf 'team members never resume - its lead retires and adds it again: cel team retire %s %s, then cel team add %s ...' \
           "$(jq -r '.team // "<feature>"' "$f")" "$(jq -r '.name // ""' "$f")" "$(jq -r '.team // "<feature>"' "$f")" ;;
-      *) printf 'its launch predates recorded relaunch lines - resume it by hand once (cel run ... --restart), which records one' ;;
+      *) printf 'its launch predates recorded relaunch lines - resume it by hand once (cel agent start ... --restart), which records one' ;;
     esac
     return 0
   fi
@@ -848,11 +848,16 @@ _rex_resume_veto() { # <receipt>
       "$cwd" "${have:-nothing}" "$want"
 }
 
-# Runs the receipt's recorded `cel run` line. REX_AUTOSTART=false: a server
+# A relaunch line recorded before the P2 renames starts `run`; it is read as
+# today's `cel agent start` (lib/renames.sh), so it is shown and run by its new
+# name. A jq function for every reader of .relaunch.
+REX_RELAUNCH_JQ='def relaunch_words: if .[0] == "run" then ["agent", "start"] + .[1:] else . end;'
+
+# Runs the receipt's recorded `cel agent start` line. REX_AUTOSTART=false: a server
 # started from a steward tick would live in the tick's cgroup and die with it.
 _rex_relaunch() { # <receipt>
   local -a argv=()
-  mapfile -d '' -t argv < <(jq -j '.relaunch[] | ., "\u0000"' "$1")
+  mapfile -d '' -t argv < <(jq -j "$REX_RELAUNCH_JQ"' .relaunch | relaunch_words | .[] | ., "\u0000"' "$1")
   [ "${#argv[@]}" -gt 1 ] || return 1
   (
     _rex_close_leases
@@ -914,7 +919,7 @@ _rex_relaunch_one() { # <name> <old-pid> [line-receipt] -> resumed|failed row
 }
 
 # A runtime that starts and then dies is a failure, not a resume. An OpenCode
-# launcher refuses AFTER `cel run` returns, so it is waited for until it
+# launcher refuses AFTER `cel agent start` returns, so it is waited for until it
 # admits its TUI or exits (rex_launch_settle, which closes a dead launch's
 # terminal and repeats its refusal line, kept here as the detail).
 _rex_resume_confirm() { # <rows> -> rows
@@ -1170,7 +1175,7 @@ _rex_owed_drop() { local d; d="$(_rex_owed_dir)"; rm -f -- "$d/$1.json" "$d/$1.t
 
 # AN OPERATOR'S STOP CANCELS WHAT IS OWED - and only an operator's: `cel
 # sessions owed --drop`, `cel ws down`, a team member's retirement. Never
-# rex_agent_stop or rex_agent_close: a retry's own relaunch line (`cel run
+# rex_agent_stop or rex_agent_close: a retry's own relaunch line (`cel agent start
 # ... --restart`) stops the dead launch's terminal through them, and a debt
 # dropped there would vanish the moment that relaunch failed. Taken under the
 # generation lock, so it never lands inside a steward's retry pass. rc 1 when
@@ -1243,7 +1248,7 @@ rex_resume_owed() {
     IFS=$'\t' read -r since last attempts after reason < "$f" || continue
     printf '%s\t%s\t%s\t%s\t%s\t%s\t%s\n' "$name" "$(jq -r '.workspace // ""' "$dir/$name.json" 2>/dev/null)" \
       "$since" "$last" "$attempts" "$reason" \
-      "$(jq -r '.relaunch // [] | join(" ")' "$dir/$name.json" 2>/dev/null)"
+      "$(jq -r "$REX_RELAUNCH_JQ"' .relaunch // [] | relaunch_words | join(" ")' "$dir/$name.json" 2>/dev/null)"
   done
 }
 
@@ -1662,20 +1667,20 @@ cmd_sessions() {
           else
             printf 'no newer rex from %s\n' "$_REX_ORIGIN"
           fi
-          _rex_upgrade_plan || die 'cel sessions rex-upgrade: a Rex receipt or the Rex session list is unreadable'
+          _rex_upgrade_plan || die 'cel agent rex-upgrade: a Rex receipt or the Rex session list is unreadable'
           printf 'busy: %s\nnot resumable: %s\nunmanaged sessions a restart would end: %s\n' \
             "${_REX_BUSY:-none}" "${_REX_HELD:-none}" "${_REX_FOREIGN:-none}" ;;
         '') _steward_rex_upgrade ;;
-        *) die 'usage: cel sessions rex-upgrade [--check]' ;;
+        *) die 'usage: cel agent rex-upgrade [--check]' ;;
       esac ;;
     --json) cel_agent_list ;;
     owed) shift; _rex_owed_cmd "$@" ;;
     '') cel_agent_list | jq -r '.result.agents[] | [ .name, (.backend // "herdr"), .agent, (.agent_status // "unknown"), .pane_id ] | @tsv' ;;
-    *) die 'usage: cel sessions [--json] | owed [--drop <name>] | retire-reviewer <repo>#<pr> [--focus F | --qa F] [--workspace W] [--dry-run] | rex-upgrade [--check]' ;;
+    *) die 'usage: cel agent list [--json] | owed [--drop <name>] | retire-reviewer <repo>#<pr> [--focus F | --qa F] [--workspace W] [--dry-run] | rex-upgrade [--check]' ;;
   esac
 }
 
-# `cel sessions owed`: the resumes the steward still owes after a Rex restart
+# `cel agent owed`: the resumes the steward still owes after a Rex restart
 # and keeps retrying; `--drop <name>` cancels one (an agent meant to stay
 # down). The drop waits for the generation lock, so it never lands in the
 # middle of a steward's retry that would write the debt back.
@@ -1686,16 +1691,16 @@ _rex_owed_cmd() {
       rows="$(rex_resume_owed)"
       if [ -z "$rows" ]; then printf 'no resume is owed\n'; return 0; fi
       while IFS=$'\t' read -r name ws since last attempts reason line; do
-        printf '%s  down since %s, %s tries: %s\n    by hand: cel %s\n    stop retrying: cel sessions owed --drop %s\n' \
+        printf '%s  down since %s, %s tries: %s\n    by hand: cel %s\n    stop retrying: cel agent owed --drop %s\n' \
           "$name" "$(date -d "@$since" '+%d %b %H:%M' 2>/dev/null || printf '%s' "$since")" "$attempts" "$reason" "$line" "$name"
       done <<<"$rows" ;;
     --drop)
-      [ $# = 2 ] && [[ "$2" =~ ^[A-Za-z0-9._-]+$ ]] || die 'usage: cel sessions owed --drop <name>'
-      [ -f "$(_rex_owed_dir)/$2.tsv" ] || die "cel sessions owed: no resume is owed to $2"
-      line="$(jq -r '.relaunch // [] | join(" ")' "$(_rex_owed_dir)/$2.json" 2>/dev/null)"
-      rex_owed_cancel "$2" || die 'cel sessions owed: a steward pass holds the Rex generation lock - retry in a minute'
+      [ $# = 2 ] && [[ "$2" =~ ^[A-Za-z0-9._-]+$ ]] || die 'usage: cel agent owed --drop <name>'
+      [ -f "$(_rex_owed_dir)/$2.tsv" ] || die "cel agent owed: no resume is owed to $2"
+      line="$(jq -r "$REX_RELAUNCH_JQ"' .relaunch // [] | relaunch_words | join(" ")' "$(_rex_owed_dir)/$2.json" 2>/dev/null)"
+      rex_owed_cancel "$2" || die 'cel agent owed: a steward pass holds the Rex generation lock - retry in a minute'
       c_ok "the steward will not resume $2${line:+ - bring it back by hand with: cel $line}" ;;
-    *) die 'usage: cel sessions owed [--drop <name>]' ;;
+    *) die 'usage: cel agent owed [--drop <name>]' ;;
   esac
 }
 

@@ -238,7 +238,7 @@ doctor_setup_lines() { # <wsdir> <name>
 
 # pi's auth file stores the Anthropic OAuth expiry alongside its access token.
 # Do not inspect or print the token: an absent expiry is unknown, not valid.
-# Review-only profiles are excluded: cel run reviewer always routes them
+# Review-only profiles are excluded: cel agent start reviewer always routes them
 # through the gateway (a QA agent's `qa` binding too: it runs as a reviewer),
 # so their availability does not depend on pi's login.
 doctor_pi_anthropic_lines() { # <wsdir> <workspace name> -> one status line or nothing
@@ -246,7 +246,7 @@ doctor_pi_anthropic_lines() { # <wsdir> <workspace name> -> one status line or n
   profile="$(_yqr_ws -r '
     . as $ws
     | [
-        ($ws.worker_profiles // {} | to_entries[]) as $p
+        ($ws | ((.worker_profiles // {}) + (.profiles // {})) | to_entries[]) as $p
         | select($p.value.runtime == "pi")
         | select(($p.value.model // "") | test("^claude"))
         | select($p.value.via != "gateway")
@@ -293,6 +293,18 @@ doctor_review_post_line() { # <wsdir> <workspace name> -> one warning line or no
   printf '%s: review.post: %s no longer posts verdicts - a reviewer records its verdict with cel pr review and reports it by inbox; on the forge an agent only comments. Remove review.post\n' "$2" "$p"
 }
 
+# `worker_profiles:` is now `profiles:` (lib/renames.sh). Both are read for
+# one release - profiles: wins a name both declare - so a file still holding
+# the old key is told to rename it.
+doctor_worker_profiles_line() { # <wsdir> <workspace name> -> one warning line or nothing
+  local f
+  for f in "$1/workspace.yaml" "$1/workspace.local.yaml"; do
+    [ -f "$f" ] || continue
+    [ "$(_yqr -r 'has("worker_profiles")' "$f" 2>/dev/null)" = true ] || continue
+    printf '%s: %s still has worker_profiles: - it is now profiles: (rename it; worker_profiles: is read until %s, and profiles: wins a name both declare)\n' "$2" "${f##*/}" "$CEL_RENAMES_UNTIL"
+  done
+}
+
 # The box's own settings are `box:` in config.yaml. For one day they were
 # `host:` (lib/renames.sh), so `host:` is still read for one release - box
 # wins wherever both set a key - and a file holding it is told to rename it.
@@ -305,10 +317,10 @@ doctor_box_config_line() { # -> one warning line or nothing
 
 # A REPO A LANE OWNS (repos[].lane, lib/workspace.sh ws_repo_pr_owner) has to
 # name a lane that is real. One warning per repo whose declared lane is not:
-#   - a value no lane can have (not a string, not a name `cel run solo --lane`
+#   - a value no lane can have (not a string, not a name `cel agent start solo --lane`
 #     accepts, or one whose mailbox would be cut at 32 characters): ignored,
 #     so the repo's PRs stay with the product's agent;
-#   - a lane with no lane-state record on this box. `cel run solo --lane`
+#   - a lane with no lane-state record on this box. `cel agent start solo --lane`
 #     makes .cel/solo/<product>/lane-<lane> (its role file, its remembered
 #     choices) at its first launch, so a name without one was never started
 #     here - a typo, or a lane still to start - and the steward hands the
@@ -333,7 +345,7 @@ doctor_repo_lane_lines() { # <wsdir> <workspace name> -> warning lines, or nothi
       continue
     fi
     [ ! -d "$(ws_solo_dir "$wsdir" "$p")/lane-$lane" ] || continue
-    printf "%s/%s: repos[].lane '%s' is not a lane of %s this box has ever started (no %s) - until it runs, the steward hands %s's PR nudges to %s-orch with a note. Fix the name, or start it: cel run solo --product %s --lane %s\n" \
+    printf "%s/%s: repos[].lane '%s' is not a lane of %s this box has ever started (no %s) - until it runs, the steward hands %s's PR nudges to %s-orch with a note. Fix the name, or start it: cel agent start solo --product %s --lane %s\n" \
       "$n" "$r" "$lane" "$p" "$(ws_solo_dir "$wsdir" "$p")/lane-$lane" "$r" "$p" "$p" "$lane"
   done
 }
@@ -387,7 +399,7 @@ doctor_repo_owns_paths_lines() { # <wsdir> <workspace name> -> warning lines, or
 }
 
 # workspace.local.yaml is allowed to override role_profiles, add
-# worker_profiles, override env: keys, name me: and set a product's
+# profiles, override env: keys, name me: and set a product's
 # orchestrator: manual (see lib/yaml.sh:_ws_effective_json; the allowed keys
 # are _WS_LOCAL_KEYS there).
 # Everything else it might contain is silently ignored by the merge, on
@@ -655,6 +667,9 @@ check_workspaces() {
     [ -z "$setupline" ] || c_warn "$setupline"
     while IFS= read -r setupline; do
       [ -z "$setupline" ] || c_warn "$setupline"
+    done < <(doctor_worker_profiles_line "$path" "$n")
+    while IFS= read -r setupline; do
+      [ -z "$setupline" ] || c_warn "$setupline"
     done < <(doctor_repo_lane_lines "$path" "$n")
     while IFS= read -r setupline; do
       [ -z "$setupline" ] || { c_err "$setupline"; fail=1; }
@@ -856,7 +871,7 @@ doctor_stale_orchestrator_lines() {
 
 # WHAT CORE LAUNCHES WITH, and from where: agents.yaml `defaults.core`, or
 # this box's own `core:` block in the box config over it. An override core
-# cannot launch with is a failure - the next `cel core` would refuse.
+# cannot launch with is a failure - the next `cel agent start core` would refuse.
 doctor_core_line() { # -> 1 when core's settings cannot launch
   # shellcheck source=lib/run.sh
   . "${BASH_SOURCE[0]%/*}/run.sh"
@@ -943,7 +958,7 @@ doctor_rex_owed_lines() { # -> 1 when any resume is owed
   local name ws since last attempts reason line bad=0
   while IFS=$'\t' read -r name ws since last attempts reason line; do
     [ -n "$name" ] || continue
-    c_err "$name is down since a Rex restart ($(date -d "@$since" '+%d %b %H:%M' 2>/dev/null || printf '%s' "$since"), $attempts tries): $reason - the steward keeps retrying; by hand: cel $line; meant to stay down: cel sessions owed --drop $name"
+    c_err "$name is down since a Rex restart ($(date -d "@$since" '+%d %b %H:%M' 2>/dev/null || printf '%s' "$since"), $attempts tries): $reason - the steward keeps retrying; by hand: cel $line; meant to stay down: cel agent owed --drop $name"
     bad=1
   done < <(rex_resume_owed)
   return "$bad"
@@ -955,7 +970,7 @@ doctor_rex_owed_lines() { # -> 1 when any resume is owed
 # them, never shown as a version. 1 when the agent does not run.
 # Asked in the global mise context (shim_global_dir: $HOME), the node agents
 # get unless a workspace's own mise config selects another - so the answer
-# is the same whichever directory doctor runs from; cel run checks the
+# is the same whichever directory doctor runs from; cel agent start checks the
 # launch's own directory. A check that timed out is a warning, not a verdict.
 doctor_agent_bin_line() { # <agent>
   local a="$1" bin out pkg old g sd=0

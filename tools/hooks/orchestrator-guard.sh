@@ -53,7 +53,7 @@ cmd="$(printf '%s' "$in" | jq -r '.tool_input.command // empty' 2>/dev/null)"
 path="$(printf '%s' "$in" | jq -r '.tool_input.file_path // .tool_input.notebook_path // empty' 2>/dev/null)"
 
 # Panes outside the plane (`other`: a reviewer, a scratch session) go through
-# the same classifiers, which refuse them only the tokens, `cel run member`
+# the same classifiers, which refuse them only the tokens, `cel agent start member`
 # and forge review verdicts. Whether a one-off is honoured is lib/guard.sh's
 # (guard_override_honoured): never for a member, never for a forge verdict.
 verdict=allow

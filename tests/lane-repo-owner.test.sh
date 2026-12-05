@@ -43,7 +43,7 @@ test_repo_pr_owner_is_the_declared_lane_and_the_product_agent_otherwise() {
   rm -rf "$T"
 }
 
-# What is not a lane name (cel run solo --lane refuses it) names no lane.
+# What is not a lane name (cel agent start solo --lane refuses it) names no lane.
 test_repo_pr_owner_ignores_what_is_not_a_lane_name() {
   _lo_ws
   local v
@@ -168,14 +168,14 @@ test_policy_review_line_names_the_lane_for_its_repo() {
 
 # --- doctor --------------------------------------------------------------------
 # The lane must be real: a lane-state record (the lane's own directory, which
-# `cel run solo --lane` creates) or a name that cannot be one is warned about.
+# `cel agent start solo --lane` creates) or a name that cannot be one is warned about.
 test_doctor_repo_lane_lines_checks_the_lane_is_real() {
   _lo_ws
   assert_eq "$(doctor_repo_lane_lines "$T" demo)" ""
   rm -rf "$T/.cel/solo/bundle/lane-ui"
   local out; out="$(doctor_repo_lane_lines "$T" demo)"
   assert_contains "$out" "demo/widget: repos[].lane 'ui'" || { echo "$out"; rm -rf "$T"; return 1; }
-  assert_contains "$out" "cel run solo --product bundle --lane ui" || { echo "$out"; rm -rf "$T"; return 1; }
+  assert_contains "$out" "cel agent start solo --product bundle --lane ui" || { echo "$out"; rm -rf "$T"; return 1; }
   yq -y '(.repos[] | select(.name == "widget")).lane = "Slot Builder"' "$T/workspace.yaml" > "$T/w" && mv "$T/w" "$T/workspace.yaml"
   out="$(doctor_repo_lane_lines "$T" demo)"
   assert_contains "$out" "is not a lane name" || { echo "$out"; rm -rf "$T"; return 1; }

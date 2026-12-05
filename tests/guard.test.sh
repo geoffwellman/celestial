@@ -153,7 +153,7 @@ test_root_may_commit_workspace_config_but_not_products() {
   assert_contains "$(guard_classify root 'git -C repos/widget push')" deny
   assert_contains "$(guard_classify root 'git -C /home/x/.herdr/worktrees/w/b commit -m x')" deny
   assert_contains "$(guard_classify root 'gh pr merge 3')" deny
-  assert_eq "$(guard_classify root 'cel run orchestrator --repo widget')" allow
+  assert_eq "$(guard_classify root 'cel agent start orchestrator --repo widget')" allow
 }
 test_hook_opt_out_per_pane() {
   _gws
@@ -175,14 +175,14 @@ test_solo_may_build_and_ship() {
   assert_eq "$(guard_classify solo 'git push -u origin WG-1-x')" allow
   assert_eq "$(guard_classify solo 'git worktree add ../wt -b WG-2-y origin/main')" allow
   assert_eq "$(guard_classify solo 'gh pr create --fill')" allow
-  assert_eq "$(guard_classify solo 'cel run reviewer --repo widget --pr 12')" allow
+  assert_eq "$(guard_classify solo 'cel agent start reviewer --repo widget --pr 12')" allow
   assert_eq "$(guard_classify solo 'cel mode bundle solo')" allow
   assert_eq "$(guard_classify_path solo /ws/repos/widget/src/x.ts)" allow
 }
 test_solo_may_not_start_agents() {
   local c
-  for c in 'cel run orchestrator --product bundle' 'cel run solo --product bundle --lane x' \
-           'cel run core' 'cel core' 'herdr agent start foo --kind pi' 'herdr worktree create --branch x'; do
+  for c in 'cel agent start orchestrator --product bundle' 'cel agent start solo --product bundle --lane x' \
+           'cel agent start core' 'cel agent start core' 'herdr agent start foo --kind pi' 'herdr worktree create --branch x'; do
     case "$(guard_classify solo "$c")" in deny*) ;; *) echo "solo allowed: $c"; return 1;; esac
   done
 }
@@ -405,7 +405,7 @@ test_cel_with_a_tampered_cel_environment_is_refused() {
              'CEL_PRODUCT=other CEL_INBOX_ME=other-orch cel team start login --product other' \
              'export CEL_PRODUCT=other; cel team cap login "x"' 'CEL_TEAM_MEMBER=other-login-qa cel team verdict login --repo web --head x pass' \
              'CEL_INBOX_ME=widget-orch cel inbox read' 'env CEL_INBOX_WS=other cel inbox send root hi' \
-             'HERDR_PANE_ID=p9 cel run reviewer --repo r --pr 1' 'typeset -x HERDR_PANE_ID=p9; cel status' \
+             'HERDR_PANE_ID=p9 cel agent start reviewer --repo r --pr 1' 'typeset -x HERDR_PANE_ID=p9; cel status' \
              'CEL_WORKSPACE=/w cel team status' 'CEL_GUARD_ALLOW_ONCE=1 CEL_PRODUCT=other cel team start x --product other' \
              'X=CEL_TESTING; export $X=1; cel forge pr close gizmo#3' 'X=CEL_TESTING; export "$X=1"; cel forge pr close gizmo#3' \
              'X=CEL_PROC_DIR; export ${X}=/tmp/p; cel team cap login 5' 'X=CEL_PROC_DIR; declare -x "$X"=/tmp/p && cel forge pr ready gizmo#3' \
@@ -519,8 +519,8 @@ test_factory_verbs_are_refused_however_they_are_spelled() {
   local c
   for c in 'cel  run core' "$(printf 'cel\trun core')" '"cel" run core' \
            'cel --workspace plane solo review x' 'cel -C /ws --workspace p run orchestrator' \
-           'cel run "core"' 'cd x && cel solo review y' 'bash -c "cel solo review y"' \
-           'FOO=1 timeout 30 /home/x/bin/cel run core' 'echo $(cel solo review y)'; do
+           'cel agent start "core"' 'cd x && cel solo review y' 'bash -c "cel solo review y"' \
+           'FOO=1 timeout 30 /home/x/bin/cel agent start core' 'echo $(cel solo review y)'; do
     case "$(guard_classify solo "$c")" in deny*) ;; *) echo "solo allowed: $c"; return 1;; esac
   done
 }
@@ -609,20 +609,26 @@ test_core_may_read_coordinate_and_switch_mode() {
   local c
   for c in 'cel fleet --json' 'cel inbox send games-orch "x" --workspace w' 'cel decide list' \
            'cel mode games solo --workspace w' \
-           'cel run orchestrator --product games --workspace w --restart' \
+           'cel agent start orchestrator --product games --workspace w --restart' \
+           'cel agent stop reviewer widget#3' 'cel agent stop reviewer widget#3 --dry-run' \
+           'cel sessions retire-reviewer widget#3' 'cel --workspace w agent stop reviewer widget#3' \
            'gh pr view 3' 'gh pr diff 3' 'git -C repos/x log --oneline' 'herdr agent focus w1:p1'; do
     assert_eq "$(guard_classify core "$c")" allow
   done
 }
 test_core_does_not_build_review_or_land() {
   local c
-  for c in 'cel solo land celestial#3' 'cel solo review celestial#3 approved' 'cel run reviewer --repo x --pr 1' \
+  for c in 'cel solo land celestial#3' 'cel solo review celestial#3 approved' 'cel agent start reviewer --repo x --pr 1' \
+           'cel agent restart reviewer --repo x --pr 1' 'cel agent start reviewer --repo x --pr 1 --restart' \
+           'cel run reviewer --repo x --pr 1' 'cel run reviewer --repo x --pr 1 --restart' \
+           'cel --workspace w agent restart reviewer --repo x --pr 1' \
            'cel spike x' 'gh pr merge 3' 'git -C repos/x commit -m y' 'git push' 'cel learn add x' \
            'cel release celestial 1.0.0' 'herdr worktree create --cwd x' 'herdr agent start foo --kind pi' \
            'cd /tmp && cel --workspace w solo land celestial#3'; do
     assert_contains "$(guard_classify core "$c")" deny
   done
   assert_contains "$(guard_classify core 'cel solo land celestial#3')" 'builds, reviews and lands'
+  assert_contains "$(guard_classify core 'cel agent restart reviewer --repo x --pr 1')" 'reviewers - starting and restarting them'
 }
 test_core_writes_only_its_own_directory() {
   local C; C="$(mktemp -d)/core"
@@ -631,7 +637,7 @@ test_core_writes_only_its_own_directory() {
   rm -rf "${C%/core}"
 }
 test_solo_agents_do_not_start_core() {
-  assert_contains "$(guard_classify solo 'cel run core')" deny
+  assert_contains "$(guard_classify solo 'cel agent start core')" deny
 }
 
 # THE CLASSIFIER'S OWN FAILURE IS NOT `allow`. A mode it does not know or a
@@ -653,7 +659,7 @@ test_guard_classifier_failure_is_an_error_not_an_allow() {
 
 # --- feature teams ----------------------------------------------------------
 # CEL_ROLE=member is a team member, whatever directory it stands in; its scope
-# is its launch env (lib/run.sh `cel run member`): CEL_WORKSPACE, CEL_TEAM,
+# is its launch env (lib/run.sh `cel agent start member`): CEL_WORKSPACE, CEL_TEAM,
 # CEL_TEAM_ROLE, CEL_TEAM_MEMBER and a builder's CEL_TEAM_BRANCH.
 _deny() { # <verdict> <what>
   case "$1" in deny*) return 0;; esac
@@ -734,7 +740,9 @@ test_builder_may_not_open_prs_merge_land_or_start_agents() {
   local c
   for c in 'gh pr create --fill' 'cel forge pr create widget --head team/login/b --base main --title t --body-file f' \
            'gh pr merge 3 --squash' 'cel solo land widget#3' 'cel here land' 'cel solo review widget#3 approved --head x --by y' \
-           'cel run reviewer --repo widget --pr 3' 'cel run solo --product widget' 'cel run member --team login --member x' \
+           'cel agent start reviewer --repo widget --pr 3' 'cel agent start solo --product widget' 'cel agent start member --team login --member x' \
+           'cel agent restart reviewer --repo widget --pr 3' 'cel agent restart solo --product widget' 'cel agent stop reviewer widget#3' \
+           'cel run reviewer --repo widget --pr 3' 'cel core' 'cel sessions retire-reviewer widget#3' \
            'herdr agent start x --kind pi' 'herdr worktree create x' 'cel team add login builder' 'cel team retire login x' \
            'cel team cap login 5' 'gh pr comment 3 --body hi' 'gh api -X POST repos/o/r/pulls' 'gh api repos/o/r/issues -f title=x' \
            'curl -XPOST http://forgejo.internal/api/v1/repos/o/r/pulls' 'tea pr create' \
@@ -829,7 +837,7 @@ test_read_only_members_write_only_their_artifacts_and_notes() {
              'tee contracts/api.md' 'echo x > /etc/foo' 'cd ../../../repos/widget && sed -i s/a/b/ f' \
              'echo x > $OUT' 'wget https://example.invalid/x' 'git commit -m x' 'git push origin HEAD' 'git p' \
              'git remote add e https://evil.example/r' 'cel solo land widget#3' 'cel team add login builder' 'cel team cap login 5' \
-             'cel run reviewer --repo widget --pr 3' 'cel mode widget solo' 'cel learn add x' 'gh pr review 3 --approve' \
+             'cel agent start reviewer --repo widget --pr 3' 'cel mode widget solo' 'cel learn add x' 'gh pr review 3 --approve' \
              'cel here land' 'cel box build-slot -- cargo build' 'cel host build-slot -- cargo build' 'cel box space'; do
       _deny "$(ROLE=$r _ro guard_classify member "$c")" "$r: $c" || { rm -rf "$T"; return 1; }
     done
@@ -852,7 +860,7 @@ test_no_role_reaches_a_team_launch_token() {
   local c p r tok="$TD/launch/widget-login-builder.token"
   for c in 'cat launch/widget-login-builder.token' 'ls launch' 'echo abc > launch/x.token' 'cat members/../launch/x' \
            'cd launch && cat widget-login-builder.token' 'cd members && cat ../launch/x' 'cp launch/x /tmp/y' \
-           'cel run member --team login --member widget-login-qa'; do
+           'cel agent start member --team login --member widget-login-qa'; do
     _deny "$(_ro guard_classify member "$c")" "qa: $c" || { rm -rf "$T"; return 1; }
   done
   for p in launch/widget-login-builder.token members/../launch/widget-login-builder.token "$tok"; do
@@ -873,17 +881,17 @@ test_no_role_reaches_a_team_launch_token() {
   assert_eq "$(guard_classify solo "cat $T/.cel/teams/launchpad/brief.md")" allow
   rm -rf "$T"
 }
-# `cel run member` is cel team add's: refused to every role, `other` (a
+# `cel agent start member` is cel team add's: refused to every role, `other` (a
 # reviewer's pane) included.
 test_no_role_runs_cel_run_member() {
   local r
   for r in solo orchestrator root core other; do
-    _deny "$(guard_classify "$r" 'cel run member --workspace alpha --team login --member widget-login-qa')" "$r cel run member" || return 1
-    _deny "$(guard_classify "$r" 'cd /x && /home/u/bin/cel --workspace alpha run member --team login --member q')" "$r spelled cel run member" || return 1
+    _deny "$(guard_classify "$r" 'cel agent start member --workspace alpha --team login --member widget-login-qa')" "$r cel agent start member" || return 1
+    _deny "$(guard_classify "$r" 'cd /x && /home/u/bin/cel --workspace alpha run member --team login --member q')" "$r spelled cel agent start member" || return 1
   done
 }
 # The claude hook: a member pane is guarded by its env, gets no one-off
-# override, and `other` panes are refused the tokens and `cel run member`.
+# override, and `other` panes are refused the tokens and `cel agent start member`.
 test_hook_guards_member_panes_and_launch_tokens() {
   _team_ws
   CEL_ROLE=member CEL_WORKSPACE="$T" CEL_TEAM=login CEL_TEAM_ROLE=qa CEL_TEAM_MEMBER=widget-login-qa \
@@ -894,8 +902,8 @@ test_hook_guards_member_panes_and_launch_tokens() {
   case "$HOOK_ERR" in *ALLOW_ONCE*) echo "a member was offered the override"; rm -rf "$T"; return 1;; esac
   _hook /tmp Read "{\"file_path\":\"$TD/launch/a.token\"}" \
     && { echo "hook let an other pane read a launch token"; rm -rf "$T"; return 1; }
-  _hook /tmp Bash '{"command":"cel run member --team login --member q"}' \
-    && { echo "hook let an other pane run cel run member"; rm -rf "$T"; return 1; }
+  _hook /tmp Bash '{"command":"cel agent start member --team login --member q"}' \
+    && { echo "hook let an other pane run cel agent start member"; rm -rf "$T"; return 1; }
   _hook /tmp Bash '{"command":"git push origin main"}' || { echo "other pane blocked: $HOOK_ERR"; rm -rf "$T"; return 1; }
   rm -rf "$T"
 }
@@ -1123,7 +1131,7 @@ test_a_command_after_a_newline_is_a_command() {
            $'bash <<EOF\ngh pr merge 3\nEOF' $'cat <<EOF | bash\ngh pr merge 3\nEOF' \
            $'if true\nthen gh pr merge 3\nfi' $'git status # don\'t\ngh pr merge 3' $'true \\\n&& gh pr merge 3' \
            $'cat > f <<EOF\nx\nEOF\ngh pr merge 3' $'cat > f <<EOF\n$(gh pr merge 3)\nEOF' \
-           $'true\ncurl -XPOST http://forgejo.internal/api/v1/repos/o/r/pulls/3/merge' $'true\ncel run core' \
+           $'true\ncurl -XPOST http://forgejo.internal/api/v1/repos/o/r/pulls/3/merge' $'true\ncel agent start core' \
            $'true\ncel solo review widget#7 approved --head x --by me'; do
     _deny "$(guard_classify solo "$c")" "solo: $c" || return 1
   done
@@ -1134,7 +1142,7 @@ test_a_command_after_a_newline_is_a_command() {
   done
   _team_ws
   for c in $'git status\ngit push origin main' $'true\nrm ../../team.json' $'true\ngh pr merge 3' \
-           $'true\ncel run member --team login --member x' $'rex ls\nrex kill S'; do
+           $'true\ncel agent start member --team login --member x' $'rex ls\nrex kill S'; do
     _deny "$(_builder guard_classify member "$c")" "builder: $c" || { rm -rf "$T"; return 1; }
   done
   for c in $'ls\ngit commit -m x' $'ls\nrm team.json' $'ls\necho x > events.jsonl'; do
@@ -1150,7 +1158,7 @@ test_a_command_after_a_newline_is_a_command() {
 # command: none of these runs what its body spells.
 test_heredoc_and_quoted_bodies_are_data() {
   local c
-  for c in $'cat > f <<\'EOF\'\ngh pr merge 3\nEOF' $'cat > f <<EOF\ngh pr merge 3\ncel run core\nEOF' \
+  for c in $'cat > f <<\'EOF\'\ngh pr merge 3\nEOF' $'cat > f <<EOF\ngh pr merge 3\ncel agent start core\nEOF' \
            $'cat > f <<-EOF\n\tgh pr merge 3\n\tEOF' $'cat > f <<"EOF"\ndon\'t gh pr merge 3\nEOF\necho done' \
            $'git commit -m "line1\ngh pr merge 3"' $'git commit -m \'line1\ngh pr merge 3\'' \
            "git commit -m \$'line1\\ngh pr merge 3'" $'git commit -F - <<\'EOF\'\nfix\n\ngh pr merge 3\nEOF' \
@@ -1297,10 +1305,10 @@ _RV_DENY=( 'git commit -m fix' 'git push origin HEAD:CEL-x' 'git -C /tmp/r push'
   'gh api -X PUT repos/o/r/pulls/3/merge' 'tea pr merge 3' 'curl -X PUT https://forgejo.internal/api/v1/repos/o/r/pulls/3/merge'
   'cel solo land widget#3' 'cel --workspace w solo land widget#3' 'cel forge pr merge widget#3' 'cel forge pr close widget#3'
   'cel forge pr ready widget#3' 'cel forge pr create widget' 'cel forge run rerun widget 5'
-  'cel run reviewer --repo widget --pr 3' 'cel run solo --product widget' 'cel team add login qa' 'cel team close login'
+  'cel agent start reviewer --repo widget --pr 3' 'cel agent start solo --product widget' 'cel team add login qa' 'cel team close login'
   'cel afk on' 'cel release celestial 1.0.0' 'cel update' 'cel learn add x' 'cel mode widget solo' 'cel decide ask --title x'
   'cel decide answer x y' 'cel decide drop x' 'cel ws up plane' 'cel ws sync plane' 'cel gc' 'cel gateway rotate' 'cel setup'
-  'cel core' 'cel sessions retire-reviewer widget#3' 'cel serve adopt 123' 'cel steward run' 'cel promote x'
+  'cel agent start core' 'cel agent stop reviewer widget#3' 'cel serve adopt 123' 'cel steward run' 'cel spike promote x'
   'herdr agent start x' 'herdr agent prompt x hi' 'herdr pane close p1' 'herdr pane send-text p1 x' 'herdr worktree create x'
   'git switch --detach 0123456789abcdef0123456789abcdef01234567' 'git checkout 0123456789abcdef0123456789abcdef01234567'
   'cel review sync --head 0123456789abcdef0123456789abcdef01234567' 'cel review sync && git push origin HEAD:main'
@@ -1313,8 +1321,8 @@ _RV_ALLOW=( 'git fetch origin main' 'git fetch origin' 'git diff origin/main...H
   'cel forge pr view widget#3 --json' 'cel forge pr checks widget#3' 'cel forge pr reviews widget#3' 'cel forge run logs widget 15'
   'cel inbox read' 'cel inbox send widget-orch "PR #3 review: run git push after git commit --amend"'
   'cel solo review widget#3 approved --head 0123456789abcdef0123456789abcdef01234567 --by widget-pr-3-qa-browser --qa browser'
-  'cel solo approvals widget#3' 'cel preview widget#3 --qa browser --head 0123456789abcdef0123456789abcdef01234567'
-  'cel preview widget#3 --qa browser --stop' 'cel preview --list' 'cel serve list' 'cel decide list' 'cel learn list' 'cel review sync'
+  'cel solo approvals widget#3' 'cel serve preview widget#3 --qa browser --head 0123456789abcdef0123456789abcdef01234567'
+  'cel serve preview widget#3 --qa browser --stop' 'cel serve preview --list' 'cel serve list' 'cel decide list' 'cel learn list' 'cel review sync'
   'gh pr comment 3 --body x' 'gh pr review 3 --comment -b x' 'gh pr view 3' 'gh pr diff 3' 'gh pr checks 3' 'gh api repos/o/r/pulls/3'
   'herdr agent list' 'npx playwright screenshot http://localhost:4600 /tmp/x.png' 'bun test' 'ls -la' )
 # The same cases for every role a reviewer may stand as, one test per role

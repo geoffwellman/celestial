@@ -94,7 +94,7 @@ const run = (cmd, args, timeout = 15000) =>
 // Per-key upstream caches, served stale-while-revalidate: tools/dash/cached.mjs.
 const { cache, cached } = createCached();
 
-// WHO IS RUNNING, whichever terminal holds it: `cel sessions --json`, which
+// WHO IS RUNNING, whichever terminal holds it: `cel agent list --json`, which
 // is lib/rex.sh's cel_agent_list - Herdr's agents plus every managed Rex
 // session, the one inventory launches, the budget and gc read. `herdr agent
 // list` alone left every Rex agent (most orchestrators, lanes, core and their
@@ -121,7 +121,7 @@ const agentRow = (a) => {
   };
 };
 const agents = () => cached('agents', 8000, async () => {
-  const out = await run(join(CEL_ROOT, 'bin/cel'), ['sessions', '--json']);
+  const out = await run(join(CEL_ROOT, 'bin/cel'), ['agent', 'list', '--json']);
   try {
     const list = JSON.parse(out).result.agents;
     return Array.isArray(list) ? list.filter((a) => a && typeof a === 'object').map(agentRow) : undefined;

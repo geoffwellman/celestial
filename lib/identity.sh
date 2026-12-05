@@ -1,5 +1,5 @@
 # shellcheck shell=bash
-# THE LAUNCH SAYS WHO AN AGENT IS. `cel run` execs every agent runtime under
+# THE LAUNCH SAYS WHO AN AGENT IS. `cel agent start` execs every agent runtime under
 # `env CEL_ROLE=... CEL_PRODUCT=...` (lib/run.sh _run_launch_env), and
 # /proc/<pid>/environ is fixed at exec - the marks `cel gc` proves agents by.
 # An agent that re-dresses its own shell (`export CEL_PRODUCT=other`,

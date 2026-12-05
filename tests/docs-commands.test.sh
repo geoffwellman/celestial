@@ -13,7 +13,7 @@
 _docs_check() { python3 "$CEL_ROOT/tests/lib/docs_commands.py" "${DOCS_ROOT:-$CEL_ROOT}" "$@"; }
 
 # A cel root with one retired command (`cel gone`) and one retired verb
-# (`cel run gonerole`), the shape a refusal stub kept for a release has: this
+# (`cel agent goneverb`), the shape a refusal stub kept for a release has: this
 # checkout's bin/cel and lib/ with the two refusing arms added, its rust/
 # beside them. The checker reads a retired arm from its body's "retired".
 _docs_retired_root() { # -> DOCS_ROOT
@@ -23,8 +23,8 @@ _docs_retired_root() { # -> DOCS_ROOT
   cp -r "$CEL_ROOT/lib" "$DOCS_ROOT/lib"
   ln -s "$CEL_ROOT/rust" "$DOCS_ROOT/rust"
   sed -i '/^  afk) /i\  gone)     c_err "cel gone: retired"; exit 2;;' "$DOCS_ROOT/bin/cel"
-  sed -i '/^      core) role=core; shift ;;$/i\      gonerole) die "cel run gonerole: retired" ;;' "$DOCS_ROOT/lib/run.sh"
-  grep -q '^  gone) ' "$DOCS_ROOT/bin/cel" && grep -q 'gonerole)' "$DOCS_ROOT/lib/run.sh" \
+  sed -i '/^    runtimes) cmd_agents/i\    goneverb) die "cel agent goneverb: retired" ;;' "$DOCS_ROOT/lib/agent.sh"
+  grep -q '^  gone) ' "$DOCS_ROOT/bin/cel" && grep -q 'goneverb)' "$DOCS_ROOT/lib/agent.sh" \
     || { echo "the fixture's retired arms were not added"; return 1; }
 }
 
@@ -44,27 +44,27 @@ test_docs_check_refuses_unknown_and_retired_commands() {
 ```sh
 cel nosuch thing
 cel inbox nosuchverb
-cel run gonerole --repo x
+cel agent goneverb --repo x
 cel ws new · add · bogus
 cel afk|bogus
-cel sessions retire-reviewer widget#12
+cel agent stop reviewer widget#12
 ```
 Inline `cel team nope` and `cel pr land widget#3`, and `cel gone` in prose.
 
-Retired on that date: `cel gone`, `cel run gonerole`.
+Retired on that date: `cel gone`, `cel agent goneverb`.
 MD
   local out rc=0
   out="$(_docs_check "$T/doc.md" 2>/dev/null)" || rc=$?
   assert_eq "$rc" 1 || { rm -rf "$T" "$DOCS_ROOT"; return 1; }
   assert_contains "$out" "doc.md:2: cel nosuch: no such command" || { rm -rf "$T" "$DOCS_ROOT"; return 1; }
   assert_contains "$out" "doc.md:3: cel inbox nosuchverb: no such verb" || { rm -rf "$T" "$DOCS_ROOT"; return 1; }
-  assert_contains "$out" "doc.md:4: cel run gonerole: retired" || { rm -rf "$T" "$DOCS_ROOT"; return 1; }
+  assert_contains "$out" "doc.md:4: cel agent goneverb: retired" || { rm -rf "$T" "$DOCS_ROOT"; return 1; }
   assert_contains "$out" "doc.md:5: cel ws bogus: no such verb" || { rm -rf "$T" "$DOCS_ROOT"; return 1; }
   assert_contains "$out" "doc.md:6: cel bogus: no such command" || { rm -rf "$T" "$DOCS_ROOT"; return 1; }
   assert_contains "$out" "doc.md:9: cel team nope: no such verb" || { rm -rf "$T" "$DOCS_ROOT"; return 1; }
   assert_contains "$out" "doc.md:9: cel gone: retired" || { rm -rf "$T" "$DOCS_ROOT"; return 1; }
   # real commands and verbs pass, and the line that says retired is skipped
-  case "$out" in *retire-reviewer*|*"pr land"*|*":11:"*) echo "flagged a real command or a retired note: $out" >&2; rm -rf "$T" "$DOCS_ROOT"; return 1 ;; esac
+  case "$out" in *"agent stop"*|*"pr land"*|*":11:"*) echo "flagged a real command or a retired note: $out" >&2; rm -rf "$T" "$DOCS_ROOT"; return 1 ;; esac
   assert_eq "$(printf '%s\n' "$out" | wc -l | tr -d ' ')" 7 || { printf '%s\n' "$out" >&2; rm -rf "$T" "$DOCS_ROOT"; return 1; }
   rm -rf "$T" "$DOCS_ROOT"
 }
@@ -78,7 +78,7 @@ test_docs_check_retired_exemption_is_per_command() {
 Retired: `cel gone`, and `cel nosuch` never existed.
 
 ```sh
-cel run gonerole --repo x   # retired
+cel agent goneverb --repo x   # retired
 cel ghost --x               # retired, they say
 ```
 MD
@@ -87,7 +87,7 @@ MD
   assert_eq "$rc" 1 || { rm -rf "$T" "$DOCS_ROOT"; return 1; }
   assert_contains "$out" "doc.md:1: cel nosuch: no such command" || { rm -rf "$T" "$DOCS_ROOT"; return 1; }
   assert_contains "$out" "doc.md:5: cel ghost: no such command" || { rm -rf "$T" "$DOCS_ROOT"; return 1; }
-  case "$out" in *"cel gone"*|*"run gonerole"*) echo "flagged a retired command on its retired line: $out" >&2; rm -rf "$T" "$DOCS_ROOT"; return 1 ;; esac
+  case "$out" in *"cel gone"*|*"agent goneverb"*) echo "flagged a retired command on its retired line: $out" >&2; rm -rf "$T" "$DOCS_ROOT"; return 1 ;; esac
   assert_eq "$(printf '%s\n' "$out" | wc -l | tr -d ' ')" 2 || { printf '%s\n' "$out" >&2; rm -rf "$T" "$DOCS_ROOT"; return 1; }
   rm -rf "$T" "$DOCS_ROOT"
 }

@@ -278,7 +278,7 @@ $held"
   if [ -n "$owed" ]; then
     # shellcheck disable=SC2086 # names are [A-Za-z0-9._-]
     if rex_owed_cancel $owed; then _wslife_say "owed resumes" "cancelled ($(printf '%s' "$owed" | tr '\n' ' ' | sed 's/ $//'))"
-    else c_warn "could not cancel the owed resumes of $(printf '%s' "$owed" | tr '\n' ' ')- a steward pass holds the Rex generation lock; cel sessions owed --drop <name>"; fi
+    else c_warn "could not cancel the owed resumes of $(printf '%s' "$owed" | tr '\n' ' ')- a steward pass holds the Rex generation lock; cel agent owed --drop <name>"; fi
   fi
 
   local list p alias id closed=0

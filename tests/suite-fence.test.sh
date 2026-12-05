@@ -51,7 +51,7 @@ test_fence_refuses_a_real_herdr_and_an_agent_start_through_it() {
   assert_contains "$out" "cel test fence: refused to run herdr ($T/real-bin/herdr)"
   rc=0; out="$( (_RUN_HERDR="$T/real-bin/herdr" _run_agent_start w1:p1 widget-orch claude) 2>&1)" || rc=$?
   assert_eq "$rc" 1
-  assert_contains "$out" "cel run: refused to start widget-orch"
+  assert_contains "$out" "cel agent start: refused to start widget-orch"
   [ ! -e "$T/real-ran" ] || { echo "a real program ran: $(cat "$T/real-ran")"; rm -rf "$T"; return 1; }
   rm -rf "$T"
 }

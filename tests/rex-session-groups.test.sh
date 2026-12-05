@@ -50,7 +50,7 @@ _sg_down() {
   rm -rf "$RT"
 }
 
-# The product agent, as cel run solo publishes it: its own session.
+# The product agent, as cel agent start solo publishes it: its own session.
 _sg_host() { # [name] [workspace]
   ( env_role=solo wsdir="${2:-$WS}"
     _rex_launch "${1:-widget-orch}" omp "$WS/repos/widget" widget "env CEL_ROLE=solo" ) >/dev/null
@@ -257,7 +257,7 @@ test_rex_stop_closes_only_the_guest_terminal() {
 
 # After a Rex server restart the product agent comes back in a new session
 # (its recorded line); a reviewer or member never resumes from its receipt,
-# and its door - cel run reviewer, cel team add - opens it as a window in the
+# and its door - cel agent start reviewer, cel team add - opens it as a window in the
 # product agent's NEW session, not the dead one.
 test_rex_guest_relaunch_after_restart_opens_in_the_resumed_product_session() {
   _sg_setup

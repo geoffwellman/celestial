@@ -884,7 +884,7 @@ pub async fn past_max_life(p: &Any, r: &Receipt, found: Option<&Info>, now: u64)
             None => "it had no save".to_string(),
         };
         let msg = format!(
-            "sandbox {id} (agent {agent}, workspace {ws}) reached its maximum lifetime of {days} days (sandbox.max_lifetime_days): it is stopped and kept - never destroyed for its age, and not resumed - and {work}. Start the agent again in a new sandbox with its cel run ... --sandbox line; when this one is no longer wanted: cel sandbox save {id}, then cel sandbox destroy {id}",
+            "sandbox {id} (agent {agent}, workspace {ws}) reached its maximum lifetime of {days} days (sandbox.max_lifetime_days): it is stopped and kept - never destroyed for its age, and not resumed - and {work}. Start the agent again in a new sandbox with its cel agent start ... --sandbox line; when this one is no longer wanted: cel sandbox save {id}, then cel sandbox destroy {id}",
             id = r.id,
             agent = r.agent.as_deref().unwrap_or("-"),
             ws = r.workspace,
@@ -1168,11 +1168,11 @@ async fn resume_claimed(p: &Any, r: &Receipt, pid: &str, by: &str) -> Result<Rec
 }
 
 /// The runtime started again in its tmux session `agent` when that is gone,
-/// from the launch `cel run --sandbox` wrote, continuing its conversation -
+/// from the launch `cel agent start --sandbox` wrote, continuing its conversation -
 /// as lib/run.sh `_run_sandbox_start` starts it. True when it was started.
 pub async fn relaunch(p: &Any, pid: &str) -> Result<bool> {
     let script = r#"tmux has-session -t agent 2>/dev/null && exit 0
-[ -f state/launch.sh ] || { echo "it has no state/launch.sh: start it with its cel run ... --sandbox line" >&2; exit 3; }
+[ -f state/launch.sh ] || { echo "it has no state/launch.sh: start it with its cel agent start ... --sandbox line" >&2; exit 3; }
 if [ -d "$CEL_ROOT/state/terminfo" ]; then export TERMINFO="$CEL_ROOT/state/terminfo"; fi
 tmux new-session -d -s agent -x 220 -y 50 bash "$CEL_ROOT/state/launch.sh" --continue && echo started"#;
     let o = p

@@ -1,7 +1,7 @@
 # shellcheck shell=bash
-# `cel drive`: see and drive an orchestrator from one shared core.
+# `cel agent`: see and drive an orchestrator from one shared core.
 #
-# list/tail/receipt read the agent inventory (`cel sessions --json`: Herdr and
+# list/tail/receipt read the agent inventory (`cel agent list --json`: Herdr and
 # managed Rex agents alike) and the session files (tools/drive/cli.mjs).
 # send is MAIL and only mail: `cel inbox send --kind owner --from owner`, then
 # the omp inbox hook delivers it at the next idle point with an empty
@@ -21,48 +21,48 @@ _drive_ws_map() { # -> "name<TAB>path" per registered workspace
 }
 
 _drive_node() { # <subcommand> [args...]
-  command -v node >/dev/null || die "cel drive needs node"
+  command -v node >/dev/null || die "cel agent needs node"
   CEL_DRIVE_WS="$(_drive_ws_map)" node --no-warnings "$CEL_ROOT/tools/drive/cli.mjs" "$@"
 }
 
 _drive_usage() {
   cat <<'EOS'
-cel drive - see and talk to orchestrators without touching their panes
+cel agent - see and talk to orchestrators without touching their panes
 
-  cel drive list [--json]                 orchestrators, Herdr or Rex: name,
+  cel agent list --orchestrators [--json]                 orchestrators, Herdr or Rex: name,
                                           status, runtime, workspace, product,
                                           session file (--json: and backend)
-  cel drive tail <orch> [--json] [--follow] [--since <entry-id>]
+  cel agent tail <orch> [--json] [--follow] [--since <entry-id>]
                                           the conversation, normalised and
                                           redacted; --follow survives a restart
-  cel drive send <orch> <message> [--workspace w] [--json]
+  cel agent send <orch> <message> [--workspace w] [--json]
                                           mail from owner; delivered by the
                                           inbox hook when the agent is idle
                                           with an empty composer
-  cel drive receipt <id> [--json]         queued -> delivered -> in-conversation
+  cel inbox receipt <id> [--json]         queued -> delivered -> in-conversation
 EOS
 }
 
 _drive_send() { # <orch> <message> [--workspace w] [--json]
-  [ $# -ge 2 ] || die "usage: cel drive send <orch> <message> [--workspace w] [--json]"
+  [ $# -ge 2 ] || die "usage: cel agent send <orch> <message> [--workspace w] [--json]"
   local orch="$1" msg="$2" ws="" json=0; shift 2
   while [ $# -gt 0 ]; do
     case "$1" in
       --workspace) ws="$2"; shift 2 ;;
       --json) json=1; shift ;;
-      *) die "cel drive send: unknown argument '$1'" ;;
+      *) die "cel agent send: unknown argument '$1'" ;;
     esac
   done
   # The target must be a live orchestrator the inventory knows, whichever
   # backend holds it: a typo must not create a mailbox nobody will ever open.
   local info
-  info="$(_drive_node find "$orch")" || die "cel drive send: refusing - '$orch' is not a running orchestrator"
+  info="$(_drive_node find "$orch")" || die "cel agent send: refusing - '$orch' is not a running orchestrator"
   [ -n "$ws" ] || ws="$(jq -r '.workspace // ""' <<<"$info")"
-  [ -n "$ws" ] || die "cel drive send: cannot tell $orch's workspace; pass --workspace"
+  [ -n "$ws" ] || die "cel agent send: cannot tell $orch's workspace; pass --workspace"
   # shellcheck source=lib/inbox.sh
   . "$CEL_ROOT/lib/inbox.sh"
   local id
-  id="$(_inbox_send "$orch" "$msg" --from owner --kind owner --workspace "$ws")" || die "cel drive send: mail failed"
+  id="$(_inbox_send "$orch" "$msg" --from owner --kind owner --workspace "$ws")" || die "cel agent send: mail failed"
   if [ "$json" -eq 1 ]; then
     jq -nc --arg id "$id" --arg to "$orch" --arg ws "$ws" '{id: $id, to: $to, workspace: $ws, state: "queued"}'
   else
@@ -76,6 +76,6 @@ cmd_drive() {
     list|tail|receipt) _drive_node "$sub" "$@" ;;
     send) _drive_send "$@" ;;
     help|-h|--help) _drive_usage ;;
-    *) _drive_usage >&2; die "cel drive: unknown subcommand '$sub'" ;;
+    *) _drive_usage >&2; die "cel agent: unknown subcommand '$sub'" ;;
   esac
 }

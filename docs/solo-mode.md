@@ -16,17 +16,17 @@ editing that one line of `workspace.yaml` in place (comments and layout
 untouched) and restarting the product's live agent **on the same session**
 once its current turn ends — so an agent can set its own mode.
 `--no-restart` leaves the live agent alone until its next launch. A product
-set to any other mode is refused at launch (`cel run orchestrator` names
-`cel mode <p> solo`). `cel run solo` starts the solo agent directly.
+set to any other mode is refused at launch (`cel agent start orchestrator` names
+`cel mode <p> solo`). `cel agent start solo` starts the solo agent directly.
 
 The solo agent is still *the product's agent*: same directory, pane name and
 mailbox (`<product>-orch`) as an orchestrator, so mail, decisions, the
-steward and the dashboard reach it unchanged. `cel run solo` and `cel run
+steward and the dashboard reach it unchanged. `cel agent start solo` and `cel agent start
 orchestrator` start the same agent: role file `core/roles/solo.md`, launched
 with `CEL_ROLE=solo`, `CEL_PRODUCT=<product>` and, for a lane,
 `CEL_LANE=<lane>`. The guard lets it write code, commit, push, open PRs and
 start a reviewer for its own PR, and refuses starting any other Celestial
-agent or pane (`cel run reviewer` excepted), recording a verdict on its own
+agent or pane (`cel agent start reviewer` excepted), recording a verdict on its own
 PR, `cel decide answer|drop`, merging by any route but `cel pr land`, and
 changing its forge except through `cel pr`. Its model is
 `role_profiles.solo` (narrowed per product or repo), else

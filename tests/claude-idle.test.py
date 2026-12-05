@@ -218,7 +218,7 @@ class IdleMailTests(unittest.TestCase):
 
 # IN A SANDBOX (docs/sandboxes.md "Mail"): no Rex receipt. The runtime is the
 # process launch.sh became (CEL_AGENT_PID), and its turn state is what the
-# hooks report through `cel sessions note` into $CEL_ROOT/state/session.json,
+# hooks report through `cel agent note` into $CEL_ROOT/state/session.json,
 # which the watcher reads in place of the receipt.
 class SandboxModeTests(unittest.TestCase):
     def setUp(self):
@@ -232,8 +232,8 @@ class SandboxModeTests(unittest.TestCase):
         cel.write_text("""#!/bin/bash
 printf '%s\\n' "$*" >> "$CEL_ROOT/calls.log"
 case "$1 $2" in
-  'sessions note') printf '{"pid":%s,"agent_status":"%s","ts":1,"agent_session":"%s"}\\n' "$3" "$4" "$5" > "$CEL_ROOT/state/session.json" ;;
-  'sessions wake') printf '{"pid":%s,"state":"%s","ts":1}\\n' "$3" "$4" > "$CEL_ROOT/state/wake.json" ;;
+  'agent note') printf '{"pid":%s,"agent_status":"%s","ts":1,"agent_session":"%s"}\\n' "$3" "$4" "$5" > "$CEL_ROOT/state/session.json" ;;
+  'agent wake') printf '{"pid":%s,"state":"%s","ts":1}\\n' "$3" "$4" > "$CEL_ROOT/state/wake.json" ;;
   *) exit 1 ;;
 esac
 """)
@@ -270,7 +270,7 @@ esac
     def test_session_start_notes_idle_and_watches_with_the_runtimes_own_report(self):
         self.listen()
         watch = self.hook("SessionStart", source="startup")
-        self.assertEqual(self.calls(), [f"sessions note {os.getpid()} idle {self.native}"])
+        self.assertEqual(self.calls(), [f"agent note {os.getpid()} idle {self.native}"])
         watch.assert_called_once()
         root, record_path, state_path, target, _ = watch.call_args.args
         self.assertEqual(root, str(self.root))
@@ -368,8 +368,8 @@ esac
                 patch.object(idle, "proc_identity", return_value=(1, "start")), \
                 self.assertRaises(StopIteration):
             idle.watch(str(self.root), "unused", self.root / "state.json", target, 0)
-        self.assertEqual([c for c in self.calls() if c.startswith("sessions wake")],
-                         [f"sessions wake {os.getpid()} watching", f"sessions wake {os.getpid()} deaf"])
+        self.assertEqual([c for c in self.calls() if c.startswith("agent wake")],
+                         [f"agent wake {os.getpid()} watching", f"agent wake {os.getpid()} deaf"])
 
 
 if __name__ == "__main__":

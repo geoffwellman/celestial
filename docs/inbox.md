@@ -3,7 +3,7 @@
 `herdr agent prompt` types into a pane, so a status report landing while you
 are mid-sentence merges with your draft. Routine agent-to-agent traffic goes
 through `cel inbox` instead - a JSONL mailbox per workspace, with a read
-cursor per *reader* so `cel core` and a monitor reading on its behalf can
+cursor per *reader* so `cel agent start core` and a monitor reading on its behalf can
 both drain root's mail without stealing each other's place. Delivery is inbox-only, but
 idle wake depends on runtime (the [Runtimes](runtimes.md#runtimes) table):
 
@@ -29,7 +29,7 @@ prompts.
 
 **One name per mailbox.** A mailbox is named by the same string as the herdr
 agent that reads it: `cel_alias_norm` (lowercase, `[a-z0-9_-]` only, starts
-with a letter, at most 32 characters) is the single rule behind `cel run`,
+with a letter, at most 32 characters) is the single rule behind `cel agent start`,
 the steward, every `cel inbox` sender, reader, counter and watcher, and an
 explicit `CEL_INBOX_ME`. It is idempotent - normalising a name twice is
 normalising it once - so mail to an agent's full name and mail
@@ -55,13 +55,13 @@ as mail; `cel inbox send root --kind status` warns and still sends.
 
 A mailbox nobody reads is a **fault**, not silence. `cel fleet --json` carries
 `mail: {to_root_unread, oldest_secs, reader}` per workspace — `reader` is the
-live pane whose alias matches the mailbox, or a running `cel core`, or empty —
+live pane whose alias matches the mailbox, or a running `cel agent start core`, or empty —
 `cel doctor` says `alpha: root has 13 unread, oldest 7h, nobody reading it`,
 and the steward raises one rolled-up `blocked` item per workspace (which takes
 the desktop-notification path, as an `escalation` now does too) when an
 unread escalation, decision or blocker (the steward's own mail aside) is
 older than `CEL_ROOT_UNREAD_SECS` (default 3600, an hour) and nobody -
-matching pane or `cel core` - is reading root's mailbox.
+matching pane or `cel agent start core` - is reading root's mailbox.
 
 What is left gets **ranked**. `cel inbox open --for root --ranked` and the
 dashboard card show the top `inbox.top_n` (3) of the

@@ -1,9 +1,9 @@
 #!/usr/bin/env node
-// `cel drive list|tail|receipt`. `send` lives in lib/drive.sh: it is
+// `cel agent list --orchestrators|tail|receipt`. `send` lives in lib/drive.sh: it is
 // `cel inbox send` and nothing else, so the delivery rules stay in the omp
 // inbox hook - the only code that can see isIdle() and the composer.
 //
-// Who is running comes from `cel sessions --json` - lib/rex.sh's
+// Who is running comes from `cel agent list --json` - lib/rex.sh's
 // cel_agent_list, Herdr's agents and every managed Rex session, the one
 // inventory - with `herdr pane list` only for what a Herdr pane adds (its
 // sidebar label, anything its agent row leaves out). Never `cel fleet`: a
@@ -15,7 +15,7 @@ import { execFile } from "node:child_process";
 import { fileURLToPath } from "node:url";
 import { Tailer, Normaliser, parseLines, sessionPath } from "./transcript.mjs";
 
-const die = (m, rc = 1) => { process.stderr.write(`cel drive: ${m}\n`); process.exit(rc); };
+const die = (m, rc = 1) => { process.stderr.write(`cel agent: ${m}\n`); process.exit(rc); };
 const CEL = path.join(process.env.CEL_ROOT || path.join(path.dirname(fileURLToPath(import.meta.url)), "..", ".."), "bin", "cel");
 const readJson = (cmd, args, timeout) => new Promise((res) => {
   execFile(cmd, args, { timeout, maxBuffer: 64 << 20 }, (err, out) => {
@@ -42,7 +42,7 @@ function placeOf(cwd, wss) {
 const isOrch = (n) => typeof n === "string" && (/-orch$/.test(n) || n === "root");
 
 async function list() {
-  const [agents, panes] = await Promise.all([readJson(CEL, ["sessions", "--json"], 15000), readJson("herdr", ["pane", "list"], 5000)]);
+  const [agents, panes] = await Promise.all([readJson(CEL, ["agent", "list", "--json"], 15000), readJson("herdr", ["pane", "list"], 5000)]);
   const arr = agents && agents.result && Array.isArray(agents.result.agents) ? agents.result.agents : null;
   if (!arr) return null;
   const byPane = new Map(((panes && panes.result && panes.result.panes) || []).map((p) => [p.pane_id, p]));
@@ -63,9 +63,9 @@ async function list() {
 }
 async function find(name) {
   const all = await list();
-  if (!all) die("the agent inventory (cel sessions) did not answer - unknown, not empty", 3);
+  if (!all) die("the agent inventory (cel agent list) did not answer - unknown, not empty", 3);
   const o = all.find((x) => x.name === name);
-  if (!o) die(`no orchestrator named '${name}' (cel drive list)`, 2);
+  if (!o) die(`no orchestrator named '${name}' (cel agent list --orchestrators)`, 2);
   return o;
 }
 
@@ -84,7 +84,7 @@ function fmt(e) {
 
 async function tail(args) {
   const name = args.find((a) => !a.startsWith("--") && args[args.indexOf(a) - 1] !== "--since");
-  if (!name) die("usage: cel drive tail <orch> [--json] [--follow] [--since <entry-id>]");
+  if (!name) die("usage: cel agent tail <orch> [--json] [--follow] [--since <entry-id>]");
   const json = args.includes("--json"), follow = args.includes("--follow");
   const si = args.indexOf("--since"); let since = si >= 0 ? args[si + 1] : null;
   const emit = (e) => process.stdout.write((json ? JSON.stringify(e) : fmt(e)) + "\n");
@@ -124,7 +124,7 @@ async function tail(args) {
 // the session file). Read-only: nothing here touches the agent.
 async function receipt(args) {
   const id = args.find((a) => !a.startsWith("--"));
-  if (!id || !/^\d+$/.test(id)) die("usage: cel drive receipt <id> [--json]");
+  if (!id || !/^\d+$/.test(id)) die("usage: cel inbox receipt <id> [--json]");
   const dir = process.env.CEL_INBOX_DIR || path.join(process.env.XDG_DATA_HOME || path.join(process.env.HOME, ".local/share"), "cel/inbox");
   let item = null, ws = null;
   for (const f of fs.existsSync(dir) ? fs.readdirSync(dir) : []) {
@@ -165,7 +165,7 @@ async function receipt(args) {
 const [cmd, ...rest] = process.argv.slice(2);
 if (cmd === "list") {
   const all = await list();
-  if (!all) die("the agent inventory (cel sessions) did not answer - unknown, not empty", 3);
+  if (!all) die("the agent inventory (cel agent list) did not answer - unknown, not empty", 3);
   if (rest.includes("--json")) process.stdout.write(JSON.stringify(all) + "\n");
   else for (const o of all) process.stdout.write(`${o.name}\t${o.status}\t${o.runtime}\t${o.workspace || "-"}\t${o.session || "-"}\n`);
 } else if (cmd === "find") {

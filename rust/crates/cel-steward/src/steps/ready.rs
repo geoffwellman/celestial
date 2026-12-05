@@ -283,7 +283,7 @@ impl Sweep<'_> {
                     "root".to_string()
                 };
                 let msg = format!(
-                    "steward: {id} is lane {lane_dest}'s ({lane_repo}'s repos[].lane), and {lane_dest} is not running, so its Todo nudge waits in that mailbox: start it (cel run solo --product {product} --lane {lane}) or act on {id} yourself. Said once per ticket."
+                    "steward: {id} is lane {lane_dest}'s ({lane_repo}'s repos[].lane), and {lane_dest} is not running, so its Todo nudge waits in that mailbox: start it (cel agent start solo --product {product} --lane {lane}) or act on {id} yourself. Said once per ticket."
                 );
                 if t.inbox.send(ws, &to, "status", "", &msg) {
                     t.state.due(&note, 999_999_999);

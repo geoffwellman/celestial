@@ -207,7 +207,7 @@ test_opencode_rex_restart_failed_relaunch_leaves_no_dead_terminal() {
   out="$(export CEL_FIXTURE_SERVE=exit; _ocl_restart)" || rc=$?
   [ "$rc" != 0 ] || { echo "a failed relaunch reported success: $out"; _ocl_down; return 1; }
   assert_contains "$out" 'its Rex terminal was closed'
-  assert_contains "$out" 'Bring it back with: cel run solo --product widget --workspace alpha --session-backend rex'
+  assert_contains "$out" 'Bring it back with: cel agent start solo --product widget --workspace alpha --session-backend rex'
   assert_eq "$(_ocl_rex_sessions_with_terminals)" 0
   [ ! -e "$CEL_REX_STATE/widget-orch.json" ] || { echo 'a dead receipt was left behind'; _ocl_down; return 1; }
   _ocl_down

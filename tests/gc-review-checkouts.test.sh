@@ -5,7 +5,7 @@ source "$CEL_ROOT/lib/gc.sh"
 source "$CEL_ROOT/tests/lib/rt-fixture.sh"
 
 # REVIEWER CHECKOUTS GO WHEN THEIR PR IS LONG SETTLED. A finished reviewer's
-# checkout is kept (`cel run reviewer` brings it back), so nothing removed
+# checkout is kept (`cel agent start reviewer` brings it back), so nothing removed
 # them and they piled up by the hundred. `cel gc` removes one only when every
 # fact holds: its PR merged or closed (asked of the repo's own forge; unreadable
 # keeps it), more than CEL_REVIEW_CHECKOUT_KEEP_DAYS ago, no recorded reviewer
@@ -382,7 +382,7 @@ test_rc_only_an_iso_close_time_from_2000_on_counts() {
 }
 
 # A REVIEWER STARTING NOW WINS. The final check and the remove hold the lock
-# `cel run` holds while it starts an agent (<rex state>/launch.lock): while a
+# `cel agent start` holds while it starts an agent (<rex state>/launch.lock): while a
 # launch holds it past CEL_GC_LAUNCH_LOCK_WAIT, the checkout is kept as busy.
 test_rc_a_launch_in_progress_keeps_the_checkout() {
   _rc_fixture

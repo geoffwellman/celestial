@@ -21,7 +21,7 @@
 #   agents_dir         optional: where it discovers agent role definitions
 #   herdr_integration  optional: name passed to `herdr integration install <x>`
 #   role_injection     how a role prompt reaches a launched session
-#   launch_args        optional: extra flags cel run puts on every launch of
+#   launch_args        optional: extra flags cel agent start puts on every launch of
 #                      this agent, ahead of the role-injection args
 #   workspace_skills   how a launch for a workspace reaches the vendored skills
 #                      it opts into (workspace.yaml `skill_sets:`),
@@ -59,7 +59,7 @@
 #                      comma-joined list of +name/-name entries). Absent
 #                      means a profile that sets tools: on this runtime is
 #                      refused. Only pi declares one.
-#   resume             optional: how cel run resumes a root/orchestrator
+#   resume             optional: how cel agent start resumes a root/orchestrator
 #                      session. `flag` precedes the session herdr recorded
 #                      for the pane (agent_session.value); `value` says what
 #                      that is (path or id). Absent: the runtime cannot
@@ -177,7 +177,7 @@ agents:
     # So an exported key does not identify the billed account. The probe lets
     # the plane compare the effective credential and refuse a mismatch.
     credential_probe: "omp token"
-    # Guarded launches (lib/guard.sh): cel run loads this on root, core and
+    # Guarded launches (lib/guard.sh): cel agent start loads this on root, core and
     # product-agent launches, and the guard decides per role what is refused.
     # The file is an adapter over tools/hooks/guard-classify.sh, so the
     # rules stay in one place. claude needs no entry: its guard is a global
@@ -241,7 +241,7 @@ agents:
     # NATIVE ORIGINAL-SESSION CONTINUITY (AH-261018): `pi --session <path|id>`
     # reopens the exact session file, so a restart keeps the UUID, the heap and
     # pending-tool lineage instead of starting a fresh session (no `resume:`
-    # here meant `cel run --restart` could only start pi fresh).
+    # here meant `cel agent start --restart` could only start pi fresh).
     resume: { flag: --session, value: path }
     model_flag: --model
     # A profile's `tools:` (+name / -name entries, lib/profiles.sh
@@ -474,7 +474,7 @@ providers:
 # on architectural work, not globally.
 defaults:
   thinking: high
-  # Core (cel core, alias cel run core) is BOX-LEVEL: it coordinates every
+  # Core (cel agent start core, alias cel agent start core) is BOX-LEVEL: it coordinates every
   # workspace and therefore stands in none, so there is no workspace to bind a
   # profile from and no `runtime:` block to read. Its launch is described here
   # instead. omp on gateway Opus (owner, 2026-10-22): core reads state and

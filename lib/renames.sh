@@ -17,7 +17,9 @@
 #
 # The longest row wins: `cel forge pr create` is `cel pr open`, `cel forge pr
 # view` is `cel pr view`, `cel forge` alone is `cel pr`. A row's new words
-# never start with an old spelling: the rewrite happens once.
+# never start with an old spelling: the rewrite happens once - which is why
+# `cel spike <name>` (now `cel spike new <name>`) is not a row: bin/cel's spike
+# arm says the same warning itself when the word after spike is not a verb.
 #
 # Next release the rows flip from "warn and run" to "refuse with the new
 # name"; the release after that deletes them.
@@ -43,6 +45,21 @@ CEL_RENAMES=(
   "solo land=pr land"
   "solo approvals=pr approvals"
   "solo=pr"
+  "run=agent start"
+  "core=agent start core"
+  "sessions note=agent note"
+  "sessions retire-reviewer=agent stop reviewer"
+  "sessions rex-upgrade=agent rex-upgrade"
+  "sessions owed=agent owed"
+  "sessions=agent list"
+  "agents=agent runtimes"
+  "drive list=agent list --orchestrators"
+  "drive tail=agent tail"
+  "drive send=agent send"
+  "drive receipt=inbox receipt"
+  "drive=agent"
+  "preview=serve preview"
+  "promote=spike promote"
 )
 
 # Is `cel <w1> [<w2> [<w3>]]` an old spelling? On a hit sets _CEL_RENAME_N

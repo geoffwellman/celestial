@@ -86,10 +86,10 @@ holds, before `cel update` runs its updater. A working agent is retained
 whatever its release. `cel doctor` names every dead shim: an agent's or a
 plane npm tool's is a failure with `cel setup` as the fix; any other tool's
 (graphite's `gt`, for example) is a warning with the exact `npm install -g
-<package>@<version>`. `cel run` (and `--restart`) refuses a runtime whose bin
+<package>@<version>`. `cel agent start` (and `--restart`) refuses a runtime whose bin
 is a dead shim before it stops the agent, claims its session or opens a
 terminal. `cel setup`, `cel update` and `cel doctor` check in the global mise
-context (`$HOME`); `cel run` checks from the launch's own directory, where a
+context (`$HOME`); `cel agent start` checks from the launch's own directory, where a
 workspace's mise config applies; when only that directory's node lacks the
 agent, its refusal names the directory and node and gives the install that
 works there (`cel setup` repairs only the global node). Each check is bounded
@@ -106,7 +106,7 @@ panes keep theirs until they restart. Do not install the unrelated bare `pi`
 npm package.
 Gateway-backed Pi upgrades are a matched rollout: `gateway_pi_models_write`
 must emit the provider key, protocol, URL, and model list consumed by the same
-revision's `cel run`, whose shell launch line exports that key. Update them
+revision's `cel agent start`, whose shell launch line exports that key. Update them
 together and keep the generated-config/launch regression green.
 
 `cel gateway pi-models --list` shows every gateway-advertised Claude/Codex chat

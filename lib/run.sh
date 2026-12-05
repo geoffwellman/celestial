@@ -1,5 +1,5 @@
 # shellcheck shell=bash
-# cel run - start an agent pane for a role, wired to a workspace via herdr.
+# cel agent start - start an agent pane for a role, wired to a workspace via herdr.
 # Architecture and trust boundaries: docs/architecture.md.
 [ -n "${_CEL_RUN:-}" ] && return 0
 _CEL_RUN=1
@@ -141,8 +141,8 @@ _run_workspace_skills() { # <runtime> <wsdir> -> AGENT_ARGS, LAUNCH_ENV_EXTRA
     # The role's agent file already lists them (_run_agent_args); proved here.
     agent_file)
       [ "${AGENT_FILE_SKILLS-}" = "${names[*]}" ] \
-        || die "cel run: $rt's agent file does not carry this workspace's skills (${names[*]}) - nothing was launched" ;;
-    *) die "cel run: runtime $rt cannot scope this workspace's skills (${names[*]}; agents.yaml workspace_skills) - nothing was launched" ;;
+        || die "cel agent start: $rt's agent file does not carry this workspace's skills (${names[*]}) - nothing was launched" ;;
+    *) die "cel agent start: runtime $rt cannot scope this workspace's skills (${names[*]}; agents.yaml workspace_skills) - nothing was launched" ;;
   esac
 }
 
@@ -191,15 +191,15 @@ _run_agent_args() { # <runtime> <tag> <body> <dry-run 0|1> <wsdir> [rolefile] [a
       ;;
     agent_file)
       if [ "$rt" = opencode ]; then
-        [ "${PROFILE_VIA:-}" = gateway ] || die 'cel run: OpenCode requires the prepared scoped gateway configuration'
+        [ "${PROFILE_VIA:-}" = gateway ] || die 'cel agent start: OpenCode requires the prepared scoped gateway configuration'
         local scoped="${rolefile:-$wsdir/.cel/opencode/role-$tag.md}"
         opencode_agent_args "$tag" "$body" "$dry" "$scoped" "${scoped%.md}.opencode.json" \
-          || die 'cel run: scoped OpenCode role/config is not prepared'
+          || die 'cel agent start: scoped OpenCode role/config is not prepared'
         return 0
       fi
       # agy: one agent file per agent name, carrying the scoped skills too.
       if [ "$rt" = agy ]; then
-        agy_agent_args "${agent:-$tag}" "$body" "$dry" "$wsdir" || die 'cel run: could not write the agy agent file'
+        agy_agent_args "${agent:-$tag}" "$body" "$dry" "$wsdir" || die 'cel agent start: could not write the agy agent file'
         return 0
       fi
       local dir file
@@ -207,14 +207,14 @@ _run_agent_args() { # <runtime> <tag> <body> <dry-run 0|1> <wsdir> [rolefile] [a
       file="$dir/cel-$tag.md"
       if [ "$dry" -eq 0 ]; then
         mkdir -p "$dir"
-        { printf -- '---\ndescription: celestial plane %s (materialised by cel run)\n---\n' "$tag"
+        { printf -- '---\ndescription: celestial plane %s (materialised by cel agent start)\n---\n' "$tag"
           printf '%s\n' "$body"; } > "$file"
       fi
       AGENT_ARGS=(--agent "cel-$tag")
       AGENT_ROLE_FILE="$file"
       ;;
     *)
-      die "cel run: runtime '$rt' has no known role_injection strategy"
+      die "cel agent start: runtime '$rt' has no known role_injection strategy"
       ;;
   esac
 }
@@ -454,7 +454,7 @@ _run_pane_await_shell() { # <pane> [expected-ident]: returns only for a stable r
       ready|agent|busy)
         if [ -z "$base" ]; then base="$ident"
         elif [ "$ident" != "$base" ]; then
-          die "cel run: pane $pane changed owner while waiting for its shell (terminal or shell replaced) - nothing was typed and no agent was started; check the pane and re-run"
+          die "cel agent start: pane $pane changed owner while waiting for its shell (terminal or shell replaced) - nothing was typed and no agent was started; check the pane and re-run"
         fi ;;
     esac
     if [ "$verdict" = ready ]; then
@@ -469,7 +469,7 @@ _run_pane_await_shell() { # <pane> [expected-ident]: returns only for a stable r
         busy)  why="a command other than the shell holds its foreground" ;;
         *)     why="herdr did not report its terminal and process state" ;;
       esac
-      die "cel run: pane $pane shell does not own the foreground after $((total / 1000))s ($why) - nothing was typed, no agent was started, no launch was recorded. Re-run once the pane is idle"
+      die "cel agent start: pane $pane shell does not own the foreground after $((total / 1000))s ($why) - nothing was typed, no agent was started, no launch was recorded. Re-run once the pane is idle"
     fi
     _run_ms_sleep "$poll"
   done
@@ -490,7 +490,7 @@ _run_mark_launch() { # <pane> <env-prefix> [required]
   _run_pane_await_shell "$pane"
   local ident="$_RUN_PANE_IDENT"
   if ! "${_RUN_HERDR:-herdr}" pane send-text "$pane" "$prefix" >/dev/null 2>&1; then
-    [ "$required" != 1 ] || die "cel run: could not stage gateway credentials in pane $pane"
+    [ "$required" != 1 ] || die "cel agent start: could not stage gateway credentials in pane $pane"
     c_warn "could not mark $pane with its role environment - cel gc will not recognise it"
     return 0
   fi
@@ -500,7 +500,7 @@ _run_mark_launch() { # <pane> <env-prefix> [required]
 
 _run_pane_recheck() { # <pane> <ident>: the pane is still the same ready shell after typing
   [ "$(_run_pane_probe "$1")" = "$2"$'\t'ready ] && return 0
-  die "cel run: pane $1 changed after the launch line was typed into it - no agent was started and nothing was submitted or retried. The typed text (contents withheld) is still pending at that pane's prompt: close the pane, or clear its line yourself"
+  die "cel agent start: pane $1 changed after the launch line was typed into it - no agent was started and nothing was submitted or retried. The typed text (contents withheld) is still pending at that pane's prompt: close the pane, or clear its line yourself"
 }
 
 # One agent start, never retried. A failure after the prefix was staged must
@@ -511,7 +511,7 @@ _run_agent_start() { # <pane> <name> <kind> <agent-args...>
   # Under the suite only a fake herdr starts an agent (cel_suite_fence); a
   # function is one unless a spawn prefix makes the call an exec.
   if [ -n "${_RUN_AGENT_SPAWN:-}" ] || ! declare -F "${_RUN_HERDR:-herdr}" >/dev/null; then
-    cel_suite_fence "${_RUN_HERDR:-herdr}" || die "cel run: refused to start $name - the test suite's fence (lib/common.sh cel_suite_fence)"
+    cel_suite_fence "${_RUN_HERDR:-herdr}" || die "cel agent start: refused to start $name - the test suite's fence (lib/common.sh cel_suite_fence)"
   fi
   if out="$(${_RUN_AGENT_SPAWN:-} "${_RUN_HERDR:-herdr}" agent start "$name" --kind "$kind" --pane "$pane" -- "$@" 2>&1)"; then
     [ -n "${_RUN_AGENT_QUIET:-}" ] || printf '%s\n' "$out"
@@ -519,13 +519,13 @@ _run_agent_start() { # <pane> <name> <kind> <agent-args...>
   fi
   out="$(printf '%s' "$out" | head -1 | cut -c1-200 | sed -E 's/(OMP_GATEWAY_TOKEN|CEL_SESSION_ID)=[^ ]*/\1=****/g')"
   if [ "$_RUN_STAGED" -eq 1 ]; then
-    die "cel run: herdr could not start $name in pane $pane (${out:-no detail}) - NOT retried, nothing recorded. The launch line (contents withheld) was typed into that pane but never submitted; it is still pending at the prompt. Close the pane or clear its line, then re-run"
+    die "cel agent start: herdr could not start $name in pane $pane (${out:-no detail}) - NOT retried, nothing recorded. The launch line (contents withheld) was typed into that pane but never submitted; it is still pending at the prompt. Close the pane or clear its line, then re-run"
   fi
-  die "cel run: herdr could not start $name in pane $pane (${out:-no detail}) - not retried, nothing recorded"
+  die "cel agent start: herdr could not start $name in pane $pane (${out:-no detail}) - not retried, nothing recorded"
 }
 
 # Reviewer and team-member panes live in the CALLER's herdr view (the product
-# agent runs `cel run reviewer` / `cel team add` from its own pane), in tabs
+# agent runs `cel agent start reviewer` / `cel team add` from its own pane), in tabs
 # with one label per kind: "PR reviewer", or "team <feature>" - one per
 # feature. Panes are smart-sized: each new pane splits the tab's current
 # largest pane along its longer visual edge. Six panes fill a tab; the seventh
@@ -534,7 +534,7 @@ _run_agent_start() { # <pane> <name> <kind> <agent-args...>
 _RUN_REVIEW_TAB_CAP=6
 _run_tab_pane() { # <tab-label> <cwd> <who: reviewer|member> -> pane id
   local label="$1" cwd="$2" who="$3" ws="${HERDR_WORKSPACE_ID:-}" tab pane resp n first
-  [ -n "$ws" ] || die "cel run $who: not inside a herdr pane (no HERDR_WORKSPACE_ID)"
+  [ -n "$ws" ] || die "cel agent start $who: not inside a herdr pane (no HERDR_WORKSPACE_ID)"
   # newest tab with the label: earlier ones are already full
   tab="$(herdr tab list --workspace "$ws" \
          | jq -r --arg l "$label" '.result.tabs[] | select(.label == $l) | .tab_id' | tail -1)"
@@ -546,7 +546,7 @@ _run_tab_pane() { # <tab-label> <cwd> <who: reviewer|member> -> pane id
   fi
   if [ -z "$tab" ] || [ "$n" -ge "$_RUN_REVIEW_TAB_CAP" ]; then
     resp="$(herdr tab create --workspace "$ws" --label "$label" --cwd "$cwd" --no-focus)" \
-      || die "cel run $who: tab create failed"
+      || die "cel agent start $who: tab create failed"
     pane="$(printf '%s' "$resp" | jq -r '.result.root_pane.pane_id // empty')"
   else
     # Largest pane by area gets the split, along its longer visual edge - a
@@ -555,12 +555,12 @@ _run_tab_pane() { # <tab-label> <cwd> <who: reviewer|member> -> pane id
     read -r target dir < <(herdr pane layout --pane "$first" \
       | jq -r '.result.layout.panes | max_by(.rect.width * .rect.height)
                | "\(.pane_id) \(if .rect.width >= 2 * .rect.height then "right" else "down" end)"')
-    [ -n "$target" ] || die "cel run $who: could not read the $label tab layout"
+    [ -n "$target" ] || die "cel agent start $who: could not read the $label tab layout"
     resp="$(herdr pane split --pane "$target" --direction "$dir" --cwd "$cwd" --no-focus)" \
-      || die "cel run $who: pane split failed"
+      || die "cel agent start $who: pane split failed"
     pane="$(printf '%s' "$resp" | jq -r '.result.pane.pane_id // empty')"
   fi
-  [ -n "$pane" ] || die "cel run $who: no pane id in herdr response"
+  [ -n "$pane" ] || die "cel agent start $who: no pane id in herdr response"
   printf '%s' "$pane"
 }
 
@@ -576,7 +576,7 @@ _run_review_dir() { printf '%s' "${CEL_REVIEW_DIR:-${XDG_STATE_HOME:-$HOME/.loca
 # says what it changed on stderr). The role files in it are mktemp's, 0600.
 _run_review_evidence_dir() { # <wsdir> <pr>
   mkdir -p -- "$1/.cel" && (umask 077 && mkdir -p -- "$1/.cel/reviews/pr-$2") \
-    || die "cel run reviewer: could not create $1/.cel/reviews/pr-$2"
+    || die "cel agent start reviewer: could not create $1/.cel/reviews/pr-$2"
   node "$CEL_ROOT/tools/reviewers/private-evidence.mjs" launch "$1" "$2" \
     || c_warn "could not check the permissions of $1/.cel/reviews/pr-$2 - a reviewer whose evidence a group can write cannot be retired"
 }
@@ -843,16 +843,16 @@ Your alias is \`$me\`: sign with it, and record with \`--qa $focus\` - land
 counts your verdict only from you, at the head you name.
 
 Run THIS head, \`$head\`, and nothing else:
-- start it: \`cel preview $repo#$pr --qa $focus --head $head --workspace $(ws_name "$wsdir")\`
+- start it: \`cel serve preview $repo#$pr --qa $focus --head $head --workspace $(ws_name "$wsdir")\`
   - its own server and its own detached checkout of that head, under
   \`$wsdir/.cel/previews/\`; the last lines it prints are the URLs. A refusal
   that the PR moved means a new head: say so to the author, do not test it.
-- stop it when you are done: \`cel preview $repo#$pr --qa $focus --stop\`
+- stop it when you are done: \`cel serve preview $repo#$pr --qa $focus --stop\`
   (retiring you stops it too).
 EOF
   if [ -z "$preview" ]; then
     cat <<EOF
-- $repo declares NO \`preview:\` block in workspace.yaml, so \`cel preview\`
+- $repo declares NO \`preview:\` block in workspace.yaml, so \`cel serve preview\`
   refuses. Do not start the app by hand outside it (a hand-started app gets
   your environment and keys). Record \`blocked\` with
   \`--note "$repo declares no preview: block - add preview: { cmd, url } to workspace.yaml"\`
@@ -870,7 +870,7 @@ EOF
   _run_focus_pack "$(review_focus_dir qa)/$focus.md"
 }
 
-# A PR'S REVIEWERS, PLAIN AND EXTRA. `cel run reviewer --repo r --pr n`
+# A PR'S REVIEWERS, PLAIN AND EXTRA. `cel agent start reviewer --repo r --pr n`
 # starts (or reuses) the plain reviewer, then every extra agent the review
 # policy requires for the files the PR touches now (lib/review-policy.sh) -
 # extra reviewers (`--focus`) and QA agents (`--qa`) alike, each through the
@@ -879,11 +879,11 @@ EOF
 # started and why. A malformed policy refuses before anything starts; a dry
 # run asks the forge nothing, so it previews the plain reviewer and names
 # what the policy could add.
-_run_reviewer_set() { # <wsdir> <repo> <pr> <dry-run> <cel run reviewer args...>
+_run_reviewer_set() { # <wsdir> <repo> <pr> <dry-run> <cel agent start reviewer args...>
   local wsdir="$1" repo="$2" pr="$3" dry="$4" entries req f k why rc=0
   shift 4
   entries="$(review_extra_entries "$wsdir" "$repo" 2>&1)" \
-    || die "cel run reviewer: $entries - nothing started"
+    || die "cel agent start reviewer: $entries - nothing started"
   ( _run_reviewer_one "$@" ) || return $?
   [ "$entries" != '[]' ] || return 0
   local names; names="$(jq -r '[.[] | (if .kind == "qa" then "qa " else "" end) + .focus] | join(", ")' <<<"$entries")"
@@ -893,7 +893,7 @@ _run_reviewer_set() { # <wsdir> <repo> <pr> <dry-run> <cel run reviewer args...>
     return 0
   fi
   req="$(review_extra_required "$wsdir" "$repo" "$pr" 2>&1)" \
-    || die "cel run reviewer: the plain reviewer is up, but $req; start them with --focus or --qa once it answers"
+    || die "cel agent start reviewer: the plain reviewer is up, but $req; start them with --focus or --qa once it answers"
   if [ "$req" = '[]' ]; then
     c_ok "no extra reviewer for $repo#$pr: no file it touches matches review.extra ($names)"
     return 0
@@ -920,15 +920,15 @@ _run_reviewer_one() { local _run_review_one=1; _cmd_run reviewer "$@"; }
 _run_lane_name_free() { # <wsdir> <product> <lane>
   local want="$2-$3" name q r
   name="$(_run_agent_name "$2/$3")"
-  [ "$name" = "$want" ] || die "cel run solo --lane: '$3' makes the agent name '$name', not '$want' (names are cut to 32 characters) - use a shorter lane name"
+  [ "$name" = "$want" ] || die "cel agent start solo --lane: '$3' makes the agent name '$name', not '$want' (names are cut to 32 characters) - use a shorter lane name"
   while IFS= read -r q; do
     [ -n "$q" ] || continue
-    [ "$name" != "$(_run_agent_name "$q/orch")" ] || die "cel run solo --lane: '$name' is product $q's agent - pick another lane name"
+    [ "$name" != "$(_run_agent_name "$q/orch")" ] || die "cel agent start solo --lane: '$name' is product $q's agent - pick another lane name"
   done < <(ws_product_names "$1")
   while IFS= read -r r; do
     [ -n "$r" ] || continue
     case "$name" in
-      "$r-direct"|"$r"-pr-*-review|"$r"-pr-*-review-*|"$r"-pr-*-qa-*) die "cel run solo --lane: '$name' is the name of $r's $( [ "$name" = "$r-direct" ] && echo direct pane || echo reviewer) - pick another lane name" ;;
+      "$r-direct"|"$r"-pr-*-review|"$r"-pr-*-review-*|"$r"-pr-*-qa-*) die "cel agent start solo --lane: '$name' is the name of $r's $( [ "$name" = "$r-direct" ] && echo direct pane || echo reviewer) - pick another lane name" ;;
     esac
   done < <(ws_repo_names "$1")
   return 0
@@ -1035,7 +1035,7 @@ reviewers_rows() { # -> JSON array; 2 = the file exists and is not a registry
 # candidates the row is nobody's - never matched, never replaced by a record,
 # left for `cel gc` to attribute from the live process.
 # A ROW IS ONE REVIEWER: workspace, repo, PR, focus ("" for the plain
-# reviewer, the focus of an extra one - `cel run reviewer --focus`) and kind
+# reviewer, the focus of an extra one - `cel agent start reviewer --focus`) and kind
 # (`review`, absent on the row, or `qa` for a QA agent - `--qa`).
 _REVIEWERS_JQ_SCOPE='
   def rv_ws: . as $x | ("/repos/" + ($x.repo // "")) as $tail
@@ -1122,11 +1122,11 @@ _run_reviewer_owned() { # <agents-json> <pane> <wsdir> <repo> <pr>; dies unless 
   owner="$(reviewer_pane_workspace "$1" "$2")"
   if [ -n "$owner" ]; then
     [ "$owner" -ef "$3" ] || [ "$owner" = "$3" ] \
-      || die "cel run reviewer: the live reviewer for $4#$5 in pane $2 belongs to workspace $owner, not this one; no checkout changed"
+      || die "cel agent start reviewer: the live reviewer for $4#$5 in pane $2 belongs to workspace $owner, not this one; no checkout changed"
     return 0
   fi
   [ "$(_reviewers_here "$3" "$4")" = true ] \
-    || die "cel run reviewer: the live reviewer for $4#$5 in pane $2 cannot be proven to be this workspace's, and another workspace has $4; no checkout changed"
+    || die "cel agent start reviewer: the live reviewer for $4#$5 in pane $2 cannot be proven to be this workspace's, and another workspace has $4; no checkout changed"
 }
 
 reviewers_write() { # <json-array> - the whole file, under the lock
@@ -1233,7 +1233,7 @@ reviewers_drop() { # <wsdir> <repo> <pr> [focus] [kind]
 }
 
 # THE REGISTRY IS AN INDEX, NOT THE DEFINITION OF EXISTENCE. A reviewer with no
-# row still has the NAME `cel run reviewer` gave it (_run_agent_name of
+# row still has the NAME `cel agent start reviewer` gave it (_run_agent_name of
 # "<repo>/pr-<n>-review", "<repo>/pr-<n>-review-<focus>" for an extra one,
 # "<repo>/pr-<n>-qa-<focus>" for a QA agent), so the roster says which panes
 # are reviewers and for which pull request.
@@ -1321,7 +1321,7 @@ _run_dry_agent_args() {
 # directory the operator happened to start it from would silently become the
 # default for every command that takes a --workspace. It gets a directory of
 # its own instead, outside every checkout, where its notes and its role file
-# live and where the guard lets it write. `cel core` and `cel run core` start
+# live and where the guard lets it write. `cel agent start core` and `cel agent start core` start
 # the same pane; its alias is `core` and its mailbox is `root` in every
 # workspace.
 _run_core_dir() { printf '%s' "${CEL_CORE_DIR:-${XDG_DATA_HOME:-$HOME/.local/share}/cel/core}"; }
@@ -1390,7 +1390,7 @@ _run_core_check() {
 }
 
 # One line for cel doctor: what core launches with and where each setting
-# came from, or why it cannot launch (status 1). `cel core --dry-run` shows
+# came from, or why it cannot launch (status 1). `cel agent start core --dry-run` shows
 # the launch line itself, the model as its gateway route spells it.
 run_core_settings_line() {
   local why k v out="" box="" def=""
@@ -1429,7 +1429,7 @@ _run_runtime_runnable() { # <runtime> <cwd>
   shim_dead "$bin" "$dir" || sd=$?
   case "$sd" in
     1) return 0 ;;
-    2) c_warn "cel run: could not tell whether $bin runs ($SHIM_ERR) - launching anyway" >&2; return 0 ;;
+    2) c_warn "cel agent start: could not tell whether $bin runs ($SHIM_ERR) - launching anyway" >&2; return 0 ;;
   esac
   why="$SHIM_ERR"
   dir="$(cd "$dir" && pwd -P)"
@@ -1445,19 +1445,19 @@ _run_runtime_runnable() { # <runtime> <cwd>
     else
       fix="install $bin for that node, from $dir"
     fi
-    die "cel run: $1 cannot start in $dir - $bin is a mise shim with no version behind it there ($why): that directory's mise config selects node ${node:-<unknown>}, which lacks it. The global node runs it, and cel setup / cel update repair only the global node, so they would change nothing here. Nothing was stopped, claimed or launched. Fix: $fix (or point that mise config at a node that has it), then run this again"
+    die "cel agent start: $1 cannot start in $dir - $bin is a mise shim with no version behind it there ($why): that directory's mise config selects node ${node:-<unknown>}, which lacks it. The global node runs it, and cel setup / cel update repair only the global node, so they would change nothing here. Nothing was stopped, claimed or launched. Fix: $fix (or point that mise config at a node that has it), then run this again"
   fi
-  die "cel run: $1 cannot start - $bin is a mise shim with no version behind it ($why): its package is not installed under the active node. Nothing was stopped, claimed or launched. Fix: cel setup --agents $1 (or cel update), then run this again"
+  die "cel agent start: $1 cannot start - $bin is a mise shim with no version behind it ($why): its package is not installed under the active node. Nothing was stopped, claimed or launched. Fix: cel setup --agents $1 (or cel update), then run this again"
 }
 
 _run_core() { # <profile> <model-opt> <thinking-opt> <dry-run> <restart> <fresh> <force> <pane-opt>
   local profile="$1" model_opt="$2" thinking_opt="$3" dry="$4" restart="$5" fresh="$6" force="$7" pane_opt="$8"
-  [ -z "$profile" ] || die "cel core: --profile is meaningless without a workspace (profiles are bound per workspace) - use --model/--thinking"
-  have jq || die "cel core: jq is not on PATH"
+  [ -z "$profile" ] || die "cel agent start core: --profile is meaningless without a workspace (profiles are bound per workspace) - use --model/--thinking"
+  have jq || die "cel agent start core: jq is not on PATH"
 
   local cwd runtime model thinking via why
   cwd="$(_run_core_dir)"
-  why="$(_run_core_check)" || die "cel core: $why. Nothing was stopped, claimed or launched"
+  why="$(_run_core_check)" || die "cel agent start core: $why. Nothing was stopped, claimed or launched"
   runtime="$(_run_core_default runtime)"
   model="$(_run_core_default model)"; thinking="$(_run_core_default thinking)"; via="$(_run_core_default via)"
   [ -z "$model_opt" ]    || model="$model_opt"
@@ -1468,14 +1468,14 @@ _run_core() { # <profile> <model-opt> <thinking-opt> <dry-run> <restart> <fresh>
   # The same refusal as an orchestrator's, on a dry run too.
   if [ "$force" -eq 0 ] && [ "$restart" -eq 0 ]; then
     local occupant oname opane
-    occupant="$(_run_live_agent_in_cwd "$cwd")" || die 'cel core: agent inventory is unreadable; refusing duplicate admission'
+    occupant="$(_run_live_agent_in_cwd "$cwd")" || die 'cel agent start core: agent inventory is unreadable; refusing duplicate admission'
     if [ -n "$occupant" ]; then
       IFS=$'\t' read -r oname opane _ <<< "$occupant"
       [ "$oname" != "-" ] || oname="<unnamed>"
-      die "cel core: core is already live (pane ${opane:-?}, name $oname) - there is one per box
+      die "cel agent start core: core is already live (pane ${opane:-?}, name $oname) - there is one per box
   Go to it:        herdr agent focus ${opane:-<pane>}
-  Restart it:      cel core --restart
-  Or say you mean it: cel core --force"
+  Restart it:      cel agent start core --restart
+  Or say you mean it: cel agent start core --force"
     fi
   fi
 
@@ -1491,7 +1491,7 @@ _run_core() { # <profile> <model-opt> <thinking-opt> <dry-run> <restart> <fresh>
     PROFILE_VIA=gateway
     case "$(gateway_model_bare_id "$model")" in claude-*) PROFILE_MODEL="$(gateway_model_bare_id "$model")" ;; esac
     _profile_gateway_route_model core "$runtime"
-    [ -z "$PROFILE_VETO" ] || die "cel core: $PROFILE_VETO"
+    [ -z "$PROFILE_VETO" ] || die "cel agent start core: $PROFILE_VETO"
     model="$PROFILE_MODEL"
   fi
 
@@ -1525,7 +1525,7 @@ _run_core() { # <profile> <model-opt> <thinking-opt> <dry-run> <restart> <fresh>
   # Core resumes its conversation across a restart, as the orchestrators do.
   local RESUME_SESSION="" RESTART_PANE=""
   _run_resume_resolve core core "$cwd" "$runtime" "$pane_opt" "$restart" "$fresh" "$force" "$dry" \
-    "cel core" "or restart it in place: cel core --restart"
+    "cel agent start core" "or restart it in place: cel agent start core --restart"
 
   # Mail: `root` in every workspace (the inbox hook sweeps them all when the
   # identity is explicit).
@@ -1565,7 +1565,7 @@ _run_core() { # <profile> <model-opt> <thinking-opt> <dry-run> <restart> <fresh>
     return 0
   fi
 
-  have herdr || die "cel run: herdr is not on PATH"
+  have herdr || die "cel agent start: herdr is not on PATH"
   local resp ws_id pane_id
   resp="$(herdr "${CREATE_ARGS[@]}")"
   ws_id="$(printf '%s' "$resp" | jq -r '.. | .workspace_id? // empty' | head -1)"
@@ -1584,7 +1584,7 @@ _run_core() { # <profile> <model-opt> <thinking-opt> <dry-run> <restart> <fresh>
 # refusal stops the relaunch rather than killing a turn. A lane remembers its
 # own profile and model beside its role file, so they are left to that memory.
 # Reads the caller's (cmd_run / _run_core) resolved locals; prints a JSON array.
-# --- an agent in a sandbox (cel run --sandbox) -------------------------------
+# --- an agent in a sandbox (cel agent start --sandbox) -------------------------------
 # docs/sandboxes.md "Agents". The sandbox is the agent's for as long as its
 # receipt is live: reconnecting - a Rex restart, a dropped client, the same
 # line run again - finds it by owner (the agent's name), workspace and inbox
@@ -1607,7 +1607,7 @@ _run_sandbox_start() { # <id> [--continue] - the runtime, in tmux session `agent
   "$CEL_ROOT/bin/cel" sandbox exec "$1" --workdir /cel -- \
     sh -c 'if [ -d "$CEL_ROOT/state/terminfo" ]; then export TERMINFO="$CEL_ROOT/state/terminfo"; fi
       exec tmux new-session -d -s agent -x 220 -y 50 bash "$CEL_ROOT/state/launch.sh" "$@"' sh ${2:+"$2"} >/dev/null \
-    || _run_sandbox_fail "cel run --sandbox: the agent did not start in sandbox $1 (tmux)"
+    || _run_sandbox_fail "cel agent start --sandbox: the agent did not start in sandbox $1 (tmux)"
 }
 
 # HOST HOOKS STAY ON THE HOST. A runtime's guard and inbox hooks (pi's
@@ -1616,7 +1616,7 @@ _run_sandbox_start() { # <id> [--continue] - the runtime, in tmux session `agent
 # cel-agent carries the mail there. A sandboxed launch never gets them, and
 # says what it left out.
 _run_sandbox_left_out() { # <what>
-  printf '  cel run --sandbox: not passed in: %s (a host hook: host hooks do not run in a sandbox, and cel-agent carries its mail)\n' "$*" >&2
+  printf '  cel agent start --sandbox: not passed in: %s (a host hook: host hooks do not run in a sandbox, and cel-agent carries its mail)\n' "$*" >&2
 }
 
 # The runtime-wide launch flags of a sandboxed launch: all but a --settings,
@@ -1648,11 +1648,11 @@ _run_sandbox_model() { # <runtime> <model> <sandbox-models> -> the caller's laun
   id="${m##*/}"
   IFS=, read -ra _sbx_ids <<<"$list"
   for x in "${_sbx_ids[@]}"; do x="${x//[[:space:]]/}"; [ "$x" != "$id" ] || ok=1; done
-  [ "$ok" = 1 ] || die "cel run --sandbox: the model $m is $id at the sandbox's proxy, and --sandbox-models ($list) does not name it: its capped token could not use it - nothing was made"
+  [ "$ok" = 1 ] || die "cel agent start --sandbox: the model $m is $id at the sandbox's proxy, and --sandbox-models ($list) does not name it: its capped token could not use it - nothing was made"
   case "$rt" in
     pi) if [[ "$id" =~ $GATEWAY_CODEX_ID_RE ]]; then launch_model="cel-proxy-openai/$id"; else launch_model="cel-proxy/$id"; fi ;;
     claude) launch_model="$id" ;;
-    *) die "cel run --sandbox: runtime $rt has no way to name a model at the sandbox's proxy (pi and claude have) - nothing was made" ;;
+    *) die "cel agent start --sandbox: runtime $rt has no way to name a model at the sandbox's proxy (pi and claude have) - nothing was made" ;;
   esac
 }
 
@@ -1726,16 +1726,16 @@ _run_sandbox_arg_file() { # <arg> -> the host file or folder to copy, or nothing
   [ -n "$f" ] && [ -e "$f" ] || return 0
   real="$(realpath -e -- "$f")"
   _run_sandbox_secret "$real" \
-    && _run_sandbox_fail "cel run --sandbox: the agent's arguments name $f, which holds the host's keys; keys stay on the host - nothing was made"
+    && _run_sandbox_fail "cel agent start --sandbox: the agent's arguments name $f, which holds the host's keys; keys stay on the host - nothing was made"
   if [ -d "$real" ]; then
     while IFS= read -r s; do
       [[ "$s" != "$real"/* ]] \
-        || _run_sandbox_fail "cel run --sandbox: the agent's arguments name $f, and the host's keys are inside it ($s); keys stay on the host - nothing was made"
+        || _run_sandbox_fail "cel agent start --sandbox: the agent's arguments name $f, and the host's keys are inside it ($s); keys stay on the host - nothing was made"
     done < <(_run_sandbox_secret_roots)
     # Every path in it, resolved as the copy will follow it (one realpath).
     while IFS= read -r -d '' s; do
       ! _run_sandbox_secret "$s" \
-        || _run_sandbox_fail "cel run --sandbox: the agent's arguments name $f, and something in it leads to $s, the host's keys; keys stay on the host - nothing was made"
+        || _run_sandbox_fail "cel agent start --sandbox: the agent's arguments name $f, and something in it leads to $s, the host's keys; keys stay on the host - nothing was made"
     done < <(find -L "$real" -print0 2>/dev/null | xargs -0r realpath -mz --)
   fi
   printf '%s' "$f"
@@ -1762,16 +1762,16 @@ _run_sandbox_up() ( # provider name ws inbox-me cwd runtime env-role models toke
     local -a hook_args=()
     shift
     "$cel" sandbox exec "$id" --workdir /cel -- sh -c 'command -v "$1"' sh "$bin" >/dev/null 2>&1 \
-      || "$fail" "cel run --sandbox: $provider's sandbox has no $bin for runtime $rt"
-    ti="$("$cel" sandbox terminfo "$id" 2>&1)" || "$fail" "cel run --sandbox: the terminal could not be given to sandbox $id: $ti"
+      || "$fail" "cel agent start --sandbox: $provider's sandbox has no $bin for runtime $rt"
+    ti="$("$cel" sandbox terminfo "$id" 2>&1)" || "$fail" "cel agent start --sandbox: the terminal could not be given to sandbox $id: $ti"
     if [ "$(jq -r '.term // empty' <<<"$ti")" != "" ] && [ "$(jq -r '.terminfo // empty' <<<"$ti")" = "" ]; then
-      printf '  cel run --sandbox: TERM %s: %s - the agent'"'"'s terminal is %s in sandbox %s\n' \
+      printf '  cel agent start --sandbox: TERM %s: %s - the agent'"'"'s terminal is %s in sandbox %s\n' \
         "$(jq -r .term <<<"$ti")" "$(jq -r .why <<<"$ti")" "$(jq -r .fallback <<<"$ti")" "$id" >&2
     fi
     if [ "$rt" = pi ]; then
       _run_sandbox_pi_models "$models" >"$tmp/models.json" \
         && "$cel" sandbox put "$id" "$tmp/models.json" /cel/state/pi/models.json --mode 0600 >/dev/null \
-        || "$fail" "cel run --sandbox: pi's models config could not be put in"
+        || "$fail" "cel agent start --sandbox: pi's models config could not be put in"
     fi
     # THE INBOX WAKE IN THE SANDBOX: the runtime's own hooks, which cel-agent
     # carries (the host's files, byte for byte) and writes under
@@ -1780,9 +1780,9 @@ _run_sandbox_up() ( # provider name ws inbox-me cwd runtime env-role models toke
     # takes a turn, and that is said.
     hk="$("$cel" sandbox exec "$id" --workdir /cel -- ./bin/cel hooks write "$rt" 2>/dev/null | jq -r .stdout)" \
       && mapfile -t hook_args < <(jq -er '.args[]' <<<"$hk" 2>/dev/null) && jq -e '.args' <<<"$hk" >/dev/null 2>&1 \
-      || "$fail" "cel run --sandbox: cel-agent could not write the in-sandbox hooks for $rt in sandbox $id"
+      || "$fail" "cel agent start --sandbox: cel-agent could not write the in-sandbox hooks for $rt in sandbox $id"
     [ "${#hook_args[@]}" -gt 0 ] \
-      || printf '  cel run --sandbox: runtime %s has no in-sandbox inbox wake; it reads its mail when it takes a turn\n' "$rt" >&2
+      || printf '  cel agent start --sandbox: runtime %s has no in-sandbox inbox wake; it reads its mail when it takes a turn\n' "$rt" >&2
     # The launch script: the model token (model.env), then the runtime and
     # its arguments. `launch.sh --continue` (a runtime started again in a
     # sandbox it ran in) passes the runtime's --continue, which takes up the
@@ -1791,7 +1791,7 @@ _run_sandbox_up() ( # provider name ws inbox-me cwd runtime env-role models toke
     local kick=""
     for a in "$@"; do case "$a" in "You have just started as "*) kick="$a" ;; esac; done
     {
-      printf '#!/bin/bash\n# cel run --sandbox: the model token, then the runtime.\n'
+      printf '#!/bin/bash\n# cel agent start --sandbox: the model token, then the runtime.\n'
       printf 'set -a; . "$CEL_ROOT/state/model.env"; set +a\n'
       printf 'export CEL_ROLE=%q CEL_AGENT_NAME=%q\n' "$env_role" "$name"
       printf 'if [ -d "$CEL_ROOT/state/terminfo" ]; then export TERMINFO="$CEL_ROOT/state/terminfo"; fi\n'
@@ -1810,16 +1810,16 @@ _run_sandbox_up() ( # provider name ws inbox-me cwd runtime env-role models toke
           n="${f%/}"; n="$i-${n##*/}"
           if [ -d "$f" ]; then
             # A folder goes in as one tar, its links followed, unpacked in place.
-            tar -C "$f" -chf "$tmp/$n.tar" . 2>/dev/null || "$fail" "cel run --sandbox: $f could not be packed"
+            tar -C "$f" -chf "$tmp/$n.tar" . 2>/dev/null || "$fail" "cel agent start --sandbox: $f could not be packed"
             "$cel" sandbox put "$id" "$tmp/$n.tar" "/cel/state/args/$n.tar" >/dev/null \
               && "$cel" sandbox exec "$id" --workdir /cel -- sh -c \
                 'rm -rf "state/args/$1" && mkdir -p "state/args/$1" && tar -xf "state/args/$1.tar" -C "state/args/$1" && rm -f "state/args/$1.tar"' \
-                sh "$n" >/dev/null || "$fail" "cel run --sandbox: $f could not be put in"
+                sh "$n" >/dev/null || "$fail" "cel agent start --sandbox: $f could not be put in"
           else
             "$cel" sandbox put "$id" "$f" "/cel/state/args/$n" >/dev/null \
-              || "$fail" "cel run --sandbox: $f could not be put in"
+              || "$fail" "cel agent start --sandbox: $f could not be put in"
           fi
-          printf '  cel run --sandbox: copied %s into sandbox %s\n' "$f" "$id" >&2
+          printf '  cel agent start --sandbox: copied %s into sandbox %s\n' "$f" "$id" >&2
           if [ "$f" = "$a" ]; then printf ' "$CEL_ROOT"/state/args/%q' "$n"
           else printf ' %q"$CEL_ROOT"/state/args/%q' "${a%%=*}=" "$n"; fi
         elif [ -n "$kick" ] && [ "$a" = "$kick" ]; then
@@ -1832,15 +1832,15 @@ _run_sandbox_up() ( # provider name ws inbox-me cwd runtime env-role models toke
       printf '\n'
     } >"$tmp/launch.sh"
     "$cel" sandbox put "$id" "$tmp/launch.sh" /cel/state/launch.sh --mode 0755 >/dev/null \
-      || "$fail" "cel run --sandbox: the launch script could not be put in"
+      || "$fail" "cel agent start --sandbox: the launch script could not be put in"
     _run_sandbox_start "$id" ${cont:+--continue}
   }
   id="$("$cel" sandbox list --owner "$name" | jq -r --arg p "$provider" --arg w "$ws" --arg a "$me" \
     '[.[] | select(.provider == $p and .purpose == "agent" and .workspace == $w and .agent == $a
        and (.state == "running" or .state == "stopped"))] | sort_by(.created_at) | last | .id // empty')" \
-    || _run_sandbox_fail "cel run --sandbox: cannot list $name's sandboxes"
+    || _run_sandbox_fail "cel agent start --sandbox: cannot list $name's sandboxes"
   if [ -n "$id" ]; then
-    st="$("$cel" sandbox status "$id")" || _run_sandbox_fail "cel run --sandbox: cannot read sandbox $id"
+    st="$("$cel" sandbox status "$id")" || _run_sandbox_fail "cel agent start --sandbox: cannot read sandbox $id"
     state="$(jq -r .state <<<"$st")"
     # Stopped by the owner (from his own shell, or by its provider on its
     # own: his dashboard, or a limit he set), or started at its provider by
@@ -1848,17 +1848,17 @@ _run_sandbox_up() ( # provider name ws inbox-me cwd runtime env-role models toke
     # or with --owner from his own terminal - never this line's, --restart
     # or not.
     if jq -e '.life.stopped_by == "owner" or .life.provider_stop != null or .life.provider_start != null or (.state == "running" and .provider_state == "stopped")' <<<"$st" >/dev/null; then
-      _run_sandbox_fail "cel run --sandbox: sandbox $id was stopped by the owner: it stays stopped until the owner resumes it - by its start in the provider's dashboard (Daytona), or cel sandbox resume $id --owner from his own terminal"
+      _run_sandbox_fail "cel agent start --sandbox: sandbox $id was stopped by the owner: it stays stopped until the owner resumes it - by its start in the provider's dashboard (Daytona), or cel sandbox resume $id --owner from his own terminal"
     fi
     if [ "$state" = stopped ]; then
-      "$cel" sandbox resume "$id" >/dev/null || _run_sandbox_fail "cel run --sandbox: sandbox $id is stopped and did not resume"
+      "$cel" sandbox resume "$id" >/dev/null || _run_sandbox_fail "cel agent start --sandbox: sandbox $id is stopped and did not resume"
     fi
     # The line's caps apply to the reused sandbox where they are higher than
     # its own (never lower): a token near its cap gets more by running the
     # line again with a bigger --sandbox-max-tokens. The token is unchanged.
     out="$("$cel" sandbox caps "$id" --only-raise --per-day --max-tokens "$tokens" --max-requests "$requests" \
       --token-ttl "$ttl" --ttl "$ttl")" \
-      || _run_sandbox_fail "cel run --sandbox: the caps of sandbox $id could not be applied"
+      || _run_sandbox_fail "cel agent start --sandbox: the caps of sandbox $id could not be applied"
     if [ "$(jq '.changed | length' <<<"$out")" -gt 0 ]; then
       c_ok "sandbox $id caps raised: $(jq -r '[.changed[] as $k | "\($k) \(.old[$k]) -> \(.new[$k])"] | join(", ")' <<<"$out")" >&2
     fi
@@ -1868,17 +1868,17 @@ _run_sandbox_up() ( # provider name ws inbox-me cwd runtime env-role models toke
     have="$("$cel" sandbox exec "$id" --workdir /cel -- sha256sum bin/cel 2>/dev/null | jq -r '.stdout' | cut -d' ' -f1)"
     if [ -n "$want" ] && [ "$have" != "$want" ]; then
       "$cel" sandbox put "$id" "$agent_bin" /cel/bin/cel --mode 0755 >/dev/null \
-        || _run_sandbox_fail "cel run --sandbox: the current cel-agent could not be put into $id"
+        || _run_sandbox_fail "cel agent start --sandbox: the current cel-agent could not be put into $id"
       have="$("$cel" sandbox exec "$id" --workdir /cel -- sha256sum bin/cel | jq -r '.stdout' | cut -d' ' -f1)"
-      [ "$have" = "$want" ] || _run_sandbox_fail "cel run --sandbox: cel-agent in $id does not match the host's after it was put in again"
+      [ "$have" = "$want" ] || _run_sandbox_fail "cel agent start --sandbox: cel-agent in $id does not match the host's after it was put in again"
       "$cel" sandbox exec "$id" --workdir /cel -- ./bin/cel version --json >/dev/null \
-        || _run_sandbox_fail "cel run --sandbox: the current cel-agent does not answer in $id"
+        || _run_sandbox_fail "cel agent start --sandbox: the current cel-agent does not answer in $id"
       c_ok "cel-agent in $id brought up to the host's ($want)" >&2
     fi
     # --restart: the runtime in it goes first, so it starts again below.
     if [ "${sandbox_restart:-0}" = 1 ]; then
       "$cel" sandbox exec "$id" --workdir /cel -- tmux kill-session -t agent >/dev/null 2>&1 || true
-      printf '  cel run --sandbox: stopped the runtime in sandbox %s, to start it again\n' "$id" >&2
+      printf '  cel agent start --sandbox: stopped the runtime in sandbox %s, to start it again\n' "$id" >&2
     fi
     # The agent is still in its tmux session unless the sandbox restarted;
     # if it is gone, it starts again from the launch this cel writes, taking
@@ -1896,23 +1896,23 @@ _run_sandbox_up() ( # provider name ws inbox-me cwd runtime env-role models toke
   out="$("$cel" sandbox create --provider "$provider" --owner "$name" --workspace "$ws" --agent "$me" --purpose agent \
     --ttl "$ttl" --models "$models" --max-requests "$requests" --max-tokens "$tokens" --per-day \
     ${branch:+--branch "$branch"} ${host_repo:+--host-repo "$host_repo"})" \
-    || _run_sandbox_fail "cel run --sandbox: no sandbox was made on $provider"
+    || _run_sandbox_fail "cel agent start --sandbox: no sandbox was made on $provider"
   id="$(jq -r .id <<<"$out")"
   # Anything that fails from here leaves a sandbox no agent runs in: it goes,
   # with nothing of its own to save.
   _gone() { "$cel" sandbox destroy "$id" --discard >/dev/null 2>&1; _run_sandbox_fail "$@ (sandbox $id destroyed)"; }
   # The checkout, as a git bundle of its branch.
   if git -C "$cwd" rev-parse --is-inside-work-tree >/dev/null 2>&1; then
-    sha="$(git -C "$cwd" rev-parse HEAD)" || _gone "cel run --sandbox: $cwd has no commit to bundle"
+    sha="$(git -C "$cwd" rev-parse HEAD)" || _gone "cel agent start --sandbox: $cwd has no commit to bundle"
     git -C "$cwd" bundle create -q "$tmp/checkout.bundle" HEAD ${branch:+"$branch"} \
-      || _gone "cel run --sandbox: git bundle of $cwd failed"
+      || _gone "cel agent start --sandbox: git bundle of $cwd failed"
     "$cel" sandbox put "$id" "$tmp/checkout.bundle" /cel/in/checkout.bundle >/dev/null \
-      || _gone "cel run --sandbox: the checkout could not be put in"
+      || _gone "cel agent start --sandbox: the checkout could not be put in"
     "$cel" sandbox exec "$id" --workdir /cel -- sh -c \
       'git clone -q in/checkout.bundle work && cd work && if [ -n "$1" ]; then git checkout -q -B "$1" "$2"; else git checkout -q --detach "$2"; fi' \
-      sh "$branch" "$sha" >/dev/null || _gone "cel run --sandbox: the checkout did not clone in the sandbox"
+      sh "$branch" "$sha" >/dev/null || _gone "cel agent start --sandbox: the checkout did not clone in the sandbox"
   else
-    "$cel" sandbox exec "$id" --workdir /cel -- mkdir -p work >/dev/null || _gone "cel run --sandbox: no work folder"
+    "$cel" sandbox exec "$id" --workdir /cel -- mkdir -p work >/dev/null || _gone "cel agent start --sandbox: no work folder"
   fi
   _launch _gone "$@"
   printf '%s' "$id"
@@ -1925,7 +1925,7 @@ _run_sandbox_up() ( # provider name ws inbox-me cwd runtime env-role models toke
 # A lane's model stays with the lane's memory (launch-model): a live switch
 # remembered after this line was recorded must not be undone by it.
 _run_rex_relaunch() {
-  local -a line=(run)
+  local -a line=(agent start)
   case "$role" in
     core) line+=(core) ;;
     *) if [ "${solo_forced:-0}" = 1 ]; then line+=(solo); else line+=(orchestrator); fi
@@ -2032,18 +2032,18 @@ _run_resume_identity_check() { # runtime candidate cwd scoped-agent [wsdir]
   # so the one a restart names must be a real conversation in its store.
   if [ "$1" = agy ] && [ -n "$2" ]; then
     rex_native_session_valid agy "$2" \
-      || die "cel run: saved context '$2' is not an agy conversation id; use --fresh only when intended"
+      || die "cel agent start: saved context '$2' is not an agy conversation id; use --fresh only when intended"
     [ -f "$(agy_conversation_file "$2")" ] \
-      || die "cel run: agy conversation $2 is not in $(dirname "$(agy_conversation_file "$2")") - agy would start a new one in its place; use --fresh only when intended"
+      || die "cel agent start: agy conversation $2 is not in $(dirname "$(agy_conversation_file "$2")") - agy would start a new one in its place; use --fresh only when intended"
     return 0
   fi
   [ "$1" = opencode ] && [ -n "$2" ] || return 0
   rex_native_session_valid "$1" "$2" \
-    || die 'cel run: saved context is not an OpenCode native session; preserve it and use --fresh --handoff for the migration'
+    || die 'cel agent start: saved context is not an OpenCode native session; preserve it and use --fresh --handoff for the migration'
   # v2 --session creates an absent ID. Prove this exact existing root in the
   # same store before recording it, claiming it, or stopping a live holder.
   opencode_validate_session "$2" "$3" "$4" "${5:-}" \
-    || die 'cel run: saved OpenCode context is not a ready matching native v2 root; preserve it and use --fresh --handoff only for an intended migration'
+    || die 'cel agent start: saved OpenCode context is not a ready matching native v2 root; preserve it and use --fresh --handoff only for an intended migration'
 }
 
 # A RUNTIME SWITCH NEVER RESUMES: one runtime cannot resume another's session,
@@ -2105,18 +2105,18 @@ _run_resume_resolve() { # <role> <agent-name> <cwd> <runtime> <pane-opt> <restar
   fi
   case "$lrc" in
     0) ;;
-    2) die "cel run $role: agent inventory is unreadable; refusing to infer that the session is absent" ;;
+    2) die "cel agent start $role: agent inventory is unreadable; refusing to infer that the session is absent" ;;
     3)
       if [ "$restart" -eq 1 ]; then
-        c_err "cel run $role --restart: no agent is named $agent_name and $(printf '%s\n' "$live" | wc -l | tr -d ' ') $runtime agents share $cwd - refusing to guess which is the $role:" >&2
+        c_err "cel agent start $role --restart: no agent is named $agent_name and $(printf '%s\n' "$live" | wc -l | tr -d ' ') $runtime agents share $cwd - refusing to guess which is the $role:" >&2
         printf '%s\n' "$live" | awk -F '\t' '{ printf "    pane %s  name %s  status %s  session %s\n", $2, $1, $3, $4 }' >&2
         die "  pass the right one: $relaunch --restart --pane <pane>"
       fi
       live="" ;;
     4)
-      die "cel run $role --restart: pane $pane_opt runs $(printf '%s' "$live" | cut -f1), not $agent_name - it will not be renamed or relaunched" ;;
+      die "cel agent start $role --restart: pane $pane_opt runs $(printf '%s' "$live" | cut -f1), not $agent_name - it will not be renamed or relaunched" ;;
     *)
-      [ -z "$pane_opt" ] || die "cel run $role --restart: no agent is live in pane $pane_opt"
+      [ -z "$pane_opt" ] || die "cel agent start $role --restart: no agent is live in pane $pane_opt"
       live="" ;;
   esac
   if [ -n "$live" ]; then
@@ -2135,11 +2135,11 @@ _run_resume_resolve() { # <role> <agent-name> <cwd> <runtime> <pane-opt> <restar
       # Never kill a turn in progress by default: the owner may be mid-way
       # through something the plane cannot see.
       if [ "$lstatus" = working ] && [ "$force" -eq 0 ]; then
-        die "cel run $role --restart: $agent_name (pane $lpane) is working - a restart now would kill its turn. Wait for it to go idle, or pass --force"
+        die "cel agent start $role --restart: $agent_name (pane $lpane) is working - a restart now would kill its turn. Wait for it to go idle, or pass --force"
       fi
       case "$lpane" in rex/*)
         if [ "$fresh" = 0 ] && [ -z "$lsession" ]; then
-          die 'cel run: Rex runtime has not reported its native session identity; refusing to discard its conversation (use --fresh only when intended)'
+          die 'cel agent start: Rex runtime has not reported its native session identity; refusing to discard its conversation (use --fresh only when intended)'
         fi ;;
       esac
       RESTART_PANE="$lpane"
@@ -2162,14 +2162,14 @@ _run_resume_resolve() { # <role> <agent-name> <cwd> <runtime> <pane-opt> <restar
   if [ -n "$RESUME_SESSION" ] && [ "$force" -eq 0 ] \
      && [ -n "$(agent_resume "$runtime" flag)" ]; then
     local rs rpid rpane others="" holders
-    holders="$(run_session_resumers)" || die 'cel run: native session ownership is unreadable; refusing a duplicate writer'
+    holders="$(run_session_resumers)" || die 'cel agent start: native session ownership is unreadable; refusing a duplicate writer'
     while IFS=$'\t' read -r rs rpid rpane; do
       [ "$rs" = "$RESUME_SESSION" ] || continue
       [ -n "$RESTART_PANE" ] && [ "$rpane" = "$RESTART_PANE" ] && continue
       others+="    pane $rpane  pid $rpid"$'\n'
     done <<< "$holders"
     if [ -n "$others" ]; then
-      c_err "cel run $role: another live process is already resuming $RESUME_SESSION:" >&2
+      c_err "cel agent start $role: another live process is already resuming $RESUME_SESSION:" >&2
       printf '%s' "$others" >&2
       die "  two processes on one session answer mail twice. Close that pane ($adopt), or pass --force"
     fi
@@ -2180,8 +2180,8 @@ _run_resume_resolve() { # <role> <agent-name> <cwd> <runtime> <pane-opt> <restar
       _run_session_claim "$RESUME_SESSION" "$RESTART_PANE" || crc=$?
       case "$crc" in
         0) ;;
-        1) die "cel run $role: another launch claimed $RESUME_SESSION in the last ${CEL_SESSION_CLAIM_SECS:-60}s - two processes on one session answer mail twice. Wait and check the panes, or pass --force" ;;
-        *) die "cel run $role: the session claim store is unavailable (its lock is held or unwritable) - refusing a possible second writer on $RESUME_SESSION. Retry, or pass --force" ;;
+        1) die "cel agent start $role: another launch claimed $RESUME_SESSION in the last ${CEL_SESSION_CLAIM_SECS:-60}s - two processes on one session answer mail twice. Wait and check the panes, or pass --force" ;;
+        *) die "cel agent start $role: the session claim store is unavailable (its lock is held or unwritable) - refusing a possible second writer on $RESUME_SESSION. Retry, or pass --force" ;;
       esac
       _RUN_CLAIMED_SESSION="$RESUME_SESSION" _RUN_CLAIMED_SESSION_TOKEN="$_RUN_SESSION_CLAIM_TOKEN"
       trap '_run_session_release_on_failure $?' EXIT
@@ -2225,10 +2225,10 @@ _run_restart_backend() { # <restart-pane>
 # determine is said so, with a placeholder, never silently left out.
 _run_restart_back() { # <role> <agent-name> -> one sentence
   local line r="$1" unknown="" naming=""
-  if line="$(jq -er 'select(type == "array" and length > 0 and all(.[]; type == "string")) | join(" ")' <<<"${_REX_RELAUNCH:-}" 2>/dev/null)"; then
+  if line="$(jq -er "$REX_RELAUNCH_JQ"' select(type == "array" and length > 0 and all(.[]; type == "string")) | relaunch_words | join(" ")' <<<"${_REX_RELAUNCH:-}" 2>/dev/null)"; then
     printf 'Bring it back with: cel %s' "$line"; return 0
   fi
-  if [ "$r" = core ]; then line='cel core'
+  if [ "$r" = core ]; then line='cel agent start core'
   else
     if [ "$r" = orchestrator ]; then
       [ -n "${product:-}" ] || { unknown=', and its product could not be determined'; naming='naming its product and '; }
@@ -2236,7 +2236,7 @@ _run_restart_back() { # <role> <agent-name> -> one sentence
     else line="${product:+ --product $product}"
     fi
     [ "${solo_forced:-0}" != 1 ] || r=solo
-    line="cel run $r$line${lane:+ --lane $lane}${wsdir:+ --workspace $(ws_name "$wsdir")}"
+    line="cel agent start $r$line${lane:+ --lane $lane}${wsdir:+ --workspace $(ws_name "$wsdir")}"
   fi
   printf 'No relaunch line was recorded for %s%s: restart it by hand with %s --session-backend rex, %sadding the profile/model it ran on' "$2" "$unknown" "$line" "$naming"
 }
@@ -2261,14 +2261,14 @@ _run_restart_in_place() { # <role> <pane> <label> <envprefix> <dry-envprefix> <p
     local back src=0
     back="$(_run_restart_back "$role" "$agent_name")"
     rex_launch_check "$agent_name" "$runtime" "$cwd" "$envprefix" "${AGENT_ARGS[@]}" \
-      || die "cel run $role --restart: the relaunch line of $agent_name was refused by its launcher - $agent_name was NOT stopped and still runs in $pane"
-    rex_agent_stop "$pane" || die "cel run: could not stop Rex terminal $pane"
+      || die "cel agent start $role --restart: the relaunch line of $agent_name was refused by its launcher - $agent_name was NOT stopped and still runs in $pane"
+    rex_agent_stop "$pane" || die "cel agent start: could not stop Rex terminal $pane"
     _rex_launch "$agent_name" "$runtime" "$cwd" "$label" "$envprefix" "${AGENT_ARGS[@]}" || src=$?
     [ "$src" != 0 ] || { rex_launch_settle "$agent_name" "$runtime" || src=$?; }
     case "$src" in
       0) return 0 ;;
-      1) c_err "cel run $role --restart: $agent_name was stopped and its relaunch failed during startup; its Rex terminal was closed and nothing of $agent_name is running. $back" ;;
-      *) c_err "cel run $role --restart: $agent_name was stopped and its relaunch failed during startup, and its Rex terminal could not be closed - close it (rex ls) first. $back" ;;
+      1) c_err "cel agent start $role --restart: $agent_name was stopped and its relaunch failed during startup; its Rex terminal was closed and nothing of $agent_name is running. $back" ;;
+      *) c_err "cel agent start $role --restart: $agent_name was stopped and its relaunch failed during startup, and its Rex terminal could not be closed - close it (rex ls) first. $back" ;;
     esac
     return 1 ;;
   esac
@@ -2280,9 +2280,9 @@ _run_restart_in_place() { # <role> <pane> <label> <envprefix> <dry-envprefix> <p
     return 0
   fi
   herdr pane send-keys "$pane" esc ctrl+c ctrl+c >/dev/null 2>&1 \
-    || die "cel run $role --restart: could not send the exit keys to pane $pane"
+    || die "cel agent start $role --restart: could not send the exit keys to pane $pane"
   _run_restart_wait "$pane" \
-    || die "cel run $role --restart: $agent_name is still running in $pane - exit it by hand and re-run"
+    || die "cel agent start $role --restart: $agent_name is still running in $pane - exit it by hand and re-run"
   pane_label_set "$pane" "$label"
   tab_label_set "$pane" "$label"
   _run_mark_launch "$pane" "$envprefix" "$prefix_required"
@@ -2392,7 +2392,7 @@ run_session_resumers() { # -> native session<TAB>pid<TAB>pane, one per live hold
   # ONE HOLDER, ONE ROW. OpenCode's launcher starts its TUI with the same
   # --session in the same pane, so the child's argv names the session too. A
   # descendant on the same session AND pane is that writer, not a second one;
-  # a descendant in another pane (say, a shell tool running `cel run`) is not.
+  # a descendant in another pane (say, a shell tool running `cel agent start`) is not.
   for pid in "${!cand[@]}"; do
     sess="${cand[$pid]}" pane="${cand_pane[$pid]}" anc="$pid" hops=0 held=""
     while _run_ppid "$anc"; anc="$_RUN_PPID"; [ -n "$anc" ] && [ "$anc" -gt 1 ] 2>/dev/null && [ "$hops" -lt 64 ]; do
@@ -2847,7 +2847,7 @@ _run_reviewer_catalog_model() { # <sonnet|opus> <gateway model catalog JSON>
 # A team member is a short-lived scoped agent on one feature. It is started
 # through ONE door - `cel team add`, which reserves its row in
 # <ws>/.cel/teams/<feature>/team.json, writes a one-time launch token and
-# calls `cel run member` - never by hand: the guard refuses `cel run member`
+# calls `cel agent start member` - never by hand: the guard refuses `cel agent start member`
 # typed by any agent and refuses every agent a read of the tokens, and this
 # launcher starts nothing without a token it can spend.
 _RUN_TEAM_FEATURE_RE='^[a-z0-9][a-z0-9-]{1,40}$'
@@ -2863,21 +2863,21 @@ run_team_dir() { printf '%s/.cel/teams/%s' "$1" "$2"; }   # <wsdir> <feature>
 _run_member_token_spend() { # <team-dir> <alias>; dies unless a valid token was spent
   local f="$1/launch/$2.token" spent owner mode mtime tok="" age max="${CEL_TEAM_TOKEN_MAX_AGE:-600}"
   local why="members are started by cel team add only, which writes it"
-  [ -e "$f" ] || [ -L "$f" ] || die "cel run member: no launch token for $2 - $why"
-  [ ! -L "$f" ] && [ -f "$f" ] || die "cel run member: the launch token for $2 is not a regular file - refused; $why"
+  [ -e "$f" ] || [ -L "$f" ] || die "cel agent start member: no launch token for $2 - $why"
+  [ ! -L "$f" ] && [ -f "$f" ] || die "cel agent start member: the launch token for $2 is not a regular file - refused; $why"
   spent="$f.spent.$BASHPID"
   mv -fT -- "$f" "$spent" 2>/dev/null \
-    || die "cel run member: the launch token for $2 was taken by another launch - nothing started"
+    || die "cel agent start member: the launch token for $2 was taken by another launch - nothing started"
   read -r owner mode mtime < <(stat -c '%u %a %Y' -- "$spent" 2>/dev/null) || true
   IFS= read -r tok < "$spent" || true
   rm -f -- "$spent"
   [ "${owner:-}" = "$(id -u)" ] && [ "${mode:-}" = 600 ] \
-    || die "cel run member: the launch token for $2 is not this user's mode-600 file (spent, nothing started) - $why"
+    || die "cel agent start member: the launch token for $2 is not this user's mode-600 file (spent, nothing started) - $why"
   [[ "$tok" =~ ^[0-9a-f]{32,128}$ ]] \
-    || die "cel run member: the launch token for $2 does not hold a token (spent, nothing started) - $why"
+    || die "cel agent start member: the launch token for $2 does not hold a token (spent, nothing started) - $why"
   age=$(( EPOCHSECONDS - ${mtime:-0} ))
   [ "$age" -ge -5 ] && [ "$age" -le "$max" ] \
-    || die "cel run member: the launch token for $2 is ${age}s old, older than ${max}s (spent, nothing started) - cel team add writes a fresh one per launch"
+    || die "cel agent start member: the launch token for $2 is ${age}s old, older than ${max}s (spent, nothing started) - cel team add writes a fresh one per launch"
 }
 
 # The member row by alias, from a team that is open. Sets MEMBER_* in the
@@ -2887,41 +2887,41 @@ _run_member_load() { # <wsdir> <feature> <alias>; dies on anything but one valid
   dir="$(run_team_dir "$wsdir" "$feature")"
   tj="$(jq -ce --arg f "$feature" 'select(type == "object" and .feature == $f and .state == "open"
           and (.members | type == "array") and (.product | type == "string" and length > 0))' "$dir/team.json" 2>/dev/null)" \
-    || die "cel run member: $dir/team.json is missing, does not parse, names another feature or is not open"
+    || die "cel agent start member: $dir/team.json is missing, does not parse, names another feature or is not open"
   row="$(printf '%s' "$tj" | jq -c --arg a "$alias" '[.members[] | select(.alias == $a)] | if length == 1 then .[0] else empty end')"
-  [ -n "$row" ] || die "cel run member: team $feature has no single member row for $alias"
+  [ -n "$row" ] || die "cel agent start member: team $feature has no single member row for $alias"
   MEMBER_DIR="$dir"
   MEMBER_PRODUCT="$(printf '%s' "$tj" | jq -r .product)"
   # grep reads ALL of its input (no -q): under pipefail, -q exiting on the
   # first match SIGPIPEs the second writer and the pipeline reads as a miss.
   { ws_product_names "$wsdir"; ws_repo_names "$wsdir"; } | grep -xF -- "$MEMBER_PRODUCT" >/dev/null \
-    || die "cel run member: team $feature names product '$MEMBER_PRODUCT', which workspace '$(ws_name "$wsdir")' does not have"
+    || die "cel agent start member: team $feature names product '$MEMBER_PRODUCT', which workspace '$(ws_name "$wsdir")' does not have"
   IFS=$'\t' read -r MEMBER_ROLE MEMBER_FOCUS MEMBER_REPO MEMBER_BRANCH MEMBER_WT MEMBER_BASE MEMBER_MODEL < <(
     printf '%s' "$row" | jq -r '[.role, .focus, .repo, .branch, .worktree, .base_sha, .model]
       | map(if type == "string" and length > 0 then . else "-" end) | @tsv')
   [ "$(printf '%s' "$row" | jq -r '.state // ""')" = reserved ] \
-    || die "cel run member: $alias is $(printf '%s' "$row" | jq -r '.state // "stateless"'), not reserved - cel team add reserves a row before it launches one"
+    || die "cel agent start member: $alias is $(printf '%s' "$row" | jq -r '.state // "stateless"'), not reserved - cel team add reserves a row before it launches one"
   local v
   for v in MEMBER_ROLE MEMBER_FOCUS MEMBER_REPO MEMBER_BRANCH MEMBER_WT MEMBER_BASE MEMBER_MODEL; do
     [ "${!v}" != - ] || printf -v "$v" '%s' ""
   done
-  case "$_RUN_TEAM_ROLES" in *" $MEMBER_ROLE "*) ;; *) die "cel run member: $alias has role '${MEMBER_ROLE:-none}' - want one of:$_RUN_TEAM_ROLES" ;; esac
+  case "$_RUN_TEAM_ROLES" in *" $MEMBER_ROLE "*) ;; *) die "cel agent start member: $alias has role '${MEMBER_ROLE:-none}' - want one of:$_RUN_TEAM_ROLES" ;; esac
   [ -f "$dir/members/$alias.md" ] \
-    || die "cel run member: no scope packet $dir/members/$alias.md - a member is launched with its task, never into an empty pane"
+    || die "cel agent start member: no scope packet $dir/members/$alias.md - a member is launched with its task, never into an empty pane"
   if [ -n "$MEMBER_REPO" ]; then
     ws_repo_names "$wsdir" | grep -xF -- "$MEMBER_REPO" >/dev/null \
-      || die "cel run member: $alias names repo '$MEMBER_REPO', which this workspace does not have"
+      || die "cel agent start member: $alias names repo '$MEMBER_REPO', which this workspace does not have"
   fi
   [ "$MEMBER_ROLE" = builder ] || return 0
   # A builder writes ONE branch, team/<feature>/<name>, in ONE worktree under
   # the team directory, from the head the lead recorded.
-  [ -n "$MEMBER_REPO" ] || die "cel run member: builder $alias names no repo"
+  [ -n "$MEMBER_REPO" ] || die "cel agent start member: builder $alias names no repo"
   [[ "$MEMBER_BRANCH" =~ ^team/"$feature"/[A-Za-z0-9._-]+$ ]] && git check-ref-format --branch "$MEMBER_BRANCH" >/dev/null 2>&1 \
-    || die "cel run member: builder $alias has branch '$MEMBER_BRANCH' - want team/$feature/<name>"
+    || die "cel agent start member: builder $alias has branch '$MEMBER_BRANCH' - want team/$feature/<name>"
   [ "$MEMBER_WT" = "$dir/wt/$alias" ] \
-    || die "cel run member: builder $alias has worktree '$MEMBER_WT' - want $dir/wt/$alias"
+    || die "cel agent start member: builder $alias has worktree '$MEMBER_WT' - want $dir/wt/$alias"
   [[ "$MEMBER_BASE" =~ ^[0-9a-f]{40}$ ]] \
-    || die "cel run member: builder $alias has base_sha '$MEMBER_BASE' - want the lead's 40-hex integration head"
+    || die "cel agent start member: builder $alias has base_sha '$MEMBER_BASE' - want the lead's 40-hex integration head"
 }
 
 # The builder's worktree: a new branch at base_sha. An existing worktree is
@@ -2936,19 +2936,19 @@ _run_member_worktree() { # <repodir> <worktree> <branch> <base> <dry>
   if [ -e "$wt" ]; then
     on="$(git -C "$wt" symbolic-ref -q --short HEAD 2>/dev/null)" || on=""
     [ "$on" = "$branch" ] && [ "$(git -C "$wt" rev-parse --show-toplevel 2>/dev/null)" = "$wt" ] \
-      || die "cel run member: $wt exists and is not a worktree on $branch - nothing started"
+      || die "cel agent start member: $wt exists and is not a worktree on $branch - nothing started"
     c_ok "reusing the worktree $wt on $branch"
     return 0
   fi
   git -C "$repodir" show-ref --verify -q "refs/heads/$branch" \
-    && die "cel run member: branch $branch already exists in $repodir without its worktree - nothing started"
+    && die "cel agent start member: branch $branch already exists in $repodir without its worktree - nothing started"
   git -C "$repodir" cat-file -e "$base^{commit}" 2>/dev/null \
     || git -C "$repodir" -c maintenance.auto=false fetch -q origin 2>/dev/null || true # no maintenance: reviewer_checkout_make
   git -C "$repodir" cat-file -e "$base^{commit}" 2>/dev/null \
-    || die "cel run member: base $base is not in $repodir (fetched origin) - push the integration head first"
+    || die "cel agent start member: base $base is not in $repodir (fetched origin) - push the integration head first"
   mkdir -p "$(dirname "$wt")"
   git -C "$repodir" worktree add -q -b "$branch" "$wt" "$base" >/dev/null 2>&1 \
-    || die "cel run member: git worktree add -b $branch $wt $base failed in $repodir"
+    || die "cel agent start member: git worktree add -b $branch $wt $base failed in $repodir"
 }
 
 # THE EXACT NATIVE AGENT IS UP: the inventory shows exactly one agent of that
@@ -2995,7 +2995,7 @@ member_retire() { # <wsdir> <feature> <alias> [--keep]
   # Retiring a member cancels a resume still owed to it (only an operator's
   # door does: lib/rex.sh rex_owed_cancel).
   [ ! -f "$(_rex_owed_dir)/$alias.tsv" ] || rex_owed_cancel "$alias" \
-    || c_warn "could not cancel the resume owed to $alias - cel sessions owed --drop $alias"
+    || c_warn "could not cancel the resume owed to $alias - cel agent owed --drop $alias"
   roster="$(cel_agent_list 2>/dev/null)" && printf '%s' "$roster" | jq -e '.result.agents | type == "array"' >/dev/null 2>&1 \
     || { _mr_refuse "the live agent inventory is unreadable, so which pane is $alias is unknown"; return 1; }
   rows="$(printf '%s' "$roster" | jq -c --arg a "$alias" '[.result.agents[] | select(.name == $a)]')"
@@ -3110,7 +3110,7 @@ cmd_run() (
   local d fd
   d="$(_rex_state)"; mkdir -p "$d"; chmod 700 "$d"
   exec {fd}>"$d/launch.lock"
-  flock -w 60 "$fd" || die 'cel run: another agent launch still owns admission; retry after it finishes'
+  flock -w 60 "$fd" || die 'cel agent start: another agent launch still owns admission; retry after it finishes'
   local _RUN_ADMISSION_FD="$fd" rc=0
   # Contain die/exit from resolution so the owner always unlocks explicitly,
   # even if a backend CLI happened to inherit a duplicate descriptor.
@@ -3152,17 +3152,17 @@ _run_lane_model_valid() { # runtime model; offline syntax, never a provider prob
 
 _run_lane_remember_current_model() { # cwd name runtime model pid dry
   local cwd="$1" name="$2" runtime="$3" model="$4" pid="$5" dry="$6" f actual=""
-  [[ "$pid" =~ ^[0-9]+$ ]] && [ "$pid" -gt 1 ] || die 'cel run: expected a live runtime PID'
+  [[ "$pid" =~ ^[0-9]+$ ]] && [ "$pid" -gt 1 ] || die 'cel agent start: expected a live runtime PID'
   f="$(_rex_file "$name")"
   [ -f "$f" ] && _rex_receipt_valid "$f" && _rex_live "$f" \
-    || die 'cel run: no matching live managed Rex lane receipt'
+    || die 'cel agent start: no matching live managed Rex lane receipt'
   jq -e --arg cwd "$cwd" --arg name "$name" --arg rt "$runtime" --argjson pid "$pid" \
     '.cwd == $cwd and .name == $name and .agent == $rt and .pid == $pid and .role == "solo" and .backend == "rex"' "$f" >/dev/null \
-    || die 'cel run: current lane PID/runtime/identity does not match'
+    || die 'cel agent start: current lane PID/runtime/identity does not match'
   actual="$(_run_argv_flag "$(_run_proc_root)/$pid/cmdline" "$(agent_model_flag "$runtime")")" || true
   [ "$actual" = "$model" ] && _rex_live "$f" \
-    || die 'cel run: requested model is not the current runtime launch model'
-  _run_lane_choices_commit "$cwd" '' "$model" "$runtime" "$dry" || die 'cel run: could not remember lane model'
+    || die 'cel agent start: requested model is not the current runtime launch model'
+  _run_lane_choices_commit "$cwd" '' "$model" "$runtime" "$dry" || die 'cel agent start: could not remember lane model'
   printf 'Lane model%s: %s (verified live PID %s; no restart)\n' "$([ "$dry" = 0 ] || printf ' preview')" "$model" "$pid"
 }
 
@@ -3176,7 +3176,7 @@ _cmd_run() { # shared role/runtime resolution; cmd_run holds admission for actua
   local team="" member="" MEMBER_DIR="" MEMBER_PRODUCT="" MEMBER_ROLE="" MEMBER_FOCUS=""
   local MEMBER_REPO="" MEMBER_BRANCH="" MEMBER_WT="" MEMBER_BASE="" MEMBER_MODEL=""
   local review_focus="" review_kind=""
-  # The call as made: a plain `cel run reviewer` relaunches itself once per
+  # The call as made: a plain `cel agent start reviewer` relaunches itself once per
   # reviewer the PR needs (_run_reviewer_set).
   local -a _run_argv=("$@")
 
@@ -3188,10 +3188,10 @@ _cmd_run() { # shared role/runtime resolution; cmd_run holds admission for actua
       core) role=core; shift ;;
       # SOLO IS THE PRODUCT'S AGENT, not a new kind of pane: same directory,
       # mailbox, alias, resume and one-per-product refusal whether it is
-      # started as `cel run solo` or `cel run orchestrator`.
+      # started as `cel agent start solo` or `cel agent start orchestrator`.
       solo) role=orchestrator; solo_forced=1; shift ;;
       --*) : ;;
-      *) die "cel run: unknown role '$1' (want core, orchestrator, solo or reviewer; omit for direct)" ;;
+      *) die "cel agent start: unknown role '$1' (want core, orchestrator, solo or reviewer; omit for direct)" ;;
     esac
   fi
 
@@ -3220,17 +3220,17 @@ _cmd_run() { # shared role/runtime resolution; cmd_run holds admission for actua
       --sandbox-max-tokens) sandbox_tokens="$2"; shift 2 ;;
       --sandbox-max-requests) sandbox_requests="$2"; shift 2 ;;
       --sandbox-ttl) sandbox_ttl="$2"; shift 2 ;;
-      --focus)   [ "$review_kind" != qa ] || die "cel run reviewer: --focus and --qa name two different agents (an extra reviewer, a QA agent) - start each with its own call"
+      --focus)   [ "$review_kind" != qa ] || die "cel agent start reviewer: --focus and --qa name two different agents (an extra reviewer, a QA agent) - start each with its own call"
                  review_focus="$2"; review_kind=review; shift 2 ;;
-      --qa)      [ "$review_kind" != review ] || die "cel run reviewer: --focus and --qa name two different agents (an extra reviewer, a QA agent) - start each with its own call"
+      --qa)      [ "$review_kind" != review ] || die "cel agent start reviewer: --focus and --qa name two different agents (an extra reviewer, a QA agent) - start each with its own call"
                  review_focus="$2"; review_kind=qa; shift 2 ;;
-      *) die "cel run: unknown argument '$1'" ;;
+      *) die "cel agent start: unknown argument '$1'" ;;
     esac
   done
   [ "$review_kind" != review ] || [ "$role" = reviewer ] \
-    || die "cel run: --focus names an extra PR reviewer's focus (cel run reviewer --repo r --pr n --focus f); a team member's comes from cel team add"
+    || die "cel agent start: --focus names an extra PR reviewer's focus (cel agent start reviewer --repo r --pr n --focus f); a team member's comes from cel team add"
   [ "$review_kind" != qa ] || [ "$role" = reviewer ] \
-    || die "cel run: --qa names a PR's QA agent (cel run reviewer --repo r --pr n --qa f); a team member's comes from cel team add"
+    || die "cel agent start: --qa names a PR's QA agent (cel agent start reviewer --repo r --pr n --qa f); a team member's comes from cel team add"
   # What was NAMED, before defaults fill it in: a Rex receipt's relaunch line
   # (_run_rex_relaunch) repeats only the owner's explicit choices.
   local profile_opt="$profile"
@@ -3238,32 +3238,32 @@ _cmd_run() { # shared role/runtime resolution; cmd_run holds admission for actua
     [ "$solo_forced" = 1 ] && [ -n "$lane" ] && [ -n "$model_opt" ] \
       && [ -z "$profile$thinking_opt$backend_opt$repo$pr$pane_opt$handoff" ] \
       && [ "$restart$fresh$force" = 000 ] \
-      || die 'cel run: --remember-current-model PID requires solo --lane and --model only (plus product/workspace/dry-run)'
+      || die 'cel agent start: --remember-current-model PID requires solo --lane and --model only (plus product/workspace/dry-run)'
   fi
   session_backend="${backend_opt:-${session_backend:-herdr}}"
-  case "$session_backend" in herdr|rex) ;; *) die 'cel run: --session-backend wants herdr or rex' ;; esac
+  case "$session_backend" in herdr|rex) ;; *) die 'cel agent start: --session-backend wants herdr or rex' ;; esac
   # AN AGENT IN A SANDBOX (docs/sandboxes.md "Agents"): a product's
   # agent whose runtime runs in a sandbox, watched through a Rex window. Its
   # conversation lives in the sandbox's tmux session, so it never resumes a
   # native session here; reconnecting reuses the sandbox.
   if [ -n "$sandbox" ]; then
-    [ "$role" = orchestrator ] || die "cel run --sandbox: only a product's agent runs in a sandbox"
+    [ "$role" = orchestrator ] || die "cel agent start --sandbox: only a product's agent runs in a sandbox"
     [ -z "$pane_opt$handoff$remember_model_pid" ] \
-      || die 'cel run --sandbox: --pane and --handoff are for agents on this host; to start the agent in its sandbox again, stop its Rex window and run the same line'
+      || die 'cel agent start --sandbox: --pane and --handoff are for agents on this host; to start the agent in its sandbox again, stop its Rex window and run the same line'
     # --restart starts the runtime in its sandbox again (its tmux session
     # goes first); nothing on this host is restarted in place.
     sandbox_restart="$restart" restart=0
-    [ -z "$backend_opt" ] || [ "$backend_opt" = rex ] || die 'cel run --sandbox: an agent in a sandbox is watched through Rex (--session-backend rex)'
+    [ -z "$backend_opt" ] || [ "$backend_opt" = rex ] || die 'cel agent start --sandbox: an agent in a sandbox is watched through Rex (--session-backend rex)'
     [ -n "$sandbox_models" ] \
-      || die 'cel run --sandbox: name the models its capped token may use (--sandbox-models a,b): the proxy refuses every other'
-    [[ "${sandbox_models//,/}" =~ [^[:space:]] ]] || die 'cel run --sandbox: --sandbox-models names no model'
+      || die 'cel agent start --sandbox: name the models its capped token may use (--sandbox-models a,b): the proxy refuses every other'
+    [[ "${sandbox_models//,/}" =~ [^[:space:]] ]] || die 'cel agent start --sandbox: --sandbox-models names no model'
     local _sv
     for _sv in "--sandbox-max-tokens=$sandbox_tokens" "--sandbox-max-requests=$sandbox_requests" "--sandbox-ttl=$sandbox_ttl"; do
-      [[ "${_sv#*=}" =~ ^[1-9][0-9]*$ ]] || die "cel run --sandbox: ${_sv%%=*} wants a whole number above 0, not '${_sv#*=}'"
+      [[ "${_sv#*=}" =~ ^[1-9][0-9]*$ ]] || die "cel agent start --sandbox: ${_sv%%=*} wants a whole number above 0, not '${_sv#*=}'"
     done
     session_backend=rex backend_opt=rex fresh=1
   elif [ -n "$sandbox_models" ]; then
-    die 'cel run: --sandbox-models goes with --sandbox <provider>'
+    die 'cel agent start: --sandbox-models goes with --sandbox <provider>'
   fi
 
   # Core resolves NO workspace - see _run_core. It has to return before the
@@ -3271,11 +3271,11 @@ _cmd_run() { # shared role/runtime resolution; cmd_run holds admission for actua
   case "$role" in
     orchestrator|core) ;;
     *) [ "$restart" -eq 0 ] && [ "$fresh" -eq 0 ] \
-         || die "cel run: --restart and --fresh are for core and product agents only - reviewers never resume" ;;
+         || die "cel agent start: --restart and --fresh are for core and product agents only - reviewers never resume" ;;
   esac
   if [ "$role" = core ]; then
     [ -z "$repo$product$workspace$pr" ] \
-      || die "cel core: core stands in no workspace - --repo/--product/--workspace/--pr do not apply"
+      || die "cel agent start core: core stands in no workspace - --repo/--product/--workspace/--pr do not apply"
     _run_core "$profile" "$model_opt" "$thinking_opt" "$dry_run" "$restart" "$fresh" "$force" "$pane_opt"
     return $?
   fi
@@ -3283,7 +3283,7 @@ _cmd_run() { # shared role/runtime resolution; cmd_run holds admission for actua
   if [ -n "$workspace" ]; then
     wsdir="$(registry_require "$workspace")"
   else
-    wsdir="$(ws_current)" || die "cel run: not inside a workspace (cd into one, or pass --workspace <name>)"
+    wsdir="$(ws_current)" || die "cel agent start: not inside a workspace (cd into one, or pass --workspace <name>)"
   fi
   if [ -z "$backend_opt" ] && [ -z "${CEL_SESSION_BACKEND:-}" ]; then
     session_backend="$(_wsy "$wsdir" '.session_backend')"
@@ -3300,18 +3300,18 @@ _cmd_run() { # shared role/runtime resolution; cmd_run holds admission for actua
   # feature's herdr tab. A workspace default never moves it off its lead's host.
   if [ "$role" = member ]; then
     [[ "$team" =~ $_RUN_TEAM_FEATURE_RE ]] \
-      || die "cel run member: --team wants a feature id ([a-z0-9][a-z0-9-]{1,40}), got '$team'"
+      || die "cel agent start member: --team wants a feature id ([a-z0-9][a-z0-9-]{1,40}), got '$team'"
     [ -n "$member" ] && [ "$(cel_alias_norm "$member")" = "$member" ] \
-      || die "cel run member: --member wants the alias cel team add gave the member, got '$member'"
+      || die "cel agent start member: --member wants the alias cel team add gave the member, got '$member'"
     [ -z "$repo$product$pr$lane$pane_opt$handoff$profile$model_opt$thinking_opt$backend_opt" ] && [ "$force" = 0 ] \
-      || die "cel run member: everything but --workspace, --team and --member comes from the member's row in team.json"
+      || die "cel agent start member: everything but --workspace, --team and --member comes from the member's row in team.json"
     [ "$dry_run" = 1 ] || _run_member_token_spend "$(run_team_dir "$wsdir" "$team")" "$member"
     _run_member_load "$wsdir" "$team" "$member"
     repo="$MEMBER_REPO"; product="$MEMBER_PRODUCT"; model_opt="$MEMBER_MODEL"
     session_backend=herdr
     [ "${CEL_SESSION_BACKEND:-}" != rex ] || session_backend=rex
   elif [ -n "$team$member" ]; then
-    die "cel run: --team and --member belong to cel run member (cel team add's launcher)"
+    die "cel agent start: --team and --member belong to cel agent start member (cel team add's launcher)"
   fi
 
   # FAIL CLOSED ON IDENTITY. A pane whose declared GitHub account
@@ -3319,7 +3319,7 @@ _cmd_run() { # shared role/runtime resolution; cmd_run holds admission for actua
   # exact mistake the github: block exists to prevent. Dry runs too: a
   # preview of a launch that would refuse must not look like a success.
   ws_github_ready "$wsdir" \
-    || die "cel run: refusing to launch for workspace '$(ws_name "$wsdir")': $(ws_github_fix "$(ws_github_user "$wsdir")")"
+    || die "cel agent start: refusing to launch for workspace '$(ws_name "$wsdir")': $(ws_github_fix "$(ws_github_user "$wsdir")")"
 
   # --repo is required for every mode, unless there is exactly one
   # thing to default to. For an orchestrator that thing is a PRODUCT: a
@@ -3333,16 +3333,16 @@ _cmd_run() { # shared role/runtime resolution; cmd_run holds admission for actua
     elif [ "${#repos[@]}" -eq 1 ]; then
       repo="${repos[0]}"
     elif [ "$role" = "orchestrator" ]; then
-      die "cel run: --product or --repo is required (workspace '$(ws_name "$wsdir")' has ${#prods[@]} products)"
+      die "cel agent start: --product or --repo is required (workspace '$(ws_name "$wsdir")' has ${#prods[@]} products)"
     else
-      die "cel run: --repo is required (workspace '$(ws_name "$wsdir")' has ${#repos[@]} repos)"
+      die "cel agent start: --repo is required (workspace '$(ws_name "$wsdir")' has ${#repos[@]} repos)"
     fi
   fi
   [ -z "$lane" ] || [ "$role" = orchestrator ] \
-    || die "cel run: --lane names a solo product's extra agent (cel run solo --product <p> --lane <name>)"
+    || die "cel agent start: --lane names a solo product's extra agent (cel agent start solo --product <p> --lane <name>)"
   # --product is an orchestrator's flag; every other role works in a checkout.
   [ "$role" = "orchestrator" ] || [ -n "$repo" ] || [ "$role" = member ] \
-    || die "cel run: --repo is required for $role (--product names a product, which has no checkout of its own)"
+    || die "cel agent start: --repo is required for $role (--product names a product, which has no checkout of its own)"
 
   local tag="${role:-direct}" alias_name cwd runtime rolefile="" bind="$repo"
   local review_head="" review_base="" review_path="" repodir="" label solo=0 build_mode=""
@@ -3365,7 +3365,7 @@ _cmd_run() { # shared role/runtime resolution; cmd_run holds admission for actua
       # product to the wrong agent.
       build_mode="$(ws_build_mode "$wsdir" "$product")"
       [ "$build_mode" = solo ] \
-        || die "cel run: product '$product' has mode '$build_mode' - want solo (workspace.yaml; cel mode $product solo)"
+        || die "cel agent start: product '$product' has mode '$build_mode' - want solo (workspace.yaml; cel mode $product solo)"
       solo=1
       rolefile="$CEL_ROOT/core/roles/solo.md"
       # A LANE is a second (third, ...) solo agent on the same product, for a
@@ -3373,9 +3373,9 @@ _cmd_run() { # shared role/runtime resolution; cmd_run holds admission for actua
       # directory and session, working in the product's repos through its
       # own worktrees.
       if [ -n "$lane" ]; then
-        [ "$lane" != orch ] || die "cel run solo --lane: 'orch' is the product's main agent - leave --lane off for it"
+        [ "$lane" != orch ] || die "cel agent start solo --lane: 'orch' is the product's main agent - leave --lane off for it"
         [[ "$lane" =~ ^[a-z0-9]+(-[a-z0-9]+)*$ ]] \
-          || die "cel run solo --lane: '$lane' - use lowercase letters and digits, single dashes between them"
+          || die "cel agent start solo --lane: '$lane' - use lowercase letters and digits, single dashes between them"
         alias_name="$product/$lane"
         _run_lane_name_free "$wsdir" "$product" "$lane"
         cwd="$(ws_solo_dir "$wsdir" "$product")/lane-$lane"
@@ -3388,18 +3388,18 @@ _cmd_run() { # shared role/runtime resolution; cmd_run holds admission for actua
       if [ "$force" -eq 0 ] && [ -z "$remember_model_pid" ]; then
         local home_why
         home_why="$(ws_product_home_check "$wsdir" "$product")" \
-          || die "cel run: $home_why - ask $(ws_product_home "$wsdir" "$product"), or pass --force"
+          || die "cel agent start: $home_why - ask $(ws_product_home "$wsdir" "$product"), or pass --force"
       fi
       ;;
     reviewer)
-      [ -n "$pr" ] || die "cel run reviewer: --pr is required"
+      [ -n "$pr" ] || die "cel agent start reviewer: --pr is required"
       # AN EXTRA REVIEWER (--focus) or QA AGENT (--qa) is one of the packs
       # there are for its kind, under a name no other reviewer of the PR
       # answers to.
       if [ -n "$review_focus" ]; then
-        review_focus_valid "$review_focus" "$review_kind" || die "cel run reviewer: $(review_focus_refusal "$review_focus" "$review_kind") - nothing started"
+        review_focus_valid "$review_focus" "$review_kind" || die "cel agent start reviewer: $(review_focus_refusal "$review_focus" "$review_kind") - nothing started"
         local alias_clash
-        alias_clash="$(review_alias_free "$repo" "$pr" "$review_focus" "$review_kind")" || die "cel run reviewer: $alias_clash - nothing started"
+        alias_clash="$(review_alias_free "$repo" "$pr" "$review_focus" "$review_kind")" || die "cel agent start reviewer: $alias_clash - nothing started"
       fi
       # Reviewers ALWAYS run on pi: its inbox extension wakes an idle session
       # on incoming mail, which is how a re-review request reaches a reviewer
@@ -3409,8 +3409,8 @@ _cmd_run() { # shared role/runtime resolution; cmd_run holds admission for actua
       local review_runtime
       review_runtime="$(ws_review "$wsdir" runtime)"
       [ -n "$review_runtime$(ws_review "$wsdir" model)" ] \
-        || die "cel run reviewer: workspace '$(ws_name "$wsdir")' declares no review: block"
-      # A PLAIN `cel run reviewer` IS THE PR'S WHOLE SET: the plain reviewer,
+        || die "cel agent start reviewer: workspace '$(ws_name "$wsdir")' declares no review: block"
+      # A PLAIN `cel agent start reviewer` IS THE PR'S WHOLE SET: the plain reviewer,
       # then each extra one the review policy requires (_run_reviewer_set),
       # every one of them through the single launch below.
       if [ -z "$review_focus" ] && [ -z "${_run_review_one:-}" ]; then
@@ -3418,7 +3418,7 @@ _cmd_run() { # shared role/runtime resolution; cmd_run holds admission for actua
         return $?
       fi
       [ -z "$review_runtime" ] || [ "$review_runtime" = pi ] \
-        || c_warn "cel run reviewer: workspace '$(ws_name "$wsdir")' sets review.runtime: $review_runtime, which is ignored - reviewers run on pi, the runtime that delivers mail to an idle reviewer; review.model still applies (set review.runtime: pi, or remove it)"
+        || c_warn "cel agent start reviewer: workspace '$(ws_name "$wsdir")' sets review.runtime: $review_runtime, which is ignored - reviewers run on pi, the runtime that delivers mail to an idle reviewer; review.model still applies (set review.runtime: pi, or remove it)"
       alias_name="$repo/pr-$pr-review"
       local rv_who="reviewer for $repo#$pr"
       rolefile="$CEL_ROOT/core/roles/pr-reviewer.md"
@@ -3437,18 +3437,18 @@ _cmd_run() { # shared role/runtime resolution; cmd_run holds admission for actua
       # dry run previews the reuse honestly and no row is written twice.
       local existing
       local reviewer_roster recorded_pane recorded_agent recorded_live reviewer_alias alias_rows alias_count
-      reviewer_roster="$(cel_agent_list 2>/dev/null)" || die 'cel run reviewer: native inventory is unreadable; no checkout changed'
+      reviewer_roster="$(cel_agent_list 2>/dev/null)" || die 'cel agent start reviewer: native inventory is unreadable; no checkout changed'
       printf '%s' "$reviewer_roster" | jq -e '.result.agents | type == "array"' >/dev/null \
-        || die 'cel run reviewer: native inventory is invalid; no checkout changed'
+        || die 'cel agent start reviewer: native inventory is invalid; no checkout changed'
       local find_rc=0
       existing="$(reviewers_find "$wsdir" "$repo" "$pr" "$review_focus" "$review_kind")" || find_rc=$?
-      [ "$find_rc" != 2 ] || die "cel run reviewer: the reviewer registry $(_reviewers_state) does not parse - whether $repo#$pr already has a $rv_who is unknown, so none is started; cel gc rebuilds it from the live roster"
+      [ "$find_rc" != 2 ] || die "cel agent start reviewer: the reviewer registry $(_reviewers_state) does not parse - whether $repo#$pr already has a $rv_who is unknown, so none is started; cel gc rebuilds it from the live roster"
       if [ "$find_rc" = 0 ]; then
         recorded_pane="$(printf '%s' "$existing" | jq -r .pane)"
         recorded_agent="$(printf '%s' "$existing" | jq -r '.agent // ""')"
-        [ -n "$recorded_agent" ] || die 'cel run reviewer: recorded reviewer identity is incomplete'
+        [ -n "$recorded_agent" ] || die 'cel agent start reviewer: recorded reviewer identity is incomplete'
         recorded_live="$(printf '%s' "$reviewer_roster" | jq -r --arg p "$recorded_pane" --arg a "$recorded_agent" '[.result.agents[] | select(.pane_id == $p and .name == $a)] | length')"
-        [ "$recorded_live" = 1 ] || die "cel run reviewer: recorded $rv_who is not confirmed live; reconcile its canonical retirement before relaunching"
+        [ "$recorded_live" = 1 ] || die "cel agent start reviewer: recorded $rv_who is not confirmed live; reconcile its canonical retirement before relaunching"
         c_ok "$rv_who is already running as $(printf '%s' "$existing" | jq -r '.agent // "?"') in pane $recorded_pane - reusing it"
         return 0
       fi
@@ -3457,20 +3457,20 @@ _cmd_run() { # shared role/runtime resolution; cmd_run holds admission for actua
       reviewer_alias="$(_run_agent_name "$alias_name")"
       alias_rows="$(printf '%s' "$reviewer_roster" | jq -c --arg n "$reviewer_alias" '[.result.agents[] | select(.name == $n)]')"
       alias_count="$(printf '%s' "$alias_rows" | jq length)"
-      [ "$alias_count" -le 1 ] || die 'cel run reviewer: multiple live native reviewers match this PR; no checkout changed'
+      [ "$alias_count" -le 1 ] || die 'cel agent start reviewer: multiple live native reviewers match this PR; no checkout changed'
       if [ "$alias_count" = 1 ]; then
         local alias_pane alias_cwd alias_base scoped_alias=0
         IFS=$'\t' read -r alias_pane alias_cwd < <(printf '%s' "$alias_rows" | jq -r '.[0] | [.pane_id,.cwd] | @tsv')
-        [ -n "$alias_pane" ] && [ -n "$alias_cwd" ] || die 'cel run reviewer: matching native reviewer has incomplete identity'
+        [ -n "$alias_pane" ] && [ -n "$alias_cwd" ] || die 'cel agent start reviewer: matching native reviewer has incomplete identity'
         alias_cwd="$(pane_cwd "$alias_cwd")"
         alias_base="$(reviewer_checkout_path "$repo" "$pr" "$review_focus" "$review_kind")"
         case "$alias_cwd" in "$alias_base"|"$alias_base".round.*) scoped_alias=1 ;; esac
         if printf '%s' "$alias_rows" | jq -e --arg r "$repo" --arg p "$pr" --arg ws "$wsdir" \
           '.[0] | .backend == "rex" and .role == "reviewer" and .repo == $r and (.pr|tostring) == $p and .workspace == $ws' >/dev/null; then scoped_alias=1; fi
-        [ "$scoped_alias" = 1 ] || die 'cel run reviewer: matching alias is not bound to this review scope; no checkout changed'
+        [ "$scoped_alias" = 1 ] || die 'cel agent start reviewer: matching alias is not bound to this review scope; no checkout changed'
         _run_reviewer_owned "$reviewer_roster" "$alias_pane" "$wsdir" "$repo" "$pr"
         [ "$dry_run" = 1 ] || reviewers_record "$wsdir" "$repo" "$pr" "$alias_pane" "$reviewer_alias" "$alias_cwd" "$cwd" "" "$review_focus" "$review_kind" \
-          || die 'cel run reviewer: could not retain the existing native reviewer identity'
+          || die 'cel agent start reviewer: could not retain the existing native reviewer identity'
         c_ok "$rv_who is already running as $reviewer_alias in pane $alias_pane - reusing it"
         return 0
       fi
@@ -3495,22 +3495,22 @@ _cmd_run() { # shared role/runtime resolution; cmd_run holds admission for actua
       # live one above never is - it adds nothing to the box.
       local budget_why
       budget_why="$(budget_admit reviewer "$reviewer_roster")" \
-        || die "cel run reviewer: $budget_why - no checkout changed"
+        || die "cel agent start reviewer: $budget_why - no checkout changed"
       # AND THE TREE IT READS IS THE PR'S, not this directory's. A dry run
       # asks the forge nothing and creates nothing: it is a preview of a launch,
       # and a preview that fetches is a side effect.
       repodir="$cwd"
       review_path="$(reviewer_checkout_path "$repo" "$pr" "$review_focus" "$review_kind")"
       if [ "$dry_run" -eq 0 ]; then
-        have jq || die "cel run reviewer: jq is not on PATH"
+        have jq || die "cel agent start reviewer: jq is not on PATH"
         local facts
         facts="$(_run_reviewer_pr_facts "$wsdir" "$repo" "$pr")" \
-          || die "cel run reviewer: cannot read $repo#$pr from its forge - a reviewer without a head SHA would review whatever tree it stood in, which is the bug this refuses"
+          || die "cel agent start reviewer: cannot read $repo#$pr from its forge - a reviewer without a head SHA would review whatever tree it stood in, which is the bug this refuses"
         IFS=$'\t' read -r review_head review_base <<< "$facts"
         [ -n "$review_head" ] \
-          || die "cel run reviewer: the forge returned no head SHA for $repo#$pr"
+          || die "cel agent start reviewer: the forge returned no head SHA for $repo#$pr"
         review_path="$(reviewer_checkout_make "$repodir" "$repo" "$pr" "$review_head" "$review_focus" "$review_kind")" \
-          || die "cel run reviewer: could not check out $repo#$pr at $review_head (is $repodir a clone of $repo?)"
+          || die "cel agent start reviewer: could not check out $repo#$pr at $review_head (is $repodir a clone of $repo?)"
         cwd="$review_path"
         # The PR's evidence directory (its role files; a QA agent's shots,
         # where it saves the evidence it then records - _run_qa_brief) is
@@ -3527,10 +3527,10 @@ _cmd_run() { # shared role/runtime resolution; cmd_run holds admission for actua
       local member_roster budget_why
       member_roster="$(cel_agent_list 2>/dev/null)" \
         && printf '%s' "$member_roster" | jq -e '.result.agents | type == "array"' >/dev/null 2>&1 \
-        || die "cel run member: the live agent inventory is unreadable - nothing started (fail closed)"
+        || die "cel agent start member: the live agent inventory is unreadable - nothing started (fail closed)"
       printf '%s' "$member_roster" | jq -e --arg n "$member" '[.result.agents[] | select(.name == $n)] | length == 0' >/dev/null \
-        || die "cel run member: an agent named $member is already live - nothing started"
-      budget_why="$(budget_admit team-member "$member_roster")" || die "cel run member: $budget_why"
+        || die "cel agent start member: an agent named $member is already live - nothing started"
+      budget_why="$(budget_admit team-member "$member_roster")" || die "cel agent start member: $budget_why"
       if [ "$MEMBER_ROLE" = builder ]; then
         cwd="$MEMBER_WT"
         _run_member_worktree "$wsdir/repos/$repo" "$MEMBER_WT" "$MEMBER_BRANCH" "$MEMBER_BASE" "$dry_run"
@@ -3563,14 +3563,14 @@ _cmd_run() { # shared role/runtime resolution; cmd_run holds admission for actua
   # preview of something that will not happen.
   if [ "$role" = orchestrator ] && [ "$force" -eq 0 ] && [ "$restart" -eq 0 ] && [ -z "$remember_model_pid" ]; then
     local occupant oname opane
-    occupant="$(_run_live_agent_in_cwd "$cwd")" || die 'cel run: agent inventory is unreadable; refusing duplicate admission'
+    occupant="$(_run_live_agent_in_cwd "$cwd")" || die 'cel agent start: agent inventory is unreadable; refusing duplicate admission'
     if [ -n "$occupant" ]; then
       IFS=$'\t' read -r oname opane _ <<< "$occupant"
       [ "$oname" != "-" ] || oname="<unnamed>"
-      die "cel run orchestrator: an agent is already live in $cwd (pane ${opane:-?}, name $oname)
+      die "cel agent start orchestrator: an agent is already live in $cwd (pane ${opane:-?}, name $oname)
   Starting a second orchestrator over a live one is the duplicate this refusal exists to prevent.
   Name it and adopt it:  cel ws up $(ws_name "$wsdir")
-  Or say you mean it:    cel run orchestrator --product ${product:-$repo} --force"
+  Or say you mean it:    cel agent start orchestrator --product ${product:-$repo} --force"
     fi
   fi
 
@@ -3578,7 +3578,7 @@ _cmd_run() { # shared role/runtime resolution; cmd_run holds admission for actua
   # product's own agent still starts, and the launch says so.
   if [ "$role" = orchestrator ] && [ "$restart" -eq 0 ] && [ -z "$remember_model_pid" ]; then
     local budget_note
-    budget_note="$(budget_admit product)" || c_warn "cel run: $budget_note"
+    budget_note="$(budget_admit product)" || c_warn "cel agent start: $budget_note"
   fi
 
   # Model and reasoning level, resolved before the role body is rendered
@@ -3606,7 +3606,7 @@ _cmd_run() { # shared role/runtime resolution; cmd_run holds admission for actua
   # otherwise takes the orchestrator's binding - it is the same product's agent.
   # A LANE KEEPS THE PROFILE IT WAS LAUNCHED WITH. A lane started with
   # --profile (say, Claude Code for one feature set) and restarted by
-  # /cel-restart or `cel run solo --lane x --restart` - neither passes the
+  # /cel-restart or `cel agent start solo --lane x --restart` - neither passes the
   # flag - would otherwise come back on the product's default, a different
   # runtime, and its session would not resume. The launch writes the choice
   # beside the lane's role file; a later --profile replaces it, including any
@@ -3644,7 +3644,7 @@ _cmd_run() { # shared role/runtime resolution; cmd_run holds admission for actua
   local PROFILE_VIA="" PROFILE_WSDIR="" PROFILE_GATEWAY_ACCOUNTS=0 PROFILE_TOOLS=""
   if [ -n "$profile" ]; then
     profile_resolve "$wsdir" "$profile" "$runtime"
-    [ -z "$PROFILE_VETO" ] || die "cel run: profile '$profile' is vetoed - $PROFILE_VETO"
+    [ -z "$PROFILE_VETO" ] || die "cel agent start: profile '$profile' is vetoed - $PROFILE_VETO"
     # Persistence happens after the actual launch, not merely resolution.
     runtime="$PROFILE_RUNTIME"; thinking="$PROFILE_THINKING"
     # A profile that names no model leaves the model alone, so binding a
@@ -3657,10 +3657,10 @@ _cmd_run() { # shared role/runtime resolution; cmd_run holds admission for actua
   [ "$role" != reviewer ] || runtime=pi
   if [ -n "$lane" ] && [ -z "$lane_profile_explicit$model_opt" ] && [ -f "$cwd/launch-model" ]; then
     model_opt="$(jq -er --arg rt "$runtime" 'select(.runtime == $rt) | .model | select(type == "string" and length > 0)' "$cwd/launch-model")" \
-      || die 'cel run: saved lane model is invalid or belongs to a different runtime; name an explicit --profile or --model'
+      || die 'cel agent start: saved lane model is invalid or belongs to a different runtime; name an explicit --profile or --model'
   fi
   if [ -n "$lane" ] && [ -n "$model_opt" ]; then
-    _run_lane_model_valid "$runtime" "$model_opt" || die 'cel run: invalid explicit lane model for this runtime'
+    _run_lane_model_valid "$runtime" "$model_opt" || die 'cel agent start: invalid explicit lane model for this runtime'
   fi
   [ -z "$model_opt" ]    || model="$model_opt"
   [ -z "$thinking_opt" ] || thinking="$thinking_opt"
@@ -3679,43 +3679,43 @@ _cmd_run() { # shared role/runtime resolution; cmd_run holds admission for actua
   if [ "$role" = reviewer ] && gateway_codex_model_p "$model"; then
     PROFILE_MODEL="$model" PROFILE_WSDIR="$wsdir" PROFILE_VIA=gateway PROFILE_VETO=""
     _profile_gateway_route_codex reviewer pi
-    [ -z "$PROFILE_VETO" ] || die "cel run reviewer: $PROFILE_VETO"
+    [ -z "$PROFILE_VETO" ] || die "cel agent start reviewer: $PROFILE_VETO"
     model="$PROFILE_MODEL"
   else
   [ "$role" != reviewer ] || {
     local reviewer_model_id reviewer_models=""
     case "$model" in
       sonnet|opus)
-        gateway_installed || die "cel run reviewer: no gateway on this box - cel gateway install"
-        gateway_ready || die "cel run reviewer: the gateway is not answering on $(gateway_url) - cel gateway status"
+        gateway_installed || die "cel agent start reviewer: no gateway on this box - cel gateway install"
+        gateway_ready || die "cel agent start reviewer: the gateway is not answering on $(gateway_url) - cel gateway status"
         reviewer_models="$(gateway_models_json)" \
-          || die "cel run reviewer: cannot read model ids from the configured gateway"
+          || die "cel agent start reviewer: cannot read model ids from the configured gateway"
         reviewer_model_id="$(_run_reviewer_catalog_model "$model" "$reviewer_models")"
         [ -n "$reviewer_model_id" ] \
-          || die "cel run reviewer: gateway catalog advertises no Claude Sonnet model"
+          || die "cel agent start reviewer: gateway catalog advertises no Claude Sonnet model"
         PROFILE_MODEL="ompgw-claude/$reviewer_model_id"
         ;;
       ompgw-claude/*) PROFILE_MODEL="$model" ;;
       ompgw/claude/*) PROFILE_MODEL="ompgw-claude/${model#ompgw/claude/}" ;;
       claude/*) PROFILE_MODEL="${model#claude/}" ;;
       claude-*) PROFILE_MODEL="$model" ;;
-      *) die "cel run reviewer: model '$model' is unsupported; use sonnet, opus, an advertised Claude model id, or a gateway Codex model (e.g. gpt-6.1-sol)" ;;
+      *) die "cel agent start reviewer: model '$model' is unsupported; use sonnet, opus, an advertised Claude model id, or a gateway Codex model (e.g. gpt-6.1-sol)" ;;
     esac
     PROFILE_WSDIR="$wsdir"
     PROFILE_VIA=gateway
     _profile_gateway_route reviewer
-    [ -z "$PROFILE_VETO" ] || die "cel run reviewer: $PROFILE_VETO"
+    [ -z "$PROFILE_VETO" ] || die "cel agent start reviewer: $PROFILE_VETO"
     reviewer_model_id="${PROFILE_MODEL#ompgw-claude/}"
     [ -n "$reviewer_model_id" ] \
-      || die "cel run reviewer: model '$model' has no Claude model id"
+      || die "cel agent start reviewer: model '$model' has no Claude model id"
     if [ -z "$reviewer_models" ]; then
       reviewer_models="$(gateway_models_json)" \
-        || die "cel run reviewer: cannot read model ids from the configured gateway"
+        || die "cel agent start reviewer: cannot read model ids from the configured gateway"
     fi
     if ! jq -e --arg id "$reviewer_model_id" \
       '[.data[]? | select(.id == $id)] | length > 0' \
       <<< "$reviewer_models" >/dev/null; then
-      die "cel run reviewer: configured gateway does not advertise Claude model '$reviewer_model_id'"
+      die "cel agent start reviewer: configured gateway does not advertise Claude model '$reviewer_model_id'"
     fi
     model="$PROFILE_MODEL"
   }
@@ -3726,7 +3726,7 @@ _cmd_run() { # shared role/runtime resolution; cmd_run holds admission for actua
     # The scope packet IS a member's role. No workspace policy block: that
     # block hands a product agent's authority (open PRs, land) to its reader.
     RUN_BODY="$(cat -- "$MEMBER_DIR/members/$member.md")" \
-      || die "cel run member: cannot read the scope packet for $member"
+      || die "cel agent start member: cannot read the scope packet for $member"
   elif [ -n "$rolefile" ]; then
     RUN_BODY="$(ws_render_role "$wsdir" "$rolefile" "${product:-}")"
   else
@@ -3773,17 +3773,17 @@ $(_run_reviewer_focus_brief "$repo" "$pr" "$review_focus")"
     # Admit only the requested tuple in this existing private canonical grant,
     # before role writes or native-holder stop. Selection stays native/TUI-owned.
     opencode_validate_requested_selection "$wsdir" "$tag" "$bodyfile" "${bodyfile%.md}.opencode.json" "$model" "$thinking" \
-      || die 'cel run: requested OpenCode model/variant is not granted by the private canonical scope'
+      || die 'cel agent start: requested OpenCode model/variant is not granted by the private canonical scope'
   fi
   if [ -n "$handoff" ]; then
     [ "$runtime" = opencode ] && [ "$fresh" = 1 ] && [[ "$handoff" = /* ]] && [ -s "$handoff" ] \
-      || die 'cel run: --handoff requires a fresh OpenCode session and an existing absolute handoff file'
+      || die 'cel agent start: --handoff requires a fresh OpenCode session and an existing absolute handoff file'
   fi
   # agy reaches a gateway through its own AGY_LLM_GATEWAY_* environment, which
   # cel does not write yet: a `via: gateway` profile would start on agy's own
   # sign-in instead, so it is refused rather than silently rerouted.
   [ "$runtime" != agy ] || [ "${PROFILE_VIA:-}" != gateway ] \
-    || die "cel run: agy has no gateway route in cel yet - give its profile no via: gateway (it then uses agy's own sign-in)"
+    || die "cel agent start: agy has no gateway route in cel yet - give its profile no via: gateway (it then uses agy's own sign-in)"
   _run_agent_args "$runtime" "$tag" "$RUN_BODY" "$dry_run" "$wsdir" "$bodyfile" "$agent_name"
 
   # Tools, model and thinking flags ride ahead of the role injection, spelled
@@ -3803,7 +3803,7 @@ $(_run_reviewer_focus_brief "$repo" "$pr" "$review_focus")"
   # runtime's guard hook, so a refused command is refused at the tool call
   # (lib/guard.sh: a solo agent may not merge by hand or start other agents, a
   # member stays inside its team's scope, and a reviewer - guarded as `other`
-  # - reads no token and runs no `cel run member`). Enforced here, not
+  # - reads no token and runs no `cel agent start member`). Enforced here, not
   # requested in the role text: a prompt is not a guard.
   case "$role" in
     orchestrator|member|reviewer)
@@ -3864,7 +3864,7 @@ $(_run_reviewer_focus_brief "$repo" "$pr" "$review_focus")"
   if [ "$role" = orchestrator ]; then
     local RESUME_SESSION="" RESTART_PANE=""
     _run_resume_resolve "$role" "$agent_name" "$cwd" "$runtime" "$pane_opt" "$restart" "$fresh" "$force" "$dry_run" \
-      "cel run $role${product:+ --product $product} --workspace $(ws_name "$wsdir")" \
+      "cel agent start $role${product:+ --product $product} --workspace $(ws_name "$wsdir")" \
       "or name and adopt it: cel ws up $(ws_name "$wsdir")" "$wsdir"
     resume_session="$RESUME_SESSION"; restart_pane="$RESTART_PANE"
   fi
@@ -3886,7 +3886,7 @@ $(_run_reviewer_focus_brief "$repo" "$pr" "$review_focus")"
     else
       mkdir -p "$cwd"
       _run_claude_trust_dir "$cwd" \
-        || die "cel run solo --lane: could not record Claude Code's folder trust for $cwd in $(_run_claude_config_file) (its lock $(_run_claude_config_file).lock is held, or the file is not a JSON object) - nothing was launched; re-run once Claude Code has finished writing it"
+        || die "cel agent start solo --lane: could not record Claude Code's folder trust for $cwd in $(_run_claude_config_file) (its lock $(_run_claude_config_file).lock is held, or the file is not a JSON object) - nothing was launched; re-run once Claude Code has finished writing it"
     fi
   fi
   # A Claude member too: its directory is new to Claude Code, and its first
@@ -3898,7 +3898,7 @@ $(_run_reviewer_focus_brief "$repo" "$pr" "$review_focus")"
       printf 'set projects[%s].hasTrustDialogAccepted in %s\n' "$cwd" "$(_run_claude_config_file)"
     else
       _run_claude_trust_dir "$cwd" \
-        || die "cel run member: could not record Claude Code's folder trust for $cwd in $(_run_claude_config_file) - nothing was launched"
+        || die "cel agent start member: could not record Claude Code's folder trust for $cwd in $(_run_claude_config_file) - nothing was launched"
     fi
   fi
   # agy: the global hooks that are its guard, session identity and inbox
@@ -3911,7 +3911,7 @@ $(_run_reviewer_focus_brief "$repo" "$pr" "$review_focus")"
       printf 'merge the celestial hooks entry into %s\n' "$(agy_hooks_file)"
     else
       agy_hooks_link >/dev/null \
-        || die "cel run: agy's guard and inbox hooks are not in $(agy_hooks_file) - nothing was launched"
+        || die "cel agent start: agy's guard and inbox hooks are not in $(agy_hooks_file) - nothing was launched"
     fi
     AGENT_ARGS+=(--settings "$(agy_launch_settings "$cwd")")
     if [ "$role" = member ]; then
@@ -4007,7 +4007,7 @@ $(_run_reviewer_focus_brief "$repo" "$pr" "$review_focus")"
     # in that terminal; exit 3 as for herdr below.
     if [ "$role" = member ]; then
       if ! _run_member_confirm "$agent_name" "$_REX_PANE"; then
-        c_err "cel run member: $agent_name was started in Rex terminal $_REX_PANE but the agent inventory does not show it there - its launch is unconfirmed; look at it before anything relaunches it"
+        c_err "cel agent start member: $agent_name was started in Rex terminal $_REX_PANE but the agent inventory does not show it there - its launch is unconfirmed; look at it before anything relaunches it"
         return 3
       fi
       printf 'member %s pane %s\n' "$agent_name" "$_REX_PANE"
@@ -4027,14 +4027,14 @@ $(_run_reviewer_focus_brief "$repo" "$pr" "$review_focus")"
         "$agent_name" "$runtime" "$(_run_dry_agent_args)"
       return 0
     fi
-    have herdr || die "cel run: herdr is not on PATH"
-    have jq    || die "cel run: jq is not on PATH"
+    have herdr || die "cel agent start: herdr is not on PATH"
+    have jq    || die "cel agent start: jq is not on PATH"
     local member_pane; member_pane="$(_run_tab_pane "team $team" "$cwd" member)"
     pane_label_set "$member_pane" "$label"
     _run_mark_launch "$member_pane" "$envprefix" "$prefix_required"
     _run_agent_start "$member_pane" "$agent_name" "$runtime" "${AGENT_ARGS[@]}"
     if ! _run_member_confirm "$agent_name" "$member_pane"; then
-      c_err "cel run member: $agent_name was started in pane $member_pane but the agent inventory does not show it there - its launch is unconfirmed; look at the pane before anything relaunches it"
+      c_err "cel agent start member: $agent_name was started in pane $member_pane but the agent inventory does not show it there - its launch is unconfirmed; look at the pane before anything relaunches it"
       return 3
     fi
     printf 'member %s pane %s\n' "$agent_name" "$member_pane"
@@ -4051,8 +4051,8 @@ $(_run_reviewer_focus_brief "$repo" "$pr" "$review_focus")"
         "$agent_name" "$runtime" "$(_run_dry_agent_args)"
       return 0
     fi
-    have herdr || die "cel run: herdr is not on PATH"
-    have jq    || die "cel run: jq is not on PATH"
+    have herdr || die "cel agent start: herdr is not on PATH"
+    have jq    || die "cel agent start: jq is not on PATH"
     local pane_id; pane_id="$(_run_tab_pane "PR reviewer" "$cwd" reviewer)"
     pane_label_set "$pane_id" "$label"
     _run_mark_launch "$pane_id" "$envprefix" "$prefix_required"
@@ -4083,8 +4083,8 @@ $(_run_reviewer_focus_brief "$repo" "$pr" "$review_focus")"
     return 0
   fi
 
-  have herdr || die "cel run: herdr is not on PATH"
-  have jq    || die "cel run: jq is not on PATH"
+  have herdr || die "cel agent start: herdr is not on PATH"
+  have jq    || die "cel agent start: jq is not on PATH"
 
   local resp ws_id pane_id
   resp="$(herdr "${CREATE_ARGS[@]}")"
@@ -4306,7 +4306,7 @@ _run_orch_verdict() { # ws role product name pane cwd runtime [session-file|-]
 
 # EVERY ORCHESTRATOR AND ITS LAUNCH LINE. A running orchestrator keeps the
 # command line it started with, so hooks and flags `cel update` changes do not
-# reach it; each live one's actual argv is compared with what `cel run --dry-run`
+# reach it; each live one's actual argv is compared with what `cel agent start --dry-run`
 # would launch now.
 #
 # The candidates and their live agents come from ONE jq per workspace over the
@@ -4364,7 +4364,7 @@ run_orchestrator_rows() { # [only-ws] [roster-json] [record-sessions 1|0] [wsdir
     [ -f "$wsdir/workspace.yaml" ] || continue
     while IFS=$'\t' read -r role p name cwd mode live lname lpane lstatus rt lcwd lsession; do
       [ -n "$role" ] || continue
-      cmd="cel run orchestrator --product $p --workspace $ws --restart"
+      cmd="cel agent start orchestrator --product $p --workspace $ws --restart"
       if [ "$live" != live ]; then
         # A product that should have an orchestrator and has none is a row
         # too: the view is for "which of mine are not right", and absent is
@@ -4373,7 +4373,7 @@ run_orchestrator_rows() { # [only-ws] [roster-json] [record-sessions 1|0] [wsdir
         [ "$mode" = auto ] || continue
         ws_product_home_check "$wsdir" "$p" >/dev/null || continue
         printf '%s\t%s\t-\tgone\t0\t-\tmissing\tmode auto, no live agent\t%s\t%s\t%s\n' \
-          "$name" "$ws" "cel run orchestrator --product $p --workspace $ws" "$role" "$p"
+          "$name" "$ws" "cel agent start orchestrator --product $p --workspace $ws" "$role" "$p"
         continue
       fi
       [ "${3:-1}" = 0 ] || [ "$lsession" = "-" ] || _run_sessions_record "$cwd" "$lsession" "${rt#-}"
@@ -4430,13 +4430,13 @@ run_stripped_orchestrators() {
       if [ -n "$live" ]; then
         IFS=$'\t' read -r lname lpane lstatus rt lcwd <<< "$live"
         _run_inbox_row "$ws" "$wsdir" "$p" - "$name" "$cwd" "$lname" "$lpane" "$lstatus" "$rt" "$lcwd" \
-          "cel run orchestrator --product $p --workspace $ws --restart"
+          "cel agent start orchestrator --product $p --workspace $ws --restart"
       fi
       # Solo lanes: agents standing in .cel/solo/<product>/lane-<lane>.
       while IFS=$'\t' read -r lane lname lpane lstatus rt lcwd; do
         [ -n "$lane" ] || continue
         _run_inbox_row "$ws" "$wsdir" "$p" "$lane" "$(_run_agent_name "$p/$lane")" "$lcwd" "$lname" "$lpane" "$lstatus" "$rt" "$lcwd" \
-          "cel run solo --product $p --lane $lane --workspace $ws --restart"
+          "cel agent start solo --product $p --lane $lane --workspace $ws --restart"
       done < <(printf '%s' "$roster" | jq -r --arg b "$(ws_solo_dir "$wsdir" "$p")/lane-" '
         .result.agents[]? | select((.pane_id // "") != "")
         | select((.cwd // "") | startswith($b) and (endswith(" (deleted)") | not))

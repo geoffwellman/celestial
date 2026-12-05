@@ -1,5 +1,5 @@
 # shellcheck shell=bash
-# AN AGENT IN A SANDBOX, FROM `cel run` (docs/sandboxes.md "Agents"): the
+# AN AGENT IN A SANDBOX, FROM `cel agent start` (docs/sandboxes.md "Agents"): the
 # product agent's runtime runs in a `fake` sandbox, a stand-in Rex opens its
 # window (which runs `cel sandbox attach`), and a stand-in tmux plays the
 # sandbox's terminal multiplexer. Docker is kept out of reach.
@@ -261,7 +261,7 @@ test_sandbox_run_carries_in_the_files_and_folders_a_host_launch_uses() {
   assert_contains "$(cat "$root/state/launch.sh")" '--add-dir "$CEL_ROOT"/state/args/3-skills' || { _srun_down; return 1; }
   assert_contains "$(cat "$root/state/launch.sh")" '--settings="$CEL_ROOT"/state/args/4-mcp.json' || { cat "$root/state/launch.sh"; _srun_down; return 1; }
   assert_contains "$(cat "$RT/err")" "copied $RT/ws/.cel/skills into sandbox $id" || { _srun_down; return 1; }
-  assert_eq "$(grep -c '^  cel run --sandbox: copied ' "$RT/err")" 3 || { cat "$RT/err"; _srun_down; return 1; }
+  assert_eq "$(grep -c '^  cel agent start --sandbox: copied ' "$RT/err")" 3 || { cat "$RT/err"; _srun_down; return 1; }
   _srun_down
 }
 
@@ -539,11 +539,11 @@ test_sandbox_run_restart_starts_the_runtime_in_its_sandbox_again() {
   mkdir -p "$root/keep" && printf 'keep me\n' > "$root/keep/marker"
   printf 'half done\n' > "$root/work/unsaved"
   mapfile -t line < <(jq -r '.relaunch[]' "$rec")
-  assert_eq "${line[0]}" run || { _srun_down; return 1; }
+  assert_eq "${line[*]:0:2}" "agent start" || { _srun_down; return 1; }
   rm -f "$TMUX_FAKE_DIR/env"
   # The line names its workspace, as registered.
   printf 'workspaces:\n  alpha: { path: %s }\n' "$RT/ws" > "$RT/registry.yaml"
-  out="$(cd "$RT/ws" && CEL_REGISTRY="$RT/registry.yaml" cmd_run "${line[@]:1}" --restart 2>&1)" || { echo "$out"; _srun_down; return 1; }
+  out="$(cd "$RT/ws" && CEL_REGISTRY="$RT/registry.yaml" cmd_run "${line[@]:2}" --restart 2>&1)" || { echo "$out"; _srun_down; return 1; }
   assert_contains "$out" "stopped the runtime in sandbox $id, to start it again" || { _srun_down; return 1; }
   grep -q '^kill-session -t agent' "$TMUX_FAKE_DIR/tmux.log" || { cat "$TMUX_FAKE_DIR/tmux.log"; _srun_down; return 1; }
   assert_eq "$(grep -c '^new-session' "$TMUX_FAKE_DIR/tmux.log")" 2 || { _srun_down; return 1; }

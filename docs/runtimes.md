@@ -2,8 +2,8 @@
 
 Celestial launches six coding-agent CLIs. `agents.yaml` describes each one -
 install, pin, skills directory, role injection, launch flags, resume - and
-`cel run` reads it; the runtime-specific glue lives in `lib/run.sh`,
-`lib/opencode.sh` and `lib/agy.sh`. `cel agents` lists them with install
+`cel agent start` reads it; the runtime-specific glue lives in `lib/run.sh`,
+`lib/opencode.sh` and `lib/agy.sh`. `cel agent runtimes` lists them with install
 status and injection strategy.
 
 | | Claude Code (`claude`) | oh-my-pi (`omp`) | pi (`pi`) | codex (`codex`) | OpenCode (`opencode`) | Antigravity CLI (`agy`) |
@@ -88,7 +88,7 @@ The result reports `activationRequired`; coordinated activation at the same
 native SID boundary belongs to its owner. This command never reloads/restarts.
 
 ```sh
-cel run solo --product <product> --profile <scoped-profile> --session-backend rex --fresh --handoff /absolute/checkpoint.md
+cel agent start solo --product <product> --profile <scoped-profile> --session-backend rex --fresh --handoff /absolute/checkpoint.md
 ```
 
 The native `--prompt` kickoff instructs a fresh session to read the handoff;

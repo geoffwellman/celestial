@@ -139,7 +139,7 @@ test_yaml_cache_without_md5sum_never_serves_an_older_entry_on_a_lost_rename() {
 }
 
 # --- 1: every routing read goes through the merge ---------------------------
-# A reader that asks workspace.yaml for role_profiles/worker_profiles directly
+# A reader that asks workspace.yaml for role_profiles/profiles (or the old worker_profiles) directly
 # silently ignores the local override - the person whose login can't reach the
 # team's model gets it anyway. Code lines only (comments are prose); a read may
 # span a `\` continuation, so the window is the line plus the next three,
@@ -154,7 +154,7 @@ test_no_code_reads_routing_straight_from_workspace_yaml() {
         for (i = 1; i <= NR; i++) {
           l = line[i]; sub(/^[ \t]+/, "", l)
           if (l ~ /^(#|\/\/|\*)/) continue
-          if (l !~ /(role_profiles|worker_profiles)/) continue
+          if (l !~ /(role_profiles|profiles)/) continue
           if (l ~ /team-contract/) continue
           w = ""
           for (j = i; j <= i + 3 && j <= NR; j++) w = w line[j]
@@ -204,7 +204,7 @@ test_ws_new_writes_the_local_example_and_ignore_rule() {
   [ -f "$T/t1/workspace.local.example.yaml" ]
   local ex; ex="$(cat "$T/t1/workspace.local.example.yaml")"
   assert_contains "$ex" "role_profiles"
-  assert_contains "$ex" "worker_profiles"
+  assert_contains "$ex" "# profiles:"
   assert_contains "$ex" "env:"
   # fully commented: parses to nothing, so copying it changes nothing until edited
   assert_eq "$(grep -Ev '^[[:space:]]*(#|$)' "$T/t1/workspace.local.example.yaml")" ""
@@ -337,7 +337,7 @@ test_a_committed_me_never_counts_without_a_local_me() {
 test_me_is_the_only_newly_allowed_local_key() {
   _wl_setup
   source "$CEL_ROOT/lib/workspace.sh"
-  assert_eq "$_WS_LOCAL_KEYS" "role_profiles worker_profiles env products repos me"
+  assert_eq "$_WS_LOCAL_KEYS" "role_profiles profiles worker_profiles env products repos me"
   printf 'me: sam\n' > "$T/alpha/workspace.local.yaml"
   assert_eq "$(doctor_ws_local_lines "$T/alpha" alpha 2>&1)" ""
   # people: and a product's home stay team-only: the merge drops them and
@@ -431,11 +431,11 @@ test_local_manual_never_rewrites_a_committed_none() {
 }
 
 # The merge's shape changed, so an older cached merge must not be served.
-test_the_merge_cache_key_is_v4() {
+test_the_merge_cache_key_is_v5() {
   _wl_orch auto manual
   _yqr_ws -r .name "$T/alpha" >/dev/null
-  assert_eq "$(find "$T/cache" -name 'merged-v4-*' | wc -l | tr -d ' ')" "1"
-  assert_eq "$(find "$T/cache" -name 'merged-v3-*' | wc -l | tr -d ' ')" "0"
+  assert_eq "$(find "$T/cache" -name 'merged-v5-*' | wc -l | tr -d ' ')" "1"
+  assert_eq "$(find "$T/cache" -name 'merged-v4-*' | wc -l | tr -d ' ')" "0"
   rm -rf "$T"
 }
 

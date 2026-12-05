@@ -146,7 +146,7 @@ test_resolve_dies_on_an_unknown_profile() {
   _pws; ( cd "$T" && assert_fails _in_subshell profile_resolve "$T" nope ); rm -rf "$T"
 }
 
-# --- cel run wiring --------------------------------------------------------
+# --- cel agent start wiring --------------------------------------------------------
 
 # A profile that names a different runtime must change the CLI that is started,
 # not just the model - which is why it resolves before the role is injected.
@@ -244,7 +244,7 @@ test_bindings_are_listed_by_cel_profiles() {
   assert_contains "$out" "bound by role"
   assert_contains "$out" "$(printf '%-12s -> swap' qa)"
   assert_contains "$out" "$(printf '%-12s -> bare' direct)"
-  assert_contains "$out" "Override once: cel run solo --product <p> --profile <name>"
+  assert_contains "$out" "Override once: cel agent start solo --product <p> --profile <name>"
   rm -rf "$T"
 }
 test_no_bindings_says_so() {
@@ -344,7 +344,7 @@ test_quota_above_floor_is_untouched() {
   assert_eq "$PROFILE_VETO" ""
   _quota_teardown
 }
-# The refusal reaches the launcher: cel run must not start the pane.
+# The refusal reaches the launcher: cel agent start must not start the pane.
 test_run_refuses_a_vetoed_profile() {
   _quota_setup 0.5 50
   ( cd "$T" && DEEPSEEK_API_KEY=x assert_fails _in_subshell cmd_run orchestrator --repo widget --profile stranded --dry-run )
@@ -822,7 +822,7 @@ test_tools_on_a_runtime_without_a_tools_flag_is_refused() {
     out="$(cd "$T" && _in_subshell cmd_run orchestrator --repo widget --profile t --dry-run 2>&1)" \
       && { echo "tools: launched on $rt: $out"; rm -rf "$T"; return 1; }
     assert_contains "$out" "only pi takes (its --tools) - this profile runs $rt" || { rm -rf "$T"; return 1; }
-    case "$out" in *"agent start"*) echo "launched anyway: $out"; rm -rf "$T"; return 1 ;; esac
+    case "${out//cel agent start/}" in *"agent start"*) echo "launched anyway: $out"; rm -rf "$T"; return 1 ;; esac
     rm -rf "$T"
   done
 }
@@ -846,7 +846,7 @@ test_a_bare_tools_entry_is_refused() {
       && { echo "bare tools entry in $list launched: $out"; rm -rf "$T"; return 1; }
     assert_contains "$out" "is not +name or -name (lowercase letters, digits, _ and -): a bare name would replace pi's whole tool set" \
       || { rm -rf "$T"; return 1; }
-    case "$out" in *"agent start"*) echo "launched anyway: $out"; rm -rf "$T"; return 1 ;; esac
+    case "${out//cel agent start/}" in *"agent start"*) echo "launched anyway: $out"; rm -rf "$T"; return 1 ;; esac
     rm -rf "$T"
   done
 }
@@ -857,5 +857,24 @@ test_cel_profiles_lists_a_profiles_tools_and_survives_a_bad_one() {
   assert_contains "$out" "tools: +codemode" || { rm -rf "$T"; return 1; }
   assert_contains "$out" "launch: --tools +codemode --model some-model" || { rm -rf "$T"; return 1; }
   assert_contains "$out" "VETOED: profile 'bad' sets tools:, which only pi takes" || { rm -rf "$T"; return 1; }
+  rm -rf "$T"
+}
+
+# `worker_profiles:` IS NOW `profiles:` (lib/renames.sh): a workspace may say
+# either; both are read for one release, and `profiles:` wins a name both
+# declare - in workspace.yaml and in workspace.local.yaml alike.
+test_profiles_key_is_read_beside_the_old_worker_profiles_key() {
+  T="$(mktemp -d)"; mkdir -p "$T/repos/widget"
+  printf 'name: alpha\nrepos:\n  - name: widget\nprofiles:\n  fresh: { runtime: omp, model: m-new }\n  both: { runtime: omp, model: from-profiles }\nworker_profiles:\n  old: { runtime: codex, model: m-old }\n  both: { runtime: omp, model: from-worker }\n' > "$T/workspace.yaml"
+  assert_eq "$(profile_names "$T" | sort | tr '\n' ' ')" "both fresh old " || { rm -rf "$T"; return 1; }
+  assert_eq "$(profile_get "$T" old model)" m-old || { rm -rf "$T"; return 1; }
+  assert_eq "$(profile_get "$T" fresh model)" m-new || { rm -rf "$T"; return 1; }
+  assert_eq "$(profile_get "$T" both model)" from-profiles || { rm -rf "$T"; return 1; }
+  profile_exists "$T" fresh || { rm -rf "$T"; return 1; }
+  # a local file may add either key; its names win over the base's
+  printf 'profiles:\n  old: { runtime: omp, model: local-new }\nworker_profiles:\n  extra: { runtime: omp, model: local-old }\n' > "$T/workspace.local.yaml"
+  assert_eq "$(profile_get "$T" old model)" local-new || { rm -rf "$T"; return 1; }
+  assert_eq "$(profile_get "$T" extra model)" local-old || { rm -rf "$T"; return 1; }
+  assert_eq "$(profile_get "$T" both model)" from-profiles || { rm -rf "$T"; return 1; }
   rm -rf "$T"
 }

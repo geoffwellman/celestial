@@ -24,7 +24,7 @@
 # know. In any other session a guard that cannot run stays silent, except for
 # a command that looks like a forge review verdict, which is refused.
 #
-# What it reads, by agy 1.5.14 tool (lib/agy.sh grants cel agents exactly
+# What it reads, by agy 1.5.14 tool (lib/agy.sh grants cel agent runtimes exactly
 # read_file, run_command, write_file, edit_file, manage_task, send_message,
 # search_web and ask_question, plus MCP calls):
 #   run_command            CommandLine       a shell command

@@ -84,7 +84,7 @@ _inbox_pane_name() {
   _inbox_sanitise "$label"
 }
 
-# The rule cel run names herdr agents by, so a mailbox name matches the pane:
+# The rule cel agent start names herdr agents by, so a mailbox name matches the pane:
 # one function (cel_alias_norm, lib/common.sh), idempotent.
 _inbox_sanitise() { cel_alias_norm "$1"; }
 
@@ -453,7 +453,7 @@ _inbox_send() { # <to> <message> [--from x] [--workspace w] [--kind k] [--fp key
       *) die "cel inbox send: unknown argument '$1'" ;;
     esac
   done
-  # `owner` is mail a person typed via `cel drive send`: the orchestrator
+  # `owner` is mail a person typed via `cel agent send`: the orchestrator
   # should know a person is waiting, not automation.
   case "$kind" in status|escalation|decision|blocked|owner) ;;
     *) die "cel inbox send: --kind must be status, escalation, decision, blocked or owner (got '$kind')";; esac

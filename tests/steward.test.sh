@@ -144,7 +144,7 @@ YAML
   CEL_STEWARD_STATE="$T/state"; _STEWARD_STATE="$T/state"
   : > "$T/launched"
   # The launch is one function precisely so a test can replace it: running
-  # `cel run` for real would start a pane on the live box.
+  # `cel agent start` for real would start a pane on the live box.
   _steward_launch_orch() { printf '%s %s\n' "$1" "$2" >> "$T/launched"; return "${STUB_LAUNCH_RC:-0}"; }
   ROSTER='{"result":{"agents":[{"name":"core","agent_status":"idle","pane_id":"w:p1"}]}}'
   LIVE_ROSTER='{"result":{"agents":[{"name":"bundle-orch","agent_status":"idle","pane_id":"w:p2"}]}}'
@@ -370,8 +370,8 @@ _stale_launch_fixture() {
   _orch_fixture
   export CEL_UPDATE_DIR="$T/update"
   run_stale_orchestrators() {
-    printf 'bundle-orch\talpha\tmodel differs\tcel run orchestrator --product bundle --workspace alpha --restart\n'
-    [ -z "${SECOND_STALE_AGENT:-}" ] || printf 'lone-orch\talpha\tmissing inbox hook\tcel run orchestrator --product lone --workspace alpha --restart\n'
+    printf 'bundle-orch\talpha\tmodel differs\tcel agent start orchestrator --product bundle --workspace alpha --restart\n'
+    [ -z "${SECOND_STALE_AGENT:-}" ] || printf 'lone-orch\talpha\tmissing inbox hook\tcel agent start orchestrator --product lone --workspace alpha --restart\n'
     return 0
   }
 }

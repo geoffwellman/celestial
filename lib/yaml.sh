@@ -16,7 +16,7 @@
 # name for every content, so there the entry standing could be an older
 # text's - a lost rename fails the read instead.
 # mktemp makes entries 0600 where a redirect used the umask. The cache is
-# per user ($XDG_CACHE_HOME, or a private mktemp -d from cel run), never
+# per user ($XDG_CACHE_HOME, or a private mktemp -d from cel agent start), never
 # shared, so owner-only is the right mode.
 _yaml_cache_put() { # <out> <fresh> <converter...> - converter's stdout becomes <out>
   local out="$1" fresh="$2" tmp; shift 2
@@ -82,7 +82,7 @@ _yqr() { # <jq args...> <file>   - the shape every read call here already has
 #
 # workspace.local.yaml, gitignored, sits beside workspace.yaml and is allowed
 # to do five things and nothing else: override role_profiles (workspace-level,
-# and per products[]/repos[] entry, matched by name), add worker_profiles,
+# and per products[]/repos[] entry, matched by name), add profiles (or the old worker_profiles),
 # override env: keys, say which person this login is (`me: <people id>`,
 # lib/workspace.sh ws_me), and turn one product's agent off on this box
 # (`products[].orchestrator: manual` - honoured only in that direction, see
@@ -91,7 +91,11 @@ _yqr() { # <jq args...> <file>   - the shape every read call here already has
 # It cannot add a repo, change policy, or touch anything a teammate reading
 # workspace.yaml would need to know to understand what ships. Local wins,
 # nothing else is merged.
-_WS_LOCAL_KEYS="role_profiles worker_profiles env products repos me"
+_WS_LOCAL_KEYS="role_profiles profiles worker_profiles env products repos me"
+# The launch profiles: `profiles:`, and the old `worker_profiles:` key it was
+# renamed from (lib/renames.sh), read for one release - `profiles:` wins a
+# name both declare. Every reader takes them through this one jq expression.
+_WS_PROFILES="((.worker_profiles // {}) + (.profiles // {}))"
 _ws_effective_json() { # <wsdir> -> path of the cached, locally-overridden JSON
   local wsdir="$1" base="$1/workspace.yaml" localf="$1/workspace.local.yaml"
   [ -f "$localf" ] || { _yaml_json "$base"; return; }
@@ -111,12 +115,12 @@ _ws_effective_json() { # <wsdir> -> path of the cached, locally-overridden JSON
   # keys (already content+path, see _yaml_json) rather than restated here, so
   # it can't drift from that scheme - and, like them, an input converted
   # without a content hash is merged afresh on every read. The merge program
-  # itself is part of the identity too (`v4`: products[].orchestrator, never
-  # over a committed none), so a box updated to a new merge never serves a
+  # itself is part of the identity too (`v5`: profiles, read with the old
+  # worker_profiles), so a box updated to a new merge never serves a
   # result the old one wrote for the same two files.
   local dir key out fresh="" deflt=""
   dir="${CEL_YAML_CACHE:-${XDG_CACHE_HOME:-$HOME/.cache}/cel/yaml-json}"
-  key="merged-v4-$(basename "$basej" .json)-$(basename "$localj" .json)"
+  key="merged-v5-$(basename "$basej" .json)-$(basename "$localj" .json)"
   # The built-in orchestrator default (lib/workspace.sh), when loaded: the
   # guard below needs the committed answer from every level.
   command -v ws_orchestrators_default >/dev/null 2>&1 && deflt="$(ws_orchestrators_default)"
@@ -137,12 +141,13 @@ _ws_effective_json() { # <wsdir> -> path of the cached, locally-overridden JSON
       # `*` degrades to right-wins per key: local overrides one role and
       # leaves the rest of the base binding untouched.
       | .role_profiles = (($b.role_profiles // {}) * $lrp)
-      # worker_profiles values are OBJECTS. `*` would field-merge a same-named
+      # profiles values are OBJECTS. `*` would field-merge a same-named
       # profile instead of replacing it, so a local override could inherit
       # the base profile'"'"'s `via: gateway`, `fallback:` or `thinking:` - the
       # exact shared-credential route this file exists to let a login avoid.
       # `+` replaces the whole profile body when the name collides.
-      | .worker_profiles = (($b.worker_profiles // {}) + ($l.worker_profiles // {}))
+      | .profiles = (($b | ((.worker_profiles // {}) + (.profiles // {}))) + ($l | ((.worker_profiles // {}) + (.profiles // {}))))
+      | del(.worker_profiles)
       # env: is per-box (a TMPDIR on this disk, a proxy on that network), so
       # local keys win one by one. Secrets still belong in env.local.
       | .env = (($b.env // {}) + ($l.env // {}))

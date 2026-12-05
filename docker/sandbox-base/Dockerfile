@@ -46,7 +46,7 @@ RUN cd /tmp \
  && rm -f /tmp/*.tgz /tmp/pack.name && npm cache clean --force \
  && pi --version
 
-# The agent CLI `cel run … --sandbox` starts (runtime `claude`): an exact
+# The agent CLI `cel agent start … --sandbox` starts (runtime `claude`): an exact
 # version, its tarball checked against the integrity the registry published
 # for it before anything of it is installed.
 ARG CLAUDE_CODE_VERSION=2.1.334

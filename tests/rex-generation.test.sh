@@ -64,7 +64,7 @@ case "$*" in
   *) exit 1 ;;
 esac
 SH
-  # `cel run ...`: the canonical launch, played: a NEW runtime in a new Rex
+  # `cel agent start ...`: the canonical launch, played: a NEW runtime in a new Rex
   # session under the same receipt, as _rex_launch would publish it. It needs a
   # running server (REX_AUTOSTART=false). Product "broken" is refused. A
   # product's attempts file scripts its next launches, one line each:
@@ -80,7 +80,7 @@ while [ $# -gt 0 ]; do
   case "$1" in --product) product="$2"; shift 2 ;; --lane) lane="$2"; shift 2 ;; *) shift ;; esac
 done
 [ -s "$REXT_SRV/instance" ] || { echo 'Error: no Rex server is running' >&2; exit 1; }
-[ "$product" != broken ] || { echo 'cel run: the launch was refused' >&2; exit 1; }
+[ "$product" != broken ] || { echo 'cel agent start: the launch was refused' >&2; exit 1; }
 name="$product-${lane:-orch}"
 attempt=""
 if [ -s "$REXT_SRV/attempts-$product" ]; then
@@ -197,7 +197,7 @@ test_rex_server_restart_resumes_each_previously_live_agent_exactly_once() {
   out="$(CEL_ROOT="$RT/celroot" rex_generation_tick)"
   assert_eq "$(sed -n 1p <<<"$out")" "$(printf 'generation\tinstance-A\tinstance-B')"
   assert_contains "$out" "$(printf 'resumed\talpha-orch\t%s\t%s' "$RT/ws" "$RT/sessions/alpha-orch.jsonl")"
-  assert_contains "$out" "$(printf 'failed\tbroken-orch\t%s\tcel run: the launch was refused' "$RT/ws")"
+  assert_contains "$out" "$(printf 'failed\tbroken-orch\t%s\tcel agent start: the launch was refused' "$RT/ws")"
   assert_contains "$out" "$(printf 'skipped\tstopped-orch\t\tstopped or retired since')"
   assert_contains "$out" "$(printf 'skipped\tretiring-orch\t%s\tits retirement had begun' "$RT/ws")"
   assert_contains "$out" "$(printf 'held\twidget-pr-7-review\t%s\treviewers never resume' "$RT/ws")"
@@ -205,7 +205,7 @@ test_rex_server_restart_resumes_each_previously_live_agent_exactly_once() {
   assert_contains "$out" "$(printf 'server\tversion\t\trex v1, API revision 0 -> rex v2, API revision 10')"
   # Only the two with a canonical line were run, through their own line,
   # and never allowed to start a Rex server inside the caller's cgroup.
-  assert_eq "$(cat "$REXT_LOG")" "$(printf 'false|run orchestrator --product alpha --workspace alpha --session-backend rex --model m1\nfalse|run orchestrator --product broken --workspace alpha --session-backend rex --model m1')"
+  assert_eq "$(cat "$REXT_LOG")" "$(printf 'false|agent start orchestrator --product alpha --workspace alpha --session-backend rex --model m1\nfalse|agent start orchestrator --product broken --workspace alpha --session-backend rex --model m1')"
   _rex_live "$CEL_REX_STATE/alpha-orch.json" || { echo 'resumed agent is not alive'; _rg_down; return 1; }
 
   # ONCE for what came back: later ticks never resume alpha again. The failed
@@ -243,7 +243,7 @@ test_rex_resume_that_timed_out_is_retried_once_and_resumed_without_a_failure() {
   _rg_down
 }
 
-# The real shape: `cel run` returns, then the OpenCode launcher refuses on
+# The real shape: `cel agent start` returns, then the OpenCode launcher refuses on
 # its timeout. The restore waits for it, takes the refusal from its terminal
 # (which it closes), and retries through the line recorded before.
 test_rex_resume_retries_an_opencode_launcher_that_timed_out_after_cel_run_returned() {
@@ -325,7 +325,7 @@ test_rex_resume_retry_skips_an_agent_relaunched_during_the_wait() {
   local tick=$!
   for ((i = 0; i < 50; i++)); do [ "$(wc -l < "$REXT_LOG" 2>/dev/null | tr -d ' ')" = 1 ] && break; sleep 0.1; done
   sleep 0.5
-  REX_AUTOSTART=false "$RT/celroot/bin/cel" run orchestrator --product alpha 2>/dev/null
+  REX_AUTOSTART=false "$RT/celroot/bin/cel" agent start orchestrator --product alpha 2>/dev/null
   pid="$(jq -r .pid "$CEL_REX_STATE/alpha-orch.json")"; kill "$pid"
   wait "$tick"
   out="$(cat "$RT/out")"
@@ -390,7 +390,7 @@ test_rex_restart_never_resumes_into_an_exited_exit_empty_server() {
   assert_contains "$out" "$(printf 'server\trex\t\tstarted a persistent Rex server')"
   assert_contains "$out" "$(printf 'resumed\talpha-orch')"
   assert_eq "$(cat "$REXT_SRV/exit_empty")" false
-  assert_eq "$(cat "$REXT_LOG")" 'false|run orchestrator --product alpha --workspace alpha --session-backend rex --model m1'
+  assert_eq "$(cat "$REXT_LOG")" 'false|agent start orchestrator --product alpha --workspace alpha --session-backend rex --model m1'
   # The generation now is the server cel started: the next tick is quiet.
   assert_eq "$(CEL_ROOT="$RT/celroot" rex_generation_tick)" ""
   _rg_down
@@ -421,7 +421,7 @@ test_rex_restart_resumes_the_product_and_holds_its_window_guests() {
   assert_contains "$out" "$(printf 'resumed\talpha-orch')"
   assert_contains "$out" "$(printf 'held\talpha-pr-7-review\t%s\treviewers never resume' "$RT/ws")"
   assert_contains "$out" "$(printf 'held\talpha-login-qa\t%s\tteam members never resume - its lead retires and adds it again: cel team retire login alpha-login-qa' "$RT/ws")"
-  assert_eq "$(cat "$REXT_LOG")" 'false|run orchestrator --product alpha --workspace alpha --session-backend rex --model m1'
+  assert_eq "$(cat "$REXT_LOG")" 'false|agent start orchestrator --product alpha --workspace alpha --session-backend rex --model m1'
   # only the product agent's own dead restored session was closed
   assert_eq "$(grep -c '^kill' "$REXT_CALLS")" 1
   assert_contains "$(cat "$REXT_CALLS")" 'kill session:alpha-orch'
@@ -545,7 +545,7 @@ test_rex_upgrade_waits_for_idle_agents_then_upgrades_restarts_and_resumes_once()
   # closed, the tailnet verified (and turned on when the flag did not take).
   assert_eq "$(cat "$REXT_CALLS")" "$(printf 'apt 0.0.2-gbbb\nstop\nstart running\nkill session:alpha-orch\ntailscale on')"
   assert_eq "$(cat "$REXT_SRV/tailscale")" running
-  assert_eq "$(cat "$REXT_LOG")" 'false|run orchestrator --product alpha --workspace alpha --session-backend rex --model m1'
+  assert_eq "$(cat "$REXT_LOG")" 'false|agent start orchestrator --product alpha --workspace alpha --session-backend rex --model m1'
   _rex_live "$CEL_REX_STATE/alpha-orch.json" || { echo 'resumed agent is not alive'; _rg_down; return 1; }
   # The safety net sees the planned restart as already handled, and the
   # next round finds nothing newer: one resume, one upgrade.
@@ -650,11 +650,11 @@ SH
   unset CEL_REX_STATE CEL_REX_BIN CEL_MANIFEST CEL_MANIFEST_CACHE
   rm -rf "$T"
   [ "$rc" = 0 ] || { echo "$out"; return 1; }
-  assert_eq "$line" '["run","orchestrator","--product","widget","--workspace","alpha","--session-backend","rex","--model","m1"]'
+  assert_eq "$line" '["agent","start","orchestrator","--product","widget","--workspace","alpha","--session-backend","rex","--model","m1"]'
 }
 
 # ── resumes still owed (29-30 Nov 2026) ─────────────────────────────────────
-_RG_INV='cel run: agent inventory is unreadable; refusing duplicate admission'
+_RG_INV='cel agent start: agent inventory is unreadable; refusing duplicate admission'
 
 # Every Rex agent's resume was refused once, on the one tick after a reboot,
 # and nothing tried again: 15 hours down. A refused resume is owed: tried each
@@ -701,7 +701,7 @@ test_rex_owed_resume_is_settled_not_relaunched_when_the_agent_is_back_by_hand() 
   printf 'refuse:%s\n' "$_RG_INV" > "$REXT_SRV/attempts-alpha"
   _rg_server_restart instance-B
   CEL_REX_NOW=1000 CEL_ROOT="$RT/celroot" rex_generation_tick >/dev/null
-  REX_AUTOSTART=false "$RT/celroot/bin/cel" run orchestrator --product alpha 2>/dev/null
+  REX_AUTOSTART=false "$RT/celroot/bin/cel" agent start orchestrator --product alpha 2>/dev/null
   out="$(CEL_REX_NOW=1100 CEL_ROOT="$RT/celroot" rex_generation_tick)"
   assert_contains "$out" "$(printf 'skipped\talpha-orch\t%s\trunning again, so its owed resume is settled' "$RT/ws")"
   assert_eq "$(grep -c 'product alpha' "$REXT_LOG")" 2   # the failed resume and the hand's, nothing more
@@ -779,7 +779,7 @@ test_steward_alerts_root_once_when_an_agent_stays_down_and_clears_when_back() {
   assert_eq "$(jq -r .kind <<<"$item")" blocked
   assert_contains "$(jq -r .message <<<"$item")" "alpha-orch (down since"
   assert_contains "$(jq -r .message <<<"$item")" "$_RG_INV"
-  assert_contains "$(jq -r .message <<<"$item")" 'by hand: cel run orchestrator --product alpha --workspace alpha --session-backend rex --model m1'
+  assert_contains "$(jq -r .message <<<"$item")" 'by hand: cel agent start orchestrator --product alpha --workspace alpha --session-backend rex --model m1'
   # doctor says the same
   source "$CEL_ROOT/lib/doctor.sh"
   local doc rc=0; doc="$(doctor_rex_owed_lines 2>&1)" || rc=$?
@@ -869,7 +869,7 @@ _rg_owed() { # <name> [gone]: gone = its receipt removed (a closed dead terminal
   for ((i = 0; i < 50; i++)); do _rex_live "$f" || break; sleep 0.05; done
   mkdir -p "$snap"; cp "$f" "$snap/"
   [ "${2:-}" != gone ] || rm -f "$f"
-  _rex_owed_note "$(printf 'failed\t%s\t%s\tcel run: the launch was refused' "$1" "$RT/ws")" "$snap"
+  _rex_owed_note "$(printf 'failed\t%s\t%s\tcel agent start: the launch was refused' "$1" "$RT/ws")" "$snap"
 }
 
 # One live launch, no server answering (a server this client cannot reach),
@@ -898,7 +898,7 @@ test_rex_owed_resume_is_cancelled_by_a_drop_or_a_stop() {
   assert_eq "$(rex_resume_owed | cut -f1)" alpha-orch
   assert_eq "$(cut -f4 "$CEL_REX_STATE/resume-owed/alpha-orch.tsv")" -
   local out; out="$(cmd_sessions owed)"
-  assert_contains "$out" 'stop retrying: cel sessions owed --drop alpha-orch'
+  assert_contains "$out" 'stop retrying: cel agent owed --drop alpha-orch'
   cmd_sessions owed --drop alpha-orch >/dev/null 2>&1
   assert_eq "$(rex_resume_owed)" ""
   assert_eq "$(CEL_ROOT="$RT/celroot" rex_generation_tick)" ""
@@ -917,16 +917,16 @@ test_rex_owed_resume_is_cancelled_by_a_drop_or_a_stop() {
 }
 
 # A retry's own relaunch line stops the dead launch's terminal (rex_agent_stop,
-# as `cel run --restart` does) before it relaunches. If that relaunch then
+# as `cel agent start --restart` does) before it relaunches. If that relaunch then
 # fails, the debt stands - one more try, the same since - and a later try
 # brings the agent back. Only an operator's stop cancels a debt.
 test_rex_owed_debt_survives_its_own_retry_stopping_the_dead_launch() {
   _rg_setup
   _rg_owed alpha-orch
   local since; since="$(cut -f1 "$CEL_REX_STATE/resume-owed/alpha-orch.tsv")"
-  printf 'stopfail:cel run: the relaunch failed after stopping its terminal\n' > "$REXT_SRV/attempts-alpha"
+  printf 'stopfail:cel agent start: the relaunch failed after stopping its terminal\n' > "$REXT_SRV/attempts-alpha"
   local out; out="$(CEL_ROOT="$RT/celroot" rex_generation_tick)"
-  assert_contains "$out" "$(printf 'failed\talpha-orch\t%s\tcel run: the relaunch failed after stopping its terminal' "$RT/ws")"
+  assert_contains "$out" "$(printf 'failed\talpha-orch\t%s\tcel agent start: the relaunch failed after stopping its terminal' "$RT/ws")"
   [ ! -e "$CEL_REX_STATE/alpha-orch.json" ] || { echo 'the relaunch did not stop the dead launch'; _rg_down; return 1; }
   assert_eq "$(rex_resume_owed | cut -f1,3,5)" "$(printf 'alpha-orch\t%s\t2' "$since")"
   out="$(CEL_ROOT="$RT/celroot" rex_generation_tick)"

@@ -169,7 +169,7 @@ test_inbox_hooks_an_agent_in_a_sandbox_without_its_wake_is_told_once_with_the_sa
   # never tells the owner to do anything that loses the sandbox. It keeps the
   # profile the agent was launched on, and names no caps: the reused
   # sandbox keeps its own (never the launch's old defaults).
-  assert_contains "$(_root_mail)" "To start only its runtime again, in the same sandbox: close its Rex window (that only detaches from the sandbox, which keeps running with its files), then run this, which ends and starts again only the runtime's tmux session there and never stops, recreates or destroys the sandbox: cel run orchestrator --product bundle --workspace alpha --profile pi-x --sandbox daytona --sandbox-models m1 --restart" || { _root_mail; sp_teardown; return 1; }
+  assert_contains "$(_root_mail)" "To start only its runtime again, in the same sandbox: close its Rex window (that only detaches from the sandbox, which keeps running with its files), then run this, which ends and starts again only the runtime's tmux session there and never stops, recreates or destroys the sandbox: cel agent start orchestrator --product bundle --workspace alpha --profile pi-x --sandbox daytona --sandbox-models m1 --restart" || { _root_mail; sp_teardown; return 1; }
   ! _root_mail | grep -Eq -- '--sandbox-max-|2000000' || { echo "the fix names the launch's caps"; _root_mail; sp_teardown; return 1; }
   # A wake that went deaf, or stopped reporting, is the same.
   _fresh; _sandbox_relayed 5 deaf 30
@@ -234,7 +234,7 @@ test_inbox_hooks_does_not_restart_a_working_stripped_orchestrator_and_says_so_on
   assert_eq "$(_restarted)" "" || { sp_teardown; return 1; }
   assert_eq "$(_root_open)" "1" || { sp_teardown; return 1; }
   assert_eq "$(_root_mail | grep -c 'cannot receive mail' || true)" "1" || { sp_teardown; return 1; }
-  assert_contains "$(_root_mail)" "cel run orchestrator --product bundle --workspace alpha --restart" || { sp_teardown; return 1; }
+  assert_contains "$(_root_mail)" "cel agent start orchestrator --product bundle --workspace alpha --restart" || { sp_teardown; return 1; }
   sp_teardown
 }
 

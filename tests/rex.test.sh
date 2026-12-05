@@ -456,7 +456,7 @@ test_rex_launch_from_a_caller_without_the_plane_on_path_puts_it_first() {
 
 # A RESUME IS A LAUNCH: after a Rex restart or the managed upgrade the steward
 # runs the receipt's recorded line (_rex_relaunch, the real `cel`), and the
-# agent it brings back gets its PATH from the same builder as any `cel run`.
+# agent it brings back gets its PATH from the same builder as any `cel agent start`.
 test_rex_resume_by_the_steward_puts_the_plane_on_path_first() {
   _rext_setup
   export CEL_REGISTRY="$RT/registry.yaml"
@@ -669,7 +669,7 @@ test_rex_server_starts_in_its_own_scope_with_oom_policy_continue() {
   case "$words" in *--tailscale*) echo 'a server that did not serve the tailnet came back serving it'; return 1 ;; esac
 }
 
-# A sandbox named for one launch (cel run --sandbox, in _REX_SANDBOX) is that
+# A sandbox named for one launch (cel agent start --sandbox, in _REX_SANDBOX) is that
 # launch's alone: the launch clears it, so the next launch from the same shell
 # - even with the value left global and exported - runs its runtime here.
 test_rex_launch_clears_the_sandbox_it_was_given() {

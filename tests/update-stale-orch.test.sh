@@ -6,7 +6,7 @@ source "$CEL_ROOT/lib/update.sh"
 source "$CEL_ROOT/lib/run.sh"
 source "$CEL_ROOT/tests/lib/orch-stub.sh"
 
-# The line `cel run` would launch now, as argv.
+# The line `cel agent start` would launch now, as argv.
 _current_argv() {
   local line
   line="$( (cmd_run orchestrator --workspace alpha --fresh --force --dry-run) 2>/dev/null \
@@ -23,7 +23,7 @@ test_update_lists_a_stale_orchestrator_with_missing_items_and_command() {
   assert_contains "$out" "widget-orch (alpha) runs an older launch line (missing: "
   assert_contains "$out" "inbox hook"
   assert_contains "$out" "--no-prewalk"
-  assert_contains "$out" "- cel run orchestrator --product widget --workspace alpha --restart"
+  assert_contains "$out" "- cel agent start orchestrator --product widget --workspace alpha --restart"
   orch_stub_teardown
 }
 
@@ -193,7 +193,7 @@ test_stripped_orchestrator_is_found_from_the_pane_shell() {
   orch_stub_roster widget-orch "$T/ws/repos/widget" idle "$T/s.jsonl"
   orch_stub_bare_proc 100 omp "--resume=$T/s.jsonl"
   local out; out="$(run_stripped_orchestrators)"
-  assert_contains "$out" "widget-orch	alpha	widget	w1:p1	idle	stripped	cel run orchestrator --product widget --workspace alpha --restart"
+  assert_contains "$out" "widget-orch	alpha	widget	w1:p1	idle	stripped	cel agent start orchestrator --product widget --workspace alpha --restart"
   orch_stub_bare_proc 100 omp --hook "$CEL_ROOT/tools/hooks/inbox.omp.ts" "--resume=$T/s.jsonl"
   assert_contains "$(run_stripped_orchestrators)" "	ok	"
   orch_stub_teardown
@@ -216,7 +216,7 @@ test_hooked_orchestrator_without_a_live_watcher_reads_deaf() {
   orch_stub_setup omp
   orch_stub_roster widget-orch "$T/ws/repos/widget" idle "$T/s.jsonl"
   _deaf_fixture 100
-  assert_contains "$(run_stripped_orchestrators)" "widget-orch	alpha	widget	w1:p1	idle	deaf	cel run orchestrator --product widget --workspace alpha --restart	-"
+  assert_contains "$(run_stripped_orchestrators)" "widget-orch	alpha	widget	w1:p1	idle	deaf	cel agent start orchestrator --product widget --workspace alpha --restart	-"
   _deaf_watcher 100 101
   assert_contains "$(run_stripped_orchestrators)" "	idle	ok	"
   : > "$PROC/100/task/100/children"; rm -f "$PROC/uptime"
@@ -231,7 +231,7 @@ test_deaf_solo_lane_is_listed_with_its_lane_restart() {
   mkdir -p "$ORCH_STUB_CWD"
   orch_stub_roster widget-disk-cleanup "$ORCH_STUB_CWD" idle "$T/s.jsonl"
   _deaf_fixture 100
-  assert_contains "$(run_stripped_orchestrators)" "widget-disk-cleanup	alpha	widget	w1:p1	idle	deaf	cel run solo --product widget --lane disk-cleanup --workspace alpha --restart	disk-cleanup"
+  assert_contains "$(run_stripped_orchestrators)" "widget-disk-cleanup	alpha	widget	w1:p1	idle	deaf	cel agent start solo --product widget --lane disk-cleanup --workspace alpha --restart	disk-cleanup"
   unset ORCH_STUB_CWD
   orch_stub_teardown
 }
@@ -245,7 +245,7 @@ test_doctor_fails_a_deaf_orchestrator() {
   out="$(doctor_inbox_hook_lines)" || rc=$?
   assert_eq "$rc" "1"
   assert_contains "$out" "widget-orch (alpha) has its inbox hook but no live inbox watcher"
-  assert_contains "$out" "cel run orchestrator --product widget --workspace alpha --restart"
+  assert_contains "$out" "cel agent start orchestrator --product widget --workspace alpha --restart"
   orch_stub_teardown
 }
 
@@ -259,7 +259,7 @@ test_doctor_fails_a_stripped_orchestrator_and_names_the_command() {
   assert_eq "$rc" "1"
   assert_contains "$out" "✗"
   assert_contains "$out" "widget-orch (alpha) is running without its inbox hook"
-  assert_contains "$out" "cel run orchestrator --product widget --workspace alpha --restart"
+  assert_contains "$out" "cel agent start orchestrator --product widget --workspace alpha --restart"
   orch_stub_teardown
 }
 

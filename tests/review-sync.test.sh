@@ -12,7 +12,7 @@ _rs_git() { git -c user.email=fixture@example.invalid -c user.name=Fixture "$@";
 
 # $T: a forge repo serving refs/pull/12/head and refs/pull/13/head, the
 # workspace's clone of it, and two reviewers' checkouts cut from that clone at
-# the first commit, as cel run reviewer cuts them. $OLD is that commit, $NEW
+# the first commit, as cel agent start reviewer cuts them. $OLD is that commit, $NEW
 # the PR's head after the author pushed.
 _rs_setup() {
   T="$(mktemp -d)"

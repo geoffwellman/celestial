@@ -1,6 +1,6 @@
 # shellcheck shell=bash
 # Google Antigravity CLI (agy) as a runtime: its pinned release, the launch
-# line cel run builds (role and workspace skills in a per-agent agent file,
+# line cel agent start builds (role and workspace skills in a per-agent agent file,
 # --conversation resume, --model/--effort), its global hooks.json entry, the
 # PreToolUse guard adapter, the inbox/session hooks and `cel inbox wait`, the
 # background task whose exit is agy's own wake for an idle conversation.
@@ -346,7 +346,7 @@ if [ "$1 $2" = 'inbox read' ]; then
   exit 0
 fi
 if [ "$1 $2 $3" = 'inbox wait --check' ]; then [ -f "$AN_DIR/armed" ]; exit; fi
-[ "$1 $2" = 'sessions note' ] || exit 1
+[ "$1 $2" = 'agent note' ] || exit 1
 shift
 source "$CEL_ROOT/lib/common.sh"
 source "$CEL_ROOT/lib/rex.sh"

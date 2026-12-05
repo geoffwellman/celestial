@@ -1,5 +1,5 @@
 # shellcheck shell=bash
-# cel preview: an open PR's head, run from the repo's preview: block with no
+# cel serve preview: an open PR's head, run from the repo's preview: block with no
 # provider keys, as a ledgered cel serve server. systemd, gh and the network
 # are stubs; git is real (a bare origin carrying refs/pull/7/head).
 source "$CEL_ROOT/lib/common.sh"

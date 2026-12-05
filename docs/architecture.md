@@ -54,16 +54,16 @@ runtime or an isolation boundary against the local user.
 ## Launch and lifecycle
 
 Workspace resolution supplies policy, role, runtime, profile and environment.
-`cel run` starts the selected role in a visible Herdr pane by default, or in a
+`cel agent start` starts the selected role in a visible Herdr pane by default, or in a
 managed Rex session when `--session-backend rex`, `CEL_SESSION_BACKEND` or the
 workspace's `session_backend:` selects it. Solo agents and reviewers use the
 same GitHub and ticket interfaces that an operator can invoke directly.
 
 A product's build mode (`ws_build_mode`) is `solo` when the product declares
 no `mode:`, and `mode: solo` is valid as written. Every launch path for a
-product agent - `cel run orchestrator`, `cel run solo`, `cel ws up` and the
+product agent - `cel agent start orchestrator`, `cel agent start solo`, `cel ws up` and the
 steward's `orchestrator: auto` - starts the solo role. A legacy explicit
-`mode: fleet` is still read back as `fleet`, but `cel run orchestrator`
+`mode: fleet` is still read back as `fleet`, but `cel agent start orchestrator`
 refuses to launch it and names `cel mode <p> solo`. A solo agent reuses the
 orchestrator's launch plumbing - product directory, alias, mailbox, resume,
 the one-agent-per-product refusal, and a role file still named
@@ -72,7 +72,7 @@ the one-agent-per-product refusal, and a role file still named
 allow repository writes while refusing agent starts and manual merges.
 `cel mode` (lib/mode.sh) edits the one `mode:` line in place, verifies the
 result as data, and hands the restart to a transient user unit that waits
-for the agent to leave its turn before `cel run orchestrator --restart`;
+for the agent to leave its turn before `cel agent start orchestrator --restart`;
 any other mode is refused at launch. The orchestrator is the
 solo role (`core/roles/solo.md`), which also leads feature teams.
 
@@ -98,7 +98,7 @@ may name its `home:` (`products[].home`, or `repos[].home` for an implicit
 product; `ws_product_home`), the person whose login runs its agents.
 `ws_product_home_check` is the one test: true with no home or when `me` is
 the home, false otherwise - including a login with no `me` (fail closed). `cel
-run orchestrator|solo` and lanes die on false unless `--force`; `cel ws up`
+agent start orchestrator|solo` and lanes die on false unless `--force`; `cel ws up`
 (`wslife_orchestrators`), the steward (`_steward_orchestrators`) and the
 missing-orchestrator rows (`run_orchestrator_rows`) skip the product without
 raising anything. `me` is self-asserted and drives only who starts what;
@@ -126,7 +126,7 @@ The dashboard (`decideOne`, `tools/dash/server.mjs`) passes `--by <me>` (or
 `dashboard` with no `me`, unrouted only).
 
 Launch environment is scoped to the launched process: `_run_launch_env` is the
-single construction (used by every `cel run` launch) and renders role
+single construction (used by every `cel agent start` launch) and renders role
 marks, gateway credentials, the per-agent `CEL_SESSION_ID` and the agent root as
 one `env K=V ...` prefix - never an `export` into the pane shell, which outlives
 the agent. Pi and OMP agent roots are resolved once (`gateway_pi_dir`,
@@ -149,9 +149,9 @@ starts - the Herdr pane or the Rex launch script - that builds it as
 otherwise get in its own order, then mise shims (when present) and
 `~/.local/bin` only if that PATH lacks them; each directory once. A caller's
 directory ahead of `~/.local/bin` stays ahead. It then execs the rest of the
-line. A `cel run` from a login
+line. A `cel agent start` from a login
 shell, a `--restart`, and the steward's resume after a Rex restart or managed
-upgrade (which re-runs the receipt's recorded `cel run` line from a systemd
+upgrade (which re-runs the receipt's recorded `cel agent start` line from a systemd
 unit that never read the owner's rc) all build the same line.
 
 One box-wide helper budget (`lib/budget.sh`) admits team members and new
@@ -165,9 +165,9 @@ refuses. Product agents (`*-orch`, solo lanes) and core are shown by
 helper budget for their reviewers - and a product launch is never blocked,
 only warned by the memory floor. Team members start through one door,
 `cel team add`, which reserves the member row and writes a one-time launch
-token that `cel run member` spends before any check (the guard refuses every
-agent both `cel run member` and the token directory). The launcher admits the
-member under the same launch lock as every `cel run`, gives a builder its own
+token that `cel agent start member` spends before any check (the guard refuses every
+agent both `cel agent start member` and the token directory). The launcher admits the
+member under the same launch lock as every `cel agent start`, gives a builder its own
 worktree on `team/<feature>/<name>` at the recorded base, marks the process
 `CEL_ROLE=member` with `CEL_TEAM`, `CEL_TEAM_ROLE`, `CEL_TEAM_MEMBER` (and a
 builder's `CEL_TEAM_BRANCH`), and reports success only when the inventory
@@ -341,7 +341,7 @@ at the limit (two adds to different teams at once can still both pass the
 box-wide check - the window is the admission call). It then re-checks
 ownership, writes the reserved row, the packet and a one-time token
 `launch/<alias>.token` (mode 600, random hex), and outside the lock runs `cel
-run member --workspace <name> --team <f> --member <alias>`, which consumes
+agent start member --workspace <name> --team <f> --member <alias>`, which consumes
 the token before it launches. Exit 0 marks the row `launched` (retried, and
 reported as a running member to retire if it cannot be written); exit 1 is a
 refusal that may still have left a worktree, branch or pane, so
@@ -428,21 +428,21 @@ zombies, and Samba's `smbd`, which occupies only the shares it exports. A
 
 An omp session can switch models in flight, and its launch environment is the
 only place it reads the gateway client key (`OMP_GATEWAY_TOKEN`) and the
-per-agent `CEL_SESSION_ID`. So `cel run` exports them for every omp launch on a
+per-agent `CEL_SESSION_ID`. So `cel agent start` exports them for every omp launch on a
 box with a configured gateway and a readable, non-empty key - even when the
 starting model is Codex or another direct provider. Nothing is written to
 models files, no gateway is required or started, and a box with no gateway (or
 an unreadable key) launches exactly as before. A `via: gateway` profile still
 refuses when the key is missing. Limitation: a session already running keeps
 the environment it was launched with; it gains the credential only on its next
-`cel run --restart`. pi is unchanged.
+`cel agent start --restart`. pi is unchanged.
 
-### Launch readiness (`cel run`)
+### Launch readiness (`cel agent start`)
 
 The launch line (role environment and, for gateway profiles, the credential
 substitution) is typed into a pane before `herdr agent start`, which itself
 requires the pane's shell to own the foreground. A fresh pane's shell is still
-reading its rc files, so `cel run` first waits, on herdr's structured state
+reading its rc files, so `cel agent start` first waits, on herdr's structured state
 only (`pane get`: terminal id and agent; `pane process-info`: shell pid and
 foreground processes), for `CEL_PANE_READY_STABLE` (3) consecutive probes of
 the same terminal and shell with no agent and the shell alone in the foreground,
@@ -487,7 +487,7 @@ session and its other windows are never closed, and a window anyone added a
 terminal to is protected. Session IDs, window IDs and block IDs survive a Rex
 server restart (a restored terminal runs a fresh shell, not the agent).
 Reviewers and members never resume from a receipt: after a restart the product
-agent resumes through its recorded line, and a reviewer relaunched by `cel run
+agent resumes through its recorded line, and a reviewer relaunched by `cel agent start
 reviewer` (or a member re-added by `cel team add`) opens as a window in the
 resumed product agent's session.
 
@@ -537,7 +537,7 @@ agent, proof of the role it was launched for, inherited pane identity,
 herdr's foreground-process attestation, and the same `/proc` PID/start time.
 That role proof is read from the launch environment (`CEL_ROLE`,
 `CEL_ROLE_FILE`, `CEL_WORKSPACE`, set as a prefix on the launch line by `cel
-run`), because a runtime may rewrite its own argv and leave nothing
+agent start`), because a runtime may rewrite its own argv and leave nothing
 recognisable in `/proc/<pid>/cmdline`; the older role-file argument scan
 remains as a fallback for panes started by an earlier build. The idle clock
 additionally binds boot, session, terminal and state-change sequence. First
@@ -558,7 +558,7 @@ Git/herdr writers. Keep independent backups of important work.
 ### Gateway transports, agent updates and runtime retirement
 
 - **Codex over Responses.** The gateway serves Chat Completions, Anthropic Messages and OpenAI Responses (`/v1/responses`, `/v1/responses/compact`, and the Responses websocket upgrade on the same path) over one vault. Claude uses `anthropic-messages`; Codex-family ids use `openai-responses` (pi provider `ompgw-codex`, omp provider `celgw-codex`) so compaction and reasoning items are not dropped by a chat-completions substitution. Which transport a live turn actually negotiates (SSE or websocket) is a property of the runtime and is proven with an authenticated turn, not asserted by the writer.
-- **Native start, gateway later.** An omp launched on a native model still receives the gateway client environment and the registered gateway providers; a running process's environment is fixed, so a session started earlier is recovered through its own native session resume (`cel run <role> --restart`, which passes `--resume` for omp and `--session` for pi), never by pretending new variables reach it.
+- **Native start, gateway later.** An omp launched on a native model still receives the gateway client environment and the registered gateway providers; a running process's environment is fixed, so a session started earlier is recovered through its own native session resume (`cel agent start <role> --restart`, which passes `--resume` for omp and `--session` for pi), never by pretending new variables reach it.
 - **`cel update`** runs the agent and gateway components on every update (agents.yaml `update:`), each through the agent's own installer, with an honest per-component report. A component that fails, or that is still behind the published latest after its updater ran, makes the update a non-success; rerun is the recovery.
 - **Runtime retirement is not worktree deletion.** `cel gc` closes the pane of an idle, clean, pushed agent proven to be this plane's own (exact pid, birth, pane, role; foreground group = the runtime plus its declared direct helper only). Worktree, branch and session file are untouched.
 
@@ -582,9 +582,9 @@ during a rotation (`cel update`) therefore keeps both keys.
    fingerprint. It lists every live process of this user whose environ
    carries the old key, matched by sha256, grouped into launches: the topmost
    holder stands for the children that inherited it. For each launch it names
-   the restart: `cel run orchestrator|solo ... --restart` for product agents
+   the restart: `cel agent start orchestrator|solo ... --restart` for product agents
    and lanes, a note for reviewers (they finish their round; a later round
-   starts a fresh one), and `cel core --restart` last.
+   starts a fresh one), and `cel agent start core --restart` last.
 3. `--finish` (owner) is refused while any launch still holds the old key.
    `--force` cuts those launches off. It then rewrites the config with the
    current key alone, waits for old 401 and new 200, and only then deletes
@@ -841,7 +841,7 @@ rule.
 
 `cel pr land` and `cel pr review` (`lib/solo.sh`), the steward's list of
 solo PRs ready to land (`solo_ready_prs`) and the reviewer's PR facts (`cel
-run reviewer`, `lib/run.sh`) speak to the PR's forge through these
+agent start reviewer`, `lib/run.sh`) speak to the PR's forge through these
 operations, so a Forgejo repo opens, reviews and lands like a GitHub one: the
 review verdict is Celestial's own (`.cel/solo-reviews.json`), bound to the
 exact head; the reviewer's checkout and the local gate fetch
@@ -889,9 +889,9 @@ closed, or its own slot approving the current head - and
 `tools/reviewers/retire.mjs` finds a Rex one's round by its alias in either
 key.
 
-A QA agent (`cel run reviewer --qa <focus>`, role `core/roles/pr-qa.md`) runs
+A QA agent (`cel agent start reviewer --qa <focus>`, role `core/roles/pr-qa.md`) runs
 as a reviewer - guard class, budget class, registry and retirement are the
-reviewer's - but uses the change instead of reading it: `cel preview
+reviewer's - but uses the change instead of reading it: `cel serve preview
 <repo>#<n> --qa <focus> --head <sha>` (`lib/preview.sh`) builds the head from
 the repo's `preview:` block in a preview of its own
 (`preview-<repo>-pr<n>-qa-<focus>`, its own checkout under `.cel/previews/`,
@@ -936,7 +936,7 @@ is no longer live).
 
 `ws_repo_pr_owner` (`lib/workspace.sh`) is the one answer to "who owns repo
 R's PRs": the lane `repos[].lane` declares (mailbox `<product>-<lane>`, the
-name `cel run solo --lane` takes), else the product's agent. It reads the
+name `cel agent start solo --lane` takes), else the product's agent. It reads the
 committed `workspace.yaml` only (`ws_repo_lane`); the `workspace.local.yaml`
 merge keeps only `role_profiles` inside a `repos[]` entry, so no overlay can
 set or move it. A value no lane can have (not a string, not a valid lane name,

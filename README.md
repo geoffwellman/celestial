@@ -53,7 +53,7 @@ Install Celestial on this machine and get it running:
 4. Ask me: a workspace name, my GitHub org, and the repos I want in it.
    Run cel ws new <name> --org <org>, add the repos to workspace.yaml, run
    cel ws sync <name>, then cel doctor again.
-5. Start the box coordinator with cel core, then run cel fleet and
+5. Start the box coordinator with cel agent start core, then run cel fleet and
    cel dash --ensure. Show me both outputs and the dashboard URL, and tell
    me the one command I use from now on.
 ```
@@ -72,11 +72,11 @@ cel doctor                              # verify prerequisites and account setup
 
 cel ws new acme --org your-gh-user      # scaffold a workspace
 cel ws sync acme                        # clone its repos, link skills, check tools
-cel core                                # the box coordinator: routes every product
-cd ~/ws/acme && cel run solo --product <p>   # or let `cel ws up` start each product's agent
+cel agent start core                                # the box coordinator: routes every product
+cd ~/ws/acme && cel agent start solo --product <p>   # or let `cel ws up` start each product's agent
 ```
 
-`cel core` is the agent a person keeps open — one per box, across every
+`cel agent start core` is the agent a person keeps open — one per box, across every
 workspace. It reads root's mail, holds cross-product priorities, starts and
 restarts product agents, and never builds. Each product's agent is where the
 work happens. What `cel ws up` starts is declared in
@@ -97,7 +97,7 @@ one, says when to choose it and names the config that selects it.
 
 | Setup | In one line |
 |---|---|
-| [One box](docs/setups.md#one-box-core-product-agents-reviewers) | `cel core` per box directs one agent per product; each PR gets its own reviewer |
+| [One box](docs/setups.md#one-box-core-product-agents-reviewers) | `cel agent start core` per box directs one agent per product; each PR gets its own reviewer |
 | [One product, solo](docs/setups.md#one-product-solo-the-default) (the default) | the product's agent branches, gates, opens the PR and lands it once its reviewer approved that head |
 | [Solo lanes](docs/setups.md#solo-lanes-several-goals-on-one-product) | two or three large goals on one product, one agent each |
 | [Feature team](docs/setups.md#a-feature-team-led-by-the-products-agent) | builders, qa and design under the product's agent, which stays the only integrator |
@@ -112,7 +112,7 @@ to close, sharing a workspace with your team, and the shape `cel ws up`
 restores.
 
 **[How it works](docs/how-it-works.md)** covers the three layers on disk,
-workspaces and products, `cel core`, a workspace with its own GitHub account,
+workspaces and products, `cel agent start core`, a workspace with its own GitHub account,
 solo lanes and the `/cel-<verb>` commands inside an agent.
 **[Solo mode](docs/solo-mode.md)** is the build-review-land loop and every
 check `cel pr land` makes; **[Feature teams](docs/feature-teams.md)** are
@@ -168,17 +168,23 @@ stderr (the table is `lib/renames.sh`):
 - renamed: `cel build-slot` is `cel box build-slot`, `cel budget` is `cel box budget`
 - renamed: `cel host` (the name for one day) is `cel box`, and `cel gc --host` is `cel gc --box`
 - renamed: `cel watchdog` is `cel steward guard`
+- renamed: `cel forge pr create` is `cel pr open`; `cel forge pr <verb>` is `cel pr <verb>`, `cel forge run <verb>` is `cel ci <verb>`, `cel forge repo|whoami` is `cel repo info|whoami`
+- renamed: `cel solo review|land|approvals` is `cel pr review|land|approvals`
+- renamed: `cel run <role>` is `cel agent start <role>`, `cel core` is `cel agent start core`
+- renamed: `cel sessions` is `cel agent list`, `cel sessions retire-reviewer` is `cel agent stop reviewer`, `cel sessions rex-upgrade|owed|note` is `cel agent rex-upgrade|owed|note`, `cel agents` is `cel agent runtimes`
+- renamed: `cel drive list` is `cel agent list --orchestrators`, `cel drive tail|send` is `cel agent tail|send`, `cel drive receipt` is `cel inbox receipt`
+- renamed: `cel preview` is `cel serve preview`, `cel spike <name>` is `cel spike new <name>`, `cel promote` is `cel spike promote`; the `worker_profiles:` key is `profiles:`
 
 | Command | What |
 |---|---|
 | **The box** | |
 | `cel setup [--agents a,b\|all]` / `cel doctor` | install tools, agents and externals, link core / verify the box (non-zero on problems) |
 | `cel update [--check [--agents]·--rollback·--channel main·release·--restart-orchestrators·--skip-agents·--components]` | move to the newest release tag (or to `origin/main` on the main channel), re-link and re-render, update installed agents to their pins, then verify; see [Versioning & updates](docs/versioning.md#versioning--updates) |
-| `cel version` · `cel agents` · `cel shellenv` | the build you run / runtimes, install status and injection strategy / the PATH line for your shell rc |
+| `cel version` · `cel agent runtimes` · `cel shellenv` | the build you run / runtimes, install status and injection strategy / the PATH line for your shell rc |
 | `cel plugins list · install` | opt-in pinned full plugins ([EGM](docs/skills.md#optional-elephant-goldfish-model-plugin)) |
 | `cel fleet [--json] [--workspace w]` | the whole box in one deterministic read: per product its mode, agent and lane liveness and memory, and root's mail per workspace |
 | `cel dash [--port n] [--ensure·--restart]` | the box's one dashboard |
-| `cel sessions [--json]` · `cel sessions rex-upgrade [--check]` · `cel sessions retire-reviewer <repo>#<n>` | live Herdr and managed Rex agent sessions / the managed rex upgrade / retire a finished Rex reviewer ([Sessions](docs/sessions-herdr-and-rex.md#sessions-herdr-and-rex)) |
+| `cel agent list [--json]` · `cel agent rex-upgrade [--check]` · `cel agent stop reviewer <repo>#<n>` | live Herdr and managed Rex agent sessions / the managed rex upgrade / retire a finished Rex reviewer ([Sessions](docs/sessions-herdr-and-rex.md#sessions-herdr-and-rex)) |
 | `cel box budget [--json]` | live helpers (reviewers, team members, other) against `budget.max_live_agents` (default 8) and team members against `budget.max_team_members` (default 4); product agents and core shown, not counted; and the memory floor |
 | `cel quota [provider] [--json]` | the signed-in subscriptions — every window, its percentage and when it resets — above the credit left per API provider; a route below its floor, or on a spent 5h window, is vetoed before a pane spawns |
 | `cel gateway install · status · login · logout · panel · refresh · pi-models · omp-scope · opencode-models · rotate-key` | [several subscriptions behind one door](docs/gateway.md#gateway--several-subscriptions-behind-one-door) |
@@ -198,23 +204,23 @@ stderr (the table is `lib/renames.sh`):
 | `cel profiles` · `cel people [--workspace w] [--json]` | profiles, role bindings and the exact launch flags each resolves to / who is who in a [team workspace](docs/profiles.md#team-workspaces) |
 | `cel learn add · list · reinforce · stow` | durable facts the workspace has established — pinned / aging / perishable — budgeted into every agent's policy block |
 | `cel release <product> <version\|bump> [--repo r] [--dry-run]` · `cel release status` | [cut a release of a product](docs/releasing.md#releasing-a-product) |
-| `cel spike <name>` / `cel promote <spike>` | throwaway repo → real repo |
+| `cel spike new <name>` / `cel spike promote <spike>` | throwaway repo → real repo |
 | **Agents** | |
-| `cel core` | the box coordinator: one agent over every workspace, root's mail; `cel run core` is the same |
-| `cel run solo --product <p> [--lane <name>]` | start a product's agent, or a further lane for a parallel goal |
-| `cel run [orchestrator·reviewer]` | start an agent, role injected; `orchestrator` starts the product's solo agent; no role is Direct mode |
+| `cel agent start core` | the box coordinator: one agent over every workspace, root's mail; `cel agent start core` is the same |
+| `cel agent start solo --product <p> [--lane <name>]` | start a product's agent, or a further lane for a parallel goal |
+| `cel agent start [orchestrator·reviewer]` | start an agent, role injected; `orchestrator` starts the product's solo agent; no role is Direct mode |
 | `cel mode [<p>] [solo]` | show a product's mode, or set it to solo |
 | `cel here <verb>` | what `/cel-<verb>` runs inside an agent |
 | `cel team start · add · ack · event · verdict · status · retire · close · cap` | a [feature team](docs/feature-teams.md#feature-teams) under the product's lead |
 | `cel inbox send · read · count · watch · wait` | agent messages that never type into a pane; `--all-workspaces` for core |
 | `cel inbox open [--ranked] · resolve · whoami · prune · migrate` | decisions stay open until resolved; reading one does not answer it |
 | `cel decide ask · list · answer · drop · withdraw · confirm` | the owner's one queue of decisions, every workspace; `ask --pr <repo>#<n>` holds that PR's nudges |
-| `cel drive list · tail · send · receipt` | see an orchestrator's conversation (from its session file) and mail it as owner, with a receipt |
+| `cel agent list --orchestrators · tail · send · receipt` | see an orchestrator's conversation (from its session file) and mail it as owner, with a receipt |
 | `cel afk on · off · status · log · resolve-thread · rebase-retry` | away from keyboard: the factory may land approved, green, gate-verified PRs and rebase ones pushed behind - nothing else |
 | **PRs** | |
 | `cel pr review · land <repo>#<n>` | record a reviewer's verdict bound to the head (`--focus f` for an extra reviewer; `--qa f --evidence file...` for a QA agent, which may also say `blocked`) / merge a PR approved by every required reviewer and QA agent, green |
 | `cel pr approvals <repo>#<n>... [--json]` | each reviewer a PR needs and its word on the current head, by land's rule |
-| `cel preview <repo>#<pr>` | run an open PR's head ([Previews](docs/background-services.md#previews-cel-preview)) |
+| `cel serve preview <repo>#<pr>` | run an open PR's head ([Previews](docs/background-services.md#previews-cel-serve-preview)) |
 | `cel repo info · whoami <repo>` | a repo's forge (GitHub or Forgejo) and the account this workspace acts as on it |
 | `cel pr view · checks · reviews · list · open <repo>[#<n>]` | a PR in Celestial's words on GitHub or Forgejo alike (`--json` for the normalised value) |
 | `cel pr close <repo>#<n> [--comment-file f]` · `cel pr ready <repo>#<n>` | close a PR (the comment posted first, the branch kept) or take it out of draft (Forgejo: the `WIP:` title prefix removed; a no-op if it is not a draft) - only the product's own agent (`CEL_ROLE` solo or orchestrator, its product from `CEL_PRODUCT` or its `<product>-orch` mailbox), on its OWN product's repos and its own account's PRs (or a migrated Forgejo PR, author Ghost). A process with no agent identity is refused: the owner closes or readies PRs in the forge's web UI (Forgejo or GitHub) or with `gh` |

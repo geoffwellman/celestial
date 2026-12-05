@@ -242,7 +242,7 @@ test_launch_names_the_workspace_skills_per_runtime() {
   rm -rf "$T"
 }
 
-# The real launch line (cel run, dry run) carries it: one call site serves
+# The real launch line (cel agent start, dry run) carries it: one call site serves
 # every role - root, orchestrator, solo lane, reviewer, member.
 test_cel_run_line_names_the_workspace_skills() {
   T="$(mktemp -d)"; cp "$CEL_ROOT/tests/fixtures/ws-alpha/workspace.yaml" "$T/"

@@ -104,7 +104,7 @@ test_rex_core_restart_whose_terminal_never_starts_closes_it_and_says_how_back() 
   [ "$rc" != 0 ] || { echo "a relaunch that never started reported success: $out"; _rr_down; return 1; }
   assert_contains "$out" 'opened but has not started its runtime'
   assert_contains "$out" 'its Rex terminal was closed'
-  assert_contains "$out" 'Bring it back with: cel run core --session-backend rex'
+  assert_contains "$out" 'Bring it back with: cel agent start core --session-backend rex'
   assert_eq "$(_rr_terminals)" 0
   [ ! -e "$CEL_REX_STATE/core.json.pending" ] && [ ! -e "$CEL_REX_STATE/core.json" ] || { echo 'launch markers left behind'; _rr_down; return 1; }
   # The terminal never ran its one-shot script, which deletes itself only when
@@ -150,7 +150,7 @@ test_rex_lane_restart_whose_runtime_died_at_birth_closes_it_and_names_the_lane()
   [ "$rc" != 0 ] || { echo "a relaunch that died at birth reported success: $out"; _rr_down; return 1; }
   assert_contains "$out" 'exited during startup'
   assert_contains "$out" 'its Rex terminal was closed'
-  assert_contains "$out" 'Bring it back with: cel run solo --product widget --lane ui --workspace alpha --session-backend rex'
+  assert_contains "$out" 'Bring it back with: cel agent start solo --product widget --lane ui --workspace alpha --session-backend rex'
   assert_eq "$(_rr_terminals)" 0
   _rr_down
 }
@@ -159,19 +159,19 @@ test_rex_restart_recovery_line_without_a_recorded_relaunch_is_a_hand_restart() {
   local out
   out="$(_REX_RELAUNCH='' product=widget lane=ui solo_forced=1 wsdir=/nonexistent/alpha; ws_name() { printf alpha; }
     _run_restart_back orchestrator widget-ui)"
-  assert_eq "$out" 'No relaunch line was recorded for widget-ui: restart it by hand with cel run solo --product widget --lane ui --workspace alpha --session-backend rex, adding the profile/model it ran on'
+  assert_eq "$out" 'No relaunch line was recorded for widget-ui: restart it by hand with cel agent start solo --product widget --lane ui --workspace alpha --session-backend rex, adding the profile/model it ran on'
   out="$(_REX_RELAUNCH='' product=widget wsdir=/nonexistent/alpha; ws_name() { printf alpha; }
     _run_restart_back orchestrator widget-orch)"
-  assert_eq "$out" 'No relaunch line was recorded for widget-orch: restart it by hand with cel run orchestrator --product widget --workspace alpha --session-backend rex, adding the profile/model it ran on'
+  assert_eq "$out" 'No relaunch line was recorded for widget-orch: restart it by hand with cel agent start orchestrator --product widget --workspace alpha --session-backend rex, adding the profile/model it ran on'
   # An orchestrator's line always names a product; one this launch could not
   # determine is said so, never silently left out.
   out="$(_REX_RELAUNCH='' product='' wsdir=/nonexistent/alpha; ws_name() { printf alpha; }
     _run_restart_back orchestrator widget-orch)"
-  assert_eq "$out" 'No relaunch line was recorded for widget-orch, and its product could not be determined: restart it by hand with cel run orchestrator --product <product> --workspace alpha --session-backend rex, naming its product and adding the profile/model it ran on'
+  assert_eq "$out" 'No relaunch line was recorded for widget-orch, and its product could not be determined: restart it by hand with cel agent start orchestrator --product <product> --workspace alpha --session-backend rex, naming its product and adding the profile/model it ran on'
   out="$(_REX_RELAUNCH=''; _run_restart_back core core)"
-  assert_contains "$out" 'restart it by hand with cel core --session-backend rex'
+  assert_contains "$out" 'restart it by hand with cel agent start core --session-backend rex'
   out="$(_REX_RELAUNCH='["run","core","--session-backend","rex"]'; _run_restart_back core core)"
-  assert_eq "$out" 'Bring it back with: cel run core --session-backend rex'
+  assert_eq "$out" 'Bring it back with: cel agent start core --session-backend rex'
 }
 
 # A DEAD RUNTIME SHIM IS REFUSED BEFORE ANYTHING MOVES. The runtime's bin is a

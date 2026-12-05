@@ -193,7 +193,7 @@ _mode_schedule_restart() { # <wsdir> <product> [lane] -> 0 scheduled, 3 one alre
 # quiet sample in the middle of one is not the end of it. Anything else is not
 # quiet: `working` is a turn, and `blocked` is a pending approval the owner
 # has not answered, which a restart would throw away. The relaunch never
-# passes --force, so `cel run --restart` itself still refuses a working agent.
+# passes --force, so `cel agent start --restart` itself still refuses a working agent.
 # Gives up after a bound and says so: a waiter must never outlive its reason.
 # The status command prints the agent's status: rc 1 means not live, rc 2
 # means herdr could not be asked.
@@ -298,7 +298,7 @@ cmd_mode() { # [product] [solo] [--workspace w] [--no-restart]
     case "$rc" in
       0) printf '  %s-orch restarts as %s on the same session once it is idle\n' "$product" "$want" ;;
       3) printf '  a restart of %s-orch is already pending; it will start it as %s\n' "$product" "$want" ;;
-      *) die "cel mode: could not schedule the restart - run: cel run orchestrator --product $product --restart" ;;
+      *) die "cel mode: could not schedule the restart - run: cel agent start orchestrator --product $product --restart" ;;
     esac
   fi
 }

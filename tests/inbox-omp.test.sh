@@ -132,7 +132,7 @@ test_omp_inbox_idle_empty_composer_wakes_once() {
   assert_eq "$(jq -r '.turn' <<<"$out")" "null"
 }
 
-# Idle reviewer mail wakes by the alias set by cel run reviewer.
+# Idle reviewer mail wakes by the alias set by cel agent start reviewer.
 test_pi_reviewer_inbox_mail_wakes_without_user_input() {
   command -v node >/dev/null || return 0
   local d out
@@ -512,7 +512,7 @@ test_omp_inbox_retiring_session_is_not_respawned_until_retirement_fails() {
   assert_eq "$(jq -r '.alive' <<<"$out")" "false"
 }
 # A reviewer whose session_start could not arm its retirement (the receipt's
-# native session, recorded by a `cel sessions note` that missed its timeout on
+# native session, recorded by a `cel agent note` that missed its timeout on
 # a loaded box) arms it at a later agent_end; once armed it is not restarted,
 # and nothing re-arms after session_shutdown.
 test_omp_inbox_reviewer_retirement_session_start_missed_arms_at_agent_end() {
@@ -689,7 +689,7 @@ test_inbox_hook_worker_identity_wakes_on_its_own_mail_only() {
 
 # Owner mail to a BUSY orchestrator stays queued (no wake, cursor
 # untouched) until the turn ends, then arrives at agent_end - carrying its
-# `[<id>]` so `cel drive receipt` can find it in the conversation. A
+# `[<id>]` so `cel inbox receipt` can find it in the conversation. A
 # non-empty composer is never written to on the way.
 _omp_busy_harness() { # <inbox-dir>
   CEL_INBOX_DIR="$1" CEL_INBOX_ME=widget-orch CEL_INBOX_WS=demo CEL_ROOT="$CEL_ROOT" \

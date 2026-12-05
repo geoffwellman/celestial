@@ -3,7 +3,7 @@
 - **`cel fleet`** — the whole box in one deterministic read: every workspace,
   every product (a repo in no declared product is its own), its mode, whether
   its agent and lanes are live, PRs, and root's mail. Token-free and free of
-  agent judgement; `--json` for scripts. `cel core` answers from this, never
+  agent judgement; `--json` for scripts. `cel agent start core` answers from this, never
   from memory.
 - **Memory is part of that read.** `cel fleet` prints `mem` per product and
   `box 6.9G free of 24G` on each workspace's head line; `--json` carries the

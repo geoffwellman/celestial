@@ -900,10 +900,10 @@ test_gc_summary_counts_reviewers_closed_even_when_there_were_none() {
 }
 
 # THE REGISTRY IS AN INDEX, NOT THE DEFINITION OF EXISTENCE. The first cut of
-# this pass read only the rows `cel run reviewer` writes, so on the box that
+# this pass read only the rows `cel agent start reviewer` writes, so on the box that
 # produced this ticket it reported "0 reviewers closed" with seven idle
 # reviewer panes sitting in front of it: every one of them predated the
-# registry. A reviewer pane is recognisable by the name cel run gives it
+# registry. A reviewer pane is recognisable by the name cel agent start gives it
 # (<repo>-pr-<n>-review), and an unrecorded one gets exactly the same rules.
 test_gc_closes_an_unrecorded_reviewer_pane_found_by_its_name() {
   _gc_reviewer_fixture
@@ -915,7 +915,7 @@ test_gc_closes_an_unrecorded_reviewer_pane_found_by_its_name() {
 }
 
 # An unrecorded reviewer that is still needed is ADOPTED rather than left
-# unknown: the index catches up, so the next `cel run reviewer` for that PR
+# unknown: the index catches up, so the next `cel agent start reviewer` for that PR
 # reuses the pane instead of splitting another.
 test_gc_adopts_an_unrecorded_reviewer_whose_pr_is_still_open() {
   _gc_reviewer_fixture
@@ -953,14 +953,14 @@ test_gc_counts_a_recorded_and_discovered_pane_once() {
 }
 
 # LAST WRITE WINS IS A LOST ROW. The sweep reads the registry once, then
-# spends seconds in `gh` per reviewer; a `cel run reviewer` that records a
+# spends seconds in `gh` per reviewer; a `cel agent start reviewer` that records a
 # brand-new row in that window was silently erased by the sweep's final
 # write, and the next call for that PR split a duplicate pane - defeating
 # the one-reviewer-per-PR guarantee this very pass exists to give. The write
 # back merges under a lock instead of overwriting from a stale snapshot.
 test_gc_does_not_erase_a_reviewer_recorded_while_it_was_sweeping() {
   _gc_reviewer_fixture
-  # `cel run reviewer --pr 99` lands while this sweep asks the forge.
+  # `cel agent start reviewer --pr 99` lands while this sweep asks the forge.
   _gc_rv_stub 'ws_gh() {
   [ "$2 $3" != "pr view" ] || reviewers_record "$GC_T/ws" gadget 99 w1:p9 gadget-pr-99-review >/dev/null
   shift; gh "$@"
@@ -1687,7 +1687,7 @@ test_gc_closes_a_finished_extra_reviewer_on_its_own_verdict_only() {
 
 # A QA AGENT'S RETIREMENT TAKES ITS PREVIEW WITH IT. Closed as finished (its
 # own approval of the current head) or because its PR merged, the pane goes,
-# its `cel preview --qa` server is stopped and that preview's checkout, data
+# its `cel serve preview --qa` server is stopped and that preview's checkout, data
 # and record removed, and its own checkout released - nothing it ran is left.
 _gc_qa_fixture() {
   _gc_rv_fixture aaa111 aaa111

@@ -745,7 +745,7 @@ test_solo_land_refuses_when_a_required_extra_review_is_missing() {
   local out; out="$(_land widget#7 2>&1)" && { echo "merged without the security review: $out"; rm -rf "$T"; return 1; }
   assert_contains "$out" "lacks a review the workspace's policy requires" || { rm -rf "$T"; return 1; }
   assert_contains "$out" "$SEC (focus security; review.extra: lib/auth/session.ts matches \"lib/auth/**\") has recorded no verdict" || { rm -rf "$T"; return 1; }
-  assert_contains "$out" "start it: cel run reviewer --repo widget --pr 7 --focus security" || { rm -rf "$T"; return 1; }
+  assert_contains "$out" "start it: cel agent start reviewer --repo widget --pr 7 --focus security" || { rm -rf "$T"; return 1; }
   ! _merged || { rm -rf "$T"; return 1; }
   # a PR that touches nothing the policy names needs only its plain reviewer
   STUB_FILES='[[{"filename":"README.md"}]]' _land widget#7 >/dev/null 2>&1 && _merged || { echo "refused a PR the policy does not reach"; rm -rf "$T"; return 1; }
@@ -956,7 +956,7 @@ test_solo_land_refuses_without_a_qa_approval_at_the_head() {
   _solo_setup; _solo_qa_policy
   _review widget#7 approved --head "$H" --by widget-pr-7-review >/dev/null
   local out; out="$(_land widget#7 2>&1)" && { echo "merged with no QA: $out"; rm -rf "$T"; return 1; }
-  assert_contains "$out" "$QA (qa browser; review.extra: web/Login.tsx matches \"**/*.tsx\") has recorded no verdict - start it: cel run reviewer --repo widget --pr 7 --qa browser" || { rm -rf "$T"; return 1; }
+  assert_contains "$out" "$QA (qa browser; review.extra: web/Login.tsx matches \"**/*.tsx\") has recorded no verdict - start it: cel agent start reviewer --repo widget --pr 7 --qa browser" || { rm -rf "$T"; return 1; }
   ! _merged || { rm -rf "$T"; return 1; }
   # the steward's nudge asks the same question
   assert_eq "$(solo_ready_prs "$T" bundle)" "" || { rm -rf "$T"; return 1; }
@@ -1028,7 +1028,7 @@ test_solo_qa_verdict_needs_head_named_evidence_from_its_own_agent() {
   assert_contains "$out" "is not the image its name says it is" || { rm -rf "$T"; return 1; }
   out="$(_review widget#7 approved --head "$H" --by "$QA" --qa browser --evidence "$(_qa_shot "a-${H:0:12}.png")" 2>&1)" \
     && { echo "a QA verdict from no QA pane"; rm -rf "$T"; return 1; }
-  assert_contains "$out" "a browser QA verdict is recorded by the QA agent started for it (cel run reviewer --repo widget --pr 7 --qa browser)" || { rm -rf "$T"; return 1; }
+  assert_contains "$out" "a browser QA verdict is recorded by the QA agent started for it (cel agent start reviewer --repo widget --pr 7 --qa browser)" || { rm -rf "$T"; return 1; }
   out="$( (export CEL_ROLE=reviewer CEL_INBOX_ME=widget-pr-7-review-security; _review widget#7 approved --head "$H" --by widget-pr-7-review-security --focus security --evidence x) 2>&1)" \
     && { rm -rf "$T"; return 1; }
   assert_contains "$out" "--evidence is a QA agent's (--qa)" || { rm -rf "$T"; return 1; }

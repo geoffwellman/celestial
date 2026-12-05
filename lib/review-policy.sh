@@ -1,7 +1,7 @@
 # shellcheck shell=bash
 # WHICH REVIEWERS A PULL REQUEST NEEDS, and what each one is called.
 #
-# Every PR gets its plain reviewer (`cel run reviewer --repo r --pr n`). A
+# Every PR gets its plain reviewer (`cel agent start reviewer --repo r --pr n`). A
 # workspace may also REQUIRE EXTRA REVIEWERS for the files a PR touches, in
 # workspace.yaml - workspace-wide, per repo, or both (the two lists together):
 #
@@ -108,8 +108,8 @@ review_alias() { # <repo> <pr> [focus] [kind]
 # The command that starts (or, when it is live, reuses) one extra agent.
 review_start_cmd() { # <repo> <pr> <focus> [kind]
   case "${4:-review}" in
-    qa) printf 'cel run reviewer --repo %s --pr %s --qa %s' "$1" "$2" "$3" ;;
-    *)  printf 'cel run reviewer --repo %s --pr %s --focus %s' "$1" "$2" "$3" ;;
+    qa) printf 'cel agent start reviewer --repo %s --pr %s --qa %s' "$1" "$2" "$3" ;;
+    *)  printf 'cel agent start reviewer --repo %s --pr %s --focus %s' "$1" "$2" "$3" ;;
   esac
 }
 
