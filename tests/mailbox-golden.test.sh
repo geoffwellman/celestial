@@ -7,9 +7,10 @@
 # tests/fixtures/mailbox-golden/protocol-<N>/ holds what this checkout's
 # runtime writes for a fixed script of sends, an update, a resolution and two
 # reads - the mailbox records and the cursor files, ids, times and paths
-# replaced by placeholders - plus the contract's Files table
-# (docs/mailbox-contract.md, which names the generation, journal and archive
-# files too). Each golden is frozen by its hash below. So:
+# replaced by placeholders - plus the file names the contract's Files table
+# lists (docs/mailbox-contract.md: the generation, journal and archive files
+# too; the names, not the prose describing them). Each golden is frozen by its
+# hash below. So:
 #   - a format change without a new MAILBOX_PROTOCOL fails here (the written
 #     files differ from the frozen golden);
 #   - a new MAILBOX_PROTOCOL without its golden and its hash fails here;
@@ -23,7 +24,7 @@ _GOLD="$CEL_ROOT/tests/fixtures/mailbox-golden"
 # protocol; never change an existing one.
 _golden_pin() {
   case "$1" in
-    1) printf '%s' '66e7a6886ffbad8d2fb6d5ad3243b0f38bde5d8a45dc6f6df2ed70cb0fe811b0' ;;
+    1) printf '%s' '4dc4cf3df246714e2f31ba45ae60f5c5aadc5e8b812d4355bb839f16a28c176f' ;;
     *) return 1 ;;
   esac
 }
@@ -31,8 +32,9 @@ _golden_hash() { # <dir> -> sha256 over every file's name and bytes, sorted
   (cd "$1" && find . -type f | LC_ALL=C sort | while IFS= read -r f; do printf '%s\0' "$f"; cat "$f"; printf '\0'; done) | sha256sum | cut -d' ' -f1
 }
 _golden_protocol() { sed -n 's/^pub const MAILBOX_PROTOCOL: u32 = \([0-9][0-9]*\);$/\1/p' "$CEL_ROOT/rust/crates/cel-format/src/build.rs"; }
-# The contract's Files table: from `## Files` up to the next heading.
-_golden_files_table() { awk '/^## Files$/ {on = 1} on && /^## / && !/^## Files$/ {exit} on' "$CEL_ROOT/docs/mailbox-contract.md"; }
+# The file names in the contract's Files table (its rows' first cells), from
+# `## Files` up to the next heading. The prose beside them may be reworded.
+_golden_files_table() { awk '/^## Files$/ {on = 1; next} on && /^## / {exit} on && /^\| `/ {split($0, c, "|"); gsub(/^ +| +$/, "", c[2]); print c[2]}' "$CEL_ROOT/docs/mailbox-contract.md"; }
 
 # Writes the fixed script into a fresh inbox dir and prints it, normalised,
 # as the golden's layout: one file per mailbox file, plus files-table.md.
