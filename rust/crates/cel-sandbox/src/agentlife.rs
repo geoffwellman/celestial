@@ -2,7 +2,7 @@
 //! resume"). Resuming a stopped sandbox is cheap, so an agent sandbox stops
 //! soon after it goes idle and starts again when it is wanted:
 //!
-//! * IDLE STOP: the reaper stops it after `sandbox.idle_stop_min` (15) when
+//! * IDLE STOP: the reaper stops it after `sandbox.idle_stop_min` (5) when
 //!   all of these hold: its runtime is idle at its prompt (the turn state
 //!   its hooks report, with a heartbeat from its inbox wake no older than
 //!   HEARTBEAT_STALE); nothing went through it for that long (no model
@@ -46,7 +46,7 @@ use crate::receipt::{self, Hold, Receipt, Resume, Saved, State};
 use crate::{bail, boxconfig, paths, relay, util, Error, Result};
 
 /// The idle time when `sandbox.idle_stop_min` is not set (seconds).
-const IDLE_DEFAULT: u64 = 15 * 60;
+const IDLE_DEFAULT: u64 = 5 * 60;
 /// A heartbeat (the wake's report, and the relay that brings it) older than
 /// this is none (seconds).
 pub const HEARTBEAT_STALE: u64 = 180;
@@ -76,7 +76,7 @@ pub fn is_agent(r: &Receipt) -> bool {
     r.purpose == "agent" && r.agent.is_some()
 }
 
-/// `sandbox.idle_stop_min` in seconds: 15 minutes when unset, 0 never. A
+/// `sandbox.idle_stop_min` in seconds: 5 minutes when unset, 0 never. A
 /// value that is not a number is said and the default used.
 pub fn idle_stop_secs() -> u64 {
     match boxconfig::get("sandbox", "idle_stop_min") {
@@ -84,7 +84,7 @@ pub fn idle_stop_secs() -> u64 {
         Ok(Some(v)) => match v.trim().parse::<u64>() {
             Ok(m) => m.saturating_mul(60),
             Err(_) => {
-                eprintln!("cel sandbox: sandbox.idle_stop_min {v:?} is not a whole number of minutes: using 15");
+                eprintln!("cel sandbox: sandbox.idle_stop_min {v:?} is not a whole number of minutes: using 5");
                 IDLE_DEFAULT
             }
         },
@@ -906,9 +906,15 @@ pub async fn past_max_life(p: &Any, r: &Receipt, found: Option<&Info>, now: u64)
 }
 
 /// Why a stopped agent sandbox may not be resumed for its own sake (mail,
-/// an attach), or None. Stopped by its provider on its own, it is the
-/// owner's to resume (`cel sandbox resume` from his own shell).
+/// an attach), or None. Stopped by the owner, it is his to resume: his
+/// start at the provider's dashboard, or `cel sandbox resume --owner` from
+/// his own shell.
 fn not_resumable(r: &Receipt, now: u64) -> Option<String> {
+    blocked(r, now).or_else(|| owner_stopped(r).then(|| owner_stop_text(r)))
+}
+
+/// Why a stopped agent sandbox stays stopped whoever asks, or None.
+fn blocked(r: &Receipt, now: u64) -> Option<String> {
     let id = &r.id;
     if r.life.retired_at > 0 || now >= life_end(r) {
         return Some(format!("sandbox {id} reached its maximum lifetime and is kept stopped: start the agent in a new sandbox"));
@@ -919,23 +925,104 @@ fn not_resumable(r: &Receipt, now: u64) -> Option<String> {
     if r.life.destroy_pending_at > 0 {
         return Some(format!("sandbox {id} is kept stopped for its unsaved work after a destroy was refused: cel sandbox save {id}, then destroy it; or cel sandbox resume {id} to use it again"));
     }
-    if r.life.provider_stop.is_some() {
-        return Some(provider_stopped_text(r));
-    }
     None
 }
 
-/// Why a sandbox its provider stopped on its own stays stopped, and the one
-/// way out.
-pub fn provider_stopped_text(r: &Receipt) -> String {
+/// Did the owner stop it: `cel sandbox stop` from his own shell, or its
+/// provider on its own (a receipt from before `stopped_by` has only
+/// `provider_stop`)?
+pub fn owner_stopped(r: &Receipt) -> bool {
+    r.life.stopped_by == "owner" || r.life.provider_stop.is_some()
+}
+
+/// How the owner resumes a sandbox of `provider` that he stopped: at
+/// Daytona's dashboard (the one authoritative way: agents hold its API
+/// key, never his login), else from his own terminal.
+pub fn owner_resume_how(id: &str, provider: &str) -> String {
+    let shell = format!("cel sandbox resume {id} --owner, from his own terminal");
+    if provider == "daytona" {
+        format!("press Start for it in the Daytona dashboard (or {shell})")
+    } else {
+        shell
+    }
+}
+
+/// Why a sandbox the owner stopped stays stopped, and how he resumes it.
+pub fn owner_stop_text(r: &Receipt) -> String {
     let id = &r.id;
-    let by = r
+    let how = match &r.life.provider_stop {
+        Some(s) => format!("at {}, not by this host", s.by),
+        None => "with cel sandbox stop from his own shell".to_string(),
+    };
+    format!(
+        "sandbox {id} was stopped by the owner ({how}): it stays stopped until the owner resumes it - {}",
+        owner_resume_how(id, &r.provider)
+    )
+}
+
+/// Why a sandbox started at its provider by someone this host could not
+/// put to the owner (`life.provider_start`) runs without its agent, and
+/// how the owner takes it back.
+pub fn provider_start_text(r: &Receipt) -> String {
+    let id = &r.id;
+    let (by, why) = r
         .life
-        .provider_stop
+        .provider_start
         .as_ref()
-        .map(|s| s.by.as_str())
-        .unwrap_or(&r.provider);
-    format!("sandbox {id} was stopped by {by} itself, not by this host: it stays stopped until the owner resumes it - cel sandbox resume {id}, from his own shell")
+        .map_or(("its provider", ""), |s| (s.by.as_str(), s.why.as_str()));
+    let dashboard = if r.provider == "daytona" {
+        "stop and start it again in the Daytona dashboard, or "
+    } else {
+        ""
+    };
+    format!("sandbox {id} was started at {by}, not by this host and not by the owner as far as this host can tell ({why}): its agent was not started. The owner resumes it - {dashboard}cel sandbox resume {id} --owner, from his own terminal; or stop it again: cel sandbox stop {id}")
+}
+
+/// When it last stopped (unix seconds): the owner's stop, its provider's
+/// own, or its last change to stopped; its last update for a receipt that
+/// says none.
+pub fn stopped_since(r: &Receipt) -> u64 {
+    let changed = r
+        .life
+        .history
+        .iter()
+        .rev()
+        .find(|e| e.state == State::Stopped.as_str())
+        .map(|e| e.at)
+        .unwrap_or(0);
+    let s = r
+        .life
+        .stopped_at
+        .max(r.life.provider_stop.as_ref().map_or(0, |p| p.at))
+        .max(changed);
+    if s == 0 {
+        r.updated_at
+    } else {
+        s
+    }
+}
+
+/// Records that the owner stopped it (`life.stopped_by`, `stopped_at`).
+pub fn mark_owner_stop(id: &str) -> Result<Receipt> {
+    let now = util::now();
+    receipt::update(id, |x| {
+        x.life.stopped_by = "owner".into();
+        x.life.stopped_at = now.max(1);
+        Ok(())
+    })
+}
+
+/// Clears the owner's stop for his own resume, `how` (`owner (dashboard)`,
+/// `owner (shell)`), at `at`.
+pub fn clear_owner_stop(x: &mut Receipt, how: &str, at: u64) {
+    if owner_stopped(x) || x.life.provider_start.is_some() {
+        x.life.resumed_by = how.into();
+        x.life.resumed_at = at.max(1);
+    }
+    x.life.provider_stop = None;
+    x.life.provider_start = None;
+    x.life.stopped_by.clear();
+    x.life.stopped_at = 0;
 }
 
 fn tell_root(ws: &str, msg: &str, fp: &str) -> Result<()> {
@@ -945,6 +1032,12 @@ fn tell_root(ws: &str, msg: &str, fp: &str) -> Result<()> {
 /// Inbox mail from `cel-sandbox` to `to` in workspace `ws`, under condition
 /// key `fp`; to root it is an escalation.
 pub(crate) fn tell(to: &str, ws: &str, msg: &str, fp: &str) -> Result<()> {
+    let kind = if to == "root" { "escalation" } else { "status" };
+    tell_kind(to, ws, msg, fp, kind)
+}
+
+/// [`tell`], of kind `kind`.
+pub(crate) fn tell_kind(to: &str, ws: &str, msg: &str, fp: &str, kind: &str) -> Result<()> {
     let me = std::env::current_exe()?;
     let mut cmd = std::process::Command::new(me);
     cmd.args([
@@ -956,10 +1049,9 @@ pub(crate) fn tell(to: &str, ws: &str, msg: &str, fp: &str) -> Result<()> {
         "cel-sandbox",
         "--fp",
         fp,
+        "--kind",
+        kind,
     ]);
-    if to == "root" {
-        cmd.args(["--kind", "escalation"]);
-    }
     if ws != "-" {
         cmd.args(["--workspace", ws]);
     }
@@ -1026,6 +1118,16 @@ async fn claim(id: &str, kind: &str) -> Result<std::result::Result<Claim, Receip
     }
 }
 
+/// A start of stopped sandbox `id` by this host for a moment (a save of a
+/// stopped one), claimed as a resume is: the reaper takes no start it finds
+/// under a claim for one it did not make. Dropped, the claim goes.
+pub async fn claim_start(id: &str, kind: &str) -> Result<impl Drop> {
+    match claim(id, kind).await? {
+        Ok(c) => Ok(c),
+        Err(x) => bail!("sandbox {id} is {}", x.state.as_str()),
+    }
+}
+
 /// The provider's resume, timed: the receipt says running, its last save
 /// no longer holds, and `life.resume` starts the clock to agent-ready. An
 /// explicit `resume` takes a sandbox kept after a refused destroy back.
@@ -1050,8 +1152,10 @@ async fn resume_claimed(p: &Any, r: &Receipt, pid: &str, by: &str) -> Result<Rec
         x.life.kept_at = 0;
         if by == "resume" {
             x.life.destroy_pending_at = 0;
-            x.life.provider_stop = None;
         }
+        // Only a resume the owner allowed (`--owner` from his own shell)
+        // gets here past his stop.
+        clear_owner_stop(x, "owner (shell)", util::now());
         x.life.resume = Some(Resume {
             by: by.into(),
             started_ms: started,
@@ -1087,9 +1191,10 @@ tmux new-session -d -s agent -x 220 -y 50 bash "$CEL_ROOT/state/launch.sh" --con
 
 /// A stopped agent sandbox resumed and its runtime started again. Refused
 /// past its maximum lifetime or its end of life, after a refused destroy
-/// (it is kept for its work; `save` it), at its cap, or at the monthly
-/// ceiling. One at a time: a wake that finds another resume under way
-/// waits for it - its runtime started too - and goes on with it.
+/// (it is kept for its work; `save` it), after the owner's stop, at its
+/// cap, or at the monthly ceiling. One at a time: a wake that finds another
+/// resume under way waits for it - its runtime started too - and goes on
+/// with it.
 pub async fn wake(id: &str, by: &str) -> Result<Receipt> {
     let r = receipt::load(id)?;
     if !is_agent(&r) {
@@ -1146,13 +1251,55 @@ pub fn ready(r: &Receipt) -> bool {
     res.ready_ms == 0 && beat && link
 }
 
+/// Mail waits for an agent the owner stopped: root is told how the owner
+/// resumes it, once for that stop (`life.stop_mail_told`). Mail never
+/// resumes it - whoever it says it is from: `--from` and `--kind` are any
+/// sender's to write.
+fn tell_owner_stopped(r: &Receipt) {
+    let stop = r
+        .life
+        .stopped_at
+        .max(r.life.provider_stop.as_ref().map_or(0, |p| p.at));
+    if r.life.stop_mail_told == stop {
+        return;
+    }
+    let how = if r.provider == "daytona" {
+        "resume it in the Daytona dashboard".to_string()
+    } else {
+        format!(
+            "resume it with cel sandbox resume {} --owner from your own terminal",
+            r.id
+        )
+    };
+    let msg = format!(
+        "{} is stopped by the owner; {how}. Mail to it waits until then (sandbox {}, workspace {}).",
+        r.agent.as_deref().unwrap_or("its agent"),
+        r.id,
+        r.workspace
+    );
+    let fp = format!("sandbox-owner-stopped-mail-{}-{stop}", r.id);
+    match tell_root(&r.workspace, &msg, &fp) {
+        Ok(()) => {
+            let _ = receipt::update(&r.id, |x| {
+                x.life.stop_mail_told = stop;
+                Ok(())
+            });
+        }
+        Err(e) => eprintln!(
+            "cel sandbox-lifecycle: {}: root was not told its mail waits for the owner: {e}",
+            r.id
+        ),
+    }
+}
+
 /// The lifecycle unit's task: a stopped agent sandbox with mail to its
 /// agent (by name; mail to `all` waits for its next resume) is resumed -
 /// once for a piece of mail: only mail newer than what its last wake was
 /// for wakes it again, so mail its relay cannot carry never wakes it in a
 /// loop. A failed wake is tried again later and later (wake_backoff), and
 /// at WAKE_TELL failures in a row root is told, once. Its mailbox is read
-/// again only when it changed.
+/// again only when it changed. After the owner's stop mail only queues,
+/// and root is told once ([`tell_owner_stopped`]).
 pub async fn wake_on_mail() {
     let mut seen: HashMap<String, SystemTime> = HashMap::new();
     let mut look = tokio::time::interval(relay::every());
@@ -1161,7 +1308,7 @@ pub async fn wake_on_mail() {
         look.tick().await;
         let now = util::now();
         for r in receipt::all().0 {
-            if !is_agent(&r) || r.state != State::Stopped || not_resumable(&r, now).is_some() {
+            if !is_agent(&r) || r.state != State::Stopped || blocked(&r, now).is_some() {
                 seen.remove(&r.id);
                 continue;
             }
@@ -1189,6 +1336,13 @@ pub async fn wake_on_mail() {
                     continue;
                 }
             };
+            if owner_stopped(&r) {
+                tell_owner_stopped(&r);
+                if let Some(m) = m {
+                    seen.insert(r.id.clone(), m);
+                }
+                continue;
+            }
             seen.remove(&r.id);
             match wake(&r.id, "mail").await {
                 Ok(_) => {

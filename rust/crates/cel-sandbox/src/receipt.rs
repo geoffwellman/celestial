@@ -308,6 +308,48 @@ pub struct Life {
     /// the relay or the model link, or by a stop or resume asked for.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub provider_stop: Option<ProviderStop>,
+    /// `owner` when the owner stopped it: `cel sandbox stop` from his own
+    /// shell, or its provider on its own (his dashboard, or a limit he set).
+    /// His stop is final: nothing of ours resumes it (agentlife::owner_stopped);
+    /// his start at the provider's dashboard does (reaper::provider_start),
+    /// and so does `cel sandbox resume --owner` from his own shell. Cleared
+    /// by his resume.
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub stopped_by: String,
+    /// When the owner stopped it (unix seconds).
+    #[serde(default, skip_serializing_if = "is_zero")]
+    pub stopped_at: u64,
+    /// The stop (its `stopped_at`, or its provider stop's time) root was
+    /// told mail is waiting for: once a stop.
+    #[serde(default, skip_serializing_if = "is_zero")]
+    pub stop_mail_told: u64,
+    /// Who last resumed it past the owner's stop: `owner (dashboard)` (his
+    /// start at the provider's dashboard, by its audit log) or `owner
+    /// (shell)` (`cel sandbox resume --owner`), and when (unix seconds).
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub resumed_by: String,
+    #[serde(default, skip_serializing_if = "is_zero")]
+    pub resumed_at: u64,
+    /// A start at its provider this host did not make and could not put to
+    /// the owner's dashboard (an API key's, none in the audit log, or the
+    /// log unreadable): recorded running, its agent not started, root told
+    /// once. Cleared by the owner's resume or the next stop.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub provider_start: Option<ProviderStart>,
+    /// Every change of its state, oldest first (at most HISTORY_MAX): its
+    /// runs, for the daily line to root (daily.rs).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub history: Vec<Event>,
+}
+
+/// The most state changes a receipt keeps.
+pub const HISTORY_MAX: usize = 500;
+
+/// A change of a sandbox's state: to `state`, at `at` (unix seconds).
+#[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq)]
+pub struct Event {
+    pub at: u64,
+    pub state: String,
 }
 
 /// A stop the provider made on its own, as this host found it.
@@ -317,6 +359,17 @@ pub struct ProviderStop {
     pub by: String,
     /// When this host found it (unix seconds).
     pub at: u64,
+}
+
+/// A start at the provider this host did not make, not put to the owner.
+#[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq)]
+pub struct ProviderStart {
+    /// The provider.
+    pub by: String,
+    /// When this host found it (unix seconds).
+    pub at: u64,
+    /// What its audit log said of it.
+    pub why: String,
 }
 
 impl Life {
@@ -486,8 +539,22 @@ where
 {
     let l = lock(id)?;
     let mut r = load(id)?;
+    let was = r.state;
     f(&mut r)?;
     r.updated_at = util::now();
+    // Each change of state is kept, with when: the receipt's runs.
+    if r.state != was {
+        r.life.history.push(Event {
+            at: r.updated_at,
+            state: r.state.as_str().into(),
+        });
+        let over = r.life.history.len().saturating_sub(HISTORY_MAX);
+        r.life.history.drain(..over);
+        // A start not put to the owner lasts while it runs.
+        if r.state != State::Running {
+            r.life.provider_start = None;
+        }
+    }
     write(&r, &l)?;
     Ok(r)
 }

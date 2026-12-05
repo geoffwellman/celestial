@@ -20,6 +20,12 @@
 //!   it stays stopped until the owner resumes it. Root and its owner are
 //!   told once ([`record_provider_stop`]; the relay and the model link find
 //!   it sooner, [`check_stopped`]);
+//! * a sandbox the receipt says is stopped that its provider says is
+//!   running, with no resume of ours under way, was started by someone
+//!   else: by its provider's audit log, the owner at its dashboard (a user,
+//!   no API key) - his resume, recorded, and an agent's runtime started
+//!   again - or anyone else, recorded running with its agent not started,
+//!   root told once ([`provider_start`]);
 //! * a running agent sandbox in use is said to be to its provider, whose
 //!   own idle stop then does not stop it mid-work;
 //! * a provider's own end of life for a sandbox (Daytona's TTL) is kept 10
@@ -80,6 +86,16 @@ pub struct Report {
     pub extended: Vec<String>,
     /// Recorded stopped: their provider had stopped them on its own.
     pub provider_stopped: Vec<String>,
+    /// Started at their provider by the owner at its dashboard: resumed.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub owner_resumed: Vec<String>,
+    /// Started at their provider by someone not the owner as far as its
+    /// audit log tells: recorded running, their agent not started.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub provider_started: Vec<String>,
+    /// Workspaces whose daily line went to root this pass (daily.rs).
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub daily: Vec<String>,
     pub errors: Vec<String>,
 }
 
@@ -223,6 +239,13 @@ pub async fn pass(opts: &Opts) -> Report {
             }
         }
     }
+    // A whole pass also sends the day's line to root, once a day.
+    if opts.owner.is_none() && opts.only.is_none() {
+        match crate::daily::send(util::now()) {
+            Ok(told) => rep.daily = told,
+            Err(e) => rep.errors.push(format!("the daily line: {e}")),
+        }
+    }
     rep
 }
 
@@ -270,7 +293,11 @@ async fn judge(p: &Any, r: &Receipt, listing: &[Info], now: u64, rep: &mut Repor
     // its provider's own idle stop: the provider is told it is in use. That
     // idle stop stays the backstop if this host is gone.
     let extended;
-    let r = if agent && r.state == State::Running && found.is_some_and(|i| i.state == "running") {
+    let r = if agent
+        && r.state == State::Running
+        && r.life.provider_start.is_none()
+        && found.is_some_and(|i| i.state == "running")
+    {
         if agentlife::judge_use(r, now, agentlife::idle_stop_secs(), agentlife::alive).in_use {
             if let Some(i) = found {
                 if let Err(e) = p.refresh_activity(&i.provider_id).await {
@@ -388,6 +415,16 @@ async fn judge(p: &Any, r: &Receipt, listing: &[Info], now: u64, rep: &mut Repor
         return Ok(());
     }
 
+    // Running there while the receipt says stopped: started by someone
+    // else. Recorded; the rest waits for the next pass.
+    if r.state == State::Stopped && i.state == "running" {
+        return provider_start(p, r, &i.provider_id, now, rep).await;
+    }
+    // One whose start was not put to the owner: its audit log looked at
+    // again, in case it now shows his.
+    if r.state == State::Running && i.state == "running" && r.life.provider_start.is_some() {
+        provider_start(p, r, &i.provider_id, now, rep).await?;
+    }
     if r.state == State::Running && i.state == "stopped" {
         if record_provider_stop(&r.id, &r.provider, now, true)?.is_some() {
             rep.provider_stopped.push(r.id.clone());
@@ -403,15 +440,16 @@ async fn judge(p: &Any, r: &Receipt, listing: &[Info], now: u64, rep: &mut Repor
     if r.caps.max_usd > 0.0 {
         let spent = ledger::spent(&r.id)?;
         if spent >= r.caps.max_usd {
-            p.stop(&i.provider_id).await?;
-            mark(
-                &r.id,
-                State::Stopped,
-                Some(format!(
-                    "stopped at its cap: USD {spent:.2} of {:.2}",
-                    r.caps.max_usd
-                )),
-            )?;
+            let why = format!(
+                "stopped at its cap: USD {spent:.2} of {:.2}",
+                r.caps.max_usd
+            );
+            if agent {
+                agentlife::stop(p, r, &i.provider_id, &why).await?;
+            } else {
+                p.stop(&i.provider_id).await?;
+                mark(&r.id, State::Stopped, Some(why))?;
+            }
             alert::raise(
                 "over_cap",
                 &r.provider,
@@ -426,7 +464,10 @@ async fn judge(p: &Any, r: &Receipt, listing: &[Info], now: u64, rep: &mut Repor
             return Ok(());
         }
     }
-    if agent {
+    // An agent started by someone not the owner: no agent was started, so
+    // there is no turn to judge idle; its provider's own idle stop is the
+    // backstop.
+    if agent && r.life.provider_start.is_none() {
         let secs = agentlife::idle_stop_secs();
         if !agentlife::judge_use(r, now, secs, agentlife::alive).idle {
             return Ok(());
@@ -472,7 +513,7 @@ async fn judge(p: &Any, r: &Receipt, listing: &[Info], now: u64, rep: &mut Repor
 /// That is the owner's stop (his dashboard, or a limit he set): the relay and
 /// the model link leave it alone, and nothing resumes it - not mail, not an
 /// attach, not the lifecycle - until the owner does, from his own shell
-/// (agentlife::provider_stopped_text). Only the call that finds it so
+/// (agentlife::owner_stop_text). Only the call that finds it so
 /// records it - under the receipt's lock - and, when `tell`, tells root and
 /// the sandbox's owner (when that is not the agent inside), once for this
 /// stop. The receipt as recorded, or None when it did not say running.
@@ -497,6 +538,17 @@ pub fn record_provider_stop(
             by: provider.into(),
             at,
         });
+        // The owner's stop, as one from his shell is; nothing could be
+        // saved before it.
+        x.life.stopped_by = "owner".into();
+        x.life.stopped_at = at;
+        x.life.saved = Some(receipt::Saved {
+            at,
+            error: Some(format!(
+                "stopped by {provider} itself: nothing was saved before it stopped"
+            )),
+            ..receipt::Saved::default()
+        });
         Ok(())
     })?;
     if !found {
@@ -505,7 +557,7 @@ pub fn record_provider_stop(
     eprintln!("cel sandbox: {id}: {provider} had stopped it on its own: recorded stopped");
     if tell {
         let msg = format!(
-            "sandbox {id} (owner {owner}, workspace {ws}{agent}) was stopped by {provider} itself, not by this host (its dashboard, or its own idle stop). It stays stopped until the owner resumes it - mail to its agent waits, and no attach or lifecycle resumes it: cel sandbox resume {id}, from his own shell.",
+            "sandbox {id} (owner {owner}, workspace {ws}{agent}) was stopped by {provider} itself, not by this host (its dashboard, or its own idle stop), so nothing was saved before it stopped. It is taken as the owner's stop: mail to its agent waits, and no attach or lifecycle resumes it. {how}",
             owner = x.owner,
             ws = x.workspace,
             agent = x
@@ -513,6 +565,7 @@ pub fn record_provider_stop(
                 .as_deref()
                 .map(|a| format!(", agent {a}"))
                 .unwrap_or_default(),
+            how = agentlife::owner_stop_text(&x),
         );
         let fp = format!("sandbox-provider-stopped-{id}-{at}");
         let mut to = vec!["root"];
@@ -526,6 +579,144 @@ pub fn record_provider_stop(
         }
     }
     Ok(Some(x))
+}
+
+/// How far before the stop a start in the audit log is still counted
+/// (seconds): the provider's clock and this host's may differ.
+const START_SLACK: u64 = 60;
+
+/// A start at the provider this host did not make: sandbox `r` runs there
+/// while its receipt says stopped and no resume of ours is under way (one
+/// holds `life.resuming` from before its call until the receipt says
+/// running), or it was recorded so before (`life.provider_start`). The
+/// provider's audit log says who made the newest start since the stop
+/// (Provider::last_start):
+/// * the owner at its dashboard - a user, with no API key and no partner
+///   application (agents hold the API key, never the owner's login): his
+///   resume. His stop is cleared (`stopped_by`, `provider_stop`),
+///   `life.resumed_by` says `owner (dashboard)` with its time, the receipt
+///   says running, and an agent's runtime is started again
+///   (agentlife::relaunch);
+/// * anything else - a start with the API key (this host's own calls carry
+///   it, and so would an agent's), none in the log, a log that cannot be
+///   read: not the owner's. Recorded running with `life.provider_start`,
+///   its agent NOT started, root told once; later passes look at the log
+///   again, and a stop clears it.
+async fn provider_start(p: &Any, r: &Receipt, pid: &str, now: u64, rep: &mut Report) -> Result<()> {
+    let since = agentlife::stopped_since(r).saturating_sub(START_SLACK);
+    let found = p.last_start(pid, since).await;
+    let dashboard = match &found {
+        Ok(Some(s)) if s.by_dashboard() => Some(s.clone()),
+        _ => None,
+    };
+    let why = match &found {
+        Ok(Some(s)) if s.by_dashboard() => format!(
+            "started by the owner at the {} dashboard ({}, {})",
+            r.provider,
+            s.user,
+            util::rfc3339_of(s.at)
+        ),
+        Ok(Some(s)) if s.api_key => format!(
+            "{}'s audit log shows it started with the API key at {}: this host's key, which agents hold too, never the owner's dashboard",
+            r.provider,
+            util::rfc3339_of(s.at)
+        ),
+        Ok(Some(s)) => format!(
+            "{}'s audit log shows it started at {} by {} through a partner application, not the dashboard",
+            r.provider,
+            util::rfc3339_of(s.at),
+            s.user
+        ),
+        Ok(None) => format!(
+            "{}'s audit log shows no start of it since it stopped",
+            r.provider
+        ),
+        Err(e) => format!("{}'s audit log could not be read: {e}", r.provider),
+    };
+    let mut owner = false;
+    let mut fresh = false;
+    let x = receipt::update(&r.id, |x| {
+        // A resume of ours under way, or it changed meanwhile.
+        if x.life.resuming.as_ref().is_some_and(agentlife::alive) {
+            return Ok(());
+        }
+        if x.state != State::Stopped && x.life.provider_start.is_none() {
+            return Ok(());
+        }
+        if let Some(s) = &dashboard {
+            owner = true;
+            x.state = State::Running;
+            x.last_active_at = now;
+            x.life.saved = None;
+            x.life.kept_at = 0;
+            agentlife::clear_owner_stop(x, "owner (dashboard)", s.at);
+            let ms = agentlife::now_ms();
+            x.life.resume = Some(receipt::Resume {
+                by: "owner (dashboard)".into(),
+                started_ms: ms,
+                resumed_ms: ms,
+                ready_ms: 0,
+                wake_ts_before: x.wake.as_ref().map(|w| w.ts).unwrap_or(0),
+            });
+            x.note = Some(why.clone());
+        } else if x.state == State::Stopped {
+            fresh = true;
+            x.state = State::Running;
+            x.life.provider_start = Some(receipt::ProviderStart {
+                by: r.provider.clone(),
+                at: now.max(1),
+                why: why.clone(),
+            });
+            x.note = Some(format!(
+                "started at {} by someone not the owner as far as this host can tell: its agent was not started",
+                r.provider
+            ));
+        }
+        Ok(())
+    })?;
+    if owner {
+        eprintln!("cel sandbox: {}: {why}: recorded as his resume", x.id);
+        rep.owner_resumed.push(x.id.clone());
+        if agentlife::is_agent(&x) {
+            match agentlife::relaunch(p, pid).await {
+                Ok(_) => eprintln!("cel sandbox: {}: its runtime started again", x.id),
+                Err(e) => rep
+                    .errors
+                    .push(format!("{}: resumed by the owner, but {e}", x.id)),
+            }
+        }
+        return Ok(());
+    }
+    if !fresh {
+        return Ok(());
+    }
+    eprintln!(
+        "cel sandbox: {}: started at {} by someone not the owner: {why}",
+        x.id, x.provider
+    );
+    rep.provider_started.push(x.id.clone());
+    let msg = format!(
+        "{} (owner {}, workspace {}{})",
+        agentlife::provider_start_text(&x),
+        x.owner,
+        x.workspace,
+        x.agent
+            .as_deref()
+            .map(|a| format!(", agent {a}"))
+            .unwrap_or_default()
+    );
+    if let Err(e) = agentlife::tell(
+        "root",
+        &x.workspace,
+        &msg,
+        &format!("sandbox-provider-started-{}-{now}", x.id),
+    ) {
+        eprintln!(
+            "cel sandbox: {}: root was not told it was started: {e}",
+            x.id
+        );
+    }
+    Ok(())
 }
 
 /// For the relay and the model link, after a failure with a sandbox the

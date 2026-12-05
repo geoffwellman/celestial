@@ -545,7 +545,7 @@ test_daytona_resume_and_stop_believe_daytona_over_the_receipt() {
   assert_eq "$(_field "$id" life.provider_stop.by)" daytona || { _cel sandbox status "$id"; return 1; }
   assert_eq "$(_calls ".method == \"POST\" and .path == \"/sandbox/$pid/start\"")" 0 || return 1
   # The owner's own, from his shell, resumes it.
-  _human sandbox resume "$id" >"$T/out" 2>&1 || { echo "resume failed: $(cat "$T/out")"; return 1; }
+  _human sandbox resume "$id" --owner >"$T/out" 2>&1 || { echo "resume failed: $(cat "$T/out")"; return 1; }
   assert_eq "$(_field "$id" state)" running || return 1
   assert_eq "$(_field "$id" provider_state)" running || return 1
   assert_eq "$(_field "$id" life.provider_stop)" null || return 1
@@ -561,13 +561,129 @@ test_daytona_resume_and_stop_believe_daytona_over_the_receipt() {
   _receipt_set "$id" '.state = "running"'
   _cel sandbox stop "$id" >"$T/out" 2>"$T/err" || { echo "stop failed: $(cat "$T/err")"; return 1; }
   assert_eq "$(_field "$id" state)" stopped || return 1
-  _human sandbox resume "$id" >"$T/out" 2>&1 || { echo "resume failed: $(cat "$T/out")"; return 1; }
+  _human sandbox resume "$id" --owner >"$T/out" 2>&1 || { echo "resume failed: $(cat "$T/out")"; return 1; }
   # A 400 for another reason, while it runs: an error, and it stays running.
   printf '{"POST /sandbox/%s/stop": {"status": 400}}' "$pid" >"$D/faults.json"
   rc=0; _cel sandbox stop "$id" >"$T/out" 2>"$T/e400" || rc=$?
   assert_eq "$rc" 1 || return 1
   assert_eq "$(_field "$id" state)" running || return 1
   rm -f "$D/faults.json"
+  _no_key_anywhere || return 1
+  rm -rf "$T"
+}
+
+# THE OWNER'S RESUME IS HIS START AT DAYTONA'S DASHBOARD. An agent sandbox
+# the owner stopped (here: Daytona stopped it on its own, which the reaper
+# records as his stop) that Daytona then says is running, with no resume of
+# ours under way, was started by someone: Daytona's audit log says who. A
+# user with no API key is the owner at the dashboard (agents hold the API
+# key, never his login): his resume - his stop cleared, life.resumed_by
+# "owner (dashboard)", the agent's runtime started again. A start with the
+# API key, none in the log, or a log that cannot be read is not his: it is
+# recorded running with life.provider_start, its agent NOT started, root
+# told once; later passes look at the log again.
+_owner_box() { # -> id, pid: an agent sandbox for w1 in demo, with a tmux and a launch, stopped by Daytona itself
+  _cel sandbox create --provider daytona --owner w1 --workspace demo --agent w1 --image cel-test-snapshot \
+    >"$T/out" 2>"$T/err" || { echo "create failed: $(cat "$T/err")"; return 1; }
+  id="$(jq -r .id "$T/out")"; pid="$(jq -r .provider_id "$T/out")"
+  # tmux in the sandbox: no session, and each call kept in /cel/tmux.log.
+  printf '#!/bin/sh\nprintf "%%s\\n" "$*" >>"$CEL_ROOT/tmux.log"\n[ "$1" != has-session ]\n' >"$T/tmux"
+  printf '#!/bin/sh\nexit 0\n' >"$T/launch.sh"
+  _cel sandbox put "$id" "$T/tmux" /cel/bin/tmux --mode 0755 >/dev/null || return 1
+  _cel sandbox put "$id" "$T/launch.sh" /cel/state/launch.sh --mode 0755 >/dev/null || return 1
+  curl -s -X POST -H "Authorization: Bearer $FAKE_DAYTONA_KEY" "$DAYTONA_API_URL/sandbox/$pid/stop" >/dev/null
+  curl -s -H "Authorization: Bearer $FAKE_DAYTONA_KEY" "$DAYTONA_API_URL/sandbox/$pid" >/dev/null
+  _cel sandbox reap --once --owner w1 >"$T/reap.json" 2>"$T/err" || { echo "reap failed: $(cat "$T/err")"; return 1; }
+  assert_eq "$(_field "$id" life.stopped_by)" owner || { cat "$T/reap.json"; _cel sandbox status "$id"; return 1; }
+}
+_relaunched() { cat "$D/sb/$pid/root/cel/tmux.log" 2>/dev/null | grep -c "^new-session" || true; }
+_started_notes() { jq -c 'select(.to == "root")' "$T/inbox/demo.jsonl" 2>/dev/null | grep -c "was started at daytona" || true; }
+_reap_w1() { _cel sandbox reap --once --owner w1 >"$T/reap.json" 2>"$T/err" || { echo "reap failed: $(cat "$T/err")"; return 1; }; }
+
+test_daytona_a_dashboard_start_is_the_owners_resume_and_relaunches_the_agent() {
+  _dt || return 1
+  local id pid
+  _owner_box || return 1
+  curl -s -X POST -d "{\"id\":\"$pid\"}" "$DAYTONA_API_URL/_fake/start" >/dev/null
+  _reap_w1 || return 1
+  jq -e --arg id "$id" '.owner_resumed == [$id]' "$T/reap.json" >/dev/null || { cat "$T/reap.json" "$T/err"; return 1; }
+  assert_eq "$(_field "$id" state)" running || return 1
+  assert_eq "$(_field "$id" life.resumed_by)" "owner (dashboard)" || { _cel sandbox status "$id"; return 1; }
+  [ "$(_field "$id" life.resumed_at)" -gt 0 ] || return 1
+  assert_eq "$(_field "$id" life.stopped_by)" null || return 1
+  assert_eq "$(_field "$id" life.provider_stop)" null || return 1
+  assert_eq "$(_field "$id" life.provider_start)" null || return 1
+  assert_contains "$(_field "$id" note)" "owner@example.com" || return 1
+  assert_eq "$(_relaunched)" 1 || { echo "its runtime was not started again"; cat "$D/sb/$pid/root/cel/tmux.log"; return 1; }
+  # The audit log was asked, read-only, of the sandbox's own organization.
+  [ "$(_calls '.method == "GET" and (.path | test("^/audit/organizations/org-[^?]+[?]targetId%5Beq%5D="))')" -ge 1 ] || return 1
+  # And it stays running: the next pass does nothing more.
+  _reap_w1 || return 1
+  assert_eq "$(_relaunched)" 1 || return 1
+  assert_eq "$(_started_notes)" 0 || return 1
+  _no_key_anywhere || return 1
+  rm -rf "$T"
+}
+
+test_daytona_a_start_with_the_api_key_is_not_the_owners() {
+  _dt || return 1
+  local id pid rc out
+  _owner_box || return 1
+  # The key every agent can reach, at Daytona's API: the key's user, and the key.
+  curl -s -X POST -H "Authorization: Bearer $FAKE_DAYTONA_KEY" "$DAYTONA_API_URL/sandbox/$pid/start" >/dev/null
+  curl -s -H "Authorization: Bearer $FAKE_DAYTONA_KEY" "$DAYTONA_API_URL/sandbox/$pid" >/dev/null
+  _reap_w1 || return 1
+  jq -e --arg id "$id" '.provider_started == [$id] and (.owner_resumed // []) == []' "$T/reap.json" >/dev/null || { cat "$T/reap.json" "$T/err"; return 1; }
+  assert_eq "$(_field "$id" state)" running || return 1
+  assert_contains "$(_field "$id" life.provider_start.why)" "API key" || { _cel sandbox status "$id"; return 1; }
+  assert_eq "$(_field "$id" life.stopped_by)" owner || return 1
+  assert_eq "$(_field "$id" life.resumed_by)" null || return 1
+  assert_eq "$(_relaunched)" 0 || { echo "an API-key start relaunched the agent"; return 1; }
+  assert_eq "$(_started_notes)" 1 || return 1
+  # No relay for it, no attach; told once, however many passes.
+  rc=0; out="$(_cel sandbox attach "$id" </dev/null 2>&1)" || rc=$?
+  [ "$rc" != 0 ] || { echo "an attach reached it"; return 1; }
+  assert_contains "$out" "its agent was not started" || return 1
+  _reap_w1 || return 1
+  assert_eq "$(_started_notes)" 1 || return 1
+  assert_eq "$(_relaunched)" 0 || return 1
+  _no_key_anywhere || return 1
+  rm -rf "$T"
+}
+
+test_daytona_a_start_missing_from_the_audit_log_is_not_relaunched() {
+  _dt || return 1
+  local id pid
+  _owner_box || return 1
+  # Started, and no entry for it.
+  curl -s -X POST -d "{\"id\":\"$pid\",\"by\":\"none\"}" "$DAYTONA_API_URL/_fake/start" >/dev/null
+  _reap_w1 || return 1
+  jq -e --arg id "$id" '.provider_started == [$id]' "$T/reap.json" >/dev/null || { cat "$T/reap.json" "$T/err"; return 1; }
+  assert_contains "$(_field "$id" life.provider_start.why)" "no start of it" || { _cel sandbox status "$id"; return 1; }
+  assert_eq "$(_relaunched)" 0 || return 1
+  _reap_w1 || return 1
+  assert_eq "$(_started_notes)" 1 || { jq -c 'select(.to == "root")' "$T/inbox/demo.jsonl"; return 1; }
+  assert_eq "$(_field "$id" state)" running || return 1
+  # Stopped again, it is the owner's stop again, the start forgotten.
+  curl -s -X POST -H "Authorization: Bearer $FAKE_DAYTONA_KEY" "$DAYTONA_API_URL/sandbox/$pid/stop" >/dev/null
+  curl -s -H "Authorization: Bearer $FAKE_DAYTONA_KEY" "$DAYTONA_API_URL/sandbox/$pid" >/dev/null
+  _reap_w1 || return 1
+  assert_eq "$(_field "$id" state)" stopped || return 1
+  assert_eq "$(_field "$id" life.provider_start)" null || return 1
+  # A log that cannot be read: the same, never the owner's.
+  printf '{"GET /audit/": {"status": 503}}' >"$D/faults.json"
+  curl -s -X POST -d "{\"id\":\"$pid\"}" "$DAYTONA_API_URL/_fake/start" >/dev/null
+  _reap_w1 || return 1
+  assert_contains "$(_field "$id" life.provider_start.why)" "could not be read" || { _cel sandbox status "$id"; return 1; }
+  assert_eq "$(_relaunched)" 0 || return 1
+  assert_eq "$(_started_notes)" 2 || return 1
+  # Readable again, the log shows the owner's dashboard start: his resume.
+  rm -f "$D/faults.json"
+  _reap_w1 || return 1
+  assert_eq "$(_field "$id" life.resumed_by)" "owner (dashboard)" || { cat "$T/reap.json"; _cel sandbox status "$id"; return 1; }
+  assert_eq "$(_field "$id" life.provider_start)" null || return 1
+  assert_eq "$(_relaunched)" 1 || return 1
+  assert_eq "$(_started_notes)" 2 || return 1
   _no_key_anywhere || return 1
   rm -rf "$T"
 }

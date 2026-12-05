@@ -28,7 +28,7 @@
 //!
 //! Mail to a stopped agent sandbox's agent is looked for here too
 //! ([`mail_waiting`]): the lifecycle unit resumes the sandbox for it
-//! (agentlife::wake_on_mail).
+//! (agentlife::wake_on_mail) - after the owner's stop, no mail does.
 //!
 //! Before its first pass (and after any failure) a task checks the
 //! sandbox's `cel-agent` with `cel version --json`: a mailbox protocol this
@@ -80,9 +80,14 @@ const STEP: Duration = Duration::from_secs(30);
 /// The longest back-off after failures.
 const BACKOFF_MAX: Duration = Duration::from_secs(60);
 
-/// Does this sandbox get a relay? A running agent sandbox with an agent name.
+/// Does this sandbox get a relay? A running agent sandbox with an agent
+/// name - not one started at its provider by someone this host cannot put
+/// to the owner (`life.provider_start`): its agent was not started.
 pub fn relayable(r: &Receipt) -> bool {
-    r.state == State::Running && r.purpose == "agent" && r.agent.is_some()
+    r.state == State::Running
+        && r.purpose == "agent"
+        && r.agent.is_some()
+        && r.life.provider_start.is_none()
 }
 
 /// The environment an agent sandbox is made with: `cel-agent`'s identity,

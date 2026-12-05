@@ -22,7 +22,10 @@ const USAGE: &str = "usage: cel sandbox <op> ...
   terminfo <id>                 (this terminal's $TERM compiled into the sandbox's /cel/state/terminfo)
   put      <id> <local-file> <sandbox-path> [--mode 0644]
   get      <id> <sandbox-path> <local-file>
-  stop|resume|cost <id>         destroy <id> [--discard]
+  stop|cost <id>                destroy <id> [--discard]
+  resume   <id> [--owner]       (a sandbox the owner stopped - cel sandbox stop from his shell, or its
+           provider on its own - resumes only by his start at the provider's dashboard, or --owner:
+           the owner himself from his own terminal, a best effort that agents are refused)
   caps     <id> [--max-tokens N] [--max-requests N] [--per-day] [--token-ttl MIN] [--ttl MIN]
            [--max-usd N] [--only-raise]
            (a live sandbox's caps, under its receipt's lock: the token is not changed; --token-ttl
@@ -57,7 +60,8 @@ const SWITCHES: &[&str] = &[
     "--discard",
 ];
 
-fn parse(args: &[String]) -> Result<Args> {
+/// `--owner` is a switch to `resume` (the owner himself), a value elsewhere.
+fn parse(op: &str, args: &[String]) -> Result<Args> {
     let mut a = Args {
         flags: BTreeMap::new(),
         pos: Vec::new(),
@@ -70,7 +74,7 @@ fn parse(args: &[String]) -> Result<Args> {
             break;
         }
         if let Some(f) = s.strip_prefix("--") {
-            if SWITCHES.contains(&s.as_str()) {
+            if SWITCHES.contains(&s.as_str()) || (op == "resume" && s == "--owner") {
                 a.flags.entry(f.into()).or_default().push(String::new());
             } else {
                 let v = it
@@ -132,7 +136,7 @@ pub fn main(args: &[String]) -> i32 {
         println!("{USAGE}");
         return 0;
     }
-    let a = match parse(rest) {
+    let a = match parse(op, rest) {
         Ok(a) => a,
         Err(e) => {
             eprintln!("cel sandbox {op}: {e}\n{USAGE}");
@@ -539,6 +543,9 @@ async fn attach(a: &Args) -> Out {
     if r.state == State::Stopped && crate::agentlife::is_agent(&r) {
         crate::agentlife::wake(id, "attach").await?;
     }
+    if r.state == State::Running && r.life.provider_start.is_some() {
+        bail!("{}", crate::agentlife::provider_start_text(&r));
+    }
     let (r, p, pid) = open(id)?;
     admit(&r)?;
     let _held = crate::agentlife::is_agent(&r)
@@ -688,14 +695,22 @@ async fn get(a: &Args) -> Out {
 /// `stop` and `resume` go by what the provider says, not the receipt alone:
 /// a sandbox the receipt says is running that the provider has stopped on
 /// its own is recorded stopped (`life.provider_stop`), and a stop of it is
-/// then done. Such a stop is the owner's (his dashboard, or a limit he set):
-/// it stays stopped until he resumes it himself - a `resume` from his own
-/// shell (util::human_shell), never one from an agent or a unit.
+/// then done. Such a stop is the owner's (his dashboard, or a limit he set),
+/// as is a `stop` from his own shell: it stays stopped until he resumes it -
+/// at the provider's dashboard (reaper::provider_start), or with `resume
+/// --owner` from his own shell (util::human_shell, a best effort: the
+/// guard refuses an agent's `--owner`), never by an agent or a unit. His
+/// resume of an agent sandbox starts its runtime again, as his dashboard
+/// start does.
 async fn stop_resume(a: &Args, stop: bool) -> Out {
     if stop && a.has("all") {
         return stop_all(a).await;
     }
-    a.only(&[])?;
+    a.only(if stop { &[] } else { &["owner"] })?;
+    let owner = a.has("owner");
+    if owner && !util::human_shell() {
+        bail!("--owner is the owner himself, from his own shell (a terminal, with no agent's marks): an agent or a unit cannot resume a sandbox for him");
+    }
     let (r, p, pid) = open(a.id()?)?;
     let r = if r.state == State::Running && p.status(&pid).await?.state == "stopped" {
         reaper::record_provider_stop(&r.id, &r.provider, util::now(), false)?;
@@ -711,7 +726,7 @@ async fn stop_resume(a: &Args, stop: bool) -> Out {
         if r.state != State::Running {
             bail!("sandbox {} is {}", r.id, r.state.as_str());
         }
-        if crate::agentlife::is_agent(&r) {
+        let r = if crate::agentlife::is_agent(&r) {
             // Its branches saved first; a failed save never blocks a stop.
             crate::agentlife::stop(&p, &r, &pid, "stopped by cel sandbox stop").await?
         } else {
@@ -727,24 +742,53 @@ async fn stop_resume(a: &Args, stop: bool) -> Out {
                 x.last_active_at = util::now();
                 Ok(())
             })?
+        };
+        // From the owner's own shell: his stop, final.
+        if util::human_shell() {
+            crate::agentlife::mark_owner_stop(&r.id)?
+        } else {
+            r
         }
     } else {
+        // Started at its provider by someone not put to the owner: his
+        // resume starts its agent.
+        if owner && r.state == State::Running && r.life.provider_start.is_some() {
+            let r = receipt::update(&r.id, |x| {
+                crate::agentlife::clear_owner_stop(x, "owner (shell)", util::now());
+                Ok(())
+            })?;
+            if crate::agentlife::is_agent(&r) {
+                relaunch_or_say(&p, &r.id, &pid).await;
+            }
+            return ok(to_json(&r));
+        }
         if r.state != State::Stopped {
             bail!("sandbox {} is {}", r.id, r.state.as_str());
         }
-        if r.life.provider_stop.is_some() && !util::human_shell() {
-            bail!(
-                "{} (an agent or a unit cannot resume it)",
-                crate::agentlife::provider_stopped_text(&r)
-            );
+        if crate::agentlife::owner_stopped(&r) && !owner {
+            bail!("{}", crate::agentlife::owner_stop_text(&r));
         }
         if r.caps.max_usd > 0.0 && ledger::spent(&r.id)? >= r.caps.max_usd {
             bail!("sandbox {} is at its cap and stays stopped", r.id);
         }
         crate::spend::admit(&p, "resume")?;
-        crate::agentlife::resume(&p, &r, &pid, "resume").await?
+        let r = crate::agentlife::resume(&p, &r, &pid, "resume").await?;
+        if owner && crate::agentlife::is_agent(&r) {
+            relaunch_or_say(&p, &r.id, &pid).await;
+        }
+        r
     };
     ok(to_json(&r))
+}
+
+/// The agent's runtime started again after the owner's resume; one that
+/// does not start is said, and the resume stands.
+async fn relaunch_or_say(p: &Any, id: &str, pid: &str) {
+    match crate::agentlife::relaunch(p, pid).await {
+        Ok(true) => eprintln!("cel sandbox: {id} resumed by the owner; its runtime started again"),
+        Ok(false) => {}
+        Err(e) => eprintln!("cel sandbox: {id} resumed by the owner, but {e}"),
+    }
 }
 
 /// `stop --all`: every running sandbox of a paid provider, stopped. The one
@@ -754,6 +798,7 @@ async fn stop_all(a: &Args) -> Out {
     if !a.pos.is_empty() {
         bail!("stop --all takes no sandbox id");
     }
+    let owner = util::human_shell();
     let (rs, errs) = receipt::all();
     let mut stopped = Vec::new();
     let mut failed: Vec<Value> = errs.into_iter().map(|e| json!(e.0)).collect();
@@ -765,19 +810,33 @@ async fn stop_all(a: &Args) -> Out {
         if !p.capabilities().billed {
             continue;
         }
-        if let Err(e) = reaper::record_cost(&p, &r, &pid).await {
-            eprintln!(
-                "cel sandbox stop: {}: its cost so far was not booked: {e}",
-                r.id
-            );
-        }
-        match p.stop(&pid).await {
-            Ok(()) => {
-                receipt::update(&r.id, |x| {
+        let done = if crate::agentlife::is_agent(&r) {
+            // Its work saved first, as for every stop (it books the cost).
+            crate::agentlife::stop(&p, &r, &pid, "stopped by stop --all")
+                .await
+                .map(|_| ())
+        } else {
+            if let Err(e) = reaper::record_cost(&p, &r, &pid).await {
+                eprintln!(
+                    "cel sandbox stop: {}: its cost so far was not booked: {e}",
+                    r.id
+                );
+            }
+            match p.stop(&pid).await {
+                Ok(()) => receipt::update(&r.id, |x| {
                     x.state = State::Stopped;
                     x.note = Some("stopped by stop --all".into());
                     Ok(())
-                })?;
+                })
+                .map(|_| ()),
+                Err(e) => Err(e),
+            }
+        };
+        match done {
+            Ok(()) => {
+                if owner {
+                    crate::agentlife::mark_owner_stop(&r.id)?;
+                }
                 stopped.push(r.id);
             }
             Err(e) => failed.push(json!(format!("{}: {e}", r.id))),
@@ -1033,7 +1092,15 @@ async fn save(a: &Args) -> Out {
     let s = match r.state {
         State::Running => crate::agentlife::save(&p, &r, &pid).await,
         State::Stopped => {
+            if crate::agentlife::owner_stopped(&r) && !util::human_shell() {
+                bail!(
+                    "a save starts a stopped sandbox for a moment, and {}",
+                    crate::agentlife::owner_stop_text(&r)
+                );
+            }
             crate::spend::admit(&p, "resume")?;
+            // Claimed as a resume is: the reaper takes this start for ours.
+            let _claim = crate::agentlife::claim_start(id, "save").await?;
             p.resume(&pid).await?;
             let s = crate::agentlife::save(&p, &r, &pid).await;
             p.stop(&pid).await?;
@@ -1472,22 +1539,17 @@ mod tests {
 
     #[test]
     fn parses_flags_positionals_and_rest() {
-        let a = parse(&s(&[
-            "sbx-1",
-            "--timeout",
-            "5",
-            "--once",
-            "--",
-            "echo",
-            "--x",
-        ]))
+        let a = parse(
+            "exec",
+            &s(&["sbx-1", "--timeout", "5", "--once", "--", "echo", "--x"]),
+        )
         .unwrap();
         assert_eq!(a.pos, s(&["sbx-1"]));
         assert_eq!(a.one("timeout"), Some("5"));
         assert!(a.has("once"));
         assert_eq!(a.rest, s(&["echo", "--x"]));
         assert!(a.only(&["timeout"]).is_err());
-        assert!(parse(&s(&["--timeout"])).is_err());
+        assert!(parse("exec", &s(&["--timeout"])).is_err());
     }
 
     #[test]
