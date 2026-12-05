@@ -1085,11 +1085,15 @@ async fn caps(a: &Args) -> Out {
 /// `save <id> [--repo PATH]`: an agent sandbox's branches with commits not
 /// on their remote fetched into the host checkout (agentlife::save); a
 /// stopped one is resumed for it, without its runtime, and stopped again.
-/// Exit 1 when not all of its work was saved.
+/// Exit 1 when not all of its work was saved. `--repo` records the checkout
+/// as its host checkout: the owner's alone, from his own terminal, as `set`.
 async fn save(a: &Args) -> Out {
     a.only(&["repo"])?;
     let id = a.id()?;
     if let Some(repo) = a.one("repo") {
+        if !util::human_shell() {
+            bail!("--repo is the owner's, from his own terminal: no agent changes where a sandbox's work is saved (a plain save uses the checkout recorded for it; tell root, which tells the owner)");
+        }
         let repo = std::fs::canonicalize(repo)
             .map_err(|e| Error(format!("--repo {repo}: {e}")))?
             .display()

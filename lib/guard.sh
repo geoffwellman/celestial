@@ -887,18 +887,24 @@ _guard_cel_sandbox_owner() { # <commands> -> 0 when one is cel sandbox resume --
   return 1
 }
 # Where an agent sandbox's work is saved (`cel sandbox set <id> --host-repo
-# PATH`) is the owner's too, from his own terminal (util::human_shell, as
-# for resume --owner): no agent points a sandbox's saves at another
-# checkout, however it spells the line.
-_guard_cel_sandbox_host_repo() { # <commands> -> 0 when one is cel sandbox set --host-repo
+# PATH`, and `cel sandbox save <id> --repo PATH`, which records the checkout
+# it is given) is the owner's too, from his own terminal (util::human_shell,
+# as for resume --owner): no agent points a sandbox's saves at another
+# checkout, however it spells the line. A plain save, into the checkout
+# recorded or inferred, stays open.
+_guard_cel_sandbox_host_repo() { # <commands> -> 0 and the spelling when one changes it
   local seg
   while IFS= read -r seg || [ -n "$seg" ]; do
-    [[ "$seg" =~ ^cel\ sandbox\ set(\ |$) ]] || continue
-    [[ "$seg" =~ \ --host-repo(=|\ |$) ]] && return 0
+    if [[ "$seg" =~ ^cel\ sandbox\ set(\ |$) && "$seg" =~ \ --host-repo(=|\ |$) ]]; then
+      printf 'set --host-repo'; return 0
+    fi
+    if [[ "$seg" =~ ^cel\ sandbox\ save(\ |$) && "$seg" =~ \ --repo(=|\ |$) ]]; then
+      printf 'save --repo'; return 0
+    fi
   done < <(_guard_segments "$1")
   return 1
 }
-_GUARD_SANDBOX_HOST_REPO_DENY="deny cel sandbox set --host-repo is the owner's, at his own terminal - no agent changes where a sandbox's work is saved; tell root, which tells the owner (the daily line names the command)"
+_GUARD_SANDBOX_HOST_REPO_DENY="is the owner's, at his own terminal - no agent changes where a sandbox's work is saved; tell root, which tells the owner (the daily line names the command)"
 _GUARD_SANDBOX_TERM='script|unbuffer|socat|expect|setsid|tmux|screen|dtach|abduco'
 _guard_cel_sandbox_shed() { # <command> <commands> -> 0 when it runs cel sandbox shedding marks or under a terminal maker
   local s="$1" seg runs=1 re
@@ -2104,7 +2110,7 @@ _guard_reviewer() { # <command> -> allow | deny <reason>
 }
 
 guard_classify() { # <role> <command>
-  local role="$1" raw="$2" cmd
+  local role="$1" raw="$2" cmd hr
   # The commands the line runs, one per line, as bash reads it (_guard_lines):
   # every rule that looks for a COMMAND reads this. The tripwires that look
   # for a NAME anywhere in the text - the forge token, lib/forge.sh, a CEL_*
@@ -2118,7 +2124,7 @@ guard_classify() { # <role> <command>
   if _guard_forge_lib "$raw"; then printf '%s' "$_GUARD_FORGE_LIB_DENY"; return 0; fi
   if _guard_cel_env_tamper "$raw"; then printf '%s' "$_GUARD_CEL_ENV_DENY"; return 0; fi
   if _guard_cel_sandbox_owner "$cmd"; then printf '%s' "$_GUARD_SANDBOX_OWNER_DENY"; return 0; fi
-  if _guard_cel_sandbox_host_repo "$cmd"; then printf '%s' "$_GUARD_SANDBOX_HOST_REPO_DENY"; return 0; fi
+  if hr="$(_guard_cel_sandbox_host_repo "$cmd")"; then printf 'deny cel sandbox %s %s' "$hr" "$_GUARD_SANDBOX_HOST_REPO_DENY"; return 0; fi
   if _guard_cel_sandbox_shed "$raw" "$cmd"; then printf '%s' "$_GUARD_SANDBOX_SHED_DENY"; return 0; fi
   if _guard_suite_tamper "$raw"; then printf '%s' "$_GUARD_SUITE_TAMPER_DENY"; return 0; fi
   if _guard_gateway_rotate "$cmd"; then printf '%s' "$_GUARD_GATEWAY_ROTATE_DENY"; return 0; fi

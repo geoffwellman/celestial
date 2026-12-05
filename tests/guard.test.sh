@@ -162,7 +162,8 @@ test_hook_opt_out_per_pane() {
 }
 
 # Where an agent sandbox's work is saved is the owner's to set, from his own
-# terminal: no agent runs `cel sandbox set ... --host-repo`, however spelled.
+# terminal: no agent runs `cel sandbox set ... --host-repo` or `cel sandbox
+# save ... --repo`, however spelled; a plain save stays open.
 test_cel_sandbox_host_repo_is_refused_to_agents() {
   local role c
   for role in orchestrator root core solo other member; do
@@ -171,9 +172,16 @@ test_cel_sandbox_host_repo_is_refused_to_agents() {
              'cd /tmp && cel sandbox set sbx-1 --host-repo .'; do
       case "$(guard_classify "$role" "$c")" in "deny cel sandbox set --host-repo is the owner's"*) ;; *) echo "$role allowed: $c"; return 1;; esac
     done
+    # save --repo records the checkout it is given: the same change.
+    for c in 'cel sandbox save sbx-1 --repo /home/u/repo' '/home/u/celestial/bin/cel sandbox save --repo=/x sbx-1' \
+             'cel --workspace plane sandbox save sbx-1 --repo /x' "bash -c 'cel sandbox save sbx-1 --repo .'" \
+             'cd /tmp && cel sandbox save sbx-1 --repo .'; do
+      case "$(guard_classify "$role" "$c")" in "deny cel sandbox save --repo is the owner's"*) ;; *) echo "$role allowed: $c"; return 1;; esac
+    done
   done
-  for c in 'cel sandbox status sbx-1' 'cel sandbox save sbx-1' \
-           "cel inbox send root 'sbx-1 is unsaved: cel sandbox set sbx-1 --host-repo PATH from your own terminal'"; do
+  for c in 'cel sandbox status sbx-1' 'cel sandbox save sbx-1' 'cel sandbox save sbx-1 | jq .saved' \
+           "cel inbox send root 'sbx-1 is unsaved: cel sandbox set sbx-1 --host-repo PATH from your own terminal'" \
+           "cel inbox send root 'or cel sandbox save sbx-1 --repo PATH'"; do
     case "$(guard_classify solo "$c")" in deny*) echo "refused: $c"; return 1;; esac
   done
 }
