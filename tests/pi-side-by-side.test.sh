@@ -62,7 +62,10 @@ case "\${1:-}" in
     : > "\$2"
     while [ ! -e "\$3" ]; do sleep 0.05; done
     cat "\${real%/*}/chunks/anthropic-messages-$ver.js" > "\$4" 2>&1 || echo "Cannot find module" > "\$4"
-    while :; do sleep 0.2; done ;;
+    # idle as ONE process (same pid, same environment): a loop's sleep child
+    # would outlive a kill of the session for a moment, still carrying its
+    # tree, and rightly keep that tree
+    exec sleep 600 ;;
   *) echo "pi \$*" >> "$PSS_T/log" ;;
 esac
 CLI
