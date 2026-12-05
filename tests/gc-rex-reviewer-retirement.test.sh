@@ -536,7 +536,7 @@ test_targeted_rex_reviewer_retirement_counts_a_tagged_cargo_target_as_one_cache_
   _rr_preserved || return
   packet="$(printf '%s' "$out" | jq -r .prepared)"
   assert_eq "$(jq -c '[.version, [.artifacts.entries[] | select(.kind == "cache")]]' "$packet")" \
-    "[2,[{\"path\":\"rust/target\",\"kind\":\"cache\",\"bytes\":$((1536 * 1024 * 1024 + $(stat -c %s "$RR_CO/rust/target/CACHEDIR.TAG")))}]]" || return
+    "[3,[{\"path\":\"rust/target\",\"kind\":\"cache\",\"bytes\":$((1536 * 1024 * 1024 + $(stat -c %s "$RR_CO/rust/target/CACHEDIR.TAG")))}]]" || return
   assert_eq "$(jq '[.artifacts.entries[] | select(.path | startswith("rust/target/"))] | length' "$packet")" 0 || return
   _rr_cleanup
 }
@@ -552,6 +552,50 @@ test_targeted_rex_reviewer_retirement_inventories_an_untrusted_cargo_tag_and_ref
     _rr_kept || return
     _rr_cleanup
   done
+}
+
+# A reviewer that ran `bun install` in its checkout: 25000 files in
+# node_modules, past the 20000-entry inventory cap. Beside package.json and
+# bun.lock, and gitignored, it is one cache entry and the reviewer retires.
+# Without the lockfile it is walked: the dry run already refuses, as the
+# real run does, and nothing is touched.
+_rr_node_modules() { # with|without (bun.lock)
+  git init -q "$RR_CO"; printf 'node_modules/\n' > "$RR_CO/.gitignore"
+  printf '{"name":"widget"}\n' > "$RR_CO/package.json"
+  [ "$1" = without ] || printf 'lock\n' > "$RR_CO/bun.lock"
+  python3 -c 'import os, sys
+for i in range(25000):
+    d = os.path.join(sys.argv[1], "node_modules", "pkg-%d" % (i // 100))
+    if i % 100 == 0: os.makedirs(d)
+    open(os.path.join(d, "f%d.js" % (i % 100)), "w").write("x")' "$RR_CO"
+}
+test_targeted_rex_reviewer_retirement_counts_a_locked_node_modules_as_one_cache_entry() {
+  _rr_fixture
+  cel_agent_list() { _rr_agents; }
+  _rr_node_modules with
+  local out rc=0 packet
+  out="$(reviewer_retire_target "$RR_WS" widget 71 0)" || rc=$?
+  assert_eq "$rc" 0 || { echo "$out"; return 1; }
+  assert_eq "$(printf '%s' "$out" | jq -r .status)" retired || return
+  _rr_exited || return
+  _rr_preserved || return
+  packet="$(printf '%s' "$out" | jq -r .prepared)"
+  assert_eq "$(jq -c '[.version, [.artifacts.entries[] | select(.kind == "cache") | [.path, .bytes]]]' "$packet")" '[3,[["node_modules",25000]]]' || return
+  _rr_cleanup
+}
+test_targeted_rex_reviewer_retirement_walks_a_node_modules_with_no_lockfile_and_refuses_past_the_cap() {
+  _rr_fixture
+  cel_agent_list() { _rr_agents; }
+  _rr_node_modules without
+  local out rc=0
+  out="$(reviewer_retire_target "$RR_WS" widget 71 1)" || rc=$?
+  [ "$rc" -ne 0 ] || { echo "the dry run said eligible: $out"; return 1; }
+  assert_eq "$(printf '%s' "$out" | jq -r .reason)" artifact_inventory_too_large || { echo "$out"; return 1; }
+  rc=0; out="$(reviewer_retire_target "$RR_WS" widget 71 0)" || rc=$?
+  [ "$rc" -ne 0 ] || { echo "retired"; return 1; }
+  assert_eq "$(printf '%s' "$out" | jq -r .reason)" artifact_inventory_too_large || { echo "$out"; return 1; }
+  _rr_kept || return
+  _rr_cleanup
 }
 
 test_targeted_rex_reviewer_retirement_refuses_open_absent_and_herdr_targets() {
