@@ -13,7 +13,9 @@ _srun_setup() { # [runtime: omp (default), pi or claude - each the recorder belo
   RT="$(mktemp -d)"
   export CEL_REX_STATE="$RT/state" CEL_REX_BIN="$RT/bin/rex" CEL_MANIFEST="$RT/agents.yaml" CEL_MANIFEST_CACHE="$RT/cache"
   export CEL_SANDBOX_FAKE_DIR="$RT/fake" DOCKER_HOST="unix://$RT/no-docker.sock" CEL_INBOX_DIR="$RT/inbox"
-  export TMUX_FAKE_DIR="$RT/tmux"
+  # What the stand-in Rex and tmux start in the background, by its pid: the
+  # teardown ends each before $RT goes (_srun_down).
+  export TMUX_FAKE_DIR="$RT/tmux" SRUN_STARTED="$RT/started"
   mkdir -p "$RT/bin" "$RT/ws/repos" "$CEL_REX_STATE" "$TMUX_FAKE_DIR"
   cat > "$CEL_MANIFEST" <<YAML
 agents:
@@ -44,7 +46,8 @@ policy: { merge: self, pr: required }
 YAML
   git init -q -b main "$RT/ws/repos/widget" && printf 'one\n' > "$RT/ws/repos/widget/README" \
     && git -C "$RT/ws/repos/widget" add README && git -C "$RT/ws/repos/widget" commit -qm one || return 1
-  # Rex: the window runs its private launch script in the background.
+  # Rex: the window runs its private launch script in the background, in a
+  # session of its own as a terminal is, recorded before `new` returns.
   cat > "$RT/bin/rex" <<'SH'
 #!/bin/bash
 case "$1" in
@@ -53,13 +56,16 @@ case "$1" in
     while [ "$1" != -- ]; do
       if [ "$1" = --cwd ]; then cwd="$2"; shift 2; else shift; fi
     done; shift
-    (cd "$cwd" && exec "$@") >/dev/null 2>&1 </dev/null &
+    (cd "$cwd" && exec setsid "$@") >/dev/null 2>&1 </dev/null &
+    printf '%s\n' "$!" >> "$SRUN_STARTED"
     printf '{"session_id":"session:test","initial_windows":[{"block_ids":["block:test"]}]}' ;;
   *) exit 1 ;;
 esac
 SH
-  # tmux in the sandbox: `new-session` runs its command in the background and
-  # marks the session up; `attach-session` is a terminal that stays.
+  # tmux in the sandbox: `new-session` runs its command in the background, in
+  # a session of its own as tmux's panes are, recorded before it returns, and
+  # marks the session up; `kill-session` ends that session; `attach-session`
+  # is a terminal that stays.
   cat > "$RT/bin/tmux" <<'SH'
 #!/bin/bash
 printf '%s\n' "$*" >> "$TMUX_FAKE_DIR/tmux.log"
@@ -67,12 +73,15 @@ case "$1" in
   new-session)
     while [ $# -gt 0 ] && [ "$1" != bash ]; do shift; done
     touch "$TMUX_FAKE_DIR/agent"
-    ( "$@" ) >/dev/null 2>&1 </dev/null &
+    setsid "$@" >/dev/null 2>&1 </dev/null &
+    printf '%s\n' "$!" > "$TMUX_FAKE_DIR/session"
+    printf '%s\n' "$!" >> "$SRUN_STARTED"
     ;;
   has-session) [ -f "$TMUX_FAKE_DIR/agent" ] ;;
   kill-session)
     rm -f "$TMUX_FAKE_DIR/agent"
-    while read -r p; do kill "$p" 2>/dev/null || true; done < "$TMUX_FAKE_DIR/runtime.pids"
+    s="$(cat "$TMUX_FAKE_DIR/session" 2>/dev/null)"
+    [ -z "$s" ] || kill -- "-$s" "$s" 2>/dev/null
     : > "$TMUX_FAKE_DIR/runtime.pids" ;;
   attach-session) printf '%s\n' "${TERMINFO:-}" "${TERM:-}" > "$TMUX_FAKE_DIR/attach.env"; exec sleep 300 ;;
   *) exit 1 ;;
@@ -98,18 +107,36 @@ SH
   SRUN_OLD_PATH="$PATH"; export PATH="$RT/bin:$PATH"
 }
 
+# THE TEARDOWN ENDS WHAT THE STAND-INS STARTED, AND WAITS FOR IT, BEFORE $RT
+# GOES. A Rex window and a tmux session run on in the background once `cel
+# run` returns, and write into $RT (tmux.log, attach.env, the runtime's
+# files) whenever the box gets to them: on a busy one, after the test is
+# done. Removing $RT under such a writer fails ("Directory not empty"), and
+# a runtime that had not yet written its pid was never stopped at all. So
+# each one's pid is recorded before the launch returns (SRUN_STARTED), and
+# each is signalled - its session, and its pid, for a leader that has not
+# yet made the session - until nothing of it is running.
 _srun_down() {
-  local f p
-  for f in "$CEL_REX_STATE"/*.json; do
-    [ -f "$f" ] && _rex_live "$f" && kill "$(jq -r .pid "$f")" 2>/dev/null
-  done
-  if [ -f "$TMUX_FAKE_DIR/runtime.pids" ]; then
-    while read -r p; do kill "$p" 2>/dev/null; done < "$TMUX_FAKE_DIR/runtime.pids"
+  local p rc=0
+  if [ -f "$SRUN_STARTED" ]; then
+    while read -r p; do _srun_end "$p" || rc=1; done < "$SRUN_STARTED"
   fi
   export PATH="$SRUN_OLD_PATH"
-  unset CEL_REX_STATE CEL_REX_BIN CEL_MANIFEST CEL_MANIFEST_CACHE CEL_SANDBOX_FAKE_DIR TMUX_FAKE_DIR
+  unset CEL_REX_STATE CEL_REX_BIN CEL_MANIFEST CEL_MANIFEST_CACHE CEL_SANDBOX_FAKE_DIR TMUX_FAKE_DIR SRUN_STARTED
   [ -z "${SRUN_OLD_TERM+x}" ] || { export TERM="$SRUN_OLD_TERM"; unset TERMINFO SRUN_OLD_TERM; }
-  rm -rf "$RT"
+  rm -rf "$RT" && return "$rc"
+}
+_srun_end() { # <leader pid>
+  local i
+  for i in $(seq 1 500); do
+    _srun_running "$1" || return 0
+    kill -TERM -- "-$1" "$1" 2>/dev/null
+    sleep 0.02
+  done
+  echo "what the stand-ins started as $1 did not end"; return 1
+}
+_srun_running() { # <leader pid> - it, or anything in its process group, is running (a zombie is not)
+  ps -eo pid=,pgid=,stat= | awk -v p="$1" '($1 == p || $2 == p) && $3 !~ /^[ZX]/ { f = 1 } END { exit !f }'
 }
 
 _srun() { (cd "$RT/ws" && cmd_run orchestrator --repo widget --sandbox fake --sandbox-models m1 "$@" 2>&1); }
