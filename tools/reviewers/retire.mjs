@@ -541,12 +541,29 @@ function taskMetadata(cwd, native, pid, finalAt) {
 // line, a folder of another name, one git does not ignore, or any git error,
 // leaves the directory inventoried file by file. The checkout itself is never
 // a cache. Packet version 1 predates this: its inventory is rebuilt the old way.
-export const PREPARED_VERSION = 2;
-const preparedVersion = version => version === 1 || version === PREPARED_VERSION;
+//
+// A DEPENDENCY FOLDER AN INSTALL WROTE IS NOT EVIDENCE EITHER (version 3): a
+// reviewer that ran `bun install` (npm, pnpm, yarn) or `uv sync` (poetry,
+// pdm) leaves tens of thousands of files that the lockfile regenerates. A
+// folder named for its ecosystem's installed tree, gitignored in the checkout,
+// directly beside a regular-file manifest and a regular-file lockfile of that
+// ecosystem (DEPENDENCY_DIRS) is one cache entry like a target dir. One that
+// is not ignored (tracked or loose work), has no lockfile beside it (nothing
+// pins what would regenerate it - an npm workspace member's own node_modules,
+// whose lockfile is the root's), or whose manifest or lockfile is a symlink or
+// not a file, is inventoried file by file. A version 2 packet keeps its old
+// inventory: only the cargo target dir is cache there.
+export const PREPARED_VERSION = 3;
+const preparedVersion = version => version === 1 || version === 2 || version === PREPARED_VERSION;
 const CACHEDIR_SIGNATURE = 'Signature: 8a477f597d28d172789f06886806bc55';
+const DEPENDENCY_DIRS = {
+  node_modules: { manifests: ['package.json'], locks: ['bun.lock', 'bun.lockb', 'package-lock.json', 'npm-shrinkwrap.json', 'pnpm-lock.yaml', 'yarn.lock'] },
+  '.venv': { manifests: ['pyproject.toml'], locks: ['uv.lock', 'poetry.lock', 'pdm.lock'] },
+};
 // The same fixed environment as every other git call here.
 const fixedGitEnv = () => ({ PATH: process.env.PATH, HOME: process.env.HOME, GIT_CONFIG_NOSYSTEM: '1' });
-function cacheDirectory(cwd, rel) {
+const regularFile = filename => { try { return fs.lstatSync(filename).isFile(); } catch { return false; } };
+function cargoTarget(cwd, rel) {
   if (path.basename(rel) !== 'target') return false;
   const tag = path.join(cwd, rel, 'CACHEDIR.TAG');
   let fd;
@@ -558,6 +575,16 @@ function cacheDirectory(cwd, rel) {
     const read = fs.readSync(fd, head, 0, head.length, 0), text = head.subarray(0, read).toString('latin1');
     if (text !== CACHEDIR_SIGNATURE && text !== `${CACHEDIR_SIGNATURE}\n`) return false;
   } catch { return false; } finally { if (fd !== undefined) fs.closeSync(fd); }
+  return true;
+}
+function lockedDependencies(cwd, rel) {
+  const kind = Object.hasOwn(DEPENDENCY_DIRS, path.basename(rel)) ? DEPENDENCY_DIRS[path.basename(rel)] : null;
+  if (!kind) return false;
+  const beside = path.join(cwd, path.dirname(rel));
+  return kind.manifests.some(name => regularFile(path.join(beside, name))) && kind.locks.some(name => regularFile(path.join(beside, name)));
+}
+function cacheDirectory(cwd, rel, version) {
+  if (!cargoTarget(cwd, rel) && !(version >= 3 && lockedDependencies(cwd, rel))) return false;
   const git = spawnSync('git', ['-C', cwd, 'check-ignore', '-q', '--no-index', '--', rel], { stdio: 'ignore', timeout: 5000, env: fixedGitEnv() });
   return !git.error && git.status === 0;
 }
@@ -589,7 +616,7 @@ export function artifacts(cwd, version = PREPARED_VERSION, { maxCacheEntries = 2
   while (queue.length) {
     const rel = queue.shift(), filename = path.join(cwd, rel), stat = fs.lstatSync(filename);
     requireProof(entries.length < 20000, 'artifact_inventory_too_large');
-    if (version >= 2 && rel !== '' && stat.isDirectory() && cacheDirectory(cwd, rel)) {
+    if (version >= 2 && rel !== '' && stat.isDirectory() && cacheDirectory(cwd, rel, version)) {
       entries.push({ path: rel, kind: 'cache', bytes: cacheBytes(filename, maxCacheEntries) });
       continue;
     }
@@ -1073,8 +1100,10 @@ export async function retire(options) {
     const inspect = await nativeHandshake(receipt, preflight.identity, 'inspect', nonce);
     const first = snapshot(inspect);
     requireProof(first.receipt.hash === preflight.receipt.hash && first.native.hash === preflight.native.hash && first.round.hash === preflight.round.hash && JSON.stringify(first.remote) === JSON.stringify(preflight.remote), 'identity_or_round_changed_during_native_inspection', 'protected');
-    if (dry) return { status: 'eligible', reason: 'completed_settled_round', receipt, native: first.native.path, checkout: first.checkout.path, verdict: first.round.path };
+    // The inventory comes before a dry run answers: one the real run would
+    // refuse (too many files, too many bytes) is refused here too.
     const inventory = artifacts(first.checkout.path);
+    if (dry) return { status: 'eligible', reason: 'completed_settled_round', receipt, native: first.native.path, checkout: first.checkout.path, verdict: first.round.path };
     // The prepared immutable packet is durable BEFORE any irreversible close.
     if (!fs.existsSync(proofDir)) fs.mkdirSync(proofDir, { mode: 0o700 });
     noSymlinks(proofDir);
