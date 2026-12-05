@@ -911,24 +911,77 @@ test_watchdog_fence_follows_path_crates() {
 }
 
 # A waiter names what it waits behind: the holder's pid, since when, where
-# and what it runs. A holder file a dead process left names nobody.
-test_build_slot_wait_names_the_live_holder() {
+# and what it runs - the command's name, never its arguments. The record is
+# private (0600) and goes when the command returns.
+_bg_holder() { cut -f1 "$T/slots/slot-0.holder"; }
+test_build_slot_wait_names_the_live_holder_by_name_only() {
   T="$(mktemp -d)"
   export CEL_BUILD_SLOT_DIR="$T/slots" CEL_BUILD_SLOT_POLL=0.1 CEL_CONFIG_FILE="$T/none.yaml"
-  local holder
-  ( cd "$T" && cmd_build_slot -- sleep 1 ) 2>/dev/null &
-  holder=$!
+  local pid
+  ( cd "$T" && cmd_build_slot -- bash -c 'sleep 1' widget-secret-token ) 2>/dev/null &
+  for _ in $(seq 1 30); do [ -s "$T/slots/slot-0.holder" ] && break; sleep 0.1; done
+  pid="$(_bg_holder)"
+  assert_eq "$(stat -c %a "$T/slots/slot-0.holder")" 600 || { rm -rf "$T"; return 1; }
+  ! grep -q widget-secret-token "$T/slots/slot-0.holder" || { echo "the holder record carries the command's arguments"; rm -rf "$T"; return 1; }
+  ( cmd_build_slot -- true ) 2>"$T/err"
+  wait
+  assert_contains "$(cat "$T/err")" "waiting for a build slot (1 in use box-wide, held by pid $pid since " || { rm -rf "$T"; return 1; }
+  assert_contains "$(cat "$T/err")" " in $T: bash) - not starting" || { rm -rf "$T"; return 1; }
+  ! grep -q widget-secret-token "$T/err" || { echo "the wait line carries the command's arguments"; rm -rf "$T"; return 1; }
+  [ ! -e "$T/slots/slot-0.holder" ] || { echo "the holder record outlived its command"; rm -rf "$T"; return 1; }
+  # a label, when the caller gives one
+  ( cd "$T" && CEL_BUILD_SLOT_LABEL="cel runtime build" cmd_build_slot -- sleep 1 ) 2>/dev/null &
   for _ in $(seq 1 30); do [ -s "$T/slots/slot-0.holder" ] && break; sleep 0.1; done
   ( cmd_build_slot -- true ) 2>"$T/err"
   wait
-  assert_contains "$(cat "$T/err")" "waiting for a build slot (1 in use box-wide, held by pid $holder since " || { rm -rf "$T"; return 1; }
-  assert_contains "$(cat "$T/err")" " in $T: sleep 1)" || { rm -rf "$T"; return 1; }
-  # a stale record and a slot held by something that wrote none
-  printf '999999999\t0\t/nowhere\tgone\n' >"$T/slots/slot-0.holder"
+  assert_contains "$(cat "$T/err")" " in $T: cel runtime build) - not starting" || { rm -rf "$T"; return 1; }
+  rm -rf "$T"
+}
+
+# A record is trusted only while its slot's lock is really held, and only for
+# the same process (pid and kernel start time): a record a dead holder left,
+# a pid the kernel has given to another process, or a record for a slot that
+# is free names nobody.
+test_build_slot_holder_record_names_nobody_unless_proven() {
+  T="$(mktemp -d)"
+  export CEL_BUILD_SLOT_DIR="$T/slots" CEL_BUILD_SLOT_POLL=0.1 CEL_CONFIG_FILE="$T/none.yaml"
+  mkdir -p "$T/slots"
+  local start me="$BASHPID"
+  start="$(_boxguard_pid_start "$me")"
+  # a live pid that is another process than the one recorded (reused pid)
+  printf '%s\t1\t0\t/nowhere\tgone\n' "$me" >"$T/slots/slot-0.holder"
   ( exec 9>"$T/slots/slot-0.lock"; flock 9; sleep 1 ) &
   sleep 0.2
   ( cmd_build_slot -- true ) 2>"$T/err"
   wait
-  assert_eq "$(cat "$T/err")" "build-slot: waiting for a build slot (1 in use box-wide) - not starting a second heavy build"
+  assert_eq "$(cat "$T/err")" "build-slot: waiting for a build slot (1 in use box-wide) - not starting a second heavy build" || { rm -rf "$T"; return 1; }
+  # the right process, but nobody holds the slot
+  printf '%s\t%s\t0\t/nowhere\tgone\n' "$me" "$start" >"$T/slots/slot-0.holder"
+  assert_eq "$(_boxguard_slot_holders "$T/slots" 1)" "" || { rm -rf "$T"; return 1; }
+  # the right process holding the slot: named
+  ( exec 9>"$T/slots/slot-0.lock"; flock 9; sleep 1 ) &
+  sleep 0.2
+  assert_contains "$(_boxguard_slot_holders "$T/slots" 1)" "pid $me since " || { rm -rf "$T"; return 1; }
+  wait
+  rm -rf "$T"
+}
+
+# Interrupted (TERM to the build's process group), the holder still takes its
+# record with it. (INT is trapped the same way; a test cannot send it: a
+# background job starts with SIGINT ignored, which bash cannot trap.)
+test_build_slot_holder_record_goes_when_the_build_is_interrupted() {
+  T="$(mktemp -d)"
+  export CEL_BUILD_SLOT_DIR="$T/slots" CEL_CONFIG_FILE="$T/none.yaml"
+  local sig group
+  for sig in TERM; do
+    setsid bash -c 'source "$CEL_ROOT/lib/common.sh"; source "$CEL_ROOT/lib/boxguard.sh"; cmd_build_slot -- sleep 30' 2>/dev/null &
+    group=$!
+    for _ in $(seq 1 30); do [ -s "$T/slots/slot-0.holder" ] && break; sleep 0.1; done
+    [ -s "$T/slots/slot-0.holder" ] || { echo "$sig: no holder record"; rm -rf "$T"; return 1; }
+    kill -s "$sig" -- "-$group"
+    for _ in $(seq 1 30); do [ ! -e "$T/slots/slot-0.holder" ] && break; sleep 0.1; done
+    [ ! -e "$T/slots/slot-0.holder" ] || { echo "$sig: the record outlived the interrupted build"; kill -9 -- "-$group" 2>/dev/null; rm -rf "$T"; return 1; }
+    wait "$group" 2>/dev/null || true
+  done
   rm -rf "$T"
 }

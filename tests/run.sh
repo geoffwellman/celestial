@@ -562,7 +562,7 @@ _SUITE_RT_TARGET="${CARGO_TARGET_DIR:-$_suite_real_cache/cel/target}"
 case "$_SUITE_RT_TARGET" in /*) ;; *) _SUITE_RT_TARGET="$PWD/$_SUITE_RT_TARGET" ;; esac
 _suite_cargo() { # <head> <cargo args...> - from rust/, in the box's build slot
   local head="$1"; shift
-  ( cd "$CEL_ROOT/rust" && XDG_DATA_HOME="$_suite_real_data" CEL_BUILD_COMMIT="$head" \
+  ( cd "$CEL_ROOT/rust" && XDG_DATA_HOME="$_suite_real_data" CEL_BUILD_SLOT_LABEL="test suite cargo" CEL_BUILD_COMMIT="$head" \
       CARGO_TARGET_DIR="$_SUITE_RT_TARGET" \
       _suite_spawn "$SUITE_LOCK_FD" "$CEL_ROOT/bin/cel" box build-slot -- \
         bash -c '. "$1" && shift && rt_cargo "$@"' _ "$CEL_ROOT/lib/rt.sh" "$@" --locked --manifest-path Cargo.toml ) 2>&1

@@ -135,21 +135,27 @@ _rt_refuse() { printf '%s\n' "$*" >&2; exit 1; }
 # and mail must not stop box-wide meanwhile: the commands below are served by
 # the installed runtime while the checkout is ahead, with one line on stderr
 # saying so. They are the ones whose effect is fixed by a protocol, not by the
-# checkout's code - `cel inbox` reads and writes the mailbox by the mailbox
-# contract (docs/mailbox-contract.md), so it is served only while the
-# installed runtime speaks the checkout's mailbox protocol; a real format
-# change is a new protocol and is refused. Everything else ported keeps the
-# refusal: gc retires reviewers and removes worktrees, steward runs the
-# tick's repairs and sandbox launches and stops sandboxes - all of it must be
-# the checkout's own code. bash commands that only read or mail (decide,
-# status, fleet, sessions) reach the runtime only through `cel inbox`, so they
-# are served with it; `cel solo land` and `cel run` refuse the window
-# outright (rt_require_current).
-RT_SKEW_SERVES=(inbox)
+# checkout's code: the `cel inbox` verbs that only read the mailbox or append
+# to it, by the mailbox contract (docs/mailbox-contract.md), and only while
+# the installed runtime speaks the checkout's mailbox protocol (a real format
+# change is a new protocol, tests/mailbox-golden.test.sh). A verb that
+# rewrites mailbox files in place (prune, migrate) - or one this list does not
+# know - is refused: it is the checkout's code that must do that. An older
+# runtime refuses an argument it does not know (`unknown argument`), so a
+# newer caller's flag is never silently dropped; `whoami` takes none and
+# would ignore one, so it is served bare only. Everything else ported keeps
+# the refusal: gc retires reviewers and removes worktrees, steward runs the
+# tick's repairs and sandbox launches and stops sandboxes. bash commands that
+# only read or mail (decide, here status, fleet, sessions) reach the runtime
+# through `cel inbox`, so they are served with it; `cel solo land` and `cel
+# run` refuse the window outright (rt_require_current): in it no reviewer is
+# launched and nothing is landed.
+RT_SKEW_INBOX=" send read count wait watch open resolve "
 
 rt_skew_serves() { # <args...>
-  local e
-  for e in "${RT_SKEW_SERVES[@]}"; do [ "$e" = "${1:-}" ] && return 0; done
+  [ "${1:-}" = inbox ] || return 1
+  [ "${2:-}" != whoami ] || { [ $# -eq 2 ]; return; }
+  case "$RT_SKEW_INBOX" in *" ${2:-} "*) return 0 ;; esac
   return 1
 }
 
@@ -184,7 +190,7 @@ rt_check_version() { # [the command's argv...]
     rp="$(rt_runtime_mailbox_protocol)" || rp="unknown"
     cp="$(rt_checkout_mailbox_protocol)" || cp="unknown"
     if [ "$rp" = "$cp" ] && [ "$rp" != unknown ]; then
-      printf '%s (cel update not finished): cel %s served by the installed runtime, mailbox protocol %s\n' "$skew" "$1" "$rp" >&2
+      printf '%s (cel update not finished): cel %s %s served by the installed runtime, mailbox protocol %s\n' "$skew" "$1" "$2" "$rp" >&2
       return 0
     fi
     _rt_refuse "$skew, and the runtime's mailbox protocol is $rp where the checkout's is $cp: run cel update"
@@ -352,7 +358,7 @@ rt_build() {
   # reaches the caller's stderr while `cel update` waits.
   ( cd "$CEL_ROOT/rust" \
       && . "$_RT_LIB/boxguard.sh" \
-      && CEL_BUILD_COMMIT="$commit" CARGO_TARGET_DIR="$(rt_target_dir)" \
+      && CEL_BUILD_SLOT_LABEL="cel runtime build" CEL_BUILD_COMMIT="$commit" CARGO_TARGET_DIR="$(rt_target_dir)" \
         cmd_build_slot -- _rt_logged "$log" rt_cargo build --release --locked --target "$RT_TARGET" --manifest-path Cargo.toml
   ) >>"$log" || rc=$?
   if [ "$rc" -ne 0 ]; then

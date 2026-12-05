@@ -206,7 +206,7 @@ test_rt_seam_update_window_serves_mail_from_the_installed_runtime() {
   assert_eq "$rc" 0 || { cat "$CEL_INBOX_DIR/err"; return 1; }
   # the window's own line comes first; what `send` itself says follows it
   err="$(head -n 1 "$CEL_INBOX_DIR/err")"
-  assert_eq "$err" "cel: runtime is ${_SEAM_OTHER:0:${#short}}, checkout is $short (cel update not finished): cel inbox served by the installed runtime, mailbox protocol 1" || return 1
+  assert_eq "$err" "cel: runtime is ${_SEAM_OTHER:0:${#short}}, checkout is $short (cel update not finished): cel inbox send served by the installed runtime, mailbox protocol 1" || return 1
   assert_eq "$(grep -c 'served by the installed runtime' "$CEL_INBOX_DIR/err")" 1 || return 1
   assert_eq "$("$CEL_ROOT/bin/cel" inbox count --for widget-orch --workspace demo 2>/dev/null)" 1 || return 1
   out="$("$CEL_ROOT/bin/cel" inbox read --for widget-orch --workspace demo 2>/dev/null)" || return 1
@@ -248,6 +248,57 @@ EOS2
   done
   [ ! -e "$OUT" ] || { echo "an unserved command reached the stale runtime"; rm -rf "$T"; return 1; }
   rm -rf "$T"
+}
+
+# Only the verbs that read the mailbox or append to it are served: a verb that
+# rewrites mailbox files in place, one the list does not know, and `whoami`
+# with an argument (it would ignore one) are refused, never reaching the
+# stale runtime.
+test_rt_seam_update_window_serves_read_and_append_verbs_only() {
+  local out rc v short
+  _seam_fixture "$_SEAM_OTHER"
+  short="$(git -C "$CEL_ROOT" rev-parse --short HEAD)"
+  cat >"$XDG_DATA_HOME/cel/bin/$_SEAM_OTHER/cel" <<'EOS2'
+#!/usr/bin/env bash
+if [ "$1" = version ]; then echo "cel 0123456789abcdef0123456789abcdef01234567 mailbox-protocol 1 profile release"; exit 0; fi
+printf '%s\n' "$@" >>"$RT_PROBE_OUT"
+EOS2
+  for v in "send x y" read count "wait --check" watch open "resolve 1" whoami; do
+    rm -f "$OUT"
+    # shellcheck disable=SC2086
+    "$CEL_ROOT/bin/cel" inbox $v >/dev/null 2>&1 || { echo "cel inbox $v was refused"; rm -rf "$T"; return 1; }
+    assert_eq "$(sed -n 2p "$OUT")" "${v%% *}" || { rm -rf "$T"; return 1; }
+  done
+  rm -f "$OUT"
+  for v in "prune" "prune --dry-run" "migrate --workspace demo" "migrate --workspace demo --apply" "whoami --for root" "rewrite-all" "" "--help"; do
+    rc=0
+    # shellcheck disable=SC2086
+    out="$("$CEL_ROOT/bin/cel" inbox $v 2>&1)" || rc=$?
+    assert_eq "$rc" 1 || { echo "cel inbox $v ran in the window"; rm -rf "$T"; return 1; }
+    assert_eq "$out" "cel: runtime is ${_SEAM_OTHER:0:${#short}}, checkout is $short: run cel update" || { rm -rf "$T"; return 1; }
+  done
+  [ ! -e "$OUT" ] || { echo "a refused verb reached the stale runtime: $(cat "$OUT")"; rm -rf "$T"; return 1; }
+  rm -rf "$T"
+}
+
+# A newer caller may pass a flag the older runtime does not know. It must
+# refuse it, never drop it and act: every served verb of the REAL runtime,
+# in the window, with an unknown flag, fails naming it and writes nothing.
+test_rt_seam_update_window_old_runtime_refuses_an_unknown_flag() {
+  _seam_window || return 1
+  local v out rc
+  for v in "send widget-orch hi" read count "wait --check" open "resolve 1796447018191198547"; do
+    rc=0
+    # shellcheck disable=SC2086
+    out="$(cd "$CEL_INBOX_DIR" && CEL_INBOX_ME=widget-orch "$CEL_ROOT/bin/cel" inbox $v --from-the-future x --workspace demo 2>&1)" || rc=$?
+    [ "$rc" -ne 0 ] || { echo "cel inbox $v took an unknown flag: $out"; return 1; }
+    assert_contains "$out" "cel inbox ${v%% *}: unknown argument '--from-the-future'" || return 1
+  done
+  rc=0; out="$(timeout 5 "$CEL_ROOT/bin/cel" inbox watch --from-the-future x --workspace demo 2>&1)" || rc=$?
+  [ "$rc" -ne 0 ] && [ "$rc" -ne 124 ] || { echo "cel inbox watch took an unknown flag (rc $rc): $out"; return 1; }
+  assert_contains "$out" "unknown argument '--from-the-future'" || return 1
+  [ -z "$(find "$CEL_INBOX_DIR" -name '*.jsonl' -print -quit)" ] || { echo "a refused call wrote to the mailbox"; return 1; }
+  rm -rf "$CEL_INBOX_DIR"
 }
 
 # Landing and launching are the checkout's own code end to end: refused in

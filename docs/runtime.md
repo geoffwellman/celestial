@@ -43,8 +43,8 @@ Before the `exec` it checks the runtime:
 
 * no runtime installed: it stops with `cel: runtime not built: run cel update`;
 * a runtime built from another commit: it stops with
-  `cel: runtime is <a>, checkout is <b>: run cel update` - except for
-  `cel inbox` (below).
+  `cel: runtime is <a>, checkout is <b>: run cel update` - except for the
+  mail verbs of `cel inbox` (below).
 
 A ported command has no bash left to fall back to, so there is no fallback.
 Only the test suite may run a skewed runtime for any command, and only with
@@ -53,19 +53,31 @@ Only the test suite may run a skewed runtime for any command, and only with
 **The update window.** Between a merge reaching the checkout and `cel update`
 switching `current` to its build, the checkout is ahead of the runtime, and
 that build can wait a long time behind the build slot. Mail does not stop for
-it: `cel inbox` (and with it every bash command that mails or reads mail -
-`cel decide`, `cel here status`, `cel fleet`, `cel sessions`) is served by the
-installed runtime, with one line on stderr naming
-both commits, as long as that runtime speaks the checkout's mailbox protocol
-(its `cel version` against `MAILBOX_PROTOCOL` in `rust/crates/cel-format`). A
+it. The `cel inbox` verbs that only read the mailbox or append to it - `send`,
+`read`, `count`, `wait`, `watch`, `open`, `resolve`, and `whoami` with no
+arguments - are served by the installed runtime, with one line on stderr
+naming both commits. With them goes every bash command that mails or reads
+mail: `cel decide`, `cel here status`, `cel fleet`, `cel sessions`. They are
+served only while that runtime speaks the checkout's mailbox protocol (its
+`cel version` against `MAILBOX_PROTOCOL` in `rust/crates/cel-format`). A
 different or unreadable protocol is refused: a format an older reader would
-misread is a new protocol ([mailbox-contract.md](mailbox-contract.md)).
-`cel gc`, `cel steward` and `cel sandbox` keep the refusal, and `cel solo
-land` and `cel run` (any launch but `--dry-run`) refuse the window outright,
-before they do anything: their behaviour must be the checkout's own.
+misread is a new protocol ([mailbox-contract.md](mailbox-contract.md)), and
+`tests/mailbox-golden.test.sh` fails a format change made without one. A
+newer caller's flag reaches the older runtime as an unknown argument, which
+it refuses rather than ignores.
+
+Refused in the window:
+
+* `cel inbox prune`, `cel inbox migrate` and any other `inbox` verb: they
+  rewrite mailbox files in place, which must be the checkout's own code;
+* `cel gc`, `cel steward` and `cel sandbox`, as before;
+* `cel solo land` (and `cel here land`) and `cel run` (any launch but
+  `--dry-run`), before they do anything. **No reviewer can be launched and
+  nothing can be landed until `cel update` has finished.**
 
 While `cel update` waits for the build slot it says so on stderr, naming the
-slot's holder (pid, since when, its directory and command).
+slot's holder: its pid, since when, its directory and what it runs (a label
+or the command's name - never its arguments).
 
 `cel setup`, `cel update`, `cel version`, `cel doctor` and `cel shellenv` never
 go through the table: they are what repairs the runtime.
