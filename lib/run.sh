@@ -3111,6 +3111,12 @@ cmd_run() (
   for arg in "$@"; do
     if [ "$arg" = --dry-run ]; then _cmd_run "$@"; return $?; fi
   done
+  # A launch records the receipts, hooks and watcher this checkout's code
+  # expects: never through the update window (lib/rt.sh). A dry run starts
+  # nothing and is answered.
+  # shellcheck source=lib/rt.sh
+  . "$CEL_ROOT/lib/rt.sh"
+  rt_require_current "cel run"
   local d fd
   d="$(_rex_state)"; mkdir -p "$d"; chmod 700 "$d"
   exec {fd}>"$d/launch.lock"

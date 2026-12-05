@@ -129,20 +129,85 @@ rt_runtime_commit() {
 
 _rt_refuse() { printf '%s\n' "$*" >&2; exit 1; }
 
-# The binary must be the checkout's own build. A skew is allowed only to the
-# test suite, and only when it asks (CEL_RT_ALLOW_SKEW=1).
-rt_check_version() {
-  local have want short
+# THE UPDATE WINDOW. Between a merge reaching the checkout and `cel update`
+# switching `current` to that commit's build, the installed runtime is the
+# previous commit's. That build can wait a long time behind the build slot,
+# and mail must not stop box-wide meanwhile: the commands below are served by
+# the installed runtime while the checkout is ahead, with one line on stderr
+# saying so. They are the ones whose effect is fixed by a protocol, not by the
+# checkout's code - `cel inbox` reads and writes the mailbox by the mailbox
+# contract (docs/mailbox-contract.md), so it is served only while the
+# installed runtime speaks the checkout's mailbox protocol; a real format
+# change is a new protocol and is refused. Everything else ported keeps the
+# refusal: gc retires reviewers and removes worktrees, steward runs the
+# tick's repairs and sandbox launches and stops sandboxes - all of it must be
+# the checkout's own code. bash commands that only read or mail (decide,
+# status, fleet, sessions) reach the runtime only through `cel inbox`, so they
+# are served with it; `cel solo land` and `cel run` refuse the window
+# outright (rt_require_current).
+RT_SKEW_SERVES=(inbox)
+
+rt_skew_serves() { # <args...>
+  local e
+  for e in "${RT_SKEW_SERVES[@]}"; do [ "$e" = "${1:-}" ] && return 0; done
+  return 1
+}
+
+# The mailbox protocol the checkout's code speaks (rust/crates/cel-format
+# build.rs) and the one the installed runtime reports (`cel version`:
+# `cel <commit> mailbox-protocol <n> profile <p>`). Fails when either cannot
+# be read.
+rt_checkout_mailbox_protocol() {
+  local n
+  n="$(sed -n 's/^pub const MAILBOX_PROTOCOL: u32 = \([0-9][0-9]*\);$/\1/p' "$CEL_ROOT/rust/crates/cel-format/src/build.rs" 2>/dev/null)"
+  [[ "$n" =~ ^[0-9]+$ ]] && printf '%s' "$n"
+}
+rt_runtime_mailbox_protocol() {
+  local out
+  out="$("$(rt_bin_dir)/cel" version 2>/dev/null)" || return 1
+  [[ "$out" =~ \ mailbox-protocol\ ([0-9]+)( |$) ]] && printf '%s' "${BASH_REMATCH[1]}"
+}
+
+# The binary must be the checkout's own build, except for a command the
+# installed runtime serves through the update window (RT_SKEW_SERVES). A skew
+# is allowed otherwise only to the test suite, and only when it asks
+# (CEL_RT_ALLOW_SKEW=1).
+rt_check_version() { # [the command's argv...]
+  local have want short skew rp cp
   have="$(rt_runtime_commit)" || _rt_refuse "cel: runtime not built: run cel update"
   want="$(rt_checkout_commit)" || _rt_refuse "cel: cannot read the checkout's commit in $CEL_ROOT"
   [ "$have" = "$want" ] && return 0
   if [ "${CEL_RT_ALLOW_SKEW:-}" = 1 ] && cel_under_suite; then return 0; fi
   short="$(git -C "$CEL_ROOT" rev-parse --short HEAD 2>/dev/null || printf '%s' "${want:0:7}")"
-  _rt_refuse "cel: runtime is ${have:0:${#short}}, checkout is $short: run cel update"
+  skew="cel: runtime is ${have:0:${#short}}, checkout is $short"
+  if rt_skew_serves "$@"; then
+    rp="$(rt_runtime_mailbox_protocol)" || rp="unknown"
+    cp="$(rt_checkout_mailbox_protocol)" || cp="unknown"
+    if [ "$rp" = "$cp" ] && [ "$rp" != unknown ]; then
+      printf '%s (cel update not finished): cel %s served by the installed runtime, mailbox protocol %s\n' "$skew" "$1" "$rp" >&2
+      return 0
+    fi
+    _rt_refuse "$skew, and the runtime's mailbox protocol is $rp where the checkout's is $cp: run cel update"
+  fi
+  _rt_refuse "$skew: run cel update"
+}
+
+# For a command whose behaviour must be the checkout's own (landing, launching
+# an agent): refused while an installed runtime is another commit's build -
+# the update window. With no runtime installed the command meets the
+# runtime's absence where it uses it, as before.
+rt_require_current() { # <what>
+  local have want short
+  have="$(rt_runtime_commit)" || return 0
+  want="$(rt_checkout_commit)" || return 0
+  [ "$have" = "$want" ] && return 0
+  if [ "${CEL_RT_ALLOW_SKEW:-}" = 1 ] && cel_under_suite; then return 0; fi
+  short="$(git -C "$CEL_ROOT" rev-parse --short HEAD 2>/dev/null || printf '%s' "${want:0:7}")"
+  _rt_refuse "$1: runtime is ${have:0:${#short}}, checkout is $short - cel update has not finished; retry once it has (cel update)"
 }
 
 rt_exec() { # <original argv...>
-  rt_check_version
+  rt_check_version "$@"
   exec "$(rt_bin_dir)/cel" "$@"
 }
 
@@ -282,12 +347,14 @@ rt_build() {
   local log rc=0 commit
   commit="$(rt_checkout_commit)" || { c_err "cannot read the checkout's commit"; return 1; }
   log="$(mktemp)"
-  # From rust/, so rustup reads rust/rust-toolchain.toml.
+  # From rust/, so rustup reads rust/rust-toolchain.toml. Only cargo's output
+  # goes to the log: the build slot's own line - waiting, and behind whom -
+  # reaches the caller's stderr while `cel update` waits.
   ( cd "$CEL_ROOT/rust" \
       && . "$_RT_LIB/boxguard.sh" \
       && CEL_BUILD_COMMIT="$commit" CARGO_TARGET_DIR="$(rt_target_dir)" \
-        cmd_build_slot -- rt_cargo build --release --locked --target "$RT_TARGET" --manifest-path Cargo.toml
-  ) >"$log" 2>&1 || rc=$?
+        cmd_build_slot -- _rt_logged "$log" rt_cargo build --release --locked --target "$RT_TARGET" --manifest-path Cargo.toml
+  ) >>"$log" || rc=$?
   if [ "$rc" -ne 0 ]; then
     c_err "runtime build failed at ${commit:0:12} (cargo exit $rc); the last lines:"
     tail -n 30 "$log" | sed 's/^/    /' >&2
@@ -297,6 +364,7 @@ rt_build() {
   rm -f "$log"
   return 0
 }
+_rt_logged() { local log="$1"; shift; "$@" >>"$log" 2>&1; }
 
 # Points `current` at <commit>'s folder by one rename, then keeps the newest
 # RT_KEEP folders (and always the one `current` names).
