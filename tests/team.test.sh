@@ -574,8 +574,8 @@ test_solo_role_explains_the_box_wide_budget() {
   members"
   assert_contains "$s" "Product
   agents and core are not counted"
-  assert_contains "$s" '`cel budget` shows the counts and limits'
-  assert_contains "$s" '`cel team add` can be refused, and so can `cel run reviewer`'
+  assert_contains "$s" '`cel host budget` shows the counts and limits'
+  assert_contains "$s" '`cel team add` can be refused, and so can `cel agent start reviewer`'
   assert_contains "$s" "not a promise"
   assert_contains "$s" '$CEL_ROOT/core/roles/focus/reviewer/<focus>.md'
 }
