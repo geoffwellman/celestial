@@ -196,7 +196,7 @@ and `cel update`.
 | **Agents** | |
 | `cel core` | the box coordinator: one agent over every workspace, root's mail; `cel run core` is the same |
 | `cel run solo --product <p> [--lane <name>]` | start a product's agent, or a further lane for a parallel goal |
-| `cel run [root·orchestrator·reviewer]` | start an agent, role injected; `orchestrator` starts the product's solo agent; no role is Direct mode |
+| `cel run [orchestrator·reviewer]` | start an agent, role injected; `orchestrator` starts the product's solo agent; no role is Direct mode |
 | `cel mode [<p>] [solo]` | show a product's mode, or set it to solo |
 | `cel here <verb>` | what `/cel-<verb>` runs inside an agent |
 | `cel team start · add · ack · event · verdict · status · retire · close · cap` | a [feature team](docs/feature-teams.md#feature-teams) under the product's lead |

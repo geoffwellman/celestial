@@ -38,12 +38,12 @@ EOF
 # replaces to see exactly what a verb would run.
 _here_cel() { "$CEL_ROOT/bin/cel" "$@"; }
 
-# Who is asking: HERE_ROLE (core|orchestrator|solo|root|other), and for a
+# Who is asking: HERE_ROLE (core|orchestrator|solo|other), and for a
 # product agent HERE_WSDIR and HERE_PRODUCT. Never guesses a product for core.
 _here_identity() {
   HERE_ROLE="${CEL_ROLE:-other}" HERE_WSDIR="" HERE_PRODUCT=""
   case "$HERE_ROLE" in
-    core|root) ;;
+    core) ;;
     orchestrator|solo)
       [ -n "${CEL_INBOX_WS:-}" ] && HERE_WSDIR="$(registry_path "$CEL_INBOX_WS" 2>/dev/null || true)"
       [ -n "$HERE_WSDIR" ] || HERE_WSDIR="$(ws_current 2>/dev/null || true)"
@@ -83,7 +83,7 @@ _here_named_product() { # <[ws/]product>
 _here_target() { # [<[ws/]product>]
   if [ -n "${1:-}" ]; then
     case "$HERE_ROLE" in
-      core|root) _here_named_product "$1"; return 0 ;;
+      core) _here_named_product "$1"; return 0 ;;
     esac
     [ "$1" = "$HERE_PRODUCT" ] || [ "$1" = "$(ws_name "$HERE_WSDIR")/$HERE_PRODUCT" ] \
       || die "cel here: this pane is $HERE_PRODUCT's agent and acts on $HERE_PRODUCT only - ask core about '$1'"
@@ -186,8 +186,6 @@ cmd_here() {
           3) printf 'a restart of core is already pending\n' ;;
           *) die "cel here restart: could not schedule it - run: cel core --restart" ;;
         esac
-      elif [ "$who" = root ]; then
-        die "cel here restart: run cel run root --restart from another pane"
       else
         # A lane restarts itself, never the product's main agent.
         local me; me="$(_run_agent_name "$HERE_PRODUCT/${CEL_LANE:-orch}")"

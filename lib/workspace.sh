@@ -27,24 +27,15 @@ ws_current() {
 ws_name()   { _wsy "$1" '.name'; }
 ws_kind()   { _wsy "$1" '.kind'; }
 ws_org()    { _wsy "$1" '.org'; }
-# THE LAYOUT, IN TWO SHAPES THAT MUST NOT COLLIDE. A scalar `layout: dev`
-# names the herdr workspace-manager layout `cel run root` applies; a map
-# declares what should be running in the workspace:
+# THE LAYOUT: a map declaring what should be running in the workspace:
 #
 #   layout:
 #     orchestrators: auto      # auto | manual | none
 #     panes:
 #       - { label: dash, cwd: ., cmd: cel dash --ensure }
 #
-# A map has no workspace-manager id unless it says `id:`, and a scalar declares
-# no shape. Each accessor answers for its own shape and returns nothing for the
-# other, so herdr is never handed a block of yaml as a layout name.
-ws_layout() { # <wsdir> - the workspace-manager layout id, or ""
-  _yqr -r '.layout as $l
-    | (if ($l | type) == "string" then $l
-       elif ($l | type) == "object" then ($l.id // "")
-       else "" end) | tostring' "$1/workspace.yaml"
-}
+# A scalar `layout: <id>` (a herdr workspace-manager layout, once applied by
+# the retired root pane) declares no shape and reads as no layout at all.
 
 # WHAT SILENCE MEANS, IN ONE PLACE. A workspace with no `layout:` block behaves
 # as `orchestrators: manual` and no extra panes. The default lives here so

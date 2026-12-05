@@ -229,7 +229,7 @@ _inbox_roster() {
 # drifting apart is how a live pane reads as nobody.
 _inbox_agent_want() { # <mailbox> <ws>
   case "$1" in
-    root) _inbox_sanitise "$2-root" ;;
+    root) printf 'core' ;;    # core reads root's mail in every workspace
     *) printf '%s' "$1" ;;    # an orchestrator's and a worker's mailbox IS its alias
   esac
 }

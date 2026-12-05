@@ -348,7 +348,7 @@ _gc_process_identity() { # <pid> <agents-json> <registry-names>
     local -a args=()
     mapfile -d '' -t args < "/proc/$pid/cmdline"
     for item in "${args[@]}"; do
-      case "$item" in *role-root.md*|*role-orchestrator.md*) return 1;; esac
+      case "$item" in *role-orchestrator.md*) return 1;; esac
     done
     while IFS= read -r ws; do
       [ -n "$ws" ] || continue

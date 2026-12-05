@@ -107,10 +107,10 @@ fn mailbox_sweep(t: &mut Tick, agents: &Agents, ws: &str, wsdir: &str) -> Step<(
         }
         // The pane is for the status text only: every reminder goes to the
         // inbox, whether or not one is live.
-        let wsname = t.ask(&["ws_name", wsdir])?.out;
-        let want = mailbox_want(who, &wsname);
+        let want = mailbox_want(who);
+        // Core reads root's mail and stands in no workspace: no cwd fallback.
         let target = if who == "root" {
-            wsdir.to_string()
+            String::new()
         } else {
             let r = t.ask(&["_steward_orch_dir", wsdir, who])?;
             if !r.ok() {
@@ -252,12 +252,12 @@ fn tsv(s: &str) -> String {
     o
 }
 
-/// (was `_steward_mailbox_want`) The herdr agent that owns a mailbox: root
-/// is `<workspace>-root`, `<p>-orch` is `<p>-orch`, by `cel run`'s naming
-/// rule; a worker's mailbox name IS its agent name.
-fn mailbox_want(who: &str, wsname: &str) -> String {
+/// (was `_steward_mailbox_want`) The agent that owns a mailbox: root is
+/// `core` (it reads root's mail in every workspace), `<p>-orch` is `<p>-orch`,
+/// by `cel run`'s naming rule; a worker's mailbox name IS its agent name.
+fn mailbox_want(who: &str) -> String {
     if who == "root" {
-        cel_inbox::alias_norm(&format!("{wsname}/root"))
+        "core".to_string()
     } else if let Some(p) = who.strip_suffix("-orch") {
         cel_inbox::alias_norm(&format!("{p}/orch"))
     } else {
@@ -662,10 +662,10 @@ mod tests {
 
     #[test]
     fn mailbox_want_is_cel_runs_naming() {
-        assert_eq!(mailbox_want("root", "alpha"), "alpha-root");
-        assert_eq!(mailbox_want("widget-orch", "alpha"), "widget-orch");
+        assert_eq!(mailbox_want("root"), "core");
+        assert_eq!(mailbox_want("widget-orch"), "widget-orch");
         assert_eq!(
-            mailbox_want("widget-wg-1-feature", "alpha"),
+            mailbox_want("widget-wg-1-feature"),
             "widget-wg-1-feature"
         );
     }

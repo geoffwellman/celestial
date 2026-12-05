@@ -217,15 +217,14 @@ _gwr_holders() { # <sha256>
 
 # The restart that hands one launch the new key, as "<order>\t<line>": a
 # command, or a `#` note for what is not restarted by a command. Product agents
-# and lanes first, then reviewers, team members and anything else; root and
-# core LAST - the coordinator is the one still able to reach everyone while
+# and lanes first, then reviewers, team members and anything else; core
+# LAST - the coordinator is the one still able to reach everyone while
 # the others restart.
 _gwr_plan_row() { # role name ws product team cwd comm
   local role="$1" name="$2" ws="$3" product="$4" team="$5" cwd="$6" comm="$7" wsopt="" p lane repo pr
   [ "$ws" = - ] || wsopt=" --workspace $ws"
   case "$role" in
     core) printf '9\tcel core --restart' ;;
-    root) printf '8\tcel run root%s --restart' "$wsopt" ;;
     orchestrator|solo)
       p="$product"
       [ "$p" != - ] || p="${name%-orch}"

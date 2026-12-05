@@ -54,12 +54,11 @@ _pane_label_cap() { # <label> -> label cut on a word boundary with an ellipsis
   printf '%s…' "${cut% ·}"
 }
 
-pane_label() { # <reviewer|solo|root|direct> <args...>
+pane_label() { # <reviewer|solo|direct> <args...>
   local kind="$1"; shift
   local l
   case "$kind" in
     reviewer)    l="review · $1 #$2" ;;
-    root)        l="$1 root" ;;
     *)           l="$1 $kind" ;;
   esac
   _pane_label_cap "$l"
@@ -148,11 +147,11 @@ _run_workspace_skills() { # <runtime> <wsdir> -> AGENT_ARGS, LAUNCH_ENV_EXTRA
 }
 
 # WAIT OUT A SPENT BUDGET: a pool-wide 429 asks for a retry longer than omp's
-# default retry.maxDelayMs, so core, root and the orchestrators get a --config
+# default retry.maxDelayMs, so core and the orchestrators get a --config
 # overlay that waits in-process. Workers do not: one asleep for hours holds a slot.
 _run_retry_overlay_args() { # <runtime> <role>
   [ "$1" = omp ] || return 0
-  case "$2" in core|root|orchestrator) ;; *) return 0 ;; esac
+  case "$2" in core|orchestrator) ;; *) return 0 ;; esac
   AGENT_ARGS=("--config=$CEL_ROOT/core/omp-orchestrator.yml" "${AGENT_ARGS[@]}")
 }
 
@@ -383,7 +382,7 @@ _run_launch_env() { # <role> <wsdir> [rolefile] [inbox-me] [runtime] -> `env K=V
     out="$out $gw"; sets="$sets ${gw%%=*}"
   done
   # WHOSE MAILBOX: `cel inbox` derives the reader from cwd, which an agent can
-  # leave; root and orchestrators carry their identity from the launch instead.
+  # leave; core and orchestrators carry their identity from the launch instead.
   [ -z "$me" ] || printf -v out '%s CEL_INBOX_ME=%q CEL_INBOX_WS=%q' "$out" "$me" "$(ws_name "$wsdir")"
   # A runtime whose role is injected as a prompt argument has no file to name;
   # the other two still say whose the process is.
@@ -523,61 +522,6 @@ _run_agent_start() { # <pane> <name> <kind> <agent-args...>
     die "cel run: herdr could not start $name in pane $pane (${out:-no detail}) - NOT retried, nothing recorded. The launch line (contents withheld) was typed into that pane but never submitted; it is still pending at the prompt. Close the pane or clear its line, then re-run"
   fi
   die "cel run: herdr could not start $name in pane $pane (${out:-no detail}) - not retried, nothing recorded"
-}
-
-# The herdr-workspace-manager CLI ships inside the plugin and is not put on
-# PATH by `herdr plugin install`, so fall back to its install location.
-_run_wsm_bin() {
-  if have herdr-workspace-manager; then
-    cel_suite_fence herdr-workspace-manager || return 1
-    command -v herdr-workspace-manager
-    return 0
-  fi
-  local b
-  for b in "$HOME"/.config/herdr/plugins/github/herdr-plugin-workspace-manager-*/bin/herdr-workspace-manager; do
-    [ -x "$b" ] && { cel_suite_fence "$b" || return 1; printf '%s' "$b"; return 0; }
-  done
-  return 1
-}
-
-# Layouts resolve WORKSPACE FIRST: a workspace's own layouts.yml (beside
-# workspace.yaml, like the externals.yaml overlay) beats the plane's generic
-# file, so workspace content never has to live in the public plane repo. The
-# wsm CLI takes exactly one config file, so resolution picks whichever file
-# defines the id - no merging.
-_run_layout_config() { # <wsdir> <layout-id> -> config path, or fail
-  local f
-  for f in "$1/layouts.yml" "$CEL_ROOT/tools/herdr/layouts/config.yml"; do
-    [ -f "$f" ] && grep -q "id: $2\$" "$f" && { printf '%s' "$f"; return 0; }
-  done
-  return 1
-}
-
-# Applies the workspace's declared layout (workspace.yaml `layout:`) to a
-# freshly created herdr workspace, and prints the pane the root agent should
-# start in. The apply REPLACES the workspace's first tab, so it must run
-# before agent start; its JSON hands back the new panes as handles, and t0p0
-# (first pane, first tab) is where the agent belongs. Standalone the CLI does
-# not resolve the plugin's config dir, so the config path travels explicitly.
-_run_apply_layout() { # <layout> <ws_id> <wsdir> <fallback-pane> -> pane id
-  local layout="$1" ws_id="$2" wsdir="$3" fallback="$4"
-  local wsm out pane cfg
-  if ! wsm="$(_run_wsm_bin)"; then
-    c_warn "workspace declares layout '$layout' but herdr-workspace-manager is not installed - layout skipped"
-    printf '%s' "$fallback"; return 0
-  fi
-  if ! cfg="$(_run_layout_config "$wsdir" "$layout")"; then
-    c_warn "layout '$layout' not defined in $wsdir/layouts.yml or the plane config - skipped"
-    printf '%s' "$fallback"; return 0
-  fi
-  if ! out="$(HERDR_WSM_CONFIG="$cfg" \
-              HERDR_WSM_WORKSPACE="$ws_id" HERDR_WSM_CWD="$wsdir" \
-              "$wsm" apply "$layout" 2>&1)"; then
-    c_warn "layout '$layout' failed to apply: $(printf '%s' "$out" | tail -1)"
-    printf '%s' "$fallback"; return 0
-  fi
-  pane="$(printf '%s' "$out" | tail -1 | jq -r '.handles.t0p0 // empty' 2>/dev/null)"
-  [ -n "$pane" ] && printf '%s' "$pane" || printf '%s' "$fallback"
 }
 
 # Reviewer and team-member panes live in the CALLER's herdr view (the product
@@ -970,14 +914,13 @@ _run_reviewer_one() { local _run_review_one=1; _cmd_run reviewer "$@"; }
 # A LANE'S NAME MUST BE ITS OWN. The pane name and mailbox are
 # `<product>-<lane>` after cel_alias_norm, which truncates at 32 characters -
 # so a long pair, or one that spells another agent's alias (`<q>-orch` of a
-# product `<product>-<x>`, `<repo>-direct`, `<repo>-pr-<n>-review`,
-# `<ws>-root`), would share a pane name and mailbox with that agent while its
-# directory differs, and nothing else would notice.
+# product `<product>-<x>`, `<repo>-direct`, `<repo>-pr-<n>-review`), would
+# share a pane name and mailbox with that agent while its directory differs,
+# and nothing else would notice.
 _run_lane_name_free() { # <wsdir> <product> <lane>
   local want="$2-$3" name q r
   name="$(_run_agent_name "$2/$3")"
   [ "$name" = "$want" ] || die "cel run solo --lane: '$3' makes the agent name '$name', not '$want' (names are cut to 32 characters) - use a shorter lane name"
-  [ "$name" != "$(_run_agent_name "$(ws_name "$1")/root")" ] || die "cel run solo --lane: '$name' is the workspace root's name"
   while IFS= read -r q; do
     [ -n "$q" ] || continue
     [ "$name" != "$(_run_agent_name "$q/orch")" ] || die "cel run solo --lane: '$name' is product $q's agent - pick another lane name"
@@ -1463,16 +1406,6 @@ run_core_settings_line() {
     "${def:+$def from agents.yaml defaults.core}"
 }
 
-# ONE READER OF ROOT'S MAIL. Core reads `root` in every workspace under the
-# recipient's own cursor (<ws>.root.cursor) - the cursor a standing <ws>-root
-# pane also reads by - so core and a root pane would take each other's mail.
-# Core replaces root (the plan retires `cel run root`); until then each
-# refuses to start while the other is live, --force excepted.
-_run_live_names() { # -> one live herdr agent name per line
-  have jq || return 0
-  { cel_agent_list 2>/dev/null || rex_agent_list; } | jq -r '.result.agents[]?.name // empty' 2>/dev/null
-  return 0
-}
 # A RUNTIME THAT CANNOT START REFUSES THE LAUNCH BEFORE ANYTHING MOVES. An
 # npm-global runtime (pi) whose package is under a node that is no longer
 # active leaves a mise shim that resolves on PATH and dies at exec with "No
@@ -1545,10 +1478,6 @@ _run_core() { # <profile> <model-opt> <thinking-opt> <dry-run> <restart> <fresh>
   Or say you mean it: cel core --force"
     fi
   fi
-  if [ "$force" -eq 0 ]; then
-    local roots; roots="$(_run_live_names | grep -- '-root$' | tr '\n' ' ' || true)"
-    [ -z "$roots" ] || die "cel core: root agents are live (${roots% }) - core reads root's mail by the same cursor, so the two would take each other's messages. Core replaces them: close them first, or pass --force"
-  fi
 
   # THROUGH THE GATEWAY when core's settings say so: the route an
   # orchestrator's `via: gateway` profile takes on the same runtime - omp's
@@ -1593,8 +1522,7 @@ _run_core() { # <profile> <model-opt> <thinking-opt> <dry-run> <restart> <fresh>
   mapfile -t launch_args < <(agent_launch_args "$runtime")
   [ "${#launch_args[@]}" -eq 0 ] || AGENT_ARGS=("${launch_args[@]}" "${AGENT_ARGS[@]}")
 
-  # Core resumes its conversation across a restart, as root and the
-  # orchestrators do.
+  # Core resumes its conversation across a restart, as the orchestrators do.
   local RESUME_SESSION="" RESTART_PANE=""
   _run_resume_resolve core core "$cwd" "$runtime" "$pane_opt" "$restart" "$fresh" "$force" "$dry" \
     "cel core" "or restart it in place: cel core --restart"
@@ -2000,7 +1928,6 @@ _run_rex_relaunch() {
   local -a line=(run)
   case "$role" in
     core) line+=(core) ;;
-    root) line+=(root) ;;
     *) if [ "${solo_forced:-0}" = 1 ]; then line+=(solo); else line+=(orchestrator); fi
        line+=(--product "$product")
        [ -z "${lane:-}" ] || line+=(--lane "$lane") ;;
@@ -2016,12 +1943,12 @@ _run_rex_relaunch() {
   printf '%s\0' "${line[@]}" | jq -Rsc 'split("\u0000") | .[:-1]'
 }
 
-# --- resuming root and the orchestrators -----------------------------------
+# --- resuming the orchestrators ----------------------------------------------
 # A restart keeps the conversation: a resume always names the exact session
 # recorded for the pane, never omp's --continue, which takes the newest
 # session in the cwd - not necessarily this agent's.
 
-# The last session seen for each root/orchestrator DIRECTORY - identity here
+# The last session seen for each orchestrator DIRECTORY - identity here
 # is a directory, not a name (see _run_live_agent_in_cwd) - so an
 # orchestrator that died can be brought back into its own conversation.
 # Each entry is {session, runtime}: only the runtime that wrote a session can
@@ -2055,7 +1982,7 @@ _run_sessions_last_runtime() { # <cwd> -> runtime that recorded it, or nothing
   jq -r --arg c "$1" '.[$c] // empty | if type == "object" then (.runtime // empty) else empty end' "$(_run_sessions_file)" 2>/dev/null || true
 }
 
-# Remember the session of every live root/orchestrator in a roster. Cheap, so
+# Remember the session of every live core/orchestrator in a roster. Cheap, so
 # the steward calls it every tick: the record is what makes "resume the last
 # session" possible after the agent is gone.
 run_sessions_note_roster() { # <agents-json>
@@ -2063,13 +1990,13 @@ run_sessions_note_roster() { # <agents-json>
   while IFS=$'\t' read -r cwd sess rt; do
     [ -n "$cwd" ] && [ -n "$sess" ] && _run_sessions_record "$cwd" "$sess" "$rt"
   done < <(printf '%s' "${1:-}" | jq -r '.result.agents[]?
-    | select((.name // "") | test("(-orch|-root)$|^core$"))
+    | select((.name // "") | test("-orch$|^core$"))
     | select((.agent_session.value // "") != "")
     | [(.cwd // ""), .agent_session.value, (.agent // "")] | @tsv' 2>/dev/null)
   return 0
 }
 
-# The live agent for a root/orchestrator, BY HERDR NAME. Choosing by cwd alone
+# The live agent for an orchestrator, BY HERDR NAME. Choosing by cwd alone
 # can pick another session in another pane, so cwd+runtime is a fallback ONLY
 # when exactly one agent there matches; several is an ambiguity the operator
 # settles with --pane. A missing name or session is `-` so tab-splitting keeps columns.
@@ -2232,7 +2159,7 @@ _run_resume_resolve() { # <role> <agent-name> <cwd> <runtime> <pane-opt> <restar
   # NEVER A SECOND PROCESS ON ONE SESSION FILE, whether or not herdr still has
   # a name for the pane resuming it. The pane being restarted is the expected
   # resumer; a runtime that cannot resume starts fresh and is no second resumer.
-  if [ "$role" != root ] && [ -n "$RESUME_SESSION" ] && [ "$force" -eq 0 ] \
+  if [ -n "$RESUME_SESSION" ] && [ "$force" -eq 0 ] \
      && [ -n "$(agent_resume "$runtime" flag)" ]; then
     local rs rpid rpane others="" holders
     holders="$(run_session_resumers)" || die 'cel run: native session ownership is unreadable; refusing a duplicate writer'
@@ -3255,7 +3182,7 @@ _cmd_run() { # shared role/runtime resolution; cmd_run holds admission for actua
 
   if [ $# -gt 0 ]; then
     case "$1" in
-      root|orchestrator|reviewer) role="$1"; shift ;;
+      orchestrator|reviewer) role="$1"; shift ;;
       # cel team add's launcher; see _run_member_token_spend.
       member) role=member; shift ;;
       core) role=core; shift ;;
@@ -3264,7 +3191,7 @@ _cmd_run() { # shared role/runtime resolution; cmd_run holds admission for actua
       # started as `cel run solo` or `cel run orchestrator`.
       solo) role=orchestrator; solo_forced=1; shift ;;
       --*) : ;;
-      *) die "cel run: unknown role '$1' (want core, root, orchestrator, solo or reviewer; omit for direct)" ;;
+      *) die "cel run: unknown role '$1' (want core, orchestrator, solo or reviewer; omit for direct)" ;;
     esac
   fi
 
@@ -3315,12 +3242,12 @@ _cmd_run() { # shared role/runtime resolution; cmd_run holds admission for actua
   fi
   session_backend="${backend_opt:-${session_backend:-herdr}}"
   case "$session_backend" in herdr|rex) ;; *) die 'cel run: --session-backend wants herdr or rex' ;; esac
-  # AN AGENT IN A SANDBOX (docs/sandboxes.md "Agents"): a product or root
+  # AN AGENT IN A SANDBOX (docs/sandboxes.md "Agents"): a product's
   # agent whose runtime runs in a sandbox, watched through a Rex window. Its
   # conversation lives in the sandbox's tmux session, so it never resumes a
   # native session here; reconnecting reuses the sandbox.
   if [ -n "$sandbox" ]; then
-    case "$role" in root|orchestrator) ;; *) die "cel run --sandbox: only a product's agent or root runs in a sandbox" ;; esac
+    [ "$role" = orchestrator ] || die "cel run --sandbox: only a product's agent runs in a sandbox"
     [ -z "$pane_opt$handoff$remember_model_pid" ] \
       || die 'cel run --sandbox: --pane and --handoff are for agents on this host; to start the agent in its sandbox again, stop its Rex window and run the same line'
     # --restart starts the runtime in its sandbox again (its tmux session
@@ -3342,9 +3269,9 @@ _cmd_run() { # shared role/runtime resolution; cmd_run holds admission for actua
   # Core resolves NO workspace - see _run_core. It has to return before the
   # resolution below, which would otherwise die for want of one.
   case "$role" in
-    root|orchestrator|core) ;;
+    orchestrator|core) ;;
     *) [ "$restart" -eq 0 ] && [ "$fresh" -eq 0 ] \
-         || die "cel run: --restart and --fresh are for core, root and product agents only - reviewers never resume" ;;
+         || die "cel run: --restart and --fresh are for core and product agents only - reviewers never resume" ;;
   esac
   if [ "$role" = core ]; then
     [ -z "$repo$product$workspace$pr" ] \
@@ -3352,11 +3279,6 @@ _cmd_run() { # shared role/runtime resolution; cmd_run holds admission for actua
     _run_core "$profile" "$model_opt" "$thinking_opt" "$dry_run" "$restart" "$fresh" "$force" "$pane_opt"
     return $?
   fi
-  # See _run_live_names: core and a root pane must not share root's cursor.
-  if [ "$role" = root ] && [ "$force" -eq 0 ] && grep -qx core <<< "$(_run_live_names)"; then
-    die "cel run root: core is live and reads root's mail in every workspace - a root pane would share its cursor and the two would take each other's messages. Talk to core (herdr agent focus core), or pass --force"
-  fi
-
   local wsdir
   if [ -n "$workspace" ]; then
     wsdir="$(registry_require "$workspace")"
@@ -3399,11 +3321,11 @@ _cmd_run() { # shared role/runtime resolution; cmd_run holds admission for actua
   ws_github_ready "$wsdir" \
     || die "cel run: refusing to launch for workspace '$(ws_name "$wsdir")': $(ws_github_fix "$(ws_github_user "$wsdir")")"
 
-  # --repo is required for every mode but root, unless there is exactly one
+  # --repo is required for every mode, unless there is exactly one
   # thing to default to. For an orchestrator that thing is a PRODUCT: a
   # workspace of two repos in one declared product has one orchestrator, and
   # making it name a repo would be asking for information it does not have.
-  if [ "$role" != "root" ] && [ -z "$repo" ] && [ -z "$product" ]; then
+  if [ -z "$repo" ] && [ -z "$product" ]; then
     local repos prods; mapfile -t repos < <(ws_repo_names "$wsdir")
     mapfile -t prods < <(ws_product_names "$wsdir")
     if [ "$role" = "orchestrator" ] && [ "${#prods[@]}" -eq 1 ]; then
@@ -3419,7 +3341,7 @@ _cmd_run() { # shared role/runtime resolution; cmd_run holds admission for actua
   [ -z "$lane" ] || [ "$role" = orchestrator ] \
     || die "cel run: --lane names a solo product's extra agent (cel run solo --product <p> --lane <name>)"
   # --product is an orchestrator's flag; every other role works in a checkout.
-  [ "$role" = "orchestrator" ] || [ -n "$repo" ] || [ "$role" = "root" ] || [ "$role" = member ] \
+  [ "$role" = "orchestrator" ] || [ -n "$repo" ] || [ "$role" = member ] \
     || die "cel run: --repo is required for $role (--product names a product, which has no checkout of its own)"
 
   local tag="${role:-direct}" alias_name cwd runtime rolefile="" bind="$repo"
@@ -3429,12 +3351,6 @@ _cmd_run() { # shared role/runtime resolution; cmd_run holds admission for actua
       alias_name="$repo/direct"
       cwd="$wsdir/repos/$repo"
       runtime="$(ws_runtime "$wsdir" orchestrator)"
-      ;;
-    root)
-      alias_name="$(ws_name "$wsdir")/root"
-      cwd="$wsdir"
-      runtime="$(ws_runtime "$wsdir" root)"
-      rolefile="$CEL_ROOT/core/roles/root-orchestrator.md"
       ;;
     orchestrator)
       # --repo still works and means "the product this repo belongs to", so a
@@ -3633,7 +3549,6 @@ _cmd_run() { # shared role/runtime resolution; cmd_run holds admission for actua
   if [ "$solo" -eq 1 ]; then env_role=solo; fi
   case "$role" in
     "")           label="$(pane_label direct "$repo")" ;;
-    root)         label="$(pane_label root "$(ws_name "$wsdir")")" ;;
     orchestrator) label="$(pane_label solo "$product${lane:+/$lane}")" ;;
     reviewer)     label="$(pane_label reviewer "$repo" "$pr${review_focus:+ $([ "$review_kind" = qa ] && printf 'qa ')$review_focus}")" ;;
     member)       label="$(_pane_label_cap "$member · $MEMBER_ROLE${MEMBER_FOCUS:+/$MEMBER_FOCUS}")" ;;
@@ -3660,8 +3575,8 @@ _cmd_run() { # shared role/runtime resolution; cmd_run holds admission for actua
   fi
 
   # PRODUCT AGENTS ARE COUNTED, NEVER BLOCKED: over the box agent budget the
-  # product's own agent (or root) still starts, and the launch says so.
-  if { [ "$role" = orchestrator ] || [ "$role" = root ]; } && [ "$restart" -eq 0 ] && [ -z "$remember_model_pid" ]; then
+  # product's own agent still starts, and the launch says so.
+  if [ "$role" = orchestrator ] && [ "$restart" -eq 0 ] && [ -z "$remember_model_pid" ]; then
     local budget_note
     budget_note="$(budget_admit product)" || c_warn "cel run: $budget_note"
   fi
@@ -3684,7 +3599,7 @@ _cmd_run() { # shared role/runtime resolution; cmd_run holds admission for actua
   fi
 
   # No --profile? The workspace may still bind one to this role. That binding
-  # is what makes root and the orchestrators configurable at all: neither is
+  # is what makes the orchestrators configurable at all: they are not
   # launched by hand, so a flag would never reach them.
   # A repo or product may narrow that binding for itself; see role_profile_for.
   # A solo agent may be bound on its own (`role_profiles: { solo: ... }`), and
@@ -3884,15 +3799,14 @@ $(_run_reviewer_focus_brief "$repo" "$pr" "$review_focus")"
     AGENT_ARGS+=(--prompt "Read the complete migration handoff at $handoff before acting. This is a NEW OpenCode-native session, not a native resume of the archived OMP history. Preserve the model, account route, approvals, data and dirty work in that handoff. Never dump environments, credentials, resolved provider configs or full debug/config responses: use explicit non-secret identity allowlists only. Acknowledge intake through cel inbox, then wait for core to release the migration hold.")
   fi
 
-  # THE GUARD HOOK. Root, product agents, team members and reviewers get the
+  # THE GUARD HOOK. Product agents, team members and reviewers get the
   # runtime's guard hook, so a refused command is refused at the tool call
-  # (lib/guard.sh: root is read-only over
-  # repositories, a solo agent may not merge by hand or start other agents, a
+  # (lib/guard.sh: a solo agent may not merge by hand or start other agents, a
   # member stays inside its team's scope, and a reviewer - guarded as `other`
   # - reads no token and runs no `cel run member`). Enforced here, not
   # requested in the role text: a prompt is not a guard.
   case "$role" in
-    root|orchestrator|member|reviewer)
+    orchestrator|member|reviewer)
       local gflag gfile
       gflag="$(agent_guard_hook "$runtime" flag)"; gfile="$(agent_guard_hook "$runtime" file)"
       if [ -n "$gflag" ] && [ -n "$gfile" ]; then
@@ -3917,7 +3831,6 @@ $(_run_reviewer_focus_brief "$repo" "$pr" "$review_focus")"
 
   local envprefix; local inbox_me="" ; local -a LAUNCH_ENV_EXTRA=()
   case "$role" in
-    root) inbox_me=root ;;
     orchestrator) inbox_me="$product-orch"; [ -z "$lane" ] || inbox_me="$agent_name"
       # Which product (and lane) the pane belongs to, said outright: a lane's
       # mailbox name does not end in -orch, so nothing can derive it.
@@ -3948,7 +3861,7 @@ $(_run_reviewer_focus_brief "$repo" "$pr" "$review_focus")"
   local dry_envprefix="$envprefix" prefix_required=0
 
   local resume_session="" restart_pane=""
-  if [ "$role" = root ] || [ "$role" = orchestrator ]; then
+  if [ "$role" = orchestrator ]; then
     local RESUME_SESSION="" RESTART_PANE=""
     _run_resume_resolve "$role" "$agent_name" "$cwd" "$runtime" "$pane_opt" "$restart" "$fresh" "$force" "$dry_run" \
       "cel run $role${product:+ --product $product} --workspace $(ws_name "$wsdir")" \
@@ -3961,7 +3874,7 @@ $(_run_reviewer_focus_brief "$repo" "$pr" "$review_focus")"
     dry_envprefix="$envprefix"
   fi
   local _REX_RELAUNCH=""
-  [ "$role" != root ] && [ "$role" != orchestrator ] || _REX_RELAUNCH="$(_run_rex_relaunch)"
+  [ "$role" != orchestrator ] || _REX_RELAUNCH="$(_run_rex_relaunch)"
   # A Claude lane: trusted folder and, for a fresh session, a first turn (see
   # _run_claude_trust_dir and _run_lane_kickoff). Trust is recorded before
   # any pane exists, on every path below - new pane, Rex, restart in place -
@@ -4160,15 +4073,8 @@ $(_run_reviewer_focus_brief "$repo" "$pr" "$review_focus")"
   fi
   local -a CREATE_ARGS=(workspace create --cwd "$cwd" --label "$alias_name")
 
-  # Root mode is the workspace's whole working view, so it also applies the
-  # workspace's declared herdr layout (services, watch panes, ...) - the other
-  # modes are single panes inside views that already exist.
-  local layout=""
-  [ "$role" = "root" ] && layout="$(ws_layout "$wsdir")"
-
   if [ "$dry_run" -eq 1 ]; then
     printf 'herdr %s\n' "${CREATE_ARGS[*]}"
-    [ -n "$layout" ] && printf 'herdr-workspace-manager apply %s\n' "$layout"
     # Values MASKED: the session id is not a secret but the bearer beside it
     # is, and a preview that prints one teaches people to paste both.
     printf 'herdr pane send-text <pane> %s\n' "$dry_envprefix"
@@ -4185,15 +4091,8 @@ $(_run_reviewer_focus_brief "$repo" "$pr" "$review_focus")"
   ws_id="$(printf '%s' "$resp" | jq -r '.. | .workspace_id? // empty' | head -1)"
   pane_id="$(printf '%s' "$resp" | jq -r '.. | .pane_id? // empty' | head -1)"
   [ -n "$pane_id" ] && [ "$pane_id" != "null" ] || pane_id="${ws_id}:p1"
-
-  if [ -n "$layout" ]; then
-    pane_id="$(_run_apply_layout "$layout" "$ws_id" "$wsdir" "$pane_id")"
-  fi
-
-
   pane_label_set "$pane_id" "$label"
-  # A declared layout titles its own tabs; overwriting one would undo that.
-  [ -n "$layout" ] || tab_label_set "$pane_id" "$label"
+  tab_label_set "$pane_id" "$label"
 
   # Role and gateway environment are typed on the launch line before Herdr
   # starts the agent, so exports live in the shell that execs the runtime.
@@ -4323,11 +4222,7 @@ _run_expected_launch() ( # file ws role product backend
   wsdir="$(registry_path "$ws")" || return 1
   if [ "$launch_role" = orchestrator ] && [ "$(ws_build_mode "$wsdir" "$product")" = solo ]; then launch_role=solo; fi
   _run_dry_agent_args() { printf '%s\0' "$runtime" "${AGENT_ARGS[@]}" > "$target"; }
-  if [ "$launch_role" = root ]; then
-    cmd_run root --workspace "$ws" --fresh --force --dry-run --session-backend "$backend"
-  else
-    cmd_run "$launch_role" --product "$product" --workspace "$ws" --fresh --force --dry-run --session-backend "$backend"
-  fi
+  cmd_run "$launch_role" --product "$product" --workspace "$ws" --fresh --force --dry-run --session-backend "$backend"
 )
 
 # A routing edit, argv rewrite or reused PID invalidates a same-build row.
@@ -4409,7 +4304,7 @@ _run_orch_verdict() { # ws role product name pane cwd runtime [session-file|-]
   printf '%s%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\n' "$keep" "$_RUN_BUILD" "$ws" "$name" "$_RUN_PID" "$_RUN_LAUNCH" "${_RUN_DETAIL:--}" "$signature" "$_RUN_SESSION_READ" > "$vfile" 2>/dev/null || true
 }
 
-# EVERY ROOT/ORCHESTRATOR AND ITS LAUNCH LINE. A running orchestrator keeps the
+# EVERY ORCHESTRATOR AND ITS LAUNCH LINE. A running orchestrator keeps the
 # command line it started with, so hooks and flags `cel update` changes do not
 # reach it; each live one's actual argv is compared with what `cel run --dry-run`
 # would launch now.
@@ -4418,7 +4313,7 @@ _run_orch_verdict() { # ws role product name pane cwd runtime [session-file|-]
 # workspace's JSON and the roster - the same program `cel fleet` runs, so the
 # dashboard and `cel update` cannot disagree about who is which.
 #
-# One row per root/orchestrator, live or (for an `auto` product) missing:
+# One row per orchestrator, live or (for an `auto` product) missing:
 #   name ws pane status since model launch detail cmd role product
 # launch is current | stale | unknown | missing; detail is the diff, the reason
 # it is unknown, or why it is missing. `-` stands for empty. The command is for
@@ -4440,14 +4335,12 @@ run_orchestrator_candidates() { # <ws> <wsdir> <roster-json>
     | ($y.products // []) as $ps
     | ([$ps[].repos // []] | flatten) as $used
     | (($ps | map(.name)) + (($y.repos // [] | map(.name)) - $used)) as $names
-    | ([{role: "root", product: "-", name: ("\($ws)/root" | agent_name), cwd: $wsdir,
-         rt: ($y.runtime.root // "claude"), mode: "root"}]
-       + [$names[] as $p
-          | ($ps | map(select(.name == $p))[0]) as $decl
-          | {role: "orchestrator", product: $p, name: ("\($p)/orch" | agent_name),
-             cwd: (if $decl then "\($wsdir)/products/\($p)" else "\($wsdir)/repos/\($p)" end),
-             rt: ($y.runtime.orchestrator // "claude"),
-             mode: ($modes[$p] // "")}])[]
+    | ([$names[] as $p
+       | ($ps | map(select(.name == $p))[0]) as $decl
+       | {role: "orchestrator", product: $p, name: ("\($p)/orch" | agent_name),
+          cwd: (if $decl then "\($wsdir)/products/\($p)" else "\($wsdir)/repos/\($p)" end),
+          rt: ($y.runtime.orchestrator // "claude"),
+          mode: ($modes[$p] // "")}])[]
     | . as $c
     | ([$a[] | select(.name == $c.name)]) as $byname
     | ([$a[] | select((.cwd // "") == $c.cwd)]) as $bycwd
@@ -4471,15 +4364,14 @@ run_orchestrator_rows() { # [only-ws] [roster-json] [record-sessions 1|0] [wsdir
     [ -f "$wsdir/workspace.yaml" ] || continue
     while IFS=$'\t' read -r role p name cwd mode live lname lpane lstatus rt lcwd lsession; do
       [ -n "$role" ] || continue
-      if [ "$role" = root ]; then cmd="cel run root --workspace $ws --restart"
-      else cmd="cel run orchestrator --product $p --workspace $ws --restart"; fi
+      cmd="cel run orchestrator --product $p --workspace $ws --restart"
       if [ "$live" != live ]; then
         # A product that should have an orchestrator and has none is a row
         # too: the view is for "which of mine are not right", and absent is
         # the least right of all. A product another login runs
         # (products[].home) is not missing here: it is not this box's.
         [ "$mode" = auto ] || continue
-        [ "$role" != orchestrator ] || ws_product_home_check "$wsdir" "$p" >/dev/null || continue
+        ws_product_home_check "$wsdir" "$p" >/dev/null || continue
         printf '%s\t%s\t-\tgone\t0\t-\tmissing\tmode auto, no live agent\t%s\t%s\t%s\n' \
           "$name" "$ws" "cel run orchestrator --product $p --workspace $ws" "$role" "$p"
         continue
@@ -4496,7 +4388,7 @@ run_orchestrator_rows() { # [only-ws] [roster-json] [record-sessions 1|0] [wsdir
   return 0
 }
 
-# One row per STALE root/orchestrator, for doctor and the steward:
+# One row per STALE orchestrator, for doctor and the steward:
 #   name<TAB>workspace<TAB>diff<TAB>restart-command<TAB>status<TAB>role<TAB>product
 run_stale_orchestrators() {
   local name ws pane status since model launch detail cmd role product
