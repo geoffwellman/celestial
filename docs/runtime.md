@@ -78,6 +78,14 @@ go through the table: they are what repairs the runtime.
   Without this, an update after another checkout's build linked that
   checkout's crates: another commit's code in the runtime, or `E0599` on a
   method the commit has.
+* **The cache's lock.** `rt_cargo` holds `.cel-checkout.lock` in the cache for
+  the whole build. A cargo run under a caller that already holds it - this
+  version's (`CEL_RT_CARGO_HELD`), or any process above it with that file
+  open, matched by device and inode - is plain cargo, never a second waiter.
+  A lock another build holds is waited for at most `CEL_RT_CARGO_LOCK_WAIT`
+  seconds (default 1800); then the build fails, naming the holder's pid and
+  command, so a hung build cannot hold the build slot - and `cel update` and
+  every ported command behind it - forever.
 * **Install.** The three binaries are copied into
   `~/.local/share/cel/bin/<commit>/`, then `current` is switched by one
   rename. The newest 5 folders are kept.

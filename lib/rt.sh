@@ -177,20 +177,44 @@ rt_exec() { # <original argv...>
 # says so for a caller of this version; a caller of any other version (an old
 # checkout's suite, whose rt_cargo set no marker and left the descriptor open
 # for cargo) is known by the lock file itself: this process or one above it
-# has it open (_rt_lock_open_above). On 2026-12-05 that case waited forever
-# inside cel box build-slot, and every build on the box queued behind it.
+# has that FILE open - matched by device and inode (find -samefile), so a
+# caller that took it under another name for the same file counts too
+# (_rt_lock_open_above). On 2026-12-05 that case waited forever inside cel
+# box build-slot, and every build on the box queued behind it.
+# BOUNDED: a lock another build holds is waited for at most
+# CEL_RT_CARGO_LOCK_WAIT seconds (30 minutes by default), then rt_cargo fails
+# naming the holder - a hung build must not hold the folder, and with it the
+# build slot, `cel update` and every ported command, forever.
 _rt_lock_open_above() { # <lock file> -> 0 when this process or an ancestor has it open
-  local lock p=$BASHPID n=0 fdl stat
-  lock="$(realpath -e -- "$1" 2>/dev/null)" || return 1
+  local p=$BASHPID n=0 stat
+  [ -e "$1" ] || return 1
   while [ "$p" -gt 1 ] 2>/dev/null && [ "$n" -lt 64 ]; do
-    for fdl in /proc/"$p"/fd/*; do
-      [ "$(readlink "$fdl" 2>/dev/null)" != "$lock" ] || return 0
-    done
+    [ -z "$(find -L "/proc/$p/fd" -mindepth 1 -maxdepth 1 -samefile "$1" -print -quit 2>/dev/null)" ] || return 0
     stat="$(cat "/proc/$p/stat" 2>/dev/null)" || return 1
     stat="${stat##*) }"; read -r _ p _ <<<"$stat"
     n=$((n + 1))
   done
   return 1
+}
+_rt_lock_wait() { # -> the seconds rt_cargo waits for the folder's lock
+  local w="${CEL_RT_CARGO_LOCK_WAIT:-}"
+  [[ "$w" =~ ^[1-9][0-9]*$ ]] || w=1800
+  printf '%s' "$w"
+}
+# Who holds it: every process with the lock FILE open (find -samefile) whose
+# descriptor carries the flock (its fdinfo `lock:` line) - read from the
+# processes themselves, since /proc/locks names pids in the namespace /proc
+# was mounted in.
+_rt_lock_holder() { # <lock file> -> "pid <pid>: <command line>[; ...]", or a fallback
+  local f pid cmd out="" n=0
+  while IFS= read -r f; do
+    pid="${f#/proc/}"; pid="${pid%%/*}"
+    [ "$pid" != "$BASHPID" ] && grep -qs '^lock:.*FLOCK' "/proc/$pid/fdinfo/${f##*/}" || continue
+    cmd="$(tr '\0' ' ' <"/proc/$pid/cmdline" 2>/dev/null | tr -cd '[:print:]')"
+    out="${out:+$out; }pid $pid: ${cmd% }"
+    n=$((n + 1)); [ "$n" -lt 3 ] || break
+  done < <(find -L /proc/[0-9]*/fd -mindepth 1 -maxdepth 1 -samefile "$1" 2>/dev/null)
+  printf '%s' "${out:-a process this user cannot see}"
 }
 rt_cargo() ( # <cargo args...>
   local t="${CARGO_TARGET_DIR:?rt_cargo needs CARGO_TARGET_DIR}" a prev="" mp="" ws commit rec fd d p why="" rc=0
@@ -208,7 +232,12 @@ rt_cargo() ( # <cargo args...>
     && ws="$(cd "${ws%/*}" && pwd -P)" || exec cargo "$@"
   commit="$(git -C "$ws" rev-parse -q --verify HEAD 2>/dev/null)" || commit=""
   rec="$t/.cel-checkout"
-  mkdir -p "$t" && exec {fd}>>"$t/.cel-checkout.lock" && flock "$fd" || exit 1
+  mkdir -p "$t" && exec {fd}>>"$t/.cel-checkout.lock" || exit 1
+  if ! flock -w "$(_rt_lock_wait)" "$fd"; then
+    printf "build cache %s: its lock is still held after %ss by %s - not building; stop that build, or raise CEL_RT_CARGO_LOCK_WAIT\n" \
+      "$t" "$(_rt_lock_wait)" "$(_rt_lock_holder "$t/.cel-checkout.lock")" >&2
+    exit 1
+  fi
   shopt -s nullglob
   fps=("$t"/*/.fingerprint "$t"/*/*/.fingerprint)
   if [ "${#fps[@]}" -gt 0 ]; then
