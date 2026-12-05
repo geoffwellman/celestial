@@ -659,12 +659,22 @@ test_steward_guard_is_never_handed_to_the_runtime() {
 
 # Run as the owner, install never calls sudo: it prints the exact command.
 test_steward_guard_install_as_owner_prints_the_sudo_command() {
-  [ "$(id -u)" != 0 ] || return 0
-  local out rc=0
+  ! _wd_not_as_root "${FUNCNAME[0]}" || return 0
+  local out rc=0 R
   out="$("$CEL_ROOT/bin/cel" steward guard install 2>&1)" || rc=$?
-  assert_eq "$rc" 1
-  assert_contains "$out" "never calls sudo itself"
-  assert_contains "$out" "sudo $CEL_ROOT/bin/cel steward guard install"
+  assert_eq "$rc" 1 || return 1
+  assert_contains "$out" "never calls sudo itself" || return 1
+  assert_contains "$out" "    sudo " || return 1
+  # the words in it: this checkout's for a first install; root's clone's own
+  # after that - `watchdog` from before the rename, `steward guard` once it has it
+  R="$(mktemp -d)"
+  assert_eq "$(CEL_WATCHDOG_FAKE_ROOT="$R" _wd_install_cmd)" "sudo $CEL_ROOT/bin/cel steward guard install" || { rm -rf "$R"; return 1; }
+  mkdir -p "$R/var/lib/cel/watchdog-src/.git" "$R/var/lib/cel/watchdog-src/lib" "$R/etc/cel"
+  : > "$R/etc/cel/watchdog.conf"
+  assert_eq "$(CEL_WATCHDOG_FAKE_ROOT="$R" _wd_install_cmd)" "sudo $R/var/lib/cel/watchdog-src/bin/cel watchdog install" || { rm -rf "$R"; return 1; }
+  printf '  "watchdog=steward guard"\n' > "$R/var/lib/cel/watchdog-src/lib/renames.sh"
+  assert_eq "$(CEL_WATCHDOG_FAKE_ROOT="$R" _wd_install_cmd)" "sudo $R/var/lib/cel/watchdog-src/bin/cel steward guard install" || { rm -rf "$R"; return 1; }
+  rm -rf "$R"
 }
 
 # The re-exec's marker (_CEL_ROOT_ENV) is no way past the clean environment:
