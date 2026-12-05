@@ -835,16 +835,18 @@ _rex_receipt() { # <name> <sandbox id> <cwd> - the agent's Rex receipt, as cel r
 # receipt where it came from. One that does not hold it is not guessed.
 test_sandbox_life_a_sandbox_with_no_host_repo_infers_its_agents_checkout() {
   _lc || return 1
-  local id other
+  local id other rc
   export CEL_REX_STATE="$T/rex"
-  _host_repo || { _lc_down; return 1; }
+  _host_repo || { echo "no host repo"; _lc_down; return 1; }
   mkdir -p "$T/repo/lane"
-  id="$(_agent)" || { _lc_down; return 1; }
-  _in "$id" "git clone -q '$T/repo' work && cd work && echo two >g && git add g && $_git_id commit -qm two" || { _lc_down; return 1; }
+  id="$(_agent)" || { echo "no agent sandbox"; _lc_down; return 1; }
+  _in "$id" "git clone -q '$T/repo' work && cd work && echo two >g && git add g && $_git_id commit -qm two" || { echo "no work in it"; _lc_down; return 1; }
   # Its agent's checkout is another repository: not this sandbox's, not guessed.
   other="$T/other"; git init -q -b main "$other" && $_git_id -C "$other" commit -q --allow-empty -m other
   _rex_receipt w1 "$id" "$other"
-  _cel sandbox save "$id" >"$T/save.json" 2>/dev/null
+  # Not all saved: exit 1.
+  rc=0; _cel sandbox save "$id" >"$T/save.json" 2>/dev/null || rc=$?
+  assert_eq "$rc" 1 || { cat "$T/save.json"; unset CEL_REX_STATE; _lc_down; return 1; }
   assert_eq "$(_field "$id" life.host_repo)" null || { _cel sandbox status "$id"; unset CEL_REX_STATE; _lc_down; return 1; }
   assert_contains "$(jq -r .saved.error "$T/save.json")" "no host checkout is recorded" || { cat "$T/save.json"; unset CEL_REX_STATE; _lc_down; return 1; }
   # Its agent's lane stands in the checkout /cel/work came from: saved there.
@@ -859,8 +861,8 @@ test_sandbox_life_a_sandbox_with_no_host_repo_infers_its_agents_checkout() {
 }
 
 # The owner sets where an agent sandbox's work is saved, from his own
-# terminal: `cel sandbox set <id> --host-repo PATH`, a git checkout. An
-# agent's is refused.
+# terminal: `cel sandbox set <id> --host-repo PATH`, a git checkout, or
+# `cel sandbox save <id> --repo PATH`. An agent's is refused.
 test_sandbox_life_the_owner_sets_a_sandboxs_host_repo() {
   _lc || return 1
   local id rc out
@@ -868,6 +870,10 @@ test_sandbox_life_the_owner_sets_a_sandboxs_host_repo() {
   id="$(_agent)" || { _lc_down; return 1; }
   rc=0; out="$(_cel sandbox set "$id" --host-repo "$T/repo" </dev/null 2>&1)" || rc=$?
   [ "$rc" != 0 ] || { echo "an agent set the host checkout: $out"; _lc_down; return 1; }
+  assert_eq "$(_field "$id" life.host_repo)" null || { _lc_down; return 1; }
+  # save --repo records the checkout it is given: the owner's too.
+  rc=0; out="$(_cel sandbox save "$id" --repo "$T/repo" </dev/null 2>&1)" || rc=$?
+  [ "$rc" != 0 ] || { echo "an agent's save --repo was taken: $out"; _lc_down; return 1; }
   assert_eq "$(_field "$id" life.host_repo)" null || { _lc_down; return 1; }
   mkdir -p "$T/plain"
   rc=0; _human sandbox set "$id" --host-repo "$T/plain" >"$T/human.out" 2>&1 || rc=$?
