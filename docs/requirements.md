@@ -58,14 +58,21 @@ new launch gets the new version and a running pi keeps its own files. An old
 version is removed by a later `cel update` only once no process uses it:
 none runs from it, holds it open or maps it, and none carries its
 `CEL_PI_TREE` (pi renames itself `pi`, so its command line cannot say which
-version it runs). Nothing is restarted. The launcher refuses `pi update` of pi
+version it runs). Paths are compared as real paths, so a data directory
+reached through a symlink is the same directory. A version also stays for 60
+seconds after launches stopped reaching it (`CEL_PI_RETIRE_GRACE`): a launch
+that resolved it just before the switch carries no marker until it has
+started. Nothing is restarted. The launcher refuses `pi update` of pi
 itself (`--self`, `--all`, `self`, `pi`, `--force`, or no target), pointing at
 `cel update`; updating extensions or model catalogs goes through. A box
-whose pi npm installed under a mise node, as before, keeps that copy's files
-until no pi started without the launcher runs on a mise node; its bin link
-and mise shim go at the first update, so launches reach the launcher. A pi
-running from its own directory needs only `node` on PATH, so a node switch
-no longer strands it.
+whose pi npm installed under a mise node, as before, is moved to the launcher
+by `cel setup` (at the version it runs) or `cel update` (at the latest): that
+copy's bin link and mise shim go at once, so launches reach the launcher, and
+its files stay while any process on a mise node without `CEL_PI_TREE` is a pi,
+by its name or, before pi has renamed itself, by its command line (`node
+…/pi`). `cel doctor` warns when `pi` on its own PATH, or on the PATH a cel
+user unit sets, is not the launcher. A pi running from its own directory needs
+only `node` on PATH, so a node switch no longer strands it.
 
 **npm-global agents follow the active node.** An agent declared with
 `npm_package` in [`agents.yaml`](../agents.yaml) is an npm global, installed

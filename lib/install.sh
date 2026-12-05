@@ -210,6 +210,21 @@ install_agent_revive() { # <agent>
   esac
 }
 
+# A pi that is not cel's launcher - npm put it under a mise node, as cel did
+# before tools/pi/install.sh - is moved to the launcher at the version it
+# runs now: the same pi, in a directory of its own, so the next upgrade
+# replaces nothing a running session loads. Running sessions keep the copy
+# they started from; it goes once none runs it.
+install_pi_launcher() {
+  local v
+  ! grep -qF '# cel pi launcher' "$HOME/.local/bin/pi" 2>/dev/null || return 0
+  v="$( (cd "$(shim_global_dir)" && pi --version) 2>/dev/null | grep -oE '[0-9]+\.[0-9]+\.[0-9]+' | head -1 || true)"
+  [ -n "$v" ] || v="$(agent_get pi version)" || return
+  "$CEL_ROOT/tools/pi/install.sh" install "$v" \
+    || { c_err "pi: could not install $v beside the running copy - fix the cause above, then run: cel setup --agents pi"; return 1; }
+  c_ok "pi $v now runs through ~/.local/bin/pi, one directory per version; running sessions keep theirs"
+}
+
 install_agents() {
   local want="${1:-}" names a required bin cmd version
   c_hd "Agents"
@@ -226,7 +241,9 @@ install_agents() {
       local sd=0
       shim_dead "$bin" "$(shim_global_dir)" || sd=$?
       case "$sd" in
-        1) c_ok "$a already installed (retained; setup does not enforce its version)" ;;
+        1) c_ok "$a already installed (retained; setup does not enforce its version)"
+           # an agent installed side by side (pi) that is not on its launcher yet
+           case "$cmd" in *'/tools/pi/install.sh"'*) install_pi_launcher || return 1 ;; esac ;;
         2) c_warn "$a: could not tell whether $bin runs ($SHIM_ERR) - retained" ;;
         *) install_agent_revive "$a" || [ "$?" = 2 ] || return 1 ;;
       esac

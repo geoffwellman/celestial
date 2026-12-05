@@ -1030,6 +1030,60 @@ doctor_shim_lines() { # -> 1 when a plane npm tool's shim is dead
   return "$fail"
 }
 
+# PI RUNS THROUGH ITS LAUNCHER (tools/pi/install.sh, docs/requirements.md):
+# a `pi` found first anywhere else - on this shell's PATH, or on the PATH a
+# cel user unit gives what it starts (the steward resumes agents) - is a copy
+# an upgrade can replace under the sessions it runs. Warnings, with the fix;
+# nothing is changed here.
+doctor_pi_launcher_lines() {
+  have pi || return 0
+  local launcher="$HOME/.local/bin/pi" here lreal f path found
+  here="$(command -v pi)"
+  if ! grep -qF '# cel pi launcher' "$launcher" 2>/dev/null; then
+    c_warn "pi runs from $here, not cel's launcher $launcher: an upgrade there replaces files running sessions still load. Fix: cel setup --agents pi (installs the same version side by side)"
+    return 0
+  fi
+  lreal="$(readlink -f "$launcher")"
+  [ "$(readlink -f "$here")" = "$lreal" ] \
+    || c_warn "pi on this PATH is $here, not cel's launcher $launcher: launches from here run that copy. Fix: remove $here, or put ${launcher%/*} ahead of ${here%/*}"
+  for f in "${CEL_SYSTEMD_DIR:-$HOME/.config/systemd/user}"/cel*.service; do
+    [ -f "$f" ] || continue
+    path="$(_doctor_unit_path "$f")" || continue
+    found="$(_doctor_path_lookup pi "$path")" || continue
+    [ "$(readlink -f "$found")" = "$lreal" ] \
+      || c_warn "${f##*/}: pi on its PATH is $found, not cel's launcher $launcher: what the unit starts runs that copy. Fix: remove $found, or put ${launcher%/*} ahead of ${found%/*} in the unit"
+  done
+  return 0
+}
+
+# The PATH a unit sets: its last `Environment=PATH=` or `export PATH="..."` in
+# ExecStart, drop-ins after the unit; $HOME expanded and the inherited $PATH
+# left out (the user manager's own, without cel's directories).
+_doctor_unit_path() { # <unit file>
+  local x line v=""
+  for x in "$1" "$1.d"/*.conf; do
+    [ -f "$x" ] || continue
+    while IFS= read -r line; do
+      case "$line" in
+        'Environment="PATH='*) v="${line#Environment=\"PATH=}"; v="${v%%\"*}" ;;
+        'Environment=PATH='*) v="${line#Environment=PATH=}"; v="${v%% *}" ;;
+        ExecStart=*'export PATH="'*) v="${line#*export PATH=\"}"; v="${v%%\"*}" ;;
+      esac
+    done < "$x"
+  done
+  [ -n "$v" ] || return 1
+  v="${v//\$HOME/$HOME}"; v="${v//:\$PATH/}"; v="${v//\$PATH:/}"
+  printf '%s' "$v"
+}
+
+_doctor_path_lookup() { # <bin> <PATH> -> the first executable of that name
+  local d IFS=:
+  for d in $2; do
+    [ -n "$d" ] && [ -f "$d/$1" ] && [ -x "$d/$1" ] && { printf '%s/%s' "$d" "$1"; return 0; }
+  done
+  return 1
+}
+
 # SANDBOXES (docs/sandboxes.md): both units (active, heartbeat age), live
 # sandboxes, month-to-date spend and keep-and-alert records. Read straight
 # from the files, so it works whether or not the runtime is built.
@@ -1140,6 +1194,7 @@ cmd_doctor() {
     fi
   done
   doctor_shim_lines || fail=1
+  doctor_pi_launcher_lines
 
   c_hd "Authentication"
   if have gh; then

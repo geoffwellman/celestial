@@ -33,6 +33,12 @@ STORE="${XDG_DATA_HOME:-$HOME/.local/share}/cel/tools/pi"
 LAUNCHER="$HOME/.local/bin/pi"
 MARK='# cel pi launcher'
 MISE_DATA="${MISE_DATA_DIR:-$HOME/.local/share/mise}"
+# A tree that stopped being what launches reach this long ago or less is kept
+# whatever /proc says: a launcher that resolved it just before the switch, or
+# a shim that found the legacy copy just before its link went, may not have
+# exec'd yet, and a process that has not started carries no marker.
+GRACE="${CEL_PI_RETIRE_GRACE:-60}"
+[[ "$GRACE" =~ ^[0-9]+$ ]] || GRACE=60
 # This process and what it starts are no session: a marker inherited from the
 # pi this ran under stays on that pi, which keeps its tree anyway.
 unset CEL_PI_TREE
@@ -46,9 +52,13 @@ _complete() { # <dir> <version>
 }
 
 # One pid using <dir>, or nothing. Every check is one process over all of
-# /proc; another user's process cannot be read and is not counted.
+# /proc; another user's process cannot be read and is not counted. /proc
+# names real paths (and the launcher exports CEL_PI_TREE as one), so <dir> is
+# compared as its real path: a store reached through a symlink is the same
+# store.
 _holder() { # <dir>
-  local d="$1" hit
+  local d hit
+  d="$(readlink -f -- "$1")" || return 1
   hit="$(find /proc/[0-9]*/exe /proc/[0-9]*/cwd /proc/[0-9]*/fd -maxdepth 1 \
     \( -lname "$d" -o -lname "$d/*" \) -print 2>/dev/null | grep -v "^/proc/$$/" | head -1)" || true
   [ -z "$hit" ] || { hit="${hit#/proc/}"; printf '%s' "${hit%%/*}"; return 0; }
@@ -59,19 +69,42 @@ _holder() { # <dir>
   return 1
 }
 
-# A pi launched before the launcher (no CEL_PI_TREE) running a mise node,
-# which is how the legacy global's shim ran it: which legacy tree it loads
-# cannot be told, so it keeps every legacy tree.
+# A pi started without the launcher (no CEL_PI_TREE) on a mise node, which
+# is how the legacy global's shim ran it: which legacy tree it loads cannot be
+# told, so it keeps every legacy tree. It is a pi by its name once pi has
+# renamed itself, and before that by its command line (`node <...>/pi` or a
+# path into the package). Read with builtins: a grep for the package name
+# would find its own command line.
 _unmarked_pi() {
-  local c p exe
-  for c in $( { grep -lsx pi /proc/[0-9]*/comm 2>/dev/null || true; } ); do
-    p="${c%/comm}"
-    [ -r "$p/environ" ] || continue
-    ! grep -qsz '^CEL_PI_TREE=' "$p/environ" || continue
-    exe="$(readlink "$p/exe" 2>/dev/null)" || continue
-    case "$exe" in "$MISE_DATA"/installs/*) printf '%s' "${p#/proc/}"; return 0 ;; esac
+  local mise e p x comm hit
+  local -a env argv
+  mise="$(readlink -f -- "$MISE_DATA")" || return 1
+  for e in $(find /proc/[0-9]*/exe -maxdepth 0 -lname "$mise/installs/*" 2>/dev/null); do
+    p="${e%/exe}"
+    [ "${p#/proc/}" != "$$" ] || continue
+    mapfile -d '' env 2>/dev/null < "$p/environ" || continue
+    hit=1
+    for x in ${env[@]+"${env[@]}"}; do case "$x" in CEL_PI_TREE=*) hit=0; break ;; esac; done
+    [ "$hit" = 1 ] || continue
+    comm=""; { read -r comm < "$p/comm"; } 2>/dev/null || continue
+    hit=0
+    [ "$comm" != pi ] || hit=1
+    mapfile -d '' argv 2>/dev/null < "$p/cmdline" || continue
+    for x in ${argv[@]+"${argv[@]:1:2}"}; do
+      case "$x" in */pi|*"/node_modules/$PKG/"*) hit=1 ;; esac
+    done
+    [ "$hit" = 0 ] || { printf '%s' "${p#/proc/}"; return 0; }
   done
   return 1
+}
+
+# Was <tree> what launches reached within the grace? Its `.cel-retired`
+# stamp is the moment it stopped being.
+_recent() { # <tree>
+  local s
+  [ -f "$1/.cel-retired" ] || return 1
+  s="$(stat -c %Y -- "$1/.cel-retired" 2>/dev/null)" || return 1
+  [ $(( $(date +%s) - s )) -lt "$GRACE" ]
 }
 
 # Each real mise node release (aliases such as `lts` are links, skipped).
@@ -92,6 +125,7 @@ _retire_legacy_links() {
     l="$d/bin/pi"
     [ -L "$l" ] || continue
     case "$(readlink "$l")" in *"lib/node_modules/$PKG/"*) ;; *) continue ;; esac
+    : > "$d/lib/node_modules/$PKG/.cel-retired" 2>/dev/null || true
     rm -f -- "$l"; removed=1
     say "pi: launches no longer reach the copy under node ${d##*/} (its files stay until nothing runs it)"
   done < <(_nodes)
@@ -112,7 +146,9 @@ _collect() {
   for d in "$STORE"/*/; do
     d="${d%/}"; v="${d##*/}"
     [ -d "$d" ] && [ ! -L "$d" ] && [ "$v" != "$cur" ] || continue
-    if pid="$(_holder "$d")"; then
+    if _recent "$d"; then
+      say "pi $v kept: launches reached it less than ${GRACE}s ago"
+    elif pid="$(_holder "$d")"; then
       say "pi $v kept: in use (pid $pid)"
     else
       rm -rf -- "$d"; say "pi $v removed (nothing runs it)"
@@ -120,7 +156,9 @@ _collect() {
   done
   while IFS= read -r d; do
     [ -d "$d/lib/node_modules/$PKG" ] && [ ! -e "$d/bin/pi" ] || continue
-    if pid="$(_holder "$d/lib/node_modules/$PKG")" || pid="$(_unmarked_pi)"; then
+    if _recent "$d/lib/node_modules/$PKG"; then
+      say "pi under node ${d##*/} kept: launches reached it less than ${GRACE}s ago"
+    elif pid="$(_holder "$d/lib/node_modules/$PKG")" || pid="$(_unmarked_pi)"; then
       say "pi under node ${d##*/} kept: pid $pid may run it"
     else
       rm -rf -- "$d/lib/node_modules/$PKG"; say "pi under node ${d##*/} removed (nothing runs it)"
@@ -164,7 +202,7 @@ SH
 }
 
 _install() { # <version|latest>
-  local want="$1" dir tmp got
+  local want="$1" dir tmp got was
   if [ "$want" = latest ]; then
     want="$(npm view "$PKG" version)" || die "npm view $PKG version failed"
   fi
@@ -185,8 +223,12 @@ _install() { # <version|latest>
     rm -rf -- "$dir"
     mv -T "$tmp" "$dir"
   fi
+  was="$(readlink "$STORE/current" 2>/dev/null || true)"
   ln -sfn "$want" "$STORE/.current.$$"
   mv -T "$STORE/.current.$$" "$STORE/current"
+  # the moment launches stopped reaching it, for the collection's grace
+  [ -z "$was" ] || [ "$was" = "$want" ] || [ ! -d "$STORE/$was" ] || : > "$STORE/$was/.cel-retired"
+  rm -f -- "$dir/.cel-retired"
   _write_launcher
   _retire_legacy_links
   say "pi $want is what pi launches ($dir)"
