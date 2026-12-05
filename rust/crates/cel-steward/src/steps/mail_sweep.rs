@@ -664,10 +664,7 @@ mod tests {
     fn mailbox_want_is_cel_runs_naming() {
         assert_eq!(mailbox_want("root"), "core");
         assert_eq!(mailbox_want("widget-orch"), "widget-orch");
-        assert_eq!(
-            mailbox_want("widget-wg-1-feature"),
-            "widget-wg-1-feature"
-        );
+        assert_eq!(mailbox_want("widget-wg-1-feature"), "widget-wg-1-feature");
     }
 
     #[test]
