@@ -2,6 +2,7 @@
 source "$CEL_ROOT/lib/common.sh"
 source "$CEL_ROOT/tests/lib/rt-fixture.sh"
 source "$CEL_ROOT/tests/lib/steward-parity.sh"
+source "$CEL_ROOT/tests/lib/serve-fixture.sh"
 
 # THE UNLEDGERED REPORT (rust/crates/cel-steward/src/steps/unledgered.rs), run
 # as `cel steward --step unledgered_report` against a fixture box: unledgered
@@ -23,6 +24,8 @@ _ul_box() {
     CEL_SERVE_CGROUP_ROOT="$X/cgroup" CEL_UNLEDGERED_MIN_AGE_MIN=0
   mkdir -p "$CEL_SERVE_STATE" "$X/proc" "$X/cgroup" "$X/alpha/repos/widget/web" "$X/alpha/products/bundle" \
     "$X/alpha/.cel/solo/bundle" "$X/alpha/notes" "$X/elsewhere"
+  # every fixture server pid is a live process in the fake /proc
+  serve_fixture_alive $(seq 3900001 3900099)
   printf '#!/usr/bin/env bash\nexit 0\n' > "$CEL_SERVE_SYSTEMCTL"; chmod +x "$CEL_SERVE_SYSTEMCTL"
   printf 'workspaces:\n  alpha: {path: "%s/alpha"}\n' "$X" > "$CEL_REGISTRY"
   printf 'name: alpha\nrepos: [{name: widget}, {name: slots, lane: builder}]\nproducts:\n  - {name: bundle, repos: [widget, slots]}\n' \

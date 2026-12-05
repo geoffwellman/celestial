@@ -336,7 +336,7 @@ _serve_adopt_rows() {
       [ -n "$pid" ] || continue
       jq -cn --argjson pid "$pid" --argjson port "${port:-0}" --argjson mem "$(( ${rss:-0} / 1024 ))" \
         --argjson age "${elapsed:-0}" --arg cwd "$cwd" --arg command "$command" \
-        --arg pid_start "$(_serve_pid_start "$pid")" \
+        --arg pid_start "$(_serve_pid_start_in "${CEL_SERVE_PROC_ROOT:-/proc}" "$pid")" \
         '{pid:$pid,pid_start:$pid_start,port:$port,memory_mb:$mem,age_seconds:$age,worktree:$cwd,command:$command,managed:false}'
     done <<<"$CEL_SERVE_PROC_DATA"
   else
@@ -366,15 +366,26 @@ _serve_adopt_rows() {
         '{pid:$pid,pid_start:$pid_start,port:$port,memory_mb:$mem,age_seconds:$age,worktree:$cwd,command:$command,managed:false}'
     done <<<"$listen_pids"
   fi
-  if [ -n "${CEL_SERVE_ADOPT_DATA:-}" ]; then printf '%s\n' "$CEL_SERVE_ADOPT_DATA" | jq -c '.[] | . + {managed:false}'; fi
+  # the suite's rows, listed as a scan lists them: a pid's start time read
+  # from the proc root now, unless the row brings its own
+  if [ -n "${CEL_SERVE_ADOPT_DATA:-}" ]; then
+    while IFS= read -r row; do
+      pid="$(jq -r '.pid // 0' <<<"$row")"
+      if [[ "$pid" =~ ^[1-9][0-9]*$ ]] && [ "$(jq -r 'has("pid_start")' <<<"$row")" = false ]; then
+        row="$(jq -c --arg s "$(_serve_pid_start_in "${CEL_SERVE_PROC_ROOT:-/proc}" "$pid")" '. + {pid_start:$s}' <<<"$row")"
+      fi
+      printf '%s\n' "$row"
+    done < <(printf '%s\n' "$CEL_SERVE_ADOPT_DATA" | jq -c '.[] | . + {managed:false}')
+  fi
   local description execstart
   while IFS= read -r unit; do
     [ -n "$unit" ] || continue
     local short="${unit%.service}"
     [ -f "$(_serve_file "$short")" ] && continue
-    # Celestial's own services (cel-dash, cel-pages, cel-auth-gateway, ...)
-    # are the plane, not previews; only cel-serve-* units are servers it ran.
-    case "$short" in cel-serve-*) ;; cel-*) continue ;; esac
+    # Celestial's own services are the plane, not previews
+    # (_serve_cel_own_unit). Any other cel-* name - a cel-serve-* unit it ran
+    # for someone, or a unit only named like the plane's - is judged below.
+    _serve_cel_own_unit "$short" && continue
     description="$(_serve_systemctl show "$unit" -p Description --value 2>/dev/null || true)"
     execstart="$(_serve_systemctl show "$unit" -p ExecStart --value 2>/dev/null || true)"
     case "$unit $description $execstart" in
@@ -383,6 +394,23 @@ _serve_adopt_rows() {
     esac
     _serve_unit_row "$short" "$execstart"
   done < <(_serve_systemctl list-units --type=service --state=running --plain --no-legend 2>/dev/null | awk '{print $1}')
+}
+
+# CELESTIAL'S OWN UNITS: the user services cel installs and runs as the plane.
+# One by name is the plane only when systemd loaded it from the unit file cel
+# writes for it (its FragmentPath), never by the name alone: anything can
+# `systemd-run --user --unit=cel-x` a dev server.
+_SERVE_CEL_UNITS=(cel-sandbox-proxy cel-sandbox-lifecycle cel-dash cel-pages cel-pages-public
+  cel-auth-gateway cel-gateway-lan cel-steward)
+_serve_cel_own_unit() { # <unit> -> 0 when it is one of cel's own, loaded from cel's unit file
+  local u="${1%.service}" n
+  for n in "${_SERVE_CEL_UNITS[@]}"; do
+    [ "$u" = "$n" ] || continue
+    [ "$(_serve_systemctl show "$u.service" -p FragmentPath --value 2>/dev/null)" \
+      = "${CEL_SYSTEMD_DIR:-$HOME/.config/systemd/user}/$u.service" ]
+    return
+  done
+  return 1
 }
 
 _serve_cgroup_is_ledgered_unit() { # <cgroup-path> <unit...>
@@ -537,10 +565,14 @@ _serve_not_a_preview() { # <pid> <command> [port]
     cg="$(awk -F: '$1 == "0" {print $3; exit}' "$proc/$pid/cgroup" 2>/dev/null || true)"
     unit="${cg##*/}"
     # only services of the user's own manager - a system service (a CI
-    # runner, sshd) says nothing about what the process inside it serves
+    # runner, sshd) says nothing about what the process inside it serves.
+    # Celestial's own units are the plane (_serve_cel_own_unit); any other
+    # cel-* name - a cel-serve-* unit, or one only named like the plane's -
+    # earns nothing from its name and is judged as a loose process.
     case "$cg" in
       */user@*.service/*.service)
-        case "$unit" in *cel-serve-*|*server*|*preview*|*dev*|*wrangler*|*vite*|*playground*) ;; *) return 0 ;; esac ;;
+        _serve_cel_own_unit "$unit" && return 0
+        case "$unit" in cel-*|*server*|*preview*|*dev*|*wrangler*|*vite*|*playground*) ;; *) return 0 ;; esac ;;
     esac
   fi
   _serve_ignored "$cmd"
@@ -627,7 +659,7 @@ _serve_covering_server() { # <pid> -> name, or status 1
 }
 
 serve_adopt_json() {
-  local rows row pid unit id f kind
+  local rows row pid unit id f kind start
   local -a ledger_units=() ledger_starts=()
   local -A ledger_pids=() ledger_names=() covered=()
   mapfile -t ledger_starts < <(_serve_ledgered_pid_starts)
@@ -657,6 +689,17 @@ serve_adopt_json() {
       [[ -n "${ledger_pids[$pid]:-}" ]] && continue
       [[ -n "${covered[$pid]:-}" ]] && continue
       if [ "${#ledger_units[@]}" -gt 0 ] && _serve_pid_in_ledgered_unit "$pid" "${ledger_units[@]}"; then continue; fi
+      # A LOOSE PID IS JUDGED ONLY WHILE IT IS THE PROCESS THAT WAS LISTED: its
+      # start time read again now must be the one read when it was listed. One
+      # gone since (or never readable - no start time), or another process by
+      # now, is dropped: its cgroup and argv can no longer be read, and a unit
+      # restarting mid-scan (cel update) left its own service reported as a
+      # loose preview. The next scan sees whatever listens there then. A unit
+      # row is the unit's, judged by its name.
+      if [ -z "$(jq -r '.unit // ""' <<<"$row")" ]; then
+        start="$(jq -r '.pid_start // ""' <<<"$row")"
+        [ -n "$start" ] && [ "$(_serve_pid_start_in "${CEL_SERVE_PROC_ROOT:-/proc}" "$pid")" = "$start" ] || continue
+      fi
     fi
     # a unit row is already judged by its name (and the ignore list); a loose
     # pid is judged here

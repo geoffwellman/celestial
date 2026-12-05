@@ -2,12 +2,14 @@
 # cel serve fixture coverage. Every systemd and process view is fixture-backed.
 source "$CEL_ROOT/lib/common.sh"
 source "$CEL_ROOT/lib/serve.sh"
+source "$CEL_ROOT/tests/lib/serve-fixture.sh"
 
 test_serve_adoption_never_kills_unledgered_processes() {
   local t
   t="$(mktemp -d)"
-  export CEL_SERVE_STATE="$t/state" CEL_SERVE_SYSTEMCTL="$t/systemctl"
+  export CEL_SERVE_STATE="$t/state" CEL_SERVE_SYSTEMCTL="$t/systemctl" CEL_SERVE_PROC_ROOT="$t/proc"
   mkdir -p "$CEL_SERVE_STATE"
+  serve_fixture_alive 4321
   cat > "$CEL_SERVE_SYSTEMCTL" <<'EOF'
 #!/usr/bin/env bash
 printf '%s\n' "$*" >> "$CEL_SERVE_STATE/calls"
@@ -20,7 +22,7 @@ EOF
   assert_eq "$(printf '%s' "$out" | jq -r '.[0].pid')" "4321"
   assert_eq "$(printf '%s' "$out" | jq -r '.[0].managed')" "false"
   assert_contains "$(cat "$CEL_SERVE_STATE/calls")" "--user list-units --type=service --state=running --plain --no-legend"
-  unset CEL_SERVE_ADOPT_DATA CEL_SERVE_PROC_DATA CEL_SERVE_STATE CEL_SERVE_SYSTEMCTL
+  unset CEL_SERVE_ADOPT_DATA CEL_SERVE_PROC_DATA CEL_SERVE_STATE CEL_SERVE_SYSTEMCTL CEL_SERVE_PROC_ROOT
   rm -rf "$t"
 }
 
@@ -44,8 +46,9 @@ test_serve_cgroup_match_respects_service_boundaries() {
 test_serve_adoption_hides_pids_owned_by_ledgered_servers() {
   local t rows
   t="$(mktemp -d)"
-  export CEL_SERVE_STATE="$t/state" CEL_SERVE_SYSTEMCTL="$t/systemctl" CEL_SERVE_PROC_DATA=''
+  export CEL_SERVE_STATE="$t/state" CEL_SERVE_SYSTEMCTL="$t/systemctl" CEL_SERVE_PROC_DATA='' CEL_SERVE_PROC_ROOT="$t/proc"
   mkdir -p "$CEL_SERVE_STATE"
+  serve_fixture_alive 4321 4322 4323
   printf '#!/usr/bin/env bash\nexit 0\n' > "$CEL_SERVE_SYSTEMCTL"
   chmod +x "$CEL_SERVE_SYSTEMCTL"
   printf '%s\n' '{"name":"preview","unit":"cel-serve-preview","owner":"worker","workspace":"alpha"}' > "$CEL_SERVE_STATE/preview.json"
@@ -56,7 +59,7 @@ test_serve_adoption_hides_pids_owned_by_ledgered_servers() {
   rows="$(serve_adopt_json)"
   assert_eq "$(printf '%s' "$rows" | jq 'length')" "1"
   assert_eq "$(printf '%s' "$rows" | jq -r '.[0].pid')" "4323"
-  unset CEL_SERVE_STATE CEL_SERVE_SYSTEMCTL CEL_SERVE_PROC_DATA CEL_SERVE_ADOPT_DATA
+  unset CEL_SERVE_STATE CEL_SERVE_SYSTEMCTL CEL_SERVE_PROC_DATA CEL_SERVE_ADOPT_DATA CEL_SERVE_PROC_ROOT
   rm -rf "$t"
 }
 
@@ -248,14 +251,15 @@ test_serve_adopts_a_unit_under_set_u() {
 # box's serve.ignore list; a plain dev server still is.
 test_serve_adoption_skips_agents_and_ignored_tools() {
   local t; t="$(mktemp -d)"
-  export CEL_SERVE_STATE="$t/state" CEL_SERVE_SYSTEMCTL="$t/systemctl" CEL_CONFIG_FILE="$t/config.yaml"
+  export CEL_SERVE_STATE="$t/state" CEL_SERVE_SYSTEMCTL="$t/systemctl" CEL_CONFIG_FILE="$t/config.yaml" CEL_SERVE_PROC_ROOT="$t/proc"
   mkdir -p "$CEL_SERVE_STATE"
+  serve_fixture_alive 1001 1002 1003 1004
   printf '#!/usr/bin/env bash\ntrue\n' > "$CEL_SERVE_SYSTEMCTL"; chmod +x "$CEL_SERVE_SYSTEMCTL"
   printf 'serve:\n  ignore: ".hermes/, ssh-agent"\n' > "$CEL_CONFIG_FILE"
   CEL_SERVE_PROC_DATA=$'1001\t44961\t4096\t60\t/w/p\tomp --auto-approve --hook x\n1002\t0\t4096\t60\t/w\t/usr/bin/node /x/bin/pi --mode rpc\n1003\t0\t4096\t60\t/h\tpython3 -c import /home/u/.hermes/agent serve\n1004\t5173\t4096\t60\t/w/app\tnode node_modules/.bin/vite --port 5173'
   local out; out="$(serve_adopt_json)"
   assert_eq "$(printf '%s' "$out" | jq -c '[.[].pid]')" "[1004]"
-  unset CEL_SERVE_PROC_DATA CEL_SERVE_STATE CEL_SERVE_SYSTEMCTL CEL_CONFIG_FILE
+  unset CEL_SERVE_PROC_DATA CEL_SERVE_STATE CEL_SERVE_SYSTEMCTL CEL_CONFIG_FILE CEL_SERVE_PROC_ROOT
   rm -rf "$t"
 }
 test_serve_a_pid_in_a_non_preview_service_is_not_a_candidate() {
@@ -300,7 +304,7 @@ test_serve_agent_harness_browsers_are_not_unledgered_servers() {
   local scope="/user.slice/user-1000.slice/user@1000.service/app.slice/app-org.chromium.Chromium-%s.scope"
   _serve_fake_proc() { # <pid> <ppid> <port|-> <argv...>; port - means not listening
     local pid="$1" ppid="$2" port="$3" d; shift 3; d="$CEL_SERVE_PROC_ROOT/$pid"
-    mkdir -p "$d"
+    mkdir -p "$d"; serve_fixture_alive "$pid"
     printf 'Name:\tx\nPPid:\t%s\n' "$ppid" > "$d/status"
     printf '%s\0' "$@" > "$d/cmdline"
     # shellcheck disable=SC2059
@@ -324,6 +328,107 @@ test_serve_agent_harness_browsers_are_not_unledgered_servers() {
   out="$(serve_adopt_json)"
   assert_eq "$(printf '%s' "$out" | jq -c '[.[].pid] | sort')" '[2021,2030,2031]'
   unset CEL_SERVE_STATE CEL_SERVE_PROC_ROOT CEL_SERVE_SYSTEMCTL CEL_CONFIG_FILE CEL_SERVE_ADOPT_DATA CEL_SERVE_PROC_DATA
+  rm -rf "$t"
+}
+
+# CELESTIAL'S OWN SERVICES ARE NEVER UNLEDGERED, by the user unit their
+# process runs in (its cgroup), never by port: on 5 Dec 2026 the steward named
+# `cel on port 8318 in /home/geoff` - cel-sandbox-proxy.service's own process,
+# caught while `cel update` restarted the unit. The listener was listed alive
+# and judged after it had exited: its cgroup could no longer be read, so it
+# counted as a loose preview. A loose pid whose start time is gone, unknown,
+# or another process's by now is not reported - the next scan sees whatever
+# runs there then. A unit is cel's own only when it is one cel installs AND
+# systemd loaded it from the unit file cel writes: a `cel-x` name alone (a
+# `systemd-run --unit=cel-evil`, a transient cel-dash) earns nothing. The same
+# port from a foreign process is reported.
+test_serve_celestials_own_units_and_vanished_listeners_are_not_unledgered() {
+  local t out; t="$(mktemp -d)"
+  export CEL_SERVE_STATE="$t/state" CEL_SERVE_PROC_ROOT="$t/proc" CEL_SERVE_SYSTEMCTL="$t/systemctl"
+  export CEL_CONFIG_FILE="$t/config.yaml" CEL_SERVE_PROC_DATA='' CEL_SYSTEMD_DIR="$t/units"
+  mkdir -p "$CEL_SERVE_STATE" "$CEL_SERVE_PROC_ROOT" "$t/frag"
+  printf '{}\n' > "$CEL_CONFIG_FILE"
+  # `show <unit> -p FragmentPath --value` answers from $t/frag/<unit>; nothing else is running
+  cat > "$CEL_SERVE_SYSTEMCTL" <<EOF
+#!/usr/bin/env bash
+[ "\$2 \$5" = "show FragmentPath" ] && cat "$t/frag/\$3" 2>/dev/null
+exit 0
+EOF
+  chmod +x "$CEL_SERVE_SYSTEMCTL"
+  printf '%s\n' "$t/units/cel-sandbox-proxy.service" > "$t/frag/cel-sandbox-proxy.service"
+  printf '%s\n' "$t/units/cel-pages.service" > "$t/frag/cel-pages.service"
+  printf '%s\n' /run/user/1000/systemd/transient/cel-dash.service > "$t/frag/cel-dash.service"
+  local app="/user.slice/user-1000.slice/user@1000.service/app.slice" cel="/home/u/.local/share/cel/bin/current/cel"
+  _serve_live() { # <pid> <start> <cgroup>
+    local d="$CEL_SERVE_PROC_ROOT/$1"; mkdir -p "$d"
+    printf '%s (x) S 1 1 1 0 -1 0 0 0 0 0 0 0 0 0 20 0 1 0 %s 0 0\n' "$1" "$2" > "$d/stat"
+    printf '0::%s\n' "$3" > "$d/cgroup"
+  }
+  _serve_row() { # <pid> <start> <port> <command>
+    jq -cn --argjson pid "$1" --arg s "$2" --argjson port "$3" --arg c "$4" \
+      '{pid:$pid,pid_start:$s,port:$port,memory_mb:1,age_seconds:2400,worktree:"/home/u",command:$c}'
+  }
+  # not reported: the sandbox proxy and the pages server, alive in the units
+  # cel wrote
+  _serve_live 3001 700 "$app/cel-sandbox-proxy.service"
+  _serve_live 3002 700 "$app/cel-pages.service"
+  # the proxy listed alive, gone by the time it is judged (a unit restart)
+  # a pid listed alive that is another process by the time it is judged
+  _serve_live 3004 999 "/user.slice/user-1000.slice/session-4.scope"
+  # a pid whose start time could not be read when it was listed
+  _serve_live 3007 700 "/user.slice/user-1000.slice/session-4.scope"
+  # reported: a foreign process on the same port, in a login session
+  _serve_live 3005 700 "/user.slice/user-1000.slice/session-4.scope"
+  # a cel-serve-* unit Celestial ran but has no record of
+  _serve_live 3006 700 "$app/cel-serve-demo.service"
+  # a dev server in a unit only named like the plane's
+  _serve_live 3008 700 "$app/cel-evil.service"
+  # one in a transient unit named like cel's own (not loaded from cel's file)
+  _serve_live 3009 700 "$app/cel-dash.service"
+  CEL_SERVE_ADOPT_DATA="$(jq -sc . <<<"$(_serve_row 3001 700 8318 "$cel sandbox-proxy")
+$(_serve_row 3002 700 8320 "$cel pages")
+$(_serve_row 3003 700 8318 "$cel sandbox-proxy")
+$(_serve_row 3004 700 8318 "node server.js")
+$(_serve_row 3007 '' 8318 "node server.js")
+$(_serve_row 3005 700 8318 "node squat.js --port 8318")
+$(_serve_row 3006 700 8400 "node demo.js")
+$(_serve_row 3008 700 5173 "node app.js")
+$(_serve_row 3009 700 7770 "node dash.js")")"
+  export CEL_SERVE_ADOPT_DATA
+  out="$(serve_adopt_json)"
+  assert_eq "$(printf '%s' "$out" | jq -c '[.[].pid] | sort')" '[3005,3006,3008,3009]' \
+    || { unset CEL_SERVE_STATE CEL_SERVE_PROC_ROOT CEL_SERVE_SYSTEMCTL CEL_CONFIG_FILE CEL_SERVE_ADOPT_DATA CEL_SERVE_PROC_DATA CEL_SYSTEMD_DIR; rm -rf "$t"; return 1; }
+  unset CEL_SERVE_STATE CEL_SERVE_PROC_ROOT CEL_SERVE_SYSTEMCTL CEL_CONFIG_FILE CEL_SERVE_ADOPT_DATA CEL_SERVE_PROC_DATA CEL_SYSTEMD_DIR
+  rm -rf "$t"
+}
+
+# The unit pass trusts a cel-* name no more than the pid pass: a running
+# cel-evil.service that looks like a dev server is offered, the unit cel
+# wrote is not.
+test_serve_unit_pass_offers_a_unit_only_named_like_celestials() {
+  local t out; t="$(mktemp -d)"
+  export CEL_SERVE_STATE="$t/state" CEL_SERVE_PROC_ROOT="$t/proc" CEL_SERVE_SYSTEMCTL="$t/systemctl"
+  export CEL_CONFIG_FILE="$t/config.yaml" CEL_SERVE_PROC_DATA='' CEL_SERVE_ADOPT_DATA='[]' CEL_SYSTEMD_DIR="$t/units"
+  export CEL_SERVE_CGROUP_ROOT="$t/cgroup"
+  mkdir -p "$CEL_SERVE_STATE" "$CEL_SERVE_PROC_ROOT"
+  printf '{}\n' > "$CEL_CONFIG_FILE"
+  cat > "$CEL_SERVE_SYSTEMCTL" <<EOF
+#!/usr/bin/env bash
+case "\$2 \$3 \$5" in
+  list-units*) printf 'cel-evil.service loaded active running x\ncel-dash.service loaded active running x\n' ;;
+  "show cel-dash.service FragmentPath") printf '%s\n' "$t/units/cel-dash.service" ;;
+  "show cel-evil.service FragmentPath") printf '%s\n' /run/user/1000/systemd/transient/cel-evil.service ;;
+  "show "*" Description") printf 'dev server\n' ;;
+  "show "*" ExecStart") printf '{ path=/usr/bin/node ; argv[]=/usr/bin/node vite.js }\n' ;;
+  "show "*" MainPID") printf '0\n' ;;
+esac
+exit 0
+EOF
+  chmod +x "$CEL_SERVE_SYSTEMCTL"
+  out="$(serve_adopt_json)"
+  assert_eq "$(printf '%s' "$out" | jq -c '[.[].unit] | sort')" '["cel-evil"]' \
+    || { unset CEL_SERVE_STATE CEL_SERVE_PROC_ROOT CEL_SERVE_SYSTEMCTL CEL_CONFIG_FILE CEL_SERVE_ADOPT_DATA CEL_SERVE_PROC_DATA CEL_SYSTEMD_DIR CEL_SERVE_CGROUP_ROOT; rm -rf "$t"; return 1; }
+  unset CEL_SERVE_STATE CEL_SERVE_PROC_ROOT CEL_SERVE_SYSTEMCTL CEL_CONFIG_FILE CEL_SERVE_ADOPT_DATA CEL_SERVE_PROC_DATA CEL_SYSTEMD_DIR CEL_SERVE_CGROUP_ROOT
   rm -rf "$t"
 }
 
@@ -405,7 +510,7 @@ test_serve_build_tool_daemons_are_not_unledgered_servers() {
   printf '#!/usr/bin/env bash\nexit 0\n' > "$CEL_SERVE_SYSTEMCTL"; chmod +x "$CEL_SERVE_SYSTEMCTL"
   _serve_fake_java() { # <pid> <port> <argv...>
     local pid="$1" port="$2"; shift 2
-    mkdir -p "$CEL_SERVE_PROC_ROOT/$pid"
+    serve_fixture_alive "$pid"
     printf '%s\0' "$@" > "$CEL_SERVE_PROC_ROOT/$pid/cmdline"
     CEL_SERVE_PROC_DATA+="$pid"$'\t'"$port"$'\t4096\t60\t/w/app\t'"$*"$'\n'
   }
@@ -508,7 +613,7 @@ test_serve_hermes_desktop_signature_is_not_a_preview() {
   chmod +x "$CEL_SERVE_SYSTEMCTL"
   _serve_hermes_proc() {
     local pid="$1" exe="$2"; shift 2
-    mkdir -p "$CEL_SERVE_PROC_ROOT/$pid"
+    serve_fixture_alive "$pid"
     ln -s "$exe" "$CEL_SERVE_PROC_ROOT/$pid/exe"
     printf '%s\0' "$@" > "$CEL_SERVE_PROC_ROOT/$pid/cmdline"
     CEL_SERVE_PROC_DATA+="$pid"$'\t5173\t4096\t60\t/tmp/fixture\tpython3 serve\n'
@@ -660,6 +765,9 @@ test_serve_a_vanished_permanent_server_is_dropped_with_one_note_never_restarted(
   _sp_acted && { echo "a vanished server was acted on: $(cat "$SP_CALLS")"; _sp_down; return 1; }
   # a permanent pid that exited goes at once: a pid never comes back
   local pid; sleep 60 & pid=$!
+  # the fake /proc shows it alive too: a listed pid is judged only while its
+  # start time is still the one it was listed with
+  mkdir -p "$CEL_SERVE_PROC_ROOT/$pid"; cp "/proc/$pid/stat" "$CEL_SERVE_PROC_ROOT/$pid/stat"
   CEL_SERVE_ADOPT_DATA="$(jq -cn --argjson pid "$pid" --arg s "$(_serve_pid_start "$pid")" \
     '[{pid:$pid,pid_start:$s,port:0,memory_mb:1,age_seconds:1,worktree:"/srv",command:"sleep",managed:false}]')"
   serve_adopt "$pid" shop-orch alpha permanent 0 "" || { kill "$pid"; _sp_down; return 1; }
