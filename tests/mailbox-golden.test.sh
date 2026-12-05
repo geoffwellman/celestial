@@ -1,0 +1,93 @@
+# shellcheck shell=bash
+# THE MAILBOX FORMAT IS PINNED TO ITS PROTOCOL NUMBER. During `cel update`'s
+# window an older runtime serves mail for a newer checkout (lib/rt.sh) only
+# while both report the same MAILBOX_PROTOCOL, so a change to what is written
+# on disk without a new number would let an old reader misread new mail.
+#
+# tests/fixtures/mailbox-golden/protocol-<N>/ holds what this checkout's
+# runtime writes for a fixed script of sends, an update, a resolution and two
+# reads - the mailbox records and the cursor files, ids, times and paths
+# replaced by placeholders - plus the contract's Files table
+# (docs/mailbox-contract.md, which names the generation, journal and archive
+# files too). Each golden is frozen by its hash below. So:
+#   - a format change without a new MAILBOX_PROTOCOL fails here (the written
+#     files differ from the frozen golden);
+#   - a new MAILBOX_PROTOCOL without its golden and its hash fails here;
+#   - editing an existing golden, rather than adding one, fails here.
+source "$CEL_ROOT/lib/common.sh"
+source "$CEL_ROOT/tests/lib/rt-fixture.sh"
+rt_fixture_install
+
+_GOLD="$CEL_ROOT/tests/fixtures/mailbox-golden"
+# protocol -> sha256 of its golden (_golden_hash). Add a line for a new
+# protocol; never change an existing one.
+_golden_pin() {
+  case "$1" in
+    1) printf '%s' '66e7a6886ffbad8d2fb6d5ad3243b0f38bde5d8a45dc6f6df2ed70cb0fe811b0' ;;
+    *) return 1 ;;
+  esac
+}
+_golden_hash() { # <dir> -> sha256 over every file's name and bytes, sorted
+  (cd "$1" && find . -type f | LC_ALL=C sort | while IFS= read -r f; do printf '%s\0' "$f"; cat "$f"; printf '\0'; done) | sha256sum | cut -d' ' -f1
+}
+_golden_protocol() { sed -n 's/^pub const MAILBOX_PROTOCOL: u32 = \([0-9][0-9]*\);$/\1/p' "$CEL_ROOT/rust/crates/cel-format/src/build.rs"; }
+# The contract's Files table: from `## Files` up to the next heading.
+_golden_files_table() { awk '/^## Files$/ {on = 1} on && /^## / && !/^## Files$/ {exit} on' "$CEL_ROOT/docs/mailbox-contract.md"; }
+
+# Writes the fixed script into a fresh inbox dir and prints it, normalised,
+# as the golden's layout: one file per mailbox file, plus files-table.md.
+_golden_write() { # <out dir>
+  local d out="$1" f
+  d="$(mktemp -d)"
+  ( cd "$d" || exit 1
+    export CEL_INBOX_DIR="$d/inbox" CEL_INBOX_ME=widget-orch TZ=UTC
+    unset HERDR_PANE_ID
+    local cel="$CEL_ROOT/bin/cel" id
+    "$cel" inbox send widget-orch "first status" --from widget-pr-7-review --workspace demo --kind status >/dev/null
+    "$cel" inbox send widget-orch "a blocker" --from widget-pr-7-review --workspace demo --kind escalation --fp golden-key >/dev/null
+    "$cel" inbox send widget-orch "the same blocker again" --from widget-pr-7-review --workspace demo --kind escalation --fp golden-key >/dev/null
+    "$cel" inbox send root "for root" --from widget-orch --workspace demo >/dev/null
+    "$cel" inbox read --for widget-orch --workspace demo >/dev/null
+    id="$(sed -n 2p "$CEL_INBOX_DIR/demo.jsonl" | jq -r .id)"
+    "$cel" inbox resolve "$id" --by widget-orch --workspace demo >/dev/null
+    CEL_INBOX_ME=console "$cel" inbox read --for root --workspace demo >/dev/null
+  ) || { rm -rf "$d"; return 1; }
+  mkdir -p "$out"
+  for f in "$d/inbox"/*; do
+    [ -f "$f" ] || continue
+    case "${f##*/}" in *.index*|*.lock) continue ;; esac   # the unread index is a cache, not the format
+    # ids are 19 digits; a time keeps its shape with every digit a 9
+    sed -E -e 's/[0-9]{19}/<ID>/g' -e ':t' -e 's/("ts":"[^"]*)[0-8]/\19/' -e 'tt' \
+      -e "s#\"cwd\":\"[^\"]*\"#\"cwd\":\"<CWD>\"#g" "$f" >"$out/${f##*/}"
+  done
+  _golden_files_table >"$out/files-table.md"
+  rm -rf "$d"
+}
+
+test_mailbox_golden_every_frozen_golden_matches_its_pin() {
+  local dir p want
+  for dir in "$_GOLD"/protocol-*; do
+    p="${dir##*/protocol-}"
+    want="$(_golden_pin "$p")" || { echo "tests/fixtures/mailbox-golden/protocol-$p has no pinned hash in _golden_pin"; return 1; }
+    assert_eq "$(_golden_hash "$dir")" "$want" || { echo "the protocol-$p golden was edited: a format change needs a new MAILBOX_PROTOCOL and a new golden, never an edit of a frozen one"; return 1; }
+  done
+}
+
+test_mailbox_golden_the_checkouts_protocol_has_its_golden() {
+  local p; p="$(_golden_protocol)"
+  [[ "$p" =~ ^[0-9]+$ ]] || { echo "cannot read MAILBOX_PROTOCOL"; return 1; }
+  [ -d "$_GOLD/protocol-$p" ] || { echo "MAILBOX_PROTOCOL is $p but tests/fixtures/mailbox-golden/protocol-$p is missing: a new protocol needs its golden (and its pin)"; return 1; }
+  _golden_pin "$p" >/dev/null || { echo "MAILBOX_PROTOCOL is $p with no pinned hash"; return 1; }
+}
+
+test_mailbox_golden_what_the_runtime_writes_is_the_protocols_golden() {
+  local p T out
+  p="$(_golden_protocol)"; T="$(mktemp -d)"
+  _golden_write "$T/now" || { rm -rf "$T"; return 1; }
+  out="$(diff -r "$_GOLD/protocol-$p" "$T/now")" || {
+    echo "the mailbox files written now differ from the protocol-$p golden - a format change needs a new MAILBOX_PROTOCOL (docs/mailbox-contract.md):"
+    printf '%s\n' "$out" | head -40
+    rm -rf "$T"; return 1
+  }
+  rm -rf "$T"
+}
