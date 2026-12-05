@@ -821,3 +821,26 @@ test_watchdog_fence_follows_path_crates() {
   assert_contains "$out" "cel-watchdog -> cel-format -> cel-steward -> libc"
   rm -rf "$T"
 }
+
+# A waiter names what it waits behind: the holder's pid, since when, where
+# and what it runs. A holder file a dead process left names nobody.
+test_build_slot_wait_names_the_live_holder() {
+  T="$(mktemp -d)"
+  export CEL_BUILD_SLOT_DIR="$T/slots" CEL_BUILD_SLOT_POLL=0.1 CEL_CONFIG_FILE="$T/none.yaml"
+  local holder
+  ( cd "$T" && cmd_build_slot -- sleep 1 ) 2>/dev/null &
+  holder=$!
+  for _ in $(seq 1 30); do [ -s "$T/slots/slot-0.holder" ] && break; sleep 0.1; done
+  ( cmd_build_slot -- true ) 2>"$T/err"
+  wait
+  assert_contains "$(cat "$T/err")" "waiting for a build slot (1 in use box-wide, held by pid $holder since " || { rm -rf "$T"; return 1; }
+  assert_contains "$(cat "$T/err")" " in $T: sleep 1)" || { rm -rf "$T"; return 1; }
+  # a stale record and a slot held by something that wrote none
+  printf '999999999\t0\t/nowhere\tgone\n' >"$T/slots/slot-0.holder"
+  ( exec 9>"$T/slots/slot-0.lock"; flock 9; sleep 1 ) &
+  sleep 0.2
+  ( cmd_build_slot -- true ) 2>"$T/err"
+  wait
+  assert_eq "$(cat "$T/err")" "build-slot: waiting for a build slot (1 in use box-wide) - not starting a second heavy build"
+  rm -rf "$T"
+}

@@ -192,6 +192,19 @@ boxguard_cargo_jobs() {
 # ── one heavy build at a time ────────────────────────────────────────────────
 _boxguard_slot_dir() { printf '%s' "${CEL_BUILD_SLOT_DIR:-${XDG_DATA_HOME:-$HOME/.local/share}/cel/build-slot}"; }
 
+# Who holds a slot: `<slot>.holder`, written by the holder once it has the
+# lock - its pid, when it took the slot, its working directory and command -
+# read by a waiter to say what it waits behind. Only a holder whose pid is
+# alive is named; a file a dead holder left says nothing.
+_boxguard_slot_holders() { # <dir> <slots> -> "pid P since HH:MM in DIR: CMD" lines
+  local i pid since cwd cmd
+  for ((i = 0; i < $2; i++)); do
+    IFS=$'\t' read -r pid since cwd cmd <"$1/slot-$i.holder" 2>/dev/null || continue
+    [[ "$pid" =~ ^[0-9]+$ ]] && kill -0 "$pid" 2>/dev/null || continue
+    printf 'pid %s since %s in %s: %s\n' "$pid" "$(date -d "@$since" '+%H:%M' 2>/dev/null || printf '%s' "$since")" "$cwd" "${cmd:0:160}"
+  done
+}
+
 cmd_build_slot() { # [--] <cmd...>
   [ "${1:-}" = "--" ] && shift
   [ $# -gt 0 ] || die "usage: cel build-slot -- <command...>   (one heavy build at a time across the box)"
@@ -199,7 +212,7 @@ cmd_build_slot() { # [--] <cmd...>
   # wrapping cargo) already holds a slot through its caller; waiting for
   # another would deadlock at one slot.
   if [ -n "${CEL_BUILD_SLOT_HELD:-}" ]; then "$@"; return; fi
-  local dir slots i fd="" said=0
+  local dir slots i fd="" said=0 held
   dir="$(_boxguard_slot_dir)"; mkdir -p "$dir" || die "build-slot: cannot create $dir"
   slots="$(boxguard_build_slots)"; [ "$slots" -ge 1 ] || slots=1
   while :; do
@@ -207,6 +220,8 @@ cmd_build_slot() { # [--] <cmd...>
       exec {fd}>"$dir/slot-$i.lock" || continue
       if flock -n "$fd"; then
         [ -n "${CARGO_BUILD_JOBS:-}" ] || export CARGO_BUILD_JOBS="$(boxguard_cargo_jobs)"
+        held="$*"; held="${held//[$'\t\n']/ }"
+        printf '%s\t%s\t%s\t%s\n' "${BASHPID:-$$}" "$(date +%s)" "$PWD" "$held" >"$dir/slot-$i.holder" 2>/dev/null || true
         # The command inherits the descriptor, so the slot is held exactly as
         # long as the build (and anything it forked) runs.
         local rc=0; CEL_BUILD_SLOT_HELD=1 "$@" || rc=$?
@@ -216,7 +231,8 @@ cmd_build_slot() { # [--] <cmd...>
       exec {fd}>&-
     done
     if [ "$said" -eq 0 ]; then
-      printf 'build-slot: waiting for a build slot (%s in use box-wide) - not starting a second heavy build\n' "$slots" >&2
+      held="$(_boxguard_slot_holders "$dir" "$slots" | paste -sd ';' - | sed 's/;/; /g')"
+      printf 'build-slot: waiting for a build slot (%s in use box-wide%s) - not starting a second heavy build\n' "$slots" "${held:+, held by $held}" >&2
       said=1
     fi
     sleep "${CEL_BUILD_SLOT_POLL:-2}"

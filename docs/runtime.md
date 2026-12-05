@@ -43,11 +43,29 @@ Before the `exec` it checks the runtime:
 
 * no runtime installed: it stops with `cel: runtime not built: run cel update`;
 * a runtime built from another commit: it stops with
-  `cel: runtime is <a>, checkout is <b>: run cel update`.
+  `cel: runtime is <a>, checkout is <b>: run cel update` - except for
+  `cel inbox` (below).
 
 A ported command has no bash left to fall back to, so there is no fallback.
-Only the test suite may run a skewed runtime, and only with
+Only the test suite may run a skewed runtime for any command, and only with
 `CEL_RT_ALLOW_SKEW=1`.
+
+**The update window.** Between a merge reaching the checkout and `cel update`
+switching `current` to its build, the checkout is ahead of the runtime, and
+that build can wait a long time behind the build slot. Mail does not stop for
+it: `cel inbox` (and with it every bash command that mails or reads mail -
+`cel decide`, `cel status`, `cel fleet`, `cel sessions`) is served by the
+installed runtime, with one line on stderr naming
+both commits, as long as that runtime speaks the checkout's mailbox protocol
+(its `cel version` against `MAILBOX_PROTOCOL` in `rust/crates/cel-format`). A
+different or unreadable protocol is refused: a format an older reader would
+misread is a new protocol ([mailbox-contract.md](mailbox-contract.md)).
+`cel gc`, `cel steward` and `cel sandbox` keep the refusal, and `cel solo
+land` and `cel run` (any launch but `--dry-run`) refuse the window outright,
+before they do anything: their behaviour must be the checkout's own.
+
+While `cel update` waits for the build slot it says so on stderr, naming the
+slot's holder (pid, since when, its directory and command).
 
 `cel setup`, `cel update`, `cel version`, `cel doctor` and `cel shellenv` never
 go through the table: they are what repairs the runtime.

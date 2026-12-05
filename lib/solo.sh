@@ -607,6 +607,11 @@ cmd_solo_land() { # <ref> [--workspace W]
   case "${CEL_ROLE:-}" in
     reviewer) die "cel solo land: a ${CEL_ROLE} does not merge - the product's agent lands an approved PR" ;;
   esac
+  # A merge's checks and its reviewer's retirement are this checkout's code:
+  # never run them through the update window (lib/rt.sh).
+  # shellcheck source=lib/rt.sh
+  . "$CEL_ROOT/lib/rt.sh"
+  rt_require_current "cel solo land"
   local ref="$1" workspace=""; shift
   while [ $# -gt 0 ]; do
     case "$1" in
