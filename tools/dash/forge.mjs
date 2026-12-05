@@ -3,7 +3,8 @@
 // lib/workspace.sh, from workspace.yaml), never guessed from a URL here.
 // GitHub is read as the workspace's account (ws_gh: its `github.user`'s
 // token, never the box's active login, and refused when that account is not
-// logged in); Forgejo through `cel pr list`, with its own token. A repo that
+// logged in; with none declared, the box's gh login, as every cel gh call
+// does); Forgejo through `cel pr list`, with its own token. A repo that
 // no account the workspace declares can read answers `denied` with why, so a
 // card says "no account with access" rather than a bare failure; any other
 // failure is null - a blip, retried, never cached.
@@ -39,28 +40,22 @@ export const createForge = ({ CEL_ROOT, cel }) => {
   const ghDenied = (user, err) => {
     const out = GH_LOGGED_OUT.exec(err);
     if (out) return `no account with access: gh account '${out[1]}' is not logged in on this box`;
-    if (GH_DENIED.test(err)) return `no account with access: ${user ? `gh account '${user}'` : "this box's gh account"} cannot read it`;
+    if (GH_DENIED.test(err)) return `no account with access: ${user ? `gh account '${user}'` : "the box's gh login (no github.user declared)"} cannot read it`;
     return null;
   };
   const fjDenied = (err) => (FJ_DENIED.test(err) ? `no account with access: ${err.split('\n').find((l) => FJ_DENIED.test(l)).replace(/^forge[^:]*: /, '').trim()}` : null);
 
-  // How one workspace's repos are read, from one shell: { user: its
-  // github.user or '', forge: repo -> 'github' | 'forgejo' }; a repo the
-  // plane cannot place is absent, and the answer is null when the shell
-  // did not answer.
-  const access = async (ws) => {
-    const names = ws.repos.map((r) => r && r.name).filter(Boolean);
-    const r = await exec('bash', ['-c', '. "$0/lib/workspace.sh" && w=$1 && shift && printf "@\\t%s\\n" "$(ws_github_user "$w")"'
-      + ' && for n; do p="$(forge_repo "$w" "$n" "$w/repos/$n" 2>/dev/null | jq -r .provider 2>/dev/null)"; printf "%s\\t%s\\n" "$n" "${p:--}"; done',
-    CEL_ROOT, ws.path, ...names], 20000);
-    if (!r.ok) return null;
-    const forge = new Map(); let user = '';
-    for (const line of r.out.split('\n')) {
-      const [n, p] = line.split('\t');
-      if (n === '@') user = p || '';
-      else if (n && (p === 'github' || p === 'forgejo')) forge.set(n, p);
-    }
-    return { user, forge };
+  // How one repo is read, from one shell of its own (so a slow workspace
+  // never holds another repo up): { user: the workspace's github.user or
+  // '', forge: 'github' | 'forgejo' | null when the plane cannot place it },
+  // or null when the shell did not answer.
+  const access = async (ws, r) => {
+    const a = await exec('bash', ['-c', '. "$0/lib/workspace.sh" && printf "%s\\t" "$(ws_github_user "$1")"'
+      + ' && forge_repo "$1" "$2" "$1/repos/$2" 2>/dev/null | jq -r .provider 2>/dev/null; true',
+    CEL_ROOT, ws.path, r.name], 20000);
+    if (!a.ok) return null;
+    const [user, p] = a.out.replace(/\s+$/, '').split('\t');
+    return { user: user || '', forge: p === 'github' || p === 'forgejo' ? p : null };
   };
 
   // Forgejo's normalised record (lib/forge.sh fj_pr) in the shape gh gives
@@ -68,8 +63,9 @@ export const createForge = ({ CEL_ROOT, cel }) => {
   const fromForge = (p) => ({ number: p.number, title: p.title || '', url: p.url || '', headRefName: p.head_ref || '',
     mergeable: MERGEABLE[p.mergeable] || 'UNKNOWN', reviewDecision: '', updatedAt: p.updated_at || null,
     createdAt: p.created_at || null, mergedAt: p.merged_at || null, isDraft: !!p.draft, author: { login: p.author || '' } });
-  const celList = async (ws, repo, state, limit) => {
-    const r = await exec(cel(), ['pr', 'list', repo, state, '--workspace', ws.name, '--json', '--limit', String(limit)], 60000);
+  const celList = async (ws, repo, state, limit, since) => {
+    const r = await exec(cel(), ['pr', 'list', repo, state, '--workspace', ws.name, '--json', '--limit', String(limit),
+      ...(since ? ['--since', since] : [])], 60000);
     if (!r.ok) { const why = fjDenied(r.err); return why ? { denied: why } : null; }
     const rows = parseList(r.out);
     return rows ? { rows: rows.map(fromForge) } : null;
@@ -77,7 +73,7 @@ export const createForge = ({ CEL_ROOT, cel }) => {
 
   // { rows } | { denied: <why> } | null - the open PRs, gh's field names
   const openPrs = async (ws, r, how, fields, limit = 200) => {
-    const provider = how && how.forge.get(r.name);
+    const provider = how && how.forge;
     if (provider === 'forgejo') return celList(ws, r.name, 'open', limit);
     if (provider !== 'github' || !r.slug) return null;
     const g = await wsGh(ws, ['pr', 'list', '--repo', r.slug, '--state', 'open', '--json', fields, '--limit', String(limit)], 30000);
@@ -89,17 +85,13 @@ export const createForge = ({ CEL_ROOT, cel }) => {
   // Merged PRs are fetched BY DATE, not by count, so a busy repo's oldest
   // days never quietly empty. GitHub's search answers at most 1000 per query:
   // a full page is followed by another ending at the oldest day seen, and PRs
-  // are de-duplicated by number. Forgejo has no date search: its merged list,
-  // newest first, is cut at the window's start.
+  // are de-duplicated by number. Forgejo has no date search: `cel pr list
+  // --since` stops paging once a page is older than the window.
   const MERGE_PAGE = 1000;
   const ymdUtc = (t) => new Date(t).toISOString().slice(0, 10);
   const mergedPrs = async (ws, r, how, since) => {
-    const provider = how && how.forge.get(r.name);
-    if (provider === 'forgejo') {
-      const v = await celList(ws, r.name, 'merged', MERGE_PAGE);
-      if (!v || v.denied) return v;
-      return { rows: v.rows.filter((p) => p.mergedAt && Date.parse(p.mergedAt) >= since) };
-    }
+    const provider = how && how.forge;
+    if (provider === 'forgejo') return celList(ws, r.name, 'merged', MERGE_PAGE, ymdUtc(since));
     if (provider !== 'github' || !r.slug) return null;
     const start = ymdUtc(since);
     const seen = new Map();

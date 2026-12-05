@@ -80,8 +80,10 @@ EOF
   TOKEN="$(curl -sf "http://127.0.0.1:$DASH_PORT/api/session" | jq -r .csrfToken)"
 }
 # the healed ask must see gh's answer, not the degraded one served while a
-# slow retry runs: give the retry all the time it needs
-_v2_boot_failing_gh() { _V2_FAIL_GH=1 CEL_DASH_DEGRADED_WAIT_MS=20000 CEL_DASH_DEGRADED_RETRY_MS=1 _v2_boot; }
+# slow retry runs: give the retry all the time it needs, and hold a failed
+# repo read back for no time (test_v2_a_failed_repo_read_is_negative_cached
+# covers the hold)
+_v2_boot_failing_gh() { _V2_FAIL_GH=1 CEL_DASH_DEGRADED_WAIT_MS=20000 CEL_DASH_DEGRADED_RETRY_MS=1 CEL_DASH_REPO_RETRY_MS=1 _v2_boot; }
 _v2_down() {
   _dash_stop_group "${DASH_PID:-}"
   # the server's CLI children are stopped and joined above; the retry only
@@ -525,6 +527,8 @@ if [ "\$1 \$2" = "pr list" ]; then
     "tool open") printf '[{"number":7,"title":"tool pr","state":"open","head_ref":"T-7","draft":false,"mergeable":"conflicting","updated_at":"2026-12-02T00:00:00Z","url":"https://forge.example.invalid/team/tool/pulls/7"}]'; exit 0 ;;
     "tool merged") printf '[{"number":6,"title":"tool done","state":"merged","head_ref":"T-6","created_at":"%s","merged_at":"%s","url":"https://forge.example.invalid/team/tool/pulls/6"}]' "$(_v2_ago 90000)" "$(_v2_ago 3600)"; exit 0 ;;
     locked\ *) echo "forge: no Forgejo API token for forge.example.invalid - create one in Forgejo (Settings > Applications) and save it to ~/.config/cel/forge/forge.example.invalid.token with mode 600" >&2; exit 1 ;;
+    flaky\ *) echo "forge pr_list: connection refused" >&2; exit 1 ;;
+    hung\ *) sleep 30; printf '[]'; exit 0 ;;
   esac
 fi
 exec "$T/bin/cel.base" "\$@"
@@ -571,6 +575,53 @@ test_v2_prs_say_the_declared_account_is_not_logged_in() {
     "no account with access: gh account 'bot' is not logged in on this box"
   # never the box's own login instead
   if grep -q ' --repo bundle/' "$T/gh-token.log" 2>/dev/null; then echo "gh ran without the declared account: $(cat "$T/gh-token.log")"; _v2_down; return 1; fi
+  _v2_down
+}
+
+# With no github.user declared, a repo is read as the box's gh login - cel's
+# own rule for every gh call - and a refusal says so.
+test_v2_prs_without_a_declared_account_read_as_the_box_login() {
+  _v2_boot
+  mv "$T/bin/gh" "$T/bin/gh.base"
+  printf '#!/usr/bin/env bash\nprintf "%%s %%s\\n" "${GH_TOKEN:-none}" "$*" >> "%s/gh-token.log"\ncase "$*" in *alpha/widget*) echo "GraphQL: Could not resolve to a Repository" >&2; exit 1;; esac\nexec "%s/bin/gh.base" "$@"\n' "$T" "$T" > "$T/bin/gh"
+  chmod +x "$T/bin/gh"
+  local f
+  f="$(_v2_get "$(_v2_url 'fleet?ws=alpha')")"
+  assert_eq "$(printf '%s' "$f" | jq -r '.unreadable[0].reason')" "no account with access: the box's gh login (no github.user declared) cannot read it"
+  assert_eq "$(grep ' --repo alpha/widget' "$T/gh-token.log" | awk '{print $1}' | sort -u)" "none"
+  _v2_down
+}
+
+# A failed read is not asked again for a while; a hung repo is `reading`
+# while the others answer at once.
+test_v2_a_failed_repo_read_is_negative_cached() {
+  export CEL_DASH_DEGRADED_RETRY_MS=1
+  _v2_boot
+  _v2_bundle_forges
+  printf '  - {name: flaky, url: "git@forge.example.invalid:team/flaky.git", forge: forgejo, host: forge.example.invalid}\n' >> "$T/bundle/workspace.yaml"
+  local f
+  f="$(_v2_get "$(_v2_url 'fleet?ws=bundle')")"
+  assert_eq "$(printf '%s' "$f" | jq -r '.unreadable[] | select(.repo == "flaky") | .reason')" "unavailable"
+  sleep 0.2
+  f="$(_v2_get "$(_v2_url 'fleet?ws=bundle')")"
+  assert_eq "$(printf '%s' "$f" | jq -r '.unreadable[] | select(.repo == "flaky") | .reason')" "unavailable"
+  assert_eq "$(grep -c 'pr list flaky open' "$T/cel-pr.log")" "1"
+  _v2_down
+}
+test_v2_one_hung_repo_does_not_hold_the_others() {
+  export CEL_DASH_REPO_BUDGET_MS=1500
+  _v2_boot
+  _v2_bundle_forges
+  printf '  - {name: hung, url: "git@forge.example.invalid:team/hung.git", forge: forgejo, host: forge.example.invalid}\n' >> "$T/bundle/workspace.yaml"
+  local f t0 dt h
+  t0="$(date +%s%N)"
+  f="$(_v2_get "$(_v2_url 'fleet?ws=bundle')")"
+  dt=$(( ($(date +%s%N) - t0) / 1000000 ))
+  [ "$dt" -lt 12000 ] || { echo "fleet waited ${dt} ms on a hung repo"; _v2_down; return 1; }
+  assert_eq "$(printf '%s' "$f" | jq -c '[.prs[].repo] | sort')" '["fine","tool"]'
+  assert_eq "$(printf '%s' "$f" | jq -c '[.reading[].repo]')" '["hung"]'
+  h="$(_v2_get "$(_v2_url 'home?ws=bundle')")"
+  assert_contains "$(printf '%s' "$h" | jq -c '.loading')" '"prs:hung"'
   _v2_down
 }
 

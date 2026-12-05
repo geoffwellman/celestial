@@ -553,6 +553,28 @@ test_forgejo_pr_list_reads_every_page_and_filters_like_github() {
   rm -rf "$T"
 }
 
+# --since reads no further back than it must: Forgejo stops paging once a
+# whole page was updated before the day (sorted most recently updated
+# first), keeps what was merged on or after it, and counts --limit over the
+# merged ones; GitHub passes it to its search.
+test_pr_list_since_stops_paging_and_filters() {
+  _fj_ws
+  : > "$FJ_LOG"
+  assert_eq "$(forge_pr_list "$T" widget merged --since 2026-11-08 | jq -c 'map(.number)')" '[]' || { rm -rf "$T"; return 1; }
+  assert_contains "$(cat "$FJ_LOG")" "pulls?state=closed&sort=recentupdate&limit=50&page=1" || { rm -rf "$T"; return 1; }
+  if grep -q 'page=2' "$FJ_LOG"; then echo "read past a page older than since: $(cat "$FJ_LOG")"; rm -rf "$T"; return 1; fi
+  : > "$FJ_LOG"
+  assert_eq "$(forge_pr_list "$T" widget merged --since 2026-11-07 | jq -c 'map(.number)')" '[27]' || { rm -rf "$T"; return 1; }
+  assert_contains "$(cat "$FJ_LOG")" "page=2" || { rm -rf "$T"; return 1; }
+  assert_eq "$(forge_pr_list "$T" widget merged --limit 1 | jq -c 'map(.number)')" '[27]' || { rm -rf "$T"; return 1; }
+  assert_fails forge_pr_list "$T" widget merged --since yesterday || { rm -rf "$T"; return 1; }
+  rm -rf "$T"
+  _forge_ws git@github.com:acme/widget.git; _forge_gh_stub
+  forge_pr_list "$T" widget merged --since 2026-11-01 >/dev/null || { cat "$GH_LOG"; rm -rf "$T"; return 1; }
+  assert_contains "$(cat "$GH_LOG")" "pr list --repo acme/widget --state merged --search merged:>=2026-11-01" || { rm -rf "$T"; return 1; }
+  rm -rf "$T"
+}
+
 # A Forgejo PR's files: every page (the stub serves one file a page), both
 # sides of a rename, an empty previous_filename dropped.
 test_forgejo_pr_files_reads_every_page_and_both_sides_of_a_rename() {
