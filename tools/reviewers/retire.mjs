@@ -184,6 +184,15 @@ export function validatedProcessEvidence(tree, r, declared, rootPath) {
     const a = p.argv;
     // A watcher is the runtime's direct child in either shape
     // (inbox-watch-programs.mjs): bash, or the one-process Rust watcher.
+    // THREAT MODEL: this check guards against ACCIDENTS - retiring a reviewer
+    // that is still working because some process under it was misread - not
+    // against a malicious agent of the same user. That agent can already
+    // signal the reviewer directly, and ~/.local/share/cel/bin is writable by
+    // this user: a binary planted at bin/<a real commit>/cel, run as
+    // `current/cel inbox watch ...` and unlinked, passes as a watcher whose
+    // runtime folder `cel update` pruned. That was spoofable before the
+    // removed-runtime case too (plant it, run it, leave it); no content hash
+    // is taken, by decision.
     const watch = inboxWatchShape(p, rootPath, commit => rootCommit(rootPath, commit));
     if (p.ppid === root.pid && watch) {
       const options = watch.options, pairs = new Map();
