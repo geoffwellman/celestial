@@ -539,13 +539,13 @@ test_v2_load_without_samples_says_collecting_and_has_current() {
 # Running services: the box's own (pages, the one dashboard) beside every
 # workspace's declared services; no per-workspace dashboard rows, and the one
 # dashboard is this server - up.
-test_v2_services_lists_box_and_workspace_services() {
+test_v2_services_lists_host_and_workspace_services() {
   _v2_boot
   printf 'name: bundle\ndash:\n  port: 1\nservices:\n  - name: gadget-preview\n    url: http://127.0.0.1:2\n' > "$T/bundle/workspace.yaml"
   local s; s="$(_v2_get "$(_v2_url 'services?ws=all')")"
   local names; names="$(printf '%s' "$s" | jq -r '[.items[] | .name + "@" + .ws] | join(",")')"
-  assert_contains "$names" "pages@box"
-  assert_contains "$names" "dashboard@box"
+  assert_contains "$names" "pages@host"
+  assert_contains "$names" "dashboard@host"
   assert_contains "$names" "gadget-preview@bundle"
   assert_eq "$(printf '%s' "$s" | jq -r '[.items[] | select(.name | startswith("dashboard "))] | length')" "0"
   assert_eq "$(printf '%s' "$s" | jq -r '.items[] | select(.name == "dashboard") | .state')" "up"

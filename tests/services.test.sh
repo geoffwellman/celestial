@@ -252,21 +252,21 @@ _svc_box_setup() { # writes a fixture services.d and box state dir
 
 # Outside any workspace there is still something to say: from ~ the box's own
 # services are all there is to look at.
-test_box_services_are_listed_outside_any_workspace() {
+test_host_services_are_listed_outside_any_workspace() {
   _svc_box_setup
   printf '{"name":"cel-auth-broker","url":"http://127.0.0.1:47311","cmd":"omp auth-broker serve","health":"/"}\n' \
     > "$CEL_SERVICES_D/cel-auth-broker.json"
   local out; out="$(cd "$T" && "$CEL" services 2>&1)"
-  assert_contains "$out" "box"
+  assert_contains "$out" "services - host"
   assert_contains "$out" "cel-auth-broker"
   local js; js="$(cd "$T" && "$CEL" services --json)"
-  assert_eq "$(printf '%s' "$js" | jq -r '.[0].workspace')" box
+  assert_eq "$(printf '%s' "$js" | jq -r '.[0].workspace')" host
   _svc_teardown
 }
 
 # Inside a workspace the box rows come AFTER the workspace's own: the question
 # an operator is asking there is about the workspace first.
-test_box_services_follow_the_workspace_rows_inside_a_workspace() {
+test_host_services_follow_the_workspace_rows_inside_a_workspace() {
   _svc_box_setup
   printf 'name: alpha\nservices:\n  - {name: builder, url: "http://127.0.0.1:4322"}\n' > "$T/alpha/workspace.yaml"
   printf '{"name":"cel-auth-gateway","port":47411,"cmd":"omp auth-gateway serve"}\n' \
@@ -275,10 +275,10 @@ test_box_services_follow_the_workspace_rows_inside_a_workspace() {
   assert_eq "$(printf '%s' "$js" | jq -r '.[0].name')" builder
   assert_eq "$(printf '%s' "$js" | jq -r '.[0].workspace')" alpha
   assert_eq "$(printf '%s' "$js" | jq -r '.[1].name')" cel-auth-gateway
-  assert_eq "$(printf '%s' "$js" | jq -r '.[1].workspace')" box
+  assert_eq "$(printf '%s' "$js" | jq -r '.[1].workspace')" host
   # a bare `port:` is a url: the port is the handle everything else keys off
   assert_eq "$(printf '%s' "$js" | jq -r '.[1].port')" 47411
-  assert_contains "$("$CEL" services --workspace alpha)" "box"
+  assert_contains "$("$CEL" services --workspace alpha)" "services - host"
   _svc_teardown
 }
 
