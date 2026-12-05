@@ -29,6 +29,59 @@ test_reviewer_cargo_is_the_planes_shim_and_only_a_reviewers() {
   rm -rf "$T"
 }
 
+# THE SHIM NEVER WAITS FOR A LOCK ITS OWN CALLER HOLDS. A reviewer that runs
+# the suite in a checkout from before rt_cargo's re-entrancy marker gets that
+# checkout's rt_cargo: it takes the folder's lock (inside cel build-slot) and
+# runs `cargo clean` - with the lock's descriptor still open - which is the
+# reviewer's shim, the plane's code, whose rt_cargo then waited for that same
+# lock forever, holding the box's build slot. A fake cargo that records what
+# it ran. -> T, TGT, BIN (the fake's folder), RAN
+_rc_fake_cargo() {
+  T="$(mktemp -d)" && T="$(cd "$T" && pwd -P)"
+  TGT="$T/target" BIN="$T/bin" RAN="$T/ran"
+  mkdir -p "$BIN" "$T/ws" "$TGT"
+  : >"$T/ws/Cargo.toml"
+  cat >"$BIN/cargo" <<EOF
+#!/usr/bin/env bash
+case "\$1" in
+  locate-project) printf '%s/Cargo.toml\n' "\$PWD" ;;
+  *) printf '%s\n' "\$*" >>'$RAN' ;;
+esac
+EOF
+  chmod +x "$BIN/cargo"
+}
+# An rt_cargo as #393 shipped it: the folder's lock taken, no marker, the
+# descriptor left open for cargo.
+_rc_old_rt_cargo() { # <cargo args...>
+  ( exec {fd}>>"$TGT/.cel-checkout.lock" && flock "$fd" || exit 1
+    unset CEL_RT_CARGO_HELD
+    cd "$T/ws" && cargo "$@" )
+}
+test_reviewer_cargo_under_an_old_rt_cargo_holding_the_lock_does_not_wait_for_it() {
+  _rc_fake_cargo
+  local rc=0
+  ( export PATH="$CEL_ROOT/tools/reviewers/bin:$BIN:$PATH" CARGO_TARGET_DIR="$TGT"
+    timeout 20 bash -c "$(declare -f _rc_old_rt_cargo); T='$T' TGT='$TGT'; _rc_old_rt_cargo clean --workspace" ) || rc=$?
+  assert_eq "$rc" 0 || { echo "the shim under an old rt_cargo waited for its caller's lock (124: timed out)"; rm -rf "$T"; return 1; }
+  assert_eq "$(cat "$RAN")" "clean --workspace" || { rm -rf "$T"; return 1; }
+  rm -rf "$T"
+}
+# ... while a lock another process holds - another reviewer's build - is still
+# waited for: the fence stays.
+test_reviewer_cargo_still_waits_for_a_lock_another_build_holds() {
+  _rc_fake_cargo
+  local t0 rc=0
+  flock "$TGT/.cel-checkout.lock" sleep 3 &
+  sleep 0.5
+  t0=$SECONDS
+  ( cd "$T/ws" && PATH="$CEL_ROOT/tools/reviewers/bin:$BIN:$PATH" CARGO_TARGET_DIR="$TGT" timeout 20 cargo test ) || rc=$?
+  wait
+  assert_eq "$rc" 0 || { rm -rf "$T"; return 1; }
+  [ $((SECONDS - t0)) -ge 2 ] || { echo "the shim did not wait for another build's lock"; rm -rf "$T"; return 1; }
+  assert_eq "$(cat "$RAN")" "test" || { rm -rf "$T"; return 1; }
+  rm -rf "$T"
+}
+
 # Two PRs of one repo, each in its own reviewer's checkout: PR 2's (state
 # start_time) made first, then PR 1's (state wip). -> T, TGT (their shared
 # target folder)
