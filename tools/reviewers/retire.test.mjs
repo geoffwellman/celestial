@@ -148,6 +148,7 @@ test('every Pi 1.5 footer variant of this checkout is recognized, nothing else i
   for (const footer of unknown) refusal(() => emptyComposer(capture('', footer), cwd), 'unknown_pi_footer');
   // A status line still says when something is under way.
   refusal(() => emptyComposer(capture('', `${cwd} (review-widget)\n${stats}\ninbox: 1 pending`), cwd), 'unsettled_terminal_tail', 'protected');
+  refusal(() => emptyComposer(capture('', `${cwd} (review-widget)\n${stats}\nci: retry 2/3`), cwd), 'unsettled_terminal_tail', 'protected');
   // The stats line is Pi's own shape from its start - counters, then the
   // usage - not any line with a usage-like token in it: a 2-line footer whose
   // second line is an extension status is not Pi's stats line.
@@ -161,6 +162,79 @@ test('every Pi 1.5 footer variant of this checkout is recognized, nothing else i
     assert.equal(typeof emptyComposer(capture('', `${cwd} (review-widget)\n23.4%/200k (auto)  ${model}\nci: green`), cwd), 'string', model);
   }
   refusal(() => emptyComposer(capture('', `${cwd} (review-widget)\n23.4%/200k (auto)  kimi-k2-thinking\nbuild running`), cwd), 'unsettled_terminal_tail', 'protected');
+});
+
+// A Pi started through cel's launcher loads pi-statusline, which replaces
+// Pi's footer (fixtures/pi-1.8.0-statusline-idle-footer.txt is a real one: an
+// idle reviewer's checkout, a git root, shown by its name; only that name and
+// the model are placeholders).
+test('the pi-statusline footer of a live idle Pi 1.8.0 pane is recognized', () => {
+  const real = fs.readFileSync(new URL('./fixtures/pi-1.8.0-statusline-idle-footer.txt', import.meta.url), 'utf8');
+  const live = (text = real) => {
+    const content = `Review complete; verdict recorded.\n\n${text}`;
+    return { content, eof: true, total: Buffer.byteLength(content) };
+  };
+  const parent = fs.mkdtempSync(path.join(os.tmpdir(), 'statusline-'));
+  try {
+    const checkout = path.join(parent, 'widget-pr-7');
+    fs.mkdirSync(path.join(checkout, '.git'), { recursive: true });
+    assert.equal(typeof emptyComposer(live(), checkout), 'string');
+    // the directory is this checkout's, nothing else
+    for (const other of ['widget-pr-70', 'widget', 'other']) {
+      const elsewhere = path.join(parent, other);
+      fs.mkdirSync(path.join(elsewhere, '.git'), { recursive: true });
+      refusal(() => emptyComposer(live(), elsewhere), 'unknown_pi_footer');
+    }
+  } finally {
+    fs.rmSync(parent, { recursive: true, force: true });
+  }
+});
+
+test('every pi-statusline footer of this checkout is recognized, nothing else is', () => {
+  const home = process.env.HOME;
+  assert.ok(home && home !== '/');
+  // not a git checkout: the path, `~`-relative inside HOME, its last three parts
+  const checkout = path.join(home, 'no-git-fixture/reviews/widget-pr-7');
+  const E = '\ue0b4';
+  const row = (...blocks) => `░▒▓${blocks.map(b => ` ${b}${E}`).join('')}`;
+  const head = '🤖 widget-model 🧠 low', dir = '📁 no-git-fixture/reviews/widget-pr-7', git = '🌿 detached', ctx = '🪟 ctx 8.0%/1.0m';
+  const footer = (...lines) => capture('', lines.join('\n'));
+  const accepted = [
+    [row(head, dir, git, ctx)],
+    [row(head, dir, git, `${ctx} 🕒 12:34`)],
+    [row('🤖 widget-model 🧠 max', dir, '🌿 main ⇡1', '🪟 ctx ?/200k')],
+    [row('🤖 widget-model', dir, ctx)], // no thinking, no branch: dropped for width
+    [row(head, dir, git, ctx), '🔌  bg 1 done · Shift↓ · /bg-clear'],
+    [row(head, dir, git, ctx), 'ci: green', 'inbox: 0 unread'],
+  ];
+  for (const lines of accepted) assert.equal(typeof emptyComposer(footer(...lines), checkout), 'string', lines.join('\n'));
+  const unknown = [
+    [row(head, '📁 no-git-fixture/reviews/widget-pr-70', git, ctx)],
+    [row(head, '📁 ~/no-git-fixture/reviews/widget-pr-7', git, ctx)], // longer than the extension shows
+    [row(head, git, ctx)], // no directory: nothing proves the checkout
+    [row(git, dir, ctx)], // no model
+    [row(head, dir, git)], // no context usage
+    [row(head, dir, git, ctx, ctx)],
+    [row(head, dir, dir, git, ctx)],
+    [row(head, '📂 no-git-fixture/reviews/widget-pr-7', git, ctx)],
+    [row(head, dir, git, '🪟 ctx 8.0%/1.0m (auto)')],
+    [row(head, dir, git, ctx).slice(0, -1)], // cut off: no closing separator
+    [row(head, dir, git, ctx).replace('🤖', ' 🤖')], // not the compact density
+    [row(head, dir, git, ctx).replace(' 🧠', ' • 🧠')], // a separator style
+    [row(head, dir, git, ctx), row(head, dir, git, ctx)], // a second row, or more than two statuses
+    [row(head, dir, git, ctx), 'ci: green', 'inbox: 0 unread', 'another line'],
+    [`${checkout} (detached)`, row(head, dir, git, ctx)],
+  ];
+  for (const lines of unknown) refusal(() => emptyComposer(footer(...lines), checkout), 'unknown_pi_footer');
+  // a tool under way, a prompt waiting, a streaming turn, a busy status line
+  const busy = [
+    [row(head, dir, git, `⚙️ bash ${ctx}`)],
+    [row(head, dir, git, `⌨ waiting for select · Pick one ${ctx}`)],
+    [row(head, dir, git, `💭 thinking ${ctx}`)],
+    [row(head, dir, git, ctx), '🔌  bg 1 running · Shift↓'],
+    [row(head, dir, git, ctx), 'gateway: retry in 5s'],
+  ];
+  for (const lines of busy) refusal(() => emptyComposer(footer(...lines), checkout), 'unsettled_terminal_tail', 'protected');
 });
 
 const protocolRequest = phase => ({ version: 1, type: 'cel-reviewer-retirement-request', phase, nonce: 'fixture-nonce', name: 'widget-pr-7-review', pid: 123, pid_start: '456', native_session: '/tmp/widget-session.jsonl', created_at: 1000, expires_at: 16000, ...(phase === 'exit' ? { expected_leaf: 'final' } : {}) });

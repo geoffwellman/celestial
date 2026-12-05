@@ -1,0 +1,2 @@
+### Fixed
+- Reviewer retirement (`cel gc`, `cel solo land`) refused every pi reviewer started through cel's pi launcher with `unknown_pi_footer`: those panes load the pi-statusline extension, whose one-row footer replaces pi's own. Its default layout is now recognized, still fail-closed: the row must show this reviewer's checkout, its model and its context usage, and a running tool, a pending prompt, a streaming turn or a busy status line keeps the reviewer running. Any other layout is still `unknown_pi_footer`.
