@@ -398,7 +398,8 @@ test('every inbox watch program is listed by hash, and the jq child is recognise
 });
 
 // Both watcher shapes, alone and mixed (fixtures/inbox-watchers.json): bash
-// with its listed children, and the Rust watcher, one process with none.
+// with its listed children, and the Rust watcher, one process with none -
+// also once a later `cel update` pruned the runtime folder it runs from.
 test('a bash watcher with its listed children and a Rust watcher with none are owned, alone or mixed; a Rust watcher with any child is not', () => {
   const base = fs.mkdtempSync(path.join(os.tmpdir(), 'widget-watchers-'));
   try {
@@ -406,13 +407,17 @@ test('a bash watcher with its listed children and a Rust watcher with none are o
     fs.mkdirSync(path.join(base, 'data', 'cel', 'bin', commit), { recursive: true });
     fs.symlinkSync(path.join(base, 'data'), path.join(base, 'data-link'));
     const bin = path.join(base, 'data-link', 'cel', 'bin'), realBin = fs.realpathSync(path.join(base, 'data', 'cel', 'bin'));
-    const launch = '/tmp/widget-launch', r = { name: 'widget-pr-7-review', workspace: '/tmp/widget-workspace' };
+    const launch = path.join(base, 'plane'), r = { name: 'widget-pr-7-review', workspace: '/tmp/widget-workspace' };
+    fs.mkdirSync(path.join(launch, 'bin'), { recursive: true }); fs.writeFileSync(path.join(launch, 'bin/cel'), '');
+    const git = (...a) => spawnSync('git', ['-C', launch, '-c', 'user.name=widget', '-c', 'user.email=widget@example.invalid', '-c', 'commit.gpgsign=false', ...a], { encoding: 'utf8' });
+    for (const a of [['init', '-q'], ['add', '.'], ['commit', '-qm', 'release']]) assert.equal(git(...a).status, 0);
+    const release = git('rev-parse', 'HEAD').stdout.trim();
     const env = { CEL_REX_RECORD: '/tmp/widget-state/widget-pr-7-review.json', CEL_ROOT: launch, CEL_AGENT_NAME: r.name, CEL_ROLE: 'reviewer', CEL_WORKSPACE: r.workspace };
-    const values = { $REALBIN: realBin, $BIN: bin, $ROOT: launch, $COMMIT: commit, $WHO: r.name, $JQPRE285: PRE_285_WATCH_JQ, $JQ285: WATCH_JQ_285 };
-    const fill = text => text.replace(/\$(?:REALBIN|BIN|ROOT|COMMIT|WHO|JQPRE285|JQ285)/g, key => values[key]);
-    const proc = ([pid, ppid, pgrp, argv, exe]) => {
+    const values = { $REALBIN: realBin, $BIN: bin, $ROOT: launch, $COMMIT: commit, $RELEASE: release, $WHO: r.name, $JQPRE285: PRE_285_WATCH_JQ, $JQ285: WATCH_JQ_285 };
+    const fill = text => text.replace(/\$(?:REALBIN|BIN|ROOT|COMMIT|RELEASE|WHO|JQPRE285|JQ285)/g, key => values[key]);
+    const proc = ([pid, ppid, pgrp, argv, exe, unlinked = false]) => {
       const filled = argv.map(fill);
-      return { pid, ppid, pgrp, start: String(1000 + pid), comm: path.basename(filled[0]), cwd, exe: exe ? fill(exe) : `/usr/bin/${path.basename(filled[0])}`, argv: filled, env };
+      return { pid, ppid, pgrp, start: String(1000 + pid), comm: path.basename(filled[0]), cwd, exe: exe ? fill(exe) : `/usr/bin/${path.basename(filled[0])}`, exeUnlinked: unlinked, argv: filled, env };
     };
     const { cases } = JSON.parse(fs.readFileSync(new URL('./fixtures/inbox-watchers.json', import.meta.url), 'utf8'));
     assert.ok(cases.some(c => c.name.startsWith('mixed')) && cases.some(c => c.name.startsWith('Rust')));

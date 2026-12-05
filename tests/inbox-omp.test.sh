@@ -274,9 +274,10 @@ const { execFileSync } = cp;
 // survive): while set, the event is swallowed before any listener sees it.
 const emit = cp.ChildProcess.prototype.emit;
 cp.ChildProcess.prototype.emit = function (ev, ...a) { return globalThis.__dropExit && ev === 'exit' ? false : emit.call(this, ev, ...a); };
-// Reviewer retirement, stubbed to hand its prepare/restore callbacks out.
+// Reviewer retirement, stubbed to hand its prepare/restore callbacks out and
+// count its starts; while __retireRefuse is set it cannot arm (returns null).
 require('node:module').registerHooks({ resolve: (spec, c, next) => spec === './reviewer-retirement.mjs'
-  ? { url: 'data:text/javascript,export function startReviewerRetirement(o){globalThis.__retire=o;return{dispose(){}}}', shortCircuit: true }
+  ? { url: 'data:text/javascript,export function startReviewerRetirement(o){globalThis.__retire=o;globalThis.__retireStarts=(globalThis.__retireStarts||0)+1;if(globalThis.__retireRefuse)return null;return{dispose(){}}}', shortCircuit: true }
   : next(spec, c) });
 // Every child the hook spawns, so a scenario can stand in for the kernel.
 const spawned = []; const spawn0 = cp.spawn;
@@ -285,6 +286,7 @@ require('node:module').syncBuiltinESMExports();
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 (async () => {
   const sc = process.env.SCENARIO;
+  globalThis.__retireRefuse = sc === 'retire-late';
   const handlers = {}; const notes = []; const sent = [];
   const st = { idle: true, draft: '' };
   if (sc === 'draft-then-clear') st.draft = 'half a thought';
@@ -395,6 +397,21 @@ const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
     r.pidWhileRetiring = livePid();
     globalThis.__retire.restoreAfterFailedExit();
     r.pid = await waitLive(1000);
+  } else if (sc === 'retire-late') {
+    // session_start could not arm it (its receipt lacked the native session):
+    // each agent_end tries again until it arms, and then leaves it be.
+    r.starts = [globalThis.__retireStarts];
+    await fire('agent_end', {});
+    r.starts.push(globalThis.__retireStarts);
+    globalThis.__retireRefuse = false;
+    await fire('agent_end', {});
+    r.starts.push(globalThis.__retireStarts);
+    await fire('agent_end', {});
+    r.starts.push(globalThis.__retireStarts);
+    await fire('session_shutdown', {});
+    globalThis.__retireRefuse = true;
+    await fire('agent_end', {});
+    r.starts.push(globalThis.__retireStarts);
   }
   r.turn = (await fire('before_agent_start', { prompt: 'hi', systemPrompt: [] })) || null;
   const pid = mod.__watcherPid(pi);
@@ -493,6 +510,16 @@ test_omp_inbox_retiring_session_is_not_respawned_until_retirement_fails() {
   assert_eq "$(jq -r '.pidWhileRetiring' <<<"$out")" "0"
   [ "$(jq -r '.pid' <<<"$out")" != 0 ] || { echo "watcher not back after a failed retirement"; return 1; }
   assert_eq "$(jq -r '.alive' <<<"$out")" "false"
+}
+# A reviewer whose session_start could not arm its retirement (the receipt's
+# native session, recorded by a `cel sessions note` that missed its timeout on
+# a loaded box) arms it at a later agent_end; once armed it is not restarted,
+# and nothing re-arms after session_shutdown.
+test_omp_inbox_reviewer_retirement_session_start_missed_arms_at_agent_end() {
+  command -v node >/dev/null || return 0
+  local out; out="$(_delivery retire-late)"
+  assert_eq "$(jq -r '.error // ""' <<<"$out")" ""
+  assert_eq "$(jq -c '.starts' <<<"$out")" "[1,2,3,3,3]"
 }
 
 # OMP binds the same prepared extension factory to in-process task sessions.

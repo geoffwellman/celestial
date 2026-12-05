@@ -473,9 +473,15 @@ export default function celestialInbox(pi): void {
   });
   // agent_end of a running session: a gone watcher comes back. Not after
   // session_shutdown - the turn that was ending when it came is not proof.
+  // So does a retirement session_start could not arm: it needs the native
+  // session in the launch receipt, which only the `cel sessions note` there
+  // records, and that note can miss its 3s (a loaded box) - the reviewer
+  // then never publishes its capability and is never retired. This turn's
+  // note has just recorded it.
   onMain("agent_end", (_e, ctx) => {
     lastCtx = ctx; nativeTurnActive = false; rexNote("idle", ctx); waking = false;
     if (!shutDown) ensureWatcher(ctx);
+    if (!shutDown && !reviewerRetirement) startRetirement(ctx);
     if (owed && lastCtx) scheduleWake(lastCtx);
     heartbeat();
   });

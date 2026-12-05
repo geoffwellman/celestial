@@ -24,22 +24,39 @@ export const INBOX_WATCH_PROGRAMS = new Set([
 // (lib/rt.sh rt_bin_dir, rt_install). The exe must be that file: a process
 // merely named like the watcher (`exec -a`) is not one. It has no children:
 // a process under it is unknown.
+//
+// `cel update` keeps only the newest RT_KEEP runtime folders (lib/rt.sh
+// rt_prune), so a reviewer that lives through a few updates keeps a watcher
+// whose runtime folder is gone: the kernel then reads its exe as
+// `<data>/cel/bin/<commit>/cel (deleted)`. That is still the watcher when the
+// kernel says the file it runs has no name left (p.exeUnlinked, its link
+// count is 0: not a file merely named `cel (deleted)`) and the folder it ran
+// from is named for a commit of the launch's installed root (releaseCommit,
+// git's answer): what rt_install names a build of that root.
 export const RUST_INBOX_WATCHER = Object.freeze({ argv0: path.join('current', 'cel'), exe: /^[0-9a-f]{40}(?:[0-9a-f]{24})?$/ });
+const DELETED = ' (deleted)';
 
-function rustWatcherBinary(argv0, exe) {
+function rustWatcherBinary(argv0, p, releaseCommit) {
+  const { exe } = p;
   if (typeof argv0 !== 'string' || typeof exe !== 'string' || !path.isAbsolute(argv0) || path.normalize(argv0) !== argv0) return false;
   const base = path.dirname(path.dirname(argv0));
   if (argv0 !== path.join(base, RUST_INBOX_WATCHER.argv0)) return false;
-  const commit = path.basename(path.dirname(exe));
+  const removed = exe.endsWith(DELETED);
+  if (removed && p.exeUnlinked !== true) return false;
+  const file = removed ? exe.slice(0, -DELETED.length) : exe;
+  const commit = path.basename(path.dirname(file));
   if (!RUST_INBOX_WATCHER.exe.test(commit)) return false;
-  try { return exe === path.join(fs.realpathSync(base), commit, 'cel'); } catch { return false; }
+  try { if (file !== path.join(fs.realpathSync(base), commit, 'cel')) return false; } catch { return false; }
+  return !removed || (typeof releaseCommit === 'function' && releaseCommit(commit) === true);
 }
 
-// The watcher shape of process p ({ argv, exe }) of the launch rooted at
-// rootPath, with its options (everything after `inbox watch`), or null.
-export function inboxWatchShape(p, rootPath) {
+// The watcher shape of process p ({ argv, exe, exeUnlinked }) of the launch
+// rooted at rootPath, with its options (everything after `inbox watch`), or
+// null. releaseCommit(commit) says whether a removed runtime's folder names a
+// commit of that root; without it a removed runtime is no watcher.
+export function inboxWatchShape(p, rootPath, releaseCommit) {
   const a = p.argv;
   if (a.length >= 6 && path.basename(a[0] || '') === 'bash' && a[1] === path.join(rootPath, 'bin/cel') && a[2] === 'inbox' && a[3] === 'watch') return { shape: 'bash', options: a.slice(4) };
-  if (a.length >= 5 && a[1] === 'inbox' && a[2] === 'watch' && rustWatcherBinary(a[0], p.exe)) return { shape: 'rust', options: a.slice(3) };
+  if (a.length >= 5 && a[1] === 'inbox' && a[2] === 'watch' && rustWatcherBinary(a[0], p, releaseCommit)) return { shape: 'rust', options: a.slice(3) };
   return null;
 }
