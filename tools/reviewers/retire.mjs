@@ -359,6 +359,64 @@ function piFooterCwd(line, cwd) {
   return forms.some(form => line.startsWith(form) && PI_CWD_SUFFIX.test(line.slice(form.length)));
 }
 
+// pi-statusline (tools/pi/extensions.txt) replaces Pi's footer with its own
+// once it loads - and it loads in a Pi started through cel's launcher
+// (tools/pi/install.sh), so every reviewer launched since shows it. Its
+// default shape only (src/render.ts, src/powerline.ts at 0.50.0): ONE row,
+// `░▒▓`, then blocks each opening with a space and closing with U+E0B4;
+// within a block segments are joined by a space, each with its own prefix -
+// `🤖 <model>`, `🧠 <thinking level>`, `📁 <directory>`, `🌿 <branch>`,
+// `🪟 ctx <usage>/<window>`, `🕒 <time>`; a running tool shows as `⚙️ <name>`,
+// a prompt as `⌨ waiting for …` and a streaming turn as `💭 thinking` - then
+// at most two lines of extension statuses. Segments narrower terminals cannot
+// fit are dropped, by priority,
+// so the directory may be missing: then nothing proves the checkout and the
+// footer is unknown. So is any other prefix, separator or segment, a second
+// row, or a directory that is not this checkout's as the extension renders
+// it (formatDirectoryPath: the git root's name and the path under it, else
+// `~`-relative inside HOME; only the last three components).
+const STATUSLINE_SEP = '\ue0b4';
+const STATUSLINE_SPLIT = / (?=(?:🤖|🧠|📁|🌿|🪟|🕒|⚙️|⚙|⌨|💭) )/u;
+const STATUSLINE_SEGMENT = /^(?:🤖 \S+|🧠 (?:off|minimal|low|medium|high|xhigh|max)|📁 \S.*|🌿 \S.*|🪟 ctx (?:\d+(?:\.\d+)?%|\?)\/\d+(?:\.\d+)?[km]?|🕒 \d{2}:\d{2})$/u;
+function gitTop(dir) {
+  for (let d = dir; ; d = path.dirname(d)) {
+    if (fs.existsSync(path.join(d, '.git'))) return d;
+    if (path.dirname(d) === d) return null;
+  }
+}
+function statuslineDirectories(cwd) {
+  const home = process.env.HOME ? path.resolve(process.env.HOME) : '';
+  const tail = p => {
+    const parts = p.split('/').filter(Boolean);
+    return parts.length > 3 ? parts.slice(-3).join('/') : p;
+  };
+  // before its git status has been read: the path, `~`-relative in HOME
+  const forms = [tail(home && home !== '/' && (cwd === home || cwd.startsWith(`${home}/`)) ? `~${cwd.slice(home.length)}` : cwd)];
+  const root = gitTop(cwd);
+  if (root && root !== home) {
+    const rel = path.relative(root, cwd);
+    forms.push(tail(rel ? `${path.basename(root)}/${rel}` : path.basename(root)));
+  }
+  return forms;
+}
+function statuslineFooter(footer, cwd) {
+  const [row, ...statuses] = footer;
+  requireProof(statuses.length <= 2 && !statuses.some(line => line.startsWith('░▒▓')) && row.startsWith('░▒▓') && row.endsWith(STATUSLINE_SEP) && row.length > 4, 'unknown_pi_footer');
+  const segments = [];
+  for (const block of row.slice(3, -1).split(STATUSLINE_SEP)) {
+    requireProof(block.length > 1 && block.startsWith(' ') && !block.startsWith('  '), 'unknown_pi_footer');
+    segments.push(...block.slice(1).split(STATUSLINE_SPLIT));
+  }
+  // a tool under way, a prompt waiting for an answer, or a turn streaming
+  requireProof(!segments.some(s => /^(?:⚙️?|⌨|💭) /u.test(s)), 'unsettled_terminal_tail', 'protected');
+  requireProof(segments.every(s => STATUSLINE_SEGMENT.test(s)), 'unknown_pi_footer');
+  const count = prefix => segments.filter(s => s.startsWith(prefix)).length;
+  requireProof(count('🤖 ') === 1 && count('🪟 ctx ') === 1 && count('📁 ') === 1, 'unknown_pi_footer');
+  const dir = segments.find(s => s.startsWith('📁 ')).slice('📁 '.length);
+  requireProof(!cwd || statuslineDirectories(cwd).includes(dir), 'unknown_pi_footer');
+  requireProof(!statuses.some(line => PI_BUSY.test(line)), 'unsettled_terminal_tail', 'protected');
+}
+
 export function emptyComposer(capture, cwd) {
   requireProof(object(capture) && capture.eof === true && typeof capture.content === 'string' && Number.isInteger(capture.total) && capture.total >= 0 && capture.total <= 983040 && Buffer.byteLength(capture.content) === capture.total, 'incomplete_terminal_capture');
   const text = capture.content.replace(/\x1b\[[0-?]*[ -/]*[@-~]/g, '').replace(/\r/g, '');
@@ -370,11 +428,15 @@ export function emptyComposer(capture, cwd) {
   requireProof(bottom > top && bottom - top <= 12, 'unknown_composer_layout');
   requireProof(lines.slice(top + 1, bottom).every(line => /^\s*$/.test(line)), 'unsent_composer_draft', 'protected');
   const footer = lines.slice(bottom + 1).filter(line => line.trim()).map(line => line.trimEnd());
-  requireProof(footer.length >= 2 && footer.length <= 3 && (!cwd || piFooterCwd(footer[0], cwd)) && PI_STATS_LINE.test(footer[1]), 'unknown_pi_footer');
-  // The cwd and stats lines are proven above, each in Pi's own shape; what
-  // follows the usage is provider and model (a model may be named
-  // `*-thinking`), so only the extension status line is scanned.
-  requireProof(!footer.slice(2).some(line => PI_BUSY.test(line)), 'unsettled_terminal_tail', 'protected');
+  if (footer.length > 0 && footer[0].startsWith('░▒▓')) {
+    statuslineFooter(footer, cwd);
+  } else {
+    requireProof(footer.length >= 2 && footer.length <= 3 && (!cwd || piFooterCwd(footer[0], cwd)) && PI_STATS_LINE.test(footer[1]), 'unknown_pi_footer');
+    // The cwd and stats lines are proven above, each in Pi's own shape; what
+    // follows the usage is provider and model (a model may be named
+    // `*-thinking`), so only the extension status line is scanned.
+    requireProof(!footer.slice(2).some(line => PI_BUSY.test(line)), 'unsettled_terminal_tail', 'protected');
+  }
   return sha(Buffer.from(text.slice(text.lastIndexOf(lines[top]))));
 }
 
