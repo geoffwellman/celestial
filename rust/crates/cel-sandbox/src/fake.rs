@@ -99,6 +99,7 @@ impl Fake {
             cel_id: m.labels.get("cel.sandbox").cloned(),
             owner: m.labels.get("cel.owner").cloned(),
             state: m.state.clone(),
+            ends_at: None,
         }
     }
 

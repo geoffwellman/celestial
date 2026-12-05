@@ -534,3 +534,99 @@ test_sandbox_life_an_attach_and_a_mail_wake_resume_it_once() {
   grep -q '^attach-session -t agent' "$TMUXF/tmux.log" || { _lc_down; return 1; }
   _lc_down
 }
+
+# The provider stops a sandbox on its own (its idle backstop, its
+# dashboard): the receipt is told so (stopped, by whom and when), root and
+# the sandbox's owner are told once - not every look - and the relay and the
+# model link stop asking a stopped sandbox for anything.
+_provider_stops() { # <id> - the fake provider stops it on its own
+  local m="$T/fake/fake-$1/meta.json"
+  jq '.state = "stopped"' "$m" >"$m.t" && mv "$m.t" "$m"
+}
+_asks() { grep -cE "^(exec|put|get|link) fake-$1 " "$T/fake/calls.log"; }
+_notes_to() { jq -c --arg to "$1" 'select(.to == $to)' "$T/inbox/demo.jsonl" 2>/dev/null; }
+
+test_sandbox_life_a_sandbox_its_provider_stopped_is_recorded_once_and_left_alone() {
+  _lc || return 1
+  local id n1 n2
+  id="$(_cel sandbox create --provider fake --owner boss --workspace demo --purpose agent --agent w1 \
+    --models m1 --max-requests 10 --max-tokens 100 | jq -r .id)" || { _lc_down; return 1; }
+  _launch_in "$id" || { _lc_down; return 1; }
+  _life
+  _until "[ \"\$(_asks '$id')\" -gt 4 ]" || { _lc_down; return 1; }
+  _provider_stops "$id"
+  _until "[ \"\$(_field '$id' state)\" = stopped ]" || { _lc_down; return 1; }
+  assert_eq "$(_field "$id" life.provider_stop.by)" fake || { _cel sandbox status "$id"; _lc_down; return 1; }
+  [ "$(_field "$id" life.provider_stop.at)" -gt 0 ] || { _lc_down; return 1; }
+  assert_contains "$(_field "$id" note)" "stopped by fake" || { _lc_down; return 1; }
+  # Left alone: over 15 looks of the relay, at most a straggler.
+  sleep 0.5; n1="$(_asks "$id")"
+  sleep 3; n2="$(_asks "$id")"
+  [ "$n2" -le $(( n1 + 1 )) ] || { echo "asked a stopped sandbox $(( n2 - n1 )) more times"; tail -5 "$T/life.log"; _lc_down; return 1; }
+  # Said once, to root and to its owner; never to the agent (mail to it
+  # would resume it).
+  _reap "$(date +%s)"
+  sleep 1
+  assert_eq "$(_root_notes | grep -c "$id")" 1 || { _root_notes; _lc_down; return 1; }
+  assert_eq "$(_notes_to boss | grep -c "$id")" 1 || { _notes_to boss; _lc_down; return 1; }
+  assert_contains "$(_root_notes)" "stays stopped until the owner resumes it" || { _lc_down; return 1; }
+  assert_eq "$(_notes_to w1 | grep -c .)" 0 || { _lc_down; return 1; }
+  assert_eq "$(_field "$id" state)" stopped || { _lc_down; return 1; }
+  _lc_down
+}
+
+_human() { # <cel args...> - cel from a terminal with no agent's marks: the owner at his own shell
+  env -u CEL_ROLE -u CEL_INBOX_ME -u CEL_SESSION_ID -u CEL_SANDBOX_ID -u CEL_AGENT_NAME -u CEL_AGENT_PID \
+    -u CLAUDECODE -u OMPCODE -u PI_SESSION_ID -u CODEX_SANDBOX \
+    script -qec "$(printf '%q ' "$CEL_ROOT/bin/cel" "$@")" /dev/null </dev/null
+}
+
+# A sandbox its provider stopped on its own is the owner's stop: nothing
+# resumes it - mail to its agent waits, an attach and `cel sandbox resume`
+# from an agent or a unit are refused - until the owner resumes it from his
+# own shell. Then the mail that waited is carried down.
+test_sandbox_life_a_sandbox_its_provider_stopped_stays_stopped_until_the_owner_resumes_it() {
+  _lc || return 1
+  local id rc out
+  id="$(_agent)" || { _lc_down; return 1; }
+  _launch_in "$id" || { _lc_down; return 1; }
+  _life
+  _until "[ \"\$(_asks '$id')\" -gt 4 ]" || { _lc_down; return 1; }
+  _provider_stops "$id"
+  _until "[ \"\$(_field '$id' state)\" = stopped ]" || { _lc_down; return 1; }
+  CEL_INBOX_ME=boss _cel inbox send w1 'are you there' --workspace demo >/dev/null 2>&1 || { _lc_down; return 1; }
+  sleep 2
+  assert_eq "$(_field "$id" state)" stopped || { echo "mail resumed a sandbox its provider stopped"; _lc_down; return 1; }
+  assert_eq "$(grep -c '^resume ' "$T/fake/calls.log")" 0 || { _lc_down; return 1; }
+  grep -q 'are you there' "$T/inbox/demo.jsonl" || { echo "the mail did not queue"; _lc_down; return 1; }
+  rc=0; out="$(_cel sandbox attach "$id" </dev/null 2>&1)" || rc=$?
+  [ "$rc" != 0 ] || { echo "an attach resumed it"; _lc_down; return 1; }
+  assert_contains "$out" "until the owner resumes it" || { _lc_down; return 1; }
+  rc=0; out="$(_cel sandbox resume "$id" </dev/null 2>&1)" || rc=$?
+  [ "$rc" != 0 ] || { echo "a resume from no terminal resumed it"; _lc_down; return 1; }
+  assert_contains "$out" "until the owner resumes it" || { _lc_down; return 1; }
+  rc=0; out="$(CEL_ROLE=core script -qec "$CEL_ROOT/bin/cel sandbox resume $id" /dev/null </dev/null 2>&1)" || rc=$?
+  [ "$rc" != 0 ] || { echo "an agent's resume resumed it"; _lc_down; return 1; }
+  assert_eq "$(_field "$id" state)" stopped || { _lc_down; return 1; }
+  # The owner, at his own shell.
+  _human sandbox resume "$id" >"$T/human.out" 2>&1 || { cat "$T/human.out"; _lc_down; return 1; }
+  assert_eq "$(_field "$id" state)" running || { _lc_down; return 1; }
+  assert_eq "$(_field "$id" life.provider_stop)" null || { _lc_down; return 1; }
+  _until "grep -q 'are you there' '$T/fake/fake-$id/root/cel/inbox/demo.jsonl' 2>/dev/null" || { _lc_down; return 1; }
+  _lc_down
+}
+
+# A job its provider stopped is recorded the same way, by the reaper's pass.
+test_sandbox_life_a_job_its_provider_stopped_is_recorded_by_the_reaper() {
+  _lc || return 1
+  local id
+  id="$(_cel sandbox create --provider fake --owner boss --workspace demo --purpose job | jq -r .id)" || { _lc_down; return 1; }
+  _provider_stops "$id"
+  _reap "$(date +%s)"
+  assert_eq "$(_field "$id" state)" stopped || { cat "$T/reap.json" "$T/reap.err"; _lc_down; return 1; }
+  assert_eq "$(_field "$id" life.provider_stop.by)" fake || { _lc_down; return 1; }
+  _reap "$(date +%s)"
+  assert_eq "$(_root_notes | grep -c "$id")" 1 || { _root_notes; _lc_down; return 1; }
+  assert_eq "$(_notes_to boss | grep -c "$id")" 1 || { _lc_down; return 1; }
+  _lc_down
+}

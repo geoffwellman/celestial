@@ -19,7 +19,9 @@
 //! When the link ends, every request on it fails and none is replayed; the
 //! link is opened again after a wait that doubles to a minute (a link that
 //! lasted a minute starts the doubling over). It ends for good when the
-//! sandbox stops being a running sandbox with a token. Its state is kept in
+//! sandbox stops being a running sandbox with a token - or is found stopped
+//! at its provider when a link ends, which is then recorded on its receipt
+//! (reaper::check_stopped). Its state is kept in
 //! `link/<id>.json` for `cel sandbox status`.
 
 use serde::{Deserialize, Serialize};
@@ -324,6 +326,12 @@ pub async fn run(id: String) {
             Ok(why) => why,
             Err(e) => e.0,
         };
+        // Stopped at its provider: recorded, and no link until it runs again.
+        if crate::reaper::check_stopped(&r).await {
+            eprintln!("cel sandbox-lifecycle: {id} model link: {why}; the sandbox is stopped at its provider");
+            forget(&id);
+            return;
+        }
         if began.elapsed() >= STEADY {
             wait = WAIT_MIN;
         }

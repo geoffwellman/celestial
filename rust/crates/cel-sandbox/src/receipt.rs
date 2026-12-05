@@ -303,6 +303,20 @@ pub struct Life {
     /// waits for it and joins it.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub resuming: Option<Hold>,
+    /// The last time the provider stopped it on its own while this receipt
+    /// said running (its idle backstop, its dashboard): found by the reaper,
+    /// the relay or the model link, or by a stop or resume asked for.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub provider_stop: Option<ProviderStop>,
+}
+
+/// A stop the provider made on its own, as this host found it.
+#[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq)]
+pub struct ProviderStop {
+    /// The provider.
+    pub by: String,
+    /// When this host found it (unix seconds).
+    pub at: u64,
 }
 
 impl Life {

@@ -14,6 +14,17 @@
 //!   and marked `destroyed` - an agent sandbox only once its work is saved
 //!   to the host (agentlife::before_destroy); one whose work is not is
 //!   stopped and kept instead, and at its end of life root is told once;
+//! * a sandbox the receipt says is running that its provider has stopped
+//!   on its own (its idle backstop, its dashboard) is recorded stopped
+//!   (`life.provider_stop`): the owner's stop, which nothing here undoes -
+//!   it stays stopped until the owner resumes it. Root and its owner are
+//!   told once ([`record_provider_stop`]; the relay and the model link find
+//!   it sooner, [`check_stopped`]);
+//! * a running agent sandbox in use is said to be to its provider, whose
+//!   own idle stop then does not stop it mid-work;
+//! * a provider's own end of life for a sandbox (Daytona's TTL) is kept 10
+//!   minutes past the receipt's, as that moves (an extension, `caps --ttl`,
+//!   an older sandbox made without one);
 //! * a running sandbox over its hard spend cap is stopped and alerted on;
 //! * a running agent sandbox in use near its end of life has it extended,
 //!   its token's too (agentlife::extend); one idle by every rule of
@@ -32,9 +43,13 @@ use serde::Serialize;
 use std::collections::BTreeSet;
 
 use crate::agentlife::{self, Go};
-use crate::provider::{Any, Destroyed, Info};
+use crate::provider::{Any, Destroyed, Info, END_MARGIN};
 use crate::receipt::{self, Receipt, State};
 use crate::{alert, ledger, util, Result};
+
+/// How far a provider's own end of life may drift from where the reaper
+/// wants it before it is set again (seconds): its whole-minute rounding.
+const END_SLACK: u64 = 120;
 
 /// The state word of a sandbox a provider is already taking down (Daytona's
 /// `destroying`, Docker's `removing`): gone, for every judgement here.
@@ -63,6 +78,8 @@ pub struct Report {
     pub kept: Vec<String>,
     /// Agent sandboxes in use whose life was extended.
     pub extended: Vec<String>,
+    /// Recorded stopped: their provider had stopped them on its own.
+    pub provider_stopped: Vec<String>,
     pub errors: Vec<String>,
 }
 
@@ -249,9 +266,19 @@ async fn judge(p: &Any, r: &Receipt, listing: &[Info], now: u64, rep: &mut Repor
     });
     let agent = agentlife::is_agent(r);
 
-    // An agent sandbox in use is never let run out mid-work.
+    // An agent sandbox in use is never let run out mid-work, nor stopped by
+    // its provider's own idle stop: the provider is told it is in use. That
+    // idle stop stays the backstop if this host is gone.
     let extended;
     let r = if agent && r.state == State::Running && found.is_some_and(|i| i.state == "running") {
+        if agentlife::judge_use(r, now, agentlife::idle_stop_secs(), agentlife::alive).in_use {
+            if let Some(i) = found {
+                if let Err(e) = p.refresh_activity(&i.provider_id).await {
+                    rep.errors
+                        .push(format!("{}: its activity was not refreshed: {e}", r.id));
+                }
+            }
+        }
         extended = agentlife::extend(p, r, now)?;
         match &extended {
             Some(x) => {
@@ -263,6 +290,21 @@ async fn judge(p: &Any, r: &Receipt, listing: &[Info], now: u64, rep: &mut Repor
     } else {
         r
     };
+
+    // The provider's own end of life, the backstop if this host is gone,
+    // follows the receipt's: END_MARGIN past it, and never sooner than that
+    // from now.
+    if let Some(i) = found.filter(|i| i.state != DESTROYING) {
+        let at = r.expires_at.max(now).saturating_add(END_MARGIN);
+        if i.ends_at.is_none_or(|e| e.abs_diff(at) > END_SLACK) {
+            if let Err(e) = p.set_end(&i.provider_id, at).await {
+                rep.errors.push(format!(
+                    "{}: {}'s own end of life for it was not moved: {e}",
+                    r.id, r.provider
+                ));
+            }
+        }
+    }
 
     // Past its maximum lifetime: stopped and kept, never destroyed for it.
     if agent && agentlife::past_max_life(p, r, found, now).await? {
@@ -346,6 +388,12 @@ async fn judge(p: &Any, r: &Receipt, listing: &[Info], now: u64, rep: &mut Repor
         return Ok(());
     }
 
+    if r.state == State::Running && i.state == "stopped" {
+        if record_provider_stop(&r.id, &r.provider, now, true)?.is_some() {
+            rep.provider_stopped.push(r.id.clone());
+        }
+        return Ok(());
+    }
     if i.state != "running" {
         return Ok(());
     }
@@ -417,6 +465,96 @@ async fn judge(p: &Any, r: &Receipt, listing: &[Info], now: u64, rep: &mut Repor
         rep.stopped.push(r.id.clone());
     }
     Ok(())
+}
+
+/// The provider stopped sandbox `id` on its own while its receipt said
+/// running: the receipt says stopped, by whom and when (`life.provider_stop`).
+/// That is the owner's stop (his dashboard, or a limit he set): the relay and
+/// the model link leave it alone, and nothing resumes it - not mail, not an
+/// attach, not the lifecycle - until the owner does, from his own shell
+/// (agentlife::provider_stopped_text). Only the call that finds it so
+/// records it - under the receipt's lock - and, when `tell`, tells root and
+/// the sandbox's owner (when that is not the agent inside), once for this
+/// stop. The receipt as recorded, or None when it did not say running.
+pub fn record_provider_stop(
+    id: &str,
+    provider: &str,
+    now: u64,
+    tell: bool,
+) -> Result<Option<Receipt>> {
+    let at = now.max(1);
+    let mut found = false;
+    let x = receipt::update(id, |x| {
+        if x.state != State::Running {
+            return Ok(());
+        }
+        found = true;
+        x.state = State::Stopped;
+        x.note = Some(format!(
+            "stopped by {provider} itself, not by this host, while its receipt said running: it stays stopped until the owner resumes it"
+        ));
+        x.life.provider_stop = Some(receipt::ProviderStop {
+            by: provider.into(),
+            at,
+        });
+        Ok(())
+    })?;
+    if !found {
+        return Ok(None);
+    }
+    eprintln!("cel sandbox: {id}: {provider} had stopped it on its own: recorded stopped");
+    if tell {
+        let msg = format!(
+            "sandbox {id} (owner {owner}, workspace {ws}{agent}) was stopped by {provider} itself, not by this host (its dashboard, or its own idle stop). It stays stopped until the owner resumes it - mail to its agent waits, and no attach or lifecycle resumes it: cel sandbox resume {id}, from his own shell.",
+            owner = x.owner,
+            ws = x.workspace,
+            agent = x
+                .agent
+                .as_deref()
+                .map(|a| format!(", agent {a}"))
+                .unwrap_or_default(),
+        );
+        let fp = format!("sandbox-provider-stopped-{id}-{at}");
+        let mut to = vec!["root"];
+        if x.owner != "root" && Some(x.owner.as_str()) != x.agent.as_deref() {
+            to.push(x.owner.as_str());
+        }
+        for t in to {
+            if let Err(e) = agentlife::tell(t, &x.workspace, &msg, &fp) {
+                eprintln!("cel sandbox: {id}: {t} was not told {provider} stopped it: {e}");
+            }
+        }
+    }
+    Ok(Some(x))
+}
+
+/// For the relay and the model link, after a failure with a sandbox the
+/// receipt says is running: is it stopped at its provider? If so it is
+/// recorded ([`record_provider_stop`]) and true is returned: the caller
+/// leaves it alone until it runs again.
+pub async fn check_stopped(r: &Receipt) -> bool {
+    let Some(pid) = r
+        .provider_id
+        .as_deref()
+        .filter(|_| r.state == State::Running)
+    else {
+        return false;
+    };
+    let Ok(p) = Any::open(&r.provider) else {
+        return false;
+    };
+    match p.status(pid).await {
+        Ok(i) if i.state == "stopped" => {
+            match record_provider_stop(&r.id, &r.provider, util::now(), true) {
+                Ok(_) => true,
+                Err(e) => {
+                    eprintln!("cel sandbox: {}: its stop could not be recorded: {e}", r.id);
+                    false
+                }
+            }
+        }
+        _ => false,
+    }
 }
 
 /// Asks for one sandbox to go and runs the reaper on it at once. Whatever the

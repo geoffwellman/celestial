@@ -20,7 +20,11 @@ The sshCommand names a gateway at 127.0.0.1:2222; nothing listens there (the
 tests' ssh is a stand-in).
 
 A sandbox moves one step per read: creating -> started, stopping -> stopped,
-starting -> started. Its name is unique: a second create of it is 409.
+starting -> started. Its name is unique: a second create of it is 409. A
+stop of a sandbox already stopped (or archived) is 400 "Sandbox is not in a
+stoppable state", as daytona.io answers. POST /sandbox/<id>/last-activity
+(201) sets its `lastActivityAt` to now; POST /sandbox/<id>/ttl/<minutes> sets
+its `autoDestroyAt` that far from now (0 removes it).
 DELETE removes it at once. While <state dir>/slow-delete exists, it is
 soft-deleted instead, as daytona.io's DELETE does: `pending`, `desiredState`
 `destroyed`, its state unchanged (or `destroying`, when that file says so),
@@ -32,6 +36,9 @@ on this host with `sh -c`, its text and the sandbox's environment values with
 every `/cel` path mapped into that root; each is one JSON line in
 <state dir>/commands.log (session, command as sent). Deleting a session kills
 what it runs.
+An upload (`POST /files/upload-v2`) over an existing file whose sandbox path
+is a line of <state dir>/busy is refused 400 "open <path>: text file busy",
+as Linux refuses to write a running program.
 
 Faults, read from <state dir>/faults.json on each request:
     {"GET /sandbox/": {"status": 503, "times": 2}, "POST /process/session/": {"hang": 30}}
@@ -314,6 +321,20 @@ class H(http.server.BaseHTTPRequestHandler):
                     with open(os.path.join(STATE, "access-tokens.log"), "a") as f:
                         f.write(json.dumps({"sandbox": s["id"], "expiresInMinutes": q.get("expiresInMinutes"), "token": tok}) + "\n")
                 return self.reply(200, a)
+            if len(parts) == 3 and method == "POST" and parts[2] == "last-activity":
+                with LOCK:
+                    s["lastActivityAt"] = now_iso()
+                return self.reply(201, None)
+            if len(parts) == 4 and method == "POST" and parts[2] == "ttl":
+                mins = float(parts[3])
+                with LOCK:
+                    if mins > 0:
+                        s["autoDestroyAt"] = time.strftime("%Y-%m-%dT%H:%M:%S.000Z", time.gmtime(time.time() + 60 * mins))
+                    else:
+                        s.pop("autoDestroyAt", None)
+                return self.reply(201, public(s))
+            if len(parts) == 3 and method == "POST" and parts[2] == "stop" and s["state"] in ("stopped", "archived"):
+                return self.error(400, "Sandbox is not in a stoppable state")
             if len(parts) == 3 and method == "POST" and parts[2] in ("stop", "start"):
                 with LOCK:
                     if parts[2] == "stop":
@@ -443,6 +464,9 @@ class H(http.server.BaseHTTPRequestHandler):
             if data is None:
                 return self.tb_error(400, "BAD_REQUEST", "missing file part")
             dst = mapped(sid, q["path"])
+            busy = open(os.path.join(STATE, "busy")).read().split() if exists("busy") else []
+            if q["path"] in busy and os.path.exists(dst):
+                return self.tb_error(400, "BAD_REQUEST", "open %s: text file busy" % q["path"])
             os.makedirs(os.path.dirname(dst), exist_ok=True)
             with open(dst, "wb") as f:
                 f.write(data)

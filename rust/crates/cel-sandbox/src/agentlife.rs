@@ -17,7 +17,7 @@
 //!   (`sandbox.max_lifetime_days`, 7). Past that it is stopped (saved
 //!   first), kept and never destroyed by the reaper; root is told once. The
 //!   monthly ceiling still refuses an extension; caps stay hard. The
-//!   provider is given no end of life of its own for an agent sandbox, so it
+//!   provider's own end of life follows it, 10 minutes past (reaper.rs), so it
 //!   never destroys one before this host does.
 //! * SAVED BEFORE IT STOPS OR GOES: for every git checkout under /cel, every
 //!   ref with commits not on its remote (branches, tags, the stash), a
@@ -906,7 +906,8 @@ pub async fn past_max_life(p: &Any, r: &Receipt, found: Option<&Info>, now: u64)
 }
 
 /// Why a stopped agent sandbox may not be resumed for its own sake (mail,
-/// an attach), or None.
+/// an attach), or None. Stopped by its provider on its own, it is the
+/// owner's to resume (`cel sandbox resume` from his own shell).
 fn not_resumable(r: &Receipt, now: u64) -> Option<String> {
     let id = &r.id;
     if r.life.retired_at > 0 || now >= life_end(r) {
@@ -918,31 +919,54 @@ fn not_resumable(r: &Receipt, now: u64) -> Option<String> {
     if r.life.destroy_pending_at > 0 {
         return Some(format!("sandbox {id} is kept stopped for its unsaved work after a destroy was refused: cel sandbox save {id}, then destroy it; or cel sandbox resume {id} to use it again"));
     }
+    if r.life.provider_stop.is_some() {
+        return Some(provider_stopped_text(r));
+    }
     None
 }
 
+/// Why a sandbox its provider stopped on its own stays stopped, and the one
+/// way out.
+pub fn provider_stopped_text(r: &Receipt) -> String {
+    let id = &r.id;
+    let by = r
+        .life
+        .provider_stop
+        .as_ref()
+        .map(|s| s.by.as_str())
+        .unwrap_or(&r.provider);
+    format!("sandbox {id} was stopped by {by} itself, not by this host: it stays stopped until the owner resumes it - cel sandbox resume {id}, from his own shell")
+}
+
 fn tell_root(ws: &str, msg: &str, fp: &str) -> Result<()> {
+    tell("root", ws, msg, fp)
+}
+
+/// Inbox mail from `cel-sandbox` to `to` in workspace `ws`, under condition
+/// key `fp`; to root it is an escalation.
+pub(crate) fn tell(to: &str, ws: &str, msg: &str, fp: &str) -> Result<()> {
     let me = std::env::current_exe()?;
     let mut cmd = std::process::Command::new(me);
     cmd.args([
         "inbox",
         "send",
-        "root",
+        to,
         msg,
         "--from",
         "cel-sandbox",
-        "--kind",
-        "escalation",
         "--fp",
         fp,
     ]);
+    if to == "root" {
+        cmd.args(["--kind", "escalation"]);
+    }
     if ws != "-" {
         cmd.args(["--workspace", ws]);
     }
     let o = cmd.stdin(std::process::Stdio::null()).output()?;
     if !o.status.success() {
         bail!(
-            "cel inbox send root: {}",
+            "cel inbox send {to}: {}",
             String::from_utf8_lossy(&o.stderr).trim()
         );
     }
@@ -1026,6 +1050,7 @@ async fn resume_claimed(p: &Any, r: &Receipt, pid: &str, by: &str) -> Result<Rec
         x.life.kept_at = 0;
         if by == "resume" {
             x.life.destroy_pending_at = 0;
+            x.life.provider_stop = None;
         }
         x.life.resume = Some(Resume {
             by: by.into(),

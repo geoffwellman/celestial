@@ -167,7 +167,7 @@ pub fn main(args: &[String]) -> i32 {
             "destroy" => destroy(&a).await,
             "save" => save(&a).await,
             "cost" => cost(&a).await,
-            "caps" => caps(&a),
+            "caps" => caps(&a).await,
             "dispatch" => dispatch(&a).await,
             "collect" => collect(&a).await,
             "reap" => reap(&a).await,
@@ -430,16 +430,9 @@ async fn make(nb: NewBox) -> Result<(Receipt, Any, Option<String>)> {
         image,
         env,
         // The provider's own end of life is a backstop for a host that is
-        // gone. An agent sandbox's end is this host's alone: the reaper
-        // extends it while in use (up to its maximum lifetime) and keeps it
-        // while its work is not saved, and a provider's fixed end could not
-        // follow either - so it gets none (0), and the provider never
-        // destroys it. Its idle backstop still stops it.
-        ttl_secs: if nb.agent.is_some() {
-            0
-        } else {
-            60 * nb.ttl_min
-        },
+        // gone: 10 minutes past the receipt's, and moved with it whenever it
+        // moves (an extension, `caps --ttl`, the reaper's pass).
+        ttl_secs: 60 * nb.ttl_min,
         idle_secs: 60 * nb.idle_min,
     };
     let made = async {
@@ -692,12 +685,28 @@ async fn get(a: &Args) -> Out {
     ok(json!({ "id": r.id, "path": src, "file": local, "bytes": data.len() }))
 }
 
+/// `stop` and `resume` go by what the provider says, not the receipt alone:
+/// a sandbox the receipt says is running that the provider has stopped on
+/// its own is recorded stopped (`life.provider_stop`), and a stop of it is
+/// then done. Such a stop is the owner's (his dashboard, or a limit he set):
+/// it stays stopped until he resumes it himself - a `resume` from his own
+/// shell (util::human_shell), never one from an agent or a unit.
 async fn stop_resume(a: &Args, stop: bool) -> Out {
     if stop && a.has("all") {
         return stop_all(a).await;
     }
     a.only(&[])?;
     let (r, p, pid) = open(a.id()?)?;
+    let r = if r.state == State::Running && p.status(&pid).await?.state == "stopped" {
+        reaper::record_provider_stop(&r.id, &r.provider, util::now(), false)?;
+        let r = receipt::load(&r.id)?;
+        if stop {
+            return ok(to_json(&r));
+        }
+        r
+    } else {
+        r
+    };
     let r = if stop {
         if r.state != State::Running {
             bail!("sandbox {} is {}", r.id, r.state.as_str());
@@ -722,6 +731,12 @@ async fn stop_resume(a: &Args, stop: bool) -> Out {
     } else {
         if r.state != State::Stopped {
             bail!("sandbox {} is {}", r.id, r.state.as_str());
+        }
+        if r.life.provider_stop.is_some() && !util::human_shell() {
+            bail!(
+                "{} (an agent or a unit cannot resume it)",
+                crate::agentlife::provider_stopped_text(&r)
+            );
         }
         if r.caps.max_usd > 0.0 && ledger::spent(&r.id)? >= r.caps.max_usd {
             bail!("sandbox {} is at its cap and stays stopped", r.id);
@@ -820,7 +835,7 @@ fn caps_json(c: &Caps, expires_at: u64) -> Value {
 /// (the launch line on a reused sandbox) a cap is only ever raised: a lower
 /// value keeps the current one, and `--token-ttl` counts only when it is
 /// longer than the token's life so far (expiry minus creation).
-fn caps(a: &Args) -> Out {
+async fn caps(a: &Args) -> Out {
     a.only(&[
         "max-tokens",
         "max-requests",
@@ -973,6 +988,18 @@ fn caps(a: &Args) -> Out {
         }
         Ok(())
     })?;
+    // The provider's own end of life moves with it (the reaper's pass would).
+    if old_expires != r.expires_at {
+        if let (Ok(p), Some(pid)) = (Any::open(&r.provider), r.provider_id.as_deref()) {
+            let at = r
+                .expires_at
+                .max(now)
+                .saturating_add(crate::provider::END_MARGIN);
+            if let Err(e) = p.set_end(pid, at).await {
+                eprintln!("cel sandbox caps: {}'s own end of life was not moved (the reaper's next pass tries again): {e}", r.provider);
+            }
+        }
+    }
     ok(json!({
         "id": r.id,
         "old": caps_json(&old, old_expires),

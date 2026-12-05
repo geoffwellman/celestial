@@ -68,6 +68,9 @@ pub struct Info {
     pub owner: Option<String>,
     /// `running`, `stopped`, or the provider's own word.
     pub state: String,
+    /// When the provider itself will destroy it (unix seconds), if it will.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub ends_at: Option<u64>,
 }
 
 /// What a destroy came to.
@@ -133,6 +136,16 @@ pub trait Provider {
     async fn destroy(&self, pid: &str) -> Result<Destroyed>;
     /// Cumulative USD this sandbox has cost so far.
     async fn cost(&self, pid: &str) -> Result<f64>;
+    /// Tells a provider that stops sandboxes it thinks idle that this one is
+    /// in use. Nothing for one that never does.
+    async fn refresh_activity(&self, _pid: &str) -> Result<()> {
+        Ok(())
+    }
+    /// Sets the provider's own end of life for the sandbox (its `ends_at`)
+    /// to `at` (unix seconds). Nothing for one that sets none.
+    async fn set_end(&self, _pid: &str, _at: u64) -> Result<()> {
+        Ok(())
+    }
 }
 
 pub const NAMES: &[&str] = &["fake", "local-docker", "daytona"];
@@ -142,6 +155,11 @@ pub enum Any {
     Docker(LocalDocker),
     Daytona(Daytona),
 }
+
+/// A provider's own limits sit this far past the receipt's (its end of
+/// life, its idle time), so the reaper acts first and they are the backstop
+/// if this host is gone (seconds).
+pub const END_MARGIN: u64 = 600;
 
 /// The default deadline for one provider call; `CEL_SANDBOX_DEADLINE_SECS`
 /// overrides it.
@@ -153,6 +171,16 @@ pub fn deadline() -> Duration {
             .unwrap_or(120),
     )
 }
+
+/// Run in the target's folder: the temporary file `$1` renamed over `$2`
+/// (or removed when it cannot be), then the leftovers of earlier tries
+/// removed by name.
+const SWAP: &str = r#"mv -f -- "$1" "$2" || { rm -f -- "$1"; exit 1; }
+rm -f -- "$2".prev-*
+find . -maxdepth 1 -name ".$2.cel-put-*" -mmin +10 -exec rm -f -- {} + 2>/dev/null
+exit 0"#;
+/// The time the rename is given in the sandbox.
+const SWAP_TIME: Duration = Duration::from_secs(30);
 
 async fn within<T>(
     provider: &str,
@@ -214,7 +242,46 @@ impl Any {
     ) -> Result<ExecOut> {
         each!(self, p => within(p.name(), "exec", timeout + deadline(), p.exec(pid, argv, workdir, timeout)).await)
     }
+    /// A file with an execute bit may be a program running in the sandbox,
+    /// which Linux will not let be written (ETXTBSY: a `cel relay` holds
+    /// `/cel/bin/cel`). It goes in beside it under a temporary name and is
+    /// renamed over it: a running program keeps the file it has until it
+    /// starts again. Leftovers of earlier tries (`<name>.prev-*`, and
+    /// temporary names more than 10 minutes old) are removed by name, which
+    /// a running program does not mind.
     pub async fn put(&self, pid: &str, path: &str, data: &[u8], mode: u32) -> Result<()> {
+        if mode & 0o111 == 0 {
+            return self.put_file(pid, path, data, mode).await;
+        }
+        check_path(path)?;
+        let (dir, name) = path.rsplit_once('/').unwrap_or(("", path));
+        if name.is_empty() || name == "." {
+            bail!("sandbox path names no file: {path:?}");
+        }
+        let dir = if dir.is_empty() { "/" } else { dir };
+        let nanos = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map(|d| d.as_nanos())
+            .unwrap_or(0);
+        let tmp = format!(".{name}.cel-put-{}-{nanos}", std::process::id());
+        self.put_file(
+            pid,
+            &format!("{}/{tmp}", dir.trim_end_matches('/')),
+            data,
+            mode,
+        )
+        .await?;
+        let argv = ["sh", "-c", SWAP, "cel-put", &tmp, name].map(String::from);
+        let o = self.exec(pid, &argv, dir, SWAP_TIME).await?;
+        if o.exit != 0 {
+            bail!(
+                "{path} was put in as {tmp} but not renamed over it: {}",
+                o.stderr.trim()
+            );
+        }
+        Ok(())
+    }
+    async fn put_file(&self, pid: &str, path: &str, data: &[u8], mode: u32) -> Result<()> {
         each!(self, p => within(p.name(), "put", deadline(), p.put(pid, path, data, mode)).await)
     }
     /// The link's opening only: it then lasts as long as its program.
@@ -234,8 +301,19 @@ impl Any {
     pub async fn get_if_any(&self, pid: &str, path: &str, max: u64) -> Result<Option<Vec<u8>>> {
         each!(self, p => within(p.name(), "get", deadline(), p.get(pid, path, max)).await)
     }
+    /// A provider that will not stop a sandbox it has stopped already
+    /// (Daytona answers 400 "not in a stoppable state") has done the stop:
+    /// a refused stop is asked about, and is an error only when the sandbox
+    /// is not stopped.
     pub async fn stop(&self, pid: &str) -> Result<()> {
-        each!(self, p => within(p.name(), "stop", deadline(), p.stop(pid)).await)
+        let e = match each!(self, p => within(p.name(), "stop", deadline(), p.stop(pid)).await) {
+            Ok(()) => return Ok(()),
+            Err(e) => e,
+        };
+        match self.status(pid).await {
+            Ok(i) if i.state == "stopped" => Ok(()),
+            _ => Err(e),
+        }
     }
     pub async fn resume(&self, pid: &str) -> Result<()> {
         each!(self, p => within(p.name(), "resume", deadline(), p.resume(pid)).await)
@@ -243,6 +321,12 @@ impl Any {
     /// Only the reaper calls this.
     pub(crate) async fn destroy(&self, pid: &str) -> Result<Destroyed> {
         each!(self, p => within(p.name(), "destroy", deadline(), p.destroy(pid)).await)
+    }
+    pub async fn refresh_activity(&self, pid: &str) -> Result<()> {
+        each!(self, p => within(p.name(), "refresh_activity", deadline(), p.refresh_activity(pid)).await)
+    }
+    pub async fn set_end(&self, pid: &str, at: u64) -> Result<()> {
+        each!(self, p => within(p.name(), "set_end", deadline(), p.set_end(pid, at)).await)
     }
     pub async fn cost(&self, pid: &str) -> Result<f64> {
         each!(self, p => within(p.name(), "cost", deadline(), p.cost(pid)).await)

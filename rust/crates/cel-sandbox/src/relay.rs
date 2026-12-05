@@ -723,9 +723,11 @@ async fn one(r: &Receipt, ready: &mut bool) -> Result<Moved> {
 }
 
 /// One sandbox's relay task: passes every [`every`] while the sandbox is a
-/// running agent sandbox, and ends when it is not. A failed pass is said in
-/// the unit's journal and the receipt's note, and the next waits longer
-/// (doubling, at most a minute), with the handshake done again first.
+/// running agent sandbox, and ends when it is not. A failed pass asks the
+/// provider whether the sandbox is stopped (reaper::check_stopped): if so
+/// it is recorded so and the task ends. Otherwise the failure is said in
+/// the unit's journal and the receipt's note, and the next pass waits
+/// longer (doubling, at most a minute), with the handshake done again first.
 pub async fn run(id: String) {
     let every = every();
     let mut wait = every;
@@ -746,6 +748,11 @@ pub async fn run(id: String) {
                 }
             }
             Err(e) => {
+                // Stopped at its provider: recorded, and left alone until
+                // it runs again (its supervisor starts a relay then).
+                if crate::reaper::check_stopped(&r).await {
+                    return;
+                }
                 ready = false;
                 let msg = format!("relay: {e}");
                 eprintln!("cel sandbox-lifecycle: {id} {msg}");

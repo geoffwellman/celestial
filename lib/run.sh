@@ -1903,7 +1903,13 @@ _run_sandbox_up() ( # provider name ws inbox-me cwd runtime env-role models toke
        and (.state == "running" or .state == "stopped"))] | sort_by(.created_at) | last | .id // empty')" \
     || _run_sandbox_fail "cel run --sandbox: cannot list $name's sandboxes"
   if [ -n "$id" ]; then
-    state="$("$cel" sandbox status "$id" | jq -r .state)" || _run_sandbox_fail "cel run --sandbox: cannot read sandbox $id"
+    st="$("$cel" sandbox status "$id")" || _run_sandbox_fail "cel run --sandbox: cannot read sandbox $id"
+    state="$(jq -r .state <<<"$st")"
+    # Stopped by its provider on its own (the owner at its dashboard, or a
+    # limit he set): his to resume, never this line's.
+    if jq -e '.life.provider_stop != null or (.state == "running" and .provider_state == "stopped")' <<<"$st" >/dev/null; then
+      _run_sandbox_fail "cel run --sandbox: sandbox $id was stopped by its provider itself, not by this host: it stays stopped until the owner resumes it - cel sandbox resume $id, from his own shell"
+    fi
     if [ "$state" = stopped ]; then
       "$cel" sandbox resume "$id" >/dev/null || _run_sandbox_fail "cel run --sandbox: sandbox $id is stopped and did not resume"
     fi
