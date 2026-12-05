@@ -694,6 +694,13 @@ cmd_steward_guard() { # [status|print|install|uninstall|check]
     # through runuser, as the owner (lib/steward_timer.sh)
     check)
       shift; [ $# -eq 0 ] || die "cel steward guard check: takes no arguments"
+      # root's hand-off (runuser, an empty environment) sets no HOME; the
+      # owner's units live under it, so it is the owner's passwd home
+      if [ -z "${HOME:-}" ]; then
+        HOME="$(getent passwd "$(id -un)" | cut -d: -f6)"
+        [ -n "$HOME" ] || die "cel steward guard check: no HOME, and none in passwd for $(id -un)"
+        export HOME
+      fi
       # shellcheck source=lib/steward_timer.sh
       . "${BASH_SOURCE[0]%/*}/steward_timer.sh"
       steward_guard_check ;;

@@ -148,22 +148,45 @@ cmd_steward_failed() { # <counter-file>
     "steward: its last 3 ticks failed in a row - read journalctl --user -u $STEWARD_TIMER_UNIT. The next tick that succeeds clears the count."
 }
 
+# How long a just-restarted timer counts as repaired: its OnActiveSec=1min
+# (+30s accuracy) first tick, with room to spare. Restarting leaves
+# LastTriggerUSec as it was, so without this the next once-a-minute guard tick
+# would see the same old trigger, restart the timer again and reset its
+# countdown - and the timer might never fire. tick.rs REPAIR_GRACE_SECS too.
+STEWARD_TIMER_REPAIR_GRACE=180
+
 # `cel steward guard check` (internal): root's guard tick found the steward's
 # timer stopped or its last tick old, and asks here, as the owner. The verdict
 # is steward_timer_health's (three intervals, or no next trigger); a failing
 # one is repaired by restarting the timer - its OnActiveSec ticks a minute
-# later - with one notice to root. Healthy, or no timer installed: nothing.
+# later - with one notice to root per stale episode (keyed by the last
+# trigger the timer had, which no restart moves). A timer active for under
+# STEWARD_TIMER_REPAIR_GRACE seconds and armed is that repair still pending:
+# left alone. Healthy, or no timer installed: nothing.
 steward_guard_check() {
-  local line
+  local line out ae next mono now le
   [ -e "$(steward_timer_dir)/$STEWARD_TIMER_UNIT.timer" ] || return 0
   line="$(steward_timer_health)" && return 0
+  out="$(systemctl --user show "$STEWARD_TIMER_UNIT.timer" -p ActiveEnterTimestamp -p LastTriggerUSec -p NextElapseUSecRealtime -p NextElapseUSecMonotonic 2>/dev/null || true)"
+  ae="$(_steward_timer_epoch "$(printf '%s\n' "$out" | sed -n 's/^ActiveEnterTimestamp=//p' | head -1)")"
+  le="$(_steward_timer_epoch "$(printf '%s\n' "$out" | sed -n 's/^LastTriggerUSec=//p' | head -1)")"
+  next="$(printf '%s\n' "$out" | sed -n 's/^NextElapseUSecRealtime=//p' | head -1)"
+  mono="$(printf '%s\n' "$out" | sed -n 's/^NextElapseUSecMonotonic=//p' | head -1)"
+  case "$next" in n/a|0) next="" ;; esac
+  case "$mono" in 0|infinity|n/a) mono="" ;; esac
+  # test-only seam, honoured only under the suite
+  now=""; [ -n "${CEL_TESTING:-}" ] && now="${CEL_STEWARD_NOW:-}"
+  [ -n "$now" ] || now="$(date +%s)"
+  if [ -n "$ae" ] && [ $((now - ae)) -lt "$STEWARD_TIMER_REPAIR_GRACE" ] && [ -n "$next$mono" ]; then
+    return 0
+  fi
   steward_timer_upgrade >/dev/null || true
   if systemctl --user restart "$STEWARD_TIMER_UNIT.timer" >/dev/null 2>&1; then
-    _steward_timer_notice steward-timer-stale "steward guard: ${line%% - *}. I restarted $STEWARD_TIMER_UNIT.timer; its next tick is due within a minute."
+    _steward_timer_notice "steward-timer-stale-${le:-never}" "steward guard: ${line%% - *}. I restarted $STEWARD_TIMER_UNIT.timer; its next tick is due within a minute."
     printf 'steward guard: %s - restarted %s.timer\n' "${line%% - *}" "$STEWARD_TIMER_UNIT"
     return 0
   fi
-  _steward_timer_notice steward-timer-stale "steward guard: ${line%% - *}, and restarting $STEWARD_TIMER_UNIT.timer failed - repair it by hand: ${line##*[Rr]epair: }"
+  _steward_timer_notice "steward-timer-stale-${le:-never}" "steward guard: ${line%% - *}, and restarting $STEWARD_TIMER_UNIT.timer failed - repair it by hand: ${line##*[Rr]epair: }"
   printf 'steward guard: %s - could not restart %s.timer\n' "${line%% - *}" "$STEWARD_TIMER_UNIT" >&2
   return 1
 }

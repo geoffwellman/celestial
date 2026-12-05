@@ -188,9 +188,44 @@ test_steward_guard_check_restarts_a_stopped_timer_with_one_notice() {
   local out; out="$(TZ=UTC steward_guard_check)"
   assert_contains "$out" "restarted cel-steward.timer" || { _st_teardown; return 1; }
   assert_contains "$(cat "$ST_LOG")" "--user restart cel-steward.timer" || { _st_teardown; return 1; }
-  assert_contains "$(cat "$T/notices")" "steward-timer-stale|steward guard: steward timer has no next trigger. I restarted cel-steward.timer" || { _st_teardown; return 1; }
+  assert_contains "$(cat "$T/notices")" "steward-timer-stale-$(TZ=UTC date -d '2026-10-03 08:58:00' +%s)|steward guard: steward timer has no next trigger. I restarted cel-steward.timer" || { _st_teardown; return 1; }
   # stale: the last tick over three intervals ago
   printf 'LastTriggerUSec=Sat 2026-10-03 08:40:00 UTC\nNextElapseUSecRealtime=Sat 2026-10-03 09:03:00 UTC\n' > "$ST_SHOW"
   assert_contains "$(TZ=UTC steward_guard_check)" "steward last tick 20m ago" || { _st_teardown; return 1; }
+  _st_teardown
+}
+
+# A RESTART IS A REPAIR IN PROGRESS. Restarting leaves LastTriggerUSec as it
+# was, and the first tick comes a minute later: a timer that became active
+# under three minutes ago, armed, is left alone - the next guard tick must not
+# restart it again (resetting its countdown) or file another notice. Past the
+# grace with still no tick, it is restarted again, under the same episode's
+# notice key.
+test_steward_guard_check_leaves_a_just_restarted_timer_alone() {
+  _st_setup
+  CEL_STEWARD_NOW="$(TZ=UTC date -d '2026-10-03 09:00:00' +%s)"
+  _steward_timer_notice() { printf '%s|%s\n' "$1" "$2" >> "$T/notices"; }
+  steward_timer_unit 5 > "$CEL_SYSTEMD_DIR/cel-steward.timer"
+  printf 'LastTriggerUSec=Sat 2026-10-03 08:40:00 UTC\nActiveEnterTimestamp=Sat 2026-10-03 08:59:00 UTC\nNextElapseUSecMonotonic=1min\n' > "$ST_SHOW"
+  assert_eq "$(TZ=UTC steward_guard_check)" "" || { _st_teardown; return 1; }
+  case "$(cat "$ST_LOG")" in *restart*) echo "restarted a timer whose repair is pending"; _st_teardown; return 1 ;; esac
+  [ ! -e "$T/notices" ] || { echo "noticed a pending repair"; _st_teardown; return 1; }
+  # past the grace, still no tick: restarted again, same episode key
+  printf 'LastTriggerUSec=Sat 2026-10-03 08:40:00 UTC\nActiveEnterTimestamp=Sat 2026-10-03 08:56:00 UTC\nNextElapseUSecMonotonic=1min\n' > "$ST_SHOW"
+  assert_contains "$(TZ=UTC steward_guard_check)" "restarted cel-steward.timer" || { _st_teardown; return 1; }
+  assert_contains "$(cat "$T/notices")" "steward-timer-stale-$(TZ=UTC date -d '2026-10-03 08:40:00' +%s)|" || { _st_teardown; return 1; }
+  _st_teardown
+}
+
+# Root's hand-off runs `runuser ... env XDG_RUNTIME_DIR=... cel steward guard
+# check` with no HOME: the check takes the owner's passwd home, never dies on
+# an unset HOME (which once exited 0 having checked nothing).
+test_steward_guard_check_runs_without_home() {
+  _st_setup
+  local out rc=0
+  out="$(env -i PATH="$T/bin:/usr/sbin:/usr/bin:/sbin:/bin" LANG=C CEL_TESTING=1 ST_LOG="$ST_LOG" ST_SHOW="$ST_SHOW" \
+    "$CEL_ROOT/bin/cel" steward guard check 2>&1)" || rc=$?
+  assert_eq "$rc" 0 || { echo "$out"; _st_teardown; return 1; }
+  case "$out" in *unbound*|*HOME*) echo "$out"; _st_teardown; return 1 ;; esac
   _st_teardown
 }

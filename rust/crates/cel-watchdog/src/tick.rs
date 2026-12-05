@@ -46,6 +46,12 @@ const STEWARD_TIMER: &str = "cel-steward.timer";
 /// is asked: three of its default five-minute intervals. The check itself
 /// reads the installed interval, so a longer one is only asked, not repaired.
 pub const STALE_SECS: u64 = 15 * 60;
+/// How long a timer that became active (was restarted) counts as repaired:
+/// restarting leaves LastTriggerUSec as it was, and its first tick comes a
+/// minute (+30s accuracy) later, so asking again inside this window would
+/// restart it again and reset that countdown. lib/steward_timer.sh's
+/// STEWARD_TIMER_REPAIR_GRACE too.
+pub const REPAIR_GRACE_SECS: u64 = 180;
 
 #[derive(Debug, PartialEq)]
 pub enum Timer {
@@ -62,18 +68,25 @@ fn field<'a>(show: &'a str, key: &str) -> &'a str {
 }
 
 /// The steward timer's state from `systemctl show --timestamp=unix -p
-/// LoadState -p ActiveState -p LastTriggerUSec`, at `now` (unix seconds).
+/// LoadState -p ActiveState -p ActiveEnterTimestamp -p LastTriggerUSec`, at
+/// `now` (unix seconds). Active for under [`REPAIR_GRACE_SECS`]: a repair
+/// whose first tick is still due, never asked again.
 pub fn timer_verdict(show: &str, now: u64) -> Timer {
+    let unix = |key: &str| {
+        field(show, key)
+            .strip_prefix('@')
+            .and_then(|s| s.parse::<u64>().ok())
+    };
     if field(show, "LoadState") != "loaded" {
         return Timer::Fine;
     }
     if field(show, "ActiveState") != "active" {
         return Timer::Ask;
     }
-    match field(show, "LastTriggerUSec")
-        .strip_prefix('@')
-        .and_then(|s| s.parse::<u64>().ok())
-    {
+    if unix("ActiveEnterTimestamp").is_some_and(|t| now.saturating_sub(t) < REPAIR_GRACE_SECS) {
+        return Timer::Fine;
+    }
+    match unix("LastTriggerUSec") {
         Some(t) if now.saturating_sub(t) > STALE_SECS => Timer::Ask,
         _ => Timer::Fine,
     }
@@ -239,6 +252,8 @@ fn steward_timer(sys: &System, conf: &Conf) {
             "-p",
             "ActiveState",
             "-p",
+            "ActiveEnterTimestamp",
+            "-p",
             "LastTriggerUSec",
         ])
         .stderr(Stdio::null())
@@ -353,6 +368,35 @@ mod tests {
                 now
             ),
             Timer::Fine
+        );
+    }
+
+    // Restarting leaves LastTriggerUSec as it was: a timer restarted under
+    // REPAIR_GRACE_SECS ago is the repair still pending, never asked again;
+    // past the grace with no new trigger, it is asked once more.
+    #[test]
+    fn a_just_restarted_timer_with_an_old_trigger_is_not_asked_again() {
+        let now = 10_000;
+        let old = now - STALE_SECS - 600;
+        let show = |enter: u64| {
+            format!("LoadState=loaded\nActiveState=active\nActiveEnterTimestamp=@{enter}\nLastTriggerUSec=@{old}\n")
+        };
+        assert_eq!(timer_verdict(&show(now - 60), now), Timer::Fine);
+        assert_eq!(
+            timer_verdict(&show(now - REPAIR_GRACE_SECS + 1), now),
+            Timer::Fine
+        );
+        assert_eq!(
+            timer_verdict(&show(now - REPAIR_GRACE_SECS), now),
+            Timer::Ask
+        );
+        // a stopped timer is asked whatever its enter time
+        assert_eq!(
+            timer_verdict(
+                &format!("LoadState=loaded\nActiveState=inactive\nActiveEnterTimestamp=@{}\nLastTriggerUSec=@{old}\n", now - 60),
+                now
+            ),
+            Timer::Ask
         );
     }
 }
