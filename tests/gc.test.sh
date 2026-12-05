@@ -565,9 +565,9 @@ test_gc_names_the_directories_it_could_not_identify() {
   rm -rf "$T"
 }
 
-# ------------------------------------------------------------- cel gc --box
+# ------------------------------------------------------------ cel gc --host
 # The box is a resource the factory spends. `cel gc` is unchanged by default;
-# --box runs the box sweepers AFTER the worktree pass, because a freed
+# --host runs the host sweepers AFTER the worktree pass, because a freed
 # worktree may be the last reference to a cache entry.
 
 _gc_box_fixture() {
@@ -595,7 +595,7 @@ test_gc_without_box_sweeps_no_box_litter_at_all() {
 
 test_gc_box_sweeps_after_the_worktree_pass_and_counts_every_class() {
   _gc_box_fixture
-  local out; out="$(cmd_gc --box)"
+  local out; out="$(cmd_gc --host)"
   assert_eq "$(cat "$GC_SINK")" "herdr remove"
   assert_contains "$out" "worktrees removed"
   assert_contains "$out" "box:"
@@ -609,7 +609,7 @@ test_gc_box_sweeps_after_the_worktree_pass_and_counts_every_class() {
 # zero bytes freed, and never as a failure.
 test_gc_box_reports_docker_skipped_when_docker_is_not_on_path() {
   _gc_box_fixture
-  local out; out="$(cmd_gc --box)"
+  local out; out="$(cmd_gc --host)"
   assert_contains "$out" "docker"
   assert_contains "$out" "skipped"
   rm -rf "$T"
@@ -618,7 +618,7 @@ test_gc_box_reports_docker_skipped_when_docker_is_not_on_path() {
 # --dry-run covers the new work exactly as it covers the old.
 test_gc_box_dry_run_reports_bytes_and_removes_nothing() {
   _gc_box_fixture
-  local out; out="$(cmd_gc --box --dry-run)"
+  local out; out="$(cmd_gc --host --dry-run)"
   assert_contains "$out" "box:"
   assert_eq "$(cat "$CEL_BOX_RM_LOG")" ""
   assert_eq "$(cat "$GC_SINK")" ""
@@ -626,22 +626,36 @@ test_gc_box_dry_run_reports_bytes_and_removes_nothing() {
   rm -rf "$T"
 }
 
-# Class-three paths are NEVER swept by any flag, including --box with --reap.
+# Class-three paths are NEVER swept by any flag, including --host with --reap.
 test_gc_box_never_touches_a_class_three_path_even_with_reap() {
   _gc_box_fixture
-  cmd_gc --box --reap 12 >/dev/null 2>&1 || true
+  cmd_gc --host --reap 12 >/dev/null 2>&1 || true
   case "$(cat "$CEL_BOX_RM_LOG")" in
-    *"$HOME/restore"*) printf 'gc --box --reap took a class-three path\n' >&2; return 1;;
+    *"$HOME/restore"*) printf 'gc --host --reap took a class-three path\n' >&2; return 1;;
   esac
   [ -e "$HOME/restore/profile-dump.tar" ] || { printf 'the dump is gone\n' >&2; return 1; }
   rm -rf "$T"
 }
 
-test_gc_rejects_unknown_arguments_and_names_box() {
+test_gc_rejects_unknown_arguments_and_names_host() {
   _gc_managed_fixture
   assert_fails cmd_gc --sweep-everything || { rm -rf "$T"; return 1; }
   local out; out="$(cmd_gc --nope 2>&1 || true)"
-  assert_contains "$out" "--box" || { rm -rf "$T"; return 1; }
+  assert_contains "$out" "--host" || { rm -rf "$T"; return 1; }
+  rm -rf "$T"
+}
+
+# The old spelling, --box, sweeps exactly as --host does for one release, and
+# says its new name once on stderr - nothing extra on stdout.
+test_gc_old_box_flag_works_and_names_host_once() {
+  _gc_box_fixture
+  local out err rc=0
+  out="$(cmd_gc --box --dry-run 2>"$T/err")" || rc=$?
+  err="$(cat "$T/err")"
+  assert_eq "$rc" 0 || { rm -rf "$T"; return 1; }
+  assert_contains "$out" "box:" || { rm -rf "$T"; return 1; }
+  assert_eq "$(grep -c 'cel gc --box is now cel gc --host (old name works until v0.7)' <<<"$err")" 1 || { rm -rf "$T"; return 1; }
+  case "$out" in *"is now"*) echo "the warning went to stdout" >&2; rm -rf "$T"; return 1 ;; esac
   rm -rf "$T"
 }
 
@@ -1185,11 +1199,11 @@ _gc_docker_line() { printf '%s\n' "$1" | grep -o 'box: docker [^,]*' | sed -n 1p
 test_gc_box_docker_dry_run_and_real_run_plan_the_same_selection() {
   _gc_docker_stub
   local dry real
-  dry="$(cmd_gc --box --dry-run)"
+  dry="$(cmd_gc --host --dry-run)"
   assert_eq "$(grep -cE 'image rm|prune' "$GC_DOCKER_LOG")" 0
   # Summed virtual sizes overstate shared layers: an upper bound, said so.
   assert_contains "$dry" "docker up to 3"
-  real="$(cmd_gc --box)"
+  real="$(cmd_gc --host)"
   # The real figure is docker's own: 1 GB of images by df delta + 2 GB cache.
   assert_contains "$real" "box: docker 3"
   case "$real" in *"docker 0 B"*) printf 'real run freed nothing: %s\n' "$real" >&2; return 1;; esac
@@ -1199,7 +1213,7 @@ test_gc_box_docker_dry_run_and_real_run_plan_the_same_selection() {
 # A tag in use keeps its whole image ID; an ID with two unused tags is removed once.
 test_gc_box_docker_decides_keep_per_image_id_and_dedupes() {
   _gc_docker_stub
-  cmd_gc --box >/dev/null
+  cmd_gc --host >/dev/null
   assert_eq "$(grep -c 'image rm' "$GC_DOCKER_LOG")" 1
   assert_eq "$(grep 'image rm' "$GC_DOCKER_LOG")" "image rm sha256:uuuu"
   rm -rf "$T"
@@ -1210,7 +1224,7 @@ test_gc_box_docker_aborts_when_container_listing_fails() {
   _gc_docker_stub
   GC_DOCKER_FAIL=ls
   local out rc=0
-  out="$(cmd_gc --box 2>&1)" || rc=$?
+  out="$(cmd_gc --host 2>&1)" || rc=$?
   [ "$rc" -ne 0 ] || { printf 'exit 0 with an unknown in-use list\n' >&2; return 1; }
   assert_contains "$out" "daemon hiccup"
   assert_eq "$(grep -cE 'image rm|prune' "$GC_DOCKER_LOG")" 0
@@ -1219,7 +1233,7 @@ test_gc_box_docker_aborts_when_container_listing_fails() {
 
 test_gc_box_docker_real_run_prunes_unused_and_never_in_use() {
   _gc_docker_stub
-  cmd_gc --box >/dev/null
+  cmd_gc --host >/dev/null
   assert_contains "$(grep 'image rm' "$GC_DOCKER_LOG")" uuuu
   assert_contains "$(cat "$GC_DOCKER_LOG")" "builder prune"
   case "$(grep 'image rm' "$GC_DOCKER_LOG")" in
@@ -1233,7 +1247,7 @@ test_gc_box_docker_failure_warns_with_the_error_and_exits_nonzero() {
   _gc_docker_stub
   GC_DOCKER_FAIL=builder
   local out rc=0
-  out="$(cmd_gc --box 2>&1)" || rc=$?
+  out="$(cmd_gc --host 2>&1)" || rc=$?
   [ "$rc" -ne 0 ] || { printf 'exit 0 on a failed docker delete\n' >&2; return 1; }
   assert_contains "$out" "builder broke"
   rm -rf "$T"

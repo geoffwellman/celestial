@@ -34,6 +34,11 @@ itself says "retired" - the one place the docs record what went. Only that
 command is exempt: anything else on the line is checked as usual, and a
 command that does not exist is reported wherever it appears.
 
+RENAMED. An old name in lib/renames.sh (`cel box`, now `cel host`) still
+runs, with a warning, for one release - so the docs show the new name. An old
+name may be shown only on a source line that itself says "renamed"; anywhere
+else it is reported with its new name.
+
 Prints one line per command the docs show that cel does not have, as
 `<file>:<line>: cel <words>: <why>`, then `checked N` on stderr. Exit 1 when
 anything was printed.
@@ -44,8 +49,8 @@ import sys
 
 # Commands whose first argument, when it is a word, must be one of their verbs.
 VERB_COMMANDS = {
-    "afk", "box", "decide", "drive", "effects", "forge", "gateway", "here",
-    "inbox", "learn", "pages", "plugins", "review", "run", "serve",
+    "afk", "decide", "drive", "effects", "forge", "gateway", "here",
+    "host", "inbox", "learn", "pages", "plugins", "review", "run", "serve",
     "services", "sessions", "solo", "team", "watchdog", "ws",
 }
 
@@ -145,6 +150,17 @@ def _ported(cel_root):
                             verbs[v] = True
         out[words[0]] = verbs
     return out
+
+
+def renames(cel_root):
+    """{old words: new words} from lib/renames.sh's CEL_RENAMES table."""
+    try:
+        with open(os.path.join(cel_root, "lib", "renames.sh"), encoding="utf-8") as fh:
+            text = fh.read()
+    except OSError:
+        return {}
+    m = re.search(r"^CEL_RENAMES=\((.*?)^\)", text, re.S | re.M)
+    return dict(re.findall(r'"([a-z][a-z0-9 -]*)=([a-z][a-z0-9 -]*)"', m.group(1))) if m else {}
 
 
 def commands(cel_root):
@@ -255,11 +271,13 @@ def _words_shown(rest):
 
 def check(cel_root, docs):
     top, verbs, subs = commands(cel_root)
+    renamed = renames(cel_root)
     problems, checked = [], 0
     for path in docs:
         rel = os.path.relpath(path, cel_root)
         for n, code, src in _snippets(path):
             says_retired = "retired" in src.lower()
+            says_renamed = "renamed" in src.lower()
 
             def report(words, state, where):
                 if state is None:
@@ -270,6 +288,14 @@ def check(cel_root, docs):
             for part in SEPARATORS.split(code):
                 for m in CEL_CALL.finditer(part):
                     cmd, rest = m.group(1), m.group(2)
+                    first = (rest.split() or [""])[0]
+                    two = f"{cmd} {first}"
+                    old = two if two in renamed else cmd if cmd in renamed else None
+                    if old:  # an old name: shown only where the line says it was renamed
+                        checked += 1
+                        if not says_renamed:
+                            problems.append(f"{rel}:{n}: cel {old}: renamed - now cel {renamed[old]}")
+                        continue
                     cmds = [cmd]
                     alts = re.match(r"((?:\|[a-z][a-z0-9-]*)+)", rest)
                     if alts:  # `cel afk|release|update`: several commands, no verbs

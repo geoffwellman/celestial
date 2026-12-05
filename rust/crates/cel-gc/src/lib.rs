@@ -21,7 +21,7 @@
 //! identity before a removal (_gc_agents_removable), Samba's exports
 //! (gc_bridge_samba_shares), the reviewer and review-checkout rules other
 //! bash shares (see [`reviewers`] and [`checkouts`]), and the passes not
-//! ported: idle agents (_gc_reap), --box (box_sweep), --orphans
+//! ported: idle agents (_gc_reap), --host (box_sweep), --orphans
 //! (orphans_reap) and
 //! the Rust build cache (rt_gc_target).
 
@@ -75,6 +75,9 @@ pub struct Opts {
     pub dry: bool,
     pub orphans: bool,
     pub box_sweep: bool,
+    /// `--box`, the old spelling of `--host` (lib/renames.sh): it still
+    /// works for one release, and says so on stderr.
+    pub old_box: bool,
 }
 
 /// Parses `cel gc`'s flags; Err is the refusal `die` printed.
@@ -95,11 +98,12 @@ pub fn parse(args: &[String]) -> Result<Opts, String> {
                 i += 2;
             }
             "--orphans" => (o.orphans, i) = (true, i + 1),
-            "--box" => (o.box_sweep, i) = (true, i + 1),
+            "--host" => (o.box_sweep, i) = (true, i + 1),
+            "--box" => (o.box_sweep, o.old_box, i) = (true, true, i + 1),
             "--dry-run" => (o.dry, i) = (true, i + 1),
             a => {
                 return Err(format!(
-                "cel gc: unknown argument '{a}' (want --reap <hours>, --orphans, --box, --dry-run)"
+                "cel gc: unknown argument '{a}' (want --reap <hours>, --orphans, --host, --dry-run)"
             ))
             }
         }
@@ -117,6 +121,9 @@ pub fn main(args: &[String]) -> i32 {
             return 1;
         }
     };
+    if opts.old_box {
+        sys::err("cel gc --box is now cel gc --host (old name works until v0.7)\n");
+    }
     let Some(root) = std::env::var_os("CEL_ROOT").filter(|r| !r.is_empty()) else {
         out(&cel_format::term::err(
             "cel gc: CEL_ROOT is not set - run it as cel gc",

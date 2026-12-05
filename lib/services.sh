@@ -46,7 +46,9 @@ svc_box_state_dir() {
 svc_box_state_file() { printf '%s' "$(svc_box_state_dir)/$1.json"; }
 svc_box_declared() { [ -f "$(svc_box_dir)/$1.json" ]; }
 
-# One JSON object per box service, in the shape `_svc_declared` yields. A bare
+# One JSON object per box service, in the shape `_svc_declared` yields. Its
+# kind and workspace say "host" (they said "box" before the rename; every
+# reader here and in tools/dash still takes either). A bare
 # `port:` is accepted because box services are loopback by construction and
 # repeating http://127.0.0.1: in every file is a typo waiting to happen.
 _svc_box() {
@@ -60,7 +62,7 @@ _svc_box() {
         cmd: (.cmd // ""), cwd: (if (.cwd // "") != "" then .cwd else $home end),
         health: (.health // ""), health_auth: (.health_auth // ""),
         restart: (.restart // ""), env: (.env // {}),
-        kind: "box", workspace: "box", ticket: ""
+        kind: "host", workspace: "host", ticket: ""
       }' "$f" 2>/dev/null || true
   done
 }
@@ -269,7 +271,7 @@ svc_rows() { # [wsdir] -> JSON array
       --argjson rss "${rss:-0}" --argjson up "${up:-0}" --arg reach "$reach" --arg pane "$pane" \
       '. + {port: $port, state: $state, pid: $pid, rss_mb: $rss, uptime_secs: $up,
             reach: (if $reach == "" then .url else $reach end), pane: $pane,
-            observe_only: ((.kind == "declared" or .kind == "box") and (.cmd == "")),
+            observe_only: ((.kind == "declared" or .kind == "host" or .kind == "box") and (.cmd == "")),
             env: ((.env // {}) | '"$_SVC_MASK_ENV"')}'
   done | jq -s '.'
   mem_tree_snapshot_clear
@@ -427,7 +429,8 @@ svc_start() { # [wsdir] <name>
   e="$(svc_entry "$d" "$name")"
   [ -n "$e" ] || { c_err "no service '$name' in this workspace or in $(svc_box_dir)"; return 1; }
   kind="$(printf '%s' "$e" | jq -r '.kind')"
-  store="$d"; [ "$kind" = box ] && store=box
+  [ "$kind" != box ] || kind=host
+  store="$d"; [ "$kind" = host ] && store=box
   cmd="$(printf '%s' "$e" | jq -r '.cmd')"
   if [ -z "$cmd" ]; then
     c_warn "$name is observe-only: it declares a url and no cmd, so there is nothing here to start"
@@ -465,7 +468,7 @@ svc_start() { # [wsdir] <name>
   # A WORKSPACE service never falls back to the box home: a transient
   # `agent list` miss would start it in the wrong place, silently.
   local target=""
-  if [ "$kind" != box ] && [ -n "$d" ]; then
+  if [ "$kind" != host ] && [ -n "$d" ]; then
     _svc_ws_pane "$d"
     target="$_SVC_WS_PANE"
     [ -n "$target" ] || [ -z "$_SVC_WS_ERR" ] || {
@@ -516,7 +519,7 @@ svc_stop() { # [wsdir] <name>
   pane="$(svc_pane "$d" "$name")"
   e="$(svc_entry "$d" "$name")"
   store="$d"
-  [ "$(printf '%s' "$e" | jq -r '.kind // ""' 2>/dev/null || true)" = box ] && store=box
+  case "$(printf '%s' "$e" | jq -r '.kind // ""' 2>/dev/null || true)" in host|box) store=box ;; esac
   if [ -z "$pane" ]; then
     pane="$(printf '%s' "$e" | jq -r '.pane // ""' 2>/dev/null || true)"
   fi
@@ -638,14 +641,14 @@ cmd_services() { # [start|stop|restart|logs|open <name>] [--workspace w] [--json
   # Two blocks, because they answer two different questions: what this
   # workspace runs, and what this box runs on everyone's behalf.
   local wsrows boxrows
-  wsrows="$(printf '%s' "$rows" | jq -c '[.[] | select(.workspace != "box")]')"
-  boxrows="$(printf '%s' "$rows" | jq -c '[.[] | select(.workspace == "box")]')"
+  wsrows="$(printf '%s' "$rows" | jq -c '[.[] | select(.workspace != "host" and .workspace != "box")]')"
+  boxrows="$(printf '%s' "$rows" | jq -c '[.[] | select(.workspace == "host" or .workspace == "box")]')"
   if [ "$(printf '%s' "$wsrows" | jq 'length')" -gt 0 ]; then
     c_hd "services - $(ws_name "$wsdir")"
     printf '%s' "$wsrows" | svc_rows_text
   fi
   if [ "$(printf '%s' "$boxrows" | jq 'length')" -gt 0 ]; then
-    c_hd "services - box"
+    c_hd "services - host"
     printf '%s' "$boxrows" | svc_rows_text
   fi
 }

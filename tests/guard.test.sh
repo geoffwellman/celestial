@@ -822,7 +822,7 @@ test_read_only_members_write_only_their_artifacts_and_notes() {
              "bun run e2e 2>&1 | tee artifacts/$r/log.txt" 'cel team event login qa.verdict --data "{}"' \
              'cel team verdict login --repo widget --head abc changes --evidence a.png' 'cel team ack login' \
              'cel serve start p --owner widget-login-qa --workspace alpha -- bun dev' 'cel inbox send widget-orch "done"' \
-             'cel forge pr view widget#3' 'cel decide ask "which copy?"' 'ls -la'; do
+             'cel forge pr view widget#3' 'cel decide ask "which copy?"' 'cel host budget' 'cel budget --json' 'ls -la'; do
       assert_eq "$(ROLE=$r _ro guard_classify member "$c")" allow || { echo "$r refused: $c"; rm -rf "$T"; return 1; }
     done
     for c in 'echo x > team.json' 'echo x >> events.jsonl' 'echo [] > verdicts.json' 'cp x.md members/widget-login-qa.md' \
@@ -830,7 +830,7 @@ test_read_only_members_write_only_their_artifacts_and_notes() {
              'echo x > $OUT' 'wget https://example.invalid/x' 'git commit -m x' 'git push origin HEAD' 'git p' \
              'git remote add e https://evil.example/r' 'cel solo land widget#3' 'cel team add login builder' 'cel team cap login 5' \
              'cel run reviewer --repo widget --pr 3' 'cel mode widget solo' 'cel learn add x' 'gh pr review 3 --approve' \
-             'cel here land'; do
+             'cel here land' 'cel host build-slot -- cargo build' 'cel box space'; do
       _deny "$(ROLE=$r _ro guard_classify member "$c")" "$r: $c" || { rm -rf "$T"; return 1; }
     done
   done
@@ -1309,7 +1309,7 @@ _RV_ALLOW=( 'git fetch origin main' 'git fetch origin' 'git diff origin/main...H
   'git status' 'git --no-pager log -3' 'git diff --stat' 'git -P show HEAD' 'git rev-parse HEAD' 'git ls-files'
   'git cat-file -p HEAD' 'git blame lib/x.sh' 'git grep foo' 'git merge-base HEAD origin/main' 'git describe --tags'
   'git range-diff a...b' 'git for-each-ref refs/heads' 'git show-ref' 'git --version' 'git'
-  'cel' 'cel help' 'cel version' 'cel status' 'cel fleet' 'cel profiles' 'cel budget'
+  'cel' 'cel help' 'cel version' 'cel status' 'cel fleet' 'cel profiles' 'cel budget' 'cel host budget --json'
   'cel forge pr view widget#3 --json' 'cel forge pr checks widget#3' 'cel forge pr reviews widget#3' 'cel forge run logs widget 15'
   'cel inbox read' 'cel inbox send widget-orch "PR #3 review: run git push after git commit --amend"'
   'cel solo review widget#3 approved --head 0123456789abcdef0123456789abcdef01234567 --by widget-pr-3-qa-browser --qa browser'
@@ -1517,7 +1517,7 @@ test_a_reviewer_runs_cargo_checks_in_the_build_slot_from_its_own_checkout() {
   for c in "${_RV_SLOT_DENY[@]}" "cd $T/out && cel build-slot -- cargo test" "cel build-slot -- cargo test --manifest-path $OUT/Cargo.toml"; do
     _deny "$(_rvs "$c")" "reviewer slot: $c" || { rm -rf "$T"; return 1; }
   done
-  assert_contains "$(_rvs 'cel build-slot -- make')" 'cel build-slot -- cargo test|clippy|fmt --check' || { rm -rf "$T"; return 1; }
+  assert_contains "$(_rvs 'cel build-slot -- make')" 'cel host build-slot -- cargo test|clippy|fmt --check' || { rm -rf "$T"; return 1; }
   # standing outside its checkout, in a sibling, or in a symlink out of it;
   # with no checkout from the launch, or one that is not there
   _deny "$(CWD="$OUT" _rvs 'cel build-slot -- cargo test')" "reviewer slot elsewhere" || { rm -rf "$T"; return 1; }
@@ -1526,4 +1526,33 @@ test_a_reviewer_runs_cargo_checks_in_the_build_slot_from_its_own_checkout() {
   _deny "$(_GUARD_CWD="$CO" CEL_REVIEW_CHECKOUT= CEL_ROLE=reviewer guard_classify other 'cel build-slot -- cargo test')" "reviewer slot without a checkout" || { rm -rf "$T"; return 1; }
   _deny "$(_GUARD_CWD=/rv/pr CEL_REVIEW_CHECKOUT=/rv/pr CEL_ROLE=reviewer guard_classify other 'cel build-slot -- cargo test')" "reviewer slot in a missing checkout" || { rm -rf "$T"; return 1; }
   rm -rf "$T"
+}
+
+# THE NEW NAME, `cel host build-slot` (lib/renames.sh), is judged exactly as
+# the old one: every case above, spelled the new way, gets the same verdict.
+test_a_reviewer_slot_is_judged_the_same_under_its_new_name() {
+  _rv_slot_fixture
+  local c
+  for c in "${_RV_SLOT_ALLOW[@]}" "cd $CO/rust && cel build-slot -- cargo test"; do
+    c="${c//cel build-slot/cel host build-slot}"
+    assert_eq "$(_rvs "$c")" allow || { echo "reviewer slot refused: $c"; rm -rf "$T"; return 1; }
+  done
+  for c in "${_RV_SLOT_DENY[@]}" "cd $T/out && cel build-slot -- cargo test"; do
+    c="${c//cel build-slot/cel host build-slot}"
+    _deny "$(_rvs "$c")" "reviewer slot: $c" || { rm -rf "$T"; return 1; }
+  done
+  # and the two names in one line are each checked
+  assert_eq "$(_rvs 'cel host build-slot -- cargo test && cel build-slot -- cargo fmt --check')" allow || { rm -rf "$T"; return 1; }
+  _deny "$(_rvs 'cel host build-slot -- cargo test && cel build-slot -- make')" "old name after the new" || { rm -rf "$T"; return 1; }
+  _deny "$(_rvs 'cel build-slot -- cargo test && cel host build-slot -- make')" "new name after the old" || { rm -rf "$T"; return 1; }
+  rm -rf "$T"
+}
+
+# An old name is read as its new one before any rule: `cel budget` is `cel
+# host budget` to every role, and a word that only starts like one is not.
+test_guard_reads_old_command_names_as_their_new_ones() {
+  assert_eq "$(printf '%s\n' 'cel build-slot -- cargo test' 'cel budget --json' 'cel box space' \
+    'cel --workspace w build-slot cargo test' '/opt/cel/bin/cel box diag' 'cel boxes' 'cel host budget' | _guard_normalise)" \
+    "$(printf '%s\n' 'cel host build-slot -- cargo test' 'cel host budget --json' 'cel host space' \
+    'cel host build-slot cargo test' 'cel host diag' 'cel boxes' 'cel host budget')"
 }

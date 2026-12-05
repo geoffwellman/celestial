@@ -480,7 +480,16 @@ impl Controller {
         let cel = display(&root.join("bin/cel"));
         let mut env = self.env.clone();
         env.insert("CEL_ROOT".into(), root.as_os_str().to_owned());
-        let argv = |verb: &str| vec![cel.clone(), "box".into(), verb.into()];
+        // `cel host ...` (`cel box` until lib/renames.sh renamed it). A packet
+        // reviewed and pinned before the rename knows only `box`, and a new
+        // one would print the old name's warning into the JSON read below, so
+        // the noun follows the packet's own bytes: renames.sh means `host`.
+        let noun = if runtime.iter().any(|(r, _)| r == "lib/renames.sh") {
+            "host"
+        } else {
+            "box"
+        };
+        let argv = |verb: &str| vec![cel.clone(), noun.into(), verb.into()];
         let cap = self.command(
             &argv("docker-safety"),
             15.0,

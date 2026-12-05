@@ -11,10 +11,28 @@
 # a write.
 #
 # Sourced by tools/hooks/orchestrator-guard.sh (claude PreToolUse) and by the
-# tests. Sources no other library, so the hook stays fast and cannot be taken
-# down by unrelated library breakage.
+# tests. Sources no other library but lib/renames.sh (pure data), so the hook
+# stays fast and cannot be taken down by unrelated library breakage.
 [ -n "${_CEL_GUARD:-}" ] && return 0
 _CEL_GUARD=1
+# shellcheck source=lib/renames.sh
+. "${BASH_SOURCE[0]%/*}/renames.sh"
+
+# AN OLD COMMAND NAME IS JUDGED AS THE NEW ONE. bin/cel runs `cel build-slot
+# ...` as `cel host build-slot ...` (lib/renames.sh), so _guard_normalise
+# rewrites the one to the other, by the same table, before any rule reads the
+# command: the rules name only the new words, and an old spelling is allowed
+# or refused exactly as the command it runs. Two-word rows first, and one
+# rewrite per command (`t` ends the script for that line).
+_GUARD_RENAMES_SED="" _guard_renames_one=""
+for _guard_e in "${CEL_RENAMES[@]}"; do
+  case "${_guard_e%%=*}" in
+    *" "*) _GUARD_RENAMES_SED+="s#^cel ${_guard_e%%=*}( |\$)#cel ${_guard_e#*=}\\1#"$'\n'"t"$'\n' ;;
+    *) _guard_renames_one+="s#^cel ${_guard_e%%=*}( |\$)#cel ${_guard_e#*=}\\1#"$'\n'"t"$'\n' ;;
+  esac
+done
+_GUARD_RENAMES_SED+="$_guard_renames_one"
+unset _guard_e _guard_renames_one
 
 # Which role a process is playing, from where it is standing. The SAME
 # derivation lib/inbox.sh uses for mail identity, duplicated on purpose: the
@@ -482,7 +500,8 @@ _guard_normalise() { # stdin: one command per line -> each normalised, on its li
     s#^[^ ]*/(cel|gh|herdr|tea|curl|git)( |$)#\1\2#
     :b
     s#^cel (-C [^ ]+|--workspace[= ][^ ]+)( |$)#cel\2#; tb
-    s#^gh (-R [^ ]+|--repo[= ][^ ]+)( |$)#gh\2#; tb'
+    s#^gh (-R [^ ]+|--repo[= ][^ ]+)( |$)#gh\2#; tb
+'"$_GUARD_RENAMES_SED"
 }
 
 # Does any command in the line start with one of these (extended) patterns?
@@ -896,7 +915,7 @@ _GUARD_SANDBOX_SHED_DENY='deny cel sandbox tells the owner from an agent by its 
 # NOR DOES THE SUITE RUN UNDER A HOOK. Every process beneath a checkout's
 # tests/run.sh is trusted with the test seams (lib/common.sh
 # cel_under_suite), so a line that runs the suite - `bash tests/run.sh`,
-# `./tests/run.sh`, through env, exec, timeout or `cel build-slot --` -
+# `./tests/run.sh`, through env, exec, timeout or `cel host build-slot --` (or its old name, `cel build-slot --`) -
 # while setting or exporting BASH_ENV, ENV or PATH, or handing it an
 # exported function (a BASH_FUNC_ spelling, `export -f`, `declare -fx`), is
 # refused for every agent; tests/run.sh itself also refuses to start with
@@ -1593,14 +1612,15 @@ _guard_member() { # <command> -> allow | deny <reason>
     # Read-only roles: the cel verbs a member reports and previews with.
     [ "$_GM_ROLE" != builder ] || continue
     case "$seg" in cel|cel\ *) ;; *) continue ;; esac
-    [[ "$seg" =~ ^cel\ (serve|inbox|budget|fleet|version|services|help)(\ |$) \
+    [[ "$seg" =~ ^cel\ (serve|inbox|fleet|version|services|help)(\ |$) \
+    || "$seg" =~ ^cel\ host\ budget(\ |$) \
     || "$seg" =~ ^cel\ team\ (event|verdict|ack|status)(\ |$) \
     || "$seg" =~ ^cel\ forge\ (repo|whoami)(\ |$) \
     || "$seg" =~ ^cel\ forge\ pr\ (view|checks|reviews|list)(\ |$) \
     || "$seg" =~ ^cel\ forge\ run\ (list|view|logs)(\ |$) \
     || "$seg" =~ ^cel\ decide\ (ask|list)(\ |$) \
     || "$seg" =~ ^cel\ learn\ list(\ |$) ]] && continue
-    printf 'deny a %s team member runs only cel serve, inbox, budget, fleet, forge reads, decide ask|list and cel team event|verdict|ack|status - not: %s' "$_GM_ROLE" "$seg"
+    printf 'deny a %s team member runs only cel serve, inbox, host budget, fleet, forge reads, decide ask|list and cel team event|verdict|ack|status - not: %s' "$_GM_ROLE" "$seg"
     return 0
   done
   d="$(_guard_member_targets)"
@@ -1830,13 +1850,13 @@ _guard_reviewer_env_tamper() { # (after _guard_reviewer_pieces) -> 0 when a piec
   done
   return 1
 }
-_GUARD_REVIEWER_CEL='^cel$|^cel (help|version|status|fleet|profiles|budget|people)( |$)|^cel solo (review|approvals)( |$)|^cel review sync$|^cel inbox( |$)|^cel preview( |$)|^cel serve (list|start|stop)( |$)|^cel forge (pr (view|checks|reviews|list)|run (list|view|logs)|repo|whoami)( |$)|^cel (decide|learn) list( |$)|^cel sessions( --json)?$'
+_GUARD_REVIEWER_CEL='^cel$|^cel (help|version|status|fleet|profiles|people)( |$)|^cel host budget( |$)|^cel solo (review|approvals)( |$)|^cel review sync$|^cel inbox( |$)|^cel preview( |$)|^cel serve (list|start|stop)( |$)|^cel forge (pr (view|checks|reviews|list)|run (list|view|logs)|repo|whoami)( |$)|^cel (decide|learn) list( |$)|^cel sessions( --json)?$'
 _GUARD_REVIEWER_GH='^gh$|^gh (help|version|status|search|browse|auth status|api|pr (view|diff|checks|list|status|comment|review)|issue (view|list|comment)|run (view|list|watch)|repo view)( |$)'
 # A REVIEWER RUNS THE PR'S CARGO CHECKS IN THE BOX'S BUILD SLOT, from its own
 # checkout (CEL_REVIEW_CHECKOUT, or below it) and into the cargo target its
 # launch set (lib/run.sh _run_reviewer_cargo_target), through its own `cargo`
 # (tools/reviewers/bin/cargo, which keeps another PR's crates out of the
-# build): `cel build-slot [--] cargo test|clippy|fmt --check`. Nothing else
+# build): `cel host build-slot [--] cargo test|clippy|fmt --check`. Nothing else
 # runs in the slot. The PR shapes the checkout, so:
 #   - every word of the cel command and of each cd in its line is literal: no
 #     quote, backslash, glob, tilde, brace, $ or backquote (a `*` would pick
@@ -1858,14 +1878,14 @@ _GUARD_REVIEWER_GH='^gh$|^gh (help|version|status|search|browse|auth status|api|
 # PR's shell code through tests/run.sh; this rule keeps the reviewer's own
 # command from reaching further, it is not a jail for the PR.
 # Sets _GRS to the command refused.
-_guard_reviewer_slots() { # <command> -> 0 when every `cel build-slot` in it is one a reviewer may run
+_guard_reviewer_slots() { # <command> -> 0 when every `cel host build-slot` in it (its old name, `cel build-slot`, normalised to it) is one a reviewer may run
   local i n seg w co l p
   local -a t lg ph nlg nph
   _GRS=""
   _guard_reviewer_pieces "$1"
   for i in "${!_GRP_RAW[@]}"; do
     case "${_GRP_NORM[i]-}" in
-      "cel build-slot"|"cel build-slot "*)
+      "cel host build-slot"|"cel host build-slot "*)
         _GRS="${_GRP_RAW[i]}"
         [[ "$_GRS" =~ ^[[:space:]]*([^[:space:]]*/)?cel[[:space:]] ]] && _guard_slot_literal "$_GRS" || return 1 ;;
       cd|"cd "*|pushd|"pushd "*|popd|"popd "*)
@@ -1892,7 +1912,7 @@ _guard_reviewer_slots() { # <command> -> 0 when every `cel build-slot` in it is 
           nlg+=("$l" "$l"); nph+=("$(realpath -e -- "$l" 2>/dev/null || printf '?')" "$(realpath -e -- "$p" 2>/dev/null || printf '?')")
         done
         lg+=("${nlg[@]}"); ph+=("${nph[@]}") ;;
-      "cel build-slot"|"cel build-slot "*)
+      "cel host build-slot"|"cel host build-slot "*)
         _GRS="$seg"
         _guard_reviewer_slot "$seg" "$co" "${ph[@]}" || return 1 ;;
     esac
@@ -1902,11 +1922,11 @@ _guard_slot_literal() { # <one command, as written> -> 0 when the shell reads it
   case "$1" in *\\*|*\'*|*\"*|*\**|*\?*|*\[*|*\]*|*\~*|*\{*|*\}*|*\$*|*\`*) return 1 ;; esac
 }
 _guard_reviewer_slot() { # <command> <checkout, real> <real directory it may run in...> -> 0 when allowed
-  local a d p sub mp="" mps=0 check=0 dd=0 i=2 k co="$2"
+  local a d p sub mp="" mps=0 check=0 dd=0 i=3 k co="$2"
   local -a t args=()
-  read -r -a t <<<"$1"; shift 2
+  read -r -a t <<<"$1"; shift 2   # cel host build-slot [--] cargo ...
   for d in "$@"; do _guard_slot_inside "$co" "$d" || return 1; done
-  [ "${t[i]:-}" != -- ] || i=3
+  [ "${t[i]:-}" != -- ] || i=4
   [ "${t[i]:-}" = cargo ] || return 1
   sub="${t[i+1]:-}"
   # the command's own words, without its redirections (a reviewer may write notes)
@@ -1967,7 +1987,7 @@ _guard_reviewer() { # <command> -> allow | deny <reason>
   local seg _GRG="" _GRS=""
   local -a _GRP_RAW=() _GRP_NORM=()
   if [[ "$1" == *build-slot* ]] && ! _guard_reviewer_slots "$1"; then
-    printf 'deny a reviewer runs in the build slot only `cel build-slot -- cargo test|clippy|fmt --check`, from its own checkout or below it and into the cargo target its launch set - no other command, no fmt that rewrites files, no directory, manifest, target folder, config or toolchain from elsewhere, and nothing in front of cel or expanded by the shell: %s' "$_GRS"
+    printf 'deny a reviewer runs in the build slot only `cel host build-slot -- cargo test|clippy|fmt --check`, from its own checkout or below it and into the cargo target its launch set - no other command, no fmt that rewrites files, no directory, manifest, target folder, config or toolchain from elsewhere, and nothing in front of cel or expanded by the shell: %s' "$_GRS"
     return 0
   fi
   if _guard_forge_raw_write "$1" || _guard_gh_api_writes "$1"; then
@@ -1990,9 +2010,9 @@ _guard_reviewer() { # <command> -> allow | deny <reason>
     case "$seg" in
       git|git\ *)
         _guard_reviewer_git "$seg" || { printf 'deny a reviewer runs read-only git (diff, log, show, status, rev-parse, ls-files, cat-file, blame, grep, merge-base, describe, fetch into remote-tracking refs), and none of the flags that write a file, run a program or pager, change config or point git at another repository (--output, --ext-diff, --textconv, --filters, grep -O/--open-files-in-pager, --show-signature, -p/--paginate, --help, --upload-pack, --set-upstream, fetch --recurse-submodules, -c, --git-dir, --work-tree, --namespace, -C outside its own checkout) - it writes no repository and judges the PR as pushed: %s' "$seg"; return 0; } ;;
-      "cel build-slot"|"cel build-slot "*) ;; # checked above (_guard_reviewer_slots)
+      "cel host build-slot"|"cel host build-slot "*) ;; # checked above (_guard_reviewer_slots)
       cel|cel\ *)
-        [[ "$seg" =~ $_GUARD_REVIEWER_CEL ]] || { printf 'deny a reviewer runs only cel solo review|approvals, review sync, inbox, preview, serve list|start|stop, forge reads, fleet, status, profiles, budget, people, decide|learn list, help and its cargo checks in the build slot (cel build-slot -- cargo test|clippy|fmt --check) - the product'"'"'s agent does the rest: %s' "$seg"; return 0; } ;;
+        [[ "$seg" =~ $_GUARD_REVIEWER_CEL ]] || { printf 'deny a reviewer runs only cel solo review|approvals, review sync, inbox, preview, serve list|start|stop, forge reads, fleet, status, profiles, host budget, people, decide|learn list, help and its cargo checks in the build slot (cel host build-slot -- cargo test|clippy|fmt --check) - the product'"'"'s agent does the rest: %s' "$seg"; return 0; } ;;
       gh\ *)
         [[ "$seg" =~ $_GUARD_REVIEWER_GH ]] || { printf 'deny a reviewer runs only gh reads, gh pr comment and gh pr review --comment - merging, closing, editing and checking out are the product'"'"'s agent'"'"'s: %s' "$seg"; return 0; } ;;
       herdr\ *)

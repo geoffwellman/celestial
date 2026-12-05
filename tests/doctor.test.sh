@@ -503,6 +503,20 @@ test_doctor_says_review_post_no_longer_posts_verdicts() {
   rm -rf "$w"
 }
 
+# The host's settings moved from config.yaml's `box:` to `host:`; while the
+# old section is there, doctor says to rename it (it is still read).
+test_doctor_warns_while_config_still_has_box() {
+  _doctor_setup
+  assert_eq "$(doctor_box_config_line)" "" || { _doctor_teardown; return 1; }
+  printf 'host:\n  min_available_mb: 3072\n' >"$CEL_CONFIG_FILE"
+  assert_eq "$(doctor_box_config_line)" "" || { _doctor_teardown; return 1; }
+  printf 'box:\n  min_available_mb: 3072\n' >>"$CEL_CONFIG_FILE"
+  local out; out="$(doctor_box_config_line)"
+  assert_contains "$out" "still has a box: section - it is now host:" || { _doctor_teardown; return 1; }
+  assert_contains "$out" "until v0.7" || { _doctor_teardown; return 1; }
+  _doctor_teardown
+}
+
 # A box with the sandbox units but no sandbox spend yet: no spend.jsonl,
 # alerts.jsonl, receipts/ or heartbeats. Under bin/cel's `set -euo pipefail`
 # the Sandboxes section must still print its line and let doctor carry on.

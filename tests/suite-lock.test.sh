@@ -18,7 +18,7 @@ _suite_fixture() {
   cp "$CEL_ROOT/tests/run.sh" "$T/tests/run.sh"
   cp "$CEL_ROOT/tests/lib/assert.sh" "$T/tests/lib/assert.sh"
   # the runner asks the kernel who holds the lock through lib/common.sh
-  cp "$CEL_ROOT/lib/common.sh" "$T/lib/common.sh"
+  cp "$CEL_ROOT/lib/common.sh" "$CEL_ROOT/lib/renames.sh" "$T/lib/"
   printf 'test_slow_thing() { sleep 2; }\n' > "$T/tests/slow.test.sh"
   export CEL_SUITE_LOCK="$T/suite.lock"
   # The suite that runs THIS test is itself holding a lock and says so in the
@@ -90,7 +90,7 @@ test_no_lock_runs_while_the_lock_is_held() {
   # was gone, the second run proved nothing, and the final `kill` of a dead pid
   # failed under set -e - a silent FAIL with no message, on clean main (CEL-97).
   # AH-261018: the holder inherits every descriptor of this test, including the
-  # box build-slot lock the suite runs under (`cel build-slot -- bash tests/run.sh`).
+  # box build-slot lock the suite runs under (`cel host build-slot -- bash tests/run.sh`).
   # When the test is killed (a suite cancelled by timeout), this `sleep 600`
   # outlives it - and with the slot descriptor still open it STRANDED THE BOX'S
   # ONE BUILD SLOT for ten minutes. The holder closes every descriptor but its

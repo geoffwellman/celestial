@@ -27,7 +27,7 @@ name="${0##*/}"
 if [ "$name" = cel ]; then
   printf '%s\n' "${CEL_ROOT:-}" >>"$h/cli-roots"
   if [ -f "${CEL_ROOT:-}/intruder.sh" ]; then . "$CEL_ROOT/intruder.sh"; fi
-  if [ "$1 $2" = "box docker-safety" ]; then
+  if [ "$1 $2" = "box docker-safety" ] || [ "$1 $2" = "host docker-safety" ]; then
     if [ -e "$h/mutate-cli" ]; then printf '#!/bin/sh\nexit 42\n' >"$h/.local/bin/cel"; fi
     printf '{"version": %s, "keep_label": "cel.keep=true", "lock_file": "%s"}\n' "$(cat "$h/docker-version")" "$h/docker.lock"
     exit 0
@@ -37,7 +37,7 @@ if [ "$name" = cel ]; then
     [ -e "$h/false-ack" ] || printf 'queued for %s in plane\n' "$3"
     exit 0
   fi
-  [ "$1 $2" = "box sweep-docker" ] && name=docker-sweep
+  case "$1 $2" in "box sweep-docker"|"host sweep-docker") name=docker-sweep ;; esac
 fi
 if [ "$name" = docker ]; then
   if [ -e "$h/fail-docker-facts" ]; then echo 'fixture diagnostics unavailable'; exit 9; fi
