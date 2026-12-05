@@ -83,7 +83,7 @@ export const createV2 = ({ cfg, run, cached, cache, CEL_ROOT, INBOX_DIR, REGISTR
     }
     if (!out.some((w) => w.name === cfg.name)) out.unshift({ name: cfg.name, path: cfg.wsdir, repos: cfg.repos || [], products: [] });
     // each workspace's main agents by the names their panes and mailboxes
-    // carry, each with how `cel run orchestrator` names it for a restart: one
+    // carry, each with how `cel agent start orchestrator` names it for a restart: one
     // per product (--product), one per declared repo (--repo) and the
     // workspace's own (no selector); a product's name wins a clash
     const orch = (n) => `${n}-orch`;
@@ -403,9 +403,9 @@ export const createV2 = ({ cfg, run, cached, cache, CEL_ROOT, INBOX_DIR, REGISTR
   // By the identity cel gave it - a directory and a cel_alias_norm name -
   // never by a name's shape alone, and never by which terminal holds it (a
   // row says its backend, Herdr or Rex, and keeps its own address):
-  //  - a solo LANE (cel run solo --lane) stands in
+  //  - a solo LANE (cel agent start solo --lane) stands in
   //    <ws>/.cel/solo/<product>/lane-<lane> and is named <product>-<lane>;
-  //  - a reviewer (cel run reviewer) stands in its review checkout of
+  //  - a reviewer (cel agent start reviewer) stands in its review checkout of
   //    <repo>#<n> and is named <repo>-pr-<n>-review (an extra one,
   //    --focus, <repo>-pr-<n>-review-<focus>; a QA agent, --qa,
   //    <repo>-pr-<n>-qa-<focus>), for a repo the workspace declares;
@@ -414,7 +414,7 @@ export const createV2 = ({ cfg, run, cached, cache, CEL_ROOT, INBOX_DIR, REGISTR
   const under = (cwd, dir) => !!cwd && !!dir && (cwd === dir || cwd.startsWith(dir + '/'));
   const LANE = /^[a-z0-9]+(-[a-z0-9]+)*$/;
   const REVIEWER = /-pr-(\d+)-(?:review(?:-[a-z0-9_-]*)?|qa(?:-[a-z0-9_-]*)?)$/;
-  // where `cel run reviewer` checks a PR out and stands its reviewer
+  // where `cel agent start reviewer` checks a PR out and stands its reviewer
   // (lib/run.sh _run_review_dir, reviewer_checkout_path): <dir>/<repo>-pr-<n>,
   // or a later round's <dir>/<repo>-pr-<n>.round.<k>; an extra agent's
   // <dir>/<repo>-pr-<n>-<kind>-<focus>[.round.<k>] (kind review for --focus,
@@ -1146,14 +1146,14 @@ export const createV2 = ({ cfg, run, cached, cache, CEL_ROOT, INBOX_DIR, REGISTR
 
   // ---- drive: an orchestrator's room ---------------------------------------
   // The room reads the conversation itself, through the drive core: who is
-  // running from `cel drive list` (the one inventory, Herdr and Rex alike;
+  // running from `cel agent list --orchestrators` (the one inventory, Herdr and Rex alike;
   // never `cel fleet`, whose cold read is slow under load), the transcript
   // from a per-file offset tailer kept in this process. A poll reads only the
   // bytes written since the last one; a large session is never reparsed. A
   // room nobody has looked at for ten minutes is forgotten, so this costs
   // nothing while nobody watches.
   const driveList = () => slow('drive:list', 4000, async () => {
-    const out = await run(CEL(), ['drive', 'list', '--json'], 20000);
+    const out = await run(CEL(), ['agent', 'list', '--orchestrators', '--json'], 20000);
     if (out === null) return null;
     try { const j = JSON.parse(out); return Array.isArray(j) ? j : null; } catch { return null; }
   });
@@ -1213,7 +1213,7 @@ export const createV2 = ({ cfg, run, cached, cache, CEL_ROOT, INBOX_DIR, REGISTR
       events: r.events.slice(start), last, reset };
   };
   const driveReceipt = async (id) => {
-    const out = await run(CEL(), ['drive', 'receipt', id, '--json'], 15000);
+    const out = await run(CEL(), ['inbox', 'receipt', id, '--json'], 15000);
     if (out === null) return null;
     try { return JSON.parse(out); } catch { return null; }
   };
@@ -1225,7 +1225,7 @@ export const createV2 = ({ cfg, run, cached, cache, CEL_ROOT, INBOX_DIR, REGISTR
     const { action, target } = body || {};
     forgetForWrite();
     const args = (body && typeof body.args === 'object' && body.args) || {};
-    // mail to a live orchestrator through `cel drive send` - kind
+    // mail to a live orchestrator through `cel agent send` - kind
     // owner, from owner, delivered by its inbox hook when the turn ends.
     // Never typed into its pane.
     if (action === 'drive.send') {
@@ -1233,7 +1233,7 @@ export const createV2 = ({ cfg, run, cached, cache, CEL_ROOT, INBOX_DIR, REGISTR
       if (!NAME.test(String(target || '')) || !text || text.length > 4000) return [400, 'drive.send needs an orchestrator and text'];
       const live = ((await driveList()) || []).some((o) => o.name === target);
       if (!live) return [400, 'not a running orchestrator'];
-      const out = await run(CEL(), ['drive', 'send', String(target), text, '--json'], 30000);
+      const out = await run(CEL(), ['agent', 'send', String(target), text, '--json'], 30000);
       if (out === null) return [502, 'send failed'];
       // log under a workspace we know, never a name the request made up
       let sent = {}; try { sent = JSON.parse(out); } catch { /* plain id */ }
@@ -1268,7 +1268,7 @@ export const createV2 = ({ cfg, run, cached, cache, CEL_ROOT, INBOX_DIR, REGISTR
       return [200, 'ok'];
     }
     // Restart exactly the agent the page named, with the selector
-    // `cel run` knows it by: a product's main agent by --product, a declared
+    // `cel agent start` knows it by: a product's main agent by --product, a declared
     // repo's by --repo, the workspace's own by the workspace alone, and a solo
     // lane by its product and --lane. Any other name is refused.
     if (action === 'orch.restart') {
@@ -1278,11 +1278,11 @@ export const createV2 = ({ cfg, run, cached, cache, CEL_ROOT, INBOX_DIR, REGISTR
       const lane = main ? null : (await laneDirs(ws)).find((l) => l.name === name);
       let argv;
       if (main) {
-        argv = ['run', 'orchestrator', '--workspace', wsName];
+        argv = ['agent', 'start', 'orchestrator', '--workspace', wsName];
         if (main.product) argv.push('--product', main.product);
         else if (main.repo) argv.push('--repo', main.repo);
         argv.push('--restart');
-      } else if (lane) argv = ['run', 'solo', '--workspace', wsName, '--product', lane.product, '--lane', lane.lane, '--restart'];
+      } else if (lane) argv = ['agent', 'start', 'solo', '--workspace', wsName, '--product', lane.product, '--lane', lane.lane, '--restart'];
       else return [400, 'not a main agent or solo lane of this workspace'];
       const ok = await run(CEL(), argv, 120000) !== null;
       forgetAgents();

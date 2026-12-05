@@ -113,7 +113,7 @@ test_run_reviewer_targets_review_tab_with_model() {
   # the field is ignored rather than quietly contradicting it.
   assert_contains "$out" "review.runtime: claude, which is ignored"
   # The guard extension rides too: a reviewer is guarded as `other` (no
-  # token, no `cel run member`).
+  # token, no `cel agent start member`).
   assert_contains "$out" " -- --extension $CEL_ROOT/tools/hooks/inbox.omp.ts --extension $CEL_ROOT/tools/hooks/orchestrator-guard.omp.ts --model ompgw-claude/claude-opus-5-5 --thinking high --append-system-prompt"
   assert_contains "$out" "OMP_GATEWAY_TOKEN="
   ! printf '%s' "$out" | grep -q "workspace create" || { echo "reviewer created a workspace"; return 1; }
@@ -421,7 +421,7 @@ test_run_solo_body_drops_worker_instructions_and_says_solo() {
     || { echo "solo body still tells it to delegate"; rm -rf "$T"; return 1; }
   rm -rf "$T"
 }
-# A product that names no mode is solo: `cel run orchestrator` and `cel run
+# A product that names no mode is solo: `cel agent start orchestrator` and `cel agent start
 # solo` both launch its solo agent, on the solo role body.
 test_run_a_product_with_no_mode_launches_solo() {
   _ws_products
@@ -434,7 +434,7 @@ test_run_a_product_with_no_mode_launches_solo() {
     rm -f "$f"
     ( cd "$T" && cmd_run "$role" --product bundle ) >/dev/null 2>&1
     assert_contains "$(cat "$f" 2>/dev/null)" "You are the solo agent for one product" \
-      || { echo "cel run $role did not launch on solo.md"; rm -rf "$T"; return 1; }
+      || { echo "cel agent start $role did not launch on solo.md"; rm -rf "$T"; return 1; }
   done
   rm -rf "$T"
 }
@@ -532,7 +532,7 @@ test_run_core_needs_no_workspace_and_has_a_dir_of_its_own() {
   assert_contains "$out" "agent start core --kind omp"
   rm -rf "${CORE%/core}"
 }
-# `cel core` hands its argv to the one run path as `cmd_run core`. The run
+# `cel agent start core` hands its argv to the one run path as `cmd_run core`. The run
 # library is stubbed so the test sees exactly what the dispatcher passed.
 test_cel_core_dispatches_to_cmd_run_core() {
   local root; root="$(mktemp -d)"
@@ -542,7 +542,7 @@ test_cel_core_dispatches_to_cmd_run_core() {
   cp "$CEL_ROOT/VERSION" "$root/" 2>/dev/null || true
   printf 'cmd_run() { printf "%%s\\n" "$@"; }\n' > "$root/lib/run.sh"
   local core
-  core="$("$root/bin/cel" core --restart --model x/y --dry-run 2>&1)"
+  core="$("$root/bin/cel" agent start core --restart --model x/y --dry-run 2>&1)"
   assert_eq "$core" "$(printf 'core\n--restart\n--model\nx/y\n--dry-run')"
   rm -rf "$root"
 }
@@ -674,7 +674,7 @@ test_run_core_refuses_a_box_override_it_cannot_launch() {
     out="$(cd /tmp && CEL_CORE_DIR="$CORE" _cmd_run_in_subshell core --dry-run 2>&1)" \
       && { echo "core launched with a bad override (${block%%|*}): $out"; _core_box_clean; return 1; }
     assert_contains "$out" "$want" || { _core_box_clean; return 1; }
-    case "$out" in *"agent start"*) echo "launched anyway: $out"; _core_box_clean; return 1 ;; esac
+    case "${out//cel agent start/}" in *"agent start"*) echo "launched anyway: $out"; _core_box_clean; return 1 ;; esac
     _core_box_clean
   done
 }
@@ -1046,8 +1046,8 @@ test_run_refuses_a_product_whose_home_is_another_login() {
   local role out
   for role in orchestrator solo; do
     out="$(cd "$T" && _cmd_run_in_subshell "$role" --product bundle --dry-run 2>&1)" \
-      && { echo "cel run $role started sam's product on jo's login: $out"; rm -rf "$T"; return 1; }
-    assert_contains "$out" "cel run: bundle runs on sam's login (products[].home: sam); this login is jo - ask sam, or pass --force" \
+      && { echo "cel agent start $role started sam's product on jo's login: $out"; rm -rf "$T"; return 1; }
+    assert_contains "$out" "cel agent start: bundle runs on sam's login (products[].home: sam); this login is jo - ask sam, or pass --force" \
       || { rm -rf "$T"; return 1; }
   done
   out="$(cd "$T" && _cmd_run_in_subshell solo --product bundle --lane ui --dry-run 2>&1)" \
@@ -1115,7 +1115,7 @@ test_run_without_home_keys_is_unchanged() {
 }
 
 # ---------------------------------------------------- the reviewer registry
-# A reviewer started by `cel run reviewer --repo r --pr n` gets a registry
+# A reviewer started by `cel agent start reviewer --repo r --pr n` gets a registry
 # row; without it no sweep could see a finished reviewer's idle pane. The row
 # is what makes the reviewer collectable; `cel gc` reads it.
 _reviewers_fixture() { export CEL_REVIEWERS_STATE="$T/reviewers.json"; }
@@ -1282,7 +1282,7 @@ test_reviewer_registry_that_does_not_parse_is_unknown_and_refuses_admission() {
   rm -rf "$T"
 }
 
-# Today a second `cel run reviewer --pr 12` gives you two reviewers for one
+# Today a second `cel agent start reviewer --pr 12` gives you two reviewers for one
 # PR and no way to tell them apart. One PR, one reviewer.
 test_second_reviewer_for_the_same_pr_reuses_the_pane_and_adds_no_row() {
   _ws_review; _reviewers_fixture
@@ -1298,7 +1298,7 @@ test_second_reviewer_for_the_same_pr_reuses_the_pane_and_adds_no_row() {
 # A Rex reviewer that went by other means (pane off the roster, its PID
 # generation exited, no retirement of ours in flight) left a row that refused
 # every relaunch for its PR. gc drops that row - only the row: the receipt
-# stays as evidence - and the next `cel run reviewer` launches.
+# stays as evidence - and the next `cel agent start reviewer` launches.
 test_reviewer_relaunches_after_gc_drops_a_gone_rex_reviewers_row() {
   _reviewer_gateway_fixture; _reviewers_fixture
   printf 'review:\n  runtime: claude\n  model: claude-opus-5-5\n' >> "$T/workspace.yaml"
@@ -2180,7 +2180,7 @@ _pf_cli_fixture() {
 }
 test_cli_orchestrator_launch_waits_for_the_shell_then_starts_once() {
   _pf_cli_fixture; export PF_BUSY_GETS=4
-  ( cd "$T" && "$CEL_ROOT/bin/cel" run orchestrator --repo widget ) >/dev/null 2>&1 \
+  ( cd "$T" && "$CEL_ROOT/bin/cel" agent start orchestrator --repo widget ) >/dev/null 2>&1 \
     || { echo "launch failed: $(cat "$HERDR_LOG")"; return 1; }
   assert_eq "$(_pf_calls 'pane send-text')" 1
   assert_eq "$(_pf_calls 'agent start')" 1
@@ -2194,7 +2194,7 @@ test_cli_product_agents_never_type_into_a_pane_that_is_not_ready() {
   _pf_cli_fixture; export PF_ALWAYS=busy CEL_PANE_READY_MS=120
   local role
   for role in orchestrator solo; do
-    ( cd "$T" && "$CEL_ROOT/bin/cel" run $role --repo widget ) >/dev/null 2>&1 \
+    ( cd "$T" && "$CEL_ROOT/bin/cel" agent start $role --repo widget ) >/dev/null 2>&1 \
       && { echo "$role launched into a busy pane"; return 1; }
   done
   assert_eq "$(_pf_calls 'pane send-text')" 0
@@ -2437,7 +2437,7 @@ test_run_solo_lane_rex_relaunch_line_names_its_profile() {
   # ...and a lane on the workspace default names no profile.
   rm -f "$cwd/launch-profile" "$cwd/launch-model"
   out="$(cd "$T" && cmd_run solo --product bundle --lane ui --session-backend rex 2>&1)"
-  assert_contains "$out" 'relaunch=["run","solo"' || { echo "$out"; rm -rf "$T"; return 1; }
+  assert_contains "$out" 'relaunch=["agent","start","solo"' || { echo "$out"; rm -rf "$T"; return 1; }
   case "$out" in *'"--profile"'*) echo "a workspace default was pinned: $out"; rm -rf "$T"; return 1 ;; esac
   rm -rf "$T"
 }
@@ -2722,7 +2722,7 @@ test_reviewer_focus_is_held_against_the_box_agent_budget() {
   assert_contains "$out" "box agent budget: 8 helper agents live, the limit is 8"
   rm -rf "$T"
 }
-# THE POLICY PICKS THE EXTRA REVIEWERS: a plain `cel run reviewer` starts the
+# THE POLICY PICKS THE EXTRA REVIEWERS: a plain `cel agent start reviewer` starts the
 # plain reviewer and every extra one whose paths match a file the PR touches,
 # and says which and why; one whose paths match nothing is not started.
 _ws_extra_policy() {
@@ -2820,7 +2820,7 @@ test_qa_agent_gets_its_role_pack_alias_checkout_and_row() {
   local body; body="$(cat "$T/.cel/reviews/pr-12/qa-browser.role-reviewer.md")" || { rm -rf "$T"; return 1; }
   assert_contains "$body" "You do not review the code" || { echo "not the pr-qa role"; rm -rf "$T"; return 1; }
   assert_contains "$body" "# qa focus: browser" || { rm -rf "$T"; return 1; }
-  assert_contains "$body" "cel preview widget#12 --qa browser --head $HEAD_SHA" || { rm -rf "$T"; return 1; }
+  assert_contains "$body" "cel serve preview widget#12 --qa browser --head $HEAD_SHA" || { rm -rf "$T"; return 1; }
   assert_contains "$body" "--by widget-pr-12-qa-browser --qa browser" || { rm -rf "$T"; return 1; }
   assert_contains "$body" "<approved|changes|blocked>" || { rm -rf "$T"; return 1; }
   assert_contains "$body" "--evidence" || { rm -rf "$T"; return 1; }
@@ -2862,7 +2862,7 @@ test_qa_agent_flags_are_refused_where_they_do_not_belong() {
   assert_contains "$out" "box agent budget: 8 helper agents live, the limit is 8" || { rm -rf "$T"; return 1; }
   rm -rf "$T"
 }
-# THE POLICY STARTS QA AGENTS TOO: a plain `cel run reviewer` on a PR that
+# THE POLICY STARTS QA AGENTS TOO: a plain `cel agent start reviewer` on a PR that
 # touches UI paths starts the plain reviewer and the QA agent, says why, and
 # reuses both when asked again.
 test_plain_reviewer_starts_the_qa_agents_the_ui_paths_require() {
@@ -2950,8 +2950,8 @@ SH
   rm -rf "$T"
 }
 
-# ------------------------------------------- team members: cel run member
-# `cel run member` is cel team add's launcher. It starts nothing without the
+# ------------------------------------------- team members: cel agent start member
+# `cel agent start member` is cel team add's launcher. It starts nothing without the
 # one-time token cel team add writes, spends it, launches the member row's
 # exact identity and confirms the native agent before it says so.
 _team_fixture() { # <role> -> $T workspace, team "login", member $ALIAS reserved; $BASE_SHA

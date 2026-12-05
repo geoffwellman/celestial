@@ -167,22 +167,22 @@ cel - the celestial plane
                                 nothing; `cel release status [<product>]
                                 [--all-workspaces] [--json]`: current version,
                                 commits since, runs in flight, newest Release
-  cel agents                    list agents, install status and injection strategy
-  cel sessions [--json]          list live Herdr and managed Rex agent sessions
-                                cel run ... --session-backend herdr|rex
+  cel agent runtimes            agent CLIs, install status and injection strategy
+  cel agent list [--json]       list live Herdr and managed Rex agent sessions
+                                cel agent start ... --session-backend herdr|rex
                                 (workspace default: session_backend: herdr)
-                                cel run solo ... --sandbox <provider> --sandbox-models a,b:
+                                cel agent start solo ... --sandbox <provider> --sandbox-models a,b:
                                 the agent runs in a sandbox, watched through Rex
-  cel sessions rex-upgrade [--check]  upgrade rex once every Rex agent is idle,
+  cel agent rex-upgrade [--check]  upgrade rex once every Rex agent is idle,
                                 then resume them (the steward runs it every 30m)
-  cel sessions owed [--drop <name>]  the Rex agents the steward could not resume
+  cel agent owed [--drop <name>]  the Rex agents the steward could not resume
                                 after a Rex restart and keeps retrying; --drop
                                 cancels one that is meant to stay down
-  cel sessions retire-reviewer <repo>#<pr> [--focus f | --qa f] [--workspace w] [--dry-run]
+  cel agent stop reviewer <repo>#<pr> [--focus f | --qa f] [--workspace w] [--dry-run]
                                 retire a PR's reviewer (or its --focus/--qa
                                 extra) and drop its registry row; a QA agent's
                                 preview goes with it; --dry-run says if it may
-  cel sessions note <pid> <state> <native-session>
+  cel agent note <pid> <state> <native-session>
                                 internal (a Rex-managed agent's session hooks):
                                 record its state and native session id
   cel shellenv                  print shell env; eval this in your rc
@@ -208,29 +208,30 @@ cel - the celestial plane
                                 landed. PANES, never worktrees
   cel ws reset <name>           down, then up, with the same refusals
   cel ws status [name] [--json] declared versus live, per member
-  cel core [--restart [--force] [--pane p]] [--fresh] [--model m] [--thinking l] [--dry-run]
+  cel agent start core [--restart [--force] [--pane p]] [--fresh] [--model m] [--thinking l] [--dry-run]
                                 the box's coordinator: one agent pane over every
                                 workspace (alias core, mailbox root); resumes its
-                                last session. Same as cel run core
-  cel run [role] [--repo r]     start an agent pane; no role = Direct mode
-  cel run ... --fresh --handoff /absolute/handoff.md
+                                last session
+  cel agent start [role] [--repo r]  start an agent pane; no role = Direct mode
+  cel agent restart <role> [...]  the same as cel agent start <role> --restart
+  cel agent start ... --fresh --handoff /absolute/handoff.md
                                 scoped OpenCode: create a new native context
                                 from the handoff, never resume an OMP log
-  cel run orchestrator --restart [--force] [--pane p]
+  cel agent start orchestrator --restart [--force] [--pane p]
                                 restart it in its own pane on the current
                                 launch line, resuming the session herdr
                                 recorded for it (refuses a working one
                                 unless --force; picks by name, never the
                                 first agent in a shared cwd); a plain run over a dead one
                                 resumes its last session, --fresh does not
-  cel run solo [--product p]    start the product's agent: it builds, tests,
-                                opens PRs and lands them itself (cel run
+  cel agent start solo [--product p]    start the product's agent: it builds, tests,
+                                opens PRs and lands them itself (cel agent start
                                 orchestrator starts the same agent)
-  cel run solo --product p --lane <name>
+  cel agent start solo --product p --lane <name>
                                 a further solo agent on the same product for a
                                 separate goal: pane/mailbox <p>-<name>, its own
                                 directory and session; restart with --restart
-  cel run solo --product p --lane n --model m --remember-current-model PID
+  cel agent start solo --product p --lane n --model m --remember-current-model PID
                                 save a verified live Rex lane model for future
                                 restarts, without restarting it (--dry-run to preview)
   cel here <verb> [args]        what /cel-<verb> runs inside an agent, scoped to
@@ -294,7 +295,7 @@ cel - the celestial plane
                                 (renamed: cel forge pr|run|repo|whoami and
                                 cel pr review|land|approvals still work,
                                 with a warning, until v0.7)
-  cel run reviewer --repo r --pr n   review pane in the "PR reviewer" tab;
+  cel agent start reviewer --repo r --pr n   review pane in the "PR reviewer" tab;
                                 one reviewer per PR (a second call reuses it),
                                 plus every extra reviewer and QA agent
                                 workspace.yaml's review.extra requires for the
@@ -304,7 +305,7 @@ cel - the celestial plane
                                 pack core/roles/focus/reviewer/<f>.md
                                 --qa f: one QA agent (core/roles/pr-qa.md,
                                 pack core/roles/focus/qa/<f>.md) that runs the
-                                head in its own cel preview and uses it;
+                                head in its own cel serve preview and uses it;
                                 model: role_profiles.qa, else .reviewer
                                 --profile p / --model m / --thinking l:
                                 launch on a different CLI, model or effort
@@ -312,7 +313,7 @@ cel - the celestial plane
                                 Claude Sonnet id / Opus 5.5; needs cel gateway)
                                 a NEW reviewer starts only inside the box
                                 agent budget (cel box budget)
-  cel run member --workspace w --team f --member a
+  cel agent start member --workspace w --team f --member a
                                 internal: cel team add's launcher for one team
                                 member; refused without the one-time launch
                                 token cel team add writes (and it spends it)
@@ -489,10 +490,15 @@ cel - the celestial plane
                                 (build.slots), CARGO_BUILD_JOBS = half the cores
                                 (renamed: cel host, cel budget and cel build-slot
                                 still work, with a warning, until v0.7)
-  cel drive list|tail|send|receipt
+  cel agent list --orchestrators [--json]
+  cel agent tail <orch> [--json] [--follow] | send <orch> <message>
+  cel inbox receipt <id> [--json]
                                 see an orchestrator's conversation (from its
                                 session file) and mail it as owner, with a
                                 receipt; never types into a pane
+                                (renamed: cel run, cel core, cel sessions,
+                                cel agents and cel drive still work, with a
+                                warning, until v0.7)
   cel serve start <name> --owner <alias> --workspace <ws>
                                 [--ttl 8h] [--port N] -- <command>
   cel serve list [--json]      ledgered server memory, age, TTL (or permanent), last request
@@ -501,14 +507,16 @@ cel - the celestial plane
                                 [--ttl 8h | --permanent] [--port N] [--why "..."]
                                 list unledgered servers; explicit adoption only;
                                 --permanent: no TTL, never stopped by any sweep
-  cel preview <repo>#<pr> [--port N] [--ttl 8h] [--no-wait] [--qa f] [--head sha]
+  cel serve preview <repo>#<pr> [--port N] [--ttl 8h] [--no-wait] [--qa f] [--head sha]
                                 run an open PR's head from the repo's preview:
                                 block with no provider keys; prints its urls
                                 (--qa f: a QA agent's own preview, stopped when
                                 it retires; --head: refuse any other head)
-  cel preview <repo>#<pr> [--qa f] --stop | --list [--json]
-  cel spike <name>              throwaway repo in the current workspace
-  cel promote <spike>           spike -> real repo + manifest entry
+  cel serve preview <repo>#<pr> [--qa f] --stop | --list [--json]
+  cel spike new <name>          throwaway repo in the current workspace
+  cel spike promote <spike>     spike -> real repo + manifest entry
+                                (renamed: cel preview, cel spike <name> and
+                                cel promote still work, with a warning, until v0.7)
 EOS
 }
 
@@ -539,13 +547,10 @@ case "${1:-help}" in
   doctor)   shift; . "$CEL_ROOT/lib/doctor.sh";  cmd_doctor "$@";;
   update)   shift; . "$CEL_ROOT/lib/update.sh"; cmd_update "$@";;
   release)  shift; . "$CEL_ROOT/lib/release.sh"; cmd_release "$@";;
-  agents)   shift; cmd_agents;;
-  sessions) shift; . "$CEL_ROOT/lib/rex.sh"; cmd_sessions "$@";;
+  agent)    shift; . "$CEL_ROOT/lib/agent.sh"; cmd_agent "$@";;
   shellenv) shift; cmd_shellenv;;
   ws)       shift; . "$CEL_ROOT/lib/install.sh"; . "$CEL_ROOT/lib/link.sh"
             . "$CEL_ROOT/lib/ws.sh";    cmd_ws "$@";;
-  run)      shift; . "$CEL_ROOT/lib/run.sh";     cmd_run "$@";;
-  core)     shift; . "$CEL_ROOT/lib/run.sh";     cmd_run core "$@";;
   mode)     shift; . "$CEL_ROOT/lib/mode.sh";    cmd_mode "$@";;
   here)     shift; . "$CEL_ROOT/lib/here.sh";    cmd_here "$@";;
   review)   shift; . "$CEL_ROOT/lib/review.sh";  cmd_review "$@";;
@@ -568,11 +573,20 @@ case "${1:-help}" in
               budget) shift; . "$CEL_ROOT/lib/budget.sh"; cmd_budget "$@" ;;
               *) . "$CEL_ROOT/lib/box.sh"; cmd_box "$@" ;;
             esac;;
-  drive)    shift; . "$CEL_ROOT/lib/drive.sh";   cmd_drive "$@";;
+  inbox)    shift
+            # Only `receipt` reaches here (lib/rt.sh RT_NEVER_VERBS): every
+            # other inbox word went to the Rust runtime above.
+            case "${1:-}" in
+              receipt) shift; . "$CEL_ROOT/lib/drive.sh"; cmd_drive receipt "$@" ;;
+              *) c_err "cel inbox: unknown argument '${1:-}'"; exit 2 ;;
+            esac;;
   decide)   shift; . "$CEL_ROOT/lib/decide.sh";  cmd_decide "$@";;
   services) shift; . "$CEL_ROOT/lib/services.sh"; cmd_services "$@";;
-  serve)    shift; . "$CEL_ROOT/lib/serve.sh"; cmd_serve "$@";;
-  preview)  shift; . "$CEL_ROOT/lib/preview.sh"; cmd_preview "$@";;
+  serve)    shift
+            case "${1:-}" in
+              preview) shift; . "$CEL_ROOT/lib/preview.sh"; cmd_preview "$@" ;;
+              *) . "$CEL_ROOT/lib/serve.sh"; cmd_serve "$@" ;;
+            esac;;
   effects)  shift; . "$CEL_ROOT/lib/effects.sh"; cmd_effects "$@";;
   version|--version|-v)
             . "$CEL_ROOT/lib/version.sh"
@@ -588,7 +602,16 @@ case "${1:-help}" in
               *) cmd_pages "$@" ;;
             esac;;
   publish)  shift; . "$CEL_ROOT/lib/pages.sh";   cmd_publish "$@";;
-  spike)    shift; . "$CEL_ROOT/lib/spike.sh";   cmd_spike "$@";;
+  spike)    shift; . "$CEL_ROOT/lib/spike.sh"
+            case "${1:-}" in
+              new) shift; cmd_spike "$@" ;;
+              promote) shift; cmd_promote "$@" ;;
+              ""|help|-h|--help) cmd_spike ;;
+              *) # `cel spike <name>` was the old spelling of `cel spike new
+                 # <name>`: said once, as lib/renames.sh says the rest
+                 printf 'cel spike <name> is now cel spike new <name> (old name works until %s)\n' "$CEL_RENAMES_UNTIL" >&2
+                 cmd_spike "$@" ;;
+            esac;;
   steward)  shift
             # Only `guard` and the internal `failed` reach here: every other
             # steward word went to the Rust runtime above (lib/rt.sh).
@@ -597,7 +620,6 @@ case "${1:-help}" in
               failed) shift; . "$CEL_ROOT/lib/steward_timer.sh"; cmd_steward_failed "$@" ;;
               *) c_err "cel steward: unknown argument '${1:-}'"; exit 2 ;;
             esac;;
-  promote)  shift; . "$CEL_ROOT/lib/spike.sh";   cmd_promote "$@";;
   help|-h|--help) usage;;
   *)        c_err "unknown command: $1"; echo; usage; exit 2;;
 esac

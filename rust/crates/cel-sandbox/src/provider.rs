@@ -93,7 +93,7 @@ pub struct ExecOut {
 
 #[derive(Debug, Clone, Copy, Serialize, PartialEq)]
 pub struct Capabilities {
-    /// An interactive terminal (`attach`), needed by `cel run --sandbox`.
+    /// An interactive terminal (`attach`), needed by `cel agent start --sandbox`.
     pub attach: bool,
     /// The provider bills, so `cost` is meaningful.
     pub billed: bool,

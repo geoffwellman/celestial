@@ -34,7 +34,7 @@ budget_max_live_agents() { _boxguard_cfg "${CEL_BUDGET_MAX_LIVE_AGENTS:-}" budge
 budget_max_team_members() { _boxguard_cfg "${CEL_BUDGET_MAX_TEAM_MEMBERS:-}" budget max_team_members 4; }
 
 # WHO IS LIVE, BY ROLE. A Rex row says its role; a herdr row is classified by
-# what cel run named it and where it stands:
+# what cel agent start named it and where it stands:
 #   team member  stands under <ws>/.cel/teams/ (its worktree or its team dir)   helper
 #   reviewer     <repo>-pr-<n>-review, <repo>-pr-<n>-review-<focus>,
 #                a QA agent <repo>-pr-<n>-qa-<focus>                            helper

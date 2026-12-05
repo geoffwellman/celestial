@@ -44,11 +44,11 @@ never its argv.
 A profile reaches it with one field:
 
 ```yaml
-worker_profiles:
+profiles:
   gw: { runtime: pi, model: gpt-6.1-sol, via: gateway }
 ```
 
-For Pi profiles, `cel run <role> --profile gw` writes the gateway's providers
+For Pi profiles, `cel agent start <role> --profile gw` writes the gateway's providers
 into pi's own agent dir, `~/.pi/agent/models.json` by default (merged — the
 owner's other providers are untouched, and the model list comes from the
 gateway's own `/v1/models`, with plain ids: Claude models go through pi's

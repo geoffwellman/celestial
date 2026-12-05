@@ -692,7 +692,7 @@ _update_components() {
 # A running omp/pi that carries a role but no gateway client key was launched
 # without the gateway environment, and a process environment is fixed at exec:
 # nothing here can hand it one. Reported with the supported recovery - the
-# native session resume `cel run <role> --restart` performs when the session
+# native session resume `cel agent start <role> --restart` performs when the session
 # is idle - and never acted on.
 _update_stale_gateway_env() {
   gateway_installed || return 0
@@ -708,7 +708,7 @@ _update_stale_gateway_env() {
     if [ "$shown" -eq 0 ]; then c_hd "Sessions launched without the gateway environment"; shown=1; fi
     printf '  %s (pid %s) %s\n' "$comm" "$pid" "$cwd"
   done
-  [ "$shown" -eq 0 ] || printf '  their environment is fixed at launch: the new gateway key/session cannot reach them. Nothing was restarted; when one is idle, `cel run <role> --restart` resumes its own native session with the new launch.\n'
+  [ "$shown" -eq 0 ] || printf '  their environment is fixed at launch: the new gateway key/session cannot reach them. Nothing was restarted; when one is idle, `cel agent start <role> --restart` resumes its own native session with the new launch.\n'
   return 0
 }
 

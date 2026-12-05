@@ -11,7 +11,7 @@ both.
 ```mermaid
 flowchart TB
   owner(["you"])
-  core["cel core<br/>one per box, never builds"]
+  core["cel agent start core<br/>one per box, never builds"]
   subgraph acme["workspace acme"]
     atlas["atlas-orch<br/>atlas's agent"]
     billing["billing-orch<br/>billing's agent"]
@@ -25,14 +25,14 @@ flowchart TB
   core -- "cel inbox" --> atlas
   core -- "cel inbox" --> billing
   core -- "cel inbox" --> gizmo
-  atlas -- "cel run reviewer" --> ra
-  billing -- "cel run reviewer" --> rb
+  atlas -- "cel agent start reviewer" --> ra
+  billing -- "cel agent start reviewer" --> rb
 ```
 
-Every setup is built on this one. You talk to `cel core`, one per box, which
+Every setup is built on this one. You talk to `cel agent start core`, one per box, which
 reads `root`'s mail in every workspace and directs each product's agent; each
 product's agent builds and lands its own PRs and starts one reviewer per PR.
-Selected by: `cel core` once per box; one `products:` entry per product (a repo
+Selected by: `cel agent start core` once per box; one `products:` entry per product (a repo
 that is in no product is its own product); `layout: { orchestrators: auto }`
 so `cel ws up <workspace>` starts every product's agent; and a `review:` block
 so there are reviewers at all.
@@ -42,10 +42,10 @@ so there are reviewers at all.
 ```mermaid
 flowchart LR
   agent["atlas-orch"] -- "branch, gate, push, open PR" --> pr["PR on atlas-web"]
-  agent -- "cel run reviewer" --> rev["reviewer for that PR"]
-  agent -- "cel run reviewer<br/>(UI paths: review.extra kind: qa)" --> qa["QA agent for that PR"]
+  agent -- "cel agent start reviewer" --> rev["reviewer for that PR"]
+  agent -- "cel agent start reviewer<br/>(UI paths: review.extra kind: qa)" --> qa["QA agent for that PR"]
   rev -- "reads the head" --> pr
-  qa -- "runs the head in cel preview,<br/>drives it in a browser" --> pr
+  qa -- "runs the head in cel serve preview,<br/>drives it in a browser" --> pr
   rev -- "cel pr review" --> agent
   qa -- "cel pr review --qa + evidence" --> agent
   agent -- "cel pr land" --> main[("main")]
@@ -79,7 +79,7 @@ flowchart LR
 Choose lanes when one product has two or three large goals that each want one
 agent holding the whole picture, in different parts of the code. Nothing in
 `workspace.yaml` starts a lane: start one with
-`cel run solo --product atlas --lane checkout`. A repo one lane owns outright
+`cel agent start solo --product atlas --lane checkout`. A repo one lane owns outright
 can say so (`repos[].lane`), so its PR mail goes to that lane. Details:
 [Solo lanes](how-it-works.md#solo-lanes-several-big-goals-one-agent-each).
 

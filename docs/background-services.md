@@ -36,7 +36,7 @@ Each tick, in order:
 | Step | What it does |
 |---|---|
 | **Rex restarts** | a Rex server restart this plane did not drive is noticed first, before any sweep reads the missing agents as gone; [resumable agents are resumed](sessions-herdr-and-rex.md#rex-server-restarts-and-rex-upgrades) and root gets one summary |
-| **Rex upgrade** | at most every 30 minutes, the managed `rex` upgrade (`cel sessions rex-upgrade`), only while every Rex agent is idle |
+| **Rex upgrade** | at most every 30 minutes, the managed `rex` upgrade (`cel agent rex-upgrade`), only while every Rex agent is idle |
 | **garbage collect** | `cel gc --reap 12` (`CEL_STEWARD_REAP_HOURS`; 2 hours when under 2 GiB of memory is available): retains dirty, unlanded, live or unverifiable work; retires only ownership-verified agents observed idle, never merely old processes |
 | **box sweep** | every 6 hours (`CEL_STEWARD_BOX_WINDOW`), docker and toolchain caches (`cel gc --box`) |
 | **sample** | one line of load, memory, swap and every pane's status to `~/.local/share/cel/samples.jsonl` (newest 2000 kept) for the dashboard |
@@ -58,7 +58,7 @@ Each tick, in order:
 | **suite lock** | names the live holder of the box-wide test lock once it has been held 30 minutes ([below](#the-suite-lock)) |
 | **servers** | `cel dash --ensure` and both `cel pages --ensure` tiers; expired public shares are deleted, not merely refused |
 | **orphan test servers** | a pages/dash server left running in a worktree with no live agent is reported, and stopped once it is an hour old |
-| **ensure product agents** | every product resolving `orchestrator: auto`, homed on this login, with no live agent gets one (`cel run orchestrator`), at most every 30 minutes; a failed start is not alerted while an open owner decision names that agent |
+| **ensure product agents** | every product resolving `orchestrator: auto`, homed on this login, with no live agent gets one (`cel agent start orchestrator`), at most every 30 minutes; a failed start is not alerted while an open owner decision names that agent |
 | **inbox hooks** | an orchestrator or lane that came back without its inbox hook, or whose inbox watcher died, is restarted with its full launch line, only while it is idle and its composer is provably empty; otherwise root is told once. An agent in a sandbox (its Rex receipt names a live agent sandbox whose receipt names it) gets no host hook: its old missing-hook alerts are withdrawn, and its in-sandbox inbox wake is checked instead, from the sandbox receipt - one that has not reported `watching` within 10 minutes while the relay is current is told to root once, with its `--restart` line |
 | **older launch lines** | after an update, agents still on an older launch line are named to root once per change (silenced while an owner decision names them); at most every 30 minutes (`CEL_STEWARD_HYGIENE_SECS`) |
 | **ledgered servers** | `cel serve` servers past their TTL, idle, or whose checkout is gone are stopped and their owner mailed the restart command |
@@ -262,7 +262,7 @@ never restarted.
 `cel setup` installs Claude's global `UserPromptSubmit` drain and its
 `PreToolUse` guard (one entry naming the installed plane's
 `orchestrator-guard.sh`; your other `PreToolUse` hooks stay, and an older
-celestial guard entry is replaced); `cel run` adds the async
+celestial guard entry is replaced); `cel agent start` adds the async
 `SessionStart`/`UserPromptSubmit` session hook and the active-turn `Stop`
 hook to every Claude launch. `inbox-guard.sh` and `learn-stow.sh` are **not**
 installed by cel: register them in `~/.claude/settings.json` yourself (each
@@ -317,7 +317,7 @@ the watcher never consumes mail to clear a block. If the runtime does not
 publish the socket, the state is `unavailable`. MCP channels are not
 substituted, and attaching to a Claude session cel did not launch is not
 supported. An idle launch from before these hooks gains them only through a
-canonical resume (`cel run <role> --restart`), which keeps the saved
+canonical resume (`cel agent start <role> --restart`), which keeps the saved
 conversation, model and thinking. See Claude's
 [inbound rules](https://code.claude.com/docs/en/cross-session-messaging#control-inbound-messages)
 and [async hooks](https://code.claude.com/docs/en/hooks#run-hooks-in-the-background).
@@ -545,9 +545,9 @@ any workspace. `env` values whose key looks like a credential are rendered
 `***` everywhere. `cel gateway install` writes the gateway's, and `cel doctor` says
 how many the box declares and how many are healthy.
 
-## Previews (`cel preview`)
+## Previews (`cel serve preview`)
 
-`cel preview <repo>#<pr>` runs any open pull request, from any
+`cel serve preview <repo>#<pr>` runs any open pull request, from any
 agent or shell: it checks out the PR head under
 `.cel/previews/`, runs the block's optional `setup:` (install) and `seed:`
 (fill `{data}`, the preview's own data directory) and then `cmd:`, and prints
@@ -573,7 +573,7 @@ isolation. A plain preview's `HOME` is the real one, so files such as
 private, empty `HOME` of its own); a cmd that would otherwise call a paid API
 says `--mock`. `{port+N}` is substituted too; `--port N` fixes the port,
 `--no-wait` returns without waiting for the url. Each
-preview is a `cel serve` server (8h TTL, `--ttl` to change): `cel preview
+preview is a `cel serve` server (8h TTL, `--ttl` to change): `cel serve preview
 --list` shows them, `--stop` ends one, the same head is reused rather than
 started twice, a new head replaces the old preview, and the steward stops a
 preview - and removes its checkout - once its PR closes or merges.

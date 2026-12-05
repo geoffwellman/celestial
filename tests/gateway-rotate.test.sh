@@ -183,14 +183,14 @@ test_rotate_status_finds_old_key_holders_by_hash_with_a_restart_plan() {
     assert_contains "$out" "$name" || { _rk_teardown; return 1; }
   done
   case "$out" in *widget-orch*|*stranger*|*" 101 "*) echo "a non-holder or a child was listed: $out"; _rk_teardown; return 1 ;; esac
-  assert_contains "$out" "cel run orchestrator --product celestial --workspace plane --restart"
-  assert_contains "$out" "cel run solo --product celestial --lane disk-cleanup --workspace plane --restart"
-  assert_contains "$out" "cel run reviewer --repo celestial --pr 270 --workspace plane"
-  assert_contains "$out" "cel core --restart"
+  assert_contains "$out" "cel agent start orchestrator --product celestial --workspace plane --restart"
+  assert_contains "$out" "cel agent start solo --product celestial --lane disk-cleanup --workspace plane --restart"
+  assert_contains "$out" "cel agent start reviewer --repo celestial --pr 270 --workspace plane"
+  assert_contains "$out" "cel agent start core --restart"
   # core last: the coordinator is the one still able to reach everyone
   local plan; plan="$(printf '%s\n' "$out" | sed -n '/Restart plan/,$p')"
   assert_eq "$(printf '%s\n' "$plan" | grep -E '^    [0-9]+\. ' | tail -1 | sed -E 's/^ +[0-9]+\. //')" \
-    "cel core --restart"
+    "cel agent start core --restart"
   _rk_no_key_printed || { _rk_teardown; return 1; }
   _rk_teardown
 }

@@ -6,7 +6,7 @@
 //! A resumed orchestrator or solo lane without the canonical launch contract
 //! (a bare `omp --resume=<file>` after a herdr restart) cannot receive inbox
 //! hooks; one whose hook is loaded but whose `cel inbox watch --parent` child
-//! is gone (deaf) cannot either. Restart it through `cel run --restart` only
+//! is gone (deaf) cannot either. Restart it through `cel agent start --restart` only
 //! when its composer is provably empty - losing a typed draft is worse than
 //! a missed wake; otherwise root is told, once.
 //!
@@ -256,7 +256,7 @@ fn sweep(t: &mut Tick) -> Step<()> {
                     &stuck,
                     "blocked",
                     &format!(
-                        "steward: {name} {} and 'cel run --restart' failed, so it cannot receive mail. Run: {cmd}",
+                        "steward: {name} {} and 'cel agent start --restart' failed, so it cannot receive mail. Run: {cmd}",
                         w.has_no
                     ),
                 );
@@ -418,7 +418,7 @@ fn rows(t: &mut Tick) -> Step<Vec<String>> {
             let (name, cwd) = (name.out, cwd.out);
             if let Some(live) = roster.as_ref().and_then(|r| live(r, &name, &cwd)) {
                 let f = read_fields(&live, '\t', 5);
-                let cmd = format!("cel run orchestrator --product {p} --workspace {ws} --restart");
+                let cmd = format!("cel agent start orchestrator --product {p} --workspace {ws} --restart");
                 let a = Agent {
                     ws: &ws,
                     wsdir: &wsdir,
@@ -445,7 +445,7 @@ fn rows(t: &mut Tick) -> Step<Vec<String>> {
                 let lane = &f[0];
                 let lname = t.ask(&["_run_agent_name", &format!("{p}/{lane}")])?.out;
                 let cmd =
-                    format!("cel run solo --product {p} --lane {lane} --workspace {ws} --restart");
+                    format!("cel agent start solo --product {p} --lane {lane} --workspace {ws} --restart");
                 let a = Agent {
                     ws: &ws,
                     wsdir: &wsdir,
@@ -963,15 +963,15 @@ mod tests {
                 &rec,
                 "x"
             ),
-            "cel run solo --lane mail --sandbox-models claude-opus-5-5 --restart"
+            "cel agent start solo --lane mail --sandbox-models claude-opus-5-5 --restart"
         );
         assert_eq!(
             sandbox_fix(&r(r#"{"relaunch":["run","it's"]}"#), &rec, "x"),
-            r"cel run 'it'\''s' --restart"
+            r"cel agent start 'it'\''s' --restart"
         );
         assert_eq!(
-            sandbox_fix(&r("{}"), &rec, "cel run orchestrator --product p --workspace w --restart"),
-            "cel run orchestrator --product p --workspace w --restart --sandbox daytona --sandbox-models 'a,b c'"
+            sandbox_fix(&r("{}"), &rec, "cel agent start orchestrator --product p --workspace w --restart"),
+            "cel agent start orchestrator --product p --workspace w --restart --sandbox daytona --sandbox-models 'a,b c'"
         );
     }
 
@@ -993,7 +993,7 @@ mod tests {
         let fix = sandbox_fix(&rex, &rec, "x");
         assert_eq!(
             fix,
-            "cel run solo --product spikes --lane mail --workspace sandbox --session-backend rex --profile X --sandbox daytona --sandbox-models claude-opus-5-5 --restart"
+            "cel agent start solo --product spikes --lane mail --workspace sandbox --session-backend rex --profile X --sandbox daytona --sandbox-models claude-opus-5-5 --restart"
         );
         for old in [
             "2000000",

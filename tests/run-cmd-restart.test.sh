@@ -134,7 +134,7 @@ test_restart_relabels_the_pane() {
 }
 
 # Two processes resuming ONE session file (say an old pane that lost its herdr
-# name and a fresh `cel run orchestrator`) both answer mail, with contradicting
+# name and a fresh `cel agent start orchestrator`) both answer mail, with contradicting
 # replies. A process already resuming the file is refused by pane, whatever
 # herdr thinks its name is.
 _resumer() { # <pid> <pane> <session>

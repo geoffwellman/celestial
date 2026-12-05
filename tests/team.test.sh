@@ -7,7 +7,7 @@ source "$CEL_ROOT/tests/lib/launch-mirror.sh"
 launch_mirror_wrap cmd_team
 
 # T1 (budget + launcher + retirement) is stubbed here: budget_admit,
-# `cel run member` (behind _team_cel) and member_retire. Nothing touches the
+# `cel agent start member` (behind _team_cel) and member_retire. Nothing touches the
 # live box - no herdr, no budget, no real agents.
 HA=1111111111111111111111111111111111111111
 HB=2222222222222222222222222222222222222222
@@ -56,7 +56,7 @@ EOS
 }
 # cel team as shop's lead (shop-orch) unless the caller already names a role
 # or a member; a member named without a role is launched as one (CEL_ROLE=
-# member, as `cel run member` does), since its launch must carry a role.
+# member, as `cel agent start member` does), since its launch must carry a role.
 # _noid runs it with no agent identity at all.
 _t() {
   ( cd "$W"
@@ -575,7 +575,7 @@ test_solo_role_explains_the_box_wide_budget() {
   assert_contains "$s" "Product
   agents and core are not counted"
   assert_contains "$s" '`cel budget` shows the counts and limits'
-  assert_contains "$s" '`cel team add` can be refused, and so can `cel run reviewer`'
+  assert_contains "$s" '`cel team add` can be refused, and so can `cel agent start reviewer`'
   assert_contains "$s" "not a promise"
   assert_contains "$s" '$CEL_ROOT/core/roles/focus/reviewer/<focus>.md'
 }
@@ -608,7 +608,7 @@ test_refused_launch_cleans_up_and_reserved_rows_count() {
 }
 
 # END TO END, NOTHING OF T1 STUBBED: `cel team add` runs the real
-# budget_admit (lib/budget.sh) and the real `bin/cel run member` (lib/run.sh)
+# budget_admit (lib/budget.sh) and the real `bin/cel agent start member` (lib/run.sh)
 # as a separate process. Only herdr is replaced, by an executable on PATH
 # whose roster shows what `agent start` started (the pane probes go to the
 # shared tests/lib/fake-herdr).

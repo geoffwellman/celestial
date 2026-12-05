@@ -235,7 +235,7 @@ test_ready_ticket_of_a_lane_owned_repo_goes_to_the_lane() {
   _forget ready-OT-1
   _ready >/dev/null
   assert_eq "$(_sent | tr '\n' ' ')" "lone-ui root lone-ui " || { sp_teardown; return 1; }
-  assert_contains "$(_msgs)" "cel run solo --product lone --lane ui" || { sp_teardown; return 1; }
+  assert_contains "$(_msgs)" "cel agent start solo --product lone --lane ui" || { sp_teardown; return 1; }
   sp_teardown
 }
 

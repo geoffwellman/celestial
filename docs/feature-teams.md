@@ -4,12 +4,12 @@ Small work stays with the product's agent. A feature with two or more parts
 that can be built at the same time, or one that needs a specialist (device
 QA, design, data, a release check), gets a **team** that the product's agent
 leads. The lead stays the only integrator: one integration branch and PR per
-repo, reviewed by `cel run reviewer` and landed with `cel pr land` as in
+repo, reviewed by `cel agent start reviewer` and landed with `cel pr land` as in
 [Solo mode](solo-mode.md).
 Members are short-lived scoped agents, admitted against the box-wide helper
 budget that every product's reviewers and team members share - by default 8
 helpers and 4 team members in all (`budget.max_live_agents`,
-`budget.max_team_members`; `cel run reviewer` can be refused too). Product
+`budget.max_team_members`; `cel agent start reviewer` can be refused too). Product
 agents (`<product>-orch`, solo lanes) and core are shown by `cel box budget` but
 never counted: a box running ten products still has all 8 helpers for their
 reviewers. Only the product's orchestrator (`<product>-orch`, `CEL_ROLE` solo
@@ -41,7 +41,7 @@ write holds the folder's lock and JSON is replaced whole.
   cannot be decided exactly it counts as overlapping and the refusal says why.
 - **Adding a member** admits it against the box-wide agent budget first (a
   refusal is printed and nothing is written), then reserves its row, writes
-  its scope packet and a one-time launch token, and launches it with `cel run
+  its scope packet and a one-time launch token, and launches it with `cel agent start
   member`. It is `reserved` until the launcher confirmed the exact agent AND
   the member ran `cel team ack`; a launch that never confirms stays reserved
   and is not relaunched.

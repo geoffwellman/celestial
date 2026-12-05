@@ -238,7 +238,7 @@ _steward_pr_nudge() { # <wsdir> <ws> <repo> <pr> <head> <agents-json> <key> <mes
       if _steward_state_has "$note"; then
         note=""
       else
-        msg="$msg [$repo#$pr is lane $owner's (repos[].lane), and $owner is not running, so its PR nudges come to you: start it (cel run solo --product $product --lane $lane) or act on it yourself. Said once per head.]"
+        msg="$msg [$repo#$pr is lane $owner's (repos[].lane), and $owner is not running, so its PR nudges come to you: start it (cel agent start solo --product $product --lane $lane) or act on it yourself. Said once per head.]"
       fi
       owner="$product-orch"
     fi
@@ -266,10 +266,10 @@ _steward_orch_dir() { # <wsdir> <name>
 # `orchestrator: auto` is a standing instruction to have one, which is the
 # same shape as "this workspace declares a dashboard port".
 #
-# The launch is its own function so tests can replace it: calling `cel run`
+# The launch is its own function so tests can replace it: calling `cel agent start`
 # for real would open a pane on the live box.
 _steward_launch_orch() { # <product> <workspace>
-  cel run orchestrator --product "$1" --workspace "$2" >/dev/null 2>&1
+  cel agent start orchestrator --product "$1" --workspace "$2" >/dev/null 2>&1
 }
 
 # AN ALERT THE OWNER ALREADY HOLDS A CARD FOR IS NOT AN ALERT. An orchestrator
@@ -348,10 +348,10 @@ _steward_orchestrators() { # <agents-json>
           _steward_clear "$ws" "orch-ensure-$p" \
             "$want will not start, and that waits on open owner decision ${card%%$'\t'*} (${card#*$'\t'}) - no alert while the card is open"
         else
-          c_err "could not start $want for $ws/$p - cel run orchestrator --product $p --workspace $ws (retried at most every 30m)"
+          c_err "could not start $want for $ws/$p - cel agent start orchestrator --product $p --workspace $ws (retried at most every 30m)"
           # Once per change: the retry every half hour is not news to root.
           _steward_raise_on_change "$ws" "orch-ensure-$p" blocked \
-            "steward: $ws/$p resolves orchestrator: auto (via $src) and $want will not start - cel run orchestrator --product $p --workspace $ws"
+            "steward: $ws/$p resolves orchestrator: auto (via $src) and $want will not start - cel agent start orchestrator --product $p --workspace $ws"
         fi
       fi
     done
@@ -361,16 +361,16 @@ _steward_orchestrators() { # <agents-json>
 # A resumed orchestrator or solo lane without the canonical launch contract (a
 # bare `omp --resume=<file>` after a herdr restart) cannot receive inbox
 # hooks; one whose hook is loaded but whose `cel inbox watch --parent` child
-# is gone (deaf) cannot either. Restart it through `cel run --restart` only
+# is gone (deaf) cannot either. Restart it through `cel agent start --restart` only
 # when its composer is provably empty - losing a typed draft is worse than a
 # missed wake; otherwise root is told, once.
 #
 # Its own functions so tests can replace them: a real restart opens a pane.
 _steward_restart_orch() { # <product> <workspace> [lane]
   if [ -n "${3:-}" ]; then
-    cel run solo --product "$1" --lane "$3" --workspace "$2" --restart >/dev/null 2>&1
+    cel agent start solo --product "$1" --lane "$3" --workspace "$2" --restart >/dev/null 2>&1
   else
-    cel run orchestrator --product "$1" --workspace "$2" --restart >/dev/null 2>&1
+    cel agent start orchestrator --product "$1" --workspace "$2" --restart >/dev/null 2>&1
   fi
 }
 
@@ -1777,7 +1777,7 @@ _steward_rex_agents_down() {
     _steward_clear "$ws" rex-agents-down "every agent whose resume after a Rex restart was owed is back, or no longer the steward's to resume"
     return 0
   fi
-  local msg="steward: $n managed agent(s) have stayed down after a Rex restart and are not back: $list. The steward keeps retrying (every tick for the first ${CEL_REX_RESUME_FAST_SECS:-600}s after the failure, then every ${CEL_REX_RESUME_SLOW_SECS:-1800}s) and never admits a second copy; this item clears when they are back. One meant to stay down: cel sessions owed --drop <name>."
+  local msg="steward: $n managed agent(s) have stayed down after a Rex restart and are not back: $list. The steward keeps retrying (every tick for the first ${CEL_REX_RESUME_FAST_SECS:-600}s after the failure, then every ${CEL_REX_RESUME_SLOW_SECS:-1800}s) and never admits a second copy; this item clears when they are back. One meant to stay down: cel agent owed --drop <name>."
   c_err "$msg"
   _steward_raise_on_change "$ws" rex-agents-down blocked "$msg"
 }
@@ -1854,7 +1854,7 @@ _steward_rex_installed() { # <ws>
   _steward_forget rex-upgrade-blocked
 }
 
-# The managed upgrade; `cel sessions rex-upgrade` runs one round by hand.
+# The managed upgrade; `cel agent rex-upgrade` runs one round by hand.
 _steward_rex_upgrade() {
   local out status a b c rows ws
   out="$(rex_upgrade_round)" || true

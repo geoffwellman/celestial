@@ -1,4 +1,4 @@
-// cel preview's localhost forward: node forward.mjs <port> <host>
+// cel serve preview's localhost forward: node forward.mjs <port> <host>
 // The preview listens on the box's tailnet address; a remote client that
 // reaches the box over ssh (Moshi forwards the box's localhost) needs the same
 // port on 127.0.0.1. Byte-for-byte TCP, one upstream connection per client.
@@ -26,7 +26,7 @@ const answers = () => new Promise((ok) => {
 let ready = false;
 for (let i = 0; i < tries && !(ready = await answers()); i++) await new Promise((r) => setTimeout(r, delay));
 if (!ready) {
-  console.error(`cel preview forward: ${host}:${port} never answered in ${Math.round((tries * delay) / 1000)}s - not forwarding 127.0.0.1:${port}`);
+  console.error(`cel serve preview forward: ${host}:${port} never answered in ${Math.round((tries * delay) / 1000)}s - not forwarding 127.0.0.1:${port}`);
   process.exit(1);
 }
 
@@ -39,6 +39,6 @@ const server = net.createServer((client) => {
 });
 server.on('error', (e) => {
   if (e.code === 'EADDRINUSE') process.exit(0);
-  console.error(`cel preview forward: ${e.message}`); process.exit(1);
+  console.error(`cel serve preview forward: ${e.message}`); process.exit(1);
 });
 server.listen(port, '127.0.0.1');

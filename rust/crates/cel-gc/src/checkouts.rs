@@ -1,6 +1,6 @@
 //! REVIEWER CHECKOUTS, LONG AFTER THEIR REVIEW (port of
 //! `_gc_review_checkouts`). A finished reviewer's checkout is kept on purpose
-//! (`cel run reviewer` for its PR brings it back) and a live reviewer's is
+//! (`cel agent start reviewer` for its PR brings it back) and a live reviewer's is
 //! never touched, so the checkouts under <reviews> (lib/run.sh
 //! reviewer_checkout_path) only ever grew - by the hundred. One goes when
 //! every one of these is a fact:
@@ -482,7 +482,7 @@ impl Gc {
         }
     }
 
-    /// THE SAME LOCK A REVIEWER'S LAUNCH HOLDS (`_gc_rc_lock`). `cel run`
+    /// THE SAME LOCK A REVIEWER'S LAUNCH HOLDS (`_gc_rc_lock`). `cel agent start`
     /// (lib/run.sh cmd_run) holds <rex state>/launch.lock from its roster
     /// check through reviewer_checkout_make to the agent standing in its
     /// pane, so a reviewer being started for this PR right now either

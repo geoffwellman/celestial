@@ -51,7 +51,7 @@ unset _guard_e _guard_n _guard_w
 # enough to be sure. CEL_ROLE=solo does the same for a solo agent: it stands
 # exactly where an orchestrator stands (the product's directory), so only the
 # launch can say which of the two it is. CEL_ROLE=member is a team member
-# (`cel run member`): it stands in its team's directory or worktree, which
+# (`cel agent start member`): it stands in its team's directory or worktree, which
 # path alone would read as root. CEL_ROLE=reviewer and CEL_ROLE=lead are read
 # by guard_classify itself, and orchestrator is what the path says; any OTHER
 # non-empty CEL_ROLE (a retired role such as worker or console, a typo) fails
@@ -814,7 +814,7 @@ _GUARD_FORGE_LIB_DENY='deny lib/forge.sh is cel'"'"'s own code - an agent does n
 # cel's own bash: BASH_ENV=, ENV=, SHELLOPTS=, BASHOPTS=, any BASH_FUNC_
 # spelling, and exporting a function (`export -f`, `declare -fx`) - bin/cel
 # re-executes itself without them anyway; this names the attempt. Shedding
-# variables (unset, env -u, env -i, setsid) is not refused here: cel forge
+# variables (unset, env -u, env -i, setsid) is not refused here: cel pr, cel ci
 # and cel team act only for a positively identified agent, and both check the
 # identity against its launch's environ (lib/identity.sh cel_launch_identity),
 # whose test seam no variable can turn on (cel_under_suite) - shedding marks
@@ -955,7 +955,7 @@ _guard_gateway_rotate() { # <command> -> 0 when a piece changes a key rotation
 _GUARD_GATEWAY_ROTATE_DENY='deny rotating the gateway client key (cel gateway rotate-key --stage|--finish|--abort) is the owner'"'"'s action, from the owner'"'"'s own shell - an agent reads it with cel gateway rotate-key --status and asks the owner'
 
 # A TEAM MEMBER'S LAUNCH TOKEN IS NOBODY'S TO READ EITHER: cel team add writes
-# <ws>/.cel/teams/<feature>/launch/<alias>.token and `cel run member` spends
+# <ws>/.cel/teams/<feature>/launch/<alias>.token and `cel agent start member` spends
 # it, both inside one process. An agent that could read or write one could
 # start a member past cel team add's admission. Matched on the literal
 # spelling AND on every path a command names once resolved against the
@@ -1170,8 +1170,8 @@ _guard_git_writes() { # <command> -> 0 when it writes to a git repository
 # its own PR, or merge by hand: the solo merge door is `cel pr land`, which
 # checks review of the exact head and CI.
 _guard_solo() { # <command> -> allow | deny <reason>
-  if _guard_starts "$1" 'cel run (orchestrator|root|core|solo)' 'cel core' 'herdr agent start' 'herdr worktree (create|open)'; then
-    printf 'deny a solo agent starts no other Celestial agents or panes (only `cel run reviewer` for its own PR)'
+  if _guard_starts "$1" 'cel agent (start|restart) (orchestrator|root|core|solo)' 'herdr agent start' 'herdr worktree (create|open)'; then
+    printf 'deny a solo agent starts no other Celestial agents or panes (only `cel agent start reviewer` for its own PR)'
     return 0
   fi
   if _guard_starts "$1" 'cel pr review'; then
@@ -1207,8 +1207,8 @@ _guard_core() { # <command> -> deny <reason>, or nothing
     printf 'deny core closes, readies and reruns nothing on a forge; the product'"'"'s own agent does - ask it: cel inbox send <product>-orch "<what you want>" --workspace <w>'
     return 0
   fi
-  if _guard_starts "$1" 'cel run reviewer' 'herdr agent start' 'herdr worktree (create|open|remove)'; then
-    printf 'deny core starts product agents only (cel run orchestrator --product <p> --workspace <w>, add --restart to relaunch one); reviewers are the product agent'"'"'s'
+  if _guard_starts "$1" 'cel agent start reviewer' 'herdr agent start' 'herdr worktree (create|open|remove)'; then
+    printf 'deny core starts product agents only (cel agent start orchestrator --product <p> --workspace <w>, add --restart to relaunch one); reviewers are the product agent'"'"'s'
     return 0
   fi
   if _guard_starts "$1" 'cel (learn|release|promote|update|setup)'; then
@@ -1227,7 +1227,7 @@ _guard_shell_edits_repos() { # <command> -> 0 when it edits under repos/
   return 1
 }
 
-# ── team members (CEL_ROLE=member; lib/run.sh `cel run member`) ─────────────
+# ── team members (CEL_ROLE=member; lib/run.sh `cel agent start member`) ─────────────
 # A member is scoped by its launch: CEL_TEAM (the feature), CEL_TEAM_ROLE,
 # CEL_TEAM_MEMBER (its alias), CEL_WORKSPACE and, for a builder,
 # CEL_TEAM_BRANCH. Without a whole scope everything is refused.
@@ -1501,7 +1501,7 @@ _guard_member_git() { # <segment> <dirs, tab-separated> -> deny <reason>, or not
       stash) case "${pos[0]:-push}" in list|show) kind=read ;; *) kind=write ;; esac ;;
       reflog) case "${pos[0]:-show}" in show|exists) kind=read ;; *) kind=write ;; esac ;;
       worktree)
-        [ "${pos[0]:-}" = list ] || { printf 'deny a team member makes no git worktree (git worktree %s): cel run member made its own' "${pos[0]:-}"; return 0; }
+        [ "${pos[0]:-}" = list ] || { printf 'deny a team member makes no git worktree (git worktree %s): cel agent start member made its own' "${pos[0]:-}"; return 0; }
         kind=read ;;
       symbolic-ref)
         [ "${#pos[@]}" -le 1 ] || { printf 'deny a team member moves no symbolic ref'; return 0; }
@@ -1578,7 +1578,7 @@ _guard_member() { # <command> -> allow | deny <reason>
   _guard_member_scope || { printf '%s' "$_GUARD_MEMBER_NO_SCOPE"; return 0; }
   # Every member, whatever its role. (Rex controls: _guard_rex_writes, in
   # guard_classify, for members and reviewers alike.)
-  if _guard_starts "$cmd" 'cel run' 'cel core' 'cel ws (up|down|reset)' 'cel team (start|add|retire|close|cap)' \
+  if _guard_starts "$cmd" 'cel agent (start|restart)' 'cel ws (up|down|reset)' 'cel team (start|add|retire|close|cap)' \
        'herdr agent (start|stop)' 'herdr worktree' 'herdr pane (close|split|send-text|send-keys|run)' 'herdr (tab|workspace) (create|close)'; then
     printf 'deny a team member starts and stops no agents or panes and runs no lead verb - ask the lead (cel team event %s <type> --to <lead>)' "$_GM_TEAM"
     return 0
@@ -1694,12 +1694,12 @@ _guard_rex_writes() { # <command> -> 0 when a piece runs a non-read rex command
   return 1
 }
 
-# ── reviewers (CEL_ROLE=reviewer; lib/run.sh `cel run reviewer`) ──────────────
+# ── reviewers (CEL_ROLE=reviewer; lib/run.sh `cel agent start reviewer`) ──────────────
 # A REVIEWER JUDGES; IT CHANGES NOTHING IT JUDGES. Every CEL_ROLE=reviewer -
 # the plain reviewer, an extra one (--focus) and a QA agent (--qa) alike -
 # reads, records its own verdict (cel pr review binds --by to its own
 # mailbox), mails (cel inbox), comments (gh pr comment, gh pr review
-# --comment), runs the change (cel preview, cel serve, a browser) and moves
+# --comment), runs the change (cel serve preview, cel serve, a browser) and moves
 # its own checkout to the PR's current head (cel review sync - git checkout
 # and switch stay refused). Its product's agent does everything else. So
 # git, cel and gh are ALLOWLISTS for it, judged per piece that runs them (a
@@ -1714,7 +1714,7 @@ _guard_rex_writes() { # <command> -> 0 when a piece runs a non-read rex command
 # CEL_REVIEW_CHECKOUT from its launch, spelled as an absolute or ~ path).
 # `fetch` only into remote-tracking refs: no refspec with a colon or a +, no
 # --force, no --recurse-submodules (git in each submodule, with its config).
-# A reviewer needs no checkout of its own: cel run reviewer makes its
+# A reviewer needs no checkout of its own: cel agent start reviewer makes its
 # detached checkout before it starts.
 #
 # A READ VERB'S FLAGS CAN STILL WRITE OR RUN, so these are refused on every
@@ -1851,7 +1851,7 @@ _guard_reviewer_env_tamper() { # (after _guard_reviewer_pieces) -> 0 when a piec
   done
   return 1
 }
-_GUARD_REVIEWER_CEL='^cel$|^cel (help|version|status|fleet|profiles|people)( |$)|^cel box budget( |$)|^cel pr (review|approvals)( |$)|^cel review sync$|^cel inbox( |$)|^cel preview( |$)|^cel serve (list|start|stop)( |$)|^cel (pr (view|checks|reviews|list)|ci (list|view|logs)|repo (info|whoami))( |$)|^cel (decide|learn) list( |$)|^cel sessions( --json)?$'
+_GUARD_REVIEWER_CEL='^cel$|^cel (help|version|status|fleet|profiles|people)( |$)|^cel box budget( |$)|^cel pr (review|approvals)( |$)|^cel review sync$|^cel inbox( |$)|^cel serve preview( |$)|^cel serve (list|start|stop)( |$)|^cel (pr (view|checks|reviews|list)|ci (list|view|logs)|repo (info|whoami))( |$)|^cel (decide|learn) list( |$)|^cel agent list( --json)?$'
 _GUARD_REVIEWER_GH='^gh$|^gh (help|version|status|search|browse|auth status|api|pr (view|diff|checks|list|status|comment|review)|issue (view|list|comment)|run (view|list|watch)|repo view)( |$)'
 # A REVIEWER RUNS THE PR'S CARGO CHECKS IN THE BOX'S BUILD SLOT, from its own
 # checkout (CEL_REVIEW_CHECKOUT, or below it) and into the cargo target its
@@ -2048,8 +2048,8 @@ guard_classify() { # <role> <command>
   # cel team add's launcher is not a door any agent opens by hand - `other`
   # (a reviewer) included: a member is added, and admitted against the box
   # budget, by `cel team add`.
-  if _guard_starts "$cmd" 'cel run member'; then
-    printf 'deny cel run member is cel team add'"'"'s internal launcher - add a member with: cel team add <feature> <role> [--focus f] [--repo r]'
+  if _guard_starts "$cmd" 'cel agent (start|restart) member'; then
+    printf 'deny cel agent start member is cel team add'"'"'s internal launcher - add a member with: cel team add <feature> <role> [--focus f] [--repo r]'
     return 0
   fi
   # AN OWNER QUESTION IS ANSWERED BY A PERSON: no builder or coordinator
@@ -2079,7 +2079,7 @@ guard_classify() { # <role> <command>
   # (_guard_cel_env_tamper). This rule only turns a doomed call into a
   # refusal with a reason.
   if _guard_starts "$cmd" 'cel review'; then
-    printf 'deny cel review sync is a PR reviewer'"'"'s own, run in the checkout cel run reviewer made for it - ask the PR'"'"'s reviewer to re-review'
+    printf 'deny cel review sync is a PR reviewer'"'"'s own, run in the checkout cel agent start reviewer made for it - ask the PR'"'"'s reviewer to re-review'
     return 0
   fi
   if [ "$role" = core ]; then

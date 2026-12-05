@@ -30,8 +30,8 @@ use std::path::PathBuf;
 
 const USAGE: &str = "usage (inside a sandbox):
   cel inbox read|watch|wait|count|send ...
-  cel sessions note <pid> <state> <native-session>
-  cel sessions wake <pid> <watching|deaf|off>
+  cel agent note <pid> <state> <native-session>
+  cel agent list wake <pid> <watching|deaf|off>
   cel hooks write <runtime>
   cel version [--json]";
 
@@ -190,7 +190,7 @@ fn now_secs() -> u64 {
         .unwrap_or(0)
 }
 
-/// `cel sessions wake <pid> <watching|deaf|off>`: the inbox wake's state.
+/// `cel agent list wake <pid> <watching|deaf|off>`: the inbox wake's state.
 fn wake(pid: &str, state: &str) -> i32 {
     let Ok(pid) = pid.parse::<u32>() else {
         return 1;
@@ -215,7 +215,7 @@ fn wake(pid: &str, state: &str) -> i32 {
     }
 }
 
-/// `cel sessions note <pid> <state> <native-session>`: the turn state a
+/// `cel agent note <pid> <state> <native-session>`: the turn state a
 /// runtime hook reports, written whole (a temporary file renamed over it).
 fn sessions(args: &[String]) -> i32 {
     if let [verb, pid, state] = args {

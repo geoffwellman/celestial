@@ -5,14 +5,14 @@ does. The terminal host is independent of the agent runtime and model. Herdr
 stays the default; select Rex for a new session with:
 
 ```sh
-cel run solo --product celestial --lane ui --session-backend rex
-cel run reviewer --repo celestial --pr 123 --session-backend rex
-cel core --session-backend rex
-cel sessions --json
+cel agent start solo --product celestial --lane ui --session-backend rex
+cel agent start reviewer --repo celestial --pr 123 --session-backend rex
+cel agent start core --session-backend rex
+cel agent list --json
 ```
 
 Or set `session_backend: rex` in a workspace's `workspace.yaml` for its new
-`cel run` sessions. The order is `--session-backend`, then
+`cel agent start` sessions. The order is `--session-backend`, then
 `CEL_SESSION_BACKEND`, then the workspace's `session_backend`, then Herdr.
 Existing live agents are never moved: a restart retains their current
 terminal host. After a process
@@ -36,13 +36,13 @@ comes from the receipt's live runtime process tree, and a runtime without
 native observation stays conservatively busy. These hooks never type into
 the terminal or a pending owner draft. A restart refuses to discard an
 unreported native conversation unless `--fresh` is given. Rex sessions appear
-alongside Herdr agents in Celestial's inventory (`cel sessions`, `cel fleet`,
+alongside Herdr agents in Celestial's inventory (`cel agent list`, `cel fleet`,
 the dashboard), and Herdr's pane cleanup never closes a Rex terminal.
 
 ## Rex server restarts and rex upgrades
 
 A Rex server restart ends every program in its sessions. Each core, root,
-orchestrator and solo-lane receipt records the `cel run` line that brings it
+orchestrator and solo-lane receipt records the `cel agent start` line that brings it
 back (its role, product, lane, workspace and the profile/model/thinking you
 named; a lane's line names the profile it runs on, named or remembered, and
 leaves its model to the lane's memory). Every steward tick records the
@@ -99,8 +99,8 @@ fails with the same list. Only an operator cancels a debt: `cel ws down` of
 its workspace, a team member's retirement, or:
 
 ```sh
-cel sessions owed                       # what is owed, why, and the line to run by hand
-cel sessions owed --drop widget-orch    # stop retrying one that is meant to stay down
+cel agent owed                       # what is owed, why, and the line to run by hand
+cel agent owed --drop widget-orch    # stop retrying one that is meant to stay down
 ```
 
 After a reboot, nothing starts the Herdr server until a client attaches, and
@@ -132,8 +132,8 @@ agent whose session such a `-c` already holds is refused.
 The steward also keeps rex current, at most every 30 minutes:
 
 ```sh
-cel sessions rex-upgrade --check   # newer rex? busy, not resumable, or unmanaged sessions?
-cel sessions rex-upgrade           # one round now
+cel agent rex-upgrade --check   # newer rex? busy, not resumable, or unmanaged sessions?
+cel agent rex-upgrade           # one round now
 ```
 
 A round runs only when apt's candidate for rex is newer than the installed
@@ -224,8 +224,8 @@ Otherwise restart it in one line, which ends every session
 ## Retire a completed Rex reviewer, keep its evidence
 
 ```sh
-cel sessions retire-reviewer widget#12 --workspace demo --dry-run
-cel sessions retire-reviewer widget#12 --workspace demo
+cel agent stop reviewer widget#12 --workspace demo --dry-run
+cel agent stop reviewer widget#12 --workspace demo
 ```
 
 `--focus F` or `--qa F` names an extra reviewer or QA agent of the PR instead
@@ -277,7 +277,7 @@ proof or incomplete teardown). A partial failure keeps private evidence in
 `<receipt>.retirement/` for an identity-checked retry; never purge it to force
 cleanup. Native history, verdicts, the checkout and review artefacts are
 always kept, and a fresh round uses a separate checkout. For a new head or a
-re-review, run `cel run reviewer --repo widget --pr 12 --workspace demo`
+re-review, run `cel agent start reviewer --repo widget --pr 12 --workspace demo`
 first, then send its inbox request: it reuses a live reviewer or starts the
 next round. Saved retirement history is evidence, not permission to approve
 or close a new round.

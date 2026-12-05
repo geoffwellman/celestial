@@ -534,3 +534,13 @@ test_doctor_sandbox_lines_survive_a_fresh_sandbox_dir() {
   assert_contains "$out" "sandboxes: 0 live, USD 0.00" || return 1
   assert_contains "$out" "after-sandboxes"
 }
+
+# The old `worker_profiles:` key is still read, and doctor says to rename it.
+test_doctor_warns_while_worker_profiles_is_the_key() {
+  local T; T="$(mktemp -d)"
+  printf 'name: alpha\nworker_profiles:\n  a: { runtime: omp }\n' > "$T/workspace.yaml"
+  assert_contains "$(doctor_worker_profiles_line "$T" alpha)" "alpha: workspace.yaml still has worker_profiles: - it is now profiles:" || { rm -rf "$T"; return 1; }
+  printf 'name: alpha\nprofiles:\n  a: { runtime: omp }\n' > "$T/workspace.yaml"
+  assert_eq "$(doctor_worker_profiles_line "$T" alpha)" "" || { rm -rf "$T"; return 1; }
+  rm -rf "$T"
+}

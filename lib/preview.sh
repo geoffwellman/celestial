@@ -1,11 +1,11 @@
 # shellcheck shell=bash
-# cel preview: run an open pull request's head on this box so someone can try
+# cel serve preview: run an open pull request's head on this box so someone can try
 # it before it merges - any agent, any repo that declares how it previews.
 #
-#   cel preview <repo>#<pr> [--port N] [--ttl 8h] [--workspace W] [--no-wait]
+#   cel serve preview <repo>#<pr> [--port N] [--ttl 8h] [--workspace W] [--no-wait]
 #               [--qa <focus>] [--head <sha>]
-#   cel preview <repo>#<pr> [--qa <focus>] --stop
-#   cel preview --list [--json]
+#   cel serve preview <repo>#<pr> [--qa <focus>] --stop
+#   cel serve preview --list [--json]
 #
 # The repo says how in workspace.yaml, in a `preview:` block with two
 # optional steps:
@@ -98,7 +98,7 @@ _preview_meta() { printf '%s/%s.json' "$(_preview_state)" "$1"; }
 
 _preview_wsdir() { # [workspace] -> wsdir
   if [ -n "${1:-}" ]; then registry_require "$1"
-  else ws_current || die "cel preview: not inside a workspace - cd into one, or pass --workspace <name>"
+  else ws_current || die "cel serve preview: not inside a workspace - cd into one, or pass --workspace <name>"
   fi
 }
 
@@ -117,11 +117,11 @@ _preview_teardown() { # <name>
   # A permanent server is never a preview's to stop, whatever record shares
   # its name: only `cel serve stop` by its owner or a person ends it.
   if [ "$(jq -r '.permanent // false' "$(_serve_file "$name")" 2>/dev/null)" = true ]; then
-    c_warn "cel preview: $name is a registered permanent server - not stopped; cel serve stop $name (its owner or a person) ends it"
+    c_warn "cel serve preview: $name is a registered permanent server - not stopped; cel serve stop $name (its owner or a person) ends it"
     return 1
   fi
   if [ -f "$(_serve_file "$name")" ] && ! serve_stop "$name" >/dev/null 2>&1; then
-    c_warn "cel preview: could not stop $name - its record and checkout are kept so the next sweep retries"
+    c_warn "cel serve preview: could not stop $name - its record and checkout are kept so the next sweep retries"
     return 1
   fi
   [ -f "$meta" ] || return 0
@@ -135,7 +135,7 @@ _preview_teardown() { # <name>
     rm -rf -- "$wt.state"
     git -C "$repodir" update-ref -d "refs/cel/preview/$name" 2>/dev/null || true
   else
-    c_warn "cel preview: $name's record names no checkout of its own - removed the record only"
+    c_warn "cel serve preview: $name's record names no checkout of its own - removed the record only"
   fi
   rm -f -- "$meta"
 }
@@ -154,20 +154,20 @@ preview_qa_stop() { # <repo> <pr> <qa-focus>
 preview_start() { # <wsdir> <repo> <pr> <port|0> <ttl-seconds> <wait 0|1> [qa-focus] [head]
   local wsdir="$1" repo="$2" pr="$3" port="$4" ttl="$5" wait="$6" qa="${7:-}" want="${8:-}"
   local cmd; cmd="$(ws_repo_preview "$wsdir" "$repo" cmd)"
-  [ -n "$cmd" ] || die "cel preview: repo '$repo' declares no preview.cmd in workspace.yaml - add
+  [ -n "$cmd" ] || die "cel serve preview: repo '$repo' declares no preview.cmd in workspace.yaml - add
     preview: { cmd: \"<how to start it, with --mock>\", url: \"http://{host}:{port}\" }
   under that repo (optional: setup, seed, env)."
   local repodir="$wsdir/repos/$repo"
-  [ -d "$repodir" ] || die "cel preview: no checkout of '$repo' at $repodir"
+  [ -d "$repodir" ] || die "cel serve preview: no checkout of '$repo' at $repodir"
   local slug; slug="$(ws_repo_github_slug "$wsdir" "$repo" "$repodir")" \
-    || die "cel preview: cannot tell which GitHub repo '$repo' is"
+    || die "cel serve preview: cannot tell which GitHub repo '$repo' is"
   local info state head
   info="$(_preview_gh pr view "$pr" --repo "$slug" --json state,headRefOid 2>/dev/null)" \
-    || die "cel preview: $slug#$pr not found"
+    || die "cel serve preview: $slug#$pr not found"
   state="$(jq -r .state <<<"$info")"; head="$(jq -r .headRefOid <<<"$info")"
-  [ "$state" = OPEN ] || die "cel preview: $slug#$pr is $state - only an open PR is previewed"
+  [ "$state" = OPEN ] || die "cel serve preview: $slug#$pr is $state - only an open PR is previewed"
   [ -z "$want" ] || [ "$head" = "$want" ] \
-    || die "cel preview: $slug#$pr is at ${head:0:12}, not ${want:0:12} - the PR moved since that head; run the head you were started for, or say so and ask for a new round. Nothing started"
+    || die "cel serve preview: $slug#$pr is at ${head:0:12}, not ${want:0:12} - the PR moved since that head; run the head you were started for, or say so and ask for a new round. Nothing started"
 
   local name meta wt data
   name="$(_preview_name "$repo" "$pr" "$qa")"; meta="$(_preview_meta "$name")"
@@ -183,12 +183,12 @@ preview_start() { # <wsdir> <repo> <pr> <port|0> <ttl-seconds> <wait 0|1> [qa-fo
   # No maintenance from this fetch: it would race the worktree add below
   # (lib/run.sh reviewer_checkout_make).
   git -C "$repodir" -c maintenance.auto=false fetch -q origin "+refs/pull/$pr/head:refs/cel/preview/$name" \
-    || die "cel preview: could not fetch $slug#$pr"
+    || die "cel serve preview: could not fetch $slug#$pr"
   [ "$(git -C "$repodir" rev-parse "refs/cel/preview/$name")" = "$head" ] \
-    || die "cel preview: fetched head is not the PR's head ${head:0:12} - the PR moved; run it again"
+    || die "cel serve preview: fetched head is not the PR's head ${head:0:12} - the PR moved; run it again"
   mkdir -p "$wsdir/.cel/previews"
   git -C "$repodir" worktree add -q --detach "$wt" "$head" \
-    || die "cel preview: could not check out ${head:0:12} at $wt"
+    || die "cel serve preview: could not check out ${head:0:12} at $wt"
   # recorded now, so a refusal below (or a failed start) can find and remove it
   mkdir -p "$(_preview_state)"
   jq -n --arg name "$name" --arg repodir "$repodir" --arg worktree "$wt" \
@@ -197,13 +197,13 @@ preview_start() { # <wsdir> <repo> <pr> <port|0> <ttl-seconds> <wait 0|1> [qa-fo
   secrets="$(git -C "$wt" ls-files | grep -E '(^|/)(\.env(\..*)?|\.dev\.vars)$' | grep -vE '\.(example|sample|template)$' || true)"
   if [ -n "$secrets" ]; then
     _preview_teardown "$name"
-    die "cel preview: $slug#$pr tracks $(printf '%s' "$secrets" | head -1) - the app would load keys from it; refusing"
+    die "cel serve preview: $slug#$pr tracks $(printf '%s' "$secrets" | head -1) - the app would load keys from it; refusing"
   fi
 
   if [ "$port" = 0 ]; then
-    port="$(_preview_alloc_port)" || die "cel preview: no free block of 10 ports from ${CEL_PREVIEW_PORT_BASE:-4600}"
+    port="$(_preview_alloc_port)" || die "cel serve preview: no free block of 10 ports from ${CEL_PREVIEW_PORT_BASE:-4600}"
   else
-    _preview_port_free "$port" || die "cel preview: port $port is in use"
+    _preview_port_free "$port" || die "cel serve preview: port $port is in use"
   fi
   local host; host="$(_preview_host)"
   mkdir -p "$wt.state"
@@ -223,7 +223,7 @@ preview_start() { # <wsdir> <repo> <pr> <port|0> <ttl-seconds> <wait 0|1> [qa-fo
     while IFS= read -r kv; do
       [ -n "$kv" ] || continue
       k="${kv%%=*}"; v="${kv#*=}"
-      [[ "$k" =~ ^[A-Za-z_][A-Za-z0-9_]*$ ]] || { c_warn "cel preview: skipping preview.env entry $k"; continue; }
+      [[ "$k" =~ ^[A-Za-z_][A-Za-z0-9_]*$ ]] || { c_warn "cel serve preview: skipping preview.env entry $k"; continue; }
       printf ' %s=%q' "$k" "$(_preview_subst "$v" "$port" "$host" "$data")"
     done < <(ws_repo_preview_env "$wsdir" "$repo")
     printf ' bash -c %q\n' "$(
@@ -248,7 +248,7 @@ preview_start() { # <wsdir> <repo> <pr> <port|0> <ttl-seconds> <wait 0|1> [qa-fo
   # in a subshell: serve_start refuses with `die`, which would exit before the
   # rollback, leaving a record with no server (running:false, url down)
   ( CEL_SERVE_WORKTREE="$wt" serve_start "$name" "${CEL_INBOX_ME:-$(id -un)}" "$(ws_name "$wsdir")" "$ttl" "$port" -- "$run" ) \
-    || { _preview_teardown "$name"; die "cel preview: could not start the server - nothing is left running or recorded"; }
+    || { _preview_teardown "$name"; die "cel serve preview: could not start the server - nothing is left running or recorded"; }
   jq -n --arg name "$name" --arg repo "$repo" --arg slug "$slug" --argjson pr "$pr" --arg head "$head" \
     --arg repodir "$repodir" --arg worktree "$wt" --arg wsdir "$wsdir" --argjson port "$port" --arg qa "$qa" \
     --args '{name:$name,repo:$repo,slug:$slug,pr:$pr,head:$head,repodir:$repodir,worktree:$worktree,wsdir:$wsdir,port:$port,urls:$ARGS.positional}
@@ -264,7 +264,7 @@ preview_start() { # <wsdir> <repo> <pr> <port|0> <ttl-seconds> <wait 0|1> [qa-fo
     done
     case "$code" in
       2*|3*|401|403|404) c_ok "$repo#$pr (${head:0:12}) is up" ;;
-      *) c_warn "cel preview: $url did not answer in ${limit}s - journalctl --user -u cel-serve-$name" ;;
+      *) c_warn "cel serve preview: $url did not answer in ${limit}s - journalctl --user -u cel-serve-$name" ;;
     esac
   else
     c_ok "$repo#$pr (${head:0:12}) starting - journalctl --user -u cel-serve-$name"
@@ -293,7 +293,7 @@ preview_sweep() {
     [ -f "$f" ] || continue
     name="$(jq -r '.name // empty' "$f" 2>/dev/null || true)"
     [ -n "$name" ] || continue
-    # A record without .head is a `cel preview` still starting (its server
+    # A record without .head is a `cel serve preview` still starting (its server
     # is not recorded yet): left alone for 10 minutes, then treated as dead.
     if ! jq -e '.head' "$f" >/dev/null 2>&1 && [ -n "$(find "$f" -mmin -10 2>/dev/null)" ]; then continue; fi
     if [ ! -f "$(_serve_file "$name")" ]; then _preview_teardown "$name"; continue; fi
@@ -325,17 +325,17 @@ cmd_preview() {
   local target="" port=0 ttl=28800 ws="" stop=0 list=0 json=0 wait=1 qa="" want=""
   while [ $# -gt 0 ]; do
     case "$1" in
-      --port) port="${2:-}"; shift 2; [[ "$port" =~ ^[0-9]+$ ]] && [ "$port" -gt 0 ] && [ "$port" -le 65535 ] || die "cel preview: bad --port" ;;
-      --ttl) ttl="${2:-}"; shift 2; ttl="${ttl%h}"; [[ "$ttl" =~ ^[1-9][0-9]*$ ]] || die "cel preview: --ttl wants hours (8h)"; ttl=$((ttl * 3600)) ;;
+      --port) port="${2:-}"; shift 2; [[ "$port" =~ ^[0-9]+$ ]] && [ "$port" -gt 0 ] && [ "$port" -le 65535 ] || die "cel serve preview: bad --port" ;;
+      --ttl) ttl="${2:-}"; shift 2; ttl="${ttl%h}"; [[ "$ttl" =~ ^[1-9][0-9]*$ ]] || die "cel serve preview: --ttl wants hours (8h)"; ttl=$((ttl * 3600)) ;;
       --workspace) ws="${2:-}"; shift 2 ;;
-      --qa) qa="${2:-}"; shift 2; review_focus_valid "$qa" qa || die "cel preview: $(review_focus_refusal "$qa" qa)" ;;
-      --head) want="${2:-}"; shift 2; [[ "$want" =~ ^[0-9a-f]{40}$ ]] || die "cel preview: --head wants the full 40-character commit SHA" ;;
+      --qa) qa="${2:-}"; shift 2; review_focus_valid "$qa" qa || die "cel serve preview: $(review_focus_refusal "$qa" qa)" ;;
+      --head) want="${2:-}"; shift 2; [[ "$want" =~ ^[0-9a-f]{40}$ ]] || die "cel serve preview: --head wants the full 40-character commit SHA" ;;
       --stop) stop=1; shift ;;
       --list) list=1; shift ;;
       --json) json=1; shift ;;
       --no-wait) wait=0; shift ;;
-      -*) die "cel preview: unknown option $1" ;;
-      *) [ -z "$target" ] || die "cel preview: one <repo>#<pr> at a time"; target="$1"; shift ;;
+      -*) die "cel serve preview: unknown option $1" ;;
+      *) [ -z "$target" ] || die "cel serve preview: one <repo>#<pr> at a time"; target="$1"; shift ;;
     esac
   done
   if [ "$list" -eq 1 ]; then
@@ -345,7 +345,7 @@ cmd_preview() {
     return
   fi
   [[ "$target" =~ ^([A-Za-z0-9_.-]+)#([0-9]+)$ ]] \
-    || die "usage: cel preview <repo>#<pr> [--port N] [--ttl 8h] [--no-wait] [--qa <focus>] [--head <sha>] | <repo>#<pr> [--qa <focus>] --stop | --list"
+    || die "usage: cel serve preview <repo>#<pr> [--port N] [--ttl 8h] [--no-wait] [--qa <focus>] [--head <sha>] | <repo>#<pr> [--qa <focus>] --stop | --list"
   local repo="${BASH_REMATCH[1]}" pr="${BASH_REMATCH[2]}"
   if [ "$stop" -eq 1 ]; then
     if [ -n "$qa" ]; then

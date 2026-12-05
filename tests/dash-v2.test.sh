@@ -64,7 +64,7 @@ EOF
     printf '{"ts":"%s","load":2.5,"mem_pct":50,"swap_pct":3,"panes":[{"cwd":"%s/wt/widget-ok","status":"idle"}]}\n' "$(_v2_ago 600)" "$T"
   } > "$T/state/samples.jsonl"
   # CEL_REX_STATE: this fixture's own managed-Rex receipts (none until a test
-  # adds one), so the roster - `cel sessions --json` - is the stub herdr's
+  # adds one), so the roster - `cel agent list --json` - is the stub herdr's
   # plus exactly what the test records
   export HOME="$T/home" CEL_REGISTRY="$T/registry.yaml" CEL_INBOX_DIR="$T/inbox" CEL_REVIEW_DIR="$T/reviews" CEL_REX_STATE="$T/rex"
   if [ -n "${_V2_FAIL_GH:-}" ]; then cp "$T/bin/gh" "$T/bin/gh.ok"; printf '#!/usr/bin/env bash\nexit 1\n' > "$T/bin/gh"; chmod +x "$T/bin/gh"; fi
@@ -500,7 +500,7 @@ test_v2_home_names_a_repo_gh_cannot_list() {
 
 # A managed Rex agent exactly as lib/rex.sh records one: a receipt naming a
 # live process (this test's own shell, by pid and start time), so
-# cel_agent_list - `cel sessions --json` - lists it beside Herdr's agents.
+# cel_agent_list - `cel agent list --json` - lists it beside Herdr's agents.
 _v2_rex() { # <name> <runtime> <status> <cwd> <wsdir> <role> [extra json object]
   local start x="${7:-}"
   [ -n "$x" ] || x='{}'
@@ -514,7 +514,7 @@ _v2_rex() { # <name> <runtime> <status> <cwd> <wsdir> <role> [extra json object]
 }
 
 # The roster is every live agent whatever terminal holds it - Herdr's and each
-# managed Rex session's, `cel sessions --json` - never `herdr agent list`
+# managed Rex session's, `cel agent list --json` - never `herdr agent list`
 # alone, which left every Rex agent off the dashboard. A Rex orchestrator, lane
 # and reviewer are listed beside a Herdr orchestrator, each in its own
 # workspace and saying which backend holds it; a Herdr-only control (focus a
@@ -1161,7 +1161,7 @@ test_v2_a_long_window_ask_does_not_widen_the_shared_fetch() {
 
 # ---- the drive routes behind an orchestrator's room ------------------------
 # A live orchestrator (alpha-orch) whose session file is a fixture: herdr is
-# re-stubbed to name it, so `cel drive` (the real one) resolves it.
+# re-stubbed to name it, so `cel agent` (the real one) resolves it.
 _v2_drive_fixture() {
   mkdir -p "$T/sess"
   SESS="$T/sess/alpha-orch.jsonl"

@@ -6,13 +6,13 @@
 # is not a model. A profile is the smallest thing that makes "run this agent
 # on something else" a flag or a role binding (the yaml key keeps its name):
 #
-#   worker_profiles:
+#   profiles:                  (worker_profiles: before the rename, still read)
 #     default:  { runtime: omp,      model: gpt-5.6-sol }
 #     astra:    { runtime: codex,    model: gpt-6-astra, thinking: xhigh }
 #     deepseek: { runtime: omp,      model: deepseek/deepseek-v4-flash,
 #                 fallback: openrouter/deepseek/deepseek-v4.1-flash }
 #
-#   cel run solo --product p --profile astra
+#   cel agent start solo --product p --profile astra
 #
 # Two behaviours are worth knowing about before reading the code:
 #
@@ -41,14 +41,14 @@ _CEL_PROFILES=1
 # shellcheck source=lib/yaml.sh
 . "${BASH_SOURCE[0]%/*}/yaml.sh"
 
-profile_names() { _yqr_ws -r '.worker_profiles // {} | keys_unsorted[]' "$1"; }
+profile_names() { _yqr_ws -r "$_WS_PROFILES | keys_unsorted[]" "$1"; }
 
 # Which profile a role launches on when nobody passes --profile.
 #
 # This exists because THE ROLES THAT MOST NEED A FIXED MODEL ARE THE ONES
 # NOBODY LAUNCHES BY HAND: the product agents come up from the layout or the
 # steward. A per-launch flag for those is really an instruction to an agent,
-# and agents forget. Keyed by the same role names cel run takes -
+# and agents forget. Keyed by the same role names cel agent start takes -
 # orchestrator, solo, reviewer, direct.
 role_profile() { # <wsdir> <role>
   _yqr_ws -r --arg r "$2" '.role_profiles[$r] // "" | tostring' "$1"
@@ -86,11 +86,11 @@ role_profile_for() { # <wsdir> <role> [name]
 }
 
 profile_get() { # <wsdir> <name> <key>
-  _yqr_ws -r --arg n "$2" --arg k "$3" '.worker_profiles[$n][$k] // "" | tostring' "$1"
+  _yqr_ws -r --arg n "$2" --arg k "$3" "$_WS_PROFILES"'[$n][$k] // "" | tostring' "$1"
 }
 
 profile_exists() { # <wsdir> <name>
-  [ "$(_yqr_ws -r --arg n "$2" '.worker_profiles // {} | has($n)' "$1")" = "true" ]
+  [ "$(_yqr_ws -r --arg n "$2" "$_WS_PROFILES"' | has($n)' "$1")" = "true" ]
 }
 
 # The workspace's default reasoning level, else the plane's (agents.yaml
@@ -169,13 +169,13 @@ profile_resolve() { # <wsdir> <name> [<default-runtime>]
   PROFILE_WSDIR="$d"
   PROFILE_RUNTIME=""; PROFILE_MODEL=""; PROFILE_THINKING=""; PROFILE_NOTE=""; PROFILE_VETO=""; PROFILE_VIA=""; PROFILE_TOOLS=""
   profile_exists "$d" "$name" \
-    || die "no profile '$name' in $(ws_name "$d")/workspace.yaml worker_profiles (have: $(profile_names "$d" | tr '\n' ' '))"
+    || die "no profile '$name' in $(ws_name "$d")/workspace.yaml profiles (have: $(profile_names "$d" | tr '\n' ' '))"
 
   PROFILE_RUNTIME="$(profile_get "$d" "$name" runtime)"
   [ -n "$PROFILE_RUNTIME" ] || PROFILE_RUNTIME="$rt_default"
   [ -n "$PROFILE_RUNTIME" ] || die "profile '$name' names no runtime and no default applies"
   # A tools: the runtime cannot take, or an entry that is not one, refuses the
-  # launch by name (cel run dies on the veto; cel profiles prints it).
+  # launch by name (cel agent start dies on the veto; cel profiles prints it).
   local tools_why
   if tools_why="$(profile_tools "$d" "$name" "$PROFILE_RUNTIME")"; then PROFILE_TOOLS="$tools_why"
   else PROFILE_VETO="$tools_why"; PROFILE_NOTE="VETOED: $tools_why"; c_err "profile $name: $tools_why"; fi
@@ -229,7 +229,7 @@ profile_resolve() { # <wsdir> <name> [<default-runtime>]
 # stdout when the runtime takes no tools flag or an entry is bad.
 profile_tools() { # <wsdir> <name> <runtime>
   local entries e out="" flag
-  entries="$(_yqr_ws -r --arg n "$2" '.worker_profiles[$n].tools // empty
+  entries="$(_yqr_ws -r --arg n "$2" "$_WS_PROFILES"'[$n].tools // empty
     | if type == "array" then .[] elif type == "string" then split(",")[] else "<\(type)>" end
     | if type == "string" then gsub("^\\s+|\\s+$"; "") else "<\(type)>" end' "$1")" || entries="<unreadable>"
   [ -n "$entries" ] || return 0
@@ -395,7 +395,7 @@ _profile_gateway_route_omp() { # <profile name>
 # QUOTA PREFLIGHT. A provider that is running dry is vetoed before the pane
 # spawns. If the profile declares a fallback on a DIFFERENT provider that is
 # not also dry, the route swaps and says so; otherwise PROFILE_VETO carries
-# the refusal for the caller (cel run) to die on - `cel profiles` prints it
+# the refusal for the caller (cel agent start) to die on - `cel profiles` prints it
 # instead, so a dead account never breaks the listing. Unknown balance never
 # vetoes: an unavailable balance endpoint must not stop work.
 #
@@ -474,7 +474,7 @@ profile_launch_args() { # <runtime> <model> <thinking> [isolate-name] [tools]
   # profile's runtime). A launch whose runtime changed since takes none.
   if [ -n "$tools" ]; then
     flag="$(agent_get "$rt" tools_flag)"
-    [ -n "$flag" ] || die "cel run: the profile's tools: ($tools) is pi's --tools - runtime $rt takes no tools flag"
+    [ -n "$flag" ] || die "cel agent start: the profile's tools: ($tools) is pi's --tools - runtime $rt takes no tools flag"
     PROFILE_ARGS+=("$flag" "$tools")
   fi
 
@@ -535,11 +535,11 @@ cmd_profiles() { # [name] - the profiles agent launches can use, and the role bi
     || die "cel profiles: not inside a workspace (cd into one)"
   local names; mapfile -t names < <(profile_names "$wsdir")
   if [ "${#names[@]}" -eq 0 ]; then
-    c_warn "workspace '$(ws_name "$wsdir")' declares no worker_profiles"
+    c_warn "workspace '$(ws_name "$wsdir")' declares no profiles"
     printf '\nAdd them to %s/workspace.yaml:\n\n' "$wsdir"
     cat <<'EOS'
   thinking: high            # default reasoning level for every launch
-  worker_profiles:
+  profiles:
     default: { runtime: omp, model: gpt-5.6-sol }
     astra:   { runtime: codex, model: gpt-6-astra, thinking: xhigh }
 EOS
@@ -563,7 +563,7 @@ EOS
     # test for provenance, not "absent from base".
     local origin=""
     if [ -f "$wsdir/workspace.local.yaml" ] \
-      && [ "$(_yqr -r --arg n "$n" '.worker_profiles // {} | has($n)' "$wsdir/workspace.local.yaml")" = "true" ]; then
+      && [ "$(_yqr -r --arg n "$n" "$_WS_PROFILES"' | has($n)' "$wsdir/workspace.local.yaml")" = "true" ]; then
       origin="  (local)"
     fi
     printf '  %-12s %-9s %s%s%s\n' "$n" "$PROFILE_RUNTIME" "${PROFILE_MODEL:-<runtime default>}" "$bal" "$origin"
@@ -590,5 +590,5 @@ EOS
   done
   [ "$any" -eq 1 ] || printf '\nNo role_profiles: bindings - every role uses runtime: + the default level.\n'
 
-  printf '\nOverride once: cel run solo --product <p> --profile <name>\n'
+  printf '\nOverride once: cel agent start solo --product <p> --profile <name>\n'
 }

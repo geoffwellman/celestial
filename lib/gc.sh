@@ -17,7 +17,7 @@ _CEL_GC=1
 # shellcheck source=lib/box.sh
 . "${BASH_SOURCE[0]%/*}/box.sh"   # cel gc --box
 # shellcheck source=lib/run.sh
-. "${BASH_SOURCE[0]%/*}/run.sh"   # the reviewer registry cel run writes
+. "${BASH_SOURCE[0]%/*}/run.sh"   # the reviewer registry cel agent start writes
 # shellcheck source=lib/memory.sh
 . "${BASH_SOURCE[0]%/*}/memory.sh"   # what an idle agent was holding
 
@@ -184,7 +184,7 @@ _gc_samba_shares() {
 }
 _gc_pid_exists() { [ -d "/proc/$1" ]; }
 
-# The variables `cel run` puts in every agent's environment (lib/run.sh).
+# The variables `cel agent start` puts in every agent's environment (lib/run.sh).
 # /proc/<pid>/environ is fixed at exec, so they survive a runtime that
 # rewrites its own argv - which is the whole reason they exist: pi sets
 # process.title, so a live pi agent's cmdline is `pi` plus padding and the
@@ -724,11 +724,11 @@ gc_doctor_reviewer_lines() {
   local f; f="$(_gc_retire_file)"
   [ -r "$f" ] || return 0
   jq -r '.[]? | select(type == "object" and .status == "protected")
-    | "Rex reviewer \(.agent // .pane) for \(.repo)#\(.pr) kept since \(.since | strftime("%d %b %H:%M")) UTC: \(.reason) - cel gc retires it once that clears; by hand: cel sessions retire-reviewer \(.repo)#\(.pr) --dry-run"' \
+    | "Rex reviewer \(.agent // .pane) for \(.repo)#\(.pr) kept since \(.since | strftime("%d %b %H:%M")) UTC: \(.reason) - cel gc retires it once that clears; by hand: cel agent stop reviewer \(.repo)#\(.pr) --dry-run"' \
     "$f" 2>/dev/null || true
 }
 
-# Everything this sweep can see, from both directions: the rows `cel run`
+# Everything this sweep can see, from both directions: the rows `cel agent start`
 # recorded, and the reviewer panes on the roster that nobody recorded. A pane
 # in both is ONE reviewer - keyed by pane id, so it is never closed or
 # counted twice.
@@ -798,7 +798,7 @@ _gc_retire_target_unknown() { # <reason>
   [ "$dry" != 0 ] || _gc_retire_note "$wsdir" "$repo" "$pr" "$pane" "$agent" unknown "$1"
 }
 
-# THE ONE TARGETED RETIREMENT: `cel sessions retire-reviewer` and `cel pr
+# THE ONE TARGETED RETIREMENT: `cel agent stop reviewer` and `cel pr
 # land` (after its merge) share it, with the same proof the GC sweep uses.
 # It never releases a checkout or native log. Prints the result JSON; returns
 # 0 retired (eligible on a dry run), 3 protected, 2 unknown, and 4 when this
@@ -864,7 +864,7 @@ reviewer_retire_target() { # <wsdir> <repo> <pr> <dry 0|1> [focus] [kind]
 }
 
 cmd_reviewer_retire() { # repo#pr [--focus F | --qa F] [--workspace W] [--dry-run]
-  local usage='usage: cel sessions retire-reviewer <repo>#<pr> [--focus F | --qa F] [--workspace W] [--dry-run]'
+  local usage='usage: cel agent stop reviewer <repo>#<pr> [--focus F | --qa F] [--workspace W] [--dry-run]'
   [ $# -ge 1 ] || die "$usage"
   local ref="$1" workspace="" dry=0 wsdir repo pr result rc=0 focus="" kind=review
   shift

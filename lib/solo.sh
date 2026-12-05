@@ -139,7 +139,7 @@ solo_extra_approvals() { # <wsdir> <repo> <pr> <head> -> JSON
     [ -n "$s" ] || continue
     kind="$(review_slot_kind "$s")" focus="$(review_slot_focus "$s")"
     # A reviewer whose alias is cut into another's can never be started
-    # (cel run reviewer refuses it), so nothing can ever satisfy its slot.
+    # (cel agent start reviewer refuses it), so nothing can ever satisfy its slot.
     clash="$(review_alias_free "$repo" "$pr" "$focus" "$kind")" || true
     info="$(jq -c --arg s "$s" --arg k "$kind" --arg f "$focus" --arg a "$(review_alias "$repo" "$pr" "$focus" "$kind")" \
       --arg c "$clash" '.[$s] = {kind: $k, focus: $f, alias: $a} + (if $c != "" then {unstartable: $c} else {} end)' <<<"$info")"
@@ -165,8 +165,8 @@ solo_extra_approvals() { # <wsdir> <repo> <pr> <head> -> JSON
 # What an extra agent is, in a refusal: `focus security` for a reviewer,
 # `qa browser` for a QA agent.
 _SOLO_JQ_WHAT='def extra_what: if .kind == "qa" then "qa \(.focus)" else "focus \(.focus)" end;
-  def extra_start($repo; $n): if .kind == "qa" then "cel run reviewer --repo \($repo) --pr \($n) --qa \(.focus)"
-    else "cel run reviewer --repo \($repo) --pr \($n) --focus \(.focus)" end;'
+  def extra_start($repo; $n): if .kind == "qa" then "cel agent start reviewer --repo \($repo) --pr \($n) --qa \(.focus)"
+    else "cel agent start reviewer --repo \($repo) --pr \($n) --focus \(.focus)" end;'
 
 # What each extra agent that stands in the way still owes, one line each,
 # with the command that starts it (or reuses it, when it is live).
@@ -366,7 +366,7 @@ cmd_solo_review() { # <ref> <approved|changes|blocked> --head <sha> --by <alias>
   # verdict it recorded itself would make the review a formality and let it
   # land unreviewed code. Its reviewer pane records the verdict.
   [ "${CEL_ROLE:-}" != solo ] \
-    || die "cel pr review: a solo agent does not review its own PR - its reviewer (cel run reviewer --repo <repo> --pr <n>) records the verdict"
+    || die "cel pr review: a solo agent does not review its own PR - its reviewer (cel agent start reviewer --repo <repo> --pr <n>) records the verdict"
   local ref="$1" verdict="$2"; shift 2
   local by="" note="" workspace="" head="" head_given=0 focus="" qa=""
   local -a evidence=()
@@ -415,7 +415,7 @@ cmd_solo_review() { # <ref> <approved|changes|blocked> --head <sha> --by <alias>
     [ "$by" = "$(review_alias "$SOLO_REPO" "$SOLO_PR" "$focus")" ] \
       || die "cel pr review: the $focus reviewer of $SOLO_REPO#$SOLO_PR is $(review_alias "$SOLO_REPO" "$SOLO_PR" "$focus"), not '$by' - nothing recorded"
     [ "${CEL_ROLE:-}" = reviewer ] && [ "${CEL_INBOX_ME:-}" = "$by" ] \
-      || die "cel pr review: a $focus verdict is recorded by the reviewer started for it (cel run reviewer --repo $SOLO_REPO --pr $SOLO_PR --focus $focus), from its own pane - nothing recorded"
+      || die "cel pr review: a $focus verdict is recorded by the reviewer started for it (cel agent start reviewer --repo $SOLO_REPO --pr $SOLO_PR --focus $focus), from its own pane - nothing recorded"
     slot="$(review_slot "$focus")"
   elif [ -n "$qa" ]; then
     # A QA AGENT'S VERDICT, by the same rule: only from the QA agent started
@@ -445,7 +445,7 @@ cmd_solo_review() { # <ref> <approved|changes|blocked> --head <sha> --by <alias>
   # one evidence file (a screenshot, a recording, a log): a regular file, not
   # a symlink, not empty, an image in fact when its name says png/jpg/webp/gif,
   # and named with the head it shows. And they stand on a run of that head:
-  # this slot's own preview (`cel preview --qa <focus> --head <sha>`, its
+  # this slot's own preview (`cel serve preview --qa <focus> --head <sha>`, its
   # record's qa and head) must be on record when the verdict is. `blocked`
   # says why in --note instead.
   local h12="${head:0:12}" e
@@ -457,7 +457,7 @@ cmd_solo_review() { # <ref> <approved|changes|blocked> --head <sha> --by <alias>
         || die "cel pr review: a QA $verdict verdict needs --evidence <file> (a screenshot or recording of what you saw, named with the head it shows, e.g. login-$h12.png). Nothing recorded"
       local pmeta; pmeta="$(_preview_meta "$(_preview_name "$SOLO_REPO" "$SOLO_PR" "$qa")")"
       jq -e --arg q "$qa" --arg h "$head" '.qa == $q and .head == $h' "$pmeta" >/dev/null 2>&1 \
-        || die "cel pr review: no $qa QA preview of $SOLO_REPO#$SOLO_PR at $h12 is on record - a QA $verdict is of the head you ran: $(printf 'cel preview %s#%s --qa %s --head %s' "$SOLO_REPO" "$SOLO_PR" "$qa" "$head"), then record (or record blocked, saying why it would not run). Nothing recorded"
+        || die "cel pr review: no $qa QA preview of $SOLO_REPO#$SOLO_PR at $h12 is on record - a QA $verdict is of the head you ran: $(printf 'cel serve preview %s#%s --qa %s --head %s' "$SOLO_REPO" "$SOLO_PR" "$qa" "$head"), then record (or record blocked, saying why it would not run). Nothing recorded"
     fi
     for e in "${evidence[@]}"; do
       [ ! -L "$e" ] || die "cel pr review: evidence $e is a symlink - pass the file itself. Nothing recorded"

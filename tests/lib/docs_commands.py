@@ -52,9 +52,9 @@ import sys
 
 # Commands whose first argument, when it is a word, must be one of their verbs.
 VERB_COMMANDS = {
-    "afk", "box", "ci", "decide", "drive", "effects", "gateway", "here",
+    "afk", "agent", "box", "ci", "decide", "effects", "gateway", "here",
     "inbox", "learn", "pages", "plugins", "pr", "repo", "review",
-    "run", "serve", "services", "sessions", "team", "ws",
+    "serve", "services", "spike", "team", "ws",
 }
 
 LABEL_ALT = r"""(?:"[^"\n]*"|'[^'\n]*'|[A-Za-z0-9_.*-]+)"""
@@ -155,6 +155,18 @@ def _ported(cel_root):
     return out
 
 
+def _never_verbs(cel_root):
+    """[(command, verb)] from lib/rt.sh's RT_NEVER_VERBS: verbs of a ported
+    command that bin/cel keeps in bash (`inbox receipt`)."""
+    try:
+        with open(os.path.join(cel_root, "lib", "rt.sh"), encoding="utf-8") as fh:
+            text = fh.read()
+    except OSError:
+        return []
+    m = re.search(r"^RT_NEVER_VERBS=\((.*?)\)", text, re.S | re.M)
+    return [tuple(e.split(" ", 1)) for e in re.findall(r'"([a-z-]+ [a-z-]+)"', m.group(1))] if m else []
+
+
 def renames(cel_root):
     """{old words: new words} from lib/renames.sh's CEL_RENAMES table."""
     try:
@@ -198,7 +210,10 @@ def commands(cel_root):
     for cmd, vs in _ported(cel_root).items():
         top[cmd] = True
         if cmd in VERB_COMMANDS:
-            verbs[cmd], subs[cmd] = vs, {}
+            verbs[cmd], subs[cmd] = dict(vs), {}
+    for cmd, verb in _never_verbs(cel_root):  # kept in bash: bin/cel's own arm
+        if cmd in verbs:
+            verbs[cmd][verb] = True
     return top, verbs, subs
 
 

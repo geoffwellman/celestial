@@ -2,11 +2,11 @@
 
 `runtime:` picks the CLI for a role; a **profile** picks the CLI *and* the
 model *and* the reasoning level. Profiles are declared under
-`worker_profiles:` (the key keeps its old name) and bound to roles:
+`profiles:` (renamed from `worker_profiles:`, which is still read until v0.7) and bound to roles:
 
 ```yaml
 thinking: medium              # default level when no profile applies
-worker_profiles:
+profiles:
   default: { runtime: omp,   model: openai-codex/gpt-5.5-sol, thinking: low }
   opus:    { runtime: pi,    model: claude-opus-5-5, via: gateway, thinking: medium }
 role_profiles:
@@ -17,7 +17,7 @@ role_profiles:
 ```
 
 A product or repo entry may narrow a binding for itself
-(`products[].role_profiles`). `cel run solo|reviewer ... --profile <name>`
+(`products[].role_profiles`). `cel agent start solo|reviewer ... --profile <name>`
 overrides once; a lane remembers it. `cel profiles` prints every profile, the
 exact launch flags it resolves to, and the workspace-level bindings for root,
 orchestrator, solo, reviewer, qa and direct (not `member` or `team-<role>`).
@@ -42,7 +42,7 @@ whole tool set - as is `tools:` on any other runtime. The inbox and guard
 extensions load either way.
 
 ```yaml
-worker_profiles:
+profiles:
   opus-pi-codemode: { runtime: pi, model: ompgw-claude/claude-opus-5-5, via: gateway, thinking: medium, tools: [+codemode] }
 ```
 
@@ -57,7 +57,7 @@ A team workspace has three layers:
 | Secrets | `env.local` | no | keys |
 
 The local file may change `role_profiles` (workspace-level and per
-`products[]`/`repos[]` entry), add or replace `worker_profiles`, override
+`products[]`/`repos[]` entry), add or replace `profiles`, override
 `env:` keys, set `me:`, and set `orchestrator: manual` on a `products[]`
 entry. It may not change `policy`, `tickets`, `repos`,
 `products`, `people`, gates, prefixes, merge or review settings, or
@@ -99,8 +99,8 @@ with separate review state. `products[].home: <id>` (or `repos[].home` for a
 repo in no product) names the person whose login runs the product's agents.
 On any other login:
 
-- `cel run orchestrator|solo --product <p>`, lanes included, refuses with
-  `cel run: atlas runs on sam's login (products[].home: sam); this login is jo - ask sam, or pass --force`;
+- `cel agent start orchestrator|solo --product <p>`, lanes included, refuses with
+  `cel agent start: atlas runs on sam's login (products[].home: sam); this login is jo - ask sam, or pass --force`;
 - `cel ws up` and the steward skip the product silently (`cel ws up
   --dry-run` and `cel ws status` say whose it is);
 - a login with no `me:` is treated as nobody's, so it starts no product
@@ -157,7 +157,7 @@ uncommitted edit to a file everyone else also reads.
 
 `workspace.local.yaml`, gitignored, sits beside `workspace.yaml` and overrides
 `role_profiles` (workspace-level, and per `products[]`/`repos[]` entry,
-matched by name) and adds `worker_profiles` - or replaces one whole, by name,
+matched by name) and adds `profiles` - or replaces one whole, by name,
 if it names one the committed file already has, so a local `sonnet` profile
 never inherits a base `sonnet` profile's `via:`, `fallback:` or `thinking:`.
 It is allowed to do only that, plus `me:` (which person this login is, see
@@ -172,11 +172,11 @@ no counterpart in the committed file, or a local `orchestrator:` other than
 
 ```yaml
 # workspace.local.yaml, gitignored, this box only
-worker_profiles:
+profiles:
   sonnet: { runtime: claude, model: claude-sonnet-5, thinking: low }
 role_profiles:
   orchestrator: opus   # a base profile - resolves fine, no local entry needed
-  solo: sonnet          # a local profile - see worker_profiles above
+  solo: sonnet          # a local profile - see profiles above
 ```
 
 `cel profiles` marks a binding or a profile that came from this file with

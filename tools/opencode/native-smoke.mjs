@@ -227,7 +227,7 @@ try {
   assert.ok(observed.some(row => row.agent_status === 'working') && observed.some(row => row.agent_status === 'idle'));
   const registry = JSON.parse(await readFile(env.CEL_ORCH_SESSIONS, 'utf8')); assert.deepEqual(registry[product], { session: session.id, runtime: 'opencode' });
   const beforeSibling = await readFile(record, 'utf8');
-  assert.throws(() => execFileSync(path.join(root, 'bin/cel'), ['sessions', 'note', String(child.pid), 'blocked', session.id], { env: { ...env, CEL_ROOT: root }, stdio: 'pipe' }));
+  assert.throws(() => execFileSync(path.join(root, 'bin/cel'), ['agent', 'note', String(child.pid), 'blocked', session.id], { env: { ...env, CEL_ROOT: root }, stdio: 'pipe' }));
   assert.equal(await readFile(record, 'utf8'), beforeSibling);
   await stopOwnedGroup();
   const restarted = await startNativeServer(session.id); url = restarted.url;

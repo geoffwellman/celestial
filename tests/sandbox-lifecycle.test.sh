@@ -233,7 +233,7 @@ test_sandbox_life_a_failed_save_blocks_a_destroy_but_never_a_stop() {
   _lc_down
 }
 
-# The launch `cel run --sandbox` writes, as a stand-in: it says how it was
+# The launch `cel agent start --sandbox` writes, as a stand-in: it says how it was
 # started, and the in-sandbox wake reports.
 _launch_in() { # <id>
   printf '#!/bin/bash\nprintf "%%s\\n" "$*" >>"$TMUXF/launched"\n"$CEL_ROOT/bin/cel" sessions wake $$ watching\nexec sleep 300\n' >"$T/launch.sh"

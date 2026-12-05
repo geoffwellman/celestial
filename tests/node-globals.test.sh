@@ -429,7 +429,7 @@ test_doctor_keeps_checking_after_one_shim_hangs() {
 # WHICH DIRECTORY IS ASKED. Setup, update and doctor ask in the global mise
 # context ($HOME) whatever directory they run from - here a project whose
 # .mise.toml pins another node - so a working pi is neither reported dead
-# nor reinstalled. cel run asks from the launch's own directory and refuses
+# nor reinstalled. cel agent start asks from the launch's own directory and refuses
 # there, naming that directory and its node, the install that works there,
 # and that cel setup repairs only the global node.
 test_setup_and_doctor_ask_the_global_context_and_cel_run_the_launch_dir() {

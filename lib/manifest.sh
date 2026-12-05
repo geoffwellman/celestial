@@ -11,7 +11,7 @@ CEL_MANIFEST="${CEL_MANIFEST:-$CEL_ROOT/agents.yaml}"
 
 # YQ ONCE, JQ AFTER. The Python `yq` wrapper costs an interpreter start plus a
 # jq per field, and field access is the hot path (agent_get runs dozens of
-# times per `cel run`). The manifest is converted to JSON once per CONTENT -
+# times per `cel agent start`). The manifest is converted to JSON once per CONTENT -
 # a timestamp says nothing about an edit that kept or restored the mtime - and
 # every query after that is a plain jq on the cache.
 #

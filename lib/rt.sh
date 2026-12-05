@@ -40,7 +40,9 @@ RT_NEVER=" setup update version --version -v doctor shellenv "
 # ...nor these verbs of a ported command. `cel steward guard` is root's
 # (bin/cel runs it as root, and root never runs the owner's runtime binary),
 # and `cel steward failed` is a unit's two-line counter: both stay in bash.
-RT_NEVER_VERBS=("steward guard" "steward failed")
+# `cel inbox receipt` (was `cel inbox receipt`) reads the session files with
+# tools/drive/cli.mjs, as it always did.
+RT_NEVER_VERBS=("steward guard" "steward failed" "inbox receipt")
 
 RT_TARGET=x86_64-unknown-linux-musl
 RT_BINARIES=(cel cel-watchdog cel-agent)

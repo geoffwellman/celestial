@@ -8,9 +8,9 @@ IN A SANDBOX (docs/sandboxes.md "Mail") cel-agent writes this same file
 (`cel hooks write claude`) and a settings file that runs `sandbox <event>`
 from claude's own hooks. There is no Rex receipt inside: the runtime is the
 process launch.sh became (CEL_AGENT_PID), its turn state is what these hooks
-report through `cel sessions note` ($CEL_ROOT/state/session.json, which the
+report through `cel agent note` ($CEL_ROOT/state/session.json, which the
 watcher reads in place of the receipt), and the watcher says how it is
-(`cel sessions wake`) for the host's steward to see.
+(`cel agent list wake`) for the host's steward to see.
 """
 import fcntl
 import hashlib
@@ -47,7 +47,7 @@ def read_record(path):
 
 
 def sandbox_record(path, target):
-    # The runtime's own report, written by `cel sessions note` from its hooks.
+    # The runtime's own report, written by `cel agent note` from its hooks.
     record = json.loads(Path(path).read_text())
     if record.get("pid") != target["pid"] or proc_identity(target["pid"])[1] != target["pid_start"]:
         raise ValueError("runtime process was replaced")
@@ -296,7 +296,7 @@ def watch(root, record_path, state_path, target, lock_fd):
 
 
 def wake_note(root, pid, word):
-    # `cel sessions wake`, for the relay to bring up; the wake works on without it.
+    # `cel agent list wake`, for the relay to bring up; the wake works on without it.
     try:
         subprocess.run([str(Path(root) / "bin" / "cel"), "sessions", "wake", str(pid), word],
                        capture_output=True, timeout=10)
@@ -377,7 +377,7 @@ SANDBOX_STATES = {"UserPromptSubmit": "working"}
 
 def sandbox_hook(event, verdict=None):
     """claude's hook `event` in a sandbox, its payload on stdin: the turn
-    state through `cel sessions note`, then (session start and each prompt)
+    state through `cel agent note`, then (session start and each prompt)
     the watcher, kept as this hook's own process, as on the host."""
     payload = json.loads(sys.stdin.read())
     # A subagent's turns are not the agent's.
@@ -404,7 +404,7 @@ def sandbox_hook(event, verdict=None):
     if pid <= 1 or not descends_from(pid):
         raise ValueError("this hook is not a child of its runtime (CEL_AGENT_PID)")
     record_path = Path(root) / "state" / "session.json"
-    subprocess.run([str(Path(root) / "bin" / "cel"), "sessions", "note", str(pid), state, native],
+    subprocess.run([str(Path(root) / "bin" / "cel"), "agent", "note", str(pid), state, native],
                    capture_output=True, timeout=10, check=True)
     if event == "Stop":
         return

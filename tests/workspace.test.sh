@@ -78,14 +78,14 @@ test_ws_policy_block_merge_self_lands_with_cel_solo_land() {
 # The review: block is optional; when present the policy block tells the
 # orchestrator to start reviewer panes, and when absent it says nothing.
 test_ws_policy_block_renders_review_instruction_only_when_declared() {
-  ! printf '%s' "$(ws_policy_block "$WSA")" | grep -q 'cel run reviewer' \
+  ! printf '%s' "$(ws_policy_block "$WSA")" | grep -q 'cel agent start reviewer' \
     || { echo "review line rendered with no review block"; return 1; }
   local tmp; tmp="$(mktemp -d)"
   cp "$WSA/workspace.yaml" "$tmp/"
   printf 'review:\n  runtime: omp\n  model: gpt-5.6-sol\n' >> "$tmp/workspace.yaml"
   assert_eq "$(ws_review "$tmp" runtime)" "omp"
   local b; b="$(ws_policy_block "$tmp")"
-  assert_contains "$b" 'cel run reviewer --repo <repo> --pr <n>'
+  assert_contains "$b" 'cel agent start reviewer --repo <repo> --pr <n>'
   # Reviewers always run on pi; the policy must not promise the ignored
   # review.runtime to the agent that starts them.
   assert_contains "$b" '(pi model gpt-5.6-sol'

@@ -133,7 +133,7 @@ no retained Rex retirement packet cites it; and it holds nothing of its own -
 an untracked or modified file (ignored build output does not count) or a
 commit only it has keeps it, and the sweep names it. A private clone must
 also be the PR's (HEAD at or behind the PR's head, or cloned from the repo).
-All of it is asked again right before the remove, under the lock `cel run`
+All of it is asked again right before the remove, under the lock `cel agent start`
 holds while it starts a reviewer. At most `CEL_GC_REVIEW_CHECKOUT_CAP`
 (default 30) are asked of the forge per pass, oldest first.
 A malformed entry in `~/.local/state/cel/gc-review-checkouts.json` reads as

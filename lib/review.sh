@@ -1,7 +1,7 @@
 # shellcheck shell=bash
 # cel review - what a PR's reviewer does to its own checkout.
 #
-# A REVIEWER'S CHECKOUT FOLLOWS ITS PR. `cel run reviewer` makes the checkout
+# A REVIEWER'S CHECKOUT FOLLOWS ITS PR. `cel agent start reviewer` makes the checkout
 # detached at the PR's head as it was at launch (lib/run.sh
 # reviewer_checkout_make). The guard keeps git's checkout, switch and reset
 # from a reviewer (lib/guard.sh _guard_reviewer), so after the author pushes
@@ -42,7 +42,7 @@ EOF
 review_sync() {
   [ $# -eq 0 ] || die "cel review sync: takes no arguments - it moves the checkout you stand in, which must be your own"
   [ "${CEL_ROLE:-}" = reviewer ] && [ -n "${CEL_REVIEW_CHECKOUT:-}" ] \
-    || die "cel review sync: only a PR's reviewer runs this, in the checkout cel run reviewer made for it - nothing moved"
+    || die "cel review sync: only a PR's reviewer runs this, in the checkout cel agent start reviewer made for it - nothing moved"
   local wsdir="${CEL_WORKSPACE:-}"
   [ -n "$wsdir" ] && [ -f "$wsdir/workspace.yaml" ] \
     || die "cel review sync: this reviewer's launch names no workspace (CEL_WORKSPACE) - nothing moved"

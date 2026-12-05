@@ -276,7 +276,7 @@ link_all() {
   link_core_agents
   link_herdr_layouts
   link_claude_prefs
-  # agy's guard, session and inbox hooks (lib/agy.sh); `cel run` installs
+  # agy's guard, session and inbox hooks (lib/agy.sh); `cel agent start` installs
   # them too and refuses an agy launch without them.
   if have agy; then agy_hooks_link || c_warn "agy: celestial hooks not installed - agy launches are refused until they are"; fi
 }

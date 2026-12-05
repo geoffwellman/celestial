@@ -19,7 +19,7 @@
 #                   current candidate, so a new candidate makes older ones stale
 #   members/<alias>.md   the member's scope packet - the launcher injects it as
 #                   the role brief (a pane being up is not the task delivered)
-#   launch/<alias>.token one-time launch token `cel run member` consumes
+#   launch/<alias>.token one-time launch token `cel agent start member` consumes
 #
 # EVERY WRITE HOLDS <dir>/.lock, and nothing external (git, the box budget,
 # the launcher, the inbox, herdr) is called while it is held. JSON is written
@@ -27,7 +27,7 @@
 #
 # A member's lifecycle: `cel team add` admits it against the box-wide budget
 # (lib/budget.sh budget_admit), RESERVES its row, writes its packet and token,
-# and runs the launcher (`cel run member`, lib/run.sh). The member is READY only
+# and runs the launcher (`cel agent start member`, lib/run.sh). The member is READY only
 # once the launcher confirmed the exact agent is up AND the member said so
 # itself (`cel team ack`) - whichever lands second flips it. A launch whose
 # outcome is unknown stays reserved and is never relaunched blindly.
@@ -538,7 +538,7 @@ _team_add() {
     esac
   done
   _team_require_feature "$feature"
-  case " $TEAM_ROLES " in *" $role "*) ;; *) die "cel team add: '$role' is not a team role - one of: $TEAM_ROLES (a PR reviewer is cel run reviewer)";; esac
+  case " $TEAM_ROLES " in *" $role "*) ;; *) die "cel team add: '$role' is not a team role - one of: $TEAM_ROLES (a PR reviewer is cel agent start reviewer)";; esac
   if [ -n "$focus" ]; then
     [[ "$focus" =~ ^[a-z0-9][a-z0-9-]*$ ]] && [ -f "$CEL_ROOT/core/roles/focus/$role/$focus.md" ] \
       || die "cel team add: no focus '$focus' for $role - have: $(cd "$CEL_ROOT/core/roles/focus/$role" 2>/dev/null && ls -- *.md 2>/dev/null | sed 's/\.md$//' | tr '\n' ' ')"
@@ -596,7 +596,7 @@ _team_add() {
   alias="$(_team_locked "$dir" _team_add_locked "$dir" "$role" "$focus" "$repo" "$owns" "$model" "$base" "$task" "$by" "$max")" || exit 1
   c_ok "reserved $alias ($role${focus:+/$focus}${repo:+ in $repo}) - launching"
   local out rc=0
-  out="$(_team_cel run member --workspace "$(ws_name "$wsdir")" --team "$feature" --member "$alias" 2>&1)" || rc=$?
+  out="$(_team_cel agent start member --workspace "$(ws_name "$wsdir")" --team "$feature" --member "$alias" 2>&1)" || rc=$?
   [ -z "$out" ] || printf '%s\n' "$out"
   case "$rc" in
     0)

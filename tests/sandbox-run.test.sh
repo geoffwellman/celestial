@@ -1,5 +1,5 @@
 # shellcheck shell=bash
-# AN AGENT IN A SANDBOX, FROM `cel run` (docs/sandboxes.md "Agents"): the
+# AN AGENT IN A SANDBOX, FROM `cel agent start` (docs/sandboxes.md "Agents"): the
 # product agent's runtime runs in a `fake` sandbox, a stand-in Rex opens its
 # window (which runs `cel sandbox attach`), and a stand-in tmux plays the
 # sandbox's terminal multiplexer. Docker is kept out of reach.
@@ -261,7 +261,7 @@ test_sandbox_run_carries_in_the_files_and_folders_a_host_launch_uses() {
   assert_contains "$(cat "$root/state/launch.sh")" '--add-dir "$CEL_ROOT"/state/args/3-skills' || { _srun_down; return 1; }
   assert_contains "$(cat "$root/state/launch.sh")" '--settings="$CEL_ROOT"/state/args/4-mcp.json' || { cat "$root/state/launch.sh"; _srun_down; return 1; }
   assert_contains "$(cat "$RT/err")" "copied $RT/ws/.cel/skills into sandbox $id" || { _srun_down; return 1; }
-  assert_eq "$(grep -c '^  cel run --sandbox: copied ' "$RT/err")" 3 || { cat "$RT/err"; _srun_down; return 1; }
+  assert_eq "$(grep -c '^  cel agent start --sandbox: copied ' "$RT/err")" 3 || { cat "$RT/err"; _srun_down; return 1; }
   _srun_down
 }
 

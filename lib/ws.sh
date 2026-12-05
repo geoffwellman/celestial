@@ -121,7 +121,7 @@ _ws_local_example() {
 #   orchestrator: mine
 #   solo: mine
 #
-# worker_profiles:               # add a profile, or replace one whole by name
+# profiles:               # add a profile, or replace one whole by name
 #   mine: { runtime: omp, model: some-model, thinking: high, for: my login's model }
 #
 # products:                      # per-product / per-repo role_profiles, by name

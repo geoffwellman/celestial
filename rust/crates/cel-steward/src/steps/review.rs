@@ -193,7 +193,7 @@ fn sweep(t: &mut Tick) -> Step<()> {
                         &agents,
                         &format!("{slug}#{num}-changes"),
                         &format!(
-                            "steward: PR #{num} on {repo} has changes requested at its current head - address them on {branch}, push, and ask its reviewer to re-review (cel run reviewer --repo {repo} --pr {num} if none is running)."
+                            "steward: PR #{num} on {repo} has changes requested at its current head - address them on {branch}, push, and ask its reviewer to re-review (cel agent start reviewer --repo {repo} --pr {num} if none is running)."
                         ),
                     )?;
                 } else if test_int(failing).is_some_and(|n| n > 0) {

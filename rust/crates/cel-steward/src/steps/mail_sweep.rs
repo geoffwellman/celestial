@@ -254,7 +254,7 @@ fn tsv(s: &str) -> String {
 
 /// (was `_steward_mailbox_want`) The agent that owns a mailbox: root is
 /// `core` (it reads root's mail in every workspace), `<p>-orch` is `<p>-orch`,
-/// by `cel run`'s naming rule; a worker's mailbox name IS its agent name.
+/// by `cel agent start`'s naming rule; a worker's mailbox name IS its agent name.
 fn mailbox_want(who: &str) -> String {
     if who == "root" {
         "core".to_string()

@@ -223,7 +223,7 @@ pub struct Receipt {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub agent: Option<String>,
     /// What the agent's runtime hooks last reported inside
-    /// (`cel sessions note`), brought up by the relay.
+    /// (`cel agent note`), brought up by the relay.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub session: Option<SessionNote>,
     /// The branch an agent sandbox works on (`create --branch`): what
@@ -236,7 +236,7 @@ pub struct Receipt {
     /// minutes old.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub pending_since: Option<u64>,
-    /// The agent's in-sandbox inbox wake, as it last said (`cel sessions
+    /// The agent's in-sandbox inbox wake, as it last said (`cel agent list
     /// wake`), brought up by the mail relay.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub wake: Option<Wake>,

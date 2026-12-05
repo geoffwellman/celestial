@@ -8,7 +8,7 @@ review: { runtime: pi, model: sonnet }
 
 `sonnet` resolves to the highest versioned Claude Sonnet ID in the live gateway
 catalog; `opus` maps to `claude-opus-5-5`. Explicit advertised Claude IDs and
-`ompgw-claude/<model>` IDs are preserved. `cel run reviewer` checks that the
+`ompgw-claude/<model>` IDs are preserved. `cel agent start reviewer` checks that the
 gateway is installed, ready, has a Claude account, and advertises the selected
 model before opening a pane. Missing gateway/model data refuses launch; pi's
 ambient provider and Anthropic login are never used. Configure a reachable
@@ -16,17 +16,17 @@ Claude account with `cel gateway` before starting reviewers.
 
 A Codex-family id (`gpt-6.1-sol`, or spelled `ompgw-codex/gpt-6-astra`) runs
 the reviewer on the gateway's codex provider instead - `review: { runtime: pi,
-model: gpt-6.1-sol }` or `cel run reviewer ... --model gpt-6.1-sol`. The launch
+model: gpt-6.1-sol }` or `cel agent start reviewer ... --model gpt-6.1-sol`. The launch
 refuses when the gateway does not publish that id or holds no usable codex
 account; an id is never substituted.
 
 
-A product agent starts one reviewer pane per PR (`cel run reviewer --repo r
+A product agent starts one reviewer pane per PR (`cel agent start reviewer --repo r
 --pr n`, or `/cel-review`). Its inbox extension wakes the idle reviewer when
 new mail arrives, so request-changes and re-review round trips do not wait for
 someone to type. `review.runtime` stays in the workspace schema for
 compatibility but no longer selects the reviewer runtime: a value other than
-`pi` is ignored, and `cel run reviewer` warns naming the field. `review.model`
+`pi` is ignored, and `cel agent start reviewer` warns naming the field. `review.model`
 selects the requested model, and `review.thinking` (optional) the reviewer's
 reasoning level over the workspace's `thinking:` - clamped to what pi accepts,
 as for any role; a profile bound to the reviewer, or `--thinking`, still wins. A reviewer delivers one verdict per round with
@@ -45,7 +45,7 @@ A specialist reviews a PR beside its plain reviewer, through one focus pack
 (`core/roles/focus/reviewer/`: `security`, `performance`, `db-migration`):
 
 ```sh
-cel run reviewer --repo atlas-web --pr 41 --focus security
+cel agent start reviewer --repo atlas-web --pr 41 --focus security
 ```
 
 It is a reviewer of its own: the pack is appended to the reviewer role, it is
@@ -86,8 +86,8 @@ whole segment spans any number of directories (`**/*token*` matches
 malformed is skipped: a bad entry, a `review:` that is not a map, a key in
 it Celestial does not know (workspace-wide `runtime`, `model`, `thinking`, the retired `post`,
 `extra`; on a repo only `extra` - so `extras:` is an error), and two
-`repos:` entries of one name each refuse `cel run reviewer` and `cel pr
-land` for the repos they reach, and `cel doctor` names them. With a policy, `cel run reviewer --repo r
+`repos:` entries of one name each refuse `cel agent start reviewer` and `cel pr
+land` for the repos they reach, and `cel doctor` names them. With a policy, `cel agent start reviewer --repo r
 --pr n` starts (or reuses) the plain reviewer and then every extra reviewer
 whose paths match a file the PR touches now, saying which and why.
 
@@ -119,16 +119,16 @@ review:
       paths: ['web/**', '**/*.tsx', '**/*.css']
 ```
 
-`cel run reviewer --repo r --pr n` then starts it with the plain reviewer when
+`cel agent start reviewer --repo r --pr n` then starts it with the plain reviewer when
 the PR touches those paths (same box budget admission); start one by hand with
-`cel run reviewer --repo r --pr n --qa browser`. Its role is
+`cel agent start reviewer --repo r --pr n --qa browser`. Its role is
 `core/roles/pr-qa.md` plus the qa focus pack - the same packs a feature
 team's `qa` member uses. It is named `<repo>-pr-<n>-qa-<focus>`
 (`atlas-web-pr-41-qa-browser`; the `qa-` slot never collides with a
 `review-` one), has its own pane, detached checkout, mailbox and registry row,
 and runs as a reviewer (`CEL_ROLE=reviewer`).
 
-It builds and runs the head with `cel preview <repo>#<n> --qa <focus> --head
+It builds and runs the head with `cel serve preview <repo>#<n> --qa <focus> --head
 <sha>`: the repo's own `preview:` block, a preview of its own (its own server,
 ports from 4600 and checkout under `<workspace>/.cel/previews/`, never
 anyone's plain preview of the PR), refused for any head but the one it was
@@ -156,7 +156,7 @@ hand-started QA agent the policy does not require is advisory, and its
 
 Retiring it takes its preview with it: `cel gc` closing it (its approval of
 the current head, quiet for the window, or its PR closed, Herdr or Rex) and
-`cel pr land` retiring it stop its `cel preview --qa` server and remove that
+`cel pr land` retiring it stop its `cel serve preview --qa` server and remove that
 preview's checkout and its own checkout (a checkout a retained Rex retirement
 packet still cites is kept, as for any reviewer). A server that will not stop
 keeps its record, the retirement says so, and the steward's preview sweep

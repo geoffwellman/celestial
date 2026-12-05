@@ -1,6 +1,6 @@
 # shellcheck shell=bash
 # `cel spike` scaffolds a disposable repo under spikes/ - no manifest entry,
-# disposable by construction. `cel promote` moves a spike into repos/ and
+# disposable by construction. `cel spike promote` moves a spike into repos/ and
 # registers it in workspace.yaml.
 [ -n "${_CEL_SPIKE:-}" ] && return 0
 _CEL_SPIKE=1
@@ -20,7 +20,7 @@ _ask() { # <question> <default>
 
 cmd_spike() { # <name>
   local name="${1:-}" wsdir dir
-  [ -n "$name" ] || die "usage: cel spike <name>"
+  [ -n "$name" ] || die "usage: cel spike new <name> | cel spike promote <name> [--no-remote] [--prefix P] [--gate G]"
   wsdir="$(ws_current)" || die "not inside a workspace"
   dir="$wsdir/spikes/$name"
   [ -e "$dir" ] && die "spike '$name' already exists"
@@ -29,13 +29,13 @@ cmd_spike() { # <name>
   ws_link_skills "$wsdir" "$dir"
   ws_render_claude_block "$wsdir" "$dir"
   git -C "$dir" add -A
-  git -C "$dir" commit -q -m "feat: spike $name scaffolded by cel spike"
+  git -C "$dir" commit -q -m "feat: spike $name scaffolded by cel spike new"
 }
 
 cmd_promote() { # <name> [--no-remote] [--prefix P] [--gate G]
   local name="${1:-}" wsdir src dest no_remote=0 prefix="" gate="" org url="" tmp
   shift || true
-  [ -n "$name" ] || die "usage: cel promote <name> [--no-remote] [--prefix P] [--gate G]"
+  [ -n "$name" ] || die "usage: cel spike promote <name> [--no-remote] [--prefix P] [--gate G]"
   while [ $# -gt 0 ]; do
     case "$1" in
       --no-remote) no_remote=1; shift;;

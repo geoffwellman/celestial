@@ -68,7 +68,7 @@ fi
 # out of time (124), or is killed (137: past the grace, or out of memory),
 # is "cannot tell": 2, with SHIM_ERR saying which. A caller warns and
 # carries on as if the tool runs - a hung mise never refuses a launch, never
-# triggers a reinstall and never hangs doctor, setup, update or cel run.
+# triggers a reinstall and never hangs doctor, setup, update or cel agent start.
 # MISE HUNG IN A DIRECTORY: once `mise which` itself has timed out there,
 # every later check from that directory in the same command answers 2 at
 # once, so a doctor over many shims waits for one bound, not one per shim.
@@ -198,7 +198,7 @@ shim_mise_node() { # <dir>
 # The global mise context: the node agents get unless a workspace's own mise
 # config selects another, and the one `npm install -g` reinstalls into from
 # there. setup, update and doctor ask from here, so the answer does not
-# depend on which directory they were run from; cel run asks from the
+# depend on which directory they were run from; cel agent start asks from the
 # launch's own cwd (where the runtime really starts).
 shim_global_dir() { printf '%s' "${HOME:-/}"; }
 

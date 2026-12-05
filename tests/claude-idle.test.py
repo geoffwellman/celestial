@@ -218,7 +218,7 @@ class IdleMailTests(unittest.TestCase):
 
 # IN A SANDBOX (docs/sandboxes.md "Mail"): no Rex receipt. The runtime is the
 # process launch.sh became (CEL_AGENT_PID), and its turn state is what the
-# hooks report through `cel sessions note` into $CEL_ROOT/state/session.json,
+# hooks report through `cel agent note` into $CEL_ROOT/state/session.json,
 # which the watcher reads in place of the receipt.
 class SandboxModeTests(unittest.TestCase):
     def setUp(self):

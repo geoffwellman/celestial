@@ -27,13 +27,13 @@ A **workspace** is not a tier. It is the scope that holds configuration and
 grouping: policy, ticket tracker, environment, profiles, dashboard. A
 **product** is the unit one agent owns — one repo, or several that ship
 together. Its agent's pane and mailbox are `<product>-orch`. `root` is the
-mailbox name for "the top, whoever is listening", which is `cel core`.
+mailbox name for "the top, whoever is listening", which is `cel agent start core`.
 The product orchestrator and the solo agent are one role
 (`core/roles/solo.md`): it builds
 small work itself and leads a [feature team](feature-teams.md#feature-teams) when a feature
 needs one.
 
-`cel core` (also `cel run core`) starts
+`cel agent start core` (also `cel agent start core`) starts
 the box's coordinator: one agent, standing in no workspace, that reads
 `root`'s mail in every workspace, holds cross-product priorities and
 blockers, reads state and code read-only, directs product agents by inbox,
@@ -61,9 +61,9 @@ Claude model is the same model in either spelling (`anthropic/<id>` reaches pi
 as `ompgw-claude/<id>`). An unknown key, an unknown runtime, another `via`, or
 `via: gateway` on any other runtime is refused before anything stops or
 starts. `cel doctor` prints the settings core launches with and where each came
-from; `cel core --dry-run` prints the launch line. `--model` and `--thinking`
+from; `cel agent start core --dry-run` prints the launch line. `--model` and `--thinking`
 override them; `--profile` is refused, since profiles are bound per workspace.
-It resumes its last session and refuses a second copy; `cel core --restart`
+It resumes its last session and refuses a second copy; `cel agent start core --restart`
 relaunches it, `--fresh` starts a new conversation. A restart onto another
 runtime always starts fresh (one runtime cannot resume another's session; the
 old one stays on disk).
@@ -71,7 +71,7 @@ old one stays on disk).
 Core does not build or land PRs. The guard treats it as a read-only
 coordinator (no repository or forge writes) and also refuses
 `cel pr land|review`, `cel spike`, `cel pr close|ready`,
-`cel ci rerun`, `cel run reviewer`, `herdr agent start`,
+`cel ci rerun`, `cel agent start reviewer`, `herdr agent start`,
 `herdr worktree create|open|remove` and `cel learn|release|promote|update|setup`,
 naming the product agent's route instead. Its one configuration write is
 `cel mode`.
@@ -89,7 +89,7 @@ github:
   ssh_host: github-acct-b   # optional: an ~/.ssh/config Host alias with acct-b's key
 ```
 
-Every pane `cel run` starts for that workspace
+Every pane `cel agent start` starts for that workspace
 gets `GH_TOKEN="$(gh auth token --user acct-b)"`, evaluated in the pane (the
 value never passes through cel), and every `gh` call the plane makes for the
 workspace (steward sweeps, `cel pr land`, reviewer PR lookup, `cel ws push`,
@@ -123,8 +123,8 @@ three large feature sets that each want one agent holding the whole picture,
 run them as lanes:
 
 ```
-cel run solo --product celestial --lane ui      # pane and mailbox celestial-ui
-cel run solo --product celestial --lane api     # pane and mailbox celestial-api
+cel agent start solo --product celestial --lane ui      # pane and mailbox celestial-ui
+cel agent start solo --product celestial --lane api     # pane and mailbox celestial-api
 ```
 
 Each lane is a full solo agent - its own pane, mailbox, directory
@@ -176,8 +176,8 @@ or changing its native session, name its exact current runtime PID and launch
 model (not a requested in-session model change):
 
 ```sh
-cel run solo --product <product> --lane <lane> --model <exact-model> --remember-current-model <pid> --dry-run
-cel run solo --product <product> --lane <lane> --model <exact-model> --remember-current-model <pid>
+cel agent start solo --product <product> --lane <lane> --model <exact-model> --remember-current-model <pid> --dry-run
+cel agent start solo --product <product> --lane <lane> --model <exact-model> --remember-current-model <pid>
 ```
 
 This bounded command verifies the lane's live Rex receipt, PID start time,
@@ -202,7 +202,7 @@ starting a turn, so the agent sees what its owner ran.
 | `/cel-status [product]` | `cel fleet --workspace <w>` (core: `cel fleet`) | agent, lanes, mail |
 | `/cel-inbox` | `cel inbox read --for <me> --all-workspaces` | unread mail now (core: root's) |
 | `/cel-decide` | `cel decide list` (others: `--workspace <w> --asker <me>`) | open owner questions |
-| `/cel-review [repo#]<pr>` | `cel run reviewer` | start a reviewer pane (not core) |
+| `/cel-review [repo#]<pr>` | `cel agent start reviewer` | start a reviewer pane (not core) |
 | `/cel-land [repo#]<pr>` | `cel pr land` | merge through the checked path (not core) |
 | `/cel-restart` | the `cel mode` restart waiter | restart this agent on its own session once its turn ends |
 | `/cel-focus <product>` | `herdr agent focus <product>-orch` | core only |
@@ -216,11 +216,11 @@ Code built-in `/status` and `/review`. codex, OpenCode and agy panes have no
 `review` or `land`; a lane's `restart` restarts that lane, never the main
 agent.
 
-`cel run <role>` starts any station with its role injected and permissions
+`cel agent start <role>` starts any station with its role injected and permissions
 pre-approved; with no role it is Direct mode (`<repo>-direct` in the repo).
 `policy.pr_open: draft | ready` decides whether a PR opens as a draft (the
 default; on Forgejo a `WIP:` title) or ready for review; its reviewer is
-started separately with `cel run reviewer`. `cel pr land` refuses a draft,
+started separately with `cel agent start reviewer`. `cel pr land` refuses a draft,
 so a workspace whose agents land their own PRs sets `pr_open: ready` beside
 `merge: self`. `cel ws new` writes neither: it asks for the merge policy
 (default `humans-only`) and writes `policy: { merge: <answer>, pr: required }`.

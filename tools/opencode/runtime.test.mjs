@@ -261,7 +261,7 @@ test('child and grandchild tools/model work keep the same root mailbox and never
     await f.tick();
     f.lineage.set('ses_child', nativeInfo('ses_child', 'ses_native'));
     f.lineage.set('ses_grandchild', nativeInfo('ses_grandchild', 'ses_child'));
-    const initialNotes = f.calls.filter(([, args]) => args[0] === 'sessions').length;
+    const initialNotes = f.calls.filter(([, args]) => args[0] === 'agent').length;
     for (const id of ['ses_child', 'ses_grandchild']) {
       await f.emit(created(f.lineage.get(id)));
       await f.hook('context', request({ sessionID: id, agent: 'explore', options: {} }));
@@ -269,8 +269,8 @@ test('child and grandchild tools/model work keep the same root mailbox and never
       await f.hook('experimental.idle', { sessionID: id, background: [] });
       await f.emit(status('idle', id));
     }
-    assert.equal(f.calls.filter(([, args]) => args[0] === 'sessions').length, initialNotes);
-    assert.ok(f.calls.filter(([, args]) => args[0] === 'sessions').every(([, args]) => args[4] === 'ses_native'));
+    assert.equal(f.calls.filter(([, args]) => args[0] === 'agent').length, initialNotes);
+    assert.ok(f.calls.filter(([, args]) => args[0] === 'agent').every(([, args]) => args[4] === 'ses_native'));
     assert.equal(f.delivered.length, 1);
     assert.equal(f.delivered[0].sessionID, 'ses_native');
   } finally { await f.cleanup(); }
@@ -502,7 +502,7 @@ test('owned receipt restores completed-idle mail after setup without any new ses
     assert.deepEqual([...verifiedProviders.providers.keys()], ['ompgw-codex']);
     assert.equal(f.delivered.length, 1);
     assert.equal(f.delivered[0].sessionID, 'ses_native');
-    assert.ok(f.calls.filter(([, args]) => args[0] === 'sessions').every(([, args]) => args[4] === 'ses_native'));
+    assert.ok(f.calls.filter(([, args]) => args[0] === 'agent').every(([, args]) => args[4] === 'ses_native'));
     assert.equal(JSON.parse(await readFile(f.record, 'utf8')).agent_session.value, 'ses_native');
   } finally { await f.cleanup(); }
 });
@@ -592,7 +592,7 @@ test('PID birth, reporter ancestry, role/cwd and native receipt identity remain 
   try {
     await f.tick();
     assert.equal(f.delivered.length, 1, 'proven server ancestor was refused');
-    assert.ok(f.calls.filter(([, args]) => args[0] === 'sessions').every(([, args]) => args[2] === String(process.ppid)));
+    assert.ok(f.calls.filter(([, args]) => args[0] === 'agent').every(([, args]) => args[2] === String(process.ppid)));
   } finally { await f.cleanup(); }
 });
 
@@ -821,7 +821,7 @@ test('private Herdr handoff restores an existing root without created events or 
     assert.equal(f.delivered[0].sessionID, 'ses_native');
     await f.hook('context', request({ options: {} }));
     await assert.rejects(f.hook('context', request({ sessionID: 'ses_other', options: {} })), /unrelated roots/);
-    assert.ok(!f.calls.some(([, args]) => args[0] === 'sessions'), 'Herdr handoff wrote a Rex receipt');
+    assert.ok(!f.calls.some(([, args]) => args[0] === 'agent'), 'Herdr handoff wrote a Rex receipt');
   } finally { await f.cleanup(); await rm(dir, { recursive: true, force: true }); }
 });
 
@@ -889,7 +889,7 @@ test('fresh launch handoff cannot adopt a root created before native-inventory a
   } finally { await f.cleanup(); await rm(dir, { recursive: true, force: true }); }
 });
 
-// `cel run --fresh --handoff` puts the kickoff on the launch line: the TUI
+// `cel agent start --fresh --handoff` puts the kickoff on the launch line: the TUI
 // creates the root and prompts it about a second after the launcher writes
 // its proof, before the first 3s observer tick has read it. That creation
 // must wait for the proof, not be dropped: a dropped root is never bound, so

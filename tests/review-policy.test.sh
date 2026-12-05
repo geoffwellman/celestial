@@ -203,8 +203,8 @@ test_qa_extra_slot_alias_packs_and_start_command() {
   review_alias_free widget 7 browser qa >/dev/null || return 1
   local why; why="$(review_alias_free a-long-repository-name 12345 browser qa)" && { echo "a cut qa alias was free"; return 1; }
   assert_contains "$why" "is the plain reviewer's (names are cut to 32 characters)"
-  assert_eq "$(review_start_cmd widget 7 browser qa)" "cel run reviewer --repo widget --pr 7 --qa browser"
-  assert_eq "$(review_start_cmd widget 7 security)" "cel run reviewer --repo widget --pr 7 --focus security"
+  assert_eq "$(review_start_cmd widget 7 browser qa)" "cel agent start reviewer --repo widget --pr 7 --qa browser"
+  assert_eq "$(review_start_cmd widget 7 security)" "cel agent start reviewer --repo widget --pr 7 --focus security"
 }
 # A qa entry is policy like a review one: joined workspace-wide and per repo
 # by its slot (never merged into a review entry), and matched by its paths.

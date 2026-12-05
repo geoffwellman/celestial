@@ -490,7 +490,7 @@ test_gc_rex_open_pr_keeps_a_completed_reviewer_untouched() {
   done
 }
 
-# `cel sessions retire-reviewer` and `cel pr land` share one targeted path.
+# `cel agent stop reviewer` and `cel pr land` share one targeted path.
 test_targeted_rex_reviewer_retirement_dry_run_then_retires() {
   _rr_fixture
   cel_agent_list() { _rr_agents; }

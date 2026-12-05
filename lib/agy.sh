@@ -57,7 +57,7 @@ agy_agent_args() { # <agent-name> <body> <dry 0|1> <wsdir> -> AGENT_ARGS, AGENT_
     tmp="$(mktemp "$dir/.cel-$name.XXXXXX")" || return 1
     if ! {
       printf -- '---\nname: cel-%s\n' "$name"
-      printf 'description: "Celestial agent %s - written by cel run at every launch; edits are overwritten"\n' "$name"
+      printf 'description: "Celestial agent %s - written by cel agent start at every launch; edits are overwritten"\n' "$name"
       printf 'subagent: false\nmainAgent: true\ntools: [%s]\n' "$AGY_AGENT_TOOLS"
       if [ "${#skills[@]}" -gt 0 ]; then
         printf 'skills:\n'

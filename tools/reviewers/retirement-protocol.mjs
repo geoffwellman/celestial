@@ -12,7 +12,7 @@ export function reviewerRetirementPaths(receipt) {
   };
 }
 
-// The role file `cel run reviewer` launched a PR's reviewer with (lib/run.sh):
+// The role file `cel agent start reviewer` launched a PR's reviewer with (lib/run.sh):
 // <workspace>/.cel/reviews/pr-<n>/role-reviewer.md for the plain reviewer,
 // <focus>.role-reviewer.md for an extra one (--focus) and
 // qa-<focus>.role-reviewer.md for a QA agent (--qa). Anything else - another

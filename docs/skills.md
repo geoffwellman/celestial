@@ -75,7 +75,7 @@ skill_sets: [cloudflare, expo]
 `cel ws sync` (so `cel update`) links those skills into
 `<workspace>/.cel/skills` and removes any no longer declared; with none
 declared the directory goes, and an unknown set is a warning that changes
-nothing. Nothing goes into a repo. Every `cel run` launch for that workspace
+nothing. Nothing goes into a repo. Every `cel agent start` launch for that workspace
 names that directory (agents.yaml `workspace_skills`: claude `--add-dir`, omp
 `--plugin-dir`, pi `--skill`, OpenCode `OPENCODE_CONFIG`, agy the `skills:`
 list of the agent file each launch writes), which also covers reviewers,

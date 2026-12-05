@@ -6,12 +6,12 @@
 //! whose state cannot be read keeps its reviewer and says so.
 //!
 //! A reviewer that survives is WRITTEN BACK, recorded or not: the index
-//! catches up with the box, so the next `cel run reviewer` for that PR reuses
+//! catches up with the box, so the next `cel agent start reviewer` for that PR reuses
 //! the pane instead of splitting another one beside it.
 //!
 //! THE WRITE BACK IS A MERGE, NOT A SNAPSHOT. This sweep reads the rows once
 //! and then spends seconds on the forge per reviewer; a snapshot write would
-//! erase a `cel run reviewer` landing in that window. So the sweep carries
+//! erase a `cel agent start reviewer` landing in that window. So the sweep carries
 //! only the facts it established - which panes it closed or found gone, which
 //! live panes had no row, which rows its live process attributed - and
 //! `reviewers_update` applies them under the registry lock to whatever the
@@ -269,7 +269,7 @@ impl Gc {
                 _ => Value::Obj(Vec::new()),
             });
         }
-        // An unreadable registry refuses `cel run reviewer`; this pass is what
+        // An unreadable registry refuses `cel agent start reviewer`; this pass is what
         // recovers it. Every live reviewer is then unrecorded, so the ones this
         // sweep keeps are adopted, and the write below rebuilds the index.
         let r = self.b.call(&["reviewers_rows"])?;
@@ -420,7 +420,7 @@ impl Gc {
             "OPEN" => {
                 // FINISHED IS A FACT TOO: idle, an approved verdict recorded
                 // for the head the forge shows now, and quiet for the window. A
-                // reviewer's checkout is kept - `cel run reviewer --repo --pr`
+                // reviewer's checkout is kept - `cel agent start reviewer --repo --pr`
                 // brings it back; a QA agent's preview is stopped and its
                 // checkout removed, since a re-test is a new head anyway.
                 if self.reviewer_finished(p, c)? {

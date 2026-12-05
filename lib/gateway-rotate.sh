@@ -1,7 +1,7 @@
 # shellcheck shell=bash
 # cel gateway rotate-key - replace the gateway's client key with no downtime.
 #
-# THE KEY IS FIXED IN EVERY RUNNING AGENT. `cel run` hands it over at launch
+# THE KEY IS FIXED IN EVERY RUNNING AGENT. `cel agent start` hands it over at launch
 # (OMP_GATEWAY_TOKEN, rendered from the api-key file by lib/run.sh
 # _run_gateway_env) and a process environment cannot be changed from outside,
 # so the old key must keep working until the last agent holding it has been
@@ -224,7 +224,7 @@ _gwr_plan_row() { # role name ws product team cwd comm
   local role="$1" name="$2" ws="$3" product="$4" team="$5" cwd="$6" comm="$7" wsopt="" p lane repo pr
   [ "$ws" = - ] || wsopt=" --workspace $ws"
   case "$role" in
-    core) printf '9\tcel core --restart' ;;
+    core) printf '9\tcel agent start core --restart' ;;
     orchestrator|solo)
       p="$product"
       [ "$p" != - ] || p="${name%-orch}"
@@ -234,9 +234,9 @@ _gwr_plan_row() { # role name ws product team cwd comm
         lane="${name#"$p"-}"
       fi
       if [ -n "$lane" ]; then
-        printf '1\tcel run solo --product %s --lane %s%s --restart' "$p" "$lane" "$wsopt"
+        printf '1\tcel agent start solo --product %s --lane %s%s --restart' "$p" "$lane" "$wsopt"
       else
-        printf '1\tcel run orchestrator --product %s%s --restart' "$p" "$wsopt"
+        printf '1\tcel agent start orchestrator --product %s%s --restart' "$p" "$wsopt"
       fi ;;
     reviewer)
       # an extra reviewer is <repo>-pr-<n>-review-<focus>, a QA agent
@@ -251,7 +251,7 @@ _gwr_plan_row() { # role name ws product team cwd comm
         ! review_focus_valid "${BASH_REMATCH[2]}" || focus=" --focus ${BASH_REMATCH[2]}"
       fi
       repo="${core%-pr-*-review}"; pr="${core##*-pr-}"; pr="${pr%-review}"
-      printf '2\t# finishes its round on its own - cel gc closes it once its verdict is recorded; a later round on %s#%s gets a fresh reviewer (cel run reviewer --repo %s --pr %s%s%s) after it has closed' \
+      printf '2\t# finishes its round on its own - cel gc closes it once its verdict is recorded; a later round on %s#%s gets a fresh reviewer (cel agent start reviewer --repo %s --pr %s%s%s) after it has closed' \
         "$repo" "$pr" "$repo" "$pr" "$focus" "$wsopt" ;;
     member)
       printf '3\t# a team member never resumes: its lead retires it and adds it again (cel team retire %s %s, then cel team add %s <role>)' \

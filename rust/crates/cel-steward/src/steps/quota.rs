@@ -127,13 +127,14 @@ fn sweep(t: &mut Tick) -> Step<()> {
     Ok(())
 }
 
-/// Does any profile in the workspace route to this provider? worker_profiles
-/// and the review profile are the routes; role_profiles only name them.
+/// Does any profile in the workspace route to this provider? profiles (and
+/// the old worker_profiles key, read for one release) and the review profile
+/// are the routes; role_profiles only name them.
 fn provider_used(t: &mut Tick, wsdir: &str, p: &str) -> Step<bool> {
     let Some(path) = t.get(&["_ws_effective_json", wsdir])? else {
         return Ok(false);
     };
-    // jq -r '[(.worker_profiles // {} | .[]? | .model // empty),
+    // jq -r '[(((.worker_profiles // {}) + (.profiles // {})) | .[]? | .model // empty),
     //         (.review.model // empty)] | .[]', word-split
     let Some(doc) = std::fs::read_to_string(&path)
         .ok()
@@ -142,10 +143,12 @@ fn provider_used(t: &mut Tick, wsdir: &str, p: &str) -> Step<bool> {
         return Ok(false);
     };
     let mut models: Vec<Value> = Vec::new();
-    match doc.get("worker_profiles").filter(|v| v.truthy()) {
-        Some(Value::Obj(o)) => models.extend(o.iter().filter_map(|(_, v)| model_of(v))),
-        Some(Value::Arr(a)) => models.extend(a.iter().filter_map(model_of)),
-        _ => {}
+    for key in ["worker_profiles", "profiles"] {
+        match doc.get(key).filter(|v| v.truthy()) {
+            Some(Value::Obj(o)) => models.extend(o.iter().filter_map(|(_, v)| model_of(v))),
+            Some(Value::Arr(a)) => models.extend(a.iter().filter_map(model_of)),
+            _ => {}
+        }
     }
     // `.review.model` on a review that is not an object fails the whole jq
     match doc.get("review") {
