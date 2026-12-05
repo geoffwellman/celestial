@@ -341,8 +341,14 @@ impl Provider for Fake {
     async fn destroy(&self, pid: &str) -> Result<Destroyed> {
         self.log(&format!("destroy {pid}"));
         self.fail("destroy")?;
+        // Gone at once, as a real provider's sandbox is: renamed away in one
+        // step, then removed. A process still writing in it (a relay's exec,
+        // a runtime) cannot make the destroy fail: what it writes lands in
+        // the renamed folder, which goes now or with the tests' own folder.
         let d = self.box_dir(pid)?;
-        fs::remove_dir_all(d)?;
+        let gone = self.dir.join(format!(".gone-{pid}-{}", std::process::id()));
+        fs::rename(&d, &gone)?;
+        let _ = fs::remove_dir_all(&gone);
         Ok(Destroyed::Done)
     }
 

@@ -865,6 +865,17 @@ async fn destroy(a: &Args) -> Out {
             "cel sandbox destroy: {id} was not destroyed: {} - save it (cel sandbox save {id} [--repo PATH]), or destroy it with its work: cel sandbox destroy {id} --discard",
             r.note.as_deref().unwrap_or("its work is not all saved")
         );
+    } else if r.state != State::Destroyed {
+        // Not kept and not gone: the reaper failed - never a silent exit 1.
+        let why: Vec<&str> = rep.errors.iter().map(String::as_str).collect();
+        eprintln!(
+            "cel sandbox destroy: {id} was not destroyed: {}",
+            if why.is_empty() {
+                "the reaper did not finish it".into()
+            } else {
+                why.join("; ")
+            }
+        );
     }
     let code = if r.state == State::Destroyed { 0 } else { 1 };
     Ok((

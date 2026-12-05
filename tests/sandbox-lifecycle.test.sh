@@ -49,7 +49,11 @@ SH
 }
 _lc_down() {
   local p
-  [ -z "${LIFE:-}" ] || kill "$LIFE" 2>/dev/null
+  # The lifecycle unit is ended and waited for: until it is gone it writes
+  # into $T (its log, the sandboxes it relays to). Every kill may find its
+  # process already gone, which under the suite's set -e must not end the
+  # test silently.
+  if [ -n "${LIFE:-}" ]; then kill "$LIFE" 2>/dev/null || true; wait "$LIFE" 2>/dev/null || true; fi
   if [ -f "$TMUXF/pids" ]; then while read -r p; do kill "$p" 2>/dev/null || true; done <"$TMUXF/pids"; fi
   export PATH="$LC_OLD_PATH"
   unset CEL_SANDBOX_FAKE_DIR CEL_CONFIG_FILE TMUXF LIFE
@@ -446,24 +450,26 @@ test_sandbox_life_saved_refs_keep_branches_and_tags_apart() {
 test_sandbox_life_a_refused_destroy_keeps_it_from_mail_and_attach() {
   _lc || return 1
   local id rc=0 out
-  id="$(_agent)" || { _lc_down; return 1; }
-  _launch_in "$id" || { _lc_down; return 1; }
-  _in "$id" "git init -q -b main work && cd work && echo one >f && git add f && $_git_id commit -qm one && git update-ref refs/remotes/origin/main HEAD && echo two >f" || { _lc_down; return 1; }
-  out="$(_cel sandbox destroy "$id" 2>&1)" || rc=$?
-  assert_eq "$rc" 1 || { echo "$out"; _lc_down; return 1; }
-  assert_eq "$(_field "$id" state)" stopped || { _lc_down; return 1; }
+  id="$(_agent)" || { echo "no sandbox was made"; _lc_down; return 1; }
+  _launch_in "$id" || { echo "the launch could not be put in"; _lc_down; return 1; }
+  out="$(_cel sandbox exec "$id" --workdir /cel -- sh -c "git init -q -b main work && cd work && echo one >f && git add f && $_git_id commit -qm one && git update-ref refs/remotes/origin/main HEAD && echo two >f")" \
+    || { echo "the checkout was not made: $out"; _lc_down; return 1; }
+  rc=0; out="$(_cel sandbox destroy "$id" 2>&1)" || rc=$?
+  assert_eq "$rc" 1 || { echo "a destroy with unsaved work: $out"; _lc_down; return 1; }
+  assert_eq "$(_field "$id" state)" stopped || { echo "after the refused destroy"; _lc_down; return 1; }
   _life
-  CEL_INBOX_ME=boss _cel inbox send w1 'are you there' --workspace demo >/dev/null 2>&1 || { _lc_down; return 1; }
+  out="$(CEL_INBOX_ME=boss _cel inbox send w1 'are you there' --workspace demo 2>&1)" \
+    || { echo "the mail was not sent: $out"; _lc_down; return 1; }
   sleep 2
   assert_eq "$(_field "$id" state)" stopped || { echo "mail resumed a sandbox kept for its work"; _lc_down; return 1; }
   rc=0; out="$(_cel sandbox attach "$id" </dev/null 2>&1)" || rc=$?
   [ "$rc" != 0 ] || { echo "an attach resumed a sandbox kept for its work"; _lc_down; return 1; }
-  assert_contains "$out" "cel sandbox resume $id" || { _lc_down; return 1; }
-  assert_eq "$(_field "$id" state)" stopped || { _lc_down; return 1; }
-  _cel sandbox resume "$id" >/dev/null || { _lc_down; return 1; }
-  assert_eq "$(_field "$id" state)" running || { _lc_down; return 1; }
-  _cel sandbox destroy "$id" --discard >/dev/null || { _lc_down; return 1; }
-  assert_eq "$(_field "$id" state)" destroyed || { _lc_down; return 1; }
+  assert_contains "$out" "cel sandbox resume $id" || { echo "what the refused attach said"; _lc_down; return 1; }
+  assert_eq "$(_field "$id" state)" stopped || { echo "after the refused attach"; _lc_down; return 1; }
+  out="$(_cel sandbox resume "$id" 2>&1)" || { echo "the explicit resume failed: $out"; _lc_down; return 1; }
+  assert_eq "$(_field "$id" state)" running || { echo "after the explicit resume"; _lc_down; return 1; }
+  out="$(_cel sandbox destroy "$id" --discard 2>&1)" || { echo "destroy --discard failed: $out"; tail -5 "$T/life.log"; _lc_down; return 1; }
+  assert_eq "$(_field "$id" state)" destroyed || { echo "after destroy --discard"; _lc_down; return 1; }
   _lc_down
 }
 
