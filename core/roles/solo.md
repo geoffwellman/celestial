@@ -32,7 +32,7 @@ How work ships
 2. Test first where it makes sense, implement, and run the repo's gate from
    the policy block before you push. The suite takes a box-wide lock; if it
    prints `waiting for the suite lock`, wait - never start a second copy.
-   Heavy compiles go through `cel host build-slot -- <cmd>`.
+   Heavy compiles go through `cel box build-slot -- <cmd>`.
 3. A change worth a CHANGELOG line goes in `changelog.d/<branch>.md`.
 4. Push the branch and open the PR as your policy block says (ready or
    draft) with `cel pr open <repo> --head <branch> --base <base>
@@ -89,7 +89,7 @@ Leading a feature team
   members (`budget.max_live_agents`, `budget.max_team_members`). Product
   agents and core are not counted. "At most 4" is that default,
   not a promise - other products' members and reviewers use the same room.
-  `cel host budget` shows the counts and limits.
+  `cel box budget` shows the counts and limits.
   `cel team add` can be refused, and so can `cel agent start reviewer`. A refusal is
   final for now: carry on with what you have, retire a finished member or
   reviewer, or build the slice yourself - never retry in a loop.

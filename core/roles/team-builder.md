@@ -21,7 +21,7 @@ How you work
 1. `cel team ack <feature>`. Read the brief, acceptance.yaml and contracts/.
 2. Test first where behaviour is new; implement inside your owned paths.
 3. Run the repo gate from the policy block (it takes a box-wide lock; wait
-   if it says so). Heavy builds through `cel host build-slot -- <cmd>`.
+   if it says so). Heavy builds through `cel box build-slot -- <cmd>`.
 4. Push your branch, then report: `cel team event <feature> task.ready
    --data '{"head":"<40-char sha>","gate":"<command>: pass|fail (counts)"}'
    --to <lead>`. A red gate is reported as red, never as ready.
