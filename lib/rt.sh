@@ -147,8 +147,8 @@ _rt_refuse() { printf '%s\n' "$*" >&2; exit 1; }
 # the refusal: gc retires reviewers and removes worktrees, steward runs the
 # tick's repairs and sandbox launches and stops sandboxes. bash commands that
 # only read or mail (decide, here status, fleet, sessions) reach the runtime
-# through `cel inbox`, so they are served with it; `cel solo land` and `cel
-# run` refuse the window outright (rt_require_current): in it no reviewer is
+# through `cel inbox`, so they are served with it; `cel pr land` and `cel
+# agent start` refuse the window outright (rt_require_current): in it no reviewer is
 # launched and nothing is landed.
 RT_SKEW_INBOX=" send read count wait watch open resolve "
 

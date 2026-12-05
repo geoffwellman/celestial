@@ -3116,7 +3116,7 @@ cmd_run() (
   # nothing and is answered.
   # shellcheck source=lib/rt.sh
   . "$CEL_ROOT/lib/rt.sh"
-  rt_require_current "cel run"
+  rt_require_current "cel agent start"
   local d fd
   d="$(_rex_state)"; mkdir -p "$d"; chmod 700 "$d"
   exec {fd}>"$d/launch.lock"

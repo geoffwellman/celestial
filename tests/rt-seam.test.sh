@@ -308,15 +308,15 @@ test_rt_seam_update_window_refuses_land_and_run() {
   _seam_fixture "$_SEAM_OTHER"
   local out rc=0 short
   short="$(git -C "$CEL_ROOT" rev-parse --short HEAD)"
-  out="$(unset CEL_ROLE; "$CEL_ROOT/bin/cel" solo land widget#7 --workspace widget-nowhere 2>&1)" || rc=$?
+  out="$(unset CEL_ROLE; "$CEL_ROOT/bin/cel" pr land widget#7 --workspace widget-nowhere 2>&1)" || rc=$?
   assert_eq "$rc" 1 || { echo "$out"; rm -rf "$T"; return 1; }
-  assert_eq "$out" "cel solo land: runtime is ${_SEAM_OTHER:0:${#short}}, checkout is $short - cel update has not finished; retry once it has (cel update)" || { rm -rf "$T"; return 1; }
-  rc=0; out="$("$CEL_ROOT/bin/cel" run reviewer --repo widget --pr 7 --workspace widget-nowhere 2>&1)" || rc=$?
+  assert_eq "$out" "cel pr land: runtime is ${_SEAM_OTHER:0:${#short}}, checkout is $short - cel update has not finished; retry once it has (cel update)" || { rm -rf "$T"; return 1; }
+  rc=0; out="$("$CEL_ROOT/bin/cel" agent start reviewer --repo widget --pr 7 --workspace widget-nowhere 2>&1)" || rc=$?
   assert_eq "$rc" 1 || { echo "$out"; rm -rf "$T"; return 1; }
-  assert_eq "$out" "cel run: runtime is ${_SEAM_OTHER:0:${#short}}, checkout is $short - cel update has not finished; retry once it has (cel update)" || { rm -rf "$T"; return 1; }
+  assert_eq "$out" "cel agent start: runtime is ${_SEAM_OTHER:0:${#short}}, checkout is $short - cel update has not finished; retry once it has (cel update)" || { rm -rf "$T"; return 1; }
   rm -rf "$T"
   _seam_fixture "$(_seam_head)"
-  out="$(unset CEL_ROLE; "$CEL_ROOT/bin/cel" solo land widget#7 --workspace widget-nowhere 2>&1)" || true
+  out="$(unset CEL_ROLE; "$CEL_ROOT/bin/cel" pr land widget#7 --workspace widget-nowhere 2>&1)" || true
   case "$out" in *"cel update has not finished"*) echo "refused out of the window: $out"; rm -rf "$T"; return 1 ;; esac
   rm -rf "$T"
 }

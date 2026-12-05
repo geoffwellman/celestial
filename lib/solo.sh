@@ -611,7 +611,7 @@ cmd_solo_land() { # <ref> [--workspace W]
   # never run them through the update window (lib/rt.sh).
   # shellcheck source=lib/rt.sh
   . "$CEL_ROOT/lib/rt.sh"
-  rt_require_current "cel solo land"
+  rt_require_current "cel pr land"
   local ref="$1" workspace=""; shift
   while [ $# -gt 0 ]; do
     case "$1" in

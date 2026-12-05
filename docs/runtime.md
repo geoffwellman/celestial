@@ -57,7 +57,7 @@ it. The `cel inbox` verbs that only read the mailbox or append to it - `send`,
 `read`, `count`, `wait`, `watch`, `open`, `resolve`, and `whoami` with no
 arguments - are served by the installed runtime, with one line on stderr
 naming both commits. With them goes every bash command that mails or reads
-mail: `cel decide`, `cel here status`, `cel fleet`, `cel sessions`. They are
+mail: `cel decide`, `cel here status`, `cel fleet`, `cel agent list`. They are
 served only while that runtime speaks the checkout's mailbox protocol (its
 `cel version` against `MAILBOX_PROTOCOL` in `rust/crates/cel-format`). A
 different or unreadable protocol is refused: a format an older reader would
@@ -71,7 +71,7 @@ Refused in the window:
 * `cel inbox prune`, `cel inbox migrate` and any other `inbox` verb: they
   rewrite mailbox files in place, which must be the checkout's own code;
 * `cel gc`, `cel steward` and `cel sandbox`, as before;
-* `cel solo land` (and `cel here land`) and `cel run` (any launch but
+* `cel pr land` (and `cel here land`) and `cel agent start` (any launch but
   `--dry-run`), before they do anything. **No reviewer can be launched and
   nothing can be landed until `cel update` has finished.**
 
