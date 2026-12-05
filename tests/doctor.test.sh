@@ -5,6 +5,7 @@
 # the gateway config is a fixture file.
 source "$CEL_ROOT/lib/common.sh"
 source "$CEL_ROOT/lib/doctor.sh"
+source "$CEL_ROOT/tests/lib/serve-fixture.sh"
 
 _doctor_setup() {
   T="$(mktemp -d)"
@@ -39,8 +40,9 @@ test_doctor_says_the_gateway_is_not_supervised() {
 test_doctor_reports_ledgered_and_unledgered_servers() {
   local t
   t="$(mktemp -d)"
-  export CEL_SERVE_STATE="$t/state" CEL_SERVE_SYSTEMCTL="$t/systemctl" CEL_SERVE_PROC_DATA=''
+  export CEL_SERVE_STATE="$t/state" CEL_SERVE_SYSTEMCTL="$t/systemctl" CEL_SERVE_PROC_DATA='' CEL_SERVE_PROC_ROOT="$t/proc"
   mkdir -p "$CEL_SERVE_STATE"
+  serve_fixture_alive 1234
   printf '%s\n' '{"name":"demo","unit":"cel-serve-demo","owner":"worker","workspace":"alpha","started_at":100,"ttl_seconds":3600,"port":5173}' > "$CEL_SERVE_STATE/demo.json"
   printf '%s\n' '[{"pid":1234,"memory_mb":70,"age_seconds":500,"managed":false}]' > "$t/adopt.json"
   export CEL_SERVE_ADOPT_DATA="$(cat "$t/adopt.json")"
@@ -57,7 +59,7 @@ EOF
   # a count and a pointer, never the inventory itself
   assert_eq "$(printf '%s\n' "$out" | grep -c .)" 1 || { rm -rf "$t"; return 1; }
   case "$out" in *pid:1234*) echo "doctor listed an unledgered server: $out"; rm -rf "$t"; return 1 ;; esac
-  unset CEL_SERVE_STATE CEL_SERVE_SYSTEMCTL CEL_SERVE_PROC_DATA CEL_SERVE_ADOPT_DATA
+  unset CEL_SERVE_STATE CEL_SERVE_SYSTEMCTL CEL_SERVE_PROC_DATA CEL_SERVE_ADOPT_DATA CEL_SERVE_PROC_ROOT
   rm -rf "$t"
 }
 
