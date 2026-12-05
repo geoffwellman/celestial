@@ -60,10 +60,10 @@ function rexNote(state, ctx): void {
     });
   } catch { /* status observation must not break the runtime or inbox */ }
 }
-// CEL_INBOX_WS/CEL_INBOX_ME are exported by `cel run` for core and orchestrators;
+// CEL_INBOX_WS/CEL_INBOX_ME are exported by `cel agent start` for core and orchestrators;
 // CEL_WORKSPACE is a directory, so it is never passed as a mailbox name.
 //
-// An EXPLICIT identity (CEL_INBOX_ME, which `cel run` sets only for core and
+// An EXPLICIT identity (CEL_INBOX_ME, which `cel agent start` sets only for core and
 // orchestrators) is reached in every registered workspace, so mail sent from
 // another workspace is never stranded. Still filtered to that one recipient, so
 // nobody else's mail - root's included - is read or has its cursor moved.
@@ -351,7 +351,7 @@ export default function celestialInbox(pi): void {
     return `${ws}celestial inbox: mailbox ${file} is corrupt (a line does not parse) - its mail is unknown, not empty, and nothing was marked read. Tell the owner.`;
   }
 
-  // Every delivered item carries `[<id>]` so `cel drive receipt` can
+  // Every delivered item carries `[<id>]` so `cel inbox receipt` can
   // prove the message reached the conversation by matching the session file
   // exactly, not fuzzily. Read as --json and rendered here; a line that is not
   // an item (a sweep prefix aside) is passed through as text.

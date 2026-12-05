@@ -72,20 +72,20 @@ test_ws_policy_block_merge_self_lands_with_cel_solo_land() {
   local tmp; tmp="$(mktemp -d)"
   cp "$WSA/workspace.yaml" "$tmp/"
   yq -y -i '.policy.merge = "self"' "$tmp/workspace.yaml"
-  assert_contains "$(ws_policy_block "$tmp")" 'cel solo land <repo>#<n>'
+  assert_contains "$(ws_policy_block "$tmp")" 'cel pr land <repo>#<n>'
   rm -rf "$tmp"
 }
 # The review: block is optional; when present the policy block tells the
 # orchestrator to start reviewer panes, and when absent it says nothing.
 test_ws_policy_block_renders_review_instruction_only_when_declared() {
-  ! printf '%s' "$(ws_policy_block "$WSA")" | grep -q 'cel run reviewer' \
+  ! printf '%s' "$(ws_policy_block "$WSA")" | grep -q 'cel agent start reviewer' \
     || { echo "review line rendered with no review block"; return 1; }
   local tmp; tmp="$(mktemp -d)"
   cp "$WSA/workspace.yaml" "$tmp/"
   printf 'review:\n  runtime: omp\n  model: gpt-5.6-sol\n' >> "$tmp/workspace.yaml"
   assert_eq "$(ws_review "$tmp" runtime)" "omp"
   local b; b="$(ws_policy_block "$tmp")"
-  assert_contains "$b" 'cel run reviewer --repo <repo> --pr <n>'
+  assert_contains "$b" 'cel agent start reviewer --repo <repo> --pr <n>'
   # Reviewers always run on pi; the policy must not promise the ignored
   # review.runtime to the agent that starts them.
   assert_contains "$b" '(pi model gpt-5.6-sol'
@@ -93,7 +93,7 @@ test_ws_policy_block_renders_review_instruction_only_when_declared() {
   assert_contains "$b" 'it sends findings to you (`<product>-orch`)'
   rm -rf "$tmp"
 }
-# Where a reviewer's verdict goes: recorded with `cel solo review` and reported
+# Where a reviewer's verdict goes: recorded with `cel pr review` and reported
 # by inbox, never posted to the forge by an agent - whatever the retired
 # `review.post` says (cel doctor names it).
 test_ws_policy_block_review_verdicts_are_never_posted() {
@@ -101,7 +101,7 @@ test_ws_policy_block_review_verdicts_are_never_posted() {
   cp "$WSA/workspace.yaml" "$tmp/"
   printf 'review:\n  runtime: omp\n  model: gpt-5.6-sol\n' >> "$tmp/workspace.yaml"
   local b; b="$(ws_policy_block "$tmp")"
-  assert_contains "$b" 'cel solo review <repo>#<n> <approved|changes>'
+  assert_contains "$b" 'cel pr review <repo>#<n> <approved|changes>'
   assert_contains "$b" '--head <reviewed-commit-sha>'
   assert_contains "$b" 'no agent posts a verdict to the forge (comments only)'
   printf '  post: github\n' >> "$tmp/workspace.yaml"
@@ -116,7 +116,7 @@ test_pr_reviewer_role_never_posts_a_verdict_to_the_forge() {
     || { echo "role still promises a GitHub review"; return 1; }
   ! grep -qE 'gh pr review [^`]*--approve`|post: github|Post to GitHub' "$f" \
     || { echo "role still tells a reviewer to post a verdict"; return 1; }
-  assert_contains "$(cat "$f")" 'cel solo review <repo>#<n>'
+  assert_contains "$(cat "$f")" 'cel pr review <repo>#<n>'
   ! grep -q 'fanout' "$f" || { echo "reviewer role still records verdicts through fan-out"; return 1; }
   assert_contains "$(cat "$f")" '--head <reviewed-sha>'
   assert_contains "$(cat "$f")" 'A verdict is never posted to the forge'
@@ -534,4 +534,26 @@ test_ws_people_helpers_are_inert_without_the_keys() {
   assert_eq "$(ws_product_home "$WSA" widget)" ""
   assert_eq "$(ws_role_holders "$WSA" widget owner)" ""
   ws_product_home_check "$WSA" widget >/dev/null || fail "a workspace with no home refused a product"
+}
+
+# A FRESH AGENT'S POLICY BLOCK NAMES ONLY THE NEW COMMANDS. The old names
+# still run (lib/renames.sh), but what `cel ws sync` renders - every line it
+# can render: self merge, a reviewer, extra reviewers - teaches the new ones.
+test_ws_policy_block_names_no_renamed_command() {
+  local tmp b e old; tmp="$(mktemp -d)"
+  cp "$WSA/workspace.yaml" "$tmp/"
+  yq -y -i '.policy.merge = "self" | .review = {runtime: "omp", model: "gpt-5.6-sol", extra: [{focus: "security", paths: ["lib/**"]}, {kind: "qa", focus: "browser", paths: ["tools/**"]}]}' "$tmp/workspace.yaml"
+  b="$(ws_policy_block "$tmp")"
+  assert_contains "$b" 'cel pr land <repo>#<n>' || { rm -rf "$tmp"; return 1; }
+  assert_contains "$b" 'cel pr review <repo>#<n>' || { rm -rf "$tmp"; return 1; }
+  assert_contains "$b" 'cel agent start reviewer --repo <repo> --pr <n>' || { rm -rf "$tmp"; return 1; }
+  assert_contains "$b" 'extra reviewers:' || { rm -rf "$tmp"; return 1; }
+  . "$CEL_ROOT/lib/renames.sh"
+  for e in "${CEL_RENAMES[@]}"; do
+    old="${e%%=*}"
+    ! printf '%s' "$b" | grep -qE "cel ${old}([^a-z-]|\$)" \
+      || { echo "the policy block names the old cel $old"; rm -rf "$tmp"; return 1; }
+  done
+  ! printf '%s' "$b" | grep -qE 'cel spike [a-z<]' || { rm -rf "$tmp"; return 1; }
+  rm -rf "$tmp"
 }

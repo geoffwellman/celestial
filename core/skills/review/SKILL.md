@@ -1,6 +1,6 @@
 ---
 name: review
-description: Checklist for a PR before landing it (`cel solo land`) - your own after its reviewer approves, or one you are judging.
+description: Checklist for a PR before landing it (`cel pr land`) - your own after its reviewer approves, or one you are judging.
 ---
 - Diff limited to the PR's stated scope; no unrelated formatting churn.
 - Tests cover changed behaviour and pass (the repo's gate from the policy block).

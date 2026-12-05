@@ -103,7 +103,7 @@ ws_env_exports() { # <wsdir>
   fi
 }
 
-# The `review:` block configures local PR reviewer panes (cel run reviewer).
+# The `review:` block configures local PR reviewer panes (cel agent start reviewer).
 ws_review() { _yqr -r --arg k "$2" '.review[$k] // "" | tostring' "$1/workspace.yaml"; }
 
 # THE SANDBOX SWITCH (docs/sandboxes.md "Workspaces"). Sandboxes, paid
@@ -273,7 +273,7 @@ ws_github_ready() { # <wsdir> [gh-binary]
 # user's ~/.local/bin, never the caller's PATH). A gh installed only under
 # the home directory is the least-bad case - it cannot be told from one
 # planted over it - and a gh found nowhere there refuses the call.
-# CEL_WS_GH_BIN, the stub seam callers pass on (cel forge's CEL_FORGE_GH,
+# CEL_WS_GH_BIN, the stub seam callers pass on (cel pr's CEL_FORGE_GH,
 # land's GH, afk's CEL_AFK_GH), is honoured only under this checkout's own
 # suite (cel_under_suite); anywhere else it names nothing. Every call runs
 # through cel_gh_run: on the tool path, so the git and pager gh starts - which
@@ -488,7 +488,7 @@ ws_repo_seed() { # <wsdir> <repo>
 #     env: { API_PORT: "{port}", UI_PORT: "{port+1}" }
 #     url: "http://localhost:{port+1}"
 #
-# `{port}` and `{port+N}` are substituted by `cel preview`, which allocates
+# `{port}` and `{port+N}` are substituted by `cel serve preview`, which allocates
 # the block. Values are returned RAW, placeholders and all: substitution needs
 # the allocated base, which only the caller has.
 ws_repo_preview() { # <wsdir> <repo> <cmd|url>
@@ -535,7 +535,7 @@ ws_product_of_repo() { # <wsdir> <repo> - its product, else the repo itself
 # WHO OWNS A REPO'S PRS. The product's agent (`<product>-orch`), unless one
 # solo lane owns the repo outright and workspace.yaml says so:
 #   repos: [{name: slot-studio, lane: slot-builder}]
-# - the name `cel run solo --product <p> --lane <name>` takes, so the owner is
+# - the name `cel agent start solo --product <p> --lane <name>` takes, so the owner is
 # that lane's pane and mailbox, `<p>-<name>`. Every per-PR mail asks this one
 # function: the steward's nudges (lib/steward.sh _steward_pr_nudge, which hands
 # them back to the product agent while the lane is not running) and every
@@ -544,7 +544,7 @@ ws_product_of_repo() { # <wsdir> <repo> - its product, else the repo itself
 # IT IS THE TEAM'S CONTRACT: read from workspace.yaml alone, never the
 # workspace.local.yaml overlay (lib/yaml.sh merges only role_profiles inside a
 # repos[] entry, and cel doctor names anything else there). A value no lane
-# could have - not a string, not a name `cel run solo --lane` accepts, or one
+# could have - not a string, not a name `cel agent start solo --lane` accepts, or one
 # whose mailbox would be cut at 32 characters - names no lane; cel doctor
 # (doctor_repo_lane_lines) warns about it, and about a lane never started.
 ws_repo_lane() { # <wsdir> <repo> -> the declared lane's name, or nothing
@@ -570,7 +570,7 @@ ws_repo_pr_owner() { # <wsdir> <repo> [default] -> the mailbox that owns <repo>'
 # WHOSE PRS A SOLO PRODUCT TREATS AS ITS OWN, BESIDES THE WORKSPACE'S ACCOUNT:
 #   repos: [{name: widget, pr_authors: [example-bot]}]
 # - forge logins (a bot that opens PRs for the product, say) whose PRs
-# `cel solo review` records verdicts on, `cel solo land` lands (every other
+# `cel pr review` records verdicts on, `cel pr land` lands (every other
 # check unchanged, plus a `PR-author:` line in the squash body) and the
 # steward nudges about (lib/solo.sh solo_pr_author_ok, solo_owned_prs).
 # IT IS THE TEAM'S CONTRACT, like repos[].lane: read from workspace.yaml
@@ -731,7 +731,7 @@ ws_product_home() { # <wsdir> <product> -> a people id, or nothing
 # Is this login the one that runs <product>? 0 when the product has no home
 # or this login's me: is its home. Otherwise 1, and the reason on stdout -
 # FAIL CLOSED: a login that names no person is not the home of anything.
-# `cel run` refuses with the reason; `cel ws up` and the steward skip the
+# `cel agent start` refuses with the reason; `cel ws up` and the steward skip the
 # product without a word, because somebody else's product is not a fault.
 ws_product_home_check() { # <wsdir> <product>
   local home me
@@ -770,7 +770,7 @@ ws_product_dir() { # <wsdir> <product>
   fi
 }
 
-# The single source for every injection surface: cel run and the rendered
+# The single source for every injection surface: cel agent start and the rendered
 # CLAUDE.md block both call this, so policy is worded exactly once. Every
 # product is built solo, so the block describes the solo build. The optional
 # product argument names the product (repos, worktree dir, mailbox); without
@@ -797,7 +797,7 @@ ws_policy_block() { # <wsdir> [product]
     printf -- '- tickets: %s; ad-hoc refs look like %s\n' "${tsys:-unset}" "${tadhoc:-unset}"
   fi
   if [ "$merge" = "self" ]; then
-    printf -- '- merge: self - land your own PR with `cel solo land <repo>#<n>` once its review has approved the current head and the required checks are green (it checks both, and merges only that head); never `gh pr merge`\n'
+    printf -- '- merge: self - land your own PR with `cel pr land <repo>#<n>` once its review has approved the current head and the required checks are green (it checks both, and merges only that head); never `gh pr merge`\n'
   else
     printf -- '- merge: humans-only - open a PR and stop; only humans merge\n'
   fi
@@ -821,11 +821,11 @@ ws_policy_block() { # <wsdir> [product]
       rl="on $r, to lane \`$(ws_repo_pr_owner "$d" "$r")\`"
       owned="${owned:+$owned; }$rl"
     done
-    printf -- '- pr review: after opening a PR, start its reviewer with `cel run reviewer --repo <repo> --pr <n>` (pi%s, one pane per PR); it sends findings to you (`%s-orch`)%s. Fix them on the same branch, push, and tell it the new head to re-review\n' \
+    printf -- '- pr review: after opening a PR, start its reviewer with `cel agent start reviewer --repo <repo> --pr <n>` (pi%s, one pane per PR); it sends findings to you (`%s-orch`)%s. Fix them on the same branch, push, and tell it the new head to re-review\n' \
       "${rmodel:+ model $rmodel}" "$p" "${owned:+ - except on a repo a lane owns, whoever started the reviewer: $owned}"
     # An agent's verdict is never posted to the forge (lib/guard.sh refuses it
     # in every role); `review.post` no longer does anything (cel doctor says so).
-    printf -- '- review verdicts: recorded by the reviewer with `cel solo review <repo>#<n> <approved|changes> --head <reviewed-commit-sha> --by <reviewer-alias> --note "<one line>"` and reported by inbox; no agent posts a verdict to the forge (comments only)\n'
+    printf -- '- review verdicts: recorded by the reviewer with `cel pr review <repo>#<n> <approved|changes> --head <reviewed-commit-sha> --by <reviewer-alias> --note "<one line>"` and reported by inbox; no agent posts a verdict to the forge (comments only)\n'
     # Said only when the workspace declares extra reviewers or QA agents
     # (review.extra, lib/review-policy.sh), so every other workspace's block
     # is unchanged.
@@ -834,7 +834,7 @@ ws_policy_block() { # <wsdir> [product]
         ((.repos // [])[] | (.review // {}) | if type == "object" then (.extra // []) else [] end)]
       | [.[] | if type == "array" then .[] else empty end | select(type == "object" and (.focus | type) == "string")
          | (if .kind == "qa" then "qa " else "" end) + .focus] | unique | join(", ")' "$d/workspace.yaml" 2>/dev/null)" || extra=""
-    [ -z "$extra" ] || printf -- '- extra reviewers: review.extra in workspace.yaml requires a specialist reviewer or QA agent (%s) for a PR that touches its paths; `cel run reviewer` starts them with the plain one and says why, and `cel solo land` needs each one'"'"'s approval of the head (a QA agent'"'"'s `blocked` is not one)\n' "$extra"
+    [ -z "$extra" ] || printf -- '- extra reviewers: review.extra in workspace.yaml requires a specialist reviewer or QA agent (%s) for a PR that touches its paths; `cel agent start reviewer` starts them with the plain one and says why, and `cel pr land` needs each one'"'"'s approval of the head (a QA agent'"'"'s `blocked` is not one)\n' "$extra"
   fi
   local lt rpr rlane
   for r in $(ws_repo_names "$d"); do

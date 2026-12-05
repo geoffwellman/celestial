@@ -28,7 +28,7 @@ usage: cel here <verb> [args]   (inside an agent: /cel-<verb>)
   inbox                          unread mail now, without waiting for the hook
   decide                         open owner questions (core: all; others: your own)
   review [<repo>#]<pr>           start a reviewer pane for a PR
-  land [<repo>#]<pr>             merge through the checked path (cel solo land)
+  land [<repo>#]<pr>             merge through the checked path (cel pr land)
   restart                        restart this agent on its own session at end of turn
   focus <product>                core only: bring that product's agent forward
 EOF
@@ -122,7 +122,7 @@ _here_core_status() {
 }
 _here_core_relaunch() { cmd_run core --restart; }
 _here_core_restart_when_idle() {
-  _mode_when_quiet "$(_run_core_dir)/restart.lock" core "start it with cel core" \
+  _mode_when_quiet "$(_run_core_dir)/restart.lock" core "start it with cel agent start core" \
     -- _here_core_status -- _here_core_relaunch
 }
 
@@ -168,7 +168,7 @@ cmd_here() {
       [ -n "${1:-}" ] || die "usage: cel here review [<repo>#]<pr>"
       _here_target ""
       _here_pr_ref "$1"
-      _here_cel run reviewer --repo "$HERE_REPO" --pr "$HERE_PR" --workspace "$(ws_name "$HERE_WSDIR")" ;;
+      _here_cel agent start reviewer --repo "$HERE_REPO" --pr "$HERE_PR" --workspace "$(ws_name "$HERE_WSDIR")" ;;
     land)
       [ "$who" != core ] || die "cel here land: core does not land PRs - the product's agent does"
       [ -n "${1:-}" ] || die "usage: cel here land [<repo>#]<pr>"
@@ -184,7 +184,7 @@ cmd_here() {
         case "$rc" in
           0) printf 'core restarts on its own session once this turn ends\n' ;;
           3) printf 'a restart of core is already pending\n' ;;
-          *) die "cel here restart: could not schedule it - run: cel core --restart" ;;
+          *) die "cel here restart: could not schedule it - run: cel agent start core --restart" ;;
         esac
       else
         # A lane restarts itself, never the product's main agent.
@@ -193,7 +193,7 @@ cmd_here() {
         case "$rc" in
           0) printf '%s restarts on its own session once this turn ends\n' "$me" ;;
           3) printf 'a restart of %s is already pending\n' "$me" ;;
-          *) die "cel here restart: could not schedule it - run: cel run solo --product $HERE_PRODUCT${CEL_LANE:+ --lane $CEL_LANE} --restart" ;;
+          *) die "cel here restart: could not schedule it - run: cel agent start solo --product $HERE_PRODUCT${CEL_LANE:+ --lane $CEL_LANE} --restart" ;;
         esac
       fi ;;
     focus)
