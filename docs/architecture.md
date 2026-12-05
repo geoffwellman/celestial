@@ -252,7 +252,7 @@ A consequence: a different user or a container running as one (a preview
 server under another account, a bind mount read by another uid) can no longer
 read files a reviewer wrote; the owner's own processes can. Its launch creates
 `<ws>/.cel/reviews/pr-<n>` (and a QA agent's `qa-<focus>.shots`) 0700, and
-`cel solo review --qa ... --evidence` copies into `.cel/qa-evidence/` 0700/0600.
+`cel pr review --qa ... --evidence` copies into `.cel/qa-evidence/` 0700/0600.
 Retirement (`tools/reviewers/retire.mjs`) refuses evidence a group or other
 user can write (`unsafe_evidence_permissions`) and stays that strict; what an
 earlier launch under umask 002 left group-writable is tightened by the next
@@ -303,7 +303,7 @@ carries `CEL_ROLE` must agree on `CEL_ROLE`, `CEL_PRODUCT`, `CEL_INBOX_ME`,
 `export` or a variable-held name is refused, and so is a role with no launch
 above it (detached by `setsid` or a double fork). A process that execs a
 fresh environment carrying `CEL_ROLE` is its own nearest launch; that
-spelling is the guard's to refuse. `cel forge`'s writes run the same check.
+spelling is the guard's to refuse. `cel pr`'s writes run the same check.
 Nothing in the environment skips or redirects it: its test seam, a fixture
 proc root in `CEL_PROC_DIR` (also read by lib/inbox.sh and lib/run.sh), is
 honoured only for a process under that checkout's own `tests/run.sh`
@@ -649,14 +649,14 @@ job's log as plain text. Run and job ids are the API's (the web UI's run
 number is shown beside them as `web #N`, never taken as an id); `run list
 --sha <head>` lists a commit's runs with their job ids, and a web page is
 mapped to ids only through Forgejo's own `html_url` of the run and job, else
-refused. `cel forge` puts them on the command line (`repo`, `whoami`, `pr
-view|checks|reviews|list|create|close|ready`, `run list|view|logs|rerun`,
+refused. `cel pr`, `cel ci` and `cel repo` put them on the command line (`repo info`, `repo whoami`, `pr
+view|checks|reviews|list|open|close|ready`, `ci list|view|logs|rerun`,
 `--json` for the normalised value). The guard leaves its reads - CI runs and
-job logs included - to every role; it refuses `pr create` to orchestrators
+job logs included - to every role; it refuses `pr open` to orchestrators
 and core, as it refuses `gh pr create`, and a reviewer never opens a PR; `pr
 close`, `pr ready` and `run rerun` belong to the product's own agent (solo or
 orchestrator) alone, refused to core, root, members and reviewers.
-`cel forge` itself decides who is asking (`_forge_cli_authorise`), and only
+`cel pr` itself decides who is asking (`_forge_cli_authorise`), and only
 positively: `CEL_ROLE` solo or orchestrator AND a product - `CEL_PRODUCT`
 and/or its `<product>-orch` mailbox, agreeing when both are set - that owns
 the repo, and that identity must be its launch's (`cel_launch_identity`,
@@ -672,7 +672,7 @@ it or it is a migrated Forgejo PR (author `Ghost`). Every agent acts as that
 one account, so authorship cannot tell one agent's PR from another's on the
 same product - that is the limit. Closing never deletes the branch; a rerun
 keeps the head, so an approval of it stands.
-There is no merge verb: merging goes through `cel solo land`. The same writes
+There is no merge verb: merging goes through `cel pr land`. The same writes
 by hand - curl at a forge API with a body or a non-GET method in any
 spelling, `tea api` beyond a plain GET, tea's write verbs - are refused to
 orchestrators, root, core and solo agents alike; no role may read, copy
@@ -680,7 +680,7 @@ or write `~/.config/cel/forge` (by
 shell, or by the native read and edit tools where the guard hook runs); no
 role may source `lib/forge.sh` or call its `_forge_*`/`forge_*` functions
 (also in `bash -c`, `$(...)`, `eval`, or through a variable holding the
-name), which carry the token without `cel forge`'s checks; and no role may
+name), which carry the token without `cel pr`'s checks; and no role may
 run any `cel` command on a line that sets a `CEL_*` or `HERDR_*` variable,
 even to empty (`VAR=`, `env VAR=`, `export`, `declare`), or any variable
 whose name the guard cannot read - an expansion (`export $X=1`, `eval
@@ -689,11 +689,11 @@ another product, lead, member or mailbox (`CEL_GUARD_ALLOW_ONCE`, the human's
 approval, does not count; `cel inbox send --from` is a flag), or that hands
 `cel`'s own bash shell code (`BASH_ENV=`, `ENV=`, `SHELLOPTS=`, `BASHOPTS=`,
 a `BASH_FUNC_` spelling, `export -f`, `declare -fx`). Shedding one
-(`unset`, `env -u`, `env -i`, `setsid`) is left to `cel forge` and `cel
+(`unset`, `env -u`, `env -i`, `setsid`) is left to `cel pr` and `cel
 team`, which change nothing for a process with no agent identity. Like the rest of
 the guard these are tripwires matched as text, not a sandbox: a script file
 that sources the library, or a name assembled at run time, still runs -
-which is why `cel forge` checks who is asking itself.
+which is why `cel pr` checks who is asking itself.
 
 A forge review verdict is a person's. No role - reviewers and panes outside
 any workspace included - posts an approval or a request for changes: `gh pr
@@ -708,7 +708,7 @@ case-folded and without a `#fragment`; wrappers are stripped with their
 options (`env -u X`, `/usr/bin/env`, `xargs -n1`, `xargs -I{}`, `sudo -u`);
 a path split by a newline inside a quoted string is read joined as well. No role
 sets, imports or deletes a `gh alias` either, since an alias hides what a
-later `gh` command runs. An agent's verdict is recorded with `cel solo
+later `gh` command runs. An agent's verdict is recorded with `cel pr
 review` and reported by inbox - the reviewer role and the rendered policy
 say so, and the retired `review.post: github` no longer posts anything
 (`cel doctor` warns where it is still set). Comments (`gh pr review
@@ -764,7 +764,7 @@ that does not finish in time (`CEL_GUARD_TIMEOUT`, 10 s for the claude and
 omp/pi adapters; OpenCode's 15 s) refuses the call in every adapter.
 
 The binaries that see a token or decide a write are not the caller's to
-choose. Every forge operation (`cel forge`, and the library under `cel solo
+choose. Every forge operation (`cel pr`, and the library under `cel pr
 land`, the reviewer's PR facts and the steward) and every `cel team` verb runs
 on `cel_tool_path` (lib/common.sh): the system directories, then this user's
 `~/.local/bin` (its home read from `/etc/passwd`, not `$HOME`), never the
@@ -779,7 +779,7 @@ planted first on the caller's `PATH` is never handed the token.
 resolved and passes as arguments; it reads neither from its environment.
 That is for a GitHub repo: the bash side also passes the repo's forge and
 owner/name (`forge_repo`), and a Forgejo repo's PR state is read with `cel
-forge pr view` as the workspace - never from GitHub, whose mirror numbers
+pr view` as the workspace - never from GitHub, whose mirror numbers
 other PRs the same - and must name exactly that owner/name and PR. `cel gc`
 judges a Herdr reviewer of a Forgejo repo the same way (`forge_pr_view`,
 same checks; anything else is UNKNOWN, kept), a GitHub repo's by the
@@ -839,7 +839,7 @@ rule.
   sending anything, then posts `Do: squash`, `head_commit_id` and
   `delete_branch_after_merge`.
 
-`cel solo land` and `cel solo review` (`lib/solo.sh`), the steward's list of
+`cel pr land` and `cel pr review` (`lib/solo.sh`), the steward's list of
 solo PRs ready to land (`solo_ready_prs`) and the reviewer's PR facts (`cel
 run reviewer`, `lib/run.sh`) speak to the PR's forge through these
 operations, so a Forgejo repo opens, reviews and lands like a GitHub one: the
@@ -902,7 +902,7 @@ the head, copied to `.cel/qa-evidence/<repo>-pr-<n>/<slot>/` and listed in the
 verdict. Its model resolves `role_profiles.qa`, then `role_profiles.reviewer`,
 then `review.model`. Retiring it (`reviewer_checkout_release`, which `cel gc`
 calls for a closed PR, a gone pane and a finished QA agent;
-`reviewer_retire_target` for Rex and `cel solo land`) stops that preview and
+`reviewer_retire_target` for Rex and `cel pr land`) stops that preview and
 removes its checkout through `preview_qa_stop`, and releases the agent's own
 checkout (a Rex one keeps it as native evidence); the steward's
 `preview_sweep` still stops any preview of a closed PR.
@@ -912,7 +912,7 @@ the forge's decision, at the head) and `solo_extra_approvals` (each required
 extra agent's own verdict at the head, computed from the PR's files at
 that moment, `blocked` never an approval; a hand-started one that is not
 required counts only when its `changes` is at the head, and then blocks).
-`cel solo land`, `solo_ready_prs` (the steward's land nudge) and `cel solo
+`cel pr land`, `solo_ready_prs` (the steward's land nudge) and `cel pr
 approvals` (the dashboard's PR approval) all call them.
 
 Every `CEL_ROLE=reviewer` - plain, focus and QA - is one guard class,
@@ -927,7 +927,7 @@ to the PR's current head, `lib/review.sh`, refused to every other role -
 writes and forge writes by hand are refused, and
 `guard_override_honoured` gives it no one-off
 override. A QA preview's evidence binding, private `HOME` and stop retry live
-in `lib/solo.sh` (`cel solo review --qa` needs the slot's preview record at
+in `lib/solo.sh` (`cel pr review --qa` needs the slot's preview record at
 that head; evidence is copied with sha256 and size) and `lib/preview.sh` (a
 failed stop keeps the record; `preview_sweep` stops a QA preview whose owner
 is no longer live).
@@ -961,7 +961,7 @@ or a mailbox the 32-character cut would change) names no lane. Its callers:
 - the rendered policy, which names the lane on the repo's line and in the
   `pr review` line.
 
-`cel solo land` addresses no agent (its refusals name reviewers and start
+`cel pr land` addresses no agent (its refusals name reviewers and start
 commands), so it needs no owner. `doctor_repo_lane_lines` (`lib/doctor.sh`)
 warns about an invalid value and about a lane with no lane-state record
 (`.cel/solo/<product>/lane-<lane>`, made at its first launch).
@@ -979,9 +979,9 @@ cannot pass as `app/<name>`. An entry that is not login-shaped
 (`_WS_LOGIN_RE`: login characters, an optional `app/` prefix) names nobody,
 and `doctor_repo_pr_authors_lines` fails it. Its callers:
 
-- `cel solo review` records an approval only on such a PR, and its refusal
+- `cel pr review` records an approval only on such a PR, and its refusal
   of any other names the `pr_authors` line to add (`solo_pr_author_hint`);
-- `cel solo land` refuses any other PR the same way, and for a `listed` one
+- `cel pr land` refuses any other PR the same way, and for a `listed` one
   adds `PR-author: <login> (allowed by repos[].pr_authors)` to the squash
   body above `Landed-by:`; every other check is unchanged;
 - the steward lists open PRs once per repo per tick (`solo_owned_prs_load`):
@@ -993,9 +993,9 @@ and `doctor_repo_pr_authors_lines` fails it. Its callers:
   loads in its own shell; the two solo lists read it from their subshells).
   An author whose list cannot be read is skipped with a warning; the repo is
   dropped for the tick only when no list could be read. No land acts on a
-  list: `cel solo land` re-reads the PR it is given.
+  list: `cel pr land` re-reads the PR it is given.
 
-`cel solo approvals` decides no ownership: it reports the reviews `cel solo
+`cel pr approvals` decides no ownership: it reports the reviews `cel pr
 land` would count for any PR it is given, so a listed author's PR reads the
 same as the account's own.
 

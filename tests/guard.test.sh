@@ -343,7 +343,7 @@ test_no_agent_sources_lib_forge_or_calls_its_functions() {
   )
   for role in orchestrator root core solo other; do
     for c in "${calls[@]}"; do
-      case "$(guard_classify "$role" "$c")" in "deny lib/forge.sh is cel"*"use cel forge"*) ;; *) echo "$role allowed: $c"; return 1;; esac
+      case "$(guard_classify "$role" "$c")" in "deny lib/forge.sh is cel"*"use cel pr"*) ;; *) echo "$role allowed: $c"; return 1;; esac
     done
     for c in 'cat lib/forge.sh' 'grep -n _forge_fj lib/forge.sh' 'sed -n 1,40p lib/forge.sh' 'bash -n lib/forge.sh' \
              'bash tests/run.sh forge.test.sh' 'cel forge pr view gizmo#3' 'cel forge run logs gizmo 15 --tail 50'; do
@@ -550,7 +550,7 @@ test_hook_blocks_an_orchestrator_commit_with_a_reason() {
   _gws
   _hook "$T/repos/widget" Bash '{"command":"git commit -m x"}' && { echo "hook allowed a commit"; rm -rf "$T"; return 1; }
   assert_contains "$HOOK_ERR" "celestial guard (orchestrator pane)"
-  assert_contains "$HOOK_ERR" "cel solo land"
+  assert_contains "$HOOK_ERR" "cel pr land"
   rm -rf "$T"
 }
 test_hook_blocks_an_orchestrator_edit_tool_under_repos() {
@@ -968,7 +968,7 @@ test_no_role_posts_a_forge_review_verdict() {
              'tea pr approve 3' 'tea pulls lgtm 3' 'tea pr reject 3 no' 'tea pr review 3' 'tea --repo o/r pr a 3' \
              'tea api -X POST repos/o/r/pulls/3/reviews -f event=APPROVED'; do
       v="$(_fv "${e%%|*}" "${e#*|}" "$c")"
-      case "$v" in deny*cel\ solo\ review*) ;; *) echo "CEL_ROLE=${e%%|*} at ${e#*|}: '$c' -> $v"; rm -rf "$T"; return 1 ;; esac
+      case "$v" in deny*cel\ pr\ review*) ;; *) echo "CEL_ROLE=${e%%|*} at ${e#*|}: '$c' -> $v"; rm -rf "$T"; return 1 ;; esac
     done
   done
   rm -rf "$T"
@@ -1000,14 +1000,14 @@ test_no_role_posts_a_forge_verdict_by_a_bypass_spelling() {
              'curl -XPOST https://api.github.com/repos/o/r/pulls/5/%72eviews' \
              'tea pr r 5' 'tea pr rej 5 no' 'tea pr rev 5' 'tea pr ap 5' 'tea pr l 5' 'tea pull a 5' 'tea pu approve 5'; do
       v="$(_fv "${e%%|*}" "${e#*|}" "$c")"
-      case "$v" in deny*cel\ solo\ review*) ;; *) echo "CEL_ROLE=${e%%|*} at ${e#*|}: '$c' -> $v"; rm -rf "$T"; return 1 ;; esac
+      case "$v" in deny*cel\ pr\ review*) ;; *) echo "CEL_ROLE=${e%%|*} at ${e#*|}: '$c' -> $v"; rm -rf "$T"; return 1 ;; esac
       ! guard_override_honoured solo "CEL_GUARD_ALLOW_ONCE=1 $c" || { echo "the override covers '$c'"; rm -rf "$T"; return 1; }
     done
   done
   # a graphql read the guard can read, and tea's non-verdict verbs, are not verdicts
   for c in 'gh api graphql -f query="query { viewer { login } }"' 'tea pr reply 5 1 x' 'tea pr resolve 9' \
            'tea pr reopen 5' 'tea pr 5' 'xargs -r gh pr view 5' 'env -u X gh pr review 5 --comment -b ok'; do
-    case "$(_fv solo repos/widget "$c")" in *cel\ solo\ review*) echo "refused as a verdict: '$c'"; rm -rf "$T"; return 1 ;; esac
+    case "$(_fv solo repos/widget "$c")" in *cel\ pr\ review*) echo "refused as a verdict: '$c'"; rm -rf "$T"; return 1 ;; esac
   done
   rm -rf "$T"
 }
@@ -1042,7 +1042,7 @@ test_forge_review_comments_and_reads_are_not_verdicts() {
              'curl -s https://api.github.com/repos/o/r/pulls/3/reviews' 'tea api repos/o/r/pulls/3/reviews' \
              'cel forge pr reviews widget#3'; do
       v="$(_fv "$r" "${e#*|}" "$c")"
-      case "$v" in *cel\ solo\ review*) echo "CEL_ROLE=$r at ${e#*|}: '$c' refused as a verdict"; rm -rf "$T"; return 1 ;; esac
+      case "$v" in *cel\ pr\ review*) echo "CEL_ROLE=$r at ${e#*|}: '$c' refused as a verdict"; rm -rf "$T"; return 1 ;; esac
       case "$r:$c" in member:gh\ pr\ *|member:cel\ *|member:tea\ *|member:curl\ *) continue ;; esac
       assert_eq "$v" allow || { echo "CEL_ROLE=$r at ${e#*|}: '$c'"; rm -rf "$T"; return 1; }
     done
@@ -1056,7 +1056,7 @@ test_hook_override_does_not_cover_a_forge_verdict() {
   _gws
   _hook "$T/repos/widget" Bash '{"command":"CEL_GUARD_ALLOW_ONCE=1 gh pr review 3 --approve"}' \
     && { echo "the override posted an approval"; rm -rf "$T"; return 1; }
-  assert_contains "$HOOK_ERR" "cel solo review" || { rm -rf "$T"; return 1; }
+  assert_contains "$HOOK_ERR" "cel pr review" || { rm -rf "$T"; return 1; }
   case "$HOOK_ERR" in *"prefix it"*) echo "the override was offered for a verdict"; rm -rf "$T"; return 1;; esac
   _hook /tmp Bash '{"command":"CEL_GUARD_ALLOW_ONCE=1 tea pr approve 3"}' \
     && { echo "a pane outside the plane approved"; rm -rf "$T"; return 1; }
@@ -1082,7 +1082,7 @@ test_omp_adapter_refuses_a_forge_verdict_and_override() {
   _gws
   local out
   out="$(CEL_ROLE=solo _omp_guard "$T/repos/widget" 'gh pr review 3 --approve')"
-  assert_contains "$(jq -r .reason <<<"$out")" "cel solo review" || { rm -rf "$T"; return 1; }
+  assert_contains "$(jq -r .reason <<<"$out")" "cel pr review" || { rm -rf "$T"; return 1; }
   out="$(CEL_ROLE=solo _omp_guard "$T/repos/widget" 'CEL_GUARD_ALLOW_ONCE=1 gh pr review 3 -a')"
   assert_eq "$(jq -r .block <<<"$out")" true || { rm -rf "$T"; return 1; }
   case "$(jq -r .reason <<<"$out")" in *"prefix it"*) echo "omp offered the override for a verdict"; rm -rf "$T"; return 1;; esac
@@ -1194,7 +1194,7 @@ test_every_adapter_reads_a_newline_as_a_separator() {
   _gws
   CEL_ROLE=solo _hook "$T/repos/widget" Bash '{"command":"true\ngh pr merge 3"}' \
     && { echo "claude hook allowed a newline-led merge"; rm -rf "$T"; return 1; }
-  assert_contains "$HOOK_ERR" "cel solo land" || { rm -rf "$T"; return 1; }
+  assert_contains "$HOOK_ERR" "cel pr land" || { rm -rf "$T"; return 1; }
   CEL_ROLE=solo _hook "$T/repos/widget" Bash '{"command":"cat > f <<'"'"'EOF'"'"'\ngh pr merge 3\nEOF"}' \
     || { echo "claude hook refused a heredoc: $HOOK_ERR"; rm -rf "$T"; return 1; }
   local out
@@ -1555,4 +1555,44 @@ test_guard_reads_old_command_names_as_their_new_ones() {
     'cel --workspace w build-slot cargo test' '/opt/cel/bin/cel box diag' 'cel boxes' 'cel host budget' | _guard_normalise)" \
     "$(printf '%s\n' 'cel host build-slot -- cargo test' 'cel host budget --json' 'cel host space' \
     'cel host build-slot cargo test' 'cel host diag' 'cel boxes' 'cel host budget')"
+}
+
+# EVERY OLD SPELLING IS JUDGED AS ITS NEW ONE (lib/renames.sh, the guard's
+# _guard_normalise): in every pane a role stands in, `cel forge ...` and
+# `cel solo ...` get exactly the verdict of `cel pr`, `cel ci` and `cel repo`
+# - allowed where the new one is, refused where it is, with the same words.
+_GUARD_RENAMED_PAIRS=(
+  'cel forge pr view widget#3 --json|cel pr view widget#3 --json'
+  'cel forge pr checks widget#3|cel pr checks widget#3'
+  'cel forge pr reviews widget#3|cel pr reviews widget#3'
+  'cel forge pr list widget|cel pr list widget'
+  'cel forge pr create widget --head b --base main --title t --body-file f|cel pr open widget --head b --base main --title t --body-file f'
+  'cel forge pr close widget#3|cel pr close widget#3'
+  'cel forge pr ready widget#3|cel pr ready widget#3'
+  'cel forge run list widget --sha 0123|cel ci list widget --sha 0123'
+  'cel forge run view widget 15|cel ci view widget 15'
+  'cel forge run logs widget 15|cel ci logs widget 15'
+  'cel forge run rerun widget 15|cel ci rerun widget 15'
+  'cel forge repo widget|cel repo info widget'
+  'cel forge whoami widget|cel repo whoami widget'
+  'cel solo land widget#3|cel pr land widget#3'
+  'cel solo approvals widget#3 --json|cel pr approvals widget#3 --json'
+  'cel solo review widget#3 approved --head 0123456789abcdef0123456789abcdef01234567 --by widget-pr-3|cel pr review widget#3 approved --head 0123456789abcdef0123456789abcdef01234567 --by widget-pr-3'
+  'cd /x && cel -C alpha solo land widget#3|cd /x && cel -C alpha pr land widget#3'
+)
+test_old_pr_ci_repo_spellings_get_the_new_ones_verdict_in_every_pane() {
+  _team_ws
+  local e p old new vo vn seen_allow=0 seen_deny=0
+  for e in "${_FV_ROLES[@]}"; do
+    for p in "${_GUARD_RENAMED_PAIRS[@]}"; do
+      old="${p%%|*}" new="${p#*|}"
+      vo="$(_fv "${e%%|*}" "${e#*|}" "$old")"
+      vn="$(_fv "${e%%|*}" "${e#*|}" "$new")"
+      assert_eq "$vo" "$vn" || { echo "${e}: $old"; rm -rf "$T"; return 1; }
+      case "$vn" in allow) seen_allow=1 ;; deny*) seen_deny=1 ;; esac
+    done
+  done
+  # the pairs reach both verdicts, so the equality above is not vacuous
+  assert_eq "$seen_allow$seen_deny" 11 || { rm -rf "$T"; return 1; }
+  rm -rf "$T"
 }

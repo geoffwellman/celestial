@@ -30,7 +30,7 @@ compatibility but no longer selects the reviewer runtime: a value other than
 selects the requested model, and `review.thinking` (optional) the reviewer's
 reasoning level over the workspace's `thinking:` - clamped to what pi accepts,
 as for any role; a profile bound to the reviewer, or `--thinking`, still wins. A reviewer delivers one verdict per round with
-`cel solo review <repo>#<n> approved|changes --head <sha> --by <alias>`, bound
+`cel pr review <repo>#<n> approved|changes --head <sha> --by <alias>`, bound
 to the exact commit it read, and mails its findings to the product agent,
 which fixes, pushes and asks for re-review; you hear about it only on approval
 or escalation. A steward tick (every 5 minutes by default, deterministic,
@@ -52,7 +52,7 @@ It is a reviewer of its own: the pack is appended to the reviewer role, it is
 named `<repo>-pr-<n>-review-<focus>` (`atlas-web-pr-41-review-security`; a
 name cut to 32 characters into another reviewer's is refused), has its own
 pane, checkout and mailbox, and counts against the box's helper budget like
-any reviewer. It records with `cel solo review atlas-web#41 approved|changes
+any reviewer. It records with `cel pr review atlas-web#41 approved|changes
 --head <sha> --by <its alias> --focus security`. A caller launched as a
 reviewer signs only as itself, on the plain slot as on a focus one: `--by`
 must equal the mailbox its launch line gave it (`CEL_INBOX_ME`, with
@@ -86,12 +86,12 @@ whole segment spans any number of directories (`**/*token*` matches
 malformed is skipped: a bad entry, a `review:` that is not a map, a key in
 it Celestial does not know (workspace-wide `runtime`, `model`, `thinking`, the retired `post`,
 `extra`; on a repo only `extra` - so `extras:` is an error), and two
-`repos:` entries of one name each refuse `cel run reviewer` and `cel solo
+`repos:` entries of one name each refuse `cel run reviewer` and `cel pr
 land` for the repos they reach, and `cel doctor` names them. With a policy, `cel run reviewer --repo r
 --pr n` starts (or reuses) the plain reviewer and then every extra reviewer
 whose paths match a file the PR touches now, saying which and why.
 
-`cel solo land` then requires an approval of the exact current head from
+`cel pr land` then requires an approval of the exact current head from
 every reviewer the policy requires for that PR - the plain one and each
 matching extra one, computed from the PR's files at land time - and counts an
 extra one only by a verdict its own alias recorded. A missing or stale one is
@@ -103,7 +103,7 @@ nothing and a verdict for an older head holds nothing up, but its `changes`
 at the head being merged blocks the land, as a red check does - a finding at
 that head is a finding whoever asked for it. The steward's "approved and
 green, land it" nudge and the dashboard's PR approval use the same rule;
-`cel solo approvals <repo>#<n> [--json]` shows each reviewer the PR needs and
+`cel pr approvals <repo>#<n> [--json]` shows each reviewer the PR needs and
 its word on the current head.
 
 ## QA agents: the change run, not read
@@ -136,7 +136,7 @@ started for. It drives that in a real browser (or a device or simulator for
 `mobile-device`), walks what the PR claims and its edges, and records
 
 ```sh
-cel solo review atlas-web#41 approved|changes|blocked --head <sha> \
+cel pr review atlas-web#41 approved|changes|blocked --head <sha> \
   --by atlas-web-pr-41-qa-browser --qa browser --evidence login-<head12>.png --note "..."
 ```
 
@@ -149,14 +149,14 @@ characters of the head it shows - is copied (bytes, sha256, size) to
 means it could not run the change (no `preview:` block, a build that will not
 start, no browser or simulator) and says why in `--note`: land treats it as
 not approved and names the agent, why it was blocked and how to start it.
-Land, the steward's nudge, `cel solo approvals` and the dashboard read QA
+Land, the steward's nudge, `cel pr approvals` and the dashboard read QA
 agents through the same rule as extra reviewers - one rule, no second one; a
 hand-started QA agent the policy does not require is advisory, and its
 `changes` at the head blocks the land.
 
 Retiring it takes its preview with it: `cel gc` closing it (its approval of
 the current head, quiet for the window, or its PR closed, Herdr or Rex) and
-`cel solo land` retiring it stop its `cel preview --qa` server and remove that
+`cel pr land` retiring it stop its `cel preview --qa` server and remove that
 preview's checkout and its own checkout (a checkout a retained Rex retirement
 packet still cites is kept, as for any reviewer). A server that will not stop
 keeps its record, the retirement says so, and the steward's preview sweep
@@ -204,7 +204,7 @@ with no target folder, config, `-Z`, `-C` or toolchain, at most one
 shared target:
 [docs/what-lives-where.md](what-lives-where.md#reviewers-cargo-builds));
 gh reads, `gh pr comment` and `gh pr review --comment`. Everything else -
-pushes, merges by any tool, `cel solo land`, `cel afk|release|update|learn
+pushes, merges by any tool, `cel pr land`, `cel afk|release|update|learn
 add|mode|decide
 ask|ws|team|run|gc`, starting or stopping agents or panes - is refused, and
 no `CEL_GUARD_ALLOW_ONCE=1` override is honoured for a reviewer: nobody
@@ -214,7 +214,7 @@ A reviewer's checkout moves only through `cel review sync` (`lib/review.sh`),
 run in it: after the author pushes fixes, it asks the PR's forge for the
 current head, fetches `pull/<n>/head` and checks out exactly that commit,
 detached, then prints it - the head the re-review reads, tests and passes to
-`cel solo review --head`. It refuses while the checkout has uncommitted
+`cel pr review --head`. It refuses while the checkout has uncommitted
 changes (untracked files included), in any directory but the checkout its
 launch named (`CEL_REVIEW_CHECKOUT`), and for any launch role but reviewer;
 the guard refuses `cel review` to every other role. `git checkout` and `git

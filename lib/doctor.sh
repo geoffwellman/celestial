@@ -290,7 +290,7 @@ doctor_pi_anthropic_lines() { # <wsdir> <workspace name> -> one status line or n
 doctor_review_post_line() { # <wsdir> <workspace name> -> one warning line or nothing
   local p; p="$(ws_review "$1" post 2>/dev/null)"
   [ -n "$p" ] || return 0
-  printf '%s: review.post: %s no longer posts verdicts - a reviewer records its verdict with cel solo review and reports it by inbox; on the forge an agent only comments. Remove review.post\n' "$2" "$p"
+  printf '%s: review.post: %s no longer posts verdicts - a reviewer records its verdict with cel pr review and reports it by inbox; on the forge an agent only comments. Remove review.post\n' "$2" "$p"
 }
 
 # The host's own settings moved from `box:` to `host:` in config.yaml
@@ -339,7 +339,7 @@ doctor_repo_lane_lines() { # <wsdir> <workspace name> -> warning lines, or nothi
 }
 
 # EXTRA PR AUTHORS (repos[].pr_authors, lib/workspace.sh ws_repo_pr_authors)
-# widen whose PRs `cel solo land` merges, so a malformed one is an error: a
+# widen whose PRs `cel pr land` merges, so a malformed one is an error: a
 # value that is not a list, or an entry that is not a login-shaped string
 # (_WS_LOGIN_RE), names nobody and is ignored - and the owner meant someone.
 # One line per repo with a problem.
@@ -589,13 +589,13 @@ check_workspaces() {
     remote="$(registry_remote "$n")"
     [ -n "$remote" ] || c_warn "$n is local-only (cel ws push $n to publish)"
     doctor_github_account "$n" "$path" || fail=1
-    # The review policy, read exactly as `cel solo land` reads it: an error
+    # The review policy, read exactly as `cel pr land` reads it: an error
     # here is a land that refuses (lib/review-policy.sh).
     local rp_line rp_out
     rp_out="$(. "$CEL_ROOT/lib/review-policy.sh" && review_policy_problems "$path")"
     while IFS= read -r rp_line; do
       [ -n "$rp_line" ] || continue
-      c_err "$n: $rp_line - cel solo land refuses its PRs until it is fixed"; fail=1
+      c_err "$n: $rp_line - cel pr land refuses its PRs until it is fixed"; fail=1
     done <<<"$rp_out"
 
     # A MAILBOX WITH NO READER IS A FAULT, NOT SILENCE. `root` is a name - the
@@ -620,7 +620,7 @@ check_workspaces() {
       gate="$(ws_repo_get "$path" "$r" gate)"
       if [ -z "$gate" ] || [ "$gate" = null ]; then
         # Without a gate the only verification is a reviewer's prose, and
-        # `cel solo land` has nothing to refuse on. Said every doctor run
+        # `cel pr land` has nothing to refuse on. Said every doctor run
         # until someone declares one.
         c_warn "$n/$r: no test gate declared - verification here is prose; set repos[].gate to a command that fails when the code is wrong"
       elif [ -n "$gate" ]; then

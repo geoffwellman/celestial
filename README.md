@@ -8,7 +8,7 @@ Antigravity CLI), and runs each product's agent in a visible
 [herdr](https://herdr.dev) pane or Rex session.
 The product agent plans, writes, tests and opens pull requests itself; every
 PR gets its own reviewer agent, and the product agent lands it through one
-checked path (`cel solo land`) under your workspace policy. You stay at the
+checked path (`cel pr land`) under your workspace policy. You stay at the
 controls: inspect the work, answer blockers and make the decisions that need a
 human.
 
@@ -33,7 +33,7 @@ visibility and housekeeping around the agents:
   ticket schemes, runtimes and reviewers once; every agent launched there gets
   them in its system prompt.
 - **Every PR is reviewed and landed the same way.** A per-PR reviewer records
-  a verdict bound to the exact head; `cel solo land` merges only that head,
+  a verdict bound to the exact head; `cel pr land` merges only that head,
   green, under the workspace's merge policy.
 - **The box cleans up after itself.** A steward tick collects merged
   worktrees, nudges stalled reviews, and names anything waiting on a human.
@@ -115,7 +115,7 @@ restores.
 workspaces and products, `cel core`, a workspace with its own GitHub account,
 solo lanes and the `/cel-<verb>` commands inside an agent.
 **[Solo mode](docs/solo-mode.md)** is the build-review-land loop and every
-check `cel solo land` makes; **[Feature teams](docs/feature-teams.md)** are
+check `cel pr land` makes; **[Feature teams](docs/feature-teams.md)** are
 roles, focus packs, events and verdicts under the product's lead.
 
 **[Runtimes](docs/runtimes.md)**: install, pin, launch, skills, resume, inbox
@@ -213,14 +213,14 @@ stderr (the table is `lib/renames.sh`):
 | `cel drive list · tail · send · receipt` | see an orchestrator's conversation (from its session file) and mail it as owner, with a receipt |
 | `cel afk on · off · status · log · resolve-thread · rebase-retry` | away from keyboard: the factory may land approved, green, gate-verified PRs and rebase ones pushed behind - nothing else |
 | **PRs** | |
-| `cel solo review · land <repo>#<n>` | record a reviewer's verdict bound to the head (`--focus f` for an extra reviewer; `--qa f --evidence file...` for a QA agent, which may also say `blocked`) / merge a PR approved by every required reviewer and QA agent, green |
-| `cel solo approvals <repo>#<n>... [--json]` | each reviewer a PR needs and its word on the current head, by land's rule |
+| `cel pr review · land <repo>#<n>` | record a reviewer's verdict bound to the head (`--focus f` for an extra reviewer; `--qa f --evidence file...` for a QA agent, which may also say `blocked`) / merge a PR approved by every required reviewer and QA agent, green |
+| `cel pr approvals <repo>#<n>... [--json]` | each reviewer a PR needs and its word on the current head, by land's rule |
 | `cel preview <repo>#<pr>` | run an open PR's head ([Previews](docs/background-services.md#previews-cel-preview)) |
-| `cel forge repo · whoami <repo>` | a repo's forge (GitHub or Forgejo) and the account this workspace acts as on it |
-| `cel forge pr view · checks · reviews · list · create <repo>[#<n>]` | a PR in Celestial's words on GitHub or Forgejo alike (`--json` for the normalised value) |
-| `cel forge pr close <repo>#<n> [--comment-file f]` · `cel forge pr ready <repo>#<n>` | close a PR (the comment posted first, the branch kept) or take it out of draft (Forgejo: the `WIP:` title prefix removed; a no-op if it is not a draft) - only the product's own agent (`CEL_ROLE` solo or orchestrator, its product from `CEL_PRODUCT` or its `<product>-orch` mailbox), on its OWN product's repos and its own account's PRs (or a migrated Forgejo PR, author Ghost). A process with no agent identity is refused: the owner closes or readies PRs in the forge's web UI (Forgejo or GitHub) or with `gh` |
-| `cel forge run list <repo> [--branch b] [--sha <head>] · view <repo> <run-id> · logs <repo> <job-id> [--tail N] [--raw]` | CI runs, a run's jobs and a job's log, read-only for every role: Forgejo Actions over its API (no web login, no token in the agent's hands), GitHub through `gh run`; ids are the API's (the web page's run number shows as `web #N`), `--sha` lists a commit's runs with their job ids, and `view`/`logs` also take a run's or job's web page when it maps exactly; `logs` drops per-line timestamps unless `--raw` |
-| `cel forge run rerun <repo> <job-id>` | run one job again on the same head (an approval of it stands) - only the product's own agent on its own product's repos; the owner reruns in the forge's web UI or with `gh run rerun` |
+| `cel repo info · whoami <repo>` | a repo's forge (GitHub or Forgejo) and the account this workspace acts as on it |
+| `cel pr view · checks · reviews · list · open <repo>[#<n>]` | a PR in Celestial's words on GitHub or Forgejo alike (`--json` for the normalised value) |
+| `cel pr close <repo>#<n> [--comment-file f]` · `cel pr ready <repo>#<n>` | close a PR (the comment posted first, the branch kept) or take it out of draft (Forgejo: the `WIP:` title prefix removed; a no-op if it is not a draft) - only the product's own agent (`CEL_ROLE` solo or orchestrator, its product from `CEL_PRODUCT` or its `<product>-orch` mailbox), on its OWN product's repos and its own account's PRs (or a migrated Forgejo PR, author Ghost). A process with no agent identity is refused: the owner closes or readies PRs in the forge's web UI (Forgejo or GitHub) or with `gh` |
+| `cel ci list <repo> [--branch b] [--sha <head>] · view <repo> <run-id> · logs <repo> <job-id> [--tail N] [--raw]` | CI runs, a run's jobs and a job's log, read-only for every role: Forgejo Actions over its API (no web login, no token in the agent's hands), GitHub through `gh run`; ids are the API's (the web page's run number shows as `web #N`), `--sha` lists a commit's runs with their job ids, and `view`/`logs` also take a run's or job's web page when it maps exactly; `logs` drops per-line timestamps unless `--raw` |
+| `cel ci rerun <repo> <job-id>` | run one job again on the same head (an approval of it stands) - only the product's own agent on its own product's repos; the owner reruns in the forge's web UI or with `gh run rerun` |
 | `$CEL_ROOT/core/skills/verify/bin/cel-verify <worktree> [--gate cmd]` | the verify skill's executable (not on PATH): a structured verdict for a branch - gate result, red-then-green, diff, CI, review. The complete gate output of every attempt is kept as a private artifact (`$CEL_VERIFY_ARTIFACT_DIR`, default `~/.local/state/cel/verify`) and its path, size and sha256 are in `gate.artifact` beside the exact exit code; a killed verifier records no verdict rather than faking one (exit 3), and an artifact root inside any git work tree or not 0700/owned by you is refused (exit 4) |
 
 ## Requirements

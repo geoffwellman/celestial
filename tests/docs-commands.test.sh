@@ -3,8 +3,8 @@
 # drifted from bin/cel for months - retired commands shown as current, verbs
 # that never existed - and nothing failed. tests/lib/docs_commands.py reads the
 # dispatch table in bin/cel (and, for commands that take a verb, the case
-# labels of the function they dispatch to; for forge's `pr`/`run`, the
-# sub-verbs of its two-word labels) and checks every `cel` in every fenced
+# labels of the function they dispatch to; for `pr`, `ci` and `repo`, the
+# second words of lib/forge.sh's two-word labels) and checks every `cel` in every fenced
 # block, indented code block and inline code span of README.md,
 # CONTRIBUTING.md, SECURITY.md and docs/**/*.md against it. A retired command
 # may be named only on a line that says "retired"; nothing else on that line
@@ -49,7 +49,7 @@ cel ws new · add · bogus
 cel afk|bogus
 cel sessions retire-reviewer widget#12
 ```
-Inline `cel team nope` and `cel solo land widget#3`, and `cel gone` in prose.
+Inline `cel team nope` and `cel pr land widget#3`, and `cel gone` in prose.
 
 Retired on that date: `cel gone`, `cel run gonerole`.
 MD
@@ -64,7 +64,7 @@ MD
   assert_contains "$out" "doc.md:9: cel team nope: no such verb" || { rm -rf "$T" "$DOCS_ROOT"; return 1; }
   assert_contains "$out" "doc.md:9: cel gone: retired" || { rm -rf "$T" "$DOCS_ROOT"; return 1; }
   # real commands and verbs pass, and the line that says retired is skipped
-  case "$out" in *retire-reviewer*|*"solo land"*|*":11:"*) echo "flagged a real command or a retired note: $out" >&2; rm -rf "$T" "$DOCS_ROOT"; return 1 ;; esac
+  case "$out" in *retire-reviewer*|*"pr land"*|*":11:"*) echo "flagged a real command or a retired note: $out" >&2; rm -rf "$T" "$DOCS_ROOT"; return 1 ;; esac
   assert_eq "$(printf '%s\n' "$out" | wc -l | tr -d ' ')" 7 || { printf '%s\n' "$out" >&2; rm -rf "$T" "$DOCS_ROOT"; return 1; }
   rm -rf "$T" "$DOCS_ROOT"
 }
@@ -131,28 +131,30 @@ test_docs_check_reads_indented_code_blocks() {
   rm -rf "$T"
 }
 
-# forge's sub-verbs come from its two-word case labels ("pr view"), so a
-# sub-verb that does not exist is caught, in a plain call and in a · list.
-test_docs_check_reads_forge_sub_verbs() {
+# `cel pr`, `cel ci` and `cel repo` take their verbs from lib/forge.sh's
+# two-word case labels ("pr view", "ci logs") and, for pr, from bin/cel's own
+# review|land|approvals arm, so a verb that does not exist is caught, in a
+# plain call and in a · list.
+test_docs_check_reads_pr_ci_repo_verbs() {
   local T; T="$(mktemp -d)"
   cat >"$T/doc.md" <<'MD'
 ```sh
-cel forge pr view widget#3
-cel forge pr nosuch widget#3
-cel forge run logs widget 12
-cel forge run nosuch widget
+cel pr view widget#3 && cel pr land widget#3
+cel pr nosuch widget#3
+cel ci logs widget 12
+cel ci nosuch widget
 ```
-Table: `cel forge pr view · checks · bogus <repo>[#<n>]` and `cel forge run list <repo> · view <repo> <id> · bogus2 <repo>`.
+Table: `cel pr view · checks · bogus <repo>[#<n>]`, `cel ci list · view · bogus2 <repo>` and `cel repo info · whoami · bogus3`.
 MD
   local out rc=0
   out="$(_docs_check "$T/doc.md" 2>/dev/null)" || rc=$?
   assert_eq "$rc" 1 || { rm -rf "$T"; return 1; }
   local w
-  for w in "doc.md:3: cel forge pr nosuch: no such verb in cel forge pr" "doc.md:5: cel forge run nosuch" \
-           "doc.md:7: cel forge pr bogus" "doc.md:7: cel forge run bogus2"; do
+  for w in "doc.md:3: cel pr nosuch: no such verb in cel pr" "doc.md:5: cel ci nosuch" \
+           "doc.md:7: cel pr bogus" "doc.md:7: cel ci bogus2" "doc.md:7: cel repo bogus3"; do
     assert_contains "$out" "$w" || { rm -rf "$T"; return 1; }
   done
-  assert_eq "$(printf '%s\n' "$out" | wc -l | tr -d ' ')" 4 || { printf '%s\n' "$out" >&2; rm -rf "$T"; return 1; }
+  assert_eq "$(printf '%s\n' "$out" | wc -l | tr -d ' ')" 5 || { printf '%s\n' "$out" >&2; rm -rf "$T"; return 1; }
   rm -rf "$T"
 }
 
@@ -170,6 +172,8 @@ cel budget --json
 cel host space · diag · docker-safety · sweep-docker
 cel host build-slot -- cargo test && cel host budget --json
 cel host nosuch
+cel forge pr create widget --head b && cel forge pr view widget#3
+cel solo land widget#3 && cel forge run logs widget 3 && cel forge whoami widget
 ```
 Renamed: `cel box` is `cel host`, and `cel build-slot` is `cel host build-slot`.
 MD
@@ -178,10 +182,13 @@ MD
   assert_eq "$rc" 1 || { rm -rf "$T"; return 1; }
   local w
   for w in "doc.md:2: cel box: renamed - now cel host" "doc.md:3: cel build-slot: renamed - now cel host build-slot" \
-           "doc.md:4: cel budget: renamed - now cel host budget" "doc.md:7: cel host nosuch: no such verb"; do
+           "doc.md:4: cel budget: renamed - now cel host budget" "doc.md:7: cel host nosuch: no such verb" \
+           "doc.md:8: cel forge pr create: renamed - now cel pr open" "doc.md:8: cel forge pr: renamed - now cel pr" \
+           "doc.md:9: cel solo land: renamed - now cel pr land" "doc.md:9: cel forge run: renamed - now cel ci" \
+           "doc.md:9: cel forge whoami: renamed - now cel repo whoami"; do
     assert_contains "$out" "$w" || { rm -rf "$T"; return 1; }
   done
-  assert_eq "$(printf '%s\n' "$out" | wc -l | tr -d ' ')" 4 || { printf '%s\n' "$out" >&2; rm -rf "$T"; return 1; }
+  assert_eq "$(printf '%s\n' "$out" | wc -l | tr -d ' ')" 9 || { printf '%s\n' "$out" >&2; rm -rf "$T"; return 1; }
   rm -rf "$T"
 }
 

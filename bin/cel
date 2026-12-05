@@ -242,17 +242,17 @@ cel - the celestial plane
                                 `fleet` is refused). Setting it writes
                                 workspace.yaml and restarts the live agent on
                                 the same session once its turn ends
-  cel solo review <repo>#<pr> approved|changes|blocked --head <sha> --by <alias> [--focus f | --qa f --evidence file...] [--note t]
+  cel pr review <repo>#<pr> approved|changes|blocked --head <sha> --by <alias> [--focus f | --qa f --evidence file...] [--note t]
                                 a reviewer's verdict on a solo product's PR,
                                 bound to the exact head it read (--focus: an
                                 extra reviewer's, --qa: a QA agent's, with
                                 evidence named with the head; blocked = it
                                 could not run the change, never an approval)
-  cel solo land <repo>#<pr>     merge a solo product's PR: policy self, own
+  cel pr land <repo>#<pr>       merge a solo product's PR: policy self, own
                                 PR, approved at its current head by every
                                 reviewer review.extra requires, no red
                                 check, every protected check green there
-  cel solo approvals <repo>#<pr>... [--json]
+  cel pr approvals <repo>#<pr>... [--json]
                                 every reviewer a PR needs and its word on the
                                 current head, by land's rule
   cel review sync               (a PR's reviewer, in its own checkout) move the
@@ -268,30 +268,32 @@ cel - the celestial plane
                                 event and verdict; close refuses to drop a
                                 builder's unpushed work; cap sets the team's
                                 spend cap (members default to zero). cel team help
-  cel forge repo|whoami <repo>  a repo's forge (GitHub or Forgejo) and the
+  cel repo info|whoami <repo>   a repo's forge (GitHub or Forgejo) and the
                                 account this workspace acts as on it
-  cel forge pr view|checks|reviews <repo>#<n> [--json]
+  cel pr view|checks|reviews <repo>#<n> [--json]
                                 a PR in Celestial's words on either forge:
                                 head and base, checks and what the base
                                 requires, reviews bound to the head they read
-  cel forge pr list <repo> [open|closed|merged|all] [--author L|@me] [--head B]
-  cel forge pr create <repo> --head <branch> --base <branch> --title t --body-file f
+  cel pr list <repo> [open|closed|merged|all] [--author L|@me] [--head B]
+  cel pr open <repo> --head <branch> --base <branch> --title t --body-file f
                                 open a PR, ready or draft as the policy says
                                 (Forgejo's draft is a WIP: title prefix)
-  cel forge pr close <repo>#<n> [--comment-file f]
-  cel forge pr ready <repo>#<n>  close a PR (branch kept) / take it out of
+  cel pr close <repo>#<n> [--comment-file f]
+  cel pr ready <repo>#<n>       close a PR (branch kept) / take it out of
                                 draft; only the product's own agent, on its
                                 own product's repos and its own account's PRs
                                 (or a migrated one by Ghost) - the owner uses
                                 the forge's web UI or gh
-  cel forge run list <repo> [--branch b] [--sha <head>] [--limit N]
-  cel forge run view <repo> <run-id> | logs <repo> <job-id> [--tail N] [--raw]
+  cel ci list <repo> [--branch b] [--sha <head>] [--limit N]
+  cel ci view <repo> <run-id> | logs <repo> <job-id> [--tail N] [--raw]
                                 CI runs, a run's jobs, a job's log - read-only,
                                 Forgejo Actions or GitHub alike; ids are the
                                 API's (--sha lists a commit's runs and job ids)
-  cel forge run rerun <repo> <job-id>
-                                run a job again on the same head (only the
+  cel ci rerun <repo> <job-id>  run a job again on the same head (only the
                                 product agent on its own product's repos)
+                                (renamed: cel forge pr|run|repo|whoami and
+                                cel pr review|land|approvals still work,
+                                with a warning, until v0.7)
   cel run reviewer --repo r --pr n   review pane in the "PR reviewer" tab;
                                 one reviewer per PR (a second call reuses it),
                                 plus every extra reviewer and QA agent
@@ -515,7 +517,7 @@ EOS
 # anything - the Rust seam included - reads the words.
 # shellcheck source=lib/renames.sh
 . "$CEL_ROOT/lib/renames.sh"
-if cel_rename_lookup "${1-}" "${2-}"; then
+if cel_rename_lookup "${1-}" "${2-}" "${3-}"; then
   printf 'cel %s is now cel %s (old name works until %s)\n' \
     "$_CEL_RENAME_OLD" "$_CEL_RENAME_NEW" "$CEL_RENAMES_UNTIL" >&2
   shift "$_CEL_RENAME_N"
@@ -546,10 +548,15 @@ case "${1:-help}" in
   core)     shift; . "$CEL_ROOT/lib/run.sh";     cmd_run core "$@";;
   mode)     shift; . "$CEL_ROOT/lib/mode.sh";    cmd_mode "$@";;
   here)     shift; . "$CEL_ROOT/lib/here.sh";    cmd_here "$@";;
-  solo)     shift; . "$CEL_ROOT/lib/solo.sh";    cmd_solo "$@";;
   review)   shift; . "$CEL_ROOT/lib/review.sh";  cmd_review "$@";;
   team)     shift; . "$CEL_ROOT/lib/team.sh";    cmd_team "$@";;
-  forge)    shift; . "$CEL_ROOT/lib/forge.sh";   cmd_forge "$@";;
+  pr)       shift
+            case "${1:-}" in
+              review|land|approvals) . "$CEL_ROOT/lib/solo.sh"; cmd_solo "$@" ;;
+              *) . "$CEL_ROOT/lib/forge.sh"; cmd_pr "$@" ;;
+            esac;;
+  ci)       shift; . "$CEL_ROOT/lib/forge.sh";   cmd_ci "$@";;
+  repo)     shift; . "$CEL_ROOT/lib/forge.sh";   cmd_repo "$@";;
   profiles) shift; . "$CEL_ROOT/lib/profiles.sh"; cmd_profiles "$@";;
   people)   shift; . "$CEL_ROOT/lib/people.sh";  cmd_people "$@";;
   quota)    shift; . "$CEL_ROOT/lib/quota.sh";    cmd_quota "$@";;

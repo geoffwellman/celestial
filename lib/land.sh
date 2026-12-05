@@ -1,5 +1,5 @@
 # shellcheck shell=bash
-# What a merge must prove, for the door that merges: `cel solo land` (a
+# What a merge must prove, for the door that merges: `cel pr land` (a
 # product's own PR, merged by its solo agent). One definition of "is CI green
 # enough to stand in for a gate", so it cannot drift between callers.
 [ -n "${_CEL_LAND:-}" ] && return 0

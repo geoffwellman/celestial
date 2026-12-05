@@ -800,12 +800,12 @@ export async function retire(options) {
     return value;
   };
   // A Forgejo repo's PR is read from its own forge, never GitHub (a GitHub
-  // mirror numbers other PRs the same): `cel forge pr view` as the workspace,
+  // mirror numbers other PRs the same): `cel pr view` as the workspace,
   // with lib/forge.sh's token and host rules. Its answer must name exactly
   // this PR of the slug the bash side resolved (forge_repo), and is kept in
   // GitHub's words, which the round and the evidence already speak.
   const forgejo = () => {
-    const result = spawnSync('bash', [path.join(process.env.CEL_ROOT, 'bin/cel'), 'forge', 'pr', 'view', `${repo}#${number}`, '--json', '--workspace', wsname], { encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'], timeout: 30000, maxBuffer: 1048576 });
+    const result = spawnSync('bash', [path.join(process.env.CEL_ROOT, 'bin/cel'), 'pr', 'view', `${repo}#${number}`, '--json', '--workspace', wsname], { encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'], timeout: 30000, maxBuffer: 1048576 });
     requireProof(!result.error && result.status === 0, 'forge_unavailable');
     const value = JSON.parse(result.stdout);
     requireProof(object(value) && value.number === Number(number) && ['open', 'merged', 'closed'].includes(value.state) && /^[a-f0-9]{40}$/.test(value.head_sha) && typeof value.head_ref === 'string' && value.head_ref && typeof value.url === 'string' && value.url.endsWith(`/${slug}/pulls/${number}`), 'unknown_remote_pr');

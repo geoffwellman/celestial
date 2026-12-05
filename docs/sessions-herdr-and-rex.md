@@ -234,7 +234,7 @@ reviewers are retired by `cel gc`. The PR's state is asked of the repo's own
 forge (GitHub or Forgejo). Before a real attempt, a reviewer's own
 group-writable evidence is made private; a dry run changes nothing.
 
-The targeted command, reviewer GC and `cel solo land` share the same native
+The targeted command, reviewer GC and `cel pr land` share the same native
 proof. Idle alone is never eligibility: the PR must be merged or closed (an
 open PR can still take a push or a re-review request, so its reviewer stays),
 the PR's final head must have a completed canonical solo review round,
@@ -242,7 +242,7 @@ the actual Pi leaf must be settled, and no tool, background job, queued input,
 inbox retry debt, unread mail or draft may remain. A completed `changes`
 round is not an approval and retirement never changes its verdict.
 
-After a successful merge, `cel solo land` retires that PR's Rex reviewer the
+After a successful merge, `cel pr land` retires that PR's Rex reviewer the
 same way. A reviewer it has to keep (still mid-turn, mail owed, proof
 unavailable) is named and left for the next `cel gc` sweep; retirement never
 fails a land.

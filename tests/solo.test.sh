@@ -355,10 +355,10 @@ test_solo_land_names_the_lander_and_reviewer_in_trailers_and_a_comment_before_th
   local msg trailers
   msg="$(cat "$T/merge-body")" trailers="$(_solo_squash_trailers "$(cat "$T/merge-body")")"
   assert_eq "$trailers" "Reviewed-by: widget-pr-7-review (approved)
-Landed-by: widget-orch (cel solo land)
+Landed-by: widget-orch (cel pr land)
 Gate: CI (suite) on $H" || { echo "$msg"; rm -rf "$T"; return 1; }
   assert_contains "$msg" "checked the sizing paths" || { rm -rf "$T"; return 1; }
-  assert_eq "$(cat "$T/comment-body")" "Landing as widget-orch via cel solo land (attempting): approved by widget-pr-7-review at $H, checks green." || { rm -rf "$T"; return 1; }
+  assert_eq "$(cat "$T/comment-body")" "Landing as widget-orch via cel pr land (attempting): approved by widget-pr-7-review at $H, checks green." || { rm -rf "$T"; return 1; }
   _solo_before '^pr comment 7 --repo someone/widget' '^pr merge 7' "$GH_LOG" || { rm -rf "$T"; return 1; }
   _solo_history_scan_accepts "$msg" || { echo "$msg"; rm -rf "$T"; return 1; }
   rm -rf "$T"
@@ -373,9 +373,9 @@ test_solo_land_by_hand_on_a_github_approval_names_its_approvers() {
   ( unset CEL_ROLE; export CEL_INBOX_ME=widget-orch; _land widget#7 ) >/dev/null 2>&1 || { unset STUB_REVIEWS; cat "$GH_LOG"; rm -rf "$T"; return 1; }
   unset STUB_REVIEWS
   assert_eq "$(_solo_squash_trailers "$(cat "$T/merge-body")")" "Reviewed-by: alice-example (approved on GitHub)
-Landed-by: fleetbot (cel solo land, by hand)
+Landed-by: fleetbot (cel pr land, by hand)
 Gate: CI (suite) on $H" || { cat "$T/merge-body"; rm -rf "$T"; return 1; }
-  assert_eq "$(cat "$T/comment-body")" "Landing as fleetbot (by hand) via cel solo land (attempting): approved by alice-example at $H, checks green." || { rm -rf "$T"; return 1; }
+  assert_eq "$(cat "$T/comment-body")" "Landing as fleetbot (by hand) via cel pr land (attempting): approved by alice-example at $H, checks green." || { rm -rf "$T"; return 1; }
   _solo_history_scan_accepts "$(cat "$T/merge-body")" || { rm -rf "$T"; return 1; }
   rm -rf "$T"
 }
@@ -387,7 +387,7 @@ test_solo_land_merges_when_its_comment_is_refused() {
   local out; out="$(export CEL_ROLE=solo CEL_INBOX_ME=widget-orch STUB_COMMENT_FAIL=1; _land widget#7 2>&1)" || { echo "$out"; rm -rf "$T"; return 1; }
   _merged || { rm -rf "$T"; return 1; }
   assert_contains "$out" "could not post the landing comment on #7" || { rm -rf "$T"; return 1; }
-  assert_contains "$(cat "$T/merge-body")" "Landed-by: widget-orch (cel solo land)" || { rm -rf "$T"; return 1; }
+  assert_contains "$(cat "$T/merge-body")" "Landed-by: widget-orch (cel pr land)" || { rm -rf "$T"; return 1; }
   rm -rf "$T"
 }
 # A NAME IS ONE TOKEN: a newline in a launch alias, a role or a forge login
@@ -403,7 +403,7 @@ test_solo_land_newline_in_a_name_cannot_forge_a_trailer() {
   ! _merged && ! grep -q '^pr comment' "$GH_LOG" || { echo "posted or merged a forged name"; cat "$GH_LOG"; rm -rf "$T"; return 1; }
   ( export CEL_ROLE=$'member\nReviewed-by: mallory (approved)'; unset CEL_INBOX_ME; _land widget#7 ) >/dev/null 2>&1 || { cat "$GH_LOG"; rm -rf "$T"; return 1; }
   assert_eq "$(_solo_squash_trailers "$(cat "$T/merge-body")")" "Reviewed-by: widget-pr-7-review (approved)
-Landed-by: an unnamed agent (cel solo land)
+Landed-by: an unnamed agent (cel pr land)
 Gate: CI (suite) on $H" || { cat "$T/merge-body"; rm -rf "$T"; return 1; }
   assert_fails grep -q mallory "$T/merge-body" "$T/comment-body" || { rm -rf "$T"; return 1; }
   rm -rf "$T"
@@ -422,8 +422,8 @@ test_solo_land_follows_a_refused_merge_with_a_not_landed_comment() {
   _review widget#7 approved --head "$H" --by widget-pr-7-review >/dev/null
   local out; out="$(export CEL_ROLE=solo CEL_INBOX_ME=widget-orch STUB_MERGE_FAIL=1; _land widget#7 2>&1)" && { echo "a refused merge reported success"; rm -rf "$T"; return 1; }
   assert_contains "$out" "merge of #7 failed" || { rm -rf "$T"; return 1; }
-  assert_eq "$(cat "$T/comment-body")" "Landing as widget-orch via cel solo land (attempting): approved by widget-pr-7-review at $H, checks green.
-Not landed: GitHub refused the merge of $H by widget-orch via cel solo land (GraphQL: Head branch was modified. Review and try the merge again. (mergePullRequest)). Nothing was merged." || { rm -rf "$T"; return 1; }
+  assert_eq "$(cat "$T/comment-body")" "Landing as widget-orch via cel pr land (attempting): approved by widget-pr-7-review at $H, checks green.
+Not landed: GitHub refused the merge of $H by widget-orch via cel pr land (GraphQL: Head branch was modified. Review and try the merge again. (mergePullRequest)). Nothing was merged." || { rm -rf "$T"; return 1; }
   _solo_before '^pr merge 7' "^pr comment 7 --repo someone/widget --body Not landed" "$GH_LOG" || { rm -rf "$T"; return 1; }
   rm -rf "$T"
 }
@@ -441,14 +441,14 @@ test_solo_land_not_landed_comment_redacts_the_forge_reason() {
     STUB_MERGE_ERR="refused: $HOME/.config/gh/hosts.yml and /srv/forge/hooks/pre-merge failed, token $tok, see $url"
     _land widget#7 2>&1)" && { echo "a refused merge reported success"; rm -rf "$T"; return 1; }
   line="$(tail -n1 "$T/comment-body")"
-  assert_eq "$line" "Not landed: GitHub refused the merge of $H by widget-orch via cel solo land (refused: <path> and <path> failed, token <redacted> see <url>). Nothing was merged." || { rm -rf "$T"; return 1; }
+  assert_eq "$line" "Not landed: GitHub refused the merge of $H by widget-orch via cel pr land (refused: <path> and <path> failed, token <redacted> see <url>). Nothing was merged." || { rm -rf "$T"; return 1; }
   assert_fails grep -qF -e "$HOME" -e "$tok" -e /srv/forge "$T/comment-body" || { rm -rf "$T"; return 1; }
   rm -rf "$T"
   _solo_setup
   _review widget#7 approved --head "$H" --by widget-pr-7-review >/dev/null
   ( export CEL_ROLE=solo CEL_INBOX_ME=widget-orch STUB_MERGE_FAIL=1 STUB_MERGE_ERR="blocked by ZQX-$((4000 + 821))"
     _land widget#7 ) >/dev/null 2>&1 && { echo "a refused merge reported success"; rm -rf "$T"; return 1; }
-  assert_eq "$(tail -n1 "$T/comment-body")" "Not landed: GitHub refused the merge of $H by widget-orch via cel solo land. Nothing was merged." || { rm -rf "$T"; return 1; }
+  assert_eq "$(tail -n1 "$T/comment-body")" "Not landed: GitHub refused the merge of $H by widget-orch via cel pr land. Nothing was merged." || { rm -rf "$T"; return 1; }
   rm -rf "$T"
   # A key with a prefix (`access_token`, `client_secret`), an Authorization
   # header's scheme and value, and a token the 300-character cut would split.
@@ -465,7 +465,7 @@ test_solo_land_not_landed_comment_redacts_the_forge_reason() {
       _land widget#7 ) >/dev/null 2>&1 && { echo "a refused merge reported success"; rm -rf "$T"; return 1; }
     line="$(tail -n1 "$T/comment-body")"
     if [ -n "$expect" ]; then
-      assert_eq "$line" "Not landed: GitHub refused the merge of $H by widget-orch via cel solo land ($expect). Nothing was merged." || { rm -rf "$T"; return 1; }
+      assert_eq "$line" "Not landed: GitHub refused the merge of $H by widget-orch via cel pr land ($expect). Nothing was merged." || { rm -rf "$T"; return 1; }
     else
       assert_contains "$line" "w w <redacted>" || { rm -rf "$T"; return 1; }
       assert_fails grep -qF -e ghp_ -e Zx9 "$T/comment-body" || { rm -rf "$T"; return 1; }
@@ -542,9 +542,9 @@ test_solo_land_on_forgejo_names_the_lander_and_reviewer_and_comments_before_the_
   _solo_before '^POST http://forgejo.internal/api/v1/repos/geoff/gizmo/issues/7/comments' \
     '^POST http://forgejo.internal/api/v1/repos/geoff/gizmo/pulls/7/merge' "$FJ_LOG" || { rm -rf "$T"; return 1; }
   assert_eq "$(jq -r 'select(.body != null) | .body' "$FJ_BODY_LOG")" \
-    "Landing as widget-orch via cel solo land (attempting): approved by widget-pr-7-review at $STUB_HEAD, checks green." || { rm -rf "$T"; return 1; }
+    "Landing as widget-orch via cel pr land (attempting): approved by widget-pr-7-review at $STUB_HEAD, checks green." || { rm -rf "$T"; return 1; }
   assert_eq "$(_solo_squash_trailers "$(_fj_msg)")" "Reviewed-by: widget-pr-7-review (approved)
-Landed-by: widget-orch (cel solo land)
+Landed-by: widget-orch (cel pr land)
 Gate: CI (ci / test (pull_request)) on $STUB_HEAD" || { _fj_msg; rm -rf "$T"; return 1; }
   _solo_history_scan_accepts "$(_fj_msg)" || { rm -rf "$T"; return 1; }
   : > "$FJ_LOG"
@@ -556,7 +556,7 @@ Gate: CI (ci / test (pull_request)) on $STUB_HEAD" || { _fj_msg; rm -rf "$T"; re
   assert_eq "$(grep -oE '^POST .*/(issues/7/comments|pulls/7/merge)$' "$FJ_LOG" | sed 's|.*/||')" $'comments\nmerge\ncomments' \
     || { cat "$FJ_LOG"; rm -rf "$T"; return 1; }
   assert_contains "$(jq -r 'select(.body != null) | .body' "$FJ_BODY_LOG" | tail -n1)" \
-    "Not landed: Forgejo refused the merge of $STUB_HEAD by widget-orch via cel solo land (forge pr_merge: Forgejo answered HTTP 409" || { cat "$FJ_BODY_LOG"; rm -rf "$T"; return 1; }
+    "Not landed: Forgejo refused the merge of $STUB_HEAD by widget-orch via cel pr land (forge pr_merge: Forgejo answered HTTP 409" || { cat "$FJ_BODY_LOG"; rm -rf "$T"; return 1; }
   assert_eq "$(cat "$GH_LOG")" "" || { echo "a Forgejo land reached gh"; rm -rf "$T"; return 1; }
   rm -rf "$T"
 }
@@ -587,7 +587,7 @@ test_solo_land_on_forgejo_accepts_its_approval_of_the_head_only() {
   assert_eq "$(tail -n1 "$FJ_BODY_LOG" | jq -r .head_commit_id)" "$FJ_FIXTURE_HEAD" || { rm -rf "$T"; return 1; }
   rm -rf "$T"
 }
-# land_ci_gate itself, on Forgejo (the rule `cel solo land` relies on): the
+# land_ci_gate itself, on Forgejo (the rule `cel pr land` relies on): the
 # base's exact rule requires
 # `ci / test (pull_request)`. Pending on the head is not green; green is the
 # CI evidence, named; a head that moved since it was read decides nothing;
@@ -713,9 +713,9 @@ test_solo_reviewer_brief_names_solo_commands() {
   _solo_setup
   source "$CEL_ROOT/lib/run.sh"
   local b; b="$(_run_reviewer_solo_brief "$T" widget 7)"
-  assert_contains "$b" "cel solo review widget#7"
+  assert_contains "$b" "cel pr review widget#7"
   assert_contains "$b" "bundle-orch"
-  assert_contains "$(_run_reviewer_solo_brief "$T" lone 7)" "cel solo review lone#7"
+  assert_contains "$(_run_reviewer_solo_brief "$T" lone 7)" "cel pr review lone#7"
   rm -rf "$T"
 }
 
@@ -885,7 +885,7 @@ test_steward_land_nudge_agrees_with_land_on_every_required_review() {
   _review_as "$PERF" performance approved "$H" >/dev/null
   assert_eq "$(solo_ready_prs "$T" bundle)" "widget	7	$H" || { rm -rf "$T"; return 1; }
   _steward_solo_sweep >/dev/null 2>&1
-  assert_contains "$(cat "$T/mail")" "cel solo land widget#7" || { rm -rf "$T"; return 1; }
+  assert_contains "$(cat "$T/mail")" "cel pr land widget#7" || { rm -rf "$T"; return 1; }
   _land widget#7 >/dev/null 2>&1 && _merged || { echo "land refused what the steward nudged"; rm -rf "$T"; return 1; }
   rm -rf "$T"
 }
@@ -948,7 +948,7 @@ _qa_previewed() { # <head> - the browser QA agent's preview of that head is on r
   jq -n --arg h "$1" '{name:"preview-widget-pr7-qa-browser", repo:"widget", pr:7, qa:"browser", head:$h}' \
     > "$CEL_SERVE_STATE/previews/preview-widget-pr7-qa-browser.json"
 }
-_qa_as() { # <verdict> <head> [cel solo review args...]
+_qa_as() { # <verdict> <head> [cel pr review args...]
   local v="$1" h="$2"; shift 2
   ( export CEL_ROLE=reviewer CEL_INBOX_ME="$QA"; cd "$T" && cmd_solo_review widget#7 "$v" --head "$h" --by "$QA" --qa browser "$@" )
 }
@@ -1089,7 +1089,7 @@ test_solo_reviews_and_lands_a_pr_by_a_listed_author() {
     || { echo "merge not pinned to the reviewed head"; cat "$GH_LOG"; rm -rf "$T"; return 1; }
   assert_eq "$(_solo_squash_trailers "$(cat "$T/merge-body")")" "Reviewed-by: widget-pr-7-review (approved)
 PR-author: example-bot (allowed by repos[].pr_authors)
-Landed-by: widget-orch (cel solo land)
+Landed-by: widget-orch (cel pr land)
 Gate: CI (suite) on $H" || { cat "$T/merge-body"; rm -rf "$T"; return 1; }
   _solo_history_scan_accepts "$(cat "$T/merge-body")" || { rm -rf "$T"; return 1; }
   rm -rf "$T"

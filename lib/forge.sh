@@ -162,7 +162,7 @@ forge_pr_create() { # <wsdir> <repo> <head> <base> <title> <body-file>
 # the provider's own address: `owner/name` for GitHub, the whole descriptor
 # for Forgejo (its host and API root vary per repo). The workspace's clone
 # supplies the origin when the repo declares no url. Every operation runs on
-# cel_tool_path (lib/common.sh) whoever called it - cel forge, cel solo
+# cel_tool_path (lib/common.sh) whoever called it - cel pr, cel ci, cel repo
 # land, the reviewer's PR facts, the steward - so the binaries that see a
 # token or decide what it is sent to are the box's, never the caller's PATH.
 _forge_call() { # <op> <wsdir> <repo> [args...]
@@ -174,7 +174,7 @@ _forge_call() { # <op> <wsdir> <repo> [args...]
 # jq decides what every answer says, so it must be the system's.
 _forge_tools_ok() {
   cel_tool_bin jq --system >/dev/null && return 0
-  printf 'forge: no jq in the system directories (%s) - cel forge runs only the system jq, never one found elsewhere on PATH; install jq from the distribution\n' "$_CEL_SYSTEM_PATH" >&2
+  printf 'forge: no jq in the system directories (%s) - cel runs only the system jq, never one found elsewhere on PATH; install jq from the distribution\n' "$_CEL_SYSTEM_PATH" >&2
   return 1
 }
 _forge_call_on_tools() { # <op> <wsdir> <repo> [args...]
@@ -216,7 +216,7 @@ _forge_run_args() { # [--branch B] [--sha SHA] [--limit N]
       --branch) [ $# -ge 2 ] && [ -n "$2" ] || { printf 'forge run_list: --branch needs a value\n' >&2; return 1; }
                 _RL_BRANCH="$2"; shift 2 ;;
       --sha) [[ "${2:-}" =~ ^[0-9a-f]{40}$ ]] \
-               || { printf "forge run_list: --sha needs the full 40-character commit (got: '%s'; git rev-parse <ref>, or head_sha from cel forge pr view)\n" "${2:-}" >&2; return 1; }
+               || { printf "forge run_list: --sha needs the full 40-character commit (got: '%s'; git rev-parse <ref>, or head_sha from cel pr view)\n" "${2:-}" >&2; return 1; }
              _RL_SHA="$2"; shift 2 ;;
       --limit) [[ "${2:-}" =~ ^[1-9][0-9]*$ ]] || { printf "forge run_list: --limit needs a positive number (got: '%s')\n" "${2:-}" >&2; return 1; }
                _RL_LIMIT="$2"; shift 2 ;;
@@ -349,7 +349,7 @@ _forge_github_pr_checks() { # <wsdir> <slug> <number>
 # protection and the rulesets in effect on the branch (rules/branches/<b>,
 # which covers repository and organisation rulesets). A branch gated only by
 # a ruleset answers "Branch not protected" from the classic endpoint, so that
-# answer alone proves nothing. `cel solo land` (lib/land.sh) asks this same
+# answer alone proves nothing. `cel pr land` (lib/land.sh) asks this same
 # question.
 #
 #   - either read fails (permission, rate limit, network, garbage): unknown
@@ -523,7 +523,7 @@ _forge_github_run_rerun() { # <wsdir> <slug> <job-id>
 _forge_github_run_resolve() { # <wsdir> <slug> <url>
   local url="${3:-}"
   [[ "$url" =~ ^https://github\.com/([^/]+/[^/]+)/actions/runs/([0-9]+)(/job/([0-9]+))?/?([?#].*)?$ ]] \
-    || { printf "forge run_resolve: '%s' is not a GitHub run or job page - use the ids cel forge run list --sha <head> shows\n" "$url" >&2; return 1; }
+    || { printf "forge run_resolve: '%s' is not a GitHub run or job page - use the ids cel ci list --sha <head> shows\n" "$url" >&2; return 1; }
   [ "${BASH_REMATCH[1],,}" = "${2,,}" ] \
     || { printf "forge run_resolve: '%s' is a page of %s, not %s\n" "$url" "${BASH_REMATCH[1]}" "$2" >&2; return 1; }
   jq -nc --argjson r "${BASH_REMATCH[2]}" --arg j "${BASH_REMATCH[4]}" '{run_id: $r, job_id: (if $j == "" then null else ($j | tonumber) end)}'
@@ -950,16 +950,16 @@ _forge_forgejo_run_resolve() { # <wsdir> <desc> <url>
   web="$(printf '%s' "$2" | jq -r .web_url)"
   path="${web#*://*/}"                       # owner/repo
   [[ "$url" =~ ^(https?://[^/]+)?/${path}/actions/runs/([0-9]+)(/jobs/([0-9]+))?(/attempt/[0-9]+)?/?([?#].*)?$ ]] \
-    || { printf "forge run_resolve: '%s' is not a run or job page of %s - use the ids cel forge run list --sha <head> shows\n" "$url" "$web" >&2; return 1; }
+    || { printf "forge run_resolve: '%s' is not a run or job page of %s - use the ids cel ci list --sha <head> shows\n" "$url" "$web" >&2; return 1; }
   num="${BASH_REMATCH[2]}" jidx="${BASH_REMATCH[4]}"
   runs="$(_forge_fj_pages run_resolve "$(_forge_fj_host "$2")" "$(_forge_fj_api "$2")/actions/runs" workflow_runs)" || return 1
   id="$(printf '%s' "$runs" | jq -r --arg u "$web/actions/runs/$num" '[.[] | select(.html_url == $u) | .id] | if length == 1 then .[0] else empty end')"
-  [ -n "$id" ] || { printf 'forge run_resolve: no single run of %s has the page %s - use cel forge run list --sha <head>\n' "$web" "$web/actions/runs/$num" >&2; return 1; }
+  [ -n "$id" ] || { printf 'forge run_resolve: no single run of %s has the page %s - use cel ci list --sha <head>\n' "$web" "$web/actions/runs/$num" >&2; return 1; }
   if [ -z "$jidx" ]; then jq -nc --argjson r "$id" '{run_id: $r, job_id: null}'; return 0; fi
   jobs="$(_forge_fj_get run_resolve "$(_forge_fj_host "$2")" "$(_forge_fj_api "$2")/actions/runs/$id/jobs")" || return 1
   jid="$(printf '%s' "$jobs" | jq -r --arg u "$web/actions/runs/$num/jobs/$jidx" '
     [.[]? | select(.html_url == $u or (.html_url // "" | startswith($u + "/"))) | .id] | if length == 1 then .[0] else empty end')"
-  [ -n "$jid" ] || { printf 'forge run_resolve: run %s has no single job with the page %s - use cel forge run view <repo> %s\n' "$id" "$web/actions/runs/$num/jobs/$jidx" "$id" >&2; return 1; }
+  [ -n "$jid" ] || { printf 'forge run_resolve: run %s has no single job with the page %s - use cel ci view <repo> %s\n' "$id" "$web/actions/runs/$num/jobs/$jidx" "$id" >&2; return 1; }
   jq -nc --argjson r "$id" --argjson j "$jid" '{run_id: $r, job_id: $j}'
 }
 
@@ -981,29 +981,30 @@ _forge_forgejo_whoami() { # <wsdir> <desc>
   jq -nc --arg l "$login" '{login: $l}'
 }
 
-# ---- cel forge --------------------------------------------------------------
+# ---- cel pr, cel ci, cel repo ---------------------------------------------
 # The same operations from a shell, for an agent or a person, on either
 # provider. Reads for everyone (CI runs and job logs included: a Forgejo's
-# web UI wants a login and its token is no agent's to read); `pr create` for
+# web UI wants a login and its token is no agent's to read); `pr open` for
 # whoever opens PRs (a solo agent) - the guard refuses it to orchestrators and
-# core, and a reviewer never opens one; `pr close`, `pr ready` and `run
-# rerun` only for the product's own agent (solo or orchestrator) on its own
+# core, and a reviewer never opens one; `pr close`, `pr ready` and `ci rerun`
+# only for the product's own agent (solo or orchestrator) on its own
 # product's repos - see _forge_cli_authorise. The owner changes a forge in its
-# web UI (Forgejo or GitHub) or with gh, never through cel forge.
-# There is no merge verb: merges go through `cel solo land`, which checks
-# what a merge must prove.
+# web UI (Forgejo or GitHub) or with gh, never through cel.
+# There is no merge verb here: merges go through `cel pr land` (lib/solo.sh),
+# which checks what a merge must prove. These were `cel forge ...` (renamed,
+# lib/renames.sh).
 #
-#   cel forge repo   <repo>                         the descriptor (JSON)
-#   cel forge whoami <repo> [--json]
-#   cel forge pr view|checks|reviews <repo>#<n> [--json]
-#   cel forge pr list <repo> [open|closed|merged|all] [--author L|@me] [--head B] [--limit N] [--json]
-#   cel forge pr create <repo> --head <branch> --base <branch> --title <t> --body-file <f> [--json]
-#   cel forge pr close <repo>#<n> [--comment-file <f>] [--json]
-#   cel forge pr ready <repo>#<n> [--json]
-#   cel forge run list <repo> [--branch B] [--sha <head>] [--limit N] [--json]
-#   cel forge run view <repo> <run-id|run page url> [--json]      the run and its jobs
-#   cel forge run logs <repo> <job-id|job page url> [--tail N] [--raw]
-#   cel forge run rerun <repo> <job-id|job page url> [--json]
+#   cel repo info   <repo>                          the descriptor (JSON)
+#   cel repo whoami <repo> [--json]
+#   cel pr view|checks|reviews <repo>#<n> [--json]
+#   cel pr list <repo> [open|closed|merged|all] [--author L|@me] [--head B] [--limit N] [--json]
+#   cel pr open <repo> --head <branch> --base <branch> --title <t> --body-file <f> [--json]
+#   cel pr close <repo>#<n> [--comment-file <f>] [--json]
+#   cel pr ready <repo>#<n> [--json]
+#   cel ci list <repo> [--branch B] [--sha <head>] [--limit N] [--json]
+#   cel ci view <repo> <run-id|run page url> [--json]      the run and its jobs
+#   cel ci logs <repo> <job-id|job page url> [--tail N] [--raw]
+#   cel ci rerun <repo> <job-id|job page url> [--json]
 #
 # Every verb takes --workspace <name>; without it, the workspace you stand
 # in, else the pane's own (CEL_WORKSPACE, then CEL_INBOX_WS).
@@ -1013,12 +1014,12 @@ _forge_cli_ws() { # <workspace-name-or-empty> -> wsdir
   ws_current && return 0
   if [ -n "${CEL_WORKSPACE:-}" ] && [ -f "$CEL_WORKSPACE/workspace.yaml" ]; then printf '%s' "$CEL_WORKSPACE"; return 0; fi
   if [ -n "${CEL_INBOX_WS:-}" ]; then registry_require "$CEL_INBOX_WS"; return; fi
-  die "cel forge: not inside a workspace (cd into one, or pass --workspace <name>)"
+  die "cel: not inside a workspace (cd into one, or pass --workspace <name>)"
 }
 
 _forge_cli_repo() { # <wsdir> <repo>
-  [ -n "$2" ] || die "cel forge: which repo?"
-  ws_repo_names "$1" | grep -qxF -- "$2" || die "cel forge: '$2' is not a repo of workspace '$(ws_name "$1")'"
+  [ -n "$2" ] || die "cel: which repo?"
+  ws_repo_names "$1" | grep -qxF -- "$2" || die "cel: '$2' is not a repo of workspace '$(ws_name "$1")'"
 }
 
 # The product this agent is: its launch's CEL_PRODUCT and/or its mailbox
@@ -1047,26 +1048,26 @@ _forge_cli_authorise() { # <wsdir> <repo> <verb> [pr-number]
   local role="${CEL_ROLE:-}" product pr author me provider
   case "$role" in
     solo|orchestrator) ;;
-    "") die "cel forge $3: only the product's own agent (CEL_ROLE solo or orchestrator) changes a forge, and this process carries no agent role - a missing role proves nothing, so it is refused. At your own shell, use the forge's web UI (Forgejo or GitHub) or gh directly; nothing changed" ;;
-    *) die "cel forge $3: a ${role} does not do this - the product's own agent does (the owner uses the forge's web UI or gh); nothing changed" ;;
+    "") die "cel $3: only the product's own agent (CEL_ROLE solo or orchestrator) changes a forge, and this process carries no agent role - a missing role proves nothing, so it is refused. At your own shell, use the forge's web UI (Forgejo or GitHub) or gh directly; nothing changed" ;;
+    *) die "cel $3: a ${role} does not do this - the product's own agent does (the owner uses the forge's web UI or gh); nothing changed" ;;
   esac
   # ...and that identity is the one its launch fixed (lib/identity.sh), so an
   # exported CEL_PRODUCT cannot steer a write to another product.
-  cel_launch_identity "cel forge $3"
+  cel_launch_identity "cel $3"
   product="$(_forge_cli_agent_product)" \
-    || die "cel forge $3: this agent's CEL_PRODUCT ($CEL_PRODUCT) and mailbox ($CEL_INBOX_ME) name different products - nothing changed"
-  [ -n "$product" ] || die "cel forge $3: cannot tell which product this agent is (no CEL_PRODUCT, no <product>-orch mailbox) - nothing changed"
+    || die "cel $3: this agent's CEL_PRODUCT ($CEL_PRODUCT) and mailbox ($CEL_INBOX_ME) name different products - nothing changed"
+  [ -n "$product" ] || die "cel $3: cannot tell which product this agent is (no CEL_PRODUCT, no <product>-orch mailbox) - nothing changed"
   [ "$(ws_product_of_repo "$1" "$2")" = "$product" ] \
-    || die "cel forge $3: $2 is not a repo of product $product - an agent changes only its own product's PRs and runs; nothing changed"
+    || die "cel $3: $2 is not a repo of product $product - an agent changes only its own product's PRs and runs; nothing changed"
   [ -n "${4:-}" ] || return 0
-  pr="$(forge_pr_view "$1" "$2" "$4")" || die "cel forge $3: could not read $2#$4 - nothing changed"
+  pr="$(forge_pr_view "$1" "$2" "$4")" || die "cel $3: could not read $2#$4 - nothing changed"
   author="$(printf '%s' "$pr" | jq -r '.author // ""')"
-  me="$(forge_whoami "$1" "$2")" || die "cel forge $3: could not tell this workspace's account on $2's forge - nothing changed"
+  me="$(forge_whoami "$1" "$2")" || die "cel $3: could not tell this workspace's account on $2's forge - nothing changed"
   me="$(printf '%s' "$me" | jq -r '.login // ""')"
   [ -n "$me" ] && [ "$author" = "$me" ] && return 0
   provider="$(forge_repo "$1" "$2" "$1/repos/$2" | jq -r .provider)"
   [ "$provider" = forgejo ] && [ "$author" = Ghost ] && return 0
-  die "cel forge $3: $2#$4 is ${author:-an unknown author}'s pull request, not this workspace's account (${me:-unknown}) - an agent changes only its own PRs or a migrated one (author Ghost); nothing changed"
+  die "cel $3: $2#$4 is ${author:-an unknown author}'s pull request, not this workspace's account (${me:-unknown}) - an agent changes only its own PRs or a migrated one (author Ghost); nothing changed"
 }
 
 # A run or job named by its web page rather than its API id: mapped by
@@ -1077,11 +1078,11 @@ _forge_cli_run_id() { # <wsdir> <repo> <id-or-url> <want> <verb>
   if [[ "$3" =~ ^[1-9][0-9]*$ ]]; then printf '%s' "$3"; return 0; fi
   case "$3" in
     http://*|https://*|/*) ;;
-    *) die "cel forge run $5: '$3' is neither a $4 id nor a web page - cel forge run list $2 --sha <head> shows the ids" >&2 ;;
+    *) die "cel ci $5: '$3' is neither a $4 id nor a web page - cel ci list $2 --sha <head> shows the ids" >&2 ;;
   esac
-  r="$(forge_run_resolve "$1" "$2" "$3")" || die "cel forge run $5: cannot map '$3' to an API id - cel forge run list $2 --sha <head> shows the run and job ids" >&2
+  r="$(forge_run_resolve "$1" "$2" "$3")" || die "cel ci $5: cannot map '$3' to an API id - cel ci list $2 --sha <head> shows the run and job ids" >&2
   id="$(printf '%s' "$r" | jq -r --arg w "$4" 'if $w == "run" then .run_id else .job_id end // empty')"
-  [ -n "$id" ] || die "cel forge run $5: '$3' is a run's page, not a job's - cel forge run view $2 $(printf '%s' "$r" | jq -r .run_id) lists its jobs" >&2
+  [ -n "$id" ] || die "cel ci $5: '$3' is a run's page, not a job's - cel ci view $2 $(printf '%s' "$r" | jq -r .run_id) lists its jobs" >&2
   printf '%s' "$id"
 }
 
@@ -1089,21 +1090,29 @@ _forge_cli_run_id() { # <wsdir> <repo> <id-or-url> <want> <verb>
 # the token's binaries and the jq and yq whose answers authorise a write are
 # the box's, whatever directory the caller put first. A temporary PATH also
 # empties bash's command hash, so nothing found earlier on the old one runs.
-cmd_forge() {
+cmd_pr() { _forge_cli pr "$@"; }
+cmd_ci() { _forge_cli ci "$@"; }
+cmd_repo() { _forge_cli repo "$@"; }
+_forge_cli() { # <pr|ci|repo> [verb] [args...]
   local tp
   tp="$(cel_tool_path)"
   _forge_tools_ok || exit 1
   PATH="$tp" _cmd_forge "$@"
 }
-_cmd_forge() {
-  local usage='usage: cel forge repo|whoami <repo> | cel forge pr view|checks|reviews|ready <repo>#<n> | cel forge pr close <repo>#<n> [--comment-file f] | cel forge pr list <repo> [open|closed|merged|all] [--author L|@me] [--head B] [--limit N] | cel forge pr create <repo> --head <branch> --base <branch> --title <title> --body-file <file> | cel forge run list <repo> [--branch B] [--sha <head>] [--limit N] | cel forge run view <repo> <run-id|url> | cel forge run logs <repo> <job-id|url> [--tail N] [--raw] | cel forge run rerun <repo> <job-id|url>   (each: [--json] [--workspace NAME])'
-  local verb="${1:-}" sub=""
+_cmd_forge() { # <pr|ci|repo> [verb] [args...]
+  local noun="$1" usage verb
+  shift
+  case "$noun" in
+    pr) usage='usage: cel pr view|checks|reviews|ready <repo>#<n> | cel pr close <repo>#<n> [--comment-file f] | cel pr list <repo> [open|closed|merged|all] [--author L|@me] [--head B] [--limit N] | cel pr open <repo> --head <branch> --base <branch> --title <title> --body-file <file>   (each: [--json] [--workspace NAME]) | cel pr review|land|approvals <repo>#<n> ...' ;;
+    ci) usage='usage: cel ci list <repo> [--branch B] [--sha <head>] [--limit N] | cel ci view <repo> <run-id|url> | cel ci logs <repo> <job-id|url> [--tail N] [--raw] | cel ci rerun <repo> <job-id|url>   (each: [--json] [--workspace NAME])' ;;
+    repo) usage='usage: cel repo info|whoami <repo>   (each: [--json] [--workspace NAME])' ;;
+  esac
+  verb="${1:-}"
   [ $# -eq 0 ] || shift
-  if [ "$verb" = pr ] || [ "$verb" = run ]; then sub="${1:-}"; [ $# -eq 0 ] || shift; fi
-  case "$verb${sub:+ $sub}" in
-    repo|whoami|"pr view"|"pr checks"|"pr reviews"|"pr list"|"pr create"|"pr close"|"pr ready"|"run list"|"run view"|"run logs"|"run rerun") ;;
-    help|-h|--help|"") printf '%s\n' "$usage"; return 0 ;;
-    *) die "cel forge: unknown command '$verb${sub:+ $sub}' - $usage" ;;
+  case "$noun $verb" in
+    "repo info"|"repo whoami"|"pr view"|"pr checks"|"pr reviews"|"pr list"|"pr open"|"pr close"|"pr ready"|"ci list"|"ci view"|"ci logs"|"ci rerun") ;;
+    *" help"|*" -h"|*" --help"|*" ") printf '%s\n' "$usage"; return 0 ;;
+    *) die "cel $noun: unknown command '$verb' - $usage" ;;
   esac
   local workspace="" json=0 raw=0 head="" base="" title="" bodyf="" author="" limit="" commentf="" branch="" tail="" sha=""
   local -a pos=()
@@ -1112,37 +1121,37 @@ _cmd_forge() {
       --json) json=1; shift ;;
       --raw) raw=1; shift ;;
       --workspace|--head|--base|--title|--body-file|--author|--limit|--comment-file|--branch|--tail|--sha)
-        [ $# -ge 2 ] || die "cel forge: $1 needs a value"
+        [ $# -ge 2 ] || die "cel $noun $verb: $1 needs a value"
         case "$1" in
           --workspace) workspace="$2" ;; --head) head="$2" ;; --base) base="$2" ;; --title) title="$2" ;;
           --body-file) bodyf="$2" ;; --author) author="$2" ;; --limit) limit="$2" ;;
           --comment-file) commentf="$2" ;; --branch) branch="$2" ;; --tail) tail="$2" ;; --sha) sha="$2" ;;
         esac
         shift 2 ;;
-      -*) die "cel forge: unknown option: $1" ;;
+      -*) die "cel $noun $verb: unknown option: $1" ;;
       *) pos+=("$1"); shift ;;
     esac
   done
   local wsdir repo num out
   wsdir="$(_forge_cli_ws "$workspace")" || exit 1
-  case "$verb${sub:+ $sub}" in
-    repo|whoami|"pr list"|"pr create"|"run list")
+  case "$noun $verb" in
+    "repo info"|"repo whoami"|"pr list"|"pr open"|"ci list")
       repo="${pos[0]:-}"; _forge_cli_repo "$wsdir" "$repo" ;;
-    "run view"|"run logs"|"run rerun")
-      [ "${#pos[@]}" -eq 2 ] || die "cel forge run $sub: name the repo and the $(if [ "$sub" = view ]; then printf run; else printf job; fi) id: cel forge run $sub <repo> <id> (cel forge run list <repo> --sha <head> shows them)"
+    "ci view"|"ci logs"|"ci rerun")
+      [ "${#pos[@]}" -eq 2 ] || die "cel ci $verb: name the repo and the $(if [ "$verb" = view ]; then printf run; else printf job; fi) id: cel ci $verb <repo> <id> (cel ci list <repo> --sha <head> shows them)"
       repo="${pos[0]}"
       _forge_cli_repo "$wsdir" "$repo"
-      if [ "$sub" = view ]; then num="$(_forge_cli_run_id "$wsdir" "$repo" "${pos[1]}" run "$sub")" || exit 1
-      else num="$(_forge_cli_run_id "$wsdir" "$repo" "${pos[1]}" job "$sub")" || exit 1; fi ;;
+      if [ "$verb" = view ]; then num="$(_forge_cli_run_id "$wsdir" "$repo" "${pos[1]}" run "$verb")" || exit 1
+      else num="$(_forge_cli_run_id "$wsdir" "$repo" "${pos[1]}" job "$verb")" || exit 1; fi ;;
     *)
-      [ "${#pos[@]}" -eq 1 ] && [[ "${pos[0]}" == *#* ]] || die "cel forge pr $sub: name the PR as <repo>#<n>"
+      [ "${#pos[@]}" -eq 1 ] && [[ "${pos[0]}" == *#* ]] || die "cel pr $verb: name the PR as <repo>#<n>"
       repo="${pos[0]%%#*}" num="${pos[0]#*#}"
       _forge_cli_repo "$wsdir" "$repo" ;;
   esac
-  case "$verb${sub:+ $sub}" in
-    repo)
+  case "$noun $verb" in
+    "repo info")
       forge_repo "$wsdir" "$repo" "$wsdir/repos/$repo" || exit 1 ;;
-    whoami)
+    "repo whoami")
       out="$(forge_whoami "$wsdir" "$repo")" || exit 1
       if [ "$json" = 1 ]; then printf '%s\n' "$out"; else printf '%s\n' "$out" | jq -r .login; fi ;;
     "pr view")
@@ -1169,15 +1178,15 @@ _cmd_forge() {
       out="$(forge_pr_list "$wsdir" "$repo" "${la[@]}")" || exit 1
       if [ "$json" = 1 ]; then printf '%s\n' "$out"; else printf '%s\n' "$out" | jq -r '
         .[] | "#\(.number)  \(.state)\(if .draft then " (draft)" else "" end)  \(.head_ref // "?") -> \(.base_ref // "?")  \(.author // "?")  \(.url // "")"'; fi ;;
-    "pr create")
-      case "${CEL_ROLE:-}" in reviewer|scout) die "cel forge pr create: a ${CEL_ROLE} does not open pull requests" ;; esac
+    "pr open")
+      case "${CEL_ROLE:-}" in reviewer|scout) die "cel pr open: a ${CEL_ROLE} does not open pull requests" ;; esac
       [ -n "$head" ] && [ -n "$base" ] && [ -n "$title" ] && [ -n "$bodyf" ] \
-        || die "cel forge pr create: --head, --base, --title and --body-file are all required - $usage"
+        || die "cel pr open: --head, --base, --title and --body-file are all required - $usage"
       out="$(forge_pr_create "$wsdir" "$repo" "$head" "$base" "$title" "$bodyf")" || exit 1
       if [ "$json" = 1 ]; then printf '%s\n' "$out"; else printf '%s\n' "$out" | jq -r '.url // "#\(.number)"'; fi ;;
     "pr close")
       [ -z "$commentf" ] || { [ -f "$commentf" ] && [ -r "$commentf" ]; } \
-        || die "cel forge pr close: --comment-file '$commentf' is not a readable file - nothing closed"
+        || die "cel pr close: --comment-file '$commentf' is not a readable file - nothing closed"
       _forge_cli_authorise "$wsdir" "$repo" "pr close" "$num"
       out="$(forge_pr_close "$wsdir" "$repo" "$num" ${commentf:+"$commentf"})" || exit 1
       if [ "$json" = 1 ]; then printf '%s\n' "$out"; else printf '%s\n' "$out" | jq -r '"#\(.number) \(.state)  \(.url // "")"'; fi ;;
@@ -1185,7 +1194,7 @@ _cmd_forge() {
       _forge_cli_authorise "$wsdir" "$repo" "pr ready" "$num"
       out="$(forge_pr_ready "$wsdir" "$repo" "$num")" || exit 1
       if [ "$json" = 1 ]; then printf '%s\n' "$out"; else printf '%s\n' "$out" | jq -r '"#\(.number) \(.state)\(if .draft then " (draft)" else ", ready for review" end)  \(.url // "")"'; fi ;;
-    "run list")
+    "ci list")
       local -a ra=()
       [ -z "$branch" ] || ra+=(--branch "$branch")
       [ -z "$sha" ] || ra+=(--sha "$sha")
@@ -1195,25 +1204,25 @@ _cmd_forge() {
         .[] | ("run \(.id)  \(.state)  \(.workflow // "?")  \(.branch // "?")  \((.head_sha // "?")[0:12])  \(.title // "")\(if .number then "  (web #\(.number))" else "" end)"),
               ((.jobs // [])[] | "  job \(.id)  \(.state)  \(.name // "?")")'
         printf '%s\n' "$out" | jq -e 'length > 0' >/dev/null \
-          && printf '(ids are the API ids that run view, logs and rerun take; "web #" is the web page number%s)\n' \
+          && printf '(ids are the API ids that ci view, logs and rerun take; "web #" is the web page number%s)\n' \
                "$(if [ -z "$sha" ]; then printf ', and --sha <head> lists each run'"'"'s job ids'; fi)"
       fi ;;
-    "run view")
+    "ci view")
       out="$(forge_run_view "$wsdir" "$repo" "$num")" || exit 1
       if [ "$json" = 1 ]; then printf '%s\n' "$out"; else printf '%s\n' "$out" | jq -r '
         "run \(.id) \(.state)  \(.workflow // "?") on \(.branch // "?") at \((.head_sha // "?")[0:12])  \(.title // "")\(if .number then "  (web #\(.number))" else "" end)",
         "  \(.url // "")",
         (.jobs[] | "  job \(.id)  \(.state)  \(.name // "?")")'; fi ;;
-    "run rerun")
-      _forge_cli_authorise "$wsdir" "$repo" "run rerun"
+    "ci rerun")
+      _forge_cli_authorise "$wsdir" "$repo" "ci rerun"
       out="$(forge_run_rerun "$wsdir" "$repo" "$num")" || exit 1
       if [ "$json" = 1 ]; then printf '%s\n' "$out"; else printf 'job %s queued again (same head; an approval of it stands)\n' "$num"; fi ;;
-    "run logs")
-      [ -z "$tail" ] || [[ "$tail" =~ ^[1-9][0-9]*$ ]] || die "cel forge run logs: --tail needs a positive number of lines (got: '$tail')"
+    "ci logs")
+      [ -z "$tail" ] || [[ "$tail" =~ ^[1-9][0-9]*$ ]] || die "cel ci logs: --tail needs a positive number of lines (got: '$tail')"
       local -a lo=()
       [ "$raw" = 0 ] || lo+=(--raw)
       out="$(forge_run_logs "$wsdir" "$repo" "$num" "${lo[@]}")" || exit 1
-      [ -n "$out" ] || { printf 'cel forge run logs: job %s has no log to show (on GitHub only failed steps are shown)\n' "$num" >&2; return 0; }
+      [ -n "$out" ] || { printf 'cel ci logs: job %s has no log to show (on GitHub only failed steps are shown)\n' "$num" >&2; return 0; }
       if [ -n "$tail" ]; then printf '%s\n' "$out" | tail -n "$tail"; else printf '%s\n' "$out"; fi ;;
   esac
 }

@@ -594,11 +594,11 @@ export const createV2 = ({ cfg, run, cached, cache, CEL_ROOT, INBOX_DIR, REGISTR
   };
 
   // ---- fleet: who is running and what is open, across workspaces ----------
-  // A solo product's PR is approved by `cel solo land`'s rule, asked of
-  // `cel solo approvals` (lib/solo.sh) and never re-derived here: the plain
+  // A solo product's PR is approved by `cel pr land`'s rule, asked of
+  // `cel pr approvals` (lib/solo.sh) and never re-derived here: the plain
   // reviewer and every extra one the review policy requires, each at the
   // current head. A PR that is not a solo product's (`n/a`) keeps the forge's
-  // review decision, and so does every PR of a workspace `cel solo approvals`
+  // review decision, and so does every PR of a workspace `cel pr approvals`
   // could not answer for at all; a solo PR whose reviews cannot be read
   // (`unknown`) is not approved. `waiting` names the required reviewers that
   // have not approved the current head.
@@ -608,7 +608,7 @@ export const createV2 = ({ cfg, run, cached, cache, CEL_ROOT, INBOX_DIR, REGISTR
       const refs = pulls.filter((p) => p.ws === ws.name).map((p) => `${p.repo}#${p.number}`);
       if (!refs.length) continue;
       const v = note(`approvals:${ws.name}`, await slow(`approvals:${ws.name}`, 60000, async () => {
-        const raw = await run(CEL(), ['solo', 'approvals', '--workspace', ws.name, '--json', ...refs], 120000);
+        const raw = await run(CEL(), ['pr', 'approvals', '--workspace', ws.name, '--json', ...refs], 120000);
         try { const j = JSON.parse(raw || ''); return Array.isArray(j) ? j : null; } catch { return null; }
       }));
       for (const a of v || []) if (a && a.ref) out.set(`${ws.name}:${a.ref}`, a);
@@ -1295,7 +1295,7 @@ export const createV2 = ({ cfg, run, cached, cache, CEL_ROOT, INBOX_DIR, REGISTR
   };
   // A COLD START - this filter not yet answered whole since the server
   // started - never waits on the slow feeds (gh PR lists, merged counts, `cel
-  // quota`, `cel solo approvals`): the snapshot is the last good one saved
+  // quota`, `cel pr approvals`): the snapshot is the last good one saved
   // before the restart, `stale: true` and `as_of` its time, while a build
   // runs behind it; with none saved, the feeds that answer within
   // CEL_DASH_SNAPSHOT_FAST_MS (default 1 s) - the roster, load, teams,

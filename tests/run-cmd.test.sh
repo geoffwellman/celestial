@@ -1480,7 +1480,7 @@ test_reviewer_brief_names_the_head_sha_and_the_base() {
   local body; body="$(cat "$T/.cel/reviews/pr-12/role-reviewer.md")"
   assert_contains "$body" "$HEAD_SHA"
   assert_contains "$body" "origin/main"
-  assert_contains "$body" "cel forge pr view widget#12 --json"
+  assert_contains "$body" "cel pr view widget#12 --json"
   reviewer_checkout_release widget 12
   rm -rf "$T"
 }

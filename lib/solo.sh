@@ -1,11 +1,11 @@
 # shellcheck shell=bash
-# cel solo - the review record and the merge door for a SOLO product's PRs.
+# cel pr review|land|approvals (was cel solo) - the review record and the merge door for a SOLO product's PRs.
 #
 # A solo product's PRs are opened directly by its one agent, and the PR itself
 # is the key for the two acts on them:
 #
-#   cel solo review <repo>#<n> approved|changes|blocked --head <sha> --by <alias>
-#   cel solo land   <repo>#<n>
+#   cel pr review <repo>#<n> approved|changes|blocked --head <sha> --by <alias>
+#   cel pr land   <repo>#<n>
 #
 # `land` proves policy, ownership, an approval for the exact head from every
 # reviewer the workspace's review policy requires (the plain reviewer, and
@@ -68,13 +68,13 @@ _solo_reviews_update() { # <wsdir> <jq args...> <program>
   local f; f="$(_solo_reviews "$wsdir")"
   mkdir -p "$(dirname "$f")" || return 1
   (
-    flock -w 30 9 || { c_err "cel solo: $f is locked by another review - try again"; exit 1; }
+    flock -w 30 9 || { c_err "cel pr: $f is locked by another review - try again"; exit 1; }
     local cur='{}' tmp
     if [ -s "$f" ]; then
       cur="$(jq -ce 'if type == "object" then . else error("not an object") end' "$f" 2>/dev/null)" || {
         local aside; aside="$f.corrupt-$(date -u +%Y%m%dT%H%M%SZ)"
         mv -f -- "$f" "$aside"
-        c_err "cel solo: $f did not parse - moved aside to $aside; nothing recorded, record the verdict again"
+        c_err "cel pr: $f did not parse - moved aside to $aside; nothing recorded, record the verdict again"
         exit 1
       }
     fi
@@ -189,7 +189,7 @@ solo_extra_gaps() { # <extra-approvals-json> <repo> <pr> <head>
 # workspace.yaml only, lib/workspace.sh ws_repo_pr_authors); else nothing and
 # status 1. EXACT MATCH, never normalised: GitHub reports an App's PRs as
 # `app/<name>`, and a human whose login is `<name>` must not pass as the App.
-# `cel solo review`, `cel solo land` and the steward's PR lists
+# `cel pr review`, `cel pr land` and the steward's PR lists
 # (solo_owned_prs) all ask this, so none of them can disagree.
 solo_pr_author_ok() { # <wsdir> <repo> <author> <me> -> own|listed, or status 1
   [ -n "$3" ] || return 1
@@ -219,7 +219,7 @@ solo_pr_list_authors() { # <wsdir> <repo> -> one author a line
 # review sweep reads) - the same one gh call per author feeds both.
 # An author whose list cannot be read is skipped with a warning; the others
 # still count. Only when no list could be read is the repo unreadable
-# (status 1). A list is never what a land acts on: `cel solo land` re-reads
+# (status 1). A list is never what a land acts on: `cel pr land` re-reads
 # the PR it is given.
 # ONE LISTING PER REPO PER STEWARD TICK: the tick sets _SOLO_OWNED_REUSE=1
 # and clears the maps (solo_owned_prs_reset), and a load then answers from
@@ -288,14 +288,14 @@ solo_owned_prs_github() { # <wsdir> <repo> -> JSON array
   printf '%s\n' "${_SOLO_OWNED_GH[$1|$2]}"
 }
 
-# A solo product's PRs that `cel solo land` would merge right now - by the
+# A solo product's PRs that `cel pr land` would merge right now - by the
 # same rules, never looser, or the steward would nag about a PR land refuses:
 # merge: self, the PR opened by this workspace's account on its forge or by
 # an author repos[].pr_authors lists (solo_owned_prs), open,
 # not a draft, not conflicting, every check concluded and none red, approved
 # at its exact current head by every reviewer the review policy requires (the
 # plain one - the forge's review decision or the recorded verdict - and each
-# extra one, solo_extra_approvals: the rule `cel solo land` applies), and
+# extra one, solo_extra_approvals: the rule `cel pr land` applies), and
 # land_ci_gate passing (every required check green on that
 # head). GitHub and Forgejo repos alike, through lib/forge.sh. One
 # `<repo><TAB><pr><TAB><head>` line each. The steward nudges the product's
@@ -332,26 +332,26 @@ _solo_resolve() { # <ref> <workspace-or-empty>
   if [ -n "$workspace" ]; then
     SOLO_WSDIR="$(registry_require "$workspace")"
   elif ! SOLO_WSDIR="$(ws_current)"; then
-    [ -n "${CEL_INBOX_WS:-}" ] || die "cel solo: not inside a workspace (cd into one, or pass --workspace <name>)"
+    [ -n "${CEL_INBOX_WS:-}" ] || die "cel pr: not inside a workspace (cd into one, or pass --workspace <name>)"
     SOLO_WSDIR="$(registry_require "$CEL_INBOX_WS")"
   fi
   case "$ref" in
     *#*) repo="${ref%%#*}"; pr="${ref#*#}" ;;
     *)   pr="$ref" ;;
   esac
-  [[ "$pr" =~ ^[0-9]+$ ]] || die "cel solo: '$ref' is not <repo>#<pr-number>"
+  [[ "$pr" =~ ^[0-9]+$ ]] || die "cel pr: '$ref' is not <repo>#<pr-number>"
   if [ -z "$repo" ]; then
     local product; product="$(_mode_product "$SOLO_WSDIR")"
-    [ -n "$product" ] || die "cel solo: which repo? write it as <repo>#$pr"
+    [ -n "$product" ] || die "cel pr: which repo? write it as <repo>#$pr"
     local -a rs; mapfile -t rs < <(ws_product_repos "$SOLO_WSDIR" "$product")
-    [ "${#rs[@]}" -eq 1 ] || die "cel solo: product '$product' has ${#rs[@]} repos - write it as <repo>#$pr"
+    [ "${#rs[@]}" -eq 1 ] || die "cel pr: product '$product' has ${#rs[@]} repos - write it as <repo>#$pr"
     repo="${rs[0]}"
   fi
   ws_repo_names "$SOLO_WSDIR" | grep -qxF "$repo" \
-    || die "cel solo: '$repo' is not a repo of workspace '$(ws_name "$SOLO_WSDIR")'"
+    || die "cel pr: '$repo' is not a repo of workspace '$(ws_name "$SOLO_WSDIR")'"
   SOLO_PRODUCT="$(ws_product_of_repo "$SOLO_WSDIR" "$repo")"
   [ "$(ws_build_mode "$SOLO_WSDIR" "$SOLO_PRODUCT")" = solo ] \
-    || die "cel solo: '$repo' belongs to '$SOLO_PRODUCT', which is not in solo mode (workspace.yaml; cel mode $SOLO_PRODUCT solo)"
+    || die "cel pr: '$repo' belongs to '$SOLO_PRODUCT', which is not in solo mode (workspace.yaml; cel mode $SOLO_PRODUCT solo)"
   SOLO_REPO="$repo"; SOLO_PR="$pr"
 }
 
@@ -360,13 +360,13 @@ _solo_resolve() { # <ref> <workspace-or-empty>
 _solo_forge() { CEL_FORGE_GH="${GH:-gh}" "$@"; }
 
 cmd_solo_review() { # <ref> <approved|changes|blocked> --head <sha> --by <alias> [--focus F | --qa F [--evidence FILE]...] [--note T] [--workspace W]
-  local usage="usage: cel solo review <repo>#<pr> <approved|changes|blocked> --head <full-40-char-sha> --by <reviewer-alias> [--focus FOCUS | --qa FOCUS [--evidence FILE]...] [--note TEXT] [--workspace NAME]"
+  local usage="usage: cel pr review <repo>#<pr> <approved|changes|blocked> --head <full-40-char-sha> --by <reviewer-alias> [--focus FOCUS | --qa FOCUS [--evidence FILE]...] [--note TEXT] [--workspace NAME]"
   [ $# -ge 2 ] || die "$usage"
   # THE AUTHOR DOES NOT APPROVE ITS OWN WORK. A solo agent wrote the PR; a
   # verdict it recorded itself would make the review a formality and let it
   # land unreviewed code. Its reviewer pane records the verdict.
   [ "${CEL_ROLE:-}" != solo ] \
-    || die "cel solo review: a solo agent does not review its own PR - its reviewer (cel run reviewer --repo <repo> --pr <n>) records the verdict"
+    || die "cel pr review: a solo agent does not review its own PR - its reviewer (cel run reviewer --repo <repo> --pr <n>) records the verdict"
   local ref="$1" verdict="$2"; shift 2
   local by="" note="" workspace="" head="" head_given=0 focus="" qa=""
   local -a evidence=()
@@ -379,28 +379,28 @@ cmd_solo_review() { # <ref> <approved|changes|blocked> --head <sha> --by <alias>
       --qa)        [ $# -ge 2 ] || die "$usage"; qa="$2"; shift 2 ;;
       --evidence)  [ $# -ge 2 ] || die "$usage"; evidence+=("$2"); shift 2 ;;
       --workspace) [ $# -ge 2 ] || die "$usage"; workspace="$2"; shift 2 ;;
-      *) die "cel solo review: unknown argument: $1" ;;
+      *) die "cel pr review: unknown argument: $1" ;;
     esac
   done
   # Attributed, and
   # bound to the exact commit the reviewer read - never inferred.
-  case "$verdict" in approved|changes|blocked) ;; *) die "cel solo review: verdict must be approved, changes or blocked (got: $verdict)";; esac
-  [ -z "$focus" ] || [ -z "$qa" ] || die "cel solo review: --focus and --qa name two different agents (an extra reviewer, a QA agent) - give the one you are. Nothing recorded"
+  case "$verdict" in approved|changes|blocked) ;; *) die "cel pr review: verdict must be approved, changes or blocked (got: $verdict)";; esac
+  [ -z "$focus" ] || [ -z "$qa" ] || die "cel pr review: --focus and --qa name two different agents (an extra reviewer, a QA agent) - give the one you are. Nothing recorded"
   # BLOCKED is a QA agent's word: it could not run the change (no preview
   # declared, a build that will not start, no browser). A code reviewer can
   # always read the code, so it has no such verdict.
   [ "$verdict" != blocked ] || [ -n "$qa" ] \
-    || die "cel solo review: blocked is a QA agent's verdict (--qa) - it could not run the change; a reviewer reads the code and says approved or changes. Nothing recorded"
+    || die "cel pr review: blocked is a QA agent's verdict (--qa) - it could not run the change; a reviewer reads the code and says approved or changes. Nothing recorded"
   [ "${#evidence[@]}" -eq 0 ] || [ -n "$qa" ] \
-    || die "cel solo review: --evidence is a QA agent's (--qa) - a reviewer's findings travel by inbox. Nothing recorded"
-  [ -n "$by" ] || die "cel solo review: --by <reviewer-alias> is required - an unattributed verdict is not a review"
-  [ "$head_given" -eq 1 ] || die "cel solo review: --head <full-40-char-commit-sha> is required - the verdict covers the commit you reviewed"
-  [[ "$head" =~ ^[0-9a-f]{40}$ ]] || die "cel solo review: --head must be a full 40-character lowercase commit SHA (got: '$head')"
+    || die "cel pr review: --evidence is a QA agent's (--qa) - a reviewer's findings travel by inbox. Nothing recorded"
+  [ -n "$by" ] || die "cel pr review: --by <reviewer-alias> is required - an unattributed verdict is not a review"
+  [ "$head_given" -eq 1 ] || die "cel pr review: --head <full-40-char-commit-sha> is required - the verdict covers the commit you reviewed"
+  [[ "$head" =~ ^[0-9a-f]{40}$ ]] || die "cel pr review: --head must be a full 40-character lowercase commit SHA (got: '$head')"
   _solo_resolve "$ref" "$workspace"
   cel_assert_reviewer_identity "$by" "$SOLO_WSDIR" "$SOLO_REPO" "$SOLO_PR" \
-    || die "cel solo review: caller does not match the reviewer identity - nothing recorded"
+    || die "cel pr review: caller does not match the reviewer identity - nothing recorded"
   # AN EXTRA REVIEWER'S VERDICT IS ITS OWN, from the reviewer launched for
-  # that focus: `cel solo land` counts it only from exactly that alias, so it
+  # that focus: `cel pr land` counts it only from exactly that alias, so it
   # is recorded only by a caller whose launch line said it is that reviewer
   # (CEL_ROLE=reviewer, CEL_INBOX_ME the alias). AND A REVIEWER SIGNS ONLY AS
   # ITSELF: on the plain slot too, a caller launched as a reviewer must give
@@ -411,34 +411,34 @@ cmd_solo_review() { # <ref> <approved|changes|blocked> --head <sha> --by <alias>
   # cel_assert_reviewer_identity (its receipt).
   local slot="" f k
   if [ -n "$focus" ]; then
-    review_focus_valid "$focus" || die "cel solo review: $(review_focus_refusal "$focus") - nothing recorded"
+    review_focus_valid "$focus" || die "cel pr review: $(review_focus_refusal "$focus") - nothing recorded"
     [ "$by" = "$(review_alias "$SOLO_REPO" "$SOLO_PR" "$focus")" ] \
-      || die "cel solo review: the $focus reviewer of $SOLO_REPO#$SOLO_PR is $(review_alias "$SOLO_REPO" "$SOLO_PR" "$focus"), not '$by' - nothing recorded"
+      || die "cel pr review: the $focus reviewer of $SOLO_REPO#$SOLO_PR is $(review_alias "$SOLO_REPO" "$SOLO_PR" "$focus"), not '$by' - nothing recorded"
     [ "${CEL_ROLE:-}" = reviewer ] && [ "${CEL_INBOX_ME:-}" = "$by" ] \
-      || die "cel solo review: a $focus verdict is recorded by the reviewer started for it (cel run reviewer --repo $SOLO_REPO --pr $SOLO_PR --focus $focus), from its own pane - nothing recorded"
+      || die "cel pr review: a $focus verdict is recorded by the reviewer started for it (cel run reviewer --repo $SOLO_REPO --pr $SOLO_PR --focus $focus), from its own pane - nothing recorded"
     slot="$(review_slot "$focus")"
   elif [ -n "$qa" ]; then
     # A QA AGENT'S VERDICT, by the same rule: only from the QA agent started
     # for that focus, under its alias (lib/review-policy.sh).
-    review_focus_valid "$qa" qa || die "cel solo review: $(review_focus_refusal "$qa" qa) - nothing recorded"
+    review_focus_valid "$qa" qa || die "cel pr review: $(review_focus_refusal "$qa" qa) - nothing recorded"
     [ "$by" = "$(review_alias "$SOLO_REPO" "$SOLO_PR" "$qa" qa)" ] \
-      || die "cel solo review: the $qa QA agent of $SOLO_REPO#$SOLO_PR is $(review_alias "$SOLO_REPO" "$SOLO_PR" "$qa" qa), not '$by' - nothing recorded"
+      || die "cel pr review: the $qa QA agent of $SOLO_REPO#$SOLO_PR is $(review_alias "$SOLO_REPO" "$SOLO_PR" "$qa" qa), not '$by' - nothing recorded"
     [ "${CEL_ROLE:-}" = reviewer ] && [ "${CEL_INBOX_ME:-}" = "$by" ] \
-      || die "cel solo review: a $qa QA verdict is recorded by the QA agent started for it ($(review_start_cmd "$SOLO_REPO" "$SOLO_PR" "$qa" qa)), from its own pane - nothing recorded"
+      || die "cel pr review: a $qa QA verdict is recorded by the QA agent started for it ($(review_start_cmd "$SOLO_REPO" "$SOLO_PR" "$qa" qa)), from its own pane - nothing recorded"
     slot="$(review_slot "$qa" qa)"
   else
     for k in $REVIEW_KINDS; do
       while IFS= read -r f; do
         [ -n "$f" ] || continue
         [ "$by" != "$(review_alias "$SOLO_REPO" "$SOLO_PR" "$f" "$k")" ] || {
-          [ "$k" = qa ] && die "cel solo review: $by is the $f QA agent - record its verdict with --qa $f. Nothing recorded"
-          die "cel solo review: $by is the $f reviewer - record its verdict with --focus $f. Nothing recorded"
+          [ "$k" = qa ] && die "cel pr review: $by is the $f QA agent - record its verdict with --qa $f. Nothing recorded"
+          die "cel pr review: $by is the $f reviewer - record its verdict with --focus $f. Nothing recorded"
         }
       done < <(review_focus_names "$k")
     done
     if [ "${CEL_ROLE:-}" = reviewer ] && [ -n "${CEL_INBOX_ME:-}" ]; then
       [ "$by" = "$CEL_INBOX_ME" ] \
-        || die "cel solo review: you are $CEL_INBOX_ME, not '$by' - a reviewer records only its own verdict (an extra reviewer's with --focus, a QA agent's with --qa). Nothing recorded"
+        || die "cel pr review: you are $CEL_INBOX_ME, not '$by' - a reviewer records only its own verdict (an extra reviewer's with --focus, a QA agent's with --qa). Nothing recorded"
     fi
   fi
   # A QA VERDICT SHOWS WHAT IT SAW. `approved` and `changes` carry at least
@@ -451,23 +451,23 @@ cmd_solo_review() { # <ref> <approved|changes|blocked> --head <sha> --by <alias>
   local h12="${head:0:12}" e
   if [ -n "$qa" ]; then
     [ "$verdict" != blocked ] || [ -n "$note" ] \
-      || die "cel solo review: a blocked verdict says why - --note \"<what stopped you running the change>\". Nothing recorded"
+      || die "cel pr review: a blocked verdict says why - --note \"<what stopped you running the change>\". Nothing recorded"
     if [ "$verdict" != blocked ]; then
       [ "${#evidence[@]}" -gt 0 ] \
-        || die "cel solo review: a QA $verdict verdict needs --evidence <file> (a screenshot or recording of what you saw, named with the head it shows, e.g. login-$h12.png). Nothing recorded"
+        || die "cel pr review: a QA $verdict verdict needs --evidence <file> (a screenshot or recording of what you saw, named with the head it shows, e.g. login-$h12.png). Nothing recorded"
       local pmeta; pmeta="$(_preview_meta "$(_preview_name "$SOLO_REPO" "$SOLO_PR" "$qa")")"
       jq -e --arg q "$qa" --arg h "$head" '.qa == $q and .head == $h' "$pmeta" >/dev/null 2>&1 \
-        || die "cel solo review: no $qa QA preview of $SOLO_REPO#$SOLO_PR at $h12 is on record - a QA $verdict is of the head you ran: $(printf 'cel preview %s#%s --qa %s --head %s' "$SOLO_REPO" "$SOLO_PR" "$qa" "$head"), then record (or record blocked, saying why it would not run). Nothing recorded"
+        || die "cel pr review: no $qa QA preview of $SOLO_REPO#$SOLO_PR at $h12 is on record - a QA $verdict is of the head you ran: $(printf 'cel preview %s#%s --qa %s --head %s' "$SOLO_REPO" "$SOLO_PR" "$qa" "$head"), then record (or record blocked, saying why it would not run). Nothing recorded"
     fi
     for e in "${evidence[@]}"; do
-      [ ! -L "$e" ] || die "cel solo review: evidence $e is a symlink - pass the file itself. Nothing recorded"
-      [ -f "$e" ] || die "cel solo review: evidence $e is not a file. Nothing recorded"
-      [ -s "$e" ] || die "cel solo review: evidence $e is empty. Nothing recorded"
+      [ ! -L "$e" ] || die "cel pr review: evidence $e is a symlink - pass the file itself. Nothing recorded"
+      [ -f "$e" ] || die "cel pr review: evidence $e is not a file. Nothing recorded"
+      [ -s "$e" ] || die "cel pr review: evidence $e is empty. Nothing recorded"
       case "${e##*/}" in
         *"$h12"*) ;;
-        *) die "cel solo review: evidence ${e##*/} is not named with the head it shows ($h12) - name each file with the head you ran. Nothing recorded" ;;
+        *) die "cel pr review: evidence ${e##*/} is not named with the head it shows ($h12) - name each file with the head you ran. Nothing recorded" ;;
       esac
-      _solo_evidence_type_ok "$e" || die "cel solo review: evidence ${e##*/} is not the image its name says it is. Nothing recorded"
+      _solo_evidence_type_ok "$e" || die "cel pr review: evidence ${e##*/} is not the image its name says it is. Nothing recorded"
     done
   fi
 
@@ -477,17 +477,17 @@ cmd_solo_review() { # <ref> <approved|changes|blocked> --head <sha> --by <alias>
     # (solo_pr_author_ok). The forge validates; it never supplies the SHA.
     local pr me author state rhead
     me="$(_solo_forge forge_whoami "$SOLO_WSDIR" "$SOLO_REPO")" \
-      || die "cel solo review: cannot establish the account this workspace acts as on $SOLO_REPO's forge (see above) - an approval is not recorded unverified"
+      || die "cel pr review: cannot establish the account this workspace acts as on $SOLO_REPO's forge (see above) - an approval is not recorded unverified"
     me="$(printf '%s' "$me" | jq -r '.login // ""')"
-    pr="$(_solo_forge forge_pr_view "$SOLO_WSDIR" "$SOLO_REPO" "$SOLO_PR")" || die "cel solo review: cannot read $SOLO_REPO#$SOLO_PR from its forge - nothing recorded"
+    pr="$(_solo_forge forge_pr_view "$SOLO_WSDIR" "$SOLO_REPO" "$SOLO_PR")" || die "cel pr review: cannot read $SOLO_REPO#$SOLO_PR from its forge - nothing recorded"
     author="$(printf '%s' "$pr" | jq -r '.author // ""')"
     state="$(printf '%s' "$pr" | jq -r '.state // ""')"
     rhead="$(printf '%s' "$pr" | jq -r '.head_sha // ""')"
     solo_pr_author_ok "$SOLO_WSDIR" "$SOLO_REPO" "$author" "$me" >/dev/null \
-      || die "cel solo review: #$SOLO_PR was opened by '${author:-?}', not this workspace's account ('${me:-?}') nor an author repos[].pr_authors lists - nothing recorded; $(solo_pr_author_hint "$SOLO_REPO" "$author")"
-    [ "$state" = open ] || die "cel solo review: #$SOLO_PR is ${state:-in no known state}, not open - nothing recorded"
+      || die "cel pr review: #$SOLO_PR was opened by '${author:-?}', not this workspace's account ('${me:-?}') nor an author repos[].pr_authors lists - nothing recorded; $(solo_pr_author_hint "$SOLO_REPO" "$author")"
+    [ "$state" = open ] || die "cel pr review: #$SOLO_PR is ${state:-in no known state}, not open - nothing recorded"
     [ "$rhead" = "$head" ] \
-      || die "cel solo review: --head $head is not #$SOLO_PR's current head (${rhead:-unknown}) - re-review the current head. Nothing recorded"
+      || die "cel pr review: --head $head is not #$SOLO_PR's current head (${rhead:-unknown}) - re-review the current head. Nothing recorded"
   fi
 
   # The evidence is copied beside the verdict - the bytes, never a link - with
@@ -497,13 +497,13 @@ cmd_solo_review() { # <ref> <approved|changes|blocked> --head <sha> --by <alias>
   local evjson='[]'
   if [ "${#evidence[@]}" -gt 0 ]; then
     local evdir="$SOLO_WSDIR/.cel/qa-evidence/$SOLO_REPO-pr-$SOLO_PR/$slot" dest sum size
-    mkdir -p -- "$SOLO_WSDIR/.cel" && (umask 077 && mkdir -p -- "$evdir") || die "cel solo review: could not create $evdir - nothing recorded"
+    mkdir -p -- "$SOLO_WSDIR/.cel" && (umask 077 && mkdir -p -- "$evdir") || die "cel pr review: could not create $evdir - nothing recorded"
     for e in "${evidence[@]}"; do
       dest="$evdir/${e##*/}"
       if [ "$(readlink -f -- "$e")" != "$(readlink -f -- "$dest" 2>/dev/null)" ]; then
         rm -f -- "$dest"
         (umask 077 && cp --no-dereference -- "$e" "$dest") && chmod 600 -- "$dest" \
-          || die "cel solo review: could not copy $e to $evdir - nothing recorded"
+          || die "cel pr review: could not copy $e to $evdir - nothing recorded"
       fi
       sum="$(sha256sum -- "$dest" | cut -d' ' -f1)" size="$(stat -c %s -- "$dest")"
       evjson="$(jq -c --arg p "$dest" --arg s "$sum" --argjson n "$size" '. + [{path:$p, sha256:$s, size:$n}]' <<<"$evjson")"
@@ -512,7 +512,7 @@ cmd_solo_review() { # <ref> <approved|changes|blocked> --head <sha> --by <alias>
   _solo_reviews_update "$SOLO_WSDIR" --arg k "$(_solo_review_key "$SOLO_REPO" "$SOLO_PR" "$slot")" --arg v "$verdict" --arg by "$by" \
     --arg note "$note" --arg head "$head" --arg at "$(date -u +%Y-%m-%dT%H:%M:%SZ)" --argjson ev "$evjson" --arg qa "$qa" \
     '.[$k] = ({verdict:$v, by:$by, note:$note, head:$head, at:$at} + (if $qa != "" then {evidence:$ev} else {} end))' \
-    || die "cel solo review: could not write $(_solo_reviews "$SOLO_WSDIR")"
+    || die "cel pr review: could not write $(_solo_reviews "$SOLO_WSDIR")"
   c_ok "$SOLO_REPO#$SOLO_PR reviewed: $verdict by $by${focus:+ ($focus)}${qa:+ (qa $qa${evidence[0]:+, ${#evidence[@]} evidence file(s)})} (head ${head:0:12})"
 }
 
@@ -552,7 +552,7 @@ _solo_local_gate() { # <wsdir> <repo> <pr> <head> <gate>
   git -C "$repodir" update-ref -d "$pref" 2>/dev/null || true
   [ "$fetched" = "$head" ] \
     || { printf '%s' "the forge's refs/pull/$pr/head is ${fetched:-nothing}, not $head - the PR moved; land again"; return 1; }
-  c_warn "cel solo land: the base branch gates nothing - running the repo gate \`$gate\` in $wt at ${head:0:12}" >&2
+  c_warn "cel pr land: the base branch gates nothing - running the repo gate \`$gate\` in $wt at ${head:0:12}" >&2
   t0="$(date +%s)"
   ( cd "$wt" && timeout "${CEL_SOLO_GATE_TIMEOUT:-5400}" bash -c "$gate" ) >&2 || rc=$?
   secs=$(( $(date +%s) - t0 ))
@@ -601,42 +601,42 @@ sys.stdout.write(s)
 }
 
 cmd_solo_land() { # <ref> [--workspace W]
-  [ $# -ge 1 ] || die "usage: cel solo land <repo>#<pr> [--workspace NAME]"
+  [ $# -ge 1 ] || die "usage: cel pr land <repo>#<pr> [--workspace NAME]"
   # Landing is the solo agent's (or a person's) act, never a reviewer's: the
   # reviewer judges, it does not merge what it judged.
   case "${CEL_ROLE:-}" in
-    reviewer) die "cel solo land: a ${CEL_ROLE} does not merge - the product's agent lands an approved PR" ;;
+    reviewer) die "cel pr land: a ${CEL_ROLE} does not merge - the product's agent lands an approved PR" ;;
   esac
   local ref="$1" workspace=""; shift
   while [ $# -gt 0 ]; do
     case "$1" in
-      --workspace) [ $# -ge 2 ] || die "cel solo land: --workspace needs a value"; workspace="$2"; shift 2 ;;
-      *) die "cel solo land: unknown argument: $1" ;;
+      --workspace) [ $# -ge 2 ] || die "cel pr land: --workspace needs a value"; workspace="$2"; shift 2 ;;
+      *) die "cel pr land: unknown argument: $1" ;;
     esac
   done
   _solo_resolve "$ref" "$workspace"
   local wsdir="$SOLO_WSDIR" num="$SOLO_PR" desc provider forge slug
-  desc="$(forge_repo "$wsdir" "$SOLO_REPO" "$wsdir/repos/$SOLO_REPO")" || die "cel solo land: cannot resolve the forge for '$SOLO_REPO'"
+  desc="$(forge_repo "$wsdir" "$SOLO_REPO" "$wsdir/repos/$SOLO_REPO")" || die "cel pr land: cannot resolve the forge for '$SOLO_REPO'"
   provider="$(printf '%s' "$desc" | jq -r .provider)"
   slug="$(printf '%s' "$desc" | jq -r '"\(.owner)/\(.repo)"')"
   case "$provider" in github) forge=GitHub ;; forgejo) forge=Forgejo ;; *) forge="$provider" ;; esac
 
   local me
   me="$(_solo_forge forge_whoami "$wsdir" "$SOLO_REPO")" \
-    || die "cel solo land: refusing to act for workspace '$(ws_name "$wsdir")': the account it acts as on $forge cannot be established (see above)"
+    || die "cel pr land: refusing to act for workspace '$(ws_name "$wsdir")': the account it acts as on $forge cannot be established (see above)"
   me="$(printf '%s' "$me" | jq -r '.login // ""')"
   [ "$(ws_policy "$wsdir" merge)" = self ] \
-    || die "cel solo land: this workspace's policy.merge is humans-only - tell the owner #$num is ready; do not merge it"
+    || die "cel pr land: this workspace's policy.merge is humans-only - tell the owner #$num is ready; do not merge it"
 
-  local pr; pr="$(_solo_forge forge_pr_view "$wsdir" "$SOLO_REPO" "$num")" || die "cel solo land: no PR #$num on $slug ($forge)"
+  local pr; pr="$(_solo_forge forge_pr_view "$wsdir" "$SOLO_REPO" "$num")" || die "cel pr land: no PR #$num on $slug ($forge)"
   local author head author_kind
   author="$(printf '%s' "$pr" | jq -r '.author // ""')"
   head="$(printf '%s' "$pr" | jq -r '.head_sha // ""')"
   author_kind="$(solo_pr_author_ok "$wsdir" "$SOLO_REPO" "$author" "$me")" \
-    || die "cel solo land: #$num was opened by '$author', not this workspace's account ('$me') nor an author repos[].pr_authors lists - someone else's PR is theirs to land; $(solo_pr_author_hint "$SOLO_REPO" "$author")"
-  [ "$(printf '%s' "$pr" | jq -r .state)" = open ] || die "cel solo land: #$num is not open"
-  [ "$(printf '%s' "$pr" | jq -r .draft)" = false ] || die "cel solo land: #$num is still a draft"
-  [ -n "$head" ] || die "cel solo land: #$num reports no head commit - cannot pin the merge to a reviewed head. Nothing merged."
+    || die "cel pr land: #$num was opened by '$author', not this workspace's account ('$me') nor an author repos[].pr_authors lists - someone else's PR is theirs to land; $(solo_pr_author_hint "$SOLO_REPO" "$author")"
+  [ "$(printf '%s' "$pr" | jq -r .state)" = open ] || die "cel pr land: #$num is not open"
+  [ "$(printf '%s' "$pr" | jq -r .draft)" = false ] || die "cel pr land: #$num is still a draft"
+  [ -n "$head" ] || die "cel pr land: #$num reports no head commit - cannot pin the merge to a reviewed head. Nothing merged."
 
   # WHO SAYS THIS IS APPROVED: the forge's own review decision where it can;
   # where the author would have to approve their own PR, the recorded
@@ -644,7 +644,7 @@ cmd_solo_land() { # <ref> [--workspace W]
   # recorded verdict's reviewer when it approved this head, and the accounts
   # whose latest review the forge counted.
   local reviews rd rv review_by="" review_note="" approved_via="" forge_by=""
-  reviews="$(_solo_forge forge_pr_reviews "$wsdir" "$SOLO_REPO" "$num")" || die "cel solo land: cannot read #$num's reviews from $forge. Nothing merged."
+  reviews="$(_solo_forge forge_pr_reviews "$wsdir" "$SOLO_REPO" "$num")" || die "cel pr land: cannot read #$num's reviews from $forge. Nothing merged."
   rd="$(printf '%s' "$reviews" | jq -r '.decision // "none"')"
   rv="$(solo_review_get "$wsdir" "$SOLO_REPO" "$num")"
   if [ "$(printf '%s' "$rv" | jq -r '.verdict // ""')" = approved ] && [ "$(printf '%s' "$rv" | jq -r '.head // ""')" = "$head" ]; then
@@ -658,13 +658,13 @@ cmd_solo_land() { # <ref> [--workspace W]
     forge_by="$(printf '%s' "$reviews" | jq -r '[.reviews[] | select((.author // "") != "")] | group_by(.author)
       | map(last | select(.state == "approved") | .author) | .[]
       | if test("[[:cntrl:]]") then error("a reviewer login carries a control character") else . end')" \
-      || die "cel solo land: a $forge reviewer login on #$num carries a control character - it cannot be named in the merge record. Nothing merged."
+      || die "cel pr land: a $forge reviewer login on #$num carries a control character - it cannot be named in the merge record. Nothing merged."
   elif [ -n "$review_by" ]; then
     approved_via="verdict by $review_by ($forge cannot approve a PR its own author would review)"
   elif [ "$(printf '%s' "$rv" | jq -r '.verdict // ""')" = approved ]; then
-    die "cel solo land: the recorded approval is for head $(printf '%s' "$rv" | jq -r '.head // "?"' | cut -c1-12), but #$num is at ${head:0:12} - the PR moved since its review; re-review it. Nothing merged."
+    die "cel pr land: the recorded approval is for head $(printf '%s' "$rv" | jq -r '.head // "?"' | cut -c1-12), but #$num is at ${head:0:12} - the PR moved since its review; re-review it. Nothing merged."
   else
-    die "cel solo land: #$num is not approved (review decision=$rd, recorded verdict=$(printf '%s' "$rv" | jq -r '.verdict // "none"' 2>/dev/null || printf none))"
+    die "cel pr land: #$num is not approved (review decision=$rd, recorded verdict=$(printf '%s' "$rv" | jq -r '.verdict // "none"' 2>/dev/null || printf none))"
   fi
 
   # AND EVERY EXTRA AGENT THE POLICY REQUIRES - extra reviewers and QA
@@ -677,11 +677,11 @@ cmd_solo_land() { # <ref> [--workspace W]
   extra_err="$(mktemp)"
   extra="$(solo_extra_approvals "$wsdir" "$SOLO_REPO" "$num" "$head" 2>"$extra_err")" \
     || { local why; why="$(head -c 600 "$extra_err")"; rm -f "$extra_err"
-         die "cel solo land: ${why:-the review policy could not be read} - nothing proves #$num has every review the workspace requires. Nothing merged."; }
+         die "cel pr land: ${why:-the review policy could not be read} - nothing proves #$num has every review the workspace requires. Nothing merged."; }
   rm -f "$extra_err"
   if ! printf '%s' "$extra" | jq -e '.ok' >/dev/null; then
     gaps="$(solo_extra_gaps "$extra" "$SOLO_REPO" "$num" "$head" | sed 's/^/  - /')"
-    die "cel solo land: #$num at ${head:0:12} lacks a review the workspace's policy requires:
+    die "cel pr land: #$num at ${head:0:12} lacks a review the workspace's policy requires:
 $gaps
 Nothing merged."
   fi
@@ -690,14 +690,14 @@ Nothing merged."
   [ -z "$extra_by" ] || approved_via="$approved_via, and $(printf '%s' "$extra" | jq -r '[.required[].alias] | join(", ")')"
 
   # The latest run of each check, from the forge.
-  local checks; checks="$(_solo_forge forge_pr_checks "$wsdir" "$SOLO_REPO" "$num")" || die "cel solo land: cannot read #$num's checks from $forge. Nothing merged."
+  local checks; checks="$(_solo_forge forge_pr_checks "$wsdir" "$SOLO_REPO" "$num")" || die "cel pr land: cannot read #$num's checks from $forge. Nothing merged."
   local red; red="$(printf '%s' "$checks" | jq '[.checks[] | select(.conclusion == "failure" or .conclusion == "error")] | length')"
-  [ "$red" = 0 ] || die "cel solo land: #$num has $red failing check(s) - a red check is a finding, not a formality"
+  [ "$red" = 0 ] || die "cel pr land: #$num has $red failing check(s) - a red check is a finding, not a formality"
   # A latest run still going is not green yet (a re-run, a slow suite).
   local pending; pending="$(printf '%s' "$checks" | jq -r '[.checks[] | select(.status != "completed") | (.name // "?")] | join(", ")')"
-  [ -z "$pending" ] || die "cel solo land: #$num still has check(s) running: $pending - land once they finish. Nothing merged."
+  [ -z "$pending" ] || die "cel pr land: #$num still has check(s) running: $pending - land once they finish. Nothing merged."
   [ "$(printf '%s' "$pr" | jq -r .mergeable)" != conflicting ] \
-    || die "cel solo land: #$num has conflicts - rebase it, then land again"
+    || die "cel pr land: #$num has conflicts - rebase it, then land again"
   # CI stands in for the gate when the base branch's required checks are all
   # green on this head. When the base branch gates nothing at all, the repo's
   # own gate (workspace.yaml `gate:`) runs instead, in a clean checkout at
@@ -708,9 +708,9 @@ Nothing merged."
   gate_body="$(cat "$gate_out")"; rm -f "$gate_out"
   if [ "$rc" -ne 0 ]; then
     local gate; gate="$(ws_repo_get "$wsdir" "$SOLO_REPO" gate)"; [ "$gate" = null ] && gate=""
-    [ "${LAND_CI_UNPROTECTED:-0}" = 1 ] && [ -n "$gate" ] || die "cel solo land: $gate_body. Nothing merged."
+    [ "${LAND_CI_UNPROTECTED:-0}" = 1 ] && [ -n "$gate" ] || die "cel pr land: $gate_body. Nothing merged."
     gate_body="$(_solo_local_gate "$wsdir" "$SOLO_REPO" "$num" "$head" "$gate")" \
-      || die "cel solo land: $gate_body. Nothing merged."
+      || die "cel pr land: $gate_body. Nothing merged."
   fi
 
   # WHO LANDED IT AND WHO APPROVED IT. The forge shows every land as merged by
@@ -727,12 +727,12 @@ Nothing merged."
   local lander by_hand="" l a w name trailers="" reviewers
   local -a who=()
   case "${CEL_ROLE:-}" in
-    "") lander="$(_solo_land_name "$me")" || die "cel solo land: the forge account $(printf '%q' "$me") cannot be named in the merge record - nothing merged"
+    "") lander="$(_solo_land_name "$me")" || die "cel pr land: the forge account $(printf '%q' "$me") cannot be named in the merge record - nothing merged"
         by_hand=1 ;;
     solo|orchestrator)
       if [ -n "${CEL_INBOX_ME:-}" ]; then
         lander="$(_solo_land_name "$CEL_INBOX_ME")" \
-          || die "cel solo land: this agent's alias $(printf '%q' "$CEL_INBOX_ME") cannot be named in the merge record (a control character, or nothing usable) - nothing merged"
+          || die "cel pr land: this agent's alias $(printf '%q' "$CEL_INBOX_ME") cannot be named in the merge record (a control character, or nothing usable) - nothing merged"
       else
         lander="an unnamed agent"
       fi ;;
@@ -740,29 +740,29 @@ Nothing merged."
   esac
   if [ -n "$review_by" ]; then
     name="$(_solo_land_name "$review_by")" \
-      || die "cel solo land: the recorded reviewer $(printf '%q' "$review_by") cannot be named in the merge record - re-record the review under its alias. Nothing merged."
+      || die "cel pr land: the recorded reviewer $(printf '%q' "$review_by") cannot be named in the merge record - re-record the review under its alias. Nothing merged."
     trailers+="Reviewed-by: $name (approved)"$'\n'; who+=("$name")
   fi
   while IFS= read -r l; do
     [ -n "$l" ] || continue
-    name="$(_solo_land_name "$l")" || die "cel solo land: the $forge reviewer $(printf '%q' "$l") cannot be named in the merge record - nothing merged"
+    name="$(_solo_land_name "$l")" || die "cel pr land: the $forge reviewer $(printf '%q' "$l") cannot be named in the merge record - nothing merged"
     trailers+="Reviewed-by: $name (approved on $forge)"$'\n'
     [[ " ${who[*]} " == *" $name "* ]] || who+=("$name")
   done <<<"$forge_by"
   # @tsv escapes any control character in the policy's focus text
   while IFS=$'\t' read -r a w; do
     [ -n "$a" ] || continue
-    name="$(_solo_land_name "$a")" || die "cel solo land: the extra reviewer $(printf '%q' "$a") cannot be named in the merge record - nothing merged"
+    name="$(_solo_land_name "$a")" || die "cel pr land: the extra reviewer $(printf '%q' "$a") cannot be named in the merge record - nothing merged"
     trailers+="Reviewed-by: $name (approved, $w)"$'\n'
     [[ " ${who[*]} " == *" $name "* ]] || who+=("$name")
   done < <(printf '%s' "$extra" | jq -r "$_SOLO_JQ_WHAT"'.required[] | [.alias, extra_what] | @tsv')
   # A PR the workspace's account did not open says whose it was, and why that
   # was allowed (the login matched ws_repo_pr_authors' login shape already).
   [ "$author_kind" != listed ] || trailers+="PR-author: $author (allowed by repos[].pr_authors)"$'\n'
-  trailers+="Landed-by: $lander (cel solo land${by_hand:+, by hand})"$'\n'"$gate_body"
+  trailers+="Landed-by: $lander (cel pr land${by_hand:+, by hand})"$'\n'"$gate_body"
   local body="${review_note:+$review_note$'\n\n'}$trailers"
-  local bad; bad="$(land_body_hygiene "$body")" || die "cel solo land: could not run the hygiene check on the commit body - nothing was merged"
-  [ -z "$bad" ] || die "cel solo land: the commit body (the review note, or a name in it) carries a ticket-shaped token the hygiene scan rejects: $(printf '%s' "$bad" | tr '\n' ' ')- re-record the review without it. Nothing was merged."
+  local bad; bad="$(land_body_hygiene "$body")" || die "cel pr land: could not run the hygiene check on the commit body - nothing was merged"
+  [ -z "$bad" ] || die "cel pr land: the commit body (the review note, or a name in it) carries a ticket-shaped token the hygiene scan rejects: $(printf '%s' "$bad" | tr '\n' ' ')- re-record the review without it. Nothing was merged."
   reviewers="$(printf '%s, ' "${who[@]}")"; reviewers="${reviewers%, }"
   local said="checks green" as="$lander${by_hand:+ (by hand)}"
   case "$gate_body" in "Gate: local"*) said="checks green, repo gate passed at that head" ;; esac
@@ -775,7 +775,7 @@ Nothing merged."
       '{review:"approved", checks:"green", gate:$gate, mergeable:true, author:"solo",
         workspace:$ws, pr:$num, slug:$slug, approved_via:$via}')"
     afk_begin land "$afk_ev" "$slug#$num (solo) - approved via $approved_via, checks green" \
-      || die "cel solo land: AFK did not authorise this merge - see the refusal above. Nothing was merged."
+      || die "cel pr land: AFK did not authorise this merge - see the refusal above. Nothing was merged."
   fi
 
   # The PR page's copy of the record, part of the land AFK (when on) has just
@@ -784,8 +784,8 @@ Nothing merged."
   # land. A refused comment is reported and never stops the merge - the
   # trailers carry the record either way.
   _solo_forge forge_pr_comment "$wsdir" "$SOLO_REPO" "$num" \
-    "Landing as $as via cel solo land (attempting): approved by ${reviewers:-a $forge reviewer} at $head, $said." >/dev/null \
-    || c_warn "cel solo land: could not post the landing comment on #$num (see above) - merging anyway; the merge commit's Landed-by trailer still names the lander"
+    "Landing as $as via cel pr land (attempting): approved by ${reviewers:-a $forge reviewer} at $head, $said." >/dev/null \
+    || c_warn "cel pr land: could not post the landing comment on #$num (see above) - merging anyway; the merge commit's Landed-by trailer still names the lander"
   # MERGE ONLY THE HEAD THAT WAS CHECKED: the forge refuses if it moved since.
   local merge_err why; merge_err="$(mktemp)"
   if ! _solo_forge forge_pr_merge "$wsdir" "$SOLO_REPO" "$num" "$head" "$body" >/dev/null 2>"$merge_err"; then
@@ -800,13 +800,13 @@ Nothing merged."
     local said_why="" note bad
     # Redacted whole, then cut: a cut first could split a token past the patterns.
     [ -z "$raw_why" ] || said_why="$(_solo_redact_forge_reason "$raw_why" | cut -c1-300)" || said_why=""
-    note="Not landed: $forge refused the merge of $head by $as via cel solo land${said_why:+ ($said_why)}. Nothing was merged."
+    note="Not landed: $forge refused the merge of $head by $as via cel pr land${said_why:+ ($said_why)}. Nothing was merged."
     if [ -n "$said_why" ] && { ! bad="$(land_body_hygiene "$note")" || [ -n "$bad" ]; }; then
-      note="Not landed: $forge refused the merge of $head by $as via cel solo land. Nothing was merged."
+      note="Not landed: $forge refused the merge of $head by $as via cel pr land. Nothing was merged."
     fi
     _solo_forge forge_pr_comment "$wsdir" "$SOLO_REPO" "$num" "$note" >/dev/null \
-      || c_warn "cel solo land: could not post the not-landed comment on #$num (see above)"
-    die "cel solo land: merge of #$num failed${why:+ ($why)} - check the PR page; nothing here retries a merge"
+      || c_warn "cel pr land: could not post the not-landed comment on #$num (see above)"
+    die "cel pr land: merge of #$num failed${why:+ ($why)} - check the PR page; nothing here retries a merge"
   fi
   rm -f "$merge_err"
   afk_end completed "merged"
@@ -851,7 +851,7 @@ _solo_land_retire_reviewer() { # <wsdir> <repo> <pr> [slot, one per line]
   return 0
 }
 
-# EVERY REVIEWER A PR NEEDS AND WHAT EACH SAID, by the rule `cel solo land`
+# EVERY REVIEWER A PR NEEDS AND WHAT EACH SAID, by the rule `cel pr land`
 # applies (solo_plain_approval, solo_extra_approvals): for a view to show
 # "approved" exactly when land would take the reviews. One object:
 #   {ref: "<repo>#<n>", head, state: approved|changes|pending|unknown|n/a, reason,
@@ -883,7 +883,7 @@ solo_approvals_json() { # <wsdir> <repo> <pr>
 }
 
 cmd_solo_approvals() { # <ref>... [--workspace W] [--json]
-  local usage="usage: cel solo approvals <repo>#<pr>... [--workspace NAME] [--json]"
+  local usage="usage: cel pr approvals <repo>#<pr>... [--workspace NAME] [--json]"
   local workspace="" json=0 ref out all='[]'
   local -a refs=()
   while [ $# -gt 0 ]; do
@@ -912,6 +912,6 @@ cmd_solo() {
     review)    shift; cmd_solo_review "$@" ;;
     land)      shift; cmd_solo_land "$@" ;;
     approvals) shift; cmd_solo_approvals "$@" ;;
-    *) die "usage: cel solo review <repo>#<pr> approved|changes|blocked --head <sha> --by <alias> [--focus F | --qa F [--evidence FILE]...] | cel solo land <repo>#<pr> | cel solo approvals <repo>#<pr>... [--json]" ;;
+    *) die "usage: cel pr review <repo>#<pr> approved|changes|blocked --head <sha> --by <alias> [--focus F | --qa F [--evidence FILE]...] | cel pr land <repo>#<pr> | cel pr approvals <repo>#<pr>... [--json]" ;;
   esac
 }

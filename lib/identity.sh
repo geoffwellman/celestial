@@ -26,7 +26,7 @@
 # BASH_ENV file) never reach it: bin/cel re-executes itself without them
 # before any lib is loaded.
 #
-# Callers: `cel team`'s writing verbs (lib/team.sh) and `cel forge`'s writes
+# Callers: `cel team`'s writing verbs (lib/team.sh) and the writes of `cel pr` and `cel ci`
 # (lib/forge.sh _forge_cli_authorise). A process with no identity at all
 # passes here; each caller refuses that itself.
 _CEL_IDENTITY_VARS='CEL_ROLE CEL_PRODUCT CEL_INBOX_ME CEL_INBOX_WS CEL_TEAM CEL_TEAM_ROLE CEL_TEAM_MEMBER'

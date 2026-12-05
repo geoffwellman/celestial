@@ -173,7 +173,7 @@ test_gc_keeps_a_solo_worktree_with_no_pr_open_pr_or_unsaved_work() {
   assert_eq "$(cat "$GC_SINK")" ""
   rm -rf "$T"
 }
-# `cel solo land` deletes a merged branch; a fresh worktree reusing its name
+# `cel pr land` deletes a merged branch; a fresh worktree reusing its name
 # must not inherit the old PR's MERGED.
 test_gc_keeps_a_solo_worktree_whose_merged_pr_was_another_head() {
   _gc_solo_fixture
@@ -1634,7 +1634,7 @@ test_gc_reap_wait_on_an_unreadable_pid_is_bounded() {
 }
 
 # ------------------------------------- finished reviewers
-# A reviewer whose approval (`cel solo review`, .cel/solo-reviews.json) is
+# A reviewer whose approval (`cel pr review`, .cel/solo-reviews.json) is
 # for the PR's current head is done once quiet for the window - on facts.
 _gc_rv_fixture() { # <review-head> <pr-head>; verdict from GC_VERDICT (default approved)
   _gc_reviewer_fixture

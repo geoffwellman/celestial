@@ -101,7 +101,7 @@ agent - a focus reviewer (`kind: review`, the default) or a QA agent
 (`kind: qa`), which builds the PR's head in a preview of its own and drives it
 in a browser. A repo's own list adds to the workspace-wide one, so an
 `atlas-api` PR answers to both. `cel run reviewer` starts them and
-`cel solo land` waits for each one's approval of the head; see
+`cel pr land` waits for each one's approval of the head; see
 [The review loop](review-loop.md#the-review-loop). It is read from `workspace.yaml` only -
 `workspace.local.yaml` cannot add or drop one. A QA agent's model is
 `role_profiles.qa`, else `role_profiles.reviewer`, else `review.model`; like
@@ -149,7 +149,7 @@ cel team status login          # roster, candidate heads, verdict freshness, who
 # that head with: cel team verdict login --repo atlas-web --head <sha> pass --evidence report.md
 cel team cap login "<cap> (decision <id>)"   # only if members may spend; zero otherwise
 cel run reviewer --repo atlas-web --pr <n>   # one PR per repo, its own reviewer
-cel solo land atlas-web#<n>
+cel pr land atlas-web#<n>
 cel team close login           # retires every member; refuses over unpushed builder work
 ```
 

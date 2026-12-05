@@ -1,6 +1,6 @@
 // THE LAST GOOD ANSWER, KEPT ACROSS A RESTART. A restarted dashboard has
 // nothing in memory, and the reads behind its slow cards (gh PR lists, `cel
-// quota`, `cel solo approvals`, merged-PR counts) take seconds to a minute on
+// quota`, `cel pr approvals`, merged-PR counts) take seconds to a minute on
 // a busy box. So each good build of a page answer - the v2 snapshot per ws
 // filter, /api/state per workspace - is written here, and a cold start serves
 // it at once, marked stale with its age, while the fresh build runs.
