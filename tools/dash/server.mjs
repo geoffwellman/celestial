@@ -808,9 +808,10 @@ const server = createServer(async (req, res) => {
     }
     if ((req.method === 'GET' || req.method === 'HEAD') && APP_ROUTES.has(pathOf(req.url))) {
       // The app is the front door. Its index is read per request, and
-      // no-store, so a deploy shows up on the next reload.
+      // no-store, so a deploy shows up on the next reload; it carries the
+      // browser's control token exactly as the classic page does.
       const body = readFileSync(new URL('./index.html', APP_DIST), 'utf8')
-        .replace('__CEL_BUILD__', htmlText(cfg.build)).replace('__CEL_UPDATE__', htmlText(updateNote()));
+        .replace('__CEL_CSRF__', security.token).replace('__CEL_BUILD__', htmlText(cfg.build)).replace('__CEL_UPDATE__', htmlText(updateNote()));
       res.writeHead(200, { 'content-type': 'text/html; charset=utf-8', 'cache-control': 'no-store, must-revalidate' })
         .end(req.method === 'HEAD' ? undefined : body);
     } else if ((req.method === 'GET' || req.method === 'HEAD') && pathOf(req.url) === '/classic') {

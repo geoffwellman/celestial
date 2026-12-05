@@ -47,6 +47,8 @@ test_dash_app_is_the_front_door_every_screen_loads_it_and_classic_stays() {
   assert_contains "$(cat "$T/body")" 'content="v9.9.9 abc1234"'
   assert_contains "$(cat "$T/body")" 'content="main +3: run cel update"'
   if grep -q '__CEL_' "$T/body"; then echo "placeholder left in the app index"; _da_down; return 1; fi
+  # the browser's control token, the same one the classic page carries
+  assert_contains "$(cat "$T/body")" "<meta name=\"cel-csrf-token\" content=\"$(curl -sf "http://127.0.0.1:$DASH_PORT/api/session" | jq -r .csrfToken)\">"
   # its hashed assets are served for good; nothing else under /assets is
   asset="$(grep -o '/assets/index-[A-Za-z0-9_-]*\.js' "$T/body" | head -1)"
   [ -n "$asset" ] || { echo "no app script in the index"; _da_down; return 1; }

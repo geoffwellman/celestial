@@ -162,8 +162,10 @@ test('dashboard: failed async state read returns 500 and the next request surviv
 
 test('dashboard: all control mutations accept the current browser token', { timeout: 20000 }, async (t) => {
   const s = await boot(t, 'dash');
-  const html = (await s.call('/')).text;
-  const token = html.match(/<meta name="cel-csrf-token" content="([^"]+)"/)[1];
+  // the app at / and the classic page at /classic carry the same token
+  const tokenOf = async (path) => (await s.call(path)).text.match(/<meta name="cel-csrf-token" content="([^"]+)"/)[1];
+  const token = await tokenOf('/');
+  assert.equal(await tokenOf('/classic'), token);
   const headers = { origin: `http://127.0.0.1:${s.port}`, 'sec-fetch-site': 'same-origin' };
   for (const [path, body, status] of [
     ['/api/focus', { pane: 'w1:p1' }, 200],
