@@ -711,6 +711,97 @@ test_config_set_and_section_copy_racing_keep_both_edits() {
   _upd_cleanup
 }
 
+# The retired delegation ledger is archived by the reconcile pass: the ledger,
+# its backups and both lock files move under their own names into
+# .cel/archive/ - a file or a directory alike - and nothing else in .cel moves.
+# A name the archive already holds leaves its source in place with a warning;
+# a second pass moves nothing; nothing ever fails the pass.
+test_reconcile_archives_the_retired_delegation_ledger_once() {
+  _upd_channel_fixture
+  mkdir -p "$T/beta/.cel/archive" "$T/gamma"
+  printf 'workspaces:\n  alpha: {path: "%s/alpha"}\n  beta: {path: "%s/beta"}\n  gamma: {path: "%s/gamma"}\n  gone: {path: "%s/gone"}\n' \
+    "$T" "$T" "$T" "$T" >"$CEL_REGISTRY"
+  local a="$T/alpha/.cel" b="$T/beta/.cel" f out
+  mkdir -p "$a/delegations.lock"
+  printf '[{"id":"X-1"}]\n' >"$a/delegations.json"
+  printf 'one\n' >"$a/delegations.json.bak-1"
+  printf 'two\n' >"$a/delegations.json.bak-2"
+  : >"$a/delegations.json.lock"
+  printf 'keep\n' >"$a/role-orchestrator.md"
+  # beta: a directory-shaped ledger whose name the archive already holds
+  mkdir -p "$b/delegations.json"; printf 'rows\n' >"$b/delegations.json/rows.json"
+  printf 'older\n' >"$b/archive/delegations.json"
+  : >"$b/delegations.lock"
+
+  out="$(_update_archive_ledgers 2>&1)" || { echo "$out"; _upd_cleanup; return 1; }
+  for f in delegations.json delegations.json.bak-1 delegations.json.bak-2 delegations.json.lock delegations.lock; do
+    [ ! -e "$a/$f" ] && [ -e "$a/archive/$f" ] || { echo "alpha: $f not archived"; _upd_cleanup; return 1; }
+  done
+  assert_eq "$(cat "$a/archive/delegations.json")" '[{"id":"X-1"}]' || { _upd_cleanup; return 1; }
+  [ -d "$a/archive/delegations.lock" ] || { echo "the lock directory was not moved whole"; _upd_cleanup; return 1; }
+  [ -f "$a/role-orchestrator.md" ] || { echo "a file that is not the ledger moved"; _upd_cleanup; return 1; }
+  assert_eq "$(cat "$b/delegations.json/rows.json")" "rows" || { _upd_cleanup; return 1; }
+  assert_eq "$(cat "$b/archive/delegations.json")" "older" || { _upd_cleanup; return 1; }
+  [ -e "$b/archive/delegations.lock" ] && [ ! -e "$b/delegations.lock" ] || { echo "beta: lock not archived"; _upd_cleanup; return 1; }
+  assert_contains "$out" "$b/archive/delegations.json already exists" || { _upd_cleanup; return 1; }
+  [ ! -e "$T/gamma/.cel" ] || { echo "the pass created .cel in a workspace without one"; _upd_cleanup; return 1; }
+
+  local before; before="$(cd "$T" && find alpha beta -print | sort)"
+  out="$(_update_archive_ledgers 2>&1)" || { _upd_cleanup; return 1; }
+  assert_eq "$(cd "$T" && find alpha beta -print | sort)" "$before" || { _upd_cleanup; return 1; }
+  case "$out" in *archived*) echo "the second pass moved something: $out"; _upd_cleanup; return 1 ;; esac
+  _upd_cleanup
+}
+
+# A name taken in the archive AFTER the existence check - by a writer that
+# does not take the lock - is still never written over: the move is
+# no-clobber, both copies survive, a directory is not moved into its
+# namesake, and the source stays with a warning.
+test_reconcile_archive_never_overwrites_a_name_taken_after_the_check() {
+  _upd_channel_fixture
+  local a="$T/alpha/.cel" out
+  mkdir -p "$a/delegations.lock"; printf 'our lock\n' >"$a/delegations.lock/held"
+  printf 'ours\n' >"$a/delegations.json"
+  # the racing writer: it lands the destination just before each move
+  mv() {
+    local dest="${*: -1}"
+    case "$dest" in
+      */archive/delegations.json) printf 'theirs\n' >"$dest" ;;
+      */archive/delegations.lock) mkdir -p "$dest"; printf 'their lock\n' >"$dest/held" ;;
+    esac
+    command mv "$@"
+  }
+  out="$(_update_archive_ledgers 2>&1)"; local rc=$?
+  unset -f mv
+  assert_eq "$rc" 0 || { _upd_cleanup; return 1; }
+  assert_eq "$(cat "$a/delegations.json")" "ours" || { _upd_cleanup; return 1; }
+  assert_eq "$(cat "$a/archive/delegations.json")" "theirs" || { _upd_cleanup; return 1; }
+  assert_eq "$(cat "$a/delegations.lock/held")" "our lock" || { _upd_cleanup; return 1; }
+  assert_eq "$(cat "$a/archive/delegations.lock/held")" "their lock" || { _upd_cleanup; return 1; }
+  [ ! -e "$a/archive/delegations.lock/delegations.lock" ] || { echo "a directory was moved into its namesake"; _upd_cleanup; return 1; }
+  assert_contains "$out" "$a/delegations.json was not moved" || { _upd_cleanup; return 1; }
+  case "$out" in *archived*) echo "a skipped move was counted: $out"; _upd_cleanup; return 1 ;; esac
+  _upd_cleanup
+}
+
+# Two passes at once take turns on the workspace's archive.lock: while one
+# holds it the other moves nothing, and once it is let go the move happens.
+test_reconcile_archive_waits_for_the_archive_lock() {
+  _upd_channel_fixture
+  local a="$T/alpha/.cel" pid holder
+  mkdir -p "$a"; printf 'ours\n' >"$a/delegations.json"
+  flock "$a/archive.lock" sleep 2 & holder=$!
+  sleep 0.5
+  _update_archive_ledgers >"$T/pass.out" 2>&1 & pid=$!
+  sleep 0.5
+  [ -e "$a/delegations.json" ] && [ ! -e "$a/archive/delegations.json" ] \
+    || { echo "the pass moved the ledger while the lock was held"; wait "$holder" "$pid"; _upd_cleanup; return 1; }
+  wait "$holder"; wait "$pid"
+  [ ! -e "$a/delegations.json" ] || { cat "$T/pass.out"; _upd_cleanup; return 1; }
+  assert_eq "$(cat "$a/archive/delegations.json")" "ours" || { _upd_cleanup; return 1; }
+  _upd_cleanup
+}
+
 # What the steward writes is what the dashboard chip shows, so on main it has
 # to be the distance and the sha rather than a version that has not happened.
 test_steward_marks_main_commits_and_clears_when_caught_up() {

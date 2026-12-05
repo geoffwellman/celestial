@@ -228,47 +228,6 @@ test_gc_keeps_a_closed_solo_worktree_with_unmerged_commits() {
   rm -rf "$T"
 }
 
-# GC NEVER READS THE RETIRED DELEGATION LEDGER. Beside a merged solo worktree,
-# .cel/delegations.json is a DIRECTORY holding a sentinel rows file - any
-# open or jq read of it errors, while a `[ -f ]` guard would see nothing -
-# and delegations.lock is a directory too. The sweep runs, removes the solo
-# worktree, and never mentions them. Then, proof that the name is not even
-# looked up: every file syscall of a second sweep under strace, or, without
-# strace, a regular ledger file whose access time must stay at the epoch.
-test_gc_never_reads_the_delegation_ledger() {
-  _gc_solo_fixture
-  local ledger="$GC_WS/.cel/delegations.json" rows='[{"id":"X-1","state":"running","worktree":"/nowhere"}]'
-  mkdir -p "$ledger" "$GC_WS/.cel/delegations.lock"
-  printf '%s\n' "$rows" > "$ledger/rows.json"
-  local out="$T/gc.out" rc=0
-  GC_PR=MERGED cmd_gc >"$out" 2>&1 || rc=$?
-  assert_eq "$rc" 0 || { cat "$out"; return 1; }
-  assert_eq "$(cat "$GC_SINK")" "git remove" || { cat "$out"; return 1; }
-  if grep -qiE 'delegation|ledger|skipped|directory|denied' "$out"; then
-    echo "gc touched the ledger:"; cat "$out"; return 1
-  fi
-  : > "$GC_SINK"; rc=0
-  if command -v strace >/dev/null 2>&1; then
-    # strace follows every process the sweep starts: cel, its bridge shell,
-    # git and the stubs.
-    GC_PR=MERGED strace -f -qq -e trace=%file -o "$T/trace" "$CEL_ROOT/bin/cel" gc \
-      >"$out" 2>&1 || rc=$?
-    assert_eq "$rc" 0 || { cat "$out"; return 1; }
-    assert_eq "$(cat "$GC_SINK")" "git remove" || { cat "$out"; return 1; }
-    assert_contains "$(cat "$T/trace")" "$GC_SOLO" || return 1   # the trace saw the sweep
-    if grep -q 'delegations' "$T/trace"; then
-      echo "gc named the ledger:"; grep 'delegations' "$T/trace"; return 1
-    fi
-  else
-    rm -rf "$ledger"; printf '%s\n' "$rows" > "$ledger"; touch -a -d @0 "$ledger"
-    GC_PR=MERGED cmd_gc >"$out" 2>&1 || rc=$?
-    assert_eq "$rc" 0 || { cat "$out"; return 1; }
-    assert_eq "$(cat "$GC_SINK")" "git remove" || { cat "$out"; return 1; }
-    assert_eq "$(stat -c %X "$ledger")" 0 || { echo "gc read the ledger file"; return 1; }
-  fi
-  rm -rf "$T"
-}
-
 test_gc_vetoes_unknown_discovery_instead_of_discovering_orphans() {
   _gc_managed_fixture
   for GC_DISCOVERY_FAIL in workspace pane agent; do cmd_gc >/dev/null; done

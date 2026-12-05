@@ -17,8 +17,6 @@ _CEL_DOCTOR=1
 . "${BASH_SOURCE[0]%/*}/install.sh"   # extensions_missing
 # shellcheck source=lib/run.sh
 . "${BASH_SOURCE[0]%/*}/run.sh"   # run_stale_orchestrators and the launch helpers
-# shellcheck source=lib/liveness.sh
-. "${BASH_SOURCE[0]%/*}/liveness.sh"  # liveness_doctor_line
 # shellcheck source=lib/gc.sh
 # shellcheck source=lib/boxguard.sh
 . "${BASH_SOURCE[0]%/*}/boxguard.sh"
@@ -686,15 +684,6 @@ check_externals() {
   return 1
 }
 
-# WHETHER THE BOX CAN SEE WHAT ITS PANES ARE DOING, and which model answers.
-# Never a failure: liveness is an addition to the stall timers, and a box
-# without it watches its workers exactly as it always did.
-check_liveness() {
-  c_hd "Liveness"
-  c_ok "$(liveness_doctor_line)"
-  return 0
-}
-
 # A LEAKED SUITE LOCK IS A BOX-WIDE OUTAGE AND NOTHING ELSE SAYS SO: every
 # gate on the box queues behind it. A child that inherited the runner's lock
 # descriptor (a stray `sleep` reparented to pid 1) keeps the lock alive after
@@ -1197,8 +1186,6 @@ cmd_doctor() {
   else
     c_warn "no registry yet ($CEL_REGISTRY) - created on first cel ws new/add"
   fi
-
-  check_liveness || fail=1
   # A stale launch line is a warning: the orchestrator works, it is just
   # missing what the last update added. A stripped inbox hook, a shared
   # session file, an agent running twice, an agent the steward could not

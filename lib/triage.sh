@@ -78,9 +78,7 @@ _triage_remember() { # <id> <rank>
 # Where the decisions endpoint is. The `classifier.router` block in config.yaml
 # already names a provider, a model and a key for exactly this kind of
 # question, so triage reuses it rather than asking an operator to configure a
-# second one. The URL derivation matches lib/liveness.sh liveness_url - two
-# copies of an endpoint is how the two start disagreeing, so it is written the
-# same way in both places and tested here.
+# second one.
 triage_decisions_url() { # <provider> <api>
   [ -n "${2:-}" ] || return 0
   case "$1" in
