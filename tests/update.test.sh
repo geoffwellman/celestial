@@ -753,6 +753,55 @@ test_reconcile_archives_the_retired_delegation_ledger_once() {
   _upd_cleanup
 }
 
+# A name taken in the archive AFTER the existence check - by a writer that
+# does not take the lock - is still never written over: the move is
+# no-clobber, both copies survive, a directory is not moved into its
+# namesake, and the source stays with a warning.
+test_reconcile_archive_never_overwrites_a_name_taken_after_the_check() {
+  _upd_channel_fixture
+  local a="$T/alpha/.cel" out
+  mkdir -p "$a/delegations.lock"; printf 'our lock\n' >"$a/delegations.lock/held"
+  printf 'ours\n' >"$a/delegations.json"
+  # the racing writer: it lands the destination just before each move
+  mv() {
+    local dest="${*: -1}"
+    case "$dest" in
+      */archive/delegations.json) printf 'theirs\n' >"$dest" ;;
+      */archive/delegations.lock) mkdir -p "$dest"; printf 'their lock\n' >"$dest/held" ;;
+    esac
+    command mv "$@"
+  }
+  out="$(_update_archive_ledgers 2>&1)"; local rc=$?
+  unset -f mv
+  assert_eq "$rc" 0 || { _upd_cleanup; return 1; }
+  assert_eq "$(cat "$a/delegations.json")" "ours" || { _upd_cleanup; return 1; }
+  assert_eq "$(cat "$a/archive/delegations.json")" "theirs" || { _upd_cleanup; return 1; }
+  assert_eq "$(cat "$a/delegations.lock/held")" "our lock" || { _upd_cleanup; return 1; }
+  assert_eq "$(cat "$a/archive/delegations.lock/held")" "their lock" || { _upd_cleanup; return 1; }
+  [ ! -e "$a/archive/delegations.lock/delegations.lock" ] || { echo "a directory was moved into its namesake"; _upd_cleanup; return 1; }
+  assert_contains "$out" "$a/delegations.json was not moved" || { _upd_cleanup; return 1; }
+  case "$out" in *archived*) echo "a skipped move was counted: $out"; _upd_cleanup; return 1 ;; esac
+  _upd_cleanup
+}
+
+# Two passes at once take turns on the workspace's archive.lock: while one
+# holds it the other moves nothing, and once it is let go the move happens.
+test_reconcile_archive_waits_for_the_archive_lock() {
+  _upd_channel_fixture
+  local a="$T/alpha/.cel" pid holder
+  mkdir -p "$a"; printf 'ours\n' >"$a/delegations.json"
+  flock "$a/archive.lock" sleep 2 & holder=$!
+  sleep 0.5
+  _update_archive_ledgers >"$T/pass.out" 2>&1 & pid=$!
+  sleep 0.5
+  [ -e "$a/delegations.json" ] && [ ! -e "$a/archive/delegations.json" ] \
+    || { echo "the pass moved the ledger while the lock was held"; wait "$holder" "$pid"; _upd_cleanup; return 1; }
+  wait "$holder"; wait "$pid"
+  [ ! -e "$a/delegations.json" ] || { cat "$T/pass.out"; _upd_cleanup; return 1; }
+  assert_eq "$(cat "$a/archive/delegations.json")" "ours" || { _upd_cleanup; return 1; }
+  _upd_cleanup
+}
+
 # What the steward writes is what the dashboard chip shows, so on main it has
 # to be the distance and the sha rather than a version that has not happened.
 test_steward_marks_main_commits_and_clears_when_caught_up() {

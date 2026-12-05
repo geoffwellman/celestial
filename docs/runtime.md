@@ -117,8 +117,9 @@ holding `classifier:` is left alone, warned only when the two differ), and
 the retired fan-out ledger: in every registered workspace,
 `.cel/delegations.json`, its `.bak*` backups, `delegations.json.lock` and
 `delegations.lock` move under their own names into `.cel/archive/` - never
-deleted or written over; a name the archive already holds leaves its source
-in place with a warning, and this step never fails the pass. A runtime
+deleted or written over; a name the archive already holds, even one taken
+mid-move, leaves its source in place with a warning; two updates at once
+take turns on `.cel/archive.lock`; and this step never fails the pass. A runtime
 whose binary has no sandbox proxy or lifecycle job (a rollback past them)
 gets the two sandbox units stopped and disabled, with a warning that
 sandboxes are unavailable on that version; moving forward starts them

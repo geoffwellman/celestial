@@ -114,15 +114,26 @@ _update_config_sections() {
 # ran workers still holds it, its backups and its lock files. Each is moved,
 # under its own name, into .cel/archive/ - never deleted, never written over:
 # a name already taken in the archive leaves the source where it is, with a
-# warning. A second pass finds nothing to move. Never a failure of the pass:
-# a ledger left in place is only clutter.
+# warning. Two `cel update`s at once take turns on <ws>/.cel/archive.lock,
+# and the move itself is no-clobber (`mv -n -T`: no overwrite, and a
+# directory is never moved INTO a directory of the same name), judged by
+# whether the source is gone - so a name taken between the check and the
+# move still overwrites nothing. A second pass finds nothing to move. Never
+# a failure of the pass: a ledger left in place is only clutter.
 _update_archive_ledgers() {
-  local ws wsdir cel f name n
+  local ws wsdir cel f name n lk
   while IFS= read -r ws; do
     [ -n "$ws" ] || continue
     wsdir="$(registry_path "$ws" 2>/dev/null)" || continue
     cel="$wsdir/.cel"
     [ -n "$wsdir" ] && [ -d "$cel" ] || continue
+    if ! { exec {lk}>>"$cel/archive.lock"; } 2>/dev/null; then
+      c_warn "$ws: cannot open $cel/archive.lock - its delegation ledger is left where it is"; continue
+    fi
+    if ! flock -w 10 "$lk"; then
+      exec {lk}>&-
+      c_warn "$ws: another cel update holds $cel/archive.lock - its delegation ledger is left for the next pass"; continue
+    fi
     n=0
     for f in "$cel/delegations.json" "$cel"/delegations.json.bak* "$cel/delegations.json.lock" "$cel/delegations.lock"; do
       [ -e "$f" ] || [ -L "$f" ] || continue
@@ -131,12 +142,14 @@ _update_archive_ledgers() {
         c_warn "$ws: $cel/archive/$name already exists - $f is left where it is; move it by hand"
         continue
       fi
-      if mkdir -p "$cel/archive" && mv -- "$f" "$cel/archive/$name"; then
-        n=$((n + 1))
+      mkdir -p "$cel/archive" && mv -n -T -- "$f" "$cel/archive/$name" 2>/dev/null
+      if [ -e "$f" ] || [ -L "$f" ]; then
+        c_warn "$ws: $f was not moved into $cel/archive/ (the name was taken, or the move failed) - left where it is; move it by hand"
       else
-        c_warn "$ws: could not move $f into $cel/archive/"
+        n=$((n + 1))
       fi
     done
+    exec {lk}>&-
     [ "$n" -eq 0 ] || c_ok "$ws: archived the retired delegation ledger ($n file(s)) in $cel/archive/"
   done < <(registry_names 2>/dev/null)
   return 0
