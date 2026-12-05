@@ -70,8 +70,8 @@ old one stays on disk).
 
 Core does not build or land PRs. The guard treats it as a read-only
 coordinator (no repository or forge writes) and also refuses
-`cel solo land|review`, `cel spike`, `cel forge pr close|ready`,
-`cel forge run rerun`, `cel run reviewer`, `herdr agent start`,
+`cel pr land|review`, `cel spike`, `cel pr close|ready`,
+`cel ci rerun`, `cel run reviewer`, `herdr agent start`,
 `herdr worktree create|open|remove` and `cel learn|release|promote|update|setup`,
 naming the product agent's route instead. Its one configuration write is
 `cel mode`.
@@ -92,7 +92,7 @@ github:
 Every pane `cel run` starts for that workspace
 gets `GH_TOKEN="$(gh auth token --user acct-b)"`, evaluated in the pane (the
 value never passes through cel), and every `gh` call the plane makes for the
-workspace (steward sweeps, `cel solo land`, reviewer PR lookup, `cel ws push`,
+workspace (steward sweeps, `cel pr land`, reviewer PR lookup, `cel ws push`,
 `cel gc`, `cel release`) runs with that account's token for that call only.
 Nothing ever runs `gh auth switch`. If the account is not logged in, launches
 and calls for that workspace refuse rather than fall back to the active
@@ -130,7 +130,7 @@ cel run solo --product celestial --lane api     # pane and mailbox celestial-api
 Each lane is a full solo agent - its own pane, mailbox, directory
 (`.cel/solo/<product>/lane-<name>`) and resumable session - working in the
 product's repos through its own branches and worktrees, opening and landing
-its own PRs (`cel solo land`, same review and CI checks). Reviewers it starts
+its own PRs (`cel pr land`, same review and CI checks). Reviewers it starts
 report back to it. The product's main agent (`<product>-orch`) keeps running
 beside them. Lanes are told about each other and coordinate overlapping files
 by inbox; nothing stops two lanes editing the same file, so give them goals
@@ -203,7 +203,7 @@ starting a turn, so the agent sees what its owner ran.
 | `/cel-inbox` | `cel inbox read --for <me> --all-workspaces` | unread mail now (core: root's) |
 | `/cel-decide` | `cel decide list` (others: `--workspace <w> --asker <me>`) | open owner questions |
 | `/cel-review [repo#]<pr>` | `cel run reviewer` | start a reviewer pane (not core) |
-| `/cel-land [repo#]<pr>` | `cel solo land` | merge through the checked path (not core) |
+| `/cel-land [repo#]<pr>` | `cel pr land` | merge through the checked path (not core) |
 | `/cel-restart` | the `cel mode` restart waiter | restart this agent on its own session once its turn ends |
 | `/cel-focus <product>` | `herdr agent focus <product>-orch` | core only |
 
@@ -220,7 +220,7 @@ agent.
 pre-approved; with no role it is Direct mode (`<repo>-direct` in the repo).
 `policy.pr_open: draft | ready` decides whether a PR opens as a draft (the
 default; on Forgejo a `WIP:` title) or ready for review; its reviewer is
-started separately with `cel run reviewer`. `cel solo land` refuses a draft,
+started separately with `cel run reviewer`. `cel pr land` refuses a draft,
 so a workspace whose agents land their own PRs sets `pr_open: ready` beside
 `merge: self`. `cel ws new` writes neither: it asks for the merge policy
 (default `humans-only`) and writes `policy: { merge: <answer>, pr: required }`.

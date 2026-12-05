@@ -1,0 +1,5 @@
+### Changed
+- Everything about a PR is under `cel pr`, CI runs under `cel ci`, and a repo's forge and account under `cel repo` (P2 3/6 of the factory plan): `cel pr list|view|checks|reviews|open|close|ready|review|approvals|land`, `cel ci list|view|logs|rerun`, `cel repo info|whoami`. `cel forge pr create` is now `cel pr open`; the rest keep their verbs.
+- The old spellings still work until v0.7, with the same stdout and exit code and one line on stderr (`cel solo land is now cel pr land (old name works until v0.7)`): `cel forge pr|run|repo|whoami ...` and `cel solo review|land|approvals ...`. `lib/renames.sh` now takes rows of up to three words, longest first.
+- The guard judges an old spelling exactly as its new one, in every pane: a reviewer's `cel solo review` and `cel pr review`, a team member's `cel forge pr view` and `cel pr view`, core's refused `cel solo land` and `cel pr land`.
+- The dashboard, the reviewer retirement check, `cel here land` and `cel sandbox collect --pr` call the new commands; refusals and the land comment name them (`Landed-by: <agent> (cel pr land)`).

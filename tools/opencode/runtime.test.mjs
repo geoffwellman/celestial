@@ -323,7 +323,7 @@ test('v2 shell/write/edit/patch inputs reach the real shared guard, including re
 
 // The one-off override is the shared classifier's to honour, as in the claude
 // and omp adapters: never for a team member, never for a forge review verdict
-// (whose refusal names `cel solo review`), and only spelled exactly.
+// (whose refusal names `cel pr review`), and only spelled exactly.
 test('the override is decided by the shared guard: no member override, no forge verdict, comments still pass', async () => {
   const temp = await mkdtemp(path.join(os.tmpdir(), 'cel-opencode-guard-'));
   let role = 'solo';
@@ -336,7 +336,7 @@ test('the override is decided by the shared guard: no member override, no forge 
     for (const command of ['gh pr review 3 --approve', 'CEL_GUARD_ALLOW_ONCE=1 gh pr review 3 -a', 'gh pr review 3 --request-changes=true -b x',
       'gh api -X POST repos/o/r/pulls/3/reviews -f event=APPROVE', 'tea pr approve 3', 'tea pr r 3', 'env -u X gh pr review 3 -a',
       'CEL_GUARD_ALLOW_ONCE=1 gh api graphql -F query=@q.graphql', 'gh api -X POST repos/o/r/pulls/3/%72eviews']) {
-      await assert.rejects(f.shell(command), /cel solo review/, command);
+      await assert.rejects(f.shell(command), /cel pr review/, command);
     }
     await assert.rejects(f.shell('CEL_GUARD_ALLOW_ONCE=1 gh alias set ap "pr review --approve"'), /gh alias/);
     await f.shell('gh pr review 3 --comment -b x');
@@ -357,7 +357,7 @@ test('a newline separates commands in the shared guard, and heredoc and quoted b
   try {
     await f.emit(created());
     for (const command of ['true\ngh pr merge 3', "bash -c $'true\\ngh pr merge 3'", 'bash <<EOF\ngh pr merge 3\nEOF']) {
-      await assert.rejects(f.shell(command), /cel solo land/, command);
+      await assert.rejects(f.shell(command), /cel pr land/, command);
     }
     await f.shell("cat > f <<'EOF'\ngh pr merge 3\nEOF");
     await f.shell('git commit -m "line1\ngh pr merge 3"');

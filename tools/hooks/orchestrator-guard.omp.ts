@@ -48,7 +48,7 @@ function classify(mode: "command" | "path" | "read", arg: string): string {
     if (process.env.CEL_ROLE === "member")
       return "deny the guard could not classify this call, and a team member's scope is the guard - nothing ran";
     if (mode === "command" && VERDICT_SHAPED.test(arg))
-      return "deny the guard could not classify this call, and it looks like a forge review verdict, which no agent posts (cel solo review records one) - nothing ran. No CEL_GUARD_ALLOW_ONCE override covers this";
+      return "deny the guard could not classify this call, and it looks like a forge review verdict, which no agent posts (cel pr review records one) - nothing ran. No CEL_GUARD_ALLOW_ONCE override covers this";
     return "allow";
   }
 }

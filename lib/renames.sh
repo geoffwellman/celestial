@@ -1,8 +1,8 @@
 # shellcheck shell=bash
 # OLD COMMAND NAMES KEEP WORKING FOR ONE RELEASE, WITH A WARNING.
 #
-# One row per old spelling, "<old words>=<new words>": the first one or two
-# words of a `cel` command line as they were, and what they are now. bin/cel
+# One row per old spelling, "<old words>=<new words>": the first one, two or
+# three words of a `cel` command line as they were, and what they are now. bin/cel
 # looks the line up before it dispatches; on a hit it says, once on stderr,
 #   cel budget is now cel box budget (old name works until v0.7)
 # and runs the new command with the rest of the arguments - same output, same
@@ -15,8 +15,9 @@
 # the command bin/cel will run. tests/lib/docs_commands.py reads it too: the
 # docs show the new names, and an old one only on a line that says "renamed".
 #
-# A two-word row wins over a one-word row. A row's new words never start with
-# an old spelling: the rewrite happens once.
+# The longest row wins: `cel forge pr create` is `cel pr open`, `cel forge pr
+# view` is `cel pr view`, `cel forge` alone is `cel pr`. A row's new words
+# never start with an old spelling: the rewrite happens once.
 #
 # Next release the rows flip from "warn and run" to "refuse with the new
 # name"; the release after that deletes them.
@@ -32,21 +33,34 @@ CEL_RENAMES=(
   "build-slot=box build-slot"
   "budget=box budget"
   "watchdog=steward guard"
+  "forge pr create=pr open"
+  "forge pr=pr"
+  "forge run=ci"
+  "forge repo=repo info"
+  "forge whoami=repo whoami"
+  "forge=pr"
+  "solo review=pr review"
+  "solo land=pr land"
+  "solo approvals=pr approvals"
+  "solo=pr"
 )
 
-# Is `cel <w1> [<w2>]` an old spelling? On a hit sets _CEL_RENAME_N (how many
-# words it replaces), _CEL_RENAME_OLD and _CEL_RENAME_NEW, and returns 0.
-cel_rename_lookup() { # <w1> [<w2>]
-  local e two="${1-} ${2-}"
-  for e in "${CEL_RENAMES[@]}"; do
-    [ "${e%%=*}" = "$two" ] || continue
-    _CEL_RENAME_N=2 _CEL_RENAME_OLD="${e%%=*}" _CEL_RENAME_NEW="${e#*=}"
-    return 0
-  done
-  for e in "${CEL_RENAMES[@]}"; do
-    [ "${e%%=*}" = "${1-}" ] || continue
-    _CEL_RENAME_N=1 _CEL_RENAME_OLD="${e%%=*}" _CEL_RENAME_NEW="${e#*=}"
-    return 0
+# Is `cel <w1> [<w2> [<w3>]]` an old spelling? On a hit sets _CEL_RENAME_N
+# (how many words it replaces), _CEL_RENAME_OLD and _CEL_RENAME_NEW, and
+# returns 0. Three words are tried first, then two, then one.
+cel_rename_lookup() { # <w1> [<w2> [<w3>]]
+  local e n key
+  for n in 3 2 1; do
+    case $n in
+      3) key="${1-} ${2-} ${3-}" ;;
+      2) key="${1-} ${2-}" ;;
+      1) key="${1-}" ;;
+    esac
+    for e in "${CEL_RENAMES[@]}"; do
+      [ "${e%%=*}" = "$key" ] || continue
+      _CEL_RENAME_N=$n _CEL_RENAME_OLD="${e%%=*}" _CEL_RENAME_NEW="${e#*=}"
+      return 0
+    done
   done
   return 1
 }

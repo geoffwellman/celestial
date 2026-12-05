@@ -622,7 +622,7 @@ _gc_reviewer_forgejo_pr() { # <wsdir> <repo> <pr> <forge_repo descriptor>
     | {state: (.state | ascii_upcase), headRefOid: .head_sha, closedAt: (.closed_at // null), mergedAt: (.merged_at // null)}' 2>/dev/null
 }
 
-# ONE WRITER OF A GC STATE FILE AT A TIME. `cel gc` and `cel solo land` both
+# ONE WRITER OF A GC STATE FILE AT A TIME. `cel gc` and `cel pr land` both
 # read-modify-write the same file; each runs its whole look-then-write under
 # an exclusive flock on a sidecar `<file>.lock`, and the new contents go to a
 # private temp in the same directory renamed over the file, so neither loses
@@ -648,7 +648,7 @@ _gc_state_write() { # <file>; new contents on stdin
 # retirement answers `unknown` - no proof either way: a footer this code
 # cannot read, a forge that does not answer, a roster or registry that cannot
 # be read, two reviewers where one was expected - is tried again by every
-# sweep, and `cel solo land`'s own attempt after its merge is the first try.
+# sweep, and `cel pr land`'s own attempt after its merge is the first try.
 # Each is counted here, keyed by pane, reviewer alias and PR (an attempt that
 # could not tell which reviewer it was counts under pane and alias `-`). At
 # the Nth (CEL_GC_RETIRE_ALERT_ATTEMPTS, default 6) or a day after the first,
@@ -798,7 +798,7 @@ _gc_retire_target_unknown() { # <reason>
   [ "$dry" != 0 ] || _gc_retire_note "$wsdir" "$repo" "$pr" "$pane" "$agent" unknown "$1"
 }
 
-# THE ONE TARGETED RETIREMENT: `cel sessions retire-reviewer` and `cel solo
+# THE ONE TARGETED RETIREMENT: `cel sessions retire-reviewer` and `cel pr
 # land` (after its merge) share it, with the same proof the GC sweep uses.
 # It never releases a checkout or native log. Prints the result JSON; returns
 # 0 retired (eligible on a dry run), 3 protected, 2 unknown, and 4 when this

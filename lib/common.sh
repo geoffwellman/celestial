@@ -277,7 +277,7 @@ cel_under_suite() {
 # THE BINARIES A TRUST DECISION RUNS ARE NOT THE CALLER'S TO CHOOSE. PATH is
 # the caller's: an agent that puts a directory of its own first hands cel a
 # `curl` that is piped the Forgejo token, a `gh` run with GH_TOKEN, a `jq`
-# or `yq` whose answer decides who may write. So cel forge and cel team run
+# or `yq` whose answer decides who may write. So cel pr, ci, repo and cel team run
 # on cel_tool_path instead, and the token's own binaries are resolved by
 # cel_tool_bin:
 #   - the system directories ($_CEL_SYSTEM_PATH) - where root installs the

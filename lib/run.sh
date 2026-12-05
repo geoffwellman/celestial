@@ -731,7 +731,7 @@ only you move it, with \`cel review sync\` run in it.
   directory, and anchor every claim about the base to that ref.
 
 Before you conclude anything, check the head has not moved:
-\`cel forge pr view $1#$2 --json\` (its \`head_sha\`). If it differs from the head
+\`cel pr view $1#$2 --json\` (its \`head_sha\`). If it differs from the head
 your checkout is at, run \`cel review sync\` in \`$5\` before you review or test
 again - it fetches the PR's current head, checks out exactly that commit,
 detached, and prints it; that is the head you now review and pass as
@@ -756,7 +756,7 @@ run_lane_running() { # <wsdir> <product> <lane> <agents-json>
 
 # WHOSE PR THIS IS AND HOW IT SHIPS: the product's solo agent wrote it, so
 # the reviewer's verdict and findings go to that agent, and the PR lands with
-# `cel solo land` on exactly the head that verdict approved.
+# `cel pr land` on exactly the head that verdict approved.
 #
 # A LANE THAT IS DOWN AS THE REVIEW STARTS still gets the findings: they are
 # its work, and its mailbox keeps them until it runs. Resolving to the
@@ -796,11 +796,11 @@ _run_reviewer_solo_brief() { # <wsdir> <repo> <pr> [focus] [kind]
 ## Whose PR this is
 \`$product\` is built by its solo agents. This PR is \`$author\`'s. So:
 - record your verdict with
-  \`cel solo review $2#$3 <$verdicts> --head <reviewed-sha> --by $me$fflag$ev --note "<one line>"\`
+  \`cel pr review $2#$3 <$verdicts> --head <reviewed-sha> --by $me$fflag$ev --note "<one line>"\`
   (the full 40-character SHA you read; an approval must equal
   the PR's current head);
 - send findings and your verdict to \`$author\` by \`cel inbox send\`.$down
-It merges with \`cel solo land $2#$3\`, which honours only your recorded
+It merges with \`cel pr land $2#$3\`, which honours only your recorded
 approval of the exact head it merges.
 EOF
 }
@@ -863,7 +863,7 @@ EOF
 
 Evidence: save screenshots (or recordings, console logs) under
 \`$shots/\`, each file named with the head, e.g. \`login-${head:0:12}.png\`, and
-pass each one to \`cel solo review\` with \`--evidence\`. \`approved\` and
+pass each one to \`cel pr review\` with \`--evidence\`. \`approved\` and
 \`changes\` need at least one; \`blocked\` needs \`--note\` saying why.
 
 EOF

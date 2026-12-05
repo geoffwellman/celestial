@@ -675,7 +675,7 @@ impl Gc {
 
     /// `_gc_pr_state` / `_gc_solo_pr_state`: MERGED|CLOSED|OPEN|NONE|UNKNOWN.
     /// Unlike pr view, a successful empty list distinguishes no PR from an
-    /// outage. A solo worktree's PR counts only at its exact head: `cel solo
+    /// outage. A solo worktree's PR counts only at its exact head: `cel pr
     /// land` deletes the merged branch, and a fresh worktree reusing the
     /// name must not inherit its MERGED.
     pub(crate) fn pr_state(&mut self, d: &str, solo: bool) -> R<String> {

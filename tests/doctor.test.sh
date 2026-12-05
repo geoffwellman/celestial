@@ -487,7 +487,7 @@ test_doctor_reports_a_review_policy_land_would_refuse() {
     ) 2>&1
   )"
   assert_contains "$out" "alpha: workspace.yaml review: unknown key(s) extras" || { _doctor_teardown; return 1; }
-  assert_contains "$out" "cel solo land refuses its PRs until it is fixed" || { _doctor_teardown; return 1; }
+  assert_contains "$out" "cel pr land refuses its PRs until it is fixed" || { _doctor_teardown; return 1; }
   _doctor_teardown
 }
 
@@ -499,7 +499,7 @@ test_doctor_says_review_post_no_longer_posts_verdicts() {
   printf '  post: github\n' >> "$w/workspace.yaml"
   local out; out="$(doctor_review_post_line "$w" alpha)"
   assert_contains "$out" "alpha: review.post: github no longer posts verdicts" || { rm -rf "$w"; return 1; }
-  assert_contains "$out" "cel solo review" || { rm -rf "$w"; return 1; }
+  assert_contains "$out" "cel pr review" || { rm -rf "$w"; return 1; }
   rm -rf "$w"
 }
 

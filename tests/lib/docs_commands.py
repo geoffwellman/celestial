@@ -10,13 +10,15 @@ function that command dispatches to (cmd_<x>, and the _cmd_<x> it delegates
 to). An arm or label whose body refuses with "retired" is retired: refused,
 not supported.
 
-SUB-VERBS ARE READ ONLY FROM TWO-WORD LABELS. A handler that matches
-`"$verb $sub"` against labels such as `"pr view"` (lib/forge.sh _cmd_forge)
-gives its sub-verbs exactly, so `cel forge pr <verb>` and `cel forge run
-<verb>` are checked one level deeper. A handler that dispatches its sub-verbs
-any other way - a nested `case` in a helper function - is checked only to its
-first verb: its sub-verbs cannot be read reliably from the source, and the
-check does not guess. Today forge is the only command with sub-verbs.
+TWO-WORD LABELS. A handler that matches `"$noun $verb"` against labels such
+as `"pr view"` (lib/forge.sh _cmd_forge, shared by cel pr, ci and repo)
+gives the verbs of the command named by the first word exactly: for `cel pr`
+the labels `"pr ..."`, for `cel ci` the labels `"ci ..."`. For any other
+command a two-word label gives its first verb's sub-verbs, checked one level
+deeper. A handler that dispatches its sub-verbs any other way - a nested
+`case` in a helper function - is checked only to its first verb: its
+sub-verbs cannot be read reliably from the source, and the check does not
+guess.
 
 WHERE. Every fenced code block, every 4-space (or tab) indented code block,
 and every inline code span of the given markdown files (default: README.md,
@@ -34,7 +36,8 @@ itself says "retired" - the one place the docs record what went. Only that
 command is exempt: anything else on the line is checked as usual, and a
 command that does not exist is reported wherever it appears.
 
-RENAMED. An old name in lib/renames.sh (`cel budget`, now `cel box budget`) still
+RENAMED. An old name in lib/renames.sh (`cel budget`, now `cel box budget`; `cel
+forge pr create`, now `cel pr open` - the longest row wins) still
 runs, with a warning, for one release - so the docs show the new name. An old
 name may be shown only on a source line that itself says "renamed"; anywhere
 else it is reported with its new name.
@@ -49,9 +52,9 @@ import sys
 
 # Commands whose first argument, when it is a word, must be one of their verbs.
 VERB_COMMANDS = {
-    "afk", "box", "decide", "drive", "effects", "forge", "gateway", "here",
-    "inbox", "learn", "pages", "plugins", "review", "run", "serve",
-    "services", "sessions", "solo", "team", "ws",
+    "afk", "box", "ci", "decide", "drive", "effects", "gateway", "here",
+    "inbox", "learn", "pages", "plugins", "pr", "repo", "review",
+    "run", "serve", "services", "sessions", "team", "ws",
 }
 
 LABEL_ALT = r"""(?:"[^"\n]*"|'[^'\n]*'|[A-Za-z0-9_.*-]+)"""
@@ -180,10 +183,18 @@ def commands(cel_root):
         if calls:
             fn = _function(cel_root, calls[-1])
             lines += fn
-            inner = re.search(r"\b(_" + re.escape(calls[-1]) + r")\b", "\n".join(fn[1:]))
+            inner = re.search(r"\b(_" + re.escape(calls[-1]) + r"|_cmd_[a-z_]+)\b", "\n".join(fn[1:]))
             if inner:
                 lines += _function(cel_root, inner.group(1))
         verbs[cmd], subs[cmd] = _labels(lines)
+        if cmd in subs[cmd]:  # `"pr view"`-style labels: the command's own verbs
+            nouns = set(subs[cmd])
+            own = subs[cmd].pop(cmd)
+            for noun in nouns - {cmd}:
+                subs[cmd].pop(noun, None)
+            verbs[cmd] = {v: l for v, l in verbs[cmd].items() if v not in nouns}
+            for v, l in own.items():
+                verbs[cmd][v] = verbs[cmd].get(v, False) or l
     for cmd, vs in _ported(cel_root).items():
         top[cmd] = True
         if cmd in VERB_COMMANDS:
@@ -288,9 +299,10 @@ def check(cel_root, docs):
             for part in SEPARATORS.split(code):
                 for m in CEL_CALL.finditer(part):
                     cmd, rest = m.group(1), m.group(2)
-                    first = (rest.split() or [""])[0]
-                    two = f"{cmd} {first}"
-                    old = two if two in renamed else cmd if cmd in renamed else None
+                    words = rest.split()
+                    two = " ".join([cmd] + words[:1])
+                    three = " ".join([cmd] + words[:2])
+                    old = next((w for w in (three, two, cmd) if w in renamed), None)
                     if old:  # an old name: shown only where the line says it was renamed
                         checked += 1
                         if not says_renamed:

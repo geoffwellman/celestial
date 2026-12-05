@@ -135,7 +135,7 @@ test_steward_nudges_a_solo_agent_once_per_ready_head() {
   READY_HEAD="$H" _steward_solo_sweep >/dev/null
   assert_eq "$(grep -c . "$T/mail")" 1
   assert_contains "$(cat "$T/mail")" "send bundle-orch"
-  assert_contains "$(cat "$T/mail")" "cel solo land widget#7"
+  assert_contains "$(cat "$T/mail")" "cel pr land widget#7"
   # still once when the default four-hour window has long passed (five days)
   sed -i "s/^\(solo-ready-[^ ]*\) [0-9]*\$/\1 $(( $(date +%s) - 432000 ))/" "$T/state"
   READY_HEAD="$H" _steward_solo_sweep >/dev/null
@@ -161,11 +161,11 @@ test_steward_holds_land_it_for_a_pr_linked_to_an_open_decision() {
     > "$CEL_INBOX_DIR/demo.jsonl"
   _steward_solo_sweep >/dev/null
   assert_eq "$(grep -c 'widget#7' "$T/mail" || true)" 0 || { rm -rf "$T"; return 1; }
-  assert_contains "$(cat "$T/mail")" "cel solo land widget#8" || { rm -rf "$T"; return 1; }
+  assert_contains "$(cat "$T/mail")" "cel pr land widget#8" || { rm -rf "$T"; return 1; }
   printf '%s\n' '{"id":"r1","ts":"2026-11-08T01:00:00+00:00","kind":"resolution","ref":"d1","by":"bundle-orch","to":"owner","message":"withdrawn"}' \
     >> "$CEL_INBOX_DIR/demo.jsonl"
   _steward_solo_sweep >/dev/null
-  assert_contains "$(cat "$T/mail")" "cel solo land widget#7"
+  assert_contains "$(cat "$T/mail")" "cel pr land widget#7"
   assert_eq "$(grep -c 'widget#8' "$T/mail")" 1   # said once, not again
   rm -rf "$T"
 }

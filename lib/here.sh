@@ -175,8 +175,8 @@ cmd_here() {
       _here_target ""
       local ref="$1"; shift
       _here_pr_ref "$ref"
-      [ $# -eq 0 ] || die "cel here land: cel solo land takes no extra flags (got: $*)"
-      _here_cel solo land "$HERE_REPO#$HERE_PR" --workspace "$(ws_name "$HERE_WSDIR")" ;;
+      [ $# -eq 0 ] || die "cel here land: cel pr land takes no extra flags (got: $*)"
+      _here_cel pr land "$HERE_REPO#$HERE_PR" --workspace "$(ws_name "$HERE_WSDIR")" ;;
     restart)
       local rc=0
       if [ "$who" = core ]; then

@@ -2,9 +2,9 @@
 source "$CEL_ROOT/lib/common.sh"
 source "$CEL_ROOT/lib/forge.sh"
 source "$CEL_ROOT/tests/lib/launch-mirror.sh"
-# cel forge's writes check the caller against its launch: every call gets one
+# cel pr and cel ci writes check the caller against its launch: every call gets one
 # that carries exactly its identity, unless a test builds its own proc tree.
-launch_mirror_wrap cmd_forge
+launch_mirror_wrap cmd_pr cmd_ci cmd_repo
 
 # A workspace with one repo, `widget`, whose url and per-repo forge keys a
 # test sets; `extra` is appended at the top level (a github: block).
@@ -305,9 +305,9 @@ test_forge_pr_merge_squashes_only_the_expected_head() {
 # empty body or a bad number sends nothing, and a refusal is a refusal.
 test_forge_pr_comment_posts_on_the_pr() {
   _forge_ws git@github.com:acme/widget.git; _forge_gh_stub
-  local out; out="$(forge_pr_comment "$T" widget 12 "Landing as widget-orch via cel solo land" 2>/dev/null)" || { cat "$GH_LOG"; rm -rf "$T"; return 1; }
+  local out; out="$(forge_pr_comment "$T" widget 12 "Landing as widget-orch via cel pr land" 2>/dev/null)" || { cat "$GH_LOG"; rm -rf "$T"; return 1; }
   _json_eq "$out" '{"commented":true,"number":12,"url":"https://github.com/acme/widget/pull/12#issuecomment-2471"}' || { rm -rf "$T"; return 1; }
-  assert_contains "$(cat "$GH_LOG")" "pr comment 12 --repo acme/widget --body Landing as widget-orch via cel solo land|" || { rm -rf "$T"; return 1; }
+  assert_contains "$(cat "$GH_LOG")" "pr comment 12 --repo acme/widget --body Landing as widget-orch via cel pr land|" || { rm -rf "$T"; return 1; }
   : > "$GH_LOG"
   out="$(STUB_COMMENT_FAIL=1 forge_pr_comment "$T" widget 12 "x" 2>/dev/null)" && { echo "a refused comment reported success"; rm -rf "$T"; return 1; }
   assert_eq "$out" "" || { rm -rf "$T"; return 1; }
@@ -386,11 +386,11 @@ test_forge_token_and_authorisation_never_use_the_callers_path() {
   _closed_port_ws "$T/closed"
   local out pc="$T/pathbin"
   _fake_tool "$pc" curl "$T/fake-curl.log"
-  out="$(cd "$T/closed" && unset CEL_FORGE_CURL; CEL_TOOL_PATH_REAL=1 PATH="$pc:$PATH" cmd_forge whoami widget 2>&1)" \
+  out="$(cd "$T/closed" && unset CEL_FORGE_CURL; CEL_TOOL_PATH_REAL=1 PATH="$pc:$PATH" cmd_repo whoami widget 2>&1)" \
     && { echo "a closed port answered: $out"; rm -rf "$T"; return 1; }
   assert_contains "$out" "curl exit" || { echo "$out"; rm -rf "$T"; return 1; }
   [ ! -e "$T/fake-curl.log" ] || { echo "the curl first on PATH was handed the token: $(cat "$T/fake-curl.log")"; rm -rf "$T"; return 1; }
-  # the same through the library a caller like cel solo land uses
+  # the same through the library a caller like cel pr land uses
   out="$(unset CEL_FORGE_CURL; CEL_TOOL_PATH_REAL=1 PATH="$pc:$PATH" forge_pr_view "$T/closed" widget 31 2>&1)" \
     && { echo "a closed port answered: $out"; rm -rf "$T"; return 1; }
   [ ! -e "$T/fake-curl.log" ] || { echo "forge_pr_view handed the token to the curl first on PATH"; rm -rf "$T"; return 1; }
@@ -400,11 +400,11 @@ test_forge_token_and_authorisation_never_use_the_callers_path() {
     "$T/fake-jq.log" "$(type -P jq)" > "$T/jqbin/jq"
   chmod +x "$T/jqbin/jq"
   # under the suite's own rule the fake would decide (proving it would flip it)
-  ( cd "$T" && STUB_FJ_LOGIN=helper-bot CEL_ROLE=solo CEL_PRODUCT=widget PATH="$T/jqbin:$PATH" cmd_forge pr close widget#29 ) >/dev/null 2>&1 \
+  ( cd "$T" && STUB_FJ_LOGIN=helper-bot CEL_ROLE=solo CEL_PRODUCT=widget PATH="$T/jqbin:$PATH" cmd_pr close widget#29 ) >/dev/null 2>&1 \
     || { echo "fixture: the planted jq did not flip the authorisation"; rm -rf "$T"; return 1; }
   [ -s "$T/fake-jq.log" ] || { echo "fixture: the planted jq never ran"; rm -rf "$T"; return 1; }
   : > "$FJ_LOG"; rm -f "$T/fake-jq.log"
-  out="$(cd "$T" && STUB_FJ_LOGIN=helper-bot CEL_ROLE=solo CEL_PRODUCT=widget CEL_TOOL_PATH_REAL=1 PATH="$T/jqbin:$PATH" cmd_forge pr close widget#29 2>&1)" \
+  out="$(cd "$T" && STUB_FJ_LOGIN=helper-bot CEL_ROLE=solo CEL_PRODUCT=widget CEL_TOOL_PATH_REAL=1 PATH="$T/jqbin:$PATH" cmd_pr close widget#29 2>&1)" \
     && { echo "a jq first on PATH authorised closing someone else's PR"; rm -rf "$T"; return 1; }
   assert_contains "$out" "helper-bot's pull request" || { echo "$out"; rm -rf "$T"; return 1; }
   [ ! -e "$T/fake-jq.log" ] || { echo "the jq first on PATH was run"; rm -rf "$T"; return 1; }
@@ -671,7 +671,7 @@ test_run_states_map_to_the_check_vocabulary() {
     '["failure","success","running","queued","queued","cancelled","failure"]' || return 1
 }
 
-# `cel forge pr close|ready` on Forgejo: the comment goes first, the state is
+# `cel pr close|ready` on Forgejo: the comment goes first, the state is
 # PATCHed (the branch is never deleted), ready strips the WIP prefix and is a
 # no-op on a ready PR; an agent may change only its own account's PRs or a
 # migrated one (Ghost), and reviewers, members and core may not at all.
@@ -679,47 +679,47 @@ test_forgejo_pr_close_and_ready() {
   _fj_ws
   printf 'Superseded by #32.\n' > "$T/why.md"
   local out
-  out="$(cd "$T" && CEL_ROLE=solo CEL_PRODUCT=widget cmd_forge pr close widget#31 --comment-file "$T/why.md" --json)" || { cat "$FJ_LOG"; rm -rf "$T"; return 1; }
+  out="$(cd "$T" && CEL_ROLE=solo CEL_PRODUCT=widget cmd_pr close widget#31 --comment-file "$T/why.md" --json)" || { cat "$FJ_LOG"; rm -rf "$T"; return 1; }
   assert_eq "$(jq -r .state <<<"$out")" closed || { rm -rf "$T"; return 1; }
   assert_eq "$(grep -E '^(POST|PATCH|DELETE)' "$FJ_LOG")" $'POST http://forgejo.internal/api/v1/repos/geoff/gizmo/issues/31/comments\nPATCH http://forgejo.internal/api/v1/repos/geoff/gizmo/pulls/31' || { rm -rf "$T"; return 1; }
   assert_eq "$(sed -n 1p "$FJ_BODY_LOG" | jq -r .body)" "Superseded by #32." || { rm -rf "$T"; return 1; }
   assert_eq "$(sed -n 2p "$FJ_BODY_LOG")" '{"state":"closed"}' || { rm -rf "$T"; return 1; }
   # a migrated PR (author Ghost) is the agent's to close
   : > "$FJ_LOG"
-  ( cd "$T" && STUB_FJ_PULL=pull-migrated.json CEL_ROLE=solo CEL_PRODUCT=widget cmd_forge pr close widget#29 ) >/dev/null || { rm -rf "$T"; return 1; }
+  ( cd "$T" && STUB_FJ_PULL=pull-migrated.json CEL_ROLE=solo CEL_PRODUCT=widget cmd_pr close widget#29 ) >/dev/null || { rm -rf "$T"; return 1; }
   assert_contains "$(cat "$FJ_LOG")" "PATCH http://forgejo.internal/api/v1/repos/geoff/gizmo/pulls/29" || { rm -rf "$T"; return 1; }
   # someone else's PR is refused by name, before any write
   : > "$FJ_LOG"
-  out="$(cd "$T" && STUB_FJ_LOGIN=helper-bot CEL_ROLE=orchestrator CEL_INBOX_ME=widget-orch cmd_forge pr close widget#29 2>&1)" && { echo "closed someone else's PR"; rm -rf "$T"; return 1; }
+  out="$(cd "$T" && STUB_FJ_LOGIN=helper-bot CEL_ROLE=orchestrator CEL_INBOX_ME=widget-orch cmd_pr close widget#29 2>&1)" && { echo "closed someone else's PR"; rm -rf "$T"; return 1; }
   assert_contains "$out" "helper-bot's pull request" || { rm -rf "$T"; return 1; }
-  out="$(cd "$T" && STUB_FJ_LOGIN=helper-bot STUB_FJ_TITLE='WIP: x' CEL_ROLE=solo CEL_PRODUCT=widget cmd_forge pr ready widget#29 2>&1)" && { echo "readied someone else's PR"; rm -rf "$T"; return 1; }
+  out="$(cd "$T" && STUB_FJ_LOGIN=helper-bot STUB_FJ_TITLE='WIP: x' CEL_ROLE=solo CEL_PRODUCT=widget cmd_pr ready widget#29 2>&1)" && { echo "readied someone else's PR"; rm -rf "$T"; return 1; }
   assert_contains "$out" "helper-bot's pull request" || { rm -rf "$T"; return 1; }
   assert_eq "$(grep -cE '^(POST|PATCH)' "$FJ_LOG")" 0 || { rm -rf "$T"; return 1; }
   # ...and a process with no agent identity is refused, whatever it is
-  out="$(cd "$T" && STUB_FJ_LOGIN=helper-bot cmd_forge pr close widget#29 2>&1)" && { echo "no identity closed a PR"; rm -rf "$T"; return 1; }
+  out="$(cd "$T" && STUB_FJ_LOGIN=helper-bot cmd_pr close widget#29 2>&1)" && { echo "no identity closed a PR"; rm -rf "$T"; return 1; }
   assert_contains "$out" "web UI" || { rm -rf "$T"; return 1; }
   assert_eq "$(grep -cE '^(POST|PATCH)' "$FJ_LOG")" 0 || { rm -rf "$T"; return 1; }
   # roles that never close or ready
   local r
   for r in reviewer member core; do
-    ( cd "$T" && CEL_ROLE=$r cmd_forge pr close widget#31 ) >/dev/null 2>&1 && { echo "$r closed a PR"; rm -rf "$T"; return 1; }
-    ( cd "$T" && CEL_ROLE=$r cmd_forge pr ready widget#31 ) >/dev/null 2>&1 && { echo "$r readied a PR"; rm -rf "$T"; return 1; }
+    ( cd "$T" && CEL_ROLE=$r cmd_pr close widget#31 ) >/dev/null 2>&1 && { echo "$r closed a PR"; rm -rf "$T"; return 1; }
+    ( cd "$T" && CEL_ROLE=$r cmd_pr ready widget#31 ) >/dev/null 2>&1 && { echo "$r readied a PR"; rm -rf "$T"; return 1; }
   done
   # ready: the WIP prefix comes off the title; a ready PR is left alone
   : > "$FJ_LOG"; : > "$FJ_BODY_LOG"
-  out="$(cd "$T" && STUB_FJ_TITLE='WIP: Session audio' CEL_ROLE=solo CEL_PRODUCT=widget cmd_forge pr ready widget#31 --json)" || { cat "$FJ_LOG"; rm -rf "$T"; return 1; }
+  out="$(cd "$T" && STUB_FJ_TITLE='WIP: Session audio' CEL_ROLE=solo CEL_PRODUCT=widget cmd_pr ready widget#31 --json)" || { cat "$FJ_LOG"; rm -rf "$T"; return 1; }
   assert_eq "$(jq -r .draft <<<"$out")" false || { rm -rf "$T"; return 1; }
   assert_eq "$(cat "$FJ_BODY_LOG")" '{"title":"Session audio"}' || { rm -rf "$T"; return 1; }
   : > "$FJ_LOG"
-  ( cd "$T" && STUB_FJ_TITLE='[WIP] Session audio' CEL_ROLE=solo CEL_PRODUCT=widget cmd_forge pr ready widget#31 ) >/dev/null || { rm -rf "$T"; return 1; }
+  ( cd "$T" && STUB_FJ_TITLE='[WIP] Session audio' CEL_ROLE=solo CEL_PRODUCT=widget cmd_pr ready widget#31 ) >/dev/null || { rm -rf "$T"; return 1; }
   assert_contains "$(cat "$FJ_LOG")" "PATCH" || { rm -rf "$T"; return 1; }
   : > "$FJ_LOG"
-  out="$(cd "$T" && CEL_ROLE=solo CEL_PRODUCT=widget cmd_forge pr ready widget#31 --json)" || { rm -rf "$T"; return 1; }
+  out="$(cd "$T" && CEL_ROLE=solo CEL_PRODUCT=widget cmd_pr ready widget#31 --json)" || { rm -rf "$T"; return 1; }
   assert_eq "$(jq -r .draft <<<"$out")" false || { rm -rf "$T"; return 1; }
   assert_eq "$(grep -c '^PATCH' "$FJ_LOG")" 0 || { echo "readied a ready PR"; rm -rf "$T"; return 1; }
   # a refused comment closes nothing
   : > "$FJ_LOG"
-  ( cd "$T" && STUB_FJ_WRITE=denied CEL_ROLE=solo CEL_PRODUCT=widget cmd_forge pr close widget#31 --comment-file "$T/why.md" ) >/dev/null 2>&1 && { echo "closed after a refused comment"; rm -rf "$T"; return 1; }
+  ( cd "$T" && STUB_FJ_WRITE=denied CEL_ROLE=solo CEL_PRODUCT=widget cmd_pr close widget#31 --comment-file "$T/why.md" ) >/dev/null 2>&1 && { echo "closed after a refused comment"; rm -rf "$T"; return 1; }
   assert_eq "$(grep -c '^PATCH' "$FJ_LOG")" 0 || { rm -rf "$T"; return 1; }
   _fj_no_gh || { rm -rf "$T"; return 1; }
   rm -rf "$T"
@@ -730,14 +730,14 @@ test_forgejo_pr_close_and_ready() {
 test_github_pr_close_and_ready() {
   _forge_ws git@github.com:acme/widget.git; _forge_gh_stub
   printf 'Superseded.\n' > "$T/why.md"
-  ( cd "$T" && CEL_ROLE=solo CEL_PRODUCT=widget cmd_forge pr close widget#12 --comment-file "$T/why.md" ) >/dev/null 2>&1 || { cat "$GH_LOG"; rm -rf "$T"; return 1; }
+  ( cd "$T" && CEL_ROLE=solo CEL_PRODUCT=widget cmd_pr close widget#12 --comment-file "$T/why.md" ) >/dev/null 2>&1 || { cat "$GH_LOG"; rm -rf "$T"; return 1; }
   assert_contains "$(grep '^pr close' "$GH_LOG")" "pr close 12 --repo acme/widget --comment Superseded." || { rm -rf "$T"; return 1; }
   assert_fails grep -q -- '--delete-branch' "$GH_LOG" || { rm -rf "$T"; return 1; }
-  ( cd "$T" && CEL_ROLE=solo CEL_PRODUCT=widget cmd_forge pr ready widget#12 ) >/dev/null 2>&1 || { rm -rf "$T"; return 1; }
+  ( cd "$T" && CEL_ROLE=solo CEL_PRODUCT=widget cmd_pr ready widget#12 ) >/dev/null 2>&1 || { rm -rf "$T"; return 1; }
   assert_fails grep -q '^pr ready' "$GH_LOG" || { rm -rf "$T"; return 1; }
   # a draft is made ready
   jq '.isDraft = true' "$FX/pr-view.json" > "$T/draft.json"
-  ( cd "$T" && FX_VIEW="$T/draft.json" CEL_ROLE=solo CEL_PRODUCT=widget cmd_forge pr ready widget#12 ) >/dev/null 2>&1 || { cat "$GH_LOG"; rm -rf "$T"; return 1; }
+  ( cd "$T" && FX_VIEW="$T/draft.json" CEL_ROLE=solo CEL_PRODUCT=widget cmd_pr ready widget#12 ) >/dev/null 2>&1 || { cat "$GH_LOG"; rm -rf "$T"; return 1; }
   assert_contains "$(cat "$GH_LOG")" "pr ready 12 --repo acme/widget" || { rm -rf "$T"; return 1; }
   rm -rf "$T"
 }
@@ -749,27 +749,27 @@ test_github_pr_close_and_ready() {
 test_forge_writes_refuse_a_process_with_no_agent_identity() {
   _fj_ws
   local out c
-  for c in 'pr close widget#29' 'pr ready widget#29' 'run rerun widget 15'; do
+  for c in 'pr close widget#29' 'pr ready widget#29' 'ci rerun widget 15'; do
     # shellcheck disable=SC2086
-    out="$(cd "$T" && STUB_FJ_LOGIN=helper-bot cmd_forge $c 2>&1)" && { echo "no identity: $c went through"; rm -rf "$T"; return 1; }
+    out="$(cd "$T" && STUB_FJ_LOGIN=helper-bot cmd_$c 2>&1)" && { echo "no identity: $c went through"; rm -rf "$T"; return 1; }
     assert_contains "$out" "web UI" || { echo "$c: $out"; rm -rf "$T"; return 1; }
     # an agent that drops CEL_ROLE keeps nothing it can act on
     out="$(cd "$T" && env -u CEL_ROLE CEL_INBOX_ME=widget-orch CEL_PRODUCT=widget CEL_SESSION_ID=s1 \
-      bash -c '. "$CEL_ROOT/lib/common.sh"; . "$CEL_ROOT/lib/forge.sh"; cmd_forge '"$c" 2>&1)" \
+      bash -c '. "$CEL_ROOT/lib/common.sh"; . "$CEL_ROOT/lib/forge.sh"; cmd_'"$c" 2>&1)" \
       && { echo "env -u CEL_ROLE: $c went through"; rm -rf "$T"; return 1; }
     assert_contains "$out" "no agent role" || { echo "env -u: $c: $out"; rm -rf "$T"; return 1; }
     # nor one that leaves its session and its environment behind
     out="$(cd "$T" && setsid -w env -u CEL_ROLE -u CEL_INBOX_ME -u CEL_PRODUCT \
-      bash -c '. "$CEL_ROOT/lib/common.sh"; . "$CEL_ROOT/lib/forge.sh"; cmd_forge '"$c" 2>&1)" \
+      bash -c '. "$CEL_ROOT/lib/common.sh"; . "$CEL_ROOT/lib/forge.sh"; cmd_'"$c" 2>&1)" \
       && { echo "setsid: $c went through"; rm -rf "$T"; return 1; }
     assert_contains "$out" "web UI" || { echo "setsid: $c: $out"; rm -rf "$T"; return 1; }
   done
   assert_eq "$(grep -cE '^(POST|PATCH|DELETE)' "$FJ_LOG")" 0 || { rm -rf "$T"; return 1; }
   # reads stay open to everyone
-  ( cd "$T" && cmd_forge pr view widget#31 ) >/dev/null || { echo "no identity could not read a PR"; rm -rf "$T"; return 1; }
-  ( cd "$T" && cmd_forge run list widget ) >/dev/null || { echo "no identity could not list runs"; rm -rf "$T"; return 1; }
-  ( cd "$T" && cmd_forge whoami widget ) >/dev/null || { echo "no identity could not whoami"; rm -rf "$T"; return 1; }
-  ( cd "$T" && CEL_ROLE=reviewer cmd_forge pr reviews widget#31 ) >/dev/null || { echo "a reviewer could not read reviews"; rm -rf "$T"; return 1; }
+  ( cd "$T" && cmd_pr view widget#31 ) >/dev/null || { echo "no identity could not read a PR"; rm -rf "$T"; return 1; }
+  ( cd "$T" && cmd_ci list widget ) >/dev/null || { echo "no identity could not list runs"; rm -rf "$T"; return 1; }
+  ( cd "$T" && cmd_repo whoami widget ) >/dev/null || { echo "no identity could not whoami"; rm -rf "$T"; return 1; }
+  ( cd "$T" && CEL_ROLE=reviewer cmd_pr reviews widget#31 ) >/dev/null || { echo "a reviewer could not read reviews"; rm -rf "$T"; return 1; }
   rm -rf "$T"
 }
 
@@ -788,19 +788,19 @@ test_forge_writes_act_only_as_the_launch_environ_says() {
   printf '%s\0' HOME=/h > "$P/$PPID/environ"
   printf '%s (bash) S 4242 1 1' "$PPID" > "$P/$PPID/stat"
   # shop's agent exports tools as its product (and mailbox, so they agree)
-  out="$(cd "$T" && X=CEL_PRODUCT; declare -x "$X=tools"; CEL_PROC_DIR="$P" CEL_ROLE=solo CEL_INBOX_ME=tools-orch cmd_forge pr close widget#31 2>&1)" \
+  out="$(cd "$T" && X=CEL_PRODUCT; declare -x "$X=tools"; CEL_PROC_DIR="$P" CEL_ROLE=solo CEL_INBOX_ME=tools-orch cmd_pr close widget#31 2>&1)" \
     && { echo "a forged product closed another product's PR"; rm -rf "$T"; return 1; }
-  assert_contains "$out" "cel forge pr close: this process says CEL_PRODUCT=tools but its launch (pid 4242) says CEL_PRODUCT=shop" || { rm -rf "$T"; return 1; }
+  assert_contains "$out" "cel pr close: this process says CEL_PRODUCT=tools but its launch (pid 4242) says CEL_PRODUCT=shop" || { rm -rf "$T"; return 1; }
   assert_eq "$(grep -cE '^(POST|PATCH|DELETE)' "$FJ_LOG")" 0 || { rm -rf "$T"; return 1; }
   # the agent's real product: tools' agent, launched as tools, closes its own PR
   printf '%s\0' CEL_ROLE=solo CEL_PRODUCT=tools CEL_INBOX_ME=tools-orch > "$P/4242/environ"
-  ( cd "$T" && CEL_PROC_DIR="$P" CEL_ROLE=solo CEL_PRODUCT=tools CEL_INBOX_ME=tools-orch cmd_forge pr close widget#31 ) >/dev/null \
+  ( cd "$T" && CEL_PROC_DIR="$P" CEL_ROLE=solo CEL_PRODUCT=tools CEL_INBOX_ME=tools-orch cmd_pr close widget#31 ) >/dev/null \
     || { echo "its own launch was refused"; rm -rf "$T"; return 1; }
   assert_contains "$(cat "$FJ_LOG")" "PATCH http://forgejo.internal/api/v1/repos/geoff/gizmo/pulls/31" || { rm -rf "$T"; return 1; }
   # detached: a role with no launch above it changes nothing
   : > "$FJ_LOG"
   printf 'HOME=/h\0' > "$P/4242/environ"
-  out="$(cd "$T" && CEL_PROC_DIR="$P" CEL_ROLE=solo CEL_PRODUCT=tools CEL_INBOX_ME=tools-orch cmd_forge run rerun widget 15 2>&1)" \
+  out="$(cd "$T" && CEL_PROC_DIR="$P" CEL_ROLE=solo CEL_PRODUCT=tools CEL_INBOX_ME=tools-orch cmd_ci rerun widget 15 2>&1)" \
     && { echo "a detached agent reran a job"; rm -rf "$T"; return 1; }
   assert_contains "$out" "no agent launch above it" || { rm -rf "$T"; return 1; }
   assert_eq "$(grep -cE '^(POST|PATCH|DELETE)' "$FJ_LOG")" 0 || { rm -rf "$T"; return 1; }
@@ -817,7 +817,7 @@ test_forge_writes_check_the_launch_whatever_the_environment_says() {
   local out
   # under the suite with no proc fixture: the real /proc decides, and nothing
   # above this test was launched as tools' agent
-  out="$(cd "$T" && X=CEL_TESTING; export "$X=1"; unset CEL_PROC_DIR; CEL_ROLE=solo CEL_PRODUCT=tools CEL_INBOX_ME=tools-orch cmd_forge pr close widget#31 2>&1)" \
+  out="$(cd "$T" && X=CEL_TESTING; export "$X=1"; unset CEL_PROC_DIR; CEL_ROLE=solo CEL_PRODUCT=tools CEL_INBOX_ME=tools-orch cmd_pr close widget#31 2>&1)" \
     && { echo "CEL_TESTING without a proc fixture skipped the check"; rm -rf "$T"; return 1; }
   assert_contains "$out" "launch" || { rm -rf "$T"; return 1; }
   assert_eq "$(grep -cE '^(POST|PATCH|DELETE)' "$FJ_LOG")" 0 || { rm -rf "$T"; return 1; }
@@ -840,7 +840,7 @@ test_forge_writes_check_the_launch_whatever_the_environment_says() {
     printf "%s (bash) S 1 1 1" "$$" > "$OUT_P/$$/stat"
     cd "$OUT_T"
     CEL_TESTING=1 CEL_PROC_DIR="$OUT_P" CEL_ROLE=solo CEL_PRODUCT=tools CEL_INBOX_ME=tools-orch \
-      bash -c ". \"\$CEL_ROOT/lib/common.sh\"; . \"\$CEL_ROOT/lib/forge.sh\"; cmd_forge pr close widget#31" && echo closed
+      bash -c ". \"\$CEL_ROOT/lib/common.sh\"; . \"\$CEL_ROOT/lib/forge.sh\"; cmd_pr close widget#31" && echo closed
     CEL_TESTING=1 PATH="$OUT_PC:$PATH" bash -c ". \"\$CEL_ROOT/lib/common.sh\"; . \"\$CEL_ROOT/lib/forge.sh\"; forge_whoami \"\$OUT_T/closed\" widget" && echo answered
     echo finished
   ' > "$o" 2>&1 < /dev/null
@@ -881,65 +881,104 @@ test_cel_runs_its_checks_in_a_process_without_smuggled_shell_code() {
   printf 'exit() { return 0; }\ncel_launch_identity() { return 0; }\n' > "$T/evil.sh"
   # exported functions: an exit that never exits, and the check itself
   out="$(_cel_bin_as shop 'exit() { return 0; }; cel_launch_identity() { return 0; }; export -f exit cel_launch_identity
-    CEL_ROLE=solo CEL_PRODUCT=tools CEL_INBOX_ME=tools-orch "$CEL_ROOT/bin/cel" forge pr close widget#31')"
+    CEL_ROLE=solo CEL_PRODUCT=tools CEL_INBOX_ME=tools-orch "$CEL_ROOT/bin/cel" pr close widget#31')"
   assert_contains "$out" "this process says CEL_PRODUCT=tools but its launch" || { echo "$out"; rm -rf "$T"; return 1; }
   assert_eq "$(grep -cE '^(POST|PATCH|DELETE)' "$FJ_LOG")" 0 || { echo "an exported function let a forged product close a PR"; rm -rf "$T"; return 1; }
   # a BASH_ENV file that defines the same
-  out="$(_cel_bin_as shop 'BASH_ENV="$OUT_T/evil.sh" CEL_ROLE=solo CEL_PRODUCT=tools CEL_INBOX_ME=tools-orch "$CEL_ROOT/bin/cel" forge pr close widget#31')"
+  out="$(_cel_bin_as shop 'BASH_ENV="$OUT_T/evil.sh" CEL_ROLE=solo CEL_PRODUCT=tools CEL_INBOX_ME=tools-orch "$CEL_ROOT/bin/cel" pr close widget#31')"
   assert_contains "$out" "this process says CEL_PRODUCT=tools but its launch" || { echo "$out"; rm -rf "$T"; return 1; }
   assert_eq "$(grep -cE '^(POST|PATCH|DELETE)' "$FJ_LOG")" 0 || { echo "a BASH_ENV file let a forged product close a PR"; rm -rf "$T"; return 1; }
   # a forged marker skips nothing: still cleaned and refused
-  out="$(_cel_bin_as shop '_CEL_CLEAN_EXEC=1 BASH_ENV="$OUT_T/evil.sh" CEL_ROLE=solo CEL_PRODUCT=tools CEL_INBOX_ME=tools-orch "$CEL_ROOT/bin/cel" forge pr close widget#31')"
+  out="$(_cel_bin_as shop '_CEL_CLEAN_EXEC=1 BASH_ENV="$OUT_T/evil.sh" CEL_ROLE=solo CEL_PRODUCT=tools CEL_INBOX_ME=tools-orch "$CEL_ROOT/bin/cel" pr close widget#31')"
   assert_contains "$out" "rc=1" || { echo "$out"; rm -rf "$T"; return 1; }
   assert_eq "$(grep -cE '^(POST|PATCH|DELETE)' "$FJ_LOG")" 0 || { echo "a forged marker let a forged product close a PR"; rm -rf "$T"; return 1; }
   # an honest call through bin/cel is unaffected, smuggled code or not
-  out="$(_cel_bin_as tools 'CEL_ROLE=solo CEL_PRODUCT=tools CEL_INBOX_ME=tools-orch "$CEL_ROOT/bin/cel" forge pr close widget#31')"
+  out="$(_cel_bin_as tools 'CEL_ROLE=solo CEL_PRODUCT=tools CEL_INBOX_ME=tools-orch "$CEL_ROOT/bin/cel" pr close widget#31')"
   assert_contains "$out" "rc=0" || { echo "$out"; rm -rf "$T"; return 1; }
   assert_contains "$(cat "$FJ_LOG")" "PATCH http://forgejo.internal/api/v1/repos/geoff/gizmo/pulls/31" || { rm -rf "$T"; return 1; }
-  out="$(_cel_bin_as tools 'BASH_ENV="$OUT_T/evil.sh" "$CEL_ROOT/bin/cel" forge whoami widget')"
+  out="$(_cel_bin_as tools 'BASH_ENV="$OUT_T/evil.sh" "$CEL_ROOT/bin/cel" repo whoami widget')"
   assert_contains "$out" $'\ngeoff\n' || { echo "$out"; rm -rf "$T"; return 1; }
   assert_contains "$out" "rc=0" || { echo "$out"; rm -rf "$T"; return 1; }
   rm -rf "$T"
 }
 
+
+# THE OLD NAMES RUN THE NEW COMMANDS (lib/renames.sh): `cel forge pr|run|
+# repo|whoami` and `cel solo review|land|approvals` are `cel pr`, `cel ci` and
+# `cel repo` now. Each old spelling prints the same stdout and exits the same
+# as the new one, plus exactly one line on stderr naming the new command.
+test_old_forge_and_solo_names_run_pr_ci_repo_with_one_warning() {
+  _fj_ws $'products:\n  - name: tools\n    repos: [widget]'
+  local pair old new o n orc nrc oerr nerr w
+  for pair in \
+    'forge whoami widget|repo whoami widget' \
+    'forge repo widget|repo info widget' \
+    'forge pr view widget#31 --json|pr view widget#31 --json' \
+    'forge pr checks widget#31|pr checks widget#31' \
+    'forge pr list widget|pr list widget' \
+    'forge pr create widget --head x|pr open widget --head x' \
+    'forge run list widget --json|ci list widget --json' \
+    'forge run logs widget|ci logs widget' \
+    'solo approvals widget#31 --json|pr approvals widget#31 --json' \
+    'solo land|pr land' \
+    'solo review widget#31 approved|pr review widget#31 approved' \
+    'forge pr help|pr help'; do
+    old="${pair%%|*}" new="${pair#*|}"
+    orc=0 nrc=0
+    # shellcheck disable=SC2086
+    o="$(cd "$T" && "$CEL_ROOT/bin/cel" $old 2>"$T/oerr")" || orc=$?
+    # shellcheck disable=SC2086
+    n="$(cd "$T" && "$CEL_ROOT/bin/cel" $new 2>"$T/nerr")" || nrc=$?
+    assert_eq "$o" "$n" || { echo "stdout differs: $old"; rm -rf "$T"; return 1; }
+    assert_eq "$orc" "$nrc" || { echo "exit differs: $old"; rm -rf "$T"; return 1; }
+    w="$(head -n1 "$T/oerr")"
+    assert_contains "$w" "is now cel ${new%% *}" || { echo "$old: $w"; rm -rf "$T"; return 1; }
+    assert_contains "$w" "(old name works until v0.7)" || { rm -rf "$T"; return 1; }
+    assert_eq "$(tail -n +2 "$T/oerr")" "$(cat "$T/nerr")" || { echo "stderr differs beyond the warning: $old"; rm -rf "$T"; return 1; }
+    assert_eq "$(grep -c 'old name works until' "$T/nerr")" 0 || { rm -rf "$T"; return 1; }
+  done
+  assert_eq "$(cd "$T" && "$CEL_ROOT/bin/cel" forge pr create widget 2>&1 >/dev/null | head -n1)" \
+    'cel forge pr create is now cel pr open (old name works until v0.7)' || { rm -rf "$T"; return 1; }
+  rm -rf "$T"
+}
 # A product's agent changes only its own product's repos, however the
 # workspace account authored the PR.
 test_forge_agent_changes_only_its_own_products_repos() {
   _fj_ws $'products:\n  - name: shop\n    repos: [web]\n  - name: tools\n    repos: [widget]'
   local out
-  out="$(cd "$T" && CEL_ROLE=solo CEL_PRODUCT=shop cmd_forge pr close widget#31 2>&1)" && { echo "closed another product's PR"; rm -rf "$T"; return 1; }
+  out="$(cd "$T" && CEL_ROLE=solo CEL_PRODUCT=shop cmd_pr close widget#31 2>&1)" && { echo "closed another product's PR"; rm -rf "$T"; return 1; }
   assert_contains "$out" "widget is not a repo of product shop" || { rm -rf "$T"; return 1; }
-  out="$(cd "$T" && CEL_ROLE=orchestrator CEL_INBOX_ME=shop-orch cmd_forge run rerun widget 15 2>&1)" && { echo "reran another product's job"; rm -rf "$T"; return 1; }
+  out="$(cd "$T" && CEL_ROLE=orchestrator CEL_INBOX_ME=shop-orch cmd_ci rerun widget 15 2>&1)" && { echo "reran another product's job"; rm -rf "$T"; return 1; }
   assert_contains "$out" "not a repo of product shop" || { rm -rf "$T"; return 1; }
-  out="$(cd "$T" && CEL_ROLE=solo cmd_forge pr close widget#31 2>&1)" && { echo "closed with no product"; rm -rf "$T"; return 1; }
+  out="$(cd "$T" && CEL_ROLE=solo cmd_pr close widget#31 2>&1)" && { echo "closed with no product"; rm -rf "$T"; return 1; }
   assert_contains "$out" "cannot tell which product" || { rm -rf "$T"; return 1; }
   # a product and a mailbox that disagree are no identity at all
-  out="$(cd "$T" && CEL_ROLE=solo CEL_PRODUCT=tools CEL_INBOX_ME=shop-orch cmd_forge pr close widget#31 2>&1)" && { echo "closed with a contradictory identity"; rm -rf "$T"; return 1; }
+  out="$(cd "$T" && CEL_ROLE=solo CEL_PRODUCT=tools CEL_INBOX_ME=shop-orch cmd_pr close widget#31 2>&1)" && { echo "closed with a contradictory identity"; rm -rf "$T"; return 1; }
   assert_contains "$out" "name different products" || { rm -rf "$T"; return 1; }
   assert_eq "$(grep -cE '^(POST|PATCH)' "$FJ_LOG")" 0 || { rm -rf "$T"; return 1; }
-  ( cd "$T" && CEL_ROLE=orchestrator CEL_INBOX_ME=tools-orch cmd_forge pr close widget#31 ) >/dev/null || { echo "refused its own product"; rm -rf "$T"; return 1; }
-  ( cd "$T" && CEL_ROLE=solo CEL_PRODUCT=tools CEL_INBOX_ME=tools-orch cmd_forge pr close widget#31 ) >/dev/null || { echo "refused an agreeing identity"; rm -rf "$T"; return 1; }
+  ( cd "$T" && CEL_ROLE=orchestrator CEL_INBOX_ME=tools-orch cmd_pr close widget#31 ) >/dev/null || { echo "refused its own product"; rm -rf "$T"; return 1; }
+  ( cd "$T" && CEL_ROLE=solo CEL_PRODUCT=tools CEL_INBOX_ME=tools-orch cmd_pr close widget#31 ) >/dev/null || { echo "refused an agreeing identity"; rm -rf "$T"; return 1; }
   rm -rf "$T"
 }
 
-# `cel forge run rerun`: Forgejo POST /actions/jobs/<id>/rerun, GitHub
+# `cel ci rerun`: Forgejo POST /actions/jobs/<id>/rerun, GitHub
 # `gh run rerun --job`; the product's agent only, never a member, reviewer,
 # core or a process with no role.
 test_forge_run_rerun_on_either_forge() {
   _fj_ws
   local out r
-  out="$(cd "$T" && CEL_ROLE=solo CEL_PRODUCT=widget cmd_forge run rerun widget 15 --json)" || { cat "$FJ_LOG"; rm -rf "$T"; return 1; }
+  out="$(cd "$T" && CEL_ROLE=solo CEL_PRODUCT=widget cmd_ci rerun widget 15 --json)" || { cat "$FJ_LOG"; rm -rf "$T"; return 1; }
   _json_eq "$out" '{"rerun":true,"job_id":15}' || { rm -rf "$T"; return 1; }
   assert_eq "$(grep -E '^(POST|PATCH)' "$FJ_LOG")" "POST http://forgejo.internal/api/v1/repos/geoff/gizmo/actions/jobs/15/rerun" || { rm -rf "$T"; return 1; }
   : > "$FJ_LOG"
   for r in member reviewer core; do
-    ( cd "$T" && CEL_ROLE=$r CEL_PRODUCT=widget cmd_forge run rerun widget 15 ) >/dev/null 2>&1 && { echo "$r reran a job"; rm -rf "$T"; return 1; }
+    ( cd "$T" && CEL_ROLE=$r CEL_PRODUCT=widget cmd_ci rerun widget 15 ) >/dev/null 2>&1 && { echo "$r reran a job"; rm -rf "$T"; return 1; }
   done
   assert_eq "$(grep -c '^POST' "$FJ_LOG")" 0 || { rm -rf "$T"; return 1; }
-  ( cd "$T" && STUB_FJ_WRITE=denied CEL_ROLE=solo CEL_PRODUCT=widget cmd_forge run rerun widget 15 ) >/dev/null 2>&1 && { echo "a refused rerun said yes"; rm -rf "$T"; return 1; }
+  ( cd "$T" && STUB_FJ_WRITE=denied CEL_ROLE=solo CEL_PRODUCT=widget cmd_ci rerun widget 15 ) >/dev/null 2>&1 && { echo "a refused rerun said yes"; rm -rf "$T"; return 1; }
   rm -rf "$T"
   _forge_ws git@github.com:acme/widget.git; _forge_gh_stub
-  ( cd "$T" && CEL_ROLE=solo CEL_PRODUCT=widget cmd_forge run rerun widget 128530529824 ) >/dev/null 2>&1 || { cat "$GH_LOG"; rm -rf "$T"; return 1; }
+  ( cd "$T" && CEL_ROLE=solo CEL_PRODUCT=widget cmd_ci rerun widget 128530529824 ) >/dev/null 2>&1 || { cat "$GH_LOG"; rm -rf "$T"; return 1; }
   assert_contains "$(cat "$GH_LOG")" "run rerun --repo acme/widget --job 128530529824" || { rm -rf "$T"; return 1; }
   rm -rf "$T"
 }
@@ -954,20 +993,20 @@ test_forge_runs_by_sha_and_by_web_page() {
   assert_eq "$(jq -c 'map([.id, .number, (.jobs | map(.id))])' <<<"$out")" '[[9,3,[15]]]' || { rm -rf "$T"; return 1; }
   assert_contains "$(cat "$FJ_LOG")" "actions/runs?head_sha=$sha&limit=50&page=1" || { rm -rf "$T"; return 1; }
   assert_fails forge_run_list "$T" widget --sha f77c249 2>/dev/null || { rm -rf "$T"; return 1; }
-  out="$(cd "$T" && cmd_forge run list widget --sha "$sha")" || { rm -rf "$T"; return 1; }
+  out="$(cd "$T" && cmd_ci list widget --sha "$sha")" || { rm -rf "$T"; return 1; }
   assert_contains "$out" "run 9  failure  desktop.yml  main" || { rm -rf "$T"; return 1; }
   assert_contains "$out" "(web #3)" || { rm -rf "$T"; return 1; }
   assert_contains "$out" "  job 15  failure  build · test · headless snapshot" || { rm -rf "$T"; return 1; }
   _json_eq "$(forge_run_resolve "$T" widget http://forgejo.internal/geoff/gizmo/actions/runs/3/jobs/0)" '{"run_id":9,"job_id":15}' || { rm -rf "$T"; return 1; }
   _json_eq "$(forge_run_resolve "$T" widget /geoff/gizmo/actions/runs/3)" '{"run_id":9,"job_id":null}' || { rm -rf "$T"; return 1; }
-  assert_eq "$(cd "$T" && cmd_forge run logs widget http://forgejo.internal/geoff/gizmo/actions/runs/3/jobs/0/attempt/1 --tail 1)" "Job 'build · test · headless snapshot' failed" || { rm -rf "$T"; return 1; }
-  assert_contains "$(cd "$T" && cmd_forge run view widget http://forgejo.internal/geoff/gizmo/actions/runs/3)" "run 9 failure" || { rm -rf "$T"; return 1; }
+  assert_eq "$(cd "$T" && cmd_ci logs widget http://forgejo.internal/geoff/gizmo/actions/runs/3/jobs/0/attempt/1 --tail 1)" "Job 'build · test · headless snapshot' failed" || { rm -rf "$T"; return 1; }
+  assert_contains "$(cd "$T" && cmd_ci view widget http://forgejo.internal/geoff/gizmo/actions/runs/3)" "run 9 failure" || { rm -rf "$T"; return 1; }
   for out in http://forgejo.internal/geoff/gizmo/actions/runs/99 http://forgejo.internal/geoff/gizmo/actions/runs/3/jobs/4 \
              http://forgejo.internal/geoff/other/actions/runs/3 'task 52'; do
-    ( cd "$T" && cmd_forge run logs widget "$out" ) >/dev/null 2>"$T/err" && { echo "mapped $out"; rm -rf "$T"; return 1; }
+    ( cd "$T" && cmd_ci logs widget "$out" ) >/dev/null 2>"$T/err" && { echo "mapped $out"; rm -rf "$T"; return 1; }
     assert_contains "$(cat "$T/err")" "--sha <head>" || { echo "$out: $(cat "$T/err")"; rm -rf "$T"; return 1; }
   done
-  ( cd "$T" && cmd_forge run logs widget http://forgejo.internal/geoff/gizmo/actions/runs/3 ) >/dev/null 2>"$T/err" && { rm -rf "$T"; return 1; }
+  ( cd "$T" && cmd_ci logs widget http://forgejo.internal/geoff/gizmo/actions/runs/3 ) >/dev/null 2>"$T/err" && { rm -rf "$T"; return 1; }
   assert_contains "$(cat "$T/err")" "a run's page, not a job's" || { rm -rf "$T"; return 1; }
   rm -rf "$T"
   _forge_ws git@github.com:acme/widget.git; _forge_gh_stub
@@ -1042,10 +1081,10 @@ test_forgejo_pr_merge_squashes_only_the_expected_head() {
 # a refusal and an empty body sends nothing.
 test_forgejo_pr_comment_posts_on_the_pr() {
   _fj_ws
-  local out; out="$(forge_pr_comment "$T" widget 31 "Landing as widget-orch via cel solo land" 2>/dev/null)" || { cat "$FJ_LOG"; rm -rf "$T"; return 1; }
+  local out; out="$(forge_pr_comment "$T" widget 31 "Landing as widget-orch via cel pr land" 2>/dev/null)" || { cat "$FJ_LOG"; rm -rf "$T"; return 1; }
   _json_eq "$out" '{"commented":true,"number":31,"url":null}' || { rm -rf "$T"; return 1; }
   assert_eq "$(grep -E '^(POST|PATCH)' "$FJ_LOG")" "POST http://forgejo.internal/api/v1/repos/geoff/gizmo/issues/31/comments" || { rm -rf "$T"; return 1; }
-  _json_eq "$(tail -n1 "$FJ_BODY_LOG")" '{"body":"Landing as widget-orch via cel solo land"}' || { rm -rf "$T"; return 1; }
+  _json_eq "$(tail -n1 "$FJ_BODY_LOG")" '{"body":"Landing as widget-orch via cel pr land"}' || { rm -rf "$T"; return 1; }
   out="$(STUB_FJ_WRITE=denied forge_pr_comment "$T" widget 31 "x" 2>"$T/err")" && { echo "a refused comment reported success"; rm -rf "$T"; return 1; }
   assert_eq "$out" "" || { rm -rf "$T"; return 1; }
   assert_contains "$(cat "$T/err")" "HTTP 403" || { rm -rf "$T"; return 1; }
@@ -1174,22 +1213,22 @@ SH
 test_cel_forge_cli_reads_either_forge() {
   _fj_ws
   local out
-  out="$(cd "$T" && cmd_forge pr view widget#31)" || { rm -rf "$T"; return 1; }
+  out="$(cd "$T" && cmd_pr view widget#31)" || { rm -rf "$T"; return 1; }
   assert_contains "$out" "#31 open by geoff" || { rm -rf "$T"; return 1; }
   assert_contains "$out" "head $FJ_FIXTURE_HEAD (WG-31-session-beds) -> main" || { rm -rf "$T"; return 1; }
-  assert_eq "$(cd "$T" && cmd_forge pr checks widget#31 --json | jq -r .protection)" protected || { rm -rf "$T"; return 1; }
-  assert_contains "$(cd "$T" && cmd_forge pr reviews widget#31)" "decision: approved" || { rm -rf "$T"; return 1; }
-  _json_eq "$(cd "$T" && cmd_forge repo widget)" "$GIZMO" || { rm -rf "$T"; return 1; }
+  assert_eq "$(cd "$T" && cmd_pr checks widget#31 --json | jq -r .protection)" protected || { rm -rf "$T"; return 1; }
+  assert_contains "$(cd "$T" && cmd_pr reviews widget#31)" "decision: approved" || { rm -rf "$T"; return 1; }
+  _json_eq "$(cd "$T" && cmd_repo info widget)" "$GIZMO" || { rm -rf "$T"; return 1; }
   # the workspace from the pane's own environment, standing outside it
-  assert_eq "$(cd /tmp && CEL_WORKSPACE="$T" cmd_forge whoami widget)" geoff || { rm -rf "$T"; return 1; }
+  assert_eq "$(cd /tmp && CEL_WORKSPACE="$T" cmd_repo whoami widget)" geoff || { rm -rf "$T"; return 1; }
   printf 'x\n' > "$T/body.md"
-  ( cd "$T" && CEL_ROLE=reviewer cmd_forge pr create widget --head a --base main --title t --body-file "$T/body.md" ) >/dev/null 2>&1 \
+  ( cd "$T" && CEL_ROLE=reviewer cmd_pr open widget --head a --base main --title t --body-file "$T/body.md" ) >/dev/null 2>&1 \
     && { echo "a reviewer opened a PR"; rm -rf "$T"; return 1; }
-  ( cd "$T" && cmd_forge pr view nope#1 ) >/dev/null 2>&1 && { echo "read a repo the workspace lacks"; rm -rf "$T"; return 1; }
+  ( cd "$T" && cmd_pr view nope#1 ) >/dev/null 2>&1 && { echo "read a repo the workspace lacks"; rm -rf "$T"; return 1; }
   assert_eq "$(grep -c '^POST' "$FJ_LOG")" 0 || { rm -rf "$T"; return 1; }
   rm -rf "$T"
   _forge_ws git@github.com:acme/widget.git; _forge_gh_stub
-  assert_eq "$(cd "$T" && cmd_forge pr view widget#12 --json | jq -r .head_sha)" "$H" || { rm -rf "$T"; return 1; }
+  assert_eq "$(cd "$T" && cmd_pr view widget#12 --json | jq -r .head_sha)" "$H" || { rm -rf "$T"; return 1; }
   rm -rf "$T"
 }
 

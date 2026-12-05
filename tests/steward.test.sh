@@ -2473,7 +2473,7 @@ test_steward_unledgered_server_outside_every_workspace_names_the_root_told() {
 }
 
 # --- a solo PR sent back: the recorded `changes` verdict -------------------------
-# `cel solo review ... changes` lands in .cel/solo-reviews.json and never on the
+# `cel pr review ... changes` lands in .cel/solo-reviews.json and never on the
 # forge, so only this sweep can see it. The heads are the forge layer's (the gh
 # stub is forge.sh's `gh`), never a branch.
 SC_A=aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa

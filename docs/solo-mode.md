@@ -27,21 +27,21 @@ with `CEL_ROLE=solo`, `CEL_PRODUCT=<product>` and, for a lane,
 `CEL_LANE=<lane>`. The guard lets it write code, commit, push, open PRs and
 start a reviewer for its own PR, and refuses starting any other Celestial
 agent or pane (`cel run reviewer` excepted), recording a verdict on its own
-PR, `cel decide answer|drop`, merging by any route but `cel solo land`, and
-changing its forge except through `cel forge`. Its model is
+PR, `cel decide answer|drop`, merging by any route but `cel pr land`, and
+changing its forge except through `cel pr`. Its model is
 `role_profiles.solo` (narrowed per product or repo), else
 `role_profiles.orchestrator`, else `runtime.orchestrator` (default `claude`).
 
 Its PRs follow the workspace's PR and review policy, keyed by the PR itself:
 
-- the reviewer records `cel solo review <repo>#<n> approved|changes --head
+- the reviewer records `cel pr review <repo>#<n> approved|changes --head
   <full 40-character sha> --by <alias>` (an approval must equal the PR's current head; verdicts
   live in `<ws>/.cel/solo-reviews.json`, an extra reviewer's under
   `<repo>#<n>/review-<focus>`) and sends findings to
   `<product>-orch` (the lane that started it, or the lane the repo declares
   with [`repos[].lane`](how-it-works.md#solo-lanes-several-big-goals-one-agent-each)). The solo agent itself can never record a verdict on its
   own PR, and only it (or a person) lands one - not a reviewer;
-- `cel solo land <repo>#<n>` (`lib/solo.sh`; the CI rule in `lib/land.sh`)
+- `cel pr land <repo>#<n>` (`lib/solo.sh`; the CI rule in `lib/land.sh`)
   merges once it finds: `merge: self`; an open non-draft PR the workspace's
   account opened (or an author the repo lists in `pr_authors`, below); for the
   plain reviewer, the forge's review decision `approved` or a recorded
@@ -59,19 +59,19 @@ Its PRs follow the workspace's PR and review policy, keyed by the PR itself:
   the land first. After the merge it retires the PR's reviewers and QA agents.
 - the land says who landed it. The forge shows every land as merged by the
   workspace's account (on Forgejo, and on GitHub when that account is the
-  owner's), so `cel solo land` names the agent itself: the squash message ends
+  owner's), so `cel pr land` names the agent itself: the squash message ends
   in git trailers -
 
   ```
   Reviewed-by: widget-pr-7-review (approved)
-  Landed-by: widget-orch (cel solo land)
+  Landed-by: widget-orch (cel pr land)
   Gate: CI (suite) on <head>
   ```
 
   (`Reviewed-by:` for the recorded verdict's reviewer, each approving forge
   account and each required extra reviewer; the review note, if any, in a
   paragraph above them), and just before the merge it comments on the PR:
-  `Landing as widget-orch via cel solo land (attempting): approved by
+  `Landing as widget-orch via cel pr land (attempting): approved by
   widget-pr-7-review at <head>, checks green.` If the forge refuses the merge,
   a second comment says `Not landed: ...` with the forge's reason, paths and
   token-shaped text taken out (and left off entirely if the comment would fail
@@ -84,7 +84,7 @@ Its PRs follow the workspace's PR and review policy, keyed by the PR itself:
   merge - the trailers carry the record. The body is checked against the
   history scan's ticket rule before anything is posted. Separate forge
   accounts per agent would put the name in "merged by" itself; that is the
-  owner's call, not something `cel solo land` changes.
+  owner's call, not something `cel pr land` changes.
 - a PR a bot (or any other forge account) opened for the product lands too
   when the repo lists that login in the committed `workspace.yaml`:
 
@@ -95,7 +95,7 @@ Its PRs follow the workspace's PR and review policy, keyed by the PR itself:
   ```
 
   Its reviewer can then record verdicts on it, the steward nudges about it
-  like the account's own, and `cel solo land` lands it with every check above
+  like the account's own, and `cel pr land` lands it with every check above
   unchanged, adding `PR-author: example-bot (allowed by repos[].pr_authors)`
   above `Landed-by:`. An author nobody listed is refused as before, and the
   refusal names the line to add. The list is the team's contract:
@@ -106,7 +106,7 @@ Its PRs follow the workspace's PR and review policy, keyed by the PR itself:
   List the author exactly as the forge reports it; nothing is normalised, so
   a person whose login happens to be a bot's name never passes as the bot:
 
-  | forge | PR opened by | it reports (`cel forge pr view <repo>#<n> --json`, `.author`) | put in `pr_authors` |
+  | forge | PR opened by | it reports (`cel pr view <repo>#<n> --json`, `.author`) | put in `pr_authors` |
   |---|---|---|---|
   | GitHub | a GitHub App (Dependabot, Renovate, your own App) | `app/<name>`, e.g. `app/renovate` | `app/renovate` |
   | GitHub | a machine user (an ordinary account a bot logs in as) | its plain login | `example-bot` |

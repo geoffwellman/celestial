@@ -241,7 +241,7 @@ export async function createPlugin(context, deps = {}) {
     try { verdict = (await run('bash', [path.join(root, 'tools/hooks/guard-classify.sh'), mode, directory, arg])).trim(); }
     catch (error) {
       if (error?.code !== 2) throw error;
-      if (mode === 'command' && VERDICT_SHAPED.test(arg)) throw new Error('celestial guard: the guard could not classify this call, and it looks like a forge review verdict, which no agent posts (cel solo review records one) - nothing ran');
+      if (mode === 'command' && VERDICT_SHAPED.test(arg)) throw new Error('celestial guard: the guard could not classify this call, and it looks like a forge review verdict, which no agent posts (cel pr review records one) - nothing ran');
       return;
     }
     if (verdict.startsWith('deny')) throw new Error(`celestial guard: ${verdict.slice(4).trim()}`);

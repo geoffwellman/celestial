@@ -1069,7 +1069,7 @@ SH
   assert_eq "$rc" 1 || return 1
   [ ! -s "$T/gh.log" ] || { echo "a refused bundle reached the forge"; return 1; }
   ! _origin rev-parse -q --verify refs/heads/docs-fix >/dev/null || { echo "a refused bundle was pushed"; return 1; }
-  # A good one: checked, pushed with the host's git, its PR opened with cel forge.
+  # A good one: checked, pushed with the host's git, its PR opened with cel pr open.
   out="$(_cel sandbox collect "$id" --repo "$ws/repos/widget" --branch docs-fix --base main --allow 'docs/**' \
     --pr --forge-repo widget --title 'Docs fix')" || { echo "collect failed: $out"; cat "$T/gh.log" 2>/dev/null; return 1; }
   assert_eq "$(_origin rev-parse refs/heads/docs-fix)" "$(git -C "$T/w" rev-parse docs-fix)" || return 1

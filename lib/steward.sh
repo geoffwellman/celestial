@@ -486,7 +486,7 @@ _steward_solo_sweep() { # [agents-json]
         # ONCE PER HEAD, NOT ONCE PER WINDOW: the default dedup window is four
         # hours, which would re-mail the same fact all day while the PR sits.
         _STEWARD_WINDOW=999999999 _steward_pr_nudge "$wsdir" "$ws" "$repo" "$pr" "$head" "$agents_json" "solo-ready-$ws-$repo-$pr-${head:0:12}" \
-          "steward: $repo#$pr is approved at its current head and every check is green - land it: cel solo land $repo#$pr"
+          "steward: $repo#$pr is approved at its current head and every check is green - land it: cel pr land $repo#$pr"
       done < <(solo_ready_prs "$wsdir" "$product")
       [ -s "$(_solo_reviews "$wsdir")" ] || continue
       while IFS=$'\t' read -r repo pr head by note; do

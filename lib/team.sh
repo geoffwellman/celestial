@@ -4,7 +4,7 @@
 # A product's agent builds small work itself. For a feature with two or more
 # independent parts, or a specialist need, it starts a TEAM and leads it: it is
 # the team's sole integration owner (one integration branch and PR per repo,
-# landed with `cel solo land`), and its members are short-lived scoped agents
+# landed with `cel pr land`), and its members are short-lived scoped agents
 # started ONLY through `cel team add`.
 #
 # Everything a team is lives in one folder, <wsdir>/.cel/teams/<feature>/:
@@ -873,7 +873,7 @@ _team_status_json() { # <dir> <agents-json>
     | {feature: $t.feature, product: $t.product, workspace: $t.workspace, lead: $t.lead, state: $t.state,
        repos: $t.repos, created: $t.created, spend_cap: ($t.spend_cap // null), members: $members, candidates: ($cand | map_values(del(.i))), verdicts: $latest,
        owes: (if ($owes | length) > 0 or $t.state != "open" then $owes
-              elif ($cand | length) > 0 then ["\($t.lead): nothing is owed at the current candidate - land it once its PR is approved (cel solo land)"]
+              elif ($cand | length) > 0 then ["\($t.lead): nothing is owed at the current candidate - land it once its PR is approved (cel pr land)"]
               else ["\($t.lead): plan the next step (cel team add, or post candidate.updated)"] end)}
   ' "$dir/team.json"
 }

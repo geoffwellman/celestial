@@ -1381,9 +1381,7 @@ async fn collect(a: &Args) -> Out {
     ])?;
     let pr = a.has("pr");
     if pr && (a.one("forge-repo").is_none() || a.one("title").is_none()) {
-        bail!(
-            "--pr needs --forge-repo NAME and --title T: the PR is opened with cel forge pr create"
-        );
+        bail!("--pr needs --forge-repo NAME and --title T: the PR is opened with cel pr open");
     }
     let allow = a.all("allow");
     if allow.is_empty() {
@@ -1432,7 +1430,7 @@ async fn collect(a: &Args) -> Out {
 }
 
 /// After the checks: the branch pushed and its PR opened, both with the
-/// host's own credentials and tools (git, `cel forge pr create`); nothing of
+/// host's own credentials and tools (git, `cel pr open`); nothing of
 /// the sandbox's is used. The forge's answer.
 fn open_pr(a: &Args, r: &Receipt, repo: &Path, acc: &bundle::Accepted) -> Result<Value> {
     let remote = a.one("remote").unwrap_or("origin");
@@ -1478,9 +1476,8 @@ fn open_pr(a: &Args, r: &Receipt, repo: &Path, acc: &bundle::Accepted) -> Result
         .ok_or_else(|| Error::new("CEL_ROOT is not set: run through bin/cel"))?;
     let mut cmd = std::process::Command::new(PathBuf::from(root).join("bin/cel"));
     cmd.current_dir(repo).args([
-        "forge",
         "pr",
-        "create",
+        "open",
         a.need("forge-repo")?,
         "--head",
         &acc.branch,
@@ -1505,7 +1502,7 @@ fn open_pr(a: &Args, r: &Receipt, repo: &Path, acc: &bundle::Accepted) -> Result
             .collect::<Vec<_>>()
             .join(" ");
         bail!(
-            "{} was pushed, but cel forge pr create failed: {why} - run the same collect again: it is idempotent (the branch only moves forward and the push changes nothing)",
+            "{} was pushed, but cel pr open failed: {why} - run the same collect again: it is idempotent (the branch only moves forward and the push changes nothing)",
             acc.branch
         );
     }
