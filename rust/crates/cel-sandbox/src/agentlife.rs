@@ -1150,6 +1150,11 @@ async fn resume_claimed(p: &Any, r: &Receipt, pid: &str, by: &str) -> Result<Rec
         x.last_active_at = util::now();
         x.life.saved = None;
         x.life.kept_at = 0;
+        // Resumed, however: the failed mail wakes before it are over, in the
+        // same write that says running - never running with them counted.
+        x.life.wake_failures = 0;
+        x.life.wake_failed_at = 0;
+        x.life.wake_told = false;
         if by == "resume" {
             x.life.destroy_pending_at = 0;
         }
@@ -1346,11 +1351,9 @@ pub async fn wake_on_mail() {
             seen.remove(&r.id);
             match wake(&r.id, "mail").await {
                 Ok(_) => {
+                    // Its failed wakes were cleared by the resume itself.
                     let _ = receipt::update(&r.id, |x| {
                         x.life.woke_for = Some(newest);
-                        x.life.wake_failures = 0;
-                        x.life.wake_failed_at = 0;
-                        x.life.wake_told = false;
                         Ok(())
                     });
                 }

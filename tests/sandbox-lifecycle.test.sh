@@ -17,7 +17,8 @@ _lc() { # -> T, SB, TMUXF; a fresh fake provider, a fake tmux, a box config
   unset CEL_SANDBOX_FAKE_FAIL CEL_SANDBOX_NOW
   mkdir -p "$T/bin" "$TMUXF"
   # tmux in the sandbox: `new-session` runs its command in the background
-  # and marks the session up.
+  # and marks the session up. A test that writes seconds to $TMUXF/slow
+  # makes `has-session` take that long: a slow runtime start after a resume.
   cat >"$T/bin/tmux" <<'SH'
 #!/bin/bash
 printf '%s\n' "$*" >>"$TMUXF/tmux.log"
@@ -27,7 +28,7 @@ case "$1" in
     touch "$TMUXF/agent"
     ( "$@" ) >/dev/null 2>&1 </dev/null &
     printf '%s\n' "$!" >>"$TMUXF/pids" ;;
-  has-session) [ -f "$TMUXF/agent" ] ;;
+  has-session) [ ! -f "$TMUXF/slow" ] || sleep "$(cat "$TMUXF/slow")"; [ -f "$TMUXF/agent" ] ;;
   kill-session) rm -f "$TMUXF/agent" ;;
   attach-session) exit 0 ;;
   *) exit 1 ;;
@@ -516,9 +517,15 @@ test_sandbox_life_failed_mail_wakes_back_off_and_tell_root_once() {
   [ "$(grep -c '^resume ' "$T/fake/calls.log")" -le 4 ] || { grep -c '^resume ' "$T/fake/calls.log"; _lc_down; return 1; }
   sleep 3
   assert_eq "$(_root_notes | grep -c "$id")" 1 || { _root_notes; _lc_down; return 1; }
+  # The wake that works: its runtime is slow to start, as on a loaded box.
+  # The receipt says running and no failures in one write - never running
+  # with the failures of the wakes before it.
+  echo 2 >"$TMUXF/slow"
   kill "$LIFE"; wait "$LIFE" 2>/dev/null || true; _life CEL_SANDBOX_WAKE_RETRY_SECS=1
   _until "[ \"\$(_field '$id' state)\" = running ]" || { _lc_down; return 1; }
-  assert_eq "$(_field "$id" life.wake_failures)" null || { _lc_down; return 1; }
+  assert_eq "$(_field "$id" life.wake_failures)" null || { echo "running, with its failed wakes still counted"; _lc_down; return 1; }
+  _until "[ \"\$(_field '$id' life.woke_for)\" != null ]" || { _lc_down; return 1; }
+  rm -f "$TMUXF/slow"
   _lc_down
 }
 
