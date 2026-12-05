@@ -8,7 +8,9 @@
 //! is split across the two days, its USD with it. A sandbox none of whose
 //! charges carry their running time (a provider that does not meter it) has
 //! its hours from its receipt's history of state changes (`life.history`).
-//! A workspace with none gets nothing. It goes as
+//! Each line also lists the workspace's agent sandboxes whose last save
+//! did not take all their work: id, agent, why, and the command that fixes
+//! it. A workspace with neither gets nothing. It goes as
 //! `--kind status`: routine, so it never raises a notice or counts toward
 //! root's unread escalations. What was said is kept in `daily.json` under
 //! a lock, written after each send, so each workspace is told once a day
@@ -90,15 +92,44 @@ struct Row {
     to_date: f64,
 }
 
+/// An agent sandbox whose last save did not take all its work, as the line
+/// says it: its id, agent, why, and the command that fixes it.
+fn unsaved(r: &Receipt) -> Option<String> {
+    let s = r.life.saved.as_ref().filter(|s| !s.complete)?;
+    let agent = r
+        .agent
+        .as_deref()
+        .filter(|_| agentlife::is_agent(r) && r.state.live())?;
+    let n = s.unsaved.len();
+    let why = match &s.error {
+        Some(e) => format!("{n} unsaved, {e}"),
+        None => format!("{n} unsaved"),
+    };
+    let id = &r.id;
+    let no_host = r.life.host_repo.is_none()
+        || s.error
+            .as_deref()
+            .is_some_and(|e| e.contains("not a git checkout"));
+    let fix = if no_host {
+        format!("cel sandbox set {id} --host-repo PATH, then cel sandbox save {id}")
+    } else {
+        format!("cel sandbox save {id}")
+    };
+    Some(format!("Not saved: {id} (agent {agent}), {why}: {fix}."))
+}
+
 /// The line for the day before `now`, to every workspace not yet told it;
-/// the workspaces told.
+/// the workspaces told. Each also lists its agent sandboxes not saved.
 pub fn send(now: u64) -> Result<Vec<String>> {
     let day_end = now / DAY * DAY;
     let day = day_end.saturating_sub(DAY);
     let date = util::date_of(day);
     let spend = ledger::read_all()?;
-    let mut by_ws: BTreeMap<String, Vec<Row>> = BTreeMap::new();
+    let mut by_ws: BTreeMap<String, (Vec<Row>, Vec<String>)> = BTreeMap::new();
     for r in receipt::all().0 {
+        if let Some(u) = unsaved(&r) {
+            by_ws.entry(r.workspace.clone()).or_default().1.push(u);
+        }
         let mine: Vec<&ledger::Entry> = spend.iter().filter(|e| e.sandbox == r.id).collect();
         let rate = rate_of(&mine);
         let (mut secs, mut day_usd) = (0, 0.0);
@@ -118,7 +149,7 @@ pub fn send(now: u64) -> Result<Vec<String>> {
             Some(a) => format!("agent {a}"),
             None => format!("{} of {}", r.purpose, r.owner),
         };
-        by_ws.entry(r.workspace.clone()).or_default().push(Row {
+        by_ws.entry(r.workspace.clone()).or_default().0.push(Row {
             id: r.id,
             who,
             secs,
@@ -142,7 +173,7 @@ pub fn send(now: u64) -> Result<Vec<String>> {
         .and_then(|t| serde_json::from_str(&t).ok())
         .unwrap_or_default();
     let mut told = Vec::new();
-    for (ws, rows) in by_ws {
+    for (ws, (rows, unsaved)) in by_ws {
         if said.get(&ws).is_some_and(|d| d.as_str() >= date.as_str()) {
             continue;
         }
@@ -160,12 +191,20 @@ pub fn send(now: u64) -> Result<Vec<String>> {
                 )
             })
             .collect();
-        let msg = format!(
-            "sandboxes on {date} (UTC), workspace {ws}: {}. In all: {:.1} h, USD {:.2} that day.",
-            items.join("; "),
-            hours(rows.iter().map(|x| x.secs).sum()),
-            rows.iter().map(|x| x.day_usd).sum::<f64>()
-        );
+        let mut msg = if rows.is_empty() {
+            format!("sandboxes on {date} (UTC), workspace {ws}: none ran.")
+        } else {
+            format!(
+                "sandboxes on {date} (UTC), workspace {ws}: {}. In all: {:.1} h, USD {:.2} that day.",
+                items.join("; "),
+                hours(rows.iter().map(|x| x.secs).sum()),
+                rows.iter().map(|x| x.day_usd).sum::<f64>()
+            )
+        };
+        for u in &unsaved {
+            msg.push(' ');
+            msg.push_str(u);
+        }
         let fp = format!("sandbox-daily-{ws}-{date}");
         match agentlife::tell_kind("root", &ws, &msg, &fp, "status") {
             Ok(()) => {

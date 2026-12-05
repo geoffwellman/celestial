@@ -161,6 +161,23 @@ test_hook_opt_out_per_pane() {
   rm -rf "$T"
 }
 
+# Where an agent sandbox's work is saved is the owner's to set, from his own
+# terminal: no agent runs `cel sandbox set ... --host-repo`, however spelled.
+test_cel_sandbox_host_repo_is_refused_to_agents() {
+  local role c
+  for role in orchestrator root core solo other member; do
+    for c in 'cel sandbox set sbx-1 --host-repo /home/u/repo' '/home/u/celestial/bin/cel sandbox set sbx-1 --host-repo=/x' \
+             'cel --workspace plane sandbox set --host-repo /x sbx-1' "bash -c 'cel sandbox set sbx-1 --host-repo /x'" \
+             'cd /tmp && cel sandbox set sbx-1 --host-repo .'; do
+      case "$(guard_classify "$role" "$c")" in "deny cel sandbox set --host-repo is the owner's"*) ;; *) echo "$role allowed: $c"; return 1;; esac
+    done
+  done
+  for c in 'cel sandbox status sbx-1' 'cel sandbox save sbx-1' \
+           "cel inbox send root 'sbx-1 is unsaved: cel sandbox set sbx-1 --host-repo PATH from your own terminal'"; do
+    case "$(guard_classify solo "$c")" in deny*) echo "refused: $c"; return 1;; esac
+  done
+}
+
 # --- solo: the builder, without the factory ----------------------------------
 # A solo agent stands where an orchestrator stands, so only CEL_ROLE can tell
 # the two apart - and it must, or the solo agent could not write a line.

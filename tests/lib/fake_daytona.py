@@ -57,7 +57,8 @@ enters it: the key's user (actorId, actorEmail) AND the key
 (actorApiKeyPrefix, actorApiKeySuffix), a client userAgent. POST
 /_fake/start {"id": <sandbox>, "by": "dashboard"|"none"} starts a sandbox
 as its owner does at the dashboard: started at once, entered as a user
-(actorId, actorEmail, a browser userAgent) with no API key - or, for
+(actorId, actorEmail, a browser userAgent) with no API key (actorApiKeyPrefix,
+actorApiKeySuffix and actorPartner null, as daytona.io answers) - or, for
 "none", not entered at all.
 
 Snapshots (tests/sandbox-daytona-image.test.sh): POST /snapshots with a JSON
@@ -218,8 +219,9 @@ def audit(s, action, key):
         e.update({"actorApiKeyPrefix": KEY[:6], "actorApiKeySuffix": KEY[-4:], "userAgent": "curl/8.5.0"})
     else:
         e.update({"userAgent": "Mozilla/5.0 (X11; Linux x86_64) Firefox/140.0", "source": "dashboard"})
+        # The live API answers null for these on a keyless entry, not absent.
         for k in ("actorApiKeyPrefix", "actorApiKeySuffix", "actorPartner"):
-            e.pop(k, None)
+            e[k] = None
     AUDIT.append(e)
 
 
