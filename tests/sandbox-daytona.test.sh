@@ -64,7 +64,10 @@ test_daytona_create_exec_put_get_stop_resume_and_destroy() {
     || { echo "a create carried a network field:"; cat "$D/sandbox-posts.log"; return 1; }
   # /cel made writable for the sandbox's own user, by a toolbox session command.
   grep -q 'mkdir -p /cel' "$D/commands.log" || { echo "/cel was not made"; return 1; }
-  assert_eq "$(_calls '.auth == false')" 0 || { echo "a request went without the key"; return 1; }
+  # Keyless requests to any path but the bare `/`: cel never asks for `/`,
+  # and another process on the box probes the fake's random port with
+  # `GET /`, which is no request of cel's.
+  assert_eq "$(_calls '.auth == false and .path != "/"')" 0 || { echo "a request went without the key"; return 1; }
   # An API key is organisation-scoped: no X-Daytona-Organization-ID.
   assert_eq "$(_calls '.org_header == true')" 0 || { echo "an organisation header was sent"; return 1; }
   assert_eq "$(_field "$id" provider_state)" running || return 1

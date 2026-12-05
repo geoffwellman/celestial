@@ -865,6 +865,19 @@ _guard_cel_sandbox_owner() { # <commands> -> 0 when one is cel sandbox resume --
   done < <(_guard_segments "$1")
   return 1
 }
+# Where an agent sandbox's work is saved (`cel sandbox set <id> --host-repo
+# PATH`) is the owner's too, from his own terminal (util::human_shell, as
+# for resume --owner): no agent points a sandbox's saves at another
+# checkout, however it spells the line.
+_guard_cel_sandbox_host_repo() { # <commands> -> 0 when one is cel sandbox set --host-repo
+  local seg
+  while IFS= read -r seg || [ -n "$seg" ]; do
+    [[ "$seg" =~ ^cel\ sandbox\ set(\ |$) ]] || continue
+    [[ "$seg" =~ \ --host-repo(=|\ |$) ]] && return 0
+  done < <(_guard_segments "$1")
+  return 1
+}
+_GUARD_SANDBOX_HOST_REPO_DENY="deny cel sandbox set --host-repo is the owner's, at his own terminal - no agent changes where a sandbox's work is saved; tell root, which tells the owner (the daily line names the command)"
 _GUARD_SANDBOX_TERM='script|unbuffer|socat|expect|setsid|tmux|screen|dtach|abduco'
 _guard_cel_sandbox_shed() { # <command> <commands> -> 0 when it runs cel sandbox shedding marks or under a terminal maker
   local s="$1" seg runs=1 re
@@ -2018,6 +2031,7 @@ guard_classify() { # <role> <command>
   if _guard_forge_lib "$raw"; then printf '%s' "$_GUARD_FORGE_LIB_DENY"; return 0; fi
   if _guard_cel_env_tamper "$raw"; then printf '%s' "$_GUARD_CEL_ENV_DENY"; return 0; fi
   if _guard_cel_sandbox_owner "$cmd"; then printf '%s' "$_GUARD_SANDBOX_OWNER_DENY"; return 0; fi
+  if _guard_cel_sandbox_host_repo "$cmd"; then printf '%s' "$_GUARD_SANDBOX_HOST_REPO_DENY"; return 0; fi
   if _guard_cel_sandbox_shed "$raw" "$cmd"; then printf '%s' "$_GUARD_SANDBOX_SHED_DENY"; return 0; fi
   if _guard_suite_tamper "$raw"; then printf '%s' "$_GUARD_SUITE_TAMPER_DENY"; return 0; fi
   if _guard_gateway_rotate "$cmd"; then printf '%s' "$_GUARD_GATEWAY_ROTATE_DENY"; return 0; fi

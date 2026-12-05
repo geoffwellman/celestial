@@ -412,7 +412,7 @@ fn ref_name(full: &str) -> &str {
         .unwrap_or(full)
 }
 
-fn git(repo: &str, args: &[&str]) -> Result<String> {
+pub(crate) fn git(repo: &str, args: &[&str]) -> Result<String> {
     let o = std::process::Command::new("git")
         .arg("-C")
         .arg(repo)
@@ -439,8 +439,34 @@ fn wip_files_max() -> u64 {
 
 /// Saves the sandbox's work (see the module comment) and records the save
 /// on its receipt. Never an error: what could not be saved is in the record
-/// (`complete` false, `unsaved`, `error`).
+/// (`complete` false, `unsaved`, `error`). One with no host checkout on its
+/// receipt (made before `create --host-repo`) gets the one its agent's
+/// checkout proves to be ([`infer_host_repo`]), recorded first.
 pub async fn save(p: &Any, r: &Receipt, pid: &str) -> Saved {
+    let inferred;
+    let r = match infer_host_repo(p, r, pid).await {
+        Some((repo, from)) => match receipt::update(&r.id, |x| {
+            if x.life.host_repo.is_none() {
+                x.life.host_repo = Some(repo.clone());
+                x.life.host_repo_from = from.clone();
+            }
+            Ok(())
+        }) {
+            Ok(x) => {
+                eprintln!("cel sandbox: {}: its host checkout is {repo}, {from}", r.id);
+                inferred = x;
+                &inferred
+            }
+            Err(e) => {
+                eprintln!(
+                    "cel sandbox: {}: its host checkout {repo} was not recorded: {e}",
+                    r.id
+                );
+                r
+            }
+        },
+        None => r,
+    };
     let s = save_inner(p, r, pid).await;
     let msg = if s.complete && s.refs.is_empty() {
         "nothing to save".to_string()
@@ -495,6 +521,112 @@ fn unsaved_text(i: &Item, files_max: u64) -> String {
 
 fn short(sha: &str) -> &str {
     &sha[..sha.len().min(12)]
+}
+
+// ── The host checkout of a sandbox made before --host-repo ───────────────
+
+/// What /cel/work came from: its `origin`'s URL on the first line, then the
+/// commits its `origin` refs point at.
+const WORK_ORIGIN: &str = r#"cd work 2>/dev/null || exit 0
+git remote get-url origin 2>/dev/null || echo
+git for-each-ref --format='%(objectname)' refs/remotes/origin"#;
+
+/// A remote URL as compared: no trailing `/` or `.git`.
+fn url_key(u: &str) -> &str {
+    let u = u.trim().trim_end_matches('/');
+    u.strip_suffix(".git").unwrap_or(u)
+}
+
+/// The Rex receipt of `r`'s agent (lib/rex.sh): the one naming this
+/// sandbox, else the agent's own (by name) when it names none.
+fn rex_receipt(r: &Receipt) -> Option<serde_json::Value> {
+    let mut by_name = None;
+    for e in std::fs::read_dir(paths::rex_state()).ok()?.flatten() {
+        let f = e.path();
+        if f.extension().and_then(|x| x.to_str()) != Some("json") {
+            continue;
+        }
+        let Some(v) = std::fs::read_to_string(&f)
+            .ok()
+            .and_then(|t| serde_json::from_str::<serde_json::Value>(&t).ok())
+        else {
+            continue;
+        };
+        let sandbox = v["sandbox"].as_str().unwrap_or_default();
+        if sandbox == r.id {
+            return Some(v);
+        }
+        if sandbox.is_empty() && v["name"].as_str() == Some(r.owner.as_str()) {
+            by_name = Some(v);
+        }
+    }
+    by_name
+}
+
+/// The host checkout of a sandbox whose receipt names none (made before
+/// `create --host-repo`), and where it came from: from its agent's Rex
+/// receipt, the checkout `cel run --sandbox` would have recorded - the
+/// receipt's `repo`, the checkout its `cwd` (the lane) stands in, then its
+/// workspace's checkout of the product its relaunch line names. One is
+/// taken only when it is a git checkout holding what /cel/work came from: a
+/// commit /cel/work's `origin` had (a clone of the launch's bundle, or of
+/// the forge), or the same `origin` URL. Else none: never a guess.
+async fn infer_host_repo(p: &Any, r: &Receipt, pid: &str) -> Option<(String, String)> {
+    if r.life.host_repo.is_some() {
+        return None;
+    }
+    let rex = rex_receipt(r)?;
+    let name = rex["name"].as_str().unwrap_or_default();
+    let text = |k: &str| rex[k].as_str().filter(|x| !x.is_empty());
+    let mut found: Vec<(String, &str)> = Vec::new();
+    if let Some(x) = text("repo") {
+        found.push((x.into(), "repo"));
+    }
+    if let Some(x) = text("cwd") {
+        found.push((x.into(), "cwd"));
+    }
+    let product = rex["relaunch"].as_array().and_then(|a| {
+        a.iter()
+            .position(|x| x == "--product")
+            .and_then(|i| a.get(i + 1)?.as_str())
+    });
+    if let (Some(ws), Some(prod)) = (text("workspace"), product) {
+        if !prod.is_empty() && !prod.contains('/') && !prod.starts_with('.') {
+            found.push((format!("{ws}/repos/{prod}"), "product"));
+        }
+    }
+    if found.is_empty() {
+        return None;
+    }
+    let argv = vec!["sh".to_string(), "-c".to_string(), WORK_ORIGIN.to_string()];
+    let o = p
+        .exec(pid, &argv, "/cel", crate::provider::deadline())
+        .await
+        .ok()
+        .filter(|o| o.exit == 0)?;
+    let mut lines = o.stdout.lines();
+    let url = url_key(lines.next().unwrap_or_default());
+    let commits: Vec<&str> = lines
+        .map(str::trim)
+        .filter(|l| matches!(l.len(), 40 | 64) && l.bytes().all(|b| b.is_ascii_hexdigit()))
+        .collect();
+    for (c, what) in found {
+        let Ok(top) = git(&c, &["rev-parse", "--show-toplevel"]) else {
+            continue;
+        };
+        let same_url = !url.is_empty()
+            && git(&top, &["remote", "get-url", "origin"]).is_ok_and(|u| url_key(&u) == url);
+        let holds = commits
+            .iter()
+            .any(|s| git(&top, &["cat-file", "-e", &format!("{s}^{{commit}}")]).is_ok());
+        if same_url || holds {
+            return Some((
+                top,
+                format!("inferred from Rex receipt {name} ({what} {c})"),
+            ));
+        }
+    }
+    None
 }
 
 async fn save_inner(p: &Any, r: &Receipt, pid: &str) -> Saved {
