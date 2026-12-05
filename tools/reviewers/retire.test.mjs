@@ -72,6 +72,96 @@ test('unknown background/custom metadata cannot become an empty waiver', () => {
   refusal(() => parseNative(bytes([...settled(), tail]), cwd, 0, 'late'), 'unknown_native_custom_state');
 });
 
+// The custom entries pi extensions (tools/pi/extensions.txt) append to a
+// session, as real sessions carry them (fixtures/pi-extension-custom-entries
+// .jsonl: plannotator's state as an idle reviewer wrote it at start, and an
+// rpiv-todo item created then completed; only the todo text is a placeholder).
+const realCustom = fs.readFileSync(new URL('./fixtures/pi-extension-custom-entries.jsonl', import.meta.url), 'utf8').trimEnd().split('\n').map(line => JSON.parse(line));
+const plannotatorIdle = realCustom.find(e => e.customType === 'plannotator').data;
+const custom = (id, parentId, n, customType, data) => ({ type: 'custom', id, parentId, timestamp: at(n), customType, data });
+// The settled round with these custom entries after the final stop, chained.
+const withCustom = (...tail) => {
+  const entries = settled();
+  let parent = 'final';
+  tail.forEach(([customType, data], i) => { entries.push(custom(`custom-${i}`, parent, 5 + i, customType, data)); parent = `custom-${i}`; });
+  return [entries, parent];
+};
+const parseWith = (...tail) => { const [entries, leaf] = withCustom(...tail); return parseNative(bytes(entries), cwd, 0, leaf); };
+
+test('the real idle plannotator and settled rpiv-todo entries are not work', () => {
+  // Where the real session has them: plannotator's at start, the todo state
+  // between the tool calls of the round.
+  const [todoCreate, todoDone] = realCustom.filter(e => e.customType === 'rpiv-todo-state');
+  const entries = settled();
+  entries.splice(1, 0, custom('plannotator', 'user', 1, 'plannotator', plannotatorIdle));
+  entries[2].parentId = 'plannotator';
+  entries.splice(3, 0, custom('todo-create', 'call', 2, todoCreate.customType, todoCreate.data), custom('todo-done', 'todo-create', 2, todoDone.customType, todoDone.data));
+  entries[5].parentId = 'todo-done';
+  assert.equal(parseNative(bytes(entries), cwd, 0).final, 'final');
+  // and after the final stop, as a resumed session appends them
+  assert.equal(parseWith(['plannotator', plannotatorIdle], [todoDone.customType, todoDone.data]).final, 'final');
+  // the latest state is what Pi restores: plan mode that ended is not active
+  assert.equal(parseWith(['plannotator', { ...plannotatorIdle, phase: 'planning' }], ['plannotator', plannotatorIdle]).final, 'final');
+  assert.equal(parseWith([todoCreate.customType, todoCreate.data], [todoDone.customType, todoDone.data]).final, 'final');
+});
+
+test('plan mode still on, or a plan-mode notice still owed, keeps the reviewer', () => {
+  for (const phase of ['planning', 'executing', 'reviewing']) {
+    refusal(() => parseWith(['plannotator', { ...plannotatorIdle, phase }]), 'plannotator_plan_mode_active', 'protected');
+    refusal(() => parseWith(['plannotator', plannotatorIdle], ['plannotator', { ...plannotatorIdle, phase, lastSubmittedPath: 'plans/widget.md', savedState: { model: { provider: 'fixture', id: 'widget-model' }, thinkingLevel: 'low' }, phaseAddedTools: ['plannotator_submit_plan'], framingDelivered: true }]), 'plannotator_plan_mode_active', 'protected');
+  }
+  refusal(() => parseWith(['plannotator', { ...plannotatorIdle, idleNoticePending: true }]), 'plannotator_notice_owed', 'protected');
+});
+
+test('an open todo item keeps the reviewer', () => {
+  const [todoCreate, todoDone] = realCustom.filter(e => e.customType === 'rpiv-todo-state');
+  refusal(() => parseWith([todoCreate.customType, todoCreate.data]), 'open_todo_items', 'protected');
+  refusal(() => parseWith([todoDone.customType, todoDone.data], [todoCreate.customType, todoCreate.data]), 'open_todo_items', 'protected');
+  const inProgress = structuredClone(todoDone.data); inProgress.tasks[0].status = 'in_progress';
+  refusal(() => parseWith(['rpiv-todo-state', inProgress]), 'open_todo_items', 'protected');
+  // deleted and completed items are done with; so is an emptied list
+  const deleted = structuredClone(todoDone.data); deleted.tasks[0].status = 'deleted';
+  assert.equal(parseWith(['rpiv-todo-state', deleted]).final, 'final');
+  assert.equal(parseWith(['rpiv-todo-state', { action: 'clear', params: { action: 'clear' }, tasks: [], nextId: 1 }]).final, 'final');
+});
+
+test('extension state in any other shape, or from any other writer, is unknown', () => {
+  const todoDone = realCustom.filter(e => e.customType === 'rpiv-todo-state')[1].data;
+  const { idleNoticePending, ...missing } = plannotatorIdle;
+  const task = patch => ({ ...todoDone, tasks: [{ ...todoDone.tasks[0], ...patch }] });
+  const unknown = [
+    ['plannotator', missing],
+    ['plannotator', { ...plannotatorIdle, extra: true }],
+    ['plannotator', { ...plannotatorIdle, phase: 'paused' }],
+    ['plannotator', { ...plannotatorIdle, idleNoticePending: 'false' }],
+    ['plannotator', { ...plannotatorIdle, framingDelivered: 0 }],
+    ['plannotator', { ...plannotatorIdle, phaseAddedTools: [1] }],
+    ['plannotator', { ...plannotatorIdle, lastSubmittedPath: 7 }],
+    // idle with a phase's residue is not a state the extension writes
+    ['plannotator', { ...plannotatorIdle, phaseAddedTools: ['plannotator_submit_plan'] }],
+    ['plannotator', { ...plannotatorIdle, lastSubmittedPath: 'plans/widget.md' }],
+    ['plannotator', { ...plannotatorIdle, savedState: { thinkingLevel: 'low' } }],
+    ['plannotator', { ...plannotatorIdle, framingDelivered: true }],
+    ['plannotator', [plannotatorIdle]],
+    // plannotator's plan hand-off and execution markers belong to plan mode
+    ['plannotator-handoff', { planFilePath: 'plans/widget.md' }],
+    ['plannotator-execute', { lastSubmittedPath: 'plans/widget.md' }],
+    ['rpiv-todo-state', { ...todoDone, nextId: '2' }],
+    ['rpiv-todo-state', { ...todoDone, action: 'archive' }],
+    ['rpiv-todo-state', { ...todoDone, tasks: {} }],
+    ['rpiv-todo-state', { ...todoDone, extra: true }],
+    ['rpiv-todo-state', task({ status: 'done' })],
+    ['rpiv-todo-state', task({ id: '1' })],
+    ['rpiv-todo-state', task({ subject: 3 })],
+    ['rpiv-todo-state', task({ blockedBy: ['1'] })],
+    ['rpiv-todo-state', task({ extra: true })],
+    // pi-subagents: a reply to a child's request, a watchdog warning
+    ['subagent_supervisor_reply', { requestId: 'r1', reason: 'question', runId: 'run-1', agent: 'worker', childIndex: 0, message: 'Go on.', createdAt: 1 }],
+    ['subagent_watchdog_warning', { severity: 'high', summary: 'Edits outside the task.' }],
+  ];
+  for (const tail of unknown) refusal(() => parseWith(tail), 'unknown_native_custom_state');
+});
+
 test('old stops, interrupted stops, malformed/truncated branches, and unsupported headers remain protected or unknown', () => {
   refusal(() => parseNative(bytes(settled()), cwd, Date.parse(at(5))), 'native_stop_not_after_verdict', 'protected');
   const interrupted = settled(); interrupted.at(-1).message.stopReason = 'aborted';
