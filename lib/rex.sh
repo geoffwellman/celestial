@@ -79,14 +79,40 @@ rex_agent_list() { # same roster shape as Herdr; unknown observation never means
 # an agent?" (run_session_resumers, run_lane_duplicates, the herdr check below).
 # A runtime's internal helper is no agent: `omp __omp_worker_daemon` outlives
 # the pane that started it, still carrying that pane's HERDR_PANE_ID.
+# A PROCESS THAT REWROTE ITS ARGV leaves one string, its words joined by
+# spaces (Chrome's helpers do): that string is split into words, and each
+# word is named by its own last path part. On 5 Dec 2026 the last path part
+# of the WHOLE string was taken instead, and omp's headless Chrome, whose
+# argv ends in `--user-data-dir=.../omp.browser.headless.profile`, read as omp.
+_cel_argv_words() { # <cmdline-file> -> _CEL_ARGV
+  _CEL_ARGV=()
+  mapfile -d '' -t _CEL_ARGV 2>/dev/null < "$1" || return 1   # a process gone mid-scan: no agent, no noise
+  [ "${#_CEL_ARGV[@]}" != 1 ] || read -r -a _CEL_ARGV <<<"${_CEL_ARGV[0]}"
+}
+# A word that starts with `-` is an option, never a runtime, whatever path it
+# carries (`chrome --user-data-dir=/x/omp`).
+_cel_agent_word() { # <argv word> -> the runtime it names
+  local n
+  case "$1" in -*) return 1 ;; esac
+  n="${1##*/}"
+  case "$n" in omp|pi|claude|codex|opencode|agy|omp.*|pi.*|cli.js|cli.mjs) printf '%s' "$n" ;; *) return 1 ;; esac
+}
 cel_agent_argv_name() { # <cmdline-file>
-  local -a v=() ; local a n
-  mapfile -d '' -t v < "$1" 2>/dev/null || return 1
-  case "${v[1]:-}" in __*) return 1 ;; esac
-  for a in "${v[0]:-}" "${v[1]:-}"; do
-    n="${a##*/}"; n="${n%% *}"
-    case "$n" in omp|pi|claude|codex|opencode|agy|omp.*|pi.*|cli.js|cli.mjs) printf '%s' "$n"; return 0 ;; esac
-  done
+  local -a _CEL_ARGV
+  _cel_argv_words "$1" || return 1
+  case "${_CEL_ARGV[1]:-}" in __*) return 1 ;; esac
+  _cel_agent_word "${_CEL_ARGV[0]:-}" || _cel_agent_word "${_CEL_ARGV[1]:-}"
+}
+# THE RUNTIME DAEMONS whose whole subtree belongs to no lane - only these, by
+# name: omp's worker daemon runs the shared headless browser and its MCP
+# servers. Any other `<runtime> __x` process is no agent itself, but what it
+# starts is still checked, so a second runtime cannot hide under one.
+_CEL_RUNTIME_DAEMONS=(__omp_worker_daemon)
+cel_agent_helper_argv() { # <cmdline-file>
+  local -a _CEL_ARGV ; local d
+  _cel_argv_words "$1" || return 1
+  _cel_agent_word "${_CEL_ARGV[0]:-}" >/dev/null || return 1
+  for d in "${_CEL_RUNTIME_DAEMONS[@]}"; do [ "${_CEL_ARGV[1]:-}" != "$d" ] || return 0; done
   return 1
 }
 

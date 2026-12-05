@@ -2411,7 +2411,10 @@ run_session_resumers() { # -> native session<TAB>pid<TAB>pane, one per live hold
 # start, acting on the same work (and, for a continue or a resume, the same
 # conversation). On 30 Nov 2026 `claude -c`, typed into the shell Rex had
 # restored in a lane's old session, ran for hours beside the lane's registered
-# runtime. One row per copy (its own children are that copy):
+# runtime. One row per copy (its own children are that copy). Nothing a
+# runtime's internal helper started counts (cel_agent_helper_argv): omp's
+# worker daemon runs the shared headless browser in the directory of the lane
+# that opened it, and that browser is no second runtime of the lane:
 #   agent<TAB>directory<TAB>registered pid<TAB>other pid<TAB>other pane|-<TAB>other argv (120 chars)
 # rc 1 when a receipt is unreadable. Herdr agents carry no runtime pid in the
 # roster, so only Rex launches are checked.
@@ -2439,7 +2442,8 @@ run_lane_duplicates() {
   for pid in "${!cand[@]}"; do
     anc="$pid" hops=0 top=1
     while _run_ppid "$anc"; anc="$_RUN_PPID"; [ -n "$anc" ] && [ "$anc" -gt 1 ] 2>/dev/null && [ "$hops" -lt 64 ]; do
-      if [ -n "${managed[$anc]:-}" ] || [ -n "${cand[$anc]:-}" ]; then top=0; break; fi
+      if [ -n "${managed[$anc]:-}" ] || [ -n "${cand[$anc]:-}" ] \
+        || cel_agent_helper_argv "$(_run_proc_root)/$anc/cmdline"; then top=0; break; fi
       hops=$((hops+1))
     done
     [ "$top" = 1 ] || continue

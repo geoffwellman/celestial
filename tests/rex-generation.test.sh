@@ -845,6 +845,58 @@ test_steward_and_doctor_name_an_agent_running_twice_once_and_clear_it() {
   _rg_down
 }
 
+# omp's shared headless Chrome (5 Dec 2026) was named every tick as a second
+# runtime of the lane it was opened from: the browser runs under omp's
+# systemd-user worker daemon (`omp __omp_worker_daemon`), in the lane's
+# directory, and Chrome's helpers rewrite their argv into one string whose
+# last path ends in `omp.browser.headless.profile`. A runtime is its main
+# process, named by argv[0] (or a node/bun script); nothing a runtime's
+# internal helper starts is one. Two real omp mains in a lane still are.
+test_lane_duplicates_skip_the_omp_daemons_browser_but_not_a_second_omp() {
+  _rg_setup
+  _rg_agent alpha-lane solo idle "$(_rg_line alpha)"
+  local reg cwd="$RT/ws/products/alpha" chrome="/home/u/.omp/puppeteer/chrome/linux-157/chrome-linux64/chrome"
+  local prof="--user-data-dir=/home/u/.omp/run/daemons/e10a/omp.browser.headless.profile"
+  reg="$(jq -r .pid "$CEL_REX_STATE/alpha-lane.json")"
+  export CEL_PROC_ROOT="$RT/proc"
+  _rg_fake_proc "$reg" 1 "$cwd" '' /home/u/.local/bin/omp --resume /s/a.jsonl
+  _rg_fake_proc 4400 1 /home/u '' /home/u/.local/bin/omp __omp_worker_daemon
+  _rg_fake_proc 4401 4400 "$cwd" '' "$chrome" --headless=new "$prof"
+  _rg_fake_proc 4402 4401 "$cwd" '' "$chrome --type=zygote --no-sandbox --headless=new $prof"
+  _rg_fake_proc 4403 4401 "$cwd" '' "$chrome --type=utility --utility-sub-type=network.mojom.NetworkService $prof"
+  _rg_fake_proc 4404 4400 "$cwd" '' pi --mode rpc          # anything else the daemon runs
+  local rows; rows="$(run_lane_duplicates)"
+  assert_eq "$rows" "" || { unset CEL_PROC_ROOT; _rg_down; return 1; }
+  # a second omp main in the lane is still a second runtime
+  _rg_fake_proc 4405 2090 "$cwd" '' /home/u/.local/bin/omp --resume /s/a.jsonl
+  rows="$(run_lane_duplicates)"
+  assert_eq "$rows" "$(printf 'alpha-lane\t%s\t%s\t4405\t-\t/home/u/.local/bin/omp --resume /s/a.jsonl' "$cwd" "$reg")" \
+    || { unset CEL_PROC_ROOT; _rg_down; return 1; }
+  # and so is one whose argv was rewritten into a single string
+  rm -rf "$CEL_PROC_ROOT/4405"
+  _rg_fake_proc 4406 2090 "$cwd" '' "omp --continue"
+  rows="$(run_lane_duplicates)"
+  assert_eq "$rows" "$(printf 'alpha-lane\t%s\t%s\t4406\t-\tomp --continue' "$cwd" "$reg")" \
+    || { unset CEL_PROC_ROOT; _rg_down; return 1; }
+  rm -rf "$CEL_PROC_ROOT/4406"
+  # an option is never a runtime, wherever it points: a Chrome whose first
+  # flag is the profile, outside the daemon, as one string and NUL-separated
+  _rg_fake_proc 4407 1 "$cwd" '' "/opt/chrome --user-data-dir=/x/omp.browser.headless.profile"
+  _rg_fake_proc 4408 1 "$cwd" '' chrome --user-data-dir=/x/omp
+  _rg_fake_proc 4409 1 "$cwd" '' /opt/chrome --user-data-dir=/x/omp.browser.headless.profile --headless=new
+  rows="$(run_lane_duplicates)"
+  assert_eq "$rows" "" || { unset CEL_PROC_ROOT; _rg_down; return 1; }
+  # only the named daemon's subtree is skipped: an omp main under any other
+  # `omp __x` process is still a second runtime
+  _rg_fake_proc 4410 1 /home/u '' /home/u/.local/bin/omp __something_else
+  _rg_fake_proc 4411 4410 "$cwd" '' /home/u/.local/bin/omp --resume /s/a.jsonl
+  rows="$(run_lane_duplicates)"
+  assert_eq "$rows" "$(printf 'alpha-lane\t%s\t%s\t4411\t-\t/home/u/.local/bin/omp --resume /s/a.jsonl' "$cwd" "$reg")" \
+    || { unset CEL_PROC_ROOT; _rg_down; return 1; }
+  unset CEL_PROC_ROOT
+  _rg_down
+}
+
 # Herdr resumes its own saved agents when its server starts again (0.9.1,
 # `resume_agents_on_restore`, on by default): an `omp --resume=` in a herdr
 # pane, in the directory of an agent that now runs in Rex, is a second copy.
