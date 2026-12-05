@@ -72,3 +72,18 @@ pub fn saved(id: &str) -> PathBuf {
 pub fn keys() -> PathBuf {
     root().join("keys")
 }
+
+/// lib/rex.sh `_rex_state`: where the Rex receipts of the box's agents are.
+pub fn rex_state() -> PathBuf {
+    let env = |k: &str| std::env::var(k).ok().filter(|v| !v.is_empty());
+    if let Some(d) = env("CEL_REX_STATE") {
+        return d.into();
+    }
+    if env("CEL_TESTING").is_some() {
+        return PathBuf::from(env("TMPDIR").unwrap_or_else(|| "/tmp".into())).join("cel-rex");
+    }
+    env("XDG_STATE_HOME")
+        .map(PathBuf::from)
+        .unwrap_or_else(|| PathBuf::from(env("HOME").unwrap_or_default()).join(".local/state"))
+        .join("cel/rex")
+}
