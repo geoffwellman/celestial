@@ -206,8 +206,8 @@ _gc_env_role() { # <pid> <registry-names> -> role file path, or fail
     esac
   done < <(_gc_environ_lines "$pid")
   [ -n "$role" ] && [ -n "$wsvar" ] || return 1
-  # A root or orchestrator pane is identified and deliberately NOT removable,
-  # exactly as its argv form has always been.
+  # An orchestrator pane is identified and deliberately NOT removable, exactly
+  # as its argv form has always been.
   while IFS= read -r ws; do
     [ -n "$ws" ] || continue
     wsdir="$(registry_path "$ws")" || return 1

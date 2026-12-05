@@ -62,7 +62,7 @@ _agy_ws() { # -> $T: a workspace with repo widget; $HOME inside it
   T="$(mktemp -d)"; export HOME="$T/home"; mkdir -p "$HOME"
   export CEL_MANIFEST="$CEL_ROOT/agents.yaml" CEL_MANIFEST_CACHE="$T/cache"
   cp "$CEL_ROOT/tests/fixtures/ws-alpha/workspace.yaml" "$T/"
-  sed -i 's/^runtime: .*/runtime: { root: agy, orchestrator: agy }/' "$T/workspace.yaml"
+  sed -i 's/^runtime: .*/runtime: { orchestrator: agy }/' "$T/workspace.yaml"
   mkdir -p "$T/repos/widget" "$T/bin"
   git -C "$T/repos/widget" init -q
   cat > "$T/bin/herdr" <<'SH'

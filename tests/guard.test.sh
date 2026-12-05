@@ -616,7 +616,7 @@ test_core_may_read_coordinate_and_switch_mode() {
 test_core_does_not_build_review_or_land() {
   local c
   for c in 'cel solo land celestial#3' 'cel solo review celestial#3 approved' 'cel run reviewer --repo x --pr 1' \
-           'cel run root' 'cel spike x' 'gh pr merge 3' 'git -C repos/x commit -m y' 'git push' 'cel learn add x' \
+           'cel spike x' 'gh pr merge 3' 'git -C repos/x commit -m y' 'git push' 'cel learn add x' \
            'cel release celestial 1.0.0' 'herdr worktree create --cwd x' 'herdr agent start foo --kind pi' \
            'cd /tmp && cel --workspace w solo land celestial#3'; do
     assert_contains "$(guard_classify core "$c")" deny

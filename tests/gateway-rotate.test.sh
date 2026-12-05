@@ -162,13 +162,12 @@ test_rotate_status_finds_old_key_holders_by_hash_with_a_restart_plan() {
     CEL_PRODUCT=celestial CEL_WORKSPACE=$ws "OMP_GATEWAY_TOKEN=$OLD"
   _rk_proc 101 100 bash "$ws/products/celestial" CEL_ROLE=solo CEL_INBOX_ME=celestial-orch CEL_INBOX_WS=plane \
     CEL_PRODUCT=celestial "OMP_GATEWAY_TOKEN=$OLD"
-  # a solo lane, a reviewer, core and a workspace root
+  # a solo lane, a reviewer and core
   _rk_proc 200 1 omp "$ws/.cel/solo/celestial/lane-disk-cleanup" CEL_ROLE=solo CEL_INBOX_ME=celestial-disk-cleanup \
     CEL_INBOX_WS=plane CEL_PRODUCT=celestial "OMP_GATEWAY_TOKEN=$OLD"
   _rk_proc 300 1 pi /w/reviews/celestial-pr-270 CEL_ROLE=reviewer CEL_INBOX_ME=celestial-pr-270-review \
     CEL_INBOX_WS=plane "OMP_GATEWAY_TOKEN=$OLD"
   _rk_proc 400 1 omp /home/u/.local/share/cel/core CEL_ROLE=core CEL_INBOX_ME=root "OMP_GATEWAY_TOKEN=$OLD"
-  _rk_proc 450 1 omp "$ws" CEL_ROLE=root CEL_INBOX_ME=root CEL_INBOX_WS=plane "OMP_GATEWAY_TOKEN=$OLD"
   # launched after the stage: the new key - not a holder of the old one
   _rk_proc 500 1 omp /w/widget CEL_ROLE=solo CEL_INBOX_ME=widget-orch CEL_INBOX_WS=widgets CEL_PRODUCT=widget \
     "OMP_GATEWAY_TOKEN=$NEW"
@@ -178,22 +177,20 @@ test_rotate_status_finds_old_key_holders_by_hash_with_a_restart_plan() {
   local out; out="$(_rk --status)" || { echo "$out"; _rk_teardown; return 1; }
   assert_contains "$out" "accepts 2 key(s): old (sha256 $(_gwr_fp_of "$OLD" | cut -c1-12)), new (sha256 $(_gwr_fp_of "$NEW" | cut -c1-12))"
   assert_contains "$out" "1 launch(es) already hold the new key"
-  assert_contains "$out" "Still on the OLD key: 5 launch(es), 6 process(es)"
+  assert_contains "$out" "Still on the OLD key: 4 launch(es), 5 process(es)"
   local name
-  for name in celestial-orch celestial-disk-cleanup celestial-pr-270-review root; do
+  for name in celestial-orch celestial-disk-cleanup celestial-pr-270-review; do
     assert_contains "$out" "$name" || { _rk_teardown; return 1; }
   done
   case "$out" in *widget-orch*|*stranger*|*" 101 "*) echo "a non-holder or a child was listed: $out"; _rk_teardown; return 1 ;; esac
   assert_contains "$out" "cel run orchestrator --product celestial --workspace plane --restart"
   assert_contains "$out" "cel run solo --product celestial --lane disk-cleanup --workspace plane --restart"
   assert_contains "$out" "cel run reviewer --repo celestial --pr 270 --workspace plane"
-  assert_contains "$out" "cel run root --workspace plane --restart"
   assert_contains "$out" "cel core --restart"
-  # root and core last, core the very last step
+  # core last: the coordinator is the one still able to reach everyone
   local plan; plan="$(printf '%s\n' "$out" | sed -n '/Restart plan/,$p')"
-  assert_eq "$(printf '%s\n' "$plan" | grep -E '^    [0-9]+\. ' | tail -2 | sed -E 's/^ +[0-9]+\. //')" \
-    "cel run root --workspace plane --restart
-cel core --restart"
+  assert_eq "$(printf '%s\n' "$plan" | grep -E '^    [0-9]+\. ' | tail -1 | sed -E 's/^ +[0-9]+\. //')" \
+    "cel core --restart"
   _rk_no_key_printed || { _rk_teardown; return 1; }
   _rk_teardown
 }

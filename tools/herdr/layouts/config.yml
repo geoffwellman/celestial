@@ -12,9 +12,7 @@
 #   herdr plugin action invoke validate --plugin herdr-plugin-workspace-manager
 #   herdr plugin action invoke apply --plugin herdr-plugin-workspace-manager
 #
-# This file holds only GENERIC layouts. Workspace layouts live in the
-# workspace's own layouts.yml (beside workspace.yaml) and WIN over this file -
-# cel run resolves workspace-first, so workspace content never lands here.
+# This file holds only GENERIC layouts, applied by hand with the commands above.
 layouts:
   - id: worker
     tabs:

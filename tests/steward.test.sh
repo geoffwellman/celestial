@@ -146,7 +146,7 @@ YAML
   # The launch is one function precisely so a test can replace it: running
   # `cel run` for real would start a pane on the live box.
   _steward_launch_orch() { printf '%s %s\n' "$1" "$2" >> "$T/launched"; return "${STUB_LAUNCH_RC:-0}"; }
-  ROSTER='{"result":{"agents":[{"name":"alpha-root","agent_status":"idle","pane_id":"w:p1"}]}}'
+  ROSTER='{"result":{"agents":[{"name":"core","agent_status":"idle","pane_id":"w:p1"}]}}'
   LIVE_ROSTER='{"result":{"agents":[{"name":"bundle-orch","agent_status":"idle","pane_id":"w:p2"}]}}'
 }
 
@@ -1321,8 +1321,8 @@ test_steward_failed_roster_cannot_reap_orphan_servers() {
 }
 
 # --- a mailbox with no reader must not swallow an escalation -----------------
-# Nothing is obliged to read root's mailbox: a root pane or core may not
-# be running. So when root mail sits unread with no live reader, the steward
+# Nothing is obliged to read root's mailbox: core may not be running. So
+# when root mail sits unread with no live reader, the steward
 # escalates the FACT - once per workspace, rolled up, self-clearing - as a
 # `blocked` item, which is the kind that already raises a desktop notification.
 _root_unread_fixture() {
@@ -1363,7 +1363,7 @@ test_steward_raises_one_blocker_for_root_mail_nobody_is_reading() {
 
 test_steward_says_nothing_about_root_mail_when_a_reader_is_alive() {
   _root_unread_fixture
-  export STUB_AGENTS='{"result":{"agents":[{"name":"alpha-root"}]}}'
+  export STUB_AGENTS='{"result":{"agents":[{"name":"core"}]}}'
   _STEWARD_WINDOW=0 _steward_root_unread >/dev/null 2>&1
   assert_eq "$(cmd_inbox open --for root --workspace alpha)" ""
   rm -rf "$T"

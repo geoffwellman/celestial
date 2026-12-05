@@ -167,7 +167,7 @@ const worktreeRows = async (w) => {
   return rows;
 };
 
-// Orchestrator-ish agents of this workspace (root pane, repo orchestrators,
+// Orchestrator-ish agents of this workspace (product agents and lanes,
 // reviewers) - anything promptable that is not a worktree: standing in its
 // directory, or - a Rex agent - recorded as its own (a reviewer stands in its
 // review checkout). A Herdr pane is labelled as Herdr's sidebar names it, a

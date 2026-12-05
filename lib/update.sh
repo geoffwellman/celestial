@@ -699,7 +699,7 @@ _update_stale_agents() {
   return 0
 }
 
-# Root and orchestrators on an older launch line (lib/run.sh). Report-only by
+# Orchestrators on an older launch line (lib/run.sh). Report-only by
 # default: an automatic restart could drop a draft in the owner's composer,
 # which the plane cannot see. With 1, idle ones are restarted in place and
 # resumed; working ones are skipped with the reason.

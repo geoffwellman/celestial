@@ -160,7 +160,7 @@ reviewers: `budget_admit <kind>` counts the native inventory
 agent) are held under `budget.max_live_agents` (default 8) and the members
 under `budget.max_team_members` (default 4) in the box config, then
 `boxguard_admit` answers for the memory floor; an unreadable inventory
-refuses. Product agents (`*-orch`, solo lanes) and core/root are shown by
+refuses. Product agents (`*-orch`, solo lanes) and core are shown by
 `cel budget` but never counted - a box running ten products keeps the whole
 helper budget for their reviewers - and a product launch is never blocked,
 only warned by the memory floor. Team members start through one door,

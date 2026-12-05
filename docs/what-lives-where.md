@@ -13,9 +13,9 @@ The repo is **mechanism only**. Your setup never lands in it:
 | Workspace content + overrides | `~/ws/<name>` (own private repo) | yours |
 | Secrets | `<ws>/env.local` (gitignored) | never |
 
-Workspace files always win over plane defaults: `layouts.yml` over the plane's
-layouts, `externals.yaml` additively, `env:`/`env.local` over your profile,
-workspace `skills/` scoped to that workspace's repos only.
+Workspace files always win over plane defaults: `externals.yaml` additively,
+`env:`/`env.local` over your profile, workspace `skills/` scoped to that
+workspace's repos only.
 
 ## Reviewers' cargo builds
 

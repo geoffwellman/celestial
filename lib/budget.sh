@@ -8,7 +8,7 @@
 #
 # A helper is what a product launches beside itself: reviewers, team members
 # and any other agent on the roster. Product agents (<product>-orch, solo
-# lanes) and core/root are the box's standing crew, not helpers: they are
+# lanes) and core are the box's standing crew, not helpers: they are
 # shown (cel budget) but never counted, so a box running ten products still
 # has the whole helper budget for their reviewers. Product agents are never
 # blocked; only the memory floor warns them (lib/run.sh).
@@ -46,7 +46,7 @@ _BUDGET_JQ_COUNTS='
     ((.role // "") | tostring) as $r | ((.name // "") | tostring) as $n | ((.cwd // "") | tostring) as $c
     | if $r == "member" or ($c | test("/\\.cel/teams/")) then "members"
       elif $r == "reviewer" or ($n | test("-pr-[0-9]+-(review(-[a-z0-9_-]*)?|qa(-[a-z0-9_-]*)?)$")) then "reviewers"
-      elif $r == "core" or $n == "core" then "core_root"
+      elif $r == "core" or $n == "core" then "core"
       elif $r == "orchestrator" or $r == "solo" or ($n | test("-orch$")) or ($c | test("/\\.cel/solo/[^/]+/lane-[^/]+$")) then "products"
       else "other" end;
   .result.agents as $a
@@ -54,7 +54,7 @@ _BUDGET_JQ_COUNTS='
      products: ([$a[] | select(class == "products")] | length),
      reviewers: ([$a[] | select(class == "reviewers")] | length),
      members: ([$a[] | select(class == "members")] | length),
-     core_root: ([$a[] | select(class == "core_root")] | length),
+     core: ([$a[] | select(class == "core")] | length),
      other: ([$a[] | select(class == "other")] | length)}
   | .helpers = .reviewers + .members + .other'
 
@@ -68,7 +68,7 @@ budget_counts() { # [agents-json]
 }
 
 _budget_breakdown() { # <counts-json>
-  printf '%s' "$1" | jq -r '"reviewers \(.reviewers), team members \(.members), other \(.other); not counted: product \(.products), core/root \(.core_root)"'
+  printf '%s' "$1" | jq -r '"reviewers \(.reviewers), team members \(.members), other \(.other); not counted: product \(.products), core \(.core)"'
 }
 
 # 0 = admit. 1 = refuse, with ONE plain sentence on stdout (boxguard_admit's
@@ -130,7 +130,7 @@ budget_admit() { # <kind> [agents-json] [--pending N]
 }
 
 # `cel budget [--json]`: helpers against the limits, every live agent by role
-# (product agents and core/root shown, not counted), and the memory floor.
+# (product agents and core shown, not counted), and the memory floor.
 cmd_budget() {
   local json=0 counts max max_members mem="" admit=true
   while [ $# -gt 0 ]; do
@@ -153,8 +153,8 @@ cmd_budget() {
   printf 'helpers       %s of %s  (reviewers %s, team members %s, other %s)\n' \
     "$(printf '%s' "$counts" | jq -r .helpers)" "$max" \
     "$(printf '%s' "$counts" | jq -r .reviewers)" "$(printf '%s' "$counts" | jq -r .members)" "$(printf '%s' "$counts" | jq -r .other)"
-  printf 'live agents   %s  (product %s, core/root %s: shown, not counted)\n' \
-    "$(printf '%s' "$counts" | jq -r .total)" "$(printf '%s' "$counts" | jq -r .products)" "$(printf '%s' "$counts" | jq -r .core_root)"
+  printf 'live agents   %s  (product %s, core %s: shown, not counted)\n' \
+    "$(printf '%s' "$counts" | jq -r .total)" "$(printf '%s' "$counts" | jq -r .products)" "$(printf '%s' "$counts" | jq -r .core)"
   printf 'team members  %s of %s\n' "$(printf '%s' "$counts" | jq -r .members)" "$max_members"
   if [ "$admit" = true ]; then
     printf 'memory        admits\n'

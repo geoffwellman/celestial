@@ -1,6 +1,6 @@
 # shellcheck shell=bash
 # Profiles - a named (runtime, model, thinking level) triple a workspace can
-# point any agent launch at (solo agents, lanes, root, reviewers).
+# point any agent launch at (solo agents, lanes, reviewers, team members).
 #
 # The problem this solves: `runtime:` already chose the CLI per role, but a CLI
 # is not a model. A profile is the smallest thing that makes "run this agent
@@ -46,9 +46,9 @@ profile_names() { _yqr_ws -r '.worker_profiles // {} | keys_unsorted[]' "$1"; }
 # Which profile a role launches on when nobody passes --profile.
 #
 # This exists because THE ROLES THAT MOST NEED A FIXED MODEL ARE THE ONES
-# NOBODY LAUNCHES BY HAND: root and the product agents come up from the layout
-# or the steward. A per-launch flag for those is really an instruction to an
-# agent, and agents forget. Keyed by the same role names cel run takes - root,
+# NOBODY LAUNCHES BY HAND: the product agents come up from the layout or the
+# steward. A per-launch flag for those is really an instruction to an agent,
+# and agents forget. Keyed by the same role names cel run takes -
 # orchestrator, solo, reviewer, direct.
 role_profile() { # <wsdir> <role>
   _yqr_ws -r --arg r "$2" '.role_profiles[$r] // "" | tostring' "$1"
@@ -577,7 +577,7 @@ EOS
   # Which roles are BOUND to a profile - the part that applies without anyone
   # typing a flag, and therefore the part worth showing unprompted.
   local role bound any=0
-  for role in root orchestrator solo reviewer qa direct; do
+  for role in orchestrator solo reviewer qa direct; do
     bound="$(role_profile "$wsdir" "$role")"
     [ -n "$bound" ] || continue
     [ "$any" -eq 1 ] || { printf '\nbound by role (no --profile needed):\n'; any=1; }

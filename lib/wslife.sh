@@ -261,7 +261,7 @@ $held"
   agents="$(printf '%s' "$rex" | jq -ce --arg ws "$wsdir" '
     .result.agents | if type != "array" then error("invalid Rex roster") else
       [.[] | select(.backend == "rex" and .workspace == $ws)
-       | select(.role | IN("root", "orchestrator", "solo", "lane", "reviewer", "worker"))]
+       | select(.role | IN("orchestrator", "solo", "lane", "reviewer", "worker"))]
       | if all(.[]; (.pane_id | type == "string" and startswith("rex/"))
                      and (.name | type == "string" and length > 0))
         then . else error("invalid Rex identity") end end')" \

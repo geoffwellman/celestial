@@ -20,7 +20,7 @@ policy:
   merge: self                  # product agents land their own approved, green PRs
   pr: required
   pr_open: ready               # open PRs ready for review, not as drafts
-runtime: { root: claude, orchestrator: claude }   # the CLI when no profile applies
+runtime: { orchestrator: claude }   # the CLI when no profile applies
 env: {}                        # plain settings only; keys go in env.local
 repos:
   - name: atlas-web

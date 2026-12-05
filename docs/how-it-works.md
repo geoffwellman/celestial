@@ -13,7 +13,6 @@ Three layers on disk, and a factory floor of agents above them.
 
 ~/ws/<name>                a workspace: private content + overrides (own repo)
 ├── workspace.yaml         repos, policy, tickets, runtimes, env, services
-├── layouts.yml            herdr layouts (wins over the plane's)
 ├── externals.yaml         extra tools (additive overlay)
 ├── skills/                workspace-scoped skills
 └── repos/<repo>/          the actual product clones (gitignored here)

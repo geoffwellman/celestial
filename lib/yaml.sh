@@ -76,7 +76,7 @@ _yqr() { # <jq args...> <file>   - the shape every read call here already has
 }
 
 # A PER-BOX ROLE ROUTE, WITHOUT A SHARED-FILE EDIT. workspace.yaml is shared by
-# everyone who clones it, but root and the orchestrators only ever get a model
+# everyone who clones it, but the product agents only ever get a model
 # from role_profiles - so a login without the credential the shared file names
 # needs a local override that does not collide with every sync.
 #

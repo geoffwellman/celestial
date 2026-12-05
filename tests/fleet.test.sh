@@ -15,7 +15,7 @@ kind: hustle
 org: someone
 tickets: { system: none, adhoc: "AH-<yymmdd>" }
 policy: { merge: humans-only, pr: required, reviewer: null }
-runtime: { root: claude, orchestrator: claude }
+runtime: { orchestrator: claude }
 tools: []
 repos:
 EOF
@@ -343,8 +343,8 @@ test_fleet_reports_a_live_unnamed_agent_as_unnamed() {
 # Every view of this box reads `cel fleet --json`, so the three facts that
 # decide whether root's mail is going anywhere belong in it: how much is
 # unread, how long the oldest has waited, and WHO is alive to read it. The
-# herdr stub's roster has no alpha-root and no core, so alpha's mail is
-# landing in a mailbox nobody reads - which is the fault.
+# herdr stub's roster has no core, so alpha's mail is landing in a mailbox
+# nobody reads - which is the fault.
 test_fleet_json_carries_the_mail_triple_per_workspace() {
   _fleet_setup
   local doc; doc="$(cmd_fleet --json)"
