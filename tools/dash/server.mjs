@@ -383,11 +383,13 @@ const proxyToken = (req, url) => {
 
 const SVC_RE = /^\/svc\/(\d{1,5})(\/[^?]*)?(\?.*)?$/;
 
+// EVERY PRODUCT'S BACKLOG, asked of the plane (`cel backlog list --all
+// --json`, lib/backlog.sh) whichever backend keeps it - never a file read
+// here. A flat list of items, each tagged with its product; null when no
+// product has an item, as before any backlog existed.
 const backlog = (w) => cached(`backlog:${w.name}`, 15000, async () => {
-  const f = join(w.wsdir, 'backlog.yaml');
-  if (!existsSync(f)) return null;
-  const out = await run('yq', ['.', f]);
-  try { return JSON.parse(out) ?? undefined; } catch { return undefined; }
+  const out = await run(join(CEL_ROOT, 'bin/cel'), ['backlog', 'list', '--all', '--json', '--workspace', w.name], 10000);
+  try { const doc = JSON.parse(out); return Array.isArray(doc) ? (doc.length ? doc : null) : undefined; } catch { return undefined; }
 }, null);
 
 // The joined view the page actually renders. A worktree and a PR on the same

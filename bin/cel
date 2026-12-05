@@ -269,6 +269,14 @@ cel - the celestial plane
                                 event and verdict; close refuses to drop a
                                 builder's unpushed work; cap sets the team's
                                 spend cap (members default to zero). cel team help
+  cel backlog list|show|next|sync|add|edit|rank|assign|drop|ready|take|link|built|release|accept|reject ...
+                                a product's backlog behind one seam
+                                (products[].backlog.backend; default file:
+                                <ws>/.cel/products/<p>/backlog.yaml): the lead
+                                seat adds, ranks, signs off (ready) and judges
+                                (accept|reject at the PR's head), the product's
+                                builder takes, links and marks built; anyone
+                                reads. cel backlog help
   cel repo info|whoami <repo>   a repo's forge (GitHub or Forgejo) and the
                                 account this workspace acts as on it
   cel pr view|checks|reviews <repo>#<n> [--json]
@@ -562,6 +570,7 @@ case "${1:-help}" in
   here)     shift; . "$CEL_ROOT/lib/here.sh";    cmd_here "$@";;
   review)   shift; . "$CEL_ROOT/lib/review.sh";  cmd_review "$@";;
   team)     shift; . "$CEL_ROOT/lib/team.sh";    cmd_team "$@";;
+  backlog)  shift; . "$CEL_ROOT/lib/backlog.sh"; cmd_backlog "$@";;
   pr)       shift
             case "${1:-}" in
               review|land|approvals) . "$CEL_ROOT/lib/solo.sh"; cmd_solo "$@" ;;

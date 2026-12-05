@@ -43,7 +43,10 @@ runtime or an isolation boundary against the local user.
   Workspace content and credentials do not belong in this repository.
 - `~/.local/share/cel/registry.yaml` locates workspaces. A workspace's `.cel/`
   holds its own machine state: solo review verdicts in `.cel/solo-reviews.json`,
-  solo worktrees and lane directories under `.cel/solo/<product>/`.
+  solo worktrees and lane directories under `.cel/solo/<product>/`, and each
+  product's backlog under the file backend in
+  `.cel/products/<product>/backlog.yaml` (`lib/backlog.sh`: one op set per
+  backend behind the `cel backlog` verbs, [backlog.md](backlog.md)).
 - `~/.local/share/cel/` also holds pages, logs and steward bookkeeping, and
   the Rust runtime's per-commit folders under `bin/` (`bin/current` is the
   checkout's own; [runtime.md](runtime.md)). `~/.cache/cel/target` is its
