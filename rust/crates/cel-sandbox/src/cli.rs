@@ -1381,9 +1381,7 @@ async fn collect(a: &Args) -> Out {
     ])?;
     let pr = a.has("pr");
     if pr && (a.one("forge-repo").is_none() || a.one("title").is_none()) {
-        bail!(
-            "--pr needs --forge-repo NAME and --title T: the PR is opened with cel pr open"
-        );
+        bail!("--pr needs --forge-repo NAME and --title T: the PR is opened with cel pr open");
     }
     let allow = a.all("allow");
     if allow.is_empty() {
