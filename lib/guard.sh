@@ -1207,8 +1207,11 @@ _guard_core() { # <command> -> deny <reason>, or nothing
     printf 'deny core closes, readies and reruns nothing on a forge; the product'"'"'s own agent does - ask it: cel inbox send <product>-orch "<what you want>" --workspace <w>'
     return 0
   fi
-  if _guard_starts "$1" 'cel agent start reviewer' 'herdr agent start' 'herdr worktree (create|open|remove)'; then
-    printf 'deny core starts product agents only (cel agent start orchestrator --product <p> --workspace <w>, add --restart to relaunch one); reviewers are the product agent'"'"'s'
+  # Reviewers are the product agent's to start, relaunch and retire - as
+  # `cel run reviewer` (with or without --restart) was refused before the
+  # rename, so is every `cel agent` verb that names one.
+  if _guard_starts "$1" 'cel agent (start|restart|stop) reviewer' 'herdr agent start' 'herdr worktree (create|open|remove)'; then
+    printf 'deny core starts product agents only (cel agent start orchestrator --product <p> --workspace <w>, add --restart to relaunch one); reviewers - starting, restarting and stopping them - are the product agent'"'"'s'
     return 0
   fi
   if _guard_starts "$1" 'cel (learn|release|promote|update|setup)'; then
@@ -1578,7 +1581,7 @@ _guard_member() { # <command> -> allow | deny <reason>
   _guard_member_scope || { printf '%s' "$_GUARD_MEMBER_NO_SCOPE"; return 0; }
   # Every member, whatever its role. (Rex controls: _guard_rex_writes, in
   # guard_classify, for members and reviewers alike.)
-  if _guard_starts "$cmd" 'cel agent (start|restart)' 'cel ws (up|down|reset)' 'cel team (start|add|retire|close|cap)' \
+  if _guard_starts "$cmd" 'cel agent (start|restart|stop)' 'cel ws (up|down|reset)' 'cel team (start|add|retire|close|cap)' \
        'herdr agent (start|stop)' 'herdr worktree' 'herdr pane (close|split|send-text|send-keys|run)' 'herdr (tab|workspace) (create|close)'; then
     printf 'deny a team member starts and stops no agents or panes and runs no lead verb - ask the lead (cel team event %s <type> --to <lead>)' "$_GM_TEAM"
     return 0

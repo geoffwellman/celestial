@@ -617,12 +617,16 @@ test_core_may_read_coordinate_and_switch_mode() {
 test_core_does_not_build_review_or_land() {
   local c
   for c in 'cel solo land celestial#3' 'cel solo review celestial#3 approved' 'cel agent start reviewer --repo x --pr 1' \
+           'cel agent restart reviewer --repo x --pr 1' 'cel agent start reviewer --repo x --pr 1 --restart' \
+           'cel agent stop reviewer x#1' 'cel run reviewer --repo x --pr 1' 'cel run reviewer --repo x --pr 1 --restart' \
+           'cel sessions retire-reviewer x#1' 'cel --workspace w agent restart reviewer --repo x --pr 1' \
            'cel spike x' 'gh pr merge 3' 'git -C repos/x commit -m y' 'git push' 'cel learn add x' \
            'cel release celestial 1.0.0' 'herdr worktree create --cwd x' 'herdr agent start foo --kind pi' \
            'cd /tmp && cel --workspace w solo land celestial#3'; do
     assert_contains "$(guard_classify core "$c")" deny
   done
   assert_contains "$(guard_classify core 'cel solo land celestial#3')" 'builds, reviews and lands'
+  assert_contains "$(guard_classify core 'cel agent restart reviewer --repo x --pr 1')" 'reviewers - starting, restarting and stopping them'
 }
 test_core_writes_only_its_own_directory() {
   local C; C="$(mktemp -d)/core"
@@ -735,6 +739,8 @@ test_builder_may_not_open_prs_merge_land_or_start_agents() {
   for c in 'gh pr create --fill' 'cel forge pr create widget --head team/login/b --base main --title t --body-file f' \
            'gh pr merge 3 --squash' 'cel solo land widget#3' 'cel here land' 'cel solo review widget#3 approved --head x --by y' \
            'cel agent start reviewer --repo widget --pr 3' 'cel agent start solo --product widget' 'cel agent start member --team login --member x' \
+           'cel agent restart reviewer --repo widget --pr 3' 'cel agent restart solo --product widget' 'cel agent stop reviewer widget#3' \
+           'cel run reviewer --repo widget --pr 3' 'cel core' 'cel sessions retire-reviewer widget#3' \
            'herdr agent start x --kind pi' 'herdr worktree create x' 'cel team add login builder' 'cel team retire login x' \
            'cel team cap login 5' 'gh pr comment 3 --body hi' 'gh api -X POST repos/o/r/pulls' 'gh api repos/o/r/issues -f title=x' \
            'curl -XPOST http://forgejo.internal/api/v1/repos/o/r/pulls' 'tea pr create' \

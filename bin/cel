@@ -529,6 +529,11 @@ if cel_rename_lookup "${1-}" "${2-}" "${3-}"; then
   printf 'cel %s is now cel %s (old name works until %s)\n' \
     "$_CEL_RENAME_OLD" "$_CEL_RENAME_NEW" "$CEL_RENAMES_UNTIL" >&2
   shift "$_CEL_RENAME_N"
+  # `cel drive` and `cel drive help` printed the drive usage; `cel agent`
+  # alone prints agent's, so those two still print drive's (lib/drive.sh).
+  if [ "$_CEL_RENAME_OLD" = drive ] && { [ $# -eq 0 ] || [[ "$1" =~ ^(help|-h|--help)$ ]]; }; then
+    . "$CEL_ROOT/lib/common.sh"; . "$CEL_ROOT/lib/drive.sh"; cmd_drive help; exit $?
+  fi
   read -r -a _cel_new <<<"$_CEL_RENAME_NEW"
   set -- "${_cel_new[@]}" "$@"
   unset _cel_new
