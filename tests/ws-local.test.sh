@@ -431,11 +431,11 @@ test_local_manual_never_rewrites_a_committed_none() {
 }
 
 # The merge's shape changed, so an older cached merge must not be served.
-test_the_merge_cache_key_is_v4() {
+test_the_merge_cache_key_is_v5() {
   _wl_orch auto manual
   _yqr_ws -r .name "$T/alpha" >/dev/null
-  assert_eq "$(find "$T/cache" -name 'merged-v4-*' | wc -l | tr -d ' ')" "1"
-  assert_eq "$(find "$T/cache" -name 'merged-v3-*' | wc -l | tr -d ' ')" "0"
+  assert_eq "$(find "$T/cache" -name 'merged-v5-*' | wc -l | tr -d ' ')" "1"
+  assert_eq "$(find "$T/cache" -name 'merged-v4-*' | wc -l | tr -d ' ')" "0"
   rm -rf "$T"
 }
 
