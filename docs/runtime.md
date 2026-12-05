@@ -176,11 +176,11 @@ check passes only when it does.
 
 ## Root's watchdog copy
 
-Root never runs the user-side `cel-watchdog`. `sudo <CEL_ROOT>/bin/cel watchdog
-install` builds its own copy, `-p cel-watchdog` only, from root's clone of a
+Root never runs the user-side `cel-watchdog`. `sudo <CEL_ROOT>/bin/cel steward
+guard install` builds its own copy, `-p cel-watchdog` only, from root's clone of a
 commit on `origin/main` with root's toolchain in `/opt/cel-rust`, and installs
 it as `/usr/local/libexec/cel/cel-watchdog`
-([The root watchdog](background-services.md#the-root-watchdog)).
+([The steward guard](background-services.md#the-steward-guard)).
 
 Unlike `cel` and `cel-agent`, **`cel-watchdog` embeds no commit**: its
 `version` prints only the profile. The same watchdog code then builds the same

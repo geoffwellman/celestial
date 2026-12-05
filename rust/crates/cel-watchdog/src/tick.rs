@@ -12,6 +12,12 @@
 //!    `runuser -u <owner> -- /usr/bin/env XDG_RUNTIME_DIR=/run/user/<uid>
 //!    <cel_root>/bin/cel dash --ensure`, and the same for `pages --ensure`.
 //!    A failed hand-off is reported and does not fail the tick.
+//! 4. While the manager answers, `systemctl --user -M <owner>@ show
+//!    cel-steward.timer` asks after the steward's timer: loaded but not
+//!    active (stopped, killed), or last triggered over [`STALE_SECS`] ago,
+//!    and the tick hands it to the owner's `cel steward guard check` through
+//!    `runuser` - which judges it by the timer's own interval, restarts it
+//!    and files one notice. Not installed, or fine: nothing runs.
 //!
 //! Every command is a root-owned system binary named by absolute path, run
 //! with an empty environment (bar PATH and LANG), stdin closed, in `/`.
@@ -20,7 +26,7 @@ use crate::conf::{self, Conf};
 use crate::sys::System;
 use std::process::{Command, Stdio};
 use std::thread::sleep;
-use std::time::{Duration, Instant};
+use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 const SYSTEM_PATH: &str = "/usr/sbin:/usr/bin:/sbin:/bin";
 const SYSTEMCTL: &str = "/usr/bin/systemctl";
@@ -35,6 +41,43 @@ pub const UP: [&str; 5] = [
 ];
 const WAIT_UP: Duration = Duration::from_secs(30);
 const JOBS: [[&str; 2]; 2] = [["dash", "--ensure"], ["pages", "--ensure"]];
+const STEWARD_TIMER: &str = "cel-steward.timer";
+/// How old the steward timer's last trigger may be before the owner's check
+/// is asked: three of its default five-minute intervals. The check itself
+/// reads the installed interval, so a longer one is only asked, not repaired.
+pub const STALE_SECS: u64 = 15 * 60;
+
+#[derive(Debug, PartialEq)]
+pub enum Timer {
+    /// Not installed, or firing: nothing to do.
+    Fine,
+    /// Stopped, or quiet too long: ask the owner's `cel steward guard check`.
+    Ask,
+}
+
+fn field<'a>(show: &'a str, key: &str) -> &'a str {
+    show.lines()
+        .find_map(|l| l.strip_prefix(key).and_then(|r| r.strip_prefix('=')))
+        .unwrap_or("")
+}
+
+/// The steward timer's state from `systemctl show --timestamp=unix -p
+/// LoadState -p ActiveState -p LastTriggerUSec`, at `now` (unix seconds).
+pub fn timer_verdict(show: &str, now: u64) -> Timer {
+    if field(show, "LoadState") != "loaded" {
+        return Timer::Fine;
+    }
+    if field(show, "ActiveState") != "active" {
+        return Timer::Ask;
+    }
+    match field(show, "LastTriggerUSec")
+        .strip_prefix('@')
+        .and_then(|s| s.parse::<u64>().ok())
+    {
+        Some(t) if now.saturating_sub(t) > STALE_SECS => Timer::Ask,
+        _ => Timer::Fine,
+    }
+}
 
 #[derive(Debug, PartialEq)]
 pub enum Action {
@@ -124,7 +167,10 @@ pub fn run(sys: &System) -> u8 {
     let unit = format!("user@{}.service", conf.uid);
     let state = manager_state(sys, &conf);
     match decide(&state, || unit_active(sys, &unit)) {
-        Action::None => return 0,
+        Action::None => {
+            steward_timer(sys, &conf);
+            return 0;
+        }
         Action::LeaveActive => {
             eprintln!(
                 "cel-watchdog: {unit} is active but the manager for {} does not answer ({state}); left alone - restarting it would end every session",
@@ -176,6 +222,50 @@ pub fn run(sys: &System) -> u8 {
     0
 }
 
+/// Step 4: the steward's timer, asked of the owner's manager; a stopped or
+/// stale one is handed to the owner's `cel steward guard check`. Reported,
+/// never a failed tick.
+fn steward_timer(sys: &System, conf: &Conf) {
+    let out = command(sys, SYSTEMCTL)
+        .args([
+            "--user",
+            "-M",
+            &format!("{}@", conf.owner),
+            "show",
+            STEWARD_TIMER,
+            "--timestamp=unix",
+            "-p",
+            "LoadState",
+            "-p",
+            "ActiveState",
+            "-p",
+            "LastTriggerUSec",
+        ])
+        .stderr(Stdio::null())
+        .output();
+    let Ok(o) = out else { return };
+    let now = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map_or(0, |d| d.as_secs());
+    if timer_verdict(&String::from_utf8_lossy(&o.stdout), now) != Timer::Ask {
+        return;
+    }
+    let job = ["steward", "guard", "check"];
+    let ok = command(sys, RUNUSER)
+        .args(handoff_argv(conf, &job))
+        .status()
+        .is_ok_and(|s| s.success());
+    if ok {
+        println!("cel-watchdog: cel {} done as {}", job.join(" "), conf.owner);
+    } else {
+        eprintln!(
+            "cel-watchdog: cel {} failed as {}",
+            job.join(" "),
+            conf.owner
+        );
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -222,6 +312,47 @@ mod tests {
                 "dash",
                 "--ensure"
             ]
+        );
+    }
+
+    #[test]
+    fn the_steward_timer_is_asked_after_only_when_stopped_or_stale() {
+        let now = 10_000;
+        let show = |load: &str, active: &str, last: &str| {
+            format!("LoadState={load}\nActiveState={active}\nLastTriggerUSec={last}\n")
+        };
+        // not installed, or firing: nothing
+        assert_eq!(
+            timer_verdict(&show("not-found", "inactive", ""), now),
+            Timer::Fine
+        );
+        assert_eq!(
+            timer_verdict(&show("loaded", "active", "@9700"), now),
+            Timer::Fine
+        );
+        assert_eq!(
+            timer_verdict(&show("loaded", "active", "n/a"), now),
+            Timer::Fine
+        );
+        assert_eq!(timer_verdict("", now), Timer::Fine);
+        // stopped (killed), or quiet over three intervals: ask
+        assert_eq!(
+            timer_verdict(&show("loaded", "inactive", "@9700"), now),
+            Timer::Ask
+        );
+        assert_eq!(
+            timer_verdict(
+                &show("loaded", "active", &format!("@{}", now - STALE_SECS - 1)),
+                now
+            ),
+            Timer::Ask
+        );
+        assert_eq!(
+            timer_verdict(
+                &show("loaded", "active", &format!("@{}", now - STALE_SECS)),
+                now
+            ),
+            Timer::Fine
         );
     }
 }

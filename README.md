@@ -168,6 +168,7 @@ stderr (the table is `lib/renames.sh`):
 - renamed: `cel box` is `cel host`
 - renamed: `cel build-slot` is `cel host build-slot`, `cel budget` is `cel host budget`
 - renamed: `cel gc --box` is `cel gc --host`
+- renamed: `cel watchdog` is `cel steward guard`
 
 | Command | What |
 |---|---|
@@ -187,7 +188,7 @@ stderr (the table is `lib/renames.sh`):
 | `cel host space [--json]` · `cel host diag` | what is large, what is reclaimable and what is nobody's to delete / two bounded lines for a disk alert |
 | `cel host docker-safety` · `cel host sweep-docker [--dry-run]` | the versioned Docker retention contract / the Docker-only fail-closed sweep |
 | `cel host build-slot -- <cmd>` | run a heavy build in the box-wide slot: one at a time by default (`build.slots` / `CEL_BUILD_SLOTS`); sets `CARGO_BUILD_JOBS` to half the cores unless already set; the slot is held while anything the command forked still runs |
-| `cel watchdog [status·print·install·uninstall]` | root's timer that restarts the user manager after an OOM kill, then `cel dash --ensure` and `cel pages --ensure`; the first `sudo <CEL_ROOT>/bin/cel watchdog install` builds root's own copy from a commit on `origin/main`, and later installs run root's own `/var/lib/cel/watchdog-src/bin/cel` ([The root watchdog](docs/background-services.md#the-root-watchdog)); `cel doctor` and `cel update` say when root's copy is out of date |
+| `cel steward guard [status·print·install·uninstall]` | root's timer that restarts the user manager after an OOM kill, then `cel dash --ensure` and `cel pages --ensure`, and restarts a stopped steward timer with one notice to root; the first `sudo <CEL_ROOT>/bin/cel steward guard install` builds root's own copy from a commit on `origin/main`, and later installs run root's own `/var/lib/cel/watchdog-src/bin/cel` ([The steward guard](docs/background-services.md#the-steward-guard)); `cel doctor` and `cel update` say when root's copy is out of date |
 | `cel services [--json]` · `start · stop · restart · logs · open <name>` | everything this box runs on a port ([Services](docs/background-services.md#services)) |
 | `cel serve start · list · stop · adopt` | the ledger of agents' own servers ([Servers](docs/background-services.md#servers--started-on-demand-kept-alive-by-the-steward)) |
 | `cel publish <file>` · `cel pages [--public] [--ensure]` · `cel pages tunnel · bundle` | self-hosted documents |
