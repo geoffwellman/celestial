@@ -16,7 +16,7 @@
 //!    so a relay that dies after appending finds it there and does not append
 //!    it again. The outbox is then cut up to the cursor (`relay-ack`).
 //! 3. The agent's last `cel agent note` is brought up into the receipt.
-//! 4. So is its inbox wake's last `cel agent list wake` (`wake`, with when the
+//! 4. So is its inbox wake's last `cel agent wake` (`wake`, with when the
 //!    relay first saw that report), and that the pass happened (`relayed_at`,
 //!    at most once a minute): the steward reads both to tell a live wake
 //!    from a missing one without calling the provider. A wake.json that
@@ -639,9 +639,9 @@ pub async fn pass(p: &Any, r: &Receipt, pid: &str) -> Result<Moved> {
 /// How often a pass that changes nothing still says it happened (seconds).
 const RELAYED_EVERY: u64 = 60;
 
-/// `$CEL_ROOT/state/wake.json`, as `cel agent list wake` wrote it: its state
+/// `$CEL_ROOT/state/wake.json`, as `cel agent wake` wrote it: its state
 /// and the sandbox's time. None only when there is no such file; a read that
-/// failed, or a file that is not a report (`cel agent list wake` writes only
+/// failed, or a file that is not a report (`cel agent wake` writes only
 /// these three states), is an error.
 async fn wake_note(p: &Any, pid: &str) -> Result<Option<(String, u64)>> {
     let Some(b) = p.get_if_any(pid, "/cel/state/wake.json", NOTE_MAX).await? else {

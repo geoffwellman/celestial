@@ -20,7 +20,7 @@
 // is written by cel-agent (`cel hooks write pi`) and its `cel` is cel-agent,
 // a binary run as it is, whose inbox knows its reader: no workspace flags,
 // no `cel here` commands (host commands), and the wake says how it is
-// (`cel sessions wake`) for the host's steward to see.
+// (`cel agent wake`) for the host's steward to see.
 // @ts-nocheck
 import { execFileSync, spawn } from "node:child_process";
 import { readFileSync } from "node:fs";
@@ -44,7 +44,7 @@ function celCmd(args: string[]): [string, string[]] {
 function wakeNote(state: string): void {
   if (!SANDBOX) return;
   try {
-    execFileSync(celBin(), ["sessions", "wake", String(process.pid), state], { timeout: 3000, stdio: "ignore" });
+    execFileSync(celBin(), ["agent", "wake", String(process.pid), state], { timeout: 3000, stdio: "ignore" });
   } catch { /* the wake works on without its report */ }
 }
 // Rex hosts the runtime directly rather than through Herdr's integration.
@@ -55,7 +55,7 @@ function rexNote(state, ctx): void {
   if (process.env.CEL_SESSION_BACKEND !== "rex" && !SANDBOX) return;
   try {
     const native = ctx?.sessionManager?.getSessionFile?.() || "";
-    execFileSync(celBin(), ["sessions", "note", String(process.pid), state, native], {
+    execFileSync(celBin(), ["agent", "note", String(process.pid), state, native], {
       timeout: 3000, stdio: "ignore",
     });
   } catch { /* status observation must not break the runtime or inbox */ }
@@ -474,7 +474,7 @@ export default function celestialInbox(pi): void {
   // agent_end of a running session: a gone watcher comes back. Not after
   // session_shutdown - the turn that was ending when it came is not proof.
   // So does a retirement session_start could not arm: it needs the native
-  // session in the launch receipt, which only the `cel sessions note` there
+  // session in the launch receipt, which only the `cel agent note` there
   // records, and that note can miss its 3s (a loaded box) - the reviewer
   // then never publishes its capability and is never retired. This turn's
   // note has just recorded it.

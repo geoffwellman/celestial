@@ -5,9 +5,10 @@
 //! * `inbox read|watch|wait|count|send`: the host's own inbox code
 //!   (`cel-inbox`), so the output is the host's byte for byte. The inbox is
 //!   filled, and the outbox emptied, by the host's relay.
-//! * `sessions note <pid> <state> <native-session>`: what the runtime hooks
+//! * `agent note <pid> <state> <native-session>` (or its old name, `sessions
+//!   note`): what the runtime hooks
 //!   report, kept in `$CEL_ROOT/state/session.json` for the relay to read.
-//! * `sessions wake <pid> <watching|deaf|off>`: the in-sandbox inbox wake's
+//! * `agent wake <pid> <watching|deaf|off>` (or `sessions wake`): the in-sandbox inbox wake's
 //!   own state, kept in `$CEL_ROOT/state/wake.json` for the relay to bring
 //!   up, so the host's steward can tell a live wake from a missing one.
 //! * `hooks write <runtime>`: the runtime's in-sandbox hooks, written under
@@ -31,7 +32,7 @@ use std::path::PathBuf;
 const USAGE: &str = "usage (inside a sandbox):
   cel inbox read|watch|wait|count|send ...
   cel agent note <pid> <state> <native-session>
-  cel agent list wake <pid> <watching|deaf|off>
+  cel agent wake <pid> <watching|deaf|off>
   cel hooks write <runtime>
   cel version [--json]";
 
@@ -43,7 +44,7 @@ fn main() {
         .collect();
     let code = match args.first().map(String::as_str) {
         Some("inbox") => cel_inbox::sandbox_main(&args[1..]),
-        Some("sessions") => sessions(&args[1..]),
+        Some("agent" | "sessions") => sessions(&args[1..]),
         Some("hooks") => hooks(&args[1..]),
         Some("relay") => model_relay(&args[1..]),
         Some("relay-in") => mail_relay(&args[1..], true),
@@ -190,7 +191,7 @@ fn now_secs() -> u64 {
         .unwrap_or(0)
 }
 
-/// `cel agent list wake <pid> <watching|deaf|off>`: the inbox wake's state.
+/// `cel agent wake <pid> <watching|deaf|off>`: the inbox wake's state.
 fn wake(pid: &str, state: &str) -> i32 {
     let Ok(pid) = pid.parse::<u32>() else {
         return 1;
@@ -225,10 +226,10 @@ fn sessions(args: &[String]) -> i32 {
     }
     let [verb, pid, state, native] = args else {
         if args.first().map(String::as_str) == Some("note") {
-            return die("sessions note: pid state native-session");
+            return die("agent note: pid state native-session");
         }
         if args.first().map(String::as_str) == Some("wake") {
-            return die("sessions wake: pid watching|deaf|off");
+            return die("agent wake: pid watching|deaf|off");
         }
         eprintln!("{USAGE}");
         return 2;

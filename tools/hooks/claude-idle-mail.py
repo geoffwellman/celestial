@@ -10,7 +10,7 @@ from claude's own hooks. There is no Rex receipt inside: the runtime is the
 process launch.sh became (CEL_AGENT_PID), its turn state is what these hooks
 report through `cel agent note` ($CEL_ROOT/state/session.json, which the
 watcher reads in place of the receipt), and the watcher says how it is
-(`cel agent list wake`) for the host's steward to see.
+(`cel agent wake`) for the host's steward to see.
 """
 import fcntl
 import hashlib
@@ -296,9 +296,9 @@ def watch(root, record_path, state_path, target, lock_fd):
 
 
 def wake_note(root, pid, word):
-    # `cel agent list wake`, for the relay to bring up; the wake works on without it.
+    # `cel agent wake`, for the relay to bring up; the wake works on without it.
     try:
-        subprocess.run([str(Path(root) / "bin" / "cel"), "sessions", "wake", str(pid), word],
+        subprocess.run([str(Path(root) / "bin" / "cel"), "agent", "wake", str(pid), word],
                        capture_output=True, timeout=10)
     except (OSError, subprocess.SubprocessError):
         pass
