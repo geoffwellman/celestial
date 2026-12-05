@@ -1,6 +1,6 @@
 //! THE `fake` PROVIDER, for tests. A sandbox is a folder under
 //! `$CEL_SANDBOX_FAKE_DIR/<provider id>/`: `meta.json` (labels, state, a cost
-//! the test may set) and `root/`, the sandbox's filesystem. `exec` runs the
+//! and its rate the test may set) and `root/`, the sandbox's filesystem. `exec` runs the
 //! command on the host with its working directory mapped into `root/`, so
 //! commands use relative paths (and a relative program, `./bin/cel`, is
 //! found there too). The sandbox's environment (`Spec::env`) is set on every
@@ -20,7 +20,7 @@ use std::path::PathBuf;
 use std::time::Duration;
 
 use crate::provider::{
-    check_path, Capabilities, Destroyed, ExecOut, Info, Keep, Link, Provider, Spec,
+    check_path, Capabilities, Cost, Destroyed, ExecOut, Info, Keep, Link, Provider, Spec,
 };
 use crate::{bail, receipt, Result};
 
@@ -34,6 +34,9 @@ pub struct Meta {
     pub state: String,
     #[serde(default)]
     pub cost_usd: f64,
+    /// USD a second of its running costs; 0, not metered.
+    #[serde(default)]
+    pub usd_per_sec: f64,
     #[serde(default)]
     pub env: BTreeMap<String, String>,
 }
@@ -186,6 +189,7 @@ impl Provider for Fake {
                 labels,
                 state: "running".into(),
                 cost_usd: 0.0,
+                usd_per_sec: 0.0,
                 env: spec.env.iter().cloned().collect(),
             },
         )?;
@@ -346,8 +350,12 @@ impl Provider for Fake {
         Ok(Destroyed::Done)
     }
 
-    async fn cost(&self, pid: &str) -> Result<f64> {
+    async fn cost(&self, pid: &str) -> Result<Cost> {
         self.fail("cost")?;
-        Ok(self.meta(pid)?.cost_usd)
+        let m = self.meta(pid)?;
+        Ok(Cost {
+            usd: m.cost_usd,
+            usd_per_sec: m.usd_per_sec,
+        })
     }
 }

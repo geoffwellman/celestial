@@ -765,22 +765,21 @@ pub async fn destroy_now(id: &str) -> Result<Report> {
 }
 
 /// Asks the provider what a sandbox has cost so far and books the difference
-/// in the spend ledger, then sends the owner the spend notice that calls for,
-/// if any. Returns the provider's cumulative figure.
+/// in the spend ledger, with the running time it is for (the difference over
+/// the provider's rate), then sends the owner the spend notice that calls
+/// for, if any. Returns the provider's cumulative figure.
 pub async fn record_cost(p: &Any, r: &Receipt, pid: &str) -> Result<f64> {
-    let total = p.cost(pid).await?;
-    let delta = total - ledger::compute_spent(&r.id)?;
+    let c = p.cost(pid).await?;
+    let delta = c.usd - ledger::compute_spent(&r.id)?;
     if delta > 0.0 {
-        ledger::append(&ledger::Entry::new(
-            &r.id,
-            &r.owner,
-            &r.provider,
-            "compute",
-            delta,
-        ))?;
+        let mut e = ledger::Entry::new(&r.id, &r.owner, &r.provider, "compute", delta);
+        if c.usd_per_sec > 0.0 {
+            e.secs = (delta / c.usd_per_sec).round() as u64;
+        }
+        ledger::append(&e)?;
         if let Err(e) = crate::spend::notify() {
             eprintln!("cel sandbox: the spend notice was not sent (next booking tries again): {e}");
         }
     }
-    Ok(total)
+    Ok(c.usd)
 }
