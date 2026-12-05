@@ -224,7 +224,7 @@ cmd_build_slot() { # [--] <cmd...>
   # wrapping cargo) already holds a slot through its caller; waiting for
   # another would deadlock at one slot.
   if [ -n "${CEL_BUILD_SLOT_HELD:-}" ]; then "$@"; return; fi
-  local dir slots i fd="" said=0 held
+  local dir slots i fd="" said=0 held line
   dir="$(_boxguard_slot_dir)"; mkdir -p "$dir" || die "build-slot: cannot create $dir"
   slots="$(boxguard_build_slots)"; [ "$slots" -ge 1 ] || slots=1
   while :; do
@@ -243,7 +243,8 @@ cmd_build_slot() { # [--] <cmd...>
       exec {fd}>&-
     done
     if [ "$said" -eq 0 ]; then
-      held="$(_boxguard_slot_holders "$dir" "$slots" | paste -sd ';' - | sed 's/;/; /g')"
+      held=""
+      while IFS= read -r line; do held+="${held:+; }$line"; done < <(_boxguard_slot_holders "$dir" "$slots")
       printf 'build-slot: waiting for a build slot (%s in use box-wide%s) - not starting a second heavy build\n' "$slots" "${held:+, held by $held}" >&2
       said=1
     fi
