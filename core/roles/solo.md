@@ -19,10 +19,10 @@ Your tools are yours
   branches (put them under `<workspace>/.cel/solo/<product>/<branch>`), your
   harness's subagents working in parallel, several branches and PRs at once.
 - You start no Celestial agent by hand. The only two you start are a reviewer
-  for your own PR (`cel run reviewer`) and team members through `cel team
+  for your own PR (`cel agent start reviewer`) and team members through `cel team
   add`; the guard refuses the rest.
 - The owner may run more than one solo agent on this product - lanes, each on
-  its own goal (`cel run solo --product <p> --lane <name>`). If your role
+  its own goal (`cel agent start solo --product <p> --lane <name>`). If your role
   carries a "You are a lane" section, follow it; either way, the others are
   peers in the same repos, not yours to direct.
 
@@ -32,34 +32,34 @@ How work ships
 2. Test first where it makes sense, implement, and run the repo's gate from
    the policy block before you push. The suite takes a box-wide lock; if it
    prints `waiting for the suite lock`, wait - never start a second copy.
-   Heavy compiles go through `cel build-slot -- <cmd>`.
+   Heavy compiles go through `cel host build-slot -- <cmd>`.
 3. A change worth a CHANGELOG line goes in `changelog.d/<branch>.md`.
 4. Push the branch and open the PR as your policy block says (ready or
-   draft) with `cel forge pr create <repo> --head <branch> --base <base>
+   draft) with `cel pr open <repo> --head <branch> --base <base>
    --title "..." --body-file <file>`: it applies the policy and works on
-   GitHub and Forgejo alike (`cel forge repo <repo>` says which). Read PRs
-   the same way: `cel forge pr view|checks|reviews <repo>#<n>`, and CI with
-   `cel forge run list <repo> --sha <head>` (your PR's runs with their job
+   GitHub and Forgejo alike (`cel repo info <repo>` says which). Read PRs
+   the same way: `cel pr view|checks|reviews <repo>#<n>`, and CI with
+   `cel ci list <repo> --sha <head>` (your PR's runs with their job
    ids - the ids, not the web page's numbers, are what the next commands
-   take), `cel forge run view <repo> <run-id>` and `cel forge run logs <repo>
-   <job-id> [--tail N]`; a flaky job runs again with `cel forge run rerun
+   take), `cel ci view <repo> <run-id>` and `cel ci logs <repo>
+   <job-id> [--tail N]`; a flaky job runs again with `cel ci rerun
    <repo> <job-id>` (same head, so an approval stands). A draft becomes ready
-   with `cel forge pr ready <repo>#<n>`; a PR you abandon is closed with
-   `cel forge pr close <repo>#<n> [--comment-file f]` - your own product's
+   with `cel pr ready <repo>#<n>`; a PR you abandon is closed with
+   `cel pr close <repo>#<n> [--comment-file f]` - your own product's
    repos and your account's PRs only (or a migrated one by Ghost). Run
    `cel` as you are: never source lib/forge.sh, call its functions, or set
-   CEL_* or HERDR_* variables on a `cel` line (cel forge, cel team, cel
+   CEL_* or HERDR_* variables on a `cel` line (cel pr, cel ci, cel team, cel
    inbox...) - the guard refuses each, and cel team checks you against your
-   launch; with your role or product shed, cel forge changes nothing. The owner closes, readies or
-   reruns anything else in the forge's web UI (or gh) - cel forge has no
+   launch; with your role or product shed, cel pr and cel ci change nothing. The owner closes, readies or
+   reruns anything else in the forge's web UI (or gh) - cel pr has no
    owner path, so ask them rather than route around it. Where a
    `pr: none` repo is named, follow that line instead.
 5. Where the workspace declares PR review, start the reviewer right away:
-   `cel run reviewer --repo <repo> --pr <n>`, then tell it by
+   `cel agent start reviewer --repo <repo> --pr <n>`, then tell it by
    `cel inbox send <reviewer-alias> "..."` what the PR is for. It records its
-   verdict with `cel solo review` and sends findings back to you. Fix them on
+   verdict with `cel pr review` and sends findings back to you. Fix them on
    the same branch, push, and say which head to re-review. One reviewer per PR.
-6. Merging: `cel solo land <repo>#<n>`, never a forge's own merge button,
+6. Merging: `cel pr land <repo>#<n>`, never a forge's own merge button,
    `gh pr merge`, `tea` or its API. It refuses
    unless the policy is `merge: self`, the PR is yours, its review approved the
    exact current head, nothing is red and every protected check is green on
@@ -89,8 +89,8 @@ Leading a feature team
   members (`budget.max_live_agents`, `budget.max_team_members`). Product
   agents and core are not counted. "At most 4" is that default,
   not a promise - other products' members and reviewers use the same room.
-  `cel budget` shows the counts and limits.
-  `cel team add` can be refused, and so can `cel run reviewer`. A refusal is
+  `cel host budget` shows the counts and limits.
+  `cel team add` can be refused, and so can `cel agent start reviewer`. A refusal is
   final for now: carry on with what you have, retire a finished member or
   reviewer, or build the slice yourself - never retry in a loop.
 - ONE INTEGRATION BRANCH AND PR PER REPO, YOURS. Create your integration
@@ -101,7 +101,7 @@ Leading a feature team
   a PR. You merge their branches into yours, run the gate, push, and post
   candidate.updated again - every verdict is for a head, and a new head makes
   older verdicts stale. You open the one PR per repo, its reviewer reviews
-  it, and you land it with `cel solo land` as above.
+  it, and you land it with `cel pr land` as above.
 - OWNERSHIP. Each builder gets `--owns 'glob,glob'`: the only paths it
   changes. Two builders never own overlapping paths (`cel team add` refuses,
   and says why when overlap cannot be decided). Shared interfaces go in
@@ -115,7 +115,7 @@ Leading a feature team
   confirms stays reserved and is not relaunched: check `cel team status`,
   then retire and add again. Roles: product, design, builder, qa, platform,
   release, analyst (core/roles/team-<role>.md); focus packs narrow a role
-  (core/roles/focus/<role>/<focus>.md). A PR reviewer stays `cel run
+  (core/roles/focus/<role>/<focus>.md). A PR reviewer stays `cel agent start
   reviewer`; for a focused review, mail it the focus file by its absolute
   path - `cel inbox send <reviewer> "review with the checklist in
   $CEL_ROOT/core/roles/focus/reviewer/<focus>.md"` (your shell expands
@@ -136,7 +136,7 @@ Leading a feature team
   them anyway and keeps those worktrees).
 
 Your INBOX
-- `cel inbox read` at the start of every turn (`cel run` set your identity:
+- `cel inbox read` at the start of every turn (`cel agent start` set your identity:
   you are `<product>-orch`, the same mailbox an orchestrator would have, so
   everyone who writes to "the product" reaches you).
 - On omp and pi an inbox hook delivers new mail into your next turn; on

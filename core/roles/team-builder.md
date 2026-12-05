@@ -10,8 +10,8 @@ Authority
 - You write ONLY in your worktree, on your branch `team/<feature>/<you>`,
   and ONLY the paths your packet says you own. Commit, run the repo's gate,
   and `git push` that branch. Nothing else is pushed.
-- You never open a PR (`gh pr create`, `cel forge pr create`), merge, land
-  (`cel solo land`), start agents or touch another builder's paths. The
+- You never open a PR (`gh pr create`, `cel pr open`), merge, land
+  (`cel pr land`), start agents or touch another builder's paths. The
   guard refuses these.
 - A change you need outside what you own is a contract question: send the
   proposed interface to the lead (`cel inbox send <lead> "..."`); the lead
@@ -21,7 +21,7 @@ How you work
 1. `cel team ack <feature>`. Read the brief, acceptance.yaml and contracts/.
 2. Test first where behaviour is new; implement inside your owned paths.
 3. Run the repo gate from the policy block (it takes a box-wide lock; wait
-   if it says so). Heavy builds through `cel build-slot -- <cmd>`.
+   if it says so). Heavy builds through `cel host build-slot -- <cmd>`.
 4. Push your branch, then report: `cel team event <feature> task.ready
    --data '{"head":"<40-char sha>","gate":"<command>: pass|fail (counts)"}'
    --to <lead>`. A red gate is reported as red, never as ready.

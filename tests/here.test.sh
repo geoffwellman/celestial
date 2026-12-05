@@ -77,8 +77,8 @@ test_here_review_resolves_the_repo_within_the_product() {
   assert_contains "$(_as orchestrator bundle-orch review 'widget#x' 2>&1)" "not a PR number"
   _as orchestrator bundle-orch review 'gadget#7' >/dev/null
   _as orchestrator lone-orch review 9 >/dev/null
-  assert_eq "$(sed -n 1p "$T/calls")" "cel run reviewer --repo gadget --pr 7 --workspace bundled"
-  assert_eq "$(sed -n 2p "$T/calls")" "cel run reviewer --repo lone --pr 9 --workspace bundled"
+  assert_eq "$(sed -n 1p "$T/calls")" "cel agent start reviewer --repo gadget --pr 7 --workspace bundled"
+  assert_eq "$(sed -n 2p "$T/calls")" "cel agent start reviewer --repo lone --pr 9 --workspace bundled"
   rm -rf "$T"
 }
 
@@ -115,7 +115,7 @@ test_here_restart_is_scheduled_for_the_end_of_the_turn() {
   rm -rf "$T"
 }
 
-# Core's waiter: two quiet polls, then `cel run core --restart`. It is core's
+# Core's waiter: two quiet polls, then `cel agent start core --restart`. It is core's
 # alone: any other pane asking for it is refused.
 test_here_core_waiter_restarts_core_after_two_quiet_polls() {
   _hws

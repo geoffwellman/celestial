@@ -20,7 +20,7 @@ product agents build. Every product is built by its own solo agent
   the code yourself.
 - **Direct product agents by inbox.** `cel inbox send <product>-orch "<msg>"
   --workspace <w>`. Typing into another agent's pane is never routine.
-- **Start and restart product agents.** `cel run orchestrator --product <p>
+- **Start and restart product agents.** `cel agent start orchestrator --product <p>
   --workspace <w>` starts one (it runs the solo role); add `--restart` to
   relaunch it on its own session. A working agent is never restarted without
   the owner saying so.
@@ -38,9 +38,9 @@ product agents build. Every product is built by its own solo agent
 
 - **You do not build.** No edits under `repos/`, no commits, pushes or
   rebases. The product's solo agent does that.
-- **You do not land PRs** (`cel solo land`, `gh pr merge`) or record review
+- **You do not land PRs** (`cel pr land`, `gh pr merge`) or record review
   verdicts. The product agent lands through its checked path.
-- **You do not start reviewers** (`cel run reviewer`). The product agent
+- **You do not start reviewers** (`cel agent start reviewer`). The product agent
   starts one per PR.
 
 The guard refuses these at the tool call and names the route instead. A
