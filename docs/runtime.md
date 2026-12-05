@@ -54,7 +54,7 @@ Only the test suite may run a skewed runtime for any command, and only with
 switching `current` to its build, the checkout is ahead of the runtime, and
 that build can wait a long time behind the build slot. Mail does not stop for
 it: `cel inbox` (and with it every bash command that mails or reads mail -
-`cel decide`, `cel status`, `cel fleet`, `cel sessions`) is served by the
+`cel decide`, `cel here status`, `cel fleet`, `cel sessions`) is served by the
 installed runtime, with one line on stderr naming
 both commits, as long as that runtime speaks the checkout's mailbox protocol
 (its `cel version` against `MAILBOX_PROTOCOL` in `rust/crates/cel-format`). A

@@ -675,15 +675,20 @@ test_update_rt_a_refused_disk_switch_leaves_the_update_incomplete() {
 # failure prints.
 test_update_rt_build_waiting_for_the_slot_says_so_and_names_the_holder() {
   _urt_fixture || { _urt_cleanup; return 1; }
-  local err rc=0 holder
-  ( . "$CEL_ROOT/lib/boxguard.sh"; cd "$T" && cmd_build_slot -- sleep 3 ) &
+  local err="$T/update.err" rc=0 holder update
+  # The holder keeps the slot until told to let go ($T/release).
+  ( . "$_URT_REPO/lib/boxguard.sh"; cd "$T" && cmd_build_slot -- bash -c 'until [ -e "$0" ]; do sleep 0.1; done' "$T/release" ) &
   holder=$!
   for _ in $(seq 1 50); do [ -s "$CEL_BUILD_SLOT_DIR/slot-0.holder" ] && break; sleep 0.1; done
-  err="$(CEL_BUILD_SLOT_POLL=0.2 cmd_update 2>&1 >/dev/null)" || rc=$?
+  ( CEL_BUILD_SLOT_POLL=0.2 cmd_update >/dev/null 2>"$err" ) &
+  update=$!
+  for _ in $(seq 1 300); do grep -q "waiting for a build slot" "$err" 2>/dev/null && break; sleep 0.1; done
+  touch "$T/release"
   wait "$holder" || true
-  assert_eq "$rc" 0 || { echo "$err"; _urt_cleanup; return 1; }
-  assert_contains "$err" "build-slot: waiting for a build slot (1 in use box-wide, held by pid $holder since " || { _urt_cleanup; return 1; }
-  assert_contains "$err" " in $T: sleep 3)" || { _urt_cleanup; return 1; }
+  wait "$update" || rc=$?
+  assert_eq "$rc" 0 || { cat "$err"; _urt_cleanup; return 1; }
+  assert_contains "$(cat "$err")" "build-slot: waiting for a build slot (1 in use box-wide, held by pid $holder since " || { _urt_cleanup; return 1; }
+  assert_contains "$(cat "$err")" " in $T: bash -c until [ -e \"\$0\" ]; do sleep 0.1; done " || { _urt_cleanup; return 1; }
   assert_eq "$(_urt_current)" "$B" || { _urt_cleanup; return 1; }
   _urt_cleanup
 }

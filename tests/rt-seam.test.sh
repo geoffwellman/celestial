@@ -204,8 +204,10 @@ test_rt_seam_update_window_serves_mail_from_the_installed_runtime() {
   short="$(git -C "$CEL_ROOT" rev-parse --short HEAD)"
   "$CEL_ROOT/bin/cel" inbox send widget-orch "during the update" --from widget-pr-7-review --workspace demo >/dev/null 2>"$CEL_INBOX_DIR/err" || rc=$?
   assert_eq "$rc" 0 || { cat "$CEL_INBOX_DIR/err"; return 1; }
-  err="$(cat "$CEL_INBOX_DIR/err")"
+  # the window's own line comes first; what `send` itself says follows it
+  err="$(head -n 1 "$CEL_INBOX_DIR/err")"
   assert_eq "$err" "cel: runtime is ${_SEAM_OTHER:0:${#short}}, checkout is $short (cel update not finished): cel inbox served by the installed runtime, mailbox protocol 1" || return 1
+  assert_eq "$(grep -c 'served by the installed runtime' "$CEL_INBOX_DIR/err")" 1 || return 1
   assert_eq "$("$CEL_ROOT/bin/cel" inbox count --for widget-orch --workspace demo 2>/dev/null)" 1 || return 1
   out="$("$CEL_ROOT/bin/cel" inbox read --for widget-orch --workspace demo 2>/dev/null)" || return 1
   assert_contains "$out" "during the update" || return 1
