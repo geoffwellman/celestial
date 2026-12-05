@@ -1,6 +1,6 @@
 # shellcheck shell=bash
-# Dashboard v2, the page, served by the real dash server at / (/classic only
-# redirects there); every /api/ call the page makes is answered from
+# Dashboard v2, the classic page, served by the real dash server at /classic
+# for one release beside the app at / (tests/dash-app.test.sh); every /api/ call the page makes is answered from
 # tests/fixtures/dash-v2 by the browser driver (tests/lib/dash-v2-browser.mjs)
 # and recorded, so nothing here reaches a real inbox or decision.
 source "$CEL_ROOT/lib/common.sh"
@@ -54,14 +54,14 @@ _vp_run() { # <scenario> [fixture-dir]
 }
 _vpj() { printf '%s' "$OUT" | jq -r "$1"; }
 
-test_dash_v2page_is_the_front_door_and_classic_redirects() {
+test_dash_v2page_is_served_at_classic_beside_the_app() {
   _vp_boot
   local v2
-  v2="$(curl -sf -m 20 "http://127.0.0.1:$DASH_PORT/")"
+  v2="$(curl -sf -m 20 "http://127.0.0.1:$DASH_PORT/classic")"
   assert_contains "$v2" 'src="/v2.js"'
   assert_contains "$v2" 'src="/decisions.js"'
-  if printf '%s' "$v2" | grep -q 'href="/classic"'; then echo "v2 still links /classic"; return 1; fi
-  assert_eq "$(curl -s -o /dev/null -w '%{http_code} %{redirect_url}' "http://127.0.0.1:$DASH_PORT/classic")" "302 http://127.0.0.1:$DASH_PORT/"
+  # the front door is the app, not this page
+  if curl -sf -m 20 "http://127.0.0.1:$DASH_PORT/" | grep -q 'src="/v2.js"'; then echo "/ still serves the classic page"; return 1; fi
   # the token is spliced in, never the placeholder
   if printf '%s' "$v2" | grep -q '__CEL_CSRF__'; then echo "csrf placeholder left in the page"; return 1; fi
   curl -sf -m 20 "http://127.0.0.1:$DASH_PORT/v2.js" > "$T/v2.js"

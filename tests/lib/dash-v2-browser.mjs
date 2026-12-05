@@ -76,7 +76,7 @@ const main = async () => {
       return false;
     };
     const load = async () => {
-      await send('Page.navigate', { url: base + '/' });
+      await send('Page.navigate', { url: base + '/classic' });
       await sleep(300);
       return until(`window.V2READY && document.querySelector('#needsyou .nycard')`);
     };

@@ -44,8 +44,17 @@ const security = controlSecurity({
   trustedOrigins: process.env.CEL_DASH_TRUSTED_ORIGINS,
   csrfToken: process.env.CEL_DASH_CSRF_TOKEN,
 });
-// files the pages load by name; anything else under / is not served
+// files the classic page loads by name; anything else under / is not served
 const STATIC_FILES = new Set(['/decisions.js', '/decisions.css', '/v2.js', '/v2.css']);
+// THE APP (tools/dash/app): the factory screens on UI SDK. Vite builds it into
+// app/dist, and the build is committed - a box installs from git and serves
+// the build it pulled, with no npm and no network at install time. Each
+// screen's path loads the one index and the app routes in the browser; its
+// assets carry their content hash in the name, so they are cached for good.
+const APP_DIST = new URL('./app/dist/', import.meta.url);
+const APP_ROUTES = new Set(['/', '/pipelines', '/runs', '/decisions', '/risk']);
+const APP_ASSET = /^\/assets\/[A-Za-z0-9_-]+(\.[A-Za-z0-9_-]+)*\.(js|css)$/;
+const pathOf = (url) => String(url || '').split('?')[0];
 const UPDATE_DIR = process.env.CEL_UPDATE_DIR || join(process.env.XDG_DATA_HOME || join(homedir(), '.local/share'), 'cel/update');
 // the dashboard's own files (activity ring, seen marks, usage ring) and the
 // last good answers a restart serves first (saved.mjs), private to its user
@@ -57,15 +66,24 @@ const saved = createSaved(join(STATE_DIR, 'dash-saved'));
 // would never appear at all. It holds either a release version (`0.3.0`) or,
 // on the main channel, a distance and the sha the build came from
 // (`main+7 d43910c`): on main the tag never moves, so a version is not a thing
-// the chip can show.
-const updateChip = () => {
+// the chip can show. The classic page shows it as a chip, the app as a line.
+const updateAvailable = () => {
   try {
     const v = readFileSync(join(UPDATE_DIR, 'available'), 'utf8').trim();
     const main = /^main\+([0-9]+)\b/.exec(v);
-    if (main) return '<span id="upd" title="the steward saw new commits on main">main +' + main[1] + ' \u2192 cel update</span>';
-    if (!/^[0-9][0-9a-zA-Z.\-]*$/.test(v)) return '';
-    return '<span id="upd" title="the steward saw a newer release">update available v' + v + ' \u2192 cel update</span>';
-  } catch { return ''; }
+    if (main) return { main: main[1] };
+    return /^[0-9][0-9a-zA-Z.\-]*$/.test(v) ? { version: v } : null;
+  } catch { return null; }
+};
+const updateChip = () => {
+  const u = updateAvailable();
+  if (!u) return '';
+  if (u.main) return '<span id="upd" title="the steward saw new commits on main">main +' + u.main + ' \u2192 cel update</span>';
+  return '<span id="upd" title="the steward saw a newer release">update available v' + u.version + ' \u2192 cel update</span>';
+};
+const updateNote = () => {
+  const u = updateAvailable();
+  return !u ? '' : u.main ? `main +${u.main}: run cel update` : `update available v${u.version}: run cel update`;
 };
 
 const run = (cmd, args, timeout = 15000) =>
@@ -615,7 +633,7 @@ const logReq = (req, code) => {
 };
 
 // the v2 page's feeds and its one named-action door
-const v2 = createV2({ cfg, run, cached, cache, CEL_ROOT, INBOX_DIR, REGISTRY, agents, STATE_DIR, saved });
+const v2 = createV2({ cfg, run, cached, cache, CEL_ROOT, INBOX_DIR, REGISTRY, agents, STATE_DIR, saved, decisions });
 
 // /api/state is served warm, like the v2 feeds: the last answer at once, a
 // refresh behind it past CEL_DASH_STATE_TTL_MS (default the page refresh, at
@@ -757,6 +775,14 @@ const server = createServer(async (req, res) => {
         .end(req.method === 'HEAD' ? undefined : body);
       return;
     }
+    if ((req.method === 'GET' || req.method === 'HEAD') && APP_ASSET.test(pathOf(req.url))) {
+      const f = new URL('.' + pathOf(req.url), APP_DIST);
+      if (!existsSync(f)) { res.writeHead(404).end('not found'); return; }
+      const type = f.pathname.endsWith('.js') ? 'text/javascript' : 'text/css';
+      res.writeHead(200, { 'content-type': type + '; charset=utf-8', 'cache-control': 'public, max-age=31536000, immutable' })
+        .end(req.method === 'HEAD' ? undefined : readFileSync(f));
+      return;
+    }
     if (req.method === 'HEAD' && (req.url === '/api/state' || req.url.startsWith('/api/state?'))) {
       res.writeHead(200, { 'content-type': 'application/json' }).end();
       return;
@@ -780,16 +806,21 @@ const server = createServer(async (req, res) => {
       res.writeHead(200, { 'content-type': 'text/javascript', 'cache-control': 'no-store' }).end(body);
       return;
     }
-    if ((req.method === 'GET' || req.method === 'HEAD') && (req.url === '/' || req.url.startsWith('/?'))) {
-      // v2 is the front door. The shell is read per request, and no-store,
-      // so a deploy shows up on the next reload.
+    if ((req.method === 'GET' || req.method === 'HEAD') && APP_ROUTES.has(pathOf(req.url))) {
+      // The app is the front door. Its index is read per request, and
+      // no-store, so a deploy shows up on the next reload; it carries the
+      // browser's control token exactly as the classic page does.
+      const body = readFileSync(new URL('./index.html', APP_DIST), 'utf8')
+        .replace('__CEL_CSRF__', security.token).replace('__CEL_BUILD__', htmlText(cfg.build)).replace('__CEL_UPDATE__', htmlText(updateNote()));
+      res.writeHead(200, { 'content-type': 'text/html; charset=utf-8', 'cache-control': 'no-store, must-revalidate' })
+        .end(req.method === 'HEAD' ? undefined : body);
+    } else if ((req.method === 'GET' || req.method === 'HEAD') && pathOf(req.url) === '/classic') {
+      // The classic page, kept for one release beside the app: everything
+      // the app does not do yet (answering decisions, rooms, the composer).
       const body = readFileSync(new URL('./v2.html', import.meta.url), 'utf8')
         .replace('__CEL_CSRF__', security.token).replace('__CEL_BUILD__', htmlText(cfg.build)).replace('<!--UPDATE-CHIP-->', updateChip());
       res.writeHead(200, { 'content-type': 'text/html; charset=utf-8', 'cache-control': 'no-store, must-revalidate' })
         .end(req.method === 'HEAD' ? undefined : body);
-    } else if ((req.method === 'GET' || req.method === 'HEAD') && (req.url === '/classic' || req.url.startsWith('/classic?'))) {
-      // the retired classic page: a bookmark lands on the one dashboard
-      res.writeHead(302, { location: '/', 'cache-control': 'no-store' }).end();
     } else if (req.method === 'GET' && (req.url === '/api/state' || req.url.startsWith('/api/state?'))) {
       const w = wsOf(wsParam(req));
       if (!w) { res.writeHead(404).end('no such workspace'); return; }

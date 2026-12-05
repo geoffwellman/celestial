@@ -50,6 +50,17 @@ jobs:
         uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
         with:
           node-version: 24.21.0
+      - name: Build the dashboard app and compare it with the committed build
+        working-directory: tools/dash/app
+        run: |
+          npm ci --ignore-scripts --no-audit --no-fund
+          npm run typecheck
+          npm test
+          npm run build
+          # a box serves dist/ as it pulled it: the committed build must be
+          # exactly what these sources and this lock file make
+          git diff --exit-code -- dist
+          test -z "$(git status --porcelain -- dist)"
       - name: Install test prerequisites
         run: |
           sudo apt-get update -qq

@@ -35,9 +35,9 @@ _dd_boot() {
   done
   TOKEN="$(curl -sf "http://127.0.0.1:$DASH_PORT/api/session" | jq -r .csrfToken)"
 }
-# the v2 page and the decisions panel it loads from /decisions.js
+# the classic page and the decisions panel it loads from /decisions.js
 _dd_page() {
-  curl -sf -m 20 "http://127.0.0.1:$DASH_PORT/" && curl -sf -m 20 "http://127.0.0.1:$DASH_PORT/decisions.js"
+  curl -sf -m 20 "http://127.0.0.1:$DASH_PORT/classic" && curl -sf -m 20 "http://127.0.0.1:$DASH_PORT/decisions.js"
 }
 _dd_down() {
   # the server runs under its own process group (_dash_launch): stop and join it,
