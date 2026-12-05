@@ -51,7 +51,7 @@ import sys
 VERB_COMMANDS = {
     "afk", "decide", "drive", "effects", "forge", "gateway", "here",
     "host", "inbox", "learn", "pages", "plugins", "review", "run", "serve",
-    "services", "sessions", "solo", "team", "watchdog", "ws",
+    "services", "sessions", "solo", "team", "ws",
 }
 
 LABEL_ALT = r"""(?:"[^"\n]*"|'[^'\n]*'|[A-Za-z0-9_.*-]+)"""

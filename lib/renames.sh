@@ -31,6 +31,7 @@ CEL_RENAMES=(
   "box=host"
   "build-slot=host build-slot"
   "budget=host budget"
+  "watchdog=steward guard"
 )
 
 # Is `cel <w1> [<w2>]` an old spelling? On a hit sets _CEL_RENAME_N (how many

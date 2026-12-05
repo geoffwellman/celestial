@@ -264,9 +264,9 @@ test_d_sudo_through_the_libraries() { source "$CEL_ROOT/lib/common.sh"; sudo -n 
   assert_eq "$(cat "$T/rc")" 1 || { printf '%s\n' "$out"; rm -rf "$T"; return 1; }
   [ ! -e "$T/real-ran" ] || { echo "a real program ran: $(cat "$T/real-ran")"; rm -rf "$T"; return 1; }
   assert_contains "$out" "FAIL test_a_watchdog_install"
-  assert_contains "$out" "cel watchdog install runs as root"
+  assert_contains "$out" "cel steward guard install runs as root"
   assert_contains "$out" "FAIL test_b_watchdog_uninstall"
-  assert_contains "$out" "cel watchdog uninstall runs as root"
+  assert_contains "$out" "cel steward guard uninstall runs as root"
   assert_contains "$out" "FAIL test_c_a_bare_sudo"
   assert_contains "$out" "FAIL test_d_sudo_through_the_libraries"
   assert_contains "$out" "cel test fence: refused sudo -n true"

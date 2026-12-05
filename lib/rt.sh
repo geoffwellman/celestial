@@ -37,6 +37,10 @@ fi
 RT_UNITS=(cel-sandbox-proxy.service cel-sandbox-lifecycle.service)
 # Commands that are never handed over, whatever the table says.
 RT_NEVER=" setup update version --version -v doctor shellenv "
+# ...nor these verbs of a ported command. `cel steward guard` is root's
+# (bin/cel runs it as root, and root never runs the owner's runtime binary),
+# and `cel steward failed` is a unit's two-line counter: both stay in bash.
+RT_NEVER_VERBS=("steward guard" "steward failed")
 
 RT_TARGET=x86_64-unknown-linux-musl
 RT_BINARIES=(cel cel-watchdog cel-agent)
@@ -102,6 +106,7 @@ rt_ported() { # <args...>
   local one="${1:-}" two="${1:-} ${2:-}" e
   [ -n "$one" ] || return 1
   case "$RT_NEVER" in *" $one "*) return 1 ;; esac
+  for e in "${RT_NEVER_VERBS[@]}"; do [ "$e" != "$two" ] || return 1; done
   for e in "${RT_PORTED[@]}"; do
     [ "$e" = "$one" ] || [ "$e" = "$two" ] && return 0
   done
