@@ -172,6 +172,7 @@ test_upgrade_rewrites_a_service_without_its_failure_notice() {
 # or none installed, is left alone and says nothing.
 test_steward_guard_check_restarts_a_stopped_timer_with_one_notice() {
   _st_setup
+  CEL_STEWARD_NOW="$(TZ=UTC date -d '2026-10-03 09:00:00' +%s)"
   _steward_timer_notice() { printf '%s|%s\n' "$1" "$2" >> "$T/notices"; }
   # none installed
   steward_guard_check
