@@ -182,8 +182,8 @@ test_dash_proxy_never_logs_the_control_token() {
 # Box-level rows (box services, subscriptions) belong to the box, not to a
 # workspace: one Box panel, never repeated in a workspace's services list.
 #
-# Two workspaces, one box service and one workspace service, so the partition
-# is visible in one fixture.
+# Two workspaces, two host services (one tagged with the old "box" value) and
+# one workspace service, so the partition is visible in one fixture.
 _dash_box_boot() { # <this-workspace>
   local me="$1"
   T="$(mktemp -d)"
@@ -191,7 +191,7 @@ _dash_box_boot() { # <this-workspace>
   cat >"$T/bin/cel" <<'EOF'
 #!/usr/bin/env bash
 case "$1" in
-  services) printf '%s\n' '[{"name":"builder","port":5173,"state":"up","kind":"declared","workspace":"alpha"},{"name":"cel-auth-broker","port":47311,"state":"healthy","kind":"box","workspace":"box"}]' ;;
+  services) printf '%s\n' '[{"name":"builder","port":5173,"state":"up","kind":"declared","workspace":"alpha"},{"name":"cel-auth-broker","port":47311,"state":"healthy","kind":"box","workspace":"box"},{"name":"cel-gateway","port":47312,"state":"healthy","kind":"host","workspace":"host"}]' ;;
   quota) printf '%s\n' '{"subscriptions":[{"provider":"claude","account":"acct-A","label":"acct-A","source":"cliproxy","windows":[{"name":"5h","scope":null,"used_pct":12,"resets_at":"2026-09-18T09:00:00Z"},{"name":"7d","scope":"Fable","used_pct":59,"resets_at":"2026-09-19T19:00:00Z"}],"extra":{"state":"enabled","reason":""}},{"provider":"codex","account":"acct-B","label":"acct-B","source":"omp","windows":[{"name":"7d","scope":null,"used_pct":3,"resets_at":null}],"extra":{"state":"enabled","reason":""}}],"balances":[]}' ;;
   gateway) [ "$2" = panel ] && printf '%s\n' '{"url":"http://127.0.0.1:47411/management.html","ssh":"ssh -L 47411:127.0.0.1:47411 box"}' ;;
   *) printf '{}\n' ;;
@@ -228,11 +228,12 @@ EOF
   STATE="$(curl -sf "http://127.0.0.1:$DASH_PORT/api/state")"
 }
 
-# The box row is in the Box panel, never in the
-# workspace's own services list, and the subscriptions come with it.
+# The host rows are in the Box panel, never in the workspace's own services
+# list - tagged "host", or "box" as they were before the rename - and the
+# subscriptions come with them.
 test_dash_box_panel_is_drawn_once_apart_from_workspace_services() {
   _dash_box_boot alpha
-  assert_eq "$(printf '%s' "$STATE" | jq -r '[.boxServices[].name] | join(",")')" "cel-auth-broker"
+  assert_eq "$(printf '%s' "$STATE" | jq -r '[.boxServices[].name] | join(",")')" "cel-auth-broker,cel-gateway"
   assert_eq "$(printf '%s' "$STATE" | jq -r '[.services[].name] | join(",")')" "builder"
   _dash_shutdown
 }

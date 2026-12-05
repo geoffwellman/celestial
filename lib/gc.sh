@@ -15,7 +15,7 @@ _CEL_GC=1
 # shellcheck source=lib/orphans.sh
 . "${BASH_SOURCE[0]%/*}/orphans.sh"   # cel gc --orphans
 # shellcheck source=lib/box.sh
-. "${BASH_SOURCE[0]%/*}/box.sh"   # cel gc --box
+. "${BASH_SOURCE[0]%/*}/box.sh"   # cel gc --host
 # shellcheck source=lib/run.sh
 . "${BASH_SOURCE[0]%/*}/run.sh"   # the reviewer registry cel run writes
 # shellcheck source=lib/memory.sh

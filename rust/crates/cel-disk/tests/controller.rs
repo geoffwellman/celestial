@@ -598,6 +598,34 @@ fn installed_cli_change_between_capability_and_sweep_cannot_swap_runtime() {
         .any(|c| c.len() >= 3 && c[1..3] == ["box", "sweep-docker"]));
 }
 
+// A packet pinned from a checkout that has lib/renames.sh knows `cel host`;
+// one pinned before it (the fixture above) only `cel box`. Each is asked in
+// its own words, so neither sees an unknown command or a rename warning.
+#[test]
+fn packet_with_renames_is_asked_as_host() {
+    let mut fx = Fx::new();
+    write_mode(
+        &fx.h.join(".local/lib/renames.sh"),
+        "# private fixture library\n",
+        0o600,
+    );
+    let uid = unsafe { libc::getuid() };
+    let digest = files::runtime_files(&fx.bin.join("cel"), uid).unwrap().1;
+    fx.data
+        .insert("docker_runtime_sha256".into(), json!(digest));
+    fx.configure();
+    assert_eq!(fx.run(Some("docker-sweep")), 0);
+    assert_eq!(fx.state()["producers"]["docker-sweep"]["status"], "ok");
+    let cmds = fx.commands();
+    assert!(cmds
+        .iter()
+        .any(|c| c.len() >= 3 && c[1..3] == ["host", "docker-safety"]));
+    assert!(cmds
+        .iter()
+        .any(|c| c.len() >= 3 && c[1..3] == ["host", "sweep-docker"]));
+    assert!(!cmds.iter().any(|c| c.len() >= 2 && c[1] == "box"));
+}
+
 #[test]
 fn changed_sourced_cli_library_fails_before_dispatch() {
     let fx = Fx::new();

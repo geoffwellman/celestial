@@ -58,7 +58,7 @@ go through the table: they are what repairs the runtime.
   pins the compiler and the `x86_64-unknown-linux-musl` target. `cel setup`
   installs it with the rustup that `agents.yaml` pins (entry `cargo`).
 * **Build.** `cel update` and `cel setup` run, from `rust/`:
-  `cel build-slot -- cargo build --release --locked --target x86_64-unknown-linux-musl --manifest-path Cargo.toml`,
+  `cel host build-slot -- cargo build --release --locked --target x86_64-unknown-linux-musl --manifest-path Cargo.toml`,
   with `CARGO_TARGET_DIR=~/.cache/cel/target` (outside the checkout, so the
   update's clean-tree check still passes) and `CEL_BUILD_COMMIT` set to the
   commit being built.
@@ -142,7 +142,7 @@ which is gitignored.
 ## Testing
 
 `/bin/bash tests/run.sh` (unfiltered) builds the runtime for the checkout
-through `cel build-slot` unless the box's `current` already is that commit,
+through `cel host build-slot` unless the box's `current` already is that commit,
 runs `cargo test --locked` and the dependency fence, and counts all of it as
 one test. It installs nothing: the box's runtime folders are never written by
 the suite. Without cargo it fails with `cargo not found: run cel setup`.

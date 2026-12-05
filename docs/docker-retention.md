@@ -1,8 +1,8 @@
 # Docker image retention and producer ownership
 
-`cel box docker-safety` returns the version-1 JSON consumer contract, including
+`cel host docker-safety` returns the version-1 JSON consumer contract, including
 the resolved `keep_file`, `keep_dir`, `lock_file`, and `keep_label` (`cel.keep=true`).
-`cel box sweep-docker [--dry-run]` runs only the Docker sweep, prints a byte
+`cel host sweep-docker [--dry-run]` runs only the Docker sweep, prints a byte
 count (an upper bound in dry runs), and exits nonzero on unknown observations
 or mutation failure; exit 2 means Docker is unavailable. No image/system,
 container or volume prune is used; build cache is cleared by
@@ -37,7 +37,8 @@ file or the global operator file.** Each selected `*.patterns` file contains
 newline-delimited `repository:tag` shell globs (`*`, `?`, bracket sets/ranges);
 blank lines and lines starting `#` are ignored. Patterns are data, never shell
 code or filesystem expansions. Temporary files must not end in `.patterns`.
-`CEL_BOX_DOCKER_KEEP_FILE` and `CEL_BOX_DOCKER_KEEP_DIR` select explicit paths;
+`CEL_HOST_DOCKER_KEEP_FILE` and `CEL_HOST_DOCKER_KEEP_DIR` (or their old names,
+`CEL_BOX_DOCKER_KEEP_FILE` and `CEL_BOX_DOCKER_KEEP_DIR`, until v0.7) select explicit paths;
 missing explicit paths, unreadable/malformed declarations, selected symlinks
 (including ancestors), failed inventory, unknown labels/tags, or failed
 container inspection refuse all Docker mutation. Absent default paths are

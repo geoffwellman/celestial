@@ -168,16 +168,26 @@ test_budget_classifies_by_role() {
 
 test_cel_budget_prints_counts_against_limits() {
   _bud; _roster core widget-orch /w/.cel/teams/login
-  local out
-  out="$("$CEL_ROOT/bin/cel" budget)"
+  local out old err rc=0 orc=0
+  out="$("$CEL_ROOT/bin/cel" host budget)"
   assert_contains "$out" "helpers       1 of 8"
   assert_contains "$out" "live agents   3  (product 1, core 1: shown, not counted)"
   assert_contains "$out" "team members  1 of 4"
   assert_contains "$out" "memory        admits"
-  out="$("$CEL_ROOT/bin/cel" budget --json)"
+  # the old spelling: the same stdout, and its new name once on stderr
+  old="$("$CEL_ROOT/bin/cel" budget 2>"$T/err")"
+  err="$(cat "$T/err")"
+  assert_eq "$old" "$out"
+  assert_eq "$err" "cel budget is now cel host budget (old name works until v0.7)"
+  out="$("$CEL_ROOT/bin/cel" host budget --json)"
   assert_eq "$(jq -r '[.live.total, .live.helpers, .limits.max_live_agents, .live.members, .memory.admit] | @tsv' <<< "$out")" $'3\t1\t8\t1\ttrue'
+  assert_eq "$("$CEL_ROOT/bin/cel" budget --json 2>/dev/null)" "$out"
   touch "$T/herdr-down"
-  assert_fails "$CEL_ROOT/bin/cel" budget
+  assert_fails "$CEL_ROOT/bin/cel" host budget
+  # and the same refusal, exit code included
+  "$CEL_ROOT/bin/cel" host budget >/dev/null 2>&1 || rc=$?
+  "$CEL_ROOT/bin/cel" budget >/dev/null 2>&1 || orc=$?
+  assert_eq "$orc" "$rc"
   rm -rf "$T"
 }
 

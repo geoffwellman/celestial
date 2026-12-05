@@ -156,6 +156,35 @@ MD
   rm -rf "$T"
 }
 
+# A RENAMED COMMAND (lib/renames.sh) still runs, so the checker does not call
+# it missing; it says what it is called now. The docs show the new name, and
+# the old one only on a line that says it was renamed. The new verbs are read
+# like any other.
+test_docs_check_reports_old_names_with_their_new_ones() {
+  local T; T="$(mktemp -d)"
+  cat >"$T/doc.md" <<'MD'
+```sh
+cel box space --json
+cel build-slot -- cargo test
+cel budget --json
+cel host space · diag · docker-safety · sweep-docker
+cel host build-slot -- cargo test && cel host budget --json
+cel host nosuch
+```
+Renamed: `cel box` is `cel host`, and `cel build-slot` is `cel host build-slot`.
+MD
+  local out rc=0
+  out="$(_docs_check "$T/doc.md" 2>/dev/null)" || rc=$?
+  assert_eq "$rc" 1 || { rm -rf "$T"; return 1; }
+  local w
+  for w in "doc.md:2: cel box: renamed - now cel host" "doc.md:3: cel build-slot: renamed - now cel host build-slot" \
+           "doc.md:4: cel budget: renamed - now cel host budget" "doc.md:7: cel host nosuch: no such verb"; do
+    assert_contains "$out" "$w" || { rm -rf "$T"; return 1; }
+  done
+  assert_eq "$(printf '%s\n' "$out" | wc -l | tr -d ' ')" 4 || { printf '%s\n' "$out" >&2; rm -rf "$T"; return 1; }
+  rm -rf "$T"
+}
+
 # `cel help` NAMES EVERY COMMAND bin/cel DISPATCHES. Each alternative of each
 # label in the top-level case (flags, help itself and the retired `work` and
 # `history` aside) must appear in the usage text as `cel <command>`.
