@@ -62,13 +62,15 @@ _update_runtime() { # <previous commit>
 # checkout's); the sandbox units (rewritten only when they or their key file
 # differ) - or, on a runtime without their jobs, stopped; the persistent Rust
 # units (each restarted at most once, only when the runtime they were last
-# started for is not `current`, or its files changed); the watchdog note; and
-# the disk timers' drop-ins (rewritten only when they differ); the
-# local-docker image (built only when missing or from another Dockerfile,
-# skipped without Docker - sandbox_image_ensure); the config sections
-# renamed since the box was configured (_update_config_sections); and the
-# retired delegation ledgers, archived (_update_archive_ledgers). Every step
-# runs even when one before it failed; any failure fails the pass.
+# started for is not `current`, or its files changed); the watchdog note;
+# the disk timers' drop-ins (rewritten only when they differ); the decide
+# bridge's timer (written and enabled only when its units differ -
+# install_decide_bridge_units); the local-docker image (built only when
+# missing or from another Dockerfile, skipped without Docker -
+# sandbox_image_ensure); the config sections renamed since the box was
+# configured (_update_config_sections); and the retired delegation ledgers,
+# archived (_update_archive_ledgers). Every step runs even when one before it
+# failed; any failure fails the pass.
 _update_reconcile() {
   local rc=0
   _update_config_sections
@@ -85,6 +87,7 @@ _update_reconcile() {
   fi
   boxguard_wd_update_note "$(rt_bin_dir)/cel-watchdog"
   _update_disk_units || rc=1
+  install_decide_bridge_units || rc=1
   sandbox_image_ensure || rc=1
   _update_archive_ledgers
   return "$rc"

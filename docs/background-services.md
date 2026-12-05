@@ -153,6 +153,60 @@ that was told has the item taken down. A runner waiting in the queue names
 the same live holder in its own waiting line, and repeats it with the
 holder's directory after `CEL_SUITE_WAIT_WARN` seconds (default 120).
 
+## The decide bridge
+
+`cel decide bridge tick` mirrors every open `cel decide` question, from every
+workspace, into the owner's Focus Flow Inbox, and records his answers there
+back here. It is a host service, not an agent: the `cel-decide-bridge` user
+timer (installed by `cel setup` and every `cel update`) runs one pass a
+minute, and a pass does nothing until the owner switches it on by writing
+the gateway's URL and token into the bridge's own folder, from his own
+terminal:
+
+```bash
+d=~/.local/share/cel/decide-bridge
+mkdir -p "$d" && chmod 700 "$d"
+printf '%s\n' 'https://<your Focus Flow gateway>' > "$d/url"
+( umask 077; cat > "$d/token" )   # paste the token, Enter, then Ctrl-D
+```
+
+Removing `url` switches it off. The URL must be `https://`; plain `http` is
+refused and nothing is sent. The URL and token are **not** read from
+`~/.local/share/cel/config.yaml`: that file is one agents can edit, and a
+URL there would send the real token to, and take "owner answers" from, any
+server. A `decide.bridge` entry there is ignored, and `cel doctor` warns
+about it.
+
+The token reaches `curl` on its stdin, never its command line or a log. The
+guard keeps agents out of the bridge's folder - reading the token, or
+editing `url` to point the bridge elsewhere - however its path is spelt,
+where it can tell, and out of every process's `/proc/<pid>/environ` and
+`cmdline`. That protection is **best-effort, not a hard boundary**: an agent
+runs as the same user as the bridge, and a path built cleverly enough
+escapes any text rule.
+
+Nothing else depends on secrecy. The owner's Focus Flow answers are
+recorded only inside the bridge's own pass: `cel decide answer` has no
+option to record one (`--via` and `--answer-id` are refused, whoever runs
+it). A pass records only what his Focus Flow answers say, so whoever starts
+one gains nothing but an early poll; the guard refuses `cel decide bridge`
+to agents all the same.
+
+Each pass:
+
+| Step | What it does |
+|---|---|
+| **answers** | polls `GET /gateway/inbox/answers?source=celestial&cursor=…` (`{batches, cursor, has_more}`). An answer to an open question is recorded as the owner (`me:`, else `owner`), `via: focus_flow` with the Focus Flow answer id, and mailed to the asker as any answer is. One to a question already closed here is dropped and its card withdrawn: the first answer wins. An `undone` of an answer it recorded files the same question again (`reasked_from` names the old one) and tells the asker and root; nothing reopens silently. The cursor is saved only after its page is applied, and an answer seen twice (by its id) is recorded once |
+| **mirror** | posts each open question that is the owner's (unrouted, or routed to this login's person) as a `decision` card, `ref` its decide id, 50 a call - only the new and changed ones (`state.json` keeps each card's content hash). A question with no options is answered in words; one with more than nine sends the first nine, allows words, and says in its summary that the rest are in `cel decide list`. A question answered, dropped, withdrawn or superseded here has its card withdrawn |
+
+A card Focus Flow refuses as invalid is counted by `cel doctor` and posted
+again when the question changes, or once a day. Two passes never overlap; a
+failure is logged once per kind (`journalctl --user -u cel-decide-bridge`)
+until a pass succeeds again, and never mailed; while Focus Flow is
+unreachable the bridge backs off, from a minute up to thirty. `cel doctor`
+shows whether it is configured, its last pass, how many cards it mirrors,
+and its last error.
+
 ## Servers — started on demand, kept alive by the steward
 
 With a systemd user manager the dashboard and both pages tiers are installed

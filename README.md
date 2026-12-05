@@ -214,7 +214,7 @@ stderr (the table is `lib/renames.sh`):
 | `cel team start · add · ack · event · verdict · status · retire · close · cap` | a [feature team](docs/feature-teams.md#feature-teams) under the product's lead |
 | `cel inbox send · read · count · watch · wait` | agent messages that never type into a pane; `--all-workspaces` for core |
 | `cel inbox open [--ranked] · resolve · whoami · prune · migrate` | decisions stay open until resolved; reading one does not answer it |
-| `cel decide ask · list · answer · drop · withdraw · confirm` | the owner's one queue of decisions, every workspace; `ask --pr <repo>#<n>` holds that PR's nudges |
+| `cel decide ask · list · answer · drop · withdraw · confirm` | the owner's one queue of decisions, every workspace; `ask --pr <repo>#<n>` holds that PR's nudges; mirrored into Focus Flow by the [decide bridge](docs/background-services.md#the-decide-bridge) when configured |
 | `cel agent list --orchestrators · tail · send · receipt` | see an orchestrator's conversation (from its session file) and mail it as owner, with a receipt |
 | `cel afk on · off · status · log · resolve-thread · rebase-retry` | away from keyboard: the factory may land approved, green, gate-verified PRs and rebase ones pushed behind - nothing else |
 | **PRs** | |

@@ -1306,6 +1306,14 @@ cmd_doctor() {
     c_err "$stline"; fail=1
   fi
 
+  # THE DECIDE BRIDGE (lib/decide_bridge.sh): configured or not, its last
+  # pass and its last error. A warning at worst - the decisions are all
+  # still in cel decide list and on the dashboard.
+  # shellcheck source=lib/decide_bridge.sh
+  . "${BASH_SOURCE[0]%/*}/decide_bridge.sh"
+  local dbline
+  if dbline="$(decide_bridge_doctor_line)"; then c_ok "$dbline"; else c_warn "$dbline"; fi
+
   # A GC that can identify nothing is invisible otherwise: it prints the same
   # summary as one with nothing to do. This is the last sweep's reading, not a
   # sweep of its own - doctor must not take the registry lock to run.
