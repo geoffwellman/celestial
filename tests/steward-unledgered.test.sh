@@ -25,7 +25,7 @@ _ul_box() {
   mkdir -p "$CEL_SERVE_STATE" "$X/proc" "$X/cgroup" "$X/alpha/repos/widget/web" "$X/alpha/products/bundle" \
     "$X/alpha/.cel/solo/bundle" "$X/alpha/notes" "$X/elsewhere"
   # every fixture server pid is a live process in the fake /proc
-  serve_fixture_alive $(seq 3900001 3900060)
+  serve_fixture_alive $(seq 3900001 3900099)
   printf '#!/usr/bin/env bash\nexit 0\n' > "$CEL_SERVE_SYSTEMCTL"; chmod +x "$CEL_SERVE_SYSTEMCTL"
   printf 'workspaces:\n  alpha: {path: "%s/alpha"}\n' "$X" > "$CEL_REGISTRY"
   printf 'name: alpha\nrepos: [{name: widget}, {name: slots, lane: builder}]\nproducts:\n  - {name: bundle, repos: [widget, slots]}\n' \
