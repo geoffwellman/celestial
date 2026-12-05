@@ -1,0 +1,2 @@
+### Fixed
+- A reviewer can run cargo when its launch's PATH lacks rustup's folder (a Rex script's or the steward's often does): `cargo`, plain or in `cel build-slot`, said `exec: cargo: not found`. Every reviewer launch, in any workspace or repo, now puts `${CARGO_HOME:-~/.cargo}/bin` on its PATH after the reviewer cargo shim's folder, and the shim runs that folder's cargo (else the next cargo on PATH). With neither, it says where it looked and fails.

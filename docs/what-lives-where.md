@@ -26,7 +26,11 @@ workspace crate another PR's checkout compiled there as this one's whenever
 this checkout's files are older, so a reviewer's `cargo` is the plane's
 `tools/reviewers/bin/cargo`, first on its PATH: it runs the real cargo through
 `rt_cargo` (`lib/rt.sh`), which recompiles the workspace's own crates when
-another checkout or commit built there last ([runtime](runtime.md)). Nothing
+another checkout or commit built there last ([runtime](runtime.md)). The real
+cargo is rustup's, `${CARGO_HOME:-~/.cargo}/bin/cargo`, which every reviewer
+launch also puts on its PATH after the shim's folder, whatever PATH the
+launch came with; else the next cargo on PATH; with neither, the shim says
+where it looked and fails. Nothing
 prunes these folders: `cel gc` sweeps only `~/.cache/cel/target`, and cannot
 tell whether a reviewer is building in one. They grow without bound as
 dependencies and toolchains change. Check them with

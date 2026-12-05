@@ -35,7 +35,8 @@ test_reviewer_cargo_is_the_planes_shim_and_only_a_reviewers() {
 # runs `cargo clean` - with the lock's descriptor still open - which is the
 # reviewer's shim, the plane's code, whose rt_cargo then waited for that same
 # lock forever, holding the box's build slot. A fake cargo that records what
-# it ran. -> T, TGT, BIN (the fake's folder), RAN
+# it ran, where the shim looks for rustup's (CARGO_HOME=$T, so $T/bin). -> T,
+# TGT, BIN (the fake's folder), RAN
 _rc_fake_cargo() {
   T="$(mktemp -d)" && T="$(cd "$T" && pwd -P)"
   TGT="$T/target" BIN="$T/bin" RAN="$T/ran"
@@ -60,7 +61,7 @@ _rc_old_rt_cargo() { # <cargo args...>
 test_reviewer_cargo_under_an_old_rt_cargo_holding_the_lock_does_not_wait_for_it() {
   _rc_fake_cargo
   local rc=0
-  ( export PATH="$CEL_ROOT/tools/reviewers/bin:$BIN:$PATH" CARGO_TARGET_DIR="$TGT"
+  ( export PATH="$CEL_ROOT/tools/reviewers/bin:$BIN:$PATH" CARGO_TARGET_DIR="$TGT" CARGO_HOME="$T"
     timeout 20 bash -c "$(declare -f _rc_old_rt_cargo); T='$T' TGT='$TGT'; _rc_old_rt_cargo clean --workspace" ) || rc=$?
   assert_eq "$rc" 0 || { echo "the shim under an old rt_cargo waited for its caller's lock (124: timed out)"; rm -rf "$T"; return 1; }
   assert_eq "$(cat "$RAN")" "clean --workspace" || { rm -rf "$T"; return 1; }
@@ -74,11 +75,64 @@ test_reviewer_cargo_still_waits_for_a_lock_another_build_holds() {
   flock "$TGT/.cel-checkout.lock" sleep 3 &
   sleep 0.5
   t0=$SECONDS
-  ( cd "$T/ws" && PATH="$CEL_ROOT/tools/reviewers/bin:$BIN:$PATH" CARGO_TARGET_DIR="$TGT" timeout 20 cargo test ) || rc=$?
+  ( cd "$T/ws" && PATH="$CEL_ROOT/tools/reviewers/bin:$BIN:$PATH" CARGO_TARGET_DIR="$TGT" CARGO_HOME="$T" timeout 20 cargo test ) || rc=$?
   wait
   assert_eq "$rc" 0 || { rm -rf "$T"; return 1; }
   [ $((SECONDS - t0)) -ge 2 ] || { echo "the shim did not wait for another build's lock"; rm -rf "$T"; return 1; }
   assert_eq "$(cat "$RAN")" "test" || { rm -rf "$T"; return 1; }
+  rm -rf "$T"
+}
+
+# THE REAL CARGO IS RUSTUP'S, wherever the launch came from. A reviewer's
+# launch PATH is its caller's (a Rex script, the steward's unit), which need
+# not hold ~/.cargo/bin: the shim, having stepped past itself, found no cargo.
+# A box whose only cargo is rustup's, in a HOME of its own and a PATH without
+# it: a reviewer's `cel build-slot -- cargo test`, from a repo outside this
+# one, reaches that cargo through the shim. -> T, FAKE (the cargo's log)
+_rc_rustup_only_box() {
+  T="$(mktemp -d)" && T="$(cd "$T" && pwd -P)"
+  FAKE="$T/ran"
+  mkdir -p "$T/home/.cargo/bin" "$T/repo"
+  : >"$T/repo/Cargo.toml"
+  cat >"$T/home/.cargo/bin/cargo" <<EOF
+#!/usr/bin/env bash
+case "\$1" in
+  locate-project) printf '%s/Cargo.toml\n' "\$PWD" ;;
+  *) printf '%s %s\n' "\$0" "\$*" >>'$FAKE' ;;
+esac
+EOF
+  chmod +x "$T/home/.cargo/bin/cargo"
+}
+_rc_rustup_only() { # <command...> - as a reviewer on that box
+  ( unset CARGO_HOME
+    export HOME="$T/home" PATH=/usr/bin:/bin
+    _rc_as reviewer "$T/target" "$@" )
+}
+test_reviewer_cargo_reaches_rustups_cargo_in_the_build_slot() {
+  _rc_rustup_only_box
+  _rc_rustup_only /bin/bash -c "cd '$T/repo' && cel build-slot -- cargo test --locked" || { cat "$FAKE" 2>/dev/null; rm -rf "$T"; return 1; }
+  assert_eq "$(cat "$FAKE" 2>/dev/null)" "$T/home/.cargo/bin/cargo test --locked" || { rm -rf "$T"; return 1; }
+  # rustup's folder is on the reviewer's PATH, after the shim's
+  case ":$(_rc_rustup_only /bin/bash -c 'printf %s "$PATH"'):" in
+    *":$CEL_ROOT/tools/reviewers/bin:"*":$T/home/.cargo/bin:"*) ;;
+    *) echo "the reviewer's PATH does not hold rustup's folder after the shim's"; rm -rf "$T"; return 1 ;;
+  esac
+  # CARGO_HOME, when the launch has one, is where rustup put it
+  mv "$T/home/.cargo" "$T/cargo-home"; : >"$FAKE"
+  ( unset CARGO_HOME; export CARGO_HOME="$T/cargo-home" HOME="$T/home" PATH=/usr/bin:/bin
+    _rc_as reviewer "$T/target" /bin/bash -c "cd '$T/repo' && cargo test" ) || { rm -rf "$T"; return 1; }
+  assert_eq "$(cat "$FAKE")" "$T/cargo-home/bin/cargo test" || { rm -rf "$T"; return 1; }
+  rm -rf "$T"
+}
+# No cargo at all: the shim says where it looked, and fails.
+test_reviewer_cargo_without_any_cargo_says_so() {
+  _rc_rustup_only_box
+  rm -f "$T/home/.cargo/bin/cargo"
+  local out rc=0
+  out="$(_rc_rustup_only /bin/bash -c "cd '$T/repo' && cargo test" 2>&1)" || rc=$?
+  [ "$rc" -ne 0 ] || { echo "a reviewer without cargo succeeded"; rm -rf "$T"; return 1; }
+  assert_contains "$out" "no cargo for this reviewer" || { rm -rf "$T"; return 1; }
+  assert_contains "$out" "$T/home/.cargo/bin" || { rm -rf "$T"; return 1; }
   rm -rf "$T"
 }
 
