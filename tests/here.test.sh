@@ -82,11 +82,11 @@ test_here_review_resolves_the_repo_within_the_product() {
   rm -rf "$T"
 }
 
-# Landing takes the one checked path, cel solo land, whatever the mode says.
+# Landing takes the one checked path, cel pr land, whatever the mode says.
 test_here_land_takes_the_solo_checked_path() {
   _hws
   _as orchestrator lone-orch land 3 >/dev/null
-  assert_eq "$(sed -n 1p "$T/calls")" "cel solo land lone#3 --workspace bundled" || { rm -rf "$T"; return 1; }
+  assert_eq "$(sed -n 1p "$T/calls")" "cel pr land lone#3 --workspace bundled" || { rm -rf "$T"; return 1; }
   assert_contains "$(_as orchestrator lone-orch land 3 --gate-from-ci 2>&1)" "takes no extra flags"
   rm -rf "$T"
 }

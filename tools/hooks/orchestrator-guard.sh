@@ -31,7 +31,7 @@ _broken() { # the guard cannot run: open, or closed for a member or a verdict-sh
   [[ "$raw" =~ $tre ]] || exit 0
   [[ "$raw" =~ $cre ]] || exit 0
   [[ "${BASH_REMATCH[1]}" =~ $re ]] || exit 0
-  printf 'celestial guard: the guard cannot run (%s), and this looks like a forge review verdict, which no agent posts (cel solo review records one) - nothing ran\n' "$1" >&2
+  printf 'celestial guard: the guard cannot run (%s), and this looks like a forge review verdict, which no agent posts (cel pr review records one) - nothing ran\n' "$1" >&2
   exit 2
 }
 # shellcheck source=lib/guard.sh

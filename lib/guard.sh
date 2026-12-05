@@ -3,7 +3,7 @@
 #
 # Coordinators (core, root, a cwd-derived orchestrator) read, plan and ask;
 # they never write to a repository. Builders are solo agents: one per product,
-# they write, open PRs and land them with `cel solo land`, which checks review
+# they write, open PRs and land them with `cel pr land`, which checks review
 # of the exact head and CI. Reviewers stand outside any workspace (`other`).
 #
 # The guard limits the CAPABILITY, so a bad prompt - a misread request, a
@@ -19,20 +19,21 @@ _CEL_GUARD=1
 . "${BASH_SOURCE[0]%/*}/renames.sh"
 
 # AN OLD COMMAND NAME IS JUDGED AS THE NEW ONE. bin/cel runs `cel build-slot
-# ...` as `cel box build-slot ...` (lib/renames.sh), so _guard_normalise
-# rewrites the one to the other, by the same table, before any rule reads the
-# command: the rules name only the new words, and an old spelling is allowed
-# or refused exactly as the command it runs. Two-word rows first, and one
+# ...` as `cel box build-slot ...` and `cel pr land ...` as `cel pr land
+# ...` (lib/renames.sh), so _guard_normalise rewrites the one to the other, by
+# the same table, before any rule reads the command: the rules name only the
+# new words, and an old spelling is allowed or refused exactly as the command
+# it runs. Longest rows first (three words, then two, then one), and one
 # rewrite per command (`t` ends the script for that line).
-_GUARD_RENAMES_SED="" _guard_renames_one=""
-for _guard_e in "${CEL_RENAMES[@]}"; do
-  case "${_guard_e%%=*}" in
-    *" "*) _GUARD_RENAMES_SED+="s#^cel ${_guard_e%%=*}( |\$)#cel ${_guard_e#*=}\\1#"$'\n'"t"$'\n' ;;
-    *) _guard_renames_one+="s#^cel ${_guard_e%%=*}( |\$)#cel ${_guard_e#*=}\\1#"$'\n'"t"$'\n' ;;
-  esac
+_GUARD_RENAMES_SED=""
+for _guard_n in 3 2 1; do
+  for _guard_e in "${CEL_RENAMES[@]}"; do
+    _guard_w="${_guard_e%%=*}"; _guard_w="${_guard_w//[^ ]/}"
+    [ "$(( ${#_guard_w} + 1 ))" = "$_guard_n" ] || continue
+    _GUARD_RENAMES_SED+="s#^cel ${_guard_e%%=*}( |\$)#cel ${_guard_e#*=}\\1#"$'\n'"t"$'\n'
+  done
 done
-_GUARD_RENAMES_SED+="$_guard_renames_one"
-unset _guard_e _guard_renames_one
+unset _guard_e _guard_n _guard_w
 
 # Which role a process is playing, from where it is standing. The SAME
 # derivation lib/inbox.sh uses for mail identity, duplicated on purpose: the
@@ -460,7 +461,7 @@ _guard_lines() { # <command> [join] -> the commands it runs, one per line
 # THE COMMANDS A SHELL LINE WOULD RUN, one per line, each reduced to the verb
 # that would execute. A substring test on the raw text is evaded by spacing,
 # quotes, global options before the verb or a chain (`cd x && ...`), and
-# refuses `grep "cel solo land"`. So the line is split where a new command
+# refuses `grep "cel pr land"`. So the line is split where a new command
 # starts (a newline, `;`, `&`, `|`, `(`, `)`, `$(`, backtick - inside quotes
 # too, which errs towards deny: guard_classify hands it _guard_lines' reading,
 # where a heredoc or quoted body is data already), quotes are dropped,
@@ -518,7 +519,7 @@ _guard_starts() { # <command> <ERE...> -> 0 when one does
 
 # A FORGE CHANGED BY HAND: curl writing to a Forgejo (/api/v1/) or GitHub
 # (api.github.com) API, `tea api` with anything but a plain GET, or one of
-# tea's write verbs. `cel forge` and the land doors are the sanctioned paths;
+# tea's write verbs. `cel pr`, `cel ci` and the land doors are the sanctioned paths;
 # these are the same writes with every check skipped.
 _guard_forge_raw_write() { # <command> -> 0 when a piece writes to a forge by hand
   local seg
@@ -732,7 +733,7 @@ _guard_forge_verdict_in() { # <command>
   done < <(_guard_segments "$1")
   return 1
 }
-_GUARD_FORGE_VERDICT_DENY='deny an agent never posts a review verdict (an approval or a request for changes) to a forge - that is a person'"'"'s to give; an agent'"'"'s verdict is recorded with cel solo review <repo>#<pr> <approved|changes> --head <sha> --by <alias> (the PR'"'"'s reviewer runs it). A comment is fine (gh pr review --comment, gh pr comment). A graphql call whose query the guard cannot read counts as a verdict. No CEL_GUARD_ALLOW_ONCE override covers this'
+_GUARD_FORGE_VERDICT_DENY='deny an agent never posts a review verdict (an approval or a request for changes) to a forge - that is a person'"'"'s to give; an agent'"'"'s verdict is recorded with cel pr review <repo>#<pr> <approved|changes> --head <sha> --by <alias> (the PR'"'"'s reviewer runs it). A comment is fine (gh pr review --comment, gh pr comment). A graphql call whose query the guard cannot read counts as a verdict. No CEL_GUARD_ALLOW_ONCE override covers this'
 
 # A GH ALIAS hides what a later command runs: `gh alias set ap "pr review
 # --approve"` makes `gh ap 5` an approval the guard cannot see. So no agent
@@ -766,12 +767,12 @@ guard_override_honoured() { # <role> <command> -> 0 when the one-off lets the ca
 _guard_names_forge_token() { # <command-or-path>
   [[ "$1" =~ cel/forge([^A-Za-z0-9_.-]|$) ]]
 }
-_GUARD_TOKEN_DENY='deny the forge API token (~/.config/cel/forge) is read by `cel forge` and the land doors only - no agent reads, copies or writes it'
+_GUARD_TOKEN_DENY='deny the forge API token (~/.config/cel/forge) is read by `cel pr`, `cel ci` and the land doors only - no agent reads, copies or writes it'
 
-# NOR DOES IT CALL THE CODE BEHIND `cel forge`. lib/forge.sh's functions
+# NOR DOES IT CALL THE CODE BEHIND `cel pr`, `cel ci`. lib/forge.sh's functions
 # (_forge_fj, _forge_fj_get, forge_pr_*, ...) carry the token to the forge
 # themselves, so an agent that sources the file and calls them reaches the
-# forge with every guard and authorship check of `cel forge` skipped - a
+# forge with every guard and authorship check of `cel pr`, `cel ci` skipped - a
 # close or a PATCH included. Refused: sourcing it (`. .../forge.sh`,
 # `source .../forge.sh`, `source <(...forge.sh...)`) anywhere in the line; a
 # piece that calls one of its functions, also as a `bash -c` string; an
@@ -794,9 +795,9 @@ _guard_forge_lib() { # <command> -> 0 when it sources lib/forge.sh or calls its 
   done < <(_guard_segments "$1")
   return 1
 }
-_GUARD_FORGE_LIB_DENY='deny lib/forge.sh is cel'"'"'s own code - an agent does not source it or call its _forge_*/forge_* functions (that reaches the forge with every guard and authorship check skipped); use cel forge ... instead (repo, whoami, pr view|checks|reviews|list|create|close|ready, run list|view|logs|rerun)'
+_GUARD_FORGE_LIB_DENY='deny lib/forge.sh is cel'"'"'s own code - an agent does not source it or call its _forge_*/forge_* functions (that reaches the forge with every guard and authorship check skipped); use cel pr, ci and repo instead (repo info|whoami, pr view|checks|reviews|list|open|close|ready, ci list|view|logs|rerun)'
 
-# `cel` DECIDES WHO IS ASKING FROM THE CALLER'S ENVIRONMENT - `cel forge` and
+# `cel` DECIDES WHO IS ASKING FROM THE CALLER'S ENVIRONMENT - `cel pr`, `cel ci` and
 # `cel team` by CEL_ROLE, CEL_PRODUCT and the mailbox, `cel inbox` by
 # CEL_INBOX_ME/CEL_INBOX_WS, panes by HERDR_* - so a line that runs any `cel`
 # command while SETTING a CEL_* or HERDR_* variable - a `VAR=` prefix (empty
@@ -870,7 +871,7 @@ _GUARD_CEL_ENV_DENY='deny cel reads who is asking from its environment - a line 
 # CODEX_SANDBOX; the CEL_ ones are refused above) or under a program that
 # gives it a terminal or a new session (script, unbuffer, socat, expect,
 # setsid, tmux, screen, dtach, abduco, a pty from python, perl or node).
-# Shedding stays open for every other line: cel forge and cel team check
+# Shedding stays open for every other line: cel pr, ci and cel team check
 # the launch's environ, and `env -u X gh ...` or `setsid` detaching a box
 # service are not this rule's concern, nor is a line that only names `cel
 # sandbox` in text (`cel inbox send root '... cel sandbox resume X --owner'`):
@@ -1166,25 +1167,25 @@ _guard_git_writes() { # <command> -> 0 when it writes to a git repository
 # A SOLO AGENT IS THE BUILDER: it edits, commits, pushes, opens PRs, makes its
 # own git worktrees and runs its own subagents. What it does NOT do is start
 # other Celestial agents or panes (a reviewer for its own PR excepted), review
-# its own PR, or merge by hand: the solo merge door is `cel solo land`, which
+# its own PR, or merge by hand: the solo merge door is `cel pr land`, which
 # checks review of the exact head and CI.
 _guard_solo() { # <command> -> allow | deny <reason>
   if _guard_starts "$1" 'cel run (orchestrator|root|core|solo)' 'cel core' 'herdr agent start' 'herdr worktree (create|open)'; then
     printf 'deny a solo agent starts no other Celestial agents or panes (only `cel run reviewer` for its own PR)'
     return 0
   fi
-  if _guard_starts "$1" 'cel solo review'; then
+  if _guard_starts "$1" 'cel pr review'; then
     printf 'deny a solo agent does not review its own PR - its reviewer records the verdict'
     return 0
   fi
   if _guard_starts "$1" 'gh pr merge' 'gh api .*pulls/[0-9]+/merge' 'tea (pr|pulls|pull) (merge|m)' 'curl .*/pulls/[0-9]+/merge[^ ]*'; then
-    printf 'deny a solo agent merges through `cel solo land <repo>#<pr>`, which checks policy, review of the exact head and CI before it merges'
+    printf 'deny a solo agent merges through `cel pr land <repo>#<pr>`, which checks policy, review of the exact head and CI before it merges'
     return 0
   fi
   # Nor does it change its forge by hand at all - close, delete, branch
-  # protection, merge: `cel forge` opens PRs and `cel solo land` merges them.
+  # protection, merge: `cel pr open` opens PRs and `cel pr land` merges them.
   if _guard_forge_raw_write "$1"; then
-    printf 'deny a solo agent changes its forge only through `cel forge` and `cel solo land`, never curl at its API or tea'
+    printf 'deny a solo agent changes its forge only through `cel pr`, `cel ci` and `cel pr land`, never curl at its API or tea'
     return 0
   fi
   printf allow
@@ -1198,11 +1199,11 @@ _guard_solo() { # <command> -> allow | deny <reason>
 # (`cel mode` is core's one config write, and it is a `cel` command, so it
 # passes).
 _guard_core() { # <command> -> deny <reason>, or nothing
-  if _guard_starts "$1" 'cel solo (land|review)' 'cel spike'; then
+  if _guard_starts "$1" 'cel pr (land|review)' 'cel spike'; then
     printf 'deny core coordinates; the product'"'"'s own agent builds, reviews and lands - ask it: cel inbox send <product>-orch "<what you want>" --workspace <w>'
     return 0
   fi
-  if _guard_starts "$1" 'cel forge pr (close|ready)' 'cel forge run rerun'; then
+  if _guard_starts "$1" 'cel pr (close|ready)' 'cel ci rerun'; then
     printf 'deny core closes, readies and reruns nothing on a forge; the product'"'"'s own agent does - ask it: cel inbox send <product>-orch "<what you want>" --workspace <w>'
     return 0
   fi
@@ -1582,13 +1583,13 @@ _guard_member() { # <command> -> allow | deny <reason>
     printf 'deny a team member starts and stops no agents or panes and runs no lead verb - ask the lead (cel team event %s <type> --to <lead>)' "$_GM_TEAM"
     return 0
   fi
-  if _guard_starts "$cmd" 'cel (solo|here) (land|review)' 'cel afk' 'gh pr merge' 'gh api .*pulls/[0-9]+/merge' \
+  if _guard_starts "$cmd" 'cel (pr|here) (land|review)' 'cel afk' 'gh pr merge' 'gh api .*pulls/[0-9]+/merge' \
        'tea (pr|pulls|pull) (merge|m)' 'curl .*/pulls/[0-9]+/merge[^ ]*'; then
-    printf 'deny a team member never merges, lands or records a PR verdict - the lead integrates and lands (cel solo land); report with cel team event|verdict %s' "$_GM_TEAM"
+    printf 'deny a team member never merges, lands or records a PR verdict - the lead integrates and lands (cel pr land); report with cel team event|verdict %s' "$_GM_TEAM"
     return 0
   fi
   if _guard_forge_raw_write "$cmd" || _guard_gh_api_writes "$cmd" \
-     || _guard_starts "$cmd" 'cel forge pr (create|close|ready)' 'cel forge run rerun' 'gh pr (create|merge|close|ready|reopen|edit|review|comment)' \
+     || _guard_starts "$cmd" 'cel pr (open|close|ready)' 'cel ci rerun' 'gh pr (create|merge|close|ready|reopen|edit|review|comment)' \
           'gh issue (create|close|reopen|edit|comment|delete|transfer|lock|unlock|pin|unpin)' \
           'gh release (create|delete|edit|upload)' 'gh repo (create|delete|edit|fork|rename|archive|unarchive|sync)' \
           'gh run (rerun|cancel|delete)' 'gh workflow (run|enable|disable)'; then
@@ -1615,9 +1616,9 @@ _guard_member() { # <command> -> allow | deny <reason>
     [[ "$seg" =~ ^cel\ (serve|inbox|fleet|version|services|help)(\ |$) \
     || "$seg" =~ ^cel\ box\ budget(\ |$) \
     || "$seg" =~ ^cel\ team\ (event|verdict|ack|status)(\ |$) \
-    || "$seg" =~ ^cel\ forge\ (repo|whoami)(\ |$) \
-    || "$seg" =~ ^cel\ forge\ pr\ (view|checks|reviews|list)(\ |$) \
-    || "$seg" =~ ^cel\ forge\ run\ (list|view|logs)(\ |$) \
+    || "$seg" =~ ^cel\ repo\ (info|whoami)(\ |$) \
+    || "$seg" =~ ^cel\ pr\ (view|checks|reviews|list)(\ |$) \
+    || "$seg" =~ ^cel\ ci\ (list|view|logs)(\ |$) \
     || "$seg" =~ ^cel\ decide\ (ask|list)(\ |$) \
     || "$seg" =~ ^cel\ learn\ list(\ |$) ]] && continue
     printf 'deny a %s team member runs only cel serve, inbox, box budget, fleet, forge reads, decide ask|list and cel team event|verdict|ack|status - not: %s' "$_GM_ROLE" "$seg"
@@ -1696,7 +1697,7 @@ _guard_rex_writes() { # <command> -> 0 when a piece runs a non-read rex command
 # ── reviewers (CEL_ROLE=reviewer; lib/run.sh `cel run reviewer`) ──────────────
 # A REVIEWER JUDGES; IT CHANGES NOTHING IT JUDGES. Every CEL_ROLE=reviewer -
 # the plain reviewer, an extra one (--focus) and a QA agent (--qa) alike -
-# reads, records its own verdict (cel solo review binds --by to its own
+# reads, records its own verdict (cel pr review binds --by to its own
 # mailbox), mails (cel inbox), comments (gh pr comment, gh pr review
 # --comment), runs the change (cel preview, cel serve, a browser) and moves
 # its own checkout to the PR's current head (cel review sync - git checkout
@@ -1850,7 +1851,7 @@ _guard_reviewer_env_tamper() { # (after _guard_reviewer_pieces) -> 0 when a piec
   done
   return 1
 }
-_GUARD_REVIEWER_CEL='^cel$|^cel (help|version|status|fleet|profiles|people)( |$)|^cel box budget( |$)|^cel solo (review|approvals)( |$)|^cel review sync$|^cel inbox( |$)|^cel preview( |$)|^cel serve (list|start|stop)( |$)|^cel forge (pr (view|checks|reviews|list)|run (list|view|logs)|repo|whoami)( |$)|^cel (decide|learn) list( |$)|^cel sessions( --json)?$'
+_GUARD_REVIEWER_CEL='^cel$|^cel (help|version|status|fleet|profiles|people)( |$)|^cel box budget( |$)|^cel pr (review|approvals)( |$)|^cel review sync$|^cel inbox( |$)|^cel preview( |$)|^cel serve (list|start|stop)( |$)|^cel (pr (view|checks|reviews|list)|ci (list|view|logs)|repo (info|whoami))( |$)|^cel (decide|learn) list( |$)|^cel sessions( --json)?$'
 _GUARD_REVIEWER_GH='^gh$|^gh (help|version|status|search|browse|auth status|api|pr (view|diff|checks|list|status|comment|review)|issue (view|list|comment)|run (view|list|watch)|repo view)( |$)'
 # A REVIEWER RUNS THE PR'S CARGO CHECKS IN THE BOX'S BUILD SLOT, from its own
 # checkout (CEL_REVIEW_CHECKOUT, or below it) and into the cargo target its
@@ -1991,7 +1992,7 @@ _guard_reviewer() { # <command> -> allow | deny <reason>
     return 0
   fi
   if _guard_forge_raw_write "$1" || _guard_gh_api_writes "$1"; then
-    printf 'deny a reviewer changes no forge state by hand - it records its own verdict (cel solo review) and reports to the product'"'"'s agent'
+    printf 'deny a reviewer changes no forge state by hand - it records its own verdict (cel pr review) and reports to the product'"'"'s agent'
     return 0
   fi
   # The two checks below fork once, and only for a line that could fail them.
@@ -2012,7 +2013,7 @@ _guard_reviewer() { # <command> -> allow | deny <reason>
         _guard_reviewer_git "$seg" || { printf 'deny a reviewer runs read-only git (diff, log, show, status, rev-parse, ls-files, cat-file, blame, grep, merge-base, describe, fetch into remote-tracking refs), and none of the flags that write a file, run a program or pager, change config or point git at another repository (--output, --ext-diff, --textconv, --filters, grep -O/--open-files-in-pager, --show-signature, -p/--paginate, --help, --upload-pack, --set-upstream, fetch --recurse-submodules, -c, --git-dir, --work-tree, --namespace, -C outside its own checkout) - it writes no repository and judges the PR as pushed: %s' "$seg"; return 0; } ;;
       "cel box build-slot"|"cel box build-slot "*) ;; # checked above (_guard_reviewer_slots)
       cel|cel\ *)
-        [[ "$seg" =~ $_GUARD_REVIEWER_CEL ]] || { printf 'deny a reviewer runs only cel solo review|approvals, review sync, inbox, preview, serve list|start|stop, forge reads, fleet, status, profiles, box budget, people, decide|learn list, help and its cargo checks in the build slot (cel box build-slot -- cargo test|clippy|fmt --check) - the product'"'"'s agent does the rest: %s' "$seg"; return 0; } ;;
+        [[ "$seg" =~ $_GUARD_REVIEWER_CEL ]] || { printf 'deny a reviewer runs only cel pr review|approvals, review sync, inbox, preview, serve list|start|stop, forge reads, fleet, status, profiles, box budget, people, decide|learn list, help and its cargo checks in the build slot (cel box build-slot -- cargo test|clippy|fmt --check) - the product'"'"'s agent does the rest: %s' "$seg"; return 0; } ;;
       gh\ *)
         [[ "$seg" =~ $_GUARD_REVIEWER_GH ]] || { printf 'deny a reviewer runs only gh reads, gh pr comment and gh pr review --comment - merging, closing, editing and checking out are the product'"'"'s agent'"'"'s: %s' "$seg"; return 0; } ;;
       herdr\ *)
@@ -2092,18 +2093,18 @@ guard_classify() { # <role> <command>
 
   # A forge changed by hand (curl at its API, tea), anywhere in the line.
   if _guard_forge_raw_write "$cmd"; then
-    printf 'deny orchestrators do not change forge state directly - the product'"'"'s solo agent opens PRs and lands them (cel solo land)'
+    printf 'deny orchestrators do not change forge state directly - the product'"'"'s solo agent opens PRs and lands them (cel pr land)'
     return 0
   fi
   # Opening a PR is not an orchestrator's: the solo agent opens PRs, an
   # orchestrator reads them.
-  if _guard_starts "$cmd" 'cel forge pr create'; then
-    printf 'deny the product'"'"'s solo agent opens pull requests; an orchestrator reads them (cel forge pr view|checks|reviews|list)'
+  if _guard_starts "$cmd" 'cel pr open'; then
+    printf 'deny the product'"'"'s solo agent opens pull requests; an orchestrator reads them (cel pr view|checks|reviews|list)'
     return 0
   fi
   # Closing and readying a PR is the product's own agent's: its orchestrator
-  # may (on its own account's PRs - cel forge checks), the workspace root may not.
-  if [ "$role" = root ] && _guard_starts "$cmd" 'cel forge pr (close|ready)' 'cel forge run rerun'; then
+  # may (on its own account's PRs - cel pr, ci checks), the workspace root may not.
+  if [ "$role" = root ] && _guard_starts "$cmd" 'cel pr (close|ready)' 'cel ci rerun'; then
     printf 'deny the workspace root closes, readies and reruns nothing on a forge; the product'"'"'s own agent does'
     return 0
   fi
@@ -2156,7 +2157,7 @@ _guard_orch_command() { # <command> <its verb> <1: a git write is a product writ
   # root and the owner legitimately commit to (<product> says which).
   if _guard_git_writes "$cmd"; then
     if [ "$product" -eq 1 ]; then
-      _GO_DENY='deny orchestrators do not write to repositories - the product'"'"'s solo agent builds it, opens the PR and lands it (cel solo land)'
+      _GO_DENY='deny orchestrators do not write to repositories - the product'"'"'s solo agent builds it, opens the PR and lands it (cel pr land)'
       return 1
     fi
   fi
@@ -2173,7 +2174,7 @@ _guard_orch_command() { # <command> <its verb> <1: a git write is a product writ
   # path, and it is the one that checks whose PR it is.
   case "$cmd" in
     *gh\ pr\ merge*|*gh\ pr\ close*|*gh\ pr\ ready*|*gh\ pr\ edit*|*gh\ pr\ create*|*gh\ pr\ reopen*)
-      _GO_DENY='deny the product'"'"'s solo agent opens and updates PRs and lands them (cel solo land), which checks review and CI'
+      _GO_DENY='deny the product'"'"'s solo agent opens and updates PRs and lands them (cel pr land), which checks review and CI'
       return 1;;
     *gh\ release\ *|*gh\ repo\ *|*gh\ api\ *-X\ *|*gh\ api\ *--method*|*gh\ api\ *\ -[fF]\ *|*gh\ api\ *--field*|*gh\ api\ *--raw-field*)
       _GO_DENY='deny orchestrators do not change GitHub state directly'

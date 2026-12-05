@@ -299,7 +299,7 @@ test_regression_afk_begin_refusal_records_nothing_and_keeps_the_callers_exit_tra
 }
 # ...and that trap sees the process's real exit status, not the record's:
 # a trap deciding on `$?` (lib/run.sh releases a session claim on failure)
-# must not read a failed exit as success. Under `set -e` too, as cel solo land runs.
+# must not read a failed exit as success. Under `set -e` too, as cel pr land runs.
 test_regression_the_callers_exit_trap_sees_the_real_exit_status() {
   _afk_setup
   cmd_afk on --until '+8h' >/dev/null
@@ -404,7 +404,7 @@ test_cel_dispatches_afk() {
   _afk_teardown
 }
 
-# THE DOOR REFUSES A LANDING THAT IS NOT THE PRODUCT'S OWN PR. `cel solo land`
+# THE DOOR REFUSES A LANDING THAT IS NOT THE PRODUCT'S OWN PR. `cel pr land`
 # proves the author against the workspace's own GitHub identity before it gets
 # here; this is the second wall, the one still standing if the first moved.
 test_the_door_refuses_a_landing_whose_author_is_not_solo() {

@@ -46,9 +46,9 @@ flowchart LR
   agent -- "cel run reviewer<br/>(UI paths: review.extra kind: qa)" --> qa["QA agent for that PR"]
   rev -- "reads the head" --> pr
   qa -- "runs the head in cel preview,<br/>drives it in a browser" --> pr
-  rev -- "cel solo review" --> agent
-  qa -- "cel solo review --qa + evidence" --> agent
-  agent -- "cel solo land" --> main[("main")]
+  rev -- "cel pr review" --> agent
+  qa -- "cel pr review --qa + evidence" --> agent
+  agent -- "cel pr land" --> main[("main")]
 ```
 
 Choose this for almost everything: one agent holds the whole product, uses its
@@ -73,7 +73,7 @@ flowchart LR
   prs["each agent: its own branches,<br/>PRs and reviewers"]
   main[("main")]
   orch & checkout & search --> prs
-  prs -- "cel solo land" --> main
+  prs -- "cel pr land" --> main
 ```
 
 Choose lanes when one product has two or three large goals that each want one
@@ -101,7 +101,7 @@ flowchart LR
   qa & des -- "verdicts on the candidate head" --> lead
   lead -- "opens" --> pr
   rev -- "approves" --> pr
-  lead -- "cel solo land" --> main
+  lead -- "cel pr land" --> main
 ```
 
 Choose a team when a feature has two or more parts that can be built at the
@@ -109,7 +109,7 @@ same time, or needs a specialist (device QA, design, data, a release check).
 The product's agent stays the only integrator: builders push
 `team/<feature>/<member>` branches and never open PRs, qa and design judge the
 lead's candidate head, and the lead opens one PR per repo, gets it reviewed
-and lands it with `cel solo land`. Selected by: `role_profiles` lines
+and lands it with `cel pr land`. Selected by: `role_profiles` lines
 `team-<role>` and `member` for the members' models, and the box's `budget:`
 for how many may run. The product's agent runs the `cel team` commands.
 Details: [Feature teams](feature-teams.md#feature-teams).

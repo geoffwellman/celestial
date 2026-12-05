@@ -128,10 +128,10 @@ if (cmd === 'gh') {
   if (state.ghFailure) process.exit(1);
   if (state.ghMalformed) { console.log('{}'); process.exit(0); }
   emit({state:state.prState,headRefOid:state.head,headRefName:'review-widget',number:71,url:'https://github.com/acme/widget/pull/71'});
-} else if (cmd === 'cel' && args[0] === 'forge') {
-  // `cel forge pr view <repo>#<n> --json --workspace <name>`: lib/forge.sh's
+} else if (cmd === 'cel' && args[0] === 'pr') {
+  // `cel pr view <repo>#<n> --json --workspace <name>`: lib/forge.sh's
   // normalised answer, as Forgejo's pull request reads in Celestial's words.
-  if (args[1] !== 'pr' || args[2] !== 'view') process.exit(90);
+  if (args[1] !== 'view') process.exit(90);
   if (state.forgeFailure) process.exit(1);
   emit({number:state.forgeNumber||71,state:state.prState.toLowerCase(),head_sha:state.head,head_ref:'review-widget',base_ref:'main',author:'acme',draft:false,mergeable:'unknown',merged_at:null,url:state.forgeUrl||'http://forgejo.example/acme/widget/pulls/71',labels:[]});
 } else if (cmd === 'cel') {
@@ -388,7 +388,7 @@ test_gc_rex_completed_exact_head_approved_rounds_retire_and_preserve_evidence() 
     # Mailbox queries must bind the exact alias and receipt's workspace.
     jq -se --arg a "$RR_ALIAS" 'any(.[]; .cmd=="cel" and (.args|index($a))!=null and (.args|index("--all-workspaces"))!=null and (.args|index("bundle"))!=null)' "$RR_T/calls.jsonl" >/dev/null || return
     # A GitHub repo's PR is read from GitHub, by the declared url's slug.
-    jq -se 'any(.[]; .cmd=="gh" and (.args|index("acme/widget"))!=null) and all(.[]; .cmd!="cel" or .args[0]!="forge")' "$RR_T/calls.jsonl" >/dev/null || return
+    jq -se 'any(.[]; .cmd=="gh" and (.args|index("acme/widget"))!=null) and all(.[]; .cmd!="cel" or .args[0]!="pr")' "$RR_T/calls.jsonl" >/dev/null || return
     jq -se '
       [to_entries[] | select(.value.cmd=="rex" and (.value.args|index("kill"))!=null)] as $close |
       ($close|length)==1 and
@@ -490,7 +490,7 @@ test_gc_rex_open_pr_keeps_a_completed_reviewer_untouched() {
   done
 }
 
-# `cel sessions retire-reviewer` and `cel solo land` share one targeted path.
+# `cel sessions retire-reviewer` and `cel pr land` share one targeted path.
 test_targeted_rex_reviewer_retirement_dry_run_then_retires() {
   _rr_fixture
   cel_agent_list() { _rr_agents; }
@@ -577,7 +577,7 @@ test_targeted_rex_reviewer_retirement_refuses_open_absent_and_herdr_targets() {
   _rr_preserved
 }
 
-# After its merge, `cel solo land` retires the PR's reviewer through the same
+# After its merge, `cel pr land` retires the PR's reviewer through the same
 # proof; a reviewer that must be kept is reported, and the land still succeeds.
 test_solo_land_retirement_uses_the_shared_proof_and_never_fails_the_land() {
   _rr_fixture
@@ -681,7 +681,7 @@ test_gc_rex_protected_or_dry_retirement_is_not_a_failed_attempt() {
 
 # A PROTECTED REVIEWER IS NEVER SILENT. gc names why it kept it - in its log,
 # in its summary line, and in the state cel doctor reads - so a reason that
-# never clears (a reviewer kept for good) is seen. `cel solo land`'s protected
+# never clears (a reviewer kept for good) is seen. `cel pr land`'s protected
 # attempt records its reason the same way.
 test_gc_rex_protected_retirement_reports_its_reason_in_summary_and_doctor() {
   _rr_fixture
@@ -709,7 +709,7 @@ test_gc_rex_protected_retirement_reports_its_reason_in_summary_and_doctor() {
   _rr_cleanup
 }
 
-# `cel solo land`'s own attempt is the first of the count gc carries on, and
+# `cel pr land`'s own attempt is the first of the count gc carries on, and
 # its warning says what gc will do - retry every tick, and tell the product.
 test_solo_land_unknown_retirement_starts_the_count_gc_continues() {
   _rr_fixture
@@ -976,7 +976,7 @@ test_gc_rex_dry_run_keeps_runtime_receipt_registry_and_checkout() {
 }
 
 # A repo on Forgejo (declared forge: forgejo) has its reviewer retired by the
-# same proofs, its PR read from its own forge (`cel forge pr view`, as the
+# same proofs, its PR read from its own forge (`cel pr view`, as the
 # workspace) - never from GitHub, where a mirror numbers other PRs the same.
 test_gc_rex_forgejo_repo_reviewer_retires_from_its_forge() {
   local state
@@ -992,7 +992,7 @@ test_gc_rex_forgejo_repo_reviewer_retires_from_its_forge() {
     assert_eq "$(sha256sum "$RR_NATIVE")" "$RR_NATIVE_BEFORE" || return
     _rr_preserved || return
     assert_eq "$(jq -s '[.[] | select(.cmd=="gh")] | length' "$RR_T/calls.jsonl")" 0 || return
-    jq -se 'any(.[]; .cmd=="cel" and .args==["forge","pr","view","widget#71","--json","--workspace","bundle"])' "$RR_T/calls.jsonl" >/dev/null || return
+    jq -se 'any(.[]; .cmd=="cel" and .args==["pr","view","widget#71","--json","--workspace","bundle"])' "$RR_T/calls.jsonl" >/dev/null || return
     # the proof packet keeps the forge's answer in the round's own words
     jq -se --arg h "$RR_HEAD" --arg s "$state" 'any(.[]; .stage=="prepared" and .remote==({state:$s,headRefOid:$h,headRefName:"review-widget"}))' \
       "$CEL_REX_STATE"/retirements/*.json >/dev/null || return
@@ -1013,7 +1013,7 @@ test_gc_rex_forgejo_open_or_unproven_pr_keeps_the_reviewer() {
     _rr_gc; _rr_kept || return
     if [ -n "$reason" ]; then assert_contains "$(cat "$RR_T/gc.out")" "retirement incomplete for widget#71: $reason" || return
     else ! grep -q 'retirement incomplete' "$RR_T/gc.out" || return 1; fi
-    assert_eq "$(jq -s '[.[] | select(.cmd=="gh" or (.cmd=="cel" and .args[0]!="forge"))] | length' "$RR_T/calls.jsonl")" 0 || return
+    assert_eq "$(jq -s '[.[] | select(.cmd=="gh" or (.cmd=="cel" and .args[0]!="pr"))] | length' "$RR_T/calls.jsonl")" 0 || return
     _rr_cleanup
   done
   unset RR_FORGE

@@ -273,7 +273,7 @@ test_agy_guard_refuses_what_the_shared_classifier_refuses() {
   assert_eq "$(_agy_decision "$out")" pass || { rm -rf "$T"; return 1; }
   out="$(CEL_ROLE=solo _agy_guard "$T/repos/widget" run_command '{"CommandLine":"gh pr merge 3 --squash"}')"
   assert_eq "$(_agy_decision "$out")" deny || { rm -rf "$T"; return 1; }
-  assert_contains "$(jq -r .reason <<<"$out")" "cel solo land"
+  assert_contains "$(jq -r .reason <<<"$out")" "cel pr land"
   # text typed into a running task's stdin is a command line too
   out="$(CEL_ROLE=solo _agy_guard "$T/repos/widget" manage_task '{"Action":"send_input","TaskId":"t-1","Input":"gh pr merge 3"}')"
   assert_eq "$(_agy_decision "$out")" deny || { rm -rf "$T"; return 1; }

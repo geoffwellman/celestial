@@ -4,7 +4,7 @@ Small work stays with the product's agent. A feature with two or more parts
 that can be built at the same time, or one that needs a specialist (device
 QA, design, data, a release check), gets a **team** that the product's agent
 leads. The lead stays the only integrator: one integration branch and PR per
-repo, reviewed by `cel run reviewer` and landed with `cel solo land` as in
+repo, reviewed by `cel run reviewer` and landed with `cel pr land` as in
 [Solo mode](solo-mode.md).
 Members are short-lived scoped agents, admitted against the box-wide helper
 budget that every product's reviewers and team members share - by default 8

@@ -77,7 +77,7 @@ _lo_solo() {
 test_solo_sweep_sends_a_lane_owned_repos_ready_and_changes_nudges_to_the_lane() {
   _lo_ws; _lo_solo
   _steward_solo_sweep "$LANE_UP" >/dev/null
-  assert_contains "$(grep '^send bundle-ui ' "$T/mail")" "widget#7 is approved at its current head and every check is green - land it: cel solo land widget#7" || { cat "$T/mail"; rm -rf "$T"; return 1; }
+  assert_contains "$(grep '^send bundle-ui ' "$T/mail")" "widget#7 is approved at its current head and every check is green - land it: cel pr land widget#7" || { cat "$T/mail"; rm -rf "$T"; return 1; }
   assert_contains "$(grep '^send bundle-ui ' "$T/mail")" "widget#8 has a recorded \`changes\` verdict" || { rm -rf "$T"; return 1; }
   assert_contains "$(grep '^send bundle-orch ' "$T/mail")" "gadget#4 is approved" || { rm -rf "$T"; return 1; }
   assert_eq "$(grep -c '^send bundle-orch ' "$T/mail")" 1

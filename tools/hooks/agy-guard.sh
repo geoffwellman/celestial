@@ -59,7 +59,7 @@ _broken() { # the guard cannot judge this call: closed for a cel agent or a verd
   local cre='"(commandline|input)"[[:space:]]*:[[:space:]]*"(([^"\\]|\\.)*)"'
   [[ "$raw" =~ $cre ]] || pass
   [[ "${BASH_REMATCH[2]}" =~ $re ]] || pass
-  deny "celestial guard: the guard cannot run ($1), and this looks like a forge review verdict, which no agent posts (cel solo review records one) - nothing ran"
+  deny "celestial guard: the guard cannot run ($1), and this looks like a forge review verdict, which no agent posts (cel pr review records one) - nothing ran"
 }
 # shellcheck source=lib/guard.sh
 . "$CEL_ROOT/lib/guard.sh" 2>/dev/null || _broken "lib/guard.sh does not load"
