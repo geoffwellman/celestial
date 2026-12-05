@@ -64,8 +64,8 @@ test_ws_policy_block_carries_the_rules() {
   assert_contains "$b" "build mode: solo - you build and ship this product yourself"
   assert_contains "$b" "widget"
   assert_contains "$b" "bun test"
-  # Fan-out is retired: nothing in the block may instruct it.
-  ! printf '%s' "$b" | grep -qiE 'cel-fanout|worker|scout|pr-loop|delegat' \
+  # Nothing in the block may instruct per-ticket fan-out.
+  ! printf '%s' "$b" | grep -qiE 'fanout|worker|scout|pr-loop|delegat' \
     || { echo "policy block still instructs fan-out"; return 1; }
 }
 test_ws_policy_block_merge_self_lands_with_cel_solo_land() {
@@ -117,7 +117,7 @@ test_pr_reviewer_role_never_posts_a_verdict_to_the_forge() {
   ! grep -qE 'gh pr review [^`]*--approve`|post: github|Post to GitHub' "$f" \
     || { echo "role still tells a reviewer to post a verdict"; return 1; }
   assert_contains "$(cat "$f")" 'cel solo review <repo>#<n>'
-  ! grep -q 'cel-fanout' "$f" || { echo "reviewer role still records verdicts with cel-fanout"; return 1; }
+  ! grep -q 'fanout' "$f" || { echo "reviewer role still records verdicts through fan-out"; return 1; }
   assert_contains "$(cat "$f")" '--head <reviewed-sha>'
   assert_contains "$(cat "$f")" 'A verdict is never posted to the forge'
 }

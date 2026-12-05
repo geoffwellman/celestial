@@ -3,7 +3,7 @@
 #
 # A REAL /proc CANNOT BE ARRANGED. lib/memory.sh measures a real child because
 # the thing it proves is "a process with this cwd is that worker's"; here the
-# thing to prove is a CLASSIFICATION - a watcher whose console exited, a
+# thing to prove is a CLASSIFICATION - a watcher whose agent exited, a
 # fixture whose worktree was deleted nine days ago, a shell on a pty whose
 # pane is gone - and none of those can be produced on a live box without
 # leaving exactly the litter this file exists to remove. So the walk is
@@ -49,21 +49,21 @@ EOF
   PATH="$bin:$PATH"
 }
 
-# One of each orphan class: a watcher from a console that
+# One of each orphan class: a watcher from an agent that
 # exited, a fixture under a deleted worktree, a bare shell on a dead pty, a
 # killed gate runner - and, beside each, the thing that looks like it and is
 # not.
 _orphans_fixture() { # -> sets T, P
   T="$(mktemp -d)"
   P="$T/proc"
-  mkdir -p "$P" "$T/live-console" "$T/gone"
+  mkdir -p "$P" "$T/live-agent" "$T/gone"
   rmdir "$T/gone"
 
-  # a. the watcher a console armed and never killed
+  # a. the watcher an agent armed and never killed
   _proc_add "$P" 4001 1 bash 8000 "$T" cel inbox watch --for root --all-workspaces
-  # ...and the one whose console is still alive: a parent that is not init
+  # ...and the one whose agent is still alive: a parent that is not init
   _proc_add "$P" 4002 4003 bash 8000 "$T" cel inbox watch --for root --all-workspaces
-  _proc_add "$P" 4003 1 node 90000 "$T" node "$T/console.mjs"
+  _proc_add "$P" 4003 1 node 90000 "$T" node "$T/agent.mjs"
 
   # b. the fixture whose worktree was deleted nine days ago
   _proc_add "$P" 4010 1 sh 2000 "$T/gone" /bin/sh "$T/gone/bin/long-running"
@@ -108,12 +108,12 @@ test_orphans_list_finds_one_row_per_class() {
 test_orphans_list_never_matches_what_still_has_an_owner() {
   _orphans_fixture
   local rows; rows="$(orphans_list)"
-  assert_eq "$(_class_of "$rows" 4002)" ""   # watcher under a live console
+  assert_eq "$(_class_of "$rows" 4002)" ""   # watcher under a live agent
   assert_eq "$(_class_of "$rows" 4011)" ""   # fixture whose directory exists
   assert_eq "$(_class_of "$rows" 4021)" ""   # shell on a pty a pane owns
   assert_eq "$(_class_of "$rows" 4040)" ""   # claude bg-spare
   assert_eq "$(_class_of "$rows" 4041)" ""   # a box service
-  assert_eq "$(_class_of "$rows" 4003)" ""   # the console itself
+  assert_eq "$(_class_of "$rows" 4003)" ""   # the agent itself
   rm -rf "$T"
 }
 
@@ -122,7 +122,7 @@ test_orphans_list_never_matches_what_still_has_an_owner() {
 # watch …` with a pipeline. Either is an orphan once its parent is gone:
 # reparented to init, or to a subreaper (systemd --user) whose pid is not 1
 # while the --parent it follows no longer exists. A live --parent, a live
-# console, or a bash watcher's own pipeline element is never one.
+# agent, or a bash watcher's own pipeline element is never one.
 test_orphans_list_finds_a_rust_watcher_whose_parent_is_gone() {
   _orphans_fixture
   local rust="$T/data/cel/bin/current/cel"
@@ -139,7 +139,7 @@ test_orphans_list_finds_a_rust_watcher_whose_parent_is_gone() {
   # subshell, which is the watcher's element rather than a second orphan
   _proc_add "$P" 4110 4100 bash 8000 "$T" bash "$T/root/bin/cel" inbox watch --for root --parent 4198
   _proc_add "$P" 4111 4110 bash 8000 "$T" bash "$T/root/bin/cel" inbox watch --for root --parent 4198
-  # a console watcher with no --parent under the subreaper: not provably unowned
+  # an all-workspaces watcher with no --parent under the subreaper: not provably unowned
   _proc_add "$P" 4112 4100 cel 3000 "$T" "$rust" inbox watch --for root --all-workspaces
   # and something else under the subreaper that names a gone --parent
   _proc_add "$P" 4113 4100 node 9000 "$T" node build.mjs --parent 4198
@@ -297,8 +297,8 @@ test_the_suite_kills_a_process_left_in_its_tmpdir() {
 
 # --- the field the views read ----------------------------------------------
 
-# `cel fleet --json` is the console's only read of the box, so an orphan that
-# is not in that document is an orphan the console cannot mention.
+# `cel fleet --json` is the dashboard's only read of the box, so an orphan that
+# is not in that document is an orphan the dashboard cannot mention.
 test_fleet_box_carries_the_orphan_count_and_size() {
   _orphans_fixture
   source "$CEL_ROOT/lib/fleet.sh"
@@ -310,7 +310,7 @@ test_fleet_box_carries_the_orphan_count_and_size() {
 
 # --- the watcher's own belt and braces -------------------------------------
 
-# Belt and braces for the console's kill: a watcher told which console owns it
+# Belt and braces for an agent's kill: a watcher told which agent owns it
 # exits on its own when that pid is gone. Four of the thirteen found on the
 # box were days old, which is exactly how long a missed kill lasts without
 # this.

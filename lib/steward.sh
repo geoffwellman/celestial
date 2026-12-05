@@ -1337,7 +1337,7 @@ _steward_memory() {
 # Unlike every other sweep in this file, this one ACTS: the memory sweep
 # reports and never kills, because what it is looking at is a worker mid-gate
 # whose work a kill would destroy. Nothing in the four orphan classes has any
-# work to lose - a watcher for a console that exited, a fixture whose worktree
+# work to lose - a watcher for an agent that exited, a fixture whose worktree
 # was deleted, a shell on a pty nobody can reach, a runner whose suite was
 # killed - and left alone they accumulate for days.
 #
@@ -1400,7 +1400,7 @@ _STEWARD_UNIT="cel-steward"
 # A MAILBOX NOBODY READS MUST NOT BE ABLE TO SWALLOW AN ESCALATION.
 #
 # A root mailbox can take hundreds of messages with nothing obliged to open
-# it: the console that reads it is a process that may not be running, and
+# it: core, which reads it, is a process that may not be running, and
 # `lib/inbox.sh` raises a desktop notification for the blocking kinds only.
 #
 # So the steward escalates the FACT, once per workspace, rolled up on
@@ -1448,7 +1448,7 @@ _steward_root_unread() {
     fi
     oldest_from="$(printf '%s' "$waiting" | jq -r '.[0].from // "someone"')"
     _steward_raise "$ws" "root-unread-$ws" blocked \
-      "steward: $n unread escalation(s)/decision(s) in $ws addressed to root and nobody is reading that mailbox - oldest is $((oldest_secs / 60))m old, from $oldest_from. Start a root pane, open the console, or read it with 'cel inbox open --for root --workspace $ws --ranked'."
+      "steward: $n unread escalation(s)/decision(s) in $ws addressed to root and nobody is reading that mailbox - oldest is $((oldest_secs / 60))m old, from $oldest_from. Start a root pane or core, or read it with 'cel inbox open --for root --workspace $ws --ranked'."
     c_warn "$ws: root has $n unread, oldest $((oldest_secs / 60))m, nobody reading it"
   done
 }
@@ -1541,7 +1541,7 @@ _steward_update_check() {
       printf 'main+%s %s\n' "$n" "$(cel_build_sha)" >"$dir/available"
       c_warn "$n new commits on celestial main since $(cel_build_line) - run: cel update --check"
       # A STATUS line, and exactly one: nobody has to ANSWER "there are new
-      # commits" - the console reads it and the operator runs the command when
+      # commits" - the dashboard shows it and the operator runs the command when
       # they feel like it. A decision or a blocker would sit in root's open
       # list waiting on a human who owes it nothing. The once-a-day window
       # around this check is what keeps it to one line.
@@ -1946,7 +1946,7 @@ _steward_yaml_warm() {
   return 0
 }
 
-# The tick's last step: keep the fleet cache warm so the first console read
+# The tick's last step: keep the fleet cache warm so the first dashboard read
 # after an idle spell serves a recent board. One detached refill, only when
 # stale; the tick never waits on it.
 _steward_fleet_cache_warm() { ( . "${BASH_SOURCE[0]%/*}/fleet.sh" && fleet_cache_warm ) || true; }

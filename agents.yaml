@@ -470,7 +470,7 @@ providers:
 # on architectural work, not globally.
 defaults:
   thinking: high
-  # Core (cel core, alias cel run console) is BOX-LEVEL: it coordinates every
+  # Core (cel core, alias cel run core) is BOX-LEVEL: it coordinates every
   # workspace and therefore stands in none, so there is no workspace to bind a
   # profile from and no `runtime:` block to read. Its launch is described here
   # instead. omp on gateway Opus (owner, 2026-10-22): core reads state and

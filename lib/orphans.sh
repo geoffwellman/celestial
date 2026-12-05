@@ -22,7 +22,7 @@ _CEL_ORPHANS=1
 . "${BASH_SOURCE[0]%/*}/serve.sh"   # serve_permanent_ids: registered servers are owned
 
 # The kernel's, unless a test points it at a fixture tree. A real /proc cannot
-# be arranged into "a watcher whose console exited nine days ago" without
+# be arranged into "a watcher whose agent exited nine days ago" without
 # leaving exactly the litter this file removes.
 _orphans_proc() { printf '%s' "${CEL_PROC:-/proc}"; }
 
@@ -201,7 +201,7 @@ orphans_list() { # -> class<TAB>pid<TAB>rss_kb<TAB>age_s<TAB>cwd<TAB>args
   ttys="$(_orphans_pane_ttys)" || ttys_known=0
 
   # NO SUBPROCESS PER PID: a fork per process makes the walk scale with the
-  # very process count it measures and blows the console's time budget. Every
+  # very process count it measures and blows the dashboard's time budget. Every
   # per-pid fact is read with bash builtins, and candidate cwd/exe/stdin
   # symlinks are resolved in ONE batched `find` after the walk.
   local -A st_name st_ppid st_uid st_rss
@@ -288,7 +288,7 @@ orphans_list() { # -> class<TAB>pid<TAB>rss_kb<TAB>age_s<TAB>cwd<TAB>args
     _cel_hermes_desktop_server "${link_of[$d/exe]:-}" "$d/cmdline" && continue
 
     local class=""
-    # a. the watcher a console armed and never killed, or one whose --parent
+    # a. the watcher an agent armed and never killed, or one whose --parent
     # is gone: bash (`bash …/bin/cel inbox watch`) or Rust (`…/cel inbox watch`).
     case "$args" in
       *cel*" watch"*|*cel*" watch") class=watcher ;;

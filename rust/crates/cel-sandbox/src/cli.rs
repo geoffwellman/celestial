@@ -291,7 +291,7 @@ fn new_box(a: &Args, purpose: &str, owner: &str) -> Result<NewBox> {
         None => None,
         Some(n) => {
             let n = cel_inbox::alias_norm(n);
-            if n.is_empty() || matches!(n.as_str(), "all" | "root" | "console" | "owner") {
+            if n.is_empty() || matches!(n.as_str(), "all" | "root" | "owner") {
                 bail!(
                     "--agent must name the agent itself, not {:?}",
                     a.one("agent").unwrap_or("")

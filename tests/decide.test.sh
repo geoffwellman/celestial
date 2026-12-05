@@ -78,7 +78,7 @@ test_answer_resolves_and_delivers_only_to_the_asker() {
   CEL_INBOX_ME=w cmd_inbox send gadget-orch "unrelated" --workspace bundle >/dev/null 2>&1
   local before; before="$(cmd_inbox read --for gadget-orch --workspace bundle --all 2>/dev/null)"
   local id; id="$(_ask_as gadget-orch bundle --title "merge now?" --option "yes::ship" --option "no::wait")"
-  CEL_INBOX_ME=console cmd_decide answer "$id" 1 >/dev/null 2>&1
+  CEL_INBOX_ME=monitor cmd_decide answer "$id" 1 >/dev/null 2>&1
   assert_eq "$(cmd_decide list --json 2>/dev/null)" ""
   local mail; mail="$(cmd_inbox read --for gadget-orch --workspace bundle --all --json 2>/dev/null | jq -c 'select(.message | startswith("ANSWER to"))')"
   assert_contains "$mail" 'ANSWER to \"merge now?\": yes'
@@ -87,7 +87,7 @@ test_answer_resolves_and_delivers_only_to_the_asker() {
   assert_eq "$(cmd_inbox read --for root --workspace bundle --all 2>/dev/null)" ""
   assert_contains "$(cmd_inbox read --for gadget-orch --workspace bundle --all 2>/dev/null)" "$before"
   # the answerer is recorded
-  assert_contains "$(jq -c 'select(.kind == "resolution")' "$CEL_INBOX_DIR/bundle.jsonl")" '"by":"console"'
+  assert_contains "$(jq -c 'select(.kind == "resolution")' "$CEL_INBOX_DIR/bundle.jsonl")" '"by":"monitor"'
   # free text is an answer too
   id="$(_ask_as gadget-orch bundle --title "colour?")"
   CEL_INBOX_ME=ana cmd_decide answer "$id" "teal, like the logo" >/dev/null 2>&1
@@ -421,7 +421,7 @@ test_without_people_nothing_is_routed_and_answering_is_unchanged() {
   r="$(jq -c --arg id "$id" 'select(.id == $id)' "$CEL_INBOX_DIR/bundle.jsonl")"
   assert_eq "$(jq -r 'has("route")' <<< "$r")" "false" || { rm -rf "$T"; return 1; }
   assert_eq "$(cmd_decide list --json 2>/dev/null | jq -c '[.me, .mine, .answerable]')" '[null,true,true]' || { rm -rf "$T"; return 1; }
-  CEL_INBOX_ME=console cmd_decide answer "$id" 1 --by dashboard >/dev/null 2>&1 || { echo "the dashboard's answer was refused"; rm -rf "$T"; return 1; }
+  CEL_INBOX_ME=monitor cmd_decide answer "$id" 1 --by dashboard >/dev/null 2>&1 || { echo "the dashboard's answer was refused"; rm -rf "$T"; return 1; }
   assert_contains "$(jq -c 'select(.kind == "resolution")' "$CEL_INBOX_DIR/bundle.jsonl")" '"by":"dashboard"' || { rm -rf "$T"; return 1; }
   id="$(_ask_as bundle-orch bundle --title "drop me")"
   CEL_INBOX_ME=ana cmd_decide drop "$id" --why moot --by dashboard >/dev/null 2>&1 || { echo "drop was refused"; rm -rf "$T"; return 1; }

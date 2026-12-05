@@ -97,7 +97,7 @@ mod tests {
 
     #[test]
     fn reads_two_levels() {
-        let t = "console:\n  key: abc\nsandbox:\n  monthly_ceiling_usd: 150 # owner\n  region: \"eu\"\nupdate:\n  channel: main\n";
+        let t = "classifier:\n  key: abc\nsandbox:\n  monthly_ceiling_usd: 150 # owner\n  region: \"eu\"\nupdate:\n  channel: main\n";
         assert_eq!(
             lookup(t, "sandbox", "monthly_ceiling_usd").as_deref(),
             Some("150")

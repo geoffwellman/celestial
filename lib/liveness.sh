@@ -50,10 +50,10 @@ liveness_min_confidence() { _liveness_cfg min_confidence "$CEL_LIVENESS_MIN_CONF
 liveness_wait_secs()      { _liveness_cfg wait_secs "$CEL_LIVENESS_WAIT_SECS"; }
 liveness_lines()          { _liveness_cfg lines "$CEL_LIVENESS_LINES"; }
 liveness_still_secs()     { _liveness_cfg still_secs "${CEL_LIVENESS_STILL_SECS:-300}"; }
-liveness_provider()       { local v; v="$(cel_config_get console.router provider)"; printf '%s' "${v:-openrouter}"; }
+liveness_provider()       { local v; v="$(cel_config_get classifier.router provider)"; printf '%s' "${v:-openrouter}"; }
 liveness_model() {
   local v; v="$(cel_config_get liveness model)"
-  [ -n "$v" ] || v="$(cel_config_get console.router model)"
+  [ -n "$v" ] || v="$(cel_config_get classifier.router model)"
   printf '%s' "$v"
 }
 
@@ -63,13 +63,13 @@ liveness_model() {
 # other processes to read.
 liveness_key() {
   local env_name v
-  env_name="$(cel_config_get console.router key_env)"
-  [ -n "$env_name" ] || env_name="$(cel_config_get console key_env)"
+  env_name="$(cel_config_get classifier.router key_env)"
+  [ -n "$env_name" ] || env_name="$(cel_config_get classifier key_env)"
   [ -n "$env_name" ] && v="${!env_name:-}"
-  # The `console.key` config value is the fall-back: a box that put its key in
-  # the config rather than the environment has configured a router, and
+  # The `classifier.key` config value is the fall-back: a box that put its key
+  # in the config rather than the environment has configured a router, and
   # liveness must not decide it has not.
-  [ -n "${v:-}" ] || v="$(cel_config_get console key)"
+  [ -n "${v:-}" ] || v="$(cel_config_get classifier key)"
   printf '%s' "${v:-}"
 }
 

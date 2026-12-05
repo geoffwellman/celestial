@@ -61,22 +61,6 @@ test_mode_switch_from_legacy_fleet_replaces_the_line_and_reads_back() {
   rm -rf "$T"
 }
 
-# Fleet was retired: asking for it is refused and writes nothing, whatever
-# the product reads now.
-test_mode_fleet_is_refused_and_writes_nothing() {
-  _mws
-  local out; out="$( cd "$T" && _cmd_mode_in_subshell bundle fleet --no-restart 2>&1 )" \
-    && { echo "switched to fleet"; rm -rf "$T"; return 1; }
-  assert_contains "$out" "fan-out was retired on 2026-11-08: build in the product's solo agent (or its feature team, cel team)"
-  assert_eq "$(_changed_lines)" 0
-  rm -rf "$T"
-  _mws_legacy
-  out="$( cd "$T" && _cmd_mode_in_subshell lone fleet 2>&1 )" && { echo "accepted fleet"; rm -rf "$T"; return 1; }
-  assert_contains "$out" "fan-out was retired"
-  assert_eq "$(_changed_lines)" 0
-  rm -rf "$T"
-}
-
 test_mode_on_an_implicit_product_writes_its_repo_entry() {
   _mws_legacy
   ( cd "$T" && cmd_mode lone solo --no-restart ) >/dev/null

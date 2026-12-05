@@ -56,6 +56,9 @@ case "$1 $2" in
     extra=""
     [ -z "${STUB_UNNAMED_CWD:-}" ] \
       || extra=",{\"name\":null,\"agent_status\":\"idle\",\"pane_id\":\"wA:p7\",\"cwd\":\"$STUB_UNNAMED_CWD\"}"
+    # Core: the reader of root's mail in every workspace.
+    [ -z "${STUB_CORE:-}" ] \
+      || extra="$extra,{\"name\":\"core\",\"agent_status\":\"idle\",\"pane_id\":\"wC:p1\",\"cwd\":\"/nowhere/core\"}"
     printf '{"result":{"agents":[%s%s]}}\n' '
       {"name":"widget-orch","agent_status":"idle","pane_id":"wA:p1","cwd":"/nowhere/widget"},
       {"name":"bundle-orch","agent_status":"idle","pane_id":"wA:p9","cwd":"/nowhere/bundle"}' "$extra" ;;
@@ -64,9 +67,8 @@ esac
 EOF
   chmod +x "$T/bin/herdr"
   PATH="$T/bin:$PATH"
-  # No live console on this fixture box: the mail reader is found by a marker
-  # in a process environment, and the real /proc would let whatever is running
-  # on the developer's box decide the answer.
+  # Processes are read from a fixture /proc: the real one would let whatever
+  # is running on the developer's box decide the answer.
   export CEL_PROC_DIR="$T/proc"; mkdir -p "$CEL_PROC_DIR"
 }
 
@@ -274,7 +276,7 @@ test_fleet_rejects_unknown_arguments() {
 }
 
 # --- subscriptions, from the cache and never from the network --------------
-# The fleet read is on the console's refresh loop. A live call to Anthropic or
+# The fleet read is on the dashboard's poll. A live call to Anthropic or
 # ChatGPT on that path would put two network round trips between an operator
 # and every draw, so the field is whatever the 60 s cache already holds.
 test_fleet_json_carries_subscriptions_from_the_cache() {
@@ -302,7 +304,7 @@ test_fleet_json_carries_an_empty_subscription_list_when_nothing_is_cached() {
 # The fleet field is not a directory listing, it is the subscription list
 # read from the cache. Two copies of one Claude login (pi's and Claude Code's)
 # with the same windows are one subscription here exactly as they are in
-# `cel quota`, or the console and the dashboard count this box's logins
+# `cel quota`, or `cel fleet` and the dashboard count this box's logins
 # differently.
 test_fleet_subscriptions_are_the_quota_list_folded_the_same_way() {
   _fleet_setup
@@ -341,8 +343,8 @@ test_fleet_reports_a_live_unnamed_agent_as_unnamed() {
 # Every view of this box reads `cel fleet --json`, so the three facts that
 # decide whether root's mail is going anywhere belong in it: how much is
 # unread, how long the oldest has waited, and WHO is alive to read it. The
-# herdr stub's roster has no alpha-root and the fixture has no console, so
-# alpha's mail is landing in a mailbox nobody reads - which is the fault.
+# herdr stub's roster has no alpha-root and no core, so alpha's mail is
+# landing in a mailbox nobody reads - which is the fault.
 test_fleet_json_carries_the_mail_triple_per_workspace() {
   _fleet_setup
   local doc; doc="$(cmd_fleet --json)"
@@ -350,10 +352,8 @@ test_fleet_json_carries_the_mail_triple_per_workspace() {
   assert_eq "$(printf '%s' "$alpha" | jq -r '.to_root_unread')" "1"
   assert_eq "$(printf '%s' "$alpha" | jq -r '.reader')" ""
   [ "$(printf '%s' "$alpha" | jq -r '.oldest_secs')" -gt 0 ] || { echo "no age on the oldest unread"; return 1; }
-  # a live root pane IS a reader, and then there is nothing to report
-  mkdir -p "$CEL_PROC_DIR/4242"
-  printf 'CEL_ROLE=console\0' > "$CEL_PROC_DIR/4242/environ"
-  assert_eq "$(cmd_fleet --json | jq -r '.workspaces[] | select(.name=="alpha") | .mail.reader')" "console"
+  # a live core IS a reader, and then there is nothing to report
+  assert_eq "$(STUB_CORE=1 cmd_fleet --json | jq -r '.workspaces[] | select(.name=="alpha") | .mail.reader')" "core"
   _fleet_teardown
 }
 
@@ -364,9 +364,7 @@ test_fleet_mail_doctor_line_names_the_mailbox_nobody_reads() {
   assert_contains "$(fleet_mail_doctor_line alpha)" "alpha: root has 1 unread"
   assert_contains "$(fleet_mail_doctor_line alpha)" "nobody reading it"
   assert_eq "$(fleet_mail_doctor_line beta)" ""
-  mkdir -p "$CEL_PROC_DIR/4242"
-  printf 'CEL_ROLE=console\0' > "$CEL_PROC_DIR/4242/environ"
-  assert_eq "$(fleet_mail_doctor_line alpha)" ""
+  assert_eq "$(STUB_CORE=1 fleet_mail_doctor_line alpha)" ""
   _fleet_teardown
 }
 
@@ -622,7 +620,7 @@ test_fleet_rereads_when_the_young_cache_is_corrupt() {
   _fleet_teardown
 }
 
-# One row per orchestrator in the fleet document, so the console reads
+# One row per orchestrator in the fleet document, so the dashboard reads
 # it rather than running probes of its own - live ones with their launch line,
 # and a product whose mode is auto but has no agent as `missing`.
 test_fleet_json_carries_an_orchestrator_row_per_product() {
@@ -747,7 +745,7 @@ test_fleet_refill_survives_the_caller_being_killed() {
   _fleet_setup
   export CEL_CACHE="$T/cache" CEL_FLEET_CACHE_SECS=30 CEL_FLEET_REFILL_DELAY=2
   _fleet_seed_old_cache
-  # The console's timeout, simulated: the caller's whole process group is
+  # A caller's timeout, simulated: the caller's whole process group is
   # killed while the refill is still sleeping.
   setsid bash -c '. "$CEL_ROOT/lib/common.sh"; . "$CEL_ROOT/lib/fleet.sh"; cmd_fleet --json >/dev/null; sleep 30' &
   local caller=$!

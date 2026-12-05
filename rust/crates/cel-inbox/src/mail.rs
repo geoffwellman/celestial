@@ -55,13 +55,9 @@ pub fn caller_cursor(ctx: &Ctx, ws: &str, recipient: &str) -> PathBuf {
     mailbox::cursor_path(&ctx.dir, ws, recipient, reader)
 }
 
-/// The recipient's own cursor, and for root the console's.
+/// The recipient's own cursor.
 pub fn recipient_cursors(ctx: &Ctx, ws: &str, who: &str) -> Vec<PathBuf> {
-    let mut v = vec![mailbox::cursor_path(&ctx.dir, ws, who, None)];
-    if who == "root" {
-        v.push(mailbox::cursor_path(&ctx.dir, ws, "root", Some("console")));
-    }
-    v
+    vec![mailbox::cursor_path(&ctx.dir, ws, who, None)]
 }
 
 /// `cel decide`'s lock, `<dir>/<ws>.decide.lock` (lib/decide.sh
@@ -73,16 +69,12 @@ pub fn decide_lock(dir: &Path, ws: &str) -> Option<std::fs::File> {
     Some(f)
 }
 
-/// The cursors a count honours: the recipient's, the caller's, the console's.
+/// The cursors a count honours: the recipient's and the caller's.
 pub fn count_cursors(ctx: &Ctx, ws: &str, who: &str) -> Vec<PathBuf> {
-    let mut v = vec![
+    vec![
         mailbox::cursor_path(&ctx.dir, ws, who, None),
         caller_cursor(ctx, ws, who),
-    ];
-    if who == "root" {
-        v.push(mailbox::cursor_path(&ctx.dir, ws, "root", Some("console")));
-    }
-    v
+    ]
 }
 
 /// Unread items from the index: records addressed to `who` or `all` that
@@ -107,7 +99,7 @@ pub fn unread(ctx: &Ctx, ws: &str, who: &str, cursors: &[PathBuf]) -> Option<Unr
 }
 
 /// `inbox_unread_json`'s rows, exactly: the records addressed to `who` or
-/// `all` that the recipient's own cursor (and for root the console's) says
+/// `all` that the recipient's own cursor says
 /// are unread, in order, and the corruption that cut them short. The index
 /// finds them; every record read back must be the one the index named, or
 /// the mailbox moved under it and the answer comes from a full scan.
@@ -178,7 +170,7 @@ pub fn known(ctx: &Ctx, ws: &str, who: &str) -> bool {
     if !ws_known(ctx, ws) {
         return false;
     }
-    if matches!(who, "root" | "console" | "all") {
+    if matches!(who, "root" | "all") {
         return true;
     }
     if mailbox::cursor_path(&ctx.dir, ws, who, None).is_file() {

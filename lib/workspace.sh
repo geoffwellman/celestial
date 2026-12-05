@@ -677,10 +677,9 @@ ws_orchestrator_mode() { # <wsdir> <product> -> "<mode>\t<source>" (ws_orchestra
 # which says whether `cel ws up` starts the product's agent at all.
 #
 # Declared on the product (`products[].mode`) or, for an implicit product, on
-# its repo (`repos[].mode`). Absent means solo. A legacy `mode: fleet` reads
-# back as written so launchers can refuse it (fan-out is retired); any other
-# value is printed as written too, for callers to refuse rather than guess.
-ws_build_mode() { # <wsdir> <product> -> solo | fleet | <invalid value>
+# its repo (`repos[].mode`). Absent means solo. Any other value is printed as
+# written, for callers to refuse rather than guess.
+ws_build_mode() { # <wsdir> <product> -> solo | <invalid value>
   local m
   if ws_product_declared "$1" "$2"; then
     m="$(ws_product_get "$1" "$2" mode)"

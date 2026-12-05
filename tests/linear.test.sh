@@ -65,9 +65,9 @@ test_linear_request_failure_removes_private_header_file() {
 
 # --- the board ---------------------------------------------------------------
 
-# `cel-linear board` is what the console's BOARD panel reads, and the console
+# `cel-linear board` is what a board view reads, and a board view
 # refreshes after every command - so the raw query is cached for a minute on
-# disk. Without it, one operator with the console open is a request to Linear
+# disk. Without it, one operator with a board open is a request to Linear
 # every ten seconds for as long as the box is up.
 _linear_board_fixture() {
   _linear_transport_fixture

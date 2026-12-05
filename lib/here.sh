@@ -142,7 +142,7 @@ cmd_here() {
   case "$verb" in
     mode)
       local p="" m="" a
-      for a in "$@"; do case "$a" in solo|fleet) m="$a" ;; *) p="$a" ;; esac; done
+      for a in "$@"; do case "$a" in solo) m="$a" ;; *) p="$a" ;; esac; done
       _here_target "$p"
       _here_cel mode "$HERE_PRODUCT" ${m:+"$m"} --workspace "$(ws_name "$HERE_WSDIR")" ;;
     status)

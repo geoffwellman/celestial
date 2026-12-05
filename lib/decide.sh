@@ -93,7 +93,7 @@ _decide_by() { # <verb> <record> <--by value or ""> -> by
   role="$(cel_agent_role)"
   case "$role" in
     "") ;;
-    core|console)
+    core)
       [ "$routed" = false ] || die "cel decide $verb: an agent does not answer an owner question - $asker waits for a person (core relays the owner's word only on an unrouted one)" ;;
     *) die "cel decide $verb: an agent does not answer an owner question - $asker waits for a person" ;;
   esac

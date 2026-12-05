@@ -83,7 +83,7 @@ _afk_parse_until() { # <text> -> epoch seconds
 
 _afk_iso() { date -u -d "@$1" +%Y-%m-%dT%H:%M:%SZ; }
 
-# The state as one object, for doctor, the steward and the console. `expired`
+# The state as one object, for doctor, the steward and the dashboard. `expired`
 # is computed here and nowhere else: four surfaces each deciding for themselves
 # whether an hour has passed is four surfaces that can disagree at 03:00.
 afk_state_json() {

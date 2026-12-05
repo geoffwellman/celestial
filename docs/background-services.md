@@ -48,7 +48,7 @@ Each tick, in order:
 | **blocked agents** | any agent waiting on input is named every tick, deliberately without dedup; that is your queue |
 | **stale mailboxes** | an escalation, decision or blocker from someone else unread for 30 minutes gets an inbox reminder to its recipient, at most every 4 hours; the steward never types into a pane. Once a day root hears how many owner decisions are open, and each asker is asked to confirm or withdraw its questions idle for 3 days (`cel decide confirm` keeps one quiet for 7 days) |
 | **page feedback** | feedback whose publishing pane is gone stays a warning until someone drains it |
-| **updates** | once a day: on the `main` channel, one status item naming how many commits main is ahead of your build; on `release`, the newer tag is logged and written for the console |
+| **updates** | once a day: on the `main` channel, one status item naming how many commits main is ahead of your build; on `release`, the newer tag is logged and written for the dashboard |
 | **ready tickets** | Linear workspaces only, at most every 15 minutes (`CEL_STEWARD_READY_SECS`): tickets in `tickets.trigger_state` (default `Ready`), unassigned or yours, with no branch anywhere, are handed to the product's agent, else root |
 | **API balances** | a provider below its floor that a profile routes to raises a blocker (profiles routed there are vetoed); one that recovers takes it down |
 | **subscriptions** | the 80% / 100% items per signed-in account, the orchestrators' own Claude pool, and the on-pace forecast ([Subscriptions](profiles.md#subscriptions)) |
@@ -65,7 +65,7 @@ Each tick, in order:
 | **previews** | previews of PRs that closed or merged are stopped and their checkouts removed; at most every 30 minutes |
 | **unledgered servers** | changes to the set of servers nobody registered go to root and to the owning agent; at most every 30 minutes |
 | **build daemons** | idle Gradle/Kotlin daemons are reported to their owner once |
-| **fleet cache** | refilled in the background when stale, so the first console read is recent |
+| **fleet cache** | refilled in the background when stale, so the first dashboard read is recent |
 
 Every step logs one journal line, `steward step <name> <ms>ms` (or
 `steward step <name> skipped` for a stamp-gated step inside its interval),

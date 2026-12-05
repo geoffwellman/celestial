@@ -123,7 +123,7 @@ test_mail_reports_a_corrupt_mailbox_as_unknown_not_empty() {
 
 # The unread rule is the inbox's (lib/inbox.sh _INBOX_UNREAD_DEF), from ONE
 # read of the mailbox for every recipient: each one's cursor and its holes,
-# root's console cursor, mail to "all" counted for every recipient, and only
+# mail to "all" counted for every recipient, and only
 # escalations, decisions and blockers from someone other than the steward.
 # No jq reads the mailbox for it (the open decisions are lib/decide.sh's own
 # read, once per pass, whatever the number of recipients).
@@ -151,14 +151,14 @@ SH
     printf '%s\n' '{"id":"11","from":"w","to":"d-orch","kind":"blocked","message":"no ts, nothing else"}'
   } > "$F"
   printf '02\n01' > "$CEL_INBOX_DIR/alpha.a-orch.cursor"          # read to 02, but 01 is a hole
-  printf '06' > "$CEL_INBOX_DIR/alpha.root.console.cursor"          # the console read root to 06
+  printf '06' > "$CEL_INBOX_DIR/alpha.root.cursor"                  # root read to 06
   printf '10' > "$CEL_INBOX_DIR/alpha.c-orch.cursor"
   printf '05' > "$CEL_INBOX_DIR/alpha.d-orch.cursor"
   : > "$T/jq.log"
   local out; out="$(CEL_STEWARD_WINDOW=0 _mail 2>&1)"
   mv "$T/jq.log" "$T/jq.sweep"
   # a-orch: 01 (a hole) and 05 (all); all: 05; b-orch: 05 and 09 (no ts:
-  # the oldest is 05's); root: 07 (the console read it to 06)
+  # the oldest is 05's); root: 07 (it read to 06)
   local w want
   for w in "a-orch:2" "all:1" "b-orch:2" "root:1"; do
     want="steward: ${w#*:} unread escalation(s)/decision(s)/blocker(s) in your celestial inbox"
@@ -337,7 +337,7 @@ _mail_fixture() {
     _mail_decisions
   } > "$F"
   printf '%s003\n%s001' "$i" "$i" > "$CEL_INBOX_DIR/alpha.bundle-orch.cursor"   # read to 003, 001 a hole
-  printf '%s002' "$i" > "$CEL_INBOX_DIR/alpha.root.console.cursor"             # the console read root's 002
+  printf '%s002' "$i" > "$CEL_INBOX_DIR/alpha.root.cursor"                     # root read its 002
   printf '%s003' "$i" > "$CEL_INBOX_DIR/alpha.c-orch.cursor"
   printf '%s003' "$i" > "$CEL_INBOX_DIR/alpha.d-orch.cursor"
   _roster '{"name":"alpha-root","pane_id":"w:p1","cwd":"/y"}' '{"name":"bundle-orch","pane_id":"w:p2","cwd":"/x"}' \

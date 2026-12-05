@@ -7,10 +7,10 @@
 //! by typing into a pane (delivery is runtime-specific). Only mail that needs
 //! someone counts - escalations, decisions and blockers from anyone but the
 //! steward - and unread is the inbox's rule (lib/inbox.sh `_INBOX_UNREAD_DEF`):
-//! unread when every cursor the recipient has says so, root's including the
-//! console's; none at all means unread. ONE read of the mailbox answers it
-//! for every recipient. A mailbox that does not parse is unknown, never
-//! "nothing actionable": said once for the file, and nothing concluded.
+//! unread when every cursor the recipient has says so; none at all means
+//! unread. ONE read of the mailbox answers it for every recipient. A mailbox
+//! that does not parse is unknown, never "nothing actionable": said once for
+//! the file, and nothing concluded.
 //!
 //! OWNER DECISIONS: ONE LINE A DAY, NEVER A DECISION ITSELF. Questions for
 //! the owner live in `cel decide`; the steward says per workspace per day how
@@ -193,10 +193,7 @@ fn unread_actionable(
         if table.iter().any(|(w, _)| w == who) {
             continue;
         }
-        let mut paths = vec![mailbox::cursor_path(dir, ws, who, None)];
-        if who == "root" {
-            paths.push(mailbox::cursor_path(dir, ws, "root", Some("console")));
-        }
+        let paths = [mailbox::cursor_path(dir, ws, who, None)];
         table.push((who, cursor::read_all(&paths)));
     }
     let mut out: Vec<(String, Vec<String>)> = Vec::new();
@@ -636,12 +633,12 @@ mod tests {
     }
 
     #[test]
-    fn unread_honours_cursors_holes_the_console_and_all() {
+    fn unread_honours_cursors_holes_and_all() {
         let d = std::env::temp_dir().join(format!("cel-mail-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&d);
         std::fs::create_dir_all(&d).unwrap();
         std::fs::write(d.join("w.a-orch.cursor"), "02\n01").unwrap();
-        std::fs::write(d.join("w.root.console.cursor"), "06").unwrap();
+        std::fs::write(d.join("w.root.cursor"), "06").unwrap();
         let msgs: Vec<Value> = [
             r#"{"id":"01","ts":"t1","from":"x","to":"a-orch","kind":"decision"}"#,
             r#"{"id":"02","ts":"t2","from":"x","to":"a-orch","kind":"escalation"}"#,

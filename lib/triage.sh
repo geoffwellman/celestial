@@ -55,7 +55,7 @@ triage_top_n() {
 }
 
 # One line per scored id: `<id><TAB><rank>`. A FILE, not a process cache: the
-# console redraws every ten seconds and the shell is a fresh process every
+# dashboard polls every few seconds and the shell is a fresh process every
 # time, so an in-memory cache would be a score per draw - a provider bill per
 # operator per day. A message is scored once and never again; ids are
 # immutable and so is the text behind them.
@@ -75,7 +75,7 @@ _triage_remember() { # <id> <rank>
   printf '%s\t%s\n' "$1" "$2" >> "$f"
 }
 
-# Where the decisions endpoint is. The `console.router` block in config.yaml
+# Where the decisions endpoint is. The `classifier.router` block in config.yaml
 # already names a provider, a model and a key for exactly this kind of
 # question, so triage reuses it rather than asking an operator to configure a
 # second one. The URL derivation matches lib/liveness.sh liveness_url - two
@@ -100,19 +100,19 @@ _triage_post() { # <body on stdin>
   fi
   have curl || return 1
   local provider model key_env key api url
-  provider="$(cel_config_get console.router provider)"
+  provider="$(cel_config_get classifier.router provider)"
   [ -n "$provider" ] || provider=openrouter
-  model="$(cel_config_get console.router model)"
-  key_env="$(cel_config_get console.router key_env)"
-  [ -n "$key_env" ] || key_env="$(cel_config_get console key_env)"
+  model="$(cel_config_get classifier.router model)"
+  key_env="$(cel_config_get classifier.router key_env)"
+  [ -n "$key_env" ] || key_env="$(cel_config_get classifier key_env)"
   [ -n "$key_env" ] || key_env="$(provider_get "$provider" key_env)"
   key="${key_env:+${!key_env:-}}"
-  [ -n "$key" ] || key="$(cel_config_get console key)"
+  [ -n "$key" ] || key="$(cel_config_get classifier key)"
   [ -n "$key" ] || return 1
   api="$(provider_get "$provider" api)"
   url="$(triage_decisions_url "$provider" "$api")"
   [ -n "$url" ] || return 1
-  # Ten seconds, NO RETRIES, exactly as the console's router: a ranker that
+  # Ten seconds, NO RETRIES, exactly as liveness's router: a ranker that
   # retries costs most on the days the provider is unwell, and the fallback is
   # already a working path.
   curl -fsS --max-time "${CEL_TRIAGE_TIMEOUT:-10}" \
@@ -137,7 +137,7 @@ _triage_score() { # <json-lines on stdin>
   # wrote nothing and was re-asked forever, and a failed post did the same.
   local all_ids; all_ids="$(printf '%s\n' "$pending" | jq -r '.id')"
   body="$(printf '%s\n' "$pending" | jq -sc --argjson levels "$TRIAGE_LEVELS" \
-    --arg model "$(cel_config_get console.router model)" '
+    --arg model "$(cel_config_get classifier.router model)" '
     {model: $model,
      state: {messages: map({id: .id, kind: .kind, from: .from, ts: .ts, message: .message})},
      questions: (map({key: ("m_" + .id),

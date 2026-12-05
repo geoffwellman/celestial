@@ -73,7 +73,7 @@ allow repository writes while refusing agent starts and manual merges.
 `cel mode` (lib/mode.sh) edits the one `mode:` line in place, verifies the
 result as data, and hands the restart to a transient user unit that waits
 for the agent to leave its turn before `cel run orchestrator --restart`;
-`cel mode <p> fleet` is refused and writes nothing. The orchestrator role file
+any other mode is refused at launch. The orchestrator role file
 (`core/roles/project-orchestrator.md`) carries no body: the orchestrator is the
 solo role, which also leads feature teams.
 

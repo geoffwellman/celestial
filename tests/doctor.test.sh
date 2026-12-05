@@ -307,7 +307,7 @@ test_doctor_exec_load_is_red_over_the_bound() {
 # ONE WATCHER PER PARENT, IN BOTH SHAPES. A fixture /proc (CEL_PROC_DIR, read
 # only under the suite): a bash watcher with its line-loop subshell, tail and
 # jq; a Rust watcher (one process) for another agent and, in the mixed
-# window, one for the bash watcher's agent too; a bash console watcher with
+# window, one for the bash watcher's agent too; a bash all-workspaces watcher with
 # no --parent and its subshell; a Rust one with no --parent; a bash watcher
 # started through env; and processes that only mention the words.
 _doctor_watch_proc() { # <pid> <ppid> <comm> argv...
@@ -328,7 +328,7 @@ _doctor_watch_fixture() {
   _doctor_watch_proc 200 1 omp omp
   _doctor_watch_proc 601 200 cel "$rust" inbox watch --for b --workspace w --parent 200
   _doctor_watch_proc 602 100 cel "$rust" inbox watch --for a --parent 100
-  _doctor_watch_proc 300 1 node node console.mjs
+  _doctor_watch_proc 300 1 node node agent.mjs
   _doctor_watch_proc 701 300 bash bash "$root/bin/cel" inbox watch --for root --all-workspaces
   _doctor_watch_proc 702 701 bash bash "$root/bin/cel" inbox watch --for root --all-workspaces
   _doctor_watch_proc 801 400 cel "$rust" inbox watch --for root
@@ -338,7 +338,7 @@ _doctor_watch_fixture() {
 }
 test_doctor_counts_inbox_watchers_once_per_parent_in_both_shapes() {
   _doctor_watch_fixture
-  # parents 100 (bash + Rust), 200 (Rust), 300 (bash console), 400 (Rust,
+  # parents 100 (bash + Rust), 200 (Rust), 300 (bash, no --parent), 400 (Rust,
   # no --parent), 900 (bash through env); bash at 100, 300 and 900
   assert_eq "$(_doctor_watch_counts)" "5 3"
   _doctor_fork_rate() { printf 30; }

@@ -2,9 +2,8 @@
 # cel mode - how a product is built. `solo` is the only mode: one agent plans,
 # builds and ships the product itself, with whatever its runtime offers (its
 # own worktrees and subagents included). A product that declares no mode is
-# solo. `fleet` (an orchestrator handing tickets to workers) was retired with
-# fan-out on 2026-11-08: `cel mode <p> fleet` is refused, and a product still
-# set to it is refused at launch until `cel mode <p> solo` moves it over.
+# solo; a product set to any other value is refused at launch until
+# `cel mode <p> solo` moves it over.
 #
 # The setting lives in workspace.yaml (lib/workspace.sh ws_build_mode).
 # Changing it here also restarts the product's live agent on the SAME
@@ -243,9 +242,6 @@ cmd_mode() { # [product] [solo] [--workspace w] [--no-restart]
       --restart-when-idle) when_idle=1; shift ;;
       --lane) lane="$2"; shift 2 ;;
       solo) want="$1"; shift ;;
-      # Retired with fan-out; refused for one release so a habit gets an
-      # answer. Nothing is written.
-      fleet) die "cel mode: fan-out was retired on 2026-11-08: build in the product's solo agent (or its feature team, cel team)" ;;
       -h|--help)
         printf 'usage: cel mode [<product>] [solo] [--workspace <w>] [--no-restart]\n'
         return 0 ;;

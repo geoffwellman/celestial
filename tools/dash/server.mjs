@@ -228,7 +228,7 @@ const inbox = (w) => cached(`inbox:${w.name}`, 8000, async () => {
     .filter((it) => (it.kind === 'decision' || it.kind === 'blocked') && !resolved.has(it.id))
     .map((it) => ({ id: it.id, ts: it.ts, to: it.to, from: it.from, kind: it.kind, message: it.message }));
   const marked = mail.map((it) => ({ ...it, unread: !cursors[it.to] || it.id > cursors[it.to] }));
-  // The same order the console draws: a level per message from the
+  // The same order `cel inbox open --ranked` uses: a level per message from the
   // lib/triage.sh cache, else the kind's own default.
   const ranks = triageRanks();
   const KIND_RANK = { blocked: 3, decision: 2, escalation: 2, update: 1, status: 0 };

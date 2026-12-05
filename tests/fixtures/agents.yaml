@@ -33,7 +33,6 @@ agents:
 
 defaults:
   thinking: high
-  console: { runtime: omp, model: openai-codex/gpt-5.6-sol, thinking: low }
 
 generated_skills:
   herdr:

@@ -37,7 +37,7 @@ live. The product orchestrator and the solo agent are one role
 small work itself and leads a [feature team](feature-teams.md#feature-teams) when a feature
 needs one.
 
-`cel core` (also `cel console`, `cel run core` and `cel run console`) starts
+`cel core` (also `cel run core`) starts
 the box's coordinator: one agent, standing in no workspace, that reads
 `root`'s mail in every workspace, holds cross-product priorities and
 blockers, reads state and code read-only, directs product agents by inbox,

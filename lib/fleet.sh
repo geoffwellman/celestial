@@ -31,7 +31,7 @@ _CEL_FLEET=1
 #
 # Every view of this box reads `cel fleet --json`, so a class of process that
 # is not in this document is a class no view can mention. Zeroes rather than
-# an absent key: a console that has to ask whether the field exists gets it
+# an absent key: a view that has to ask whether the field exists gets it
 # wrong once.
 fleet_orphans_json() { # -> {count, rss_mb}  (rss_mb fields here and below are PSS, RSS fallback)
   local n mb
@@ -227,10 +227,10 @@ _fleet_workspace() { # <name> <roster-json> -> JSON or nothing
 }
 
 # EVERY PRODUCT AGENT'S STATE AND LAUNCH LINE, from the same rows
-# `cel update` acts on, so the console shows what `--restart-orchestrators`
+# `cel update` acts on, so `cel fleet` shows what `--restart-orchestrators`
 # would do and never runs a probe of its own. Each row gains the mailbox's
-# cursor state (mark and holes), the same rule _inbox_count_one applies (the recipient's
-# own, and for root the console's too), read with builtins. Sessions are not
+# cursor state (mark and holes), read with builtins from the recipient's own
+# cursor, as _inbox_count_one does. Sessions are not
 # recorded from here: the fleet is a READ.
 _fleet_orch_tsv() { # <ws> <wsdir> <roster-json> <candidates>
   [ -n "$3" ] || return 0
@@ -243,7 +243,7 @@ _fleet_orch_tsv() { # <ws> <wsdir> <roster-json> <candidates>
     # the agent reads - and the cursor is filed under - that name.
     if [ "$role" = root ]; then who=root; else who="$(_run_agent_name "$product-orch")"; fi
     # hole-aware, like every other unread view (_inbox_cursors_json)
-    cs="$(_inbox_cursors_json "$(_inbox_dir)/$1.$who.cursor" "$(_inbox_dir)/$1.$who.console.cursor")"
+    cs="$(_inbox_cursors_json "$(_inbox_dir)/$1.$who.cursor")"
     printf '%s\t%s\t%s\n' "$row" "$who" "$cs"
   done < <(run_orchestrator_rows "$1" "$3" 0 "$2" "$4")
 }
@@ -317,7 +317,7 @@ _fleet_render() { # <doc>
 
 # THE SUBSCRIPTIONS, FROM THE CACHE AND ONLY FROM THE CACHE.
 #
-# This read is on the console's refresh loop and on the dashboard's poll. Two
+# This read is on the dashboard's poll. Two
 # network round trips to Anthropic and ChatGPT on that path would put a
 # provider's latency between an operator and every draw, and a provider having
 # a bad afternoon would make the fleet view feel broken. So the field is
@@ -326,7 +326,7 @@ _fleet_render() { # <doc>
 # asked yet - absent is absent, never a zero window.
 #
 # It is the SAME FUNCTION `cel quota --json` calls, not a second reading of
-# the same directory, so the console and `cel quota` cannot count different
+# the same directory, so `cel fleet` and `cel quota` cannot count different
 # subscriptions.
 _fleet_subscriptions() {
   # shellcheck source=lib/quota.sh
@@ -335,7 +335,7 @@ _fleet_subscriptions() {
 }
 
 # THE WHOLE DOCUMENT, CACHED. Under load one read takes tens of seconds, and a
-# console refreshing every few seconds would start read after read behind the
+# dashboard refreshing every few seconds would start read after read behind the
 # one still running, adding to the load that makes the read slow. A valid
 # copy of any age is served at once, and one older than `fleet.cache_secs`
 # (default 30) also starts a detached refill; `--fresh` bypasses the cache.
@@ -407,7 +407,7 @@ _fleet_cache_valid() { # <file>
 # Build and write the cache, holding the lock on fd 9 in THIS shell only. The
 # build runs with fd 9 CLOSED: otherwise every awk, jq and subshell under the
 # read inherits it, a killed holder's reparented children keep the lock, and
-# every console behind it waits on a read nobody will collect.
+# every reader behind it waits on a read nobody will collect.
 _fleet_write() { # <file> <only>
   local doc
   doc="$(_fleet_doc "$2" 9>&-)"
@@ -453,7 +453,7 @@ _fleet_cache_file() { # <only>
   printf '%s/fleet%s.json' "$dir" "${1:+.$1}"
 }
 
-# The steward's tick keeps the cache warm so the first console read after an
+# The steward's tick keeps the cache warm so the first read after an
 # idle spell is not a cold build: one detached refill, and only when stale.
 fleet_cache_warm() {
   local secs file

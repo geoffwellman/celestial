@@ -176,7 +176,7 @@ test_solo_may_build_and_ship() {
   assert_eq "$(guard_classify solo 'git worktree add ../wt -b WG-2-y origin/main')" allow
   assert_eq "$(guard_classify solo 'gh pr create --fill')" allow
   assert_eq "$(guard_classify solo 'cel run reviewer --repo widget --pr 12')" allow
-  assert_eq "$(guard_classify solo 'cel mode bundle fleet')" allow
+  assert_eq "$(guard_classify solo 'cel mode bundle solo')" allow
   assert_eq "$(guard_classify_path solo /ws/repos/widget/src/x.ts)" allow
 }
 test_solo_may_not_start_agents() {
@@ -194,6 +194,23 @@ test_solo_may_not_merge_by_hand() {
            '/usr/bin/curl --config - http://forgejo.internal/api/v1/repos/geoff/gizmo/pulls/31/merge -d @b.json'; do
     case "$(guard_classify solo "$c")" in deny*) ;; *) echo "solo allowed: $c"; return 1;; esac
   done
+}
+# A role the guard does not know - a retired one (worker, console) or a typo -
+# fails closed as solo wherever it stands, never as the orchestrator or root
+# the path would say, so it is never handed a merge.
+test_unknown_role_fails_closed_as_solo() {
+  _gws
+  local r p role
+  for r in worker console some-unknown; do
+    for p in "$T/repos/widget" "$T" /tmp; do
+      role="$(CEL_ROLE="$r" guard_role_of "$p")"
+      assert_eq "$role" solo || { rm -rf "$T"; return 1; }
+      case "$(CEL_ROLE="$r" guard_classify "$role" 'gh pr merge 12 --squash')" in
+        deny*) ;; *) echo "CEL_ROLE=$r allowed a merge at $p"; rm -rf "$T"; return 1;;
+      esac
+    done
+  done
+  rm -rf "$T"
 }
 # `cel forge` is a door on both forges: its reads are everyone's, opening a
 # PR is the builder's (solo) and never an orchestrator's, and the
@@ -520,29 +537,6 @@ test_hook_lets_a_solo_pane_commit() {
     || { echo "solo commit blocked: $HOOK_ERR"; rm -rf "$T"; return 1; }
   rm -rf "$T"
 }
-# A worker, scout or spike launched before fan-out retired still carries its
-# CEL_ROLE. It stays restricted as a solo agent - never `other`, which would
-# wave everything through: it still writes and pushes its own branch, and is
-# still refused merges, raw forge writes, the forge token and starting agents.
-test_retired_fanout_roles_are_guarded_as_solo() {
-  _gws
-  local r c fj=http://forgejo.internal/api/v1/repos/o/r
-  for r in worker scout spike; do
-    assert_eq "$(CEL_ROLE=$r guard_role_of "$T/repos/widget")" solo || { rm -rf "$T"; return 1; }
-    assert_eq "$(CEL_ROLE=$r guard_role_of /tmp)" solo || { rm -rf "$T"; return 1; }
-    for c in 'gh pr merge 12 --squash' "curl -XPOST $fj/pulls/3/merge" \
-             'cat ~/.config/cel/forge/x.token' 'cel run solo --product bundle' \
-             'cel run orchestrator --product bundle' 'herdr agent start foo --kind pi'; do
-      CEL_ROLE=$r _hook /tmp Bash "{\"command\":\"$c\"}" \
-        && { echo "$r pane allowed: $c"; rm -rf "$T"; return 1; }
-    done
-    CEL_ROLE=$r _hook /tmp Bash '{"command":"git commit -m x"}' \
-      || { echo "$r commit blocked: $HOOK_ERR"; rm -rf "$T"; return 1; }
-    CEL_ROLE=$r _hook /tmp Bash '{"command":"git push -u origin WG-1-x"}' \
-      || { echo "$r push blocked: $HOOK_ERR"; rm -rf "$T"; return 1; }
-  done
-  rm -rf "$T"
-}
 
 # --- the hook end to end ---------------------------------------------------
 _hook() { # <cwd> <tool> <input-json> -> exit code, stderr in $HOOK_ERR
@@ -610,17 +604,6 @@ test_role_core_from_its_dir_and_the_environment() {
   assert_eq "$(CEL_ROLE=core guard_role_of /tmp)" core
   rm -rf "${C%/core}"
 }
-# A console agent launched before the TUI was retired still carries
-# CEL_ROLE=console and stands in the old console directory. It must stay
-# restricted - as core, which `cel console` now starts - never fall to `other`.
-test_a_legacy_console_agent_is_guarded_as_core() {
-  local D; D="$(mktemp -d)"; mkdir -p "$D/cel/console/notes"
-  assert_eq "$(CEL_ROLE=console guard_role_of /tmp)" core
-  assert_eq "$(CEL_ROLE='' XDG_DATA_HOME="$D" guard_role_of "$D/cel/console/notes")" core
-  local role; role="$(CEL_ROLE=console guard_role_of /tmp)"
-  assert_contains "$(guard_classify "$role" 'git commit -m x')" deny
-  rm -rf "$D"
-}
 test_core_may_read_coordinate_and_switch_mode() {
   local c
   for c in 'cel fleet --json' 'cel inbox send games-orch "x" --workspace w' 'cel decide list' \
@@ -648,7 +631,6 @@ test_core_writes_only_its_own_directory() {
 }
 test_solo_agents_do_not_start_core() {
   assert_contains "$(guard_classify solo 'cel run core')" deny
-  assert_contains "$(guard_classify solo 'cel console')" deny
 }
 
 # THE CLASSIFIER'S OWN FAILURE IS NOT `allow`. A mode it does not know or a
@@ -950,9 +932,8 @@ test_product_agent_may_run_cel_team() {
 # and in any spelling the guard parses (gh pr review, gh api at a PR's
 # reviews, curl at a forge API, tea): an agent's verdict is recorded with
 # `cel solo review`. A comment stays wherever it was allowed.
-_FV_ROLES=( "core|repos/widget" "console|" "solo|repos/widget" "worker|repos/widget" "scout|repos/widget"
-            "spike|repos/widget" "member|TD" "lane|.cel/solo/widget/x" "lead|.cel/products/widget/lead"
-            "reviewer|/tmp" "|repos/widget" "|" "|/tmp" )
+_FV_ROLES=( "core|repos/widget" "solo|repos/widget" "member|TD" "lane|.cel/solo/widget/x"
+            "lead|.cel/products/widget/lead" "reviewer|/tmp" "|repos/widget" "|" "|/tmp" )
 _fv() { # <CEL_ROLE> <cwd: relative to $T, TD, or absolute> <command> -> its verdict for that pane
   local r="$1" cwd="$2"
   case "$cwd" in TD) cwd="$TD" ;; /*) ;; "") cwd="$T" ;; *) cwd="$T/$cwd" ;; esac

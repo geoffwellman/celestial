@@ -129,7 +129,7 @@ quota_remaining() { # <provider> [wsdir]
 #
 # A TOKEN IS NEVER PRINTED, ANYWHERE. These are live bearer credentials for
 # the owner's own accounts, and this file is read by `cel quota`, by the
-# steward's mail, by the console's status edge and by a dashboard served over
+# steward's mail and by a dashboard served over
 # a tailnet.
 #
 # AN ACCOUNT IS WHERE IT IS SIGNED IN, NOT WHICH TOKEN IT HOLDS. Tokens are
@@ -499,7 +499,7 @@ _cpa_access_token() { # <file>
 # The window mapping, shared by every provider read here so one account's
 # windows cannot be shaped differently from another's. It is the shape
 # `_sub_omp_rows` produces - `{name, scope, used_pct, resets_at}` - because the
-# console's QUOTA view and the dash card render that.
+# dash card renders that.
 #
 # A SCOPE IS READ, NEVER NAMED. `seven_day_fable` is one scoped window among
 # however many the provider invents next; the duration prefix gives the name
@@ -857,7 +857,7 @@ _subscription_accounts() {
 #  (_SUB_RESET_JQ), whether it came out of the cache or a read.
 #
 # A FAILURE TO ASK IS A ROW, NOT A SILENCE. An account missing from the cache
-# is missing from `cel fleet` and the console while the dashboard may still
+# is missing from `cel fleet` while the dashboard may still
 # show it. An empty windows list with `state: unreadable` and the reason is
 # something an operator can act on, and it is cached like any other answer so
 # every surface shows the same row.
@@ -925,7 +925,7 @@ subscription_usage() { # <provider> <token> [account] [label]
 
   if [ -z "$doc" ]; then
     # CACHED, deliberately. A cached failure holds for sixty seconds, which is
-    # the price of the row being THERE at all - in `cel fleet`, the console
+    # the price of the row being THERE at all - in `cel fleet`
     # and the steward - instead of an account whose wall arrives as a mystery.
     # The reason travels with it.
     doc="$(jq -nc --arg p "$p" --arg a "$acct" --arg l "$label" \
@@ -946,12 +946,12 @@ subscription_usage() { # <provider> <token> [account] [label]
 
 # THE LIST. One JSON array of subscription rows, and the only answer anything
 # on this box gives to "which subscriptions does it have": `cel quota --json
-# .subscriptions`, `cel fleet --json .subscriptions`, the console's QUOTA view
+# .subscriptions`, `cel fleet --json .subscriptions`
 # and the dashboard's card are all this function, so two surfaces cannot
 # disagree about how many accounts are signed in.
 #
 # `--cached` reads the cache directory and asks nobody: that is the fleet
-# path, which is on the console's refresh loop and the dashboard's poll, where
+# path, which is on the dashboard's poll, where
 # a provider having a bad afternoon must not put its latency in front of a
 # draw.
 subscription_list() { # [--cached]
@@ -1061,7 +1061,7 @@ subscription_list() { # [--cached]
   # PUBLISH, THEN THE SWEEP, under the cache lock and after every network read
   # is done: each file is renamed into place whole, and every file that is not
   # one of this run's identities is a stale identity or a signed-out account -
-  # a row on the console for a subscription that does not exist.
+  # a row on the dashboard for a subscription that does not exist.
   _sub_cache_locked _sub_publish_set "$dir" "$keep" || true
 
   printf '%s' "$rows" | _sub_fold

@@ -1,5 +1,5 @@
 // The drive core's reader: turn an agent's session JSONL into the
-// normalised events the dashboard and the console both draw.
+// normalised events the dashboard draws.
 //
 // Why a session file and not the screen: `herdr agent read` is wrapped,
 // truncated text, while omp, pi and claude all write a structured append-only

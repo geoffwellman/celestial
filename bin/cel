@@ -205,8 +205,7 @@ cel - the celestial plane
   cel core [--restart [--force] [--pane p]] [--fresh] [--model m] [--thinking l] [--dry-run]
                                 the box's coordinator: one agent pane over every
                                 workspace (alias core, mailbox root); resumes its
-                                last session. Same as cel console / cel run core /
-                                cel run console
+                                last session. Same as cel run core
   cel run [role] [--repo r]     start an agent pane; no role = Direct mode
   cel run ... --fresh --handoff /absolute/handoff.md
                                 scoped OpenCode: create a new native context
@@ -431,7 +430,7 @@ cel - the celestial plane
                                 --reap also exits idle agents that old (panes
                                 survive)
                                 --orphans: reap processes with no owner at all
-                                (watchers whose console exited, fixtures whose
+                                (watchers whose agent exited, fixtures whose
                                 worktree is gone, shells on dead ptys, killed
                                 gate runners); --box: also sweep docker (as
                                 cel box sweep-docker), package and browser
@@ -490,10 +489,6 @@ cel - the celestial plane
   cel preview <repo>#<pr> [--qa f] --stop | --list [--json]
   cel spike <name>              throwaway repo in the current workspace
   cel promote <spike>           spike -> real repo + manifest entry
-
-  Retired with fan-out on 2026-11-08 (refused, kept one release so a habit
-  gets an answer): cel-fanout, cel run worker|scout|spike, cel mode <p> fleet,
-  cel work, cel history
 EOS
 }
 
@@ -516,7 +511,7 @@ case "${1:-help}" in
   ws)       shift; . "$CEL_ROOT/lib/install.sh"; . "$CEL_ROOT/lib/link.sh"
             . "$CEL_ROOT/lib/ws.sh";    cmd_ws "$@";;
   run)      shift; . "$CEL_ROOT/lib/run.sh";     cmd_run "$@";;
-  core|console) shift; . "$CEL_ROOT/lib/run.sh"; cmd_run core "$@";;
+  core)     shift; . "$CEL_ROOT/lib/run.sh";     cmd_run core "$@";;
   mode)     shift; . "$CEL_ROOT/lib/mode.sh";    cmd_mode "$@";;
   here)     shift; . "$CEL_ROOT/lib/here.sh";    cmd_here "$@";;
   solo)     shift; . "$CEL_ROOT/lib/solo.sh";    cmd_solo "$@";;
@@ -540,9 +535,6 @@ case "${1:-help}" in
             printf 'celestial v%s (%s, %s)\n' "$(cel_build_version)" \
               "$(cel_build_sha)" "$(cel_build_branch)";;
   fleet)    shift; . "$CEL_ROOT/lib/fleet.sh";   cmd_fleet "$@";;
-  work|history)
-            c_err "cel $1: fan-out was retired on 2026-11-08: build in the product's solo agent (or its feature team, cel team) - cel fleet, cel forge pr list and cel dash show products, PRs and mail"
-            exit 2;;
   afk)      shift; . "$CEL_ROOT/lib/afk.sh";     cmd_afk "$@";;
   dash)     shift; . "$CEL_ROOT/lib/dash.sh";    cmd_dash "$@";;
   pages)    shift; . "$CEL_ROOT/lib/pages.sh"

@@ -65,10 +65,12 @@ _update_runtime() { # <previous commit>
 # started for is not `current`, or its files changed); the watchdog note; and
 # the disk timers' drop-ins (rewritten only when they differ); and the
 # local-docker image (built only when missing or from another Dockerfile,
-# skipped without Docker - sandbox_image_ensure). Every step runs
-# even when one before it failed; any failure fails the pass.
+# skipped without Docker - sandbox_image_ensure); and the config sections
+# renamed since the box was configured (_update_config_sections). Every step
+# runs even when one before it failed; any failure fails the pass.
 _update_reconcile() {
   local rc=0
+  _update_config_sections
   if ! rt_ensure; then
     c_err "the runtime for $(git -C "$CEL_ROOT" rev-parse --short HEAD) did not build - see above; ported commands refuse until it does"
     rc=1
@@ -84,6 +86,25 @@ _update_reconcile() {
   _update_disk_units || rc=1
   sandbox_image_ensure || rc=1
   return "$rc"
+}
+
+# CONFIG SECTIONS THAT WERE RENAMED. The liveness and triage classifiers read
+# `classifier:`; a box configured before the rename holds the same keys under
+# `console:`. That section is COPIED to `classifier:` - its keys (the provider
+# key among them) and comments as they are, the file still 0600 - and
+# `console:` stays, because `cel update --rollback` to a version before the
+# rename brings back code that reads `console:` only. Once: a box that already
+# holds `classifier:` is left alone, and told only when the two differ
+# (merging would mean guessing which key wins). Never a failure of the pass -
+# an uncopied section only leaves the classifiers on their defaults.
+_update_config_sections() {
+  local rc=0
+  cel_config_copy_section console classifier || rc=$?
+  case "$rc" in
+    1) c_warn "$(cel_config_file) has console: and classifier: with different values - the classifiers read classifier: only; reconcile them by hand" ;;
+    2) c_warn "could not copy console: to classifier: in $(cel_config_file) - the classifiers stay on their defaults until the next cel update" ;;
+  esac
+  return 0
 }
 
 # The pass as the code JUST PULLED defines it: the process running this holds

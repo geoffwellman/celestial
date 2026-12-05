@@ -591,7 +591,7 @@ check_workspaces() {
     done <<<"$rp_out"
 
     # A MAILBOX WITH NO READER IS A FAULT, NOT SILENCE. `root` is a name - the
-    # top, whoever is listening - and a console that is not running listens to
+    # top, whoever is listening - and a core that is not running listens to
     # nothing.
     local mailline; mailline="$(fleet_mail_doctor_line "$n" 2>/dev/null || true)"
     [ -z "$mailline" ] || c_warn "${mailline#  }"
@@ -742,7 +742,7 @@ _doctor_suite_lock_path() {
 # The bash ones are counted the same way: the mixed-version window is closed
 # when none is left. One pass over /proc with builtins, no fork per pid; the
 # suite points it at a fixture tree (CEL_PROC_DIR, honoured only under
-# tests/run.sh, as lib/inbox.sh _inbox_console_live does).
+# tests/run.sh, as lib/identity.sh reads it).
 _doctor_watch_counts() { # -> "<watchers> <bash watchers>"
   local proc=/proc d pid i w key stat comm
   local -a a=()
