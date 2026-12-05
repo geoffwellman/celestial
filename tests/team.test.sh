@@ -126,7 +126,7 @@ test_add_reserves_before_launch_and_is_ready_only_after_ack() {
   local a=shop-login-builder
   # what the launcher saw when it was called: row reserved, packet and a
   # fresh one-time token already on disk
-  assert_contains "$(cat "$T/launch.log")" "argv: run member --workspace alpha --team login --member $a"
+  assert_contains "$(cat "$T/launch.log")" "argv: agent start member --workspace alpha --team login --member $a"
   assert_contains "$(cat "$T/launch.log")" "state: reserved"
   assert_contains "$(cat "$T/launch.log")" "packet: yes"
   assert_contains "$(cat "$T/launch.log")" "token: 600 1"
@@ -575,7 +575,7 @@ test_solo_role_explains_the_box_wide_budget() {
   assert_contains "$s" "Product
   agents and core are not counted"
   assert_contains "$s" '`cel budget` shows the counts and limits'
-  assert_contains "$s" '`cel team add` can be refused, and so can `cel agent start reviewer`'
+  assert_contains "$s" '`cel team add` can be refused, and so can `cel run reviewer`'
   assert_contains "$s" "not a promise"
   assert_contains "$s" '$CEL_ROOT/core/roles/focus/reviewer/<focus>.md'
 }

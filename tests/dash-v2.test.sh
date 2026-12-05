@@ -31,7 +31,7 @@ EOF
 #!/usr/bin/env bash
 printf '%s\n' "\$*" >> "$T/cel.log"
 # a launch is only recorded, argument by argument: a test never starts a pane
-if [ "\$1" = run ]; then printf '%q ' "\$@" >> "$T/run.log"; printf '\n' >> "$T/run.log"; [ -x "$T/on-run" ] && "$T/on-run"; exit 0; fi
+if [ "\$1 \$2" = "agent start" ]; then printf '%q ' "\$@" >> "$T/run.log"; printf '\n' >> "$T/run.log"; [ -x "$T/on-run" ] && "$T/on-run"; exit 0; fi
 if [ "\$1" = serve ]; then
   case "\$2 \$3" in
     "list --json") printf '[{"name":"widget-preview","owner":"alpha-orch","workspace":"alpha","port":5173,"memory_mb":81,"age_seconds":120,"managed":true,"permanent":false},{"name":"shop-server","owner":"shop-orch","workspace":"alpha","port":8090,"memory_mb":117,"age_seconds":99999,"managed":true,"permanent":true,"working_directory":"/srv/shop","command":"/opt/shop/run"}]'; exit 0;;
@@ -349,11 +349,11 @@ test_v2_solo_restart_binds_the_exact_product_or_lane() {
   assert_eq "$(_v2_act '{"action":"orch.restart","target":"gadget-orch","args":{"ws":"bundle"}}' -H "x-cel-csrf: $TOKEN")" "200"
   assert_eq "$(_v2_act '{"action":"orch.restart","target":"bundle-orch","args":{"ws":"bundle"}}' -H "x-cel-csrf: $TOKEN")" "200"
   assert_eq "$(cat "$T/run.log")" "$(printf '%s\n' \
-    'run solo --workspace bundle --product Thor\ Games --lane api --restart ' \
-    'run orchestrator --workspace bundle --product Thor\ Games --restart ' \
-    'run solo --workspace bundle --product Thor\ Games --lane docs --restart ' \
-    'run orchestrator --workspace bundle --repo gadget --restart ' \
-    'run orchestrator --workspace bundle --restart ')"
+    'agent start solo --workspace bundle --product Thor\ Games --lane api --restart ' \
+    'agent start orchestrator --workspace bundle --product Thor\ Games --restart ' \
+    'agent start solo --workspace bundle --product Thor\ Games --lane docs --restart ' \
+    'agent start orchestrator --workspace bundle --repo gadget --restart ' \
+    'agent start orchestrator --workspace bundle --restart ')"
   # nothing else is restartable: a reviewer, a stranger, a lane the workspace
   # never made, a lane of another workspace
   local who

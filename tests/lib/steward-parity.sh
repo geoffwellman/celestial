@@ -199,8 +199,11 @@ sp_snapshot() { # <out dir>
 }
 
 # Both sides from the saved box: <name> labels the case.
+# The bash side predates the P2 renames (lib/renames.sh): its `cel run` is
+# the Rust side's `cel agent start` - a new name, not a new rule.
 sp_case() { # <name> <step>
   sp_restore; sp_old "$T/old.r/$1" "$2"
+  sed -i 's/cel run /cel agent start /g' "$T/old.r/$1"/*
   sp_restore; sp_new "$T/new.r/$1" "$2"
 }
 

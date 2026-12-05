@@ -626,8 +626,13 @@ fn sandbox_fix(rex: &Value, rec: &Value, host_cmd: &str) -> String {
     if let Some(Value::Arr(a)) = rex.get("relaunch") {
         let argv: Vec<&str> = a.iter().filter_map(Value::as_str).collect();
         if argv.len() == a.len() && !argv.is_empty() {
-            let mut words = Vec::with_capacity(argv.len());
-            let mut it = argv.into_iter();
+            let mut words = Vec::with_capacity(argv.len() + 1);
+            let mut it = argv.into_iter().peekable();
+            // A line recorded before the P2 renames starts `run`: today's
+            // `cel agent start` (lib/renames.sh, lib/rex.sh relaunch_words).
+            if it.next_if_eq(&"run").is_some() {
+                words.extend(["agent".to_string(), "start".to_string()]);
+            }
             while let Some(w) = it.next() {
                 if CREATE_ONLY.contains(&w) {
                     it.next();

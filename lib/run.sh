@@ -2225,7 +2225,7 @@ _run_restart_backend() { # <restart-pane>
 # determine is said so, with a placeholder, never silently left out.
 _run_restart_back() { # <role> <agent-name> -> one sentence
   local line r="$1" unknown="" naming=""
-  if line="$(jq -er 'select(type == "array" and length > 0 and all(.[]; type == "string")) | join(" ")' <<<"${_REX_RELAUNCH:-}" 2>/dev/null)"; then
+  if line="$(jq -er "$REX_RELAUNCH_JQ"' select(type == "array" and length > 0 and all(.[]; type == "string")) | relaunch_words | join(" ")' <<<"${_REX_RELAUNCH:-}" 2>/dev/null)"; then
     printf 'Bring it back with: cel %s' "$line"; return 0
   fi
   if [ "$r" = core ]; then line='cel agent start core'

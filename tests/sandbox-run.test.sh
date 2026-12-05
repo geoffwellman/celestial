@@ -539,11 +539,11 @@ test_sandbox_run_restart_starts_the_runtime_in_its_sandbox_again() {
   mkdir -p "$root/keep" && printf 'keep me\n' > "$root/keep/marker"
   printf 'half done\n' > "$root/work/unsaved"
   mapfile -t line < <(jq -r '.relaunch[]' "$rec")
-  assert_eq "${line[0]}" run || { _srun_down; return 1; }
+  assert_eq "${line[*]:0:2}" "agent start" || { _srun_down; return 1; }
   rm -f "$TMUX_FAKE_DIR/env"
   # The line names its workspace, as registered.
   printf 'workspaces:\n  alpha: { path: %s }\n' "$RT/ws" > "$RT/registry.yaml"
-  out="$(cd "$RT/ws" && CEL_REGISTRY="$RT/registry.yaml" cmd_run "${line[@]:1}" --restart 2>&1)" || { echo "$out"; _srun_down; return 1; }
+  out="$(cd "$RT/ws" && CEL_REGISTRY="$RT/registry.yaml" cmd_run "${line[@]:2}" --restart 2>&1)" || { echo "$out"; _srun_down; return 1; }
   assert_contains "$out" "stopped the runtime in sandbox $id, to start it again" || { _srun_down; return 1; }
   grep -q '^kill-session -t agent' "$TMUX_FAKE_DIR/tmux.log" || { cat "$TMUX_FAKE_DIR/tmux.log"; _srun_down; return 1; }
   assert_eq "$(grep -c '^new-session' "$TMUX_FAKE_DIR/tmux.log")" 2 || { _srun_down; return 1; }

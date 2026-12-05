@@ -346,7 +346,7 @@ if [ "$1 $2" = 'inbox read' ]; then
   exit 0
 fi
 if [ "$1 $2 $3" = 'inbox wait --check' ]; then [ -f "$AN_DIR/armed" ]; exit; fi
-[ "$1 $2" = 'sessions note' ] || exit 1
+[ "$1 $2" = 'agent note' ] || exit 1
 shift
 source "$CEL_ROOT/lib/common.sh"
 source "$CEL_ROOT/lib/rex.sh"

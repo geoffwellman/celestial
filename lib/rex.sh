@@ -848,11 +848,16 @@ _rex_resume_veto() { # <receipt>
       "$cwd" "${have:-nothing}" "$want"
 }
 
+# A relaunch line recorded before the P2 renames starts `run`; it is read as
+# today's `cel agent start` (lib/renames.sh), so it is shown and run by its new
+# name. A jq function for every reader of .relaunch.
+REX_RELAUNCH_JQ='def relaunch_words: if .[0] == "run" then ["agent", "start"] + .[1:] else . end;'
+
 # Runs the receipt's recorded `cel agent start` line. REX_AUTOSTART=false: a server
 # started from a steward tick would live in the tick's cgroup and die with it.
 _rex_relaunch() { # <receipt>
   local -a argv=()
-  mapfile -d '' -t argv < <(jq -j '.relaunch[] | ., "\u0000"' "$1")
+  mapfile -d '' -t argv < <(jq -j "$REX_RELAUNCH_JQ"' .relaunch | relaunch_words | .[] | ., "\u0000"' "$1")
   [ "${#argv[@]}" -gt 1 ] || return 1
   (
     _rex_close_leases
@@ -1243,7 +1248,7 @@ rex_resume_owed() {
     IFS=$'\t' read -r since last attempts after reason < "$f" || continue
     printf '%s\t%s\t%s\t%s\t%s\t%s\t%s\n' "$name" "$(jq -r '.workspace // ""' "$dir/$name.json" 2>/dev/null)" \
       "$since" "$last" "$attempts" "$reason" \
-      "$(jq -r '.relaunch // [] | join(" ")' "$dir/$name.json" 2>/dev/null)"
+      "$(jq -r "$REX_RELAUNCH_JQ"' .relaunch // [] | relaunch_words | join(" ")' "$dir/$name.json" 2>/dev/null)"
   done
 }
 
@@ -1692,7 +1697,7 @@ _rex_owed_cmd() {
     --drop)
       [ $# = 2 ] && [[ "$2" =~ ^[A-Za-z0-9._-]+$ ]] || die 'usage: cel agent owed --drop <name>'
       [ -f "$(_rex_owed_dir)/$2.tsv" ] || die "cel agent owed: no resume is owed to $2"
-      line="$(jq -r '.relaunch // [] | join(" ")' "$(_rex_owed_dir)/$2.json" 2>/dev/null)"
+      line="$(jq -r "$REX_RELAUNCH_JQ"' .relaunch // [] | relaunch_words | join(" ")' "$(_rex_owed_dir)/$2.json" 2>/dev/null)"
       rex_owed_cancel "$2" || die 'cel agent owed: a steward pass holds the Rex generation lock - retry in a minute'
       c_ok "the steward will not resume $2${line:+ - bring it back by hand with: cel $line}" ;;
     *) die 'usage: cel agent owed [--drop <name>]' ;;

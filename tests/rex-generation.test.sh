@@ -205,7 +205,7 @@ test_rex_server_restart_resumes_each_previously_live_agent_exactly_once() {
   assert_contains "$out" "$(printf 'server\tversion\t\trex v1, API revision 0 -> rex v2, API revision 10')"
   # Only the two with a canonical line were run, through their own line,
   # and never allowed to start a Rex server inside the caller's cgroup.
-  assert_eq "$(cat "$REXT_LOG")" "$(printf 'false|run orchestrator --product alpha --workspace alpha --session-backend rex --model m1\nfalse|run orchestrator --product broken --workspace alpha --session-backend rex --model m1')"
+  assert_eq "$(cat "$REXT_LOG")" "$(printf 'false|agent start orchestrator --product alpha --workspace alpha --session-backend rex --model m1\nfalse|agent start orchestrator --product broken --workspace alpha --session-backend rex --model m1')"
   _rex_live "$CEL_REX_STATE/alpha-orch.json" || { echo 'resumed agent is not alive'; _rg_down; return 1; }
 
   # ONCE for what came back: later ticks never resume alpha again. The failed
@@ -390,7 +390,7 @@ test_rex_restart_never_resumes_into_an_exited_exit_empty_server() {
   assert_contains "$out" "$(printf 'server\trex\t\tstarted a persistent Rex server')"
   assert_contains "$out" "$(printf 'resumed\talpha-orch')"
   assert_eq "$(cat "$REXT_SRV/exit_empty")" false
-  assert_eq "$(cat "$REXT_LOG")" 'false|run orchestrator --product alpha --workspace alpha --session-backend rex --model m1'
+  assert_eq "$(cat "$REXT_LOG")" 'false|agent start orchestrator --product alpha --workspace alpha --session-backend rex --model m1'
   # The generation now is the server cel started: the next tick is quiet.
   assert_eq "$(CEL_ROOT="$RT/celroot" rex_generation_tick)" ""
   _rg_down
@@ -421,7 +421,7 @@ test_rex_restart_resumes_the_product_and_holds_its_window_guests() {
   assert_contains "$out" "$(printf 'resumed\talpha-orch')"
   assert_contains "$out" "$(printf 'held\talpha-pr-7-review\t%s\treviewers never resume' "$RT/ws")"
   assert_contains "$out" "$(printf 'held\talpha-login-qa\t%s\tteam members never resume - its lead retires and adds it again: cel team retire login alpha-login-qa' "$RT/ws")"
-  assert_eq "$(cat "$REXT_LOG")" 'false|run orchestrator --product alpha --workspace alpha --session-backend rex --model m1'
+  assert_eq "$(cat "$REXT_LOG")" 'false|agent start orchestrator --product alpha --workspace alpha --session-backend rex --model m1'
   # only the product agent's own dead restored session was closed
   assert_eq "$(grep -c '^kill' "$REXT_CALLS")" 1
   assert_contains "$(cat "$REXT_CALLS")" 'kill session:alpha-orch'
@@ -545,7 +545,7 @@ test_rex_upgrade_waits_for_idle_agents_then_upgrades_restarts_and_resumes_once()
   # closed, the tailnet verified (and turned on when the flag did not take).
   assert_eq "$(cat "$REXT_CALLS")" "$(printf 'apt 0.0.2-gbbb\nstop\nstart running\nkill session:alpha-orch\ntailscale on')"
   assert_eq "$(cat "$REXT_SRV/tailscale")" running
-  assert_eq "$(cat "$REXT_LOG")" 'false|run orchestrator --product alpha --workspace alpha --session-backend rex --model m1'
+  assert_eq "$(cat "$REXT_LOG")" 'false|agent start orchestrator --product alpha --workspace alpha --session-backend rex --model m1'
   _rex_live "$CEL_REX_STATE/alpha-orch.json" || { echo 'resumed agent is not alive'; _rg_down; return 1; }
   # The safety net sees the planned restart as already handled, and the
   # next round finds nothing newer: one resume, one upgrade.

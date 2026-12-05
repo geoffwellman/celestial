@@ -13,7 +13,7 @@ if [ "$1 $2" = 'inbox read' ]; then
   [ ! -f "$CN_DIR/mail" ] || { cat "$CN_DIR/mail"; : > "$CN_DIR/mail"; }
   exit 0
 fi
-[ "$1 $2" = 'sessions note' ] || exit 1
+[ "$1 $2" = 'agent note' ] || exit 1
 shift
 source "$CEL_ROOT/lib/common.sh"
 source "$CEL_ROOT/lib/rex.sh"
