@@ -1,0 +1,5 @@
+### Fixed
+- The dashboard reads each repo's pull requests the way cel does (`tools/dash/forge.mjs`): a Forgejo repo through `cel pr list`, a GitHub repo as the workspace's own `github.user` (its token in `GH_TOKEN`, never the box's active login). Forgejo repos and repos only a workspace's second account can read had shown as unavailable, with none of their PRs, on every card that lists them (open PRs, merges, cycle time, the classic page's in-flight list).
+- A repo no account the workspace declares can read is named with why - `no account with access: gh account '<user>' cannot read it`, `... is not logged in on this box`, or Forgejo's missing-token or refusal message - in the fleet feed's new `unreadable` list, the merges card's `no_access`, and the factory home's banner (`/api/v2/home` `reasons`), one line per repo; one repo failing never takes the other repos' PRs down with it.
+### Changed
+- `cel pr list` and `cel pr view --json` carry each pull request's `title`, `created_at` and `updated_at`, on GitHub and Forgejo alike.

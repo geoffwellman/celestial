@@ -89,6 +89,8 @@ export interface Home {
   box: { host: string; total_mb?: number | null; used_pct?: number | null; agents_rss_mb?: number | null }
   loading: string[]
   unavailable: string[]
+  // why, for an unavailable source no declared account can read
+  reasons?: Record<string, string>
 }
 
 const REFRESH_MS = 8000

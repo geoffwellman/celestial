@@ -8,9 +8,9 @@
 # stdout. Silence is never an answer.
 #
 #   forge_pr_view   <wsdir> <repo> <number>
-#       {number, state: open|closed|merged, head_sha, head_ref, base_ref,
+#       {number, title, state: open|closed|merged, head_sha, head_ref, base_ref,
 #        author, draft, mergeable: clean|conflicting|behind|unknown,
-#        merged_at, closed_at, url, labels: [name, ...]}
+#        created_at, updated_at, merged_at, closed_at, url, labels: [name, ...]}
 #       (closed_at: when it closed, merged or not; null while open)
 #   forge_pr_list   <wsdir> <repo> <open|closed|merged|all> [--author LOGIN|@me] [--head BRANCH] [--limit N]
 #       [<the forge_pr_view object>, ...]
@@ -243,7 +243,7 @@ _forge_gh() { # <wsdir> <gh args...>
   CEL_WS_GH_BIN="${CEL_FORGE_GH:-}" ws_gh "$@"
 }
 
-_FORGE_GH_PR_FIELDS=number,state,headRefOid,headRefName,baseRefName,author,isDraft,mergeable,mergeStateStatus,mergedAt,closedAt,url,labels
+_FORGE_GH_PR_FIELDS=number,title,state,headRefOid,headRefName,baseRefName,author,isDraft,mergeable,mergeStateStatus,createdAt,updatedAt,mergedAt,closedAt,url,labels
 
 # GitHub's PR fields in Celestial's words. An empty string is absence (null),
 # and anything gh did not state plainly is `unknown`, never `clean`: GitHub
@@ -252,7 +252,7 @@ _FORGE_JQ_GH='
 def _s: if . == null or . == "" then null else . end;
 def gh_pr:
   if type == "object" and (.number | type) == "number" then . else error("not a pull request") end
-  | { number,
+  | { number, title: (.title | _s),
       state: (.state | _s | if . == null then null else ascii_downcase end),
       head_sha: (.headRefOid | _s), head_ref: (.headRefName | _s), base_ref: (.baseRefName | _s),
       author: (.author.login | _s),
@@ -261,6 +261,7 @@ def gh_pr:
                   elif .mergeable == "MERGEABLE" and .mergeStateStatus == "BEHIND" then "behind"
                   elif .mergeable == "MERGEABLE" then "clean"
                   else "unknown" end),
+      created_at: (.createdAt | _s), updated_at: (.updatedAt | _s),
       merged_at: (.mergedAt | _s), closed_at: (.closedAt | _s), url: (.url | _s),
       labels: [(.labels // [])[]? | .name? | strings] };
 def gh_check:
@@ -649,7 +650,7 @@ _FORGE_JQ_FJ='
 def _s: if . == null or . == "" then null else . end;
 def fj_pr:
   if type == "object" and (.number | type) == "number" then . else error("not a pull request") end
-  | { number,
+  | { number, title: (.title | _s),
       state: (if .merged == true then "merged" elif .state == "open" or .state == "closed" then .state else null end),
       head_sha: (.head.sha | _s), head_ref: (.head.ref | _s), base_ref: (.base.ref | _s),
       author: (.user.login | _s),
@@ -657,6 +658,7 @@ def fj_pr:
       mergeable: (if .state != "open" or .merged == true or .mergeable != true then "unknown"
                   elif (.merge_base | _s) != null and (.base.sha | _s) != null and .merge_base != .base.sha then "behind"
                   else "clean" end),
+      created_at: (.created_at | _s), updated_at: (.updated_at | _s),
       merged_at: (.merged_at | _s), closed_at: (.closed_at | _s), url: (.html_url | _s),
       labels: [(.labels // [])[]? | .name? | strings] };
 def fj_latest: group_by(.context // "") | map(max_by(.id // 0));

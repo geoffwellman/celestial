@@ -51,7 +51,11 @@ function Notice({ feed }: { feed: Feed }) {
   const lines: string[] = []
   if (feed.error) lines.push(`The dashboard server did not answer (${feed.error}). Trying again.`)
   if (d?.loading.length) lines.push(`Still reading ${d.loading.map(sourceName).join(", ")}.`)
-  if (d?.unavailable.length) lines.push(`Unavailable: ${d.unavailable.map(sourceName).join(", ")}. Shown as unknown, not as none.`)
+  if (d?.unavailable.length) {
+    const plain = d.unavailable.filter((s) => !d.reasons?.[s])
+    if (plain.length) lines.push(`Unavailable: ${plain.map(sourceName).join(", ")}. Shown as unknown, not as none.`)
+    for (const s of d.unavailable.filter((x) => d.reasons?.[x])) lines.push(`Unavailable: ${sourceName(s)}, ${d.reasons![s]}.`)
+  }
   return (
     <div role="status" className="notice">
       {lines.map((l) => (

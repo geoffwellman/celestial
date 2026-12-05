@@ -21,6 +21,7 @@ import { fileURLToPath } from 'node:url';
 
 import { controlSecurity, internalError } from '../http-security.mjs';
 import { createV2 } from './v2.mjs';
+import { createForge } from './forge.mjs';
 import { store } from './store.mjs';
 import { createCached } from './cached.mjs';
 import { createSaved } from './saved.mjs';
@@ -137,17 +138,23 @@ const wsLabels = () => cached('wslabels', 30000, async () => {
   return m;
 }, {});
 
+// each repo read the way cel reads it (forge.mjs): GitHub as the
+// workspace's own account, Forgejo through `cel pr list`
+const forge = createForge({ CEL_ROOT, cel: () => process.env.CEL_DASH_CEL || join(CEL_ROOT, 'bin/cel') });
 const prs = (w) => cached(`prs:${w.name}`, 60000, async () => {
   const fields = 'number,title,headRefName,isDraft,reviewDecision,url,statusCheckRollup,author';
+  const ws = { name: w.name, path: w.wsdir, repos: w.repos || [] };
+  const how = await forge.access(ws);
   const all = [];
   let asked = 0, answered = 0;
-  await Promise.all((w.repos || []).map(async (r) => {
-    if (!r.slug) return;
+  await Promise.all(ws.repos.map(async (r) => {
+    if (!r || !r.name) return;
     asked++;
-    const out = await run('gh', ['pr', 'list', '--repo', r.slug, '--json', fields, '--limit', '30'], 20000);
-    let list = [];
-    try { const j = JSON.parse(out); if (Array.isArray(j)) { list = j; answered++; } } catch { /* gh error page */ }
-    for (const p of list) {
+    const v = await forge.openPrs(ws, r, how, fields, 30);
+    if (!v || v.denied) return;
+    answered++;
+    for (const p of v.rows) {
+      // Forgejo's list carries no check rollup: its checks are unknown, never none
       const checks = p.statusCheckRollup || [];
       const bad = checks.filter((c) => ['FAILURE', 'ERROR'].includes(c.conclusion || c.state)).length;
       const pending = checks.filter((c) => !c.conclusion && (c.status || c.state) !== 'COMPLETED' && c.state !== 'SUCCESS').length;
@@ -155,7 +162,7 @@ const prs = (w) => cached(`prs:${w.name}`, 60000, async () => {
         repo: r.name, number: p.number, title: p.title, branch: p.headRefName,
         url: p.url, draft: p.isDraft, review: p.reviewDecision || 'NONE',
         author: p.author?.login || '',
-        checks: checks.length === 0 ? 'none' : bad ? 'failing' : pending ? 'pending' : 'green',
+        checks: !p.statusCheckRollup ? 'unknown' : checks.length === 0 ? 'none' : bad ? 'failing' : pending ? 'pending' : 'green',
       });
     }
   }));

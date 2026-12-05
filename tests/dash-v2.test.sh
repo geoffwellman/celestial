@@ -50,7 +50,7 @@ exec "$CEL_ROOT/bin/cel" "\$@"
 EOF
   chmod +x "$T/bin/herdr" "$T/bin/gh" "$T/bin/cel"
   printf 'workspaces:\n  alpha: {path: "%s/alpha"}\n  bundle: {path: "%s/bundle"}\n' "$T" "$T" > "$T/registry.yaml"
-  printf 'name: alpha\nrepos:\n  - name: widget\n    url: git@example.invalid:alpha/widget.git\n' > "$T/alpha/workspace.yaml"
+  printf 'name: alpha\nrepos:\n  - name: widget\n    url: git@github.com:alpha/widget.git\n' > "$T/alpha/workspace.yaml"
   printf 'name: bundle\n' > "$T/bundle/workspace.yaml"
   cat >"$T/inbox/alpha.jsonl" <<EOF
 {"id":"1000000000000000001","ts":"$(_v2_ago 3000)","to":"alpha-orch","from":"steward","kind":"decision","message":"pick a style"}
@@ -266,7 +266,7 @@ test_v2_act_refuses_phantom_targets_and_repos() {
 # land on it - for a repo or product whose declared name is not already one.
 test_v2_orchestrators_are_known_by_their_canonical_alias() {
   _v2_boot
-  printf 'name: bundle\nrepos:\n  - name: Gadget.App\n    url: git@example.invalid:bundle/gadget.git\nproducts:\n  - name: Thor Games\n    mode: solo\n    repos: [Gadget.App]\n' > "$T/bundle/workspace.yaml"
+  printf 'name: bundle\nrepos:\n  - name: Gadget.App\n    url: git@github.com:bundle/gadget.git\nproducts:\n  - name: Thor Games\n    mode: solo\n    repos: [Gadget.App]\n' > "$T/bundle/workspace.yaml"
   printf '#!/usr/bin/env bash\necho %s\n' "'{\"result\":{\"agents\":[{\"name\":\"gadget-app-orch\",\"agent\":\"omp\",\"agent_status\":\"idle\",\"cwd\":\"$T/bundle\",\"pane_id\":\"w0:p1\"},{\"name\":\"thor-games-orch\",\"agent\":\"omp\",\"agent_status\":\"idle\",\"cwd\":\"$T/bundle\",\"pane_id\":\"w0:p2\"}],\"workspaces\":[]}}'" > "$T/bin/herdr"
   local f; f="$(_v2_get "$(_v2_url 'fleet?ws=bundle')")"
   assert_eq "$(printf '%s' "$f" | jq -r '[.orchestrators[] | .name + ":" + .mode] | sort | join(",")')" "gadget-app-orch:fleet,thor-games-orch:solo"
@@ -289,7 +289,7 @@ test_v2_orchestrators_are_known_by_their_canonical_alias() {
 _v2_solo_fixture() {
   SOLO="$T/bundle/.cel/solo/Thor Games"
   mkdir -p "$T/bundle/products/Thor Games" "$SOLO/lane-ui" "$SOLO/lane-api" "$SOLO/lane-docs" "$T/gitdirs/api" "$T/reviews/gadget-pr-10"
-  printf 'name: bundle\nrepos:\n  - name: gadget\n    url: git@example.invalid:bundle/gadget.git\nproducts:\n  - name: Thor Games\n    mode: solo\n    repos: [gadget]\n' > "$T/bundle/workspace.yaml"
+  printf 'name: bundle\nrepos:\n  - name: gadget\n    url: git@github.com:bundle/gadget.git\nproducts:\n  - name: Thor Games\n    mode: solo\n    repos: [gadget]\n' > "$T/bundle/workspace.yaml"
   printf 'gitdir: %s/gitdirs/api\n' "$T" > "$SOLO/lane-api/.git"
   printf 'ref: refs/heads/ABC-4-redo\n' > "$T/gitdirs/api/HEAD"
   jq -n --arg b "$T/bundle" --arg s "$SOLO" --arg r "$T/reviews" '{result: {agents: [
@@ -495,6 +495,82 @@ test_v2_home_names_a_repo_gh_cannot_list() {
   local h
   h="$(_v2_home 'ws=alpha')" || { _v2_down; return 1; }
   assert_eq "$(printf '%s' "$h" | jq -c '.unavailable')" '["prs:widget"]'
+  _v2_down
+}
+
+# Each repo is read the way cel reads it: GitHub as the workspace's own
+# account (github.user's token in GH_TOKEN, never the box's login), Forgejo
+# through `cel pr list`. A repo no declared account can read is named with
+# why, and never takes the other repos' PRs down with it.
+_v2_bundle_forges() {
+  printf 'name: bundle\ngithub: {user: bot}\nrepos:\n  - {name: fine, url: "git@github.com:bundle/fine.git"}\n  - {name: secret, url: "git@github.com:bundle/secret.git"}\n  - {name: tool, url: "git@forge.example.invalid:team/tool.git", forge: forgejo, host: forge.example.invalid}\n  - {name: locked, url: "git@forge.example.invalid:team/locked.git", forge: forgejo, host: forge.example.invalid}\n' > "$T/bundle/workspace.yaml"
+  mv "$T/bin/gh" "$T/bin/gh.base"
+  cat >"$T/bin/gh" <<EOF
+#!/usr/bin/env bash
+if [ "\$1 \$2 \$3" = "auth token --user" ]; then [ -e "$T/bot-out" ] && exit 1; printf 'tok-%s\n' "\$4"; exit 0; fi
+printf '%s %s\n' "\${GH_TOKEN:-none}" "\$*" >> "$T/gh-token.log"
+case "\$*" in
+  *bundle/fine*--state\ open*) printf '[{"number":3,"title":"fine pr","url":"https://example.invalid/pr/3","headRefName":"F-3","mergeable":"MERGEABLE","reviewDecision":"","updatedAt":"2026-12-01T00:00:00Z","isDraft":false}]' ;;
+  *bundle/fine*) printf '[]' ;;
+  *bundle/secret*) echo "GraphQL: Could not resolve to a Repository with the name 'bundle/secret'. (repository)" >&2; exit 1 ;;
+  *) exec "$T/bin/gh.base" "\$@" ;;
+esac
+EOF
+  mv "$T/bin/cel" "$T/bin/cel.base"
+  cat >"$T/bin/cel" <<EOF
+#!/usr/bin/env bash
+if [ "\$1 \$2" = "pr list" ]; then
+  printf '%s\n' "\$*" >> "$T/cel-pr.log"
+  case "\$3 \$4" in
+    "tool open") printf '[{"number":7,"title":"tool pr","state":"open","head_ref":"T-7","draft":false,"mergeable":"conflicting","updated_at":"2026-12-02T00:00:00Z","url":"https://forge.example.invalid/team/tool/pulls/7"}]'; exit 0 ;;
+    "tool merged") printf '[{"number":6,"title":"tool done","state":"merged","head_ref":"T-6","created_at":"%s","merged_at":"%s","url":"https://forge.example.invalid/team/tool/pulls/6"}]' "$(_v2_ago 90000)" "$(_v2_ago 3600)"; exit 0 ;;
+    locked\ *) echo "forge: no Forgejo API token for forge.example.invalid - create one in Forgejo (Settings > Applications) and save it to ~/.config/cel/forge/forge.example.invalid.token with mode 600" >&2; exit 1 ;;
+  esac
+fi
+exec "$T/bin/cel.base" "\$@"
+EOF
+  chmod +x "$T/bin/gh" "$T/bin/cel"
+}
+test_v2_prs_are_read_per_forge_as_the_workspace_account() {
+  _v2_boot
+  _v2_bundle_forges
+  local f m
+  f="$(_v2_get "$(_v2_url 'fleet?ws=bundle')")"
+  assert_eq "$(printf '%s' "$f" | jq -c '[.prs[] | [.repo, .number, .title, .mergeable]] | sort')" '[["fine",3,"fine pr","MERGEABLE"],["tool",7,"tool pr","CONFLICTING"]]'
+  assert_eq "$(printf '%s' "$f" | jq -c '[.unreadable[] | [.repo, .reason]] | sort')" \
+    "[[\"locked\",\"no account with access: no Forgejo API token for forge.example.invalid - create one in Forgejo (Settings > Applications) and save it to ~/.config/cel/forge/forge.example.invalid.token with mode 600\"],[\"secret\",\"no account with access: gh account 'bot' cannot read it\"]]"
+  # gh ran as the declared account, for every GitHub repo
+  assert_eq "$(grep ' --repo bundle/' "$T/gh-token.log" | awk '{print $1}' | sort -u)" "tok-bot"
+  assert_contains "$(cat "$T/cel-pr.log")" "pr list tool open --workspace bundle --json"
+  # merges read the same way; the repo with no access is counted as such
+  m="$(_v2_get "$(_v2_url 'merges?ws=bundle&days=7')")"
+  assert_eq "$(printf '%s' "$m" | jq -c '[.days[].counts.tool // 0] | add')" "1"
+  assert_eq "$(printf '%s' "$m" | jq -c '.no_access | sort')" '["locked","secret"]'
+  _v2_down
+}
+# The home names each repo it could not list, with why.
+test_v2_home_says_why_a_repo_is_unreadable() {
+  _v2_boot
+  _v2_bundle_forges
+  local h
+  h="$(_v2_home 'ws=bundle')" || { _v2_down; return 1; }
+  assert_eq "$(printf '%s' "$h" | jq -c '.unavailable | sort')" '["prs:locked","prs:secret"]'
+  assert_eq "$(printf '%s' "$h" | jq -r '.reasons["prs:secret"]')" "no account with access: gh account 'bot' cannot read it"
+  assert_contains "$(printf '%s' "$h" | jq -r '.reasons["prs:locked"]')" "no account with access: no Forgejo API token for forge.example.invalid"
+  assert_eq "$(printf '%s' "$h" | jq -c '[.prs[].repo] | sort')" '["fine","tool"]'
+  _v2_down
+}
+test_v2_prs_say_the_declared_account_is_not_logged_in() {
+  _v2_boot
+  _v2_bundle_forges
+  touch "$T/bot-out"
+  local f
+  f="$(_v2_get "$(_v2_url 'fleet?ws=bundle')")"
+  assert_eq "$(printf '%s' "$f" | jq -c '[.prs[].repo]')" '["tool"]'
+  assert_eq "$(printf '%s' "$f" | jq -r '.unreadable[] | select(.repo == "fine") | .reason')" \
+    "no account with access: gh account 'bot' is not logged in on this box"
+  # never the box's own login instead
+  if grep -q ' --repo bundle/' "$T/gh-token.log" 2>/dev/null; then echo "gh ran without the declared account: $(cat "$T/gh-token.log")"; _v2_down; return 1; fi
   _v2_down
 }
 

@@ -120,6 +120,17 @@ test.each([
   expect(calm(screen.getByRole("region", { name: "Summary" }).textContent!.replace("Nothing is waiting on you", ""))).toEqual([])
 })
 
+test("a repo no declared account can read says why in the banner", async () => {
+  feed = home({
+    unavailable: ["prs:secret", "prs:widget"],
+    reasons: { "prs:secret": "no account with access: gh account 'bot' cannot read it" },
+  })
+  await ready()
+  const status = screen.getByRole("status")
+  expect(status).toHaveTextContent("Unavailable: open PRs of widget. Shown as unknown, not as none.")
+  expect(status).toHaveTextContent("Unavailable: open PRs of secret, no account with access: gh account 'bot' cannot read it.")
+})
+
 test("a server that does not answer is said", async () => {
   feed = new Error("connection refused")
   render(<App />)
