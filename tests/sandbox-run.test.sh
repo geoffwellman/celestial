@@ -235,7 +235,7 @@ test_sandbox_run_refuses_what_a_sandbox_agent_cannot_be() {
   assert_contains "$out" "--sandbox-models" || { _srun_down; return 1; }
   rc=0; out="$(cd "$RT/ws" && cmd_run reviewer --repo widget --pr 1 --sandbox fake --sandbox-models m1 2>&1)" || rc=$?
   assert_eq "$rc" 1 || { _srun_down; return 1; }
-  assert_contains "$out" "only a product's agent or root" || { _srun_down; return 1; }
+  assert_contains "$out" "only a product's agent runs in a sandbox" || { _srun_down; return 1; }
   assert_eq "$(_sbx_count)" 0 || { _srun_down; return 1; }
   _srun_down
 }
