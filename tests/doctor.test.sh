@@ -447,7 +447,6 @@ test_doctor_check_workspaces_runs_github_account_check() {
       doctor_pi_anthropic_lines() { return 0; }
       doctor_github_account() { printf 'github-account-check %s\n' "$1"; }
       ws_repo_names() { return 0; }
-      ws_layout() { return 0; }
       doctor_setup_lines() { return 0; }
       doctor_ws_local_summary() { return 0; }
       doctor_ws_local_lines() { return 0; }
@@ -478,7 +477,6 @@ test_doctor_reports_a_review_policy_land_would_refuse() {
       doctor_pi_anthropic_lines() { return 0; }
       doctor_github_account() { return 0; }
       ws_repo_names() { return 0; }
-      ws_layout() { return 0; }
       doctor_setup_lines() { return 0; }
       doctor_ws_local_summary() { return 0; }
       doctor_ws_local_lines() { return 0; }

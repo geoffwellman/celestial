@@ -60,10 +60,10 @@ function rexNote(state, ctx): void {
     });
   } catch { /* status observation must not break the runtime or inbox */ }
 }
-// CEL_INBOX_WS/CEL_INBOX_ME are exported by `cel run` for root and orchestrators;
+// CEL_INBOX_WS/CEL_INBOX_ME are exported by `cel run` for core and orchestrators;
 // CEL_WORKSPACE is a directory, so it is never passed as a mailbox name.
 //
-// An EXPLICIT identity (CEL_INBOX_ME, which `cel run` sets only for root and
+// An EXPLICIT identity (CEL_INBOX_ME, which `cel run` sets only for core and
 // orchestrators) is reached in every registered workspace, so mail sent from
 // another workspace is never stranded. Still filtered to that one recipient, so
 // nobody else's mail - root's included - is read or has its cursor moved.
@@ -384,7 +384,7 @@ export default function celestialInbox(pi): void {
   // - itself a thin wrapper over one `cel` command - and posts what it printed
   // into the conversation without starting a turn, so the agent sees what its
   // owner ran. Registered for the agents that own a product or the box (core,
-  // root, orchestrators, solo agents); reviewers get none. The
+  // orchestrators, solo agents); reviewers get none. The
   // `cel-` prefix: omp has built-in /review and /restart.
   const HERE_VERBS = {
     mode: "Show this product's mode, or set it to solo: /cel-mode [product] [solo]",
@@ -440,7 +440,7 @@ export default function celestialInbox(pi): void {
   function registerHereCommands(pi): void {
     const role = process.env.CEL_ROLE || "";
     if (SANDBOX) return; // `cel here` is the host's
-    if (!["core", "root", "orchestrator", "solo"].includes(role)) return;
+    if (!["core", "orchestrator", "solo"].includes(role)) return;
     if (typeof pi.registerCommand !== "function") return;
     const verbs = role === "core" ? { ...HERE_VERBS, ...HERE_CORE_VERBS } : HERE_VERBS;
     for (const [verb, description] of Object.entries(verbs)) {

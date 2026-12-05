@@ -492,7 +492,7 @@ test_gc_identity_rejects_a_runtime_carrying_neither_marker() {
 }
 
 # The environment is evidence only when it MATCHES: a role file outside the
-# registered workspace, a root/orchestrator role, or a workspace the registry
+# registered workspace, an orchestrator role, or a workspace the registry
 # does not know proves nothing, and the argv fallback finds nothing either.
 _gc_spawn_pi_env() { # <role-file> <workspace>
   env --default-signal=INT HERDR_PANE_ID=w1:p1 CEL_ROLE=reviewer \
@@ -512,14 +512,10 @@ test_gc_identity_rejects_a_mismatched_launch_environment() {
   _gc_env_fixture
   mkdir -p "$T/elsewhere/.cel"
   printf 'reviewer role\n' > "$T/elsewhere/.cel/role-reviewer.md"
-  printf 'root role\n' > "$GC_WS/.cel/role-root.md"
   _gc_spawn_pi_env "$T/elsewhere/.cel/role-reviewer.md" "$GC_WS" || return 1
   assert_fails _gc_process_identity "$GC_PID" "$GC_AGENTS" demo || return 1
   builtin kill -9 "$GC_PID" 2>/dev/null || true
   _gc_spawn_pi_env "$GC_WS/.cel/role-reviewer.md" "$T/elsewhere" || return 1
-  assert_fails _gc_process_identity "$GC_PID" "$GC_AGENTS" demo || return 1
-  builtin kill -9 "$GC_PID" 2>/dev/null || true
-  _gc_spawn_pi_env "$GC_WS/.cel/role-root.md" "$GC_WS" || return 1
   assert_fails _gc_process_identity "$GC_PID" "$GC_AGENTS" demo
 }
 

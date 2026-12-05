@@ -19,7 +19,7 @@ kind: personal
 org: someone
 tickets: { system: none, adhoc: "AH-<yymmdd>" }
 policy: { merge: self, pr: required, workers: 4, reviewer: null }
-runtime: { root: claude, orchestrator: claude, worker: omp }
+runtime: { orchestrator: claude, worker: omp }
 layout:
   orchestrators: auto
   panes:
@@ -182,17 +182,15 @@ test_layout_accessors_read_the_block_and_default_to_today() {
   assert_eq "$(ws_layout_declared "$T/alpha" orchestrators)" "auto"
   assert_eq "$(ws_layout_panes "$T/alpha" | head -1)" "$(printf 'dash\t.\tcel dash --ensure')"
   assert_eq "$(ws_layout_panes "$T/alpha" | wc -l)" "2"
-  # A workspace with no layout: block means manual orchestrators, no extra
-  # panes, and no root layout id.
-  local bare="$T/bare"; mkdir -p "$bare"; printf 'name: bare\n' >"$bare/workspace.yaml"
-  assert_eq "$(ws_orchestrator_mode "$bare" any | cut -f1)" "manual"
-  assert_eq "$(ws_layout_panes "$bare")" ""
-  # The scalar form (`layout: dev`) is the herdr workspace-manager layout
-  # `cel run root` applies, and must coexist with the map form.
-  printf 'name: bare\nlayout: dev\n' >"$bare/workspace.yaml"
-  assert_eq "$(ws_layout "$bare")" "dev"
-  assert_eq "$(ws_layout_declared "$T/alpha" id)" ""
-  assert_eq "$(ws_layout "$T/alpha")" ""
+  # A workspace with no layout: block means manual orchestrators and no extra
+  # panes - and so does a bare scalar (`layout: dev`), which declares no shape.
+  local bare="$T/bare" body
+  mkdir -p "$bare"
+  for body in 'name: bare\n' 'name: bare\nlayout: dev\n'; do
+    printf '%b' "$body" >"$bare/workspace.yaml"
+    assert_eq "$(ws_orchestrator_mode "$bare" any | cut -f1)" "manual" || { _wslife_teardown; return 1; }
+    assert_eq "$(ws_layout_panes "$bare")" "" || { _wslife_teardown; return 1; }
+  done
   _wslife_teardown
 }
 
@@ -292,7 +290,7 @@ test_down_stops_only_managed_rex_roles_owned_by_the_exact_workspace() {
   _wslife_setup
   rex_agent_list() {
     jq -n --arg ws "$T/alpha" '{result:{agents:(
-      (["root","orchestrator","solo","lane","reviewer","worker"] | map(. as $role |
+      (["orchestrator","solo","lane","reviewer","worker"] | map(. as $role |
         {name:$role,role:$role,backend:"rex",workspace:$ws,pane_id:("rex/session:"+$role+"/block:"+$role)}))
       + [{name:"core",role:"core",backend:"rex",workspace:$ws,pane_id:"rex/session:core/block:core"},
          {name:"foreign",role:"worker",backend:"rex",workspace:($ws+"-other"),pane_id:"rex/session:foreign/block:foreign"},
@@ -301,9 +299,9 @@ test_down_stops_only_managed_rex_roles_owned_by_the_exact_workspace() {
   }
   rex_agent_stop() { printf '%s\n' "$1" >> "$T/rex-stops"; }
   cmd_ws_down alpha >/dev/null
-  assert_eq "$(wc -l < "$T/rex-stops")" 6
+  assert_eq "$(wc -l < "$T/rex-stops")" 5
   local role
-  for role in root orchestrator solo lane reviewer worker; do
+  for role in orchestrator solo lane reviewer worker; do
     assert_contains "$(cat "$T/rex-stops")" "rex/session:$role/block:$role"
   done
   assert_eq "$(cat "$STUB_DIR/calls.log")" ''

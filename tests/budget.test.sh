@@ -5,7 +5,7 @@ source "$CEL_ROOT/lib/budget.sh"
 # ONE BOX-WIDE AGENT BUDGET (lib/budget.sh): team members and reviewers start
 # only while the live HELPERS (reviewers, team members, other) are under the
 # limits and the memory floor admits; unknown inventory refuses; product
-# agents and core/root are shown but never counted, and never blocked.
+# agents and core are shown but never counted, and never blocked.
 
 _bud() { # a private herdr roster ($T/roster.json) and no Rex receipts
   T="$(mktemp -d)"; mkdir -p "$T/bin" "$T/rex"
@@ -33,7 +33,7 @@ _roster() { # <name|cwd>... : one agent per word; a word with a / is a member's 
 }
 
 test_budget_admits_under_the_limit() {
-  _bud; _roster core alpha-root widget-orch
+  _bud; _roster core widget-orch
   local out rc=0
   out="$(budget_admit team-member)" || rc=$?
   assert_eq "$rc:$out" "0:"
@@ -42,19 +42,19 @@ test_budget_admits_under_the_limit() {
 }
 
 test_budget_refuses_at_the_limit_for_members_and_reviewers() {
-  _bud; _roster core alpha-root a-orch b-orch c-orch widget-pr-1-review widget-pr-2-review stray \
+  _bud; _roster core a-orch b-orch c-orch widget-pr-1-review widget-pr-2-review stray \
     w-pr-3-review w-pr-4-review w-pr-5-review w-pr-6-review w-pr-7-review
   local out rc=0
   out="$(budget_admit team-member)" || rc=$?
   assert_eq "$rc" 1
   assert_contains "$out" "8 helper agents live, the limit is 8"
-  assert_contains "$out" "reviewers 7, team members 0, other 1; not counted: product 3, core/root 2"
+  assert_contains "$out" "reviewers 7, team members 0, other 1; not counted: product 3, core 1"
   assert_contains "$out" "not starting a team member"
   rc=0; out="$(budget_admit reviewer)" || rc=$?
   assert_eq "$rc" 1
   assert_contains "$out" "not starting a reviewer"
   # one fewer is admitted: the limit is "fewer than", counted exactly
-  _roster core alpha-root a-orch b-orch c-orch widget-pr-1-review widget-pr-2-review stray \
+  _roster core a-orch b-orch c-orch widget-pr-1-review widget-pr-2-review stray \
     w-pr-3-review w-pr-4-review w-pr-5-review w-pr-6-review
   assert_eq "$(budget_admit reviewer >/dev/null; echo $?)" 0
   rm -rf "$T"
@@ -70,7 +70,7 @@ test_budget_product_agents_and_core_are_not_counted() {
   out="$(budget_admit reviewer)" || rc=$?
   assert_eq "$rc:$out" "0:"
   assert_eq "$(budget_admit team-member >/dev/null; echo $?)" 0
-  assert_eq "$(budget_counts | jq -c '[.total, .products, .core_root, .helpers]')" '[11,10,1,0]'
+  assert_eq "$(budget_counts | jq -c '[.total, .products, .core, .helpers]')" '[11,10,1,0]'
   # at the helper limit: 8 helpers beside the same 10 products refuse
   _roster core p1-orch p2-orch p3-orch p4-orch p5-orch p6-orch p7-orch p8-orch \
     /w/.cel/solo/p9/lane-ui /w/.cel/solo/p10/lane-api \
@@ -78,7 +78,7 @@ test_budget_product_agents_and_core_are_not_counted() {
   rc=0; out="$(budget_admit reviewer)" || rc=$?
   assert_eq "$rc" 1
   assert_contains "$out" "8 helper agents live, the limit is 8"
-  assert_contains "$out" "not counted: product 10, core/root 1"
+  assert_contains "$out" "not counted: product 10, core 1"
   rm -rf "$T"
 }
 
@@ -155,7 +155,6 @@ test_budget_classifies_by_role() {
   local rows
   rows='{"result":{"agents":[
     {"name":"core","pane_id":"a","cwd":"/c"},
-    {"name":"alpha-root","pane_id":"b","cwd":"/w"},
     {"name":"widget-orch","pane_id":"c","cwd":"/w/repos/widget"},
     {"name":"widget-ui","pane_id":"d","cwd":"/w/.cel/solo/widget/lane-ui"},
     {"name":"widget-pr-12-review","pane_id":"e","cwd":"/r/widget-pr-12"},
@@ -163,7 +162,7 @@ test_budget_classifies_by_role() {
     {"name":"widget-login-qa","pane_id":"g","cwd":"/w/.cel/teams/login"},
     {"name":"","pane_id":"h","cwd":"/tmp"},
     {"name":"x","pane_id":"rex/s/b","backend":"rex","role":"reviewer","cwd":"/r"}]}}'
-  assert_eq "$(budget_counts "$rows")" '{"total":9,"products":2,"reviewers":2,"members":2,"core_root":2,"other":1,"helpers":5}'
+  assert_eq "$(budget_counts "$rows")" '{"total":8,"products":2,"reviewers":2,"members":2,"core":1,"other":1,"helpers":5}'
   rm -rf "$T"
 }
 
@@ -172,7 +171,7 @@ test_cel_budget_prints_counts_against_limits() {
   local out
   out="$("$CEL_ROOT/bin/cel" budget)"
   assert_contains "$out" "helpers       1 of 8"
-  assert_contains "$out" "live agents   3  (product 1, core/root 1: shown, not counted)"
+  assert_contains "$out" "live agents   3  (product 1, core 1: shown, not counted)"
   assert_contains "$out" "team members  1 of 4"
   assert_contains "$out" "memory        admits"
   out="$("$CEL_ROOT/bin/cel" budget --json)"

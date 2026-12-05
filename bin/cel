@@ -165,7 +165,7 @@ cel - the celestial plane
   cel sessions [--json]          list live Herdr and managed Rex agent sessions
                                 cel run ... --session-backend herdr|rex
                                 (workspace default: session_backend: herdr)
-                                cel run solo|root ... --sandbox <provider> --sandbox-models a,b:
+                                cel run solo ... --sandbox <provider> --sandbox-models a,b:
                                 the agent runs in a sandbox, watched through Rex
   cel sessions rex-upgrade [--check]  upgrade rex once every Rex agent is idle,
                                 then resume them (the steward runs it every 30m)
@@ -210,7 +210,7 @@ cel - the celestial plane
   cel run ... --fresh --handoff /absolute/handoff.md
                                 scoped OpenCode: create a new native context
                                 from the handoff, never resume an OMP log
-  cel run orchestrator|root --restart [--force] [--pane p]
+  cel run orchestrator --restart [--force] [--pane p]
                                 restart it in its own pane on the current
                                 launch line, resuming the session herdr
                                 recorded for it (refuses a working one
@@ -330,7 +330,7 @@ cel - the celestial plane
                                 replace the gateway client key with no
                                 downtime: stage accepts old + new, status
                                 lists old-key holders and their restarts
-                                (root/core last), finish drops the old key;
+                                (core last), finish drops the old key;
                                 owner only except --status
   cel gateway refresh           re-apply the proxy config, service and pi/omp
                                 model registrations (cel update runs it)

@@ -181,10 +181,12 @@ test_run_dies_on_an_unknown_profile() {
 
 # --- role bindings ---------------------------------------------------------
 
-# THE WHOLE POINT: root is started by the layout, never by hand, so its model
-# has to come from the file rather than from a flag someone remembers to type.
-test_role_binding_applies_to_root_without_a_flag() {
-  _pws; local out; out="$(cd "$T" && cmd_run root --dry-run 2>/dev/null)"
+# THE WHOLE POINT: a product agent is started by the steward or a layout,
+# never by hand, so its model has to come from the file rather than from a
+# flag someone remembers to type. An orchestrator binding reaches it.
+test_role_binding_applies_to_product_agents_without_a_flag() {
+  _pws; yq -y -i '.role_profiles.orchestrator = "swap"' "$T/workspace.yaml"
+  local out; out="$(cd "$T" && cmd_run orchestrator --repo widget --dry-run 2>/dev/null)"
   assert_contains "$out" "--kind codex"
   assert_contains "$out" "--model gpt-6-astra"
   rm -rf "$T"
@@ -205,7 +207,8 @@ test_unbound_role_is_untouched_by_bindings() {
   rm -rf "$T"
 }
 test_explicit_profile_beats_the_role_binding() {
-  _pws; local out; out="$(cd "$T" && cmd_run root --profile bare --dry-run 2>/dev/null)"
+  _pws; yq -y -i '.role_profiles.orchestrator = "swap"' "$T/workspace.yaml"
+  local out; out="$(cd "$T" && cmd_run orchestrator --repo widget --profile bare --dry-run 2>/dev/null)"
   assert_contains "$out" "--model some-model"
   ! printf '%s' "$out" | grep -q "gpt-6-astra" || { echo "binding beat the flag"; return 1; }
   rm -rf "$T"
@@ -239,7 +242,8 @@ EOS
 test_bindings_are_listed_by_cel_profiles() {
   _pws; local out; out="$(cd "$T" && cmd_profiles 2>/dev/null)"
   assert_contains "$out" "bound by role"
-  assert_contains "$out" "root         -> swap"
+  assert_contains "$out" "$(printf '%-12s -> swap' qa)"
+  assert_contains "$out" "$(printf '%-12s -> bare' direct)"
   assert_contains "$out" "Override once: cel run solo --product <p> --profile <name>"
   rm -rf "$T"
 }
@@ -383,7 +387,7 @@ test_repo_binding_beats_the_workspace_binding() {
 }
 test_repo_without_a_binding_falls_back_to_the_workspace() {
   _pws_repo_binding
-  assert_eq "$(role_profile_for "$T" root widget)" "$(role_profile "$T" root)"
+  assert_eq "$(role_profile_for "$T" qa widget)" "$(role_profile "$T" qa)"
   rm -rf "$T"
 }
 test_a_binding_on_one_repo_does_not_reach_another() {
@@ -459,7 +463,7 @@ name: profiled
 kind: hustle
 org: someone
 policy: { merge: humans-only, pr: required }
-runtime: { root: claude, orchestrator: claude }
+runtime: { orchestrator: claude }
 worker_profiles:
   swap: { runtime: codex, model: gpt-6-astra }
   bare: { runtime: omp, model: some-model }
@@ -483,7 +487,7 @@ YAML
 test_product_binding_beats_repo_and_workspace() {
   _pws_product_binding
   assert_eq "$(role_profile_for "$T" orchestrator bundle)" bare
-  assert_eq "$(role_profile_for "$T" root bundle)" "$(role_profile "$T" root)"
+  assert_eq "$(role_profile_for "$T" direct bundle)" "$(role_profile "$T" direct)"
   rm -rf "$T"
 }
 test_repo_binding_beats_the_workspace_when_no_product_matches() {
@@ -583,7 +587,7 @@ EOS
 # --- workspace.local.yaml: per-box override --------------------------------
 #
 # A team box under one login per person, each on a different provider, needs
-# root and the orchestrators - launched by nobody, so never a --profile flag
+# the product agents - launched by nobody, so never a --profile flag
 # - to route to a model THIS login can reach, without editing the workspace's
 # own committed file. workspace.local.yaml is gitignored and sits beside it.
 
@@ -593,14 +597,14 @@ _pws_local() { # writes a workspace.local.yaml into the ws-profiles fixture
 worker_profiles:
   localonly: { runtime: claude, model: claude-sonnet-5 }
 role_profiles:
-  root: localonly
+  qa: localonly
 YAML
 }
 
 test_local_file_overrides_the_workspace_role_binding() {
   _pws_local
-  # base fixture binds root: swap; the local file must win
-  assert_eq "$(role_profile "$T" root)" localonly
+  # base fixture binds qa: swap; the local file must win
+  assert_eq "$(role_profile "$T" qa)" localonly
   rm -rf "$T"
 }
 test_local_file_leaves_an_unmentioned_role_alone() {
@@ -617,7 +621,7 @@ test_local_file_adds_a_profile() {
 }
 test_local_file_absent_changes_nothing() {
   _pws
-  assert_eq "$(role_profile "$T" root)" swap
+  assert_eq "$(role_profile "$T" qa)" swap
   rm -rf "$T"
 }
 test_local_override_reaches_a_product_binding() {
@@ -657,8 +661,7 @@ YAML
 test_cel_profiles_marks_a_local_binding() {
   _pws_local
   local out; out="$(cd "$T" && cmd_profiles 2>&1)"
-  assert_contains "$out" "root"
-  assert_contains "$out" "-> localonly"
+  assert_contains "$out" "$(printf '%-12s -> localonly' qa)"
   assert_contains "$out" "(local)"
   rm -rf "$T"
 }
@@ -772,7 +775,7 @@ YAML
 test_malformed_local_file_falls_back_to_the_base_workspace() {
   _pws
   printf 'role_profiles: [this is not a mapping\n' > "$T/workspace.local.yaml"
-  assert_eq "$(role_profile "$T" root)" swap
+  assert_eq "$(role_profile "$T" qa)" swap
   assert_eq "$(role_profile "$T" direct)" bare
   assert_eq "$(profile_get "$T" swap model)" gpt-6-astra
   rm -rf "$T"
@@ -789,7 +792,7 @@ _tws() { # <worker_profiles body for workspace.local.yaml>
 }
 test_a_pi_profile_with_tools_launches_with_pi_tools_flag() {
   _tws '  cm: { runtime: pi, model: some-model, tools: [+codemode] }'
-  local out; out="$(cd "$T" && cmd_run root --profile cm --dry-run 2>&1)" \
+  local out; out="$(cd "$T" && cmd_run orchestrator --repo widget --profile cm --dry-run 2>&1)" \
     || { printf 'refused: %s\n' "$out"; rm -rf "$T"; return 1; }
   assert_contains "$out" "--kind pi" || { rm -rf "$T"; return 1; }
   assert_contains "$out" "--tools +codemode --model some-model" || { rm -rf "$T"; return 1; }
@@ -806,7 +809,7 @@ test_profile_tools_takes_a_comma_string_and_joins_a_list() {
 }
 test_a_profile_without_tools_launches_unchanged() {
   _tws '  plain: { runtime: pi, model: some-model }'
-  local out; out="$(cd "$T" && cmd_run root --profile plain --dry-run 2>&1)" || { echo "$out"; rm -rf "$T"; return 1; }
+  local out; out="$(cd "$T" && cmd_run orchestrator --repo widget --profile plain --dry-run 2>&1)" || { echo "$out"; rm -rf "$T"; return 1; }
   assert_contains "$out" "--model some-model" || { rm -rf "$T"; return 1; }
   case "$out" in *--tools*) echo "a profile with no tools: got --tools: $out"; rm -rf "$T"; return 1 ;; esac
   assert_eq "$(profile_tools "$T" plain pi)" ""
@@ -816,7 +819,7 @@ test_tools_on_a_runtime_without_a_tools_flag_is_refused() {
   local rt out
   for rt in omp claude; do
     _tws "  t: { runtime: $rt, model: some-model, tools: [+codemode] }"
-    out="$(cd "$T" && _in_subshell cmd_run root --profile t --dry-run 2>&1)" \
+    out="$(cd "$T" && _in_subshell cmd_run orchestrator --repo widget --profile t --dry-run 2>&1)" \
       && { echo "tools: launched on $rt: $out"; rm -rf "$T"; return 1; }
     assert_contains "$out" "only pi takes (its --tools) - this profile runs $rt" || { rm -rf "$T"; return 1; }
     case "$out" in *"agent start"*) echo "launched anyway: $out"; rm -rf "$T"; return 1 ;; esac
@@ -827,7 +830,7 @@ test_a_bad_tools_entry_is_refused() {
   local entry out
   for entry in '"--no-mcp"' '"+Code Mode"' '"+a;rm -rf x"' '"+"' '{ a: b }'; do
     _tws "  t: { runtime: pi, model: some-model, tools: [$entry] }"
-    out="$(cd "$T" && _in_subshell cmd_run root --profile t --dry-run 2>&1)" \
+    out="$(cd "$T" && _in_subshell cmd_run orchestrator --repo widget --profile t --dry-run 2>&1)" \
       && { echo "bad tools entry $entry launched: $out"; rm -rf "$T"; return 1; }
     assert_contains "$out" "is not +name or -name" || { rm -rf "$T"; return 1; }
     rm -rf "$T"
@@ -839,7 +842,7 @@ test_a_bare_tools_entry_is_refused() {
   local list out
   for list in '[codemode]' '[+codemode, bash]' '"+codemode,bash"'; do
     _tws "  t: { runtime: pi, model: some-model, tools: $list }"
-    out="$(cd "$T" && _in_subshell cmd_run root --profile t --dry-run 2>&1)" \
+    out="$(cd "$T" && _in_subshell cmd_run orchestrator --repo widget --profile t --dry-run 2>&1)" \
       && { echo "bare tools entry in $list launched: $out"; rm -rf "$T"; return 1; }
     assert_contains "$out" "is not +name or -name (lowercase letters, digits, _ and -): a bare name would replace pi's whole tool set" \
       || { rm -rf "$T"; return 1; }

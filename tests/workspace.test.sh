@@ -126,12 +126,8 @@ test_ws_render_role_appends_policy() {
   assert_contains "$out" "You are the solo agent for one product"
   assert_contains "$out" "Workspace policy"
 }
-# The orchestrator and the solo agent are one role: project-orchestrator.md
-# carries no body of its own and points at solo.md, which leads teams.
-test_project_orchestrator_role_is_the_solo_role() {
-  local f="$CEL_ROOT/core/roles/project-orchestrator.md"
-  assert_contains "$(cat "$f")" "name: project-orchestrator"
-  assert_contains "$(cat "$f")" "core/roles/solo.md"
+# The product agent's one role is solo.md, and it leads teams.
+test_solo_role_leads_teams() {
   assert_contains "$(cat "$CEL_ROOT/core/roles/solo.md")" "Leading a feature team"
   assert_contains "$(cat "$CEL_ROOT/core/roles/solo.md")" "cel team add"
 }

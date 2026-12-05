@@ -70,7 +70,7 @@ _inbox_me() {
 }
 
 # Outside any workspace there is no role to infer, and defaulting to "root"
-# would have a stray pane impersonate the root orchestrator. Fall back to the
+# would have a stray pane impersonate core, root's reader. Fall back to the
 # name a HUMAN sees in herdr's sidebar - a label, not a coordinate - because
 # these strings end up in front of people.
 _inbox_pane_name() {
@@ -229,7 +229,7 @@ _inbox_roster() {
 # drifting apart is how a live pane reads as nobody.
 _inbox_agent_want() { # <mailbox> <ws>
   case "$1" in
-    root) _inbox_sanitise "$2-root" ;;
+    root) printf 'core' ;;    # core reads root's mail in every workspace
     *) printf '%s' "$1" ;;    # an orchestrator's and a worker's mailbox IS its alias
   esac
 }

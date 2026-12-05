@@ -13,7 +13,6 @@ Three layers on disk, and a factory floor of agents above them.
 
 ~/ws/<name>                a workspace: private content + overrides (own repo)
 ├── workspace.yaml         repos, policy, tickets, runtimes, env, services
-├── layouts.yml            herdr layouts (wins over the plane's)
 ├── externals.yaml         extra tools (additive overlay)
 ├── skills/                workspace-scoped skills
 └── repos/<repo>/          the actual product clones (gitignored here)
@@ -29,11 +28,8 @@ grouping: policy, ticket tracker, environment, profiles, dashboard. A
 **product** is the unit one agent owns — one repo, or several that ship
 together. Its agent's pane and mailbox are `<product>-orch`. `root` is the
 mailbox name for "the top, whoever is listening", which is `cel core`.
-`cel run root` still starts a standing director inside one workspace, but it
-is not the path these docs assume: it refuses while core is live (unless
-`--force`), and `cel core` refuses while any workspace's `*-root` agent is
-live. The product orchestrator and the solo agent are one role
-(`core/roles/solo.md`; `project-orchestrator.md` points at it): it builds
+The product orchestrator and the solo agent are one role
+(`core/roles/solo.md`): it builds
 small work itself and leads a [feature team](feature-teams.md#feature-teams) when a feature
 needs one.
 
@@ -75,7 +71,7 @@ old one stays on disk).
 Core does not build or land PRs. The guard treats it as a read-only
 coordinator (no repository or forge writes) and also refuses
 `cel solo land|review`, `cel spike`, `cel forge pr close|ready`,
-`cel forge run rerun`, `cel run reviewer|root`, `herdr agent start`,
+`cel forge run rerun`, `cel run reviewer`, `herdr agent start`,
 `herdr worktree create|open|remove` and `cel learn|release|promote|update|setup`,
 naming the product agent's route instead. Its one configuration write is
 `cel mode`.
@@ -218,7 +214,7 @@ gets `~/.claude/commands/cel-*.md` links from `cel setup`/`cel update`. The
 Code built-in `/status` and `/review`. codex, OpenCode and agy panes have no
 `/cel-*` commands; run `cel here <verb>` in a shell instead. Core cannot
 `review` or `land`; a lane's `restart` restarts that lane, never the main
-agent; root's is refused (use `cel run root --restart`).
+agent.
 
 `cel run <role>` starts any station with its role injected and permissions
 pre-approved; with no role it is Direct mode (`<repo>-direct` in the repo).

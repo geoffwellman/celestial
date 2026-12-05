@@ -149,7 +149,7 @@ your profiles, run `cel doctor`.
 ## Per-box routing
 
 A team box under one login per person, each on a different provider, has a
-problem `env.local` cannot solve: root and the orchestrators only ever get a
+problem `env.local` cannot solve: the product agents only ever get a
 model from `role_profiles`, which lives in the workspace's own committed
 file - one binding, shared by everyone who clones it. A login without the
 credential that binding names has no route for either, short of an

@@ -8,8 +8,8 @@ orch_stub_setup() { # <orchestrator-runtime> -> T, PROC, HLOG
   T="$(mktemp -d)"; PROC="$T/proc"; HLOG="$T/herdr.log"
   mkdir -p "$T/ws/repos/widget" "$T/bin" "$PROC"
   cp "$CEL_ROOT/tests/fixtures/ws-alpha/workspace.yaml" "$T/ws/"
-  printf 'runtime: { root: %s, orchestrator: %s, worker: omp }\n' "$1" "$1" >> "$T/ws/workspace.yaml"
-  sed -i '/^runtime: { root: claude/d' "$T/ws/workspace.yaml"
+  sed -i '/^runtime: /d' "$T/ws/workspace.yaml"
+  printf 'runtime: { orchestrator: %s, worker: omp }\n' "$1" >> "$T/ws/workspace.yaml"
   printf 'workspaces:\n  alpha: {path: "%s/ws"}\n' "$T" > "$T/registry.yaml"
   export CEL_REGISTRY="$T/registry.yaml" CEL_PROC_ROOT="$PROC" CEL_CACHE="$T/cache" \
          CEL_ORCH_SESSIONS="$T/sessions.json" CEL_RESTART_WAIT=2 CEL_RESTART_SLEEP=0

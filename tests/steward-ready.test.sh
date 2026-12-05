@@ -62,7 +62,7 @@ SH
 }
 _nodes() { printf '%s\n' "$1" > "$SP_FX/nodes"; }
 # The roster: nobody's agent running, or bundle-orch running.
-_dead() { printf '%s\n' '{"result":{"agents":[{"name":"alpha-root","agent_status":"idle","pane_id":"w:p1"}]}}' > "$SP_ROSTER"; }
+_dead() { printf '%s\n' '{"result":{"agents":[{"name":"core","agent_status":"idle","pane_id":"w:p1"}]}}' > "$SP_ROSTER"; }
 _live() { printf '%s\n' '{"result":{"agents":[{"name":"bundle-orch","agent_status":"idle","pane_id":"w:p2"}]}}' > "$SP_ROSTER"; }
 _ready() { CEL_BRIDGE_TEST_STUBS="$SP_STUBS" "$CEL_ROOT/bin/cel" steward --step ready_tickets 2>/dev/null; }
 _mbox() { printf '%s' "$CEL_INBOX_DIR/alpha.jsonl"; }

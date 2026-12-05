@@ -39,13 +39,7 @@ test_run_direct_defaults_single_repo_and_injects_no_role() {
   assert_contains "$out" "workspace create"
   assert_contains "$out" "widget/direct"
   assert_contains "$out" "--kind claude"
-  ! printf '%s' "$out" | grep -q "root-orchestrator"
-  rm -rf "$T"
-}
-test_run_root_targets_workspace_dir() {
-  _ws; local out; out="$(cd "$T" && cmd_run root --dry-run)"
-  assert_contains "$out" "alpha/root"
-  assert_contains "$out" "--cwd $T"
+  ! printf '%s' "$out" | grep -q '\.cel/role-'
   rm -rf "$T"
 }
 test_run_orchestrator_targets_repo() {
@@ -60,9 +54,7 @@ test_run_outside_a_workspace_dies() {
 # herdr rejects agent names outside [a-z][a-z0-9_-]{0,31}: the `repo/role`
 # alias keeps the slash only as the workspace label, never as the agent name.
 test_run_agent_start_uses_a_herdr_legal_name() {
-  _ws; local out; out="$(cd "$T" && cmd_run root --dry-run)"
-  assert_contains "$out" "agent start alpha-root"
-  out="$(cd "$T" && cmd_run orchestrator --repo widget --dry-run)"
+  _ws; local out; out="$(cd "$T" && cmd_run orchestrator --repo widget --dry-run)"
   assert_contains "$out" "agent start widget-orch"
   rm -rf "$T"
 }
@@ -70,9 +62,9 @@ test_run_agent_start_uses_a_herdr_legal_name() {
 # (invalid_agent_argument), so multi-line role bodies must travel as files -
 # on claude's file flag and on omp's path-taking flag alike.
 test_run_role_body_travels_as_a_file_path() {
-  _ws; local out; out="$(cd "$T" && cmd_run root --dry-run)"
-  assert_contains "$out" "--append-system-prompt-file $T/.cel/role-root.md"
-  printf 'runtime: { root: claude, orchestrator: omp }\n' >> "$T/workspace.yaml"
+  _ws; local out; out="$(cd "$T" && cmd_run orchestrator --repo widget --dry-run)"
+  assert_contains "$out" "--append-system-prompt-file $T/.cel/role-orchestrator.md"
+  printf 'runtime: { orchestrator: omp }\n' >> "$T/workspace.yaml"
   out="$(cd "$T" && cmd_run orchestrator --repo widget --dry-run 2>/dev/null)"
   assert_contains "$out" "--append-system-prompt $T/.cel/role-orchestrator.md"
   rm -rf "$T"
@@ -80,10 +72,10 @@ test_run_role_body_travels_as_a_file_path() {
 test_append_flag_file_writes_the_body_and_no_arg_holds_a_newline() {
   _ws
   local AGENT_ARGS=() body=$'# Role\n\nline two' a
-  _run_agent_args claude root "$body" 0 "$T"
+  _run_agent_args claude orchestrator "$body" 0 "$T"
   assert_eq "${AGENT_ARGS[0]}" "--append-system-prompt-file"
-  assert_eq "${AGENT_ARGS[1]}" "$T/.cel/role-root.md"
-  assert_eq "$(cat "$T/.cel/role-root.md")" "$body"
+  assert_eq "${AGENT_ARGS[1]}" "$T/.cel/role-orchestrator.md"
+  assert_eq "$(cat "$T/.cel/role-orchestrator.md")" "$body"
   for a in "${AGENT_ARGS[@]}"; do
     case "$a" in *$'\n'*) echo "arg contains a newline: $a"; return 1;; esac
   done
@@ -95,35 +87,17 @@ test_append_flag_file_writes_the_body_and_no_arg_holds_a_newline() {
 # The thinking flag sits between them: it is per-launch (a profile can change
 # it), the launch args are per-runtime, and the role body always goes last.
 test_run_launch_args_precede_role_injection_and_no_prompt_submit_duplicate() {
-  _ws; local out; out="$(cd "$T" && cmd_run root --dry-run)"
+  _ws; local out; out="$(cd "$T" && cmd_run orchestrator --repo widget --dry-run)"
   assert_contains "$out" " -- --dangerously-skip-permissions --settings"
   ! printf '%s' "$out" | grep -q "inbox-drain.sh" || { echo "Claude UserPromptSubmit hook is duplicated in launch settings"; return 1; }
   assert_contains "$out" "inbox-stop.sh"
   assert_contains "$out" 'claude-session.sh'
   assert_contains "$out" 'SessionStart'
   assert_contains "$out" 'UserPromptSubmit'
-  printf 'runtime: { root: claude, orchestrator: omp }\n' >> "$T/workspace.yaml"
+  printf 'runtime: { orchestrator: omp }\n' >> "$T/workspace.yaml"
   out="$(cd "$T" && cmd_run orchestrator --repo widget --dry-run 2>/dev/null)"
   assert_contains "$out" " -- --auto-approve --config=$CEL_ROOT/core/omp-orchestrator.yml --no-prewalk --hook $CEL_ROOT/tools/hooks/inbox.omp.ts --hook $CEL_ROOT/tools/hooks/orchestrator-guard.omp.ts --thinking high --append-system-prompt"
   ! printf '%s' "$out" | grep -q 'dangerously' || { echo "omp solo agent got claude launch args"; return 1; }
-  rm -rf "$T"
-}
-
-# A workspace may declare a herdr workspace-manager layout; only root mode
-# applies it (the whole working view), and it must come before agent start
-# because apply replaces the workspace's first tab.
-test_run_root_applies_declared_layout() {
-  _ws
-  printf 'layout: example\n' >> "$T/workspace.yaml"
-  local out; out="$(cd "$T" && cmd_run root --dry-run)"
-  assert_contains "$out" "herdr-workspace-manager apply example"
-  out="$(cd "$T" && cmd_run orchestrator --repo widget --dry-run)"
-  ! printf '%s' "$out" | grep -q "workspace-manager" || { echo "a solo agent applied a layout"; return 1; }
-  rm -rf "$T"
-}
-test_run_without_layout_skips_apply() {
-  _ws; local out; out="$(cd "$T" && cmd_run root --dry-run)"
-  ! printf '%s' "$out" | grep -q "workspace-manager" || { echo "layout applied with none declared"; return 1; }
   rm -rf "$T"
 }
 # Reviewer mode joins the caller's herdr view (tab "PR reviewer"), injects the
@@ -165,38 +139,23 @@ test_run_reviewer_requires_pr_and_review_block() {
   rm -rf "$T"
 }
 test_run_agent_name_sanitiser() {
-  assert_eq "$(_run_agent_name 'example/root')" "example-root"
+  assert_eq "$(_run_agent_name 'example/orch')" "example-orch"
   assert_eq "$(_run_agent_name 'repo/AH-260901-ws-example-demote')" "repo-ah-260901-ws-example-demote"
   assert_eq "$(_run_agent_name '9lives/x')" "lives-x"
   assert_eq "$(_run_agent_name 'a-very-long-repo-name/with-a-very-long-branch')" \
             "a-very-long-repo-name-with-a-ver"
 }
 
-# Layouts resolve workspace-first: <wsdir>/layouts.yml beats the plane file,
-# the plane file is the fallback, and neither defining the id is a failure.
-test_layout_config_resolves_workspace_first() {
-  _ws
-  printf 'layouts:\n  - id: example\n    tabs: []\n' > "$T/layouts.yml"
-  assert_eq "$(_run_layout_config "$T" example)" "$T/layouts.yml"
-  assert_eq "$(_run_layout_config "$T" worker)" "$CEL_ROOT/tools/herdr/layouts/config.yml"
-  assert_fails _run_layout_config "$T" no-such-layout
-  rm -rf "$T"
-}
-
-# THE GUARD HOOK: root and product-agent launches on a runtime that has a
-# guard_hook get it, and both get the inbox hook and their own identity.
-test_run_loads_the_guard_hook_for_root_and_product_agents() {
-  _ws; printf 'runtime: { root: omp, orchestrator: omp }\n' >> "$T/workspace.yaml"
+# THE GUARD HOOK: product-agent launches on a runtime that has a guard_hook
+# get it, the inbox hook and their own identity.
+test_run_loads_the_guard_hook_for_product_agents() {
+  _ws; printf 'runtime: { orchestrator: omp }\n' >> "$T/workspace.yaml"
   local out
   out="$(cd "$T" && cmd_run orchestrator --repo widget --dry-run 2>/dev/null)"
   assert_contains "$out" "--hook $CEL_ROOT/tools/hooks/orchestrator-guard.omp.ts"
   assert_contains "$out" "--hook $CEL_ROOT/tools/hooks/inbox.omp.ts"
   # a product agent reads ITS mailbox wherever it cds to
   assert_contains "$out" "CEL_INBOX_ME=widget-orch"
-  out="$(cd "$T" && cmd_run root --dry-run 2>/dev/null)"
-  assert_contains "$out" "orchestrator-guard.omp.ts"
-  assert_contains "$out" "inbox.omp.ts"
-  assert_contains "$out" "CEL_INBOX_ME=root"
   rm -rf "$T"
 }
 
@@ -204,7 +163,7 @@ test_run_loads_the_guard_hook_for_root_and_product_agents() {
 # identity, so mail addressed to the pane's alias wakes it.
 test_run_pi_solo_agent_and_reviewer_get_inbox_extension_and_identity() {
   _reviewer_gateway_fixture
-  printf 'runtime: { root: claude, orchestrator: pi }\nreview:\n  runtime: pi\n  model: claude-opus-5-5\n' >> "$T/workspace.yaml"
+  printf 'runtime: { orchestrator: pi }\nreview:\n  runtime: pi\n  model: claude-opus-5-5\n' >> "$T/workspace.yaml"
   local out
   out="$(cd "$T" && cmd_run solo --product widget --dry-run 2>/dev/null)"
   assert_contains "$out" "--extension $CEL_ROOT/tools/hooks/inbox.omp.ts"
@@ -354,7 +313,7 @@ EOS
 # mailbox identity must be explicit. (Reviewers always run on pi; their
 # identity is asserted by the pi reviewer tests above.)
 test_run_claude_solo_agent_gets_inbox_delivery_identity() {
-  _ws; printf 'runtime: { root: claude, orchestrator: claude }\n' >> "$T/workspace.yaml"
+  _ws; printf 'runtime: { orchestrator: claude }\n' >> "$T/workspace.yaml"
   local out
   out="$(cd "$T" && cmd_run solo --product widget --dry-run 2>/dev/null)"
   assert_contains "$out" "CEL_INBOX_ME=widget-orch"
@@ -366,22 +325,20 @@ test_run_claude_solo_agent_gets_inbox_delivery_identity() {
 # model and the launch must keep it, so EVERY omp launch gets --no-prewalk and
 # no other runtime does.
 test_run_disables_prewalk_for_every_omp_launch() {
-  _ws; printf 'runtime: { root: omp, orchestrator: omp }\n' >> "$T/workspace.yaml"
+  _ws; printf 'runtime: { orchestrator: omp }\n' >> "$T/workspace.yaml"
   local out
   out="$(cd "$T" && cmd_run orchestrator --repo widget --dry-run 2>/dev/null)"
-  assert_contains "$out" "--no-prewalk"
-  out="$(cd "$T" && cmd_run root --dry-run 2>/dev/null)"
   assert_contains "$out" "--no-prewalk"
   rm -rf "$T"
 }
 test_run_gives_no_prewalk_flag_to_other_runtimes() {
-  _ws; printf 'runtime: { root: claude, orchestrator: pi }\n' >> "$T/workspace.yaml"
-  local out
-  out="$(cd "$T" && cmd_run orchestrator --repo widget --dry-run 2>/dev/null)"
-  ! printf '%s' "$out" | grep -q -- "--no-prewalk" || { echo "pi got --no-prewalk"; rm -rf "$T"; return 1; }
-  out="$(cd "$T" && cmd_run root --dry-run 2>/dev/null)"
-  ! printf '%s' "$out" | grep -q -- "--no-prewalk" || { echo "claude got --no-prewalk"; rm -rf "$T"; return 1; }
-  rm -rf "$T"
+  local rt out
+  for rt in pi claude; do
+    _ws; printf 'runtime: { orchestrator: %s }\n' "$rt" >> "$T/workspace.yaml"
+    out="$(cd "$T" && cmd_run orchestrator --repo widget --dry-run 2>/dev/null)"
+    ! printf '%s' "$out" | grep -q -- "--no-prewalk" || { echo "$rt got --no-prewalk"; rm -rf "$T"; return 1; }
+    rm -rf "$T"
+  done
 }
 
 # --- products -------------------------------------------------------------
@@ -446,7 +403,7 @@ _ws_solo() { # <product> -> a products workspace with that product in solo mode
 }
 test_run_orchestrator_on_a_solo_product_launches_the_solo_agent() {
   _ws_solo bundle
-  printf 'runtime: { root: omp, orchestrator: omp }\n' >> "$T/workspace.yaml"
+  printf 'runtime: { orchestrator: omp }\n' >> "$T/workspace.yaml"
   local out; out="$(cd "$T" && cmd_run orchestrator --product bundle --dry-run 2>/dev/null)"
   assert_contains "$out" "CEL_ROLE=solo"
   assert_contains "$out" "--cwd $T/products/bundle"
@@ -524,7 +481,7 @@ test_run_solo_lane_refusals() {
   rm -rf "$T"
 }
 # A lane name that normalises, truncates or spells into another agent's name
-# (another lane, a product's -orch, a repo's direct pane or reviewer, root)
+# (another lane, a product's -orch, a repo's direct pane or reviewer)
 # is refused - the cwd check alone would not see the shared mailbox.
 test_run_solo_lane_names_that_would_share_a_name_are_refused() {
   _ws_solo bundle
@@ -560,7 +517,6 @@ _core() {
   CORE="$(mktemp -d)/core"
   _empty_roster "${CORE%/core}/bin"
   _run_core_default() { case "$1" in runtime) echo omp ;; model) echo m/x ;; thinking) echo low ;; esac; }
-  _run_live_names() { :; }
 }
 
 # Core runs on omp through the gateway, on Opus.
@@ -652,7 +608,6 @@ test_run_core_via_gateway_launches_the_routed_model() {
 _core_box() { # <core: block for the box config, or "">
   _reviewer_gateway_fixture
   CORE="$(mktemp -d)/core"
-  _run_live_names() { :; }
   [ -z "$1" ] || printf '%s\n' "$1" >> "$CEL_CONFIG_FILE"
 }
 _core_box_clean() { rm -rf "${CORE%/core}"; _ws_gateway_clean; }
@@ -770,25 +725,6 @@ test_run_core_refuses_a_second_core_and_restarts_the_live_one() {
   assert_contains "$out" "--resume /s/core.jsonl"
   rm -rf "${CORE%/core}"
 }
-# ONE READER OF ROOT'S MAIL: core and a <ws>-root pane read root by the same
-# cursor, so each refuses to start while the other is live (--force excepted).
-test_run_core_and_a_root_pane_refuse_each_other() {
-  _core
-  _run_live_names() { printf 'alpha-root\nwidget-orch\n'; }
-  local out
-  out="$(cd /tmp && CEL_CORE_DIR="$CORE" _cmd_run_in_subshell core --dry-run 2>&1)" \
-    && { echo "core started beside a root pane: $out"; rm -rf "${CORE%/core}"; return 1; }
-  assert_contains "$out" "alpha-root"
-  out="$(cd /tmp && CEL_CORE_DIR="$CORE" cmd_run core --force --dry-run 2>/dev/null)"
-  assert_contains "$out" "agent start core"
-  _ws
-  _run_live_names() { printf 'core\n'; }
-  out="$(cd "$T" && _cmd_run_in_subshell root --dry-run 2>&1)" \
-    && { echo "a root pane started beside core: $out"; rm -rf "$T" "${CORE%/core}"; return 1; }
-  assert_contains "$out" "core is live"
-  rm -rf "$T" "${CORE%/core}"
-}
-
 # --- through the gateway --------------------------------------------------
 # A profile that says `via: gateway` launches pi against the loopback gateway
 # instead of a provider: the model is the gateway's `<provider>/<model>` id
@@ -1038,13 +974,11 @@ test_run_solo_agent_launch_carries_role_rolefile_and_workspace() {
   assert_contains "$out" "CEL_WORKSPACE=$T"
   rm -rf "$T"
 }
-test_run_root_and_orchestrator_are_marked_too() {
+test_run_orchestrator_is_marked_too() {
   _ws
-  local out; out="$(cd "$T" && cmd_run root --dry-run)"
-  assert_contains "$out" "CEL_ROLE=root"
-  assert_contains "$out" "CEL_ROLE_FILE=$T/.cel/role-root.md"
-  out="$(cd "$T" && cmd_run orchestrator --repo widget --dry-run)"
+  local out; out="$(cd "$T" && cmd_run orchestrator --repo widget --dry-run)"
   assert_contains "$out" "CEL_ROLE=solo"
+  assert_contains "$out" "CEL_ROLE_FILE=$T/.cel/role-orchestrator.md"
   rm -rf "$T"
 }
 # The values are a role name and two paths - nothing here is a secret, and the
@@ -1751,7 +1685,7 @@ test_every_role_launch_carries_the_token_substitution_not_the_token() {
   printf 'review:\n  runtime: pi\n  model: sonnet\n' >> "$T/workspace.yaml"
   _gh_acct_setup acct-b
   local out role
-  for role in "orchestrator --repo widget" "solo --product widget" "reviewer --repo widget --pr 12" "root"; do
+  for role in "orchestrator --repo widget" "solo --product widget" "reviewer --repo widget --pr 12"; do
     # shellcheck disable=SC2086
     out="$(cd "$T" && cmd_run $role --dry-run 2>&1)"
     assert_contains "$out" 'gh auth token --user acct-b'
@@ -1893,7 +1827,7 @@ test_product_agent_and_core_launch_env_still_inherit_the_callers_environment() {
   _ws
   _probe_runtime "$T/got" CLOUDFLARE_API_TOKEN
   local role line
-  for role in solo orchestrator root core direct; do
+  for role in solo orchestrator core direct; do
     line="$(_run_launch_env "$role" "$T" /r.md "" pi)"
     case "$line" in *cel-launch-clean*) echo "$role launch is scrubbed"; rm -rf "$T"; return 1;; esac
     CLOUDFLARE_API_TOKEN=fixture-cloudflare bash -c "$line $T/probe"
@@ -2015,7 +1949,6 @@ test_reviewer_launch_never_carries_the_callers_secrets_and_keeps_its_gateway_tok
 _label_len() { LC_ALL=C.UTF-8 awk '{print length($0)}' <<<"$1"; }
 test_pane_label_shapes() {
   assert_eq "$(pane_label reviewer widget 71)" "review · widget #71"
-  assert_eq "$(pane_label root alpha)" "alpha root"
   assert_eq "$(pane_label solo widget)" "widget solo"
   assert_eq "$(pane_label solo bundle/ui)" "bundle/ui solo"
 }
@@ -2061,10 +1994,8 @@ _label_check() { # <expected-label>
     assert_contains "$(grep '^tab rename' "$HERDR_LOG")" "tab rename w7:t1 $1"
   fi
 }
-test_run_labels_root_and_solo_panes() {
+test_run_labels_the_solo_pane() {
   _ws; _label_herdr
-  ( cd "$T" && cmd_run root ) >/dev/null 2>&1; _label_check "alpha root"
-  : > "$HERDR_LOG"
   ( cd "$T" && cmd_run orchestrator --repo widget ) >/dev/null 2>&1; _label_check "widget solo"
   rm -rf "$T"
 }
@@ -2077,8 +2008,8 @@ test_run_labels_the_reviewer_pane() {
 }
 test_run_failed_rename_still_launches() {
   _ws; _label_herdr
-  local out; out="$( cd "$T" && FAIL_RENAME=1 cmd_run root 2>&1 )" || { echo "launch failed: $out"; return 1; }
-  assert_contains "$(cat "$HERDR_LOG")" "agent start alpha-root"
+  local out; out="$( cd "$T" && FAIL_RENAME=1 cmd_run orchestrator --repo widget 2>&1 )" || { echo "launch failed: $out"; return 1; }
+  assert_contains "$(cat "$HERDR_LOG")" "agent start widget-orch"
   rm -rf "$T"
 }
 
@@ -2111,14 +2042,12 @@ test_reviewer_with_no_row_but_a_live_pane_in_its_checkout_is_reused_and_recorded
 
 # A spent Claude budget answers 429 with retry-after-ms around 5.5M,
 # and omp's default retry.maxDelayMs (300000) refuses that wait, stopping the
-# orchestrator's turn until a human types. Root and the product agents
-# on omp carry a --config overlay raising it past a 5h reset.
+# orchestrator's turn until a human types. The product agents on omp carry a
+# --config overlay raising it past a 5h reset.
 test_run_omp_orchestrators_wait_out_a_spent_budget() {
-  _ws; printf 'runtime: { root: omp, orchestrator: omp }\n' >> "$T/workspace.yaml"
+  _ws; printf 'runtime: { orchestrator: omp }\n' >> "$T/workspace.yaml"
   local out ov="$CEL_ROOT/core/omp-orchestrator.yml"
   out="$(cd "$T" && cmd_run orchestrator --repo widget --dry-run 2>/dev/null)"
-  assert_contains "$out" "--config=$ov"
-  out="$(cd "$T" && cmd_run root --dry-run 2>/dev/null)"
   assert_contains "$out" "--config=$ov"
   # and the overlay itself holds at least six hours
   assert_eq "$(yq -r '.retry.maxDelayMs >= 21600000' "$ov")" true
@@ -2261,10 +2190,10 @@ test_cli_orchestrator_launch_waits_for_the_shell_then_starts_once() {
   [ "$before" -ge 7 ] || { echo "typed after only $before probes"; return 1; }
   unset PF_BUSY_GETS; rm -rf "$T"
 }
-test_cli_root_and_console_never_type_into_a_pane_that_is_not_ready() {
+test_cli_product_agents_never_type_into_a_pane_that_is_not_ready() {
   _pf_cli_fixture; export PF_ALWAYS=busy CEL_PANE_READY_MS=120
   local role
-  for role in root orchestrator; do
+  for role in orchestrator solo; do
     ( cd "$T" && "$CEL_ROOT/bin/cel" run $role --repo widget ) >/dev/null 2>&1 \
       && { echo "$role launched into a busy pane"; return 1; }
   done

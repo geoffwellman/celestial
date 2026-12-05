@@ -16,7 +16,7 @@ _CEL_DOCTOR=1
 # shellcheck source=lib/install.sh
 . "${BASH_SOURCE[0]%/*}/install.sh"   # extensions_missing
 # shellcheck source=lib/run.sh
-. "${BASH_SOURCE[0]%/*}/run.sh"   # _run_wsm_bin, for the layout check
+. "${BASH_SOURCE[0]%/*}/run.sh"   # run_stale_orchestrators and the launch helpers
 # shellcheck source=lib/liveness.sh
 . "${BASH_SOURCE[0]%/*}/liveness.sh"  # liveness_doctor_line
 # shellcheck source=lib/gc.sh
@@ -637,19 +637,6 @@ check_workspaces() {
       fail=1
     done
 
-    # A declared layout needs the workspace-manager CLI (shipped inside the
-    # plugin, not on PATH by default) and the layout id to exist in the
-    # plane's config - a typo here otherwise only surfaces mid `cel run root`.
-    local layout_; layout_="$(ws_layout "$path")"
-    if [ -n "$layout_" ]; then
-      if ! _run_wsm_bin >/dev/null 2>&1; then
-        c_warn "$n: layout '$layout_' declared but herdr-workspace-manager CLI not found"
-      elif ! _run_layout_config "$path" "$layout_" >/dev/null; then
-        c_err "$n: layout '$layout_' not defined in $path/layouts.yml or tools/herdr/layouts/config.yml"
-        fail=1
-      fi
-    fi
-
     # Declared human setup steps (workspace.yaml `setup:` - tokens, logins),
     # each judged with that workspace's own env loaded. See doctor_setup_lines.
     local setupline
@@ -673,7 +660,7 @@ check_workspaces() {
     doctor_ws_contract_lines "$path" "$n" || fail=1
     doctor_people_lines "$path" "$n" || fail=1
 
-    for role in root orchestrator; do
+    for role in orchestrator; do
       rt="$(ws_runtime "$path" "$role")"
       bin_="$(agent_get "$rt" bin)"
       if [ -z "$bin_" ] || ! have "$bin_"; then
@@ -846,7 +833,7 @@ doctor_stale_orchestrator_lines() {
   . "${BASH_SOURCE[0]%/*}/run.sh"
   local rows name ws pane status since model launch detail cmd role product current=0 all_current=1
   rows="$(run_orchestrator_rows)"
-  if [ -z "$rows" ]; then c_warn "no live root/orchestrator launch evidence is available"; return 0; fi
+  if [ -z "$rows" ]; then c_warn "no live orchestrator launch evidence is available"; return 0; fi
   while IFS=$'\t' read -r name ws pane status since model launch detail cmd role product; do
     [ -n "$name" ] || continue
     case "$launch" in
@@ -863,7 +850,7 @@ doctor_stale_orchestrator_lines() {
     esac
   done <<<"$rows"
   if [ "$all_current" = 1 ] && [ "$current" -gt 0 ]; then
-    c_ok "every live root/orchestrator runs the current launch line"
+    c_ok "every live orchestrator runs the current launch line"
   fi
   return 0
 }

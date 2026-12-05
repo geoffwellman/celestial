@@ -1187,7 +1187,7 @@ _guard_core() { # <command> -> deny <reason>, or nothing
     printf 'deny core closes, readies and reruns nothing on a forge; the product'"'"'s own agent does - ask it: cel inbox send <product>-orch "<what you want>" --workspace <w>'
     return 0
   fi
-  if _guard_starts "$1" 'cel run (reviewer|root)' 'herdr agent start' 'herdr worktree (create|open|remove)'; then
+  if _guard_starts "$1" 'cel run reviewer' 'herdr agent start' 'herdr worktree (create|open|remove)'; then
     printf 'deny core starts product agents only (cel run orchestrator --product <p> --workspace <w>, add --restart to relaunch one); reviewers are the product agent'"'"'s'
     return 0
   fi

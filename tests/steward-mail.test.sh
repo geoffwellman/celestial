@@ -53,7 +53,7 @@ test_mail_reminds_the_orchestrator_and_root_by_mail_naming_the_reader() {
   _mail_box || { sp_teardown; return 1; }
   _item 1 2020-01-01T00:00:00Z w bundle-orch decision "merge or wait?" > "$F"
   _item 2 2020-01-01T00:00:00Z w root escalation stuck >> "$F"
-  _roster '{"name":"bundle-orch","pane_id":"w:p2","cwd":"/x"}' '{"name":"alpha-root","pane_id":"w:p1","cwd":"/y"}'
+  _roster '{"name":"bundle-orch","pane_id":"w:p2","cwd":"/x"}' '{"name":"core","pane_id":"w:p1","cwd":"/y"}'
   _mail >/dev/null 2>&1
   assert_eq "$(grep -c '^agent prompt' "$T/herdr.argv" || true)" "0" || { sp_teardown; return 1; }
   local mail; mail="$(cmd_inbox read --for bundle-orch --workspace alpha --all 2>/dev/null)"
@@ -177,7 +177,7 @@ SH
 }
 
 # The reminder goes by mail whatever the roster says; the pane only says
-# whether anyone is there: root by <workspace>-root, an orchestrator by its
+# whether anyone is there: root by core, an orchestrator by its
 # name (or, failing that, where it stands), a worker by its own name.
 test_mail_finds_each_mailbox_pane_by_its_agent_name() {
   _mail_box || { sp_teardown; return 1; }
@@ -186,7 +186,7 @@ test_mail_finds_each_mailbox_pane_by_its_agent_name() {
   for who in root bundle-orch lone-orch widget-wg-1-feature gadget-orch; do
     _item "1$RANDOM" 2020-01-01T00:00:00Z w "$who" blocked m >> "$F"
   done
-  _roster '{"name":"alpha-root","pane_id":"w:p1","cwd":"/y"}' '{"name":"bundle-orch","pane_id":"w:p2","cwd":"/x"}' \
+  _roster '{"name":"core","pane_id":"w:p1","cwd":"/y"}' '{"name":"bundle-orch","pane_id":"w:p2","cwd":"/x"}' \
     '{"name":"widget-wg-1-feature","pane_id":"w:p3","cwd":"/z"}' \
     "{\"name\":\"someone\",\"pane_id\":\"w:p4\",\"cwd\":\"$SP_FX/alpha/repos/lone\"}"
   _mail >/dev/null 2>&1
@@ -340,8 +340,10 @@ _mail_fixture() {
   printf '%s002' "$i" > "$CEL_INBOX_DIR/alpha.root.cursor"                     # root read its 002
   printf '%s003' "$i" > "$CEL_INBOX_DIR/alpha.c-orch.cursor"
   printf '%s003' "$i" > "$CEL_INBOX_DIR/alpha.d-orch.cursor"
-  _roster '{"name":"alpha-root","pane_id":"w:p1","cwd":"/y"}' '{"name":"bundle-orch","pane_id":"w:p2","cwd":"/x"}' \
-    '{"name":"widget-wg-1-feature","pane_id":"w:p3","cwd":"/z"}' \
+  # Root's reader is core; the frozen bash reference the parity test runs
+  # (SP_BASE) still looks for it as <ws>-root, so both stand on the roster.
+  _roster '{"name":"core","pane_id":"w:p1","cwd":"/y"}' '{"name":"bundle-orch","pane_id":"w:p2","cwd":"/x"}' \
+    '{"name":"widget-wg-1-feature","pane_id":"w:p3","cwd":"/z"}' '{"name":"alpha-root","pane_id":"w:p5","cwd":"/y"}' \
     "{\"name\":\"someone\",\"pane_id\":\"w:p4\",\"cwd\":\"$SP_FX/alpha/repos/lone\"}"
 }
 # owner decisions: routed and unrouted, stale and fresh, one confirmed

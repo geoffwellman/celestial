@@ -45,8 +45,8 @@ _rex_live() { # record -> prove this is the same process, not a reused PID
   [ -n "$pid" ] && [ -n "$start" ] && [ "$(_rex_pid_start "$pid")" = "$start" ]
 }
 
-# WHERE A MANAGED AGENT'S TERMINAL LIVES. A product agent (and core, root, a
-# lane) owns the session it opened: rex_scope "session". A reviewer or team
+# WHERE A MANAGED AGENT'S TERMINAL LIVES. A product agent (and core, a lane)
+# owns the session it opened: rex_scope "session". A reviewer or team
 # member opens a WINDOW in its product agent's session instead - rex_scope
 # "window", with rex_window and rex_host (that product agent) - so a product's
 # whole team is one Rex session group. Either way the agent's own terminal is
@@ -1644,7 +1644,7 @@ cmd_sessions() {
       rex_session_note "$2" "$3" "$4" || return $?
       if [ -n "$4" ] && [ -n "${CEL_REX_RECORD:-}" ] && [ -f "$CEL_REX_RECORD" ]; then
         case "$(jq -r .role "$CEL_REX_RECORD")" in
-          core|root|orchestrator|solo) _run_sessions_record "$(jq -r .cwd "$CEL_REX_RECORD")" "$4" "$(jq -r '.agent // empty' "$CEL_REX_RECORD")" ;;
+          core|orchestrator|solo) _run_sessions_record "$(jq -r .cwd "$CEL_REX_RECORD")" "$4" "$(jq -r '.agent // empty' "$CEL_REX_RECORD")" ;;
         esac
       fi ;;
     retire-reviewer)

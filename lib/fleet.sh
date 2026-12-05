@@ -241,7 +241,7 @@ _fleet_orch_tsv() { # <ws> <wsdir> <roster-json> <candidates>
     # THE MAILBOX NAME IS THE ALIAS RULE'S, not a bare "$product-orch": a long
     # product's name is cut to 32 characters (and may then end in a dash), and
     # the agent reads - and the cursor is filed under - that name.
-    if [ "$role" = root ]; then who=root; else who="$(_run_agent_name "$product-orch")"; fi
+    who="$(_run_agent_name "$product-orch")"
     # hole-aware, like every other unread view (_inbox_cursors_json)
     cs="$(_inbox_cursors_json "$(_inbox_dir)/$1.$who.cursor")"
     printf '%s\t%s\t%s\n' "$row" "$who" "$cs"

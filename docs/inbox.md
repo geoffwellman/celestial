@@ -3,8 +3,8 @@
 `herdr agent prompt` types into a pane, so a status report landing while you
 are mid-sentence merges with your draft. Routine agent-to-agent traffic goes
 through `cel inbox` instead - a JSONL mailbox per workspace, with a read
-cursor per *reader* so a standing root pane and `cel core` can both drain
-root's mail without stealing each other's place. Delivery is inbox-only, but
+cursor per *reader* so `cel core` and a monitor reading on its behalf can
+both drain root's mail without stealing each other's place. Delivery is inbox-only, but
 idle wake depends on runtime (the [Runtimes](runtimes.md#runtimes) table):
 
 - **pi and omp**: the inbox extension watches mail, raises `ui.notify`, and

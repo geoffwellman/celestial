@@ -3,7 +3,7 @@ kind: hustle
 org: someone
 tickets: { system: none, adhoc: "AH-<yymmdd>" }
 policy: { merge: humans-only, pr: required }
-runtime: { root: claude, orchestrator: claude }
+runtime: { orchestrator: claude }
 tools: []
 thinking: xhigh
 
@@ -23,7 +23,7 @@ worker_profiles:
 
 # Bindings: what each role launches on when no --profile is passed.
 role_profiles:
-  root: swap
+  qa: swap
   direct: bare
 
 repos:

@@ -49,7 +49,6 @@ test_roles_are_never_linked_into_an_agents_dir() {
   setup_sandbox
   link_core_agents >/dev/null
   [ ! -e "$HOME/.claude/agents/solo.md" ] || return 1
-  [ ! -e "$HOME/.claude/agents/root-orchestrator.md" ] || return 1
 }
 
 test_stale_role_links_are_removed() {

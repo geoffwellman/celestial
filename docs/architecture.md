@@ -73,9 +73,8 @@ allow repository writes while refusing agent starts and manual merges.
 `cel mode` (lib/mode.sh) edits the one `mode:` line in place, verifies the
 result as data, and hands the restart to a transient user unit that waits
 for the agent to leave its turn before `cel run orchestrator --restart`;
-any other mode is refused at launch. The orchestrator role file
-(`core/roles/project-orchestrator.md`) carries no body: the orchestrator is the
-solo role, which also leads feature teams.
+any other mode is refused at launch. The orchestrator is the
+solo role (`core/roles/solo.md`), which also leads feature teams.
 
 People are declared in the committed `workspace.yaml` (`people:`: id, forge
 login, roles workspace-wide and per product), and a login names the person
@@ -161,7 +160,7 @@ reviewers: `budget_admit <kind>` counts the native inventory
 agent) are held under `budget.max_live_agents` (default 8) and the members
 under `budget.max_team_members` (default 4) in the box config, then
 `boxguard_admit` answers for the memory floor; an unreadable inventory
-refuses. Product agents (`*-orch`, solo lanes) and core/root are shown by
+refuses. Product agents (`*-orch`, solo lanes) and core are shown by
 `cel budget` but never counted - a box running ten products keeps the whole
 helper budget for their reviewers - and a product launch is never blocked,
 only warned by the memory floor. Team members start through one door,
@@ -585,7 +584,7 @@ during a rotation (`cel update`) therefore keeps both keys.
    holder stands for the children that inherited it. For each launch it names
    the restart: `cel run orchestrator|solo ... --restart` for product agents
    and lanes, a note for reviewers (they finish their round; a later round
-   starts a fresh one), and `cel run root` and `cel core --restart` last.
+   starts a fresh one), and `cel core --restart` last.
 3. `--finish` (owner) is refused while any launch still holds the old key.
    `--force` cuts those launches off. It then rewrites the config with the
    current key alone, waits for old 401 and new 200, and only then deletes

@@ -118,7 +118,6 @@ _ws_local_example() {
 #                                # login is; products with home: <you> start here
 #
 # role_profiles:                 # which profile each role launches on
-#   root: mine
 #   orchestrator: mine
 #   solo: mine
 #
@@ -175,7 +174,7 @@ kind: $kind
 org: $org
 tickets: { system: none, adhoc: "AH-<yymmdd>" }
 policy: { merge: $merge, pr: required }   # pr: required | none. A repo entry may set its own pr: (it wins for that repo). none = the product's agent pushes straight to main, fast-forward only, no PR; set here it applies to EVERY repo without its own pr:
-runtime: { root: claude, orchestrator: claude }
+runtime: { orchestrator: claude }
 tools: []
 env: {}                       # exported into every shell that starts in this workspace. SECRETS GO IN env.local (gitignored, never committed) - that is the one place this workspace's keys live, and the only one cel doctor and cel ws env read
 repos: []

@@ -806,7 +806,7 @@ _steward_subscriptions() {
   done < <(_subscription_accounts)
 }
 
-# THE ORCHESTRATORS' OWN POOL. Root and the orchestrators run
+# THE ORCHESTRATORS' OWN POOL. The orchestrators run
 # `omp --model anthropic/...` on omp's OWN Anthropic credentials, not the
 # gateway, so the per-account sweep above - which reads whichever copy answers
 # best - can call an account healthy while omp's copy of it is dead. So the
@@ -1448,7 +1448,7 @@ _steward_root_unread() {
     fi
     oldest_from="$(printf '%s' "$waiting" | jq -r '.[0].from // "someone"')"
     _steward_raise "$ws" "root-unread-$ws" blocked \
-      "steward: $n unread escalation(s)/decision(s) in $ws addressed to root and nobody is reading that mailbox - oldest is $((oldest_secs / 60))m old, from $oldest_from. Start a root pane or core, or read it with 'cel inbox open --for root --workspace $ws --ranked'."
+      "steward: $n unread escalation(s)/decision(s) in $ws addressed to root and nobody is reading that mailbox - oldest is $((oldest_secs / 60))m old, from $oldest_from. Start core (cel core), or read it with 'cel inbox open --for root --workspace $ws --ranked'."
     c_warn "$ws: root has $n unread, oldest $((oldest_secs / 60))m, nobody reading it"
   done
 }

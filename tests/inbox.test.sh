@@ -875,8 +875,8 @@ EOS
 test_inbox_reader_of_sees_a_pane_or_nobody() {
   _inbox_reader_fixture
   assert_eq "$(inbox_reader_of alpha root)" ""
-  export STUB_AGENTS='{"result":{"agents":[{"name":"alpha-root"}]}}'
-  assert_eq "$(inbox_reader_of alpha root)" "alpha-root"
+  export STUB_AGENTS='{"result":{"agents":[{"name":"core"}]}}'
+  assert_eq "$(inbox_reader_of alpha root)" "core"
   export STUB_AGENTS='{"result":{"agents":[{"name":"widget-orch"}]}}'
   assert_eq "$(inbox_reader_of alpha widget-orch)" "widget-orch"
   assert_eq "$(inbox_reader_of alpha root)" ""
