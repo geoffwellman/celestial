@@ -1,0 +1,217 @@
+# The risk checkpoint
+
+The risk checkpoint looks at a pull request's head and makes a **call**:
+
+- **land**: low risk, nothing needs you;
+- **ask**: a person should look before it merges;
+- **block**: it should not merge as it is.
+
+The call comes from three things, each listed with the call so it can be
+explained: **hard floors** from a base map of high-risk changes, **process
+signals**, and a **score**. The rules are version **r1**. Every number in
+them is a starting value, not a tuned one.
+
+## Record-only mode
+
+For now the checkpoint only **records**. A call changes nothing:
+
+- `cel pr land` records the call on the head it is about to merge, then
+  merges **whatever the call says**. The step runs on its own. If no call can
+  be made (no checkout of the repo to diff, the forge unreachable), land
+  prints a warning and merges as before. The checkpoint never refuses a land.
+- `cel checkpoint record <repo>#<n>` makes and records the call on an open PR
+  that is not landing yet. The steward or a person can run it.
+
+Recording starts the checkpoint's learning clock. Next come labelling each
+call against what really happened, the gate that decides when a product's
+calls are good enough to act on, and then live mode, where land calls merge
+by themselves and ask and block calls become decision cards. None of that is
+switched on yet.
+
+## Commands
+
+    cel checkpoint record widget#7          # make and record the call on #7's head
+    cel checkpoint show widget#7            # every call recorded for #7, one per head
+    cel checkpoint list --product shop      # the latest calls (all products without --product)
+
+`show` and `list` take `--json`. `record` and `show` take `--workspace NAME`
+outside a workspace directory.
+
+## What is judged
+
+- **The diff** between the base branch's merge base and the PR's head. The
+  head is fetched from the forge (`refs/pull/<n>/head`, which GitHub and
+  Forgejo both serve) into the workspace's own checkout of the repo
+  (`<ws>/repos/<repo>`). It is never read from the agent's worktree. If the
+  forge's head is not the head the PR reports, no call is made.
+- **The repo's own rules**: `.cel/checkpoint/rules.json`, read **from the base
+  branch's tip**, never from the head being judged. A PR cannot add, loosen or
+  remove the rules it is judged by. A PR that edits them is itself a block
+  (below).
+- **The product's overlay**: `checkpoint:` under the product in the committed
+  `workspace.yaml`, never a box's `workspace.local.yaml`.
+- **Facts from the forge**: whose PR it is, its checks and approvals at this
+  head, a QA agent's verdict, review rounds, and failed CI runs on the branch.
+  These follow the same rules `cel pr land` uses.
+
+Inline suppression comments are **ignored**: `gitleaks:allow`, `nosec`,
+`noqa`, `pragma: allowlist secret`, `cel-checkpoint: ignore` and the like. A
+line that carries one is scanned like any other. The comments a change adds
+are listed in its record as evidence.
+
+## The overlay and the repo's rules
+
+Both have the same shape, and both only **add** to the base map. Nothing in
+either can lower or remove a built-in floor.
+
+```yaml
+products:
+  - name: shop
+    repos: [shop-web]
+    checkpoint:
+      sensitive: [src/payroll/**]        # the product's own high-risk paths
+      cases:                             # paths that are a base-map case
+        money-charge: [src/wallet/**]
+        contract-clients: [api/mobile/**]
+      partners: [api.partner.example]    # outbound hosts that are partners
+      personal_fields: [loyalty_number]  # fields that are personal data
+      tests: [checks/**]                 # where tests live, if not tests/
+      ui: [web/templates/**]             # UI paths beyond the usual extensions
+```
+
+`.cel/checkpoint/rules.json` in a repo takes the same keys as JSON. A product
+with no overlay is recorded as having none. Such a product can never leave
+record-only, because its own sensitive areas are unknown.
+
+## Hard floors
+
+A floor sets the lowest call a change can get. The highest floor wins. The
+score can raise a call above its floors but never lower one below them.
+
+| Group | Case (`case` in the record) | Floor | Seen by |
+| --- | --- | --- | --- |
+| Money | `money-charge`: charging, refunds, payouts, credits | ask | billing/payment paths; payment SDK names in added code |
+| Money | `money-pricing`: prices, tax, discounts, plan limits | ask | pricing, plan, tax paths |
+| Money | `money-invoices`: invoices, receipts, ledgers | ask | invoice, receipt, ledger paths |
+| Money | `money-checkout`: checkout, sign-up, upgrade flows | +15 | checkout, sign-up, upgrade paths |
+| Money | `money-per-call`: anything that spends per call | +15 | paid API hosts and SDKs in added code |
+| Data | `data-destructive`: drop, rename, retype | ask | SQL and migration helpers (`DROP`, `RENAME`, `ALTER ... TYPE`, `dropColumn` ...) |
+| Data | `data-bulk`: bulk updates and deletes, one-off scripts | ask | `DELETE`/`UPDATE` without `WHERE`; a new file under `scripts/` |
+| Data | `data-retention`: retention, purge, anonymisation | ask | paths |
+| Data | `data-backup`: backup and restore configuration | ask (T0) | backup, restore, snapshot paths; Litestream, bucket lifecycle |
+| Messages | `msg-send`: email, SMS, push | ask | messaging SDKs in added code |
+| Messages | `msg-wording`: transactional message wording | +15 | email and message template paths |
+| Messages | `msg-webhooks`: data sent to partners | ask | a partner host from the overlay in added code |
+| Messages | `msg-public`: public URLs and redirects | +15 | redirects, sitemap, robots.txt |
+| Access | `access-auth`: login, sessions, passwords, SSO | ask | auth paths; auth libraries in added code |
+| Access | `access-permissions`: roles, permissions, tenants | ask | permission, RBAC, tenant paths |
+| Access | `access-secrets`: secrets, keys, CORS, network rules | ask (T0) | env files, CORS/CSP, firewall config |
+| Access | `access-secret-literal`: a literal secret in the diff | **block** | the same secret rules as the publication hygiene scan; the record keeps only the kind of secret, never its value |
+| Access | `access-deps`: new dependency or major upgrade | +15 | manifests (package.json, Cargo.toml, go.mod, requirements, pyproject, Gemfile) |
+| Privacy | `privacy-new-data`: a new kind of personal data | ask (T0) | personal-data fields in schemas and migrations; the overlay's `personal_fields` |
+| Privacy | `privacy-logs`: personal data in logs, analytics, prompts | ask | a logging or tracking call naming a personal field |
+| Privacy | `privacy-terms`: terms, consent, regulated wording | ask (T0) | legal, terms, privacy, consent paths (documents too) |
+| Privacy | `privacy-exports`: exports to third parties | ask | export paths |
+| Contracts | `contract-api`: public API shape, webhook payloads | ask | OpenAPI, protobuf, GraphQL, webhook paths |
+| Contracts | `contract-clients`: released mobile or desktop clients | ask | the overlay's `cases.contract-clients` |
+| Contracts | `contract-analytics`: removing or changing an event | +15 | tracking plans; a removed `track(...)` call |
+| Shipping | `ship-rules`: the checkpoint's rules, agent rules, roles | **block** | `AGENTS.md`/`CLAUDE.md`, `.cel/pipelines/`, `.cel/checkpoint/`, `core/roles/`, CODEOWNERS and rulesets, the checkpoint's own code |
+| Shipping | `ship-tests`: tests removed, skipped or weakened | ask | the test scanner (below) |
+| Shipping | `ship-infra`: CI, deploy, infrastructure | ask | workflows, Dockerfiles, compose, `wrangler.*`, Terraform, systemd units, setup scripts |
+| Shipping | `ship-flags`: flag defaults, schedules, rate limits | +15 | flag, cron and rate-limit paths |
+| Shipping | `ui-no-qa`: UI paths changed, no QA pass | ask | UI files with no QA agent approval at the head |
+| Shipping | `unscanned`: the diff is too large to scan whole | ask | a diff over 16 MiB (`CEL_CHECKPOINT_MAX_DIFF`) |
+
+Test files are not read for content cases (the test scanner reads them), and
+documentation files only for the cases that live in documents (`ship-rules`,
+`privacy-terms`, `msg-wording`).
+
+**T0 cases** (`data-backup`, `access-secrets`, `privacy-new-data`,
+`privacy-terms`) are ask floors. While `cel afk` is on they are marked
+**decide first**: in live mode such a change waits for your decision before
+any build starts. The record keeps that mode as `t0.mode`.
+
+Three floors come from the gates rather than from the change, and only when
+the gate has definitely failed at this head: `checks-red` (a check failed),
+`review-changes` (the reviewer asked for changes), `qa-fail` (a QA agent
+failed it). All three are blocks. A review or check that has not finished
+yet is not a floor. It is recorded under `gates`, and `cel pr land` enforces
+it as it always has.
+
+### The test scanner
+
+`ship-tests` fires when a change, in a test file:
+
+- deletes the file;
+- removes test cases (`it(`, `test(`, `def test_`, `#[test]`, `func Test`,
+  `test_name() {` ...);
+- adds `skip`, `only`, `todo`, `xit`, `xfail`, `#[ignore]` or similar markers;
+- has fewer assertions than before;
+- turns an exact assertion into a looser one (`toBe` into `toBeTruthy`,
+  `assert_eq` into `assert_contains` ...);
+- raises a timeout, retry count or tolerance.
+
+Test files are found by name (`tests/`, `*.test.*`, `*_test.*`, `test_*.py`
+...) plus the `tests` globs of the overlay and the base branch's rules. Edits
+to a run's frozen acceptance criteria are not seen yet: runs do not exist
+until the pipeline work.
+
+## The score
+
+| Signal | Points |
+| --- | --- |
+| Each `+15` case above | +15, at most 30 |
+| A path in the overlay's `sensitive` list that no case covers | +25 |
+| Changed lines (lockfiles, generated files, snapshots left out): over 150 / 400 / 1,000 | +8 / +15 / +30 |
+| More than 20 files | +5 |
+| Code files changed, coverage unknown | +10 |
+| Each review round after the first (forge reviews) | +5 |
+| An outside author (a login `repos[].pr_authors` lists, or anyone else's) | +10 |
+| A changed file reverted on the base branch in the last 30 days | +8 |
+
+**0-19** is land, **20-59** ask, **60 and over** block.
+
+## Process signals
+
+Each one raises a land call to ask, whatever the area:
+
+- `untested-area`: a code file that no test file names, at the base or in
+  the change;
+- `review-disagreement`: three or more rounds of changes requested;
+- `gate-failed`: CI failed more than twice on the PR's branch.
+
+## What is recorded
+
+One JSON line per call in `<ws>/.cel/checkpoint/<product>.jsonl`. The file is
+append-only and keyed by the head. A head is called once. A later
+`cel checkpoint record` or land at the same head shows that call and records
+nothing new. A new push is a new head and gets its own line.
+
+| Field | What it holds |
+| --- | --- |
+| `kind`, `id` | `call`, and `<repo>#<n>@<head>` |
+| `at`, `workspace`, `product`, `repo`, `pr`, `head` | when and what was called |
+| `base`, `base_sha`, `merge_base`, `author` | what the diff was taken against, and whose PR it is |
+| `mode`, `rules`, `via`, `by`, `role` | `record`, `r1`, `land` or `record`, and who made the call |
+| `call`, `score`, `band` | the call, its score, and the call the score alone gives |
+| `floors` | each floor: case, group, tier, `ask` or `block`, `decide_first`, and up to 20 pieces of evidence (file and what was seen) |
+| `points` | each scored signal with its points and why |
+| `process` | each process signal and why |
+| `t0` | the T0 mode (`ask` or `decide-first`) and the T0 cases hit |
+| `overlay` | whether the product has an overlay |
+| `gates` | checks, approval and QA as they stood at the call |
+| `signals` | every raw signal, including suppression comments added; the ones not read yet are `null` (below) |
+| `reasons` | the call explained, one line each |
+
+Not read yet, and recorded as `null` until the work that provides them lands:
+coverage, CI reruns at the head, flaky tests, blocking findings fixed, the
+author's owned files, the handover's assumptions and size estimate, a
+contradicted decision, and `scope_drift`. The label (what really happened)
+and the result (match, cautious miss, unsafe miss) are later lines in the
+same file.
+
+Agents read the records freely, through `cel checkpoint show` and `list` or
+the file itself. Only the two writers write them: `cel pr land`'s record step
+and `cel checkpoint record`. The guard refuses an agent's edit or shell write
+under `<ws>/.cel/checkpoint/`, so no agent can rewrite the call its own PR
+got.

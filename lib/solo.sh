@@ -722,6 +722,14 @@ Nothing merged."
       || die "cel pr land: $gate_body. Nothing merged."
   fi
 
+  # THE RISK CHECKPOINT, RECORD-ONLY (lib/checkpoint.sh, docs/checkpoint.md):
+  # every land records the checkpoint's call on the head it is about to merge,
+  # so the checkpoint's learning clock runs on every PR. It NEVER refuses and
+  # never changes what happens next: it runs in a subshell of its own, a call
+  # that cannot be made is a warning, and the land goes on whatever the call.
+  ( . "$CEL_ROOT/lib/checkpoint.sh" && checkpoint_record "$wsdir" "$SOLO_REPO" "$num" land "$pr" ) \
+    || c_warn "cel pr land: the risk checkpoint recorded no call for #$num (see above) - record-only, so the land goes on"
+
   # WHO LANDED IT AND WHO APPROVED IT. The forge shows every land as merged by
   # the workspace's account - the owner's token - whichever agent ran it. So
   # the squash message names them as git trailers in its last paragraph (the

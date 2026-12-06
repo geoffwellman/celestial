@@ -1077,6 +1077,33 @@ test_backlog_store_is_written_only_through_cel_backlog() {
   _deny "$(_ro guard_classify_path member "$B/backlog.yaml")" "qa: edit tool" || { rm -rf "$T"; return 1; }
   rm -rf "$T"
 }
+# THE RISK CHECKPOINT'S CALLS ARE WRITTEN BY cel pr land AND cel checkpoint
+# record ONLY (lib/checkpoint.sh): no role writes <ws>/.cel/checkpoint/ by
+# shell or edit tool, however it is spelled; everyone reads it. A product
+# repo's own .cel/checkpoint/ is a repo file like any other.
+test_checkpoint_record_is_written_only_by_its_two_writers() {
+  _team_ws
+  local C="$T/.cel/checkpoint" c r
+  mkdir -p "$C" "$T/repos/widget/.cel/checkpoint"; printf '{}\n' > "$C/widget.jsonl"
+  for r in solo orchestrator root core other; do
+    for c in "echo x > $C/widget.jsonl" "printf x >>$C/widget.jsonl" "sed -i s/ask/land/ $C/widget.jsonl" \
+             "cp /tmp/x $C/widget.jsonl" "rm -rf $C" "mv $C/widget.jsonl /tmp/y" "truncate -s0 $C/widget.jsonl" \
+             "jq . /tmp/x | tee $C/widget.jsonl" "cd $T && rm .cel/checkpoint/widget.jsonl" "rm -f $T/.cel/check*"; do
+      _deny "$(guard_classify "$r" "$c")" "$r: $c" || { rm -rf "$T"; return 1; }
+    done
+    _deny "$(_GUARD_CWD="$C" guard_classify "$r" 'rm -f *')" "$r: rm -f * in the record folder" || { rm -rf "$T"; return 1; }
+    _deny "$(guard_classify_path "$r" "$C/widget.jsonl")" "$r edits a record" || { rm -rf "$T"; return 1; }
+    _deny "$(_GUARD_CWD="$T/.cel" guard_classify_path "$r" checkpoint/widget.jsonl)" "$r edits a record, relative" || { rm -rf "$T"; return 1; }
+    assert_eq "$(guard_classify "$r" "cat $C/widget.jsonl")" allow || { rm -rf "$T"; return 1; }
+    assert_eq "$(guard_classify "$r" "jq -c . $C/widget.jsonl")" allow || { rm -rf "$T"; return 1; }
+    assert_eq "$(guard_classify "$r" 'cel checkpoint record widget#7')" allow || { rm -rf "$T"; return 1; }
+    assert_eq "$(guard_classify "$r" 'cel checkpoint show widget#7 --json')" allow || { rm -rf "$T"; return 1; }
+    assert_eq "$(guard_classify_read "$r" "$C/widget.jsonl")" allow || { rm -rf "$T"; return 1; }
+  done
+  assert_eq "$(guard_classify solo "echo '{}' > $T/repos/widget/.cel/checkpoint/rules.json")" allow || { rm -rf "$T"; return 1; }
+  assert_eq "$(guard_classify_path solo "$T/repos/widget/.cel/checkpoint/rules.json")" allow || { rm -rf "$T"; return 1; }
+  rm -rf "$T"
+}
 # `cel agent start member` is cel team add's: refused to every role, `other` (a
 # reviewer's pane) included.
 test_no_role_runs_cel_run_member() {

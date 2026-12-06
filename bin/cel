@@ -263,6 +263,14 @@ cel - the celestial plane
   cel pr approvals <repo>#<pr>... [--json]
                                 every reviewer a PR needs and its word on the
                                 current head, by land's rule
+  cel checkpoint record <repo>#<pr> [--json]
+                                the risk checkpoint's call (land, ask, block)
+                                on a PR's head, recorded once per head;
+                                record-only: cel pr land records one before
+                                it merges and merges whatever it says
+  cel checkpoint show <repo>#<pr> | list [--product p]
+                                the calls recorded: their floors, signals
+                                and points (docs/checkpoint.md)
   cel review sync               (a PR's reviewer, in its own checkout) move the
                                 checkout to the PR's current head: fetched
                                 from the forge, checked out detached, printed;
@@ -583,6 +591,7 @@ case "${1:-help}" in
               review|land|approvals) . "$CEL_ROOT/lib/solo.sh"; cmd_solo "$@" ;;
               *) . "$CEL_ROOT/lib/forge.sh"; cmd_pr "$@" ;;
             esac;;
+  checkpoint) shift; . "$CEL_ROOT/lib/checkpoint.sh"; cmd_checkpoint "$@";;
   ci)       shift; . "$CEL_ROOT/lib/forge.sh";   cmd_ci "$@";;
   repo)     shift; . "$CEL_ROOT/lib/forge.sh";   cmd_repo "$@";;
   profiles) shift; . "$CEL_ROOT/lib/profiles.sh"; cmd_profiles "$@";;
