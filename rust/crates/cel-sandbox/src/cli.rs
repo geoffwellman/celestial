@@ -43,7 +43,12 @@ const USAGE: &str = "usage: cel sandbox <op> ...
            [--pr --forge-repo NAME --title T [--body-file F] [--workspace W] [--remote origin] [--pr-base B]]
   reap     --once [--owner O]
   image    push --provider daytona [--timeout S]   (builds the agent snapshot; agent creates boot it)
-  provider-check --provider daytona   (read-only: what the account answers; makes and spends nothing)";
+  provider-check --provider daytona   (read-only: what the account answers; makes and spends nothing)
+  offload  check --provider P --repo PATH [--workspace W]
+           run --provider P --repo PATH --why TEXT --what LABEL [--subdir D] [--owner O] [--workspace W]
+               [--artifact PATH]... [--artifact-to DIR] [--timeout S] [--image I] [--report FILE] -- <argv...>
+           record --repo PATH --why TEXT --what LABEL --exit N --took S [--owner O]
+           (the sandbox half of cel box offload, which decides and runs it)";
 
 /// Parsed `--flag value` pairs (repeatable) and positionals; `--` ends flags.
 struct Args {
@@ -180,6 +185,7 @@ pub fn main(args: &[String]) -> i32 {
             "reap" => reap(&a).await,
             "image" => image(&a).await,
             "provider-check" => provider_check(&a).await,
+            "offload" => offload(&a).await,
             _ => Err(Error(format!("unknown op {op:?}\n{USAGE}"))),
         }
     });
@@ -342,7 +348,7 @@ const MODEL_URL: &str = "http://127.0.0.1:8318";
 /// The workspace's sandbox switch (lib/workspace.sh `ws_sandbox_allows`):
 /// on for every workspace unless its workspace.yaml turns it off. A
 /// workspace not in the registry, or none (`-`), has no switch to turn.
-fn workspace_allows(ws: &str, provider: &str) -> Result<()> {
+pub(crate) fn workspace_allows(ws: &str, provider: &str) -> Result<()> {
     if ws == "-" {
         return Ok(());
     }
@@ -381,7 +387,10 @@ ws_sandbox_allows "$d" "$3""#;
 /// Refused first, with nothing recorded: a workspace that turned sandboxes
 /// off (for this provider), and a paid provider at the monthly ceiling.
 async fn make(nb: NewBox) -> Result<(Receipt, Any, Option<String>)> {
-    if !matches!(nb.purpose.as_str(), "job" | "agent") {
+    if !matches!(
+        nb.purpose.as_str(),
+        "job" | "agent" | crate::offload::PURPOSE
+    ) {
         bail!("--purpose is job or agent");
     }
     workspace_allows(&nb.workspace, &nb.provider)?;
@@ -475,6 +484,36 @@ async fn make(nb: NewBox) -> Result<(Receipt, Any, Option<String>)> {
             bail!("{e} (receipt {id} handed to the reaper)")
         }
     }
+}
+
+/// A repo's `cel box offload` sandbox (offload.rs): no model token, no
+/// agent, its repo recorded as its host checkout. Made as `make` makes any.
+pub(crate) async fn make_offload(
+    provider: &str,
+    owner: &str,
+    workspace: &str,
+    ttl_min: u64,
+    idle_min: u64,
+    image: Option<String>,
+    repo: &str,
+) -> Result<(Receipt, Any)> {
+    let (r, p, _) = make(NewBox {
+        provider: provider.into(),
+        owner: owner.into(),
+        workspace: workspace.into(),
+        purpose: crate::offload::PURPOSE.into(),
+        requester: None,
+        ttl_min,
+        idle_min,
+        caps: Caps::default(),
+        image,
+        token: None,
+        agent: None,
+        branch: None,
+        host_repo: Some(repo.into()),
+    })
+    .await?;
+    Ok((r, p))
 }
 
 async fn create(a: &Args) -> Out {
@@ -775,7 +814,7 @@ async fn stop_resume(a: &Args, stop: bool) -> Out {
             bail!("sandbox {} is at its cap and stays stopped", r.id);
         }
         crate::spend::admit(&p, "resume")?;
-        let r = crate::agentlife::resume(&p, &r, &pid, "resume").await?;
+        let r = crate::agentlife::resume(&p, &r, &pid, "resume", owner).await?;
         if owner && crate::agentlife::is_agent(&r) {
             relaunch_or_say(&p, &r.id, &pid).await;
         }
@@ -1226,7 +1265,113 @@ async fn provider_check(a: &Args) -> Out {
     }
 }
 
-fn git_out(repo: &Path, args: &[&str]) -> Result<String> {
+/// `offload check|run|record`: the sandbox half of `cel box offload`
+/// (lib/offload.sh decides; offload.rs runs). `run` prints the command's
+/// own output as it comes and exits with its code, so it prints no JSON:
+/// what happened goes to `--report`.
+async fn offload(a: &Args) -> Out {
+    use crate::offload;
+    let repo = |a: &Args| -> Result<PathBuf> {
+        let p = a.need("repo")?;
+        std::fs::canonicalize(p).map_err(|e| Error(format!("--repo {p}: {e}")))
+    };
+    match a.pos.first().map(String::as_str) {
+        Some("check") => {
+            a.only(&["provider", "repo", "workspace"])?;
+            let repo = repo(a)?;
+            let c = offload::check(
+                a.need("provider")?,
+                &repo.display().to_string(),
+                a.one("workspace").unwrap_or("-"),
+            )
+            .await?;
+            ok(json!({
+                "ok": c.ok,
+                "why": c.why,
+                "sandbox": c.sandbox.as_ref().map(|r| r.id.clone()),
+                "state": c.sandbox.as_ref().map(|r| r.state.as_str()),
+            }))
+        }
+        Some("run") => {
+            a.only(&[
+                "provider",
+                "repo",
+                "subdir",
+                "why",
+                "what",
+                "owner",
+                "workspace",
+                "artifact",
+                "artifact-to",
+                "timeout",
+                "image",
+                "report",
+            ])?;
+            if a.rest.is_empty() {
+                bail!("nothing to run: cel sandbox offload run ... -- <argv...>");
+            }
+            let repo = repo(a)?;
+            let subdir = a.one("subdir").unwrap_or("");
+            if subdir.starts_with('/') || subdir.split('/').any(|c| c == "..") {
+                bail!("--subdir must be a folder inside the checkout: {subdir:?}");
+            }
+            let artifacts = a.all("artifact");
+            for p in &artifacts {
+                result_name(p).map_err(|_| {
+                    Error(format!(
+                        "--artifact must be a relative path inside the checkout: {p:?}"
+                    ))
+                })?;
+            }
+            let to = match a.one("artifact-to") {
+                Some(d) => PathBuf::from(d),
+                None => repo.clone(),
+            };
+            let o = offload::Opts {
+                provider: a.need("provider")?,
+                repo: &repo,
+                subdir,
+                owner: a.one("owner").unwrap_or("offload"),
+                workspace: a.one("workspace").unwrap_or("-"),
+                why: a.need("why")?,
+                what: a.need("what")?,
+                argv: &a.rest,
+                artifacts: &artifacts,
+                artifact_to: &to,
+                timeout: Duration::from_secs(a.num("timeout", 3600)?),
+                image: a.one("image").map(String::from),
+            };
+            let out = offload::run(&o).await;
+            if let Some(f) = a.one("report") {
+                if let Err(e) = std::fs::write(f, to_json(&out).to_string()) {
+                    eprintln!("cel box offload: its report could not be written to {f}: {e}");
+                }
+            }
+            if let Some(e) = &out.error {
+                eprintln!("cel box offload: {e}");
+            }
+            Ok((Value::Null, out.code()))
+        }
+        Some("record") => {
+            a.only(&["repo", "why", "what", "exit", "took", "owner"])?;
+            let repo = repo(a)?;
+            let e = offload::record(
+                a.one("owner").unwrap_or("offload"),
+                &repo,
+                a.need("why")?,
+                a.need("what")?,
+                a.num("exit", -1)?,
+                a.num("took", 0)?,
+            )?;
+            ok(to_json(&e))
+        }
+        _ => bail!(
+            "usage: cel sandbox offload check|run|record ... (cel box offload decides and runs it)"
+        ),
+    }
+}
+
+pub(crate) fn git_out(repo: &Path, args: &[&str]) -> Result<String> {
     let o = std::process::Command::new("git")
         .arg("-C")
         .arg(repo)
@@ -1565,7 +1710,7 @@ fn open_pr(a: &Args, r: &Receipt, repo: &Path, acc: &bundle::Accepted) -> Result
 
 /// The largest file `get` brings back, and the largest result file of a job.
 const GET_MAX: u64 = 1 << 30;
-const RESULT_MAX: u64 = 64 << 20;
+pub(crate) const RESULT_MAX: u64 = 64 << 20;
 
 /// One line of a job's own output, made safe to mail: control characters
 /// dropped and cut to SUMMARY_LINE_MAX characters.

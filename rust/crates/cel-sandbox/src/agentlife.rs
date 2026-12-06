@@ -1264,16 +1264,25 @@ pub async fn claim_start(id: &str, kind: &str) -> Result<impl Drop> {
 /// no longer holds, and `life.resume` starts the clock to agent-ready. An
 /// explicit `resume` takes a sandbox kept after a refused destroy back.
 /// One resume at a time: another under way is joined.
-pub async fn resume(p: &Any, r: &Receipt, pid: &str, by: &str) -> Result<Receipt> {
+///
+/// THE OWNER'S STOP IS FINAL. Whoever asks, the receipt is read again
+/// under the claim, and a sandbox the owner stopped - from his shell, or its
+/// provider on its own - is refused unless `owner` says this is his own
+/// resume (`cel sandbox resume --owner`). Only that resume clears his stop.
+pub async fn resume(p: &Any, r: &Receipt, pid: &str, by: &str, owner: bool) -> Result<Receipt> {
     let _claim = match claim(&r.id, by).await? {
         Ok(c) => c,
         Err(x) if x.state == State::Running => return Ok(x),
         Err(x) => bail!("sandbox {} is {}", x.id, x.state.as_str()),
     };
-    resume_claimed(p, r, pid, by).await
+    let now = receipt::load(&r.id)?;
+    if owner_stopped(&now) && !owner {
+        bail!("{}", owner_stop_text(&now));
+    }
+    resume_claimed(p, &now, pid, by, owner).await
 }
 
-async fn resume_claimed(p: &Any, r: &Receipt, pid: &str, by: &str) -> Result<Receipt> {
+async fn resume_claimed(p: &Any, r: &Receipt, pid: &str, by: &str, owner: bool) -> Result<Receipt> {
     let started = now_ms();
     p.resume(pid).await?;
     let done = now_ms();
@@ -1290,9 +1299,11 @@ async fn resume_claimed(p: &Any, r: &Receipt, pid: &str, by: &str) -> Result<Rec
         if by == "resume" {
             x.life.destroy_pending_at = 0;
         }
-        // Only a resume the owner allowed (`--owner` from his own shell)
-        // gets here past his stop.
-        clear_owner_stop(x, "owner (shell)", util::now());
+        // Only the owner's own resume (`--owner` from his own shell) clears
+        // his stop; every other caller was refused above it.
+        if owner {
+            clear_owner_stop(x, "owner (shell)", util::now());
+        }
         x.life.resume = Some(Resume {
             by: by.into(),
             started_ms: started,
@@ -1354,7 +1365,7 @@ pub async fn wake(id: &str, by: &str) -> Result<Receipt> {
         bail!("sandbox {id} has no provider id");
     };
     crate::spend::admit(&p, "resume")?;
-    let r = resume_claimed(&p, &r, &pid, by).await?;
+    let r = resume_claimed(&p, &r, &pid, by, false).await?;
     if relaunch(&p, &pid).await? {
         eprintln!("cel sandbox: {id} resumed ({by}); its runtime started again");
     }
@@ -1736,5 +1747,57 @@ mod tests {
         assert!(ready(&r));
         r.life.resume.as_mut().unwrap().ready_ms = N * 1000 + 6000;
         assert!(!ready(&r), "already recorded");
+    }
+
+    /// An owner's stop that lands after a caller looked (`cel box offload`'s
+    /// check, a mail wake) is still his: resume reads the receipt again
+    /// under its claim and refuses, the sandbox stays stopped at its
+    /// provider and his stop stays recorded. Only his own resume clears it.
+    #[test]
+    fn resume_refuses_an_owner_stop_whoever_looked_before_and_only_his_clears_it() {
+        let _g = crate::receipt::tests::ENV
+            .lock()
+            .unwrap_or_else(|e| e.into_inner());
+        let d = crate::receipt::tests::tmp_home();
+        std::env::set_var("CEL_SANDBOX_FAKE_DIR", d.join("fake"));
+        let rt = tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+            .unwrap();
+        let p = Any::open("fake").unwrap();
+        let mut r = sample("sbx-o");
+        let pid = rt
+            .block_on(p.create(&crate::provider::Spec {
+                id: r.id.clone(),
+                owner: "alice".into(),
+                workspace: "ws".into(),
+                image: None,
+                env: Vec::new(),
+                ttl_secs: 0,
+                idle_secs: 0,
+            }))
+            .unwrap();
+        rt.block_on(p.stop(&pid)).unwrap();
+        r.provider_id = Some(pid.clone());
+        r.state = State::Stopped;
+        r.purpose = "offload".into();
+        receipt::create(&r).unwrap();
+        // what a caller saw a moment ago: stopped for idleness, not by him
+        let seen = receipt::load(&r.id).unwrap();
+        mark_owner_stop(&r.id).unwrap();
+        let e = rt
+            .block_on(resume(&p, &seen, &pid, "offload", false))
+            .unwrap_err();
+        assert!(e.0.contains("stopped by the owner"), "{e}");
+        let after = receipt::load(&r.id).unwrap();
+        assert!(owner_stopped(&after) && after.state == State::Stopped);
+        assert_eq!(rt.block_on(p.status(&pid)).unwrap().state, "stopped");
+        // his own resume clears it
+        let x = rt
+            .block_on(resume(&p, &seen, &pid, "resume", true))
+            .unwrap();
+        assert!(!owner_stopped(&x) && x.state == State::Running);
+        std::env::remove_var("CEL_SANDBOX_FAKE_DIR");
+        std::fs::remove_dir_all(d).unwrap();
     }
 }

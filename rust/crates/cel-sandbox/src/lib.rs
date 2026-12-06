@@ -14,6 +14,7 @@
 //! * [`cli`]: `cel sandbox <op>`; [`lifecycle`]: `cel sandbox-lifecycle`.
 //! * [`spend`]: the month's spend notices and the paid-sandbox ceiling;
 //!   [`boxconfig`]: the box config file, read-only.
+//! * [`offload`]: `cel box offload`'s sandbox runs, one sandbox per repo.
 //! * [`agentlife`]: an agent sandbox's idle stop, extension, saves, keeping
 //!   and resume.
 
@@ -31,6 +32,7 @@ pub mod ledger;
 pub mod lifecycle;
 pub mod link;
 pub mod notify;
+pub mod offload;
 pub mod paths;
 pub mod provider;
 pub mod reaper;

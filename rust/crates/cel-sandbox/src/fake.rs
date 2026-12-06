@@ -103,6 +103,7 @@ impl Fake {
             owner: m.labels.get("cel.owner").cloned(),
             state: m.state.clone(),
             ends_at: None,
+            native: None,
         }
     }
 

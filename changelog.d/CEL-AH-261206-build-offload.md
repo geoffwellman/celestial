@@ -1,0 +1,8 @@
+### Added
+- `cel box offload -- <cmd>` runs a heavy command here, in the build slot, or in the repo's Daytona sandbox, and always says which and why. Heavy classes (whole-workspace or release cargo builds and tests, a repo's full test runner, gradle, docker builds, or `--heavy`) and a box under pressure (MemAvailable under 4 GiB, or the build slot held with a build waiting) go to the sandbox; scoped commands, box-only ones (Rex, cel, the dashboard, the gateway, devices, secrets by name, value shape or env file), and a sandbox that cannot take it (Daytona not configured, the monthly ceiling, an owner-stopped sandbox or one in any state but plainly running or stopped, uncommitted changes or untracked files) stay here. In the sandbox the commit goes in as a git bundle of what it lacks, one warm sandbox per repo is used again, output streams back, the exit code and `--artifact` files come back, and it idle-stops after. Every run is booked in the spend ledger with its reason, the program's name and never its arguments.
+- `bash tests/run.sh --offload` hands a full suite run to `cel box offload` (also opted into by the suite's offload variable; docs/sandboxes.md).
+- `cel box build-slot` records the builds waiting for a slot, so a queue can be seen.
+
+### Fixed
+- A resume by anyone but the owner reads the receipt again under its claim and refuses a sandbox the owner stopped, and only the owner's own resume clears his stop (an earlier resume cleared it whoever asked).
+- Compute charges are read and booked under the spend ledger's lock, so two bookings at once never book one charge twice.

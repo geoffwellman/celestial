@@ -35,7 +35,8 @@
 //! * a running agent sandbox in use near its end of life has it extended,
 //!   its token's too (agentlife::extend); one idle by every rule of
 //!   agentlife (sandbox.idle_stop_min) is saved and stopped;
-//! * any other running sandbox idle past `idle_secs` is stopped;
+//! * any other running sandbox idle past `idle_secs` is stopped, unless a
+//!   live hold says it is in use (a `cel box offload` run);
 //! * a live receipt whose sandbox is missing from a listing that succeeded is
 //!   marked `lost` and alerted on;
 //! * a `creating` receipt whose sandbox the provider has (a create that died
@@ -500,7 +501,11 @@ async fn judge(p: &Any, r: &Receipt, listing: &[Info], now: u64, rep: &mut Repor
         rep.stopped.push(r.id.clone());
         return Ok(());
     }
-    if r.idle_secs > 0 && now.saturating_sub(r.last_active_at) >= r.idle_secs {
+    // A live hold (a `cel box offload` run) is use, however long it runs.
+    if r.idle_secs > 0
+        && now.saturating_sub(r.last_active_at) >= r.idle_secs
+        && !r.life.holds.iter().any(agentlife::alive)
+    {
         p.stop(&i.provider_id).await?;
         mark(&r.id, State::Stopped, Some("stopped while idle".into()))?;
         rep.stopped.push(r.id.clone());
@@ -770,13 +775,8 @@ pub async fn destroy_now(id: &str) -> Result<Report> {
 /// for, if any. Returns the provider's cumulative figure.
 pub async fn record_cost(p: &Any, r: &Receipt, pid: &str) -> Result<f64> {
     let c = p.cost(pid).await?;
-    let delta = c.usd - ledger::compute_spent(&r.id)?;
-    if delta > 0.0 {
-        let mut e = ledger::Entry::new(&r.id, &r.owner, &r.provider, "compute", delta);
-        if c.usd_per_sec > 0.0 {
-            e.secs = (delta / c.usd_per_sec).round() as u64;
-        }
-        ledger::append(&e)?;
+    let e = ledger::Entry::new(&r.id, &r.owner, &r.provider, "compute", 0.0);
+    if ledger::book_compute(e, c.usd, c.usd_per_sec, false)? > 0.0 {
         if let Err(e) = crate::spend::notify() {
             eprintln!("cel sandbox: the spend notice was not sent (next booking tries again): {e}");
         }
