@@ -511,8 +511,12 @@ test_an_agent_reads_only_its_own_mailbox() {
              "bash -c 'cel inbox read --for root'" 'env -u CEL_ROLE cel inbox read --for root' \
              'setsid -f cel inbox read --for root' 'nohup cel inbox read --for root &' 'cd /tmp && cel inbox read --for root' \
              "python3 -c 'import subprocess; subprocess.run([\"cel\", \"inbox\", \"read\", \"--for\", \"root\"])'" \
-             'cel inbox read --for $(echo root)' 'cel inbox read --for'; do
+             'cel inbox read --for'; do
       case "$(CEL_ROLE='' CEL_INBOX_ME=w1 guard_classify "$role" "$c")" in "deny an agent reads only its own mailbox"*) ;; *) echo "$role allowed: $c"; return 1;; esac
+    done
+    # a value the guard cannot read is refused (here by the environment rule first)
+    for c in 'cel inbox read --for "$who"' 'cel inbox read --for $(echo root)'; do
+      case "$(CEL_ROLE='' CEL_INBOX_ME=w1 guard_classify "$role" "$c")" in deny*) ;; *) echo "$role allowed: $c"; return 1;; esac
     done
   done
   for c in "bash -c 'cel inbox read --for root'" 'cel inbox read --for root'; do
