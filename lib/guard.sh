@@ -818,9 +818,11 @@ _GUARD_FORGE_LIB_DENY='deny lib/forge.sh is cel'"'"'s own code - an agent does n
 # and cel team act only for a positively identified agent, and both check the
 # identity against its launch's environ (lib/identity.sh cel_launch_identity),
 # whose test seam no variable can turn on (cel_under_suite) - shedding marks
-# in front of them gains nothing. `cel sandbox` is the exception: it tells
-# the owner from an agent by the environment and a terminal, so shedding in
-# front of it is refused (_guard_cel_sandbox_shed).
+# in front of them gains nothing. Two callers DO tell the owner from an agent
+# by what is missing, so shedding in front of them is handled where they are:
+# `cel sandbox` (the environment and a terminal - shedding is refused,
+# _guard_cel_sandbox_shed) and `cel backlog` (a process with no agent role is
+# a person - its writing verbs are refused by role, _guard_backlog_verb).
 _guard_cel_env_tamper() { # <command> -> 0 when it does
   local s="${1//CEL_GUARD_ALLOW_ONCE=/}" re='(^|[^A-Za-z0-9_.-])cel([[:space:]]|$)'
   [[ "$s" =~ $re ]] || return 1
@@ -1048,6 +1050,137 @@ _guard_decide_bridge_run() { # <command lines> -> 0 when one runs the bridge or 
     [[ "$seg" =~ (^|[[:space:]])--(via|answer-id)([[:space:]=]|$) ]] && return 0
   done < <(_guard_segments "$1")
   return 1
+}
+
+# A PRODUCT'S BACKLOG CHANGES THROUGH `cel backlog` ONLY (lib/backlog.sh): its
+# verbs check who is asking, so a builder cannot rewrite the acceptance
+# criteria it is judged by, and no write skips the lock. The file backend's
+# store - <ws>/.cel/products/<p>/backlog.yaml with its lock, log and cache -
+# is refused to every agent's edit tools, and to a shell command that writes
+# there: a redirect into it, or a file-changing command (sed -i, tee, rm, mv,
+# cp, ...) that names it, its product folder, or a glob reaching it. Reading
+# stays open to everyone (cel backlog list|show is the way). Best-effort,
+# like every same-user rule here.
+_guard_backlog_path() { # <absolute path> -> 0 when it is a backlog store file
+  [[ "$1" =~ /\.cel/products/[^/]+/backlog\.[^/]*$ ]]
+}
+_GUARD_BACKLOG_DENY='deny a product'"'"'s backlog (<ws>/.cel/products/<p>/backlog.*) changes only through cel backlog, whose verbs check who is asking - read it with cel backlog list|show'
+_guard_backlog_target() { # <word> <dirs, tab-separated> -> 0 when the word reaches a store file
+  local w="$1" d head last
+  local -a ds
+  IFS=$'\t' read -r -a ds <<< "$2"
+  [[ "$w" =~ \.cel/products/[^/[:space:]]+/backlog\. ]] && return 0
+  for d in "${ds[@]}"; do
+    if [[ "$w" == *[\*\?\[]* ]]; then
+      # a glob: its folder resolved, its last component matched against the store's name
+      head="${w%/*}" last="${w##*/}"
+      [[ "$w" == */* ]] || head=.
+      [[ "$head" != *[\*\?\[\$\`]* ]] || continue
+      _guard_norm "$d" "$head" || continue
+      # shellcheck disable=SC2053 # the component is a pattern on purpose
+      [[ "$_GN" =~ /\.cel/products/[^/]+$ ]] && [[ backlog.yaml == $last ]] && return 0
+      continue
+    fi
+    _guard_norm "$d" "$w" || continue
+    _guard_backlog_path "$_GN" && return 0
+    [[ "$_GN" =~ /\.cel/products(/[^/]+)?$ ]] && return 0
+    _guard_backlog_path "$(_guard_resolve "$_GN")" && return 0
+  done
+  return 1
+}
+_guard_backlog_write() { # <command> -> 0 when a piece writes to a backlog store
+  [[ "$1" == *backlog* || "$1" == *products* || "$1" == *'*'* || "$1" == *'?'* ]] || return 1
+  _guard_shell_writes_to _guard_backlog_target "$1"
+}
+
+# A SHELL WRITE THAT REACHES <target>: a redirect into it, or a file-changing
+# command (tee, rm, mv, cp, touch, truncate, install, rsync, ln, chmod,
+# chown, dd, unlink, shred; sed, perl and yq with -i) with a word that does.
+# <target> is a function of a word and the tab-separated directories its
+# command may run in. Interpreters (python3 -c, node -e) and a path built
+# from a variable are not seen: best-effort, like every same-user rule here.
+_guard_shell_writes_to() { # <target-fn> <command> -> 0 when a piece does
+  local target="$1" i seg w k writer
+  local -a t
+  local -; set -f
+  _guard_walk "$2"
+  for i in "${!_GW_SEG[@]}"; do
+    seg="${_GW_SEG[i]}"
+    # shellcheck disable=SC2206 # word splitting is the point; globbing is off
+    t=($seg)
+    [ "${#t[@]}" -gt 0 ] || continue
+    writer=0
+    case "${t[0]##*/}" in
+      tee|rm|mv|cp|touch|truncate|install|rsync|ln|chmod|chown|dd|unlink|shred) writer=1 ;;
+      sed|perl|yq) [[ " $seg " =~ \ -[A-Za-z]*i ]] && writer=1 ;;
+    esac
+    for k in "${!t[@]}"; do
+      w="${t[k]}"
+      case "$w" in
+        *'>'*) w="${w##*>}"; [ -n "$w" ] || w="${t[k + 1]:-}" ;;
+        *) [ "$writer" = 1 ] && [ "$k" -gt 0 ] || continue; w="${w#*=}" ;;
+      esac
+      [ -n "$w" ] && [[ "$w" != -* ]] || continue
+      "$target" "$w" "${_GW_DIRS[i]}" && return 0
+    done
+  done
+  return 1
+}
+
+# WHO MAY RUN A BACKLOG WRITE, BY VERB. `cel backlog` treats a process with
+# no agent role as a person (the owner, or the people: member its login's
+# me: names), so an agent that sheds its role and its ancestry (env -u
+# CEL_ROLE setsid -f ..., nohup, bash -c) would pass as one. The guard sees
+# the command whatever wraps it, so it refuses by verb: the seat's verbs to
+# every agent but a product lead (CEL_ROLE=lead), the builder's to every
+# role but the product's solo agent and its lanes. The verbs still check the
+# product and the launch themselves; this only stops the person path.
+_GUARD_BACKLOG_SEAT_VERBS='add|edit|rank|assign|drop|ready|accept|reject'
+_GUARD_BACKLOG_BUILDER_VERBS='take|link|built|release'
+_guard_backlog_verb() { # <role> <commands> -> deny <reason>, or nothing
+  if [ "${CEL_ROLE:-}" != lead ] && _guard_starts "$2" "cel backlog ($_GUARD_BACKLOG_SEAT_VERBS)"; then
+    printf 'deny cel backlog %s are the product lead seat'"'"'s (its lead agent, or a person in their own shell) - ask <product>-lead, or the owner by cel decide ask' "${_GUARD_BACKLOG_SEAT_VERBS//|/, }"
+    return 0
+  fi
+  case "$1" in solo|orchestrator) [ "${CEL_ROLE:-}" != lead ] && return 0 ;; esac
+  if _guard_starts "$2" "cel backlog ($_GUARD_BACKLOG_BUILDER_VERBS)"; then
+    printf 'deny cel backlog %s are the product builder'"'"'s (<product>-orch or one of its lanes) - ask it by cel inbox send <product>-orch' "${_GUARD_BACKLOG_BUILDER_VERBS//|/, }"
+  fi
+}
+
+# WHICH PERSON A LOGIN IS lives in <ws>/workspace.local.yaml (me:, lib/
+# workspace.sh ws_me), and `cel backlog` and `cel decide` trust it for a
+# process with no agent role. No agent writes that file - by edit tool or by
+# shell (_guard_shell_writes_to) - so none can name itself a person who holds
+# a seat. Reading it stays open. Best-effort, like every same-user rule here.
+_guard_ws_local_path() { # <absolute path> -> 0 when it is a workspace.local.yaml
+  [[ "${1##*/}" == workspace.local.yaml ]]
+}
+_GUARD_WS_LOCAL_DENY='deny workspace.local.yaml (this login'"'"'s me: and per-box overrides) is the person'"'"'s own file - no agent writes it; ask the owner'
+_guard_ws_local_target() { # <word> <dirs, tab-separated> -> 0 when the word reaches one
+  local w="$1" d head last
+  local -a ds
+  _guard_ws_local_path "$w" && return 0
+  IFS=$'\t' read -r -a ds <<< "$2"
+  for d in "${ds[@]}"; do
+    if [[ "$w" == *[\*\?\[]* ]]; then
+      # a glob in a workspace folder whose last component matches the file
+      head="${w%/*}" last="${w##*/}"
+      [[ "$w" == */* ]] || head=.
+      [[ "$head" != *[\*\?\[\$\`]* ]] || continue
+      _guard_norm "$d" "$head" || continue
+      # shellcheck disable=SC2053 # the component is a pattern on purpose
+      [ -f "$_GN/workspace.yaml" ] && [[ workspace.local.yaml == $last ]] && return 0
+      continue
+    fi
+    _guard_norm "$d" "$w" || continue
+    _guard_ws_local_path "$(_guard_resolve "$_GN")" && return 0
+  done
+  return 1
+}
+_guard_ws_local_write() { # <command> -> 0 when a piece writes a workspace.local.yaml
+  [[ "$1" == *workspace* || "$1" == *'*'* || "$1" == *'?'* || "$1" == *'['* ]] || return 1
+  _guard_shell_writes_to _guard_ws_local_target "$1"
 }
 
 # ANOTHER PROCESS'S ENVIRONMENT AND ARGV ARE NOT AN AGENT'S TO READ: a
@@ -1698,6 +1831,7 @@ _guard_member() { # <command> -> allow | deny <reason>
     [ "$_GM_ROLE" != builder ] || continue
     case "$seg" in cel|cel\ *) ;; *) continue ;; esac
     [[ "$seg" =~ ^cel\ (serve|inbox|fleet|version|services|help)(\ |$) \
+    || "$seg" =~ ^cel\ backlog\ (list|show|next|help)(\ |$) \
     || "$seg" =~ ^cel\ box\ budget(\ |$) \
     || "$seg" =~ ^cel\ team\ (event|verdict|ack|status)(\ |$) \
     || "$seg" =~ ^cel\ repo\ (info|whoami)(\ |$) \
@@ -1705,7 +1839,7 @@ _guard_member() { # <command> -> allow | deny <reason>
     || "$seg" =~ ^cel\ ci\ (list|view|logs)(\ |$) \
     || "$seg" =~ ^cel\ decide\ (ask|list)(\ |$) \
     || "$seg" =~ ^cel\ learn\ list(\ |$) ]] && continue
-    printf 'deny a %s team member runs only cel serve, inbox, box budget, fleet, forge reads, decide ask|list and cel team event|verdict|ack|status - not: %s' "$_GM_ROLE" "$seg"
+    printf 'deny a %s team member runs only cel serve, inbox, box budget, fleet, forge reads, backlog reads, decide ask|list and cel team event|verdict|ack|status - not: %s' "$_GM_ROLE" "$seg"
     return 0
   done
   d="$(_guard_member_targets)"
@@ -2131,6 +2265,10 @@ guard_classify() { # <role> <command>
   if _guard_cmd_reaches_launch "$raw"; then printf '%s' "$_GUARD_LAUNCH_TOKEN_DENY"; return 0; fi
   if _guard_cmd_reaches_sandbox "$raw"; then printf '%s' "$_GUARD_SANDBOX_DENY"; return 0; fi
   if _guard_cmd_reaches_bridge "$raw"; then printf '%s' "$_GUARD_BRIDGE_DENY"; return 0; fi
+  if _guard_backlog_write "$cmd"; then printf '%s' "$_GUARD_BACKLOG_DENY"; return 0; fi
+  if _guard_ws_local_write "$cmd"; then printf '%s' "$_GUARD_WS_LOCAL_DENY"; return 0; fi
+  local _bv; _bv="$(_guard_backlog_verb "$role" "$cmd")"
+  if [ -n "$_bv" ]; then printf '%s' "$_bv"; return 0; fi
   if _guard_reads_proc_env "$raw"; then printf '%s' "$_GUARD_PROC_ENV_DENY"; return 0; fi
   if _guard_decide_bridge_run "$cmd"; then printf '%s' "$_GUARD_BRIDGE_RUN_DENY"; return 0; fi
   # cel team add's launcher is not a door any agent opens by hand - `other`
@@ -2288,6 +2426,8 @@ guard_classify_path() { # <role> <file_path>
   if _guard_path_reaches_launch "$path"; then printf '%s' "$_GUARD_LAUNCH_TOKEN_DENY"; return 0; fi
   if _guard_path_reaches _guard_sandbox_path "$path"; then printf '%s' "$_GUARD_SANDBOX_DENY"; return 0; fi
   if _guard_path_reaches _guard_bridge_path "$path"; then printf '%s' "$_GUARD_BRIDGE_DENY"; return 0; fi
+  if _guard_path_reaches _guard_backlog_path "$path"; then printf '%s' "$_GUARD_BACKLOG_DENY"; return 0; fi
+  if _guard_path_reaches _guard_ws_local_path "$path"; then printf '%s' "$_GUARD_WS_LOCAL_DENY"; return 0; fi
   if [ "$role" = member ]; then _guard_member_path "$path"; return 0; fi
   # Core writes its own notes and nothing else: it has no workspace, so every
   # path outside its directory belongs to someone whose job it is not.

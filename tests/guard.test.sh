@@ -906,6 +906,105 @@ test_no_role_reaches_a_team_launch_token() {
   assert_eq "$(guard_classify solo "cat $T/.cel/teams/launchpad/brief.md")" allow
   rm -rf "$T"
 }
+# WHO MAY RUN A BACKLOG WRITE, BY VERB (_guard_backlog_verb): cel backlog
+# takes a process with no agent role for a person, so an agent that sheds
+# its role and ancestry is refused here by verb, whatever wraps the call.
+test_backlog_verbs_are_refused_by_role_whatever_wraps_them() {
+  local r c v w
+  local -a wraps=('' 'env -u CEL_ROLE setsid -f ' 'env -i ' 'setsid ' 'nohup ' 'command ' '/home/u/celestial/bin/')
+  for r in solo orchestrator root core other member; do
+    for v in 'add --title x' 'edit b1 --title x' 'rank b1 1' 'assign b1 --to x-orch' 'drop b1 --why x' 'ready b1' \
+             'accept b1 --pr web#1 --head x' 'reject b1 --pr web#1 --head x --note n'; do
+      for w in "${wraps[@]}"; do
+        _deny "$(guard_classify "$r" "${w}cel backlog $v")" "$r: ${w}cel backlog $v" || return 1
+      done
+      _deny "$(guard_classify "$r" "bash -c 'cel backlog $v'")" "$r: bash -c cel backlog $v" || return 1
+      _deny "$(guard_classify "$r" "cd /tmp && cel --workspace alpha backlog $v")" "$r: cel --workspace backlog $v" || return 1
+    done
+  done
+  for r in root core other member; do
+    for v in 'take b1' 'link b1 --pr web#1' 'built b1' 'release b1 --why x'; do
+      for w in "${wraps[@]}"; do
+        _deny "$(guard_classify "$r" "${w}cel backlog $v")" "$r: ${w}cel backlog $v" || return 1
+      done
+    done
+  done
+  # The builder's verbs are the product agent's and its lanes' (CEL_ROLE solo).
+  for r in solo orchestrator; do
+    for v in 'take b1' 'link b1 --pr web#1' 'built b1' 'release b1 --why x'; do
+      assert_eq "$(guard_classify "$r" "cel backlog $v")" allow
+    done
+  done
+  # A lead agent holds the seat's verbs, and not the builder's.
+  for v in 'add --title x' 'ready b1' 'accept b1 --pr web#1 --head x'; do
+    assert_eq "$(CEL_ROLE=lead guard_classify other "cel backlog $v")" allow
+  done
+  _deny "$(CEL_ROLE=lead guard_classify other 'cel backlog take b1')" "lead: take" || return 1
+  # Reads are everyone's.
+  for r in solo orchestrator root core other; do
+    for v in 'list --all --json' 'show b1' 'next' 'sync' 'help'; do
+      assert_eq "$(guard_classify "$r" "cel backlog $v")" allow
+    done
+  done
+}
+# WHICH PERSON A LOGIN IS (me:) lives in workspace.local.yaml: no agent
+# writes it, by shell or edit tool, in any role; reading it stays open.
+test_no_agent_writes_workspace_local_yaml() {
+  _gws
+  local L="$T/workspace.local.yaml" r c
+  printf 'me: jo\n' > "$L"
+  for r in solo orchestrator root core other; do
+    for c in "echo me: sam > $L" "printf 'me: sam' >>$L" "sed -i s/jo/sam/ $L" "yq -i .me=\"sam\" $L" \
+             "cp /tmp/x $L" "mv /tmp/x $L" "rm $L" "tee $L" "cd $T && echo me: sam > workspace.local.yaml" \
+             "cd $T && rm -f *.yaml" "cd $T && cp /tmp/x workspace.local.*"; do
+      _deny "$(guard_classify "$r" "$c")" "$r: $c" || { rm -rf "$T"; return 1; }
+    done
+    _deny "$(guard_classify_path "$r" "$L")" "$r edits $L" || { rm -rf "$T"; return 1; }
+    _deny "$(_GUARD_CWD="$T" guard_classify_path "$r" workspace.local.yaml)" "$r edits it, relative" || { rm -rf "$T"; return 1; }
+    assert_eq "$(guard_classify "$r" "cat $L")" allow
+    assert_eq "$(guard_classify_read "$r" "$L")" allow
+  done
+  # its example, and a yaml outside a workspace folder, are not it
+  assert_eq "$(guard_classify solo "cp /tmp/x $T/workspace.local.example.yaml")" allow
+  assert_eq "$(guard_classify solo 'cd /tmp && rm -f *.yaml')" allow
+  rm -rf "$T"
+}
+# A PRODUCT'S BACKLOG CHANGES THROUGH `cel backlog` ONLY (lib/backlog.sh): no
+# role writes its store by shell or edit tool, however the path is spelled
+# or from wherever the command stands; reading it stays open to everyone.
+test_backlog_store_is_written_only_through_cel_backlog() {
+  _team_ws
+  local B="$T/.cel/products/widget" c r
+  mkdir -p "$B/lead"; printf 'product: widget\nnext: 1\nitems: []\n' > "$B/backlog.yaml"
+  for r in solo orchestrator root core other; do
+    for c in "echo x > $B/backlog.yaml" "printf x >>$B/backlog.lock" "sed -i s/a/b/ $B/backlog.yaml" \
+             "yq -i .next=2 $B/backlog.yaml" "cp /tmp/x $B/backlog.yaml" "rm -rf $B" "mv $B/backlog.yaml /tmp/y" \
+             "jq . /tmp/x | tee $B/backlog.cache.json" "cd $T && rm .cel/products/widget/backlog.log.jsonl"; do
+      _deny "$(guard_classify "$r" "$c")" "$r: $c" || { rm -rf "$T"; return 1; }
+    done
+    _deny "$(_GUARD_CWD="$B" guard_classify "$r" 'rm -f backlog.*')" "$r: rm -f backlog.* in the product folder" || { rm -rf "$T"; return 1; }
+    _deny "$(_GUARD_CWD="$B" guard_classify "$r" 'rm -f *')" "$r: rm -f * in the product folder" || { rm -rf "$T"; return 1; }
+    _deny "$(_GUARD_CWD="$T" guard_classify "$r" 'cd .cel/products/widget && truncate -s0 backlog.yaml')" "$r: cd, then truncate" || { rm -rf "$T"; return 1; }
+    _deny "$(guard_classify_path "$r" "$B/backlog.yaml")" "$r edits the store" || { rm -rf "$T"; return 1; }
+    _deny "$(_GUARD_CWD="$B" guard_classify_path "$r" backlog.yaml)" "$r edits the store, relative" || { rm -rf "$T"; return 1; }
+    assert_eq "$(guard_classify "$r" "cat $B/backlog.yaml")" allow
+    assert_eq "$(guard_classify "$r" "yq . $B/backlog.yaml")" allow
+    assert_eq "$(_GUARD_CWD="$B" guard_classify "$r" 'ls *')" allow
+    assert_eq "$(guard_classify "$r" 'cel backlog list --product widget --json')" allow
+    assert_eq "$(guard_classify_read "$r" "$B/backlog.yaml")" allow
+  done
+  for r in solo orchestrator root other; do
+    assert_eq "$(guard_classify_path "$r" "$B/lead/notes.md")" allow
+    assert_eq "$(guard_classify "$r" "echo x > $B/lead/notes.md")" allow
+  done
+  # A read-only team member reads the backlog, and writes neither it nor its store.
+  assert_eq "$(_ro guard_classify member 'cel backlog list --product widget')" allow
+  assert_eq "$(_ro guard_classify member 'cel backlog show b1 --json')" allow
+  _deny "$(_ro guard_classify member 'cel backlog add --title x')" "qa: cel backlog add" || { rm -rf "$T"; return 1; }
+  _deny "$(_ro guard_classify member "echo x > $B/backlog.yaml")" "qa: shell write" || { rm -rf "$T"; return 1; }
+  _deny "$(_ro guard_classify_path member "$B/backlog.yaml")" "qa: edit tool" || { rm -rf "$T"; return 1; }
+  rm -rf "$T"
+}
 # `cel agent start member` is cel team add's: refused to every role, `other` (a
 # reviewer's pane) included.
 test_no_role_runs_cel_run_member() {
