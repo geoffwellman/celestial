@@ -419,6 +419,14 @@ cel - the celestial plane
                                 items (never real decisions); dry run by default
   cel decide bridge tick        one pass of the Focus Flow bridge (its timer runs it; a
                                 no-op until its url and token are in its own folder)
+  cel a2a on|off|status         core as an A2A v1.0 agent for the owner's own apps
+                                (cel-a2a.service, loopback and optionally the
+                                tailnet; on/off from the owner's own terminal)
+  cel a2a peer add|list|remove  a peer's bearer token: printed once (--raw: the
+                                token alone, to pipe it), kept only as a hash
+  cel a2a reply|progress <task> "<text>"  core answers a task it was mailed
+                                (reply --needs-input asks, --failed ends it)
+  cel a2a list|show             the tasks and their conversations (cel a2a help)
   cel learn add|list|reinforce|stow   durable facts this workspace has established,
                                 tiered (pinned / aging 30d / perishable 7d) and
                                 budgeted into every agent's policy block

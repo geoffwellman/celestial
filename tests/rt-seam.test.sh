@@ -26,7 +26,7 @@ test_rt_seam_table_hands_sandbox_to_rust_and_restarts_its_units() {
     || { echo "cel sandbox is not in RT_PORTED"; return 1; }
   local u
   u="$(unset CEL_RT_TEST_PORTED; source "$CEL_ROOT/lib/rt.sh"; rt_units | tr '\n' ' ')"
-  assert_eq "$u" "cel-sandbox-proxy.service cel-sandbox-lifecycle.service " || return 1
+  assert_eq "$u" "cel-sandbox-proxy.service cel-sandbox-lifecycle.service cel-a2a.service " || return 1
 }
 
 # A whole command in the table has no bash left behind it: bin/cel's own

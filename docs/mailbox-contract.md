@@ -55,7 +55,7 @@ Each line is one JSON object, compact (`jq -c` form), ending in `\n`. Fields:
 | `route` | object | On decisions filed by `cel decide`: `{role, product, people: [ids]}` |
 | `routine`, `notice` | bool, string | On decisions filed by `cel inbox notice` / `cel decide notice`: `routine: true` and the notice's kind (`landed`, `rebased`, `restart`, `spend`, ...). A routine notice has no options and never counts as needing the owner |
 | `legacy_to` | string | Set by `migrate`: the recipient name the line had before |
-| `via` | string | Set by the sandbox relay on mail an agent inside a sandbox sent: `<sandbox id>/<its outbox id>`, last on the record; the relay appends a `via` at most once (docs/sandboxes.md) |
+| `via` | string | Set by the sandbox relay on mail an agent inside a sandbox sent: `<sandbox id>/<its outbox id>`, and by core's A2A service on the mail a peer's message becomes: `a2a/<task id>/<message id>` (or `a2a/<task id>/cancel`); last on the record; a `via` is appended at most once (docs/sandboxes.md, docs/a2a.md) |
 
 Key order as written is preserved by every rewrite. Readers ignore fields
 they do not know.

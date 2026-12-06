@@ -1,7 +1,7 @@
 //! `cel`: every user-side job, chosen by its first argument. `bin/cel` (bash)
 //! hands a subcommand here only once it is listed in `lib/rt.sh`; the units
-//! run their jobs (`sandbox-proxy`, `sandbox-lifecycle`, `disk <mode>`)
-//! directly.
+//! run their jobs (`sandbox-proxy`, `sandbox-lifecycle`, `a2a-serve`,
+//! `disk <mode>`) directly.
 
 fn main() {
     // lossy, as jq's --arg reads a byte string that is not UTF-8
@@ -11,6 +11,8 @@ fn main() {
         .collect();
     let code = match args.first().map(String::as_str) {
         Some("inbox") => cel_inbox::main(&args[1..]),
+        Some("a2a") => cel_a2a::main(&args[1..]),
+        Some("a2a-serve") => cel_a2a::serve_main(&args[1..]),
         Some("sandbox") => cel_sandbox::cli::main(&args[1..]),
         Some("sandbox-lifecycle") => cel_sandbox::lifecycle::main(&args[1..]),
         Some("sandbox-proxy") => cel_proxy::main(&args[1..]),

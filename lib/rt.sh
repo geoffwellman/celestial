@@ -24,6 +24,7 @@ RT_PORTED=(
   inbox # R2: docs/mailbox-contract.md
   steward # R1: the tick runner, rust/crates/cel-steward
   gc # R1: rust/crates/cel-gc
+  a2a # core's A2A service and verbs: rust/crates/cel-a2a, docs/a2a.md
 )
 # The suite's seam (tests/rt-seam.test.sh): extra comma-separated entries,
 # honoured only under tests/run.sh, so the seam is proven with nothing ported.
@@ -33,8 +34,9 @@ if [ -n "${CEL_RT_TEST_PORTED:-}" ] && cel_under_suite; then
   unset _rt_extra
 fi
 # The persistent Rust user units `cel update` restarts after a switch
-# (templates in systemd/, installed by setup_sandbox_units in lib/install.sh).
-RT_UNITS=(cel-sandbox-proxy.service cel-sandbox-lifecycle.service)
+# (templates in systemd/, installed by setup_sandbox_units and
+# setup_a2a_unit in lib/install.sh). A unit that is not running is left so.
+RT_UNITS=(cel-sandbox-proxy.service cel-sandbox-lifecycle.service cel-a2a.service)
 # Commands that are never handed over, whatever the table says.
 RT_NEVER=" setup update version --version -v doctor shellenv "
 # ...nor these verbs of a ported command. `cel steward guard` is root's
@@ -101,6 +103,14 @@ rt_runtime_has_sandbox() { # <bin>
     out="$("$1" "$j" --probe 2>&1)" || true
     grep -qx "usage: cel $j" <<<"$out" || return 1
   done
+}
+
+# ... and core's A2A service (`cel a2a-serve`, cel-a2a.service)?
+rt_runtime_has_a2a() { # <bin>
+  local out
+  [ -x "$1" ] || return 1
+  out="$("$1" a2a-serve --probe 2>&1)" || true
+  grep -qx "usage: cel a2a-serve" <<<"$out"
 }
 
 # Is `cel <args>` handed to Rust? Matches "<cmd>" or "<cmd> <verb>".

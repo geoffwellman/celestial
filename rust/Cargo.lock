@@ -27,6 +27,7 @@ checksum = "776dfebd015e2d8732c684a2c71003674ccb49457b539b9e82151ba38e96dd7c"
 name = "cel"
 version = "0.0.0"
 dependencies = [
+ "cel-a2a",
  "cel-disk",
  "cel-format",
  "cel-gc",
@@ -34,6 +35,23 @@ dependencies = [
  "cel-proxy",
  "cel-sandbox",
  "cel-steward",
+]
+
+[[package]]
+name = "cel-a2a"
+version = "0.0.0"
+dependencies = [
+ "bytes",
+ "cel-format",
+ "cel-inbox",
+ "cel-proc",
+ "cel-sandbox",
+ "http-body-util",
+ "hyper",
+ "hyper-util",
+ "serde",
+ "serde_json",
+ "tokio",
 ]
 
 [[package]]

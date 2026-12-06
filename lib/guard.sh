@@ -2490,6 +2490,8 @@ guard_classify() { # <role> <command>
   if _guard_cmd_reaches_launch "$raw"; then printf '%s' "$_GUARD_LAUNCH_TOKEN_DENY"; return 0; fi
   if _guard_cmd_reaches_sandbox "$raw"; then printf '%s' "$_GUARD_SANDBOX_DENY"; return 0; fi
   if _guard_cmd_reaches_bridge "$raw"; then printf '%s' "$_GUARD_BRIDGE_DENY"; return 0; fi
+  if _guard_cmd_reaches_a2a "$raw"; then printf '%s' "$_GUARD_A2A_DENY"; return 0; fi
+  if _guard_a2a_verb "$cmd"; then printf '%s' "$_GUARD_A2A_VERB_DENY"; return 0; fi
   if _guard_backlog_write "$cmd"; then printf '%s' "$_GUARD_BACKLOG_DENY"; return 0; fi
   if _guard_ws_local_write "$cmd"; then printf '%s' "$_GUARD_WS_LOCAL_DENY"; return 0; fi
   if _guard_checkpoint_write "$cmd"; then printf '%s' "$_GUARD_CHECKPOINT_DENY"; return 0; fi
@@ -2655,6 +2657,7 @@ guard_classify_path() { # <role> <file_path>
   if _guard_path_reaches_launch "$path"; then printf '%s' "$_GUARD_LAUNCH_TOKEN_DENY"; return 0; fi
   if _guard_path_reaches _guard_sandbox_path "$path"; then printf '%s' "$_GUARD_SANDBOX_DENY"; return 0; fi
   if _guard_path_reaches _guard_bridge_path "$path"; then printf '%s' "$_GUARD_BRIDGE_DENY"; return 0; fi
+  if _guard_path_reaches _guard_a2a_path "$path"; then printf '%s' "$_GUARD_A2A_DENY"; return 0; fi
   if _guard_path_reaches _guard_backlog_path "$path"; then printf '%s' "$_GUARD_BACKLOG_DENY"; return 0; fi
   if _guard_path_reaches _guard_ws_local_path "$path"; then printf '%s' "$_GUARD_WS_LOCAL_DENY"; return 0; fi
   if _guard_path_reaches _guard_checkpoint_path "$path"; then printf '%s' "$_GUARD_CHECKPOINT_DENY"; return 0; fi
@@ -2678,12 +2681,13 @@ guard_classify_path() { # <role> <file_path>
 
 # For the native read tools (Read, read): every role reads freely - except the
 # forge token, the team launch tokens, the sandbox key files, the decide
-# bridge's folder and another process's environ or cmdline.
+# bridge's folder, core's A2A state and another process's environ or cmdline.
 guard_classify_read() { # <role> <file_path>
   if _guard_names_forge_token "$2"; then printf '%s' "$_GUARD_TOKEN_DENY"; return 0; fi
   if _guard_path_reaches_launch "$2"; then printf '%s' "$_GUARD_LAUNCH_TOKEN_DENY"; return 0; fi
   if _guard_path_reaches _guard_sandbox_key_path "$2"; then printf '%s' "$_GUARD_SANDBOX_DENY"; return 0; fi
   if _guard_path_reaches _guard_bridge_path "$2"; then printf '%s' "$_GUARD_BRIDGE_DENY"; return 0; fi
+  if _guard_path_reaches _guard_a2a_path "$2"; then printf '%s' "$_GUARD_A2A_DENY"; return 0; fi
   if _guard_proc_env_path "$2"; then printf '%s' "$_GUARD_PROC_ENV_DENY"; return 0; fi
   printf allow
 }
@@ -3025,3 +3029,41 @@ _guard_lead_path() { # <file_path> -> allow | deny <reason>
   _guard_lead_may_write "${r:-$_GN}" tool || { printf 'deny %s - not %s' "$(_guard_lead_where)" "$p"; return 0; }
   printf allow
 }
+
+# CORE'S A2A STATE IS HOST-ONLY (docs/a2a.md): its peers' token hashes, its
+# config, the tasks and the audit log live under
+# ${XDG_DATA_HOME:-~/.local/share}/cel/a2a/, written by `cel a2a` and its unit
+# alone. An agent that wrote there could add itself a peer, move the
+# listener, or answer a task as core without going through core; switching
+# the service and minting or removing a peer token are the owner's, at his
+# own terminal (`cel a2a on|off|peer add|peer remove` refuse anything else
+# too: rust/crates/cel-a2a/src/person.rs). A shell command naming the folder
+# - spelt out, by a glob, or built from the data folder and pieces - is
+# refused whole, and no tool reads or writes under it. Best-effort, like
+# every same-user rule here. Agents read it with cel a2a status|list|show,
+# and core answers with cel a2a reply|progress.
+_guard_a2a_dir() { printf '%s/cel/a2a' "${XDG_DATA_HOME:-$HOME/.local/share}"; }
+_guard_a2a_path() { # <absolute path> -> 0 when it is the A2A folder or in it
+  local d; d="$(_guard_a2a_dir)"
+  [ "$1" = "$d" ] || [[ "$1" == "$d"/* ]]
+}
+_guard_names_a2a_state() { # <command-or-path> - the literal spelling
+  [[ "$1" =~ (^|/)cel/a2a([^A-Za-z0-9_.-]|$) ]] && return 0
+  # built from the data folder and pieces: "$XDG_DATA_HOME/cel/" + "a2a" ...
+  [[ "$1" =~ (XDG_DATA_HOME|\.local/share|share/cel) ]] && [[ "$1" == *a2a* ]]
+}
+_guard_cmd_reaches_a2a() { # <command> -> 0 when it does
+  _guard_names_a2a_state "$1" && return 0
+  # The path walk is the guard's dearest check, run on every line: a line
+  # that names no "a2a" and holds no glob cannot reach the folder by its
+  # words (a symlink to it under another name is beyond this rule, as it is
+  # beyond a glob-free reading of any other).
+  [[ "$1" == *a2a* || "$1" == *[*?[]* ]] || return 1
+  _guard_cmd_reaches _guard_a2a_path "$1" && return 0
+  _guard_glob_reaches "$(_guard_a2a_dir)" "$1"
+}
+_guard_a2a_verb() { # <command lines> -> 0 when one switches the service or changes a peer
+  _guard_starts "$1" 'cel a2a (on|off|peer add|peer remove)'
+}
+_GUARD_A2A_DENY='deny core'"'"'s A2A state (~/.local/share/cel/a2a/: peer token hashes, config, tasks, audit) is host-only - read it with cel a2a status|list|show; core answers a task with cel a2a reply|progress'
+_GUARD_A2A_VERB_DENY='deny cel a2a on|off and peer add|remove are the owner'"'"'s, at his own terminal - a peer token printed to an agent is a token that agent holds; ask the owner'
