@@ -37,7 +37,7 @@ cel a2a status
 `cel update` only on a runtime that has their jobs) and keep it running
 exactly while it is on, so a box that never ran `cel a2a on` has the unit
 file and no running service. Where the sandbox units are stopped, on a
-runtime without `cel a2a-serve`, and on a rollback to a version without A2A,
+runtime without the service's `a2a-serve` job, and on a rollback to a version without A2A,
 the unit is stopped and disabled - its config kept, so updating forward
 starts it again. The unit is
 `~/.config/systemd/user/cel-a2a.service`, running
