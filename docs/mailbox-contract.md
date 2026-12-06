@@ -53,6 +53,7 @@ Each line is one JSON object, compact (`jq -c` form), ending in `\n`. Fields:
 | `ref` | string | On `update`: the open item it repeats. On `resolution`: the item it closes |
 | `by` | string | On `resolution`: who closed it |
 | `route` | object | On decisions filed by `cel decide`: `{role, product, people: [ids]}` |
+| `routine`, `notice` | bool, string | On decisions filed by `cel inbox notice` / `cel decide notice`: `routine: true` and the notice's kind (`landed`, `rebased`, `restart`, `spend`, ...). A routine notice has no options and never counts as needing the owner |
 | `legacy_to` | string | Set by `migrate`: the recipient name the line had before |
 | `via` | string | Set by the sandbox relay on mail an agent inside a sandbox sent: `<sandbox id>/<its outbox id>`, last on the record; the relay appends a `via` at most once (docs/sandboxes.md) |
 

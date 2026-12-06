@@ -249,6 +249,32 @@ test_dash_one_click_close_sends_the_fixed_reason() {
   _dd_down
 }
 
+# A ROUTINE NOTICE (cel decide notice) never needs the owner: the classic
+# page leaves it out of needs-you and its counts and keeps it apart as
+# `notices`, its card the two one-click closes and no choice.
+test_dash_classic_keeps_routine_notices_out_of_needs_you() {
+  _dd_boot
+  local n; n="$(CEL_INBOX_ME=alpha-orch "$CEL_ROOT/bin/cel" decide notice landed --workspace alpha --title "PR #7 landed" 2>/dev/null)"
+  [ -n "$n" ] || { echo "the notice was not filed"; _dd_down; return 1; }
+  local st; st="$(curl -sf -m 20 "http://127.0.0.1:$DASH_PORT/api/state")"
+  assert_eq "$(jq -c '[(.needsYou | map(.title)), (.needsYouGroups | map(.count)), (.notices | map(.title))]' <<< "$st")" \
+    '[["pick a style"],[1],["PR #7 landed"]]' || { echo "$st" | jq -c '{needsYou, notices}'; _dd_down; return 1; }
+  local card; card="$(node -e '
+    const fs=require("fs"),vm=require("vm");
+    const esc=s=>String(s==null?"":s).replace(/[&<>"\x27]/g,c=>({"&":"&amp;","<":"&lt;",">":"&gt;","\"":"&quot;","\x27":"&#39;"}[c]));
+    const ctx={localStorage:{getItem:()=>null,setItem(){}},esc};vm.createContext(ctx);
+    vm.runInContext(fs.readFileSync(process.argv[1],"utf8"),ctx);
+    console.log(ctx.nyCard(JSON.parse(process.argv[2]),false));
+  ' "$CEL_ROOT/tools/dash/decisions.js" "$(jq -c '.notices[0]' <<< "$st")")"
+  assert_contains "$card" 'data-why="already done"' || { _dd_down; return 1; }
+  assert_contains "$card" 'data-why="no longer needed"' || { _dd_down; return 1; }
+  assert_contains "$card" '>landed<' || { echo "$card"; _dd_down; return 1; }
+  case "$card" in *'class="opt'*|*'class="accept'*|*'free-text answer'*) echo "a notice offered a choice: $card"; _dd_down; return 1 ;; esac
+  assert_eq "$(_dd_post "{\"id\":\"$n\",\"action\":\"drop\",\"value\":\"already done\"}" -H "x-cel-csrf: $TOKEN")" "200" || { _dd_down; return 1; }
+  assert_eq "$("$CEL_ROOT/bin/cel" decide list --json 2>/dev/null | jq -r .title)" "pick a style" || { _dd_down; return 1; }
+  _dd_down
+}
+
 # The card shows the context text itself, links clickable, plus
 # blocks and age - the owner decides from the card, not from a click away.
 test_cel113_card_renders_context_blocks_and_age() {

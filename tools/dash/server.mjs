@@ -547,7 +547,11 @@ const state = async (req, w, fast = false) => {
     loading.push(name);
     return empty;
   };
-  const needsYou = orderDecisions(await decisions());
+  // A ROUTINE NOTICE (cel decide notice: routine: true) asks the owner
+  // nothing: never in needs-you nor its counts, kept apart as `notices`.
+  const open = await decisions();
+  const needsYou = orderDecisions(open.filter((d) => !d.routine));
+  const notices = orderDecisions(open.filter((d) => d.routine));
   const needsYouGroups = groupDecisions(needsYou);
   const [wts, prList, ags, bl, me, mail, lin, pnames, subs, svcs, gwp, person] = await Promise.all([worktreeRows(w),
     slowRead('prs', `prs:${w.name}`, () => prs(w), []), wsAgents(w), backlog(w), slowRead('viewer', 'viewer', viewer, ''),
@@ -607,7 +611,7 @@ const state = async (req, w, fast = false) => {
     attention, inflight, stale: stale.map((w) => `${w.repo}/${w.branch}`),
     // the repos whose PRs could not be listed, and why
     prsUnreadable: prList.unreadable || [],
-    agents: ags, services: wsServices, boxServices, backlog: bl, inbox: mail.items, inboxBy: mail.byWho, inboxOpen: mail.open || [], needsYou, needsYouGroups, linear: lin,
+    agents: ags, services: wsServices, boxServices, backlog: bl, inbox: mail.items, inboxBy: mail.byWho, inboxOpen: mail.open || [], needsYou, needsYouGroups, notices, linear: lin,
     // One list, two doors: a signed-in subscription and a gateway account are
     // the same thing to whoever is reading the card - `source` says which, and
     // `cel fleet` decided both before this line ran.

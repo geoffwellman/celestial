@@ -17,6 +17,12 @@
 .nycard .tag{font:600 10px var(--mono);letter-spacing:.1em;text-transform:uppercase;
   padding:1px 6px;border-radius:5px;background:var(--accent-soft);color:var(--accent)}
 .nycard .tag.urgent{background:var(--bad);color:#fff;margin-right:8px}
+/* routine notices: told, never asked - quiet, folded below the decisions */
+.nycard.routine{border-left-color:var(--line)}
+.nycard .tag.notice{margin-right:8px;background:none;color:var(--dim);border:1px solid var(--line)}
+.nyroutine{margin-top:12px}
+.nyroutine>summary{cursor:pointer;font:600 13px var(--mono);color:var(--dim);padding:6px 0}
+.nyroutine>summary .n{margin-left:6px}
 .nymeta{font:11.5px var(--mono);color:var(--dim);margin:3px 0 8px}
 .nymeta .blocks{color:var(--warn)}
 /* the context is what a decision is made from - readable, not dim */

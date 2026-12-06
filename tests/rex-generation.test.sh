@@ -517,6 +517,24 @@ test_steward_reports_a_rex_restart_once_to_root_and_notes_resumed_agents() {
   _rg_down
 }
 
+# A restart that brought every agent back is news, not a question: one
+# routine notice for the owner (cel decide notice restart), none to root.
+test_steward_files_a_clean_rex_restart_as_a_routine_notice_not_root_mail() {
+  _rg_setup
+  _rg_agent alpha-orch solo idle "$(_rg_line alpha)"
+  CEL_ROOT="$RT/celroot" _steward_rex_generation >/dev/null 2>&1
+  _rg_server_restart instance-B
+  CEL_ROOT="$RT/celroot" _steward_rex_generation >/dev/null 2>&1
+  CEL_ROOT="$RT/celroot" _steward_rex_generation >/dev/null 2>&1
+  local f="$CEL_INBOX_DIR/alpha.jsonl" n
+  assert_eq "$(jq -s '[.[] | select(.to == "root")] | length' "$f")" 0 || { _rg_down; return 1; }
+  n="$(jq -cs '[.[] | select(.to == "owner" and .kind == "decision")]' "$f")"
+  assert_eq "$(jq -c '[length, .[0].routine, .[0].notice, .[0].asker, (.[0].options | length)]' <<< "$n")" '[1,true,"restart","steward",0]' || { echo "$n"; _rg_down; return 1; }
+  assert_contains "$(jq -r '.[0].happened' <<< "$n")" 'Resumed in their saved sessions and alive: alpha-orch.' || { _rg_down; return 1; }
+  assert_eq "$(jq -s '[.[] | select(.to == "alpha-orch")] | length' "$f")" 1 || { _rg_down; return 1; }
+  _rg_down
+}
+
 # ── the managed upgrade ──────────────────────────────────────────────────────
 _rg_apt() { # installed candidate [origin]
   printf '%s\t%s\t%s\n' "$1" "$2" "${3:-https://pkgs.superlogical.com/rex/apt}" > "$RT/apt"
