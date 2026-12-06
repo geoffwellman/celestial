@@ -814,7 +814,7 @@ async fn stop_resume(a: &Args, stop: bool) -> Out {
             bail!("sandbox {} is at its cap and stays stopped", r.id);
         }
         crate::spend::admit(&p, "resume")?;
-        let r = crate::agentlife::resume(&p, &r, &pid, "resume").await?;
+        let r = crate::agentlife::resume(&p, &r, &pid, "resume", owner).await?;
         if owner && crate::agentlife::is_agent(&r) {
             relaunch_or_say(&p, &r.id, &pid).await;
         }

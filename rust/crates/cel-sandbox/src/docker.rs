@@ -85,6 +85,7 @@ fn info_of(c: &Value) -> Info {
         owner: labels["cel.owner"].as_str().map(String::from),
         state: state_word(c["State"].as_str().unwrap_or_default()),
         ends_at: None,
+        native: None,
     }
 }
 
@@ -558,6 +559,7 @@ impl Provider for LocalDocker {
             owner: labels["cel.owner"].as_str().map(String::from),
             state: state_word(v["State"]["Status"].as_str().unwrap_or_default()),
             ends_at: None,
+            native: None,
         })
     }
 

@@ -237,6 +237,7 @@ fn info_of(v: &Value) -> Info {
         },
         // Its wall-clock TTL (`ttlMinutes`, `POST /sandbox/{id}/ttl/{m}`).
         ends_at: v["autoDestroyAt"].as_str().and_then(util::rfc3339),
+        native: Some(st.to_string()).filter(|s| !s.is_empty()),
     }
 }
 

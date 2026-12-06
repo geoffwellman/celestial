@@ -10,8 +10,8 @@
 //! booked before charges carried it.
 //!
 //! `run`, on a row `cel box offload` booked, is that run: where it ran
-//! (`sandbox` or `here`), why, what (the program and its first word, never
-//! its arguments), the repo, the commit, its exit code and how long it took
+//! (`sandbox` or `here`), why, what (the program alone, never its
+//! arguments), the repo, the commit, its exit code and how long it took
 //! (`took`, seconds). A sandbox run's row is its compute charge (kind
 //! `compute`); a run kept here is kind `offload`, sandbox `-`, USD 0.
 //!
@@ -50,7 +50,7 @@ pub struct Run {
     pub place: String,
     /// The deciding reason, as `cel box offload` said it.
     pub why: String,
-    /// The program and its first word (`cargo test`); never its arguments.
+    /// The program alone (`cargo`); never its arguments.
     pub what: String,
     pub repo: String,
     #[serde(default)]
@@ -81,15 +81,21 @@ impl Entry {
     }
 }
 
-pub fn append(e: &Entry) -> Result<()> {
-    use std::io::{Read, Seek, SeekFrom};
+/// The ledger, open for appending, under its exclusive lock.
+fn open_locked() -> Result<fs::File> {
     fs::create_dir_all(paths::root())?;
-    let mut f = OpenOptions::new()
+    let f = OpenOptions::new()
         .create(true)
         .read(true)
         .append(true)
         .open(paths::spend())?;
     f.lock()?;
+    Ok(f)
+}
+
+/// One row written to a ledger this process holds locked.
+fn write_row(f: &mut fs::File, e: &Entry) -> Result<()> {
+    use std::io::{Read, Seek, SeekFrom};
     let mut line = serde_json::to_string(e)?;
     line.push('\n');
     // A torn last line stays torn: the new row starts on a line of its own.
@@ -105,6 +111,51 @@ pub fn append(e: &Entry) -> Result<()> {
     Ok(())
 }
 
+/// The finished rows of a ledger's text.
+fn rows(text: &str) -> Vec<Entry> {
+    text.split_inclusive('\n')
+        .filter(|l| l.ends_with('\n'))
+        .filter_map(|l| serde_json::from_str(l.trim_end()).ok())
+        .collect()
+}
+
+pub fn append(e: &Entry) -> Result<()> {
+    write_row(&mut open_locked()?, e)
+}
+
+/// BOOKED ONCE. A compute charge from a provider's cumulative figure for
+/// `e.sandbox`: the compute already booked for it is read under the same
+/// lock the row is appended under, so two bookings at once - two runs
+/// finishing, a run and the reaper - never book one delta twice. `e` gets
+/// the delta as its USD and the running time it is for (`usd_per_sec`).
+/// With nothing new it is appended only when `always` (a run's own row, at
+/// USD 0). Returns the delta booked.
+pub fn book_compute(mut e: Entry, cumulative: f64, usd_per_sec: f64, always: bool) -> Result<f64> {
+    use std::io::{Read, Seek, SeekFrom};
+    let mut f = open_locked()?;
+    let mut text = String::new();
+    f.seek(SeekFrom::Start(0))?;
+    f.read_to_string(&mut text)?;
+    let booked: f64 = rows(&text)
+        .iter()
+        .filter(|x| x.sandbox == e.sandbox && x.kind == "compute")
+        .map(|x| x.usd)
+        .sum();
+    let delta = (cumulative - booked).max(0.0);
+    if delta <= 0.0 && !always {
+        return Ok(0.0);
+    }
+    e.kind = "compute".into();
+    e.usd = delta;
+    e.secs = if usd_per_sec > 0.0 {
+        (delta / usd_per_sec).round() as u64
+    } else {
+        0
+    };
+    write_row(&mut f, &e)?;
+    Ok(delta)
+}
+
 pub fn read_all() -> Result<Vec<Entry>> {
     let f = match fs::File::open(paths::spend()) {
         Ok(f) => f,
@@ -112,12 +163,7 @@ pub fn read_all() -> Result<Vec<Entry>> {
         Err(e) => return Err(e.into()),
     };
     f.lock_shared()?;
-    let text = fs::read_to_string(paths::spend())?;
-    Ok(text
-        .split_inclusive('\n')
-        .filter(|l| l.ends_with('\n'))
-        .filter_map(|l| serde_json::from_str(l.trim_end()).ok())
-        .collect())
+    Ok(rows(&fs::read_to_string(paths::spend())?))
 }
 
 /// Everything charged to one sandbox, in USD.
@@ -167,6 +213,33 @@ mod tests {
         assert_eq!(spent("sbx-a").unwrap(), 1.75);
         assert_eq!(compute_spent("sbx-a").unwrap(), 1.5);
         assert_eq!(month_to_date(&util::month_of(util::now())).unwrap(), 3.75);
+        fs::remove_dir_all(d).unwrap();
+    }
+
+    /// Two runs (and the reaper) finishing at once each book the provider's
+    /// cumulative figure: the delta is booked once, whoever comes first.
+    #[test]
+    fn concurrent_bookings_book_each_delta_once() {
+        let _g = ENV.lock().unwrap_or_else(|e| e.into_inner());
+        let d = tmp_home();
+        append(&Entry::new("sbx-c", "o", "fake", "compute", 0.5)).unwrap();
+        let booked: Vec<f64> = std::thread::scope(|s| {
+            let hs: Vec<_> = (0..8)
+                .map(|i| {
+                    s.spawn(move || {
+                        let e = Entry::new("sbx-c", "o", "fake", "compute", 0.0);
+                        book_compute(e, 2.0, 0.001, i % 2 == 0).unwrap()
+                    })
+                })
+                .collect();
+            hs.into_iter().map(|h| h.join().unwrap()).collect()
+        });
+        assert_eq!(booked.iter().filter(|u| **u > 0.0).count(), 1, "{booked:?}");
+        assert_eq!(compute_spent("sbx-c").unwrap(), 2.0);
+        // the run rows asked for (`always`) are there, at USD 0 but the first
+        let rows = read_all().unwrap();
+        assert!(rows.iter().filter(|e| e.sandbox == "sbx-c").count() >= 5);
+        assert!(rows.iter().any(|e| e.sandbox == "sbx-c" && e.secs == 1500));
         fs::remove_dir_all(d).unwrap();
     }
 }

@@ -775,13 +775,8 @@ pub async fn destroy_now(id: &str) -> Result<Report> {
 /// for, if any. Returns the provider's cumulative figure.
 pub async fn record_cost(p: &Any, r: &Receipt, pid: &str) -> Result<f64> {
     let c = p.cost(pid).await?;
-    let delta = c.usd - ledger::compute_spent(&r.id)?;
-    if delta > 0.0 {
-        let mut e = ledger::Entry::new(&r.id, &r.owner, &r.provider, "compute", delta);
-        if c.usd_per_sec > 0.0 {
-            e.secs = (delta / c.usd_per_sec).round() as u64;
-        }
-        ledger::append(&e)?;
+    let e = ledger::Entry::new(&r.id, &r.owner, &r.provider, "compute", 0.0);
+    if ledger::book_compute(e, c.usd, c.usd_per_sec, false)? > 0.0 {
         if let Err(e) = crate::spend::notify() {
             eprintln!("cel sandbox: the spend notice was not sent (next booking tries again): {e}");
         }

@@ -71,6 +71,10 @@ pub struct Info {
     /// When the provider itself will destroy it (unix seconds), if it will.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub ends_at: Option<u64>,
+    /// The provider's own word for its state, where `state` folds several
+    /// into one (Daytona's `stopping` and `archived` are both `stopped`).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub native: Option<String>,
 }
 
 /// What a destroy came to.

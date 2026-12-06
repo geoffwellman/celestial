@@ -39,14 +39,16 @@ const TAIL_SECS: u64 = 15 * 60;
 
 /// Prepares `/cel` (the sandbox's git store) and says whether it holds the
 /// commit (`have`) or else which shipped commits it holds, newest first.
+/// The store is bare, so every git call names it (`--git-dir`): a git with
+/// `safe.bareRepository=explicit` refuses to find one from its folder.
 const PREP_SH: &str = r#"mkdir -p runs in && { [ -d repo.git ] || git init -q --bare repo.git; } || exit 2
-if git -C repo.git cat-file -e "$1^{commit}" 2>/dev/null; then echo have; exit 0; fi
-git -C repo.git for-each-ref --count=50 --sort=-committerdate --format='%(objectname)' refs/cel/"#;
+if git --git-dir=repo.git cat-file -e "$1^{commit}" 2>/dev/null; then echo have; exit 0; fi
+git --git-dir=repo.git for-each-ref --count=50 --sort=-committerdate --format='%(objectname)' refs/cel/"#;
 
 /// Takes a bundle's HEAD into the store as refs/cel/<commit> and names it.
-const FETCH_SH: &str = r#"git -C repo.git fetch -q "../in/$1" "+HEAD:refs/cel/$2" || exit 1
+const FETCH_SH: &str = r#"git --git-dir=repo.git fetch -q "in/$1" "+HEAD:refs/cel/$2" || exit 1
 rm -f "in/$1"
-git -C repo.git rev-parse --verify -q "refs/cel/$2^{commit}""#;
+git --git-dir=repo.git rev-parse --verify -q "refs/cel/$2^{commit}""#;
 
 /// One run: `run.sh <run dir> <commit> <subdir> <argv...>`, from `/cel`. A
 /// failure before the command starts says `cel-offload: ...` and exits 125.
@@ -141,28 +143,52 @@ pub async fn check(provider: &str, repo: &str, workspace: &str) -> Result<Check>
     let now = util::now();
     let (mut running, mut stopped) = (None, None);
     for r in sandboxes(provider, repo) {
-        // Stopped at its provider while its receipt says running: its
-        // provider's own stop, which is the owner's (reaper::record_provider_stop).
-        let r = match (&r.provider_id, r.state) {
-            (Some(pid), State::Running) => match p.status(pid).await {
-                Ok(i) if i.state == "stopped" => {
-                    reaper::record_provider_stop(&r.id, provider, now, true)?;
-                    receipt::load(&r.id)?
-                }
-                _ => r,
-            },
-            _ => r,
-        };
         if agentlife::owner_stopped(&r) {
             return no(agentlife::owner_stop_text(&r));
         }
-        if r.provider_id.is_none() || now + 60 >= r.expires_at {
+        let Some(pid) = r.provider_id.clone() else {
+            continue;
+        };
+        if !matches!(r.state, State::Running | State::Stopped) || now + 60 >= r.expires_at {
             continue;
         }
-        match r.state {
-            State::Running if running.is_none() => running = Some(r),
-            State::Stopped if stopped.is_none() => stopped = Some(r),
-            _ => {}
+        let i = match p.status(&pid).await {
+            Ok(i) => i,
+            Err(e) => {
+                return no(format!(
+                    "the repo's sandbox {} could not be asked about at {provider} ({e}): it is not used",
+                    r.id
+                ))
+            }
+        };
+        // The provider's own word: Daytona folds `stopping` and `archived`
+        // into `stopped`, and only a plain stop is resumed.
+        let word = i.native.as_deref().unwrap_or(&i.state);
+        match (r.state, i.state.as_str()) {
+            (State::Running, "running") => {
+                if running.is_none() {
+                    running = Some(r);
+                }
+            }
+            // Stopped at its provider while its receipt says running: its
+            // provider's own stop, which is the owner's. One still stopping
+            // may be this host's own stop under way, so it is only not used.
+            (State::Running, "stopped") if word != "stopping" => {
+                reaper::record_provider_stop(&r.id, provider, now, true)?;
+                return no(agentlife::owner_stop_text(&receipt::load(&r.id)?));
+            }
+            (State::Stopped, "stopped") if word == "stopped" => {
+                if stopped.is_none() {
+                    stopped = Some(r);
+                }
+            }
+            _ => {
+                return no(format!(
+                    "the repo's sandbox {} is {word} at {provider} while its receipt says {}: it is neither used nor resumed until it is plainly running or stopped",
+                    r.id,
+                    r.state.as_str()
+                ))
+            }
         }
     }
     Ok(Check {
@@ -253,7 +279,7 @@ async fn run_in(o: &Opts<'_>, out: &mut Outcome) -> Result<()> {
             );
             spend::admit(&p, "resume")?;
             let pid = r.provider_id.clone().unwrap_or_default();
-            agentlife::resume(&p, &r, &pid, PURPOSE).await?
+            agentlife::resume(&p, &r, &pid, PURPOSE, false).await?
         }
         None => {
             let ttl = TTL_MIN.max((o.timeout.as_secs() + TAIL_SECS).div_ceil(60));
@@ -546,31 +572,26 @@ async fn read_new(p: &Any, pid: &str, run: &str, at: &mut (u64, u64)) -> Result<
 }
 
 /// The run's ledger row: its compute charge (what the sandbox cost since
-/// the last booking), with the run on it; USD 0 when the provider could not
-/// say, which the reaper's next booking makes up.
+/// the last booking, booked once under the ledger's lock), with the run on
+/// it; USD 0 when the provider could not say, which the reaper's next
+/// booking makes up.
 async fn book(p: &Any, r: &Receipt, pid: &str, run: ledger::Run) -> f64 {
-    let (delta, secs) = match p.cost(pid).await {
-        Ok(c) => {
-            let d = (c.usd - ledger::compute_spent(&r.id).unwrap_or(0.0)).max(0.0);
-            let s = if c.usd_per_sec > 0.0 {
-                (d / c.usd_per_sec).round() as u64
-            } else {
-                0
-            };
-            (d, s)
-        }
+    let (cumulative, rate) = match p.cost(pid).await {
+        Ok(c) => (c.usd, c.usd_per_sec),
         Err(e) => {
             eprintln!("cel box offload: its cost could not be read ({e}): the reaper books it");
-            (0.0, 0)
+            (0.0, 0.0)
         }
     };
-    let mut e = ledger::Entry::new(&r.id, &r.owner, &r.provider, "compute", delta);
-    e.secs = secs;
+    let mut e = ledger::Entry::new(&r.id, &r.owner, &r.provider, "compute", 0.0);
     e.run = Some(run);
-    if let Err(e) = ledger::append(&e) {
-        eprintln!("cel box offload: the run was not booked: {e}");
-        return delta;
-    }
+    let delta = match ledger::book_compute(e, cumulative, rate, true) {
+        Ok(d) => d,
+        Err(e) => {
+            eprintln!("cel box offload: the run was not booked: {e}");
+            return 0.0;
+        }
+    };
     if delta > 0.0 {
         if let Err(e) = spend::notify() {
             eprintln!(

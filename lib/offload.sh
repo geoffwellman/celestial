@@ -13,7 +13,7 @@
 #     test file), needs this box (Rex, the dashboard, the gateway, a device,
 #     a secret), or the sandbox cannot take it (Daytona not set up, the
 #     month's spend at its ceiling, the owner stopped the repo's sandbox, or
-#     uncommitted changes that would not reach it).
+#     uncommitted changes or untracked files that would not reach it).
 # The sandbox half - shipping the commit, the run, the ledger row - is the
 # runtime's `cel sandbox offload`; every run is booked with its reason.
 [ -n "${_CEL_OFFLOAD:-}" ] && return 0
@@ -42,28 +42,47 @@ _offload_prog_at() {
   printf '%s' "$i"
 }
 
-# The program and its first word, never its arguments: what the ledger and
-# the decision line name (`cargo test`, `bash tests/run.sh`).
+# The program alone, never its arguments (they can carry anything): what the
+# ledger and the decision line name (`cargo`, `bash`).
 offload_what() {
   local at; at="$(_offload_prog_at "$@")"
-  local prog="${!at:-}" next=$((at + 1)) w=""
-  w="${!next:-}"
-  case "$w" in -*|*=*|'') w="" ;; esac
-  [[ "$w" =~ ^[A-Za-z0-9._/-]{1,64}$ ]] || w=""
-  printf '%s%s' "${prog##*/}" "${w:+ $w}"
+  local prog="${!at:-}"
+  prog="${prog##*/}"
+  [[ "$prog" =~ ^[A-Za-z0-9._+-]{1,64}$ ]] || prog="a command"
+  printf '%s' "$prog"
 }
 
-# A secret named on the line: why (never the word itself), or nothing.
+# A secret on the line: why (never the word itself), or nothing. By name (a
+# token, key or password variable, a credentials file), by an env file
+# (`--env-file`, `.env`, `source .env`, also inside an `sh -c` line), and by
+# the shape of a value: GitHub (ghp_, gho_, github_pat_...), OpenAI and
+# Anthropic (sk-, sk-ant-), AWS (AKIA...), Slack (xox?-), a JWT (eyJ...), and
+# long hex (past a 40-digit commit id) or base64-like runs.
 _offload_secret() {
-  local w u
+  local w u m
+  local re_val='(gh[pousr]_[A-Za-z0-9]{20,}|github_pat_[A-Za-z0-9_]{20,}|sk-ant-[A-Za-z0-9_-]{10,}|(^|[^A-Za-z0-9])sk-[A-Za-z0-9_-]{20,}|AKIA[0-9A-Z]{16}|xox[abposr]-[A-Za-z0-9-]{10,}|eyJ[A-Za-z0-9_-]{10,}\.[A-Za-z0-9_-]{10,})'
+  local re_hex='[0-9a-fA-F]{41,}' re_b64='[A-Za-z0-9+_=-]{40,}'
+  local re_env='(^|[[:space:]/;&|<=])\.env(\.[[:alnum:]_-]+)?($|[[:space:];&|>)])'
   for w in "$@"; do
     u="${w^^}"
     case "$u" in
       *TOKEN*|*SECRET*|*PASSWORD*|*PASSWD*|*API_KEY*|*APIKEY*|*PRIVATE_KEY*|*ACCESS_KEY*)
         printf 'a secret (a token, key or password variable)'; return 0 ;;
-      *.SSH*|*.GIT-CREDENTIALS*|*.NETRC*|*/.ENV|.ENV|*/.ENV.*|*CREDENTIALS.JSON*|*/.AWS*|*GCLOUD*)
+      *.SSH*|*.GIT-CREDENTIALS*|*.NETRC*|*CREDENTIALS.JSON*|*/.AWS*|*GCLOUD*)
         printf 'a credentials file'; return 0 ;;
     esac
+    case "$w" in
+      --env-file|--env-file=*|*" --env-file"*) printf 'an env file (--env-file)'; return 0 ;;
+    esac
+    if [[ $w =~ $re_env ]]; then printf 'an env file (.env)'; return 0; fi
+    if [[ $w =~ $re_val ]]; then printf 'a credential (by the shape of its value)'; return 0; fi
+    if [[ $w =~ $re_hex ]]; then printf 'a credential (a long hex value)'; return 0; fi
+    if [[ $w =~ $re_b64 ]]; then
+      m="${BASH_REMATCH[0]}"
+      if [[ $m =~ [A-Z] && $m =~ [a-z] && $m =~ [0-9] ]]; then
+        printf 'a credential (a long encoded value)'; return 0
+      fi
+    fi
   done
   return 1
 }
@@ -90,7 +109,7 @@ _offload_box_only() {
   for w in "$@"; do
     case "$w" in
       /dev/null|/dev/stdout|/dev/stderr) ;;
-      /dev/*) printf 'it needs a device of this box (%s)' "$w"; return 0 ;;
+      /dev/*) printf 'it needs a device of this box'; return 0 ;;
       *localhost*|*127.0.0.1*|*'[::1]'*|*0.0.0.0*) printf 'it reaches a service on this box (localhost: the gateway, the dashboard)'; return 0 ;;
       *tools/dash*) printf 'it needs the live dashboard'; return 0 ;;
     esac
@@ -125,14 +144,14 @@ offload_classify() {
         if [ "$after" -eq 1 ]; then case "$w" in -*) ;; *) filter="a test name after --" ;; esac; continue; fi
         case "$w" in
           --) after=1 ;;
-          -p|--package|-p*|--package=*) printf 'scoped\tit is scoped to one package (%s)' "${w%%=*}"; return ;;
+          -p|--package|-p*|--package=*) printf 'scoped\tit is scoped to one package (-p)'; return ;;
           --test|--lib|--bin|--example|--bench|--test=*|--bin=*|--example=*|--bench=*|--doc)
             printf 'scoped\tit is scoped to one target (%s)' "${w%%=*}"; return ;;
           --release|-r) release=1 ;;
           --workspace|--all) ws=1 ;;
           --manifest-path|--target|--target-dir|--features|-F|-j|--jobs|--profile|--color|--message-format|-Z) i=$((i + 1)) ;;
           -*) ;;
-          *) case "$sub" in test|"nextest run"|bench) filter="a test name ($w)" ;; esac ;;
+          *) case "$sub" in test|"nextest run"|bench) filter="a test name" ;; esac ;;
         esac
       done
       if [ -n "$filter" ]; then printf 'scoped\tit is scoped to %s' "$filter"; return; fi
@@ -159,7 +178,7 @@ offload_classify() {
       for w in "${rest[@]}"; do
         case "$w" in
           --no-lock|--list) ;;
-          *) printf 'scoped\tit is scoped to one test file or filter (%s)' "$w"; return ;;
+          *) printf 'scoped\tit is scoped to one test file or filter'; return ;;
         esac
       done
       case "$prog" in
@@ -179,11 +198,11 @@ offload_classify() {
         *) printf 'plain\t'; return ;;
       esac
       for w in "${targs[@]}"; do
-        case "$w" in -*) ;; *) printf 'scoped\tit is scoped to one test file or filter (%s)' "$w"; return ;; esac
+        case "$w" in -*) ;; *) printf 'scoped\tit is scoped to one test file or filter'; return ;; esac
       done
       printf "heavy\ta heavy class: the repo's full test runner (%s test)" "${prog##*/}"; return ;;
     pytest|py.test)
-      for w in "${rest[@]}"; do case "$w" in -*) ;; *) printf 'scoped\tit is scoped to one test file or filter (%s)' "$w"; return ;; esac; done
+      for w in "${rest[@]}"; do case "$w" in -*) ;; *) printf 'scoped\tit is scoped to one test file or filter'; return ;; esac; done
       for w in "${rest[@]}"; do case "$w" in -k) printf 'scoped\tit is scoped to a test filter (-k)'; return ;; esac; done
       printf "heavy\ta heavy class: the repo's full test runner (pytest)"; return ;;
     go)
@@ -269,8 +288,8 @@ TXT
   if [ "$where" = sandbox ]; then
     local nope="" dirty js errf; errf="$(mktemp)"
     if [ -z "$repo" ]; then nope="it is not run in a git checkout"
-    elif dirty="$(git -C "$repo" status --porcelain --untracked-files=no 2>/dev/null | wc -l)" && [ "$dirty" -gt 0 ]; then
-      nope="$dirty uncommitted change(s) would not reach the sandbox, which runs $(git -C "$repo" rev-parse --short HEAD) - commit them to offload"
+    elif dirty="$(git -C "$repo" status --porcelain --untracked-files=normal 2>/dev/null | wc -l)" && [ "$dirty" -gt 0 ]; then
+      nope="$dirty uncommitted change(s) or untracked file(s) would not reach the sandbox, which runs $(git -C "$repo" rev-parse --short HEAD) - commit them (or ignore them) to offload"
     elif ! js="$("$CEL_ROOT/bin/cel" sandbox offload check --provider "$provider" --repo "$repo" --workspace "${CEL_INBOX_WS:--}" 2>"$errf")"; then
       nope="the sandbox runtime could not be asked: $(tail -1 "$errf")"
     elif [ "$(jq -r '.ok' <<<"$js" 2>/dev/null || true)" != true ]; then
