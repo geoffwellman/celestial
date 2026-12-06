@@ -234,6 +234,13 @@ cel - the celestial plane
   cel agent start solo --product p --lane n --model m --remember-current-model PID
                                 save a verified live Rex lane model for future
                                 restarts, without restarting it (--dry-run to preview)
+  cel agent start lead --product p [--workspace w] [--restart|--fresh]
+                                the product's lead (pane/mailbox <p>-lead): owns
+                                its backlog - adds, ranks, signs off and judges
+                                items - and never builds or lands; only for a
+                                product with lead: true in workspace.yaml (cel ws
+                                up and the steward keep it running beside an
+                                orchestrator: auto product's agent)
   cel here <verb> [args]        what /cel-<verb> runs inside an agent, scoped to
                                 the pane's own product: mode, status, inbox,
                                 decide, review, land, restart (core: + focus).

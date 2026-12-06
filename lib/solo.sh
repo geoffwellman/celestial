@@ -367,6 +367,10 @@ cmd_solo_review() { # <ref> <approved|changes|blocked> --head <sha> --by <alias>
   # land unreviewed code. Its reviewer pane records the verdict.
   [ "${CEL_ROLE:-}" != solo ] \
     || die "cel pr review: a solo agent does not review its own PR - its reviewer (cel agent start reviewer --repo <repo> --pr <n>) records the verdict"
+  # Nor does the product's lead: it judges an item against its criteria
+  # (cel backlog accept|reject), never the code review.
+  [ "${CEL_ROLE:-}" != lead ] \
+    || die "cel pr review: a product lead does not review code - it judges acceptance with cel backlog accept|reject; the PR's reviewer records the review verdict"
   local ref="$1" verdict="$2"; shift 2
   local by="" note="" workspace="" head="" head_given=0 focus="" qa=""
   local -a evidence=()
@@ -605,7 +609,7 @@ cmd_solo_land() { # <ref> [--workspace W]
   # Landing is the solo agent's (or a person's) act, never a reviewer's: the
   # reviewer judges, it does not merge what it judged.
   case "${CEL_ROLE:-}" in
-    reviewer) die "cel pr land: a ${CEL_ROLE} does not merge - the product's agent lands an approved PR" ;;
+    reviewer|lead) die "cel pr land: a ${CEL_ROLE} does not merge - the product's agent lands an approved PR" ;;
   esac
   # A merge's checks and its reviewer's retirement are this checkout's code:
   # never run them through the update window (lib/rt.sh).

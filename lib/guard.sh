@@ -52,16 +52,18 @@ unset _guard_e _guard_n _guard_w
 # exactly where an orchestrator stands (the product's directory), so only the
 # launch can say which of the two it is. CEL_ROLE=member is a team member
 # (`cel agent start member`): it stands in its team's directory or worktree, which
-# path alone would read as root. CEL_ROLE=reviewer and CEL_ROLE=lead are read
-# by guard_classify itself, and orchestrator is what the path says; any OTHER
+# path alone would read as root. CEL_ROLE=lead is a product's lead (`cel agent
+# start lead`), which stands under <ws>/.cel/ - root by path - and is judged
+# by _guard_lead. CEL_ROLE=reviewer is read by guard_classify itself, and
+# orchestrator is what the path says; any OTHER
 # non-empty CEL_ROLE (a retired role such as worker or console, a typo) fails
 # closed as solo - builder verbs, never a merge - rather than falling back to
 # the path, where it could read as an orchestrator or root.
 guard_role_of() { # <cwd>
   local p="$1"
   case "${CEL_ROLE:-}" in
-    core|solo|member) printf '%s' "$CEL_ROLE"; return 0;;
-    ''|reviewer|lead|orchestrator) ;;
+    core|solo|member|lead) printf '%s' "$CEL_ROLE"; return 0;;
+    ''|reviewer|orchestrator) ;;
     *) printf solo; return 0;;
   esac
   local core="${CEL_CORE_DIR:-${XDG_DATA_HOME:-$HOME/.local/share}/cel/core}"
@@ -881,7 +883,8 @@ _GUARD_GH_ALIAS_DENY='deny no agent sets, imports or deletes a gh alias - an ali
 # forge review verdict: a person gives that on the forge themselves.
 guard_override_honoured() { # <role> <command> -> 0 when the one-off lets the call through
   [[ "$2" =~ ^CEL_GUARD_ALLOW_ONCE=1[[:space:]] ]] || return 1
-  if [ "$1" = member ] || [ "${CEL_ROLE:-}" = member ] || [ "${CEL_ROLE:-}" = reviewer ]; then return 1; fi
+  if [ "$1" = member ] || [ "${CEL_ROLE:-}" = member ] || [ "${CEL_ROLE:-}" = reviewer ] \
+    || [ "$1" = lead ] || [ "${CEL_ROLE:-}" = lead ]; then return 1; fi
   local lines first
   lines="$(_guard_lines "$2")"; first="${lines%%$'\n'*}"
   [[ "$first" =~ ^CEL_GUARD_ALLOW_ONCE=1[[:space:]]+[^[:space:]] ]] || return 1
@@ -1511,7 +1514,7 @@ _guard_git_writes() { # <command> -> 0 when it writes to a git repository
 # its own PR, or merge by hand: the solo merge door is `cel pr land`, which
 # checks review of the exact head and CI.
 _guard_solo() { # <command> -> allow | deny <reason>
-  if _guard_starts "$1" 'cel agent (start|restart) (orchestrator|root|core|solo)' 'herdr agent start' 'herdr worktree (create|open)'; then
+  if _guard_starts "$1" 'cel agent (start|restart) (orchestrator|root|core|solo|lead)' 'herdr agent start' 'herdr worktree (create|open)'; then
     printf 'deny a solo agent starts no other Celestial agents or panes (only `cel agent start reviewer` for its own PR)'
     return 0
   fi
@@ -2426,6 +2429,8 @@ guard_classify() { # <role> <command>
   # A reviewer is judged by its launch role alone, wherever it stands: a
   # reviewer pane under a workspace is not that workspace's root.
   if [ "${CEL_ROLE:-}" = reviewer ]; then _guard_reviewer "$cmd"; return 0; fi
+  # A product's lead likewise, by its launch role wherever it stands.
+  if [ "$role" = lead ] || [ "${CEL_ROLE:-}" = lead ]; then _guard_lead "$cmd"; return 0; fi
   # A REVIEWER'S CHECKOUT IS MOVED BY ITS REVIEWER ALONE (lib/review.sh): no
   # other role runs `cel review`, wherever it stands.
   # KNOWN GAP: this matches the command as written, so a non-reviewer that
@@ -2560,6 +2565,7 @@ guard_classify_path() { # <role> <file_path>
   if _guard_path_reaches _guard_backlog_path "$path"; then printf '%s' "$_GUARD_BACKLOG_DENY"; return 0; fi
   if _guard_path_reaches _guard_ws_local_path "$path"; then printf '%s' "$_GUARD_WS_LOCAL_DENY"; return 0; fi
   if [ "$role" = member ]; then _guard_member_path "$path"; return 0; fi
+  if [ "$role" = lead ] || [ "${CEL_ROLE:-}" = lead ]; then _guard_lead_path "$path"; return 0; fi
   # Core writes its own notes and nothing else: it has no workspace, so every
   # path outside its directory belongs to someone whose job it is not.
   if [ "$role" = core ]; then
@@ -2801,4 +2807,127 @@ guard_classify_mcp() { # <role> <tool name> <arguments JSON>
       printf "deny REA's %s would hand arguments to %s, and the call names no program, so the guard cannot read the command line it runs - nothing ran. Name the program and its arguments in capture_process_scenario, which the guard reads.%s" "$rea" "$text" "$_GUARD_REA_NO_ONCE" ;;
     *) printf "deny the guard cannot read what REA's %s would run (%s) - nothing ran.%s" "$rea" "$text" "$_GUARD_REA_NO_ONCE" ;;
   esac
+}
+
+# ── a product's lead (CEL_ROLE=lead; lib/run.sh `cel agent start lead`) ───────
+# THE LEAD OWNS THE BACKLOG AND WRITES NOTHING ELSE (core/roles/lead.md). It
+# runs `cel backlog` (each verb checks the seat itself, and the builder's are
+# refused above, _guard_backlog_verb), mails, asks the owner, and reads: repos,
+# PRs, CI. It starts and stops no agent or pane, runs no team verb, lands and
+# reviews nothing, writes to no forge and to no repository - the workspace's
+# own included - and changes no setting. Its files are its own directory,
+# <ws>/.cel/products/<p>/lead/ from its launch (CEL_WORKSPACE, CEL_PRODUCT),
+# and /tmp; without that scope it is refused everything. No
+# CEL_GUARD_ALLOW_ONCE covers it (guard_override_honoured).
+_GUARD_LEAD_NO_SCOPE='deny a product lead without its launch scope (CEL_WORKSPACE, CEL_PRODUCT) has no place to stand - relaunch it: cel agent start lead --product <p> --restart'
+_guard_lead_scope() { # -> 0 and _GL_DIR, _GL_WS set, or 1
+  [[ "${CEL_WORKSPACE:-}" == /* ]] && [[ "${CEL_PRODUCT:-}" =~ ^[A-Za-z0-9][A-Za-z0-9._-]*$ ]] || return 1
+  local -a r
+  mapfile -t r < <(_guard_resolve "$CEL_WORKSPACE/.cel/products/$CEL_PRODUCT/lead" "$CEL_WORKSPACE")
+  _GL_DIR="${r[0]:-}" _GL_WS="${r[1]:-}"
+  [ -n "$_GL_DIR" ] && [ -n "$_GL_WS" ]
+}
+_guard_lead_may_write() { # <absolute resolved path> <tool|bash>
+  case "$1" in
+    "$_GL_DIR"|"$_GL_DIR/"*) return 0 ;;
+    "$_GL_WS"|"$_GL_WS/"*) return 1 ;;   # never the workspace, which may itself sit under /tmp
+    /tmp/*|"${TMPDIR:-/tmp}"/*) return 0 ;;
+  esac
+  [ "$2" = bash ] || return 1
+  case "$1" in /dev/null|/dev/stdout|/dev/stderr|/dev/tty|/dev/fd/*) return 0 ;; esac
+  return 1
+}
+_guard_lead_where() { # -> where a lead may write, for a refusal
+  printf 'the product lead writes only its own notes, under %s/ (and /tmp) - the backlog changes through cel backlog, everything else through the builder (cel inbox send %s-orch)' \
+    "$_GL_DIR" "$CEL_PRODUCT"
+}
+# THE CEL VERBS A LEAD RUNS: its backlog, mail, the owner questions it asks
+# (never answers), and reads. Everything else - a setting (mode, learn add,
+# release, update), a preview, another agent's verbs - is refused.
+_guard_lead_cel_ok() { # <normalised segment> -> 0 when allowed
+  [ "$1" = cel ] \
+  || [[ "$1" =~ ^cel\ (backlog|inbox|fleet|version|help|people)(\ |$) \
+  || "$1" =~ ^cel\ decide\ (ask|list|withdraw|confirm|help)(\ |$) \
+  || "$1" =~ ^cel\ box\ budget(\ |$) \
+  || "$1" =~ ^cel\ agent\ list(\ |$) \
+  || "$1" =~ ^cel\ team\ (status|help)(\ |$) \
+  || "$1" =~ ^cel\ repo\ (info|whoami)(\ |$) \
+  || "$1" =~ ^cel\ pr\ (view|checks|reviews|list|approvals)(\ |$) \
+  || "$1" =~ ^cel\ ci\ (list|view|logs)(\ |$) \
+  || "$1" =~ ^cel\ learn\ list(\ |$) ]]
+}
+_guard_lead() { # <command> -> allow | deny <reason>
+  local cmd="$1" i seg d t k r p
+  # _guard_member_git judges git for a reader: never a builder's writes.
+  local _GM_ROLE=lead
+  _guard_lead_scope || { printf '%s' "$_GUARD_LEAD_NO_SCOPE"; return 0; }
+  p="$CEL_PRODUCT"
+  if _guard_starts "$cmd" 'cel agent (start|restart|stop)' 'cel (core|console)' 'cel ws (up|down|reset)' \
+       'herdr agent (start|stop)' 'herdr worktree' 'herdr pane (close|split|send-text|send-keys|run)' 'herdr (tab|workspace) (create|close)'; then
+    printf 'deny the product lead starts and stops no agents or panes - ask core, or %s-orch' "$p"; return 0
+  fi
+  if _guard_rex_writes "$cmd"; then
+    printf 'deny the product lead runs only read-only rex commands (ls, inspect, capture) - ask core, or %s-orch' "$p"; return 0
+  fi
+  if _guard_starts "$cmd" 'cel team (start|add|retire|close|cap|event|verdict|ack)'; then
+    printf 'deny a feature team is the builder'"'"'s (%s-orch); the lead reads it with cel team status' "$p"; return 0
+  fi
+  if _guard_starts "$cmd" 'cel (pr|here) (land|review)' 'cel afk' 'gh pr merge' 'gh api .*pulls/[0-9]+/merge' \
+       'tea (pr|pulls|pull) (merge|m)' 'curl .*/pulls/[0-9]+/merge[^ ]*'; then
+    printf 'deny the product lead judges acceptance (cel backlog accept|reject); %s-orch lands, and its reviewer reviews the code' "$p"; return 0
+  fi
+  if _guard_forge_raw_write "$cmd" || _guard_gh_api_writes "$cmd" \
+     || _guard_starts "$cmd" 'cel pr (open|close|ready)' 'cel ci rerun' 'gh pr (create|merge|close|ready|reopen|edit|review|comment|checkout)' \
+          'gh issue (create|close|reopen|edit|comment|delete|transfer|lock|unlock|pin|unpin)' \
+          'gh release (create|delete|edit|upload)' 'gh repo (create|delete|edit|fork|rename|archive|unarchive|sync|clone)' \
+          'gh run (rerun|cancel|delete)' 'gh workflow (run|enable|disable)'; then
+    printf 'deny the product lead writes to no forge - no PR, comment, review or API write; tell the builder: cel inbox send %s-orch "..."' "$p"; return 0
+  fi
+  # git reads its environment before its options (as for a member).
+  if [[ "$cmd" =~ (^|[^A-Za-z0-9_])GIT_[A-Z0-9_]+= ]]; then
+    printf 'deny the product lead sets no GIT_* environment: it could point git at another repository or config'; return 0
+  fi
+  _guard_walk "$cmd"
+  for i in "${!_GW_SEG[@]}"; do
+    seg="${_GW_SEG[i]}"
+    case "$seg" in
+      git|"git "*)
+        d="$(_guard_member_git "$seg" "${_GW_DIRS[i]}")"
+        [ -z "$d" ] || { printf 'deny the product lead writes no repository, the workspace'"'"'s own included (%s) - the backlog changes through cel backlog, code through %s-orch' "$seg" "$p"; return 0; } ;;
+      cel|"cel "*)
+        _guard_lead_cel_ok "$seg" \
+          || { printf 'deny the product lead runs only cel backlog, inbox, decide ask|list|withdraw|confirm, fleet, box budget, agent list, team status, people, learn list and forge reads (repo info|whoami, pr view|checks|reviews|list|approvals, ci list|view|logs) - not: %s' "$seg"; return 0; } ;;
+    esac
+  done
+  # Every shell write target, from every directory the command may run in.
+  local -a ds abs=() src=() res
+  for i in "${!_GW_SEG[@]}"; do
+    IFS=$'\t' read -r -a ds <<< "${_GW_DIRS[i]}"
+    while IFS= read -r t; do
+      [ -n "$t" ] || continue
+      [ "$t" != '?' ] || { printf 'deny %s - and where `%s` writes cannot be told' "$(_guard_lead_where)" "${_GW_SEG[i]}"; return 0; }
+      for d in "${ds[@]}"; do
+        _guard_norm "$d" "$t" || { printf 'deny %s - and where %s is (in `%s`) cannot be told' "$(_guard_lead_where)" "$t" "${_GW_SEG[i]}"; return 0; }
+        abs+=("$_GN"); src+=("$t")
+      done
+    done < <(_guard_seg_targets "${_GW_SEG[i]}")
+  done
+  if [ "${#abs[@]}" -gt 0 ]; then
+    mapfile -t res < <(_guard_resolve "${abs[@]}")
+    for k in "${!abs[@]}"; do
+      r="${res[k]:-${abs[k]}}"
+      _guard_lead_may_write "$r" bash || { printf 'deny %s - not %s' "$(_guard_lead_where)" "${src[k]}"; return 0; }
+    done
+  fi
+  printf allow
+}
+# The native edit tools for a lead: its own directory and /tmp. A relative
+# path is the pane's (_GUARD_CWD).
+_guard_lead_path() { # <file_path> -> allow | deny <reason>
+  local p="$1" r
+  _guard_lead_scope || { printf '%s' "$_GUARD_LEAD_NO_SCOPE"; return 0; }
+  _guard_norm "${_GUARD_CWD:-$PWD}" "$p" || { printf 'deny %s - and where %s is cannot be told' "$(_guard_lead_where)" "$p"; return 0; }
+  r="$(_guard_resolve "$_GN")"
+  _guard_lead_may_write "${r:-$_GN}" tool || { printf 'deny %s - not %s' "$(_guard_lead_where)" "$p"; return 0; }
+  printf allow
 }

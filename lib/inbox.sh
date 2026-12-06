@@ -42,6 +42,7 @@ _inbox_ws() { # [name]
 #   <ws>                        -> root
 #   <ws>/products/<product>     -> <product>-orch
 #   <ws>/repos/<repo>           -> <repo>-orch
+#   <ws>/.cel/products/<p>/lead -> <p>-lead  (the product's lead)
 #   the core directory          -> root      (also CEL_ROLE=core): core IS the
 #                                  reader of root's mailbox in every workspace
 # No workspace.yaml lookup on purpose: the path IS the answer.
@@ -65,6 +66,13 @@ _inbox_me() {
     rest="${p#"$d/repos/"}"
     repo="${rest%%/*}"
     if [ -n "$repo" ]; then _inbox_sanitise "$repo-orch"; return 0; fi
+  fi
+  # A product's lead stands in .cel/products/<p>/lead: its mailbox is
+  # <p>-lead, never root's, even with its CEL_INBOX_ME lost.
+  if [ "${p#"$d/.cel/products/"}" != "$p" ]; then
+    rest="${p#"$d/.cel/products/"}"
+    repo="${rest%%/*}"
+    case "${rest#"$repo"}" in /lead|/lead/*) [ -z "$repo" ] || { _inbox_sanitise "$repo-lead"; return 0; } ;; esac
   fi
   printf 'root'
 }

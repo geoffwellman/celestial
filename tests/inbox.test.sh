@@ -492,6 +492,18 @@ test_inbox_me_still_knows_repos_and_root() {
   assert_eq "$(cd "$IT" && _cel_inbox whoami)" "root"
   rm -rf "$IT"
 }
+# A product's lead stands in <ws>/.cel/products/<p>/lead and reads <p>-lead
+# - never root's mailbox, even with its CEL_INBOX_ME lost. The product's own
+# .cel folder beside it is still root's, as before.
+test_inbox_me_is_the_products_lead_in_its_directory() {
+  _inbox_ws_fixture
+  mkdir -p "$IT/.cel/products/bundle/lead/drafts"
+  assert_eq "$(cd "$IT/.cel/products/bundle/lead" && CEL_INBOX_ME='' _cel_inbox whoami)" "bundle-lead" || { rm -rf "$IT"; return 1; }
+  assert_eq "$(cd "$IT/.cel/products/bundle/lead/drafts" && CEL_INBOX_ME='' _cel_inbox whoami)" "bundle-lead" || { rm -rf "$IT"; return 1; }
+  assert_eq "$(cd "$IT/.cel/products/bundle/lead" && CEL_INBOX_ME='' _inbox_me)" "bundle-lead" || { rm -rf "$IT"; return 1; }
+  assert_eq "$(cd "$IT/.cel/products/bundle" && CEL_INBOX_ME='' _cel_inbox whoami)" "root" || { rm -rf "$IT"; return 1; }
+  rm -rf "$IT"
+}
 
 # Core's mailbox IS root: from its directory or its launch role it reads root.
 test_inbox_me_is_root_for_core() {

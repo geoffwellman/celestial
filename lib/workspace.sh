@@ -747,6 +747,33 @@ ws_product_home_check() { # <wsdir> <product>
   return 1
 }
 
+# A PRODUCT'S LEAD (core/roles/lead.md, docs/backlog.md): a standing agent,
+# `<product>-lead`, that owns the product's backlog. A product opts in with
+# `lead: true` (products[].lead, or repos[].lead for a repo in no product, as
+# with home:), read from the committed workspace.yaml only - one login's
+# workspace.local.yaml cannot give a product a lead. Absent or false: no
+# lead, and nothing about the product changes. Prints `true`, `false`, or a
+# value that is neither as written, for `cel agent start lead` to refuse.
+ws_product_lead() { # <wsdir> <product> -> true | false | <the value as written>
+  local v
+  if ws_product_declared "$1" "$2"; then v="$(ws_product_get "$1" "$2" lead)"
+  else v="$(ws_repo_get "$1" "$2" lead)"; fi
+  printf '%s' "${v:-false}"
+}
+# Where a product's lead stands, and its role file beside it: under the
+# product's own .cel/products/<p>/, declared product or implicit alike.
+ws_lead_dir() { printf '%s/.cel/products/%s/lead' "$1" "$2"; }   # <wsdir> <product>
+# Does `cel ws up` / the steward keep <product>'s lead up? Its lead is opted
+# in, and its agent is one they start (orchestrator: auto, this login's to
+# run): the lead starts with its product's agent and never without it.
+ws_lead_wanted() { # <wsdir> <product> -> 0 when wanted
+  local mode
+  [ "$(ws_product_lead "$1" "$2")" = true ] || return 1
+  IFS=$'\t' read -r mode _ <<< "$(ws_orchestrator_mode "$1" "$2")"
+  [ "$mode" = auto ] || return 1
+  ws_product_home_check "$1" "$2" >/dev/null
+}
+
 # Where a solo agent keeps its own git worktrees (its role says so), and the
 # ones that exist: a directory there is a worktree when it carries a `.git`
 # file. Read by fleet (how many), and by gc (which may go).

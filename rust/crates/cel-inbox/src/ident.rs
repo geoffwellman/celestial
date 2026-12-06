@@ -205,7 +205,7 @@ impl Ctx {
                 }
             }
         }
-        "root".into()
+        lead_mailbox(&d, p).unwrap_or_else(|| "root".into())
     }
 
     /// `_inbox_ws`: the name given, CEL_INBOX_WS, the cwd's workspace, or
@@ -292,6 +292,15 @@ impl Default for Ctx {
     }
 }
 
+/// `<ws>/.cel/products/<p>/lead[/...]`: where a product's lead stands
+/// (`cel agent start lead`), and its mailbox is `<p>-lead` - never root's.
+fn lead_mailbox(d: &str, p: &str) -> Option<String> {
+    let rest = p.strip_prefix(&format!("{d}/.cel/products/"))?;
+    let mut parts = rest.splitn(3, '/');
+    let prod = parts.next().filter(|s| !s.is_empty())?;
+    (parts.next() == Some("lead")).then(|| alias_norm(&format!("{prod}-lead")))
+}
+
 /// `ws_name <dir>`: the workspace's `name:`.
 pub fn ws_name(d: &str) -> String {
     bash(". \"$L/workspace.sh\"; ws_name \"$1\"", &[d], false).1
@@ -366,5 +375,21 @@ mod tests {
     fn dirname_walks_to_root() {
         assert_eq!(dirname("/a/b"), "/a");
         assert_eq!(dirname("/a"), "/");
+    }
+
+    #[test]
+    fn lead_mailbox_is_its_products_lead() {
+        assert_eq!(
+            lead_mailbox("/w", "/w/.cel/products/atlas/lead").as_deref(),
+            Some("atlas-lead")
+        );
+        assert_eq!(
+            lead_mailbox("/w", "/w/.cel/products/atlas/lead/notes").as_deref(),
+            Some("atlas-lead")
+        );
+        assert_eq!(lead_mailbox("/w", "/w/.cel/products/atlas"), None);
+        assert_eq!(lead_mailbox("/w", "/w/.cel/products/atlas/leader"), None);
+        assert_eq!(lead_mailbox("/w", "/w/.cel/products//lead"), None);
+        assert_eq!(lead_mailbox("/w", "/w/.cel/solo/atlas/lead"), None);
     }
 }

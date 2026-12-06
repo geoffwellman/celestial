@@ -1,0 +1,8 @@
+### Added
+- A product's lead: `cel agent start lead --product <p>` starts a standing agent, pane and mailbox `<p>-lead` (role `core/roles/lead.md`, `CEL_ROLE=lead`), for a product that opts in with `lead: true` in the committed `workspace.yaml` (a product without it cannot start one). It owns the product's backlog - adds items with acceptance criteria, ranks them, signs them off for the builder and judges built items at the PR's head (recorded on the item; it does not hold `cel pr land`) - and brings product choices to the owner with `cel decide ask`. It stands in `.cel/products/<p>/lead/`, resumes its session like a product agent, runs in Herdr or Rex, is one per product, and is not counted against the box's helper budget. Its model is `role_profiles.lead`, else the product agent's binding.
+- `cel ws up` starts a product's lead beside its agent, and the steward keeps it up, where the product says `lead: true` and its agent is `orchestrator: auto`; every other product is left alone.
+- The solo role says how to build from a lead's backlog: `cel backlog next`/`take`, link the PR, mark it built and tell the lead.
+
+### Changed
+- The guard holds a lead to its seat: `cel backlog` (not the builder's verbs), mail, `cel decide ask|list|withdraw|confirm` and reads; no code or git writes (the workspace repo included), forge writes, landing, reviews, agent or team starts, or setting changes, and no `CEL_GUARD_ALLOW_ONCE` one-off. A solo agent may not start a lead. `cel pr land` and `cel pr review` refuse a lead.
+- A process standing in `.cel/products/<p>/lead/` reads `<p>-lead`'s mailbox, not root's, and mail to a `-lead` mailbox is kept by `cel inbox prune` like a product agent's.

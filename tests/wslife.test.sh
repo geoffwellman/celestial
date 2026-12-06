@@ -225,6 +225,26 @@ test_up_creates_the_workspace_its_panes_in_order_and_only_auto_orchestrators() {
   _wslife_teardown
 }
 
+# A PRODUCT'S LEAD starts beside the product agent `up` starts, where the
+# product says lead: true - not for a manual product, and not twice.
+test_up_starts_a_lead_only_where_the_product_asks_for_one() {
+  _wslife_setup
+  cmd_ws_up alpha >/dev/null
+  ! grep -q -e 'bundle-lead' -e 'gadget-lead' "$STUB_DIR/calls.log" || { echo "a lead started that no product asked for"; _wslife_teardown; return 1; }
+  _wslife_teardown
+  _wslife_setup
+  sed -i 's/^    orchestrator: \(auto\|manual\)$/    orchestrator: \1\n    lead: true/' "$T/alpha/workspace.yaml"
+  local out; out="$(cmd_ws_up alpha)"
+  assert_contains "$out" "lead bundle-lead" || { _wslife_teardown; return 1; }
+  assert_contains "$(cat "$STUB_DIR/calls.log")" "agent start bundle-lead" || { _wslife_teardown; return 1; }
+  ! grep -q 'gadget-lead' "$STUB_DIR/calls.log" || { echo "a manual product's lead was started"; _wslife_teardown; return 1; }
+  : >"$STUB_DIR/calls.log"
+  out="$(cmd_ws_up alpha)"
+  printf '%s\n' "$out" | grep -q 'lead bundle-lead *already live' || { echo "$out"; _wslife_teardown; return 1; }
+  assert_eq "$(cat "$STUB_DIR/calls.log")" ""
+  _wslife_teardown
+}
+
 test_up_renames_a_live_unnamed_agent_only_in_a_cwd_it_owns() {
   _wslife_setup
   # The live orchestrator herdr forgot the name of, and a stranger in a

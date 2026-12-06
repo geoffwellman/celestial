@@ -21,9 +21,13 @@ set -uo pipefail
 # session's env, so that is per pane, not per box.
 [ "${CEL_GUARD:-1}" = 0 ] && exit 0
 CEL_ROOT="${CEL_ROOT:-$(cd "$(dirname "$(readlink -f "$0")")/../.." && pwd)}"
-_broken() { # the guard cannot run: open, or closed for a member, a REA call or a verdict-shaped command
+_broken() { # the guard cannot run: open, or closed for a member, a lead, a REA call or a verdict-shaped command
   if [ "${CEL_ROLE:-}" = member ]; then
     printf 'celestial guard (member pane): the guard cannot run (%s), and a team member'"'"'s scope is the guard - nothing ran\n' "$1" >&2
+    exit 2
+  fi
+  if [ "${CEL_ROLE:-}" = lead ]; then
+    printf 'celestial guard (lead pane): the guard cannot run (%s), and a product lead'"'"'s scope is the guard - nothing ran\n' "$1" >&2
     exit 2
   fi
   local raw re='pr[[:space:]]+review([^a-z0-9_]|$)|eviews|pullrequestreview|reviewmutation|approve([^a-z0-9_]|$)|lgtm|reject|(^|[^a-z0-9_])gh[[:space:]]+alias([^a-z0-9_]|$)|(^|[^a-z0-9_])tea([^a-z0-9_]|$)|graphql'
@@ -97,8 +101,8 @@ case "$verdict" in
   allow) exit 0;;
   deny*)
     printf 'celestial guard (%s pane): %s\n' "$role" "${verdict#deny }" >&2
-    # no one-off is offered to a member, nor for a refusal that rules it out
-    case "$role:$verdict" in member:*|*CEL_GUARD_ALLOW_ONCE*) ;;
+    # no one-off is offered to a member or a lead, nor for a refusal that rules it out
+    case "$role:$verdict" in member:*|lead:*|*CEL_GUARD_ALLOW_ONCE*) ;;
       *) printf 'If a human has approved this exact call, prefix it: CEL_GUARD_ALLOW_ONCE=1 <command>\n' >&2 ;;
     esac
     exit 2;;

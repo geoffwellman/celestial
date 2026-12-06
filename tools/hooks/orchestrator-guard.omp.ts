@@ -51,6 +51,8 @@ function classify(mode: "command" | "path" | "read" | "mcp", arg: string, input?
       return "deny the guard did not finish classifying this call in time, so nothing ran - split it into smaller calls";
     if (process.env.CEL_ROLE === "member")
       return "deny the guard could not classify this call, and a team member's scope is the guard - nothing ran";
+    if (process.env.CEL_ROLE === "lead")
+      return "deny the guard could not classify this call, and a product lead's scope is the guard - nothing ran";
     if (mode === "command" && VERDICT_SHAPED.test(arg))
       return "deny the guard could not classify this call, and it looks like a forge review verdict, which no agent posts (cel pr review records one) - nothing ran. No CEL_GUARD_ALLOW_ONCE override covers this";
     if (mode === "mcp")
@@ -62,9 +64,10 @@ function classify(mode: "command" | "path" | "read" | "mcp", arg: string, input?
 export default function celestialGuard(pi): void {
   // per-pane opt-out for sessions that live in a workspace dir but are not orchestrators
   if (process.env.CEL_GUARD === "0") return;
-  // A team member's scope is the guard: if the classifier cannot run, its
-  // call is refused rather than waved through.
-  const member = process.env.CEL_ROLE === "member";
+  // A team member's scope is the guard, and so is a product lead's: if the
+  // classifier cannot run, its call is refused rather than waved through,
+  // and no one-off is offered.
+  const member = process.env.CEL_ROLE === "member" || process.env.CEL_ROLE === "lead";
   pi.on("tool_call", (event) => {
     const input = (event && event.input) || {};
     let mode: "command" | "path" | "read" | "mcp";

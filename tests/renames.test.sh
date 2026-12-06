@@ -151,6 +151,9 @@ _rn_fv() { # <CEL_ROLE> <cwd> <command>
   if [ "$r" = member ]; then
     CEL_ROLE=member CEL_WORKSPACE="$T" CEL_TEAM=login CEL_TEAM_ROLE=qa CEL_TEAM_MEMBER=widget-login-qa \
       _GUARD_CWD="$cwd" guard_classify member "$3"
+  elif [ "$r" = lead ]; then
+    # a lead launched for widget, with the scope its launch gives it
+    CEL_ROLE=lead CEL_WORKSPACE="$T" CEL_PRODUCT=widget _GUARD_CWD="$cwd" guard_classify lead "$3"
   else
     CEL_ROLE="$r" _GUARD_CWD="$cwd" guard_classify "$(CEL_ROLE="$r" guard_role_of "$cwd")" "$3"
   fi

@@ -666,6 +666,19 @@ test_solo_land_refuses_a_reviewer() {
   ! _merged || { rm -rf "$T"; return 1; }
   rm -rf "$T"
 }
+# A product's lead judges acceptance on the backlog: it neither lands nor
+# records a code-review verdict.
+test_solo_land_and_review_refuse_a_lead() {
+  _solo_setup fleetbot APPROVED
+  local out
+  ! ( cd "$T" && CEL_ROLE=lead cmd_solo_land widget#7 ) >/dev/null 2>&1 || { echo "a lead landed"; rm -rf "$T"; return 1; }
+  ! _merged || { rm -rf "$T"; return 1; }
+  out="$( (cd "$T" && CEL_ROLE=lead cmd_solo_review widget#7 approved --head "$H" --by widget-lead) 2>&1)" \
+    && { echo "a lead recorded a review"; rm -rf "$T"; return 1; }
+  assert_contains "$out" "a product lead does not review code" || { rm -rf "$T"; return 1; }
+  assert_eq "$(solo_review_get "$T" widget 7)" '' || { rm -rf "$T"; return 1; }
+  rm -rf "$T"
+}
 
 # --- review records ----------------------------------------------------------
 test_solo_review_approval_must_be_the_current_head() {
