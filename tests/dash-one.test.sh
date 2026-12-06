@@ -4,6 +4,8 @@
 # and /api/state takes ?ws=<name>.
 source "$CEL_ROOT/lib/common.sh"
 source "$CEL_ROOT/lib/dash.sh"
+source "$CEL_ROOT/tests/lib/rt-fixture.sh"
+rt_fixture_install  # the steward's servers step is the Rust runtime
 
 _do_port() { python3 -c 'import socket;s=socket.socket();s.bind(("127.0.0.1",0));print(s.getsockname()[1]);s.close()'; }
 
@@ -94,14 +96,22 @@ test_dash_one_doctor_warns_on_a_workspace_dash_port() {
   rm -rf "$T"
 }
 
-# The steward ensures THE dashboard, once - never one per workspace.
+# The steward ensures THE dashboard, once - never one per workspace. The
+# servers step is native (rust/crates/cel-steward/src/steps/servers.rs): the
+# dash and pages commands are stubbed in its bridge shell, and an expired
+# public share is swept while an unexpired one stays.
 test_dash_one_steward_ensures_one_dashboard_not_one_per_workspace() {
   _do_setup
-  source "$CEL_ROOT/lib/steward.sh"
-  cmd_dash() { printf '%s\n' "$*" >>"$T/dash.calls"; }
-  cmd_pages() { :; }
-  _steward_servers >/dev/null 2>&1
+  local pub="$T/pages-public"
+  mkdir -p "$pub/old" "$pub/new"
+  printf '{"expires":"2020-01-01T00:00:00Z"}\n' >"$pub/old/.share.json"
+  printf '{"expires":"2999-01-01T00:00:00Z"}\n' >"$pub/new/.share.json"
+  printf 'cmd_dash() { printf "%%s\\n" "$*" >>"%s/dash.calls"; }\ncmd_pages() { :; }\n' "$T" >"$T/stubs.sh"
+  CEL_BRIDGE_TEST_STUBS="$T/stubs.sh" CEL_PAGES_PUBLIC_ROOT="$pub" CEL_STEWARD_STATE="$T/steward" \
+    "$CEL_ROOT/bin/cel" steward --step servers >/dev/null 2>&1
   assert_eq "$(cat "$T/dash.calls")" "--ensure"
+  [ ! -e "$pub/old" ] || { echo "an expired public share was kept"; rm -rf "$T"; return 1; }
+  [ -e "$pub/new" ] || { echo "an unexpired public share was swept"; rm -rf "$T"; return 1; }
   rm -rf "$T"
 }
 

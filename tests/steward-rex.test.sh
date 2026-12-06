@@ -93,9 +93,41 @@ test_steward_says_a_reviewers_only_block_once_across_versions_and_days() {
   assert_eq "$(_open)" "" || { sp_teardown; return 1; }
   # ...and a blocker a person must act on is news under a new version
   _blocked 0.0.5-geee 'these Rex agents could not be resumed after a server restart: alpha-orch: x'
-  _blocked 0.0.6-gfff "$r" reviewers
   assert_eq "$(_alerts)" 2 || { sp_teardown; return 1; }
-  assert_contains "$(_open)" "rex 0.0.5-geee is available" || { sp_teardown; return 1; }
+  # F38: WHEN THE BLOCKER CHANGES, THE ITEM DOES. That agent came back and
+  # reviewers alone remain: the open item is refreshed once to say so (an
+  # update on it), never left naming an agent that is no longer in the way.
+  _blocked 0.0.6-gfff "$r" reviewers
+  _blocked 0.0.6-gfff "${r/7/8}" reviewers
+  assert_eq "$(_alerts)" 3 || { sp_teardown; return 1; }
+  assert_eq "$(cmd_inbox open --for root --workspace alpha --json | jq -s 'length')" 1 || { sp_teardown; return 1; }
+  local last; last="$(jq -rs '[.[] | select(.from == "steward" and .to == "root")] | last | .message' "$CEL_INBOX_DIR/alpha.jsonl")"
+  assert_contains "$last" "rex 0.0.6-gfff is available" || { sp_teardown; return 1; }
+  assert_contains "$last" "widget-pr-7-review (would be lost" || { sp_teardown; return 1; }
+  # and a blocker a person must act on, where root was last told only of
+  # reviewers, is news again: a new item in place of the old one
+  _blocked 0.0.6-gfff 'the Rex server holds sessions Celestial does not manage, which a restart would end: notes (session:1)'
+  assert_eq "$(_alerts)" 4 || { sp_teardown; return 1; }
+  assert_eq "$(cmd_inbox open --for root --workspace alpha --json | jq -s 'length')" 1 || { sp_teardown; return 1; }
+  assert_contains "$(_open)" "notes (session:1)" || { sp_teardown; return 1; }
+  sp_teardown
+}
+
+# F38: A ROUND BY HAND THAT A RUNNING TICK REFUSED DID NOTHING, and says so in
+# its status: `cel steward --step <name>` (what `cel agent rex-upgrade` runs)
+# exits 75 with the refusal, where a timer's tick refused exits 0.
+test_steward_step_refused_by_a_running_tick_exits_non_zero() {
+  _rx_box || { sp_teardown; return 1; }
+  local rc=0 out holder i=0
+  ( exec 9>>"$CEL_STEWARD_LOCK"; flock 9; exec sleep 30 ) &
+  holder=$!
+  while flock -n "$CEL_STEWARD_LOCK" -c true >/dev/null 2>&1; do sleep 0.1; i=$((i+1)); [ "$i" -lt 50 ] || break; done
+  out="$(_rx rex_upgrade 2>&1)" || rc=$?
+  assert_eq "$rc" 75 || { kill "$holder"; sp_teardown; return 1; }
+  assert_contains "$out" "this one exits" || { kill "$holder"; sp_teardown; return 1; }
+  rc=0; "$CEL_ROOT/bin/cel" steward >/dev/null 2>&1 || rc=$?
+  assert_eq "$rc" 0 || { kill "$holder"; sp_teardown; return 1; }
+  kill "$holder"; wait "$holder" 2>/dev/null || true
   sp_teardown
 }
 

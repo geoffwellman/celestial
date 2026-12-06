@@ -1603,6 +1603,20 @@ fn prune_due(common: &str) -> Option<Vec<String>> {
     Some(due)
 }
 
+/// Where the reviewer pass writes what its last sweep stopped, one line
+/// (CEL_GC_IDLE_STOP_LAST, else `$XDG_STATE_HOME/cel/gc-idle-stop-last.txt`):
+/// the steward's memory pressure warning names it.
+pub fn idle_stop_last() -> PathBuf {
+    let var = |k: &str| std::env::var(k).ok().filter(|v| !v.is_empty());
+    if let Some(p) = var("CEL_GC_IDLE_STOP_LAST") {
+        return PathBuf::from(p);
+    }
+    var("XDG_STATE_HOME")
+        .map(|x| PathBuf::from(x).join("cel"))
+        .unwrap_or_else(|| PathBuf::from(var("HOME").unwrap_or_default()).join(".local/state/cel"))
+        .join("gc-idle-stop-last.txt")
+}
+
 /// The summary's " (n reason, ...)", reasons in check order, zeros omitted.
 pub fn kept_line(counts: &HashMap<&'static str, u64>) -> String {
     let parts: Vec<String> = REASONS

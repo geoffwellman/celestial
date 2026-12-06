@@ -284,43 +284,6 @@ preview_list_json() {
   printf '%s\n' "$out"
 }
 
-# Steward: a preview of a PR that is no longer open is stopped and its
-# checkout removed; one whose server the steward already reaped (TTL, idle,
-# gone) has its checkout removed. An unreadable PR state changes nothing.
-preview_sweep() {
-  local f name slug pr state
-  for f in "$(_preview_state)"/*.json; do
-    [ -f "$f" ] || continue
-    name="$(jq -r '.name // empty' "$f" 2>/dev/null || true)"
-    [ -n "$name" ] || continue
-    # A record without .head is a `cel serve preview` still starting (its server
-    # is not recorded yet): left alone for 10 minutes, then treated as dead.
-    if ! jq -e '.head' "$f" >/dev/null 2>&1 && [ -n "$(find "$f" -mmin -10 2>/dev/null)" ]; then continue; fi
-    if [ ! -f "$(_serve_file "$name")" ]; then _preview_teardown "$name"; continue; fi
-    # a registered permanent server is never this sweep's, and every tick is
-    # not news: skipped without a word (`cel serve list` shows it)
-    [ "$(jq -r '.permanent // false' "$(_serve_file "$name")" 2>/dev/null)" != true ] || continue
-    # A QA agent's preview outlives its agent only when a retirement could
-    # not stop it: once no live agent bears the name that started it (its
-    # server record's owner), it goes. An unreadable roster changes nothing.
-    if jq -e '.qa' "$f" >/dev/null 2>&1 && declare -F cel_agent_list >/dev/null; then
-      local owner roster
-      owner="$(jq -r '.owner // empty' "$(_serve_file "$name")" 2>/dev/null || true)"
-      if [ -n "$owner" ] && roster="$(cel_agent_list 2>/dev/null)" \
-         && printf '%s' "$roster" | jq -e --arg n "$owner" '(.result.agents | type == "array") and ([.result.agents[] | select(.name == $n)] | length == 0)' >/dev/null 2>&1; then
-        _preview_teardown "$name" && c_ok "steward: stopped $name - its QA agent $owner is gone"
-        continue
-      fi
-    fi
-    slug="$(jq -r .slug "$f")"; pr="$(jq -r .pr "$f")"
-    state="$(_preview_gh pr view "$pr" --repo "$slug" --json state --jq .state 2>/dev/null || true)"
-    case "$state" in
-      CLOSED|MERGED)
-        _preview_teardown "$name" && c_ok "steward: stopped preview of $slug#$pr - the PR is $state" ;;
-    esac
-  done
-}
-
 cmd_preview() {
   local target="" port=0 ttl=28800 ws="" stop=0 list=0 json=0 wait=1 qa="" want=""
   while [ $# -gt 0 ]; do

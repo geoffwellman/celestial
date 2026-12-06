@@ -327,6 +327,24 @@ test_steward_launch_card_does_not_hide_another_stale_agent() {
   sp_teardown
 }
 
+# F38: A REPORT MARKER THAT CANNOT BE REPLACED DOES NOT END THE TICK. The
+# word went out; failing the step would skip every later step, every tick,
+# while the folder stays unwritable. It is said, the step succeeds, and the
+# next tick may repeat the report - as the bash step did.
+test_steward_launch_marker_that_cannot_be_written_warns_and_the_step_succeeds() {
+  _ob_box || { sp_teardown; return 1; }
+  _stale
+  # a directory in the marker's place: the new marker cannot be renamed over it
+  mkdir -p "$XDG_DATA_HOME/cel/update/orch-stale-reported/x"
+  local out rc=0
+  out="$(_ob stale_orchestrators 2>&1)" || rc=$?
+  assert_eq "$rc" 0 || { echo "$out"; sp_teardown; return 1; }
+  assert_contains "$out" "could not record the launch-line report" || { sp_teardown; return 1; }
+  assert_contains "$(_stale_message)" "bundle-orch runs an older launch line" || { sp_teardown; return 1; }
+  [ ! -e "$XDG_DATA_HOME/cel/update/orch-stale-reported.tmp" ] || { echo "the temp marker was left"; sp_teardown; return 1; }
+  sp_teardown
+}
+
 # CLEARED ONCE PER CHANGE: every open item under the key goes in one pass,
 # under one line, however many ticks the card stays open.
 test_steward_launch_cleared_is_said_once_while_the_card_stays_open() {

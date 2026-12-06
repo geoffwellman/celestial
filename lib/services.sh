@@ -566,17 +566,11 @@ svc_logs() { # <wsdir> <name> [lines]
   local d="$1" name="$2" lines="${3:-60}" pane
   pane="$(svc_pane "$d" "$name")"
   [ -n "$pane" ] || pane="$(svc_entry "$d" "$name" | jq -r '.pane // ""' 2>/dev/null || true)"
-  # The warning rides STDERR: `svc_last_log_line` puts this output inside a
+  # The warning rides STDERR: the steward's services step puts this output inside a
   # steward blocker, and a warning captured as a log line is a message that
   # quotes the plane to itself instead of quoting the service.
   [ -n "$pane" ] || { c_warn "$name has no pane on this box - nothing to read" >&2; return 0; }
   "$_SERVICES_HERDR" pane read "$pane" --source detection --lines "$lines" 2>/dev/null || true
-}
-
-# The last line of the pane, for a steward blocker: "builder is down" is an
-# alarm, "builder is down: EADDRINUSE 4322" is a fix.
-svc_last_log_line() { # <wsdir> <name>
-  svc_logs "$1" "$2" 20 | sed '/^[[:space:]]*$/d' | tail -1
 }
 
 # --- rendering ---------------------------------------------------------------

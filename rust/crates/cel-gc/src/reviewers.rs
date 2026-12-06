@@ -337,7 +337,7 @@ impl Gc {
         }
         // The steward's pressure warning names what this sweep stopped; an
         // empty file says nothing was.
-        let idle_last = self.env_path("CEL_GC_IDLE_STOP_LAST", "gc-idle-stop-last.txt");
+        let idle_last = crate::idle_stop_last();
         if let Some(d) = idle_last.parent() {
             let _ = std::fs::create_dir_all(d);
         }

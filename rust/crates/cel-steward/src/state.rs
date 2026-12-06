@@ -267,7 +267,7 @@ impl State {
 }
 
 /// `mktemp "<file>.XXXXXX"` beside the file, opened 0600.
-fn mktemp(dir: &Path, base: &str) -> Option<(PathBuf, std::fs::File)> {
+pub(crate) fn mktemp(dir: &Path, base: &str) -> Option<(PathBuf, std::fs::File)> {
     use std::os::unix::fs::OpenOptionsExt;
     const AN: &[u8] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789";
     let mut seed = cel_format::time::id_now()

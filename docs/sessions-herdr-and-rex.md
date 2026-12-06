@@ -179,7 +179,12 @@ A live reviewer blocks it too - a reviewer never resumes, so a restart would
 end its review - and is listed as "would be lost; retires when its PR merges".
 When live reviewers are all that is in the way, root is told once and not
 again, neither for a newer rex nor after a day: each one retires when its PR
-merges, and the next round after that upgrades. Then
+merges, and the next round after that upgrades. When what is in the way
+changes, the open item does: one that still names a session or agent that is
+gone is updated once to say only reviewers remain, and a session or agent
+appearing where root was told only of reviewers is said again. A round by
+hand while a steward tick is running does not run: it says so and exits 75.
+Then
 it records the agents, installs exactly the version it vetted
 (`sudo -n apt-get install --only-upgrade -y rex=<version>`), restarts the
 per-user Rex server in its own systemd scope if the package did not, resumes

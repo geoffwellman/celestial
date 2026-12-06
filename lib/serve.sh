@@ -2,7 +2,8 @@
 # cel serve: explicitly owned, cgroup-accounted long-running development servers.
 #
 # A ledgered server lives on a TTL (default 8h) and an idle limit, and the
-# steward's serve_sweep stops it when either runs out - or it is PERMANENT
+# steward's serve_sweep step (rust/crates/cel-steward) stops it when either
+# runs out - or it is PERMANENT
 # (`cel serve adopt <unit|pid> --permanent`): an agent's standing box service,
 # such as a product's live app in a persistent user unit that its own
 # follow-main unit recreates. A permanent server has no TTL and no idle or
@@ -788,126 +789,6 @@ serve_adopt() { # <unit|pid> <owner> <workspace> <ttl-seconds|permanent> <port|"
 
 serve_request() { _serve_mark_request "$1"; }
 
-_serve_refresh_connections() {
-  local f row port last active now
-  have ss || return 0
-  now="$(_serve_now)"
-  for f in "$(_serve_state)"/*.json; do
-    [ -f "$f" ] || continue
-    row="$(jq -c . "$f" 2>/dev/null)" || continue
-    port="$(jq -r '.port // 0' <<<"$row")"
-    [[ "$port" =~ ^[1-9][0-9]*$ ]] || continue
-    active="$(ss -Htn state established "( sport = :$port )" 2>/dev/null | wc -l | tr -d ' ')"
-    [ "${active:-0}" -gt 0 ] || continue
-    last="$(jq -r '.last_request_at // .started_at' <<<"$row")"
-    [ "$last" -lt "$now" ] && _serve_mark_request "$(jq -r '.name' <<<"$row")" || true
-  done
-}
-
-_serve_idle_seconds() {
-  local hours
-  hours="${CEL_SERVE_IDLE_HOURS:-$(cel_config_get serve idle_hours 2>/dev/null || true)}"
-  [[ "$hours" =~ ^[1-9][0-9]*$ ]] || hours=6
-  printf '%s' "$((hours * 3600))"
-}
-_serve_pressure_idle_seconds() {
-  local hours
-  hours="${CEL_SERVE_PRESSURE_IDLE_HOURS:-$(cel_config_get serve pressure_idle_hours 2>/dev/null || true)}"
-  [[ "$hours" =~ ^[1-9][0-9]*$ ]] || hours=1
-  printf '%s' "$((hours * 3600))"
-}
-
-# Gone is a FACT ABOUT TIME for a unit: a redeploy stops it and starts it
-# again under the same name, so it is gone only once it has stayed gone past
-# this window (default 15 minutes, three steward ticks).
-_serve_gone_grace() {
-  local s="${CEL_SERVE_GONE_GRACE_SECONDS:-}"
-  [[ "$s" =~ ^[0-9]+$ ]] || s=900
-  printf '%s' "$s"
-}
-
-# A PERMANENT ROW: never stopped here, whatever its age, idleness, the box's
-# pressure or its checkout. Only whether it is still there is asked. A pid
-# that exited (or was reused) is gone at once; a unit is gone once it has
-# stayed gone past the window, and back before then clears the mark. Gone is
-# dropped from the registry with one note to the owner - nothing restarted.
-_serve_sweep_permanent() { # <file> <row> <now>
-  local f="$1" row="$2" now="$3" name owner ws kind unit pid state since msg tmp what
-  name="$(jq -r '.name' <<<"$row")"; owner="$(jq -r '.owner' <<<"$row")"; ws="$(jq -r '.workspace' <<<"$row")"
-  kind="$(jq -r '.kind // "unit"' <<<"$row")"; unit="$(jq -r '.unit // ""' <<<"$row")"
-  if [ "$kind" = pid ]; then
-    pid="$(jq -r '.pid // 0' <<<"$row")"
-    if _serve_pid_live "$row"; then state=present; else state=gone; fi
-  else
-    state="$(_serve_unit_state "$unit")"
-  fi
-  since="$(jq -r '.gone_since // ""' <<<"$row")"
-  case "$state" in
-    unknown) return 0 ;;
-    present)
-      [ -n "$since" ] || return 0
-      tmp="$(mktemp "$(_serve_state)/.gone.XXXXXX")" || return 0
-      { jq 'del(.gone_since)' <<<"$row" > "$tmp" && chmod 600 "$tmp" && mv "$tmp" "$f"; } || rm -f "$tmp"
-      return 0 ;;
-  esac
-  if [ "$kind" != pid ]; then
-    if ! [[ "$since" =~ ^[0-9]+$ ]]; then
-      since="$now"
-      tmp="$(mktemp "$(_serve_state)/.gone.XXXXXX")" || return 0
-      { jq --argjson at "$now" '.gone_since = $at' <<<"$row" > "$tmp" && chmod 600 "$tmp" && mv "$tmp" "$f"; } || rm -f "$tmp"
-    fi
-    [ "$((now - since))" -ge "$(_serve_gone_grace)" ] || return 0
-  fi
-  rm -f "$f"
-  if [ "$kind" = pid ]; then what="pid $pid exited"; else what="unit $unit is gone"; fi
-  msg="steward: your permanent server $name is gone ($what) - its registration is dropped and nothing was restarted. If it comes back, register it again: cel serve adopt <unit|pid> --owner $owner --workspace $ws --permanent."
-  cmd_inbox send "$owner" "$msg" --from steward --workspace "$ws" --kind status --fp "serve-gone-$name" >/dev/null 2>&1 || true
-  c_warn "$msg"
-}
-
-serve_sweep() {
-  local f row now started ttl last idle unit name owner ws worktree msg reason
-  _serve_refresh_connections
-  now="$(_serve_now)"
-  idle="${CEL_SERVE_IDLE_SECONDS:-$(_serve_idle_seconds)}"
-  if boxguard_pressure 2>/dev/null; then idle="${CEL_SERVE_PRESSURE_IDLE_SECONDS:-$(_serve_pressure_idle_seconds)}"; fi
-  for f in "$(_serve_state)"/*.json; do
-    [ -f "$f" ] || continue
-    row="$(jq -c . "$f" 2>/dev/null)" || continue
-    if [ "$(jq -r '.permanent // false' <<<"$row")" = true ]; then _serve_sweep_permanent "$f" "$row" "$now"; continue; fi
-    local kind pid
-    kind="$(jq -r '.kind // "unit"' <<<"$row")"
-    # a pid that exited or was reused is gone at once, whatever its clock
-    if [ "$kind" = pid ] && ! _serve_pid_live "$row"; then
-      rm -f "$f"
-      name="$(jq -r '.name' <<<"$row")"; owner="$(jq -r '.owner' <<<"$row")"; ws="$(jq -r '.workspace' <<<"$row")"
-      msg="steward: your registered server $name is gone (pid $(jq -r '.pid' <<<"$row") exited, or its pid was reused) - its registration is dropped and nothing was stopped."
-      cmd_inbox send "$owner" "$msg" --from steward --workspace "$ws" --kind status --fp "serve-gone-$name" >/dev/null 2>&1 || true
-      c_warn "$msg"
-      continue
-    fi
-    name="$(jq -r '.name' <<<"$row")"; unit="$(jq -r '.unit' <<<"$row")"
-    owner="$(jq -r '.owner' <<<"$row")"; ws="$(jq -r '.workspace' <<<"$row")"
-    worktree="$(jq -r '.worktree' <<<"$row")"; started="$(jq -r '.started_at' <<<"$row")"
-    ttl="$(jq -r '.ttl_seconds' <<<"$row")"; last="$(jq -r '.last_request_at // .started_at' <<<"$row")"
-    if [ -n "$worktree" ] && [ ! -d "$worktree" ]; then reason='worktree is gone'
-    elif [ "$((now-started))" -ge "$ttl" ]; then reason='TTL expired'
-    elif [ "$((now-last))" -ge "$idle" ]; then reason="no request for $((idle/3600)) hours"
-    else continue
-    fi
-    if [ "$kind" = pid ]; then
-      pid="$(jq -r '.pid' <<<"$row")"
-      _serve_pid_live "$row" || continue
-      kill -TERM "$pid" 2>/dev/null || continue
-    else
-      serve_unit_stop "$unit" || continue
-    fi
-    rm -f "$f"
-    msg="steward: stopped preview server $name ($unit) for $owner: $reason. Restart with 'cel serve start $name --owner $owner --workspace $ws --ttl $((ttl/3600))h --port $(jq -r '.port' <<<"$row") -- $(jq -r '.command' <<<"$row")'."
-    cmd_inbox send "$owner" "$msg" --from steward --workspace "$ws" --kind status --fp "serve-stop-$name" >/dev/null 2>&1 || true
-    c_warn "$msg"
-  done
-}
 # WHO IS TOLD ABOUT A SERVER: the agent whose directory it runs in, asked in
 # this order:
 #  1. a product's own directory is its agent's; a lane's directory the lane's;

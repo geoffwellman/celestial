@@ -23,9 +23,9 @@
 //! asks nothing: it is neither counted as waiting nor sent back as stale.
 //!
 //! Through the bridge, because the rules live in other bash: the registry
-//! (`registry_names`, `registry_path`), the workspace's name (`ws_name`),
-//! where an orchestrator stands (`_steward_orch_dir`) and the open owner
-//! decisions (`decide_open_json`).
+//! (`registry_names`, `registry_path`), the workspace's name (`ws_name`) and
+//! the open owner decisions (`decide_open_json`). Where an orchestrator
+//! stands is [`super::orch_dir`].
 
 use super::{split_words, Step};
 use crate::say::warn;
@@ -110,16 +110,11 @@ fn mailbox_sweep(t: &mut Tick, agents: &Agents, ws: &str, wsdir: &str) -> Step<(
         // The pane is for the status text only: every reminder goes to the
         // inbox, whether or not one is live.
         let want = mailbox_want(who);
-        // Core reads root's mail and stands in no workspace: no cwd fallback.
-        let target = if who == "root" {
-            String::new()
-        } else {
-            let r = t.ask(&["_steward_orch_dir", wsdir, who])?;
-            if !r.ok() {
-                return Err(End::Fail(r.status));
-            }
-            r.out
-        };
+        // Core reads root's mail and stands in no workspace: no cwd fallback;
+        // nor does any name that is not <p>-orch.
+        let target = who
+            .strip_suffix("-orch")
+            .map_or_else(String::new, |p| super::orch_dir(wsdir, p));
         // the exact alias first; where it stands only as a fallback
         let mut pane = String::new();
         if !want.is_empty() {

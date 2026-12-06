@@ -92,6 +92,15 @@ pub enum Native {
     Orchestrators,
     StaleOrchestrators,
     MemRestart,
+    Memory,
+    Orphans,
+    Services,
+    SuiteLock,
+    Servers,
+    OrphanServers,
+    ServeSweep,
+    PreviewSweep,
+    BuildDaemons,
 }
 
 #[derive(Clone, Copy, Debug)]
@@ -108,7 +117,9 @@ pub(crate) const REUSE: &[(&str, &str)] =
 
 /// The libraries the bridge shell sources: lib/steward.sh, and what the
 /// native steps ask that it sourced only inside the bash steps they replaced.
-pub const LIBS: &[&str] = &["steward", "solo", "decide", "quota", "profiles", "version"];
+pub const LIBS: &[&str] = &[
+    "steward", "solo", "decide", "quota", "profiles", "version", "preview",
+];
 
 const fn b(name: &'static str, f: &'static str) -> Step {
     Step {
@@ -213,17 +224,17 @@ pub const STEPS: &[Step] = &[
     b("usage_pace", "_steward_usage_pace"),
     // Before the server sweeps: a box at 5% available is why the next thing
     // in this tick fails to start.
-    b("memory", "_steward_memory"),
+    n("memory", Native::Memory),
     // A long-running agent past the box's memory limit, restarted in place
     // in its saved session while it is idle (steps/mem_restart.rs).
     n("mem_restart", Native::MemRestart),
     // AND WHAT HAS NO PANE AT ALL.
-    b("orphans", "_steward_orphans"),
-    b("services", "_steward_services"),
+    n("orphans", Native::Orphans),
+    n("services", Native::Services),
     // one suite runs at a time: a queued gate is not a stuck one, if said
-    b("suite_lock", "_steward_suite_lock"),
-    b("servers", "_steward_servers"),
-    ba("orphan_servers", "_steward_orphan_servers"),
+    n("suite_lock", Native::SuiteLock),
+    n("servers", Native::Servers),
+    n("orphan_servers", Native::OrphanServers),
     n("orchestrators", Native::Orchestrators),
     n("inbox_hooks", Native::InboxHooks),
     ba("sessions_note_roster", "run_sessions_note_roster"),
@@ -234,16 +245,13 @@ pub const STEPS: &[Step] = &[
         n("stale_orchestrators", Native::StaleOrchestrators),
         Gate::Every(None),
     ),
-    b("serve_sweep", "serve_sweep"),
-    gated(
-        b("preview_sweep", "_steward_preview_sweep"),
-        Gate::Every(None),
-    ),
+    n("serve_sweep", Native::ServeSweep),
+    gated(n("preview_sweep", Native::PreviewSweep), Gate::Every(None)),
     gated(
         n("unledgered_report", Native::UnledgeredReport),
         Gate::Every(None),
     ),
-    b("build_daemons", "_steward_build_daemons"),
+    n("build_daemons", Native::BuildDaemons),
     b("fleet_cache_warm", "_steward_fleet_cache_warm"),
 ];
 
@@ -269,7 +277,7 @@ pub(crate) fn out(s: &str) {
     }
 }
 
-fn have(name: &str) -> bool {
+pub(crate) fn have(name: &str) -> bool {
     use std::os::unix::fs::PermissionsExt;
     std::env::var_os("PATH").is_some_and(|p| {
         std::env::split_paths(&p).any(|d| {
@@ -347,7 +355,10 @@ pub fn main(args: &[String]) -> i32 {
         claim::Claim::Unclaimed => None,
         claim::Claim::Refused(m) => {
             out(&m);
-            return 0;
+            // A step asked for by hand that did not run says so in its
+            // status too (EX_TEMPFAIL): `cel agent rex-upgrade` refused by a
+            // running tick did nothing. A timer's tick refused is no failure.
+            return if only.is_some() { 75 } else { 0 };
         }
     };
     for (t, msg) in [("herdr", "herdr"), ("jq", "jq"), ("gh", "gh")] {
@@ -446,6 +457,7 @@ impl Tick {
                         | Native::BlockedAgents
                         | Native::Orchestrators
                         | Native::MemRestart
+                        | Native::OrphanServers
                 )
         );
         if roster {
@@ -589,6 +601,15 @@ impl Tick {
             Kind::Native(Native::Orchestrators) => steps::orch::orchestrators(self),
             Kind::Native(Native::StaleOrchestrators) => steps::orch::stale(self),
             Kind::Native(Native::MemRestart) => steps::mem_restart::run(self),
+            Kind::Native(Native::Memory) => steps::memory::run(self),
+            Kind::Native(Native::Orphans) => steps::procs::orphans(self),
+            Kind::Native(Native::Services) => steps::servers::services(self),
+            Kind::Native(Native::SuiteLock) => steps::procs::suite_lock(self),
+            Kind::Native(Native::Servers) => steps::servers::servers(self),
+            Kind::Native(Native::OrphanServers) => steps::procs::orphan_servers(self),
+            Kind::Native(Native::ServeSweep) => steps::servers::serve_sweep(self),
+            Kind::Native(Native::PreviewSweep) => steps::servers::preview_sweep(self),
+            Kind::Native(Native::BuildDaemons) => steps::procs::build_daemons(self),
             Kind::Native(Native::ReapWindow) => End::Ok,
         }
     }

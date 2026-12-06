@@ -323,19 +323,21 @@ test_box_service_start_records_state_off_any_workspace() {
 # once, and the blocker clears when the service answers again.
 test_steward_sweep_watches_box_services() {
   _svc_box_setup
-  source "$CEL_ROOT/lib/steward.sh"
+  source "$CEL_ROOT/lib/inbox.sh"   # _inbox_open_fp: what the steward left
   export CEL_INBOX_DIR="$T/inbox"
   export CEL_STEWARD_STATE="$T/steward-state"
+  printf '#!/usr/bin/env bash\necho "[]"\n' > "$T/bin/gh"; chmod +x "$T/bin/gh"
+  _svc_tick() { "$CEL" steward --step services >/dev/null 2>&1; }
   printf '{"name":"cel-auth-broker","port":47311,"cmd":"omp auth-broker serve","cwd":"%s","health":"/","restart":"auto"}\n' "$T" \
     > "$CEL_SERVICES_D/cel-auth-broker.json"
-  _steward_services >/dev/null 2>&1
+  _svc_tick
   assert_eq "$(_inbox_open_fp alpha "service-box-cel-auth-broker" steward root)" ""
-  _steward_services >/dev/null 2>&1
+  _svc_tick
   local id; id="$(_inbox_open_fp alpha "service-box-cel-auth-broker" steward root)"
   [ -n "$id" ] || { echo "two down ticks raised no blocker to root for a box service"; _svc_teardown; return 1; }
   assert_eq "$(_inbox_open_fp box "service-box-cel-auth-broker" steward root)" ""
   # a third down tick updates the open item: still one
-  _steward_services >/dev/null 2>&1
+  _svc_tick
   assert_eq "$(_inbox_open_fp_ids alpha "service-box-cel-auth-broker" steward root | wc -l)" 1
   assert_contains "$(cat "$T/calls")" "pane run"   # restart: auto, exactly once
   # ...and it comes back: a real server on the declared port, and the blocker
@@ -347,7 +349,7 @@ test_steward_sweep_watches_box_services() {
   SVC_PID=$!
   local i; for i in 1 2 3 4 5 6 7 8 9 10; do
     curl -sf -m 1 -o /dev/null "http://127.0.0.1:$port/" && break; sleep 0.3; done
-  _steward_services >/dev/null 2>&1
+  _svc_tick
   assert_eq "$(_inbox_open_fp alpha "service-box-cel-auth-broker" steward root)" ""
   _svc_teardown
 }
