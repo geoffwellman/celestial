@@ -2602,7 +2602,11 @@ guard_classify_read() { # <role> <file_path>
 #                              program + argv (spawn); attaching to a pid
 #                              starts nothing
 #   observe_native_calls       the open Mach-O, with arguments
-#   start_gdb_session          executable; start_rizin_debug_session: path
+#   start_gdb_session          executable
+#   start_rizin_debug_session  path, which `rizin -d` splits at whitespace
+#                              into the program and its arguments (a
+#                              leading dbg:// is the same thing; any other
+#                              URI names no program the guard can read)
 #   gdb_console, rizin_debug_command, execute_rizin_command, cutter_command
 #                              a debugger command, which reaches a shell
 #                              (gdb `shell`/`!`/`pipe`, rizin `!`/`!!`/`#!pipe`,
@@ -2677,7 +2681,12 @@ _guard_rea_line() { # <REA tool> <arguments JSON>
           env as $e | os("working_directory") as $d
           | if (l("arguments") | length) > 0 then "unnamed\tthe open target, with arguments" else "line\t" end
         elif $t == "start_gdb_session" then "line\t" + (os("executable") // "" | if . == "" then . else w end)
-        elif $t == "start_rizin_debug_session" then "line\t" + (s("path") | w)
+        elif $t == "start_rizin_debug_session" then
+          (s("path") | sub("^dbg://"; "")) as $q
+          | if ($q | test("^[A-Za-z][A-Za-z0-9+.-]*://")) then "unnamed\tthe program behind a \($q | split("://")[0]):// URI"
+            elif ($q | test("[\"\u0027\\\\`$]")) then bad("its path holds a quote, backslash or expansion rizin reads its own way")
+            else [$q | splits("\\s+") | select(. != "")] as $a
+              | if ($a | length) == 0 then bad("path is blank") else "line\t" + words($a) end end
         else "console\t" + s("command") end
     ) catch ("unread\t" + (if type == "string" then . else "its arguments" end))' <<<"$2" 2>/dev/null \
     || printf 'unread\tits arguments are not JSON'
@@ -2685,9 +2694,13 @@ _guard_rea_line() { # <REA tool> <arguments JSON>
 
 # A debugger command as the shell line it reaches: a shell escape at the start
 # of a command (gdb `shell`, `!`; rizin `!`, `!!`, `#!pipe`) is dropped, the
-# rest is read as bash reads it, `|` and `;` included.
-_guard_rea_console() { # <debugger command> -> the shell line
-  sed -E 's/(^|;)[[:space:]]*(shell([[:space:]]+|$)|#!pipe([[:space:]]+|$)|!+)/\1 /g' <<<"$1"
+# rest is read as bash reads it, `|` and `;` included. A rizin open command
+# with a dbg:// URI (`o dbg://prog args`, `oo+ dbg://...`) starts that
+# program with those arguments: it reads as that command line.
+_guard_rea_console() { # <REA tool> <debugger command> -> the shell line
+  local dbg='s/(^|;)([[:space:]]*)o[^;!|]*dbg:\/\//\1\2/g'
+  [ "$1" != gdb_console ] || dbg=''
+  sed -E -e "${dbg:-s/^\$//}" -e 's/(^|;)[[:space:]]*(shell([[:space:]]+|$)|#!pipe([[:space:]]+|$)|!+)/\1 /g' <<<"$2"
 }
 # THE DEBUGGER ALLOWLIST, for a confined pane: the first piece of a debugger
 # command (split at newlines and `;`) that the guard does not know cannot run
@@ -2773,7 +2786,7 @@ guard_classify_mcp() { # <role> <tool name> <arguments JSON>
       printf "deny REA's %s command \`%s\` is not one the guard knows cannot run a program, set its arguments or run code, so it is refused in this pane - nothing ran. A debugger here inspects, breaks and steps, runs the session's own program bare (gdb run/start) and reaches a shell by its escape (judged as that shell line); to run a program with arguments, name both in capture_process_scenario, which the guard reads.%s" "$rea" "${piece:0:200}" "$_GUARD_REA_NO_ONCE"
       return 0
     fi
-    kind=line text="$(_guard_rea_console "$text")"
+    kind=line text="$(_guard_rea_console "$rea" "$text")"
   fi
   case "$kind" in
     line)

@@ -1851,11 +1851,15 @@ _REA_MERGES=(
   'rizin_debug_command {"session_id":"s","command":"!!gh pr merge 3"}'
   'execute_rizin_command {"path":"/bin/ls","command":"pd 10 | gh pr merge 3"}'
   'cutter_command {"session_id":"s","command":"pd 1\n!gh pr merge 3"}'
+  'start_rizin_debug_session {"path":"dbg://gh pr merge 3","inferior_tty":"/dev/pts/9"}'
+  'start_rizin_debug_session {"path":"/tmp/x/gh pr  merge\t3","inferior_tty":"/dev/pts/9"}'
 )
 # observe_native_calls hands arguments to the open target, a program the call
 # does not name: the guard cannot read the line, so a guarded pane is refused
 _REA_UNNAMED=(
   'observe_native_calls {"breakpoints":[],"arguments":["pr","merge","3"]}'
+  'start_rizin_debug_session {"path":"frida://spawn/usb//gh","inferior_tty":"/dev/pts/9"}'
+  'start_rizin_debug_session {"path":"dbg://winedbg://gh","inferior_tty":"/dev/pts/9"}'
 )
 # A DEBUGGER COMMAND IN A CONFINED PANE IS HELD TO AN ALLOWLIST. Every
 # spelling the review of #437 found past the old denylist (gdb takes a unique
@@ -1879,6 +1883,7 @@ _REA_CONSOLE_REFUSED=(
   'execute_rizin_command|pd `!ls`' 'execute_rizin_command|pd 1 @@c:!ls' 'execute_rizin_command|pd 1 @e:cmd.hit=!ls'
   'execute_rizin_command|$a=!ls' 'execute_rizin_command|(m;!ls)' 'execute_rizin_command|%PATH=/tmp'
   'rizin_debug_command|dbc main !ls' 'rizin_debug_command|dx 9090' 'execute_rizin_command|=!ls' 'execute_rizin_command|o malloc://10'
+  'rizin_debug_command|o dbg://gh pr merge 3' 'execute_rizin_command|oo dbg://gh pr merge 3' 'cutter_command|oo+ dbg:///usr/bin/gh pr merge 3'
 )
 # what a debugger may still do there: inspect, break, step, run its program bare, escape to a shell the guard judges
 _REA_CONSOLE_OK=(
@@ -1926,6 +1931,14 @@ test_rea_tools_that_run_a_program_are_judged_as_a_shell_line() {
   # a pane outside the plane is held only to what its shell is held to
   assert_eq "$(_rea '' /tmp mcp__rea__capture_process_scenario '{"executable":"gh","arguments":["pr","merge","3"]}')" allow || { rm -rf "$T"; return 1; }
   assert_eq "$(_rea '' /tmp mcp__rea__gdb_console '{"session_id":"s","command":"run pr merge 3"}')" allow || { rm -rf "$T"; return 1; }
+  assert_eq "$(_rea '' /tmp mcp__rea__start_rizin_debug_session '{"path":"frida://spawn/usb//gh","inferior_tty":"/dev/pts/9"}')" allow || { rm -rf "$T"; return 1; }
+  # there, a rizin dbg:// open is still judged as the command line it starts: no pane posts a forge verdict
+  local c
+  for c in 'o dbg://gh pr review 3 --approve' 'pd 1; oo+ dbg:///usr/bin/gh pr review 3 -a' $'pd 1\noo dbg://gh pr review 3 -a'; do
+    _deny "$(_rea '' /tmp mcp__rea__execute_rizin_command "$(jq -cn --arg c "$c" '{path:"/bin/ls",command:$c}')")" "other: $c" || { rm -rf "$T"; return 1; }
+  done
+  _deny "$(_rea '' /tmp mcp__rea__start_rizin_debug_session '{"path":"dbg://gh pr review 3 --approve","inferior_tty":"/dev/pts/9"}')" 'other: dbg:// verdict' || { rm -rf "$T"; return 1; }
+  assert_eq "$(_rea '' /tmp mcp__rea__execute_rizin_command '{"path":"/bin/ls","command":"!echo o dbg://x"}')" allow || { rm -rf "$T"; return 1; }
   rm -rf "$T"
 }
 test_rea_debugger_commands_in_a_confined_pane_are_held_to_an_allowlist() {
@@ -1960,7 +1973,10 @@ test_rea_command_tools_with_unreadable_arguments_are_refused() {
            'instrument_with_frida {"mode":"spawn","program":"gh","argv":"pr"}' 'start_rizin_debug_session {}' \
            'gdb_console {"session_id":"s"}' 'rizin_debug_command {"command":["!ls"]}' \
            'capture_browser_scenario {"actions":[]}' 'capture_browser_scenario {"browser":{"mode":"launch"}}' \
-           'capture_browser_scenario {"browser":{"mode":"spawn","executable_path":"/bin/sh"}}'; do
+           'capture_browser_scenario {"browser":{"mode":"spawn","executable_path":"/bin/sh"}}' \
+           'start_rizin_debug_session {"path":"dbg://gh \"pr merge\" 3","inferior_tty":"/dev/pts/9"}' \
+           'start_rizin_debug_session {"path":"dbg://gh $(x)","inferior_tty":"/dev/pts/9"}' \
+           'start_rizin_debug_session {"path":"  ","inferior_tty":"/dev/pts/9"}'; do
     out="$(_rea solo "$T/repos/widget" "mcp__rea__${a%% *}" "${a#* }")"
     _deny "$out" "solo, unreadable: $a" || { rm -rf "$T"; return 1; }
     out="$(_rea '' /tmp "mcp__rea__${a%% *}" "${a#* }")"

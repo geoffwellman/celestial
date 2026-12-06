@@ -751,9 +751,14 @@ to a shell or debugger: `capture_process_scenario`,
 (`GUARD_REA_RUNS` in lib/guard.sh). Every adapter hands such a call to
 `guard-classify.sh mcp`, which reads it as the shell line it amounts to (the
 program and its arguments, in its working directory, with its environment;
-a debugger command with its shell escape - gdb `shell`/`!`, rizin `!`,
-`!!`, `#!pipe` - dropped and its pipes kept) and judges that line as it
-would the shell tool's, so a refused command is refused through REA too.
+a rizin debug session's path, which `rizin -d` splits at whitespace into a
+program and its arguments, `dbg://` or not - a path with a quote, backslash
+or expansion is refused, and any other URI names no program the guard can
+read; a debugger command with its shell escape - gdb `shell`/`!`, rizin `!`,
+`!!`, `#!pipe` - dropped, its pipes kept, and a rizin open of a `dbg://` URI
+(`o`/`oo dbg://prog args`) read as that command line) and judges that line
+as it would the shell tool's, so a refused command is refused through REA
+too.
 The call is recognised however the runtime spells it (`mcp__rea__<tool>` in
 claude and pi, `mcp__rea_<tool>` in omp, `mcp_rea_<tool>` in agy,
 `rea_<tool>` in OpenCode) and through agy's by-name `call_mcp_tool`; pi's
