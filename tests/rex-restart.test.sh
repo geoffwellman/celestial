@@ -31,24 +31,32 @@ repos:
 policy: { merge: self, pr: required }
 YAML
   # The fake Rex, except that while $FAKE_REX_DIR/sabotage names a mode a new
-  # terminal runs something else: `nostart` never writes the launch's pid;
-  # `deadpid` writes a pid that has already exited; `wedged` is `nostart`,
-  # after which every Rex call hangs (a wedged server or client).
+  # terminal (a new session's, or one split beside an old one) runs something
+  # else: `nostart` never writes the launch's pid; `deadpid` writes a pid that
+  # has already exited; `wedged` is `nostart`, after which every Rex call
+  # hangs (a wedged server or client).
   cat > "$RT/bin/rex" <<'SH'
 #!/bin/bash
 mode="$(cat "$FAKE_REX_DIR/sabotage" 2>/dev/null)"
 [ ! -e "$FAKE_REX_DIR/wedge" ] || exec sleep 8
-if [ "${1:-}" = new ] && [ -n "$mode" ]; then
+if { [ "${1:-}" = new ] || [ "${1:-}" = split ]; } && [ -n "$mode" ]; then
   args=(); for a in "$@"; do [ "$a" = -- ] && break; args+=("$a"); done
+  pidf="$(compgen -G "$CEL_REX_STATE/*.json.pending" | head -n 1)"; pidf="${pidf%.pending}.pid"
   case "$mode" in
     nostart) exec "$CEL_ROOT/tests/lib/fake-rex" "${args[@]}" -- /bin/true ;;
     wedged) "$CEL_ROOT/tests/lib/fake-rex" "${args[@]}" -- /bin/true; rc=$?; : > "$FAKE_REX_DIR/wedge"; exit "$rc" ;;
-    deadpid) exec "$CEL_ROOT/tests/lib/fake-rex" "${args[@]}" -- /bin/sh -c '(exit 0) & p=$!; wait "$p"; printf "%s" "$p" > "$1"' sh "$CEL_REX_STATE/$2.json.pid" ;;
+    deadpid) exec "$CEL_ROOT/tests/lib/fake-rex" "${args[@]}" -- /bin/sh -c '(exit 0) & p=$!; wait "$p"; printf "%s" "$p" > "$1"' sh "$pidf" ;;
   esac
 fi
 exec "$CEL_ROOT/tests/lib/fake-rex" "$@"
 SH
-  printf '#!/bin/bash\nexec sleep 300\n' > "$RT/bin/runtime"
+  # The runtime; while $RT/die exists a new one exits just after it starts
+  # (past its launch, before its settle).
+  cat > "$RT/bin/runtime" <<SH
+#!/bin/bash
+[ ! -e "$RT/die" ] || { sleep 0.3; exit 1; }
+exec sleep 300
+SH
   cat > "$RT/bin/herdr" <<'SH'
 #!/bin/bash
 [ "$*" = 'agent list' ] || { echo 'unexpected Herdr action' >&2; exit 1; }
@@ -77,43 +85,182 @@ _rr_idle() { # <name>: a live receipt the restart may replace
   tmp="$(mktemp "$CEL_REX_STATE/.idle.XXXXXX")"
   jq '.agent_status = "idle"' "$f" > "$tmp" && mv "$tmp" "$f"
 }
+_rr_field() { jq -r "$2" "$CEL_REX_STATE/$1.json"; }
+_rr_guests() { # <session> <n>: n reviewer windows, each with a live program, in that session
+  local i
+  for ((i = 1; i <= $2; i++)); do
+    "$CEL_REX_BIN" window new -s "$1" "widget-pr-$i-review" --cwd "$RT" --shell=none --keep-open --focus=false --json -- sleep 300 >/dev/null || return 1
+  done
+}
+_rr_topology() { # <session> -> one line per window: id label blocks...
+  jq -r --arg s "$1" '.sessions[] | select(.session_id == $s) | .windows[] | [.window_id, .label, (.layers[].blocks[].block_id)] | join(" ")' "$FAKE_REX_DIR/state.json"
+}
+_rr_block_alive() { kill -0 "$(jq -r --arg b "$1" '.pids[$b]' "$FAKE_REX_DIR/state.json")" 2>/dev/null; }
+_rr_calls_since() { tail -n +"$(( $1 + 1 ))" "$FAKE_REX_DIR/calls"; }
 
 test_rex_core_restart_from_herdr_default_relaunches_in_rex() {
   _rr_setup
-  local out old
+  local out old session window block
   out="$(cmd_run core --session-backend rex --fresh 2>&1)" || { echo "$out"; _rr_down; return 1; }
   _rr_idle core || { _rr_down; return 1; }
-  old="$(jq -r .pid "$CEL_REX_STATE/core.json")"
+  old="$(_rr_field core .pid)"; session="$(_rr_field core .rex_session)"
+  window="$(_rr_field core .rex_window)"; block="$(_rr_field core .rex_block)"
   out="$( (unset CEL_SESSION_BACKEND; cmd_run core --restart --fresh --dry-run) 2>&1)" || { echo "$out"; _rr_down; return 1; }
-  assert_contains "$out" 'rex block close <owned terminal>; rex new core'
+  assert_contains "$out" "rex split -s $session -b $block --cwd " || { _rr_down; return 1; }
+  assert_contains "$out" "; rex block close -s $session -w $window $block" || { _rr_down; return 1; }
   assert_contains "$out" 'exec env CEL_ROLE=core'
   out="$( (unset CEL_SESSION_BACKEND; cmd_run core --restart --fresh) 2>&1)" || { echo "$out"; _rr_down; return 1; }
   _rex_live "$CEL_REX_STATE/core.json" || { echo "$out"; echo 'core is not live after its restart'; _rr_down; return 1; }
-  [ "$(jq -r .pid "$CEL_REX_STATE/core.json")" != "$old" ] || { echo 'core was not relaunched'; _rr_down; return 1; }
+  [ "$(_rr_field core .pid)" != "$old" ] || { echo 'core was not relaunched'; _rr_down; return 1; }
   ! kill -0 "$old" 2>/dev/null || { echo 'the old core survived'; _rr_down; return 1; }
+  assert_eq "$(_rr_field core '[.rex_session, .rex_window] | @tsv')" "$(printf '%s\t%s' "$session" "$window")" || { _rr_down; return 1; }
   _rr_down
 }
 
-test_rex_core_restart_whose_terminal_never_starts_closes_it_and_says_how_back() {
+# THE COMPLAINT: a product agent whose session also holds its reviewers'
+# windows, restarted. It comes back in that same session and its own window -
+# same session id, label and window - beside its old terminal, which then
+# closes; no `rex new`, so no second session with its label; every reviewer
+# window and program is untouched.
+test_rex_restart_with_its_session_alive_comes_back_in_place() {
   _rr_setup
-  local out rc=0
+  local out old session window oldblock block calls before after
+  out="$(cd "$RT/ws" && cmd_run solo --product widget --session-backend rex --fresh 2>&1)" || { echo "$out"; _rr_down; return 1; }
+  _rr_idle widget-orch || { ls "$CEL_REX_STATE"; _rr_down; return 1; }
+  old="$(_rr_field widget-orch .pid)"; session="$(_rr_field widget-orch .rex_session)"
+  window="$(_rr_field widget-orch .rex_window)"; oldblock="$(_rr_field widget-orch .rex_block)"
+  _rr_guests "$session" 2 || { _rr_down; return 1; }
+  before="$(_rr_topology "$session" | grep -v "^$window ")"
+  local wl; wl="$(_rr_topology "$session" | grep "^$window ")"; wl="${wl% "$oldblock"}"
+  calls="$(wc -l < "$FAKE_REX_DIR/calls")"
+  out="$( (unset CEL_SESSION_BACKEND; cd "$RT/ws" && cmd_run solo --product widget --restart --fresh) 2>&1)" || { echo "$out"; _rr_down; return 1; }
+  assert_contains "$out" "In place: back in window $window" || { _rr_down; return 1; }
+  _rex_live "$CEL_REX_STATE/widget-orch.json" || { echo "$out"; echo 'widget-orch is not live after its restart'; _rr_down; return 1; }
+  ! kill -0 "$old" 2>/dev/null || { echo 'the old runtime survived'; _rr_down; return 1; }
+  block="$(_rr_field widget-orch .rex_block)"
+  [ "$block" != "$oldblock" ] || { echo 'no new terminal'; _rr_down; return 1; }
+  assert_eq "$(_rr_field widget-orch '[.rex_session, .rex_window, .rex_scope, .rex_reap, .pane_id] | @tsv')" \
+    "$(printf '%s\t%s\tsession\tblock\trex/%s/%s' "$session" "$window" "$session" "$block")" || { _rr_down; return 1; }
+  # one session; its own window kept, now holding only the new terminal
+  assert_eq "$(jq '.sessions | length' "$FAKE_REX_DIR/state.json")" 1 || { _rr_down; return 1; }
+  assert_eq "$(_rr_topology "$session" | grep "^$window ")" "$wl $block" || { _rr_down; return 1; }
+  # the reviewer windows exactly as they were, their programs alive
+  after="$(_rr_topology "$session" | grep -v "^$window ")"
+  assert_eq "$after" "$before" || { _rr_down; return 1; }
+  local b
+  for b in $(awk '{ print $3 }' <<<"$after"); do _rr_block_alive "$b" || { echo "reviewer terminal $b was ended"; _rr_down; return 1; }; done
+  # split beside the old terminal, then only that terminal closed
+  _rr_calls_since "$calls" | grep -q "^new " && { echo 'a new session was opened'; _rr_calls_since "$calls"; _rr_down; return 1; }
+  _rr_calls_since "$calls" | grep -qx "split -s $session -b $oldblock --cwd .* --shell=none --keep-open --focus=false --json -- /bin/bash .*" \
+    || { echo 'not split beside its old terminal'; _rr_calls_since "$calls"; _rr_down; return 1; }
+  _rr_calls_since "$calls" | grep -qx "block close -s $session -w $window $oldblock" \
+    || { echo 'its old terminal was not closed'; _rr_calls_since "$calls"; _rr_down; return 1; }
+  _rr_calls_since "$calls" | grep -E -q "^(kill|window close) " && { echo 'more than its old terminal was closed'; _rr_calls_since "$calls"; _rr_down; return 1; }
+  [ ! -e "$CEL_REX_STATE/widget-orch.json.replacing" ] && [ ! -e "$CEL_REX_STATE/widget-orch.json.pending" ] \
+    || { echo 'launch markers left behind'; _rr_down; return 1; }
+  _rr_down
+}
+
+# A relaunch of a dead agent whose session still holds its kept-open terminal
+# and its reviewers comes back there too: never a second session.
+test_rex_relaunch_of_a_dead_agent_comes_back_into_its_session() {
+  _rr_setup
+  local out session window oldblock
+  out="$(cd "$RT/ws" && cmd_run solo --product widget --session-backend rex --fresh 2>&1)" || { echo "$out"; _rr_down; return 1; }
+  session="$(_rr_field widget-orch .rex_session)"; window="$(_rr_field widget-orch .rex_window)"; oldblock="$(_rr_field widget-orch .rex_block)"
+  _rr_guests "$session" 1 || { _rr_down; return 1; }
+  local wl; wl="$(_rr_topology "$session" | grep "^$window ")"; wl="${wl% "$oldblock"}"
+  kill "$(_rr_field widget-orch .pid)"
+  local i; for ((i = 0; i < 50; i++)); do _rex_live "$CEL_REX_STATE/widget-orch.json" || break; sleep 0.1; done
+  out="$( (unset CEL_SESSION_BACKEND; cd "$RT/ws" && cmd_run solo --product widget --session-backend rex --fresh) 2>&1)" || { echo "$out"; _rr_down; return 1; }
+  _rex_live "$CEL_REX_STATE/widget-orch.json" || { echo "$out"; _rr_down; return 1; }
+  assert_eq "$(jq '.sessions | length' "$FAKE_REX_DIR/state.json")" 1 || { _rr_down; return 1; }
+  assert_eq "$(_rr_field widget-orch '[.rex_session, .rex_window] | @tsv')" "$(printf '%s\t%s' "$session" "$window")" || { _rr_down; return 1; }
+  # its finished old terminal closed, the new one alone in its window
+  assert_eq "$(_rr_topology "$session" | grep "^$window ")" "$wl $(_rr_field widget-orch .rex_block)" || { _rr_down; return 1; }
+  _rr_down
+}
+
+# Only a session that is gone gets a new one, and that is said.
+test_rex_restart_with_its_session_gone_opens_a_new_one_and_says_so() {
+  _rr_setup
+  local out session
+  out="$(cd "$RT/ws" && cmd_run solo --product widget --session-backend rex --fresh 2>&1)" || { echo "$out"; _rr_down; return 1; }
+  session="$(_rr_field widget-orch .rex_session)"
+  "$CEL_REX_BIN" kill "$session"
+  local i; for ((i = 0; i < 50; i++)); do _rex_live "$CEL_REX_STATE/widget-orch.json" || break; sleep 0.1; done
+  out="$( (unset CEL_SESSION_BACKEND; cd "$RT/ws" && cmd_run solo --product widget --restart --fresh --session-backend rex --dry-run) 2>&1)" || { echo "$out"; _rr_down; return 1; }
+  assert_contains "$out" "(Rex session $session of widget-orch is gone: it opens in a new session)" || { _rr_down; return 1; }
+  assert_contains "$out" 'rex new widget-orch --cwd ' || { _rr_down; return 1; }
+  out="$( (unset CEL_SESSION_BACKEND; cd "$RT/ws" && cmd_run solo --product widget --restart --fresh --session-backend rex) 2>&1)" || { echo "$out"; _rr_down; return 1; }
+  assert_contains "$out" "session $session of widget-orch is gone - widget-orch opens in a new session" || { _rr_down; return 1; }
+  _rex_live "$CEL_REX_STATE/widget-orch.json" || { echo "$out"; _rr_down; return 1; }
+  [ "$(_rr_field widget-orch .rex_session)" != "$session" ] || { echo 'not a new session'; _rr_down; return 1; }
+  assert_eq "$(_rr_field widget-orch '.rex_reap // "-"')" - || { _rr_down; return 1; }
+  grep -q '^new widget-orch ' "$FAKE_REX_DIR/calls" || { _rr_down; return 1; }
+  _rr_down
+}
+
+# A RELAUNCH THAT FAILS IN PLACE CLOSES ONLY ITS OWN TERMINAL. Before its old
+# terminal closes (its runtime never started), the agent keeps running and
+# that is said; after (its runtime died before its settle), its own new
+# terminal is reaped - never the session, which still holds the reviewers.
+test_rex_restart_in_place_that_fails_closes_only_its_own_terminal() {
+  _rr_setup
+  local out rc=0 old session window oldblock before
+  out="$(cd "$RT/ws" && cmd_run solo --product widget --session-backend rex --fresh 2>&1)" || { echo "$out"; _rr_down; return 1; }
+  _rr_idle widget-orch || { _rr_down; return 1; }
+  old="$(_rr_field widget-orch .pid)"; session="$(_rr_field widget-orch .rex_session)"
+  window="$(_rr_field widget-orch .rex_window)"; oldblock="$(_rr_field widget-orch .rex_block)"
+  _rr_guests "$session" 2 || { _rr_down; return 1; }
+  before="$(_rr_topology "$session")"
+  printf nostart > "$FAKE_REX_DIR/sabotage"
+  out="$( (unset CEL_SESSION_BACKEND; cd "$RT/ws" && cmd_run solo --product widget --restart --fresh) 2>&1)" || rc=$?
+  rm -f "$FAKE_REX_DIR/sabotage"
+  [ "$rc" != 0 ] || { echo "a relaunch that never started reported success: $out"; _rr_down; return 1; }
+  assert_contains "$out" 'opened but has not started its runtime' || { _rr_down; return 1; }
+  assert_contains "$out" "widget-orch was NOT stopped and still runs in rex/$session/$oldblock" || { _rr_down; return 1; }
+  _rex_live "$CEL_REX_STATE/widget-orch.json" || { echo 'the running agent was stopped'; _rr_down; return 1; }
+  assert_eq "$(_rr_field widget-orch .pid)" "$old" || { _rr_down; return 1; }
+  assert_eq "$(_rr_topology "$session")" "$before" || { _rr_down; return 1; }
+  [ ! -e "$CEL_REX_STATE/widget-orch.json.pending" ] && [ ! -e "$CEL_REX_STATE/widget-orch.json.replacing" ] \
+    || { echo 'launch markers left behind'; _rr_down; return 1; }
+  ! compgen -G "$CEL_REX_STATE/.launch.*" >/dev/null || { echo 'the private launch script was left behind'; _rr_down; return 1; }
+  # Its runtime dies after the launch: the reap closes its new terminal alone.
+  : > "$RT/die"; rc=0
+  out="$( (unset CEL_SESSION_BACKEND; cd "$RT/ws" && cmd_run solo --product widget --restart --fresh) 2>&1)" || rc=$?
+  [ "$rc" != 0 ] || { echo "a relaunch that died reported success: $out"; _rr_down; return 1; }
+  assert_contains "$out" 'its Rex terminal was closed and nothing of widget-orch is running' || { _rr_down; return 1; }
+  assert_contains "$out" 'Bring it back with: cel agent start solo --product widget --workspace alpha --session-backend rex' || { _rr_down; return 1; }
+  assert_eq "$(jq '.sessions | length' "$FAKE_REX_DIR/state.json")" 1 || { _rr_down; return 1; }
+  assert_eq "$(_rr_topology "$session")" "$(grep -v "^$window " <<<"$before")" || { _rr_down; return 1; }
+  grep -E -q "^(kill|window close) " "$FAKE_REX_DIR/calls" && { echo 'more than its own terminal was closed'; cat "$FAKE_REX_DIR/calls"; _rr_down; return 1; }
+  [ ! -e "$CEL_REX_STATE/widget-orch.json" ] || { echo 'the dead receipt was left'; _rr_down; return 1; }
+  _rr_down
+}
+
+test_rex_core_restart_whose_terminal_never_starts_leaves_it_running() {
+  _rr_setup
+  local out rc=0 old
   out="$(cmd_run core --session-backend rex --fresh 2>&1)" || { echo "$out"; _rr_down; return 1; }
   _rr_idle core || { _rr_down; return 1; }
+  old="$(_rr_field core .pid)"
   printf nostart > "$FAKE_REX_DIR/sabotage"
   out="$( (unset CEL_SESSION_BACKEND; cmd_run core --restart --fresh) 2>&1)" || rc=$?
   [ "$rc" != 0 ] || { echo "a relaunch that never started reported success: $out"; _rr_down; return 1; }
   assert_contains "$out" 'opened but has not started its runtime'
-  assert_contains "$out" 'its Rex terminal was closed'
-  assert_contains "$out" 'Bring it back with: cel agent start core --session-backend rex'
-  assert_eq "$(_rr_terminals)" 0
-  [ ! -e "$CEL_REX_STATE/core.json.pending" ] && [ ! -e "$CEL_REX_STATE/core.json" ] || { echo 'launch markers left behind'; _rr_down; return 1; }
+  assert_contains "$out" 'it was closed - core was NOT stopped and still runs in rex/'
+  assert_eq "$(_rr_terminals)" 1
+  assert_eq "$(_rr_field core .pid)" "$old"
+  [ ! -e "$CEL_REX_STATE/core.json.pending" ] || { echo 'launch markers left behind'; _rr_down; return 1; }
   # The terminal never ran its one-shot script, which deletes itself only when
   # run: the abandon removes it.
   ! compgen -G "$CEL_REX_STATE/.launch.*" >/dev/null || { echo 'the private launch script was left behind'; _rr_down; return 1; }
-  # Nothing is left to refuse the line the restart named.
+  # Nothing is left to refuse the next restart.
   rm -f "$FAKE_REX_DIR/sabotage"
-  out="$( (unset CEL_SESSION_BACKEND; cmd_run core --session-backend rex --fresh) 2>&1)" || { echo "$out"; _rr_down; return 1; }
+  out="$( (unset CEL_SESSION_BACKEND; cmd_run core --restart --fresh) 2>&1)" || { echo "$out"; _rr_down; return 1; }
   _rex_live "$CEL_REX_STATE/core.json" || { echo 'core did not come back'; _rr_down; return 1; }
+  [ "$(_rr_field core .pid)" != "$old" ] || { echo 'core was not relaunched'; _rr_down; return 1; }
   _rr_down
 }
 
@@ -135,12 +282,14 @@ test_rex_abandon_with_a_wedged_rex_ends_on_its_deadline() {
   # 5s waiting for the runtime's pid, then at most 1s of bounded Rex calls.
   [ "$took" -le 9 ] || { echo "the abandon waited ${took}s on a wedged Rex: $out"; _rr_down; return 1; }
   assert_contains "$out" 'opened but has not started its runtime'
-  assert_contains "$out" 'its Rex terminal could not be closed'
+  assert_contains "$out" 'could not be closed'
+  assert_contains "$out" 'core was NOT stopped'
   [ -e "$CEL_REX_STATE/core.json.pending" ] || { echo 'the pending marker of an unclosed terminal was removed'; _rr_down; return 1; }
+  [ -e "$CEL_REX_STATE/core.json" ] || { echo 'the running agent lost its receipt'; _rr_down; return 1; }
   _rr_down
 }
 
-test_rex_lane_restart_whose_runtime_died_at_birth_closes_it_and_names_the_lane() {
+test_rex_lane_restart_whose_runtime_died_at_birth_leaves_the_lane_running() {
   _rr_setup
   local out rc=0
   out="$(cd "$RT/ws" && cmd_run solo --product widget --lane ui --session-backend rex --fresh 2>&1)" || { echo "$out"; _rr_down; return 1; }
@@ -149,9 +298,9 @@ test_rex_lane_restart_whose_runtime_died_at_birth_closes_it_and_names_the_lane()
   out="$( (unset CEL_SESSION_BACKEND; cd "$RT/ws" && cmd_run solo --product widget --lane ui --restart --fresh) 2>&1)" || rc=$?
   [ "$rc" != 0 ] || { echo "a relaunch that died at birth reported success: $out"; _rr_down; return 1; }
   assert_contains "$out" 'exited during startup'
-  assert_contains "$out" 'its Rex terminal was closed'
-  assert_contains "$out" 'Bring it back with: cel agent start solo --product widget --lane ui --workspace alpha --session-backend rex'
-  assert_eq "$(_rr_terminals)" 0
+  assert_contains "$out" 'widget-ui was NOT stopped and still runs in rex/'
+  _rex_live "$CEL_REX_STATE/widget-ui.json" || { echo 'the lane was stopped'; _rr_down; return 1; }
+  assert_eq "$(_rr_terminals)" 1
   _rr_down
 }
 

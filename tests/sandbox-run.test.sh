@@ -47,7 +47,10 @@ YAML
   git init -q -b main "$RT/ws/repos/widget" && printf 'one\n' > "$RT/ws/repos/widget/README" \
     && git -C "$RT/ws/repos/widget" add README && git -C "$RT/ws/repos/widget" commit -qm one || return 1
   # Rex: the window runs its private launch script in the background, in a
-  # session of its own as a terminal is, recorded before `new` returns.
+  # session of its own as a terminal is, recorded before `new` returns. It
+  # keeps no sessions, so a relaunch's session check (`ls`) finds the earlier
+  # one gone and opens a new session; coming back into a session that is
+  # still there is tests/rex-restart.test.sh's.
   cat > "$RT/bin/rex" <<'SH'
 #!/bin/bash
 case "$1" in
@@ -59,6 +62,7 @@ case "$1" in
     (cd "$cwd" && exec setsid "$@") >/dev/null 2>&1 </dev/null &
     printf '%s\n' "$!" >> "$SRUN_STARTED"
     printf '{"session_id":"session:test","initial_windows":[{"block_ids":["block:test"]}]}' ;;
+  ls) printf '{"sessions":[]}' ;;
   *) exit 1 ;;
 esac
 SH

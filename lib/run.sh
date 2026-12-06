@@ -1549,7 +1549,7 @@ _run_core() { # <profile> <model-opt> <thinking-opt> <dry-run> <restart> <fresh>
   fi
   if [ "${session_backend:-herdr}" = rex ]; then
     if [ "$dry" = 1 ]; then
-      printf 'rex new core --cwd %s --shell=none -- <private launch script: %s%s>\n' "$cwd" "$(_rex_launch_line "$runtime" "$dry_envprefix" "$runtime" run)" "$(_run_dry_agent_args)"
+      rex_launch_plan core "$cwd" "$label" "$(_rex_launch_line "$runtime" "$dry_envprefix" "$runtime" run)$(_run_dry_agent_args)"
     else
       _rex_launch core "$runtime" "$cwd" "$label" "$envprefix" "${AGENT_ARGS[@]}" || return $?
     fi
@@ -2245,25 +2245,27 @@ _run_restart_back() { # <role> <agent-name> -> one sentence
 # shell, and start the current launch line there under the same name.
 # A Rex agent is stopped only once its relaunch line has passed its own
 # launcher's admission (rex_launch_check): a line that would be refused leaves
-# the agent running. A relaunch that still fails - its terminal never started
-# the runtime (_rex_launch), or the runtime died before admission
-# (rex_launch_settle) - takes its terminal with it, and the restart says so
-# and how to bring the agent back.
+# the agent running. It comes back in its own Rex session and window, beside
+# its old terminal, which closes once the new one has started (_rex_launch);
+# only a session that is gone gets a new one, and says so. A relaunch that
+# fails before its old terminal closes leaves the agent running and says so.
+# One that still fails after - the runtime died before admission
+# (rex_launch_settle) - takes its own terminal with it, and the restart says
+# so and how to bring the agent back.
 _run_restart_in_place() { # <role> <pane> <label> <envprefix> <dry-envprefix> <prefix-required> <dry-run> <agent-name> <runtime> <cwd>
   local role="$1" pane="$2" label="$3" envprefix="$4" dry_envprefix="$5" prefix_required="$6"
   local dry_run="$7" agent_name="$8" runtime="$9" cwd="${10}"
   case "$pane" in rex/*)
     if [ "$dry_run" = 1 ]; then
-      printf 'rex block close <owned terminal>; rex new %s --cwd %s --shell=none -- <private launch script: %s%s>\n' \
-        "$agent_name" "$cwd" "$(_rex_launch_line "$runtime" "$dry_envprefix" "$runtime" run)" "$(_run_dry_agent_args)"
+      rex_launch_plan "$agent_name" "$cwd" "$label" \
+        "$(_rex_launch_line "$runtime" "$dry_envprefix" "$runtime" run)$(_run_dry_agent_args)" "$pane"
       return 0
     fi
     local back src=0
     back="$(_run_restart_back "$role" "$agent_name")"
     rex_launch_check "$agent_name" "$runtime" "$cwd" "$envprefix" "${AGENT_ARGS[@]}" \
       || die "cel agent start $role --restart: the relaunch line of $agent_name was refused by its launcher - $agent_name was NOT stopped and still runs in $pane"
-    rex_agent_stop "$pane" || die "cel agent start: could not stop Rex terminal $pane"
-    _rex_launch "$agent_name" "$runtime" "$cwd" "$label" "$envprefix" "${AGENT_ARGS[@]}" || src=$?
+    _REX_REPLACE="$pane" _rex_launch "$agent_name" "$runtime" "$cwd" "$label" "$envprefix" "${AGENT_ARGS[@]}" || src=$?
     [ "$src" != 0 ] || { rex_launch_settle "$agent_name" "$runtime" || src=$?; }
     case "$src" in
       0) return 0 ;;
@@ -3992,7 +3994,7 @@ $(_run_reviewer_focus_brief "$repo" "$pr" "$review_focus")"
           "$host_session" "$agent_name" "$cwd" "$dry_line" "$(_run_dry_agent_args)"
       else
         [ -z "$_REX_HOST" ] || printf '(%s has no provable live Rex session: %s opens in a session of its own)\n' "$_REX_HOST" "$agent_name"
-        printf 'rex new %s --cwd %s --shell=none -- <private launch script: %s%s>\n' "$agent_name" "$cwd" "$dry_line" "$(_run_dry_agent_args)"
+        rex_launch_plan "$agent_name" "$cwd" "$label" "$dry_line$(_run_dry_agent_args)"
       fi
       return 0
     fi
