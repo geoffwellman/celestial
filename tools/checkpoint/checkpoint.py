@@ -18,6 +18,10 @@ THE INPUT is gathered by lib/checkpoint.sh, never by the change being judged:
               changes_rounds, gate_failures, checks (green | red | pending |
               unknown), approval (approved | changes | pending | unknown),
               qa (approved | changes | blocked | pending | none), afk
+  repo_dir,   the checkout and the base commit: the base's test files are read
+  base_sha    from there for the helpers they define and call (a new call
+              stands in for removed assertions only when it is one of those)
+  test_symbols  {defined, called} given directly instead (tests)
 
 THE RULES (r1, every number a starting value - docs/checkpoint.md):
 
@@ -39,6 +43,7 @@ or remove a built-in floor.
 import json
 import os
 import re
+import subprocess
 import sys
 
 sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "release"))
@@ -345,13 +350,18 @@ LOOSE = re.compile(
     r"|\.includes\(|\bcontains\(|\brequire\.(?:True|NotNil|Contains)\b|\bassert\.(?:True|NotNil|Contains)\b")
 TOLERANCE = re.compile(r"timeout|tolerance|epsilon|retries|retry|toBeCloseTo|rtol|atol|delta|threshold|sleep|wait", I)
 NUMBER = re.compile(r"\d+(?:\.\d+)?")
-# A statement that calls a function: `expectSum(1, 2, 3);`, `await check.all(x)`,
-# `_ck_assert_sum 1 2 3` (a shell helper). Moving assertions into a helper
-# leaves a call like this where they were.
+# A statement that calls a function: `expectSum(1, 2, 3);`, `await check.all(x)`
+# (group `call`), `_ck_assert_sum 1 2 3` (a shell helper, group `cmd`).
 HELPER_CALL = re.compile(
     r"^\s*(?:await\s+)?(?!(?:if|for|while|switch|catch|function|elif|with|return|def|fn)\b)"
-    r"(?:[A-Za-z_$][\w$]*\.)*[A-Za-z_$][\w$]*!?\s*\("
-    r"|^\s*_?[a-z][a-z0-9]*(?:_[a-z0-9]+)+(?:\s|$)")
+    r"(?P<call>(?:[A-Za-z_$][\w$]*\.)*[A-Za-z_$][\w$]*)!?\s*\("
+    r"|^\s*(?P<cmd>_?[a-z][a-z0-9]*(?:_[a-z0-9]+)+)(?:\s|$)")
+# Where the test files define a function, and where they call one.
+DEF_RE = re.compile(
+    r"(?:\bfunction\s*\*?\s+|\bdef\s+|\bfn\s+|\b(?:const|let|var)\s+)([A-Za-z_$][\w$]*)"
+    r"(?=\s*(?:\(|=\s*(?:async\s*)?(?:function\b|\(|[A-Za-z_$][\w$]*\s*=>)))"
+    r"|^\s*(?:function\s+)?([A-Za-z_][\w-]*)\s*\(\)\s*\{?", re.M)
+CALL_RE = re.compile(r"([A-Za-z_$][\w$]*(?:\.[A-Za-z_$][\w$]*)*)\s*\(")
 # The frameworks' own assertions: a line that is one of these is an
 # assertion, never a helper standing in for some.
 BUILTIN_ASSERT = re.compile(
@@ -363,9 +373,70 @@ def _count(rx, lines):
     return sum(1 for line in lines if rx.search(line))
 
 
-def scan_tests(files, paths):
-    """What the change does to its tests: [(path, what)]."""
+def _symbols_in(text, defined, called):
+    for m in DEF_RE.finditer(text):
+        defined.add(m.group(1) or m.group(2))
+    called.update(CALL_RE.findall(text))
+
+
+def base_test_symbols(repo_dir, rev, base_files, paths, max_blob=512 << 10, max_total=32 << 20):
+    """The functions the base branch's test files define, and the ones they
+    call: what a new call in a test must be to stand in for assertions. Read
+    blob by blob through `git cat-file`, small blobs only, within a total cap."""
+    defined, called = set(), set()
+    tests = [p for p in base_files if paths.test(p) and "\n" not in p][:5000]
+    if not repo_dir or not rev or not tests:
+        return defined, called
+    git = ["git", "-C", repo_dir, "cat-file"]
+    try:
+        check = subprocess.run(git + ["--batch-check"], input="".join(f"{rev}:{p}\n" for p in tests).encode(),
+                               capture_output=True, timeout=30).stdout.decode("utf-8", "replace").splitlines()
+        want, total = [], 0
+        for line in check:
+            parts = line.split()
+            if len(parts) == 3 and parts[1] == "blob" and int(parts[2]) <= max_blob and total + int(parts[2]) <= max_total:
+                want.append(parts[0])
+                total += int(parts[2])
+        if not want:
+            return defined, called
+        out = subprocess.run(git + ["--batch"], input="".join(f"{s}\n" for s in want).encode(),
+                             capture_output=True, timeout=30).stdout
+    except (OSError, subprocess.SubprocessError, ValueError):
+        return defined, called
+    i = 0
+    while i < len(out):
+        nl = out.find(b"\n", i)
+        if nl < 0:
+            break
+        head = out[i:nl].split()
+        if len(head) != 3:
+            break
+        size = int(head[2])
+        _symbols_in(out[nl + 1:nl + 1 + size].decode("utf-8", "replace"), defined, called)
+        i = nl + 1 + size + 1
+    return defined, called
+
+
+def _helper(line, defined, called):
+    """A new call that stands in for assertions: one the test files define,
+    or (a function call) one they already call. A framework assertion is not."""
+    m = HELPER_CALL.search(line)
+    if not m or BUILTIN_ASSERT.search(line) or TEST_DECL.search(line):
+        return False
+    if m.group("cmd"):
+        return m.group("cmd") in defined
+    name = m.group("call")
+    return name.rsplit(".", 1)[-1] in defined or name in called
+
+
+def scan_tests(files, paths, symbols=(frozenset(), frozenset())):
+    """What the change does to its tests: [(path, what)]. <symbols> is the
+    base's (defined, called) from base_test_symbols."""
     out = []
+    defined, called = set(symbols[0]), set(symbols[1])
+    for f in files:  # a helper the change itself adds to its tests counts as defined
+        if paths.test(f["path"]) and f["status"] != "deleted":
+            _symbols_in("\n".join(f["added"]), defined, set())
     for f in files:
         path = f["path"]
         if f["status"] == "renamed" and f["old_path"] and paths.test(f["old_path"]) and not paths.test(path):
@@ -383,10 +454,9 @@ def scan_tests(files, paths):
         if skips > 0:
             out.append((path, f"added {skips} skip/only/todo/xfail marker(s)"))
         # Fewer assertions is a finding unless the change also added a call
-        # where they went - assertions moved into a helper, not deleted.
+        # to a test helper where they went - assertions moved, not deleted.
         fewer = _count(ASSERTION, f["removed"]) - _count(ASSERTION, f["added"])
-        helpers = sum(1 for line in f["added"]
-                      if HELPER_CALL.search(line) and not BUILTIN_ASSERT.search(line) and not TEST_DECL.search(line))
+        helpers = sum(1 for line in f["added"] if _helper(line, defined, called))
         if fewer > 0 and helpers == 0:
             out.append((path, f"{fewer} fewer assertion(s)"))
         if (_count(EXACT, f["removed"]) > _count(EXACT, f["added"])
@@ -581,7 +651,13 @@ def evaluate(inp):
             if LOG_CALL.search(line) and personal.search(line):
                 hit("privacy-logs", p, f"logs or sends a personal field: {line}")
 
-    for path, what in scan_tests(files, paths):
+    # the base's test helpers: given (tests), or read from the repo at the base
+    ts = inp.get("test_symbols")
+    if isinstance(ts, dict):
+        symbols = (set(ts.get("defined") or []), set(ts.get("called") or []))
+    else:
+        symbols = base_test_symbols(inp.get("repo_dir"), inp.get("base_sha"), inp.get("base_files") or [], paths)
+    for path, what in scan_tests(files, paths, symbols):
         hit("ship-tests", path, what)
     for path, what in scan_deps(files):
         hit("access-deps", path, what)

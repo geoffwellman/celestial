@@ -29,10 +29,12 @@ _ck_ren() { # <from> <to> - a pure rename, as git -M writes one
   printf 'diff --git a/%s b/%s\nsimilarity index 100%%\nrename from %s\nrename to %s\n' "$1" "$2" "$1" "$2"
 }
 # The call on a diff. Facts default to a land's: own PR, green, approved.
-_ck_eval() { # <diff> [facts] [overlay] [repo_rules] [base_files JSON]
-  jq -n --arg d "$1" --argjson f "${2:-{\}}" --argjson o "${3:-null}" --argjson r "${4:-null}" --argjson b "${5:-[]}" '
+_ck_eval() { # <diff> [facts] [overlay] [repo_rules] [base_files JSON] [test_symbols JSON]
+  jq -n --arg d "$1" --argjson f "${2:-{\}}" --argjson o "${3:-null}" --argjson r "${4:-null}" --argjson b "${5:-[]}" \
+    --argjson s "${6:-null}" '
     {diff: $d, base_files: $b, overlay: $o, repo_rules: $r,
-     facts: ({author_kind: "own", checks: "green", approval: "approved", qa: "none", afk: false} + $f)}' \
+     facts: ({author_kind: "own", checks: "green", approval: "approved", qa: "none", afk: false} + $f)}
+    + (if $s == null then {} else {test_symbols: $s} end)' \
     | python3 "$CEL_ROOT/tools/checkpoint/checkpoint.py" evaluate
 }
 _floor_of() { jq -r --arg c "$2" '[.floors[] | select(.case == $c) | .floor] | first // "none"' <<<"$1"; }
@@ -175,18 +177,43 @@ test_test_scanner_ignores_in_diff_suppression_comments() {
   assert_eq "$(_floor_of "$out" data-destructive)" ask || return 1
 }
 
-# Moving assertions into a helper is not losing them; deleting them is.
+# Moving assertions into a helper is not losing them; deleting them is. A
+# helper is a function the test files define (at the base, or in the change)
+# or already call - not any call at all.
 test_test_scanner_tells_a_helper_call_from_a_deleted_assertion() {
-  local out
-  out="$(_ck_eval "$(_ck_mod tests/sum.test.ts ' it("adds", () => {' '-  expect(sum(1, 2)).toBe(3);' '-  expect(sum(2, 2)).toBe(4);' '+  expectSums([[1, 2, 3], [2, 2, 4]]);' ' });')")" || return 1
+  local out base='{"defined": ["expectSums", "_check_sums"], "called": ["expect", "sum"]}'
+  out="$(_ck_eval "$(_ck_mod tests/sum.test.ts ' it("adds", () => {' '-  expect(sum(1, 2)).toBe(3);' '-  expect(sum(2, 2)).toBe(4);' '+  expectSums([[1, 2, 3], [2, 2, 4]]);' ' });')" '{}' null null '[]' "$base")" || return 1
   assert_eq "$(_floor_of "$out" ship-tests)" none || { jq -c '.floors' <<<"$out"; return 1; }
-  out="$(_ck_eval "$(_ck_mod tests/sum.test.sh ' test_adds() {' '-  assert_eq "$(sum 1 2)" 3' '-  assert_eq "$(sum 2 2)" 4' '+  _check_sums "1 2 3" "2 2 4"' ' }')")" || return 1
+  out="$(_ck_eval "$(_ck_mod tests/sum.test.sh ' test_adds() {' '-  assert_eq "$(sum 1 2)" 3' '-  assert_eq "$(sum 2 2)" 4' '+  _check_sums "1 2 3" "2 2 4"' ' }')" '{}' null null '[]' "$base")" || return 1
   assert_eq "$(_floor_of "$out" ship-tests)" none || { jq -c '.floors' <<<"$out"; return 1; }
-  out="$(_ck_eval "$(_ck_mod tests/sum.test.ts ' it("adds", () => {' '-  expect(sum(1, 2)).toBe(3);' '-  expect(sum(2, 2)).toBe(4);' '+  // covered elsewhere' ' });')")" || return 1
+  # a helper the change itself defines in the tests counts too
+  out="$(_ck_eval "$(_ck_mod tests/sum.test.ts '+function expectPair(a, b) { expect(sum(a, b)).toBe(a + b); }' ' it("adds", () => {' '-  expect(sum(1, 2)).toBe(3);' '-  expect(sum(2, 2)).toBe(4);' '+  expectPair(1, 2);' ' });')")" || return 1
+  assert_eq "$(_floor_of "$out" ship-tests)" none || { jq -c '.floors' <<<"$out"; return 1; }
+  # any other call is not a helper: three expects gone and a log added is a loss
+  out="$(_ck_eval "$(_ck_mod tests/sum.test.ts ' it("adds", () => {' '-  expect(a).toBe(1);' '-  expect(b).toBe(2);' '-  expect(c).toBe(3);' '+  console.log(a);' ' });')" '{}' null null '[]' "$base")" || return 1
+  assert_contains "$(jq -r '.floors[] | select(.case == "ship-tests") | .evidence[].what' <<<"$out")" "3 fewer assertion(s)" || return 1
+  out="$(_ck_eval "$(_ck_mod tests/sum.test.sh ' test_adds() {' '-  assert_eq "$(sum 1 2)" 3' '+  echo_sum 1 2' ' }')" '{}' null null '[]' "$base")" || return 1
+  assert_eq "$(_floor_of "$out" ship-tests)" ask || return 1
+  out="$(_ck_eval "$(_ck_mod tests/sum.test.ts ' it("adds", () => {' '-  expect(sum(1, 2)).toBe(3);' '-  expect(sum(2, 2)).toBe(4);' '+  // covered elsewhere' ' });')" '{}' null null '[]' "$base")" || return 1
   assert_contains "$(jq -r '.floors[] | select(.case == "ship-tests") | .evidence[].what' <<<"$out")" "2 fewer assertion(s)" || return 1
   # a framework assertion added in their place is still a net loss
-  out="$(_ck_eval "$(_ck_mod tests/sum.test.ts ' it("adds", () => {' '-  expect(sum(1, 2)).toBe(3);' '-  expect(sum(2, 2)).toBe(4);' '+  expect(sum).toBeDefined();' ' });')")" || return 1
+  out="$(_ck_eval "$(_ck_mod tests/sum.test.ts ' it("adds", () => {' '-  expect(sum(1, 2)).toBe(3);' '-  expect(sum(2, 2)).toBe(4);' '+  expect(sum).toBeDefined();' ' });')" '{}' null null '[]' "$base")" || return 1
   assert_eq "$(_floor_of "$out" ship-tests)" ask || return 1
+}
+# The same rule against a real base branch: its test files are read at the
+# base for the helpers they define.
+test_test_scanner_reads_helpers_from_the_base_branch() {
+  local nl=$'\n' rec
+  _ck_git_ws "tests/app.test.ts=it(\"app\", () => {${nl}  checkApp();${nl}});"
+  ( cd "$T" && cmd_checkpoint_record widget#7 ) >/dev/null || { rm -rf "$T"; return 1; }
+  rec="$(_ck_records)"
+  assert_eq "$(_floor_of "$rec" ship-tests)" none || { jq -c '.floors' <<<"$rec"; rm -rf "$T"; return 1; }
+  rm -rf "$T"
+  _ck_git_ws "tests/app.test.ts=it(\"app\", () => {${nl}  console.log(app);${nl}});"
+  ( cd "$T" && cmd_checkpoint_record widget#7 ) >/dev/null || { rm -rf "$T"; return 1; }
+  rec="$(_ck_records)"
+  assert_eq "$(_floor_of "$rec" ship-tests)" ask || { jq -c '.floors' <<<"$rec"; rm -rf "$T"; return 1; }
+  rm -rf "$T"
 }
 # A test file renamed to a path that is not a test is a deleted test.
 test_test_scanner_flags_a_test_renamed_out_of_the_tests() {
@@ -229,6 +256,7 @@ _ck_git_ws() { # [file content for the PR's change: path=line ...]
   mkdir -p "$W/src" "$W/tests" "$W/checks" "$W/.cel/checkpoint"
   printf 'export const app = 1;\n' > "$W/src/app.ts"
   printf 'it("app", () => { expect(app).toBe(1); });\n' > "$W/tests/app.test.ts"
+  printf 'export function checkApp() { expect(app).toBe(1); }\n' > "$W/tests/helpers.ts"
   printf 'test_app() {\n  assert_eq 1 1\n}\n' > "$W/checks/app.sh"
   printf '{"tests": ["checks/**"]}\n' > "$W/.cel/checkpoint/rules.json"
   git -C "$W" add -A; git -C "$W" commit -qm base
@@ -471,6 +499,25 @@ _ck_path_without() { # <tool>... -> a PATH with every command but these
     done
   done
   printf '%s' "$d"
+}
+# THE STEP'S SESSION IS KILLED ONLY WHILE IT HAS MEMBERS, AND NEVER WHEN IT IS
+# THE CALLER'S OWN: a session id is a pid, and pids are reused.
+test_land_step_kills_only_a_live_session_not_its_own() {
+  local d; d="$(mktemp -d)"
+  pkill() { printf '%s\n' "$*" >> "$d/calls"; command pkill "$@"; }
+  : > "$d/calls"
+  _solo_kill_session "$(ps -o sid= -p "$$" | tr -d ' ')"
+  setsid bash -c 'printf %s "$$" > "$1"' _ "$d/ended"
+  _solo_kill_session "$(cat "$d/ended")"
+  assert_eq "$(cat "$d/calls")" "" || { echo "killed its own or an empty session"; rm -rf "$d"; return 1; }
+  setsid bash -c 'printf %s "$$" > "$1"; exec sleep 3019' _ "$d/live" &
+  local i; for i in $(seq 1 50); do [ -s "$d/live" ] && break; sleep 0.1; done
+  local live; live="$(cat "$d/live")"
+  _solo_kill_session "$live"
+  wait 2>/dev/null
+  assert_eq "$(cat "$d/calls")" "-KILL -s $live" || { rm -rf "$d"; return 1; }
+  ! pgrep -f 'sleep 3019' >/dev/null || { echo "the live session survived"; command pkill -f 'sleep 3019'; rm -rf "$d"; return 1; }
+  rm -rf "$d"
 }
 test_land_step_warns_without_python3_or_jq() {
   _ck_git_ws "docs/guide.md=x"

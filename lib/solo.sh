@@ -604,6 +604,20 @@ sys.stdout.write(s)
 '
 }
 
+# WHAT THE STEP LEFT IN ITS SESSION IS KILLED - and only that. The step's
+# session id is its leader's pid, and once the step is reaped that pid can be
+# reused, so <sid> is killed only while it still has members (checked just
+# before the kill), and never when it is this shell's own session. A step
+# that ended with nothing left behind kills nothing.
+_solo_kill_session() { # <sid>
+  local sid="$1" own
+  [[ "$sid" =~ ^[1-9][0-9]*$ ]] || return 0
+  own="$(ps -o sid= -p "$$" 2>/dev/null | tr -d ' ')"
+  [ -n "$own" ] && [ "$sid" != "$own" ] || return 0
+  [ -n "$(ps -s "$sid" -o pid= 2>/dev/null)" ] || return 0
+  pkill -KILL -s "$sid" 2>/dev/null || true
+}
+
 # THE RISK CHECKPOINT'S STEP IN A LAND, RECORD-ONLY (lib/checkpoint.sh,
 # docs/checkpoint.md): the call on the head about to merge is recorded, so the
 # checkpoint's learning clock runs on every PR. It NEVER refuses and never
@@ -622,7 +636,7 @@ solo_land_checkpoint() { # <wsdir> <repo> <pr> <pr-json>
   timeout -k 5 "$budget" setsid bash -c 'printf %s "$$" > "$1"; shift; . "$CEL_ROOT/lib/checkpoint.sh" && checkpoint_record "$@"' \
     cel-checkpoint "$sidf" "$1" "$2" "$3" land "$4" || rc=$?
   sid="$(cat "$sidf" 2>/dev/null)"; rm -f "$sidf"
-  [[ ! "$sid" =~ ^[1-9][0-9]*$ ]] || pkill -KILL -s "$sid" 2>/dev/null || true
+  _solo_kill_session "$sid"
   case "$rc" in
     0) ;;
     124|137)

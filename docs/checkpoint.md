@@ -24,7 +24,9 @@ For now the checkpoint only **records**. A call changes nothing:
     gets a line of kind `timeout` for that head, so nothing is silently
     dropped. The head can still be called later with `cel checkpoint record`.
   - The step runs in a session of its own. Anything it started that is still
-    running when it ends, in time or not, is killed with it.
+    running when it ends, in time or not, is killed with it. The kill happens
+    only while that session still has members, and never in the caller's own
+    session, because a session id is a pid and pids are reused.
   - Each forge read has its own deadline, 20 seconds by default
     (`CEL_CHECKPOINT_FORGE_TIMEOUT`). A read that runs out leaves its fact
     `null`. Each git call has a 120-second deadline and never prompts for a
@@ -162,10 +164,12 @@ it as it always has.
 - removes test cases (`it(`, `test(`, `def test_`, `#[test]`, `func Test`,
   `test_name() {` ...);
 - adds `skip`, `only`, `todo`, `xit`, `xfail`, `#[ignore]` or similar markers;
-- has fewer assertions than before, with no new call where they were (two
-  `expect` lines replaced by a call to a helper such as `expectSums(...)` or
-  `_check_sums ...` are assertions moved, not lost; a framework assertion
-  such as `expect` or `assert_eq` added in their place is not a helper);
+- has fewer assertions than before, with no new call to a test helper where
+  they were. A helper is a function the test files define (on the base
+  branch, or in the change itself) or already call there: two `expect` lines
+  replaced by `expectSums(...)` are assertions moved, not lost. Any other
+  call (`console.log(a)`) is not a helper, and neither is a framework
+  assertion such as `expect` or `assert_eq` added in their place;
 - turns an exact assertion into a looser one (`toBe` into `toBeTruthy`,
   `assert_eq` into `assert_contains` ...);
 - raises a timeout, retry count or tolerance.

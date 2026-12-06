@@ -184,8 +184,9 @@ checkpoint_evaluate() { # <wsdir> <product> <repo> <pr> <pr-json> <via> -> recor
   facts="$(jq -c --rawfile rv "$tmp/reverted" '. + {reverted_files: ($rv | split("\n") | map(select(. != "")))}' <<<"$facts")"
   out="$(jq -n --rawfile diff "$tmp/diff" --rawfile files "$tmp/files" --argjson rules "$rules" \
       --argjson overlay "$overlay" --argjson facts "$facts" --argjson truncated "$truncated" \
+      --arg repo_dir "$repodir" --arg base_sha "$base_sha" \
       '{diff: $diff, truncated: $truncated, base_files: ($files | split("\n") | map(select(. != ""))),
-        repo_rules: $rules, overlay: $overlay, facts: $facts}' \
+        repo_rules: $rules, overlay: $overlay, facts: $facts, repo_dir: $repo_dir, base_sha: $base_sha}' \
     | python3 "$CEL_ROOT/tools/checkpoint/checkpoint.py" evaluate)" \
     || { rm -rf "$tmp"; printf '%s' "the checkpoint's rules could not evaluate $repo#$num"; return 1; }
   rm -rf "$tmp"
