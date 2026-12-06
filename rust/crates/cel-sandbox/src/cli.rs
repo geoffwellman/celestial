@@ -1123,7 +1123,8 @@ async fn caps(a: &Args) -> Out {
 
 /// `save <id> [--repo PATH]`: an agent sandbox's branches with commits not
 /// on their remote fetched into the host checkout (agentlife::save); a
-/// stopped one is resumed for it, without its runtime, and stopped again.
+/// stopped one is resumed for it, without its runtime, and stopped again;
+/// its host checkout is then never inferred (agentlife::save).
 /// Exit 1 when not all of its work was saved. `--repo` records the checkout
 /// as its host checkout: the owner's alone, from his own terminal, as `set`.
 async fn save(a: &Args) -> Out {
@@ -1148,7 +1149,7 @@ async fn save(a: &Args) -> Out {
         bail!("sandbox {id} is not an agent sandbox");
     }
     let s = match r.state {
-        State::Running => crate::agentlife::save(&p, &r, &pid).await,
+        State::Running => crate::agentlife::save(&p, &r, &pid, true).await,
         State::Stopped => {
             if crate::agentlife::owner_stopped(&r) && !util::human_shell() {
                 bail!(
@@ -1160,7 +1161,8 @@ async fn save(a: &Args) -> Out {
             // Claimed as a resume is: the reaper takes this start for ours.
             let _claim = crate::agentlife::claim_start(id, "save").await?;
             p.resume(&pid).await?;
-            let s = crate::agentlife::save(&p, &r, &pid).await;
+            // Started for its save only: no host checkout is inferred.
+            let s = crate::agentlife::save(&p, &r, &pid, false).await;
             p.stop(&pid).await?;
             s
         }

@@ -283,6 +283,17 @@ test_a2a_a_store_that_is_not_owner_only_and_strict_refuses_every_request() {
   _expect_refused "a symlinked store" || { _done; return 1; }
   rm "$A2" && mv "$A2.real" "$A2"
   assert_eq "$(_get)" -32001 || { _done; return 1; }
+  # reached under another name, no "a2a" in it (beyond the guard's reading of
+  # a shell line, docs/a2a.md): every call is still refused
+  mv "$A2" "$T/store" && ln -s "$T/store" "$A2"
+  _expect_refused "a store symlinked to $T/store" || { _done; return 1; }
+  [ "$(_rpc SendMessage "$(_msg hi)" | jq -r '.error | if type == "object" then .code else . end')" = unauthorized ] \
+    || { echo "SendMessage served through $T/store"; _done; return 1; }
+  rm "$A2" && mv "$T/store" "$A2"
+  cp -p "$P" "$T/peers-copy" && ln -sf "$T/peers-copy" "$P"
+  _expect_refused "a peers.json symlinked to $T/peers-copy" || { _done; return 1; }
+  rm "$P" && mv "$T/peers-copy" "$P"
+  assert_eq "$(_get)" -32001 || { _done; return 1; }
   grep -q '"reason":"store refused: ' "$A2/audit.jsonl" || { echo "no audit row says the store was refused"; _done; return 1; }
   grep -q 'store is refused' "$T/serve.log" || { echo "the service did not say why"; _done; return 1; }
   _done

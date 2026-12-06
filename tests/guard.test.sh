@@ -2153,6 +2153,33 @@ test_rea_tools_that_run_a_program_are_judged_as_a_shell_line() {
   assert_eq "$(_rea '' /tmp mcp__rea__execute_rizin_command '{"path":"/bin/ls","command":"!echo o dbg://x"}')" allow || { rm -rf "$T"; return 1; }
   rm -rf "$T"
 }
+# execute_rizin_command's path is a static open (docs/architecture.md): REA
+# 6.10.1 makes it absolute and hands it to rizin last, after -c, as a regular
+# file. The guard leaves it unjudged on that reading, so the reading is pinned
+# to the version it was made on, and checked against the installed REA.
+test_rea_execute_rizin_command_path_is_a_static_open() {
+  _gws
+  local p out
+  for p in 'dbg://gh pr merge 3' '|gh pr merge 3' '!gh pr merge 3' '-d gh pr merge 3'; do
+    assert_eq "$(_rea solo "$T/repos/widget" mcp__rea__execute_rizin_command "$(jq -cn --arg p "$p" '{path:$p,command:"pd 1"}')")" allow \
+      || { echo "path judged: $p"; rm -rf "$T"; return 1; }
+  done
+  # the same path in a debug session is the program it starts
+  _deny "$(_rea solo "$T/repos/widget" mcp__rea__start_rizin_debug_session '{"path":"dbg://gh pr merge 3","inferior_tty":"/dev/pts/9"}')" 'debug: dbg://' \
+    || { rm -rf "$T"; return 1; }
+  rm -rf "$T"
+  # the reading was made on rea-agents 6.10.1: a new pin must re-read it
+  assert_eq "$(yq -r '.npm_tools.rea.version' "$CEL_ROOT/externals.yaml")" 6.10.1 || { echo "REA pin moved: re-read the rizin path finding"; return 1; }
+  local rea; rea="$(npm root -g 2>/dev/null)/rea-agents"
+  [ "$(jq -r .version "$rea/package.json" 2>/dev/null)" = 6.10.1 ] || return 0   # REA not installed here
+  out="$(node --input-type=module -e "
+    const { rizinCommand } = await import('$rea/dist/rizin/RizinCommand.js');
+    for (const path of ['dbg://gh pr merge 3', '|gh', '!gh', '-d gh']) {
+      const a = rizinCommand({ path, command: 'pd 1' });
+      console.log(a.includes('-d') ? 'debug' : a[a.length - 2] === 'pd 1' && a.at(-1).startsWith('/') ? 'static' : 'other');
+    }")" || return 1
+  assert_eq "$out" "$(printf 'static\nstatic\nstatic\nstatic')"
+}
 test_rea_debugger_commands_in_a_confined_pane_are_held_to_an_allowlist() {
   _gws
   local e out r

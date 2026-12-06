@@ -441,10 +441,13 @@ fn wip_files_max() -> u64 {
 /// on its receipt. Never an error: what could not be saved is in the record
 /// (`complete` false, `unsaved`, `error`). One with no host checkout on its
 /// receipt (made before `create --host-repo`) gets the one its agent's
-/// checkout proves to be ([`infer_host_repo`]), recorded first.
-pub async fn save(p: &Any, r: &Receipt, pid: &str) -> Saved {
+/// checkout proves to be ([`infer_host_repo`]), recorded first - only when
+/// `infer`: a stopped sandbox started for its save is never inferred from,
+/// so no inference is ever why a stopped sandbox runs.
+pub async fn save(p: &Any, r: &Receipt, pid: &str, infer: bool) -> Saved {
     let inferred;
-    let r = match infer_host_repo(p, r, pid).await {
+    let found = if infer { infer_host_repo(p, r, pid).await } else { None };
+    let r = match found {
         Some((repo, from)) => match receipt::update(&r.id, |x| {
             if x.life.host_repo.is_none() {
                 x.life.host_repo = Some(repo.clone());
@@ -453,7 +456,7 @@ pub async fn save(p: &Any, r: &Receipt, pid: &str) -> Saved {
             Ok(())
         }) {
             Ok(x) => {
-                eprintln!("cel sandbox: {}: its host checkout is {repo}, {from}", r.id);
+                eprintln!("cel sandbox: {}: its host checkout is {repo} (host_repo_from {from})", r.id);
                 inferred = x;
                 &inferred
             }
@@ -564,13 +567,14 @@ fn rex_receipt(r: &Receipt) -> Option<serde_json::Value> {
 }
 
 /// The host checkout of a sandbox whose receipt names none (made before
-/// `create --host-repo`), and where it came from: from its agent's Rex
-/// receipt, the checkout `cel run --sandbox` would have recorded - the
-/// receipt's `repo`, the checkout its `cwd` (the lane) stands in, then its
-/// workspace's checkout of the product its relaunch line names. One is
-/// taken only when it is a git checkout holding what /cel/work came from: a
-/// commit /cel/work's `origin` had (a clone of the launch's bundle, or of
-/// the forge), or the same `origin` URL. Else none: never a guess.
+/// `create --host-repo`), and which proof matched (`url` or `commit`): from
+/// its agent's Rex receipt, the checkouts `cel run --sandbox` would have
+/// recorded - the receipt's `repo`, the checkout its `cwd` (the lane) stands
+/// in, then its workspace's checkout of the product its relaunch line names.
+/// The first whose `origin` URL is /cel/work's is taken; only when none is,
+/// the first holding a commit /cel/work's `origin` had (a clone of the
+/// launch's bundle): a fork or sibling clone shares commits too, so a shared
+/// commit never beats a URL. Else none: never a guess.
 async fn infer_host_repo(p: &Any, r: &Receipt, pid: &str) -> Option<(String, String)> {
     if r.life.host_repo.is_some() {
         return None;
@@ -610,20 +614,34 @@ async fn infer_host_repo(p: &Any, r: &Receipt, pid: &str) -> Option<(String, Str
         .map(str::trim)
         .filter(|l| matches!(l.len(), 40 | 64) && l.bytes().all(|b| b.is_ascii_hexdigit()))
         .collect();
-    for (c, what) in found {
-        let Ok(top) = git(&c, &["rev-parse", "--show-toplevel"]) else {
-            continue;
-        };
-        let same_url = !url.is_empty()
-            && git(&top, &["remote", "get-url", "origin"]).is_ok_and(|u| url_key(&u) == url);
-        let holds = commits
+    let tops: Vec<(String, String)> = found
+        .into_iter()
+        .filter_map(|(c, what)| {
+            let top = git(&c, &["rev-parse", "--show-toplevel"]).ok()?;
+            Some((top, format!("{what} {c}")))
+        })
+        .collect();
+    let says = |top: &str, how: &str, from: &str| {
+        eprintln!(
+            "cel sandbox: {}: inferred its host checkout {top} from Rex receipt {name} ({from}), by its {how}",
+            r.id
+        );
+    };
+    if !url.is_empty() {
+        for (top, from) in &tops {
+            if git(top, &["remote", "get-url", "origin"]).is_ok_and(|u| url_key(&u) == url) {
+                says(top, "origin URL", from);
+                return Some((top.clone(), "url".into()));
+            }
+        }
+    }
+    for (top, from) in &tops {
+        if commits
             .iter()
-            .any(|s| git(&top, &["cat-file", "-e", &format!("{s}^{{commit}}")]).is_ok());
-        if same_url || holds {
-            return Some((
-                top,
-                format!("inferred from Rex receipt {name} ({what} {c})"),
-            ));
+            .any(|s| git(top, &["cat-file", "-e", &format!("{s}^{{commit}}")]).is_ok())
+        {
+            says(top, "shared commit", from);
+            return Some((top.clone(), "commit".into()));
         }
     }
     None
@@ -877,7 +895,7 @@ async fn save_inner(p: &Any, r: &Receipt, pid: &str) -> Saved {
 /// Saved first (a failed save never blocks it), its cost so far booked,
 /// then the provider's stop; the receipt says why.
 pub async fn stop(p: &Any, r: &Receipt, pid: &str, why: &str) -> Result<Receipt> {
-    let s = save(p, r, pid).await;
+    let s = save(p, r, pid, true).await;
     stop_saved(p, r, pid, why, &s).await
 }
 
@@ -923,7 +941,7 @@ pub async fn before_destroy(p: &Any, r: &Receipt, found: Option<&Info>, now: u64
     };
     let asked = r.state == State::DestroyRequested;
     let saved = if i.state == "running" {
-        let s = save(p, r, &i.provider_id).await;
+        let s = save(p, r, &i.provider_id, true).await;
         if !s.complete {
             if p.capabilities().billed {
                 if let Err(e) = crate::reaper::record_cost(p, r, &i.provider_id).await {
