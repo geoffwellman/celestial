@@ -137,8 +137,68 @@ test_dash_app_keyboard_walk_and_both_schemes_in_a_real_browser() {
   assert_eq "$(j .decisions.afterJ)" "gadget run 58: device QA image is missing the Android 15 emulator"
   assert_contains "$(j .decisions.enter)" "radio Split it into add, backfill, then drop"
   assert_eq "$(j -c .decisions.columns)" '["Urgent2: widget#31: migration renames a column | gadget run 58: device QA image is missing the Android 15 emulator","Blocks work1: gadget: react-native 0.80 upgrade","Can wait1: widget-web run 139: scope grew past the ask"]'
+  # the risk checkpoint: the calls newest first, the gate's meters, record-only,
+  # a call's drawer from Enter with its labelling buttons drawn disabled, and
+  # Escape back to the row it came from
+  assert_eq "$(j .risk.loaded)" "true"
+  assert_eq "$(j -c .risk.calls)" '["widget#433","widget#431","widget#432","widget#429","widget#430","widget#427","widget#428","widget#425","widget#426","widget#423","widget#424","widget#421","widget#422","widget#388"]'
+  assert_eq "$(j -c .risk.meters)" '["Matches since last reset 9","Risky, no floor fired: caught by the score 2","Correct blocks 1"]'
+  assert_contains "$(j .risk.banner)" "Record-only. These calls change nothing"
+  assert_eq "$(j .risk.drawer)" "widget#421 · called ask (8)"
+  assert_eq "$(j .risk.drawerFocus)" "true"
+  assert_eq "$(j -c .risk.labels)" "[\"I'd land disabled\",\"I'd ask disabled\",\"I'd block disabled\"]"
+  assert_eq "$(j .risk.afterEscape)" "button widget#421"
   if [ -n "${CEL_DASH_SHOTS:-}" ]; then cp "$T"/shots/app-*.png "$CEL_DASH_SHOTS"/ 2>/dev/null || true; fi
   assert_eq "$(j .room)" "/classic?ws=alpha#room=alpha-orch"
   assert_eq "$(j .roomFresh)" "/classic#room=bundle-orch"
+  _da_down
+}
+
+# The risk checkpoint's feed: each workspace's .cel/checkpoint/<product>.jsonl
+# read as the writers left it - one call per head, the latest label per call,
+# a timeout only while its head was never called - and the gate counted from
+# the labelled calls of the last 90 days since the last unsafe miss. A record
+# that cannot be read is named, never drawn as no calls.
+test_dash_app_checkpoint_feed_reads_calls_labels_and_the_gate() {
+  _da_boot
+  local d="$T/alpha/.cel/checkpoint" f out
+  mkdir -p "$d/gadget.jsonl"
+  f="$d/widget.jsonl"
+  h() { printf '%040d' "$1"; }
+  ago() { date -u -d "-$1 days" +%Y-%m-%dT%H:%M:%SZ; }
+  call() { # <pr> <call> <days ago> [floors-json]
+    jq -nc --argjson pr "$1" --arg c "$2" --arg at "$(ago "$3")" --arg h "$(h "$1")" --argjson fl "${4:-[]}" \
+      '{kind: "call", id: "widget#\($pr)@\($h)", at: $at, repo: "widget", pr: $pr, head: $h, call: $c, score: 10,
+        floors: $fl, points: [], process: [], reasons: [], rules: "r1", mode: "record", overlay: true}'
+  }
+  label() { # <pr> <label>
+    jq -nc --argjson pr "$1" --arg l "$2" --arg h "$(h "$1")" '{kind: "label", id: "widget#\($pr)@\($h)", label: $l, by: "geoff"}'
+  }
+  {
+    call 1 land 5; label 1 ask
+    call 2 land 4; label 2 land
+    call 3 ask 3; label 3 land; label 3 ask
+    call 4 block 2 '[{"case":"ship-infra","floor":"ask"}]'; label 4 block
+    call 5 ask 1; label 5 land
+    call 6 land 0; call 6 block 0; label 6 unlabelled
+    jq -nc --arg h "$(h 6)" '{kind: "outcome", id: "widget#6@\($h)", outcome: "land", happened: "landed unchanged"}'
+    jq -nc --arg h "$(h 6)" --arg at "$(ago 0)" '{kind: "timeout", id: "widget#6@\($h)", at: $at, repo: "widget", pr: 6, head: $h, budget_seconds: 60}'
+    jq -nc --arg h "$(h 7)" --arg at "$(date -u -d '-30 minutes' +%Y-%m-%dT%H:%M:%SZ)" '{kind: "timeout", id: "widget#7@\($h)", at: $at, repo: "widget", pr: 7, head: $h, budget_seconds: 60}'
+    call 8 land 100; label 8 land
+    printf '{"kind":"call","torn\n'
+  } > "$f"
+  out="$(curl -sf -m 20 "http://127.0.0.1:$DASH_PORT/api/v2/checkpoint?ws=alpha")"
+  j() { printf '%s' "$out" | jq -r "$@"; }
+  assert_eq "$(j -c .unavailable)" '["checkpoint:alpha/gadget"]'
+  assert_eq "$(j -c '[.products[].name]')" '["widget"]'
+  assert_eq "$(j -c '[.calls[] | "\(.pr):\(.kind):\(.call // "-"):\(.result // "-")"]')" \
+    '["6:call:land:-","7:timeout:-:-","5:call:ask:cautious","4:call:block:match","3:call:ask:match","2:call:land:match","1:call:land:unsafe","8:call:land:match"]'
+  assert_eq "$(j '.calls[] | select(.pr == 6) | .outcome.happened')" "landed unchanged"
+  assert_eq "$(j -c '.products[0].counts')" \
+    '{"matches":3,"score_caught":1,"floor_caught":1,"correct_blocks":1,"unsafe_misses":1,"cautious_last50":1,"labelled":5,"unlabelled":1}'
+  assert_eq "$(j -c '.products[0].table')" '{"land":{"land":1,"ask":1,"block":0},"ask":{"land":1,"ask":1,"block":0},"block":{"land":0,"ask":0,"block":1}}'
+  assert_eq "$(j -c '.products[0] | [.last_reset.pr, .last_reset.label, .gate.met, .rules, .overlay]')" '[1,"ask",false,"r1",true]'
+  assert_eq "$(j '.calls[] | select(.pr == 4) | .decided')" "floor"
+  assert_eq "$(curl -s -m 20 -o /dev/null -w '%{http_code}' "http://127.0.0.1:$DASH_PORT/api/v2/checkpoint?ws=nope")" "400"
   _da_down
 }

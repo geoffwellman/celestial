@@ -94,7 +94,7 @@ for (const kind of ['pages', 'dash']) {
     const s = await boot(t, kind);
     const token = await session(s);
     const paths = kind === 'pages' ? ['/api/promote', '/api/revoke', '/api/feedback'] :
-      ['/api/focus', '/api/client-log', '/api/decide', '/api/decide-bulk', '/api/v2/decisions'];
+      ['/api/focus', '/api/client-log', '/api/decide', '/api/decide-bulk', '/api/v2/decisions', '/api/v2/checkpoint'];
     for (const path of paths) {
       assert.equal((await post(s, path, null, {})).status, 403, path);
       const wrongToken = (token[0] === 'A' ? 'B' : 'A') + token.slice(1);
@@ -105,7 +105,7 @@ for (const kind of ['pages', 'dash']) {
       assert.equal((await post(s, path, token, {}, { 'sec-fetch-site': 'cross-site' })).status, 403, path);
       assert.equal((await post(s, path, token, {}, { 'content-type': 'text/plain' })).status, 403, path);
     }
-    const reads = ['/', '/api/session', ...(kind === 'dash' ? ['/api/state', '/decisions', '/api/v2/decisions?ws=all'] : ['/api/doc?name=t.html']), '/t.html?raw=1'];
+    const reads = ['/', '/api/session', ...(kind === 'dash' ? ['/api/state', '/decisions', '/risk', '/api/v2/decisions?ws=all', '/api/v2/checkpoint?ws=all'] : ['/api/doc?name=t.html']), '/t.html?raw=1'];
     for (const path of reads) {
       assert.equal((await s.call(path, { headers: { host: `attacker.example:${s.port}`, 'x-forwarded-host': `127.0.0.1:${s.port}` } })).status, 403, path);
     }
@@ -148,6 +148,24 @@ test('dashboard: absent inbox returns complete empty state on repeated HTTP read
     assert.deepEqual(state.inboxOpen, []);
   }
   assert.equal((await s.call('/')).status, 200);
+});
+
+test('dashboard: the checkpoint feed is a read of one known workspace, and takes no writes', { timeout: 20000 }, async (t) => {
+  const s = await boot(t, 'dash');
+  const token = await session(s);
+  await mkdir(join(s.dir, '.cel/checkpoint'), { recursive: true });
+  const call = { kind: 'call', id: 'widget#7@' + 'a'.repeat(40), at: new Date().toISOString(), repo: 'widget', pr: 7, head: 'a'.repeat(40), call: 'ask', score: 25, floors: [], points: [], process: [], reasons: [] };
+  await writeFile(join(s.dir, '.cel/checkpoint/widget.jsonl'), JSON.stringify(call) + '\n');
+  const res = await s.call('/api/v2/checkpoint?ws=test');
+  assert.equal(res.status, 200);
+  assert.equal(res.headers['cache-control'], 'no-store');
+  const feed = JSON.parse(res.text);
+  assert.deepEqual(feed.calls.map((c) => [c.ws, c.id, c.call]), [['test', call.id, 'ask']]);
+  assert.deepEqual(feed.unavailable, []);
+  assert.equal((await s.call('/api/v2/checkpoint?ws=nope')).status, 400);
+  const headers = { origin: `http://127.0.0.1:${s.port}`, 'sec-fetch-site': 'same-origin' };
+  assert.equal((await post(s, '/api/v2/checkpoint?ws=test', token, { label: 'land' }, headers)).status, 404);
+  assert.equal((await readFile(join(s.dir, '.cel/checkpoint/widget.jsonl'), 'utf8')), JSON.stringify(call) + '\n');
 });
 
 test('dashboard: failed async state read returns 500 and the next request survives', { timeout: 20000 }, async (t) => {

@@ -787,6 +787,103 @@ export const createV2 = ({ cfg, run, cached, cache, CEL_ROOT, INBOX_DIR, REGISTR
     };
   };
 
+  // ---- the risk checkpoint (tools/dash/app's Risk checkpoint screen) --------
+  // Each workspace's .cel/checkpoint/<product>.jsonl exactly as `cel
+  // checkpoint` and `cel pr land` write it (lib/checkpoint.sh): the calls, the
+  // land steps that ran out of time, and the labels and derived outcomes the
+  // labelling card adds when it has run. Read only; nothing here writes them.
+  // The gate counts follow docs/checkpoint.md and the factory plan's 3.6:
+  // labelled calls of the last 90 days, counted since the last unsafe miss.
+  const CK_WINDOW = 90 * DAY;
+  const CK_CALLS = new Set(['land', 'ask', 'block']);
+  const CK_RANK = { land: 0, ask: 1, block: 2 };
+  const ckResult = (call, label) => (call === label ? 'match' : call === 'land' ? 'unsafe' : label === 'land' ? 'cautious' : 'other');
+  const ckArr = (v) => (Array.isArray(v) ? v : []);
+  const ckProduct = (wsName, product, rows, now) => {
+    const labels = new Map(); const outcomes = new Map(); const calls = new Map(); const timeouts = new Map();
+    for (const r of rows) {
+      if (!isObj(r) || !isStr(r.id)) continue;
+      if (r.kind === 'call' && CK_CALLS.has(r.call) && isStr(r.repo) && Number.isInteger(r.pr) && isStr(r.head)) { if (!calls.has(r.id)) calls.set(r.id, r); }
+      else if (r.kind === 'timeout') timeouts.set(r.id, r);
+      else if (r.kind === 'label' && CK_CALLS.has(r.label)) labels.set(r.id, r);
+      else if (r.kind === 'outcome' && CK_CALLS.has(r.outcome)) outcomes.set(r.id, r);
+    }
+    const out = [];
+    for (const c of calls.values()) {
+      const l = labels.get(c.id); const o = outcomes.get(c.id);
+      const floors = ckArr(c.floors).filter(isObj);
+      out.push({ kind: 'call', id: c.id, ws: wsName, product, repo: c.repo, pr: c.pr, head: c.head, at: iso(c.at), via: c.via || null,
+        by: c.by || null, author: c.author || null, base: c.base || null, mode: c.mode || 'record', rules: c.rules || null,
+        call: c.call, score: Number.isFinite(c.score) ? c.score : null, band: c.band || null, floors,
+        points: ckArr(c.points).filter(isObj), process: ckArr(c.process).filter(isObj), reasons: ckArr(c.reasons).filter(isStr),
+        t0: isObj(c.t0) ? c.t0 : null, gates: isObj(c.gates) ? c.gates : null, signals: isObj(c.signals) ? c.signals : null,
+        overlay: c.overlay === true,
+        label: l ? { label: l.label, by: l.by || null, via: l.via || null, at: iso(l.at), note: isStr(l.note) ? l.note : null } : null,
+        outcome: o ? { outcome: o.outcome, happened: isStr(o.happened) ? o.happened : null, at: iso(o.at) } : null,
+        result: l ? ckResult(c.call, l.label) : null,
+        decided: floors.length ? 'floor' : 'score' });
+    }
+    // a land step that ran out of time and was never called later
+    for (const t of timeouts.values()) {
+      if (calls.has(t.id) || !isStr(t.repo) || !Number.isInteger(t.pr) || !isStr(t.head)) continue;
+      out.push({ kind: 'timeout', id: t.id, ws: wsName, product, repo: t.repo, pr: t.pr, head: t.head, at: iso(t.at), via: t.via || null,
+        budget_seconds: Number.isFinite(t.budget_seconds) ? t.budget_seconds : null });
+    }
+    out.sort((a, b) => (b.at || '').localeCompare(a.at || ''));
+    const recent = out.filter((c) => c.kind === 'call' && Date.parse(c.at || '') >= now - CK_WINDOW);
+    const labelled = recent.filter((c) => c.result).sort((a, b) => (a.at || '').localeCompare(b.at || ''));
+    let reset = -1;
+    labelled.forEach((c, i) => { if (c.result === 'unsafe') reset = i; });
+    const since = labelled.slice(reset + 1);
+    const careful = (c) => CK_RANK[c.label.label] > 0;
+    const table = {};
+    for (const a of CK_CALLS) { table[a] = {}; for (const b of CK_CALLS) table[a][b] = 0; }
+    for (const c of labelled) table[c.call][c.label.label]++;
+    const latest = out.find((c) => c.kind === 'call') || null;
+    const last = reset >= 0 ? labelled[reset] : null;
+    const counts = {
+      matches: since.filter((c) => c.result === 'match').length,
+      score_caught: since.filter((c) => careful(c) && c.decided === 'score' && c.call !== 'land').length,
+      floor_caught: since.filter((c) => careful(c) && c.decided === 'floor').length,
+      correct_blocks: since.filter((c) => c.call === 'block' && c.label.label === 'block').length,
+      unsafe_misses: labelled.filter((c) => c.result === 'unsafe').length,
+      cautious_last50: labelled.slice(-50).filter((c) => c.result === 'cautious').length,
+      labelled: labelled.length,
+      unlabelled: recent.length - labelled.length,
+    };
+    const overlay = latest ? latest.overlay : false;
+    return {
+      product: { ws: wsName, name: product, calls: out.filter((c) => c.kind === 'call').length, rules: latest ? latest.rules : null,
+        mode: latest ? latest.mode : null, overlay, last_call: latest ? latest.at : null,
+        last_reset: last ? { id: last.id, repo: last.repo, pr: last.pr, call: last.call, label: last.label.label, at: last.at } : null,
+        counts, table,
+        gate: { matches: 50, score_caught: 29, correct_blocks: 5, cautious_limit: 5,
+          met: counts.matches >= 50 && counts.score_caught >= 29 && counts.correct_blocks >= 5 && counts.cautious_last50 <= 5 && overlay } },
+      calls: out,
+    };
+  };
+  const checkpointFeed = (wss) => {
+    const now = Date.now();
+    const products = []; const calls = []; const unavailable = [];
+    for (const ws of wss) {
+      const dir = join(ws.path, '.cel', 'checkpoint');
+      let files = [];
+      try { files = readdirSync(dir).filter((f) => f.endsWith('.jsonl') && !f.startsWith('.')); } catch (err) {
+        if (err && err.code !== 'ENOENT') { unavailable.push(`checkpoint:${ws.name}`); continue; }
+      }
+      const names = [...new Set([...ws.products.map((p) => p.name), ...files.map((f) => f.slice(0, -'.jsonl'.length))])];
+      for (const name of names) {
+        let rows;
+        try { rows = store.jsonl(join(dir, `${name}.jsonl`)); } catch { unavailable.push(`checkpoint:${ws.name}/${name}`); continue; }
+        const r = ckProduct(ws.name, name, rows, now);
+        products.push(r.product);
+        calls.push(...r.calls);
+      }
+    }
+    calls.sort((a, b) => (b.at || '').localeCompare(a.at || ''));
+    return { at: new Date(now).toISOString(), workspaces: wss.map((w) => w.name), products, calls, loading: [], unavailable };
+  };
+
   // ---- feature teams --------------------------------------------------------
   // Each workspace's .cel/teams/<feature>/ exactly as `cel team` writes it:
   // team.json (the roster), events.jsonl (what happened) and verdicts.json
@@ -1363,7 +1460,7 @@ export const createV2 = ({ cfg, run, cached, cache, CEL_ROOT, INBOX_DIR, REGISTR
   // one feed's answer as { v, t }: `since` is per browser (its cookie and
   // ?at), so it is built fresh from the cached activity and stuck lists; every
   // other feed is cached whole per (feed, query)
-  const FEED_NAMES = new Set(['since', 'activity', 'stuck', 'lanes', 'load', 'merges', 'cycle', 'heat', 'usage', 'fleet', 'services', 'teams', 'home', 'decisions']);
+  const FEED_NAMES = new Set(['since', 'activity', 'stuck', 'lanes', 'load', 'merges', 'cycle', 'heat', 'usage', 'fleet', 'services', 'teams', 'home', 'decisions', 'checkpoint']);
   const answer = async (name, req, url, wss, peek = false) => {
     if (name === 'since') {
       const v = await since(req, url, wss, peek === 'now' ? 'now' : false);
@@ -1407,6 +1504,8 @@ export const createV2 = ({ cfg, run, cached, cache, CEL_ROOT, INBOX_DIR, REGISTR
       case 'home': { const v = await slow(`homefeed:${key}`, 3000, () => home(wss, q.has('all'))); return v && { v, at: Date.parse(v.at) }; }
       // fresh each ask: the server's reader keeps it warm, and an answer drops it
       case 'decisions': return { v: await decisionsFeed(wss, filterOf(raw) === 'all'), at: Date.now() };
+      // the files themselves, read each ask (store.mjs keeps them parsed)
+      case 'checkpoint': return { v: checkpointFeed(wss), at: Date.now() };
       case 'teams': return feed(key, () => teams(wss), peek);
       default: return feed(key, () => services(wss), peek);
     }
