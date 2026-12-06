@@ -24,15 +24,19 @@ _CEL_INBOX=1
 . "${BASH_SOURCE[0]%/*}/manifest.sh"
 
 _inbox_dir() { printf '%s' "${CEL_INBOX_DIR:-${XDG_DATA_HOME:-$HOME/.local/share}/cel/inbox}"; }
+
 # A LEFTOVER CEL_INBOX_DIR MISROUTES MAIL: a shell that kept a test probe's
 # `export CEL_INBOX_DIR=<tmp>` sends into a mailbox nobody reads and is told
-# "queued". Outside the test runner (CEL_SUITE_FENCE, the marker
-# cel_suite_fence reads) the inbox must be this box's own. The Rust command
-# refuses the same way (rust/crates/cel-inbox ident.rs leftover_inbox_dir).
+# "queued". Outside this checkout's own test suite the inbox must be this
+# box's own. "Under the suite" is cel_under_suite (lib/common.sh: an
+# ancestor runs this checkout's tests/run.sh), never a variable a script can
+# set; the Rust command decides it the same way (rust/crates/cel-inbox
+# ident.rs leftover_inbox_dir), as do cel decide's test seams.
 _inbox_dir_check() { # <subcommand> -> dies when CEL_INBOX_DIR is not this box's inbox
-  [ -n "${CEL_INBOX_DIR:-}" ] && [ -z "${CEL_SUITE_FENCE:-}" ] || return 0
+  [ -n "${CEL_INBOX_DIR:-}" ] || return 0
   local real="${XDG_DATA_HOME:-$HOME/.local/share}/cel/inbox"
   [ "$(realpath -m -- "$CEL_INBOX_DIR")" != "$(realpath -m -- "$real")" ] || return 0
+  ! cel_under_suite || return 0
   die "cel inbox $1: CEL_INBOX_DIR points at $CEL_INBOX_DIR, not this box's inbox ($real) - mail there reaches no one. It is left over from a test or a probe: clear it with 'unset CEL_INBOX_DIR' (and drop it from your shell's exports), then run this again"
 }
 

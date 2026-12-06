@@ -2,6 +2,7 @@
 source "$CEL_ROOT/lib/common.sh"
 source "$CEL_ROOT/lib/decide.sh"
 source "$CEL_ROOT/tests/lib/rt-fixture.sh"
+source "$CEL_ROOT/tests/lib/outside-suite.sh"
 rt_fixture_install  # `cel inbox` is the Rust runtime (lib/rt.sh)
 
 # Two registered workspaces and a mailbox dir, nothing from the live box.
@@ -618,9 +619,10 @@ test_a_detached_agent_with_leftover_identity_cannot_answer_or_drop() {
 }
 
 # A PERSON ANSWERS FROM THEIR OWN TERMINAL. From a shell, answer and drop
-# need a terminal on stdin: a piped, detached or background process is not
-# a person at a keyboard. Each resolution records how it was given: shell
-# here (the dashboard and Focus Flow have their own tests).
+# need a terminal on stdin (necessary, not sufficient: see the next test): a
+# piped, detached or background process is not a person at a keyboard. Each
+# resolution records how it was given: shell here (the dashboard and Focus
+# Flow have their own tests).
 test_a_shell_answer_needs_a_terminal_and_records_how_it_was_given() {
   _decide_fixture
   local id d out
@@ -639,6 +641,91 @@ test_a_shell_answer_needs_a_terminal_and_records_how_it_was_given() {
   d="$(_ask_as alpha-orch alpha --title "drop me")"
   cmd_decide drop "$d" --why moot --by ana >/dev/null 2>&1 || { echo "a drop at a terminal was refused"; rm -rf "$T"; return 1; }
   assert_eq "$(jq -r --arg id "$d" 'select(.kind == "resolution" and .ref == $id) | .via' "$CEL_INBOX_DIR/alpha.jsonl")" shell || { rm -rf "$T"; return 1; }
+  rm -rf "$T"
+}
+
+# A TERMINAL IS NOT A PERSON. Past the terminal, a shell answer needs an
+# unbroken chain of parents, none of them in an agent's cgroup, up to a
+# place a person opens a shell (here a Rex pane: the `rex` server's child)
+# that is not recorded as an agent's pane. Each attack keeps a terminal
+# (CEL_DECIDE_TTY=1) and is still refused, recording nothing:
+#   - the fake-terminal daemon (a python double fork, setsid, pty.fork, its
+#     environment stripped): reparented, and still in the agent's cgroup;
+#   - a process detached into a cgroup of its own: its parent is the service
+#     manager, a subreaper, or init;
+#   - a shell in a Rex pane a launch receipt names as an agent's (its block,
+#     or a session the agent holds whole).
+# The process tree is a fixture (CEL_PROC_DIR, honoured under the suite).
+_dp() { # <pid> <comm> <ppid> <cgroup> [environ entries...]
+  local d="$T/proc/$1"; mkdir -p "$d"
+  printf '%s\n' "$2" > "$d/comm"
+  printf '%s (%s) S %s 1 1' "$1" "$2" "$3" > "$d/stat"
+  printf '0::%s\n' "$4" > "$d/cgroup"
+  shift 4; : > "$d/environ"
+  [ $# -eq 0 ] || printf '%s\0' "$@" > "$d/environ"
+}
+_DP_USER=/user.slice/user-1000.slice/user@1000.service
+_dp_rex_pane() { # <REX_BLOCK> <REX_SESSION> - this cel in a shell in a Rex pane
+  rm -rf "$T/proc"
+  _dp "$$" bash 5001 "$_DP_USER/app.slice/cel-rex-server-1.scope"
+  _dp 5001 zsh 5000 "$_DP_USER/app.slice/cel-rex-server-1.scope" "REX_BLOCK=$1" "REX_SESSION=$2"
+  _dp 5000 rex 1305 "$_DP_USER/app.slice/cel-rex-server-1.scope"
+  _dp 1305 systemd 1 "$_DP_USER/init.scope"
+}
+test_a_shell_answer_needs_a_persons_session_not_just_a_terminal() {
+  _decide_fixture
+  local id out agent="$_DP_USER/cel.slice/cel-agents.slice/cel-agent-alpha-orch-1-2.scope"
+  export CEL_REX_STATE="$T/rex"; mkdir -p "$CEL_REX_STATE"
+  printf '{"name":"alpha-orch","rex_session":"session:orch","rex_block":"block:orch","rex_scope":"session"}' > "$CEL_REX_STATE/alpha-orch.json"
+  printf '{"name":"alpha-pr-1-review","rex_session":"session:orch","rex_block":"block:review","rex_scope":"window"}' > "$CEL_REX_STATE/alpha-pr-1-review.json"
+  id="$(_ask_as alpha-orch alpha --title "ship it?" --option "yes::now")"
+  _da() { ( CEL_PROC_DIR="$T/proc" cmd_decide answer "$id" 1 --by ana ) 2>&1; }
+  # the fake-terminal daemon: its parent gone to the service manager, its
+  # cgroup still the agent's
+  rm -rf "$T/proc"; _dp "$$" python3 1305 "$agent"; _dp 1305 systemd 1 "$_DP_USER/init.scope"
+  out="$(_da)" && { echo "the pty daemon answered"; rm -rf "$T"; return 1; }
+  assert_contains "$out" "runs in an agent's cgroup" || { rm -rf "$T"; return 1; }
+  # an agent's child, setsid'd but not yet reparented: its agent's cgroup again
+  rm -rf "$T/proc"; _dp "$$" bash 6001 "$_DP_USER/app.slice/x.scope"; _dp 6001 pi 5000 "$agent"; _dp 5000 rex 1305 "$_DP_USER/app.slice/cel-rex-server-1.scope"
+  out="$(_da)" && { echo "an agent's child answered"; rm -rf "$T"; return 1; }
+  assert_contains "$out" "runs in an agent's cgroup" || { rm -rf "$T"; return 1; }
+  # detached into a cgroup of its own: reparented to the service manager, or to init
+  rm -rf "$T/proc"; _dp "$$" bash 1305 "$_DP_USER/app.slice/run-x.scope"; _dp 1305 systemd 1 "$_DP_USER/init.scope"
+  out="$(_da)" && { echo "a detached process answered"; rm -rf "$T"; return 1; }
+  assert_contains "$out" "reparented to the service manager" || { rm -rf "$T"; return 1; }
+  rm -rf "$T/proc"; _dp "$$" bash 1 "/system.slice/x.scope"
+  out="$(_da)" && { echo "an orphan of init answered"; rm -rf "$T"; return 1; }
+  assert_contains "$out" "reparented to init" || { rm -rf "$T"; return 1; }
+  # a Rex pane recorded as an agent's: its own block, or a session it holds whole
+  _dp_rex_pane block:review session:elsewhere
+  out="$(_da)" && { echo "an agent's Rex pane answered"; rm -rf "$T"; return 1; }
+  assert_contains "$out" "alpha-pr-1-review's, an agent's" || { rm -rf "$T"; return 1; }
+  _dp_rex_pane block:other session:orch
+  out="$(_da)" && { echo "a pane in an agent's session answered"; rm -rf "$T"; return 1; }
+  assert_contains "$out" "alpha-orch's, an agent's" || { rm -rf "$T"; return 1; }
+  assert_eq "$(jq -c 'select(.kind == "resolution")' "$CEL_INBOX_DIR/alpha.jsonl")" "" || { rm -rf "$T"; return 1; }
+  # a person's own Rex pane: answered, from a shell
+  _dp_rex_pane block:mine session:mine
+  out="$(_da)" || { echo "a person's Rex pane was refused: $out"; rm -rf "$T"; return 1; }
+  assert_eq "$(jq -r 'select(.kind == "resolution") | .via' "$CEL_INBOX_DIR/alpha.jsonl")" shell || { rm -rf "$T"; return 1; }
+  rm -rf "$T"
+}
+
+# THE SEAMS ARE THE SUITE'S. "Under the suite" is decided by ancestry
+# (cel_under_suite), never by a variable: a process detached from the runner
+# - as a script an agent starts would be - with CEL_DECIDE_TTY=1, a person's
+# process tree in CEL_PROC_DIR and the suite's fence all exported gets none
+# of them, and its answer is refused.
+test_decide_test_seams_count_only_under_the_suite() {
+  _decide_fixture
+  local id
+  id="$(_ask_as alpha-orch alpha --title "ship it?" --option "yes::now")"
+  _dp_rex_pane block:mine session:mine
+  [ -n "${CEL_SUITE_FENCE:-}" ] || { echo "the suite's fence is not exported"; rm -rf "$T"; return 1; }
+  run_outside_suite "$T/out" env CEL_DECIDE_TTY=1 CEL_PROC_DIR="$T/proc" "$CEL_ROOT/bin/cel" decide answer "$id" 1 --by ana || { rm -rf "$T"; return 1; }
+  assert_eq "$(cat "$T/out.rc")" 1 || { echo "answered outside the suite: $(cat "$T/out")"; rm -rf "$T"; return 1; }
+  assert_contains "$(cat "$T/out")" "no terminal on stdin" || { rm -rf "$T"; return 1; }
+  assert_eq "$(jq -c 'select(.kind == "resolution")' "$CEL_INBOX_DIR/alpha.jsonl")" "" || { rm -rf "$T"; return 1; }
   rm -rf "$T"
 }
 

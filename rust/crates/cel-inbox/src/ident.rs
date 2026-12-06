@@ -49,26 +49,79 @@ pub fn alias_norm(s: &str) -> String {
 
 /// A LEFTOVER CEL_INBOX_DIR MISROUTES MAIL. A shell that kept a test probe's
 /// `export CEL_INBOX_DIR=<tmp>` sends into a mailbox nobody reads and is
-/// told "queued". Outside the test runner (which sets CEL_SUITE_FENCE, the
-/// marker lib/common.sh's cel_suite_fence reads) the inbox must be this
-/// box's own; the refusal, as `cel inbox <sub>: ...`, when it is not.
-/// lib/inbox.sh `_inbox_dir_check` says the same for the bash helpers.
+/// told "queued". Outside this checkout's own test suite ([`under_suite`])
+/// the inbox must be this box's own; the refusal, as `cel inbox <sub>:
+/// ...`, when it is not. lib/inbox.sh `_inbox_dir_check` says the same for
+/// the bash helpers.
 pub fn leftover_inbox_dir(sub: &str) -> Option<String> {
     let set = env("CEL_INBOX_DIR")?;
-    if env("CEL_SUITE_FENCE").is_some() {
-        return None;
-    }
     let real = cel_format::mailbox::box_inbox_dir();
     let same = match (std::fs::canonicalize(&set), std::fs::canonicalize(&real)) {
         (Ok(a), Ok(b)) => a == b,
         _ => Path::new(&set).components().eq(real.components()),
     };
-    (!same).then(|| {
+    (!same && !under_suite()).then(|| {
         format!(
             "cel inbox {sub}: CEL_INBOX_DIR points at {set}, not this box's inbox ({}) - mail there reaches no one. It is left over from a test or a probe: clear it with 'unset CEL_INBOX_DIR' (and drop it from your shell's exports), then run this again",
             real.display()
         )
     })
+}
+
+/// lib/common.sh `cel_under_suite`, the one test of "under the suite": an
+/// ancestor is bash running this checkout's own tests/run.sh (the checkout
+/// bin/cel names in CEL_ROOT), found in /proc. A variable a script sets
+/// (CEL_SUITE_FENCE) proves nothing.
+pub fn under_suite() -> bool {
+    let Some(root) = env("CEL_ROOT") else {
+        return false;
+    };
+    let Ok(runner) = std::fs::metadata(Path::new(&root).join("tests/run.sh")) else {
+        return false;
+    };
+    let mut pid = std::process::id();
+    for _ in 0..64 {
+        if pid <= 1 {
+            return false;
+        }
+        if runs_script(pid, &runner) {
+            return true;
+        }
+        let Ok(stat) = std::fs::read_to_string(format!("/proc/{pid}/stat")) else {
+            return false;
+        };
+        let Some(ppid) = stat
+            .rfind(')')
+            .and_then(|i| stat[i + 1..].split_whitespace().nth(1))
+            .and_then(|p| p.parse().ok())
+        else {
+            return false;
+        };
+        pid = ppid;
+    }
+    false
+}
+
+/// Is <pid> bash with `runner` as its script (argv[1], read from its cwd)?
+fn runs_script(pid: u32, runner: &std::fs::Metadata) -> bool {
+    use std::os::unix::fs::MetadataExt;
+    let exe = std::fs::read_link(format!("/proc/{pid}/exe")).unwrap_or_default();
+    if exe.file_name().and_then(|n| n.to_str()) != Some("bash") {
+        return false;
+    }
+    let Ok(raw) = std::fs::read(format!("/proc/{pid}/cmdline")) else {
+        return false;
+    };
+    let Some(script) = raw.split(|b| *b == 0).nth(1) else {
+        return false;
+    };
+    let script = Path::new(std::str::from_utf8(script).unwrap_or(""));
+    let script = if script.is_absolute() {
+        script.to_path_buf()
+    } else {
+        Path::new(&format!("/proc/{pid}/cwd")).join(script)
+    };
+    std::fs::metadata(script).is_ok_and(|m| m.dev() == runner.dev() && m.ino() == runner.ino())
 }
 
 /// The shell's `$PWD`: the inherited one when it names this directory,

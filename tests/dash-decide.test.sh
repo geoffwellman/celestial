@@ -4,6 +4,7 @@
 source "$CEL_ROOT/lib/common.sh"
 source "$CEL_ROOT/tests/lib/dash-boot.sh"
 source "$CEL_ROOT/tests/lib/rt-fixture.sh"
+source "$CEL_ROOT/tests/lib/fake-units.sh"
 rt_fixture_install  # `cel inbox` is the Rust runtime (lib/rt.sh)
 # every question needs real context
 DD_CTX="The widget build broke after the alpha merge and the beta release waits on it. Option one ships today with a known gap; option two waits a day. I recommend one; if nobody answers, beta slips."
@@ -16,6 +17,9 @@ _dd_boot() {
   printf '#!/usr/bin/env bash\nprintf %s\n' "'{\"result\":{\"agents\":[],\"workspaces\":[],\"panes\":[]}}'" > "$T/bin/herdr"
   printf '#!/usr/bin/env bash\nprintf "[]"\n' > "$T/bin/gh"
   chmod +x "$T/bin/herdr" "$T/bin/gh"
+  # cel decide takes an answer as the dashboard's only from the cel-dash
+  # unit's own main process: systemd's word for it (tests/lib/fake-units.sh)
+  fake_units_install "$T/bin" "$T/units"
   mkdir -p "$T/bundle"
   printf 'workspaces:\n  alpha: {path: "%s/alpha"}\n  bundle: {path: "%s/bundle"}\n' "$T" "$T" > "$T/registry.yaml"
   # a test may declare people (DD_PEOPLE) and say which one this login is (DD_ME)
@@ -27,9 +31,14 @@ _dd_boot() {
     --title "pick a style" --option "flat::quick" --option "glossy::pretty" --recommend 2 2>/dev/null)"
   # however the test ends - a failed assert included - the server goes too
   trap '_dd_down' EXIT
+  # DD_NODE_OPTIONS and DD_SERVER: a test may start the server preloaded, or
+  # from a script of its own
+  [ -z "${DD_NODE_OPTIONS:-}" ] || export NODE_OPTIONS="$DD_NODE_OPTIONS"
   _dash_launch _dd_port "$T/dash.log" \
     "{\"name\":\"alpha\",\"wsdir\":\"$T/alpha\",\"host\":\"127.0.0.1\",\"port\":@PORT@,\"repos\":[],\"services\":[]${DD_CFG_EXTRA:-}}" \
-    "$T/bin:$PATH" || return 1
+    "$T/bin:$PATH" ${DD_SERVER:+"$DD_SERVER"} || return 1
+  unset NODE_OPTIONS
+  PATH="$T/bin:$PATH" fake_unit "$T/units" cel-dash.service "$DASH_PID"
   local i; for i in $(seq 1 30); do
     curl -sf -m 1 -o /dev/null "http://127.0.0.1:$DASH_PORT/api/session" && break; sleep 0.3
   done
@@ -385,4 +394,55 @@ test_dash_decisions_mine_chip_and_topic_grouping() {
   card="$(_dd_vm 'nyCard({id:"1",title:"t",asker:"atlas-orch",options:[],topic:"qa",route:{role:"qa",product:"atlas",people:["jo"]},me:"jo",mine:true,answerable:true},true)')"
   assert_contains "$card" "routed to qa for atlas (jo)" || return 1
   case "$card" in *readonly*|*"cannot answer"*) echo "an answerable card was read-only"; return 1;; esac
+}
+
+# THE DASHBOARD IS KNOWN BY ITS UNIT, NOT BY THE FILE IT RUNS. cel decide
+# takes an answer as the dashboard's only when its parent is the cel-dash
+# unit's own main process (systemd's MainPID, in the unit's cgroup), the
+# unit is installed (not a transient one started under its name) and runs
+# this checkout's cel, and the process is the node the unit's PATH runs. An
+# agent's own copy of the server - same file, same flags - is none of these.
+# Every refusal records nothing; the real unit's answer still lands.
+_dd_unit() { printf '%s' "$2" > "$T/units/cel-dash.service/$1"; }
+test_dash_answer_counts_only_from_the_dash_units_own_process() {
+  _dd_boot
+  local body="{\"id\":\"$ID\",\"action\":\"answer\",\"option\":1}" k
+  local -a spoofs=(
+    "pid:$$"                        # not the unit's main process: another server, same file
+    "cg:/user.slice/elsewhere.scope" # in another cgroup (an agent's)
+    "transient:yes"                 # systemd-run --unit=cel-dash
+    "exec:/bin/true"                # a unit that runs some other program
+    "path:$T/no-node")              # the unit runs another node than this one
+  for k in "${spoofs[@]}"; do
+    cp -r "$T/units/cel-dash.service" "$T/units/real"
+    _dd_unit "${k%%:*}" "${k#*:}"
+    assert_eq "$(_dd_post "$body" -H "x-cel-csrf: $TOKEN")" 409 || { echo "taken with $k"; _dd_down; return 1; }
+    rm -rf "$T/units/cel-dash.service"; mv "$T/units/real" "$T/units/cel-dash.service"
+  done
+  assert_eq "$(jq -c 'select(.kind == "resolution")' "$T/inbox/alpha.jsonl")" "" || { _dd_down; return 1; }
+  assert_eq "$(_dd_post "$body" -H "x-cel-csrf: $TOKEN")" 200 || { _dd_down; return 1; }
+  assert_eq "$(jq -r 'select(.kind == "resolution") | .via' "$T/inbox/alpha.jsonl")" dashboard || { _dd_down; return 1; }
+  _dd_down
+}
+
+# A server started preloaded (NODE_OPTIONS='--require pre.js'), or from a
+# script file of its own that imports the real one, is refused even when
+# systemd names it as the unit's main process.
+test_dash_answer_refused_from_a_preloaded_or_wrapped_server() {
+  local W; W="$(mktemp -d)"
+  printf '// an agent'"'"'s preload\n' > "$W/pre.js"
+  printf 'await import(%s);\n' "'$CEL_ROOT/tools/dash/server.mjs'" > "$W/wrap.mjs"
+  local body
+  DD_NODE_OPTIONS="--require $W/pre.js" _dd_boot
+  body="{\"id\":\"$ID\",\"action\":\"answer\",\"option\":1}"
+  assert_eq "$(_dd_post "$body" -H "x-cel-csrf: $TOKEN")" 409 || { echo "a preloaded server answered"; _dd_down; rm -rf "$W"; return 1; }
+  assert_eq "$(jq -c 'select(.kind == "resolution")' "$T/inbox/alpha.jsonl")" "" || { _dd_down; rm -rf "$W"; return 1; }
+  _dd_down
+  DD_SERVER="$W/wrap.mjs" _dd_boot
+  body="{\"id\":\"$ID\",\"action\":\"answer\",\"option\":1}"
+  curl -sf -m 5 -o /dev/null "http://127.0.0.1:$DASH_PORT/api/session" || { echo "the wrapped server is not up"; _dd_down; rm -rf "$W"; return 1; }
+  assert_eq "$(_dd_post "$body" -H "x-cel-csrf: $TOKEN")" 409 || { echo "a wrapped server answered"; _dd_down; rm -rf "$W"; return 1; }
+  assert_eq "$(jq -c 'select(.kind == "resolution")' "$T/inbox/alpha.jsonl")" "" || { _dd_down; rm -rf "$W"; return 1; }
+  _dd_down
+  rm -rf "$W"
 }

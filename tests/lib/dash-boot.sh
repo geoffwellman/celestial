@@ -6,17 +6,18 @@
 # its readiness probe answers from the WINNER's server. So a boot waits for its
 # OWN server's "listening" line; if it died on EADDRINUSE it picks again.
 #
-#   _dash_launch <port-fn> <log> <config-template> <path>
+#   _dash_launch <port-fn> <log> <config-template> <path> [script]
 #     <config-template> holds the literal @PORT@; sets DASH_PORT and DASH_PID.
+#     [script] is what node runs, tools/dash/server.mjs unless given.
 _dash_launch() {
-  local port_fn="$1" log="$2" tmpl="$3" path="$4" try
+  local port_fn="$1" log="$2" tmpl="$3" path="$4" script="${5:-$CEL_ROOT/tools/dash/server.mjs}" try
   for try in 1 2 3 4 5 6 7 8; do
     DASH_PORT="$("$port_fn")"
     # Its own session/process group, so a teardown can stop the server AND the
     # CLIs it spawned (cel, gh): killing only the server left a mid-run child
     # writing under the fixture while it was being removed.
     CEL_DASH_CONFIG="${tmpl//@PORT@/$DASH_PORT}" PATH="$path" \
-      setsid node "$CEL_ROOT/tools/dash/server.mjs" >"$log" 2>&1 &
+      setsid node "$script" >"$log" 2>&1 &
     DASH_PID=$!
     # No time cap: "alive after N seconds" is not "ready". Under load node
     # took longer than the old 9 s probe to load, the test sent SIGUSR2

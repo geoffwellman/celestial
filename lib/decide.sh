@@ -116,20 +116,19 @@ _decide_by() { # <verb> <record> <--by value or ""> -> by
 
 # HOW AN ANSWER WAS GIVEN, recorded on its resolution as `via`, or a
 # refusal. Run after _decide_by, so an agent role is already refused and
-# only core and a role-less process reach here.
-#   core       core relaying the owner's word (an unrouted question only)
-#   dashboard  the dashboard's own call: this checkout's tools/dash/server.mjs
-#              started this cel (it answers as the owner's person, behind its
-#              CSRF guard; no agent posts to it - lib/guard.sh)
-#   shell      a person in their own shell: stdin is a terminal
-# The Focus Flow bridge records its answers in-process, via focus_flow
-# (_decide_answer_as_owner), and never comes through here.
-# A process with no role that still carries an agent's identity is an agent
-# that shed its role (env -u CEL_ROLE, setsid, a background job outliving
-# its launch), not a person - as `cel backlog` refuses it (_backlog_seat).
-# One that shed everything is caught by the terminal: a detached or
-# background process has none. Same-user limits apply; the guard refuses
-# these verbs to agents whatever wraps them.
+# only core and a role-less process reach here. THE ABSENCE OF AN AGENT'S
+# MARKS IS NOT A PERSON: every path is identified positively.
+#   core        core relaying the owner's word (an unrouted question only)
+#   dashboard   the cel-dash unit's own node started this cel
+#               (_decide_from_dashboard)
+#   shell       a terminal on stdin AND an unbroken chain of parents to a
+#               session a person opens, through no agent (_decide_human_chain)
+#   focus_flow  the cel-decide-bridge unit's own pass, in-process
+#               (_decide_answer_as_owner); it never comes through here
+# A process with no role that still carries an agent's identity is refused
+# first, as `cel backlog` refuses it (_backlog_seat). Same-user limits
+# apply; the guard refuses these verbs, pty wrappers around them and the
+# _decide_* functions to agents.
 _DECIDE_AGENT_VARS='CEL_PRODUCT CEL_INBOX_ME CEL_TEAM CEL_TEAM_ROLE CEL_TEAM_MEMBER'
 _decide_via() { # <verb> -> core | dashboard | shell
   local verb="$1" v
@@ -139,38 +138,181 @@ _decide_via() { # <verb> -> core | dashboard | shell
   done
   if _decide_from_dashboard; then printf dashboard; return 0; fi
   _decide_at_terminal || die "cel decide $verb: no terminal on stdin - a person answers from their own shell, the dashboard or Focus Flow; a piped, detached or background process is not one; nothing recorded"
+  _decide_human_chain || die "cel decide $verb: $_DECIDE_CHAIN_WHY - a person answers from a shell they opened (a Rex or herdr pane, ssh, tmux, a terminal), the dashboard or Focus Flow; nothing recorded"
   printf shell
 }
-# Under this checkout's own suite (cel_under_suite) CEL_DECIDE_TTY=1|0 stands
-# in for the terminal a test does not have; anywhere else stdin decides.
+_decide_via_json() { jq -nc --arg v "$1" '{via: $v}'; }
+
+# The test seams (CEL_DECIDE_TTY, CEL_PROC_DIR) count only under this
+# checkout's own suite (cel_under_suite: decided by the process's ancestry,
+# never by a variable), as everywhere else in cel.
+# CEL_DECIDE_TTY=1|0 stands in for the terminal a test does not have, and
+# with no CEL_PROC_DIR for the person's session too; anywhere else stdin
+# decides.
 _decide_at_terminal() {
   if [ -n "${CEL_DECIDE_TTY:-}" ] && cel_under_suite; then [ "$CEL_DECIDE_TTY" = 1 ]; return; fi
   [ -t 0 ]
 }
-# Was this cel started by this checkout's dashboard server? Its parent, past
-# any cel that started it, is node running tools/dash/server.mjs - read from
-# /proc, never from a variable the caller sets.
-_decide_from_dashboard() {
-  local server cel pid="$PPID" n=0 stat a x
-  local -a argv
-  server="$(cd "${BASH_SOURCE[0]%/*}/../tools/dash" 2>/dev/null && pwd -P)/server.mjs" || return 1
-  cel="${BASH_SOURCE[0]%/*}/../bin/cel"
-  while [[ "$pid" =~ ^[0-9]+$ ]] && [ "$pid" -gt 1 ] && [ "$n" -lt 8 ]; do
-    argv=(); { mapfile -d '' -t argv < "/proc/$pid/cmdline"; } 2>/dev/null
-    a=""
-    for x in "${argv[@]:1}"; do case "$x" in -*) ;; *) a="$x"; break ;; esac; done
-    [ -n "$a" ] || return 1
-    case "$a" in /*) ;; *) a="/proc/$pid/cwd/$a" ;; esac
-    [ "$a" -ef "$server" ] && return 0
-    [ "$a" -ef "$cel" ] || return 1
-    stat=""
-    { read -r stat < "/proc/$pid/stat"; } 2>/dev/null || return 1
-    stat="${stat##*) }"; stat="${stat#* }"; pid="${stat%% *}"
-    n=$((n + 1))
-  done
+_decide_proc() { if [ -n "${CEL_PROC_DIR:-}" ] && cel_under_suite; then printf '%s' "$CEL_PROC_DIR"; else printf /proc; fi; }
+_decide_cgroup() { # <proc-root> <pid> -> its cgroup (v2) path
+  local l
+  { while IFS= read -r l || [ -n "$l" ]; do
+      case "$l" in 0::*) printf '%s' "${l#0::}"; return 0 ;; esac
+    done < "$1/$2/cgroup"; } 2>/dev/null
   return 1
 }
-_decide_via_json() { jq -nc --arg v "$1" '{via: $v}'; }
+_decide_ppid() { # <proc-root> <pid>
+  local s=""
+  { read -r s < "$1/$2/stat" || [ -n "$s" ]; } 2>/dev/null || return 1
+  s="${s##*) }"; s="${s#* }"; printf '%s' "${s%% *}"
+}
+_decide_comm() { local c=""; { read -r c < "$1/$2/comm" || [ -n "$c" ]; } 2>/dev/null; printf '%s' "$c"; }
+_decide_environ_value() { # <proc-root> <pid> <NAME> -> its non-empty value, else 1
+  local item
+  { while IFS= read -r -d '' item; do
+      case "$item" in "$3="?*) printf '%s' "${item#*=}"; return 0 ;; esac
+    done < "$1/$2/environ"; } 2>/dev/null
+  return 1
+}
+_decide_argv() { argv=(); { mapfile -d '' -t argv < "/proc/$1/cmdline"; } 2>/dev/null; }
+_decide_arg_is() { # <pid> <argument> <path> -> 0 when the argument, read from <pid>'s cwd, is that file
+  local a="$2"
+  case "$a" in /*) ;; *) a="/proc/$1/cwd/$a" ;; esac
+  [ "$a" -ef "$3" ]
+}
+
+# A PERSON'S SESSION. From this cel up, every parent must be outside every
+# agent's cgroup (cel-agents.slice: a cgroup survives setsid, a double fork
+# and a stripped environment) and the chain must reach a place a person
+# opens a shell before anything reparents it: a process that lost its parent
+# to init or to the service manager (a subreaper) was detached, and nothing
+# vouches for where it came from. The places, by /proc/<pid>/comm - what
+# this box's own human shells sit under: a Rex pane (the `rex` server's
+# child), a herdr pane (herdr-core), ssh (sshd, sshd-session), a console
+# login, tmux or screen, mosh, a desktop terminal. A Rex pane recorded as an
+# agent's (a launch receipt naming its block, or its whole session) is not a
+# person's. Sets _DECIDE_CHAIN_WHY when it refuses.
+_decide_human_entry() {
+  case "$1" in
+    rex|herdr|herdr-core|sshd|sshd-session|login|"tmux: server"|tmux|screen|SCREEN|mosh-server) return 0 ;;
+    gnome-terminal-*|konsole|xterm|alacritty|kitty|wezterm-gui|foot|ptyxis*|tilix) return 0 ;;
+  esac
+  return 1
+}
+_decide_human_chain() {
+  local proc pid="$$" prev="" cg comm ppid n=0
+  proc="$(_decide_proc)"
+  if [ "$proc" = /proc ] && [ "${CEL_DECIDE_TTY:-}" = 1 ] && cel_under_suite; then return 0; fi
+  while [ "$n" -lt 64 ]; do
+    cg="$(_decide_cgroup "$proc" "$pid")" || { _DECIDE_CHAIN_WHY="cannot read process $pid's cgroup"; return 1; }
+    case "$cg" in
+      */cel-agents.slice/*|*/cel-agent-*) _DECIDE_CHAIN_WHY="process $pid runs in an agent's cgroup ($cg)"; return 1 ;;
+    esac
+    comm="$(_decide_comm "$proc" "$pid")"
+    if [ "$pid" != "$$" ] && _decide_human_entry "$comm"; then
+      _decide_pane_not_agent "$proc" "$comm" "$prev"; return
+    fi
+    ppid="$(_decide_ppid "$proc" "$pid")" || ppid=""
+    if ! [[ "$ppid" =~ ^[0-9]+$ ]] || [ "$ppid" -le 1 ]; then
+      _DECIDE_CHAIN_WHY="process $pid was reparented to init before reaching a session a person opened"; return 1
+    fi
+    if [ "$(_decide_comm "$proc" "$ppid")" = systemd ]; then
+      _DECIDE_CHAIN_WHY="process $pid was reparented to the service manager (detached) before reaching a session a person opened"; return 1
+    fi
+    prev="$pid"; pid="$ppid"; n=$((n + 1))
+  done
+  _DECIDE_CHAIN_WHY="no session a person opened within 64 parents"
+  return 1
+}
+_decide_pane_not_agent() { # <proc-root> <entry comm> <pane pid>
+  [ "$2" = rex ] && [ -n "$3" ] || return 0
+  local blk ses f
+  blk="$(_decide_environ_value "$1" "$3" REX_BLOCK)" || blk=""
+  ses="$(_decide_environ_value "$1" "$3" REX_SESSION)" || ses=""
+  [ -n "$blk$ses" ] || return 0
+  for f in "$(_rex_state)"/*.json; do
+    [ -f "$f" ] || continue
+    jq -e --arg b "$blk" --arg s "$ses" \
+      '($b != "" and .rex_block == $b) or ($s != "" and .rex_session == $s and ((.rex_scope // "session") == "session"))' \
+      "$f" >/dev/null 2>&1 || continue
+    _DECIDE_CHAIN_WHY="the Rex pane it runs in is $(jq -r '.name // "an agent"' "$f" 2>/dev/null)'s, an agent's"
+    return 1
+  done
+  return 0
+}
+
+# A UNIT'S OWN PROCESS. What systemd says of <unit>: its main pid, its
+# cgroup, that it is installed (not a transient unit anyone can start under
+# that name with systemd-run) and the program its ExecStart runs. systemctl
+# is the system's (cel_tool_bin), never the caller's PATH. <pid> passes when
+# it is that main pid, in that cgroup, and the unit runs <root>'s bin/cel. A
+# process an agent starts is in the agent's cgroup and is not the main pid.
+_decide_unit_props() { # <unit> -> sets _DU_*; 1 when no installed unit is running
+  local sc line w
+  local -a ws
+  _DU_PID=0 _DU_CG="" _DU_TRANSIENT="" _DU_EXEC="" _DU_PATH="" _DU_CWD=""
+  sc="$(cel_tool_bin systemctl --system)" || return 1
+  while IFS= read -r line; do
+    case "$line" in
+      MainPID=*) _DU_PID="${line#MainPID=}" ;;
+      ControlGroup=*) _DU_CG="${line#ControlGroup=}" ;;
+      Transient=*) _DU_TRANSIENT="${line#Transient=}" ;;
+      ExecStart=*path=*) _DU_EXEC="${line#*path=}"; _DU_EXEC="${_DU_EXEC%% ;*}" ;;
+      WorkingDirectory=*) _DU_CWD="${line#WorkingDirectory=}" ;;
+      Environment=*)
+        read -r -a ws <<< "${line#Environment=}"
+        for w in "${ws[@]}"; do case "$w" in PATH=*) _DU_PATH="${w#PATH=}" ;; esac; done ;;
+    esac
+  done < <(timeout 5 "$sc" --user show -p MainPID -p ControlGroup -p Transient -p ExecStart \
+    -p WorkingDirectory -p Environment -- "$1" 2>/dev/null)
+  [[ "$_DU_PID" =~ ^[0-9]+$ ]] && [ "$_DU_PID" -gt 1 ] && [ -n "$_DU_CG" ] && [ "$_DU_TRANSIENT" = no ]
+}
+_decide_unit_main() { # <unit> <pid> <root>
+  _decide_unit_props "$1" || return 1
+  [ "$2" = "$_DU_PID" ] && [ "$(_decide_cgroup /proc "$2")" = "$_DU_CG" ] && [ "$_DU_EXEC" -ef "$3/bin/cel" ]
+}
+_decide_root() { (cd "${BASH_SOURCE[0]%/*}/.." 2>/dev/null && pwd -P); }
+
+# THE DASHBOARD'S OWN CALL. This cel's parent, past any of this checkout's
+# cel that started it, is the cel-dash unit's main process: node running
+# exactly this checkout's tools/dash/server.mjs (no flag before it, so no
+# --require/--import/-r preload), with no NODE_OPTIONS, and the very node
+# the unit's PATH runs (a mise shim resolved as mise resolves it there).
+_decide_from_dashboard() {
+  local root pid="$PPID" n=0
+  local -a argv
+  root="$(_decide_root)" || return 1
+  while [ "$n" -lt 8 ]; do
+    _decide_argv "$pid"
+    [ "${#argv[@]}" -ge 2 ] && _decide_arg_is "$pid" "${argv[1]}" "$root/bin/cel" || break
+    pid="$(_decide_ppid /proc "$pid")" || return 1
+    n=$((n + 1))
+  done
+  _decide_dash_main "$pid" "$root"
+}
+_decide_dash_main() { # <pid> <root> -> 0 when <pid> is the cel-dash unit's node running <root>'s server
+  local pid="$1" root="$2" node
+  local -a argv
+  _decide_unit_main cel-dash.service "$pid" "$root" || return 1
+  _decide_argv "$pid"
+  [ "${#argv[@]}" -eq 2 ] && _decide_arg_is "$pid" "${argv[1]}" "$root/tools/dash/server.mjs" || return 1
+  ! _decide_environ_value /proc "$pid" NODE_OPTIONS >/dev/null || return 1
+  node="$(_decide_unit_node)" && [ "/proc/$pid/exe" -ef "$node" ]
+}
+_decide_unit_node() { # -> the node the unit's PATH runs
+  local n m
+  n="$(PATH="$_DU_PATH"; hash -r; type -P node)" || return 1
+  m="$(readlink -f -- "$n")" || return 1
+  [ "${m##*/}" = mise ] || { printf '%s' "$n"; return 0; }
+  (cd "${_DU_CWD:-/}" 2>/dev/null && PATH="$_DU_PATH" timeout 5 "$m" which node 2>/dev/null)
+}
+
+# THE BRIDGE'S OWN PASS: this cel is the cel-decide-bridge unit's main
+# process (`cel decide bridge tick`, run by its timer from this checkout).
+_decide_in_bridge_unit() {
+  local root; root="$(_decide_root)" || return 1
+  _decide_unit_main cel-decide-bridge.service "$$" "$root"
+}
 
 # A decision record as it reads now (jq, over the whole mailbox as $all): a
 # re-ask is an `update` naming the record, and its fields win. The card
@@ -627,9 +769,13 @@ _decide_answer() {
 # verb and reached by no argv: the bridge's pass calls it in-process, with
 # what the owner's Focus Flow answer says. Recorded as him (me:, else
 # owner), via focus_flow, with the answer's id; only a question that is his
-# (unrouted, or routed to this login's person).
+# (unrouted, or routed to this login's person). Being called is not proof:
+# it records only inside the cel-decide-bridge unit's own pass
+# (_decide_in_bridge_unit), so `bash -c '. lib/decide.sh;
+# _decide_answer_as_owner ...'` records nothing.
 _decide_answer_as_owner() { # <id> --option <n>|--text <text> <answer-id>
   local id="$1" mode="$2" ans="$3" aid="$4" free rec ann by
+  _decide_in_bridge_unit || die "cel decide: an owner's Focus Flow answer is recorded only by the cel-decide-bridge unit's own pass, and this process is not it; nothing recorded"
   case "$mode" in --option) free=2 ;; --text) free=1 ;; *) die "_decide_answer_as_owner: --option or --text" ;; esac
   [ -n "$ans" ] && [ -n "$aid" ] || die "_decide_answer_as_owner: an answer and its id are required"
   rec="$(_decide_find "$id")"
