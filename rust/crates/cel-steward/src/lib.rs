@@ -189,6 +189,13 @@ pub const STEPS: &[Step] = &[
     n("mail_sweep", Native::MailSweep),
     // page feedback whose publishing pane is gone queues here
     n("page_feedback", Native::PageFeedback),
+    // the risk checkpoint's labels: outcomes, the owner's answers, and once a
+    // day per product the labelling card (the card itself is once a day; the
+    // step runs hourly so an answer becomes labels within the hour)
+    gated(
+        b("checkpoint_labels", "_steward_checkpoint_labels"),
+        Gate::Every(Some(("CEL_STEWARD_CHECKPOINT_LABELS_SECS", "3600"))),
+    ),
     // Once a day: is the plane itself behind its latest release?
     gated(
         b("update_check", "_steward_update_check"),

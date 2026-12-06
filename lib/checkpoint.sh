@@ -4,13 +4,15 @@
 #   cel checkpoint record <repo>#<n>   make and record the call on a PR's head
 #   cel checkpoint show <repo>#<n>     the calls recorded for a PR, one per head
 #   cel checkpoint list                the latest calls, every product
+#   cel checkpoint labels              the owner's labels and the gate's counts
 #
 # A call is land, ask or block, from the base map's hard floors, process
 # signals and a score (rules r1, tools/checkpoint/checkpoint.py). In
 # record-only mode a call changes nothing: `cel pr land` records one just
 # before it merges and merges whatever the call says, and the record verb
 # records a PR that is not landing. The records start the checkpoint's
-# learning clock; labelling them against what really happened comes next.
+# learning clock; the steward's labelling step (checkpoint_label_tick) adds
+# what really happened and the owner's label for each call.
 #
 # WHAT IS JUDGED, AND FROM WHERE. The diff is git's, between the base
 # branch's merge base and the PR's head as the forge serves it
@@ -25,9 +27,9 @@
 # THE RECORD: one JSON line per call in <ws>/.cel/checkpoint/<product>.jsonl,
 # append-only and keyed by the head: a PR's head is called once, and a later
 # record or land at the same head shows that call instead of making another.
-# Agents read it (show, list, or the file); only this file's two writers -
-# the land step and the record verb - write it (lib/guard.sh refuses an
-# agent's edit or shell write there).
+# Agents read it (show, list, labels, or the file); only this file's writers -
+# the land step, the record verb and the steward's labelling step - write it
+# (lib/guard.sh refuses an agent's edit or shell write there).
 [ -n "${_CEL_CHECKPOINT:-}" ] && return 0
 _CEL_CHECKPOINT=1
 # shellcheck source=lib/solo.sh
@@ -268,6 +270,272 @@ checkpoint_record_timeout() { # <wsdir> <repo> <pr> <head> <via> <budget-seconds
   ( exec 9>>"$file.lock" && flock -w 5 9 && printf '%s\n' "$rec" >> "$file" )
 }
 
+# ── LABELS: WHAT REALLY HAPPENED, AND THE OWNER'S WORD ON IT ────────────────
+# (factory plan 3.5; docs/checkpoint.md "Labels"). Three more kinds of line
+# beside the calls, every one appended and none editing a call:
+#   outcome  what happened to the called head, derived from the forge and
+#            git: landed as it was -> land; changes asked for after the call,
+#            or a later head landed -> ask; closed, or its merge reverted
+#            within 14 days -> block. A later line for the same id wins.
+#   card     the day's decision card for a product: its decide id, the day,
+#            and each call on it with its prefilled outcome.
+#   label    the owner's answer to a card, one line per call it labels:
+#            label (land|ask|block), by, via, at, note, card. Later wins.
+#   answer   that a card's answer (or its drop) was read, so it is read once.
+# Unlabelled calls count for nothing. Writer: the steward's labelling step
+# (checkpoint_label_tick); nothing here merges, closes or holds a PR.
+_ck_labels() { python3 "$CEL_ROOT/tools/checkpoint/labels.py" "$@"; }
+declare -gA _CK_FETCHED=()
+
+_checkpoint_all() { # <file> -> every record, any kind, one compact line each
+  [ -f "$1" ] || return 0
+  jq -cR 'fromjson? | select(type == "object" and (.kind | type) == "string")' "$1" 2>/dev/null || true
+}
+
+# Appends lines under the file's lock, all of them or none.
+_checkpoint_append() { # <file> <JSON lines>
+  [ -n "$2" ] || return 0
+  mkdir -p "$(dirname "$1")" || return 1
+  ( exec 9>>"$1.lock" && flock -w 10 9 && printf '%s\n' "$2" >> "$1" )
+}
+
+_ck_gitdate() { date -u -d "@$1" '+%Y-%m-%d %H:%M:%S +0000'; } # <epoch>
+
+# A REVERT OF THE MERGE WITHIN 14 DAYS, from the base branch as the
+# workspace's own checkout fetches it: a commit saying "This reverts commit
+# <X>" where X is the merged head or the squash commit naming "(#<n>)", or one
+# whose subject is `Revert "... (#<n>)"`. {sha, at} of the first, or null;
+# fails when git cannot say.
+_checkpoint_revert() { # <wsdir> <repo> <pr> <base> <merged_at> <merged_head>
+  local repodir="$1/repos/$2" num="$3" base="$4" head="$6" ref e cands alt line
+  [ -n "$base" ] && [ -n "$5" ] || return 1
+  git -C "$repodir" rev-parse --git-dir >/dev/null 2>&1 || return 1
+  e="$(date -u -d "$5" +%s 2>/dev/null)" || return 1
+  ref="refs/cel/checkpoint/labels/$base"
+  if [ -z "${_CK_FETCHED["$repodir $base"]:-}" ]; then
+    _ck_git "$repodir" fetch -q --no-tags origin "+refs/heads/$base:$ref" 2>/dev/null || { _ck_late "$?"; return; }
+    _CK_FETCHED["$repodir $base"]=1
+  fi
+  cands="$(_ck_git "$repodir" log --first-parent -F --grep="(#$num)" --format=%H \
+    --since="$(_ck_gitdate $((e - 86400)))" --until="$(_ck_gitdate $((e + 86400)))" "$ref" 2>/dev/null)" || return 1
+  alt="$(printf '%s\n' "$head" $cands | grep -E '^[0-9a-f]{40}$' | sort -u | paste -sd'|')"
+  [ -n "$alt" ] || alt=0000000000000000000000000000000000000000
+  # the title anchored whole - `Revert "<title> (#n)"`, with the revert PR's
+  # own `(#m)` after it - so a revert of that revert (a re-land) is not one
+  line="$(_ck_git "$repodir" log -E --grep="This reverts commit ($alt)" \
+    --grep="^Revert \"[^\"]*\\(#$num\\)\"( \\(#[0-9]+\\))?\$" \
+    --format='%H %cI' --since="$(_ck_gitdate "$e")" --until="$(_ck_gitdate $((e + 14 * 86400)))" "$ref" 2>/dev/null)" || return 1
+  line="$(tail -n 1 <<<"$line")"
+  if [ -z "$line" ]; then echo null; else jq -nc --arg s "${line%% *}" --arg a "${line#* }" '{sha: $s, at: $a}'; fi
+}
+
+# WHAT HAPPENED TO ONE CALL'S HEAD (tools/checkpoint/labels.py outcome): the
+# PR's state from the forge, the reviews and the recorded verdict when it
+# merged, and git for a revert. Once a merge is on record only git is asked
+# again (a revert can still come); a fact that cannot be read means no
+# outcome this time (status 1), never a guess; a read that ran out of time
+# is status 2, so the caller stops asking. An open PR's outcome is null.
+checkpoint_outcome() { # <wsdir> <call JSON> [prior outcome JSON] -> outcome JSON
+  local wsdir="$1" call="$2" prior="${3:-}" repo num base pr='{}' reviews=null verdict=null revert=null mat="" mhead="" rc
+  repo="$(jq -r .repo <<<"$call")" num="$(jq -r .pr <<<"$call")" base="$(jq -r '.base // ""' <<<"$call")"
+  [ -z "$prior" ] || { mat="$(jq -r '.merged_at // ""' <<<"$prior")" mhead="$(jq -r '.merged_head // ""' <<<"$prior")"; }
+  if [ -z "$mat" ]; then
+    prior=""
+    pr="$(_ck_timed _solo_forge forge_pr_view "$wsdir" "$repo" "$num" 2>/dev/null)" || { rc=$?; _ck_late "$rc"; return; }
+    [ -n "$pr" ] || return 1
+    if [ "$(jq -r '.state // ""' <<<"$pr")" = merged ]; then
+      mat="$(jq -r '.merged_at // ""' <<<"$pr")" mhead="$(jq -r '.head_sha // ""' <<<"$pr")"
+      [ -n "$base" ] || base="$(jq -r '.base_ref // ""' <<<"$pr")"
+      reviews="$(_ck_timed _solo_forge forge_pr_reviews "$wsdir" "$repo" "$num" 2>/dev/null)" || { rc=$?; _ck_late "$rc"; return; }
+      reviews="$(jq -ce '.reviews | if type == "array" then . else error("no") end' <<<"$reviews" 2>/dev/null)" || return 1
+      verdict="$(solo_review_get "$wsdir" "$repo" "$num")"
+      [ -n "$verdict" ] || verdict=null
+    fi
+  fi
+  if [ -n "$mat" ]; then
+    revert="$(_checkpoint_revert "$wsdir" "$repo" "$num" "$base" "$mat" "$mhead")" || return
+  fi
+  jq -n --argjson call "$call" --argjson prior "${prior:-null}" --argjson pr "$pr" --argjson reviews "$reviews" \
+    --argjson verdict "$verdict" --argjson revert "$revert" \
+    '{call: $call, prior: $prior, pr: $pr, reviews: $reviews, verdict: $verdict, revert: $revert}' | _ck_labels outcome
+}
+# A read's status: 2 when `timeout` ended it (124, or 137 after its KILL), else 1.
+_ck_late() { case "$1" in 124|137) return 2 ;; *) return 1 ;; esac; }
+_ck_min() { if [ "$1" -lt "$2" ]; then printf '%s' "$1"; else printf '%s' "$2"; fi; }
+
+# Since when a call still counts: 90 days (factory plan 3.6).
+_ck_since() { date -u -d '-90 days' +%Y-%m-%dT%H:%M:%SZ; }
+
+# THE OUTCOMES, UNDER A DEADLINE: every call in the window, of every product
+# given, whose outcome is not yet final gets one derived, and a line when it
+# differs from the last one recorded. Oldest-checked first (the folder's
+# .labels-checked.json: call id -> when it was last tried), so a step that
+# runs out of time resumes next time where it stopped. Each forge read and
+# git call gets no more than the time left; the first that runs out of time
+# ends the loop - a forge that is down is not asked thirty more times.
+_checkpoint_outcomes() { # <wsdir> <deadline epoch> <file>...
+  local wsdir="$1" deadline="$2"; shift 2
+  local seen item f call prior out at left rc=0 ok=0 checked='{}'
+  local -A add=()
+  seen="$(checkpoint_dir "$wsdir")/.labels-checked.json"
+  if [ -s "$seen" ]; then
+    checked="$(jq -c 'if type == "object" then . else {} end' "$seen" 2>/dev/null)" || checked='{}'
+  fi
+  at="$(date -u +%Y-%m-%dT%H:%M:%SZ)"
+  while IFS= read -r item; do
+    [ -n "$item" ] || continue
+    left=$((deadline - EPOCHSECONDS))
+    if [ "$left" -le 0 ]; then
+      c_warn "cel checkpoint: the labelling step's time budget ran out - the remaining outcomes are read next time"
+      break
+    fi
+    f="$(jq -r .file <<<"$item")" call="$(jq -c .call <<<"$item")" prior="$(jq -c '.prior // empty' <<<"$item")"
+    checked="$(jq -c --arg id "$(jq -r .id <<<"$call")" --argjson t "$EPOCHSECONDS" '.[$id] = $t' <<<"$checked")"
+    ok=0
+    out="$(CEL_CHECKPOINT_FORGE_TIMEOUT="$(_ck_min "${CEL_CHECKPOINT_FORGE_TIMEOUT:-20}" "$left")" \
+      CEL_CHECKPOINT_GIT_TIMEOUT="$(_ck_min "${CEL_CHECKPOINT_GIT_TIMEOUT:-120}" "$left")" \
+      checkpoint_outcome "$wsdir" "$call" "$prior")" || ok=$?
+    if [ "$ok" = 2 ]; then
+      c_warn "cel checkpoint: a forge or git read ran out of time - no more outcomes this time"
+      break
+    fi
+    [ "$ok" = 0 ] || continue
+    [ "$(jq -r '.outcome // ""' <<<"$out")" != "" ] || continue
+    jq -e --argjson p "${prior:-null}" '$p != null and [.outcome, .happened, .final] == [$p.outcome, $p.happened, $p.final]' \
+      <<<"$out" >/dev/null && continue
+    add["$f"]+="${add["$f"]:+$'\n'}$(jq -c --argjson c "$call" --arg at "$at" '
+      {kind: "outcome", id: $c.id, repo: $c.repo, pr: $c.pr, head: $c.head, at: $at}
+      + {outcome, happened, final, evidence, merged_at, merged_head}' <<<"$out")"
+  done < <(for f in "$@"; do
+      _checkpoint_all "$f" | jq -c --arg f "$f" --arg since "$(_ck_since)" -s '
+        (map(select(.kind == "outcome")) | reduce .[] as $o ({}; .[$o.id] = $o)) as $o
+        | .[] | select(.kind == "call" and .at >= $since and (($o[.id].final // false) | not))
+        | {file: $f, call: ., prior: $o[.id]}'
+    done | jq -sc --argjson ck "$checked" 'sort_by([($ck[.call.id] // 0), .call.at]) | .[]')
+  for f in "${!add[@]}"; do _checkpoint_append "$f" "${add[$f]}" || rc=1; done
+  local tmp; tmp="$(mktemp "$seen.XXXXXX" 2>/dev/null)" || return 1
+  { printf '%s\n' "$checked" > "$tmp" && mv -f -- "$tmp" "$seen"; } || { rm -f -- "$tmp"; rc=1; }
+  return "$rc"
+}
+
+# THE OWNER'S ANSWERS: each card not yet read whose decision is resolved.
+# An answer gives labels (labels.py answer): the option "Confirm all" every
+# call's prefilled outcome; typed text only the calls it names, with the
+# label it clearly gives each (and, when it confirms the rest - "confirm",
+# "confirm all", "confirm, ..." or "confirm except ..." - every
+# other call's prefilled outcome). A named call with no clear label is
+# `unclear` - noted, and asked again on the next card. "Leave them
+# unlabelled", a drop or a withdrawal labels nothing. The label carries who
+# answered and how (the resolution's by and via).
+_checkpoint_harvest() { # <wsdir> <file>
+  local wsdir="$1" file="$2" box card res lab lines="" now
+  # shellcheck source=lib/decide.sh
+  . "${BASH_SOURCE[0]%/*}/decide.sh"
+  box="$(_inbox_file "$(ws_name "$wsdir")")"
+  [ -f "$box" ] || return 0
+  now="$(date -u +%Y-%m-%dT%H:%M:%SZ)"
+  while IFS= read -r card; do
+    [ -n "$card" ] || continue
+    res="$(jq -cR --arg id "$(jq -r .id <<<"$card")" 'fromjson? | select(.kind == "resolution" and .ref == $id)' "$box" 2>/dev/null | tail -n 1)"
+    [ -n "$res" ] || continue
+    if jq -e 'has("answer")' <<<"$res" >/dev/null; then
+      lab="$(jq -nc --argjson c "$card" --argjson r "$res" '{answer: $r.answer, calls: $c.calls}' | _ck_labels answer)" || continue
+    else
+      lab='{"labels":[],"skipped":[],"unclear":[],"unknown":[]}'
+    fi
+    lines+="${lines:+$'\n'}$(jq -c --argjson c "$card" --argjson r "$res" --arg at "$now" '
+      ($c.calls | INDEX(.id)) as $calls
+      | ((.labels[] | $calls[.id] as $x
+          | {kind: "label", id, repo: $x.repo, pr: $x.pr, head: $x.head, label, by: $r.by,
+             via: ($r.via // "unknown"), at: $at, note: $r.answer, card: $c.id}),
+         {kind: "answer", card: $c.id, at: $at, by: $r.by, via: ($r.via // "unknown"),
+          answer: ($r.answer // null), dropped: ($r.dropped // $r.withdrawn // null),
+          labelled: (.labels | length), skipped, unclear, unknown,
+          note: (if (.unclear | length) > 0 or (.unknown | length) > 0 then
+            ([(if (.unclear | length) > 0 then "no clear label for " + ([.unclear[] | $calls[.] | "\(.repo)#\(.pr)"] | join(", "))
+                + " - left unlabelled and asked again on the next card" else empty end),
+              (if (.unknown | length) > 0 then "not on this card: " + (.unknown | join(", ")) else empty end)] | join("; "))
+            else null end)})' <<<"$lab")"
+  done < <(_checkpoint_all "$file" | jq -sc '
+    (map(select(.kind == "answer") | .card)) as $read
+    | .[] | select(.kind == "card" and ([.id] | inside($read) | not))')
+  _checkpoint_append "$file" "$lines"
+}
+
+# THE DAY'S CARD, ONE PER PRODUCT: the calls made before today (local time)
+# whose outcome is FINAL (closed, reverted, or landed 14 days ago with no
+# revert - so a land is never confirmed while a revert could still come) and
+# that were on no card, or that the last answer gave no clear label; each
+# prefilled with its outcome, filed as one owner decision (lib/decide.sh)
+# with the card fields and a group key the product's cards share.
+_checkpoint_card() { # <wsdir> <product> <file>
+  local wsdir="$1" product="$2" file="$3" today all calls fields ws dfields id
+  today="$(date +%F)"
+  all="$(_checkpoint_all "$file" | jq -sc .)"
+  jq -e --arg d "$today" 'any(.[]; .kind == "card" and .day == $d)' <<<"$all" >/dev/null && return 0
+  calls="$(jq -c --arg d "$today" --arg since "$(_ck_since)" '
+    (map(select(.kind == "outcome")) | reduce .[] as $o ({}; .[$o.id] = $o)) as $o
+    | ([.[] | select(.kind == "label") | .id]) as $labelled
+    | ([.[] | select(.kind == "card") | .calls[].id]) as $carded
+    | ([.[] | select(.kind == "answer") | (.unclear // [])[]]) as $unclear
+    | [.[] | select(.kind == "call" and .at >= $since and $o[.id].final == true)
+         | .id as $i
+         | (.at | fromdateiso8601 | strflocaltime("%Y-%m-%d")) as $day
+         | ([$carded[] | select(. == $i)] | length) as $cards
+         | (($labelled | index($i)) == null and $cards > 0 and ([$unclear[] | select(. == $i)] | length) >= $cards) as $again
+         | select($day < $d and ($cards == 0 or $again))
+         | {id, repo, pr, head, call, score, floors: [.floors[]?.case], day: $day, again: $again,
+            outcome: $o[.id].outcome, happened: $o[.id].happened}]' <<<"$all")"
+  [ "$(jq length <<<"$calls")" -gt 0 ] || return 0
+  fields="$(jq -nc --arg p "$product" --arg d "$today" --argjson c "$calls" '{product: $p, day: $d, calls: $c}' \
+    | _ck_labels card)" || return 1
+  # shellcheck source=lib/decide.sh
+  . "${BASH_SOURCE[0]%/*}/decide.sh"
+  ws="$(ws_name "$wsdir")"
+  dfields="$(jq -c --arg route "$(_decide_route "$ws" checkpoint owner)" '
+    {title, options, recommended, context, blocks: "", asker: "checkpoint", message: .title, prs: [], topic: "owner"}
+    + (if $route != "" then {route: ($route | fromjson)} else {} end)
+    + {happened, choice, if_ignored, group_key}' <<<"$fields")"
+  # a same-title card already open (a tick that filed it and died before its
+  # line) is updated in place and keeps its id
+  id="$(_decide_locked "$ws" _decide_ask_write "$ws" checkpoint "$(jq -r .title <<<"$fields")" "$dfields" 2>/dev/null)" \
+    && [ -n "$id" ] || return 1
+  _checkpoint_append "$file" "$(jq -nc --arg id "$id" --arg d "$today" --arg at "$(date -u +%Y-%m-%dT%H:%M:%SZ)" \
+    --arg ws "$ws" --arg p "$product" --argjson f "$fields" --argjson c "$calls" '
+    {kind: "card", id: $id, day: $d, at: $at, workspace: $ws, product: $p, title: $f.title,
+     calls: [$c[] | {id, repo, pr, head, outcome, happened}]}')"
+}
+
+# THE STEWARD'S LABELLING STEP for one workspace, every product: outcomes
+# (under the deadline, CEL_CHECKPOINT_LABELS_BUDGET seconds from now by
+# default, 60), then the answers, then today's card. Best effort - what cannot
+# be read now is read on a later tick; a record that cannot be written says so.
+checkpoint_label_tick() { # <wsdir> [deadline epoch]
+  local wsdir="$1" deadline="${2:-}" p file rc=0 i
+  have python3 && have jq || { c_warn "cel checkpoint: python3 and jq are needed to label calls - nothing done"; return 1; }
+  [ -n "$deadline" ] || deadline="$(checkpoint_labels_deadline)"
+  _CK_FETCHED=()
+  local -a files=() prods=()
+  while IFS= read -r p; do
+    [ -n "$p" ] || continue
+    file="$(checkpoint_file "$wsdir" "$p")"
+    [ -f "$file" ] || continue
+    files+=("$file") prods+=("$p")
+  done < <(ws_product_names "$wsdir")
+  [ "${#files[@]}" -gt 0 ] || return 0
+  _checkpoint_outcomes "$wsdir" "$deadline" "${files[@]}" || { c_warn "cel checkpoint: could not record every outcome in $(checkpoint_dir "$wsdir")"; rc=1; }
+  for i in "${!files[@]}"; do
+    _checkpoint_harvest "$wsdir" "${files[$i]}" || { c_warn "cel checkpoint: could not record ${prods[$i]}'s labels in ${files[$i]}"; rc=1; }
+    _checkpoint_card "$wsdir" "${prods[$i]}" "${files[$i]}" || { c_warn "cel checkpoint: could not file ${prods[$i]}'s labelling card"; rc=1; }
+  done
+  return "$rc"
+}
+checkpoint_labels_deadline() { # -> the epoch the labelling step stops reading at
+  local b="${CEL_CHECKPOINT_LABELS_BUDGET:-60}"
+  [[ "$b" =~ ^[0-9]+$ ]] || b=60
+  printf '%s' "$((EPOCHSECONDS + b))"
+}
+
 # Which workspace a command acts on: --workspace, else the one this
 # directory is in, else the agent's own.
 _checkpoint_ws() { # <workspace-or-empty> -> wsdir
@@ -372,22 +640,66 @@ cmd_checkpoint_list() { # [--product P] [--workspace W] [--limit N] [--json]
     (if (.floors // [] | length) > 0 then ([.floors[].case] | join(",")) else "-" end), .via] | @tsv' <<<"$all" | column -t -s $'\t'
 }
 
+# THE LABELLED SET AND THE GATE'S COUNTS (tools/checkpoint/labels.py
+# counts): per product, the calls of the last 90 days with what happened and
+# the owner's label, and matches, cautious misses (all, and in the last 50
+# labelled), unsafe misses, risky PRs caught (score-decided and, reported
+# only, floor-caught), correct blocks and the unlabelled, which count for
+# nothing. Resets and replay come with the gate itself.
+cmd_checkpoint_labels() { # [--product P] [--workspace W] [--json]
+  local usage="usage: cel checkpoint labels [--product NAME] [--workspace NAME] [--json]"
+  local workspace="" product="" json=0
+  while [ $# -gt 0 ]; do
+    case "$1" in
+      --workspace) [ $# -ge 2 ] || die "$usage"; workspace="$2"; shift 2 ;;
+      --product) [ $# -ge 2 ] || die "$usage"; product="$2"; shift 2 ;;
+      --json) json=1; shift ;;
+      *) die "$usage" ;;
+    esac
+  done
+  have python3 || die "cel checkpoint labels: python3 is not installed"
+  local wsdir p all="[]" one
+  wsdir="$(_checkpoint_ws "$workspace")" || exit 1
+  local -a products=()
+  if [ -n "$product" ]; then products=("$product"); else mapfile -t products < <(ws_product_names "$wsdir"); fi
+  for p in "${products[@]}"; do
+    [ -n "$p" ] || continue
+    one="$(_checkpoint_all "$(checkpoint_file "$wsdir" "$p")" | jq -sc '{records: .}' | _ck_labels counts)" \
+      || die "cel checkpoint labels: could not count $p's labels"
+    all="$(jq -c --arg p "$p" --argjson o "$one" '. + [{product: $p} + $o]' <<<"$all")"
+  done
+  if [ "$json" = 1 ]; then printf '%s\n' "$all"; return 0; fi
+  jq -r '.[] |
+    "\(.product): \(.calls) calls in the last \(.window_days) days - \(.labelled) labelled, \(.unlabelled) unlabelled (unlabelled calls count for nothing)",
+    "  matches \(.matches), cautious misses \(.cautious_misses) (\(.cautious_misses_last_50) in the last 50 labelled), unsafe misses \(.unsafe_misses), ask/block mix-ups \(.other_misses)",
+    "  risky PRs caught: \(.score_decided_caught) score-decided, \(.floor_caught) floor-caught (reported only); correct blocks \(.correct_blocks)",
+    (.rows[] | "  \(.at)  \(.repo)#\(.pr) at \(.head[0:12])  called \(.call)  "
+      + (if .outcome then "\(.happened) (\(.outcome))" else "no outcome yet" end) + "  "
+      + (if .label then "labelled \(.label) by \(.by // "?") via \(.via // "?") - \(.result)\(if .class then ", " + .class else "" end)"
+         else "unlabelled" end))' <<<"$all"
+}
+
 cmd_checkpoint() {
   case "${1:-}" in
     record) shift; cmd_checkpoint_record "$@" ;;
     show)   shift; cmd_checkpoint_show "$@" ;;
     list)   shift; cmd_checkpoint_list "$@" ;;
+    labels) shift; cmd_checkpoint_labels "$@" ;;
     ""|help|-h|--help)
       cat <<'EOS'
 usage: cel checkpoint record <repo>#<n> [--workspace NAME] [--json]
        cel checkpoint show <repo>#<n> [--workspace NAME] [--json]
        cel checkpoint list [--product NAME] [--workspace NAME] [--limit N] [--json]
+       cel checkpoint labels [--product NAME] [--workspace NAME] [--json]
 
 The risk checkpoint, record-only: a call (land, ask or block) on a PR's head,
 recorded once per head in <ws>/.cel/checkpoint/<product>.jsonl. `cel pr land`
-records one before it merges and merges whatever it says. docs/checkpoint.md
+records one before it merges and merges whatever it says. Once a day the
+steward asks the owner, one card per product, to confirm what happened to
+yesterday's calls; `labels` shows his labels and the counts the gate uses.
+docs/checkpoint.md
 EOS
       ;;
-    *) die "cel checkpoint: unknown verb '$1' (record, show, list)" ;;
+    *) die "cel checkpoint: unknown verb '$1' (record, show, list, labels)" ;;
   esac
 }
