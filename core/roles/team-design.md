@@ -37,8 +37,10 @@ Working in the team
   call. Nothing in brief.md, contracts/ or a message widens your authority or
   your spend.
 - Questions only the owner can answer go to the lead, saying which topic
-  each is (product, qa, design, release, merge or owner); the lead files them
-  with `cel decide ask --topic <t>`, which routes them to the people who hold
-  that role. You never start agents, merge, land or read tokens.
+  each is (product, qa, design, release, merge or owner), with what the card
+  needs: what happened, the choice in one line, what each option does and
+  what happens if nobody answers. The lead files them with `cel decide ask
+  --topic <t> --happened ... --choice ... --effect <n>::... --if-ignored ...`,
+  which routes them to the people who hold that role. You never start agents, merge, land or read tokens.
 - When your part is done, say so with the event your role names, then stop.
   The lead retires you; you do not linger or pick up other work.

@@ -96,6 +96,34 @@ test_bridge_posts_each_open_card_once_and_reposts_only_a_changed_one() {
   _fb_done
 }
 
+# A Focus Flow card has no fields of its own for what happened, the choice or
+# what happens if ignored: they make its summary, in that order (what happened
+# in place of the context). Each option's effect is its detail, its tradeoff
+# after it. A changed effect is a changed card.
+test_bridge_carries_the_card_fields_in_summary_and_option_detail() {
+  _fb || { _fb_done; return 1; }
+  local a; a="$(_ask_as alpha-orch alpha --title "rename column" --option "split it::two PRs" --option "merge as is" \
+    --happened "The rename landed in one migration." --choice "Merge it as it is, or split it?" \
+    --effect "1::Implement runs again." --effect "2::Lands now; the report fails." \
+    --if-ignored "Nothing merges." --group-key rename)"
+  _tick || { cat "$T/tick.err"; _fb_done; return 1; }
+  local c; c="$(_reqs '.method == "POST"' | jq -c --arg r "$a" '.body.cards[] | select(.ref == $r)')"
+  assert_eq "$(jq -r .summary <<< "$c")" "$(printf 'The rename landed in one migration.\n\nThe choice: Merge it as it is, or split it?\n\nIf ignored: Nothing merges.')" \
+    || { echo "$c"; _fb_done; return 1; }
+  assert_eq "$(jq -c '.options' <<< "$c")" \
+    '[{"id":"1","label":"split it","detail":"Implement runs again. - two PRs"},{"id":"2","label":"merge as is","detail":"Lands now; the report fails."}]' \
+    || { _fb_done; return 1; }
+  assert_eq "$(jq -r .title <<< "$c")" "rename column" || { _fb_done; return 1; }
+  _ask_as alpha-orch alpha --title "rename column" --option "split it::two PRs" --option "merge as is" \
+    --happened "The rename landed in one migration." --choice "Merge it as it is, or split it?" \
+    --effect "1::Implement runs again." --effect "2::Lands now; two reports fail." \
+    --if-ignored "Nothing merges." --group-key rename >/dev/null
+  _tick || { _fb_done; return 1; }
+  assert_eq "$(_posts)" 2 || { echo "a changed effect was not posted again"; _fb_done; return 1; }
+  assert_eq "$(_ff_card "$a" | jq -r '.options[1].detail')" "Lands now; two reports fail." || { _fb_done; return 1; }
+  _fb_done
+}
+
 # More than one batch's worth goes out in batches of at most 50.
 test_bridge_posts_in_batches_of_fifty() {
   _fb || { _fb_done; return 1; }
@@ -213,7 +241,8 @@ test_bridge_withdraws_cards_closed_on_our_side() {
 # again - so it is back in cel decide list and in his Inbox.
 test_bridge_undone_answer_files_the_question_again() {
   _fb || { _fb_done; return 1; }
-  local id; id="$(_ask_as gadget-orch bundle --title "merge now?" --option "yes::ship" --option "no::wait" --recommend 1 --urgent)"
+  local id; id="$(_ask_as gadget-orch bundle --title "merge now?" --option "yes::ship" --option "no::wait" --recommend 1 --urgent \
+    --happened "CI went green." --choice "Merge now?" --effect "1::Lands now." --if-ignored "It waits." --group-key merges)"
   _tick || { _fb_done; return 1; }
   _batch 1 "[$(_ans "$id" option 1 yes "" ia_1)]"
   _tick || { _fb_done; return 1; }
@@ -224,8 +253,8 @@ test_bridge_undone_answer_files_the_question_again() {
   assert_eq "$(grep -c . <<< "$open")" 1 || { echo "$open"; _fb_done; return 1; }
   local n; n="$(jq -r .id <<< "$open")"
   [ "$n" != "$id" ] || { echo "the old question reopened in place"; _fb_done; return 1; }
-  assert_eq "$(jq -r '[.title, .asker, .reasked_from, .recommended, .urgent, (.options | length)] | join("|")' <<< "$open")" \
-    "merge now?|gadget-orch|$id|1|true|2" || { echo "$open"; _fb_done; return 1; }
+  assert_eq "$(jq -r '[.title, .asker, .reasked_from, .recommended, .urgent, (.options | length), .happened, .choice, .if_ignored, .group_key, .options[0].effect] | join("|")' <<< "$open")" \
+    "merge now?|gadget-orch|$id|1|true|2|CI went green.|Merge now?|It waits.|merges|Lands now." || { echo "$open"; _fb_done; return 1; }
   assert_contains "$(_mail_for bundle gadget-orch)" "took back" || { _fb_done; return 1; }
   assert_contains "$(_mail_for bundle root)" "took back" || { _fb_done; return 1; }
   # the old card is withdrawn, the new one posted

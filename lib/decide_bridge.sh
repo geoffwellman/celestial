@@ -336,7 +336,8 @@ _db_refile() { # <ws> <id> <the answer taken back> <who gave it> - under the dec
      prs: (.prs // []), topic: (.topic // "owner"), reasked_from: $ref}
     + (if .urgent == true then {urgent: true} else {} end)
     + (if .route then {route} else {} end)
-    + (if .cwd then {cwd} else {} end)' <<< "$rec")" || return 1
+    + (if .cwd then {cwd} else {} end)
+    + with_entries(select('"$_DECIDE_CARD_KEYS"'))' <<< "$rec")" || return 1
   title="$(jq -r .title <<< "$rec")"; asker="$(jq -r .asker <<< "$rec")"
   msg="the owner took back his Focus Flow answer to \"$title\" (decision $2; it was: $3) - it is asked again as decision $new"
   cmd_inbox send "$asker" "UNDONE: $msg; wait for his new answer" --from "$4" --workspace "$1" --kind status </dev/null >/dev/null 2>&1 \
@@ -357,14 +358,22 @@ _db_mirror() {
   # The owner's own: unrouted, or routed to this login's person. A decision
   # card takes 0-9 options (none: he answers in words); past nine, the first
   # nine go, words are allowed, and the summary says the rest are here.
-  printf '%s\n' "$open" | jq -sc --arg s "$_DB_SOURCE" '
+  # A card has no fields for what happened, the choice or what happens if
+  # ignored: they make its summary, in that order (what happened in place of
+  # the context, which a record from before them still shows); an option's
+  # effect is its detail (_DECIDE_DETAIL_JQ). What happened is cut to fit,
+  # never the choice.
+  printf '%s\n' "$open" | jq -sc --arg s "$_DB_SOURCE" "$_DECIDE_DETAIL_JQ"'
     map(select(type == "object" and .mine == true))
     | {cards: [.[] | ((.options // []) | length) as $n
          | (if $n > 9 then "\n\n(\($n - 9) more option\(if $n == 10 then "" else "s" end) in Celestial: cel decide list.)" else "" end) as $more
-         | (((.context // "") | .[0:(2000 - ($more | length))]) + $more | ltrimstr("\n\n")) as $sum
+         | ([(.choice // "" | select(. != "") | "\n\nThe choice: " + .), (.if_ignored // "" | select(. != "") | "\n\nIf ignored: " + .)]
+            | join("") + $more) as $rest
+         | (if (.happened // "") != "" then .happened else (.context // "") end) as $head
+         | (($head | .[0:([2000 - ($rest | length), 0] | max)]) + $rest | ltrimstr("\n\n") | .[0:2000]) as $sum
          | {source: $s, ref: .id, kind: "decision", title: (.title | .[0:200]),
-            options: [(.options // [])[0:9] | to_entries[] | {id: ((.key + 1) | tostring), label: (.value.label | .[0:120])}
-              + (if (.value.tradeoff // "") != "" then {detail: (.value.tradeoff | .[0:400])} else {} end)],
+            options: [(.options // [])[0:9] | to_entries[] | (.value | _detail) as $d | {id: ((.key + 1) | tostring), label: (.value.label | .[0:120])}
+              + (if $d != "" then {detail: ($d | .[0:400])} else {} end)],
             allow_text: true, asker: .asker, urgent: (.urgent == true)}
            + ((.recommended // null) as $r
               | if ($r | type) == "number" and $r >= 1 and $r <= ([$n, 9] | min) then {recommended: ($r | tostring)} else {} end)

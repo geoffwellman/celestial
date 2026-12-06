@@ -467,7 +467,8 @@ _guard_lines() { # <command> [join] -> the commands it runs, one per line
 
 # A CEL MESSAGE IS DATA, NOT A COMMAND. The text of `cel inbox send <to>
 # <message>` and the value of a cel --note, --why, --context, --title,
-# --option or --recommend (cel pr review, cel decide ask|withdraw|drop, ...)
+# --option, --recommend, --happened, --choice, --if-ignored, --effect or
+# --group-key (cel pr review, cel decide ask|withdraw|drop, ...)
 # is an argument cel stores or sends; no rule about a COMMAND may read it,
 # or a reviewer's note or an orchestrator's mail that merely names `cel agent
 # start reviewer`, `cel review sync` or CEL_ROLE=x is refused as if it ran
@@ -511,8 +512,8 @@ function flush(   j, k, p) {
       }
       if (wv[j] == "inbox" && wv[j + 1] == "send") mark(j + 3, "")
       for (k = j; k <= nw; k++) {
-        if (wv[k] ~ /^--(note|why|context|title|option|recommend)$/) { mark(k + 1, ""); k++ }
-        else if (wv[k] ~ /^--(note|why|context|title|option|recommend)=/) { p = wv[k]; mark(k, substr(p, 1, index(p, "="))) }
+        if (wv[k] ~ /^--(note|why|context|title|option|recommend|happened|choice|if-ignored|effect|group-key)$/) { mark(k + 1, ""); k++ }
+        else if (wv[k] ~ /^--(note|why|context|title|option|recommend|happened|choice|if-ignored|effect|group-key)=/) { p = wv[k]; mark(k, substr(p, 1, index(p, "="))) }
       }
     }
   }
