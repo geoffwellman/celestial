@@ -568,7 +568,10 @@ mod tests {
         entry(50, 40, "HOME=/h CEL_ROLE= CEL_INBOX_ME=root");
         entry(60, 50, "HOME=/h");
         let e = launch_in(&t, 60).expect("a launch above");
-        assert_eq!(environ_value(&e, "CEL_INBOX_ME").as_deref(), Some("Widget-Orch"));
+        assert_eq!(
+            environ_value(&e, "CEL_INBOX_ME").as_deref(),
+            Some("Widget-Orch")
+        );
         assert_eq!(environ_value(&e, "CEL_ROLE").as_deref(), Some("solo"));
         assert_eq!(environ_value(&e, "CEL_INBOX"), None);
         entry(70, 1, "HOME=/h CEL_ROLE=");
