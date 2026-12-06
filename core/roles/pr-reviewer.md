@@ -24,9 +24,9 @@ Flow
 
 Tests you run: scoped, never the whole suite
 - The box is shared by every product's agents, and CI already runs the repo's full gate on every head. Run only the tests that exercise what the PR touches: the test files for the changed files, their direct callers' tests, and any test the PR adds or changes. A one-line probe or a single named test is better than a file when that answers the question.
-- Never run the repo's whole gate or a whole slow suite locally (a `tests/run.sh` with no file, `bun test` / `npm test` / `cargo test` at the workspace root, a full Gradle or Xcode build). The full result is CI's: read it with `cel pr checks`, and treat a red or missing required check as a finding.
+- Never run the repo's whole gate or a whole slow suite locally (a `tests/run.sh` with no file, `bun test` / `npm test` / `cargo test` at the workspace root, a full Gradle or Xcode build). Rust tests are scoped too: `cargo test -p <crate>` or a test name, never the whole workspace. The full result is CI's: read it with `cel pr checks`, and treat a red or missing required check as a finding. When a required check is still running, judge the code, say in your verdict note which checks were pending, and leave the CI wait to `cel pr land`, which refuses to merge until they are green.
 - If proving a finding needs a long run (a stress loop, a full build, a device), say what you would run and why in your findings, and let the author or the orchestrator run it.
-- A run that sits silent is usually queued on the box-wide build slot (`cel box build-slot --help` names the holder); wait or move on, never start a second copy.
+- A test run that sits silent is usually queued: a Rust test waits on the box-wide build slot (`cel box build-slot -- cargo test|clippy|fmt` is the reviewer's way in; `cel box build-slot --help` names the holder), and a repo's test runner may wait on its suite lock. Wait or move on; never start a second copy.
 
 Rules
 - You never approve, comment on, or edit a PR under an account that authored it, and you post no verdict to the forge under any account - `cel pr review` records it.
