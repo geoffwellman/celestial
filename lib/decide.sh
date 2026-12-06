@@ -115,10 +115,20 @@ _decide_by() { # <verb> <record> <--by value or ""> -> by
 }
 
 # A decision record as it reads now (jq, over the whole mailbox as $all): a
-# re-ask is an `update` naming the record, and its fields win.
+# re-ask is an `update` naming the record, and its fields win. The card
+# fields (happened, choice, if_ignored, group_key) are the asker's current
+# card: a re-ask that leaves one out has none.
+_DECIDE_CARD_KEYS='.key == "happened" or .key == "choice" or .key == "if_ignored" or .key == "group_key"'
 _DECIDE_LATEST_JQ='def _latest($all): .id as $i
   | ([$all[] | select(.kind == "update" and .ref == $i and has("title"))] | last) as $u
-  | (if $u then . + ($u | {title, options, recommended, context, blocks}) + (if ($u | has("prs")) then {prs: $u.prs} else {} end) + (if $u.urgent == true then {urgent: true} else {} end) + {updated: $u.ts} else . end);'
+  | (if $u then del(.happened, .choice, .if_ignored, .group_key) + ($u | {title, options, recommended, context, blocks})
+      + ($u | with_entries(select('"$_DECIDE_CARD_KEYS"')))
+      + (if ($u | has("prs")) then {prs: $u.prs} else {} end) + (if $u.urgent == true then {urgent: true} else {} end) + {updated: $u.ts} else . end);'
+
+# What an option says under its label, everywhere it is shown (list, the
+# Focus Flow card): what picking it does, then its tradeoff - the tradeoff
+# alone on a record from before effects.
+_DECIDE_DETAIL_JQ='def _detail: [(.effect // ""), (.tradeoff // "")] | map(select(. != "")) | join(" - ");'
 
 # The open owner decisions in one workspace, one JSON object per line, oldest
 # first, each as its latest version.
@@ -208,6 +218,7 @@ cel decide - the owner's one queue of decisions, across every workspace
 
   cel decide ask --title <one line> [--option <label>::<tradeoff>]... [--recommend <n>]
                  --context <what/why, options, recommendation, if unanswered> [--blocks <what waits on it>] [--urgent] [--workspace w]
+                 [--happened <text>] [--choice <one line>] [--effect <n>::<text>]... [--if-ignored <text>] [--group-key <key>]
                  [--supersedes <id>] [--pr <repo>#<num>]... [--topic product|qa|design|release|merge|owner]
       file a question for the owner; prints its id. The asker is who you are
       (cel inbox whoami), never a flag. Re-asking the same title updates the
@@ -224,6 +235,14 @@ cel decide - the owner's one queue of decisions, across every workspace
       when the workspace declares people:, to whoever holds that role for
       your product (product-lead, qa, design, release, approver, owner), else
       to its owners; only they, or an owner, may answer it.
+      THE CARD the owner decides from: --happened (what happened), --choice
+      (the question, one line), --effect <n>::<text> (what picking option <n>
+      does in practice - time, cost, what breaks or waits; one per option,
+      numbered as the --option flags are), --if-ignored (what happens if
+      nobody answers) and --group-key (a key similar asks share, so they can
+      be shown as one). Optional for now - ask names the ones a card lacks -
+      and a later release requires them. A re-ask is the current card: a
+      field it leaves out is gone.
   cel decide list [--json] [--workspace w] [--asker <alias>] [--mine | --for <id>] [--topic <t>]
       every open owner decision in every workspace, oldest first; --workspace
       and --asker narrow it (an agent's own questions: --asker <product>-orch).
@@ -259,6 +278,7 @@ EOS
 
 _decide_ask() {
   local title="" recommend="" context="" blocks="" ws="" opts="[]" o label trade urgent=false supersedes="" prs="[]" topic=owner
+  local happened="" choice="" ifign="" gkey="" effects="[]"
   while [ $# -gt 0 ]; do
     case "$1" in
       --title) title="$2"; shift 2 ;;
@@ -274,6 +294,15 @@ _decide_ask() {
       --workspace) ws="$2"; shift 2 ;;
       --supersedes) supersedes="$2"; shift 2 ;;
       --topic) topic="${2:-}"; shift 2 ;;
+      --happened) happened="${2:-}"; shift 2 ;;
+      --choice) choice="${2:-}"; shift 2 ;;
+      --if-ignored) ifign="${2:-}"; shift 2 ;;
+      --group-key) gkey="${2:-}"; shift 2 ;;
+      # numbered, not a third part of --option: a tradeoff may hold "::"
+      --effect)
+        [[ "${2:-}" =~ ^([0-9]+)::(.+)$ ]] || die "cel decide ask: --effect takes <option-number>::<what picking it does>, got '${2:-}'"
+        effects="$(jq -c --arg n "${BASH_REMATCH[1]}" --arg t "${BASH_REMATCH[2]}" '. + [[($n | tonumber), $t]]' <<< "$effects")"
+        shift 2 ;;
       --pr)
         [[ "${2:-}" =~ ^[^#[:space:]]+#[0-9]+$ ]] || die "cel decide ask: --pr takes <repo>#<num>, got '${2:-}'"
         prs="$(jq -c --arg r "$2" '. + [{ref: $r}]' <<< "$prs")"; shift 2 ;;
@@ -294,6 +323,24 @@ _decide_ask() {
     [ "$recommend" -ge 1 ] && [ "$recommend" -le "$(jq length <<< "$opts")" ] \
       || die "cel decide ask: --recommend $recommend names no option"
   fi
+  case "$choice" in *$'\n'*) die "cel decide ask: --choice is one line - the question itself; put the rest in --happened" ;; esac
+  case "$gkey" in *$'\n'*) die "cel decide ask: --group-key is one line" ;; esac
+  if [ "$effects" != "[]" ]; then
+    local n bad; n="$(jq length <<< "$opts")"
+    bad="$(jq -r --argjson k "$n" 'map(.[0]) | map(select(. < 1 or . > $k)) | first // empty' <<< "$effects")"
+    [ -z "$bad" ] || die "cel decide ask: --effect $bad names no option (this question has $n)"
+    bad="$(jq -r 'map(.[0]) | group_by(.) | map(select(length > 1) | .[0]) | first // empty' <<< "$effects")"
+    [ -z "$bad" ] || die "cel decide ask: --effect $bad is given twice - one effect per option"
+    opts="$(jq -c --argjson e "$effects" 'reduce $e[] as $x (.; .[$x[0] - 1].effect = $x[1])' <<< "$opts")"
+  fi
+  # OPTIONAL IN THIS RELEASE, so an older caller still files; ask names what
+  # its card lacks, so agents learn the shape before it is required.
+  local -a missing=()
+  [ -n "$happened" ] || missing+=(--happened)
+  [ -n "$choice" ] || missing+=(--choice)
+  [ -n "$ifign" ] || missing+=(--if-ignored)
+  local noeff; noeff="$(jq -r '[to_entries[] | select((.value.effect // "") == "") | .key + 1 | tostring] | join(", ")' <<< "$opts")"
+  case "$noeff" in "") ;; *,*) missing+=("--effect (options $noeff)") ;; *) missing+=("--effect (option $noeff)") ;; esac
   local wsname
   wsname="$(_inbox_ws_here "$ws")" || die "cel decide ask: standing here names no workspace - pass --workspace"
   # A typo must not create a fresh mailbox no list would ever read.
@@ -325,6 +372,7 @@ _decide_ask() {
   fields="$(jq -nc --arg title "$title" --argjson options "$opts" --arg rec "$recommend" \
     --arg context "$context" --arg blocks "$blocks" --arg asker "$asker" --argjson urgent "$urgent" \
     --arg sup "$supersedes" --argjson prs "$prs" --arg topic "$topic" --arg route "$route" \
+    --arg happened "$happened" --arg choice "$choice" --arg ifign "$ifign" --arg gkey "$gkey" \
     '{title: $title, options: $options, recommended: (if $rec == "" then null else ($rec | tonumber) end),
       context: $context, blocks: $blocks, asker: $asker, message: $title}
      # urgent only when asked: a re-ask that omits it must not clear it
@@ -333,8 +381,14 @@ _decide_ask() {
      # always present, even empty: a re-ask is the current word from the asker on
      # which PRs wait, so one that drops --pr must unlink them
      + {prs: $prs}
-     + {topic: $topic} + (if $route != "" then {route: ($route | fromjson)} else {} end)')"
-  _decide_locked "$wsname" _decide_ask_write "$wsname" "$asker" "$title" "$fields" "$supersedes"
+     + {topic: $topic} + (if $route != "" then {route: ($route | fromjson)} else {} end)
+     # the card fields only when given: a record without them is an older one
+     + ({happened: $happened, choice: $choice, if_ignored: $ifign, group_key: $gkey} | with_entries(select(.value != "")))')"
+  _decide_locked "$wsname" _decide_ask_write "$wsname" "$asker" "$title" "$fields" "$supersedes" || return
+  if [ "${#missing[@]}" -gt 0 ]; then
+    local m; printf -v m '%s, ' "${missing[@]}"
+    c_warn "cel decide ask: this card is missing ${m%, } - the owner decides from these, and a later release requires them (cel decide help)" >&2
+  fi
 }
 
 _decide_ask_write() { # <ws> <asker> <title> <fields-json> [supersedes-id]
@@ -432,12 +486,17 @@ _decide_list() {
   local line age
   while IFS= read -r line; do
     age="$(_decide_age "$(jq -r '.age_secs' <<< "$line")")"
-    jq -r --arg age "$age" '
+    jq -r --arg age "$age" "$_DECIDE_DETAIL_JQ"'
       "[\(.id)] \(.workspace) \(.asker) \($age): \(if .urgent then "URGENT " else "" end)\(.title)",
       (if ((.route.people // []) | length) > 0 then
         "    routed to \(.route.role)\(if (.route.product // "") != "" then " for " + .route.product else "" end) (\(.route.people | join(", ")))" else empty end),
+      (if (.happened // "") != "" then "    happened: \(.happened)" else empty end),
+      (if (.choice // "") != "" then "    choice: \(.choice)" else empty end),
       ((.recommended // 0) as $r | .options | to_entries[]
-        | "    \(.key + 1). \(.value.label)\(if .value.tradeoff != "" then " - " + .value.tradeoff else "" end)\(if .key + 1 == $r then "  (recommended)" else "" end)"),
+        | (.value | _detail) as $d
+        | "    \(.key + 1). \(.value.label)\(if $d != "" then " - " + $d else "" end)\(if .key + 1 == $r then "  (recommended)" else "" end)"),
+      (if (.if_ignored // "") != "" then "    if ignored: \(.if_ignored)" else empty end),
+      (if (.group_key // "") != "" then "    group: \(.group_key)" else empty end),
       (if (.blocks // "") != "" then "    blocks: \(.blocks)" else empty end),
       (if (.context // "") != "" then "    context: \(.context)" else empty end)' <<< "$line"
   done <<< "$all"

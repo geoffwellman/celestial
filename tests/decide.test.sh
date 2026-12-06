@@ -324,6 +324,102 @@ test_cel113_ask_accepts_real_context_with_a_url_on_top() {
   rm -rf "$T"
 }
 
+# --- the card's own fields (P3): what happened, the choice, what each option
+# does, what happens if ignored, and a key similar asks share ---------------
+_card_ask() { # <asker> <title> [extra args] - every card field, effects for both options
+  local who="$1" title="$2"; shift 2
+  _ask_as "$who" alpha --title "$title" \
+    --option "split it::two PRs" --option "merge as is" \
+    --happened "The rename landed in one migration and the report job still reads the old column." \
+    --choice "Merge the rename as it is, or split it?" \
+    --effect "1::Implement runs again, about 30 min; the drop lands next week." \
+    --effect "2::Lands now; the 06:00 report fails until it is fixed." \
+    --if-ignored "Nothing merges; the run stays parked." \
+    --group-key "billing-column-rename" "$@"
+}
+test_card_fields_round_trip_through_ask_and_list_json() {
+  _decide_fixture
+  local err; err="$(CEL_INBOX_ME=alpha-orch cmd_decide ask --workspace alpha --context "$DECIDE_CTX" --title "rename column" \
+    --option "split it::two PRs" --option "merge as is" --effect "2::Lands now." --effect "1::Runs again." \
+    --happened "h" --choice "c?" --if-ignored "i" --group-key "g" 2>&1 >/dev/null)"
+  case "$err" in *missing*) echo "a full card was told it is missing something: $err"; rm -rf "$T"; return 1 ;; esac
+  rm -rf "$T"; _decide_fixture
+  _card_ask alpha-orch "rename column" >/dev/null
+  local j; j="$(cmd_decide list --json 2>/dev/null)"
+  assert_eq "$(jq -r '.happened' <<< "$j")" "The rename landed in one migration and the report job still reads the old column." || { rm -rf "$T"; return 1; }
+  assert_eq "$(jq -r '.choice' <<< "$j")" "Merge the rename as it is, or split it?" || { rm -rf "$T"; return 1; }
+  assert_eq "$(jq -r '.if_ignored' <<< "$j")" "Nothing merges; the run stays parked." || { rm -rf "$T"; return 1; }
+  assert_eq "$(jq -r '.group_key' <<< "$j")" "billing-column-rename" || { rm -rf "$T"; return 1; }
+  assert_eq "$(jq -c '[.options[] | [.label, .tradeoff, .effect]]' <<< "$j")" \
+    '[["split it","two PRs","Implement runs again, about 30 min; the drop lands next week."],["merge as is","","Lands now; the 06:00 report fails until it is fixed."]]' || { rm -rf "$T"; return 1; }
+  local out; out="$(cmd_decide list 2>/dev/null)"
+  assert_contains "$out" "happened: The rename landed" || { echo "$out"; rm -rf "$T"; return 1; }
+  assert_contains "$out" "choice: Merge the rename as it is, or split it?" || { rm -rf "$T"; return 1; }
+  assert_contains "$out" "2. merge as is - Lands now; the 06:00 report fails" || { echo "$out"; rm -rf "$T"; return 1; }
+  assert_contains "$out" "if ignored: Nothing merges" || { rm -rf "$T"; return 1; }
+  rm -rf "$T"
+}
+# Optional in this release: a card without them is filed as before, and ask
+# names, in one line, which of them it lacks.
+test_ask_without_card_fields_still_files_and_names_what_is_missing() {
+  _decide_fixture
+  local id err
+  err="$(CEL_INBOX_ME=alpha-orch cmd_decide ask --workspace alpha --context "$DECIDE_CTX" --title "old shape" \
+    --option "a::x" --option "b::y" 2>&1 >/dev/null)"
+  id="$(cmd_decide list --json 2>/dev/null | jq -r 'select(.title == "old shape") | .id')"
+  [ -n "$id" ] || { echo "a card without the new fields was not filed: $err"; rm -rf "$T"; return 1; }
+  local line; line="$(printf '%s\n' "$err" | grep missing)"
+  assert_eq "$(printf '%s\n' "$line" | grep -c . || true)" 1 || { echo "$err"; rm -rf "$T"; return 1; }
+  local f; for f in --happened --choice --if-ignored "--effect (options 1, 2)"; do
+    assert_contains "$line" "$f" || { rm -rf "$T"; return 1; }
+  done
+  assert_eq "$(cmd_decide list --json 2>/dev/null | jq -c 'select(.title == "old shape") | [has("happened"), has("choice"), has("if_ignored"), has("group_key"), (.options[0] | has("effect"))]')" \
+    '[false,false,false,false,false]' || { rm -rf "$T"; return 1; }
+  # partly filled: only what is still missing is named; no options, no effects owed
+  err="$(CEL_INBOX_ME=alpha-orch cmd_decide ask --workspace alpha --context "$DECIDE_CTX" --title "half" \
+    --option "a::x" --option "b::y" --happened "h" --effect "1::does a" 2>&1 >/dev/null)"
+  line="$(printf '%s\n' "$err" | grep missing)"
+  assert_contains "$line" "--choice" || { echo "$err"; rm -rf "$T"; return 1; }
+  assert_contains "$line" "--effect (option 2)" || { echo "$err"; rm -rf "$T"; return 1; }
+  case "$line" in *--happened*) echo "named a field it has: $line"; rm -rf "$T"; return 1 ;; esac
+  err="$(CEL_INBOX_ME=alpha-orch cmd_decide ask --workspace alpha --context "$DECIDE_CTX" --title "words" \
+    --happened "h" --choice "c?" 2>&1 >/dev/null)"
+  line="$(printf '%s\n' "$err" | grep missing)"
+  assert_contains "$line" "--if-ignored" || { echo "$err"; rm -rf "$T"; return 1; }
+  case "$line" in *--effect*) echo "effects owed with no options: $line"; rm -rf "$T"; return 1 ;; esac
+  rm -rf "$T"
+}
+# A re-ask is the asker's current card: its fields replace the old ones, and
+# one it leaves out is gone.
+test_reasking_the_same_title_updates_the_card_fields() {
+  _decide_fixture
+  local a b
+  a="$(_card_ask alpha-orch "rename column")"
+  b="$(_ask_as alpha-orch alpha --title "rename column" --option "split it::two PRs" --option "merge as is" \
+    --happened "Now two jobs read the old column." --choice "Split it?" --effect "1::Runs again." --effect "2::Breaks two jobs.")"
+  assert_eq "$b" "$a" || { rm -rf "$T"; return 1; }
+  local j; j="$(cmd_decide list --json 2>/dev/null)"
+  assert_eq "$(printf '%s\n' "$j" | grep -c . || true)" 1 || { rm -rf "$T"; return 1; }
+  assert_eq "$(jq -c '[.happened, .choice, (.options | map(.effect)), has("if_ignored"), has("group_key")]' <<< "$j")" \
+    '["Now two jobs read the old column.","Split it?",["Runs again.","Breaks two jobs."],false,false]' || { rm -rf "$T"; return 1; }
+  rm -rf "$T"
+}
+test_ask_refuses_an_effect_for_no_option_and_a_multi_line_choice() {
+  _decide_fixture
+  local c
+  for c in '--effect 3::x' '--effect 0::x' '--effect x' '--effect 1::' '--effect 1::a --effect 1::b'; do
+    # shellcheck disable=SC2086
+    if (_ask_as alpha-orch alpha --title "bad" --option "a::x" --option "b::y" $c >/dev/null); then
+      echo "accepted: $c"; rm -rf "$T"; return 1
+    fi
+  done
+  if (_ask_as alpha-orch alpha --title "bad" --choice "$(printf 'one\ntwo')" >/dev/null); then
+    echo "a two-line --choice was accepted"; rm -rf "$T"; return 1
+  fi
+  assert_eq "$(cmd_decide list --json 2>/dev/null | grep -c . || true)" 0 || { rm -rf "$T"; return 1; }
+  rm -rf "$T"
+}
+
 # --pr links a question to the PR it blocks, repeatable, kept on the
 # record so the steward stops calling that PR a worker finding.
 test_ask_pr_links_are_stored_on_the_record() {

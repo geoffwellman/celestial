@@ -151,10 +151,16 @@ Questions for the owner
 - File them with `cel decide ask --title ... --option "<label>::<tradeoff>"...
   --recommend <n> --blocks "<what waits>" --context "<120+ characters: what
   happened, what each option does, what you recommend and why, what happens if
-  nobody answers>"` (add `--pr <repo>#<n>` when it blocks a PR, `--urgent` for
-  live risk, money or blocked work, and `--topic product|qa|design|release|merge`
-  when it is that role's call: in a workspace with `people:` it then goes to
-  whoever holds the role for your product). Act on `ANSWER to "<title>"`
+  nobody answers>"`, and fill the card the owner decides from: `--happened
+  "<what happened>" --choice "<the question, one line>" --effect
+  "<n>::<what picking option n does: time, cost, what breaks or waits>"` (one
+  per option) `--if-ignored "<what happens if nobody answers>"`, and
+  `--group-key <key>` shared by asks one answer settles (three PRs wanting the
+  same upgrade). Ask names any of these a card lacks; fill them. Add `--pr
+  <repo>#<n>` when it blocks a PR, `--urgent` for live risk, money or blocked
+  work, and `--topic product|qa|design|release|merge` when it is that role's
+  call: in a workspace with `people:` it then goes to whoever holds the role
+  for your product. Act on `ANSWER to "<title>"`
   mail; withdraw your own questions once they are settled. You never answer
   or drop one yourself: a person does.
 - Do not ask the owner to approve routine actions: local rebuilds and

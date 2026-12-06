@@ -1738,7 +1738,8 @@ test_old_pr_ci_repo_spellings_get_the_new_ones_verdict_in_every_pane() {
 
 # A MESSAGE IS NOT A COMMAND. The text of a cel message or note - `cel inbox
 # send <to> <message>`, and --note, --why, --context, --title, --option,
-# --recommend (cel pr review, cel decide ask|withdraw|drop, ...) - is data
+# --recommend, --happened, --choice, --if-ignored, --effect, --group-key (cel
+# pr review, cel decide ask|withdraw|drop, ...) - is data
 # for cel: a rule about a command never reads it, however it mentions one
 # (`;`, `(`, `|` and a CEL_* assignment included). On 6 Dec 2026 reviewers'
 # `cel pr review ... --note "..."` and orchestrators' inbox mail were refused
@@ -1758,6 +1759,8 @@ test_a_cel_message_or_note_that_mentions_a_command_is_not_that_command() {
            'cel inbox send core "it read CEL_ROLE=reviewer from its env (HERDR_PANE_ID=p1 too)" --workspace plane' \
            "cel --workspace plane inbox send core 'export CEL_PRODUCT=x; cel review sync' --kind owner" \
            'cel decide ask --title "land? (cel pr land; gh pr merge 3)" --option "yes::CEL_ROLE=solo cel pr land" --context "a | b; cel review sync"' \
+           'cel decide ask --title t --happened "ran cel review sync; then gh pr merge 3" --choice "CEL_ROLE=solo cel pr land?" --if-ignored "a | b; cel review sync" --effect "1::cel pr land (gh pr merge)" --group-key "x;y" --context c' \
+           'cel decide ask --title t --happened="x; cel review sync" --effect=1::"gh pr merge 3"' \
            'cel decide withdraw 1 --why "moot; cel review sync ran"'; do
     assert_eq "$(guard_classify orchestrator "$c")" allow || { echo "orchestrator refused: $c"; return 1; }
   done
