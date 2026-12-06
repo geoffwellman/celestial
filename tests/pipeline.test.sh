@@ -68,10 +68,28 @@ test_pipeline_validate_refuses_a_missing_run_budget() {
 
 test_pipeline_validate_refuses_a_sandbox_step_asking_for_host_keys() {
   _pl_ws || return 1
-  sed -i 's/^      CARGO_BUILD_JOBS: "4"$/&\n      GITHUB: ${GH_TOKEN}\n      GH_TOKEN: x/' "$F"
+  sed -i 's/^      CARGO_BUILD_JOBS: "4"$/&\n      GITHUB: ${XDG_CONFIG_HOME}\/gh\/hosts.yml\n      DEPLOY: keys\/deploy.pem\n      GIT_SSH_COMMAND: ssh -i deploy/' "$F"
   _pl_refused \
-    "steps.implement.env.GITHUB: a step that runs in a sandbox cannot ask for host keys or secrets: it takes the host's \$GH_TOKEN" \
-    "steps.implement.env.GH_TOKEN: a step that runs in a sandbox cannot ask for host keys or secrets: its name (GH_TOKEN)"
+    "steps.implement.env.GITHUB: a step that runs in a sandbox cannot ask for host keys or secrets: its value expands something" \
+    "steps.implement.env.DEPLOY: a step that runs in a sandbox cannot ask for host keys or secrets: it names a key file (deploy.pem)" \
+    "steps.implement.env.GIT_SSH_COMMAND: a step that runs in a sandbox cannot ask for host keys or secrets: GIT_SSH_COMMAND is a command"
+}
+
+# A name alone refuses nothing: with every expansion refused, a plain value
+# cannot fetch a host secret.
+test_pipeline_a_sandbox_variable_named_like_a_key_with_a_plain_value_is_fine() {
+  _pl_ws || return 1
+  sed -i 's/^      CARGO_BUILD_JOBS: "4"$/&\n      CACHE_KEY: v1\n      PASS: "2"/' "$F"
+  local out rc=0
+  out="$(_pl celestial 2>&1)" || rc=$?
+  assert_eq "$rc" 0 || { printf '%s\n' "$out" >&2; return 1; }
+}
+
+test_pipeline_validate_refuses_a_credential_in_a_scripts_command() {
+  _pl_ws || return 1
+  local tok="gh""p_0123456789abcdefghijABCDEFGHIJ"
+  sed -i "s|^    run: cel pr land {pr}\$|    run: 'curl -H \"Authorization: Bearer $tok\" https://example.com/{pr}'|" "$F"
+  _pl_refused "steps.land.run: its value is shaped like a credential: a credential is never written into a pipeline file, nor into the command a step runs"
 }
 
 test_pipeline_validate_refuses_a_product_the_workspace_does_not_have() {

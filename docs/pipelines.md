@@ -29,7 +29,11 @@ records). Why there and not in the product's repo:
   judges must not be able to edit it.** A file inside the repo would sit in
   the very diff an agent writes; the risk checkpoint reads its own rules from
   the base branch for the same reason ([checkpoint.md](checkpoint.md)). In the
-  workspace, a PR to the product cannot touch the pipeline that moves it.
+  workspace, a PR to the product cannot touch the pipeline that moves it,
+  and no agent can edit it either: `lib/guard.sh` refuses every agent's
+  edit tools and shell writes into `<ws>/.cel/pipelines/`, as it does for
+  the checkpoint's record. Agents read it and run `cel pipeline validate`;
+  the owner edits it himself.
 - **It is configuration, like workspace.yaml**, so it is YAML and is read
   the way workspace.yaml is: through `lib/yaml.sh`'s JSON cache, the plane's
   one YAML reader.
@@ -37,6 +41,14 @@ records). Why there and not in the product's repo:
 The file's name is the product's name, and the file says it again
 (`pipeline: <product>`); validate refuses a file whose two names differ, or
 whose product the workspace does not have.
+
+**No history yet.** The workspace's `.cel/` folder is not in git (its
+`.gitignore` leaves it out), so a change to a pipeline file has no history
+and no review today: what it says now is all there is. What would give it
+both later: an exception in the workspace's `.gitignore`
+(`!.cel/pipelines/`), so the workspace's own repo tracks the files, and a
+`save` verb of `cel pipeline` that commits a change there and opens a PR for
+the owner to land - the "Save as PR" of the factory plan's pipeline editor.
 
 ## An example: Celestial's own pipeline
 
@@ -208,7 +220,7 @@ celestial.yaml: steps.land.kind: "shell" is not a step kind: a step is agent (an
 celestial.yaml: steps.review.takes.head: review takes head as text, but implement (the step before it) returns it as sha
 celestial.yaml: steps.review.next[0]: goes back to implement with no limit, so a run could loop forever: give the rule a limit ({if: ..., to: implement, limit: 3}), give implement max_rounds, or set limits.back_edges
 celestial.yaml: limits.budget_usd: missing: every run needs a budget in US dollars; reaching it parks the run as a decision card
-celestial.yaml: steps.implement.env.GH_TOKEN: a step that runs in a sandbox cannot ask for host keys or secrets: its name (GH_TOKEN) says it holds a key, token, password or other secret. Keys stay on the host; a sandbox gets only its own capped model token (docs/sandboxes.md)
+celestial.yaml: steps.implement.env.GITHUB: a step that runs in a sandbox cannot ask for host keys or secrets: its value expands something ($NAME, ${...}, $(...) or `...`): a sandbox's environment holds plain values, as written in the file, never the host's. Keys stay on the host; a sandbox gets only its own capped model token (docs/sandboxes.md)
 celestial.yaml: not valid - 6 problems
 ```
 
@@ -361,25 +373,33 @@ is a mapping:
 | `size` | | `small`, `medium` or `large`. |
 
 **Keys stay on the host.** A sandbox gets code and its own capped model token,
-never a host key, so validate refuses an `env` entry of a step or job that
-runs in a sandbox when:
+never a host key. A sandbox step's environment holds plain values, as written
+in the file, so validate refuses an `env` entry of a step or job that runs in
+a sandbox when:
 
-- its name says it holds a secret: a word such as `TOKEN`, `SECRET`,
-  `PASSWORD`, `PASS`, `KEY`, `CREDENTIALS`, `AUTH`, `COOKIE` or `SSH` in it,
-  or a name that points at a host login (`KUBECONFIG`, `DOCKER_CONFIG`,
-  `AWS_PROFILE` ...);
-- its value takes a host secret (`$GH_TOKEN`, `${OPENROUTER_API_KEY}`) or runs
-  a command to make the value (`$(...)`);
-- its value points at a place the host keeps keys (`~/.ssh`, `~/.config/gh`,
-  `~/.local/share/cel`, `~/.aws` ...), an env file (`.env`, `.dev.vars`,
-  `env.local`) or a secret store (`op://`, `vault:`);
+- its value expands anything - `$NAME`, `${NAME}`, `$(...)` or a backtick -
+  whatever the name: only an expansion could fetch something from the host
+  (`$XDG_CONFIG_HOME/gh/hosts.yml` as much as `$GH_TOKEN`);
+- its value points at a place the host keeps keys: `~/.ssh`, `~/.gnupg`,
+  `~/.config/gh`, `~/.cargo/credentials`, `~/.local/share/cel`, `~/.aws`,
+  `~/.kube` ..., mounted secrets (`/run/secrets`), Docker's socket
+  (`docker.sock`), a key file (`id_rsa`, `id_ed25519`, `id_ecdsa`, `*.pem`,
+  `*.key`), an env file (`.env`, `.dev.vars`, `env.local`) or a secret store
+  (`op://`, `vault:`);
 - its value is shaped like a credential (GitHub, OpenAI and Anthropic, AWS
-  and Slack keys, a JWT, a long hex or encoded string).
+  and Slack keys, a JWT, a long hex or encoded string);
+- it is a variable git or ssh runs as a command (`GIT_SSH_COMMAND`,
+  `GIT_SSH`, `GIT_ASKPASS`, `SSH_ASKPASS`): it reaches a login whatever it
+  says.
 
-These are the rules the host already applies to sandboxes (`lib/run.sh`,
-`lib/offload.sh`). A step on the host may name a variable that holds a
-secret - it already has the host's environment - but no step may write a
-credential's value into the file.
+**A name alone refuses nothing.** With every expansion refused, a plain value
+cannot fetch a host secret, so `CACHE_KEY: v1` or `PASS: "2"` is fine; the
+same name with a credential-shaped value, or a key place, is refused - for
+its value. These are the rules the host already applies to sandboxes
+(`lib/run.sh`, `lib/offload.sh`). On the host a step already has the host's
+environment, so its `env` is checked for one thing only: **no step writes a
+credential's value into the file** - not in `env`, and not in the command a
+script step runs (`run`), wherever it runs.
 
 ### Recurring jobs
 
@@ -419,6 +439,12 @@ The schema already has a place for each of these; none is built here.
 - **Runs** (P5): a run record per run under `.cel/runs/<product>/`, with each
   step's handover in and out, its costs and the rule that moved each step; the
   steward moves runs by the `next` rules and parks them at the limits.
+- **Adopting an open PR** (P5's adopt step): a run that starts mid-pipeline,
+  at review, with `pr` and `head` as its inputs. That needs an optional key
+  (say `adopt: {at: review, input: {pr: pr, head: sha}}`) and a handover
+  check that, for the step it names, counts those inputs as returned before
+  it. It adds to the format and breaks no file, but it is a change to the
+  crate, because validate refuses a key it does not know.
 - **Decision cards** (P3): a parked run becomes a card with the step's `card`
   fields; the owner's answer to an `owner` decision is its `answer`.
 - **The risk checkpoint** (P8) is a `decision: checkpoint` step; its live mode

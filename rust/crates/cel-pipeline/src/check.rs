@@ -1016,6 +1016,12 @@ fn step(ck: &mut Ck, at: &str, label: &str, o: &Map<String, Value>, ctx: &Ctx) -
                 }
                 Some(v) => text(ck, &join(at, "run"), v),
             };
+            if let Some(why) = run.as_deref().and_then(secret::literal) {
+                ck.bad(
+                    &join(at, "run"),
+                    format!("{why}: a credential is never written into a pipeline file, nor into the command a step runs"),
+                );
+            }
             if let Some(r) = &run {
                 for p in placeholders(r) {
                     if !takes.iter().any(|f| f.name == p) {

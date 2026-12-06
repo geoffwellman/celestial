@@ -314,12 +314,22 @@ fn a_sandbox_step_asking_for_host_keys_or_secrets_is_refused() {
     // built here, so no credential-shaped text sits in the source
     let seed = ["gh", "p_", "0123456789abcdefghij", "ABCDEFGHIJ"].concat();
     for (name, value) in [
-        ("GH_TOKEN", "x"),
-        ("OPENROUTER_API_KEY", "x"),
-        ("GIT_HEADER", "${GH_TOKEN}"),
-        ("CONF", "~/.config/gh/hosts.yml"),
-        ("VARS", "../.dev.vars"),
+        ("A", "$GHTOKEN"),
+        ("B", "$ANTHROPIC_CRED"),
+        ("C", "$OPENAI"),
+        ("D", "${GH_TOKEN}"),
+        ("E", "$(gh auth token)"),
+        ("F", "$XDG_CONFIG_HOME/gh/hosts.yml"),
+        ("G", "/run/secrets/db"),
+        ("H", "~/.gnupg/x"),
+        ("I", "~/.cargo/credentials.toml"),
+        ("J", "id_rsa"),
+        ("K", "*.pem"),
+        ("L", "/var/run/docker.sock"),
+        ("M", "~/.config/gh/hosts.yml"),
+        ("N", "../.dev.vars"),
         ("SEED", seed.as_str()),
+        ("GIT_SSH_COMMAND", "ssh -i deploy"),
     ] {
         let mut d = base();
         step(&mut d, "implement")["env"][name] = json!(value);
@@ -333,12 +343,52 @@ fn a_sandbox_step_asking_for_host_keys_or_secrets_is_refused() {
         );
     }
     let mut d = base();
-    d["recurring"][1]["env"] = json!({"NPM_TOKEN": "x"});
+    d["recurring"][1]["env"] = json!({"NPM_RC": "~/.npmrc"});
     refused(
         &d,
-        "recurring.nightly-qa.env.NPM_TOKEN",
+        "recurring.nightly-qa.env.NPM_RC",
         &["a job that runs in a sandbox cannot ask"],
     );
+}
+
+#[test]
+fn a_sandbox_variable_is_judged_by_its_value_not_its_name() {
+    let mut d = base();
+    step(&mut d, "implement")["env"] = json!({
+        "CACHE_KEY": "v1", "SORT_KEY": "name", "PRIMARY_KEY": "id",
+        "KEY_PREFIX": "ci-", "PASS": "2", "GH_TOKEN_HELP": "none here"
+    });
+    assert!(check(&d, Some("widget")).is_ok());
+    let seed = ["gh", "p_", "0123456789abcdefghij", "ABCDEFGHIJ"].concat();
+    step(&mut d, "implement")["env"]["CACHE_KEY"] = json!(seed);
+    refused(
+        &d,
+        "steps.implement.env.CACHE_KEY",
+        &["shaped like a credential"],
+    );
+}
+
+#[test]
+fn a_credential_in_a_script_command_is_refused_on_the_host_or_in_a_sandbox() {
+    let header = format!(
+        "curl -H \"Authorization: Bearer {}\" https://example.com/{{pr}}",
+        ["gh", "p_", "0123456789abcdefghij", "ABCDEFGHIJ"].concat()
+    );
+    for sandbox in [false, true] {
+        let mut d = base();
+        step(&mut d, "land")["run"] = json!(header);
+        if sandbox {
+            step(&mut d, "land")["runs_on"] = json!({"sandbox": "local-docker"});
+        }
+        refused(
+            &d,
+            "steps.land.run",
+            &[
+                "shaped like a credential",
+                "nor into the command a step runs",
+            ],
+        );
+    }
 }
 
 #[test]

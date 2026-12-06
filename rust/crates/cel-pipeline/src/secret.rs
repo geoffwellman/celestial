@@ -1,50 +1,27 @@
 //! KEYS STAY ON THE HOST (docs/sandboxes.md): a sandbox gets code and its
 //! own capped model token, never a host key. So a step or recurring job that
 //! runs in a sandbox may not ask for one in its environment, and no step may
-//! write a credential into the file itself. The rules follow the ones the
-//! host already applies to sandboxes: `lib/offload.sh` `_offload_secret` (a
-//! secret by its name or the shape of its value) and `lib/run.sh`
-//! `_run_sandbox_secret_roots` (the places on the host where keys live).
+//! write a credential into the file itself - in its environment or in the
+//! command a script runs. The rules follow the ones the host already applies
+//! to sandboxes: `lib/offload.sh` `_offload_secret` (the shape of a
+//! credential's value) and `lib/run.sh` `_run_sandbox_secret_roots` (the
+//! places on the host where keys live).
+//!
+//! A sandbox step's environment holds plain values, as written in the file:
+//! any expansion is refused, whatever it names, because only an expansion
+//! could fetch something from the host. So a variable's NAME never refuses
+//! it - `CACHE_KEY: v1` is fine - its value does: a credential's shape, or a
+//! place where the host keeps keys. The exception is a variable git or ssh
+//! runs as a command (`GIT_SSH_COMMAND`), which reaches a login whatever it
+//! says.
 
-/// Words of a variable name (split on `_`) that say it holds a secret, or
-/// reaches the host's keys.
-const SECRET_WORDS: &[&str] = &[
-    "TOKEN",
-    "TOKENS",
-    "SECRET",
-    "SECRETS",
-    "PASSWORD",
-    "PASSWORDS",
-    "PASSWD",
-    "PASS",
-    "PASSPHRASE",
-    "KEY",
-    "KEYS",
-    "APIKEY",
-    "CREDENTIAL",
-    "CREDENTIALS",
-    "CREDS",
-    "AUTH",
-    "COOKIE",
-    "COOKIES",
-    "PAT",
-    "SSH",
-    "ASKPASS",
-];
-
-/// Whole names that point at a host login.
-const SECRET_NAMES: &[&str] = &[
-    "KUBECONFIG",
-    "DOCKER_CONFIG",
-    "AWS_PROFILE",
-    "GNUPGHOME",
-    "CLOUDSDK_CONFIG",
-    "GH_CONFIG_DIR",
-];
+/// Variables whose value git or ssh runs as a command to reach a login.
+const COMMAND_NAMES: &[&str] = &["GIT_SSH_COMMAND", "GIT_SSH", "GIT_ASKPASS", "SSH_ASKPASS"];
 
 /// The places on the host where keys live, relative to a home folder.
 const KEY_PLACES: &[&str] = &[
     ".ssh",
+    ".gnupg",
     ".git-credentials",
     ".netrc",
     ".aws",
@@ -52,6 +29,8 @@ const KEY_PLACES: &[&str] = &[
     ".docker/config.json",
     ".npmrc",
     ".pypirc",
+    ".cargo/credentials",
+    ".cargo/credentials.toml",
     ".config/gh",
     ".config/gcloud",
     ".config/op",
@@ -64,31 +43,32 @@ const KEY_PLACES: &[&str] = &[
     ".codex/auth.json",
 ];
 
+/// Places outside a home folder: mounted secrets, and Docker's socket (which
+/// is the host itself).
+const HOST_PLACES: &[&str] = &["/run/secrets", "/var/run/secrets"];
+
+/// Key files by name, wherever they are.
+const KEY_FILES: &[&str] = &["id_rsa", "id_ed25519", "id_ecdsa", "id_dsa"];
+const KEY_SUFFIXES: &[&str] = &[".pem", ".key", ".p12", ".pfx"];
+
 /// References into a secret store.
 const STORE_SCHEMES: &[&str] = &["op://", "vault:", "secret:", "keychain:"];
-
-/// Does the variable name say it holds a secret?
-pub fn secret_name(name: &str) -> bool {
-    let up = name.to_ascii_uppercase();
-    SECRET_NAMES.contains(&up.as_str())
-        || up
-            .split(|c: char| !c.is_ascii_alphanumeric())
-            .any(|w| SECRET_WORDS.contains(&w))
-}
 
 /// Why `NAME=value` in the environment of a step that runs in a sandbox
 /// would carry a host key or secret into it, or None.
 pub fn sandbox_env(name: &str, value: &str) -> Option<String> {
-    if secret_name(name) {
+    if COMMAND_NAMES.contains(&name.to_ascii_uppercase().as_str()) {
         return Some(format!(
-            "its name ({name}) says it holds a key, token, password or other secret"
+            "{name} is a command git or ssh runs to reach a login, and the only login it could reach is the host's"
         ));
     }
-    if let Some(r) = reference(value) {
-        return Some(r);
+    if value.contains('$') || value.contains('`') {
+        return Some(
+            "its value expands something ($NAME, ${...}, $(...) or `...`): a sandbox's environment holds plain values, as written in the file, never the host's".into(),
+        );
     }
-    if let Some(p) = KEY_PLACES.iter().find(|p| names_place(value, p)) {
-        return Some(format!("it points at ~/{p}, where the host keeps keys"));
+    if let Some(p) = key_place(value) {
+        return Some(p);
     }
     if env_file(value) {
         return Some("it points at an env file, which holds secrets".into());
@@ -97,6 +77,35 @@ pub fn sandbox_env(name: &str, value: &str) -> Option<String> {
         return Some("it is a reference into a secret store".into());
     }
     literal(value).map(String::from)
+}
+
+/// The words of a value a path could be: split on spaces, quotes and the
+/// separators of an assignment or a list.
+fn words(value: &str) -> impl Iterator<Item = &str> {
+    value.split(|c: char| c.is_whitespace() || matches!(c, ':' | ';' | '=' | ',' | '"' | '\''))
+}
+
+/// Where `value` points at a place the host keeps keys, said; or None.
+fn key_place(value: &str) -> Option<String> {
+    if let Some(p) = KEY_PLACES.iter().find(|p| names_place(value, p)) {
+        return Some(format!("it points at ~/{p}, where the host keeps keys"));
+    }
+    for w in words(value) {
+        if let Some(p) = HOST_PLACES
+            .iter()
+            .find(|p| w == **p || w.starts_with(&format!("{p}/")))
+        {
+            return Some(format!("it points at {p}, where secrets are mounted"));
+        }
+        if w.ends_with("docker.sock") {
+            return Some("it points at Docker's socket, which is the host itself".into());
+        }
+        let file = w.rsplit('/').next().unwrap_or(w);
+        if KEY_FILES.contains(&file) || KEY_SUFFIXES.iter().any(|s| file.ends_with(s)) {
+            return Some(format!("it names a key file ({file})"));
+        }
+    }
+    None
 }
 
 /// Why `value` is a credential written into the file itself, or None: the
@@ -178,57 +187,22 @@ fn jwt(b: &[u8]) -> bool {
     })
 }
 
-/// A `$NAME`, `${NAME}` or `$(...)` in the value: what it takes from the
-/// host, when that is a secret or a command's output.
-fn reference(value: &str) -> Option<String> {
-    let b = value.as_bytes();
-    if value.contains("$(") || value.contains('`') {
-        return Some(
-            "it makes its value by running a command, which could read a host key; a sandbox's environment holds plain values".into(),
-        );
-    }
-    for (i, _) in value.match_indices('$') {
-        let rest = &value[i + 1..];
-        let rest = rest.strip_prefix('{').unwrap_or(rest);
-        let n = rest
-            .bytes()
-            .take_while(|c| c.is_ascii_alphanumeric() || *c == b'_')
-            .count();
-        let var = &rest[..n];
-        if n > 0 && !b[i + 1].is_ascii_digit() && secret_name(var) {
-            return Some(format!("it takes the host's ${var}, a secret"));
-        }
-    }
-    None
-}
-
 /// Does `value` name `place` (a home-relative path) or something inside it?
 fn names_place(value: &str, place: &str) -> bool {
-    value
-        .split(|c: char| c.is_whitespace() || matches!(c, ':' | ';' | '=' | ',' | '"' | '\''))
-        .any(|w| {
-            let w = w.trim_start_matches('~');
-            [
-                w,
-                w.strip_prefix("$HOME").unwrap_or(""),
-                w.strip_prefix("${HOME}").unwrap_or(""),
-            ]
-            .iter()
-            .any(|w| {
-                let w = w.trim_start_matches('/');
-                w == place
-                    || w.starts_with(&format!("{place}/"))
-                    || w.contains(&format!("/{place}/"))
-                    || w.ends_with(&format!("/{place}"))
-            })
-        })
+    words(value).any(|w| {
+        let w = w.trim_start_matches('~').trim_start_matches('/');
+        w == place
+            || w.starts_with(&format!("{place}/"))
+            || w.contains(&format!("/{place}/"))
+            || w.ends_with(&format!("/{place}"))
+    })
 }
 
 /// An env file: `.env`, `.env.<name>`, `.dev.vars` or a workspace's
 /// `env.local`, anywhere in the value.
 fn env_file(value: &str) -> bool {
-    value
-        .split(|c: char| c.is_whitespace() || matches!(c, '/' | ':' | ';' | '=' | ',' | '"' | '\''))
+    words(value)
+        .flat_map(|w| w.split('/'))
         .any(|w| w == ".env" || w.starts_with(".env.") || w == ".dev.vars" || w == "env.local")
 }
 
@@ -237,48 +211,86 @@ mod tests {
     use super::*;
 
     #[test]
-    fn a_secret_name_is_refused_whatever_its_value() {
+    fn a_name_alone_refuses_nothing_but_a_command_git_or_ssh_runs() {
         for n in [
+            "CACHE_KEY",
+            "SORT_KEY",
+            "PRIMARY_KEY",
+            "KEY_PREFIX",
+            "PASS",
             "GH_TOKEN",
-            "OPENROUTER_API_KEY",
-            "DAYTONA_API_KEY",
-            "DB_PASSWORD",
-            "SSH_AUTH_SOCK",
-            "GIT_ASKPASS",
-            "AWS_SECRET_ACCESS_KEY",
-            "KUBECONFIG",
-            "anthropic_auth_token",
-        ] {
-            assert!(sandbox_env(n, "x").is_some(), "{n}");
-        }
-        for n in [
             "CARGO_BUILD_JOBS",
-            "NODE_ENV",
-            "PATH",
-            "KEYBOARD",
-            "PASSAGE",
         ] {
-            assert!(sandbox_env(n, "1").is_none(), "{n}");
+            assert!(sandbox_env(n, "v1").is_none(), "{n}");
+        }
+        for n in ["GIT_SSH_COMMAND", "git_ssh", "GIT_ASKPASS", "SSH_ASKPASS"] {
+            assert!(sandbox_env(n, "ssh -o BatchMode=yes").is_some(), "{n}");
         }
     }
 
     #[test]
-    fn a_value_reaching_a_host_key_is_refused() {
+    fn a_secret_name_with_a_risky_value_is_refused() {
+        let shaped = ["gh", "p_", "0123456789abcdefghij", "ABCDEFGHIJ"].concat();
+        for (n, v) in [
+            ("CACHE_KEY", shaped.as_str()),
+            ("SIGNING_KEY", "~/.gnupg/secring"),
+            ("DEPLOY_KEY", "keys/deploy.pem"),
+        ] {
+            assert!(sandbox_env(n, v).is_some(), "{n}={v}");
+        }
+    }
+
+    #[test]
+    fn every_expansion_is_refused_whatever_it_names() {
         for v in [
-            "$GH_TOKEN",
+            "$GHTOKEN",
+            "$ANTHROPIC_CRED",
+            "$OPENAI",
             "Bearer ${OPENROUTER_API_KEY}",
+            "$XDG_CONFIG_HOME/gh/hosts.yml",
+            "${XDG_DATA_HOME}/cel",
+            "$HOME/x",
+            "$PATH:/opt/bin",
+            "$1",
             "$(gh auth token)",
             "`cat key`",
+        ] {
+            let why = sandbox_env("X", v).unwrap_or_else(|| panic!("{v} passed"));
+            assert!(why.contains("expands something"), "{v}: {why}");
+        }
+    }
+
+    #[test]
+    fn a_value_pointing_at_a_host_key_place_is_refused() {
+        for v in [
             "~/.ssh/id_ed25519",
-            "$HOME/.config/gh/hosts.yml",
+            "/home/u/.config/gh/hosts.yml",
             "/home/u/.local/share/cel/sandbox/keys/proxy.env",
+            "/run/secrets/db",
+            "/var/run/secrets/kubernetes.io/token",
+            "~/.gnupg/x",
+            "~/.cargo/credentials.toml",
+            "/home/u/.cargo/credentials",
+            "id_rsa",
+            "keys/id_ecdsa",
+            "*.pem",
+            "tls/server.key",
+            "/var/run/docker.sock",
+            "unix:///run/docker.sock",
             "/srv/app/.env",
             "../.dev.vars",
             "op://vault/item/field",
         ] {
             assert!(sandbox_env("X", v).is_some(), "{v}");
         }
-        for v in ["bash tests/run.sh", "$PATH:/opt/bin", "4", "release", "$1"] {
+        for v in [
+            "bash tests/run.sh",
+            "4",
+            "release",
+            "id_rsa.pub.txt",
+            "monkey",
+            "docs/keys.md",
+        ] {
             assert!(sandbox_env("X", v).is_none(), "{v}");
         }
     }
