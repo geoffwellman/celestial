@@ -161,6 +161,29 @@ test_dash_groups_and_orders_decisions() {
   _dd_down
 }
 
+# The app's decisions screen reads /api/v2/decisions: each open record whole,
+# per workspace filter. A routine notice (routine: true, P3's noise class) is
+# in the feed for the screen to keep apart, and never in the home's count.
+test_dash_app_decisions_feed_is_whole_records_per_workspace() {
+  _dd_boot
+  _dd_ask bundle --title "bundle plain" --option "a::x" >/dev/null
+  jq -nc --arg id "$(date +%s%N)" --arg ts "$(date -Is)" \
+    '{id: $id, ts: $ts, to: "owner", from: "alpha-orch", kind: "decision", title: "widget#30 landed", options: [], routine: true, notice: "landed"}' \
+    >> "$T/inbox/alpha.jsonl"
+  local base="http://127.0.0.1:$DASH_PORT/api/v2" one all home
+  one="$(curl -sf -m 20 "$base/decisions?ws=alpha")"
+  assert_eq "$(printf '%s' "$one" | jq -r '[.items[].title] | sort | join("|")')" "pick a style|widget#30 landed"
+  assert_eq "$(printf '%s' "$one" | jq -r '.items[] | select(.title == "pick a style") | .options[1].tradeoff + " " + (.recommended | tostring) + " " + .asker')" "pretty 2 alpha-orch"
+  assert_eq "$(printf '%s' "$one" | jq -r '.items[] | select(.routine) | .notice')" "landed"
+  assert_eq "$(printf '%s' "$one" | jq -c '[.loading, .unavailable]')" '[[],[]]'
+  all="$(curl -sf -m 20 "$base/decisions?ws=all")"
+  assert_eq "$(printf '%s' "$all" | jq -r '[.items[].workspace] | sort | join(",")')" "alpha,alpha,bundle"
+  assert_eq "$(curl -s -m 20 -o /dev/null -w '%{http_code}' "$base/decisions?ws=nope")" "400"
+  home="$(curl -sf -m 30 "$base/home?ws=all")"
+  assert_eq "$(printf '%s' "$home" | jq -c '.needsYou | [.total, (.by | map(.ws + ":" + (.n | tostring)) | sort)]')" '[2,["alpha:1","bundle:1"]]'
+  _dd_down
+}
+
 # Bulk accept answers exactly the listed ids, each with its option, through
 # the guarded path; one that is refused stays open and says why.
 test_dash_bulk_accept_sends_only_listed_ids_and_keeps_refusals() {

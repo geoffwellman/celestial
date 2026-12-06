@@ -1,7 +1,11 @@
 export function ago(at: string | null | undefined, now = Date.now()) {
   if (!at) return ""
-  const secs = Math.max(0, (now - new Date(at).getTime()) / 1000)
-  if (!Number.isFinite(secs)) return ""
+  return age((now - new Date(at).getTime()) / 1000)
+}
+
+export function age(secs: number | null | undefined) {
+  if (secs == null || !Number.isFinite(secs)) return ""
+  secs = Math.max(0, secs)
   if (secs < 90) return "just now"
   if (secs < 5400) return `${Math.round(secs / 60)} min`
   if (secs < 129600) return `${Math.round(secs / 3600)} h`

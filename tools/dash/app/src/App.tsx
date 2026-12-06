@@ -14,16 +14,12 @@ import {
   SelectValue,
 } from "@ui-sdk/react/select"
 import { useEffect, useRef } from "react"
-import { useHome, type Home as HomeData } from "./api"
+import { meta, useHome, type Home as HomeData } from "./api"
 import { plural } from "./format"
 import { Link, SCREENS, hrefFor, navigate, useLocation } from "./router"
+import { Decisions } from "./screens/Decisions"
 import { Home } from "./screens/Home"
 import { Placeholder } from "./screens/Placeholder"
-
-const meta = (name: string) => {
-  const value = document.querySelector(`meta[name="${name}"]`)?.getAttribute("content") ?? ""
-  return value.startsWith("__CEL_") ? "" : value
-}
 
 function HostCard({ data }: { data: HomeData | null }) {
   if (!data) return null
@@ -138,7 +134,13 @@ export function App() {
           <HostCard data={feed.data} />
         </aside>
         <main id="main" ref={main}>
-          {screen.path === "/" ? <Home feed={feed} ws={ws} /> : <Placeholder path={screen.path} feed={feed} ws={ws} />}
+          {screen.path === "/" ? (
+            <Home feed={feed} ws={ws} />
+          ) : screen.path === "/decisions" ? (
+            <Decisions ws={ws} />
+          ) : (
+            <Placeholder path={screen.path} />
+          )}
         </main>
       </div>
     </div>

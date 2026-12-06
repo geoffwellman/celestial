@@ -4,7 +4,11 @@ The factory screens of `cel dash`, in React on UI SDK (`@ui-sdk/core` and
 `@ui-sdk/react`, both pinned to `0.1.0-beta.24`). `tools/dash/server.mjs`
 serves the build in `dist/` at `/` and at each screen's path (`/pipelines`,
 `/runs`, `/decisions`, `/risk`); the classic page stays at `/classic` for one
-release. The home reads one feed, `/api/v2/home` in `tools/dash/v2.mjs`.
+release. Each screen reads one feed in `tools/dash/v2.mjs`: the home
+`/api/v2/home`, Decisions `/api/v2/decisions` (every open record of `cel decide
+list --json`, routine notices included for the screen to keep apart).
+Decisions answers through the classic panel's route, `POST /api/decide`, with
+the page's control token.
 
 ## The build is committed
 

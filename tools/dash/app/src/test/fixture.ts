@@ -1,4 +1,5 @@
 import type { Home } from "../api"
+import type { Decision, DecisionsFeed } from "../decisions"
 
 export const home = (over: Partial<Home> = {}): Home => ({
   at: "2026-12-05T10:00:00.000Z",
@@ -62,6 +63,74 @@ export const home = (over: Partial<Home> = {}): Home => ({
     balances: [{ provider: "openrouter", workspaces: ["alpha"], remaining: 12.5, vetoed: false }],
   },
   box: { host: "box-1", total_mb: 16384, used_pct: 50, agents_rss_mb: 4096 },
+  loading: [],
+  unavailable: [],
+  ...over,
+})
+
+// One decision with every field of the shared contract, one as older records
+// are (context, tradeoffs, no choice), two similar asks sharing a group key,
+// and one routine notice.
+export const decisionList = (): Decision[] => [
+  {
+    id: "1001",
+    workspace: "alpha",
+    title: "widget#31: migration renames a column",
+    asker: "widget-orch",
+    age_secs: 1500,
+    urgent: true,
+    blocks: "widget#31",
+    prs: [{ ref: "widget#31", url: "https://example.invalid/pr/31" }],
+    happened: "The implement step renamed invoices.total in one migration. Review approved it.",
+    choice: "Merge the rename as it is, or split it so nothing reads a missing column?",
+    if_ignored: "Nothing merges; this comes back tomorrow at 09:00.",
+    context: "older words the card no longer needs",
+    options: [
+      { label: "Split it", tradeoff: "slower", effect: "Implement runs again; two PRs." },
+      { label: "Merge as it is", tradeoff: "faster", effect: "Lands now; the 06:00 report fails until fixed." },
+    ],
+    recommended: 1,
+  },
+  {
+    id: "1002",
+    workspace: "beta",
+    title: "Pick a release name",
+    asker: "gadget-orch",
+    age_secs: 3 * 86400,
+    context: "The beta release needs a name before the notes go out, see https://example.invalid/notes.",
+    options: [
+      { label: "Comet", tradeoff: "short, used before" },
+      { label: "Quasar", tradeoff: "new, longer" },
+    ],
+    recommended: 2,
+  },
+  {
+    id: "1003",
+    workspace: "alpha",
+    title: "widget: react 20 upgrade",
+    asker: "widget-orch",
+    age_secs: 7200,
+    blocks: "deploy",
+    group_key: "react-20",
+    choice: "Take the react 20 upgrade now?",
+    options: [{ label: "Upgrade", effect: "One PR per repo, about 30 min each." }, { label: "Hold" }],
+    recommended: 1,
+  },
+  {
+    id: "1004",
+    workspace: "alpha",
+    title: "gadget-ui: react 20 upgrade",
+    asker: "gadget-orch",
+    age_secs: 3600,
+    group_key: "react-20",
+    options: [{ label: "Hold" }, { label: "Upgrade" }],
+  },
+  { id: "1005", workspace: "alpha", title: "widget#30 landed", asker: "steward", age_secs: 600, routine: true, notice: "landed", options: [] },
+]
+
+export const decisionsFeed = (over: Partial<DecisionsFeed> = {}): DecisionsFeed => ({
+  at: "2026-12-05T10:00:00.000Z",
+  items: decisionList(),
   loading: [],
   unavailable: [],
   ...over,

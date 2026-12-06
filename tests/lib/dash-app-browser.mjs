@@ -13,7 +13,7 @@ import { findChrome, launchChrome } from './dash-browser.mjs';
 
 const [base, fixDir, shotDir] = process.argv.slice(2);
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
-const KEYS = { Tab: 9, Enter: 13, Escape: 27, Home: 36, ArrowUp: 38, ArrowRight: 39, ArrowDown: 40 };
+const KEYS = { Tab: 9, Enter: 13, Escape: 27, Home: 36, ArrowUp: 38, ArrowRight: 39, ArrowDown: 40, j: 74, k: 75 };
 
 const main = async () => {
   const bin = process.env.CEL_TEST_CHROME || findChrome();
@@ -45,9 +45,10 @@ const main = async () => {
     const ev = async (expr) => (await send('Runtime.evaluate', { expression: expr, returnByValue: true, awaitPromise: true })).result.result.value;
     const until = async (expr, ms = 15000) => { const t = Date.now(); while (Date.now() - t < ms) { if (await ev(`!!(${expr})`)) return true; await sleep(100); } return false; };
     const key = async (k, mods = 0) => {
-      const text = k === 'Enter' ? '\r' : undefined;
-      await send('Input.dispatchKeyEvent', { type: text ? 'keyDown' : 'rawKeyDown', key: k, code: k, windowsVirtualKeyCode: KEYS[k], modifiers: mods, ...(text ? { text } : {}) });
-      await send('Input.dispatchKeyEvent', { type: 'keyUp', key: k, code: k, windowsVirtualKeyCode: KEYS[k], modifiers: mods });
+      const text = k === 'Enter' ? '\r' : k.length === 1 ? k : undefined;
+      const code = k.length === 1 ? `Key${k.toUpperCase()}` : k;
+      await send('Input.dispatchKeyEvent', { type: text ? 'keyDown' : 'rawKeyDown', key: k, code, windowsVirtualKeyCode: KEYS[k], modifiers: mods, ...(text ? { text } : {}) });
+      await send('Input.dispatchKeyEvent', { type: 'keyUp', key: k, code, windowsVirtualKeyCode: KEYS[k], modifiers: mods });
       await sleep(200);
     };
     const focused = () => ev(`(() => { const a = document.activeElement; if (!a || a === document.body) return 'body';
@@ -97,6 +98,41 @@ const main = async () => {
     await step('Tab');
     await step('ArrowRight');
     out.longLived = await ev(`[...document.querySelectorAll('section[aria-labelledby=running-h] tbody th')].map((e) => e.title)`);
+    // the decisions screen on the fixture feed: the list, the selected card,
+    // j and Enter from the keyboard, the board, both schemes
+    await send('Page.navigate', { url: base + '/decisions' });
+    const cardTitle = () => ev(`document.querySelector('section[aria-label="Selected decision"] h2').textContent`);
+    const schemes = async (name) => {
+      for (const scheme of ['light', 'dark']) {
+        await send('Emulation.setEmulatedMedia', { features: [{ name: 'prefers-color-scheme', value: scheme }] });
+        await sleep(300);
+        await shot(`app-${name}-${scheme}.png`);
+      }
+      await send('Emulation.setEmulatedMedia', { features: [] });
+    };
+    const dec = { loaded: await until(`document.querySelector('[role=listbox] [role=option]')`) };
+    dec.entries = await ev(`[...document.querySelectorAll('[role=listbox] [role=option] .title')].map((e) => e.textContent)`);
+    dec.card = await cardTitle();
+    dec.position = await ev(`document.querySelector('.card-head .pos').textContent`);
+    dec.checked = await ev(`document.querySelector('.card [role=radio][aria-checked=true]').closest('[data-slot=field]').querySelector('[data-slot=field-label]').textContent`);
+    dec.routine = await ev(`document.querySelector('.routine p').textContent`);
+    await schemes('decisions');
+    await ev(`document.querySelector('h1').focus()`);
+    await key('j');
+    dec.afterJ = await cardTitle();
+    await key('k');
+    await ev(`document.querySelector('[role=option][aria-selected=true]').focus()`);
+    await key('Enter');
+    dec.enter = await focused();
+    await ev(`[...document.querySelectorAll('.card button')].find((b) => b.textContent === 'In my own words').click()`);
+    await until(`document.querySelector('.card textarea')`);
+    await shot('app-decisions-own-words.png');
+    await ev(`[...document.querySelectorAll('[role=radio]')].find((r) => r.textContent === 'Board').click()`);
+    await until(`document.querySelector('.board .column')`);
+    dec.columns = await ev(`[...document.querySelectorAll('.board .column')].map((c) => c.querySelector('h3').textContent + ': ' + [...c.querySelectorAll('.bcard .title')].map((t) => t.textContent).join(' | '))`);
+    await schemes('decisions-board');
+    await ev(`localStorage.clear()`);
+    out.decisions = dec;
     // an old room bookmark on / opens that room on the classic page
     const appErrors = [...out.errors];
     // typed over the open app (a hash change, no reload)
