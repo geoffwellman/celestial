@@ -1,7 +1,8 @@
 //! THE AGENT IMAGE ON DAYTONA (docs/sandboxes.md "The agent image"):
 //! `cel sandbox image push --provider daytona` has daytona.io build
-//! `docker/sandbox-base/Dockerfile` into a snapshot, and an agent sandbox
-//! boots the snapshot it built.
+//! `docker/sandbox-base/Dockerfile` into a snapshot, and agent and offload
+//! sandboxes boot the snapshot it built (`--candidate` builds one they do
+//! not boot until a plain push names it).
 //!
 //! | step     | call |
 //! |----------|------|
@@ -21,8 +22,9 @@
 //! only `pending`, `building` and `pulling` are waited on (`SnapshotState` in
 //! https://www.daytona.io/docs/openapi.json); `inactive` (daytona.io
 //! deactivates a snapshot unused for two weeks) is activated; `build_failed`,
-//! `error`, `removing` or any other state is refused at once. The name built
-//! last is kept in [`state_file`].
+//! `error`, `removing` or any other state is refused at once. The name a
+//! plain push built last is kept in [`state_file`]; a `--candidate` push
+//! leaves it as it was.
 
 use serde_json::{json, Value};
 use std::fs;
@@ -154,9 +156,9 @@ fn dockerfile() -> Result<String> {
     String::from_utf8(text).map_err(|_| Error(format!("{} is not UTF-8 text", p.display())))
 }
 
-/// The snapshot an agent sandbox on Daytona boots when `--image` names none:
-/// None when `CEL_SANDBOX_DAYTONA_IMAGE` is set (the adapter boots that),
-/// else the one `push` built; refused when there is none.
+/// The snapshot an agent or offload sandbox on Daytona boots when `--image`
+/// names none: None when `CEL_SANDBOX_DAYTONA_IMAGE` is set (the adapter
+/// boots that), else the one a plain `push` built; refused when there is none.
 pub fn agent_image() -> Result<Option<String>> {
     if std::env::var("CEL_SANDBOX_DAYTONA_IMAGE").is_ok_and(|v| !v.is_empty()) {
         return Ok(None);
@@ -191,8 +193,12 @@ async fn read(d: &Daytona, key: &str) -> Result<Option<Value>> {
 }
 
 /// Builds the agent snapshot, or finds it built, and waits at most `wait`
-/// for it to be active. One JSON object: name, id, sha256, reused, status.
-pub async fn push(wait: Duration) -> Result<Value> {
+/// for it to be active. `promote` makes it the one agent and offload
+/// sandboxes boot ([`state_file`]); without it (`--candidate`) the file is
+/// left as it was, and the snapshot is used only where `--image` names it -
+/// a later plain push promotes it, finding it built. One JSON object: name,
+/// id, sha256, reused, status, default (whether sandboxes now boot it).
+pub async fn push(wait: Duration, promote: bool) -> Result<Value> {
     let text = dockerfile()?;
     if let Some(i) = host_copy(&text) {
         bail!(
@@ -284,13 +290,16 @@ pub async fn push(wait: Duration) -> Result<Value> {
             None => bail!("daytona snapshot {name} is gone while it was being built: push again"),
         };
     }
-    remember(&name, &id, &sha)?;
+    if promote {
+        remember(&name, &id, &sha)?;
+    }
     Ok(json!({
         "name": name,
         "id": id,
         "sha256": sha,
         "reused": reused,
         "status": "active",
+        "default": promote,
     }))
 }
 

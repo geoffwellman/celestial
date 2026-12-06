@@ -42,7 +42,8 @@ const USAGE: &str = "usage: cel sandbox <op> ...
            [--max-bytes N] [--path P]
            [--pr --forge-repo NAME --title T [--body-file F] [--workspace W] [--remote origin] [--pr-base B]]
   reap     --once [--owner O]
-  image    push --provider daytona [--timeout S]   (builds the agent snapshot; agent creates boot it)
+  image    push --provider daytona [--timeout S] [--candidate]   (builds the agent snapshot; agent and
+           offload creates boot it - not one built with --candidate, until a plain push names it)
   provider-check --provider daytona   (read-only: what the account answers; makes and spends nothing)
   offload  check --provider P --repo PATH [--workspace W]
            run --provider P --repo PATH --why TEXT --what LABEL [--subdir D] [--owner O] [--workspace W]
@@ -65,6 +66,7 @@ const SWITCHES: &[&str] = &[
     "--only-raise",
     "--per-day",
     "--discard",
+    "--candidate",
 ];
 
 /// `--owner` is a switch to `resume` (the owner himself), a value elsewhere.
@@ -380,6 +382,19 @@ ws_sandbox_allows "$d" "$3""#;
     }
 }
 
+/// The snapshot a new sandbox boots. An agent or an offload run on Daytona
+/// boots the agent snapshot (`image push`: the one general image, which
+/// builds Celestial) unless `--image` names one, never the platform's
+/// default; a job keeps the default unless it names one.
+fn boot_image(image: Option<String>, provider: &str, purpose: &str) -> Result<Option<String>> {
+    match (image, provider, purpose) {
+        (None, "daytona", "agent" | crate::offload::PURPOSE) => {
+            crate::daytona::image::agent_image()
+        }
+        (image, _, _) => Ok(image),
+    }
+}
+
 /// Records the receipt, THEN asks the provider. A create that failed - or
 /// ran out of time, so may still finish - is handed to the reaper at once:
 /// it destroys whatever the provider made, now or when it shows up later
@@ -395,12 +410,7 @@ async fn make(nb: NewBox) -> Result<(Receipt, Any, Option<String>)> {
     }
     workspace_allows(&nb.workspace, &nb.provider)?;
     let p = Any::open(&nb.provider)?;
-    // An agent on Daytona boots the agent snapshot (`image push`), never the
-    // platform's default; a job keeps the default unless it names one.
-    let image = match (&nb.image, nb.provider.as_str(), nb.purpose.as_str()) {
-        (None, "daytona", "agent") => crate::daytona::image::agent_image()?,
-        _ => nb.image.clone(),
-    };
+    let image = boot_image(nb.image.clone(), &nb.provider, &nb.purpose)?;
     crate::spend::admit(&p, "create")?;
     let id = util::new_id()?;
     let now = util::now();
@@ -1240,10 +1250,11 @@ async fn reap(a: &Args) -> Out {
 /// `image push --provider daytona`: has Daytona build the agent snapshot,
 /// or finds it built, and remembers its name (docs/sandboxes.md "The agent
 /// image"). `--timeout` bounds the wait for its build (30 minutes).
+/// `--candidate` builds it without making it the one sandboxes boot.
 async fn image(a: &Args) -> Out {
-    a.only(&["provider", "timeout"])?;
+    a.only(&["provider", "timeout", "candidate"])?;
     if a.pos.as_slice() != ["push"] {
-        bail!("usage: cel sandbox image push --provider daytona [--timeout S]");
+        bail!("usage: cel sandbox image push --provider daytona [--timeout S] [--candidate]");
     }
     match a.need("provider")? {
         "daytona" => {}
@@ -1253,7 +1264,7 @@ async fn image(a: &Args) -> Out {
         p => bail!("provider {p:?} has no image to push (only daytona)"),
     }
     let wait = Duration::from_secs(a.num("timeout", 1800)?);
-    ok(crate::daytona::image::push(wait).await?)
+    ok(crate::daytona::image::push(wait, !a.has("candidate")).await?)
 }
 
 /// `provider-check --provider daytona`: read-only calls showing what the
