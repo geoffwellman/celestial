@@ -13,6 +13,7 @@ members = [
     "crates/cel-sandbox",
     "crates/cel-proxy",
     "crates/cel-mux",
+    "crates/cel-a2a",
 ]
 
 [workspace.package]

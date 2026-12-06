@@ -1,0 +1,373 @@
+# shellcheck shell=bash
+# CORE OVER A2A, FROM OUTSIDE (docs/a2a.md): the real runtime's `cel
+# a2a-serve` on a scratch port, a peer's token minted by `cel a2a peer add`
+# from a terminal, a scratch inbox (CEL_INBOX_DIR) standing in for core's
+# mailbox, and core's answers given with `cel a2a reply|progress` as core.
+source "$CEL_ROOT/lib/common.sh"
+source "$CEL_ROOT/tests/lib/rt-fixture.sh"
+
+_unmarked() { # <cmd...> - without any agent's marks
+  env -u CEL_ROLE -u CEL_INBOX_ME -u CEL_SESSION_ID -u CEL_SANDBOX_ID -u CEL_AGENT_NAME -u CEL_AGENT_PID \
+    -u CLAUDECODE -u OMPCODE -u PI_SESSION_ID -u CODEX_SANDBOX "$@"
+}
+_human() { # <cel args...> - cel from a terminal: the owner at his own shell
+  _unmarked script -qec "$(printf '%q ' "$CEL_ROOT/bin/cel" "$@")" /dev/null </dev/null
+}
+_add_peer() { # <name> -> its token (--raw: stdin a terminal, stdout a file)
+  _unmarked script -qec "$(printf '%q ' "$CEL_ROOT/bin/cel" a2a peer add "$1" --raw) >'$T/tok.$1' 2>'$T/tok.$1.err'" \
+    /dev/null </dev/null >/dev/null 2>&1 || return 1
+  cat "$T/tok.$1"
+}
+_free_port() { python3 -c 'import socket; s=socket.socket(); s.bind(("127.0.0.1",0)); print(s.getsockname()[1])'; }
+
+_a2a() { # -> T, A2 (state), PORT, URL, TOK (peer ff's token), the service up
+  rt_fixture_install || return 1
+  T="$(mktemp -d)"
+  export CEL_INBOX_DIR="$T/inbox"
+  A2="$XDG_DATA_HOME/cel/a2a"
+  PORT="$(_free_port)"; URL="http://127.0.0.1:$PORT/"
+  mkdir -p "$A2" && chmod 700 "$A2"
+  printf '{"on": true, "port": %s, "workspace": "demo"}\n' "$PORT" >"$A2/config.json"
+  TOK="$(_add_peer ff)" || { echo "peer add failed: $(cat "$T/tok.ff.err" 2>/dev/null)"; return 1; }
+  _serve
+}
+_serve() {
+  CEL_A2A_KEEPALIVE_SECS="${KA:-15}" "$XDG_DATA_HOME/cel/bin/current/cel" a2a-serve >>"$T/serve.log" 2>&1 &
+  SERVE=$!
+  local i
+  for i in $(seq 1 100); do
+    curl -sf -o /dev/null "${URL}.well-known/agent-card.json" && return 0
+    sleep 0.1
+  done
+  echo "the service did not come up:"; cat "$T/serve.log"; return 1
+}
+_stop() { [ -z "${SERVE:-}" ] || { kill "$SERVE" 2>/dev/null; wait "$SERVE" 2>/dev/null || true; SERVE=""; }; }
+_done() { _stop; rm -rf "${T:-/nonexistent}"; }
+_core() { CEL_ROLE=core "$CEL_ROOT/bin/cel" a2a "$@"; }
+_body() { # <method> <params json> -> a JSON-RPC request
+  jq -cn --arg m "$1" --argjson p "$2" '{jsonrpc: "2.0", id: 7, method: $m, params: $p}'
+}
+_rpc() { # <method> <params json> [token] -> the response
+  curl -s -H "Authorization: Bearer ${3-$TOK}" -H 'content-type: application/json' -d "$(_body "$1" "$2")" "$URL"
+}
+_msg() { # <text> [message fields, json] -> SendMessage params (returnImmediately)
+  local x="${2:-}"; [ -n "$x" ] || x='{}'
+  jq -cn --arg t "$1" --arg id "m-$RANDOM$RANDOM" --argjson x "$x" \
+    '{message: ({role: "ROLE_USER", parts: [{text: $t}], messageId: $id} + $x), configuration: {returnImmediately: true}}'
+}
+_stream() { # <out file> <max secs> <params json> - SendStreamingMessage in the background; STREAM is its pid
+  curl -sN --max-time "$2" -H "Authorization: Bearer $TOK" -H 'content-type: application/json' \
+    -H 'accept: text/event-stream' -d "$(_body SendStreamingMessage "$3")" "$URL" >"$1" &
+  STREAM=$!
+}
+_events() { sed -n 's/^data: //p' "$1" | jq -c .result; }
+_kinds() { # <stream file> -> one line per event
+  _events "$1" | jq -r 'if .task then "task:" + .task.status.state
+    elif .statusUpdate then "status:" + .statusUpdate.status.state
+    elif .artifactUpdate then "artifact:" + .artifactUpdate.artifact.parts[0].text else "other" end'
+}
+_mail() { cat "$CEL_INBOX_DIR/demo.jsonl" 2>/dev/null; }
+_mails() { _mail | grep -c '"to":"root"'; }
+_until() { # <shell test> [tenths, default 100]
+  local i; for i in $(seq 1 "${2:-100}"); do eval "$1" && return 0; sleep 0.1; done; return 1
+}
+
+test_a2a_serves_cores_agent_card() {
+  _a2a || { _done; return 1; }
+  local c
+  c="$(curl -s "${URL}.well-known/agent-card.json")"
+  jq -e --arg u "$URL" '.name == "Celestial core" and (.description | length > 0) and (.version | length > 0)
+    and .supportedInterfaces == [{url: $u, protocolBinding: "JSONRPC", protocolVersion: "1.0"}]
+    and .capabilities.streaming == true and .capabilities.pushNotifications == false
+    and .securitySchemes.bearer.httpAuthSecurityScheme.scheme == "Bearer"
+    and .securityRequirements == [{schemes: {bearer: {list: []}}}]
+    and [.skills[].id] == ["chat", "handoff"] and .defaultInputModes == ["text/plain"]' <<<"$c" >/dev/null \
+    || { echo "$c"; _done; return 1; }
+  _done
+}
+
+test_a2a_refuses_no_token_and_a_wrong_one_with_401_and_audits_both() {
+  _a2a || { _done; return 1; }
+  local code wrong
+  # an obviously fake token, built from parts so no scanner takes it for a real one
+  wrong="cela2a_""not-a-peer"
+  code="$(curl -s -o "$T/b1" -w '%{http_code}' -d "$(_body GetTask '{"id":"x"}')" "$URL")"
+  assert_eq "$code" 401 || { _done; return 1; }
+  code="$(curl -s -o "$T/b2" -w '%{http_code}' -H "Authorization: Bearer $wrong" -d "$(_body SendMessage "$(_msg hi)")" "$URL")"
+  assert_eq "$code" 401 || { _done; return 1; }
+  assert_eq "$(jq -r .error "$T/b2")" unauthorized || { _done; return 1; }
+  assert_eq "$(jq -sc '[.[] | select(.decision == "refused") | .reason]' "$A2/audit.jsonl")" '["no bearer token","unknown token"]' \
+    || { cat "$A2/audit.jsonl"; _done; return 1; }
+  ! grep -qF -e "$TOK" -e "$wrong" "$A2/audit.jsonl" || { echo "a token reached the audit log"; _done; return 1; }
+  assert_eq "$(_mails)" 0 || { _done; return 1; }
+  # and with the right one, the same call is served
+  jq -e '.error.code == -32001' <<<"$(_rpc GetTask '{"id":"x"}')" >/dev/null || { _done; return 1; }
+  _done
+}
+
+test_a2a_send_message_delivers_the_task_to_cores_inbox() {
+  _a2a || { _done; return 1; }
+  local r id m
+  r="$(_rpc SendMessage "$(_msg 'Plan the release notes' '{"contextId":"ctx-1","metadata":{"skill":"handoff"}}')")"
+  id="$(jq -r .result.task.id <<<"$r")"
+  jq -e '.result.task.status.state == "TASK_STATE_WORKING" and .result.task.contextId == "ctx-1"
+    and .result.task.metadata.skill == "handoff"' <<<"$r" >/dev/null || { echo "$r"; _done; return 1; }
+  assert_eq "$(_mails)" 1 || { _done; return 1; }
+  m="$(_mail | jq -s -c '.[0]')"
+  jq -e '.to == "root" and .kind == "owner" and .from == "a2a-ff"' <<<"$m" >/dev/null || { echo "$m"; _done; return 1; }
+  m="$(jq -r .message <<<"$m")"
+  for want in "A2A from ff" "task $id" "context ctx-1" "skill handoff" "Plan the release notes" "cel a2a reply $id" "no more authority"; do
+    assert_contains "$m" "$want" || { _done; return 1; }
+  done
+  assert_contains "$(_core list)" "$id" || { _done; return 1; }
+  _done
+}
+
+# The stream's first event is the task; then each state core's verbs record,
+# in order, to the end.
+test_a2a_reply_completes_the_task_and_the_stream_carries_the_states_in_order() {
+  _a2a || { _done; return 1; }
+  local id first
+  _stream "$T/s" 30 "$(_msg 'How are the products?')"
+  _until "grep -q '^data:' '$T/s'" || { echo "no first event"; _done; return 1; }
+  first="$(_events "$T/s" | head -1)"
+  id="$(jq -r .task.id <<<"$first")"
+  jq -e '.task.status.state == "TASK_STATE_SUBMITTED" and (.task.contextId | length > 0)' <<<"$first" >/dev/null || { echo "$first"; _done; return 1; }
+  _until '[ "$(_mails)" = 1 ]' || { _done; return 1; }
+  _core progress "$id" "reading the fleet" >/dev/null || { _done; return 1; }
+  _core reply "$id" "All green." >/dev/null || { _done; return 1; }
+  wait "$STREAM" || true
+  assert_eq "$(_kinds "$T/s" | paste -sd' ')" \
+    "task:TASK_STATE_SUBMITTED status:TASK_STATE_WORKING status:TASK_STATE_WORKING artifact:All green. status:TASK_STATE_COMPLETED" \
+    || { cat "$T/s"; _done; return 1; }
+  _events "$T/s" | sed -n 3p | jq -e '.statusUpdate.status.message.parts[0].text == "reading the fleet"' >/dev/null || { _done; return 1; }
+  jq -e '.result.status.state == "TASK_STATE_COMPLETED" and .result.artifacts[0].parts[0].text == "All green."' \
+    <<<"$(_rpc GetTask "$(jq -cn --arg i "$id" '{id: $i}')")" >/dev/null || { _done; return 1; }
+  _done
+}
+
+# Core asks; the peer's answer in the same task resumes it, and core sees
+# its own question with the answer.
+test_a2a_input_required_then_an_answer_in_the_same_task_resumes_and_completes() {
+  _a2a || { _done; return 1; }
+  local r id m
+  r="$(_rpc SendMessage "$(_msg 'Draft the launch post' '{"contextId":"ctx-2"}')")"
+  id="$(jq -r .result.task.id <<<"$r")"
+  _core reply "$id" "Which product?" --needs-input --card D-1 >/dev/null || { _done; return 1; }
+  r="$(_rpc GetTask "$(jq -cn --arg i "$id" '{id: $i}')")"
+  jq -e '.result.status.state == "TASK_STATE_INPUT_REQUIRED" and .result.status.message.parts[0].text == "Which product?"' \
+    <<<"$r" >/dev/null || { echo "$r"; _done; return 1; }
+  _stream "$T/s" 30 "$(_msg 'the mobile one' "$(jq -cn --arg i "$id" '{taskId: $i, contextId: "ctx-2"}')")"
+  _until '[ "$(_mails)" = 2 ]' || { _done; return 1; }
+  m="$(_mail | jq -rs '.[1].message')"
+  for want in "task $id" "Which product?" "the mobile one" "cel decide withdraw D-1"; do
+    assert_contains "$m" "$want" || { _done; return 1; }
+  done
+  _core reply "$id" "[INPUT_REQUIRED] Which date?" >/dev/null || { _done; return 1; }
+  wait "$STREAM" || true
+  assert_eq "$(_kinds "$T/s" | paste -sd' ')" "task:TASK_STATE_SUBMITTED status:TASK_STATE_WORKING status:TASK_STATE_INPUT_REQUIRED" \
+    || { cat "$T/s"; _done; return 1; }
+  _events "$T/s" | tail -1 | jq -e '.statusUpdate.status.message.parts[0].text == "Which date?"' >/dev/null || { _done; return 1; }
+  _rpc SendMessage "$(_msg 'Friday' "$(jq -cn --arg i "$id" '{taskId: $i}')")" >/dev/null
+  _core reply "$id" "Drafted." >/dev/null || { _done; return 1; }
+  r="$(_rpc GetTask "$(jq -cn --arg i "$id" '{id: $i}')")"
+  jq -e '.result.status.state == "TASK_STATE_COMPLETED" and .result.artifacts[0].parts[0].text == "Drafted."
+    and ([.result.history[].role] == ["ROLE_USER","ROLE_AGENT","ROLE_USER","ROLE_AGENT","ROLE_USER","ROLE_AGENT"])' \
+    <<<"$r" >/dev/null || { echo "$r"; _done; return 1; }
+  # A new message in the context, without taskId, is a new task that quotes the conversation.
+  r="$(_rpc SendMessage "$(_msg 'Now post it' '{"contextId":"ctx-2"}')")"
+  [ "$(jq -r .result.task.id <<<"$r")" != "$id" ] || { echo "a completed task took a new message"; _done; return 1; }
+  m="$(_mail | jq -rs '.[-1].message')"
+  assert_contains "$m" "Earlier in this context" || { _done; return 1; }
+  assert_contains "$m" "core: Drafted." || { _done; return 1; }
+  # and a completed task refuses more input
+  jq -e '.error.code == -32004' <<<"$(_rpc SendMessage "$(_msg more "$(jq -cn --arg i "$id" '{taskId: $i}')")")" >/dev/null || { _done; return 1; }
+  _done
+}
+
+test_a2a_cancel_task_cancels_and_tells_core() {
+  _a2a || { _done; return 1; }
+  local id r out rc=0
+  id="$(_rpc SendMessage "$(_msg 'Book nothing yet')" | jq -r .result.task.id)"
+  r="$(_rpc CancelTask "$(jq -cn --arg i "$id" '{id: $i}')")"
+  jq -e '.result.status.state == "TASK_STATE_CANCELED"' <<<"$r" >/dev/null || { echo "$r"; _done; return 1; }
+  assert_eq "$(_mails)" 2 || { _done; return 1; }
+  assert_contains "$(_mail | jq -rs '.[1].message')" "CANCELED by ff" || { _done; return 1; }
+  out="$(_core reply "$id" "too late" 2>&1)" || rc=$?
+  [ "$rc" != 0 ] || { echo "a reply to a canceled task went through"; _done; return 1; }
+  assert_contains "$out" "canceled - nothing sent" || { _done; return 1; }
+  jq -e '.error.code == -32002' <<<"$(_rpc CancelTask "$(jq -cn --arg i "$id" '{id: $i}')")" >/dev/null || { _done; return 1; }
+  # another peer's task is no task of this one's
+  local tok2; tok2="$(_add_peer other)" || { _done; return 1; }
+  jq -e '.error.code == -32001' <<<"$(_rpc GetTask "$(jq -cn --arg i "$id" '{id: $i}')" "$tok2")" >/dev/null || { _done; return 1; }
+  _done
+}
+
+# Tasks live on disk: a restart keeps them, a reply given while the service
+# was down is there after, and a task core never answered stays WORKING.
+test_a2a_a_restart_keeps_tasks_and_never_invents_an_answer() {
+  _a2a || { _done; return 1; }
+  local a b
+  a="$(_rpc SendMessage "$(_msg 'first')" | jq -r .result.task.id)"
+  b="$(_rpc SendMessage "$(_msg 'second')" | jq -r .result.task.id)"
+  _stop
+  _core reply "$a" "answered while it was down" >/dev/null || { _done; return 1; }
+  _serve || { _done; return 1; }
+  jq -e '.result.status.state == "TASK_STATE_COMPLETED" and .result.artifacts[0].parts[0].text == "answered while it was down"' \
+    <<<"$(_rpc GetTask "$(jq -cn --arg i "$a" '{id: $i}')")" >/dev/null || { _done; return 1; }
+  jq -e '.result.status.state == "TASK_STATE_WORKING" and .result.artifacts == []' \
+    <<<"$(_rpc GetTask "$(jq -cn --arg i "$b" '{id: $i}')")" >/dev/null || { _done; return 1; }
+  assert_eq "$(_mails)" 2 || { echo "a restart mailed core again"; _done; return 1; }
+  _done
+}
+
+# A resend (a retry after a lost answer) is the same task, never a second one.
+test_a2a_a_resent_message_id_is_the_same_task() {
+  _a2a || { _done; return 1; }
+  local p a b
+  p="$(_msg 'only once' '{"messageId":"fixed-1"}')"
+  a="$(_rpc SendMessage "$p" | jq -r .result.task.id)"
+  b="$(_rpc SendMessage "$p" | jq -r .result.task.id)"
+  [ -n "$a" ] && [ "$a" != null ] || { _done; return 1; }
+  assert_eq "$b" "$a" || { _done; return 1; }
+  _stream "$T/s" 5 "$p"
+  wait "$STREAM" || true
+  assert_eq "$(_events "$T/s" | head -1 | jq -r .task.id)" "$a" || { _done; return 1; }
+  assert_eq "$(_mails)" 1 || { _done; return 1; }
+  assert_eq "$(_rpc GetTask "$(jq -cn --arg i "$a" '{id: $i}')" | jq '.result.history | length')" 1 || { _done; return 1; }
+  _done
+}
+
+# Core answers on its own turn, maybe hours later: the stream sends the task
+# at once and keeps alive; a peer that dropped it reads the answer with GetTask.
+test_a2a_the_stream_keeps_alive_and_getask_has_the_answer_after_it_dropped() {
+  KA=1 _a2a || { _done; return 1; }
+  local id
+  _stream "$T/s" 4 "$(_msg 'take your time')"
+  _until "grep -q '^data:' '$T/s'" 20 || { echo "the task was not the first event at once"; _done; return 1; }
+  wait "$STREAM" || true
+  id="$(_events "$T/s" | head -1 | jq -r .task.id)"
+  [ "$(grep -c '^: keepalive' "$T/s")" -ge 2 ] || { cat "$T/s"; _done; return 1; }
+  _core reply "$id" "late answer" >/dev/null || { _done; return 1; }
+  jq -e '.result.status.state == "TASK_STATE_COMPLETED" and .result.artifacts[0].parts[0].text == "late answer"' \
+    <<<"$(_rpc GetTask "$(jq -cn --arg i "$id" '{id: $i}')")" >/dev/null || { _done; return 1; }
+  _done
+}
+
+test_a2a_peer_add_raw_prints_only_the_token_and_keeps_only_its_hash() {
+  rt_fixture_install || return 1
+  T="$(mktemp -d)"
+  local tok rc=0 out
+  tok="$(_add_peer planner)" || { cat "$T/tok.planner.err"; _done; return 1; }
+  [[ $tok =~ ^cela2a_[0-9a-f]{64}$ ]] || { echo "stdout was not the token alone: $(od -c "$T/tok.planner" | head -3)"; _done; return 1; }
+  assert_eq "$(wc -c <"$T/tok.planner")" 71 || { _done; return 1; }
+  [ ! -s "$T/tok.planner.err" ] || { echo "stderr: $(cat "$T/tok.planner.err")"; _done; return 1; }
+  local f="$XDG_DATA_HOME/cel/a2a/peers.json"
+  ! grep -qF "$tok" "$f" || { echo "the token itself was stored"; _done; return 1; }
+  assert_eq "$(jq -r '.peers[0].sha256' "$f")" "$(printf '%s' "$tok" | sha256sum | cut -d' ' -f1)" || { _done; return 1; }
+  assert_eq "$(stat -c %a "$f") $(stat -c %a "${f%/*}")" "600 700" || { _done; return 1; }
+  assert_contains "$("$CEL_ROOT/bin/cel" a2a peer list)" planner || { _done; return 1; }
+  # the plain form says it once, in words, to the terminal
+  out="$(_human a2a peer add second)" || { echo "$out"; _done; return 1; }
+  assert_contains "$out" "shown this once" || { _done; return 1; }
+  [[ $out =~ cela2a_[0-9a-f]{64} ]] || { echo "$out"; _done; return 1; }
+  # a name taken stays as it is
+  out="$(_human a2a peer add planner)" || rc=$?
+  assert_contains "$out" "exists" || { _done; return 1; }
+  _human a2a peer remove planner >/dev/null || { _done; return 1; }
+  [ "$(jq '[.peers[] | select(.name == "planner")] | length' "$f")" = 0 ] || { _done; return 1; }
+  _done
+}
+
+test_a2a_peer_add_and_on_are_refused_off_a_terminal_and_to_agents() {
+  rt_fixture_install || return 1
+  T="$(mktemp -d)"
+  local out rc
+  for c in "peer add x" "peer remove x" "on --workspace demo" "off"; do
+    # shellcheck disable=SC2086 # each form is its argv
+    rc=0; out="$(_unmarked "$CEL_ROOT/bin/cel" a2a $c </dev/null 2>&1)" || rc=$?
+    [ "$rc" != 0 ] || { echo "off a terminal: cel a2a $c went through"; _done; return 1; }
+    assert_contains "$out" "person at their own terminal" || { _done; return 1; }
+    # an agent with a terminal of its own
+    rc=0; out="$(CEL_ROLE=core script -qec "$CEL_ROOT/bin/cel a2a $c" /dev/null </dev/null 2>&1)" || rc=$?
+    [ "$rc" != 0 ] || { echo "an agent's cel a2a $c went through"; _done; return 1; }
+    assert_contains "$out" "person at their own terminal" || { _done; return 1; }
+  done
+  [ ! -e "$XDG_DATA_HOME/cel/a2a/peers.json" ] || { echo "a peer was written"; _done; return 1; }
+  [ ! -e "$XDG_DATA_HOME/cel/a2a/config.json" ] || { echo "the config was written"; _done; return 1; }
+  # a product agent does not answer core's tasks
+  rc=0; out="$(CEL_ROLE=solo "$CEL_ROOT/bin/cel" a2a reply 0000 "x" 2>&1)" || rc=$?
+  [ "$rc" != 0 ] || { _done; return 1; }
+  assert_contains "$out" "core answers A2A tasks" || { _done; return 1; }
+  _done
+}
+
+# The guard keeps every agent out of the A2A state and off the owner's verbs;
+# core's own verbs and the read-only ones pass.
+test_a2a_guard_refuses_agents_the_token_store_and_the_owners_verbs() {
+  source "$CEL_ROOT/lib/guard.sh"
+  local A="$XDG_DATA_HOME/cel/a2a" role c
+  local -a deny=(
+    'cel a2a peer add planner' 'cel a2a peer add planner --raw' 'cel a2a peer remove planner'
+    'cel a2a on --workspace demo' 'cel a2a off' 'sleep 1; cel a2a peer add x' "bash -c 'cel a2a peer add x'"
+    "cat $A/peers.json" 'cat ~/.local/share/cel/a2a/peers.json' "cd $XDG_DATA_HOME/cel && cat a*/peers.json"
+    "sed -i s/x/y/ $A/tasks/t1.json" 'printf x > "$XDG_DATA_HOME/cel/a2a/config.json"'
+    'python3 -c "import os; print(open(os.path.join(os.environ[\"XDG_DATA_HOME\"], \"cel\", \"a2a\", \"peers.json\")).read())"')
+  for role in solo orchestrator root core member other; do
+    for c in "${deny[@]}"; do
+      case "$(guard_classify "$role" "$c")" in deny*) ;; *) echo "$role allowed: $c"; return 1;; esac
+    done
+    case "$(guard_classify_read "$role" "$A/peers.json")" in deny*) ;; *) echo "$role reads the token store"; return 1;; esac
+    case "$(guard_classify_read "$role" "$A/tasks/t1.json")" in deny*) ;; *) echo "$role reads a task file"; return 1;; esac
+    case "$(guard_classify_path "$role" "$A/peers.json")" in deny*) ;; *) echo "$role writes the token store"; return 1;; esac
+    case "$(guard_classify_path "$role" "$A/config.json")" in deny*) ;; *) echo "$role writes the config"; return 1;; esac
+  done
+  for c in 'cel a2a reply 0f1e "done" --done' 'cel a2a progress 0f1e "reading"' 'cel a2a list' 'cel a2a show 0f1e' \
+    'cel a2a status' 'cel a2a peer list' 'bash tests/run.sh a2a.test.sh'; do
+    case "$(guard_classify core "$c")" in allow) ;; *) echo "core refused: $c"; return 1;; esac
+  done
+}
+
+# The unit runs exactly while the owner has it on: `cel a2a on` (from his
+# terminal) writes the config and starts it, `cel update`'s pass keeps it
+# so, `cel a2a off` stops it.
+test_a2a_on_and_off_start_and_stop_the_unit() {
+  rt_fixture_install || return 1
+  T="$(mktemp -d)"
+  export CEL_SYSTEMD_DIR="$T/units"
+  mkdir -p "$T/bin"
+  cat >"$T/bin/systemctl" <<EOS
+#!/usr/bin/env bash
+printf '%s\n' "\$*" >>"$T/systemctl.log"
+case "\$*" in
+  *is-active*) cat "$T/state" 2>/dev/null || echo inactive ;;
+  *is-enabled*) [ "\$(cat "$T/state" 2>/dev/null)" = active ] ;;
+  *"enable --now"*) echo active >"$T/state" ;;
+  *"disable --now"*) echo inactive >"$T/state" ;;
+esac
+EOS
+  chmod +x "$T/bin/systemctl"
+  local keep="$PATH" out rc=0 port
+  PATH="$T/bin:$PATH"
+  port="$(_free_port)"
+  out="$(_human a2a on --workspace demo --port "$port" --listen 192.168.1.5 2>&1)" || rc=$?
+  assert_contains "$out" "not a tailnet address" || { PATH="$keep"; _done; return 1; }
+  [ ! -e "$XDG_DATA_HOME/cel/a2a/config.json" ] || { PATH="$keep"; echo "a refused on wrote the config"; _done; return 1; }
+  out="$(_human a2a on --workspace demo --port "$port" --listen 100.100.1.2 2>&1)" || { PATH="$keep"; echo "$out"; _done; return 1; }
+  PATH="$keep"
+  jq -e --argjson p "$port" '.on == true and .port == $p and .listen == "100.100.1.2" and .workspace == "demo"' \
+    "$XDG_DATA_HOME/cel/a2a/config.json" >/dev/null || { _done; return 1; }
+  cmp -s "$CEL_ROOT/systemd/cel-a2a.service" "$T/units/cel-a2a.service" || { echo "the unit was not installed"; _done; return 1; }
+  grep -qx -- '--user enable --now cel-a2a.service' "$T/systemctl.log" || { echo "$out"; cat "$T/systemctl.log"; _done; return 1; }
+  assert_contains "$out" "http://100.100.1.2:$port/" || { _done; return 1; }
+  # cel update's pass: on, running, unchanged - nothing touched
+  : >"$T/systemctl.log"
+  ( PATH="$T/bin:$PATH"; source "$CEL_ROOT/lib/install.sh"; setup_a2a_unit --defer-restart ) >/dev/null 2>&1
+  ! grep -qE 'enable --now|disable|restart' "$T/systemctl.log" || { cat "$T/systemctl.log"; _done; return 1; }
+  PATH="$T/bin:$PATH"
+  out="$(_human a2a off 2>&1)" || { PATH="$keep"; echo "$out"; _done; return 1; }
+  PATH="$keep"
+  grep -qx -- '--user disable --now cel-a2a.service' "$T/systemctl.log" || { echo "$out"; cat "$T/systemctl.log"; _done; return 1; }
+  jq -e '.on == false' "$XDG_DATA_HOME/cel/a2a/config.json" >/dev/null || { _done; return 1; }
+  _done
+}

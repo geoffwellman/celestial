@@ -130,6 +130,8 @@ run. **[The inbox](docs/inbox.md)**: how agents talk without typing into your
 pane, and how each runtime wakes on mail. **[The risk checkpoint](docs/checkpoint.md)**:
 the call (land, ask or block) `cel pr land` records on every head it merges,
 record-only for now, and what each call keeps.
+**[Core over A2A](docs/a2a.md)**: the owner's own apps talk to core and hand
+it tasks, over A2A v1.0.
 
 **[Watch and steer](docs/watch-and-steer.md)**: `cel fleet`, liveness, the
 dashboard, publishing, `cel gc` and box space.

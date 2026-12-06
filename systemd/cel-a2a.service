@@ -1,0 +1,23 @@
+# CORE'S A2A SERVICE (docs/a2a.md). Installed to ~/.config/systemd/user/ by
+# `cel setup` and `cel update`; it runs only while the owner has switched it
+# on (`cel a2a on`, which writes on: true in its config) and is stopped by
+# `cel a2a off`. It listens on 127.0.0.1 and, when the config names one, the
+# box's tailnet address - never a LAN or public one. It holds no secret: its
+# peers' tokens are kept as hashes in its host-only folder.
+[Unit]
+Description=celestial A2A service (core, for the owner's own apps)
+After=network.target
+
+[Service]
+Type=notify
+NotifyAccess=main
+ExecStart=%h/.local/share/cel/bin/current/cel a2a-serve
+Restart=always
+RestartSec=5
+WatchdogSec=60
+MemoryMax=128M
+NoNewPrivileges=yes
+UMask=0077
+
+[Install]
+WantedBy=default.target

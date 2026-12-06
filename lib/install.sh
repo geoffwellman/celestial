@@ -559,6 +559,7 @@ setup_runtime() {
   install_disk_units || c_warn "the disk timers were left as they were - see above"
   c_ok "runtime $(rt_runtime_commit | cut -c1-12) ($(rt_bin_dir))"
   setup_sandbox_units
+  setup_a2a_unit || c_warn "the A2A unit was left as it was - see above"
   sandbox_image_ensure || c_warn "sandbox image: not built - see above; retry with: cel update"
 }
 
@@ -732,6 +733,61 @@ sandbox_units_park() {
   fi
   c_warn "sandboxes are unavailable on this version: runtime $(rt_runtime_commit 2>/dev/null | cut -c1-12) has no cel sandbox-proxy/sandbox-lifecycle, so their units are stopped and disabled; updating to a version that has them starts them again"
   return 0
+}
+
+# CORE'S A2A UNIT (docs/a2a.md) is installed by `cel setup` and every `cel
+# update`, and runs exactly while the owner has it on - `on: true` in its
+# config, which `cel a2a on` writes and `cel a2a off` clears - on a runtime
+# that has its job. A runtime without `cel a2a-serve` (a rollback past it)
+# gets the unit stopped with a warning; moving forward starts it again.
+# --restart (`cel a2a on`, which may have changed the port or address)
+# restarts a running one; --defer-restart (cel update's reconcile pass)
+# leaves it to rt_units_follow_current, as setup_sandbox_units does. Under
+# the suite only a fixture unit dir (CEL_SYSTEMD_DIR) is touched.
+A2A_UNIT=cel-a2a.service
+_a2a_config() { printf '%s/cel/a2a/config.json' "${XDG_DATA_HOME:-$HOME/.local/share}"; }
+setup_a2a_unit() { # [--restart | --defer-restart]
+  local src="$CEL_ROOT/systemd/$A2A_UNIT" dir mode="${1:-}" changed=0 want=off was
+  [ -f "$src" ] || return 0
+  # shellcheck source=lib/rt.sh
+  . "${BASH_SOURCE[0]%/*}/rt.sh"
+  rt_have_user_manager || return 0
+  dir="$(_sandbox_unit_dir)"
+  mkdir -p "$dir" || return 1
+  if ! cmp -s "$src" "$dir/$A2A_UNIT"; then
+    { cp "$src" "$dir/$A2A_UNIT.tmp" && mv -f "$dir/$A2A_UNIT.tmp" "$dir/$A2A_UNIT"; } \
+      || { rm -f "$dir/$A2A_UNIT.tmp"; c_warn "a2a unit: cannot write $dir/$A2A_UNIT"; return 1; }
+    changed=1
+    systemctl --user daemon-reload >/dev/null 2>&1 || true
+  fi
+  jq -e '.on == true' "$(_a2a_config)" >/dev/null 2>&1 && want=on
+  if [ "$want" = on ] && ! rt_runtime_has_a2a "$(rt_bin_dir)/cel"; then
+    c_warn "A2A for core is on, but runtime $(rt_runtime_commit 2>/dev/null | cut -c1-12) has no cel a2a-serve - its unit stays stopped until a cel update brings one"
+    want=off
+  fi
+  was="$(systemctl --user is-active "$A2A_UNIT" 2>/dev/null || true)"
+  if [ "$want" = off ]; then
+    if [ "$was" = active ] || systemctl --user is-enabled "$A2A_UNIT" >/dev/null 2>&1; then
+      systemctl --user disable --now "$A2A_UNIT" >/dev/null 2>&1 \
+        || { c_warn "a2a unit: could not be stopped - systemctl --user disable --now $A2A_UNIT"; return 1; }
+      c_ok "a2a unit: stopped ($A2A_UNIT; cel a2a on starts it)"
+    fi
+    return 0
+  fi
+  if [ "$was" != active ] || ! systemctl --user is-enabled "$A2A_UNIT" >/dev/null 2>&1; then
+    systemctl --user enable --now "$A2A_UNIT" >/dev/null 2>&1 \
+      || { c_warn "a2a unit: not started - systemctl --user status $A2A_UNIT"; return 1; }
+    [ "$was" = active ] || RT_UNITS_STARTED+="$A2A_UNIT "
+  fi
+  if [ "$was" = active ]; then
+    if [ "$mode" = --restart ] || { [ "$changed" = 1 ] && [ "$mode" != --defer-restart ]; }; then
+      systemctl --user restart "$A2A_UNIT" >/dev/null 2>&1 \
+        || { c_warn "a2a unit: did not restart - systemctl --user restart $A2A_UNIT"; return 1; }
+    elif [ "$changed" = 1 ]; then
+      RT_UNITS_STALE+="$A2A_UNIT "
+    fi
+  fi
+  c_ok "a2a unit: running ($A2A_UNIT)"
 }
 
 # THE DISK-HEADROOM TIMERS RUN THE RUST CONTROLLER (docs/disk-headroom.md).
