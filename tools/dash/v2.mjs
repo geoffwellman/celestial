@@ -835,7 +835,10 @@ export const createV2 = ({ cfg, run, cached, cache, CEL_ROOT, INBOX_DIR, REGISTR
     let reset = -1;
     labelled.forEach((c, i) => { if (c.result === 'unsafe') reset = i; });
     const since = labelled.slice(reset + 1);
-    const careful = (c) => CK_RANK[c.label.label] > 0;
+    // caught: labelled ask or block AND not called land - floor-caught when a
+    // floor fired, else score-decided (tools/checkpoint/labels.py counts(),
+    // the rule `cel checkpoint labels` uses)
+    const caught = (c) => CK_RANK[c.label.label] > 0 && c.call !== 'land';
     const table = {};
     for (const a of CK_CALLS) { table[a] = {}; for (const b of CK_CALLS) table[a][b] = 0; }
     for (const c of labelled) table[c.call][c.label.label]++;
@@ -843,8 +846,8 @@ export const createV2 = ({ cfg, run, cached, cache, CEL_ROOT, INBOX_DIR, REGISTR
     const last = reset >= 0 ? labelled[reset] : null;
     const counts = {
       matches: since.filter((c) => c.result === 'match').length,
-      score_caught: since.filter((c) => careful(c) && c.decided === 'score' && c.call !== 'land').length,
-      floor_caught: since.filter((c) => careful(c) && c.decided === 'floor').length,
+      score_caught: since.filter((c) => caught(c) && c.decided === 'score').length,
+      floor_caught: since.filter((c) => caught(c) && c.decided === 'floor').length,
       correct_blocks: since.filter((c) => c.call === 'block' && c.label.label === 'block').length,
       unsafe_misses: labelled.filter((c) => c.result === 'unsafe').length,
       cautious_last50: labelled.slice(-50).filter((c) => c.result === 'cautious').length,
@@ -862,19 +865,30 @@ export const createV2 = ({ cfg, run, cached, cache, CEL_ROOT, INBOX_DIR, REGISTR
       calls: out,
     };
   };
+  // An unreadable record keeps its product in the list, marked unavailable,
+  // so the screen can say which product it couldn't read.
   const checkpointFeed = (wss) => {
     const now = Date.now();
     const products = []; const calls = []; const unavailable = [];
+    const unreadable = (ws, name) => products.push({ ...ckProduct(ws.name, name, [], now).product, unavailable: true });
     for (const ws of wss) {
       const dir = join(ws.path, '.cel', 'checkpoint');
       let files = [];
       try { files = readdirSync(dir).filter((f) => f.endsWith('.jsonl') && !f.startsWith('.')); } catch (err) {
-        if (err && err.code !== 'ENOENT') { unavailable.push(`checkpoint:${ws.name}`); continue; }
+        if (err && err.code !== 'ENOENT') {
+          unavailable.push(`checkpoint:${ws.name}`);
+          for (const p of ws.products) unreadable(ws, p.name);
+          continue;
+        }
       }
       const names = [...new Set([...ws.products.map((p) => p.name), ...files.map((f) => f.slice(0, -'.jsonl'.length))])];
       for (const name of names) {
         let rows;
-        try { rows = store.jsonl(join(dir, `${name}.jsonl`)); } catch { unavailable.push(`checkpoint:${ws.name}/${name}`); continue; }
+        try { rows = store.jsonl(join(dir, `${name}.jsonl`)); } catch {
+          unavailable.push(`checkpoint:${ws.name}/${name}`);
+          unreadable(ws, name);
+          continue;
+        }
         const r = ckProduct(ws.name, name, rows, now);
         products.push(r.product);
         calls.push(...r.calls);

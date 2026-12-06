@@ -190,14 +190,14 @@ test_dash_app_checkpoint_feed_reads_calls_labels_and_the_gate() {
   out="$(curl -sf -m 20 "http://127.0.0.1:$DASH_PORT/api/v2/checkpoint?ws=alpha")"
   j() { printf '%s' "$out" | jq -r "$@"; }
   assert_eq "$(j -c .unavailable)" '["checkpoint:alpha/gadget"]'
-  assert_eq "$(j -c '[.products[].name]')" '["widget"]'
+  assert_eq "$(j -c '[.products[] | [.name, (.unavailable // false), .calls]] | sort')" '[["gadget",true,0],["widget",false,7]]'
   assert_eq "$(j -c '[.calls[] | "\(.pr):\(.kind):\(.call // "-"):\(.result // "-")"]')" \
     '["6:call:land:-","7:timeout:-:-","5:call:ask:cautious","4:call:block:match","3:call:ask:match","2:call:land:match","1:call:land:unsafe","8:call:land:match"]'
   assert_eq "$(j '.calls[] | select(.pr == 6) | .outcome.happened')" "landed unchanged"
-  assert_eq "$(j -c '.products[0].counts')" \
+  assert_eq "$(j -c '.products[] | select(.name == "widget") | .counts')" \
     '{"matches":3,"score_caught":1,"floor_caught":1,"correct_blocks":1,"unsafe_misses":1,"cautious_last50":1,"labelled":5,"unlabelled":1}'
-  assert_eq "$(j -c '.products[0].table')" '{"land":{"land":1,"ask":1,"block":0},"ask":{"land":1,"ask":1,"block":0},"block":{"land":0,"ask":0,"block":1}}'
-  assert_eq "$(j -c '.products[0] | [.last_reset.pr, .last_reset.label, .gate.met, .rules, .overlay]')" '[1,"ask",false,"r1",true]'
+  assert_eq "$(j -c '.products[] | select(.name == "widget") | .table')" '{"land":{"land":1,"ask":1,"block":0},"ask":{"land":1,"ask":1,"block":0},"block":{"land":0,"ask":0,"block":1}}'
+  assert_eq "$(j -c '.products[] | select(.name == "widget") | [.last_reset.pr, .last_reset.label, .gate.met, .rules, .overlay]')" '[1,"ask",false,"r1",true]'
   assert_eq "$(j '.calls[] | select(.pr == 4) | .decided')" "floor"
   assert_eq "$(curl -s -m 20 -o /dev/null -w '%{http_code}' "http://127.0.0.1:$DASH_PORT/api/v2/checkpoint?ws=nope")" "400"
   _da_down

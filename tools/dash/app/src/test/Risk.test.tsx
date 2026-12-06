@@ -156,13 +156,6 @@ test("reading, not answering and unreadable each say so, never an empty record",
   expect(screen.getByRole("status")).toHaveTextContent("The dashboard server did not answer (connection refused). Trying again.")
   second.unmount()
 
-  feed = checkpointFeed({ calls: checkpointFeed().calls.filter((c) => c.product !== "widget"), unavailable: ["checkpoint:alpha/widget"] })
-  const third = render(<App />)
-  expect(await screen.findByText("Couldn't read widget's calls, so its progress is unknown.")).toBeInTheDocument()
-  expect(screen.getByRole("status")).toHaveTextContent("Couldn't read alpha/widget's checkpoint record.")
-  expect(screen.queryByRole("table", { name: "Calls" })).toBeNull()
-  third.unmount()
-
   feed = checkpointFeed({ products: [], calls: [], unavailable: ["checkpoint:alpha"] })
   const fourth = render(<App />)
   expect(await screen.findByText("Couldn't read the checkpoint's calls, so its progress is unknown.")).toBeInTheDocument()
@@ -171,6 +164,25 @@ test("reading, not answering and unreadable each say so, never an empty record",
   feed = checkpointFeed({ products: [], calls: [] })
   render(<App />)
   expect(await screen.findByText("No product here has a checkpoint record yet.")).toBeInTheDocument()
+})
+
+test("a product whose record couldn't be read stays in the picker, marked, and says so when chosen", async () => {
+  const user = userEvent.setup()
+  const [widget, gadget] = checkpointFeed().products
+  feed = checkpointFeed({
+    products: [gadget, { ...widget, calls: 0, last_call: null, last_reset: null, unavailable: true }],
+    calls: [],
+    unavailable: ["checkpoint:alpha/widget"],
+  })
+  history.replaceState(null, "", "/risk")
+  render(<App />)
+  expect(await screen.findByText(/No calls recorded for gadget yet/)).toBeInTheDocument()
+  expect(screen.getByRole("status")).toHaveTextContent("Couldn't read alpha/widget's checkpoint record.")
+  await user.click(screen.getByRole("combobox", { name: "Product" }))
+  await user.click(await screen.findByRole("option", { name: "widget (alpha), couldn't read" }))
+  expect(await screen.findByText("Couldn't read widget's calls, so its progress is unknown.")).toBeInTheDocument()
+  expect(screen.queryByRole("region", { name: "Gate progress" })).toBeNull()
+  expect(screen.queryByRole("table", { name: "Calls" })).toBeNull()
 })
 
 test("a product with no calls yet says so; the top bar's workspace narrows the feed", async () => {

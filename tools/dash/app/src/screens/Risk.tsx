@@ -411,7 +411,10 @@ export function Risk({ ws }: { ws: string }) {
   const key = product ? productKey(product) : null
   const rows = data && key ? data.calls.filter((r) => productKey(r) === key) : []
   const shown = filterRows(rows, filter)
-  const unreadable = (data?.unavailable ?? []).filter((u) => key && (u === `checkpoint:${product!.ws}` || u === `checkpoint:${key}`))
+  const choices = products.map((p) => ({
+    value: productKey(p),
+    label: `${p.name}${ws === "all" ? ` (${p.ws})` : ""}${p.unavailable ? ", couldn't read" : ""}`,
+  }))
 
   const lines: string[] = []
   if (feed.error) lines.push(`The dashboard server did not answer (${feed.error}). Trying again.`)
@@ -425,7 +428,7 @@ export function Risk({ ws }: { ws: string }) {
           {data.unavailable.length ? "Couldn't read the checkpoint's calls, so its progress is unknown." : "No product here has a checkpoint record yet."}
         </p>
       )
-    if (unreadable.length) return <p className="empty">Couldn't read {product.name}'s calls, so its progress is unknown.</p>
+    if (product.unavailable) return <p className="empty">Couldn't read {product.name}'s calls, so its progress is unknown.</p>
     if (!rows.length)
       return (
         <p className="empty">
@@ -516,7 +519,7 @@ export function Risk({ ws }: { ws: string }) {
       <div className="toolbar">
         {products.length > 0 && (
           <Select
-            items={products.map((p) => ({ value: productKey(p), label: ws === "all" ? `${p.name} (${p.ws})` : p.name }))}
+            items={choices}
             value={key}
             onValueChange={(value) => {
               if (value) setPick(value)
@@ -527,9 +530,9 @@ export function Risk({ ws }: { ws: string }) {
               <SelectValue />
             </SelectTrigger>
             <SelectContent>
-              {products.map((p) => (
-                <SelectItem key={productKey(p)} value={productKey(p)}>
-                  {ws === "all" ? `${p.name} (${p.ws})` : p.name}
+              {choices.map((c) => (
+                <SelectItem key={c.value} value={c.value}>
+                  {c.label}
                 </SelectItem>
               ))}
             </SelectContent>

@@ -83,6 +83,7 @@ export interface ProductRecord {
   counts: Counts
   table: Record<Call, Record<Call, number>>
   gate: { matches: number; score_caught: number; correct_blocks: number; cautious_limit: number; met: boolean }
+  unavailable?: boolean
 }
 
 export interface CheckpointFeed {
