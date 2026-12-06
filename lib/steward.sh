@@ -284,7 +284,8 @@ _steward_launch_orch() { # <product> <workspace>
 # directly by "orch", "orchestrator" or "solo agent" ("Restore Widget solo
 # agent ..."). "Widget lane builder agent" names another agent of the
 # product, and `widget-lane-orch` another agent altogether: neither matches.
-# Names are matched literally, never as patterns.
+# Names are matched literally, never as patterns. A routine notice (cel
+# decide notice) asks the owner nothing, so it holds no alert.
 _steward_owner_card() { # <ws> <agent> <product> -> "<id>\t<title>" or nothing
   # shellcheck source=lib/decide.sh
   . "${BASH_SOURCE[0]%/*}/decide.sh"
@@ -292,6 +293,7 @@ _steward_owner_card() { # <ws> <agent> <product> -> "<id>\t<title>" or nothing
     def literal: ascii_downcase | gsub("(?<c>[.*+?^$()\\[\\]{}|\\\\])"; "\\\(.c)");
     ("(^|[^a-z0-9-])" + ($a | literal) + "($|[^a-z0-9-])") as $agent
     | ("(^|[^a-z0-9-])" + ($p | literal) + "\\s+(orch|orchestrator|solo\\s+agent)($|[^a-z0-9-])") as $main
+    | select(.routine != true)
     | select([(.title // ""), (.blocks // "")] | map(ascii_downcase) | any(test($agent) or test($main)))
     | [.id, .title] | @tsv' 2>/dev/null | head -n1
 }

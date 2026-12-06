@@ -725,8 +725,11 @@ _cost() { # <id> <usd> - the provider now says this sandbox has cost <usd>; book
   jq --argjson u "$2" '.cost_usd = $u' "$T/fake/fake-$1/meta.json" >"$T/m" && mv "$T/m" "$T/fake/fake-$1/meta.json"
   _cel sandbox cost "$1" >/dev/null
 }
-_notices() { # how many spend notices the owner's mailbox holds (new items and updates)
-  cat "$T"/inbox/*.jsonl 2>/dev/null | jq -c 'select(.from == "cel-sandbox" and .to == "root")' | grep -c . || true
+_notices() { # how many spend notices there are: routine ones to the owner, the ceiling's to root (new items and updates)
+  cat "$T"/inbox/*.jsonl 2>/dev/null | jq -c 'select(.from == "cel-sandbox" and (.to == "root" or .to == "owner"))' | grep -c . || true
+}
+_said() { # what the spend notices said, oldest first
+  cat "$T"/inbox/*.jsonl | jq -r 'select(.from == "cel-sandbox") | .happened // .message'
 }
 
 test_sandbox_spend_notice_once_per_50_crossing_and_not_again() {
@@ -736,13 +739,14 @@ test_sandbox_spend_notice_once_per_50_crossing_and_not_again() {
   b="$(_cel sandbox create --provider fake --owner bob --purpose job | jq -r .id)"
   _cost "$a" 30; assert_eq "$(_notices)" 0 || return 1
   _cost "$b" 25; assert_eq "$(_notices)" 1 || { echo "no notice at USD 55"; return 1; }
-  local m; m="$(cat "$T"/inbox/*.jsonl | jq -r 'select(.from == "cel-sandbox") | .message' | tail -1)"
+  local m; m="$(_said | tail -1)"
   assert_contains "$m" "passed USD 50" || return 1
   assert_contains "$m" "USD 55.00 so far" || return 1
   assert_contains "$m" "alice USD 30.00, bob USD 25.00" || return 1
   assert_contains "$m" "cel sandbox stop --all" || return 1
-  # Escalation: mail to root is read as one, never as status.
-  assert_eq "$(cat "$T"/inbox/*.jsonl | jq -r 'select(.from == "cel-sandbox") | .kind' | head -1)" escalation || return 1
+  # A routine notice for the owner: told, never asked; the month's share a key.
+  assert_eq "$(cat "$T"/inbox/*.jsonl | jq -c 'select(.from == "cel-sandbox") | [.kind, .to, .routine, .notice, .options, .group_key[0:14]]' | head -1)" \
+    '["decision","owner",true,"spend",[],"sandbox-spend-"]' || return 1
   # More spend in the same step, and booking again: nothing more.
   _cost "$a" 40; _cost "$a" 40; _cel sandbox reap --once >/dev/null
   assert_eq "$(_notices)" 1 || { echo "a notice without a new crossing"; return 1; }
@@ -761,10 +765,11 @@ test_sandbox_ceiling_refuses_paid_creates_and_resumes_but_leaves_running_ones() 
   _cost "$a" 60; assert_eq "$(_notices)" 1 || return 1          # USD 50
   _cost "$a" 101                                                  # past the default USD 100 ceiling
   assert_eq "$(_notices)" 2 || return 1
-  assert_contains "$(cat "$T"/inbox/*.jsonl | jq -r 'select(.from == "cel-sandbox") | .message' | tail -1)" "reached the USD 100 ceiling" || return 1
-  # The USD 50 notice was never read: the ceiling notice is an item of its
-  # own, not an update rolled into it, and both are escalations.
-  assert_eq "$(cat "$T"/inbox/*.jsonl | jq -sc '[.[] | select(.from == "cel-sandbox") | .kind]')" '["escalation","escalation"]' || return 1
+  assert_contains "$(_said | tail -1)" "reached the USD 100 ceiling" || return 1
+  # The USD 50 notice was never read: the ceiling is an item of its own, not
+  # an update rolled into it - an escalation to root, since new paid
+  # sandboxes are now refused.
+  assert_eq "$(cat "$T"/inbox/*.jsonl | jq -sc '[.[] | select(.from == "cel-sandbox") | [.kind, .to]]')" '[["decision","owner"],["escalation","root"]]' || return 1
   assert_eq "$(cat "$T"/inbox/*.jsonl | jq -sr '[.[] | select(.from == "cel-sandbox") | .fp] | unique | length')" 2 || return 1
   rc=0; out="$(_cel sandbox create --provider fake --owner alice --purpose job 2>&1)" || rc=$?
   assert_eq "$rc" 1 || return 1

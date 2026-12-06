@@ -256,6 +256,26 @@ test_mail_asks_each_asker_about_stale_decisions_once_a_day() {
   sp_teardown
 }
 
+# A ROUTINE NOTICE asks nothing: the daily line does not count it and no
+# stale ask names it. Stale asks sharing a group key are one line.
+test_mail_skips_routine_notices_and_groups_stale_asks_by_key() {
+  _mail_box || { sp_teardown; return 1; }
+  printf '%s\n' \
+    '{"id":"1000000001","ts":"2020-01-01T00:00:00Z","from":"bundle-orch","to":"owner","kind":"decision","title":"PR 1 wants Node 22","asker":"bundle-orch","options":[],"group_key":"node-22"}' \
+    '{"id":"1000000002","ts":"2020-01-02T00:00:00Z","from":"bundle-orch","to":"owner","kind":"decision","title":"PR 2 wants Node 22","asker":"bundle-orch","options":[],"group_key":"node-22"}' \
+    '{"id":"1000000003","ts":"2020-01-02T00:00:00Z","from":"bundle-orch","to":"owner","kind":"decision","title":"PR 3 landed","asker":"bundle-orch","options":[],"routine":true,"notice":"landed"}' \
+    '{"id":"1000000004","ts":"2020-01-02T00:00:00Z","from":"gadget-orch","to":"owner","kind":"decision","title":"PR 4 rebased","asker":"gadget-orch","options":[],"routine":true,"notice":"rebased"}' > "$F"
+  CEL_STEWARD_WINDOW=0 _mail >/dev/null 2>&1
+  local m; m="$(jq -r 'select(.from == "steward" and (.message | test("owner decision\\(s\\) in alpha,"))) | .message' "$F")"
+  assert_contains "$m" "steward: 2 open owner decision(s) in alpha" || { echo "$m"; sp_teardown; return 1; }
+  local b; b="$(jq -r 'select(.from == "steward" and .to == "bundle-orch" and (.message | test("withdraw"))) | .message' "$F")"
+  assert_contains "$b" "  [group node-22] 2 asks, oldest " || { echo "$b"; sp_teardown; return 1; }
+  assert_contains "$b" "(1000000001, 1000000002)" || { echo "$b"; sp_teardown; return 1; }
+  [[ "$b" != *"PR 3 landed"* && "$b" != *"PR 2 wants"* ]] || { echo "named a notice, or a grouped ask twice: $b"; sp_teardown; return 1; }
+  assert_eq "$(jq -c 'select(.from == "steward" and .to == "gadget-orch")' "$F")" "" || { sp_teardown; return 1; }
+  sp_teardown
+}
+
 # A re-asked question is not stale; concurrent sweeps (each its own tick
 # claim, so they truly overlap) send once.
 test_mail_stale_nudge_counts_from_the_last_reask_and_sends_once_concurrently() {

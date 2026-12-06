@@ -75,12 +75,15 @@ function nyCard(d,board){
     var t=u.replace(/[.,;:)]+$/,''),tail=u.slice(t.length);
     return '<a href="'+t+'" target="_blank" rel="noopener">'+t+'</a>'+tail}):'';
   var rec=nyRec(d);
+  // a ROUTINE NOTICE (cel decide notice) asks nothing: no options, no
+  // "other…", only the two one-click closes
+  var note=d.routine===true;
   // a question this login may not answer (routed to other people, and this
   // login is not an owner - or names no person) is shown, never sent
   var ro=d.answerable===false,route=nyRoute(d);
-  return '<article class="nycard'+(d.urgent?' urgent':'')+(gone?' gone':'')+(ro?' readonly':'')+'" data-id="'+esc(d.id)+'" data-ws="'+esc(d.workspace||'')+'">'+
+  return '<article class="nycard'+(d.urgent?' urgent':'')+(note?' routine':'')+(gone?' gone':'')+(ro?' readonly':'')+'" data-id="'+esc(d.id)+'" data-ws="'+esc(d.workspace||'')+'">'+
     (gone?'<div class="nygone">closed elsewhere \u2014 nothing here will be sent <button class="dismiss">dismiss</button></div>':'')+
-    '<div class="nyhead">'+(d.urgent?'<span class="tag urgent">urgent</span>':'')+
+    '<div class="nyhead">'+(d.urgent?'<span class="tag urgent">urgent</span>':'')+(note?'<span class="tag notice">'+esc(d.notice||'notice')+'</span>':'')+
       '<b class="nytitle">'+esc(d.title)+'</b></div>'+
     '<div class="nymeta">'+(board?'<span class="ws">'+esc(d.workspace||'')+'</span> ':'')+esc(d.asker||'')+' \u00b7 '+nyAge(d.age_secs)+
       (d.blocks?' \u00b7 <span class="blocks">blocks: '+esc(d.blocks)+'</span>':'')+
@@ -96,14 +99,16 @@ function nyCard(d,board){
       return '<button class="opt'+(r?' rec':'')+'" data-n="'+(i+1)+'" data-label="'+esc(o.label)+'">'+
         '<span class="lbl">'+esc(o.label)+(r?' <span class="tag">recommended</span>':'')+'</span>'+
         (o.tradeoff?'<span class="trade">'+esc(o.tradeoff)+'</span>':'')+'</button>'}).join('')+'</div>'+
-    '<div class="nyact">'+(rec?'<button class="accept" data-n="'+rec.n+'" data-label="'+esc(rec.label)+'">accept recommended</button>':'')+
-    '<details class="other"><summary>other\u2026</summary>'+
-      '<div class="otherrow"><input class="free" placeholder="free-text answer"><button class="send">answer</button></div>'+
-      '<div class="otherrow"><input class="why" placeholder="reason to drop"><button class="drop">drop</button></div>'+
-      // most stale questions are stale for one of two reasons; saying
-      // so should not need typing. Same arm-then-send, same guarded endpoint.
-      '<div class="otherrow"><button class="close" data-why="already done">already done</button>'+
-        '<button class="close" data-why="no longer needed">no longer needed</button></div></details></div>'+
+    '<div class="nyact">'+(note?'<button class="close" data-why="already done">already done</button>'+
+        '<button class="close" data-why="no longer needed">no longer needed</button>':
+      (rec?'<button class="accept" data-n="'+rec.n+'" data-label="'+esc(rec.label)+'">accept recommended</button>':'')+
+      '<details class="other"><summary>other\u2026</summary>'+
+        '<div class="otherrow"><input class="free" placeholder="free-text answer"><button class="send">answer</button></div>'+
+        '<div class="otherrow"><input class="why" placeholder="reason to drop"><button class="drop">drop</button></div>'+
+        // most stale questions are stale for one of two reasons; saying
+        // so should not need typing. Same arm-then-send, same guarded endpoint.
+        '<div class="otherrow"><button class="close" data-why="already done">already done</button>'+
+          '<button class="close" data-why="no longer needed">no longer needed</button></div></details>')+'</div>'+
     (NYERR[d.id]?'<div class="nyerr">not sent: '+esc(NYERR[d.id])+'</div>':'')+
     '</article>';
 }
@@ -168,8 +173,17 @@ function nyRestore(host,snap){
 }
 function nyDrop(id){
   LAST.needsYou=(LAST.needsYou||[]).filter(function(d){return d.id!==id});
+  LAST.notices=(LAST.notices||[]).filter(function(d){return d.id!==id});
   (LAST.needsYouGroups||[]).forEach(function(g){g.items=g.items.filter(function(d){return d.id!==id});g.count=g.items.length});
   delete NYERR[id];delete NYGONE[id];NYDONE[id]=1;
+}
+// ROUTINE NOTICES: below the decisions, folded, their own count - never in
+// the decisions' count or the tab's. Open or folded is remembered.
+var NYRO=localStorage.getItem('cel-ny-routine')==='1';
+function nyNotes(notes,board){
+  if(!notes.length)return '';
+  return '<details class="nyroutine"'+(NYRO?' open':'')+'><summary>routine notices <span class="n">'+notes.length+'</span></summary>'+
+    notes.map(function(d){return nyCard(d,board)}).join('')+'</details>';
 }
 async function nySend(card,body){
   var ctl=card.querySelectorAll('button,input');
@@ -198,8 +212,10 @@ function renderNeedsYou(force){
     g.items.push(d)});
   groups=groups.filter(function(g){return g.items.length});
   if(NYF&&!groups.some(function(g){return g.workspace===NYF}))NYF='';
+  var notes=(LAST.notices||[]).filter(function(d){return !NYF||d.workspace===NYF});
   var board=!host.closest('#room');
-  var sig=JSON.stringify([board,NYBY,NYF,NYBULK,NYC,NYERR,nyMineOn(),Object.keys(NYGONE),groups.map(function(g){return g.items.map(function(d){return [d.id,d.updated||'',d.urgent]})})]);
+  var sig=JSON.stringify([board,NYBY,NYF,NYBULK,NYC,NYERR,nyMineOn(),Object.keys(NYGONE),groups.map(function(g){return g.items.map(function(d){return [d.id,d.updated||'',d.urgent]})}),
+    notes.map(function(d){return [d.id,d.updated||'']})]);
   // a refresh every few seconds must not close an open "other…" or disarm a
   // button mid-confirm: repaint only when something actually changed, and
   // then put back what the owner had open (nyRestore below)
@@ -207,7 +223,7 @@ function renderNeedsYou(force){
   host.dataset.sig=sig;
   groups.forEach(function(g){g.items.forEach(function(d){if(!NYGONE[d.id])NYSEEN[d.id]=d})});
   var total=groups.reduce(function(a,g){return a+g.items.filter(function(d){return !NYGONE[d.id]}).length},0);
-  if(!total&&!Object.keys(NYGONE).length){host.innerHTML='';$('alerts-h').style.display='none';return}
+  if(!total&&!Object.keys(NYGONE).length&&!notes.length){host.innerHTML='';$('alerts-h').style.display='none';return}
   $('alerts-h').style.display='';
   // the Mine chip sits with what the page always shows: the group-by row on
   // the board (the v2 grid card hides the workspace chips), the chips in a list
@@ -241,6 +257,9 @@ function renderNeedsYou(force){
       (NYBULK===g.workspace?nyBulkPanel(g):'')+
       g.items.map(function(d){return nyCard(d,false)}).join('')+'</details>';
   }).join('');
+  host.insertAdjacentHTML('beforeend',nyNotes(notes,board));
+  var nr=host.querySelector('details.nyroutine');
+  if(nr)nr.ontoggle=function(){if(nr.open===NYRO)return;NYRO=nr.open;localStorage.setItem('cel-ny-routine',NYRO?'1':'0');host.dataset.sig=''};
   var mb=host.querySelector('.chipbtn[data-mine]');
   if(mb)mb.onclick=function(){NYMINE=!nyMineOn();localStorage.setItem('cel-ny-mine',NYMINE?'1':'0');renderNeedsYou(true)};
   Array.prototype.forEach.call(host.querySelectorAll('.nychips .chipbtn[data-ws]'),function(b){
@@ -283,10 +302,12 @@ function renderNeedsYou(force){
       b.onclick=function(){arm(b,b.dataset.why,function(){nySend(card,{id:id,action:'drop',value:b.dataset.why})})}});
     Array.prototype.forEach.call(card.querySelectorAll('button.opt,button.accept'),function(b){
       b.onclick=function(){arm(b,b.dataset.label,function(){nySend(card,{id:id,action:'answer',option:+b.dataset.n})})}});
-    card.querySelector('button.send').onclick=function(){
+    var sb=card.querySelector('button.send');
+    if(sb)sb.onclick=function(){
       var v=card.querySelector('.free').value.trim();if(!v){toast('type an answer',false);return}
       arm(this,v,function(){nySend(card,{id:id,action:'answer',value:v})})};
-    card.querySelector('button.drop').onclick=function(){
+    var db=card.querySelector('button.drop');
+    if(db)db.onclick=function(){
       var v=card.querySelector('.why').value.trim();if(!v){toast('give a reason',false);return}
       arm(this,'drop',function(){nySend(card,{id:id,action:'drop',value:v})})};
   });

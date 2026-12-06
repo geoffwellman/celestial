@@ -1,17 +1,19 @@
 //! THE MONTH'S SPEND, SAID ONCE: notices to the owner and the paid-sandbox
 //! ceiling (docs/sandboxes.md "Spend").
 //!
-//! * A notice goes to the owner's inbox (`cel inbox send root … --kind
-//!   escalation`, in the box's first workspace: mail to root is read when it
-//!   is an escalation, decision or blocker, never as status) each time
-//!   month-to-date spend crosses another USD 50, and once when it reaches
-//!   the monthly ceiling: the total, the top spenders and the one command
-//!   that stops every paid sandbox. Each is its own item (its own condition
-//!   key), so a later one never rolls into an earlier one left unread.
-//!   Nothing else routine is sent. What was said this month is kept in
-//!   `spend-notices.json`, under a lock, so each crossing is said exactly
-//!   once however many processes book spend; a jump across several steps is
-//!   one notice for the highest.
+//! * Each time month-to-date spend crosses another USD 50 the owner gets a
+//!   ROUTINE NOTICE (`cel inbox notice spend`, in the box's first
+//!   workspace): the total, the top spenders and the one command that stops
+//!   every paid sandbox. It asks him nothing, so it never counts as needing
+//!   him; the month's notices share a group key and read as one entry. Once
+//!   it reaches the monthly ceiling - new paid sandboxes refused - root gets
+//!   an escalation (`cel inbox send root … --kind escalation`: mail to root
+//!   is read when it is an escalation, decision or blocker, never as
+//!   status). Each is its own item, so a later one never rolls into an
+//!   earlier one left unread. Nothing else routine is sent. What was said
+//!   this month is kept in `spend-notices.json`, under a lock, so each
+//!   crossing is said exactly once however many processes book spend; a
+//!   jump across several steps is one notice for the highest.
 //! * The ceiling (`sandbox.monthly_ceiling_usd` in the box config, default
 //!   100): at or above it, a new paid sandbox, or the resume of one, is
 //!   refused. Running sandboxes are not touched. A ceiling that cannot be read
@@ -123,25 +125,32 @@ pub fn notify() -> Result<Option<String>> {
         .collect::<Vec<_>>()
         .join(", ");
     let ceil = ceiling().ok();
-    let (msg, fp) = match ceil {
+    let msg = match ceil {
         Some(c) if mtd >= c && !said.ceiling => {
             said.ceiling = true;
             said.step = said.step.max(step);
-            (format!(
+            let msg = format!(
                 "Sandbox spend this month ({month}) reached the USD {c:.0} ceiling: USD {mtd:.2} so far. New paid sandboxes and resumes are refused; running ones keep running. Top spenders: {top}. To stop every running paid sandbox: {STOP_ALL}. To change the ceiling: sandbox.monthly_ceiling_usd in {}.",
                 boxconfig::path().display()
-            ), format!("sandbox-spend-{month}-ceiling"))
+            );
+            send(&msg, &format!("sandbox-spend-{month}-ceiling"))?;
+            msg
         }
         _ if step > said.step => {
             said.step = step;
             let at = step as f64 * STEP_USD;
-            (format!(
+            let msg = format!(
                 "Sandbox spend this month ({month}) passed USD {at:.0}: USD {mtd:.2} so far. Top spenders: {top}. To stop every running paid sandbox: {STOP_ALL}."
-            ), format!("sandbox-spend-{month}-{at:.0}"))
+            );
+            notice(
+                &format!("Sandbox spend passed USD {at:.0} this month ({month})"),
+                &msg,
+                &format!("sandbox-spend-{month}"),
+            )?;
+            msg
         }
         _ => return Ok(None),
     };
-    send(&msg, &fp)?;
     let tmp = paths::root().join(format!(".spend-notices.{}.tmp", std::process::id()));
     fs::write(&tmp, serde_json::to_string(&said)?)?;
     fs::rename(&tmp, paths::notices())?;
@@ -177,6 +186,29 @@ fn owner_ws() -> String {
 /// `cel inbox send root <msg> --kind escalation --fp <fp>`, by this same binary.
 fn send(msg: &str, fp: &str) -> Result<()> {
     send_to("root", &owner_ws(), msg, fp)
+}
+
+/// A `spend` notice for the owner of the box's first workspace, filed
+/// in-process as `cel-sandbox` (cel_inbox::notice): this code path is the
+/// sender's proof - the command line takes no sender at all.
+fn notice(title: &str, msg: &str, group: &str) -> Result<()> {
+    let cwd = std::env::current_dir()
+        .map(|p| p.display().to_string())
+        .unwrap_or_default();
+    let n = cel_inbox::notice::Notice {
+        asker: "cel-sandbox",
+        kind: "spend",
+        title,
+        happened: msg,
+        group_key: group,
+        cwd: &cwd,
+    };
+    let dir = cel_format::mailbox::inbox_dir();
+    fs::create_dir_all(&dir)?;
+    if let Err(e) = cel_inbox::notice::file(&dir, &owner_ws(), &n) {
+        bail!("cel inbox notice: {e}");
+    }
+    Ok(())
 }
 
 /// A cap warning (receipt::cap_warnings) to the agent in the sandbox, whose

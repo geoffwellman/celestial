@@ -751,3 +751,107 @@ test_list_narrows_to_mine_a_person_and_a_topic() {
   ( cmd_decide list --topic legal >/dev/null 2>&1 ) && { echo "list took an unknown topic"; rm -rf "$T"; return 1; }
   rm -rf "$T"
 }
+
+# GROUPING: one asker's asks in one workspace sharing a --group-key read as
+# one entry - one line with its count, its asks under it - and sit together,
+# at the oldest one's place; --json says the same per record. A key alone,
+# or no key, reads as before.
+test_list_groups_asks_sharing_a_key_into_one_line_with_its_count() {
+  _decide_fixture
+  local a b c
+  a="$(_ask_as alpha-orch alpha --title "PR #1 wants Node 22" --option "upgrade::now" --group-key node-22)"
+  _ask_as alpha-orch alpha --title "unrelated" --option "x::y" >/dev/null
+  b="$(_ask_as alpha-orch alpha --title "PR #2 wants Node 22" --option "upgrade::now" --group-key node-22 \
+    --happened "Two PRs need the same major upgrade.")"
+  c="$(_ask_as bundle-orch bundle --title "PR #3 wants Node 22" --option "upgrade::now" --group-key node-22)"
+  _ask_as alpha-orch alpha --title "alone" --option "x::y" --group-key solo-key >/dev/null
+  local out; out="$(cmd_decide list 2>/dev/null)"
+  assert_eq "$(grep -c '^\[group node-22\]' <<< "$out" || true)" 1 || { echo "$out"; rm -rf "$T"; return 1; }
+  assert_contains "$(grep '^\[group node-22\]' <<< "$out")" "alpha alpha-orch 2 asks" || { echo "$out"; rm -rf "$T"; return 1; }
+  assert_contains "$out" "    [$a] alpha-orch " || { echo "$out"; rm -rf "$T"; return 1; }
+  assert_contains "$out" "    [$b] alpha-orch " || { echo "$out"; rm -rf "$T"; return 1; }
+  # the group's card, once: the newest ask's
+  assert_eq "$(grep -c 'happened: Two PRs need' <<< "$out" || true)" 1 || { echo "$out"; rm -rf "$T"; return 1; }
+  # a key no other ask in its workspace shares is an ordinary entry
+  assert_contains "$out" "[$c] bundle bundle-orch" || { echo "$out"; rm -rf "$T"; return 1; }
+  assert_contains "$out" "group: solo-key" || { echo "$out"; rm -rf "$T"; return 1; }
+  assert_contains "$out" "alpha-orch 0m: unrelated" || { echo "$out"; rm -rf "$T"; return 1; }
+  local j; j="$(cmd_decide list --json 2>/dev/null)"
+  assert_eq "$(jq -c --arg a "$a" 'select(.id == $a) | .group' <<< "$j")" "{\"key\":\"node-22\",\"count\":2,\"ids\":[\"$a\",\"$b\"]}" || { rm -rf "$T"; return 1; }
+  assert_eq "$(jq -c --arg c "$c" 'select(.id == $c) | .group.count' <<< "$j")" 1 || { rm -rf "$T"; return 1; }
+  assert_eq "$(jq -c 'select(.title == "unrelated") | has("group")' <<< "$j")" false || { rm -rf "$T"; return 1; }
+  # the two sit together
+  assert_eq "$(jq -r .id <<< "$j" | grep -A1 -x "$a" | tail -1)" "$b" || { echo "$j"; rm -rf "$T"; return 1; }
+  rm -rf "$T"
+}
+
+# A KEY IS NO HIDING PLACE: another asker's ask under the same key, or a
+# question beside a notice on one key, is an entry of its own, every card
+# and option visible.
+test_list_never_groups_across_askers_or_a_question_with_a_notice() {
+  _decide_fixture
+  local a b n
+  a="$(_ask_as alpha-orch alpha --title "spend more?" --option "yes::pay" --group-key sandbox-spend-2026-12)"
+  b="$(_ask_as beta-orch alpha --title "park me here" --option "hidden::option" --group-key sandbox-spend-2026-12)"
+  n="$(CEL_INBOX_ME=alpha-orch cmd_decide notice spend --workspace alpha --title "spend passed USD 50" --group-key sandbox-spend-2026-12 2>/dev/null)"
+  [ -n "$n" ] || { echo "the notice was not filed"; rm -rf "$T"; return 1; }
+  local out; out="$(cmd_decide list 2>/dev/null)"
+  case "$out" in *"[group "*) echo "grouped across askers or kinds: $out"; rm -rf "$T"; return 1 ;; esac
+  local id; for id in "$a" "$b" "$n"; do
+    assert_contains "$out" "[$id] alpha " || { echo "$out"; rm -rf "$T"; return 1; }
+  done
+  assert_contains "$out" "1. hidden - option" || { echo "$out"; rm -rf "$T"; return 1; }
+  assert_eq "$(cmd_decide list --json 2>/dev/null | jq -s -c 'map(.group.count)')" '[1,1,1]' || { rm -rf "$T"; return 1; }
+  rm -rf "$T"
+}
+
+# A ROUTINE NOTICE: filed by `cel decide notice <kind>`, a decision record
+# with routine: true and its kind, no options and nothing recommended - it
+# never asks the owner to choose. A repeat is the same notice; one click
+# (drop "already done") closes it like any card. Only the listed kinds, and
+# never a sender named by a flag.
+test_a_notice_is_filed_routine_with_its_kind_and_asks_for_no_choice() {
+  _decide_fixture
+  local id again
+  id="$(CEL_INBOX_ME=alpha-orch cmd_decide notice landed --workspace alpha --title "PR #7 landed" --happened "merged at abc123" 2>/dev/null)"
+  [ -n "$id" ] || { echo "notice printed no id"; rm -rf "$T"; return 1; }
+  local j; j="$(cmd_decide list --json 2>/dev/null)"
+  assert_eq "$(jq -c '[.routine, .notice, .options, .recommended, .asker, .happened, .title]' <<< "$j")" \
+    '[true,"landed",[],null,"alpha-orch","merged at abc123","PR #7 landed"]' || { rm -rf "$T"; return 1; }
+  assert_contains "$(cmd_decide list 2>/dev/null)" "NOTICE (landed) PR #7 landed" || { rm -rf "$T"; return 1; }
+  again="$(CEL_INBOX_ME=alpha-orch cmd_decide notice landed --workspace alpha --title "PR #7 landed" --happened "merged at def456" 2>/dev/null)"
+  assert_eq "$again" "$id" || { rm -rf "$T"; return 1; }
+  assert_eq "$(cmd_decide list --json 2>/dev/null | jq -r '[.happened, .routine] | @tsv')" "$(printf 'merged at def456\ttrue')" || { rm -rf "$T"; return 1; }
+  local out; out="$(cmd_decide drop "$id" --why "already done" --by ana 2>&1)" || { echo "the one-click close was refused: $out"; rm -rf "$T"; return 1; }
+  assert_eq "$(cmd_decide list --json 2>/dev/null)" "" || { rm -rf "$T"; return 1; }
+  local k; for k in Landed blocked down ceiling escalation; do
+    ( CEL_INBOX_ME=alpha-orch cmd_decide notice "$k" --workspace alpha --title x >/dev/null 2>&1 ) \
+      && { echo "a notice of kind '$k' was filed"; rm -rf "$T"; return 1; }
+  done
+  ( CEL_INBOX_ME=alpha-orch cmd_decide notice landed --workspace nowhere --title x >/dev/null 2>&1 ) \
+    && { echo "a notice went to an unknown workspace"; rm -rf "$T"; return 1; }
+  # the sender is who you are: no flag names another
+  ( CEL_INBOX_ME=alpha-orch cmd_inbox notice landed --workspace alpha --title x --from beta-orch >/dev/null 2>&1 ) \
+    && { echo "cel inbox notice took --from"; rm -rf "$T"; return 1; }
+  ( CEL_INBOX_ME=alpha-orch cmd_decide notice landed --workspace alpha --title x --from beta-orch >/dev/null 2>&1 ) \
+    && { echo "cel decide notice took --from"; rm -rf "$T"; return 1; }
+  assert_eq "$(cmd_decide list --json 2>/dev/null)" "" || { rm -rf "$T"; return 1; }
+  rm -rf "$T"
+}
+
+# A NOTICE NEVER REPLACES A QUESTION: one under the title of an open
+# question is refused, and the question stays exactly as it was - options,
+# card and all - until its asker withdraws it.
+test_a_notice_under_an_open_questions_title_is_refused_until_it_is_withdrawn() {
+  _decide_fixture
+  local q out
+  q="$(_ask_as alpha-orch alpha --title "rebased onto main" --option "ok::fine")"
+  out="$(CEL_INBOX_ME=alpha-orch cmd_decide notice rebased --workspace alpha --title "rebased onto main" 2>&1)" \
+    && { echo "a notice replaced an open question: $out"; rm -rf "$T"; return 1; }
+  assert_contains "$out" "cel decide withdraw $q" || { rm -rf "$T"; return 1; }
+  assert_eq "$(cmd_decide list --json 2>/dev/null | jq -c '[.id, has("routine"), (.options | length)]')" "[\"$q\",false,1]" || { rm -rf "$T"; return 1; }
+  CEL_INBOX_ME=alpha-orch cmd_decide withdraw "$q" --why "it was only news" >/dev/null 2>&1 || { rm -rf "$T"; return 1; }
+  local n; n="$(CEL_INBOX_ME=alpha-orch cmd_decide notice rebased --workspace alpha --title "rebased onto main" 2>/dev/null)"
+  [ -n "$n" ] && [ "$n" != "$q" ] || { echo "no new notice after the withdraw: '$n'"; rm -rf "$T"; return 1; }
+  rm -rf "$T"
+}

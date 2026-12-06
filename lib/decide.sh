@@ -317,11 +317,13 @@ _decide_in_bridge_unit() {
 # A decision record as it reads now (jq, over the whole mailbox as $all): a
 # re-ask is an `update` naming the record, and its fields win. The card
 # fields (happened, choice, if_ignored, group_key) are the asker's current
-# card: a re-ask that leaves one out has none.
-_DECIDE_CARD_KEYS='.key == "happened" or .key == "choice" or .key == "if_ignored" or .key == "group_key"'
+# card: a re-ask that leaves one out has none. So are `routine` and `notice`
+# (cel decide notice, whose writer refuses to touch an open question): an
+# ask under a notice's title makes it a question.
+_DECIDE_CARD_KEYS='.key == "happened" or .key == "choice" or .key == "if_ignored" or .key == "group_key" or .key == "routine" or .key == "notice"'
 _DECIDE_LATEST_JQ='def _latest($all): .id as $i
   | ([$all[] | select(.kind == "update" and .ref == $i and has("title"))] | last) as $u
-  | (if $u then del(.happened, .choice, .if_ignored, .group_key) + ($u | {title, options, recommended, context, blocks})
+  | (if $u then del(.happened, .choice, .if_ignored, .group_key, .routine, .notice) + ($u | {title, options, recommended, context, blocks})
       + ($u | with_entries(select('"$_DECIDE_CARD_KEYS"')))
       + (if ($u | has("prs")) then {prs: $u.prs} else {} end) + (if $u.urgent == true then {urgent: true} else {} end) + {updated: $u.ts} else . end);'
 
@@ -397,6 +399,7 @@ cmd_decide() {
   local sub="${1:-help}"; shift 2>/dev/null || true
   case "$sub" in
     ask)     _decide_ask "$@" ;;
+    notice)  _decide_notice "$@" ;;
     list)    _decide_list "$@" ;;
     answer)  _decide_answer "$@" ;;
     drop)    _decide_drop "$@" ;;
@@ -443,12 +446,26 @@ cel decide - the owner's one queue of decisions, across every workspace
       be shown as one). Optional for now - ask names the ones a card lacks -
       and a later release requires them. A re-ask is the current card: a
       field it leaves out is gone.
+  cel decide notice <landed|rebased|restart|spend> --title <one line> [--happened <text>] [--group-key <key>] [--workspace w]
+      tell the owner something he need not decide - a ROUTINE NOTICE, one
+      of those four kinds (anything that needs a person is a question). It
+      is a card with no options, kept apart from the questions (the
+      dashboard hides it behind its routine toggle) and never counted as
+      needing him, nor mirrored into Focus Flow; he closes it with drop
+      ("already done", "no longer needed"). The sender is who you are, never
+      a flag. The same title while it is open updates that notice; under the
+      title of your open QUESTION it is refused - withdraw the question first.
   cel decide list [--json] [--workspace w] [--asker <alias>] [--mine | --for <id>] [--topic <t>]
       every open owner decision in every workspace, oldest first; --workspace
       and --asker narrow it (an agent's own questions: --asker <product>-orch).
       --mine (this login's person, me: in workspace.local.yaml) and --for <id>
       keep the ones routed to that person, plus the unrouted ones; --topic
-      keeps one topic (an unrouted question is topic owner).
+      keeps one topic (an unrouted question is topic owner). One asker's
+      asks in one workspace sharing a --group-key (questions apart from
+      notices) are one entry: a line with their count,
+      each ask under it, then the newest one's card; --json gives each
+      group: {key, count, ids} and keeps them together. A notice reads
+      NOTICE (<kind>).
   cel decide answer <id> <option-number|"free text"|--text <text>|--option <n>> [--by who]
       digits pick that option when it exists, else they are the answer; resolve it and mail `ANSWER to "<title>": ...` to the asker's inbox.
       A person answers, never an agent. With me: set the answer is recorded
@@ -640,12 +657,64 @@ _decide_ask_write() { # <ws> <asker> <title> <fields-json> [supersedes-id]
   printf '%s\n' "$id"
 }
 
-_decide_age() { # <secs>
-  local s="$1"
-  if [ "$s" -ge 86400 ]; then printf '%dd' $((s / 86400))
-  elif [ "$s" -ge 3600 ]; then printf '%dh' $((s / 3600))
-  else printf '%dm' $((s / 60)); fi
+# A ROUTINE NOTICE (`cel decide notice`): filed by `cel inbox notice`, the
+# one writer of notices, so the steward and cel sandbox (Rust, with no bash
+# behind them) file the same record. The sender is who you are, as for ask.
+_decide_notice() {
+  local a
+  for a in "$@"; do
+    case "$a" in --from|--from=*) die "cel decide notice: the sender is who you are (cel inbox whoami), never a flag" ;; esac
+  done
+  [ $# -ge 1 ] && [ "${1#-}" = "$1" ] || die "usage: cel decide notice <kind> --title <one line> [--happened <text>] [--group-key <key>] [--workspace w]"
+  cmd_inbox notice "$@"
 }
+
+# ASKS SHARING A KEY ARE ONE ENTRY (cel decide ask --group-key) - one
+# asker's, in one workspace, all questions or all routine notices: a key is
+# no hiding place, so another asker's ask under it, or a question under a
+# notice's key, stays an entry of its own. Every keyed record of the list as
+# narrowed carries `group: {key, count, ids}` (ids oldest first), and the
+# group sits together at its oldest ask's place. A record with no key keeps
+# its place and gets no `group`.
+_DECIDE_GROUP_JQ='def _gkey: [.workspace, .asker, (.routine == true), .group_key] | tojson;
+  def _grouped: to_entries | map(.value + {_i: .key})
+  | ([.[] | select((.group_key // "") != "")] | group_by(_gkey)
+      | map({key: (.[0] | _gkey), value: {at: (map(._i) | min), ids: map(.id)}})
+      | from_entries) as $g
+  | map(if (.group_key // "") != "" then $g[_gkey] as $x
+        | . + {group: {key: .group_key, count: ($x.ids | length), ids: $x.ids}, _o: [$x.at, ._i]}
+      else . + {_o: [._i, ._i]} end)
+  | sort_by(._o) | map(del(._i, ._o));'
+
+# The list as text: one entry per record, or per group - a line with the
+# group's count, each ask under it, then the newest ask's card.
+_DECIDE_TEXT_JQ='def _age: if . >= 86400 then "\(. / 86400 | floor)d" elif . >= 3600 then "\(. / 3600 | floor)h" else "\(. / 60 | floor)m" end;
+  def _tags: (if .urgent then "URGENT " else "" end) + (if .routine == true then "NOTICE (\(.notice // "routine")) " else "" end);
+  def _body($grouped):
+    (if ((.route.people // []) | length) > 0 then
+      "    routed to \(.route.role)\(if (.route.product // "") != "" then " for " + .route.product else "" end) (\(.route.people | join(", ")))" else empty end),
+    (if (.happened // "") != "" then "    happened: \(.happened)" else empty end),
+    (if (.choice // "") != "" then "    choice: \(.choice)" else empty end),
+    ((.recommended // 0) as $r | (.options // []) | to_entries[]
+      | (.value | _detail) as $d
+      | "    \(.key + 1). \(.value.label)\(if $d != "" then " - " + $d else "" end)\(if .key + 1 == $r then "  (recommended)" else "" end)"),
+    (if (.if_ignored // "") != "" then "    if ignored: \(.if_ignored)" else empty end),
+    (if ($grouped | not) and (.group_key // "") != "" then "    group: \(.group_key)" else empty end),
+    (if (.blocks // "") != "" then "    blocks: \(.blocks)" else empty end),
+    # a notice says it once: its context is what happened, or its title
+    (if (.context // "") != "" and .context != (.happened // "") and (.routine != true or .context != .title)
+      then "    context: \(.context)" else empty end);
+  INDEX(.id) as $by
+  | .[]
+  | if (.group.count // 1) > 1 then
+      if .id == .group.ids[0] then
+        "[group \(.group.key)] \(.workspace) \(.asker) \(.group.count) \(if .routine == true then "notices" else "asks" end), oldest \(.age_secs | _age)",
+        (.group.ids[] | $by[.] | "    [\(.id)] \(.asker) \(.age_secs | _age): \(_tags)\(.title)"),
+        ($by[.group.ids[-1]] | _body(true))
+      else empty end
+    else
+      "[\(.id)] \(.workspace) \(.asker) \(.age_secs | _age): \(_tags)\(.title)", _body(false)
+    end'
 
 _decide_list() {
   local json=0 ws="" asker="" mine=0 for="" topic=""
@@ -685,26 +754,11 @@ _decide_list() {
         and ($f == "" or ((.route.people // []) | length == 0) or ((.route.people // []) | index($f)) != null)
         and ($t == "" or .topic == $t))' <<< "$all")"
   fi
+  [ -z "$all" ] || all="$(jq -cs "$_DECIDE_GROUP_JQ"' _grouped | .[]' <<< "$all")"
   if [ "$json" -eq 1 ]; then [ -n "$all" ] && printf '%s\n' "$all"; return 0; fi
   local where=" in any workspace"; [ -z "$ws" ] || where=" in $ws"
   [ -n "$all" ] || { c_ok "no open owner decisions${asker:+ from $asker}$where" >&2; return 0; }
-  local line age
-  while IFS= read -r line; do
-    age="$(_decide_age "$(jq -r '.age_secs' <<< "$line")")"
-    jq -r --arg age "$age" "$_DECIDE_DETAIL_JQ"'
-      "[\(.id)] \(.workspace) \(.asker) \($age): \(if .urgent then "URGENT " else "" end)\(.title)",
-      (if ((.route.people // []) | length) > 0 then
-        "    routed to \(.route.role)\(if (.route.product // "") != "" then " for " + .route.product else "" end) (\(.route.people | join(", ")))" else empty end),
-      (if (.happened // "") != "" then "    happened: \(.happened)" else empty end),
-      (if (.choice // "") != "" then "    choice: \(.choice)" else empty end),
-      ((.recommended // 0) as $r | .options | to_entries[]
-        | (.value | _detail) as $d
-        | "    \(.key + 1). \(.value.label)\(if $d != "" then " - " + $d else "" end)\(if .key + 1 == $r then "  (recommended)" else "" end)"),
-      (if (.if_ignored // "") != "" then "    if ignored: \(.if_ignored)" else empty end),
-      (if (.group_key // "") != "" then "    group: \(.group_key)" else empty end),
-      (if (.blocks // "") != "" then "    blocks: \(.blocks)" else empty end),
-      (if (.context // "") != "" then "    context: \(.context)" else empty end)' <<< "$line"
-  done <<< "$all"
+  jq -rs "$_DECIDE_DETAIL_JQ$_DECIDE_TEXT_JQ" <<< "$all"
 }
 
 # The record for <id> in whichever workspace holds it.

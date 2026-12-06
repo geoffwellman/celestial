@@ -517,6 +517,25 @@ test_steward_reports_a_rex_restart_once_to_root_and_notes_resumed_agents() {
   _rg_down
 }
 
+# A restart that brought every agent back is news, not a question: one
+# routine notice for the owner (restart, filed in-process by the steward's
+# own step - no command line names the sender), none to root.
+test_steward_files_a_clean_rex_restart_as_a_routine_notice_not_root_mail() {
+  _rg_setup
+  _rg_agent alpha-orch solo idle "$(_rg_line alpha)"
+  _rg_steward rex_generation >/dev/null 2>&1
+  _rg_server_restart instance-B
+  _rg_steward rex_generation >/dev/null 2>&1
+  _rg_steward rex_generation >/dev/null 2>&1
+  local f="$CEL_INBOX_DIR/alpha.jsonl" n
+  assert_eq "$(jq -s '[.[] | select(.to == "root")] | length' "$f")" 0 || { _rg_down; return 1; }
+  n="$(jq -cs '[.[] | select(.to == "owner" and .kind == "decision")]' "$f")"
+  assert_eq "$(jq -c '[length, .[0].routine, .[0].notice, .[0].asker, (.[0].options | length)]' <<< "$n")" '[1,true,"restart","steward",0]' || { echo "$n"; _rg_down; return 1; }
+  assert_contains "$(jq -r '.[0].happened' <<< "$n")" 'Resumed in their saved sessions and alive: alpha-orch.' || { _rg_down; return 1; }
+  assert_eq "$(jq -s '[.[] | select(.to == "alpha-orch")] | length' "$f")" 1 || { _rg_down; return 1; }
+  _rg_down
+}
+
 # ── the managed upgrade ──────────────────────────────────────────────────────
 _rg_apt() { # installed candidate [origin]
   printf '%s\t%s\t%s\n' "$1" "$2" "${3:-https://pkgs.superlogical.com/rex/apt}" > "$RT/apt"
@@ -822,7 +841,8 @@ test_steward_alerts_root_once_when_an_agent_stays_down_and_clears_when_back() {
   local f="$CEL_INBOX_DIR/alpha.jsonl"
   assert_eq "$(jq -s --arg id "$(jq -r .id <<<"$item")" '[.[] | select(.kind == "resolution" and .ref == $id)] | length' "$f")" 1
   assert_eq "$(jq -s '[.[] | select(.to == "root" and (.message | startswith("cleared: every agent whose resume")))] | length' "$f")" 1
-  assert_contains "$(jq -rs '[.[] | select(.to == "root" and .kind == "escalation")] | last | .message' "$f")" 'Resumed in their saved sessions and alive: alpha-orch.'
+  # the later try that brought it back asks nobody anything: a routine notice
+  assert_contains "$(jq -rs '[.[] | select(.to == "owner" and .routine == true and .notice == "restart")] | last | .happened' "$f")" 'Resumed in their saved sessions and alive: alpha-orch.'
   assert_eq "$(jq -s '[.[] | select(.to == "alpha-orch")] | length' "$f")" 1
   doc="$(doctor_rex_owed_lines 2>&1)" || { echo "doctor still fails: $doc"; _rg_down; return 1; }
   _rg_down

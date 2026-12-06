@@ -13,6 +13,7 @@ mod ident;
 mod index;
 mod mail;
 mod migrate;
+pub mod notice;
 mod open;
 mod prune;
 mod read;
@@ -108,6 +109,7 @@ pub fn main(args: &[String]) -> i32 {
         "count" => read::count(&ctx, rest),
         "watch" => watch::watch(&ctx, rest),
         "wait" => watch::wait(&ctx, rest),
+        "notice" => notice::notice(&ctx, rest),
         "open" => open::open(&ctx, rest),
         "resolve" => open::resolve(&ctx, rest),
         "prune" => prune::prune(&ctx, rest),

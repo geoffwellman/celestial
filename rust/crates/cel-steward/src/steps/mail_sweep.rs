@@ -18,7 +18,9 @@
 //! BACK TO WHOEVER ASKED: once a day each asker gets one message listing its
 //! questions idle three days or more (a recent "still needed" silences one
 //! for CEL_DECIDE_CONFIRM_SECS), under its own lock, the day key written only
-//! once the mail landed.
+//! once the mail landed. Asks sharing a group key are one line there, with
+//! their count and ids. A ROUTINE NOTICE (`cel decide notice`, routine: true)
+//! asks nothing: it is neither counted as waiting nor sent back as stale.
 //!
 //! Through the bridge, because the rules live in other bash: the registry
 //! (`registry_names`, `registry_path`), the workspace's name (`ws_name`),
@@ -358,9 +360,12 @@ fn decide_summary(t: &mut Tick, ws: &str) -> Step<()> {
     if open.is_empty() {
         return Ok(());
     }
-    // grep -c .
-    let n = open.split('\n').filter(|l| !l.is_empty()).count();
-    let decisions = parse_lines(&open).map_err(|_| End::Fail(JQ_FAILED))?;
+    let mut decisions = parse_lines(&open).map_err(|_| End::Fail(JQ_FAILED))?;
+    decisions.retain(|d| !routine(d));
+    if decisions.is_empty() {
+        return Ok(());
+    }
+    let n = decisions.len();
     // jq -r '.age_secs' | sort -n | tail -1, read by $(( ... / 3600 )):
     // anything but a number reads as 0
     let mut age = None::<i64>;
@@ -389,6 +394,11 @@ fn decide_summary(t: &mut Tick, ws: &str) -> Step<()> {
         "{ws}: {n} open owner decision(s) - see cel decide list"
     ));
     Ok(())
+}
+
+/// A routine notice (`cel decide notice`): told, never asked.
+fn routine(d: &Value) -> bool {
+    d.get("routine") == Some(&Value::Bool(true))
 }
 
 /// Routed questions (`route.people`) counted per person they wait on, in
@@ -492,6 +502,9 @@ fn stale(text: &str, cw: &Value) -> Vec<Value> {
     let mut out = Vec::new();
     for l in text.split('\n').filter(|l| !l.trim().is_empty()) {
         let Ok(d) = json::parse(l) else { break };
+        if routine(&d) {
+            continue;
+        }
         let (Ok(idle), Ok(age), Ok(conf)) = (
             field(&d, "idle_secs"),
             field(&d, "age_secs"),
@@ -541,22 +554,9 @@ fn stale_nudge_once(t: &mut Tick, ws: &str, asker: &str, open: &[Value]) {
     if last.fract() != 0.0 || epoch_secs() - (last as i64) < 86400 {
         return;
     }
-    let mut list: Vec<String> = Vec::new();
-    for d in open
-        .iter()
-        .filter(|d| d.get("asker") == Some(&Value::str(asker)))
-    {
-        let Some(age @ Value::Num(_)) = d.get("age_secs") else {
-            return;
-        };
-        let field = |k: &str| d.get(k).map_or_else(|| "null".to_string(), Value::interp);
-        list.push(format!(
-            "  [{}] {} ({}d)",
-            field("id"),
-            field("title"),
-            (number(age) / 86400.0).floor() as i64
-        ));
-    }
+    let Some(list) = stale_lines(open, asker) else {
+        return;
+    };
     let msg = format!(
         "steward: your open owner decision(s) in {ws} older than 3 days - if one still needs the owner say so with 'cel decide confirm <id>' (quiet for 7 days unless it changes), or withdraw it with 'cel decide withdraw <id> --why <text>' if it was settled or is moot:\n{}",
         list.join("\n")
@@ -571,6 +571,57 @@ fn stale_nudge_once(t: &mut Tick, ws: &str, asker: &str, open: &[Value]) {
     warn(&format!(
         "{ws}: asked {asker} to confirm or withdraw stale decision(s)"
     ));
+}
+
+/// The asker's stale questions, one line each - `  [<id>] <title> (<n>d)` -
+/// and asks sharing a group key one line for the group, said at its oldest
+/// (decide_open_json's order): `  [group <key>] <n> asks, oldest <n>d:
+/// <its title> (<ids>)`. None when an age is not a number.
+fn stale_lines(open: &[Value], asker: &str) -> Option<Vec<String>> {
+    let mine: Vec<&Value> = open
+        .iter()
+        .filter(|d| d.get("asker") == Some(&Value::str(asker)))
+        .collect();
+    let field = |d: &Value, k: &str| d.get(k).map_or_else(|| "null".to_string(), Value::interp);
+    let group = |d: &Value| {
+        d.get_str("group_key")
+            .filter(|k| !k.is_empty())
+            .map(str::to_string)
+    };
+    let mut said: Vec<String> = Vec::new();
+    let mut list: Vec<String> = Vec::new();
+    for d in &mine {
+        let Some(age @ Value::Num(_)) = d.get("age_secs") else {
+            return None;
+        };
+        let days = (number(age) / 86400.0).floor() as i64;
+        if let Some(k) = group(d) {
+            if said.contains(&k) {
+                continue;
+            }
+            let ids: Vec<String> = mine
+                .iter()
+                .filter(|m| group(m).as_ref() == Some(&k))
+                .map(|m| field(m, "id"))
+                .collect();
+            if ids.len() > 1 {
+                list.push(format!(
+                    "  [group {k}] {} asks, oldest {days}d: {} ({})",
+                    ids.len(),
+                    field(d, "title"),
+                    ids.join(", ")
+                ));
+                said.push(k);
+                continue;
+            }
+        }
+        list.push(format!(
+            "  [{}] {} ({days}d)",
+            field(d, "id"),
+            field(d, "title")
+        ));
+    }
+    Some(list)
 }
 
 /// A number's value (its literal, as jq reads it).
@@ -706,6 +757,8 @@ mod tests {
             r#"{"id":"b","idle_secs":100,"age_secs":300000}"#,
             r#"{"id":"c","idle_secs":300000,"confirmed_secs":10}"#,
             r#"{"id":"d","idle_secs":300000,"confirmed_secs":700000}"#,
+            // a routine notice asks nothing: never stale
+            r#"{"id":"e","idle_secs":300000,"age_secs":300000,"routine":true,"notice":"landed"}"#,
         ]
         .join("\n");
         let ids = |cw: &str| -> Vec<String> {
@@ -717,6 +770,38 @@ mod tests {
         assert_eq!(ids("604800"), ["a", "d"]);
         assert_eq!(ids("0"), ["a", "c", "d"]);
         assert_eq!(ids("null"), ["a", "c", "d"]);
+    }
+
+    #[test]
+    fn stale_lines_say_a_group_once_with_its_count_and_ids() {
+        let open = [
+            v(
+                r#"{"id":"1","asker":"a","title":"PR 1 wants Node 22","age_secs":300000,"group_key":"node"}"#,
+            ),
+            v(r#"{"id":"2","asker":"a","title":"lonely","age_secs":400000}"#),
+            v(
+                r#"{"id":"3","asker":"a","title":"PR 2 wants Node 22","age_secs":260000,"group_key":"node"}"#,
+            ),
+            v(
+                r#"{"id":"4","asker":"a","title":"keyed alone","age_secs":260000,"group_key":"solo"}"#,
+            ),
+            v(
+                r#"{"id":"5","asker":"b","title":"PR 3 wants Node 22","age_secs":260000,"group_key":"node"}"#,
+            ),
+        ];
+        assert_eq!(
+            stale_lines(&open, "a").unwrap(),
+            [
+                "  [group node] 2 asks, oldest 3d: PR 1 wants Node 22 (1, 3)",
+                "  [2] lonely (4d)",
+                "  [4] keyed alone (3d)",
+            ]
+        );
+        assert_eq!(
+            stale_lines(&open, "b").unwrap(),
+            ["  [5] PR 3 wants Node 22 (3d)"]
+        );
+        assert!(stale_lines(&[v(r#"{"id":"x","asker":"a","age_secs":"old"}"#)], "a").is_none());
     }
 
     #[test]

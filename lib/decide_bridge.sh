@@ -38,6 +38,9 @@
 #      <decide id>, with its first nine options; only new or changed ones are
 #      posted, 50 a call, and one refused as invalid is tried again when it
 #      changes or once a day. A card whose question closed here is withdrawn.
+#      A ROUTINE NOTICE (cel decide notice: routine: true) is never a card -
+#      it asks him nothing, and mirrored they would flood his Inbox (and a
+#      notice can never replace a question); he sees them on the dashboard.
 # Two passes never overlap (flock). A failure is logged once per kind until a
 # pass succeeds again, never mailed; while Focus Flow is unreachable the
 # bridge backs off (1 minute, doubling to 30). `cel doctor` reads its state.
@@ -355,7 +358,8 @@ _db_mirror() {
   local open m="$_DB_TMP/mirror.json" h="$_DB_TMP/hashes.json"
   open="$(decide_all_json)"
   [ -z "$open" ] || open="$(_decide_annotate "$open")"
-  # The owner's own: unrouted, or routed to this login's person. A decision
+  # The owner's own: unrouted, or routed to this login's person - and a
+  # question, never a routine notice. A decision
   # card takes 0-9 options (none: he answers in words); past nine, the first
   # nine go, words are allowed, and the summary says the rest are here.
   # A card has no fields for what happened, the choice or what happens if
@@ -364,7 +368,7 @@ _db_mirror() {
   # effect is its detail (_DECIDE_DETAIL_JQ). What happened is cut to fit,
   # never the choice.
   printf '%s\n' "$open" | jq -sc --arg s "$_DB_SOURCE" "$_DECIDE_DETAIL_JQ"'
-    map(select(type == "object" and .mine == true))
+    map(select(type == "object" and .mine == true and .routine != true))
     | {cards: [.[] | ((.options // []) | length) as $n
          | (if $n > 9 then "\n\n(\($n - 9) more option\(if $n == 10 then "" else "s" end) in Celestial: cel decide list.)" else "" end) as $more
          | ([(.choice // "" | select(. != "") | "\n\nThe choice: " + .), (.if_ignored // "" | select(. != "") | "\n\nIf ignored: " + .)]

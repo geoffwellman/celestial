@@ -5,13 +5,17 @@
 //! `_steward_rex_report`).
 //!
 //! lib/rex.sh decides and acts (`rex_generation_tick`, `rex_upgrade_round`,
-//! `rex_resume_owed`); these say what happened, once: ONE summary to root per
+//! `rex_resume_owed`); these say what happened, once: ONE summary per
 //! restart or upgrade, and a note to each resumed agent, whose background
 //! shells, subagents and servers ended with the old server. The Rex server is
-//! box-wide, so the summary goes to the root mailbox of the first workspace it
-//! touched (core reads them all). Never `status` to root: status there is
-//! telemetry nobody reads, and every agent root coordinates was just
-//! restarted under it.
+//! box-wide, so the summary goes to the first workspace it touched (core
+//! reads them all). A plain restart or upgrade - a server answering - that
+//! brought every agent back asks nobody anything: it is a ROUTINE NOTICE
+//! for the owner (`restart`, filed in-process as the steward), never root
+//! mail. A server that had died with none running, or a box that rebooted,
+//! is root's to hear whoever came back (an escalation); one that left an
+//! agent down, or the server needing a person, is a blocker for root - never
+//! `status`: status there is telemetry nobody reads.
 //!
 //! Through the bridge, because the rules live in other bash: what the round,
 //! the safety net and the owed resumes did (lib/rex.sh), a workspace's name
@@ -143,10 +147,13 @@ fn summary(headline: &str, rows: &str) -> String {
 }
 
 /// `_steward_rex_report <headline> <rows> <what happened, for the agents>`.
-fn report(t: &mut Tick, headline: &str, rows: &str, what: &str) -> Step<()> {
+/// `routine`: the event itself is news the owner need not act on (a
+/// restart or upgrade with a server answering, a later try) - with every
+/// agent back it is a `restart` notice. A server that had died, or a box
+/// that rebooted, is not routine whoever came back: root hears it.
+fn report(t: &mut Tick, headline: &str, rows: &str, what: &str, routine: bool) -> Step<()> {
     let ws = rex_ws(t, rows)?;
     let blocked = lines(rows).any(|l| matches!(first(l), "failed" | "held" | "server-failed"));
-    let kind = if blocked { "blocked" } else { "escalation" };
     let msg = summary(headline, rows);
     if blocked {
         err(&msg);
@@ -154,7 +161,12 @@ fn report(t: &mut Tick, headline: &str, rows: &str, what: &str) -> Step<()> {
         ok(&msg);
     }
     if !ws.is_empty() {
-        t.inbox.send(&ws, "root", kind, "", &msg);
+        if blocked {
+            t.inbox.send(&ws, "root", "blocked", "", &msg);
+        } else if !routine || !notice(t, &ws, headline, &msg) {
+            // not routine, or a notice that could not be filed: root, as before
+            t.inbox.send(&ws, "root", "escalation", "", &msg);
+        }
     }
     for l in lines(rows).filter(|l| first(l) == "resumed") {
         let f = read_fields(l, '\t', 4);
@@ -173,6 +185,21 @@ fn report(t: &mut Tick, headline: &str, rows: &str, what: &str) -> Step<()> {
         );
     }
     Ok(())
+}
+
+/// The routine `restart` notice (cel_inbox::notice), one group per box:
+/// filed in-process as `steward` - this code path is the sender's proof, the
+/// command line takes no sender. False when it could not be filed.
+fn notice(t: &Tick, ws: &str, headline: &str, msg: &str) -> bool {
+    let n = cel_inbox::notice::Notice {
+        asker: "steward",
+        kind: "restart",
+        title: headline.strip_prefix("steward: ").unwrap_or(headline),
+        happened: msg,
+        group_key: "rex-restart",
+        cwd: &cel_inbox::pwd(),
+    };
+    cel_inbox::notice::file(&t.inbox.dir, ws, &n).is_ok()
 }
 
 /// The safety net: a restart this plane did not drive (rex_generation_tick),
@@ -238,7 +265,8 @@ fn generation_(t: &mut Tick) -> Step<()> {
             "steward: the Rex server restarted outside the managed upgrade (instance {old} -> {new}), ending every program in its sessions."
         )
     };
-    report(t, &headline, rows, "the Rex server restarted")
+    let routine = cause != "boot" && new != "-";
+    report(t, &headline, rows, "the Rex server restarted", routine)
 }
 
 /// THE LATER TRIES. Each one is logged; root hears only when one brought an
@@ -269,6 +297,7 @@ fn owed(t: &mut Tick, rows: &str) -> Step<()> {
         "steward: retried the resumes still owed after a Rex restart.",
         rows,
         "an earlier Rex server restart",
+        true,
     )
 }
 
@@ -413,6 +442,7 @@ fn upgrade_(t: &mut Tick) -> Step<()> {
                 &format!("steward: upgraded rex {a} -> {b} while every Rex agent was idle; {c}."),
                 rows,
                 "rex was upgraded and its server restarted",
+                true,
             )?;
         }
         _ => {}

@@ -17,6 +17,7 @@ import {
   effectOf,
   entriesOf,
   groupAnswer,
+  groupOf,
   happenedOf,
   send,
   urgencyOf,
@@ -523,7 +524,7 @@ export function Decisions({ ws }: { ws: string }) {
               setSelected(null)
             }}
             apart={() => {
-              const key = current.lead.group_key
+              const key = groupOf(current.lead)
               if (!key) return
               setApart((s) => new Set(s).add(key))
               setSelected(current.lead.id)

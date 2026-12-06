@@ -43,7 +43,10 @@ export interface DecisionsFeed {
 }
 
 // One line in the list: a decision, or several similar asks sharing a
-// group_key, answered together. `lead` is the one the card shows.
+// group_key, answered together. `lead` is the one the card shows. A group is
+// one asker's, in one workspace, all questions or all routine notices
+// (groupOf): an ask parked under another asker's key, or a question under a
+// notice's, stays an entry of its own - never folded behind someone else's.
 export interface Entry {
   key: string
   lead: Decision
@@ -58,13 +61,17 @@ const RANK: Record<Urgency, number> = { urgent: 0, blocks: 1, wait: 2 }
 // urgent, then what blocks something, then oldest.
 const byRank = (a: Decision, b: Decision) => RANK[urgencyOf(a)] - RANK[urgencyOf(b)] || (b.age_secs ?? 0) - (a.age_secs ?? 0)
 
-// A group the owner chose to answer one by one (`apart`) is its members, each
-// its own entry.
+export const groupOf = (d: Decision): string =>
+  d.group_key ? JSON.stringify([d.workspace, d.asker ?? "", d.routine === true, d.group_key]) : ""
+
+// A group the owner chose to answer one by one (`apart`, by groupOf) is its
+// members, each its own entry.
 export function entriesOf(items: Decision[], apart: ReadonlySet<string> = new Set()): Entry[] {
   const out: Entry[] = []
   const groups = new Map<string, Entry>()
   for (const d of [...items].sort(byRank)) {
-    const key = d.group_key && !apart.has(d.group_key) ? d.group_key : ""
+    const g = groupOf(d)
+    const key = g && !apart.has(g) ? g : ""
     const group = key ? groups.get(key) : undefined
     if (group) {
       group.members.push(d)

@@ -150,7 +150,7 @@ _rt_refuse() { printf '%s\n' "$*" >&2; exit 1; }
 # through `cel inbox`, so they are served with it; `cel pr land` and `cel
 # agent start` refuse the window outright (rt_require_current): in it no reviewer is
 # launched and nothing is landed.
-RT_SKEW_INBOX=" send read count wait watch open resolve "
+RT_SKEW_INBOX=" send notice read count wait watch open resolve "
 
 rt_skew_serves() { # <args...>
   [ "${1:-}" = inbox ] || return 1

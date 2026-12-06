@@ -185,6 +185,12 @@ Questions for the owner
   spend or paid calls, cap changes, adding provider secrets, discarding
   someone's work, production or security changes not already asked for, and
   product choices with real tradeoffs.
+- News the owner should see but need not decide - a PR landed, a branch
+  rebased - is a ROUTINE NOTICE, never a question or root mail: `cel decide
+  notice <landed|rebased> --title "<one line>" [--happened "<what
+  happened>"]`. It never counts as needing him; he closes it in one click.
+  The same title while it is open updates it. Anything that needs a person
+  is a question; a notice never replaces one (withdraw the question first).
 
 Keep your pane free
 - Never block your own session. Builds, deploys, test gates, rebuilds and

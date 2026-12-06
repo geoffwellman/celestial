@@ -182,20 +182,52 @@ test_rex_generation_rust_matches_the_bash() {
   sp_save; sp_case owed rex_generation
   sp_restore; printf 'owed\tinstance-D\t-\nheld\tbeta-orch\t%s\tno Rex server answered\nskipped\talpha-orch\t%s\trunning again\n' "$b" "$a" > "$SP_FX/tick"
   sp_save; sp_case owed_only rex_generation
+  # allback: a plain restart (a server answering) that brought every agent
+  # back - the one INTENDED difference from the bash (P3): see _rx_notice_case
+  sp_restore; printf 'generation\tinstance-A\tinstance-B\nserver\tversion\t\trex v1 -> rex v2\nresumed\talpha-orch\t%s\t/s/a.jsonl\nresumed\tbeta-orch\t%s\t/s/b.jsonl\n' "$a" "$b" > "$SP_FX/tick"
+  sp_save; sp_case allback rex_generation
   # unreadable: a receipt that does not parse skips the check
   sp_restore; : > "$SP_FX/tick"; printf '2\n' > "$SP_FX/tick.rc"
   sp_save; sp_case unreadable rex_generation
   local c
   for c in restart quiet noserver boot owed owed_only unreadable; do sp_same "$c" || { sp_teardown; return 1; }; done
+  _rx_notice_case allback || { sp_teardown; return 1; }
   assert_contains "$(sp_got restart mail)" 'Resumed in their saved sessions and alive: alpha-orch; beta-orch. Not resumed: widget-pr-7-review (reviewers never resume).' || { sp_teardown; return 1; }
   assert_contains "$(sp_got restart mail)" '"to":"beta-orch"' || { sp_teardown; return 1; }
   assert_contains "$(sp_got quiet out)" "no managed agent was live under it" || { sp_teardown; return 1; }
+  # a server that had died (none running) is root's to hear, as in the bash
+  assert_eq "$(sp_got noserver mail | grep '"to":"root"' | jq -r .kind)" escalation || { sp_teardown; return 1; }
   assert_contains "$(sp_got noserver mail)" "no Rex server was running" || { sp_teardown; return 1; }
   assert_contains "$(sp_got boot mail)" "the box restarted (booted " || { sp_teardown; return 1; }
   assert_contains "$(sp_got owed mail)" "retried the resumes still owed" || { sp_teardown; return 1; }
   assert_eq "$(sp_got owed_only mail)" "" || { sp_teardown; return 1; }
   assert_contains "$(sp_got unreadable out)" "a Rex receipt is unreadable" || { sp_teardown; return 1; }
   sp_teardown
+}
+
+# THE ONE INTENDED DIFFERENCE (P3, routine notices at the source): where the
+# bash mailed root an `escalation` for a plain restart that brought every
+# agent back, the native step files a routine `restart` notice for the owner
+# carrying that same summary. Everything else - stdout, stderr, status,
+# state, and every other mail line, the notes to the resumed agents among
+# them - must be identical; and the bash must have sent exactly that one
+# escalation, the Rust exactly that one notice.
+_rx_notice_case() { # <case>
+  local c="$1" f old="$T/old.r/$1" new="$T/new.r/$1" esc note
+  for f in rc out err state; do
+    diff -u "$old/$f" "$new/$f" > "$T/diff" || { echo "$c: bash and Rust differ in $f:"; cat "$T/diff"; return 1; }
+  done
+  esc="$(grep '"to":"root"' "$old/mail")"
+  note="$(grep '"to":"owner"' "$new/mail")"
+  diff -u <(grep -v '"to":"root"' "$old/mail") <(grep -v '"to":"owner"' "$new/mail") > "$T/diff" \
+    || { echo "$c: bash and Rust differ in mail beyond the notice:"; cat "$T/diff"; return 1; }
+  assert_eq "$(jq -sc '[length, .[0].kind, .[0].from]' <<< "$esc")" '[1,"escalation","steward"]' || { echo "$esc"; return 1; }
+  assert_eq "$(jq -sc '[length, .[0].kind, .[0].routine, .[0].notice, .[0].asker, .[0].group_key, (.[0].options | length), .[0].title]' <<< "$note")" \
+    '[1,"decision",true,"restart","steward","rex-restart",0,"the Rex server restarted outside the managed upgrade (instance instance-A -> instance-B), ending every program in its sessions."]' \
+    || { echo "$note"; return 1; }
+  assert_eq "$(jq -r .happened <<< "$note")" "$(jq -r .message <<< "$esc")" || return 1
+  assert_contains "$(jq -r .happened <<< "$note")" 'Resumed in their saved sessions and alive: alpha-orch; beta-orch.' || return 1
+  assert_contains "$(cat "$new/mail")" '"to":"beta-orch"' || return 1
 }
 
 test_rex_upgrade_rust_matches_the_bash() {

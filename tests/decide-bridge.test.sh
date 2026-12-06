@@ -172,6 +172,28 @@ YML
   _fb_done
 }
 
+# A ROUTINE NOTICE (cel decide notice) is never a card: it asks nothing, and
+# mirrored they would flood his Inbox. A notice can never take a question's
+# card away: one under its title is refused and the card stays open.
+test_bridge_skips_routine_notices_and_never_withdraws_a_question_for_one() {
+  _fb || { _fb_done; return 1; }
+  local q old n
+  q="$(_ask_as alpha-orch alpha --title "PR #7 is in - tell the team?" --option "yes::now" --option "no::later")"
+  old="$(_ask_as bundle-orch bundle --title "merge now?" --option "yes::ship" --option "no::wait")"
+  n="$(CEL_INBOX_ME=alpha-orch cmd_decide notice landed --workspace alpha --title "PR #8 landed" 2>/dev/null)"
+  [ -n "$n" ] || { echo "the notice was not filed"; _fb_done; return 1; }
+  _tick || { cat "$T/tick.err"; _fb_done; return 1; }
+  assert_eq "$(_posted_refs | tr '\n' ' ')" "$(printf '%s\n' "$q" "$old" | sort | tr '\n' ' ')" || { echo "notice=$n"; _fb_done; return 1; }
+  ( CEL_INBOX_ME=alpha-orch cmd_decide notice landed --workspace alpha --title "PR #7 is in - tell the team?" >/dev/null 2>&1 ) \
+    && { echo "a notice replaced an open question"; _fb_done; return 1; }
+  _tick || { cat "$T/tick.err"; _fb_done; return 1; }
+  assert_eq "$(_deletes_of "$q")" 0 || { _fb_done; return 1; }
+  assert_eq "$(_ff_card "$q" | jq -r .status)" open || { _fb_done; return 1; }
+  assert_eq "$(_ff_card "$old" | jq -r .status)" open || { _fb_done; return 1; }
+  assert_eq "$(_count ".method == \"POST\" and (.body.cards | any(.ref == \"$n\"))")" 0 || { _fb_done; return 1; }
+  _fb_done
+}
+
 test_bridge_records_an_answer_as_the_owner_and_mails_the_asker() {
   _fb || { _fb_done; return 1; }
   local id; id="$(_ask_as gadget-orch bundle --title "merge now?" --option "yes::ship" --option "no::wait")"

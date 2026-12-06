@@ -411,6 +411,8 @@ cel - the celestial plane
                                 under a legacy split alias into the canonical
                                 mailbox; a dry run unless --apply
   cel decide ask|list|answer|drop|withdraw  the owner's one queue of decisions, every workspace
+  cel decide notice <kind> --title t  a routine notice (landed, rebased, restart,
+                                spend...): told, never asked or counted as needing him
   cel decide confirm <id>... [--why t]  the asker says it still needs the owner:
                                 the stale reminder skips it for 7 days
   cel decide migrate [--apply]  one-time repair: resolve old steward REMINDER
