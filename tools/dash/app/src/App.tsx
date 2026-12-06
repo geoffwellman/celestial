@@ -20,6 +20,7 @@ import { Link, SCREENS, hrefFor, navigate, useLocation } from "./router"
 import { Decisions } from "./screens/Decisions"
 import { Home } from "./screens/Home"
 import { Placeholder } from "./screens/Placeholder"
+import { Risk } from "./screens/Risk"
 
 function HostCard({ data }: { data: HomeData | null }) {
   if (!data) return null
@@ -138,6 +139,8 @@ export function App() {
             <Home feed={feed} ws={ws} />
           ) : screen.path === "/decisions" ? (
             <Decisions ws={ws} />
+          ) : screen.path === "/risk" ? (
+            <Risk ws={ws} />
           ) : (
             <Placeholder path={screen.path} />
           )}

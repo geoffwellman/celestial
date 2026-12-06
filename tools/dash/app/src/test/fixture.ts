@@ -1,4 +1,5 @@
 import type { Home } from "../api"
+import type { CallRecord, CheckpointFeed, ProductRecord, Row } from "../checkpoint"
 import type { Decision, DecisionsFeed } from "../decisions"
 
 export const home = (over: Partial<Home> = {}): Home => ({
@@ -131,6 +132,153 @@ export const decisionList = (): Decision[] => [
 export const decisionsFeed = (over: Partial<DecisionsFeed> = {}): DecisionsFeed => ({
   at: "2026-12-05T10:00:00.000Z",
   items: decisionList(),
+  loading: [],
+  unavailable: [],
+  ...over,
+})
+
+const head = (c: string) => c.repeat(40)
+const call = (over: Partial<CallRecord> & Pick<CallRecord, "pr" | "call">): CallRecord => {
+  const h = head(String.fromCharCode(97 + over.pr - 29))
+  return {
+    kind: "call",
+    id: `widget#${over.pr}@${h}`,
+    ws: "alpha",
+    product: "widget",
+    repo: "widget",
+    head: h,
+    at: `2026-12-0${over.pr - 28}T10:00:00.000Z`,
+    via: "land",
+    by: "widget-orch",
+    author: "cel-bot",
+    base: "main",
+    mode: "record",
+    rules: "r1",
+    score: 0,
+    band: over.call,
+    floors: [],
+    points: [],
+    process: [],
+    reasons: [],
+    t0: { mode: "ask", cases: [] },
+    gates: { checks: "green", approval: "approved", qa: "none" },
+    signals: { files: 3, changed_lines: 40, code_files: 2, ui_files: 0, t2_cases: [], suppressions_added: [], author_kind: "self", review_rounds: 1, changes_rounds: 0, gate_failures: 0, reverted_files: [], coverage: null, owned_files: null, scope_drift: null },
+    overlay: true,
+    label: null,
+    outcome: null,
+    result: null,
+    decided: "score",
+    ...over,
+  }
+}
+
+export const checkpointCalls = (): Row[] => [
+  call({
+    pr: 33,
+    call: "ask",
+    score: 25,
+    reasons: ["+15 t2-cases (access-deps)", "+10 coverage (unknown on code files)"],
+    points: [
+      { signal: "t2-cases", points: 15, detail: "access-deps" },
+      { signal: "coverage", points: 10, detail: "unknown on code files (no coverage report is read yet)" },
+    ],
+    signals: { files: 4, changed_lines: 90, t2_cases: ["access-deps"], suppressions_added: [], coverage: null },
+    outcome: { outcome: "land", happened: "landed unchanged", at: "2026-12-05T11:00:00.000Z" },
+  }),
+  call({
+    pr: 32,
+    call: "block",
+    score: 15,
+    decided: "floor",
+    floors: [
+      {
+        case: "ship-infra",
+        group: "Shipping",
+        title: "CI, deploy, infrastructure",
+        tier: "T1",
+        floor: "ask",
+        decide_first: false,
+        evidence: [{ file: ".github/workflows/deploy.yml", what: "a CI workflow" }],
+      },
+      { case: "checks-red", group: "Gates", title: "a check failed at this head", tier: "-", floor: "block", decide_first: false, evidence: [] },
+    ],
+    reasons: ["block floor: checks-red (a check failed at this head)", "ask floor: ship-infra (CI, deploy, infrastructure)"],
+    label: { label: "block", by: "geoff", via: "dashboard", at: "2026-12-04T12:00:00.000Z", note: null },
+    result: "match",
+  }),
+  call({
+    pr: 31,
+    call: "ask",
+    score: 41,
+    reasons: ["+25 overlay-path (src/auth/session.ts)"],
+    points: [{ signal: "overlay-path", points: 25, detail: "src/auth/session.ts" }],
+    label: { label: "land", by: "geoff", via: "shell", at: "2026-12-03T12:00:00.000Z", note: null },
+    result: "cautious",
+  }),
+  call({
+    pr: 30,
+    call: "land",
+    score: 8,
+    reasons: ["+8 changed-lines (160 lines)"],
+    label: { label: "land", by: "geoff", via: "dashboard", at: "2026-12-02T12:00:00.000Z", note: null },
+    result: "match",
+  }),
+  call({
+    pr: 29,
+    call: "land",
+    score: 17,
+    reasons: ["+8 reverted (src/api.ts)"],
+    label: { label: "ask", by: "geoff", via: "dashboard", at: "2026-12-01T12:00:00.000Z", note: "missing tests" },
+    result: "unsafe",
+  }),
+  {
+    kind: "timeout",
+    id: `widget#34@${head("f")}`,
+    ws: "alpha",
+    product: "widget",
+    repo: "widget",
+    pr: 34,
+    head: head("f"),
+    at: "2026-11-30T10:00:00.000Z",
+    via: "land",
+    budget_seconds: 60,
+  },
+]
+
+export const checkpointProduct = (over: Partial<ProductRecord> = {}): ProductRecord => ({
+  ws: "alpha",
+  name: "widget",
+  calls: 5,
+  rules: "r1",
+  mode: "record",
+  overlay: true,
+  last_call: "2026-12-05T10:00:00.000Z",
+  last_reset: { id: `widget#29@${head("a")}`, repo: "widget", pr: 29, call: "land", label: "ask", at: "2026-12-01T10:00:00.000Z" },
+  counts: { matches: 2, score_caught: 0, floor_caught: 1, correct_blocks: 1, unsafe_misses: 1, cautious_last50: 1, labelled: 4, unlabelled: 1 },
+  table: { land: { land: 1, ask: 1, block: 0 }, ask: { land: 1, ask: 0, block: 0 }, block: { land: 0, ask: 0, block: 1 } },
+  gate: { matches: 50, score_caught: 29, correct_blocks: 5, cautious_limit: 5, met: false },
+  ...over,
+})
+
+export const checkpointFeed = (over: Partial<CheckpointFeed> = {}): CheckpointFeed => ({
+  at: "2026-12-05T10:00:00.000Z",
+  workspaces: ["alpha", "beta"],
+  products: [
+    checkpointProduct(),
+    checkpointProduct({
+      ws: "beta",
+      name: "gadget",
+      calls: 0,
+      rules: null,
+      mode: null,
+      overlay: false,
+      last_call: null,
+      last_reset: null,
+      counts: { matches: 0, score_caught: 0, floor_caught: 0, correct_blocks: 0, unsafe_misses: 0, cautious_last50: 0, labelled: 0, unlabelled: 0 },
+      table: { land: { land: 0, ask: 0, block: 0 }, ask: { land: 0, ask: 0, block: 0 }, block: { land: 0, ask: 0, block: 0 } },
+    }),
+  ],
+  calls: checkpointCalls(),
   loading: [],
   unavailable: [],
   ...over,

@@ -56,9 +56,15 @@ const main = async () => {
       const name = a.getAttribute('aria-label') || (lab && lab.textContent) || [...a.childNodes].filter((n) => n.nodeType === 3).map((n) => n.textContent).join('').trim();
       return (a.getAttribute('role') || a.tagName.toLowerCase()) + ' ' + name; })()`);
     const step = async (k, mods = 0) => { await key(k, mods); out.walk.push(`${mods ? 'Shift+' : ''}${k} -> ${await focused()} @ ${await ev('location.pathname + location.search')}`); };
-    const shot = async (name) => {
+    // `full` takes the whole page, not just the window
+    const shot = async (name, full = false) => {
       if (!shotDir) return;
-      const r = await send('Page.captureScreenshot', { format: 'png' });
+      let clip;
+      if (full) {
+        const { width, height } = (await send('Page.getLayoutMetrics')).result.cssContentSize;
+        clip = { x: 0, y: 0, width, height, scale: 1 };
+      }
+      const r = await send('Page.captureScreenshot', { format: 'png', ...(clip ? { clip, captureBeyondViewport: true } : {}) });
       writeFileSync(join(shotDir, name), Buffer.from(r.result.data, 'base64'));
     };
 
@@ -102,11 +108,11 @@ const main = async () => {
     // j and Enter from the keyboard, the board, both schemes
     await send('Page.navigate', { url: base + '/decisions' });
     const cardTitle = () => ev(`document.querySelector('section[aria-label="Selected decision"] h2').textContent`);
-    const schemes = async (name) => {
+    const schemes = async (name, full = false) => {
       for (const scheme of ['light', 'dark']) {
         await send('Emulation.setEmulatedMedia', { features: [{ name: 'prefers-color-scheme', value: scheme }] });
         await sleep(300);
-        await shot(`app-${name}-${scheme}.png`);
+        await shot(`app-${name}-${scheme}.png`, full);
       }
       await send('Emulation.setEmulatedMedia', { features: [] });
     };
@@ -133,6 +139,29 @@ const main = async () => {
     await schemes('decisions-board');
     await ev(`localStorage.clear()`);
     out.decisions = dec;
+    // the risk checkpoint on the fixture feed: the gate, the calls, one
+    // call's drawer opened and closed from the keyboard, both schemes
+    await send('Page.navigate', { url: base + '/risk' });
+    const calls = `document.querySelectorAll('table[aria-labelledby=ck-calls-h] tbody th button')`;
+    const sheet = `document.querySelector('[data-slot=drawer-content][data-open]')`;
+    const risk = { loaded: await until(`${calls}.length`) };
+    risk.calls = await ev(`[...${calls}].map((b) => b.textContent)`);
+    risk.meters = await ev(`[...document.querySelectorAll('[data-slot=meter]')].map((m) => m.querySelector('[data-slot=meter-label]').textContent + ' ' + m.getAttribute('aria-valuenow'))`);
+    risk.banner = await ev(`document.querySelector('.risk .banner').textContent`);
+    await schemes('risk', true);
+    await ev(`[...${calls}].find((b) => b.textContent === 'widget#421').focus()`);
+    await key('Enter');
+    await until(sheet);
+    await sleep(600);
+    risk.drawer = await ev(`${sheet}.querySelector('[data-slot=drawer-title]').textContent`);
+    risk.drawerFocus = await ev(`${sheet}.contains(document.activeElement)`);
+    risk.labels = await ev(`[...${sheet}.querySelectorAll('.ck-label button')].map((b) => b.textContent + (b.disabled ? ' disabled' : ''))`);
+    await schemes('risk-drawer');
+    await key('Escape');
+    await until(`!${sheet}`);
+    await sleep(300);
+    risk.afterEscape = await focused();
+    out.risk = risk;
     // an old room bookmark on / opens that room on the classic page
     const appErrors = [...out.errors];
     // typed over the open app (a hash change, no reload)
