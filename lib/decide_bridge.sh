@@ -39,8 +39,8 @@
 #      posted, 50 a call, and one refused as invalid is tried again when it
 #      changes or once a day. A card whose question closed here is withdrawn.
 #      A ROUTINE NOTICE (cel decide notice: routine: true) is never a card -
-#      it asks him nothing, and mirrored they would flood his Inbox - so one
-#      a question became is withdrawn too; he sees them on the dashboard.
+#      it asks him nothing, and mirrored they would flood his Inbox (and a
+#      notice can never replace a question); he sees them on the dashboard.
 # Two passes never overlap (flock). A failure is logged once per kind until a
 # pass succeeds again, never mailed; while Focus Flow is unreachable the
 # bridge backs off (1 minute, doubling to 30). `cel doctor` reads its state.

@@ -521,6 +521,8 @@ test_steward_reports_a_rex_restart_once_to_root_and_notes_resumed_agents() {
 # routine notice for the owner (cel decide notice restart), none to root.
 test_steward_files_a_clean_rex_restart_as_a_routine_notice_not_root_mail() {
   _rg_setup
+  # the steward is known by its unit (cel-steward.service), never a flag
+  export CEL_NOTICE_CGROUP=/user.slice/user@1000.service/app.slice/cel-steward.service
   _rg_agent alpha-orch solo idle "$(_rg_line alpha)"
   CEL_ROOT="$RT/celroot" _steward_rex_generation >/dev/null 2>&1
   _rg_server_restart instance-B
@@ -807,6 +809,7 @@ _rg_root_items() { # <fp> -> the open/updated root items under it, as JSON lines
 # comes down with a `cleared:` line when the agent is back.
 test_steward_alerts_root_once_when_an_agent_stays_down_and_clears_when_back() {
   _rg_setup
+  export CEL_NOTICE_CGROUP=/user.slice/user@1000.service/app.slice/cel-steward.service
   _rg_agent alpha-orch solo idle "$(_rg_line alpha)"
   CEL_REX_NOW=1000 _rg_steward rex_generation >/dev/null 2>&1
   printf 'refuse:%s\n' "$_RG_INV" > "$REXT_SRV/attempts-alpha"

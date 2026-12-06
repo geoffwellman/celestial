@@ -107,7 +107,7 @@ test("similar asks are one entry; choosing answers each by its own option number
   const group = within(list).getByRole("option", { name: /react 20 upgrade/ })
   expect(group).toHaveTextContent("2 grouped")
   await user.click(group)
-  expect(card()).toHaveTextContent("Also asks the same: gadget-ui: react 20 upgrade (gadget-orch)")
+  expect(card()).toHaveTextContent("Also asks the same: gadget-ui: react 20 upgrade (widget-orch)")
   expect(within(card()).getByRole("radio", { name: "Upgrade recommended" })).toBeChecked()
   await user.click(within(card()).getByRole("button", { name: "Choose this" }))
   await waitFor(() => expect(posts).toHaveLength(2))
@@ -115,6 +115,29 @@ test("similar asks are one entry; choosing answers each by its own option number
     { id: "1003", action: "answer", option: 1, label: "Upgrade" },
     { id: "1004", action: "answer", option: 2, label: "Upgrade" },
   ])
+})
+
+// A key is no hiding place: another asker's ask under the same key, or a
+// question under a routine notice's key, is an entry of its own.
+test("asks from two askers, or a question and a notice, on one key stay apart", async () => {
+  const user = userEvent.setup()
+  const ask = (id: string, asker: string, routine = false) => ({
+    id,
+    workspace: "alpha",
+    title: `${asker} ${routine ? "notice" : "ask"} ${id}`,
+    asker,
+    age_secs: 100,
+    group_key: "sandbox-spend-2026-12",
+    options: routine ? [] : [{ label: "Pay" }],
+    ...(routine ? { routine: true, notice: "spend" } : {}),
+  })
+  feed = decisionsFeed({ items: [ask("3001", "widget-orch"), ask("3002", "gadget-orch"), ask("3003", "cel-sandbox", true)] })
+  await open()
+  expect(entries()).toEqual(["widget-orch ask 3001", "gadget-orch ask 3002"])
+  await user.click(screen.getByRole("button", { name: "Show routine notices (1)" }))
+  const notices = within(screen.getByRole("listbox", { name: "Routine notices" })).getAllByRole("option")
+  expect(notices.map((o) => o.querySelector(".title")!.textContent)).toEqual(["cel-sandbox notice 3003"])
+  expect(entries()).toEqual(["widget-orch ask 3001", "gadget-orch ask 3002"])
 })
 
 const grouped = (members: { id: string; options: string[] }[]) =>

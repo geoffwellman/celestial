@@ -188,35 +188,25 @@ fn send(msg: &str, fp: &str) -> Result<()> {
     send_to("root", &owner_ws(), msg, fp)
 }
 
-/// `cel inbox notice spend --title <title> --happened <msg> --group-key
-/// <key>`, by this same binary, to the owner of the box's first workspace.
+/// A `spend` notice for the owner of the box's first workspace, filed
+/// in-process as `cel-sandbox` (cel_inbox::notice): this code path is the
+/// sender's proof - the command line takes no sender at all.
 fn notice(title: &str, msg: &str, group: &str) -> Result<()> {
-    let me = std::env::current_exe()?;
-    let o = std::process::Command::new(me)
-        .args([
-            "inbox",
-            "notice",
-            "spend",
-            "--title",
-            title,
-            "--happened",
-            msg,
-        ])
-        .args([
-            "--group-key",
-            group,
-            "--from",
-            "cel-sandbox",
-            "--workspace",
-            &owner_ws(),
-        ])
-        .stdin(std::process::Stdio::null())
-        .output()?;
-    if !o.status.success() {
-        bail!(
-            "cel inbox notice: {}",
-            String::from_utf8_lossy(&o.stdout).trim()
-        );
+    let cwd = std::env::current_dir()
+        .map(|p| p.display().to_string())
+        .unwrap_or_default();
+    let n = cel_inbox::notice::Notice {
+        asker: "cel-sandbox",
+        kind: "spend",
+        title,
+        happened: msg,
+        group_key: group,
+        cwd: &cwd,
+    };
+    let dir = cel_format::mailbox::inbox_dir();
+    fs::create_dir_all(&dir)?;
+    if let Err(e) = cel_inbox::notice::file(&dir, &owner_ws(), &n) {
+        bail!("cel inbox notice: {e}");
     }
     Ok(())
 }

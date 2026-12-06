@@ -7,10 +7,18 @@
 //! "no longer needed"), and the Focus Flow bridge does not mirror it.
 //!
 //! ONE RECORD PER NOTICE, as `cel decide ask` keeps one per question: a
-//! notice from the same asker with the same title as one still open is an
-//! `update` of it, under `<ws>.decide.lock` then the mailbox lock - which is
-//! also how an asker turns its own open question into a notice. The shape is
-//! decide's (lib/decide.sh `_decide_ask_write`).
+//! notice from the same asker with the same title as an open NOTICE is an
+//! `update` of it, under `<ws>.decide.lock` then the mailbox lock. The shape
+//! is decide's (lib/decide.sh `_decide_ask_write`).
+//!
+//! A NOTICE NEVER HIDES A QUESTION. One under the title of an open question
+//! is refused - the asker withdraws the question first (`cel decide
+//! withdraw`, which tells the owner why) - so no card is folded away or
+//! taken out of Focus Flow behind his back. The kinds are a fixed list
+//! ([`KINDS`]): a blocker cannot ride as a notice. And the sender is never a
+//! flag: it is who the caller is (`cel inbox whoami`), or the steward when
+//! the process runs in the steward's own unit (`cel-steward.service`);
+//! `cel sandbox` files its spend notices in-process ([`file`]).
 
 use crate::ident::Ctx;
 use crate::mail;
@@ -43,18 +51,23 @@ pub enum Filed {
     Updated(String),
 }
 
-/// A notice kind: lowercase, a word with dashes (`landed`, `rex-upgrade`).
+/// The kinds a notice may be: what this plane files (`restart` - the
+/// steward, after a Rex restart that brought every agent back; `spend` -
+/// cel sandbox, at each USD 50 step) and what agents report (`landed`,
+/// `rebased`). Anything else - blocked, down, ceiling, escalation - needs a
+/// person and is a question or root mail, never a notice.
+pub const KINDS: &[&str] = &["landed", "rebased", "restart", "spend"];
+
 pub fn kind_ok(k: &str) -> bool {
-    let mut c = k.chars();
-    c.next().is_some_and(|f| f.is_ascii_lowercase())
-        && c.all(|x| x.is_ascii_lowercase() || x.is_ascii_digit() || x == '-')
+    KINDS.contains(&k)
 }
 
 /// Files the notice in `<dir>/<ws>.jsonl`. Err is the reason, for stderr.
 pub fn file(dir: &Path, ws: &str, n: &Notice) -> Result<Filed, String> {
     if !kind_ok(n.kind) {
         return Err(format!(
-            "the notice kind is one lowercase word (landed, rebased, restart, spend, ...), got '{}'",
+            "a notice is one of {} - got '{}'; anything that needs a person is a question (cel decide ask) or root mail",
+            KINDS.join(", "),
             n.kind
         ));
     }
@@ -77,7 +90,15 @@ pub fn file(dir: &Path, ws: &str, n: &Notice) -> Result<Filed, String> {
             c.why
         ));
     }
-    let open = open_ref(&scan, n.asker, n.title);
+    let open = match open_ref(&scan, n.asker, n.title) {
+        Some((r, false)) => {
+            return Err(format!(
+                "'{}' is open as a question ({r}) - a notice never replaces a question; withdraw it first (cel decide withdraw {r} --why <text>)",
+                n.title
+            ))
+        }
+        o => o.map(|(r, _)| r),
+    };
     let id = id_now();
     let ts = iso_now();
     let mut rec = fields(n);
@@ -147,37 +168,97 @@ fn fields(n: &Notice) -> Value {
 }
 
 /// The open decision this asker filed under this title (decide's "one
-/// record per question"): a re-ask never changes a title, so the original
-/// record's is the current one.
-fn open_ref(s: &Scan, asker: &str, title: &str) -> Option<String> {
+/// record per question"; a re-ask never changes a title, so the original
+/// record's is the current one), and whether it reads as a routine notice
+/// now - its latest version (a re-ask's `update`) says.
+fn open_ref(s: &Scan, asker: &str, title: &str) -> Option<(String, bool)> {
     let done: Vec<&Value> = s
         .entries
         .iter()
         .filter(|e| e.value.get_str("kind") == Some("resolution"))
         .filter_map(|e| e.value.get("ref"))
         .collect();
-    s.entries
+    let d = s
+        .entries
         .iter()
         .map(|e| &e.value)
         .filter(|m| m.get_str("kind") == Some("decision") && m.get_str("to") == Some("owner"))
         .filter(|m| m.get_str("asker") == Some(asker) && m.get_str("title") == Some(title))
-        .filter(|m| !done.iter().any(|d| Some(*d) == m.get("id")))
-        .find_map(|m| m.get("id").map(Value::interp))
+        .find(|m| !done.iter().any(|d| Some(*d) == m.get("id")))?;
+    let id = d.get("id")?;
+    let latest = s
+        .entries
+        .iter()
+        .map(|e| &e.value)
+        .rev()
+        .find(|m| {
+            m.get_str("kind") == Some("update")
+                && m.get("ref") == Some(id)
+                && m.get("title").is_some()
+        })
+        .unwrap_or(d);
+    Some((
+        id.interp(),
+        latest.get("routine") == Some(&Value::Bool(true)),
+    ))
+}
+
+/// The fixed system sender this process is, proven by where it runs and
+/// never by a flag: the steward's tick runs in its own unit,
+/// `cel-steward.service`. Under the suite alone (CEL_TESTING, below
+/// tests/run.sh), CEL_NOTICE_CGROUP stands in for /proc/self/cgroup.
+fn system_sender() -> Option<&'static str> {
+    let seam = (std::env::var_os("CEL_TESTING").is_some() && under_suite())
+        .then(|| std::env::var("CEL_NOTICE_CGROUP").ok())
+        .flatten()
+        .map(|c| format!("0::{c}\n"));
+    let text = seam.or_else(|| std::fs::read_to_string("/proc/self/cgroup").ok())?;
+    steward_cgroup(&text).then_some("steward")
+}
+
+fn steward_cgroup(text: &str) -> bool {
+    text.lines()
+        .filter_map(|l| l.splitn(3, ':').nth(2))
+        .any(|p| p.rsplit('/').next() == Some("cel-steward.service"))
+}
+
+/// Does this process descend from `bash …/tests/run.sh`? Reads /proc only.
+fn under_suite() -> bool {
+    let mut pid = std::process::id();
+    for _ in 0..64 {
+        let Ok(stat) = std::fs::read_to_string(format!("/proc/{pid}/stat")) else {
+            return false;
+        };
+        let ppid = stat
+            .rfind(')')
+            .and_then(|i| stat[i + 1..].split_whitespace().nth(1))
+            .and_then(|p| p.parse::<u32>().ok());
+        let Some(ppid) = ppid.filter(|p| *p > 1) else {
+            return false;
+        };
+        pid = ppid;
+        let Ok(raw) = std::fs::read(format!("/proc/{pid}/cmdline")) else {
+            continue;
+        };
+        let argv: Vec<&[u8]> = raw.split(|b| *b == 0).collect();
+        if argv.len() >= 2 && argv[0].ends_with(b"bash") && argv[1].ends_with(b"tests/run.sh") {
+            return true;
+        }
+    }
+    false
 }
 
 pub(crate) fn notice(ctx: &Ctx, args: &[String]) -> i32 {
-    const USAGE: &str = "usage: cel inbox notice <kind> --title <one line> [--happened <text>] [--group-key <key>] [--from x] [--workspace w]";
+    const USAGE: &str = "usage: cel inbox notice <landed|rebased|restart|spend> --title <one line> [--happened <text>] [--group-key <key>] [--workspace w]";
     let Some((kind, rest)) = args.split_first() else {
         return die(USAGE);
     };
     let mut a = Args::new("notice", rest);
-    let (mut title, mut happened, mut gkey, mut from, mut ws) = ("", "", "", String::new(), "");
+    let (mut title, mut happened, mut gkey, mut ws) = ("", "", "", "");
     loop {
         match a.next() {
             Arg::End => break,
-            Arg::Flag(
-                f @ ("--title" | "--happened" | "--group-key" | "--from" | "--workspace"),
-            ) => {
+            Arg::Flag(f @ ("--title" | "--happened" | "--group-key" | "--workspace")) => {
                 let v = match a.value(f) {
                     Ok(v) => v,
                     Err(rc) => return rc,
@@ -186,9 +267,13 @@ pub(crate) fn notice(ctx: &Ctx, args: &[String]) -> i32 {
                     "--title" => title = v,
                     "--happened" => happened = v,
                     "--group-key" => gkey = v,
-                    "--from" => from = v.to_string(),
                     _ => ws = v,
                 }
+            }
+            Arg::Flag(f @ ("--from" | "--by")) => {
+                return die(&format!(
+                    "cel inbox notice: {f} is not an option - the sender is who you are (cel inbox whoami), or the steward in its own unit"
+                ))
             }
             Arg::Flag(x) => return a.unknown(x),
         }
@@ -206,9 +291,7 @@ pub(crate) fn notice(ctx: &Ctx, args: &[String]) -> i32 {
             "cel inbox notice: no workspace named '{ws}' is registered here (cel ws list)"
         ));
     }
-    if from.is_empty() {
-        from = ctx.me().to_string();
-    }
+    let from = system_sender().unwrap_or_else(|| ctx.me()).to_string();
     let n = Notice {
         asker: &from,
         kind,
@@ -310,9 +393,48 @@ mod tests {
     }
 
     #[test]
-    fn a_kind_is_one_lowercase_word_and_a_title_one_line() {
-        assert!(kind_ok("landed") && kind_ok("rex-upgrade") && kind_ok("spend2"));
-        assert!(!kind_ok("") && !kind_ok("Landed") && !kind_ok("a b") && !kind_ok("-x"));
+    fn a_notice_never_updates_an_open_question() {
+        let d = std::env::temp_dir().join(format!("cel-notice-q-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&d);
+        std::fs::create_dir_all(&d).unwrap();
+        std::fs::write(
+            d.join("w.jsonl"),
+            "{\"id\":\"1\",\"kind\":\"decision\",\"to\":\"owner\",\"asker\":\"a-orch\",\"title\":\"ship it?\",\"options\":[{\"label\":\"yes\"}]}\n",
+        )
+        .unwrap();
+        let before = std::fs::read_to_string(d.join("w.jsonl")).unwrap();
+        let e = file(&d, "w", &n("a-orch", "ship it?", "")).unwrap_err();
+        assert!(
+            e.contains("open as a question (1)") && e.contains("cel decide withdraw 1"),
+            "{e}"
+        );
+        assert_eq!(std::fs::read_to_string(d.join("w.jsonl")).unwrap(), before);
+        // a question re-asked from a notice is a question again: refused too
+        std::fs::write(
+            d.join("w.jsonl"),
+            format!("{before}{{\"id\":\"2\",\"kind\":\"update\",\"ref\":\"1\",\"to\":\"owner\",\"title\":\"ship it?\",\"routine\":true}}\n{{\"id\":\"3\",\"kind\":\"update\",\"ref\":\"1\",\"to\":\"owner\",\"title\":\"ship it?\"}}\n"),
+        )
+        .unwrap();
+        assert!(file(&d, "w", &n("a-orch", "ship it?", "")).is_err());
+        std::fs::remove_dir_all(d).unwrap();
+    }
+
+    #[test]
+    fn only_the_listed_kinds_and_a_one_line_title() {
+        for k in KINDS {
+            assert!(kind_ok(k));
+        }
+        for k in [
+            "",
+            "blocked",
+            "down",
+            "ceiling",
+            "escalation",
+            "Landed",
+            "landed ",
+        ] {
+            assert!(!kind_ok(k), "{k}");
+        }
         let d = std::env::temp_dir().join(format!("cel-notice-bad-{}", std::process::id()));
         std::fs::create_dir_all(&d).unwrap();
         assert!(file(&d, "w", &n("a", "two\nlines", "")).is_err());
@@ -320,12 +442,26 @@ mod tests {
             &d,
             "w",
             &Notice {
-                kind: "No",
+                kind: "blocked",
                 ..n("a", "t", "")
             }
         )
         .is_err());
         assert!(!d.join("w.jsonl").exists());
         std::fs::remove_dir_all(d).unwrap();
+    }
+
+    #[test]
+    fn the_steward_is_known_by_its_unit_never_its_name() {
+        assert!(steward_cgroup(
+            "0::/user.slice/user-1000.slice/user@1000.service/app.slice/cel-steward.service\n"
+        ));
+        for c in [
+            "0::/user.slice/user@1000.service/cel.slice/cel-agents.slice/cel-agent-steward-1.scope\n",
+            "0::/user.slice/user@1000.service/cel-steward-failed.service\n",
+            "0::/cel-steward.service/../x\n",
+        ] {
+            assert!(!steward_cgroup(c), "{c}");
+        }
     }
 }

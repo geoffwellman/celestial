@@ -120,7 +120,7 @@ export const decisionList = (): Decision[] => [
     id: "1004",
     workspace: "alpha",
     title: "gadget-ui: react 20 upgrade",
-    asker: "gadget-orch",
+    asker: "widget-orch",
     age_secs: 3600,
     group_key: "react-20",
     options: [{ label: "Hold" }, { label: "Upgrade" }],

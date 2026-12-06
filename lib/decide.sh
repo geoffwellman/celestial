@@ -318,8 +318,8 @@ _decide_in_bridge_unit() {
 # re-ask is an `update` naming the record, and its fields win. The card
 # fields (happened, choice, if_ignored, group_key) are the asker's current
 # card: a re-ask that leaves one out has none. So are `routine` and `notice`
-# (cel decide notice): a notice under an open question's title makes it a
-# notice, and an ask under a notice's title makes it a question again.
+# (cel decide notice, whose writer refuses to touch an open question): an
+# ask under a notice's title makes it a question.
 _DECIDE_CARD_KEYS='.key == "happened" or .key == "choice" or .key == "if_ignored" or .key == "group_key" or .key == "routine" or .key == "notice"'
 _DECIDE_LATEST_JQ='def _latest($all): .id as $i
   | ([$all[] | select(.kind == "update" and .ref == $i and has("title"))] | last) as $u
@@ -446,22 +446,23 @@ cel decide - the owner's one queue of decisions, across every workspace
       be shown as one). Optional for now - ask names the ones a card lacks -
       and a later release requires them. A re-ask is the current card: a
       field it leaves out is gone.
-  cel decide notice <kind> --title <one line> [--happened <text>] [--group-key <key>] [--workspace w]
-      tell the owner something he need not decide - a ROUTINE NOTICE: kind
-      landed, rebased, restart, spend, ... (one lowercase word). It is a
-      card with no options, kept apart from the questions (the dashboard
-      hides it behind its routine toggle) and never counted as needing him,
-      nor mirrored into Focus Flow; he closes it with drop ("already done",
-      "no longer needed"). The sender is who you are, never a flag. The same
-      title while it is open updates it - which also turns your own open
-      question of that title into a notice (an ask under it turns it back).
+  cel decide notice <landed|rebased|restart|spend> --title <one line> [--happened <text>] [--group-key <key>] [--workspace w]
+      tell the owner something he need not decide - a ROUTINE NOTICE, one
+      of those four kinds (anything that needs a person is a question). It
+      is a card with no options, kept apart from the questions (the
+      dashboard hides it behind its routine toggle) and never counted as
+      needing him, nor mirrored into Focus Flow; he closes it with drop
+      ("already done", "no longer needed"). The sender is who you are, never
+      a flag. The same title while it is open updates that notice; under the
+      title of your open QUESTION it is refused - withdraw the question first.
   cel decide list [--json] [--workspace w] [--asker <alias>] [--mine | --for <id>] [--topic <t>]
       every open owner decision in every workspace, oldest first; --workspace
       and --asker narrow it (an agent's own questions: --asker <product>-orch).
       --mine (this login's person, me: in workspace.local.yaml) and --for <id>
       keep the ones routed to that person, plus the unrouted ones; --topic
-      keeps one topic (an unrouted question is topic owner). Asks in one
-      workspace sharing a --group-key are one entry: a line with their count,
+      keeps one topic (an unrouted question is topic owner). One asker's
+      asks in one workspace sharing a --group-key (questions apart from
+      notices) are one entry: a line with their count,
       each ask under it, then the newest one's card; --json gives each
       group: {key, count, ids} and keeps them together. A notice reads
       NOTICE (<kind>).
@@ -668,15 +669,19 @@ _decide_notice() {
   cmd_inbox notice "$@"
 }
 
-# ASKS SHARING A KEY ARE ONE ENTRY (cel decide ask --group-key): within a
-# workspace, every keyed record of the list as narrowed carries `group: {key,
-# count, ids}` (ids oldest first), and the group sits together at its oldest
-# ask's place. A record with no key keeps its place and gets no `group`.
-_DECIDE_GROUP_JQ='def _grouped: to_entries | map(.value + {_i: .key})
-  | ([.[] | select((.group_key // "") != "")] | group_by([.workspace, .group_key])
-      | map({key: ([.[0].workspace, .[0].group_key] | tojson), value: {at: (map(._i) | min), ids: map(.id)}})
+# ASKS SHARING A KEY ARE ONE ENTRY (cel decide ask --group-key) - one
+# asker's, in one workspace, all questions or all routine notices: a key is
+# no hiding place, so another asker's ask under it, or a question under a
+# notice's key, stays an entry of its own. Every keyed record of the list as
+# narrowed carries `group: {key, count, ids}` (ids oldest first), and the
+# group sits together at its oldest ask's place. A record with no key keeps
+# its place and gets no `group`.
+_DECIDE_GROUP_JQ='def _gkey: [.workspace, .asker, (.routine == true), .group_key] | tojson;
+  def _grouped: to_entries | map(.value + {_i: .key})
+  | ([.[] | select((.group_key // "") != "")] | group_by(_gkey)
+      | map({key: (.[0] | _gkey), value: {at: (map(._i) | min), ids: map(.id)}})
       | from_entries) as $g
-  | map(if (.group_key // "") != "" then $g[[.workspace, .group_key] | tojson] as $x
+  | map(if (.group_key // "") != "" then $g[_gkey] as $x
         | . + {group: {key: .group_key, count: ($x.ids | length), ids: $x.ids}, _o: [$x.at, ._i]}
       else . + {_o: [._i, ._i]} end)
   | sort_by(._o) | map(del(._i, ._o));'
@@ -703,7 +708,7 @@ _DECIDE_TEXT_JQ='def _age: if . >= 86400 then "\(. / 86400 | floor)d" elif . >= 
   | .[]
   | if (.group.count // 1) > 1 then
       if .id == .group.ids[0] then
-        "[group \(.group.key)] \(.workspace) \(.group.count) asks, oldest \(.age_secs | _age)",
+        "[group \(.group.key)] \(.workspace) \(.asker) \(.group.count) \(if .routine == true then "notices" else "asks" end), oldest \(.age_secs | _age)",
         (.group.ids[] | $by[.] | "    [\(.id)] \(.asker) \(.age_secs | _age): \(_tags)\(.title)"),
         ($by[.group.ids[-1]] | _body(true))
       else empty end
