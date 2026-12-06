@@ -101,6 +101,21 @@ test_dash_option_buttons_answer_by_index() {
   _dd_down
 }
 
+# The app sends the label it showed beside the number: a re-ask that moved
+# the options since the page drew them is refused and stays open, never
+# answered with whatever now sits at that number.
+test_dash_option_with_a_stale_label_is_refused() {
+  _dd_boot
+  CEL_INBOX_ME=alpha-orch "$CEL_ROOT/bin/cel" decide ask --workspace alpha --context "$DD_CTX" \
+    --title "pick a style" --option "glossy::pretty" --option "flat::quick" >/dev/null 2>&1
+  assert_eq "$(_dd_post "{\"id\":\"$ID\",\"action\":\"answer\",\"option\":2,\"label\":\"glossy\"}" -H "x-cel-csrf: $TOKEN")" "409"
+  assert_eq "$(_dd_post "{\"id\":\"$ID\",\"action\":\"answer\",\"option\":3,\"label\":\"glossy\"}" -H "x-cel-csrf: $TOKEN")" "409"
+  assert_eq "$("$CEL_ROOT/bin/cel" decide list --json 2>/dev/null | jq -r .id)" "$ID"
+  assert_eq "$(_dd_post "{\"id\":\"$ID\",\"action\":\"answer\",\"option\":1,\"label\":\"glossy\"}" -H "x-cel-csrf: $TOKEN")" "200"
+  assert_contains "$(jq -r 'select(.to == "alpha-orch") | .message' "$T/inbox/alpha.jsonl")" '"pick a style": glossy'
+  _dd_down
+}
+
 # Two tabs answering the same decision at once: one wins, the asker hears once.
 test_dash_concurrent_answers_resolve_once() {
   _dd_boot

@@ -16,6 +16,7 @@ import {
   columnsOf,
   effectOf,
   entriesOf,
+  groupAnswer,
   happenedOf,
   send,
   urgencyOf,
@@ -32,7 +33,9 @@ type View = "list" | "board"
 // What a person has started on one card, kept by the card's key so a feed
 // refresh, a re-ask or a look at another card never loses it.
 interface Draft {
-  choice?: string | null
+  // the option picked, with the label it had then: a re-ask that moves or
+  // drops it makes the pick stale, and a stale pick sends nothing
+  choice?: { n: number; label: string } | null
   words?: string
   open?: boolean
   error?: string
@@ -109,33 +112,35 @@ interface CardProps {
   edit: (next: Draft) => void
   next: () => void
   dismiss: () => void
+  apart: () => void
   answer: (entry: Entry, bodies: Answer[], verb: string) => Promise<void>
   cardRef: React.Ref<HTMLElement>
 }
 
-function Card({ entry, ws, draft, gone, position, edit, next, dismiss, answer, cardRef }: CardProps) {
+function Card({ entry, ws, draft, gone, position, edit, next, dismiss, apart, answer, cardRef }: CardProps) {
   const d = entry.lead
   const happened = happenedOf(d)
-  const rec = d.recommended && d.options[d.recommended - 1] ? String(d.recommended) : null
-  const choice = draft.choice === undefined ? rec : draft.choice
+  const rec = d.recommended && d.options[d.recommended - 1] ? { n: d.recommended, label: d.options[d.recommended - 1].label } : null
+  const picked = draft.choice === undefined ? rec : draft.choice
+  const choice = picked && d.options[picked.n - 1]?.label === picked.label ? picked : null
+  const stale = !!picked && !choice
   const locked = entry.members.find((m) => m.answerable === false)
   const blocked = gone || !!locked
   const others = entry.members.filter((m) => m !== d)
   const each = (body: (m: Decision) => Answer) => entry.members.map(body)
+  const grouped = entry.members.length > 1 && choice ? groupAnswer(entry, choice.label) : null
+  const unsure = grouped ? grouped.unsure : []
+  const missing = choice ? unsure.filter((m) => !m.options.some((o) => o.label === choice.label)).length : 0
+  const of = entry.members.length
+  const why = [
+    missing ? `${missing} of ${of} asks ${missing === 1 ? "has" : "have"} no option "${choice?.label}"` : "",
+    unsure.length - missing ? `${unsure.length - missing} of ${of} ${unsure.length - missing === 1 ? "has" : "have"} it more than once` : "",
+  ].filter(Boolean)
 
   const choose = () => {
-    const i = Number(choice)
-    const label = d.options[i - 1]?.label
-    if (!label || blocked) return Promise.resolve()
-    // a similar ask is answered with the same label, at its own number
-    return answer(
-      entry,
-      each((m) => {
-        const n = m === d ? i : m.options.findIndex((o) => o.label === label) + 1
-        return n > 0 ? { id: m.id, action: "answer", option: n } : { id: m.id, action: "answer", value: label }
-      }),
-      "Answered"
-    )
+    if (!choice || blocked || unsure.length) return Promise.resolve()
+    const bodies: Answer[] = grouped ? grouped.bodies : [{ id: d.id, action: "answer", option: choice.n, label: choice.label }]
+    return answer(entry, bodies, "Answered")
   }
   const words = (draft.words ?? "").trim()
   const confirm = `Sends this answer to ${d.asker ?? "the asker"}`
@@ -207,8 +212,11 @@ function Card({ entry, ws, draft, gone, position, edit, next, dismiss, answer, c
             <RadioGroup
               className="options"
               aria-labelledby={`q-${entry.key}`}
-              value={choice}
-              onValueChange={(value) => edit({ ...draft, choice: value })}
+              value={choice ? String(choice.n) : null}
+              onValueChange={(value) => {
+                const n = Number(value)
+                edit({ ...draft, choice: value && d.options[n - 1] ? { n, label: d.options[n - 1].label } : null })
+              }}
             >
               {d.options.map((o, i) => (
                 <Field key={`${i}:${o.label}`} className="option">
@@ -240,13 +248,24 @@ function Card({ entry, ws, draft, gone, position, edit, next, dismiss, answer, c
             {d.if_ignored}
           </p>
         )}
+        {stale && (
+          <p className="reason">
+            The question changed since you picked "{picked!.label}": pick again.
+          </p>
+        )}
+        {why.length > 0 && (
+          <p className="reason">
+            {why.join("; ")}: answer them one by one.
+            <Button onClick={apart}>Answer them one by one</Button>
+          </p>
+        )}
         {draft.error && (
           <p className="error" role="alert">
             Not sent: {draft.error}
           </p>
         )}
         <div className="actions">
-          <Button type="submit" className="primary" disabled={blocked || !choice} data-agent-confirm={confirm}>
+          <Button type="submit" className="primary" disabled={blocked || !choice || unsure.length > 0} data-agent-confirm={confirm}>
             Choose this
           </Button>
           <Button disabled={blocked && !draft.open} aria-expanded={!!draft.open} onClick={() => edit({ ...draft, open: !draft.open })}>
@@ -301,6 +320,7 @@ export function Decisions({ ws }: { ws: string }) {
   const [drafts, setDrafts] = useState<Record<string, Draft>>({})
   // closed from this page: gone at once, never "closed elsewhere"
   const [closed, setClosed] = useState<Record<string, true>>({})
+  const [apart, setApart] = useState<ReadonlySet<string>>(new Set())
   const [said, setSaid] = useState("")
   const known = useRef(new Map<string, Entry>())
   const card = useRef<HTMLElement>(null)
@@ -309,8 +329,8 @@ export function Decisions({ ws }: { ws: string }) {
 
   const items = feed.data?.items ?? null
   const live = (items ?? []).filter((d) => !closed[d.id])
-  const waiting = entriesOf(live.filter((d) => !d.routine))
-  const routine = entriesOf(live.filter((d) => d.routine))
+  const waiting = entriesOf(live.filter((d) => !d.routine), apart)
+  const routine = entriesOf(live.filter((d) => d.routine), apart)
   const shown = waiting.filter(FILTERS[filter])
   const visible = showRoutine ? [...shown, ...routine] : shown
   const liveKeys = new Set([...waiting, ...routine].map((e) => e.key))
@@ -501,6 +521,12 @@ export function Decisions({ ws }: { ws: string }) {
             dismiss={() => {
               setDrafts(({ [current.key]: _, ...rest }) => rest)
               setSelected(null)
+            }}
+            apart={() => {
+              const key = current.lead.group_key
+              if (!key) return
+              setApart((s) => new Set(s).add(key))
+              setSelected(current.lead.id)
             }}
             answer={answer}
             cardRef={card}

@@ -801,6 +801,15 @@ td .meta {
   color: var(--ui-foreground);
 }
 
+.card .reason {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: calc(var(--ui-spacing) * 2) calc(var(--ui-spacing) * 3);
+  padding: calc(var(--ui-spacing) * 2) calc(var(--ui-spacing) * 3);
+  border: 1px solid var(--blocked);
+}
+
 .card .error {
   padding: calc(var(--ui-spacing) * 2) calc(var(--ui-spacing) * 3);
   border: 1px solid var(--ui-destructive);

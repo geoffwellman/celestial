@@ -94,7 +94,7 @@ for (const kind of ['pages', 'dash']) {
     const s = await boot(t, kind);
     const token = await session(s);
     const paths = kind === 'pages' ? ['/api/promote', '/api/revoke', '/api/feedback'] :
-      ['/api/focus', '/api/client-log'];
+      ['/api/focus', '/api/client-log', '/api/decide', '/api/decide-bulk', '/api/v2/decisions'];
     for (const path of paths) {
       assert.equal((await post(s, path, null, {})).status, 403, path);
       const wrongToken = (token[0] === 'A' ? 'B' : 'A') + token.slice(1);
@@ -105,7 +105,8 @@ for (const kind of ['pages', 'dash']) {
       assert.equal((await post(s, path, token, {}, { 'sec-fetch-site': 'cross-site' })).status, 403, path);
       assert.equal((await post(s, path, token, {}, { 'content-type': 'text/plain' })).status, 403, path);
     }
-    for (const path of ['/', '/api/session', kind === 'dash' ? '/api/state' : '/api/doc?name=t.html', '/t.html?raw=1']) {
+    const reads = ['/', '/api/session', ...(kind === 'dash' ? ['/api/state', '/decisions', '/api/v2/decisions?ws=all'] : ['/api/doc?name=t.html']), '/t.html?raw=1'];
+    for (const path of reads) {
       assert.equal((await s.call(path, { headers: { host: `attacker.example:${s.port}`, 'x-forwarded-host': `127.0.0.1:${s.port}` } })).status, 403, path);
     }
     assert.equal((await s.call('/', { method: 'HEAD', headers: { host: 'attacker.example' } })).status, 403);

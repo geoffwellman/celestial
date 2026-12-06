@@ -497,7 +497,7 @@ const meOf = (w) => cached(`me:${w.name}`, 15000, async () => {
 // It answers AS this login's person (`--by <me>`) where the decision's
 // workspace names one; with no me it answers as `dashboard`, as always, and
 // only an unrouted decision - a routed one waits for its people.
-const decideOne = async ({ id, action, value, option }) => {
+const decideOne = async ({ id, action, value, option, label }) => {
   const v = String(value || '').trim();
   if (!/^\d{10,25}$/.test(String(id || ''))) return { code: 400, error: 'bad decision id' };
   if (!['answer', 'drop'].includes(action)) return { code: 400, error: 'action must be answer or drop' };
@@ -512,6 +512,15 @@ const decideOne = async ({ id, action, value, option }) => {
   const routed = Array.isArray(d.route && d.route.people) && d.route.people.length > 0;
   if (routed && !d.me) return { code: 409, error: `routed to ${d.route.role} (${d.route.people.join(', ')}); this dashboard's login names no person (me:) - it answers only unrouted decisions` };
   if (d.answerable === false) return { code: 409, error: `routed to ${d.route.role} (${d.route.people.join(', ')}); ${d.me} is not one of them, nor an owner` };
+  // The label the page showed for that number, when it sends one: a re-ask
+  // since the page drew it may have moved the options, and the number alone
+  // would then answer something the owner never picked.
+  if (byIndex && label !== undefined && label !== null) {
+    const now = (Array.isArray(d.options) ? d.options : [])[option - 1];
+    if (!now || now.label !== String(label)) {
+      return { code: 409, error: `the question changed: option ${option} is ${now ? `now "${now.label}"` : 'gone'}, not "${String(label).slice(0, 200)}" - look again and choose` };
+    }
+  }
   const by = d.me || 'dashboard';
   const args = action === 'drop'
     ? ['decide', 'drop', String(id), '--why', v, '--by', by]

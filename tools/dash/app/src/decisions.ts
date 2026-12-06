@@ -58,20 +58,38 @@ const RANK: Record<Urgency, number> = { urgent: 0, blocks: 1, wait: 2 }
 // urgent, then what blocks something, then oldest.
 const byRank = (a: Decision, b: Decision) => RANK[urgencyOf(a)] - RANK[urgencyOf(b)] || (b.age_secs ?? 0) - (a.age_secs ?? 0)
 
-export function entriesOf(items: Decision[]): Entry[] {
+// A group the owner chose to answer one by one (`apart`) is its members, each
+// its own entry.
+export function entriesOf(items: Decision[], apart: ReadonlySet<string> = new Set()): Entry[] {
   const out: Entry[] = []
   const groups = new Map<string, Entry>()
   for (const d of [...items].sort(byRank)) {
-    const group = d.group_key ? groups.get(d.group_key) : undefined
+    const key = d.group_key && !apart.has(d.group_key) ? d.group_key : ""
+    const group = key ? groups.get(key) : undefined
     if (group) {
       group.members.push(d)
       continue
     }
-    const e = { key: d.group_key ? `group:${d.group_key}` : d.id, lead: d, members: [d] }
-    if (d.group_key) groups.set(d.group_key, e)
+    const e = { key: key ? `group:${key}` : d.id, lead: d, members: [d] }
+    if (key) groups.set(key, e)
     out.push(e)
   }
   return out
+}
+
+// How a group answers with one label: each member at the number of its one
+// option with exactly that label. A member with no such option, or several,
+// is named in `unsure` and the group is not answered together: a guess, or
+// the label sent as text, would be an answer the owner never chose.
+export function groupAnswer(entry: Entry, label: string) {
+  const bodies: Answer[] = []
+  const unsure: Decision[] = []
+  for (const m of entry.members) {
+    const at = m.options.flatMap((o, i) => (o.label === label ? [i + 1] : []))
+    if (at.length === 1) bodies.push({ id: m.id, action: "answer", option: at[0], label })
+    else unsure.push(m)
+  }
+  return { bodies, unsure }
 }
 
 export const happenedOf = (d: Decision) => d.happened || d.context || ""
@@ -173,7 +191,9 @@ export function useDecisions(ws: string): DecisionsState {
   return state.ws === ws ? { data: state.data, error: state.error, refresh } : { data: null, error: null, refresh }
 }
 
-export type Answer = { id: string; action: "answer"; option: number } | { id: string; action: "answer" | "drop"; value: string }
+// An option goes by its number with the label the page showed for it, which
+// the server checks still sits there.
+export type Answer = { id: string; action: "answer"; option: number; label: string } | { id: string; action: "answer" | "drop"; value: string }
 
 // The classic panel's one guarded route: POST /api/decide with the page's
 // control token, as cel decide answer|drop.

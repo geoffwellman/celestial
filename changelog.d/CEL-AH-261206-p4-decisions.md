@@ -3,3 +3,4 @@
 - `/api/v2/decisions`: every open decision whole, per workspace filter; a read still going or failed says so.
 ### Changed
 - The Needs-you count on the home never counts a routine notice (`routine: true`).
+- `POST /api/decide` takes the option's `label` beside its number and refuses (409) when that number no longer holds that label, so a re-ask between drawing and answering never answers something else. The Decisions screen always sends it.

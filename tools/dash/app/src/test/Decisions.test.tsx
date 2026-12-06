@@ -112,9 +112,108 @@ test("similar asks are one entry; choosing answers each by its own option number
   await user.click(within(card()).getByRole("button", { name: "Choose this" }))
   await waitFor(() => expect(posts).toHaveLength(2))
   expect(posts.map((p) => p.body)).toEqual([
-    { id: "1003", action: "answer", option: 1 },
-    { id: "1004", action: "answer", option: 2 },
+    { id: "1003", action: "answer", option: 1, label: "Upgrade" },
+    { id: "1004", action: "answer", option: 2, label: "Upgrade" },
   ])
+})
+
+const grouped = (members: { id: string; options: string[] }[]) =>
+  decisionsFeed({
+    items: members.map((m, i) => ({
+      id: m.id,
+      workspace: "alpha",
+      title: `ask ${m.id}`,
+      asker: "widget-orch",
+      age_secs: 1000 - i,
+      group_key: "same",
+      options: m.options.map((label) => ({ label })),
+      recommended: i === 0 ? 1 : null,
+    })),
+  })
+
+test.each([
+  {
+    name: "a member without the label",
+    members: [{ id: "2001", options: ["Upgrade", "Hold"] }, { id: "2002", options: ["Hold"] }, { id: "2003", options: ["Later"] }],
+    reason: '2 of 3 asks have no option "Upgrade": answer them one by one.',
+  },
+  {
+    name: "a member with the label twice",
+    members: [{ id: "2001", options: ["Upgrade", "Hold"] }, { id: "2002", options: ["Upgrade", "Upgrade"] }],
+    reason: "1 of 2 has it more than once: answer them one by one.",
+  },
+])("a group with $name is never answered together, and never with text", async ({ members, reason }) => {
+  const user = userEvent.setup()
+  feed = grouped(members)
+  await open()
+  expect(entries()).toEqual(["ask 2001"])
+  expect(card()).toHaveTextContent(reason)
+  const choose = within(card()).getByRole("button", { name: "Choose this" })
+  expect(choose).toBeDisabled()
+  await user.click(choose)
+  expect(posts).toHaveLength(0)
+
+  await user.click(within(card()).getByRole("button", { name: "Answer them one by one" }))
+  expect(entries()).toEqual(members.map((m) => `ask ${m.id}`))
+  expect(within(card()).getByRole("heading", { level: 2 })).toHaveTextContent("ask 2001")
+  expect(card()).not.toHaveTextContent("Also asks the same")
+  await user.click(within(card()).getByRole("button", { name: "Choose this" }))
+  await waitFor(() => expect(posts).toHaveLength(1))
+  expect(posts[0].body).toEqual({ id: "2001", action: "answer", option: 1, label: "Upgrade" })
+})
+
+test("a group answers each member at its own number for the same label", async () => {
+  const user = userEvent.setup()
+  feed = grouped([{ id: "2001", options: ["Upgrade", "Hold"] }, { id: "2002", options: ["Hold", "Later", "Upgrade"] }])
+  await open()
+  await user.click(within(card()).getByRole("button", { name: "Choose this" }))
+  await waitFor(() => expect(posts).toHaveLength(2))
+  expect(posts.map((p) => p.body)).toEqual([
+    { id: "2001", action: "answer", option: 1, label: "Upgrade" },
+    { id: "2002", action: "answer", option: 3, label: "Upgrade" },
+  ])
+  expect(posts.some((p) => "value" in p.body)).toBe(false)
+})
+
+test("a pick the question no longer has sends nothing until you pick again", async () => {
+  vi.useFakeTimers({ shouldAdvanceTime: true })
+  const user = userEvent.setup({ advanceTimers: vi.advanceTimersByTime })
+  feed = decisionsFeed({ items: [{ ...decisionList()[0], options: [...decisionList()[0].options, { label: "Block it" }] }] })
+  await open()
+  await user.click(within(card()).getByRole("radio", { name: "Block it" }))
+  feed = decisionsFeed({ items: [decisionList()[0]] })
+  await act(() => vi.advanceTimersByTimeAsync(9000))
+  await waitFor(() => expect(card()).toHaveTextContent('The question changed since you picked "Block it": pick again.'))
+  const choose = within(card()).getByRole("button", { name: "Choose this" })
+  expect(choose).toBeDisabled()
+  expect(within(card()).queryByRole("radio", { checked: true })).toBeNull()
+  await user.click(choose)
+  expect(posts).toHaveLength(0)
+  await user.click(within(card()).getByRole("radio", { name: "Merge as it is" }))
+  expect(card()).not.toHaveTextContent("The question changed")
+  expect(within(card()).getByRole("button", { name: "Choose this" })).toBeEnabled()
+})
+
+test("a re-ask that moves the picked option to another number makes the pick stale", async () => {
+  vi.useFakeTimers({ shouldAdvanceTime: true })
+  const user = userEvent.setup({ advanceTimers: vi.advanceTimersByTime })
+  await open()
+  await user.click(within(card()).getByRole("radio", { name: "Merge as it is" }))
+  const [a, b] = decisionList()[0].options
+  feed = decisionsFeed({ items: [{ ...decisionList()[0], options: [b, a], recommended: 2 }] })
+  await act(() => vi.advanceTimersByTimeAsync(9000))
+  await waitFor(() => expect(card()).toHaveTextContent('The question changed since you picked "Merge as it is"'))
+  expect(within(card()).getByRole("button", { name: "Choose this" })).toBeDisabled()
+})
+
+test("the server refusing a moved option is shown, not success", async () => {
+  const user = userEvent.setup()
+  reply = { status: 409, text: 'the question changed: option 1 is now "Merge as it is", not "Split it" - look again and choose' }
+  await open()
+  await user.click(within(card()).getByRole("button", { name: "Choose this" }))
+  expect(posts[0].body).toEqual({ id: "1001", action: "answer", option: 1, label: "Split it" })
+  expect(await within(card()).findByRole("alert")).toHaveTextContent('Not sent: the question changed: option 1 is now "Merge as it is"')
+  expect(screen.queryByText(/^Answered:/)).toBeNull()
 })
 
 test("filters: blocking work and can wait", async () => {
@@ -191,7 +290,7 @@ test("Choose this posts the option number to /api/decide with the page's CSRF to
   await waitFor(() => expect(posts).toHaveLength(1))
   expect(posts[0].url).toBe("/api/decide")
   expect(posts[0].headers).toMatchObject({ "content-type": "application/json", "x-cel-csrf": "page-token-123" })
-  expect(posts[0].body).toEqual({ id: "1001", action: "answer", option: 2 })
+  expect(posts[0].body).toEqual({ id: "1001", action: "answer", option: 2, label: "Merge as it is" })
   expect(await screen.findByText("Answered: widget#31: migration renames a column")).toBeInTheDocument()
   expect(entries()).not.toContain("widget#31: migration renames a column")
   expect(within(card()).getByRole("heading", { level: 2 })).toHaveTextContent("widget: react 20 upgrade")
@@ -341,7 +440,7 @@ test("j and k move through the list, Enter goes to the choice, Enter on it choos
   expect(within(card()).getByRole("radio", { name: "Merge as it is" })).toBeChecked()
   await user.keyboard("{Enter}")
   await waitFor(() => expect(posts).toHaveLength(1))
-  expect(posts[0].body).toEqual({ id: "1001", action: "answer", option: 2 })
+  expect(posts[0].body).toEqual({ id: "1001", action: "answer", option: 2, label: "Merge as it is" })
 })
 
 test("an agent finds every control by name, and answering waits for a person", async () => {
