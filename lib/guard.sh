@@ -3054,6 +3054,11 @@ _guard_names_a2a_state() { # <command-or-path> - the literal spelling
 }
 _guard_cmd_reaches_a2a() { # <command> -> 0 when it does
   _guard_names_a2a_state "$1" && return 0
+  # The path walk is the guard's dearest check, run on every line: a line
+  # that names no "a2a" and holds no glob cannot reach the folder by its
+  # words (a symlink to it under another name is beyond this rule, as it is
+  # beyond a glob-free reading of any other).
+  [[ "$1" == *a2a* || "$1" == *[*?[]* ]] || return 1
   _guard_cmd_reaches _guard_a2a_path "$1" && return 0
   _guard_glob_reaches "$(_guard_a2a_dir)" "$1"
 }
