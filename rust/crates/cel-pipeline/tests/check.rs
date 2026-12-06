@@ -1,0 +1,545 @@
+//! The pipeline file's rules, on its JSON form (the YAML path is
+//! tests/pipeline.test.sh): a complete pipeline passes, and each refusal
+//! names its field and says why.
+
+use cel_pipeline::{check, Decision, Kind, Lifespan, Problem, RunsOn, Target};
+use serde_json::{json, Value};
+
+/// A complete pipeline: intake, implement (sandbox), review (a recurring
+/// job), QA (only for UI paths), the risk checkpoint and land.
+fn base() -> Value {
+    json!({
+        "pipeline": "widget",
+        "version": 1,
+        "start": ["owner", "a2a"],
+        "output": ["pr", "merged_sha"],
+        "limits": {"budget_usd": 6, "active_time": "3h", "back_edges": 3},
+        "steps": [
+            {"id": "intake", "kind": "agent", "lifespan": "long-lived", "owner": "product-agent",
+             "takes": {"request": "text"},
+             "returns": {"task": "text", "acceptance_criteria": "criterion[]", "owned_files": "glob[]", "base_ref": "ref"},
+             "unmatched": "ask"},
+            {"id": "implement", "kind": "agent", "lifespan": "one-time", "profile": "sonnet55-pi-gateway",
+             "runs_on": {"sandbox": "daytona", "image": "code"},
+             "env": {"CARGO_BUILD_JOBS": "4"},
+             "budget_usd": 2.5, "max_rounds": 3,
+             "takes": {"task": "text", "acceptance_criteria": "criterion[]", "owned_files": "glob[]", "base_ref": "ref"},
+             "returns": {"pr": "pr", "head": "sha", "plan": "text", "summary": "text"}},
+            {"id": "review", "kind": "agent", "lifespan": "long-lived", "owner": "reviewer",
+             "takes": {"pr": "pr", "head": "sha", "acceptance_criteria": "criterion[]", "plan": "text"},
+             "returns": {"verdict": "approved|changes", "findings": "finding[]", "scope_drift": "none|scope|size|non_convergence"},
+             "next": [{"if": "verdict=changes", "to": "implement"}, {"if": "scope_drift!=none", "to": "ask"}],
+             "card": {"choice": "Go on, narrow it, or stop?", "group_key": "widget-drift"}},
+            {"id": "qa", "kind": "agent", "lifespan": "one-time", "when": {"paths": ["app/**"]},
+             "runs_on": {"sandbox": "daytona", "image": "platform"},
+             "takes": {"pr": "pr", "head": "sha", "acceptance_criteria": "criterion[]"},
+             "returns": {"outcome": "pass|fail|untraceable", "results": "result[]"},
+             "next": [{"if": "outcome=fail", "to": "implement", "limit": 2}]},
+            {"id": "checkpoint", "kind": "decision", "decision": "checkpoint", "rules": "r1", "mode": "record-only",
+             "takes": {"pr": "pr", "head": "sha"},
+             "next": [{"if": "call=block", "to": "park"}]},
+            {"id": "land", "kind": "script", "run": "cel pr land {pr}",
+             "takes": {"pr": "pr"}, "returns": {"merged_sha": "sha"}}
+        ],
+        "recurring": [
+            {"id": "reviewer", "trigger": "pr_head", "runs_on": "host", "profile": "sonnet55-pi-gateway"},
+            {"id": "nightly-qa", "trigger": "cron 0 2 * * *", "runs_on": {"sandbox": "daytona", "image": "platform"}}
+        ]
+    })
+}
+
+fn problems(doc: &Value) -> Vec<Problem> {
+    check(doc, Some("widget")).expect_err("the file should have been refused")
+}
+
+/// The one problem at `field`, whose reason says each of `says`.
+fn refused(doc: &Value, field: &str, says: &[&str]) {
+    let ps = problems(doc);
+    let at: Vec<&Problem> = ps.iter().filter(|p| p.field == field).collect();
+    assert!(!at.is_empty(), "no problem at {field}; got {ps:#?}");
+    for s in says {
+        assert!(
+            at.iter().any(|p| p.reason.contains(s)),
+            "no problem at {field} says {s:?}; got {at:#?}"
+        );
+    }
+}
+
+fn step<'a>(doc: &'a mut Value, id: &str) -> &'a mut Value {
+    doc["steps"]
+        .as_array_mut()
+        .unwrap()
+        .iter_mut()
+        .find(|s| s["id"] == id)
+        .unwrap()
+}
+
+#[test]
+fn a_complete_pipeline_is_read_into_steps_with_targets_resolved() {
+    let p = check(&base(), Some("widget")).unwrap_or_else(|e| panic!("{e:#?}"));
+    let ids: Vec<&str> = p.steps.iter().map(|s| s.id.as_str()).collect();
+    assert_eq!(
+        ids,
+        ["intake", "implement", "review", "qa", "checkpoint", "land"]
+    );
+    assert_eq!(p.limits.active_minutes, 180);
+    assert_eq!(p.steps[2].next[0].to, Target::Step(1));
+    assert_eq!(p.steps[2].next[1].to, Target::Ask);
+    assert!(p.steps[2].next[1].negate);
+    assert!(matches!(
+        &p.steps[1].kind,
+        Kind::Agent {
+            lifespan: Lifespan::OneTime,
+            ..
+        }
+    ));
+    assert!(
+        matches!(&p.steps[1].runs_on, RunsOn::Sandbox { provider, .. } if provider == "daytona")
+    );
+    assert!(
+        matches!(&p.steps[4].kind, Kind::Decision(Decision::Checkpoint { mode, .. }) if mode == "record-only")
+    );
+    // the checkpoint's returns are its decision's, not declared
+    let call: Vec<String> = p.steps[4]
+        .returns
+        .iter()
+        .map(|f| format!("{}:{}", f.name, f.ty))
+        .collect();
+    assert_eq!(
+        call,
+        ["call:land|ask|block", "score:number", "reasons:text[]"]
+    );
+    assert_eq!(p.input[0].name, "request");
+    assert_eq!(p.recurring.len(), 2);
+}
+
+#[test]
+fn an_unknown_key_is_refused_with_the_nearest_known_one() {
+    let mut d = base();
+    step(&mut d, "implement")["lifespn"] = json!("one-time");
+    refused(
+        &d,
+        "steps.implement.lifespn",
+        &["unknown key \"lifespn\"", "did you mean lifespan?"],
+    );
+
+    let mut d = base();
+    d["owner"] = json!("me");
+    refused(
+        &d,
+        "owner",
+        &["unknown key \"owner\"", "the keys here are pipeline"],
+    );
+}
+
+#[test]
+fn a_key_of_another_kind_of_step_says_which_kind_it_belongs_to() {
+    let mut d = base();
+    step(&mut d, "land")["lifespan"] = json!("one-time");
+    refused(&d, "steps.land.lifespan", &["is for agent steps"]);
+    let mut d = base();
+    step(&mut d, "checkpoint")["runs_on"] = json!("host");
+    refused(
+        &d,
+        "steps.checkpoint.runs_on",
+        &["runs on the host, in the steward"],
+    );
+}
+
+#[test]
+fn an_unknown_step_kind_is_refused_naming_the_kinds() {
+    let mut d = base();
+    step(&mut d, "land")["kind"] = json!("shell");
+    refused(
+        &d,
+        "steps.land.kind",
+        &[
+            "\"shell\" is not a step kind",
+            "agent",
+            "script",
+            "decision",
+        ],
+    );
+}
+
+#[test]
+fn a_handover_type_mismatch_between_consecutive_steps_is_refused() {
+    let mut d = base();
+    step(&mut d, "review")["takes"]["head"] = json!("text");
+    refused(
+        &d,
+        "steps.review.takes.head",
+        &["review takes head as text, but implement (the step before it) returns it as sha"],
+    );
+}
+
+#[test]
+fn a_field_no_earlier_step_returns_is_refused() {
+    let mut d = base();
+    step(&mut d, "implement")["takes"]["findings"] = json!("finding[]");
+    refused(
+        &d,
+        "steps.implement.takes.findings",
+        &["no step before implement returns findings"],
+    );
+}
+
+#[test]
+fn a_field_only_a_skippable_step_returns_is_refused() {
+    let mut d = base();
+    step(&mut d, "land")["takes"]["outcome"] = json!("pass|fail|untraceable");
+    refused(
+        &d,
+        "steps.land.takes.outcome",
+        &["only qa return outcome", "can be skipped"],
+    );
+}
+
+#[test]
+fn a_taker_may_know_more_choices_than_its_giver_returns_not_fewer() {
+    let mut d = base();
+    step(&mut d, "qa")["takes"]["verdict"] = json!("approved|changes|abstained");
+    assert!(check(&d, Some("widget")).is_ok());
+    step(&mut d, "qa")["takes"]["verdict"] = json!("approved|rejected");
+    refused(
+        &d,
+        "steps.qa.takes.verdict",
+        &["as approved|rejected, but review (the step before it) returns it as approved|changes"],
+    );
+}
+
+#[test]
+fn a_back_edge_with_no_limit_is_refused() {
+    let mut d = base();
+    d["limits"].as_object_mut().unwrap().remove("back_edges");
+    step(&mut d, "implement")
+        .as_object_mut()
+        .unwrap()
+        .remove("max_rounds");
+    refused(
+        &d,
+        "steps.review.next[0]",
+        &[
+            "goes back to implement with no limit",
+            "limit: 3",
+            "max_rounds",
+            "limits.back_edges",
+        ],
+    );
+    // qa's rule has its own limit
+    assert!(problems(&d)
+        .iter()
+        .all(|p| !p.field.starts_with("steps.qa")));
+}
+
+#[test]
+fn a_back_edge_is_limited_by_its_rule_its_target_or_the_run() {
+    for (rule, target, run) in [
+        (true, false, false),
+        (false, true, false),
+        (false, false, true),
+    ] {
+        let mut d = base();
+        if !run {
+            d["limits"].as_object_mut().unwrap().remove("back_edges");
+        }
+        if !target {
+            step(&mut d, "implement")
+                .as_object_mut()
+                .unwrap()
+                .remove("max_rounds");
+        }
+        if rule {
+            step(&mut d, "review")["next"][0]["limit"] = json!(2);
+        }
+        assert!(
+            check(&d, Some("widget")).is_ok(),
+            "rule {rule} target {target} run {run}"
+        );
+    }
+}
+
+#[test]
+fn a_rule_to_itself_is_a_back_edge_too() {
+    let mut d = base();
+    d["limits"].as_object_mut().unwrap().remove("back_edges");
+    step(&mut d, "land")["returns"]["merged_sha"] = json!("sha");
+    step(&mut d, "land")["returns"]["state"] = json!("merged|behind");
+    step(&mut d, "land")["next"] = json!([{"if": "state=behind", "to": "land"}]);
+    refused(
+        &d,
+        "steps.land.next[0]",
+        &["goes back to itself with no limit"],
+    );
+}
+
+#[test]
+fn a_missing_run_budget_is_refused() {
+    let mut d = base();
+    d["limits"].as_object_mut().unwrap().remove("budget_usd");
+    refused(
+        &d,
+        "limits.budget_usd",
+        &["missing", "every run needs a budget in US dollars"],
+    );
+
+    let mut d = base();
+    d.as_object_mut().unwrap().remove("limits");
+    refused(&d, "limits.budget_usd", &["missing"]);
+    refused(&d, "limits.active_time", &["missing"]);
+
+    let mut d = base();
+    d["limits"]["budget_usd"] = json!(0);
+    refused(&d, "limits.budget_usd", &["above 0"]);
+}
+
+#[test]
+fn the_active_time_cap_is_a_duration_with_its_unit() {
+    let mut d = base();
+    d["limits"]["active_time"] = json!(90);
+    refused(&d, "limits.active_time", &["a number has no unit"]);
+    for bad in ["3", "h", "3h5", "0m", "1h2h"] {
+        d["limits"]["active_time"] = json!(bad);
+        refused(&d, "limits.active_time", &["is not a duration"]);
+    }
+    d["limits"]["active_time"] = json!("2h30m");
+    assert_eq!(
+        check(&d, Some("widget")).unwrap().limits.active_minutes,
+        150
+    );
+}
+
+#[test]
+fn a_sandbox_step_asking_for_host_keys_or_secrets_is_refused() {
+    // built here, so no credential-shaped text sits in the source
+    let seed = ["gh", "p_", "0123456789abcdefghij", "ABCDEFGHIJ"].concat();
+    for (name, value) in [
+        ("GH_TOKEN", "x"),
+        ("OPENROUTER_API_KEY", "x"),
+        ("GIT_HEADER", "${GH_TOKEN}"),
+        ("CONF", "~/.config/gh/hosts.yml"),
+        ("VARS", "../.dev.vars"),
+        ("SEED", seed.as_str()),
+    ] {
+        let mut d = base();
+        step(&mut d, "implement")["env"][name] = json!(value);
+        refused(
+            &d,
+            &format!("steps.implement.env.{name}"),
+            &[
+                "a step that runs in a sandbox cannot ask for host keys or secrets",
+                "Keys stay on the host",
+            ],
+        );
+    }
+    let mut d = base();
+    d["recurring"][1]["env"] = json!({"NPM_TOKEN": "x"});
+    refused(
+        &d,
+        "recurring.nightly-qa.env.NPM_TOKEN",
+        &["a job that runs in a sandbox cannot ask"],
+    );
+}
+
+#[test]
+fn a_host_step_may_name_a_secret_but_never_hold_one_in_the_file() {
+    let mut d = base();
+    let land = step(&mut d, "land");
+    land["env"] = json!({"GH_TOKEN_FILE_HINT": "use the host's"});
+    assert!(check(&d, Some("widget")).is_ok());
+    let seed = ["sk-", "ant-api03-", "abcdefghijkl"].concat();
+    step(&mut d, "land")["env"] = json!({ "SEED": seed });
+    refused(
+        &d,
+        "steps.land.env.SEED",
+        &[
+            "shaped like a credential",
+            "never written into a pipeline file",
+        ],
+    );
+}
+
+#[test]
+fn a_rule_tests_a_field_the_step_returns_against_its_choices() {
+    let mut d = base();
+    step(&mut d, "review")["next"][0]["if"] = json!("verdict=maybe");
+    refused(
+        &d,
+        "steps.review.next[0].if",
+        &["\"maybe\" is not one of verdict's choices"],
+    );
+    let mut d = base();
+    step(&mut d, "review")["next"][0]["if"] = json!("colour=red");
+    refused(
+        &d,
+        "steps.review.next[0].if",
+        &["colour is not a field this step returns"],
+    );
+    let mut d = base();
+    step(&mut d, "review")["next"][0]["to"] = json!("deploy");
+    refused(
+        &d,
+        "steps.review.next[0].to",
+        &[
+            "\"deploy\" is not a step of this pipeline",
+            "ask, park or done",
+        ],
+    );
+    let mut d = base();
+    step(&mut d, "review")["next"] = json!({"verdict=changes": "implement"});
+    refused(
+        &d,
+        "steps.review.next",
+        &["must be a list of rules", "cannot keep their order"],
+    );
+}
+
+#[test]
+fn the_checkpoint_only_records_until_live_mode_lands() {
+    let mut d = base();
+    step(&mut d, "checkpoint")["mode"] = json!("live");
+    refused(
+        &d,
+        "steps.checkpoint.mode",
+        &["live is not available yet", "P8"],
+    );
+}
+
+#[test]
+fn an_owner_decision_is_a_card_with_a_choice_and_options() {
+    let mut d = base();
+    let steps = d["steps"].as_array_mut().unwrap();
+    steps.insert(
+        1,
+        json!({"id": "approve", "kind": "decision", "decision": "owner",
+               "card": {"choice": "Build it now?", "options": [{"name": "yes", "effect": "builds it"}, {"name": "later", "effect": "parks it"}],
+                        "recommend": "yes", "urgent": true},
+               "next": [{"if": "answer=later", "to": "park"}]}),
+    );
+    let p = check(&d, Some("widget")).unwrap_or_else(|e| panic!("{e:#?}"));
+    assert_eq!(p.steps[1].returns[0].ty.to_string(), "yes|later");
+    d["steps"][1]["card"]["options"] = json!([{"name": "yes", "effect": "builds it"}]);
+    refused(&d, "steps.approve.card.options", &["at least two options"]);
+    d["steps"][1].as_object_mut().unwrap().remove("card");
+    refused(&d, "steps.approve.card", &["missing", "decision card"]);
+}
+
+#[test]
+fn a_long_lived_step_names_a_real_agent_and_a_one_time_step_none() {
+    let mut d = base();
+    step(&mut d, "review")["owner"] = json!("reviewr");
+    refused(
+        &d,
+        "steps.review.owner",
+        &[
+            "not product-agent or a recurring job's id",
+            "reviewer, nightly-qa",
+        ],
+    );
+    let mut d = base();
+    step(&mut d, "implement")["owner"] = json!("product-agent");
+    refused(
+        &d,
+        "steps.implement.owner",
+        &["a one-time step's agent is made for the step"],
+    );
+    let mut d = base();
+    step(&mut d, "review")["runs_on"] = json!("host");
+    refused(&d, "steps.review.runs_on", &["runs where its agent lives"]);
+}
+
+#[test]
+fn a_script_takes_every_field_its_command_fills() {
+    let mut d = base();
+    step(&mut d, "land")["run"] = json!("cel pr land {pr} --note {summary}");
+    refused(
+        &d,
+        "steps.land.run",
+        &["uses {summary}, which this step does not take"],
+    );
+}
+
+#[test]
+fn ids_types_and_names_are_checked() {
+    let mut d = base();
+    step(&mut d, "land")["id"] = json!("implement");
+    refused(&d, "steps[5].id", &["is the id of steps[1] too"]);
+    let mut d = base();
+    step(&mut d, "land")["id"] = json!("done");
+    refused(&d, "steps[5].id", &["a word next rules use"]);
+    let mut d = base();
+    step(&mut d, "implement")["returns"]["head"] = json!("commit");
+    refused(
+        &d,
+        "steps.implement.returns.head",
+        &["\"commit\" is not a type"],
+    );
+    let mut d = base();
+    step(&mut d, "implement")["runs_on"]["sandbox"] = json!("e2b");
+    refused(
+        &d,
+        "steps.implement.runs_on.sandbox",
+        &["not a sandbox provider: local-docker or daytona"],
+    );
+    let mut d = base();
+    step(&mut d, "implement")["takes"] = json!(["task"]);
+    refused(
+        &d,
+        "steps.implement.takes",
+        &["must map each field to its type"],
+    );
+    assert!(check(&base(), Some("gadget"))
+        .unwrap_err()
+        .iter()
+        .any(|p| p.field == "pipeline"
+            && p.reason
+                .contains("does not match the file's name (gadget.yaml)")));
+}
+
+#[test]
+fn a_step_budget_above_the_run_budget_can_never_be_spent() {
+    let mut d = base();
+    step(&mut d, "implement")["budget_usd"] = json!(10);
+    refused(
+        &d,
+        "steps.implement.budget_usd",
+        &["more than the whole run's budget"],
+    );
+}
+
+#[test]
+fn the_output_a2a_reports_must_be_returned_by_some_step() {
+    let mut d = base();
+    d["output"] = json!(["pr", "deploy_url"]);
+    refused(&d, "output[1]", &["deploy_url is returned by no step"]);
+}
+
+#[test]
+fn every_problem_is_reported_at_once() {
+    let mut d = base();
+    d["limits"].as_object_mut().unwrap().remove("budget_usd");
+    step(&mut d, "land")["kind"] = json!("shell");
+    step(&mut d, "review")["takes"]["head"] = json!("text");
+    let fields: Vec<String> = problems(&d).into_iter().map(|p| p.field).collect();
+    for f in [
+        "limits.budget_usd",
+        "steps.land.kind",
+        "steps.review.takes.head",
+    ] {
+        assert!(fields.iter().any(|x| x == f), "{f} not in {fields:?}");
+    }
+}
+
+#[test]
+fn an_empty_or_shapeless_file_says_so() {
+    assert_eq!(
+        check(&Value::Null, None).unwrap_err()[0]
+            .reason
+            .split(':')
+            .next(),
+        Some("is empty")
+    );
+    assert!(check(&json!([1]), None).unwrap_err()[0]
+        .reason
+        .contains("holds a list"));
+}

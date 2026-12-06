@@ -256,6 +256,11 @@ workspace crate) so a dependency added there cannot reach root unchecked.
   `CEL_BRIDGE_TEST_STUBS` after every library. Each later R1 PR ports steps
   by measured cost and deletes their bash; `tests/lib/steward-parity.sh` runs
   a ported step beside the bash it replaced.
+* **`cel pipeline`** (P5), crate `cel-pipeline`: born in Rust, as the run
+  engine that will follow a pipeline is to read the file through the same
+  crate. It reads the YAML through `lib/yaml.sh`'s cache and the workspace's
+  products through `lib/workspace.sh`, by a bash call each, never a second
+  YAML reader ([pipelines.md](pipelines.md)).
 
 ## Baseline measures
 

@@ -275,6 +275,12 @@ cel - the celestial plane
                                 the owner's labels on the calls (a daily card
                                 per product) and the counts the gate uses:
                                 matches, cautious misses, unlabelled
+  cel pipeline validate [<product> | <file.yaml>]... [--json]
+                                check a product's pipeline file
+                                (.cel/pipelines/<product>.yaml; no argument:
+                                every one in this workspace): each problem
+                                names its field and why; exit 1 if any.
+                                Nothing runs a pipeline yet (docs/pipelines.md)
   cel review sync               (a PR's reviewer, in its own checkout) move the
                                 checkout to the PR's current head: fetched
                                 from the forge, checked out detached, printed;
