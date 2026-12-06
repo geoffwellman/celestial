@@ -833,3 +833,82 @@ test_sandbox_life_a_receipt_with_no_history_gets_its_metered_hours() {
   assert_contains "$(_line_of "$d")" "$a (job of boss) 3.0 h, USD 1.08 that day" || { _root_status; cat "$T/reap.err"; _lc_down; return 1; }
   _lc_down
 }
+
+_rex_receipt() { # <name> <sandbox id> <cwd> - the agent's Rex receipt, as cel run writes it
+  mkdir -p "$CEL_REX_STATE"
+  jq -n --arg n "$1" --arg s "$2" --arg c "$3" --arg w "$T/ws" \
+    '{name: $n, pid: 4242, pid_start: "1", agent: "pi", cwd: $c, role: "solo", workspace: $w, repo: "", pr: "",
+      sandbox: $s, relaunch: ["run", "solo", "--product", "gizmo", "--lane", "x", "--sandbox", "fake"]}' >"$CEL_REX_STATE/$1.json"
+}
+
+# A sandbox made before --host-repo existed has no host checkout on its
+# receipt. Its save finds the one its agent's Rex receipt runs in (the
+# checkout of its cwd, as cel run --sandbox would have recorded), takes it
+# only when that checkout holds what /cel/work came from, and says on the
+# receipt where it came from. One that does not hold it is not guessed.
+test_sandbox_life_a_sandbox_with_no_host_repo_infers_its_agents_checkout() {
+  _lc || return 1
+  local id other rc
+  export CEL_REX_STATE="$T/rex"
+  _host_repo || { echo "no host repo"; _lc_down; return 1; }
+  mkdir -p "$T/repo/lane"
+  id="$(_agent)" || { echo "no agent sandbox"; _lc_down; return 1; }
+  _in "$id" "git clone -q '$T/repo' work && cd work && echo two >g && git add g && $_git_id commit -qm two" || { echo "no work in it"; _lc_down; return 1; }
+  # Its agent's checkout is another repository: not this sandbox's, not guessed.
+  other="$T/other"; git init -q -b main "$other" && $_git_id -C "$other" commit -q --allow-empty -m other
+  _rex_receipt w1 "$id" "$other"
+  # Not all saved: exit 1.
+  rc=0; _cel sandbox save "$id" >"$T/save.json" 2>/dev/null || rc=$?
+  assert_eq "$rc" 1 || { cat "$T/save.json"; unset CEL_REX_STATE; _lc_down; return 1; }
+  assert_eq "$(_field "$id" life.host_repo)" null || { _cel sandbox status "$id"; unset CEL_REX_STATE; _lc_down; return 1; }
+  assert_contains "$(jq -r .saved.error "$T/save.json")" "no host checkout is recorded" || { cat "$T/save.json"; unset CEL_REX_STATE; _lc_down; return 1; }
+  # Its agent's lane stands in the checkout /cel/work came from: saved there.
+  _rex_receipt w1 "$id" "$T/repo/lane"
+  _cel sandbox save "$id" >"$T/save.json" 2>/dev/null || { cat "$T/save.json"; unset CEL_REX_STATE; _lc_down; return 1; }
+  assert_eq "$(_field "$id" life.host_repo)" "$(realpath "$T/repo")" || { _cel sandbox status "$id"; unset CEL_REX_STATE; _lc_down; return 1; }
+  assert_contains "$(_field "$id" life.host_repo_from)" "Rex receipt w1" || { _cel sandbox status "$id"; unset CEL_REX_STATE; _lc_down; return 1; }
+  assert_eq "$(git -C "$T/repo" rev-parse "refs/cel-sandbox/$id/heads/main")" \
+    "$(git -C "$T/fake/fake-$id/root/cel/work" rev-parse HEAD)" || { git -C "$T/repo" for-each-ref; unset CEL_REX_STATE; _lc_down; return 1; }
+  unset CEL_REX_STATE
+  _lc_down
+}
+
+# The owner sets where an agent sandbox's work is saved, from his own
+# terminal: `cel sandbox set <id> --host-repo PATH`, a git checkout, or
+# `cel sandbox save <id> --repo PATH`. An agent's is refused.
+test_sandbox_life_the_owner_sets_a_sandboxs_host_repo() {
+  _lc || return 1
+  local id rc out
+  _host_repo || { _lc_down; return 1; }
+  id="$(_agent)" || { _lc_down; return 1; }
+  rc=0; out="$(_cel sandbox set "$id" --host-repo "$T/repo" </dev/null 2>&1)" || rc=$?
+  [ "$rc" != 0 ] || { echo "an agent set the host checkout: $out"; _lc_down; return 1; }
+  assert_eq "$(_field "$id" life.host_repo)" null || { _lc_down; return 1; }
+  # save --repo records the checkout it is given: the owner's too.
+  rc=0; out="$(_cel sandbox save "$id" --repo "$T/repo" </dev/null 2>&1)" || rc=$?
+  [ "$rc" != 0 ] || { echo "an agent's save --repo was taken: $out"; _lc_down; return 1; }
+  assert_eq "$(_field "$id" life.host_repo)" null || { _lc_down; return 1; }
+  mkdir -p "$T/plain"
+  rc=0; _human sandbox set "$id" --host-repo "$T/plain" >"$T/human.out" 2>&1 || rc=$?
+  [ "$rc" != 0 ] || { echo "a folder that is no git checkout was taken"; cat "$T/human.out"; _lc_down; return 1; }
+  _human sandbox set "$id" --host-repo "$T/repo" >"$T/human.out" 2>&1 || { cat "$T/human.out"; _lc_down; return 1; }
+  assert_eq "$(_field "$id" life.host_repo)" "$(realpath "$T/repo")" || { _lc_down; return 1; }
+  assert_contains "$(_field "$id" life.host_repo_from)" "the owner" || { _lc_down; return 1; }
+  _lc_down
+}
+
+# The daily line lists each agent sandbox whose work is not all saved: its
+# id, agent, why, and the command that fixes it.
+test_sandbox_life_the_daily_line_lists_unsaved_agent_sandboxes() {
+  _lc || return 1
+  local id line
+  id="$(_agent)" || { _lc_down; return 1; }
+  _in "$id" "git init -q -b main work && cd work && echo one >f && git add f && $_git_id commit -qm one" || { _lc_down; return 1; }
+  _cel sandbox stop "$id" </dev/null >/dev/null 2>&1 || { _lc_down; return 1; }
+  _reap "$(date +%s)"
+  line="$(_root_status)"
+  assert_contains "$line" "Not saved: $id (agent w1)" || { _root_status; cat "$T/reap.err"; _lc_down; return 1; }
+  assert_contains "$line" "no host checkout is recorded" || { _lc_down; return 1; }
+  assert_contains "$line" "cel sandbox set $id --host-repo PATH, then cel sandbox save $id" || { _lc_down; return 1; }
+  _lc_down
+}

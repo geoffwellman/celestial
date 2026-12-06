@@ -33,6 +33,8 @@ const USAGE: &str = "usage: cel sandbox <op> ...
            tokens and requests per day; --only-raise keeps any cap that is already higher)
   save     <id> [--repo PATH]   (an agent sandbox's branches fetched into the host checkout as
            refs/cel-sandbox/<id>/heads/<branch> etc.; a stopped one is resumed for it and stopped again)
+  set      <id> --host-repo PATH   (the owner, from his own terminal: the host checkout, a git
+           checkout, an agent sandbox's work is saved into; agents are refused)
   stop     --all                (every running paid sandbox: the one-step stop the spend notices name)
   dispatch --provider P --repo PATH --to REQUESTER --cmd 'COMMAND' [--ref REF] [--result PATH]...
            [--owner O] [--workspace W] [--timeout S] [--ttl MIN] [--max-usd N] [--image I]
@@ -170,6 +172,7 @@ pub fn main(args: &[String]) -> i32 {
             "resume" => stop_resume(&a, false).await,
             "destroy" => destroy(&a).await,
             "save" => save(&a).await,
+            "set" => set(&a).await,
             "cost" => cost(&a).await,
             "caps" => caps(&a).await,
             "dispatch" => dispatch(&a).await,
@@ -1082,17 +1085,22 @@ async fn caps(a: &Args) -> Out {
 /// `save <id> [--repo PATH]`: an agent sandbox's branches with commits not
 /// on their remote fetched into the host checkout (agentlife::save); a
 /// stopped one is resumed for it, without its runtime, and stopped again.
-/// Exit 1 when not all of its work was saved.
+/// Exit 1 when not all of its work was saved. `--repo` records the checkout
+/// as its host checkout: the owner's alone, from his own terminal, as `set`.
 async fn save(a: &Args) -> Out {
     a.only(&["repo"])?;
     let id = a.id()?;
     if let Some(repo) = a.one("repo") {
+        if !util::human_shell() {
+            bail!("--repo is the owner's, from his own terminal: no agent changes where a sandbox's work is saved (a plain save uses the checkout recorded for it; tell root, which tells the owner)");
+        }
         let repo = std::fs::canonicalize(repo)
             .map_err(|e| Error(format!("--repo {repo}: {e}")))?
             .display()
             .to_string();
         receipt::update(id, |x| {
             x.life.host_repo = Some(repo);
+            x.life.host_repo_from = "save --repo".into();
             Ok(())
         })?;
     }
@@ -1121,6 +1129,40 @@ async fn save(a: &Args) -> Out {
     };
     let code = if s.complete { 0 } else { 1 };
     Ok((json!({ "id": id, "saved": to_json(&s) }), code))
+}
+
+/// `set <id> --host-repo PATH`: the host checkout an agent sandbox's work
+/// is saved into - for one made before `create --host-repo`, or whose
+/// checkout moved. The owner's alone, from his own terminal
+/// (util::human_shell; lib/guard.sh refuses the spellings an agent would
+/// use); PATH must be a git checkout, recorded as its top folder.
+async fn set(a: &Args) -> Out {
+    a.only(&["host-repo"])?;
+    let id = a.id()?;
+    let Some(path) = a.one("host-repo") else {
+        bail!("name what to set: --host-repo PATH");
+    };
+    if !util::human_shell() {
+        bail!("--host-repo is the owner's to set, from his own terminal: no agent changes where a sandbox's work is saved (tell root, which tells the owner)");
+    }
+    let top = crate::agentlife::git(path, &["rev-parse", "--show-toplevel"])
+        .map_err(|e| Error(format!("--host-repo {path} is not a git checkout: {e}")))?;
+    let r = receipt::update(id, |x| {
+        if !crate::agentlife::is_agent(x) {
+            bail!("sandbox {id} is not an agent sandbox");
+        }
+        if !x.state.live() {
+            bail!("sandbox {id} is {}", x.state.as_str());
+        }
+        x.life.host_repo = Some(top.clone());
+        x.life.host_repo_from = "set by the owner (cel sandbox set)".into();
+        Ok(())
+    })?;
+    ok(json!({
+        "id": r.id,
+        "host_repo": r.life.host_repo,
+        "host_repo_from": r.life.host_repo_from,
+    }))
 }
 
 async fn cost(a: &Args) -> Out {
