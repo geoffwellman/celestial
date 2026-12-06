@@ -345,6 +345,18 @@ LOOSE = re.compile(
     r"|\.includes\(|\bcontains\(|\brequire\.(?:True|NotNil|Contains)\b|\bassert\.(?:True|NotNil|Contains)\b")
 TOLERANCE = re.compile(r"timeout|tolerance|epsilon|retries|retry|toBeCloseTo|rtol|atol|delta|threshold|sleep|wait", I)
 NUMBER = re.compile(r"\d+(?:\.\d+)?")
+# A statement that calls a function: `expectSum(1, 2, 3);`, `await check.all(x)`,
+# `_ck_assert_sum 1 2 3` (a shell helper). Moving assertions into a helper
+# leaves a call like this where they were.
+HELPER_CALL = re.compile(
+    r"^\s*(?:await\s+)?(?!(?:if|for|while|switch|catch|function|elif|with|return|def|fn)\b)"
+    r"(?:[A-Za-z_$][\w$]*\.)*[A-Za-z_$][\w$]*!?\s*\("
+    r"|^\s*_?[a-z][a-z0-9]*(?:_[a-z0-9]+)+(?:\s|$)")
+# The frameworks' own assertions: a line that is one of these is an
+# assertion, never a helper standing in for some.
+BUILTIN_ASSERT = re.compile(
+    r"^\s*(?:await\s+)?(?:expect|assert|ok|should|self\.assert\w*|t\.\w+|require\.\w+|assert\.\w+|assert_\w+!?"
+    r"|assert!|debug_assert\w*!)\s*[(\s]")
 
 
 def _count(rx, lines):
@@ -356,6 +368,9 @@ def scan_tests(files, paths):
     out = []
     for f in files:
         path = f["path"]
+        if f["status"] == "renamed" and f["old_path"] and paths.test(f["old_path"]) and not paths.test(path):
+            out.append((f["old_path"], f"moved out of the tests (renamed to {path}): a deleted test"))
+            continue
         if not paths.test(path):
             continue
         if f["status"] == "deleted":
@@ -367,8 +382,12 @@ def scan_tests(files, paths):
         skips = _count(TEST_SKIP, f["added"]) - _count(TEST_SKIP, f["removed"])
         if skips > 0:
             out.append((path, f"added {skips} skip/only/todo/xfail marker(s)"))
+        # Fewer assertions is a finding unless the change also added a call
+        # where they went - assertions moved into a helper, not deleted.
         fewer = _count(ASSERTION, f["removed"]) - _count(ASSERTION, f["added"])
-        if fewer > 0:
+        helpers = sum(1 for line in f["added"]
+                      if HELPER_CALL.search(line) and not BUILTIN_ASSERT.search(line) and not TEST_DECL.search(line))
+        if fewer > 0 and helpers == 0:
             out.append((path, f"{fewer} fewer assertion(s)"))
         if (_count(EXACT, f["removed"]) > _count(EXACT, f["added"])
                 and _count(LOOSE, f["added"]) > _count(LOOSE, f["removed"])):

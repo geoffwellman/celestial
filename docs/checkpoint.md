@@ -16,9 +16,23 @@ them is a starting value, not a tuned one.
 For now the checkpoint only **records**. A call changes nothing:
 
 - `cel pr land` records the call on the head it is about to merge, then
-  merges **whatever the call says**. The step runs on its own. If no call can
-  be made (no checkout of the repo to diff, the forge unreachable), land
-  prints a warning and merges as before. The checkpoint never refuses a land.
+  merges **whatever the call says**. The checkpoint never refuses a land and
+  never holds one up for long:
+  - The whole step has a time budget, 60 seconds by default
+    (`CEL_CHECKPOINT_LAND_BUDGET`). It covers the forge reads, git and the
+    rules. A step that runs out is ended, the land goes on, and the record
+    gets a line of kind `timeout` for that head, so nothing is silently
+    dropped. The head can still be called later with `cel checkpoint record`.
+  - The step runs in a session of its own. Anything it started that is still
+    running when it ends, in time or not, is killed with it.
+  - Each forge read has its own deadline, 20 seconds by default
+    (`CEL_CHECKPOINT_FORGE_TIMEOUT`). A read that runs out leaves its fact
+    `null`. Each git call has a 120-second deadline and never prompts for a
+    password.
+  - Land reads at most 2 MiB of diff (`CEL_CHECKPOINT_LAND_MAX_DIFF`). A larger
+    diff is cut there and recorded as cut.
+  - If no call can be made (no checkout of the repo to diff, no `python3` or
+    `jq`, the forge unreachable), land prints a warning and merges as before.
 - `cel checkpoint record <repo>#<n>` makes and records the call on an open PR
   that is not landing yet. The steward or a person can run it.
 
@@ -48,8 +62,10 @@ outside a workspace directory.
   branch's tip**, never from the head being judged. A PR cannot add, loosen or
   remove the rules it is judged by. A PR that edits them is itself a block
   (below).
-- **The product's overlay**: `checkpoint:` under the product in the committed
-  `workspace.yaml`, never a box's `workspace.local.yaml`.
+- **The product's overlay**: `checkpoint:` under the product in
+  `workspace.yaml` **as committed**, read from the workspace repo's `HEAD`.
+  An uncommitted edit counts for nothing, and neither does a box's
+  `workspace.local.yaml`. A workspace with no git is read from its file.
 - **Facts from the forge**: whose PR it is, its checks and approvals at this
   head, a QA agent's verdict, review rounds, and failed CI runs on the branch.
   These follow the same rules `cel pr land` uses.
@@ -120,7 +136,7 @@ score can raise a call above its floors but never lower one below them.
 | Shipping | `ship-infra`: CI, deploy, infrastructure | ask | workflows, Dockerfiles, compose, `wrangler.*`, Terraform, systemd units, setup scripts |
 | Shipping | `ship-flags`: flag defaults, schedules, rate limits | +15 | flag, cron and rate-limit paths |
 | Shipping | `ui-no-qa`: UI paths changed, no QA pass | ask | UI files with no QA agent approval at the head |
-| Shipping | `unscanned`: the diff is too large to scan whole | ask | a diff over 16 MiB (`CEL_CHECKPOINT_MAX_DIFF`) |
+| Shipping | `unscanned`: the diff is too large to scan whole | ask | a diff over 2 MiB on the land path (`CEL_CHECKPOINT_LAND_MAX_DIFF`), 16 MiB for `cel checkpoint record` (`CEL_CHECKPOINT_MAX_DIFF`) |
 
 Test files are not read for content cases (the test scanner reads them), and
 documentation files only for the cases that live in documents (`ship-rules`,
@@ -142,11 +158,14 @@ it as it always has.
 
 `ship-tests` fires when a change, in a test file:
 
-- deletes the file;
+- deletes the file, or renames it to a path that is not a test;
 - removes test cases (`it(`, `test(`, `def test_`, `#[test]`, `func Test`,
   `test_name() {` ...);
 - adds `skip`, `only`, `todo`, `xit`, `xfail`, `#[ignore]` or similar markers;
-- has fewer assertions than before;
+- has fewer assertions than before, with no new call where they were (two
+  `expect` lines replaced by a call to a helper such as `expectSums(...)` or
+  `_check_sums ...` are assertions moved, not lost; a framework assertion
+  such as `expect` or `assert_eq` added in their place is not a helper);
 - turns an exact assertion into a looser one (`toBe` into `toBeTruthy`,
   `assert_eq` into `assert_contains` ...);
 - raises a timeout, retry count or tolerance.
@@ -189,7 +208,7 @@ nothing new. A new push is a new head and gets its own line.
 
 | Field | What it holds |
 | --- | --- |
-| `kind`, `id` | `call`, and `<repo>#<n>@<head>` |
+| `kind`, `id` | `call`, and `<repo>#<n>@<head>`. A land step that ran out of time writes a line of kind `timeout` instead, with `status: "timed out"` and `budget_seconds`; it is not a call |
 | `at`, `workspace`, `product`, `repo`, `pr`, `head` | when and what was called |
 | `base`, `base_sha`, `merge_base`, `author` | what the diff was taken against, and whose PR it is |
 | `mode`, `rules`, `via`, `by`, `role` | `record`, `r1`, `land` or `record`, and who made the call |

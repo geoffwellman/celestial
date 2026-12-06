@@ -42,16 +42,28 @@ checkpoint_file() { printf '%s/%s.jsonl' "$(checkpoint_dir "$1")" "$2"; } # <wsd
 
 # Every record in a product's file, one compact JSON object a line; a line
 # that does not parse is skipped, never fatal - one torn line must not hide
-# every other call.
+# every other call. _checkpoint_records gives the calls; _checkpoint_lines
+# the calls and the land steps that ran out of time (kind "timeout").
 _checkpoint_records() { # <file>
   [ -f "$1" ] || return 0
   jq -cR 'fromjson? | select(type == "object" and .kind == "call")' "$1" 2>/dev/null || true
+}
+_checkpoint_lines() { # <file>
+  [ -f "$1" ] || return 0
+  jq -cR 'fromjson? | select(type == "object" and (.kind == "call" or .kind == "timeout"))' "$1" 2>/dev/null || true
 }
 
 # The call recorded for <repo>#<pr> at <head>, or nothing.
 checkpoint_find() { # <file> <repo> <pr> <head>
   _checkpoint_records "$1" | jq -c --arg r "$2" --arg n "$3" --arg h "$4" \
     'select(.repo == $r and (.pr | tostring) == $n and .head == $h)' | head -n 1
+}
+
+# A FORGE READ UNDER ITS OWN DEADLINE: lib/solo.sh's function, in a bash of
+# its own that `timeout` can end (CEL_CHECKPOINT_FORGE_TIMEOUT, default 20s).
+# A read that runs out is unread - the fact is null, never waited for.
+_ck_timed() { # <function> <args...>
+  timeout -k 2 "${CEL_CHECKPOINT_FORGE_TIMEOUT:-20}" bash -c '. "$CEL_ROOT/lib/solo.sh" && "$@"' ck-forge "$@"
 }
 
 # THE FACTS THE CALL NEEDS FROM THE FORGE, by the rules `cel pr land` applies
@@ -62,35 +74,35 @@ checkpoint_facts() { # <wsdir> <repo> <pr> <pr-json> -> facts JSON
   local wsdir="$1" repo="$2" num="$3" pr="$4" author head ref me kind checks approval extra qa reviews runs
   author="$(jq -r '.author // ""' <<<"$pr")" head="$(jq -r '.head_sha // ""' <<<"$pr")"
   ref="$(jq -r '.head_ref // ""' <<<"$pr")"
-  me="$(_solo_forge forge_whoami "$wsdir" "$repo" 2>/dev/null | jq -r '.login // ""' 2>/dev/null)" || me=""
+  me="$(_ck_timed _solo_forge forge_whoami "$wsdir" "$repo" 2>/dev/null | jq -r '.login // ""' 2>/dev/null)" || me=""
   if kind="$(solo_pr_author_ok "$wsdir" "$repo" "$author" "$me")"; then :
   elif [ -n "$me" ]; then kind=other
   else kind=""
   fi
-  checks="$(_solo_forge forge_pr_checks "$wsdir" "$repo" "$num" 2>/dev/null | jq -r --arg h "$head" '
+  checks="$(_ck_timed _solo_forge forge_pr_checks "$wsdir" "$repo" "$num" 2>/dev/null | jq -r --arg h "$head" '
     if .head_sha != $h then "unknown"
     elif any(.checks[]; .conclusion == "failure" or .conclusion == "error") then "red"
     elif any(.checks[]; .status != "completed") then "pending"
     elif (.checks | length) == 0 then "none"
     else "green" end' 2>/dev/null)" || checks=""
-  case "$(solo_plain_approval "$wsdir" "$repo" "$num" "$head" 2>/dev/null)" in
+  case "$(_ck_timed solo_plain_approval "$wsdir" "$repo" "$num" "$head" 2>/dev/null)" in
     approved) approval=approved ;; changes) approval=changes ;; *) approval=pending ;;
   esac
-  extra="$(solo_extra_approvals "$wsdir" "$repo" "$num" "$head" 2>/dev/null)" || extra=""
+  extra="$(_ck_timed solo_extra_approvals "$wsdir" "$repo" "$num" "$head" 2>/dev/null)" || extra=""
   qa="$(jq -r '[(.required // [])[], (.advisory // [])[]] | map(select(.kind == "qa")) |
     if any(.[]; .state == "changes") then "changes" elif any(.[]; .state == "approved") then "approved"
     elif any(.[]; .state == "blocked") then "blocked" elif length > 0 then "pending" else "none" end' <<<"$extra" 2>/dev/null)" || qa=""
   # Rounds as the forge saw them: each head a review approved or asked
   # changes at. Recorded verdicts keep only the latest, so a forge with no
   # reviews says nothing (null).
-  reviews="$(_solo_forge forge_pr_reviews "$wsdir" "$repo" "$num" 2>/dev/null | jq -c '
+  reviews="$(_ck_timed _solo_forge forge_pr_reviews "$wsdir" "$repo" "$num" 2>/dev/null | jq -c '
     [.reviews[] | select(.state == "approved" or .state == "changes_requested")] as $r
     | if ($r | length) == 0 then {rounds: null, changes: null}
       else {rounds: ([$r[].head_sha] | unique | length),
             changes: ([$r[] | select(.state == "changes_requested") | .head_sha] | unique | length)} end' 2>/dev/null)" \
     || reviews='{"rounds":null,"changes":null}'
   runs="null"
-  [ -z "$ref" ] || runs="$(_solo_forge forge_run_list "$wsdir" "$repo" --branch "$ref" --limit 50 2>/dev/null \
+  [ -z "$ref" ] || runs="$(_ck_timed _solo_forge forge_run_list "$wsdir" "$repo" --branch "$ref" --limit 50 2>/dev/null \
     | jq -c '[.[] | select(.state == "failure")] | length' 2>/dev/null)" || runs="null"
   [ -n "$runs" ] || runs=null
   jq -nc --arg author "$author" --arg kind "$kind" --arg checks "$checks" --arg approval "$approval" \
@@ -101,9 +113,31 @@ checkpoint_facts() { # <wsdir> <repo> <pr> <pr-json> -> facts JSON
      gate_failures: $fails, afk: $afk}'
 }
 
+# git never asks for a password here (GIT_TERMINAL_PROMPT=0), and every call
+# has a deadline (CEL_CHECKPOINT_GIT_TIMEOUT, default 120s).
 _ck_git() { # <repodir> <git args...>
   local d="$1"; shift
-  timeout "${CEL_CHECKPOINT_GIT_TIMEOUT:-120}" git -C "$d" -c core.quotePath=false "$@"
+  GIT_TERMINAL_PROMPT=0 timeout -k 2 "${CEL_CHECKPOINT_GIT_TIMEOUT:-120}" git -C "$d" -c core.quotePath=false "$@"
+}
+
+# THE PRODUCT'S OVERLAY AS COMMITTED: products[].checkpoint from
+# workspace.yaml at the workspace repo's HEAD (an uncommitted edit counts
+# for nothing); the file itself only when the workspace has no git. Never a
+# box's workspace.local.yaml. JSON, or null.
+checkpoint_overlay() { # <wsdir> <product>
+  local wsdir="$1" src="$1/workspace.yaml" dir tmp out
+  if git -C "$wsdir" rev-parse --git-dir >/dev/null 2>&1; then
+    # a stable path, so the YAML cache (lib/yaml.sh) keeps one entry per text
+    dir="$(checkpoint_dir "$wsdir")"; mkdir -p "$dir" || { echo null; return 0; }
+    src="$dir/.committed-workspace.yaml"
+    tmp="$(mktemp "$src.XXXXXX")" || { echo null; return 0; }
+    if ! _ck_git "$wsdir" show "HEAD:./workspace.yaml" > "$tmp" 2>/dev/null || ! mv -f -- "$tmp" "$src"; then
+      rm -f -- "$tmp"; echo null; return 0
+    fi
+  fi
+  out="$(_yqr -c --arg p "$2" '(.products // []) | map(select(.name == $p))[0].checkpoint
+    | if type == "object" and length > 0 then . else null end' "$src" 2>/dev/null)" || out=""
+  printf '%s\n' "${out:-null}"
 }
 
 # THE CALL ON ONE HEAD: the evaluation's JSON plus where it came from, ready
@@ -128,8 +162,10 @@ checkpoint_evaluate() { # <wsdir> <product> <repo> <pr> <pr-json> <via> -> recor
     || { printf '%s' "$head and $base share no history - nothing to diff"; return 1; }
   tmp="$(mktemp -d)" || return 1
   # The diff, cut at its size cap: a cut diff is never read as complete
-  # (an ask floor says so).
-  max="${CEL_CHECKPOINT_MAX_DIFF:-16777216}"
+  # (an ask floor says so). Land's step has a time budget, so its cap is
+  # lower (CEL_CHECKPOINT_LAND_MAX_DIFF, 2 MiB) than the record verb's
+  # (CEL_CHECKPOINT_MAX_DIFF, 16 MiB).
+  if [ "$via" = land ]; then max="${CEL_CHECKPOINT_LAND_MAX_DIFF:-2097152}"; else max="${CEL_CHECKPOINT_MAX_DIFF:-16777216}"; fi
   _ck_git "$repodir" diff --no-color --no-ext-diff -M "$mb" "$head" > "$tmp/diff" 2>/dev/null \
     || { rm -rf "$tmp"; printf '%s' "git could not diff $mb..$head"; return 1; }
   size="$(stat -c %s "$tmp/diff")"
@@ -142,8 +178,7 @@ checkpoint_evaluate() { # <wsdir> <product> <repo> <pr> <pr-json> <via> -> recor
     | jq -c 'if type == "object" then . else null end' 2>/dev/null)" || rules=""
   [ -n "$rules" ] || rules=null
   # THE PRODUCT'S OVERLAY FROM THE COMMITTED workspace.yaml.
-  overlay="$(_yqr -c --arg p "$product" '(.products // []) | map(select(.name == $p))[0].checkpoint
-    | if type == "object" and length > 0 then . else null end' "$wsdir/workspace.yaml" 2>/dev/null)" || overlay=""
+  overlay="$(checkpoint_overlay "$wsdir" "$product")"
   [ -n "$overlay" ] || overlay=null
   facts="$(checkpoint_facts "$wsdir" "$repo" "$num" "$pr")" || facts='{}'
   facts="$(jq -c --rawfile rv "$tmp/reverted" '. + {reverted_files: ($rv | split("\n") | map(select(. != "")))}' <<<"$facts")"
@@ -176,11 +211,16 @@ checkpoint_line() { # <record JSON>
 # saying why, when the call cannot be made - the caller decides what that
 # means (`cel pr land` warns and lands).
 checkpoint_record() { # <wsdir> <repo> <pr> <via: land|record> [pr-json]
-  local wsdir="$1" repo="$2" num="$3" via="$4" pr="${5:-}" product file head rec why line existing
+  local wsdir="$1" repo="$2" num="$3" via="$4" pr="${5:-}" product file head rec why line existing t
+  # python3 runs the rules and jq reads everything: without them no call is
+  # made, and the caller warns (`cel pr land` lands as before).
+  for t in python3 jq git; do
+    have "$t" || { c_err "cel checkpoint: $t is not installed - no call made"; return 1; }
+  done
   product="$(ws_product_of_repo "$wsdir" "$repo")"
   file="$(checkpoint_file "$wsdir" "$product")"
   if [ -z "$pr" ]; then
-    pr="$(_solo_forge forge_pr_view "$wsdir" "$repo" "$num" 2>/dev/null)" \
+    pr="$(_ck_timed _solo_forge forge_pr_view "$wsdir" "$repo" "$num" 2>/dev/null)" \
       || { c_err "cel checkpoint: cannot read $repo#$num from its forge - no call made"; return 1; }
   fi
   head="$(jq -r '.head_sha // ""' <<<"$pr")"
@@ -197,7 +237,7 @@ checkpoint_record() { # <wsdir> <repo> <pr> <via: land|record> [pr-json]
   # inside it, so two writers at once still leave one call per head.
   line="$(
     exec 9>>"$file.lock" || { echo "no lock file"; exit 1; }
-    flock -w 30 9 || { echo "locked"; exit 1; }
+    flock -w 10 9 || { echo "locked"; exit 1; }
     existing="$(checkpoint_find "$file" "$repo" "$num" "$head")"
     if [ -n "$existing" ]; then printf 'dup\t%s' "$existing"; exit 0; fi
     printf '%s\n' "$rec" >> "$file" || { echo "unwritable"; exit 1; }
@@ -208,6 +248,23 @@ checkpoint_record() { # <wsdir> <repo> <pr> <via: land|record> [pr-json]
                printf 'checkpoint: %s - already called at this head; nothing new recorded\n' "$(checkpoint_line "$rec")" ;;
     *) printf 'checkpoint: %s - recorded\n' "$(checkpoint_line "$rec")" ;;
   esac
+}
+
+# A LAND STEP THAT RAN OUT OF TIME IS RECORDED, not dropped: one line of
+# kind "timeout" for the head, beside the calls. It is not a call, so the
+# head can still be called later (`cel checkpoint record`).
+checkpoint_record_timeout() { # <wsdir> <repo> <pr> <head> <via> <budget-seconds>
+  local wsdir="$1" repo="$2" num="$3" head="$4" via="$5" budget="$6" product file rec
+  product="$(ws_product_of_repo "$wsdir" "$repo")" || return 1
+  file="$(checkpoint_file "$wsdir" "$product")"
+  mkdir -p "$(dirname "$file")" || return 1
+  rec="$(jq -nc --arg at "$(date -u +%Y-%m-%dT%H:%M:%SZ)" --arg ws "$(ws_name "$wsdir")" --arg product "$product" \
+    --arg repo "$repo" --argjson pr "$num" --arg head "$head" --arg via "$via" --argjson budget "$budget" \
+    --arg by "${CEL_INBOX_ME:-}" '
+    {kind: "timeout", id: "\($repo)#\($pr)@\($head)", at: $at, workspace: $ws, product: $product,
+     repo: $repo, pr: $pr, head: $head, mode: "record", via: $via, by: (if $by == "" then null else $by end),
+     status: "timed out", budget_seconds: $budget}')" || return 1
+  ( exec 9>>"$file.lock" && flock -w 5 9 && printf '%s\n' "$rec" >> "$file" )
 }
 
 # Which workspace a command acts on: --workspace, else the one this
@@ -233,7 +290,7 @@ cmd_checkpoint_record() { # <repo>#<n> [--workspace W] [--json]
   [ -n "$ref" ] || die "$usage"
   _solo_resolve "$ref" "$workspace"
   local pr state
-  pr="$(_solo_forge forge_pr_view "$SOLO_WSDIR" "$SOLO_REPO" "$SOLO_PR")" \
+  pr="$(_ck_timed _solo_forge forge_pr_view "$SOLO_WSDIR" "$SOLO_REPO" "$SOLO_PR")" \
     || die "cel checkpoint record: cannot read $SOLO_REPO#$SOLO_PR from its forge"
   state="$(jq -r '.state // ""' <<<"$pr")"
   [ "$state" = open ] || die "cel checkpoint record: $SOLO_REPO#$SOLO_PR is $state - a call is made on an open PR, before its outcome"
@@ -246,6 +303,10 @@ cmd_checkpoint_record() { # <repo>#<n> [--workspace W] [--json]
 }
 
 _checkpoint_show_one() { # <record JSON>
+  if [ "$(jq -r .kind <<<"$1")" = timeout ]; then
+    jq -r '"\(.repo)#\(.pr) at \(.head) - TIMED OUT: the \(.via) step ran out of its \(.budget_seconds)s budget at \(.at); no call was made"' <<<"$1"
+    return 0
+  fi
   jq -r '
     "\(.repo)#\(.pr) at \(.head) - \(.call | ascii_upcase), score \(.score) (band \(.band))",
     "  \(.mode) only, rules \(.rules), called \(.at) via \(.via)\(if .by then " by " + .by else "" end); base \(.base) at \(.base_sha[0:12])",
@@ -276,7 +337,7 @@ cmd_checkpoint_show() { # <repo>#<n> [--workspace W] [--json]
   [ -n "$ref" ] || die "$usage"
   _solo_resolve "$ref" "$workspace"
   local all
-  all="$(_checkpoint_records "$(checkpoint_file "$SOLO_WSDIR" "$SOLO_PRODUCT")" \
+  all="$(_checkpoint_lines "$(checkpoint_file "$SOLO_WSDIR" "$SOLO_PRODUCT")" \
     | jq -sc --arg r "$SOLO_REPO" --arg n "$SOLO_PR" 'map(select(.repo == $r and (.pr | tostring) == $n))')"
   if [ "$json" = 1 ]; then printf '%s\n' "$all"; return 0; fi
   [ "$(jq length <<<"$all")" -gt 0 ] || { printf 'no call recorded for %s#%s yet (cel checkpoint record %s#%s)\n' \
@@ -301,12 +362,13 @@ cmd_checkpoint_list() { # [--product P] [--workspace W] [--limit N] [--json]
   wsdir="$(_checkpoint_ws "$workspace")" || exit 1
   local -a products=()
   if [ -n "$product" ]; then products=("$product"); else mapfile -t products < <(ws_product_names "$wsdir"); fi
-  all="$(for p in "${products[@]}"; do [ -z "$p" ] || _checkpoint_records "$(checkpoint_file "$wsdir" "$p")"; done \
+  all="$(for p in "${products[@]}"; do [ -z "$p" ] || _checkpoint_lines "$(checkpoint_file "$wsdir" "$p")"; done \
     | jq -sc --argjson n "$limit" 'sort_by(.at) | .[-$n:]')"
   if [ "$json" = 1 ]; then printf '%s\n' "$all"; return 0; fi
   [ "$(jq length <<<"$all")" -gt 0 ] || { printf 'no calls recorded yet in %s\n' "$(ws_name "$wsdir")"; return 0; }
-  jq -r '.[] | [.at, "\(.repo)#\(.pr)", .head[0:12], .call, "score \(.score)",
-    (if (.floors | length) > 0 then ([.floors[].case] | join(",")) else "-" end), .via] | @tsv' <<<"$all" | column -t -s $'\t'
+  jq -r '.[] | [.at, "\(.repo)#\(.pr)", .head[0:12], (.call // "timed-out"),
+    (if .kind == "timeout" then "budget \(.budget_seconds)s" else "score \(.score)" end),
+    (if (.floors // [] | length) > 0 then ([.floors[].case] | join(",")) else "-" end), .via] | @tsv' <<<"$all" | column -t -s $'\t'
 }
 
 cmd_checkpoint() {

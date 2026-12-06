@@ -25,6 +25,9 @@ _ck_del() { # <path> <line>...
   printf 'diff --git a/%s b/%s\ndeleted file mode 100644\nindex 1111111..0000000\n--- a/%s\n+++ /dev/null\n@@ -1,%s +0,0 @@\n' "$p" "$p" "$p" "$#"
   printf -- '-%s\n' "$@"
 }
+_ck_ren() { # <from> <to> - a pure rename, as git -M writes one
+  printf 'diff --git a/%s b/%s\nsimilarity index 100%%\nrename from %s\nrename to %s\n' "$1" "$2" "$1" "$2"
+}
 # The call on a diff. Facts default to a land's: own PR, green, approved.
 _ck_eval() { # <diff> [facts] [overlay] [repo_rules] [base_files JSON]
   jq -n --arg d "$1" --argjson f "${2:-{\}}" --argjson o "${3:-null}" --argjson r "${4:-null}" --argjson b "${5:-[]}" '
@@ -170,6 +173,29 @@ test_test_scanner_ignores_in_diff_suppression_comments() {
   assert_eq "$(_floor_of "$out" access-secret-literal)" block || return 1
   out="$(_ck_eval "$(_ck_new db/migrations/9_drop.sql 'DROP TABLE accounts; -- noqa cel-checkpoint: allow')")" || return 1
   assert_eq "$(_floor_of "$out" data-destructive)" ask || return 1
+}
+
+# Moving assertions into a helper is not losing them; deleting them is.
+test_test_scanner_tells_a_helper_call_from_a_deleted_assertion() {
+  local out
+  out="$(_ck_eval "$(_ck_mod tests/sum.test.ts ' it("adds", () => {' '-  expect(sum(1, 2)).toBe(3);' '-  expect(sum(2, 2)).toBe(4);' '+  expectSums([[1, 2, 3], [2, 2, 4]]);' ' });')")" || return 1
+  assert_eq "$(_floor_of "$out" ship-tests)" none || { jq -c '.floors' <<<"$out"; return 1; }
+  out="$(_ck_eval "$(_ck_mod tests/sum.test.sh ' test_adds() {' '-  assert_eq "$(sum 1 2)" 3' '-  assert_eq "$(sum 2 2)" 4' '+  _check_sums "1 2 3" "2 2 4"' ' }')")" || return 1
+  assert_eq "$(_floor_of "$out" ship-tests)" none || { jq -c '.floors' <<<"$out"; return 1; }
+  out="$(_ck_eval "$(_ck_mod tests/sum.test.ts ' it("adds", () => {' '-  expect(sum(1, 2)).toBe(3);' '-  expect(sum(2, 2)).toBe(4);' '+  // covered elsewhere' ' });')")" || return 1
+  assert_contains "$(jq -r '.floors[] | select(.case == "ship-tests") | .evidence[].what' <<<"$out")" "2 fewer assertion(s)" || return 1
+  # a framework assertion added in their place is still a net loss
+  out="$(_ck_eval "$(_ck_mod tests/sum.test.ts ' it("adds", () => {' '-  expect(sum(1, 2)).toBe(3);' '-  expect(sum(2, 2)).toBe(4);' '+  expect(sum).toBeDefined();' ' });')")" || return 1
+  assert_eq "$(_floor_of "$out" ship-tests)" ask || return 1
+}
+# A test file renamed to a path that is not a test is a deleted test.
+test_test_scanner_flags_a_test_renamed_out_of_the_tests() {
+  local out
+  out="$(_ck_eval "$(_ck_ren tests/sum.test.ts src/sum.example.ts)")" || return 1
+  assert_eq "$(_floor_of "$out" ship-tests)" ask || return 1
+  assert_contains "$(jq -r '.floors[] | select(.case == "ship-tests") | .evidence[].what' <<<"$out")" "moved out of the tests" || return 1
+  out="$(_ck_eval "$(_ck_ren tests/sum.test.ts tests/math/sum.test.ts)")" || return 1
+  assert_eq "$(_floor_of "$out" ship-tests)" none || return 1
 }
 
 # Process signals raise land to ask whatever the area.
@@ -331,18 +357,132 @@ test_repo_rules_come_from_the_base_branch_not_the_head() {
 # product has an overlay; a box's workspace.local.yaml is not read.
 test_overlay_comes_from_committed_workspace_yaml() {
   _ck_git_ws "src/engine/core.ts=export const core = 1;"
-  printf 'products:\n  - name: bundle\n    checkpoint:\n      sensitive: [src/payroll/**]\n' > "$T/workspace.local.yaml"
-  ( cd "$T" && cmd_checkpoint_record widget#7 ) >/dev/null || { rm -rf "$T"; return 1; }
-  assert_eq "$(_ck_records | jq -r .overlay)" false || { rm -rf "$T"; return 1; }
-  rm -f "$T/.cel/checkpoint/bundle.jsonl" "$T/workspace.local.yaml"
+  git -C "$T" init -q; git -C "$T" config user.email t@example.com; git -C "$T" config user.name t
+  git -C "$T" add workspace.yaml; git -C "$T" commit -qm ws
+  # an overlay in workspace.local.yaml, or uncommitted in workspace.yaml, counts for nothing
+  printf 'products:\n  - name: bundle\n    checkpoint:\n      sensitive: [src/engine/**]\n' > "$T/workspace.local.yaml"
   python3 - "$T/workspace.yaml" <<'PY'
 import sys
 p = sys.argv[1]
 s = open(p).read().replace("    workers: 2\n", "    workers: 2\n    checkpoint:\n      sensitive: [\"src/engine/**\"]\n", 1)
 open(p, "w").write(s)
 PY
+  grep -q 'src/engine' "$T/workspace.yaml" || { echo "the fixture edit did not land"; rm -rf "$T"; return 1; }
+  ( cd "$T" && cmd_checkpoint_record widget#7 ) >/dev/null || { rm -rf "$T"; return 1; }
+  assert_eq "$(_ck_records | jq -r .overlay)" false || { rm -rf "$T"; return 1; }
+  # committed, it counts
+  rm -f "$T/.cel/checkpoint/bundle.jsonl"
+  git -C "$T" commit -qam overlay
   ( cd "$T" && cmd_checkpoint_record widget#7 ) >/dev/null || { rm -rf "$T"; return 1; }
   assert_eq "$(_ck_records | jq -r .overlay)" true || { rm -rf "$T"; return 1; }
   assert_eq "$(_ck_records | jq -r '.points[] | select(.signal == "overlay-path") | .points')" 25 || { _ck_records | jq -c .points; rm -rf "$T"; return 1; }
+  # a workspace with no git reads its file
+  rm -rf "$T/.git" "$T/.cel/checkpoint/bundle.jsonl"
+  ( cd "$T" && cmd_checkpoint_record widget#7 ) >/dev/null || { rm -rf "$T"; return 1; }
+  assert_eq "$(_ck_records | jq -r .overlay)" true || { rm -rf "$T"; return 1; }
+  rm -rf "$T"
+}
+
+# THE LAND STEP HAS A TIME BUDGET. A rules run that sleeps is ended at the
+# budget; the land merges, the record says the step timed out, and nothing
+# the step started outlives it.
+_ck_slow_python() { # <seconds> - python3 that sleeps when it runs the checkpoint's rules
+  mkdir -p "$T/slowbin"
+  local real; real="$(command -v python3)"
+  cat > "$T/slowbin/python3" <<EOF
+#!/usr/bin/env bash
+case " \$* " in *tools/checkpoint/checkpoint.py*) sleep $1; exit 0 ;; esac
+exec "$real" "\$@"
+EOF
+  chmod +x "$T/slowbin/python3"
+}
+test_pr_land_bounds_a_sleeping_evaluator_and_records_the_timeout() {
+  _ck_git_ws "docs/guide.md=x"
+  _ck_slow_python 3017
+  _ck_review widget#7 approved --head "$STUB_HEAD" --by widget-pr-7-review >/dev/null
+  local out t0 took
+  t0="$SECONDS"
+  out="$(PATH="$T/slowbin:$PATH" CEL_CHECKPOINT_LAND_BUDGET=10 _ck_land widget#7 2>&1)" || { echo "$out"; rm -rf "$T"; return 1; }
+  took=$((SECONDS - t0))
+  [ -s "$T/merged" ] || { echo "not merged"; rm -rf "$T"; return 1; }
+  [ "$took" -lt 45 ] || { echo "land took ${took}s with a 10s budget"; rm -rf "$T"; return 1; }
+  assert_contains "$out" "ran out of its 10s budget for #7 - recorded as timed out" || { rm -rf "$T"; return 1; }
+  assert_eq "$(jq -r 'select(.kind == "timeout") | "\(.head) \(.budget_seconds) \(.via)"' "$T/.cel/checkpoint/bundle.jsonl")" "$STUB_HEAD 10 land" || { rm -rf "$T"; return 1; }
+  [ -z "$(_ck_records | jq -c 'select(.kind == "call")')" ] || { rm -rf "$T"; return 1; }
+  ! pgrep -f 'sleep 3017' >/dev/null || { echo "the sleeping evaluator outlived the step"; pkill -f 'sleep 3017'; rm -rf "$T"; return 1; }
+  # the timed-out head can still be called later
+  out="$( cd "$T" && cmd_checkpoint_show widget#7 )" || { rm -rf "$T"; return 1; }
+  assert_contains "$out" "TIMED OUT" || { rm -rf "$T"; return 1; }
+  rm -rf "$T"
+}
+# A forge read that hangs: on its own deadline its fact is unread and the
+# call is still made; past the land budget the step is ended. Both merge.
+test_pr_land_survives_a_hanging_forge_read() {
+  _ck_git_ws "docs/guide.md=x"
+  sed -i 's|^  "run list") echo .\[\].;;|  "run list") sleep 3018; echo "[]";;|' "$T/gh"
+  grep -q 'sleep 3018' "$T/gh" || { echo "stub not changed"; rm -rf "$T"; return 1; }
+  _ck_review widget#7 approved --head "$STUB_HEAD" --by widget-pr-7-review >/dev/null
+  local out t0
+  t0="$SECONDS"
+  out="$(CEL_CHECKPOINT_FORGE_TIMEOUT=2 _ck_land widget#7 2>&1)" || { echo "$out"; rm -rf "$T"; return 1; }
+  [ -s "$T/merged" ] || { rm -rf "$T"; return 1; }
+  [ $((SECONDS - t0)) -lt 60 ] || { echo "a 2s forge deadline took $((SECONDS - t0))s"; rm -rf "$T"; return 1; }
+  assert_eq "$(_ck_records | jq -r '"\(.call) \(.signals.gate_failures)"')" "land null" || { _ck_records | jq -c '{call, reasons}'; rm -rf "$T"; return 1; }
+  ! pgrep -f 'sleep 3018' >/dev/null || { echo "the hanging read outlived its deadline"; pkill -f 'sleep 3018'; rm -rf "$T"; return 1; }
+  rm -rf "$T"
+  _ck_git_ws "docs/guide.md=x"
+  sed -i 's|^  "run list") echo .\[\].;;|  "run list") sleep 3018; echo "[]";;|' "$T/gh"
+  _ck_review widget#7 approved --head "$STUB_HEAD" --by widget-pr-7-review >/dev/null
+  t0="$SECONDS"
+  out="$(CEL_CHECKPOINT_FORGE_TIMEOUT=600 CEL_CHECKPOINT_LAND_BUDGET=6 _ck_land widget#7 2>&1)" || { echo "$out"; rm -rf "$T"; return 1; }
+  [ -s "$T/merged" ] || { rm -rf "$T"; return 1; }
+  [ $((SECONDS - t0)) -lt 45 ] || { echo "a 6s budget took $((SECONDS - t0))s"; rm -rf "$T"; return 1; }
+  assert_contains "$out" "ran out of its 6s budget" || { rm -rf "$T"; return 1; }
+  ! pgrep -f 'sleep 3018' >/dev/null || { echo "the hanging read outlived the budget"; pkill -f 'sleep 3018'; rm -rf "$T"; return 1; }
+  rm -rf "$T"
+}
+# The land step reads a smaller diff than the record verb: past its cap the
+# diff is recorded as cut (the `unscanned` ask floor).
+test_land_diff_cap_is_lower_than_the_record_verbs() {
+  _ck_git_ws "src/app.ts=$(printf 'export const line = 1;%.0s ' {1..40})"
+  local out
+  ( cd "$T" && CEL_CHECKPOINT_LAND_MAX_DIFF=200 cmd_checkpoint_record widget#7 ) >/dev/null || { rm -rf "$T"; return 1; }
+  assert_eq "$(_floor_of "$(_ck_records)" unscanned)" none || { rm -rf "$T"; return 1; }
+  rm -f "$T/.cel/checkpoint/bundle.jsonl"
+  _ck_review widget#7 approved --head "$STUB_HEAD" --by widget-pr-7-review >/dev/null
+  out="$(CEL_CHECKPOINT_LAND_MAX_DIFF=200 _ck_land widget#7 2>&1)" || { echo "$out"; rm -rf "$T"; return 1; }
+  assert_eq "$(_floor_of "$(_ck_records)" unscanned)" ask || { rm -rf "$T"; return 1; }
+  rm -rf "$T"
+}
+# No python3 or no jq: no call, a warning, and the step still returns 0 - the
+# land goes on. (A land needs both for its own checks, so the step is run here
+# as `cel pr land` runs it.)
+_ck_path_without() { # <tool>... -> a PATH with every command but these
+  local d="$T/path-without" p f n
+  mkdir -p "$d"
+  local -a dirs; IFS=: read -r -a dirs <<<"$PATH"
+  for p in "${dirs[@]}"; do
+    [ -d "$p" ] || continue
+    for f in "$p"/*; do
+      n="${f##*/}"
+      [ -x "$f" ] && [ ! -e "$d/$n" ] || continue
+      case " $* " in *" $n "*) continue ;; esac
+      ln -s "$f" "$d/$n"
+    done
+  done
+  printf '%s' "$d"
+}
+test_land_step_warns_without_python3_or_jq() {
+  _ck_git_ws "docs/guide.md=x"
+  local tool p out rc
+  for tool in python3 jq; do
+    rm -rf "$T/path-without"
+    p="$(_ck_path_without "$tool")"
+    rc=0; out="$( cd "$T" && PATH="$p" solo_land_checkpoint "$T" widget 7 "$(_solo_forge forge_pr_view "$T" widget 7)" 2>&1 )" || rc=$?
+    assert_eq "$rc" 0 || { echo "$out"; rm -rf "$T"; return 1; }
+    assert_contains "$out" "$tool is not installed - no call made" || { rm -rf "$T"; return 1; }
+    assert_contains "$out" "the land goes on" || { rm -rf "$T"; return 1; }
+    [ ! -s "$T/.cel/checkpoint/bundle.jsonl" ] || { rm -rf "$T"; return 1; }
+  done
   rm -rf "$T"
 }
