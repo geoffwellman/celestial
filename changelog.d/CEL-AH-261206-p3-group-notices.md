@@ -3,7 +3,7 @@
 - `cel decide list` shows one asker's asks in one workspace that share a `--group-key` (questions apart from notices) as one entry: a line with their count, each ask under it, then the newest ask's card. `--json` gives each such record `group: {key, count, ids}` and keeps the group together. Another asker's ask under the same key, or a question beside a notice, stays an entry of its own. A notice reads `NOTICE (<kind>)`.
 
 ### Changed
-- A Rex restart or upgrade that brought every agent back is a routine notice for the owner (`restart`), not an escalation to root; one that left an agent down still goes to root as a blocker.
+- A plain Rex restart or upgrade (a server answering) that brought every agent back, or a later try that brought one back, is a routine notice for the owner (`restart`), not an escalation to root. A Rex server that had died with none running, or a box reboot, still goes to root whoever came back, and one that left an agent down still goes to root as a blocker.
 - Sandbox spend passing another USD 50 is a routine notice for the owner (`spend`, one group per month) instead of an escalation to root; reaching the monthly ceiling still escalates to root.
 - The steward's daily "open owner decision(s)" line and its stale-decision reminder skip routine notices, and the reminder says asks sharing a group key as one line with their count and ids. A routine notice no longer holds an orchestrator alert as if it were a card asking the owner.
 - The Focus Flow decide bridge does not mirror routine notices (they would flood the owner's Inbox).
