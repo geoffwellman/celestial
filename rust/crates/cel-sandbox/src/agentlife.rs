@@ -446,7 +446,11 @@ fn wip_files_max() -> u64 {
 /// so no inference is ever why a stopped sandbox runs.
 pub async fn save(p: &Any, r: &Receipt, pid: &str, infer: bool) -> Saved {
     let inferred;
-    let found = if infer { infer_host_repo(p, r, pid).await } else { None };
+    let found = if infer {
+        infer_host_repo(p, r, pid).await
+    } else {
+        None
+    };
     let r = match found {
         Some((repo, from)) => match receipt::update(&r.id, |x| {
             if x.life.host_repo.is_none() {
@@ -456,7 +460,10 @@ pub async fn save(p: &Any, r: &Receipt, pid: &str, infer: bool) -> Saved {
             Ok(())
         }) {
             Ok(x) => {
-                eprintln!("cel sandbox: {}: its host checkout is {repo} (host_repo_from {from})", r.id);
+                eprintln!(
+                    "cel sandbox: {}: its host checkout is {repo} (host_repo_from {from})",
+                    r.id
+                );
                 inferred = x;
                 &inferred
             }
