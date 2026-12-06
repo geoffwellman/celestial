@@ -5,6 +5,23 @@ source "$CEL_ROOT/lib/common.sh"
 source "$CEL_ROOT/lib/update.sh"
 source "$CEL_ROOT/lib/run.sh"
 source "$CEL_ROOT/tests/lib/orch-stub.sh"
+source "$CEL_ROOT/tests/lib/rt-fixture.sh"
+
+# The steward's stale_orchestrators step (native Rust) against this fake box:
+# the build is $T/build (else abc1234) through the bridge's suite seam, and
+# the tick finds a gh of its own beside the stub herdr. What it raised is
+# read back from the mailbox, one line per word said.
+_stale_step() {
+  rt_fixture_install || return 1
+  printf '#!/bin/sh\nexit 0\n' > "$T/bin/gh"; chmod +x "$T/bin/gh"
+  printf '_CEL_VERSION=1\ncel_build_sha() { cat "%s/build" 2>/dev/null || printf abc1234; }\n' "$T" > "$T/stubs.sh"
+  CEL_STEWARD_STATE="$T/steward-state" CEL_BRIDGE_TEST_STUBS="$T/stubs.sh" \
+    "$CEL_ROOT/bin/cel" steward --step stale_orchestrators >/dev/null 2>&1
+}
+_stale_raised() {
+  jq -r 'select(.from == "steward" and .to == "root" and (.message | startswith("steward: after the update"))) | .message' \
+    "$T/inbox/alpha.jsonl" 2>/dev/null
+}
 
 # The line `cel agent start` would launch now, as argv.
 _current_argv() {
@@ -63,34 +80,29 @@ test_doctor_lists_a_stale_orchestrator() {
 }
 
 test_steward_reports_stale_orchestrators_once_per_build() {
-  source "$CEL_ROOT/lib/steward.sh"
   orch_stub_setup omp
   export CEL_UPDATE_DIR="$T/upd" CEL_INBOX_DIR="$T/inbox"
   orch_stub_roster widget-orch "$T/ws/repos/widget" idle "$T/s.jsonl"
   orch_stub_proc 100 widget-orch "$T/ws" omp
-  _steward_raise() { printf '%s|%s\n' "$1" "$4" >> "$T/raised"; }
-  _steward_stale_orchestrators >/dev/null
-  _steward_stale_orchestrators >/dev/null
-  assert_eq "$(wc -l < "$T/raised" | tr -d ' ')" "1"
-  assert_contains "$(cat "$T/raised")" "alpha|steward: after the update"
-  unset CEL_UPDATE_DIR; orch_stub_teardown
+  _stale_step; _stale_step
+  assert_eq "$(_stale_raised | wc -l | tr -d ' ')" "1"
+  assert_contains "$(_stale_raised)" "steward: after the update to abc1234, widget-orch runs an older launch line"
+  unset CEL_UPDATE_DIR CEL_INBOX_DIR; orch_stub_teardown
 }
 
 # The report marker is written only when something was stale, so an
 # orchestrator that goes stale LATER in the same build is still reported.
 test_steward_reports_an_orchestrator_that_goes_stale_later_in_the_build() {
-  source "$CEL_ROOT/lib/steward.sh"
   orch_stub_setup omp
   export CEL_UPDATE_DIR="$T/upd" CEL_INBOX_DIR="$T/inbox"
   printf '{"result":{"agents":[]}}\n' > "$T/roster.json"
-  _steward_raise() { printf '%s|%s\n' "$1" "$4" >> "$T/raised"; }
-  _steward_stale_orchestrators >/dev/null
-  [ ! -s "$T/raised" ] || { echo "raised with nothing stale"; orch_stub_teardown; return 1; }
+  _stale_step
+  assert_eq "$(_stale_raised)" "" || { echo "raised with nothing stale"; orch_stub_teardown; return 1; }
   orch_stub_roster widget-orch "$T/ws/repos/widget" idle "$T/s.jsonl"
   orch_stub_proc 100 widget-orch "$T/ws" omp
-  _steward_stale_orchestrators >/dev/null
-  assert_contains "$(cat "$T/raised" 2>/dev/null)" "widget-orch runs an older launch line"
-  unset CEL_UPDATE_DIR; orch_stub_teardown
+  _stale_step
+  assert_contains "$(_stale_raised)" "widget-orch runs an older launch line"
+  unset CEL_UPDATE_DIR CEL_INBOX_DIR; orch_stub_teardown
 }
 
 # ...and a flag the current launch no longer carries is stale too.
@@ -527,28 +539,23 @@ test_a_cached_kept_verdict_follows_the_session() {
 # ONCE PER CHANGE, NOT PER BUILD: every `cel update` is a new build, and an
 # unchanged difference is not said again after it. A new difference is.
 test_steward_says_an_unchanged_difference_once_across_updates() {
-  source "$CEL_ROOT/lib/steward.sh"
   orch_stub_setup omp
   export CEL_UPDATE_DIR="$T/upd" CEL_INBOX_DIR="$T/inbox"
   orch_stub_roster widget-orch "$T/ws/repos/widget" idle "$T/s.jsonl"
   local -a argv; mapfile -t argv < <(_current_argv)
   orch_stub_proc 100 widget-orch "$T/ws" "${argv[@]}" --retired-flag
-  _steward_raise() { printf '%s|%s\n' "$1" "$4" >> "$T/raised"; }
   local b
   for b in aaaaaaa bbbbbbb ccccccc; do
-    # shellcheck disable=SC2329 # read by lib/version.sh cel_build_sha
-    git() { if [ "${3:-}" = rev-parse ] && [ "${4:-}" = --short ]; then printf '%s\n' "$b"; else command git "$@"; fi; }
-    _steward_stale_orchestrators >/dev/null
+    printf '%s' "$b" > "$T/build"
+    _stale_step
   done
-  unset -f git
-  assert_eq "$(wc -l < "$T/raised" | tr -d ' ')" "1"
-  assert_contains "$(cat "$T/raised")" "extra: --retired-flag"
+  assert_eq "$(_stale_raised | wc -l | tr -d ' ')" "1"
+  assert_contains "$(_stale_raised)" "extra: --retired-flag"
   # a different difference from the same agent is news, said once
   orch_stub_proc 100 widget-orch "$T/ws" "${argv[@]}" --other-flag
-  _steward_stale_orchestrators >/dev/null
-  _steward_stale_orchestrators >/dev/null
-  assert_eq "$(wc -l < "$T/raised" | tr -d ' ')" "2"
-  assert_contains "$(sed -n 2p "$T/raised")" "extra: --other-flag"
+  _stale_step; _stale_step
+  assert_eq "$(_stale_raised | wc -l | tr -d ' ')" "2"
+  assert_contains "$(_stale_raised | sed -n 2p)" "extra: --other-flag"
   assert_eq "$(wc -l < "$CEL_UPDATE_DIR/orch-stale-reported" | tr -d ' ')" "1"
-  unset CEL_UPDATE_DIR; orch_stub_teardown
+  unset CEL_UPDATE_DIR CEL_INBOX_DIR; orch_stub_teardown
 }

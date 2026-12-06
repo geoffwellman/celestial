@@ -12,9 +12,11 @@ use cel_proc::bridge::Reply;
 
 pub(crate) mod hooks;
 pub(crate) mod mail_sweep;
+pub(crate) mod orch;
 pub(crate) mod quota;
 pub(crate) mod ready;
 pub(crate) mod review;
+pub(crate) mod rex;
 pub(crate) mod unledgered;
 
 /// A step's early end: the bridge died (the tick ends with its status).

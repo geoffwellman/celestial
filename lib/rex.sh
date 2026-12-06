@@ -1759,13 +1759,15 @@ rex_upgrade_candidate() {
 
 # Every live managed Rex launch, with what the upgrade needs to know about it.
 # Sets _REX_PLAN (TSV name/pid/pid-start), _REX_BUSY (names not idle),
-# _REX_HELD ("name: why" for launches that could not be resumed) and
-# _REX_FOREIGN (sessions on the server that are not a live managed launch: a
-# server stop would end them, and nothing would bring them back). rc 1 when
-# a receipt is unreadable, 2 when the server's session list is.
+# _REX_HELD ("name: why" for launches that could not be resumed),
+# _REX_REVIEWERS (live reviewers: never resumed, so a restart would end their
+# review - each retires on its own when its PR merges) and _REX_FOREIGN
+# (sessions on the server that are not a live managed launch: a server stop
+# would end them, and nothing would bring them back). rc 1 when a receipt is
+# unreadable, 2 when the server's session list is.
 _rex_upgrade_plan() {
   local f name status veto managed='' j
-  _REX_PLAN=""; _REX_BUSY=""; _REX_HELD=""; _REX_FOREIGN=""
+  _REX_PLAN=""; _REX_BUSY=""; _REX_HELD=""; _REX_REVIEWERS=""; _REX_FOREIGN=""
   for f in "$(_rex_state)"/*.json; do
     [ -f "$f" ] || continue
     _rex_receipt_valid "$f" || return 1
@@ -1774,7 +1776,11 @@ _rex_upgrade_plan() {
     status="$(jq -r '.agent_status // "unknown"' "$f")"
     [ "$status" = idle ] || _REX_BUSY+="${_REX_BUSY:+, }$name ($status)"
     veto="$(_rex_resume_veto "$f")"
-    [ -z "$veto" ] || _REX_HELD+="${_REX_HELD:+; }$name: $(_rex_one_line <<<"$veto")"
+    if [ -n "$veto" ] && [ "$(jq -r '.role // ""' "$f")" = reviewer ]; then
+      _REX_REVIEWERS+="${_REX_REVIEWERS:+, }$name (would be lost; retires when its PR merges)"
+    elif [ -n "$veto" ]; then
+      _REX_HELD+="${_REX_HELD:+; }$name: $(_rex_one_line <<<"$veto")"
+    fi
     _REX_PLAN+="$(jq -r --arg n "$name" '[$n, (.pid | tostring), .pid_start] | @tsv' "$f")"$'\n'
     managed+="$(jq -r '.rex_session // ""' "$f")"$'\n'
   done
@@ -1813,9 +1819,12 @@ _rex_wait_instance() { # <instance-to-leave|""> <present 0|1> -> instance; bound
 #                                               found something changed
 #                                    record     every check passed; the agents
 #                                               to restore could not be recorded
-#   blocked\t<candidate>\t<why>    skipped until a person acts (an agent that could
+#   blocked\t<candidate>\t<why>[\t<code>]
+#                                  skipped until a person acts (an agent that could
 #                                  not be resumed, a session Celestial does not
-#                                  manage, an unreadable receipt or session list)
+#                                  manage, an unreadable receipt or session list).
+#                                  <code> "reviewers": live reviewers are all that
+#                                  is in the way - each retires when its PR merges
 #   failed\t<candidate>\t<why>     apt did not install it; nothing was stopped
 #   upgraded\t<from>\t<to>\t<who restarted the server>
 # then, after an upgrade, the restore's server and agent rows (see above).
@@ -1842,12 +1851,21 @@ rex_upgrade_round() {
     fi
     if [ -n "$_REX_HELD" ]; then
       _rex_generation_unlock
-      printf 'blocked\t%s\tthese Rex agents could not be resumed after a server restart: %s\n' "$cand" "$_REX_HELD"; return 0
+      printf 'blocked\t%s\tthese Rex agents could not be resumed after a server restart: %s%s\n' "$cand" "$_REX_HELD" \
+        "${_REX_REVIEWERS:+; and these live reviewers: $_REX_REVIEWERS}"; return 0
     fi
     # A server stop ends EVERY session, and only managed launches come back.
     if [ -n "$_REX_FOREIGN" ]; then
       _rex_generation_unlock
-      printf 'blocked\t%s\tthe Rex server holds sessions Celestial does not manage, which a restart would end: %s\n' "$cand" "$_REX_FOREIGN"; return 0
+      printf 'blocked\t%s\tthe Rex server holds sessions Celestial does not manage, which a restart would end: %s%s\n' "$cand" "$_REX_FOREIGN" \
+        "${_REX_REVIEWERS:+; and these live reviewers: $_REX_REVIEWERS}"; return 0
+    fi
+    # A live reviewer never resumes: a restart would end its review. Nothing a
+    # person does sooner changes that, so the code says so (the steward says
+    # it once, not again for every rex version that comes out meanwhile).
+    if [ -n "$_REX_REVIEWERS" ]; then
+      _rex_generation_unlock
+      printf 'blocked\t%s\ta restart would end these live reviewers: %s\treviewers\n' "$cand" "$_REX_REVIEWERS"; return 0
     fi
     [ -n "$_REX_BUSY" ] || break
     if [ "$SECONDS" -ge "$deadline" ]; then
@@ -1863,9 +1881,9 @@ rex_upgrade_round() {
     printf 'waiting\t%s\tanother agent launch holds admission\tadmission\n' "$cand"; return 0
   fi
   local _RUN_ADMISSION_FD="$lock"
-  if ! _rex_upgrade_plan || [ -n "$_REX_HELD$_REX_BUSY$_REX_FOREIGN" ]; then
+  if ! _rex_upgrade_plan || [ -n "$_REX_HELD$_REX_BUSY$_REX_FOREIGN$_REX_REVIEWERS" ]; then
     exec {lock}>&-; _rex_generation_unlock
-    printf 'waiting\t%s\tsomething changed at the last check: %s\trechecked\n' "$cand" "${_REX_BUSY:-${_REX_HELD:-${_REX_FOREIGN:-unreadable inventory}}}"; return 0
+    printf 'waiting\t%s\tsomething changed at the last check: %s\trechecked\n' "$cand" "${_REX_BUSY:-${_REX_HELD:-${_REX_FOREIGN:-${_REX_REVIEWERS:-unreadable inventory}}}}"; return 0
   fi
   local oldstatus oldrec=""
   oldstatus="$(_rex_server_status || true)"
@@ -1938,9 +1956,10 @@ cmd_sessions() {
             printf 'no newer rex from %s\n' "$_REX_ORIGIN"
           fi
           _rex_upgrade_plan || die 'cel agent rex-upgrade: a Rex receipt or the Rex session list is unreadable'
-          printf 'busy: %s\nnot resumable: %s\nunmanaged sessions a restart would end: %s\n' \
-            "${_REX_BUSY:-none}" "${_REX_HELD:-none}" "${_REX_FOREIGN:-none}" ;;
-        '') _steward_rex_upgrade ;;
+          printf 'busy: %s\nnot resumable: %s\nlive reviewers a restart would end: %s\nunmanaged sessions a restart would end: %s\n' \
+            "${_REX_BUSY:-none}" "${_REX_HELD:-none}" "${_REX_REVIEWERS:-none}" "${_REX_FOREIGN:-none}" ;;
+        # One round now: the steward's own step, under its tick claim.
+        '') exec "$CEL_ROOT/bin/cel" steward --step rex_upgrade ;;
         *) die 'usage: cel agent rex-upgrade [--check]' ;;
       esac ;;
     --json) cel_agent_list ;;

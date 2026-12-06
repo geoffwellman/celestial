@@ -16,6 +16,9 @@
 # what is compared.
 # Retire a step's parity test when its rules change on purpose: it pins the
 # port, not the rules.
+# SP_BASE is the commit the R1b steps were last bash at; a test file whose
+# steps were ported later sets it, after sourcing this, to the commit before
+# its own port (each test runs in a shell of its own).
 SP_BASE=fe250f4ff62a278dbf789e74dd5e4d8da96029f5
 
 # The fixture box: everything a step reads or writes, under $SP_FX. Sets T.
@@ -149,6 +152,12 @@ sp_old() { # <out dir> <step>
       quota) _steward_quota ;;
       inbox_hooks) _steward_inbox_hooks ;;
       unledgered_report) _serve_unledgered_report ;;
+      rex_generation) _steward_rex_generation ;;
+      rex_upgrade) _steward_rex_upgrade ;;
+      rex_agents_down) _steward_rex_agents_down ;;
+      orch_pool) _steward_orch_pool ;;
+      orchestrators) roster; _steward_orchestrators "$agents" ;;
+      stale_orchestrators) _steward_stale_orchestrators ;;
       *) echo "sp_old: no step $SP_STEP" >&2; exit 2 ;;
     esac' >"$o/out" 2>"$o/err" || rc=$?
   printf '%s\n' "$rc" > "$o/rc"
@@ -187,7 +196,8 @@ sp_snapshot() { # <out dir>
     }' "$f" >> "$o/mail"
   done
   : > "$o/state"
-  for f in "${CEL_STEWARD_STATE%/*}"/* "$CEL_SERVE_STATE"/unledgered-reported.json; do
+  for f in "${CEL_STEWARD_STATE%/*}"/* "$CEL_SERVE_STATE"/unledgered-reported.json \
+      "$XDG_DATA_HOME"/cel/update/orch-stale-reported; do
     [ -f "$f" ] || continue
     case "$f" in *.lock) continue ;; esac
     printf '== %s\n' "${f##*/}" >> "$o/state"

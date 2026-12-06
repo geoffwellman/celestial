@@ -121,9 +121,9 @@ test_steward_orch_dir_prefers_a_declared_product() {
   rm -rf "$T"
 }
 
-# --- ensuring orchestrators ------------------------------------------------
-# Starting a declared `orchestrator: auto` product is mechanical, so the
-# steward does it the same way it ensures a dashboard.
+# --- an orchestrator's workspace ---------------------------------------------
+# The orchestrator steps themselves are native (tests/steward-orch.test.sh);
+# this box is what the owner-card, clear and decide tests below read.
 _orch_fixture() { # [roster-json]
   T="$(mktemp -d)"
   export HOME="$T/home"; mkdir -p "$HOME"
@@ -150,137 +150,30 @@ YAML
   LIVE_ROSTER='{"result":{"agents":[{"name":"bundle-orch","agent_status":"idle","pane_id":"w:p2"}]}}'
 }
 
-test_steward_starts_an_auto_orchestrator_once_per_window() {
-  _orch_fixture
-  local out; out="$(_steward_orchestrators "$ROSTER")"
-  assert_contains "$out" "bundle"
-  assert_eq "$(cat "$T/launched")" "bundle alpha"
-  # a second tick inside the 30 minute window must not launch again
-  _steward_orchestrators "$ROSTER" >/dev/null
-  assert_eq "$(wc -l < "$T/launched")" "1"
-  rm -rf "$T"
-}
-
-test_steward_leaves_live_manual_and_unknown_orchestrators_alone() {
-  _orch_fixture
-  _steward_orchestrators "$LIVE_ROSTER" >/dev/null   # bundle-orch already up
-  assert_eq "$(cat "$T/launched")" ""
-  # `lone` is manual and is never started, live or not
-  assert_eq "$(grep -c lone "$T/launched" || true)" "0"
-  rm -rf "$T"
-}
-
-# Herdr unreachable reads as an empty roster, and an empty roster is not
-# evidence that anyone died.
-test_steward_starts_nothing_when_the_roster_is_empty() {
-  _orch_fixture
-  _steward_orchestrators '{"result":{"agents":[]}}' >/dev/null
-  assert_eq "$(cat "$T/launched")" ""
-  rm -rf "$T"
-}
-
-test_steward_reports_a_failed_orchestrator_launch() {
-  _orch_fixture
-  local out; out="$(STUB_LAUNCH_RC=1 _steward_orchestrators "$ROSTER")"
-  assert_contains "$out" "bundle"
-  assert_contains "$out" "✗"
-  rm -rf "$T"
-}
-
-# ONE LOGIN RUNS A PRODUCT. An auto product whose products[].home is another
-# person - or any home, on a login that names no person - is not this box's
-# to start: the steward starts nothing, says nothing and raises nothing.
-test_steward_skips_a_product_whose_home_is_another_login_silently() {
-  _orch_fixture
-  RAISED="$T/raised"; : > "$RAISED"
-  _steward_raise() { printf '%s|%s|%s|%s\n' "$1" "$2" "$3" "$4" >> "$RAISED"; }
-  sed -i 's/orchestrator: auto}/orchestrator: auto, home: sam}/' "$T/alpha/workspace.yaml"
-  printf 'people:\n  - {id: sam, login: sam-example}\n  - {id: jo, login: jo-example}\n' >> "$T/alpha/workspace.yaml"
-  local me out
-  for me in jo -; do
-    rm -f "$T/alpha/workspace.local.yaml"
-    [ "$me" = - ] || printf 'me: %s\n' "$me" > "$T/alpha/workspace.local.yaml"
-    : > "$T/state"
-    out="$(STUB_LAUNCH_RC=1 _steward_orchestrators "$ROSTER" 2>&1)"
-    assert_eq "$(cat "$T/launched")" "" || { rm -rf "$T"; return 1; }
-    ! printf '%s' "$out" | grep -q bundle \
-      || { echo "the steward spoke about a product that is not this login's ($me): $out"; rm -rf "$T"; return 1; }
-    assert_eq "$(cat "$RAISED")" "" || { rm -rf "$T"; return 1; }
-    assert_eq "$(_steward_rows)" "0" || { rm -rf "$T"; return 1; }
-  done
-  # ...and on the home login it starts as before
-  printf 'me: sam\n' > "$T/alpha/workspace.local.yaml"
-  _steward_orchestrators "$ROSTER" >/dev/null
-  assert_eq "$(cat "$T/launched")" "bundle alpha"
-  rm -rf "$T"
-}
-# A fault raised before the home was set comes down once it is set.
-test_steward_clears_an_old_start_fault_for_a_product_now_homed_elsewhere() {
-  _orch_fixture
-  _steward_raise alpha "orch-ensure-bundle" blocked "steward: alpha/bundle resolves orchestrator: auto and bundle-orch will not start"
-  sed -i 's/orchestrator: auto}/orchestrator: auto, home: sam}/' "$T/alpha/workspace.yaml"
-  printf 'people:\n  - {id: sam, login: sam-example}\n' >> "$T/alpha/workspace.yaml"
-  printf 'me: jo\n' > "$T/alpha/workspace.local.yaml"
-  _steward_orchestrators "$ROSTER" >/dev/null 2>&1
-  ! cmd_inbox open --for root --workspace alpha 2>/dev/null | grep -q 'bundle-orch will not start' \
-    || { echo "the stale start fault is still open"; rm -rf "$T"; return 1; }
-  assert_eq "$(cat "$T/launched")" ""
-  rm -rf "$T"
-}
-# THE OWNER TURNED IT OFF ON THIS BOX. A workspace.local.yaml
-# `orchestrator: manual` over a committed auto: the steward starts nothing,
-# raises nothing, and an old start fault comes down naming the local file.
-test_steward_honours_a_local_manual_over_a_committed_auto() {
-  _orch_fixture
-  export CEL_YAML_CACHE="$T/cache"
-  _steward_raise alpha "orch-ensure-bundle" blocked "steward: alpha/bundle resolves orchestrator: auto and bundle-orch will not start"
-  printf 'products:\n  - name: bundle\n    orchestrator: manual\n' > "$T/alpha/workspace.local.yaml"
-  local out; out="$(_steward_orchestrators "$ROSTER" 2>&1)"
-  assert_eq "$(cat "$T/launched")" "" || { rm -rf "$T"; return 1; }
-  ! cmd_inbox open --for root --workspace alpha 2>/dev/null | grep -q 'bundle-orch will not start' \
-    || { echo "the start fault is still open"; rm -rf "$T"; return 1; }
-  grep -rq "manual via workspace.local.yaml" "$CEL_INBOX_DIR" \
-    || { echo "the fault did not come down naming workspace.local.yaml: $out"; rm -rf "$T"; return 1; }
-  # ...and a local auto over the committed manual `lone` starts nothing
-  printf 'products:\n  - name: lone\n    orchestrator: auto\n' > "$T/alpha/workspace.local.yaml"
-  : > "$T/state"; : > "$T/launched"
-  _steward_orchestrators "$ROSTER" >/dev/null 2>&1
-  assert_eq "$(grep -c lone "$T/launched" || true)" "0"
-  unset CEL_YAML_CACHE
-  rm -rf "$T"
-}
-# With no people:, home: or me: the steward starts the auto product as
-# before; a me: alone changes nothing.
-test_steward_without_home_keys_is_unchanged() {
-  _orch_fixture
-  printf 'me: jo\n' > "$T/alpha/workspace.local.yaml"
-  _steward_orchestrators "$ROSTER" >/dev/null
-  assert_eq "$(cat "$T/launched")" "bundle alpha"
-  rm -rf "$T"
-}
-
 # A PRODUCT'S LEAD is kept up beside its product's agent where the product
 # opts in (lead: true) and that agent is one the steward keeps up
 # (orchestrator: auto) - and nowhere else: no lead: true, or a manual
-# product, starts nothing and says nothing.
+# product, starts nothing and says nothing. (The native orchestrators step
+# asks _steward_leads once the products' agents are done; steward-orch.test.sh
+# shows it does.)
 test_steward_keeps_an_opted_in_lead_up_and_leaves_others_alone() {
   _orch_fixture
   : > "$T/leads"
   _steward_launch_lead() { printf '%s %s\n' "$1" "$2" >> "$T/leads"; return "${STUB_LEAD_RC:-0}"; }
-  _steward_orchestrators "$ROSTER" >/dev/null 2>&1
+  _steward_leads "$ROSTER" >/dev/null 2>&1
   assert_eq "$(cat "$T/leads")" "" || { echo "started a lead no product asked for"; rm -rf "$T"; return 1; }
   # both opt in; only the auto product's lead is the steward's to start
   sed -i 's/orchestrator: auto}/orchestrator: auto, lead: true}/; s/orchestrator: manual}/orchestrator: manual, lead: true}/' "$T/alpha/workspace.yaml"
   : > "$T/state"
-  local out; out="$(_steward_orchestrators "$ROSTER" 2>&1)"
+  local out; out="$(_steward_leads "$ROSTER" 2>&1)"
   assert_eq "$(cat "$T/leads")" "bundle alpha" || { rm -rf "$T"; return 1; }
   assert_contains "$out" "started bundle-lead" || { rm -rf "$T"; return 1; }
   # once per half hour, like the product agent
-  _steward_orchestrators "$ROSTER" >/dev/null 2>&1
+  _steward_leads "$ROSTER" >/dev/null 2>&1
   assert_eq "$(wc -l < "$T/leads" | tr -d ' ')" "1" || { rm -rf "$T"; return 1; }
   # a live lead is left alone
   : > "$T/state"; : > "$T/leads"
-  _steward_orchestrators '{"result":{"agents":[{"name":"bundle-orch","agent_status":"idle","pane_id":"w:p2"},{"name":"bundle-lead","agent_status":"idle","pane_id":"w:p3"}]}}' >/dev/null 2>&1
+  _steward_leads '{"result":{"agents":[{"name":"bundle-orch","agent_status":"idle","pane_id":"w:p2"},{"name":"bundle-lead","agent_status":"idle","pane_id":"w:p3"}]}}' >/dev/null 2>&1
   assert_eq "$(cat "$T/leads")" "" || { echo "started a second lead over a live one"; rm -rf "$T"; return 1; }
   # one that will not start is raised to root, and comes down once the
   # product no longer asks for a lead
@@ -304,95 +197,6 @@ _owner_card() { # <ws> <id> <title> <blocks>
 }
 _steward_rows() { jq -c 'select(.from == "steward")' "$CEL_INBOX_DIR/alpha.jsonl" 2>/dev/null | wc -l | tr -d ' '; }
 
-# A launch that keeps failing is retried every half hour; root hears about it
-# once, not on every retry.
-test_steward_orchestrator_alert_is_raised_once_per_change() {
-  _orch_fixture
-  STUB_LAUNCH_RC=1 _steward_orchestrators "$ROSTER" >/dev/null 2>&1
-  : > "$T/state"   # the half-hour retry window has passed
-  STUB_LAUNCH_RC=1 _steward_orchestrators "$ROSTER" >/dev/null 2>&1
-  assert_eq "$(wc -l < "$T/launched" | tr -d ' ')" "2"
-  assert_eq "$(_steward_rows)" "1"
-  assert_contains "$(cmd_inbox open --for root --workspace alpha)" "bundle-orch will not start"
-  rm -rf "$T"
-}
-
-# THE OWNER ALREADY HAS THE QUESTION. While an open `cel decide` card names the
-# agent that will not start, the alert stays down - and one raised before the
-# card was filed comes down saying which card holds it. When the card closes,
-# a launch that still fails is an alert again.
-test_steward_orchestrator_alert_waits_while_an_owner_card_covers_it() {
-  _orch_fixture
-  STUB_LAUNCH_RC=1 _steward_orchestrators "$ROSTER" >/dev/null 2>&1
-  assert_contains "$(cmd_inbox open --for root --workspace alpha)" "will not start"
-  _owner_card alpha 1700000000000000001 "Restore Bundle solo agent through the gateway" \
-    "Main Bundle solo agent taking turns; not the separate lane"
-  : > "$T/state"
-  local out; out="$(STUB_LAUNCH_RC=1 _steward_orchestrators "$ROSTER" 2>&1)"
-  assert_contains "$out" "1700000000000000001"
-  assert_eq "$(cmd_inbox open --for root --workspace alpha)" ""
-  local rows; rows="$(_steward_rows)"
-  : > "$T/state"
-  STUB_LAUNCH_RC=1 _steward_orchestrators "$ROSTER" >/dev/null 2>&1
-  assert_eq "$(_steward_rows)" "$rows"
-  printf '{"id":"1700000000000000009","ts":"2026-11-02T00:00:00+00:00","kind":"resolution","ref":"1700000000000000001","by":"owner","to":"root","message":"answered"}\n' \
-    >> "$CEL_INBOX_DIR/alpha.jsonl"
-  : > "$T/state"
-  STUB_LAUNCH_RC=1 _steward_orchestrators "$ROSTER" >/dev/null 2>&1
-  assert_contains "$(cmd_inbox open --for root --workspace alpha)" "bundle-orch will not start"
-  rm -rf "$T"
-}
-
-# A card covers the agent it names as a name of its own, or the product's own
-# agent ("<Product> orchestrator", "<Product> solo agent"); a card about
-# another agent of the same product, a longer-named agent or something else
-# of the product's covers neither. Two auto products, so every card is also
-# checked against the agent it must NOT hide.
-test_steward_orchestrator_alert_is_covered_only_by_a_card_naming_that_agent() {
-  local title blocks covers open p n=0
-  # The cases arrive on their own descriptor, so nothing the sweep runs can
-  # read them off stdin and leave a case untested.
-  while IFS='|' read -r -u 3 title blocks covers; do
-    n=$((n + 1))
-    _orch_fixture
-    cat > "$T/alpha/workspace.yaml" <<YAML
-name: alpha
-tickets: {system: linear, trigger_state: Ready}
-products:
-  - {name: bundle, repos: [widget], orchestrator: auto}
-  - {name: slot, repos: [gadget], orchestrator: auto}
-repos:
-  - {name: widget, url: "git@github.com:someone/widget.git", prefix: WG, linear_team: ALPHA}
-  - {name: gadget, url: "git@github.com:someone/gadget.git", prefix: OT, linear_team: ALPHA}
-YAML
-    _owner_card alpha 1700000000000000001 "$title" "$blocks"
-    STUB_LAUNCH_RC=1 _steward_orchestrators "$ROSTER" >/dev/null 2>&1
-    open="$(cmd_inbox open --for root --workspace alpha)"
-    for p in bundle slot; do
-      if [ "$p" = "$covers" ]; then
-        case "$open" in *"$p-orch will not start"*)
-          echo "card '$title | $blocks' should cover $p-orch: $open"; rm -rf "$T"; return 1 ;; esac
-      else
-        case "$open" in *"$p-orch will not start"*) ;; *)
-          echo "card '$title | $blocks' hid $p-orch: $open"; rm -rf "$T"; return 1 ;; esac
-      fi
-    done
-    rm -rf "$T"
-  done 3<<'CASES'
-Restore Bundle solo agent through the gateway|Main Bundle solo agent taking turns; not the working Slot Builder lane|bundle
-Gateway route for the main lane|bundle-orch taking turns|bundle
-Bundle orchestrator credentials|nothing else|bundle
-Slot orchestrator credentials||slot
-bundle-slot-builder lane stuck|bundle-slot-builder taking turns|none
-bundle-slot-orch wont start||none
-slot-orchestrator stuck||none
-Bundle slot builder agent|the slot builder lane|none
-Bundle pricing page copy|the pricing page|none
-Widget agent credentials|widget-orch taking turns|none
-CASES
-  assert_eq "$n" "10"
-}
-
 # Names are matched literally: a product name is never a pattern.
 test_steward_owner_card_matches_names_literally() {
   _orch_fixture
@@ -412,48 +216,6 @@ _stale_launch_fixture() {
     return 0
   }
 }
-_stale_launch_message() {
-  local id; id="$(_inbox_open_fp alpha orch-stale steward root)"
-  jq -rs --arg id "$id" '[.[] | select(.id == $id or (.kind == "update" and .ref == $id)) | .message] | last // ""' "$CEL_INBOX_DIR/alpha.jsonl"
-}
-
-test_steward_launch_alert_waits_for_owner_then_reopens_in_same_build() {
-  _stale_launch_fixture
-  _steward_stale_orchestrators >/dev/null
-  assert_contains "$(_stale_launch_message)" "bundle-orch runs an older launch line"
-  _owner_card alpha 1700000000000000001 "Keep bundle-orch on its chosen model" "bundle-orch model choice"
-  _steward_stale_orchestrators >/dev/null
-  assert_eq "$(_inbox_open_fp alpha orch-stale steward root)" ""
-  local rows; rows="$(_steward_rows)"
-  _steward_stale_orchestrators >/dev/null
-  # Losing the report cache must not bypass an open owner card.
-  rm -f "$CEL_UPDATE_DIR/orch-stale-reported"
-  _steward_stale_orchestrators >/dev/null
-  assert_eq "$(_steward_rows)" "$rows"
-  printf '{"id":"1700000000000000009","ts":"2026-11-02T00:00:00+00:00","kind":"resolution","ref":"1700000000000000001","by":"owner","to":"root","message":"answered"}\n' >> "$CEL_INBOX_DIR/alpha.jsonl"
-  _steward_stale_orchestrators >/dev/null
-  assert_contains "$(_stale_launch_message)" "bundle-orch runs an older launch line"
-  rm -rf "$T"
-}
-
-test_steward_launch_card_does_not_hide_another_stale_agent() {
-  _stale_launch_fixture
-  SECOND_STALE_AGENT=1
-  _steward_stale_orchestrators >/dev/null
-  assert_contains "$(_stale_launch_message)" "bundle-orch runs an older launch line"
-  assert_contains "$(_stale_launch_message)" "lone-orch runs an older launch line"
-  _owner_card alpha 1700000000000000001 "Keep bundle-orch on its chosen model" "bundle-orch model choice"
-  _steward_stale_orchestrators >/dev/null
-  local message; message="$(_stale_launch_message)"
-  assert_contains "$message" "lone-orch runs an older launch line"
-  if [[ "$message" == *bundle-orch* ]]; then
-    echo "covered agent remained in the active launch warning: $message"; return 1
-  fi
-  local rows; rows="$(_steward_rows)"
-  _steward_stale_orchestrators >/dev/null
-  assert_eq "$(_steward_rows)" "$rows"
-  rm -rf "$T"
-}
 
 # CLEARED ONCE PER CHANGE. A mailbox from before roll-up holds several open
 # launch items under the one key. Taking down one per tick said `cleared:`
@@ -468,25 +230,6 @@ _stale_cleared_count() {
   jq -s '[.[] | select(.from == "steward" and .kind == "status"
           and (.message | startswith("cleared: stale launch differences in alpha")))] | length' \
     "$CEL_INBOX_DIR/alpha.jsonl"
-}
-test_steward_launch_cleared_is_said_once_while_the_card_stays_open() {
-  _stale_launch_fixture
-  _legacy_stale_item 1690000000000000001
-  _legacy_stale_item 1690000000000000002
-  _legacy_stale_item 1690000000000000003
-  _owner_card alpha 1700000000000000001 "Keep bundle-orch on its chosen model" "bundle-orch model choice"
-  local j
-  for j in 1 2 3 4 5; do _steward_stale_orchestrators >/dev/null; done
-  assert_eq "$(_stale_cleared_count)" 1
-  assert_eq "$(_inbox_open_fp alpha orch-stale steward root)" ""
-  # a new difference, from an agent no card covers, is said again...
-  SECOND_STALE_AGENT=1 _steward_stale_orchestrators >/dev/null
-  assert_contains "$(_stale_launch_message)" "lone-orch runs an older launch line"
-  # ...and when only the covered one is left, cleared once more - once
-  for j in 1 2 3; do _steward_stale_orchestrators >/dev/null; done
-  assert_eq "$(_stale_cleared_count)" 2
-  assert_eq "$(_inbox_open_fp alpha orch-stale steward root)" ""
-  rm -rf "$T"
 }
 
 # Every steward clear works the same way: an open item under the key, one
@@ -1432,44 +1175,6 @@ test_steward_neither_clears_nor_raises_root_mail_it_cannot_parse() {
   rm -rf "$T"
 }
 
-# --- the steward and `up` must agree ---------------------------------------
-# The steward and `cel ws up` both resolve a product's orchestrator mode
-# through ws_orchestrator_mode, so they reach the same verdict.
-
-test_steward_starts_a_product_the_layout_declares_auto() {
-  _orch_fixture
-  # The workspace-wide switch, with a product that declares nothing: `up`
-  # starts this one, so the steward must reach the same verdict.
-  cat > "$T/alpha/workspace.yaml" <<YAML
-name: alpha
-tickets: {system: linear, trigger_state: Ready}
-layout: {orchestrators: auto}
-products:
-  - {name: bundle, repos: [widget]}
-repos:
-  - {name: widget, url: "git@github.com:someone/widget.git", prefix: WG}
-YAML
-  _steward_orchestrators "$ROSTER" >/dev/null
-  assert_eq "$(cat "$T/launched")" "bundle alpha"
-  rm -rf "$T"
-}
-
-# A message about failing to start something nobody asked to be started is the
-# factory arguing with itself in front of the operator. When the resolved mode
-# is manual the steward says that plainly and takes the stale fault down.
-test_steward_says_manual_plainly_rather_than_will_not_start() {
-  _orch_fixture
-  # a stale "will not start" fault for a product that resolves to manual
-  _steward_raise alpha "orch-ensure-lone" blocked \
-    "steward: alpha/lone declares orchestrator: auto and lone-orch will not start"
-  local out; out="$(STUB_LAUNCH_RC=1 _steward_orchestrators "$ROSTER")"
-  assert_contains "$out" "alpha/lone is set to manual; nothing will start it automatically"
-  ! printf '%s' "$out" | grep -q 'lone-orch will not start' \
-    || { echo "the steward still reports a failure to start a manual product: $out"; rm -rf "$T"; return 1; }
-  assert_eq "$(grep -c lone "$T/launched" || true)" "0"
-  rm -rf "$T"
-}
-
 # --- the AFK sweep -----------------------------------------------------------
 # The steward notices when the AFK mode authorising it has run out, and raises
 # into EVERY registered workspace's mailbox: an expired AFK is a property of
@@ -1533,16 +1238,6 @@ SH
   chmod +x "$T/bin/herdr"
 }
 
-test_cel82_orchestrator_alert_clears_once_it_is_live() {
-  _orch_fixture
-  mkdir -p "$CEL_INBOX_DIR"
-  STUB_LAUNCH_RC=1 _steward_orchestrators "$ROSTER" >/dev/null 2>&1
-  assert_contains "$(cmd_inbox open --for root --workspace alpha)" "will not start"
-  _steward_orchestrators "$LIVE_ROSTER" >/dev/null 2>&1
-  assert_eq "$(cmd_inbox open --for root --workspace alpha)" ""
-  rm -rf "$T"
-}
-
 
 # An expired AFK is one item counting its raises, resolved once AFK is off.
 test_cel96_afk_expired_is_one_item_counting_raises_and_resolves_when_cleared() {
@@ -1562,267 +1257,6 @@ test_cel96_afk_expired_is_one_item_counting_raises_and_resolves_when_cleared() {
   assert_eq "$(_inbox_open_fp beta afk-expired steward root)" ""
   assert_eq "$(jq -s --arg i "$id" '[.[] | select(.kind == "resolution" and .ref == $i)] | length' "$f")" "1"
   _afk_sweep_teardown; unset CEL_INBOX_DIR
-}
-
-# --- the orchestrators' own pool, warned before it is spent ------------------
-# The orchestrators run on omp's Anthropic credentials, not the gateway, so a
-# spent pool stops their turns with no word anywhere. The steward reads `omp
-# usage --json` (no model call) and says so ONCE, to root, while there is still
-# headroom to act on.
-_pool_fixture() { # <jq-filter applied to the omp fixture>
-  source "$CEL_ROOT/lib/quota.sh"
-  T="$(mktemp -d)"
-  export CEL_REGISTRY="$T/registry.yaml" CEL_INBOX_DIR="$T/inbox" CEL_INBOX_ME=steward
-  mkdir -p "$T/alpha" "$CEL_INBOX_DIR"
-  printf 'workspaces:\n  alpha: {path: "%s/alpha"}\n' "$T" > "$CEL_REGISTRY"
-  printf 'name: alpha\n' > "$T/alpha/workspace.yaml"
-  CEL_STEWARD_STATE="$T/state"; _STEWARD_STATE="$T/state"
-  POOL_FILTER="$1"
-  _sub_omp_usage() { jq "$POOL_FILTER" "$CEL_ROOT/tests/fixtures/omp-usage.json"; }
-}
-# every anthropic credential at or above 85% on its unscoped 5h or 7d window
-_POOL_HOT='(.reports[] | select(.provider == "anthropic") | .limits[]
-            | select(.id == "anthropic:7d") | .amount.usedFraction) |= 0.9'
-_POOL_DEAD='.disabledCredentials = [{id: 10, provider: "anthropic", cause: "oauth refresh failed",
-            email: "ana@alpha.test", accountId: "ant-ana"}]'
-
-test_steward_raises_one_item_when_the_orchestrator_pool_is_nearly_spent() {
-  _pool_fixture "$_POOL_HOT"
-  local i
-  for i in 1 2 3; do _STEWARD_WINDOW=0 _steward_orch_pool >/dev/null 2>&1; done
-  local open; open="$(cmd_inbox open --for root --workspace alpha --json | jq -s '.')"
-  assert_eq "$(printf '%s' "$open" | jq 'length')" 1
-  assert_contains "$(printf '%s' "$open" | jq -r '.[0].fp // .[0].fingerprint // ""')" "orch-pool"
-  assert_contains "$(cmd_inbox open --for root --workspace alpha)" "orchestrator"
-  rm -rf "$T"
-}
-
-test_steward_raises_the_pool_item_for_a_disabled_credential() {
-  _pool_fixture "$_POOL_DEAD"
-  _steward_orch_pool >/dev/null 2>&1
-  local open; open="$(cmd_inbox open --for root --workspace alpha)"
-  assert_contains "$open" "ana@alpha.test"
-  assert_contains "$open" "omp login anthropic"
-  rm -rf "$T"
-}
-
-test_steward_resolves_the_pool_item_when_headroom_returns() {
-  _pool_fixture "$_POOL_HOT"
-  _steward_orch_pool >/dev/null 2>&1
-  assert_contains "$(cmd_inbox open --for root --workspace alpha)" "orchestrator"
-  POOL_FILTER='.'
-  _steward_orch_pool >/dev/null 2>&1
-  assert_eq "$(cmd_inbox open --for root --workspace alpha)" ""
-  rm -rf "$T"
-}
-
-# The fixture as recorded has one account at 100% and two with headroom:
-# that is a working pool, and the steward says nothing about it.
-test_steward_is_silent_about_a_pool_with_headroom() {
-  _pool_fixture '.'
-  _steward_orch_pool >/dev/null 2>&1
-  assert_eq "$(cmd_inbox read --for root --workspace alpha --all)" ""
-  rm -rf "$T"
-}
-
-# An unreadable omp answer is no evidence: it must not clear a true warning.
-test_steward_keeps_the_pool_item_when_omp_answers_garbage() {
-  _pool_fixture "$_POOL_HOT"
-  _steward_orch_pool >/dev/null 2>&1
-  _sub_omp_usage() { printf 'not json'; }
-  _steward_orch_pool >/dev/null 2>&1
-  assert_contains "$(cmd_inbox open --for root --workspace alpha)" "orchestrator"
-  rm -rf "$T"
-}
-
-# OWNER-ONLY, SO ONCE PER CHANGE. A credential omp disabled comes back only
-# through an interactive `omp login anthropic`; no tick changes it. It is said
-# when it starts, again only when the set of disabled credentials changes, and
-# taken down when it is empty.
-test_steward_raises_a_disabled_credential_once_per_change_of_state() {
-  _pool_fixture "$_POOL_DEAD"
-  local f="$CEL_INBOX_DIR/alpha.jsonl" i
-  for i in 1 2 3 4 5; do _STEWARD_WINDOW=0 _steward_orch_pool >/dev/null 2>&1; done
-  assert_eq "$(jq -s '[.[] | select(.from == "steward" and (.message | contains("ana@alpha.test")))] | length' "$f")" "1"
-  # a second credential goes: that is a change, said once
-  POOL_FILTER="$_POOL_DEAD"' | .disabledCredentials += [{provider: "anthropic", email: "ben@alpha.test", accountId: "ant-ben"}]'
-  for i in 1 2 3; do _STEWARD_WINDOW=0 _steward_orch_pool >/dev/null 2>&1; done
-  assert_eq "$(jq -s '[.[] | select(.from == "steward" and (.message | contains("ben@alpha.test")))] | length' "$f")" "1"
-  assert_eq "$(jq -s '[.[] | select(.from == "steward" and .kind != "resolution")] | length' "$f")" "2"
-  assert_contains "$(cmd_inbox open --for root --workspace alpha)" "omp login anthropic"
-  # the owner logs back in: the item comes down
-  POOL_FILTER='.'
-  _steward_orch_pool >/dev/null 2>&1
-  assert_eq "$(cmd_inbox open --for root --workspace alpha)" ""
-  rm -rf "$T"
-}
-
-# --- a blocked rex upgrade is said once per version -------------------------
-# The block's reason names the reviewers and sessions in the way, and that list
-# changes with every PR review that starts or ends. Root hears a version once
-# when it is first blocked and once more after a day of it - never because the
-# list moved. The round itself is lib/rex.sh's (tests/rex-generation.test.sh);
-# here it is a fixture.
-_rexup_fixture() {
-  T="$(mktemp -d)"
-  export CEL_REGISTRY="$T/registry.yaml" CEL_INBOX_DIR="$T/inbox" CEL_INBOX_ME=steward
-  mkdir -p "$T/alpha" "$CEL_INBOX_DIR"
-  printf 'workspaces:\n  alpha: {path: "%s/alpha"}\n' "$T" > "$CEL_REGISTRY"
-  printf 'name: alpha\n' > "$T/alpha/workspace.yaml"
-  CEL_STEWARD_STATE="$T/state"; _STEWARD_STATE="$T/state"
-  REXUP_ROUND=""; REXUP_POLICY=""
-  rex_upgrade_round() { [ -z "$REXUP_ROUND" ] || printf '%s\n' "$REXUP_ROUND"; }
-  _rex_policy_versions() { [ -z "$REXUP_POLICY" ] || printf '%s\n' "$REXUP_POLICY"; }
-}
-_rexup_blocked() { # <version> <who is in the way>
-  REXUP_ROUND="$(printf 'blocked\t%s\tthese Rex agents could not be resumed after a server restart: %s' "$1" "$2")"
-  _steward_rex_upgrade >/dev/null 2>&1
-}
-# Every word root got about a blocked rex: items and their updates.
-_rexup_alerts() {
-  jq -s '[.[] | select(.from == "steward" and .to == "root" and (.kind == "blocked" or .kind == "update")
-          and (.message | startswith("steward: rex")))] | length' "$CEL_INBOX_DIR/alpha.jsonl"
-}
-_rexup_open() { cmd_inbox open --for root --workspace alpha 2>/dev/null; }
-
-test_steward_says_a_blocked_rex_upgrade_once_however_the_reviewers_churn() {
-  _rexup_fixture
-  _rexup_blocked 0.0.2-gbbb 'widget-pr-7-review: a reviewer'
-  _rexup_blocked 0.0.2-gbbb 'widget-pr-7-review: a reviewer; widget-pr-8-review: a reviewer'
-  _rexup_blocked 0.0.2-gbbb 'widget-pr-8-review: a reviewer'
-  _rexup_blocked 0.0.2-gbbb 'gizmo-pr-3-review: a reviewer'
-  assert_eq "$(_rexup_alerts)" 1
-  # the list still goes with the one word that is said
-  assert_contains "$(_rexup_open)" "rex 0.0.2-gbbb is available"
-  assert_contains "$(_rexup_open)" "widget-pr-7-review"
-  rm -rf "$T"
-}
-
-test_steward_says_a_new_blocked_rex_version_again() {
-  _rexup_fixture
-  _rexup_blocked 0.0.2-gbbb 'widget-pr-7-review: a reviewer'
-  _rexup_blocked 0.0.3-gccc 'widget-pr-7-review: a reviewer'
-  _rexup_blocked 0.0.3-gccc 'widget-pr-9-review: a reviewer'
-  assert_eq "$(_rexup_alerts)" 2
-  # one open item, about the new version: the old version's is taken down
-  assert_eq "$(cmd_inbox open --for root --workspace alpha --json | jq -s 'length')" 1
-  assert_contains "$(_rexup_open)" "rex 0.0.3-gccc is available"
-  rm -rf "$T"
-}
-
-# A mailbox from before roll-up can hold more than one open blocked item: a
-# new version takes every one of them down, so its word opens a fresh item
-# instead of landing as an update on an older version's.
-test_steward_new_blocked_rex_version_replaces_every_open_item() {
-  _rexup_fixture
-  local id
-  for id in 1690000000000000001 1690000000000000002; do
-    printf '{"id":"%s","ts":"2026-10-01T00:00:00+00:00","to":"root","from":"steward","kind":"blocked","message":"steward: rex 0.0.1-gaaa is available, but the managed upgrade will not restart the Rex server: old","fp":"rex-upgrade-blocked"}\n' \
-      "$id" >> "$CEL_INBOX_DIR/alpha.jsonl"
-  done
-  _rexup_blocked 0.0.2-gbbb 'widget-pr-7-review: a reviewer'
-  assert_eq "$(cmd_inbox open --for root --workspace alpha --json | jq -s 'length')" 1
-  id="$(_inbox_open_fp alpha rex-upgrade-blocked steward root)"
-  assert_contains "$(jq -rs --arg i "$id" '.[] | select(.id == $i) | .message' "$CEL_INBOX_DIR/alpha.jsonl")" \
-    "rex 0.0.2-gbbb is available"
-  rm -rf "$T"
-}
-
-test_steward_says_a_rex_upgrade_blocked_for_a_day_once_more() {
-  _rexup_fixture
-  _rexup_blocked 0.0.2-gbbb 'widget-pr-7-review: a reviewer'
-  # the block began a day and a bit ago
-  printf 'rex-upgrade-blocked 0.0.2-gbbb %s 0\n' "$(( $(date +%s) - 90000 ))" > "$T/state"
-  _rexup_blocked 0.0.2-gbbb 'widget-pr-8-review: a reviewer'
-  _rexup_blocked 0.0.2-gbbb 'widget-pr-9-review: a reviewer'
-  _rexup_blocked 0.0.2-gbbb 'widget-pr-7-review: a reviewer'
-  assert_eq "$(_rexup_alerts)" 2
-  assert_eq "$(jq -s '[.[] | select(.from == "steward" and (.message | contains("blocked for over a day")))] | length' "$CEL_INBOX_DIR/alpha.jsonl")" 1
-  # the day-old word is an update on the same item, with the list as it is now
-  assert_eq "$(cmd_inbox open --for root --workspace alpha --json | jq -s 'length')" 1
-  assert_contains "$(jq -rs '[.[] | select(.kind == "update")] | last | .message' "$CEL_INBOX_DIR/alpha.jsonl")" "widget-pr-8-review"
-  rm -rf "$T"
-}
-
-# The item comes down when the block clears or the version is installed. A
-# block that clears and comes back for the same version is not news; a skip
-# whose answer about the block is unknown, or apt that cannot say what is
-# installed, takes nothing down.
-test_steward_resolves_the_blocked_rex_item_when_the_block_clears_or_rex_is_installed() {
-  _rexup_fixture
-  _rexup_blocked 0.0.2-gbbb 'widget-pr-7-review: a reviewer'
-  REXUP_ROUND="$(printf 'waiting\t0.0.2-gbbb\tanother Rex server change is in progress\tprecheck')"
-  _steward_rex_upgrade >/dev/null 2>&1
-  assert_contains "$(_rexup_open)" "rex 0.0.2-gbbb"
-  REXUP_ROUND="$(printf 'waiting\t0.0.2-gbbb\tnot every Rex agent went idle within 120s: alpha-orch (working)\tbusy')"
-  _steward_rex_upgrade >/dev/null 2>&1
-  assert_eq "$(_rexup_open)" ""
-  _rexup_blocked 0.0.2-gbbb 'widget-pr-8-review: a reviewer'
-  assert_eq "$(_rexup_alerts)" 1
-  assert_eq "$(_rexup_open)" ""
-  # back blocked under a new version, then installed by hand
-  _rexup_blocked 0.0.3-gccc 'widget-pr-8-review: a reviewer'
-  assert_contains "$(_rexup_open)" "rex 0.0.3-gccc"
-  REXUP_ROUND=""
-  _steward_rex_upgrade >/dev/null 2>&1
-  assert_contains "$(_rexup_open)" "rex 0.0.3-gccc"
-  REXUP_POLICY="$(printf '0.0.2-gbbb\t0.0.3-gccc\t1')"
-  _steward_rex_upgrade >/dev/null 2>&1
-  assert_contains "$(_rexup_open)" "rex 0.0.3-gccc"
-  REXUP_POLICY="$(printf '0.0.3-gccc\t0.0.3-gccc\t1')"
-  _steward_rex_upgrade >/dev/null 2>&1
-  assert_eq "$(_rexup_open)" ""
-  assert_eq "$(grep -c '^rex-upgrade-blocked ' "$T/state" || true)" 0
-  rm -rf "$T"
-}
-
-# The steward decides on the round's reason code, never its wording: a skip
-# that got past every blocking check clears the item, one that did not keeps
-# it, and a code it does not know - or none - keeps it too.
-test_steward_maps_each_rex_waiting_code_to_clear_or_keep() {
-  local code want
-  for code in busy:clear admission:clear record:clear precheck:keep rechecked:keep bogus:keep :keep; do
-    want="${code#*:}"; code="${code%%:*}"
-    _rexup_fixture
-    _rexup_blocked 0.0.2-gbbb 'widget-pr-7-review: a reviewer'
-    # the same words every time: only the code decides
-    if [ -n "$code" ]; then
-      REXUP_ROUND="$(printf 'waiting\t0.0.2-gbbb\tnot every Rex agent went idle within 120s: x\t%s' "$code")"
-    else
-      REXUP_ROUND="$(printf 'waiting\t0.0.2-gbbb\tnot every Rex agent went idle within 120s: x')"
-    fi
-    _steward_rex_upgrade >/dev/null 2>&1
-    if [ "$want" = clear ]; then
-      assert_eq "$(_rexup_open)" "" || { echo "code '$code' kept the item"; rm -rf "$T"; return 1; }
-    else
-      assert_contains "$(_rexup_open)" "rex 0.0.2-gbbb" || { echo "code '$code' cleared the item"; rm -rf "$T"; return 1; }
-    fi
-    rm -rf "$T"
-  done
-}
-
-# An alert that was not delivered is not recorded as said: the next round
-# says it.
-test_steward_does_not_record_a_blocked_rex_alert_that_failed_to_send() {
-  _rexup_fixture
-  local real; real="$(declare -f cmd_inbox)"
-  cmd_inbox() { [ "$1" != send ] || return 1; }
-  _rexup_blocked 0.0.2-gbbb 'widget-pr-7-review: a reviewer'
-  eval "$real"
-  assert_eq "$(cat "$T/state" 2>/dev/null | grep -c '^rex-upgrade-blocked ' || true)" 0 || { rm -rf "$T"; return 1; }
-  _rexup_blocked 0.0.2-gbbb 'widget-pr-7-review: a reviewer'
-  assert_eq "$(_rexup_alerts)" 1 || { rm -rf "$T"; return 1; }
-  assert_eq "$(grep -c '^rex-upgrade-blocked 0.0.2-gbbb .* 0$' "$T/state")" 1 || { rm -rf "$T"; return 1; }
-  # the day-old reminder too: a failed send leaves stage 0 for the next round
-  printf 'rex-upgrade-blocked 0.0.2-gbbb %s 0\n' "$(( $(date +%s) - 90000 ))" > "$T/state"
-  cmd_inbox() { [ "$1" != send ] || return 1; }
-  _rexup_blocked 0.0.2-gbbb 'widget-pr-8-review: a reviewer'
-  eval "$real"
-  assert_eq "$(grep -c '^rex-upgrade-blocked 0.0.2-gbbb .* 0$' "$T/state")" 1 || { rm -rf "$T"; return 1; }
-  _rexup_blocked 0.0.2-gbbb 'widget-pr-8-review: a reviewer'
-  assert_eq "$(_rexup_alerts)" 2 || { rm -rf "$T"; return 1; }
-  assert_eq "$(grep -c '^rex-upgrade-blocked 0.0.2-gbbb .* 1$' "$T/state")" 1 || { rm -rf "$T"; return 1; }
-  rm -rf "$T"
 }
 
 # --- "still needed" is remembered for a week unless it changes --------------

@@ -85,6 +85,12 @@ pub enum Native {
     Quota,
     InboxHooks,
     UnledgeredReport,
+    RexGeneration,
+    RexUpgrade,
+    RexAgentsDown,
+    OrchPool,
+    Orchestrators,
+    StaleOrchestrators,
 }
 
 #[derive(Clone, Copy, Debug)]
@@ -101,7 +107,7 @@ pub(crate) const REUSE: &[(&str, &str)] =
 
 /// The libraries the bridge shell sources: lib/steward.sh, and what the
 /// native steps ask that it sourced only inside the bash steps they replaced.
-pub const LIBS: &[&str] = &["steward", "solo", "decide", "quota", "profiles"];
+pub const LIBS: &[&str] = &["steward", "solo", "decide", "quota", "profiles", "version"];
 
 const fn b(name: &'static str, f: &'static str) -> Step {
     Step {
@@ -142,13 +148,13 @@ pub const STEPS: &[Step] = &[
     // FIRST: a Rex server that restarted took its agents with it, and every
     // sweep below would read their absence as the truth. Then, at most every
     // 30 minutes, the managed rex upgrade (skipped while any Rex agent is busy).
-    b("rex_generation", "_steward_rex_generation"),
+    n("rex_generation", Native::RexGeneration),
     gated(
-        b("rex_upgrade", "_steward_rex_upgrade"),
+        n("rex_upgrade", Native::RexUpgrade),
         Gate::Due("1800", "rex-upgrade"),
     ),
     // Then what neither brought back, and any agent running twice.
-    b("rex_agents_down", "_steward_rex_agents_down"),
+    n("rex_agents_down", Native::RexAgentsDown),
     b("lane_duplicates", "_steward_lane_duplicates"),
     n("reap_window", Native::ReapWindow),
     gated(n("gc", Native::Gc), Gate::Gc),
@@ -195,7 +201,7 @@ pub const STEPS: &[Step] = &[
     ),
     n("quota", Native::Quota),
     b("subscriptions", "_steward_subscriptions"),
-    b("orch_pool", "_steward_orch_pool"),
+    n("orch_pool", Native::OrchPool),
     b("usage_pace", "_steward_usage_pace"),
     // Before the server sweeps: a box at 5% available is why the next thing
     // in this tick fails to start.
@@ -207,14 +213,14 @@ pub const STEPS: &[Step] = &[
     b("suite_lock", "_steward_suite_lock"),
     b("servers", "_steward_servers"),
     ba("orphan_servers", "_steward_orphan_servers"),
-    ba("orchestrators", "_steward_orchestrators"),
+    n("orchestrators", Native::Orchestrators),
     n("inbox_hooks", Native::InboxHooks),
     ba("sessions_note_roster", "run_sessions_note_roster"),
     // HYGIENE THAT NEED NOT BE FIVE MINUTES FRESH: launch lines older than
     // the installed build, previews of PRs that closed, long-lived servers
     // nobody ledgered. Each reports a change once.
     gated(
-        b("stale_orchestrators", "_steward_stale_orchestrators"),
+        n("stale_orchestrators", Native::StaleOrchestrators),
         Gate::Every(None),
     ),
     b("serve_sweep", "serve_sweep"),
@@ -427,6 +433,7 @@ impl Tick {
                         | Native::MailSweep
                         | Native::ReadyTickets
                         | Native::BlockedAgents
+                        | Native::Orchestrators
                 )
         );
         if roster {
@@ -563,6 +570,12 @@ impl Tick {
             Kind::Native(Native::Quota) => steps::quota::run(self),
             Kind::Native(Native::InboxHooks) => steps::hooks::run(self),
             Kind::Native(Native::UnledgeredReport) => steps::unledgered::run(self),
+            Kind::Native(Native::RexGeneration) => steps::rex::generation(self),
+            Kind::Native(Native::RexUpgrade) => steps::rex::upgrade(self),
+            Kind::Native(Native::RexAgentsDown) => steps::rex::agents_down(self),
+            Kind::Native(Native::OrchPool) => steps::orch::pool(self),
+            Kind::Native(Native::Orchestrators) => steps::orch::orchestrators(self),
+            Kind::Native(Native::StaleOrchestrators) => steps::orch::stale(self),
             Kind::Native(Native::ReapWindow) => End::Ok,
         }
     }

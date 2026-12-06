@@ -233,6 +233,37 @@ impl State {
     pub fn has(&self, key: &str) -> bool {
         std::fs::read_to_string(&self.path).is_ok_and(|t| t.lines().any(|l| key_of(l) == key))
     }
+
+    /// `_steward_state_set <key> <value...>`: replaces every record of the
+    /// key with one, at the end; true when the edit was published.
+    pub fn set(&self, key: &str, values: &[&str]) -> bool {
+        let line = format!("{key} {}", values.join(" "));
+        self.edit(Box::new(move |lines| {
+            let mut out: Vec<String> = lines
+                .iter()
+                .filter(|l| key_of(l) != key)
+                .map(|l| l.to_string())
+                .collect();
+            out.push(line);
+            Some(out)
+        }))
+    }
+
+    /// The last record of `key`, its fields after the key (awk `$1 == k {
+    /// r = $2 " " $3 ... }` read back by `read -r a b c`); empty when there
+    /// is none or the file cannot be read.
+    pub fn record(&self, key: &str) -> Vec<String> {
+        let Ok(text) = std::fs::read_to_string(&self.path) else {
+            return Vec::new();
+        };
+        let mut r = Vec::new();
+        for l in text.lines() {
+            if key_of(l) == key {
+                r = fields(l).skip(1).map(str::to_string).collect();
+            }
+        }
+        r
+    }
 }
 
 /// `mktemp "<file>.XXXXXX"` beside the file, opened 0600.
