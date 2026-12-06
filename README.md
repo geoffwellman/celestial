@@ -127,7 +127,9 @@ retirement.
 **[The review loop](docs/review-loop.md)**: the per-PR reviewer, extra
 reviewers by focus, QA agents that run the change, and what a reviewer may
 run. **[The inbox](docs/inbox.md)**: how agents talk without typing into your
-pane, and how each runtime wakes on mail.
+pane, and how each runtime wakes on mail. **[The risk checkpoint](docs/checkpoint.md)**:
+the call (land, ask or block) `cel pr land` records on every head it merges,
+record-only for now, and what each call keeps.
 
 **[Watch and steer](docs/watch-and-steer.md)**: `cel fleet`, liveness, the
 dashboard, publishing, `cel gc` and box space.

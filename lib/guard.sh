@@ -1315,6 +1315,47 @@ _guard_ws_local_write() { # <command> -> 0 when a piece writes a workspace.local
   _guard_shell_writes_to _guard_ws_local_target "$1"
 }
 
+# THE RISK CHECKPOINT'S RECORD IS WRITTEN BY ITS TWO WRITERS ONLY (lib/
+# checkpoint.sh): `cel pr land`'s record step and `cel checkpoint record`.
+# <ws>/.cel/checkpoint/ - the calls the checkpoint learns from, append-only
+# and keyed by head - is refused to every agent's edit tools and to a shell
+# command that writes there (a redirect into it, or a file-changing command
+# naming it, the folder, or a glob reaching it), so no agent can rewrite the
+# call its own PR got. Reading stays open to everyone (cel checkpoint show|
+# list is the way). Only the WORKSPACE's folder: a product repo's own
+# .cel/checkpoint/ (its rules, judged from the base branch) is a repo file
+# like any other. Best-effort, like every same-user rule here.
+_guard_checkpoint_path() { # <absolute path> -> 0 when it is the workspace's record folder or in it
+  [[ "$1" =~ ^(.*)/\.cel/checkpoint(/.*)?$ ]] && [ -f "${BASH_REMATCH[1]}/workspace.yaml" ]
+}
+_GUARD_CHECKPOINT_DENY='deny the risk checkpoint'"'"'s calls (<ws>/.cel/checkpoint/) are written only by cel pr land and cel checkpoint record - read them with cel checkpoint show|list'
+_guard_checkpoint_target() { # <word> <dirs, tab-separated> -> 0 when the word reaches the record folder
+  local w="$1" d head last
+  local -a ds
+  IFS=$'\t' read -r -a ds <<< "$2"
+  for d in "${ds[@]}"; do
+    if [[ "$w" == *[\*\?\[]* ]]; then
+      # a glob: its folder resolved, its last component matched against the folder's
+      head="${w%/*}" last="${w##*/}"
+      [[ "$w" == */* ]] || head=.
+      [[ "$head" != *[\*\?\[\$\`]* ]] || continue
+      _guard_norm "$d" "$head" || continue
+      _guard_checkpoint_path "$_GN" && return 0
+      # shellcheck disable=SC2053 # the component is a pattern on purpose
+      [[ "$_GN" =~ /\.cel$ ]] && [ -f "${_GN%/.cel}/workspace.yaml" ] && [[ checkpoint == $last ]] && return 0
+      continue
+    fi
+    _guard_norm "$d" "$w" || continue
+    _guard_checkpoint_path "$_GN" && return 0
+    _guard_checkpoint_path "$(_guard_resolve "$_GN")" && return 0
+  done
+  return 1
+}
+_guard_checkpoint_write() { # <command> -> 0 when a piece writes to the record folder
+  [[ "$1" == *checkpoint* || "$1" == *'*'* || "$1" == *'?'* || "$1" == *'['* ]] || return 1
+  _guard_shell_writes_to _guard_checkpoint_target "$1"
+}
+
 # ANOTHER PROCESS'S ENVIRONMENT AND ARGV ARE NOT AN AGENT'S TO READ: a
 # service's environ or command line can carry what it was started with (a
 # token, a key). Any line naming /proc together with environ or cmdline is
@@ -2401,6 +2442,7 @@ guard_classify() { # <role> <command>
   if _guard_cmd_reaches_bridge "$raw"; then printf '%s' "$_GUARD_BRIDGE_DENY"; return 0; fi
   if _guard_backlog_write "$cmd"; then printf '%s' "$_GUARD_BACKLOG_DENY"; return 0; fi
   if _guard_ws_local_write "$cmd"; then printf '%s' "$_GUARD_WS_LOCAL_DENY"; return 0; fi
+  if _guard_checkpoint_write "$cmd"; then printf '%s' "$_GUARD_CHECKPOINT_DENY"; return 0; fi
   local _bv; _bv="$(_guard_backlog_verb "$role" "$cmd")"
   if [ -n "$_bv" ]; then printf '%s' "$_bv"; return 0; fi
   if _guard_reads_proc_env "$raw"; then printf '%s' "$_GUARD_PROC_ENV_DENY"; return 0; fi
@@ -2564,6 +2606,7 @@ guard_classify_path() { # <role> <file_path>
   if _guard_path_reaches _guard_bridge_path "$path"; then printf '%s' "$_GUARD_BRIDGE_DENY"; return 0; fi
   if _guard_path_reaches _guard_backlog_path "$path"; then printf '%s' "$_GUARD_BACKLOG_DENY"; return 0; fi
   if _guard_path_reaches _guard_ws_local_path "$path"; then printf '%s' "$_GUARD_WS_LOCAL_DENY"; return 0; fi
+  if _guard_path_reaches _guard_checkpoint_path "$path"; then printf '%s' "$_GUARD_CHECKPOINT_DENY"; return 0; fi
   if [ "$role" = member ]; then _guard_member_path "$path"; return 0; fi
   if [ "$role" = lead ] || [ "${CEL_ROLE:-}" = lead ]; then _guard_lead_path "$path"; return 0; fi
   # Core writes its own notes and nothing else: it has no workspace, so every

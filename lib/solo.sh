@@ -604,6 +604,53 @@ sys.stdout.write(s)
 '
 }
 
+# WHAT THE STEP LEFT IN ITS SESSION IS KILLED - and only that. The step's
+# session id is its leader's pid, and once the step is reaped that pid can be
+# reused, so <sid> is killed only while it still has members (checked just
+# before the kill), and never when it is this shell's own session. A step
+# that ended with nothing left behind kills nothing.
+_solo_kill_session() { # <sid>
+  local sid="$1" own
+  [[ "$sid" =~ ^[1-9][0-9]*$ ]] || return 0
+  own="$(ps -o sid= -p "$$" 2>/dev/null | tr -d ' ')"
+  [ -n "$own" ] && [ "$sid" != "$own" ] || return 0
+  [ -n "$(ps -s "$sid" -o pid= 2>/dev/null)" ] || return 0
+  pkill -KILL -s "$sid" 2>/dev/null || true
+}
+
+# THE RISK CHECKPOINT'S STEP IN A LAND, RECORD-ONLY (lib/checkpoint.sh,
+# docs/checkpoint.md): the call on the head about to merge is recorded, so the
+# checkpoint's learning clock runs on every PR. It NEVER refuses and never
+# changes what happens next - always status 0:
+#   - it has a time budget (CEL_CHECKPOINT_LAND_BUDGET, default 60s) for all
+#     of it: forge reads, git, the rules. Out of time, it is ended and the
+#     land goes on; the record says the step timed out, nothing is dropped.
+#   - it runs in a session of its own, and whatever it started that is still
+#     there when it ends - in time or not - is killed with it.
+#   - a call that cannot be made (no checkout, no python3 or jq, the forge
+#     unreadable) is a warning.
+solo_land_checkpoint() { # <wsdir> <repo> <pr> <pr-json>
+  local budget="${CEL_CHECKPOINT_LAND_BUDGET:-60}" rc=0 sidf sid head
+  [[ "$budget" =~ ^[1-9][0-9]*$ ]] || budget=60
+  sidf="$(mktemp)" || { c_warn "cel pr land: the risk checkpoint could not start (no temporary file) - record-only, so the land goes on"; return 0; }
+  timeout -k 5 "$budget" setsid bash -c 'printf %s "$$" > "$1"; shift; . "$CEL_ROOT/lib/checkpoint.sh" && checkpoint_record "$@"' \
+    cel-checkpoint "$sidf" "$1" "$2" "$3" land "$4" || rc=$?
+  sid="$(cat "$sidf" 2>/dev/null)"; rm -f "$sidf"
+  _solo_kill_session "$sid"
+  case "$rc" in
+    0) ;;
+    124|137)
+      head="$(jq -r '.head_sha // ""' <<<"$4" 2>/dev/null)" || head=""
+      if ( . "$CEL_ROOT/lib/checkpoint.sh" && checkpoint_record_timeout "$1" "$2" "$3" "$head" land "$budget" ) 2>/dev/null; then
+        c_warn "cel pr land: the risk checkpoint ran out of its ${budget}s budget for #$3 - recorded as timed out; record-only, so the land goes on"
+      else
+        c_warn "cel pr land: the risk checkpoint ran out of its ${budget}s budget for #$3, and the timeout could not be recorded - record-only, so the land goes on"
+      fi ;;
+    *) c_warn "cel pr land: the risk checkpoint recorded no call for #$3 (see above) - record-only, so the land goes on" ;;
+  esac
+  return 0
+}
+
 cmd_solo_land() { # <ref> [--workspace W]
   [ $# -ge 1 ] || die "usage: cel pr land <repo>#<pr> [--workspace NAME]"
   # Landing is the solo agent's (or a person's) act, never a reviewer's: the
@@ -721,6 +768,9 @@ Nothing merged."
     gate_body="$(_solo_local_gate "$wsdir" "$SOLO_REPO" "$num" "$head" "$gate")" \
       || die "cel pr land: $gate_body. Nothing merged."
   fi
+
+  # THE RISK CHECKPOINT, RECORD-ONLY: bounded, never refuses (solo_land_checkpoint).
+  solo_land_checkpoint "$wsdir" "$SOLO_REPO" "$num" "$pr"
 
   # WHO LANDED IT AND WHO APPROVED IT. The forge shows every land as merged by
   # the workspace's account - the owner's token - whichever agent ran it. So

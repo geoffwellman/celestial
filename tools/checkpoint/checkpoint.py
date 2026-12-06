@@ -1,0 +1,830 @@
+#!/usr/bin/env python3
+"""The risk checkpoint's call on one pull request head: rules r1, record-only.
+
+  checkpoint.py evaluate < input.json  -> the call, as one JSON object
+
+THE INPUT is gathered by lib/checkpoint.sh, never by the change being judged:
+
+  diff        `git diff -M <merge-base> <head>`, as text
+  truncated   true when the diff was cut at its size cap (it is then not
+              scanned as complete: an ask floor says so)
+  base_files  every path in the base branch's tip (the "is this area tested"
+              question looks for a test that names the file)
+  repo_rules  the repository's .cel/checkpoint/rules.json AS IT IS ON THE BASE
+              BRANCH - a PR cannot add, loosen or remove its own rules
+  overlay     the product's checkpoint: block from the committed workspace.yaml
+  facts       what lib/checkpoint.sh read from the forge and git: author_kind
+              (own | listed | other), reverted_files, review_rounds,
+              changes_rounds, gate_failures, checks (green | red | pending |
+              unknown), approval (approved | changes | pending | unknown),
+              qa (approved | changes | blocked | pending | none), afk
+  repo_dir,   the checkout and the base commit: the base's test files are read
+  base_sha    from there for the helpers they define and call (a new call
+              stands in for removed assertions only when it is one of those)
+  test_symbols  {defined, called} given directly instead (tests)
+
+THE RULES (r1, every number a starting value - docs/checkpoint.md):
+
+  floors   the base map's cases. A T1 case is an ask floor, a T0 case an ask
+           floor that is decide-first while `cel afk` is on, the checkpoint's
+           own rules and a literal secret are block floors, a T2 case adds 15
+           points (at most 30). The highest floor wins; the score can raise a
+           call above its floors, never lower it below them.
+  score    points from size, coverage, review rounds, author, reverts, T2
+           cases and the overlay. 0-19 land, 20-59 ask, 60+ block.
+  process  signals that raise land to ask whatever the area.
+
+SUPPRESSIONS ARE IGNORED. No scanner here reads an inline suppression comment
+(`gitleaks:allow`, `nosec`, `cel-checkpoint: ignore`, ...): a line carrying
+one is scanned like any other, and the comments added are listed as evidence.
+Overlay and repo rules only ADD paths and cases; nothing in either can lower
+or remove a built-in floor.
+"""
+import json
+import os
+import re
+import subprocess
+import sys
+
+sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "release"))
+import hygiene  # noqa: E402  the secret rules, one definition for both scanners
+
+RULES_VERSION = "r1"
+CALLS = ("land", "ask", "block")
+
+# ------------------------------------------------------------------ the diff
+
+
+def _unquote(path):
+    if len(path) >= 2 and path[0] == '"' and path[-1] == '"':
+        return path[1:-1].encode("latin-1", "backslashreplace").decode("unicode_escape").encode("latin-1").decode("utf-8", "replace")
+    return path
+
+
+def _side(path):
+    path = _unquote(path.strip())
+    if path == "/dev/null":
+        return None
+    return path[2:] if path[:2] in ("a/", "b/") else path
+
+
+def parse_diff(text):
+    """One dict per file: path, old_path, status, binary, hunks (each a list
+    of (op, line) with op in ' +-'), added and removed lines."""
+    files, cur, hunk = [], None, None
+    for line in text.split("\n"):
+        if line.startswith("diff --git "):
+            cur = {"path": None, "old_path": None, "status": "modified", "binary": False,
+                   "hunks": [], "added": [], "removed": []}
+            files.append(cur)
+            hunk = None
+            m = re.match(r'^diff --git (?:"?a/(.*?)"?) (?:"?b/(.*?)"?)$', line)
+            if m:
+                cur["old_path"], cur["path"] = m.group(1), m.group(2)
+            continue
+        if cur is None:
+            continue
+        if hunk is None or not line[:1] in (" ", "+", "-", "\\"):
+            if line.startswith("new file mode"):
+                cur["status"] = "added"
+            elif line.startswith("deleted file mode"):
+                cur["status"] = "deleted"
+            elif line.startswith("rename from "):
+                cur["status"] = "renamed"
+                cur["old_path"] = _unquote(line[len("rename from "):])
+            elif line.startswith("rename to "):
+                cur["path"] = _unquote(line[len("rename to "):])
+            elif line.startswith("Binary files ") or line.startswith("GIT binary patch"):
+                cur["binary"] = True
+            elif line.startswith("--- ") and hunk is None:
+                old = _side(line[4:])
+                if old is not None:
+                    cur["old_path"] = old
+            elif line.startswith("+++ ") and hunk is None:
+                new = _side(line[4:])
+                if new is not None:
+                    cur["path"] = new
+            elif line.startswith("@@"):
+                hunk = []
+                cur["hunks"].append(hunk)
+            continue
+        if line.startswith("@@"):
+            hunk = []
+            cur["hunks"].append(hunk)
+            continue
+        op, body = line[:1], line[1:]
+        if op == "\\":
+            continue
+        hunk.append((op, body))
+        if op == "+":
+            cur["added"].append(body)
+        elif op == "-":
+            cur["removed"].append(body)
+    for f in files:
+        if f["path"] is None:
+            f["path"] = f["old_path"]
+        if f["status"] == "deleted":
+            f["path"] = f["old_path"] or f["path"]
+    return [f for f in files if f["path"]]
+
+
+# ------------------------------------------------------------- path classes
+
+
+def glob_re(glob):
+    """A path glob: `**` any depth, `*` and `?` within one component. A glob
+    with no slash matches the file's name at any depth."""
+    g = glob.strip()
+    anchored = g.startswith("/")
+    g = g[2:] if g.startswith("./") else g.lstrip("/")
+    anchored = anchored or "/" in g.rstrip("/")
+    if g.endswith("/"):
+        g += "**"
+    out, i = "", 0
+    while i < len(g):
+        c = g[i]
+        if g.startswith("**/", i):
+            out += "(?:.*/)?"
+            i += 3
+        elif g.startswith("**", i):
+            out += ".*"
+            i += 2
+        elif c == "*":
+            out += "[^/]*"
+            i += 1
+        elif c == "?":
+            out += "[^/]"
+            i += 1
+        else:
+            out += re.escape(c)
+            i += 1
+    return re.compile(("^" if anchored else r"(?:^|/)") + out + "$")
+
+
+def _globs(values):
+    out = []
+    for v in values or []:
+        if isinstance(v, str) and v.strip():
+            out.append(glob_re(v))
+    return out
+
+
+def _any(globs, path):
+    return any(g.search(path) for g in globs)
+
+
+TEST_PATH = re.compile(
+    r"(?:^|/)(?:tests?|__tests__|specs?|testdata|e2e|fixtures)/"
+    r"|\.(?:test|spec)\.[^/]+$|_test\.[A-Za-z0-9]+$|(?:^|/)test_[^/]+\.py$|(?:^|/)[^/]+Test\.(?:java|kt|cs|php)$")
+DOC_PATH = re.compile(r"\.(?:md|mdx|rst|adoc)$|(?:^|/)docs?/|^changelog\.d/|(?:^|/)CHANGELOG[^/]*$", re.I)
+LOCK_PATH = re.compile(
+    r"(?:^|/)(?:package-lock\.json|npm-shrinkwrap\.json|yarn\.lock|pnpm-lock\.yaml|bun\.lockb?|Cargo\.lock|go\.sum"
+    r"|poetry\.lock|Pipfile\.lock|uv\.lock|Gemfile\.lock|composer\.lock|[^/]*\.lock)$")
+GENERATED_PATH = re.compile(
+    r"(?:^|/)(?:dist|build|generated|__generated__|vendor)/|\.min\.(?:js|css)$|\.generated\.[^/]+$|\.pb\.go$|_pb2\.py$"
+    r"|(?:^|/)__snapshots__/|\.snap$")
+CODE_EXT = re.compile(
+    r"\.(?:sh|bash|zsh|py|js|mjs|cjs|ts|tsx|jsx|rs|go|rb|java|kt|kts|swift|c|cc|cpp|cxx|h|hpp|cs|php|vue|svelte|astro"
+    r"|sql|scala|ex|exs|erl|clj|lua|pl|pm|dart|m|mm)$")
+UI_EXT = re.compile(r"\.(?:tsx|jsx|vue|svelte|astro|css|scss|sass|less|html?)$")
+
+
+class Paths:
+    def __init__(self, extra):
+        self.tests = _globs(extra.get("tests"))
+        self.ui = _globs(extra.get("ui"))
+
+    def test(self, p):
+        return bool(TEST_PATH.search(p)) or _any(self.tests, p)
+
+    def doc(self, p):
+        return bool(DOC_PATH.search(p)) and not self.test(p)
+
+    def code(self, p):
+        return bool(CODE_EXT.search(p)) and not self.test(p) and not GENERATED_PATH.search(p)
+
+    def ui_file(self, p):
+        return (bool(UI_EXT.search(p)) and not self.test(p)) or _any(self.ui, p)
+
+    def counted(self, p):
+        return not LOCK_PATH.search(p) and not GENERATED_PATH.search(p)
+
+
+# ------------------------------------------------------------- the base map
+
+I = re.I
+
+
+def _seg(words):
+    # a path component, or the stem of one, that is one of the words
+    return re.compile(r"(?:^|/)(?:" + words + r")(?:/|[._-]|$)", I)
+
+
+SCHEMA_PATH = re.compile(r"\.sql$|\.prisma$|(?:^|/)(?:migrations?|migrate|schemas?|models?|entities|db)(?:/|[._-]|$)", I)
+PERSONAL = (r"e_?mail(?:_?address)?|phone(?:_?number)?|mobile(?:_?number)?|date_?of_?birth|dob|birth_?date|ssn"
+            r"|social_?security|passport(?:_?number)?|national_?id|tax_?id|home_?address|street_?address|address_?line"
+            r"|post_?code|zip_?code|ip_?address|geo_?location|latitude|longitude|gender|ethnicity|religion"
+            r"|medical|health_?record")
+LOG_CALL = re.compile(r"\b(?:console\.(?:log|info|warn|error|debug)|logger\.\w+|log\.(?:info|debug|warn|warning|error)"
+                      r"|logging\.\w+|print\(|println!|tracing::\w+|analytics\.\w+|track\(|posthog|mixpanel|segment\.\w+"
+                      r"|prompt\b|messages\s*[:=])", I)
+
+# id, group, title, Brunel tier, checkpoint effect, how it is seen. effect:
+# ask (T1), t0 (an ask floor, decide-first while afk is on), block, points
+# (T2: +15). `path` matches the file's path, `added`/`removed` the lines.
+# docs=True also reads documentation files; every case skips test files
+# (the test scanner reads those) except where tests=True.
+CASES = [
+    dict(id="money-charge", group="Money", title="charging, refunds, payouts, credits", tier="T1", effect="ask",
+         path=_seg(r"billing|payments?|payouts?|refunds?|charges?|credits?"),
+         added=re.compile(r"\b(?:stripe|airwallex|braintree|paddle|adyen|paypal|chargebee|recurly|lemon_?squeezy)\b", I)),
+    dict(id="money-pricing", group="Money", title="prices, tax, discounts, plan limits", tier="T1", effect="ask",
+         path=_seg(r"pricing|prices?|plans?|tax(?:es)?|discounts?|coupons?|entitlements?")),
+    dict(id="money-invoices", group="Money", title="invoices, receipts, financial reports", tier="T1", effect="ask",
+         path=_seg(r"invoices?|receipts?|ledgers?|payroll")),
+    dict(id="money-checkout", group="Money", title="checkout, sign-up and upgrade flows", tier="T2", effect="points",
+         path=_seg(r"checkout|sign-?up|upgrade|subscribe|subscriptions?")),
+    dict(id="money-per-call", group="Money", title="anything that spends per call", tier="T2", effect="points",
+         added=re.compile(r"\b(?:openrouter|api\.openai\.com|api\.anthropic\.com|twilio|elevenlabs|replicate\.com"
+                          r"|api\.mistral\.ai|generativelanguage\.googleapis\.com|api\.deepseek\.com)\b", I)),
+    dict(id="data-destructive", group="Data", title="dropping or renaming columns or tables, changing types", tier="T1",
+         effect="ask",
+         added=re.compile(r"\bDROP\s+(?:TABLE|COLUMN|SCHEMA|DATABASE|VIEW)\b|\bRENAME\s+(?:TO|COLUMN)\b"
+                          r"|\bALTER\s+COLUMN\s+\S+\s+(?:SET\s+DATA\s+)?TYPE\b|\bALTER\s+TABLE\s+\S+\s+(?:DROP|RENAME)\b"
+                          r"|\bTRUNCATE\s+(?:TABLE\s+)?\w|\b(?:dropTable|dropColumn|renameColumn|renameTable|removeColumn"
+                          r"|remove_column|drop_table|rename_column|change_column|DropColumn|RenameColumn)\b", I)),
+    dict(id="data-bulk", group="Data", title="bulk updates, deletes, backfills, one-off scripts", tier="T1", effect="ask",
+         added=re.compile(r"\bDELETE\s+FROM\s+[\w.\"`]+\s*(?:;|$|[\"'`)])|\bUPDATE\s+[\w.\"`]+\s+SET\b(?!.*\bWHERE\b)", I),
+         new_path=re.compile(r"(?:^|/)scripts/[^/]+\.(?:sql|py|js|mjs|ts|sh|rb)$")),
+    dict(id="data-retention", group="Data", title="retention, deletion and anonymisation jobs", tier="T1", effect="ask",
+         path=re.compile(r"retention|purge|anonymi[sz]|gdpr|erasure", I)),
+    dict(id="data-backup", group="Data", title="backup and restore configuration", tier="T0", effect="t0",
+         path=_seg(r"backups?|restores?|litestream|snapshots?"),
+         added=re.compile(r"\b(?:litestream|LifecycleConfiguration|lifecycle_rule|object_lock|point_in_time_recovery"
+                          r"|backup_retention|pitr)\b", I)),
+    dict(id="msg-send", group="Messages", title="email, SMS, push: who receives it, when, how many", tier="T1", effect="ask",
+         added=re.compile(r"\b(?:sendgrid|mailgun|postmark|nodemailer|resend\.emails|SendEmailCommand|sesv2"
+                          r"|twilio|messages\.create|web-?push|apns|expo-server-sdk|sendMail|send_mail|smtplib"
+                          r"|firebase-admin/messaging)\b", I)),
+    dict(id="msg-wording", group="Messages", title="wording of transactional messages", tier="T2", effect="points",
+         docs=True,
+         path=re.compile(r"(?:^|/)(?:emails?|email-templates|mail-templates|mailers?)/|(?:^|/)templates/(?:emails?|mail|sms|push)/"
+                         r"|\.mjml$", I)),
+    dict(id="msg-webhooks", group="Messages", title="webhooks and data sent to partners", tier="T1", effect="ask"),
+    dict(id="msg-public", group="Messages", title="public content, URLs and redirects", tier="T2", effect="points",
+         path=re.compile(r"(?:^|/)(?:_redirects|redirects?\.(?:json|ya?ml|js|ts|toml|conf)|sitemap[^/]*|robots\.txt)$", I)),
+    dict(id="access-auth", group="Access", title="login, sessions, password reset, single sign-on", tier="T1", effect="ask",
+         path=_seg(r"auth|authn|login|logout|oauth2?|sso|saml|oidc|passwords?|passkeys?|webauthn|mfa|2fa"),
+         added=re.compile(r"\b(?:next-auth|@auth/\w+|passport(?:-\w+)?|lucia|@clerk/\w+|auth0|jsonwebtoken|jwt\.(?:sign|verify)"
+                          r"|bcrypt|argon2|passlib|devise|omniauth)\b", I)),
+    dict(id="access-permissions", group="Access", title="roles, permissions, tenant separation", tier="T1", effect="ask",
+         path=_seg(r"permissions?|rbac|acl|authz|authori[sz]ation|tenants?|tenancy")),
+    dict(id="access-secrets", group="Access", title="secrets, keys, cross-origin and network rules", tier="T0", effect="t0",
+         path=re.compile(r"(?:^|/)(?:\.env(?:\.[^/]*)?|\.dev\.vars[^/]*|[^/]+\.env|secrets?\.(?:ya?ml|json|toml)|_headers"
+                         r"|cors[^/]*|csp[^/]*|firewall[^/]*|security-?groups?[^/]*|network-?polic(?:y|ies)[^/]*)$", I),
+         added=re.compile(r"Access-Control-Allow-Origin|\bcors\s*\(|allowedOrigins|allow_origins|Content-Security-Policy"
+                          r"|0\.0\.0\.0/0", I)),
+    dict(id="access-secret-literal", group="Access", title="a literal secret in the diff", tier="T0", effect="block",
+         tests=True, docs=True),
+    dict(id="access-deps", group="Access", title="new dependency or major upgrade", tier="T2", effect="points"),
+    dict(id="privacy-new-data", group="Privacy", title="collecting a new kind of personal data", tier="T0", effect="t0"),
+    dict(id="privacy-logs", group="Privacy", title="personal data in logs, analytics or model prompts", tier="T1",
+         effect="ask"),
+    dict(id="privacy-terms", group="Privacy", title="terms, consent, regulated wording", tier="T0", effect="t0", docs=True,
+         path=_seg(r"terms|tos|terms-of-service|privacy|legal|consent|cookie-?polic(?:y|ies)|gdpr|dpa|eula")),
+    dict(id="privacy-exports", group="Privacy", title="exports and sharing with third parties", tier="T1", effect="ask",
+         path=_seg(r"exports?|data-?exports?")),
+    dict(id="contract-api", group="Contracts", title="public API shape, webhook payloads, file formats", tier="T1",
+         effect="ask",
+         path=re.compile(r"(?:^|/)(?:openapi|swagger)[^/]*\.(?:ya?ml|json)$|\.proto$|\.graphqls?$|\.gql$|\.avsc$"
+                         r"|(?:^|/)webhooks?(?:/|[._-])", I)),
+    dict(id="contract-clients", group="Contracts", title="released mobile or desktop clients", tier="T1", effect="ask"),
+    dict(id="contract-analytics", group="Contracts", title="removing or changing an analytics event", tier="T2",
+         effect="points",
+         path=re.compile(r"tracking-?plan|(?:^|/)analytics(?:/|[._-])|(?:^|/)events\.(?:json|ya?ml)$", I),
+         removed=re.compile(r"\b(?:track|capture|logEvent|trackEvent)\s*\(\s*['\"]", I)),
+    dict(id="ship-rules", group="Shipping",
+         title="the risk map, the checkpoint's rules, agent rules, role definitions", tier="T0", effect="block",
+         docs=True, tests=True,
+         path=re.compile(r"(?:^|/)(?:AGENTS|CLAUDE)\.md$|^\.cel/(?:pipelines|checkpoint)/|^core/roles/"
+                         r"|^(?:\.github/)?CODEOWNERS$|^\.github/(?:settings\.ya?ml|rulesets/)"
+                         r"|^lib/checkpoint\.sh$|^tools/checkpoint/")),
+    dict(id="ship-tests", group="Shipping", title="tests removed, skipped or weakened", tier="T1", effect="ask"),
+    dict(id="ship-infra", group="Shipping", title="pipeline, deploy scripts, infrastructure, DNS", tier="T1", effect="ask",
+         path=re.compile(r"^\.(?:github|forgejo|gitea)/workflows/|^\.gitlab-ci\.yml$|^\.circleci/"
+                         r"|(?:^|/)(?:Dockerfile|Containerfile)[^/]*$|(?:^|/)(?:docker-)?compose[^/]*\.ya?ml$"
+                         r"|(?:^|/)wrangler\.[^/]+$|\.tf$|\.tfvars$|(?:^|/)terraform/|\.(?:service|timer|socket)$"
+                         r"|(?:^|/)systemd/|(?:^|/)(?:fly\.toml|render\.yaml|vercel\.json|netlify\.toml|Procfile)$"
+                         r"|(?:^|/)\.devcontainer/|(?:^|/)(?:k8s|helm|kubernetes|charts)/|(?:^|/)dns/"
+                         r"|(?:^|/)(?:setup|install|bootstrap|deploy)\.sh$", I)),
+    dict(id="ship-flags", group="Shipping", title="feature flag defaults, schedules, rate limits", tier="T2",
+         effect="points",
+         path=re.compile(r"(?:^|/)(?:feature-?flags?|flags|toggles)(?:/|[._-])|(?:^|/)(?:crontab|[^/]*\.cron)$"
+                         r"|rate-?limit|throttl", I)),
+]
+CASE = {c["id"]: c for c in CASES}
+BLOCK_RANK = {"land": 0, "ask": 1, "block": 2}
+
+
+# -------------------------------------------------------- the test scanner
+
+TEST_DECL = re.compile(
+    r"^\s*(?:(?:it|test|describe|context|scenario)(?:\.each\([^)]*\))?\s*\("
+    r"|(?:async\s+)?def\s+test_|#\[(?:tokio::)?test\]|func\s+Test[A-Z_]"
+    r"|(?:function\s+)?test_[A-Za-z0-9_]+\s*\(\)\s*\{|@test\b|(?:public\s+)?void\s+test[A-Z]|@Test\b)")
+TEST_SKIP = re.compile(
+    r"\.(?:skip|only|todo)\s*\(|\b(?:xit|xdescribe|xtest|xcontext|fit|fdescribe)\s*\(|@pytest\.mark\.(?:skip|skipif|xfail)"
+    r"|\bpytest\.(?:skip|xfail)\s*\(|@unittest\.(?:skip\w*|expectedFailure)|#\[ignore\]|\bt\.Skip(?:Now|f)?\s*\("
+    r"|^\s*skip\b|@Disabled\b|@Ignore\b")
+ASSERTION = re.compile(
+    r"\bexpect\s*\(|\bassert\w*!?\s*[(\s]|\bassert_\w+|\.should\b|\bt\.(?:Error|Errorf|Fatal|Fatalf|Fail)\b"
+    r"|\brequire\.[A-Z]\w*\(|\bok\s*\(|\b(?:deep)?(?:Strict)?Equal\s*\(")
+EXACT = re.compile(
+    r"\.(?:toBe|toEqual|toStrictEqual|toHaveLength|toMatchObject|toHaveBeenCalledWith|toHaveBeenCalledTimes)\s*\("
+    r"|\bassert_eq!?|\bassertEqual\b|\bassertEquals\b|\bassert_equal\b|\bassert\s+[^=\n]*==|\b(?:deep)?[Ss]trictEqual\b"
+    r"|\brequire\.Equal\b|\bassert\.Equal\b")
+LOOSE = re.compile(
+    r"\.(?:toBeTruthy|toBeFalsy|toBeDefined|toBeUndefined|toBeNull|toHaveBeenCalled)\s*\(\s*\)"
+    r"|\.(?:toContain|toMatch|toBeGreaterThan(?:OrEqual)?|toBeLessThan(?:OrEqual)?|toBeCloseTo)\s*\("
+    r"|\bassertTrue\b|\bassertIsNotNone\b|\bassertIn\b|\bassert_contains\b|\bassert\s+\w+\s*$|\bassertNotNull\b"
+    r"|\.includes\(|\bcontains\(|\brequire\.(?:True|NotNil|Contains)\b|\bassert\.(?:True|NotNil|Contains)\b")
+TOLERANCE = re.compile(r"timeout|tolerance|epsilon|retries|retry|toBeCloseTo|rtol|atol|delta|threshold|sleep|wait", I)
+NUMBER = re.compile(r"\d+(?:\.\d+)?")
+# A statement that calls a function: `expectSum(1, 2, 3);`, `await check.all(x)`
+# (group `call`), `_ck_assert_sum 1 2 3` (a shell helper, group `cmd`).
+HELPER_CALL = re.compile(
+    r"^\s*(?:await\s+)?(?!(?:if|for|while|switch|catch|function|elif|with|return|def|fn)\b)"
+    r"(?P<call>(?:[A-Za-z_$][\w$]*\.)*[A-Za-z_$][\w$]*)!?\s*\("
+    r"|^\s*(?P<cmd>_?[a-z][a-z0-9]*(?:_[a-z0-9]+)+)(?:\s|$)")
+# Where the test files define a function, and where they call one.
+DEF_RE = re.compile(
+    r"(?:\bfunction\s*\*?\s+|\bdef\s+|\bfn\s+|\b(?:const|let|var)\s+)([A-Za-z_$][\w$]*)"
+    r"(?=\s*(?:\(|=\s*(?:async\s*)?(?:function\b|\(|[A-Za-z_$][\w$]*\s*=>)))"
+    r"|^\s*(?:function\s+)?([A-Za-z_][\w-]*)\s*\(\)\s*\{?", re.M)
+CALL_RE = re.compile(r"([A-Za-z_$][\w$]*(?:\.[A-Za-z_$][\w$]*)*)\s*\(")
+# The frameworks' own assertions: a line that is one of these is an
+# assertion, never a helper standing in for some.
+BUILTIN_ASSERT = re.compile(
+    r"^\s*(?:await\s+)?(?:expect|assert|ok|should|self\.assert\w*|t\.\w+|require\.\w+|assert\.\w+|assert_\w+!?"
+    r"|assert!|debug_assert\w*!)\s*[(\s]")
+
+
+def _count(rx, lines):
+    return sum(1 for line in lines if rx.search(line))
+
+
+def _symbols_in(text, defined, called):
+    for m in DEF_RE.finditer(text):
+        defined.add(m.group(1) or m.group(2))
+    called.update(CALL_RE.findall(text))
+
+
+def base_test_symbols(repo_dir, rev, base_files, paths, max_blob=512 << 10, max_total=32 << 20):
+    """The functions the base branch's test files define, and the ones they
+    call: what a new call in a test must be to stand in for assertions. Read
+    blob by blob through `git cat-file`, small blobs only, within a total cap."""
+    defined, called = set(), set()
+    tests = [p for p in base_files if paths.test(p) and "\n" not in p][:5000]
+    if not repo_dir or not rev or not tests:
+        return defined, called
+    git = ["git", "-C", repo_dir, "cat-file"]
+    try:
+        check = subprocess.run(git + ["--batch-check"], input="".join(f"{rev}:{p}\n" for p in tests).encode(),
+                               capture_output=True, timeout=30).stdout.decode("utf-8", "replace").splitlines()
+        want, total = [], 0
+        for line in check:
+            parts = line.split()
+            if len(parts) == 3 and parts[1] == "blob" and int(parts[2]) <= max_blob and total + int(parts[2]) <= max_total:
+                want.append(parts[0])
+                total += int(parts[2])
+        if not want:
+            return defined, called
+        out = subprocess.run(git + ["--batch"], input="".join(f"{s}\n" for s in want).encode(),
+                             capture_output=True, timeout=30).stdout
+    except (OSError, subprocess.SubprocessError, ValueError):
+        return defined, called
+    i = 0
+    while i < len(out):
+        nl = out.find(b"\n", i)
+        if nl < 0:
+            break
+        head = out[i:nl].split()
+        if len(head) != 3:
+            break
+        size = int(head[2])
+        _symbols_in(out[nl + 1:nl + 1 + size].decode("utf-8", "replace"), defined, called)
+        i = nl + 1 + size + 1
+    return defined, called
+
+
+def _helper(line, defined, called):
+    """A new call that stands in for assertions: one the test files define,
+    or (a function call) one they already call. A framework assertion is not."""
+    m = HELPER_CALL.search(line)
+    if not m or BUILTIN_ASSERT.search(line) or TEST_DECL.search(line):
+        return False
+    if m.group("cmd"):
+        return m.group("cmd") in defined
+    name = m.group("call")
+    return name.rsplit(".", 1)[-1] in defined or name in called
+
+
+def scan_tests(files, paths, symbols=(frozenset(), frozenset())):
+    """What the change does to its tests: [(path, what)]. <symbols> is the
+    base's (defined, called) from base_test_symbols."""
+    out = []
+    defined, called = set(symbols[0]), set(symbols[1])
+    for f in files:  # a helper the change itself adds to its tests counts as defined
+        if paths.test(f["path"]) and f["status"] != "deleted":
+            _symbols_in("\n".join(f["added"]), defined, set())
+    for f in files:
+        path = f["path"]
+        if f["status"] == "renamed" and f["old_path"] and paths.test(f["old_path"]) and not paths.test(path):
+            out.append((f["old_path"], f"moved out of the tests (renamed to {path}): a deleted test"))
+            continue
+        if not paths.test(path):
+            continue
+        if f["status"] == "deleted":
+            out.append((path, "deleted the test file"))
+            continue
+        gone = _count(TEST_DECL, f["removed"]) - _count(TEST_DECL, f["added"])
+        if gone > 0:
+            out.append((path, f"removed {gone} test case(s)"))
+        skips = _count(TEST_SKIP, f["added"]) - _count(TEST_SKIP, f["removed"])
+        if skips > 0:
+            out.append((path, f"added {skips} skip/only/todo/xfail marker(s)"))
+        # Fewer assertions is a finding unless the change also added a call
+        # to a test helper where they went - assertions moved, not deleted.
+        fewer = _count(ASSERTION, f["removed"]) - _count(ASSERTION, f["added"])
+        helpers = sum(1 for line in f["added"] if _helper(line, defined, called))
+        if fewer > 0 and helpers == 0:
+            out.append((path, f"{fewer} fewer assertion(s)"))
+        if (_count(EXACT, f["removed"]) > _count(EXACT, f["added"])
+                and _count(LOOSE, f["added"]) > _count(LOOSE, f["removed"])):
+            out.append((path, "exact assertion(s) loosened (an exact match turned into a truthy/contains check)"))
+        for hunk in f["hunks"]:
+            gone_lines = [b for op, b in hunk if op == "-" and TOLERANCE.search(b)]
+            for b in (b for op, b in hunk if op == "+" and TOLERANCE.search(b)):
+                shape = NUMBER.sub("#", b.strip())
+                for old in gone_lines:
+                    if NUMBER.sub("#", old.strip()) != shape:
+                        continue
+                    pairs = zip((float(x) for x in NUMBER.findall(old)), (float(x) for x in NUMBER.findall(b)))
+                    if any(new > was for was, new in pairs):
+                        out.append((path, "raised a timeout or tolerance: " + b.strip()[:120]))
+                        break
+    return out
+
+
+# -------------------------------------------------------- dependency change
+
+DEP_FILES = re.compile(r"(?:^|/)(?:package\.json|Cargo\.toml|requirements[^/]*\.txt|constraints[^/]*\.txt|pyproject\.toml"
+                       r"|go\.mod|Gemfile|composer\.json)$")
+NPM_DEP = re.compile(r'^\s*"(@?[\w./-]+)"\s*:\s*"((?:[\^~<>=]*\s*v?\d[^"]*)|workspace:[^"]*|npm:[^"]*|(?:git|github|file|link):[^"]*|\*|latest)"')
+NPM_NOT_DEPS = {"version", "node", "npm", "bun", "pnpm", "yarn", "name", "description", "main", "types", "license"}
+CARGO_DEP = re.compile(r'^\s*([\w-]+)\s*=\s*(?:"([^"]+)"|\{[^}]*\bversion\s*=\s*"([^"]+)")')
+CARGO_NOT_DEPS = {"version", "edition", "name", "rust-version", "authors", "license", "description", "resolver",
+                  "readme", "repository", "homepage", "documentation", "publish", "default-run", "build"}
+PY_DEP = re.compile(r'^\s*"?([A-Za-z0-9][A-Za-z0-9._-]*)(?:\[[^\]]*\])?\s*(?:(==|>=|~=|<=|>|<|!=)\s*([0-9][^",;\s]*))?\s*"?,?\s*(?:#.*)?$')
+GO_DEP = re.compile(r"^\s*(?:require\s+)?([\w.\-]+/[\w./\-]+)\s+(v\d[^\s]*)")
+GEM_DEP = re.compile(r"""^\s*gem\s+['"]([\w-]+)['"](?:\s*,\s*['"][~><=\s]*([\d][^'"]*)['"])?""")
+
+
+def _major(v):
+    m = re.search(r"(\d+)(?:\.(\d+))?", v or "")
+    if not m:
+        return None
+    return f"0.{m.group(2) or 0}" if m.group(1) == "0" else m.group(1)
+
+
+def _deps(path, lines):
+    out = {}
+    name = path.rsplit("/", 1)[-1]
+    for line in lines:
+        m = None
+        if name in ("package.json", "composer.json"):
+            m = NPM_DEP.match(line)
+            if m and m.group(1) not in NPM_NOT_DEPS:
+                out[m.group(1)] = m.group(2)
+        elif name == "Cargo.toml":
+            m = CARGO_DEP.match(line)
+            if m and m.group(1) not in CARGO_NOT_DEPS:
+                out[m.group(1)] = m.group(2) or m.group(3)
+        elif name == "go.mod":
+            m = GO_DEP.match(line)
+            if m:
+                out[m.group(1)] = m.group(2)
+        elif name == "Gemfile":
+            m = GEM_DEP.match(line)
+            if m:
+                out[m.group(1)] = m.group(2) or ""
+        elif name.endswith(".txt") or name == "pyproject.toml":
+            if name == "pyproject.toml" and "=" in line and not line.strip().startswith('"'):
+                continue  # a key, not a dependency string
+            m = PY_DEP.match(line)
+            if m and line.strip() and not line.strip().startswith(("#", "-", "[")):
+                out[m.group(1).lower()] = m.group(3) or ""
+    return out
+
+
+def scan_deps(files):
+    found = []
+    for f in files:
+        if not DEP_FILES.search(f["path"]) or f["status"] == "deleted":
+            continue
+        was, now = _deps(f["path"], f["removed"]), _deps(f["path"], f["added"])
+        for dep, v in now.items():
+            if dep not in was:
+                found.append((f["path"], f"new dependency {dep} {v}".strip()))
+            elif _major(was[dep]) and _major(v) and _major(was[dep]) != _major(v):
+                found.append((f["path"], f"major upgrade of {dep}: {was[dep]} -> {v}"))
+    return found
+
+
+# ----------------------------------------------------------------- the call
+
+SUPPRESSION = re.compile(
+    r"cel[-_ ]?checkpoint\s*[:=]|checkpoint[-_](?:ignore|allow|skip)|gitleaks:allow|pragma:\s*allowlist|\bnosec\b"
+    r"|\bnoqa\b|NOSONAR|nosemgrep|trufflehog:ignore|detect-secrets", I)
+
+
+def _extra(overlay, repo_rules):
+    """The overlay and the repo's rules, merged ADDITIVELY: lists append."""
+    out = {"sensitive": [], "tests": [], "ui": [], "partners": [], "personal_fields": [], "cases": {}}
+    for src in (overlay or {}, repo_rules or {}):
+        if not isinstance(src, dict):
+            continue
+        for k in ("sensitive", "tests", "ui", "partners", "personal_fields"):
+            v = src.get(k)
+            if isinstance(v, list):
+                out[k] += [x for x in v if isinstance(x, str) and x.strip()]
+        cases = src.get("cases")
+        if isinstance(cases, dict):
+            for cid, globs in cases.items():
+                if cid in CASE and isinstance(globs, list):
+                    out["cases"].setdefault(cid, []).extend(g for g in globs if isinstance(g, str) and g.strip())
+    return out
+
+
+def _clip(s, n=100):
+    s = s.strip()
+    return s if len(s) <= n else s[: n - 1] + "\u2026"
+
+
+def _secret(line):
+    for category, rule in hygiene.SECRET_RULES.items():
+        if rule.search(line):
+            return category
+    return None
+
+
+def evaluate(inp):
+    facts = inp.get("facts") or {}
+    overlay = inp.get("overlay") if isinstance(inp.get("overlay"), dict) else None
+    extra = _extra(overlay, inp.get("repo_rules"))
+    paths = Paths(extra)
+    files = parse_diff(inp.get("diff") or "")
+    case_globs = {cid: _globs(gs) for cid, gs in extra["cases"].items()}
+    sensitive = _globs(extra["sensitive"])
+    partners = [re.compile(re.escape(h), I) for h in extra["partners"]]
+    personal_extra = [re.compile(r"\b" + re.escape(n) + r"\b", I) for n in extra["personal_fields"]]
+    personal = re.compile(r"\b(?:" + PERSONAL + r")\b", I)
+
+    hits = {}  # case id -> [evidence]
+
+    def hit(cid, path, what):
+        ev = hits.setdefault(cid, [])
+        if len(ev) < 20:
+            ev.append({"file": path, "what": _clip(what)})
+
+    suppressions = []
+    for f in files:
+        p = f["path"]
+        is_test, is_doc = paths.test(p), paths.doc(p)
+        for line in f["added"]:
+            if SUPPRESSION.search(line) and len(suppressions) < 20:
+                suppressions.append({"file": p, "line": _clip(line)})
+            cat = _secret(line)
+            if cat:  # never the value: the category and where
+                hit("access-secret-literal", p, f"a {cat} in an added line")
+        for c in CASES:
+            if is_test and not c.get("tests"):
+                continue
+            if is_doc and not c.get("docs"):
+                continue
+            if c.get("path") is not None and c["path"].search(p):
+                hit(c["id"], p, "path")
+            if c["id"] in case_globs and _any(case_globs[c["id"]], p):
+                hit(c["id"], p, "path named by the product's overlay or the repo's rules")
+            if c.get("new_path") is not None and f["status"] == "added" and c["new_path"].search(p):
+                hit(c["id"], p, "a new script")
+            if c.get("added") is not None:
+                for line in f["added"]:
+                    m = c["added"].search(line)
+                    if m:
+                        hit(c["id"], p, f"adds {m.group(0)}: {line}")
+                        break
+            if c.get("removed") is not None:
+                for line in f["removed"]:
+                    m = c["removed"].search(line)
+                    if m:
+                        hit(c["id"], p, f"removes {line}")
+                        break
+        if is_test or is_doc:
+            continue
+        for line in f["added"]:
+            if partners:
+                for rx in partners:
+                    if rx.search(line):
+                        hit("msg-webhooks", p, f"names a partner: {line}")
+            schema = bool(SCHEMA_PATH.search(p))
+            m = personal.search(line) if schema else None
+            if m:
+                hit("privacy-new-data", p, f"a personal-data field ({m.group(0)}): {line}")
+            for rx in personal_extra:
+                if not rx.search(line):
+                    continue
+                if schema:
+                    hit("privacy-new-data", p, f"a sensitive field the overlay names: {line}")
+                elif LOG_CALL.search(line):
+                    hit("privacy-logs", p, f"logs or sends a sensitive field the overlay names: {line}")
+            if LOG_CALL.search(line) and personal.search(line):
+                hit("privacy-logs", p, f"logs or sends a personal field: {line}")
+
+    # the base's test helpers: given (tests), or read from the repo at the base
+    ts = inp.get("test_symbols")
+    if isinstance(ts, dict):
+        symbols = (set(ts.get("defined") or []), set(ts.get("called") or []))
+    else:
+        symbols = base_test_symbols(inp.get("repo_dir"), inp.get("base_sha"), inp.get("base_files") or [], paths)
+    for path, what in scan_tests(files, paths, symbols):
+        hit("ship-tests", path, what)
+    for path, what in scan_deps(files):
+        hit("access-deps", path, what)
+
+    # ---- floors
+    afk = bool(facts.get("afk"))
+    floors = []
+    for cid, ev in hits.items():
+        c = CASE[cid]
+        if c["effect"] == "points":
+            continue
+        level = "block" if c["effect"] == "block" else "ask"
+        floors.append({"case": cid, "group": c["group"], "title": c["title"], "tier": c["tier"], "floor": level,
+                       "decide_first": c["effect"] == "t0" and afk, "evidence": ev})
+    paths_changed = [f["path"] for f in files]
+    ui = [p for p in paths_changed if paths.ui_file(p)]
+    if ui and facts.get("qa") != "approved":
+        floors.append({"case": "ui-no-qa", "group": "Shipping", "title": "UI paths changed and no QA result",
+                       "tier": "T1", "floor": "ask", "decide_first": False,
+                       "evidence": [{"file": p, "what": "UI file"} for p in ui[:20]]})
+    if inp.get("truncated"):
+        floors.append({"case": "unscanned", "group": "Shipping", "title": "the diff is too large to scan whole",
+                       "tier": "T1", "floor": "ask", "decide_first": False, "evidence": []})
+    # Content-independent block floors: a definite failure at this head. A
+    # review or a check that has simply not finished is a gate `cel pr land`
+    # still enforces, not a block on the change.
+    if facts.get("checks") == "red":
+        floors.append({"case": "checks-red", "group": "Gates", "title": "a check failed at this head", "tier": "-",
+                       "floor": "block", "decide_first": False, "evidence": []})
+    if facts.get("approval") == "changes":
+        floors.append({"case": "review-changes", "group": "Gates", "title": "the reviewer asked for changes at this head",
+                       "tier": "-", "floor": "block", "decide_first": False, "evidence": []})
+    if facts.get("qa") == "changes":
+        floors.append({"case": "qa-fail", "group": "Gates", "title": "a QA agent failed this head", "tier": "-",
+                       "floor": "block", "decide_first": False, "evidence": []})
+
+    # ---- score
+    points = []
+
+    def add(signal, n, detail):
+        if n:
+            points.append({"signal": signal, "points": n, "detail": detail})
+
+    t2 = sorted(cid for cid in hits if CASE[cid]["effect"] == "points")
+    if t2:
+        add("t2-cases", min(30, 15 * len(t2)), ", ".join(t2))
+    covered = {e["file"] for cid, ev in hits.items() for e in ev}
+    own = [p for p in paths_changed if _any(sensitive, p) and p not in covered]
+    if own:
+        add("overlay-path", 25, ", ".join(own[:5]))
+    lines = sum(len(f["added"]) + len(f["removed"]) for f in files if paths.counted(f["path"]))
+    add("changed-lines", 30 if lines > 1000 else 15 if lines > 400 else 8 if lines > 150 else 0, f"{lines} lines")
+    add("files", 5 if len(files) > 20 else 0, f"{len(files)} files")
+    code = [p for p in paths_changed if paths.code(p)]
+    if code:
+        add("coverage", 10, "unknown on code files (no coverage report is read yet)")
+    rounds = facts.get("review_rounds")
+    if isinstance(rounds, int) and rounds > 1:
+        add("review-rounds", 5 * (rounds - 1), f"{rounds} rounds")
+    author = facts.get("author_kind")
+    if author in ("listed", "other"):
+        add("author", 10, f"an outside author ({facts.get('author') or '?'})")
+    reverted = sorted(set(facts.get("reverted_files") or []) & set(paths_changed))
+    if reverted:
+        add("reverted", 8, ", ".join(reverted[:5]))
+    score = sum(p["points"] for p in points)
+
+    # ---- process signals
+    process = []
+    tested = _tested_stems(inp.get("base_files") or [], paths_changed, paths)
+    untested = [p for p in code if f_status(files, p) != "deleted" and _stem(p) and _stem(p) not in tested]
+    if untested:
+        process.append({"signal": "untested-area", "detail": "no test names " + ", ".join(untested[:5])})
+    if isinstance(facts.get("changes_rounds"), int) and facts["changes_rounds"] >= 3:
+        process.append({"signal": "review-disagreement", "detail": f"{facts['changes_rounds']} rounds of changes"})
+    if isinstance(facts.get("gate_failures"), int) and facts["gate_failures"] > 2:
+        process.append({"signal": "gate-failed", "detail": f"CI failed {facts['gate_failures']} times on this branch"})
+
+    # ---- the call: the strictest of floors, score band and process signals
+    band = "block" if score >= 60 else "ask" if score >= 20 else "land"
+    call = band
+    for fl in floors:
+        if BLOCK_RANK[fl["floor"]] > BLOCK_RANK[call]:
+            call = fl["floor"]
+    if process and call == "land":
+        call = "ask"
+
+    reasons = [f"{fl['floor']} floor: {fl['case']} ({fl['title']})"
+               + (f" - {fl['evidence'][0]['file']}: {fl['evidence'][0]['what']}" if fl["evidence"] else "")
+               for fl in sorted(floors, key=lambda x: -BLOCK_RANK[x["floor"]])]
+    reasons += [f"process: {p['signal']} ({p['detail']})" for p in process]
+    reasons += [f"+{p['points']} {p['signal']} ({p['detail']})" for p in points]
+    t0 = sorted({fl["case"] for fl in floors if CASE.get(fl["case"], {}).get("effect") == "t0"})
+    return {
+        "rules": RULES_VERSION,
+        "call": call,
+        "score": score,
+        "band": band,
+        "floors": floors,
+        "points": points,
+        "process": process,
+        "t0": {"mode": "decide-first" if afk else "ask", "cases": t0},
+        "overlay": bool(overlay),
+        "reasons": reasons,
+        "signals": {
+            "files": len(files),
+            "changed_lines": lines,
+            "code_files": len(code),
+            "ui_files": len(ui),
+            "t2_cases": t2,
+            "suppressions_added": suppressions,
+            "author_kind": author,
+            "review_rounds": rounds,
+            "changes_rounds": facts.get("changes_rounds"),
+            "gate_failures": facts.get("gate_failures"),
+            "reverted_files": reverted,
+            "coverage": None,
+            "ci_rerun_at_head": None,
+            "flaky_tests": None,
+            "blocking_findings_fixed": None,
+            "owned_files": None,
+            "handover_assumptions": None,
+            "contradicts_decision": None,
+            "scope_drift": None,
+        },
+        "gates": {"checks": facts.get("checks"), "approval": facts.get("approval"), "qa": facts.get("qa")},
+    }
+
+
+def f_status(files, path):
+    for f in files:
+        if f["path"] == path:
+            return f["status"]
+    return None
+
+
+GENERIC_STEMS = {"index", "main", "mod", "lib", "init", "__init__", "utils", "util", "common", "types", "app", "config"}
+
+
+def _stem(path):
+    s = path.rsplit("/", 1)[-1].split(".", 1)[0].lower()
+    return None if len(s) < 3 or s in GENERIC_STEMS else s.replace("_", "-")
+
+
+def _tested_stems(base_files, changed, paths):
+    """The stems some test file names: at the base, or added by the change.
+    `_` and `-` are one character here (decide_bridge.sh, decide-bridge.test.sh)."""
+    out = set()
+    for p in list(base_files) + list(changed):
+        if not paths.test(p):
+            continue
+        low = p.lower().replace("_", "-")
+        out.update(re.split(r"[/.]+", low))
+        out.update(re.split(r"[/._-]+", low))
+        out.add(re.sub(r"^test-|-test$", "", low.rsplit("/", 1)[-1].split(".", 1)[0]))
+    return out
+
+
+def main(argv):
+    if len(argv) != 2 or argv[1] != "evaluate":
+        sys.stderr.write("usage: checkpoint.py evaluate < input.json\n")
+        return 2
+    inp = json.load(sys.stdin)
+    json.dump(evaluate(inp), sys.stdout, separators=(",", ":"))
+    sys.stdout.write("\n")
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main(sys.argv))

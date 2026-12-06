@@ -52,7 +52,7 @@ import sys
 
 # Commands whose first argument, when it is a word, must be one of their verbs.
 VERB_COMMANDS = {
-    "afk", "agent", "backlog", "box", "ci", "decide", "effects", "gateway", "here",
+    "afk", "agent", "backlog", "box", "checkpoint", "ci", "decide", "effects", "gateway", "here",
     "inbox", "learn", "pages", "plugins", "pr", "repo", "review",
     "serve", "services", "spike", "team", "ws",
 }
