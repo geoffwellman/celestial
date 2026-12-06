@@ -454,8 +454,10 @@ cel decide - the owner's one queue of decisions, across every workspace
       A person answers, never an agent. With me: set the answer is recorded
       as me (--by may only repeat it); a routed question is answered by its
       people, or by an owner, recorded as "<id> (owner)".
-      From a shell it needs a terminal on stdin, and a process that carries
-      an agent's identity (CEL_PRODUCT, CEL_INBOX_ME, CEL_TEAM*) is refused.
+      From a shell it needs a terminal on stdin and a session a person opened
+      (a Rex or herdr pane, ssh, tmux, a terminal) with no agent between; a
+      process that carries an agent's identity (CEL_PRODUCT, CEL_INBOX_ME,
+      CEL_TEAM*) is refused. The dashboard answers through its own unit.
       The resolution records how it was given: via shell, dashboard,
       focus_flow or core. There is no command-line way to record an answer
       as given in Focus Flow: --via and --answer-id are refused.
