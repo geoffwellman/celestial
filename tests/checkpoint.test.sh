@@ -762,10 +762,11 @@ test_label_counts_leave_out_the_unlabelled() {
 
 # AN ANSWER LABELS ONLY WHAT IT SAYS. The option "Confirm all" labels every
 # call with its prefilled outcome; typed text labels only the calls it names,
-# with the label it clearly gives each - unless it starts with "confirm",
-# which confirms the rest. A negated label ("should not be land", "isn't
-# land", "not land or ask") is never that label; a named call left without a
-# clear one is unclear, not guessed.
+# with the label it clearly gives each - unless it confirms the rest:
+# "confirm" alone or followed by "all", a comma or "except", with no negation
+# in that clause ("confirm nothing, they are all wrong" confirms nothing). A
+# negated label ("should not be land", "isn't land", "not land or ask") is
+# never that label; a named call left without a clear one is unclear.
 _lb_answer() { # <answer text> -> "<id>=<label> ..." | unclear: <ids>
   jq -n --arg a "$1" '{answer: $a, calls: [
       {id: "w#1@a", repo: "w", pr: 1, head: "a", outcome: "land"},
@@ -780,6 +781,13 @@ test_label_answer_text_labels_only_what_it_says() {
   assert_eq "$(_lb_answer "#1 isn't land")" " | unclear: w#1@a" || return 1
   assert_eq "$(_lb_answer 'w#2 not land or ask; #3 block')" "w#3=block | unclear: w#2@b" || return 1
   assert_eq "$(_lb_answer 'confirm, except #2 block, #3 skip')" "w#1=land w#2=block | unclear: " || return 1
+  assert_eq "$(_lb_answer 'confirm, except #2 block')" "w#1=land w#2=block w#3=block | unclear: " || return 1
+  assert_eq "$(_lb_answer 'confirm')" "w#1=land w#2=land w#3=block | unclear: " || return 1
+  assert_eq "$(_lb_answer 'confirm all')" "w#1=land w#2=land w#3=block | unclear: " || return 1
+  assert_eq "$(_lb_answer 'confirm except #3 ask')" "w#1=land w#2=land w#3=ask | unclear: " || return 1
+  assert_eq "$(_lb_answer 'confirm nothing, they are all wrong')" " | unclear: " || return 1
+  assert_eq "$(_lb_answer 'confirm none of them')" " | unclear: " || return 1
+  assert_eq "$(_lb_answer 'confirmed wrong, #1 block')" "w#1=block | unclear: " || return 1
   assert_eq "$(_lb_answer 'confirm, but #2 should not be land')" "w#1=land w#3=block | unclear: w#2@b" || return 1
 }
 

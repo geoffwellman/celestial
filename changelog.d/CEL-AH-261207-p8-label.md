@@ -7,7 +7,7 @@
   A landed outcome becomes final after 14 days without a revert.
 - Once a day per product, the steward files one grouped decision card (`cel decide`, group key `checkpoint-labels:<product>`). It holds every call made before today whose outcome is final and that has not been on a card yet, each prefilled with that outcome.
   - "Confirm all" (the recommended answer) labels every call on the card.
-  - Typed text labels only the calls it names, with the label it clearly gives each one. Text that starts with "confirm" also confirms the rest: `confirm, except widget#12 block, #14 skip`.
+  - Typed text labels only the calls it names, with the label it clearly gives each one. "confirm" on its own, or followed by "all", a comma or "except", also confirms the rest: `confirm, except widget#12 block, #14 skip`. "confirm nothing, they are all wrong" confirms nothing.
   - A negated label ("should not be land") is never that label. A call the answer names without a clear label stays unlabelled, the answer's record line names it, and the next day's card asks about it again.
   - Each label records `by` and `via`. Unlabelled calls count for nothing.
 - The labelling step (`checkpoint_labels`) runs hourly (`CEL_STEWARD_CHECKPOINT_LABELS_SECS`) within a 60-second budget shared by all workspaces (`CEL_CHECKPOINT_LABELS_BUDGET`). It stops at the first forge or git read that runs out of time, and the next run starts with the calls tried longest ago. It never merges, closes or holds a PR.

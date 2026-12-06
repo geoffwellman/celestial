@@ -110,8 +110,9 @@ def card(inp):
                 "prefilled with what happened to that head: landed unchanged is land, landed after changes "
                 "is ask, closed or reverted is block.\n%s" % (n, plural, product, span, "\n".join(lines)))
     how = ("Pick 1 to confirm them all. Typed text labels only the calls it names, with the label it "
-           "gives each: \"%s block, %s ask\" labels those two and leaves the rest unlabelled. Text that "
-           "starts with \"confirm\" confirms the rest too: \"confirm, except %s block, %s skip\". A call "
+           "gives each: \"%s block, %s ask\" labels those two and leaves the rest unlabelled. \"confirm\" "
+           "on its own, or followed by \"all\", a comma or \"except\", confirms the rest too: "
+           "\"confirm, except %s block, %s skip\" (\"confirm nothing\" confirms nothing). A call "
            "named without a clear land, ask or block (\"not land\" is not a label) stays unlabelled and is "
            "asked again on the next card."
            % (_ref(calls[0]), _ref(calls[-1]), _ref(calls[0]), _ref(calls[-1])))
@@ -157,18 +158,33 @@ def _named_label(seg):
     return found.pop() if len(found) == 1 else None
 
 
+# "Confirm the rest": "confirm" alone, or followed by "all", a comma or
+# "except" - and no negation in that leading clause ("confirm nothing, they
+# are all wrong" confirms nothing).
+_CONFIRM_REST = re.compile(r"^confirm(?:\s+all)?\s*(?:$|,|\bexcept\b)", re.IGNORECASE)
+_CLAUSE_NEGATION = re.compile(r"\b(nothing|none|not|no|never|wrong)\b|n't\b", re.IGNORECASE)
+
+
+def _confirms_rest(text):
+    if not _CONFIRM_REST.match(text):
+        return False
+    clause = re.split(r"[,.;:!?\n#]", text, maxsplit=1)[0]
+    return not _CLAUSE_NEGATION.search(clause)
+
+
 def answer(inp):
     """The labels an answer gives. Only the option "Confirm all" labels every
     call with its prefilled outcome. Typed text labels only the calls it
     names, each with the one label its words clearly give it; text that
-    starts with "confirm" also confirms every call it does not name. A named
-    call with no clear label stays unlabelled and is reported `unclear`; a
-    reference to no call on the card is `unknown`."""
+    confirms the rest (_confirms_rest: "confirm", "confirm all", "confirm,
+    ...", "confirm except ...") also confirms every call it does not name. A
+    named call with no clear label stays unlabelled and is reported `unclear`;
+    a reference to no call on the card is `unknown`."""
     text, calls = (inp.get("answer") or "").strip(), inp["calls"]
     low = text.lower()
     if low.startswith("leave them unlabel"):
         return {"labels": [], "skipped": [c["id"] for c in calls], "unclear": [], "unknown": []}
-    if low == "confirm all" or low.startswith("confirm"):
+    if _confirms_rest(text):
         picked = {c["id"]: c["outcome"] for c in calls}
     else:
         picked = {c["id"]: None for c in calls}

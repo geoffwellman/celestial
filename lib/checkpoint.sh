@@ -421,7 +421,8 @@ _checkpoint_outcomes() { # <wsdir> <deadline epoch> <file>...
 # THE OWNER'S ANSWERS: each card not yet read whose decision is resolved.
 # An answer gives labels (labels.py answer): the option "Confirm all" every
 # call's prefilled outcome; typed text only the calls it names, with the
-# label it clearly gives each (and, when it starts with "confirm", every
+# label it clearly gives each (and, when it confirms the rest - "confirm",
+# "confirm all", "confirm, ..." or "confirm except ..." - every
 # other call's prefilled outcome). A named call with no clear label is
 # `unclear` - noted, and asked again on the next card. "Leave them
 # unlabelled", a drop or a withdrawal labels nothing. The label carries who

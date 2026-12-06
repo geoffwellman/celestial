@@ -88,9 +88,11 @@ have done does not exist for them. Each call is labelled instead:
      outcome.
    - Typed text labels **only the calls it names**, each with the label it
      clearly gives: `widget#12 block, #14 ask` labels those two and leaves
-     the rest unlabelled. Text that **starts with "confirm"** also confirms
-     every call it does not name: `confirm, except widget#12 block, #14
-     skip`. `skip` leaves a named call unlabelled.
+     the rest unlabelled. **"confirm"** on its own, or followed by "all", a
+     comma or "except", also confirms every call the text does not name:
+     `confirm, except widget#12 block, #14 skip`. A negation in that first
+     clause undoes it: `confirm nothing, they are all wrong` confirms
+     nothing. `skip` leaves a named call unlabelled.
    - A negated label is never that label: in `#12 should not be land, it is
      ask`, #12 is ask; `#12 isn't land` or `#12 not land or ask` gives #12 no
      clear label. Such a call stays unlabelled, the answer's line says which
