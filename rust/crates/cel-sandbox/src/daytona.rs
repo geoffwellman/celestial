@@ -67,7 +67,8 @@ use std::time::{Duration, Instant};
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 
 use crate::provider::{
-    check_path, deadline, Capabilities, Destroyed, ExecOut, Info, Keep, Link, Provider, Spec, Start,
+    check_path, deadline, Capabilities, Cost, Destroyed, ExecOut, Info, Keep, Link, Provider, Spec,
+    Start,
 };
 use crate::{bail, boxconfig, paths, util, Error, Result};
 
@@ -1526,9 +1527,12 @@ impl Provider for Daytona {
         }
     }
 
-    async fn cost(&self, pid: &str) -> Result<f64> {
+    async fn cost(&self, pid: &str) -> Result<Cost> {
         let v = self.sandbox(pid, Instant::now() + deadline()).await?;
-        self.meter(pid, &v, util::now())
+        Ok(Cost {
+            usd: self.meter(pid, &v, util::now())?,
+            usd_per_sec: usd_per_sec(&v),
+        })
     }
 
     /// `POST /sandbox/{id}/last-activity`: daytona.io's auto-stop counts

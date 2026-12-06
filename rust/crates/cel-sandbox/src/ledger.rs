@@ -2,7 +2,12 @@
 //! append-only, each append under `flock(2)` on the file itself. A row is a
 //! charge (a delta, never a running total):
 //!
-//! `{"ts":…,"month":"YYYY-MM","sandbox":…,"owner":…,"provider":…,"kind":"compute"|"model","usd":…,"tokens":…,"requests":…}`
+//! `{"ts":…,"month":"YYYY-MM","sandbox":…,"owner":…,"provider":…,"kind":"compute"|"model","usd":…,"tokens":…,"requests":…,"secs":…}`
+//!
+//! `secs`, on a compute charge, is the running time it is for, by the same
+//! meter as its USD (the charge over the provider's rate): the seconds up to
+//! its `ts`. 0 when the provider's time is not metered, and on a charge
+//! booked before charges carried it.
 //!
 //! A torn last line (a writer that died mid-append) is skipped as unfinished.
 
@@ -25,6 +30,8 @@ pub struct Entry {
     pub tokens: u64,
     #[serde(default)]
     pub requests: u64,
+    #[serde(default)]
+    pub secs: u64,
 }
 
 impl Entry {
@@ -40,6 +47,7 @@ impl Entry {
             usd,
             tokens: 0,
             requests: 0,
+            secs: 0,
         }
     }
 }

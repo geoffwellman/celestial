@@ -19,7 +19,7 @@ use std::time::Duration;
 use tokio::net::UnixStream;
 
 use crate::provider::{
-    check_path, deadline, Capabilities, Destroyed, ExecOut, Info, Keep, Link, Provider, Spec,
+    check_path, deadline, Capabilities, Cost, Destroyed, ExecOut, Info, Keep, Link, Provider, Spec,
 };
 use crate::{bail, Error, Result};
 
@@ -779,8 +779,8 @@ impl Provider for LocalDocker {
         bail!("{} ({})", String::from_utf8_lossy(&b).trim(), st.as_u16())
     }
 
-    async fn cost(&self, _pid: &str) -> Result<f64> {
-        Ok(0.0)
+    async fn cost(&self, _pid: &str) -> Result<Cost> {
+        Ok(Cost::default())
     }
 }
 

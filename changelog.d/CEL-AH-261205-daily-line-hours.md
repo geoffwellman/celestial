@@ -1,0 +1,2 @@
+### Fixed
+- The sandbox daily line to root said `0.0 h` for every sandbox: its hours came from the receipt's state history alone, which a sandbox made before that history was kept does not have (and a stopped one with none counted nothing). The hours are now the running time the ledger's compute charges were metered for, by the same meter as their USD (each compute charge carries its `secs`), split at midnight UTC with their USD; a sandbox whose provider does not meter its time keeps its hours from the history, which now also counts the run before its first recorded stop.
