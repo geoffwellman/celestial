@@ -109,7 +109,8 @@ test_steward_restarts_an_idle_agent_over_the_memory_limit_in_place() {
 # (working), a transcript that ends in a tool call, a session written a
 # moment ago (a background subagent reporting beside it, while the receipt
 # reads idle), a process started under the runtime that is none of its
-# helpers, and a composer holding a draft each keep the restart waiting.
+# helpers - even under an early wrapper, whose own early start hides nothing
+# below it - and a composer holding a draft each keep the restart waiting.
 test_steward_never_restarts_a_busy_agent_for_memory() {
   _mr_box || { sp_teardown; return 1; }
   local out
@@ -120,12 +121,16 @@ test_steward_never_restarts_a_busy_agent_for_memory() {
   mkdir -p "$SP_FX/sess/a-subagent"; : > "$SP_FX/sess/a-subagent/Helper.jsonl"
   _mr_agent a-job 4304 3000000
   _mr_proc 4305 4304 900000 1000 bash -c 'cargo test'
+  _mr_agent a-wrapped 4307 3000000
+  _mr_proc 4308 4307 100100 1000 bash -l
+  _mr_proc 4309 4308 900000 1000 cargo build --release
   out="$(_mr 2>&1)"
   assert_eq "$(_restarts)" "" || { echo "$out"; sp_teardown; return 1; }
   assert_contains "$out" "a-working is at 2.9G of memory (limit 2.5G) - its restart waits until it is idle: it is working" || { echo "$out"; sp_teardown; return 1; }
   assert_contains "$out" "a-tool is at 2.9G of memory (limit 2.5G) - its restart waits until it is idle: its transcript ends inside a turn" || { sp_teardown; return 1; }
   assert_contains "$out" "a-subagent is at 2.9G of memory (limit 2.5G) - its restart waits until it is idle: its session was written" || { sp_teardown; return 1; }
   assert_contains "$out" "a-job is at 2.9G of memory (limit 2.5G) - its restart waits until it is idle: process 4305 (bash -c cargo test) runs under it" || { sp_teardown; return 1; }
+  assert_contains "$out" "a-wrapped is at 2.9G of memory (limit 2.5G) - its restart waits until it is idle: process 4309 (cargo build --release) runs under it" || { echo "$out"; sp_teardown; return 1; }
   # a draft in the composer: the owner's typing is never lost
   printf '[]' > "$SP_FX/agents.json"
   _mr_agent a-draft 4306 3000000
@@ -137,8 +142,10 @@ test_steward_never_restarts_a_busy_agent_for_memory() {
   sp_teardown
 }
 
-# NEVER CORE, AN AGENT WITH NO RELAUNCH LINE (a reviewer), NOR A PRODUCT THIS
-# BOX'S OWNER SWITCHED OFF (workspace.local.yaml manual, or none) - and
+# NEVER CORE, AN AGENT WITH NO RELAUNCH LINE (a reviewer) OR ONE NAMING NO
+# PRODUCT (only core's lacks one, so it cannot be proven product-scoped), AN
+# AGENT WHOSE RETIREMENT HAS BEGUN (the owner is stopping it), NOR A PRODUCT
+# THIS BOX'S OWNER SWITCHED OFF (workspace.local.yaml manual, or none) - and
 # nothing at all with memory.restart: false in the box config.
 test_steward_never_restarts_core_or_a_switched_off_agent_for_memory() {
   _mr_box || { sp_teardown; return 1; }
@@ -150,6 +157,11 @@ test_steward_never_restarts_core_or_a_switched_off_agent_for_memory() {
   printf 'none\tproduct' > "$SP_FX/mode.beta"
   _mr_agent alpha-pr-7-review 4404 3000000 reviewer
   jq '(.[] | select(.role == "reviewer")) |= del(.relaunch)' "$SP_FX/agents.json" > "$SP_FX/a.tmp" && mv "$SP_FX/a.tmp" "$SP_FX/agents.json"
+  _mr_agent gamma-orch 4405 3000000
+  jq '(.[] | select(.name == "gamma-orch") | .relaunch) |= ["agent", "start", "solo", "--workspace", "alpha", "--session-backend", "rex"]' \
+    "$SP_FX/agents.json" > "$SP_FX/a.tmp" && mv "$SP_FX/a.tmp" "$SP_FX/agents.json"
+  _mr_agent delta-orch 4406 3000000 solo idle beta
+  mkdir -p "$CEL_REX_STATE/retirements"; : > "$CEL_REX_STATE/retirements/delta-orch-4406-100000-1.json"
   out="$(_mr 2>&1)"
   assert_eq "$(_restarts)" "" || { echo "$out"; sp_teardown; return 1; }
   # the same agent, its product back on: restarted - unless the box says no
@@ -160,6 +172,38 @@ test_steward_never_restarts_core_or_a_switched_off_agent_for_memory() {
   printf 'memory:\n  restart: true\n' > "$CEL_CONFIG_FILE"
   out="$(_mr 2>&1)"
   assert_eq "$(_restarts)" "alpha-orch" || { echo "$out"; sp_teardown; return 1; }
+  sp_teardown
+}
+
+# MANUAL MEANS NOT AUTO-STARTED, NOT DO-NOT-TOUCH (the orchestrator's ruling):
+# a running agent of a product committed as manual is restarted - an
+# in-place restart keeps it running; the owner's local off switch (manual in
+# workspace.local.yaml) is the one manual that keeps it from its restart.
+test_steward_restarts_a_running_manual_agent_but_not_one_switched_off_locally() {
+  _mr_box || { sp_teardown; return 1; }
+  local out
+  _mr_agent alpha-orch 4701 3000000
+  printf 'manual\tproduct' > "$SP_FX/mode.alpha"
+  _mr_agent beta-orch 4702 3000000 solo idle beta
+  printf 'manual\tworkspace.local.yaml' > "$SP_FX/mode.beta"
+  out="$(_mr 2>&1)"
+  assert_eq "$(_restarts)" "alpha-orch" || { echo "$out"; sp_teardown; return 1; }
+  assert_eq "$(_mail alpha '.to == "owner" and .notice == "restart"')" 1 || { sp_teardown; return 1; }
+  assert_eq "$(_mail beta 'true')" 0 || { sp_teardown; return 1; }
+  sp_teardown
+}
+
+# A RESTART THAT CANNOT BE COUNTED DOES NOT RUN: with the steward's state
+# unwritable, the window could not hold it back, and it would run every tick.
+test_steward_skips_a_memory_restart_it_cannot_record() {
+  _mr_box || { sp_teardown; return 1; }
+  local out
+  _mr_agent alpha-orch 4801 3000000
+  : > "$SP_FX/not-a-dir"
+  out="$(CEL_STEWARD_STATE="$SP_FX/not-a-dir/state" _mr 2>&1)"
+  assert_eq "$(_restarts)" "" || { echo "$out"; sp_teardown; return 1; }
+  assert_contains "$out" "alpha-orch is at 2.9G of memory (limit 2.5G) - not restarting it: the steward's state ($SP_FX/not-a-dir/state) cannot be written" || { echo "$out"; sp_teardown; return 1; }
+  assert_eq "$(_mail alpha 'true')" 0 || { sp_teardown; return 1; }
   sp_teardown
 }
 
@@ -211,17 +255,18 @@ test_steward_escalates_a_failed_memory_restart_to_root() {
 
 # lib/rex.sh rex_memory_restart: the agent's own recorded line with
 # `--restart --pane <its terminal>`, and what became of it - restarted (a new
-# live runtime under the receipt), refused (the old one still runs) or failed
-# (nothing runs).
+# live runtime under the receipt), refused (the old one still runs; or its
+# receipt names no terminal, so nothing is run), failed (nothing runs) or
+# gone (stopped since: nothing is run).
 test_rex_memory_restart_runs_the_recorded_line_in_place() {
   local T; T="$(mktemp -d)"
   (
     export CEL_REX_STATE="$T/rex" CEL_REX_RESUME_SETTLE_SECS=0
     mkdir -p "$CEL_REX_STATE"
     source "$CEL_ROOT/lib/rex.sh"
-    _receipt() { # <pid>: a live receipt for that process
-      jq -n --argjson p "$1" --arg s "$(_rex_pid_start "$1")" --arg f "$T/s.jsonl" \
-        '{name: "alpha-orch", pid: $p, pid_start: $s, agent: "omp", workspace: "/w/alpha", pane_id: "rex/session:1/block:1",
+    _receipt() { # <pid> [pane]: a live receipt for that process
+      jq -n --argjson p "$1" --arg s "$(_rex_pid_start "$1")" --arg f "$T/s.jsonl" --arg pane "${2-rex/session:1/block:1}" \
+        '{name: "alpha-orch", pid: $p, pid_start: $s, agent: "omp", workspace: "/w/alpha", pane_id: $pane,
           relaunch: ["run", "orchestrator", "--product", "alpha", "--workspace", "alpha"], agent_session: {value: $f}}' \
         > "$CEL_REX_STATE/alpha-orch.json"
     }
@@ -240,10 +285,22 @@ test_rex_memory_restart_runs_the_recorded_line_in_place() {
     _rex_relaunch() { echo 'cel agent start orchestrator --restart: alpha-orch is working - pass --force'; return 1; }
     out="$(rex_memory_restart alpha-orch)"
     assert_eq "$out" "$(printf 'refused\tcel agent start orchestrator --restart: alpha-orch is working - pass --force')" || exit 1
+    # no terminal on the receipt: refused before anything runs - never a bare --pane
+    _receipt "$old" ""
+    _rex_relaunch() { : > "$T/ran"; }
+    out="$(rex_memory_restart alpha-orch)"
+    assert_eq "$out" "$(printf 'refused\tits receipt names no Rex terminal (pane_id), so it cannot be restarted in place')" || exit 1
+    [ ! -e "$T/ran" ] || { echo "the relaunch ran with no pane"; exit 1; }
+    _receipt "$old"
     # failed: the old one was stopped and nothing came back
     _rex_relaunch() { kill "$old"; sleep 0.3; echo 'its relaunch failed during startup'; return 1; }
     out="$(rex_memory_restart alpha-orch)"
     assert_eq "$out" "$(printf 'failed\tits relaunch failed during startup')" || exit 1
+    # gone: its runtime stopped since the steward looked - nothing runs
+    _rex_relaunch() { : > "$T/ran"; }
+    out="$(rex_memory_restart alpha-orch)"
+    assert_eq "$out" "$(printf 'gone\tit was stopped since (no live receipt)')" || exit 1
+    [ ! -e "$T/ran" ] || { echo "the relaunch ran for a stopped agent"; exit 1; }
   )
   local rc=$?
   rm -rf "$T"

@@ -538,7 +538,7 @@ fn inbox_row(
 }
 
 /// lib/rex.sh `_rex_state`: where Rex receipts are.
-fn rex_state() -> std::path::PathBuf {
+pub(crate) fn rex_state() -> std::path::PathBuf {
     let env = |k: &str| std::env::var(k).ok().filter(|v| !v.is_empty());
     if let Some(d) = env("CEL_REX_STATE") {
         return d.into();

@@ -276,15 +276,27 @@ of:
   turn ended with subagents or jobs still running in the background reads
   idle, but they report there;
 * nothing runs under the runtime that started after its first two minutes,
-  other than its own helpers (`<runtime> __*`, its inbox watcher and hooks);
+  other than its own helpers (`<runtime> __*`, its inbox watcher and hooks) -
+  an early process is no cover for what it starts later;
 * its composer is provably empty (`rex capture`).
 
 A runtime whose transcript is not a JSONL file the steward reads (OpenCode,
-Codex, agy) is never restarted for memory. Core never is, nor an agent of a
-product switched off on this box (`orchestrator: manual` in
-workspace.local.yaml, or `none`), nor a reviewer or team member. Each agent
-is restarted for memory at most once per `memory.restart_every_hours`,
-counted from the attempt, so neither a leak nor a failing restart loops.
+Codex, agy) is never restarted for memory. Core never is, nor a reviewer or
+team member, nor an agent whose relaunch line names no product (only core's
+does not), nor an agent the owner stopped (it is off the roster, or its
+retirement has begun).
+
+**Manual means not auto-started, not do-not-touch.** A product's
+`orchestrator: manual` (declared, or the default) only says the steward never
+starts its agent; a running manual agent is restarted for memory like any
+other, since an in-place restart keeps it running. The one manual that keeps
+an agent from its restart is the owner's switch for this box,
+`orchestrator: manual` in workspace.local.yaml, and `none`.
+
+Each agent is restarted for memory at most once per
+`memory.restart_every_hours`, counted from the attempt, so neither a leak nor
+a failing restart loops; an attempt the steward cannot record in its state
+file is not made.
 
 A restart is a routine `restart` notice for the owner (`cel decide list`),
 and the agent is told. One that fails goes to root: an escalation when the

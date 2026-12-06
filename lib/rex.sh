@@ -1256,14 +1256,19 @@ _rex_resume_retry() { # <name> <receipt-before-first-attempt> <after> -> one row
 # its saved native session (`--restart` resumes it; resuming frees what a long
 # run grew). `cel agent start --restart` refuses a working agent itself. One
 # row: restarted<TAB><native session> | refused<TAB><why> (its runtime still
-# runs, untouched) | failed<TAB><why> (nothing of it runs).
+# runs, untouched) | failed<TAB><why> (nothing of it runs) | gone<TAB><why>
+# (stopped or retired since the steward looked: nothing was done).
 rex_memory_restart() { # <name>
   local name="$1" f pid start pane out rc=0 row
   f="$(_rex_file "$name")"
   if ! { [ -f "$f" ] && _rex_receipt_valid "$f" && _rex_live "$f"; }; then
-    printf 'refused\tit is no longer running under its receipt\n'; return 0
+    printf 'gone\tit was stopped since (no live receipt)\n'; return 0
   fi
   IFS=$'\t' read -r pid start pane < <(jq -r '[(.pid | tostring), .pid_start, (.pane_id // "")] | @tsv' "$f")
+  # Without its terminal the restart cannot be in place: never a bare --pane.
+  if [ -z "$pane" ]; then
+    printf 'refused\tits receipt names no Rex terminal (pane_id), so it cannot be restarted in place\n'; return 0
+  fi
   out="$(_rex_relaunch "$f" --restart --pane "$pane" 2>&1)" || rc=$?
   if [ "$rc" = 0 ] && [ -f "$f" ] && _rex_receipt_valid "$f" && _rex_live "$f" \
      && [ "$(jq -r '.pid | tostring' "$f")" != "$pid" ]; then

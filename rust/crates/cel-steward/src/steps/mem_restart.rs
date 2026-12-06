@@ -11,10 +11,16 @@
 //! comes back in its own Rex session and window, its conversation kept, and
 //! nothing needs a handoff note.
 //!
-//! WHO. Rex agents whose receipt records a relaunch line - product agents,
-//! solo lanes, leads. Never core, never a reviewer or team member (they have
-//! no relaunch line), never a product this box's owner switched off
-//! (`ws_orchestrator_mode`: `none`, or `manual` from workspace.local.yaml).
+//! WHO. Rex agents whose receipt records a relaunch line naming a product -
+//! product agents, solo lanes, leads (lib/run.sh `_run_rex_relaunch` writes
+//! `--product` for every role but core; a line without one is skipped, as it
+//! cannot be proven product-scoped). Never core, never a reviewer or team
+//! member (they have no relaunch line), never an agent the owner stopped (it
+//! is off the roster, or its retirement has begun), never a product this box's
+//! owner switched off (`ws_orchestrator_mode`: `none`, or `manual` from
+//! workspace.local.yaml). A committed or default `manual` IS restarted:
+//! manual means not auto-started, not do-not-touch - a running manual agent
+//! is exactly who this is for, and an in-place restart keeps it running.
 //!
 //! WHEN. Over `memory.restart_mb` (box config, default 2560 - 2.5 GiB) of PSS,
 //! summed over the runtime and everything under it (RSS where smaps_rollup is
@@ -143,13 +149,19 @@ fn sweep(t: &mut Tick) -> Step<()> {
             continue;
         }
         let (size, limit) = (human(mb), human(limit_mb));
-        if let Some(p) = &a.product {
-            let m = t.ask_quiet(&["ws_orchestrator_mode", &a.wsdir, p])?.out;
-            let mut f = m.split('\n').next().unwrap_or("").split('\t');
-            let (mode, src) = (f.next().unwrap_or(""), f.next().unwrap_or(""));
-            if mode == "none" || src == "workspace.local.yaml" {
-                continue;
-            }
+        // MANUAL = NOT AUTO-STARTED, NOT DO-NOT-TOUCH: only `none` and the
+        // owner's local off switch (manual from workspace.local.yaml) keep
+        // a running agent from its restart.
+        let m = t
+            .ask_quiet(&["ws_orchestrator_mode", &a.wsdir, &a.product])?
+            .out;
+        let mut f = m.split('\n').next().unwrap_or("").split('\t');
+        let (mode, src) = (f.next().unwrap_or(""), f.next().unwrap_or(""));
+        if mode == "none" || src == "workspace.local.yaml" {
+            continue;
+        }
+        if retiring(&a) {
+            continue;
         }
         let key = format!("mem-restart-{}", a.name);
         let now = epoch_secs();
@@ -174,11 +186,27 @@ fn sweep(t: &mut Tick) -> Step<()> {
             continue;
         }
         // Recorded before it runs: a restart that fails is not retried
-        // within the window either.
-        t.state.set(&key, &[&now.to_string()]);
+        // within the window either - and one that cannot be recorded does
+        // not run, or it could run again every tick.
+        if !t.state.set(&key, &[&now.to_string()]) {
+            warn(&format!(
+                "{} is at {size} of memory (limit {limit}) - not restarting it: the steward's state ({}) cannot be written, so the restart could not be counted",
+                a.name,
+                t.state.path().display()
+            ));
+            continue;
+        }
         let r = t.ask(&["rex_memory_restart", &a.name])?;
         let line = r.out.split('\n').next().unwrap_or("").to_string();
         let (outcome, detail) = line.split_once('\t').unwrap_or((line.as_str(), ""));
+        if outcome == "gone" {
+            // stopped since the roster was read: the owner's, not a failure
+            ok(&format!(
+                "{} was not restarted for memory: {detail}",
+                a.name
+            ));
+            continue;
+        }
         let ws = t.ask_quiet(&["ws_name", &a.wsdir])?.out;
         let ws = ws.split('\n').next().unwrap_or("").to_string();
         if outcome == "restarted" {
@@ -264,7 +292,7 @@ struct Agent {
     status: String,
     runtime: String,
     wsdir: String,
-    product: Option<String>,
+    product: String,
     session: String,
     rex_session: String,
     rex_block: String,
@@ -294,10 +322,12 @@ impl Agent {
         } else {
             words
         };
+        // Every relaunch line but core's names its product.
         let product = words
             .iter()
             .position(|w| w == "--product")
-            .and_then(|i| words.get(i + 1).cloned());
+            .and_then(|i| words.get(i + 1).cloned())
+            .filter(|p| !p.is_empty())?;
         let pid = match v.get("pid") {
             Some(Value::Num(n)) => n.parse().ok()?,
             _ => return None,
@@ -321,6 +351,17 @@ impl Agent {
         })
         .filter(|a| !a.name.is_empty() && a.pid > 1)
     }
+}
+
+/// Its retirement has begun (lib/rex.sh writes
+/// `retirements/<name>-<pid>-<start>-*.json` before it stops a launch): the
+/// agent is being stopped, not restarted.
+fn retiring(a: &Agent) -> bool {
+    let prefix = format!("{}-{}-", a.name, a.pid);
+    std::fs::read_dir(super::hooks::rex_state().join("retirements")).is_ok_and(|rd| {
+        rd.filter_map(|e| e.ok())
+            .any(|e| e.file_name().to_string_lossy().starts_with(&prefix))
+    })
 }
 
 /// Why the agent is not idle, None when it is.
@@ -538,18 +579,20 @@ impl Procs {
     }
 
     /// The first process under `pid` that started after its first
-    /// GRACE_SECS and is not one of its helpers, as "process <pid> (<argv>)";
-    /// a helper's or an early process's own children are theirs.
+    /// GRACE_SECS and is not one of its helpers, as "process <pid> (<argv>)".
+    /// A helper's subtree is its own; an early process is skipped itself, but
+    /// what runs under it is still judged - an early shell may run a build.
     fn late_child(&self, pid: u32) -> Option<String> {
         let born = *self.start.get(&pid)?;
         let grace = GRACE_SECS * clk_tck().unwrap_or(100);
         let mut todo: Vec<u32> = self.kids.get(&pid).cloned().unwrap_or_default();
         while let Some(c) = todo.pop() {
             let argv = self.argv(c);
-            if helper(&argv) || self.start.get(&c).is_some_and(|s| s - born <= grace) {
+            if helper(&argv) {
                 continue;
             }
-            if !self.p.alive(c) {
+            let early = self.start.get(&c).is_some_and(|s| s - born <= grace);
+            if early || !self.p.alive(c) {
                 todo.extend(self.kids.get(&c).into_iter().flatten());
                 continue;
             }
