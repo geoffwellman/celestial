@@ -14,15 +14,21 @@ status and injection strategy.
 | **Skills** (core / workspace sets) | `~/.claude/skills` / `--add-dir` | `~/.omp/agent/skills` / `--plugin-dir` | `~/.pi/agent/skills` / `--skill` | `~/.codex/skills` / linked there disabled, enabled per launch with `-c skills.config=[…]` | `~/.config/opencode/skills` / `OPENCODE_CONFIG` | `~/.gemini/antigravity-cli/skills` / the agent file's `skills:` list |
 | **Restart (`--restart`)** | `--resume <session id>` | `--resume <session file>` | `--session <session file>` | cannot resume: starts fresh and says so | `--session ses_…` (an existing native v2 root with the same directory and agent); another runtime's history moves over only with `--fresh --handoff <file>` | `--conversation <id>`, refused unless that conversation exists |
 | **Woken by idle mail** | Rex only: a watcher notifies over Claude's native peer socket. In Herdr, mail is read when a turn is submitted and continues an active turn, but an idle agent is **not** woken | inbox extension (`inbox.omp.ts`): when idle with an empty composer it starts a turn with the mail | same extension | **no**: mail waits until the agent runs `cel inbox read` | the celestial plugin hands mail to the idle session as native input | its hooks keep a `cel inbox wait` running as an agy background task; its exit on new mail is the wake |
-| **Guard** | `tools/hooks/orchestrator-guard.sh` as a `PreToolUse` hook (Bash, Edit, Write, MultiEdit, NotebookEdit; reads are not checked), registered in `~/.claude/settings.json` by `cel setup`/`cel update` against the installed plane | `orchestrator-guard.omp.ts` on core, root, product-agent, member and reviewer launches (not a Direct pane): bash, edit, write, read | same, via `--extension` | **none** (codex has no hook API; its own workspace-write sandbox only) | plugin hooks: shell, write, edit and patch; reads are not checked | `agy-guard.sh` (`PreToolUse` in `~/.gemini/config/hooks.json`, every agy session); fails closed for an agent cel launched |
+| **Guard** | `tools/hooks/orchestrator-guard.sh` as a `PreToolUse` hook (Bash, Edit, Write, MultiEdit, NotebookEdit and REA's `mcp__rea__*` tools; reads are not checked), registered in `~/.claude/settings.json` by `cel setup`/`cel update` against the installed plane | `orchestrator-guard.omp.ts` on core, root, product-agent, member and reviewer launches (not a Direct pane): bash, edit, write, read and REA's `mcp__rea_*` tools | same, via `--extension` (REA's tools are `mcp__rea__*`) | **none** (codex has no hook API; its own workspace-write sandbox only); REA's tools that run a program are switched off in its config instead | plugin hooks: shell, write, edit, patch and REA's `rea_*` tools; reads are not checked | `agy-guard.sh` (`PreToolUse` in `~/.gemini/config/hooks.json`, every agy session), REA's tools direct or through `call_mcp_tool` included; fails closed for an agent cel launched |
 | **Roles** | any but reviewer; the default `runtime:` for root and product agents | any but reviewer; core's default (`defaults.core`) | every role; the only reviewer runtime; core when the box config's `core:` says so | any but reviewer | product agent (solo or lane) only | root, product agent, lane, member |
 
-**MCP tool calls are guarded in no runtime.** Each adapter checks only the
-tools listed above: Claude's `mcp__*` tools fall outside its match, omp and pi
-pass every tool they do not list, OpenCode classifies only shell, write, edit
-and patch, agy passes `call_mcp_tool` explicitly, and codex has no guard. An
-MCP server that runs commands or writes files (REA, for example) is outside
-every guard.
+**Of MCP tool calls, only REA's that run a program are guarded.** REA's
+`capture_process_scenario`, `capture_electron_scenario`,
+`capture_browser_scenario` (launch mode), `start_frida_session`,
+`instrument_with_frida`, `observe_native_calls`, `start_gdb_session`,
+`start_rizin_debug_session`, `gdb_console`, `rizin_debug_command`,
+`execute_rizin_command` and `cutter_command` are judged as the shell line
+they amount to, and debugger commands in a confined pane are held to an
+allowlist, in every runtime with a guard (docs/architecture.md has the
+rules); codex, which has none, has them in
+`disabled_tools` of its REA entry. Every other REA tool and every other MCP
+server's tools pass unguarded: an MCP server that runs commands or writes
+files is otherwise outside every guard.
 
 - **Roles.** Root and product agents take `runtime:` from `workspace.yaml`
   (default `claude`) unless a bound profile says otherwise; team members
@@ -113,7 +119,8 @@ for mail. The plugin delivers idle mail as native synthetic input, never
 terminal typing, and binds a fresh root created before its first observer
 tick, so a `--handoff` kickoff always runs. Medium is persisted in the native
 model selection and sent as Responses reasoning effort. The shared guard
-covers shell, write, edit and patch (not reads, not MCP tools); `--auto`
+covers shell, write, edit, patch and REA's tools that run a program (not
+reads, not other MCP tools); `--auto`
 never waives an explicit denial.
 
 A completed v1 migration marker does not prove a later v1 session reached

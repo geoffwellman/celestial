@@ -364,6 +364,40 @@ test('a newline separates commands in the shared guard, and heredoc and quoted b
   } finally { await f.cleanup(); }
 });
 
+// REA's tools that run a program (OpenCode names them rea_<tool>) are judged
+// by the shared classifier as the shell line they amount to; REA's other
+// tools pass untouched, and arguments the guard cannot read are refused.
+test('REA tools that run a program reach the shared guard as a shell line', async () => {
+  const seen = [];
+  const f = await fixture({ env: { CEL_ROOT: repo }, deps: { run: async (bin, args) => {
+    assert.equal(bin, 'bash'); seen.push(args);
+    return (await execute(bin, args, { env: { ...process.env, CEL_ROOT: repo, CEL_ROLE: 'solo' } })).stdout;
+  } } });
+  try {
+    await f.emit(created());
+    await assert.rejects(f.tool('rea_capture_process_scenario', { executable: 'gh', arguments: ['pr', 'merge', '3'] }), /cel pr land/);
+    await assert.rejects(f.tool('rea_gdb_console', { session_id: 's', command: 'shell gh pr merge 3' }), /cel pr land/);
+    await assert.rejects(f.tool('rea_capture_process_scenario', { executable: 7 }), /celestial guard/);
+    await f.tool('rea_capture_process_scenario', { executable: 'git', arguments: ['status'] });
+    await f.tool('rea_open_binary', { path: '/bin/ls' });
+    assert.deepEqual(seen.find((args) => args.includes('mcp')).slice(-2), ['rea_capture_process_scenario', '{"executable":"gh","arguments":["pr","merge","3"]}']);
+  } finally { await f.cleanup(); }
+});
+
+// The classifier's own failure (exit 2) refuses a REA call outright: only a
+// working guard can tell one that runs a program from one that does not.
+test('a REA call is refused when the classifier reports its own error', async () => {
+  const f = await fixture({ env: { CEL_ROOT: repo }, deps: { run: async () => {
+    throw Object.assign(new Error('guard-classify: policy failed to load'), { code: 2 });
+  } } });
+  try {
+    await f.emit(created());
+    await assert.rejects(f.tool('rea_capture_process_scenario', { executable: 'ls' }), /REA/);
+    await assert.rejects(f.tool('rea_open_binary', { path: '/bin/ls' }), /REA/);
+    await f.tool('write', { path: 'allowed', content: 'x' });
+  } finally { await f.cleanup(); }
+});
+
 // A classifier that does not finish (execFile's timeout kills it: no exit
 // code, a signal) refuses the call; only the classifier's own exit 2 allows.
 test('a guard timeout fails closed', async () => {

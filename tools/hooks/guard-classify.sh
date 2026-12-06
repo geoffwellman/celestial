@@ -4,6 +4,9 @@
 #                     (a human's CEL_GUARD_ALLOW_ONCE=1 one-off is decided here too)
 #   guard-classify.sh path    <cwd> <file path>       -> allow | deny <reason>  (a write)
 #   guard-classify.sh read    <cwd> <file path>       -> allow | deny <reason>
+#   guard-classify.sh mcp     <cwd> <tool name> <arguments JSON> -> allow | deny <reason>
+#                     (an MCP call: REA's tools that run a program are judged
+#                     as the shell line they amount to, the rest allowed)
 # Every adapter runs it for a shell command, under its own deadline: the
 # claude hook (orchestrator-guard.sh, which also sources lib/guard.sh for the
 # native edit and read tools), omp/pi (TypeScript inside the agent process)
@@ -18,8 +21,8 @@ CEL_ROOT="${CEL_ROOT:-$(cd "$(dirname "$(readlink -f "$0")")/../.." && pwd)}"
 . "$CEL_ROOT/lib/guard.sh" 2>/dev/null || { printf 'guard-classify: cannot load %s/lib/guard.sh\n' "$CEL_ROOT" >&2; exit 2; }
 mode="${1:-}"; cwd="${2:-$PWD}"; arg="${3:-}"
 case "$mode" in
-  command|path|read) ;;
-  *) printf 'guard-classify: unknown mode %q (want command, path or read)\n' "$mode" >&2; exit 2 ;;
+  command|path|read|mcp) ;;
+  *) printf 'guard-classify: unknown mode %q (want command, path, read or mcp)\n' "$mode" >&2; exit 2 ;;
 esac
 role="$(guard_role_of "$cwd")"
 # Where the pane stands: a builder's bare `git push` and a relative edit path
@@ -29,5 +32,6 @@ case "$mode" in
   command) if guard_override_honoured "$role" "$arg"; then printf allow; else guard_classify "$role" "$arg"; fi ;;
   path)    guard_classify_path "$role" "$arg" ;;
   read)    guard_classify_read "$role" "$arg" ;;
+  mcp)     guard_classify_mcp "$role" "$arg" "${4:-}" ;;
 esac
 exit 0

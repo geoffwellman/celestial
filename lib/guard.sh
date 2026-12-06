@@ -2587,3 +2587,218 @@ guard_classify_read() { # <role> <file_path>
   if _guard_proc_env_path "$2"; then printf '%s' "$_GUARD_PROC_ENV_DENY"; return 0; fi
   printf allow
 }
+
+# REA'S TOOLS THAT RUN A PROGRAM ARE A SHELL LINE (owner, 2026-12-06). REA
+# (externals.yaml npm_tools) is the reverse-engineering MCP server every
+# runtime is registered with. These of its tools (rea-agents 6.10.1) start a
+# process on this host or hand a command to a shell or a debugger:
+#   capture_process_scenario   executable + arguments, in working_directory,
+#                              with environment
+#   capture_electron_scenario  executable_path application_path args
+#   capture_browser_scenario   browser.executable_path in launch mode (any
+#                              absolute executable); connect mode starts
+#                              nothing
+#   start_frida_session, instrument_with_frida
+#                              program + argv (spawn); attaching to a pid
+#                              starts nothing
+#   observe_native_calls       the open Mach-O, with arguments
+#   start_gdb_session          executable
+#   start_rizin_debug_session  path, which `rizin -d` splits at whitespace
+#                              into the program and its arguments (a
+#                              leading dbg:// is the same thing; any other
+#                              URI names no program the guard can read)
+#   gdb_console, rizin_debug_command, execute_rizin_command, cutter_command
+#                              a debugger command, which reaches a shell
+#                              (gdb `shell`/`!`/`pipe`, rizin `!`/`!!`/`#!pipe`,
+#                              a `|` pipe)
+# Each call is read as the shell line it amounts to and judged by
+# guard_classify, so what the guard refuses at the shell it refuses here.
+# Arguments the guard cannot read fail closed in every pane. In a pane the
+# guard confines - every role but `other`, and any cel launch - a debugger
+# command is held to an ALLOWLIST (_guard_rea_console_unknown): only commands
+# that inspect, break and step, run the session's own program bare (gdb
+# `run`/`start`), or reach a shell by its escape (judged as that shell line).
+# Anything else - setting the program's arguments in any spelling or prefix
+# (gdb `ru x`, `set ar x`, `-gdb-set args`, rizin `e dbg.args=`), running
+# code (gdb python/source/define/eval/MI, an inferior function call such as
+# `p system("...")` or `$_shell(...)`, rizin `.`, macros, `@@c:`, backticks),
+# rizin's `ood`/`doo`/`dor` - is refused, since nothing in the call says what
+# runs. observe_native_calls's arguments for the open target are refused
+# there too. No one-off covers a REA call: a human-approved command runs in
+# the shell tool. Every other REA tool (analysis, passive browser, device,
+# install, export) passes untouched, and so does every other MCP server's. A
+# tripwire like the rest: a Frida script that builds a command at run time
+# still runs it.
+GUARD_REA_RUNS='capture_process_scenario capture_electron_scenario capture_browser_scenario start_frida_session instrument_with_frida observe_native_calls start_gdb_session start_rizin_debug_session gdb_console rizin_debug_command execute_rizin_command cutter_command'
+_GUARD_REA_NO_ONCE=' No CEL_GUARD_ALLOW_ONCE override covers a REA call: a human-approved one-off runs the command in the shell tool.'
+
+# Each runtime spells a REA tool its own way, from the server name `rea`
+# setup registers it under.
+guard_rea_tool() { # <tool name, as a runtime spells it> -> REA's own name; 1 when it is not REA's
+  case "$1" in
+    mcp__rea__?*) printf '%s' "${1#mcp__rea__}" ;;   # claude, pi
+    mcp__rea_?*) printf '%s' "${1#mcp__rea_}" ;;     # omp
+    mcp_rea_?*) printf '%s' "${1#mcp_rea_}" ;;       # agy
+    rea_?*) printf '%s' "${1#rea_}" ;;               # OpenCode
+    *) return 1 ;;
+  esac
+}
+
+# What a REA call runs, one line: `line<TAB><shell line>` (empty: it starts
+# nothing), `console<TAB><debugger command>`, `unnamed<TAB><what>` or
+# `unread<TAB><why>`. A word is written bare when the shell reads it as
+# written, else single-quoted, so the line reads as an agent would type it.
+_guard_rea_line() { # <REA tool> <arguments JSON>
+  jq -r --arg t "$1" '
+    def w: if test("^[A-Za-z0-9_@%+=:,./~^-]+$") then . else @sh end;
+    def bad($m): error($m);
+    def s($k): .[$k] | if type == "string" and length > 0 then . else bad("\($k) is not a non-empty string") end;
+    def os($k): if .[$k] == null then null else s($k) end;
+    def l($k): if .[$k] == null then [] elif (.[$k] | type) == "array" and all(.[$k][]; type == "string") then .[$k]
+      else bad("\($k) is not a list of strings") end;
+    def env: if .environment == null then []
+      elif (.environment | type) == "object" and all(.environment[]; type == "string")
+      then .environment | to_entries | map(if .key | test("^[A-Za-z_][A-Za-z0-9_]*$") then .key + "=" + (.value | w) else "\(.key)=\(.value)" | @sh end)
+      else bad("environment is not an object of strings") end;
+    def words($a): ($a[0] | if test("=") then @sh else w end) + ($a[1:] | map(" " + w) | join(""));
+    try (
+      if type != "object" then bad("its arguments are not an object") else . end
+      | if $t == "capture_process_scenario" then
+          env as $e | os("working_directory") as $d
+          | "line\t" + (if $d then "cd \($d | w) && " else "" end) + (if ($e | length) > 0 then "env \($e | join(" ")) " else "" end)
+            + words([s("executable")] + l("arguments"))
+        elif $t == "capture_electron_scenario" then "line\t" + words([s("executable_path"), s("application_path")] + l("args"))
+        elif $t == "capture_browser_scenario" then
+          .browser | if type != "object" then bad("browser is not an object")
+            elif .mode == "launch" then "line\t" + (s("executable_path") | w)
+            elif .mode == "connect" then "line\t"
+            else bad("browser.mode is neither launch nor connect") end
+        elif $t == "start_frida_session" or $t == "instrument_with_frida" then
+          if .program != null then "line\t" + words([s("program")] + l("argv"))
+          elif .mode == "attach" then "line\t"
+          else bad("it spawns without naming a program") end
+        elif $t == "observe_native_calls" then
+          env as $e | os("working_directory") as $d
+          | if (l("arguments") | length) > 0 then "unnamed\tthe open target, with arguments" else "line\t" end
+        elif $t == "start_gdb_session" then "line\t" + (os("executable") // "" | if . == "" then . else w end)
+        elif $t == "start_rizin_debug_session" then
+          (s("path") | sub("^dbg://"; "")) as $q
+          | if ($q | test("^[A-Za-z][A-Za-z0-9+.-]*://")) then "unnamed\tthe program behind a \($q | split("://")[0]):// URI"
+            elif ($q | test("[\"\u0027\\\\`$]")) then bad("its path holds a quote, backslash or expansion rizin reads its own way")
+            else [$q | splits("\\s+") | select(. != "")] as $a
+              | if ($a | length) == 0 then bad("path is blank") else "line\t" + words($a) end end
+        else "console\t" + s("command") end
+    ) catch ("unread\t" + (if type == "string" then . else "its arguments" end))' <<<"$2" 2>/dev/null \
+    || printf 'unread\tits arguments are not JSON'
+}
+
+# A debugger command as the shell line it reaches: a shell escape at the start
+# of a command (gdb `shell`, `!`; rizin `!`, `!!`, `#!pipe`) is dropped, the
+# rest is read as bash reads it, `|` and `;` included. A rizin open command
+# with a dbg:// URI (`o dbg://prog args`, `oo+ dbg://...`) starts that
+# program with those arguments: it reads as that command line.
+_guard_rea_console() { # <REA tool> <debugger command> -> the shell line
+  local dbg='s/(^|;)([[:space:]]*)o[^;!|]*dbg:\/\//\1\2/g'
+  [ "$1" != gdb_console ] || dbg=''
+  sed -E -e "${dbg:-s/^\$//}" -e 's/(^|;)[[:space:]]*(shell([[:space:]]+|$)|#!pipe([[:space:]]+|$)|!+)/\1 /g' <<<"$2"
+}
+# THE DEBUGGER ALLOWLIST, for a confined pane: the first piece of a debugger
+# command (split at newlines and `;`) that the guard does not know cannot run
+# a program, set its arguments or run code. Exact words only - gdb takes any
+# unique prefix of a command, so a prefix is never matched as its command.
+_GUARD_REA_GDB_OK=' info i inf print p inspect output x ptype whatis list l disassemble backtrace bt where frame f up down break b tbreak delete d disable enable watch rwatch awatch continue c next n step s stepi si nexti ni finish fin until u advance kill k detach display undisplay help h apropos show echo thread run r start starti '
+_guard_rea_gdb_ok() { # <one gdb command> -> 0 when it is on the allowlist
+  local p="$1" w e
+  w="${p%%[[:space:]/]*}"
+  case "$_GUARD_REA_GDB_OK" in *" $w "*) ;; *) return 1 ;; esac
+  # the session's program runs only bare: arguments are a command line the call does not name
+  case "$w" in run|r|start|starti) [ "$p" = "$w" ] || return 1 ;; esac
+  [[ "$p" =~ ^(thread|frame|f)[[:space:]]+apply([[:space:]]|$) ]] && return 1
+  # no inferior function call ($_shell, system(), ...) and no assignment
+  e="$(sed -E 's/(sizeof|alignof|_Alignof)[[:space:]]*\(//g' <<<"$p")"
+  [[ "$e" =~ [A-Za-z0-9_\$][[:space:]]*\( ]] && return 1
+  [[ "$e" =~ (^|[^=!\<\>])=([^=]|$) ]] && return 1
+  return 0
+}
+_guard_rea_rizin_ok() { # <one rizin command> -> 0 when it is on the allowlist
+  local p="$1" head
+  [[ "$p" == *'`'* || "$p" == *'@@c:'* || "$p" == *'@e:'* || "$p" == *'$('* ]] && return 1
+  p="$(sed -E 's/^[0-9]+//' <<<"$p")"
+  head="${p%%[|>]*}"; head="${head%"${head##*[![:space:]]}"}"
+  if [[ "$head" =~ ^e([[:space:]]|$) ]]; then
+    [[ "$head" =~ ^e([[:space:]]+[A-Za-z0-9_.]+)?$ || "$head" =~ ^e[[:space:]]+asm\.[A-Za-z0-9_.]+[[:space:]]*=[[:space:]]*[^[:space:]@~]*$ ]]
+    return
+  fi
+  [[ "$head" =~ ^(p[A-Za-z0-9]*|a[A-Za-z0-9]*|i[A-Za-z0-9]*|s[a-z+-]*|f[a-z]*|C[A-Za-z]*|/[A-Za-z]*|\?|\?v|\?e|x|dc|dcu|ds|dsi|dso|dsu|dr[a-z]*|db|db-|dbt[a-z]*|dbl|dm[a-z]*|di[a-z]*|dd)([[:space:]@~]|$) ]]
+}
+_guard_rea_console_unknown() { # <REA tool> <debugger command> -> prints the first refused piece; 0 when there is one
+  local tool="$1" p g
+  while IFS= read -r p; do
+    p="${p#"${p%%[![:space:]]*}"}"; p="${p%"${p##*[![:space:]]}"}"
+    [ -n "$p" ] || continue
+    if [ "$tool" = gdb_console ]; then
+      # a shell escape is judged as the shell line it is
+      [[ "$p" =~ ^(shell([[:space:]]|$)|!) ]] && continue
+      if [[ "$p" =~ ^(pipe([[:space:]]|$)|\|) ]]; then
+        g="${p#pipe}"; g="${g#|}"; g="${g%%|*}"; g="${g#"${g%%[![:space:]]*}"}"; g="${g%"${g##*[![:space:]]}"}"
+        [[ "$g" != -* ]] && _guard_rea_gdb_ok "$g" && continue
+      elif _guard_rea_gdb_ok "$p"; then continue
+      fi
+    else
+      [[ "$p" =~ ^(!|#!pipe([[:space:]]|$)) ]] && continue
+      _guard_rea_rizin_ok "$p" && continue
+    fi
+    printf '%s' "$p"; return 0
+  done < <(tr ';' '\n' <<<"$2")
+  return 1
+}
+
+# An MCP tool call: allow | deny <reason>. agy's call_mcp_tool names its
+# server and tool, and is read as the tool it names.
+guard_classify_mcp() { # <role> <tool name> <arguments JSON>
+  local role="$1" tool="$2" args="$3" rea out kind text verdict
+  if [ "$tool" = call_mcp_tool ]; then
+    command -v jq >/dev/null 2>&1 \
+      || { printf 'deny jq is not on PATH, so the guard cannot read which MCP tool this call_mcp_tool calls - nothing ran.%s' "$_GUARD_REA_NO_ONCE"; return 0; }
+    out="$(jq -r 'if type == "object" and (.ServerName | type) == "string" then
+        if .ServerName != "rea" then "other"
+        elif (.ToolName | type) == "string" and (.ToolName | test("^[A-Za-z0-9_]+$"))
+        then "rea\t" + .ToolName + "\t" + ((.Arguments // {}) | if type == "string" then . else tojson end)
+        else "unread" end
+      else "unread" end' <<<"$args" 2>/dev/null)" || out=unread
+    case "$out" in
+      other) printf allow; return 0 ;;
+      rea$'\t'*) out="${out#rea$'\t'}"; tool="mcp__rea__${out%%$'\t'*}"; args="${out#*$'\t'}" ;;
+      *) printf 'deny the guard cannot read which server and tool this call_mcp_tool calls - nothing ran.%s' "$_GUARD_REA_NO_ONCE"; return 0 ;;
+    esac
+  fi
+  rea="$(guard_rea_tool "$tool")" || { printf allow; return 0; }
+  case " $GUARD_REA_RUNS " in *" $rea "*) ;; *) printf allow; return 0 ;; esac
+  command -v jq >/dev/null 2>&1 \
+    || { printf "deny jq is not on PATH, so the guard cannot read what REA's %s would run - nothing ran.%s" "$rea" "$_GUARD_REA_NO_ONCE"; return 0; }
+  out="$(_guard_rea_line "$rea" "$args")"
+  kind="${out%%$'\t'*}" text="${out#*$'\t'}"
+  # a pane the guard confines: every role but `other`, and any cel launch
+  local confined=1 piece
+  [ "$role" != other ] || [ -n "${CEL_ROLE:-}" ] || confined=0
+  if [ "$kind" = console ]; then
+    if [ "$confined" = 1 ] && piece="$(_guard_rea_console_unknown "$rea" "$text")"; then
+      printf "deny REA's %s command \`%s\` is not one the guard knows cannot run a program, set its arguments or run code, so it is refused in this pane - nothing ran. A debugger here inspects, breaks and steps, runs the session's own program bare (gdb run/start) and reaches a shell by its escape (judged as that shell line); to run a program with arguments, name both in capture_process_scenario, which the guard reads.%s" "$rea" "${piece:0:200}" "$_GUARD_REA_NO_ONCE"
+      return 0
+    fi
+    kind=line text="$(_guard_rea_console "$rea" "$text")"
+  fi
+  case "$kind" in
+    line)
+      [ -n "${text//[[:space:]]/}" ] || { printf allow; return 0; }
+      verdict="$(guard_classify "$role" "$text")"
+      case "$verdict" in
+        deny*) printf "%s - REA's %s runs this as the shell line \`%s\`, judged as one.%s" "$verdict" "$rea" "${text:0:200}" "$_GUARD_REA_NO_ONCE" ;;
+        *) printf allow ;;
+      esac ;;
+    unnamed)
+      [ "$confined" = 1 ] || { printf allow; return 0; }
+      printf "deny REA's %s would hand arguments to %s, and the call names no program, so the guard cannot read the command line it runs - nothing ran. Name the program and its arguments in capture_process_scenario, which the guard reads.%s" "$rea" "$text" "$_GUARD_REA_NO_ONCE" ;;
+    *) printf "deny the guard cannot read what REA's %s would run (%s) - nothing ran.%s" "$rea" "$text" "$_GUARD_REA_NO_ONCE" ;;
+  esac
+}

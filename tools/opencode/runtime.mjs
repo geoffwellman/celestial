@@ -225,7 +225,7 @@ export async function createPlugin(context, deps = {}) {
     assertModel(event.model);
     await admitSession(event.sessionID);
   }
-  async function classify(mode, arg) {
+  async function classify(mode, arg, input) {
     if (env.CEL_GUARD === '0') return;
     if (typeof arg !== 'string' || !arg.trim()) throw new Error(`celestial guard: cannot classify ${mode}`);
     // The human's CEL_GUARD_ALLOW_ONCE=1 one-off is decided by the shared
@@ -237,11 +237,14 @@ export async function createPlugin(context, deps = {}) {
     // until the owner picks one fail-open/closed policy - except for a command
     // that looks like a forge review verdict, which no agent posts (the same
     // VERDICT_SHAPED text as the omp and claude adapters). Any other failure
-    // of the classifier itself still refuses.
-    try { verdict = (await run('bash', [path.join(root, 'tools/hooks/guard-classify.sh'), mode, directory, arg])).trim(); }
+    // of the classifier itself still refuses, and so does its own error on a
+    // REA call (mode mcp): only a working guard tells one that runs a program
+    // (judged as a shell line) from one that does not.
+    try { verdict = (await run('bash', [path.join(root, 'tools/hooks/guard-classify.sh'), mode, directory, arg, ...(mode === 'mcp' ? [input] : [])])).trim(); }
     catch (error) {
       if (error?.code !== 2) throw error;
       if (mode === 'command' && VERDICT_SHAPED.test(arg)) throw new Error('celestial guard: the guard could not classify this call, and it looks like a forge review verdict, which no agent posts (cel pr review records one) - nothing ran');
+      if (mode === 'mcp') throw new Error('celestial guard: the guard could not classify this REA call, and one that runs a program is judged as a shell line - nothing ran');
       return;
     }
     if (verdict.startsWith('deny')) throw new Error(`celestial guard: ${verdict.slice(4).trim()}`);
@@ -442,6 +445,8 @@ export async function createPlugin(context, deps = {}) {
         if (!paths.length) throw new Error('celestial guard: cannot classify patch paths');
         for (const file of paths) await classify('path', file);
       }
+      // REA's tools (rea_<tool>): the shared classifier judges the ones that run a program
+      else if (typeof event.tool === 'string' && event.tool.startsWith('rea_')) await classify('mcp', event.tool, JSON.stringify(event.input === undefined ? {} : event.input));
     }));
     // Covers native user-shell and direct shell creation too, not only the
     // model-facing shell tool. Classify with the owned role, not a changed cwd.

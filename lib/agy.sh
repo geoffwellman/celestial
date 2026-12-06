@@ -27,7 +27,9 @@ _CEL_AGY=1
 # judges or that carry nothing it judges (tools/hooks/agy-guard.sh). Left
 # out: schedule (a prompt that runs later), invoke_subagent, define_subagent
 # and manage_subagents (agents the guard does not launch), run_workflow (a
-# Python program). MCP servers come on top and are NOT guarded.
+# Python program). MCP servers come on top: the guard judges REA's tools that
+# run a program, called directly or through call_mcp_tool; the rest are not
+# guarded.
 AGY_AGENT_TOOLS='read_file, run_command, write_file, edit_file, manage_task, send_message, search_web, ask_question'
 
 # This workspace's scoped skills (lib/workspace.sh ws_link_vendored_skills),

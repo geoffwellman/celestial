@@ -481,6 +481,24 @@ _npm_tool_align() { # name bin profile agent-root client...
   c_ok "$name: registered $* ($profile)"
 }
 
+# CODEX HAS NO GUARD HOOK, so REA's tools that run a program (lib/guard.sh
+# GUARD_REA_RUNS, which every other runtime's guard judges as a shell line)
+# are switched off in codex's own registration: added to `disabled_tools` in
+# [mcp_servers.rea] of ~/.codex/config.toml, which REA keeps as the caller's
+# policy when its setup rewrites the entry. The user's own entries stay; a
+# config codex has no REA in is left as it is, and one that cannot be edited
+# with certainty is left alone with a warning.
+_npm_tool_codex_off() { # <server>
+  local here="${BASH_SOURCE[0]%/*}" tools out
+  tools="$(. "$here/guard.sh" && printf '%s' "$GUARD_REA_RUNS")" || { c_warn "$1: REA's command tools not switched off in codex (lib/guard.sh does not load)"; return 0; }
+  # shellcheck disable=SC2086 # one tool name per word
+  if out="$(python3 "$here/../tools/codex/mcp-disabled-tools.py" "$HOME/.codex/config.toml" "$1" $tools 2>&1)"; then
+    [ -z "$out" ] || c_ok "$1: $out"
+  else
+    c_warn "$1: REA's tools that run a program are NOT switched off in codex (${out#mcp-disabled-tools.py: }) - codex has no guard hook, so a codex agent can call them"
+  fi
+}
+
 install_npm_tools() {
   local rows name package version integrity bin profile clients prefix have_v tmp c pi
   rows="$(_npm_tools_rows)" || { c_err "invalid npm_tools in externals.yaml - nothing installed"; return 1; }
@@ -526,6 +544,8 @@ install_npm_tools() {
     if [ "$pi" = 1 ]; then
       _npm_tool_align "$name" "$prefix/bin/$bin" "$profile" "$(gateway_pi_dir)" pi || return
     fi
+    # REA's command tools, for the one runtime without a guard hook
+    case " $clients " in *" codex "*) [ "$name" != rea ] || _npm_tool_codex_off rea ;; esac
   done <<< "$rows"
 }
 

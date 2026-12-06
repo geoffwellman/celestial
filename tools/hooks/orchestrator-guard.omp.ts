@@ -13,7 +13,11 @@
 // lookalike - while the guard is down costs little), and a classifier that
 // RAN but did not finish in time (CEL_GUARD_TIMEOUT seconds, default 10): a
 // command long enough to outrun the guard is refused, never waved through.
-// All of those fail closed. The event contract is pi's
+// A call to a REA tool (mcp__rea_<tool> in omp, mcp__rea__<tool> in pi -
+// codemode, tool_search and omp's tool commands reach here under the same
+// names) is refused too when the classifier cannot run: only a working guard
+// tells one that runs a program (judged as a shell line) from one that does
+// not. All of those fail closed. The event contract is pi's
 // ToolCallEvent / ToolCallEventResult ({ block, reason }).
 // @ts-nocheck
 import { execFileSync } from "node:child_process";
@@ -35,9 +39,9 @@ function timeoutMs(): number {
   return (Number.isFinite(s) && s > 0 ? s : 10) * 1000;
 }
 
-function classify(mode: "command" | "path" | "read", arg: string): string {
+function classify(mode: "command" | "path" | "read" | "mcp", arg: string, input?: string): string {
   try {
-    return execFileSync("bash", [path.join(celRoot(), "tools/hooks/guard-classify.sh"), mode, process.cwd(), arg], {
+    return execFileSync("bash", [path.join(celRoot(), "tools/hooks/guard-classify.sh"), mode, process.cwd(), arg, ...(input === undefined ? [] : [input])], {
       encoding: "utf8",
       timeout: timeoutMs(),
       stdio: ["ignore", "pipe", "ignore"],
@@ -49,6 +53,8 @@ function classify(mode: "command" | "path" | "read", arg: string): string {
       return "deny the guard could not classify this call, and a team member's scope is the guard - nothing ran";
     if (mode === "command" && VERDICT_SHAPED.test(arg))
       return "deny the guard could not classify this call, and it looks like a forge review verdict, which no agent posts (cel pr review records one) - nothing ran. No CEL_GUARD_ALLOW_ONCE override covers this";
+    if (mode === "mcp")
+      return "deny the guard could not classify this REA call, and one that runs a program is judged as a shell line - nothing ran. No CEL_GUARD_ALLOW_ONCE override covers a REA call";
     return "allow";
   }
 }
@@ -61,8 +67,9 @@ export default function celestialGuard(pi): void {
   const member = process.env.CEL_ROLE === "member";
   pi.on("tool_call", (event) => {
     const input = (event && event.input) || {};
-    let mode: "command" | "path" | "read";
+    let mode: "command" | "path" | "read" | "mcp";
     let arg: string;
+    let mcpInput: string | undefined;
     switch (event.toolName) {
       case "bash":
       case "powershell":
@@ -81,9 +88,13 @@ export default function celestialGuard(pi): void {
         arg = String(input.path ?? input.file_path ?? input.filePath ?? "");
         break;
       default:
-        return;
+        // REA's tools: the classifier judges the ones that run a program
+        if (typeof event.toolName !== "string" || !event.toolName.startsWith("mcp__rea_")) return;
+        mode = "mcp";
+        arg = event.toolName;
+        mcpInput = JSON.stringify(event.input === undefined ? {} : event.input);
     }
-    const verdict = classify(mode, arg);
+    const verdict = classify(mode, arg, mcpInput);
     if (verdict.startsWith("deny")) {
       return {
         block: true,
