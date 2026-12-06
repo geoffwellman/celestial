@@ -272,7 +272,7 @@ test_model_link_a_stalled_host_drains_a_backlog_and_keeps_the_link() {
     || { echo "create failed: $(cat "$T/err")"; _mr_down; return 1; }
   id="$(jq -r .id <<<"$out")"; tok="$(jq -r .token <<<"$out")"
   _wait 20 _link_state "$id" up || { echo "the link never came up:"; tail -5 "$T/life.log"; _mr_down; return 1; }
-  _wait 10 _listening "$RPORT" || { echo "cel relay is not listening"; _mr_down; return 1; }
+  _relay_listens "$id" || { echo "cel relay is not listening"; tail -5 "$T/life.log"; _mr_down; return 1; }
   # The host stops (starved of CPU, swapped out) while the sandbox's agents
   # go on connecting, 100 a second, well under the limit: 230 streams wait
   # for it in the link.
