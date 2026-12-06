@@ -96,6 +96,11 @@ pub fn main(args: &[String]) -> i32 {
         Some((s, r)) => (s.as_str(), r),
         None => ("help", &[][..]),
     };
+    if matches!(sub, "send" | "read" | "count") {
+        if let Some(e) = ident::leftover_inbox_dir(sub) {
+            return die(&e);
+        }
+    }
     let ctx = Ctx::new();
     let r = match sub {
         "send" => send::send(&ctx, rest),

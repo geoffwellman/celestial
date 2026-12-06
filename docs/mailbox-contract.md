@@ -14,6 +14,11 @@ format and the locking rules.
 
 All files live in one directory, the **inbox directory**:
 `$CEL_INBOX_DIR`, else `${XDG_DATA_HOME:-$HOME/.local/share}/cel/inbox`.
+On the host, outside this checkout's test suite (an ancestor running its
+`tests/run.sh`; a variable proves nothing), `cel inbox send`, `read` and
+`count` refuse a `CEL_INBOX_DIR` that is not this box's own inbox, so a
+shell that kept a test's export is told, not misrouted. `send`
+names the mailbox it wrote to.
 
 | File | What it is |
 |---|---|

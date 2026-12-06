@@ -6,6 +6,7 @@
 source "$CEL_ROOT/lib/common.sh"
 source "$CEL_ROOT/lib/decide.sh"
 source "$CEL_ROOT/tests/lib/rt-fixture.sh"
+source "$CEL_ROOT/tests/lib/fake-units.sh"
 
 DECIDE_CTX="The widget build broke after the alpha merge and the beta release waits on it. Option one ships today with a known gap; option two waits a day. I recommend one; if nobody answers, beta slips."
 
@@ -34,6 +35,11 @@ _fb() {
   ( umask 077; printf '%s\n' "$FAKE_FF_TOKEN" > "$BR/token" )
   printf 'http://127.0.0.1:%s\n' "$(cat "$FF/port")" > "$BR/url"
   export CEL_DECIDE_BRIDGE_ALLOW_HTTP=1
+  # the owner's Focus Flow answer records only inside the cel-decide-bridge
+  # unit's own pass: here, systemd names this test's shell as its main
+  # process (tests/lib/fake-units.sh)
+  fake_units_install "$T/bin" "$T/units"; export PATH="$T/bin:$PATH"
+  fake_unit "$T/units" cel-decide-bridge.service "$$"
 }
 _fb_done() { kill "$FF_PID" 2>/dev/null || true; wait "$FF_PID" 2>/dev/null || true; rm -rf "$T"; }
 _ask_as() { # <asker> <ws> args...
@@ -198,7 +204,7 @@ test_bridge_drops_an_answer_for_a_closed_card_and_withdraws_it() {
   _fb || { _fb_done; return 1; }
   local id; id="$(_ask_as gadget-orch bundle --title "merge now?" --option "yes::ship" --option "no::wait")"
   _tick || { _fb_done; return 1; }
-  CEL_INBOX_ME=console cmd_decide answer "$id" 1 >/dev/null 2>&1 || { _fb_done; return 1; }
+  CEL_DECIDE_TTY=1 cmd_decide answer "$id" 1 --by console >/dev/null 2>&1 || { _fb_done; return 1; }
   _batch 1 "[$(_ans "$id" option 2 no)]"
   _tick || { cat "$T/tick.err"; _fb_done; return 1; }
   assert_eq "$(_resolutions bundle "$id" | grep -c .)" 1 || { _fb_done; return 1; }
@@ -221,7 +227,7 @@ test_bridge_withdraws_cards_closed_on_our_side() {
   w="$(_ask_as gadget-orch bundle --title "rename it?" --option "yes::now" --option "no::never")"
   s="$(_ask_as gadget-orch bundle --title "which host?" --option "a::cheap" --option "b::fast")"
   _tick || { _fb_done; return 1; }
-  CEL_INBOX_ME=console cmd_decide answer "$a" 1 >/dev/null 2>&1 || { _fb_done; return 1; }
+  CEL_DECIDE_TTY=1 cmd_decide answer "$a" 1 --by console >/dev/null 2>&1 || { _fb_done; return 1; }
   CEL_INBOX_ME=gadget-orch cmd_decide withdraw "$w" --why "settled in chat" >/dev/null 2>&1 || { _fb_done; return 1; }
   n="$(_ask_as gadget-orch bundle --title "which host, now?" --option "a::cheap" --option "c::both" --supersedes "$s")"
   _tick || { cat "$T/tick.err"; _fb_done; return 1; }
@@ -342,6 +348,31 @@ test_bridge_refuses_plain_http_without_the_suite_override() {
   local line rc=0; line="$(decide_bridge_doctor_line)" || rc=$?
   assert_eq "$rc" 1 || { echo "$line"; _fb_done; return 1; }
   assert_contains "$line" "https" || { echo "$line"; _fb_done; return 1; }
+  _fb_done
+}
+
+# THE FOCUS FLOW ANSWER IS THE BRIDGE UNIT'S ALONE. Being able to call the
+# in-process function proves nothing: `bash -c '. lib/decide.sh;
+# _decide_answer_as_owner <id> --option 1 x'` records nothing, nor does a
+# call in a process systemd does not name as the cel-decide-bridge unit's
+# main process, nor one with that unit not running. Inside the unit's own
+# pass it records, as the owner, via focus_flow.
+test_focus_flow_answer_records_only_inside_the_bridge_unit() {
+  _fb || { _fb_done; return 1; }
+  local id out u="$T/units/cel-decide-bridge.service"
+  id="$(_ask_as gadget-orch bundle --title "merge now?" --option "yes::ship" --option "no::wait")"
+  out="$(bash -c '. "$CEL_ROOT/lib/decide.sh"; _decide_answer_as_owner "$1" --option 1 ia_x' _ "$id" 2>&1)" \
+    && { echo "a sourced call recorded an answer"; _fb_done; return 1; }
+  assert_contains "$out" "recorded only by the cel-decide-bridge unit's own pass" || { _fb_done; return 1; }
+  printf 4242 > "$u/pid"
+  out="$( ( _decide_answer_as_owner "$id" --option 1 ia_x ) 2>&1)" && { echo "recorded outside the unit's main process"; _fb_done; return 1; }
+  assert_contains "$out" "recorded only by the cel-decide-bridge unit's own pass" || { _fb_done; return 1; }
+  rm -rf "$u"
+  ( _decide_answer_as_owner "$id" --option 1 ia_x ) >/dev/null 2>&1 && { echo "recorded with no bridge unit running"; _fb_done; return 1; }
+  assert_eq "$(_resolutions bundle "$id")" "" || { _fb_done; return 1; }
+  fake_unit "$T/units" cel-decide-bridge.service "$$"
+  ( _decide_answer_as_owner "$id" --option 1 ia_x ) >/dev/null 2>&1 || { echo "the bridge unit's own pass was refused"; _fb_done; return 1; }
+  assert_eq "$(_resolutions bundle "$id" | jq -r '[.by, .via, .answer_id] | join(" ")')" "owner focus_flow ia_x" || { _fb_done; return 1; }
   _fb_done
 }
 

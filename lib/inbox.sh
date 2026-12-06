@@ -25,6 +25,21 @@ _CEL_INBOX=1
 
 _inbox_dir() { printf '%s' "${CEL_INBOX_DIR:-${XDG_DATA_HOME:-$HOME/.local/share}/cel/inbox}"; }
 
+# A LEFTOVER CEL_INBOX_DIR MISROUTES MAIL: a shell that kept a test probe's
+# `export CEL_INBOX_DIR=<tmp>` sends into a mailbox nobody reads and is told
+# "queued". Outside this checkout's own test suite the inbox must be this
+# box's own. "Under the suite" is cel_under_suite (lib/common.sh: an
+# ancestor runs this checkout's tests/run.sh), never a variable a script can
+# set; the Rust command decides it the same way (rust/crates/cel-inbox
+# ident.rs leftover_inbox_dir), as do cel decide's test seams.
+_inbox_dir_check() { # <subcommand> -> dies when CEL_INBOX_DIR is not this box's inbox
+  [ -n "${CEL_INBOX_DIR:-}" ] || return 0
+  local real="${XDG_DATA_HOME:-$HOME/.local/share}/cel/inbox"
+  [ "$(realpath -m -- "$CEL_INBOX_DIR")" != "$(realpath -m -- "$real")" ] || return 0
+  ! cel_under_suite || return 0
+  die "cel inbox $1: CEL_INBOX_DIR points at $CEL_INBOX_DIR, not this box's inbox ($real) - mail there reaches no one. It is left over from a test or a probe: clear it with 'unset CEL_INBOX_DIR' (and drop it from your shell's exports), then run this again"
+}
+
 # Which mailbox: the current workspace, or --workspace. Box state, not repo
 # content, so it lives beside the registry rather than in the workspace repo.
 _inbox_ws() { # [name]
@@ -440,6 +455,7 @@ _inbox_open_fp_ids() { # <ws> <fp> [from] [to]
 
 _inbox_send() { # <to> <message> [--from x] [--workspace w] [--kind k] [--fp key]
   [ $# -ge 2 ] || die "usage: cel inbox send <to> <message> [--from x] [--kind status|escalation] [--fp key]"
+  _inbox_dir_check send
   # THE RECIPIENT IS NORMALISED THE SAME WAY IT NORMALISES ITSELF
   # (_inbox_sanitise), so a sender careless about case or length still
   # reaches the mailbox the pane actually reads.
@@ -493,7 +509,7 @@ _inbox_send_locked() { # <ws> <to> <from> <kind> <message> <fp>  - under _inbox_
       --arg ref "$ref" --arg msg "$message" \
       '{id: $id, ts: $ts, to: $to, from: $from, kind: "update", ref: $ref, message: $msg}')"
     _inbox_write_line "$line"
-    c_ok "rolled up into $ref for $to in $ws" >&2
+    c_ok "rolled up into $ref for $to in $ws, mailbox $(_inbox_file "$ws")" >&2
     printf '%s\n' "$ref"
     return 0
   fi
@@ -503,12 +519,13 @@ _inbox_send_locked() { # <ws> <to> <from> <kind> <message> <fp>  - under _inbox_
     '{id: $id, ts: $ts, to: $to, from: $from, kind: $kind, message: $msg, cwd: $cwd, pane: $pane}
      | if $fp == "" then . else . + {fp: $fp} end')"
   _inbox_write_line "$line"
-  c_ok "queued for $to in $ws" >&2
+  c_ok "queued for $to in $ws, mailbox $(_inbox_file "$ws")" >&2
   printf '%s\n' "$id"
 }
 
 _inbox_count() { # [--for who] [--workspace w|--all-workspaces]
   local who="" ws="" every=0
+  _inbox_dir_check count
   while [ $# -gt 0 ]; do
     case "$1" in
       --for) who="$(_inbox_sanitise "$2")"; shift 2 ;;

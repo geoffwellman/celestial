@@ -26,7 +26,9 @@ fn gid() -> u32 {
 
 /// A private box for the real shell libraries.
 fn isolate(fx: &mut Fx) -> PathBuf {
-    let inbox = fx.h.join("native-inbox");
+    // The box's own inbox under this fixture's data home: outside the test
+    // runner `cel inbox` refuses any other CEL_INBOX_DIR as a leftover.
+    let inbox = fx.h.join("data/cel/inbox");
     fs::create_dir_all(&inbox).unwrap();
     // Roster discovery is unrelated to delivery; never contact host daemons.
     for (name, response) in [

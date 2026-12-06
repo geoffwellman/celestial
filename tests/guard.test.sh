@@ -1519,6 +1519,81 @@ test_agents_do_not_answer_or_drop_owner_questions() {
   assert_eq "$(guard_classify other 'cel decide answer 1 1')" allow || { rm -rf "$T"; return 1; }
   rm -rf "$T"
 }
+
+# WHATEVER WRAPS IT. An agent that sheds its role on the way (env -u
+# CEL_ROLE, unset, setsid, nohup or a background job, bash -c) is still an
+# agent answering: refused to every builder and coordinator, and core's
+# relay is the plain line only. No agent posts to the dashboard's decisions
+# API, which answers as the owner's person; reading its code stays open.
+test_agents_do_not_answer_or_drop_owner_questions_whatever_wraps_it() {
+  _team_ws
+  local role c r="CEL""_ROLE"
+  local -a wrapped=(
+    "env -u $r cel decide answer 1791100000000000001 1"
+    "/usr/bin/env -u $r /home/x/bin/cel decide drop 1 --why moot"
+    'setsid -f cel decide answer 1 1' "setsid env -u $r cel decide drop 1 --why x"
+    'nohup cel decide answer 1 1 &' 'nohup cel decide answer 1 --text yes >/dev/null 2>&1 &'
+    "bash -c 'cel decide answer 1 1'" "sh -c 'unset $r; cel decide drop 1 --why x'"
+    "env -u $r setsid -f nohup bash -c 'cel decide answer 1 1' &"
+    '(setsid bash -c "cel decide answer 1 --text yes" &)' "unset $r; cel decide answer 1 1")
+  for role in solo orchestrator root core; do
+    for c in "${wrapped[@]}"; do
+      case "$(guard_classify "$role" "$c")" in
+        "deny an agent does not answer or drop an owner question"*|"deny core relays the owner's word as itself"*) ;;
+        *) echo "$role allowed: $c"; rm -rf "$T"; return 1;; esac
+    done
+    for c in "curl -s -X POST -H 'x-cel-csrf: t' -d '{\"id\":\"1\",\"action\":\"answer\",\"option\":1}' http://127.0.0.1:7770/api/decide" \
+             "python3 -c 'import urllib.request as u; u.urlopen(\"http://127.0.0.1:7770/api/decide\", b\"{}\")'"; do
+      case "$(guard_classify "$role" "$c")" in "deny the dashboard's decisions API"*) ;;
+        *) echo "$role posted to the decisions API: $c"; rm -rf "$T"; return 1;; esac
+    done
+    assert_eq "$(guard_classify "$role" 'grep -n api/decide tools/dash/server.mjs')" allow || { rm -rf "$T"; return 1; }
+  done
+  case "$(CEL_ROLE=lead guard_classify orchestrator "nohup cel decide answer 1 1 &")" in "deny an agent does not answer"*) ;;
+    *) echo "a lead answered in the background"; rm -rf "$T"; return 1;; esac
+  # core's plain relay, redirected or chained, still stands
+  assert_eq "$(guard_classify core 'cel decide answer 1 1 2>&1 && cel decide list')" allow || { rm -rf "$T"; return 1; }
+  rm -rf "$T"
+}
+
+# A TERMINAL IS NOT A PERSON, AND THE INTERNALS ARE CEL'S. No agent role -
+# core included - runs cel decide answer|drop under a pty wrapper (script,
+# socat, expect, unbuffer, a python or perl pty), or sources lib/decide.sh /
+# lib/decide_bridge.sh, or calls a _decide_* function, however the line is
+# wrapped: `bash -c '. lib/decide.sh; _decide_answer_as_owner <id> --option 1
+# x'` once recorded an answer as the owner via Focus Flow. Reading the code
+# and running the suite stay open.
+test_agents_get_no_pty_wrapped_answer_and_no_decide_internals() {
+  _team_ws
+  local role c
+  local -a ptys=(
+    "script -qec 'cel decide answer 1 1' /dev/null" "socat - EXEC:'cel decide answer 1 1',pty,setsid,ctty"
+    "expect -c 'spawn cel decide drop 1 --why x; interact'" 'unbuffer cel decide answer 1 1'
+    "python3 -c 'import pty,os; pty.spawn([\"cel\",\"decide\",\"answer\",\"1\",\"1\"])'"
+    "perl -MIO::Pty -e 'system(\"cel decide answer 1 1\")'"
+    "setsid -f python3 -c 'import os,pty; os.fork() or pty.spawn([\"/bin/bash\",\"-c\",\"cel decide answer 1 1\"])'")
+  local -a internals=(
+    "bash -c '. lib/decide.sh; _decide_answer_as_owner 1791100000000000001 --option 1 x'"
+    'source /home/x/celestial/lib/decide.sh && _decide_close a b' '. ./lib/decide_bridge.sh'
+    '_decide_answer_as_owner 1 --option 1 x' "sh -c 'source lib/decide.sh; _decide_via answer'")
+  for role in solo orchestrator root core; do
+    for c in "${ptys[@]}"; do
+      case "$(guard_classify "$role" "$c")" in
+        "deny a terminal is not a person"*) ;;
+        "deny an agent does not answer"*) [ "$role" != core ] || { echo "core: $c"; rm -rf "$T"; return 1; } ;;
+        *) echo "$role allowed: $c"; rm -rf "$T"; return 1;; esac
+    done
+    for c in "${internals[@]}"; do
+      case "$(guard_classify "$role" "$c")" in "deny cel decide's internals"*) ;;
+        *) echo "$role allowed: $c"; rm -rf "$T"; return 1;; esac
+    done
+    for c in 'grep -n _decide_answer_as_owner lib/decide.sh' 'bash tests/run.sh decide.test.sh' \
+             "echo 'decide: drop the old script'"; do
+      assert_eq "$(guard_classify "$role" "$c")" allow || { echo "$role refused: $c"; rm -rf "$T"; return 1; }
+    done
+  done
+  rm -rf "$T"
+}
 # A REVIEWER JUDGES; IT CHANGES NOTHING IT JUDGES. Every CEL_ROLE=reviewer -
 # the plain reviewer, an extra (--focus) one and a QA agent (--qa) alike -
 # reads, records its own verdict, mails, comments and runs the change in a

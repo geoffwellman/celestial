@@ -10,11 +10,18 @@ use std::path::{Path, PathBuf};
 
 /// `$CEL_INBOX_DIR`, else `${XDG_DATA_HOME:-$HOME/.local/share}/cel/inbox`.
 pub fn inbox_dir() -> PathBuf {
-    let nonempty = |k: &str| std::env::var(k).ok().filter(|v| !v.is_empty());
-    if let Some(d) = nonempty("CEL_INBOX_DIR") {
-        return PathBuf::from(d);
+    match std::env::var("CEL_INBOX_DIR") {
+        Ok(d) if !d.is_empty() => PathBuf::from(d),
+        _ => box_inbox_dir(),
     }
-    let data = nonempty("XDG_DATA_HOME")
+}
+
+/// This box's own inbox, whatever `CEL_INBOX_DIR` says:
+/// `${XDG_DATA_HOME:-$HOME/.local/share}/cel/inbox`.
+pub fn box_inbox_dir() -> PathBuf {
+    let data = std::env::var("XDG_DATA_HOME")
+        .ok()
+        .filter(|v| !v.is_empty())
         .unwrap_or_else(|| format!("{}/.local/share", std::env::var("HOME").unwrap_or_default()));
     PathBuf::from(data).join("cel/inbox")
 }

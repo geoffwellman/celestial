@@ -2,6 +2,7 @@
 source "$CEL_ROOT/lib/common.sh"
 source "$CEL_ROOT/lib/inbox.sh"
 source "$CEL_ROOT/tests/lib/rt-fixture.sh"
+source "$CEL_ROOT/tests/lib/outside-suite.sh"
 rt_fixture_install
 
 # THE COMMAND IS RUST (lib/rt.sh): every test here drives `cel inbox` through
@@ -1320,4 +1321,49 @@ test_inbox_send_outside_any_workspace_honours_cel_inbox_ws() {
   # an explicit --workspace still wins over the launch
   assert_eq "$(CEL_INBOX_WS=xenon _inbox_ws argon)" argon
   rm -rf "$CEL_INBOX_DIR" "$d"
+}
+
+# A LEFTOVER CEL_INBOX_DIR IS REFUSED, NOT OBEYED. An agent's shell kept a
+# test probe's CEL_INBOX_DIR, and its later `cel inbox send` said "queued"
+# while writing a scratch mailbox nobody reads. Outside this checkout's test
+# suite send, read and count refuse an inbox dir that is not this box's own,
+# naming where it points and how to clear it - bash and Rust alike, and
+# whatever CEL_SUITE_FENCE says: these commands run detached from the runner
+# (tests/lib/outside-suite.sh) with the suite's fence still exported, as a
+# script that sets it would. The real inbox spelt another way is fine, and
+# inside the suite a test's own mailbox stands. (This test's own
+# XDG_DATA_HOME stands in for the box's: its cel/inbox is the real inbox.)
+test_inbox_refuses_a_leftover_inbox_dir_outside_the_suite() {
+  local T out v; T="$(mktemp -d)"
+  local real="$XDG_DATA_HOME/cel/inbox" scratch="$T/scratch"
+  mkdir -p "$real" "$scratch"
+  [ -n "${CEL_SUITE_FENCE:-}" ] || { echo "the suite's fence is not exported"; rm -rf "$T"; return 1; }
+  for v in "send root review-me --kind blocked --from w1:p1 --workspace demo" \
+           "read --for root --workspace demo" "count --for root --workspace demo"; do
+    # shellcheck disable=SC2086 # each is its argv
+    run_outside_suite "$T/out" env CEL_INBOX_DIR="$scratch" "$CEL_ROOT/bin/cel" inbox $v || { rm -rf "$T"; return 1; }
+    out="$(cat "$T/out")"
+    assert_eq "$(cat "$T/out.rc")" 1 || { echo "cel inbox $v: $out"; rm -rf "$T"; return 1; }
+    assert_contains "$out" "cel inbox ${v%% *}: CEL_INBOX_DIR points at $scratch, not this box's inbox ($real)" || { rm -rf "$T"; return 1; }
+    assert_contains "$out" "unset CEL_INBOX_DIR" || { rm -rf "$T"; return 1; }
+  done
+  # the bash helpers other libraries send and count with refuse it too
+  for v in "_inbox_send root review-me --from w1:p1 --workspace demo" "_inbox_count --for root --workspace demo"; do
+    run_outside_suite "$T/out" env CEL_INBOX_DIR="$scratch" bash -c '. "$CEL_ROOT/lib/inbox.sh"; '"$v" || { rm -rf "$T"; return 1; }
+    out="$(cat "$T/out")"
+    assert_eq "$(cat "$T/out.rc")" 1 || { echo "$v: $out"; rm -rf "$T"; return 1; }
+    assert_contains "$out" "CEL_INBOX_DIR points at $scratch, not this box's inbox ($real)" || { rm -rf "$T"; return 1; }
+  done
+  [ -z "$(ls -A "$scratch")" ] || { echo "the scratch mailbox was written: $(ls -A "$scratch")"; rm -rf "$T"; return 1; }
+  # the real inbox, however it is spelt, is not refused
+  run_outside_suite "$T/out" env CEL_INBOX_DIR="$XDG_DATA_HOME/cel/../cel/inbox/" \
+    "$CEL_ROOT/bin/cel" inbox send root "real" --kind blocked --from w1:p1 --workspace leftover-dir || { rm -rf "$T"; return 1; }
+  assert_eq "$(cat "$T/out.rc")" 0 || { echo "the real inbox was refused: $(cat "$T/out")"; rm -rf "$T"; return 1; }
+  assert_contains "$(cat "$real/leftover-dir.jsonl")" '"message":"real"' || { rm -f "$real/leftover-dir.jsonl"; rm -rf "$T"; return 1; }
+  rm -f "$real/leftover-dir.jsonl"
+  # inside the suite a test's own mailbox stands
+  CEL_INBOX_DIR="$scratch" "$CEL_ROOT/bin/cel" inbox send root "scratch" --kind blocked --from w1:p1 --workspace demo >/dev/null 2>&1 \
+    || { echo "the suite's own mailbox was refused"; rm -rf "$T"; return 1; }
+  assert_eq "$(CEL_INBOX_DIR="$scratch" "$CEL_ROOT/bin/cel" inbox count --for root --workspace demo 2>/dev/null)" 1 || { rm -rf "$T"; return 1; }
+  rm -rf "$T"
 }

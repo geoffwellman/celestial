@@ -2,6 +2,7 @@
 source "$CEL_ROOT/lib/common.sh"
 source "$CEL_ROOT/lib/decide.sh"
 source "$CEL_ROOT/tests/lib/rt-fixture.sh"
+source "$CEL_ROOT/tests/lib/outside-suite.sh"
 rt_fixture_install  # `cel inbox` is the Rust runtime (lib/rt.sh)
 
 # Two registered workspaces and a mailbox dir, nothing from the live box.
@@ -14,6 +15,9 @@ _decide_fixture() {
   printf 'workspaces:\n  alpha: {path: "%s/alpha"}\n  bundle: {path: "%s/bundle"}\n' "$T" "$T" > "$CEL_REGISTRY"
   printf 'name: alpha\n' > "$T/alpha/workspace.yaml"
   printf 'name: bundle\n' > "$T/bundle/workspace.yaml"
+  # a person at a terminal: answer|drop from a shell need one on stdin
+  # (CEL_DECIDE_TTY stands in for it under this suite alone)
+  export CEL_DECIDE_TTY=1
 }
 # ask refuses a question with no real context; every fixture gives one
 # (a later --context in "$@" wins).
@@ -78,7 +82,7 @@ test_answer_resolves_and_delivers_only_to_the_asker() {
   CEL_INBOX_ME=w cmd_inbox send gadget-orch "unrelated" --workspace bundle >/dev/null 2>&1
   local before; before="$(cmd_inbox read --for gadget-orch --workspace bundle --all 2>/dev/null)"
   local id; id="$(_ask_as gadget-orch bundle --title "merge now?" --option "yes::ship" --option "no::wait")"
-  CEL_INBOX_ME=monitor cmd_decide answer "$id" 1 >/dev/null 2>&1
+  cmd_decide answer "$id" 1 --by monitor >/dev/null 2>&1
   assert_eq "$(cmd_decide list --json 2>/dev/null)" ""
   local mail; mail="$(cmd_inbox read --for gadget-orch --workspace bundle --all --json 2>/dev/null | jq -c 'select(.message | startswith("ANSWER to"))')"
   assert_contains "$mail" 'ANSWER to \"merge now?\": yes'
@@ -90,7 +94,7 @@ test_answer_resolves_and_delivers_only_to_the_asker() {
   assert_contains "$(jq -c 'select(.kind == "resolution")' "$CEL_INBOX_DIR/bundle.jsonl")" '"by":"monitor"'
   # free text is an answer too
   id="$(_ask_as gadget-orch bundle --title "colour?")"
-  CEL_INBOX_ME=ana cmd_decide answer "$id" "teal, like the logo" >/dev/null 2>&1
+  cmd_decide answer "$id" "teal, like the logo" --by ana >/dev/null 2>&1
   assert_contains "$(cmd_inbox read --for gadget-orch --workspace bundle --all 2>/dev/null)" 'teal, like the logo'
   rm -rf "$T"
 }
@@ -98,7 +102,7 @@ test_answer_resolves_and_delivers_only_to_the_asker() {
 test_drop_resolves_and_tells_the_asker() {
   _decide_fixture
   local id; id="$(_ask_as alpha-orch alpha --title "old question")"
-  CEL_INBOX_ME=ana cmd_decide drop "$id" --why "superseded" >/dev/null 2>&1
+  cmd_decide drop "$id" --why "superseded" --by ana >/dev/null 2>&1
   assert_eq "$(cmd_decide list --json 2>/dev/null)" ""
   local mail; mail="$(cmd_inbox read --for alpha-orch --workspace alpha --all 2>/dev/null)"
   assert_contains "$mail" "old question"
@@ -149,10 +153,10 @@ test_concurrent_reasks_leave_one_record() {
 test_numeric_free_text_is_an_answer() {
   _decide_fixture
   local id; id="$(_ask_as alpha-orch alpha --title "which year?" --option "now::fast")"
-  CEL_INBOX_ME=ana cmd_decide answer "$id" 2026 >/dev/null 2>&1
+  cmd_decide answer "$id" 2026 --by ana >/dev/null 2>&1
   assert_contains "$(cmd_inbox read --for alpha-orch --workspace alpha --all 2>/dev/null)" ': 2026'
   id="$(_ask_as alpha-orch alpha --title "how many?" --option "one::x")"
-  CEL_INBOX_ME=ana cmd_decide answer "$id" --text 1 >/dev/null 2>&1
+  cmd_decide answer "$id" --text 1 --by ana >/dev/null 2>&1
   assert_contains "$(cmd_inbox read --for alpha-orch --workspace alpha --all 2>/dev/null)" '"how many?": 1 '
   rm -rf "$T"
 }
@@ -161,7 +165,7 @@ test_numeric_free_text_is_an_answer() {
 test_concurrent_answers_resolve_once() {
   _decide_fixture
   local id; id="$(_ask_as alpha-orch alpha --title "race" --option "a::x")"
-  local i; for i in 1 2 3 4 5; do ( CEL_INBOX_ME=ana cmd_decide answer "$id" 1 >/dev/null 2>&1 ) & done; wait
+  local i; for i in 1 2 3 4 5; do ( cmd_decide answer "$id" 1 --by ana >/dev/null 2>&1 ) & done; wait
   assert_eq "$(jq -c 'select(.kind == "resolution")' "$CEL_INBOX_DIR/alpha.jsonl" | grep -c . || true)" "1"
   assert_eq "$(jq -c 'select(.to == "alpha-orch")' "$CEL_INBOX_DIR/alpha.jsonl" | grep -c . || true)" "1"
   rm -rf "$T"
@@ -184,7 +188,7 @@ test_inbox_resolve_and_owner_mail_wait_for_the_decide_lock() {
   exec 5>&-
   assert_eq "$(jq -c 'select(.kind == "resolution" or .message == "a note")' "$CEL_INBOX_DIR/alpha.jsonl" | grep -c . || true)" "0" || { rm -rf "$T"; return 1; }
   for i in 1 2 3; do
-    ( CEL_INBOX_ME=ana cmd_decide answer "$id" 1 >/dev/null 2>&1 ) &
+    ( cmd_decide answer "$id" 1 --by ana >/dev/null 2>&1 ) &
     ( "$CEL_ROOT/bin/cel" inbox resolve "$id" --by robot --workspace alpha >/dev/null 2>&1 ) &
   done
   wait
@@ -196,9 +200,9 @@ test_inbox_resolve_and_owner_mail_wait_for_the_decide_lock() {
 test_answer_option_flag_refuses_a_missing_option() {
   _decide_fixture
   local id; id="$(_ask_as alpha-orch alpha --title "q" --option "a::x")"
-  assert_fails eval "( CEL_INBOX_ME=ana cmd_decide answer $id --option 9 >/dev/null 2>&1 )"
+  assert_fails eval "( cmd_decide answer $id --option 9 --by ana >/dev/null 2>&1 )"
   assert_eq "$(cmd_decide list --json 2>/dev/null | jq -r .title)" "q"
-  CEL_INBOX_ME=ana cmd_decide answer "$id" --option 1 >/dev/null 2>&1
+  cmd_decide answer "$id" --option 1 --by ana >/dev/null 2>&1
   assert_contains "$(cmd_inbox read --for alpha-orch --workspace alpha --all 2>/dev/null)" '"q": a '
   rm -rf "$T"
 }
@@ -517,10 +521,10 @@ test_without_people_nothing_is_routed_and_answering_is_unchanged() {
   r="$(jq -c --arg id "$id" 'select(.id == $id)' "$CEL_INBOX_DIR/bundle.jsonl")"
   assert_eq "$(jq -r 'has("route")' <<< "$r")" "false" || { rm -rf "$T"; return 1; }
   assert_eq "$(cmd_decide list --json 2>/dev/null | jq -c '[.me, .mine, .answerable]')" '[null,true,true]' || { rm -rf "$T"; return 1; }
-  CEL_INBOX_ME=monitor cmd_decide answer "$id" 1 --by dashboard >/dev/null 2>&1 || { echo "the dashboard's answer was refused"; rm -rf "$T"; return 1; }
+  cmd_decide answer "$id" 1 --by dashboard >/dev/null 2>&1 || { echo "the dashboard's answer was refused"; rm -rf "$T"; return 1; }
   assert_contains "$(jq -c 'select(.kind == "resolution")' "$CEL_INBOX_DIR/bundle.jsonl")" '"by":"dashboard"' || { rm -rf "$T"; return 1; }
   id="$(_ask_as bundle-orch bundle --title "drop me")"
-  CEL_INBOX_ME=ana cmd_decide drop "$id" --why moot --by dashboard >/dev/null 2>&1 || { echo "drop was refused"; rm -rf "$T"; return 1; }
+  cmd_decide drop "$id" --why moot --by dashboard >/dev/null 2>&1 || { echo "drop was refused"; rm -rf "$T"; return 1; }
   assert_eq "$(cmd_decide list --json 2>/dev/null)" "" || { rm -rf "$T"; return 1; }
   # the same with people: declared but nobody holding the role, nor an owner
   printf 'name: bundle\npeople:\n  - {id: kim, roles: [design]}\n' > "$T/bundle/workspace.yaml"
@@ -584,9 +588,144 @@ test_an_agent_is_refused_and_core_relays_only_unrouted() {
   # core relays the owner's word on an unrouted question, as today
   local u; u="$(_ask_as bundle-orch bundle --title "unrouted" --option "a::x")"
   CEL_ROLE=core cmd_decide answer "$u" 1 >/dev/null 2>&1 || { echo "core could not relay an unrouted answer"; rm -rf "$T"; return 1; }
+  assert_eq "$(jq -r --arg id "$u" 'select(.kind == "resolution" and .ref == $id) | .via' "$CEL_INBOX_DIR/bundle.jsonl")" core || { rm -rf "$T"; return 1; }
   # the asking agent still withdraws its own routed question
   CEL_ROLE=solo CEL_INBOX_ME=atlas-orch cmd_decide withdraw "$id" --why "settled" >/dev/null 2>&1 || { echo "the asker could not withdraw"; rm -rf "$T"; return 1; }
   assert_eq "$(cmd_decide list --json 2>/dev/null)" "" || { rm -rf "$T"; return 1; }
+  rm -rf "$T"
+}
+
+# AN AGENT THAT SHED ITS ROLE IS STILL NOT A PERSON. An orphan that dropped
+# CEL_ROLE (env -u, setsid, a background job outliving its launch) but kept
+# the rest of its agent identity is refused, answer and drop alike, and
+# nothing is recorded.
+test_a_detached_agent_with_leftover_identity_cannot_answer_or_drop() {
+  _decide_fixture
+  local id out v
+  id="$(_ask_as alpha-orch alpha --title "ship it?" --option "yes::now")"
+  for v in CEL_PRODUCT=alpha CEL_INBOX_ME=alpha-orch CEL_TEAM=f1 CEL_TEAM_ROLE=builder CEL_TEAM_MEMBER=alpha-f1-b; do
+    out="$( export "${v?}"; cmd_decide answer "$id" 1 2>&1)" && { echo "answered carrying $v"; rm -rf "$T"; return 1; }
+    assert_contains "$out" "cel decide answer: this process carries $v but no agent role" || { rm -rf "$T"; return 1; }
+    out="$( export "${v?}"; cmd_decide drop "$id" --why moot 2>&1)" && { echo "dropped carrying $v"; rm -rf "$T"; return 1; }
+    assert_contains "$out" "cel decide drop: this process carries $v but no agent role" || { rm -rf "$T"; return 1; }
+  done
+  # a real orphan: its own session, its role gone, its product kept
+  setsid env -u CEL_ROLE CEL_PRODUCT=alpha "$CEL_ROOT/bin/cel" decide answer "$id" 1 </dev/null >"$T/orphan.out" 2>&1 \
+    && { echo "a detached orphan answered"; rm -rf "$T"; return 1; }
+  assert_contains "$(cat "$T/orphan.out")" "carries CEL_PRODUCT=alpha but no agent role" || { rm -rf "$T"; return 1; }
+  assert_eq "$(jq -c 'select(.kind == "resolution")' "$CEL_INBOX_DIR/alpha.jsonl")" "" || { rm -rf "$T"; return 1; }
+  assert_eq "$(cmd_decide list --json 2>/dev/null | jq -r .title)" "ship it?" || { rm -rf "$T"; return 1; }
+  rm -rf "$T"
+}
+
+# A PERSON ANSWERS FROM THEIR OWN TERMINAL. From a shell, answer and drop
+# need a terminal on stdin (necessary, not sufficient: see the next test): a
+# piped, detached or background process is not a person at a keyboard. Each
+# resolution records how it was given: shell here (the dashboard and Focus
+# Flow have their own tests).
+test_a_shell_answer_needs_a_terminal_and_records_how_it_was_given() {
+  _decide_fixture
+  local id d out
+  id="$(_ask_as alpha-orch alpha --title "ship it?" --option "yes::now")"
+  out="$(CEL_DECIDE_TTY=0 cmd_decide answer "$id" 1 --by ana 2>&1)" && { echo "answered with no terminal"; rm -rf "$T"; return 1; }
+  assert_contains "$out" "cel decide answer: no terminal on stdin" || { rm -rf "$T"; return 1; }
+  out="$(CEL_DECIDE_TTY=0 cmd_decide drop "$id" --why moot 2>&1)" && { echo "dropped with no terminal"; rm -rf "$T"; return 1; }
+  assert_contains "$out" "cel decide drop: no terminal on stdin" || { rm -rf "$T"; return 1; }
+  # without the suite's stand-in the real stdin decides: a pipe is none
+  out="$(unset CEL_DECIDE_TTY; echo | cmd_decide answer "$id" 1 2>&1)" && { echo "a piped answer was taken"; rm -rf "$T"; return 1; }
+  assert_contains "$out" "no terminal on stdin" || { rm -rf "$T"; return 1; }
+  assert_eq "$(jq -c 'select(.kind == "resolution")' "$CEL_INBOX_DIR/alpha.jsonl")" "" || { rm -rf "$T"; return 1; }
+  # at a terminal: answered, and the record says it came from a shell
+  cmd_decide answer "$id" 1 --by ana >/dev/null 2>&1 || { echo "a person at a terminal was refused"; rm -rf "$T"; return 1; }
+  assert_eq "$(jq -r 'select(.kind == "resolution") | [.by, .via] | join(" ")' "$CEL_INBOX_DIR/alpha.jsonl")" "ana shell" || { rm -rf "$T"; return 1; }
+  d="$(_ask_as alpha-orch alpha --title "drop me")"
+  cmd_decide drop "$d" --why moot --by ana >/dev/null 2>&1 || { echo "a drop at a terminal was refused"; rm -rf "$T"; return 1; }
+  assert_eq "$(jq -r --arg id "$d" 'select(.kind == "resolution" and .ref == $id) | .via' "$CEL_INBOX_DIR/alpha.jsonl")" shell || { rm -rf "$T"; return 1; }
+  rm -rf "$T"
+}
+
+# A TERMINAL IS NOT A PERSON. Past the terminal, a shell answer needs an
+# unbroken chain of parents, none of them in an agent's cgroup, up to a
+# place a person opens a shell (here a Rex pane: the `rex` server's child)
+# that is not recorded as an agent's pane. Each attack keeps a terminal
+# (CEL_DECIDE_TTY=1) and is still refused, recording nothing:
+#   - the fake-terminal daemon (a python double fork, setsid, pty.fork, its
+#     environment stripped): reparented, and still in the agent's cgroup;
+#   - a process detached into a cgroup of its own: its parent is the service
+#     manager, a subreaper, or init;
+#   - a shell in a Rex pane a launch receipt names as an agent's (its block,
+#     or a session the agent holds whole).
+# The process tree is a fixture (CEL_PROC_DIR, honoured under the suite).
+_dp() { # <pid> <comm> <ppid> <cgroup> [environ entries...]
+  local d="$T/proc/$1"; mkdir -p "$d"
+  printf '%s\n' "$2" > "$d/comm"
+  printf '%s (%s) S %s 1 1' "$1" "$2" "$3" > "$d/stat"
+  printf '0::%s\n' "$4" > "$d/cgroup"
+  shift 4; : > "$d/environ"
+  [ $# -eq 0 ] || printf '%s\0' "$@" > "$d/environ"
+}
+_DP_USER=/user.slice/user-1000.slice/user@1000.service
+_dp_rex_pane() { # <REX_BLOCK> <REX_SESSION> - this cel in a shell in a Rex pane
+  rm -rf "$T/proc"
+  _dp "$$" bash 5001 "$_DP_USER/app.slice/cel-rex-server-1.scope"
+  _dp 5001 zsh 5000 "$_DP_USER/app.slice/cel-rex-server-1.scope" "REX_BLOCK=$1" "REX_SESSION=$2"
+  _dp 5000 rex 1305 "$_DP_USER/app.slice/cel-rex-server-1.scope"
+  _dp 1305 systemd 1 "$_DP_USER/init.scope"
+}
+test_a_shell_answer_needs_a_persons_session_not_just_a_terminal() {
+  _decide_fixture
+  local id out agent="$_DP_USER/cel.slice/cel-agents.slice/cel-agent-alpha-orch-1-2.scope"
+  export CEL_REX_STATE="$T/rex"; mkdir -p "$CEL_REX_STATE"
+  printf '{"name":"alpha-orch","rex_session":"session:orch","rex_block":"block:orch","rex_scope":"session"}' > "$CEL_REX_STATE/alpha-orch.json"
+  printf '{"name":"alpha-pr-1-review","rex_session":"session:orch","rex_block":"block:review","rex_scope":"window"}' > "$CEL_REX_STATE/alpha-pr-1-review.json"
+  id="$(_ask_as alpha-orch alpha --title "ship it?" --option "yes::now")"
+  _da() { ( CEL_PROC_DIR="$T/proc" cmd_decide answer "$id" 1 --by ana ) 2>&1; }
+  # the fake-terminal daemon: its parent gone to the service manager, its
+  # cgroup still the agent's
+  rm -rf "$T/proc"; _dp "$$" python3 1305 "$agent"; _dp 1305 systemd 1 "$_DP_USER/init.scope"
+  out="$(_da)" && { echo "the pty daemon answered"; rm -rf "$T"; return 1; }
+  assert_contains "$out" "runs in an agent's cgroup" || { rm -rf "$T"; return 1; }
+  # an agent's child, setsid'd but not yet reparented: its agent's cgroup again
+  rm -rf "$T/proc"; _dp "$$" bash 6001 "$_DP_USER/app.slice/x.scope"; _dp 6001 pi 5000 "$agent"; _dp 5000 rex 1305 "$_DP_USER/app.slice/cel-rex-server-1.scope"
+  out="$(_da)" && { echo "an agent's child answered"; rm -rf "$T"; return 1; }
+  assert_contains "$out" "runs in an agent's cgroup" || { rm -rf "$T"; return 1; }
+  # detached into a cgroup of its own: reparented to the service manager, or to init
+  rm -rf "$T/proc"; _dp "$$" bash 1305 "$_DP_USER/app.slice/run-x.scope"; _dp 1305 systemd 1 "$_DP_USER/init.scope"
+  out="$(_da)" && { echo "a detached process answered"; rm -rf "$T"; return 1; }
+  assert_contains "$out" "reparented to the service manager" || { rm -rf "$T"; return 1; }
+  rm -rf "$T/proc"; _dp "$$" bash 1 "/system.slice/x.scope"
+  out="$(_da)" && { echo "an orphan of init answered"; rm -rf "$T"; return 1; }
+  assert_contains "$out" "reparented to init" || { rm -rf "$T"; return 1; }
+  # a Rex pane recorded as an agent's: its own block, or a session it holds whole
+  _dp_rex_pane block:review session:elsewhere
+  out="$(_da)" && { echo "an agent's Rex pane answered"; rm -rf "$T"; return 1; }
+  assert_contains "$out" "alpha-pr-1-review's, an agent's" || { rm -rf "$T"; return 1; }
+  _dp_rex_pane block:other session:orch
+  out="$(_da)" && { echo "a pane in an agent's session answered"; rm -rf "$T"; return 1; }
+  assert_contains "$out" "alpha-orch's, an agent's" || { rm -rf "$T"; return 1; }
+  assert_eq "$(jq -c 'select(.kind == "resolution")' "$CEL_INBOX_DIR/alpha.jsonl")" "" || { rm -rf "$T"; return 1; }
+  # a person's own Rex pane: answered, from a shell
+  _dp_rex_pane block:mine session:mine
+  out="$(_da)" || { echo "a person's Rex pane was refused: $out"; rm -rf "$T"; return 1; }
+  assert_eq "$(jq -r 'select(.kind == "resolution") | .via' "$CEL_INBOX_DIR/alpha.jsonl")" shell || { rm -rf "$T"; return 1; }
+  rm -rf "$T"
+}
+
+# THE SEAMS ARE THE SUITE'S. "Under the suite" is decided by ancestry
+# (cel_under_suite), never by a variable: a process detached from the runner
+# - as a script an agent starts would be - with CEL_DECIDE_TTY=1, a person's
+# process tree in CEL_PROC_DIR and the suite's fence all exported gets none
+# of them, and its answer is refused.
+test_decide_test_seams_count_only_under_the_suite() {
+  _decide_fixture
+  local id
+  id="$(_ask_as alpha-orch alpha --title "ship it?" --option "yes::now")"
+  _dp_rex_pane block:mine session:mine
+  [ -n "${CEL_SUITE_FENCE:-}" ] || { echo "the suite's fence is not exported"; rm -rf "$T"; return 1; }
+  run_outside_suite "$T/out" env CEL_DECIDE_TTY=1 CEL_PROC_DIR="$T/proc" "$CEL_ROOT/bin/cel" decide answer "$id" 1 --by ana || { rm -rf "$T"; return 1; }
+  assert_eq "$(cat "$T/out.rc")" 1 || { echo "answered outside the suite: $(cat "$T/out")"; rm -rf "$T"; return 1; }
+  assert_contains "$(cat "$T/out")" "no terminal on stdin" || { rm -rf "$T"; return 1; }
+  assert_eq "$(jq -c 'select(.kind == "resolution")' "$CEL_INBOX_DIR/alpha.jsonl")" "" || { rm -rf "$T"; return 1; }
   rm -rf "$T"
 }
 
