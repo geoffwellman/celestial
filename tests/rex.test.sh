@@ -38,6 +38,9 @@ case "$1" in
   block)
     # tests create exactly one runtime under this fixture root
     for f in "$CEL_REX_STATE"/*.json; do [ -f "$f" ] || continue; kill "$(jq -r .pid "$f")"; done ;;
+  ls)
+    # one terminal at a time: an earlier launch's session is gone
+    printf '{"sessions":[]}' ;;
   *) exit 1 ;;
 esac
 SH

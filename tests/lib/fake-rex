@@ -7,6 +7,7 @@
 #
 #   new NAME --cwd D [--window L] ... --json -- CMD...
 #   window new -s S [LABEL] --cwd D ... --json -- CMD...    (unknown S: exit 3)
+#   split -s S -b B --cwd D ... --json -- CMD...    (a block beside B, in B's window)
 #   window inspect W -s S --json | window ls -s S --json | window close -s S W
 #   session inspect S --json | ls --json [--short=false] | kill S
 #   block call process '{}' -s S [-w W] -b B   (B not in S/W: exit 3)
@@ -77,6 +78,18 @@ case "${1:-} ${2:-}" in
     mapfile -d '' -t cmd < <(after_dashdash "$@")
     spawn "$b" "$cwd" "${cmd[@]}"
     jq -nc --arg w "$w" --arg b "$b" '{window_id:$w,block_ids:[$b],revision:2}' ;;
+  "split "*)
+    s="$(opt -s "$@")"; anchor="$(opt -b "$@")"; cwd="$(opt --cwd "$@")"
+    have_session "$s" || { echo "Error: session target \"$s\" not found" >&2; exit 3; }
+    w="$(jq -r --arg s "$s" --arg b "$anchor" 'first(.sessions[] | select(.session_id == $s) | .windows[]
+        | select(any(.layers[].blocks[]; .block_id == $b)) | .window_id) // ""' "$st")"
+    [ -n "$w" ] || { echo "Error: block target \"$anchor\" not found" >&2; exit 3; }
+    b="$(next block)"
+    jq --arg s "$s" --arg w "$w" --arg b "$b" '(.sessions[] | select(.session_id == $s) | .windows[]
+        | select(.window_id == $w) | .layers[0].blocks) += [{block_id:$b,label:"shell"}]' "$st" | save
+    mapfile -d '' -t cmd < <(after_dashdash "$@")
+    spawn "$b" "$cwd" "${cmd[@]}"
+    jq -nc --arg a "$anchor" --arg b "$b" '{anchor_id:$a,block_ids:[$b],split_ids:["split:fake"],revision:3}' ;;
   "window inspect")
     s="$(opt -s "$@")"
     win="$(window_of "$s" "$3")" || { echo "Error: window target \"$3\" not found" >&2; exit 3; }

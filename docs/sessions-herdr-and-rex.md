@@ -39,6 +39,32 @@ unreported native conversation unless `--fresh` is given. Rex sessions appear
 alongside Herdr agents in Celestial's inventory (`cel agent list`, `cel fleet`,
 the dashboard), and Herdr's pane cleanup never closes a Rex terminal.
 
+## Restarting a Rex agent
+
+A product agent's Rex session also holds its reviewers' and team members'
+windows, so `cel agent start ... --restart` brings the agent back **in that
+same session**, in its own window: the new runtime opens as a block beside its
+old terminal (`rex split`), and the old terminal closes only once the new one
+has started and before the new runtime runs, so the window is never empty and
+two runtimes never share one native session. The session keeps its id and
+label, the window keeps its id and label, and every other window is left
+alone, so an attached Rex client sees the agent come back where it was. The
+receipt records the same session and window and the new terminal. A relaunch
+of an agent whose runtime has exited comes back into its session the same way
+(its finished terminal closes; a terminal running something Celestial did not
+start is left open and said so), and gets a new window there if its old
+terminal is gone.
+
+If the new terminal never starts its runtime, it closes and the agent keeps
+running, and the command says so. If the new runtime dies right after, only
+its own terminal is closed - never the session or the other windows - and the
+command prints how to bring the agent back. Only when the agent's session is
+gone (or provably runs nothing, in which case it is closed first) does a
+relaunch open a new session (`rex new`), and it says so; a second session
+with the agent's label is never opened while the first exists, and when Rex
+does not answer whether it does, the relaunch refuses. `--dry-run` prints
+which of these it would do.
+
 ## Rex server restarts and rex upgrades
 
 A Rex server restart ends every program in its sessions. Each core, root,

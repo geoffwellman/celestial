@@ -196,14 +196,22 @@ cel_agent_list() {
   jq -cn --argjson h "$h" --argjson r "$r" '$h | .result.agents += $r.result.agents'
 }
 
-_rex_preflight() { # name runtime; checked before anything is created
+# <replace>: the pane of the live launch an in-place restart replaces - its
+# receipt, and only that one, may still be live.
+_rex_preflight() { # name runtime [replace]; checked before anything is created
   local file; file="$(_rex_file "$1")"
   command -v "${CEL_REX_BIN:-rex}" >/dev/null || die 'cel agent start: rex is not on PATH'
   # An agent in a sandbox runs its runtime there, not here (_REX_EXEC).
   [ -n "${_REX_SANDBOX:-}" ] || command -v "$(agent_get "$2" bin)" >/dev/null || die "cel agent start: executable for $2 is unavailable"
   if [ -f "$file" ]; then _rex_receipt_valid "$file" || die "cel agent start: unreadable Rex receipt for $1; refusing to replace it"; fi
-  if [ -f "$file" ] && _rex_live "$file"; then die "cel agent start: $1 already runs in Rex"; fi
-  [ ! -e "$file.pending" ] && [ ! -e "$file.pid" ] || die "cel agent start: previous Rex launch for $1 is unresolved; inspect rex ls before retrying ($file.pending)"
+  if [ -n "${3:-}" ]; then
+    [ -f "$file" ] && _rex_live "$file" && [ "$(jq -r .pane_id "$file")" = "$3" ] \
+      || die "cel agent start: $1 no longer runs in $3; nothing was stopped"
+  elif [ -f "$file" ] && _rex_live "$file"; then die "cel agent start: $1 already runs in Rex"; fi
+  local m
+  for m in pending pid replacing; do
+    [ ! -e "$file.$m" ] || die "cel agent start: previous Rex launch for $1 is unresolved; inspect rex ls before retrying ($file.$m)"
+  done
 }
 
 rex_native_session_valid() { # runtime native id
@@ -421,24 +429,142 @@ _rex_agent_scope() { # <agent name>
   _REX_SCOPE+=(--)
 }
 
+# ── a relaunch comes back where it was ───────────────────────────────────────
+# A RELAUNCH COMES BACK INTO THE SESSION ITS AGENT ALREADY HAS. A product
+# agent's session also holds its reviewers' and team members' windows (and
+# whatever the owner added), so it outlives the agent's own terminal: a
+# relaunch that opened `rex new <name>` left two sessions with one label, the
+# owner's attached client on the old one, and the agent seemingly gone. So
+# when this agent's previous receipt - the live one a restart replaces, or a
+# dead one whose kept-open terminal is still there - names a session of its
+# own that Rex still has, the new runtime opens there: split beside its old
+# terminal, in the agent's own window, which keeps its id and label; the old
+# terminal closes only after the new one has started (the window is never
+# left empty, so Rex never closes it), and before the new runtime starts (the
+# script waits for the receipt), so two runtimes never share one session
+# file. Its old terminal gone, it gets a new window in that session. Only a
+# session that is gone, or provably runs nothing (_rex_session_dead, closed
+# first), gets a new one - and that is said.
+_rex_prev_session() { # <receipt> <name> -> session<TAB>block when it names a session of the agent's own
+  local f="$1"
+  [ -f "$f" ] && [ ! -L "$f" ] && _rex_receipt_valid "$f" || return 1
+  jq -er --arg n "$2" "select(.name == \$n and .backend == \"rex\" and $_REX_SCOPE_JQ and (.rex_scope // \"session\") == \"session\"
+    and (.rex_session | type == \"string\" and length > 0) and (.rex_block | type == \"string\" and length > 0))
+    | [.rex_session, .rex_block] | @tsv" "$f" 2>/dev/null
+}
+# 0 come back into <session>: _REX_PT_W/_REX_PT_B are the old terminal's
+# window and block while Rex still has it there; 1 the session is gone; 3 it
+# provably runs nothing; 2 Rex did not answer - nothing may be opened. The
+# roster is asked as the `rex new` that may follow would ask (a server it
+# would start is started), unless <no-autostart> (a dry run starts none).
+_rex_place() { # <session> <old-block> [--autostart=false]
+  local s="$1" j
+  _REX_PT_W=""; _REX_PT_B=""
+  j="$(_rex_cli ${3:+"$3"} ls --json 2>/dev/null)" || return 2
+  jq -e '(.sessions? // .) | type == "array"' <<<"$j" >/dev/null 2>&1 || return 2
+  jq -e --arg s "$s" '[(.sessions? // .)[]? | .session_id] | index($s) != null' <<<"$j" >/dev/null 2>&1 || return 1
+  ! _rex_session_dead "$s" || return 3
+  j="$(_rex_cli --autostart=false session inspect "$s" --json 2>/dev/null)" || return 2
+  jq -e '.windows | type == "array"' <<<"$j" >/dev/null 2>&1 || return 2
+  _REX_PT_W="$(jq -r --arg b "$2" 'first(.windows[] | select(any(.layers[]?.blocks[]?; .block_id == $b)) | .window_id) // "" | strings' <<<"$j")"
+  [ -z "$_REX_PT_W" ] || _REX_PT_B="$2"
+}
+# Rex omits child and foreground once the program has exited.
+_REX_FINISHED_JQ='(.error // null) == null and (.child // null) == null and (.foreground // null) == null
+  and (.last_exit | type == "object" and (.exit_code | type == "number"))'
+# 0 Rex reports <pid> as the block's child; 1 a finished program and nothing
+# running; 2 anything else, or no answer.
+_rex_block_runs() { # <session> <window> <block> <pid|"">
+  local info
+  info="$(_rex_cli --autostart=false block call process '{}' -s "$1" -w "$2" -b "$3" 2>/dev/null)" || return 2
+  if [ -n "$4" ] && jq -e --argjson p "$4" '(.error // null) == null and .child.pid == $p' <<<"$info" >/dev/null 2>&1; then return 0; fi
+  jq -e "$_REX_FINISHED_JQ" <<<"$info" >/dev/null 2>&1 && return 1
+  return 2
+}
+# 0 present, 1 absent (or its session is), 2 unknown.
+_rex_block_present() { # <session> <block>
+  local j
+  if ! j="$(_rex_cli --autostart=false session inspect "$1" --json 2>/dev/null)"; then
+    j="$(_rex_cli --autostart=false ls --json 2>/dev/null)" || return 2
+    jq -e --arg s "$1" '(.sessions? // .) | type == "array" and ([.[]? | .session_id] | index($s) == null)' <<<"$j" >/dev/null 2>&1 && return 1
+    return 2
+  fi
+  jq -e '.windows | type == "array"' <<<"$j" >/dev/null 2>&1 || return 2
+  jq -e --arg b "$2" 'any(.windows[].layers[]?.blocks[]?; .block_id == $b)' <<<"$j" >/dev/null 2>&1 && return 0
+  return 1
+}
+# THE OLD TERMINAL of a relaunch that came back beside it closes only when Rex
+# reports it running the receipt's own live runtime (a restart's) or a
+# finished program and nothing else; with a live runtime, closed means that
+# runtime is seen gone. 0 closed; 3 not proven, nothing closed; 1 not seen through.
+_rex_close_old_block() { # <session> <window> <block> <receipt|"">
+  local s="$1" w="$2" b="$3" f="$4" pid="" rc=0 i
+  if [ -n "$f" ] && _rex_live "$f"; then pid="$(jq -r .pid "$f")"; fi
+  _rex_block_runs "$s" "$w" "$b" "$pid" || rc=$?
+  if [ -n "$pid" ] && [ "$rc" != 0 ]; then
+    # It may have exited since: then only a finished program will do.
+    ! _rex_live "$f" || return 3
+    pid=""; rc=0; _rex_block_runs "$s" "$w" "$b" "" || rc=$?
+  fi
+  [ -n "$pid" ] || [ "$rc" = 1 ] || return 3
+  _rex_cli --autostart=false block close -s "$s" -w "$w" "$b" >/dev/null 2>&1 || return 1
+  [ -n "$pid" ] || return 0
+  for ((i = 0; i < 50; i++)); do _rex_live "$f" || return 0; sleep 0.1; done
+  return 1
+}
+
+# WHAT A LAUNCH WOULD DO WITH ITS TERMINAL, for a dry run: the placement the
+# launch makes (_rex_place), asked of Rex read-only. <replace>: the pane of
+# the live agent a restart replaces.
+rex_launch_plan() { # <name> <cwd> <label> <script-line> [replace]
+  local name="$1" cwd="$2" label="$3" what="$4" replace="${5:-}" prev ps pb rc=4 before=""
+  if prev="$(_rex_prev_session "$(_rex_file "$name")" "$name")"; then
+    IFS=$'\t' read -r ps pb <<<"$prev"
+    rc=0; _rex_place "$ps" "$pb" --autostart=false || rc=$?
+  fi
+  case "$rc" in
+    0)
+      if [ -n "$_REX_PT_B" ]; then
+        printf 'rex split -s %s -b %s --cwd %s --shell=none --focus=false -- <private launch script: %s>; rex block close -s %s -w %s %s\n' \
+          "$ps" "$_REX_PT_B" "$cwd" "$what" "$ps" "$_REX_PT_W" "$_REX_PT_B"
+        printf '(in place: %s comes back in its window %s of Rex session %s, which keeps its id, label and other windows)\n' "$name" "$_REX_PT_W" "$ps"
+      else
+        printf 'rex window new -s %s %s --cwd %s --shell=none --focus=false -- <private launch script: %s>\n' "$ps" "$label" "$cwd" "$what"
+        printf '(in place: %s comes back in a new window of Rex session %s, which keeps its id, label and other windows)\n' "$name" "$ps"
+      fi
+      return 0 ;;
+    1) printf '(Rex session %s of %s is gone: it opens in a new session)\n' "$ps" "$name" ;;
+    2) printf '(Rex did not answer whether session %s of %s is still there: the launch asks again, and refuses rather than open a second one if it still cannot tell)\n' "$ps" "$name" ;;
+    3) printf '(Rex session %s of %s runs nothing: it is closed and %s opens in a new session)\n' "$ps" "$name" "$name"; before="rex kill $ps; " ;;
+  esac
+  [ -z "$replace" ] || before="rex block close <owned terminal>; $before"
+  printf '%srex new %s --cwd %s --shell=none -- <private launch script: %s>\n' "$before" "$name" "$cwd" "$what"
+}
+
 # Callers name the product agent whose session a reviewer or member joins in
 # _REX_HOST (and a member's feature in _REX_TEAM); without one the agent opens
-# a session of its own. An agent in a sandbox (cel agent start --sandbox) names its
+# a session of its own - or comes back into the one it has (above). An agent
+# in a sandbox (cel agent start --sandbox) names its
 # sandbox in _REX_SANDBOX: its terminal runs `cel sandbox attach <id>`, the
 # agent's runtime being inside, so no runtime line and no native session here.
 # The launch takes the value and clears it, in the caller's scope and in the
 # environment too: a sandbox named for one launch never reaches the next one
 # (nor the agent it starts); this launch's preflight sees its own copy.
+# A restart names the pane of the live agent it replaces in _REX_REPLACE:
+# that agent is stopped by this launch - in place, only once its replacement's
+# terminal has started; a launch that fails before then leaves it running,
+# and says so (it dies: nothing was stopped).
 _rex_launch() { # name runtime cwd label envprefix args...
   local name="$1" rt="$2" cwd="$3" label="$4" prefix="$5"; shift 5
-  local _REX_NATIVE native="" sandbox="${_REX_SANDBOX:-}"
-  unset _REX_SANDBOX
+  local _REX_NATIVE native="" sandbox="${_REX_SANDBOX:-}" replace="${_REX_REPLACE:-}"
+  unset _REX_SANDBOX _REX_REPLACE
   local _REX_SANDBOX="$sandbox"
   if [ -z "$sandbox" ]; then
     _rex_launch_native "$rt" "$cwd" "$@"
     native="$_REX_NATIVE"
   fi
   local d file script resp session block pid start bin window="" host="${_REX_HOST:-}" host_session=""
+  local prev="" ps="" pb="" place=4 inplace=0 old="" still=""
   local -a _REX_SCOPE=()
   d="$(_rex_state)"; mkdir -p "$d"; chmod 700 "$d"
   file="$(_rex_file "$name")"
@@ -446,7 +572,24 @@ _rex_launch() { # name runtime cwd label envprefix args...
   exec {lock}>"$file.lock"
   flock -n "$lock" || die "cel agent start: another Rex launch owns $name"
   local _REX_LAUNCH_FD="$lock"
-  _rex_preflight "$name" "$rt"
+  _rex_preflight "$name" "$rt" "$replace"
+  [ -z "$replace" ] || still=" - $name was NOT stopped and still runs in $replace"
+  if [ -n "$host" ]; then
+    host_session="$(_rex_host_session "$host" "${wsdir:-$cwd}")" \
+      || c_warn "Rex: $host has no live session Celestial can prove is its own - $name opens in a session of its own"
+  fi
+  if [ -z "$host_session" ] && prev="$(_rex_prev_session "$file" "$name")"; then
+    IFS=$'\t' read -r ps pb <<<"$prev"
+    place=0; _rex_place "$ps" "$pb" || place=$?
+    case "$place" in
+      1) c_warn "Rex: session $ps of $name is gone - $name opens in a new session" ;;
+      2) die "cel agent start: Rex did not say whether session $ps of $name is still there; refusing to open a second session for it$still" ;;
+      3) c_warn "Rex: session $ps of $name runs nothing - it is closed and $name opens in a new session" ;;
+    esac
+  fi
+  # The replaced receipt steps aside, so the new script cannot mistake it for
+  # its own; every failure before the old agent stops puts it back.
+  if [ -n "$replace" ]; then old="$file.replacing"; mv -f -- "$file" "$old"; fi
   rm -f "$file"
   [ -n "$sandbox" ] || bin="$(command -v "$(agent_get "$rt" bin)")"
   script="$(mktemp "$d/.launch.XXXXXX")"; chmod 700 "$script"
@@ -468,10 +611,6 @@ _rex_launch() { # name runtime cwd label envprefix args...
   } > "$script"
   printf '%s\n' "$script" > "$file.pending"; chmod 600 "$file.pending"
   _rex_agent_scope "$name"
-  if [ -n "$host" ]; then
-    host_session="$(_rex_host_session "$host" "${wsdir:-$cwd}")" \
-      || c_warn "Rex: $host has no live session Celestial can prove is its own - $name opens in a session of its own"
-  fi
   if [ -n "$host_session" ]; then
     if ! resp="$(_rex_cli window new -s "$host_session" "$name" --cwd "$cwd" --shell=none --keep-open --focus=false --json -- ${_REX_SCOPE[@]+"${_REX_SCOPE[@]}"} /bin/bash "$script")"; then
       die "cel agent start: Rex launch was not acknowledged; inspect rex window ls -s $host_session before retrying ($name)"
@@ -479,8 +618,39 @@ _rex_launch() { # name runtime cwd label envprefix args...
     session="$host_session"
     window="$(jq -er '.window_id | select(type == "string" and length > 0)' <<<"$resp")" || die 'Rex returned no window identity'
     block="$(jq -er '.block_ids[0] | select(type == "string" and length > 0)' <<<"$resp")" || die 'Rex returned no terminal identity'
+  elif [ "$place" = 0 ]; then
+    host=""
+    # A timeout can have opened the terminal: the pending markers stay and a
+    # blind retry is refused, as for a new session.
+    if [ -n "$_REX_PT_B" ]; then
+      resp="$(_rex_cli split -s "$ps" -b "$_REX_PT_B" --cwd "$cwd" --shell=none --keep-open --focus=false --json -- ${_REX_SCOPE[@]+"${_REX_SCOPE[@]}"} /bin/bash "$script")" \
+        || { _rex_unreplace "$old" "$file"; die "cel agent start: Rex launch was not acknowledged; inspect rex window ls -s $ps before retrying ($name)$still"; }
+      window="$_REX_PT_W"
+    else
+      resp="$(_rex_cli window new -s "$ps" "$label" --cwd "$cwd" --shell=none --keep-open --focus=false --json -- ${_REX_SCOPE[@]+"${_REX_SCOPE[@]}"} /bin/bash "$script")" \
+        || { _rex_unreplace "$old" "$file"; die "cel agent start: Rex launch was not acknowledged; inspect rex window ls -s $ps before retrying ($name)$still"; }
+      window="$(jq -er '.window_id | select(type == "string" and length > 0)' <<<"$resp")" \
+        || { _rex_unreplace "$old" "$file"; die "Rex returned no window identity$still"; }
+    fi
+    block="$(jq -er '.block_ids[0] | select(type == "string" and length > 0)' <<<"$resp")" \
+      || { _rex_unreplace "$old" "$file"; die "Rex returned no terminal identity$still"; }
+    session="$ps"; inplace=1
   else
     host=""
+    # A new session takes nothing of the old one: the replaced agent stops first.
+    if [ -n "$old" ]; then
+      if ! _rex_stop_receipt "$old"; then
+        _rex_unreplace "$old" "$file"; rm -f -- "$file.pending" "$script"
+        die "cel agent start: could not stop Rex terminal $replace"
+      fi
+      old=""
+    fi
+    if [ "$place" = 3 ] && ! _rex_cli --autostart=false kill "$ps" >/dev/null 2>&1; then
+      rm -f -- "$file.pending" "$script"
+      die "cel agent start: Rex session $ps of $name runs nothing but could not be closed - close it (rex kill $ps) before relaunching; a second session labelled $name was not opened"
+    fi
+    # A restored shell under its label that provably runs nothing goes too.
+    [ "$place" != 1 ] || _rex_close_dead_duplicates "$name" >/dev/null
     if ! resp="$(_rex_cli new "$name" --cwd "$cwd" --window "$label" --shell=none --keep-open --json -- ${_REX_SCOPE[@]+"${_REX_SCOPE[@]}"} /bin/bash "$script")"; then
       # A timeout can have created a session: keep the script and pid receipt,
       # and refuse a blind retry; do not destroy an unobserved session.
@@ -490,7 +660,8 @@ _rex_launch() { # name runtime cwd label envprefix args...
     block="$(jq -er '.initial_windows[0].block_ids[0]' <<<"$resp")" || die 'Rex returned no terminal identity'
     window="$(jq -r '.initial_windows[0].window_id // "" | strings' <<<"$resp")"
   fi
-  local i why=""
+  local i why="" reap=""
+  [ "$inplace" = 0 ] || reap=block
   for ((i=0;i<50;i++)); do [ -s "$file.pid" ] && break; sleep 0.1; done
   pid="$(cat "$file.pid" 2>/dev/null)"
   if ! [[ "$pid" =~ ^[0-9]+$ ]]; then why='opened but has not started its runtime'; pid=""
@@ -502,24 +673,59 @@ _rex_launch() { # name runtime cwd label envprefix args...
     # now never will, so whatever runs there is the script alone; once Rex
     # reports it finished (it gives up within 10s) the terminal closes, and
     # only then is a retry admitted. A terminal that cannot be proven and
-    # closed keeps the pending markers: a blind retry stays refused.
-    if _rex_launch_abandon "$name" "$session" "$window" "$block" "$host" "$pid"; then
-      rm -f -- "$file.pid" "$file.pending" "$script"; exec {lock}>&-
+    # closed keeps the pending markers: a blind retry stays refused. One that
+    # came back in place closes alone: never the session it shares.
+    if _rex_launch_abandon "$name" "$session" "$window" "$block" "$host" "$pid" "" "$reap"; then
+      rm -f -- "$file.pid" "$file.pending" "$script"
+      _rex_unreplace "$old" "$file"; exec {lock}>&-
+      [ -z "$old" ] || die "cel agent start: Rex terminal $block in session $session $why ($name); it was closed$still"
       c_err "cel agent start: Rex session $session $why ($name); its terminal was closed"
       return 1
     fi
-    exec {lock}>&-
+    _rex_unreplace "$old" "$file"; exec {lock}>&-
+    [ -z "$old" ] || die "cel agent start: Rex terminal $block in session $session $why ($name) and could not be closed; inspect rex capture -s $session -b $block, close it, then remove $file.pending before retrying$still"
     c_err "cel agent start: Rex session $session $why ($name) and its terminal could not be closed; inspect rex capture -s $session -b $block, close it, then remove $file.pending before retrying"
     return 2
+  fi
+  if [ "$inplace" = 1 ] && [ -n "$_REX_PT_B" ]; then
+    local orc=0
+    _rex_close_old_block "$session" "$window" "$_REX_PT_B" "$old" || orc=$?
+    if [ -n "$old" ] && [ "$orc" != 0 ]; then
+      # Never two runtimes on one session: the new terminal goes - its script
+      # alone runs there, still waiting for its receipt - and the old agent stays.
+      local was="$still"
+      [ "$orc" = 3 ] || was=" - its terminal $_REX_PT_B was closed but its runtime had not exited"
+      if _rex_launch_abandon "$name" "$session" "$window" "$block" "" "$pid" "$start" block; then
+        rm -f -- "$file.pid" "$file.pending"
+        _rex_unreplace "$old" "$file"; exec {lock}>&-
+        die "cel agent start: could not stop $name in $replace; its new terminal $block was closed$was"
+      fi
+      _rex_unreplace "$old" "$file"; exec {lock}>&-
+      die "cel agent start: could not stop $name in $replace, and its new terminal $block could not be closed - close it (rex block close -s $session $block), then remove $file.pending before retrying$was"
+    fi
+    case "$orc" in
+      0) [ -z "$old" ] || rm -f -- "$old"; old="" ;;
+      3) c_warn "Rex: the old terminal $_REX_PT_B of $name in session $session runs something Celestial did not start - it was left open" ;;
+      *) c_warn "Rex: the old terminal $_REX_PT_B of $name in session $session could not be closed - close it (rex block close -s $session $_REX_PT_B)" ;;
+    esac
+  elif [ -n "$old" ]; then
+    # Its old terminal was already gone from the session: so is its runtime's.
+    if ! _rex_stop_receipt "$old"; then
+      _rex_launch_abandon "$name" "$session" "$window" "$block" "" "$pid" "$start" block || true
+      rm -f -- "$file.pid" "$file.pending"; _rex_unreplace "$old" "$file"; exec {lock}>&-
+      die "cel agent start: could not stop Rex terminal $replace"
+    fi
+    old=""
   fi
   local tmp; tmp="$(mktemp "$d/.record.XXXXXX")"; chmod 600 "$tmp"
   jq -n --arg name "$name" --arg rt "$rt" --arg cwd "$cwd" --arg session "$session" --arg block "$block" \
     --argjson pid "$pid" --arg start "$start" --arg role "${env_role:-${role:-core}}" --arg workspace "${wsdir:-$cwd}" \
     --arg repo "${repo:-}" --arg pr "${pr:-}" --arg native "$native" --argjson relaunch "${_REX_RELAUNCH:-null}" \
-    --arg window "$window" --arg host "$host" --arg team "${_REX_TEAM:-}" --arg sandbox "$sandbox" \
+    --arg window "$window" --arg host "$host" --arg team "${_REX_TEAM:-}" --arg sandbox "$sandbox" --arg reap "$reap" \
     '{name:$name,agent:$rt,cwd:$cwd,role:$role,workspace:$workspace,repo:$repo,pr:$pr,pane_id:("rex/"+$session+"/"+$block),backend:"rex",rex_session:$session,rex_block:$block,pid:$pid,pid_start:$start,agent_status:"working"}
       | if $host != "" then .rex_scope="window" | .rex_host=$host else .rex_scope="session" end
       | if $window != "" then .rex_window=$window else . end
+      | if $reap != "" then .rex_reap=$reap else . end
       | if $team != "" then .team=$team else . end
       | if $sandbox != "" then .sandbox=$sandbox else . end
       | if $native != "" then .agent_session={value:$native} else . end
@@ -531,30 +737,37 @@ _rex_launch() { # name runtime cwd label envprefix args...
     printf 'Rex window: %s in %s'"'"'s session %s\nTerminal: %s\n' "$window" "$host" "$session" "$block"
   else
     printf 'Rex session: %s\nTerminal: %s\n' "$session" "$block"
+    [ "$inplace" = 0 ] || printf 'In place: back in window %s of its Rex session, which keeps its id, label and other windows\n' "$window"
   fi
+}
+# The receipt a restart set aside goes back while its agent was not stopped.
+_rex_unreplace() { # <set-aside receipt|""> <receipt>
+  [ -z "$1" ] || [ ! -f "$1" ] || mv -f -- "$1" "$2"
 }
 
 rex_agent_stop() { # pane id, stop only an exact owned terminal
-  local pane="$1" f session block window
+  local pane="$1" f
   for f in "$(_rex_state)"/*.json; do
     [ -f "$f" ] || continue
     [ "$(jq -r .pane_id "$f")" = "$pane" ] || continue
-    # A retained terminal may have been repurposed after its runtime exited.
-    # Without the original PID identity, clear bookkeeping only.
-    if ! _rex_live "$f"; then rm -f "$f"; return 0; fi
-    IFS=$'\t' read -r session block window < <(jq -r '[.rex_session, .rex_block, (.rex_window // "")] | @tsv' "$f")
-    # Only this terminal closes, scoped to its recorded window when there is
-    # one: never the session, which may hold a product's whole team or tabs
-    # the owner added; an empty session shell is left intact too. (A window
-    # whose last block closes goes with it.)
-    _rex_cli block close -s "$session" ${window:+-w "$window"} "$block" || return 1
-    local i
-    for ((i=0;i<50;i++)); do _rex_live "$f" || { rm -f "$f"; return 0; }; sleep 0.1; done
-    return 1
+    _rex_stop_receipt "$f"; return
   done
   return 1
 }
-
+_rex_stop_receipt() { # <receipt>
+  local f="$1" session block window i
+  # A retained terminal may have been repurposed after its runtime exited.
+  # Without the original PID identity, clear bookkeeping only.
+  if ! _rex_live "$f"; then rm -f "$f"; return 0; fi
+  IFS=$'\t' read -r session block window < <(jq -r '[.rex_session, .rex_block, (.rex_window // "")] | @tsv' "$f")
+  # Only this terminal closes, scoped to its recorded window when there is
+  # one: never the session, which may hold a product's whole team or tabs
+  # the owner added; an empty session shell is left intact too. (A window
+  # whose last block closes goes with it.)
+  _rex_cli block close -s "$session" ${window:+-w "$window"} "$block" || return 1
+  for ((i=0;i<50;i++)); do _rex_live "$f" || { rm -f "$f"; return 0; }; sleep 0.1; done
+  return 1
+}
 # A RELAUNCH IS UP ONCE ITS RUNTIME HAS CLEARED ITS OWN ADMISSION, not when
 # Rex has opened a terminal for it. The private script starts the runtime only
 # after its receipt is published, so every refusal comes after _rex_launch
@@ -591,19 +804,22 @@ rex_launch_settle() { # <name> <runtime>
 
 # CLOSE A DEAD LAUNCH'S OWN TERMINAL - the session it opened, or its window in
 # a host's - once Rex reports its program finished and nothing else in it
-# (_rex_close_owned's proofs), retried while Rex catches up with the exit. The
+# (_rex_close_owned's proofs), retried while Rex catches up with the exit. A
+# launch that came back in a session it shares (rex_reap "block") closes its
+# own block alone, never that session (_rex_close_launch_block). The
 # OpenCode launcher's one refusal line (fixed vocabulary, never native or
 # config text) is repeated first: the terminal that showed it is going.
 # The whole of it is bounded: each poll's 0.1s wait and as long again for Rex
 # to answer, every Rex call within that deadline (_rex_cli).
 _rex_launch_reap() { # <receipt> [polls]; the caller holds its lock. 0 closed
-  local f="$1" polls="${2:-20}" s b i rc=3 _REX_DEADLINE_MS
+  local f="$1" polls="${2:-20}" s b reap i rc=3 _REX_DEADLINE_MS
   _REX_DEADLINE_MS=$(( $(_rex_now_ms) + polls * 200 ))
-  IFS=$'\t' read -r s b < <(jq -r '[.rex_session, .rex_block] | @tsv' "$f")
+  IFS=$'\t' read -r s b reap < <(jq -r '[.rex_session, .rex_block, (.rex_reap // "")] | @tsv' "$f")
   { _rex_cli --autostart=false capture -s "$s" -b "$b" 2>/dev/null \
       | grep -o 'OpenCode guarded private launch refused (reason=[A-Za-z0-9_]*)' | tail -n 1 >&2; } || true
   for ((i = 0; i < polls && rc == 3; i++)); do
-    rc=0; _rex_close_owned "$f" || rc=$?
+    rc=0
+    if [ "$reap" = block ]; then _rex_close_launch_block "$f" || rc=$?; else _rex_close_owned "$f" || rc=$?; fi
     [ "$rc" != 3 ] || [ "$(_rex_now_ms)" -lt "$_REX_DEADLINE_MS" ] || break
     [ "$rc" != 3 ] || sleep 0.1
   done
@@ -614,15 +830,19 @@ _rex_launch_reap() { # <receipt> [polls]; the caller holds its lock. 0 closed
 # proofs as a dead receipt's: a private stand-in receipt with no live
 # generation (its pid, if any, never matches the start time "abandoned"),
 # never seen by the roster (no .json name). Waits out the script's own 10s.
-_rex_launch_abandon() { # name session window block host [pid]; the caller holds the launch lock
+# With <start>, the script's own live generation instead: Rex reporting that
+# script as the terminal's child proves nothing else runs there, so it closes
+# at once. <reap>: the receipt's rex_reap.
+_rex_launch_abandon() { # name session window block host [pid] [start] [reap]; the caller holds the launch lock
   local f rc=0
   f="$(mktemp "$(_rex_state)/.abandon.XXXXXX")" || return 1
   chmod 600 "$f"
   jq -n --arg name "$1" --arg session "$2" --arg window "$3" --arg block "$4" --arg host "$5" \
-    --argjson pid "${6:-${BASHPID:-$$}}" \
-    '{name:$name,pid:$pid,pid_start:"abandoned",rex_session:$session,rex_block:$block,pane_id:("rex/"+$session+"/"+$block)}
+    --argjson pid "${6:-${BASHPID:-$$}}" --arg start "${7:-abandoned}" --arg reap "${8:-}" \
+    '{name:$name,pid:$pid,pid_start:$start,rex_session:$session,rex_block:$block,pane_id:("rex/"+$session+"/"+$block)}
       | if $host != "" then .rex_scope="window" | .rex_host=$host else .rex_scope="session" end
-      | if $window != "" then .rex_window=$window else . end' > "$f" || { rm -f -- "$f"; return 1; }
+      | if $window != "" then .rex_window=$window else . end
+      | if $reap != "" then .rex_reap=$reap else . end' > "$f" || { rm -f -- "$f"; return 1; }
   _rex_launch_reap "$f" "${CEL_REX_ABANDON_POLLS:-150}" || rc=1
   rm -f -- "$f"
   return "$rc"
@@ -675,9 +895,7 @@ _rex_container_proven() { # <receipt> <live 0|1>
   if [ "$live" = 1 ]; then
     jq -e --argjson p "$pid" '(.error // null) == null and .child.pid == $p' <<<"$info" >/dev/null 2>&1
   else
-    # Rex omits child and foreground once the program has exited.
-    jq -e '(.error // null) == null and (.child // null) == null and (.foreground // null) == null
-      and (.last_exit | type == "object" and (.exit_code | type == "number"))' <<<"$info" >/dev/null 2>&1
+    jq -e "$_REX_FINISHED_JQ" <<<"$info" >/dev/null 2>&1
   fi
 }
 _rex_container_present() { # <receipt> -> 0 present, 1 absent, 2 unknown
@@ -707,6 +925,32 @@ _rex_close_owned() { # <receipt>; rex_agent_close holds its lock
     ! _rex_live "$f" || return 1
   fi
   _rex_container_present "$f" || prc=$?
+  [ "$prc" = 1 ] || return 1
+  rm -f -- "$f"
+}
+# A LAUNCH THAT CAME BACK IN A SESSION IT SHARES (rex_reap "block") closes
+# its own block and nothing else: never the session, which holds other
+# windows, nor a window's other blocks. Proven first and again just before the
+# close - in its recorded window Rex reports the receipt's live runtime as the
+# child, or a finished program and nothing running - then the runtime is seen
+# gone and the block absent, and only then the receipt goes. A window whose
+# last block closes goes with it. 0 closed; 3 not proven; 1 not seen through.
+_rex_close_launch_block() { # <receipt>; its caller holds the launch lock
+  local f="$1" live=0 s b w pid p="" rc=0 i prc=0
+  IFS=$'\t' read -r s b pid w < <(jq -r '[.rex_session, .rex_block, (.pid | tostring), (.rex_window // "")] | @tsv' "$f")
+  [ -n "$w" ] || return 3
+  if _rex_live "$f"; then live=1; p="$pid"; fi
+  _rex_block_runs "$s" "$w" "$b" "$p" || rc=$?
+  [ "$rc" = "$((1 - live))" ] || return 3
+  if [ "$live" = 1 ] && ! _rex_live "$f"; then live=0; p=""; fi
+  rc=0; _rex_block_runs "$s" "$w" "$b" "$p" || rc=$?
+  [ "$rc" = "$((1 - live))" ] || return 3
+  _rex_cli --autostart=false block close -s "$s" -w "$w" "$b" >/dev/null 2>&1 || return 1
+  if [ "$live" = 1 ]; then
+    for ((i = 0; i < 50; i++)); do _rex_live "$f" || break; sleep 0.1; done
+    ! _rex_live "$f" || return 1
+  fi
+  _rex_block_present "$s" "$b" || prc=$?
   [ "$prc" = 1 ] || return 1
   rm -f -- "$f"
 }
