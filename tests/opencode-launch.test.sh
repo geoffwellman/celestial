@@ -56,6 +56,8 @@ case "$1" in ready) exit 0;; models) printf '%s' '{"data":[{"id":"gpt-6.1-sol"}]
 SH
   cat > "$T/bin/rex" <<'SH'
 #!/bin/bash
+# It keeps no sessions: a relaunch's session check (`ls`) finds none.
+[ "$1" != ls ] || { printf '{"sessions":[]}'; exit 0; }
 [ "$1" = new ] || exit 1
 shift
 while [ "$1" != -- ]; do

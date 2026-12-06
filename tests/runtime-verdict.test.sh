@@ -5,7 +5,15 @@ source "$CEL_ROOT/tests/lib/orch-stub.sh"
 
 _rv_setup() {
   orch_stub_setup omp
-  export CEL_REX_STATE="$T/rex"
+  export CEL_REX_STATE="$T/rex" CEL_REX_BIN="$T/rex-stub"
+  # Rex, for a dry run's session check over a receipt (the canonical plan asks
+  # whether the agent's session is still there): it has none.
+  cat > "$CEL_REX_BIN" <<'SH'
+#!/bin/bash
+[ "$*" = '--autostart=false ls --json' ] || exit 1
+printf '{"sessions":[]}'
+SH
+  chmod +x "$CEL_REX_BIN"
   # Only the external gateway boundary is a fixture. Keep the real canonical
   # routing/argv/verdict path; never contact the developer's live gateway.
   gateway_installed() { return 0; }
@@ -79,7 +87,7 @@ _rv_verdict() {
   _run_orch_verdict alpha orchestrator "${3:-bundle}" "${4:-bundle-orch}" "$1" "$T/ws/.cel/solo/bundle" "$2"
 }
 
-_rv_down() { unset CEL_REX_STATE; orch_stub_teardown; }
+_rv_down() { unset CEL_REX_STATE CEL_REX_BIN; orch_stub_teardown; }
 
 test_runtime_verdict_solo_local_opencode_profile_retains_rex_backend() {
   _rv_setup
