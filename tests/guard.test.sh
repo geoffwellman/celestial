@@ -1795,6 +1795,17 @@ test_a_bash_53_command_substitution_is_code_in_a_message_and_a_boundary() {
            'echo ${ gh pr merge 3; }' 'x=${| gh pr merge 3; }' 'echo ${ cel review sync; }' 'echo ${| cel review sync; }'; do
     _deny "$(guard_classify orchestrator "$c")" "orchestrator: $c" || return 1
   done
+  # the card's text flags (cel decide ask) are data the same way: a funsub
+  # in one, quoted or not, is still code
+  local fl
+  for fl in --happened --choice --if-ignored --group-key --effect; do
+    for c in "cel decide ask --title t $fl \"\${ gh pr merge 3; }\" --context c" \
+             "cel decide ask --title t $fl \"1::\${| gh pr merge 3; }\" --context c" \
+             "cel decide ask --title t $fl=\"\${ cel review sync; }\" --context c" \
+             "cel decide ask --title t $fl \${| cel review sync; } --context c"; do
+      _deny "$(guard_classify orchestrator "$c")" "orchestrator: $c" || return 1
+    done
+  done
   # a parameter expansion is not one
   assert_eq "$(guard_classify orchestrator 'cel inbox send core "${X:-x; gh pr merge 3}"')" allow || return 1
 }
