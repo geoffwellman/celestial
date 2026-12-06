@@ -9,9 +9,11 @@
 # must fail open, not take down every tool call on the box - except in a team
 # member's pane (CEL_ROLE=member), whose scope IS this guard, for a shell
 # command that looks like a forge review verdict (no agent posts one; the
-# same VERDICT_SHAPED text as the omp and OpenCode adapters), and for a shell
+# same VERDICT_SHAPED text as the omp and OpenCode adapters), for a shell
 # command the classifier did not finish in CEL_GUARD_TIMEOUT seconds (default
-# 10, as omp): those fail closed.
+# 10, as omp), and for any call to a REA tool (mcp__rea__<tool>, which the
+# matcher cel registers reaches): only a working guard tells one that runs a
+# program (judged as a shell line) from one that does not. Those fail closed.
 set -uo pipefail
 # A pane that lives in a workspace directory but is NOT an orchestrator - the
 # owner's own assistant, a scratch session - opts out for its whole life with
@@ -19,7 +21,7 @@ set -uo pipefail
 # session's env, so that is per pane, not per box.
 [ "${CEL_GUARD:-1}" = 0 ] && exit 0
 CEL_ROOT="${CEL_ROOT:-$(cd "$(dirname "$(readlink -f "$0")")/../.." && pwd)}"
-_broken() { # the guard cannot run: open, or closed for a member or a verdict-shaped command
+_broken() { # the guard cannot run: open, or closed for a member, a REA call or a verdict-shaped command
   if [ "${CEL_ROLE:-}" = member ]; then
     printf 'celestial guard (member pane): the guard cannot run (%s), and a team member'"'"'s scope is the guard - nothing ran\n' "$1" >&2
     exit 2
@@ -28,6 +30,11 @@ _broken() { # the guard cannot run: open, or closed for a member or a verdict-sh
   # no jq to rely on here: the command string is read off the raw JSON
   raw="$(cat 2>/dev/null)"; raw="${raw,,}"
   local tre='"tool_name"[[:space:]]*:[[:space:]]*"bash"' cre='"command"[[:space:]]*:[[:space:]]*"(([^"\\]|\\.)*)"'
+  local rea='"tool_name"[[:space:]]*:[[:space:]]*"mcp__rea__'
+  if [[ "$raw" =~ $rea ]]; then
+    printf 'celestial guard: the guard cannot run (%s), and this is a REA call, which the guard judges when it runs a program - nothing ran\n' "$1" >&2
+    exit 2
+  fi
   [[ "$raw" =~ $tre ]] || exit 0
   [[ "$raw" =~ $cre ]] || exit 0
   [[ "${BASH_REMATCH[1]}" =~ $re ]] || exit 0
@@ -72,6 +79,18 @@ case "$tool" in
     esac ;;
   Read) verdict="$(guard_classify_read "$role" "$path")" ;;
   Edit|Write|MultiEdit|NotebookEdit) verdict="$(guard_classify_path "$role" "$path")" ;;
+  mcp__rea__*)
+    # REA's tools that run a program are judged as the shell line they
+    # amount to (lib/guard.sh guard_classify_mcp), under the same deadline.
+    verdict="$(CEL_ROOT="$CEL_ROOT" timeout -k 2 "${CEL_GUARD_TIMEOUT:-10}" \
+      bash "$CEL_ROOT/tools/hooks/guard-classify.sh" mcp "$cwd" "$tool" "$(printf '%s' "$in" | jq -c '.tool_input // {}' 2>/dev/null)" 2>/dev/null)"
+    case $? in
+      0) ;;
+      124|137)
+        printf 'celestial guard (%s pane): the guard did not finish classifying this REA call in %ss, so nothing ran\n' "$role" "${CEL_GUARD_TIMEOUT:-10}" >&2
+        exit 2 ;;
+      *) _broken "the classifier failed" <<<"$in" ;;
+    esac ;;
 esac
 
 case "$verdict" in

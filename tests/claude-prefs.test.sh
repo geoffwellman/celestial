@@ -134,11 +134,11 @@ _cp_installed() { # <root> -> an installed plane at <root>, its cel first on PAT
   printf '#!/bin/sh\n' > "$1/bin/cel"; chmod +x "$1/bin/cel"
   : > "$1/tools/hooks/orchestrator-guard.sh"
 }
+_CP_MATCHER='^(Bash|Edit|Write|MultiEdit|NotebookEdit|mcp__rea__.*)$'
 _cp_guard_entry() { # <root> -> the exact entry, compact and key-sorted
   local cmd; printf -v cmd 'bash %q' "$1/tools/hooks/orchestrator-guard.sh"
-  jq -cS -n --arg c "$cmd" '{matcher: "Bash|Edit|Write|MultiEdit|NotebookEdit", hooks: [{type: "command", command: $c, timeout: 10}]}'
+  jq -cS -n --arg c "$cmd" --arg m "$_CP_MATCHER" '{matcher: $m, hooks: [{type: "command", command: $c, timeout: 10}]}'
 }
-_CP_MATCHER='Bash|Edit|Write|MultiEdit|NotebookEdit'
 _cp_guard_entries() { # <settings> -> every PreToolUse entry of exactly our guard shape
   jq -cS --arg m "$_CP_MATCHER" '[.hooks.PreToolUse[]? | select(.matcher == $m and any(.hooks[]?;
     (.command // "") | test("^bash (\u0027[^\u0027]*/tools/hooks/orchestrator-guard\\.sh\u0027|([^\\s\\\\\u0027]|\\\\.)+/tools/hooks/orchestrator-guard\\.sh)$")))]' "$1"
@@ -179,6 +179,24 @@ test_prefs_guard_replaces_a_stale_celestial_entry_only() {
   # the one-time reorder: the user hook keeps its entry and place, ours goes last
   assert_eq "$(jq -c '.hooks.PreToolUse[0]' "$s")" '{"hooks":[{"command":"mine","type":"command"}],"matcher":"Bash|Edit|Write|MultiEdit|NotebookEdit"}'
   assert_eq "$(jq '.hooks.PreToolUse | length' "$s")" 2
+  rm -rf "$T"
+}
+# The matcher reaches REA's MCP tools (mcp__rea__<tool>) and nothing else
+# beyond the native tools; an entry the previous install wrote under the old
+# matcher is ours, and is replaced, never left beside the new one.
+test_prefs_guard_matcher_reaches_rea_tools_and_replaces_the_old_matcher() {
+  local T s n; T="$(mktemp -d)"; _cp_installed "$T/installed"; s="$T/home/.claude/settings.json"
+  for n in Bash Edit Write MultiEdit NotebookEdit mcp__rea__capture_process_scenario mcp__rea__open_binary; do
+    jq -en --arg m "$_CP_MATCHER" --arg n "$n" '$n | test($m)' >/dev/null || { echo "matcher misses $n"; rm -rf "$T"; return 1; }
+  done
+  for n in Read Glob mcp__hindsight__recall mcp__reader__x xBash; do
+    jq -en --arg m "$_CP_MATCHER" --arg n "$n" '$n | test($m) | not' >/dev/null || { echo "matcher reaches $n"; rm -rf "$T"; return 1; }
+  done
+  mkdir -p "$T/home/.claude"
+  jq -n --arg c "bash $T/installed/tools/hooks/orchestrator-guard.sh" \
+    '{hooks: {PreToolUse: [{matcher: "Bash|Edit|Write|MultiEdit|NotebookEdit", hooks: [{type: "command", command: $c, timeout: 10}]}]}}' > "$s"
+  HOME="$T/home" PATH="$T/installed/bin:$PATH" link_claude_prefs >/dev/null
+  assert_eq "$(jq -c '.hooks.PreToolUse' "$s")" "[$(_cp_guard_entry "$T/installed" | jq -c .)]" || { rm -rf "$T"; return 1; }
   rm -rf "$T"
 }
 # Only our exact shape is ours: another project's guard, ours with extra args,

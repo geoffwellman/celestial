@@ -186,9 +186,12 @@ link_herdr_layouts() {
 # review checkout: with no installed plane, or one without the script, it is
 # skipped with a warning and any existing entry is left alone. Every other
 # PreToolUse hook (the user's, moshi's, Orca's, another project's guard)
-# stays as it is; only a hook of exactly the shape this writes - our matcher,
-# command `bash <path>/tools/hooks/orchestrator-guard.sh` and nothing else -
-# naming another path is replaced. Codex has no hook API, so it has no guard.
+# stays as it is; only a hook of exactly the shape this writes - our matcher
+# (or the one before it), command `bash <path>/tools/hooks/orchestrator-guard.sh`
+# and nothing else - naming another path is replaced. The matcher is the
+# native shell, edit and write tools plus REA's MCP tools (mcp__rea__<tool>),
+# whose calls that run a program the guard judges as a shell line. Codex has
+# no hook API, so it has no guard.
 link_claude_prefs() {
   local prefs="$CEL_ROOT/tools/claude/settings-prefs.json"
   local settings="$HOME/.claude/settings.json"
@@ -208,8 +211,9 @@ link_claude_prefs() {
           ([]; if any(.[]; . == $item) then . else . + [$item] end);
       . as $current
       | ($p[0] | .hooks.UserPromptSubmit[0].hooks[0].command = $hook_command) as $plane
-      | {matcher: "Bash|Edit|Write|MultiEdit|NotebookEdit",
+      | {matcher: "^(Bash|Edit|Write|MultiEdit|NotebookEdit|mcp__rea__.*)$",
          hooks: [{type: "command", command: $guard_command, timeout: 10}]} as $guard
+      | [$guard.matcher, "Bash|Edit|Write|MultiEdit|NotebookEdit"] as $ours
       | ($current * $plane)
       # An entry an older install wrote with the placeholder unresolved runs a
       # command that does not exist on every prompt; the plane wrote it, so it
@@ -221,15 +225,16 @@ link_claude_prefs() {
             ($plane.hooks.UserPromptSubmit // [])) | append_unique)
       # The guard entry, once, unless there is no installed plane to name
       # (then PreToolUse is left exactly as it was). A stale hook is one of
-      # exactly our shape in an entry with our matcher; it is dropped from its
-      # entry and an entry left empty goes. ONE-TIME REORDER: when a stale
+      # exactly our shape in an entry with our matcher (or the one before
+      # it); it is dropped from its entry and an entry left empty goes.
+      # ONE-TIME REORDER: when a stale
       # guard shared an entry with a user hook, that user hook keeps its
       # entry and place, and the new guard entry is appended at the end -
       # after that, a re-run moves nothing.
       | if $guard_command == "" then . else
         .hooks.PreToolUse =
           (($current.hooks.PreToolUse // [])
-            | map(if . == $guard or .matcher != $guard.matcher then . else
+            | map(if . == $guard or (.matcher | IN($ours[]) | not) then . else
                 .hooks = [(.hooks // [])[] | select(((.command // "") | test("^bash (\u0027[^\u0027]*/tools/hooks/orchestrator-guard\\.sh\u0027|([^\\s\\\\\u0027]|\\\\.)+/tools/hooks/orchestrator-guard\\.sh)$")) | not)] end)
             | map(select((.hooks | length) > 0))
             | if any(.[]; . == $guard) then . else . + [$guard] end)

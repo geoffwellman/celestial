@@ -37,9 +37,15 @@
 #   run_workflow, schedule, invoke_subagent, define_subagent, swarm
 #                          code, deferred prompts or new agents the guard
 #                          cannot follow: refused to a cel agent
+#   mcp_rea_<tool>         a REA tool, called directly
+#   call_mcp_tool          ServerName, ToolName, Arguments: any MCP tool, by
+#                          name. REA's tools that run a program are judged as
+#                          the shell line they amount to (lib/guard.sh
+#                          guard_classify_mcp); every other MCP call passes.
+#                          A REA call the guard cannot judge is refused in
+#                          every session.
 #   send_message, search_web, ask_question, read_url_content, list_dir,
-#   grep_search, find_by_name, call_mcp_tool   carry no command or write the
-#                          guard judges; MCP tools are NOT guarded
+#   grep_search, find_by_name   carry no command or write the guard judges
 set -uo pipefail
 pass() { exit 0; }
 deny() { # <reason>
@@ -52,11 +58,15 @@ CEL_ROOT="${CEL_ROOT:-$(cd "$(dirname "$(readlink -f "$0")")/../.." && pwd)}"
 in="$(cat 2>/dev/null)" || in=""
 cel_agent=0
 [ -z "${CEL_ROLE:-}" ] && [ -z "${CEL_INBOX_ME:-}" ] || cel_agent=1
-_broken() { # the guard cannot judge this call: closed for a cel agent or a verdict-shaped command
+_broken() { # the guard cannot judge this call: closed for a cel agent, a REA call or a verdict-shaped command
   [ "$cel_agent" = 0 ] \
     || deny "celestial guard (${CEL_ROLE:-cel} pane): the guard cannot judge this call ($1), and for an agent cel launched the guard is the boundary - nothing ran"
   local raw="${in,,}" re='pr[[:space:]]+review([^a-z0-9_]|$)|eviews|pullrequestreview|reviewmutation|approve([^a-z0-9_]|$)|lgtm|reject|(^|[^a-z0-9_])gh[[:space:]]+alias([^a-z0-9_]|$)|(^|[^a-z0-9_])tea([^a-z0-9_]|$)|graphql'
   local cre='"(commandline|input)"[[:space:]]*:[[:space:]]*"(([^"\\]|\\.)*)"'
+  local rea='"name"[[:space:]]*:[[:space:]]*"mcp_rea_' via='"name"[[:space:]]*:[[:space:]]*"call_mcp_tool"' srv='"servername"[[:space:]]*:[[:space:]]*"rea"'
+  if [[ "$raw" =~ $rea ]] || { [[ "$raw" =~ $via ]] && [[ "$raw" =~ $srv ]]; }; then
+    deny "celestial guard: the guard cannot run ($1), and this is a REA call, which the guard judges when it runs a program - nothing ran"
+  fi
   [[ "$raw" =~ $cre ]] || pass
   [[ "${BASH_REMATCH[2]}" =~ $re ]] || pass
   deny "celestial guard: the guard cannot run ($1), and this looks like a forge review verdict, which no agent posts (cel pr review records one) - nothing ran"
@@ -81,6 +91,16 @@ classify_command() { # <command> -> verdict; refuses itself on a deadline or fai
   case $? in
     0) [ -n "$out" ] || _broken "the classifier gave no verdict"; printf '%s' "$out" ;;
     124|137) deny "celestial guard ($role pane): the guard did not finish classifying this command in ${CEL_GUARD_TIMEOUT:-10}s, so nothing ran - split it into smaller calls" ;;
+    *) _broken "the classifier failed" ;;
+  esac
+}
+classify_mcp() { # -> verdict on this MCP call; refuses itself on a deadline or failure
+  local out
+  out="$(CEL_ROOT="$CEL_ROOT" timeout -k 2 "${CEL_GUARD_TIMEOUT:-10}" \
+    bash "$CEL_ROOT/tools/hooks/guard-classify.sh" mcp "$cwd" "$tool" "$(jq -c '.toolCall.args // {}' <<<"$in" 2>/dev/null)" 2>/dev/null)"
+  case $? in
+    0) [ -n "$out" ] || _broken "the classifier gave no verdict"; printf '%s' "$out" ;;
+    124|137) deny "celestial guard ($role pane): the guard did not finish classifying this MCP call in ${CEL_GUARD_TIMEOUT:-10}s, so nothing ran" ;;
     *) _broken "the classifier failed" ;;
   esac
 }
@@ -109,7 +129,8 @@ case "$tool" in
   run_workflow|schedule|invoke_subagent|define_subagent|swarm)
     [ "$cel_agent" = 0 ] && [ "$role" = other ] \
       || verdict="deny $tool runs code, a later prompt or another agent that the guard cannot follow - do the step yourself with run_command" ;;
-  send_message|search_web|ask_question|read_url_content|list_dir|grep_search|find_by_name|call_mcp_tool) ;;
+  mcp_rea_*|call_mcp_tool) verdict="$(classify_mcp)" ;;
+  send_message|search_web|ask_question|read_url_content|list_dir|grep_search|find_by_name) ;;
   *) [ "$cel_agent" = 0 ] || verdict="deny $tool is a tool the celestial guard does not know" ;;
 esac
 # classify_command and path_of answered (and exited) inside $(...) themselves

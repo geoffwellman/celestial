@@ -722,23 +722,53 @@ every adapter - claude, omp/pi, OpenCode and agy - asks: it never covers a
 forge verdict, a `gh alias` write or a team member. An adapter whose
 classifier cannot run fails open for everyone but a member, except for a
 shell command that looks like a verdict (the same `VERDICT_SHAPED` text in
-each adapter), which it refuses. agy's adapter (`tools/hooks/agy-guard.sh`,
-a PreToolUse entry in the global `~/.gemini/config/hooks.json`) is stricter:
-for any agent cel launched it refuses whatever it cannot judge (no
-classifier, no jq, a tool call it cannot parse, a file tool without its path,
-a tool it does not know), and it never approves - a pass prints nothing,
-which leaves agy's own permission policy in charge. agy's MCP tools are not
-guarded.
+each adapter) and any call to a REA tool, which it refuses. agy's adapter
+(`tools/hooks/agy-guard.sh`, a PreToolUse entry in the global
+`~/.gemini/config/hooks.json`) is stricter: for any agent cel launched it
+refuses whatever it cannot judge (no classifier, no jq, a tool call it
+cannot parse, a file tool without its path, a tool it does not know), and it
+never approves - a pass prints nothing, which leaves agy's own permission
+policy in charge.
 Coverage differs by runtime. omp and pi load the guard (`agents.yaml`
 `guard_hook`) on launches of core, root, orchestrator (solo agents and lanes
 included), member and reviewer; a role-less `direct` launch gets none.
 Claude's adapter (`tools/hooks/orchestrator-guard.sh`) is registered by
 `cel setup`/`cel update` (`link_claude_prefs`) as one PreToolUse entry in
-`~/.claude/settings.json` for Bash, Edit, Write, MultiEdit and NotebookEdit,
-naming the installed plane; Claude reads are not checked. OpenCode's adapter
-classifies shell, write, edit and patch calls but not reads. Codex has no
-hook API, so no guard adapter at all. No adapter inspects MCP tool calls, in
-any runtime.
+`~/.claude/settings.json` for Bash, Edit, Write, MultiEdit, NotebookEdit and
+REA's tools (`mcp__rea__*`), naming the installed plane; Claude reads are
+not checked. OpenCode's adapter classifies shell, write, edit, patch and
+REA calls but not reads. Codex has no hook API, so no guard adapter at all.
+
+**REA's tools that run a program are judged as a shell line.** REA
+(`externals.yaml` `npm_tools`), the reverse-engineering MCP server every
+runtime is registered with, has tools that start a process or hand a command
+to a shell or debugger: `capture_process_scenario`,
+`capture_electron_scenario`, `start_frida_session` and
+`instrument_with_frida` (spawning a program), `observe_native_calls`,
+`start_gdb_session`, `start_rizin_debug_session`, `gdb_console`,
+`rizin_debug_command`, `execute_rizin_command` and `cutter_command`
+(`GUARD_REA_RUNS` in lib/guard.sh). Every adapter hands such a call to
+`guard-classify.sh mcp`, which reads it as the shell line it amounts to (the
+program and its arguments, in its working directory, with its environment;
+a debugger command with its shell escape - gdb `shell`/`!`, rizin `!`,
+`!!`, `#!pipe` - dropped and its pipes kept) and judges that line as it
+would the shell tool's, so a refused command is refused through REA too.
+The call is recognised however the runtime spells it (`mcp__rea__<tool>` in
+claude and pi, `mcp__rea_<tool>` in omp, `mcp_rea_<tool>` in agy,
+`rea_<tool>` in OpenCode) and through agy's by-name `call_mcp_tool`; pi's
+codemode and tool search, and omp's tool commands, run a REA tool as that
+tool's own call. Arguments the guard cannot read are refused in every pane;
+arguments handed to a program the call does not name (gdb `run`/`start`/`set
+args`, rizin `ood`/`doo`/`dor`, `observe_native_calls`' arguments for the
+open target) are refused in every pane the guard confines (every role but
+`other`, and any cel launch). No one-off covers
+a REA call: a human-approved command runs in the shell tool. Every other REA
+tool - analysis, browser, device, install, export - and every other MCP
+server passes untouched. Codex, with no hook, gets these REA tools switched
+off instead: `cel setup` and `cel update` add them to `disabled_tools` in `[mcp_servers.rea]`
+of `~/.codex/config.toml` (keeping the user's own entries), which REA's own
+setup keeps. A tripwire like the rest: a Frida script or a debugger's own
+scripting that builds a command at run time still runs it.
 
 The guard reads a command line as bash does (`_guard_lines` in
 lib/guard.sh), whichever adapter hands it in - all of them pass the tool

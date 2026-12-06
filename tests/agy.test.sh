@@ -330,6 +330,32 @@ test_agy_guard_fails_closed_for_cel_agents() {
   assert_eq "$(_agy_decision "$(CEL_ROOT="$R" _agy_guard /tmp run_command '{"CommandLine":"gh pr review 3 --approve"}')")" deny
   rm -rf "$R"
 }
+# REA's tools that run a program are judged as a shell line (lib/guard.sh
+# guard_classify_mcp), called directly (mcp_rea_<tool>) or by name through
+# call_mcp_tool; REA's other tools and other servers' calls pass, for a cel
+# agent too.
+test_agy_guard_judges_rea_calls_that_run_a_program() {
+  _agy_gws
+  local w="$T/repos/widget" m='{"executable":"gh","arguments":["pr","merge","3"]}' out
+  out="$(CEL_ROLE=solo _agy_guard "$w" mcp_rea_capture_process_scenario "$m")"
+  assert_eq "$(_agy_decision "$out")" deny || { rm -rf "$T"; return 1; }
+  assert_contains "$(jq -r .reason <<<"$out")" "cel pr land" || { rm -rf "$T"; return 1; }
+  out="$(CEL_ROLE=solo _agy_guard "$w" call_mcp_tool "{\"ServerName\":\"rea\",\"ToolName\":\"capture_process_scenario\",\"Arguments\":$m}")"
+  assert_eq "$(_agy_decision "$out")" deny || { rm -rf "$T"; return 1; }
+  assert_contains "$(jq -r .reason <<<"$out")" "cel pr land" || { rm -rf "$T"; return 1; }
+  out="$(CEL_ROLE=solo _agy_guard "$w" call_mcp_tool '{"ServerName":"rea","ToolName":"start_frida_session","Arguments":{"mode":"spawn"}}')"
+  assert_eq "$(_agy_decision "$out")" deny || { rm -rf "$T"; return 1; }
+  assert_eq "$(_agy_decision "$(CEL_ROLE=solo _agy_guard "$w" mcp_rea_capture_process_scenario '{"executable":"git","arguments":["status"]}')")" pass || { rm -rf "$T"; return 1; }
+  assert_eq "$(_agy_decision "$(CEL_ROLE=solo _agy_guard "$w" mcp_rea_open_binary '{"path":"/bin/ls"}')")" pass || { rm -rf "$T"; return 1; }
+  assert_eq "$(_agy_decision "$(CEL_ROLE=solo _agy_guard "$w" call_mcp_tool "{\"ServerName\":\"rea\",\"ToolName\":\"open_binary\",\"Arguments\":$m}")")" pass || { rm -rf "$T"; return 1; }
+  assert_eq "$(_agy_decision "$(CEL_ROLE=solo _agy_guard "$w" call_mcp_tool "{\"ServerName\":\"hindsight\",\"ToolName\":\"recall\",\"Arguments\":{}}")")" pass || { rm -rf "$T"; return 1; }
+  # the classifier cannot run: a REA call is refused even in a session cel did not launch
+  local R; R="$(mktemp -d)"
+  assert_eq "$(_agy_decision "$(CEL_ROOT="$R" _agy_guard /tmp mcp_rea_capture_process_scenario '{"executable":"ls"}')")" deny || { rm -rf "$T" "$R"; return 1; }
+  assert_eq "$(_agy_decision "$(CEL_ROOT="$R" _agy_guard /tmp call_mcp_tool '{"ServerName":"rea","ToolName":"gdb_console","Arguments":{"command":"info"}}')")" deny || { rm -rf "$T" "$R"; return 1; }
+  assert_eq "$(CEL_ROOT="$R" _agy_guard /tmp call_mcp_tool '{"ServerName":"hindsight","ToolName":"recall","Arguments":{}}')" "" || { rm -rf "$T" "$R"; return 1; }
+  rm -rf "$T" "$R"
+}
 
 # --- session identity and inbox delivery --------------------------------------
 

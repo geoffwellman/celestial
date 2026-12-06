@@ -320,7 +320,9 @@ celestial guard entry is replaced); `cel agent start` adds the async
 `SessionStart`/`UserPromptSubmit` session hook and the active-turn `Stop`
 hook to every Claude launch. `inbox-guard.sh` and `learn-stow.sh` are **not**
 installed by cel: register them in `~/.claude/settings.json` yourself (each
-file's header gives the entry). Codex has no hook API, so no guard. Pi and
+file's header gives the entry). Codex has no hook API, so no guard; `cel
+setup` switches REA's tools that run a program off in its
+`~/.codex/config.toml` instead ([architecture](architecture.md)). Pi and
 omp load their inbox and guard extensions from `agents.yaml`
 on every guarded launch, OpenCode its plugin, and agy's come from the
 `celestial` entry cel merges into `~/.gemini/config/hooks.json`. Hook

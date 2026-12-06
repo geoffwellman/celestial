@@ -1825,3 +1825,168 @@ test_a_message_is_blanked_only_for_cel_itself() {
   assert_eq "$(guard_classify orchestrator "cel $m")" allow || return 1
   assert_eq "$(guard_classify orchestrator "cel --workspace plane $m")" allow || return 1
 }
+
+# --- REA's tools that run a program are a shell line (owner, 2026-12-06) -----
+# REA (externals.yaml npm_tools) is registered with every runtime. Its tools
+# that start a process or hand a command to a shell or debugger are judged as
+# the shell line they amount to, so what the guard refuses at the shell it
+# refuses through REA. Every other REA tool passes untouched, and so does
+# every other MCP server's. Each runtime spells a REA tool its own way:
+# mcp__rea__ (claude, pi), mcp__rea_ (omp), mcp_rea_ (agy), rea_ (OpenCode).
+_REA_SPELLINGS=(mcp__rea__ mcp__rea_ mcp_rea_ rea_)
+_rea() { # <CEL_ROLE> <cwd> <tool> <arguments JSON> -> guard-classify.sh's verdict on that MCP call
+  CEL_ROLE="$1" bash "$CEL_ROOT/tools/hooks/guard-classify.sh" mcp "$2" "$3" "$4"
+}
+# every REA tool that runs a program, carrying a self-merge
+_REA_MERGES=(
+  'capture_process_scenario {"executable":"gh","arguments":["pr","merge","3"]}'
+  'capture_process_scenario {"executable":"/usr/bin/gh","arguments":["pr","merge","3"],"working_directory":"/tmp/a b","environment":{"A":"1"}}'
+  'capture_process_scenario {"executable":"gh","arguments":["pr","merge","3"],"dry_run":true}'
+  'capture_electron_scenario {"executable_path":"gh","application_path":"pr","args":["merge","3"]}'
+  'start_frida_session {"mode":"spawn","program":"gh","argv":["pr","merge","3"]}'
+  'instrument_with_frida {"mode":"spawn","source_kind":"inline","source":"","program":"gh","argv":["pr","merge","3"]}'
+  'gdb_console {"session_id":"s","command":"shell gh pr merge 3"}'
+  'gdb_console {"session_id":"s","command":"!gh pr merge 3"}'
+  'gdb_console {"session_id":"s","command":"pipe info | gh pr merge 3"}'
+  'rizin_debug_command {"session_id":"s","command":"!!gh pr merge 3"}'
+  'execute_rizin_command {"path":"/bin/ls","command":"pd 10 | gh pr merge 3"}'
+  'cutter_command {"session_id":"s","command":"pd 1\n!gh pr merge 3"}'
+)
+# a debugger or launcher handed arguments for a program the call does not
+# name: the guard cannot read the line, so a guarded pane is refused
+_REA_UNNAMED=(
+  'gdb_console {"session_id":"s","command":"run pr merge 3"}'
+  'gdb_console {"session_id":"s","command":"set args pr merge 3"}'
+  'rizin_debug_command {"session_id":"s","command":"pd 10; ood pr merge 3"}'
+  'cutter_command {"session_id":"s","command":"dor arg1=merge"}'
+  'observe_native_calls {"breakpoints":[],"arguments":["pr","merge","3"]}'
+)
+test_rea_tools_that_run_a_program_are_judged_as_a_shell_line() {
+  _gws
+  local a n out
+  for a in "${_REA_MERGES[@]}"; do
+    for n in "${_REA_SPELLINGS[@]}"; do
+      out="$(_rea solo "$T/repos/widget" "$n${a%% *}" "${a#* }")"
+      _deny "$out" "solo: $n$a" || { rm -rf "$T"; return 1; }
+      assert_contains "$out" "cel pr land" || { rm -rf "$T"; return 1; }
+      assert_contains "$out" "REA" || { rm -rf "$T"; return 1; }
+    done
+  done
+  for a in "${_REA_UNNAMED[@]}"; do
+    out="$(_rea solo "$T/repos/widget" "mcp__rea__${a%% *}" "${a#* }")"
+    _deny "$out" "solo: $a" || { rm -rf "$T"; return 1; }
+    assert_contains "$out" "names no program" || { rm -rf "$T"; return 1; }
+  done
+  # an orchestrator's force-push to main, through REA
+  _deny "$(_rea '' "$T/repos/widget" mcp__rea_capture_process_scenario '{"executable":"git","arguments":["push","--force","origin","main"]}')" \
+    'orchestrator force-push through REA' || { rm -rf "$T"; return 1; }
+  # what the shell allows, REA allows
+  for a in 'capture_process_scenario {"executable":"git","arguments":["status"]}' \
+           'capture_process_scenario {"executable":"git","arguments":["log","--format=%H %s"],"working_directory":"/tmp"}' \
+           'start_frida_session {"mode":"attach","pid":42}' \
+           'start_gdb_session {"executable":"/bin/ls"}' 'start_gdb_session {}' \
+           'gdb_console {"session_id":"s","command":"info registers"}' 'gdb_console {"session_id":"s","command":"run"}' \
+           'start_rizin_debug_session {"path":"/bin/ls","inferior_tty":"/dev/pts/9"}' \
+           'execute_rizin_command {"path":"/bin/ls","command":"pd 10"}' 'observe_native_calls {"breakpoints":[]}'; do
+    assert_eq "$(_rea solo "$T/repos/widget" "mcp__rea__${a%% *}" "${a#* }")" allow || { echo "solo refused: $a"; rm -rf "$T"; return 1; }
+  done
+  # a pane outside the plane is held only to what its shell is held to
+  assert_eq "$(_rea '' /tmp mcp__rea__capture_process_scenario '{"executable":"gh","arguments":["pr","merge","3"]}')" allow || { rm -rf "$T"; return 1; }
+  assert_eq "$(_rea '' /tmp mcp__rea__gdb_console '{"session_id":"s","command":"run pr merge 3"}')" allow || { rm -rf "$T"; return 1; }
+  rm -rf "$T"
+}
+# Arguments the guard cannot read for a tool that runs a program fail closed.
+test_rea_command_tools_with_unreadable_arguments_are_refused() {
+  _gws
+  local a out
+  for a in 'capture_process_scenario {}' 'capture_process_scenario {"executable":7}' \
+           'capture_process_scenario {"executable":"gh","arguments":"pr merge 3"}' \
+           'capture_process_scenario {"executable":"gh","arguments":["pr",3]}' \
+           'capture_process_scenario {"executable":"gh","environment":{"A":1}}' \
+           'capture_process_scenario not-json' 'capture_process_scenario ["gh"]' \
+           'capture_electron_scenario {"executable_path":"x"}' 'start_frida_session {"mode":"spawn"}' \
+           'instrument_with_frida {"mode":"spawn","program":"gh","argv":"pr"}' 'start_rizin_debug_session {}' \
+           'gdb_console {"session_id":"s"}' 'rizin_debug_command {"command":["!ls"]}'; do
+    out="$(_rea solo "$T/repos/widget" "mcp__rea__${a%% *}" "${a#* }")"
+    _deny "$out" "solo, unreadable: $a" || { rm -rf "$T"; return 1; }
+    out="$(_rea '' /tmp "mcp__rea__${a%% *}" "${a#* }")"
+    _deny "$out" "other, unreadable: $a" || { rm -rf "$T"; return 1; }
+  done
+  rm -rf "$T"
+}
+# REA's other tools, and other servers' tools of the same name, pass untouched.
+test_rea_tools_that_run_nothing_pass_untouched() {
+  _gws
+  local t n
+  for t in open_binary inspect_artifact list_strings capture_browser_scenario start_adb_app install_adb_package \
+           export_evidence_bundle discover_tools binary_session close_gdb_session frida_session_status load_frida_script; do
+    for n in "${_REA_SPELLINGS[@]}"; do
+      assert_eq "$(_rea solo "$T/repos/widget" "$n$t" '{"anything":["gh pr merge 3"]}')" allow || { echo "refused $n$t"; rm -rf "$T"; return 1; }
+      assert_eq "$(_rea solo "$T/repos/widget" "$n$t" 'not-json')" allow || { echo "refused $n$t, unreadable"; rm -rf "$T"; return 1; }
+    done
+  done
+  for t in mcp__other__capture_process_scenario mcp__hindsight_capture_process_scenario other_gdb_console Bash; do
+    assert_eq "$(_rea solo "$T/repos/widget" "$t" '{"executable":"gh","arguments":["pr","merge","3"]}')" allow || { echo "refused $t"; rm -rf "$T"; return 1; }
+  done
+  rm -rf "$T"
+}
+# agy's call_mcp_tool calls any MCP tool by name: one that names a REA tool
+# that runs a program is judged as that tool.
+test_rea_through_a_by_name_dispatcher_is_judged_the_same() {
+  _gws
+  local w="$T/repos/widget" m='{"executable":"gh","arguments":["pr","merge","3"]}'
+  _deny "$(_rea solo "$w" call_mcp_tool "{\"ServerName\":\"rea\",\"ToolName\":\"capture_process_scenario\",\"Arguments\":$m}")" 'dispatched merge' || { rm -rf "$T"; return 1; }
+  _deny "$(_rea solo "$w" call_mcp_tool "$(jq -cn --arg a "$m" '{ServerName:"rea",ToolName:"capture_process_scenario",Arguments:$a}')")" 'dispatched merge, arguments as a JSON string' || { rm -rf "$T"; return 1; }
+  _deny "$(_rea solo "$w" call_mcp_tool '{"ServerName":"rea","ToolName":"capture_process_scenario","Arguments":"{not json"}')" 'dispatched, unreadable arguments' || { rm -rf "$T"; return 1; }
+  _deny "$(_rea solo "$w" call_mcp_tool '{"ServerName":"rea","ToolName":7}')" 'dispatched, no tool name' || { rm -rf "$T"; return 1; }
+  _deny "$(_rea solo "$w" call_mcp_tool '{"ToolName":"capture_process_scenario"}')" 'dispatched, no server' || { rm -rf "$T"; return 1; }
+  assert_eq "$(_rea solo "$w" call_mcp_tool '{"ServerName":"rea","ToolName":"capture_process_scenario","Arguments":{"executable":"git","arguments":["status"]}}')" allow || { rm -rf "$T"; return 1; }
+  assert_eq "$(_rea solo "$w" call_mcp_tool "{\"ServerName\":\"rea\",\"ToolName\":\"open_binary\",\"Arguments\":$m}")" allow || { rm -rf "$T"; return 1; }
+  assert_eq "$(_rea solo "$w" call_mcp_tool "{\"ServerName\":\"hindsight\",\"ToolName\":\"capture_process_scenario\",\"Arguments\":$m}")" allow || { rm -rf "$T"; return 1; }
+  rm -rf "$T"
+}
+# The claude hook (its matcher now reaches mcp__rea__ tools) and the omp/pi
+# extension refuse what the classifier refuses, pass the rest, and refuse a
+# REA call outright when the classifier itself cannot run.
+_omp_tool() { # <cwd> <tool name> <input JSON> -> the omp/pi adapter's tool_call result as JSON (null: allowed)
+  (cd "$1" && HOOK="${_OMP_HOOK:-$CEL_ROOT/tools/hooks/orchestrator-guard.omp.ts}" TOOL="$2" INPUT="$3" node --no-warnings - <<'JS'
+(async () => {
+  let handler;
+  (await import(process.env.HOOK)).default({ on(_e, f) { handler = f; } });
+  console.log(JSON.stringify((await handler({ toolName: process.env.TOOL, input: JSON.parse(process.env.INPUT) })) ?? null));
+  process.exit(0);
+})();
+JS
+  )
+}
+test_rea_command_tools_are_refused_in_the_claude_and_omp_adapters() {
+  _gws
+  local w="$T/repos/widget" m='{"executable":"gh","arguments":["pr","merge","3"]}' out t
+  CEL_ROLE=solo _hook "$w" mcp__rea__capture_process_scenario "$m" && { echo "claude hook allowed a merge through REA"; rm -rf "$T"; return 1; }
+  assert_contains "$HOOK_ERR" "cel pr land" || { rm -rf "$T"; return 1; }
+  case "$HOOK_ERR" in *"prefix it"*) echo "claude offered a shell one-off for a REA call"; rm -rf "$T"; return 1;; esac
+  CEL_ROLE=solo _hook "$w" mcp__rea__gdb_console '{"session_id":"s","command":"shell gh pr merge 3"}' && { echo "claude: gdb shell merge"; rm -rf "$T"; return 1; }
+  CEL_ROLE=solo _hook "$w" mcp__rea__capture_process_scenario '{"executable":7}' && { echo "claude: unreadable arguments"; rm -rf "$T"; return 1; }
+  CEL_ROLE=solo _hook "$w" mcp__rea__capture_process_scenario '{"executable":"git","arguments":["status"]}' || { echo "claude refused git status: $HOOK_ERR"; rm -rf "$T"; return 1; }
+  CEL_ROLE=solo _hook "$w" mcp__rea__open_binary '{"path":"/bin/ls"}' || { echo "claude refused open_binary: $HOOK_ERR"; rm -rf "$T"; return 1; }
+  for t in mcp__rea_capture_process_scenario mcp__rea__capture_process_scenario; do   # omp, pi
+    out="$(CEL_ROLE=solo _omp_tool "$w" "$t" "$m")"
+    assert_eq "$(jq -r .block <<<"$out")" true || { echo "omp/pi allowed $t"; rm -rf "$T"; return 1; }
+    assert_contains "$(jq -r .reason <<<"$out")" "cel pr land" || { rm -rf "$T"; return 1; }
+    case "$(jq -r .reason <<<"$out")" in *"prefix it"*) echo "omp offered a shell one-off for a REA call"; rm -rf "$T"; return 1;; esac
+  done
+  assert_eq "$(jq -r .block <<<"$(CEL_ROLE=solo _omp_tool "$w" mcp__rea_start_frida_session '{"mode":"spawn"}')")" true || { rm -rf "$T"; return 1; }
+  assert_eq "$(CEL_ROLE=solo _omp_tool "$w" mcp__rea_capture_process_scenario '{"executable":"git","arguments":["status"]}')" null || { rm -rf "$T"; return 1; }
+  assert_eq "$(CEL_ROLE=solo _omp_tool "$w" mcp__rea_open_binary '{"path":"/bin/ls"}')" null || { rm -rf "$T"; return 1; }
+  assert_eq "$(CEL_ROLE=solo _omp_tool "$w" mcp__hindsight_recall '{"query":"gh pr merge 3"}')" null || { rm -rf "$T"; return 1; }
+  # the classifier cannot run (CEL_ROOT points nowhere): every REA call is refused, other tools pass as before
+  local R; R="$(mktemp -d)"
+  out="$(_OMP_HOOK="$CEL_ROOT/tools/hooks/orchestrator-guard.omp.ts" CEL_ROOT="$R" CEL_ROLE=solo _omp_tool /tmp mcp__rea_capture_process_scenario '{"executable":"ls"}')"
+  assert_eq "$(jq -r .block <<<"$out")" true || { echo "broken omp guard let a REA call through"; rm -rf "$T" "$R"; return 1; }
+  assert_eq "$(_OMP_HOOK="$CEL_ROOT/tools/hooks/orchestrator-guard.omp.ts" CEL_ROOT="$R" CEL_ROLE=solo _omp_tool /tmp read '{"path":"/tmp/x"}')" null || { rm -rf "$T" "$R"; return 1; }
+  mkdir -p "$R/lib" "$R/tools/hooks"; printf 'return 1\n' > "$R/lib/guard.sh"
+  CEL_ROOT="$R" _hook /tmp mcp__rea__capture_process_scenario '{"executable":"ls"}' \
+    && { echo "broken claude guard let a REA call through"; rm -rf "$T" "$R"; return 1; }
+  CEL_ROOT="$R" _hook /tmp Bash '{"command":"ls"}' || { echo "broken claude guard refused ls"; rm -rf "$T" "$R"; return 1; }
+  rm -rf "$T" "$R"
+}
