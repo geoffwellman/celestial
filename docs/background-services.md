@@ -78,7 +78,8 @@ its unit, `cel steward [--no-gc]`, `--install` and the tick claim are as
 they were. These steps are native Rust too: review sweep, stale mailboxes,
 ready tickets, API balances, inbox hooks, unledgered servers, the Rex
 restart, upgrade and agents-down checks, the orchestrators' pool, starting
-`orchestrator: auto` products and older launch lines. The rest run as bash
+`orchestrator: auto` products (their `lead: true` leads are still bash,
+asked at the end of that step) and older launch lines. The rest run as bash
 functions in one bridge shell per tick, in the same order.
 **A failing step ends the tick**, as it did under the bash tick's `set -e`:
 its line reads `steward step <name> <ms>ms failed (exit N)`, no later step
