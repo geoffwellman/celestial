@@ -31,7 +31,8 @@ at a time.
 CI runs the suite as four parallel shards, `bash tests/run.sh --shard i/4`
 (`--list` prints the files a run would take without running them). Every test
 file is in exactly one shard, chosen from the file list and
-`tests/shard-times.txt` alone (the seconds each file took in CI), and a `Shard
+`tests/shard-times.txt` alone (the seconds each file took in CI; any run
+also starts its longest files first), and a `Shard
 plan and coverage` job checks that the four shards together are the whole
 suite before any of them starts. The Rust runtime is built once for all four,
 the dashboard build check and HTTP regressions run once beside them, and the

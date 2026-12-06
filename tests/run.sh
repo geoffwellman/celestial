@@ -181,6 +181,10 @@ fi
 if [ "$LIST_ONLY" -eq 1 ]; then
   printf '%s\n' "${FILES[@]##*/}"; exit 0
 fi
+# LONGEST FIRST: the slowest file tests/shard-times.txt names starts at once,
+# not last with nothing left to run beside it. Names break ties, so with no
+# times the order is the files' own. Read here, before the lock is taken.
+_SUITE_BY_TIME="$(_suite_shard_of 1 "${FILES[@]##*/}" | cut -f2)"
 
 # ONE SUITE AT A TIME ON THIS BOX. Concurrent suites (each forking yq, node and
 # bun hundreds of times) overload a shared box until every one of them crawls
@@ -616,9 +620,12 @@ trap '_kill_runners; _kill_current_group; _kill_tmpdir_strays; rm -rf "$TMPDIR";
 trap '_kill_runners; _kill_current_group; _kill_tmpdir_strays; rm -rf "$TMPDIR"; _suite_holder_drop; exit 130' INT TERM
 
 ORDER=()
-# Parallel-safe files first (their pool starts at once), serial files after.
-for i in "${!FILES[@]}"; do
-  case "$SERIAL_FILES" in *" $(basename "${FILES[$i]}") "*) ;; *) ORDER+=("$i") ;; esac
+# Parallel-safe files first (their pool starts at once), longest first; serial
+# files after.
+declare -A _suite_idx=()
+for i in "${!FILES[@]}"; do _suite_idx[${FILES[$i]##*/}]="$i"; done
+for b in $_SUITE_BY_TIME; do
+  case "$SERIAL_FILES" in *" $b "*) ;; *) ORDER+=("${_suite_idx[$b]}") ;; esac
 done
 for i in "${!FILES[@]}"; do
   case "$SERIAL_FILES" in *" $(basename "${FILES[$i]}") "*) ORDER+=("$i") ;; esac

@@ -151,10 +151,11 @@ jobs:
     needs: [plan, runtime]
     if: github.event_name != 'schedule'
     runs-on: ubicloud-standard-2
-    # About 10 minutes each (the suite step ~8-9 of them, two files at a time,
-    # balanced by tests/shard-times.txt); twice that, so a slow runner passes
-    # and a hung one does not sit for the 6-hour default.
-    timeout-minutes: 20
+    # Measured 10-12.5 minutes each (the suite step 9-11.5 of them, two files
+    # at a time, balanced by tests/shard-times.txt and longest file first);
+    # about twice that, so a slow runner passes and a hung one does not sit
+    # for the 6-hour default.
+    timeout-minutes: 25
     strategy:
       # every shard reports, so one red run shows every failure
       fail-fast: false
@@ -183,6 +184,11 @@ jobs:
           channel="$(sed -n 's/^channel *= *"\([^"]*\)".*/\1/p' rust/rust-toolchain.toml)"
           rustup toolchain install "$channel" --profile minimal -c clippy -c rustfmt -t x86_64-unknown-linux-musl
           echo "$HOME/.cargo/bin" >> "$GITHUB_PATH"
+      # The crates a test's own cargo build needs (gc-parity builds its base
+      # commit's runtime inside a 120 s test limit): fetched here, outside
+      # that limit, as the unsharded suite's cargo test used to leave them.
+      - name: Fetch the crates
+        run: cargo fetch --locked --manifest-path rust/Cargo.toml
       - name: Fetch the runtime built for this commit
         uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
