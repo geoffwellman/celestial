@@ -9,7 +9,7 @@ cel inbox - messages between agents that never type into a pane
       record with routine: true and notice: <kind> and no options - he is
       told, never asked to choose, and it never counts as needing him. Only
       those four kinds: anything that needs a person is a question. The
-      sender is who you are (the steward in its own unit), never a flag. The
+      sender is who you are (cel inbox whoami), never a flag. The
       same title from the same sender while it is open updates that notice;
       under the title of an open QUESTION it is refused - withdraw the
       question first. Prints its id.

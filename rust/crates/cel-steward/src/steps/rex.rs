@@ -5,13 +5,15 @@
 //! `_steward_rex_report`).
 //!
 //! lib/rex.sh decides and acts (`rex_generation_tick`, `rex_upgrade_round`,
-//! `rex_resume_owed`); these say what happened, once: ONE summary to root per
+//! `rex_resume_owed`); these say what happened, once: ONE summary per
 //! restart or upgrade, and a note to each resumed agent, whose background
 //! shells, subagents and servers ended with the old server. The Rex server is
-//! box-wide, so the summary goes to the root mailbox of the first workspace it
-//! touched (core reads them all). Never `status` to root: status there is
-//! telemetry nobody reads, and every agent root coordinates was just
-//! restarted under it.
+//! box-wide, so the summary goes to the first workspace it touched (core
+//! reads them all). One that brought every agent back asks nobody anything:
+//! it is a ROUTINE NOTICE for the owner (`restart`, filed in-process as the
+//! steward), never root mail. One that left an agent down, or the server
+//! needing a person, is a blocker for root - never `status`: status there is
+//! telemetry nobody reads.
 //!
 //! Through the bridge, because the rules live in other bash: what the round,
 //! the safety net and the owed resumes did (lib/rex.sh), a workspace's name
@@ -146,7 +148,6 @@ fn summary(headline: &str, rows: &str) -> String {
 fn report(t: &mut Tick, headline: &str, rows: &str, what: &str) -> Step<()> {
     let ws = rex_ws(t, rows)?;
     let blocked = lines(rows).any(|l| matches!(first(l), "failed" | "held" | "server-failed"));
-    let kind = if blocked { "blocked" } else { "escalation" };
     let msg = summary(headline, rows);
     if blocked {
         err(&msg);
@@ -154,7 +155,12 @@ fn report(t: &mut Tick, headline: &str, rows: &str, what: &str) -> Step<()> {
         ok(&msg);
     }
     if !ws.is_empty() {
-        t.inbox.send(&ws, "root", kind, "", &msg);
+        if blocked {
+            t.inbox.send(&ws, "root", "blocked", "", &msg);
+        } else if !notice(t, &ws, headline, &msg) {
+            // one that could not be filed is still said: to root, as before
+            t.inbox.send(&ws, "root", "escalation", "", &msg);
+        }
     }
     for l in lines(rows).filter(|l| first(l) == "resumed") {
         let f = read_fields(l, '\t', 4);
@@ -173,6 +179,21 @@ fn report(t: &mut Tick, headline: &str, rows: &str, what: &str) -> Step<()> {
         );
     }
     Ok(())
+}
+
+/// The routine `restart` notice (cel_inbox::notice), one group per box:
+/// filed in-process as `steward` - this code path is the sender's proof, the
+/// command line takes no sender. False when it could not be filed.
+fn notice(t: &Tick, ws: &str, headline: &str, msg: &str) -> bool {
+    let n = cel_inbox::notice::Notice {
+        asker: "steward",
+        kind: "restart",
+        title: headline.strip_prefix("steward: ").unwrap_or(headline),
+        happened: msg,
+        group_key: "rex-restart",
+        cwd: &cel_inbox::pwd(),
+    };
+    cel_inbox::notice::file(&t.inbox.dir, ws, &n).is_ok()
 }
 
 /// The safety net: a restart this plane did not drive (rex_generation_tick),

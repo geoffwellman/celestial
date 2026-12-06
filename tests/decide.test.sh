@@ -822,7 +822,7 @@ test_a_notice_is_filed_routine_with_its_kind_and_asks_for_no_choice() {
   again="$(CEL_INBOX_ME=alpha-orch cmd_decide notice landed --workspace alpha --title "PR #7 landed" --happened "merged at def456" 2>/dev/null)"
   assert_eq "$again" "$id" || { rm -rf "$T"; return 1; }
   assert_eq "$(cmd_decide list --json 2>/dev/null | jq -r '[.happened, .routine] | @tsv')" "$(printf 'merged at def456\ttrue')" || { rm -rf "$T"; return 1; }
-  CEL_INBOX_ME=ana cmd_decide drop "$id" --why "already done" >/dev/null 2>&1 || { echo "the one-click close was refused"; rm -rf "$T"; return 1; }
+  local out; out="$(cmd_decide drop "$id" --why "already done" --by ana 2>&1)" || { echo "the one-click close was refused: $out"; rm -rf "$T"; return 1; }
   assert_eq "$(cmd_decide list --json 2>/dev/null)" "" || { rm -rf "$T"; return 1; }
   local k; for k in Landed blocked down ceiling escalation; do
     ( CEL_INBOX_ME=alpha-orch cmd_decide notice "$k" --workspace alpha --title x >/dev/null 2>&1 ) \

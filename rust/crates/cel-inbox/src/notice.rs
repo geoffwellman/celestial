@@ -16,9 +16,9 @@
 //! withdraw`, which tells the owner why) - so no card is folded away or
 //! taken out of Focus Flow behind his back. The kinds are a fixed list
 //! ([`KINDS`]): a blocker cannot ride as a notice. And the sender is never a
-//! flag: it is who the caller is (`cel inbox whoami`), or the steward when
-//! the process runs in the steward's own unit (`cel-steward.service`);
-//! `cel sandbox` files its spend notices in-process ([`file`]).
+//! flag: on the command line it is who the caller is (`cel inbox whoami`);
+//! the steward (its Rex restart notice) and `cel sandbox` (spend) file
+//! theirs in-process ([`file`]), where the code path is the proof.
 
 use crate::ident::Ctx;
 use crate::mail;
@@ -203,51 +203,6 @@ fn open_ref(s: &Scan, asker: &str, title: &str) -> Option<(String, bool)> {
     ))
 }
 
-/// The fixed system sender this process is, proven by where it runs and
-/// never by a flag: the steward's tick runs in its own unit,
-/// `cel-steward.service`. Under the suite alone (CEL_TESTING, below
-/// tests/run.sh), CEL_NOTICE_CGROUP stands in for /proc/self/cgroup.
-fn system_sender() -> Option<&'static str> {
-    let seam = (std::env::var_os("CEL_TESTING").is_some() && under_suite())
-        .then(|| std::env::var("CEL_NOTICE_CGROUP").ok())
-        .flatten()
-        .map(|c| format!("0::{c}\n"));
-    let text = seam.or_else(|| std::fs::read_to_string("/proc/self/cgroup").ok())?;
-    steward_cgroup(&text).then_some("steward")
-}
-
-fn steward_cgroup(text: &str) -> bool {
-    text.lines()
-        .filter_map(|l| l.splitn(3, ':').nth(2))
-        .any(|p| p.rsplit('/').next() == Some("cel-steward.service"))
-}
-
-/// Does this process descend from `bash …/tests/run.sh`? Reads /proc only.
-fn under_suite() -> bool {
-    let mut pid = std::process::id();
-    for _ in 0..64 {
-        let Ok(stat) = std::fs::read_to_string(format!("/proc/{pid}/stat")) else {
-            return false;
-        };
-        let ppid = stat
-            .rfind(')')
-            .and_then(|i| stat[i + 1..].split_whitespace().nth(1))
-            .and_then(|p| p.parse::<u32>().ok());
-        let Some(ppid) = ppid.filter(|p| *p > 1) else {
-            return false;
-        };
-        pid = ppid;
-        let Ok(raw) = std::fs::read(format!("/proc/{pid}/cmdline")) else {
-            continue;
-        };
-        let argv: Vec<&[u8]> = raw.split(|b| *b == 0).collect();
-        if argv.len() >= 2 && argv[0].ends_with(b"bash") && argv[1].ends_with(b"tests/run.sh") {
-            return true;
-        }
-    }
-    false
-}
-
 pub(crate) fn notice(ctx: &Ctx, args: &[String]) -> i32 {
     const USAGE: &str = "usage: cel inbox notice <landed|rebased|restart|spend> --title <one line> [--happened <text>] [--group-key <key>] [--workspace w]";
     let Some((kind, rest)) = args.split_first() else {
@@ -272,7 +227,7 @@ pub(crate) fn notice(ctx: &Ctx, args: &[String]) -> i32 {
             }
             Arg::Flag(f @ ("--from" | "--by")) => {
                 return die(&format!(
-                    "cel inbox notice: {f} is not an option - the sender is who you are (cel inbox whoami), or the steward in its own unit"
+                    "cel inbox notice: {f} is not an option - the sender is who you are (cel inbox whoami)"
                 ))
             }
             Arg::Flag(x) => return a.unknown(x),
@@ -291,7 +246,7 @@ pub(crate) fn notice(ctx: &Ctx, args: &[String]) -> i32 {
             "cel inbox notice: no workspace named '{ws}' is registered here (cel ws list)"
         ));
     }
-    let from = system_sender().unwrap_or_else(|| ctx.me()).to_string();
+    let from = ctx.me().to_string();
     let n = Notice {
         asker: &from,
         kind,
@@ -449,19 +404,5 @@ mod tests {
         .is_err());
         assert!(!d.join("w.jsonl").exists());
         std::fs::remove_dir_all(d).unwrap();
-    }
-
-    #[test]
-    fn the_steward_is_known_by_its_unit_never_its_name() {
-        assert!(steward_cgroup(
-            "0::/user.slice/user-1000.slice/user@1000.service/app.slice/cel-steward.service\n"
-        ));
-        for c in [
-            "0::/user.slice/user@1000.service/cel.slice/cel-agents.slice/cel-agent-steward-1.scope\n",
-            "0::/user.slice/user@1000.service/cel-steward-failed.service\n",
-            "0::/cel-steward.service/../x\n",
-        ] {
-            assert!(!steward_cgroup(c), "{c}");
-        }
     }
 }
