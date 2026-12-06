@@ -1,0 +1,4 @@
+# Seconds each test file took in CI (two files at a time on ubicloud-standard-2),
+# as tests/run.sh --shard balances them: "<seconds>\t<file>". CI's shard jobs
+# print their own lines in this format ("Seconds per file"); all four together
+# are this file refreshed. A file not listed weighs the mean of those listed.

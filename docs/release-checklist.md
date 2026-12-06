@@ -17,7 +17,7 @@ How the dispatch is followed, AFK's admission, the short form
 
 Or run the **Release** workflow from the Actions tab with the same version.
 Its `verify` job first runs the same checks as every pull request (the reused
-CI workflow: suite and hygiene scans); the `cut` job then rewrites `VERSION`,
+CI workflow: the sharded suite, Rust and hygiene scans); the `cut` job then rewrites `VERSION`,
 renames `## [Unreleased]` to `## [<version>] - <date>` with a fresh empty
 `[Unreleased]` above it, folds in and removes the `changelog.d/` fragments, and
 opens a ready-for-review `release: v<version>` pull request with the section as

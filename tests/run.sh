@@ -6,6 +6,8 @@
 #   tests/run.sh expand       run tests whose name contains "expand"
 #   tests/run.sh gc.test.sh   run every test in tests/gc.test.sh
 #   tests/run.sh --no-lock    run without queueing behind other suites
+#   tests/run.sh --shard 2/4  run the second of four disjoint parts (CI's jobs)
+#   tests/run.sh --list       print the files a run would take, run nothing
 #
 # A file that fails to source is reported as a failure, never skipped: a suite
 # that can silently run nothing is worse than no suite at all.
@@ -84,14 +86,101 @@ _suite_clear_caller_env() {
 # the steward can tell that agent its run is holding the box.
 _suite_caller_me="${CEL_INBOX_ME:-}" _suite_caller_ws="${CEL_INBOX_WS:-}"
 _suite_clear_caller_env
-FILTER="" FILE_FILTER="" NO_LOCK=0
-for arg in "$@"; do
-  case "$arg" in
-    --no-lock) NO_LOCK=1 ;;
-    *.test.sh) FILE_FILTER="$(basename "$arg")" ;;
-    *) FILTER="$arg" ;;
+FILTER="" FILE_FILTER="" NO_LOCK=0 LIST_ONLY=0 SHARD_I=0 SHARD_N=0
+_suite_shard_spec() { # <i/n>
+  case "$1" in
+    [1-9]*/[1-9]*) SHARD_I="${1%%/*}" SHARD_N="${1#*/}" ;;
+    *) SHARD_I=0 SHARD_N=0 ;;
   esac
+  case "$SHARD_I$SHARD_N" in *[!0-9]*) SHARD_N=0 ;; esac
+  if [ "$SHARD_N" -eq 0 ] || [ "$SHARD_I" -gt "$SHARD_N" ]; then
+    echo "--shard takes <i>/<n> with 1 <= i <= n, not '$1'" >&2; exit 2
+  fi
+}
+while [ "$#" -gt 0 ]; do
+  case "$1" in
+    --no-lock) NO_LOCK=1 ;;
+    --list) LIST_ONLY=1 ;;
+    --shard) shift; _suite_shard_spec "${1:-}" ;;
+    --shard=*) _suite_shard_spec "${1#--shard=}" ;;
+    *.test.sh) FILE_FILTER="$(basename "$1")" ;;
+    *) FILTER="$1" ;;
+  esac
+  shift
 done
+
+# THE SUITE SPLITS INTO SHARDS, for CI's parallel jobs: `--shard i/n` takes the
+# i-th of n disjoint parts. Every file is in exactly one part, and which one
+# depends only on the file list and tests/shard-times.txt - the seconds each
+# file took in CI, as CEL_TEST_TIMES records them - never on the machine or
+# the run: the longest file goes first, each to the part with the least time
+# so far, names breaking ties. A file the list does not name yet weighs the
+# mean of those it does. Parts are always computed over the whole suite, so a
+# file filter narrows a part rather than moving a file into another one.
+SHARD_TIMES="$CEL_ROOT/tests/shard-times.txt"
+_suite_shard_of() { # <n> <file basename>... -> "<part>\t<file>" per file
+  local n="$1"; shift
+  printf '%s\n' "$@" | LC_ALL=C awk -v n="$n" -v times="$SHARD_TIMES" '
+    BEGIN {
+      while ((getline line < times) > 0) {
+        if (line ~ /^[ \t]*(#|$)/) continue
+        split(line, a, /[ \t]+/); w[a[2]] = a[1] + 0
+      }
+    }
+    { f[NR] = $0 }
+    END {
+      known = 0; sum = 0
+      for (i = 1; i <= NR; i++) if (f[i] in w) { known++; sum += w[f[i]] }
+      def = known ? sum / known : 1
+      for (i = 1; i <= NR; i++) { wt[i] = (f[i] in w) ? w[f[i]] : def; ord[i] = i }
+      for (i = 2; i <= NR; i++) {
+        k = ord[i]
+        for (j = i - 1; j >= 1 && (wt[ord[j]] < wt[k] || (wt[ord[j]] == wt[k] && f[ord[j]] > f[k])); j--) ord[j + 1] = ord[j]
+        ord[j + 1] = k
+      }
+      for (s = 1; s <= n; s++) load[s] = 0
+      for (i = 1; i <= NR; i++) {
+        best = 1
+        for (s = 2; s <= n; s++) if (load[s] < load[best]) best = s
+        load[best] += wt[ord[i]]
+        print best "\t" f[ord[i]]
+      }
+    }'
+}
+
+FILES=()
+for f in "$CEL_ROOT"/tests/*.test.sh; do [ -f "$f" ] && FILES+=("$f"); done
+if [ "$SHARD_N" -gt 0 ]; then
+  _suite_part=" $(_suite_shard_of "$SHARD_N" "${FILES[@]##*/}" | awk -F'\t' -v i="$SHARD_I" '$1 == i { printf "%s ", $2 }')"
+  _suite_kept=()
+  for f in "${FILES[@]}"; do
+    case "$_suite_part" in *" ${f##*/} "*) _suite_kept+=("$f") ;; esac
+  done
+  FILES=("${_suite_kept[@]}")
+  unset _suite_part _suite_kept
+  # a part that runs nothing would pass while testing nothing
+  if [ "${#FILES[@]}" -eq 0 ]; then
+    echo "shard $SHARD_I/$SHARD_N holds no test file" >&2; exit 1
+  fi
+fi
+if [ -n "$FILE_FILTER" ]; then
+  _suite_kept=()
+  for f in "${FILES[@]}"; do [ "${f##*/}" = "$FILE_FILTER" ] && _suite_kept+=("$f"); done
+  FILES=("${_suite_kept[@]}")
+  unset _suite_kept
+  if [ "${#FILES[@]}" -eq 0 ]; then
+    if [ "$SHARD_N" -gt 0 ]; then
+      echo "no test file named $FILE_FILTER in shard $SHARD_I/$SHARD_N" >&2
+    else
+      echo "no test file named $FILE_FILTER in tests/" >&2
+    fi
+    exit 1
+  fi
+fi
+# --list answers before the lock: it starts nothing for the box to queue on
+if [ "$LIST_ONLY" -eq 1 ]; then
+  printf '%s\n' "${FILES[@]##*/}"; exit 0
+fi
 
 # ONE SUITE AT A TIME ON THIS BOX. Concurrent suites (each forking yq, node and
 # bun hundreds of times) overload a shared box until every one of them crawls
@@ -523,15 +612,7 @@ _kill_runners() {
 trap '_kill_runners; _kill_current_group; _kill_tmpdir_strays; rm -rf "$TMPDIR"; _suite_holder_drop' EXIT
 trap '_kill_runners; _kill_current_group; _kill_tmpdir_strays; rm -rf "$TMPDIR"; _suite_holder_drop; exit 130' INT TERM
 
-FILES=() ORDER=()
-for f in "$CEL_ROOT"/tests/*.test.sh; do
-  [ -f "$f" ] || continue
-  [ -z "$FILE_FILTER" ] || [ "$(basename "$f")" = "$FILE_FILTER" ] || continue
-  FILES+=("$f")
-done
-if [ -n "$FILE_FILTER" ] && [ "${#FILES[@]}" -eq 0 ]; then
-  echo "no test file named $FILE_FILTER in tests/" >&2; exit 1
-fi
+ORDER=()
 # Parallel-safe files first (their pool starts at once), serial files after.
 for i in "${!FILES[@]}"; do
   case "$SERIAL_FILES" in *" $(basename "${FILES[$i]}") "*) ;; *) ORDER+=("$i") ;; esac
@@ -549,8 +630,10 @@ pass=0; fail=0
 # directory and named by CEL_SUITE_RT_BIN (the `cel`; its siblings beside it),
 # so a test can install them in its own XDG_DATA_HOME
 # (tests/lib/rt-fixture.sh) and call a ported command through bin/cel as a
-# user does. On an unfiltered run cargo's own tests and the dependency fence
-# follow, all of it counted as one more file.
+# user does. On an unfiltered, unsharded run cargo's own tests and the
+# dependency fence follow, all of it counted as one more file. A shard leaves
+# them to CI's Rust job, which runs both once, but still needs the runtime:
+# without it a shard fails rather than notes it, because it is part of a gate.
 _SUITE_RT_DIR="$TMPDIR/.rt-bin"
 # The caller's own CARGO_TARGET_DIR when it set one (made absolute: cargo runs
 # from rust/), else the cache `cel update` builds into. Nothing is read from a
@@ -595,7 +678,7 @@ _suite_rust() { # -> 0 when it passed; the report on stdout
   python3 "$CEL_ROOT/tools/rust/deny-deps.py" --manifest-path "$CEL_ROOT/rust/Cargo.toml" 2>&1
 }
 if [ -f "$CEL_ROOT/rust/Cargo.toml" ]; then
-  if [ -z "$FILTER" ] && [ -z "$FILE_FILTER" ]; then
+  if [ -z "$FILTER" ] && [ -z "$FILE_FILTER" ] && [ "$SHARD_N" -eq 0 ]; then
     if _suite_rust_out="$(_suite_rust)"; then
       pass=$((pass + 1)); printf '  \033[32mok\033[0m   rust: runtime build, cargo test --locked, dependency fence\n'
     else
@@ -604,8 +687,14 @@ if [ -f "$CEL_ROOT/rust/Cargo.toml" ]; then
         "$(printf '%s' "$_suite_rust_out" | tail -n 40 | sed 's/^/       /')"
     fi
   elif ! _suite_rust_out="$(_suite_rt_resolve)"; then
-    # a filtered run says why a test that needs the runtime cannot have it
-    printf '  note: no runtime for tests/lib/rt-fixture.sh: %s\n' "$(printf '%s' "$_suite_rust_out" | tail -n 1)"
+    if [ "$SHARD_N" -gt 0 ]; then
+      fail=$((fail + 1))
+      printf '  \033[31mFAIL\033[0m rust: runtime for shard %s/%s\n%s\n' "$SHARD_I" "$SHARD_N" \
+        "$(printf '%s' "$_suite_rust_out" | tail -n 40 | sed 's/^/       /')"
+    else
+      # a filtered run says why a test that needs the runtime cannot have it
+      printf '  note: no runtime for tests/lib/rt-fixture.sh: %s\n' "$(printf '%s' "$_suite_rust_out" | tail -n 1)"
+    fi
   fi
   [ ! -x "$_SUITE_RT_DIR/cel" ] || export CEL_SUITE_RT_BIN="$_SUITE_RT_DIR/cel"
 fi
