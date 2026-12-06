@@ -514,21 +514,25 @@ const decideOne = async ({ id, action, value, option, label }) => {
   if (d.answerable === false) return { code: 409, error: `routed to ${d.route.role} (${d.route.people.join(', ')}); ${d.me} is not one of them, nor an owner` };
   // The label the page showed for that number, when it sends one: a re-ask
   // since the page drew it may have moved the options, and the number alone
-  // would then answer something the owner never picked.
-  if (byIndex && label !== undefined && label !== null) {
+  // would then answer something the owner never picked. Checked here for a
+  // plain refusal, and handed to `cel decide answer --label`, which checks it
+  // again under the mailbox lock: a re-ask landing between this read and
+  // that answer is refused there.
+  const shown = byIndex && label !== undefined && label !== null ? String(label) : null;
+  if (shown !== null) {
     const now = (Array.isArray(d.options) ? d.options : [])[option - 1];
-    if (!now || now.label !== String(label)) {
-      return { code: 409, error: `the question changed: option ${option} is ${now ? `now "${now.label}"` : 'gone'}, not "${String(label).slice(0, 200)}" - look again and choose` };
+    if (!now || now.label !== shown) {
+      return { code: 409, error: `the question changed: option ${option} is ${now ? `now "${now.label}"` : 'gone'}, not "${shown.slice(0, 200)}" - look again and choose` };
     }
   }
   const by = d.me || 'dashboard';
   const args = action === 'drop'
     ? ['decide', 'drop', String(id), '--why', v, '--by', by]
-    : byIndex ? ['decide', 'answer', String(id), '--option', String(option), '--by', by]
+    : byIndex ? ['decide', 'answer', String(id), '--option', String(option), ...(shown !== null ? ['--label', shown] : []), '--by', by]
       : ['decide', 'answer', String(id), '--text', v, '--by', by];
   const out = await run(join(CEL_ROOT, 'bin/cel'), args, 15000);
   delete cache.decisions;
-  if (out === null) return { code: 409, error: 'not recorded: already answered, or no such option' };
+  if (out === null) return { code: 409, error: 'not recorded: already answered, the question changed, or no such option' };
   return { code: 200 };
 };
 
@@ -883,7 +887,7 @@ const server = createServer(async (req, res) => {
       if (!items || !items.length || items.length > 100) { res.writeHead(400).end('items: 1..100 required'); return; }
       const results = [];
       for (const it of items) {
-        const r = await decideOne({ id: it && it.id, action: 'answer', option: it && it.option });
+        const r = await decideOne({ id: it && it.id, action: 'answer', option: it && it.option, label: it && it.label });
         results.push({ id: String((it && it.id) || ''), ok: r.code === 200, ...(r.error ? { error: r.error } : {}) });
       }
       res.writeHead(200, { 'content-type': 'application/json' }).end(JSON.stringify({ results }));

@@ -1234,6 +1234,64 @@ _guard_decide_person_only() { # <role> <normalised command> <raw command> -> 0 a
   printf '%s' "$_GUARD_DECIDE_CORE_WRAPPED_DENY"
 }
 
+# AN AGENT READS ITS OWN MAIL. `cel inbox read --for <someone else>` moves
+# their cursor, so their mail is gone before they see it; watch prints it,
+# wait holds their one waiter's lock, count reports their backlog. The
+# command refuses it to an agent by its launch (cel-inbox ident.rs
+# `for_refused`); this is the tripwire in front of it, for every agent role
+# (core included: root, the one mailbox it reads, is its own; a person's own
+# shell, `other` with no CEL_ROLE, is untouched), on a command that runs one
+# of those four verbs with a --for that is not its own mailbox -
+# CEL_INBOX_ME as its launch set it, root for core - however it is wrapped:
+# the segmenter reads through a path to bin/cel, cel's global flags, bash -c,
+# env, setsid and nohup, and a program's own argument list (`["cel",
+# "inbox", "read", ...]`) is read too. Its own may be spelled any way
+# cel_alias_norm folds, or as "$CEL_INBOX_ME"; any other expansion, or a
+# --for with nothing after it, is refused, since the guard cannot read it.
+# A message that only quotes such a line is data, not a run of it.
+_guard_alias_norm() { # <name> -> _GAN, cel_alias_norm's alias (lib/common.sh), by builtins
+  local n="${1,,}"
+  n="${n//[^a-z0-9_-]/-}"
+  while [[ "$n" == *--* ]]; do n="${n//--/-}"; done
+  n="${n#"${n%%[a-z]*}"}"
+  if [ "${#n}" -gt 32 ]; then n="${n:0:32}"; else while [ "${#n}" -lt 32 ] && [ "${n%-}" != "$n" ]; do n="${n%-}"; done; fi
+  _GAN="$n"
+}
+_guard_inbox_own() { # <--for value> <own mailbox> -> 0 when it names that mailbox
+  [ -n "$1" ] && [ -n "$2" ] || return 1
+  case "$1" in '$CEL_INBOX_ME'|'${CEL_INBOX_ME}') return 0 ;; *[\$\`\\*?]*) return 1 ;; esac
+  _guard_alias_norm "$1"; [ "$_GAN" = "$2" ]
+}
+_guard_inbox_for() { # <role> <commands> -> 0 and deny <reason> when refused
+  [[ "$2" == *inbox* && "$2" == *--for* ]] || return 1
+  [ "$1" != other ] || [ -n "${CEL_ROLE:-}" ] || return 1
+  local own="${CEL_INBOX_ME:-}" seg flat i v
+  local -a w
+  local re=' cel +inbox +(read|count|wait|watch) (.*)$' strip='[],[()]' mine='its own (no CEL_INBOX_ME names it)'
+  if [ -z "$own" ] && { [ "$1" = core ] || [ "${CEL_ROLE:-}" = core ]; }; then own=root; fi
+  _guard_alias_norm "$own"; own="$_GAN"
+  while IFS= read -r seg || [ -n "$seg" ]; do
+    [[ "$seg" == *--for* ]] || continue
+    # `cel inbox <verb>` as the command, or as a program's argument list
+    [[ "$seg" =~ ^cel\ inbox\  || "$seg" == *,* ]] || continue
+    flat=" ${seg//$strip/ } "
+    [[ "$flat" =~ $re ]] || continue
+    read -r -a w <<< "${BASH_REMATCH[2]}"
+    for i in "${!w[@]}"; do
+      case "${w[i]}" in
+        --for) v="${w[i + 1]-}" ;;
+        --for=*) v="${w[i]#--for=}" ;;
+        *) continue ;;
+      esac
+      _guard_inbox_own "$v" "$own" && continue
+      printf 'deny an agent reads only its own mailbox: cel inbox read|count|wait|watch --for %s is not %s - reading it moves its cursor, so its mail is gone before it sees it. Drop --for, and reach %s with cel inbox send %s "<what you need>"' \
+        "${v:-<unreadable>}" "${own:-$mine}" "${v:-them}" "${v:-<who>}"
+      return 0
+    done
+  done < <(_guard_segments "$2")
+  return 1
+}
+
 # A PRODUCT'S BACKLOG CHANGES THROUGH `cel backlog` ONLY (lib/backlog.sh): its
 # verbs check who is asking, so a builder cannot rewrite the acceptance
 # criteria it is judged by, and no write skips the lock. The file backend's
@@ -2536,6 +2594,7 @@ guard_classify() { # <role> <command>
     return 0
   fi
   if _guard_decide_person_only "$role" "$cmd" "$raw"; then return 0; fi
+  if _guard_inbox_for "$role" "$cmd"; then return 0; fi
   # A member or a reviewer (by role, or by its launch's CEL_ROLE, whatever
   # directory it stands in) shares its product agent's Rex session.
   if { [ "$role" = member ] || [ "${CEL_ROLE:-}" = member ] || [ "${CEL_ROLE:-}" = reviewer ]; } && _guard_rex_writes "$cmd"; then

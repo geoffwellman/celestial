@@ -76,8 +76,10 @@ EOS
   # box and shell out to doctor, neither of which belongs in a unit test.
   _update_reapply() { printf 'reapply\n' >>"$LOG"; }
   # Agent updaters and gateway registration have their own suite
-  # (update-agents.test.sh); this one must never run a real `claude update`.
+  # (update-agents.test.sh); this one must never run a real `claude update`,
+  # nor write this box's codex and claude settings (npm-tools.test.sh).
   _update_components() { return 0; }
+  _update_safety_settings() { return 0; }
   _update_stale_gateway_env() { :; }
   _update_verify() {
     printf 'verify\n' >>"$LOG"
@@ -221,6 +223,24 @@ test_update_lands_on_the_release_tag_not_on_main_tip() {
     return 1
   }
 
+  _upd_cleanup
+}
+
+# --skip-agents SKIPS THE AGENTS, NOT THEIR SAFETY SETTINGS: codex's REA
+# policy and Claude's guard matcher are settings files, set on every update -
+# after a pull and when already current - with no agent updated or restarted.
+test_update_skip_agents_still_sets_the_agents_safety_settings() {
+  _upd_fixture
+  _update_components() { printf 'components\n' >>"$T/agent-side"; }
+  _update_safety_settings() { printf 'safety\n' >>"$T/agent-side"; }
+  cmd_update --skip-agents >/dev/null 2>&1 || { echo "update --skip-agents failed"; _upd_cleanup; return 1; }
+  assert_eq "$(cat "$T/agent-side")" safety || { _upd_cleanup; return 1; }
+  : >"$T/agent-side"
+  cmd_update --skip-agents >/dev/null 2>&1 || { echo "a current update --skip-agents failed"; _upd_cleanup; return 1; }
+  assert_eq "$(cat "$T/agent-side")" safety || { _upd_cleanup; return 1; }
+  : >"$T/agent-side"
+  cmd_update >/dev/null 2>&1 || { _upd_cleanup; return 1; }
+  assert_eq "$(tr '\n' ' ' <"$T/agent-side")" 'components safety ' || { _upd_cleanup; return 1; }
   _upd_cleanup
 }
 

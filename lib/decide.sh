@@ -466,8 +466,10 @@ cel decide - the owner's one queue of decisions, across every workspace
       each ask under it, then the newest one's card; --json gives each
       group: {key, count, ids} and keeps them together. A notice reads
       NOTICE (<kind>).
-  cel decide answer <id> <option-number|"free text"|--text <text>|--option <n>> [--by who]
+  cel decide answer <id> <option-number|"free text"|--text <text>|--option <n> [--label <text>]> [--by who]
       digits pick that option when it exists, else they are the answer; resolve it and mail `ANSWER to "<title>": ...` to the asker's inbox.
+      --label is the label shown beside option <n>: when a re-ask has moved
+      the options since, the answer is refused and the question stays open.
       A person answers, never an agent. With me: set the answer is recorded
       as me (--by may only repeat it); a routed question is answered by its
       people, or by an owner, recorded as "<id> (owner)".
@@ -769,19 +771,32 @@ _decide_find() { # <id> -> record json
 # Resolve the record and mail the asker. One function so answer and drop
 # cannot drift apart on what "closed" means. [extra-json] is merged into the
 # resolution (the bridge's via and answer_id).
-_decide_close() { # <record> <by> <field> <value> <message-to-asker> [extra-json]
+_decide_close() { # <record> <by> <field> <value> <message-to-asker> [extra-json] [option label]
   local ws; ws="$(jq -r .workspace <<< "$1")"
   _decide_locked "$ws" _decide_close_locked "$@"
 }
 
+# THE QUESTION AN ANSWER NAMES MAY HAVE MOVED SINCE IT WAS READ: a re-ask
+# updates the options in place. An answer given as option <n> with the label
+# shown beside it is refused when <n> now says something else (or is gone).
+_decide_label_changed() { # <id> <n> <label now, or empty> <label given> -> the refusal
+  local now='gone'; [ -z "$3" ] || now="now \"$3\""
+  printf 'cel decide answer: the question changed - option %s of %s is %s, not "%s" - look again and choose' "$2" "$1" "$now" "$4"
+}
+
 _decide_close_locked() {
-  local rec="$1" by="$2" field="$3" value="$4" msg="$5" extra="${6:-}" ws id asker f
+  local rec="$1" by="$2" field="$3" value="$4" msg="$5" extra="${6:-}" n="${7:-}" label="${8:-}" ws id asker f cur now
   [ -n "$extra" ] || extra='{}'
   ws="$(jq -r .workspace <<< "$rec")"; id="$(jq -r .id <<< "$rec")"; asker="$(jq -r .asker <<< "$rec")"
   f="$(_inbox_file "$ws")"
   # still open NOW, under the lock: whoever got here first answered it
-  decide_open_json "$ws" | jq -e --arg id "$id" 'select(.id == $id)' >/dev/null 2>&1 \
-    || { c_err "cel decide: $id was already answered or dropped" >&2; return 1; }
+  cur="$(decide_open_json "$ws" | jq -c --arg id "$id" 'select(.id == $id)' 2>/dev/null | sed -n 1p)"
+  [ -n "$cur" ] || { c_err "cel decide: $id was already answered or dropped" >&2; return 1; }
+  # and, for an answer by option and label, still asking what it asked when read
+  if [ -n "$label" ]; then
+    now="$(jq -r --argjson n "$n" '.options[$n - 1].label // ""' <<< "$cur")"
+    [ "$now" = "$label" ] || { c_err "$(_decide_label_changed "$id" "$n" "$now" "$label")" >&2; return 1; }
+  fi
   _inbox_append "$f" "$(jq -nc --arg id "$(date +%s%N)" --arg ts "$(date -Is)" --arg ref "$id" \
     --arg by "$by" --arg k "$field" --arg v "$value" --argjson x "$extra" \
     '{id: $id, ts: $ts, kind: "resolution", ref: $ref, by: $by, to: "owner", message: ("resolved by " + $by)} + {($k): $v} + $x')"
@@ -791,8 +806,8 @@ _decide_close_locked() {
 }
 
 _decide_answer() {
-  [ $# -ge 2 ] || die "usage: cel decide answer <id> <option-number|\"free text\"|--text <text>> [--by who]"
-  local id="$1" ans="" by="" free=0 a; shift
+  [ $# -ge 2 ] || die "usage: cel decide answer <id> <option-number|\"free text\"|--text <text>|--option <n> [--label <text>]> [--by who]"
+  local id="$1" ans="" by="" label="" free=0 a; shift
   # An answer the owner gave in Focus Flow is recorded by the decide bridge's
   # own pass, in-process (_decide_answer_as_owner) - never from a command line.
   for a in "$@"; do
@@ -810,15 +825,17 @@ _decide_answer() {
   while [ $# -gt 0 ]; do
     case "$1" in
       --by) by="$2"; shift 2 ;;
+      --label) label="${2:-}"; [ -n "$label" ] || die "cel decide answer: --label takes the label shown beside the option"; shift 2 ;;
       *) die "cel decide answer: unknown argument '$1'" ;;
     esac
   done
+  [ -z "$label" ] || [ "$free" -eq 2 ] || die "cel decide answer: --label goes with --option <n> - the label shown beside that number"
   local rec; rec="$(_decide_find "$id")"
   [ -n "$rec" ] || die "cel decide answer: no open owner decision with id $id"
   # a refusal is die's line, captured here: printed as die prints it
   by="$(_decide_by answer "$rec" "$by")" || { printf '%s\n' "$by"; exit 1; }
   local via; via="$(_decide_via answer)" || { printf '%s\n' "$via"; exit 1; }
-  _decide_answer_record "$rec" "$by" "$free" "$ans" "" "$(_decide_via_json "$via")"
+  _decide_answer_record "$rec" "$by" "$free" "$ans" "" "$(_decide_via_json "$via")" "$label"
 }
 
 # THE OWNER'S ANSWER IN FOCUS FLOW (lib/decide_bridge.sh). Not a cel decide
@@ -843,8 +860,8 @@ _decide_answer_as_owner() { # <id> --option <n>|--text <text> <answer-id>
     "$(jq -nc --arg a "$aid" '{via: "focus_flow", answer_id: $a}')"
 }
 
-_decide_answer_record() { # <record> <by> <free: 0|1 text|2 option> <answer> <" via ..."> <extra-json>
-  local rec="$1" by="$2" free="$3" ans="$4" id
+_decide_answer_record() { # <record> <by> <free: 0|1 text|2 option> <answer> <" via ..."> <extra-json> [option label]
+  local rec="$1" by="$2" free="$3" ans="$4" label="${7:-}" id
   id="$(jq -r .id <<< "$rec")"
   # All digits is an option number only when that option exists; otherwise
   # it is the answer itself ("2026"). --text says so outright.
@@ -853,6 +870,7 @@ _decide_answer_record() { # <record> <by> <free: 0|1 text|2 option> <answer> <" 
     case "$ans" in *[!0-9]*) die "cel decide answer: --option takes a number" ;; esac
     text="$(jq -r --argjson n "$ans" 'if $n >= 1 then (.options[$n - 1].label // empty) else empty end' <<< "$rec")"
     [ -n "$text" ] || die "cel decide answer: decision $id has no option $ans"
+    [ -z "$label" ] || [ "$text" = "$label" ] || die "$(_decide_label_changed "$id" "$ans" "$text" "$label")"
   elif [ "$free" -eq 0 ]; then
     case "$ans" in
       *[!0-9]*) ;;
@@ -861,7 +879,7 @@ _decide_answer_record() { # <record> <by> <free: 0|1 text|2 option> <answer> <" 
     esac
   fi
   local title; title="$(jq -r .title <<< "$rec")"
-  _decide_close "$rec" "$by" answer "$text" "ANSWER to \"$title\": $text (decision $id, from $by$5)" "$6"
+  _decide_close "$rec" "$by" answer "$text" "ANSWER to \"$title\": $text (decision $id, from $by$5)" "$6" "$ans" "$label"
 }
 
 _decide_drop() {

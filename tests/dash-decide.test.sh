@@ -129,6 +129,31 @@ test_dash_option_with_a_stale_label_is_refused() {
   _dd_down
 }
 
+# ...and a re-ask that lands AFTER the server's own check, while its `cel
+# decide answer` runs, is refused there: the label goes along (--label) and
+# is checked again under the mailbox lock. Held here, so the re-ask lands in
+# that window every time.
+test_dash_a_reask_during_the_answer_is_refused_by_cel_decide() {
+  _dd_boot
+  local lk p i
+  exec {lk}>>"$T/inbox/alpha.decide.lock"; flock "$lk"
+  # (the request goes without the lock's descriptor, which would hold it)
+  ( exec {lk}>&-; _dd_post "{\"id\":\"$ID\",\"action\":\"answer\",\"option\":2,\"label\":\"glossy\"}" -H "x-cel-csrf: $TOKEN" > "$T/code" ) &
+  p=$!
+  for i in $(seq 1 100); do pgrep -f "decide answer $ID --option 2" >/dev/null && break; sleep 0.1; done
+  pgrep -f "decide answer $ID --option 2" >/dev/null || { echo "the server never ran cel decide answer"; exec {lk}>&-; wait "$p"; _dd_down; return 1; }
+  # the asker's re-ask, as `cel decide ask` appends it: option 2 is flat now
+  jq -nc --arg ref "$ID" --arg ts "$(date -Is)" --arg id "$(date +%s%N)" \
+    '{title: "pick a style", message: "pick a style", asker: "alpha-orch", recommended: null, prs: [], topic: "owner",
+      options: [{label: "glossy", tradeoff: "pretty"}, {label: "flat", tradeoff: "quick"}],
+      id: $id, ts: $ts, to: "owner", from: "alpha-orch", kind: "update", ref: $ref}' >> "$T/inbox/alpha.jsonl"
+  exec {lk}>&-
+  wait "$p"
+  assert_eq "$(cat "$T/code")" 409 || { _dd_down; return 1; }
+  assert_eq "$("$CEL_ROOT/bin/cel" decide list --json 2>/dev/null | jq -r .id)" "$ID" || { _dd_down; return 1; }
+  _dd_down
+}
+
 # Two tabs answering the same decision at once: one wins, the asker hears once.
 test_dash_concurrent_answers_resolve_once() {
   _dd_boot

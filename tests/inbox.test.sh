@@ -70,6 +70,44 @@ test_inbox_count_is_the_recipients_backlog() {
   rm -rf "$CEL_INBOX_DIR"
 }
 
+# AN AGENT READS ITS OWN MAIL. `read --for` someone else moves their cursor
+# (their mail is gone before they see it), watch prints it, wait holds their
+# one waiter's lock and count reports their backlog: an agent - its CEL_ROLE,
+# or the one its launch carries - names only its own mailbox. Core's own is
+# root's. A person's shell, with no agent launch above it, keeps --for.
+test_inbox_for_is_an_agents_own_mailbox_only() {
+  _inbox_sandbox
+  _cel_inbox send root "for root only" --workspace demo >/dev/null 2>&1
+  _cel_inbox send w1 "for w1" --workspace demo >/dev/null 2>&1
+  local sub out
+  for sub in read count wait watch; do
+    out="$(CEL_ROLE=solo CEL_INBOX_ME=w1 timeout 10 "$CEL_ROOT/bin/cel" inbox "$sub" --for root --workspace demo 2>&1; echo "rc=$?")"
+    assert_contains "$out" "cel inbox $sub: --for root is not this agent's mailbox (w1)" || { rm -rf "$CEL_INBOX_DIR"; return 1; }
+    assert_contains "$out" "rc=1" || { rm -rf "$CEL_INBOX_DIR"; return 1; }
+  done
+  out="$(CEL_ROLE=core timeout 10 "$CEL_ROOT/bin/cel" inbox read --for w1 --workspace demo 2>&1; echo "rc=$?")"
+  assert_contains "$out" "--for w1 is not this agent's mailbox (root)" || { rm -rf "$CEL_INBOX_DIR"; return 1; }
+  # nothing of root's was read: no cursor moved, its mail still waits
+  [ -z "$(find "$CEL_INBOX_DIR" -name '*.cursor')" ] || { echo "a refused read moved a cursor"; rm -rf "$CEL_INBOX_DIR"; return 1; }
+  # its own, however it is spelled; core's root
+  assert_contains "$(CEL_ROLE=solo CEL_INBOX_ME=w1 _cel_inbox read --for W1 --workspace demo 2>/dev/null)" "for w1" || { rm -rf "$CEL_INBOX_DIR"; return 1; }
+  assert_eq "$(CEL_ROLE=core _cel_inbox count --for root --workspace demo 2>/dev/null)" 1 || { rm -rf "$CEL_INBOX_DIR"; return 1; }
+  # the LAUNCH says who it is: a shell that exports another mailbox and drops
+  # its role is still the agent its launch made (a fixture proc root)
+  local P; P="$(mktemp -d)"
+  out="$(mkdir -p "$P/$BASHPID" "$P/4242"
+    printf '%s\0' CEL_ROLE=solo CEL_INBOX_ME=w1 > "$P/4242/environ"
+    printf '4242 (omp) S 1 1 1' > "$P/4242/stat"
+    printf '%s\0' HOME=/h > "$P/$BASHPID/environ"
+    printf '%s (bash) S 4242 1 1' "$BASHPID" > "$P/$BASHPID/stat"
+    CEL_PROC_DIR="$P" CEL_INBOX_ME=root "$CEL_ROOT/bin/cel" inbox read --for root --workspace demo 2>&1; echo "rc=$?")"
+  rm -rf "$P"
+  assert_contains "$out" "--for root is not this agent's mailbox (w1)" || { rm -rf "$CEL_INBOX_DIR"; return 1; }
+  # a person's own shell reads for anyone, as before
+  assert_contains "$(_cel_inbox read --for root --workspace demo)" "for root only" || { rm -rf "$CEL_INBOX_DIR"; return 1; }
+  rm -rf "$CEL_INBOX_DIR"
+}
+
 # The message body survives quoting hostile enough to break a shell append.
 test_inbox_survives_quotes_and_newlines() {
   _inbox_sandbox

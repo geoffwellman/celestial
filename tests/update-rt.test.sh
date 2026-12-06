@@ -74,6 +74,7 @@ EOS
   _update_reapply() { printf 'reapply\n' >>"$LOG"; }
   _update_components() { return 0; }
   _update_components_fresh() { return 0; }
+  _update_safety_settings() { return 0; }
   _update_stale_gateway_env() { :; }
   _update_stale_orchestrators() { :; }
   _update_stale_agents() { :; }

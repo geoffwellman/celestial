@@ -337,6 +337,8 @@ pub fn watch(ctx: &Ctx, args: &[String]) -> i32 {
     }
     if who.is_empty() {
         who = ctx.me().to_string();
+    } else if let Some(e) = ctx.for_refused("watch", &who) {
+        return crate::die(&e);
     }
     // ONE WATCH PER PARENT AND READER, by a lock: a short wait covers the
     // old watcher still exiting; anything holding it after that is a live
@@ -468,6 +470,8 @@ pub fn wait(ctx: &Ctx, args: &[String]) -> i32 {
     }
     if who.is_empty() {
         who = ctx.me().to_string();
+    } else if let Some(e) = ctx.for_refused("wait", &who) {
+        return crate::die(&e);
     }
     let ws = ctx.ws(ws);
     let lock_path = PathBuf::from(runtime_dir())
