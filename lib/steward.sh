@@ -1439,6 +1439,25 @@ _steward_install() { # [--interval MIN] [--remove]
   fi
 }
 
+# THE RISK CHECKPOINT'S LABELS (lib/checkpoint.sh checkpoint_label_tick), for
+# every workspace with a checkpoint record: what happened to each call, the
+# owner's answers read back as labels, and once a day per product one card
+# asking him to confirm yesterday's calls. Hourly (CEL_STEWARD_CHECKPOINT_
+# LABELS_SECS); best effort - a fact it cannot read now it reads next time,
+# so it never ends the tick. It merges, closes and holds nothing.
+_steward_checkpoint_labels() {
+  (
+    # shellcheck source=lib/checkpoint.sh
+    . "${BASH_SOURCE[0]%/*}/checkpoint.sh"
+    local ws wsdir
+    for ws in $(registry_names 2>/dev/null); do
+      wsdir="$(registry_path "$ws" 2>/dev/null)" || continue
+      [ -d "$(checkpoint_dir "$wsdir")" ] || continue
+      checkpoint_label_tick "$wsdir" || c_warn "steward: the risk checkpoint's labelling did not finish in $ws - it runs again next time"
+    done
+  ) || true
+}
+
 # Is this box behind its latest release? The steward is the only thing that
 # asks on its own, so it is also the only thing that can tell the dashboard:
 # the marker file it writes here is what the dash build chip reads per request,

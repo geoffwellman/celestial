@@ -271,6 +271,10 @@ cel - the celestial plane
   cel checkpoint show <repo>#<pr> | list [--product p]
                                 the calls recorded: their floors, signals
                                 and points (docs/checkpoint.md)
+  cel checkpoint labels [--product p]
+                                the owner's labels on the calls (a daily card
+                                per product) and the counts the gate uses:
+                                matches, cautious misses, unlabelled
   cel review sync               (a PR's reviewer, in its own checkout) move the
                                 checkout to the PR's current head: fetched
                                 from the forge, checked out detached, printed;

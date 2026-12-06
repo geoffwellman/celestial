@@ -38,20 +38,78 @@ For now the checkpoint only **records**. A call changes nothing:
 - `cel checkpoint record <repo>#<n>` makes and records the call on an open PR
   that is not landing yet. The steward or a person can run it.
 
-Recording starts the checkpoint's learning clock. Next come labelling each
-call against what really happened, the gate that decides when a product's
-calls are good enough to act on, and then live mode, where land calls merge
-by themselves and ask and block calls become decision cards. None of that is
-switched on yet.
+Recording starts the checkpoint's learning clock. Each call is then labelled
+against what really happened, by you, once a day ([Labels](#labels)). Next
+come the gate that decides when a product's calls are good enough to act on,
+and then live mode, where land calls merge by themselves and ask and block
+calls become decision cards. Neither is switched on yet.
 
 ## Commands
 
     cel checkpoint record widget#7          # make and record the call on #7's head
     cel checkpoint show widget#7            # every call recorded for #7, one per head
     cel checkpoint list --product shop      # the latest calls (all products without --product)
+    cel checkpoint labels --product shop    # your labels and the counts the gate uses
 
-`show` and `list` take `--json`. `record` and `show` take `--workspace NAME`
-outside a workspace directory.
+`show`, `list` and `labels` take `--json`. `record`, `show`, `list` and
+`labels` take `--workspace NAME` outside a workspace directory.
+
+## Labels
+
+Most PRs land by the product agent's own `cel pr land`, so what you would
+have done does not exist for them. Each call is labelled instead:
+
+1. **What happened** is worked out from the forge and git, for each call's
+   head, and recorded as a line of kind `outcome` beside the call (the call
+   itself is never edited):
+   - landed at the head called, with no changes asked for after the call:
+     **land** ("landed unchanged");
+   - changes asked for after the call (a forge review, or a recorded
+     `cel pr review ... changes`), or a later head landed: **ask** ("landed
+     after changes");
+   - closed without landing: **block** ("closed");
+   - a revert of its merge on the base branch within 14 days (a commit saying
+     `This reverts commit <the merge>`, or `Revert "... (#<n>)"`): **block**
+     ("reverted").
+
+   A PR still open has no outcome yet. A landed one stays open to a revert
+   for 14 days; a later line for the same call wins.
+2. **One card a day per product.** The steward files one decision card
+   (`cel decide`) holding every call made before today that has an outcome
+   and was on no card, each prefilled with its outcome. The first card holds
+   every call recorded so far. The cards of one product share a group key
+   (`checkpoint-labels:<product>`), so the decision list shows them as one.
+   A call whose PR is still open waits for a later card.
+3. **Your answer is the label.** Answer **Confirm all** (recommended) and
+   every call takes its prefilled outcome. To correct some, answer in words,
+   for example `confirm, except widget#12 block, #14 skip`: each
+   `<repo>#<n>` named with `land`, `ask` or `block` takes that label, `skip`
+   leaves it unlabelled, and every call not named takes its prefilled
+   outcome. **Leave them unlabelled**, or dropping the card, labels nothing.
+   The steward reads the answer within the hour and writes one line of kind
+   `label` per call: `label`, `by` and `via` (how you answered: dashboard,
+   shell, Focus Flow or core), `at`, `note` (your answer) and `card`. A call
+   is on one card only; it is not asked again.
+
+**Unlabelled calls count for nothing**, rather than counting as matches.
+`cel checkpoint labels` shows, per product, the calls of the last 90 days
+with what happened and your label, and the counts the gate will use:
+
+- **matches**: the call equals your label;
+- **cautious misses**: it asked or blocked, you landed (in all, and in the
+  last 50 labelled);
+- **unsafe misses**: it called land, you labelled ask or block;
+- **risky PRs caught**: labelled ask or block and not called land, split into
+  **score-decided** (no floor fired: in the gate) and **floor-caught**
+  (reported only);
+- **correct blocks**, and the **unlabelled**.
+
+Resets and replay on a rules change come with the gate itself.
+
+The steward's labelling step runs every hour
+(`CEL_STEWARD_CHECKPOINT_LABELS_SECS`, default 3600); the card itself is
+filed once a day. It only reads the forge and git and writes the record and
+the card: it never merges, closes or holds a PR.
 
 ## What is judged
 
@@ -229,12 +287,19 @@ nothing new. A new push is a new head and gets its own line.
 Not read yet, and recorded as `null` until the work that provides them lands:
 coverage, CI reruns at the head, flaky tests, blocking findings fixed, the
 author's owned files, the handover's assumptions and size estimate, a
-contradicted decision, and `scope_drift`. The label (what really happened)
-and the result (match, cautious miss, unsafe miss) are later lines in the
-same file.
+contradicted decision, and `scope_drift`.
 
-Agents read the records freely, through `cel checkpoint show` and `list` or
-the file itself. Only the two writers write them: `cel pr land`'s record step
-and `cel checkpoint record`. The guard refuses an agent's edit or shell write
-under `<ws>/.cel/checkpoint/`, so no agent can rewrite the call its own PR
-got.
+Later lines in the same file, never editing a call ([Labels](#labels)):
+`outcome` (what happened: `outcome`, `happened`, `final`, `evidence`,
+`merged_at`, `merged_head`), `card` (the day's card: its decision id, `day`
+and its calls with their prefilled outcomes), `label` (`label`, `by`, `via`,
+`at`, `note`, `card`) and `answer` (that a card's answer was read). Outcome
+and label lines carry the call's `id`, and a later one for the same call wins. The result
+(match, cautious miss, unsafe miss) is computed from the call and its label
+by `cel checkpoint labels`, not stored.
+
+Agents read the records freely, through `cel checkpoint show`, `list` and
+`labels` or the file itself. Only its writers write them: `cel pr land`'s
+record step, `cel checkpoint record` and the steward's labelling step. The
+guard refuses an agent's edit or shell write under `<ws>/.cel/checkpoint/`, so
+no agent can rewrite the call its own PR got, or its label.

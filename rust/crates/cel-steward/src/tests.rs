@@ -28,6 +28,7 @@ fn steps_run_in_the_bash_ticks_order() {
             "blocked_agents",
             "mail_sweep",
             "page_feedback",
+            "checkpoint_labels",
             "update_check",
             "ready_tickets",
             "quota",
@@ -62,6 +63,10 @@ fn steps_run_in_the_bash_ticks_order() {
             ("rex_upgrade", Gate::Due("1800", "rex-upgrade")),
             ("gc", Gate::Gc),
             ("box", Gate::Gc),
+            (
+                "checkpoint_labels",
+                Gate::Every(Some(("CEL_STEWARD_CHECKPOINT_LABELS_SECS", "3600")))
+            ),
             ("update_check", Gate::Due("86400", "cel-update-check")),
             (
                 "ready_tickets",

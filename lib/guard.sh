@@ -1365,8 +1365,9 @@ _guard_ws_local_write() { # <command> -> 0 when a piece writes a workspace.local
   _guard_shell_writes_to _guard_ws_local_target "$1"
 }
 
-# THE RISK CHECKPOINT'S RECORD IS WRITTEN BY ITS TWO WRITERS ONLY (lib/
-# checkpoint.sh): `cel pr land`'s record step and `cel checkpoint record`.
+# THE RISK CHECKPOINT'S RECORD IS WRITTEN BY ITS OWN WRITERS ONLY (lib/
+# checkpoint.sh): `cel pr land`'s record step, `cel checkpoint record` and the
+# steward's labelling step (outcomes, cards and the owner's labels).
 # <ws>/.cel/checkpoint/ - the calls the checkpoint learns from, append-only
 # and keyed by head - is refused to every agent's edit tools and to a shell
 # command that writes there (a redirect into it, or a file-changing command
@@ -1378,7 +1379,7 @@ _guard_ws_local_write() { # <command> -> 0 when a piece writes a workspace.local
 _guard_checkpoint_path() { # <absolute path> -> 0 when it is the workspace's record folder or in it
   [[ "$1" =~ ^(.*)/\.cel/checkpoint(/.*)?$ ]] && [ -f "${BASH_REMATCH[1]}/workspace.yaml" ]
 }
-_GUARD_CHECKPOINT_DENY='deny the risk checkpoint'"'"'s calls (<ws>/.cel/checkpoint/) are written only by cel pr land and cel checkpoint record - read them with cel checkpoint show|list'
+_GUARD_CHECKPOINT_DENY='deny the risk checkpoint'"'"'s calls and labels (<ws>/.cel/checkpoint/) are written only by cel pr land, cel checkpoint record and the steward'"'"'s labelling step - read them with cel checkpoint show|list|labels'
 _guard_checkpoint_target() { # <word> <dirs, tab-separated> -> 0 when the word reaches the record folder
   local w="$1" d head last
   local -a ds
