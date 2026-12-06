@@ -370,6 +370,66 @@ test_backlog_agent_that_shed_its_role_is_refused() {
   rm -rf "$T"
 }
 
+# A CUT ANCESTRY: an agent that unset CEL_ROLE and detached from its launch
+# (setsid, reparented to init) has no launch above it, so cel_agent_role
+# finds no role. If it kept any of its identity it is refused, never taken
+# for a person; if it shed everything, the verb cannot tell it from one - so
+# the guard refuses the seat's and builder's verbs to agents by role,
+# whatever wraps them.
+test_backlog_detached_agent_is_not_a_person() {
+  _bl_fixture
+  _ready_item one b1
+  # The launch above this process carries no role: init is its parent.
+  mkdir -p "$CEL_PROC_DIR/$PPID"
+  : > "$CEL_PROC_DIR/$PPID/environ"
+  printf '%s (bash) S 1 1 1' "$PPID" > "$CEL_PROC_DIR/$PPID/stat"
+  local out v
+  for v in CEL_PRODUCT=shop CEL_INBOX_ME=shop-orch CEL_TEAM_MEMBER=shop-login-qa; do
+    if out="$( (cd "$W" && unset CEL_ROLE && export "${v?}" && _launch_unmirrored_cmd_backlog ready b1) 2>&1)"; then
+      echo "a detached agent with $v and no role signed off as a person"; return 1
+    fi
+    assert_contains "$out" "this process carries $v but no agent role - an agent acts as the one it was launched as, never as a person; nothing recorded"
+    if out="$( (cd "$W" && unset CEL_ROLE && export "${v?}" && _launch_unmirrored_cmd_backlog drop b1 --why x) 2>&1)"; then
+      echo "a detached agent with $v dropped as a person"; return 1
+    fi
+  done
+  assert_eq "$(_item b1 | jq -c '[.status, .ready.by]')" '["ready","owner"]'
+  # Shed of everything it is a person to cel backlog; the guard is what
+  # refuses it, in every wrapper.
+  (
+    source "$CEL_ROOT/lib/guard.sh"
+    local c r
+    for r in solo orchestrator root core other; do
+      for c in 'env -u CEL_ROLE setsid -f cel backlog ready b1' 'env -i setsid cel backlog accept b1 --pr web#1 --head x' \
+               'nohup cel backlog add --title x' 'bash -c "cel backlog drop b1 --why x"'; do
+        case "$(guard_classify "$r" "$c")" in deny*) ;; *) echo "the guard let $r run: $c"; exit 1 ;; esac
+      done
+    done
+  )
+  rm -rf "$T"
+}
+
+# New criteria are not the ones signed off: editing them on an item past
+# proposed puts it back to proposed with its sign-off cleared, and says so.
+test_backlog_editing_criteria_clears_the_sign_off() {
+  _bl_fixture
+  local out
+  _ready_item one b1
+  _orch take b1 >/dev/null
+  _b edit b1 --title "one, renamed" >/dev/null
+  assert_eq "$(_item b1 | jq -c '[.status, .ready.by]')" '["building","owner"]'
+  _b edit b1 --acceptance-file "$(_crit "it works")" >/dev/null    # the same criteria
+  assert_eq "$(_item b1 | jq -c '[.status, .ready.by]')" '["building","owner"]'
+  out="$(_b edit b1 --acceptance-file "$(_crit "it works" "it is fast")")"
+  assert_contains "$out" "b1 edited (proposed) - its acceptance changed, so its sign-off is cleared"
+  assert_eq "$(_item b1 | jq -c '[.status, .ready, (.acceptance | map(.text))]')" '["proposed",null,["it works","it is fast"]]'
+  assert_eq "$(tail -1 "$W/.cel/products/shop/backlog.log.jsonl" | jq -c '[.op, .note, .set]')" \
+    '["update","acceptance changed: the sign-off is cleared (it was building)",["acceptance","ready","status"]]'
+  if out="$(_orch built b1)"; then echo "built an item whose criteria were never signed off"; return 1; fi
+  assert_contains "$(_b ready b1)" "b1 is ready to build"
+  rm -rf "$T"
+}
+
 test_backlog_accept_judges_the_current_head() {
   _bl_fixture
   local out

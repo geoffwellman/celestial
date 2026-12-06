@@ -432,7 +432,16 @@ _backlog_seat() { # <wsdir> <product> <verb>
     "") ;;
     *) _backlog_refuse_role "$p" "$verb" "$who" "$role" ;;
   esac
-  # A person's own shell.
+  # A person's own shell. A process that still carries an agent's identity
+  # but no role is an agent that shed it (env -u CEL_ROLE, detached from its
+  # launch by setsid), not a person - nothing vouches for it. One that shed
+  # everything cannot be told apart here; the guard refuses these verbs to
+  # every agent but a lead, whatever wraps them (lib/guard.sh
+  # _guard_backlog_verb), and no agent may write workspace.local.yaml.
+  local v
+  for v in CEL_PRODUCT CEL_INBOX_ME CEL_TEAM CEL_TEAM_ROLE CEL_TEAM_MEMBER; do
+    [ -z "${!v:-}" ] || _backlog_fail "cel backlog $verb: this process carries $v=${!v} but no agent role - an agent acts as the one it was launched as, never as a person; nothing recorded"
+  done
   if [ "$(ws_people_json "$wsdir")" = "[]" ]; then _BL_BY=owner; return 0; fi
   me="$(ws_me "$wsdir")"
   [ -n "$me" ] || _backlog_fail "cel backlog $verb: a process with no agent role is not the owner when people: is declared and this login has no me: (workspace.local.yaml) - nothing recorded"
@@ -794,8 +803,17 @@ _backlog_do_edit() {
   [ "$set" != '{}' ] || _backlog_fail "cel backlog edit: nothing to change - pass --title, --why, --why-file or --acceptance-file"
   item="$(_backlog_get "$BL_WS" "$BL_P" edit "${BL_POS[0]}")" || exit 1
   _backlog_status_in "$item" edit proposed ready building built accepted rejected
-  out="$(_backlog_set edit "$item" "$set")" || exit 1
-  _backlog_said "$out" "$(jq -r '"\(.id) edited (\(.status))"' <<<"$out")"
+  # New criteria are not the ones signed off: the item goes back to proposed,
+  # its sign-off cleared, and the seat signs the new ones off with `ready`.
+  local note="" was
+  was="$(jq -r .status <<<"$item")"
+  if [ "$was" != proposed ] && [ -n "$BL_ACC_FILE" ] \
+     && ! jq -e --argjson s "$set" '.acceptance == $s.acceptance' <<<"$item" >/dev/null; then
+    set="$(jq -c '. + {status: "proposed", ready: null}' <<<"$set")"
+    note="acceptance changed: the sign-off is cleared (it was $was)"
+  fi
+  out="$(_backlog_set edit "$item" "$set" "$note")" || exit 1
+  _backlog_said "$out" "$(jq -r --arg n "$note" '"\(.id) edited (\(.status))" + (if $n != "" then " - its acceptance changed, so its sign-off is cleared: sign the new criteria off with cel backlog ready \(.id)" else "" end)' <<<"$out")"
 }
 
 _backlog_do_rank() {

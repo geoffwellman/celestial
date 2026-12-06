@@ -53,12 +53,14 @@ A criterion without an `id` gets `a1`, `a2` and so on.
   - the product's lead agent (`CEL_ROLE=lead`, launched for that product, mailbox `<p>-lead`);
   - a person, from their own shell. With no `people:` in `workspace.yaml`, that person is the owner and is recorded as `owner`. With `people:`, it is the person this login names (`me:` in `workspace.local.yaml`), if they hold `product-lead` for the product (recorded by id) or `owner` (recorded as `<id> (owner)`).
 - **The builder** is the product's own solo agent, `<p>-orch` or one of its lanes. A person's shell is refused here: ask the builder by `cel inbox send <p>-orch`.
-- Core and every other agent role are refused every write. An agent's write is checked against the launch that started it, as for `cel team`.
-- The agent guard refuses any agent's direct write to the store: an edit tool, or a shell command that writes there. Reading the file stays open.
+- Core and every other agent role are refused every write. An agent's write is checked against the launch that started it, as for `cel team`. A process with no agent role that still carries an agent's identity (`CEL_PRODUCT`, `CEL_INBOX_ME`, a team member's variables) is refused, not taken for a person.
+- The agent guard backs this up by verb, because an agent that sheds its role and detaches from its launch (`env -u CEL_ROLE setsid -f ...`) looks like a person to `cel backlog`. Whatever wraps the call (`env`, `setsid`, `nohup`, `bash -c`, a path to `cel`), the seat's verbs are refused to every agent but a lead, and the builder's to every agent but the product's solo agent and its lanes. No agent may write `workspace.local.yaml`, where `me:` says which person a login is.
+- The agent guard also refuses any agent's direct write to the store: an edit tool, or a shell command that writes there (a redirect, or `sed -i`, `tee`, `rm`, `mv`, `cp` and the like naming it). Reading the file stays open. Like every rule the guard keeps against an agent running as the same user, this is best effort: a write from an interpreter (`python3 -c`, `node -e`) or to a path built from a variable is not caught. Agents' Celestial state elsewhere, such as `.cel/solo-reviews.json`, has no stronger protection. The file backend's own checks are what keep the file a backlog.
 
 ## Lifecycle rules
 
 - `ready` needs at least one acceptance criterion.
+- `edit --acceptance-file` with criteria that differ from the current ones puts an item that is past `proposed` back to `proposed`, with its sign-off cleared (the log says so). The seat signs the new criteria off with `ready`.
 - `take` refuses an item that is not `ready`, and one assigned to another builder.
 - `link` takes a repo of the product's own. `link`, `built` and `release` belong to the builder that took the item.
 - `built` needs a linked PR.
