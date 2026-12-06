@@ -32,7 +32,10 @@ How work ships
 2. Test first where it makes sense, implement, and run the repo's gate from
    the policy block before you push. The suite takes a box-wide lock; if it
    prints `waiting for the suite lock`, wait - never start a second copy.
-   Heavy compiles go through `cel box build-slot -- <cmd>`.
+   Heavy compiles go through `cel box build-slot -- <cmd>`; a whole-workspace
+   or release build, or a full test run, through `cel box offload -- <cmd>`,
+   which runs it in the repo's sandbox when the box cannot afford it (commit
+   first: the sandbox runs the commit).
 3. A change worth a CHANGELOG line goes in `changelog.d/<branch>.md`.
 4. Push the branch and open the PR as your policy block says (ready or
    draft) with `cel pr open <repo> --head <branch> --base <base>

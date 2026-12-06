@@ -1,0 +1,316 @@
+# shellcheck shell=bash
+# HEAVY WORK GOES WHERE THE BOX CAN AFFORD IT. `cel box offload -- <cmd>`
+# runs a heavy command for a checkout either here, in the box's build slot as
+# `cel box build-slot` does, or in the repo's sandbox (Daytona), and always
+# says which and why (docs/sandboxes.md "Offloading heavy work"). The rules,
+# owner-approved 2026-12-06:
+#   - it goes to the sandbox when the command is a known heavy class (a
+#     whole-workspace or release cargo build/test, a repo's full test runner,
+#     gradle, a docker build) or the caller says --heavy; or when the box is
+#     under pressure (MemAvailable under 4 GiB, or every build slot held with
+#     at least one build waiting);
+#   - it stays here when the command is scoped (cargo -p, a test name, one
+#     test file), needs this box (Rex, the dashboard, the gateway, a device,
+#     a secret), or the sandbox cannot take it (Daytona not set up, the
+#     month's spend at its ceiling, the owner stopped the repo's sandbox, or
+#     uncommitted changes that would not reach it).
+# The sandbox half - shipping the commit, the run, the ledger row - is the
+# runtime's `cel sandbox offload`; every run is booked with its reason.
+[ -n "${_CEL_OFFLOAD:-}" ] && return 0
+_CEL_OFFLOAD=1
+# shellcheck source=lib/common.sh
+. "${BASH_SOURCE[0]%/*}/common.sh"
+# shellcheck source=lib/boxguard.sh
+. "${BASH_SOURCE[0]%/*}/boxguard.sh"
+
+# The pressure line: MemAvailable under it sends work away (box.offload_available_mb).
+offload_min_avail_mb() { _boxguard_box_cfg OFFLOAD_AVAIL_MB offload_available_mb 4096; }
+
+# The program a command line really runs: past `env`, `VAR=value` words,
+# `time`, `nice`, `nohup` and `timeout <secs>`. Prints its index in "$@".
+_offload_prog_at() {
+  local i=1 n=$# w
+  while [ "$i" -le "$n" ]; do
+    w="${!i}"
+    case "$w" in
+      env|time|nice|nohup|command|exec) i=$((i + 1)) ;;
+      timeout) i=$((i + 2)) ;;
+      -*|*=*) i=$((i + 1)) ;;
+      *) break ;;
+    esac
+  done
+  printf '%s' "$i"
+}
+
+# The program and its first word, never its arguments: what the ledger and
+# the decision line name (`cargo test`, `bash tests/run.sh`).
+offload_what() {
+  local at; at="$(_offload_prog_at "$@")"
+  local prog="${!at:-}" next=$((at + 1)) w=""
+  w="${!next:-}"
+  case "$w" in -*|*=*|'') w="" ;; esac
+  [[ "$w" =~ ^[A-Za-z0-9._/-]{1,64}$ ]] || w=""
+  printf '%s%s' "${prog##*/}" "${w:+ $w}"
+}
+
+# A secret named on the line: why (never the word itself), or nothing.
+_offload_secret() {
+  local w u
+  for w in "$@"; do
+    u="${w^^}"
+    case "$u" in
+      *TOKEN*|*SECRET*|*PASSWORD*|*PASSWD*|*API_KEY*|*APIKEY*|*PRIVATE_KEY*|*ACCESS_KEY*)
+        printf 'a secret (a token, key or password variable)'; return 0 ;;
+      *.SSH*|*.GIT-CREDENTIALS*|*.NETRC*|*/.ENV|.ENV|*/.ENV.*|*CREDENTIALS.JSON*|*/.AWS*|*GCLOUD*)
+        printf 'a credentials file'; return 0 ;;
+    esac
+  done
+  return 1
+}
+
+# Why the command needs this box, or nothing.
+_offload_box_only() {
+  local why at prog w s=" $* "
+  if why="$(_offload_secret "$@")"; then printf 'it names %s, and keys never go into a sandbox' "$why"; return 0; fi
+  at="$(_offload_prog_at "$@")"; prog="${!at:-}"; prog="${prog##*/}"
+  case "$prog" in
+    rex|herdr|tmux|screen) printf 'it drives this box'\''s Rex or terminal sessions'; return 0 ;;
+    cel|cel-agent) printf 'it is a cel command (agents, mail, the dashboard and the gateway live on this box)'; return 0 ;;
+    systemctl|journalctl|loginctl) printf 'it drives this box'\''s services'; return 0 ;;
+    ssh|scp|sftp|rsync|gh|tea|wrangler|cloudflared|aws|gcloud|az|op|vault|kubectl|npx-publish)
+      printf 'it needs credentials, and keys never go into a sandbox'; return 0 ;;
+    adb|fastboot|xcrun|ios-deploy|lsusb|emulator|idevice*) printf 'it needs a device attached to this box'; return 0 ;;
+  esac
+  case "$s" in
+    *" git push "*|*" git fetch "*|*" git pull "*|*" npm publish "*|*" cargo publish "*)
+      printf 'it needs credentials, and keys never go into a sandbox'; return 0 ;;
+    *" docker run "*|*" docker exec "*|*" docker compose "*|*" docker ps "*|*" docker start "*|*" docker stop "*)
+      printf 'it drives this box'\''s Docker'; return 0 ;;
+  esac
+  for w in "$@"; do
+    case "$w" in
+      /dev/null|/dev/stdout|/dev/stderr) ;;
+      /dev/*) printf 'it needs a device of this box (%s)' "$w"; return 0 ;;
+      *localhost*|*127.0.0.1*|*'[::1]'*|*0.0.0.0*) printf 'it reaches a service on this box (localhost: the gateway, the dashboard)'; return 0 ;;
+      *tools/dash*) printf 'it needs the live dashboard'; return 0 ;;
+    esac
+  done
+  return 1
+}
+
+# "scoped<TAB>why", "heavy<TAB>why" or "plain<TAB>" for a command line.
+offload_classify() {
+  local at prog sub w i after=0
+  at="$(_offload_prog_at "$@")"; prog="${!at:-}"
+  # `sh -c '<line>'` / `bash -c`: the line it runs, word by word.
+  case "${prog##*/}" in
+    sh|bash|dash|zsh)
+      i=$((at + 1))
+      if [ "${!i:-}" = "-c" ]; then
+        i=$((at + 2)); local -a words; read -ra words <<<"${!i:-}"
+        offload_classify "${words[@]}"; return
+      fi
+      # bash <script> args: the script is the program
+      at=$((at + 1)); prog="${!at:-}" ;;
+  esac
+  local -a rest=("${@:$((at + 1))}")
+  case "${prog##*/}" in
+    cargo)
+      sub="${rest[0]:-}"
+      [ "$sub" = nextest ] && sub="nextest ${rest[1]:-}"
+      local release=0 ws=0 filter=""
+      for ((i = 1; i < ${#rest[@]}; i++)); do
+        w="${rest[$i]}"
+        [ "$sub" = "nextest run" ] && [ "$i" -eq 1 ] && continue
+        if [ "$after" -eq 1 ]; then case "$w" in -*) ;; *) filter="a test name after --" ;; esac; continue; fi
+        case "$w" in
+          --) after=1 ;;
+          -p|--package|-p*|--package=*) printf 'scoped\tit is scoped to one package (%s)' "${w%%=*}"; return ;;
+          --test|--lib|--bin|--example|--bench|--test=*|--bin=*|--example=*|--bench=*|--doc)
+            printf 'scoped\tit is scoped to one target (%s)' "${w%%=*}"; return ;;
+          --release|-r) release=1 ;;
+          --workspace|--all) ws=1 ;;
+          --manifest-path|--target|--target-dir|--features|-F|-j|--jobs|--profile|--color|--message-format|-Z) i=$((i + 1)) ;;
+          -*) ;;
+          *) case "$sub" in test|"nextest run"|bench) filter="a test name ($w)" ;; esac ;;
+        esac
+      done
+      if [ -n "$filter" ]; then printf 'scoped\tit is scoped to %s' "$filter"; return; fi
+      case "$sub" in
+        build|test|bench|"nextest run")
+          if [ "$release" -eq 1 ]; then printf 'heavy\ta heavy class: a release cargo %s' "$sub"
+          elif [ "$ws" -eq 1 ]; then printf 'heavy\ta heavy class: a whole-workspace cargo %s' "$sub"
+          else printf 'heavy\ta heavy class: cargo %s of the whole package or workspace' "$sub"; fi
+          return ;;
+      esac
+      if [ "$release" -eq 1 ]; then printf 'heavy\ta heavy class: a release cargo %s' "$sub"; return; fi
+      printf 'plain\t'; return ;;
+    gradle|gradlew)
+      for w in "${rest[@]}"; do
+        case "$w" in --tests|--tests=*) printf 'scoped\tit is scoped to one test (--tests)'; return ;; esac
+      done
+      printf 'heavy\ta heavy class: a gradle build'; return ;;
+    docker)
+      case "${rest[0]:-} ${rest[1]:-}" in
+        "build "*|"buildx build"|"image build") printf 'heavy\ta heavy class: a docker build'; return ;;
+      esac
+      printf 'plain\t'; return ;;
+    run.sh)
+      for w in "${rest[@]}"; do
+        case "$w" in
+          --no-lock|--list) ;;
+          *) printf 'scoped\tit is scoped to one test file or filter (%s)' "$w"; return ;;
+        esac
+      done
+      case "$prog" in
+        tests/run.sh|./tests/run.sh|*/tests/run.sh) printf "heavy\ta heavy class: the repo's full test runner"; return ;;
+      esac
+      printf 'plain\t'; return ;;
+    make|just)
+      case "${rest[0]:-}" in
+        test|check|ci) [ ${#rest[@]} -eq 1 ] && { printf "heavy\ta heavy class: the repo's full test runner (%s %s)" "${prog##*/}" "${rest[0]}"; return; } ;;
+      esac
+      printf 'plain\t'; return ;;
+    npm|pnpm|yarn|bun)
+      local -a targs=()
+      case "${rest[0]:-} ${rest[1]:-}" in
+        "test "*) targs=("${rest[@]:1}") ;;
+        "run test") targs=("${rest[@]:2}") ;;
+        *) printf 'plain\t'; return ;;
+      esac
+      for w in "${targs[@]}"; do
+        case "$w" in -*) ;; *) printf 'scoped\tit is scoped to one test file or filter (%s)' "$w"; return ;; esac
+      done
+      printf "heavy\ta heavy class: the repo's full test runner (%s test)" "${prog##*/}"; return ;;
+    pytest|py.test)
+      for w in "${rest[@]}"; do case "$w" in -*) ;; *) printf 'scoped\tit is scoped to one test file or filter (%s)' "$w"; return ;; esac; done
+      for w in "${rest[@]}"; do case "$w" in -k) printf 'scoped\tit is scoped to a test filter (-k)'; return ;; esac; done
+      printf "heavy\ta heavy class: the repo's full test runner (pytest)"; return ;;
+    go)
+      [ "${rest[0]:-}" = test ] && [ "${rest[*]}" = "test ./..." ] && { printf "heavy\ta heavy class: the repo's full test runner (go test ./...)"; return; }
+      printf 'plain\t'; return ;;
+  esac
+  printf 'plain\t'
+}
+
+# Why the box is under pressure, or nothing (status 1).
+offload_pressure() {
+  local avail swap line held slots waiting
+  read -r avail swap <<<"$(boxguard_read)"
+  line="$(offload_min_avail_mb)"
+  if [ "${avail:--1}" -ge 0 ] && [ "$avail" -lt "$line" ]; then
+    printf 'the box is under pressure: %s GB free, under the %s GB line' "$(_boxguard_gb "$avail")" "$(_boxguard_gb "$line")"
+    return 0
+  fi
+  slots="$(boxguard_build_slots)"; [ "$slots" -ge 1 ] || slots=1
+  held="$(boxguard_slots_held "$(_boxguard_slot_dir)" "$slots")"
+  if [ "$held" -ge "$slots" ]; then
+    waiting="$(boxguard_slot_waiters)"
+    if [ "$waiting" -ge 1 ]; then
+      printf 'the box is under pressure: the build slot is held and %s wait for it' "$waiting"
+      return 0
+    fi
+  fi
+  return 1
+}
+
+_offload_say() { printf 'cel box offload: %s\n' "$*" >&2; }
+
+cmd_offload() { # [flags] -- <command...>
+  local heavy=0 local_=0 dry=0 noslot=0 repo="" provider="" timeout="" image="" to=""
+  local -a arts=()
+  while [ $# -gt 0 ]; do
+    case "$1" in
+      --heavy) heavy=1 ;;
+      --local) local_=1 ;;
+      --dry-run) dry=1 ;;
+      --no-slot) noslot=1 ;;
+      --repo) repo="${2:-}"; shift ;;
+      --provider) provider="${2:-}"; shift ;;
+      --timeout) timeout="${2:-}"; shift ;;
+      --image) image="${2:-}"; shift ;;
+      --artifact) arts+=("${2:-}"); shift ;;
+      --artifact-to) to="${2:-}"; shift ;;
+      --) shift; break ;;
+      -h|--help)
+        cat <<'TXT'
+usage: cel box offload [--heavy|--local] [--repo PATH] [--provider daytona] [--timeout S]
+                       [--artifact PATH]... [--artifact-to DIR] [--image I] [--no-slot] [--dry-run] -- <command...>
+Runs a heavy command here (in the build slot) or in the repo's sandbox, and says which and why.
+TXT
+        return 0 ;;
+      *) die "cel box offload: unknown option '$1' (the command goes after --)" ;;
+    esac
+    shift
+  done
+  [ $# -gt 0 ] || die "usage: cel box offload [--heavy|--local] [options] -- <command...>"
+  [ -n "$provider" ] || provider="$(cel_config_get sandbox offload_provider 2>/dev/null || true)"
+  provider="${provider:-daytona}"
+  local subdir="" top
+  if [ -z "$repo" ]; then
+    top="$(git rev-parse --show-toplevel 2>/dev/null)" || top=""
+    subdir="$(git rev-parse --show-prefix 2>/dev/null)" || subdir=""
+    repo="$top"
+  fi
+  subdir="${subdir%/}"
+
+  # The decision: where, and why.
+  local where=here why cls cwhy box
+  local what; what="$(offload_what "$@")"
+  IFS=$'\t' read -r cls cwhy <<<"$(offload_classify "$@")"
+  if box="$(_offload_box_only "$@")"; then why="it needs this box: $box"
+  elif [ "$local_" -eq 1 ]; then why="--local: the caller keeps it here"
+  elif [ "$heavy" -eq 1 ]; then where=sandbox why="--heavy: the caller says it is heavy"
+  elif [ "$cls" = scoped ]; then why="$cwhy"
+  elif [ "$cls" = heavy ]; then where=sandbox why="$cwhy"
+  elif why="$(offload_pressure)"; then where=sandbox
+  else why="not a heavy class and the box is not under pressure"
+  fi
+  if [ "$where" = sandbox ]; then
+    local nope="" dirty js errf; errf="$(mktemp)"
+    if [ -z "$repo" ]; then nope="it is not run in a git checkout"
+    elif dirty="$(git -C "$repo" status --porcelain --untracked-files=no 2>/dev/null | wc -l)" && [ "$dirty" -gt 0 ]; then
+      nope="$dirty uncommitted change(s) would not reach the sandbox, which runs $(git -C "$repo" rev-parse --short HEAD) - commit them to offload"
+    elif ! js="$("$CEL_ROOT/bin/cel" sandbox offload check --provider "$provider" --repo "$repo" --workspace "${CEL_INBOX_WS:--}" 2>"$errf")"; then
+      nope="the sandbox runtime could not be asked: $(tail -1 "$errf")"
+    elif [ "$(jq -r '.ok' <<<"$js" 2>/dev/null || true)" != true ]; then
+      nope="$(jq -r '.why // empty' <<<"$js" 2>/dev/null || true)"
+      nope="${nope:-the sandbox runtime gave no answer it could read}"
+    fi
+    rm -f "$errf"
+    if [ -n "$nope" ]; then where=here why="wanted the sandbox ($why), but $nope"; fi
+  fi
+  local how="build slot"; [ "$noslot" -eq 1 ] && how="directly"
+  if [ "$where" = sandbox ]; then _offload_say "sandbox ($provider) - $why"
+  else _offload_say "here ($how) - $why"; fi
+  [ "$dry" -eq 1 ] && return 0
+
+  local owner="${CEL_INBOX_ME:-offload}" rc=0 t0
+  if [ "$where" = sandbox ]; then
+    local rep; rep="$(mktemp)"
+    local -a args=(--provider "$provider" --repo "$repo" --subdir "$subdir" --why "$why" --what "$what"
+                   --owner "$owner" --workspace "${CEL_INBOX_WS:--}" --report "$rep")
+    [ -n "$timeout" ] && args+=(--timeout "$timeout")
+    [ -n "$image" ] && args+=(--image "$image")
+    [ -n "$to" ] && args+=(--artifact-to "$to")
+    local a; for a in "${arts[@]}"; do args+=(--artifact "$a"); done
+    "$CEL_ROOT/bin/cel" sandbox offload run "${args[@]}" -- "$@" || rc=$?
+    # Nothing ran there: it runs here instead, said so.
+    if [ -s "$rep" ] && [ "$(jq -r '.started' "$rep" 2>/dev/null)" = false ]; then
+      why="wanted the sandbox ($why), but it could not run it: $(jq -r '.error // "no reason given"' "$rep" 2>/dev/null || true)"
+      _offload_say "here ($how) - $why"
+      rm -f "$rep"
+    else
+      rm -f "$rep"
+      return "$rc"
+    fi
+  fi
+  rc=0; t0="$(date +%s)"
+  if [ "$noslot" -eq 1 ]; then "$@" || rc=$?
+  else cmd_build_slot "$@" || rc=$?; fi
+  if [ -n "$repo" ] && ! "$CEL_ROOT/bin/cel" sandbox offload record --repo "$repo" --why "$why" --what "$what" \
+      --owner "$owner" --exit "$rc" --took "$(( $(date +%s) - t0 ))" >/dev/null 2>&1; then
+    _offload_say "the run was not booked in the spend ledger (no sandbox runtime?)"
+  fi
+  return "$rc"
+}

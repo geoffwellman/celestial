@@ -828,7 +828,8 @@ box_diag() { # -> at most two lines; always exits 0
 }
 
 cmd_box() { # space [--json] | diag | docker-safety | sweep-docker [--dry-run]
-  # (build-slot and budget are dispatched by bin/cel to lib/boxguard.sh and lib/budget.sh)
+  # (build-slot, offload and budget are dispatched by bin/cel to lib/boxguard.sh,
+  # lib/offload.sh and lib/budget.sh)
   local verb="${1:-space}"
   shift || true
   case "$verb" in
@@ -851,7 +852,7 @@ cmd_box() { # space [--json] | diag | docker-safety | sweep-docker [--dry-run]
         1:--dry-run) _box_sweep_docker 1 ;;
         *) die "cel box sweep-docker: want only --dry-run" ;;
       esac ;;
-    *) die "cel box: unknown subcommand '$verb' (want space, diag, docker-safety, sweep-docker, build-slot or budget)" ;;
+    *) die "cel box: unknown subcommand '$verb' (want space, diag, docker-safety, sweep-docker, build-slot, offload or budget)" ;;
   esac
 }
 

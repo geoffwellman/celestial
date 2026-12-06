@@ -9,6 +9,12 @@
 //! its `ts`. 0 when the provider's time is not metered, and on a charge
 //! booked before charges carried it.
 //!
+//! `run`, on a row `cel box offload` booked, is that run: where it ran
+//! (`sandbox` or `here`), why, what (the program and its first word, never
+//! its arguments), the repo, the commit, its exit code and how long it took
+//! (`took`, seconds). A sandbox run's row is its compute charge (kind
+//! `compute`); a run kept here is kind `offload`, sandbox `-`, USD 0.
+//!
 //! A torn last line (a writer that died mid-append) is skipped as unfinished.
 
 use serde::{Deserialize, Serialize};
@@ -32,6 +38,28 @@ pub struct Entry {
     pub requests: u64,
     #[serde(default)]
     pub secs: u64,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub run: Option<Run>,
+}
+
+/// One `cel box offload` run (lib/offload.sh, offload.rs).
+#[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq)]
+pub struct Run {
+    /// `sandbox` or `here`.
+    #[serde(rename = "where")]
+    pub place: String,
+    /// The deciding reason, as `cel box offload` said it.
+    pub why: String,
+    /// The program and its first word (`cargo test`); never its arguments.
+    pub what: String,
+    pub repo: String,
+    #[serde(default)]
+    pub commit: String,
+    /// Its exit code; -1 when it ran but no code came back.
+    pub exit: i64,
+    /// Wall-clock seconds.
+    #[serde(default)]
+    pub took: u64,
 }
 
 impl Entry {
@@ -48,6 +76,7 @@ impl Entry {
             tokens: 0,
             requests: 0,
             secs: 0,
+            run: None,
         }
     }
 }

@@ -273,6 +273,7 @@ mod tests {
             tokens: 0,
             requests: 0,
             secs,
+            run: None,
         }
     }
 

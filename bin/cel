@@ -517,6 +517,11 @@ cel - the celestial plane
                                 (build.slots), CARGO_BUILD_JOBS = half the cores
                                 (renamed: cel host, cel budget and cel build-slot
                                 still work, with a warning, until v0.7)
+  cel box offload [--heavy|--local] -- <cmd>
+                                run a heavy command here (in the build slot) or
+                                in the repo's sandbox (Daytona): heavy classes
+                                and a box under pressure go away, scoped and
+                                box-only ones stay; it says which and why
   cel agent list --orchestrators [--json]
   cel agent tail <orch> [--json] [--follow] | send <orch> <message>
   cel inbox receipt <id> [--json]
@@ -604,6 +609,7 @@ case "${1:-help}" in
   box)      shift
             case "${1:-}" in
               build-slot) shift; . "$CEL_ROOT/lib/boxguard.sh"; cmd_build_slot "$@" ;;
+              offload) shift; . "$CEL_ROOT/lib/offload.sh"; cmd_offload "$@" ;;
               budget) shift; . "$CEL_ROOT/lib/budget.sh"; cmd_budget "$@" ;;
               *) . "$CEL_ROOT/lib/box.sh"; cmd_box "$@" ;;
             esac;;

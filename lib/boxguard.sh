@@ -237,6 +237,36 @@ _boxguard_slot_holders() { # <dir> <slots> -> "pid P since HH:MM in DIR: LABEL" 
   done
 }
 
+# Who waits for a slot: `wait-<pid>`, the same record as a holder's, written
+# when a build starts waiting and removed when it gets one. Counted only
+# while that process lives (pid and start time); a record a waiter that died
+# left behind is removed as it is counted.
+boxguard_slot_waiters() { # [dir] -> how many builds wait for a slot now
+  local dir="${1:-$(_boxguard_slot_dir)}" f pid start n=0
+  for f in "$dir"/wait-*; do
+    [ -f "$f" ] || continue
+    IFS=$'\t' read -r pid start _ <"$f" 2>/dev/null || { rm -f -- "$f"; continue; }
+    if [[ "$pid" =~ ^[0-9]+$ ]] && [ "$(_boxguard_pid_start "$pid")" = "$start" ]; then
+      n=$((n + 1))
+    else
+      rm -f -- "$f"
+    fi
+  done
+  printf '%s\n' "$n"
+}
+
+# How many of the slots are held now.
+boxguard_slots_held() { # [dir] [slots]
+  local dir="${1:-$(_boxguard_slot_dir)}" slots="${2:-$(boxguard_build_slots)}" i fd n=0
+  for ((i = 0; i < slots; i++)); do
+    [ -e "$dir/slot-$i.lock" ] || continue
+    exec {fd}>"$dir/slot-$i.lock" || continue
+    if flock -n "$fd"; then :; else n=$((n + 1)); fi
+    exec {fd}>&-
+  done
+  printf '%s\n' "$n"
+}
+
 cmd_build_slot() { # [--] <cmd...>
   [ "${1:-}" = "--" ] && shift
   [ $# -gt 0 ] || die "usage: cel box build-slot -- <command...>   (one heavy build at a time across the box)"
@@ -244,7 +274,7 @@ cmd_build_slot() { # [--] <cmd...>
   # wrapping cargo) already holds a slot through its caller; waiting for
   # another would deadlock at one slot.
   if [ -n "${CEL_BUILD_SLOT_HELD:-}" ]; then "$@"; return; fi
-  local dir slots i fd="" said=0 held line label hf
+  local dir slots i fd="" said=0 held line label hf wf=""
   dir="$(_boxguard_slot_dir)"; mkdir -p "$dir" || die "build-slot: cannot create $dir"
   slots="$(boxguard_build_slots)"; [ "$slots" -ge 1 ] || slots=1
   label="${CEL_BUILD_SLOT_LABEL:-${1##*/}}"; label="${label//[^A-Za-z0-9 ._+-]/_}"; label="${label:0:80}"
@@ -252,6 +282,7 @@ cmd_build_slot() { # [--] <cmd...>
     for ((i = 0; i < slots; i++)); do
       exec {fd}>"$dir/slot-$i.lock" || continue
       if flock -n "$fd"; then
+        [ -n "$wf" ] && rm -f -- "$wf"
         [ -n "${CARGO_BUILD_JOBS:-}" ] || export CARGO_BUILD_JOBS="$(boxguard_cargo_jobs)"
         hf="$dir/slot-$i.holder"
         # The command inherits the descriptor, so the slot is held exactly as
@@ -272,6 +303,8 @@ cmd_build_slot() { # [--] <cmd...>
       while IFS= read -r line; do held+="${held:+; }$line"; done < <(_boxguard_slot_holders "$dir" "$slots")
       printf 'build-slot: waiting for a build slot (%s in use box-wide%s) - not starting a second heavy build\n' "$slots" "${held:+, held by $held}" >&2
       said=1
+      wf="$dir/wait-$BASHPID"
+      _boxguard_slot_record "$wf" "$BASHPID" "$label"
     fi
     sleep "${CEL_BUILD_SLOT_POLL:-2}"
   done

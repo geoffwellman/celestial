@@ -57,6 +57,28 @@ set -uo pipefail
 
 CEL_ROOT="$(cd "$(dirname "$(readlink -f "${BASH_SOURCE[0]}")")/.." && pwd)"
 export CEL_ROOT
+# THE SUITE MAY RUN AWAY FROM THIS BOX (opt-in): `--offload`, or
+# CEL_TEST_OFFLOAD=1, hands the run to `cel box offload`, which runs it in
+# the repo's sandbox or keeps it here, and says which and why
+# (docs/sandboxes.md "Offloading heavy work"). A full run goes as heavy; a
+# filtered one is the offload's to judge (scoped: here). Kept here, it runs
+# directly, never in the build slot - the suite's own cargo takes that slot.
+# The run it starts has neither, so it never offloads again.
+_suite_offload="${CEL_TEST_OFFLOAD:-}"
+_suite_args=()
+for _suite_a in "$@"; do
+  if [ "$_suite_a" = --offload ]; then _suite_offload=1; else _suite_args+=("$_suite_a"); fi
+done
+if [ "$_suite_offload" = 1 ]; then
+  unset CEL_TEST_OFFLOAD
+  _suite_heavy=(--heavy)
+  for _suite_a in "${_suite_args[@]}"; do
+    case "$_suite_a" in --no-lock|--list) ;; *) _suite_heavy=() ;; esac
+  done
+  cd "$CEL_ROOT" || exit 2
+  exec "$CEL_ROOT/bin/cel" box offload --no-slot "${_suite_heavy[@]}" --repo "$CEL_ROOT" -- bash tests/run.sh "${_suite_args[@]}"
+fi
+unset _suite_offload _suite_args _suite_a
 # test-only seams are honoured only when this is set
 export CEL_TESTING=1
 # `cel fleet` caches its document; a suite that mutates a fixture and
