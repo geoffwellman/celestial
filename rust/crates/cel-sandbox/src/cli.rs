@@ -45,7 +45,7 @@ const USAGE: &str = "usage: cel sandbox <op> ...
   image    push --provider daytona [--timeout S] [--candidate]   (builds the agent snapshot; agent and
            offload creates boot it - not one built with --candidate, until a plain push names it)
   provider-check --provider daytona   (read-only: what the account answers; makes and spends nothing)
-  offload  check --provider P --repo PATH [--workspace W]
+  offload  check --provider P --repo PATH [--workspace W] [--image I]
            run --provider P --repo PATH --why TEXT --what LABEL [--subdir D] [--owner O] [--workspace W]
                [--artifact PATH]... [--artifact-to DIR] [--timeout S] [--image I] [--report FILE] -- <argv...>
            record --repo PATH --why TEXT --what LABEL --exit N --took S [--owner O]
@@ -386,7 +386,11 @@ ws_sandbox_allows "$d" "$3""#;
 /// boots the agent snapshot (`image push`: the one general image, which
 /// builds Celestial) unless `--image` names one, never the platform's
 /// default; a job keeps the default unless it names one.
-fn boot_image(image: Option<String>, provider: &str, purpose: &str) -> Result<Option<String>> {
+pub(crate) fn boot_image(
+    image: Option<String>,
+    provider: &str,
+    purpose: &str,
+) -> Result<Option<String>> {
     match (image, provider, purpose) {
         (None, "daytona", "agent" | crate::offload::PURPOSE) => {
             crate::daytona::image::agent_image()
@@ -1290,12 +1294,13 @@ async fn offload(a: &Args) -> Out {
     };
     match a.pos.first().map(String::as_str) {
         Some("check") => {
-            a.only(&["provider", "repo", "workspace"])?;
+            a.only(&["provider", "repo", "workspace", "image"])?;
             let repo = repo(a)?;
             let c = offload::check(
                 a.need("provider")?,
                 &repo.display().to_string(),
                 a.one("workspace").unwrap_or("-"),
+                a.one("image"),
             )
             .await?;
             ok(json!({

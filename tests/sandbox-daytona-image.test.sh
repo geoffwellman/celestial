@@ -112,6 +112,33 @@ test_daytona_image_agent_and_offload_creates_boot_it_and_jobs_do_not() {
   rm -rf "$T"
 }
 
+# `cel box offload` on Daytona boots the agent snapshot, so its route line is
+# honest about it: with none pushed and none named, it says here and why, and
+# nothing is made at Daytona; with one named or pushed, the sandbox.
+test_daytona_image_offload_with_no_snapshot_stays_here_and_says_so() {
+  _di || return 1
+  local l rc
+  git init -q -b main "$T/repo" && printf 'one\n' >"$T/repo/README" && git -C "$T/repo" add README \
+    && git -C "$T/repo" -c user.email=t@t -c user.name=t commit -qm one || return 1
+  _offroute() { (cd "$T/repo" && "$CEL_ROOT/bin/cel" box offload --provider daytona --heavy "$@" -- cargo build 2>&1) | grep -m1 '^cel box offload: '; }
+  l="$(_offroute --dry-run)"
+  assert_contains "$l" "here (build slot)" || return 1
+  assert_contains "$l" "no agent snapshot is registered with Daytona" || return 1
+  # A run with none goes here from its first line, and makes nothing there.
+  rc=0; (cd "$T/repo" && "$CEL_ROOT/bin/cel" box offload --provider daytona --heavy --no-slot -- true) >"$T/out" 2>"$T/err" || rc=$?
+  assert_eq "$rc" 0 || { cat "$T/err"; return 1; }
+  assert_contains "$(head -1 "$T/err")" "cel box offload: here (directly)" || { cat "$T/err"; return 1; }
+  assert_eq "$(_calls '.method == "POST" and .path == "/sandbox"')" 0 || { echo "a sandbox was made with no snapshot"; return 1; }
+  # --image names one: the sandbox.
+  l="$(_offroute --dry-run --image my-own)"
+  assert_contains "$l" "sandbox (daytona)" || return 1
+  # A pushed one: the sandbox.
+  _cel sandbox image push --provider daytona >"$T/out" 2>"$T/err" || { echo "push failed: $(cat "$T/err")"; return 1; }
+  l="$(_offroute --dry-run)"
+  assert_contains "$l" "sandbox (daytona)" || return 1
+  rm -rf "$T"
+}
+
 # A candidate (an unmerged Dockerfile, say) is built and named, and boots only
 # where --image names it: the snapshot sandboxes boot by default is untouched
 # until a plain push of that Dockerfile, which finds it built.

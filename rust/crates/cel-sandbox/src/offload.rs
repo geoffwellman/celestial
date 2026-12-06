@@ -3,9 +3,10 @@
 //!
 //! * [`check`]: may this repo's heavy command go to a sandbox of `provider`
 //!   now? Not when the provider is not set up, the month's paid spend is at
-//!   its ceiling, the workspace turned sandboxes off, or the owner stopped
-//!   the repo's sandbox: a sandbox he stops stays stopped, and a stop its
-//!   provider made on its own counts as his.
+//!   its ceiling, the workspace turned sandboxes off, the owner stopped
+//!   the repo's sandbox (a sandbox he stops stays stopped, and a stop its
+//!   provider made on its own counts as his), or there is no live one and
+//!   no snapshot to make one from.
 //! * [`run`]: one sandbox per repo (`purpose` `offload`, the repo its host
 //!   checkout), used again while it lives: a running one at once, one this
 //!   host stopped for idleness resumed. The checkout's commit goes in as a
@@ -118,7 +119,15 @@ fn sandboxes(provider: &str, repo: &str) -> Vec<Receipt> {
     v
 }
 
-pub async fn check(provider: &str, repo: &str, workspace: &str) -> Result<Check> {
+/// `image` is the caller's `--image`: with no live sandbox to use, a new one
+/// needs a snapshot to boot (`--image`, `CEL_SANDBOX_DAYTONA_IMAGE` or the
+/// pushed one), and with none the work stays here, said so.
+pub async fn check(
+    provider: &str,
+    repo: &str,
+    workspace: &str,
+    image: Option<&str>,
+) -> Result<Check> {
     match provider {
         "daytona" if !crate::daytona::configured() => {
             return no(format!(
@@ -191,10 +200,16 @@ pub async fn check(provider: &str, repo: &str, workspace: &str) -> Result<Check>
             }
         }
     }
+    let sandbox = running.or(stopped);
+    if sandbox.is_none() {
+        if let Err(e) = crate::cli::boot_image(image.map(String::from), provider, PURPOSE) {
+            return no(e.0);
+        }
+    }
     Ok(Check {
         ok: true,
         why: String::new(),
-        sandbox: running.or(stopped),
+        sandbox,
     })
 }
 
@@ -253,7 +268,7 @@ pub async fn run(o: &Opts<'_>) -> Outcome {
 async fn run_in(o: &Opts<'_>, out: &mut Outcome) -> Result<()> {
     let repo = o.repo.display().to_string();
     out.commit = crate::cli::git_out(o.repo, &["rev-parse", "--verify", "HEAD^{commit}"])?;
-    let c = check(o.provider, &repo, o.workspace).await?;
+    let c = check(o.provider, &repo, o.workspace, o.image.as_deref()).await?;
     if !c.ok {
         bail!("{}", c.why);
     }
