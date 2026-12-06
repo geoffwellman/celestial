@@ -151,10 +151,10 @@ jobs:
     needs: [plan, runtime]
     if: github.event_name != 'schedule'
     runs-on: ubicloud-standard-2
-    # Measured 10-12.5 minutes each (the suite step 9-11.5 of them, two files
-    # at a time, balanced by tests/shard-times.txt and longest file first);
-    # about twice that, so a slow runner passes and a hung one does not sit
-    # for the 6-hour default.
+    # Measured 9-14 minutes each (Dec 2026, two files at a time, balanced by
+    # tests/shard-times.txt, longest file first). The floor is guard.test.sh,
+    # 10-13 minutes on its own; about twice that, so a slow runner passes and
+    # a hung one does not sit for the 6-hour default.
     timeout-minutes: 25
     strategy:
       # every shard reports, so one red run shows every failure
