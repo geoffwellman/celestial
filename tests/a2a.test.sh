@@ -446,3 +446,49 @@ EOS
   jq -e '.on == false' "$XDG_DATA_HOME/cel/a2a/config.json" >/dev/null || { _done; return 1; }
   _done
 }
+
+# CEL UPDATE TREATS THE A2A UNIT AS IT DOES THE SANDBOX UNITS: written only
+# where they are (a runtime with the sandbox jobs), stopped where they are
+# parked - and stopped on a rollback to a checkout that has no unit at all,
+# where a running one would crash-loop on a runtime with no `cel a2a-serve`.
+test_a2a_cel_update_writes_the_unit_only_beside_the_sandbox_units_and_parks_it_on_a_rollback() {
+  T="$(mktemp -d)"
+  export CEL_SYSTEMD_DIR="$T/units"
+  mkdir -p "$T/bin" "$T/units" "$XDG_DATA_HOME/cel/a2a" "$XDG_DATA_HOME/cel/bin/current" "$T/old/systemd"
+  printf '{"on": true, "port": 7790, "workspace": "demo"}\n' >"$XDG_DATA_HOME/cel/a2a/config.json"
+  # a runtime with neither the sandbox jobs nor a2a-serve
+  printf '#!/bin/sh\nexit 2\n' >"$XDG_DATA_HOME/cel/bin/current/cel"
+  chmod +x "$XDG_DATA_HOME/cel/bin/current/cel"
+  cat >"$T/bin/systemctl" <<EOS
+#!/usr/bin/env bash
+printf '%s\n' "\$*" >>"$T/systemctl.log"
+case "\$*" in
+  *is-active*) cat "$T/state" 2>/dev/null || echo inactive ;;
+  *is-enabled*) [ "\$(cat "$T/state" 2>/dev/null)" = active ] ;;
+  *"enable --now"*) echo active >"$T/state" ;;
+  *"disable --now"*) echo inactive >"$T/state" ;;
+esac
+EOS
+  chmod +x "$T/bin/systemctl"
+  echo active >"$T/state"
+  # the box has the unit from a version with A2A
+  echo '# the installed unit' >"$T/units/cel-a2a.service"
+  # cel update's pass on that runtime: the other steps are not under test
+  (
+    PATH="$T/bin:$PATH"
+    source "$CEL_ROOT/lib/update.sh"
+    _update_config_sections() { :; }; rt_ensure() { return 0; }; sandbox_units_park() { :; }
+    boxguard_wd_update_note() { :; }; _update_disk_units() { :; }; install_decide_bridge_units() { :; }
+    sandbox_image_ensure() { :; }; _update_archive_ledgers() { :; }
+    _update_reconcile
+  ) >"$T/out" 2>&1
+  [ "$(cat "$T/units/cel-a2a.service")" = '# the installed unit' ] || { echo "the pass wrote the unit where the sandbox units are parked"; cat "$T/out"; rm -rf "$T"; return 1; }
+  grep -qx -- '--user disable --now cel-a2a.service' "$T/systemctl.log" || { cat "$T/out" "$T/systemctl.log"; rm -rf "$T"; return 1; }
+  # a rollback's pass runs this code in a checkout with no systemd/cel-a2a.service
+  echo active >"$T/state"; : >"$T/systemctl.log"
+  ( PATH="$T/bin:$PATH"; source "$CEL_ROOT/lib/install.sh"; CEL_ROOT="$T/old"; setup_a2a_unit --defer-restart ) >"$T/out" 2>&1
+  grep -qx -- '--user disable --now cel-a2a.service' "$T/systemctl.log" || { echo "a rollback left the unit running"; cat "$T/out" "$T/systemctl.log"; rm -rf "$T"; return 1; }
+  [ "$(cat "$T/units/cel-a2a.service")" = '# the installed unit' ] || { rm -rf "$T"; return 1; }
+  jq -e '.on == true' "$XDG_DATA_HOME/cel/a2a/config.json" >/dev/null || { echo "parking switched it off for good"; rm -rf "$T"; return 1; }
+  rm -rf "$T"
+}

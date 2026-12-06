@@ -32,9 +32,14 @@ cel a2a status
 * `cel a2a off` stops the service; tasks are kept. `cel a2a on` again starts
   it where it left off.
 
-`cel a2a on` writes `on: true` to the service's config and starts the unit;
-every `cel update` keeps the unit running exactly while it is on (and stops
-it on a rollback to a runtime without it). The unit is
+`cel a2a on` writes `on: true` to the service's config and starts the unit.
+`cel setup` and `cel update` install the unit beside the sandbox units (a
+`cel update` only on a runtime that has their jobs) and keep it running
+exactly while it is on, so a box that never ran `cel a2a on` has the unit
+file and no running service. Where the sandbox units are stopped, on a
+runtime without `cel a2a-serve`, and on a rollback to a version without A2A,
+the unit is stopped and disabled - its config kept, so updating forward
+starts it again. The unit is
 `~/.config/systemd/user/cel-a2a.service`, running
 `~/.local/share/cel/bin/current/cel a2a-serve`; its log is
 `journalctl --user -u cel-a2a`.

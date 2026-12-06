@@ -60,10 +60,11 @@ _update_runtime() { # <previous commit>
 # checkout wants, judged from the box's state, and is a no-op when the box
 # already has it: the runtime (built only when `current` is not the
 # checkout's); the sandbox units (rewritten only when they or their key file
-# differ) - or, on a runtime without their jobs, stopped; core's A2A unit
-# (setup_a2a_unit: running exactly while the owner has it on); the persistent
-# Rust units (each restarted at most once, only when the runtime they were
-# last started for is not `current`, or its files changed); the watchdog note;
+# differ) and beside them core's A2A unit (setup_a2a_unit: running exactly
+# while the owner has it on) - or, on a runtime without their jobs, both
+# stopped and nothing written; the persistent Rust units (each restarted at
+# most once, only when the runtime they were last started for is not
+# `current`, or its files changed); the watchdog note;
 # the disk timers' drop-ins (rewritten only when they differ); the decide
 # bridge's timer (written and enabled only when its units differ -
 # install_decide_bridge_units); the local-docker image (built only when
@@ -80,12 +81,13 @@ _update_reconcile() {
     rc=1
   fi
   RT_UNITS_STARTED=" " RT_UNITS_STALE=" "
-  setup_a2a_unit --defer-restart || rc=1
   if rt_runtime_has_sandbox "$(rt_bin_dir)/cel"; then
     setup_sandbox_units --defer-restart || rc=1
+    setup_a2a_unit --defer-restart || rc=1
     rt_units_follow_current || rc=1
   else
     sandbox_units_park || rc=1
+    a2a_unit_park "runtime $(rt_runtime_commit 2>/dev/null | cut -c1-12) has no sandbox jobs" || rc=1
   fi
   boxguard_wd_update_note "$(rt_bin_dir)/cel-watchdog"
   _update_disk_units || rc=1
