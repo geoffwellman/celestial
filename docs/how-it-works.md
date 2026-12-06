@@ -33,6 +33,17 @@ The product orchestrator and the solo agent are one role
 small work itself and leads a [feature team](feature-teams.md#feature-teams) when a feature
 needs one.
 
+A product may also have a **lead** (`core/roles/lead.md`), opted into with
+`lead: true` on the product in `workspace.yaml`: a standing agent, pane and
+mailbox `<product>-lead`, started with `cel agent start lead --product <p>`
+(and by `cel ws up` and the steward where the product's agent is
+`orchestrator: auto`). It owns the product's [backlog](backlog.md#the-lead-agent):
+it writes items and their acceptance criteria, ranks them, signs them off for
+the builder and judges what was built, and brings product choices to the
+owner with `cel decide ask`. It never writes code, lands, or starts agents;
+the guard holds it to that (`CEL_ROLE=lead`). Like the product's agent it is
+not counted against the box's helper budget.
+
 `cel agent start core` (also `cel agent start core`) starts
 the box's coordinator: one agent, standing in no workspace, that reads
 `root`'s mail in every workspace, holds cross-product priorities and

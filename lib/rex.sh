@@ -1919,7 +1919,7 @@ cmd_sessions() {
       rex_session_note "$2" "$3" "$4" || return $?
       if [ -n "$4" ] && [ -n "${CEL_REX_RECORD:-}" ] && [ -f "$CEL_REX_RECORD" ]; then
         case "$(jq -r .role "$CEL_REX_RECORD")" in
-          core|orchestrator|solo) _run_sessions_record "$(jq -r .cwd "$CEL_REX_RECORD")" "$4" "$(jq -r '.agent // empty' "$CEL_REX_RECORD")" ;;
+          core|orchestrator|solo|lead) _run_sessions_record "$(jq -r .cwd "$CEL_REX_RECORD")" "$4" "$(jq -r '.agent // empty' "$CEL_REX_RECORD")" ;;
         esac
       fi ;;
     retire-reviewer)

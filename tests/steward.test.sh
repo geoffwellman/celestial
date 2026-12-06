@@ -259,6 +259,43 @@ test_steward_without_home_keys_is_unchanged() {
   rm -rf "$T"
 }
 
+# A PRODUCT'S LEAD is kept up beside its product's agent where the product
+# opts in (lead: true) and that agent is one the steward keeps up
+# (orchestrator: auto) - and nowhere else: no lead: true, or a manual
+# product, starts nothing and says nothing.
+test_steward_keeps_an_opted_in_lead_up_and_leaves_others_alone() {
+  _orch_fixture
+  : > "$T/leads"
+  _steward_launch_lead() { printf '%s %s\n' "$1" "$2" >> "$T/leads"; return "${STUB_LEAD_RC:-0}"; }
+  _steward_orchestrators "$ROSTER" >/dev/null 2>&1
+  assert_eq "$(cat "$T/leads")" "" || { echo "started a lead no product asked for"; rm -rf "$T"; return 1; }
+  # both opt in; only the auto product's lead is the steward's to start
+  sed -i 's/orchestrator: auto}/orchestrator: auto, lead: true}/; s/orchestrator: manual}/orchestrator: manual, lead: true}/' "$T/alpha/workspace.yaml"
+  : > "$T/state"
+  local out; out="$(_steward_orchestrators "$ROSTER" 2>&1)"
+  assert_eq "$(cat "$T/leads")" "bundle alpha" || { rm -rf "$T"; return 1; }
+  assert_contains "$out" "started bundle-lead" || { rm -rf "$T"; return 1; }
+  # once per half hour, like the product agent
+  _steward_orchestrators "$ROSTER" >/dev/null 2>&1
+  assert_eq "$(wc -l < "$T/leads" | tr -d ' ')" "1" || { rm -rf "$T"; return 1; }
+  # a live lead is left alone
+  : > "$T/state"; : > "$T/leads"
+  _steward_orchestrators '{"result":{"agents":[{"name":"bundle-orch","agent_status":"idle","pane_id":"w:p2"},{"name":"bundle-lead","agent_status":"idle","pane_id":"w:p3"}]}}' >/dev/null 2>&1
+  assert_eq "$(cat "$T/leads")" "" || { echo "started a second lead over a live one"; rm -rf "$T"; return 1; }
+  # one that will not start is raised to root, and comes down once the
+  # product no longer asks for a lead
+  : > "$T/state"
+  STUB_LEAD_RC=1 _steward_leads "$ROSTER" >/dev/null 2>&1
+  assert_contains "$(cmd_inbox open --for root --workspace alpha)" "bundle-lead will not start" || { rm -rf "$T"; return 1; }
+  sed -i 's/, lead: true//' "$T/alpha/workspace.yaml"
+  : > "$T/state"; : > "$T/leads"
+  _steward_leads "$ROSTER" >/dev/null 2>&1
+  assert_eq "$(cat "$T/leads")" "" || { rm -rf "$T"; return 1; }
+  ! cmd_inbox open --for root --workspace alpha 2>/dev/null | grep -q 'bundle-lead will not start' \
+    || { echo "the lead start fault stayed open after lead: true went"; rm -rf "$T"; return 1; }
+  rm -rf "$T"
+}
+
 # An open owner card, written the way `cel decide ask` records one.
 _owner_card() { # <ws> <id> <title> <blocks>
   jq -nc --arg id "$2" --arg t "$3" --arg b "$4" \

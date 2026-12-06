@@ -356,6 +356,56 @@ _steward_orchestrators() { # <agents-json>
       fi
     done
   done
+  _steward_leads "$agents_json"
+}
+
+# A PRODUCT'S LEAD IS KEPT UP THE SAME WAY, beside its product's agent:
+# where the product opts in (products[].lead: true) AND its agent is one the
+# steward keeps up (orchestrator: auto, on this login) - ws_lead_wanted, the
+# rule `cel ws up` follows too. Every other product is left alone: nothing is
+# started, said or raised, and a start fault raised while it had a lead comes
+# down. The same half-hour retry window and owner-card quiet as above.
+#
+# The launch is its own function so tests can replace it.
+_steward_launch_lead() { # <product> <workspace>
+  cel agent start lead --product "$1" --workspace "$2" >/dev/null 2>&1
+}
+
+_steward_leads() { # <agents-json>
+  local agents_json="$1" ws wsdir p want live card
+  # An empty roster is no evidence that a lead died (see above).
+  [ "$(printf '%s' "$agents_json" | jq -r '[.result.agents[]?] | length' 2>/dev/null || printf 0)" -gt 0 ] || return 0
+  for ws in $(registry_names); do
+    wsdir="$(registry_path "$ws")" || continue
+    [ -f "$wsdir/workspace.yaml" ] || continue
+    for p in $(ws_product_names "$wsdir"); do
+      want="$(_run_agent_name "$p-lead")"
+      if ! ws_lead_wanted "$wsdir" "$p"; then
+        _steward_clear "$ws" "lead-ensure-$p" \
+          "$ws/$p's lead is not this box's to keep up (no lead: true, its agent is not orchestrator: auto, or it runs on another login) - nothing starts $want"
+        continue
+      fi
+      live="$(printf '%s' "$agents_json" | jq -r --arg n "$want" \
+        '[.result.agents[]? | select(.name == $n)] | length')"
+      [ "$live" = "0" ] || { _steward_clear "$ws" "lead-ensure-$p" "$want is back on the roster"; continue; }
+      _STEWARD_WINDOW=1800 _steward_due "lead-ensure-$ws-$p" || continue
+      if _steward_launch_lead "$p" "$ws"; then
+        c_ok "started $want - $ws/$p has lead: true and orchestrator: auto, and its lead had no live pane (retried at most every 30m)"
+        _steward_clear "$ws" "lead-ensure-$p" "$want was started again"
+      else
+        card="$(_steward_owner_card "$ws" "$want" "$p")"
+        if [ -n "$card" ]; then
+          c_warn "$want will not start for $ws/$p and waits on owner decision ${card%%$'\t'*} - no alert while that card is open"
+          _steward_clear "$ws" "lead-ensure-$p" \
+            "$want will not start, and that waits on open owner decision ${card%%$'\t'*} (${card#*$'\t'}) - no alert while the card is open"
+        else
+          c_err "could not start $want for $ws/$p - cel agent start lead --product $p --workspace $ws (retried at most every 30m)"
+          _steward_raise_on_change "$ws" "lead-ensure-$p" blocked \
+            "steward: $ws/$p has lead: true and orchestrator: auto, and $want will not start - cel agent start lead --product $p --workspace $ws"
+        fi
+      fi
+    done
+  done
 }
 
 # A resumed orchestrator or solo lane without the canonical launch contract (a

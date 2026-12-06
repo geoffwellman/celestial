@@ -937,14 +937,86 @@ test_backlog_verbs_are_refused_by_role_whatever_wraps_them() {
   done
   # A lead agent holds the seat's verbs, and not the builder's.
   for v in 'add --title x' 'ready b1' 'accept b1 --pr web#1 --head x'; do
-    assert_eq "$(CEL_ROLE=lead guard_classify other "cel backlog $v")" allow
+    assert_eq "$(CEL_ROLE=lead CEL_WORKSPACE=/w CEL_PRODUCT=widget guard_classify other "cel backlog $v")" allow
   done
-  _deny "$(CEL_ROLE=lead guard_classify other 'cel backlog take b1')" "lead: take" || return 1
+  _deny "$(CEL_ROLE=lead CEL_WORKSPACE=/w CEL_PRODUCT=widget guard_classify other 'cel backlog take b1')" "lead: take" || return 1
   # Reads are everyone's.
   for r in solo orchestrator root core other; do
     for v in 'list --all --json' 'show b1' 'next' 'sync' 'help'; do
       assert_eq "$(guard_classify "$r" "cel backlog $v")" allow
     done
+  done
+}
+
+# --- a product's lead (CEL_ROLE=lead) ---------------------------------------
+# It owns the backlog and writes nothing else: the seat's verbs, mail, owner
+# questions and reads pass; the builder's backlog verbs, code, forge writes,
+# landing, reviews, agent starts, team verbs and settings are refused,
+# whatever directory it stands in and with no one-off.
+_lead() { # a lead of product widget in $T, standing in its own directory
+  CEL_ROLE=lead CEL_WORKSPACE="$T" CEL_PRODUCT=widget _GUARD_CWD="${CWD:-$T/.cel/products/widget/lead}" "$@"
+}
+test_role_lead_from_launch_env() {
+  _gws; mkdir -p "$T/.cel/products/widget/lead"
+  assert_eq "$(CEL_ROLE=lead guard_role_of "$T/.cel/products/widget/lead")" lead
+  assert_eq "$(CEL_ROLE=lead guard_role_of "$T/repos/widget")" lead
+  rm -rf "$T"
+}
+test_lead_runs_its_seat_verbs_mail_questions_and_reads() {
+  _team_ws
+  local L="$T/.cel/products/widget/lead" c
+  mkdir -p "$L"
+  for c in 'cel backlog add --title "Sign in" --acceptance-file /tmp/a.yaml' 'cel backlog rank b1 1' 'cel backlog ready b1' \
+           "cel backlog accept b1 --pr widget#3 --head $(printf 'a%.0s' {1..40})" 'cel backlog reject b1 --pr widget#3 --head x --note no' \
+           'cel backlog list --json' 'cel inbox read' 'cel inbox send widget-orch "b1 is ready"' \
+           'cel decide ask --title t --option a::b --topic product' 'cel decide list' 'cel decide withdraw 1 --why done' \
+           'cel pr view widget#3 --json' 'cel pr checks widget#3' 'cel ci list widget --sha abc' 'cel fleet' 'cel agent list' \
+           'cel team status login' "git -C $T/repos/widget log --oneline -3" "git -C $T/repos/widget diff main...HEAD" \
+           "cat $T/repos/widget/README.md" "echo notes > $L/b1.md" 'mkdir -p drafts' "printf x > /tmp/lead-scratch"; do
+    assert_eq "$(_lead guard_classify lead "$c")" allow || { echo "refused: $c"; rm -rf "$T"; return 1; }
+  done
+  assert_eq "$(_lead guard_classify_path lead "$L/b1.md")" allow || { rm -rf "$T"; return 1; }
+  assert_eq "$(CWD="$L" _lead guard_classify_path lead notes.md)" allow || { rm -rf "$T"; return 1; }
+  rm -rf "$T"
+}
+test_lead_is_refused_builder_verbs_code_landing_and_agents() {
+  _team_ws
+  local L="$T/.cel/products/widget/lead" c r
+  mkdir -p "$L"
+  for c in 'cel backlog take b1' 'cel backlog link b1 --pr widget#3' 'cel backlog built b1' 'cel backlog release b1 --why x' \
+           'cel pr land widget#3' 'cel solo land widget#3' 'cel here land 3' 'cel pr review widget#3 approved --head x --by y' \
+           'gh pr merge 3' 'gh api -X PUT repos/o/r/pulls/3/merge' 'cel pr open widget --head b --base main --title t --body-file f' \
+           'gh pr create --fill' 'gh pr comment 3 -b hi' 'cel pr close widget#3' 'cel ci rerun widget 9' \
+           "git -C $T/repos/widget commit -m x" "git -C $T/repos/widget push origin HEAD" "cd $T && git commit -am x" \
+           "git -C $T/repos/widget checkout -b x" "echo x > $T/repos/widget/src/a.ts" "sed -i s/a/b/ $T/workspace.yaml" \
+           "rm -rf $T/.cel/teams/login" 'cel agent start solo --product widget' 'cel run orchestrator --product widget' \
+           'cel agent start reviewer --repo widget --pr 3' 'cel agent start lead --product widget --restart' \
+           'herdr agent start x --kind pi' 'herdr pane send-text w:p1 hi' 'cel ws up alpha' \
+           'cel team start login --product widget' 'cel team add login builder' 'cel team event login decision' \
+           'cel mode widget solo' 'cel learn add "x"' 'cel update' 'cel decide answer 1 a' 'cel decide drop 1 --why x' \
+           'cel serve widget' 'cel review sync'; do
+    _deny "$(_lead guard_classify lead "$c")" "lead: $c" || { rm -rf "$T"; return 1; }
+  done
+  # by launch role wherever it stands: in a checkout, at the workspace root
+  for c in "$T/repos/widget" "$T"; do
+    _deny "$(CWD="$c" _lead guard_classify "$(CEL_ROLE=lead guard_role_of "$c")" 'git commit -am x')" "lead at $c: commit" || { rm -rf "$T"; return 1; }
+  done
+  for c in "$T/repos/widget/src/a.ts" "$T/workspace.yaml" "$T/.cel/products/widget/backlog.yaml" "$TD/brief.md"; do
+    _deny "$(_lead guard_classify_path lead "$c")" "lead edits $c" || { rm -rf "$T"; return 1; }
+  done
+  # No one-off: nobody stands over a lead's pane to approve one.
+  for c in 'CEL_GUARD_ALLOW_ONCE=1 git push origin main' 'CEL_GUARD_ALLOW_ONCE=1 cel pr land widget#3'; do
+    ! CEL_ROLE=lead guard_override_honoured lead "$c" || { echo "the one-off covered a lead: $c"; rm -rf "$T"; return 1; }
+  done
+  # A lead with no launch scope stands nowhere: refused everything.
+  _deny "$(CEL_WORKSPACE='' CEL_PRODUCT='' CEL_ROLE=lead guard_classify lead 'cel backlog list')" "lead with no scope" || { rm -rf "$T"; return 1; }
+  rm -rf "$T"
+}
+# The builder does not start its own lead: core (or the owner) does.
+test_a_solo_agent_does_not_start_a_lead() {
+  local c
+  for c in 'cel agent start lead --product widget' 'cel run lead --product widget' 'cel agent restart lead --product widget'; do
+    _deny "$(CEL_ROLE=solo guard_classify solo "$c")" "solo: $c" || return 1
   done
 }
 # WHICH PERSON A LOGIN IS (me:) lives in workspace.local.yaml: no agent
@@ -1036,6 +1108,7 @@ test_hook_guards_member_panes_and_launch_tokens() {
 test_hook_fails_closed_for_a_member_only() {
   local R; R="$(mktemp -d)"
   CEL_ROOT="$R" CEL_ROLE=member _hook /tmp Bash '{"command":"ls"}' && { echo "a broken guard let a member through"; rm -rf "$R"; return 1; }
+  CEL_ROOT="$R" CEL_ROLE=lead _hook /tmp Bash '{"command":"ls"}' && { echo "a broken guard let a lead through"; rm -rf "$R"; return 1; }
   CEL_ROOT="$R" _hook /tmp Bash '{"command":"ls"}' || { echo "a broken guard blocked a non-member"; rm -rf "$R"; return 1; }
   CEL_ROOT="$R" _hook /tmp/reviews/widget-pr-3 Bash '{"command":"git diff origin/main...HEAD","description":"reviews"}' \
     || { echo "a broken guard blocked a reviewer's read: $HOOK_ERR"; rm -rf "$R"; return 1; }
@@ -1073,6 +1146,9 @@ _fv() { # <CEL_ROLE> <cwd: relative to $T, TD, or absolute> <command> -> its ver
   if [ "$r" = member ]; then
     CEL_ROLE=member CEL_WORKSPACE="$T" CEL_TEAM=login CEL_TEAM_ROLE=qa CEL_TEAM_MEMBER=widget-login-qa \
       _GUARD_CWD="$cwd" guard_classify member "$3"
+  elif [ "$r" = lead ]; then
+    # a lead launched for widget, with the scope its launch gives it
+    CEL_ROLE=lead CEL_WORKSPACE="$T" CEL_PRODUCT=widget _GUARD_CWD="$cwd" guard_classify lead "$3"
   else
     CEL_ROLE="$r" _GUARD_CWD="$cwd" guard_classify "$(CEL_ROLE="$r" guard_role_of "$cwd")" "$3"
   fi
@@ -1176,6 +1252,12 @@ test_forge_review_comments_and_reads_are_not_verdicts() {
       v="$(_fv "$r" "${e#*|}" "$c")"
       case "$v" in *cel\ pr\ review*) echo "CEL_ROLE=$r at ${e#*|}: '$c' refused as a verdict"; rm -rf "$T"; return 1 ;; esac
       case "$r:$c" in member:gh\ pr\ *|member:cel\ *|member:tea\ *|member:curl\ *) continue ;; esac
+      # A lead writes to no forge: a comment or comment-only review is refused
+      # (as a forge write, never as a verdict); its reads stay open.
+      case "$r:$c" in lead:gh\ pr\ review\ *|lead:gh\ pr\ comment\ *)
+        case "$v" in "deny the product lead writes to no forge"*) continue ;; esac
+        echo "CEL_ROLE=lead at ${e#*|}: '$c' -> $v"; rm -rf "$T"; return 1 ;;
+      esac
       assert_eq "$v" allow || { echo "CEL_ROLE=$r at ${e#*|}: '$c'"; rm -rf "$T"; return 1; }
     done
   done

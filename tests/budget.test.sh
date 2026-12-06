@@ -165,6 +165,20 @@ test_budget_classifies_by_role() {
   assert_eq "$(budget_counts "$rows")" '{"total":8,"products":2,"reviewers":2,"members":2,"core":1,"other":1,"helpers":5}'
   rm -rf "$T"
 }
+# A PRODUCT'S LEAD is one standing agent per product, like the product's
+# own: never counted against the helper budget, by name (herdr) or by role
+# (a Rex receipt), so eight products' leads cannot crowd out the reviewers.
+test_budget_does_not_count_a_products_lead() {
+  _bud
+  local rows
+  rows='{"result":{"agents":[
+    {"name":"atlas-orch","pane_id":"a","cwd":"/w/products/atlas"},
+    {"name":"atlas-lead","pane_id":"b","cwd":"/w/.cel/products/atlas/lead"},
+    {"name":"x","pane_id":"rex/s/b","backend":"rex","role":"lead","cwd":"/w/.cel/products/shop/lead"},
+    {"name":"atlas-pr-3-review","pane_id":"c","cwd":"/r/atlas-pr-3"}]}}'
+  assert_eq "$(budget_counts "$rows")" '{"total":4,"products":3,"reviewers":1,"members":0,"core":0,"other":0,"helpers":1}'
+  rm -rf "$T"
+}
 
 test_cel_budget_prints_counts_against_limits() {
   _bud; _roster core widget-orch /w/.cel/teams/login

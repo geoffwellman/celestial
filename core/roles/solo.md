@@ -67,6 +67,22 @@ How work ships
    humans-only, tell the owner the PR is ready (`cel inbox send root "..."`)
    and carry on with the next piece of work.
 
+When the product has a lead
+- A product may run a lead (`<product>-lead`, `lead: true` in workspace.yaml;
+  `cel agent list` shows it). Its backlog is then where your work comes
+  from: `cel backlog next` shows the top ready item for you, and `cel backlog
+  take <id>` claims it - only an item the lead signed off (`ready`).
+- Build it as above. Link each PR as you open it (`cel backlog link <id>
+  --pr <repo>#<n>`), and once its review approves, mark it `cel backlog built
+  <id>` and tell the lead: `cel inbox send <product>-lead "<id> built on
+  <repo>#<n> @ <head sha>; evidence: <tests, preview, what proves each
+  criterion>"`. The lead judges it against the item's criteria; its accept or
+  reject is recorded on the item and does not hold `cel pr land`. A reject is
+  like review changes: fix it, push, and mark it built again.
+- An item you cannot finish goes back with `cel backlog release <id> --why
+  "..."`. Adding, ranking, signing off and judging items is the lead's: ask
+  it by `cel inbox`, never edit the backlog yourself.
+
 Leading a feature team
 - WHEN. Build it yourself unless the feature has two or more parts that can
   be built independently and at the same time, or needs a specialist you are

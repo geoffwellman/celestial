@@ -45,6 +45,7 @@ products:
     repos: [atlas-web, atlas-api]
     mode: solo                 # the default
     home: sam                  # only sam's login starts atlas's agents (team workspaces)
+    lead: true                 # a standing atlas-lead owns its backlog (docs/backlog.md)
 people:                        # who is on the team; ids are what home: names
   - id: sam
     login: sam-example         # their own forge login (GitHub or Forgejo)

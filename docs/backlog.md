@@ -57,6 +57,59 @@ A criterion without an `id` gets `a1`, `a2` and so on.
 - The agent guard backs this up by verb, because an agent that sheds its role and detaches from its launch (`env -u CEL_ROLE setsid -f ...`) looks like a person to `cel backlog`. Whatever wraps the call (`env`, `setsid`, `nohup`, `bash -c`, a path to `cel`), the seat's verbs are refused to every agent but a lead, and the builder's to every agent but the product's solo agent and its lanes. No agent may write `workspace.local.yaml`, where `me:` says which person a login is.
 - The agent guard also refuses any agent's direct write to the store: an edit tool, or a shell command that writes there (a redirect, or `sed -i`, `tee`, `rm`, `mv`, `cp` and the like naming it). Reading the file stays open. Like every rule the guard keeps against an agent running as the same user, this is best effort: a write from an interpreter (`python3 -c`, `node -e`) or to a path built from a variable is not caught. Agents' Celestial state elsewhere, such as `.cel/solo-reviews.json`, has no stronger protection. The file backend's own checks are what keep the file a backlog.
 
+## The lead agent
+
+A product can have a standing lead: an agent, `<p>-lead`, that holds the
+lead seat so nobody has to run the seat's verbs by hand. The product opts in
+in the committed `workspace.yaml` (a `workspace.local.yaml` cannot):
+
+```yaml
+products:
+  - name: shop
+    repos: [web, api]
+    orchestrator: auto
+    lead: true            # a repo in no product says it on its repos[] entry
+```
+
+```sh
+cel agent start lead --product shop --workspace acme   # start it by hand (core may too)
+cel agent start lead --product shop --restart          # relaunch it on its own session
+```
+
+- **What it does** (`core/roles/lead.md`): turns the owner's asks and the
+  reports in its inbox into items with acceptance criteria, ranks them, signs
+  ready items off for the builder, judges built items against their criteria
+  at the PR's current head (`accept` or `reject`, recorded on the item), and
+  brings real product choices to the owner with `cel decide ask` and the
+  card's fields (`--happened`, `--choice`, `--effect`, `--if-ignored`,
+  `--topic product`). Its verdict does not hold `cel pr land`.
+- **What it never does**: write code or commit anywhere (the workspace repo
+  included), open, comment on, review or merge a PR, land, rerun CI, start or
+  stop agents, run a feature team, or change settings. The agent guard
+  refuses each at the tool call, and no `CEL_GUARD_ALLOW_ONCE` one-off covers
+  a lead. Its files are its own directory, `<ws>/.cel/products/<p>/lead/`,
+  and /tmp. It runs only the `cel` verbs above plus reads (`cel pr
+  view|checks|reviews|list`, `cel ci list|view|logs`, `cel fleet`,
+  `cel agent list`, `cel team status`).
+- **Where it runs**: in Herdr or Rex like every agent, standing in
+  `.cel/products/<p>/lead/` with its role file beside it
+  (`.cel/products/<p>/role-lead.md`). Its launch carries `CEL_ROLE=lead`,
+  `CEL_PRODUCT=<p>` and `CEL_INBOX_ME=<p>-lead`, which `cel backlog` checks
+  against the launch that started it. One lead per product: a second start
+  over a live one is refused, as for the product's agent. A product without
+  `lead: true` cannot start one.
+- **Kept running**: where the product's agent is `orchestrator: auto` on this
+  login, `cel ws up` starts its lead beside it and the steward keeps it up
+  (retried at most every 30 minutes; a lead that will not start is raised to
+  `root` once). A `manual` product's lead is started by hand.
+- **Its model**: `role_profiles.lead` (a product's own first), else the
+  binding the product's agent launches on (`solo`, then `orchestrator`).
+- **Budget**: like the product's agent, a lead is never counted against the
+  box's helper budget.
+- **The builder** (`core/roles/solo.md`) takes the next ready item with
+  `cel backlog next` and `take`, links its PR, marks it built once review
+  approves, and mails the lead which head to judge.
+
 ## Lifecycle rules
 
 - `ready` needs at least one acceptance criterion.

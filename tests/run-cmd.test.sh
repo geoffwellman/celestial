@@ -499,6 +499,72 @@ test_run_solo_lane_names_that_would_share_a_name_are_refused() {
   _run_lane_name_ok bundle web || { echo "refused a plain lane name"; rm -rf "$T"; return 1; }
   rm -rf "$T"
 }
+
+# --- a product's lead ----------------------------------------------------------
+# A product that opts in (lead: true) gets a standing lead: its own role,
+# alias, mailbox and directory, carrying the product it holds the backlog of.
+_ws_lead() { # a products workspace whose `bundle` has a lead
+  _ws_products
+  sed -i 's/^    orchestrator: auto$/    orchestrator: auto\n    lead: true/' "$T/workspace.yaml"
+}
+test_run_lead_launches_with_its_role_alias_and_seat() {
+  _ws_lead; printf 'runtime: { orchestrator: omp }\n' >> "$T/workspace.yaml"
+  local out; out="$(cd "$T" && cmd_run lead --product bundle --dry-run 2>/dev/null)"
+  assert_contains "$out" "workspace create --cwd $T/.cel/products/bundle/lead --label bundle/lead" || { rm -rf "$T"; return 1; }
+  assert_contains "$out" "agent start bundle-lead --kind omp" || { rm -rf "$T"; return 1; }
+  assert_contains "$out" "CEL_ROLE=lead" || { rm -rf "$T"; return 1; }
+  assert_contains "$out" "CEL_PRODUCT=bundle" || { rm -rf "$T"; return 1; }
+  assert_contains "$out" "CEL_INBOX_ME=bundle-lead" || { rm -rf "$T"; return 1; }
+  assert_contains "$out" "$T/.cel/products/bundle/role-lead.md" || { rm -rf "$T"; return 1; }
+  # the guard rides along: it is what keeps a lead out of code and landing
+  assert_contains "$out" "orchestrator-guard.omp.ts" || { rm -rf "$T"; return 1; }
+  # --repo means the product the repo is in, as for the product's agent
+  out="$(cd "$T" && cmd_run lead --repo gadget --dry-run 2>/dev/null)"
+  assert_contains "$out" "agent start bundle-lead" || { rm -rf "$T"; return 1; }
+  rm -rf "$T"
+}
+# The body is the lead's role and its product's facts - never the policy
+# block that tells a product agent to build and land.
+test_run_lead_body_is_the_lead_role_not_the_builder_policy() {
+  _ws_lead
+  _run_agent_start() { :; }; _run_mark_launch() { :; }; pane_label_set() { :; }; tab_label_set() { :; }
+  herdr() { printf '{"result":{"workspace_id":"w9","pane_id":"w9:p1","agents":[]}}\n'; }
+  ( cd "$T" && cmd_run lead --product bundle ) >/dev/null 2>&1
+  local body; body="$(cat "$T/.cel/products/bundle/role-lead.md" 2>/dev/null)"
+  assert_contains "$body" "You are the LEAD of one product" || { rm -rf "$T"; return 1; }
+  assert_contains "$body" "You are \`bundle-lead\`" || { rm -rf "$T"; return 1; }
+  assert_contains "$body" "The builder is \`bundle-orch\`" || { rm -rf "$T"; return 1; }
+  ! printf '%s' "$body" | grep -q -e 'build mode: solo' -e 'land your own PR' \
+    || { echo "the lead was handed the builder's policy"; rm -rf "$T"; return 1; }
+  rm -rf "$T"
+}
+# No lead unless the product asks for one, one per product, and a lane cannot
+# take its name.
+test_run_lead_refusals() {
+  _ws_products
+  local out
+  out="$( (cd "$T" && cmd_run lead --product bundle --dry-run) 2>&1)" && { echo "started a lead nobody asked for"; rm -rf "$T"; return 1; }
+  assert_contains "$out" "bundle has no lead" || { rm -rf "$T"; return 1; }
+  ( cd "$T" && assert_fails _cmd_run_in_subshell lead --repo lone --dry-run ) || { rm -rf "$T"; return 1; }
+  ( cd "$T" && assert_fails _cmd_run_in_subshell lead --product nosuch --dry-run ) || { rm -rf "$T"; return 1; }
+  sed -i 's/^    orchestrator: auto$/    orchestrator: auto\n    lead: maybe/' "$T/workspace.yaml"
+  out="$( (cd "$T" && cmd_run lead --product bundle --dry-run) 2>&1)" && { echo "took lead: maybe"; rm -rf "$T"; return 1; }
+  assert_contains "$out" "lead: maybe - want true or false" || { rm -rf "$T"; return 1; }
+  rm -rf "$T"
+  _ws_lead; _run_stub_roster "$T/.cel/products/bundle/lead" bundle-lead
+  ( cd "$T" && assert_fails _cmd_run_in_subshell lead --product bundle --dry-run ) || { rm -rf "$T"; return 1; }
+  ( cd "$T" && assert_fails _cmd_run_in_subshell lead --product bundle --lane x --dry-run ) || { rm -rf "$T"; return 1; }
+  ( cd "$T" && assert_fails _cmd_run_in_subshell solo --product bundle --lane lead --dry-run ) || { rm -rf "$T"; return 1; }
+  sed -i 's/^    workers: 2$/    workers: 2\n    mode: fleet/' "$T/workspace.yaml"
+  _empty_roster "$T/bin2"
+  ( cd "$T" && assert_fails _cmd_run_in_subshell lead --product bundle --dry-run ) || { rm -rf "$T"; return 1; }
+  rm -rf "$T"
+}
+# A lead's Rex relaunch line starts the lead again, never the product agent.
+test_run_lead_rex_relaunch_line_names_the_lead() {
+  local role=lead product=bundle workspace=alpha
+  assert_eq "$(_run_rex_relaunch)" '["agent","start","lead","--product","bundle","--workspace","alpha","--session-backend","rex"]'
+}
 # A reviewer started by a lane sends its findings to that lane.
 test_run_reviewer_solo_brief_names_the_lane_that_asked() {
   _ws_solo bundle

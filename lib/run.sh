@@ -924,6 +924,7 @@ _run_lane_name_free() { # <wsdir> <product> <lane>
   while IFS= read -r q; do
     [ -n "$q" ] || continue
     [ "$name" != "$(_run_agent_name "$q/orch")" ] || die "cel agent start solo --lane: '$name' is product $q's agent - pick another lane name"
+    [ "$name" != "$(_run_agent_name "$q/lead")" ] || die "cel agent start solo --lane: '$name' is product $q's lead - pick another lane name"
   done < <(ws_product_names "$1")
   while IFS= read -r r; do
     [ -n "$r" ] || continue
@@ -961,6 +962,37 @@ EOF
 # syntax, and the hook attaches what is waiting.
 _run_lane_kickoff() { # <product> <lane> <agent-name>
   printf 'You have just started as %s, lane %s of %s. Any mail already waiting in your inbox is attached to this message; if it gives your goal, start on it. If nothing is attached, run cel inbox read once, and if there is still no goal, say so in one line and wait for the owner.' "$3" "$2" "$1"
+}
+
+# What a lead is told on top of its role (core/roles/lead.md): the product,
+# its builder's mailbox and how acceptance and landing go here. The lanes it
+# may assign to are read live (`cel agent list`), never frozen in the body.
+_run_lead_brief() { # <wsdir> <product>
+  local land
+  if [ "$(ws_policy "$1" merge)" = self ]; then
+    land="the builder lands its own approved, green PRs with \`cel pr land\`"
+  else
+    land="merging is humans-only here: the builder opens PRs and a person merges them"
+  fi
+  cat <<EOF
+
+## Your product
+- workspace: $(ws_name "$1"); product: \`$2\` (repos: $(ws_product_repos "$1" "$2" | paste -sd, - | sed 's/,/, /g')).
+- You are \`$2-lead\`, its lead: that is your pane name and mailbox.
+- The builder is \`$2-orch\`, plus any lane the owner runs (\`$2-<lane>\`,
+  shown by \`cel agent list\`). Write to it: \`cel inbox send $2-orch "..."\`.
+- The backlog is \`cel backlog ... --product $2\`; its verbs check that you
+  are this product's lead.
+- Landing: $land.
+- Acceptance: record. Your accept or reject is kept on the item and does not
+  block \`cel pr land\`.
+EOF
+}
+
+# A FRESH CLAUDE LEAD GETS A FIRST TURN, as a fresh Claude lane does: its mail
+# arrives only on a submitted turn.
+_run_lead_kickoff() { # <product> <agent-name>
+  printf 'You have just started as %s, the lead of %s. Any mail already waiting in your inbox is attached to this message; act on it. If nothing is attached, run cel inbox read and cel backlog list once, say in one line where the backlog stands, and wait.' "$2" "$1"
 }
 
 # CLAUDE CODE ASKS BEFORE IT WORKS IN A FOLDER IT HAS NOT SEEN, and a lane's
@@ -1928,6 +1960,7 @@ _run_rex_relaunch() {
   local -a line=(agent start)
   case "$role" in
     core) line+=(core) ;;
+    lead) line+=(lead --product "$product") ;;
     *) if [ "${solo_forced:-0}" = 1 ]; then line+=(solo); else line+=(orchestrator); fi
        line+=(--product "$product")
        [ -z "${lane:-}" ] || line+=(--lane "$lane") ;;
@@ -1982,7 +2015,7 @@ _run_sessions_last_runtime() { # <cwd> -> runtime that recorded it, or nothing
   jq -r --arg c "$1" '.[$c] // empty | if type == "object" then (.runtime // empty) else empty end' "$(_run_sessions_file)" 2>/dev/null || true
 }
 
-# Remember the session of every live core/orchestrator in a roster. Cheap, so
+# Remember the session of every live core/orchestrator/lead in a roster. Cheap, so
 # the steward calls it every tick: the record is what makes "resume the last
 # session" possible after the agent is gone.
 run_sessions_note_roster() { # <agents-json>
@@ -1990,7 +2023,7 @@ run_sessions_note_roster() { # <agents-json>
   while IFS=$'\t' read -r cwd sess rt; do
     [ -n "$cwd" ] && [ -n "$sess" ] && _run_sessions_record "$cwd" "$sess" "$rt"
   done < <(printf '%s' "${1:-}" | jq -r '.result.agents[]?
-    | select((.name // "") | test("-orch$|^core$"))
+    | select((.name // "") | test("-orch$|-lead$|^core$"))
     | select((.agent_session.value // "") != "")
     | [(.cwd // ""), .agent_session.value, (.agent // "")] | @tsv' 2>/dev/null)
   return 0
@@ -3202,8 +3235,11 @@ _cmd_run() { # shared role/runtime resolution; cmd_run holds admission for actua
       # mailbox, alias, resume and one-per-product refusal whether it is
       # started as `cel agent start solo` or `cel agent start orchestrator`.
       solo) role=orchestrator; solo_forced=1; shift ;;
+      # A PRODUCT'S LEAD (core/roles/lead.md): a standing agent beside the
+      # product's own, which owns the product's backlog and never builds.
+      lead) role=lead; shift ;;
       --*) : ;;
-      *) die "cel agent start: unknown role '$1' (want core, orchestrator, solo or reviewer; omit for direct)" ;;
+      *) die "cel agent start: unknown role '$1' (want core, orchestrator, solo, lead or reviewer; omit for direct)" ;;
     esac
   fi
 
@@ -3281,7 +3317,7 @@ _cmd_run() { # shared role/runtime resolution; cmd_run holds admission for actua
   # Core resolves NO workspace - see _run_core. It has to return before the
   # resolution below, which would otherwise die for want of one.
   case "$role" in
-    orchestrator|core) ;;
+    orchestrator|core|lead) ;;
     *) [ "$restart" -eq 0 ] && [ "$fresh" -eq 0 ] \
          || die "cel agent start: --restart and --fresh are for core and product agents only - reviewers never resume" ;;
   esac
@@ -3340,11 +3376,11 @@ _cmd_run() { # shared role/runtime resolution; cmd_run holds admission for actua
   if [ -z "$repo" ] && [ -z "$product" ]; then
     local repos prods; mapfile -t repos < <(ws_repo_names "$wsdir")
     mapfile -t prods < <(ws_product_names "$wsdir")
-    if [ "$role" = "orchestrator" ] && [ "${#prods[@]}" -eq 1 ]; then
+    if { [ "$role" = orchestrator ] || [ "$role" = lead ]; } && [ "${#prods[@]}" -eq 1 ]; then
       product="${prods[0]}"
     elif [ "${#repos[@]}" -eq 1 ]; then
       repo="${repos[0]}"
-    elif [ "$role" = "orchestrator" ]; then
+    elif [ "$role" = orchestrator ] || [ "$role" = lead ]; then
       die "cel agent start: --product or --repo is required (workspace '$(ws_name "$wsdir")' has ${#prods[@]} products)"
     else
       die "cel agent start: --repo is required (workspace '$(ws_name "$wsdir")' has ${#repos[@]} repos)"
@@ -3353,7 +3389,7 @@ _cmd_run() { # shared role/runtime resolution; cmd_run holds admission for actua
   [ -z "$lane" ] || [ "$role" = orchestrator ] \
     || die "cel agent start: --lane names a solo product's extra agent (cel agent start solo --product <p> --lane <name>)"
   # --product is an orchestrator's flag; every other role works in a checkout.
-  [ "$role" = "orchestrator" ] || [ -n "$repo" ] || [ "$role" = member ] \
+  [ "$role" = "orchestrator" ] || [ "$role" = lead ] || [ -n "$repo" ] || [ "$role" = member ] \
     || die "cel agent start: --repo is required for $role (--product names a product, which has no checkout of its own)"
 
   local tag="${role:-direct}" alias_name cwd runtime rolefile="" bind="$repo"
@@ -3386,6 +3422,7 @@ _cmd_run() { # shared role/runtime resolution; cmd_run holds admission for actua
       # own worktrees.
       if [ -n "$lane" ]; then
         [ "$lane" != orch ] || die "cel agent start solo --lane: 'orch' is the product's main agent - leave --lane off for it"
+        [ "$lane" != lead ] || die "cel agent start solo --lane: 'lead' is the product's lead (cel agent start lead --product $product) - pick another lane name"
         [[ "$lane" =~ ^[a-z0-9]+(-[a-z0-9]+)*$ ]] \
           || die "cel agent start solo --lane: '$lane' - use lowercase letters and digits, single dashes between them"
         alias_name="$product/$lane"
@@ -3401,6 +3438,40 @@ _cmd_run() { # shared role/runtime resolution; cmd_run holds admission for actua
         local home_why
         home_why="$(ws_product_home_check "$wsdir" "$product")" \
           || die "cel agent start: $home_why - ask $(ws_product_home "$wsdir" "$product"), or pass --force"
+      fi
+      ;;
+    lead)
+      # ONE LEAD PER PRODUCT, AND ONLY WHERE THE PRODUCT ASKS FOR ONE
+      # (products[].lead: true, ws_product_lead). It owns the backlog - adds,
+      # ranks, signs off and judges items - and never builds, so it stands in
+      # a directory of its own under the product's .cel/products/<p>/, never
+      # in a checkout. --repo means the product the repo is in, as for the
+      # product's agent.
+      [ -n "$product" ] || product="$(ws_product_of_repo "$wsdir" "$repo")"
+      grep -qxF -- "$product" <<< "$(ws_product_names "$wsdir")" \
+        || die "cel agent start lead: '$product' is not a product of workspace '$(ws_name "$wsdir")'"
+      bind="$product"
+      local lead_opt
+      lead_opt="$(ws_product_lead "$wsdir" "$product")"
+      case "$lead_opt" in
+        true) ;;
+        false) die "cel agent start lead: $product has no lead - a product opts in with lead: true in workspace.yaml (products[].lead); nothing started" ;;
+        *) die "cel agent start lead: $product declares lead: $lead_opt - want true or false; nothing started" ;;
+      esac
+      build_mode="$(ws_build_mode "$wsdir" "$product")"
+      [ "$build_mode" = solo ] \
+        || die "cel agent start lead: product '$product' has mode '$build_mode' - a lead needs a solo product to build its backlog (cel mode $product solo)"
+      alias_name="$product/lead"
+      [ "$(_run_agent_name "$alias_name")" = "$product-lead" ] \
+        || die "cel agent start lead: '$product' makes the agent name '$(_run_agent_name "$alias_name")', not '$product-lead' (names are cut to 32 characters)"
+      cwd="$(ws_lead_dir "$wsdir" "$product")"
+      runtime="$(ws_runtime "$wsdir" orchestrator)"
+      rolefile="$CEL_ROOT/core/roles/lead.md"
+      # The lead runs where its product's agent runs (products[].home).
+      if [ "$force" -eq 0 ]; then
+        local lead_home_why
+        lead_home_why="$(ws_product_home_check "$wsdir" "$product")" \
+          || die "cel agent start lead: $lead_home_why - ask $(ws_product_home "$wsdir" "$product"), or pass --force"
       fi
       ;;
     reviewer)
@@ -3562,6 +3633,7 @@ _cmd_run() { # shared role/runtime resolution; cmd_run holds admission for actua
   case "$role" in
     "")           label="$(pane_label direct "$repo")" ;;
     orchestrator) label="$(pane_label solo "$product${lane:+/$lane}")" ;;
+    lead)         label="$(pane_label lead "$product")" ;;
     reviewer)     label="$(pane_label reviewer "$repo" "$pr${review_focus:+ $([ "$review_kind" = qa ] && printf 'qa ')$review_focus}")" ;;
     member)       label="$(_pane_label_cap "$member · $MEMBER_ROLE${MEMBER_FOCUS:+/$MEMBER_FOCUS}")" ;;
   esac
@@ -3573,22 +3645,23 @@ _cmd_run() { # shared role/runtime resolution; cmd_run holds admission for actua
   # a fault with a cure (`cel ws up` renames it), never an absence. The check
   # runs on a dry run too: a preview of a launch that would be refused is a
   # preview of something that will not happen.
-  if [ "$role" = orchestrator ] && [ "$force" -eq 0 ] && [ "$restart" -eq 0 ] && [ -z "$remember_model_pid" ]; then
+  if { [ "$role" = orchestrator ] || [ "$role" = lead ]; } && [ "$force" -eq 0 ] && [ "$restart" -eq 0 ] && [ -z "$remember_model_pid" ]; then
     local occupant oname opane
     occupant="$(_run_live_agent_in_cwd "$cwd")" || die 'cel agent start: agent inventory is unreadable; refusing duplicate admission'
     if [ -n "$occupant" ]; then
       IFS=$'\t' read -r oname opane _ <<< "$occupant"
       [ "$oname" != "-" ] || oname="<unnamed>"
-      die "cel agent start orchestrator: an agent is already live in $cwd (pane ${opane:-?}, name $oname)
-  Starting a second orchestrator over a live one is the duplicate this refusal exists to prevent.
+      die "cel agent start $role: an agent is already live in $cwd (pane ${opane:-?}, name $oname)
+  Starting a second $role over a live one is the duplicate this refusal exists to prevent.
   Name it and adopt it:  cel ws up $(ws_name "$wsdir")
-  Or say you mean it:    cel agent start orchestrator --product ${product:-$repo} --force"
+  Or say you mean it:    cel agent start $role --product ${product:-$repo} --force"
     fi
   fi
 
   # PRODUCT AGENTS ARE COUNTED, NEVER BLOCKED: over the box agent budget the
-  # product's own agent still starts, and the launch says so.
-  if [ "$role" = orchestrator ] && [ "$restart" -eq 0 ] && [ -z "$remember_model_pid" ]; then
+  # product's own agent still starts, and the launch says so. So does its
+  # lead - one standing agent per product, never one per task.
+  if { [ "$role" = orchestrator ] || [ "$role" = lead ]; } && [ "$restart" -eq 0 ] && [ -z "$remember_model_pid" ]; then
     local budget_note
     budget_note="$(budget_admit product)" || c_warn "cel agent start: $budget_note"
   fi
@@ -3651,6 +3724,12 @@ _cmd_run() { # shared role/runtime resolution; cmd_run holds admission for actua
     profile="$(role_profile_for "$wsdir" qa "$bind")"
   fi
   [ -n "$profile" ] || profile="$(role_profile_for "$wsdir" "$tag" "$bind")"
+  # A lead: role_profiles.lead (above, on the product first), else the binding
+  # its product's own agent launches on - solo, then orchestrator.
+  if [ -z "$profile" ] && [ "$role" = lead ]; then
+    profile="$(role_profile_for "$wsdir" solo "$bind")"
+    [ -n "$profile" ] || profile="$(role_profile_for "$wsdir" orchestrator "$bind")"
+  fi
 
   local PROFILE_RUNTIME PROFILE_MODEL PROFILE_THINKING PROFILE_NOTE PROFILE_ISOLATE="" PROFILE_VETO=""
   local PROFILE_VIA="" PROFILE_WSDIR="" PROFILE_GATEWAY_ACCOUNTS=0 PROFILE_TOOLS=""
@@ -3739,6 +3818,12 @@ _cmd_run() { # shared role/runtime resolution; cmd_run holds admission for actua
     # block hands a product agent's authority (open PRs, land) to its reader.
     RUN_BODY="$(cat -- "$MEMBER_DIR/members/$member.md")" \
       || die "cel agent start member: cannot read the scope packet for $member"
+  elif [ "$role" = lead ]; then
+    # A lead's body is its role and the facts of its product - never the
+    # workspace policy block, which hands its reader a builder's authority
+    # (build, open PRs, land).
+    RUN_BODY="$(cat -- "$rolefile")
+$(_run_lead_brief "$wsdir" "$product")"
   elif [ -n "$rolefile" ]; then
     RUN_BODY="$(ws_render_role "$wsdir" "$rolefile" "${product:-}")"
   else
@@ -3779,6 +3864,8 @@ $(_run_reviewer_focus_brief "$repo" "$pr" "$review_focus")"
     [ "$review_kind" != qa ] || bodyfile="$wsdir/.cel/reviews/pr-$pr/$(review_slot "$review_focus" qa).role-reviewer.md"
   fi
   [ "$role" = member ] && bodyfile="$MEMBER_DIR/members/$member.role-member.md"
+  # A lead's stands beside its directory: .cel/products/<p>/role-lead.md.
+  [ "$role" != lead ] || bodyfile="${cwd%/lead}/role-lead.md"
   if [ "$runtime" = opencode ] && [ "${PROFILE_VIA:-}" = gateway ]; then
     # Do not overwrite another implicit product's shared role file.
     bodyfile="$wsdir/.cel/opencode/$agent_name/role-$tag.md"
@@ -3818,7 +3905,7 @@ $(_run_reviewer_focus_brief "$repo" "$pr" "$review_focus")"
   # - reads no token and runs no `cel agent start member`). Enforced here, not
   # requested in the role text: a prompt is not a guard.
   case "$role" in
-    orchestrator|member|reviewer)
+    orchestrator|member|reviewer|lead)
       local gflag gfile
       gflag="$(agent_guard_hook "$runtime" flag)"; gfile="$(agent_guard_hook "$runtime" file)"
       if [ -n "$gflag" ] && [ -n "$gfile" ]; then
@@ -3848,6 +3935,10 @@ $(_run_reviewer_focus_brief "$repo" "$pr" "$review_focus")"
       # mailbox name does not end in -orch, so nothing can derive it.
       LAUNCH_ENV_EXTRA=("CEL_PRODUCT=$product")
       [ -z "$lane" ] || LAUNCH_ENV_EXTRA+=("CEL_LANE=$lane") ;;
+    # A lead: its alias (<product>-lead) is its mailbox, and CEL_PRODUCT names
+    # the product whose backlog it holds - cel backlog checks both against
+    # this launch.
+    lead) inbox_me="$agent_name"; LAUNCH_ENV_EXTRA=("CEL_PRODUCT=$product") ;;
     # Pane alias is the reader identity, passed explicitly so delivery never
     # depends on the pane's cwd.
     # Its checkout is the one directory its git -C may name (lib/guard.sh),
@@ -3873,7 +3964,7 @@ $(_run_reviewer_focus_brief "$repo" "$pr" "$review_focus")"
   local dry_envprefix="$envprefix" prefix_required=0
 
   local resume_session="" restart_pane=""
-  if [ "$role" = orchestrator ]; then
+  if [ "$role" = orchestrator ] || [ "$role" = lead ]; then
     local RESUME_SESSION="" RESTART_PANE=""
     _run_resume_resolve "$role" "$agent_name" "$cwd" "$runtime" "$pane_opt" "$restart" "$fresh" "$force" "$dry_run" \
       "cel agent start $role${product:+ --product $product} --workspace $(ws_name "$wsdir")" \
@@ -3886,7 +3977,7 @@ $(_run_reviewer_focus_brief "$repo" "$pr" "$review_focus")"
     dry_envprefix="$envprefix"
   fi
   local _REX_RELAUNCH=""
-  [ "$role" != orchestrator ] || _REX_RELAUNCH="$(_run_rex_relaunch)"
+  case "$role" in orchestrator|lead) _REX_RELAUNCH="$(_run_rex_relaunch)" ;; esac
   # A Claude lane: trusted folder and, for a fresh session, a first turn (see
   # _run_claude_trust_dir and _run_lane_kickoff). Trust is recorded before
   # any pane exists, on every path below - new pane, Rex, restart in place -
@@ -3899,6 +3990,18 @@ $(_run_reviewer_focus_brief "$repo" "$pr" "$review_focus")"
       mkdir -p "$cwd"
       _run_claude_trust_dir "$cwd" \
         || die "cel agent start solo --lane: could not record Claude Code's folder trust for $cwd in $(_run_claude_config_file) (its lock $(_run_claude_config_file).lock is held, or the file is not a JSON object) - nothing was launched; re-run once Claude Code has finished writing it"
+    fi
+  fi
+  # A Claude lead, the same way: its directory is new to Claude Code, and a
+  # fresh session takes a first turn that reads what is waiting.
+  if [ "$role" = lead ] && [ "$runtime" = claude ]; then
+    [ -n "$resume_session" ] || AGENT_ARGS+=("$(_run_lead_kickoff "$product" "$agent_name")")
+    if [ "$dry_run" -eq 1 ]; then
+      printf 'set projects[%s].hasTrustDialogAccepted in %s\n' "$cwd" "$(_run_claude_config_file)"
+    else
+      mkdir -p "$cwd"
+      _run_claude_trust_dir "$cwd" \
+        || die "cel agent start lead: could not record Claude Code's folder trust for $cwd in $(_run_claude_config_file) - nothing was launched; re-run once Claude Code has finished writing it"
     fi
   fi
   # A Claude member too: its directory is new to Claude Code, and its first
@@ -4079,8 +4182,8 @@ $(_run_reviewer_focus_brief "$repo" "$pr" "$review_focus")"
 
   # A declared product's directory is cel's to make: it is not a checkout,
   # so nothing else ever creates it and herdr would refuse a missing cwd.
-  if [ "$role" = "orchestrator" ] && [ "$dry_run" -eq 0 ] \
-     && { [ -n "$lane" ] || ws_product_declared "$wsdir" "$product"; }; then
+  if [ "$dry_run" -eq 0 ] && { [ "$role" = lead ] || { [ "$role" = "orchestrator" ] \
+     && { [ -n "$lane" ] || ws_product_declared "$wsdir" "$product"; }; }; }; then
     mkdir -p "$cwd"
   fi
   local -a CREATE_ARGS=(workspace create --cwd "$cwd" --label "$alias_name")

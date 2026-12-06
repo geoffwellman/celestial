@@ -139,7 +139,7 @@ case "$verdict" in
   ''|allow) pass ;;
   deny*)
     reason="celestial guard ($role pane): ${verdict#deny }"
-    case "$role:$verdict" in member:*|*CEL_GUARD_ALLOW_ONCE*) ;;
+    case "$role:$verdict" in member:*|lead:*|*CEL_GUARD_ALLOW_ONCE*) ;;
       *) [ -z "$cmd" ] || reason+=$'\nIf a human has approved this exact call, prefix it: CEL_GUARD_ALLOW_ONCE=1 <command>' ;;
     esac
     deny "$reason" ;;

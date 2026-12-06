@@ -221,6 +221,38 @@ cmd_ws_up() { # <name> [--dry-run]
       || { c_warn "orchestrator $alias did not start"; continue; }
     _wslife_say "orchestrator $alias" "started ($mode via $src)"
   done
+
+  # THE LEADS (products[].lead: true), beside the product agents `up` starts
+  # (ws_lead_wanted: the steward keeps the same ones up). A live agent in a
+  # lead's directory IS that lead, named or not, as for an orchestrator.
+  for p in $(ws_product_names "$wsdir"); do
+    ws_lead_wanted "$wsdir" "$p" || continue
+    alias="$(_run_agent_name "$p-lead")"
+    dir="$(ws_lead_dir "$wsdir" "$p")"
+    occupant="$(_run_live_agent_in_cwd "$dir")"
+    if [ -n "$occupant" ]; then
+      IFS=$'\t' read -r oname opane _ <<< "$occupant"
+      if [ "$oname" = "$alias" ]; then
+        _wslife_say "lead $alias" "already live ($opane)"
+      elif [[ "$opane" == rex/* ]]; then
+        _wslife_say "lead $alias" "live in Rex as $oname ($opane); restart it to change its identity"
+      elif [ "$dry" -eq 1 ]; then
+        _wslife_say "lead $alias" "would rename ${oname/#-/<unnamed>} in $opane"
+      else
+        herdr agent rename "$opane" "$alias" >/dev/null 2>&1 \
+          || { c_warn "could not rename $opane to $alias"; continue; }
+        _wslife_say "lead $alias" "renamed from ${oname/#-/<unnamed>} ($opane)"
+      fi
+      continue
+    fi
+    if [ "$dry" -eq 1 ]; then
+      _wslife_say "lead $alias" "would start (lead: true, cwd $dir)"
+      continue
+    fi
+    cmd_run lead --product "$p" --workspace "$name" >/dev/null \
+      || { c_warn "lead $alias did not start"; continue; }
+    _wslife_say "lead $alias" "started"
+  done
 }
 
 # ------------------------------------------------------------------- down
@@ -261,7 +293,7 @@ $held"
   agents="$(printf '%s' "$rex" | jq -ce --arg ws "$wsdir" '
     .result.agents | if type != "array" then error("invalid Rex roster") else
       [.[] | select(.backend == "rex" and .workspace == $ws)
-       | select(.role | IN("orchestrator", "solo", "lane", "reviewer", "worker"))]
+       | select(.role | IN("orchestrator", "solo", "lane", "lead", "reviewer", "worker"))]
       | if all(.[]; (.pane_id | type == "string" and startswith("rex/"))
                      and (.name | type == "string" and length > 0))
         then . else error("invalid Rex identity") end end')" \
@@ -292,6 +324,16 @@ $held"
     herdr workspace close "$id" >/dev/null 2>&1 \
       || { c_warn "could not close $id ($alias)"; continue; }
     _wslife_say "orchestrator $alias" "closed ($id)"
+    closed=$((closed + 1))
+  done
+  # A product's lead has a herdr workspace of its own (`<product>/lead`).
+  for p in $(ws_product_names "$wsdir"); do
+    id="$(_wslife_ws_id "$list" "$p/lead")"
+    [ -n "$id" ] || continue
+    alias="$(_run_agent_name "$p-lead")"
+    herdr workspace close "$id" >/dev/null 2>&1 \
+      || { c_warn "could not close $id ($alias)"; continue; }
+    _wslife_say "lead $alias" "closed ($id)"
     closed=$((closed + 1))
   done
   id="$(_wslife_ws_id "$list" "$(_wslife_label "$name")")"

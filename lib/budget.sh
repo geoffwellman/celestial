@@ -39,7 +39,8 @@ budget_max_team_members() { _boxguard_cfg "${CEL_BUDGET_MAX_TEAM_MEMBERS:-}" bud
 #   reviewer     <repo>-pr-<n>-review, <repo>-pr-<n>-review-<focus>,
 #                a QA agent <repo>-pr-<n>-qa-<focus>                            helper
 #   core         core                                                           not counted
-#   product      <product>-orch, or a solo lane (<ws>/.cel/solo/<p>/lane-<l>)   not counted
+#   product      <product>-orch, a solo lane (<ws>/.cel/solo/<p>/lane-<l>),
+#                or a product's lead (role lead, <product>-lead)              not counted
 #   other        anything else on the roster - still an agent                  helper
 _BUDGET_JQ_COUNTS='
   def class:
@@ -47,7 +48,7 @@ _BUDGET_JQ_COUNTS='
     | if $r == "member" or ($c | test("/\\.cel/teams/")) then "members"
       elif $r == "reviewer" or ($n | test("-pr-[0-9]+-(review(-[a-z0-9_-]*)?|qa(-[a-z0-9_-]*)?)$")) then "reviewers"
       elif $r == "core" or $n == "core" then "core"
-      elif $r == "orchestrator" or $r == "solo" or ($n | test("-orch$")) or ($c | test("/\\.cel/solo/[^/]+/lane-[^/]+$")) then "products"
+      elif $r == "orchestrator" or $r == "solo" or $r == "lead" or ($n | test("-(orch|lead)$")) or ($c | test("/\\.cel/solo/[^/]+/lane-[^/]+$")) then "products"
       else "other" end;
   .result.agents as $a
   | {total: ($a | length),

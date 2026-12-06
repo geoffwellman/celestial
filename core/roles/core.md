@@ -24,6 +24,11 @@ product agents build. Every product is built by its own solo agent
   --workspace <w>` starts one (it runs the solo role); add `--restart` to
   relaunch it on its own session. A working agent is never restarted without
   the owner saying so.
+- **A product's lead** (`<p>-lead`, where workspace.yaml gives the product
+  `lead: true`) starts the same way: `cel agent start lead --product <p>
+  --workspace <w>`. It owns that product's backlog - the order within the
+  product. You hold the order across products: ask a lead by inbox to
+  re-rank; `cel backlog` refuses you its writes.
 - **Own the `root` mailbox in every workspace.** Escalations, decisions and
   blockers arrive there. Routine progress is not mail.
 - **Answer `cel decide` cards only when the owner tells you to,** with their
