@@ -408,20 +408,22 @@ test_conformance_count_json_items_fingerprint_as_inbox_unread_json() {
 
 # What `cel inbox send` says is a contract, not decoration: the disk
 # controller (cel-disk) counts an alert as delivered only when the output
-# holds exactly `queued for <recipient> in <workspace>`. Byte for byte, as
-# the bash command said it: the line on stderr, the new id alone on stdout;
-# a repeat of an open condition says `rolled up into <id> for <to> in <ws>`.
+# holds `queued for <recipient> in <workspace>`. Byte for byte, as the bash
+# helper says it: the line on stderr, ending with the mailbox it wrote to (a
+# send into a scratch mailbox must show where it went), the new id alone on
+# stdout; a repeat of an open condition says `rolled up into <id> for <to>
+# in <ws>`, with its mailbox too.
 test_conformance_send_says_queued_byte_for_byte() {
   _conf_box /dev/null
   local ok=$'  \033[32m✓\033[0m ' out err id
   out="$(_cel_inbox send celestial-disk-cleanup "disk is low" --from steward --workspace demo 2>"$T/err")"
-  assert_eq "$(cat "$T/err")" "${ok}queued for celestial-disk-cleanup in demo" || return 1
+  assert_eq "$(cat "$T/err")" "${ok}queued for celestial-disk-cleanup in demo, mailbox $CEL_INBOX_DIR/demo.jsonl" || return 1
   [[ "$out" =~ ^[0-9]{19}$ ]] || { echo "stdout is not one id: [$out]"; return 1; }
   out="$(_inbox_send celestial-disk-cleanup "disk is low" --from steward --workspace demo 2>"$T/err.bash")"
   assert_eq "$(od -c "$T/err")" "$(od -c "$T/err.bash")" || return 1
   id="$(_cel_inbox send root "held" --kind blocked --from steward --fp disk-low --workspace demo 2>/dev/null)"
   out="$(_cel_inbox send root "held again" --kind blocked --from steward --fp disk-low --workspace demo 2>"$T/err")"
-  assert_eq "$(cat "$T/err")" "${ok}rolled up into $id for root in demo" || return 1
+  assert_eq "$(cat "$T/err")" "${ok}rolled up into $id for root in demo, mailbox $CEL_INBOX_DIR/demo.jsonl" || return 1
   assert_eq "$out" "$id" || return 1
   rm -rf "$T"
 }

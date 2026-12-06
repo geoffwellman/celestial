@@ -47,6 +47,30 @@ pub fn alias_norm(s: &str) -> String {
     }
 }
 
+/// A LEFTOVER CEL_INBOX_DIR MISROUTES MAIL. A shell that kept a test probe's
+/// `export CEL_INBOX_DIR=<tmp>` sends into a mailbox nobody reads and is
+/// told "queued". Outside the test runner (which sets CEL_SUITE_FENCE, the
+/// marker lib/common.sh's cel_suite_fence reads) the inbox must be this
+/// box's own; the refusal, as `cel inbox <sub>: ...`, when it is not.
+/// lib/inbox.sh `_inbox_dir_check` says the same for the bash helpers.
+pub fn leftover_inbox_dir(sub: &str) -> Option<String> {
+    let set = env("CEL_INBOX_DIR")?;
+    if env("CEL_SUITE_FENCE").is_some() {
+        return None;
+    }
+    let real = cel_format::mailbox::box_inbox_dir();
+    let same = match (std::fs::canonicalize(&set), std::fs::canonicalize(&real)) {
+        (Ok(a), Ok(b)) => a == b,
+        _ => Path::new(&set).components().eq(real.components()),
+    };
+    (!same).then(|| {
+        format!(
+            "cel inbox {sub}: CEL_INBOX_DIR points at {set}, not this box's inbox ({}) - mail there reaches no one. It is left over from a test or a probe: clear it with 'unset CEL_INBOX_DIR' (and drop it from your shell's exports), then run this again",
+            real.display()
+        )
+    })
+}
+
 /// The shell's `$PWD`: the inherited one when it names this directory,
 /// else the real path.
 pub fn pwd() -> String {
