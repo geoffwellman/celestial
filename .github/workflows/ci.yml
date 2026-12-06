@@ -25,6 +25,14 @@ concurrency:
 # slow suite can no longer get the scans cancelled. None of them runs on the
 # nightly schedule; that is the every-ref job's alone.
 #
+# THE SUITE RUNS AS FOUR SHARDS SIDE BY SIDE (tests/run.sh --shard i/4), not
+# as one job: whole, it had grown to 35-40 minutes against a 45-minute limit.
+# `plan` checks that the four parts together are the whole suite, each file
+# once, before any of them starts; `runtime` builds the Rust runtime the shards
+# share once; `dash` builds the dashboard and runs the HTTP regressions once.
+# "Regression suite" is now the job that gathers them, and it is red unless
+# every one of them passed - a failed or cancelled shard included.
+#
 # Every job runs on Ubicloud's runners (ubicloud-standard-2: Ubuntu 24.04 x64,
 # 2 vCPU, 8 GB), whose image is built from GitHub's own runner-images
 # templates, so the tools below are the ubuntu-24.04 image's. They need the
@@ -32,24 +40,98 @@ concurrency:
 # job queues with no runner. tests/run.sh sizes its pool from nproc (two files
 # at a time here).
 jobs:
-  suite:
-    name: Regression suite
+  plan:
+    name: Shard plan and coverage
     if: github.event_name != 'schedule'
     runs-on: ubicloud-standard-2
-    # Measured 23-25 minutes end to end on ubicloud-standard-2 (Nov 2026; the
-    # suite step alone 23-24 minutes, two files at a time, against 12-13 on
-    # GitHub's 4-vCPU runner); headroom for a slower runner without letting a
-    # hung run sit for the 6-hour default.
-    timeout-minutes: 45
+    timeout-minutes: 5
+    outputs:
+      shards: ${{ steps.plan.outputs.shards }}
+      count: ${{ steps.plan.outputs.count }}
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
+        with:
+          persist-credentials: false
+      # THE SHARD COUNT LIVES HERE ONLY: the matrix below reads it from this
+      # job's output, so the parts checked are the parts run.
+      - name: Every test file in exactly one shard
+        id: plan
+        env:
+          SHARDS: 4
+        run: |
+          set -euo pipefail
+          bash tests/run.sh --list | LC_ALL=C sort > "$RUNNER_TEMP/all"
+          : > "$RUNNER_TEMP/parts"
+          for i in $(seq 1 "$SHARDS"); do
+            echo "shard $i/$SHARDS:"
+            bash tests/run.sh --shard "$i/$SHARDS" --list | tee -a "$RUNNER_TEMP/parts" | sed 's/^/  /'
+          done
+          dup="$(LC_ALL=C sort "$RUNNER_TEMP/parts" | uniq -d)"
+          [ -z "$dup" ] || { echo "in more than one shard:"; echo "$dup"; exit 1; }
+          LC_ALL=C sort "$RUNNER_TEMP/parts" | diff -u "$RUNNER_TEMP/all" - \
+            || { echo "the shards are not the whole suite (- missing, + extra)"; exit 1; }
+          echo "$(wc -l < "$RUNNER_TEMP/all") files, each in exactly one of $SHARDS shards"
+          echo "count=$SHARDS" >> "$GITHUB_OUTPUT"
+          echo "shards=[$(seq -s, 1 "$SHARDS")]" >> "$GITHUB_OUTPUT"
+
+  runtime:
+    name: Runtime build (musl release)
+    if: github.event_name != 'schedule'
+    runs-on: ubicloud-standard-2
+    # About 2 minutes cold; the restored cargo cache leaves only this
+    # checkout's crates to build.
+    timeout-minutes: 15
     steps:
       - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
         with:
           fetch-depth: 0
           persist-credentials: false
+      - name: Install the pinned Rust toolchain (rust/rust-toolchain.toml)
+        run: |
+          channel="$(sed -n 's/^channel *= *"\([^"]*\)".*/\1/p' rust/rust-toolchain.toml)"
+          rustup toolchain install "$channel" --profile minimal -t x86_64-unknown-linux-musl
+          echo "$HOME/.cargo/bin" >> "$GITHUB_PATH"
+      - name: Restore the cargo cache
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: |
+            ~/.cargo/registry/index
+            ~/.cargo/registry/cache
+            ~/.cargo/git/db
+            rust/target
+          key: runtime-${{ hashFiles('rust/rust-toolchain.toml', 'rust/Cargo.lock') }}-${{ github.sha }}
+          restore-keys: runtime-${{ hashFiles('rust/rust-toolchain.toml', 'rust/Cargo.lock') }}-
+      # CEL_BUILD_COMMIT as `cel update` sets it: with a restored cache, cargo
+      # would not re-run the build script that falls back to git on its own.
+      - name: Build the runtime for this commit
+        working-directory: rust
+        run: CEL_BUILD_COMMIT="$(git rev-parse HEAD)" cargo build --release --locked --target x86_64-unknown-linux-musl
+      - name: Hand the binaries to the shards
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: runtime
+          path: |
+            rust/target/x86_64-unknown-linux-musl/release/cel
+            rust/target/x86_64-unknown-linux-musl/release/cel-watchdog
+            rust/target/x86_64-unknown-linux-musl/release/cel-agent
+          if-no-files-found: error
+          retention-days: 1
+
+  dash:
+    name: Dashboard build and HTTP regressions
+    if: github.event_name != 'schedule'
+    runs-on: ubicloud-standard-2
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
+        with:
+          persist-credentials: false
       - name: Set up Node
         uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
         with:
           node-version: 24.21.0
+          cache: npm
+          cache-dependency-path: tools/dash/app/package-lock.json
       - name: Build the dashboard app and compare it with the committed build
         working-directory: tools/dash/app
         run: |
@@ -61,6 +143,35 @@ jobs:
           # exactly what these sources and this lock file make
           git diff --exit-code -- dist
           test -z "$(git status --porcelain -- dist)"
+      - name: Run HTTP security regressions
+        run: node --test tests/http-server.test.mjs
+
+  shard:
+    name: Regression suite (shard ${{ matrix.shard }}/${{ needs.plan.outputs.count }})
+    needs: [plan, runtime]
+    if: github.event_name != 'schedule'
+    runs-on: ubicloud-standard-2
+    # Measured 9-14 minutes each (Dec 2026, two files at a time, balanced by
+    # tests/shard-times.txt, longest file first). The floor is guard.test.sh,
+    # 10-13 minutes on its own; about twice that, so a slow runner passes and
+    # a hung one does not sit for the 6-hour default.
+    timeout-minutes: 25
+    strategy:
+      # every shard reports, so one red run shows every failure
+      fail-fast: false
+      matrix:
+        shard: ${{ fromJSON(needs.plan.outputs.shards) }}
+    env:
+      PART: ${{ matrix.shard }}/${{ needs.plan.outputs.count }}
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - name: Set up Node
+        uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
+        with:
+          node-version: 24.21.0
       - name: Install test prerequisites
         run: |
           sudo apt-get update -qq
@@ -73,15 +184,69 @@ jobs:
           channel="$(sed -n 's/^channel *= *"\([^"]*\)".*/\1/p' rust/rust-toolchain.toml)"
           rustup toolchain install "$channel" --profile minimal -c clippy -c rustfmt -t x86_64-unknown-linux-musl
           echo "$HOME/.cargo/bin" >> "$GITHUB_PATH"
-      # The docker sandbox tests reuse this image within their 120 s limit
+      # The crates a test's own cargo build needs (gc-parity builds its base
+      # commit's runtime inside a 120 s test limit): fetched here, outside
+      # that limit, as the unsharded suite's cargo test used to leave them.
+      - name: Fetch the crates
+        run: cargo fetch --locked --manifest-path rust/Cargo.toml
+      - name: Fetch the runtime built for this commit
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: runtime
+          path: ${{ runner.temp }}/runtime
+      # tests/run.sh takes the box's installed runtime instead of building one
+      # when `current` names this very commit, as `cel update` leaves it - and
+      # still checks that the binary says it is this commit.
+      - name: Install it as this commit's runtime
+        run: |
+          bin="${XDG_DATA_HOME:-$HOME/.local/share}/cel/bin"
+          head="$(git rev-parse HEAD)"
+          mkdir -p "$bin/$head"
+          install -m 0755 "$RUNNER_TEMP"/runtime/cel "$RUNNER_TEMP"/runtime/cel-watchdog "$RUNNER_TEMP"/runtime/cel-agent "$bin/$head/"
+          ln -sfn "$head" "$bin/current"
+      # Only the docker sandbox tests use this image, within their 120 s limit
       # (tests/lib/sandbox-image.sh: tagged by the content of
-      # docker/sandbox-base/, labelled cel.test=true, never pushed).
-      - name: Prebuild the sandbox image
-        run: CEL_ROOT="$PWD" bash -c '. tests/lib/sandbox-image.sh && sandbox_image_build /dev/stderr && sandbox_image_tag'
-      - name: Run regression suite
-        run: bash tests/run.sh
-      - name: Run HTTP security regressions
-        run: node --test tests/http-server.test.mjs
+      # docker/sandbox-base/, labelled cel.test=true, never pushed), so only
+      # the shard holding them builds it.
+      - name: Prebuild the sandbox image (when this shard uses it)
+        run: |
+          files="$(bash tests/run.sh --shard "$PART" --list | sed 's|^|tests/|')"
+          if grep -lq 'sandbox-image\.sh' $files; then
+            CEL_ROOT="$PWD" bash -c '. tests/lib/sandbox-image.sh && sandbox_image_build /dev/stderr && sandbox_image_tag'
+          else
+            echo "no test in shard $PART uses the sandbox image"
+          fi
+      - name: Run regression suite (shard ${{ matrix.shard }}/${{ needs.plan.outputs.count }})
+        env:
+          CEL_TEST_TIMES: ${{ runner.temp }}/test-times
+        run: bash tests/run.sh --shard "$PART"
+      # Seconds per file, in tests/shard-times.txt's own format: every shard's
+      # lines together are that file refreshed.
+      - name: Seconds per file (for tests/shard-times.txt)
+        if: always()
+        run: |
+          [ -s "$RUNNER_TEMP/test-times" ] || exit 0
+          awk '{ s[$2] += $1 } END { for (f in s) printf "%d\t%s\n", (s[f] + 500) / 1000, f }' \
+            "$RUNNER_TEMP/test-times" | LC_ALL=C sort -k2
+
+  suite:
+    name: Regression suite
+    needs: [plan, runtime, dash, shard]
+    # always(): a failed or cancelled shard must turn this check RED, not
+    # skip it - GitHub counts a skipped check as passing.
+    if: always() && github.event_name != 'schedule'
+    runs-on: ubicloud-standard-2
+    timeout-minutes: 5
+    steps:
+      - name: Require the plan, the runtime, the dashboard and every shard to have passed
+        env:
+          PLAN: ${{ needs.plan.result }}
+          RUNTIME: ${{ needs.runtime.result }}
+          DASH: ${{ needs.dash.result }}
+          SHARDS: ${{ needs.shard.result }}
+        run: |
+          echo "plan: $PLAN, runtime: $RUNTIME, dashboard: $DASH, shards: $SHARDS"
+          [ "$PLAN" = success ] && [ "$RUNTIME" = success ] && [ "$DASH" = success ] && [ "$SHARDS" = success ]
 
   hygiene:
     name: Publication and credential scans
@@ -138,7 +303,9 @@ jobs:
     if: github.event_name != 'schedule'
     runs-on: ubicloud-standard-2
     # Plain cargo is the enforced path (docs/runtime.md); Blaze never runs in CI.
-    # The release musl build is the suite's (tests/run.sh), not repeated here.
+    # The release musl build is the `runtime` job's, not repeated here; a shard
+    # (tests/run.sh --shard) leaves cargo test and the dependency fence to this
+    # job, so here is the only place CI runs them.
     timeout-minutes: 20
     defaults:
       run:

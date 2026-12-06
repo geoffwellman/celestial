@@ -28,6 +28,20 @@ bash tests/run.sh release.test.sh
 A filtered run still waits for the box-wide suite lock, so only one suite runs
 at a time.
 
+CI runs the suite as four parallel shards, `bash tests/run.sh --shard i/4`
+(`--list` prints the files a run would take without running them). Every test
+file is in exactly one shard, chosen from the file list and
+`tests/shard-times.txt` alone (the seconds each file took in CI; any run
+also starts its longest files first), and a `Shard
+plan and coverage` job checks that the four shards together are the whole
+suite before any of them starts. The Rust runtime is built once for all four,
+the dashboard build check and HTTP regressions run once beside them, and the
+`Regression suite` check passes only when every one of those jobs passed. A
+shard leaves `cargo test` and the dependency fence to the `Rust (plain cargo)`
+job; an unsharded local run still does both. When shards drift apart in
+length, refresh `tests/shard-times.txt` from the shards' "Seconds per file"
+step output.
+
 Tests use temporary Git repositories, isolated state roots and executable
 fixtures for external CLIs. Preserve that isolation. Never point a regression
 fixture at a real workspace, provider account, private page store or live fleet.
