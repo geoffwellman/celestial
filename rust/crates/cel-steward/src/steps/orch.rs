@@ -525,7 +525,12 @@ fn stale_(t: &mut Tick) -> Step<()> {
             .iter()
             .map(|a| format!("{} runs an older launch line ({})", a[0], a[2]))
             .collect();
-        let how: Vec<&str> = mine.iter().map(|a| a[3].as_str()).collect();
+        // awk's $4 of the row: the restart command alone, never the fields
+        // run_stale_orchestrators writes after it (status, role, product)
+        let how: Vec<&str> = mine
+            .iter()
+            .map(|a| a[3].split('\t').next().unwrap_or(""))
+            .collect();
         let msg = format!("{} - {}", what.join("; "), how.join("; "));
         let full = format!("steward: after the update to {build}, {msg}");
         if fresh

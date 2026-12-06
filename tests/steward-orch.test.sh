@@ -269,8 +269,9 @@ CASES
 
 # --- older launch lines ------------------------------------------------------
 _stale() { # [second]: bundle-orch's difference, and lone-orch's too
-  printf 'bundle-orch\talpha\tmodel differs\tcel agent start orchestrator --product bundle --workspace alpha --restart\n' > "$SP_FX/stale.tsv"
-  [ -z "${1:-}" ] || printf 'lone-orch\talpha\tmissing inbox hook\tcel agent start orchestrator --product lone --workspace alpha --restart\n' >> "$SP_FX/stale.tsv"
+  # rows as run_stale_orchestrators writes them: the restart, then its status, role and product
+  printf 'bundle-orch\talpha\tmodel differs\tcel agent start orchestrator --product bundle --workspace alpha --restart\tidle\torchestrator\tbundle\n' > "$SP_FX/stale.tsv"
+  [ -z "${1:-}" ] || printf 'lone-orch\talpha\tmissing inbox hook\tcel agent start orchestrator --product lone --workspace alpha --restart\tidle\torchestrator\tlone\n' >> "$SP_FX/stale.tsv"
 }
 _stale_message() {
   local id; id="$(_inbox_open_fp alpha orch-stale steward root)"
