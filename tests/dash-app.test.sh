@@ -126,6 +126,18 @@ test_dash_app_keyboard_walk_and_both_schemes_in_a_real_browser() {
     "ArrowRight -> radio Long-lived @ /?ws=alpha"
   ]')"
   assert_eq "$(j -c .longLived)" '["widget-orch","widget-docs"]'
+  # the decisions screen: the waiting list in answering order, the card with
+  # its recommendation checked, j to move, Enter into the choice, the board
+  assert_eq "$(j .decisions.loaded)" "true"
+  assert_eq "$(j -c .decisions.entries)" '["widget#31: migration renames a column","gadget run 58: device QA image is missing the Android 15 emulator","gadget: react-native 0.80 upgrade","widget-web run 139: scope grew past the ask"]'
+  assert_eq "$(j .decisions.card)" "widget#31: migration renames a column"
+  assert_eq "$(j .decisions.position)" "1 of 4"
+  assert_eq "$(j .decisions.checked)" "Split it into add, backfill, then drop recommended"
+  assert_eq "$(j .decisions.routine)" "3 routine notices hidden: 1 landed, 1 rebased, 1 restart"
+  assert_eq "$(j .decisions.afterJ)" "gadget run 58: device QA image is missing the Android 15 emulator"
+  assert_contains "$(j .decisions.enter)" "radio Split it into add, backfill, then drop"
+  assert_eq "$(j -c .decisions.columns)" '["Urgent2: widget#31: migration renames a column | gadget run 58: device QA image is missing the Android 15 emulator","Blocks work1: gadget: react-native 0.80 upgrade","Can wait1: widget-web run 139: scope grew past the ask"]'
+  if [ -n "${CEL_DASH_SHOTS:-}" ]; then cp "$T"/shots/app-*.png "$CEL_DASH_SHOTS"/ 2>/dev/null || true; fi
   assert_eq "$(j .room)" "/classic?ws=alpha#room=alpha-orch"
   assert_eq "$(j .roomFresh)" "/classic#room=bundle-orch"
   _da_down

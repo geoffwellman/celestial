@@ -755,7 +755,8 @@ export const createV2 = ({ cfg, run, cached, cache, CEL_ROOT, INBOX_DIR, REGISTR
             conflicting: prs.filter((x) => x.mergeable === 'CONFLICTING').length } });
       }
     }
-    const open_ = (needs || []).filter((d) => d && (all || wss.some((w) => w.name === d.workspace)));
+    // a routine notice (P3's noise class, `routine: true`) never counts as needing you
+    const open_ = (needs || []).filter((d) => d && !d.routine && (all || wss.some((w) => w.name === d.workspace)));
     const byWs = new Map();
     for (const d of open_) { const k = d.workspace || '?'; const e = byWs.get(k) || { ws: k, n: 0, urgent: 0 }; e.n++; if (d.urgent) e.urgent++; byWs.set(k, e); }
     const box = doc && doc.box ? { host: hostname(), total_mb: doc.box.total_mb ?? null, used_pct: doc.box.used_pct ?? null,
@@ -769,6 +770,20 @@ export const createV2 = ({ cfg, run, cached, cache, CEL_ROOT, INBOX_DIR, REGISTR
         accounts: g.accounts.map((a) => ({ who: a.who, state: a.state, reason: a.reason, at_risk: a.at_risk, tags: a.tags,
           windows: a.windows.map(({ history, ...w }) => w) })) })), balances: use.balances } : null,
       box, loading, unavailable, reasons,
+    };
+  };
+  // THE DECISIONS SCREEN: every open record whole, as `cel decide list --json`
+  // gives it through the server's one reader, for the workspaces asked - the
+  // routine notices too, which the screen keeps apart. A read still going or
+  // failed is said, never an empty list.
+  const decisionsFeed = async (wss, all) => {
+    const r = await within(decisions(), FAST_WAIT());
+    const list = r && Array.isArray(r.v) ? r.v : null;
+    return {
+      at: new Date().toISOString(),
+      items: list && list.filter((d) => d && typeof d.id === 'string' && (all || wss.some((w) => w.name === d.workspace))),
+      loading: r ? [] : ['decisions'],
+      unavailable: r && !list ? ['decisions'] : [],
     };
   };
 
@@ -1348,7 +1363,7 @@ export const createV2 = ({ cfg, run, cached, cache, CEL_ROOT, INBOX_DIR, REGISTR
   // one feed's answer as { v, t }: `since` is per browser (its cookie and
   // ?at), so it is built fresh from the cached activity and stuck lists; every
   // other feed is cached whole per (feed, query)
-  const FEED_NAMES = new Set(['since', 'activity', 'stuck', 'lanes', 'load', 'merges', 'cycle', 'heat', 'usage', 'fleet', 'services', 'teams', 'home']);
+  const FEED_NAMES = new Set(['since', 'activity', 'stuck', 'lanes', 'load', 'merges', 'cycle', 'heat', 'usage', 'fleet', 'services', 'teams', 'home', 'decisions']);
   const answer = async (name, req, url, wss, peek = false) => {
     if (name === 'since') {
       const v = await since(req, url, wss, peek === 'now' ? 'now' : false);
@@ -1390,6 +1405,8 @@ export const createV2 = ({ cfg, run, cached, cache, CEL_ROOT, INBOX_DIR, REGISTR
       // Not a `feed`: home names its own failed and pending reads, so one gh
       // failure elsewhere must not hold its next answer back as degraded.
       case 'home': { const v = await slow(`homefeed:${key}`, 3000, () => home(wss, q.has('all'))); return v && { v, at: Date.parse(v.at) }; }
+      // fresh each ask: the server's reader keeps it warm, and an answer drops it
+      case 'decisions': return { v: await decisionsFeed(wss, filterOf(raw) === 'all'), at: Date.now() };
       case 'teams': return feed(key, () => teams(wss), peek);
       default: return feed(key, () => services(wss), peek);
     }

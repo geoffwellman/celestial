@@ -1,5 +1,12 @@
 import { useEffect, useState } from "react"
 
+// What the server spliced into the page: the control token, the build line,
+// the update note. A placeholder left in a dev build reads as nothing.
+export const meta = (name: string) => {
+  const value = document.querySelector(`meta[name="${name}"]`)?.getAttribute("content") ?? ""
+  return value.startsWith("__CEL_") ? "" : value
+}
+
 export interface Agent {
   name: string
   ws: string

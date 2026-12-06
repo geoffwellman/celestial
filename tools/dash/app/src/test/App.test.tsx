@@ -4,7 +4,7 @@ import { createAgent } from "@ui-sdk/react/agent"
 import { beforeEach, expect, test, vi } from "vitest"
 import type { Home } from "../api"
 import { App } from "../App"
-import { home } from "./fixture"
+import { decisionsFeed, home } from "./fixture"
 
 const agent = createAgent({ allow: () => true })
 let feed: Home | Error = home()
@@ -19,7 +19,8 @@ beforeEach(() => {
     vi.fn(async (url: string) => {
       asked.push(String(url))
       if (feed instanceof Error) throw feed
-      return new Response(JSON.stringify(feed), { status: 200, headers: { "content-type": "application/json" } })
+      const body = String(url).startsWith("/api/v2/decisions") ? decisionsFeed() : feed
+      return new Response(JSON.stringify(body), { status: 200, headers: { "content-type": "application/json" } })
     })
   )
 })
@@ -179,8 +180,8 @@ test("an agent can find every control by name and use them", async () => {
   result = await agent.act({ steps: [{ ref: "Decisions", action: "press" }] })
   expect(result.ok, result.error?.message).toBe(true)
   expect(screen.getByRole("heading", { level: 1 })).toHaveTextContent("Decisions")
-  expect(screen.getByText("3 decisions need you, 1 urgent.")).toBeInTheDocument()
-  expect(screen.getByRole("link", { name: "Answer them in Classic" })).toHaveAttribute("href", "/classic")
+  expect(await screen.findByRole("listbox", { name: "Waiting on you" })).toBeInTheDocument()
+  expect(asked).toContain("/api/v2/decisions?ws=beta")
 })
 
 test("the keyboard reaches every control, moves through the screens and lands focus on each heading", async () => {

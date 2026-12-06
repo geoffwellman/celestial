@@ -101,6 +101,21 @@ test_dash_option_buttons_answer_by_index() {
   _dd_down
 }
 
+# The app sends the label it showed beside the number: a re-ask that moved
+# the options since the page drew them is refused and stays open, never
+# answered with whatever now sits at that number.
+test_dash_option_with_a_stale_label_is_refused() {
+  _dd_boot
+  CEL_INBOX_ME=alpha-orch "$CEL_ROOT/bin/cel" decide ask --workspace alpha --context "$DD_CTX" \
+    --title "pick a style" --option "glossy::pretty" --option "flat::quick" >/dev/null 2>&1
+  assert_eq "$(_dd_post "{\"id\":\"$ID\",\"action\":\"answer\",\"option\":2,\"label\":\"glossy\"}" -H "x-cel-csrf: $TOKEN")" "409"
+  assert_eq "$(_dd_post "{\"id\":\"$ID\",\"action\":\"answer\",\"option\":3,\"label\":\"glossy\"}" -H "x-cel-csrf: $TOKEN")" "409"
+  assert_eq "$("$CEL_ROOT/bin/cel" decide list --json 2>/dev/null | jq -r .id)" "$ID"
+  assert_eq "$(_dd_post "{\"id\":\"$ID\",\"action\":\"answer\",\"option\":1,\"label\":\"glossy\"}" -H "x-cel-csrf: $TOKEN")" "200"
+  assert_contains "$(jq -r 'select(.to == "alpha-orch") | .message' "$T/inbox/alpha.jsonl")" '"pick a style": glossy'
+  _dd_down
+}
+
 # Two tabs answering the same decision at once: one wins, the asker hears once.
 test_dash_concurrent_answers_resolve_once() {
   _dd_boot
@@ -158,6 +173,29 @@ test_dash_groups_and_orders_decisions() {
   local page; page="$(_dd_page)"
   assert_contains "$page" "accept all recommended"
   if printf '%s' "$page" | grep -q 'confirm('; then echo "page still uses confirm()"; return 1; fi
+  _dd_down
+}
+
+# The app's decisions screen reads /api/v2/decisions: each open record whole,
+# per workspace filter. A routine notice (routine: true, P3's noise class) is
+# in the feed for the screen to keep apart, and never in the home's count.
+test_dash_app_decisions_feed_is_whole_records_per_workspace() {
+  _dd_boot
+  _dd_ask bundle --title "bundle plain" --option "a::x" >/dev/null
+  jq -nc --arg id "$(date +%s%N)" --arg ts "$(date -Is)" \
+    '{id: $id, ts: $ts, to: "owner", from: "alpha-orch", kind: "decision", title: "widget#30 landed", options: [], routine: true, notice: "landed"}' \
+    >> "$T/inbox/alpha.jsonl"
+  local base="http://127.0.0.1:$DASH_PORT/api/v2" one all home
+  one="$(curl -sf -m 20 "$base/decisions?ws=alpha")"
+  assert_eq "$(printf '%s' "$one" | jq -r '[.items[].title] | sort | join("|")')" "pick a style|widget#30 landed"
+  assert_eq "$(printf '%s' "$one" | jq -r '.items[] | select(.title == "pick a style") | .options[1].tradeoff + " " + (.recommended | tostring) + " " + .asker')" "pretty 2 alpha-orch"
+  assert_eq "$(printf '%s' "$one" | jq -r '.items[] | select(.routine) | .notice')" "landed"
+  assert_eq "$(printf '%s' "$one" | jq -c '[.loading, .unavailable]')" '[[],[]]'
+  all="$(curl -sf -m 20 "$base/decisions?ws=all")"
+  assert_eq "$(printf '%s' "$all" | jq -r '[.items[].workspace] | sort | join(",")')" "alpha,alpha,bundle"
+  assert_eq "$(curl -s -m 20 -o /dev/null -w '%{http_code}' "$base/decisions?ws=nope")" "400"
+  home="$(curl -sf -m 30 "$base/home?ws=all")"
+  assert_eq "$(printf '%s' "$home" | jq -c '.needsYou | [.total, (.by | map(.ws + ":" + (.n | tostring)) | sort)]')" '[2,["alpha:1","bundle:1"]]'
   _dd_down
 }
 
