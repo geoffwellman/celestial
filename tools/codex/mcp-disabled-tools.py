@@ -7,9 +7,11 @@ config.toml (`[mcp_servers.<server>]`). The file is the user's: the list keeps
 the user's entries first and adds the missing ones after them, and the file is
 edited only when the result is certain - valid TOML, the server registered
 under a plain `[mcp_servers.<server>]` header, and a rewrite that reads back
-as the same document with only that list changed. Otherwise it is left alone
-and the reason goes to stderr (exit 1). A config without the server is not an
-error: there is nothing to switch off. Prints what it did, or nothing.
+as the same document with only that list changed. The list is rewritten on
+one line; a comment the user wrote inside or after the old list is kept, on
+its own line above the new one. Otherwise it is left alone and the reason
+goes to stderr (exit 1). A config without the server is not an error: there
+is nothing to switch off. Prints what it did, or nothing.
 """
 import json
 import os
@@ -24,12 +26,14 @@ class Failure(Exception):
     pass
 
 
-def _array_end(lines, start):
-    """The index of the line that closes the array opened on lines[start]."""
-    depth, quote = 0, None
+def _array_span(lines, start):
+    """The index of the line that closes the array opened on lines[start],
+    and every comment written from its `=` to the end of that line."""
+    depth, quote, comments = 0, None, []
     for i in range(start, len(lines)):
-        line = lines[i]
+        line = lines[i].rstrip("\r\n")
         j = line.index("=") + 1 if i == start else 0
+        closed = False
         while j < len(line):
             c = line[j]
             if quote:
@@ -40,14 +44,19 @@ def _array_end(lines, start):
             elif c in "\"'":
                 quote = c
             elif c == "#":
+                comments.append(line[j:].rstrip())
                 break
+            elif depth == 0 and closed:
+                pass
             elif c == "[":
                 depth += 1
             elif c == "]":
                 depth -= 1
                 if depth == 0:
-                    return i
+                    closed = True
             j += 1
+        if closed:
+            return i, comments
     raise Failure("its disabled_tools list does not close")
 
 
@@ -82,7 +91,8 @@ def disable(config, server, tools):
     newline = "\r\n" if lines[heads[0]].endswith("\r\n") else "\n"
     ours = "disabled_tools = [" + ", ".join(json.dumps(t) for t in want) + "]" + newline
     if keys:
-        lines[keys[0]:_array_end(lines, keys[0]) + 1] = [ours]
+        close, comments = _array_span(lines, keys[0])
+        lines[keys[0]:close + 1] = [c + newline for c in comments] + [ours]
     else:
         lines.insert(start, ours)
     out = "".join(lines)

@@ -743,7 +743,8 @@ REA calls but not reads. Codex has no hook API, so no guard adapter at all.
 (`externals.yaml` `npm_tools`), the reverse-engineering MCP server every
 runtime is registered with, has tools that start a process or hand a command
 to a shell or debugger: `capture_process_scenario`,
-`capture_electron_scenario`, `start_frida_session` and
+`capture_electron_scenario`, `capture_browser_scenario` (in launch mode, its
+`executable_path`; connect mode starts nothing), `start_frida_session` and
 `instrument_with_frida` (spawning a program), `observe_native_calls`,
 `start_gdb_session`, `start_rizin_debug_session`, `gdb_console`,
 `rizin_debug_command`, `execute_rizin_command` and `cutter_command`
@@ -757,18 +758,30 @@ The call is recognised however the runtime spells it (`mcp__rea__<tool>` in
 claude and pi, `mcp__rea_<tool>` in omp, `mcp_rea_<tool>` in agy,
 `rea_<tool>` in OpenCode) and through agy's by-name `call_mcp_tool`; pi's
 codemode and tool search, and omp's tool commands, run a REA tool as that
-tool's own call. Arguments the guard cannot read are refused in every pane;
-arguments handed to a program the call does not name (gdb `run`/`start`/`set
-args`, rizin `ood`/`doo`/`dor`, `observe_native_calls`' arguments for the
-open target) are refused in every pane the guard confines (every role but
-`other`, and any cel launch). No one-off covers
-a REA call: a human-approved command runs in the shell tool. Every other REA
-tool - analysis, browser, device, install, export - and every other MCP
-server passes untouched. Codex, with no hook, gets these REA tools switched
-off instead: `cel setup` and `cel update` add them to `disabled_tools` in `[mcp_servers.rea]`
-of `~/.codex/config.toml` (keeping the user's own entries), which REA's own
-setup keeps. A tripwire like the rest: a Frida script or a debugger's own
-scripting that builds a command at run time still runs it.
+tool's own call. Arguments the guard cannot read are refused in every pane.
+In every pane the guard confines (every role but `other`, and any cel
+launch) a debugger command is held to an ALLOWLIST, not a denylist: each
+piece (split at newlines and `;`) must be a gdb command that inspects,
+breaks or steps (`info`, `print`/`p`, `x`, `bt`, `break`, `continue`,
+`step`, ... - exact words, since gdb takes any unique prefix), a bare
+`run`/`start`/`starti` of the session's own program, a rizin print,
+analysis, info, seek, flag, search, step, register or breakpoint command, or
+a shell escape (judged as that shell line). Anything else is refused:
+arguments for the program in any spelling (gdb `ru x`, `set ar x`,
+`-gdb-set args`, rizin `e dbg.args=`), code (gdb python, source, define,
+eval, MI commands, an inferior call such as `p system(...)` or `$_shell(...)`,
+an assignment; rizin `.`, macros, backticks, `@@c:`, `@e:`), rizin's
+`ood`/`doo`/`dor`, and any rizin `e` but a read or an `asm.*` setting.
+`observe_native_calls`' arguments for the open target are refused there
+too. No one-off covers a REA call: a human-approved command runs in the
+shell tool. Every other REA tool - analysis, passive browser, device,
+install, export - and every other MCP server passes untouched. Codex, with
+no hook, gets these REA tools switched off instead: `cel setup` and `cel
+update` add them to `disabled_tools` in `[mcp_servers.rea]` of
+`~/.codex/config.toml` (keeping the user's own entries, and their comments
+on lines of their own above the rewritten one-line list), which REA's own
+setup keeps. A tripwire like the rest: a Frida script that builds a command
+at run time still runs it.
 
 The guard reads a command line as bash does (`_guard_lines` in
 lib/guard.sh), whichever adapter hands it in - all of them pass the tool

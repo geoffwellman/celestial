@@ -228,25 +228,28 @@ test_update_installs_an_npm_tool_the_active_node_lacks() {
 # CODEX HAS NO GUARD HOOK, so REA's tools that run a program (lib/guard.sh
 # GUARD_REA_RUNS) are switched off in codex's own REA registration: setup
 # adds them to `disabled_tools` in [mcp_servers.rea] of ~/.codex/config.toml,
-# keeping the user's own entries and every other line, and changes nothing on
-# a re-run. A config without that table, or one it cannot edit with
-# certainty, is left alone (with a warning for the latter).
+# keeping the user's own entries, their comments (moved above the rewritten
+# one-line list) and every other line, and changes nothing on a re-run. A
+# config without that table, or one it cannot edit with certainty, is left
+# alone (with a warning for the latter).
 _nt_codex_toml() { python3 -c 'import json,sys,tomllib; print(json.dumps(tomllib.load(open(sys.argv[1],"rb")), sort_keys=True))' "$1"; }
 test_npm_tool_rea_switches_off_its_command_tools_in_codex() {
   local repo="$CEL_ROOT" want f before out
   want="$(bash -c '. "$1/lib/guard.sh" && printf "%s\n" $GUARD_REA_RUNS' _ "$repo" | jq -Rsc 'split("\n") | map(select(. != ""))')"
-  [ "$(jq length <<<"$want")" -ge 10 ] || { echo "no REA command tools listed: $want"; return 1; }
+  [ "$(jq length <<<"$want")" -ge 12 ] || { echo "no REA command tools listed: $want"; return 1; }
+  jq -e 'index("capture_browser_scenario") and index("gdb_console")' <<<"$want" >/dev/null || { echo "a command tool is missing: $want"; return 1; }
   _nt_setup
   touch "$T/healthy"; _nt_installed 6.10.1
   f="$HOME/.codex/config.toml"; mkdir -p "$HOME/.codex"
   printf '%s\n' 'model = "x"' '' '[mcp_servers.rea]' 'command = "/n/node"' 'args = [ "/n/rea", "mcp" ]' \
-    'disabled_tools = [' '  "mine",' '  "capture_process_scenario",' ']' '' '[mcp_servers.rea.env]' 'REA_MCP_TOOL_CATALOG_PROFILE = "hot-cold"' \
+    'disabled_tools = [ # my own' '  "mine", # keep this one' '  "capture_process_scenario",' '] # done' '' '[mcp_servers.rea.env]' 'REA_MCP_TOOL_CATALOG_PROFILE = "hot-cold"' \
     '' '[mcp_servers.other]' 'command = "o"' > "$f"
   before="$(_nt_codex_toml "$f")"
   install_npm_tools >/dev/null 2>&1 || { cat "$LOG"; return 1; }
   assert_eq "$(_nt_codex_toml "$f" | jq -c '.mcp_servers.rea.disabled_tools')" "$(jq -c '["mine"] + ["capture_process_scenario"] + (. - ["capture_process_scenario"])' <<<"$want")" || return 1
   assert_eq "$(_nt_codex_toml "$f" | jq -cS 'del(.mcp_servers.rea.disabled_tools)')" "$(jq -cS 'del(.mcp_servers.rea.disabled_tools)' <<<"$before")" || return 1
   assert_contains "$(head -1 "$f")" 'model = "x"' || return 1
+  assert_eq "$(grep '^#' "$f")" $'# my own\n# keep this one\n# done' || return 1
   out="$(cat "$f")"
   install_npm_tools >/dev/null 2>&1 || return 1
   assert_eq "$(cat "$f")" "$out" || { echo "a re-run changed the codex config"; return 1; }

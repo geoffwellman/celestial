@@ -19,11 +19,13 @@ status and injection strategy.
 
 **Of MCP tool calls, only REA's that run a program are guarded.** REA's
 `capture_process_scenario`, `capture_electron_scenario`,
-`start_frida_session`, `instrument_with_frida`, `observe_native_calls`,
-`start_gdb_session`, `start_rizin_debug_session`, `gdb_console`,
-`rizin_debug_command`, `execute_rizin_command` and `cutter_command` are
-judged as the shell line they amount to, in every runtime with a guard
-(docs/architecture.md has the rules); codex, which has none, has them in
+`capture_browser_scenario` (launch mode), `start_frida_session`,
+`instrument_with_frida`, `observe_native_calls`, `start_gdb_session`,
+`start_rizin_debug_session`, `gdb_console`, `rizin_debug_command`,
+`execute_rizin_command` and `cutter_command` are judged as the shell line
+they amount to, and debugger commands in a confined pane are held to an
+allowlist, in every runtime with a guard (docs/architecture.md has the
+rules); codex, which has none, has them in
 `disabled_tools` of its REA entry. Every other REA tool and every other MCP
 server's tools pass unguarded: an MCP server that runs commands or writes
 files is otherwise outside every guard.

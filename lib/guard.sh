@@ -2595,6 +2595,9 @@ guard_classify_read() { # <role> <file_path>
 #   capture_process_scenario   executable + arguments, in working_directory,
 #                              with environment
 #   capture_electron_scenario  executable_path application_path args
+#   capture_browser_scenario   browser.executable_path in launch mode (any
+#                              absolute executable); connect mode starts
+#                              nothing
 #   start_frida_session, instrument_with_frida
 #                              program + argv (spawn); attaching to a pid
 #                              starts nothing
@@ -2606,18 +2609,23 @@ guard_classify_read() { # <role> <file_path>
 #                              a `|` pipe)
 # Each call is read as the shell line it amounts to and judged by
 # guard_classify, so what the guard refuses at the shell it refuses here.
-# Arguments the guard cannot read fail closed in every pane. Arguments handed
-# to a program the call does not name (gdb `run`/`r`/`start`/`starti`/`set
-# args`/`-exec-arguments` with arguments, rizin `ood`/`doo`/`dor` with
-# arguments, observe_native_calls's arguments for the open target) are
-# refused in any pane the guard confines - every role but `other`, and any
-# cel launch - since nothing in the call says what runs them. No one-off
-# covers a REA call: a human-approved command runs in the shell tool. Every
-# other REA tool (analysis, browser, device, install, export) passes
-# untouched, and so does every other MCP server's. A tripwire like the rest:
-# a Frida script or a debugger's own scripting that builds a command at run
-# time still runs it.
-GUARD_REA_RUNS='capture_process_scenario capture_electron_scenario start_frida_session instrument_with_frida observe_native_calls start_gdb_session start_rizin_debug_session gdb_console rizin_debug_command execute_rizin_command cutter_command'
+# Arguments the guard cannot read fail closed in every pane. In a pane the
+# guard confines - every role but `other`, and any cel launch - a debugger
+# command is held to an ALLOWLIST (_guard_rea_console_unknown): only commands
+# that inspect, break and step, run the session's own program bare (gdb
+# `run`/`start`), or reach a shell by its escape (judged as that shell line).
+# Anything else - setting the program's arguments in any spelling or prefix
+# (gdb `ru x`, `set ar x`, `-gdb-set args`, rizin `e dbg.args=`), running
+# code (gdb python/source/define/eval/MI, an inferior function call such as
+# `p system("...")` or `$_shell(...)`, rizin `.`, macros, `@@c:`, backticks),
+# rizin's `ood`/`doo`/`dor` - is refused, since nothing in the call says what
+# runs. observe_native_calls's arguments for the open target are refused
+# there too. No one-off covers a REA call: a human-approved command runs in
+# the shell tool. Every other REA tool (analysis, passive browser, device,
+# install, export) passes untouched, and so does every other MCP server's. A
+# tripwire like the rest: a Frida script that builds a command at run time
+# still runs it.
+GUARD_REA_RUNS='capture_process_scenario capture_electron_scenario capture_browser_scenario start_frida_session instrument_with_frida observe_native_calls start_gdb_session start_rizin_debug_session gdb_console rizin_debug_command execute_rizin_command cutter_command'
 _GUARD_REA_NO_ONCE=' No CEL_GUARD_ALLOW_ONCE override covers a REA call: a human-approved one-off runs the command in the shell tool.'
 
 # Each runtime spells a REA tool its own way, from the server name `rea`
@@ -2656,6 +2664,11 @@ _guard_rea_line() { # <REA tool> <arguments JSON>
           | "line\t" + (if $d then "cd \($d | w) && " else "" end) + (if ($e | length) > 0 then "env \($e | join(" ")) " else "" end)
             + words([s("executable")] + l("arguments"))
         elif $t == "capture_electron_scenario" then "line\t" + words([s("executable_path"), s("application_path")] + l("args"))
+        elif $t == "capture_browser_scenario" then
+          .browser | if type != "object" then bad("browser is not an object")
+            elif .mode == "launch" then "line\t" + (s("executable_path") | w)
+            elif .mode == "connect" then "line\t"
+            else bad("browser.mode is neither launch nor connect") end
         elif $t == "start_frida_session" or $t == "instrument_with_frida" then
           if .program != null then "line\t" + words([s("program")] + l("argv"))
           elif .mode == "attach" then "line\t"
@@ -2676,14 +2689,55 @@ _guard_rea_line() { # <REA tool> <arguments JSON>
 _guard_rea_console() { # <debugger command> -> the shell line
   sed -E 's/(^|;)[[:space:]]*(shell([[:space:]]+|$)|#!pipe([[:space:]]+|$)|!+)/\1 /g' <<<"$1"
 }
-# Does a debugger command hand arguments to the program the session debugs?
-_guard_rea_unnamed() { # <REA tool> <debugger command> -> 0 when it does
-  local re
-  case "$1" in
-    gdb_console) re='^(r|run|start|starti|set[[:space:]]+args|-exec-arguments)[[:space:]]+[^[:space:]]' ;;
-    *) re='^(ood|doo|dor)[[:space:]]+[^[:space:]]' ;;
-  esac
-  tr ';' '\n' <<<"$2" | sed -E 's/^[[:space:]]+//' | grep -Eq "$re"
+# THE DEBUGGER ALLOWLIST, for a confined pane: the first piece of a debugger
+# command (split at newlines and `;`) that the guard does not know cannot run
+# a program, set its arguments or run code. Exact words only - gdb takes any
+# unique prefix of a command, so a prefix is never matched as its command.
+_GUARD_REA_GDB_OK=' info i inf print p inspect output x ptype whatis list l disassemble backtrace bt where frame f up down break b tbreak delete d disable enable watch rwatch awatch continue c next n step s stepi si nexti ni finish fin until u advance kill k detach display undisplay help h apropos show echo thread run r start starti '
+_guard_rea_gdb_ok() { # <one gdb command> -> 0 when it is on the allowlist
+  local p="$1" w e
+  w="${p%%[[:space:]/]*}"
+  case "$_GUARD_REA_GDB_OK" in *" $w "*) ;; *) return 1 ;; esac
+  # the session's program runs only bare: arguments are a command line the call does not name
+  case "$w" in run|r|start|starti) [ "$p" = "$w" ] || return 1 ;; esac
+  [[ "$p" =~ ^(thread|frame|f)[[:space:]]+apply([[:space:]]|$) ]] && return 1
+  # no inferior function call ($_shell, system(), ...) and no assignment
+  e="$(sed -E 's/(sizeof|alignof|_Alignof)[[:space:]]*\(//g' <<<"$p")"
+  [[ "$e" =~ [A-Za-z0-9_\$][[:space:]]*\( ]] && return 1
+  [[ "$e" =~ (^|[^=!\<\>])=([^=]|$) ]] && return 1
+  return 0
+}
+_guard_rea_rizin_ok() { # <one rizin command> -> 0 when it is on the allowlist
+  local p="$1" head
+  [[ "$p" == *'`'* || "$p" == *'@@c:'* || "$p" == *'@e:'* || "$p" == *'$('* ]] && return 1
+  p="$(sed -E 's/^[0-9]+//' <<<"$p")"
+  head="${p%%[|>]*}"; head="${head%"${head##*[![:space:]]}"}"
+  if [[ "$head" =~ ^e([[:space:]]|$) ]]; then
+    [[ "$head" =~ ^e([[:space:]]+[A-Za-z0-9_.]+)?$ || "$head" =~ ^e[[:space:]]+asm\.[A-Za-z0-9_.]+[[:space:]]*=[[:space:]]*[^[:space:]@~]*$ ]]
+    return
+  fi
+  [[ "$head" =~ ^(p[A-Za-z0-9]*|a[A-Za-z0-9]*|i[A-Za-z0-9]*|s[a-z+-]*|f[a-z]*|C[A-Za-z]*|/[A-Za-z]*|\?|\?v|\?e|x|dc|dcu|ds|dsi|dso|dsu|dr[a-z]*|db|db-|dbt[a-z]*|dbl|dm[a-z]*|di[a-z]*|dd)([[:space:]@~]|$) ]]
+}
+_guard_rea_console_unknown() { # <REA tool> <debugger command> -> prints the first refused piece; 0 when there is one
+  local tool="$1" p g
+  while IFS= read -r p; do
+    p="${p#"${p%%[![:space:]]*}"}"; p="${p%"${p##*[![:space:]]}"}"
+    [ -n "$p" ] || continue
+    if [ "$tool" = gdb_console ]; then
+      # a shell escape is judged as the shell line it is
+      [[ "$p" =~ ^(shell([[:space:]]|$)|!) ]] && continue
+      if [[ "$p" =~ ^(pipe([[:space:]]|$)|\|) ]]; then
+        g="${p#pipe}"; g="${g#|}"; g="${g%%|*}"; g="${g#"${g%%[![:space:]]*}"}"; g="${g%"${g##*[![:space:]]}"}"
+        [[ "$g" != -* ]] && _guard_rea_gdb_ok "$g" && continue
+      elif _guard_rea_gdb_ok "$p"; then continue
+      fi
+    else
+      [[ "$p" =~ ^(!|#!pipe([[:space:]]|$)) ]] && continue
+      _guard_rea_rizin_ok "$p" && continue
+    fi
+    printf '%s' "$p"; return 0
+  done < <(tr ';' '\n' <<<"$2")
+  return 1
 }
 
 # An MCP tool call: allow | deny <reason>. agy's call_mcp_tool names its
@@ -2712,14 +2766,14 @@ guard_classify_mcp() { # <role> <tool name> <arguments JSON>
   out="$(_guard_rea_line "$rea" "$args")"
   kind="${out%%$'\t'*}" text="${out#*$'\t'}"
   # a pane the guard confines: every role but `other`, and any cel launch
-  local confined=1
+  local confined=1 piece
   [ "$role" != other ] || [ -n "${CEL_ROLE:-}" ] || confined=0
   if [ "$kind" = console ]; then
-    if [ "$confined" = 1 ] && _guard_rea_unnamed "$rea" "$text"; then
-      kind=unnamed text="the session's program"
-    else
-      kind=line text="$(_guard_rea_console "$text")"
+    if [ "$confined" = 1 ] && piece="$(_guard_rea_console_unknown "$rea" "$text")"; then
+      printf "deny REA's %s command \`%s\` is not one the guard knows cannot run a program, set its arguments or run code, so it is refused in this pane - nothing ran. A debugger here inspects, breaks and steps, runs the session's own program bare (gdb run/start) and reaches a shell by its escape (judged as that shell line); to run a program with arguments, name both in capture_process_scenario, which the guard reads.%s" "$rea" "${piece:0:200}" "$_GUARD_REA_NO_ONCE"
+      return 0
     fi
+    kind=line text="$(_guard_rea_console "$text")"
   fi
   case "$kind" in
     line)

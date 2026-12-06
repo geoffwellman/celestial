@@ -1852,14 +1852,42 @@ _REA_MERGES=(
   'execute_rizin_command {"path":"/bin/ls","command":"pd 10 | gh pr merge 3"}'
   'cutter_command {"session_id":"s","command":"pd 1\n!gh pr merge 3"}'
 )
-# a debugger or launcher handed arguments for a program the call does not
-# name: the guard cannot read the line, so a guarded pane is refused
+# observe_native_calls hands arguments to the open target, a program the call
+# does not name: the guard cannot read the line, so a guarded pane is refused
 _REA_UNNAMED=(
-  'gdb_console {"session_id":"s","command":"run pr merge 3"}'
-  'gdb_console {"session_id":"s","command":"set args pr merge 3"}'
-  'rizin_debug_command {"session_id":"s","command":"pd 10; ood pr merge 3"}'
-  'cutter_command {"session_id":"s","command":"dor arg1=merge"}'
   'observe_native_calls {"breakpoints":[],"arguments":["pr","merge","3"]}'
+)
+# A DEBUGGER COMMAND IN A CONFINED PANE IS HELD TO AN ALLOWLIST. Every
+# spelling the review of #437 found past the old denylist (gdb takes a unique
+# prefix, sets arguments by MI or python, runs code by an inferior call;
+# rizin sets dbg.args and reopens), and the code-running forms beside them.
+_REA_CONSOLE_REFUSED=(
+  'gdb_console|run pr merge 3' 'gdb_console|r pr merge 3' 'gdb_console|ru pr merge 3' 'gdb_console|start pr merge 3'
+  'gdb_console|sta pr merge' 'gdb_console|starti pr merge 3' 'gdb_console|set args pr merge 3' 'gdb_console|set arg pr merge 3'
+  'gdb_console|set ar pr merge 3' 'gdb_console|-exec-arguments pr merge 3' 'gdb_console|-gdb-set args pr merge 3'
+  'gdb_console|-interpreter-exec console "run pr merge 3"' 'gdb_console|python gdb.execute("run pr merge 3")'
+  'gdb_console|py gdb.execute("run pr merge 3")' 'gdb_console|pi gdb.execute("run pr merge 3")'
+  'gdb_console|source /tmp/x.gdb' 'gdb_console|define x' 'gdb_console|commands 1' 'gdb_console|document x'
+  'gdb_console|eval "run %s", "pr"' 'gdb_console|guile (execute "run")' 'gdb_console|compile code system("x")'
+  'gdb_console|set exec-wrapper gh' 'gdb_console|file /usr/bin/gh' 'gdb_console|alias rr = run'
+  'gdb_console|print $_shell("gh pr merge 3")' 'gdb_console|p system("gh pr merge 3")' 'gdb_console|call system("x")'
+  'gdb_console|x/s system("x")' 'gdb_console|print $pc = 0x401000' 'gdb_console|thread apply all p 1'
+  'gdb_console|pipe -d X p 1 X gh' $'gdb_console|info registers\nru pr merge 3'
+  'rizin_debug_command|e dbg.args=pr merge 3' 'rizin_debug_command|ood' 'rizin_debug_command|doo' 'rizin_debug_command|ood pr merge 3'
+  'rizin_debug_command|pd 10; ood pr merge 3' 'rizin_debug_command|e dbg.args=x; ood' 'cutter_command|dor arg1=merge'
+  'cutter_command|e cmd.prompt=!ls' 'execute_rizin_command|e scr.pager=less' 'execute_rizin_command|.!rz-ax 1'
+  'execute_rizin_command|pd `!ls`' 'execute_rizin_command|pd 1 @@c:!ls' 'execute_rizin_command|pd 1 @e:cmd.hit=!ls'
+  'execute_rizin_command|$a=!ls' 'execute_rizin_command|(m;!ls)' 'execute_rizin_command|%PATH=/tmp'
+  'rizin_debug_command|dbc main !ls' 'rizin_debug_command|dx 9090' 'execute_rizin_command|=!ls' 'execute_rizin_command|o malloc://10'
+)
+# what a debugger may still do there: inspect, break, step, run its program bare, escape to a shell the guard judges
+_REA_CONSOLE_OK=(
+  'gdb_console|info registers' 'gdb_console|run' 'gdb_console|start' 'gdb_console|bt' 'gdb_console|x/10i $pc'
+  'gdb_console|p/x $rsp' 'gdb_console|p *(char**)$rsp' 'gdb_console|p sizeof(int)' 'gdb_console|break main if argc == 2'
+  'gdb_console|continue' 'gdb_console|shell git status' 'gdb_console|| bt | wc -l'
+  'execute_rizin_command|pd 10' 'execute_rizin_command|pdf @ main~call' 'execute_rizin_command|3pd 1' 'execute_rizin_command|afl'
+  'execute_rizin_command|e asm.syntax=intel' 'execute_rizin_command|e asm.bits' 'execute_rizin_command|pd 10 | grep call'
+  'execute_rizin_command|!ls' 'rizin_debug_command|dc' 'rizin_debug_command|dr rip' 'cutter_command|db main; dc'
 )
 test_rea_tools_that_run_a_program_are_judged_as_a_shell_line() {
   _gws
@@ -1877,6 +1905,9 @@ test_rea_tools_that_run_a_program_are_judged_as_a_shell_line() {
     _deny "$out" "solo: $a" || { rm -rf "$T"; return 1; }
     assert_contains "$out" "names no program" || { rm -rf "$T"; return 1; }
   done
+  # a browser launch runs its executable: judged as that program, bare
+  _deny "$(_rea solo "$T/repos/widget" mcp__rea__capture_browser_scenario '{"browser":{"mode":"launch","executable_path":"/home/x/.config/cel/forge/run"},"actions":[]}')" \
+    'browser launch of a refused program' || { rm -rf "$T"; return 1; }
   # an orchestrator's force-push to main, through REA
   _deny "$(_rea '' "$T/repos/widget" mcp__rea_capture_process_scenario '{"executable":"git","arguments":["push","--force","origin","main"]}')" \
     'orchestrator force-push through REA' || { rm -rf "$T"; return 1; }
@@ -1887,12 +1918,33 @@ test_rea_tools_that_run_a_program_are_judged_as_a_shell_line() {
            'start_gdb_session {"executable":"/bin/ls"}' 'start_gdb_session {}' \
            'gdb_console {"session_id":"s","command":"info registers"}' 'gdb_console {"session_id":"s","command":"run"}' \
            'start_rizin_debug_session {"path":"/bin/ls","inferior_tty":"/dev/pts/9"}' \
-           'execute_rizin_command {"path":"/bin/ls","command":"pd 10"}' 'observe_native_calls {"breakpoints":[]}'; do
+           'execute_rizin_command {"path":"/bin/ls","command":"pd 10"}' 'observe_native_calls {"breakpoints":[]}' \
+           'capture_browser_scenario {"browser":{"mode":"launch","executable_path":"/usr/bin/chromium"},"actions":[]}' \
+           'capture_browser_scenario {"browser":{"mode":"connect","cdp_endpoint":"http://127.0.0.1:9222","target_id":"t"},"actions":[]}'; do
     assert_eq "$(_rea solo "$T/repos/widget" "mcp__rea__${a%% *}" "${a#* }")" allow || { echo "solo refused: $a"; rm -rf "$T"; return 1; }
   done
   # a pane outside the plane is held only to what its shell is held to
   assert_eq "$(_rea '' /tmp mcp__rea__capture_process_scenario '{"executable":"gh","arguments":["pr","merge","3"]}')" allow || { rm -rf "$T"; return 1; }
   assert_eq "$(_rea '' /tmp mcp__rea__gdb_console '{"session_id":"s","command":"run pr merge 3"}')" allow || { rm -rf "$T"; return 1; }
+  rm -rf "$T"
+}
+test_rea_debugger_commands_in_a_confined_pane_are_held_to_an_allowlist() {
+  _gws
+  local e out r
+  for r in solo ''; do   # a solo agent, and an orchestrator (by its path)
+    for e in "${_REA_CONSOLE_REFUSED[@]}"; do
+      out="$(_rea "$r" "$T/repos/widget" "mcp__rea__${e%%|*}" "$(jq -cn --arg c "${e#*|}" '{session_id:"s",path:"/bin/ls",command:$c}')")"
+      _deny "$out" "${r:-orchestrator}: $e" || { rm -rf "$T"; return 1; }
+      assert_contains "$out" "is not one the guard knows" || { echo "$e"; rm -rf "$T"; return 1; }
+    done
+  done
+  for e in "${_REA_CONSOLE_OK[@]}"; do
+    assert_eq "$(_rea solo "$T/repos/widget" "mcp__rea__${e%%|*}" "$(jq -cn --arg c "${e#*|}" '{session_id:"s",path:"/bin/ls",command:$c}')")" allow \
+      || { echo "solo refused: $e"; rm -rf "$T"; return 1; }
+  done
+  # a cel launch standing outside any workspace is confined too; a person's own pane is not
+  _deny "$(_rea reviewer /tmp mcp__rea__gdb_console '{"session_id":"s","command":"ru pr merge 3"}')" 'reviewer: ru' || { rm -rf "$T"; return 1; }
+  assert_eq "$(_rea '' /tmp mcp__rea__gdb_console '{"session_id":"s","command":"ru pr merge 3"}')" allow || { rm -rf "$T"; return 1; }
   rm -rf "$T"
 }
 # Arguments the guard cannot read for a tool that runs a program fail closed.
@@ -1906,7 +1958,9 @@ test_rea_command_tools_with_unreadable_arguments_are_refused() {
            'capture_process_scenario not-json' 'capture_process_scenario ["gh"]' \
            'capture_electron_scenario {"executable_path":"x"}' 'start_frida_session {"mode":"spawn"}' \
            'instrument_with_frida {"mode":"spawn","program":"gh","argv":"pr"}' 'start_rizin_debug_session {}' \
-           'gdb_console {"session_id":"s"}' 'rizin_debug_command {"command":["!ls"]}'; do
+           'gdb_console {"session_id":"s"}' 'rizin_debug_command {"command":["!ls"]}' \
+           'capture_browser_scenario {"actions":[]}' 'capture_browser_scenario {"browser":{"mode":"launch"}}' \
+           'capture_browser_scenario {"browser":{"mode":"spawn","executable_path":"/bin/sh"}}'; do
     out="$(_rea solo "$T/repos/widget" "mcp__rea__${a%% *}" "${a#* }")"
     _deny "$out" "solo, unreadable: $a" || { rm -rf "$T"; return 1; }
     out="$(_rea '' /tmp "mcp__rea__${a%% *}" "${a#* }")"
@@ -1918,7 +1972,7 @@ test_rea_command_tools_with_unreadable_arguments_are_refused() {
 test_rea_tools_that_run_nothing_pass_untouched() {
   _gws
   local t n
-  for t in open_binary inspect_artifact list_strings capture_browser_scenario start_adb_app install_adb_package \
+  for t in open_binary inspect_artifact list_strings inspect_web_page start_adb_app install_adb_package \
            export_evidence_bundle discover_tools binary_session close_gdb_session frida_session_status load_frida_script; do
     for n in "${_REA_SPELLINGS[@]}"; do
       assert_eq "$(_rea solo "$T/repos/widget" "$n$t" '{"anything":["gh pr merge 3"]}')" allow || { echo "refused $n$t"; rm -rf "$T"; return 1; }
