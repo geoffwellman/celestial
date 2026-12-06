@@ -1,0 +1,537 @@
+//! `rex_generation`, `rex_upgrade` and `rex_agents_down` (were lib/steward.sh
+//! `_steward_rex_generation`, `_steward_rex_owed`, `_steward_rex_upgrade`,
+//! `_steward_rex_blocked`, `_steward_rex_installed`, `_steward_rex_agents_down`
+//! and the summary they share, `_steward_rex_ws`, `_steward_rex_summary` and
+//! `_steward_rex_report`).
+//!
+//! lib/rex.sh decides and acts (`rex_generation_tick`, `rex_upgrade_round`,
+//! `rex_resume_owed`); these say what happened, once: ONE summary to root per
+//! restart or upgrade, and a note to each resumed agent, whose background
+//! shells, subagents and servers ended with the old server. The Rex server is
+//! box-wide, so the summary goes to the root mailbox of the first workspace it
+//! touched (core reads them all). Never `status` to root: status there is
+//! telemetry nobody reads, and every agent root coordinates was just
+//! restarted under it.
+//!
+//! Through the bridge, because the rules live in other bash: what the round,
+//! the safety net and the owed resumes did (lib/rex.sh), a workspace's name
+//! (`ws_name`), the registry, apt's versions (`_rex_policy_versions`) and the
+//! suite's clock (`_rex_now`).
+
+use super::{read_fields, Step};
+use crate::say::{err, ok, warn};
+use crate::{End, Tick};
+use cel_format::time::epoch_secs;
+
+pub(crate) fn generation(t: &mut Tick) -> End {
+    end(generation_(t))
+}
+pub(crate) fn upgrade(t: &mut Tick) -> End {
+    end(upgrade_(t))
+}
+pub(crate) fn agents_down(t: &mut Tick) -> End {
+    end(agents_down_(t))
+}
+
+fn end(r: Step<()>) -> End {
+    match r {
+        Ok(()) => End::Ok,
+        Err(e) => e,
+    }
+}
+
+/// The lines `<<<"$rows"` feeds a loop: an empty string is one empty line.
+fn lines(rows: &str) -> std::str::Split<'_, char> {
+    rows.split('\n')
+}
+
+/// awk -F '\t' `$1` of a line: every tab separates.
+fn first(l: &str) -> &str {
+    l.split('\t').next().unwrap_or("")
+}
+
+/// `sed -n 1p <<<"$out"` and `$(sed 1d <<<"$out")`.
+fn head_rest(out: &str) -> (&str, &str) {
+    out.split_once('\n').unwrap_or((out, ""))
+}
+
+/// `date -d "@<epoch>" '+%d %b %H:%M' 2>/dev/null`: empty when date fails.
+fn when(epoch: &str) -> String {
+    std::process::Command::new("date")
+        .args(["-d", &format!("@{epoch}"), "+%d %b %H:%M"])
+        .stderr(std::process::Stdio::null())
+        .output()
+        .ok()
+        .filter(|o| o.status.success())
+        .map(|o| {
+            String::from_utf8_lossy(&o.stdout)
+                .trim_end_matches('\n')
+                .to_string()
+        })
+        .unwrap_or_default()
+}
+
+/// `${NAME:-default}`.
+fn env_or(name: &str, default: &str) -> String {
+    std::env::var(name)
+        .ok()
+        .filter(|v| !v.is_empty())
+        .unwrap_or_else(|| default.to_string())
+}
+
+/// `_steward_rex_ws [rows]`: the workspace root's summary goes to - the first
+/// in byte order (the tick's C.UTF-8 `sort`) of those the rows name, else
+/// the first registered.
+fn rex_ws(t: &mut Tick, rows: &str) -> Step<String> {
+    let mut best: Option<String> = None;
+    for l in lines(rows) {
+        let f = read_fields(l, '\t', 4);
+        if f[2].is_empty() {
+            continue;
+        }
+        let n = t.ask_quiet(&["ws_name", &f[2]])?.out;
+        for c in n.split('\n').filter(|c| !c.is_empty()) {
+            if best.as_deref().is_none_or(|b| c < b) {
+                best = Some(c.to_string());
+            }
+        }
+    }
+    if let Some(b) = best {
+        return Ok(b);
+    }
+    let names = t.ask_quiet(&["registry_names"])?.out;
+    Ok(names.split('\n').next().unwrap_or("").to_string())
+}
+
+/// `_steward_rex_summary <headline> <rows>`.
+fn summary(headline: &str, rows: &str) -> String {
+    let mut msg = headline.to_string();
+    for (o, label) in [
+        ("server-failed", "Rex server NEEDS ATTENTION"),
+        ("server", "Rex server"),
+        ("resumed", "Resumed in their saved sessions and alive"),
+        ("failed", "FAILED to resume"),
+        ("held", "Not resumed"),
+        ("skipped", "Left alone"),
+    ] {
+        let mut list = String::new();
+        let mut n = 0;
+        for l in lines(rows) {
+            let f: Vec<&str> = l.split('\t').collect();
+            if f[0] != o {
+                continue;
+            }
+            if n > 0 {
+                list.push_str("; ");
+            }
+            n += 1;
+            let detail = f.get(3).copied().unwrap_or("");
+            if o.starts_with("server") {
+                list.push_str(detail);
+            } else {
+                list.push_str(f.get(1).copied().unwrap_or(""));
+                if o != "resumed" {
+                    list.push_str(&format!(" ({detail})"));
+                }
+            }
+        }
+        if !list.is_empty() {
+            msg.push_str(&format!(" {label}: {list}."));
+        }
+    }
+    msg
+}
+
+/// `_steward_rex_report <headline> <rows> <what happened, for the agents>`.
+fn report(t: &mut Tick, headline: &str, rows: &str, what: &str) -> Step<()> {
+    let ws = rex_ws(t, rows)?;
+    let blocked = lines(rows).any(|l| matches!(first(l), "failed" | "held" | "server-failed"));
+    let kind = if blocked { "blocked" } else { "escalation" };
+    let msg = summary(headline, rows);
+    if blocked {
+        err(&msg);
+    } else {
+        ok(&msg);
+    }
+    if !ws.is_empty() {
+        t.inbox.send(&ws, "root", kind, "", &msg);
+    }
+    for l in lines(rows).filter(|l| first(l) == "resumed") {
+        let f = read_fields(l, '\t', 4);
+        let n = t.ask_quiet(&["ws_name", &f[2]])?.out;
+        if n.is_empty() || f[1].is_empty() {
+            continue;
+        }
+        t.inbox.send(
+            &n,
+            &f[1],
+            "status",
+            "",
+            &format!(
+                "steward: {what}, which ended your runtime; you were resumed in your saved session. Anything running then - subagents, background shells, gates, dev servers - was killed: re-check it and rerun only what is still needed."
+            ),
+        );
+    }
+    Ok(())
+}
+
+/// The safety net: a restart this plane did not drive (rex_generation_tick),
+/// and the later tries of the resumes it still owes. Every restart gets its
+/// server facts logged; root hears only when an agent was affected or the
+/// server needs a person - said as what happened: a reboot is not a Rex
+/// restart, and no server at all is neither.
+fn generation_(t: &mut Tick) -> Step<()> {
+    let r = t.ask(&["rex_generation_tick"])?;
+    if r.status == 2 {
+        warn("a Rex receipt is unreadable - Rex restart detection skipped this tick");
+    }
+    if r.out.is_empty() {
+        return Ok(());
+    }
+    let (head, rows) = head_rest(&r.out);
+    let h = read_fields(head, '\t', 4);
+    let (kind, old, new, cause) = (&h[0], &h[1], &h[2], &h[3]);
+    if kind == "owed" {
+        return owed(t, rows);
+    }
+    for l in lines(rows) {
+        let f: Vec<&str> = l.split('\t').collect();
+        if f[0] == "server" {
+            ok(&format!(
+                "the Rex server restarted: {}",
+                f.get(3).copied().unwrap_or("")
+            ));
+        }
+    }
+    if !lines(rows).any(|l| first(l) != "server") {
+        ok(&format!(
+            "the Rex server restarted ({old} -> {new}); no managed agent was live under it"
+        ));
+        return Ok(());
+    }
+    let headline = if cause == "boot" {
+        let btime = std::fs::read_to_string("/proc/stat")
+            .ok()
+            .and_then(|s| {
+                s.lines()
+                    .filter_map(|l| {
+                        let mut w = l.split_whitespace();
+                        (w.next() == Some("btime")).then(|| w.next().unwrap_or("").to_string())
+                    })
+                    .next_back()
+            })
+            .unwrap_or_default();
+        let new = match new.strip_prefix('-') {
+            Some(rest) => format!("none answering{rest}"),
+            None => new.to_string(),
+        };
+        format!(
+            "steward: the box restarted (booted {}), and the Rex server with it (instance {old} -> {new}), ending every program in its sessions.",
+            when(&btime)
+        )
+    } else if new == "-" {
+        format!(
+            "steward: no Rex server was running - the last one (instance {old}) had ended with every program in its sessions."
+        )
+    } else {
+        format!(
+            "steward: the Rex server restarted outside the managed upgrade (instance {old} -> {new}), ending every program in its sessions."
+        )
+    };
+    report(t, &headline, rows, "the Rex server restarted")
+}
+
+/// THE LATER TRIES. Each one is logged; root hears only when one brought an
+/// agent back (with what is still owed) - a try that failed again is what the
+/// agents-down item already says.
+fn owed(t: &mut Tick, rows: &str) -> Step<()> {
+    for l in lines(rows) {
+        let f = read_fields(l, '\t', 4);
+        let (name, detail) = (&f[1], &f[3]);
+        match f[0].as_str() {
+            "resumed" => ok(&format!(
+                "resumed {name} on a later try after a Rex restart"
+            )),
+            "failed" | "held" => warn(&format!(
+                "the resume of {name} after a Rex restart is still owed: {detail}"
+            )),
+            "skipped" => ok(&format!("{name}: {detail}")),
+            "server" => ok(&format!("Rex server: {detail}")),
+            "server-failed" => err(&format!("Rex server: {detail}")),
+            _ => {}
+        }
+    }
+    if !lines(rows).any(|l| first(l) == "resumed") {
+        return Ok(());
+    }
+    report(
+        t,
+        "steward: retried the resumes still owed after a Rex restart.",
+        rows,
+        "an earlier Rex server restart",
+    )
+}
+
+/// AGENTS THE PLANE COULD NOT BRING BACK, said to root once. Every resume still
+/// owed after a Rex restart that has been owed for CEL_REX_DOWN_ALERT_SECS
+/// (600) or more is named in ONE root item - why, since when, and the line
+/// that brings it back by hand. Updated only when that list or a reason
+/// changes; down with a `cleared:` line once nothing is owed.
+fn agents_down_(t: &mut Tick) -> Step<()> {
+    let ws = rex_ws(t, "")?;
+    if ws.is_empty() {
+        return Ok(());
+    }
+    let r = t.ask(&["rex_resume_owed"])?;
+    if !r.ok() {
+        return Err(End::Fail(r.status));
+    }
+    let rows = r.out;
+    let n = t.ask(&["_rex_now"])?;
+    if !n.ok() {
+        return Err(End::Fail(n.status));
+    }
+    let now: i64 = n.out.trim().parse().unwrap_or(0);
+    let alert = env_or("CEL_REX_DOWN_ALERT_SECS", "600");
+    let mut list = String::new();
+    let mut count = 0;
+    for l in lines(&rows) {
+        let f = read_fields(l, '\t', 7);
+        let (name, since, reason, line) = (&f[0], &f[2], &f[5], &f[6]);
+        if name.is_empty() || since.is_empty() || !since.bytes().all(|b| b.is_ascii_digit()) {
+            continue;
+        }
+        let (Ok(s), Ok(a)) = (since.parse::<i64>(), alert.trim().parse::<i64>()) else {
+            continue;
+        };
+        if now - s < a {
+            continue;
+        }
+        count += 1;
+        let mut d = when(since);
+        if d.is_empty() {
+            d = since.to_string();
+        }
+        if !list.is_empty() {
+            list.push_str("; ");
+        }
+        // as the bash step said it: no parenthesis closes the date
+        list.push_str(&format!("{name} (down since {d}: {reason}"));
+        if !line.is_empty() {
+            list.push_str(&format!(" - by hand: cel {line}"));
+        }
+    }
+    if count == 0 {
+        t.inbox.clear(
+            &ws,
+            "rex-agents-down",
+            "every agent whose resume after a Rex restart was owed is back, or no longer the steward's to resume",
+            "root",
+        );
+        return Ok(());
+    }
+    let msg = format!(
+        "steward: {count} managed agent(s) have stayed down after a Rex restart and are not back: {list}. The steward keeps retrying (every tick for the first {}s after the failure, then every {}s) and never admits a second copy; this item clears when they are back. One meant to stay down: cel agent owed --drop <name>.",
+        env_or("CEL_REX_RESUME_FAST_SECS", "600"),
+        env_or("CEL_REX_RESUME_SLOW_SECS", "1800")
+    );
+    err(&msg);
+    t.inbox
+        .raise_on_change(&ws, "rex-agents-down", "blocked", &msg);
+    Ok(())
+}
+
+/// The managed upgrade (rex_upgrade_round); `cel agent rex-upgrade` runs one
+/// round by hand through this step.
+fn upgrade_(t: &mut Tick) -> Step<()> {
+    let out = t.ask(&["rex_upgrade_round"])?.out;
+    let ws = rex_ws(t, "")?;
+    if out.is_empty() {
+        if !ws.is_empty() {
+            installed(t, &ws)?;
+        }
+        return Ok(());
+    }
+    let (head, rows) = head_rest(&out);
+    let h = read_fields(head, '\t', 4);
+    let (status, a, b, c) = (&h[0], &h[1], &h[2], &h[3]);
+    match status.as_str() {
+        "waiting" => {
+            warn(&format!(
+                "rex {a} is available; the managed upgrade skipped this round: {b}"
+            ));
+            // The reason CODE (4th field, see rex_upgrade_round), never the
+            // words, says whether the round got past every blocking check.
+            // Only those that did clear the block; any other code, or none,
+            // leaves it as it was.
+            if matches!(c.as_str(), "busy" | "admission" | "record") && !ws.is_empty() {
+                t.inbox.clear(
+                    &ws,
+                    "rex-upgrade-blocked",
+                    &format!("the rex {a} upgrade is no longer blocked: {b}"),
+                    "root",
+                );
+            }
+        }
+        "blocked" => {
+            err(&format!(
+                "rex {a} is available; the managed upgrade is blocked: {b}"
+            ));
+            if !ws.is_empty() {
+                blocked(t, &ws, a, b, c);
+            }
+        }
+        "failed" => {
+            // Nothing was stopped: said once per state, not every round.
+            err(&format!("the managed rex upgrade to {a} failed: {b}"));
+            if !ws.is_empty() {
+                t.inbox.clear(
+                    &ws,
+                    "rex-upgrade-blocked",
+                    &format!("the rex {a} upgrade is no longer blocked"),
+                    "root",
+                );
+                t.inbox.raise_on_change(
+                    &ws,
+                    "rex-upgrade-failed",
+                    "blocked",
+                    &format!(
+                        "steward: the managed rex upgrade to {a} failed and nothing was restarted: {b}"
+                    ),
+                );
+            }
+        }
+        "upgraded" => {
+            t.state.forget("rex-upgrade-blocked");
+            if !ws.is_empty() {
+                let m = format!("rex was upgraded to {b}");
+                t.inbox.clear(&ws, "rex-upgrade-blocked", &m, "root");
+                t.inbox.clear(&ws, "rex-upgrade-failed", &m, "root");
+            }
+            report(
+                t,
+                &format!("steward: upgraded rex {a} -> {b} while every Rex agent was idle; {c}."),
+                rows,
+                "rex was upgraded and its server restarted",
+            )?;
+        }
+        _ => {}
+    }
+    Ok(())
+}
+
+/// A BLOCKED UPGRADE IS SAID ONCE PER VERSION. Its reason lists the agents
+/// and sessions in the way, and that list changes whenever a reviewer comes
+/// or goes: keyed on the message, root heard it again every round of normal
+/// PR flow. The record is "rex-upgrade-blocked <version> <first-blocked-epoch>
+/// <stage>": root hears when a version is first blocked (stage 0) and once
+/// more when it has been blocked for a day (stage 1, an update on the same
+/// item), and nothing in between. A new version replaces an older version's
+/// open item. The record outlives the item: a block that clears and comes
+/// back for the same version is not news. It goes when that version, or a
+/// later one, is installed.
+/// LIVE REVIEWERS ALONE ARE SAID ONCE (code `reviewers`): each retires when
+/// its PR merges, and nothing a person does sooner changes that - so once
+/// any block is on record, neither a newer version nor a day of it is news
+/// while reviewers are all that stand in the way.
+/// THE WORD IS SENT BEFORE IT IS RECORDED: a send that fails records nothing,
+/// so the next round says it again instead of believing root was told.
+fn blocked(t: &mut Tick, ws: &str, ver: &str, why: &str, code: &str) {
+    let rec = t.state.record("rex-upgrade-blocked");
+    let field = |i: usize| rec.get(i).cloned().unwrap_or_default();
+    let (old, since, stage) = (field(0), field(1), field(2));
+    if code == "reviewers" && !old.is_empty() {
+        return;
+    }
+    let now = epoch_secs();
+    let since = match since.parse::<i64>() {
+        Ok(s) if since.bytes().all(|b| b.is_ascii_digit()) => s,
+        _ => now,
+    };
+    let (since, stage, msg) = if old != ver {
+        // The older version's item says nothing true any more; the new one
+        // says it all. A mailbox that does not parse says nothing this round,
+        // and records nothing. The old items go first - every one - or the new
+        // word would land on one as an update and go down with it.
+        let Some(ids) = t
+            .inbox
+            .open_fp_ids(ws, "rex-upgrade-blocked", "steward", "root")
+        else {
+            return;
+        };
+        for id in ids {
+            t.inbox.resolve(ws, &id);
+        }
+        (
+            now,
+            "0",
+            format!(
+                "steward: rex {ver} is available, but the managed upgrade will not restart the Rex server: {why}"
+            ),
+        )
+    } else if (stage.is_empty() || stage == "0") && now - since >= 86400 {
+        (
+            since,
+            "1",
+            format!(
+                "steward: rex {ver} has been blocked for over a day - the managed upgrade still will not restart the Rex server: {why}"
+            ),
+        )
+    } else {
+        return;
+    };
+    if !t
+        .inbox
+        .send(ws, "root", "blocked", "rex-upgrade-blocked", &msg)
+    {
+        return;
+    }
+    t.state
+        .set("rex-upgrade-blocked", &[ver, &since.to_string(), stage]);
+}
+
+/// No round output: no newer rex from its origin - or apt could not say.
+/// Only an installed version at or past the blocked one takes the block down.
+fn installed(t: &mut Tick, ws: &str) -> Step<()> {
+    let Some(ver) = t.state.record("rex-upgrade-blocked").into_iter().next() else {
+        return Ok(());
+    };
+    let r = t.ask(&["_rex_policy_versions"])?;
+    if r.out.is_empty() {
+        return Ok(());
+    }
+    let inst = read_fields(head_rest(&r.out).0, '\t', 3).swap_remove(0);
+    if inst.is_empty() || inst == "(none)" {
+        return Ok(());
+    }
+    let ge = std::process::Command::new("dpkg")
+        .args(["--compare-versions", &inst, "ge", &ver])
+        .status()
+        .is_ok_and(|s| s.success());
+    if !ge {
+        return Ok(());
+    }
+    t.inbox.clear(
+        ws,
+        "rex-upgrade-blocked",
+        &format!("rex {inst} is installed"),
+        "root",
+    );
+    t.state.forget("rex-upgrade-blocked");
+    Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn the_summary_names_each_outcome_in_the_bash_order() {
+        let rows = "resumed\ta-orch\t/ws\t/s.jsonl\nheld\tr-review\t/ws\treviewers never resume\nserver\tversion\t\trex v1 -> rex v2\nfailed\tb-orch\t/ws\trefused";
+        assert_eq!(
+            summary("steward: h.", rows),
+            "steward: h. Rex server: rex v1 -> rex v2. Resumed in their saved sessions and alive: a-orch. FAILED to resume: b-orch (refused). Not resumed: r-review (reviewers never resume)."
+        );
+        assert_eq!(summary("h", ""), "h");
+    }
+}

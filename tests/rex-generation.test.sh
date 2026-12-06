@@ -481,15 +481,29 @@ test_rex_dead_session_check_fails_closed() {
   _rg_down
 }
 
+# The steward's own step (`cel steward --step <name>`, native Rust) against
+# this fake box: its bridge sources the seams _rg_setup replaced in this shell
+# (CEL_BRIDGE_TEST_STUBS), resumes run through the fake `cel`, and the tick
+# finds a herdr and a gh of its own on PATH.
+_rg_steward() { # <step>
+  printf '#!/bin/sh\necho %s\n' "'{\"result\":{\"agents\":[]}}'" > "$RT/bin/herdr"
+  printf '#!/bin/sh\nexit 0\n' > "$RT/bin/gh"
+  chmod +x "$RT/bin/herdr" "$RT/bin/gh"
+  { declare -f _rex_server_start
+    declare -f _rex_relaunch | sed 's#"\$CEL_ROOT/bin/cel"#"$RT/celroot/bin/cel"#'; } > "$RT/stubs.sh"
+  RT="$RT" CEL_STEWARD_LOCK="$RT/tick.lock" CEL_BRIDGE_TEST_STUBS="$RT/stubs.sh" PATH="$RT/bin:$PATH" \
+    "$CEL_ROOT/bin/cel" steward --step "$1"
+}
+
 # The steward says it once: one summary to root, one note per resumed agent.
 test_steward_reports_a_rex_restart_once_to_root_and_notes_resumed_agents() {
   _rg_setup
   _rg_agent alpha-orch solo idle "$(_rg_line alpha)"
   _rg_agent widget-pr-7-review reviewer idle
-  CEL_ROOT="$RT/celroot" _steward_rex_generation >/dev/null 2>&1
+  _rg_steward rex_generation >/dev/null 2>&1
   _rg_server_restart instance-B
-  CEL_ROOT="$RT/celroot" _steward_rex_generation >/dev/null 2>&1
-  CEL_ROOT="$RT/celroot" _steward_rex_generation >/dev/null 2>&1
+  _rg_steward rex_generation >/dev/null 2>&1
+  _rg_steward rex_generation >/dev/null 2>&1
   local f="$CEL_INBOX_DIR/alpha.jsonl" msg
   assert_eq "$(jq -s '[.[] | select(.to == "root")] | length' "$f")" 1
   assert_eq "$(jq -rs '.[] | select(.to == "root") | .kind' "$f")" blocked
@@ -570,16 +584,32 @@ test_rex_upgrade_after_a_package_restart_keeps_a_server_up_for_the_resume() {
   _rg_down
 }
 
-# An agent the restart could not bring back (a reviewer) blocks the round
-# before anything changes; so does any doubt about the candidate.
+# An agent the restart could not bring back blocks the round before anything
+# changes; so does a live reviewer, and any doubt about the candidate.
 test_rex_upgrade_refuses_unresumable_agents_and_foreign_or_older_candidates() {
   _rg_setup
   _rg_apt 0.0.1-gaaa 0.0.2-gbbb
   _rg_agent widget-pr-7-review reviewer idle
   local out; out="$(CEL_ROOT="$RT/celroot" rex_upgrade_round)"
-  assert_contains "$out" "$(printf 'blocked\t0.0.2-gbbb\tthese Rex agents could not be resumed')"
+  # F1: a live reviewer is not an agent that failed to resume - it would be
+  # lost, and it retires when its PR merges; the code says that is all
+  assert_eq "$out" "$(printf 'blocked\t0.0.2-gbbb\ta restart would end these live reviewers: widget-pr-7-review (would be lost; retires when its PR merges)\treviewers')" \
+    || { _rg_down; return 1; }
+  # one that cannot be resumed is what blocks it then; the reviewer is still named
+  _rg_agent alpha-orch solo idle
+  out="$(CEL_ROOT="$RT/celroot" rex_upgrade_round)"
+  assert_contains "$out" "$(printf 'blocked\t0.0.2-gbbb\tthese Rex agents could not be resumed after a server restart: alpha-orch: its launch predates recorded relaunch lines')" \
+    || { _rg_down; return 1; }
+  assert_contains "$out" '; and these live reviewers: widget-pr-7-review (would be lost; retires when its PR merges)' || { _rg_down; return 1; }
+  assert_eq "$(sed -n 1p <<<"$out" | cut -f4)" "" || { _rg_down; return 1; }
+  local check; check="$(cmd_sessions rex-upgrade --check)"
+  assert_contains "$check" 'not resumable: alpha-orch: its launch predates recorded relaunch lines' || { _rg_down; return 1; }
+  assert_contains "$check" 'live reviewers a restart would end: widget-pr-7-review (would be lost; retires when its PR merges)' || { _rg_down; return 1; }
   [ ! -e "$REXT_CALLS" ] || { echo "changed the box: $(cat "$REXT_CALLS")"; _rg_down; return 1; }
-  kill "$(jq -r .pid "$CEL_REX_STATE/widget-pr-7-review.json")"; rm -f "$CEL_REX_STATE/widget-pr-7-review.json"
+  local a
+  for a in widget-pr-7-review alpha-orch; do
+    kill "$(jq -r .pid "$CEL_REX_STATE/$a.json")"; rm -f "$CEL_REX_STATE/$a.json"
+  done
   _rg_apt 0.0.1-gaaa 1.16.1-1 http://archive.ubuntu.com/ubuntu
   assert_eq "$(CEL_ROOT="$RT/celroot" rex_upgrade_round)" ""
   # The origin is the exact https host, not a name that merely contains it.
@@ -760,19 +790,19 @@ _rg_root_items() { # <fp> -> the open/updated root items under it, as JSON lines
 test_steward_alerts_root_once_when_an_agent_stays_down_and_clears_when_back() {
   _rg_setup
   _rg_agent alpha-orch solo idle "$(_rg_line alpha)"
-  CEL_REX_NOW=1000 CEL_ROOT="$RT/celroot" _steward_rex_generation >/dev/null 2>&1
+  CEL_REX_NOW=1000 _rg_steward rex_generation >/dev/null 2>&1
   printf 'refuse:%s\n' "$_RG_INV" > "$REXT_SRV/attempts-alpha"
   _rg_server_restart instance-B
-  CEL_REX_NOW=1000 CEL_ROOT="$RT/celroot" _steward_rex_generation >/dev/null 2>&1
-  CEL_REX_NOW=1300 _steward_rex_agents_down >/dev/null 2>&1
+  CEL_REX_NOW=1000 _rg_steward rex_generation >/dev/null 2>&1
+  CEL_REX_NOW=1300 _rg_steward rex_agents_down >/dev/null 2>&1
   assert_eq "$(_rg_root_items rex-agents-down)" ""   # not yet 10 minutes
-  CEL_REX_NOW=1600 _steward_rex_agents_down >/dev/null 2>&1
-  CEL_REX_NOW=1601 _steward_rex_agents_down >/dev/null 2>&1
-  CEL_REX_NOW=1900 _steward_rex_agents_down >/dev/null 2>&1
+  CEL_REX_NOW=1600 _rg_steward rex_agents_down >/dev/null 2>&1
+  CEL_REX_NOW=1601 _rg_steward rex_agents_down >/dev/null 2>&1
+  CEL_REX_NOW=1900 _rg_steward rex_agents_down >/dev/null 2>&1
   # past the fast retry window, with the retries still failing, it stays open
   # and unchanged - root is not told again, the agent is not forgotten
-  CEL_REX_NOW=2500 CEL_ROOT="$RT/celroot" _steward_rex_generation >/dev/null 2>&1
-  CEL_REX_NOW=2500 _steward_rex_agents_down >/dev/null 2>&1
+  CEL_REX_NOW=2500 _rg_steward rex_generation >/dev/null 2>&1
+  CEL_REX_NOW=2500 _rg_steward rex_agents_down >/dev/null 2>&1
   assert_eq "$(jq -s '[.[] | select(.kind == "resolution")] | length' "$CEL_INBOX_DIR/alpha.jsonl")" 0
   assert_eq "$(_rg_root_items rex-agents-down | wc -l | tr -d ' ')" 1
   local item; item="$(_rg_root_items rex-agents-down)"
@@ -786,9 +816,9 @@ test_steward_alerts_root_once_when_an_agent_stays_down_and_clears_when_back() {
   assert_eq "$rc" 1
   assert_contains "$doc" 'alpha-orch is down since a Rex restart'
   # it comes back on its next due try (the launcher admits it now)
-  CEL_REX_NOW=3200 CEL_ROOT="$RT/celroot" _steward_rex_generation >/dev/null 2>&1
-  CEL_REX_NOW=3200 _steward_rex_agents_down >/dev/null 2>&1
-  CEL_REX_NOW=3300 _steward_rex_agents_down >/dev/null 2>&1
+  CEL_REX_NOW=3200 _rg_steward rex_generation >/dev/null 2>&1
+  CEL_REX_NOW=3200 _rg_steward rex_agents_down >/dev/null 2>&1
+  CEL_REX_NOW=3300 _rg_steward rex_agents_down >/dev/null 2>&1
   local f="$CEL_INBOX_DIR/alpha.jsonl"
   assert_eq "$(jq -s --arg id "$(jq -r .id <<<"$item")" '[.[] | select(.kind == "resolution" and .ref == $id)] | length' "$f")" 1
   assert_eq "$(jq -s '[.[] | select(.to == "root" and (.message | startswith("cleared: every agent whose resume")))] | length' "$f")" 1

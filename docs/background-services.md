@@ -76,8 +76,10 @@ The tick runner and `cel gc` are Rust (`rust/crates/cel-steward`,
 `rust/crates/cel-gc`; [runtime.md](runtime.md#ported-commands)); the timer,
 its unit, `cel steward [--no-gc]`, `--install` and the tick claim are as
 they were. These steps are native Rust too: review sweep, stale mailboxes,
-ready tickets, API balances, inbox hooks and unledgered servers. The rest
-run as bash functions in one bridge shell per tick, in the same order.
+ready tickets, API balances, inbox hooks, unledgered servers, the Rex
+restart, upgrade and agents-down checks, the orchestrators' pool, starting
+`orchestrator: auto` products and older launch lines. The rest run as bash
+functions in one bridge shell per tick, in the same order.
 **A failing step ends the tick**, as it did under the bash tick's `set -e`:
 its line reads `steward step <name> <ms>ms failed (exit N)`, no later step
 runs, and the service exits N. To find slow or failing steps:

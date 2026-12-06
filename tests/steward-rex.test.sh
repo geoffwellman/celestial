@@ -1,0 +1,263 @@
+# shellcheck shell=bash
+source "$CEL_ROOT/lib/common.sh"
+source "$CEL_ROOT/lib/inbox.sh"   # cmd_inbox: what the steward left in the mailbox
+source "$CEL_ROOT/tests/lib/rt-fixture.sh"
+source "$CEL_ROOT/tests/lib/steward-parity.sh"
+# The last commit whose Rex steps were bash.
+SP_BASE=9a27ca3bb5edba464d4695367366921dc8eee17e
+
+# THE REX STEPS (rust/crates/cel-steward/src/steps/rex.rs), run as `cel
+# steward --step rex_generation|rex_upgrade|rex_agents_down` against a fixture
+# box. What lib/rex.sh decided is a fixture here (tests/rex-generation.test.sh
+# drives the real thing): $SP_FX/tick (and tick.rc) is rex_generation_tick's
+# answer, $SP_FX/round rex_upgrade_round's, $SP_FX/policy apt's versions,
+# $SP_FX/owed the resumes still owed and $SP_FX/now the clock.
+_rx_box() {
+  sp_setup || return 1
+  local ws
+  printf 'workspaces:\n' > "$CEL_REGISTRY"
+  for ws in alpha beta; do
+    mkdir -p "$SP_FX/$ws"
+    printf 'name: %s\n' "$ws" > "$SP_FX/$ws/workspace.yaml"
+    printf '  %s: {path: "%s/%s"}\n' "$ws" "$SP_FX" "$ws" >> "$CEL_REGISTRY"
+  done
+  printf '%s\n' 2000000000 > "$SP_FX/now"
+  cat > "$SP_STUBS" <<'EOF'
+rex_generation_tick() { cat "$SP_FX/tick" 2>/dev/null; return "$(cat "$SP_FX/tick.rc" 2>/dev/null || echo 0)"; }
+rex_upgrade_round() { cat "$SP_FX/round" 2>/dev/null; return 0; }
+_rex_policy_versions() { cat "$SP_FX/policy" 2>/dev/null; return 0; }
+rex_resume_owed() { cat "$SP_FX/owed" 2>/dev/null; return 0; }
+_rex_now() { cat "$SP_FX/now"; }
+EOF
+}
+_rx() { CEL_BRIDGE_TEST_STUBS="$SP_STUBS" "$CEL_ROOT/bin/cel" steward --step "$1"; }
+_open() { cmd_inbox open --for root --workspace "${1:-alpha}" 2>/dev/null; }
+_round() { printf '%s\n' "$@" > "$SP_FX/round"; }
+_blocked() { # <version> <why> [code]: a blocked round, run
+  _round "$(printf 'blocked\t%s\t%s%s' "$1" "$2" "${3:+$'\t'$3}")"
+  _rx rex_upgrade >/dev/null 2>&1
+}
+# Every word root got about a blocked rex: items and their updates.
+_alerts() {
+  jq -s '[.[] | select(.from == "steward" and .to == "root" and (.kind == "blocked" or .kind == "update")
+          and (.message | startswith("steward: rex")))] | length' "$CEL_INBOX_DIR/alpha.jsonl"
+}
+_age_block() { # the recorded block began a day and a bit ago
+  sed -i -E "s/^(rex-upgrade-blocked [^ ]+) [0-9]+/\1 $(( $(date +%s) - 90000 ))/" "$CEL_STEWARD_STATE"
+}
+
+# --- a blocked rex upgrade is said once per version --------------------------
+# The block's reason names what is in the way, and that list changes with
+# every PR review that starts or ends: root hears a version once when it is
+# first blocked and once more after a day of it - never because the list moved.
+test_steward_says_a_blocked_rex_upgrade_once_per_version() {
+  _rx_box || { sp_teardown; return 1; }
+  _blocked 0.0.2-gbbb 'these Rex agents could not be resumed after a server restart: alpha-orch: x'
+  _blocked 0.0.2-gbbb 'these Rex agents could not be resumed after a server restart: beta-orch: y'
+  assert_eq "$(_alerts)" 1 || { sp_teardown; return 1; }
+  assert_contains "$(_open)" "rex 0.0.2-gbbb is available" || { sp_teardown; return 1; }
+  # a day of it: once more, as an update on the same item, with the list now
+  _age_block
+  _blocked 0.0.2-gbbb 'these Rex agents could not be resumed after a server restart: gamma-orch: z'
+  _blocked 0.0.2-gbbb 'these Rex agents could not be resumed after a server restart: gamma-orch: z'
+  assert_eq "$(_alerts)" 2 || { sp_teardown; return 1; }
+  assert_contains "$(jq -rs '[.[] | select(.kind == "update")] | last | .message' "$CEL_INBOX_DIR/alpha.jsonl")" "gamma-orch" || { sp_teardown; return 1; }
+  # a new version is news, and replaces every open item about older ones
+  printf '{"id":"1690000000000000001","ts":"2026-10-01T00:00:00+00:00","to":"root","from":"steward","kind":"blocked","message":"steward: rex 0.0.1-gaaa is available, but the managed upgrade will not restart the Rex server: old","fp":"rex-upgrade-blocked"}\n' \
+    >> "$CEL_INBOX_DIR/alpha.jsonl"
+  _blocked 0.0.3-gccc 'the Rex server holds sessions Celestial does not manage, which a restart would end: notes (session:1)'
+  assert_eq "$(_alerts)" 4 || { sp_teardown; return 1; }   # the planted legacy item, and the new word
+  assert_eq "$(cmd_inbox open --for root --workspace alpha --json | jq -s 'length')" 1 || { sp_teardown; return 1; }
+  assert_contains "$(_open)" "rex 0.0.3-gccc is available" || { sp_teardown; return 1; }
+  sp_teardown
+}
+
+# F1: LIVE REVIEWERS ALONE ARE SAID ONCE. Each is listed as what it is - it
+# would be lost, and it retires when its PR merges - and while they are all
+# that is in the way, neither a newer rex nor a day of it is news. A blocker
+# a person must act on is, as before.
+test_steward_says_a_reviewers_only_block_once_across_versions_and_days() {
+  _rx_box || { sp_teardown; return 1; }
+  local r='a restart would end these live reviewers: widget-pr-7-review (would be lost; retires when its PR merges)'
+  _blocked 0.0.2-gbbb "$r" reviewers
+  assert_eq "$(_alerts)" 1 || { sp_teardown; return 1; }
+  assert_contains "$(_open)" "widget-pr-7-review (would be lost; retires when its PR merges)" || { sp_teardown; return 1; }
+  _blocked 0.0.3-gccc "$r" reviewers
+  _blocked 0.0.4-gddd "${r/7/8}" reviewers
+  _age_block
+  _blocked 0.0.4-gddd "${r/7/9}" reviewers
+  assert_eq "$(_alerts)" 1 || { sp_teardown; return 1; }
+  # still blocked for the version it said, and a later install clears it
+  printf '0.0.4-gddd\t0.0.4-gddd\t1\n' > "$SP_FX/policy"; : > "$SP_FX/round"
+  _rx rex_upgrade >/dev/null 2>&1
+  assert_eq "$(_open)" "" || { sp_teardown; return 1; }
+  # ...and a blocker a person must act on is news under a new version
+  _blocked 0.0.5-geee 'these Rex agents could not be resumed after a server restart: alpha-orch: x'
+  _blocked 0.0.6-gfff "$r" reviewers
+  assert_eq "$(_alerts)" 2 || { sp_teardown; return 1; }
+  assert_contains "$(_open)" "rex 0.0.5-geee is available" || { sp_teardown; return 1; }
+  sp_teardown
+}
+
+# The item comes down when the block clears or the version is installed; the
+# round's reason CODE decides, never its words: a skip that got past every
+# blocking check clears it, any other code - or none - keeps it.
+test_steward_maps_each_rex_waiting_code_to_clear_or_keep() {
+  local code want
+  _rx_box || { sp_teardown; return 1; }
+  for code in busy:clear admission:clear record:clear precheck:keep rechecked:keep bogus:keep :keep; do
+    want="${code#*:}"; code="${code%%:*}"
+    rm -f "$CEL_INBOX_DIR"/alpha.* "$CEL_STEWARD_STATE"
+    _blocked 0.0.2-gbbb 'these Rex agents could not be resumed after a server restart: alpha-orch: x'
+    _round "$(printf 'waiting\t0.0.2-gbbb\tnot every Rex agent went idle within 120s: x%s' "${code:+$'\t'$code}")"
+    _rx rex_upgrade >/dev/null 2>&1
+    if [ "$want" = clear ]; then
+      assert_eq "$(_open)" "" || { echo "code '$code' kept the item"; sp_teardown; return 1; }
+    else
+      assert_contains "$(_open)" "rex 0.0.2-gbbb" || { echo "code '$code' cleared the item"; sp_teardown; return 1; }
+    fi
+  done
+  # a block that clears and comes back for the same version is not news
+  _blocked 0.0.2-gbbb 'x'
+  assert_eq "$(_alerts)" 1 || { sp_teardown; return 1; }
+  # apt that cannot say what is installed takes nothing down; an older
+  # installed version neither; the blocked one installed does
+  : > "$SP_FX/round"
+  _rx rex_upgrade >/dev/null 2>&1
+  assert_contains "$(_open)" "rex 0.0.2-gbbb" || { sp_teardown; return 1; }
+  printf '0.0.1-gaaa\t0.0.2-gbbb\t1\n' > "$SP_FX/policy"
+  _rx rex_upgrade >/dev/null 2>&1
+  assert_contains "$(_open)" "rex 0.0.2-gbbb" || { sp_teardown; return 1; }
+  printf '0.0.2-gbbb\t0.0.2-gbbb\t1\n' > "$SP_FX/policy"
+  _rx rex_upgrade >/dev/null 2>&1
+  assert_eq "$(_open)" "" || { sp_teardown; return 1; }
+  assert_eq "$(grep -c '^rex-upgrade-blocked ' "$CEL_STEWARD_STATE" || true)" 0 || { sp_teardown; return 1; }
+  sp_teardown
+}
+
+# An alert that was not delivered is not recorded as said: the next round
+# says it. (The mailbox is a folder for the failed round: nothing can append.)
+test_steward_does_not_record_a_blocked_rex_alert_that_failed_to_send() {
+  _rx_box || { sp_teardown; return 1; }
+  local mb="$CEL_INBOX_DIR/alpha.jsonl" why='these Rex agents could not be resumed after a server restart: x'
+  mkdir -p "$mb"
+  _blocked 0.0.2-gbbb "$why"
+  rmdir "$mb"
+  assert_eq "$(cat "$CEL_STEWARD_STATE" 2>/dev/null | grep -c '^rex-upgrade-blocked ' || true)" 0 || { sp_teardown; return 1; }
+  _blocked 0.0.2-gbbb "$why"
+  assert_eq "$(_alerts)" 1 || { sp_teardown; return 1; }
+  assert_eq "$(grep -c '^rex-upgrade-blocked 0.0.2-gbbb .* 0$' "$CEL_STEWARD_STATE")" 1 || { sp_teardown; return 1; }
+  # the day-old reminder too: a failed send leaves stage 0 for the next round
+  _age_block
+  mv "$mb" "$mb.kept"; mkdir "$mb"
+  _blocked 0.0.2-gbbb "$why"
+  rmdir "$mb"; mv "$mb.kept" "$mb"
+  assert_eq "$(grep -c '^rex-upgrade-blocked 0.0.2-gbbb .* 0$' "$CEL_STEWARD_STATE")" 1 || { sp_teardown; return 1; }
+  _blocked 0.0.2-gbbb "$why"
+  assert_eq "$(_alerts)" 2 || { sp_teardown; return 1; }
+  assert_eq "$(grep -c '^rex-upgrade-blocked 0.0.2-gbbb .* 1$' "$CEL_STEWARD_STATE")" 1 || { sp_teardown; return 1; }
+  sp_teardown
+}
+
+# --- parity ------------------------------------------------------------------
+# The same box through the bash step function and the native step: what each
+# said, mailed and recorded is the same, case by case.
+test_rex_generation_rust_matches_the_bash() {
+  _rx_box || { sp_teardown; return 1; }
+  local a="$SP_FX/alpha" b="$SP_FX/beta"
+  # restart: one resumed (noted), one reviewer held, the server's facts
+  printf 'generation\tinstance-A\tinstance-B\nserver\tversion\t\trex v1, API revision 0 -> rex v2, API revision 10\nresumed\talpha-orch\t%s\t/s/a.jsonl\nheld\twidget-pr-7-review\t%s\treviewers never resume\nresumed\tbeta-orch\t%s\t/s/b.jsonl\n' \
+    "$a" "$a" "$b" > "$SP_FX/tick"
+  sp_save; sp_case restart rex_generation
+  # quiet: a restart under which no managed agent was live
+  sp_restore; printf 'generation\tinstance-B\tinstance-C\nserver\ttailnet\t\tserves the tailnet again\n' > "$SP_FX/tick"
+  sp_save; sp_case quiet rex_generation
+  # noserver: none answered, every launch dead; boot: the box restarted
+  sp_restore; printf 'generation\tinstance-C\t-\nserver\trex\t\tstarted a persistent Rex server\nresumed\tbeta-orch\t%s\t/s/b.jsonl\n' "$b" > "$SP_FX/tick"
+  sp_save; sp_case noserver rex_generation
+  sp_restore; printf 'generation\tinstance-C\t-\tboot\nfailed\talpha-orch\t%s\trefused\n' "$a" > "$SP_FX/tick"
+  sp_save; sp_case boot rex_generation
+  # owed: a later try brought one back, another is still owed
+  sp_restore; printf 'owed\tinstance-D\t-\nresumed\talpha-orch\t%s\t/s/a.jsonl\nfailed\tbeta-orch\t%s\trefused again\nserver\tshells\t\tclosed dead restored sessions: x (1)\n' "$a" "$b" > "$SP_FX/tick"
+  sp_save; sp_case owed rex_generation
+  sp_restore; printf 'owed\tinstance-D\t-\nheld\tbeta-orch\t%s\tno Rex server answered\nskipped\talpha-orch\t%s\trunning again\n' "$b" "$a" > "$SP_FX/tick"
+  sp_save; sp_case owed_only rex_generation
+  # unreadable: a receipt that does not parse skips the check
+  sp_restore; : > "$SP_FX/tick"; printf '2\n' > "$SP_FX/tick.rc"
+  sp_save; sp_case unreadable rex_generation
+  local c
+  for c in restart quiet noserver boot owed owed_only unreadable; do sp_same "$c" || { sp_teardown; return 1; }; done
+  assert_contains "$(sp_got restart mail)" 'Resumed in their saved sessions and alive: alpha-orch; beta-orch. Not resumed: widget-pr-7-review (reviewers never resume).' || { sp_teardown; return 1; }
+  assert_contains "$(sp_got restart mail)" '"to":"beta-orch"' || { sp_teardown; return 1; }
+  assert_contains "$(sp_got quiet out)" "no managed agent was live under it" || { sp_teardown; return 1; }
+  assert_contains "$(sp_got noserver mail)" "no Rex server was running" || { sp_teardown; return 1; }
+  assert_contains "$(sp_got boot mail)" "the box restarted (booted " || { sp_teardown; return 1; }
+  assert_contains "$(sp_got owed mail)" "retried the resumes still owed" || { sp_teardown; return 1; }
+  assert_eq "$(sp_got owed_only mail)" "" || { sp_teardown; return 1; }
+  assert_contains "$(sp_got unreadable out)" "a Rex receipt is unreadable" || { sp_teardown; return 1; }
+  sp_teardown
+}
+
+test_rex_upgrade_rust_matches_the_bash() {
+  _rx_box || { sp_teardown; return 1; }
+  local a="$SP_FX/alpha"
+  _round "$(printf 'blocked\t0.0.2-gbbb\tthese Rex agents could not be resumed after a server restart: alpha-orch: x')"
+  sp_save; sp_case blocked rex_upgrade
+  sp_restore; _rx rex_upgrade >/dev/null 2>&1
+  _round "$(printf 'blocked\t0.0.2-gbbb\tthese Rex agents could not be resumed after a server restart: beta-orch: y')"
+  sp_save; sp_case same rex_upgrade
+  sp_restore; _age_block
+  sp_save; sp_case day_old rex_upgrade
+  sp_restore; _round "$(printf 'blocked\t0.0.3-gccc\tthe Rex server holds sessions Celestial does not manage: n (s)')"
+  sp_save; sp_case newer rex_upgrade
+  sp_restore; _round "$(printf 'waiting\t0.0.2-gbbb\tnot every Rex agent went idle within 120s: x\tbusy')"
+  sp_save; sp_case busy rex_upgrade
+  sp_restore; _round "$(printf 'waiting\t0.0.2-gbbb\tanother Rex server change is in progress\tprecheck')"
+  sp_save; sp_case precheck rex_upgrade
+  sp_restore; _round "$(printf 'failed\t0.0.2-gbbb\tapt did not install it (exit 100, installed 0.0.1-gaaa): E: x')"
+  sp_save; sp_case failed rex_upgrade
+  sp_restore; _round "$(printf 'upgraded\t0.0.1-gaaa\t0.0.2-gbbb\tcel restarted the server\nserver\tversion\t\trex v1 -> rex v2\nresumed\talpha-orch\t%s\t/s/a.jsonl\nheld\twidget-pr-7-review\t%s\treviewers never resume' "$a" "$a")"
+  sp_save; sp_case upgraded rex_upgrade
+  sp_restore; : > "$SP_FX/round"; printf '0.0.2-gbbb\t0.0.2-gbbb\t1\n' > "$SP_FX/policy"
+  sp_save; sp_case installed rex_upgrade
+  sp_restore; : > "$SP_FX/round"; printf '0.0.1-gaaa\t0.0.2-gbbb\t1\n' > "$SP_FX/policy"
+  sp_save; sp_case older rex_upgrade
+  local c
+  for c in blocked same day_old newer busy precheck failed upgraded installed older; do sp_same "$c" || { sp_teardown; return 1; }; done
+  assert_contains "$(sp_got blocked mail)" '"fp":"rex-upgrade-blocked"' || { sp_teardown; return 1; }
+  assert_contains "$(sp_got day_old mail)" "has been blocked for over a day" || { sp_teardown; return 1; }
+  assert_contains "$(sp_got busy mail)" "cleared: the rex 0.0.2-gbbb upgrade is no longer blocked" || { sp_teardown; return 1; }
+  assert_contains "$(sp_got failed mail)" '"fp":"rex-upgrade-failed"' || { sp_teardown; return 1; }
+  assert_contains "$(sp_got upgraded mail)" "upgraded rex 0.0.1-gaaa -> 0.0.2-gbbb while every Rex agent was idle" || { sp_teardown; return 1; }
+  assert_contains "$(sp_got installed mail)" "cleared: rex 0.0.2-gbbb is installed" || { sp_teardown; return 1; }
+  sp_teardown
+}
+
+test_rex_agents_down_rust_matches_the_bash() {
+  _rx_box || { sp_teardown; return 1; }
+  local now=2000000000
+  # young: owed under ten minutes - nothing yet
+  printf 'alpha-orch\t%s\t%s\t%s\t1\trefused\tagent start orchestrator --product alpha\n' "$SP_FX/alpha" $((now - 100)) $((now - 100)) > "$SP_FX/owed"
+  sp_save; sp_case young rex_agents_down
+  # down: two past ten minutes, one with no line to run by hand
+  sp_restore
+  printf 'alpha-orch\t%s\t%s\t%s\t3\trefused\tagent start orchestrator --product alpha\nbeta-orch\t%s\t%s\t%s\t2\tno saved session\t\n' \
+    "$SP_FX/alpha" $((now - 900)) $((now - 60)) "$SP_FX/beta" $((now - 700)) $((now - 30)) > "$SP_FX/owed"
+  sp_save; sp_case down rex_agents_down
+  # unchanged, then a reason that changed: an update
+  sp_restore; _rx rex_agents_down >/dev/null 2>&1
+  sp_save; sp_case unchanged rex_agents_down
+  sp_restore; sed -i 's/no saved session/refused again/' "$SP_FX/owed"
+  sp_save; sp_case changed rex_agents_down
+  # back: nothing owed any more - the item comes down
+  sp_restore; : > "$SP_FX/owed"
+  sp_save; sp_case back rex_agents_down
+  local c
+  for c in young down unchanged changed back; do sp_same "$c" || { sp_teardown; return 1; }; done
+  assert_eq "$(sp_got young mail)" "" || { sp_teardown; return 1; }
+  assert_contains "$(sp_got down mail)" "2 managed agent(s) have stayed down after a Rex restart" || { sp_teardown; return 1; }
+  assert_contains "$(sp_got down mail)" "by hand: cel agent start orchestrator --product alpha" || { sp_teardown; return 1; }
+  assert_contains "$(sp_got changed mail)" '"kind":"update"' || { sp_teardown; return 1; }
+  assert_contains "$(sp_got back mail)" "cleared: every agent whose resume after a Rex restart was owed is back" || { sp_teardown; return 1; }
+  sp_teardown
+}

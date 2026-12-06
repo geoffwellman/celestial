@@ -296,75 +296,13 @@ _steward_owner_card() { # <ws> <agent> <product> -> "<id>\t<title>" or nothing
     | [.id, .title] | @tsv' 2>/dev/null | head -n1
 }
 
-_steward_orchestrators() { # <agents-json>
-  local agents_json="$1" ws wsdir p want live mode src card
-  # An empty roster means herdr did not answer, not that every orchestrator
-  # died - launching one per product on a transport failure would fill the box
-  # with duplicate orchestrators.
-  [ "$(printf '%s' "$agents_json" | jq -r '[.result.agents[]?] | length' 2>/dev/null || printf 0)" -gt 0 ] || return 0
-  for ws in $(registry_names); do
-    wsdir="$(registry_path "$ws")" || continue
-    [ -f "$wsdir/workspace.yaml" ] || continue
-    for p in $(ws_product_names "$wsdir"); do
-      # THE SAME RESOLVED VALUE `up` ACTS ON: both ask ws_orchestrator_mode, so
-      # `cel ws up` and the steward never disagree. Only `auto` is ever
-      # started: a product started deliberately, or not at all, must never be
-      # started behind the operator's back.
-      IFS=$'\t' read -r mode src <<< "$(ws_orchestrator_mode "$wsdir" "$p")"
-      want="$(_run_agent_name "$p-orch")"
-      if [ "$mode" != auto ]; then
-        # Nobody asked for this one to be started, so its absence is not a
-        # fault - any fault raised earlier comes down with a sentence that
-        # says what is actually true.
-        _steward_clear "$ws" "orch-ensure-$p" \
-          "$ws/$p is set to manual; nothing will start it automatically ($mode via $src)"
-        continue
-      fi
-      # NOT THIS LOGIN'S TO START (products[].home names another person, or
-      # this login names none): somebody else's product is not a fault, so
-      # nothing is said or raised - and a start fault raised before the home
-      # was set comes down.
-      if ! ws_product_home_check "$wsdir" "$p" >/dev/null; then
-        _steward_clear "$ws" "orch-ensure-$p" \
-          "$ws/$p runs on another login (products[].home: $(ws_product_home "$wsdir" "$p")) - this box does not start $want"
-        continue
-      fi
-      live="$(printf '%s' "$agents_json" | jq -r --arg n "$want" \
-        '[.result.agents[]? | select(.name == $n)] | length')"
-      # It came back: whatever the steward raised about it is no longer true.
-      [ "$live" = "0" ] || { _steward_clear "$ws" "orch-ensure-$p" "$want is back on the roster"; continue; }
-      # An orchestrator that crash-loops would otherwise be relaunched every
-      # tick, which is a fork bomb at five-minute cadence. Half an hour.
-      _STEWARD_WINDOW=1800 _steward_due "orch-ensure-$ws-$p" || continue
-      if _steward_launch_orch "$p" "$ws"; then
-        c_ok "started $want - $ws/$p resolves orchestrator: auto (via $src) and had no live pane (retried at most every 30m)"
-        _steward_clear "$ws" "orch-ensure-$p" "$want was started again"
-      else
-        card="$(_steward_owner_card "$ws" "$want" "$p")"
-        if [ -n "$card" ]; then
-          # The owner has the question; root gains nothing from the alarm too,
-          # and one already raised comes down saying why.
-          c_warn "$want will not start for $ws/$p and waits on owner decision ${card%%$'\t'*} - no alert while that card is open"
-          _steward_clear "$ws" "orch-ensure-$p" \
-            "$want will not start, and that waits on open owner decision ${card%%$'\t'*} (${card#*$'\t'}) - no alert while the card is open"
-        else
-          c_err "could not start $want for $ws/$p - cel agent start orchestrator --product $p --workspace $ws (retried at most every 30m)"
-          # Once per change: the retry every half hour is not news to root.
-          _steward_raise_on_change "$ws" "orch-ensure-$p" blocked \
-            "steward: $ws/$p resolves orchestrator: auto (via $src) and $want will not start - cel agent start orchestrator --product $p --workspace $ws"
-        fi
-      fi
-    done
-  done
-  _steward_leads "$agents_json"
-}
-
-# A PRODUCT'S LEAD IS KEPT UP THE SAME WAY, beside its product's agent:
-# where the product opts in (products[].lead: true) AND its agent is one the
-# steward keeps up (orchestrator: auto, on this login) - ws_lead_wanted, the
-# rule `cel ws up` follows too. Every other product is left alone: nothing is
-# started, said or raised, and a start fault raised while it had a lead comes
-# down. The same half-hour retry window and owner-card quiet as above.
+# A PRODUCT'S LEAD IS KEPT UP THE SAME WAY, beside its product's agent (the
+# native orchestrators step asks this once it is done): where the product
+# opts in (products[].lead: true) AND its agent is one the steward keeps up
+# (orchestrator: auto, on this login) - ws_lead_wanted, the rule `cel ws up`
+# follows too. Every other product is left alone: nothing is started, said or
+# raised, and a start fault raised while it had a lead comes down. The same
+# half-hour retry window and owner-card quiet as the product's agent.
 #
 # The launch is its own function so tests can replace it.
 _steward_launch_lead() { # <product> <workspace>
@@ -373,7 +311,7 @@ _steward_launch_lead() { # <product> <workspace>
 
 _steward_leads() { # <agents-json>
   local agents_json="$1" ws wsdir p want live card
-  # An empty roster is no evidence that a lead died (see above).
+  # An empty roster means herdr did not answer, not that a lead died.
   [ "$(printf '%s' "$agents_json" | jq -r '[.result.agents[]?] | length' 2>/dev/null || printf 0)" -gt 0 ] || return 0
   for ws in $(registry_names); do
     wsdir="$(registry_path "$ws")" || continue
@@ -854,60 +792,6 @@ _steward_subscriptions() {
       _steward_cite "$key"
     fi
   done < <(_subscription_accounts)
-}
-
-# THE ORCHESTRATORS' OWN POOL. The orchestrators run
-# `omp --model anthropic/...` on omp's OWN Anthropic credentials, not the
-# gateway, so the per-account sweep above - which reads whichever copy answers
-# best - can call an account healthy while omp's copy of it is dead. So the
-# pool is judged as a pool: ONE item to root when every live credential is at
-# or above the threshold on its unscoped 5h or 7d window, resolved when that
-# stops being true. Read from `omp usage --json` - no model call.
-#
-# A DISABLED CREDENTIAL IS ITS OWN ITEM, SAID ONCE PER CHANGE. It comes back
-# only when the owner runs `omp login anthropic` at a terminal; nothing a tick
-# does changes it. `orch-pool-login` is raised when the set of disabled
-# credentials changes and taken down when it is empty.
-_steward_orch_pool() {
-  # shellcheck source=lib/quota.sh
-  command -v _sub_omp_usage >/dev/null 2>&1 || . "$CEL_ROOT/lib/quota.sh"
-  local ws; ws="$(registry_names | head -n1)"
-  [ -n "$ws" ] || return 0
-  local raw; raw="$(_sub_omp_usage)"
-  [ -n "$raw" ] || return 0
-  local warn="${CEL_ORCH_POOL_WARN_PCT:-85}" verdict hot dead
-  verdict="$(printf '%s' "$raw" | jq -c --argjson warn "$warn" '
-    def anth: ((.provider // "") | ascii_downcase) as $p | $p == "anthropic" or $p == "claude";
-    [(.reports // [])[]? | select(anth)
-     | {who: (.metadata.email // .metadata.accountId // "?"),
-        pct: ([(.limits // [])[]? | select(type == "object")
-               | select((.scope.tier // null) == null and (.scope.modelId // null) == null)
-               | select((.window.id // .scope.windowId // "") as $w | $w == "5h" or $w == "7d")
-               | (.amount.usedFraction // 0) * 100] | max // 0)}] as $live
-    | ([(.disabledCredentials // [])[]? | select(anth) | (.email // .accountId // "?")] | unique) as $dead
-    | ($live | length > 0 and all(.pct >= $warn)) as $hot
-    | {hot: (if $hot then "every live credential is at or above \($warn)% of its 5h or 7d window ("
-                + ($live | map("\(.who) \(.pct | floor)%") | join(", ")) + ")" else "" end),
-       dead: ($dead | join(", "))}' 2>/dev/null || true)"
-  # An unreadable answer is NO EVIDENCE, not headroom: clearing on it would
-  # take down a true warning the first time omp changed its document shape.
-  [ -n "$verdict" ] || return 0
-  hot="$(printf '%s' "$verdict" | jq -r '.hot')"
-  dead="$(printf '%s' "$verdict" | jq -r '.dead')"
-  if [ -n "$hot" ]; then
-    c_warn "orchestrator pool: $hot"
-    _steward_due "orch-pool" && _steward_raise "$ws" orch-pool blocked \
-      "steward: the orchestrators' Claude pool (omp's anthropic credentials) is nearly out - $hot. When it is spent, orchestrator turns wait for the reset." || true
-  else
-    _steward_clear "$ws" orch-pool "the orchestrators' Claude pool has headroom again"
-  fi
-  if [ -n "$dead" ]; then
-    c_warn "orchestrator pool: disabled in omp: $dead - re-login with: omp login anthropic"
-    _steward_raise_on_change "$ws" orch-pool-login blocked \
-      "steward: omp has disabled the orchestrators' anthropic credential(s) $dead - orchestrators run without them until the owner signs back in at a terminal: omp login anthropic" || true
-  else
-    _steward_clear "$ws" orch-pool-login "omp's anthropic credentials are all signed in again"
-  fi
 }
 
 # ON PACE FOR THE CAP. The per-account sweep above speaks at 80% of a
@@ -1608,75 +1492,6 @@ _steward_update_check() {
   return 0
 }
 
-# OLDER LAUNCH LINES: report once per orchestrator and difference - ONCE PER
-# CHANGE, not once per build. Every `cel update` is a new build, and a
-# difference it did not change (the same agent, pid and diff: the detail
-# names the pid it read) said again after each one is noise. One key per
-# agent: a new difference replaces its old key, and is news.
-# An open owner card suppresses only the agent it names; closing the card
-# makes an unresolved difference actionable again.
-_steward_stale_orchestrators() {
-  # shellcheck source=lib/version.sh
-  . "${BASH_SOURCE[0]%/*}/version.sh"
-  local dir marker build rows fresh ws msg key seen agent why restart card actionable covered wsrows
-  dir="${CEL_UPDATE_DIR:-${XDG_DATA_HOME:-$HOME/.local/share}/cel/update}"; marker="$dir/orch-stale-reported"
-  build="$(cel_build_sha)"
-  rows="$(run_stale_orchestrators)"
-  [ -n "$rows" ] || return 0
-  # Keys are agent<TAB>ws<TAB>difference. A marker from before this carried
-  # the build in front; its keys are kept without it, so the update that
-  # brings this in does not say an unchanged difference once more.
-  seen="$(awk -F '\t' 'NF == 4 { print $2 "\t" $3 "\t" $4; next } NF == 3' "$marker" 2>/dev/null || true)"
-  actionable=""; covered=""
-  while IFS=$'\t' read -r agent ws why restart; do
-    [ -n "$agent" ] || continue
-    card="$(_steward_owner_card "$ws" "$agent" "${agent%-orch}")"
-    if [ -n "$card" ]; then
-      covered+="$agent"$'\t'"$ws"$'\n'
-      # Forget its report while covered: closing the card must make the
-      # still-stale launch actionable again.
-      seen="$(printf '%s\n' "$seen" | awk -F '\t' -v a="$agent" -v w="$ws" '$1 != a || $2 != w')"
-      c_warn "$agent waits on owner decision ${card%%$'\t'*} - no launch-line alert while that card is open"
-      continue
-    fi
-    actionable+="$agent"$'\t'"$ws"$'\t'"$why"$'\t'"$restart"$'\n'
-  done <<< "$rows"
-  fresh=""
-  while IFS= read -r key; do
-    [ -n "$key" ] || continue
-    printf '%s\n' "$seen" | grep -qxF -- "$key" && continue
-    fresh="$fresh$key"$'\n'
-  done < <(printf '%s' "$actionable" | cut -f1-3)
-  for ws in $(printf '%s\n' "$rows" | cut -f2 | sort -u); do
-    [ -n "$ws" ] || continue
-    wsrows="$(printf '%s' "$actionable" | awk -F '\t' -v w="$ws" '$2 == w')"
-    if [ -z "$wsrows" ]; then
-      _steward_clear "$ws" orch-stale "stale launch differences in $ws wait on open owner decisions - no launch-line alert while those cards are open"
-      continue
-    fi
-    msg="$(printf '%s\n' "$wsrows" | awk -F '\t' '{
-      printf "%s%s runs an older launch line (%s)", (n++ ? "; " : ""), $1, $3 }')"
-    msg="$msg - $(printf '%s\n' "$wsrows" | awk -F '\t' '{ printf "%s%s", (n++ ? "; " : ""), $4 }')"
-    if [ -n "$(printf '%s' "$fresh" | awk -F '\t' -v w="$ws" '$2 == w')" ]; then
-      c_warn "$msg"
-      _steward_raise "$ws" orch-stale status "steward: after the update to $build, $msg"
-    elif [ -n "$(printf '%s' "$covered" | awk -F '\t' -v w="$ws" '$2 == w')" ] &&
-         [ -n "$(_inbox_open_fp "$ws" orch-stale steward root)" ]; then
-      # An aggregate already open must stop naming a newly covered agent,
-      # without silencing another agent or repeating an unchanged warning.
-      _steward_raise_on_change "$ws" orch-stale status "steward: after the update to $build, $msg"
-    fi
-  done
-  mkdir -p "$dir" 2>/dev/null || return 0
-  # A fresh key replaces every older key of its agent.
-  { [ -z "$seen" ] || printf '%s\n' "$seen" | FRESH="$fresh" awk -F '\t' '
-      BEGIN { n = split(ENVIRON["FRESH"], l, "\n")
-              for (i = 1; i <= n; i++) if (l[i] != "") { split(l[i], k, "\t"); gone[k[1] "\t" k[2]] = 1 } }
-      NF && !(($1 "\t" $2) in gone)'
-    printf '%s' "$fresh"; } > "$marker.tmp" && mv -f "$marker.tmp" "$marker"
-  return 0
-}
-
 # `| sed -n 1p`, NEVER `| head -1`, on anything that can be long. bin/cel runs
 # under `set -euo pipefail`: when `head` closes the pipe after one line the
 # producer takes SIGPIPE, the pipeline's status is 141, and `set -e` ends the
@@ -1705,11 +1520,11 @@ _steward_sample() { # <agents-json>
 }
 
 # ── Rex server restarts and upgrades ─────────────────────────────────────────
-# lib/rex.sh decides and acts (rex_generation_tick, rex_upgrade_round); this
-# says what happened, once: ONE summary to root per restart or upgrade, and a
-# note to each resumed agent, whose background shells, subagents and servers
-# ended with the old server. The Rex server is box-wide, so the summary goes
-# to the root mailbox of the first workspace it touched (core reads them all).
+# The rex_generation, rex_upgrade and rex_agents_down steps are native (rust/
+# crates/cel-steward/src/steps/rex.rs). The Rex server is box-wide, so what
+# the steward says about it goes to the root mailbox of the first workspace it
+# touched (core reads them all) - the rule the native steps keep, and the
+# one _steward_lane_duplicates below still asks here.
 _steward_rex_ws() { # [rows] -> workspace name for root's summary
   local p n first=""
   while IFS=$'\t' read -r _ _ p _; do
@@ -1719,117 +1534,6 @@ _steward_rex_ws() { # [rows] -> workspace name for root's summary
   done <<<"${1:-}"
   [ -n "$first" ] || first="$(registry_names 2>/dev/null | sed -n 1p)"
   printf '%s' "$first"
-}
-
-_steward_rex_summary() { # <headline> <rows> -> the message
-  local msg="$1" rows="$2" o label list
-  for o in server-failed server resumed failed held skipped; do
-    list="$(awk -F '\t' -v o="$o" '$1 == o {
-      if (o ~ /^server/) printf "%s%s", (n++ ? "; " : ""), $4
-      else { printf "%s%s", (n++ ? "; " : ""), $2; if (o != "resumed") printf " (%s)", $4 } }' <<<"$rows")"
-    [ -n "$list" ] || continue
-    case "$o" in
-      server-failed) label="Rex server NEEDS ATTENTION" ;;
-      server)  label="Rex server" ;;
-      resumed) label="Resumed in their saved sessions and alive" ;;
-      failed)  label="FAILED to resume" ;;
-      held)    label="Not resumed" ;;
-      skipped) label="Left alone" ;;
-    esac
-    msg+=" $label: $list."
-  done
-  printf '%s' "$msg"
-}
-
-_steward_rex_report() { # <headline> <rows> <what happened, for the agents>
-  # Never `status`: status to root is telemetry nobody reads, and every agent
-  # the root coordinates was just restarted under it.
-  local rows="$2" ws kind=escalation name p n
-  ws="$(_steward_rex_ws "$rows")"
-  if awk -F '\t' '$1 == "failed" || $1 == "held" || $1 == "server-failed" { f = 1 } END { exit !f }' <<<"$rows"; then kind=blocked; fi
-  local msg; msg="$(_steward_rex_summary "$1" "$rows")"
-  if [ "$kind" = blocked ]; then c_err "$msg"; else c_ok "$msg"; fi
-  [ -z "$ws" ] || cmd_inbox send root "$msg" --from steward --workspace "$ws" --kind "$kind" >/dev/null 2>&1 || true
-  while IFS=$'\t' read -r _ name p _; do
-    n="$(ws_name "$p" 2>/dev/null || true)"
-    [ -n "$n" ] || continue
-    cmd_inbox send "$name" "steward: $3, which ended your runtime; you were resumed in your saved session. Anything running then - subagents, background shells, gates, dev servers - was killed: re-check it and rerun only what is still needed." \
-      --from steward --workspace "$n" --kind status >/dev/null 2>&1 || true
-  done < <(awk -F '\t' '$1 == "resumed"' <<<"$rows")
-}
-
-# The safety net: a restart this plane did not drive (see rex_generation_tick),
-# and the later tries of the resumes it still owes.
-_steward_rex_generation() {
-  local out rc=0 kind old new cause rows headline
-  out="$(rex_generation_tick)" || rc=$?
-  [ "$rc" != 2 ] || c_warn "a Rex receipt is unreadable - Rex restart detection skipped this tick"
-  [ -n "$out" ] || return 0
-  IFS=$'\t' read -r kind old new cause <<<"$(sed -n 1p <<<"$out")"
-  rows="$(sed 1d <<<"$out")"
-  if [ "$kind" = owed ]; then _steward_rex_owed "$rows"; return 0; fi
-  # Every restart gets its server facts logged; root hears only when an agent
-  # was affected or the server needs a person.
-  awk -F '\t' '$1 == "server" { print "the Rex server restarted: " $4 }' <<<"$rows" | while IFS= read -r l; do c_ok "$l"; done
-  if ! awk -F '\t' '$1 != "server" { f = 1 } END { exit !f }' <<<"$rows"; then
-    c_ok "the Rex server restarted ($old -> $new); no managed agent was live under it"; return 0
-  fi
-  # Said as what happened: a reboot is not a Rex restart, and no server at
-  # all is neither.
-  if [ "$cause" = boot ]; then
-    headline="steward: the box restarted (booted $(date -d "@$(awk '$1 == "btime" { print $2 }' /proc/stat)" '+%d %b %H:%M' 2>/dev/null)), and the Rex server with it (instance $old -> ${new/#-/none answering}), ending every program in its sessions."
-  elif [ "$new" = - ]; then
-    headline="steward: no Rex server was running - the last one (instance $old) had ended with every program in its sessions."
-  else
-    headline="steward: the Rex server restarted outside the managed upgrade (instance $old -> $new), ending every program in its sessions."
-  fi
-  _steward_rex_report "$headline" "$rows" "the Rex server restarted"
-}
-
-# THE LATER TRIES. Each one is logged; root hears only when one brought an
-# agent back (with what is still owed) - a try that failed again is what the
-# agents-down item (_steward_rex_agents_down) already says.
-_steward_rex_owed() { # <rows>
-  local rows="$1" outcome name ws detail
-  while IFS=$'\t' read -r outcome name ws detail; do
-    case "$outcome" in
-      resumed) c_ok "resumed $name on a later try after a Rex restart" ;;
-      failed|held) c_warn "the resume of $name after a Rex restart is still owed: $detail" ;;
-      skipped) c_ok "$name: $detail" ;;
-      server) c_ok "Rex server: $detail" ;;
-      server-failed) c_err "Rex server: $detail" ;;
-    esac
-  done <<<"$rows"
-  awk -F '\t' '$1 == "resumed" { f = 1 } END { exit !f }' <<<"$rows" || return 0
-  _steward_rex_report "steward: retried the resumes still owed after a Rex restart." "$rows" "an earlier Rex server restart"
-}
-
-# AGENTS THE PLANE COULD NOT BRING BACK, said to root once. Every resume still
-# owed after a Rex restart (rex_resume_owed) that has been owed for
-# CEL_REX_DOWN_ALERT_SECS (600) or more is named in ONE root item - why, since
-# when, and the line that brings it back by hand. The item is updated only
-# when that list or a reason changes (nothing in it drifts per tick), and comes
-# down with a `cleared:` line once nothing is owed. The dashboard shows it
-# (an open `blocked` item is an incident) and `cel doctor` lists the same
-# debts (doctor_rex_owed_lines).
-_steward_rex_agents_down() {
-  local ws rows now name w since last attempts reason line list="" n=0
-  ws="$(_steward_rex_ws)"; [ -n "$ws" ] || return 0
-  rows="$(rex_resume_owed)"
-  now="$(_rex_now)"
-  while IFS=$'\t' read -r name w since last attempts reason line; do
-    [ -n "$name" ] && [[ "$since" =~ ^[0-9]+$ ]] || continue
-    [ $((now - since)) -ge "${CEL_REX_DOWN_ALERT_SECS:-600}" ] || continue
-    n=$((n + 1))
-    list+="${list:+; }$name (down since $(date -d "@$since" '+%d %b %H:%M' 2>/dev/null || printf '%s' "$since"): $reason${line:+ - by hand: cel $line}"
-  done <<<"$rows"
-  if [ "$n" = 0 ]; then
-    _steward_clear "$ws" rex-agents-down "every agent whose resume after a Rex restart was owed is back, or no longer the steward's to resume"
-    return 0
-  fi
-  local msg="steward: $n managed agent(s) have stayed down after a Rex restart and are not back: $list. The steward keeps retrying (every tick for the first ${CEL_REX_RESUME_FAST_SECS:-600}s after the failure, then every ${CEL_REX_RESUME_SLOW_SECS:-1800}s) and never admits a second copy; this item clears when they are back. One meant to stay down: cel agent owed --drop <name>."
-  c_err "$msg"
-  _steward_raise_on_change "$ws" rex-agents-down blocked "$msg"
 }
 
 # AN AGENT THAT RUNS TWICE, said to root once (run_lane_duplicates): a second
@@ -1853,94 +1557,6 @@ _steward_lane_duplicates() {
   msg="steward: an agent runs twice - a runtime Celestial did not start stands in a managed agent's directory beside its registered runtime, and both act on its work: $list. Check the unregistered one has nothing in flight and close it; never the registered one."
   c_err "$msg"
   _steward_raise_on_change "$ws" agent-duplicate blocked "$msg"
-}
-
-# A BLOCKED UPGRADE IS SAID ONCE PER VERSION. Its reason lists the agents and
-# sessions in the way, and that list changes whenever a reviewer comes or goes:
-# keyed on the message, root heard it again every round of normal PR flow. The
-# record is "rex-upgrade-blocked <version> <first-blocked-epoch> <stage>": root
-# hears when a version is first blocked (stage 0) and once more when it has been
-# blocked for a day (stage 1, an update on the same item), and nothing in
-# between. A new version replaces an older version's open item. The record
-# outlives the item: a block that clears and comes back for the same version is
-# not news. It goes when that version, or a later one, is installed.
-# THE WORD IS SENT BEFORE IT IS RECORDED: a send that fails records nothing,
-# so the next round says it again instead of believing root was told.
-_steward_rex_blocked() { # <ws> <version> <why>
-  local ver since stage now msg id ids
-  read -r ver since stage < <(awk '$1 == "rex-upgrade-blocked" { r = $2 " " $3 " " $4 } END { print r }' "$_STEWARD_STATE" 2>/dev/null || true) || true
-  now="$(date +%s)"
-  case "$since" in ''|*[!0-9]*) since="$now" ;; esac
-  if [ "$ver" != "$2" ]; then
-    # The older version's item says nothing true any more; the new one says it
-    # all. A mailbox that does not parse says nothing this round, and records
-    # nothing, so the next round says it. The old items go first - every one,
-    # as a pre-roll-up mailbox can hold several - or the new word would land on
-    # one as an update and go down with it.
-    ids="$(_inbox_open_fp_ids "$1" rex-upgrade-blocked steward root)" || return 0
-    for id in $ids; do cmd_inbox resolve "$id" --by steward --workspace "$1" >/dev/null 2>&1 || true; done
-    msg="steward: rex $2 is available, but the managed upgrade will not restart the Rex server: $3"
-    set -- "$1" "$2" "$now" 0 "$msg"
-  elif [ "${stage:-0}" = 0 ] && [ $((now - since)) -ge 86400 ]; then
-    msg="steward: rex $2 has been blocked for over a day - the managed upgrade still will not restart the Rex server: $3"
-    set -- "$1" "$2" "$since" 1 "$msg"
-  else
-    return 0
-  fi
-  cmd_inbox send root "$5" --from steward --workspace "$1" --kind blocked --fp rex-upgrade-blocked \
-    >/dev/null 2>&1 || return 0
-  _steward_state_edit "$_STEWARD_STATE" _steward_state_set rex-upgrade-blocked "$2" "$3" "$4" || true
-}
-
-# No round output: no newer rex from its origin - or apt could not say. Only an
-# installed version at or past the blocked one takes the block down.
-_steward_rex_installed() { # <ws>
-  local ver inst
-  read -r ver _ < <(awk '$1 == "rex-upgrade-blocked" { r = $2 } END { print r }' "$_STEWARD_STATE" 2>/dev/null || true) || true
-  [ -n "$ver" ] || return 0
-  IFS=$'\t' read -r inst _ _ < <(_rex_policy_versions) || return 0
-  [ -n "$inst" ] && [ "$inst" != "(none)" ] && dpkg --compare-versions "$inst" ge "$ver" || return 0
-  _steward_clear "$1" rex-upgrade-blocked "rex $inst is installed"
-  _steward_forget rex-upgrade-blocked
-}
-
-# The managed upgrade; `cel agent rex-upgrade` runs one round by hand.
-_steward_rex_upgrade() {
-  local out status a b c rows ws
-  out="$(rex_upgrade_round)" || true
-  ws="$(_steward_rex_ws)"
-  if [ -z "$out" ]; then
-    [ -z "$ws" ] || _steward_rex_installed "$ws"
-    return 0
-  fi
-  IFS=$'\t' read -r status a b c <<<"$(sed -n 1p <<<"$out")"
-  rows="$(sed 1d <<<"$out")"
-  case "$status" in
-    waiting)
-      c_warn "rex $a is available; the managed upgrade skipped this round: $b"
-      # The reason CODE (4th field, see rex_upgrade_round), never the words,
-      # says whether the round got past every blocking check. Only those that
-      # did clear the block; any other code, or none, leaves it as it was.
-      case "$c" in
-        busy|admission|record) [ -z "$ws" ] || _steward_clear "$ws" rex-upgrade-blocked "the rex $a upgrade is no longer blocked: $b" ;;
-        *) ;;
-      esac ;;
-    blocked)
-      c_err "rex $a is available; the managed upgrade is blocked: $b"
-      [ -z "$ws" ] || _steward_rex_blocked "$ws" "$a" "$b" ;;
-    failed)
-      # Nothing was stopped: said once per state, not every round.
-      c_err "the managed rex upgrade to $a failed: $b"
-      [ -z "$ws" ] || {
-        _steward_clear "$ws" rex-upgrade-blocked "the rex $a upgrade is no longer blocked"
-        _steward_raise_on_change "$ws" rex-upgrade-failed blocked \
-          "steward: the managed rex upgrade to $a failed and nothing was restarted: $b"
-      } ;;
-    upgraded)
-      _steward_forget rex-upgrade-blocked
-      [ -z "$ws" ] || { _steward_clear "$ws" rex-upgrade-blocked "rex was upgraded to $b"; _steward_clear "$ws" rex-upgrade-failed "rex was upgraded to $b"; }
-      _steward_rex_report "steward: upgraded rex $a -> $b while every Rex agent was idle; $c." "$rows" "rex was upgraded and its server restarted" ;;
-  esac
 }
 
 # AT MOST EVERY CEL_STEWARD_HYGIENE_SECS (default 1800: six ticks), through a

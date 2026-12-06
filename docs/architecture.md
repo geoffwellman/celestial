@@ -102,7 +102,7 @@ product; `ws_product_home`), the person whose login runs its agents.
 `ws_product_home_check` is the one test: true with no home or when `me` is
 the home, false otherwise - including a login with no `me` (fail closed). `cel
 agent start orchestrator|solo` and lanes die on false unless `--force`; `cel ws up`
-(`wslife_orchestrators`), the steward (`_steward_orchestrators`) and the
+(`wslife_orchestrators`), the steward (its `orchestrators` step) and the
 missing-orchestrator rows (`run_orchestrator_rows`) skip the product without
 raising anything. `me` is self-asserted and drives only who starts what;
 `cel doctor` (`doctor_people_lines`) checks the schema and warns when

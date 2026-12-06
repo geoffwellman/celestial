@@ -158,8 +158,8 @@ agent whose session such a `-c` already holds is refused.
 The steward also keeps rex current, at most every 30 minutes:
 
 ```sh
-cel agent rex-upgrade --check   # newer rex? busy, not resumable, or unmanaged sessions?
-cel agent rex-upgrade           # one round now
+cel agent rex-upgrade --check   # newer rex? busy, not resumable, live reviewers, or unmanaged sessions?
+cel agent rex-upgrade           # one round now (the steward's rex_upgrade step)
 ```
 
 A round runs only when apt's candidate for rex is newer than the installed
@@ -167,13 +167,18 @@ version and comes from `https://pkgs.superlogical.com` exactly (that host, not
 one containing the name; `apt-cache policy rex`, without `apt-get update`). It
 waits up to `CEL_REX_UPGRADE_IDLE_SECS` (120) for every live Rex agent to be
 idle, and skips the round otherwise. Root is told once, and nothing changes,
-while the round is blocked by any live agent it could not resume (a reviewer,
-an older receipt, a missing saved session) or by ANY Rex session
+while the round is blocked by any live agent it could not resume (an older
+receipt, a missing saved session) or by ANY Rex session
 that is not a live managed launch - a session you opened yourself, or an old
 empty shell: stopping the server ends every session, and only managed agents
 come back. Close those sessions (`rex ls`, `rex kill`) to let it proceed. That
 alert is said once per rex version, whoever is in the way, and the steward
-reminds root once more if that version has stayed blocked for over 24 hours. Then
+reminds root once more if that version has stayed blocked for over 24 hours.
+A live reviewer blocks it too - a reviewer never resumes, so a restart would
+end its review - and is listed as "would be lost; retires when its PR merges".
+When live reviewers are all that is in the way, root is told once and not
+again, neither for a newer rex nor after a day: each one retires when its PR
+merges, and the next round after that upgrades. Then
 it records the agents, installs exactly the version it vetted
 (`sudo -n apt-get install --only-upgrade -y rex=<version>`), restarts the
 per-user Rex server in its own systemd scope if the package did not, resumes

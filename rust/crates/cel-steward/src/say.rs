@@ -119,6 +119,44 @@ impl Inbox {
         self.raise_to(ws, "root", fp, kind, message);
     }
 
+    /// `_steward_raise_on_change <ws> <fp> <kind> <message>`: raised when no
+    /// item under the key is open, or when the open item's latest word (its
+    /// own message or its last update's) differs; an unchanged state says
+    /// nothing, and a mailbox that does not parse says nothing this tick.
+    pub fn raise_on_change(&self, ws: &str, fp: &str, kind: &str, message: &str) {
+        let Some(open) = self.open_fp(ws, fp, "steward", "root") else {
+            return;
+        };
+        if let Some(id) = open {
+            if self.last_word(ws, &id) == message {
+                return;
+            }
+        }
+        self.raise(ws, fp, kind, message);
+    }
+
+    /// `jq -r -s --arg i <id> '[.[] | select(.id == $i or (.kind == "update"
+    /// and .ref == $i)) | .message] | last // ""' <mailbox> 2>/dev/null`.
+    fn last_word(&self, ws: &str, id: &str) -> String {
+        let Some(s) = self.scan(ws, false) else {
+            return String::new();
+        };
+        let id = Value::str(id);
+        let mut last = Value::Null;
+        for m in s.entries.iter().map(|e| &e.value) {
+            if m.get("id") == Some(&id)
+                || (m.get_str("kind") == Some("update") && m.get("ref") == Some(&id))
+            {
+                last = m.get("message").cloned().unwrap_or(Value::Null);
+            }
+        }
+        if last.truthy() {
+            last.interp()
+        } else {
+            String::new()
+        }
+    }
+
     /// `_steward_clear_ids_to <ws> <to> <message> <id...>`: resolves each,
     /// and only when one was resolved says `cleared:` to <to> and on stdout.
     pub fn clear_ids_to(&self, ws: &str, to: &str, message: &str, ids: &[String]) {
