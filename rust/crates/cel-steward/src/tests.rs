@@ -1,7 +1,8 @@
 use super::*;
 
 /// The bash tick's order, every line it timed (lib/steward.sh cmd_steward
-/// before the port), plus the untimed reap-window check.
+/// before the port), plus the untimed reap-window check and the native-only
+/// mem_restart after the memory sweep.
 #[test]
 fn steps_run_in_the_bash_ticks_order() {
     let names: Vec<&str> = STEPS.iter().map(|s| s.name).collect();
@@ -36,6 +37,7 @@ fn steps_run_in_the_bash_ticks_order() {
             "orch_pool",
             "usage_pace",
             "memory",
+            "mem_restart",
             "orphans",
             "services",
             "suite_lock",

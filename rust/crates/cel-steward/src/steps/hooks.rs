@@ -358,7 +358,7 @@ fn space(c: char) -> bool {
 /// draws its editor between two divider lines (six or more of `─━═`, blanks
 /// around), and empty means nothing but whitespace or a prompt mark between
 /// the last two. No box, no text, or anything in it is a draft.
-fn composer_empty_text(text: &str) -> bool {
+pub(crate) fn composer_empty_text(text: &str) -> bool {
     if text.is_empty() {
         return false;
     }

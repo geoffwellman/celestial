@@ -1123,12 +1123,13 @@ _rex_resume_veto() { # <receipt>
 # name. A jq function for every reader of .relaunch.
 REX_RELAUNCH_JQ='def relaunch_words: if .[0] == "run" then ["agent", "start"] + .[1:] else . end;'
 
-# Runs the receipt's recorded `cel agent start` line. REX_AUTOSTART=false: a server
+# Runs the receipt's recorded `cel agent start` line, with [args] after it. REX_AUTOSTART=false: a server
 # started from a steward tick would live in the tick's cgroup and die with it.
-_rex_relaunch() { # <receipt>
+_rex_relaunch() { # <receipt> [args...]
   local -a argv=()
   mapfile -d '' -t argv < <(jq -j "$REX_RELAUNCH_JQ"' .relaunch | relaunch_words | .[] | ., "\u0000"' "$1")
   [ "${#argv[@]}" -gt 1 ] || return 1
+  argv+=("${@:2}")
   (
     _rex_close_leases
     REX_AUTOSTART=false exec "$CEL_ROOT/bin/cel" "${argv[@]}"
@@ -1246,6 +1247,38 @@ _rex_resume_retry() { # <name> <receipt-before-first-attempt> <after> -> one row
     printf 'held\t%s\t%s\tnot retried: %s\n' "$name" "$ws" "$(_rex_one_line <<<"$veto")"; return 0
   fi
   _rex_relaunch_one "$name" "$(jq -r '.pid | tostring' "$snap")" "$snap"
+}
+
+# THE MEMORY RESTART (the steward's mem_restart step, cel-steward
+# src/steps/mem_restart.rs): a live agent restarted in place through its own
+# recorded line with `--restart --pane <its terminal>` - the in-place Rex
+# restart (_run_restart_in_place), back in its own session and window, into
+# its saved native session (`--restart` resumes it; resuming frees what a long
+# run grew). `cel agent start --restart` refuses a working agent itself. One
+# row: restarted<TAB><native session> | refused<TAB><why> (its runtime still
+# runs, untouched) | failed<TAB><why> (nothing of it runs).
+rex_memory_restart() { # <name>
+  local name="$1" f pid start pane out rc=0 row
+  f="$(_rex_file "$name")"
+  if ! { [ -f "$f" ] && _rex_receipt_valid "$f" && _rex_live "$f"; }; then
+    printf 'refused\tit is no longer running under its receipt\n'; return 0
+  fi
+  IFS=$'\t' read -r pid start pane < <(jq -r '[(.pid | tostring), .pid_start, (.pane_id // "")] | @tsv' "$f")
+  out="$(_rex_relaunch "$f" --restart --pane "$pane" 2>&1)" || rc=$?
+  if [ "$rc" = 0 ] && [ -f "$f" ] && _rex_receipt_valid "$f" && _rex_live "$f" \
+     && [ "$(jq -r '.pid | tostring' "$f")" != "$pid" ]; then
+    row="$(_rex_resume_confirm "$(jq -r --arg n "$name" '[ "resumed", $n, (.workspace // "-"), (.agent_session.value // "") ] | @tsv' "$f")")"
+    case "$row" in
+      resumed$'\t'*) printf 'restarted\t%s\n' "${row##*$'\t'}"; return 0 ;;
+      *) printf 'failed\t%s\n' "${row##*$'\t'}"; return 0 ;;
+    esac
+  fi
+  out="$(printf '%s\n' "$out" | grep -v '^[[:space:]]*$' | tail -n 1 | _rex_one_line)"
+  if [ "$(_rex_pid_start "$pid")" = "$start" ]; then
+    printf 'refused\t%s\n' "${out:-its relaunch line refused (exit $rc)}"
+  else
+    printf 'failed\t%s\n' "${out:-its relaunch left no live runtime (exit $rc)}"
+  fi
 }
 
 # RESTORED SHELLS: sessions labelled <name> in which no block runs a program.

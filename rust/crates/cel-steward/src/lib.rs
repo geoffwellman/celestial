@@ -91,6 +91,7 @@ pub enum Native {
     OrchPool,
     Orchestrators,
     StaleOrchestrators,
+    MemRestart,
 }
 
 #[derive(Clone, Copy, Debug)]
@@ -213,6 +214,9 @@ pub const STEPS: &[Step] = &[
     // Before the server sweeps: a box at 5% available is why the next thing
     // in this tick fails to start.
     b("memory", "_steward_memory"),
+    // A long-running agent past the box's memory limit, restarted in place
+    // in its saved session while it is idle (steps/mem_restart.rs).
+    n("mem_restart", Native::MemRestart),
     // AND WHAT HAS NO PANE AT ALL.
     b("orphans", "_steward_orphans"),
     b("services", "_steward_services"),
@@ -441,6 +445,7 @@ impl Tick {
                         | Native::ReadyTickets
                         | Native::BlockedAgents
                         | Native::Orchestrators
+                        | Native::MemRestart
                 )
         );
         if roster {
@@ -583,6 +588,7 @@ impl Tick {
             Kind::Native(Native::OrchPool) => steps::orch::pool(self),
             Kind::Native(Native::Orchestrators) => steps::orch::orchestrators(self),
             Kind::Native(Native::StaleOrchestrators) => steps::orch::stale(self),
+            Kind::Native(Native::MemRestart) => steps::mem_restart::run(self),
             Kind::Native(Native::ReapWindow) => End::Ok,
         }
     }

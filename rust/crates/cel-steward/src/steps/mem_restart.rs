@@ -1,0 +1,620 @@
+//! `mem_restart`: a long-running agent whose memory has grown past the box's
+//! limit is restarted IN PLACE, while it is idle (docs/background-services.md).
+//!
+//! THE SAME SESSION, NOT A FRESH ONE. What a long run accumulates is the
+//! run's, not the conversation's. Measured on this box on 2026-12-07 (omp
+//! 19.4.5): celestial's orchestrator at 5.0 GiB PSS after 21 hours on a 219 MB
+//! transcript; the same omp resuming a copy of that transcript in a scratch
+//! directory settled at 1.0 GiB, and a fresh one at 0.37 GiB. So the restart is
+//! `cel agent start ... --restart`, which resumes the saved native session -
+//! the in-place Rex restart (lib/run.sh `_run_restart_in_place`): the agent
+//! comes back in its own Rex session and window, its conversation kept, and
+//! nothing needs a handoff note.
+//!
+//! WHO. Rex agents whose receipt records a relaunch line - product agents,
+//! solo lanes, leads. Never core, never a reviewer or team member (they have
+//! no relaunch line), never a product this box's owner switched off
+//! (`ws_orchestrator_mode`: `none`, or `manual` from workspace.local.yaml).
+//!
+//! WHEN. Over `memory.restart_mb` (box config, default 2560 - 2.5 GiB) of PSS,
+//! summed over the runtime and everything under it (RSS where smaps_rollup is
+//! unreadable, as lib/memory.sh reads it); at most once per agent every
+//! `memory.restart_every_hours` (default 12), recorded before the restart runs
+//! so neither a leak nor a failing restart loops; and only when the agent is
+//! idle, every one of:
+//!   - its receipt says idle - the turn edges its hooks report, which the
+//!     managed Rex upgrade and the inbox-hooks restart go by. NOT ENOUGH ALONE:
+//!     an orchestrator whose turn ended with subagents running in the
+//!     background reads idle, so the native session is read as well:
+//!   - the last message of its transcript ends a turn (no tool call pending),
+//!     and nothing in the transcript or beside it (omp and Claude Code keep a
+//!     session's subagent transcripts in a directory next to it) was written
+//!     in the last QUIET_SECS - background subagents and jobs report there;
+//!   - nothing runs under the runtime that started after its first GRACE_SECS,
+//!     other than its own helpers (`<runtime> __*`, Celestial's inbox watcher
+//!     and hooks) - a background shell or build in flight;
+//!   - its composer is provably empty (`rex capture`, read by the inbox-hooks
+//!     rule): a draft the owner is typing is never lost.
+//!
+//! A runtime whose transcript is not a JSONL file this reads (OpenCode,
+//! Codex, agy) is never idle here, and is said so on stdout. `cel agent start
+//! --restart` refuses a working agent itself, at the moment it acts.
+//!
+//! WHAT IS SAID. A restart is a routine `restart` notice for the owner (one
+//! per agent, group `mem-restart`), and the agent is told. A restart that
+//! failed goes to root: an escalation when the agent still runs untouched, a
+//! blocker when it is down. `memory.restart: false` turns the step off.
+//!
+//! Through the bridge: the roster, the box config (`cel_config_get`), the
+//! product's mode (`ws_orchestrator_mode`), a workspace's name (`ws_name`) and
+//! the restart itself (lib/rex.sh `rex_memory_restart`).
+
+use super::hooks::composer_empty_text;
+use super::Step;
+use crate::say::{err, ok, warn};
+use crate::{End, Tick};
+use cel_format::json::{self, Value};
+use cel_format::time::epoch_secs;
+use cel_proc::procfs::{clk_tck, euid, Proc};
+use std::collections::HashMap;
+use std::io::{Read, Seek, SeekFrom};
+use std::path::{Path, PathBuf};
+use std::process::{Command, Stdio};
+use std::time::SystemTime;
+
+const DEFAULT_MB: u64 = 2560;
+const DEFAULT_HOURS: u64 = 12;
+/// How long the transcript and its directory must have been still.
+const QUIET_SECS: u64 = 900;
+/// What starts under a runtime in its first two minutes is its own (MCP
+/// servers, its watcher), not work in flight.
+const GRACE_SECS: i64 = 120;
+/// How much of a transcript's end is read for its last message.
+const TAIL_BYTES: u64 = 4 << 20;
+
+pub(crate) fn run(t: &mut Tick) -> End {
+    match sweep(t) {
+        Ok(()) => End::Ok,
+        Err(e) => e,
+    }
+}
+
+/// The box config's `memory.<key>`, empty when unset.
+fn config(t: &mut Tick, key: &str) -> Step<String> {
+    Ok(t.ask_quiet(&["cel_config_get", "memory", key])?
+        .out
+        .trim()
+        .to_string())
+}
+
+/// A whole positive number, else the default.
+fn positive(s: &str, default: u64) -> u64 {
+    s.parse::<u64>().ok().filter(|n| *n > 0).unwrap_or(default)
+}
+
+/// Megabytes as lib/memory.sh `mem_human` says them: `370M`, `6.9G`, `24G`.
+pub(crate) fn human(mb: u64) -> String {
+    if mb < 1024 {
+        format!("{mb}M")
+    } else if mb < 10240 {
+        format!("{}.{}G", mb / 1024, (mb % 1024) * 10 / 1024)
+    } else {
+        format!("{}G", mb / 1024)
+    }
+}
+
+fn sweep(t: &mut Tick) -> Step<()> {
+    if matches!(
+        config(t, "restart")?.to_ascii_lowercase().as_str(),
+        "false" | "no" | "off" | "0"
+    ) {
+        return Ok(());
+    }
+    let Ok(roster) = json::parse(&t.agents) else {
+        return Ok(());
+    };
+    let agents: Vec<Value> = match roster.get("result").and_then(|r| r.get("agents")) {
+        Some(Value::Arr(a)) => a.clone(),
+        _ => return Ok(()),
+    };
+    let candidates: Vec<Agent> = agents.iter().filter_map(Agent::of).collect();
+    if candidates.is_empty() {
+        return Ok(());
+    }
+    let limit_mb = positive(&config(t, "restart_mb")?, DEFAULT_MB);
+    let hours = positive(&config(t, "restart_every_hours")?, DEFAULT_HOURS);
+    let procs = Procs::read();
+    for a in candidates {
+        let mb = procs.tree_kib(a.pid) / 1024;
+        if mb <= limit_mb {
+            continue;
+        }
+        let (size, limit) = (human(mb), human(limit_mb));
+        if let Some(p) = &a.product {
+            let m = t.ask_quiet(&["ws_orchestrator_mode", &a.wsdir, p])?.out;
+            let mut f = m.split('\n').next().unwrap_or("").split('\t');
+            let (mode, src) = (f.next().unwrap_or(""), f.next().unwrap_or(""));
+            if mode == "none" || src == "workspace.local.yaml" {
+                continue;
+            }
+        }
+        let key = format!("mem-restart-{}", a.name);
+        let now = epoch_secs();
+        let last = t
+            .state
+            .value(&key)
+            .and_then(|v| v.parse::<i64>().ok())
+            .unwrap_or(0);
+        if last > 0 && now - last < (hours * 3600) as i64 {
+            warn(&format!(
+                "{} is at {size} of memory (limit {limit}) - it was restarted for memory {}h ago, and is not again within {hours}h",
+                a.name,
+                (now - last) / 3600
+            ));
+            continue;
+        }
+        if let Some(why) = busy(&a, &procs) {
+            warn(&format!(
+                "{} is at {size} of memory (limit {limit}) - its restart waits until it is idle: {why}",
+                a.name
+            ));
+            continue;
+        }
+        // Recorded before it runs: a restart that fails is not retried
+        // within the window either.
+        t.state.set(&key, &[&now.to_string()]);
+        let r = t.ask(&["rex_memory_restart", &a.name])?;
+        let line = r.out.split('\n').next().unwrap_or("").to_string();
+        let (outcome, detail) = line.split_once('\t').unwrap_or((line.as_str(), ""));
+        let ws = t.ask_quiet(&["ws_name", &a.wsdir])?.out;
+        let ws = ws.split('\n').next().unwrap_or("").to_string();
+        if outcome == "restarted" {
+            restarted(t, &a, &ws, &size, &limit, hours, detail);
+        } else {
+            failed(t, &a, &ws, &size, &limit, hours, outcome, detail);
+        }
+    }
+    Ok(())
+}
+
+fn restarted(t: &Tick, a: &Agent, ws: &str, size: &str, limit: &str, hours: u64, session: &str) {
+    let happened = format!(
+        "steward: {} had grown to {size} of memory (PSS), over the box limit of {limit} (memory.restart_mb). It was idle, so it was restarted in place, in its own Rex window and its saved session{}; nothing of it was running. It is restarted for memory at most every {hours}h; memory.restart: false in the box config turns this off.",
+        a.name,
+        if session.is_empty() { String::new() } else { format!(" ({session})") }
+    );
+    ok(&happened);
+    if ws.is_empty() {
+        return;
+    }
+    let title = format!("{} was restarted to free memory", a.name);
+    let n = cel_inbox::notice::Notice {
+        asker: "steward",
+        kind: "restart",
+        title: &title,
+        happened: &happened,
+        group_key: "mem-restart",
+        cwd: &cel_inbox::pwd(),
+    };
+    if cel_inbox::notice::file(&t.inbox.dir, ws, &n).is_err() {
+        // a notice that could not be filed: root hears it instead
+        t.inbox.send(ws, "root", "escalation", "", &happened);
+    }
+    t.inbox.send(
+        ws,
+        &a.name,
+        "status",
+        "",
+        &format!(
+            "steward: you were restarted in place to free memory - you had grown to {size}, over the box limit of {limit}. You were idle and nothing of yours was running; you were resumed in your saved session."
+        ),
+    );
+}
+
+#[allow(clippy::too_many_arguments)]
+fn failed(
+    t: &Tick,
+    a: &Agent,
+    ws: &str,
+    size: &str,
+    limit: &str,
+    hours: u64,
+    outcome: &str,
+    detail: &str,
+) {
+    let (state, kind) = if outcome == "refused" {
+        ("It was not stopped and still runs", "escalation")
+    } else {
+        ("Nothing of it is running now", "blocked")
+    };
+    let detail = if detail.is_empty() {
+        "the restart said nothing"
+    } else {
+        detail
+    };
+    let msg = format!(
+        "steward: {} had grown to {size} of memory, over the box limit of {limit}, and its in-place restart failed: {detail}. {state}. The steward will not try again for {hours}h; by hand: {}",
+        a.name, a.restart_cmd
+    );
+    err(&msg);
+    if !ws.is_empty() {
+        t.inbox
+            .send(ws, "root", kind, &format!("mem-restart-{}", a.name), &msg);
+    }
+}
+
+/// A roster row the step may restart.
+#[derive(Debug)]
+struct Agent {
+    name: String,
+    pid: u32,
+    status: String,
+    runtime: String,
+    wsdir: String,
+    product: Option<String>,
+    session: String,
+    rex_session: String,
+    rex_block: String,
+    restart_cmd: String,
+}
+
+impl Agent {
+    /// A live Rex agent with a recorded relaunch line, not core.
+    fn of(v: &Value) -> Option<Agent> {
+        if v.get_str("backend") != Some("rex") || v.get_str("role") == Some("core") {
+            return None;
+        }
+        let words: Vec<String> = match v.get("relaunch") {
+            Some(Value::Arr(a)) if a.len() > 1 => a
+                .iter()
+                .map(|w| w.as_str().map(str::to_string))
+                .collect::<Option<_>>()?,
+            _ => return None,
+        };
+        // A line recorded before the P2 renames starts `run`.
+        let words: Vec<String> = if words[0] == "run" {
+            ["agent", "start"]
+                .iter()
+                .map(|s| s.to_string())
+                .chain(words[1..].iter().cloned())
+                .collect()
+        } else {
+            words
+        };
+        let product = words
+            .iter()
+            .position(|w| w == "--product")
+            .and_then(|i| words.get(i + 1).cloned());
+        let pid = match v.get("pid") {
+            Some(Value::Num(n)) => n.parse().ok()?,
+            _ => return None,
+        };
+        let s = |k: &str| v.get_str(k).unwrap_or("").to_string();
+        Some(Agent {
+            name: s("name"),
+            pid,
+            status: s("agent_status"),
+            runtime: s("agent"),
+            wsdir: s("workspace"),
+            product,
+            session: v
+                .get("agent_session")
+                .and_then(|x| x.get_str("value"))
+                .unwrap_or("")
+                .to_string(),
+            rex_session: s("rex_session"),
+            rex_block: s("rex_block"),
+            restart_cmd: format!("cel {} --restart", words.join(" ")),
+        })
+        .filter(|a| !a.name.is_empty() && a.pid > 1)
+    }
+}
+
+/// Why the agent is not idle, None when it is.
+fn busy(a: &Agent, procs: &Procs) -> Option<String> {
+    if a.status != "idle" {
+        return Some(format!(
+            "it is {}",
+            if a.status.is_empty() {
+                "unknown"
+            } else {
+                &a.status
+            }
+        ));
+    }
+    let Some(path) = transcript(&a.runtime, &a.session) else {
+        return Some(format!(
+            "its {} transcript cannot be read to tell whether anything is still running",
+            if a.runtime.is_empty() {
+                "runtime's"
+            } else {
+                &a.runtime
+            }
+        ));
+    };
+    match turn_ended(&a.runtime, &path) {
+        Some(true) => {}
+        Some(false) => return Some("its transcript ends inside a turn".into()),
+        None => return Some("its transcript's last message cannot be read".into()),
+    }
+    let quiet = still_for(&path);
+    if quiet < QUIET_SECS {
+        return Some(format!(
+            "its session was written {}s ago (a background subagent or job reports there)",
+            quiet
+        ));
+    }
+    if let Some(p) = procs.late_child(a.pid) {
+        return Some(format!("{p} runs under it"));
+    }
+    if !composer_empty(&a.rex_session, &a.rex_block) {
+        return Some("its composer may hold a draft".into());
+    }
+    None
+}
+
+/// The runtime's native transcript, when it is a JSONL file this reads: omp
+/// and pi record its path, Claude Code its id (under ~/.claude/projects).
+fn transcript(runtime: &str, session: &str) -> Option<PathBuf> {
+    match runtime {
+        "omp" | "pi" if session.ends_with(".jsonl") => {
+            Some(PathBuf::from(session)).filter(|p| p.is_file())
+        }
+        "claude" if !session.is_empty() && !session.contains('/') => {
+            let projects = PathBuf::from(std::env::var_os("HOME")?).join(".claude/projects");
+            std::fs::read_dir(projects)
+                .ok()?
+                .filter_map(|e| e.ok())
+                .map(|e| e.path().join(format!("{session}.jsonl")))
+                .find(|p| p.is_file())
+        }
+        _ => None,
+    }
+}
+
+/// Whether the transcript's last message ends a turn; None when no message
+/// is found in its last TAIL_BYTES.
+fn turn_ended(runtime: &str, path: &Path) -> Option<bool> {
+    let mut f = std::fs::File::open(path).ok()?;
+    let len = f.metadata().ok()?.len();
+    let from = len.saturating_sub(TAIL_BYTES);
+    f.seek(SeekFrom::Start(from)).ok()?;
+    let mut buf = Vec::new();
+    f.read_to_end(&mut buf).ok()?;
+    let text = String::from_utf8_lossy(&buf);
+    let mut lines: Vec<&str> = text.split('\n').collect();
+    if from > 0 && !lines.is_empty() {
+        lines.remove(0); // a partial line
+    }
+    lines
+        .iter()
+        .rev()
+        .filter(|l| !l.trim().is_empty())
+        .filter_map(|l| json::parse(l).ok())
+        .find_map(|v| ends_turn(runtime, &v))
+}
+
+/// For one transcript line: Some(ended) when it is a message, None when not.
+pub(crate) fn ends_turn(runtime: &str, v: &Value) -> Option<bool> {
+    let stopped = |s: Option<&str>, tool: &str| s.is_some_and(|s| !s.is_empty() && s != tool);
+    if runtime == "claude" {
+        return match v.get_str("type") {
+            Some("assistant") => Some(stopped(
+                v.get("message").and_then(|m| m.get_str("stop_reason")),
+                "tool_use",
+            )),
+            Some("user") => Some(false),
+            _ => None,
+        };
+    }
+    if v.get_str("type") != Some("message") {
+        return None;
+    }
+    let m = v.get("message")?;
+    Some(m.get_str("role") == Some("assistant") && stopped(m.get_str("stopReason"), "toolUse"))
+}
+
+/// Seconds since anything in the transcript, or in the directory beside it
+/// (four levels deep), was written.
+fn still_for(path: &Path) -> u64 {
+    fn newest(p: &Path, depth: u32, best: &mut SystemTime) {
+        let Ok(rd) = std::fs::read_dir(p) else {
+            return;
+        };
+        for e in rd.filter_map(|e| e.ok()) {
+            let Ok(m) = e.metadata() else { continue };
+            if let Ok(t) = m.modified() {
+                *best = (*best).max(t);
+            }
+            if m.is_dir() && depth > 0 {
+                newest(&e.path(), depth - 1, best);
+            }
+        }
+    }
+    let mut best = std::fs::metadata(path)
+        .and_then(|m| m.modified())
+        .unwrap_or(SystemTime::UNIX_EPOCH);
+    newest(&path.with_extension(""), 4, &mut best);
+    SystemTime::now()
+        .duration_since(best)
+        .map(|d| d.as_secs())
+        .unwrap_or(0)
+}
+
+/// `rex capture` of the agent's terminal, read by the inbox-hooks rule.
+fn composer_empty(session: &str, block: &str) -> bool {
+    if session.is_empty() || block.is_empty() {
+        return false;
+    }
+    let rex = std::env::var("CEL_REX_BIN")
+        .ok()
+        .filter(|v| !v.is_empty())
+        .unwrap_or_else(|| "rex".into());
+    let Ok(o) = Command::new(rex)
+        .args(["--autostart=false", "capture", "-s", session, "-b", block])
+        .stdin(Stdio::null())
+        .stderr(Stdio::null())
+        .output()
+    else {
+        return false;
+    };
+    if !o.status.success() {
+        return false;
+    }
+    let text = String::from_utf8_lossy(&o.stdout);
+    let lines: Vec<&str> = text.trim_end_matches('\n').split('\n').collect();
+    composer_empty_text(&lines[lines.len().saturating_sub(40)..].join("\n"))
+}
+
+/// This user's processes, once per step: parent, start tick and argv.
+struct Procs {
+    p: Proc,
+    kids: HashMap<u32, Vec<u32>>,
+    start: HashMap<u32, i64>,
+}
+
+impl Procs {
+    /// Rooted at `CEL_PROC`, as lib/memory.sh reads it.
+    fn read() -> Procs {
+        let root = std::env::var("CEL_PROC")
+            .ok()
+            .filter(|v| !v.is_empty())
+            .unwrap_or_else(|| "/proc".into());
+        let p = Proc::new(root);
+        let (mut kids, mut start) = (HashMap::new(), HashMap::new());
+        for pid in p.pids_of(euid()).unwrap_or_default() {
+            let Some(f) = p.stat_fields(pid) else {
+                continue;
+            };
+            let (Some(pp), Some(st)) = (
+                f.get(1).and_then(|s| s.parse::<u32>().ok()),
+                f.get(19).and_then(|s| s.parse::<i64>().ok()),
+            ) else {
+                continue;
+            };
+            kids.entry(pp).or_insert_with(Vec::new).push(pid);
+            start.insert(pid, st);
+        }
+        Procs { p, kids, start }
+    }
+
+    /// PSS (else RSS) in KiB of a process.
+    fn kib(&self, pid: u32) -> u64 {
+        let d = self.p.root().join(pid.to_string());
+        let field = |file: &str, key: &str| {
+            std::fs::read_to_string(d.join(file)).ok().and_then(|s| {
+                s.lines()
+                    .find(|l| l.starts_with(key))
+                    .and_then(|l| l[key.len()..].split_whitespace().next()?.parse().ok())
+            })
+        };
+        field("smaps_rollup", "Pss:")
+            .or_else(|| field("status", "VmRSS:"))
+            .unwrap_or(0)
+    }
+
+    /// A process and everything under it, in KiB.
+    fn tree_kib(&self, pid: u32) -> u64 {
+        let mut sum = 0;
+        let mut todo = vec![pid];
+        while let Some(p) = todo.pop() {
+            sum += self.kib(p);
+            todo.extend(self.kids.get(&p).into_iter().flatten());
+        }
+        sum
+    }
+
+    /// The first process under `pid` that started after its first
+    /// GRACE_SECS and is not one of its helpers, as "process <pid> (<argv>)";
+    /// a helper's or an early process's own children are theirs.
+    fn late_child(&self, pid: u32) -> Option<String> {
+        let born = *self.start.get(&pid)?;
+        let grace = GRACE_SECS * clk_tck().unwrap_or(100);
+        let mut todo: Vec<u32> = self.kids.get(&pid).cloned().unwrap_or_default();
+        while let Some(c) = todo.pop() {
+            let argv = self.argv(c);
+            if helper(&argv) || self.start.get(&c).is_some_and(|s| s - born <= grace) {
+                continue;
+            }
+            if !self.p.alive(c) {
+                todo.extend(self.kids.get(&c).into_iter().flatten());
+                continue;
+            }
+            return Some(format!(
+                "process {c} ({})",
+                argv.join(" ").chars().take(80).collect::<String>()
+            ));
+        }
+        None
+    }
+
+    fn argv(&self, pid: u32) -> Vec<String> {
+        std::fs::read(self.p.root().join(pid.to_string()).join("cmdline"))
+            .map(|b| {
+                b.split(|c| *c == 0)
+                    .filter(|w| !w.is_empty())
+                    .map(|w| String::from_utf8_lossy(w).into_owned())
+                    .collect()
+            })
+            .unwrap_or_default()
+    }
+}
+
+/// A runtime's own helper (`<runtime> __worker...`), Celestial's inbox
+/// watcher, or one of its hooks.
+fn helper(argv: &[String]) -> bool {
+    argv.get(1).is_some_and(|w| w.starts_with("__"))
+        || argv.windows(2).any(|w| w[0] == "inbox" && w[1] == "watch")
+        || argv.iter().any(|w| w.contains("/tools/hooks/"))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn human_says_megabytes_as_lib_memory_does() {
+        assert_eq!(human(370), "370M");
+        assert_eq!(human(2560), "2.5G");
+        assert_eq!(human(5060), "4.9G");
+        assert_eq!(human(24576), "24G");
+    }
+
+    #[test]
+    fn a_turn_ends_only_on_an_assistant_stop_that_is_no_tool_call() {
+        let p = |s: &str| json::parse(s).unwrap();
+        let omp = |s| ends_turn("omp", &p(s));
+        assert_eq!(
+            omp(r#"{"type":"message","message":{"role":"assistant","stopReason":"stop"}}"#),
+            Some(true)
+        );
+        assert_eq!(
+            omp(r#"{"type":"message","message":{"role":"assistant","stopReason":"toolUse"}}"#),
+            Some(false)
+        );
+        assert_eq!(
+            omp(r#"{"type":"message","message":{"role":"toolResult"}}"#),
+            Some(false)
+        );
+        assert_eq!(
+            omp(r#"{"type":"message","message":{"role":"assistant"}}"#),
+            Some(false)
+        );
+        assert_eq!(omp(r#"{"type":"model_usage"}"#), None);
+        let cl = |s| ends_turn("claude", &p(s));
+        assert_eq!(
+            cl(r#"{"type":"assistant","message":{"stop_reason":"end_turn"}}"#),
+            Some(true)
+        );
+        assert_eq!(
+            cl(r#"{"type":"assistant","message":{"stop_reason":"tool_use"}}"#),
+            Some(false)
+        );
+        assert_eq!(
+            cl(r#"{"type":"assistant","message":{"stop_reason":null}}"#),
+            Some(false)
+        );
+        assert_eq!(cl(r#"{"type":"user"}"#), Some(false));
+        assert_eq!(cl(r#"{"type":"system","subtype":"turn_duration"}"#), None);
+    }
+}
