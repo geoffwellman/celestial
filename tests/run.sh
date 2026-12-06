@@ -572,6 +572,9 @@ _run_file() { # <n> <file>
       # address under it past the 108 bytes it can hold
       _suite_xdg "$TMPDIR/xdg/$n.$k"
       export CEL_SUITE_TEST="$base:$t" CEL_SUITE_TEST_ID="$CEL_SUITE_FENCE:$n.$k"
+      # the times are this run's: a miniature suite a test starts would
+      # append its fixture files to them, and to tests/shard-times.txt after
+      unset CEL_TEST_TIMES
       exec setsid timeout -k 1 "$TEST_TIMEOUT" bash -c "$PRELUDE; source '$f'; $t" ) > "$tout" 2>&1 &
     CURRENT_GROUP=$!
     rc=0; wait "$CURRENT_GROUP" || rc=$?
