@@ -896,7 +896,7 @@ test_sandbox_life_host_repo_inference_prefers_the_origin_url_over_a_shared_commi
 
 # A stopped sandbox is never resumed by inference: a save that starts one
 # for a moment infers nothing, so its host checkout stays unrecorded.
-test_sandbox_life_a_stopped_sandbox_is_not_inferred_from() {
+test_sandbox_life_a_stopped_sandbox_never_infers_its_host_repo() {
   _lc || return 1
   local id rc
   export CEL_REX_STATE="$T/rex"
