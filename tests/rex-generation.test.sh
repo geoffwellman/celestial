@@ -840,7 +840,8 @@ test_steward_alerts_root_once_when_an_agent_stays_down_and_clears_when_back() {
   local f="$CEL_INBOX_DIR/alpha.jsonl"
   assert_eq "$(jq -s --arg id "$(jq -r .id <<<"$item")" '[.[] | select(.kind == "resolution" and .ref == $id)] | length' "$f")" 1
   assert_eq "$(jq -s '[.[] | select(.to == "root" and (.message | startswith("cleared: every agent whose resume")))] | length' "$f")" 1
-  assert_contains "$(jq -rs '[.[] | select(.to == "root" and .kind == "escalation")] | last | .message' "$f")" 'Resumed in their saved sessions and alive: alpha-orch.'
+  # the later try that brought it back asks nobody anything: a routine notice
+  assert_contains "$(jq -rs '[.[] | select(.to == "owner" and .routine == true and .notice == "restart")] | last | .happened' "$f")" 'Resumed in their saved sessions and alive: alpha-orch.'
   assert_eq "$(jq -s '[.[] | select(.to == "alpha-orch")] | length' "$f")" 1
   doc="$(doctor_rex_owed_lines 2>&1)" || { echo "doctor still fails: $doc"; _rg_down; return 1; }
   _rg_down
