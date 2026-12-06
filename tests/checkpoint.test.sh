@@ -598,6 +598,11 @@ test_label_outcome_reads_the_forge_and_a_revert_in_git() {
   # the same outcome again records nothing new
   checkpoint_label_tick "$T" || { rm -rf "$T"; return 1; }
   assert_eq "$(_ck_records | jq -s 'map(select(.kind == "outcome")) | length')" 1 || { rm -rf "$T"; return 1; }
+  # a re-land - a revert of a revert - is not a revert of this PR
+  git -C "$W" commit -q --allow-empty -m 'Revert "Revert "change (#7)""' \
+    -m "This reverts commit $(printf '9%.0s' {1..40})." && git -C "$W" push -q "$T/origin.git" main
+  checkpoint_label_tick "$T" || { rm -rf "$T"; return 1; }
+  assert_eq "$(_ck_records | jq -r -s 'map(select(.kind == "outcome")) | "\(length) \(last.outcome)"')" "1 land" || { rm -rf "$T"; return 1; }
   git -C "$W" revert --no-edit "$squash" >/dev/null && git -C "$W" push -q "$T/origin.git" main
   checkpoint_label_tick "$T" || { rm -rf "$T"; return 1; }
   out="$(_ck_records | jq -sc 'map(select(.kind == "outcome")) | last')"
@@ -632,22 +637,24 @@ _lb_ws() {
   export CEL_INBOX_DIR="$T/inbox"
   printf '#!/usr/bin/env bash\nexit 1\n' > "$T/gh"; chmod +x "$T/gh"; export GH="$T/gh"
 }
-_lb_call() { # <product> <repo> <pr> <head> <days ago> <call> <outcome|-> [floor case]
+_lb_call() { # <product> <repo> <pr> <head> <days ago> <call> <outcome|outcome~ (landed, not final yet)|-> [floor case]
   local f="$T/.cel/checkpoint/$1.jsonl" at; at="$(_lb_at "$5")"
   jq -nc --arg r "$2" --argjson n "$3" --arg h "$4" --arg at "$at" --arg c "$6" --arg fl "${8:-}" '
     {kind: "call", id: "\($r)#\($n)@\($h)", at: $at, repo: $r, pr: $n, head: $h, base: "main", call: $c,
      score: 30, floors: (if $fl == "" then [] else [{case: $fl, floor: "ask"}] end), mode: "record", rules: "r1"}' >> "$f"
-  [ "$7" = - ] || jq -nc --arg r "$2" --argjson n "$3" --arg h "$4" --arg o "$7" '
+  [ "$7" = - ] || jq -nc --arg r "$2" --argjson n "$3" --arg h "$4" --arg o "${7%\~}" --argjson final "$([ "${7%\~}" = "$7" ] && echo true || echo false)" \
+    --arg at "$at" '
     {kind: "outcome", id: "\($r)#\($n)@\($h)", repo: $r, pr: $n, head: $h, at: "2026-12-01T00:00:00Z",
      outcome: $o, happened: ({land: "landed unchanged", ask: "landed after changes", block: "closed"}[$o]),
-     final: true, evidence: [], merged_at: null, merged_head: null}' >> "$f"
+     final: $final, evidence: [], merged_at: (if $final then null else $at end), merged_head: (if $final then null else $h end)}' >> "$f"
 }
 _lb_decisions() { jq -sc '[.[] | select(.kind == "decision")]' "$T/inbox/bundled.jsonl" 2>/dev/null || echo '[]'; }
 
 # THE CARD: one per product per day, grouped under the product's key, every
-# call made before today that has an outcome and was on no card - the whole
-# backlog on the first one - each prefilled. Recorded as a card line; a
-# second tick the same day files nothing.
+# call made before today whose outcome is final and that was on no card - the
+# whole backlog on the first one - each prefilled. A call still open, or
+# landed less than 14 days ago (a revert could still come), waits. Recorded
+# as a card line; a second tick the same day files nothing.
 test_label_card_is_one_per_product_per_day_grouped_and_prefilled() {
   _lb_ws
   _lb_call bundle widget 444 "$(printf 'a%.0s' {1..40})" 2 block block
@@ -655,6 +662,7 @@ test_label_card_is_one_per_product_per_day_grouped_and_prefilled() {
   _lb_call bundle gadget 446 "$(printf 'c%.0s' {1..40})" 1 land ask
   _lb_call bundle widget 447 "$(printf 'd%.0s' {1..40})" 1 land -        # still open: waits
   _lb_call bundle widget 448 "$(printf 'e%.0s' {1..40})" 0 land land     # today: tomorrow's card
+  _lb_call bundle widget 449 "$(printf '1%.0s' {1..40})" 1 land 'land~'  # landed, a revert could still come: waits
   _lb_call lone lone 9 "$(printf 'f%.0s' {1..40})" 1 ask block
   checkpoint_label_tick "$T" || { rm -rf "$T"; return 1; }
   local d card
@@ -669,7 +677,7 @@ test_label_card_is_one_per_product_per_day_grouped_and_prefilled() {
   assert_contains "$h" "widget#444 at aaaaaaaaaaaa: called block" || { rm -rf "$T"; return 1; }
   assert_contains "$h" "closed - prefilled block" || { rm -rf "$T"; return 1; }
   assert_contains "$h" "gadget#446 at cccccccccccc: called land" || { rm -rf "$T"; return 1; }
-  case "$h" in *"#447"*|*"#448"*) echo "an open or today's call is on the card: $h"; rm -rf "$T"; return 1 ;; esac
+  case "$h" in *"#447"*|*"#448"*|*"#449"*) echo "an open, unsettled or today's call is on the card: $h"; rm -rf "$T"; return 1 ;; esac
   assert_eq "$(jq -r '"\(.day) \(.id) \([.calls[] | "\(.pr)=\(.outcome)"] | join(","))"' <(_lb_cards bundle))" \
     "$(date +%F) $(jq -r .id <<<"$card") 444=block,445=land,446=ask" || { rm -rf "$T"; return 1; }
   assert_eq "$(jq -r '.calls[0].pr' <(_lb_cards lone))" 9 || { rm -rf "$T"; return 1; }
@@ -750,4 +758,74 @@ test_label_counts_leave_out_the_unlabelled() {
   out="$(jq -sc --arg now 2026-11-02T00:00:00Z '{records: ., now: $now}' <<<"$recs" | _lb counts)" || return 1
   assert_eq "$(jq -r '"\(.calls) \(.labelled) \(.unlabelled) \(.matches) \(.cautious_misses) \(.cautious_misses_last_50)"' <<<"$out")" \
     "60 56 4 50 6 0" || return 1
+}
+
+# AN ANSWER LABELS ONLY WHAT IT SAYS. The option "Confirm all" labels every
+# call with its prefilled outcome; typed text labels only the calls it names,
+# with the label it clearly gives each - unless it starts with "confirm",
+# which confirms the rest. A negated label ("should not be land", "isn't
+# land", "not land or ask") is never that label; a named call left without a
+# clear one is unclear, not guessed.
+_lb_answer() { # <answer text> -> "<id>=<label> ..." | unclear: <ids>
+  jq -n --arg a "$1" '{answer: $a, calls: [
+      {id: "w#1@a", repo: "w", pr: 1, head: "a", outcome: "land"},
+      {id: "w#2@b", repo: "w", pr: 2, head: "b", outcome: "land"},
+      {id: "w#3@c", repo: "w", pr: 3, head: "c", outcome: "block"}]}' | _lb answer \
+    | jq -r '([.labels[] | "\(.id | split("@")[0])=\(.label)"] | join(" ")) + " | unclear: " + (.unclear | join(","))'
+}
+test_label_answer_text_labels_only_what_it_says() {
+  assert_eq "$(_lb_answer 'Confirm all')" "w#1=land w#2=land w#3=block | unclear: " || return 1
+  assert_eq "$(_lb_answer 'No, these are wrong')" " | unclear: " || return 1
+  assert_eq "$(_lb_answer '#1 should not be land, it is ask')" "w#1=ask | unclear: " || return 1
+  assert_eq "$(_lb_answer "#1 isn't land")" " | unclear: w#1@a" || return 1
+  assert_eq "$(_lb_answer 'w#2 not land or ask; #3 block')" "w#3=block | unclear: w#2@b" || return 1
+  assert_eq "$(_lb_answer 'confirm, except #2 block, #3 skip')" "w#1=land w#2=block | unclear: " || return 1
+  assert_eq "$(_lb_answer 'confirm, but #2 should not be land')" "w#1=land w#3=block | unclear: w#2@b" || return 1
+}
+
+# A NAMED CALL WITH NO CLEAR LABEL IS SAID AND ASKED AGAIN: the answer's line
+# names it, it stays unlabelled, and the next day's card asks it again - once.
+test_label_unclear_call_is_noted_and_asked_again_next_card() {
+  _lb_ws
+  _lb_call bundle widget 444 "$(printf 'a%.0s' {1..40})" 2 block block
+  _lb_call bundle widget 445 "$(printf 'b%.0s' {1..40})" 2 ask land
+  checkpoint_label_tick "$T" || { rm -rf "$T"; return 1; }
+  _decide_answer_record "$(_decide_find "$(_lb_cards bundle | jq -r .id)")" geoff 1 \
+    "#444 block, #445 should not be land" "" '{"via":"core"}' >/dev/null 2>&1 || { rm -rf "$T"; return 1; }
+  checkpoint_label_tick "$T" || { rm -rf "$T"; return 1; }
+  local f="$T/.cel/checkpoint/bundle.jsonl"
+  assert_eq "$(jq -r 'select(.kind == "label") | "\(.pr) \(.label) \(.via)"' "$f")" "444 block core" || { rm -rf "$T"; return 1; }
+  assert_contains "$(jq -r 'select(.kind == "answer") | .note' "$f")" "no clear label for widget#445" || { rm -rf "$T"; return 1; }
+  # the next day: today's card is moved to yesterday, as a day passing would
+  jq -c --arg y "$(date -d yesterday +%F)" 'if .kind == "card" then .day = $y else . end' "$f" > "$f.new" && mv "$f.new" "$f"
+  checkpoint_label_tick "$T" || { rm -rf "$T"; return 1; }
+  assert_eq "$(_lb_cards bundle | jq -r '[.calls[].pr] | join(",")' | paste -sd' ')" "444,445 445" || { rm -rf "$T"; return 1; }
+  assert_contains "$(_lb_decisions | jq -r 'last | .happened')" "widget#445 at bbbbbbbbbbbb: called ask" || { rm -rf "$T"; return 1; }
+  assert_contains "$(_lb_decisions | jq -r 'last | .happened')" "asked again" || { rm -rf "$T"; return 1; }
+  # and not a third time until that card is answered unclear again
+  jq -c --arg y "$(date -d '-2 days' +%F)" 'if .kind == "card" then .day = $y else . end' "$f" > "$f.new" && mv "$f.new" "$f"
+  checkpoint_label_tick "$T" || { rm -rf "$T"; return 1; }
+  assert_eq "$(_lb_cards bundle | wc -l)" 2 || { rm -rf "$T"; return 1; }
+  rm -rf "$T"
+}
+
+# THE STEP HAS A TIME BUDGET: with a forge that hangs, the first read that
+# runs out of time ends the step well inside CEL_CHECKPOINT_LABELS_BUDGET,
+# no second read is tried, and the next run starts with the call that was
+# tried longest ago - so every open call is reached in turn.
+test_label_step_keeps_to_its_budget_with_a_hanging_forge() {
+  _lb_ws
+  printf '#!/usr/bin/env bash\necho "$@" >> %q\nexec sleep 30\n' "$T/gh.log" > "$T/gh"; chmod +x "$T/gh"
+  local n t0 took first second
+  for n in 11 12 13; do _lb_call bundle widget "$n" "$(printf "$((n % 10))%%.0s" {1..40})" 1 land -; done
+  t0="$EPOCHSECONDS"
+  CEL_CHECKPOINT_LABELS_BUDGET=3 checkpoint_label_tick "$T" 2>/dev/null
+  took=$((EPOCHSECONDS - t0))
+  [ "$took" -le 8 ] || { echo "the step took ${took}s on a 3s budget"; rm -rf "$T"; return 1; }
+  assert_eq "$(grep -c '^pr view' "$T/gh.log")" 1 || { cat "$T/gh.log"; rm -rf "$T"; return 1; }
+  first="$(awk '/^pr view/ { print $3 }' "$T/gh.log")"
+  CEL_CHECKPOINT_LABELS_BUDGET=3 checkpoint_label_tick "$T" 2>/dev/null
+  second="$(awk '/^pr view/ { print $3 }' "$T/gh.log" | tail -n 1)"
+  [ -n "$second" ] && [ "$second" != "$first" ] || { echo "the second run asked #$first again before the others"; cat "$T/gh.log"; rm -rf "$T"; return 1; }
+  rm -rf "$T"
 }

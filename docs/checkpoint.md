@@ -69,27 +69,42 @@ have done does not exist for them. Each call is labelled instead:
      after changes");
    - closed without landing: **block** ("closed");
    - a revert of its merge on the base branch within 14 days (a commit saying
-     `This reverts commit <the merge>`, or `Revert "... (#<n>)"`): **block**
-     ("reverted").
+     `This reverts commit <the merge>`, or a subject that is exactly
+     `Revert "<title> (#<n>)"`; a revert of that revert, a re-land, is not
+     one): **block** ("reverted").
 
    A PR still open has no outcome yet. A landed one stays open to a revert
-   for 14 days; a later line for the same call wins.
+   for 14 days; its outcome is **final** after that, or once it is closed or
+   reverted. A later line for the same call wins.
 2. **One card a day per product.** The steward files one decision card
-   (`cel decide`) holding every call made before today that has an outcome
-   and was on no card, each prefilled with its outcome. The first card holds
-   every call recorded so far. The cards of one product share a group key
+   (`cel decide`) holding every call made before today whose outcome is
+   final and that was on no card, each prefilled with its outcome. A call
+   still open, or landed less than 14 days ago, waits, so a land is never
+   confirmed while a revert could still come. The first card holds every
+   settled call recorded so far. The cards of one product share a group key
    (`checkpoint-labels:<product>`), so the decision list shows them as one.
-   A call whose PR is still open waits for a later card.
-3. **Your answer is the label.** Answer **Confirm all** (recommended) and
-   every call takes its prefilled outcome. To correct some, answer in words,
-   for example `confirm, except widget#12 block, #14 skip`: each
-   `<repo>#<n>` named with `land`, `ask` or `block` takes that label, `skip`
-   leaves it unlabelled, and every call not named takes its prefilled
-   outcome. **Leave them unlabelled**, or dropping the card, labels nothing.
+3. **Your answer is the label.**
+   - Pick **Confirm all** (recommended) and every call takes its prefilled
+     outcome.
+   - Typed text labels **only the calls it names**, each with the label it
+     clearly gives: `widget#12 block, #14 ask` labels those two and leaves
+     the rest unlabelled. Text that **starts with "confirm"** also confirms
+     every call it does not name: `confirm, except widget#12 block, #14
+     skip`. `skip` leaves a named call unlabelled.
+   - A negated label is never that label: in `#12 should not be land, it is
+     ask`, #12 is ask; `#12 isn't land` or `#12 not land or ask` gives #12 no
+     clear label. Such a call stays unlabelled, the answer's line says which
+     calls were not understood, and the next day's card asks them again,
+     once. Free text that names no call (`no, these are wrong`) labels
+     nothing.
+   - **Leave them unlabelled**, or dropping the card, labels nothing.
+
    The steward reads the answer within the hour and writes one line of kind
-   `label` per call: `label`, `by` and `via` (how you answered: dashboard,
-   shell, Focus Flow or core), `at`, `note` (your answer) and `card`. A call
-   is on one card only; it is not asked again.
+   `label` per labelled call: `label`, `by` and `via` (how you answered:
+   dashboard, shell, Focus Flow or core), `at`, `note` (your answer) and
+   `card`. The card is asked as `checkpoint` and routed like any question
+   with topic owner: with no `people:` declared it is unrouted, so core may
+   relay your answer (recorded `via core`).
 
 **Unlabelled calls count for nothing**, rather than counting as matches.
 `cel checkpoint labels` shows, per product, the calls of the last 90 days
@@ -108,8 +123,12 @@ Resets and replay on a rules change come with the gate itself.
 
 The steward's labelling step runs every hour
 (`CEL_STEWARD_CHECKPOINT_LABELS_SECS`, default 3600); the card itself is
-filed once a day. It only reads the forge and git and writes the record and
-the card: it never merges, closes or holds a PR.
+filed once a day. It has a time budget for all workspaces together,
+`CEL_CHECKPOINT_LABELS_BUDGET` (default 60 seconds): each forge read and git
+call gets no more than the time left, the first one that runs out of time
+ends the step, and the next run starts with the calls tried longest ago. It
+only reads the forge and git and writes the record and the card: it never
+merges, closes or holds a PR.
 
 ## What is judged
 

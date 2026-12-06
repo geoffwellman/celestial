@@ -98,20 +98,23 @@ def card(inp):
     lines = []
     for c in calls:
         floors = ", ".join(c.get("floors") or []) or "no floor"
-        lines.append("%s at %s: called %s (score %s; %s); %s - prefilled %s"
+        lines.append("%s at %s: called %s (score %s; %s); %s - prefilled %s%s"
                      % (_ref(c), c["head"][:12], c["call"], c.get("score"), floors,
-                        c["happened"], c["outcome"]))
+                        c["happened"], c["outcome"],
+                        " (asked again: your last answer gave it no clear label)" if c.get("again") else ""))
     days = sorted({c["day"] for c in calls})
     span = days[0] if len(days) == 1 else "%s to %s" % (days[0], days[-1])
     plural = "call" if n == 1 else "calls"
     title = "Label the risk checkpoint's %s: %s, %s (%d %s)" % (plural, product, day, n, plural)
-    happened = ("The risk checkpoint (record-only) made %d %s on %s's PRs (%s). Each is prefilled with "
-                "what happened to that head: landed unchanged is land, landed after changes is ask, "
-                "closed or reverted is block.\n%s" % (n, plural, product, span, "\n".join(lines)))
-    how = ("Answer 1 to confirm them all. To correct some, answer in words, for example: "
-           "\"confirm, except %s block, %s skip\" - each <repo>#<n> named with land, ask or block takes "
-           "that label, skip leaves it unlabelled, and every call not named takes its prefilled outcome."
-           % (_ref(calls[0]), _ref(calls[-1])))
+    happened = ("The risk checkpoint (record-only) made %d %s on %s's PRs (%s), each now settled. Each is "
+                "prefilled with what happened to that head: landed unchanged is land, landed after changes "
+                "is ask, closed or reverted is block.\n%s" % (n, plural, product, span, "\n".join(lines)))
+    how = ("Pick 1 to confirm them all. Typed text labels only the calls it names, with the label it "
+           "gives each: \"%s block, %s ask\" labels those two and leaves the rest unlabelled. Text that "
+           "starts with \"confirm\" confirms the rest too: \"confirm, except %s block, %s skip\". A call "
+           "named without a clear land, ask or block (\"not land\" is not a label) stays unlabelled and is "
+           "asked again on the next card."
+           % (_ref(calls[0]), _ref(calls[-1]), _ref(calls[0]), _ref(calls[-1])))
     return {
         "title": title,
         "choice": "Are these the right outcomes for the checkpoint to learn from?",
@@ -130,31 +133,64 @@ def card(inp):
     }
 
 
-_CORRECTION = re.compile(
-    r"(?:(?P<repo>[A-Za-z0-9._-]+(?:/[A-Za-z0-9._-]+)?))?#(?P<n>[0-9]+)(?:@(?P<h>[0-9a-f]{4,40}))?"
-    r"\s*(?:[:=]|->|\u2192|\bis\b|\bas\b|\bto\b)?\s*(?P<l>land|ask|block|skip|unlabell?ed)\b",
-    re.IGNORECASE)
+_REF = re.compile(r"(?:(?P<repo>[A-Za-z0-9._-]+(?:/[A-Za-z0-9._-]+)?))?#(?P<n>[0-9]+)(?:@(?P<h>[0-9a-f]{4,40}))?")
+_WORD = re.compile(r"\b(land|ask|block|skip|unlabell?ed)\b", re.IGNORECASE)
+_NEGATION = re.compile(r"(\bnot\b|\bnever\b|\bno\b|n't\b|\bnor\b|\binstead of\b|\brather than\b)[^.;!?]*$",
+                       re.IGNORECASE)
+_SKIP = ("skip", "unlabeled", "unlabelled")
+_CHAIN = re.compile(r"^[\s,/]*(?:or|nor)[\s,/]*$", re.IGNORECASE)
+
+
+def _named_label(seg):
+    """The one label a call's segment of the answer clearly gives it, else None.
+    A label word with a negation before it in its clause ("should not be
+    land", "isn't land") is no label, nor is one joined to a negated one by
+    "or"/"nor" ("not land or ask"); two different labels are no label."""
+    found, last, negated = set(), 0, False
+    for m in _WORD.finditer(seg):
+        gap = seg[last:m.start()]
+        negated = bool(_NEGATION.search(gap)) or (negated and bool(_CHAIN.match(gap)))
+        if not negated:
+            found.add(m.group(1).lower())
+        last = m.end()
+    found = {"skip" if w in _SKIP else w for w in found}
+    return found.pop() if len(found) == 1 else None
 
 
 def answer(inp):
-    text, calls = inp.get("answer") or "", inp["calls"]
-    if text.strip().lower().startswith("leave them unlabel"):
-        return {"labels": [], "skipped": [c["id"] for c in calls], "unknown": []}
-    picked = {c["id"]: c["outcome"] for c in calls}
-    unknown = []
-    for m in _CORRECTION.finditer(text):
-        repo, n, h, lab = m.group("repo"), m.group("n"), m.group("h"), m.group("l").lower()
+    """The labels an answer gives. Only the option "Confirm all" labels every
+    call with its prefilled outcome. Typed text labels only the calls it
+    names, each with the one label its words clearly give it; text that
+    starts with "confirm" also confirms every call it does not name. A named
+    call with no clear label stays unlabelled and is reported `unclear`; a
+    reference to no call on the card is `unknown`."""
+    text, calls = (inp.get("answer") or "").strip(), inp["calls"]
+    low = text.lower()
+    if low.startswith("leave them unlabel"):
+        return {"labels": [], "skipped": [c["id"] for c in calls], "unclear": [], "unknown": []}
+    if low == "confirm all" or low.startswith("confirm"):
+        picked = {c["id"]: c["outcome"] for c in calls}
+    else:
+        picked = {c["id"]: None for c in calls}
+    refs = list(_REF.finditer(text))
+    unknown, unclear = [], []
+    for i, m in enumerate(refs):
+        repo, n, h = m.group("repo"), m.group("n"), m.group("h")
+        seg = text[m.end():refs[i + 1].start() if i + 1 < len(refs) else len(text)]
         hit = [c for c in calls if str(c["pr"]) == n
                and (not repo or repo == c["repo"] or repo.split("/")[-1] == c["repo"])
                and (not h or c["head"].startswith(h.lower()))]
         if not hit:
-            unknown.append(m.group(0).strip())
+            unknown.append(m.group(0))
             continue
+        lab = _named_label(seg)
         for c in hit:
-            picked[c["id"]] = None if lab in ("skip", "unlabeled", "unlabelled") else lab
+            picked[c["id"]] = lab if lab in LABELS else None
+            if lab is None:
+                unclear.append(c["id"])
     out = [{"id": c["id"], "label": picked[c["id"]]} for c in calls if picked[c["id"]] in LABELS]
     return {"labels": out, "skipped": [c["id"] for c in calls if picked[c["id"]] not in LABELS],
-            "unknown": unknown}
+            "unclear": sorted(set(unclear), key=[c["id"] for c in calls].index), "unknown": unknown}
 
 
 def _result(call, label):
