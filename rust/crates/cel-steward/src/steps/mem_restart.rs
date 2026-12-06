@@ -87,6 +87,20 @@ fn config(t: &mut Tick, key: &str) -> Step<String> {
         .to_string())
 }
 
+/// `memory.restart` as written: cel_config_get's `// ""` would read a
+/// `false` as unset.
+fn switched_off(t: &mut Tick) -> Step<bool> {
+    let f = t.ask_quiet(&["cel_config_file"])?.out;
+    if !std::path::Path::new(&f).is_file() {
+        return Ok(false);
+    }
+    let v = t.ask_quiet(&["yq", "-r", ".memory.restart", &f])?.out;
+    Ok(matches!(
+        v.trim().to_ascii_lowercase().as_str(),
+        "false" | "no" | "off" | "0"
+    ))
+}
+
 /// A whole positive number, else the default.
 fn positive(s: &str, default: u64) -> u64 {
     s.parse::<u64>().ok().filter(|n| *n > 0).unwrap_or(default)
@@ -95,19 +109,18 @@ fn positive(s: &str, default: u64) -> u64 {
 /// Megabytes as lib/memory.sh `mem_human` says them: `370M`, `6.9G`, `24G`.
 pub(crate) fn human(mb: u64) -> String {
     if mb < 1024 {
-        format!("{mb}M")
-    } else if mb < 10240 {
-        format!("{}.{}G", mb / 1024, (mb % 1024) * 10 / 1024)
+        return format!("{mb}M");
+    }
+    let g = mb as f64 / 1024.0;
+    if g >= 10.0 {
+        format!("{g:.0}G")
     } else {
-        format!("{}G", mb / 1024)
+        format!("{g:.1}G")
     }
 }
 
 fn sweep(t: &mut Tick) -> Step<()> {
-    if matches!(
-        config(t, "restart")?.to_ascii_lowercase().as_str(),
-        "false" | "no" | "off" | "0"
-    ) {
+    if switched_off(t)? {
         return Ok(());
     }
     let Ok(roster) = json::parse(&t.agents) else {

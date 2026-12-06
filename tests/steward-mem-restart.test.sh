@@ -122,10 +122,10 @@ test_steward_never_restarts_a_busy_agent_for_memory() {
   _mr_proc 4305 4304 900000 1000 bash -c 'cargo test'
   out="$(_mr 2>&1)"
   assert_eq "$(_restarts)" "" || { echo "$out"; sp_teardown; return 1; }
-  assert_contains "$out" "a-working is at 2.8G of memory (limit 2.5G) - its restart waits until it is idle: it is working" || { echo "$out"; sp_teardown; return 1; }
-  assert_contains "$out" "a-tool is at 2.8G of memory (limit 2.5G) - its restart waits until it is idle: its transcript ends inside a turn" || { sp_teardown; return 1; }
-  assert_contains "$out" "a-subagent is at 2.8G of memory (limit 2.5G) - its restart waits until it is idle: its session was written" || { sp_teardown; return 1; }
-  assert_contains "$out" "a-job is at 2.8G of memory (limit 2.5G) - its restart waits until it is idle: process 4305 (bash -c cargo test) runs under it" || { sp_teardown; return 1; }
+  assert_contains "$out" "a-working is at 2.9G of memory (limit 2.5G) - its restart waits until it is idle: it is working" || { echo "$out"; sp_teardown; return 1; }
+  assert_contains "$out" "a-tool is at 2.9G of memory (limit 2.5G) - its restart waits until it is idle: its transcript ends inside a turn" || { sp_teardown; return 1; }
+  assert_contains "$out" "a-subagent is at 2.9G of memory (limit 2.5G) - its restart waits until it is idle: its session was written" || { sp_teardown; return 1; }
+  assert_contains "$out" "a-job is at 2.9G of memory (limit 2.5G) - its restart waits until it is idle: process 4305 (bash -c cargo test) runs under it" || { sp_teardown; return 1; }
   # a draft in the composer: the owner's typing is never lost
   printf '[]' > "$SP_FX/agents.json"
   _mr_agent a-draft 4306 3000000
@@ -172,12 +172,12 @@ test_steward_restarts_an_agent_for_memory_at_most_once_per_window() {
   printf 'memory:\n  restart_mb: 4096\n  restart_every_hours: 2\n' > "$CEL_CONFIG_FILE"
   _mr_agent alpha-orch 4501 4000000
   _mr >/dev/null 2>&1
-  assert_eq "$(_restarts)" "" || { sp_teardown; return 1; }   # 3.8G is under a 4G limit
+  assert_eq "$(_restarts)" "" || { sp_teardown; return 1; }   # 3.8G is under a 4.0G limit
   _mr_proc 4501 1 100000 4500000 /usr/bin/omp
   _mr >/dev/null 2>&1
   out="$(_mr 2>&1)"
   assert_eq "$(_restarts)" "alpha-orch" || { echo "$out"; sp_teardown; return 1; }
-  assert_contains "$out" "alpha-orch is at 4.2G of memory (limit 4G) - it was restarted for memory 0h ago, and is not again within 2h" || { echo "$out"; sp_teardown; return 1; }
+  assert_contains "$out" "alpha-orch is at 4.3G of memory (limit 4.0G) - it was restarted for memory 0h ago, and is not again within 2h" || { echo "$out"; sp_teardown; return 1; }
   # the window passed: once more
   sed -i -E "s/^(mem-restart-alpha-orch) [0-9]+/\1 $(( $(date +%s) - 7300 ))/" "$CEL_STEWARD_STATE"
   _mr >/dev/null 2>&1
