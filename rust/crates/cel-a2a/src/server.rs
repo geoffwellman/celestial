@@ -84,6 +84,35 @@ struct Srv {
     /// (minute, rows written in it, rows not written)
     unauth: Mutex<(u64, u32, u64)>,
     keepalive: Duration,
+    /// peers.json as last seen (store::peers_state), for the tamper log.
+    peers_seen: Mutex<String>,
+}
+
+impl Srv {
+    /// TAMPER EVIDENCE: a row when peers.json changes (its sha256, or why it
+    /// is refused), and one for each peer in it that no `cel a2a peer add`
+    /// row accounts for. Run at start, before each request and each minute.
+    fn tamper_check(&self) {
+        let now = store::peers_state();
+        {
+            let Ok(mut seen) = self.peers_seen.lock() else {
+                return;
+            };
+            if *seen == now {
+                return;
+            }
+            *seen = now.clone();
+        }
+        eprintln!("cel a2a-serve: peers.json is {now}");
+        store::audit(json!({"event": "peers.json", "state": now}));
+        if let Ok(p) = store::load_peers() {
+            let added = store::peers_added();
+            for x in p.peers.iter().filter(|x| !added.contains(&x.name)) {
+                eprintln!("cel a2a-serve: peer {} is in peers.json but no cel a2a peer add row accounts for it", x.name);
+                store::audit(json!({"event": "peer with no peer add row", "peer": x.name}));
+            }
+        }
+    }
 }
 
 impl Srv {
@@ -175,24 +204,36 @@ async fn handle(
             &json!({"error": "not found: the Agent Card is at GET /.well-known/agent-card.json, JSON-RPC at POST /"}),
         );
     }
+    let s = srv.clone();
+    blocking(move || s.tamper_check()).await;
     let token = bearer(req.headers());
     let t = token.clone();
-    let peer = blocking(move || store::peer_of(&t)).await.flatten();
-    let Some(peer) = peer else {
-        let reason = if token.is_empty() {
-            "no bearer token"
-        } else {
-            "unknown token"
-        };
-        let s = srv.clone();
-        let row = json!({"decision": "refused", "reason": reason, "remote": remote.to_string(), "path": path});
-        blocking(move || s.audit_unauth(row)).await;
-        let mut r = json_resp(StatusCode::UNAUTHORIZED, &json!({"error": "unauthorized"}));
-        r.headers_mut().insert(
-            "www-authenticate",
-            "Bearer realm=\"cel-a2a\"".parse().expect("static"),
-        );
-        return r;
+    let peer = blocking(move || store::peer_of(&t))
+        .await
+        .unwrap_or_else(|| Err("the store could not be read".into()));
+    let peer = match peer {
+        Ok(Some(p)) => Ok(p),
+        Ok(None) if token.is_empty() => Err("no bearer token".to_string()),
+        Ok(None) => Err("unknown token".to_string()),
+        // A store that is not owner-only and strict answers nobody.
+        Err(e) => {
+            eprintln!("cel a2a-serve: refusing every request - the store is refused: {e}");
+            Err(format!("store refused: {e}"))
+        }
+    };
+    let peer = match peer {
+        Ok(p) => p,
+        Err(reason) => {
+            let s = srv.clone();
+            let row = json!({"decision": "refused", "reason": reason, "remote": remote.to_string(), "path": path});
+            blocking(move || s.audit_unauth(row)).await;
+            let mut r = json_resp(StatusCode::UNAUTHORIZED, &json!({"error": "unauthorized"}));
+            r.headers_mut().insert(
+                "www-authenticate",
+                "Bearer realm=\"cel-a2a\"".parse().expect("static"),
+            );
+            return r;
+        }
     };
     let version = req
         .headers()
@@ -289,6 +330,14 @@ async fn rpc(
     resp
 }
 
+/// An id a peer sends (messageId, contextId): 1-128 of A-Z a-z 0-9 . _ : -
+pub fn wire_id_ok(s: &str) -> bool {
+    !s.is_empty()
+        && s.len() <= 128
+        && s.bytes()
+            .all(|c| c.is_ascii_alphanumeric() || matches!(c, b'.' | b'_' | b':' | b'-'))
+}
+
 fn str_of<'a>(v: &'a Value, k: &str) -> &'a str {
     v.get(k).and_then(Value::as_str).unwrap_or("")
 }
@@ -347,17 +396,24 @@ fn accept(peer: &str, params: &Value) -> Result<Accepted, RpcErr> {
             format!("the message is over {} KiB", MAX_TEXT >> 10),
         ));
     }
+    // The ids reach core's mail and the task files: a safe alphabet only, so
+    // none can carry a line break or a forged header.
     let mut mid = str_of(&m, "messageId").to_string();
-    if mid.is_empty() || mid.len() > 128 {
+    if mid.is_empty() && m.get("messageId").is_none() {
         mid = store::uuid4();
         m["messageId"] = json!(mid);
+    } else if !wire_id_ok(&mid) {
+        return Err(RpcErr(
+            INVALID_PARAMS,
+            "messageId must be 1-128 of A-Z a-z 0-9 . _ : -".into(),
+        ));
     }
     let task_id = str_of(&m, "taskId").to_string();
     let ctx = str_of(&m, "contextId").to_string();
-    if ctx.len() > 128 {
+    if m.get("contextId").is_some() && !wire_id_ok(&ctx) {
         return Err(RpcErr(
             INVALID_PARAMS,
-            "contextId is over 128 characters".into(),
+            "contextId must be 1-128 of A-Z a-z 0-9 . _ : -".into(),
         ));
     }
     let skill = match m.pointer("/metadata/skill").and_then(Value::as_str) {
@@ -485,16 +541,24 @@ async fn send(
         .await
         .ok_or_else(|| RpcErr(INTERNAL, "the task store failed".into()))??;
     let (task, context) = (acc.task.id.clone(), acc.task.context_id.clone());
-    if let Some(d) = acc.deliver {
-        let t = acc.task.clone();
-        blocking(move || deliver(&t, &d)).await;
-    }
+    // THE TASK FIRST: a stream sends the task (SUBMITTED) before core is
+    // mailed, so the peer holds the task id even if the mail fails; WORKING
+    // (or FAILED) follows on the stream.
     if stream {
+        let resp = sse(srv.clone(), id.clone(), acc.task.clone());
+        if let Some(d) = acc.deliver {
+            let t = acc.task;
+            tokio::spawn(async move { blocking(move || deliver(&t, &d)).await });
+        }
         return Ok(Reply {
-            resp: sse(srv.clone(), id.clone(), acc.task),
+            resp,
             task,
             context,
         });
+    }
+    if let Some(d) = acc.deliver {
+        let t = acc.task.clone();
+        blocking(move || deliver(&t, &d)).await;
     }
     let immediate = params
         .pointer("/configuration/returnImmediately")
@@ -805,7 +869,9 @@ pub fn main(args: &[String]) -> i32 {
     let srv = Arc::new(Srv {
         unauth: Mutex::new((0, 0, 0)),
         keepalive: Duration::from_secs(keepalive),
+        peers_seen: Mutex::new(String::new()),
     });
+    srv.tamper_check();
     let rt = match tokio::runtime::Builder::new_multi_thread()
         .worker_threads(2)
         .enable_all()
@@ -866,6 +932,8 @@ pub fn main(args: &[String]) -> i32 {
             }
             cel_sandbox::notify::sd_notify("WATCHDOG=1");
             let _ = store::write_atomic(&store::heartbeat_path(), cel_sandbox::util::now().to_string().as_bytes());
+            let s = srv.clone();
+            blocking(move || s.tamper_check()).await;
         }
     })
 }

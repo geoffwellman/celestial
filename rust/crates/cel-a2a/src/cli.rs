@@ -278,6 +278,14 @@ fn status(args: &[String]) -> Result<(), String> {
         [a] if a == "--json" => true,
         [a, ..] => return Err(format!("cel a2a status: unknown argument '{a}'")),
     };
+    if let Err(e) = store::check_store() {
+        if json_out {
+            println!("{}", json!({"refused": e}));
+        }
+        return Err(format!(
+            "cel a2a status: the A2A store is REFUSED - {e}; the service answers every request 401 until it is owner-only again (folder 0700, files 0600, this user's)"
+        ));
+    }
     let cfg = store::load_config()?;
     let peers: Vec<String> = store::load_peers()?
         .peers
@@ -558,10 +566,10 @@ fn reply(args: &[String]) -> Result<(), String> {
         json!({"by": "core", "verb": "reply", "task": t.id, "state": state, "card": t.card}),
     );
     ok(&format!(
-        "task {}: {} - {} gets it on its stream, or with GetTask",
+        "task {} (from the {} app): {} - it gets the answer on its stream, or with GetTask",
         t.id,
-        store::plain(&state),
-        t.peer
+        t.peer,
+        store::plain(&state)
     ));
     Ok(())
 }
@@ -597,7 +605,7 @@ fn progress(args: &[String]) -> Result<(), String> {
     .map_err(|e| no_task(id, e))?;
     store::audit(json!({"by": "core", "verb": "progress", "task": t.id}));
     ok(&format!(
-        "task {}: working - {} sees the update",
+        "task {} (from the {} app): working - it sees the update",
         t.id, t.peer
     ));
     Ok(())

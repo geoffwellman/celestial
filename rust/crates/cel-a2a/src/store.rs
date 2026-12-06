@@ -14,9 +14,9 @@
 
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
-use std::fs::{self, DirBuilder, File, OpenOptions, Permissions};
+use std::fs::{self, DirBuilder, File, OpenOptions};
 use std::io::{self, Write};
-use std::os::unix::fs::{DirBuilderExt, OpenOptionsExt, PermissionsExt};
+use std::os::unix::fs::{DirBuilderExt, OpenOptionsExt};
 use std::path::PathBuf;
 
 pub const DEFAULT_PORT: u16 = 7790;
@@ -71,11 +71,114 @@ pub fn now() -> String {
     cel_sandbox::util::rfc3339_of(cel_sandbox::util::now())
 }
 
+/// Creates the folders 0700 when missing; an existing one is never
+/// re-moded here - one that is not owner-only is refused (`check_root`).
 fn ensure_dirs() -> io::Result<()> {
     for d in [root(), tasks_dir()] {
         DirBuilder::new().recursive(true).mode(0o700).create(&d)?;
-        fs::set_permissions(&d, Permissions::from_mode(0o700))?;
     }
+    Ok(())
+}
+
+// THE STORE IS THE OWNER'S OR IT IS NOTHING. Hashing the tokens protects
+// reading the store, not writing it: whoever can write peers.json can add
+// the hash of a token they know. So the store is used only while it is
+// owner-only - the folder a real directory of this user, 0700; config.json
+// and peers.json regular files of this user, 0600 - and parsed strictly.
+// Anything else refuses the whole store: every request is 401, the service
+// says why, and `cel a2a status` says so. Files are opened O_NOFOLLOW.
+
+/// What the owner-only check reads of one path (lstat).
+#[derive(Clone, Copy, Debug)]
+pub struct Facts {
+    pub symlink: bool,
+    pub dir: bool,
+    pub file: bool,
+    pub uid: u32,
+    pub mode: u32,
+}
+
+/// Ok when the path is this user's own directory 0700 (`dir`) or regular
+/// file 0600, not a symlink.
+pub fn owner_only(what: &str, f: Facts, euid: u32, dir: bool) -> Result<(), String> {
+    if f.symlink {
+        return Err(format!("{what} is a symlink"));
+    }
+    if dir && !f.dir {
+        return Err(format!("{what} is not a directory"));
+    }
+    if !dir && !f.file {
+        return Err(format!("{what} is not a regular file"));
+    }
+    if f.uid != euid {
+        return Err(format!(
+            "{what} is owned by uid {}, not this user ({euid})",
+            f.uid
+        ));
+    }
+    let want = if dir { 0o700 } else { 0o600 };
+    if f.mode & 0o7777 != want {
+        return Err(format!(
+            "{what} has mode {:o}, not {want:o}",
+            f.mode & 0o7777
+        ));
+    }
+    Ok(())
+}
+
+/// lstat of a path; None when it does not exist.
+fn facts(p: &std::path::Path) -> Result<Option<Facts>, String> {
+    use std::os::unix::fs::MetadataExt;
+    match fs::symlink_metadata(p) {
+        Ok(m) => Ok(Some(Facts {
+            symlink: m.file_type().is_symlink(),
+            dir: m.is_dir(),
+            file: m.is_file(),
+            uid: m.uid(),
+            mode: m.mode(),
+        })),
+        Err(e) if e.kind() == io::ErrorKind::NotFound => Ok(None),
+        Err(e) => Err(format!("cannot stat {}: {e}", p.display())),
+    }
+}
+
+/// The store's folder is owner-only (or not made yet).
+pub fn check_root() -> Result<(), String> {
+    let r = root();
+    match facts(&r)? {
+        None => Ok(()),
+        Some(f) => owner_only(
+            &format!("the A2A folder {}", r.display()),
+            f,
+            cel_proc::procfs::euid(),
+            true,
+        ),
+    }
+}
+
+/// One store file, read only while folder and file are owner-only; None
+/// when it does not exist.
+fn read_private(p: &std::path::Path) -> Result<Option<Vec<u8>>, String> {
+    use std::io::Read;
+    check_root()?;
+    let Some(f) = facts(p)? else { return Ok(None) };
+    owner_only(&p.display().to_string(), f, cel_proc::procfs::euid(), false)?;
+    const O_NOFOLLOW: i32 = 0o400000;
+    let mut b = Vec::new();
+    OpenOptions::new()
+        .read(true)
+        .custom_flags(O_NOFOLLOW)
+        .open(p)
+        .and_then(|mut h| h.read_to_end(&mut b))
+        .map_err(|e| format!("cannot read {}: {e}", p.display()))?;
+    Ok(Some(b))
+}
+
+/// The whole store as the service would use it, or why it is refused.
+pub fn check_store() -> Result<(), String> {
+    check_root()?;
+    load_config()?;
+    load_peers()?;
     Ok(())
 }
 
@@ -109,6 +212,7 @@ pub fn write_atomic(path: &PathBuf, bytes: &[u8]) -> io::Result<()> {
 /// Every write of config, peers and tasks holds this.
 pub struct Lock(#[allow(dead_code)] File);
 pub fn lock() -> io::Result<Lock> {
+    check_root().map_err(io::Error::other)?;
     let f = open_private(&root().join("lock"), true)?;
     f.lock()?;
     Ok(Lock(f))
@@ -165,11 +269,10 @@ impl Default for Config {
 }
 
 pub fn load_config() -> Result<Config, String> {
-    match fs::read(config_path()) {
-        Ok(b) => serde_json::from_slice(&b)
+    match read_private(&config_path())? {
+        Some(b) => serde_json::from_slice(&b)
             .map_err(|e| format!("{} is not valid: {e}", config_path().display())),
-        Err(e) if e.kind() == io::ErrorKind::NotFound => Ok(Config::default()),
-        Err(e) => Err(format!("cannot read {}: {e}", config_path().display())),
+        None => Ok(Config::default()),
     }
 }
 
@@ -212,13 +315,44 @@ pub struct Peers {
     pub peers: Vec<Peer>,
 }
 
+/// The peers, parsed strictly: a row whose name fails `peer_name_ok`, whose
+/// sha256 is not 64 lowercase hex, or a name twice, refuses the whole store.
 pub fn load_peers() -> Result<Peers, String> {
-    match fs::read(peers_path()) {
-        Ok(b) => serde_json::from_slice(&b)
-            .map_err(|e| format!("{} is not valid: {e}", peers_path().display())),
-        Err(e) if e.kind() == io::ErrorKind::NotFound => Ok(Peers::default()),
-        Err(e) => Err(format!("cannot read {}: {e}", peers_path().display())),
+    let Some(b) = read_private(&peers_path())? else {
+        return Ok(Peers::default());
+    };
+    let p: Peers = serde_json::from_slice(&b)
+        .map_err(|e| format!("{} is not valid: {e}", peers_path().display()))?;
+    let mut seen = std::collections::HashSet::new();
+    for x in &p.peers {
+        if !peer_name_ok(&x.name) {
+            return Err(format!(
+                "{}: '{}' is not a peer name",
+                peers_path().display(),
+                x.name
+            ));
+        }
+        if x.sha256.len() != 64
+            || !x
+                .sha256
+                .bytes()
+                .all(|c| c.is_ascii_digit() || (b'a'..=b'f').contains(&c))
+        {
+            return Err(format!(
+                "{}: peer {}'s sha256 is not 64 lowercase hex",
+                peers_path().display(),
+                x.name
+            ));
+        }
+        if !seen.insert(x.name.as_str()) {
+            return Err(format!(
+                "{}: peer {} appears twice",
+                peers_path().display(),
+                x.name
+            ));
+        }
     }
+    Ok(p)
 }
 
 pub fn save_peers(p: &Peers) -> io::Result<()> {
@@ -235,21 +369,59 @@ pub fn peer_name_ok(n: &str) -> bool {
             .all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || c == b'-')
 }
 
-/// The peer whose token this is. Every row is compared, in constant time,
-/// whatever matched first. Read fresh each call, so a peer added or removed
-/// counts at once.
-pub fn peer_of(token: &str) -> Option<String> {
+/// The peer whose token this is (Ok(None): no peer has it). Every row is
+/// compared, in constant time, whatever matched first. Read fresh each call,
+/// so a peer added or removed counts at once; a refused store is Err.
+pub fn peer_of(token: &str) -> Result<Option<String>, String> {
+    // the whole store, config included, or nobody
+    load_config()?;
+    let peers = load_peers()?.peers;
     if token.is_empty() {
-        return None;
+        return Ok(None);
     }
     let want = cel_sandbox::util::sha256_hex(token.as_bytes());
     let mut hit = None;
-    for p in load_peers().ok()?.peers {
+    for p in peers {
         if cel_sandbox::receipt::ct_eq(p.sha256.as_bytes(), want.as_bytes()) && hit.is_none() {
             hit = Some(p.name);
         }
     }
-    hit
+    Ok(hit)
+}
+
+/// The peers the audit log shows added by `cel a2a peer add` and not removed since.
+pub fn peers_added() -> std::collections::HashSet<String> {
+    let mut s = std::collections::HashSet::new();
+    for l in fs::read_to_string(audit_path()).unwrap_or_default().lines() {
+        let Ok(v) = serde_json::from_str::<Value>(l) else {
+            continue;
+        };
+        let name = v
+            .get("peer")
+            .and_then(Value::as_str)
+            .unwrap_or("")
+            .to_string();
+        match v.get("verb").and_then(Value::as_str) {
+            Some("peer add") => {
+                s.insert(name);
+            }
+            Some("peer remove") => {
+                s.remove(&name);
+            }
+            _ => {}
+        }
+    }
+    s
+}
+
+/// What peers.json is now, for the tamper log: its sha256, "absent", or
+/// "refused: <why>".
+pub fn peers_state() -> String {
+    match read_private(&peers_path()) {
+        Ok(Some(b)) => cel_sandbox::util::sha256_hex(&b),
+        Ok(None) => "absent".into(),
+        Err(e) => format!("refused: {e}"),
+    }
 }
 
 /// A fresh v4 UUID from the kernel's randomness.
@@ -497,6 +669,81 @@ pub fn update<R>(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_store_is_used_only_while_it_is_this_users_alone() {
+        let ok_dir = Facts {
+            symlink: false,
+            dir: true,
+            file: false,
+            uid: 1000,
+            mode: 0o40700,
+        };
+        let ok_file = Facts {
+            symlink: false,
+            dir: false,
+            file: true,
+            uid: 1000,
+            mode: 0o100600,
+        };
+        assert!(owner_only("d", ok_dir, 1000, true).is_ok());
+        assert!(owner_only("f", ok_file, 1000, false).is_ok());
+        for (f, dir, why) in [
+            (
+                Facts {
+                    symlink: true,
+                    ..ok_dir
+                },
+                true,
+                "symlink",
+            ),
+            (
+                Facts {
+                    mode: 0o40755,
+                    ..ok_dir
+                },
+                true,
+                "mode 755",
+            ),
+            (
+                Facts {
+                    uid: 1001,
+                    ..ok_dir
+                },
+                true,
+                "uid 1001",
+            ),
+            (ok_file, true, "not a directory"),
+            (
+                Facts {
+                    mode: 0o100644,
+                    ..ok_file
+                },
+                false,
+                "mode 644",
+            ),
+            (
+                Facts {
+                    mode: 0o100640,
+                    ..ok_file
+                },
+                false,
+                "mode 640",
+            ),
+            (
+                Facts {
+                    symlink: true,
+                    ..ok_file
+                },
+                false,
+                "symlink",
+            ),
+            (ok_dir, false, "not a regular file"),
+        ] {
+            let e = owner_only("x", f, 1000, dir).unwrap_err();
+            assert!(e.contains(why), "{e}");
+        }
+    }
 
     #[test]
     fn only_tailnet_addresses_are_served_beside_loopback() {

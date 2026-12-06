@@ -44,6 +44,7 @@ dependencies = [
  "bytes",
  "cel-format",
  "cel-inbox",
+ "cel-proc",
  "cel-sandbox",
  "http-body-util",
  "hyper",
