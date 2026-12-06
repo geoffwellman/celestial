@@ -15,7 +15,6 @@ source "$CEL_ROOT/lib/common.sh"
 source "$CEL_ROOT/tests/lib/rt-fixture.sh"
 
 _cel() { "$CEL_ROOT/bin/cel" "$@"; }
-_free_port() { python3 -c 'import socket; s=socket.socket(); s.bind(("127.0.0.1",0)); print(s.getsockname()[1])'; }
 _wait() { # <seconds> <command...> - until the command succeeds
   local n="$1" i; shift
   for i in $(seq 1 $((n * 10))); do "$@" && return 0; sleep 0.1; done
@@ -23,8 +22,19 @@ _wait() { # <seconds> <command...> - until the command succeeds
 }
 _link_state() { [ "$(_cel sandbox status "$1" | jq -r '.model_link.state // empty')" = "$2" ]; }
 _listening() { python3 -c 'import socket,sys; socket.create_connection(("127.0.0.1",int(sys.argv[1])),1)' "$1" 2>/dev/null; }
+# The relay of sandbox <id> listens, and RPORT is the port it said it took.
+# The stand-in ssh gives it port 0, so the system picks a port no other
+# listener holds: a port picked here and handed on can be taken by another
+# process before the relay binds it, and then this test's requests reach
+# that process. <n>: the nth relay the sandbox has had (default the first).
+_relay_listens() { # <id> [n]
+  local n="${2:-1}" said="$1 model link: cel relay: listening on 127.0.0.1:"
+  _wait 10 bash -c '[ "$(grep -cF "$1" "$2")" -ge "$3" ]' _ "$said" "$T/life.log" "$n" || return 1
+  RPORT="$(grep -F "$said" "$T/life.log" | sed -n "${n}p" | sed 's/.*://')"
+  _wait 10 _listening "$RPORT"
+}
 
-_mr() { # -> T, SB, D, RPORT, PPORT; fake Daytona, stand-in ssh and proxy, the lifecycle unit
+_mr() { # -> T, SB, D, PPORT; fake Daytona, stand-in ssh and proxy, the lifecycle unit
   rt_fixture_install || return 1
   T="$(mktemp -d)"; SB="$XDG_DATA_HOME/cel/sandbox"; D="$T/daytona"
   mkdir -p "$D"
@@ -37,7 +47,6 @@ _mr() { # -> T, SB, D, RPORT, PPORT; fake Daytona, stand-in ssh and proxy, the l
   export DAYTONA_API_URL="http://127.0.0.1:$(cat "$D/port")"
   mkdir -p "$SB/keys" && chmod 700 "$SB/keys"
   ( umask 077; printf '# provider keys\nDAYTONA_API_KEY=%s\n' "$FAKE_DAYTONA_KEY" >"$SB/keys/lifecycle.env" )
-  RPORT="$(_free_port)"
   # The stand-in ssh: no terminal, no forwarding, the relay alone; then
   # `cel relay` in the sandbox the token names.
   cat >"$T/ssh" <<EOF
@@ -53,7 +62,7 @@ sid="\$(jq -r --arg t "\${dest%@*}" 'select(.token == \$t) | .sandbox' "$D/acces
 if [ -e "$T/flood-all" ] || [ -e "$T/flood-\$sid" ]; then exec python3 "$T/flood.py"; fi
 cd "$D/sb/\$sid/root/cel" || exit 96
 echo \$\$ >"$T/relay.pid"
-CEL_ROOT="$D/sb/\$sid/root/cel" CEL_RELAY_LISTEN=127.0.0.1:$RPORT exec ./bin/cel relay
+CEL_ROOT="$D/sb/\$sid/root/cel" CEL_RELAY_LISTEN=127.0.0.1:0 exec ./bin/cel relay
 EOF
   chmod +x "$T/ssh"
   # A hostile sandbox side: hello, then streams opened and reset, forever.
@@ -161,7 +170,7 @@ test_model_link_carries_both_apis_unchanged_and_streams_unbuffered() {
     || { echo "create failed: $(cat "$T/err")"; _mr_down; return 1; }
   id="$(jq -r .id <<<"$out")"; tok="$(jq -r .token <<<"$out")"
   _wait 20 _link_state "$id" up || { echo "the link never came up:"; tail -5 "$T/life.log"; _mr_down; return 1; }
-  _wait 10 _listening "$RPORT" || { echo "cel relay is not listening"; _mr_down; return 1; }
+  _relay_listens "$id" || { echo "cel relay is not listening"; tail -5 "$T/life.log"; _mr_down; return 1; }
   # A job sandbox gets cel-agent from the link itself, sha256-checked.
   assert_eq "$(sha256sum <"$D/sb/$(jq -r .provider_id <<<"$out")/root/cel/bin/cel")" \
     "$(sha256sum <"$XDG_DATA_HOME/cel/bin/current/cel-agent")" || { _mr_down; return 1; }
@@ -203,7 +212,7 @@ test_model_link_comes_back_after_a_drop_and_ends_with_the_sandbox() {
     || { echo "create failed: $(cat "$T/err")"; _mr_down; return 1; }
   id="$(jq -r .id <<<"$out")"; tok="$(jq -r .token <<<"$out")"
   _wait 20 _link_state "$id" up || { echo "the link never came up:"; tail -5 "$T/life.log"; _mr_down; return 1; }
-  _wait 10 _listening "$RPORT" || { echo "cel relay is not listening"; tail -5 "$T/life.log"; _mr_down; return 1; }
+  _relay_listens "$id" || { echo "cel relay is not listening"; tail -5 "$T/life.log"; _mr_down; return 1; }
   # The session dies (as when the gateway drops it): in-flight requests
   # fail, nothing is replayed, and a new session with a new token follows.
   rpid="$(cat "$T/relay.pid")"
@@ -212,7 +221,7 @@ test_model_link_comes_back_after_a_drop_and_ends_with_the_sandbox() {
   _cel sandbox status "$id" | jq -e '.model_link.error | length > 0' >/dev/null \
     || { echo "no reason for the drop: $(_cel sandbox status "$id" | jq -c .model_link)"; _mr_down; return 1; }
   _wait 20 _link_state "$id" up || { echo "the link did not come back:"; tail -5 "$T/life.log"; _mr_down; return 1; }
-  _wait 10 _listening "$RPORT" || { echo "the new cel relay is not listening"; tail -5 "$T/life.log"; _mr_down; return 1; }
+  _relay_listens "$id" 2 || { echo "the new cel relay is not listening"; tail -5 "$T/life.log"; _mr_down; return 1; }
   [ "$(cat "$T/relay.pid")" != "$rpid" ] || { echo "the same relay?"; _mr_down; return 1; }
   assert_eq "$(jq -r .token "$D/access-tokens.log" | sort -u | grep -c .)" 2 || { echo "no fresh token for the new session"; _mr_down; return 1; }
   got="$(_ask "$tok")" || { echo "the requests failed after the drop"; tail -5 "$T/life.log"; _mr_down; return 1; }
@@ -243,7 +252,7 @@ test_model_link_a_flooding_sandbox_costs_the_host_bounded_work() {
     || { echo "create failed: $(cat "$T/err")"; _mr_down; return 1; }
   good="$(jq -r .id <<<"$out")"; tok="$(jq -r .token <<<"$out")"
   _wait 20 _link_state "$good" up || { echo "the good link never came up beside the flood"; tail -5 "$T/life.log"; _mr_down; return 1; }
-  _wait 10 _listening "$RPORT" || { echo "cel relay is not listening"; _mr_down; return 1; }
+  _relay_listens "$good" || { echo "cel relay is not listening"; tail -5 "$T/life.log"; _mr_down; return 1; }
   got="$(_ask "$tok")" || { echo "the good sandbox's requests failed"; _mr_down; return 1; }
   jq -e '.openai.status == 200 and .anthropic.status == 200' <<<"$got" >/dev/null || { echo "beside the flood: $got"; _mr_down; return 1; }
   # The lifecycle unit is alive, and its descriptors and memory are bounded.
@@ -263,7 +272,7 @@ test_model_link_a_stalled_host_drains_a_backlog_and_keeps_the_link() {
     || { echo "create failed: $(cat "$T/err")"; _mr_down; return 1; }
   id="$(jq -r .id <<<"$out")"; tok="$(jq -r .token <<<"$out")"
   _wait 20 _link_state "$id" up || { echo "the link never came up:"; tail -5 "$T/life.log"; _mr_down; return 1; }
-  _wait 10 _listening "$RPORT" || { echo "cel relay is not listening"; _mr_down; return 1; }
+  _relay_listens "$id" || { echo "cel relay is not listening"; tail -5 "$T/life.log"; _mr_down; return 1; }
   # The host stops (starved of CPU, swapped out) while the sandbox's agents
   # go on connecting, 100 a second, well under the limit: 230 streams wait
   # for it in the link.
