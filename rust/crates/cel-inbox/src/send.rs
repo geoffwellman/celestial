@@ -228,11 +228,11 @@ pub(crate) fn send(ctx: &Ctx, args: &[String]) -> i32 {
     };
     // WHERE IT WENT is said: a send into a mailbox nobody reads must not look
     // like a send. Inside a sandbox that is the outbox the relay carries up.
-    let place = format!(
-        "{} {}",
-        if ctx.sandbox_ws().is_some() { "outbox" } else { "mailbox" },
-        mailbox::mailbox_path(&ctx.out, &ws).display()
-    );
+    let label = match ctx.sandbox_ws() {
+        Some(_) => "outbox",
+        None => "mailbox",
+    };
+    let place = format!("{label} {}", mailbox::mailbox_path(&ctx.out, &ws).display());
     let (said, printed) = match append(&ctx.out, &ws, &m) {
         Ok(Sent::RolledUp(r)) => (format!("rolled up into {r} for {to} in {ws}, {place}"), r),
         Ok(Sent::New(id) | Sent::Already(id)) => (format!("queued for {to} in {ws}, {place}"), id),

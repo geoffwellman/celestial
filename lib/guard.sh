@@ -1205,12 +1205,12 @@ _guard_decide_dash_api() { # <raw command> -> 0 when it sends a request to the d
   [[ "$1" =~ (^|[^[:alnum:]_-])(curl|wget|https?|xh|nc|ncat|socat)([^[:alnum:]_-]|$) ]] \
     || [[ "$1" == *fetch\(* ]] || [[ "$1" == *urllib* ]] || [[ "$1" == *requests.* ]]
 }
-_guard_decide_person_only() { # <role> <normalised command> <raw command> -> deny <reason>, or nothing
-  [ "$1" != other ] || [ -n "${CEL_ROLE:-}" ] || return 0
+_guard_decide_person_only() { # <role> <normalised command> <raw command> -> 0 and deny <reason> when refused
+  [[ "$3" == *decide* ]] || return 1
+  [ "$1" != other ] || [ -n "${CEL_ROLE:-}" ] || return 1
   if _guard_decide_dash_api "$3"; then printf '%s' "$_GUARD_DECIDE_DASH_API_DENY"; return 0; fi
-  if [ "$1" = core ] && _guard_starts "$2" 'cel decide (answer|drop)' && _guard_decide_wrapped "$3"; then
-    printf '%s' "$_GUARD_DECIDE_CORE_WRAPPED_DENY"
-  fi
+  [ "$1" = core ] && _guard_decide_wrapped "$3" && _guard_starts "$2" 'cel decide (answer|drop)' || return 1
+  printf '%s' "$_GUARD_DECIDE_CORE_WRAPPED_DENY"
 }
 
 # A PRODUCT'S BACKLOG CHANGES THROUGH `cel backlog` ONLY (lib/backlog.sh): its
@@ -2491,8 +2491,7 @@ guard_classify() { # <role> <command>
     printf 'deny an agent does not answer or drop an owner question - a person does (cel decide answer|drop, or the dashboard); withdraw your own with cel decide withdraw <id> --why <text>'
     return 0
   fi
-  local _dp; _dp="$(_guard_decide_person_only "$role" "$cmd" "$raw")"
-  if [ -n "$_dp" ]; then printf '%s' "$_dp"; return 0; fi
+  if _guard_decide_person_only "$role" "$cmd" "$raw"; then return 0; fi
   # A member or a reviewer (by role, or by its launch's CEL_ROLE, whatever
   # directory it stands in) shares its product agent's Rex session.
   if { [ "$role" = member ] || [ "${CEL_ROLE:-}" = member ] || [ "${CEL_ROLE:-}" = reviewer ]; } && _guard_rex_writes "$cmd"; then
