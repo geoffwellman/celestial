@@ -179,9 +179,11 @@ _guard_orch_owns_checkout() { # <command> -> 0 = allow
 # Arithmetic - $((...)), ((...)), $[...] and a [...] subscript - opens no
 # heredoc. A line this reading cannot be sure of - a quote, an expansion or a
 # heredoc left open, a heredoc opened inside a heredoc, a heredoc delimiter
-# with `$`, `[` or `]` in it, a `<<` inside a word's [...] - is read the
-# cautious way instead: every newline and separator ends a command and
-# nothing is data.
+# with `$`, `[` or `]` in it, a `<<` inside a word's [...], or bash 5.3's
+# command substitution in the current shell (`${ cmd; }`, `${| cmd; }`: a `${`
+# followed by a space, tab, newline or `|`) - is read the cautious way
+# instead: every newline and separator ends a command, and so does such a
+# `${`, and nothing is data.
 read -r -d '' _GUARD_LINES_AWK <<'AWK' || :
 # A heredoc body that is data is quiet: only the commands its $(...) and
 # backquotes run are written out.
@@ -352,7 +354,11 @@ function lex(   li, line, m, cont, ci, c, nx, pv, t, k, b) {
       if (c == "$" && nx == "(" && substr(line, ci + 2, 1) == "(") { emit("$(("); push("A", 0, ")"); ci += 2; continue }
       if (c == "$" && nx == "[") { emit("$["); push("A", 0, "]"); ci++; continue }
       if (c == "$" && nx == "(") { emit("$("); push("C", 0, ")"); brk("("); ci++; continue }
-      if (c == "$" && nx == "{") { emit("${"); push("P", 0, "}"); ci++; ws = 0; continue }
+      if (c == "$" && nx == "{") {
+        # bash 5.3: ${ cmd; } and ${| cmd; } run commands - read cautiously
+        if (ci + 1 == m || substr(line, ci + 2, 1) ~ /[ \t|]/) bad = 1
+        emit("${"); push("P", 0, "}"); ci++; ws = 0; continue
+      }
       if (c == "`") {
         if (t == "B") { brk("`"); pop(); emit(c); ws = 0 } else { emit(c); push("B", 0, "`"); brk("`") }
         continue
@@ -444,7 +450,7 @@ END {
   # not sure of it: every newline and separator ends a command
   if (bad || d != 0 || hact || pass == 8) {
     gsub(/\\\n/, "", s)
-    gsub(/[;&|()`\n]+|\$[([]/, "\n", s)
+    gsub(/[;&|()`\n]+|\$[([]|\$\{[ \t\n|]/, "\n", s)
     out = s
   }
   printf "%s", out
@@ -455,7 +461,129 @@ _guard_lines() { # <command> [join] -> the commands it runs, one per line
   local s
   s="$(printf '%s' "$1" | LC_ALL=C awk -v J="${2- }" "$_GUARD_LINES_AWK" 2>/dev/null)" && { printf '%s' "$s"; return 0; }
   s="${1//$'\\\n'/}"; s="${s//\$\(/$'\n'}"; s="${s//\$\[/$'\n'}"
+  s="${s//\$\{[[:space:]|]/$'\n'}"
   printf '%s' "${s//[;&|()\`]/$'\n'}"
+}
+
+# A CEL MESSAGE IS DATA, NOT A COMMAND. The text of `cel inbox send <to>
+# <message>` and the value of a cel --note, --why, --context, --title,
+# --option or --recommend (cel pr review, cel decide ask|withdraw|drop, ...)
+# is an argument cel stores or sends; no rule about a COMMAND may read it,
+# or a reviewer's note or an orchestrator's mail that merely names `cel agent
+# start reviewer`, `cel review sync` or CEL_ROLE=x is refused as if it ran
+# them. So before the command rules read a line, each such argument is
+# replaced by `_` (`--note=x` by `--note=_`), found by a real shell-word split:
+# quotes ('', "", $'') and backslashes as bash reads them, a new simple
+# command at a newline, ;, &, |, ( or ), and only for a command whose
+# program word is exactly `cel` - unquoted, no path, no VAR= in front, after
+# cel's global -C/--workspace. `cel inbox send` takes the recipient and the
+# message as its first two arguments (cel-inbox send.rs); a flag before them
+# is cel's own error, and leaves the message where this does not look.
+# FAIL-CLOSED: a line with any code the split does not follow - $(...), a
+# backquote, or bash 5.3's ${ cmd; } / ${| cmd; } outside single quotes (a
+# double-quoted message expands them), a process substitution <(...) >(...),
+# a heredoc, or an unbalanced quote - is left exactly as written, and the
+# rules read it as before. So is a line that could make `cel` some other
+# program: one that defines a function named cel (`cel()`, `function cel`),
+# or uses alias, hash or enable, or names PATH at all. (A shell an earlier
+# call changed is the tripwire's known limit: a cel function or PATH set
+# there already runs whatever it likes, with or without a message.) The name
+# tripwires (forge token, lib/forge.sh, launch and sandbox paths, the
+# suite's environment) still read every character of the line as written.
+read -r -d '' _GUARD_DATA_AWK <<'AWK' || :
+function endword(e) {
+  if (!inw) return
+  nw++; wsA[nw] = wst; weA[nw] = e; wv[nw] = val; inw = 0
+}
+function mark(k, prefix) {
+  if (k < 1 || k > nw) return
+  nr++; rs[nr] = wsA[k]; re[nr] = weA[k]; rt[nr] = prefix "_"
+}
+function flush(   j, k, p) {
+  if (nw > 0) {
+    # the program word, as written: cel itself, never a path or VAR=x cel
+    if (substr(s, wsA[1], weA[1] - wsA[1] + 1) == "cel") {
+      j = 2
+      while (j <= nw) {
+        if (wv[j] == "-C" || wv[j] == "--workspace") j += 2
+        else if (wv[j] ~ /^--workspace=/) j++
+        else break
+      }
+      if (wv[j] == "inbox" && wv[j + 1] == "send") mark(j + 3, "")
+      for (k = j; k <= nw; k++) {
+        if (wv[k] ~ /^--(note|why|context|title|option|recommend)$/) { mark(k + 1, ""); k++ }
+        else if (wv[k] ~ /^--(note|why|context|title|option|recommend)=/) { p = wv[k]; mark(k, substr(p, 1, index(p, "="))) }
+      }
+    }
+  }
+  nw = 0
+}
+# 1 when the whole line was read; 0 at the first thing it does not follow
+function scan(   i, j, c, nx, pv, ch) {
+  n = length(s); inw = 0; nw = 0; nr = 0
+  for (i = 1; i <= n; i++) {
+    c = substr(s, i, 1); nx = substr(s, i + 1, 1); pv = i > 1 ? substr(s, i - 1, 1) : ""
+    if (c == "`" || (c == "$" && nx == "(") || (c == "<" && nx == "<") || ((c == "<" || c == ">") && nx == "(")) return 0
+    if (c == "$" && nx == "{" && (i + 1 == n || substr(s, i + 2, 1) ~ /[ \t\n|]/)) return 0
+    # 2>&1, &>: a redirection, not a separator
+    red = c == "&" && (pv == ">" || pv == "<" || nx == ">")
+    sep = !red && (c == "\n" || c == ";" || c == "&" || c == "|" || c == "(" || c == ")")
+    if (!inw) {
+      if (c == " " || c == "\t") continue
+      if (sep) { flush(); continue }
+      if (c == "#") { while (i < n && substr(s, i + 1, 1) != "\n") i++; continue }
+      inw = 1; wst = i; val = ""
+    }
+    if (c == " " || c == "\t") { endword(i - 1); continue }
+    if (sep) { endword(i - 1); flush(); continue }
+    if (c == "\\") { if (i == n) return 0; if (nx != "\n") val = val nx; i++; continue }
+    if (c == "'") {
+      j = index(substr(s, i + 1), "'"); if (!j) return 0
+      val = val substr(s, i + 1, j - 1); i += j; continue
+    }
+    if (c == "$" && nx == "'") {
+      for (i += 2; ; i++) {
+        if (i > n) return 0
+        ch = substr(s, i, 1)
+        if (ch == "\\") { val = val substr(s, i, 2); i++; continue }
+        if (ch == "'") break
+        val = val ch
+      }
+      continue
+    }
+    if (c == "\"") {
+      for (i++; ; i++) {
+        if (i > n) return 0
+        ch = substr(s, i, 1)
+        if (ch == "\\") { val = val substr(s, i + 1, 1); i++; continue }
+        if (ch == "`" || (ch == "$" && substr(s, i + 1, 1) == "(")) return 0
+        if (ch == "$" && substr(s, i + 1, 1) == "{" && (i + 1 == n || substr(s, i + 2, 1) ~ /[ \t\n|]/)) return 0
+        if (ch == "\"") break
+        val = val ch
+      }
+      continue
+    }
+    val = val c
+  }
+  if (inw) endword(n)
+  flush()
+  return 1
+}
+{ s = NR > 1 ? s "\n" $0 : $0 }
+END {
+  # a line that could make `cel` another program blanks nothing
+  if (s ~ /(^|[^A-Za-z0-9_.-])cel[ \t]*\(/ || s ~ /(^|[^A-Za-z0-9_])function[ \t\n]+cel([^A-Za-z0-9_.-]|$)/ \
+      || s ~ /(^|[^A-Za-z0-9_])(alias|hash|enable)([ \t\n]|$)/ || s ~ /(^|[^A-Za-z0-9_])PATH([^A-Za-z0-9_]|$)/) { printf "%s", s; exit }
+  if (!scan() || nr == 0) { printf "%s", s; exit }
+  out = ""; at = 1
+  for (k = 1; k <= nr; k++) { out = out substr(s, at, rs[k] - at) rt[k]; at = re[k] + 1 }
+  printf "%s%s", out, substr(s, at)
+}
+AWK
+_guard_data_blank() { # <command> -> it, with each cel message or note argument replaced by _
+  local s
+  s="$(printf '%s' "$1" | LC_ALL=C awk "$_GUARD_DATA_AWK" 2>/dev/null)" && { printf '%s' "$s"; return 0; }
+  printf '%s' "$1"
 }
 
 # THE COMMANDS A SHELL LINE WOULD RUN, one per line, each reduced to the verb
@@ -2244,22 +2372,24 @@ _guard_reviewer() { # <command> -> allow | deny <reason>
 }
 
 guard_classify() { # <role> <command>
-  local role="$1" raw="$2" cmd hr
-  # The commands the line runs, one per line, as bash reads it (_guard_lines):
-  # every rule that looks for a COMMAND reads this. The tripwires that look
-  # for a NAME anywhere in the text - the forge token, lib/forge.sh, a CEL_*
-  # variable, the suite's environment, a team launch token - read every
-  # character of it, heredoc bodies included.
-  cmd="$(_guard_lines "$raw")"
+  local role="$1" raw="$2" code cmd hr
+  # The commands the line runs, one per line, as bash reads it (_guard_lines),
+  # with each cel message or note argument blanked (_guard_data_blank): every
+  # rule that looks for a COMMAND, or for a CEL_* assignment, reads this. The
+  # tripwires that look for a NAME anywhere in the text - the forge token,
+  # lib/forge.sh, the suite's environment, a team launch token, the sandbox
+  # state - read every character of it as written, heredoc bodies included.
+  code="$(_guard_data_blank "$raw")"
+  cmd="$(_guard_lines "$code")"
   # Every role, `other` included (a reviewer stands outside any workspace).
   if _guard_names_forge_token "$raw"; then printf '%s' "$_GUARD_TOKEN_DENY"; return 0; fi
-  if _guard_forge_verdict "$raw"; then printf '%s' "$_GUARD_FORGE_VERDICT_DENY"; return 0; fi
+  if _guard_forge_verdict "$code"; then printf '%s' "$_GUARD_FORGE_VERDICT_DENY"; return 0; fi
   if _guard_gh_alias_write "$cmd"; then printf '%s' "$_GUARD_GH_ALIAS_DENY"; return 0; fi
   if _guard_forge_lib "$raw"; then printf '%s' "$_GUARD_FORGE_LIB_DENY"; return 0; fi
-  if _guard_cel_env_tamper "$raw"; then printf '%s' "$_GUARD_CEL_ENV_DENY"; return 0; fi
+  if _guard_cel_env_tamper "$code"; then printf '%s' "$_GUARD_CEL_ENV_DENY"; return 0; fi
   if _guard_cel_sandbox_owner "$cmd"; then printf '%s' "$_GUARD_SANDBOX_OWNER_DENY"; return 0; fi
   if hr="$(_guard_cel_sandbox_host_repo "$cmd")"; then printf 'deny cel sandbox %s %s' "$hr" "$_GUARD_SANDBOX_HOST_REPO_DENY"; return 0; fi
-  if _guard_cel_sandbox_shed "$raw" "$cmd"; then printf '%s' "$_GUARD_SANDBOX_SHED_DENY"; return 0; fi
+  if _guard_cel_sandbox_shed "$code" "$cmd"; then printf '%s' "$_GUARD_SANDBOX_SHED_DENY"; return 0; fi
   if _guard_suite_tamper "$raw"; then printf '%s' "$_GUARD_SUITE_TAMPER_DENY"; return 0; fi
   if _guard_gateway_rotate "$cmd"; then printf '%s' "$_GUARD_GATEWAY_ROTATE_DENY"; return 0; fi
   if _guard_cmd_reaches_launch "$raw"; then printf '%s' "$_GUARD_LAUNCH_TOKEN_DENY"; return 0; fi
