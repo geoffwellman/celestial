@@ -1184,6 +1184,35 @@ _guard_decide_bridge_run() { # <command lines> -> 0 when one runs the bridge or 
   return 1
 }
 
+# WHO ANSWERS AN OWNER QUESTION BESIDES A PERSON: nobody but core, relaying
+# his word as itself. An agent that sheds its role (env -u CEL_ROLE, unset,
+# setsid, nohup or a background `&`, bash -c) would reach cel decide as a
+# person's shell; cel decide refuses one that kept any agent identity or has
+# no terminal (lib/decide.sh _decide_via), and the builders' own rule below
+# refuses these verbs whatever wraps them. Core's relay is the plain line
+# only: wrapped, it is not core answering. The dashboard's decisions API
+# answers as the owner's person, so no agent posts to it at all.
+_GUARD_DECIDE_CORE_WRAPPED_DENY='deny core relays the owner'"'"'s word as itself: cel decide answer|drop on a plain line, never detached, backgrounded, wrapped in a shell or without its role'
+_GUARD_DECIDE_DASH_API_DENY='deny the dashboard'"'"'s decisions API (/api/decide) answers as the owner'"'"'s person - an agent does not answer or drop an owner question; withdraw your own with cel decide withdraw <id> --why <text>'
+_guard_decide_wrapped() { # <raw command> -> 0 when it sheds the role or detaches
+  local r="$1"
+  [[ "$r" =~ (^|[^[:alnum:]_-])(setsid|nohup|disown|unset|env)([^[:alnum:]_-]|$) ]] && return 0
+  [[ "$r" =~ (^|[^[:alnum:]_-])(ba|z|da|k)?sh[[:space:]]+-[[:alpha:]]*c ]] && return 0
+  [[ "$r" =~ (^|[^&\>\<|])\&($|[^&\>]) ]]
+}
+_guard_decide_dash_api() { # <raw command> -> 0 when it sends a request to the decisions API
+  [[ "$1" == *api/decide* ]] || return 1
+  [[ "$1" =~ (^|[^[:alnum:]_-])(curl|wget|https?|xh|nc|ncat|socat)([^[:alnum:]_-]|$) ]] \
+    || [[ "$1" == *fetch\(* ]] || [[ "$1" == *urllib* ]] || [[ "$1" == *requests.* ]]
+}
+_guard_decide_person_only() { # <role> <normalised command> <raw command> -> deny <reason>, or nothing
+  [ "$1" != other ] || [ -n "${CEL_ROLE:-}" ] || return 0
+  if _guard_decide_dash_api "$3"; then printf '%s' "$_GUARD_DECIDE_DASH_API_DENY"; return 0; fi
+  if [ "$1" = core ] && _guard_starts "$2" 'cel decide (answer|drop)' && _guard_decide_wrapped "$3"; then
+    printf '%s' "$_GUARD_DECIDE_CORE_WRAPPED_DENY"
+  fi
+}
+
 # A PRODUCT'S BACKLOG CHANGES THROUGH `cel backlog` ONLY (lib/backlog.sh): its
 # verbs check who is asking, so a builder cannot rewrite the acceptance
 # criteria it is judged by, and no write skips the lock. The file backend's
@@ -2462,6 +2491,8 @@ guard_classify() { # <role> <command>
     printf 'deny an agent does not answer or drop an owner question - a person does (cel decide answer|drop, or the dashboard); withdraw your own with cel decide withdraw <id> --why <text>'
     return 0
   fi
+  local _dp; _dp="$(_guard_decide_person_only "$role" "$cmd" "$raw")"
+  if [ -n "$_dp" ]; then printf '%s' "$_dp"; return 0; fi
   # A member or a reviewer (by role, or by its launch's CEL_ROLE, whatever
   # directory it stands in) shares its product agent's Rex session.
   if { [ "$role" = member ] || [ "${CEL_ROLE:-}" = member ] || [ "${CEL_ROLE:-}" = reviewer ]; } && _guard_rex_writes "$cmd"; then

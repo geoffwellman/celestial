@@ -59,6 +59,9 @@ test_dash_needs_you_lists_and_answers_through_cel_decide() {
   assert_eq "$(_dd_post "{\"id\":\"$ID\",\"action\":\"answer\",\"value\":\"glossy\"}" -H "x-cel-csrf: $TOKEN")" "200"
   assert_eq "$("$CEL_ROOT/bin/cel" decide list --json 2>/dev/null)" ""
   assert_contains "$(jq -r 'select(.to == "alpha-orch") | .message' "$T/inbox/alpha.jsonl")" 'ANSWER to "pick a style": glossy'
+  # the dashboard's own call has no terminal and needs none: its record says
+  # how the answer was given
+  assert_eq "$(jq -r 'select(.kind == "resolution") | [.by, .via] | join(" ")' "$T/inbox/alpha.jsonl")" "dashboard dashboard"
   # the page carries the panel and its client script parses
   # the panel's client script parses
   curl -sf -m 20 "http://127.0.0.1:$DASH_PORT/decisions.js" > "$T/decisions.js"
@@ -71,6 +74,7 @@ test_dash_drop_needs_a_reason_and_tells_the_asker() {
   assert_eq "$(_dd_post "{\"id\":\"$ID\",\"action\":\"drop\",\"value\":\"\"}" -H "x-cel-csrf: $TOKEN")" "400"
   assert_eq "$(_dd_post "{\"id\":\"$ID\",\"action\":\"drop\",\"value\":\"moot\"}" -H "x-cel-csrf: $TOKEN")" "200"
   assert_contains "$(jq -r 'select(.to == "alpha-orch") | .message' "$T/inbox/alpha.jsonl")" 'DROPPED'
+  assert_eq "$(jq -r 'select(.kind == "resolution") | .via' "$T/inbox/alpha.jsonl")" dashboard
   _dd_down
 }
 

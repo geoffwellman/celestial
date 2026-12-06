@@ -114,6 +114,64 @@ _decide_by() { # <verb> <record> <--by value or ""> -> by
   printf '%s' "$by"
 }
 
+# HOW AN ANSWER WAS GIVEN, recorded on its resolution as `via`, or a
+# refusal. Run after _decide_by, so an agent role is already refused and
+# only core and a role-less process reach here.
+#   core       core relaying the owner's word (an unrouted question only)
+#   dashboard  the dashboard's own call: this checkout's tools/dash/server.mjs
+#              started this cel (it answers as the owner's person, behind its
+#              CSRF guard; no agent posts to it - lib/guard.sh)
+#   shell      a person in their own shell: stdin is a terminal
+# The Focus Flow bridge records its answers in-process, via focus_flow
+# (_decide_answer_as_owner), and never comes through here.
+# A process with no role that still carries an agent's identity is an agent
+# that shed its role (env -u CEL_ROLE, setsid, a background job outliving
+# its launch), not a person - as `cel backlog` refuses it (_backlog_seat).
+# One that shed everything is caught by the terminal: a detached or
+# background process has none. Same-user limits apply; the guard refuses
+# these verbs to agents whatever wraps them.
+_DECIDE_AGENT_VARS='CEL_PRODUCT CEL_INBOX_ME CEL_TEAM CEL_TEAM_ROLE CEL_TEAM_MEMBER'
+_decide_via() { # <verb> -> core | dashboard | shell
+  local verb="$1" v
+  [ "$(cel_agent_role)" != core ] || { printf core; return 0; }
+  for v in $_DECIDE_AGENT_VARS; do
+    [ -z "${!v:-}" ] || die "cel decide $verb: this process carries $v=${!v} but no agent role - an agent that shed its role is still not a person, however it was detached; nothing recorded"
+  done
+  if _decide_from_dashboard; then printf dashboard; return 0; fi
+  _decide_at_terminal || die "cel decide $verb: no terminal on stdin - a person answers from their own shell, the dashboard or Focus Flow; a piped, detached or background process is not one; nothing recorded"
+  printf shell
+}
+# Under this checkout's own suite (cel_under_suite) CEL_DECIDE_TTY=1|0 stands
+# in for the terminal a test does not have; anywhere else stdin decides.
+_decide_at_terminal() {
+  if [ -n "${CEL_DECIDE_TTY:-}" ] && cel_under_suite; then [ "$CEL_DECIDE_TTY" = 1 ]; return; fi
+  [ -t 0 ]
+}
+# Was this cel started by this checkout's dashboard server? Its parent, past
+# any cel that started it, is node running tools/dash/server.mjs - read from
+# /proc, never from a variable the caller sets.
+_decide_from_dashboard() {
+  local server cel pid="$PPID" n=0 stat a x
+  local -a argv
+  server="$(cd "${BASH_SOURCE[0]%/*}/../tools/dash" 2>/dev/null && pwd -P)/server.mjs" || return 1
+  cel="${BASH_SOURCE[0]%/*}/../bin/cel"
+  while [[ "$pid" =~ ^[0-9]+$ ]] && [ "$pid" -gt 1 ] && [ "$n" -lt 8 ]; do
+    argv=(); { mapfile -d '' -t argv < "/proc/$pid/cmdline"; } 2>/dev/null
+    a=""
+    for x in "${argv[@]:1}"; do case "$x" in -*) ;; *) a="$x"; break ;; esac; done
+    [ -n "$a" ] || return 1
+    case "$a" in /*) ;; *) a="/proc/$pid/cwd/$a" ;; esac
+    [ "$a" -ef "$server" ] && return 0
+    [ "$a" -ef "$cel" ] || return 1
+    stat=""
+    { read -r stat < "/proc/$pid/stat"; } 2>/dev/null || return 1
+    stat="${stat##*) }"; stat="${stat#* }"; pid="${stat%% *}"
+    n=$((n + 1))
+  done
+  return 1
+}
+_decide_via_json() { jq -nc --arg v "$1" '{via: $v}'; }
+
 # A decision record as it reads now (jq, over the whole mailbox as $all): a
 # re-ask is an `update` naming the record, and its fields win. The card
 # fields (happened, choice, if_ignored, group_key) are the asker's current
@@ -254,8 +312,11 @@ cel decide - the owner's one queue of decisions, across every workspace
       A person answers, never an agent. With me: set the answer is recorded
       as me (--by may only repeat it); a routed question is answered by its
       people, or by an owner, recorded as "<id> (owner)".
-      There is no command-line way to record an answer as given in Focus
-      Flow: --via and --answer-id are refused.
+      From a shell it needs a terminal on stdin, and a process that carries
+      an agent's identity (CEL_PRODUCT, CEL_INBOX_ME, CEL_TEAM*) is refused.
+      The resolution records how it was given: via shell, dashboard,
+      focus_flow or core. There is no command-line way to record an answer
+      as given in Focus Flow: --via and --answer-id are refused.
   cel decide drop <id> --why <text> [--by who]
       resolve a question that no longer matters; the asker is told why. Who
       may drop it is who may answer it.
@@ -558,7 +619,8 @@ _decide_answer() {
   [ -n "$rec" ] || die "cel decide answer: no open owner decision with id $id"
   # a refusal is die's line, captured here: printed as die prints it
   by="$(_decide_by answer "$rec" "$by")" || { printf '%s\n' "$by"; exit 1; }
-  _decide_answer_record "$rec" "$by" "$free" "$ans" "" ""
+  local via; via="$(_decide_via answer)" || { printf '%s\n' "$via"; exit 1; }
+  _decide_answer_record "$rec" "$by" "$free" "$ans" "" "$(_decide_via_json "$via")"
 }
 
 # THE OWNER'S ANSWER IN FOCUS FLOW (lib/decide_bridge.sh). Not a cel decide
@@ -614,8 +676,9 @@ _decide_drop() {
   local rec; rec="$(_decide_find "$id")"
   [ -n "$rec" ] || die "cel decide drop: no open owner decision with id $id"
   by="$(_decide_by drop "$rec" "$by")" || { printf '%s\n' "$by"; exit 1; }
+  local via; via="$(_decide_via drop)" || { printf '%s\n' "$via"; exit 1; }
   local title; title="$(jq -r .title <<< "$rec")"
-  _decide_close "$rec" "$by" dropped "$why" "DROPPED \"$title\": $why (decision $id, by $by)"
+  _decide_close "$rec" "$by" dropped "$why" "DROPPED \"$title\": $why (decision $id, by $by)" "$(_decide_via_json "$via")"
 }
 
 # THE ASKER CAN CLOSE ITS OWN QUESTION: it is the one party that knows when a

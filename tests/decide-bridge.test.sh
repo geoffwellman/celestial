@@ -198,7 +198,7 @@ test_bridge_drops_an_answer_for_a_closed_card_and_withdraws_it() {
   _fb || { _fb_done; return 1; }
   local id; id="$(_ask_as gadget-orch bundle --title "merge now?" --option "yes::ship" --option "no::wait")"
   _tick || { _fb_done; return 1; }
-  CEL_INBOX_ME=console cmd_decide answer "$id" 1 >/dev/null 2>&1 || { _fb_done; return 1; }
+  CEL_DECIDE_TTY=1 cmd_decide answer "$id" 1 --by console >/dev/null 2>&1 || { _fb_done; return 1; }
   _batch 1 "[$(_ans "$id" option 2 no)]"
   _tick || { cat "$T/tick.err"; _fb_done; return 1; }
   assert_eq "$(_resolutions bundle "$id" | grep -c .)" 1 || { _fb_done; return 1; }
@@ -221,7 +221,7 @@ test_bridge_withdraws_cards_closed_on_our_side() {
   w="$(_ask_as gadget-orch bundle --title "rename it?" --option "yes::now" --option "no::never")"
   s="$(_ask_as gadget-orch bundle --title "which host?" --option "a::cheap" --option "b::fast")"
   _tick || { _fb_done; return 1; }
-  CEL_INBOX_ME=console cmd_decide answer "$a" 1 >/dev/null 2>&1 || { _fb_done; return 1; }
+  CEL_DECIDE_TTY=1 cmd_decide answer "$a" 1 --by console >/dev/null 2>&1 || { _fb_done; return 1; }
   CEL_INBOX_ME=gadget-orch cmd_decide withdraw "$w" --why "settled in chat" >/dev/null 2>&1 || { _fb_done; return 1; }
   n="$(_ask_as gadget-orch bundle --title "which host, now?" --option "a::cheap" --option "c::both" --supersedes "$s")"
   _tick || { cat "$T/tick.err"; _fb_done; return 1; }
