@@ -11,8 +11,13 @@ this only computes. The counts the labels give the gate are gate.py's.
 OUTCOME (factory plan 3.5): landed as it was -> land; changes asked for after
 the call, or a later head landed -> ask; closed, or a revert of its merge
 within 14 days -> block. A PR still open has no outcome yet. A landed one's
-outcome is final 14 days after it landed (until then a revert can still turn
-it into block).
+outcome is final 14 days after it landed; until then a revert can still turn
+it into block, which is recorded as a later outcome line.
+
+CARD: the calls made before the card's day that have an outcome, landed ones
+included, each prefilled with it. A call already on a card comes back on a
+later one only when its outcome changed since (a revert: `relabel`, its
+label asked again) or the answer gave it no clear label (`again`).
 """
 
 import json
@@ -89,23 +94,33 @@ def _ref(c):
     return "%s#%s" % (c["repo"], c["pr"])
 
 
+def _line(c):
+    floors = ", ".join(c.get("floors") or []) or "no floor"
+    note = ""
+    if c.get("relabel"):
+        r = c["relabel"]
+        note = (" (asked again: on the %s card it was %s, prefilled %s%s, and it has since been %s; this "
+                "label replaces any earlier one)"
+                % (r.get("card_day"), r.get("happened"), r.get("outcome"),
+                   ", and you labelled it %s" % r["label"] if r.get("label") else "", c["happened"]))
+    elif c.get("again"):
+        note = " (asked again: your last answer gave it no clear label)"
+    return ("%s at %s: called %s (score %s; %s); %s - prefilled %s%s"
+            % (_ref(c), c["head"][:12], c["call"], c.get("score"), floors, c["happened"], c["outcome"], note))
+
+
 def card(inp):
     calls, product, day = inp["calls"], inp["product"], inp["day"]
     n = len(calls)
-    lines = []
-    for c in calls:
-        floors = ", ".join(c.get("floors") or []) or "no floor"
-        lines.append("%s at %s: called %s (score %s; %s); %s - prefilled %s%s"
-                     % (_ref(c), c["head"][:12], c["call"], c.get("score"), floors,
-                        c["happened"], c["outcome"],
-                        " (asked again: your last answer gave it no clear label)" if c.get("again") else ""))
     days = sorted({c["day"] for c in calls})
     span = days[0] if len(days) == 1 else "%s to %s" % (days[0], days[-1])
     plural = "call" if n == 1 else "calls"
     title = "Label the risk checkpoint's %s: %s, %s (%d %s)" % (plural, product, day, n, plural)
-    happened = ("The risk checkpoint (record-only) made %d %s on %s's PRs (%s), each now settled. Each is "
-                "prefilled with what happened to that head: landed unchanged is land, landed after changes "
-                "is ask, closed or reverted is block.\n%s" % (n, plural, product, span, "\n".join(lines)))
+    happened = ("The risk checkpoint (record-only) made %d %s on %s's PRs (%s). Each is prefilled with what "
+                "has happened to that head so far: landed unchanged is land, landed after changes is ask, "
+                "closed or reverted is block. A landed PR can still be reverted for 14 days; if it is, it "
+                "comes back on a later card on its own, to be labelled again.\n%s"
+                % (n, plural, product, span, "\n".join(_line(c) for c in calls)))
     how = ("Pick 1 to confirm them all. Typed text labels only the calls it names, with the label it "
            "gives each: \"%s block, %s ask\" labels those two and leaves the rest unlabelled. \"confirm\" "
            "on its own, or followed by \"all\", a comma or \"except\", confirms the rest too: "
@@ -113,19 +128,22 @@ def card(inp):
            "named without a clear land, ask or block (\"not land\" is not a label) stays unlabelled and is "
            "asked again on the next card."
            % (_ref(calls[0]), _ref(calls[-1]), _ref(calls[0]), _ref(calls[-1])))
+    ignored = "These calls stay unlabelled and never count toward the gate; they are not asked again."
+    if any(c.get("relabel") for c in calls):
+        ignored += " A call asked again after a revert keeps the label you gave it before, if any."
     return {
         "title": title,
         "choice": "Are these the right outcomes for the checkpoint to learn from?",
         "happened": happened,
         "context": happened + "\n" + how + " Only labelled calls count toward the gate that lets this "
                    "product's checkpoint leave record-only (50 matches, few cautious misses).",
-        "if_ignored": "These calls stay unlabelled and never count toward the gate; they are not asked again.",
+        "if_ignored": ignored,
         "group_key": "checkpoint-labels:%s" % product,
         "options": [
             {"label": "Confirm all", "tradeoff": "",
              "effect": "each call is labelled with its prefilled outcome and counts toward the gate"},
             {"label": "Leave them unlabelled", "tradeoff": "",
-             "effect": "none of these calls count toward the gate, and they are not asked again"},
+             "effect": "none of these calls get a label from this card, and they are not asked again"},
         ],
         "recommended": 1,
     }
