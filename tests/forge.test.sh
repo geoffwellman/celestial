@@ -798,7 +798,8 @@ test_forgejo_queued_jobs_waiting_for_a_runner() {
   assert_eq "$(jq -r --arg b "$(_ago 3600)" '.[0] | (.queued_since <= $b) and .waited_secs >= 3590 and .waited_secs < 3700' <<<"$out")" true || { echo "$out"; rm -rf "$T"; return 1; }
   assert_contains "$(cat "$FJ_LOG")" "actions/runs?status=waiting&status=running&status=blocked&limit=50&page=1" || { rm -rf "$T"; return 1; }
   if grep -qE 'runs/(41|42)/jobs' "$FJ_LOG"; then echo "read the jobs of a run too young or done"; rm -rf "$T"; return 1; fi
-  assert_eq "$(STUB_FJ_RUNS="$runs" STUB_FJ_JOBS="$jobs" forge_queued_jobs "$T" widget | jq -c 'map(.job_id)')" '[400,410]' || { rm -rf "$T"; return 1; }
+  # the waiting run's jobs are read first
+  assert_eq "$(STUB_FJ_RUNS="$runs" STUB_FJ_JOBS="$jobs" forge_queued_jobs "$T" widget | jq -c 'map(.job_id)')" '[410,400]' || { rm -rf "$T"; return 1; }
   assert_fails forge_queued_jobs "$T" widget --older-than soon || { rm -rf "$T"; return 1; }
   _fj_only_gets || { rm -rf "$T"; return 1; }
   rm -rf "$T"
