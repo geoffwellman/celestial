@@ -1292,6 +1292,33 @@ _guard_inbox_for() { # <role> <commands> -> 0 and deny <reason> when refused
   return 1
 }
 
+# A FORCED REX UPGRADE IS THE OWNER'S ORDER (lib/rex.sh rex_upgrade_round):
+# it ends every agent's turn and every live review. The command refuses an
+# agent by its launch (cel_agent_marked); this is the tripwire in front of
+# it, for every agent role (a person's own shell, `other` with no CEL_ROLE,
+# is untouched): a line that runs cel with `rex-upgrade` and `--force`
+# anywhere in it - `cel agent rex-upgrade --force`, the old `cel sessions`
+# spelling, behind env, bash -c, setsid or xargs, or as a program's argument
+# list - and any line that sets or exports the round's own switch,
+# CEL_REX_UPGRADE_FORCE, with or without cel on it. A message that only
+# quotes such a line is data, not a run of it.
+_GUARD_REX_FORCE_DENY='deny forcing a Rex upgrade is the owner'"'"'s order, from the owner'"'"'s own terminal: an agent runs neither cel agent rex-upgrade --force nor anything that sets CEL_REX_UPGRADE_FORCE - cel agent rex-upgrade --check says what is in the way; ask the owner'
+_guard_rex_upgrade_force() { # <role> <commands> -> 0 when refused
+  [[ "$2" == *CEL_REX_UPGRADE_FORCE* || "$2" == *rex-upgrade* ]] || return 1
+  [ "$1" != other ] || [ -n "${CEL_ROLE:-}" ] || return 1
+  local flat=" ${2//[\"\'\[\],]/ } " re
+  re='(^|[^A-Za-z0-9_])CEL_REX_UPGRADE_FORCE[[:space:]]*='
+  [[ "$flat" =~ $re ]] && return 0
+  re='(^|[[:space:];&|(])(export|declare|typeset|readonly|local|env)[[:space:]][^;&|]*CEL_REX_UPGRADE_FORCE'
+  [[ "$flat" =~ $re ]] && return 0
+  re='(^|[^A-Za-z0-9_.-])(cel|[^[:space:]]*/cel)[[:space:]]'
+  [[ "$flat" =~ $re ]] || return 1
+  re='[^A-Za-z0-9_-]rex-upgrade[^A-Za-z0-9_-]'
+  [[ "$flat" =~ $re ]] || return 1
+  re='[^A-Za-z0-9_-]--force[^A-Za-z0-9_-]'
+  [[ "$flat" =~ $re ]]
+}
+
 # A PRODUCT'S BACKLOG CHANGES THROUGH `cel backlog` ONLY (lib/backlog.sh): its
 # verbs check who is asking, so a builder cannot rewrite the acceptance
 # criteria it is judged by, and no write skips the lock. The file backend's
@@ -2596,6 +2623,7 @@ guard_classify() { # <role> <command>
   fi
   if _guard_decide_person_only "$role" "$cmd" "$raw"; then return 0; fi
   if _guard_inbox_for "$role" "$cmd"; then return 0; fi
+  if _guard_rex_upgrade_force "$role" "$cmd"; then printf '%s' "$_GUARD_REX_FORCE_DENY"; return 0; fi
   # A member or a reviewer (by role, or by its launch's CEL_ROLE, whatever
   # directory it stands in) shares its product agent's Rex session.
   if { [ "$role" = member ] || [ "${CEL_ROLE:-}" = member ] || [ "${CEL_ROLE:-}" = reviewer ]; } && _guard_rex_writes "$cmd"; then

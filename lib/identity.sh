@@ -84,3 +84,38 @@ cel_agent_role() { # -> the role, or nothing
   done
   return 0
 }
+
+# IS THIS AN AGENT, BY ANY MARK OF ITS LAUNCH - the rule cel-inbox applies to
+# `cel inbox --for` (rust/crates/cel-inbox/src/ident.rs agent_mailbox and
+# launch_scan): CEL_ROLE or CEL_ROLE_FILE in this process's own environment,
+# or any mark `cel agent start` puts in a launch's environment - CEL_ROLE,
+# CEL_ROLE_FILE, CEL_INBOX_ME - on a process above it, whose environment is
+# fixed at its exec: unsetting CEL_ROLE, `env -u CEL_ROLE` or `bash -c` under
+# an agent changes nothing. (CEL_INBOX_ME in this process's own environment
+# is how a person names the reader they are, so it alone is no mark.) Under
+# this checkout's suite only a launch fixture (CEL_PROC_DIR) is walked, as
+# cel_agent_role does. THE LIMIT, the same one docs/inbox.md states: a
+# process of the same user that sheds every mark and detaches from its
+# launch (a double fork, systemd-run --user) looks like a person. Callers:
+# `cel agent rex-upgrade --force` and the round it runs, which refuse an
+# agent. Prints the mark (NAME=value) and returns 0 for an agent; 1 not.
+cel_agent_marked() { # -> the mark, or nothing
+  local k proc=/proc pid="$PPID" n=0 stat item
+  for k in CEL_ROLE CEL_ROLE_FILE; do
+    [ -z "${!k:-}" ] || { printf '%s=%s' "$k" "${!k}"; return 0; }
+  done
+  if cel_under_suite; then
+    [ -n "${CEL_PROC_DIR:-}" ] || return 1
+    proc="$CEL_PROC_DIR"
+  fi
+  while [[ "$pid" =~ ^[0-9]+$ ]] && [ "$pid" -gt 1 ] && [ "$n" -lt 64 ]; do
+    { while IFS= read -r -d '' item; do
+        case "$item" in CEL_ROLE=?*|CEL_ROLE_FILE=?*|CEL_INBOX_ME=?*) printf '%s' "$item"; return 0 ;; esac
+      done < "$proc/$pid/environ"; } 2>/dev/null
+    stat=""
+    { read -r stat < "$proc/$pid/stat" || [ -n "$stat" ]; } 2>/dev/null || break
+    stat="${stat##*) }"; stat="${stat#* }"; pid="${stat%% *}"
+    n=$((n + 1))
+  done
+  return 1
+}

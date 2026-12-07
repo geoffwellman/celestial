@@ -8,7 +8,7 @@ _CEL_REX=1
 # shellcheck source=lib/config.sh
 . "${BASH_SOURCE[0]%/*}/config.sh"
 # shellcheck source=lib/identity.sh
-. "${BASH_SOURCE[0]%/*}/identity.sh"   # cel_agent_role: an owner's forced upgrade refuses an agent
+. "${BASH_SOURCE[0]%/*}/identity.sh"   # cel_agent_marked: an owner's forced upgrade refuses an agent
 
 _rex_state() {
   if [ -n "${CEL_REX_STATE:-}" ]; then printf '%s' "$CEL_REX_STATE"
@@ -496,8 +496,9 @@ _rex_block_present() { # <session> <block>
   return 1
 }
 # A REX PANE'S TERMINAL IS GONE only when Rex says so: no window of its
-# session holds its block, or the session itself is gone. 0 gone; 1 present,
-# or Rex did not answer - an unknown answer is never gone.
+# session holds its block, or the session itself is gone - _rex_block_present
+# answering 1 (absent). Returns 0 then; non-zero when the block is present
+# (its 0) or Rex did not answer (its 2) - an unknown answer is never gone.
 rex_pane_block_gone() { # <pane: rex/<session>/<block>>
   local p="${1#rex/}" rc=0
   [ "$p" != "$1" ] && [[ "$p" == ?*/?* ]] || return 1
@@ -1332,6 +1333,44 @@ _rex_close_dead_duplicates() { # <label> -> how many were closed
   printf '%s' "$n"
 }
 
+# A REVIEWER'S OWN DEAD TERMINAL, by its receipt - never by its label, which
+# another session may carry: the window its receipt names in its product
+# agent's session (rex_scope window, the shape a reviewer has), or the
+# session it opened for itself (session). Closed only while that window or
+# session holds exactly the receipt's block, Rex reports nothing running in
+# it (child and foreground null, no error) and the receipt's PID generation
+# has exited - proven twice, the second just before the close. The receipt
+# stays: it is the reviewer's evidence. 0 closed; 1 not proven, or nothing
+# there to close.
+_rex_close_dead_reviewer_terminal() { # <receipt>
+  local f="$1" scope s w
+  _rex_dead_terminal_proven "$f" && _rex_dead_terminal_proven "$f" || return 1
+  IFS=$'\t' read -r scope s w < <(jq -r '[(.rex_scope // "session"), .rex_session, (.rex_window // "-")] | @tsv' "$f")
+  if [ "$scope" = window ]; then _rex_cli --autostart=false window close -s "$s" "$w" >/dev/null 2>&1
+  else _rex_cli --autostart=false kill "$s" >/dev/null 2>&1; fi
+}
+_rex_dead_terminal_proven() { # <receipt>
+  local f="$1" scope s w b j info
+  [ -f "$f" ] && _rex_receipt_valid "$f" && ! _rex_live "$f" || return 1
+  IFS=$'\t' read -r scope s w b < <(jq -r '[(.rex_scope // "session"), (.rex_session // ""), (.rex_window // "-"), (.rex_block // "")] | @tsv' "$f")
+  [ -n "$s" ] && [ -n "$b" ] || return 1
+  if [ "$scope" = window ]; then
+    [ "$w" != - ] || return 1
+    j="$(_rex_cli --autostart=false window inspect "$w" -s "$s" --json 2>/dev/null)" || return 1
+    jq -e --arg s "$s" --arg w "$w" --arg b "$b" '.session_id == $s and .window_id == $w
+      and (.layers | length) == 1 and [.layers[].blocks[]?.block_id] == [$b]' <<<"$j" >/dev/null 2>&1 || return 1
+    info="$(_rex_cli --autostart=false block call process '{}' -s "$s" -w "$w" -b "$b" 2>/dev/null)" || return 1
+  else
+    j="$(_rex_cli --autostart=false session inspect "$s" --json 2>/dev/null)" || return 1
+    jq -e --arg s "$s" --arg w "$w" --arg b "$b" '.session_id == $s and (.windows | length) == 1
+      and ($w == "-" or .windows[0].window_id == $w) and (.windows[0].layers | length) == 1
+      and [.windows[0].layers[].blocks[]?.block_id] == [$b]' <<<"$j" >/dev/null 2>&1 || return 1
+    info="$(_rex_cli --autostart=false block call process '{}' -s "$s" -b "$b" 2>/dev/null)" || return 1
+  fi
+  jq -e 'type == "object" and has("child") and has("foreground") and .child == null and .foreground == null
+    and ((has("error") | not) or .error == null)' <<<"$info" >/dev/null 2>&1
+}
+
 # A SERVER THAT ANSWERS, serving the tailnet if the old one did. A server
 # started here is persistent (not --exit-empty) and in its own scope. Prints
 # server rows; sets _REX_STATUS and _REX_STARTED. rc 1 when none answers.
@@ -1501,9 +1540,11 @@ _rex_cel() (
 # that died with the server is, once the product agents are back:
 #   - RECONCILED, by the one targeted retirement (lib/gc.sh
 #     reviewer_retire_target): its PID generation has exited and its Rex
-#     terminal is gone - its own dead restored shell closed first, as a
-#     resumed agent's is - so only its registry row goes; its checkout, native
-#     session and verdicts stay. One that cannot be proven ended is held.
+#     terminal is gone - the dead terminal its own receipt names (its window,
+#     or its session) closed first when Rex proves it runs nothing
+#     (_rex_close_dead_reviewer_terminal), never a session found by label -
+#     so only its registry row goes; its checkout, native session and
+#     verdicts stay. One that cannot be proven ended is held.
 #   - ASKED OF ITS FORGE (`cel pr view`): a merged or closed PR's review is
 #     over and it is left alone, saying so; one that cannot be read is held,
 #     with the line that brings it back by hand.
@@ -1536,7 +1577,7 @@ _rex_restore_reviewers() { # <names, one per line>
     again=0
     [ -f "$f" ] && _rex_receipt_valid "$f" && _rex_live "$f" && [ "$(jq -r '.pid | tostring' "$f")" != "$oldpid" ] && again=1
     if [ "$again" = 0 ]; then
-      _rex_close_dead_duplicates "$name" >/dev/null
+      _rex_close_dead_reviewer_terminal "$f" || true
       rc=0; rr="$(reviewer_retire_target "$ws" "$repo" "$pr" 0 "$focus" "$kind" 2>/dev/null)" || rc=$?
       status="$(jq -r '.status // "" | strings' <<<"${rr:-null}" 2>/dev/null)" || status=""
       case "$rc:$status" in
@@ -1887,9 +1928,13 @@ rex_generation_tick() {
 # session, mid-turn work and all) and live reviewers do not block it (the
 # restore relaunches the reviewers of still-open PRs fresh, with a brief).
 # An agent that cannot be resumed, a session Celestial does not manage, an
-# unreadable receipt or session list still refuse it. It is the owner's alone:
-# a round asked for by an agent (cel_agent_role - its CEL_ROLE, or one its
-# launch above it carries) forces nothing and changes nothing.
+# unreadable receipt or session list still refuse it. It is the owner's alone,
+# from the owner's own terminal: a round asked for by an agent - any mark of
+# an agent's launch on it or a process above it (cel_agent_marked, the rule
+# `cel inbox --for` applies) - forces nothing and changes nothing, and the
+# guard refuses an agent's line that asks (lib/guard.sh
+# _guard_rex_upgrade_force). The limit is that rule's: a same-user process
+# that sheds every mark and detaches from its launch looks like a person.
 #
 # Seams for tests; the real ones touch apt, sudo and systemd, so a suite that
 # forgot to replace one finds no candidate and changes nothing on the box.
@@ -2064,9 +2109,9 @@ rex_upgrade_round() {
   [ "${CEL_REX_UPGRADE_FORCE:-}" != 1 ] || force=1
   unset CEL_REX_UPGRADE_FORCE
   if [ "$force" = 1 ]; then
-    role="$(cel_agent_role)"
+    role="$(cel_agent_marked)" || role=""
     if [ -n "$role" ]; then
-      printf 'waiting\t%s\t--force is an owner'"'"'s order from the owner'"'"'s own shell, and an agent (%s) asked for it - nothing was forced or changed\tprecheck\n' "$cand" "$role"
+      printf 'waiting\t%s\t--force is an owner'"'"'s order from the owner'"'"'s own terminal, and an agent (%s) asked for it - nothing was forced or changed\tprecheck\n' "$cand" "$role"
       return 0
     fi
   fi
@@ -2213,8 +2258,8 @@ cmd_sessions() {
         # live reviewers only (rex_upgrade_round). Never an agent's to give.
         --force)
           [ $# = 1 ] || die 'usage: cel agent rex-upgrade [--check | --force]'
-          local role; role="$(cel_agent_role)"
-          [ -z "$role" ] || die "cel agent rex-upgrade --force: forcing a Rex upgrade is the owner's order, run from the owner's own shell - this runs under an agent (CEL_ROLE=$role); nothing changed (cel agent rex-upgrade --check is open to agents)"
+          local mark; mark="$(cel_agent_marked)" || mark=""
+          [ -z "$mark" ] || die "cel agent rex-upgrade --force: forcing a Rex upgrade is the owner's order, from the owner's own terminal - this runs under an agent ($mark, on this process or a launch above it); nothing changed (cel agent rex-upgrade --check is open to agents)"
           CEL_REX_UPGRADE_FORCE=1 exec "$CEL_ROOT/bin/cel" steward --step rex_upgrade ;;
         *) die 'usage: cel agent rex-upgrade [--check | --force]' ;;
       esac ;;

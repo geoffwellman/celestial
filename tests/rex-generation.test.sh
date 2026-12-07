@@ -791,6 +791,46 @@ test_rex_restart_holds_a_reviewer_it_cannot_prove_ended() {
   _rg_down
 }
 
+# THE REAL SHAPE: a reviewer is a window in its product agent's session
+# (rex_scope window). The product agent's own resume closes its dead restored
+# session, the window with it; the reviewer is then reconciled and started
+# again - and nothing is closed by the reviewer's label.
+test_rex_restart_reconciles_a_window_scoped_reviewer() {
+  _rg_setup
+  _rg_agent alpha-orch solo idle "$(_rg_line alpha)"
+  _rg_reviewer 7; _rg_pr 7 open
+  local f="$CEL_REX_STATE/widget-pr-7-review.json" out
+  jq '.rex_scope="window" | .rex_host="alpha-orch" | .rex_session="session:alpha-orch" | .rex_window="window:widget-pr-7-review"
+      | .pane_id=("rex/session:alpha-orch/" + .rex_block)' "$f" > "$RT/r.json" && mv "$RT/r.json" "$f"
+  rm -f "$REXT_SRV/sess/session:widget-pr-7-review"
+  reviewers_write "$(reviewers_rows | jq --arg p "$(jq -r .pane_id "$f")" 'map(.pane = $p)')"
+  CEL_ROOT="$RT/celroot" rex_generation_tick >/dev/null
+  _rg_server_restart instance-B
+  out="$(CEL_ROOT="$RT/celroot" rex_generation_tick)"
+  assert_contains "$out" "$(printf 'relaunched\twidget-pr-7-review\t%s\twidget#7 is open' "$RT/ws")" || { echo "$out"; _rg_down; return 1; }
+  assert_eq "$(reviewers_rows | jq length)" 0 || { _rg_down; return 1; }
+  assert_eq "$(grep -v '^tailscale on$' "$REXT_CALLS")" 'kill session:alpha-orch' || { _rg_down; return 1; }
+  _rg_down
+}
+
+# Never by label: a session that carries the reviewer's label but is not the
+# one its receipt names stays open, dead or not; the receipt's own dead
+# session is the one closed.
+test_rex_restart_closes_only_the_reviewers_own_dead_session_never_a_same_label_one() {
+  _rg_setup
+  _rg_agent alpha-orch solo idle "$(_rg_line alpha)"
+  _rg_reviewer 7; _rg_pr 7 open
+  CEL_ROOT="$RT/celroot" rex_generation_tick >/dev/null
+  _rg_server_restart instance-B
+  printf 'widget-pr-7-review\tblock:stray\t\n' > "$REXT_SRV/sess/session:stray"
+  local out; out="$(CEL_ROOT="$RT/celroot" rex_generation_tick)"
+  assert_contains "$out" "$(printf 'relaunched\twidget-pr-7-review\t%s' "$RT/ws")" || { echo "$out"; _rg_down; return 1; }
+  assert_contains "$(cat "$REXT_CALLS")" 'kill session:widget-pr-7-review' || { _rg_down; return 1; }
+  ! grep -q 'kill session:stray' "$REXT_CALLS" || { echo 'closed a session by its label'; _rg_down; return 1; }
+  [ -f "$REXT_SRV/sess/session:stray" ] || { _rg_down; return 1; }
+  _rg_down
+}
+
 # A fresh launch the canonical door refused, and a brief that could not be
 # sent, are each a `failed` row with what to do by hand - never silent, and
 # never owed: a reviewer has no recorded line a later tick could retry.
@@ -824,7 +864,7 @@ test_rex_upgrade_force_goes_past_busy_agents_and_live_reviewers() {
   out="$(CEL_REX_UPGRADE_IDLE_SECS=0 CEL_ROOT="$RT/celroot" rex_upgrade_round)"
   assert_contains "$out" "$(printf 'blocked\t0.0.2-gbbb\ta restart would end these live reviewers: widget-pr-7-review')" || { _rg_down; return 1; }
   [ ! -e "$REXT_CALLS" ] || { _rg_down; return 1; }
-  out="$(unset CEL_ROLE; CEL_REX_UPGRADE_FORCE=1 CEL_REX_UPGRADE_IDLE_SECS=0 CEL_ROOT="$RT/celroot" rex_upgrade_round)"
+  out="$(unset CEL_ROLE CEL_ROLE_FILE; CEL_REX_UPGRADE_FORCE=1 CEL_REX_UPGRADE_IDLE_SECS=0 CEL_ROOT="$RT/celroot" rex_upgrade_round)"
   assert_eq "$(sed -n 1p <<<"$out")" "$(printf 'upgraded\t0.0.1-gaaa\t0.0.2-gbbb\tcel restarted the server\tforced by the owner past busy agents: alpha-orch (working); live reviewers: widget-pr-7-review')" || { _rg_down; return 1; }
   assert_contains "$out" "$(printf 'resumed\talpha-orch\t%s' "$RT/ws")" || { _rg_down; return 1; }
   assert_contains "$out" "$(printf 'relaunched\twidget-pr-7-review\t%s\twidget#7 is open' "$RT/ws")" || { _rg_down; return 1; }
@@ -844,7 +884,7 @@ test_rex_upgrade_force_still_refuses_unresumable_agents_foreign_sessions_and_unr
   _rg_apt 0.0.1-gaaa 0.0.2-gbbb
   _rg_agent alpha-orch solo working
   local out
-  _rg_force() { (unset CEL_ROLE; CEL_REX_UPGRADE_FORCE=1 CEL_REX_UPGRADE_IDLE_SECS=0 CEL_ROOT="$RT/celroot" rex_upgrade_round); }
+  _rg_force() { (unset CEL_ROLE CEL_ROLE_FILE; CEL_REX_UPGRADE_FORCE=1 CEL_REX_UPGRADE_IDLE_SECS=0 CEL_ROOT="$RT/celroot" rex_upgrade_round); }
   out="$(_rg_force)"
   assert_contains "$out" "$(printf 'blocked\t0.0.2-gbbb\tthese Rex agents could not be resumed after a server restart: alpha-orch: its launch predates recorded relaunch lines')" || { _rg_down; return 1; }
   kill "$(jq -r .pid "$CEL_REX_STATE/alpha-orch.json")"; rm -f "$CEL_REX_STATE/alpha-orch.json" "$REXT_SRV/sess/session:alpha-orch"
@@ -863,19 +903,38 @@ test_rex_upgrade_force_still_refuses_unresumable_agents_foreign_sessions_and_unr
 }
 
 # Forcing is the owner's order: an agent asking - the round itself, or the
-# command - forces nothing and changes nothing.
+# command - forces nothing and changes nothing. An agent is any mark of its
+# launch (cel_agent_marked, the rule `cel inbox --for` applies): its own
+# CEL_ROLE, or - after `env -u CEL_ROLE`, `bash -c` - a launch above it that
+# carries CEL_ROLE_FILE or CEL_INBOX_ME though none carries CEL_ROLE. The
+# process tree is a fixture (CEL_PROC_DIR, honoured under the suite).
 test_rex_upgrade_force_asked_by_an_agent_forces_nothing() {
   _rg_setup
   _rg_apt 0.0.1-gaaa 0.0.2-gbbb
   _rg_agent alpha-orch solo working "$(_rg_line alpha)"
   _rg_reviewer 7; _rg_pr 7 open
-  local out rc=0
+  local out rc=0 P="$RT/proc"
   out="$(CEL_ROLE=orchestrator CEL_REX_UPGRADE_FORCE=1 CEL_REX_UPGRADE_IDLE_SECS=0 CEL_ROOT="$RT/celroot" rex_upgrade_round)"
   assert_eq "$(cut -f1,4 <<<"$out")" "$(printf 'waiting\tprecheck')" || { _rg_down; return 1; }
-  assert_contains "$out" 'an agent (orchestrator) asked for it - nothing was forced or changed' || { _rg_down; return 1; }
+  assert_contains "$out" 'an agent (CEL_ROLE=orchestrator) asked for it - nothing was forced or changed' || { _rg_down; return 1; }
   out="$( (CEL_ROLE=solo cmd_sessions rex-upgrade --force) 2>&1 )" || rc=$?
   [ "$rc" != 0 ] || { echo "an agent's --force was accepted: $out"; _rg_down; return 1; }
   assert_contains "$out" "forcing a Rex upgrade is the owner's order" || { _rg_down; return 1; }
+  # detached from its launch: no ancestor carries CEL_ROLE, but one carries
+  # the launch's other marks
+  mkdir -p "$P/$PPID" "$P/4242"
+  printf 'HOME=/h\0PATH=/usr/bin\0' > "$P/$PPID/environ"; printf '%s (bash) S 4242 1 1' "$PPID" > "$P/$PPID/stat"
+  printf 'HOME=/h\0CEL_ROLE_FILE=/ws/.cel/role-solo.md\0CEL_INBOX_ME=widget-orch\0' > "$P/4242/environ"; printf '4242 (setsid) S 1 1 1' > "$P/4242/stat"
+  out="$(unset CEL_ROLE CEL_ROLE_FILE; CEL_PROC_DIR="$P" CEL_REX_UPGRADE_FORCE=1 CEL_REX_UPGRADE_IDLE_SECS=0 CEL_ROOT="$RT/celroot" rex_upgrade_round)"
+  assert_eq "$(cut -f1,4 <<<"$out")" "$(printf 'waiting\tprecheck')" || { echo "$out"; _rg_down; return 1; }
+  assert_contains "$out" 'an agent (CEL_ROLE_FILE=/ws/.cel/role-solo.md) asked for it' || { _rg_down; return 1; }
+  rc=0; out="$( (unset CEL_ROLE CEL_ROLE_FILE; CEL_PROC_DIR="$P" cmd_sessions rex-upgrade --force) 2>&1 )" || rc=$?
+  [ "$rc" != 0 ] || { echo "a detached agent's --force was accepted: $out"; _rg_down; return 1; }
+  assert_contains "$out" 'this runs under an agent (CEL_ROLE_FILE=' || { _rg_down; return 1; }
+  # CEL_INBOX_ME alone on an ancestor marks it too
+  printf 'HOME=/h\0CEL_INBOX_ME=widget-orch\0' > "$P/4242/environ"
+  out="$(unset CEL_ROLE CEL_ROLE_FILE; CEL_PROC_DIR="$P" CEL_REX_UPGRADE_FORCE=1 CEL_REX_UPGRADE_IDLE_SECS=0 CEL_ROOT="$RT/celroot" rex_upgrade_round)"
+  assert_contains "$out" 'an agent (CEL_INBOX_ME=widget-orch) asked for it' || { echo "$out"; _rg_down; return 1; }
   [ ! -e "$REXT_CALLS" ] || { echo "changed the box: $(cat "$REXT_CALLS")"; _rg_down; return 1; }
   _rex_live "$CEL_REX_STATE/alpha-orch.json" && _rex_live "$CEL_REX_STATE/widget-pr-7-review.json" || { _rg_down; return 1; }
   assert_eq "$(reviewers_rows | jq length)" 1 || { _rg_down; return 1; }
@@ -890,7 +949,7 @@ test_owner_rex_upgrade_force_runs_the_steward_round_and_says_it_was_forced() {
   _rg_apt 0.0.1-gaaa 0.0.2-gbbb
   _rg_agent alpha-orch solo working "$(_rg_line alpha)"
   _rg_reviewer 7; _rg_pr 7 open
-  (unset CEL_ROLE; CEL_REX_UPGRADE_IDLE_SECS=0 _rg_cel agent rex-upgrade --force) >/dev/null 2>&1
+  (unset CEL_ROLE CEL_ROLE_FILE; CEL_REX_UPGRADE_IDLE_SECS=0 _rg_cel agent rex-upgrade --force) >/dev/null 2>&1
   local all
   all="$(jq -rs '[.[] | (.happened // .message // "")] | join("\n")' "$CEL_INBOX_DIR/alpha.jsonl" 2>/dev/null)"
   assert_contains "$all" "upgraded rex 0.0.1-gaaa -> 0.0.2-gbbb on the owner's order (cel agent rex-upgrade --force), forced by the owner past busy agents: alpha-orch (working); live reviewers: widget-pr-7-review; cel restarted the server." || { _rg_down; return 1; }

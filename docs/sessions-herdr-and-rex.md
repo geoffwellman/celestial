@@ -85,8 +85,10 @@ matches its receipt. Each is listed in the summary with the command to run.
 A reviewer never resumes: its review starts again instead. Once the product
 agents are back, the restore takes each reviewer that died with the server:
 
-1. **Reconcile it.** Its dead restored shell is closed, as a resumed agent's
-   is, and it goes through the targeted retirement (`cel agent stop
+1. **Reconcile it.** The dead terminal its own receipt names - its window
+   in the product agent's session, or a session of its own - is closed when
+   Rex proves nothing runs there (never a session found by its label), and
+   it goes through the targeted retirement (`cel agent stop
    reviewer`, [below](#retire-a-completed-rex-reviewer-keep-its-evidence)).
    With its PID generation exited and its Rex terminal gone, only its
    registry row is dropped; its receipt, checkout, native session and verdicts
@@ -226,10 +228,20 @@ the restart), and live reviewers do not block it (the restore starts those of
 still-open PRs again, each with a resume brief). An agent it could not
 resume, a session Celestial does not manage, and an unreadable receipt or
 session list still refuse it, exactly as above. The summary says it was
-forced and past which agents and reviewers. It is the owner's order alone,
-run from the owner's own shell: under an agent (`CEL_ROLE` on the process or a launch
-above it) the command refuses and nothing changes; `--check` stays open to
-agents.
+forced and past which agents and reviewers. `--check` stays open to agents.
+
+`--force` is for the owner's own terminal. Under an agent the command
+refuses, and so does the round it runs, and nothing changes. An agent is told
+by its launch's marks, the rule [an agent reads only its own
+mail](inbox.md#an-agent-reads-only-its-own-mail) uses: `CEL_ROLE` or
+`CEL_ROLE_FILE` on the process itself, or `CEL_ROLE`, `CEL_ROLE_FILE` or
+`CEL_INBOX_ME` on any process above it, so `env -u CEL_ROLE` or `bash -c`
+changes nothing. The guard also refuses an agent's line that runs
+`rex-upgrade` with `--force` however it is wrapped, and any line that sets
+`CEL_REX_UPGRADE_FORCE`, the round's own switch. The limit is that rule's,
+the same-user boundary: a deliberately detached process of the same user
+that sheds every mark (a double fork, `systemd-run --user`) can still get
+past it.
 
 Rex is the only thing Celestial upgrades on its own. Coding-agent runtimes
 and Celestial itself move when you run `cel update` (see

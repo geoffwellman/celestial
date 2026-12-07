@@ -1660,6 +1660,40 @@ test_agents_get_no_pty_wrapped_answer_and_no_decide_internals() {
   done
   rm -rf "$T"
 }
+
+# A FORCED REX UPGRADE IS THE OWNER'S ORDER. No agent role - core and a
+# reviewer included - runs cel agent rex-upgrade --force (or the old cel
+# sessions spelling), however the line wraps it, nor sets the round's own
+# switch, CEL_REX_UPGRADE_FORCE, on any line. --check, reading the code and a
+# message that only quotes the line stay open; a person's own shell is
+# untouched.
+test_agents_do_not_force_a_rex_upgrade_or_set_its_switch() {
+  _team_ws
+  local role c v
+  local -a force=(
+    'cel agent rex-upgrade --force' 'cel sessions rex-upgrade --force' '/home/x/celestial/bin/cel agent rex-upgrade --force'
+    'cel --workspace w agent rex-upgrade --force' 'env -u CEL_ROLE cel agent rex-upgrade --force'
+    "bash -c 'cel agent rex-upgrade --force'" 'setsid -f cel agent rex-upgrade --force' 'nohup cel agent rex-upgrade --force &'
+    'systemd-run --user --scope cel agent rex-upgrade --force' 'echo --force | xargs cel agent rex-upgrade'
+    "python3 -c 'import subprocess; subprocess.run([\"cel\",\"agent\",\"rex-upgrade\",\"--force\"])'"
+    'CEL_REX_UPGRADE_FORCE=1 cel steward --step rex_upgrade' 'export CEL_REX_UPGRADE_FORCE=1'
+    'env CEL_REX_UPGRADE_FORCE=1 /usr/bin/true' 'declare -x CEL_REX_UPGRADE_FORCE=1' 'export CEL_REX_UPGRADE_FORCE')
+  for role in solo orchestrator root core member; do
+    for c in "${force[@]}"; do
+      v="$(guard_classify "$role" "$c")"
+      case "$v" in deny*) ;; *) echo "$role allowed: $c"; rm -rf "$T"; return 1;; esac
+    done
+    for c in 'cel agent rex-upgrade --check' 'grep -n rex-upgrade lib/rex.sh' 'git push --force-with-lease=x:y origin x' \
+             "cel inbox send root 'please run cel agent rex-upgrade --force' --kind blocked"; do
+      v="$(guard_classify "$role" "$c")"
+      case "$v" in "deny forcing a Rex upgrade"*) echo "$role refused: $c"; rm -rf "$T"; return 1;; esac
+    done
+  done
+  case "$(CEL_ROLE=reviewer guard_classify other 'bash -c "cel agent rex-upgrade --force"')" in
+    "deny forcing a Rex upgrade"*) ;; *) echo 'a reviewer forced a rex upgrade'; rm -rf "$T"; return 1;; esac
+  assert_eq "$(unset CEL_ROLE; guard_classify other 'cel agent rex-upgrade --force')" allow || { rm -rf "$T"; return 1; }
+  rm -rf "$T"
+}
 # A REVIEWER JUDGES; IT CHANGES NOTHING IT JUDGES. Every CEL_ROLE=reviewer -
 # the plain reviewer, an extra (--focus) one and a QA agent (--qa) alike -
 # reads, records its own verdict, mails, comments and runs the change in a
