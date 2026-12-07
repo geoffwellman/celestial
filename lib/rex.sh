@@ -1040,6 +1040,9 @@ _rex_server_status() { # -> the running server's status JSON; never starts one
   s="$(_rex_cli --autostart=false server status --json 2>/dev/null)" || return 1
   jq -ce 'select(type == "object" and (.instance_id | type) == "string" and (.instance_id | length) > 0)' <<<"$s" 2>/dev/null
 }
+_rex_server_status_text() { # -> the running server's `rex server status` text; never starts one
+  _rex_cli --autostart=false server status 2>/dev/null
+}
 _rex_server_instance() {
   local s; s="$(_rex_server_status)" || return 1
   jq -r .instance_id <<<"$s"
@@ -1317,10 +1320,11 @@ _rex_close_dead_duplicates() { # <label> -> how many were closed
 # started here is persistent (not --exit-empty) and in its own scope. Prints
 # server rows; sets _REX_STATUS and _REX_STARTED. rc 1 when none answers.
 _rex_server_ready() { # <tailscale-state-before>
-  local before="$1" s="" i state first
+  local before="$1" s="" i state first why
   _REX_STATUS=""; _REX_STARTED=0
   s="$(_rex_server_status)" || s=""
   if [ -z "$s" ]; then
+    if ! why="$(rex_extra_listen 2>&1 >/dev/null)"; then printf 'server-failed\trex\t\t%s\n' "$why"; return 1; fi
     _rex_server_start "$before" >/dev/null 2>&1 || true
     _rex_wait_instance "" 1 >/dev/null || { printf 'server-failed\trex\t\tno Rex server answered, and starting one failed\n'; return 1; }
     s="$(_rex_server_status)" || { printf 'server-failed\trex\t\tthe started Rex server stopped answering\n'; return 1; }
@@ -1748,23 +1752,53 @@ _rex_server_stop() {
   [ -z "${CEL_TESTING:-}" ] || [ -n "${CEL_REX_BIN:-}" ] || return 1
   _rex_cli --autostart=false server stop </dev/null
 }
+# The box's extra Rex listeners: config.yaml `rex.extra_listen:`, a list of
+# Rex endpoints (e.g. tailnet://:7878, the host tailscaled's own addresses),
+# each passed to every server cel starts as --extra-listen. Each must be one
+# endpoint word - scheme://..., no spaces, quotes or shell characters - since
+# it is handed to a command line. -> one endpoint per line; rc 1, with a
+# plain line on stderr, when the key is not such a list.
+_REX_ENDPOINT_RE='^[a-z][a-z0-9+.-]*://[][A-Za-z0-9._~:/@%+=,-]+$'
+rex_extra_listen() {
+  local json item f
+  f="$(cel_config_file)"
+  json="$(cel_config_get_json rex extra_listen)" || { echo "Rex server start refused: $f is unreadable, so rex.extra_listen is unknown" >&2; return 1; }
+  [ -n "$json" ] || return 0
+  local -a eps=()
+  while IFS= read -r item; do
+    case "$item" in
+      '!list') echo "Rex server start refused: rex.extra_listen in $f must be a list of Rex endpoints" >&2; return 1 ;;
+      '='*) [[ "${item#=}" =~ $_REX_ENDPOINT_RE ]] && { eps+=("${item#=}"); continue; } ;;
+    esac
+    echo "Rex server start refused: rex.extra_listen in $f has ${item#?}, which is not one Rex endpoint (scheme://..., no spaces or shell characters)" >&2
+    return 1
+  done < <(jq -r 'if type != "array" then "!list" else .[] | if type == "string" and (test("\n") | not) then "=" + . else "!" + tojson end end' <<<"$json")
+  [ "${#eps[@]}" = 0 ] || printf '%s\n' "${eps[@]}"
+}
 # A persistent server (not --exit-empty, unlike client autostart), serving the
-# tailnet when the old one did, in its own transient scope - never the
-# caller's cgroup: a server started from the steward's oneshot unit would be
-# killed when the tick ends. OOMPolicy=continue: an out-of-memory kill of a
-# process in the scope is that one process, never a stop of the scope (the
-# default for a scope), which ends the server and every session with it.
+# tailnet when the old one did and on every rex.extra_listen endpoint, in its
+# own transient scope - never the caller's cgroup: a server started from the
+# steward's oneshot unit would be killed when the tick ends.
+# OOMPolicy=continue: an out-of-memory kill of a process in the scope is that
+# one process, never a stop of the scope (the default for a scope), which ends
+# the server and every session with it. Every server cel starts is started
+# from these words. rc 1 when rex.extra_listen refuses it.
 _rex_server_start_argv() { # <tailscale-state-before> -> one word per line
   local -a flags=()
+  local eps ep
+  eps="$(rex_extra_listen)" || return 1
   [ "${1:-}" != running ] || flags=(--tailscale)
+  while IFS= read -r ep; do [ -z "$ep" ] || flags+=(--extra-listen "$ep"); done <<<"$eps"
   printf '%s\n' systemd-run --user --scope --quiet --collect --unit "cel-rex-server-$(date +%s)" \
     -p OOMPolicy=continue -- "${CEL_REX_BIN:-rex}" server start ${flags[@]+"${flags[@]}"}
 }
 _rex_server_start() { # <tailscale-state-before>
   [ -z "${CEL_TESTING:-}" ] || return 1
   cel_suite_fence "${CEL_REX_BIN:-rex}" || return 1
+  local words
+  words="$(_rex_server_start_argv "${1:-}")" || return 1
   local -a argv=()
-  mapfile -t argv < <(_rex_server_start_argv "${1:-}")
+  mapfile -t argv <<<"$words"
   ( _rex_close_leases
     exec "${argv[@]}" ) </dev/null
 }
@@ -1947,10 +1981,15 @@ rex_upgrade_round() {
   fi
   # The package restarts only its system units; a per-user server keeps the
   # old binary until it is restarted, which is done here, never mid-turn, and
-  # into a persistent server that serves the tailnet if the old one did.
+  # into a persistent server that serves the tailnet if the old one did. A
+  # rex.extra_listen that refuses the new server's start leaves the old one
+  # running rather than stopping it for a start that cannot happen.
   cur="$(_rex_server_instance || true)"
+  local why=""
   if [ -n "$cur" ] && [ "$cur" != "$old" ]; then
     restarted="the server had already restarted"
+  elif [ -n "$cur" ] && ! why="$(rex_extra_listen 2>&1 >/dev/null)"; then
+    restarted="cel did not restart the server - $why"
   else
     restarted="cel restarted the server"
     if [ -n "$cur" ]; then
