@@ -878,7 +878,14 @@ for _ in range(700):
     c.close()
 PY
   assert_eq "$(grep -vc '^401$\|^429$' "$T/codes")" 0 || { sort "$T/codes" | uniq -c; return 1; }
-  assert_eq "$(grep -c '^401$' "$T/codes")" 600 || { sort "$T/codes" | uniq -c; return 1; }
+  # The bound is every caller's on this host together, so a stray local one
+  # takes its share: on a shared box something probes every new listener
+  # (two requests with no token, seen landing on an idle proxy within two
+  # minutes), and 598 of these were 401s. The exact 600 is the unit test's
+  # (cel-proxy failed_auth_past_the_bound_is_bare_and_counted_once_per_minute);
+  # here: at most 600, all but a stray few, and the rest bare 429s.
+  local n401; n401="$(grep -c '^401$' "$T/codes")"
+  [ "$n401" -le 600 ] && [ "$n401" -ge 590 ] || { echo "$n401 401s, not 590-600"; sort "$T/codes" | uniq -c; return 1; }
   # A good token is still served.
   code="$(curl -s -o /dev/null -w '%{http_code}' -H "Authorization: Bearer $tok" -H 'content-type: application/json' \
     -d '{"model":"m1","max_tokens":5}' "http://127.0.0.1:$pport/v1/messages")"
