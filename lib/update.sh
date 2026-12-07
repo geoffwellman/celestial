@@ -28,29 +28,56 @@ _CEL_UPDATE=1
 # shellcheck source=lib/gateway.sh
 . "${BASH_SOURCE[0]%/*}/gateway.sh"   # gateway_refresh
 # shellcheck source=lib/rt.sh
-. "${BASH_SOURCE[0]%/*}/rt.sh"         # rt_build, rt_install, rt_ensure
+. "${BASH_SOURCE[0]%/*}/rt.sh"         # rt_build, rt_install_folder, rt_switch_hold, rt_ensure
 # shellcheck source=lib/boxguard.sh
 . "${BASH_SOURCE[0]%/*}/boxguard.sh"   # boxguard_wd_update_note
 
-# THE BOX NEVER RUNS A CHECKOUT WITHOUT ITS OWN RUNTIME (docs/runtime.md).
-# Right after the checkout moved from <previous>: build the Rust binaries for
-# the new commit and switch `current` to them. A failed build puts the
-# checkout back at <previous> and leaves `current` alone, then stops the
-# update with cargo's own last lines. What follows a switch is the reconcile
-# pass below, run by the code just installed.
-_update_runtime() { # <previous commit>
-  local rc=0
-  rt_build || rc=$?
-  case "$rc" in
-    2) return 0 ;; # this commit has no Rust runtime
-    0) rt_install "$(rt_checkout_commit)" && {
-         c_ok "runtime $(git -C "$CEL_ROOT" rev-parse --short HEAD) installed ($(rt_bin_dir))"
-         return 0
-       } ;;
-  esac
-  git -C "$CEL_ROOT" reset --hard -q "$1" || die "the runtime did not build, and the plane could not be put back at $1 - inspect above"
-  c_err "the runtime did not build, so the plane is back at $(git -C "$CEL_ROOT" rev-parse --short HEAD) and the runtime is unchanged - fix the cause above and rerun cel update"
-  return 1
+# THE BOX MOVES IN ONE STEP (docs/runtime.md). <target>'s runtime is built
+# first, from a copy of that commit (lib/rt.sh rt_build), and installed in its
+# own folder, while the checkout and `current` stay where they are: the
+# steward and every other command keep running on them however long the
+# build takes. Then, under the switch lock (rt_switch_hold, which waits for a
+# tick in flight), the checkout moves to <target> and `current` to its
+# folder, together. A build that fails moves nothing and says so; a switch
+# that fails puts the checkout back. A folder kept from before (a rollback,
+# or an update whose switch was refused) is switched to without building. A
+# <target> with no Rust runtime moves the checkout alone. What follows a
+# switch is the reconcile pass below, run by the code just installed.
+_update_move() { # <target commit> <ff|reset>
+  local target="$1" before here short rc=0
+  local -a move=(merge --ff-only -q "$target")
+  [ "$2" = ff ] || move=(reset --hard -q "$target")
+  before="$(git -C "$CEL_ROOT" rev-parse HEAD)"
+  here="$(git -C "$CEL_ROOT" rev-parse --short HEAD)"
+  short="$(git -C "$CEL_ROOT" rev-parse --short "$target")"
+  if [ ! -x "$(rt_bin_base)/$target/cel" ]; then
+    rt_build "$target" || rc=$?
+    [ "$rc" -ne 0 ] || rt_install_folder "$target" || rc=1
+    if [ "$rc" -eq 1 ]; then
+      c_err "the runtime for $short did not build, so nothing moved: the plane stays at $here and the installed runtime keeps running everything, the steward included - fix the cause above and rerun cel update"
+      return 1
+    fi
+  fi
+  rt_switch_hold || return 1
+  if [ "$(git -C "$CEL_ROOT" rev-parse HEAD)" != "$before" ] || [ -n "$(git -C "$CEL_ROOT" status --porcelain 2>/dev/null)" ]; then
+    rt_switch_release
+    c_err "the plane changed while the runtime for $short was built, so nothing moved - rerun cel update (the build is kept)"
+    return 1
+  fi
+  if ! git -C "$CEL_ROOT" "${move[@]}" {_RT_SWITCH_FD}>&-; then
+    rt_switch_release
+    c_err "could not move the plane to $short, so nothing moved - inspect above"
+    return 1
+  fi
+  if [ "$rc" -ne 2 ] && ! rt_switch "$target" {_RT_SWITCH_FD}>&-; then
+    git -C "$CEL_ROOT" reset --hard -q "$before" {_RT_SWITCH_FD}>&- \
+      || die "the runtime could not be switched to $short, and the plane could not be put back at $here - inspect above"
+    rt_switch_release
+    c_err "the runtime could not be switched to $short, so the plane is back at $here and the runtime is unchanged"
+    return 1
+  fi
+  rt_switch_release
+  [ "$rc" -eq 2 ] || c_ok "runtime $short installed ($(rt_bin_dir)) and switched in with the checkout"
 }
 
 # THE RECONCILE PASS (docs/runtime.md): every `cel update` ends its runtime
@@ -870,11 +897,12 @@ _update_rollback() {
   if [ -n "$prev" ]; then
     _update_require_pristine
     _update_disk_before_rollback "$prev" || return 1
-    git -C "$CEL_ROOT" reset --hard "$prev" -q || die "could not reset the plane to $prev"
-    # The kept folder for that commit, by rename: no network, no rebuild
-    # unless the folder was pruned. The pass runs in THIS process: the code
-    # rolled back to may predate it, and it knows the way back for the disk
-    # timers.
+    # The kept folder for that commit is switched to with the checkout, in
+    # one step: no network, no rebuild unless the folder was pruned (then it
+    # is built first, and a failed build moves nothing). The pass runs in
+    # THIS process: the code rolled back to may predate it, and it knows the
+    # way back for the disk timers.
+    _update_move "$prev" reset || return 1
     _update_reconcile || c_warn "rolled back to $(git -C "$CEL_ROOT" rev-parse --short HEAD), but its reconcile pass did not complete (see above) - finish with: cel setup"
     _update_reapply || die "rolled back to $prev but re-applying it failed - inspect above"
     c_ok "rolled back to $(git -C "$CEL_ROOT" rev-parse --short HEAD) (v$(cel_version))"
@@ -937,7 +965,7 @@ cmd_update() { # [--check [--agents] | --rollback | --components | --channel mai
   # path carry it.
   if [ "$(_update_channel)" = main ]; then
     git -C "$CEL_ROOT" fetch -q origin main 2>/dev/null || true
-    local n before_main
+    local n before_main target
     n="$(cel_commits_behind_main)"
     if [ "$n" -eq 0 ] 2>/dev/null; then
       c_ok "up to date with origin/main at $(cel_build_line)"
@@ -950,12 +978,16 @@ cmd_update() { # [--check [--agents] | --rollback | --components | --channel mai
       _update_finish "$crc"; return $?
     fi
     before_main="$(git -C "$CEL_ROOT" rev-parse HEAD)"
+    target="$(git -C "$CEL_ROOT" rev-parse -q --verify 'origin/main^{commit}')" \
+      && git -C "$CEL_ROOT" merge-base --is-ancestor HEAD "$target" \
+      || die "could not fast-forward to origin/main from $before_main - this checkout has diverged from main"
+    # The way back is recorded BEFORE the plane moves: an update killed right
+    # after the move must roll back to this commit, not the one before it. A
+    # move that then fails leaves it naming HEAD, which rolls back to nothing.
     mkdir -p "$(_update_dir)"
     printf '%s\n' "$before_main" >"$(_update_dir)/previous"
-    git -C "$CEL_ROOT" pull --ff-only -q origin main \
-      || die "could not fast-forward to origin/main from $before_main - this checkout has diverged from main"
+    _update_move "$target" ff || return 1
     c_ok "$n commits applied - now $(cel_build_line)"
-    _update_runtime "$before_main" || return 1
     _update_reconcile_fresh || crc=1
     _update_reapply || die "update landed but re-applying it failed - inspect above, or: cel update --rollback"
     _update_components_fresh ${agents[@]+"${agents[@]}"} || crc=$?
@@ -970,7 +1002,7 @@ cmd_update() { # [--check [--agents] | --rollback | --components | --channel mai
   fi
 
   git -C "$CEL_ROOT" fetch --tags -q 2>/dev/null || true
-  local inst avail before
+  local inst avail before target
   inst="$(cel_version)"
   avail="$(cel_latest_remote_version)"
   if [ -z "$avail" ]; then die "no release tags reachable on origin - cannot tell what to update to"; fi
@@ -984,14 +1016,15 @@ cmd_update() { # [--check [--agents] | --rollback | --components | --channel mai
   fi
 
   before="$(git -C "$CEL_ROOT" rev-parse HEAD)"
+  # The TAG, never origin/main: users track releases.
+  target="$(git -C "$CEL_ROOT" rev-parse -q --verify "v$avail^{commit}")" \
+    && git -C "$CEL_ROOT" merge-base --is-ancestor HEAD "$target" \
+    || die "could not fast-forward to v$avail from $before - this checkout has diverged from the releases"
+  # The way back first, as above.
   mkdir -p "$(_update_dir)"
   printf '%s\n' "$before" >"$(_update_dir)/previous"
-
-  # The TAG, never origin/main: users track releases.
-  git -C "$CEL_ROOT" merge --ff-only "v$avail" -q \
-    || die "could not fast-forward to v$avail from $before - this checkout has diverged from the releases"
+  _update_move "$target" ff || return 1
   c_ok "v$inst -> v$avail ($(git -C "$CEL_ROOT" rev-parse --short HEAD))"
-  _update_runtime "$before" || return 1
   _update_reconcile_fresh || crc=1
 
   _update_reapply || die "update landed but re-applying it failed - inspect above, or: cel update --rollback"

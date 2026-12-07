@@ -20,7 +20,7 @@ _urt_commit() { # <version> [file-to-add]
   git -C "$ROOT" tag "v$1"
 }
 
-_urt_fixture() { # -> T, ROOT, LOG, CARGO_LOG, A (installed commit), B (newest tag)
+_urt_fixture() { # -> T, ROOT, LOG, CARGO_LOG, A (installed commit), B (newest tag); URT_SEAM=1: the plane carries this checkout's bin/cel and lib/
   T="$(mktemp -d)"
   ROOT="$T/root"
   LOG="$T/log" CARGO_LOG="$T/cargo.log"
@@ -35,6 +35,11 @@ _urt_fixture() { # -> T, ROOT, LOG, CARGO_LOG, A (installed commit), B (newest t
   printf '[workspace]\n' >"$ROOT/rust/Cargo.toml"
   printf '[toolchain]\nchannel = "1.98.1"\n' >"$ROOT/rust/rust-toolchain.toml"
   printf '# Changelog\n' >"$ROOT/CHANGELOG.md"
+  if [ -n "${URT_SEAM:-}" ]; then
+    mkdir -p "$ROOT/bin"
+    cp "$_URT_REPO/bin/cel" "$ROOT/bin/cel"
+    cp -R "$_URT_REPO/lib" "$ROOT/lib"
+  fi
   _urt_commit 0.1.0
   A="$(git -C "$ROOT" rev-parse HEAD)"
   _urt_commit 0.2.0
@@ -43,16 +48,22 @@ _urt_fixture() { # -> T, ROOT, LOG, CARGO_LOG, A (installed commit), B (newest t
   git -C "$ROOT" push -q origin main --tags
   git -C "$ROOT" reset -q --hard v0.1.0
 
-  # The fake compiler: records how it was called and leaves three binaries
-  # that report the commit they were built for, and answer `disk` the way a
-  # runtime with `cel disk` does (usage, exit 2). rust/BREAK in the checkout
-  # makes it fail the way cargo does. It names the workspace for rt_cargo
-  # (locate-project) without counting that as a build.
+  # The fake compiler: records how it was called (and where the checkout was
+  # meanwhile) and leaves three binaries that report the commit they were
+  # built for, and answer `disk` the way a runtime with `cel disk` does
+  # (usage, exit 2). rust/BREAK in the built tree makes it fail the way cargo
+  # does. It names the workspace for rt_cargo (locate-project) without
+  # counting that as a build. URT_BUILD_GATE makes the build wait for that
+  # file (it touches <gate>.in once waiting). The binaries' `steward` is a
+  # tick: it waits for URT_TICK_GATE when set, then records in URT_TICKS the
+  # runtime it is and the commit the checkout is at as it ends.
   mkdir -p "$T/bin"
   cat >"$T/bin/cargo" <<'EOS'
 #!/usr/bin/env bash
 [ "$1" != locate-project ] || { printf '%s/Cargo.toml\n' "$PWD"; exit 0; }
 printf '%s|%s|%s|%s\n' "$PWD" "$CEL_BUILD_COMMIT" "$CARGO_TARGET_DIR" "$*" >>"$CARGO_LOG"
+git -C "$CEL_ROOT" rev-parse HEAD >>"$CARGO_LOG.checkout"
+[ -z "${URT_BUILD_GATE:-}" ] || { : >"$URT_BUILD_GATE.in"; until [ -e "$URT_BUILD_GATE" ]; do sleep 0.1; done; }
 if [ -e BREAK ]; then
   printf '   Compiling cel v0.0.0\nerror[E0425]: cannot find value `boom` in this scope\nerror: could not compile `cel`\n' >&2
   exit 101
@@ -61,8 +72,9 @@ out="$CARGO_TARGET_DIR/x86_64-unknown-linux-musl/release"
 mkdir -p "$out"
 # rust/NOSANDBOX: a runtime from before the sandbox units' jobs
 if [ -e NOSANDBOX ]; then sb='echo "cel: usage: cel version [--json]" >&2; exit 2'; else sb='echo "usage: cel $1" >&2; exit 2'; fi
+st='[ -z "$URT_TICK_GATE" ] || { : >"$URT_TICK_GATE.in"; until [ -e "$URT_TICK_GATE" ]; do sleep 0.1; done; }; echo "tick runtime='"$CEL_BUILD_COMMIT"' checkout=$(git -C "$CEL_ROOT" rev-parse HEAD)" >>"$URT_TICKS"; exit 0'
 for b in cel cel-watchdog cel-agent; do
-  printf '#!/bin/sh\ncase "$1" in\n  disk) echo "usage: cel disk <monitor|release-drain|drain|retire>" >&2; exit 2 ;;\n  sandbox-proxy|sandbox-lifecycle) %s ;;\nesac\necho %s %s\n' "$sb" "$b" "$CEL_BUILD_COMMIT" >"$out/$b"
+  printf '#!/bin/sh\ncase "$1" in\n  disk) echo "usage: cel disk <monitor|release-drain|drain|retire>" >&2; exit 2 ;;\n  sandbox-proxy|sandbox-lifecycle) %s ;;\n  steward) %s ;;\nesac\necho %s %s\n' "$sb" "$st" "$b" "$CEL_BUILD_COMMIT" >"$out/$b"
   chmod +x "$out/$b"
 done
 EOS
@@ -89,6 +101,11 @@ _urt_cleanup() {
 }
 _urt_current() { readlink "$XDG_DATA_HOME/cel/bin/current"; }
 _urt_builds() { grep -c . "$CARGO_LOG" || true; }
+_urt_wait_for() { # <file> -> 0 once it exists (at most 30s)
+  local i
+  for i in $(seq 1 300); do [ -e "$1" ] && return 0; sleep 0.1; done
+  return 1
+}
 
 test_update_rt_builds_installs_and_switches() {
   _urt_fixture || { _urt_cleanup; return 1; }
@@ -103,17 +120,22 @@ test_update_rt_builds_installs_and_switches() {
     assert_eq "$("$XDG_DATA_HOME/cel/bin/current/$b")" "$b $B" || { _urt_cleanup; return 1; }
   done
   [ -x "$XDG_DATA_HOME/cel/bin/$A/cel" ] || { echo "the previous runtime folder was not kept"; _urt_cleanup; return 1; }
-  # plain cargo, from rust/ (so rustup reads its toolchain file), in the build
-  # slot, its output in our cache - never inside the checkout
+  # plain cargo, from rust/ of a copy of the commit (so rustup reads its
+  # toolchain file), in the build slot, its output in our cache - never
+  # inside the checkout, which had not moved yet
   assert_eq "$(tail -1 "$CARGO_LOG")" \
-    "$ROOT/rust|$B|$XDG_CACHE_HOME/cel/target|build --release --locked --target x86_64-unknown-linux-musl --manifest-path Cargo.toml" \
+    "$XDG_CACHE_HOME/cel/rt-src/rust|$B|$XDG_CACHE_HOME/cel/target|build --release --locked --target x86_64-unknown-linux-musl --manifest-path Cargo.toml" \
     || { _urt_cleanup; return 1; }
+  assert_eq "$(tail -1 "$CARGO_LOG.checkout")" "$A" || { echo "the checkout moved before its runtime was built"; _urt_cleanup; return 1; }
   assert_eq "$(git -C "$ROOT" status --porcelain)" "" || { _urt_cleanup; return 1; }
   _urt_cleanup
 }
 
-test_update_rt_failed_build_resets_the_checkout_and_keeps_current() {
-  _urt_fixture || { _urt_cleanup; return 1; }
+# A FAILED BUILD MOVES NOTHING (backlog b58): the checkout never left the
+# installed commit while the new one built, both it and `current` stay where
+# they were, the failure is named, and the steward ticks on as before.
+test_update_rt_a_failed_build_moves_nothing_and_the_steward_runs_on() {
+  URT_SEAM=1 _urt_fixture || { _urt_cleanup; return 1; }
   git -C "$ROOT" checkout -q main 2>/dev/null || true
   git -C "$ROOT" reset -q --hard v0.2.0
   printf 'x\n' >"$ROOT/rust/BREAK"
@@ -128,9 +150,137 @@ test_update_rt_failed_build_resets_the_checkout_and_keeps_current() {
   assert_eq "$(git -C "$ROOT" rev-parse HEAD)" "$A" || { _urt_cleanup; return 1; }
   assert_eq "$(_urt_current)" "$A" || { _urt_cleanup; return 1; }
   assert_contains "$out" 'cannot find value `boom`' || { echo "$out"; _urt_cleanup; return 1; }
-  assert_contains "$out" 'back at' || { _urt_cleanup; return 1; }
+  assert_contains "$out" 'nothing moved' || { echo "$out"; _urt_cleanup; return 1; }
+  assert_eq "$(sort -u "$CARGO_LOG.checkout")" "$A" || { echo "the checkout moved while the runtime built"; _urt_cleanup; return 1; }
   # nothing after the build ran: no re-apply, no doctor
   assert_eq "$(cat "$LOG")" "" || { _urt_cleanup; return 1; }
+  export URT_TICKS="$T/ticks"
+  out="$("$ROOT/bin/cel" steward 2>&1)" || { echo "the steward was refused after a failed build: $out"; _urt_cleanup; return 1; }
+  assert_eq "$(cat "$URT_TICKS")" "tick runtime=$A checkout=$A" || { _urt_cleanup; return 1; }
+  _urt_cleanup
+}
+
+# THE STEWARD KEEPS TICKING THROUGH AN UPDATE (backlog b58): the new commit's
+# runtime is built from a copy of it while the checkout and `current` stay
+# put, so a tick during a slow build runs on the installed runtime, against
+# that runtime's own checkout, and succeeds; the next one runs on the new pair.
+test_update_rt_a_tick_during_a_slow_build_runs_on_the_installed_runtime() {
+  URT_SEAM=1 _urt_fixture || { _urt_cleanup; return 1; }
+  export URT_TICKS="$T/ticks" URT_BUILD_GATE="$T/build-go" CEL_UPDATE_INPROC=1
+  ( cmd_update >"$T/update.out" 2>&1; echo "$?" >"$T/update.rc" ) &
+  local upd=$! out rc=0
+  if ! _urt_wait_for "$URT_BUILD_GATE.in"; then
+    echo "the build never started"; cat "$T/update.out"
+    touch "$URT_BUILD_GATE"; wait "$upd"; _urt_cleanup; return 1
+  fi
+  out="$("$ROOT/bin/cel" steward 2>&1)" || rc=$?
+  touch "$URT_BUILD_GATE"
+  wait "$upd"
+  assert_eq "$rc" 0 || { echo "a tick during the build was refused: $out"; _urt_cleanup; return 1; }
+  assert_eq "$(cat "$URT_TICKS")" "tick runtime=$A checkout=$A" || { _urt_cleanup; return 1; }
+  assert_eq "$(cat "$T/update.rc")" 0 || { cat "$T/update.out"; _urt_cleanup; return 1; }
+  assert_eq "$(git -C "$ROOT" rev-parse HEAD)" "$B" || { _urt_cleanup; return 1; }
+  assert_eq "$(_urt_current)" "$B" || { _urt_cleanup; return 1; }
+  "$ROOT/bin/cel" steward >/dev/null 2>&1 || { echo "the tick after the update failed"; _urt_cleanup; return 1; }
+  assert_eq "$(tail -1 "$URT_TICKS")" "tick runtime=$B checkout=$B" || { _urt_cleanup; return 1; }
+  _urt_cleanup
+}
+
+# THE SWITCH IS ONE STEP (backlog b58): a tick in flight when the build ends
+# finishes on the pair it started with - the update waits for it before it
+# moves anything, then moves the checkout and `current` together.
+test_update_rt_the_switch_waits_for_a_tick_in_flight() {
+  URT_SEAM=1 _urt_fixture || { _urt_cleanup; return 1; }
+  export URT_TICKS="$T/ticks" URT_TICK_GATE="$T/tick-go" CEL_UPDATE_INPROC=1
+  "$ROOT/bin/cel" steward >"$T/tick.out" 2>&1 &
+  local tick=$! upd rc=0
+  _urt_wait_for "$URT_TICK_GATE.in" || { echo "the tick never started"; cat "$T/tick.out"; touch "$URT_TICK_GATE"; wait "$tick"; _urt_cleanup; return 1; }
+  ( cmd_update >"$T/update.out" 2>&1; echo "$?" >"$T/update.rc" ) &
+  upd=$!
+  _urt_wait_for "$XDG_DATA_HOME/cel/bin/$B/cel" || { echo "the new runtime was never installed"; touch "$URT_TICK_GATE"; wait "$tick" "$upd"; _urt_cleanup; return 1; }
+  sleep 1
+  local head cur
+  head="$(git -C "$ROOT" rev-parse HEAD)" cur="$(_urt_current)"
+  touch "$URT_TICK_GATE"
+  wait "$tick" || rc=$?
+  wait "$upd"
+  assert_eq "$head $cur" "$A $A" || { echo "the update moved while a tick ran"; _urt_cleanup; return 1; }
+  assert_eq "$rc" 0 || { cat "$T/tick.out"; _urt_cleanup; return 1; }
+  assert_eq "$(cat "$URT_TICKS")" "tick runtime=$A checkout=$A" || { _urt_cleanup; return 1; }
+  assert_eq "$(cat "$T/update.rc")" 0 || { cat "$T/update.out"; _urt_cleanup; return 1; }
+  assert_eq "$(git -C "$ROOT" rev-parse HEAD) $(_urt_current)" "$B $B" || { _urt_cleanup; return 1; }
+  _urt_cleanup
+}
+
+# ...and a tick that starts while the switch is under way waits for it, then
+# runs on the new pair: never the moved checkout's bash on the old runtime.
+test_update_rt_a_tick_that_starts_during_the_switch_runs_on_the_new_pair() {
+  URT_SEAM=1 _urt_fixture || { _urt_cleanup; return 1; }
+  export URT_TICKS="$T/ticks"
+  { rt_build "$B" && rt_install_folder "$B"; } >/dev/null 2>&1 || { echo "could not build $B"; _urt_cleanup; return 1; }
+  local f lk tick ran
+  f="$(rt_switch_lock_file)"
+  exec {lk}>>"$f" && flock -x "$lk" || { echo "could not take $f"; _urt_cleanup; return 1; }
+  "$ROOT/bin/cel" steward >"$T/tick.out" 2>&1 {lk}>&- &
+  tick=$!
+  sleep 1
+  ran="$(cat "$URT_TICKS" 2>/dev/null || true)"
+  git -C "$ROOT" merge --ff-only -q "$B" {lk}>&-
+  rt_switch "$B" {lk}>&-
+  exec {lk}>&-
+  wait "$tick" || { cat "$T/tick.out"; _urt_cleanup; return 1; }
+  assert_eq "$ran" "" || { echo "a tick ran while the switch was under way: $ran"; _urt_cleanup; return 1; }
+  assert_eq "$(cat "$URT_TICKS")" "tick runtime=$B checkout=$B" || { _urt_cleanup; return 1; }
+  _urt_cleanup
+}
+
+# A SKEW THAT LASTS IS NAMED ONCE (backlog b58): when the checkout and the
+# runtime stay apart for 15 minutes, a refused tick sends root one plain
+# warning saying why - not again while the cause is the same, again when it
+# changes, and afresh for the next skew once this one has cleared. The
+# failed-tick count's own notice, which cannot say why, stays quiet.
+test_update_rt_a_skew_over_15_minutes_warns_root_once_naming_why() {
+  _urt_fixture || { _urt_cleanup; return 1; }
+  source "$_URT_REPO/lib/steward_timer.sh"
+  _steward_timer_send() { printf '%s|%s\n' "$1" "$2" >>"$T/notices"; }
+  _urt_tick_at() { # <now> -> 0 when the tick was refused
+    ! ( CEL_RT_NOW="$1" rt_check_version steward ) >/dev/null 2>&1
+  }
+  _urt_notices() { if [ -e "$T/notices" ]; then grep -c . "$T/notices"; else echo 0; fi; }
+  local now dummy C
+  now="$(date +%s)"
+  git -C "$ROOT" reset -q --hard "$B" # moved by hand, with no cel update
+  _urt_tick_at "$now" && _urt_tick_at $((now + 600)) || { echo "a skewed tick ran"; _urt_cleanup; return 1; }
+  cmd_steward_failed "$T/fails"; cmd_steward_failed "$T/fails"; cmd_steward_failed "$T/fails"
+  assert_eq "$(_urt_notices)" 0 || { cat "$T/notices"; _urt_cleanup; return 1; }
+  _urt_tick_at $((now + 960))
+  assert_eq "$(_urt_notices)" 1 || { cat "$T/notices" 2>/dev/null; _urt_cleanup; return 1; }
+  assert_contains "$(cat "$T/notices")" "runtime-skew-${A:0:12}-${B:0:12}|steward: no tick has run for 16 minutes" || { cat "$T/notices"; _urt_cleanup; return 1; }
+  assert_contains "$(cat "$T/notices")" "no cel update is running" || { cat "$T/notices"; _urt_cleanup; return 1; }
+  _urt_tick_at $((now + 1260))
+  assert_eq "$(_urt_notices)" 1 || { echo "repeated while unchanged"; cat "$T/notices"; _urt_cleanup; return 1; }
+  # a cel update of this plane starts: a new cause, named
+  bash -c 'sleep 30; :' "$ROOT/bin/cel" update &
+  dummy=$!
+  sleep 0.3
+  _urt_tick_at $((now + 1500))
+  kill "$dummy" 2>/dev/null || true; wait "$dummy" 2>/dev/null || true
+  assert_eq "$(_urt_notices)" 2 || { cat "$T/notices"; _urt_cleanup; return 1; }
+  assert_contains "$(tail -1 "$T/notices")" "cel update (pid $dummy" || { cat "$T/notices"; _urt_cleanup; return 1; }
+  # it clears: the runtime catches up and the steward runs again
+  rt_ensure >/dev/null 2>&1 || { _urt_cleanup; return 1; }
+  ( CEL_RT_NOW=$((now + 1600)) rt_check_version steward ) || { echo "a tick was refused once the two matched"; _urt_cleanup; return 1; }
+  # the next skew is warned about afresh: a commit that does not build,
+  # checked out by hand, names its build's failure
+  printf 'x\n' >"$ROOT/rust/BREAK"
+  git -C "$ROOT" add -A; git -C "$ROOT" commit -qm 'does not build'
+  C="$(git -C "$ROOT" rev-parse HEAD)"
+  ! rt_ensure >/dev/null 2>&1 || { echo "a broken commit built"; _urt_cleanup; return 1; }
+  _urt_tick_at $((now + 1700)); _urt_tick_at $((now + 2700))
+  assert_eq "$(_urt_notices)" 3 || { cat "$T/notices"; _urt_cleanup; return 1; }
+  assert_contains "$(tail -1 "$T/notices")" "runtime-skew-${B:0:12}-${C:0:12}|" || { cat "$T/notices"; _urt_cleanup; return 1; }
+  assert_contains "$(tail -1 "$T/notices")" "the runtime build for ${C:0:12} failed" || { cat "$T/notices"; _urt_cleanup; return 1; }
+  assert_contains "$(tail -1 "$T/notices")" 'cannot find value `boom`' || { cat "$T/notices"; _urt_cleanup; return 1; }
   _urt_cleanup
 }
 
@@ -145,6 +295,29 @@ test_update_rt_rollback_switches_without_rebuilding() {
   assert_eq "$(git -C "$ROOT" rev-parse HEAD)" "$A" || { _urt_cleanup; return 1; }
   assert_eq "$(_urt_current)" "$A" || { _urt_cleanup; return 1; }
   assert_eq "$(_urt_builds)" "$n" || { echo "rollback ran cargo"; _urt_cleanup; return 1; }
+  _urt_cleanup
+}
+
+# The way back is recorded before the plane moves: an update killed right
+# after the move still rolls back to the commit it came from, never to the
+# one before the update before it.
+test_update_rt_an_update_killed_after_the_move_rolls_back_one_update() {
+  _urt_fixture || { _urt_cleanup; return 1; }
+  cmd_update >/dev/null 2>&1 || { _urt_cleanup; return 1; } # A -> B
+  git -C "$ROOT" checkout -q main 2>/dev/null || true
+  _urt_commit 0.3.0
+  local C rc=0 out
+  C="$(git -C "$ROOT" rev-parse HEAD)"
+  git -C "$ROOT" push -q origin main --tags
+  git -C "$ROOT" reset -q --hard "$B"
+  ( eval "_urt_real_move() $(declare -f _update_move | tail -n +2)"
+    _update_move() { _urt_real_move "$@"; exit 9; } # killed right after it
+    cmd_update ) >/dev/null 2>&1 || rc=$?
+  assert_eq "$rc" 9 || { _urt_cleanup; return 1; }
+  assert_eq "$(git -C "$ROOT" rev-parse HEAD) $(_urt_current)" "$C $C" || { _urt_cleanup; return 1; }
+  out="$(cmd_update --rollback 2>&1)" || { echo "$out"; _urt_cleanup; return 1; }
+  assert_eq "$(git -C "$ROOT" rev-parse HEAD)" "$B" || { echo "rolled back past the update it undoes"; _urt_cleanup; return 1; }
+  assert_eq "$(_urt_current)" "$B" || { _urt_cleanup; return 1; }
   _urt_cleanup
 }
 
@@ -232,7 +405,7 @@ test_update_rt_without_cargo_fails_and_resets_once_a_command_is_ported() {
   assert_eq "$rc" 1 || { echo "$out"; _urt_cleanup; return 1; }
   assert_eq "$(git -C "$ROOT" rev-parse HEAD)" "$A" || { _urt_cleanup; return 1; }
   assert_contains "$out" "cargo not found: run cel setup" || { echo "$out"; _urt_cleanup; return 1; }
-  assert_contains "$out" "back at" || { _urt_cleanup; return 1; }
+  assert_contains "$out" "nothing moved" || { _urt_cleanup; return 1; }
   assert_eq "$(_urt_current)" "$A" || { _urt_cleanup; return 1; }
   _urt_cleanup
 }
@@ -324,12 +497,18 @@ test_update_rt_cache_recompiles_only_after_another_checkout_built() {
 # A checkout put back at the same path with old mtimes (cp -p, rsync -a, an
 # archive) and another commit: the path is the recorded one, and cargo sees
 # files older than its last compile. The commit is not, so the workspace's
-# crates are compiled again from what is there now.
+# crates are compiled again from what is there now. (`cel update` builds from
+# its own copy, rt_src_dir; the suite builds a checkout in place, like this.)
+_urt_plane_build() {
+  ( cd "$ROOT/rust" && CEL_BUILD_COMMIT="$(git -C "$ROOT" rev-parse HEAD)" CARGO_TARGET_DIR="$XDG_CACHE_HOME/cel/target" \
+      rt_cargo build --quiet --release --locked --target x86_64-unknown-linux-musl --manifest-path Cargo.toml )
+}
 test_update_rt_cache_recompiles_a_same_path_checkout_at_another_commit() {
   _urt_cargo_fixture || { _urt_cleanup; return 1; }
+  _urt_plane_build || { _urt_cleanup; return 1; }
   git -C "$ROOT" checkout -q --detach "$W"
   find "$ROOT/rust" -type f -exec touch -d '1 hour ago' {} +
-  rt_build || { _urt_cleanup; return 1; }
+  _urt_plane_build || { _urt_cleanup; return 1; }
   assert_eq "$("$XDG_CACHE_HOME/cel/target/x86_64-unknown-linux-musl/release/cel")" "cel $W wip" || { _urt_cleanup; return 1; }
   _urt_cleanup
 }
@@ -550,7 +729,7 @@ test_update_rt_units_left_on_an_old_runtime_are_restarted_once_by_the_next_updat
   git -C "$ROOT" add -A
   git -C "$ROOT" commit -qm later
   c2="$(git -C "$ROOT" rev-parse HEAD)"
-  _update_runtime "$c1" >/dev/null 2>&1 || { _urt_cleanup; return 1; } # ...and the update died here
+  rt_ensure >/dev/null 2>&1 || { _urt_cleanup; return 1; } # ...and the update died here
   assert_eq "$(_urt_current)" "$c2" || { _urt_cleanup; return 1; }
   : >"$URT_SYSTEMCTL_LOG"
   out="$(cmd_update 2>&1)" || rc=$?
