@@ -25,10 +25,12 @@ concurrency:
 # slow suite can no longer get the scans cancelled. None of them runs on the
 # nightly schedule; that is the every-ref job's alone.
 #
-# THE SUITE RUNS AS FOUR SHARDS SIDE BY SIDE (tests/run.sh --shard i/4), not
-# as one job: whole, it had grown to 35-40 minutes against a 45-minute limit.
-# `plan` checks that the four parts together are the whole suite, each file
-# once, before any of them starts; `runtime` builds the Rust runtime the shards
+# THE SUITE RUNS AS SIX SHARDS SIDE BY SIDE (tests/run.sh --shard i/6), not
+# as one job: whole, it had grown to 35-40 minutes against a 45-minute limit,
+# and at four shards the slowest took 14-16 minutes. `plan` checks that the
+# parts together are the whole suite, each file once, and that no other
+# test file under tests/ is left out of them (tests/run.sh --check-shards),
+# before any of them starts; `runtime` builds the Rust runtime the shards
 # share once; `dash` builds the dashboard and runs the HTTP regressions once.
 # "Regression suite" is now the job that gathers them, and it is red unless
 # every one of them passed - a failed or cancelled shard included.
@@ -57,20 +59,10 @@ jobs:
       - name: Every test file in exactly one shard
         id: plan
         env:
-          SHARDS: 4
+          SHARDS: 6
         run: |
           set -euo pipefail
-          bash tests/run.sh --list | LC_ALL=C sort > "$RUNNER_TEMP/all"
-          : > "$RUNNER_TEMP/parts"
-          for i in $(seq 1 "$SHARDS"); do
-            echo "shard $i/$SHARDS:"
-            bash tests/run.sh --shard "$i/$SHARDS" --list | tee -a "$RUNNER_TEMP/parts" | sed 's/^/  /'
-          done
-          dup="$(LC_ALL=C sort "$RUNNER_TEMP/parts" | uniq -d)"
-          [ -z "$dup" ] || { echo "in more than one shard:"; echo "$dup"; exit 1; }
-          LC_ALL=C sort "$RUNNER_TEMP/parts" | diff -u "$RUNNER_TEMP/all" - \
-            || { echo "the shards are not the whole suite (- missing, + extra)"; exit 1; }
-          echo "$(wc -l < "$RUNNER_TEMP/all") files, each in exactly one of $SHARDS shards"
+          bash tests/run.sh --check-shards "$SHARDS"
           echo "count=$SHARDS" >> "$GITHUB_OUTPUT"
           echo "shards=[$(seq -s, 1 "$SHARDS")]" >> "$GITHUB_OUTPUT"
 
@@ -151,11 +143,12 @@ jobs:
     needs: [plan, runtime]
     if: github.event_name != 'schedule'
     runs-on: ubicloud-standard-2
-    # Measured 9-14 minutes each (Dec 2026, two files at a time, balanced by
-    # tests/shard-times.txt, longest file first). The floor is guard.test.sh,
-    # 10-13 minutes on its own; about twice that, so a slow runner passes and
-    # a hung one does not sit for the 6-hour default.
-    timeout-minutes: 25
+    # Measured 7-9 minutes each (Dec 2026, six shards, two files at a time,
+    # balanced by tests/shard-times.txt, longest file first; guard's cases
+    # are split over tests/guard-*.test.sh so no one file sets the floor).
+    # About twice that, so a slow runner passes and a hung one does not sit
+    # for the 6-hour default.
+    timeout-minutes: 20
     strategy:
       # every shard reports, so one red run shows every failure
       fail-fast: false
@@ -207,11 +200,13 @@ jobs:
       # Only the docker sandbox tests use this image, within their 120 s limit
       # (tests/lib/sandbox-image.sh: tagged by the content of
       # docker/sandbox-base/, labelled cel.test=true, never pushed), so only
-      # the shard holding them builds it.
+      # a shard holding one builds it - one that uses that file directly or
+      # through any helper under tests/ that does (tests/run.sh --using).
       - name: Prebuild the sandbox image (when this shard uses it)
         run: |
-          files="$(bash tests/run.sh --shard "$PART" --list | sed 's|^|tests/|')"
-          if grep -lq 'sandbox-image\.sh' $files; then
+          users="$(bash tests/run.sh --shard "$PART" --list --using tests/lib/sandbox-image.sh)"
+          if [ -n "$users" ]; then
+            echo "used by: $users" | paste -sd' '
             CEL_ROOT="$PWD" bash -c '. tests/lib/sandbox-image.sh && sandbox_image_build /dev/stderr && sandbox_image_tag'
           else
             echo "no test in shard $PART uses the sandbox image"

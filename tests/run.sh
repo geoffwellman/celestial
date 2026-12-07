@@ -8,6 +8,12 @@
 #   tests/run.sh --no-lock    run without queueing behind other suites
 #   tests/run.sh --shard 2/4  run the second of four disjoint parts (CI's jobs)
 #   tests/run.sh --list       print the files a run would take, run nothing
+#   tests/run.sh --check-shards 4
+#                             check that every test file is in exactly one of
+#                             four parts, or says how else it runs; run nothing
+#   tests/run.sh --using tests/lib/x.sh
+#                             take only the files that use tests/lib/x.sh,
+#                             directly or through a helper that does
 #
 # A file that fails to source is reported as a failure, never skipped: a suite
 # that can silently run nothing is worse than no suite at all.
@@ -70,7 +76,7 @@ _suite_args=()
 for _suite_a in "$@"; do
   case "$_suite_a" in
     --offload) _suite_offload=1 ;;
-    --list) _suite_list=1; _suite_args+=("$_suite_a") ;;
+    --list|--check-shards|--check-shards=*) _suite_list=1; _suite_args+=("$_suite_a") ;;
     *) _suite_args+=("$_suite_a") ;;
   esac
 done
@@ -114,7 +120,7 @@ _suite_clear_caller_env() {
 # the steward can tell that agent its run is holding the box.
 _suite_caller_me="${CEL_INBOX_ME:-}" _suite_caller_ws="${CEL_INBOX_WS:-}"
 _suite_clear_caller_env
-FILTER="" FILE_FILTER="" NO_LOCK=0 LIST_ONLY=0 SHARD_I=0 SHARD_N=0
+FILTER="" FILE_FILTER="" NO_LOCK=0 LIST_ONLY=0 SHARD_I=0 SHARD_N=0 CHECK_N=0 USING=""
 _suite_shard_spec() { # <i/n>
   case "$1" in
     [1-9]*/[1-9]*) SHARD_I="${1%%/*}" SHARD_N="${1#*/}" ;;
@@ -125,12 +131,20 @@ _suite_shard_spec() { # <i/n>
     echo "--shard takes <i>/<n> with 1 <= i <= n, not '$1'" >&2; exit 2
   fi
 }
+_suite_check_spec() { # <n>
+  case "$1" in ''|0*|*[!0-9]*) echo "--check-shards takes a number of shards, not '$1'" >&2; exit 2 ;; esac
+  CHECK_N="$1"
+}
 while [ "$#" -gt 0 ]; do
   case "$1" in
     --no-lock) NO_LOCK=1 ;;
     --list) LIST_ONLY=1 ;;
     --shard) shift; _suite_shard_spec "${1:-}" ;;
     --shard=*) _suite_shard_spec "${1#--shard=}" ;;
+    --check-shards) shift; _suite_check_spec "${1:-}" ;;
+    --check-shards=*) _suite_check_spec "${1#--check-shards=}" ;;
+    --using) shift; USING="${1:-}" ;;
+    --using=*) USING="${1#--using=}" ;;
     *.test.sh) FILE_FILTER="$(basename "$1")" ;;
     *) FILTER="$1" ;;
   esac
@@ -176,6 +190,88 @@ _suite_shard_of() { # <n> <file basename>... -> "<part>\t<file>" per file
     }'
 }
 
+# EVERY TEST FILE RUNS IN CI, OR SAYS HERE HOW IT RUNS. The parts are made of
+# tests/*.test.sh; a test written any other way - another name, another
+# folder, another language - would be in no part, never run, and nothing
+# would say so. So `--check-shards <n>` (CI's first job) fails on any file
+# under tests/ that is not a part's file, not a helper (in tests/lib/ or
+# tests/fixtures/, and not named like a test), and not named below - a
+# folder by its trailing slash - with how it does run.
+_SUITE_NOT_SHARDED='
+run.sh                 the runner
+shard-times.txt        the seconds the parts are balanced by
+claude-idle.test.py    run by claude-idle.test.sh
+claude-idle-native.py  opt-in, by hand: a real installed Claude (see its header)
+http-server.test.mjs   run by http-server.test.sh, and by the CI dashboard job
+docker-keep.smoke.sh   opt-in, by hand: a real docker daemon (see its header)
+live/                  opt-in, by hand: live providers
+manual/                by hand (docs/sandboxes.md)
+'
+_suite_not_sharded() { # <path under tests/> -> 0 when _SUITE_NOT_SHARDED names it or a folder it is in
+  local p rest
+  while read -r p rest; do
+    case "$p" in
+      '') ;;
+      */) [[ "$1" == "$p"* ]] && return 0 ;;
+      *) [ "$1" = "$p" ] && return 0 ;;
+    esac
+  done <<<"$_SUITE_NOT_SHARDED"
+  return 1
+}
+_suite_check_shards() { # <n> -> 0 when the n parts are the whole suite, each file once, and every other test file says how it runs
+  local n="$1" i part parts="" rc=0 f rel found
+  # each part exactly as a shard job takes it (`--shard i/n`), so the parts
+  # checked are the parts run
+  for i in $(seq 1 "$n"); do
+    part="$(bash "$CEL_ROOT/tests/run.sh" --shard "$i/$n" --list)" || rc=1
+    printf 'shard %s/%s:\n' "$i" "$n"
+    [ -z "$part" ] || { sed 's/^/  /' <<<"$part"; parts+="$part"$'\n'; }
+  done
+  found="$(printf '%s' "$parts" | LC_ALL=C sort | uniq -d)"
+  [ -z "$found" ] || { printf 'in more than one shard:\n%s\n' "$found"; rc=1; }
+  if ! found="$(diff <(printf '%s\n' "${FILES[@]##*/}" | LC_ALL=C sort) <(printf '%s' "$parts" | LC_ALL=C sort))"; then
+    printf 'the shards are not the whole suite (< in none, > not a test file):\n%s\n' "$found"; rc=1
+  fi
+  while IFS= read -r -d '' f; do
+    rel="${f#"$CEL_ROOT/tests/"}"
+    case "$rel" in */*) ;; *.test.sh) continue ;; esac
+    case "$rel" in
+      lib/*|fixtures/*)
+        case "${rel##*/}" in *.test.*|*_test.*|test_*|*.spec.*|*.smoke.*) ;; *) continue ;; esac ;;
+    esac
+    _suite_not_sharded "$rel" && continue
+    printf 'tests/%s is in no shard: name it tests/<name>.test.sh, or say how it runs in tests/run.sh (_SUITE_NOT_SHARDED)\n' "$rel"
+    rc=1
+  done < <(find "$CEL_ROOT/tests" -name __pycache__ -prune -o ! -type d -print0 | LC_ALL=C sort -z)
+  [ "$rc" -ne 0 ] || printf '%s files, each in exactly one of %s shards; every other file under tests/ says how it runs\n' \
+    "${#FILES[@]}" "$n"
+  return "$rc"
+}
+
+# A TEST CAN NEED SOMETHING BUILT BEFORE IT RUNS: CI builds the sandbox image
+# only in the shard that uses it (.github/workflows/ci.yml). A test reaches
+# such a file directly or through a helper that does, at any depth, so
+# `--using <file>` keeps the files that name it, or name any helper under
+# tests/ (a file that is not tests/*.test.sh) that reaches it. By name: a
+# file that merely mentions one is kept too, which costs a build, never a
+# test without what it needs.
+_suite_using() { # <path> - the basenames that reach it: its own, then every helper's that does, one per line
+  local target="$1" f grown=1
+  local -a helpers=() pats=(-e "${1##*/}")
+  local -A held=([$target]=1)
+  while IFS= read -r -d '' f; do
+    [[ "$f" == "$CEL_ROOT/tests/"*.test.sh && "${f%/*}" == "$CEL_ROOT/tests" ]] || helpers+=("$f")
+  done < <(find "$CEL_ROOT/tests" -name __pycache__ -prune -o ! -type d -print0)
+  while [ "$grown" -eq 1 ]; do
+    grown=0
+    for f in "${helpers[@]}"; do
+      [ -z "${held[$f]:-}" ] && grep -qF "${pats[@]}" "$f" 2>/dev/null || continue
+      held[$f]=1; pats+=(-e "${f##*/}"); grown=1
+    done
+  done
+  printf '%s\n' "${pats[@]}" | grep -vx -- -e
+}
+
 FILES=()
 for f in "$CEL_ROOT"/tests/*.test.sh; do [ -f "$f" ] && FILES+=("$f"); done
 if [ "$SHARD_N" -gt 0 ]; then
@@ -205,9 +301,30 @@ if [ -n "$FILE_FILTER" ]; then
     exit 1
   fi
 fi
+if [ -n "$USING" ]; then
+  case "$USING" in /*) ;; *) USING="$CEL_ROOT/$USING" ;; esac
+  [ -f "$USING" ] || { echo "--using takes a file in this checkout, not '$USING'" >&2; exit 2; }
+  _suite_pats=()
+  while IFS= read -r _suite_n; do _suite_pats+=(-e "$_suite_n"); done < <(_suite_using "$USING")
+  _suite_kept=()
+  for f in "${FILES[@]}"; do grep -qF "${_suite_pats[@]}" "$f" && _suite_kept+=("$f"); done
+  FILES=("${_suite_kept[@]}")
+  unset _suite_pats _suite_n _suite_kept
+  # a run that runs nothing would pass while testing nothing; a list says so by being empty
+  if [ "${#FILES[@]}" -eq 0 ] && [ "$LIST_ONLY" -eq 0 ]; then
+    echo "no test file in this run uses ${USING#"$CEL_ROOT/"}" >&2; exit 1
+  fi
+fi
+if [ "$CHECK_N" -gt 0 ]; then
+  if [ "$SHARD_N" -gt 0 ] || [ -n "$FILE_FILTER$FILTER$USING" ]; then
+    echo "--check-shards checks the whole suite: it takes no --shard, --using or filter" >&2; exit 2
+  fi
+  _suite_check_shards "$CHECK_N"; exit
+fi
 # --list answers before the lock: it starts nothing for the box to queue on
 if [ "$LIST_ONLY" -eq 1 ]; then
-  printf '%s\n' "${FILES[@]##*/}"; exit 0
+  [ "${#FILES[@]}" -eq 0 ] || printf '%s\n' "${FILES[@]##*/}"
+  exit 0
 fi
 # LONGEST FIRST: the slowest file tests/shard-times.txt names starts at once,
 # not last with nothing left to run beside it. Names break ties, so with no

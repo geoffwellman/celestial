@@ -139,7 +139,7 @@ _RN_GUARD_PAIRS=(
   'cel preview widget#3 --qa browser|cel serve preview widget#3 --qa browser'
   'cel promote demo|cel spike promote demo'
 )
-_rn_ws() { # a workspace with a team dir, as tests/guard.test.sh's _team_ws
+_rn_ws() { # a workspace with a team dir, as tests/lib/guard-fixture.sh's _team_ws
   T="$(mktemp -d)"
   mkdir -p "$T/repos/widget/.git" "$T/.cel/teams/login" "$T/.cel/solo/widget/x" "$T/.cel/products/widget/lead"
   printf 'name: alpha\nrepos:\n  - name: widget\n' > "$T/workspace.yaml"

@@ -770,7 +770,7 @@ option nor a `dbg://`, `|` or `!` URI (`dist/filesystem/callerPath.js` lines
 target preflight refuses anything but a regular file (line 132662,
 `digestFile`'s `isFile()` check, reached from line 132187). A program
 reaches rizin only through `command`, which is judged. A REA bump past
-6.10.1 must re-read this: `tests/guard.test.sh` fails when the pin moves.
+6.10.1 must re-read this: `tests/guard-messages.test.sh` fails when the pin moves.
 The call is recognised however the runtime spells it (`mcp__rea__<tool>` in
 claude and pi, `mcp__rea_<tool>` in omp, `mcp_rea_<tool>` in agy,
 `rea_<tool>` in OpenCode) and through agy's by-name `call_mcp_tool`; pi's
