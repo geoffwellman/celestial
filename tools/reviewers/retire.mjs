@@ -433,9 +433,18 @@ function piFooterCwd(line, cwd) {
 // terminal's width (the composer rules', which Pi draws across it), and the
 // block this checkout's directory would add - ` 📁 <dir>` and a separator,
 // five columns and the directory, in every form the extension may show it -
-// wider than what is left. Any other prefix, separator or segment, a second
-// row, a character whose width is not known, or a directory that is not
-// this checkout's as the extension renders it (formatDirectoryPath: the git
+// wider than what is left. (That cost is the default palette's and compact
+// density's; a custom palette can merge the block into a neighbour's and cozy
+// density widens it, and either only makes the drop harder to prove.) But
+// the tools segment - a running tool, a prompt, a streaming turn - outlives
+// the directory only while it fits: a long tool name or prompt title is
+// dropped too, and a busy pane then draws this very row. So a row without
+// its directory proves nothing about a turn: it needs the native inspect
+// handshake's own answer (idle, no turn active, no SDK work pending) - none
+// is refused - and at least 13 spare columns, so that `💭 thinking` would
+// have shown. Any other prefix, separator or segment, a second row, a
+// character whose width is not known, or a directory that is not this
+// checkout's as the extension renders it (formatDirectoryPath: the git
 // root's name and the path under it, else `~`-relative inside HOME; only the
 // last three components) is an unknown footer.
 const STATUSLINE_SEP = '\ue0b4';
@@ -474,7 +483,12 @@ function statuslineDirectories(cwd) {
   }
   return forms;
 }
-function statuslineFooter(footer, cwd, columns) {
+// The native inspect answer a row without its directory needs is not there
+// yet in the preflight snapshot: the handshake comes next, and every later
+// snapshot - the ones a retirement rests on - checks the row again with it.
+const NATIVE_INSPECT_FOLLOWS = Symbol('native inspect follows');
+const STATUSLINE_TOOLS_SPARE = 13;
+function statuslineFooter(footer, cwd, columns, native) {
   const [row, ...statuses] = footer;
   requireProof(statuses.length <= 2 && !statuses.some(line => line.startsWith('░▒▓')) && row.startsWith('░▒▓') && row.endsWith(STATUSLINE_SEP) && row.length > 4, 'unknown_pi_footer');
   const segments = [];
@@ -492,13 +506,19 @@ function statuslineFooter(footer, cwd, columns) {
     requireProof(!cwd || statuslineDirectories(cwd).includes(dir), 'unknown_pi_footer');
   } else {
     const width = statuslineWidth(row);
-    requireProof(count('🧠 ') === 0 && count('🕒 ') === 0 && width <= columns
+    requireProof(count('🧠 ') === 0 && count('🕒 ') === 0 && width + STATUSLINE_TOOLS_SPARE <= columns
       && (!cwd || statuslineDirectories(cwd).every(dir => width + 5 + statuslineWidth(dir) > columns)), 'unknown_pi_footer');
+    if (native !== NATIVE_INSPECT_FOLLOWS) {
+      requireProof(object(native) && ['is_idle', 'native_turn_active', 'sdk_pending'].every(key => typeof native[key] === 'boolean'), 'unknown_pi_footer');
+      requireProof(native.is_idle && !native.native_turn_active && !native.sdk_pending, 'unsettled_terminal_tail', 'protected');
+    }
   }
   requireProof(!statuses.some(line => PI_BUSY.test(line)), 'unsettled_terminal_tail', 'protected');
 }
 
-export function emptyComposer(capture, cwd) {
+// <native>: the native inspect handshake's validated response, which a
+// pi-statusline row without its directory needs (see above).
+export function emptyComposer(capture, cwd, native) {
   requireProof(object(capture) && capture.eof === true && typeof capture.content === 'string' && Number.isInteger(capture.total) && capture.total >= 0 && capture.total <= 983040 && Buffer.byteLength(capture.content) === capture.total, 'incomplete_terminal_capture');
   const text = capture.content.replace(/\x1b\[[0-?]*[ -/]*[@-~]/g, '').replace(/\r/g, '');
   const lines = text.split('\n');
@@ -512,7 +532,7 @@ export function emptyComposer(capture, cwd) {
   if (footer.length > 0 && footer[0].startsWith('░▒▓')) {
     // Pi draws both rules across the terminal: their length is its width
     const rule = lines[bottom].trimEnd();
-    statuslineFooter(footer, cwd, lines[top].trimEnd() === rule && /^─+$/.test(rule) ? rule.length : NaN);
+    statuslineFooter(footer, cwd, lines[top].trimEnd() === rule && /^─+$/.test(rule) ? rule.length : NaN, native);
   } else {
     requireProof(footer.length >= 2 && footer.length <= 3 && (!cwd || piFooterCwd(footer[0], cwd)) && PI_STATS_LINE.test(footer[1]), 'unknown_pi_footer');
     // The cwd and stats lines are proven above, each in Pi's own shape; what
@@ -1019,7 +1039,8 @@ export async function retire(options) {
     const processInfo = rex(['block', 'call', 'process', '{}', ...blockTarget(r)]);
     requireProof(processInfo.child?.pid === r.pid && processInfo.foreground?.pid === r.pid, 'rex_foreground_repurposed', 'protected');
     const capture = rex(['block', 'call', 'format', '{"format":"text","trim":true,"unwrap":true,"max_bytes":983040}', ...blockTarget(r)]);
-    emptyComposer(capture, r.cwd);
+    const idleProof = inspect ? inspect.response : NATIVE_INSPECT_FOLLOWS;
+    emptyComposer(capture, r.cwd, idleProof);
     const round = durableRound(r, remote);
     const nativePath = r.agent_session.value;
     requireProof(nativePath.startsWith(`${env.PI_CODING_AGENT_DIR}/sessions/`), 'native_path_outside_launch_root');
@@ -1030,7 +1051,7 @@ export async function retire(options) {
     const tasks = taskMetadata(r.cwd, parsed, r.pid, taskCutoff);
     const latestProcess = rex(['block', 'call', 'process', '{}', ...blockTarget(r)]);
     requireProof(latestProcess.child?.pid === r.pid && latestProcess.foreground?.pid === r.pid, 'rex_foreground_repurposed', 'protected');
-    emptyComposer(rex(['block', 'call', 'format', '{"format":"text","trim":true,"unwrap":true,"max_bytes":983040}', ...blockTarget(r)]), r.cwd);
+    emptyComposer(rex(['block', 'call', 'format', '{"format":"text","trim":true,"unwrap":true,"max_bytes":983040}', ...blockTarget(r)]), r.cwd, idleProof);
     const count = command('bash', [path.join(env.CEL_ROOT, 'bin/cel'), 'inbox', 'count', '--for', agent, '--all-workspaces', '--workspace', wsname], { json: false }).trim();
     requireProof(/^\d+$/.test(count), 'unknown_mailbox_count');
     requireProof(count === '0', 'pending_reviewer_mail', 'protected');

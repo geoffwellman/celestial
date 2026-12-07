@@ -331,7 +331,10 @@ test('every pi-statusline footer of this checkout is recognized, nothing else is
 // time, thinking level, then the directory - so an idle reviewer's 80-column
 // pane shows no directory (fixtures/pi-1.8.0-statusline-narrow-idle-footer.txt
 // is a real one). That row is 49 columns; the directory's block would add five
-// and the directory, here the git root's name.
+// and the directory, here the git root's name. A busy pane whose tool or
+// prompt is too long to fit draws the same row, so only the native inspect
+// handshake's answer proves it idle.
+const idle = { is_idle: true, native_turn_active: false, sdk_pending: false };
 test('the narrow pi-statusline footer of a live idle Pi 1.8.0 pane is recognized', () => {
   const real = fs.readFileSync(new URL('./fixtures/pi-1.8.0-statusline-narrow-idle-footer.txt', import.meta.url), 'utf8');
   const live = (text = real) => {
@@ -346,12 +349,18 @@ test('the narrow pi-statusline footer of a live idle Pi 1.8.0 pane is recognized
       return checkout;
     };
     const checkout = repo('widget-pr-7.round.fixture01'); // 49 + 5 + 27 = 81 columns: dropped
-    assert.equal(typeof emptyComposer(live(), checkout), 'string');
+    assert.equal(typeof emptyComposer(live(), checkout, idle), 'string');
     // a directory that would have fit (80 columns) was not dropped for width
-    refusal(() => emptyComposer(live(), repo('widget-pr-7.round.fixture1')), 'unknown_pi_footer');
-    refusal(() => emptyComposer(live(real.replace('\n\n', '\nPlease wait\n')), checkout), 'unsent_composer_draft', 'protected');
-    refusal(() => emptyComposer({ ...live(), eof: false }, checkout), 'incomplete_terminal_capture');
-    refusal(() => emptyComposer(live(real.replace(`${'\ue0b4'}\n🔌`, '\n🔌')), checkout), 'unknown_pi_footer'); // row cut off
+    refusal(() => emptyComposer(live(), repo('widget-pr-7.round.fixture1'), idle), 'unknown_pi_footer');
+    refusal(() => emptyComposer(live(real.replace('\n\n', '\nPlease wait\n')), checkout, idle), 'unsent_composer_draft', 'protected');
+    refusal(() => emptyComposer({ ...live(), eof: false }, checkout, idle), 'incomplete_terminal_capture');
+    refusal(() => emptyComposer(live(real.replace(`${'\ue0b4'}\n🔌`, '\n🔌')), checkout, idle), 'unknown_pi_footer'); // row cut off
+    // the same row, drawn by a pane whose tool or prompt did not fit either
+    refusal(() => emptyComposer(live(), checkout), 'unknown_pi_footer'); // no inspect answer
+    refusal(() => emptyComposer(live(), checkout, { is_idle: true }), 'unknown_pi_footer'); // an incomplete one
+    for (const busy of [{ is_idle: false }, { native_turn_active: true }, { sdk_pending: true }]) {
+      refusal(() => emptyComposer(live(), checkout, { ...idle, ...busy }), 'unsettled_terminal_tail', 'protected');
+    }
   } finally {
     fs.rmSync(parent, { recursive: true, force: true });
   }
@@ -374,8 +383,12 @@ test('a pi-statusline row without the directory is recognized only as the drop a
       [row(head, '🌿 review-widget ⇡1', ctx)],
       [row(head, git, ctx), '🔌  bg ⬆ v2.6.10 /bg-update', 'ci: green'],
     ];
-    for (const lines of accepted) assert.equal(typeof emptyComposer(pane(lines), checkout), 'string', lines.join('\n'));
+    for (const lines of accepted) assert.equal(typeof emptyComposer(pane(lines), checkout, idle), 'string', lines.join('\n'));
+    // 13 spare columns, enough for `💭 thinking`, at the least
+    const narrow = n => pane([row(head, git, ctx)], { top: '─'.repeat(n), bottom: '─'.repeat(n) });
+    assert.equal(typeof emptyComposer(narrow(62), checkout, idle), 'string');
     const unknown = [
+      narrow(61), // 12 spare columns: a streaming turn's `💭 thinking` would have been dropped too
       pane([row(`${head} 🧠 low`, git, ctx)]), // the thinking level goes before the directory
       pane([row(head, git, `${ctx} 🕒 12:34`)]), // and so does the time
       pane([row('🤖 m', git, ctx)]), // this checkout's directory would have fit
@@ -383,13 +396,15 @@ test('a pi-statusline row without the directory is recognized only as the drop a
       pane([row('🤖 sonnet-5-5-é', git, ctx)]), // a width not known
       pane([row(head, git, ctx), row(head, git, ctx)]), // a second row
       pane([row(head, git, ctx)], { bottom: '─'.repeat(79) }), // rules of two widths
-      pane([row(head, git, ctx)], { top: '─'.repeat(40), bottom: '─'.repeat(40) }), // wider than the terminal
+      narrow(40), // wider than the terminal
       pane([row(head, git, ctx)], { top: '━'.repeat(80), bottom: '━'.repeat(80) }), // not Pi's rules
     ];
-    for (const capture of unknown) refusal(() => emptyComposer(capture, checkout), 'unknown_pi_footer');
-    refusal(() => emptyComposer(pane([row(head, git, ctx)], { draft: 'Please wait' }), checkout), 'unsent_composer_draft', 'protected');
-    refusal(() => emptyComposer(pane([row(head, git, `💭 thinking ${ctx}`)]), checkout), 'unsettled_terminal_tail', 'protected');
-    refusal(() => emptyComposer(pane([row(head, git, ctx), '🔌  bg 1 running · Shift↓']), checkout), 'unsettled_terminal_tail', 'protected');
+    for (const capture of unknown) refusal(() => emptyComposer(capture, checkout, idle), 'unknown_pi_footer');
+    refusal(() => emptyComposer(pane([row(head, git, ctx)]), checkout), 'unknown_pi_footer'); // no inspect answer
+    refusal(() => emptyComposer(pane([row(head, git, ctx)]), checkout, { ...idle, native_turn_active: true }), 'unsettled_terminal_tail', 'protected');
+    refusal(() => emptyComposer(pane([row(head, git, ctx)], { draft: 'Please wait' }), checkout, idle), 'unsent_composer_draft', 'protected');
+    refusal(() => emptyComposer(pane([row(head, git, `💭 thinking ${ctx}`)]), checkout, idle), 'unsettled_terminal_tail', 'protected');
+    refusal(() => emptyComposer(pane([row(head, git, ctx), '🔌  bg 1 running · Shift↓']), checkout, idle), 'unsettled_terminal_tail', 'protected');
   } finally {
     fs.rmSync(parent, { recursive: true, force: true });
   }
