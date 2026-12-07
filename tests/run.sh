@@ -681,12 +681,15 @@ _SUITE_RT_DIR="$TMPDIR/.rt-bin"
 # crates out of this one's build (and this one's out of `cel update`'s).
 _SUITE_RT_TARGET="${CARGO_TARGET_DIR:-$_suite_real_cache/cel/target}"
 case "$_SUITE_RT_TARGET" in /*) ;; *) _SUITE_RT_TARGET="$PWD/$_SUITE_RT_TARGET" ;; esac
+# cargo's output is kept for the report, but a wait for the build slot is not
+# held back with it: the slot's waiting lines (who holds it, at once and again
+# within every minute) go to this run's own stderr through descriptor 3.
 _suite_cargo() { # <head> <cargo args...> - from rust/, in the box's build slot
   local head="$1"; shift
   ( cd "$CEL_ROOT/rust" && XDG_DATA_HOME="$_suite_real_data" CEL_BUILD_SLOT_LABEL="test suite cargo" CEL_BUILD_COMMIT="$head" \
-      CARGO_TARGET_DIR="$_SUITE_RT_TARGET" \
+      CARGO_TARGET_DIR="$_SUITE_RT_TARGET" CEL_BUILD_SLOT_SAY_FD=3 \
       _suite_spawn "$SUITE_LOCK_FD" "$CEL_ROOT/bin/cel" box build-slot -- \
-        bash -c '. "$1" && shift && rt_cargo "$@"' _ "$CEL_ROOT/lib/rt.sh" "$@" --locked --manifest-path Cargo.toml ) 2>&1
+        bash -c '. "$1" && shift && rt_cargo "$@"' _ "$CEL_ROOT/lib/rt.sh" "$@" --locked --manifest-path Cargo.toml ) 3>&2 2>&1
 }
 _suite_rt_resolve() { # -> 0 with the binaries in $_SUITE_RT_DIR; the report on stdout
   local head src b

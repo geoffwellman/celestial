@@ -938,6 +938,28 @@ test_build_slot_wait_names_the_live_holder_by_name_only() {
   rm -rf "$T"
 }
 
+# A long wait keeps naming its holder (F34c): the first line at once, then a
+# reminder every CEL_BUILD_SLOT_REPEAT seconds, asked again. A caller that
+# keeps the command's output gets them on the descriptor it names instead.
+test_build_slot_wait_repeats_the_holder_on_the_named_descriptor() {
+  T="$(mktemp -d)"
+  export CEL_BUILD_SLOT_DIR="$T/slots" CEL_BUILD_SLOT_POLL=0.1 CEL_CONFIG_FILE="$T/none.yaml"
+  ( cd "$T" && CEL_BUILD_SLOT_LABEL="fixture holder" cmd_build_slot -- \
+      bash -c 'for _ in $(seq 1 300); do [ -e "$0" ] && exit 0; sleep 0.1; done' "$T/release" ) 2>/dev/null &
+  for _ in $(seq 1 30); do [ -s "$T/slots/slot-0.holder" ] && break; sleep 0.1; done
+  local pid; pid="$(_bg_holder)"
+  ( CEL_BUILD_SLOT_REPEAT=1 CEL_BUILD_SLOT_SAY_FD=3 cmd_build_slot -- echo built ) 3>"$T/say" 2>"$T/err" >"$T/out" &
+  local w=$!
+  for _ in $(seq 1 50); do grep -q 'still waiting' "$T/say" 2>/dev/null && break; sleep 0.1; done
+  touch "$T/release"; wait "$w"; wait
+  assert_contains "$(cat "$T/say")" "waiting for a build slot (1 in use box-wide, held by pid $pid since " || { rm -rf "$T"; return 1; }
+  assert_contains "$(cat "$T/say")" "still waiting for a build slot (1 in use box-wide, held by pid $pid since " || { rm -rf "$T"; return 1; }
+  assert_contains "$(cat "$T/say")" " in $T: fixture holder)" || { rm -rf "$T"; return 1; }
+  [ ! -s "$T/err" ] || { echo "the waiting lines went to stderr: $(cat "$T/err")"; rm -rf "$T"; return 1; }
+  assert_eq "$(cat "$T/out")" built || { rm -rf "$T"; return 1; }
+  rm -rf "$T"
+}
+
 # A record is trusted only while its slot's lock is really held, and only for
 # the same process (pid and kernel start time): a record a dead holder left,
 # a pid the kernel has given to another process, or a record for a slot that

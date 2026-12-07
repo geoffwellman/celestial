@@ -267,6 +267,23 @@ boxguard_slots_held() { # [dir] [slots]
   printf '%s\n' "$n"
 }
 
+# THE WAIT NAMES WHO IS IN FRONT, AND KEEPS NAMING IT. The first line comes
+# at once and a reminder every CEL_BUILD_SLOT_REPEAT seconds (55: under a
+# minute even with the poll's own sleep), each asking again, since the holder
+# may have changed. A caller that captures this command's output (tests/run.sh
+# keeps cargo's for its report) can name a descriptor in CEL_BUILD_SLOT_SAY_FD
+# for these lines, so a queued run does not look hung; otherwise stderr.
+_boxguard_slot_waiting() { # <dir> <slots> <first|again>
+  local held="" line fd="${CEL_BUILD_SLOT_SAY_FD:-2}"
+  while IFS= read -r line; do held+="${held:+; }$line"; done < <(_boxguard_slot_holders "$1" "$2")
+  [[ "$fd" =~ ^[0-9]+$ ]] && { true >&"$fd"; } 2>/dev/null || fd=2
+  if [ "$3" = first ]; then
+    printf 'build-slot: waiting for a build slot (%s in use box-wide%s) - not starting a second heavy build\n' "$2" "${held:+, held by $held}" >&"$fd"
+  else
+    printf 'build-slot: still waiting for a build slot (%s in use box-wide%s)\n' "$2" "${held:+, held by $held}" >&"$fd"
+  fi
+}
+
 cmd_build_slot() { # [--] <cmd...>
   [ "${1:-}" = "--" ] && shift
   [ $# -gt 0 ] || die "usage: cel box build-slot -- <command...>   (one heavy build at a time across the box)"
@@ -274,7 +291,8 @@ cmd_build_slot() { # [--] <cmd...>
   # wrapping cargo) already holds a slot through its caller; waiting for
   # another would deadlock at one slot.
   if [ -n "${CEL_BUILD_SLOT_HELD:-}" ]; then "$@"; return; fi
-  local dir slots i fd="" said=0 held line label hf wf=""
+  local dir slots i fd="" said=0 label hf wf="" repeat="${CEL_BUILD_SLOT_REPEAT:-55}" last=0
+  [[ "$repeat" =~ ^[1-9][0-9]*$ ]] || repeat=55
   dir="$(_boxguard_slot_dir)"; mkdir -p "$dir" || die "build-slot: cannot create $dir"
   slots="$(boxguard_build_slots)"; [ "$slots" -ge 1 ] || slots=1
   label="${CEL_BUILD_SLOT_LABEL:-${1##*/}}"; label="${label//[^A-Za-z0-9 ._+-]/_}"; label="${label:0:80}"
@@ -299,12 +317,13 @@ cmd_build_slot() { # [--] <cmd...>
       exec {fd}>&-
     done
     if [ "$said" -eq 0 ]; then
-      held=""
-      while IFS= read -r line; do held+="${held:+; }$line"; done < <(_boxguard_slot_holders "$dir" "$slots")
-      printf 'build-slot: waiting for a build slot (%s in use box-wide%s) - not starting a second heavy build\n' "$slots" "${held:+, held by $held}" >&2
-      said=1
+      _boxguard_slot_waiting "$dir" "$slots" first
+      said=1; last="$SECONDS"
       wf="$dir/wait-$BASHPID"
       _boxguard_slot_record "$wf" "$BASHPID" "$label"
+    elif [ $(( SECONDS - last )) -ge "$repeat" ]; then
+      _boxguard_slot_waiting "$dir" "$slots" again
+      last="$SECONDS"
     fi
     sleep "${CEL_BUILD_SLOT_POLL:-2}"
   done

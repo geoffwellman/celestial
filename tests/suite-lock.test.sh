@@ -270,6 +270,62 @@ test_a_long_wait_names_the_live_holder() {
   rm -rf "$T"
 }
 
+# THE RUNTIME BUILD WAITS IN THE BOX'S BUILD SLOT, AND SAYS WHO IS IN FRONT
+# (F34c). cargo's output is kept for the report, but the slot's waiting lines
+# are not kept with it: the holder is named within five seconds and named
+# again while the wait lasts. The fixture checkout has a runtime to build, a
+# `cel` that only runs `box build-slot` (reminding every second, not every
+# 55) and a cargo that is never reached.
+_suite_rust_fixture() {
+  _suite_fixture
+  mkdir -p "$T/rust" "$T/bin" "$T/fakebin" "$T/data"
+  : > "$T/rust/Cargo.toml"
+  cp "$CEL_ROOT/lib/boxguard.sh" "$T/lib/"
+  printf 'rt_cargo() { echo "fixture: no runtime build"; return 1; }\n' > "$T/lib/rt.sh"
+  printf '#!/bin/sh\nexit 1\n' > "$T/fakebin/cargo"
+  cat > "$T/bin/cel" <<'EOF'
+#!/usr/bin/env bash
+# fixture cel: `box build-slot` only, reminding every second
+CEL_ROOT="$(cd "$(dirname "$0")/.." && pwd)"; export CEL_ROOT
+. "$CEL_ROOT/lib/common.sh"; . "$CEL_ROOT/lib/boxguard.sh"
+shift 2
+export CEL_BUILD_SLOTS=1 CEL_BUILD_SLOT_POLL=0.2 CEL_BUILD_SLOT_REPEAT=1
+cmd_build_slot "$@"
+EOF
+  chmod +x "$T/bin/cel" "$T/fakebin/cargo"
+  git -C "$T" init -q
+  git -C "$T" -c user.name=t -c user.email=t@example.invalid -c commit.gpgsign=false -c core.hooksPath=/dev/null \
+    commit -q --allow-empty -m fixture
+}
+test_a_runtime_build_waiting_for_the_build_slot_names_the_holder_at_once_and_again() {
+  _suite_rust_fixture
+  local slots="$T/data/cel/build-slot"
+  # the holder closes every inherited descriptor, so a killed test strands
+  # no lock of the suite's own
+  ( for _fd in /proc/self/fd/*; do _n="${_fd##*/}"; { [ "$_n" -ge 3 ] && [ "$_n" -ne 255 ]; } 2>/dev/null && eval "exec $_n>&-" 2>/dev/null; done
+    . "$CEL_ROOT/lib/boxguard.sh"; cd "$T" || exit 1
+    CEL_BUILD_SLOT_DIR="$slots" CEL_BUILD_SLOTS=1 CEL_BUILD_SLOT_POLL=0.1 CEL_BUILD_SLOT_LABEL="fixture holder" cmd_build_slot -- \
+      bash -c 'for _ in $(seq 1 300); do [ -e "$0" ] && exit 0; sleep 0.1; done' "$T/release" ) >/dev/null 2>&1 &
+  local holder=$! hpid=""
+  for _ in $(seq 1 50); do [ -s "$slots/slot-0.holder" ] && break; sleep 0.1; done
+  hpid="$(cut -f1 "$slots/slot-0.holder" 2>/dev/null)"
+  [ -n "$hpid" ] || { echo "the fixture holder never took the slot"; touch "$T/release"; wait "$holder"; rm -rf "$T"; return 1; }
+  XDG_DATA_HOME="$T/data" PATH="$T/fakebin:$PATH" bash "$T/tests/run.sh" slow.test.sh > "$T/out" 2>&1 &
+  local run=$! t0=$SECONDS first="" again=""
+  while [ $(( SECONDS - t0 )) -lt 20 ]; do
+    [ -n "$first" ] || ! grep -qF "waiting for a build slot (1 in use box-wide, held by pid $hpid since " "$T/out" || first=$(( SECONDS - t0 ))
+    grep -qF "still waiting for a build slot (1 in use box-wide, held by pid $hpid since " "$T/out" && { again=1; break; }
+    sleep 0.1
+  done
+  touch "$T/release"; wait "$run"; wait "$holder"
+  local out; out="$(cat "$T/out")"
+  [ -n "$first" ] && [ "$first" -le 5 ] || { echo "no holder line within 5s (${first:-never}): $out"; rm -rf "$T"; return 1; }
+  [ -n "$again" ] || { echo "the holder was not named again: $out"; rm -rf "$T"; return 1; }
+  assert_contains "$out" " in $T: fixture holder)" || { rm -rf "$T"; return 1; }
+  assert_contains "$out" "1 passed, 0 failed" || { rm -rf "$T"; return 1; }
+  rm -rf "$T"
+}
+
 # THE FILE IS NOT THE HOLDER. The lock file can name a pid long gone - another
 # tool's `flock <lockfile> bun test` writes nothing to it - so the waiting lines
 # name the process the kernel says holds the lock (suite_lock_live_holder):
