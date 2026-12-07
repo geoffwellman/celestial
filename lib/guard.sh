@@ -1319,7 +1319,11 @@ _guard_decide_person_only() { # <role> <normalised command> <raw command> -> 0 a
 # "inbox", "read", ...]`) is read too. Its own may be spelled any way
 # cel_alias_norm folds, or as "$CEL_INBOX_ME"; any other expansion, or a
 # --for with nothing after it, is refused, since the guard cannot read it.
-# A message that only quotes such a line is data, not a run of it.
+# A message that only quotes such a line is data, not a run of it. The one
+# exception is cel-inbox's too (ident.rs count_refused): a plain count - never
+# --json, whose items carry the messages - of a reviewer's mailbox by the
+# agent that owns its pull request, the count retiring it asks
+# (lib/reviewer-retirement.sh reviewer_count_owner decides, for both).
 _guard_alias_norm() { # <name> -> _GAN, cel_alias_norm's alias (lib/common.sh), by builtins
   local n="${1,,}"
   n="${n//[^a-z0-9_-]/-}"
@@ -1333,10 +1337,18 @@ _guard_inbox_own() { # <--for value> <own mailbox> -> 0 when it names that mailb
   case "$1" in '$CEL_INBOX_ME'|'${CEL_INBOX_ME}') return 0 ;; *[\$\`\\*?]*) return 1 ;; esac
   _guard_alias_norm "$1"; [ "$_GAN" = "$2" ]
 }
+_guard_inbox_count_owner() { # <--for value> <own mailbox> <the count's words...> -> 0 when the exception holds
+  local v="$1" own="$2" w lib="${BASH_SOURCE[0]%/*}"; shift 2
+  [ -n "$own" ] && [[ "$v" =~ ^[A-Za-z0-9][A-Za-z0-9_.-]*$ ]] || return 1
+  for w in "$@"; do [[ "$w" != --json* ]] || return 1; done
+  _guard_alias_norm "$v"
+  ( . "$lib/workspace.sh" && . "$lib/rex.sh" && . "$lib/reviewer-retirement.sh" \
+      && reviewer_count_owner "$_GAN" "$own" ) 2>/dev/null
+}
 _guard_inbox_for() { # <role> <commands> -> 0 and deny <reason> when refused
   [[ "$2" == *inbox* && "$2" == *--for* ]] || return 1
   [ "$1" != other ] || [ -n "${CEL_ROLE:-}" ] || return 1
-  local own="${CEL_INBOX_ME:-}" seg flat i v
+  local own="${CEL_INBOX_ME:-}" seg flat i v verb
   local -a w
   local re=' cel +inbox +(read|count|wait|watch|open|resolve) (.*)$' strip='[],[()]' mine='its own (no CEL_INBOX_ME names it)'
   if [ -z "$own" ] && { [ "$1" = core ] || [ "${CEL_ROLE:-}" = core ]; }; then own=root; fi
@@ -1347,7 +1359,7 @@ _guard_inbox_for() { # <role> <commands> -> 0 and deny <reason> when refused
     [[ "$seg" =~ ^cel\ inbox\  || "$seg" == *,* ]] || continue
     flat=" ${seg//$strip/ } "
     [[ "$flat" =~ $re ]] || continue
-    read -r -a w <<< "${BASH_REMATCH[2]}"
+    read -r -a w <<< "${BASH_REMATCH[2]}"; verb="${BASH_REMATCH[1]}"
     for i in "${!w[@]}"; do
       case "${w[i]}" in
         --for) v="${w[i + 1]-}" ;;
@@ -1355,6 +1367,7 @@ _guard_inbox_for() { # <role> <commands> -> 0 and deny <reason> when refused
         *) continue ;;
       esac
       _guard_inbox_own "$v" "$own" && continue
+      if [ "$verb" = count ] && _guard_inbox_count_owner "$v" "$own" "${w[@]}"; then continue; fi
       printf 'deny an agent reads only its own mailbox: cel inbox read|count|wait|watch|open|resolve --for %s is not %s - reading it moves its cursor, so its mail is gone before it sees it. Drop --for, and reach %s with cel inbox send %s "<what you need>"' \
         "${v:-<unreadable>}" "${own:-$mine}" "${v:-them}" "${v:-<who>}"
       return 0

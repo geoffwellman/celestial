@@ -535,6 +535,27 @@ test_an_agent_reads_only_its_own_mailbox() {
   case "$(CEL_ROLE=core CEL_INBOX_ME='' guard_classify core 'cel inbox watch --all-workspaces --for root')" in "deny an agent reads only"*) echo "core refused its own"; return 1;; esac
   case "$(CEL_ROLE='' CEL_INBOX_ME='' guard_classify other 'cel inbox read --for root')" in "deny an agent reads only"*) echo "a person's shell refused"; return 1;; esac
 }
+# The one exception, the command's too (cel-inbox ident.rs count_refused): a
+# plain count of a reviewer's mailbox by the agent owning its pull request -
+# the count retiring the reviewer asks - by its Rex receipt and the repo's
+# product. Never --json, never another verb, never another agent.
+test_an_agent_counts_only_its_own_reviewers_mail() {
+  local T c rv=widget-pr-71-review; T="$(mktemp -d)"
+  mkdir -p "$T/rex" "$T/ws"
+  printf 'name: demo\nproducts:\n  - name: gadget\n    repos: [widget]\nrepos:\n  - name: widget\n' > "$T/ws/workspace.yaml"
+  jq -n --arg n "$rv" --arg ws "$T/ws" '{name:$n,role:"reviewer",repo:"widget",pr:"71",workspace:$ws}' > "$T/rex/$rv.json"
+  for c in "cel inbox count --for $rv --all-workspaces --workspace demo" "bash -c 'cel inbox count --for $rv'" "cel inbox count --for ${rv^^}"; do
+    case "$(CEL_REX_STATE="$T/rex" CEL_ROLE='' CEL_INBOX_ME=gadget-orch guard_classify solo "$c")" in "deny an agent reads only"*) echo "refused: $c"; rm -rf "$T"; return 1;; esac
+  done
+  for c in "cel inbox count --for $rv --json" "cel inbox count --json --for $rv" "cel inbox read --for $rv" "cel inbox watch --for $rv --parent 1" \
+           "cel inbox wait --for $rv --check" "cel inbox open --for $rv" "cel inbox resolve --all --for $rv"; do
+    case "$(CEL_REX_STATE="$T/rex" CEL_ROLE='' CEL_INBOX_ME=gadget-orch guard_classify solo "$c")" in "deny an agent reads only"*) ;; *) echo "allowed: $c"; rm -rf "$T"; return 1;; esac
+  done
+  for c in other-orch widget-orch; do
+    case "$(CEL_REX_STATE="$T/rex" CEL_ROLE='' CEL_INBOX_ME="$c" guard_classify solo "cel inbox count --for $rv")" in "deny an agent reads only"*) ;; *) echo "$c allowed"; rm -rf "$T"; return 1;; esac
+  done
+  rm -rf "$T"
+}
 # The suite trusts every process beneath tests/run.sh with its test seams, so
 # no agent runs it under a hook: BASH_ENV, ENV or PATH set or exported on the
 # line, or an exported function handed to it - however the runner is reached.

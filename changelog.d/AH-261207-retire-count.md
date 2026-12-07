@@ -1,0 +1,3 @@
+### Fixed
+- `cel pr land` and `cel agent stop reviewer` retire a PR's reviewer again: retirement proves the reviewer has no unread mail with `cel inbox count --for <reviewer>`, which "an agent reads only its own mail" had refused to the product's agent they run as, so every retirement they started ended `command_failed`. The agent that owns the reviewer's pull request - by the reviewer's Rex receipt, the repo's declared lane or `<product>-orch` - may now take that plain count; `count --json`, every other verb and every other agent stay refused, in the command and the guard alike, and no cursor moves.
+- A reviewer retirement whose command fails names it and why - `command_failed: cel inbox count: mailbox ... is not this agent's ...` - instead of a bare `command_failed`.

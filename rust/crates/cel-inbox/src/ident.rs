@@ -387,11 +387,23 @@ impl Ctx {
     /// guard refuses the spellings too (lib/guard.sh `_guard_inbox_for`).
     pub fn for_refused(&self, sub: &str, who: &str) -> Option<String> {
         let own = self.agent_mailbox()?;
-        (who != own).then(|| {
-            format!(
-                "cel inbox {sub}: mailbox {who} is not this agent's ({own}) - an agent reads only its own mail, and reading another's moves their cursor before they see it. Drop --for and leave CEL_INBOX_ME as your launch set it, or ask {who} with cel inbox send {who} \"<what you need>\""
-            )
-        })
+        (who != own).then(|| refusal(sub, who, &own))
+    }
+
+    /// [`Ctx::for_refused`] for `count`, with its one exception: the plain
+    /// count (a number - no message, no cursor moved; never `--json`, whose
+    /// items carry the messages) of a reviewer's mailbox, asked by the agent
+    /// that owns the reviewer's pull request. Retiring a reviewer proves its
+    /// mail is all read first (tools/reviewers/retire.mjs), and `cel pr land`
+    /// and `cel agent stop reviewer` run as that agent. Who owns it is
+    /// lib/reviewer-retirement.sh `reviewer_count_owner`'s answer, the one
+    /// the guard asks too (lib/guard.sh `_guard_inbox_for`).
+    pub fn count_refused(&self, who: &str, json: bool) -> Option<String> {
+        let own = self.agent_mailbox()?;
+        if who == own || (!json && reviewer_count_owner(who, &own)) {
+            return None;
+        }
+        Some(refusal("count", who, &own))
     }
 
     /// The mailbox this process reads as when it is an agent; None for a
@@ -412,6 +424,23 @@ impl Ctx {
             .filter(|m| !m.is_empty());
         Some(own.unwrap_or_else(|| self.me().to_string()))
     }
+}
+
+fn refusal(sub: &str, who: &str, own: &str) -> String {
+    format!(
+        "cel inbox {sub}: mailbox {who} is not this agent's ({own}) - an agent reads only its own mail, and reading another's moves their cursor before they see it. Drop --for and leave CEL_INBOX_ME as your launch set it, or ask {who} with cel inbox send {who} \"<what you need>\""
+    )
+}
+
+/// Does mailbox `own` own reviewer `who`? lib/reviewer-retirement.sh
+/// `reviewer_count_owner` decides, for this and the guard alike.
+fn reviewer_count_owner(who: &str, own: &str) -> bool {
+    bash(
+        ". \"$L/workspace.sh\" && . \"$L/rex.sh\" && . \"$L/reviewer-retirement.sh\" && reviewer_count_owner \"$1\" \"$2\"",
+        &[who, own],
+        true,
+    )
+    .0
 }
 
 impl Default for Ctx {

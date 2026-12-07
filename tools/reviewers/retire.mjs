@@ -46,8 +46,21 @@ function jsonFile(filename, privateMode = false) {
 }
 function command(bin, args, { json = true, cwd, env } = {}) {
   const result = spawnSync(bin, args, { cwd, env, encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'], timeout: 15000, maxBuffer: 2 * 1024 * 1024 });
-  requireProof(!result.error && result.status === 0, 'command_failed');
+  if (result.error || result.status !== 0) throw new Refusal(commandFailure(bin, args, result));
   return json ? JSON.parse(result.stdout) : result.stdout;
+}
+// A failed command says which and why - `command_failed: cel inbox count:
+// mailbox ... is not this agent's ...` - so a refusal that starts failing
+// every retirement is read off the result, not reproduced by hand: the
+// program and its first two words, and its stderr's first line (else how it
+// ended), on one bounded line.
+function commandFailure(bin, args, result) {
+  const cel = bin === 'bash' && /(^|\/)bin\/cel$/.test(args[0] ?? '');
+  const label = [cel ? 'cel' : path.basename(bin), ...(cel ? args.slice(1) : args).filter(arg => !arg.startsWith('-')).slice(0, 2)].join(' ');
+  const line = String(result.stderr ?? '').split('\n').map(text => text.trim()).find(Boolean);
+  const why = result.error ? (result.error.code || result.error.message) : line ?? (result.signal ? `killed by ${result.signal}` : `exit ${result.status}`);
+  const text = why.startsWith(`${label}: `) ? why.slice(label.length + 2) : why;
+  return `command_failed: ${label}: ${text.replace(/\s+/g, ' ')}`.slice(0, 300);
 }
 function selectedEnv(pid) {
   // Values outside this launch-identity allowlist never leave /proc parsing.
