@@ -9,11 +9,12 @@
 //! privilege-separated or non-dumpable processes whose cwd the kernel will
 //! not show us (the user systemd manager and its (sd-pam), ssh-agent,
 //! sshd-session, sftp-server): matched by exact comm, none of them can sit in
-//! a worktree. A zombie or dead pid runs nothing. smbd forks one server per
-//! client, as the connecting user, that can hold files anywhere under the
-//! shares it exports: it occupies every exported path (named by the bash
-//! `_gc_samba_shares`, through the bridge), and vetoes everything when they
-//! cannot be named. Anything else unreadable, an agent included, vetoes.
+//! a worktree. A zombie, dead or exiting pid runs nothing. smbd forks one
+//! server per client, as the connecting user, that can hold files anywhere
+//! under the shares it exports: it occupies every exported path (named by
+//! the bash `_gc_samba_shares`, through the bridge), and vetoes everything
+//! when they cannot be named. Anything else unreadable, an agent included,
+//! vetoes.
 
 use cel_proc::procfs::{euid, Proc};
 use std::collections::HashSet;
@@ -88,10 +89,17 @@ pub fn overlaps(dir: &str, paths: &[String]) -> bool {
     })
 }
 
-/// How long an unreadable cwd is given before it is read again: an exiting
-/// process drops its cwd a moment before its /proc entry goes or it becomes
-/// a zombie.
+/// How long an unreadable cwd is given before it is read again: a process
+/// can lose its cwd a moment before its /proc entry goes or it becomes a
+/// zombie.
 const REREAD: std::time::Duration = std::time::Duration::from_millis(20);
+
+/// Still there and still running its program: not gone, not a zombie or
+/// dead, not exiting (`Proc::exiting`: every thread past PF_EXITING, which
+/// on a loaded CPU can stay R with no cwd for longer than any re-read).
+fn runs(proc: &Proc, pid: u32) -> bool {
+    proc.exists(pid) && proc.alive(pid) && !proc.exiting(pid)
+}
 
 impl Snapshot {
     pub fn load(proc: &Proc, shares: &mut dyn Shares) -> Snapshot {
@@ -102,14 +110,15 @@ impl Snapshot {
     /// again.
     ///
     /// AN EXITING PROCESS IS SKIPPED ONLY ON POSITIVE EVIDENCE. Its cwd link
-    /// goes unreadable while its stat still says it runs, so a process whose
-    /// unreadable cwd would veto is read once more after `pause`: a cwd that
-    /// reads now counts as any other's; a /proc entry now gone, or a state
-    /// now Z or X (`Proc::alive`), is an exited process and runs nothing.
-    /// Anything else - the cwd still unreadable on a process still there and
-    /// running, for whatever reason (EACCES included) - is the veto it always
-    /// was. The system processes and smbd, whose cwd is never readable, are
-    /// decided as before without the pause.
+    /// goes unreadable while its stat still says it runs. The kernel's own
+    /// PF_EXITING on every thread is that evidence at once; otherwise a
+    /// process whose unreadable cwd would veto is read once more after
+    /// `pause`: a cwd that reads now counts as any other's; a /proc entry now
+    /// gone, a state now Z or X (`Proc::alive`), or exiting now, is an exited
+    /// process and runs nothing. Anything else - the cwd still unreadable on
+    /// a process still there and running, for whatever reason (EACCES
+    /// included) - is the veto it always was. The system processes and smbd,
+    /// whose cwd is never readable, are decided as before without the pause.
     fn load_with(proc: &Proc, shares: &mut dyn Shares, pause: &mut dyn FnMut()) -> Snapshot {
         let pids = match proc.pids_of(euid()) {
             Ok(p) if p.is_empty() => return Snapshot::Empty,
@@ -124,7 +133,7 @@ impl Snapshot {
                 cwds.push(c);
                 continue;
             }
-            if !(proc.exists(pid) && proc.alive(pid)) || is_system(&proc.comm(pid)) {
+            if !runs(proc, pid) || is_system(&proc.comm(pid)) {
                 continue;
             }
             if is_smbd(proc, pid) {
@@ -137,7 +146,7 @@ impl Snapshot {
             pause();
             if let Some(c) = proc.cwd(pid) {
                 cwds.push(c);
-            } else if proc.exists(pid) && proc.alive(pid) {
+            } else if runs(proc, pid) {
                 return Snapshot::Unknown;
             }
         }
@@ -174,9 +183,9 @@ pub struct Open {
 /// Every cwd and open file of this uid's processes at or below `prefix`, one
 /// walk of /proc. A pid or descriptor that has gone is nothing; a process
 /// whose cwd or descriptors cannot be read is tolerated only as the worktree
-/// pass tolerates it ([`Snapshot::load`]) - exited (read once more after a
-/// pause, as an exiting process drops them a moment before it goes), a system
-/// process, or smbd, which occupies the shares (read once per walk) that
+/// pass tolerates it ([`Snapshot::load`]) - exiting or exited (read once more
+/// after a pause, as a process can drop them a moment before it goes), a
+/// system process, or smbd, which occupies the shares (read once per walk) that
 /// overlap `prefix`. Anything else unreadable is None: unknown is never
 /// "unused".
 pub fn open_paths(proc: &Proc, prefix: &str, shares: &mut dyn Shares) -> Option<Open> {
@@ -194,7 +203,7 @@ fn open_paths_with(
     let mut smb: Option<Option<Vec<String>>> = None;
     for pid in pids {
         if links(proc, pid, prefix, &mut open.paths)
-            || !(proc.exists(pid) && proc.alive(pid))
+            || !runs(proc, pid)
             || is_system(&proc.comm(pid))
         {
             continue;
@@ -209,7 +218,7 @@ fn open_paths_with(
             continue;
         }
         pause();
-        if !links(proc, pid, prefix, &mut open.paths) && proc.exists(pid) && proc.alive(pid) {
+        if !links(proc, pid, prefix, &mut open.paths) && runs(proc, pid) {
             return None;
         }
     }
@@ -529,6 +538,53 @@ mod tests {
         let mut n = 0;
         assert_eq!(load(&mut || n += 1), None);
         assert_eq!(n, 1);
+        fs::remove_dir_all(r).unwrap();
+    }
+
+    /// Thread `tid` of `n`, its stat flags `flags`.
+    fn thread(r: &Path, n: u32, tid: u32, state: &str, flags: u32) {
+        let t = r.join(n.to_string()).join("task").join(tid.to_string());
+        fs::create_dir_all(&t).unwrap();
+        fs::write(
+            t.join("stat"),
+            format!("{tid} (x) {state} 1 1 1 0 -1 {flags} 0\n"),
+        )
+        .unwrap();
+    }
+
+    /// A process in the kernel's exit path (PF_EXITING) has no cwd while its
+    /// state still reads R - on a loaded CPU for longer than the re-read
+    /// waits: one ls exiting anywhere under this uid kept every worktree.
+    /// It runs nothing, so it vetoes nothing, at once. A leader exiting
+    /// while another thread runs is a live process, and still vetoes.
+    #[test]
+    fn an_exiting_process_with_no_cwd_vetoes_nothing_unless_a_thread_still_runs() {
+        let r = root("pf-exiting");
+        let p = Proc::new(&r);
+        unreadable(&r, 11, "R", "ls");
+        thread(&r, 11, 11, "R", 0x0040_000c);
+        let mut n = 0;
+        let s = Snapshot::load_with(&p, &mut NoShares(None, 0), &mut || n += 1);
+        assert_eq!(n, 0);
+        assert!(!s.has_process("/w/a"));
+        let mut n = 0;
+        assert_eq!(
+            open_paths_with(&p, "/w/a", &mut NoShares(None, 0), &mut || n += 1),
+            Some(Open::default())
+        );
+        assert_eq!(n, 0);
+        // the leader exiting, another thread still running: live
+        thread(&r, 11, 12, "S", 0x0040_0040);
+        assert!(Snapshot::load_with(&p, &mut NoShares(None, 0), &mut || ()).has_process("/w/a"));
+        assert_eq!(
+            open_paths_with(&p, "/w/a", &mut NoShares(None, 0), &mut || ()),
+            None
+        );
+        // no PF_EXITING: the veto it always was
+        fs::remove_dir_all(r.join("11")).unwrap();
+        unreadable(&r, 11, "R", "ls");
+        thread(&r, 11, 11, "R", 0x0040_0040);
+        assert!(Snapshot::load_with(&p, &mut NoShares(None, 0), &mut || ()).has_process("/w/a"));
         fs::remove_dir_all(r).unwrap();
     }
 }

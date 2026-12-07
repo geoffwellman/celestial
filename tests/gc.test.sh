@@ -212,15 +212,17 @@ test_gc_a_real_zombie_does_not_veto() {
   # sleep, which never waits for it. Exiting any earlier lets bash reap it
   # first: the old `sleep 0 & exec sleep 30` lost that race under CI load and
   # no zombie was ever made. The child also gives up if the parent is gone.
+  # The parent sleeps until this test kills it: a fixed 30 s can run out on
+  # a slow run before gc is done, taking the zombie with it.
   bash -c 'p=$$; (until ! [ -e "/proc/$p" ] || { read -r c < "/proc/$p/comm" && [ "$c" = sleep ]; } 2>/dev/null; do sleep 0.01; done) &
-    echo "$!" > "$1"; exec sleep 30' _ "$T/zombie.pid" & local p=$! z="" s="" i
+    echo "$!" > "$1"; exec sleep infinity' _ "$T/zombie.pid" & local p=$! z="" s="" i
   for ((i=0; i<50; i++)); do
     [ -n "$z" ] || read -r z 2>/dev/null < "$T/zombie.pid" || z=""
     if [ -n "$z" ]; then s="$(_gc_state_of "$z")" || s=""; [ "$s" = Z ] && break; fi
     sleep 0.1
   done
   if [ "$s" != Z ]; then
-    kill "$p"; wait "$p" 2>/dev/null
+    kill "$p"; wait "$p" 2>/dev/null || true
     echo "no zombie within 5s: launcher $p, child ${z:-never recorded}, child state ${s:-unreadable or gone}"
     rm -rf "$T"; return 1
   fi

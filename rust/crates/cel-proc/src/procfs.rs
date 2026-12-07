@@ -130,6 +130,14 @@ impl Proc {
 
     /// One state per thread.
     pub fn task_states(&self, pid: u32) -> Vec<String> {
+        self.task_stats(pid)
+            .into_iter()
+            .filter_map(|f| f.into_iter().next())
+            .collect()
+    }
+
+    /// Each thread's `stat` fields, as [`Proc::stat_fields`] gives them.
+    fn task_stats(&self, pid: u32) -> Vec<Vec<String>> {
         let Ok(rd) = fs::read_dir(self.pid_path(pid).join("task")) else {
             return Vec::new();
         };
@@ -137,12 +145,27 @@ impl Proc {
         tasks.sort();
         tasks
             .iter()
-            .filter_map(|t| {
-                stat_tail(&fs::read_to_string(t.join("stat")).ok()?)?
-                    .into_iter()
-                    .next()
-            })
+            .filter_map(|t| stat_tail(&fs::read_to_string(t.join("stat")).ok()?))
             .collect()
+    }
+
+    /// EXITING: every thread is in the kernel's exit path - its `stat` flags
+    /// (field 9) carry PF_EXITING - or already a zombie or dead. It runs no
+    /// more of its program. Such a process gives up its cwd and open files
+    /// (exit_fs, exit_files) before it turns Z, and on a busy CPU it stays
+    /// in that state, unreadable but R, for tens of milliseconds. False when
+    /// no thread can be read (fail closed): a pthread_exit leader is exiting
+    /// while its other threads still run, so one thread never speaks for all.
+    pub fn exiting(&self, pid: u32) -> bool {
+        const PF_EXITING: u64 = 0x4;
+        let tasks = self.task_stats(pid);
+        !tasks.is_empty()
+            && tasks.iter().all(|f| {
+                matches!(f.first().map(String::as_str), Some("Z" | "X"))
+                    || f.get(6)
+                        .and_then(|x| x.parse::<u64>().ok())
+                        .is_some_and(|x| x & PF_EXITING != 0)
+            })
     }
 
     /// Running: not gone, not a zombie or dead - except a zombie thread-group
