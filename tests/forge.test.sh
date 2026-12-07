@@ -817,7 +817,9 @@ test_queued_jobs_reads_the_jobs_of_at_most_twenty_runs() {
   STUB_FJ_RUNS="$runs" STUB_FJ_JOBS="$jobs" forge_queued_jobs "$T" widget --older-than 60 >/dev/null || { cat "$FJ_LOG"; rm -rf "$T"; return 1; }
   assert_eq "$(grep -c '/jobs$' "$FJ_LOG")" 20 || { cat "$FJ_LOG"; rm -rf "$T"; return 1; }
   assert_eq "$(grep '/jobs$' "$FJ_LOG" | head -n1)" "GET http://forgejo.internal/api/v1/repos/geoff/gizmo/actions/runs/130/jobs" || { cat "$FJ_LOG"; rm -rf "$T"; return 1; }
-  assert_eq "$(grep -c '/actions/runs?' "$FJ_LOG")" 1 || { cat "$FJ_LOG"; rm -rf "$T"; return 1; }
+  # one listing: its first page, and the empty page that ends it
+  assert_eq "$(grep -c '/actions/runs?.*&page=1$' "$FJ_LOG")" 1 || { cat "$FJ_LOG"; rm -rf "$T"; return 1; }
+  assert_eq "$(grep -c '/actions/runs?' "$FJ_LOG")" 2 || { cat "$FJ_LOG"; rm -rf "$T"; return 1; }
   rm -rf "$T"
   _forge_ws git@github.com:acme/widget.git; _forge_gh_stub
   local q p
