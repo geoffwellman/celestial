@@ -254,7 +254,7 @@ whose directory a new server runs in about it; a server counts as new only
 once it has been up `CEL_UNLEDGERED_MIN_AGE_MIN` minutes, default 15, and is
 reported gone only if it was reported new, so short-lived dev and test servers
 send nothing; Celestial's own services - the units cel installs, such as
-`cel a2a-serve` and the sandbox proxy, and the box services in services.d -
+the A2A service (the cel-a2a unit) and the sandbox proxy, and the box services in services.d -
 and the Rex server are never listed: they are known by what they are, never
 by the port they hold) and `cel serve adopt <unit|pid> --owner <alias>
 --workspace <ws> [--ttl 8h]` takes one into the ledger. A ledgered server is
