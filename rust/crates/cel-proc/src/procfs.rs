@@ -76,6 +76,23 @@ impl Proc {
             .map(|p| p.to_string_lossy().into_owned())
     }
 
+    /// WHAT A PROCESS COSTS, in KiB: its PSS (`smaps_rollup`'s `Pss:`) where
+    /// the kernel offers it - summed RSS counts every shared page once per
+    /// process mapping it - else its `VmRSS:`; None when neither is readable.
+    /// The one measurement lib/memory.sh's walk makes, for every native
+    /// reader that sums processes.
+    pub fn mem_kib(&self, pid: u32) -> Option<u64> {
+        let d = self.pid_path(pid);
+        let field = |file: &str, key: &str| {
+            fs::read_to_string(d.join(file)).ok().and_then(|s| {
+                s.lines()
+                    .find(|l| l.starts_with(key))
+                    .and_then(|l| l[key.len()..].split_whitespace().next()?.parse().ok())
+            })
+        };
+        field("smaps_rollup", "Pss:").or_else(|| field("status", "VmRSS:"))
+    }
+
     pub fn exists(&self, pid: u32) -> bool {
         self.pid_path(pid).is_dir()
     }
@@ -312,6 +329,25 @@ mod tests {
         let f = stat_tail("12 (a) b) c) R 1 2").unwrap();
         assert_eq!(f[0], "R");
         assert_eq!(f[1], "1");
+    }
+
+    #[test]
+    fn a_process_costs_its_pss_else_its_rss() {
+        let (d, p) = fixture("mem");
+        pid(&d, 3, 1000, "S", "a");
+        fs::write(d.join("3/status"), "Uid:\t1000\nVmRSS:\t  900 kB\n").unwrap();
+        assert_eq!(p.mem_kib(3), Some(900));
+        // `Pss_Anon:` is not `Pss:`; PSS wins over RSS where it is readable
+        fs::write(
+            d.join("3/smaps_rollup"),
+            "55e0 [rollup]\nRss:\t  900 kB\nPss_Anon:\t  1 kB\nPss:\t  300 kB\n",
+        )
+        .unwrap();
+        assert_eq!(p.mem_kib(3), Some(300));
+        pid(&d, 4, 1000, "S", "b");
+        assert_eq!(p.mem_kib(4), None);
+        assert_eq!(p.mem_kib(5), None);
+        fs::remove_dir_all(d).unwrap();
     }
 
     #[test]

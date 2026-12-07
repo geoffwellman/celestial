@@ -7,6 +7,7 @@
 # fixture directory, and the registry points at a temporary workspace.
 source "$CEL_ROOT/lib/common.sh"
 source "$CEL_ROOT/lib/services.sh"
+source "$CEL_ROOT/lib/serve.sh"   # serve_adopt_json: what the unledgered-servers report lists
 source "$CEL_ROOT/tests/lib/rt-fixture.sh"
 rt_fixture_install  # the steward's service blockers go through `cel inbox` (Rust)
 
@@ -323,19 +324,21 @@ test_box_service_start_records_state_off_any_workspace() {
 # once, and the blocker clears when the service answers again.
 test_steward_sweep_watches_box_services() {
   _svc_box_setup
-  source "$CEL_ROOT/lib/steward.sh"
+  source "$CEL_ROOT/lib/inbox.sh"   # _inbox_open_fp: what the steward left
   export CEL_INBOX_DIR="$T/inbox"
   export CEL_STEWARD_STATE="$T/steward-state"
+  printf '#!/usr/bin/env bash\necho "[]"\n' > "$T/bin/gh"; chmod +x "$T/bin/gh"
+  _svc_tick() { "$CEL" steward --step services >/dev/null 2>&1; }
   printf '{"name":"cel-auth-broker","port":47311,"cmd":"omp auth-broker serve","cwd":"%s","health":"/","restart":"auto"}\n' "$T" \
     > "$CEL_SERVICES_D/cel-auth-broker.json"
-  _steward_services >/dev/null 2>&1
+  _svc_tick
   assert_eq "$(_inbox_open_fp alpha "service-box-cel-auth-broker" steward root)" ""
-  _steward_services >/dev/null 2>&1
+  _svc_tick
   local id; id="$(_inbox_open_fp alpha "service-box-cel-auth-broker" steward root)"
   [ -n "$id" ] || { echo "two down ticks raised no blocker to root for a box service"; _svc_teardown; return 1; }
   assert_eq "$(_inbox_open_fp box "service-box-cel-auth-broker" steward root)" ""
   # a third down tick updates the open item: still one
-  _steward_services >/dev/null 2>&1
+  _svc_tick
   assert_eq "$(_inbox_open_fp_ids alpha "service-box-cel-auth-broker" steward root | wc -l)" 1
   assert_contains "$(cat "$T/calls")" "pane run"   # restart: auto, exactly once
   # ...and it comes back: a real server on the declared port, and the blocker
@@ -347,7 +350,7 @@ test_steward_sweep_watches_box_services() {
   SVC_PID=$!
   local i; for i in 1 2 3 4 5 6 7 8 9 10; do
     curl -sf -m 1 -o /dev/null "http://127.0.0.1:$port/" && break; sleep 0.3; done
-  _steward_services >/dev/null 2>&1
+  _svc_tick
   assert_eq "$(_inbox_open_fp alpha "service-box-cel-auth-broker" steward root)" ""
   _svc_teardown
 }
@@ -381,6 +384,71 @@ test_box_service_in_home_reports_no_process_tree_memory() {
   local js; js="$(cd "$T" && "$CEL" services --json)"
   assert_eq "$(printf '%s' "$js" | jq -r '.[0].rss_mb')" 0
   _svc_teardown
+}
+
+# THE PLANE'S OWN SERVICES AND THE REX SERVER ARE NOT UNLEDGERED SERVERS, and
+# they are known by what they are, never by their port. Not reported: the Rex
+# server (its `server run` argv, in its own scope, wherever it was started -
+# or the pid `rex server status` names), `cel a2a-serve` and the sandbox
+# proxy in the units cel wrote for them, and a box service (services.d) running
+# its declared command. Reported: an ordinary node dev server, a node on the
+# A2A service's own port, a `cel dash` someone ran in a login session, and a
+# rex that is not the server.
+test_unledgered_servers_exclude_the_planes_services_and_rex_by_identity() {
+  _svc_box_setup
+  export CEL_SERVE_STATE="$T/servers" CEL_SERVE_PROC_ROOT="$T/proc" CEL_SERVE_SYSTEMCTL="$T/systemctl"
+  export CEL_CONFIG_FILE="$T/config.yaml" CEL_SERVE_PROC_DATA='' CEL_SYSTEMD_DIR="$T/units" CEL_REX_BIN="$T/bin/rex"
+  _ul_down() {
+    unset CEL_SERVE_STATE CEL_SERVE_PROC_ROOT CEL_SERVE_SYSTEMCTL CEL_CONFIG_FILE CEL_SERVE_PROC_DATA \
+      CEL_SYSTEMD_DIR CEL_REX_BIN CEL_SERVE_ADOPT_DATA CEL_SERVICES_D CEL_SERVICES_STATE
+    _svc_teardown
+  }
+  mkdir -p "$CEL_SERVE_STATE" "$CEL_SERVE_PROC_ROOT" "$T/frag"
+  printf '{}\n' > "$CEL_CONFIG_FILE"
+  # `show <unit> -p FragmentPath --value` answers from $T/frag/<unit>; no unit is listed
+  cat > "$CEL_SERVE_SYSTEMCTL" <<EOF
+#!/usr/bin/env bash
+[ "\$2 \$5" = "show FragmentPath" ] && cat "$T/frag/\$3" 2>/dev/null
+exit 0
+EOF
+  # the Rex server, asked who it is, names pid 4102
+  cat > "$CEL_REX_BIN" <<'EOF'
+#!/usr/bin/env bash
+[ "$*" = "--autostart=false server status --json" ] && printf '{"pid":4102,"instance_id":"i"}\n'
+EOF
+  chmod +x "$CEL_SERVE_SYSTEMCTL" "$CEL_REX_BIN"
+  printf '%s\n' "$T/units/cel-a2a.service" > "$T/frag/cel-a2a.service"
+  printf '%s\n' "$T/units/cel-sandbox-proxy.service" > "$T/frag/cel-sandbox-proxy.service"
+  printf '{"name":"cel-auth-gateway","port":47411,"cmd":"cli-proxy-api --config /g/config.yaml"}\n' \
+    > "$CEL_SERVICES_D/cel-auth-gateway.json"
+  local app="/user.slice/user-1000.slice/user@1000.service/app.slice" login="/user.slice/user-1000.slice/session-4.scope"
+  local cel="/home/u/.local/share/cel/bin/current/cel" p
+  _ul_live() { # <pid> <cgroup>
+    local d="$CEL_SERVE_PROC_ROOT/$1"; mkdir -p "$d"
+    printf '%s (x) S 1 1 1 0 -1 0 0 0 0 0 0 0 0 0 20 0 1 0 700 0 0\n' "$1" > "$d/stat"
+    printf '0::%s\n' "$2" > "$d/cgroup"
+  }
+  _ul_row() { # <pid> <port> <cwd> <command>
+    jq -cn --argjson pid "$1" --argjson port "$2" --arg w "$3" --arg c "$4" \
+      '{pid:$pid,pid_start:"700",port:$port,memory_mb:1,age_seconds:2400,worktree:$w,command:$c}'
+  }
+  _ul_live 4101 "$app/cel-rex-server-1796609643.scope"
+  _ul_live 4103 "$app/cel-a2a.service"
+  _ul_live 4104 "$app/cel-sandbox-proxy.service"
+  for p in 4102 4105 4106 4107 4108 4109; do _ul_live "$p" "$login"; done
+  CEL_SERVE_ADOPT_DATA="$(jq -sc . <<<"$(_ul_row 4101 7878 /home/u/ws/plane "/usr/bin/rex server run --listen unix:///run/rex.sock --extra-listen tailnet://:7878 ")
+$(_ul_row 4102 7879 /home/u "/opt/rex/libexec/rex-serverd --tailnet ")
+$(_ul_row 4103 7790 /home/u "$cel a2a-serve ")
+$(_ul_row 4104 8318 /home/u "$cel sandbox-proxy ")
+$(_ul_row 4105 47411 /home/u "cli-proxy-api --config /g/config.yaml ")
+$(_ul_row 4106 5173 /home/u/ws/app "node vite.js --port 5173 ")
+$(_ul_row 4107 7790 /home/u/ws/app "node server.js ")
+$(_ul_row 4108 9000 /home/u/ws/app "$cel dash --port 9000 ")
+$(_ul_row 4109 9100 /home/u/ws/app "rex share --port 9100 ")")"
+  export CEL_SERVE_ADOPT_DATA
+  local out; out="$(serve_adopt_json)"
+  assert_eq "$(printf '%s' "$out" | jq -c '[.[].pid] | sort')" '[4106,4107,4108,4109]' || { _ul_down; return 1; }
+  _ul_down
 }
 
 # --- starting a service is a pane split, and a split needs a direction -------

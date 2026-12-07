@@ -4,6 +4,23 @@
 # are stubs; git is real (a bare origin carrying refs/pull/7/head).
 source "$CEL_ROOT/lib/common.sh"
 source "$CEL_ROOT/lib/preview.sh"
+source "$CEL_ROOT/tests/lib/rt-fixture.sh"
+rt_fixture_install  # the steward's preview sweep is the Rust runtime
+
+# THE SWEEP IS NATIVE (rust/crates/cel-steward/src/steps/servers.rs): `cel
+# steward --step preview_sweep` with this test's environment; bash functions
+# its bridge shell should answer differently go in the file PV_STUBS names.
+# Prints what the step said, less its timing line.
+_psweep() {
+  local d b rc=0; d="$(mktemp -d)"
+  if [ -n "${PV_STUBS:-}" ]; then cp "$PV_STUBS" "$d/stubs.sh"; else : > "$d/stubs.sh"; fi
+  for b in herdr gh; do have "$b" || { printf '#!/usr/bin/env bash\necho "[]"\n' > "$d/$b"; chmod +x "$d/$b"; }; done
+  env PATH="$d:$PATH" CEL_BRIDGE_TEST_STUBS="$d/stubs.sh" CEL_STEWARD_STATE="$d/state" CEL_INBOX_DIR="$d/inbox" \
+    "$CEL_ROOT/bin/cel" steward --step preview_sweep > "$d/out" 2>&1 || rc=$?
+  grep -v '^steward step ' "$d/out" || true
+  rm -rf "$d"
+  return "$rc"
+}
 
 _pv_setup() {
   T="$(mktemp -d)"
@@ -177,11 +194,11 @@ test_preview_stop_removes_server_checkout_and_ref() {
 test_preview_sweep_stops_merged_prs_and_keeps_open_ones() {
   _pv_setup
   (cd "$T/ws" && cmd_preview widget#7 --no-wait >/dev/null 2>&1)
-  preview_sweep >/dev/null 2>&1
+  _psweep >/dev/null 2>&1
   [ -d "$(_pv_wt)" ] || { echo "open PR's preview was removed"; _pv_down; return 1; }
   assert_eq "$(preview_list_json | jq -r '.[0].running')" "true"
   echo MERGED > "$T/pr-state"
-  preview_sweep >/dev/null 2>&1
+  _psweep >/dev/null 2>&1
   [ ! -d "$(_pv_wt)" ] || { echo "merged PR's preview kept"; _pv_down; return 1; }
   [ ! -f "$CEL_SERVE_STATE/preview-widget-pr7.json" ] || { echo "merged PR's server kept"; _pv_down; return 1; }
   _pv_down
@@ -210,10 +227,10 @@ test_preview_sweep_leaves_a_starting_preview_alone() {
   mkdir -p "$CEL_SERVE_STATE/previews" "$(_pv_wt)"
   jq -n --arg r "$T/ws/repos/widget" --arg w "$(_pv_wt)" \
     '{name:"preview-widget-pr7",repodir:$r,worktree:$w}' > "$CEL_SERVE_STATE/previews/preview-widget-pr7.json"
-  preview_sweep >/dev/null 2>&1
+  _psweep >/dev/null 2>&1
   [ -d "$(_pv_wt)" ] || { echo "sweep removed a starting preview"; _pv_down; return 1; }
   touch -d '-20 minutes' "$CEL_SERVE_STATE/previews/preview-widget-pr7.json"
-  preview_sweep >/dev/null 2>&1
+  _psweep >/dev/null 2>&1
   [ ! -d "$(_pv_wt)" ] || { echo "sweep kept a start that died"; _pv_down; return 1; }
   _pv_down
 }
@@ -296,11 +313,11 @@ test_preview_qa_stop_failure_is_retried_by_the_sweep() {
   preview_qa_stop widget 7 browser >/dev/null 2>&1 && { echo "a failed stop reported success"; _pv_down; return 1; }
   [ -d "$qa" ] && [ -f "$CEL_SERVE_STATE/previews/preview-widget-pr7-qa-browser.json" ] || { echo "a failed stop dropped the record"; _pv_down; return 1; }
   eval "$real_stop"
-  cel_agent_list() { printf '{"result":{"agents":[{"name":"widget-pr-7-qa-browser","pane_id":"w1:p1"}]}}'; }
-  preview_sweep >/dev/null 2>&1
+  printf '%s\n' "cel_agent_list() { printf '{\"result\":{\"agents\":[{\"name\":\"widget-pr-7-qa-browser\",\"pane_id\":\"w1:p1\"}]}}'; }" > "$T/live.sh"
+  PV_STUBS="$T/live.sh" _psweep >/dev/null 2>&1
   [ -d "$qa" ] || { echo "the sweep stopped a live QA agent's preview"; _pv_down; return 1; }
-  cel_agent_list() { printf '{"result":{"agents":[]}}'; }
-  local out; out="$(preview_sweep 2>&1)"
+  printf '%s\n' "cel_agent_list() { printf '{\"result\":{\"agents\":[]}}'; }" > "$T/none.sh"
+  local out; out="$(PV_STUBS="$T/none.sh" _psweep 2>&1)"
   assert_contains "$out" "its QA agent widget-pr-7-qa-browser is gone" || { _pv_down; return 1; }
   [ ! -e "$qa" ] && [ ! -f "$CEL_SERVE_STATE/previews/preview-widget-pr7-qa-browser.json" ] || { echo "the sweep left the orphaned QA preview"; _pv_down; return 1; }
   _pv_down
@@ -316,7 +333,7 @@ test_preview_sweep_never_stops_a_permanent_server() {
   jq -n --arg r "$T/ws/repos/widget" --arg w "$(_pv_wt)" \
     '{name:"preview-widget-pr7",repodir:$r,worktree:$w,head:"x",slug:"acme/widget",pr:7}' > "$CEL_SERVE_STATE/previews/preview-widget-pr7.json"
   echo MERGED > "$T/pr-state"
-  local out; out="$(preview_sweep 2>&1)" || { echo "the sweep failed on a permanent name: $out"; _pv_down; return 1; }
+  local out; out="$(_psweep 2>&1)" || { echo "the sweep failed on a permanent name: $out"; _pv_down; return 1; }
   [ -z "$out" ] || { echo "the sweep spoke about a permanent server it skips: $out"; _pv_down; return 1; }
   [ -f "$CEL_SERVE_STATE/preview-widget-pr7.json" ] || { echo "the preview sweep dropped a permanent server"; _pv_down; return 1; }
   ! grep -q 'stop' "$T/systemctl-calls" 2>/dev/null || { echo "the preview sweep stopped a permanent server"; _pv_down; return 1; }

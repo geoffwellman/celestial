@@ -528,13 +528,9 @@ struct Procs {
 }
 
 impl Procs {
-    /// Rooted at `CEL_PROC`, as lib/memory.sh reads it.
+    /// Rooted where the memory sweep reads (`CEL_PROC`).
     fn read() -> Procs {
-        let root = std::env::var("CEL_PROC")
-            .ok()
-            .filter(|v| !v.is_empty())
-            .unwrap_or_else(|| "/proc".into());
-        let p = Proc::new(root);
+        let p = super::memory::mem_proc();
         let (mut kids, mut start) = (HashMap::new(), HashMap::new());
         for pid in p.pids_of(euid()).unwrap_or_default() {
             let Some(f) = p.stat_fields(pid) else {
@@ -552,27 +548,12 @@ impl Procs {
         Procs { p, kids, start }
     }
 
-    /// PSS (else RSS) in KiB of a process.
-    fn kib(&self, pid: u32) -> u64 {
-        let d = self.p.root().join(pid.to_string());
-        let field = |file: &str, key: &str| {
-            std::fs::read_to_string(d.join(file)).ok().and_then(|s| {
-                s.lines()
-                    .find(|l| l.starts_with(key))
-                    .and_then(|l| l[key.len()..].split_whitespace().next()?.parse().ok())
-            })
-        };
-        field("smaps_rollup", "Pss:")
-            .or_else(|| field("status", "VmRSS:"))
-            .unwrap_or(0)
-    }
-
     /// A process and everything under it, in KiB.
     fn tree_kib(&self, pid: u32) -> u64 {
         let mut sum = 0;
         let mut todo = vec![pid];
         while let Some(p) = todo.pop() {
-            sum += self.kib(p);
+            sum += self.p.mem_kib(p).unwrap_or(0);
             todo.extend(self.kids.get(&p).into_iter().flatten());
         }
         sum

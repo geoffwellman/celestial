@@ -27,6 +27,8 @@ use ident::Ctx;
 // For ported jobs that mailed through `cmd_inbox` (the steward): the same
 // records under the same locks, called in-process.
 pub use ident::pwd;
+// "Under this checkout's own suite": the one test, for every test seam.
+pub use ident::under_suite;
 pub use mail::corrupt_report;
 pub use open::{resolve_id, Refused};
 

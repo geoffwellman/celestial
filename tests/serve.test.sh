@@ -3,6 +3,25 @@
 source "$CEL_ROOT/lib/common.sh"
 source "$CEL_ROOT/lib/serve.sh"
 source "$CEL_ROOT/tests/lib/serve-fixture.sh"
+source "$CEL_ROOT/tests/lib/rt-fixture.sh"
+rt_fixture_install  # the steward's serve sweep is the Rust runtime
+
+# THE SWEEP IS NATIVE (rust/crates/cel-steward/src/steps/servers.rs): `cel
+# steward --step serve_sweep` with this test's environment. The box guard's
+# pressure answer is its bridge shell's: none, unless SERVE_PRESSURE=0. What
+# it sent lands in the mailboxes beside the serve state (_serve_mail).
+_sweep() {
+  local d b rc=0; d="$(mktemp -d)"
+  printf 'boxguard_pressure() { return %s; }\n' "${SERVE_PRESSURE:-1}" > "$d/stubs.sh"
+  for b in herdr gh; do have "$b" || { printf '#!/usr/bin/env bash\necho "[]"\n' > "$d/$b"; chmod +x "$d/$b"; }; done
+  env PATH="$d:$PATH" CEL_BRIDGE_TEST_STUBS="$d/stubs.sh" CEL_STEWARD_STATE="$d/state" \
+    CEL_INBOX_DIR="${CEL_SERVE_STATE%/*}/mailboxes" "$CEL_ROOT/bin/cel" steward --step serve_sweep >/dev/null 2>&1 || rc=$?
+  rm -rf "$d"
+  return "$rc"
+}
+_serve_mail() { # -> "send <to> <message>" per steward message
+  cat "${CEL_SERVE_STATE%/*}"/mailboxes/*.jsonl 2>/dev/null | jq -r 'select(.from == "steward") | "send \(.to) \(.message)"'
+}
 
 test_serve_adoption_never_kills_unledgered_processes() {
   local t
@@ -101,7 +120,7 @@ test_serve_does_not_reap_adopted_unit_with_unknown_worktree() {
   boxguard_pressure() { return 1; }
   cmd_inbox() { return 0; }
   serve_adopt demo worker alpha 3600 0
-  serve_sweep
+  _sweep
   [ -f "$CEL_SERVE_STATE/demo.json" ] && remained=1
   [ -f "$CEL_SERVE_STATE/calls" ] && stopped=1
   unset CEL_SERVE_STATE CEL_SERVE_SYSTEMCTL CEL_SERVE_PROC_DATA CEL_SERVE_ADOPT_DATA CEL_SERVE_NOW CEL_SERVE_IDLE_SECONDS CEL_SERVE_PRESSURE_IDLE_SECONDS
@@ -122,8 +141,7 @@ test_serve_reaps_a_ledgered_unit_past_its_ttl() {
 printf '%s\n' "$*" >> "$CEL_SERVE_STATE/calls"
 EOF
   chmod +x "$CEL_SERVE_SYSTEMCTL"
-  CEL_SERVE_NOW=200
-  serve_sweep
+  CEL_SERVE_NOW=200 _sweep
   assert_contains "$(cat "$CEL_SERVE_STATE/calls")" "stop cel-serve-demo.service"
   [ ! -e "$CEL_SERVE_STATE/demo.json" ]
   unset CEL_SERVE_NOW CEL_SERVE_STATE CEL_SERVE_SYSTEMCTL
@@ -553,9 +571,9 @@ printf '%s\n' "$*" >> "$CEL_SERVE_STATE/calls"
 EOF
   chmod +x "$CEL_SERVE_SYSTEMCTL"
   printf '%s\n' "{\"name\":\"demo\",\"unit\":\"cel-serve-demo\",\"owner\":\"worker\",\"workspace\":\"alpha\",\"worktree\":\"$t/worktree\",\"started_at\":100,\"ttl_seconds\":10000,\"last_request_at\":500}" > "$CEL_SERVE_STATE/demo.json"
-  serve_sweep
+  _sweep
   [ -f "$CEL_SERVE_STATE/demo.json" ] || { rm -rf "$t"; return 1; }
-  CEL_SERVE_NOW=4200 serve_sweep
+  CEL_SERVE_NOW=4200 _sweep
   [ ! -f "$CEL_SERVE_STATE/demo.json" ]
   assert_contains "$(cat "$CEL_SERVE_STATE/calls")" "stop cel-serve-demo.service"
   unset CEL_SERVE_STATE CEL_SERVE_SYSTEMCTL CEL_SERVE_NOW CEL_SERVE_IDLE_SECONDS
@@ -570,7 +588,7 @@ test_serve_gone_worktree_stops_before_ttl() {
   printf '#!/usr/bin/env bash\nprintf "%s\\n" "$*" >> "$CEL_SERVE_STATE/calls"\n' > "$CEL_SERVE_SYSTEMCTL"
   chmod +x "$CEL_SERVE_SYSTEMCTL"
   printf '%s\n' '{"name":"demo","unit":"cel-serve-demo","owner":"worker","workspace":"alpha","worktree":"/nowhere/no-tree","started_at":100,"ttl_seconds":99999,"last_request_at":200}' > "$CEL_SERVE_STATE/demo.json"
-  serve_sweep
+  _sweep
   [ ! -f "$CEL_SERVE_STATE/demo.json" ]
   unset CEL_SERVE_STATE CEL_SERVE_SYSTEMCTL CEL_SERVE_NOW
   rm -rf "$t"
@@ -699,12 +717,11 @@ test_serve_permanent_unit_outlives_any_ttl_idle_or_pressure() {
     && { echo "--permanent took a --ttl"; _sp_down; return 1; }
   # ten years on, never a request, its checkout gone, the box under pressure
   jq '.worktree = "/nowhere/gone"' "$f" > "$f.t" && mv "$f.t" "$f"
-  CEL_SERVE_NOW=$((1000 + 315360000)) CEL_SERVE_IDLE_SECONDS=1 serve_sweep
-  boxguard_pressure() { return 0; }
-  CEL_SERVE_NOW=$((1000 + 315360000)) CEL_SERVE_PRESSURE_IDLE_SECONDS=1 serve_sweep
+  CEL_SERVE_NOW=$((1000 + 315360000)) CEL_SERVE_IDLE_SECONDS=1 _sweep
+  CEL_SERVE_NOW=$((1000 + 315360000)) CEL_SERVE_PRESSURE_IDLE_SECONDS=1 SERVE_PRESSURE=0 _sweep
   [ -f "$f" ] || { echo "the sweep dropped a permanent server"; _sp_down; return 1; }
   _sp_acted && { echo "the sweep acted on a permanent server: $(cat "$SP_CALLS")"; _sp_down; return 1; }
-  [ ! -s "$SP/inbox" ] || { echo "the sweep mailed about a live permanent server: $(cat "$SP/inbox")"; _sp_down; return 1; }
+  [ -z "$(_serve_mail)" ] || { echo "the sweep mailed about a live permanent server: $(_serve_mail)"; _sp_down; return 1; }
   _sp_down
 }
 
@@ -755,13 +772,13 @@ test_serve_a_vanished_permanent_server_is_dropped_with_one_note_never_restarted(
   local f="$CEL_SERVE_STATE/shop-server.json"
   serve_adopt shop-server shop-orch alpha permanent 0 "" || { _sp_down; return 1; }
   _sp_unit gone
-  serve_sweep
+  _sweep
   [ -f "$f" ] || { echo "dropped inside the re-creation window"; _sp_down; return 1; }
-  CEL_SERVE_NOW=1950 serve_sweep
+  CEL_SERVE_NOW=1950 _sweep
   [ ! -f "$f" ] || { echo "a unit gone past the window stayed registered"; _sp_down; return 1; }
-  CEL_SERVE_NOW=2900 serve_sweep
-  assert_eq "$(grep -c . "$SP/inbox")" 1 || { _sp_down; return 1; }
-  assert_contains "$(cat "$SP/inbox")" "send shop-orch" || { _sp_down; return 1; }
+  CEL_SERVE_NOW=2900 _sweep
+  assert_eq "$(_serve_mail | grep -c .)" 1 || { _sp_down; return 1; }
+  assert_contains "$(_serve_mail)" "send shop-orch" || { _sp_down; return 1; }
   _sp_acted && { echo "a vanished server was acted on: $(cat "$SP_CALLS")"; _sp_down; return 1; }
   # a permanent pid that exited goes at once: a pid never comes back
   local pid; sleep 60 & pid=$!
@@ -773,9 +790,9 @@ test_serve_a_vanished_permanent_server_is_dropped_with_one_note_never_restarted(
   serve_adopt "$pid" shop-orch alpha permanent 0 "" || { kill "$pid"; _sp_down; return 1; }
   assert_eq "$(jq -r .kind "$CEL_SERVE_STATE/pid-$pid.json")" pid || { kill "$pid"; _sp_down; return 1; }
   kill "$pid"; wait "$pid" 2>/dev/null || true
-  CEL_SERVE_ADOPT_DATA='' serve_sweep
+  CEL_SERVE_ADOPT_DATA='' _sweep
   [ ! -f "$CEL_SERVE_STATE/pid-$pid.json" ] || { echo "an exited permanent pid stayed registered"; _sp_down; return 1; }
-  assert_eq "$(grep -c . "$SP/inbox")" 2 || { _sp_down; return 1; }
+  assert_eq "$(_serve_mail | grep -c .)" 2 || { _sp_down; return 1; }
   _sp_down
 }
 
@@ -786,13 +803,13 @@ test_serve_a_unit_recreated_under_its_name_stays_registered() {
   export CEL_SERVE_GONE_GRACE_SECONDS=900
   local f="$CEL_SERVE_STATE/shop-server.json"
   serve_adopt shop-server shop-orch alpha permanent 0 "" || { _sp_down; return 1; }
-  serve_sweep
-  _sp_unit gone; CEL_SERVE_NOW=1300 serve_sweep
-  _sp_unit active 3900002; CEL_SERVE_NOW=1600 serve_sweep
-  CEL_SERVE_NOW=99999 serve_sweep
+  _sweep
+  _sp_unit gone; CEL_SERVE_NOW=1300 _sweep
+  _sp_unit active 3900002; CEL_SERVE_NOW=1600 _sweep
+  CEL_SERVE_NOW=99999 _sweep
   [ -f "$f" ] || { echo "a recreated unit lost its registration"; _sp_down; return 1; }
   assert_eq "$(jq -r '[.unit, has("gone_since")] | @tsv' "$f")" "$(printf 'shop-server\tfalse')" || { _sp_down; return 1; }
-  [ ! -s "$SP/inbox" ] || { echo "mailed about a recreated unit: $(cat "$SP/inbox")"; _sp_down; return 1; }
+  [ -z "$(_serve_mail)" ] || { echo "mailed about a recreated unit: $(_serve_mail)"; _sp_down; return 1; }
   CEL_SERVE_PROC_DATA=$'3900002\t8090\t4096\t60\t/srv/shop\tnode server.js'
   assert_eq "$(serve_adopt_json | jq -c .)" "[]" || { _sp_down; return 1; }
   _sp_down
@@ -923,15 +940,15 @@ test_serve_sweep_drops_a_gone_or_reused_pid_with_one_note() {
   _sd_pid_record "$gone" "$gone_start"
   sleep 60 & reused=$!
   _sd_pid_record "$reused" 1
-  serve_sweep >/dev/null 2>&1
+  _sweep
   kill -0 "$reused" 2>/dev/null || { echo "the sweep killed a reused pid's process"; _sp_down; return 1; }
   kill "$reused"; wait "$reused" 2>/dev/null || true
   [ ! -f "$CEL_SERVE_STATE/pid-$gone.json" ] || { echo "a gone pid stayed registered"; _sp_down; return 1; }
   [ ! -f "$CEL_SERVE_STATE/pid-$reused.json" ] || { echo "a reused pid stayed registered"; _sp_down; return 1; }
-  assert_eq "$(grep -c . "$SP/inbox")" 2 || { _sp_down; return 1; }
-  assert_contains "$(cat "$SP/inbox")" "send worker" || { _sp_down; return 1; }
-  assert_contains "$(cat "$SP/inbox")" "nothing was stopped" || { _sp_down; return 1; }
-  serve_sweep >/dev/null 2>&1
-  assert_eq "$(grep -c . "$SP/inbox")" 2 || { _sp_down; return 1; }
+  assert_eq "$(_serve_mail | grep -c .)" 2 || { _sp_down; return 1; }
+  assert_contains "$(_serve_mail)" "send worker" || { _sp_down; return 1; }
+  assert_contains "$(_serve_mail)" "nothing was stopped" || { _sp_down; return 1; }
+  _sweep
+  assert_eq "$(_serve_mail | grep -c .)" 2 || { _sp_down; return 1; }
   _sp_down
 }

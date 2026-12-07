@@ -79,6 +79,27 @@ svc_box_write() { # <name> <json-spec>
   chmod 600 "$f"
 }
 
+# --- Celestial's own services ------------------------------------------------
+#
+# THE PLANE'S OWN SERVICES ARE KNOWN BY WHAT THEY ARE, never by the port they
+# hold: a port is whatever someone bound. They are the user units cel installs
+# and runs - the A2A service, the sandbox proxy and lifecycle (lib/rt.sh), the
+# dashboard (lib/dash.sh), the pages servers (lib/pages.sh), the gateway and
+# its LAN transport (cel gateway install), the decide bridge (lib/install.sh)
+# and the steward - and the box services declared above (services.d), by
+# their names and their commands. Every view that asks "is this a server
+# somebody should own?" (lib/serve.sh: the unledgered report, `cel serve
+# adopt`) asks this; anything else named `cel`, or `node`, is not one of them.
+SVC_CEL_UNITS=(cel-a2a cel-sandbox-proxy cel-sandbox-lifecycle cel-dash cel-pages cel-pages-public
+  cel-auth-gateway cel-gateway-lan cel-decide-bridge cel-steward)
+svc_cel_units() { # -> the plane's own unit names, then the box services', one per line
+  printf '%s\n' "${SVC_CEL_UNITS[@]}"
+  _svc_box | jq -r '.name // empty' 2>/dev/null || true
+}
+svc_box_cmds() { # -> each box service's declared command, one per line
+  _svc_box | jq -r '.cmd // "" | select(. != "")' 2>/dev/null || true
+}
+
 # A PORT IS THE HANDLE. Everything below - listening, health, the proxy path,
 # the row an operator clicks - keys off the port in the declared url, so a url
 # without one (http://host/path) is taken as the scheme's default rather than
@@ -566,17 +587,11 @@ svc_logs() { # <wsdir> <name> [lines]
   local d="$1" name="$2" lines="${3:-60}" pane
   pane="$(svc_pane "$d" "$name")"
   [ -n "$pane" ] || pane="$(svc_entry "$d" "$name" | jq -r '.pane // ""' 2>/dev/null || true)"
-  # The warning rides STDERR: `svc_last_log_line` puts this output inside a
+  # The warning rides STDERR: the steward's services step puts this output inside a
   # steward blocker, and a warning captured as a log line is a message that
   # quotes the plane to itself instead of quoting the service.
   [ -n "$pane" ] || { c_warn "$name has no pane on this box - nothing to read" >&2; return 0; }
   "$_SERVICES_HERDR" pane read "$pane" --source detection --lines "$lines" 2>/dev/null || true
-}
-
-# The last line of the pane, for a steward blocker: "builder is down" is an
-# alarm, "builder is down: EADDRINUSE 4322" is a fix.
-svc_last_log_line() { # <wsdir> <name>
-  svc_logs "$1" "$2" 20 | sed '/^[[:space:]]*$/d' | tail -1
 }
 
 # --- rendering ---------------------------------------------------------------

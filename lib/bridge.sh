@@ -38,6 +38,18 @@ _cel_bridge_env() { # <n> <NAME=VALUE...> <argv...>
   "$@"
 }
 
+# Two shapes a bash job wrote around a call, for the job that now asks it:
+# <text> as the function's input, as `printf '%s\n' "$text" | fn` gave it;
+# and a call with its output thrown away that still runs in this shell, as
+# `fn >/dev/null 2>&1 || ...` did (an `exit` inside ends the job, as it did).
+cel_bridge_feed() { # <text> <fn> [args...]
+  local _b_in="$1"; shift
+  "$@" <<<"$_b_in"
+}
+cel_bridge_quiet() { # <fn> [args...]
+  "$@" >/dev/null 2>&1
+}
+
 cel_bridge_serve() {
   local _b_mode _b_n _b_c _b_x _b_out _b_rc
   local -a _b_env _b_argv

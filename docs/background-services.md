@@ -92,8 +92,10 @@ they were. These steps are native Rust too: review sweep, stale mailboxes,
 ready tickets, API balances, inbox hooks, unledgered servers, the Rex
 restart, upgrade and agents-down checks, the orchestrators' pool, starting
 `orchestrator: auto` products (their `lead: true` leads are still bash,
-asked at the end of that step) and older launch lines. The rest run as bash
-functions in one bridge shell per tick, in the same order.
+asked at the end of that step), older launch lines, box memory, orphans,
+declared services, the suite lock, the box's own servers, orphaned test
+servers, the serve and preview sweeps and idle build daemons. The rest run
+as bash functions in one bridge shell per tick, in the same order.
 **A failing step ends the tick**, as it did under the bash tick's `set -e`:
 its line reads `steward step <name> <ms>ms failed (exit N)`, no later step
 runs, and the service exits N. To find slow or failing steps:
@@ -104,7 +106,8 @@ journalctl --user -u cel-steward -o cat | grep '^steward step'
 
 To run or time one step by hand, under the tick's claim and without its
 interval stamp: `cel steward --step <name>` (the names are the ones on
-those lines, e.g. `cel steward --step review_sweep`).
+those lines, e.g. `cel steward --step review_sweep`). A step asked for while
+a tick is running does not run: it says so and exits 75.
 
 GitHub is asked **once per gh account per tick** for every repo's open PRs
 (one GraphQL query through the workspace's gh account), and the review and
@@ -250,7 +253,10 @@ changes - what is new, what is gone, and the whole list - and tells the agent
 whose directory a new server runs in about it; a server counts as new only
 once it has been up `CEL_UNLEDGERED_MIN_AGE_MIN` minutes, default 15, and is
 reported gone only if it was reported new, so short-lived dev and test servers
-send nothing) and `cel serve adopt <unit|pid> --owner <alias>
+send nothing; Celestial's own services - the units cel installs, such as
+the A2A service (the cel-a2a unit) and the sandbox proxy, and the box services in services.d -
+and the Rex server are never listed: they are known by what they are, never
+by the port they hold) and `cel serve adopt <unit|pid> --owner <alias>
 --workspace <ws> [--ttl 8h]` takes one into the ledger. A ledgered server is
 stopped by the steward when its TTL runs out, after `serve.idle_hours`
 (default 6; `serve.pressure_idle_hours`, default 1, under memory pressure)

@@ -896,12 +896,6 @@ cmd_reviewer_retire() { # repo#pr [--focus F | --qa F] [--workspace W] [--dry-ru
   return "$rc"
 }
 
-# The last sweep's stops, one line - the finished reviewers it closed, as
-# cel gc's reviewer pass writes it (rust/crates/cel-gc/src/reviewers.rs) -
-# read by the steward's pressure warning so it can name what was done rather
-# than promise it.
-_gc_idle_stop_last() { printf '%s' "${CEL_GC_IDLE_STOP_LAST:-${XDG_STATE_HOME:-$HOME/.local/state}/cel/gc-idle-stop-last.txt}"; }
-
 # Every repo every registered workspace declares, by the real path of its
 # clone (repos/<r> may be a symlink to a clone elsewhere). `cel gc` reads them
 # once a sweep (gc_bridge_init's _GC_CLONES) for its repo and review-checkout

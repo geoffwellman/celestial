@@ -8,20 +8,46 @@
 //! bridge that has died ends the step, and the tick, with its status.
 
 use crate::{died, End, Tick};
+use cel_format::json::Value;
 use cel_proc::bridge::Reply;
 
 pub(crate) mod hooks;
 pub(crate) mod mail_sweep;
 pub(crate) mod mem_restart;
+pub(crate) mod memory;
 pub(crate) mod orch;
+pub(crate) mod procs;
 pub(crate) mod quota;
 pub(crate) mod ready;
 pub(crate) mod review;
 pub(crate) mod rex;
+pub(crate) mod servers;
 pub(crate) mod unledgered;
 
 /// A step's early end: the bridge died (the tick ends with its status).
 pub(crate) type Step<T> = Result<T, End>;
+
+/// The step's end, from its body's.
+pub(crate) fn done(r: Step<()>) -> End {
+    match r {
+        Ok(()) => End::Ok,
+        Err(e) => e,
+    }
+}
+
+/// `jq -r '.k'` of a value's field: a string as it is, a missing field or
+/// null as `null`, anything else as its JSON text.
+pub(crate) fn raw(v: &Value, k: &str) -> String {
+    v.get(k).map_or_else(|| "null".to_string(), Value::interp)
+}
+
+/// `jq -r '.k // "<or>"'`: the field unless it is missing, null or false.
+pub(crate) fn raw_or(v: &Value, k: &str, or: &str) -> String {
+    match v.get(k) {
+        Some(x) if x.truthy() => x.interp(),
+        _ => or.to_string(),
+    }
+}
 
 impl Tick {
     /// `out="$(argv)"`: the status and the output.
@@ -67,6 +93,18 @@ impl Tick {
     pub(crate) fn words(&mut self, argv: &[&str]) -> Step<Vec<String>> {
         let r = self.ask(argv)?;
         Ok(split_words(&r.out))
+    }
+
+    /// `for x in $(argv 2>/dev/null)`.
+    pub(crate) fn words_quiet(&mut self, argv: &[&str]) -> Step<Vec<String>> {
+        let r = self.ask_quiet(argv)?;
+        Ok(split_words(&r.out))
+    }
+
+    /// `$(registry_names | head -n1)`: the box's first workspace, or empty.
+    pub(crate) fn first_ws(&mut self) -> Step<String> {
+        let names = self.ask(&["registry_names"])?.out;
+        Ok(names.split('\n').next().unwrap_or("").to_string())
     }
 
     /// `registry_names`, as `for ws in $(registry_names)` read it.
@@ -122,6 +160,20 @@ pub(crate) fn read_fields(line: &str, sep: char, n: usize) -> Vec<String> {
     out
 }
 
+/// Where `<p>-orch` stands (was lib/steward.sh `_steward_orch_dir`). A
+/// DECLARED product has its own directory under products/; an implicit one
+/// is only a repo. Identity in this plane is derived from paths, deliberately,
+/// so the directory's existence is the test - one rule for every step that
+/// asks, so the sweeps cannot drift apart again.
+pub(crate) fn orch_dir(wsdir: &str, p: &str) -> String {
+    let d = format!("{wsdir}/products/{p}");
+    if std::path::Path::new(&d).is_dir() {
+        d
+    } else {
+        format!("{wsdir}/repos/{p}")
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -132,5 +184,15 @@ mod tests {
         assert_eq!(read_fields("\ta\t\tb\t", '\t', 3), ["a", "b", ""]);
         assert_eq!(read_fields("", '\t', 2), ["", ""]);
         assert_eq!(split_words(" a\nb  c "), ["a", "b", "c"]);
+    }
+
+    #[test]
+    fn an_orchestrator_stands_in_its_declared_product_else_its_repo() {
+        let d = std::env::temp_dir().join(format!("cel-orch-dir-{}", std::process::id()));
+        std::fs::create_dir_all(d.join("products/bundle")).unwrap();
+        let w = d.to_str().unwrap();
+        assert_eq!(orch_dir(w, "bundle"), format!("{w}/products/bundle"));
+        assert_eq!(orch_dir(w, "lone"), format!("{w}/repos/lone"));
+        let _ = std::fs::remove_dir_all(&d);
     }
 }

@@ -576,10 +576,17 @@ fn stale_(t: &mut Tick) -> Step<()> {
         text.push_str(k);
         text.push('\n');
     }
+    // A marker that cannot be replaced costs one repeated report next time;
+    // ending the tick here would skip every later step, every tick, for as
+    // long as the folder stays unwritable. So it is said, and the tick goes on.
     let mut tmp = marker.clone().into_os_string();
     tmp.push(".tmp");
     if std::fs::write(&tmp, text).is_ok() && std::fs::rename(&tmp, &marker).is_err() {
-        return Err(End::Fail(1));
+        let _ = std::fs::remove_file(&tmp);
+        warn(&format!(
+            "could not record the launch-line report in {} - it may be said again",
+            marker.display()
+        ));
     }
     Ok(())
 }

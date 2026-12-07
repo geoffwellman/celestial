@@ -158,6 +158,15 @@ sp_old() { # <out dir> <step>
       orch_pool) _steward_orch_pool ;;
       orchestrators) roster; _steward_orchestrators "$agents" ;;
       stale_orchestrators) _steward_stale_orchestrators ;;
+      memory) _steward_memory ;;
+      orphans) _steward_orphans ;;
+      services) _steward_services ;;
+      suite_lock) _steward_suite_lock ;;
+      servers) _steward_servers ;;
+      orphan_servers) roster; _steward_orphan_servers "$agents" ;;
+      serve_sweep) serve_sweep ;;
+      preview_sweep) _steward_preview_sweep ;;
+      build_daemons) _steward_build_daemons ;;
       *) echo "sp_old: no step $SP_STEP" >&2; exit 2 ;;
     esac' >"$o/out" 2>"$o/err" || rc=$?
   printf '%s\n' "$rc" > "$o/rc"
@@ -196,8 +205,8 @@ sp_snapshot() { # <out dir>
     }' "$f" >> "$o/mail"
   done
   : > "$o/state"
-  for f in "${CEL_STEWARD_STATE%/*}"/* "$CEL_SERVE_STATE"/unledgered-reported.json \
-      "$XDG_DATA_HOME"/cel/update/orch-stale-reported; do
+  for f in "${CEL_STEWARD_STATE%/*}"/* "$CEL_SERVE_STATE"/*.json "$CEL_SERVE_STATE"/previews/*.json \
+      "$XDG_DATA_HOME"/cel/update/orch-stale-reported ${CEL_SUITE_LOCK:+"$CEL_SUITE_LOCK.holder"}; do
     [ -f "$f" ] || continue
     case "$f" in *.lock) continue ;; esac
     printf '== %s\n' "${f##*/}" >> "$o/state"

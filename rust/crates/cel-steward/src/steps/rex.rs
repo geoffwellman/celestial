@@ -454,51 +454,53 @@ fn upgrade_(t: &mut Tick) -> Step<()> {
 /// and sessions in the way, and that list changes whenever a reviewer comes
 /// or goes: keyed on the message, root heard it again every round of normal
 /// PR flow. The record is "rex-upgrade-blocked <version> <first-blocked-epoch>
-/// <stage>": root hears when a version is first blocked (stage 0) and once
-/// more when it has been blocked for a day (stage 1, an update on the same
-/// item), and nothing in between. A new version replaces an older version's
-/// open item. The record outlives the item: a block that clears and comes
-/// back for the same version is not news. It goes when that version, or a
-/// later one, is installed.
-/// LIVE REVIEWERS ALONE ARE SAID ONCE (code `reviewers`): each retires when
-/// its PR merges, and nothing a person does sooner changes that - so once
-/// any block is on record, neither a newer version nor a day of it is news
-/// while reviewers are all that stand in the way.
+/// <stage> [reviewers]": root hears when a version is first blocked (stage 0)
+/// and once more when it has been blocked for a day (stage 1, an update on
+/// the same item), and nothing in between. A new version replaces an older
+/// version's open item. The record outlives the item: a block that clears and
+/// comes back for the same version is not news. It goes when that version, or
+/// a later one, is installed.
+/// LIVE REVIEWERS ALONE ARE SAID ONCE (code `reviewers`, recorded as the
+/// fourth word): each retires when its PR merges, and nothing a person does
+/// sooner changes that - so once any block is on record, neither a newer
+/// version nor a day of it is news while reviewers are all that stand in the
+/// way. WHEN THE BLOCKER CHANGES, THE ITEM DOES: an open item that names a
+/// blocker a person could act on, now gone, is refreshed once (an update on
+/// it) to say that reviewers alone remain; and a blocker a person must act on,
+/// where root was last told only of reviewers, is news.
 /// THE WORD IS SENT BEFORE IT IS RECORDED: a send that fails records nothing,
 /// so the next round says it again instead of believing root was told.
 fn blocked(t: &mut Tick, ws: &str, ver: &str, why: &str, code: &str) {
-    let rec = t.state.record("rex-upgrade-blocked");
+    const KEY: &str = "rex-upgrade-blocked";
+    let rec = t.state.record(KEY);
     let field = |i: usize| rec.get(i).cloned().unwrap_or_default();
     let (old, since, stage) = (field(0), field(1), field(2));
-    if code == "reviewers" && !old.is_empty() {
-        return;
-    }
+    let (reviewers, told_reviewers) = (code == "reviewers", field(3) == "reviewers");
     let now = epoch_secs();
     let since = match since.parse::<i64>() {
         Ok(s) if since.bytes().all(|b| b.is_ascii_digit()) => s,
         _ => now,
     };
-    let (since, stage, msg) = if old != ver {
-        // The older version's item says nothing true any more; the new one
-        // says it all. A mailbox that does not parse says nothing this round,
-        // and records nothing. The old items go first - every one - or the new
-        // word would land on one as an update and go down with it.
-        let Some(ids) = t
-            .inbox
-            .open_fp_ids(ws, "rex-upgrade-blocked", "steward", "root")
-        else {
+    let fresh = format!(
+        "steward: rex {ver} is available, but the managed upgrade will not restart the Rex server: {why}"
+    );
+    let (since, stage, msg, replace) = if reviewers && !old.is_empty() {
+        if told_reviewers {
             return;
-        };
-        for id in ids {
-            t.inbox.resolve(ws, &id);
         }
-        (
-            now,
-            "0",
-            format!(
-                "steward: rex {ver} is available, but the managed upgrade will not restart the Rex server: {why}"
-            ),
-        )
+        // A mailbox that does not parse refreshes nothing this round; with
+        // nothing open there is nothing to refresh - only the record changes.
+        match t.inbox.open_fp(ws, KEY, "steward", "root") {
+            None => return,
+            Some(None) => {
+                t.state
+                    .set(KEY, &[&old, &since.to_string(), &stage, "reviewers"]);
+                return;
+            }
+            Some(Some(_)) => (since, stage.as_str(), fresh, false),
+        }
+    } else if old != ver || told_reviewers {
+        (now, "0", fresh, true)
     } else if (stage.is_empty() || stage == "0") && now - since >= 86400 {
         (
             since,
@@ -506,18 +508,32 @@ fn blocked(t: &mut Tick, ws: &str, ver: &str, why: &str, code: &str) {
             format!(
                 "steward: rex {ver} has been blocked for over a day - the managed upgrade still will not restart the Rex server: {why}"
             ),
+            false,
         )
     } else {
         return;
     };
-    if !t
-        .inbox
-        .send(ws, "root", "blocked", "rex-upgrade-blocked", &msg)
-    {
+    if replace {
+        // What the open items say is no longer true; the new word says it
+        // all. A mailbox that does not parse says nothing this round, and
+        // records nothing. The old items go first - every one - or the new
+        // word would land on one as an update and go down with it.
+        let Some(ids) = t.inbox.open_fp_ids(ws, KEY, "steward", "root") else {
+            return;
+        };
+        for id in ids {
+            t.inbox.resolve(ws, &id);
+        }
+    }
+    if !t.inbox.send(ws, "root", "blocked", KEY, &msg) {
         return;
     }
-    t.state
-        .set("rex-upgrade-blocked", &[ver, &since.to_string(), stage]);
+    let since = since.to_string();
+    let mut fields = vec![ver, since.as_str(), stage];
+    if reviewers {
+        fields.push("reviewers");
+    }
+    t.state.set(KEY, &fields);
 }
 
 /// No round output: no newer rex from its origin - or apt could not say.
