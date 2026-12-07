@@ -945,6 +945,30 @@ test_gate_a_cautious_miss_neither_counts_nor_resets() {
   rm -rf "$T"
 }
 
+# THE RESETS LOG (factory plan 3.8): every reset of the last 90 days, oldest
+# first - each unsafe miss and each replay that found one - with the last of
+# them the one the gate counts from; one older than 90 days is no reset.
+test_gate_lists_every_reset_of_the_last_90_days() {
+  _gt_ws
+  _gt_call 1 land $((95 * 24)); _gt_label 1 ask   # 95 days ago: no reset
+  _gt_call 2 land 70; _gt_label 2 block
+  _gt_call 3 land 30; _gt_label 3 ask
+  _gt_call 4 ask 20; _gt_label 4 ask
+  jq -nc --arg at "$(_gt_at 10)" --arg id "$(_gt_id 4)" '{kind: "replay", id: "replay:r2@\($at)", at: $at, rules: "r2", from: ["r1"],
+    replayed: 1, changed: 1, unsafe: [$id], new_unsafe: [$id], unreplayable: [], reset: true, result: "reset", calls: []}' >> "$GT_F"
+  assert_eq "$(_gt | jq -r '[.resets[] | "\(.why):\(.pr // .rules)"] | join(" ")')" "unsafe miss:2 unsafe miss:3 rules change:r2" || { rm -rf "$T"; return 1; }
+  assert_eq "$(_gt | jq -r '"\(.reset.why) \(.gate.labelled)"')" "rules change 0" || { rm -rf "$T"; return 1; }
+  local txt want
+  txt="$( cd "$T" && cmd_checkpoint_gate --product bundle )" || { rm -rf "$T"; return 1; }
+  for want in "Resets in the last 90 days, oldest first:" \
+    "    $(_gt_at 70 | cut -c1-10): an unsafe miss on widget#2, called land, labelled block" \
+    "    $(_gt_at 30 | cut -c1-10): an unsafe miss on widget#3, called land, labelled ask" \
+    "    $(_gt_at 10 | cut -c1-10): rules r2 replayed with an unsafe miss on widget#4"; do
+    assert_contains "$txt" "$want" || { echo "$txt"; rm -rf "$T"; return 1; }
+  done
+  rm -rf "$T"
+}
+
 # A call as evaluate() records it, with the signals a replay remakes it
 # from: <lines> changed lines, <code> code files, nothing else. Under r1,
 # 500 lines and a code file score 25 (ask); 10 lines and none score 0 (land).

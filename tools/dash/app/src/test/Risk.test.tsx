@@ -3,8 +3,8 @@ import userEvent from "@testing-library/user-event"
 import { createAgent } from "@ui-sdk/react/agent"
 import { beforeEach, expect, test, vi } from "vitest"
 import { App } from "../App"
-import type { CheckpointFeed } from "../checkpoint"
-import { checkpointFeed, checkpointProduct, home } from "./fixture"
+import type { CheckpointFeed, Reset } from "../checkpoint"
+import { checkpointCalls, checkpointFeed, checkpointProduct, home } from "./fixture"
 
 const agent = createAgent({ allow: () => true })
 
@@ -74,13 +74,76 @@ test("the record reads as the mock: record-only, gate progress, calls, calls aga
 })
 
 test("a reset by a rules change names the call the replay missed", async () => {
-  feed = checkpointFeed({
-    products: [checkpointProduct({ last_reset: { why: "rules change", rules: "r2", unsafe: ["widget#30@0123abcd"], at: "2026-12-04T09:00:00.000Z" } })],
-  })
+  const reset: Reset = { why: "rules change", rules: "r2", unsafe: ["widget#30@0123abcd"], at: "2026-12-04T09:00:00.000Z" }
+  feed = checkpointFeed({ products: [checkpointProduct({ reset, resets: [reset] })] })
   await open()
   expect(screen.getByRole("region", { name: "Gate progress" })).toHaveTextContent(
     "rules r2 were replayed on your labelled calls and missed widget#30 (an unsafe miss)"
   )
+})
+
+test("the resets log, newest first, and each rules change's replay with the calls it called differently", async () => {
+  const [widget] = checkpointFeed().products
+  if (widget.unavailable) throw new Error("the fixture's widget is readable")
+  const rules: Reset = { why: "rules change", rules: "r2", unsafe: ["widget#31@cc"], at: "2026-12-04T09:00:00.000Z" }
+  feed = checkpointFeed({
+    products: [
+      checkpointProduct({
+        rules: "r2",
+        latest_rules: "r1",
+        reset: rules,
+        resets: [...widget.resets, rules],
+        replay_due: [`widget#33@${"e".repeat(40)}`],
+        replays: [
+          { id: "replay:r2@a", at: "2026-12-04T09:00:00Z", rules: "r2", from: ["r1"], replayed: 4, changed: 1, matches: 2, cautious: 1, unsafe: ["widget#31@cc"],
+            new_unsafe: ["widget#31@cc"], unreplayable: [], reset: true, result: "reset",
+            calls: [
+              { id: "widget#31@cc", was: "ask", now: "land", score: 12, label: "ask", result: "unsafe" },
+              { id: "widget#30@bb", was: "land", now: "land", score: 8, label: "land", result: "match" },
+            ] },
+        ],
+      }),
+    ],
+  })
+  await open()
+  const resets = screen.getByRole("region", { name: "Resets" })
+  expect(resets).toHaveTextContent("2 resets in the last 90 days")
+  expect([...within(resets).getAllByRole("listitem")].map((li) => li.textContent)).toEqual([
+    expect.stringMatching(/rules r2 were replayed on your labelled calls and missed widget#31 \(an unsafe miss\) The gate counts from here\.$/),
+    expect.stringMatching(/it called land on widget#29, you said ask \(an unsafe miss\)$/),
+  ])
+  const replays = screen.getByRole("region", { name: "Rules changes replayed" })
+  expect(replays).toHaveTextContent("Rules r2 installed; the latest call was made under r1")
+  expect(replays).toHaveTextContent("A replay is due: 1 labelled call made under other rules.")
+  expect(replays).toHaveTextContent("4 labelled calls made under r1 remade from their signals, 1 called differently. An unsafe miss on widget#31: every count reset.")
+  expect(replays).toHaveTextContent("widget#31: ask → land, you said ask (unsafe miss · reset)")
+  expect(replays).not.toHaveTextContent("widget#30:")
+})
+
+test("no reset and no replay say so", async () => {
+  feed = checkpointFeed({ products: [checkpointProduct({ reset: null, resets: [] })] })
+  await open()
+  expect(screen.getByRole("region", { name: "Resets" })).toHaveTextContent("No reset in the last 90 days: every labelled call of those days counts.")
+  expect(screen.getByRole("region", { name: "Rules changes replayed" })).toHaveTextContent("No rules change replayed yet.")
+})
+
+test("a record of a thousand calls draws the newest hundred, and a hundred more on request", async () => {
+  const user = userEvent.setup()
+  const [, , , , one] = checkpointCalls()
+  const calls = Array.from({ length: 1000 }, (_, i) => ({
+    ...one,
+    id: `widget#${1000 - i}@${String(i).padStart(40, "0")}`,
+    pr: 1000 - i,
+    at: new Date(Date.UTC(2026, 11, 5) - i * 60000).toISOString(),
+  }))
+  feed = checkpointFeed({ products: [checkpointProduct({ calls: 1000 })], calls })
+  await open()
+  expect(prs()).toHaveLength(100)
+  expect(prs()[0]).toBe("widget#1000")
+  expect(screen.getByText(/Showing the newest 100 of 1000\./)).toBeInTheDocument()
+  await user.click(screen.getByRole("button", { name: "Show 100 more" }))
+  expect(prs()).toHaveLength(200)
+  expect(prs()[199]).toBe("widget#801")
 })
 
 test("filters: misses, ask and block, unlabelled", async () => {
@@ -178,9 +241,9 @@ test("reading, not answering and unreadable each say so, never an empty record",
 
 test("a product whose record couldn't be read stays in the picker, marked, and says so when chosen", async () => {
   const user = userEvent.setup()
-  const [widget, gadget] = checkpointFeed().products
+  const [, gadget] = checkpointFeed().products
   feed = checkpointFeed({
-    products: [gadget, { ...widget, calls: 0, last_call: null, last_reset: null, unavailable: true }],
+    products: [gadget, { ws: "alpha", product: "widget", unavailable: true }],
     calls: [],
     unavailable: ["checkpoint:alpha/widget"],
   })
@@ -191,24 +254,6 @@ test("a product whose record couldn't be read stays in the picker, marked, and s
   await user.click(screen.getByRole("combobox", { name: "Product" }))
   await user.click(await screen.findByRole("option", { name: "widget (alpha), couldn't read" }))
   expect(await screen.findByText("Couldn't read widget's calls, so its progress is unknown.")).toBeInTheDocument()
-  expect(screen.queryByRole("region", { name: "Gate progress" })).toBeNull()
-  expect(screen.queryByRole("table", { name: "Calls" })).toBeNull()
-})
-
-test("a product gate.py could not count says it couldn't read it, never a count of zero, though its calls were read", async () => {
-  const base = checkpointFeed()
-  const [widget, gadget] = base.products
-  // as the server sends it when gate.py fails: the calls are there, every count a placeholder 0
-  const zero = { matches: 0, score_caught: 0, floor_caught: 0, correct_blocks: 0, unsafe_misses: 0, cautious_last50: 0, labelled: 0, unlabelled: 0 }
-  feed = checkpointFeed({
-    products: [{ ...widget, overlay: false, last_reset: null, counts: zero, unavailable: true }, gadget],
-    calls: base.calls.map((c) => ({ ...c, result: null, counted: false })),
-    unavailable: ["checkpoint:alpha/widget"],
-  })
-  history.replaceState(null, "", "/risk")
-  render(<App />)
-  expect(await screen.findByText("Couldn't read widget's calls, so its progress is unknown.")).toBeInTheDocument()
-  expect(screen.getByRole("status")).toHaveTextContent("Couldn't read alpha/widget's checkpoint record.")
   expect(screen.queryByRole("region", { name: "Gate progress" })).toBeNull()
   expect(screen.queryByRole("table", { name: "Calls" })).toBeNull()
   expect(screen.queryByText(/\b0 of (50|29|5)\b/)).toBeNull()
@@ -222,7 +267,7 @@ test("a product with no calls yet says so; the top bar's workspace narrows the f
   expect(await screen.findByText(/No calls recorded for gadget yet/)).toBeInTheDocument()
   expect(screen.queryByRole("region", { name: "Gate progress" })).toBeNull()
 
-  feed = checkpointFeed({ workspaces: ["beta"], products: [checkpointProduct({ ws: "beta", name: "gadget", calls: 0, last_call: null })], calls: [] })
+  feed = checkpointFeed({ workspaces: ["beta"], products: [checkpointProduct({ ws: "beta", product: "gadget", calls: 0, last_call: null })], calls: [] })
   await user.click(screen.getByRole("combobox", { name: "Workspace" }))
   await user.click(await screen.findByRole("option", { name: "beta" }))
   await waitFor(() => expect(asked).toContain("/api/v2/checkpoint?ws=beta"))

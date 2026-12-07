@@ -8,8 +8,10 @@ release. Each screen reads one feed in `tools/dash/v2.mjs`: the home
 `/api/v2/home`, Decisions `/api/v2/decisions` (every open record of `cel decide
 list --json`, routine notices included for the screen to keep apart, and owner
 to-dos, `todo: true`, shown as their own kind), Risk
-checkpoint `/api/v2/checkpoint` (each workspace's `.cel/checkpoint/*.jsonl`,
-read only, with the gate counted per product), Backlog `/api/v2/backlog`
+checkpoint `/api/v2/checkpoint` (each workspace's `.cel/checkpoint/*.jsonl` as
+`tools/checkpoint/gate.py page` gives it, read only: the shape
+`docs/checkpoint-feed.schema.json`, every number the same as `cel checkpoint
+gate`'s), Backlog `/api/v2/backlog`
 (each workspace's `cel backlog list --all --json` with each linked PR's
 recorded reviews, plain and extra slots, from `.cel/solo-reviews.json`, read
 only; a failed refresh keeps the last good read for at most 5 minutes, marked

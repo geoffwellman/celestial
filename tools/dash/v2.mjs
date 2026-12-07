@@ -788,135 +788,68 @@ export const createV2 = ({ cfg, run, cached, cache, CEL_ROOT, INBOX_DIR, REGISTR
   };
 
   // ---- the risk checkpoint (tools/dash/app's Risk checkpoint screen) --------
-  // Each workspace's .cel/checkpoint/<product>.jsonl exactly as `cel
-  // checkpoint` and `cel pr land` write it (lib/checkpoint.sh): the calls, the
-  // land steps that ran out of time, and the labels and derived outcomes the
-  // labelling card adds when it has run. Read only; nothing here writes them.
-  // THE GATE IS NOT COUNTED HERE. Each call's result, the resets, the counts,
-  // the replays and the floors are tools/checkpoint/gate.py's - the one
-  // computation `cel checkpoint gate` prints - asked once per answer for every
-  // record, and kept for a minute while no record changes.
+  // THE RECORD PAGE, its shape docs/checkpoint-feed.schema.json: each
+  // workspace's .cel/checkpoint/<product>.jsonl as tools/checkpoint/gate.py
+  // `page` gives it - the gate's own object, every number and every row
+  // exactly as `cel checkpoint gate` prints them, each row with its call's
+  // evidence. NOTHING IS PARSED OR COUNTED HERE: this names each product's
+  // workspace and puts every product's rows in one list, newest first. Asked
+  // once per answer for every record, and kept for a minute while no record
+  // changes. Read only; nothing here writes a record.
   const GATE_PY = join(CEL_ROOT, 'tools', 'checkpoint', 'gate.py');
-  const CK_CALLS = new Set(['land', 'ask', 'block']);
   const ckArr = (v) => (Array.isArray(v) ? v : []);
-  const gateMemo = new Map();
-  // file -> its gate.py object, or null when gate.py could not answer
-  const ckGate = async (files, now) => {
+  const pageMemo = new Map();
+  // a record grows by a few KB a call: room for many thousands of calls
+  const ckRun = (args) => new Promise((resolve) => {
+    execFile('python3', args, { timeout: 15000, maxBuffer: 256 * 1024 * 1024 }, (err, out) => resolve(err ? null : out));
+  });
+  // file -> its page, or null when gate.py could not answer
+  const ckPages = async (files, now) => {
     const key = JSON.stringify(files.map((f) => { try { const s = statSync(f); return [f, s.mtimeMs, s.size]; } catch { return [f, null]; } }));
-    for (const [k, m] of gateMemo) if (now - m.at >= 60e3) gateMemo.delete(k);
-    if (gateMemo.has(key)) return gateMemo.get(key).out;
-    const raw = await run('python3', [GATE_PY, 'gate', '--now', new Date(now).toISOString(), ...files], 15000);
+    for (const [k, m] of pageMemo) if (now - m.at >= 60e3) pageMemo.delete(k);
+    if (pageMemo.has(key)) return pageMemo.get(key).out;
+    const raw = await ckRun([GATE_PY, 'page', '--now', new Date(now).toISOString(), ...files]);
     let list = null;
     try { list = raw === null ? null : JSON.parse(raw); } catch { list = null; }
     if (!Array.isArray(list)) return null;
-    const out = new Map(list.filter(isObj).map((g) => [g.file, g]));
-    gateMemo.set(key, { at: now, out });
+    const out = new Map(list.filter(isObj).map((p) => [p.file, p]));
+    pageMemo.set(key, { at: now, out });
     return out;
   };
-  const ckProduct = (wsName, product, rows, g) => {
-    const ok = isObj(g) && !g.unreadable;
-    const gated = new Map(ok ? ckArr(g.rows).filter(isObj).map((r) => [r.id, r]) : []);
-    const labels = new Map(); const outcomes = new Map(); const calls = new Map(); const timeouts = new Map();
-    for (const r of rows) {
-      if (!isObj(r) || !isStr(r.id)) continue;
-      if (r.kind === 'call' && CK_CALLS.has(r.call) && isStr(r.repo) && Number.isInteger(r.pr) && isStr(r.head)) { if (!calls.has(r.id)) calls.set(r.id, r); }
-      else if (r.kind === 'timeout') timeouts.set(r.id, r);
-      else if (r.kind === 'label' && CK_CALLS.has(r.label)) labels.set(r.id, r);
-      else if (r.kind === 'outcome' && CK_CALLS.has(r.outcome)) outcomes.set(r.id, r);
-    }
-    const out = [];
-    for (const c of calls.values()) {
-      const l = labels.get(c.id); const o = outcomes.get(c.id); const gr = gated.get(c.id);
-      const floors = ckArr(c.floors).filter(isObj);
-      out.push({ kind: 'call', id: c.id, ws: wsName, product, repo: c.repo, pr: c.pr, head: c.head, at: iso(c.at), via: c.via || null,
-        by: c.by || null, author: c.author || null, base: c.base || null, mode: c.mode || 'record', rules: c.rules || null,
-        call: c.call, score: Number.isFinite(c.score) ? c.score : null, band: c.band || null, floors,
-        points: ckArr(c.points).filter(isObj), process: ckArr(c.process).filter(isObj), reasons: ckArr(c.reasons).filter(isStr),
-        t0: isObj(c.t0) ? c.t0 : null, gates: isObj(c.gates) ? c.gates : null, signals: isObj(c.signals) ? c.signals : null,
-        overlay: c.overlay === true,
-        label: l ? { label: l.label, by: l.by || null, via: l.via || null, at: iso(l.at), note: isStr(l.note) ? l.note : null } : null,
-        outcome: o ? { outcome: o.outcome, happened: isStr(o.happened) ? o.happened : null, at: iso(o.at) } : null,
-        result: gr ? gr.result : null,
-        decided: gr ? gr.decided : floors.length ? 'floor' : 'score',
-        counted: gr ? gr.counted === true : false });
-    }
-    // a land step that ran out of time and was never called later
-    for (const t of timeouts.values()) {
-      if (calls.has(t.id) || !isStr(t.repo) || !Number.isInteger(t.pr) || !isStr(t.head)) continue;
-      out.push({ kind: 'timeout', id: t.id, ws: wsName, product, repo: t.repo, pr: t.pr, head: t.head, at: iso(t.at), via: t.via || null,
-        budget_seconds: Number.isFinite(t.budget_seconds) ? t.budget_seconds : null });
-    }
-    out.sort((a, b) => (b.at || '').localeCompare(a.at || ''));
-    const latest = out.find((c) => c.kind === 'call') || null;
-    const table = {};
-    for (const a of CK_CALLS) { table[a] = {}; for (const b of CK_CALLS) table[a][b] = ok ? (g.table?.[a]?.[b] ?? 0) : 0; }
-    const s = ok ? g.gate : {};
-    const counts = {
-      matches: s.matches ?? 0,
-      score_caught: s.score_decided_caught ?? 0,
-      floor_caught: s.floor_caught ?? 0,
-      correct_blocks: s.correct_blocks ?? 0,
-      unsafe_misses: ok ? g.window?.unsafe_misses ?? 0 : 0,
-      cautious_last50: s.cautious_misses_last_50 ?? 0,
-      labelled: ok ? g.labelled ?? 0 : 0,
-      unlabelled: ok ? g.unlabelled ?? 0 : 0,
-    };
-    const need = ok && isObj(g.needs) ? g.needs : {};
-    return {
-      product: { ws: wsName, name: product, calls: out.filter((c) => c.kind === 'call').length, rules: latest ? latest.rules : null,
-        mode: latest ? latest.mode : null, overlay: ok ? s.overlay === true : false, last_call: latest ? latest.at : null,
-        last_reset: ok && isObj(g.reset) ? g.reset : null,
-        counts, table,
-        gate: { matches: need.matches ?? 50, score_caught: need.score_decided_caught ?? 29, correct_blocks: need.correct_blocks ?? 5,
-          cautious_limit: need.cautious_misses_last_50 ?? 5, met: ok && s.met === true },
-        floors: ok && isObj(g.floors) ? g.floors : null,
-        replays: ok ? ckArr(g.replays) : [],
-        replay_due: ok ? ckArr(g.replay_due).length : 0 },
-      calls: out,
-    };
-  };
-  // An unreadable record keeps its product in the list, marked unavailable,
-  // so the screen can say which product it couldn't read - and so does one
-  // gate.py could not count.
+  // A record that cannot be read keeps its product in the list, marked
+  // unavailable, so the screen can say which product it couldn't read - and
+  // so does one gate.py could not count. Never drawn as no calls.
   const checkpointFeed = async (wss) => {
     const now = Date.now();
     const found = []; const products = []; const calls = []; const unavailable = [];
-    const unreadable = (ws, name) => products.push({ ...ckProduct(ws.name, name, [], null).product, unavailable: true });
+    const unreadable = (ws, product, what) => {
+      unavailable.push(what);
+      products.push({ ws: ws.name, product, unavailable: true });
+    };
     for (const ws of wss) {
       const dir = join(ws.path, '.cel', 'checkpoint');
       let files = [];
       try { files = readdirSync(dir).filter((f) => f.endsWith('.jsonl') && !f.startsWith('.')); } catch (err) {
         if (err && err.code !== 'ENOENT') {
-          unavailable.push(`checkpoint:${ws.name}`);
-          for (const p of ws.products) unreadable(ws, p.name);
+          for (const p of ws.products) unreadable(ws, p.name, `checkpoint:${ws.name}`);
+          if (!ws.products.length) unavailable.push(`checkpoint:${ws.name}`);
           continue;
         }
       }
       const names = [...new Set([...ws.products.map((p) => p.name), ...files.map((f) => f.slice(0, -'.jsonl'.length))])];
-      for (const name of names) {
-        const path = join(dir, `${name}.jsonl`);
-        let rows;
-        try { rows = store.jsonl(path); } catch {
-          unavailable.push(`checkpoint:${ws.name}/${name}`);
-          unreadable(ws, name);
-          continue;
-        }
-        found.push({ ws, name, path, rows });
-      }
+      for (const name of names) found.push({ ws, name, path: join(dir, `${name}.jsonl`) });
     }
-    const gates = found.length ? await ckGate(found.map((f) => f.path), now) : new Map();
+    const pages = found.length ? await ckPages(found.map((f) => f.path), now) : new Map();
     for (const f of found) {
-      const g = gates ? gates.get(f.path) : null;
-      const r = ckProduct(f.ws.name, f.name, f.rows, g);
-      if (!isObj(g) || g.unreadable) {
-        unavailable.push(`checkpoint:${f.ws.name}/${f.name}`);
-        r.product.unavailable = true;
-      }
-      products.push(r.product);
-      calls.push(...r.calls);
+      const p = pages ? pages.get(f.path) : null;
+      if (!isObj(p) || p.unreadable) { unreadable(f.ws, f.name, `checkpoint:${f.ws.name}/${f.name}`); continue; }
+      const { file: _file, rows, ...page } = p;
+      products.push({ ws: f.ws.name, ...page, product: f.name });
+      for (const r of ckArr(rows)) calls.push({ ws: f.ws.name, product: f.name, ...r });
     }
-    calls.sort((a, b) => (b.at || '').localeCompare(a.at || ''));
-    return { at: new Date(now).toISOString(), workspaces: wss.map((w) => w.name), products, calls, loading: [], unavailable };
+    // each product's rows are newest first already; one list across them
+    calls.sort((a, b) => (Date.parse(b.at) || 0) - (Date.parse(a.at) || 0));
+    return { at: new Date(now).toISOString(), workspaces: wss.map((w) => w.name), products, calls, loading: [], unavailable: [...new Set(unavailable)] };
   };
 
   // ---- every product's backlog (tools/dash/app's Backlog screen) -----------

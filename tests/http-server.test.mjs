@@ -186,7 +186,7 @@ test('dashboard: the checkpoint feed is a read of one known workspace, and takes
   const feed = JSON.parse(res.text);
   assert.deepEqual(feed.calls.map((c) => [c.ws, c.id, c.call]), [['test', call.id, 'ask']]);
   assert.deepEqual(feed.unavailable, []);
-  assert.deepEqual(feed.products.map((p) => [p.name, p.unavailable === true, p.counts.unlabelled]), [['widget', false, 1]]);
+  assert.deepEqual(feed.products.map((p) => [p.product, p.unavailable === true, p.unlabelled]), [['widget', false, 1]]);
   assert.equal((await s.call('/api/v2/checkpoint?ws=nope')).status, 400);
   const headers = { origin: `http://127.0.0.1:${s.port}`, 'sec-fetch-site': 'same-origin' };
   assert.equal((await post(s, '/api/v2/checkpoint?ws=test', token, { label: 'land' }, headers)).status, 404);
@@ -203,13 +203,14 @@ test('dashboard: a checkpoint record gate.py cannot count is unavailable, never 
     if (gate) await withGate(s, gate);
     const feed = await read();
     assert.deepEqual(feed.unavailable, ['checkpoint:test/widget'], String(gate));
-    assert.deepEqual(feed.products.map((p) => [p.name, p.unavailable, p.gate.met]), [['widget', true, false]], String(gate));
+    assert.deepEqual(feed.products, [{ ws: 'test', product: 'widget', unavailable: true }], String(gate));
+    assert.deepEqual(feed.calls, [], String(gate));
   }
   // a failed count is not kept: once gate.py answers, the next ask counts the call
   await withGate(s);
   const feed = await read();
   assert.deepEqual(feed.unavailable, []);
-  assert.deepEqual(feed.products.map((p) => [p.name, p.unavailable === true, p.counts.unlabelled]), [['widget', false, 1]]);
+  assert.deepEqual(feed.products.map((p) => [p.product, p.unavailable === true, p.unlabelled]), [['widget', false, 1]]);
 });
 
 test('dashboard: the backlog feed reads one known workspace with its PR reviews, and takes no writes', { timeout: 20000 }, async (t) => {

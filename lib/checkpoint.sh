@@ -722,7 +722,8 @@ cmd_checkpoint_labels() { # [--product P] [--workspace W] [--json]
 # everything since the last reset: matches, score-decided risky PRs caught,
 # correct blocks, unsafe misses, cautious misses in the last 50, whether the
 # product has an overlay - and, reported only, floor-caught risky PRs. Then
-# the floors that have not fired in 90 days, the replays, and a replay due.
+# every reset of the last 90 days, the floors that have not fired in 90 days,
+# the replays, and a replay due.
 cmd_checkpoint_gate() { # [--product P] [--workspace W] [--json]
   _checkpoint_args "usage: cel checkpoint gate [--product NAME] [--workspace NAME] [--json]" "$@"
   have python3 || die "cel checkpoint gate: python3 is not installed"
@@ -731,12 +732,12 @@ cmd_checkpoint_gate() { # [--product P] [--workspace W] [--json]
   all="$(_ck_gate gate "${_CK_FILES[@]}")" || die "cel checkpoint gate: could not count the gate"
   if [ "$_CK_JSON" = 1 ]; then printf '%s\n' "$all"; return 0; fi
   jq -r 'def many($n; $w): "\($n) \($w)\(if $n == 1 then "" else "s" end)"; def refs: map(split("@")[0]) | join(", ");
+    def reset: if .why == "unsafe miss" then "\(.at[0:10]): an unsafe miss on \(.repo)#\(.pr), called \(.call), labelled \(.label)"
+      else "\(.at[0:10]): rules \(.rules) replayed with an unsafe miss on \(.unsafe | refs)" end;
     .[] | if .unreadable then "\(.product): its record cannot be read (\(.file))" else
     .gate as $g | .needs as $need | .floors as $f |
     "\(.product) (rules \(.rules)): \(many(.calls; "call")) in the last \(.window_days) days, \(.labelled) labelled, \(.unlabelled) unlabelled - unlabelled calls count for nothing",
-    "  Since the last reset (" + (if .reset == null then "no reset in the last \(.window_days) days"
-        elif .reset.why == "unsafe miss" then "\(.reset.at[0:10]): an unsafe miss on \(.reset.repo)#\(.reset.pr), called \(.reset.call), labelled \(.reset.label)"
-        else "\(.reset.at[0:10]): rules \(.reset.rules) replayed with an unsafe miss on \(.reset.unsafe | refs)" end) + "):",
+    "  Since the last reset (" + (if .reset == null then "no reset in the last \(.window_days) days" else (.reset | reset) end) + "):",
     "    matches                          \($g.matches) of \($need.matches)",
     "    score-decided risky PRs caught   \($g.score_decided_caught) of \($need.score_decided_caught)",
     "    correct blocks                   \($g.correct_blocks) of \($need.correct_blocks)",
@@ -745,6 +746,8 @@ cmd_checkpoint_gate() { # [--product P] [--workspace W] [--json]
     "    overlay declared                 " + (if $g.overlay then "yes" else "no - a product with no overlay cannot leave record-only" end),
     "  Floor-caught risky PRs: \($g.floor_caught) (reported only, never counted: a floor catches them by construction)",
     "  Gate: " + (if $g.met then "met" else "not met" end),
+    (if (.resets | length) == 0 then "  Resets in the last \(.window_days) days: none" else
+      "  Resets in the last \(.window_days) days, oldest first:", (.resets[] | "    " + reset) end),
     "  Floors fired in the last \($f.dead_after_days) days: " + (if ($f.fired | length) == 0 then "none" else ($f.fired | join(", ")) end),
     "  Possibly dead floors: " + (if ($f.judged | not) then "reported once the record covers \($f.dead_after_days) days (it covers \(many($f.watched_days; "day")))"
         elif ($f.possibly_dead | length) == 0 then "none - every floor fired in the last \($f.dead_after_days) days"
