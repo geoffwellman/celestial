@@ -134,7 +134,8 @@ record-only for now, and what each call keeps.
 it tasks, over A2A v1.0. **[Pipelines](docs/pipelines.md)**: a product's
 steps from the ask to main, declared in one file and checked by
 `cel pipeline validate`, and each run's append-only record, read with
-`cel pipeline run show` (nothing starts a run yet).
+`cel pipeline run show`; the steward moves runs by their rules and parks
+them at their limits as decision cards (nothing starts a run yet).
 
 **[Watch and steer](docs/watch-and-steer.md)**: `cel fleet`, liveness, the
 dashboard, publishing, `cel gc` and box space.

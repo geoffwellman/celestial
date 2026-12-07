@@ -162,7 +162,7 @@ _run_ws() { # -> T and F (as _pl_ws) and R, the run's folder
 {"seq":10,"at":"2026-12-07T10:41:10+11:00","by":"steward","event":"step_started","step":"review"}
 {"seq":11,"at":"2026-12-07T10:57:40+11:00","by":"steward","event":"step_returned","step":"review","handover":{"findings":[{"severity":"major","text":"No test for a run with a step still running","place":"tests/pipeline.test.sh"}],"scope_drift":"none","verdict":"changes"}}
 {"seq":12,"at":"2026-12-07T10:57:40+11:00","by":"celestial-pr-460-review","event":"verdict","step":"review","verdict":"changes","head":"4f2a9c1e0b7d3a5f6c8e9d0a1b2c3d4e5f607182","note":"a running step is not tested"}
-{"seq":13,"at":"2026-12-07T10:57:45+11:00","by":"steward","event":"moved","from":"review","to":"implement","rule":0}
+{"seq":13,"at":"2026-12-07T10:57:45+11:00","by":"steward","event":"moved","from":"review","to":"implement","rule":0,"if":"verdict=changes"}
 {"seq":14,"at":"2026-12-07T10:58:00+11:00","by":"steward","event":"step_started","step":"implement"}
 {"seq":15,"at":"2026-12-07T11:12:30+11:00","by":"steward","event":"step_returned","step":"implement","handover":{"branch":"CEL-AH-261207-step-times","head":"9b7d3e0f1a2c4b6d8e0f1a3c5b7d9e1f2a4c6b8d","plan":"Sum each step's rounds; print them beside its cost","pr":"celestial#460","summary":"run show prints each step's active time, a running round's too","tests_added":["tests/pipeline.test.sh"]}}
 {"seq":16,"at":"2026-12-07T11:12:30+11:00","by":"steward","event":"cost","step":"implement","usd":0.64}
@@ -243,13 +243,82 @@ test_pipeline_run_show_refuses_a_run_that_is_not_there() {
 }
 
 # The log is the whole truth, so a line that is not an event of the run is
-# shown, not hidden, and the state comes from the rest.
+# shown, not hidden, and the state comes from the rest - and the run is
+# halted while it is there.
 test_pipeline_run_show_says_which_lines_of_the_log_it_left_out() {
   _run_ws || return 1
   printf '%s\n' '{"seq":25,"at":"2026-12-07T11:21:00+11:00","by":"someone","event":"step_started","step":"land"}' >>"$R/events.jsonl"
   local out rc=0
   out="$(_run show celestial "$_RUN_ID" 2>&1)" || rc=$?
   assert_eq "$rc" 0 || return 1
-  assert_contains "$out" "running, at checkpoint" || return 1
-  assert_contains "$out" "line 25 (seq 25): the run is at checkpoint, not land"
+  assert_contains "$out" "celestial run $_RUN_ID: halted: its record has 1 problem (line 25 (seq 25): the run is at checkpoint, not land" || return 1
+  assert_contains "$out" "line 25 (seq 25): the run is at checkpoint, not land" || return 1
+  assert_eq "$(_run show celestial "$_RUN_ID" --json | jq -c '[.status, .at]')" '["halted","checkpoint"]'
+}
+
+# THE RUN ENGINE, FROM OUTSIDE (docs/pipelines.md "Moving runs"): the real
+# `cel pipeline tick`, filing and reading real cards through `cel decide`
+# in a mailbox of the test's own. (Each rule on its own, on a fixed clock
+# with a fake decide, is proven by rust/crates/cel-pipeline/tests/engine.rs.)
+_tick_inbox() {
+  export CEL_INBOX_DIR="$T/inbox"
+  mkdir -p "$CEL_INBOX_DIR" && : >"$CEL_INBOX_DIR/demo.jsonl"
+}
+_tick() { (cd "$T" && "$CEL_ROOT/bin/cel" pipeline tick "$@"); }
+_cards() { jq -sc '[.[] | select(.kind == "decision")]' "$CEL_INBOX_DIR/demo.jsonl"; }
+
+test_pipeline_tick_parks_a_run_at_its_budget_with_one_whole_card_and_follows_the_answer() {
+  _run_ws || return 1
+  _tick_inbox || return 1
+  # a late bill takes the run, at checkpoint, past its USD 6 budget
+  printf '%s\n' '{"seq":25,"at":"2026-12-07T11:21:00+11:00","by":"steward","event":"cost","usd":4}' >>"$R/events.jsonl"
+  local out rc=0 cards id
+  out="$(_tick 2>&1)" || rc=$?
+  assert_eq "$rc" 0 || { printf '%s\n' "$out" >&2; return 1; }
+  assert_contains "$out" "celestial run $_RUN_ID: parked at limits.budget_usd on its way from checkpoint to checkpoint: it has spent USD 6.04 of its USD 6.00 budget - filed card " || return 1
+  cards="$(_cards)"
+  assert_eq "$(jq length <<<"$cards")" 1 || return 1
+  id="$(jq -r '.[0].id' <<<"$cards")"
+  # every field of the card, filled through cel decide ask
+  assert_eq "$(jq -r '.[0] | [.asker, .group_key, (.options | map(.label) | join(","))] | join(" ")' <<<"$cards")" \
+    "celestial-orch celestial-run-limits go on,stop" || return 1
+  assert_eq "$(jq -r '.[0] | [.happened, .choice, .if_ignored, .options[0].effect, .options[1].effect] | map(length > 20) | all' <<<"$cards")" true || return 1
+  assert_contains "$(jq -r '.[0].happened' <<<"$cards")" "it has spent USD 6.04 of its USD 6.00 budget" || return 1
+  assert_eq "$(jq -r '.[0].choice' <<<"$cards")" "Let celestial run $_RUN_ID go into checkpoint, or stop it here?" || return 1
+  assert_eq "$(_run show celestial "$_RUN_ID" --json | jq -c --arg id "$id" '[.status, .card == $id, .parked_at]')" '["waiting",true,"limits.budget_usd"]' || return 1
+
+  # parked: the next ticks file nothing more and write nothing
+  local before; before="$(cat "$R/events.jsonl")"
+  out="$(_tick 2>&1)" || return 1
+  assert_eq "$out" "" || return 1
+  assert_eq "$(_cards | jq length)" 1 || return 1
+  assert_eq "$(cat "$R/events.jsonl")" "$before" || return 1
+
+  # the owner answers go on: his decision, then the move, and the budget once more
+  out="$(CEL_DECIDE_TTY=1 "$CEL_ROOT/bin/cel" decide answer "$id" --option 1 --by owner 2>&1)" \
+    || { printf 'cel decide answer failed: %s\n' "$out"; return 1; }
+  out="$(_tick 2>&1)" || { printf '%s\n' "$out" >&2; return 1; }
+  assert_eq "$out" "celestial run $_RUN_ID: the owner answered card $id \"go on\": moved ask > checkpoint, with limits.budget_usd once more" || return 1
+  assert_eq "$(tail -n 2 "$R/events.jsonl" | jq -sc '[.[] | [.by, .event, .to]]')" '[["owner","decided","checkpoint"],["steward","moved","checkpoint"]]' || return 1
+  assert_eq "$(_run show celestial "$_RUN_ID" --json | jq -c '[.status, .at, .grants]')" '["running","checkpoint",{"limits.budget_usd":1}]'
+}
+
+test_pipeline_tick_halts_a_run_whose_record_has_a_gap_with_one_card() {
+  _run_ws || return 1
+  _tick_inbox || return 1
+  printf '%s\n' '{"seq":27,"at":"2026-12-07T11:21:00+11:00","by":"steward","event":"cost","usd":1}' >>"$R/events.jsonl"
+  local out rc=0 cards
+  out="$(_tick 2>&1)" || rc=$?
+  assert_eq "$rc" 0 || { printf '%s\n' "$out" >&2; return 1; }
+  assert_contains "$out" "celestial run $_RUN_ID: halted: its record has a problem (line 25 (seq 27): its seq should be 25, one more than the event before it) - filed card " || return 1
+  [ -f "$R/halt.json" ] || { echo "no halt marker"; return 1; }
+  cards="$(_cards)"
+  assert_eq "$(jq -r '.[0] | [.title, (.options | map(.label) | join(","))] | join(" / ")' <<<"$cards")" \
+    "celestial run $_RUN_ID is halted: its record has problems / repaired,end" || return 1
+  assert_eq "$(jq -r '.[0] | [.happened, .choice, .if_ignored, .options[0].effect, .options[1].effect] | map(length > 20) | all' <<<"$cards")" true || return 1
+  assert_eq "$(_run show celestial "$_RUN_ID" --json | jq -r .status)" halted || return 1
+  # one card, however often the engine passes
+  out="$(_tick 2>&1)" || return 1
+  assert_eq "$out" "" || return 1
+  assert_eq "$(_cards | jq length)" 1
 }

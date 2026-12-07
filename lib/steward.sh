@@ -1017,6 +1017,22 @@ _steward_checkpoint_labels() {
   ) || true
 }
 
+# THE RUN ENGINE (docs/pipelines.md "Moving runs"), for every workspace with
+# run records: `cel pipeline tick` in each, one pass over every run under its
+# own lock - moved by its pipeline's rules, parked at its limits, halted when
+# its record has problems, each parked or halted run with one card. Best
+# effort: what it cannot do now it does next tick, so it never ends the tick.
+_steward_pipeline_runs() {
+  local ws wsdir
+  for ws in $(registry_names 2>/dev/null); do
+    wsdir="$(registry_path "$ws" 2>/dev/null)" || continue
+    [ -d "$wsdir/.cel/runs" ] || continue
+    ( cd "$wsdir" && "$CEL_ROOT/bin/cel" pipeline tick ) \
+      || c_warn "steward: the run engine did not pass over every run in $ws - it runs again next tick"
+  done
+  return 0
+}
+
 # Is this box behind its latest release? The steward is the only thing that
 # asks on its own, so it is also the only thing that can tell the dashboard:
 # the marker file it writes here is what the dash build chip reads per request,

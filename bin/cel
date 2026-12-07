@@ -294,8 +294,12 @@ cel - the celestial plane
                                 list every run, oldest first; show one - its
                                 steps, their states, rounds, costs and
                                 verdicts, what each handed over, how it
-                                moved. Nothing starts or moves a run yet
-                                (docs/pipelines.md)
+                                moved (docs/pipelines.md)
+  cel pipeline tick [<product>] [--json]
+                                one pass of the run engine (the steward runs
+                                it each tick): runs move by their pipeline's
+                                rules; a limit parks a run, and a record with
+                                problems halts it, each with one card
   cel review sync               (a PR's reviewer, in its own checkout) move the
                                 checkout to the PR's current head: fetched
                                 from the forge, checked out detached, printed;

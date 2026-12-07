@@ -1,20 +1,24 @@
 //! `cel pipeline <verb>` (docs/pipelines.md): `validate` checks pipeline
-//! files; `run list` and `run show` read run records. Nothing here starts or
-//! moves a run.
+//! files; `run list` and `run show` read run records; `tick` is one pass
+//! of the run engine over this workspace's runs (the steward runs it).
 
 use std::path::{Path, PathBuf};
 
+use cel_format::time;
 use serde_json::{json, Value};
 
+use crate::cards::Decide;
 use crate::check::{check, Problem};
+use crate::engine;
 use crate::load;
 use crate::model::Pipeline;
-use crate::run::{Position, Run, RunState, StepStatus};
+use crate::run::{dur, Position, Run, RunState, StepStatus};
 
 const USAGE: &str = "\
 usage: cel pipeline validate [<product> | <file.yaml>]... [--json]
        cel pipeline run list [<product>] [--json]
        cel pipeline run show <product> <run-id> [--json]
+       cel pipeline tick [<product>] [--json]
 
   validate checks pipeline files (docs/pipelines.md). With no argument:
   every file in this workspace's .cel/pipelines/. A product's name reads
@@ -24,10 +28,16 @@ usage: cel pipeline validate [<product> | <file.yaml>]... [--json]
   oldest first: where each is and what it has cost.
   run show shows one run: its steps, their states, rounds, costs and
   verdicts, what each step handed over, and how the run moved.
-  Runs are only read here: nothing starts or moves a run yet.
+  tick is one pass of the run engine over this workspace's runs (of
+  <product> only, when named): each run whose step has ended moves by its
+  pipeline's rules, or parks at a limit with one decision card; a parked
+  run whose card is answered moves where the answer says; a run whose
+  record has problems is halted, with one card. The steward runs it every
+  tick. It prints what it did, one line per thing.
   --json prints JSON instead.
-  Exit 0: every file is valid, or the runs were read; 1: a file is not
-  valid, or a run cannot be read; 2: a usage error.
+  Exit 0: every file is valid, the runs were read, or every run was
+  passed over; 1: a file is not valid, or a run cannot be read or
+  written; 2: a usage error.
 ";
 
 pub fn main(args: &[String]) -> i32 {
@@ -38,6 +48,7 @@ pub fn main(args: &[String]) -> i32 {
     match sub {
         "validate" => validate(rest),
         "run" => run(rest),
+        "tick" => tick(rest),
         "help" | "--help" | "-h" => {
             print!("{USAGE}");
             0
@@ -315,6 +326,72 @@ fn show(ws: &Path, product: &str, id: &str, json_out: bool) -> i32 {
     0
 }
 
+/// `cel pipeline tick [<product>]`: one pass of the run engine over every
+/// run of this workspace (of one product), filing and reading the owner's
+/// cards through `cel decide`.
+fn tick(args: &[String]) -> i32 {
+    let mut json_out = false;
+    let mut words: Vec<&str> = Vec::new();
+    for a in args {
+        match a.as_str() {
+            "--json" => json_out = true,
+            "-h" | "--help" => {
+                print!("{USAGE}");
+                return 0;
+            }
+            s if s.starts_with('-') => {
+                eprint!("cel pipeline tick: unknown argument '{s}'\n\n{USAGE}");
+                return 2;
+            }
+            s => words.push(s),
+        }
+    }
+    if words.len() > 1 {
+        eprint!("cel pipeline tick: it takes at most a product\n\n{USAGE}");
+        return 2;
+    }
+    let cwd = std::env::current_dir().unwrap_or_else(|_| PathBuf::from("."));
+    let Some(ws) = load::ws_current(&cwd) else {
+        eprintln!(
+            "cel pipeline tick: not in a workspace - runs are kept in a workspace's .cel/runs/"
+        );
+        return 2;
+    };
+    let runs = match Run::all(&ws, words.first().copied()) {
+        Ok(r) => r,
+        Err(e) => {
+            eprintln!("cel pipeline tick: {e}");
+            return 1;
+        }
+    };
+    let mut cards = Decide::new(&ws);
+    let mut ok = true;
+    let mut report = Vec::new();
+    for r in &runs {
+        match engine::advance(r, time::epoch_secs(), &mut cards) {
+            Ok(did) => {
+                if !json_out {
+                    for d in &did {
+                        println!("{} run {}: {d}", r.product(), r.id());
+                    }
+                }
+                report.push(json!({"product": r.product(), "id": r.id(), "did": did}));
+            }
+            Err(e) => {
+                ok = false;
+                if !json_out {
+                    eprintln!("{} run {}: {e}", r.product(), r.id());
+                }
+                report.push(json!({"product": r.product(), "id": r.id(), "error": e.to_string()}));
+            }
+        }
+    }
+    if json_out {
+        println!("{}", Value::Array(report));
+    }
+    i32::from(!ok)
+}
+
 fn at_step(s: &RunState) -> Value {
     match s.at {
         Position::Step(i) => s.pipeline.steps[i].id.clone().into(),
@@ -325,6 +402,9 @@ fn at_step(s: &RunState) -> Value {
 /// The run's status and where it is: `running, review is running (round
 /// 2)`, `waiting on the owner's decision card: ...`.
 fn where_is(s: &RunState) -> String {
+    if let Some(why) = s.halted_why() {
+        return format!("halted: {why}");
+    }
     let reason = s
         .moves
         .last()
@@ -340,22 +420,22 @@ fn where_is(s: &RunState) -> String {
                 format!("{}, at {}", s.status(), st.id)
             }
         }
-        Position::Ask => format!("waiting on the owner's decision card{reason}"),
+        Position::Ask => {
+            let card = s
+                .card
+                .as_deref()
+                .map(|c| format!(" {c}"))
+                .unwrap_or_default();
+            match s.parked {
+                Some(p) => format!(
+                    "waiting on the owner's decision card{card}: parked at {}{reason}",
+                    s.limit_key(p.limit)
+                ),
+                None => format!("waiting on the owner's decision card{card}{reason}"),
+            }
+        }
         Position::Park => format!("parked with the product agent{reason}"),
         Position::Done => format!("done{reason}"),
-    }
-}
-
-/// `42m`, `1h05m`, `3h`; under a minute, seconds.
-fn dur(secs: i64) -> String {
-    if secs < 60 {
-        return format!("{secs}s");
-    }
-    let (h, m) = (secs / 3600, secs % 3600 / 60);
-    match (h, m) {
-        (0, m) => format!("{m}m"),
-        (h, 0) => format!("{h}h"),
-        (h, m) => format!("{h}h{m:02}m"),
     }
 }
 
@@ -511,6 +591,9 @@ fn text(s: &RunState) -> String {
             }
             if let Some(why) = &m.reason {
                 l += &format!("  ({why})");
+            }
+            if let Some(limit) = &m.limit {
+                l += &format!("  at {limit}");
             }
             out += &l;
             out.push('\n');

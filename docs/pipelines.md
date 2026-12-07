@@ -6,13 +6,13 @@ ones a typed set of results. It is declared per product in one YAML file and
 checked with `cel pipeline validate`. Each change that goes through it is a
 **run**, with a record of its own ([Runs](#runs)).
 
-**This is the file, its check and the run record, nothing more.** Nothing
-starts, moves or parks a run yet: the steward and `cel pr land` do not look
-at a pipeline file, no run record is written, and a product without a
-pipeline works exactly as before. The run engine that will follow these
-files comes in later steps of the factory plan (P5); when it does, it reads
-the file through the same code `cel pipeline validate` runs, so what
-validates is what runs, and keeps each run's record through the same code
+**This is the file, its check, the run record and the engine that moves a
+run, nothing more.** Nothing starts a run or runs its steps yet (factory
+plan P5's step kinds and adoption do that), and `cel pr land` does not look
+at a pipeline file, so a product without runs works exactly as before. The
+run engine ([Moving runs](#moving-runs)) moves a run that has one: it reads
+the pipeline through the same code `cel pipeline validate` runs, so what
+validates is what runs, and writes each run's record through the same code
 `cel pipeline run show` reads it with.
 
 ## Where the file lives
@@ -473,8 +473,9 @@ fields:
 | `step_skipped` | `step`, `reason` | The step the run is at does not run (its `when` paths were not touched). |
 | `verdict` | `step`, `verdict`, `head`, `note` | A verdict on a step's work, such as a review's, at the head it was given at. |
 | `cost` | `step`, `usd`, `note` | Money spent, in US dollars, by a step or (with no `step`) by the run as a whole. |
-| `moved` | `from`, `to`, `rule`, `reason` | The run moves: to a step, `ask` (it waits on the owner's decision card), `park` (parked with the product agent) or `done`. `rule` is the index of the `next` rule of the step it left that moved it; there is none when it went on to the next step in file order, when its step failed and it went to the step's `unmatched`, when it left `ask` or `park` by the owner's decision, or when it moved for the engine's own `reason`, such as a limit. |
-| `decided` | `to`, `note` | The owner's decision on a run waiting at `ask` or parked at `park`: where it goes next, a step or `done`. Written by `owner`; the run then moves there. A later decision, before that move, replaces it. |
+| `moved` | `from`, `to`, `rule`, `if`, `reason`, `limit`, `then` | The run moves: to a step, `ask` (it waits on the owner's decision card), `park` (parked with the product agent) or `done`. `rule` is the index of the `next` rule of the step it left that moved it, and `if` that rule's condition as the file says it (`verdict=changes`), so the line names its rule; there is none when it went on to the next step in file order, when its step failed and it went to the step's `unmatched`, when it left `ask` or `park` by the owner's decision, or when it moved for the engine's own `reason`. When that reason is a limit, `limit` names it as the file's field (`limits.budget_usd`, `limits.active_time`, `limits.back_edges`, `steps.<id>.max_rounds`, `steps.<id>.next[<n>].limit`) and `then` is the step the run was on its way to. |
+| `decided` | `to`, `note` | The owner's decision on a run waiting at `ask` or parked at `park`: where it goes next, a step or `done`. Written by `owner` (the engine writes the owner's answer to the run's card as `owner`); the run then moves there. A later decision, before that move, replaces it. |
+| `card` | `card` | The id of the decision card (`cel decide`'s) the run waits on at `ask`. The latest filed since the run got there is the one it waits on. |
 
 A few lines of the run shown below, where review asked for changes and its
 first `next` rule sent the run back to implement:
@@ -483,7 +484,7 @@ first `next` rule sent the run back to implement:
 {"seq":1,"at":"2026-12-07T10:00:00+11:00","by":"owner","event":"run_created","pipeline":{...},"start":"owner","input":{"request":"Say how long each step took, in cel pipeline run show"}}
 {"seq":11,"at":"2026-12-07T10:57:40+11:00","by":"steward","event":"step_returned","step":"review","handover":{"findings":[{"severity":"major","text":"No test for a run with a step still running","place":"tests/pipeline.test.sh"}],"scope_drift":"none","verdict":"changes"}}
 {"seq":12,"at":"2026-12-07T10:57:40+11:00","by":"celestial-pr-460-review","event":"verdict","step":"review","verdict":"changes","head":"4f2a9c1e0b7d3a5f6c8e9d0a1b2c3d4e5f607182","note":"a running step is not tested"}
-{"seq":13,"at":"2026-12-07T10:57:45+11:00","by":"steward","event":"moved","from":"review","to":"implement","rule":0}
+{"seq":13,"at":"2026-12-07T10:57:45+11:00","by":"steward","event":"moved","from":"review","to":"implement","rule":0,"if":"verdict=changes"}
 {"seq":14,"at":"2026-12-07T10:58:00+11:00","by":"steward","event":"step_started","step":"implement"}
 {"seq":23,"at":"2026-12-07T11:20:15+11:00","by":"steward","event":"step_skipped","step":"qa","reason":"the change touches no path under tools/dash/**"}
 ```
@@ -501,21 +502,31 @@ One that does not fit is refused, says why, and nothing is written:
   been skipped) since the run got there, and only where the pipeline sends
   it:
   - from a step that returned, by the first of its `next` rules that holds
-    for what it returned (`rule` says which); when none holds, on to the
-    next step in the file, or `done` after the last, with no `rule`. A
-    `checkpoint` that only records its call has no rule that holds;
+    for what it returned (`rule` says which, and `if` says its condition,
+    as the file does); when none holds, on to the next step in the file,
+    or `done` after the last, with no `rule`. A `checkpoint` that only
+    records its call has no rule that holds;
   - from a step that was skipped, on to the next step in the file;
   - from a step that failed, to its `unmatched` (`park` or `ask`), and
     nowhere else;
-  - from a step that returned or was skipped, to `ask` or `park` for the
-    engine's own `reason` (a limit), whatever its rules say;
+  - from a step that returned or was skipped, or one that has not started
+    since the run got to it, to `ask` or `park` for the engine's own
+    `reason`, whatever its rules say. When the reason is a limit, it names
+    the `limit`, which must be reached, goes to `ask`, and says in `then`
+    the step the run was on its way to;
   - from `ask` or `park`, only where the owner's decision taken since the
     run got there (`decided`) sends it: back to a step, or `done`. Nothing
     else moves a waiting or parked run.
+- A move into a step is refused at a limit: by a back-edge whose limit is
+  used up, or while the run is at its budget or its active-time cap. The
+  run parks there instead ([Limits park a run](#limits-park-a-run)).
+- No step starts while the run is at its budget or its active-time cap.
 - A decision is taken only while the run is at `ask` or `park`, only by
   `owner`, and sends the run to a step or `done`.
+- A card is filed only for a run at `ask`.
 - Once a run is `done`, only a verdict or a cost (a late bill) is recorded.
 - A cost is 0 dollars or more.
+- **Nothing is written to a halted run** ([Halted runs](#halted-runs)).
 
 A created run is checked too: its pipeline must be valid (the same check as
 `cel pipeline validate`), it is started by one of the pipeline's `start`, and
@@ -541,13 +552,17 @@ Writers on two runs never wait for each other. A writer waits up to 30
 seconds for another, then gives up and says so. When any of its events does
 not fit, none is written.
 
-A line half-written when the box died is skipped, and the next write starts
-a line of its own; of several events written at once, a crash keeps those
-before the torn line, each whole and in order, and drops the rest. Any line
-that is not the run's next event - its `seq` not one more than the event
-before it, its `at` before that event's, or an event that does not fit - is
-left out and shown by `cel pipeline run show` as a problem, never hidden,
-and the state is worked out from the rest. A writer whose clock is behind
+A writer reads the log under the run's lock, so no other writer is halfway
+through a line: a last line torn by a crash (the box died mid-write) is a
+problem then, and halts the run. Of several events written at once, a
+crash keeps those before the torn line, each whole and in order, and drops
+the rest. Any line that is not the run's next event - its `seq` not one
+more than the event before it (a gap, a repeat, or no number at all), its
+`at` before that event's, or an event that does not fit - is left out and
+shown by `cel pipeline run show` as a problem, never hidden, and the state
+is worked out from the rest; while there is one, **the run is halted**
+([Halted runs](#halted-runs)). A reader that does not take the lock treats
+a torn last line as one still being written. A writer whose clock is behind
 the log's last event writes that event's time, so a log's times never go
 back.
 
@@ -559,8 +574,98 @@ checkpoint's record ([checkpoint.md](checkpoint.md)): no agent rewrites the
 record of its own work by hand. When an agent's part goes into a run - a
 reviewer's verdict, a step's handover - it goes in through a cel command,
 which appends through `rust/crates/cel-pipeline`, under the run's lock and
-the checks above. No such command exists yet, as nothing writes a run yet.
-Anyone may read a record.
+the checks above. The run engine writes its moves, parks and cards as
+`steward`, and the owner's answer to a card as `owner`. Anyone may read a
+record.
+
+## Moving runs
+
+The **run engine** moves runs. The steward runs it each tick
+(`cel pipeline tick` in every workspace with run records, one pass over
+each run, under that run's lock); the owner can run the same by hand:
+
+```
+cel pipeline tick [<product>] [--json]   one pass over this workspace's runs; prints what it did
+```
+
+For a run at a step that has ended, it writes the move the pipeline makes,
+as [What a write checks](#what-a-write-checks) says: by the first `next`
+rule that holds, named by its index and `if`; else on to the next step in
+the file; a failed step to its `unmatched`. **A run never moves by
+anything else**, and the record refuses any other move, from the engine or
+anyone. It does not start, run or end steps (that comes with step kinds),
+leaves a running step alone, and leaves alone a run that waits at `ask`
+because a rule or a failed step sent it there, or that is parked with the
+product agent (`park`): their cards come with step kinds too.
+
+### Limits park a run
+
+Before the engine moves a run into a step, it checks the limits. **When
+one is reached, the run is parked instead**: it moves to `ask` with the
+limit named (`limit`, and in `reason` in words, with its numbers), and
+**one decision card** is filed for the owner. The limits:
+
+- **A back-edge's limit.** A rule that sends the run back (to its own step
+  or an earlier one) may be taken as often as its limit says: the rule's
+  own `limit` (the times that rule has moved the run), else the target's
+  `max_rounds` (the rounds the target has had), else `limits.back_edges`
+  (the times the run has gone back by any back-edge with no limit of its
+  own). When the rule that holds would go past it, the run parks.
+- **The run's budget** (`limits.budget_usd`): when the run's costs reach
+  it, the run parks.
+- **The run's active-time cap** (`limits.active_time`): when the time its
+  steps spent running reaches it, the run parks.
+
+A run whose costs reach its budget after it got to a step, before that
+step started (a late bill), parks from there too. A step already running
+is not stopped; the run parks when it ends.
+
+The card is filed with `cel decide ask`, as the product's agent
+(`<product>-orch`, who is told the answer), with every field of the card
+filled: what happened (the limit, with the run's numbers), the choice in
+one line ("Let celestial run 261207-100000-a1b2 go on to review, or stop
+it here?"), each option with what it does, what happens if nobody answers,
+and a group key (`<product>-run-limits`):
+
+- **go on**: the run goes on to the step it was on its way to, and the
+  limit counts once more - another `budget_usd`, another `active_time`,
+  another rule `limit` or `max_rounds` - before it parks again;
+- **stop**: the run ends here (`done`); no step of it runs again.
+
+**A parked run spends nothing until its card is answered.** It is at
+`ask`, where no step starts and only the owner's decision moves it; the
+engine files its card once and then only reads it, however often it
+passes. When the owner answers, the engine writes his decision (`decided`,
+by `owner`, noting the card) and moves the run there. An answer that is
+neither option, or a card dropped or withdrawn, gets one new card saying
+so; the run stays parked meanwhile.
+
+### Halted runs
+
+**When a run's record has problems, the engine halts the run.** A problem
+is a line that is not the run's next event: a gap in the seqs, a bad seq
+(a repeat, or none that is a number), a line out of order (its `at` before
+the event before it), a line torn by a crash, or an event that does not
+fit. A record like that cannot be trusted to say where the run is, so:
+
+- **The run is parked**: nothing more is written to it - `Run::update`, and
+  so every cel command and the engine, refuses to append while the record
+  has a problem or the run waits on the halt's card - and no step of it
+  runs. `cel pipeline run show` and `run list` show it as `halted`, with
+  the first problem.
+- **The owner gets one plain-English card**: what is wrong (the first
+  problems, and the record's path), and two options: **repaired** (he has
+  fixed or removed the bad lines; the run goes on from where its good
+  lines leave it) or **end** (the run stays halted for good, its record
+  kept as it is). If nobody answers, the run stays halted. The card's id
+  is kept in the run's halt marker, `halt.json`, beside its log (the log
+  itself cannot be written to); the engine files the card once, and then
+  only reads it.
+- Only the owner repairs the record, by hand: the guard keeps agents out of
+  `.cel/runs/`. Once he has, and has answered, the marker goes and the run
+  goes on. Answered `repaired` while a problem is still there, or with an
+  answer that is neither option, or a card closed with no answer: one new
+  card says so. A finished run (`done`) is left alone.
 
 ### Showing a run
 
@@ -613,46 +718,54 @@ moves
 ```
 
 A run is `new` (at its first step, nothing done yet), `running` (at a step),
-`waiting` (on the owner's decision card), `parked` (with the product agent)
-or `done`. A step is `pending`, `running`, `returned`, `failed` or `skipped`,
+`waiting` (on the owner's decision card), `parked` (with the product agent),
+`done` or `halted` (its record has problems, or it waits on the owner's
+card about them). A step is `pending`, `running`, `returned`, `failed` or `skipped`,
 as its latest round left it, and what it handed over is its latest round's.
 Active time is the time its rounds ran, from each `step_started` to its
 round's end, a round still running counted up to now; the run's is the sum
 over its steps, shown against the pipeline's `active_time`, which caps
 exactly that, as its cost is against `budget_usd`. The time between steps,
 and the time the run waits at `ask` or is parked, are not active time. A
-move out of `ask` or `park` is shown `by the owner's decision`, and the
-owner's decisions are listed after the moves, each with its note.
+move out of `ask` or `park` is shown `by the owner's decision`, a move to a
+limit `at` that limit, and the owner's decisions are listed after the
+moves, each with its note.
 
 `--json` prints the same as one object: `product`, `id`, `status`, `at` (the
 step it is at), `start`, `input`, `created_at`, `created_by`, `updated_at`,
 `events`, `cost_usd`, `budget_usd`, `active_secs`, `active_time_secs`, and
 `steps` (each with `id`, `name`, `state`, `rounds`, `cost_usd`,
 `active_secs`, `started_at`, `ended_at`, `reason`, `handover`, `verdicts`),
-`moves` (`from`, `to`, `rule`, `reason`, `by`, `at`), `decisions`
+`moves` (`from`, `to`, `rule`, `if`, `reason`, `limit`, `then`, `by`, `at`), `decisions`
 (`taken_at`, `to`, `note`, `by`, `at`), `costs` (`step`,
-`usd`, `note`, `by`, `at`) and `problems`. `run list --json` gives each
-run's `product`, `id`, `status`, `at`, `cost_usd`, `created_at` and
-`updated_at`.
+`usd`, `note`, `by`, `at`), `problems`, `halted` (why it is halted, or
+null), `card` (the card it waits on at `ask`), `parked_at` (the limit that
+parked it) and `grants` (each limit the owner has let it go on past, and
+how often). `run list --json` gives each run's `product`, `id`, `status`,
+`at`, `cost_usd`, `created_at` and `updated_at`. `tick --json` gives, for
+each run, what it did (`did`, one line each) or its `error`.
 
-Both exit 0 when they read what they were asked for, 1 when a run is not
-there or cannot be read, and 2 for a usage error.
+All three exit 0 when they read (or passed over) what they were asked
+for, 1 when a run is not there or cannot be read or written, and 2 for a
+usage error.
 
 ## What plugs in later
 
 The schema already has a place for each of these; none is built here.
 
-- **Moving runs** (P5): the steward creates a run, starts its steps and
-  moves it by the `next` rules, parking it at the limits, and writes every
-  one of those to the run's record above.
+- **Starting runs and running steps** (P5): the steward creates a run and
+  starts its steps by their kinds; the engine above already moves them by
+  the `next` rules, parks them at the limits, and halts a bad record.
 - **Adopting an open PR** (P5's adopt step): a run that starts mid-pipeline,
   at review, with `pr` and `head` as its inputs. That needs an optional key
   (say `adopt: {at: review, input: {pr: pr, head: sha}}`) and a handover
   check that, for the step it names, counts those inputs as returned before
   it. It adds to the format and breaks no file, but it is a change to the
   crate, because validate refuses a key it does not know.
-- **Decision cards** (P3): a parked run becomes a card with the step's `card`
-  fields; the owner's answer to an `owner` decision is its `answer`.
+- **Decision cards** (P3): a run that a rule or a failed step sends to
+  `ask` becomes a card with the step's `card` fields (a run parked at a
+  limit, or halted, already does - with the engine's own); the owner's
+  answer to an `owner` decision is its `answer`.
 - **The risk checkpoint** (P8) is a `decision: checkpoint` step; its live mode
   makes its `next` rules count.
 - **Sandboxes** (P7) run the steps whose `runs_on` names one, from the image
