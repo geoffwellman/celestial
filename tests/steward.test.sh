@@ -1134,7 +1134,7 @@ test_steward_tick_goes_on_past_a_bad_share_record_and_unwritable_service_counts(
   export CEL_PAGES_PUBLIC_ROOT="$T/pub" CEL_STEWARD_SVC_STATE="$T/svc-counts" CEL_SERVICES_STATE="$T/services-state"
   mkdir -p "$T/pub/bad" "$T/services.d" "$CEL_STEWARD_SVC_STATE"
   printf '{"expires":' > "$T/pub/bad/.share.json"
-  port="$(python3 -c 'import socket;s=socket.socket();s.bind(("127.0.0.1",0));print(s.getsockname()[1]);s.close()')"
+  port_reserve port || { rm -rf "$T"; return 1; }   # nothing may answer on it
   printf '{"name":"broker","port":%s,"cmd":"x","cwd":"%s","health":"/"}\n' "$port" "$T" > "$T/services.d/broker.json"
   local share="public share record $T/pub/bad/.share.json cannot be read"
   local counts="could not record the services' down counts in $CEL_STEWARD_SVC_STATE"

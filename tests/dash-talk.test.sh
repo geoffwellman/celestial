@@ -11,21 +11,19 @@ TK_KEY="AIzaTEST-key-never-shown-0123456789"
 
 _tk_absent() { case "$1" in *"$2"*) printf 'found what must not be there: [%s]\n' "$2" >&2; return 1 ;; esac; }
 _tk_fail() { printf '%s\n' "$1" >&2; return 1; }
-_tk_port() { python3 -c 'import socket;s=socket.socket();s.bind(("127.0.0.1",0));print(s.getsockname()[1]);s.close()'; }
 
 # Google's POST /v1beta/auth_tokens, under a path no one but this test's
 # dashboard knows: each mint request is one line in this test's google.log.
 # google.mode "deny" answers 403 as Google does for a bad key; "slow" answers
 # after half a second, so grants asked at once are all in flight together.
 #
-# THE STAND-IN ANSWERS ONLY ITS OWN DASHBOARD. It listens on a port the
-# kernel hands it, and another test running in parallel can have picked that
-# same port for its own server (bind, close, start node - dash-app and
-# others do) a moment before: that test's probes and requests then reach
-# this stand-in. Counted as mint requests they read as a grant minted twice
-# (google.log 4 lines, not 2) or Google asked with no key. So the base URL
-# carries a random path, anything else is answered 404 and kept apart in
-# stray.log, and only POSTs to the token endpoint under it are counted.
+# THE STAND-IN ANSWERS ONLY ITS OWN DASHBOARD. It binds port 0 and names the
+# port the kernel gave it, as every test server does (tests/lib/ports.sh), so
+# no other test is handed that port. Its base URL still carries a random path:
+# anything else is answered 404 and kept apart in stray.log, and only POSTs to
+# the token endpoint under it are counted, so a request that is not this
+# dashboard's mint can never read as a grant minted twice or Google asked
+# with no key.
 _tk_google() {
   cat >"$T/google.mjs" <<'JS'
 import { createServer } from 'node:http';
@@ -110,8 +108,8 @@ EOS
   _tk_google
   if [ "${TK_NO_KEY:-0}" = 1 ]; then unset GEMINI_API_KEY; else export GEMINI_API_KEY="$TK_KEY"; fi
   export CEL_TALK_GEMINI_BASE="$TK_GOOGLE" CEL_CONFIG_FILE="$T/config.yaml" CEL_DASH_STATE_DIR="$T/state"
-  _dash_launch _tk_port "$T/dash.log" \
-    "{\"name\":\"alpha\",\"wsdir\":\"$W\",\"host\":\"127.0.0.1\",\"port\":@PORT@,\"repos\":[],\"services\":[]}" \
+  _dash_launch "$T/dash.log" \
+    "{\"name\":\"alpha\",\"wsdir\":\"$W\",\"host\":\"127.0.0.1\",\"port\":0,\"repos\":[],\"services\":[]}" \
     "$T/bin:$PATH" || return 1
   unset GEMINI_API_KEY CEL_TALK_GEMINI_BASE
   TOKEN="$(curl -sf "http://127.0.0.1:$DASH_PORT/api/session" | jq -r .csrfToken)"

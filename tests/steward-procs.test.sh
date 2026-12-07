@@ -4,6 +4,7 @@ source "$CEL_ROOT/lib/inbox.sh"   # cmd_inbox, _inbox_open_fp: what the steward 
 source "$CEL_ROOT/lib/serve.sh"   # _serve_dir_owner, as the steward asks it
 source "$CEL_ROOT/tests/lib/rt-fixture.sh"
 source "$CEL_ROOT/tests/lib/steward-parity.sh"
+source "$CEL_ROOT/tests/lib/ports.sh"
 # The last commit whose process steps were bash.
 SP_BASE=adc99449d2f84182f76ebd1a0e7a397c7413efdd
 
@@ -940,11 +941,11 @@ test_build_daemons_rust_matches_the_bash() {
 # from the same saved box. What other bash decides (a service's restart and
 # log, the dash and pages commands, a preview's PR state and teardown) is a
 # stub on both sides; what each side said, mailed and recorded is compared.
-_sv_port() { python3 -c 'import socket;s=socket.socket();s.bind(("127.0.0.1",0));print(s.getsockname()[1]);s.close()'; }
+# A service's port here must have nothing on it: reserved (tests/lib/ports.sh).
 
 test_services_rust_matches_the_bash() {
   sp_setup || { sp_teardown; return 1; }
-  local port; port="$(_sv_port)"
+  local port; port_reserve port || { sp_teardown; return 1; }
   mkdir -p "$SP_FX/alpha/.cel" "$SP_FX/services.d"
   export CEL_SERVICES_D="$SP_FX/services.d" CEL_SERVICES_STATE="$SP_FX/services-state"
   printf 'workspaces:\n  alpha: {path: "%s/alpha"}\n' "$SP_FX" > "$CEL_REGISTRY"
@@ -1039,7 +1040,7 @@ EOF
 test_steward_unwritable_services_state_warns_once_and_the_step_goes_on() {
   sp_setup || { sp_teardown; return 1; }
   local port out rc=0 w
-  port="$(_sv_port)"
+  port_reserve port || { sp_teardown; return 1; }
   mkdir -p "$SP_FX/alpha/.cel" "$SP_FX/services.d"
   export CEL_SERVICES_D="$SP_FX/services.d" CEL_SERVICES_STATE="$SP_FX/services-state"
   # a directory where the down counts go: no write to it can succeed
