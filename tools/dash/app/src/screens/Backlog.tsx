@@ -14,6 +14,7 @@ import { STATUSES, itemKey, productKey, useBacklog, type Item, type LinkedPr } f
 import { clock, plural } from "../format"
 
 const short = (head: string | null) => (head ? head.slice(0, 7) : "?")
+const hhmm = (at: string) => new Date(at).toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" })
 const day = (at: string | null) => (at ? new Date(at).toLocaleDateString([], { day: "numeric", month: "short" }) : "an unrecorded day")
 
 function Status({ status }: { status: string }) {
@@ -24,12 +25,25 @@ function Status({ status }: { status: string }) {
   )
 }
 
-function ReviewNote({ pr }: { pr: LinkedPr }) {
-  if (!pr.review) return <span className="meta">no review recorded</span>
+// `unknown`: the workspace's recorded reviews could not be read
+function ReviewNote({ pr, unknown }: { pr: LinkedPr; unknown: boolean }) {
+  if (unknown) return <span className="meta">review unknown</span>
   return (
-    <span className="bl-review" data-verdict={pr.review.verdict}>
-      {pr.review.verdict} @ {short(pr.review.head)}
-    </span>
+    <>
+      {pr.review ? (
+        <span className="bl-review" data-verdict={pr.review.verdict}>
+          {pr.review.verdict} @ {short(pr.review.head)}
+        </span>
+      ) : (
+        <span className="meta">no review recorded</span>
+      )}
+      {pr.slots.map((s) => (
+        <span key={s.slot} className="bl-review" data-verdict={s.verdict}>
+          {" "}
+          {s.slot}: {s.verdict} @ {short(s.head)}
+        </span>
+      ))}
+    </>
   )
 }
 
@@ -38,20 +52,20 @@ function PrRef({ pr }: { pr: LinkedPr }) {
   return pr.url ? <a href={pr.url}>{name}</a> : <span>{name}</span>
 }
 
-function Prs({ item }: { item: Item }) {
+function Prs({ item, unknown }: { item: Item; unknown: boolean }) {
   if (!item.prs.length) return <span className="meta">none</span>
   return (
     <ul className="bl-prs">
       {item.prs.map((pr) => (
         <li key={`${pr.repo}#${pr.number}`}>
-          <PrRef pr={pr} /> <ReviewNote pr={pr} />
+          <PrRef pr={pr} /> <ReviewNote pr={pr} unknown={unknown} />
         </li>
       ))}
     </ul>
   )
 }
 
-function Details({ item }: { item: Item | undefined }) {
+function Details({ item, unknown }: { item: Item | undefined; unknown: boolean }) {
   if (!item)
     return (
       <>
@@ -97,8 +111,8 @@ function Details({ item }: { item: Item | undefined }) {
             <ul className="bl-prs">
               {item.prs.map((pr) => (
                 <li key={`${pr.repo}#${pr.number}`}>
-                  <PrRef pr={pr} /> <ReviewNote pr={pr} />
-                  {pr.review && (
+                  <PrRef pr={pr} /> <ReviewNote pr={pr} unknown={unknown} />
+                  {pr.review && !unknown && (
                     <span className="meta">
                       {" "}
                       by {pr.review.by ?? "?"} on {day(pr.review.at)}
@@ -168,6 +182,12 @@ export function Backlog({ ws }: { ws: string }) {
     lines.push(kind === "reviews" ? `Couldn't read ${name}'s PR reviews, so review verdicts are unknown.` : `Couldn't read ${name}'s backlog.`)
   }
   for (const u of data?.loading ?? []) lines.push(`Still reading ${u.slice("backlog:".length)}'s backlog.`)
+  for (const p of products)
+    if (p.state === "stale" && p.as_of) {
+      const line = `Couldn't refresh ${p.ws}'s backlog; showing it as of ${hhmm(p.as_of)}.`
+      if (!lines.includes(line)) lines.push(line)
+    }
+  const reviewsUnknown = (w: string) => data?.unavailable.includes(`reviews:${w}`) ?? false
 
   const body = () => {
     if (!data) return <p className="empty">{feed.error ? "Couldn't read the backlog, so what's in it is unknown." : "Reading the backlog."}</p>
@@ -181,7 +201,8 @@ export function Backlog({ ws }: { ws: string }) {
         <section key={key} className="panel" aria-labelledby={hid}>
           <header>
             <h2 id={hid}>{title}</h2>
-            {p.state === "read" && <p>{plural(own.length, "item")}</p>}
+            {(p.state === "read" || p.state === "stale") && <p>{plural(own.length, "item")}</p>}
+            {p.state === "stale" && p.as_of && <p className="meta">as of {hhmm(p.as_of)}, couldn't refresh</p>}
           </header>
           {p.state === "loading" ? (
             <p className="empty">Reading {p.name}'s backlog.</p>
@@ -216,7 +237,7 @@ export function Backlog({ ws }: { ws: string }) {
                     </td>
                     <td>{i.builder ?? <span className="meta">none</span>}</td>
                     <td>
-                      <Prs item={i} />
+                      <Prs item={i} unknown={reviewsUnknown(i.ws)} />
                     </td>
                     <td>{i.verdict ? `${i.verdict.result} by ${i.verdict.by ?? "?"}` : "none yet"}</td>
                   </tr>
@@ -294,12 +315,15 @@ export function Backlog({ ws }: { ws: string }) {
       <Drawer controller={drawer} side="end">
         <DrawerBackdrop />
         <DrawerContent<string> className="ck-drawer" keepMounted>
-          {(state) => (
-            <>
-              <Details item={data?.items.find((i) => itemKey(i) === state.payload)} />
-              <DrawerClose className="ck-close">Close</DrawerClose>
-            </>
-          )}
+          {(state) => {
+            const item = data?.items.find((i) => itemKey(i) === state.payload)
+            return (
+              <>
+                <Details item={item} unknown={!!item && reviewsUnknown(item.ws)} />
+                <DrawerClose className="ck-close">Close</DrawerClose>
+              </>
+            )
+          }}
         </DrawerContent>
       </Drawer>
     </div>

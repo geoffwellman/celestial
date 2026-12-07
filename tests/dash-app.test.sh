@@ -214,15 +214,18 @@ test_dash_app_checkpoint_feed_reads_calls_labels_and_the_gate() {
 }
 
 # The backlog's feed: each workspace's `cel backlog list --all --json` in rank
-# order per product, each linked PR with its plain review from
-# .cel/solo-reviews.json. A backlog that does not read, or a reviews file that
-# does not parse, is named - never drawn as no items or no review.
+# order per product, each linked PR with its plain review and each extra
+# slot's from .cel/solo-reviews.json. A backlog that does not read, or a
+# reviews file that does not parse, is named - never drawn as no items or no
+# review; a refresh that fails after a good read keeps the items, stale with
+# the time of that read, until the stale limit makes it unavailable.
 test_dash_app_backlog_feed_reads_items_reviews_and_says_what_failed() {
+  export CEL_DASH_BACKLOG_TTL_MS=300 CEL_DASH_BACKLOG_STALE_MS=3000
   _da_boot
-  local out
+  local out good i
   printf 'name: alpha\nproducts:\n  - {name: widget}\n  - {name: gadget}\n' > "$T/alpha/workspace.yaml"
   mkdir -p "$T/alpha/.cel"
-  printf '{"widget#7":{"verdict":"changes","by":"widget-pr-7-review","head":"%040d","note":"no test"}}' 0 > "$T/alpha/.cel/solo-reviews.json"
+  printf '{"widget#7":{"verdict":"changes","by":"widget-pr-7-review","head":"%040d","note":"no test"},"widget#7/review-security":{"verdict":"approved","head":"%040d"}}' 0 0 > "$T/alpha/.cel/solo-reviews.json"
   cat > "$T/bin/cel" <<'SH'
 #!/usr/bin/env bash
 if [ "$1 $2" = "backlog list" ]; then
@@ -232,20 +235,34 @@ if [ "$1 $2" = "backlog list" ]; then
 fi
 printf '[]'
 SH
+  ask() { out="$(curl -sf -m 20 "http://127.0.0.1:$DASH_PORT/api/v2/backlog?ws=alpha")"; }
   j() { printf '%s' "$out" | jq -r "$@"; }
+  # never read: unavailable, not empty
   touch "$T/bin/backlog-fails"
-  out="$(curl -sf -m 20 "http://127.0.0.1:$DASH_PORT/api/v2/backlog?ws=alpha")"
+  ask
   assert_eq "$(j -c '[.unavailable, .items, [.products[] | "\(.name):\(.state)"]]')" '[["backlog:alpha"],[],["widget:unavailable","gadget:unavailable"]]'
-  rm "$T/bin/backlog-fails"
-  out="$(curl -sf -m 20 "http://127.0.0.1:$DASH_PORT/api/v2/backlog?ws=alpha")"
+  rm "$T/bin/backlog-fails"; sleep 0.4
+  ask
   assert_eq "$(j -c '[.items[] | "\(.product)/\(.id)/\(.rank)"]')" '["widget/b1/1","widget/b2/2","gadget/b9/1"]'
-  assert_eq "$(j -c '[.items[0].prs[] | [.number, (.review.verdict // null)]]')" '[[7,"changes"],[8,null]]'
-  assert_eq "$(j -c '[.products[] | "\(.name):\(.state)"]')" '["widget:read","gadget:read"]'
+  assert_eq "$(j -c '[.items[0].prs[] | [.number, (.review.verdict // null), [.slots[] | "\(.slot):\(.verdict)"]]]')" '[[7,"changes",["review-security:approved"]],[8,null,[]]]'
+  assert_eq "$(j -c '[.products[] | "\(.name):\(.state):\(.as_of)"]')" '["widget:read:null","gadget:read:null"]'
   assert_eq "$(j -c '[.loading, .unavailable]')" '[[],[]]'
+  good="$(date +%s)"
+  # good, then failing: the old items, stale with the time of the good read
+  touch "$T/bin/backlog-fails"
+  for i in $(seq 1 20); do sleep 0.4; ask; [ "$(j '.products[0].state')" = stale ] && break; done
+  assert_eq "$(j -c '[.products[] | .state] + [(.items | length)] + .unavailable')" '["stale","stale",3]'
+  [ "$(( $(date -d "$(j '.products[0].as_of')" +%s) - good ))" -le 1 ] || { echo "as_of $(j '.products[0].as_of') is not the good read's time"; _da_down; return 1; }
+  # and past the stale limit with no good read: unavailable
+  for i in $(seq 1 20); do sleep 0.4; ask; [ "$(j '.products[0].state')" = unavailable ] && break; done
+  assert_eq "$(j -c '[.unavailable, .items, [.products[] | .state]]')" '[["backlog:alpha"],[],["unavailable","unavailable"]]'
+  rm "$T/bin/backlog-fails"; sleep 0.4
+  ask; ask
+  assert_eq "$(j -c '[.products[] | .state]')" '["read","read"]'
   printf '{"widget#7":' > "$T/alpha/.cel/solo-reviews.json"
-  out="$(curl -sf -m 20 "http://127.0.0.1:$DASH_PORT/api/v2/backlog?ws=alpha")"
+  ask
   assert_eq "$(j -c .unavailable)" '["reviews:alpha"]'
-  assert_eq "$(j -c '[.items[0].prs[].review]')" '[null,null]'
+  assert_eq "$(j -c '[.items[0].prs[] | [.review, .slots]]')" '[[null,[]],[null,[]]]'
   assert_eq "$(curl -s -m 20 -o /dev/null -w '%{http_code}' "http://127.0.0.1:$DASH_PORT/api/v2/backlog?ws=nope")" "400"
   _da_down
 }

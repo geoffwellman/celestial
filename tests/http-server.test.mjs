@@ -187,7 +187,7 @@ test('dashboard: the backlog feed reads one known workspace with its PR reviews,
   assert.equal(res.headers['cache-control'], 'no-store');
   const feed = JSON.parse(res.text);
   assert.deepEqual(feed.items.map((i) => [i.ws, i.product, i.id, i.rank]), [['test', 'widget', 'b1', 1], ['test', 'widget', 'b2', 2]]);
-  assert.deepEqual(feed.items[0].prs, [{ repo: 'widget', number: 7, url: null, review: { verdict: 'approved', by: 'widget-pr-7-review', head: 'a'.repeat(40), at: '2026-12-01T00:00:00.000Z', note: null } }]);
+  assert.deepEqual(feed.items[0].prs, [{ repo: 'widget', number: 7, url: null, review: { verdict: 'approved', by: 'widget-pr-7-review', head: 'a'.repeat(40), at: '2026-12-01T00:00:00.000Z', note: null }, slots: [] }]);
   assert.deepEqual(feed.items[0].acceptance, [{ id: 'a1', text: 'works', evidence: 'test' }]);
   assert.deepEqual([feed.loading, feed.unavailable], [[], []]);
   assert.equal((await s.call('/api/v2/backlog?ws=nope')).status, 400);

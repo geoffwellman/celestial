@@ -16,6 +16,7 @@ export interface LinkedPr {
   number: number
   url: string | null
   review: Review | null
+  slots: (Review & { slot: string })[]
 }
 
 export interface Verdict {
@@ -49,7 +50,9 @@ export interface Item {
 export interface BacklogProduct {
   ws: string
   name: string
-  state: "read" | "loading" | "unavailable"
+  state: "read" | "stale" | "loading" | "unavailable"
+  // the time of the last good read, while a refresh after it fails
+  as_of: string | null
 }
 
 export interface BacklogFeed {

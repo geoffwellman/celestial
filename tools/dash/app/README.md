@@ -10,7 +10,9 @@ list --json`, routine notices included for the screen to keep apart), Risk
 checkpoint `/api/v2/checkpoint` (each workspace's `.cel/checkpoint/*.jsonl`,
 read only, with the gate counted per product), Backlog `/api/v2/backlog`
 (each workspace's `cel backlog list --all --json` with each linked PR's
-recorded review from `.cel/solo-reviews.json`, read only).
+recorded reviews, plain and extra slots, from `.cel/solo-reviews.json`, read
+only; a failed refresh keeps the last good read for at most 5 minutes, marked
+stale).
 Decisions answers through the classic panel's route, `POST /api/decide`, with
 the page's control token.
 

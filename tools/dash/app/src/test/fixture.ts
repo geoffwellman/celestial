@@ -315,8 +315,8 @@ export const backlogItems = (): Item[] => [
     ],
     ready: { by: "widget-lead", at: "2026-12-02T10:00:00.000Z" },
     prs: [
-      { repo: "widget", number: 41, url: "https://forge.example/widget/pull/41", review: { verdict: "approved", by: "widget-pr-41-review", head: "a".repeat(40), at: "2026-12-03T10:00:00.000Z", note: "tests green" } },
-      { repo: "widget", number: 42, url: null, review: null },
+      { repo: "widget", number: 41, url: "https://forge.example/widget/pull/41", review: { verdict: "approved", by: "widget-pr-41-review", head: "a".repeat(40), at: "2026-12-03T10:00:00.000Z", note: "tests green" }, slots: [] },
+      { repo: "widget", number: 42, url: null, review: null, slots: [{ slot: "review-security", verdict: "changes", by: "widget-pr-42-review-security", head: "c".repeat(40), at: "2026-12-04T10:00:00.000Z", note: null }] },
     ],
   }),
   item({
@@ -326,7 +326,7 @@ export const backlogItems = (): Item[] => [
     status: "accepted",
     builder: "widget-orch",
     acceptance: [{ id: "a1", text: "The report downloads as CSV", evidence: "test" }],
-    prs: [{ repo: "widget", number: 39, url: null, review: { verdict: "approved", by: "widget-pr-39-review", head: "b".repeat(40), at: "2026-11-30T10:00:00.000Z", note: null } }],
+    prs: [{ repo: "widget", number: 39, url: null, review: { verdict: "approved", by: "widget-pr-39-review", head: "b".repeat(40), at: "2026-11-30T10:00:00.000Z", note: null }, slots: [] }],
     verdict: { result: "accepted", by: "widget-lead", at: "2026-12-01T12:00:00.000Z", heads: { "widget#39": "b".repeat(40) }, note: "all criteria met", evidence: [{ path: ".cel/pages/csv.png", sha256: null }] },
   }),
   item({ id: "b3", title: "Dark mode for the settings page", rank: 3, status: "proposed" }),
@@ -337,8 +337,8 @@ export const backlogFeed = (over: Partial<BacklogFeed> = {}): BacklogFeed => ({
   at: "2026-12-05T10:00:00.000Z",
   workspaces: ["alpha", "beta"],
   products: [
-    { ws: "alpha", name: "widget", state: "read" },
-    { ws: "beta", name: "gadget", state: "read" },
+    { ws: "alpha", name: "widget", state: "read", as_of: null },
+    { ws: "beta", name: "gadget", state: "read", as_of: null },
   ],
   items: backlogItems(),
   loading: [],

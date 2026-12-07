@@ -48,7 +48,7 @@ test("each product's items in rank order with status, builder, linked PRs and th
   expect(screen.getByRole("heading", { level: 1 })).toHaveTextContent("Backlog")
   expect(screen.getByText(/Nothing on this page changes a backlog/)).toHaveTextContent("Read only.")
   expect(titles()).toEqual(["Sign-in remembers the last workspace", "Export the report as CSV", "Dark mode for the settings page", "Offline queue for uploads"])
-  expect(cells("Sign-in remembers the last workspace")).toEqual(["1", "building", "widget-orch", "widget#41 approved @ aaaaaaawidget#42 no review recorded", "none yet"])
+  expect(cells("Sign-in remembers the last workspace")).toEqual(["1", "building", "widget-orch", "widget#41 approved @ aaaaaaawidget#42 no review recorded review-security: changes @ ccccccc", "none yet"])
   expect(screen.getByRole("link", { name: "widget#41" })).toHaveAttribute("href", "https://forge.example/widget/pull/41")
   expect(cells("Export the report as CSV")).toEqual(["2", "accepted", "widget-orch", "widget#39 approved @ bbbbbbb", "accepted by widget-lead"])
   expect(cells("Dark mode for the settings page")).toEqual(["3", "proposed", "none", "none", "none yet"])
@@ -71,7 +71,7 @@ test("filters by product and status; the top bar's workspace narrows the feed", 
   expect(titles()).toEqual(["Offline queue for uploads"])
   expect(screen.queryByRole("table", { name: "widget (alpha)" })).toBeNull()
 
-  feed = backlogFeed({ workspaces: ["beta"], products: [{ ws: "beta", name: "gadget", state: "read" }], items: backlogFeed().items.filter((i) => i.ws === "beta") })
+  feed = backlogFeed({ workspaces: ["beta"], products: [{ ws: "beta", name: "gadget", state: "read", as_of: null }], items: backlogFeed().items.filter((i) => i.ws === "beta") })
   await user.click(screen.getByRole("combobox", { name: "Workspace" }))
   await user.click(await screen.findByRole("option", { name: "beta" }))
   await waitFor(() => expect(asked).toContain("/api/v2/backlog?ws=beta"))
@@ -114,11 +114,34 @@ test("read only: the only buttons are item openers, the filters and Close, and n
   await open()
   const main = screen.getByRole("main")
   expect(main.querySelector("form, input:not([aria-hidden]), textarea:not([aria-hidden])")).toBeNull()
-  const openers = new Set(titles())
-  for (const b of within(main).getAllByRole("button")) expect(openers.has(b.textContent), `${b.textContent} is not an item opener`).toBe(true)
+  const allowed = new Set(titles())
+  for (const b of within(main).getAllByRole("button")) expect(allowed.has(b.textContent), `${b.textContent} is not an item opener`).toBe(true)
   await user.click(screen.getByRole("button", { name: "Offline queue for uploads" }))
   await screen.findByRole("dialog")
   expect(posted).toEqual([])
+})
+
+test("reviews that couldn't be read say review unknown on every PR, never no review recorded", async () => {
+  const user = userEvent.setup()
+  feed = backlogFeed({ unavailable: ["reviews:alpha"] })
+  await open()
+  expect(cells("Sign-in remembers the last workspace")[3]).toBe("widget#41 review unknownwidget#42 review unknown")
+  expect(screen.getByRole("status")).toHaveTextContent("Couldn't read alpha's PR reviews, so review verdicts are unknown.")
+  expect(screen.queryByText("no review recorded")).toBeNull()
+  await user.click(screen.getByRole("button", { name: "Sign-in remembers the last workspace" }))
+  const drawer = await screen.findByRole("dialog", { name: "b1 · Sign-in remembers the last workspace" })
+  expect(within(drawer).getByRole("region", { name: "Linked PRs" })).toHaveTextContent("widget#41 review unknownwidget#42 review unknown")
+})
+
+test("a backlog whose refresh failed keeps its items and says as of when", async () => {
+  const asOf = "2026-12-05T09:42:00.000Z"
+  const hhmm = new Date(asOf).toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" })
+  feed = backlogFeed({ products: [{ ws: "alpha", name: "widget", state: "stale", as_of: asOf }, { ws: "beta", name: "gadget", state: "read", as_of: null }] })
+  await open()
+  expect(titles()).toEqual(["Sign-in remembers the last workspace", "Export the report as CSV", "Dark mode for the settings page", "Offline queue for uploads"])
+  expect(screen.getByRole("status")).toHaveTextContent(`Couldn't refresh alpha's backlog; showing it as of ${hhmm}.`)
+  expect(screen.getByRole("heading", { name: "widget (alpha)" }).closest("header")).toHaveTextContent(`3 itemsas of ${hhmm}, couldn't refresh`)
+  expect(screen.getByRole("heading", { name: "gadget (beta)" }).closest("header")).not.toHaveTextContent("couldn't refresh")
 })
 
 test("the keyboard opens an item from its row and Escape brings focus back", async () => {
@@ -148,8 +171,8 @@ test("reading, not answering, unreadable and empty each say so; never an empty b
 
   feed = backlogFeed({
     products: [
-      { ws: "alpha", name: "widget", state: "unavailable" },
-      { ws: "beta", name: "gadget", state: "loading" },
+      { ws: "alpha", name: "widget", state: "unavailable", as_of: null },
+      { ws: "beta", name: "gadget", state: "loading", as_of: null },
     ],
     items: [],
     unavailable: ["backlog:alpha"],
