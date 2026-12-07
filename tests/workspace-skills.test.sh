@@ -8,6 +8,7 @@
 
 CLOUDFLARE="agents-sdk durable-objects web-perf workers-best-practices workers-profiling wrangler"
 EXPO="eas-app-stores eas-workflows expo-animation expo-dev-client expo-native-ui expo-router expo-ui expo-upgrade"
+DESIGN="ui-ux-pro-max"
 
 _wss_setup() {
   T="$(mktemp -d)"
@@ -54,7 +55,7 @@ test_workspace_skills_link_only_for_declared_workspaces() {
   local a sd
   for a in claude omp pi opencode; do
     sd="$(agent_skills_dir "$a")"
-    for n in $CLOUDFLARE $EXPO; do
+    for n in $CLOUDFLARE $EXPO $DESIGN; do
       [ ! -e "$sd/$n" ] || { echo "$a: $n is global"; return 1; }
     done
   done
@@ -132,10 +133,10 @@ test_codex_gets_scoped_skills_linked_and_disabled() {
   mkdir -p "${cfg%/*}"
   printf 'model = "x"\n\n[profiles.a]\nmodel = "y"\n' > "$cfg"
   link_codex_workspace_skills >/dev/null
-  for n in $CLOUDFLARE $EXPO; do
+  for n in $CLOUDFLARE $EXPO $DESIGN; do
     assert_eq "$(readlink "$sd/$n")" "$CEL_ROOT/core/workspace-skills/$n"
   done
-  python3 - "$cfg" "$(readlink -f "$CEL_ROOT")" $CLOUDFLARE $EXPO <<'PY' || return 1
+  python3 - "$cfg" "$(readlink -f "$CEL_ROOT")" $CLOUDFLARE $EXPO $DESIGN <<'PY' || return 1
 import sys, tomllib
 cfg, root, names = sys.argv[1], sys.argv[2], sys.argv[3:]
 data = tomllib.load(open(cfg, "rb"))
@@ -207,7 +208,7 @@ test_codex_block_keeps_a_nested_skills_key_and_valid_toml() {
 import sys, tomllib
 d = tomllib.load(open(sys.argv[1], "rb"))
 assert d["profiles"]["a"]["skills"] == ["x"], d
-assert len(d["skills"]["config"]) == 14 and not any(e["enabled"] for e in d["skills"]["config"]), d
+assert len(d["skills"]["config"]) == 15 and not any(e["enabled"] for e in d["skills"]["config"]), d
 PY
   [ -L "$sd/wrangler" ] || { echo "not linked"; return 1; }
   rm -rf "$T"
