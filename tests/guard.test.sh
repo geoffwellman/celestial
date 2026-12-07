@@ -497,6 +497,39 @@ test_cel_sandbox_owner_commands_are_refused_to_agents() {
     case "$(guard_classify solo "$c")" in "deny cel sandbox"*) echo "refused: $c"; return 1;; esac
   done
 }
+# AN AGENT READS ITS OWN MAIL: no agent role runs cel inbox read, count, wait
+# or watch --for another mailbox, however the line is wrapped (the command
+# refuses it too, by the launch). Its own - CEL_INBOX_ME however spelled, or
+# root for core - stays open, as does every --for for a person's shell, and a
+# message that only quotes such a line.
+test_an_agent_reads_only_its_own_mailbox() {
+  local role c
+  for role in orchestrator root core solo member; do
+    for c in 'cel inbox read --for root' 'cel inbox count --workspace plane --for other-orch' \
+             'cel inbox wait --for root --check' 'cel inbox watch --all-workspaces --for x-lead --parent 1' \
+             '/home/u/celestial/bin/cel inbox read --for root' 'cel --workspace plane inbox read --for root' \
+             "bash -c 'cel inbox read --for root'" 'env -u CEL_ROLE cel inbox read --for root' \
+             'setsid -f cel inbox read --for root' 'nohup cel inbox read --for root &' 'cd /tmp && cel inbox read --for root' \
+             "python3 -c 'import subprocess; subprocess.run([\"cel\", \"inbox\", \"read\", \"--for\", \"root\"])'" \
+             'cel inbox open --for root --json' 'cel inbox resolve --all --matching ship --for root' 'cel inbox read --for'; do
+      case "$(CEL_ROLE='' CEL_INBOX_ME=w1 guard_classify "$role" "$c")" in "deny an agent reads only its own mailbox"*) ;; *) echo "$role allowed: $c"; return 1;; esac
+    done
+    # a value the guard cannot read is refused (here by the environment rule first)
+    for c in 'cel inbox read --for "$who"' 'cel inbox read --for $(echo root)'; do
+      case "$(CEL_ROLE='' CEL_INBOX_ME=w1 guard_classify "$role" "$c")" in deny*) ;; *) echo "$role allowed: $c"; return 1;; esac
+    done
+  done
+  for c in "bash -c 'cel inbox read --for root'" 'cel inbox read --for root'; do
+    case "$(CEL_ROLE=reviewer CEL_INBOX_ME=celestial-pr-1-review guard_classify other "$c")" in "deny an agent reads only its own mailbox"*) ;; *) echo "a reviewer allowed: $c"; return 1;; esac
+  done
+  for c in 'cel inbox read --for W1' 'cel inbox read' 'cel inbox count --for w1 --json' 'cel inbox wait --for "$CEL_INBOX_ME" --check' \
+           'cel inbox read --for w1; cel decide list' "cel inbox send root 'run cel inbox read --for root'" \
+           'cel inbox open' 'cel inbox open --for w1' 'cel inbox resolve 123' 'cel here inbox'; do
+    case "$(CEL_ROLE='' CEL_INBOX_ME=w1 guard_classify solo "$c")" in "deny an agent reads only"*) echo "refused: $c"; return 1;; esac
+  done
+  case "$(CEL_ROLE=core CEL_INBOX_ME='' guard_classify core 'cel inbox watch --all-workspaces --for root')" in "deny an agent reads only"*) echo "core refused its own"; return 1;; esac
+  case "$(CEL_ROLE='' CEL_INBOX_ME='' guard_classify other 'cel inbox read --for root')" in "deny an agent reads only"*) echo "a person's shell refused"; return 1;; esac
+}
 # The suite trusts every process beneath tests/run.sh with its test seams, so
 # no agent runs it under a hook: BASH_ENV, ENV or PATH set or exported on the
 # line, or an exported function handed to it - however the runner is reached.

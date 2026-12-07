@@ -99,7 +99,8 @@ test_dash_v2page_needs_you_answers_once_with_two_clicks() {
   local rc=0; _vp_run decide || rc=$?; [ "$rc" = 2 ] && { _vp_down; return 0; }; [ "$rc" = 0 ] || return 1
   assert_eq "$(_vpj .afterOne)" "0"
   assert_eq "$(_vpj .armed)" "true"
-  assert_eq "$(printf "%s" "$OUT" | jq -c .decides)" '[{"id":"1759800000000000002","action":"answer","option":1}]'
+  # the option goes with the label shown beside it (cel decide answer --label)
+  assert_eq "$(printf "%s" "$OUT" | jq -c .decides)" '[{"id":"1759800000000000002","action":"answer","option":1,"label":"ship it"}]'
   assert_eq "$(_vpj .csrf)" "true"
   assert_eq "$(_vpj .gone)" "true"
   _vp_down
@@ -125,7 +126,7 @@ test_dash_v2page_needs_you_is_a_board_grouped_by_urgency_then_the_owners_pick() 
   assert_eq "$(_vpj .reloaded)" "true"
   assert_eq "$(_vpj '.afterReload|map(.col)|join(" ")')" "alpha bundle"
   assert_eq "$(_vpj .ctxFolded)" "true"
-  assert_eq "$(printf "%s" "$OUT" | jq -c .decides)" '[{"id":"1759800000000000002","action":"answer","option":1}]'
+  assert_eq "$(printf "%s" "$OUT" | jq -c .decides)" '[{"id":"1759800000000000002","action":"answer","option":1,"label":"ship it"}]'
   _vp_down
 }
 

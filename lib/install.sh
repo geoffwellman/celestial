@@ -499,6 +499,22 @@ _npm_tool_codex_off() { # <server>
   fi
 }
 
+# The policy alone, for every npm tool that registers with codex: what
+# install_npm_tools ends each tool with, and what `cel update` converges on
+# every run, --skip-agents included - it is a setting in codex's config, not
+# an agent install or restart (lib/update.sh _update_safety_settings).
+_npm_tool_codex_policy() { # <name> <clients>
+  case " $2 " in *" codex "*) [ "$1" != rea ] || _npm_tool_codex_off rea ;; esac
+}
+npm_tools_codex_policy() {
+  local rows name clients
+  rows="$(_npm_tools_rows)" || { c_err "invalid npm_tools in externals.yaml - codex's tool policy not checked"; return 1; }
+  [ -n "$rows" ] || return 0
+  while IFS=$'\t' read -r name _ _ _ _ _ clients; do
+    _npm_tool_codex_policy "$name" "$clients"
+  done <<< "$rows"
+}
+
 install_npm_tools() {
   local rows name package version integrity bin profile clients prefix have_v tmp c pi
   rows="$(_npm_tools_rows)" || { c_err "invalid npm_tools in externals.yaml - nothing installed"; return 1; }
@@ -545,7 +561,7 @@ install_npm_tools() {
       _npm_tool_align "$name" "$prefix/bin/$bin" "$profile" "$(gateway_pi_dir)" pi || return
     fi
     # REA's command tools, for the one runtime without a guard hook
-    case " $clients " in *" codex "*) [ "$name" != rea ] || _npm_tool_codex_off rea ;; esac
+    _npm_tool_codex_policy "$name" "$clients"
   done <<< "$rows"
 }
 

@@ -269,3 +269,24 @@ test_npm_tool_rea_switches_off_its_command_tools_in_codex() {
   assert_eq "$(cat "$f")" "$out" || return 1
   rm -rf "$T"
 }
+
+# --skip-agents still writes codex's list: the policy is a setting in codex's
+# config, not an agent, and the update that skips the agents (here as the
+# child a pulled update runs, `cel update --components --skip-agents`)
+# installs, registers and restarts nothing, yet leaves REA's command tools off.
+test_update_skip_agents_still_switches_off_reas_command_tools_in_codex() {
+  local repo="$CEL_ROOT" want f
+  want="$(bash -c '. "$1/lib/guard.sh" && printf "%s\n" $GUARD_REA_RUNS' _ "$repo" | jq -Rsc 'split("\n") | map(select(. != ""))')"
+  _nt_setup
+  f="$HOME/.codex/config.toml"; mkdir -p "$HOME/.codex"
+  printf '%s\n' '[mcp_servers.rea]' 'command = "/n/node"' 'args = [ "/n/rea", "mcp" ]' > "$f"
+  export CEL_CONFIG_FILE="$T/config.yaml" CEL_UPDATE_DIR="$T/update"
+  source "$repo/lib/update.sh"
+  gateway_refresh() { printf 'gateway_refresh\n' >>"$LOG"; }
+  _update_stale_agents() { :; }
+  _update_stale_gateway_env() { :; }
+  cmd_update --components --skip-agents >/dev/null 2>&1 || { cat "$LOG"; echo "update --components --skip-agents failed"; return 1; }
+  assert_eq "$(_nt_codex_toml "$f" | jq -c '.mcp_servers.rea.disabled_tools')" "$want" || return 1
+  assert_eq "$(cat "$LOG")" "" || { echo "--skip-agents installed, registered or refreshed something"; return 1; }
+  rm -rf "$T"
+}

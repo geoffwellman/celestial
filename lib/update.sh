@@ -696,6 +696,30 @@ _update_components() {
   return "$rc"
 }
 
+# THE AGENTS' SAFETY SETTINGS: what a runtime's own config must say for the
+# guard to hold - codex's `disabled_tools` for REA's tools that run a program
+# (codex has no guard hook: npm_tools_codex_policy) and Claude's PreToolUse
+# guard entry with its matcher (link_claude_guard, which writes that entry and nothing else). They are settings files,
+# not agents: nothing is installed, updated or restarted. So every update
+# converges them - with --skip-agents, which skips the components above, and
+# when the plane did not move, which skips the re-link.
+_update_safety_settings() {
+  local rc=0
+  c_hd "Agent safety settings"
+  npm_tools_codex_policy || rc=1
+  link_claude_guard || rc=1
+  return "$rc"
+}
+
+# The agent side of an update: the components unless --skip-agents, then the
+# safety settings, always.
+_update_agent_side() { # [--skip-agents]
+  local rc=0
+  [ "${1:-}" = --skip-agents ] || _update_components || rc=$?
+  _update_safety_settings || rc=1
+  return "$rc"
+}
+
 # A running omp/pi that carries a role but no gateway client key was launched
 # without the gateway environment, and a process environment is fixed at exec:
 # nothing here can hand it one. Reported with the supported recovery - the
@@ -859,26 +883,28 @@ _update_rollback() {
   return 0
 }
 
-# The components run by the code that was JUST installed when the plane moved:
+# The agent side run by the code that was JUST installed when the plane moved:
 # the process running this function holds the OLD code, and an update that
-# brought a new component list would otherwise only take effect on the next
-# run. A child `cel update --components` loads the new lib/.
-_update_components_fresh() {
+# brought a new component list (or a new safety setting) would otherwise only
+# take effect on the next run. A child `cel update --components` loads the new
+# lib/.
+_update_components_fresh() { # [--skip-agents]
   if [ -x "$CEL_ROOT/bin/cel" ] && [ -z "${CEL_UPDATE_INPROC:-}" ]; then
-    "$CEL_ROOT/bin/cel" update --components
+    "$CEL_ROOT/bin/cel" update --components "$@"
   else
-    _update_components
+    _update_agent_side "$@"
   fi
 }
 
 cmd_update() { # [--check [--agents] | --rollback | --components | --channel main|release] [--skip-agents] [--restart-orchestrators]
-  local mode=update chan="" restart_orch=0 check_agents=0 skip_components=0 crc=0
+  local mode=update chan="" restart_orch=0 check_agents=0 crc=0
+  local -a agents=()
   while [ $# -gt 0 ]; do
     case "$1" in
       --check)    mode=check; shift ;;
       --agents)   check_agents=1; shift ;;
       --components) mode=components; shift ;;
-      --skip-agents) skip_components=1; shift ;;
+      --skip-agents) agents=(--skip-agents); shift ;;
       --rollback) mode=rollback; shift ;;
       # Internal: the reconcile pass, run by the parent update with the code
       # it just pulled. 3 when the pass ran but did not complete.
@@ -898,7 +924,7 @@ cmd_update() { # [--check [--agents] | --rollback | --components | --channel mai
   if [ "$mode" = channel ]; then _update_set_channel "$chan"; return $?; fi
   if [ "$mode" = reconcile ]; then _update_reconcile || return 3; return 0; fi
   if [ "$mode" = components ]; then
-    _update_components || crc=$?
+    _update_agent_side ${agents[@]+"${agents[@]}"} || crc=$?
     _update_stale_agents
     _update_stale_gateway_env
     _update_finish "$crc"; return $?
@@ -915,9 +941,9 @@ cmd_update() { # [--check [--agents] | --rollback | --components | --channel mai
     n="$(cel_commits_behind_main)"
     if [ "$n" -eq 0 ] 2>/dev/null; then
       c_ok "up to date with origin/main at $(cel_build_line)"
-      # CURRENT GIT IS NOT A CURRENT BOX: agents and gateway registrations
-      # are still brought up to date.
-      [ "$skip_components" -eq 1 ] || _update_components || crc=$?
+      # CURRENT GIT IS NOT A CURRENT BOX: agents, gateway registrations and
+      # the agents' safety settings are still brought up to date.
+      _update_agent_side ${agents[@]+"${agents[@]}"} || crc=$?
       _update_reconcile || crc=1
       _update_stale_gateway_env
       _update_stale_orchestrators "$restart_orch"
@@ -932,7 +958,7 @@ cmd_update() { # [--check [--agents] | --rollback | --components | --channel mai
     _update_runtime "$before_main" || return 1
     _update_reconcile_fresh || crc=1
     _update_reapply || die "update landed but re-applying it failed - inspect above, or: cel update --rollback"
-    [ "$skip_components" -eq 1 ] || _update_components_fresh || crc=$?
+    _update_components_fresh ${agents[@]+"${agents[@]}"} || crc=$?
     if ! _update_verify; then
       c_err "update landed but doctor is red - inspect above, or: cel update --rollback"
       return 1
@@ -950,7 +976,7 @@ cmd_update() { # [--check [--agents] | --rollback | --components | --channel mai
   if [ -z "$avail" ]; then die "no release tags reachable on origin - cannot tell what to update to"; fi
   if ! cel_version_lt "$inst" "$avail"; then
     c_ok "Celestial is current at v$inst"
-    [ "$skip_components" -eq 1 ] || _update_components || crc=$?
+    _update_agent_side ${agents[@]+"${agents[@]}"} || crc=$?
     _update_reconcile || crc=1
     _update_stale_gateway_env
     _update_stale_orchestrators "$restart_orch"
@@ -969,7 +995,7 @@ cmd_update() { # [--check [--agents] | --rollback | --components | --channel mai
   _update_reconcile_fresh || crc=1
 
   _update_reapply || die "update landed but re-applying it failed - inspect above, or: cel update --rollback"
-  [ "$skip_components" -eq 1 ] || _update_components_fresh || crc=$?
+  _update_components_fresh ${agents[@]+"${agents[@]}"} || crc=$?
   if ! _update_verify; then
     c_err "update landed but doctor is red - inspect above, or: cel update --rollback"
     return 1

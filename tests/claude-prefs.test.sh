@@ -168,6 +168,30 @@ test_prefs_guard_keeps_foreign_hooks_and_rerun_is_a_noop() {
   assert_eq "$(cat "$s")" "$before"
   rm -rf "$T"
 }
+# link_claude_guard (what `cel update` runs every time, --skip-agents
+# included) writes the guard entry and nothing else: every other key and
+# hook - the plane's own prefs and inbox hook among them - stays byte for
+# byte, in its order, and a file already carrying it is not written.
+test_guard_only_writer_changes_nothing_but_the_guard_entry() {
+  local T s want; T="$(mktemp -d)"; _cp_installed "$T/installed"; s="$T/home/.claude/settings.json"
+  mkdir -p "$T/home/.claude"
+  jq . > "$s" <<'JSON'
+{"zeta": {"keep": [3, 1, 2]}, "model": "mine", "statusLine": {"command": "my-line"},
+ "hooks": {"UserPromptSubmit": [{"hooks": [{"type": "command", "command": "bash /old/plane/tools/hooks/inbox-drain.sh"}]}],
+           "PreToolUse": [{"matcher": "Bash", "hooks": [{"type": "command", "command": "moshi-hook"}]}],
+           "Stop": [{"hooks": [{"type": "command", "command": "my-stop"}]}]},
+ "alpha": true}
+JSON
+  local cmd; printf -v cmd 'bash %q' "$T/installed/tools/hooks/orchestrator-guard.sh"
+  want="$(jq --arg c "$cmd" --arg m "$_CP_MATCHER" '.hooks.PreToolUse += [{matcher: $m, hooks: [{type: "command", command: $c, timeout: 10}]}]' "$s")"
+  HOME="$T/home" PATH="$T/installed/bin:$PATH" link_claude_guard >/dev/null
+  assert_eq "$(cat "$s")" "$want" || { rm -rf "$T"; return 1; }
+  [ ! -e "$T/home/.claude/plugins" ] || { echo "the guard writer linked the hud"; rm -rf "$T"; return 1; }
+  local before; before="$(stat -c %Y%N "$s")"; sleep 1
+  HOME="$T/home" PATH="$T/installed/bin:$PATH" link_claude_guard >/dev/null
+  assert_eq "$(stat -c %Y%N "$s")" "$before" || { echo "a file already carrying the guard was rewritten"; rm -rf "$T"; return 1; }
+  rm -rf "$T"
+}
 test_prefs_guard_replaces_a_stale_celestial_entry_only() {
   local T s; T="$(mktemp -d)"; _cp_installed "$T/installed"; s="$T/home/.claude/settings.json"
   mkdir -p "$T/home/.claude"
@@ -196,7 +220,7 @@ test_prefs_guard_matcher_reaches_rea_tools_and_replaces_the_old_matcher() {
   jq -n --arg c "bash $T/installed/tools/hooks/orchestrator-guard.sh" \
     '{hooks: {PreToolUse: [{matcher: "Bash|Edit|Write|MultiEdit|NotebookEdit", hooks: [{type: "command", command: $c, timeout: 10}]}]}}' > "$s"
   HOME="$T/home" PATH="$T/installed/bin:$PATH" link_claude_prefs >/dev/null
-  assert_eq "$(jq -c '.hooks.PreToolUse' "$s")" "[$(_cp_guard_entry "$T/installed" | jq -c .)]" || { rm -rf "$T"; return 1; }
+  assert_eq "$(jq -cS '.hooks.PreToolUse' "$s")" "[$(_cp_guard_entry "$T/installed")]" || { rm -rf "$T"; return 1; }
   rm -rf "$T"
 }
 # Only our exact shape is ours: another project's guard, ours with extra args,

@@ -278,8 +278,8 @@ function renderNeedsYou(force){
   var bsend=host.querySelector('button.bulksend');
   if(bsend)bsend.onclick=async function(){
     var g=groups.filter(function(x){return x.workspace===bsend.dataset.ws})[0];
-    // the ids and options sent are exactly the ones the list above showed
-    var items=g.items.filter(nyLive).filter(nyRec).map(function(d){return {id:d.id,option:nyRec(d).n}});
+    // the ids, options and labels sent are exactly the ones the list above showed
+    var items=g.items.filter(nyLive).filter(nyRec).map(function(d){var r=nyRec(d);return {id:d.id,option:r.n,label:r.label}});
     bsend.disabled=true;bsend.textContent='sending\u2026';
     var r,res=[];
     try{r=await post('/api/decide-bulk',{items:items});res=r.ok?JSON.parse(r.text).results:[]}catch(e){r={ok:false,text:(e&&e.message)||String(e)}}
@@ -301,7 +301,7 @@ function renderNeedsYou(force){
     Array.prototype.forEach.call(card.querySelectorAll('button.close'),function(b){
       b.onclick=function(){arm(b,b.dataset.why,function(){nySend(card,{id:id,action:'drop',value:b.dataset.why})})}});
     Array.prototype.forEach.call(card.querySelectorAll('button.opt,button.accept'),function(b){
-      b.onclick=function(){arm(b,b.dataset.label,function(){nySend(card,{id:id,action:'answer',option:+b.dataset.n})})}});
+      b.onclick=function(){arm(b,b.dataset.label,function(){nySend(card,{id:id,action:'answer',option:+b.dataset.n,label:b.dataset.label})})}});
     var sb=card.querySelector('button.send');
     if(sb)sb.onclick=function(){
       var v=card.querySelector('.free').value.trim();if(!v){toast('type an answer',false);return}

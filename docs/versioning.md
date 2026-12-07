@@ -42,7 +42,10 @@ from, and undo with `cel update --rollback`.
 `cel update` also brings every installed coding agent up to date with the
 updater `agents.yaml` names ([Runtimes](runtimes.md#runtimes)), Pi extensions to their
 pins, and npm tools and gateway registrations, unless `--skip-agents` is
-given; `--components` runs only that step. An agent named in the box
+given; `--components` runs only that step. The agents' safety settings -
+codex's `disabled_tools` for REA's tools that run a program, and Claude's
+guard hook and its matcher - are settings, not agents: every `cel update`
+sets them, `--skip-agents` or not, and restarts nothing. An agent named in the box
 config's `update.hold` (or `CEL_UPDATE_HOLD`) is reported and left alone, an
 updater that "succeeds" while still behind counts as a failure, and the old
 version is recorded for `--rollback`. `--check --agents` compares installed

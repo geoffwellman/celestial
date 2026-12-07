@@ -18,6 +18,12 @@ cel inbox - messages between agents that never type into a pane
       --for defaults to WHO YOU ARE, derived from your cwd: a workspace root
       is "root", <ws>/repos/<repo> and <ws>/products/<p> are "<name>-orch",
       core's dir is "root". Override with CEL_INBOX_ME.
+      AN AGENT READS ITS OWN MAIL: from an agent (a launch marker - CEL_ROLE,
+      CEL_ROLE_FILE - here or above it) read, count, watch, wait, open and
+      resolve --all act only on the mailbox its launch set (root for core),
+      whether named by --for or by CEL_INBOX_ME; another is refused. A
+      person's own shell keeps --for anyone. Best effort: a process that
+      sheds every marker and detaches from its launch is not caught.
       --all-workspaces reads every registered mailbox, each line prefixed
       [<ws>]. The cursor is per READER, so a Monitor reading root's mail on
       core's behalf does not consume it from under core.

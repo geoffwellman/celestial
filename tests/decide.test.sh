@@ -207,6 +207,31 @@ test_answer_option_flag_refuses_a_missing_option() {
   rm -rf "$T"
 }
 
+# --option <n> --label <text>: the label the answerer saw beside n. A re-ask
+# that moved the options since is refused, before the lock and again under
+# it - a re-ask landing between this answer's read and its write included -
+# and the question stays open, never answered with what now sits at n.
+test_answer_option_label_refuses_a_question_that_changed() {
+  _decide_fixture
+  local id rec out
+  id="$(_ask_as alpha-orch alpha --title "pick a style" --option "flat::quick" --option "glossy::pretty")"
+  _ask_as alpha-orch alpha --title "pick a style" --option "glossy::pretty" --option "flat::quick" >/dev/null
+  out="$(cmd_decide answer "$id" --option 2 --label glossy --by ana 2>&1)" && { echo "answered a moved option"; rm -rf "$T"; return 1; }
+  assert_contains "$out" "cel decide answer: the question changed - option 2 of $id is now \"flat\", not \"glossy\"" || { rm -rf "$T"; return 1; }
+  ( cmd_decide answer "$id" --option 3 --label glossy --by ana >/dev/null 2>&1 ) && { echo "answered a missing option"; rm -rf "$T"; return 1; }
+  ( cmd_decide answer "$id" --text glossy --label glossy --by ana >/dev/null 2>&1 ) && { echo "--label went with --text"; rm -rf "$T"; return 1; }
+  assert_eq "$(cmd_decide list --json 2>/dev/null | jq -r .id)" "$id" || { rm -rf "$T"; return 1; }
+  # the record read before a re-ask, written after it: refused under the lock
+  rec="$(_decide_find "$id")"
+  _ask_as alpha-orch alpha --title "pick a style" --option "flat::quick" --option "glossy::pretty" >/dev/null
+  ( _decide_answer_record "$rec" ana 2 1 "" '{"via":"shell"}' glossy >/dev/null 2>&1 ) && { echo "a re-ask under the read was not caught"; rm -rf "$T"; return 1; }
+  assert_eq "$(cmd_decide list --json 2>/dev/null | jq -r .id)" "$id" || { rm -rf "$T"; return 1; }
+  # the label it saw: answered
+  cmd_decide answer "$id" --option 1 --label flat --by ana >/dev/null 2>&1 || { echo "the matching label was refused"; rm -rf "$T"; return 1; }
+  assert_contains "$(cmd_inbox read --for alpha-orch --workspace alpha --all 2>/dev/null)" '"pick a style": flat ' || { rm -rf "$T"; return 1; }
+  rm -rf "$T"
+}
+
 # An urgent question sorts first on the dashboard; the flag has to
 # survive the round trip through the mailbox, and a re-ask can raise it.
 test_urgent_flag_round_trips_and_defaults_off() {
