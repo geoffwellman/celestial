@@ -61,7 +61,7 @@ port_reserve() {
   mkdir -p "$_pr_dir" 2>/dev/null
   for _pr_i in $(seq 1 500); do
     _pr_p=$(( _pr_lo - 1 - (RANDOM % PORT_RESERVE_SPAN) ))
-    exec {_pr_fd}>>"$_pr_dir/$_pr_p" 2>/dev/null || continue
+    exec {_pr_fd}>>"$_pr_dir/$_pr_p" || continue
     # held by this shell from here on; a port something already answers on (a
     # server left over from an earlier run) is skipped, lock and all
     if flock -n "$_pr_fd" 2>/dev/null && ! (exec 3<>"/dev/tcp/127.0.0.1/$_pr_p") 2>/dev/null; then

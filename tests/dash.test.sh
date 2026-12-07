@@ -209,6 +209,8 @@ EOF
   CEL_ROOT="$T/root" CEL_INBOX_DIR="$T/inbox" _dash_launch "$T/dash.log" \
     "{\"name\":\"$me\",\"wsdir\":\"$T/$me\",\"host\":\"127.0.0.1\",\"port\":0,\"repos\":[],\"services\":[]}" \
     "$T/bin:$PATH" "$T/root/tools/dash/server.mjs" || return 1
+  # the first read starts the box rows' fetch; the one after it carries them
+  curl -sf -m 10 -o /dev/null "http://127.0.0.1:$DASH_PORT/api/state" || true
   STATE="$(curl -sf "http://127.0.0.1:$DASH_PORT/api/state")"
 }
 
