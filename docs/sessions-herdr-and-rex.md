@@ -252,6 +252,64 @@ Otherwise restart it in one line, which ends every session
 ([above](#rex-server-restarts-and-rex-upgrades)):
 `rex server stop && systemd-run --user --scope --unit cel-rex-server-$(date +%s) -p OOMPolicy=continue -- rex server start --tailscale`.
 
+## Memory restarts
+
+A runtime that runs for days grows: on 2026-12-07 this box's longest-lived
+orchestrator (omp 19.4.5) held 5.0 GiB of PSS after 21 hours on a 219 MB
+transcript. What grows is the run, not the conversation - the same omp
+resuming a copy of that transcript settled at 1.0 GiB (a fresh one at 0.37
+GiB) - so resuming the agent's own saved session gives the memory back, with
+no handoff note and nothing of the conversation lost.
+
+The steward does that each tick (its `mem_restart` step, after the memory
+sweep). A Rex agent with a recorded relaunch line - a product agent, a solo
+lane, a lead - whose runtime and everything under it hold more than
+`memory.restart_mb` of PSS is restarted with that line and `--restart --pane
+<its terminal>`: the in-place restart [above](#restarting-a-rex-agent), back
+in its own window, into its saved session. Only while it is idle, every one
+of:
+
+* its receipt says idle (the turn state its hooks report);
+* its transcript's last message ends a turn, and nothing in the transcript or
+  in the directory beside it (where omp and Claude Code keep a session's
+  subagent transcripts) was written in the last 15 minutes - an agent whose
+  turn ended with subagents or jobs still running in the background reads
+  idle, but they report there;
+* nothing runs under the runtime that started after its first two minutes,
+  other than its own helpers (`<runtime> __*`, its inbox watcher and hooks) -
+  an early process is no cover for what it starts later;
+* its composer is provably empty (`rex capture`).
+
+A runtime whose transcript is not a JSONL file the steward reads (OpenCode,
+Codex, agy) is never restarted for memory. Core never is, nor a reviewer or
+team member, nor an agent whose relaunch line names no product (only core's
+does not), nor an agent the owner stopped (it is off the roster, or its
+retirement has begun).
+
+**Manual means not auto-started, not do-not-touch.** A product's
+`orchestrator: manual` (declared, or the default) only says the steward never
+starts its agent; a running manual agent is restarted for memory like any
+other, since an in-place restart keeps it running. The one manual that keeps
+an agent from its restart is the owner's switch for this box,
+`orchestrator: manual` in workspace.local.yaml, and `none`.
+
+Each agent is restarted for memory at most once per
+`memory.restart_every_hours`, counted from the attempt, so neither a leak nor
+a failing restart loops; an attempt the steward cannot record in its state
+file is not made.
+
+A restart is a routine `restart` notice for the owner (`cel decide list`),
+and the agent is told. One that fails goes to root: an escalation when the
+agent still runs untouched, a blocker when nothing of it is running. The
+box config, `~/.local/share/cel/config.yaml`:
+
+```yaml
+memory:
+  restart: true             # false turns memory restarts off  (default: true)
+  restart_mb: 2560          # PSS over which an idle agent restarts (default: 2560)
+  restart_every_hours: 12   # at most one memory restart per agent (default: 12)
+```
+
 ## Retire a completed Rex reviewer, keep its evidence
 
 ```sh

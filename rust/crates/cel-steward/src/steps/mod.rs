@@ -12,6 +12,7 @@ use cel_proc::bridge::Reply;
 
 pub(crate) mod hooks;
 pub(crate) mod mail_sweep;
+pub(crate) mod mem_restart;
 pub(crate) mod orch;
 pub(crate) mod quota;
 pub(crate) mod ready;

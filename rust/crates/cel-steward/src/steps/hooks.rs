@@ -358,7 +358,7 @@ fn space(c: char) -> bool {
 /// draws its editor between two divider lines (six or more of `─━═`, blanks
 /// around), and empty means nothing but whitespace or a prompt mark between
 /// the last two. No box, no text, or anything in it is a draft.
-fn composer_empty_text(text: &str) -> bool {
+pub(crate) fn composer_empty_text(text: &str) -> bool {
     if text.is_empty() {
         return false;
     }
@@ -538,7 +538,7 @@ fn inbox_row(
 }
 
 /// lib/rex.sh `_rex_state`: where Rex receipts are.
-fn rex_state() -> std::path::PathBuf {
+pub(crate) fn rex_state() -> std::path::PathBuf {
     let env = |k: &str| std::env::var(k).ok().filter(|v| !v.is_empty());
     if let Some(d) = env("CEL_REX_STATE") {
         return d.into();
