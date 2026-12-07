@@ -133,3 +133,123 @@ test_pipeline_validate_says_what_yq_could_not_read() {
   printf 'pipeline: celestial\nsteps: [\n' >"$F"
   _pl_refused 'celestial.yaml: (file): is not YAML that can be read:'
 }
+
+# A RUN'S RECORD, FROM OUTSIDE (docs/pipelines.md "Runs"): the real runtime's
+# `cel pipeline run show|list`, through bin/cel, on a run of the page's own
+# example pipeline whose log is written here line by line as the run engine
+# writes it. The page's show output is compared with what show prints, and
+# the log lines the page shows must be lines of this log. (Writing - the lock,
+# the checks on each event, two writers at once - is proven by the cargo
+# tests in rust/crates/cel-pipeline/tests/run.rs.)
+_RUN_ID=261207-100000-a1b2
+_run_ws() { # -> T and F (as _pl_ws) and R, the run's folder
+  _pl_ws || return 1
+  R="$T/.cel/runs/celestial/$_RUN_ID"
+  mkdir -p "$R"
+  jq -cn --argjson p "$(yq -c . "$F")" \
+    '{seq: 1, at: "2026-12-07T10:00:00+11:00", by: "owner", event: "run_created",
+      pipeline: $p, start: "owner", input: {request: "Say how long each step took, in cel pipeline run show"}}' \
+    >"$R/events.jsonl" || return 1
+  cat >>"$R/events.jsonl" <<'LOG'
+{"seq":2,"at":"2026-12-07T10:00:05+11:00","by":"steward","event":"step_started","step":"intake"}
+{"seq":3,"at":"2026-12-07T10:04:10+11:00","by":"steward","event":"step_returned","step":"intake","handover":{"acceptance_criteria":[{"id":"a1","text":"run show gives each step's active time"}],"base_ref":"main","owned_files":["rust/crates/cel-pipeline/**"],"size_estimate":1,"task":"Say how long each step took, in cel pipeline run show"}}
+{"seq":4,"at":"2026-12-07T10:04:10+11:00","by":"steward","event":"cost","step":"intake","usd":0.08}
+{"seq":5,"at":"2026-12-07T10:04:15+11:00","by":"steward","event":"moved","from":"intake","to":"implement"}
+{"seq":6,"at":"2026-12-07T10:04:20+11:00","by":"steward","event":"step_started","step":"implement"}
+{"seq":7,"at":"2026-12-07T10:41:00+11:00","by":"steward","event":"step_returned","step":"implement","handover":{"branch":"CEL-AH-261207-step-times","head":"4f2a9c1e0b7d3a5f6c8e9d0a1b2c3d4e5f607182","plan":"Sum each step's rounds; print them beside its cost","pr":"celestial#460","summary":"run show prints each step's active time","tests_added":["tests/pipeline.test.sh"]}}
+{"seq":8,"at":"2026-12-07T10:41:00+11:00","by":"steward","event":"cost","step":"implement","usd":1.12}
+{"seq":9,"at":"2026-12-07T10:41:05+11:00","by":"steward","event":"moved","from":"implement","to":"review"}
+{"seq":10,"at":"2026-12-07T10:41:10+11:00","by":"steward","event":"step_started","step":"review"}
+{"seq":11,"at":"2026-12-07T10:57:40+11:00","by":"steward","event":"step_returned","step":"review","handover":{"findings":[{"severity":"major","text":"No test for a run with a step still running","place":"tests/pipeline.test.sh"}],"scope_drift":"none","verdict":"changes"}}
+{"seq":12,"at":"2026-12-07T10:57:40+11:00","by":"celestial-pr-460-review","event":"verdict","step":"review","verdict":"changes","head":"4f2a9c1e0b7d3a5f6c8e9d0a1b2c3d4e5f607182","note":"a running step is not tested"}
+{"seq":13,"at":"2026-12-07T10:57:45+11:00","by":"steward","event":"moved","from":"review","to":"implement","rule":0}
+{"seq":14,"at":"2026-12-07T10:58:00+11:00","by":"steward","event":"step_started","step":"implement"}
+{"seq":15,"at":"2026-12-07T11:12:30+11:00","by":"steward","event":"step_returned","step":"implement","handover":{"branch":"CEL-AH-261207-step-times","head":"9b7d3e0f1a2c4b6d8e0f1a3c5b7d9e1f2a4c6b8d","plan":"Sum each step's rounds; print them beside its cost","pr":"celestial#460","summary":"run show prints each step's active time, a running round's too","tests_added":["tests/pipeline.test.sh"]}}
+{"seq":16,"at":"2026-12-07T11:12:30+11:00","by":"steward","event":"cost","step":"implement","usd":0.64}
+{"seq":17,"at":"2026-12-07T11:12:35+11:00","by":"steward","event":"moved","from":"implement","to":"review"}
+{"seq":18,"at":"2026-12-07T11:12:40+11:00","by":"steward","event":"step_started","step":"review"}
+{"seq":19,"at":"2026-12-07T11:20:10+11:00","by":"steward","event":"step_returned","step":"review","handover":{"findings":[],"scope_drift":"none","verdict":"approved"}}
+{"seq":20,"at":"2026-12-07T11:20:10+11:00","by":"celestial-pr-460-review","event":"verdict","step":"review","verdict":"approved","head":"9b7d3e0f1a2c4b6d8e0f1a3c5b7d9e1f2a4c6b8d"}
+{"seq":21,"at":"2026-12-07T11:20:10+11:00","by":"steward","event":"cost","step":"review","usd":0.2}
+{"seq":22,"at":"2026-12-07T11:20:15+11:00","by":"steward","event":"moved","from":"review","to":"qa"}
+{"seq":23,"at":"2026-12-07T11:20:15+11:00","by":"steward","event":"step_skipped","step":"qa","reason":"the change touches no path under tools/dash/**"}
+{"seq":24,"at":"2026-12-07T11:20:20+11:00","by":"steward","event":"moved","from":"qa","to":"checkpoint"}
+LOG
+}
+_run() { (cd "$T" && "$CEL_ROOT/bin/cel" pipeline run "$@"); }
+# The lines of the page's code block that follow its line <first>, up to the
+# block's end.
+_page_block() {
+  awk -v first="$1" '$0 == first { on = 1; next } on && /^```$/ { exit } on' "$CEL_ROOT/docs/pipelines.md"
+}
+
+test_pipeline_run_show_prints_the_documented_run() {
+  _run_ws || return 1
+  local want got rc=0
+  want="$(_page_block "\$ cel pipeline run show celestial $_RUN_ID")"
+  [ -n "$want" ] || { echo "the show example was not found in docs/pipelines.md"; return 1; }
+  got="$(_run show celestial "$_RUN_ID" 2>&1)" || rc=$?
+  assert_eq "$rc" 0 || { printf '%s\n' "$got" >&2; return 1; }
+  assert_eq "$got" "$want"
+}
+
+test_pipeline_run_the_documented_log_lines_are_lines_of_a_real_log() {
+  _run_ws || return 1
+  local l n=0
+  while IFS= read -r l; do
+    [[ "$l" == *'"pipeline":{...}'* ]] && continue
+    grep -qxF -- "$l" "$R/events.jsonl" || { echo "not a line of the log: $l"; return 1; }
+    n=$((n + 1))
+  done < <(_page_block '```jsonl')
+  [ "$n" -ge 4 ] || { echo "the page shows $n log lines"; return 1; }
+}
+
+test_pipeline_run_show_json_gives_steps_states_handover_verdicts_and_costs() {
+  _run_ws || return 1
+  local j
+  j="$(_run show celestial "$_RUN_ID" --json)" || return 1
+  assert_eq "$(jq -c '[.status, .at, .events, .cost_usd, .budget_usd == 6]' <<<"$j")" '["running","checkpoint",24,2.04,true]' || return 1
+  assert_eq "$(jq -c '[.steps[] | [.id, .state, .rounds]]' <<<"$j")" \
+    '[["intake","returned",1],["implement","returned",2],["review","returned",2],["qa","skipped",0],["checkpoint","pending",0],["land","pending",0]]' || return 1
+  assert_eq "$(jq -r '.steps[1].handover.head' <<<"$j")" 9b7d3e0f1a2c4b6d8e0f1a3c5b7d9e1f2a4c6b8d || return 1
+  assert_eq "$(jq -c '[.steps[2].verdicts[] | [.verdict, .by]]' <<<"$j")" \
+    '[["changes","celestial-pr-460-review"],["approved","celestial-pr-460-review"]]' || return 1
+  assert_eq "$(jq -c '[.steps[1].cost_usd, .steps[1].active_secs]' <<<"$j")" '[1.76,3070]' || return 1
+  assert_eq "$(jq -c '.moves[2] | [.from, .to, .rule]' <<<"$j")" '["review","implement",0]'
+}
+
+test_pipeline_run_list_lists_the_workspaces_runs() {
+  _run_ws || return 1
+  local out rc=0
+  out="$(_run list 2>&1)" || rc=$?
+  assert_eq "$rc" 0 || { printf '%s\n' "$out" >&2; return 1; }
+  assert_eq "$out" "celestial  $_RUN_ID  running, at checkpoint  USD 2.04  started 2026-12-07T10:00:00+11:00" || return 1
+  assert_eq "$(_run list celestial --json | jq -c '[.[] | [.product, .id, .status, .at]]')" "[[\"celestial\",\"$_RUN_ID\",\"running\",\"checkpoint\"]]" || return 1
+  assert_eq "$(_run list widget)" "no runs of widget in $T/.cel/runs"
+}
+
+test_pipeline_run_show_refuses_a_run_that_is_not_there() {
+  _run_ws || return 1
+  local out rc=0
+  out="$(_run show celestial 261207-100000-ffff 2>&1)" || rc=$?
+  assert_eq "$rc" 1 || return 1
+  assert_contains "$out" "celestial has no run 261207-100000-ffff" || return 1
+  rc=0; out="$(_run show celestial ../../pipelines 2>&1)" || rc=$?
+  assert_eq "$rc" 1 || return 1
+  assert_contains "$out" '"../../pipelines" is not a run id' || return 1
+  rc=0; out="$(_run show celestial 2>&1)" || rc=$?
+  assert_eq "$rc" 2 || return 1
+  assert_contains "$out" "show takes a product and a run id"
+}
+
+# The log is the whole truth, so a line that is not an event of the run is
+# shown, not hidden, and the state comes from the rest.
+test_pipeline_run_show_says_which_lines_of_the_log_it_left_out() {
+  _run_ws || return 1
+  printf '%s\n' '{"seq":25,"at":"2026-12-07T11:21:00+11:00","by":"someone","event":"step_started","step":"land"}' >>"$R/events.jsonl"
+  local out rc=0
+  out="$(_run show celestial "$_RUN_ID" 2>&1)" || rc=$?
+  assert_eq "$rc" 0 || return 1
+  assert_contains "$out" "running, at checkpoint" || return 1
+  assert_contains "$out" "line 25 (seq 25): the run is at checkpoint, not land"
+}

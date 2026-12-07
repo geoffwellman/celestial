@@ -243,6 +243,34 @@ test_pipeline_file_is_the_owners_to_edit() {
   assert_eq "$(guard_classify_path solo "$T/repos/widget/.cel/pipelines/widget.yaml")" allow || { rm -rf "$T"; return 1; }
   rm -rf "$T"
 }
+# A RUN'S RECORD IS WRITTEN ONLY THROUGH CEL (docs/pipelines.md "Runs"): no
+# role writes <ws>/.cel/runs/ by shell or edit tool, however it is spelled,
+# so no agent rewrites the record of its own work; everyone reads it and runs
+# cel pipeline run show|list. A product repo's own .cel/runs/ is a repo file.
+test_run_record_is_written_only_through_cel() {
+  _team_ws
+  local R="$T/.cel/runs/widget/261207-100000-a1b2" c r
+  mkdir -p "$R" "$T/repos/widget/.cel/runs"; printf '{"seq":1}\n' > "$R/events.jsonl"
+  for r in solo orchestrator root core other; do
+    for c in "echo '{}' >> $R/events.jsonl" "printf x >$R/events.jsonl" "sed -i s/seq/q/ $R/events.jsonl" \
+             "cp /tmp/x $R/events.jsonl" "rm -rf $T/.cel/runs" "mv $R /tmp/y" "truncate -s0 $R/events.jsonl" \
+             "jq -c . /tmp/x | tee -a $R/events.jsonl" "cd $T && rm -r .cel/runs/widget" "rm -rf $T/.cel/ru*"; do
+      _deny "$(guard_classify "$r" "$c")" "$r: $c" || { rm -rf "$T"; return 1; }
+    done
+    _deny "$(_GUARD_CWD="$R" guard_classify "$r" 'rm -f *')" "$r: rm -f * in a run's folder" || { rm -rf "$T"; return 1; }
+    _deny "$(guard_classify_path "$r" "$R/events.jsonl")" "$r edits a run's log" || { rm -rf "$T"; return 1; }
+    _deny "$(guard_classify_path "$r" "$T/.cel/runs/widget/261207-110000-c3d4/events.jsonl")" "$r writes a new run" || { rm -rf "$T"; return 1; }
+    _deny "$(_GUARD_CWD="$T/.cel" guard_classify_path "$r" runs/widget/261207-100000-a1b2/events.jsonl)" "$r edits a run's log, relative" || { rm -rf "$T"; return 1; }
+    assert_eq "$(guard_classify "$r" "cat $R/events.jsonl")" allow || { rm -rf "$T"; return 1; }
+    assert_eq "$(guard_classify "$r" "jq -c . $R/events.jsonl")" allow || { rm -rf "$T"; return 1; }
+    assert_eq "$(guard_classify "$r" 'cel pipeline run list --json')" allow || { rm -rf "$T"; return 1; }
+    assert_eq "$(guard_classify "$r" 'cel pipeline run show widget 261207-100000-a1b2')" allow || { rm -rf "$T"; return 1; }
+    assert_eq "$(guard_classify_read "$r" "$R/events.jsonl")" allow || { rm -rf "$T"; return 1; }
+  done
+  assert_eq "$(guard_classify solo "echo x > $T/repos/widget/.cel/runs/notes.md")" allow || { rm -rf "$T"; return 1; }
+  assert_eq "$(guard_classify_path solo "$T/repos/widget/.cel/runs/notes.md")" allow || { rm -rf "$T"; return 1; }
+  rm -rf "$T"
+}
 # `cel agent start member` is cel team add's: refused to every role, `other` (a
 # reviewer's pane) included.
 test_no_role_runs_cel_run_member() {

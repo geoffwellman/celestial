@@ -1,5 +1,6 @@
-//! `cel pipeline <verb>` (docs/pipelines.md). Only `validate` so far: nothing
-//! runs a pipeline yet, and nothing else reads the files.
+//! `cel pipeline <verb>` (docs/pipelines.md): `validate` checks pipeline
+//! files; `run list` and `run show` read run records. Nothing here starts or
+//! moves a run.
 
 use std::path::{Path, PathBuf};
 
@@ -8,15 +9,25 @@ use serde_json::{json, Value};
 use crate::check::{check, Problem};
 use crate::load;
 use crate::model::Pipeline;
+use crate::run::{Position, Run, RunState, StepStatus};
 
 const USAGE: &str = "\
 usage: cel pipeline validate [<product> | <file.yaml>]... [--json]
+       cel pipeline run list [<product>] [--json]
+       cel pipeline run show <product> <run-id> [--json]
 
-  Checks pipeline files (docs/pipelines.md). With no argument: every file in
-  this workspace's .cel/pipelines/. A product's name reads
+  validate checks pipeline files (docs/pipelines.md). With no argument:
+  every file in this workspace's .cel/pipelines/. A product's name reads
   .cel/pipelines/<product>.yaml; a path reads that file. Each problem names
-  its field and says why. --json prints one object per file instead.
-  Exit 0: every file is valid; 1: one is not; 2: a usage error.
+  its field and says why.
+  run list lists this workspace's runs (of <product> only, when named),
+  oldest first: where each is and what it has cost.
+  run show shows one run: its steps, their states, rounds, costs and
+  verdicts, what each step handed over, and how the run moved.
+  Runs are only read here: nothing starts or moves a run yet.
+  --json prints JSON instead.
+  Exit 0: every file is valid, or the runs were read; 1: a file is not
+  valid, or a run cannot be read; 2: a usage error.
 ";
 
 pub fn main(args: &[String]) -> i32 {
@@ -26,6 +37,7 @@ pub fn main(args: &[String]) -> i32 {
     };
     match sub {
         "validate" => validate(rest),
+        "run" => run(rest),
         "help" | "--help" | "-h" => {
             print!("{USAGE}");
             0
@@ -191,4 +203,338 @@ fn one(path: &Path) -> Result<Pipeline, Vec<Problem>> {
             Err(ps)
         }
     }
+}
+
+/// `cel pipeline run <list|show>`.
+fn run(args: &[String]) -> i32 {
+    let mut json_out = false;
+    let mut words: Vec<&str> = Vec::new();
+    for a in args {
+        match a.as_str() {
+            "--json" => json_out = true,
+            "-h" | "--help" => {
+                print!("{USAGE}");
+                return 0;
+            }
+            s if s.starts_with('-') => {
+                eprint!("cel pipeline run: unknown argument '{s}'\n\n{USAGE}");
+                return 2;
+            }
+            s => words.push(s),
+        }
+    }
+    let usage = |why: &str| {
+        eprint!("cel pipeline run: {why}\n\n{USAGE}");
+        2
+    };
+    let cwd = std::env::current_dir().unwrap_or_else(|_| PathBuf::from("."));
+    let Some(ws) = load::ws_current(&cwd) else {
+        eprintln!(
+            "cel pipeline run: not in a workspace - runs are kept in a workspace's .cel/runs/"
+        );
+        return 2;
+    };
+    match words.as_slice() {
+        ["list"] => list(&ws, None, json_out),
+        ["list", product] => list(&ws, Some(product), json_out),
+        ["show", product, id] => show(&ws, product, id, json_out),
+        ["show", ..] => usage("show takes a product and a run id"),
+        ["list", ..] => usage("list takes at most a product"),
+        [] => usage("say list or show"),
+        [w, ..] => usage(&format!("unknown verb '{w}'")),
+    }
+}
+
+fn list(ws: &Path, product: Option<&str>, json_out: bool) -> i32 {
+    let runs = match Run::all(ws, product) {
+        Ok(r) => r,
+        Err(e) => {
+            eprintln!("cel pipeline run list: {e}");
+            return 1;
+        }
+    };
+    let mut ok = true;
+    let mut report = Vec::new();
+    let mut rows = Vec::new();
+    for r in &runs {
+        match r.state() {
+            Ok(s) => {
+                report.push(json!({
+                    "product": s.product, "id": s.id, "status": s.status(),
+                    "at": at_step(&s), "cost_usd": s.cost_usd(),
+                    "created_at": s.created_at, "updated_at": s.updated_at,
+                }));
+                rows.push([
+                    s.product.clone(),
+                    s.id.clone(),
+                    where_is(&s),
+                    format!("USD {:.2}", s.cost_usd()),
+                    format!("started {}", s.created_at),
+                ]);
+            }
+            Err(e) => {
+                ok = false;
+                report.push(json!({"product": r.product(), "id": r.id(), "error": e.to_string()}));
+                rows.push([
+                    r.product().to_string(),
+                    r.id().to_string(),
+                    format!("unreadable: {e}"),
+                    String::new(),
+                    String::new(),
+                ]);
+            }
+        }
+    }
+    if json_out {
+        println!("{}", Value::Array(report));
+    } else if rows.is_empty() {
+        let place = crate::run::runs_dir(ws);
+        match product {
+            Some(p) => println!("no runs of {p} in {}", place.display()),
+            None => println!("no runs in {}", place.display()),
+        }
+    } else {
+        print!("{}", table(&rows));
+    }
+    i32::from(!ok)
+}
+
+fn show(ws: &Path, product: &str, id: &str, json_out: bool) -> i32 {
+    let st = match Run::open(ws, product, id).and_then(|r| r.state()) {
+        Ok(s) => s,
+        Err(e) => {
+            eprintln!("cel pipeline run show: {e}");
+            return 1;
+        }
+    };
+    if json_out {
+        println!("{}", st.to_json());
+    } else {
+        print!("{}", text(&st));
+    }
+    0
+}
+
+fn at_step(s: &RunState) -> Value {
+    match s.at {
+        Position::Step(i) => s.pipeline.steps[i].id.clone().into(),
+        _ => Value::Null,
+    }
+}
+
+/// The run's status and where it is: `running, review is running (round
+/// 2)`, `waiting on the owner's decision card: ...`.
+fn where_is(s: &RunState) -> String {
+    let reason = s
+        .moves
+        .last()
+        .and_then(|m| m.reason.as_deref())
+        .map(|r| format!(": {r}"))
+        .unwrap_or_default();
+    match s.at {
+        Position::Step(i) => {
+            let st = &s.steps[i];
+            if st.status == StepStatus::Running {
+                format!("{}, {} is running (round {})", s.status(), st.id, st.rounds)
+            } else {
+                format!("{}, at {}", s.status(), st.id)
+            }
+        }
+        Position::Ask => format!("waiting on the owner's decision card{reason}"),
+        Position::Park => format!("parked with the product agent{reason}"),
+        Position::Done => format!("done{reason}"),
+    }
+}
+
+/// `42m`, `1h05m`, `3h`; under a minute, seconds.
+fn dur(secs: i64) -> String {
+    if secs < 60 {
+        return format!("{secs}s");
+    }
+    let (h, m) = (secs / 3600, secs % 3600 / 60);
+    match (h, m) {
+        (0, m) => format!("{m}m"),
+        (h, 0) => format!("{h}h"),
+        (h, m) => format!("{h}h{m:02}m"),
+    }
+}
+
+/// Rows as columns, each as wide as its widest cell, two spaces apart.
+fn table<const N: usize>(rows: &[[String; N]]) -> String {
+    let mut w = [0usize; N];
+    for r in rows {
+        for (i, c) in r.iter().enumerate() {
+            w[i] = w[i].max(c.chars().count());
+        }
+    }
+    let mut out = String::new();
+    for r in rows {
+        let mut l = String::new();
+        for (i, c) in r.iter().enumerate() {
+            l.push_str(c);
+            if i + 1 < N {
+                l.push_str(&" ".repeat(w[i] - c.chars().count() + 2));
+            }
+        }
+        out.push_str(l.trim_end());
+        out.push('\n');
+    }
+    out
+}
+
+/// A handed-over value, short: text to one line, a list by its length.
+fn short(v: &Value) -> String {
+    match v {
+        Value::String(s) => {
+            let one = s.lines().next().unwrap_or_default();
+            if one.chars().count() > 72 || one.len() < s.len() {
+                format!("{}...", one.chars().take(72).collect::<String>())
+            } else {
+                one.to_string()
+            }
+        }
+        Value::Array(a) => format!("{} item{}", a.len(), if a.len() == 1 { "" } else { "s" }),
+        Value::Object(o) => o
+            .get("text")
+            .or_else(|| o.get("id"))
+            .map_or_else(|| "(a mapping)".into(), short),
+        v => v.to_string(),
+    }
+}
+
+/// `cel pipeline run show`'s text.
+fn text(s: &RunState) -> String {
+    let mut out = format!("{} run {}: {}\n", s.product, s.id, where_is(s));
+    out += &format!(
+        "started by {} at {}; last event at {}, {} event{}\n",
+        s.start,
+        s.created_at,
+        s.updated_at,
+        s.events,
+        if s.events == 1 { "" } else { "s" }
+    );
+    let lim = &s.pipeline.limits;
+    out += &format!(
+        "cost USD {:.2} of its USD {:.2} budget; active {} of its {}\n",
+        s.cost_usd(),
+        lim.budget_usd,
+        dur(s.active_secs()),
+        dur(i64::from(lim.active_minutes) * 60)
+    );
+
+    let mut rows = vec![[
+        "step".to_string(),
+        "state".into(),
+        "rounds".into(),
+        "cost USD".into(),
+        "active".into(),
+        "verdict".into(),
+    ]];
+    for st in &s.steps {
+        let verdict = st.verdicts.last().map_or_else(
+            || "-".to_string(),
+            |v| {
+                let mut t = v.verdict.clone();
+                if let Some(h) = &v.head {
+                    t += &format!(" at {}", h.chars().take(7).collect::<String>());
+                }
+                t + &format!(" by {}", v.by)
+            },
+        );
+        rows.push([
+            st.id.clone(),
+            st.status.word().into(),
+            st.rounds.to_string(),
+            format!("{:.2}", st.cost_usd),
+            if st.rounds == 0 {
+                "-".into()
+            } else {
+                dur(st.active_secs)
+            },
+            verdict,
+        ]);
+    }
+    out.push('\n');
+    out += &table(&rows);
+    let run_wide: f64 = s
+        .costs
+        .iter()
+        .filter(|c| c.step.is_none())
+        .map(|c| c.usd)
+        .sum();
+    if run_wide > 0.0 {
+        out += &format!("(and USD {run_wide:.2} spent by the run, not by one step)\n");
+    }
+
+    let mut said = Vec::new();
+    for (p, st) in s.pipeline.steps.iter().zip(&s.steps) {
+        match st.status {
+            StepStatus::Returned => {
+                said.push(format!("  {} (round {}):", st.id, st.rounds));
+                let handover = st.handover.as_ref();
+                for f in &p.returns {
+                    if let Some(v) = handover.and_then(|h| h.get(&f.name)) {
+                        said.push(format!("    {}: {}", f.name, short(v)));
+                    }
+                }
+            }
+            StepStatus::Failed | StepStatus::Skipped => said.push(format!(
+                "  {} ({}): {}",
+                st.id,
+                st.status.word(),
+                st.reason.as_deref().unwrap_or("")
+            )),
+            _ => {}
+        }
+    }
+    if !said.is_empty() {
+        out += "\nhanded over\n";
+        out += &said.join("\n");
+        out.push('\n');
+    }
+
+    if !s.moves.is_empty() {
+        out += "\nmoves\n";
+        for m in &s.moves {
+            let mut l = format!("  {} > {}", s.name_of(m.from), s.name_of(m.to));
+            if let (Some(r), Position::Step(j)) = (m.rule, m.from) {
+                let rule = &s.pipeline.steps[j].next[r];
+                l += &format!(
+                    "  by next[{r}]: {}{}{}",
+                    rule.field,
+                    if rule.negate { "!=" } else { "=" },
+                    rule.value
+                );
+            }
+            if matches!(m.from, Position::Ask | Position::Park) {
+                l += "  by the owner's decision";
+            }
+            if let Some(why) = &m.reason {
+                l += &format!("  ({why})");
+            }
+            out += &l;
+            out.push('\n');
+        }
+    }
+    if !s.decisions.is_empty() {
+        out += "\nthe owner's decisions\n";
+        for d in &s.decisions {
+            out += &format!(
+                "  at {}: {}{}\n",
+                s.name_of(d.taken_at),
+                s.name_of(d.to),
+                d.note
+                    .as_deref()
+                    .map(|n| format!(" - {n}"))
+                    .unwrap_or_default()
+            );
+        }
+    }
+    if !s.problems.is_empty() {
+        out += "\nproblems: lines of the log left out\n";
+        for p in &s.problems {
+            out += &format!("  {p}\n");
+        }
+    }
+    out
 }

@@ -3,14 +3,17 @@
 A **pipeline** is how a product's changes move from an ask to `main`: a list
 of steps, each done by an agent, a command or a decision, handing the next
 ones a typed set of results. It is declared per product in one YAML file and
-checked with `cel pipeline validate`.
+checked with `cel pipeline validate`. Each change that goes through it is a
+**run**, with a record of its own ([Runs](#runs)).
 
-**This is the file and its check, nothing more.** Nothing reads a pipeline
-file yet: no run is started, moved or parked by one, the steward and
-`cel pr land` do not look at it, and a product without one works exactly as
-before. The run engine that will follow these files comes in later steps of
-the factory plan (P5); when it does, it reads the file through the same code
-`cel pipeline validate` runs, so what validates is what runs.
+**This is the file, its check and the run record, nothing more.** Nothing
+starts, moves or parks a run yet: the steward and `cel pr land` do not look
+at a pipeline file, no run record is written, and a product without a
+pipeline works exactly as before. The run engine that will follow these
+files comes in later steps of the factory plan (P5); when it does, it reads
+the file through the same code `cel pipeline validate` runs, so what
+validates is what runs, and keeps each run's record through the same code
+`cel pipeline run show` reads it with.
 
 ## Where the file lives
 
@@ -19,8 +22,8 @@ the factory plan (P5); when it does, it reads the file through the same code
 ```
 
 One file per product, in the workspace's own `.cel/` folder, beside the
-product's other records (`.cel/checkpoint/<product>.jsonl`, and later its run
-records). Why there and not in the product's repo:
+product's other records (`.cel/checkpoint/<product>.jsonl`, and its runs'
+records in `.cel/runs/<product>/`). Why there and not in the product's repo:
 
 - **A pipeline belongs to a product, and a product can be several repos**
   (workspace.yaml `products:`). A file in one repo would have to pick a repo,
@@ -256,7 +259,7 @@ stop somewhere, so the first two are required.
 | Key | | What it is |
 |---|---|---|
 | `budget_usd` | required | The most a run may spend, in US dollars, above 0. |
-| `active_time` | required | The most active time a run may take: `3h`, `90m`, `2h30m`. Agents on a subscription spend no dollars, so only this cap stops one that loops. |
+| `active_time` | required | The most active time a run may take: `3h`, `90m`, `2h30m`. Active time is the time the run's steps spend running - from each round's `step_started` to its `step_returned` or `step_failed`, summed over every step and round - and nothing else: not the time between one step ending and the next starting, a skipped step, or the time the run waits on the owner's card or is parked. A decision step's rounds count like any other's, so an `owner` decision counts until the owner answers. Agents on a subscription spend no dollars, so only this cap stops one that loops. |
 | `back_edges` | | How often a run may take any back-edge that has no limit of its own. |
 
 ### Steps
@@ -340,7 +343,8 @@ choices (`approved|changes`). The named types:
 
 When a step returns, its `next` rules are checked in order, and the first that
 matches moves the run. When none matches, the run goes on to the next step in
-the file; after the last, it is done.
+the file; after the last, it is done. A step that is skipped goes on to the
+next step the same way; a step that fails goes to its `unmatched`.
 
 ```yaml
 next:
@@ -432,13 +436,215 @@ owner decision). `card` says what that card says, in the fields
 | `group_key` | Cards with the same key read as one entry. |
 | `urgent` | `true` for an urgent card. |
 
+## Runs
+
+A **run** is one change going through a product's pipeline, from its start
+to `done`. Each run has a record, one file in its own folder:
+
+```
+<workspace>/.cel/runs/<product>/<id>/events.jsonl
+```
+
+The id is when the run was created and four random hex digits,
+`<yymmdd>-<hhmmss>-<xxxx>` (`261207-100000-a1b2`), so ids sort by time. The
+record sits beside the product's pipeline file, in the workspace's `.cel/`,
+for the same reason: a product's change must not be able to edit it.
+
+### The log
+
+The record is a log, one event per line, and **a line is only ever added**.
+The run's state - where it is, each step's state and rounds, what each step
+handed over, the verdicts and the costs - is stored nowhere: it is worked out
+by reading the log from the top. Nothing is edited in place, and the whole
+history stays.
+
+Every line has `seq` (the event's number: 1 for `run_created`, then each one
+more than the event before it), `at` (when it was written, as `date -Is`
+prints it; never before the event before it), `by` (who wrote it: the
+steward, an agent's alias, the owner) and `event`, then the event's own
+fields:
+
+| `event` | Its fields | What it records |
+|---|---|---|
+| `run_created` | `pipeline`, `start`, `input` | The first line, once. `pipeline` is the pipeline file, as JSON, as it was when the run was created, so a later edit of the file does not change a run under way; `start` is who started it (one of the pipeline's `start`); `input` holds the run's `input` fields. The run is at its first step. |
+| `step_started` | `step` | The step the run is at starts a round. |
+| `step_returned` | `step`, `handover` | The running step ended and handed over its fields: every field it `returns`, each of its type, and no other. A decision step's are its decision's (`call`, `score`, `reasons`; `answer`). |
+| `step_failed` | `step`, `reason` | The running step ended without returning its fields; its `unmatched` says where the run goes. |
+| `step_skipped` | `step`, `reason` | The step the run is at does not run (its `when` paths were not touched). |
+| `verdict` | `step`, `verdict`, `head`, `note` | A verdict on a step's work, such as a review's, at the head it was given at. |
+| `cost` | `step`, `usd`, `note` | Money spent, in US dollars, by a step or (with no `step`) by the run as a whole. |
+| `moved` | `from`, `to`, `rule`, `reason` | The run moves: to a step, `ask` (it waits on the owner's decision card), `park` (parked with the product agent) or `done`. `rule` is the index of the `next` rule of the step it left that moved it; there is none when it went on to the next step in file order, when its step failed and it went to the step's `unmatched`, when it left `ask` or `park` by the owner's decision, or when it moved for the engine's own `reason`, such as a limit. |
+| `decided` | `to`, `note` | The owner's decision on a run waiting at `ask` or parked at `park`: where it goes next, a step or `done`. Written by `owner`; the run then moves there. A later decision, before that move, replaces it. |
+
+A few lines of the run shown below, where review asked for changes and its
+first `next` rule sent the run back to implement:
+
+```jsonl
+{"seq":1,"at":"2026-12-07T10:00:00+11:00","by":"owner","event":"run_created","pipeline":{...},"start":"owner","input":{"request":"Say how long each step took, in cel pipeline run show"}}
+{"seq":11,"at":"2026-12-07T10:57:40+11:00","by":"steward","event":"step_returned","step":"review","handover":{"findings":[{"severity":"major","text":"No test for a run with a step still running","place":"tests/pipeline.test.sh"}],"scope_drift":"none","verdict":"changes"}}
+{"seq":12,"at":"2026-12-07T10:57:40+11:00","by":"celestial-pr-460-review","event":"verdict","step":"review","verdict":"changes","head":"4f2a9c1e0b7d3a5f6c8e9d0a1b2c3d4e5f607182","note":"a running step is not tested"}
+{"seq":13,"at":"2026-12-07T10:57:45+11:00","by":"steward","event":"moved","from":"review","to":"implement","rule":0}
+{"seq":14,"at":"2026-12-07T10:58:00+11:00","by":"steward","event":"step_started","step":"implement"}
+{"seq":23,"at":"2026-12-07T11:20:15+11:00","by":"steward","event":"step_skipped","step":"qa","reason":"the change touches no path under tools/dash/**"}
+```
+
+### What a write checks
+
+Each event is checked against the state the log gives before it is written.
+One that does not fit is refused, says why, and nothing is written:
+
+- A step starts, returns, fails or is skipped only where the run is; it
+  returns or fails only while it is running; and once it has ended there, it
+  starts again only after the run has moved (back to it, by a rule).
+- A step returns exactly the fields it declares, each of its type (below).
+- The run moves only once the step it is at has ended (returned, failed or
+  been skipped) since the run got there, and only where the pipeline sends
+  it:
+  - from a step that returned, by the first of its `next` rules that holds
+    for what it returned (`rule` says which); when none holds, on to the
+    next step in the file, or `done` after the last, with no `rule`. A
+    `checkpoint` that only records its call has no rule that holds;
+  - from a step that was skipped, on to the next step in the file;
+  - from a step that failed, to its `unmatched` (`park` or `ask`), and
+    nowhere else;
+  - from a step that returned or was skipped, to `ask` or `park` for the
+    engine's own `reason` (a limit), whatever its rules say;
+  - from `ask` or `park`, only where the owner's decision taken since the
+    run got there (`decided`) sends it: back to a step, or `done`. Nothing
+    else moves a waiting or parked run.
+- A decision is taken only while the run is at `ask` or `park`, only by
+  `owner`, and sends the run to a step or `done`.
+- Once a run is `done`, only a verdict or a cost (a late bill) is recorded.
+- A cost is 0 dollars or more.
+
+A created run is checked too: its pipeline must be valid (the same check as
+`cel pipeline validate`), it is started by one of the pipeline's `start`, and
+its input is exactly the pipeline's `input` fields, each of its type.
+
+A handed-over value, by its type: `text`, any text; `number`, a number;
+`usd`, a number, 0 or more; `bool`, true or false; `sha`, 7 to 64 hex
+digits; `ref` and `path`, one word; `glob`, a pattern on one line; `url`,
+one word with `://`; `pr`, `<repo>#<n>`; `criterion`, `{id, text}`;
+`finding`, `{severity, text}` (and `place`); `result`, `{id, outcome}` with
+`outcome` pass, fail or untraceable; a list, a JSON list of them; choices,
+one of them.
+
+### One lock per run
+
+A writer takes the run's lock - an exclusive `flock` on its
+`events.jsonl` - reads the log, decides what to write from the state it
+gives, checks each event against the state the ones before it leave, and
+appends them all in one write, then lets go. **Two writers on one run take
+turns**: neither's line is cut into the other's, and neither decides or
+writes from a state the other has already moved on, so no write is lost.
+Writers on two runs never wait for each other. A writer waits up to 30
+seconds for another, then gives up and says so. When any of its events does
+not fit, none is written.
+
+A line half-written when the box died is skipped, and the next write starts
+a line of its own; of several events written at once, a crash keeps those
+before the torn line, each whole and in order, and drops the rest. Any line
+that is not the run's next event - its `seq` not one more than the event
+before it, its `at` before that event's, or an event that does not fit - is
+left out and shown by `cel pipeline run show` as a problem, never hidden,
+and the state is worked out from the rest. A writer whose clock is behind
+the log's last event writes that event's time, so a log's times never go
+back.
+
+### Who writes it
+
+**Only cel.** The guard refuses every agent's edit tools and every shell
+command that writes into `<ws>/.cel/runs/`, as it does for the risk
+checkpoint's record ([checkpoint.md](checkpoint.md)): no agent rewrites the
+record of its own work by hand. When an agent's part goes into a run - a
+reviewer's verdict, a step's handover - it goes in through a cel command,
+which appends through `rust/crates/cel-pipeline`, under the run's lock and
+the checks above. No such command exists yet, as nothing writes a run yet.
+Anyone may read a record.
+
+### Showing a run
+
+```
+cel pipeline run list [<product>] [--json]          every run in this workspace (of one product), oldest first
+cel pipeline run show <product> <run-id> [--json]   one run
+```
+
+```
+$ cel pipeline run show celestial 261207-100000-a1b2
+celestial run 261207-100000-a1b2: running, at checkpoint
+started by owner at 2026-12-07T10:00:00+11:00; last event at 2026-12-07T11:20:20+11:00, 24 events
+cost USD 2.04 of its USD 6.00 budget; active 1h19m of its 3h
+
+step        state     rounds  cost USD  active  verdict
+intake      returned  1       0.08      4m      -
+implement   returned  2       1.76      51m     -
+review      returned  2       0.20      24m     approved at 9b7d3e0 by celestial-pr-460-review
+qa          skipped   0       0.00      -       -
+checkpoint  pending   0       0.00      -       -
+land        pending   0       0.00      -       -
+
+handed over
+  intake (round 1):
+    acceptance_criteria: 1 item
+    base_ref: main
+    owned_files: 1 item
+    size_estimate: 1
+    task: Say how long each step took, in cel pipeline run show
+  implement (round 2):
+    branch: CEL-AH-261207-step-times
+    head: 9b7d3e0f1a2c4b6d8e0f1a3c5b7d9e1f2a4c6b8d
+    plan: Sum each step's rounds; print them beside its cost
+    pr: celestial#460
+    summary: run show prints each step's active time, a running round's too
+    tests_added: 1 item
+  review (round 2):
+    findings: 0 items
+    scope_drift: none
+    verdict: approved
+  qa (skipped): the change touches no path under tools/dash/**
+
+moves
+  intake > implement
+  implement > review
+  review > implement  by next[0]: verdict=changes
+  implement > review
+  review > qa
+  qa > checkpoint
+```
+
+A run is `new` (at its first step, nothing done yet), `running` (at a step),
+`waiting` (on the owner's decision card), `parked` (with the product agent)
+or `done`. A step is `pending`, `running`, `returned`, `failed` or `skipped`,
+as its latest round left it, and what it handed over is its latest round's.
+Active time is the time its rounds ran, from each `step_started` to its
+round's end, a round still running counted up to now; the run's is the sum
+over its steps, shown against the pipeline's `active_time`, which caps
+exactly that, as its cost is against `budget_usd`. The time between steps,
+and the time the run waits at `ask` or is parked, are not active time. A
+move out of `ask` or `park` is shown `by the owner's decision`, and the
+owner's decisions are listed after the moves, each with its note.
+
+`--json` prints the same as one object: `product`, `id`, `status`, `at` (the
+step it is at), `start`, `input`, `created_at`, `created_by`, `updated_at`,
+`events`, `cost_usd`, `budget_usd`, `active_secs`, `active_time_secs`, and
+`steps` (each with `id`, `name`, `state`, `rounds`, `cost_usd`,
+`active_secs`, `started_at`, `ended_at`, `reason`, `handover`, `verdicts`),
+`moves` (`from`, `to`, `rule`, `reason`, `by`, `at`), `decisions`
+(`taken_at`, `to`, `note`, `by`, `at`), `costs` (`step`,
+`usd`, `note`, `by`, `at`) and `problems`. `run list --json` gives each
+run's `product`, `id`, `status`, `at`, `cost_usd`, `created_at` and
+`updated_at`.
+
+Both exit 0 when they read what they were asked for, 1 when a run is not
+there or cannot be read, and 2 for a usage error.
+
 ## What plugs in later
 
 The schema already has a place for each of these; none is built here.
 
-- **Runs** (P5): a run record per run under `.cel/runs/<product>/`, with each
-  step's handover in and out, its costs and the rule that moved each step; the
-  steward moves runs by the `next` rules and parks them at the limits.
+- **Moving runs** (P5): the steward creates a run, starts its steps and
+  moves it by the `next` rules, parking it at the limits, and writes every
+  one of those to the run's record above.
 - **Adopting an open PR** (P5's adopt step): a run that starts mid-pipeline,
   at review, with `pr` and `head` as its inputs. That needs an optional key
   (say `adopt: {at: review, input: {pr: pr, head: sha}}`) and a handover
