@@ -575,18 +575,19 @@ installed_plane_root() {
 # days, with nothing merged since running. So only the installed plane writes
 # one. It is installed_plane_root; where no `cel` is on PATH - under systemd,
 # whose units run cel by path, without cel shellenv - CEL_ROOT stands for it,
-# unless CEL_ROOT is a linked worktree. Under the suite (CEL_TESTING) it is
-# CEL_INSTALLED_ROOT, else the checkout under test, and only a fixture unit
-# directory (CEL_SYSTEMD_DIR) is ever written - never the live one.
+# unless CEL_ROOT is a linked worktree. Under this checkout's own suite
+# (cel_under_suite - never CEL_TESTING alone, which a unit's environment could
+# carry) it is CEL_INSTALLED_ROOT, else the checkout under test, and only a
+# fixture unit directory (CEL_SYSTEMD_DIR) is ever written.
 cel_installed_root() { # -> the installed plane's root; fails when it cannot be told
-  if [ -n "${CEL_TESTING:-}" ]; then printf '%s' "${CEL_INSTALLED_ROOT:-$CEL_ROOT}"; return 0; fi
+  if cel_under_suite; then printf '%s' "${CEL_INSTALLED_ROOT:-$CEL_ROOT}"; return 0; fi
   installed_plane_root && return 0
   _cel_linked_worktree "$CEL_ROOT" && return 1
   printf '%s' "$CEL_ROOT"
 }
 _cel_same_root() { [ "$(readlink -m -- "$1")" = "$(readlink -m -- "$2")" ]; }
 cel_box_units_writable() { # -> 0 when this process may write the box's user units
-  if [ -n "${CEL_TESTING:-}" ] && [ -z "${CEL_SYSTEMD_DIR:-}" ]; then return 1; fi
+  if [ -z "${CEL_SYSTEMD_DIR:-}" ] && { [ -n "${CEL_TESTING:-}" ] || cel_under_suite; }; then return 1; fi
   local r
   r="$(cel_installed_root)" && _cel_same_root "$r" "$CEL_ROOT"
 }
@@ -594,36 +595,69 @@ cel_box_units_refusal() { # <what> -> the line a refused writer says
   printf 'not rewriting %s from a non-installed checkout (%s)' "$1" "$CEL_ROOT"
 }
 
-# The cel programs a unit file runs: each `<root>/bin/cel` its ExecStart*
-# lines name, its drop-ins' included, %h read as $HOME; one per line.
-cel_unit_cels() { # <unit file>
-  local x line p
+# What a unit points at a cel checkout with, its drop-ins included, one
+# "<kind><TAB><path>" per line: exec - each `<root>/bin/cel` its ExecStart*
+# lines run; root - an Environment CEL_ROOT=; path - an Environment PATH
+# directory whose `cel` is some checkout's bin/cel. %h is read as $HOME, and
+# systemd's %%, $$ and \\ unescaped.
+cel_unit_refs() { # <unit file>
+  local x line p k v dir c pct='%%' dol='$$' bsl='\\' dirs
   local re_q='"([^"]*/bin/cel)"' re_u="(^|[[:space:]'=])([^[:space:]\"']*/bin/cel)([[:space:]\"']|$)"
+  local re_e="(^|[[:space:]\"])(CEL_ROOT|PATH)=([^\"[:space:]]*)"
   for x in "$1" "$1.d"/*.conf; do
     [ -f "$x" ] || continue
     while IFS= read -r line || [ -n "$line" ]; do
       line="${line#"${line%%[![:space:]]*}"}"
-      case "$line" in ExecStart*=*) line="${line#*=}" ;; *) continue ;; esac
-      while [[ $line =~ $re_q ]]; do
-        p="${BASH_REMATCH[1]}"; line="${line/"${BASH_REMATCH[0]}"/ }"
-        [[ $p == %h/* ]] && p="$HOME/${p#%h/}"
-        printf '%s\n' "$p"
-      done
-      while [[ $line =~ $re_u ]]; do
-        p="${BASH_REMATCH[2]}"; line="${line/"${BASH_REMATCH[2]}"/ }"
-        [[ $p == %h/* ]] && p="$HOME/${p#%h/}"
-        printf '%s\n' "$p"
-      done
+      case "$line" in
+        ExecStart*=*)
+          line="${line#*=}"
+          while [[ $line =~ $re_q ]]; do
+            p="${BASH_REMATCH[1]}"; line="${line/"${BASH_REMATCH[0]}"/ }"
+            [[ $p == %h/* ]] && p="$HOME/${p#%h/}"
+            printf 'exec\t%s\n' "$p"
+          done
+          while [[ $line =~ $re_u ]]; do
+            p="${BASH_REMATCH[2]}"; line="${line/"${BASH_REMATCH[2]}"/ }"
+            [[ $p == %h/* ]] && p="$HOME/${p#%h/}"
+            printf 'exec\t%s\n' "$p"
+          done ;;
+        Environment=*)
+          line="${line#Environment=}"
+          while [[ $line =~ $re_e ]]; do
+            k="${BASH_REMATCH[2]}" v="${BASH_REMATCH[3]}"; line="${line/"${BASH_REMATCH[0]}"/ }"
+            v="${v//"$pct"/%}"; v="${v//"$dol"/\$}"; v="${v//"$bsl"/\\}"
+            if [ "$k" = CEL_ROOT ]; then
+              [[ $v == %h/* ]] && v="$HOME/${v#%h/}"
+              printf 'root\t%s\n' "$v"
+              continue
+            fi
+            IFS=: read -r -a dirs <<<"$v"
+            for dir in "${dirs[@]}"; do
+              [[ $dir == %h/* ]] && dir="$HOME/${dir#%h/}"
+              [ -x "$dir/cel" ] || continue
+              c="$(readlink -f -- "$dir/cel")"
+              if [ "${c%/bin/cel}" != "$c" ]; then printf 'path\t%s\n' "$dir"; fi
+            done
+          done ;;
+      esac
     done < "$x"
   done
 }
-# The ones outside the installed plane: what a unit runs that no `cel update`
-# moves. Nothing when the installed plane cannot be told.
-cel_unit_foreign_cels() { # <unit file>
-  local inst p
-  [ -f "$1" ] || return 0
+# The ones outside the installed plane: what a unit runs, or runs under, that
+# no `cel update` moves. Nothing when the installed plane cannot be told.
+cel_unit_foreign_refs() { # <unit file> -> "<kind><TAB><path>" lines
+  local inst kind p r
+  [ -e "$1" ] || [ -d "$1.d" ] || return 0
   inst="$(cel_installed_root)" || return 0
-  while IFS= read -r p; do
-    _cel_same_root "${p%/bin/cel}" "$inst" || printf '%s\n' "$p"
-  done < <(cel_unit_cels "$1")
+  while IFS=$'\t' read -r kind p; do
+    case "$kind" in
+      exec) r="${p%/bin/cel}" ;;
+      root) r="$p" ;;
+      *) r="$(readlink -f -- "$p/cel")"; r="${r%/bin/cel}" ;;
+    esac
+    _cel_same_root "$r" "$inst" || printf '%s\t%s\n' "$kind" "$p"
+  done < <(cel_unit_refs "$1")
+}
+cel_unit_foreign_cels() { # <unit file> -> the foreign cels its ExecStart runs
+  cel_unit_foreign_refs "$1" | awk -F'\t' '$1 == "exec" { print $2 }'
 }

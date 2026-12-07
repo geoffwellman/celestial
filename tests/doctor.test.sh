@@ -55,6 +55,31 @@ test_doctor_flags_a_box_unit_running_a_cel_outside_the_installed_plane() {
   _doctor_teardown
 }
 
+# ...and a unit that runs under another checkout: a drop-in's Environment
+# CEL_ROOT= or a bin directory of another checkout's on its PATH (what the
+# disk timers' drop-ins carry), and a drop-in-only unit. The installed bin on
+# a PATH, and the box's ordinary directories, are not named.
+test_doctor_flags_a_unit_running_under_another_checkouts_root_or_bin() {
+  _doctor_setup
+  export CEL_SYSTEMD_DIR="$T/units"
+  local wt="$T/solo/celestial/CEL-AH-x" u="$T/units" out
+  mkdir -p "$wt/bin" "$u/cel-disk-monitor.service.d" "$u/cel-extra.service.d"
+  printf '#!/bin/sh\n' > "$wt/bin/cel"; chmod +x "$wt/bin/cel"
+  printf '[Service]\nExecStart=/bin/true\n' > "$u/cel-disk-monitor.service"
+  printf '[Service]\nExecStart=\nExecStart=%%h/.local/share/cel/bin/current/cel disk monitor\nEnvironment="CEL_ROOT=%s"\nEnvironment="PATH=%s/.local/bin:%s/bin:%s/bin:/usr/bin:/bin"\n' \
+    "$wt" "$T/home" "$wt" "$CEL_ROOT" > "$u/cel-disk-monitor.service.d/50-headroom.conf"
+  printf '[Service]\nExecStart=\nExecStart="%s/bin/cel" decide bridge tick\n' "$wt" > "$u/cel-extra.service.d/override.conf"
+  out="$(doctor_unit_roots_lines)"
+  unset CEL_SYSTEMD_DIR
+  assert_contains "$out" "cel-disk-monitor.service sets CEL_ROOT=$wt, outside the installed cel ($CEL_ROOT/bin/cel) - the installed cel rewrites it: cel update" \
+    || { _doctor_teardown; return 1; }
+  assert_contains "$out" "cel-disk-monitor.service puts $wt/bin on its PATH, outside the installed cel" || { _doctor_teardown; return 1; }
+  assert_contains "$out" "cel-extra.service runs $wt/bin/cel, outside the installed cel ($CEL_ROOT/bin/cel) - point it at $CEL_ROOT/bin/cel" \
+    || { _doctor_teardown; return 1; }
+  assert_eq "$(printf '%s\n' "$out" | grep -c .)" "3" || { printf '%s\n' "$out"; _doctor_teardown; return 1; }
+  _doctor_teardown
+}
+
 test_doctor_reports_ledgered_and_unledgered_servers() {
   local t
   t="$(mktemp -d)"

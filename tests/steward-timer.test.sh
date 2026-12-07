@@ -218,20 +218,33 @@ test_the_installed_plane_repairs_a_steward_unit_running_a_worktree() {
 
 # WHICH CHECKOUT IS THE INSTALLED PLANE, outside the suite: the `cel` on PATH
 # when it is not a linked worktree; with none on PATH (systemd runs a unit's
-# cel by path), the running checkout - never a linked worktree.
+# cel by path), the running checkout - never a linked worktree. The suite's
+# seams (CEL_INSTALLED_ROOT, writing into CEL_SYSTEMD_DIR) hold only under
+# this checkout's own suite, never on CEL_TESTING alone: a CEL_TESTING leaked
+# into a unit's environment must not open the box's units to a worktree.
+# Outside the suite is a copy of common.sh with no tests/run.sh beside it.
 test_the_installed_plane_is_the_cel_on_path_else_a_checkout_that_is_no_worktree() {
   _st_setup
   local g="git -c user.name=t -c user.email=t@example.invalid"
   git init -q "$T/repo" && $g -C "$T/repo" commit -q --allow-empty -m init \
     && git -C "$T/repo" worktree add -q "$T/wt" 2>/dev/null \
     || { echo "fixture worktree not made"; _st_teardown; return 1; }
-  mkdir -p "$T/plane/bin"; printf '#!/bin/sh\n' > "$T/plane/bin/cel"; chmod +x "$T/plane/bin/cel"
+  mkdir -p "$T/plane/bin" "$T/out/lib"; printf '#!/bin/sh\n' > "$T/plane/bin/cel"; chmod +x "$T/plane/bin/cel"
+  cp "$CEL_ROOT/lib/common.sh" "$CEL_ROOT/lib/renames.sh" "$T/out/lib/"
   local bare; bare="$(_st_path_without_cel)"
   (
-    unset CEL_TESTING CEL_INSTALLED_ROOT
+    unset CEL_TESTING CEL_INSTALLED_ROOT _CEL_COMMON _CEL_RENAMES
+    source "$T/out/lib/common.sh"
+    if cel_under_suite; then echo "the copy still counts as under the suite"; exit 1; fi
     PATH="$bare"
     CEL_ROOT="$T/repo" cel_box_units_writable || { echo "a main checkout with no cel on PATH was refused"; exit 1; }
     if CEL_ROOT="$T/wt" cel_box_units_writable; then echo "a linked worktree was taken as installed"; exit 1; fi
+    # the seams, outside the suite: CEL_TESTING and CEL_INSTALLED_ROOT name
+    # the worktree, a unit dir is set - still not the installed plane
+    if CEL_TESTING=1 CEL_INSTALLED_ROOT="$T/wt" CEL_ROOT="$T/wt" cel_box_units_writable; then
+      echo "CEL_TESTING outside the suite made a worktree the installed plane"; exit 1
+    fi
+    assert_fails env CEL_TESTING=1 CEL_INSTALLED_ROOT="$T/wt" CEL_ROOT="$T/wt" bash -c 'source "$1"; cel_installed_root' _ "$T/out/lib/common.sh" || exit 1
     PATH="$T/plane/bin:$bare"
     CEL_ROOT="$T/plane" cel_box_units_writable || { echo "the cel on PATH was refused"; exit 1; }
     if CEL_ROOT="$T/repo" cel_box_units_writable; then echo "a checkout other than the cel on PATH was taken as installed"; exit 1; fi
@@ -297,9 +310,68 @@ test_steward_guard_check_leaves_a_just_restarted_timer_alone() {
 test_steward_guard_check_runs_without_home() {
   _st_setup
   local out rc=0
+  steward_timer_unit 5 > "$CEL_SYSTEMD_DIR/cel-steward.timer"
+  printf 'LastTriggerUSec=n/a\nNextElapseUSecMonotonic=1min\n' > "$ST_SHOW"
   out="$(env -i PATH="$T/bin:/usr/sbin:/usr/bin:/sbin:/bin" LANG=C CEL_TESTING=1 ST_LOG="$ST_LOG" ST_SHOW="$ST_SHOW" \
+    CEL_SYSTEMD_DIR="$CEL_SYSTEMD_DIR" XDG_DATA_HOME="$XDG_DATA_HOME" XDG_CONFIG_HOME="$XDG_CONFIG_HOME" \
+    XDG_STATE_HOME="$XDG_STATE_HOME" XDG_CACHE_HOME="$XDG_CACHE_HOME" \
     "$CEL_ROOT/bin/cel" steward guard check 2>&1)" || rc=$?
   assert_eq "$rc" 0 || { echo "$out"; _st_teardown; return 1; }
   case "$out" in *unbound*|*HOME*) echo "$out"; _st_teardown; return 1 ;; esac
+  assert_contains "$(cat "$ST_LOG")" "--user show cel-steward.timer" || { _st_teardown; return 1; }
+  _st_teardown
+}
+
+# A SUITE RUN NEVER REACHES THE BOX'S STEWARD. A test once ran `env -i ... cel
+# steward guard check`, which dropped the fixture unit directory and the
+# suite's XDG homes: the check found the box's real timer, read the stub's
+# empty `show` as "never ticked", and mailed the real root twice. Under the
+# suite, with no fixture unit directory nothing asks systemd at all, and a
+# notice whose inbox would be under the box's real data home is not sent.
+test_a_suite_run_cannot_reach_the_box_steward_units_or_inbox() {
+  _st_setup
+  local out rc=0
+  out="$(env -i PATH="$T/bin:/usr/sbin:/usr/bin:/sbin:/bin" LANG=C ST_LOG="$ST_LOG" ST_SHOW="$ST_SHOW" \
+    "$CEL_ROOT/bin/cel" steward guard check 2>&1)" || rc=$?
+  assert_eq "$rc" 0 || { echo "$out"; _st_teardown; return 1; }
+  assert_eq "$(cat "$ST_LOG" 2>/dev/null)" "" || { echo "asked systemd about the box's own timer"; _st_teardown; return 1; }
+  ( unset CEL_SYSTEMD_DIR; d="$(steward_timer_dir)" ) && { echo "steward_timer_dir answered without a fixture"; _st_teardown; return 1; }
+  # the notice: a stub cel stands in, so a broken fence mails nobody real
+  mkdir -p "$T/root/bin" "$T/alpha"
+  printf '#!/usr/bin/env bash\nprintf "%%s\\n" "$*" >> %q\n' "$T/sent" > "$T/root/bin/cel"; chmod +x "$T/root/bin/cel"
+  printf 'workspaces:\n  alpha: {path: "%s/alpha"}\n' "$T" > "$T/registry.yaml"
+  local real; real="$(cel_passwd_home)/.local/share"
+  ( export CEL_ROOT="$T/root" CEL_REGISTRY="$T/registry.yaml"; unset CEL_INBOX_DIR
+    ( unset XDG_DATA_HOME; HOME="${real%/.local/share}"; _steward_timer_notice k1 m ) 2>/dev/null
+    ( XDG_DATA_HOME="$real"; _steward_timer_notice k2 m ) 2>/dev/null
+    ( CEL_INBOX_DIR="$real/cel/inbox"; _steward_timer_notice k3 m ) 2>/dev/null
+    [ ! -e "$T/sent" ] || { echo "a notice under the suite went to the box's real inbox:"; cat "$T/sent"; exit 1; }
+    XDG_DATA_HOME="$T/data" _steward_timer_notice k4 m
+    assert_contains "$(cat "$T/sent" 2>/dev/null)" "inbox send root m --from steward --workspace alpha --kind blocked --fp k4"
+  ) || { _st_teardown; return 1; }
+  _st_teardown
+}
+
+# UNKNOWN IS NOT "NEVER TICKED". A `systemctl show` that fails, or answers
+# without a LastTriggerUSec, says nothing about the timer: health says it is
+# unknown (2, a doctor warning), and the guard's check restarts nothing and
+# files no notice.
+test_an_unanswered_show_is_unknown_not_never_ticked() {
+  _st_setup
+  _steward_timer_notice() { printf '%s|%s\n' "$1" "$2" >> "$T/notices"; }
+  steward_timer_unit 5 > "$CEL_SYSTEMD_DIR/cel-steward.timer"
+  local out rc show
+  for show in absent empty; do
+    rm -f "$ST_SHOW"; [ "$show" = absent ] || : > "$ST_SHOW"
+    rc=0; out="$(steward_timer_health)" || rc=$?
+    assert_eq "$rc" 2 || { echo "show $show: $out"; _st_teardown; return 1; }
+    assert_contains "$out" "steward timer state unknown" || { _st_teardown; return 1; }
+    : > "$ST_LOG"
+    rc=0; out="$(steward_guard_check 2>&1)" || rc=$?
+    assert_eq "$rc" 0 || { _st_teardown; return 1; }
+    assert_contains "$out" "nothing restarted" || { _st_teardown; return 1; }
+    case "$(cat "$ST_LOG")" in *restart*) echo "restarted on an unanswered show ($show)"; _st_teardown; return 1 ;; esac
+    [ ! -e "$T/notices" ] || { echo "noticed an unanswered show ($show)"; _st_teardown; return 1; }
+  done
   _st_teardown
 }
