@@ -1,0 +1,3 @@
+### Added
+- The `design` skill set: `ui-ux-pro-max` (nextlevelbuilder/ui-ux-pro-max-skill, MIT), UI/UX design intelligence searched by a local Python script over bundled CSV data, vendored into `core/workspace-skills/` and reached only by the agents of workspaces that list `design` in `skill_sets:`.
+- `vendored-skills.yaml` `scrub_private: <word>`: `vendor.py sync` replaces every whole-word match of the external private list that the publication scan uses (`CEL_PRIVATE_PATTERNS_FILE`) in a vendored skill's text with that neutral word, printing counts only. `check` stays offline against the scrubbed tree, and `verify` says it cannot verify such an entry on a box without the list.

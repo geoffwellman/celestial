@@ -24,7 +24,11 @@ workspace.yaml `skill_sets:`), pinned in vendored-skills.yaml.
 
 COMMITTED: the upstream directory (`path` in `repo` at `commit`), each GitHub
 `extra` (a file or directory from another pinned commit), then `patch` (a
-unified diff applied with zero fuzz). `sha256` digests that tree: sha256 over
+unified diff applied with zero fuzz), then `scrub_private` (every whole-word,
+case-insensitive match of the external private vocabulary in a UTF-8 file,
+replaced with that neutral word; the list is the one tools/release/hygiene.py
+reads, named by CEL_PRIVATE_PATTERNS_FILE, and only per-file counts are
+printed). `sha256` digests that tree: sha256 over
 "<sha256 of file>  <relative path>\\n" for every regular file, sorted by path
 bytes.
 
@@ -62,7 +66,8 @@ NPM = re.compile(r"^([a-z0-9][a-z0-9._-]*)@([0-9]+\.[0-9]+\.[0-9]+)$")
 # single hyphens, at most 64 characters, equal to the skill's directory.
 NAME = re.compile(r"^[a-z0-9]+(-[a-z0-9]+)*$")
 NAME_MAX, DESCRIPTION_MAX = 64, 1024
-SKILL_KEYS = {"repo", "commit", "path", "license", "license_files", "extra", "patch", "set", "sha256"}
+SKILL_KEYS = {"repo", "commit", "path", "license", "license_files", "extra", "patch", "scrub_private", "set", "sha256"}
+SCRUB_WORD = re.compile(r"^[a-z]+([ -][a-z]+)*$")
 GIT_EXTRA_KEYS = {"repo", "commit", "path", "to", "license"}
 NPM_EXTRA_KEYS = GIT_EXTRA_KEYS | {"npm", "integrity", "files"}
 
@@ -117,6 +122,9 @@ def validate_entry(name, entry):
     # A workspace-scoped skill names its set; a workspace opts into sets.
     if "set" in entry and not (isinstance(entry["set"], str) and NAME.match(entry["set"])):
         raise Failure(f"{where}: set must be a lowercase-hyphenated set name")
+    if "scrub_private" in entry and not (isinstance(entry["scrub_private"], str)
+                                         and SCRUB_WORD.match(entry["scrub_private"])):
+        raise Failure(f"{where}: scrub_private must be a plain lowercase word")
     for i, extra in enumerate(entry.get("extra", [])):
         at = f"{where}: extra[{i}]"
         if not isinstance(extra, dict):
@@ -359,7 +367,39 @@ def npm_files(extra, fetcher, what, repin=False):
     return out
 
 
-def build(name, entry, fetcher, out, repin=False):
+def private_rules():
+    """The external private vocabulary hygiene.py scans with
+    (CEL_PRIVATE_PATTERNS_FILE), or None when this box has none."""
+    path = os.environ.get("CEL_PRIVATE_PATTERNS_FILE")
+    if not path or not Path(path).is_file():
+        return None
+    sys.path.insert(0, str(ROOT / "tools" / "release"))
+    from hygiene import load_private_rules
+    try:
+        return load_private_rules(path, ROOT)
+    except ValueError as e:
+        raise Failure(f"private patterns: {e}") from None
+
+
+def scrub(name, root, word, rules):
+    """Replace every whole-word, case-insensitive private match in each UTF-8
+    file under root with `word`. Prints counts only, never the matched text."""
+    whole = [re.compile(rf"(?<!\w)(?:{r.pattern})(?!\w)", re.IGNORECASE) for r in rules]
+    for path in sorted(p for p in root.rglob("*") if p.is_file() and not p.is_symlink()):
+        try:
+            text = path.read_bytes().decode("utf-8")
+        except UnicodeDecodeError:
+            continue
+        total = 0
+        for rule in whole:
+            text, n = rule.subn(word, text)
+            total += n
+        if total:
+            _write(path, text.encode("utf-8"), os.access(path, os.X_OK))
+            print(f"scrubbed {name} {path.relative_to(root).as_posix()}: {total} replacement(s)")
+
+
+def build(name, entry, fetcher, out, repin=False, rules=None):
     """The skill exactly as its pins produce it, fetched npm files included."""
     out.mkdir(parents=True)
     _place(_select(fetcher.github(entry["repo"], entry["commit"]), PurePosixPath(entry["path"]), name), out)
@@ -371,6 +411,10 @@ def build(name, entry, fetcher, out, repin=False):
         subprocess.run(["patch", "-p1", "--batch", "--forward", "--fuzz=0", "--no-backup-if-mismatch",
                         "--reject-file=-", "--silent", "-d", str(out), "-i", str(ROOT / entry["patch"])],
                        check=True)
+    if "scrub_private" in entry:
+        if rules is None:
+            raise Failure(f"{name}: scrub_private needs the private patterns list (CEL_PRIVATE_PATTERNS_FILE)")
+        scrub(name, out, entry["scrub_private"], rules)
     for extra in npm_extras(entry):
         for rel, (body, executable) in npm_files(extra, fetcher, name, repin).items():
             _write(out / rel, body, executable)
@@ -400,10 +444,15 @@ def verify(names):
     skills = load_manifest()
     bad = 0
     fetcher = Fetcher()
+    rules = private_rules()
     with tempfile.TemporaryDirectory() as tmp:
         for name in names or skills:
             entry = skills[name]
-            built = build(name, entry, fetcher, Path(tmp) / name)
+            if "scrub_private" in entry and rules is None:
+                print(f"skip {name}: cannot verify here - scrub_private needs the private patterns "
+                      f"list (CEL_PRIVATE_PATTERNS_FILE), which this box does not have")
+                continue
+            built = build(name, entry, fetcher, Path(tmp) / name, rules=rules)
             want, have = committed(built, entry), committed(skill_dir(name, entry), entry)
             problems = [f"missing {r}" for r in sorted(set(want) - set(have))]
             problems += [f"not upstream {r}" for r in sorted(set(have) - set(want))]
@@ -448,10 +497,11 @@ def sync(names):
     skills = load_manifest()
     text = MANIFEST.read_text()
     fetcher = Fetcher()
+    rules = private_rules()
     with tempfile.TemporaryDirectory() as tmp:
         for name in names:
             entry = skills[name]
-            built = build(name, entry, fetcher, Path(tmp) / name, repin=True)
+            built = build(name, entry, fetcher, Path(tmp) / name, repin=True, rules=rules)
             dest = skill_dir(name, entry)
             if dest.exists():
                 shutil.rmtree(dest)

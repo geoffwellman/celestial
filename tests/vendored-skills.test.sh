@@ -16,7 +16,7 @@ VENDOR="$CEL_ROOT/tools/skills/vendor.py"
 # The owner-approved sets, and nothing else from those upstream repositories.
 APPROVED_VENDORED_SKILLS="add-app-to-server anthropic-skill-creator convert-web-app create-mcp-app frontend-design mcp-builder migrate-oai-app modern-web-guidance ui-sdk vercel-composition-patterns vercel-react-best-practices vercel-react-native-skills web-design-guidelines webapp-testing"
 # Workspace-scoped, in sets a workspace opts into: <skill>=<set>.
-APPROVED_WORKSPACE_SKILLS="agents-sdk=cloudflare durable-objects=cloudflare eas-app-stores=expo eas-workflows=expo expo-animation=expo expo-dev-client=expo expo-native-ui=expo expo-router=expo expo-ui=expo expo-upgrade=expo web-perf=cloudflare workers-best-practices=cloudflare workers-profiling=cloudflare wrangler=cloudflare"
+APPROVED_WORKSPACE_SKILLS="agents-sdk=cloudflare durable-objects=cloudflare eas-app-stores=expo eas-workflows=expo expo-animation=expo expo-dev-client=expo expo-native-ui=expo expo-router=expo expo-ui=expo expo-upgrade=expo ui-ux-pro-max=design web-perf=cloudflare workers-best-practices=cloudflare workers-profiling=cloudflare wrangler=cloudflare"
 # The plane's own skills; herdr is generated (agents.yaml generated_skills).
 NATIVE_CORE_SKILLS="linear publish review verify"
 # Skills the runtimes bring themselves (Codex system skills, Claude Code and
@@ -123,6 +123,39 @@ PY
     assert_contains "$(cat "$T/out")" "set must be"
   done
   rm -rf "$T"
+}
+
+# scrub_private: whole words of the external private list, in any case, become
+# the neutral word; a longer word that contains one is left; the output names
+# the file and the count, never the matched text.
+test_vendor_scrub_private_replaces_whole_words_and_prints_counts_only() {
+  local T out
+  T="$(mktemp -d)"
+  printf '# fake list\nzorblat\n' > "$T/private.txt"
+  mkdir -p "$T/skill/data"
+  printf 'Zorblat, ZORBLAT and zorblat-style; zorblats xzorblat\n' > "$T/skill/data/a.csv"
+  printf '\xff\xfezorblat\n' > "$T/skill/bin.dat"
+  out="$(CEL_PRIVATE_PATTERNS_FILE="$T/private.txt" python3 - "$CEL_ROOT/tools/skills" "$T/skill" <<'PY' 2>&1
+import sys
+from pathlib import Path
+sys.path.insert(0, sys.argv[1])
+import vendor
+vendor.scrub("demo", Path(sys.argv[2]), "videotape", vendor.private_rules())
+PY
+)" || { echo "$out"; rm -rf "$T"; return 1; }
+  assert_eq "$out" "scrubbed demo data/a.csv: 3 replacement(s)"
+  assert_eq "$(cat "$T/skill/data/a.csv")" "videotape, videotape and videotape-style; zorblats xzorblat"
+  assert_eq "$(od -An -c "$T/skill/bin.dat" | tr -d ' \n')" '377376zorblat\n'
+  rm -rf "$T"
+}
+
+# Without the private list a scrubbed entry cannot be rebuilt, so verify says
+# so plainly instead of failing or passing it.
+test_vendor_verify_says_it_cannot_verify_a_scrubbed_skill_without_the_list() {
+  local out
+  out="$(env -u CEL_PRIVATE_PATTERNS_FILE python3 "$VENDOR" verify ui-ux-pro-max 2>&1)" \
+    || { echo "$out"; return 1; }
+  assert_contains "$out" "skip ui-ux-pro-max: cannot verify here"
 }
 
 test_vendored_skill_bytes_match_the_manifest() {

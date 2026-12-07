@@ -63,10 +63,12 @@ linked into every runtime (claude, omp, pi, codex, opencode, agy) the same way:
 
 Others come in sets that a workspace opts into, and sit in
 `core/workspace-skills/`: the `cloudflare` set (`workers-best-practices`,
-`durable-objects`, `wrangler`, `agents-sdk`, `workers-profiling`, `web-perf`)
-and the `expo` set (`expo-router`, `expo-ui`, `expo-native-ui`,
+`durable-objects`, `wrangler`, `agents-sdk`, `workers-profiling`, `web-perf`),
+the `expo` set (`expo-router`, `expo-ui`, `expo-native-ui`,
 `expo-animation`, `expo-dev-client`, `expo-upgrade`, `eas-workflows`,
-`eas-app-stores`). A workspace names its sets in its own `workspace.yaml`:
+`eas-app-stores`) and the `design` set (`ui-ux-pro-max`, UI/UX design
+intelligence: a local Python search over bundled CSV data). A workspace
+names its sets in its own `workspace.yaml`:
 
 ```yaml
 skill_sets: [cloudflare, expo]

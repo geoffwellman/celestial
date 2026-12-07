@@ -38,6 +38,25 @@ SECRET_RULES = {
 }
 
 
+def load_private_rules(path, root):
+    """The external private vocabulary: one case-insensitive regex per line
+    (blank lines and `#` comments skipped). tools/skills/vendor.py reads it
+    too, for a vendored skill's `scrub_private`."""
+    path = Path(path).resolve()
+    if path.is_relative_to(Path(root).resolve()):
+        raise ValueError("private vocabulary must be stored outside the repository")
+    rules = []
+    for line in path.read_text().splitlines():
+        if line.strip() and not line.lstrip().startswith("#"):
+            try:
+                rules.append(re.compile(line.strip(), re.IGNORECASE))
+            except re.error:
+                raise ValueError("invalid private regex (value withheld)") from None
+    if any(rule.search("") for rule in rules):
+        raise ValueError("private regex must not match an empty string")
+    return rules
+
+
 def git(root, *args):
     return subprocess.check_output(["git", "-C", str(root), *args], stderr=subprocess.PIPE)
 
@@ -127,19 +146,7 @@ def main():
     args = parser.parse_args()
     try:
         root = args.root.resolve()
-        rules = []
-        if args.private_patterns:
-            patterns_path = Path(args.private_patterns).resolve()
-            if patterns_path.is_relative_to(root):
-                raise ValueError("private vocabulary must be stored outside the repository")
-            for line in patterns_path.read_text().splitlines():
-                if line.strip() and not line.lstrip().startswith("#"):
-                    try:
-                        rules.append(re.compile(line.strip(), re.IGNORECASE))
-                    except re.error:
-                        raise ValueError("invalid private regex (value withheld)") from None
-            if any(rule.search("") for rule in rules):
-                raise ValueError("private regex must not match an empty string")
+        rules = load_private_rules(args.private_patterns, root) if args.private_patterns else []
         if args.require_private_patterns and not rules:
             raise ValueError("release scan requires a nonempty external private-patterns file")
         findings = set()
