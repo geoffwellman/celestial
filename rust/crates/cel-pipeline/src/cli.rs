@@ -506,11 +506,28 @@ fn text(s: &RunState) -> String {
                     rule.value
                 );
             }
+            if matches!(m.from, Position::Ask | Position::Park) {
+                l += "  by the owner's decision";
+            }
             if let Some(why) = &m.reason {
                 l += &format!("  ({why})");
             }
             out += &l;
             out.push('\n');
+        }
+    }
+    if !s.decisions.is_empty() {
+        out += "\nthe owner's decisions\n";
+        for d in &s.decisions {
+            out += &format!(
+                "  at {}: {}{}\n",
+                s.name_of(d.taken_at),
+                s.name_of(d.to),
+                d.note
+                    .as_deref()
+                    .map(|n| format!(" - {n}"))
+                    .unwrap_or_default()
+            );
         }
     }
     if !s.problems.is_empty() {

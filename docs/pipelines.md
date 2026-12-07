@@ -259,7 +259,7 @@ stop somewhere, so the first two are required.
 | Key | | What it is |
 |---|---|---|
 | `budget_usd` | required | The most a run may spend, in US dollars, above 0. |
-| `active_time` | required | The most active time a run may take: `3h`, `90m`, `2h30m`. Agents on a subscription spend no dollars, so only this cap stops one that loops. |
+| `active_time` | required | The most active time a run may take: `3h`, `90m`, `2h30m`. Active time is the time the run's steps spend running - from each round's `step_started` to its `step_returned` or `step_failed`, summed over every step and round - and nothing else: not the time between one step ending and the next starting, a skipped step, or the time the run waits on the owner's card or is parked. A decision step's rounds count like any other's, so an `owner` decision counts until the owner answers. Agents on a subscription spend no dollars, so only this cap stops one that loops. |
 | `back_edges` | | How often a run may take any back-edge that has no limit of its own. |
 
 ### Steps
@@ -343,7 +343,8 @@ choices (`approved|changes`). The named types:
 
 When a step returns, its `next` rules are checked in order, and the first that
 matches moves the run. When none matches, the run goes on to the next step in
-the file; after the last, it is done.
+the file; after the last, it is done. A step that is skipped goes on to the
+next step the same way; a step that fails goes to its `unmatched`.
 
 ```yaml
 next:
@@ -457,9 +458,11 @@ handed over, the verdicts and the costs - is stored nowhere: it is worked out
 by reading the log from the top. Nothing is edited in place, and the whole
 history stays.
 
-Every line has `seq` (1, 2, 3 ... in file order), `at` (when it was written,
-as `date -Is` prints it), `by` (who wrote it: the steward, an agent's alias,
-the owner) and `event`, then the event's own fields:
+Every line has `seq` (the event's number: 1 for `run_created`, then each one
+more than the event before it), `at` (when it was written, as `date -Is`
+prints it; never before the event before it), `by` (who wrote it: the
+steward, an agent's alias, the owner) and `event`, then the event's own
+fields:
 
 | `event` | Its fields | What it records |
 |---|---|---|
@@ -470,7 +473,8 @@ the owner) and `event`, then the event's own fields:
 | `step_skipped` | `step`, `reason` | The step the run is at does not run (its `when` paths were not touched). |
 | `verdict` | `step`, `verdict`, `head`, `note` | A verdict on a step's work, such as a review's, at the head it was given at. |
 | `cost` | `step`, `usd`, `note` | Money spent, in US dollars, by a step or (with no `step`) by the run as a whole. |
-| `moved` | `from`, `to`, `rule`, `reason` | The run moves: to a step, `ask` (it waits on the owner's decision card), `park` (parked with the product agent) or `done`. `rule` is the index of the `next` rule of the step it left that moved it; there is none when it went on to the next step in file order, or moved for the engine's own `reason`, such as a limit. |
+| `moved` | `from`, `to`, `rule`, `reason` | The run moves: to a step, `ask` (it waits on the owner's decision card), `park` (parked with the product agent) or `done`. `rule` is the index of the `next` rule of the step it left that moved it; there is none when it went on to the next step in file order, when its step failed and it went to the step's `unmatched`, when it left `ask` or `park` by the owner's decision, or when it moved for the engine's own `reason`, such as a limit. |
+| `decided` | `to`, `note` | The owner's decision on a run waiting at `ask` or parked at `park`: where it goes next, a step or `done`. Written by `owner`; the run then moves there. A later decision, before that move, replaces it. |
 
 A few lines of the run shown below, where review asked for changes and its
 first `next` rule sent the run back to implement:
@@ -490,11 +494,26 @@ Each event is checked against the state the log gives before it is written.
 One that does not fit is refused, says why, and nothing is written:
 
 - A step starts, returns, fails or is skipped only where the run is; it
-  returns or fails only while it is running.
+  returns or fails only while it is running; and once it has ended there, it
+  starts again only after the run has moved (back to it, by a rule).
 - A step returns exactly the fields it declares, each of its type (below).
 - The run moves only once the step it is at has ended (returned, failed or
-  been skipped), and a `rule` must be one of that step's `next` rules that
-  goes where the run moves.
+  been skipped) since the run got there, and only where the pipeline sends
+  it:
+  - from a step that returned, by the first of its `next` rules that holds
+    for what it returned (`rule` says which); when none holds, on to the
+    next step in the file, or `done` after the last, with no `rule`. A
+    `checkpoint` that only records its call has no rule that holds;
+  - from a step that was skipped, on to the next step in the file;
+  - from a step that failed, to its `unmatched` (`park` or `ask`), and
+    nowhere else;
+  - from a step that returned or was skipped, to `ask` or `park` for the
+    engine's own `reason` (a limit), whatever its rules say;
+  - from `ask` or `park`, only where the owner's decision taken since the
+    run got there (`decided`) sends it: back to a step, or `done`. Nothing
+    else moves a waiting or parked run.
+- A decision is taken only while the run is at `ask` or `park`, only by
+  `owner`, and sends the run to a step or `done`.
 - Once a run is `done`, only a verdict or a cost (a late bill) is recorded.
 - A cost is 0 dollars or more.
 
@@ -513,17 +532,24 @@ one of them.
 ### One lock per run
 
 A writer takes the run's lock - an exclusive `flock` on its
-`events.jsonl` - reads the log, checks its event and appends it as one whole
-line, then lets go. **Two writers on one run take turns**: neither's line is
-cut into the other's, and neither writes to a state the other has already
-moved on (each line's `seq` is one more than the line before it). Writers on
-two runs never wait for each other. A writer waits up to 30 seconds for
-another, then gives up and says so.
+`events.jsonl` - reads the log, decides what to write from the state it
+gives, checks each event against the state the ones before it leave, and
+appends them all in one write, then lets go. **Two writers on one run take
+turns**: neither's line is cut into the other's, and neither decides or
+writes from a state the other has already moved on, so no write is lost.
+Writers on two runs never wait for each other. A writer waits up to 30
+seconds for another, then gives up and says so. When any of its events does
+not fit, none is written.
 
 A line half-written when the box died is skipped, and the next write starts
-a line of its own. Any line that is not an event of the run is shown by
-`cel pipeline run show` as a problem, never hidden, and the state is worked
-out from the rest.
+a line of its own; of several events written at once, a crash keeps those
+before the torn line, each whole and in order, and drops the rest. Any line
+that is not the run's next event - its `seq` not one more than the event
+before it, its `at` before that event's, or an event that does not fit - is
+left out and shown by `cel pipeline run show` as a problem, never hidden,
+and the state is worked out from the rest. A writer whose clock is behind
+the log's last event writes that event's time, so a log's times never go
+back.
 
 ### Who writes it
 
@@ -590,16 +616,21 @@ A run is `new` (at its first step, nothing done yet), `running` (at a step),
 `waiting` (on the owner's decision card), `parked` (with the product agent)
 or `done`. A step is `pending`, `running`, `returned`, `failed` or `skipped`,
 as its latest round left it, and what it handed over is its latest round's.
-Active time is the time its rounds ran, a round still running counted up to
-now; the run's is the sum, shown against the pipeline's `active_time`, as its
-cost is against `budget_usd`.
+Active time is the time its rounds ran, from each `step_started` to its
+round's end, a round still running counted up to now; the run's is the sum
+over its steps, shown against the pipeline's `active_time`, which caps
+exactly that, as its cost is against `budget_usd`. The time between steps,
+and the time the run waits at `ask` or is parked, are not active time. A
+move out of `ask` or `park` is shown `by the owner's decision`, and the
+owner's decisions are listed after the moves, each with its note.
 
 `--json` prints the same as one object: `product`, `id`, `status`, `at` (the
 step it is at), `start`, `input`, `created_at`, `created_by`, `updated_at`,
 `events`, `cost_usd`, `budget_usd`, `active_secs`, `active_time_secs`, and
 `steps` (each with `id`, `name`, `state`, `rounds`, `cost_usd`,
 `active_secs`, `started_at`, `ended_at`, `reason`, `handover`, `verdicts`),
-`moves` (`from`, `to`, `rule`, `reason`, `by`, `at`), `costs` (`step`,
+`moves` (`from`, `to`, `rule`, `reason`, `by`, `at`), `decisions`
+(`taken_at`, `to`, `note`, `by`, `at`), `costs` (`step`,
 `usd`, `note`, `by`, `at`) and `problems`. `run list --json` gives each
 run's `product`, `id`, `status`, `at`, `cost_usd`, `created_at` and
 `updated_at`.

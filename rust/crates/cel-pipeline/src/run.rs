@@ -11,13 +11,15 @@
 //!
 //! ONE LOCK PER RUN. A writer takes an exclusive `flock` on the run's
 //! `events.jsonl` (a Rust holder and a shell `flock` exclude each other),
-//! reads the log, checks the event against the state it derives, appends one
-//! whole line and lets go. Two writers on one run take turns, so neither
-//! interleaves a write nor appends against a state the other has moved on;
-//! writers on two runs never wait for each other.
+//! reads the log, decides what to write from the state it derives, checks
+//! each event against that state in turn, appends them all in one write and
+//! lets go ([`Run::update`]; [`Run::append`] is one event). Two writers on
+//! one run take turns, so neither interleaves a write nor appends against a
+//! state the other has moved on; writers on two runs never wait for each
+//! other.
 //!
 //! Nothing creates or moves runs yet: the run engine (the steward, later P5
-//! work) is to call [`Run::create`], [`Run::append`] and [`Run::state`].
+//! work) is to call [`Run::create`], [`Run::update`] and [`Run::state`].
 
 use std::fmt;
 use std::fs::{self, OpenOptions};
@@ -29,7 +31,7 @@ use cel_format::{lock, time};
 use serde_json::{Map, Value};
 
 use crate::check::{check, Problem};
-use crate::model::{Field, Pipeline, Target};
+use crate::model::{Decision, Field, Kind, Pipeline, Rule, Target, Unmatched};
 use crate::ty::{is_word, Ty, NAMED};
 
 /// The log's file name, in the run's folder.
@@ -93,7 +95,7 @@ fn io_err(what: &str, path: &Path, e: &io::Error) -> RunError {
 
 /// What a writer appends to a run. The log holds each as one line, its
 /// `event` field naming it: `step_started`, `step_returned`, `step_failed`,
-/// `step_skipped`, `verdict`, `cost` and `moved`.
+/// `step_skipped`, `verdict`, `cost`, `moved` and `decided`.
 #[derive(Clone, Debug, PartialEq)]
 pub enum Event {
     /// The step the run is at starts a round.
@@ -125,14 +127,29 @@ pub enum Event {
     },
     /// The run moves: to a step (by its id), `ask` (waits on the owner's
     /// decision card), `park` (parked with the product agent) or `done`.
-    /// `rule` is the index of the `next` rule of the step it leaves that
-    /// moved it; none for the next step in file order, or the engine's own
-    /// reason (a limit), said in `reason`.
+    ///
+    /// From a step that returned, `rule` is the index of the first of its
+    /// `next` rules that holds for what it returned, and the run goes where
+    /// that rule says. With none that holds, the run goes on to the next
+    /// step in file order (or `done` after the last), with no `rule`.
+    /// From a skipped step, it goes on to the next step the same way. From
+    /// a failed step, it goes to the step's `unmatched` (`park` or `ask`),
+    /// with no `rule`. Apart from those, the engine may move the run from a
+    /// step that returned or was skipped to `ask` or `park` for its own
+    /// reason (a limit), said in `reason`, with no `rule`.
+    ///
+    /// From `ask` or `park` the run moves only where the owner's decision
+    /// taken since it got there ([`Event::Decided`]) sends it.
     Moved {
         to: String,
         rule: Option<usize>,
         reason: Option<String>,
     },
+    /// The owner's decision on a run that waits on the owner's card (`ask`)
+    /// or is parked (`park`): where it goes next, a step (by its id) or
+    /// `done`. Written by `owner`. The run then moves there with a `moved`;
+    /// a later decision, before that move, replaces it.
+    Decided { to: String, note: Option<String> },
 }
 
 impl Event {
@@ -145,6 +162,7 @@ impl Event {
             Event::Verdict { .. } => "verdict",
             Event::Cost { .. } => "cost",
             Event::Moved { .. } => "moved",
+            Event::Decided { .. } => "decided",
         }
     }
 
@@ -185,6 +203,10 @@ impl Event {
                 put("to", to.clone().into());
                 put("rule", rule.map_or(Value::Null, Value::from));
                 put("reason", opt(reason));
+            }
+            Event::Decided { to, note } => {
+                put("to", to.clone().into());
+                put("note", opt(note));
             }
         }
         m.retain(|_, v| !v.is_null());
@@ -241,6 +263,10 @@ impl Event {
                     ),
                 },
                 reason: opt("reason"),
+            },
+            "decided" => Event::Decided {
+                to: s("to")?,
+                note: opt("note"),
             },
             "run_created" => return Err("a second run_created: a run is created once".into()),
             other => return Err(format!("\"{other}\" is not an event")),
@@ -318,6 +344,18 @@ pub struct Move {
     pub at: String,
 }
 
+/// The owner's decision on a waiting or parked run.
+#[derive(Clone, Debug, PartialEq)]
+pub struct OwnerDecision {
+    /// Where the run was when it was taken: `ask` or `park`.
+    pub taken_at: Position,
+    /// Where it sends the run: a step or `done`.
+    pub to: Position,
+    pub note: Option<String>,
+    pub by: String,
+    pub at: String,
+}
+
 #[derive(Clone, Debug, PartialEq)]
 pub struct StepState {
     pub id: String,
@@ -333,8 +371,14 @@ pub struct StepState {
     /// When its latest round started and ended.
     pub started_at: Option<String>,
     pub ended_at: Option<String>,
-    /// Its active time over every round, seconds; a running round counts up
-    /// to when the record was read.
+    /// Its active time, in seconds: the time between each of its rounds'
+    /// `step_started` and that round's `step_returned` or `step_failed`,
+    /// summed over its rounds; a round still running counts up to when the
+    /// record was read. Only running rounds count - those of a decision
+    /// step too, an owner decision's while the owner has not answered.
+    /// Nothing else does: not a skipped step, not the time between one step
+    /// ending and the next starting, and not the time the run waits at
+    /// `ask` or is parked.
     pub active_secs: i64,
     running_since: Option<i64>,
 }
@@ -355,15 +399,23 @@ pub struct RunState {
     pub updated_at: String,
     /// The events the state is derived from, its creation included.
     pub events: u64,
+    /// The seq of the last of those events: each event's seq is one more
+    /// than the one before it, so it is `events`.
     pub last_seq: u64,
     pub at: Position,
     /// One per pipeline step, in its order.
     pub steps: Vec<StepState>,
     pub moves: Vec<Move>,
+    pub decisions: Vec<OwnerDecision>,
     pub costs: Vec<CostEntry>,
     /// Lines of the log that are not events of this run, each with why;
     /// the state is derived from the rest.
     pub problems: Vec<String>,
+    /// The step the run is at has ended (returned, failed or been skipped)
+    /// since the run got to it.
+    ended_here: bool,
+    /// The owner's decision taken since the run got to `ask` or `park`.
+    decided: Option<Position>,
 }
 
 /// A sum of dollars to the micro-dollar, so 0.08 + 1.12 + 0.64 + 0.2 is 2.04
@@ -378,6 +430,9 @@ impl RunState {
         micro(self.costs.iter().map(|c| c.usd).sum())
     }
 
+    /// The run's active time, in seconds: the sum of its steps'
+    /// ([`StepState::active_secs`]), the time its steps spent running. This
+    /// is what the pipeline's `limits.active_time` caps.
     pub fn active_secs(&self) -> i64 {
         self.steps.iter().map(|s| s.active_secs).sum()
     }
@@ -436,7 +491,18 @@ impl RunState {
         }
     }
 
-    /// Checks `ev` against the state and, when it fits, applies it.
+    /// Takes `ev` as the run's next event (seq `last_seq + 1`), written by
+    /// `by` at `at`, when it fits; changes nothing otherwise.
+    fn take(&mut self, ev: &Event, by: &str, at: &str) -> Result<(), String> {
+        self.apply(ev, by, at)?;
+        self.events += 1;
+        self.last_seq += 1;
+        self.updated_at = at.to_string();
+        Ok(())
+    }
+
+    /// Checks `ev` against the state and, when it fits, applies it; changes
+    /// nothing when it does not.
     fn apply(&mut self, ev: &Event, by: &str, at: &str) -> Result<(), String> {
         let when = time::parse_iso(at);
         if self.at == Position::Done && !matches!(ev, Event::Verdict { .. } | Event::Cost { .. }) {
@@ -452,6 +518,12 @@ impl RunState {
                 let s = &mut self.steps[i];
                 if s.status == StepStatus::Running {
                     return Err(format!("{step} is already running (round {})", s.rounds));
+                }
+                if self.ended_here {
+                    return Err(format!(
+                        "{step} has {} here: the run moves - back to it, by a rule - before it runs again",
+                        s.status.word()
+                    ));
                 }
                 s.status = StepStatus::Running;
                 s.rounds += 1;
@@ -470,12 +542,14 @@ impl RunState {
                 let s = &mut self.steps[i];
                 s.end(StepStatus::Returned, at, when);
                 s.handover = Some(handover.clone());
+                self.ended_here = true;
             }
             Event::Failed { step, reason } => {
                 let i = self.running(step, "fails")?;
                 let s = &mut self.steps[i];
                 s.end(StepStatus::Failed, at, when);
                 s.reason = Some(reason.clone());
+                self.ended_here = true;
             }
             Event::Skipped { step, reason } => {
                 let i = self.step_index(step)?;
@@ -486,9 +560,16 @@ impl RunState {
                         "{step} is running: a running step returns or fails, it is not skipped"
                     ));
                 }
+                if self.ended_here {
+                    return Err(format!(
+                        "{step} has {} here: the run moves on from it",
+                        s.status.word()
+                    ));
+                }
                 s.status = StepStatus::Skipped;
                 s.reason = Some(reason.clone());
                 s.ended_at = Some(at.to_string());
+                self.ended_here = true;
             }
             Event::Verdict {
                 step,
@@ -522,62 +603,34 @@ impl RunState {
                 });
             }
             Event::Moved { to, rule, reason } => {
-                let target =
-                    match to.as_str() {
-                        "ask" => Position::Ask,
-                        "park" => Position::Park,
-                        "done" => Position::Done,
-                        id => Position::Step(self.step_index(id).map_err(|e| {
-                            format!("{e}; a run moves to a step, ask, park or done")
-                        })?),
-                    };
+                let target = self.position(to)?;
                 let from = self.at;
-                if let Position::Step(j) = from {
-                    let s = &self.steps[j];
-                    let id = &self.pipeline.steps[j].id;
-                    match s.status {
-                        StepStatus::Running => {
+                match from {
+                    Position::Step(j) => self.may_leave(j, target, *rule, reason.is_some())?,
+                    Position::Ask | Position::Park => {
+                        if rule.is_some() {
                             return Err(format!(
-                                "{id} is still running: it returns, fails or is skipped before the run moves on"
-                            ))
+                                "the run is at {}, which has no next rules",
+                                self.name_of(from)
+                            ));
                         }
-                        StepStatus::Pending => {
-                            return Err(format!(
-                                "{id} has not run: it starts, or is skipped, before the run moves on"
-                            ))
+                        match self.decided {
+                            None => {
+                                return Err(format!(
+                                    "{}: it moves on only where the owner's decision (a decided event) sends it, and the owner has not decided",
+                                    self.waiting()
+                                ))
+                            }
+                            Some(d) if d != target => {
+                                return Err(format!(
+                                    "the owner decided {}, not {to}",
+                                    self.name_of(d)
+                                ))
+                            }
+                            Some(_) => {}
                         }
-                        _ => {}
                     }
-                }
-                if let Some(r) = rule {
-                    let Position::Step(j) = from else {
-                        return Err(format!(
-                            "the run is at {}, which has no next rules",
-                            self.name_of(from)
-                        ));
-                    };
-                    let step = &self.pipeline.steps[j];
-                    let Some(found) = step.next.get(*r) else {
-                        return Err(format!(
-                            "{} has {} next rule{}: there is no next[{r}]",
-                            step.id,
-                            step.next.len(),
-                            if step.next.len() == 1 { "" } else { "s" }
-                        ));
-                    };
-                    let goes = match found.to {
-                        Target::Step(k) => Position::Step(k),
-                        Target::Ask => Position::Ask,
-                        Target::Park => Position::Park,
-                        Target::Done => Position::Done,
-                    };
-                    if goes != target {
-                        return Err(format!(
-                            "{}'s next[{r}] goes to {}, not {to}",
-                            step.id,
-                            self.name_of(goes)
-                        ));
-                    }
+                    Position::Done => return Err("the run is done".into()),
                 }
                 self.moves.push(Move {
                     from,
@@ -588,6 +641,36 @@ impl RunState {
                     at: at.to_string(),
                 });
                 self.at = target;
+                self.ended_here = false;
+                self.decided = None;
+            }
+            Event::Decided { to, note } => {
+                let taken_at = self.at;
+                if !matches!(taken_at, Position::Ask | Position::Park) {
+                    return Err(format!(
+                        "the run is at {}: the owner decides where a run goes while it waits on the owner's card (ask) or is parked (park)",
+                        self.name_of(taken_at)
+                    ));
+                }
+                if by != "owner" {
+                    return Err(format!(
+                        "a decision is the owner's: it is written by owner, not {by}"
+                    ));
+                }
+                let target = self.position(to)?;
+                if matches!(target, Position::Ask | Position::Park) {
+                    return Err(format!(
+                        "a decision sends the run to a step or done, not {to}"
+                    ));
+                }
+                self.decided = Some(target);
+                self.decisions.push(OwnerDecision {
+                    taken_at,
+                    to: target,
+                    note: note.clone(),
+                    by: by.to_string(),
+                    at: at.to_string(),
+                });
             }
         }
         Ok(())
@@ -603,6 +686,162 @@ impl RunState {
             ));
         }
         Ok(i)
+    }
+
+    /// Where `to` names: a step (by its id), ask, park or done.
+    fn position(&self, to: &str) -> Result<Position, String> {
+        Ok(match to {
+            "ask" => Position::Ask,
+            "park" => Position::Park,
+            "done" => Position::Done,
+            id => Position::Step(
+                self.step_index(id)
+                    .map_err(|e| format!("{e}; a run moves to a step, ask, park or done"))?,
+            ),
+        })
+    }
+
+    /// How the run waits, at ask or park.
+    fn waiting(&self) -> &'static str {
+        if self.at == Position::Park {
+            "the run is parked with the product agent"
+        } else {
+            "the run waits on the owner's decision card"
+        }
+    }
+
+    /// The first of step `j`'s `next` rules that holds for what it returned
+    /// in the round that just ended; none when none does, or when its rules
+    /// do not count yet (a checkpoint that only records).
+    fn rule_that_holds(&self, j: usize) -> Option<usize> {
+        let p = &self.pipeline.steps[j];
+        if !rules_count(&p.kind) {
+            return None;
+        }
+        let h = self.steps[j].handover.as_ref()?;
+        p.next.iter().position(|r| holds(r, h))
+    }
+
+    /// Whether the run may move from step `j` to `target`: by its `next`
+    /// rule `rule`, or for the engine's own reason (`for_reason`); why not
+    /// otherwise.
+    fn may_leave(
+        &self,
+        j: usize,
+        target: Position,
+        rule: Option<usize>,
+        for_reason: bool,
+    ) -> Result<(), String> {
+        let p = &self.pipeline.steps[j];
+        let id = &p.id;
+        let status = self.steps[j].status;
+        if !self.ended_here {
+            return Err(if status == StepStatus::Running {
+                format!("{id} is still running: it returns, fails or is skipped before the run moves on")
+            } else {
+                format!("{id} has not run since the run got to it: it starts, or is skipped, before the run moves on")
+            });
+        }
+        let to = self.name_of(target);
+        let next = if j + 1 < self.steps.len() {
+            Position::Step(j + 1)
+        } else {
+            Position::Done
+        };
+        if status == StepStatus::Failed {
+            let goes = match p.unmatched {
+                Unmatched::Park => Position::Park,
+                Unmatched::Ask => Position::Ask,
+            };
+            if rule.is_some() {
+                return Err(format!(
+                    "{id} failed: next rules apply to what a step returned, and the run goes to its unmatched, {}",
+                    self.name_of(goes)
+                ));
+            }
+            if target != goes {
+                return Err(format!(
+                    "{id} failed, so the run goes to its unmatched, {}, not {to}",
+                    self.name_of(goes)
+                ));
+            }
+            return Ok(());
+        }
+        let first = if status == StepStatus::Returned {
+            self.rule_that_holds(j)
+        } else {
+            None
+        };
+        if let Some(r) = rule {
+            if status == StepStatus::Skipped {
+                return Err(format!(
+                    "{id} was skipped: next rules apply to what a step returned, and the run goes on to {}",
+                    self.name_of(next)
+                ));
+            }
+            let Some(found) = p.next.get(r) else {
+                return Err(format!(
+                    "{id} has {} next rule{}: there is no next[{r}]",
+                    p.next.len(),
+                    if p.next.len() == 1 { "" } else { "s" }
+                ));
+            };
+            let goes = place(found.to);
+            if goes != target {
+                return Err(format!(
+                    "{id}'s next[{r}] goes to {}, not {to}",
+                    self.name_of(goes)
+                ));
+            }
+            if !rules_count(&p.kind) {
+                return Err(format!(
+                    "{id} only records its call: its next rules do not count yet, and the run goes on to {}",
+                    self.name_of(next)
+                ));
+            }
+            return match first {
+                Some(k) if k == r => Ok(()),
+                Some(k) if k < r => Err(format!(
+                    "{id}'s next[{k}] ({}) holds first: the first rule that holds moves the run",
+                    cond(&p.next[k])
+                )),
+                _ => {
+                    let got = self.steps[j]
+                        .handover
+                        .as_ref()
+                        .and_then(|h| h.get(&found.field))
+                        .map_or_else(|| "nothing".to_string(), shown);
+                    Err(format!(
+                        "{id}'s next[{r}] ({}) does not hold: {id} returned {}: {got}",
+                        cond(found),
+                        found.field
+                    ))
+                }
+            };
+        }
+        if for_reason {
+            return if matches!(target, Position::Ask | Position::Park) {
+                Ok(())
+            } else {
+                Err(format!(
+                    "a move for the engine's own reason goes to ask or park, not {to}"
+                ))
+            };
+        }
+        if let Some(k) = first {
+            return Err(format!(
+                "{id}'s next[{k}] ({}) holds for what {id} returned: the run moves by it, to {}",
+                cond(&p.next[k]),
+                self.name_of(place(p.next[k].to))
+            ));
+        }
+        if target != next {
+            return Err(format!(
+                "{id} goes on to {}, the next step in the file (done after the last), not {to}: the run moves elsewhere only by one of {id}'s next rules, or for the engine's own reason (a limit) to ask or park",
+                self.name_of(next)
+            ));
+        }
+        Ok(())
     }
 
     /// The state as JSON: what `cel pipeline run show --json` prints.
@@ -640,6 +879,14 @@ impl RunState {
                     "rule": m.rule, "reason": opt(&m.reason), "by": m.by, "at": m.at})
             })
             .collect();
+        let decisions: Vec<Value> = self
+            .decisions
+            .iter()
+            .map(|d| {
+                serde_json::json!({"taken_at": self.name_of(d.taken_at), "to": self.name_of(d.to),
+                    "note": opt(&d.note), "by": d.by, "at": d.at})
+            })
+            .collect();
         let costs: Vec<Value> = self
             .costs
             .iter()
@@ -657,9 +904,56 @@ impl RunState {
             "cost_usd": self.cost_usd(), "budget_usd": self.pipeline.limits.budget_usd,
             "active_secs": self.active_secs(),
             "active_time_secs": i64::from(self.pipeline.limits.active_minutes) * 60,
-            "steps": steps, "moves": moves, "costs": costs, "problems": self.problems,
+            "steps": steps, "moves": moves, "decisions": decisions, "costs": costs,
+            "problems": self.problems,
         })
     }
+
+    /// Counts each running round's active time up to `now` (epoch seconds),
+    /// for the state as read then. Nothing is applied to a settled state.
+    fn settle(&mut self, now: i64) {
+        for s in &mut self.steps {
+            if let Some(a) = s.running_since.take() {
+                s.active_secs += (now - a).max(0);
+            }
+        }
+    }
+}
+
+/// Where a `next` rule's `to` sends the run.
+fn place(t: Target) -> Position {
+    match t {
+        Target::Step(k) => Position::Step(k),
+        Target::Ask => Position::Ask,
+        Target::Park => Position::Park,
+        Target::Done => Position::Done,
+    }
+}
+
+/// A rule's `if`: `field=value`, `field!=value`.
+fn cond(r: &Rule) -> String {
+    format!(
+        "{}{}{}",
+        r.field,
+        if r.negate { "!=" } else { "=" },
+        r.value
+    )
+}
+
+/// Does `rule`'s `if` hold for what a step handed over? A text value is
+/// compared as it is; a number or true/false as the value it writes.
+fn holds(rule: &Rule, handover: &Map<String, Value>) -> bool {
+    let equal = handover.get(&rule.field).is_some_and(|v| match v {
+        Value::String(s) => *s == rule.value,
+        v => serde_json::from_str::<Value>(&rule.value).is_ok_and(|w| w == *v),
+    });
+    equal != rule.negate
+}
+
+/// Whether a step's `next` rules move the run: not a checkpoint's while it
+/// only records its call (docs/pipelines.md).
+fn rules_count(kind: &Kind) -> bool {
+    !matches!(kind, Kind::Decision(Decision::Checkpoint { mode, .. }) if mode == "record-only")
 }
 
 impl StepState {
@@ -1025,13 +1319,32 @@ impl Run {
             }
             _ => io_err("read", &path, &e),
         })?;
-        derive(&self.product, &self.id, &bytes, time::epoch_secs())
+        let mut st = replay(&self.product, &self.id, &bytes)?;
+        st.settle(time::epoch_secs());
+        Ok(st)
     }
 
-    /// Appends `ev`, written by `by` (an agent's alias, steward, owner),
-    /// under the run's lock: it is checked against the state the whole log
-    /// gives, and written as one line only when it fits. Returns its seq.
+    /// Appends `ev`, written by `by` (an agent's alias, steward, owner):
+    /// [`Run::update`] with that one event. Returns its seq.
     pub fn append(&self, by: &str, ev: &Event) -> Result<u64, RunError> {
+        self.update(by, |_| Ok::<_, RunError>(vec![ev.clone()]))
+            .map(|(_, seq)| seq)
+    }
+
+    /// Decides and writes under the run's lock, so no other writer moves
+    /// the run in between: takes the lock, derives the state from the whole
+    /// log, asks `decide` what to write given it, checks each event in turn
+    /// against the state the ones before it leave, and appends them all, in
+    /// one write, written by `by`. When any does not fit, nothing is written
+    /// and the error says which; when `decide` fails, nothing is written and
+    /// its error is returned. A crash in the middle of the write leaves the
+    /// events before the torn line, each whole and in order, and the rest
+    /// is dropped. Returns the state after them and the last event's seq.
+    pub fn update<E, F>(&self, by: &str, decide: F) -> Result<(RunState, u64), E>
+    where
+        E: From<RunError>,
+        F: FnOnce(&RunState) -> Result<Vec<Event>, E>,
+    {
         check_by(by)?;
         let path = self.events_path();
         let mut f = OpenOptions::new()
@@ -1049,27 +1362,51 @@ impl Run {
                 self.id,
                 self.product,
                 LOCK_WAIT.as_secs()
-            )));
+            ))
+            .into());
         }
         let bytes = fs::read(&path).map_err(|e| io_err("read", &path, &e))?;
-        let at = time::iso_now();
-        let mut st = derive(&self.product, &self.id, &bytes, time::epoch_secs())?;
-        let from = st.at;
-        st.apply(ev, by, &at).map_err(RunError::Refused)?;
-        let mut body = ev.body();
-        if let Event::Moved { .. } = ev {
-            body.insert("from".into(), st.name_of(from).into());
+        let mut st = replay(&self.product, &self.id, &bytes)?;
+        // The log's times never go back: a clock behind the log's last
+        // event writes that event's time.
+        let mut at = time::iso_now();
+        if let (Some(now), Some(last)) = (time::parse_iso(&at), time::parse_iso(&st.updated_at)) {
+            if now < last {
+                at.clone_from(&st.updated_at);
+            }
         }
-        let seq = st.last_seq + 1;
+        let now = time::parse_iso(&at).unwrap_or_else(time::epoch_secs);
+        let mut view = st.clone();
+        view.settle(now);
+        let events = decide(&view)?;
         let mut out = String::new();
-        if bytes.last().is_some_and(|b| *b != b'\n') {
-            // a line torn by a crash ends here, so this one starts whole
+        if !events.is_empty() && bytes.last().is_some_and(|b| *b != b'\n') {
+            // a line torn by a crash ends here, so the first one starts whole
             out.push('\n');
         }
-        out.push_str(&line(seq, &at, by, ev.name(), &body));
-        f.write_all(out.as_bytes())
-            .map_err(|e| io_err("append to", &path, &e))?;
-        Ok(seq)
+        let n = events.len();
+        for (i, ev) in events.iter().enumerate() {
+            let from = st.at;
+            st.take(ev, by, &at).map_err(|why| {
+                RunError::Refused(if n == 1 {
+                    why
+                } else {
+                    format!("event {} of {n} ({}): {why}", i + 1, ev.name())
+                })
+            })?;
+            let mut body = ev.body();
+            if let Event::Moved { .. } = ev {
+                body.insert("from".into(), st.name_of(from).into());
+            }
+            out.push_str(&line(st.last_seq, &at, by, ev.name(), &body));
+        }
+        if n > 0 {
+            f.write_all(out.as_bytes())
+                .map_err(|e| io_err("append to", &path, &e))?;
+        }
+        st.settle(now);
+        let seq = st.last_seq;
+        Ok((st, seq))
     }
 }
 
@@ -1111,11 +1448,13 @@ fn envelope(l: &str) -> Result<Line, String> {
     })
 }
 
-/// The state a run's log gives. A last line with no newline is a line
-/// still being written, and is left out; any other line that is not an
-/// event that fits is a problem, and the state is derived from the rest.
-/// `now` (epoch seconds) is when a running round's active time counts up to.
-fn derive(product: &str, id: &str, bytes: &[u8], now: i64) -> Result<RunState, RunError> {
+/// The state a run's log gives, before a running round's time is counted
+/// ([`RunState::settle`]). A last line with no newline is a line still
+/// being written, and is left out. Any other line is applied only when it
+/// is the next event: its seq one more than the last event's, its `at` not
+/// before that event's, and the event fitting the state. Every line that is
+/// not is a problem, and the state is derived from the rest.
+fn replay(product: &str, id: &str, bytes: &[u8]) -> Result<RunState, RunError> {
     let text = String::from_utf8_lossy(bytes);
     let complete = text.ends_with('\n');
     let lines: Vec<&str> = text.lines().collect();
@@ -1146,26 +1485,38 @@ fn derive(product: &str, id: &str, bytes: &[u8], now: i64) -> Result<RunState, R
                     "run {id} of {product}: its first event is {event}, not run_created"
                 )));
             }
-            st = Some(created(product, id, seq, &at, &by, &body)?);
+            if seq != 1 {
+                return Err(RunError::Unreadable(format!(
+                    "run {id} of {product}: its run_created is seq {seq}, not 1"
+                )));
+            }
+            st = Some(created(product, id, &at, &by, &body)?);
             continue;
         };
-        s.last_seq = s.last_seq.max(seq);
-        match Event::parse(&event, &body).and_then(|ev| s.apply(&ev, &by, &at)) {
-            Ok(()) => {
-                s.events += 1;
-                s.updated_at = at;
+        let place = format!("line {} (seq {seq})", n + 1);
+        if seq != s.last_seq + 1 {
+            problems.push(format!(
+                "{place}: its seq should be {}, one more than the event before it",
+                s.last_seq + 1
+            ));
+            continue;
+        }
+        if let (Some(t), Some(before)) = (time::parse_iso(&at), time::parse_iso(&s.updated_at)) {
+            if t < before {
+                problems.push(format!(
+                    "{place}: its at, {at}, is before the event before it ({}): a log's times never go back",
+                    s.updated_at
+                ));
+                continue;
             }
-            Err(why) => problems.push(format!("line {} (seq {seq}): {why}", n + 1)),
+        }
+        if let Err(why) = Event::parse(&event, &body).and_then(|ev| s.take(&ev, &by, &at)) {
+            problems.push(format!("{place}: {why}"));
         }
     }
     let mut st = st.ok_or_else(|| {
         RunError::Unreadable(format!("run {id} of {product}: its log holds no event"))
     })?;
-    for s in &mut st.steps {
-        if let Some(a) = s.running_since {
-            s.active_secs += (now - a).max(0);
-        }
-    }
     st.problems = problems;
     Ok(st)
 }
@@ -1174,7 +1525,6 @@ fn derive(product: &str, id: &str, bytes: &[u8], now: i64) -> Result<RunState, R
 fn created(
     product: &str,
     id: &str,
-    seq: u64,
     at: &str,
     by: &str,
     body: &Map<String, Value>,
@@ -1232,12 +1582,15 @@ fn created(
         created_by: by.to_string(),
         updated_at: at.to_string(),
         events: 1,
-        last_seq: seq,
+        last_seq: 1,
         at: Position::Step(0),
         steps,
         moves: Vec::new(),
+        decisions: Vec::new(),
         costs: Vec::new(),
         problems: Vec::new(),
+        ended_here: false,
+        decided: None,
     })
 }
 

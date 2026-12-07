@@ -274,7 +274,15 @@ fn an_event_that_does_not_fit_the_run_is_refused_and_nothing_is_written() {
         moved("land", Some(0)),
         "review's next[0] goes to implement, not land",
     );
-    run.append("steward", &moved("done", None)).unwrap();
+    drive(
+        &run,
+        &[
+            moved("land", None),
+            started("land"),
+            returned("land", json!({"merged_sha": HEAD2})),
+            moved("done", None),
+        ],
+    );
     refused(
         started("land"),
         "the run is done: only a verdict or a cost can still be recorded",
@@ -284,6 +292,373 @@ fn an_event_that_does_not_fit_the_run_is_refused_and_nothing_is_written() {
     let st = run.state().unwrap();
     assert_eq!(st.status(), "done");
     assert!(st.problems.is_empty(), "{:?}", st.problems);
+}
+
+/// Appends each of `events`, as the steward.
+fn drive(run: &Run, events: &[Event]) {
+    for ev in events {
+        run.append("steward", ev)
+            .unwrap_or_else(|e| panic!("{ev:?}: {e}"));
+    }
+}
+
+/// `ev`, written by `by`, is refused with a reason holding `needle`, and
+/// the log is as it was.
+fn refused_by(run: &Run, by: &str, ev: Event, needle: &str) {
+    let before = std::fs::read(run.events_path()).unwrap();
+    match run.append(by, &ev) {
+        Err(RunError::Refused(why)) => assert!(why.contains(needle), "{why}"),
+        other => panic!("{ev:?} was not refused: {other:?}"),
+    }
+    assert_eq!(std::fs::read(run.events_path()).unwrap(), before);
+}
+
+fn moved_for(to: &str, reason: &str) -> Event {
+    Event::Moved {
+        to: to.into(),
+        rule: None,
+        reason: Some(reason.into()),
+    }
+}
+
+fn decided(to: &str) -> Event {
+    Event::Decided {
+        to: to.into(),
+        note: Some("go on".into()),
+    }
+}
+
+/// A run at review, which has just returned `verdict`.
+fn at_review(ws: &Path, verdict: &str) -> Run {
+    let run = new_run(ws);
+    drive(
+        &run,
+        &[
+            started("intake"),
+            returned("intake", json!({"task": "x", "acceptance_criteria": []})),
+            moved("implement", None),
+            started("implement"),
+            returned("implement", json!({"pr": "widget#7", "head": HEAD1})),
+            moved("review", None),
+            started("review"),
+            returned("review", json!({"verdict": verdict})),
+        ],
+    );
+    run
+}
+
+#[test]
+fn a_run_moves_by_the_first_rule_that_holds_else_to_the_next_step_in_the_file() {
+    let ws = Ws::new("moves");
+    // review approved: no rule holds, so the run goes on to land, and only there
+    let run = at_review(&ws.0, "approved");
+    let r = |ev, needle| refused_by(&run, "steward", ev, needle);
+    r(
+        moved("done", None),
+        "review goes on to land, the next step in the file (done after the last), not done",
+    );
+    r(moved("intake", None), "review goes on to land");
+    r(
+        moved("implement", Some(0)),
+        "review's next[0] (verdict=changes) does not hold: review returned verdict: \"approved\"",
+    );
+    r(
+        moved_for("land", "a limit"),
+        "a move for the engine's own reason goes to ask or park, not land",
+    );
+    // a step runs again only once the run has moved back to it
+    r(
+        started("review"),
+        "review has returned here: the run moves - back to it, by a rule - before it runs again",
+    );
+    r(
+        Event::Skipped {
+            step: "review".into(),
+            reason: "x".into(),
+        },
+        "review has returned here",
+    );
+    run.append("steward", &moved("land", None)).unwrap();
+
+    // review asked for changes: next[0] holds, so the run goes back by it
+    let run = at_review(&ws.0, "changes");
+    let r = |ev, needle| refused_by(&run, "steward", ev, needle);
+    r(
+        moved("land", None),
+        "review's next[0] (verdict=changes) holds for what review returned: the run moves by it, to implement",
+    );
+    run.append("steward", &moved("implement", Some(0))).unwrap();
+    // back at implement, whose last round returned: it has not run since
+    r(
+        moved("review", None),
+        "implement has not run since the run got to it",
+    );
+    drive(&run, &[started("implement")]);
+    r(moved("review", None), "implement is still running");
+
+    // the engine's own reason (a limit) moves the run to ask or park, rule or not
+    let run = at_review(&ws.0, "changes");
+    run.append(
+        "steward",
+        &moved_for("ask", "implement has had its 3 rounds"),
+    )
+    .unwrap();
+    let st = run.state().unwrap();
+    assert_eq!(st.status(), "waiting");
+    assert_eq!(
+        st.moves.last().unwrap().reason.as_deref(),
+        Some("implement has had its 3 rounds")
+    );
+}
+
+#[test]
+fn a_failed_step_moves_the_run_only_to_its_unmatched() {
+    let ws = Ws::new("failed");
+    let run = new_run(&ws.0);
+    drive(
+        &run,
+        &[
+            started("intake"),
+            Event::Failed {
+                step: "intake".into(),
+                reason: "the ask is not clear".into(),
+            },
+        ],
+    );
+    let r = |ev, needle| refused_by(&run, "steward", ev, needle);
+    // intake's unmatched is the default, park
+    r(
+        moved("implement", None),
+        "intake failed, so the run goes to its unmatched, park, not implement",
+    );
+    r(
+        moved_for("ask", "a limit"),
+        "intake failed, so the run goes to its unmatched, park, not ask",
+    );
+    r(moved("done", None), "its unmatched, park, not done");
+    run.append("steward", &moved("park", None)).unwrap();
+    assert_eq!(run.state().unwrap().status(), "parked");
+}
+
+#[test]
+fn a_run_leaves_ask_or_park_only_where_the_owners_decision_sends_it() {
+    let ws = Ws::new("decide");
+    let run = at_review(&ws.0, "changes");
+    refused_by(
+        &run,
+        "owner",
+        decided("implement"),
+        "the run is at review: the owner decides where a run goes while it waits on the owner's card (ask) or is parked (park)",
+    );
+    run.append(
+        "steward",
+        &moved_for("park", "implement has had its 3 rounds"),
+    )
+    .unwrap();
+    let r = |by, ev, needle| refused_by(&run, by, ev, needle);
+    r(
+        "steward",
+        moved("implement", None),
+        "the run is parked with the product agent: it moves on only where the owner's decision (a decided event) sends it, and the owner has not decided",
+    );
+    r(
+        "steward",
+        moved("implement", Some(0)),
+        "the run is at park, which has no next rules",
+    );
+    r(
+        "steward",
+        decided("implement"),
+        "a decision is the owner's: it is written by owner, not steward",
+    );
+    r(
+        "owner",
+        decided("ask"),
+        "a decision sends the run to a step or done, not ask",
+    );
+    r("owner", decided("nowhere"), "\"nowhere\" is not a step");
+    run.append("owner", &decided("land")).unwrap();
+    // a later decision, before the move, replaces it
+    run.append("owner", &decided("implement")).unwrap();
+    r(
+        "steward",
+        moved("land", None),
+        "the owner decided implement, not land",
+    );
+    run.append("steward", &moved("implement", None)).unwrap();
+    // the decision is spent by the move it made
+    drive(&run, &[started("implement")]);
+    let st = run.state().unwrap();
+    assert!(st.problems.is_empty(), "{:?}", st.problems);
+    assert_eq!(st.at, Position::Step(1));
+    assert_eq!(st.decisions.len(), 2);
+    assert_eq!(st.decisions[1].taken_at, Position::Park);
+    assert_eq!(st.decisions[1].to, Position::Step(1));
+    let j = st.to_json();
+    assert_eq!(j["decisions"][1]["to"], "implement");
+    assert_eq!(
+        j["moves"].as_array().unwrap().last().unwrap()["from"],
+        "park"
+    );
+}
+
+/// Appends `line` to the run's log as it is, one line, by hand.
+fn raw(run: &Run, line: Value) {
+    let mut f = std::fs::OpenOptions::new()
+        .append(true)
+        .open(run.events_path())
+        .unwrap();
+    std::io::Write::write_all(&mut f, format!("{line}\n").as_bytes()).unwrap();
+}
+
+fn raw_cost(seq: u64, at: &str, usd: f64) -> Value {
+    json!({"seq": seq, "at": at, "by": "someone", "event": "cost", "usd": usd})
+}
+
+#[test]
+fn a_line_whose_seq_is_not_the_next_is_a_problem_and_is_not_applied() {
+    let ws = Ws::new("seq");
+    let run = new_run(&ws.0);
+    let at = run.state().unwrap().created_at;
+    drive(&run, &[started("intake")]);
+    // a duplicate of seq 2, a gap to 5, then 4 and 3 out of order
+    raw(&run, raw_cost(2, &at, 1.0));
+    raw(&run, raw_cost(5, &at, 2.0));
+    raw(&run, raw_cost(4, &at, 4.0));
+    raw(&run, raw_cost(3, &at, 8.0));
+    let st = run.state().unwrap();
+    assert_eq!(
+        st.problems,
+        [
+            "line 3 (seq 2): its seq should be 3, one more than the event before it",
+            "line 4 (seq 5): its seq should be 3, one more than the event before it",
+            "line 5 (seq 4): its seq should be 3, one more than the event before it",
+        ]
+    );
+    // only seq 3, the next event, is applied
+    assert_eq!(st.cost_usd(), 8.0);
+    assert_eq!((st.events, st.last_seq), (3, 3));
+    // and the next write follows the last event applied
+    assert_eq!(run.append("steward", &cost(None, 0.5)).unwrap(), 4);
+    assert_eq!(run.state().unwrap().cost_usd(), 8.5);
+}
+
+#[test]
+fn a_line_whose_at_goes_back_is_a_problem_and_is_not_applied() {
+    let ws = Ws::new("at");
+    let run = new_run(&ws.0);
+    raw(&run, raw_cost(2, "2026-01-01T00:00:00+00:00", 1.0));
+    let st = run.state().unwrap();
+    assert_eq!(st.problems.len(), 1, "{:?}", st.problems);
+    assert!(
+        st.problems[0].starts_with(
+            "line 2 (seq 2): its at, 2026-01-01T00:00:00+00:00, is before the event before it"
+        ),
+        "{:?}",
+        st.problems
+    );
+    assert_eq!(st.cost_usd(), 0.0);
+    // a writer's own times never go back
+    raw(&run, raw_cost(2, "2099-01-01T00:00:00+00:00", 1.0));
+    run.append("steward", &cost(None, 2.0)).unwrap();
+    let st = run.state().unwrap();
+    assert_eq!(st.cost_usd(), 3.0);
+    assert_eq!(st.updated_at, "2099-01-01T00:00:00+00:00");
+    assert_eq!(st.problems.len(), 1, "{:?}", st.problems);
+}
+
+#[test]
+fn an_update_writes_all_its_events_in_one_write_or_none() {
+    let ws = Ws::new("update");
+    let run = new_run(&ws.0);
+    let before = std::fs::read(run.events_path()).unwrap();
+    // the second event does not fit the state the first leaves: nothing is written
+    match run.update("steward", |st| {
+        assert_eq!(st.at, Position::Step(0));
+        Ok::<_, RunError>(vec![started("intake"), started("review")])
+    }) {
+        Err(RunError::Refused(why)) => assert_eq!(
+            why,
+            "event 2 of 2 (step_started): the run is at intake, not review: a step starts only where the run is (it moves there first)"
+        ),
+        other => panic!("{other:?}"),
+    }
+    assert_eq!(std::fs::read(run.events_path()).unwrap(), before);
+    // what decide refuses is its own error, and nothing is written
+    let mine = run.update("steward", |_| Err(RunError::Busy("not now".into())));
+    assert!(matches!(mine, Err(RunError::Busy(s)) if s == "not now"));
+    assert_eq!(std::fs::read(run.events_path()).unwrap(), before);
+
+    let (st, seq) = run
+        .update("steward", |_| {
+            Ok::<_, RunError>(vec![
+                started("intake"),
+                returned("intake", json!({"task": "x", "acceptance_criteria": []})),
+                moved("implement", None),
+            ])
+        })
+        .unwrap();
+    assert_eq!(seq, 4);
+    assert_eq!(st.at, Position::Step(1));
+    let after = std::fs::read(run.events_path()).unwrap();
+    assert!(after.starts_with(&before));
+    assert_eq!(
+        after[before.len()..]
+            .iter()
+            .filter(|b| **b == b'\n')
+            .count(),
+        3
+    );
+    assert_eq!(run.state().unwrap().at, Position::Step(1));
+    // nothing to write writes nothing
+    let (_, seq) = run
+        .update("steward", |_| Ok::<_, RunError>(Vec::new()))
+        .unwrap();
+    assert_eq!(seq, 4);
+    assert_eq!(std::fs::read(run.events_path()).unwrap(), after);
+}
+
+#[test]
+fn two_updates_at_once_each_see_the_others_events() {
+    const EACH: usize = 15;
+    let ws = Ws::new("lost");
+    let run = new_run(&ws.0);
+    let go = std::sync::Arc::new(std::sync::Barrier::new(2));
+    let threads: Vec<_> = (0..2)
+        .map(|w| {
+            let (run, go) = (run.clone(), go.clone());
+            std::thread::spawn(move || {
+                go.wait();
+                for _ in 0..EACH {
+                    run.update(&format!("w{w}"), |st| {
+                        // decide slowly, so an update that did not hold the
+                        // lock across deciding and writing would lose one
+                        let seen = st.costs.len();
+                        std::thread::sleep(Duration::from_millis(3));
+                        Ok::<_, RunError>(vec![Event::Cost {
+                            step: None,
+                            usd: 1.0,
+                            note: Some(seen.to_string()),
+                        }])
+                    })
+                    .unwrap();
+                }
+            })
+        })
+        .collect();
+    for t in threads {
+        t.join().unwrap();
+    }
+    let st = run.state().unwrap();
+    assert!(st.problems.is_empty(), "{:?}", st.problems);
+    // each update saw every cost written before it, the other writer's too
+    let seen: Vec<usize> = st
+        .costs
+        .iter()
+        .map(|c| c.note.as_deref().unwrap().parse().unwrap())
+        .collect();
+    assert_eq!(seen, (0..2 * EACH).collect::<Vec<_>>());
+    assert!(st.costs.iter().any(|c| c.by == "w0") && st.costs.iter().any(|c| c.by == "w1"));
 }
 
 #[test]

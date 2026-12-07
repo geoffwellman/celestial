@@ -25,7 +25,7 @@ mod ty;
 pub use check::{check, Problem};
 pub use model::*;
 pub use run::{
-    is_run_id, runs_dir, CostEntry, Event, Move, Position, Run, RunError, RunState, StepState,
-    StepStatus, Verdict, EVENTS,
+    is_run_id, runs_dir, CostEntry, Event, Move, OwnerDecision, Position, Run, RunError, RunState,
+    StepState, StepStatus, Verdict, EVENTS,
 };
 pub use ty::Ty;
