@@ -220,7 +220,7 @@ test_prefs_guard_matcher_reaches_rea_tools_and_replaces_the_old_matcher() {
   jq -n --arg c "bash $T/installed/tools/hooks/orchestrator-guard.sh" \
     '{hooks: {PreToolUse: [{matcher: "Bash|Edit|Write|MultiEdit|NotebookEdit", hooks: [{type: "command", command: $c, timeout: 10}]}]}}' > "$s"
   HOME="$T/home" PATH="$T/installed/bin:$PATH" link_claude_prefs >/dev/null
-  assert_eq "$(jq -c '.hooks.PreToolUse' "$s")" "[$(_cp_guard_entry "$T/installed" | jq -c .)]" || { rm -rf "$T"; return 1; }
+  assert_eq "$(jq -cS '.hooks.PreToolUse' "$s")" "[$(_cp_guard_entry "$T/installed")]" || { rm -rf "$T"; return 1; }
   rm -rf "$T"
 }
 # Only our exact shape is ours: another project's guard, ours with extra args,
