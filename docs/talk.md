@@ -51,26 +51,40 @@ product, they also include `<ws>/.cel/pages/` and `<ws>/.cel/specs/`.
 ## Who started a talk
 
 Only a talk the owner starts on the dashboard reaches the lead. The server
-decides this once, when it grants the talk, from the request itself, never
-from anything the page or the model says later. A talk counts as the owner's
-when the request carries the page's control token (the CSRF check every
-dashboard write passes), the `Sec-Fetch-Site: same-origin` and
-`Sec-Fetch-Mode: cors` headers a browser sets on the page's own fetch, and a
-browser's user agent that is not a headless one.
+decides this once, when it grants the talk, from the grant request itself,
+never from anything the page or the model says later. A talk counts as the
+owner's only when all of these hold:
+
+- the request carries the page's control token (the CSRF check every
+  dashboard write passes);
+- it has the `Sec-Fetch-Site: same-origin` and `Sec-Fetch-Mode: cors`
+  headers a browser sets on the page's own fetch;
+- its user agent is a browser's, and not a headless one (`HeadlessChrome`,
+  `Headless`, curl, node, python and the like);
+- the page says, in the grant, that `navigator.webdriver` is `false`, and
+  that the page had been clicked by hand when Start was pressed
+  (`navigator.userActivation.hasBeenActive`). A hint that is missing counts
+  as automation, never as the owner.
 
 Anything else is a **test talk**: a request asking for one
 (`"test": true`), a dashboard started with `CEL_TALK_TEST=1`, curl, a
-script, or a headless browser. A test talk runs the same way, but its
+script, a headless browser, a browser driven by WebDriver, Playwright or
+Puppeteer (they set `navigator.webdriver`), a page nobody clicked, or a
+grant without the page's hints. A test talk runs the same way, but its
 transcript is labelled `Test`, it is kept under
 `~/.local/share/cel/talk/tests/`, and no lead ever hears of it: no inbox
 message, nothing in the lead's folder. The Talk screen says so when one
 starts.
 
-This keeps honest automation (tests, agents checking the screen) out of a
-lead's inbox. It does not stop an agent that sets out to pose as the owner:
-any process running as the same user can read the control token and send
-any header it likes. The dashboard is a single-user control surface, and
-same-user processes are trusted the same way everywhere else on the box
+What this catches is honest automation: tests, agents checking the screen,
+and ordinary driven browsers, headed or headless, Chrome, Firefox or WebKit,
+even with an owner-like user agent. What it does not catch is a process that
+sets out to pose as the owner. Every check above is something the caller
+says about itself: any process running as the same user can read the
+control token from `/api/session`, send any header and user agent, and put
+`"webdriver": false, "activated": true` in the body, or drive a browser with
+the automation flags hidden. The dashboard is a single-user control surface,
+and same-user processes are trusted the same way everywhere else on the box
 (see the control-surface note in [what-lives-where.md](what-lives-where.md)).
 
 ## The key
@@ -95,12 +109,31 @@ saying what to fix.
 
 ## Spend
 
-Spend is counted when a talk starts, against a monthly cap. A talk is counted
-at its full minutes, then settled to the minutes it actually ran (by the
-server's clock, at least one) when it ends. A connection check counts as two
-minutes. The month is the calendar month in UTC. Past the cap, Talk is
-refused with one line saying the month's spend, the cap and the day it
-resets.
+Spend is counted against a monthly cap. A talk is counted at its full
+minutes when it is granted: the cap check and that reservation are one step
+under a lock on the ledger, taken before Google is asked for the token, so
+grants asked at the same moment (from one dashboard or several) cannot all
+pass a cap that fits one. If Google refuses the token, the reservation is
+refunded.
+
+When a talk ends, it is settled to the minutes it ran by the server's clock
+(at least one). The refund waits while the talk's token could still open a
+voice session (its first minute): an End in that minute is settled once the
+minute has passed.
+
+A talk that never reaches End (the tab was killed, the browser crashed, the
+connection went) is settled by a sweep, which runs on every Talk status read
+and grant and once a minute in the server. A minute after the talk's minutes
+are up, it is ended and counted to two minutes past the last time the server
+heard from its page, at most its minutes. The page says it is alive every
+30 seconds while a talk is live, and every tool call counts too. The server
+never sees the voice session itself, so this is what it can show, not a
+meter: a talk whose tab died at once is counted as two minutes, and a talk
+whose page kept beating is counted in full.
+
+A connection check counts as two minutes, reserved the same way. The month
+is the calendar month in UTC. Past the cap, Talk is refused with one line
+saying the month's spend, the cap and the day it resets.
 
 The rate is Gemini 4 Live's audio rate from Google's pricing page,
 <https://ai.google.dev/gemini-api/docs/pricing>, read 2026-12-07: audio in
@@ -108,8 +141,8 @@ USD 0.005 a minute plus audio out USD 0.018 a minute, so USD 0.023 for each
 minute of talk. Text the model reads (the system prompt, tool results) is
 billed by Google per token on top of that and is not in the figure.
 
-The ledger is `~/.local/share/cel/talk/spend.jsonl` (one line per start,
-settle and check). Each talk is a small file in
+The ledger is `~/.local/share/cel/talk/spend.jsonl` (one line per grant,
+refund, settle and check). Each talk is a small file in
 `~/.local/share/cel/talk/sessions/`.
 
 ## Box config
@@ -138,6 +171,12 @@ When a talk ends:
   rest in the file) and how to answer.
 - If nothing was said and nothing was drafted, nothing is sent.
 
+A talk is marked ended before it is handed over, so a second End (another
+tab, a retry) sends nothing, and a draft the voice makes after the end is
+not kept. An owner's talk that never reached End is handed over once by the
+sweep (see Spend), with its drafts and the transcript as the page last sent
+it (with each alive beat), and the message and file say it ended without End.
+
 The lead answers with `cel talk reply <id> --file answer.md` (or `--text`).
 Only the product's lead seat may, as for `cel backlog add`, and only for a
 talk of its own product. The answer is kept beside the transcript as
@@ -156,6 +195,18 @@ serve it over HTTPS on the tailnet and trust that origin:
 tailscale serve --bg --https=8770 http://<tailnet-ip>:7770
 ```
 
+Never serve the dashboard on `--https=443` or on any other port Funnel can
+publish (443, 8443 and 10000). Those are the ports `tailscale funnel` opens
+to the internet, so the dashboard would be one command, or one mistaken
+config, from public. Then check that nothing is funnelled:
+
+```sh
+tailscale funnel status
+```
+
+It must not list the dashboard's port. Use `tailscale serve`, never
+`tailscale funnel`, for the dashboard.
+
 Then add the origin to the dashboard's environment, for example in a
 workspace's `env.local`, and restart it:
 
@@ -163,8 +214,13 @@ workspace's `env.local`, and restart it:
 CEL_DASH_TRUSTED_ORIGINS=https://<box>.<tailnet>.ts.net:8770
 ```
 
-Use `tailscale serve`, not `tailscale funnel`: the dashboard is a private
-control surface and must stay on the tailnet.
+It should hold exactly that one origin: the tailnet `https://` origin with
+its port, and nothing else (no public name, no `http://` twin, no
+wildcard). This matters because `GET /api/session` hands the dashboard's
+control token to any request whose `Host` is trusted, and that token is what
+every write needs, Talk included. The dashboard has no login: the network
+boundary is the control. Anyone who can reach a trusted origin can act as
+the owner, so a trusted origin must only be reachable on the tailnet.
 
 ## Other providers
 

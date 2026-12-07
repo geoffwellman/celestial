@@ -15,6 +15,9 @@ const WS_PATH = '/ws/google.ai.generativelanguage.v1beta.GenerativeService.BidiG
 export const GEMINI_USD_PER_MINUTE = 0.023;
 export const GEMINI_RATE_SOURCE = 'https://ai.google.dev/gemini-api/docs/pricing (Gemini 4 Live, audio in USD 0.005/min + audio out USD 0.018/min, read 2026-12-07)';
 
+// a minted token can open its session for this long after it is minted
+const START_MS = 60000;
+
 const CREDIT = /credit|prepay|billing|quota|exhausted|insufficient/i;
 const KEY = /api[_ ]?key|permission|unauthori[sz]ed|forbidden|invalid.*(key|token)/i;
 
@@ -62,7 +65,7 @@ export const createGemini = ({ key = () => process.env.GEMINI_API_KEY || '', bas
       res = await fetch(`${base()}/v1beta/auth_tokens`, {
         method: 'POST',
         headers: { 'content-type': 'application/json', 'x-goog-api-key': key() },
-        body: JSON.stringify({ uses: 1, expireTime: expiresAt, newSessionExpireTime: new Date(now + 60000).toISOString(), bidiGenerateContentSetup: setupOf(cfg) }),
+        body: JSON.stringify({ uses: 1, expireTime: expiresAt, newSessionExpireTime: new Date(now + START_MS).toISOString(), bidiGenerateContentSetup: setupOf(cfg) }),
         signal: AbortSignal.timeout(15000),
       });
     } catch (e) {
@@ -86,6 +89,7 @@ export const createGemini = ({ key = () => process.env.GEMINI_API_KEY || '', bas
     missingLine: 'Talk needs a Google Gemini key on this box: put GEMINI_API_KEY=... in a workspace\'s env.local, then run cel dash --restart.',
     usdPerMinute: GEMINI_USD_PER_MINUTE,
     rateSource: GEMINI_RATE_SOURCE,
+    startMs: START_MS,
     explainClose,
     // the browser's half: where to connect and with what; never the key
     async grant(cfg, minutes) {

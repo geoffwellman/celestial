@@ -69,6 +69,8 @@ beforeEach(() => {
   sent.length = 0
   micStopped = 0
   Object.defineProperty(window, "isSecureContext", { value: true, configurable: true })
+  Object.defineProperty(navigator, "webdriver", { value: false, configurable: true })
+  Object.defineProperty(navigator, "userActivation", { value: { hasBeenActive: true, isActive: true }, configurable: true })
   PROVIDERS.fake = (_grant, ev) => {
     events = ev
     return { sendAudio: (pcm) => sent.push(pcm), close: () => ev.closed(1000, "") }
@@ -91,6 +93,7 @@ beforeEach(() => {
             responses: [{ id: "c1", name: "draft_item", response: { drafted: 1 } }],
             drafts: [{ title: "Magic link", why: "Passwords get lost.", criteria: ["A link signs in once"], at: "2026-12-07T10:01:00.000Z" }],
           })
+        if (url === "/api/talk/alive") return Response.json({ ok: true })
         if (url === "/api/talk/end")
           return Response.json({ ...talkStatus().products[0].talks[0], id: "feedbeef", reply: null, drafts: [{ title: "Magic link" }], line: null })
         throw new Error(`unexpected POST ${url}`)
@@ -138,7 +141,7 @@ test("a talk: the voice is heard, a draft is relayed through the server, and end
   const user = userEvent.setup()
   await user.click(await open())
   await waitFor(() => expect(events).not.toBeNull())
-  expect(posts[0]).toEqual({ url: "/api/talk/grant", body: { ws: "alpha", product: "widget" } })
+  expect(posts[0]).toEqual({ url: "/api/talk/grant", body: { ws: "alpha", product: "widget", webdriver: false, activated: true } })
   act(() => events!.ready())
   expect(screen.getByText("Listening: talking with widget-lead's voice")).toBeInTheDocument()
   act(() => {
@@ -187,6 +190,32 @@ test("a session the provider closes on the owner's problem ends the talk and sho
   expect(posts.at(-1)!.body.close).toEqual({ code: 1011, reason: "Your prepayment credits are depleted." })
   expect(await screen.findByText(line)).toBeInTheDocument()
   expect(screen.getByRole("region", { name: "After this talk" })).toHaveTextContent("Nothing was said, so nothing went to the lead.")
+})
+
+test("the page says whether a browser is driven and was clicked, and a missing hint reads as driven", async () => {
+  const user = userEvent.setup()
+  Object.defineProperty(navigator, "webdriver", { value: true, configurable: true })
+  Object.defineProperty(navigator, "userActivation", { value: undefined, configurable: true })
+  await user.click(await open())
+  await waitFor(() => expect(posts[0]?.body).toEqual({ ws: "alpha", product: "widget", webdriver: true, activated: false }))
+})
+
+test("a live talk tells the server every 30 s that the page is there, with what it has heard", async () => {
+  const every = vi.spyOn(window, "setInterval")
+  const stop = vi.spyOn(window, "clearInterval")
+  const user = userEvent.setup()
+  await user.click(await open())
+  await waitFor(() => expect(events).not.toBeNull())
+  const at = every.mock.calls.findIndex(([, ms]) => ms === 30000)
+  expect(at).toBeGreaterThanOrEqual(0)
+  act(() => events!.heard("owner", "Keep this."))
+  await act(async () => (every.mock.calls[at][0] as () => void)())
+  expect(posts.filter((p) => p.url === "/api/talk/alive")).toEqual([
+    { url: "/api/talk/alive", body: { session: "feedbeef", transcript: [{ who: "owner", text: "Keep this." }] } },
+  ])
+  await user.click(screen.getByRole("button", { name: "End talk" }))
+  await screen.findByRole("region", { name: "After this talk" })
+  expect(stop).toHaveBeenCalledWith(every.mock.results[at].value)
 })
 
 test("a talk the server marks as a test says it never reaches the lead", async () => {

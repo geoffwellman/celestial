@@ -26,6 +26,8 @@ const when = (at: string) => new Date(at).toLocaleString([], { day: "numeric", m
 const resetDay = (day: string) => new Date(`${day}T00:00:00Z`).toLocaleDateString([], { day: "numeric", month: "long", year: "numeric", timeZone: "UTC" })
 const TEST = "A test talk: the dashboard could not tell it came from you in a browser, so it stays here and never reaches the lead."
 const INSECURE = "Talk needs the microphone, which a browser opens only on an HTTPS page or on localhost. Open the dashboard over HTTPS to talk."
+// how often a live talk tells the server the page is still here
+const ALIVE_MS = 30000
 
 function checkLine(c: Check) {
   if (c.ok) return `Last connection check ${when(c.at)}: Google answered in ${((c.firstReplyMs ?? 0) / 1000).toFixed(1)} s${c.reply ? ` ("${c.reply.trim()}")` : ""}.`
@@ -95,6 +97,7 @@ export function Talk({ ws }: { ws: string }) {
   const heard = useRef<Line[]>([])
   const ending = useRef(false)
   const timer = useRef<ReturnType<typeof setTimeout> | undefined>(undefined)
+  const beat = useRef<ReturnType<typeof setInterval> | undefined>(undefined)
 
   const data = status.data
   const products = data?.products ?? []
@@ -104,6 +107,7 @@ export function Talk({ ws }: { ws: string }) {
 
   const stopAudio = () => {
     clearTimeout(timer.current)
+    clearInterval(beat.current)
     mic.current?.stop()
     mic.current = null
     live.current?.close()
@@ -150,6 +154,9 @@ export function Talk({ ws }: { ws: string }) {
 
   const start = async () => {
     if (!product) return
+    // read at the click: the server counts a talk as the owner's only when
+    // the page says it is not driven by automation and was clicked by hand
+    const hints = { webdriver: navigator.webdriver !== false, activated: navigator.userActivation?.hasBeenActive === true }
     setSaid(null)
     setEnded(null)
     setLines([])
@@ -165,7 +172,7 @@ export function Talk({ ws }: { ws: string }) {
       setSaid(`The microphone did not open (${error instanceof Error ? error.message : String(error)}). Allow it for this page, then try again.`)
       return
     }
-    const r = await post<Grant>("grant", { ws: product.ws, product: product.name })
+    const r = await post<Grant>("grant", { ws: product.ws, product: product.name, ...hints })
     if (!r.ok) {
       stopAudio()
       setPhase("idle")
@@ -193,6 +200,10 @@ export function Talk({ ws }: { ws: string }) {
       setSaid(`This talk reached its ${r.value.minutes} minutes and ended; start another to go on.`)
       void finish(null)
     }, r.value.minutes * 60000)
+    // the page is still here, with what it has heard: a talk whose tab is
+    // closed without End still reaches the lead (the server's sweep)
+    const session = r.value.session
+    beat.current = setInterval(() => void post("alive", { session, transcript: heard.current }), ALIVE_MS)
   }
 
   const check = async () => {

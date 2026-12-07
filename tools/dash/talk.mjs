@@ -9,6 +9,8 @@
 //   configured()        - whether its key is on this box; never the key
 //   missingLine         - what to do when it is not
 //   usdPerMinute, rateSource - the rate a granted minute is counted at, and where it came from
+//   startMs             - how long a granted session can still be OPENED
+//                         after its grant (the token's start window)
 //   grant(cfg, minutes) - mint a single-use, short-lived session for the
 //                         browser with cfg {model, voice, system, tools}
 //                         locked in it: { connect, expiresAt }
@@ -21,10 +23,50 @@
 // there: it relays each to POST /api/talk/tool, and every call is answered
 // HERE, for the product the session was granted for - never one the browser
 // or the model names. The voice model reads; it never writes the backlog.
-import { existsSync, mkdirSync, readFileSync, readdirSync, statSync, writeFileSync, appendFileSync, renameSync } from 'node:fs';
+//
+// SHARED STATE IS CHANGED UNDER A LOCK. Every dashboard on the box (one per
+// workspace) writes the same spend ledger and talk files, so a read that
+// decides a write - the cap check before a reservation, a session's draft
+// list, whether a talk has ended - happens with the write under one lock
+// file (withLock). The locked lines are synchronous, so no other request in
+// this process can run between them either; nothing awaits under a lock.
+import { existsSync, mkdirSync, readFileSync, readdirSync, statSync, writeFileSync, appendFileSync, renameSync, openSync, writeSync, closeSync, unlinkSync, rmSync } from 'node:fs';
 import { join } from 'node:path';
 import { randomBytes } from 'node:crypto';
 import { store } from './store.mjs';
+
+// A lock file held for a few synchronous lines; it names its holder's pid.
+// A holder that died inside them (or a pid since reused by this process) no
+// longer holds it; one being written for over ten seconds is abandoned.
+const NAP = new Int32Array(new SharedArrayBuffer(4));
+const living = (pid) => { try { process.kill(pid, 0); return true; } catch (e) { return e.code === 'EPERM'; } };
+export const withLock = (file, fn, waitMs = 5000) => {
+  const until = Date.now() + waitMs;
+  let fd;
+  for (;;) {
+    try { fd = openSync(file, 'wx', 0o600); break; } catch (e) {
+      if (e.code !== 'EEXIST') throw e;
+    }
+    let held = '';
+    try { held = readFileSync(file, 'utf8'); } catch { continue; }
+    const pid = Number(held);
+    let dead = pid > 0 ? pid === process.pid || !living(pid) : false;
+    if (!(pid > 0)) { try { dead = Date.now() - statSync(file).mtimeMs > 10000; } catch { continue; } }
+    if (dead) {
+      try { if (readFileSync(file, 'utf8') === held) unlinkSync(file); } catch { /* gone already */ }
+      continue;
+    }
+    if (Date.now() > until) throw Object.assign(new Error('Talk is busy on another request; try again.'), { code: 503 });
+    Atomics.wait(NAP, 0, 0, 5);
+  }
+  try {
+    writeSync(fd, String(process.pid));
+    return fn();
+  } finally {
+    closeSync(fd);
+    try { unlinkSync(file); } catch { /* removed by a breaker */ }
+  }
+};
 
 const ID = /^[0-9a-f]{8}$/;
 const ITEM = /^b\d{1,6}$/;
@@ -32,6 +74,14 @@ const PRODUCT = /^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$/;
 const DEFAULTS = { provider: 'gemini', monthly_cap_usd: 20, session_minutes: 10, model: 'gemini-4-live', voice: 'Kore' };
 const PAGE_MAX = 12000;
 const MAIL_TRANSCRIPT_MAX = 60000;
+// a talk's tools answer until a minute past its expiry; past that, a talk
+// nobody ended is swept (sweep, below)
+const GRACE_MS = 60000;
+// the page says it is alive every 30 s (and the browser may stretch a
+// timer in a background tab to a minute): a talk that never ended is
+// counted up to two minutes past the last time it was heard from
+const ALIVE_SLACK_MS = 120000;
+const iso = (t) => new Date(t).toISOString();
 
 const money = (usd) => `USD ${usd.toFixed(2)}`;
 const monthOf = (t) => new Date(t).toISOString().slice(0, 7);
@@ -104,7 +154,8 @@ export const createTalk = ({ run, CEL, CEL_ROOT, STATE_DIR, workspaces, openPrs,
     return c;
   };
 
-  // ---- spend: one line per grant, settle and check, counted per UTC month
+  // ---- spend: one line per grant (a reservation, written before the
+  // provider is asked), refund, settle and check, counted per UTC month
   const spendRows = () => { try { return store.jsonl(SPEND); } catch { return []; } };
   const spent = (t = now()) => {
     const m = monthOf(t);
@@ -123,6 +174,25 @@ export const createTalk = ({ run, CEL, CEL_ROOT, STATE_DIR, workspaces, openPrs,
     if (used + need <= c.cap + 1e-9) return null;
     return `Talk is off until ${dayText(resetOf(now()))}: this month's voice spend is ${money(used)} of its ${money(c.cap)} cap, and a talk can cost up to ${money(need)}.`;
   };
+  // The cap check and the reservation it allows, under the ledger's lock:
+  // N grants at once, from any dashboard, cannot all pass a cap that fits one.
+  const reserve = (c, need, row) => {
+    ensureDir(DIR);
+    return withLock(`${SPEND}.lock`, () => {
+      const over = capLine(c, need);
+      if (!over) record({ ...row, usd: need });
+      return over;
+    });
+  };
+  // A talk's spend, settled ONCE (the caller holds its session's lock) to
+  // the minutes it ran: at least one, at most the minutes granted.
+  const settle = (s, minutes) => {
+    const used = Math.min(s.minutes, Math.max(1, minutes));
+    const back = s.usd - used * (s.usd / s.minutes);
+    if (back > 1e-9) record({ kind: 'settle', session: s.id, ws: s.ws, product: s.product, provider: s.provider, minutes: used, usd: -back });
+    s.settled = { minutes: used, at: iso(now()) };
+    delete s.settleUsed;
+  };
 
   // ---- sessions: one small file each, so a restart mid-talk keeps it
   const sessionFile = (id) => join(SESSIONS, `${id}.json`);
@@ -136,6 +206,16 @@ export const createTalk = ({ run, CEL, CEL_ROOT, STATE_DIR, workspaces, openPrs,
     writeFileSync(tmp, JSON.stringify(s), { mode: 0o600 });
     renameSync(tmp, sessionFile(s.id));
   };
+  // read-modify-write of one talk under its own lock; fn gets the talk as it
+  // is on disk now (null if there is none) and saves what it changes
+  const update = (id, fn) => {
+    if (!ID.test(String(id || ''))) return fn(null);
+    ensureDir(SESSIONS);
+    return withLock(`${sessionFile(id)}.lock`, () => fn(load(id)));
+  };
+  const expired = (s, t = now()) => t > Date.parse(s.expires) + GRACE_MS;
+  const linesOf = (v) => (Array.isArray(v) ? v : []).slice(0, 4000)
+    .map((l) => ({ who: l && l.who === 'owner' ? 'owner' : 'model', text: String((l && l.text) || '').trim().slice(0, 4000) })).filter((l) => l.text);
   const recent = (ws, product, n = 5) => {
     let names = [];
     try { names = readdirSync(SESSIONS).filter((f) => /^[0-9a-f]{8}\.json$/.test(f)); } catch { return []; }
@@ -245,10 +325,18 @@ export const createTalk = ({ run, CEL, CEL_ROOT, STATE_DIR, workspaces, openPrs,
         const title = String(a.title || '').trim().slice(0, 200);
         const why = String(a.why || '').trim().slice(0, 4000);
         if (!title || !why) return { error: 'A draft needs a title and why it matters.' };
-        if (s.drafts.length >= 50) return { error: 'This talk already holds 50 drafts.' };
         const criteria = (Array.isArray(a.criteria) ? a.criteria : []).map((c) => String(c).trim().slice(0, 500)).filter(Boolean).slice(0, 20);
-        s.drafts.push({ title, why, criteria, at: new Date(now()).toISOString() });
-        return { drafted: s.drafts.length, note: 'Kept as a draft for the lead. Nothing was added to the backlog; the lead decides after the talk.' };
+        // onto the talk as it is on disk, under its lock: two calls at once
+        // both keep their draft, and a talk that has ended takes none
+        return update(s.id, (x) => {
+          if (!x || x.ended || expired(x)) return { error: 'This talk has ended, so the draft was not kept.' };
+          if (x.drafts.length >= 50) return { error: 'This talk already holds 50 drafts.' };
+          x.drafts.push({ title, why, criteria, at: iso(now()) });
+          x.seen = iso(now());
+          save(x);
+          s.drafts = x.drafts;
+          return { drafted: x.drafts.length, note: 'Kept as a draft for the lead. Nothing was added to the backlog; the lead decides after the talk.' };
+        });
       }
       default:
         return { error: `There is no tool called ${String(name).slice(0, 80)}.` };
@@ -265,7 +353,7 @@ export const createTalk = ({ run, CEL, CEL_ROOT, STATE_DIR, workspaces, openPrs,
     } catch { return null; }
   };
   const view = async (s) => ({
-    id: s.id, ws: s.ws, product: s.product, at: s.at, ended: s.ended || null, minutes: s.minutes,
+    id: s.id, ws: s.ws, product: s.product, at: s.at, ended: s.ended || null, unended: !!s.unended, minutes: s.minutes,
     test: s.who !== 'owner', drafts: s.drafts, sent: s.sent || null, file: s.file || null, reply: replyOf(s),
   });
 
@@ -273,14 +361,19 @@ export const createTalk = ({ run, CEL, CEL_ROOT, STATE_DIR, workspaces, openPrs,
   // anything the model or the page says later. The owner's talk is a
   // browser's request from the dashboard page: the control token (CSRF,
   // checked before this runs), the Sec-Fetch-* headers a browser sets on its
-  // own fetch, and a browser that is not headless. Anything else - a test
-  // (`test: true`), a scratch server (CEL_TALK_TEST=1), curl, a script, a
-  // headless browser - is a test talk, and a test talk never reaches a lead.
-  // An agent running as the same user can still forge all of it (it can read
-  // the token and set any header): this keeps honest automation out of the
+  // own fetch, a browser that is not headless, and the page's own word, sent
+  // with the grant, that navigator.webdriver is false and that the page had
+  // been clicked (navigator.userActivation.hasBeenActive) when Start was
+  // pressed. A hint that is missing counts as automation, never as the owner.
+  // Anything else - a test (`test: true`), a scratch server
+  // (CEL_TALK_TEST=1), curl, a script, a headless or driven browser - is a
+  // test talk, and a test talk never reaches a lead. An agent running as the
+  // same user can still forge all of it (it can read the token, set any
+  // header and send any hint): this keeps honest automation out of the
   // lead's inbox, it does not stop a hostile one (docs/talk.md).
   const whoStarted = (req, b) => {
     if (b.test === true || process.env.CEL_TALK_TEST === '1') return 'test';
+    if (b.webdriver !== false || b.activated !== true) return 'test';
     const h = req.headers || {};
     const ua = String(h['user-agent'] || '');
     if (h['sec-fetch-site'] !== 'same-origin' || h['sec-fetch-mode'] !== 'cors') return 'test';
@@ -299,7 +392,11 @@ export const createTalk = ({ run, CEL, CEL_ROOT, STATE_DIR, workspaces, openPrs,
     const dir = test ? join(DIR, 'tests') : join(wsOf(s.ws).wsdir, '.cel', 'products', s.product, 'lead', 'talks');
     ensureDir(dir);
     const file = join(dir, `${day}-${s.id}.md`);
-    const mins = Math.max(1, Math.round((now() - Date.parse(s.at)) / 60000));
+    // a talk nobody ended is counted to its settled minutes (sweep)
+    const mins = s.unended && s.settled ? s.settled.minutes : Math.max(1, Math.round((Date.parse(s.ended || iso(now())) - Date.parse(s.at)) / 60000));
+    const unended = s.unended
+      ? `It ended without End: the page stopped saying it was alive (a closed tab, a crash or a lost connection) and the talk ran out at ${s.expires}, so the transcript is what the page had sent by ${s.seen || s.at}.`
+      : null;
     const draftText = s.drafts.length ? s.drafts.map((d, i) => [
       `${i + 1}. ${d.title}`,
       `   Why: ${d.why}`,
@@ -309,12 +406,13 @@ export const createTalk = ({ run, CEL, CEL_ROOT, STATE_DIR, workspaces, openPrs,
     writeFileSync(file, [
       `# ${test ? 'TEST talk' : 'Talk'} ${s.id}: ${s.product}`, '',
       `Workspace ${s.ws}, ${new Date(s.at).toISOString()}, about ${mins} min, voice ${s.provider}, started by ${test ? 'a test, not the owner' : 'the owner on the dashboard'}.`, '',
+      ...(unended ? [unended, ''] : []),
       '## Drafts', '', draftText, '',
       '## Transcript', '', transcript, '',
     ].join('\n'), { mode: 0o600 });
     if (test) return { file, sent: null };
     const head = [
-      `TALK ${s.id}: the owner talked ${s.product} through by voice (about ${mins} min, ${s.drafts.length} draft${s.drafts.length === 1 ? '' : 's'}).`,
+      `TALK ${s.id}: the owner talked ${s.product} through by voice (about ${mins} min, ${s.drafts.length} draft${s.drafts.length === 1 ? '' : 's'}).${unended ? ` ${unended}` : ''}`,
       `Turn the drafts into proposed items, rank them, and answer the owner in plain English with what you added, where it ranks and what you left out: cel talk reply ${s.id} --file <answer.md>. It shows on his Talk screen beside this talk.`,
       '', 'Drafts:', draftText, '',
       `Transcript (kept at ${file}):`,
@@ -323,6 +421,62 @@ export const createTalk = ({ run, CEL, CEL_ROOT, STATE_DIR, workspaces, openPrs,
     const to = await alias(`${s.product}-lead`);
     const sent = await run(CEL(), ['inbox', 'send', to, `${head}\n${body}`, '--from', 'talk', '--workspace', s.ws, '--kind', 'owner'], 15000);
     return { file, sent: sent === null ? null : String(sent).trim() || 'sent' };
+  };
+  // A talk marked ended, then handed off: the second End (a retry, another
+  // tab, a sweep on another dashboard) found it ended under the lock and
+  // sends nothing. The handoff's result is patched in after.
+  const handOver = async (s, lines) => {
+    const out = await handoff(s, lines);
+    return update(s.id, (x) => {
+      if (!x) return s;
+      Object.assign(x, out, { handoff: 'done' });
+      save(x);
+      return x;
+    });
+  };
+
+  // ---- THE SWEEP, on every status read and grant (and once a minute from
+  // the server): talks the page never ended, and ends whose refund waited.
+  //  - An End that came while the talk's token could still open a session
+  //    (its start window) is refunded once that window has passed, to the
+  //    minutes counted at End.
+  //  - A talk nobody ended (the tab was killed, the browser crashed, the
+  //    network went) is ended a minute past its expiry. Its spend is settled
+  //    to what the server can show it ran: until two minutes past the last
+  //    time the page was heard from (a tool call, or its alive beat every
+  //    30 s), at most its minutes - the server never sees the voice session
+  //    itself. The owner's talk with drafts or a transcript (the page sends
+  //    what it has heard with each beat) is handed to the lead once, marked
+  //    as ended without End.
+  const sweep = async () => {
+    let names = [];
+    try { names = readdirSync(SESSIONS).filter((f) => /^[0-9a-f]{8}\.json$/.test(f)); } catch { return; }
+    for (const f of names) {
+      const peek = load(f.slice(0, 8));
+      if (!peek || peek.settled || (peek.ended && peek.settleUsed === undefined)) continue;
+      if (peek.ended ? now() < Date.parse(peek.startBy) : !expired(peek)) continue;
+      const owed = update(peek.id, (x) => {
+        if (!x || x.settled) return null;
+        if (x.ended) {
+          if (x.settleUsed === undefined || now() < Date.parse(x.startBy)) return null;
+          settle(x, x.settleUsed);
+          save(x);
+          return null;
+        }
+        if (!expired(x)) return null;
+        const at = Date.parse(x.at);
+        const heard = Math.max(at, Date.parse(x.seen || x.at));
+        x.ended = iso(now());
+        x.unended = true;
+        settle(x, Math.ceil((heard + ALIVE_SLACK_MS - at) / 60000));
+        const lines = x.transcript || [];
+        delete x.transcript;
+        x.handoff = lines.length || x.drafts.length ? 'pending' : null;
+        save(x);
+        return x.handoff ? { s: x, lines } : null;
+      });
+      if (owed) await handOver(owed.s, owed.lines);
+    }
   };
 
   const json = (res, code, v) => res.writeHead(code, { 'content-type': 'application/json', 'cache-control': 'no-store' }).end(JSON.stringify(v));
@@ -340,6 +494,7 @@ export const createTalk = ({ run, CEL, CEL_ROOT, STATE_DIR, workspaces, openPrs,
     const name = url.pathname.slice('/api/talk/'.length);
     const body = async (max) => { try { return (await readBody(req, max)) || {}; } catch { return null; } };
     if (req.method === 'GET' && name === 'status') {
+      await sweep();
       const c = await config();
       const want = url.searchParams.get('ws') || 'all';
       const list = [];
@@ -368,20 +523,26 @@ export const createTalk = ({ run, CEL, CEL_ROOT, STATE_DIR, workspaces, openPrs,
       if (!found) { refuse(res, 404, `There is no product ${String(b.product || '').slice(0, 64)} in ${String(b.ws || '').slice(0, 64)}.`); return true; }
       if (!found.p.lead) { refuse(res, 409, `${found.p.name} has no lead to hand a talk to: set lead: true on it in workspace.yaml and start it (cel agent start lead --product ${found.p.name}).`); return true; }
       if (!p.configured()) { refuse(res, 503, p.missingLine); return true; }
+      await sweep();
       const need = c.minutes * c.rate;
-      const over = capLine(c, need);
-      if (over) { refuse(res, 402, over); return true; }
       const id = randomBytes(4).toString('hex');
+      const s = { id, ws: found.w.name, product: found.p.name, repos: found.p.repos, provider: p.name, who: whoStarted(req, b), at: iso(now()), minutes: c.minutes, usd: need, expires: iso(now() + c.minutes * 60000), startBy: iso(now() + p.startMs), drafts: [] };
+      // the talk is counted BEFORE the provider is asked, under the ledger's
+      // lock, and refunded if no session comes of it
+      const over = reserve(c, need, { kind: 'grant', session: id, ws: s.ws, product: s.product, provider: p.name, minutes: c.minutes });
+      if (over) { refuse(res, 402, over); return true; }
+      save(s);
       let g;
       try {
         g = await p.grant({ model: c.model, voice: c.voice, system: systemFor(found.w.name, found.p.name), tools: TOOLS }, c.minutes);
       } catch (e) {
+        record({ kind: 'refund', session: id, ws: s.ws, product: s.product, provider: p.name, minutes: 0, usd: -need });
+        rmSync(sessionFile(id), { force: true });
         refuse(res, e.code || 502, e.message || 'The talk could not start. Try again.');
         return true;
       }
-      const s = { id, ws: found.w.name, product: found.p.name, repos: found.p.repos, provider: p.name, who: whoStarted(req, b), at: new Date(now()).toISOString(), minutes: c.minutes, usd: need, expires: g.expiresAt, drafts: [] };
-      save(s);
-      record({ kind: 'grant', session: id, ws: s.ws, product: s.product, provider: p.name, minutes: c.minutes, usd: need });
+      // the session can be opened from now until its start window closes
+      update(id, (x) => { if (x) { x.expires = g.expiresAt; x.startBy = iso(now() + p.startMs); save(x); } });
       json(res, 200, { session: id, test: s.who !== 'owner', provider: p.name, label: p.label, minutes: c.minutes, expires_at: g.expiresAt, connect: g.connect, budget: budget(c) });
       return true;
     }
@@ -390,45 +551,72 @@ export const createTalk = ({ run, CEL, CEL_ROOT, STATE_DIR, workspaces, openPrs,
       if (!b) { refuse(res, 400, 'invalid request body'); return true; }
       const s = load(b.session);
       if (!s) { refuse(res, 404, 'No such talk.'); return true; }
-      if (s.ended || now() > Date.parse(s.expires) + 60000) { refuse(res, 410, 'This talk has ended.'); return true; }
+      if (s.ended || expired(s)) { refuse(res, 410, 'This talk has ended.'); return true; }
       const calls = Array.isArray(b.calls) ? b.calls.slice(0, 20) : [];
       const responses = [];
       for (const call of calls) {
         const cname = String((call && call.name) || '');
         responses.push({ id: call && call.id !== undefined ? String(call.id).slice(0, 200) : undefined, name: cname, response: await tool(s, cname, call && call.args) });
       }
-      save(s);
-      json(res, 200, { responses, drafts: s.drafts });
+      // a tool call is a sign of life
+      const after = update(s.id, (x) => { if (x && !x.ended) { x.seen = iso(now()); save(x); } return x; });
+      json(res, 200, { responses, drafts: (after || s).drafts });
+      return true;
+    }
+    if (name === 'alive') {
+      // every 30 s while the talk is live: the page is still there, and what
+      // it has heard so far, for a talk that never reaches End (the sweep)
+      const b = await body(400000);
+      if (!b) { refuse(res, 400, 'invalid request body'); return true; }
+      const lines = linesOf(b.transcript);
+      const ok = update(b.session, (x) => {
+        if (!x) return null;
+        if (x.ended || expired(x)) return false;
+        x.seen = iso(now());
+        x.transcript = lines;
+        save(x);
+        return true;
+      });
+      if (ok === null) refuse(res, 404, 'No such talk.');
+      else if (!ok) refuse(res, 410, 'This talk has ended.');
+      else json(res, 200, { ok: true });
       return true;
     }
     if (name === 'end') {
       const b = await body(400000);
       if (!b) { refuse(res, 400, 'invalid request body'); return true; }
-      const s = load(b.session);
-      if (!s) { refuse(res, 404, 'No such talk.'); return true; }
       const close = b.close && typeof b.close === 'object' ? { code: Number(b.close.code) || null, reason: String(b.close.reason || '').slice(0, 300) } : null;
       const line = close ? p.explainClose(close.code, close.reason) : null;
-      if (s.ended) { json(res, 200, { ...(await view(s)), line }); return true; }
-      const lines = (Array.isArray(b.transcript) ? b.transcript : []).slice(0, 4000)
-        .map((l) => ({ who: l && l.who === 'owner' ? 'owner' : 'model', text: String((l && l.text) || '').trim().slice(0, 4000) })).filter((l) => l.text);
-      s.ended = new Date(now()).toISOString();
-      if (close) s.close = close;
-      // settle on the server's clock: the minutes since the grant, at most
-      // the minutes granted, at least one
-      const used = Math.min(s.minutes, Math.max(1, Math.ceil((now() - Date.parse(s.at)) / 60000)));
-      const back = s.usd - used * (s.usd / s.minutes);
-      if (back > 1e-9) record({ kind: 'settle', session: s.id, ws: s.ws, product: s.product, provider: s.provider, minutes: used, usd: -back });
-      if (lines.length || s.drafts.length) Object.assign(s, await handoff(s, lines));
-      save(s);
+      const sent = linesOf(b.transcript);
+      // ended and saved under the talk's lock BEFORE the handoff: a second
+      // End finds it ended and hands nothing over
+      const first = update(b.session, (x) => {
+        if (!x) return null;
+        if (x.ended) return { s: x, again: true };
+        const lines = sent.length ? sent : x.transcript || [];
+        x.ended = iso(now());
+        if (close) x.close = close;
+        // settled on the server's clock to the minutes since the grant - but
+        // not while the token could still open a session: then the refund
+        // waits for the sweep, once the start window has passed
+        const used = Math.ceil((now() - Date.parse(x.at)) / 60000);
+        if (now() >= Date.parse(x.startBy || x.expires)) settle(x, used);
+        else x.settleUsed = used;
+        delete x.transcript;
+        x.handoff = lines.length || x.drafts.length ? 'pending' : null;
+        save(x);
+        return { s: x, lines };
+      });
+      if (!first) { refuse(res, 404, 'No such talk.'); return true; }
+      const s = !first.again && first.s.handoff === 'pending' ? await handOver(first.s, first.lines) : first.s;
       json(res, 200, { ...(await view(s)), line });
       return true;
     }
     if (name === 'check') {
       if (!p.configured()) { refuse(res, 503, p.missingLine); return true; }
       const need = c.rate * 2;
-      const over = capLine(c, need);
+      const over = reserve(c, need, { kind: 'check', provider: p.name });
       if (over) { refuse(res, 402, over); return true; }
-      record({ kind: 'check', provider: p.name, usd: need });
       const r = await p.check({ model: c.model, voice: c.voice, system: 'You are checking that this voice connection works. Answer in a few words.', tools: [] });
       const kept = { at: new Date(now()).toISOString(), provider: p.name, model: c.model, ...r };
       ensureDir(DIR);
@@ -439,5 +627,5 @@ export const createTalk = ({ run, CEL, CEL_ROOT, STATE_DIR, workspaces, openPrs,
     res.writeHead(404).end('not found');
     return true;
   };
-  return { handle, tool, config };
+  return { handle, tool, config, sweep };
 };

@@ -678,6 +678,9 @@ const talk = createTalk({
   providers: { gemini: createGemini() },
   configFile: () => process.env.CEL_CONFIG_FILE || join(process.env.XDG_DATA_HOME || join(homedir(), '.local/share'), 'cel/config.yaml'),
 });
+// a talk the page never ended is settled and handed over even when no page
+// asks (talk.mjs, the sweep)
+setInterval(() => { talk.sweep().catch(() => {}); }, 60000).unref();
 
 // /api/state is served warm, like the v2 feeds: the last answer at once, a
 // refresh behind it past CEL_DASH_STATE_TTL_MS (default the page refresh, at
