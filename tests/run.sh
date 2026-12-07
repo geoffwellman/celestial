@@ -680,18 +680,26 @@ RESULTS="$TMPDIR/.results"; mkdir -p "$RESULTS"
 # main shell, in file order, so a parallel run reads exactly like a serial one.
 _run_file() { # <n> <file>
   local n="$1" f="$2" base t tout out rc limit_hit p=0 fl=0 k=0
-  local rep="$RESULTS/$n.out"
+  local rep="$RESULTS/$n.out" src="$RESULTS/$n.src"
   base="$(basename "$f")"
   CURRENT_GROUP=""
   trap '_kill_current_group; exit 143' TERM INT
   : > "$rep"
-  if ! err="$(_suite_spawn "$SUITE_LOCK_FD" bash -c "$PRELUDE; source '$f'" 2>&1)"; then
+  # NOTHING BEFORE THE TESTS IS WAITED ON WITHOUT END. The file is sourced
+  # twice before any test runs - to check it, then to list its tests - in a
+  # child whose output goes to a file, not a pipe: a process the file's top
+  # level leaves running would hold a pipe open, and the runner with it, long
+  # after that child is gone. A top level that never returns meets the same
+  # wall limit as a test.
+  if ! _suite_spawn "$SUITE_LOCK_FD" timeout -k 1 "$TEST_TIMEOUT" bash -c "$PRELUDE; source '$f'" > "$src" 2>&1; then
     printf '  \033[31mFAIL\033[0m %s (could not be sourced)\n%s\n' \
-      "$base" "$(printf '%s' "$err" | sed 's/^/       /')" >> "$rep"
+      "$base" "$(sed 's/^/       /' "$src")" >> "$rep"
     printf '0 1\n' > "$RESULTS/$n.count"; return 0
   fi
   local names
-  names="$(_suite_spawn "$SUITE_LOCK_FD" bash -c "$PRELUDE; source '$f'; declare -F | awk '{print \$3}' | grep '^test_'")"
+  _suite_spawn "$SUITE_LOCK_FD" timeout -k 1 "$TEST_TIMEOUT" \
+    bash -c "$PRELUDE; source '$f'; declare -F | awk '{print \$3}' | grep '^test_'" > "$src" 2>/dev/null
+  names="$(cat "$src")"; rm -f "$src"
   if [ -z "$names" ]; then
     printf '  \033[31mFAIL\033[0m %s (defines no test_ functions)\n' "$base" >> "$rep"
     printf '0 1\n' > "$RESULTS/$n.count"; return 0
@@ -889,6 +897,22 @@ else
       PID_OF[$i]=$!; RUNNERS+=("$!"); next=$((next+1))
     done
     progressed=0
+    # A RUNNER THAT DIES WITHOUT A RESULT IS A FAILED FILE, not one to wait
+    # for. On 2026-12-08 a suite held the box-wide lock 4h51m on a runner gone
+    # without its <n>.count (killed from outside), sleeping below forever. Its
+    # result is checked again once it is known dead: it may have written it on
+    # the way out.
+    for ((k=printed; k<next; k++)); do
+      i="${ORDER[$k]}"
+      [ ! -e "$RESULTS/$i.count" ] || continue
+      ! kill -0 "${PID_OF[$i]}" 2>/dev/null || continue
+      [ ! -e "$RESULTS/$i.count" ] || continue
+      rc=0; wait "${PID_OF[$i]}" 2>/dev/null || rc=$?
+      printf '  \033[31mFAIL\033[0m runner for %s exited without a result (exit %s)\n' \
+        "$(basename "${FILES[$i]}")" "$rc" >> "$RESULTS/$i.out"
+      # the tests it finished before it died still count as they ended
+      printf '%s %s\n' "$(grep -c '32mok' "$RESULTS/$i.out")" "$(grep -c '31mFAIL' "$RESULTS/$i.out")" > "$RESULTS/$i.count"
+    done
     while [ "$printed" -lt "$next" ] && [ -e "$RESULTS/${ORDER[$printed]}.count" ]; do
       i="${ORDER[$printed]}"
       wait "${PID_OF[$i]}" 2>/dev/null
