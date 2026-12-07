@@ -20,9 +20,15 @@
 //                         act on, else null
 //
 // The browser opens the session itself, so the model's tool calls arrive
-// there: it relays each to POST /api/talk/tool, and every call is answered
-// HERE, for the product the session was granted for - never one the browser
-// or the model names. The voice model reads; it never writes the backlog.
+// there: it relays each to POST /api/talk/tool, with what it has heard so
+// far, and every call is answered HERE, for the product the session was
+// granted for - never one the browser or the model names. The voice model
+// reads; it never writes the backlog, lands, merges or closes a PR, or starts
+// or stops an agent. Two things it does on the owner's word, and only in his
+// own talk (whoStarted): it records his answer to a decision card, by voice
+// (`cel decide answer --voice`), after reading the card and his option back
+// and hearing him say yes (propose_answer, then confirm_answer); and it
+// sends his spoken note to the product's lead or builder (send_note).
 //
 // SHARED STATE IS CHANGED UNDER A LOCK. Every dashboard on the box (one per
 // workspace) writes the same spend ledger and talk files, so a read that
@@ -32,7 +38,8 @@
 // this process can run between them either; nothing awaits under a lock.
 import { existsSync, mkdirSync, readFileSync, readdirSync, statSync, writeFileSync, appendFileSync, renameSync, openSync, writeSync, closeSync, unlinkSync, rmSync } from 'node:fs';
 import { join } from 'node:path';
-import { randomBytes } from 'node:crypto';
+import { randomBytes, timingSafeEqual } from 'node:crypto';
+import { checksOf } from './forge.mjs';
 import { store } from './store.mjs';
 
 // A lock file held for a few synchronous lines; it names its holder's pid.
@@ -83,6 +90,39 @@ const GRACE_MS = 60000;
 const ALIVE_SLACK_MS = 120000;
 const iso = (t) => new Date(t).toISOString();
 
+// ---- decisions by voice (docs/talk.md, "Decisions by voice")
+const DECISION = /^\d{10,25}$/;
+// a read-back is confirmed within two minutes, or read back again
+const PENDING_MS = 120000;
+const WHERE = "on the dashboard's Decisions screen (/decisions), in Focus Flow or from your shell";
+const DECIDE_FIRST_LINE = `This one is decide-first (backups, secrets and network rules, new personal data or legal wording), so it is never answered by voice: answer it ${WHERE}.`;
+const TODO_LINE = `This is a to-do, not a choice: mark it task, not for me or done ${WHERE}; a to-do is not answered by voice.`;
+const WORDS_LINE = `This card has no options to pick, and by voice only an option is recorded: answer it in words ${WHERE}.`;
+const TEST_LINE = "This is a test talk, not the owner's own: only his own talk on the dashboard answers a decision or sends a note. Nothing was recorded or sent.";
+// the owner's word after the read-back: a yes, and nothing that takes it back
+const YES = /\b(yes|yeah|yep|yup|correct|confirm|confirmed|go ahead|do it|record it|please do|that['’]?s right|that is right|sure)\b/i;
+const NO = /\b(no|nope|not|don['’]?t|wait|stop|cancel|hold on|wrong)\b/i;
+// a line as words: lower case, every run of other characters one space
+const plain = (t) => ` ${String(t || '').toLowerCase().replace(/[^a-z0-9]+/g, ' ').trim()} `;
+const NUMBER_WORDS = ['zero', 'one', 'two', 'three', 'four', 'five', 'six', 'seven', 'eight', 'nine', 'ten', 'eleven', 'twelve', 'thirteen', 'fourteen', 'fifteen', 'sixteen', 'seventeen', 'eighteen', 'nineteen', 'twenty'];
+// "option 2" or "option two" in a line: the numbers it names
+const optionsNamed = (t) => [...plain(t).matchAll(/ option ([a-z0-9]+)(?= )/g)]
+  .map((m) => (/^\d+$/.test(m[1]) ? Number(m[1]) : NUMBER_WORDS.indexOf(m[1]))).filter((n) => n >= 0);
+// WHAT A TOOL CALL CARRIES OF THE TRANSCRIPT: the last lines the page heard
+// (each cut to its last characters, where a read-back and a yes are), and
+// how many lines it has heard in all - so a long talk is never sent whole.
+const TAIL_LINES = 8;
+const TAIL_CHARS = 1500;
+// a talk sends at most five notes, at least twenty seconds apart
+const NOTES_MAX = 5;
+const NOTE_GAP_MS = 20000;
+const sentence = (t) => { const s = String(t || '').trim(); return !s || /[.!?]$/.test(s) ? s : `${s}.`; };
+const ago = (secs) => {
+  const s = Math.max(0, Number(secs) || 0);
+  const [n, unit] = s >= 86400 ? [Math.floor(s / 86400), 'day'] : s >= 3600 ? [Math.floor(s / 3600), 'hour'] : [Math.max(1, Math.floor(s / 60)), 'minute'];
+  return `${n} ${unit}${n === 1 ? '' : 's'}`;
+};
+
 const money = (usd) => `USD ${usd.toFixed(2)}`;
 const monthOf = (t) => new Date(t).toISOString().slice(0, 7);
 const resetOf = (t) => {
@@ -115,6 +155,38 @@ export const TOOLS = [
       required: ['title', 'why'],
     },
   },
+  { name: 'list_decisions', description: "List the owner's open decision cards about this product: id, title, whether it is urgent, a to-do, or decide-first (never answered by voice). Read one whole with read_decision before you talk about it.", parameters: { type: 'object', properties: { ...PRODUCT_ARG } } },
+  { name: 'read_decision', description: 'Read one open decision card whole, in plain English: who asks and when, what happened, the choice, each option and what picking it does, the recommendation, what happens if nobody answers, and whether it can be answered by voice. Read it to the owner as it is.', parameters: { type: 'object', properties: { id: { type: 'string', description: 'The decision id list_decisions gave.' }, ...PRODUCT_ARG }, required: ['id'] } },
+  {
+    name: 'propose_answer',
+    description: 'Step one of recording the owner\'s answer to a decision: the option HE chose, by its number and the label you read him. It records nothing: it gives the read-back to say to him and a token for confirm_answer. Never choose an option for him.',
+    parameters: {
+      type: 'object',
+      properties: {
+        id: { type: 'string', description: 'The decision id.' },
+        option: { type: 'integer', description: 'The number of the option he chose.' },
+        label: { type: 'string', description: 'That option\'s label, exactly as read_decision gave it.' },
+        ...PRODUCT_ARG,
+      },
+      required: ['id', 'option', 'label'],
+    },
+  },
+  { name: 'confirm_answer', description: 'Step two: record the owner\'s answer, once you have read the card and his option back to him (the read-back propose_answer gave) and he said yes. Refused unless he said yes after the read-back; if he said no or hesitated, do not call it.', parameters: { type: 'object', properties: { token: { type: 'string', description: 'The token propose_answer gave.' }, ...PRODUCT_ARG }, required: ['token'] } },
+  { name: 'in_flight', description: "What is in flight for this product: each building or built backlog item with its pull requests' state, review and CI, and what waits on the owner.", parameters: { type: 'object', properties: { ...PRODUCT_ARG } } },
+  {
+    name: 'send_note',
+    description: "Send the owner's spoken note, in his words, to this product's lead or builder, as one inbox message from him.",
+    parameters: {
+      type: 'object',
+      properties: {
+        to: { type: 'string', description: 'lead or builder.' },
+        text: { type: 'string', description: 'The note, in his words.' },
+        item: { type: 'string', description: 'For the builder of one backlog item, its id, like b12; else the product\'s builder.' },
+        ...PRODUCT_ARG,
+      },
+      required: ['to', 'text'],
+    },
+  },
 ];
 
 const systemFor = (ws, product) => [
@@ -122,6 +194,11 @@ const systemFor = (ws, product) => [
   'Speak plain English in short turns. Ask a question when something is unclear.',
   "You can read this product's backlog (list_backlog, show_item), its plan and spec pages (list_pages, read_page) and its open pull requests (list_open_prs). Look before you answer about them.",
   'You cannot add, edit, rank, sign off or drop backlog items, and you never say you did. When the owner asks for something to be built or changed in the product, that is an item to draft, not something you do yourself: capture it with draft_item, in his words - a title, why it matters, and criteria someone could check. Ask what you need to fill those in.',
+  "You can read the owner's open decision cards about this product (list_decisions, read_decision). Read a card whole, in plain English: what happened, the choice, each option and what picking it does, the recommendation, and what happens if nobody answers.",
+  "An answer is always his own: never choose an option for him or steer him to one (reading the card's recommendation is reading the card). When he names an option, call propose_answer with its number and label, say the read-back it gives you word for word (it names the option's number and label), and ask him to confirm; say nothing else after it. When he says yes, call confirm_answer with its token at once, before you say anything more. If he says no or hesitates, record nothing. A decide-first card or a to-do is never answered by voice: tell him in one line where to answer it, as the tool says.",
+  'Asked what is in flight, call in_flight and say each item with its pull request, review and CI state, then what waits on him.',
+  'When he asks you to tell the lead or the builder something, send it with send_note, in his words, once.',
+  'You cannot land, merge or close a pull request, or start or stop an agent, and you never say you did.',
   'When the talk ends, the transcript and the drafts go to the lead, who turns the drafts into proposed items, ranks them and replies to the owner.',
   `Only ${product} is open to you. If the owner asks about another product, say this talk is about ${product}.`,
 ].join('\n');
@@ -287,8 +364,125 @@ export const createTalk = ({ run, CEL, CEL_ROOT, STATE_DIR, workspaces, openPrs,
     try { return JSON.parse(out); } catch { return null; }
   };
 
-  // One tool call, for the session's product only.
-  const tool = async (s, name, args) => {
+  const soloReviews = (w) => {
+    try { const v = JSON.parse(readFileSync(join(w.wsdir, '.cel', 'solo-reviews.json'), 'utf8')); return v && typeof v === 'object' && !Array.isArray(v) ? v : {}; } catch { return {}; }
+  };
+
+  // ---- DECISIONS BY VOICE. The workspace's open owner decisions from `cel
+  // decide list --json` (lib/decide.sh), read fresh on every call - the board
+  // and the CLI read the same list. A card is about a product when it is
+  // routed for it, when its asker is one of the product's mailboxes (the
+  // longest product name prefixing it, as lib/decide.sh routes), when it
+  // links a PR in one of the product's repos, or - in a workspace that
+  // builds one product - always. Routine notices ask nothing, and a card
+  // routed to someone else is not his.
+  const decisionsIn = async (s) => {
+    const out = await run(CEL(), ['decide', 'list', '--json', '--workspace', s.ws], 15000);
+    if (out === null) return null;
+    const w = wsOf(s.ws);
+    const ps = w ? await products(w) : [];
+    const list = String(out).split('\n').filter(Boolean).flatMap((l) => {
+      try { const d = JSON.parse(l); return d && typeof d === 'object' && !Array.isArray(d) && DECISION.test(String(d.id)) ? [d] : []; } catch { return []; }
+    });
+    return { list, ps };
+  };
+  const decisionProduct = (d, ps) => {
+    if (d.route && typeof d.route.product === 'string' && d.route.product) return d.route.product;
+    const asker = String(d.asker || '').toLowerCase();
+    const named = ps.filter((p) => asker === p.name.toLowerCase() || asker.startsWith(`${p.name.toLowerCase()}-`))
+      .sort((x, y) => y.name.length - x.name.length)[0];
+    if (named) return named.name;
+    const repos = (Array.isArray(d.prs) ? d.prs : []).map((r) => String((r && r.ref) || '').split('#')[0].split('/').pop());
+    const linked = ps.find((p) => repos.some((r) => p.repos.includes(r)));
+    if (linked) return linked.name;
+    return ps.length === 1 ? ps[0].name : null;
+  };
+  const routedAway = (d) => d.answerable === false || ((d.route && Array.isArray(d.route.people) ? d.route.people : []).length > 0 && !d.me);
+  const cardsOf = async (s) => {
+    const got = await decisionsIn(s);
+    return got && got.list.filter((d) => d.routine !== true && !routedAway(d) && decisionProduct(d, got.ps) === s.product);
+  };
+  const optionsOf = (d) => (Array.isArray(d.options) ? d.options : []).map((o, i) => ({
+    n: i + 1, label: String((o && o.label) || ''), effect: (o && o.effect) || null, tradeoff: (o && o.tradeoff) || null, recommended: d.recommended === i + 1,
+  }));
+  const clause = (t) => String(t || '').trim().replace(/[.!?]+$/, '');
+  // why a card is not answered by voice, the one line he hears; null when it is
+  const voiceBar = (d) => (d.decide_first === true ? DECIDE_FIRST_LINE : d.todo === true ? TODO_LINE : optionsOf(d).length ? null : WORDS_LINE);
+  // A card whole, and as one plain-English read: who asks and when, what
+  // happened, the choice, each option and what picking it does, the
+  // recommendation, what happens if nobody answers, and how it is answered.
+  const cardOf = (d) => {
+    const options = optionsOf(d);
+    const rec = options.find((o) => o.recommended) || null;
+    const happened = String(d.happened || d.context || '');
+    const bar = voiceBar(d);
+    const asker = String(d.asker || 'an agent');
+    const prs = (Array.isArray(d.prs) ? d.prs : []).map((p) => String((p && p.ref) || '')).filter(Boolean);
+    const read = [
+      `${d.urgent === true ? 'Urgent. ' : ''}${d.todo === true ? 'A to-do' : 'A question'} from ${asker}, asked ${ago(d.age_secs)} ago: ${sentence(d.title)}`,
+      happened ? `What happened: ${sentence(happened)}` : null,
+      d.choice ? `The choice: ${sentence(d.choice)}` : null,
+      ...options.map((o) => `Option ${o.n}, "${o.label}"${o.effect ? `: ${clause(o.effect)}` : ''}${o.tradeoff ? ` (the tradeoff: ${clause(o.tradeoff)})` : ''}.`),
+      rec ? `${asker} recommends option ${rec.n}, "${rec.label}".` : options.length ? 'No option is recommended.' : null,
+      d.if_ignored ? `If nobody answers: ${sentence(d.if_ignored)}` : null,
+      d.blocks ? `It holds up: ${sentence(d.blocks)}` : null,
+      d.context && d.context !== happened ? `More: ${sentence(d.context)}` : null,
+      d.action ? `What to do: ${sentence(d.action)}` : null,
+      d.link ? `Link: ${d.link}` : null,
+      prs.length ? `Pull requests: ${prs.join(', ')}.` : null,
+      bar || 'To answer it by voice, he names an option; you read it back and he confirms.',
+    ].filter(Boolean).join('\n');
+    return {
+      id: String(d.id), title: d.title, from: d.asker || null, kind: d.todo === true ? 'to-do' : 'question', urgent: d.urgent === true, asked: `${ago(d.age_secs)} ago`,
+      happened: happened || null, choice: d.choice || null, options, recommended: rec ? rec.n : null, if_ignored: d.if_ignored || null, blocks: d.blocks || null,
+      context: d.context || null, action: d.action || null, link: d.link || null, prs, decide_first: d.decide_first === true, by_voice: !bar, ...(bar ? { where: bar } : {}), read,
+    };
+  };
+  // The card as it is now, answerable by voice in this talk, or the line why not.
+  const openCard = async (s, id) => {
+    const got = await decisionsIn(s);
+    if (!got) return { error: "Couldn't read the decisions just now. Try again." };
+    const d = got.list.find((x) => String(x.id) === id);
+    if (!d || d.routine === true) return { error: `There is no open decision ${id}: it may have been answered already. list_decisions gives the open ones.` };
+    if (decisionProduct(d, got.ps) !== s.product) return { error: `Decision ${id} is not about ${s.product}; this talk answers only ${s.product}'s.` };
+    const bar = voiceBar(d);
+    if (bar) return { error: bar };
+    if (routedAway(d)) return { error: `Decision ${id} is routed to ${d.route.role} (${(d.route.people || []).join(', ')}), not to him, so it is not answered here.` };
+    return { d };
+  };
+  // #453's check: the label he heard must still be the option's label
+  const changed = (id, n, now, said) => `The question changed: option ${n} of ${id} is ${now === null ? 'gone' : `now "${now}"`}, not "${said}". Read the card to him again and let him choose.`;
+  const sameToken = (x, y) => typeof x === 'string' && typeof y === 'string' && x.length === y.length && x.length > 0 && timingSafeEqual(Buffer.from(x), Buffer.from(y));
+  // HIS YES, from the lines the page heard since propose_answer: the voice's
+  // LAST line names the option by its number ("option 2", or "option two")
+  // and holds its whole label, every word in order, and names no other
+  // option; after it comes one line of his, and nothing else, which is a yes
+  // with nothing in it that takes it back. Chatter, a yes to something else,
+  // then a read-back: the yes came before the read-back, so it is no yes to
+  // it. The page's lines are what the microphone heard; the model's words are
+  // never his lines. `drop` ends the read-back: a no needs a new one.
+  const confirmation = (heard, p) => {
+    const from = heard.count - heard.lines.length;
+    if (p.mark < from) return { drop: true, line: 'The read-back was too long ago in this talk, so nothing was recorded: read the card and his option back again (propose_answer) and ask him.' };
+    const since = heard.lines.slice(p.mark - from);
+    let last = -1;
+    since.forEach((l, i) => { if (l.who === 'model') last = i; });
+    if (last < 0) return { line: 'Read the card and his option back to him first (the read_back propose_answer gave), then ask him to confirm.' };
+    const said = since[last].text;
+    const named = optionsNamed(said);
+    if (!named.includes(p.option) || named.some((n) => n !== p.option) || !plain(said).includes(plain(p.label))) {
+      return { line: `Your last words did not read back option ${p.option}, "${p.label}" (its number and its whole label): read it back to him, then ask him to confirm.` };
+    }
+    const after = since.slice(last + 1);
+    if (!after.length) return { line: 'He has not answered the read-back yet: ask him to confirm, and wait for his yes.' };
+    const his = after.map((l) => l.text).join(' ');
+    if (after.length > 1 || NO.test(his) || !YES.test(his)) return { drop: true, line: `He did not say yes ("${his.slice(0, 120)}"), so nothing was recorded. To answer it, he names the option again and you read it back again.` };
+    return null;
+  };
+
+  // One tool call, for the session's product only. `heard` is what the page
+  // sent with it: {lines, count} (TAIL_LINES).
+  const tool = async (s, name, args, heard = { lines: [], count: 0 }) => {
     const a = args && typeof args === 'object' && !Array.isArray(args) ? args : {};
     if (a.product !== undefined && a.product !== null && String(a.product) !== s.product) {
       return { error: `This talk is about ${s.product}; ${String(a.product).slice(0, 80)} is not open to it. Start a talk for that product from its own Talk screen.` };
@@ -337,6 +531,167 @@ export const createTalk = ({ run, CEL, CEL_ROOT, STATE_DIR, workspaces, openPrs,
           s.drafts = x.drafts;
           return { drafted: x.drafts.length, note: 'Kept as a draft for the lead. Nothing was added to the backlog; the lead decides after the talk.' };
         });
+      }
+      case 'list_decisions': {
+        const cards = await cardsOf(s);
+        if (!cards) return { error: "Couldn't read the decisions just now." };
+        return {
+          product: s.product,
+          decisions: cards.map(cardOf).map((c) => ({ id: c.id, title: c.title, kind: c.kind, urgent: c.urgent, decide_first: c.decide_first, by_voice: c.by_voice })),
+          note: cards.length ? 'Read one whole with read_decision before you talk about it.' : `Nothing about ${s.product} waits on him.`,
+        };
+      }
+      case 'read_decision': {
+        const id = String(a.id || '');
+        if (!DECISION.test(id)) return { error: 'A decision id is the long number list_decisions gives.' };
+        const cards = await cardsOf(s);
+        if (!cards) return { error: "Couldn't read the decisions just now." };
+        const d = cards.find((x) => String(x.id) === id);
+        if (!d) return { error: `${s.product} has no open decision ${id}; list_decisions gives the open ones.` };
+        return { product: s.product, ...cardOf(d) };
+      }
+      case 'propose_answer': {
+        if (s.who !== 'owner') return { error: TEST_LINE };
+        const id = String(a.id || '');
+        if (!DECISION.test(id)) return { error: 'A decision id is the long number list_decisions gives.' };
+        const n = Number(a.option);
+        const said = typeof a.label === 'string' ? a.label.trim() : '';
+        if (!Number.isInteger(n) || n < 1 || !said) return { error: 'Name the option he chose: its number, and its label as read_decision gave it.' };
+        const got = await openCard(s, id);
+        if (got.error) return got;
+        const d = got.d;
+        const o = optionsOf(d)[n - 1];
+        if (!o) return { error: changed(id, n, null, said) };
+        if (o.label.trim() !== said) return { error: changed(id, n, o.label, said) };
+        const token = randomBytes(16).toString('hex');
+        const readBack = `You are answering "${clause(d.title)}"${d.choice ? `: ${clause(d.choice)}` : ''}. Your answer is option ${n}, "${o.label}"${o.effect ? `: ${clause(o.effect)}` : ''}. Shall I record it as your answer?`;
+        // one read-back waits at a time; a new one replaces it. Its mark is
+        // the line it starts at: the voice's line now being spoken, when the
+        // last line heard is the voice's (the page adds to a line while the
+        // same one speaks), else the next
+        const tail = heard.lines[heard.lines.length - 1];
+        const mark = tail && tail.who === 'model' ? heard.count - 1 : heard.count;
+        const kept = update(s.id, (x) => {
+          if (!x || x.ended || expired(x)) return false;
+          x.pending = { token, decision: id, option: n, label: o.label, title: String(d.title || ''), asker: d.asker || null, mark, at: iso(now()), expires: iso(now() + PENDING_MS) };
+          save(x);
+          return true;
+        });
+        if (!kept) return { error: 'This talk has ended, so nothing can be recorded.' };
+        return {
+          token, read_back: readBack, expires_in_seconds: PENDING_MS / 1000,
+          next: 'Nothing is recorded yet. Say the read-back to him word for word, with nothing after it, and wait. When he says yes, call confirm_answer with this token at once, before you say anything more; if he says no or hesitates, record nothing.',
+        };
+      }
+      case 'confirm_answer': {
+        if (s.who !== 'owner') return { error: TEST_LINE };
+        const token = String(a.token || '');
+        // the read-back is claimed under the talk's lock: a token records once
+        const claim = update(s.id, (x) => {
+          if (!x || x.ended || expired(x)) return { error: 'This talk has ended, so nothing was recorded.' };
+          const p = x.pending;
+          if (!p || !sameToken(p.token, token)) return { error: 'No answer waits for his yes under that token: call propose_answer with the option he chose, read it back, and ask him.' };
+          if (now() > Date.parse(p.expires)) {
+            delete x.pending;
+            save(x);
+            return { error: 'That read-back is over two minutes old, so nothing was recorded: read the card and his option back again (propose_answer) and ask him.' };
+          }
+          const not = confirmation(heard, p);
+          if (not) {
+            if (not.drop) { delete x.pending; save(x); }
+            return { error: not.line };
+          }
+          delete x.pending;
+          save(x);
+          return { p };
+        });
+        if (claim.error) return { error: claim.error };
+        const p = claim.p;
+        // judged again on the card as it is now, as the dashboard's answer is
+        const got = await openCard(s, p.decision);
+        if (got.error) return { error: `Nothing was recorded. ${got.error}` };
+        const o = optionsOf(got.d)[p.option - 1];
+        if (!o || o.label !== p.label) return { error: changed(p.decision, p.option, o ? o.label : null, p.label) };
+        const out = await run(CEL(), ['decide', 'answer', p.decision, '--option', String(p.option), '--label', p.label, '--by', got.d.me || 'owner', '--voice', s.id], 15000);
+        if (out === null) return { error: 'Nothing was recorded: it was answered already, or the question changed. Read it to him again.' };
+        update(s.id, (x) => {
+          if (!x) return;
+          x.answered = [...(Array.isArray(x.answered) ? x.answered : []), { decision: p.decision, option: p.option, label: p.label, title: p.title, at: iso(now()) }];
+          save(x);
+        });
+        return { recorded: true, read: `Recorded: his answer to "${clause(p.title)}" is option ${p.option}, "${p.label}", given by voice. ${p.asker || 'The asker'} has been told.` };
+      }
+      case 'in_flight': {
+        const items = await backlog(s, ['list', '--status', 'building,built']);
+        if (!Array.isArray(items)) return { error: `Couldn't read ${s.product}'s backlog just now.` };
+        const rows = await openPrs(s.ws);
+        const open = new Map((rows || []).map((r) => [`${r.repo}#${r.number}`, r]));
+        const w = wsOf(s.ws);
+        const reviews = w ? soloReviews(w) : {};
+        // a PR's state and CI from the forge, its review as `cel pr review`
+        // recorded it, else as the forge has it
+        const prOf = (pr) => {
+          const ref = `${pr.repo}#${pr.number}`;
+          const r = open.get(ref);
+          const v = reviews[ref];
+          const review = v && typeof v.verdict === 'string' ? `${v.verdict} by ${v.by || 'its reviewer'}${typeof v.head === 'string' ? ` at ${v.head.slice(0, 7)}` : ''}`
+            : r && r.reviewDecision ? r.reviewDecision.toLowerCase().replace(/_/g, ' ') : r ? 'not reviewed yet' : 'unknown';
+          const state = r ? (r.isDraft ? 'open, a draft' : 'open') : rows ? 'not open (merged or closed)' : 'unknown: the forge did not answer';
+          return { pr: ref, title: r ? r.title : null, state, review, ci: r ? checksOf(r.statusCheckRollup) : 'unknown' };
+        };
+        const list = items.map((i) => ({
+          id: i.id, title: i.title, status: i.status, builder: i.builder || null,
+          prs: (Array.isArray(i.prs) ? i.prs : []).filter((pr) => pr && typeof pr.repo === 'string' && Number.isInteger(pr.number)).map(prOf),
+        }));
+        const cards = await cardsOf(s);
+        const waits = cards && cards.map((d) => ({ id: String(d.id), title: d.title, kind: d.todo === true ? 'to-do' : 'question', urgent: d.urgent === true }));
+        const says = list.map((i) => `${i.id} "${clause(i.title)}" is ${i.status}${i.builder ? ` (builder ${i.builder})` : ''}: ${i.prs.length
+          ? i.prs.map((pr) => `${pr.pr} is ${pr.state}, review ${pr.review}, CI ${pr.ci}`).join('; ') : 'no pull request yet'}.`);
+        const waitLine = !waits ? "Couldn't read his decisions just now."
+          : waits.length ? `Waiting on him: ${waits.length} ${waits.length === 1 ? 'card' : 'cards'} - ${waits.map((x) => `"${clause(x.title)}"${x.kind === 'to-do' ? ' (a to-do)' : ''}${x.urgent ? ' (urgent)' : ''}`).join(', ')}.`
+            : 'Nothing waits on him.';
+        return { product: s.product, items: list, waits_on_owner: waits, read: [...(says.length ? says : [`Nothing in ${s.product} is building or built now.`]), waitLine].join('\n') };
+      }
+      case 'send_note': {
+        if (s.who !== 'owner') return { error: TEST_LINE };
+        const text = String(a.text || '').trim().slice(0, 4000);
+        if (!text) return { error: 'The note is empty: say what he wants them told.' };
+        let name;
+        if (a.to === 'lead') name = `${s.product}-lead`;
+        else if (a.to === 'builder') {
+          name = `${s.product}-orch`;
+          if (a.item !== undefined && a.item !== null && a.item !== '') {
+            if (!ITEM.test(String(a.item))) return { error: 'An item id looks like b12.' };
+            const i = await backlog(s, ['show', String(a.item)]);
+            if (!i || typeof i !== 'object') return { error: `${s.product} has no item ${a.item}.` };
+            if (typeof i.builder === 'string' && i.builder) name = i.builder;
+          }
+        } else return { error: 'A note goes to the lead or the builder.' };
+        const to = await alias(name);
+        // one message per note: the same words to the same mailbox, asked
+        // twice in one talk (a retried call), are sent once; and a talk sends
+        // at most NOTES_MAX, NOTE_GAP_MS apart
+        const claim = update(s.id, (x) => {
+          if (!x || x.ended || expired(x)) return 'ended';
+          x.notes = Array.isArray(x.notes) ? x.notes : [];
+          if (x.notes.some((nt) => nt.to === to && nt.text === text)) return 'again';
+          if (x.notes.length >= NOTES_MAX) return 'full';
+          const lastAt = x.notes.length ? Date.parse(x.notes[x.notes.length - 1].at) : null;
+          if (lastAt !== null && now() - lastAt < NOTE_GAP_MS) return 'soon';
+          x.notes.push({ to, text, at: iso(now()) });
+          save(x);
+          return 'ok';
+        });
+        if (claim === 'ended') return { error: 'This talk has ended, so nothing was sent.' };
+        if (claim === 'again') return { error: `That note already went to ${to} in this talk; it was not sent twice.` };
+        if (claim === 'full') return { error: `This talk has sent its ${NOTES_MAX} notes; nothing more was sent. For more, he writes to them himself or starts another talk.` };
+        if (claim === 'soon') return { error: `The last note went under ${NOTE_GAP_MS / 1000} seconds ago; nothing was sent. Put it together with him, then send it once.` };
+        const sent = await run(CEL(), ['inbox', 'send', to, `NOTE from the owner, by voice (talk ${s.id}): ${text}`, '--from', 'owner', '--workspace', s.ws, '--kind', 'owner'], 15000);
+        if (sent === null) {
+          update(s.id, (x) => { if (x && Array.isArray(x.notes)) { x.notes = x.notes.filter((nt) => !(nt.to === to && nt.text === text)); save(x); } });
+          return { error: `The note did not reach ${to}. Try again.` };
+        }
+        return { sent: to, note: `Sent to ${to} as one message from the owner, in his words.` };
       }
       default:
         return { error: `There is no tool called ${String(name).slice(0, 80)}.` };
@@ -547,18 +902,25 @@ export const createTalk = ({ run, CEL, CEL_ROOT, STATE_DIR, workspaces, openPrs,
       return true;
     }
     if (name === 'tool') {
-      const b = await body(20000);
+      // the calls, and the end of what the page has heard (confirm_answer
+      // reads it): its last TAIL_LINES lines and how many it heard in all
+      const b = await body(32000);
       if (!b) { refuse(res, 400, 'invalid request body'); return true; }
       const s = load(b.session);
       if (!s) { refuse(res, 404, 'No such talk.'); return true; }
       if (s.ended || expired(s)) { refuse(res, 410, 'This talk has ended.'); return true; }
       const calls = Array.isArray(b.calls) ? b.calls.slice(0, 20) : [];
+      const lines = (Array.isArray(b.transcript) ? b.transcript : []).slice(-TAIL_LINES)
+        .map((l) => ({ who: l && l.who === 'owner' ? 'owner' : 'model', text: String((l && l.text) || '').trim().slice(-TAIL_CHARS) }));
+      const count = Number.isInteger(b.heard) && b.heard >= lines.length && b.heard <= 1e6 ? b.heard : lines.length;
+      const heard = { lines, count };
       const responses = [];
       for (const call of calls) {
         const cname = String((call && call.name) || '');
-        responses.push({ id: call && call.id !== undefined ? String(call.id).slice(0, 200) : undefined, name: cname, response: await tool(s, cname, call && call.args) });
+        responses.push({ id: call && call.id !== undefined ? String(call.id).slice(0, 200) : undefined, name: cname, response: await tool(s, cname, call && call.args, heard) });
       }
-      // a tool call is a sign of life
+      // a tool call is a sign of life (the transcript the sweep hands over
+      // comes with the page's alive beat, whole)
       const after = update(s.id, (x) => { if (x && !x.ended) { x.seen = iso(now()); save(x); } return x; });
       json(res, 200, { responses, drafts: (after || s).drafts });
       return true;

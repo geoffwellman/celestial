@@ -28,6 +28,9 @@ const TEST = "A test talk: the dashboard could not tell it came from you in a br
 const INSECURE = "Talk needs the microphone, which a browser opens only on an HTTPS page or on localhost. Open the dashboard over HTTPS to talk."
 // how often a live talk tells the server the page is still here
 const ALIVE_MS = 30000
+// what a tool call carries of the transcript (tools/dash/talk.mjs TAIL_LINES, TAIL_CHARS)
+const TAIL_LINES = 8
+const TAIL_CHARS = 1500
 
 function checkLine(c: Check) {
   if (c.ok) return `Last connection check ${when(c.at)}: Google answered in ${((c.firstReplyMs ?? 0) / 1000).toFixed(1)} s${c.reply ? ` ("${c.reply.trim()}")` : ""}.`
@@ -144,9 +147,15 @@ export function Talk({ ws }: { ws: string }) {
     setLines(next)
   }
 
+  // the end of what the page has heard goes with every call - its last
+  // lines, each cut to its last characters, and how many lines it heard in
+  // all - never the whole talk: the server records an answer by voice only
+  // once it hears him say yes after the read-back
   const relay = async (calls: ToolCall[]): Promise<ToolResponse[]> => {
     const g = grant.current
-    const r = g ? await post<{ responses: ToolResponse[]; drafts: Draft[] }>("tool", { session: g.session, calls }) : null
+    const all = heard.current
+    const transcript = all.slice(-TAIL_LINES).map((l) => ({ who: l.who, text: l.text.slice(-TAIL_CHARS) }))
+    const r = g ? await post<{ responses: ToolResponse[]; drafts: Draft[] }>("tool", { session: g.session, calls, transcript, heard: all.length }) : null
     if (!r || !r.ok) return calls.map((c) => ({ id: c.id, name: c.name, response: { error: r ? r.line : "This talk has ended." } }))
     setDrafts(r.value.drafts)
     return r.value.responses
@@ -229,7 +238,7 @@ export function Talk({ ws }: { ws: string }) {
       <header className="screen-head">
         <h1 tabIndex={-1}>Talk</h1>
         <p>
-          Talk an idea through with a product's lead by voice. The voice reads that product's backlog, plan and spec pages and open pull requests, and drafts items; it never changes the backlog. When you end, the transcript and the drafts go to the product's lead, which turns them into proposed items, ranks them and replies here.
+          Talk an idea through with a product's lead by voice. The voice reads that product's backlog, plan and spec pages and open pull requests, and drafts items; it never changes the backlog. It reads your open decision cards and records your answer once it has read the card and your option back and you say yes (never a decide-first card), says what is in flight, and sends your note to the lead or the builder. When you end, the transcript and the drafts go to the product's lead, which turns them into proposed items, ranks them and replies here.
         </p>
       </header>
       <div className="toolbar">
