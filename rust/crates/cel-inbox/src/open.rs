@@ -84,7 +84,7 @@ pub fn open(ctx: &Ctx, args: &[String]) -> i32 {
 
 /// The open items for `who`, each with `count` (1 + its updates) and
 /// `last_ts` (when it was last said).
-fn open_items(scan: &Scan, who: &str) -> Vec<Value> {
+pub(crate) fn open_items(scan: &Scan, who: &str) -> Vec<Value> {
     let all: Vec<&Value> = scan.entries.iter().map(|e| &e.value).collect();
     let done: Vec<&Value> = all
         .iter()

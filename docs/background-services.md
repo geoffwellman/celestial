@@ -89,14 +89,18 @@ stamp-gated steps keep their stamps in `~/.local/share/cel/steward-state.every`.
 The tick runner and `cel gc` are Rust (`rust/crates/cel-steward`,
 `rust/crates/cel-gc`; [runtime.md](runtime.md#ported-commands)); the timer,
 its unit, `cel steward [--no-gc]`, `--install` and the tick claim are as
-they were. These steps are native Rust too: review sweep, stale mailboxes,
-ready tickets, CI runners, API balances, inbox hooks, unledgered servers, the Rex
-restart, upgrade and agents-down checks, the orchestrators' pool, starting
-`orchestrator: auto` products (their `lead: true` leads are still bash,
-asked at the end of that step), older launch lines, box memory, orphans,
-declared services, the suite lock, the box's own servers, orphaned test
-servers, the serve and preview sweeps and idle build daemons. The rest run
-as bash functions in one bridge shell per tick, in the same order.
+they were. These steps are native Rust too: the YAML warm-up, the box
+sweep, the dashboard's samples, dead panes, root's unread mail, an expired
+AFK, the update check, subscriptions and the usage pace, review sweep,
+stale mailboxes, ready tickets, CI runners, API balances, inbox hooks,
+unledgered servers, the Rex restart, upgrade and agents-down checks, the
+orchestrators' pool, starting `orchestrator: auto` products (their
+`lead: true` leads are still bash, asked at the end of that step), older
+launch lines, box memory, orphans, declared services, the suite lock, the
+box's own servers, orphaned test servers, the serve and preview sweeps,
+idle build daemons, the orchestrators' saved sessions and the fleet cache
+warm-up. The rest run as bash functions in one bridge shell per tick, in
+the same order.
 **A failing step ends the tick**, as it did under the bash tick's `set -e`:
 its line reads `steward step <name> <ms>ms failed (exit N)`, no later step
 runs, and the service exits N. To find slow or failing steps:

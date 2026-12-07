@@ -167,6 +167,20 @@ sp_old() { # <out dir> <step>
       serve_sweep) serve_sweep ;;
       preview_sweep) _steward_preview_sweep ;;
       build_daemons) _steward_build_daemons ;;
+      yaml_warm) _steward_yaml_warm ;;
+      box) _steward_box ;;
+      sample) roster; _steward_sample "$agents" ;;
+      clear_dead_panes) _steward_clear_dead_panes ;;
+      root_unread) _steward_root_unread ;;
+      afk_sweep) _steward_afk_sweep ;;
+      # the step sources version.sh and config.sh itself: sourced first (they
+      # are guarded), the stubs stand over them as they do in the bridge
+      update_check) . "$CEL_ROOT/lib/version.sh"; . "$CEL_ROOT/lib/config.sh"; . "$SP_STUBS"
+        _steward_update_check ;;
+      subscriptions) _steward_subscriptions ;;
+      usage_pace) _steward_usage_pace ;;
+      sessions_note_roster) roster; run_sessions_note_roster "$agents" ;;
+      fleet_cache_warm) _steward_fleet_cache_warm ;;
       *) echo "sp_old: no step $SP_STEP" >&2; exit 2 ;;
     esac' >"$o/out" 2>"$o/err" || rc=$?
   printf '%s\n' "$rc" > "$o/rc"
@@ -184,7 +198,9 @@ sp_new() { # <out dir> <step>
 }
 
 # Every mailbox and state file, with each record id (and every id quoted in
-# a message) numbered by first sight and each clock replaced.
+# a message) numbered by first sight and each clock replaced. SP_EXTRA names
+# more files a test compares; a samples ring keeps its shape, not the box's
+# load and memory at the moment each side ran.
 sp_snapshot() { # <out dir>
   local o="$1" f
   : > "$o/mail"
@@ -206,10 +222,13 @@ sp_snapshot() { # <out dir>
   done
   : > "$o/state"
   for f in "${CEL_STEWARD_STATE%/*}"/* "$CEL_SERVE_STATE"/*.json "$CEL_SERVE_STATE"/previews/*.json \
-      "$XDG_DATA_HOME"/cel/update/orch-stale-reported ${CEL_SUITE_LOCK:+"$CEL_SUITE_LOCK.holder"}; do
+      "$XDG_DATA_HOME"/cel/update/orch-stale-reported ${CEL_SUITE_LOCK:+"$CEL_SUITE_LOCK.holder"} ${SP_EXTRA:-}; do
     [ -f "$f" ] || continue
     case "$f" in *.lock) continue ;; esac
     printf '== %s\n' "${f##*/}" >> "$o/state"
+    case "$f" in *samples.jsonl)
+      jq -c '.ts |= type | .load |= type | .mem_pct |= type | .swap_pct |= type' "$f" >> "$o/state"; continue ;;
+    esac
     awk -v now="$(date +%s)" '{
       for (i = 1; i <= NF; i++) if ($i ~ /^[0-9]{10}$/ && $i > now - 86400 && $i <= now + 60) $i = "<clock>"
       print
