@@ -23,6 +23,7 @@ import {
   urgencyOf,
   useDecisions,
   type Answer,
+  type TodoOutcome,
   type Decision,
   type Entry,
 } from "../decisions"
@@ -97,7 +98,7 @@ function EntryLine({ e, ws }: { e: Entry; ws: string }) {
       <span className="line">
         <span className="title">{d.title}</span>
         <span className="meta">
-          <Meta d={d} ws={ws} extra={e.members.length > 1 ? `${e.members.length} grouped` : d.routine ? d.notice : ""} />
+          <Meta d={d} ws={ws} extra={e.members.length > 1 ? `${e.members.length} grouped` : d.routine ? d.notice : d.todo ? "to-do" : ""} />
         </span>
       </span>
     </>
@@ -146,6 +147,8 @@ function Card({ entry, ws, draft, gone, position, edit, next, dismiss, apart, an
   const words = (draft.words ?? "").trim()
   const confirm = `Sends this answer to ${d.asker ?? "the asker"}`
   const drop = (why: string) => answer(entry, each((m) => ({ id: m.id, action: "drop", value: why })), "Withdrawn")
+  const todo = (outcome: TodoOutcome, verb: string, value?: string) =>
+    answer(entry, each((m) => ({ id: m.id, action: "todo", outcome, ...(value ? { value } : {}) })), verb)
 
   return (
     <section className="card" aria-label="Selected decision" ref={cardRef} data-gone={gone || undefined}>
@@ -157,6 +160,11 @@ function Card({ entry, ws, draft, gone, position, edit, next, dismiss, apart, an
       )}
       <header className="card-head">
         {position && <span className="pos">{position}</span>}
+        {d.todo && (
+          <span className="tag" data-kind="todo">
+            to-do
+          </span>
+        )}
         <span className="tag" data-urgency={d.routine ? "routine" : urgencyOf(d)}>
           {d.routine ? "routine notice" : urgencyOf(d) === "wait" ? "can wait" : "blocking work"}
         </span>
@@ -198,6 +206,58 @@ function Card({ entry, ws, draft, gone, position, edit, next, dismiss, apart, an
           {locked.me ? `${locked.me} cannot answer it` : "this login names no person, so it cannot answer it"}, only they or an owner can.
         </p>
       )}
+      {d.todo ? (
+        <div className="todo">
+          <div className="part">
+            <h3>What to do</h3>
+            <p className="question">{d.action || d.title}</p>
+            {d.link && (
+              <p>
+                <Linked text={d.link} />
+              </p>
+            )}
+          </div>
+          {draft.error && (
+            <p className="error" role="alert">
+              Not sent: {draft.error}
+            </p>
+          )}
+          <div className="actions">
+            <Button
+              className="primary"
+              disabled={blocked}
+              data-agent-confirm={`Records that you made it a task of yours; ${d.asker ?? "the asker"} is told`}
+              onClick={() => todo("task", "Made a task")}
+            >
+              Make a task
+            </Button>
+            <Button disabled={blocked && !draft.open} aria-expanded={!!draft.open} onClick={() => edit({ ...draft, open: !draft.open })}>
+              Not for me
+            </Button>
+            <Button disabled={blocked} data-agent-confirm={`Records it as done; ${d.asker ?? "the asker"} is told`} onClick={() => todo("done", "Done")}>
+              Already done
+            </Button>
+          </div>
+          {draft.open && (
+            <div className="words">
+              <Field>
+                <FieldLabel>Why it is not for you</FieldLabel>
+                <Textarea autoFocus autoResize rows={3} value={draft.words ?? ""} onValueChange={(value) => edit({ ...draft, words: value })} />
+              </Field>
+              <div className="actions">
+                <Button
+                  disabled={blocked || !words}
+                  data-agent-confirm={`Sends "not for me" and your reason to ${d.asker ?? "the asker"}`}
+                  onClick={() => todo("not_for_me", "Not for me", words)}
+                >
+                  Send
+                </Button>
+                <Button onClick={() => edit({ ...draft, open: false })}>Close</Button>
+              </div>
+            </div>
+          )}
+        </div>
+      ) : (
       <form
         onSubmit={(event) => {
           event.preventDefault()
@@ -298,6 +358,7 @@ function Card({ entry, ws, draft, gone, position, edit, next, dismiss, apart, an
           </div>
         )}
       </form>
+      )}
     </section>
   )
 }
@@ -543,7 +604,8 @@ export function Decisions({ ws }: { ws: string }) {
         <h1 tabIndex={-1}>Decisions</h1>
         <p>
           One at a time. Each card says what happened, the choice, what each option does, the recommendation, and what happens if you
-          ignore it. j and k move, Enter chooses.
+          ignore it; a to-do says what only you can do, to make a task of, pass back as not for you, or mark done. j and k move, Enter
+          chooses.
           {feed.data && ` Updated ${clock(feed.data.at)}.`}
         </p>
       </header>

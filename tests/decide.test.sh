@@ -880,3 +880,131 @@ test_a_notice_under_an_open_questions_title_is_refused_until_it_is_withdrawn() {
   [ -n "$n" ] && [ "$n" != "$q" ] || { echo "no new notice after the withdraw: '$n'"; rm -rf "$T"; return 1; }
   rm -rf "$T"
 }
+
+# AN OWNER TO-DO (cel decide todo): something only he can do, no choice to
+# make. The asker marks it - a todo record, `todo: true`, no options, what
+# happened as its context - and it is refused without a title or a plain
+# English account of what happened. Not a question, not a routine notice.
+TODO_HAPPENED="Production payments need three steps in the payment dashboard that only the account owner can take."
+_todo_as() { # <asker> <ws> args...
+  local who="$1" ws="$2"; shift 2
+  CEL_INBOX_ME="$who" cmd_decide todo --workspace "$ws" "$@" 2>/dev/null
+}
+test_a_todo_is_filed_as_its_own_kind_and_needs_a_title_and_what_happened() {
+  _decide_fixture
+  local out
+  out="$( ( CEL_INBOX_ME=alpha-orch cmd_decide todo --workspace alpha --happened "$TODO_HAPPENED" ) 2>&1)" \
+    && { echo "a to-do without a title was filed"; rm -rf "$T"; return 1; }
+  assert_contains "$out" "--title is required" || { rm -rf "$T"; return 1; }
+  out="$( ( CEL_INBOX_ME=alpha-orch cmd_decide todo --workspace alpha --title "Do the dashboard steps" ) 2>&1)" \
+    && { echo "a to-do without what happened was filed"; rm -rf "$T"; return 1; }
+  assert_contains "$out" "--happened needs plain English" || { rm -rf "$T"; return 1; }
+  ( CEL_INBOX_ME=alpha-orch cmd_decide todo --workspace alpha --title "Do the dashboard steps" \
+    --happened "see https://example.invalid/a-very-long-page/about/the/provider/steps/to/take" >/dev/null 2>&1 ) \
+    && { echo "a bare URL counted as what happened"; rm -rf "$T"; return 1; }
+  ( CEL_INBOX_ME=alpha-orch cmd_decide todo --workspace alpha --title "Do the dashboard steps" --happened "$TODO_HAPPENED" \
+    --link http://example.invalid/plain >/dev/null 2>&1 ) && { echo "a plain http link was taken"; rm -rf "$T"; return 1; }
+  assert_eq "$(cmd_decide list --json 2>/dev/null)" "" || { rm -rf "$T"; return 1; }
+  local id; id="$(_todo_as alpha-orch alpha --title "Do the dashboard steps" --happened "$TODO_HAPPENED" \
+    --action "Open the payment dashboard and finish the three production steps" \
+    --link https://example.invalid/provider-steps --urgent --group-key provider-steps)"
+  [ -n "$id" ] || { echo "todo printed no id"; rm -rf "$T"; return 1; }
+  local j; j="$(cmd_decide list --json 2>/dev/null)"
+  assert_eq "$(jq -c '[.todo, .options, .recommended, .asker, .title, .happened, .context, .action, .link, .urgent, .group_key, has("routine")]' <<< "$j")" \
+    "[true,[],null,\"alpha-orch\",\"Do the dashboard steps\",\"$TODO_HAPPENED\",\"$TODO_HAPPENED\",\"Open the payment dashboard and finish the three production steps\",\"https://example.invalid/provider-steps\",true,\"provider-steps\",false]" \
+    || { rm -rf "$T"; return 1; }
+  out="$(cmd_decide list 2>/dev/null)"
+  assert_contains "$out" "URGENT TO-DO Do the dashboard steps" || { echo "$out"; rm -rf "$T"; return 1; }
+  assert_contains "$out" "action: Open the payment dashboard" || { rm -rf "$T"; return 1; }
+  case "$out" in *NOTICE*|*"context:"*) echo "listed as a notice, or what happened twice: $out"; rm -rf "$T"; return 1 ;; esac
+  # the same title while open updates it
+  assert_eq "$(_todo_as alpha-orch alpha --title "Do the dashboard steps" --happened "$TODO_HAPPENED Two are done.")" "$id" || { rm -rf "$T"; return 1; }
+  assert_eq "$(cmd_decide list --json 2>/dev/null | jq -r '[.todo, .happened, (has("action"))] | @tsv')" "$(printf 'true\t%s Two are done.\tfalse' "$TODO_HAPPENED")" || { rm -rf "$T"; return 1; }
+  rm -rf "$T"
+}
+
+# A to-do and a question never turn into each other under one title: the
+# open one is withdrawn first. A notice never replaces a to-do either.
+test_a_todo_and_a_question_or_notice_never_share_an_open_title() {
+  _decide_fixture
+  local q t out
+  q="$(_ask_as alpha-orch alpha --title "top up the model credit" --option "yes::pay")"
+  out="$(CEL_INBOX_ME=alpha-orch cmd_decide todo --workspace alpha --title "top up the model credit" --happened "$TODO_HAPPENED" 2>&1)" \
+    && { echo "a to-do replaced an open question"; rm -rf "$T"; return 1; }
+  assert_contains "$out" "is open as a question ($q)" || { echo "$out"; rm -rf "$T"; return 1; }
+  CEL_INBOX_ME=alpha-orch cmd_decide withdraw "$q" --why "it is a to-do" >/dev/null 2>&1 || { rm -rf "$T"; return 1; }
+  t="$(_todo_as alpha-orch alpha --title "top up the model credit" --happened "$TODO_HAPPENED")"
+  [ -n "$t" ] && [ "$t" != "$q" ] || { echo "no new to-do after the withdraw"; rm -rf "$T"; return 1; }
+  ( _ask_as alpha-orch alpha --title "top up the model credit" --option "yes::pay" >/dev/null ) && { echo "a question replaced an open to-do"; rm -rf "$T"; return 1; }
+  ( CEL_INBOX_ME=alpha-orch cmd_decide notice landed --workspace alpha --title "top up the model credit" >/dev/null 2>&1 ) \
+    && { echo "a notice replaced an open to-do"; rm -rf "$T"; return 1; }
+  assert_eq "$(cmd_decide list --json 2>/dev/null | jq -c '[.id, .todo, (.options | length), has("routine")]')" "[\"$t\",true,0,false]" || { rm -rf "$T"; return 1; }
+  rm -rf "$T"
+}
+
+_todo_res() { # <id> - its resolution in alpha, the to-do fields
+  jq -c --arg id "$1" 'select(.kind == "resolution" and .ref == $id) | {by, via, answer, outcome, task, reason, text}' "$CEL_INBOX_DIR/alpha.jsonl"
+}
+# HIS THREE ANSWERS, from a shell: task (made a task of it), not_for_me
+# (with his reason), done. Each closes it, is kept on the resolution, and is
+# mailed to the asker as `TO-DO "<title>": ...`. A question's answer is no
+# answer to a to-do.
+test_a_todo_is_answered_task_not_for_me_or_done_and_the_asker_is_told() {
+  _decide_fixture
+  local a b c out mail
+  a="$(_todo_as alpha-orch alpha --title "Add the production payments key" --happened "$TODO_HAPPENED" --action "Paste the key into the secrets store")"
+  b="$(_todo_as alpha-orch alpha --title "Sign the hosting terms" --happened "$TODO_HAPPENED")"
+  c="$(_todo_as alpha-orch alpha --title "Top up the credit" --happened "$TODO_HAPPENED")"
+  for out in 1 "--option 1" "--text yes" "ship it"; do
+    # shellcheck disable=SC2086 # each form is its argv
+    ( cmd_decide answer "$a" $out --by ana >/dev/null 2>&1 ) && { echo "a to-do took '$out'"; rm -rf "$T"; return 1; }
+  done
+  out="$( ( cmd_decide answer "$b" not_for_me --by ana ) 2>&1)" && { echo "not_for_me without a reason"; rm -rf "$T"; return 1; }
+  assert_contains "$out" "needs --reason" || { rm -rf "$T"; return 1; }
+  ( cmd_decide answer "$a" task --task-id 9 --by ana >/dev/null 2>&1 ) && { echo "a task id was taken from a shell"; rm -rf "$T"; return 1; }
+  assert_eq "$(jq -c 'select(.kind == "resolution")' "$CEL_INBOX_DIR/alpha.jsonl")" "" || { rm -rf "$T"; return 1; }
+  cmd_decide answer "$a" task --by ana >/dev/null 2>&1 || { echo "task was refused"; rm -rf "$T"; return 1; }
+  cmd_decide answer "$b" not_for_me --reason "the lead signs those" --text "ask sam" --by ana >/dev/null 2>&1 || { echo "not_for_me was refused"; rm -rf "$T"; return 1; }
+  cmd_decide answer "$c" done --by ana >/dev/null 2>&1 || { echo "done was refused"; rm -rf "$T"; return 1; }
+  assert_eq "$(cmd_decide list --json 2>/dev/null)" "" || { rm -rf "$T"; return 1; }
+  assert_eq "$(_todo_res "$a")" '{"by":"ana","via":"shell","answer":"made a task: Paste the key into the secrets store","outcome":"task","task":{"name":"Paste the key into the secrets store"},"reason":null,"text":null}' || { rm -rf "$T"; return 1; }
+  assert_eq "$(_todo_res "$b")" '{"by":"ana","via":"shell","answer":"not for me: the lead signs those - ask sam","outcome":"not_for_me","task":null,"reason":"the lead signs those","text":"ask sam"}' || { rm -rf "$T"; return 1; }
+  assert_eq "$(_todo_res "$c")" '{"by":"ana","via":"shell","answer":"done","outcome":"done","task":null,"reason":null,"text":null}' || { rm -rf "$T"; return 1; }
+  mail="$(cmd_inbox read --for alpha-orch --workspace alpha --all 2>/dev/null)"
+  assert_contains "$mail" 'TO-DO "Add the production payments key": made a task: Paste the key into the secrets store' || { echo "$mail"; rm -rf "$T"; return 1; }
+  assert_contains "$mail" 'TO-DO "Sign the hosting terms": not for me: the lead signs those - ask sam' || { rm -rf "$T"; return 1; }
+  assert_contains "$mail" 'TO-DO "Top up the credit": done' || { rm -rf "$T"; return 1; }
+  # a task named by the owner keeps his name
+  local d; d="$(_todo_as alpha-orch alpha --title "Renew the domain" --happened "$TODO_HAPPENED")"
+  cmd_decide answer "$d" task --name "Renew example.invalid" --by ana >/dev/null 2>&1 || { rm -rf "$T"; return 1; }
+  assert_eq "$(_todo_res "$d" | jq -r .task.name)" "Renew example.invalid" || { rm -rf "$T"; return 1; }
+  rm -rf "$T"
+}
+
+# ONLY A PERSON ANSWERS A TO-DO (F27): no agent marks one done - not a
+# builder, not core (who relays his word on a question, never on his own
+# doing), not an orphan that shed its role, not a piped process.
+test_only_a_person_answers_a_todo_never_an_agent() {
+  _decide_fixture
+  local id out role
+  id="$(_todo_as alpha-orch alpha --title "Top up the credit" --happened "$TODO_HAPPENED")"
+  for role in solo core lead member; do
+    out="$(CEL_ROLE=$role cmd_decide answer "$id" done 2>&1)" && { echo "$role marked a to-do done"; rm -rf "$T"; return 1; }
+    assert_contains "$out" "an agent does not answer an owner to-do" || { echo "$role: $out"; rm -rf "$T"; return 1; }
+    ( CEL_ROLE=$role cmd_decide answer "$id" task >/dev/null 2>&1 ) && { echo "$role made it a task"; rm -rf "$T"; return 1; }
+    ( CEL_ROLE=$role cmd_decide drop "$id" --why done >/dev/null 2>&1 ) && { echo "$role dropped a to-do"; rm -rf "$T"; return 1; }
+  done
+  out="$( export CEL_INBOX_ME=alpha-orch; cmd_decide answer "$id" done 2>&1)" && { echo "answered carrying CEL_INBOX_ME"; rm -rf "$T"; return 1; }
+  assert_contains "$out" "carries CEL_INBOX_ME=alpha-orch but no agent role" || { rm -rf "$T"; return 1; }
+  out="$(CEL_DECIDE_TTY=0 cmd_decide answer "$id" done --by ana 2>&1)" && { echo "answered with no terminal"; rm -rf "$T"; return 1; }
+  assert_contains "$out" "no terminal on stdin" || { rm -rf "$T"; return 1; }
+  setsid env -u CEL_ROLE CEL_PRODUCT=alpha "$CEL_ROOT/bin/cel" decide answer "$id" done </dev/null >"$T/orphan.out" 2>&1 \
+    && { echo "a detached orphan marked it done"; rm -rf "$T"; return 1; }
+  assert_eq "$(jq -c 'select(.kind == "resolution")' "$CEL_INBOX_DIR/alpha.jsonl")" "" || { rm -rf "$T"; return 1; }
+  # its asker still withdraws its own
+  CEL_ROLE=solo CEL_INBOX_ME=alpha-orch cmd_decide withdraw "$id" --why "topped up by the card" >/dev/null 2>&1 || { echo "the asker could not withdraw"; rm -rf "$T"; return 1; }
+  # and a person at a terminal answers
+  id="$(_todo_as alpha-orch alpha --title "Top up again" --happened "$TODO_HAPPENED")"
+  cmd_decide answer "$id" done --by ana >/dev/null 2>&1 || { echo "a person was refused"; rm -rf "$T"; return 1; }
+  rm -rf "$T"
+}

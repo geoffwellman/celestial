@@ -300,6 +300,60 @@ test_dash_classic_keeps_routine_notices_out_of_needs_you() {
   _dd_down
 }
 
+# AN OWNER TO-DO (cel decide todo) on the dashboard: in needs-you and the app
+# feed as its own kind (todo: true, its action), its classic card the three
+# answers and no choice, and each answer - task, not_for_me with a reason,
+# done - posted as action "todo" and recorded through `cel decide answer`,
+# via the dashboard. A question's answer is refused on a to-do, and a to-do's
+# on a question.
+test_dash_answers_an_owner_todo_task_not_for_me_or_done() {
+  _dd_boot
+  local happened="Production payments need three steps in the payment dashboard that only the account owner can take."
+  local t n d
+  t="$(CEL_INBOX_ME=alpha-orch "$CEL_ROOT/bin/cel" decide todo --workspace alpha --title "Do the dashboard steps" \
+    --happened "$happened" --action "Finish the three steps in the payment dashboard" 2>/dev/null)"
+  n="$(CEL_INBOX_ME=alpha-orch "$CEL_ROOT/bin/cel" decide todo --workspace alpha --title "Sign the hosting terms" --happened "$happened" 2>/dev/null)"
+  d="$(CEL_INBOX_ME=alpha-orch "$CEL_ROOT/bin/cel" decide todo --workspace alpha --title "Top up the credit" --happened "$happened" 2>/dev/null)"
+  [ -n "$t" ] && [ -n "$n" ] && [ -n "$d" ] || { echo "the to-dos were not filed"; _dd_down; return 1; }
+  local one; one="$(curl -sf -m 20 "http://127.0.0.1:$DASH_PORT/api/v2/decisions?ws=alpha")"
+  assert_eq "$(printf '%s' "$one" | jq -c --arg t "$t" '.items[] | select(.id == $t) | [.todo, .action, .options]')" \
+    '[true,"Finish the three steps in the payment dashboard",[]]' || { _dd_down; return 1; }
+  local st; st="$(curl -sf -m 20 "http://127.0.0.1:$DASH_PORT/api/state")"
+  assert_eq "$(jq -c '[.needsYou[] | select(.todo) | .title] | sort' <<< "$st")" '["Do the dashboard steps","Sign the hosting terms","Top up the credit"]' || { _dd_down; return 1; }
+  local card; card="$(node -e '
+    const fs=require("fs"),vm=require("vm");
+    const esc=s=>String(s==null?"":s).replace(/[&<>"\x27]/g,c=>({"&":"&amp;","<":"&lt;",">":"&gt;","\"":"&quot;","\x27":"&#39;"}[c]));
+    const ctx={localStorage:{getItem:()=>null,setItem(){}},esc};vm.createContext(ctx);
+    vm.runInContext(fs.readFileSync(process.argv[1],"utf8"),ctx);
+    console.log(ctx.nyCard(JSON.parse(process.argv[2]),false));
+  ' "$CEL_ROOT/tools/dash/decisions.js" "$(jq -c --arg t "$t" '.needsYou[] | select(.id == $t)' <<< "$st")")"
+  assert_contains "$card" '>to-do<' || { echo "$card"; _dd_down; return 1; }
+  assert_contains "$card" 'data-outcome="task"' || { _dd_down; return 1; }
+  assert_contains "$card" 'data-outcome="done"' || { _dd_down; return 1; }
+  assert_contains "$card" 'class="nfm"' || { _dd_down; return 1; }
+  assert_contains "$card" 'Finish the three steps in the payment dashboard' || { _dd_down; return 1; }
+  case "$card" in *'class="opt'*|*'class="accept'*|*'free-text answer'*) echo "a to-do offered a choice: $card"; _dd_down; return 1 ;; esac
+  # an option or words are no answer to a to-do; a to-do's answer none to a question
+  assert_eq "$(_dd_post "{\"id\":\"$t\",\"action\":\"answer\",\"value\":\"yes\"}" -H "x-cel-csrf: $TOKEN")" "409" || { _dd_down; return 1; }
+  assert_eq "$(_dd_post "{\"id\":\"$ID\",\"action\":\"todo\",\"outcome\":\"done\"}" -H "x-cel-csrf: $TOKEN")" "409" || { _dd_down; return 1; }
+  assert_eq "$(_dd_post "{\"id\":\"$t\",\"action\":\"todo\",\"outcome\":\"maybe\"}" -H "x-cel-csrf: $TOKEN")" "400" || { _dd_down; return 1; }
+  assert_eq "$(_dd_post "{\"id\":\"$n\",\"action\":\"todo\",\"outcome\":\"not_for_me\"}" -H "x-cel-csrf: $TOKEN")" "400" || { _dd_down; return 1; }
+  assert_eq "$(_dd_post "{\"id\":\"$t\",\"action\":\"todo\",\"outcome\":\"task\"}")" "403" || { _dd_down; return 1; }
+  assert_eq "$(jq -c 'select(.kind == "resolution")' "$T/inbox/alpha.jsonl")" "" || { _dd_down; return 1; }
+  assert_eq "$(_dd_post "{\"id\":\"$t\",\"action\":\"todo\",\"outcome\":\"task\"}" -H "x-cel-csrf: $TOKEN")" "200" || { _dd_down; return 1; }
+  assert_eq "$(_dd_post "{\"id\":\"$n\",\"action\":\"todo\",\"outcome\":\"not_for_me\",\"value\":\"the lead signs those\"}" -H "x-cel-csrf: $TOKEN")" "200" || { _dd_down; return 1; }
+  assert_eq "$(_dd_post "{\"id\":\"$d\",\"action\":\"todo\",\"outcome\":\"done\"}" -H "x-cel-csrf: $TOKEN")" "200" || { _dd_down; return 1; }
+  assert_eq "$(jq -r 'select(.kind == "resolution") | [.by, .via, .outcome, .answer] | join("|")' "$T/inbox/alpha.jsonl")" \
+    "$(printf '%s\n' "dashboard|dashboard|task|made a task: Finish the three steps in the payment dashboard" \
+      "dashboard|dashboard|not_for_me|not for me: the lead signs those" "dashboard|dashboard|done|done")" || { _dd_down; return 1; }
+  local mail; mail="$(jq -r 'select(.to == "alpha-orch") | .message' "$T/inbox/alpha.jsonl")"
+  assert_contains "$mail" 'TO-DO "Do the dashboard steps": made a task' || { echo "$mail"; _dd_down; return 1; }
+  assert_contains "$mail" 'TO-DO "Sign the hosting terms": not for me: the lead signs those' || { _dd_down; return 1; }
+  assert_contains "$mail" 'TO-DO "Top up the credit": done' || { _dd_down; return 1; }
+  assert_eq "$("$CEL_ROOT/bin/cel" decide list --json 2>/dev/null | jq -r .title)" "pick a style" || { _dd_down; return 1; }
+  _dd_down
+}
+
 # The card shows the context text itself, links clickable, plus
 # blocks and age - the owner decides from the card, not from a click away.
 test_cel113_card_renders_context_blocks_and_age() {

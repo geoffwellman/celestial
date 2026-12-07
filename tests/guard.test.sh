@@ -1002,7 +1002,7 @@ test_lead_runs_its_seat_verbs_mail_questions_and_reads() {
   for c in 'cel backlog add --title "Sign in" --acceptance-file /tmp/a.yaml' 'cel backlog rank b1 1' 'cel backlog ready b1' \
            "cel backlog accept b1 --pr widget#3 --head $(printf 'a%.0s' {1..40})" 'cel backlog reject b1 --pr widget#3 --head x --note no' \
            'cel backlog list --json' 'cel inbox read' 'cel inbox send widget-orch "b1 is ready"' \
-           'cel decide ask --title t --option a::b --topic product' 'cel decide list' 'cel decide withdraw 1 --why done' \
+           'cel decide ask --title t --option a::b --topic product' 'cel decide todo --title t --happened h --action a' 'cel decide list' 'cel decide withdraw 1 --why done' \
            'cel pr view widget#3 --json' 'cel pr checks widget#3' 'cel ci list widget --sha abc' 'cel fleet' 'cel agent list' \
            'cel team status login' "git -C $T/repos/widget log --oneline -3" "git -C $T/repos/widget diff main...HEAD" \
            "cat $T/repos/widget/README.md" "echo notes > $L/b1.md" 'mkdir -p drafts' "printf x > /tmp/lead-scratch"; do
@@ -1568,7 +1568,8 @@ test_agents_do_not_answer_or_drop_owner_questions() {
       case "$(guard_classify "$role" "$c")" in "deny an agent does not answer or drop an owner question"*) ;;
         *) echo "$role allowed: $c"; rm -rf "$T"; return 1;; esac
     done
-    for c in 'cel decide ask --title t --context c --topic qa' 'cel decide list --mine' 'cel decide withdraw 1 --why done' 'cel decide confirm 1'; do
+    for c in 'cel decide ask --title t --context c --topic qa' 'cel decide todo --title t --happened h --action a' \
+             'cel decide list --mine' 'cel decide withdraw 1 --why done' 'cel decide confirm 1'; do
       assert_eq "$(guard_classify "$role" "$c")" allow || { echo "$role refused: $c"; rm -rf "$T"; return 1; }
     done
   done
@@ -1577,6 +1578,8 @@ test_agents_do_not_answer_or_drop_owner_questions() {
   case "$(CEL_ROLE=lead guard_classify orchestrator 'cel decide drop 1 --why x')" in "deny an agent does not answer"*) ;;
     *) echo "a lead dropped"; rm -rf "$T"; return 1;; esac
   assert_eq "$(guard_classify core 'cel decide answer 1 1')" allow || { rm -rf "$T"; return 1; }
+  # core files a to-do for the owner as it files a question (cel decide refuses it the answer)
+  assert_eq "$(guard_classify core 'cel decide todo --title t --happened h')" allow || { rm -rf "$T"; return 1; }
   assert_eq "$(guard_classify other 'cel decide answer 1 1')" allow || { rm -rf "$T"; return 1; }
   rm -rf "$T"
 }

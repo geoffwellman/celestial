@@ -54,6 +54,8 @@ Each line is one JSON object, compact (`jq -c` form), ending in `\n`. Fields:
 | `by` | string | On `resolution`: who closed it |
 | `route` | object | On decisions filed by `cel decide`: `{role, product, people: [ids]}` |
 | `routine`, `notice` | bool, string | On decisions filed by `cel inbox notice` / `cel decide notice`: `routine: true` and the notice's kind (`landed`, `rebased`, `restart`, `spend`, ...). A routine notice has no options and never counts as needing the owner |
+| `todo`, `action`, `link` | bool, string, string | On decisions filed by `cel decide todo`: `todo: true` (an owner to-do - something only he can do, no choice in it), the suggested action and an https link when given. A to-do has no options; its context is what happened |
+| `outcome`, `task`, `reason`, `text` | string, object, string, string | On the `resolution` of a to-do: `outcome` is `task` (with `task: {name, id?}` - `id` only from Focus Flow), `not_for_me` (with `reason` and, when given, `text`) or `done` |
 | `legacy_to` | string | Set by `migrate`: the recipient name the line had before |
 | `via` | string | Set by the sandbox relay on mail an agent inside a sandbox sent: `<sandbox id>/<its outbox id>`, and by core's A2A service on the mail a peer's message becomes: `a2a/<task id>/<message id>` (or `a2a/<task id>/cancel`); last on the record; a `via` is appended at most once (docs/sandboxes.md, docs/a2a.md) |
 

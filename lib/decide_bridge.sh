@@ -28,14 +28,19 @@
 #   1. ANSWERS. GET /gateway/inbox/answers?source=celestial&cursor=<c> ->
 #      {batches: [{id, seq, closed_at, answers}], cursor, has_more}; each
 #      answer to an open question is recorded as the owner, via focus_flow,
-#      with its id; one to a closed question is dropped and its card
-#      withdrawn (the first answer wins), and an `undone` of an answer we
-#      recorded files the same question again and tells its asker and root.
+#      with its id - an option or words for a question, task (with the
+#      Focus Flow task's id and name), not_for_me (his reason) or done for
+#      a to-do; one to a closed question is dropped and its card withdrawn
+#      (the first answer wins), and an `undone` of an answer we recorded
+#      files the same question (or to-do) again and tells its asker and root.
 #      The cursor is saved only after a page is applied; an answer seen twice
 #      (same id) is recorded once.
 #   2. MIRROR. Every open question that is the owner's (unrouted, or routed
 #      to this login's person) is a `decision` card, source celestial, ref
-#      <decide id>, with its first nine options; only new or changed ones are
+#      <decide id>, with its first nine options; every open OWNER TO-DO (cel
+#      decide todo: todo: true) of his is an `action` card - its title the
+#      task, its summary what happened, `action` the suggested action. Only
+#      new or changed ones are
 #      posted, 50 a call, and one refused as invalid is tried again when it
 #      changes or once a day. A card whose question closed here is withdrawn.
 #      A ROUTINE NOTICE (cel decide notice: routine: true) is never a card -
@@ -254,15 +259,16 @@ _db_lookup() { # <id>
 # One of the owner's answers. 1 only when it could not be applied and must be
 # tried again (the cursor stays); everything else is settled here.
 _db_apply() { # <answer json>
-  local a="$1" ref ans aid info rec
+  local a="$1" ref ans aid info rec kind
   ref="$(jq -r '.ref // "" | tostring' <<< "$a")"; ans="$(jq -r '.answer // ""' <<< "$a")"
   [ -n "$ref" ] || return 0
   aid="$(jq -r 'if (.id // "" | tostring) != "" then (.id | tostring) else "\(._batch):\(.ref):\(.answered_at // "")" end' <<< "$a")"
   info="$(_db_lookup "$ref")"
   case "$ans" in
     undone) _db_undone "$ref" "$info"; return ;;
-    option|text) ;;
-    *) _db_fail answer "the answer '$ans' to $ref is not one a decision card gets - left unapplied"; return 0 ;;
+    option|text) kind=decision ;;
+    task|not_for_me|done) kind=action ;;
+    *) _db_fail answer "the answer '$ans' to $ref is not one a decision or action card gets - left unapplied"; return 0 ;;
   esac
   if [ -z "$info" ]; then
     printf 'cel decide bridge: dropped a Focus Flow answer to %s, a question this box does not hold\n' "$ref" >&2
@@ -279,6 +285,12 @@ _db_apply() { # <answer json>
     printf 'cel decide bridge: dropped a Focus Flow answer to %s - it is routed to someone other than the owner\n' "$ref" >&2
     _db_mark_withdraw "$ref"; return 0
   fi
+  # a question's card is a decision, a to-do's an action: an answer of the
+  # other kind is not his answer to this one
+  if [ "$(jq -r 'if .todo == true then "action" else "decision" end' <<< "$rec")" != "$kind" ]; then
+    _db_fail answer "the answer '$ans' to $ref is not one its $(jq -r 'if .todo == true then "action" else "decision" end' <<< "$rec") card gets - left unapplied"
+    return 0
+  fi
   local -a pick=()
   if [ "$ans" = option ]; then
     local n label cur=""
@@ -289,10 +301,29 @@ _db_apply() { # <answer json>
     if [ -n "$cur" ] && { [ -z "$label" ] || [ "$label" = "$cur" ]; }; then pick=(--option "$n")
     elif [ -n "$label" ]; then pick=(--text "$label")
     else _db_fail answer "the owner's option '$n' names no option of $ref - left unapplied"; return 0; fi
-  else
+  elif [ "$ans" = text ]; then
     local t; t="$(jq -r '.text // ""' <<< "$a")"
     [ -n "$t" ] || { _db_fail answer "an empty text answer to $ref - left unapplied"; return 0; }
     pick=(--text "$t")
+  else
+    # The contract's shapes: Make Task carries task {id, name}, Not for Me a
+    # reason. One without them is malformed - nothing is recorded or mailed
+    # (a missing task name is not: it is named after the action, else the
+    # title).
+    local bad
+    bad="$(jq -r '
+      if .answer == "task" and (((.task | objects | .id) // "") | tostring) == "" then "a Make Task with no task id"
+      elif .answer == "not_for_me" and ((.reason // "") | if type == "string" then gsub("\\s"; "") else "" end) == "" then "a Not for Me with no reason"
+      else "" end' <<< "$a")"
+    [ -z "$bad" ] || { _db_fail answer "$bad for $ref is malformed - left unapplied"; return 0; }
+    # Make Task: the task Focus Flow made, by its id and name; Not for Me:
+    # his reason and any words; Already Done: nothing more
+    pick=(--todo "$(jq -c --argjson r "$rec" '
+      {outcome: .answer}
+      + (if .answer == "task" then {task: {name: ((.task.name // "") | tostring | if . != "" then . else ($r.action // $r.title) end),
+          id: (.task.id | tostring)}} else {} end)
+      + (if .answer == "not_for_me" then {reason: (.reason | tostring)}
+          + ((.text // "") | if . != "" then {text: .} else {} end) else {} end)' <<< "$a")")
   fi
   if ( _decide_answer_as_owner "$ref" "${pick[@]}" "$aid" ) </dev/null >/dev/null 2>"$_DB_TMP/apply.err"; then
     printf 'cel decide bridge: recorded the owner'"'"'s Focus Flow answer to %s\n' "$ref" >&2
@@ -312,7 +343,8 @@ _db_apply() { # <answer json>
 
 # He took an answer back after its batch was sent; in his Inbox the card is
 # open again. Nothing reopens silently here: an answer we recorded has its
-# question filed again (its asker and root told), and the old card goes.
+# question (or to-do) filed again (its asker and root told), and the old card
+# goes.
 _db_undone() { # <id> <lookup json>
   [ -n "$2" ] || return 0
   [ "$(jq -r .open <<< "$2")" != true ] || return 0   # never recorded: still open, still mirrored
@@ -342,11 +374,12 @@ _db_refile() { # <ws> <id> <the answer taken back> <who gave it> - under the dec
     + (if .cwd then {cwd} else {} end)
     + with_entries(select('"$_DECIDE_CARD_KEYS"'))' <<< "$rec")" || return 1
   title="$(jq -r .title <<< "$rec")"; asker="$(jq -r .asker <<< "$rec")"
-  msg="the owner took back his Focus Flow answer to \"$title\" (decision $2; it was: $3) - it is asked again as decision $new"
+  local noun; noun="$(jq -r 'if .todo == true then "to-do" else "decision" end' <<< "$rec")"
+  msg="the owner took back his Focus Flow answer to \"$title\" ($noun $2; it was: $3) - it is asked again as $noun $new"
   cmd_inbox send "$asker" "UNDONE: $msg; wait for his new answer" --from "$4" --workspace "$1" --kind status </dev/null >/dev/null 2>&1 \
     || printf 'cel decide bridge: filed %s again but could not mail %s in %s\n' "$2" "$asker" "$1" >&2
   if [ "$asker" != root ]; then
-    cmd_inbox send root "UNDONE ($asker's question): $msg" --from "$4" --workspace "$1" --kind status </dev/null >/dev/null 2>&1 \
+    cmd_inbox send root "UNDONE ($asker's $([ "$noun" = to-do ] && printf to-do || printf question)): $msg" --from "$4" --workspace "$1" --kind status </dev/null >/dev/null 2>&1 \
       || printf 'cel decide bridge: filed %s again but could not mail root in %s\n' "$2" "$1" >&2
   fi
   printf 'cel decide bridge: the owner took back his answer to %s - filed again as %s\n' "$2" "$new" >&2
@@ -359,17 +392,28 @@ _db_mirror() {
   open="$(decide_all_json)"
   [ -z "$open" ] || open="$(_decide_annotate "$open")"
   # The owner's own: unrouted, or routed to this login's person - and a
-  # question, never a routine notice. A decision
+  # question or a to-do, never a routine notice. A decision
   # card takes 0-9 options (none: he answers in words); past nine, the first
   # nine go, words are allowed, and the summary says the rest are here.
   # A card has no fields for what happened, the choice or what happens if
   # ignored: they make its summary, in that order (what happened in place of
   # the context, which a record from before them still shows); an option's
   # effect is its detail (_DECIDE_DETAIL_JQ). What happened is cut to fit,
-  # never the choice.
+  # never the choice. A TO-DO is an action card: the task its title, what
+  # happened its summary, the suggested action its `action`, its --link (else
+  # its first PR) its link.
   printf '%s\n' "$open" | jq -sc --arg s "$_DB_SOURCE" "$_DECIDE_DETAIL_JQ"'
     map(select(type == "object" and .mine == true and .routine != true))
-    | {cards: [.[] | ((.options // []) | length) as $n
+    | {cards: [.[] | if .todo == true then
+         (if (.happened // "") != "" then .happened else (.context // "") end) as $sum
+         | {source: $s, ref: .id, kind: "action", title: (.title | .[0:200]), asker: .asker, urgent: (.urgent == true)}
+           + (if $sum != "" then {summary: ($sum | .[0:2000])} else {} end)
+           + (if (.action // "") != "" then {action: (.action | .[0:200])} else {} end)
+           + (if (.blocks // "") != "" then {blocks: (.blocks | .[0:200])} else {} end)
+           + ([(.link // empty), (.prs[]? | .url // empty)] | map(select(startswith("https://")))
+              | if length > 0 then {link: .[0]} else {} end)
+       else
+         ((.options // []) | length) as $n
          | (if $n > 9 then "\n\n(\($n - 9) more option\(if $n == 10 then "" else "s" end) in Celestial: cel decide list.)" else "" end) as $more
          | ([(.choice // "" | select(. != "") | "\n\nThe choice: " + .), (.if_ignored // "" | select(. != "") | "\n\nIf ignored: " + .)]
             | join("") + $more) as $rest
@@ -383,7 +427,8 @@ _db_mirror() {
               | if ($r | type) == "number" and $r >= 1 and $r <= ([$n, 9] | min) then {recommended: ($r | tostring)} else {} end)
            + (if $sum != "" then {summary: $sum} else {} end)
            + (if (.blocks // "") != "" then {blocks: (.blocks | .[0:200])} else {} end)
-           + ([.prs[]? | .url // empty | select(startswith("https://"))] | if length > 0 then {link: .[0]} else {} end)]}' > "$m" \
+           + ([.prs[]? | .url // empty | select(startswith("https://"))] | if length > 0 then {link: .[0]} else {} end)
+       end]}' > "$m" \
     || { _db_fail state "could not read the open decisions"; return 1; }
   # one content hash per card, in one sha256sum
   mkdir -p "$_DB_TMP/c"

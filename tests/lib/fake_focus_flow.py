@@ -12,11 +12,14 @@ query) and, for a POST, its body.
   POST   /gateway/inbox/cards                {cards: [...]}, at most 50
          -> {posted: [{source, ref, id, updated}], skipped: [{ref, reason, error?}]}
          A card already answered is skipped `answered`; one that breaks the
-         contract (no source/ref/title, a decision with more than 9 options,
-         or none with allow_text false, a label over 120 or a detail over 400)
-         is skipped `invalid`. While <state dir>/strict exists a decision
-         also needs 2 options, so a test can see a card refused. Reposting
-         an open card updates it.
+         contract (no source/ref/title, a kind other than decision,
+         approval, action or fyi, a title over 200 or a summary over 2000,
+         a decision with more than 9 options, or none with allow_text
+         false, a label over 120 or a detail over 400, options, recommended
+         or allow_text on a card that is not a decision, or an action over
+         200) is skipped `invalid`. While <state dir>/strict exists a
+         decision also needs 2 options, so a test can see a card refused.
+         Reposting an open card updates it.
   DELETE /gateway/inbox/cards/<source>/<ref>
          -> 200 {withdrawn: true} for an open card; {withdrawn: false} for one
          already answered or withdrawn, or no such card (never a 404).
@@ -64,6 +67,16 @@ def invalid(card):
     for k in ("source", "ref", "kind", "title"):
         if not isinstance(card.get(k), str) or not card[k]:
             return f"{k} is required"
+    if card["kind"] not in ("decision", "approval", "action", "fyi"):
+        return "kind must be decision, approval, action or fyi"
+    if len(card["title"]) > 200 or len(card.get("summary", "")) > 2000:
+        return "the title or summary is too long"
+    if card["kind"] != "decision":
+        for k in ("options", "recommended", "allow_text"):
+            if k in card:
+                return f"{k} is for a decision, not an {card['kind']} card"
+    if card["kind"] == "action" and len(card.get("action", "")) > 200:
+        return "the action is too long"
     if card["kind"] == "decision":
         opts = card.get("options", [])
         least = 2 if os.path.exists(path("strict")) else 0

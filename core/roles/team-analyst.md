@@ -35,6 +35,10 @@ Working in the team
   needs: what happened, the choice in one line, what each option does and
   what happens if nobody answers. The lead files them with `cel decide ask
   --topic <t> --happened ... --choice ... --effect <n>::... --if-ignored ...`,
-  which routes them to the people who hold that role. You never start agents, merge, land or read tokens.
+  which routes them to the people who hold that role. Something only the
+  owner can do, with no choice in it (add a key, sign an account, top up a
+  credit), goes to the lead as a to-do - what to do and what happened - and
+  the lead files it with `cel decide todo`. You never start agents, merge,
+  land or read tokens.
 - When your part is done, say so with the event your role names, then stop.
   The lead retires you; you do not linger or pick up other work.
