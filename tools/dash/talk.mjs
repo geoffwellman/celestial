@@ -266,15 +266,37 @@ export const createTalk = ({ run, CEL, CEL_ROOT, STATE_DIR, workspaces, openPrs,
   };
   const view = async (s) => ({
     id: s.id, ws: s.ws, product: s.product, at: s.at, ended: s.ended || null, minutes: s.minutes,
-    drafts: s.drafts, sent: s.sent || null, file: s.file || null, reply: replyOf(s),
+    test: s.who !== 'owner', drafts: s.drafts, sent: s.sent || null, file: s.file || null, reply: replyOf(s),
   });
 
+  // WHO STARTED A TALK, decided by the server at grant time and never by
+  // anything the model or the page says later. The owner's talk is a
+  // browser's request from the dashboard page: the control token (CSRF,
+  // checked before this runs), the Sec-Fetch-* headers a browser sets on its
+  // own fetch, and a browser that is not headless. Anything else - a test
+  // (`test: true`), a scratch server (CEL_TALK_TEST=1), curl, a script, a
+  // headless browser - is a test talk, and a test talk never reaches a lead.
+  // An agent running as the same user can still forge all of it (it can read
+  // the token and set any header): this keeps honest automation out of the
+  // lead's inbox, it does not stop a hostile one (docs/talk.md).
+  const whoStarted = (req, b) => {
+    if (b.test === true || process.env.CEL_TALK_TEST === '1') return 'test';
+    const h = req.headers || {};
+    const ua = String(h['user-agent'] || '');
+    if (h['sec-fetch-site'] !== 'same-origin' || h['sec-fetch-mode'] !== 'cors') return 'test';
+    if (!/^Mozilla\//.test(ua) || /HeadlessChrome|Headless|curl|node|python|bun|Go-http|wget/i.test(ua)) return 'test';
+    return 'owner';
+  };
+
   // ---- the handoff: the transcript kept in the lead's folder and ONE
-  // message to <product>-lead with the transcript and every draft
-  const say = (who) => (who === 'owner' ? 'Owner' : 'Voice');
+  // message to <product>-lead with the transcript and every draft. A test
+  // talk's transcript is kept under the dashboard's own state, labelled as a
+  // test, and nothing is sent.
+  const say = (s, who) => (who === 'owner' ? (s.who === 'owner' ? 'Owner' : 'Test') : 'Voice');
   const handoff = async (s, lines) => {
     const day = new Date(s.at).toISOString().slice(0, 10);
-    const dir = join(wsOf(s.ws).wsdir, '.cel', 'products', s.product, 'lead', 'talks');
+    const test = s.who !== 'owner';
+    const dir = test ? join(DIR, 'tests') : join(wsOf(s.ws).wsdir, '.cel', 'products', s.product, 'lead', 'talks');
     ensureDir(dir);
     const file = join(dir, `${day}-${s.id}.md`);
     const mins = Math.max(1, Math.round((now() - Date.parse(s.at)) / 60000));
@@ -283,13 +305,14 @@ export const createTalk = ({ run, CEL, CEL_ROOT, STATE_DIR, workspaces, openPrs,
       `   Why: ${d.why}`,
       ...(d.criteria.length ? ['   Criteria:', ...d.criteria.map((c) => `   - ${c}`)] : ['   Criteria: none said']),
     ].join('\n')).join('\n') : 'None.';
-    const transcript = lines.length ? lines.map((l) => `${say(l.who)}: ${l.text}`).join('\n') : '(nothing was transcribed)';
+    const transcript = lines.length ? lines.map((l) => `${say(s, l.who)}: ${l.text}`).join('\n') : '(nothing was transcribed)';
     writeFileSync(file, [
-      `# Talk ${s.id}: ${s.product}`, '',
-      `Workspace ${s.ws}, ${new Date(s.at).toISOString()}, about ${mins} min, voice ${s.provider}.`, '',
+      `# ${test ? 'TEST talk' : 'Talk'} ${s.id}: ${s.product}`, '',
+      `Workspace ${s.ws}, ${new Date(s.at).toISOString()}, about ${mins} min, voice ${s.provider}, started by ${test ? 'a test, not the owner' : 'the owner on the dashboard'}.`, '',
       '## Drafts', '', draftText, '',
       '## Transcript', '', transcript, '',
     ].join('\n'), { mode: 0o600 });
+    if (test) return { file, sent: null };
     const head = [
       `TALK ${s.id}: the owner talked ${s.product} through by voice (about ${mins} min, ${s.drafts.length} draft${s.drafts.length === 1 ? '' : 's'}).`,
       `Turn the drafts into proposed items, rank them, and answer the owner in plain English with what you added, where it ranks and what you left out: cel talk reply ${s.id} --file <answer.md>. It shows on his Talk screen beside this talk.`,
@@ -356,10 +379,10 @@ export const createTalk = ({ run, CEL, CEL_ROOT, STATE_DIR, workspaces, openPrs,
         refuse(res, e.code || 502, e.message || 'The talk could not start. Try again.');
         return true;
       }
-      const s = { id, ws: found.w.name, product: found.p.name, repos: found.p.repos, provider: p.name, at: new Date(now()).toISOString(), minutes: c.minutes, usd: need, expires: g.expiresAt, drafts: [] };
+      const s = { id, ws: found.w.name, product: found.p.name, repos: found.p.repos, provider: p.name, who: whoStarted(req, b), at: new Date(now()).toISOString(), minutes: c.minutes, usd: need, expires: g.expiresAt, drafts: [] };
       save(s);
       record({ kind: 'grant', session: id, ws: s.ws, product: s.product, provider: p.name, minutes: c.minutes, usd: need });
-      json(res, 200, { session: id, provider: p.name, label: p.label, minutes: c.minutes, expires_at: g.expiresAt, connect: g.connect, budget: budget(c) });
+      json(res, 200, { session: id, test: s.who !== 'owner', provider: p.name, label: p.label, minutes: c.minutes, expires_at: g.expiresAt, connect: g.connect, budget: budget(c) });
       return true;
     }
     if (name === 'tool') {

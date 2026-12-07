@@ -15,6 +15,7 @@ export interface TalkRecord {
   at: string
   ended: string | null
   minutes: number
+  test: boolean
   drafts: Draft[]
   sent: string | null
   file: string | null
@@ -63,6 +64,7 @@ export interface TalkStatus {
 
 export interface Grant {
   session: string
+  test: boolean
   provider: string
   label: string
   minutes: number

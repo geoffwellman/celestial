@@ -30,6 +30,7 @@ const talkStatus = (over: Partial<TalkStatus> = {}): TalkStatus => ({
           at: "2026-12-06T09:00:00.000Z",
           ended: "2026-12-06T09:05:00.000Z",
           minutes: 10,
+          test: false,
           drafts: [],
           sent: "1",
           file: "/ws/alpha/.cel/products/widget/lead/talks/2026-12-06-0a1b2c3d.md",
@@ -44,6 +45,7 @@ const talkStatus = (over: Partial<TalkStatus> = {}): TalkStatus => ({
 
 const grant: Grant = {
   session: "feedbeef",
+  test: false,
   provider: "fake",
   label: "Fake voice",
   minutes: 10,
@@ -185,6 +187,20 @@ test("a session the provider closes on the owner's problem ends the talk and sho
   expect(posts.at(-1)!.body.close).toEqual({ code: 1011, reason: "Your prepayment credits are depleted." })
   expect(await screen.findByText(line)).toBeInTheDocument()
   expect(screen.getByRole("region", { name: "After this talk" })).toHaveTextContent("Nothing was said, so nothing went to the lead.")
+})
+
+test("a talk the server marks as a test says it never reaches the lead", async () => {
+  const user = userEvent.setup()
+  grantReply = { status: 200, body: { ...grant, test: true } }
+  await user.click(await open())
+  await waitFor(() => expect(events).not.toBeNull())
+  expect(screen.getByText(/A test talk: the dashboard could not tell it came from you/)).toBeInTheDocument()
+  vi.mocked(fetch).mockImplementationOnce(async (url, init) => {
+    posts.push({ url: String(url), body: JSON.parse(String(init?.body)) as Record<string, unknown> })
+    return Response.json({ ...talkStatus().products[0].talks[0], id: "feedbeef", test: true, sent: null, reply: null, line: null })
+  })
+  await user.click(screen.getByRole("button", { name: "End talk" }))
+  expect(await screen.findByRole("region", { name: "After this talk" })).toHaveTextContent("A test talk: kept on the dashboard's side and not sent to the lead.")
 })
 
 test("refusals read as one plain line: past the cap, no key, no lead, no HTTPS", async () => {

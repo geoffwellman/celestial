@@ -24,6 +24,7 @@ type Ended = TalkRecord & { line: string | null }
 const key = (p: { ws: string; name: string }) => `${p.ws}/${p.name}`
 const when = (at: string) => new Date(at).toLocaleString([], { day: "numeric", month: "short", hour: "2-digit", minute: "2-digit" })
 const resetDay = (day: string) => new Date(`${day}T00:00:00Z`).toLocaleDateString([], { day: "numeric", month: "long", year: "numeric", timeZone: "UTC" })
+const TEST = "A test talk: the dashboard could not tell it came from you in a browser, so it stays here and never reaches the lead."
 const INSECURE = "Talk needs the microphone, which a browser opens only on an HTTPS page or on localhost. Open the dashboard over HTTPS to talk."
 
 function checkLine(c: Check) {
@@ -59,12 +60,14 @@ function Talks({ product }: { product: TalkProduct }) {
       {product.talks.map((t) => (
         <li key={t.id}>
           <p>
-            <b>{when(t.at)}</b> <span className="meta">talk {t.id}, {plural(t.drafts.length, "draft")}</span>
+            <b>{when(t.at)}</b> <span className="meta">{t.test ? "test talk" : "talk"} {t.id}, {plural(t.drafts.length, "draft")}</span>
           </p>
           {t.reply ? (
             <blockquote>{t.reply.text}</blockquote>
           ) : !t.ended ? (
             <p className="meta">Still open, or the page closed before it ended.</p>
+          ) : t.test ? (
+            <p className="meta">A test: kept here, never sent to the lead.</p>
           ) : t.sent ? (
             <p className="meta">Sent to {product.name}-lead; no reply yet.</p>
           ) : (
@@ -171,6 +174,7 @@ export function Talk({ ws }: { ws: string }) {
       return
     }
     grant.current = r.value
+    if (r.value.test) setSaid(TEST)
     const open = PROVIDERS[r.value.provider]
     if (!open) {
       setSaid(`This dashboard build cannot talk to ${r.value.label}: update it (cel update).`)
@@ -296,7 +300,9 @@ export function Talk({ ws }: { ws: string }) {
                 <h2 id="tk-sent-h">After this talk</h2>
               </header>
               <div className="tk-pad">
-                {ended.sent ? (
+                {ended.test ? (
+                  <p>A test talk: kept on the dashboard's side and not sent to the lead.</p>
+                ) : ended.sent ? (
                   <p>
                     Sent to {ended.product}-lead with {plural(ended.drafts.length, "draft")}; the transcript is kept in its folder. Its reply shows below when it comes.
                   </p>

@@ -90,14 +90,52 @@ _tk_down() {
   TK_GOOGLE_PID=""
   if [ -n "${T:-}" ]; then rm -rf "$T"; fi; T=""; trap - EXIT
 }
-# POST /api/talk/<name> with the page's control token; the body to $T/out,
-# the status on stdout
+# POST /api/talk/<name> with the page's control token, as the owner's browser
+# sends it from the dashboard (TK_SCRIPT=1: as a script would, plain curl);
+# the body to $T/out, the status on stdout
 _tk_post() { # <name> <json> [extra curl args...]
   local n="$1" b="$2"; shift 2
-  curl -s -m 30 -o "$T/out" -w '%{http_code}' -X POST -H 'content-type: application/json' -H "x-cel-csrf: $TOKEN" "$@" \
+  local browser=(-H 'sec-fetch-site: same-origin' -H 'sec-fetch-mode: cors' -A 'Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/150.0 Safari/537.36')
+  [ "${TK_SCRIPT:-0}" = 0 ] || browser=()
+  curl -s -m 30 -o "$T/out" -w '%{http_code}' -X POST -H 'content-type: application/json' -H "x-cel-csrf: $TOKEN" "${browser[@]}" "$@" \
     -d "$b" "http://127.0.0.1:$DASH_PORT/api/talk/$n"
 }
 _tk_grant() { _tk_post grant '{"ws":"alpha","product":"widget"}' >/dev/null; jq -r .session "$T/out"; }
+
+# Only the owner's own browser on the dashboard reaches the lead. A script,
+# curl, a headless browser or a talk asked for as a test is a TEST talk: its
+# transcript says so and stays in the dashboard's state, and no lead hears of it.
+test_talk_a_scripted_or_test_session_reaches_no_lead() {
+  _tk_boot
+  local id kind body end='{"who":"owner","text":"Please add export to CSV."}'
+  for kind in script flag headless; do
+    body='{"ws":"alpha","product":"widget"}'
+    case "$kind" in
+      script) id="$(TK_SCRIPT=1 _tk_grant)" ;;
+      flag) _tk_post grant '{"ws":"alpha","product":"widget","test":true}' >/dev/null; id="$(jq -r .session "$T/out")" ;;
+      headless) _tk_post grant "$body" -A 'Mozilla/5.0 (X11; Linux x86_64) HeadlessChrome/150.0' >/dev/null; id="$(jq -r .session "$T/out")" ;;
+    esac
+    assert_eq "$(jq -r .test "$T/out")" "true"
+    _tk_tool "$id" draft_item '{"title":"Export to CSV","why":"sharing"}' >/dev/null
+    assert_eq "$(_tk_post end "{\"session\":\"$id\",\"transcript\":[$end]}")" "200"
+    assert_eq "$(jq -r .sent "$T/out")" "null"
+    assert_eq "$(jq -r .test "$T/out")" "true"
+    local file; file="$(jq -r .file "$T/out")"
+    assert_contains "$file" "$T/state/talk/tests/"
+    assert_contains "$(cat "$file")" "# TEST talk $id: widget"
+    assert_contains "$(cat "$file")" "Test: Please add export to CSV."
+    _tk_absent "$(cat "$file")" "Owner:"
+  done
+  [ ! -e "$W/.cel/products/widget/lead/talks" ] || _tk_fail "a test talk reached the lead's folder: $(ls "$W/.cel/products/widget/lead/talks")"
+  assert_eq "$(jq -c 'select(.to == "widget-lead")' "$T/inbox/alpha.jsonl" 2>/dev/null)" ""
+  # the owner's browser does reach it, labelled as the owner
+  id="$(_tk_grant)"
+  assert_eq "$(jq -r .test "$T/out")" "false"
+  _tk_post end "{\"session\":\"$id\",\"transcript\":[$end]}" >/dev/null
+  assert_contains "$(cat "$(jq -r .file "$T/out")")" "Owner: Please add export to CSV."
+  assert_eq "$(jq -c 'select(.to == "widget-lead")' "$T/inbox/alpha.jsonl" | grep -c .)" "1"
+  _tk_down
+}
 _tk_tool() { # <session> <name> <args-json> -> the one response
   _tk_post tool "{\"session\":\"$1\",\"calls\":[{\"id\":\"c1\",\"name\":\"$2\",\"args\":$3}]}" >/dev/null
   jq -c '.responses[0].response' "$T/out"
@@ -336,7 +374,7 @@ const talk = createTalk({ run, CEL: () => '/x/cel', CEL_ROOT: '$CEL_ROOT', STATE
 const call = async (method, url, body) => {
   let code; let out = '';
   const res = { writeHead(c) { code = c; return this; }, end(b) { out = b || ''; return this; } };
-  await talk.handle({ method, url }, res, async () => body);
+  await talk.handle({ method, url, headers: { 'sec-fetch-site': 'same-origin', 'sec-fetch-mode': 'cors', 'user-agent': 'Mozilla/5.0 Chrome/150' } }, res, async () => body);
   return { code, body: out ? JSON.parse(out) : null };
 };
 const g = await call('POST', '/api/talk/grant', { ws: 'alpha', product: 'widget' });

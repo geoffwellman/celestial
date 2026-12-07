@@ -48,6 +48,31 @@ A product's plan and spec pages are the `.md`, `.html` and `.txt` files in
 `<ws>/.cel/products/<p>/pages/`. In a workspace that builds only this
 product, they also include `<ws>/.cel/pages/` and `<ws>/.cel/specs/`.
 
+## Who started a talk
+
+Only a talk the owner starts on the dashboard reaches the lead. The server
+decides this once, when it grants the talk, from the request itself, never
+from anything the page or the model says later. A talk counts as the owner's
+when the request carries the page's control token (the CSRF check every
+dashboard write passes), the `Sec-Fetch-Site: same-origin` and
+`Sec-Fetch-Mode: cors` headers a browser sets on the page's own fetch, and a
+browser's user agent that is not a headless one.
+
+Anything else is a **test talk**: a request asking for one
+(`"test": true`), a dashboard started with `CEL_TALK_TEST=1`, curl, a
+script, or a headless browser. A test talk runs the same way, but its
+transcript is labelled `Test`, it is kept under
+`~/.local/share/cel/talk/tests/`, and no lead ever hears of it: no inbox
+message, nothing in the lead's folder. The Talk screen says so when one
+starts.
+
+This keeps honest automation (tests, agents checking the screen) out of a
+lead's inbox. It does not stop an agent that sets out to pose as the owner:
+any process running as the same user can read the control token and send
+any header it likes. The dashboard is a single-user control surface, and
+same-user processes are trusted the same way everywhere else on the box
+(see the control-surface note in [what-lives-where.md](what-lives-where.md)).
+
 ## The key
 
 Talk uses Gemini Live. The Google key is `GEMINI_API_KEY`, set in a
@@ -106,7 +131,7 @@ Changes apply to the next talk; no restart is needed.
 
 When a talk ends:
 
-- The transcript and drafts are written to
+- The owner's transcript (`Owner` and `Voice` lines) and drafts are written to
   `<ws>/.cel/products/<p>/lead/talks/<date>-<id>.md`.
 - One message goes to `<p>-lead` from `talk`. It starts `TALK <id>:` and
   holds the drafts, the transcript (cut at 60,000 characters, with the
