@@ -202,6 +202,13 @@ impl State {
         }));
     }
 
+    /// Whether any record's key starts with `prefix` (read only: a missing
+    /// file has none, and is not created).
+    pub fn any(&self, prefix: &str) -> bool {
+        std::fs::read_to_string(&self.path)
+            .is_ok_and(|t| t.lines().any(|l| key_of(l).starts_with(prefix)))
+    }
+
     /// Whether a warning about `key` with `cause` is news: true the first
     /// time and whenever the cause changed (the new cause is recorded),
     /// false while the recorded cause is the same. A state file that cannot

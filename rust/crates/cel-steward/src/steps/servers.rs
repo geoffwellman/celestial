@@ -142,8 +142,11 @@ fn servers_(t: &mut Tick) -> Step<()> {
             ok(&format!("swept {n} expired public share(s)"));
         }
     }
-    // a record that reads again (or is gone) may be said again if it breaks
-    t.state.forget_unseen(SHARE_WARNED, &bad);
+    // a record that reads again (or is gone) may be said again if it breaks;
+    // with nothing recorded the state file is not touched (nor created)
+    if t.state.any(SHARE_WARNED) {
+        t.state.forget_unseen(SHARE_WARNED, &bad);
+    }
     if !t.ok(&["cel_bridge_quiet", "cmd_pages", "--ensure"])? {
         err("pages server is down and would not start - cel pages --ensure");
     }
@@ -193,7 +196,9 @@ fn services_(t: &mut Tick) -> Step<()> {
     // ...and the box's own: the services no workspace declares.
     services_for(t, &counts, "box", "", &mut failed)?;
     let Some(e) = failed else {
-        t.state.forget_unseen(SVC_WARNED, &[]);
+        if t.state.any(SVC_WARNED) {
+            t.state.forget_unseen(SVC_WARNED, &[]);
+        }
         return Ok(());
     };
     let key = format!("{SVC_WARNED}{}", word(&counts.path().to_string_lossy()));
