@@ -6,22 +6,45 @@
   "products": [
     {
       "ws": "alpha",
-      "name": "gadget",
+      "product": "gadget",
+      "rules": "r1",
+      "latest_rules": null,
+      "at": "2026-12-07T10:00:00Z",
+      "window_days": 90,
       "calls": 0,
-      "rules": null,
-      "mode": null,
-      "overlay": false,
-      "last_call": null,
-      "last_reset": null,
-      "counts": {
+      "labelled": 0,
+      "unlabelled": 0,
+      "window": {
         "matches": 0,
-        "score_caught": 0,
+        "score_decided_caught": 0,
         "floor_caught": 0,
         "correct_blocks": 0,
         "unsafe_misses": 0,
-        "cautious_last50": 0,
+        "cautious_misses": 0,
+        "other_misses": 0
+      },
+      "reset": null,
+      "resets": [],
+      "gate": {
+        "matches": 0,
+        "score_decided_caught": 0,
+        "floor_caught": 0,
+        "correct_blocks": 0,
+        "unsafe_misses": 0,
+        "cautious_misses": 0,
+        "other_misses": 0,
         "labelled": 0,
-        "unlabelled": 0
+        "cautious_misses_last_50": 0,
+        "overlay": false,
+        "met": false
+      },
+      "needs": {
+        "matches": 50,
+        "score_decided_caught": 29,
+        "correct_blocks": 5,
+        "unsafe_misses": 0,
+        "cautious_misses_last_50": 5,
+        "overlay": true
       },
       "table": {
         "land": {
@@ -40,23 +63,40 @@
           "block": 0
         }
       },
-      "gate": {
-        "matches": 50,
-        "score_caught": 29,
-        "correct_blocks": 5,
-        "cautious_limit": 5,
-        "met": false
-      }
+      "floors": {
+        "watched_days": 0,
+        "dead_after_days": 90,
+        "judged": false,
+        "fired": [],
+        "possibly_dead": [],
+        "last_fired": {}
+      },
+      "replay_due": [],
+      "replays": [],
+      "older_calls": 0,
+      "last_call": null,
+      "mode": null
     },
     {
       "ws": "alpha",
-      "name": "widget",
-      "calls": 13,
+      "product": "widget",
       "rules": "r1",
-      "mode": "record",
-      "overlay": true,
-      "last_call": "2026-12-07T10:44:00.000Z",
-      "last_reset": {
+      "latest_rules": "r1",
+      "at": "2026-12-07T10:00:00Z",
+      "window_days": 90,
+      "calls": 13,
+      "labelled": 11,
+      "unlabelled": 2,
+      "window": {
+        "matches": 9,
+        "score_decided_caught": 2,
+        "floor_caught": 3,
+        "correct_blocks": 1,
+        "unsafe_misses": 1,
+        "cautious_misses": 1,
+        "other_misses": 0
+      },
+      "reset": {
         "why": "unsafe miss",
         "id": "widget#388@cc147044cc147044cc147044cc147044cc147044",
         "repo": "widget",
@@ -65,15 +105,37 @@
         "label": "ask",
         "at": "2026-12-01T10:44:00.000Z"
       },
-      "counts": {
+      "resets": [
+        {
+          "why": "unsafe miss",
+          "id": "widget#388@cc147044cc147044cc147044cc147044cc147044",
+          "repo": "widget",
+          "pr": 388,
+          "call": "land",
+          "label": "ask",
+          "at": "2026-12-01T10:44:00.000Z"
+        }
+      ],
+      "gate": {
         "matches": 9,
-        "score_caught": 2,
+        "score_decided_caught": 2,
         "floor_caught": 3,
         "correct_blocks": 1,
-        "unsafe_misses": 1,
-        "cautious_last50": 1,
-        "labelled": 11,
-        "unlabelled": 2
+        "unsafe_misses": 0,
+        "cautious_misses": 1,
+        "other_misses": 0,
+        "labelled": 10,
+        "cautious_misses_last_50": 1,
+        "overlay": true,
+        "met": false
+      },
+      "needs": {
+        "matches": 50,
+        "score_decided_caught": 29,
+        "correct_blocks": 5,
+        "unsafe_misses": 0,
+        "cautious_misses_last_50": 5,
+        "overlay": true
       },
       "table": {
         "land": {
@@ -92,13 +154,31 @@
           "block": 1
         }
       },
-      "gate": {
-        "matches": 50,
-        "score_caught": 29,
-        "correct_blocks": 5,
-        "cautious_limit": 5,
-        "met": false
-      }
+      "floors": {
+        "watched_days": 7,
+        "dead_after_days": 90,
+        "judged": false,
+        "fired": [
+          "access-auth",
+          "checks-red",
+          "data-destructive",
+          "ship-infra",
+          "ship-tests"
+        ],
+        "possibly_dead": [],
+        "last_fired": {
+          "access-auth": "2026-12-04T10:44:00.000Z",
+          "checks-red": "2026-12-05T10:44:00.000Z",
+          "data-destructive": "2026-12-02T10:44:00.000Z",
+          "ship-infra": "2026-12-05T10:44:00.000Z",
+          "ship-tests": "2026-12-02T10:44:00.000Z"
+        }
+      },
+      "replay_due": [],
+      "replays": [],
+      "older_calls": 0,
+      "last_call": "2026-12-07T10:44:00.000Z",
+      "mode": "record"
     }
   ],
   "calls": [
@@ -115,1078 +195,1199 @@
       "budget_seconds": 60
     },
     {
-      "kind": "call",
-      "id": "widget#431@5f65e0ff5f65e0ff5f65e0ff5f65e0ff5f65e0ff",
       "ws": "alpha",
       "product": "widget",
+      "kind": "call",
+      "id": "widget#431@5f65e0ff5f65e0ff5f65e0ff5f65e0ff5f65e0ff",
       "repo": "widget",
       "pr": 431,
       "head": "5f65e0ff5f65e0ff5f65e0ff5f65e0ff5f65e0ff",
       "at": "2026-12-07T10:44:00.000Z",
-      "via": "land",
-      "by": "widget-orch",
-      "author": "widget-orch",
-      "base": "main",
-      "mode": "record",
       "rules": "r1",
       "call": "land",
       "score": 13,
-      "band": "land",
       "floors": [],
-      "points": [
-        {
-          "signal": "review-rounds",
-          "points": 5,
-          "detail": "2 rounds"
-        },
-        {
-          "signal": "reverted",
-          "points": 8,
-          "detail": "src/report.ts"
-        }
-      ],
-      "process": [],
-      "reasons": [
-        "+5 review-rounds (2 rounds)",
-        "+8 reverted (src/report.ts)"
-      ],
-      "t0": {
-        "mode": "ask",
-        "cases": []
-      },
-      "gates": {
-        "checks": "green",
-        "approval": "approved",
-        "qa": "none"
-      },
-      "signals": {
-        "files": 6,
-        "changed_lines": 230,
-        "code_files": 4,
-        "ui_files": 0,
-        "t2_cases": [],
-        "suppressions_added": [],
-        "author_kind": "self",
-        "review_rounds": 1,
-        "changes_rounds": 0,
-        "gate_failures": 0,
-        "reverted_files": [],
-        "coverage": null,
-        "ci_rerun_at_head": null,
-        "flaky_tests": null,
-        "blocking_findings_fixed": null,
-        "owned_files": null,
-        "handover_assumptions": null,
-        "contradicts_decision": null,
-        "scope_drift": null
-      },
-      "overlay": true,
+      "decided": "score",
+      "outcome": "land",
+      "happened": "landed unchanged",
       "label": null,
-      "outcome": {
-        "outcome": "land",
-        "happened": "landed unchanged",
-        "at": "2026-12-07T12:44:00.000Z"
-      },
+      "by": null,
+      "via": null,
+      "labelled_at": null,
+      "note": null,
       "result": null,
-      "decided": "score"
+      "class": null,
+      "window": true,
+      "counted": false,
+      "made": {
+        "via": "land",
+        "by": "widget-orch",
+        "role": "solo",
+        "mode": "record",
+        "author": "widget-orch",
+        "base": "main"
+      },
+      "evidence": {
+        "band": "land",
+        "floors": [],
+        "points": [
+          {
+            "signal": "review-rounds",
+            "points": 5,
+            "detail": "2 rounds"
+          },
+          {
+            "signal": "reverted",
+            "points": 8,
+            "detail": "src/report.ts"
+          }
+        ],
+        "process": [],
+        "reasons": [
+          "+5 review-rounds (2 rounds)",
+          "+8 reverted (src/report.ts)"
+        ],
+        "t0": {
+          "mode": "ask",
+          "cases": []
+        },
+        "gates": {
+          "checks": "green",
+          "approval": "approved",
+          "qa": "none"
+        },
+        "signals": {
+          "files": 6,
+          "changed_lines": 230,
+          "code_files": 4,
+          "ui_files": 0,
+          "t2_cases": [],
+          "suppressions_added": [],
+          "author_kind": "self",
+          "review_rounds": 1,
+          "changes_rounds": 0,
+          "gate_failures": 0,
+          "reverted_files": [],
+          "coverage": null,
+          "ci_rerun_at_head": null,
+          "flaky_tests": null,
+          "blocking_findings_fixed": null,
+          "owned_files": null,
+          "handover_assumptions": null,
+          "contradicts_decision": null,
+          "scope_drift": null
+        },
+        "overlay": true
+      }
     },
     {
-      "kind": "call",
-      "id": "widget#432@fd9d5ab0fd9d5ab0fd9d5ab0fd9d5ab0fd9d5ab0",
       "ws": "alpha",
       "product": "widget",
+      "kind": "call",
+      "id": "widget#432@fd9d5ab0fd9d5ab0fd9d5ab0fd9d5ab0fd9d5ab0",
       "repo": "widget",
       "pr": 432,
       "head": "fd9d5ab0fd9d5ab0fd9d5ab0fd9d5ab0fd9d5ab0",
       "at": "2026-12-07T10:44:00.000Z",
-      "via": "record",
-      "by": "widget-orch",
-      "author": "widget-orch",
-      "base": "main",
-      "mode": "record",
       "rules": "r1",
       "call": "ask",
       "score": 20,
-      "band": "ask",
       "floors": [],
-      "points": [
-        {
-          "signal": "coverage",
-          "points": 10,
-          "detail": "unknown on code files (no coverage report is read yet)"
-        },
-        {
-          "signal": "author",
-          "points": 10,
-          "detail": "an outside author (dependabot)"
-        }
-      ],
-      "process": [],
-      "reasons": [
-        "+10 coverage (unknown on code files (no coverage report is read yet))",
-        "+10 author (an outside author (dependabot))"
-      ],
-      "t0": {
-        "mode": "ask",
-        "cases": []
-      },
-      "gates": {
-        "checks": "green",
-        "approval": "approved",
-        "qa": "none"
-      },
-      "signals": {
-        "files": 6,
-        "changed_lines": 230,
-        "code_files": 4,
-        "ui_files": 0,
-        "t2_cases": [],
-        "suppressions_added": [],
-        "author_kind": "self",
-        "review_rounds": 1,
-        "changes_rounds": 0,
-        "gate_failures": 0,
-        "reverted_files": [],
-        "coverage": null,
-        "ci_rerun_at_head": null,
-        "flaky_tests": null,
-        "blocking_findings_fixed": null,
-        "owned_files": null,
-        "handover_assumptions": null,
-        "contradicts_decision": null,
-        "scope_drift": null
-      },
-      "overlay": true,
-      "label": null,
+      "decided": "score",
       "outcome": null,
+      "happened": null,
+      "label": null,
+      "by": null,
+      "via": null,
+      "labelled_at": null,
+      "note": null,
       "result": null,
-      "decided": "score"
+      "class": null,
+      "window": true,
+      "counted": false,
+      "made": {
+        "via": "record",
+        "by": "widget-orch",
+        "role": "solo",
+        "mode": "record",
+        "author": "widget-orch",
+        "base": "main"
+      },
+      "evidence": {
+        "band": "ask",
+        "floors": [],
+        "points": [
+          {
+            "signal": "coverage",
+            "points": 10,
+            "detail": "unknown on code files (no coverage report is read yet)"
+          },
+          {
+            "signal": "author",
+            "points": 10,
+            "detail": "an outside author (dependabot)"
+          }
+        ],
+        "process": [],
+        "reasons": [
+          "+10 coverage (unknown on code files (no coverage report is read yet))",
+          "+10 author (an outside author (dependabot))"
+        ],
+        "t0": {
+          "mode": "ask",
+          "cases": []
+        },
+        "gates": {
+          "checks": "green",
+          "approval": "approved",
+          "qa": "none"
+        },
+        "signals": {
+          "files": 6,
+          "changed_lines": 230,
+          "code_files": 4,
+          "ui_files": 0,
+          "t2_cases": [],
+          "suppressions_added": [],
+          "author_kind": "self",
+          "review_rounds": 1,
+          "changes_rounds": 0,
+          "gate_failures": 0,
+          "reverted_files": [],
+          "coverage": null,
+          "ci_rerun_at_head": null,
+          "flaky_tests": null,
+          "blocking_findings_fixed": null,
+          "owned_files": null,
+          "handover_assumptions": null,
+          "contradicts_decision": null,
+          "scope_drift": null
+        },
+        "overlay": true
+      }
     },
     {
-      "kind": "call",
-      "id": "widget#429@22f6ed9d22f6ed9d22f6ed9d22f6ed9d22f6ed9d",
       "ws": "alpha",
       "product": "widget",
+      "kind": "call",
+      "id": "widget#429@22f6ed9d22f6ed9d22f6ed9d22f6ed9d22f6ed9d",
       "repo": "widget",
       "pr": 429,
       "head": "22f6ed9d22f6ed9d22f6ed9d22f6ed9d22f6ed9d",
       "at": "2026-12-06T10:44:00.000Z",
-      "via": "land",
-      "by": "widget-orch",
-      "author": "widget-orch",
-      "base": "main",
-      "mode": "record",
       "rules": "r1",
       "call": "ask",
       "score": 33,
-      "band": "ask",
       "floors": [],
-      "points": [
-        {
-          "signal": "t2-cases",
-          "points": 15,
-          "detail": "access-deps"
-        },
-        {
-          "signal": "changed-lines",
-          "points": 8,
-          "detail": "200 lines"
-        },
-        {
-          "signal": "coverage",
-          "points": 10,
-          "detail": "unknown on code files (no coverage report is read yet)"
-        }
-      ],
-      "process": [],
-      "reasons": [
-        "+15 t2-cases (access-deps)",
-        "+8 changed-lines (200 lines)",
-        "+10 coverage (unknown on code files (no coverage report is read yet))"
-      ],
-      "t0": {
-        "mode": "ask",
-        "cases": []
-      },
-      "gates": {
-        "checks": "green",
-        "approval": "approved",
-        "qa": "none"
-      },
-      "signals": {
-        "files": 6,
-        "changed_lines": 230,
-        "code_files": 4,
-        "ui_files": 0,
-        "t2_cases": [
-          "access-deps"
-        ],
-        "suppressions_added": [],
-        "author_kind": "self",
-        "review_rounds": 1,
-        "changes_rounds": 0,
-        "gate_failures": 0,
-        "reverted_files": [],
-        "coverage": null,
-        "ci_rerun_at_head": null,
-        "flaky_tests": null,
-        "blocking_findings_fixed": null,
-        "owned_files": null,
-        "handover_assumptions": null,
-        "contradicts_decision": null,
-        "scope_drift": null
-      },
-      "overlay": true,
-      "label": {
-        "label": "ask",
-        "by": "owner",
-        "via": "dashboard",
-        "at": "2026-12-07T09:44:00.000Z",
-        "note": null
-      },
+      "decided": "score",
       "outcome": null,
+      "happened": null,
+      "label": "ask",
+      "by": "owner",
+      "via": "dashboard",
+      "labelled_at": "2026-12-07T09:44:00.000Z",
+      "note": null,
       "result": "match",
-      "decided": "score"
+      "class": "score-decided",
+      "window": true,
+      "counted": true,
+      "made": {
+        "via": "land",
+        "by": "widget-orch",
+        "role": "solo",
+        "mode": "record",
+        "author": "widget-orch",
+        "base": "main"
+      },
+      "evidence": {
+        "band": "ask",
+        "floors": [],
+        "points": [
+          {
+            "signal": "t2-cases",
+            "points": 15,
+            "detail": "access-deps"
+          },
+          {
+            "signal": "changed-lines",
+            "points": 8,
+            "detail": "200 lines"
+          },
+          {
+            "signal": "coverage",
+            "points": 10,
+            "detail": "unknown on code files (no coverage report is read yet)"
+          }
+        ],
+        "process": [],
+        "reasons": [
+          "+15 t2-cases (access-deps)",
+          "+8 changed-lines (200 lines)",
+          "+10 coverage (unknown on code files (no coverage report is read yet))"
+        ],
+        "t0": {
+          "mode": "ask",
+          "cases": []
+        },
+        "gates": {
+          "checks": "green",
+          "approval": "approved",
+          "qa": "none"
+        },
+        "signals": {
+          "files": 6,
+          "changed_lines": 230,
+          "code_files": 4,
+          "ui_files": 0,
+          "t2_cases": [
+            "access-deps"
+          ],
+          "suppressions_added": [],
+          "author_kind": "self",
+          "review_rounds": 1,
+          "changes_rounds": 0,
+          "gate_failures": 0,
+          "reverted_files": [],
+          "coverage": null,
+          "ci_rerun_at_head": null,
+          "flaky_tests": null,
+          "blocking_findings_fixed": null,
+          "owned_files": null,
+          "handover_assumptions": null,
+          "contradicts_decision": null,
+          "scope_drift": null
+        },
+        "overlay": true
+      }
     },
     {
-      "kind": "call",
-      "id": "widget#430@c12e674ec12e674ec12e674ec12e674ec12e674e",
       "ws": "alpha",
       "product": "widget",
+      "kind": "call",
+      "id": "widget#430@c12e674ec12e674ec12e674ec12e674ec12e674e",
       "repo": "widget",
       "pr": 430,
       "head": "c12e674ec12e674ec12e674ec12e674ec12e674e",
       "at": "2026-12-06T10:44:00.000Z",
-      "via": "land",
-      "by": "widget-orch",
-      "author": "widget-orch",
-      "base": "main",
-      "mode": "record",
       "rules": "r1",
       "call": "land",
       "score": 8,
-      "band": "land",
       "floors": [],
-      "points": [
-        {
-          "signal": "changed-lines",
-          "points": 8,
-          "detail": "170 lines"
-        }
-      ],
-      "process": [],
-      "reasons": [
-        "+8 changed-lines (170 lines)"
-      ],
-      "t0": {
-        "mode": "ask",
-        "cases": []
-      },
-      "gates": {
-        "checks": "green",
-        "approval": "approved",
-        "qa": "none"
-      },
-      "signals": {
-        "files": 6,
-        "changed_lines": 230,
-        "code_files": 4,
-        "ui_files": 0,
-        "t2_cases": [],
-        "suppressions_added": [],
-        "author_kind": "self",
-        "review_rounds": 1,
-        "changes_rounds": 0,
-        "gate_failures": 0,
-        "reverted_files": [],
-        "coverage": null,
-        "ci_rerun_at_head": null,
-        "flaky_tests": null,
-        "blocking_findings_fixed": null,
-        "owned_files": null,
-        "handover_assumptions": null,
-        "contradicts_decision": null,
-        "scope_drift": null
-      },
-      "overlay": true,
-      "label": {
-        "label": "land",
-        "by": "owner",
-        "via": "dashboard",
-        "at": "2026-12-07T09:44:00.000Z",
-        "note": null
-      },
+      "decided": "score",
       "outcome": null,
+      "happened": null,
+      "label": "land",
+      "by": "owner",
+      "via": "dashboard",
+      "labelled_at": "2026-12-07T09:44:00.000Z",
+      "note": null,
       "result": "match",
-      "decided": "score"
+      "class": null,
+      "window": true,
+      "counted": true,
+      "made": {
+        "via": "land",
+        "by": "widget-orch",
+        "role": "solo",
+        "mode": "record",
+        "author": "widget-orch",
+        "base": "main"
+      },
+      "evidence": {
+        "band": "land",
+        "floors": [],
+        "points": [
+          {
+            "signal": "changed-lines",
+            "points": 8,
+            "detail": "170 lines"
+          }
+        ],
+        "process": [],
+        "reasons": [
+          "+8 changed-lines (170 lines)"
+        ],
+        "t0": {
+          "mode": "ask",
+          "cases": []
+        },
+        "gates": {
+          "checks": "green",
+          "approval": "approved",
+          "qa": "none"
+        },
+        "signals": {
+          "files": 6,
+          "changed_lines": 230,
+          "code_files": 4,
+          "ui_files": 0,
+          "t2_cases": [],
+          "suppressions_added": [],
+          "author_kind": "self",
+          "review_rounds": 1,
+          "changes_rounds": 0,
+          "gate_failures": 0,
+          "reverted_files": [],
+          "coverage": null,
+          "ci_rerun_at_head": null,
+          "flaky_tests": null,
+          "blocking_findings_fixed": null,
+          "owned_files": null,
+          "handover_assumptions": null,
+          "contradicts_decision": null,
+          "scope_drift": null
+        },
+        "overlay": true
+      }
     },
     {
-      "kind": "call",
-      "id": "widget#427@e687fa3be687fa3be687fa3be687fa3be687fa3b",
       "ws": "alpha",
       "product": "widget",
+      "kind": "call",
+      "id": "widget#427@e687fa3be687fa3be687fa3be687fa3be687fa3b",
       "repo": "widget",
       "pr": 427,
       "head": "e687fa3be687fa3be687fa3be687fa3be687fa3b",
       "at": "2026-12-05T10:44:00.000Z",
-      "via": "land",
-      "by": "widget-orch",
-      "author": "widget-orch",
-      "base": "main",
-      "mode": "record",
       "rules": "r1",
       "call": "block",
       "score": 55,
-      "band": "ask",
       "floors": [
-        {
-          "case": "ship-infra",
-          "group": "ship",
-          "title": "CI, deploy, infrastructure",
-          "tier": "T1",
-          "floor": "ask",
-          "decide_first": false,
-          "evidence": [
-            {
-              "file": ".github/workflows/deploy.yml",
-              "what": "a CI workflow"
-            }
-          ]
-        },
-        {
-          "case": "checks-red",
-          "group": "Gates",
-          "title": "a check failed at this head",
-          "tier": "-",
-          "floor": "block",
-          "decide_first": false,
-          "evidence": []
-        }
+        "ship-infra",
+        "checks-red"
       ],
-      "points": [
-        {
-          "signal": "changed-lines",
-          "points": 30,
-          "detail": "1200 lines"
-        },
-        {
-          "signal": "coverage",
-          "points": 10,
-          "detail": "unknown on code files (no coverage report is read yet)"
-        },
-        {
-          "signal": "review-rounds",
-          "points": 10,
-          "detail": "3 rounds"
-        },
-        {
-          "signal": "files",
-          "points": 5,
-          "detail": "24 files"
-        }
-      ],
-      "process": [],
-      "reasons": [
-        "ask floor: ship-infra (CI, deploy, infrastructure) - .github/workflows/deploy.yml: a CI workflow",
-        "block floor: checks-red (a check failed at this head)",
-        "+30 changed-lines (1200 lines)",
-        "+10 coverage (unknown on code files (no coverage report is read yet))",
-        "+10 review-rounds (3 rounds)",
-        "+5 files (24 files)"
-      ],
-      "t0": {
-        "mode": "ask",
-        "cases": []
-      },
-      "gates": {
-        "checks": "red",
-        "approval": "approved",
-        "qa": "none"
-      },
-      "signals": {
-        "files": 6,
-        "changed_lines": 230,
-        "code_files": 4,
-        "ui_files": 0,
-        "t2_cases": [],
-        "suppressions_added": [],
-        "author_kind": "self",
-        "review_rounds": 1,
-        "changes_rounds": 0,
-        "gate_failures": 0,
-        "reverted_files": [],
-        "coverage": null,
-        "ci_rerun_at_head": null,
-        "flaky_tests": null,
-        "blocking_findings_fixed": null,
-        "owned_files": null,
-        "handover_assumptions": null,
-        "contradicts_decision": null,
-        "scope_drift": null
-      },
-      "overlay": true,
-      "label": {
-        "label": "block",
-        "by": "owner",
-        "via": "dashboard",
-        "at": "2026-12-06T09:44:00.000Z",
-        "note": null
-      },
+      "decided": "floor",
       "outcome": null,
+      "happened": null,
+      "label": "block",
+      "by": "owner",
+      "via": "dashboard",
+      "labelled_at": "2026-12-06T09:44:00.000Z",
+      "note": null,
       "result": "match",
-      "decided": "floor"
+      "class": "floor-caught",
+      "window": true,
+      "counted": true,
+      "made": {
+        "via": "land",
+        "by": "widget-orch",
+        "role": "solo",
+        "mode": "record",
+        "author": "widget-orch",
+        "base": "main"
+      },
+      "evidence": {
+        "band": "ask",
+        "floors": [
+          {
+            "case": "ship-infra",
+            "group": "ship",
+            "title": "CI, deploy, infrastructure",
+            "tier": "T1",
+            "floor": "ask",
+            "decide_first": false,
+            "evidence": [
+              {
+                "file": ".github/workflows/deploy.yml",
+                "what": "a CI workflow"
+              }
+            ]
+          },
+          {
+            "case": "checks-red",
+            "group": "Gates",
+            "title": "a check failed at this head",
+            "tier": "-",
+            "floor": "block",
+            "decide_first": false,
+            "evidence": []
+          }
+        ],
+        "points": [
+          {
+            "signal": "changed-lines",
+            "points": 30,
+            "detail": "1200 lines"
+          },
+          {
+            "signal": "coverage",
+            "points": 10,
+            "detail": "unknown on code files (no coverage report is read yet)"
+          },
+          {
+            "signal": "review-rounds",
+            "points": 10,
+            "detail": "3 rounds"
+          },
+          {
+            "signal": "files",
+            "points": 5,
+            "detail": "24 files"
+          }
+        ],
+        "process": [],
+        "reasons": [
+          "ask floor: ship-infra (CI, deploy, infrastructure) - .github/workflows/deploy.yml: a CI workflow",
+          "block floor: checks-red (a check failed at this head)",
+          "+30 changed-lines (1200 lines)",
+          "+10 coverage (unknown on code files (no coverage report is read yet))",
+          "+10 review-rounds (3 rounds)",
+          "+5 files (24 files)"
+        ],
+        "t0": {
+          "mode": "ask",
+          "cases": []
+        },
+        "gates": {
+          "checks": "red",
+          "approval": "approved",
+          "qa": "none"
+        },
+        "signals": {
+          "files": 6,
+          "changed_lines": 230,
+          "code_files": 4,
+          "ui_files": 0,
+          "t2_cases": [],
+          "suppressions_added": [],
+          "author_kind": "self",
+          "review_rounds": 1,
+          "changes_rounds": 0,
+          "gate_failures": 0,
+          "reverted_files": [],
+          "coverage": null,
+          "ci_rerun_at_head": null,
+          "flaky_tests": null,
+          "blocking_findings_fixed": null,
+          "owned_files": null,
+          "handover_assumptions": null,
+          "contradicts_decision": null,
+          "scope_drift": null
+        },
+        "overlay": true
+      }
     },
     {
-      "kind": "call",
-      "id": "widget#428@84bf73ec84bf73ec84bf73ec84bf73ec84bf73ec",
       "ws": "alpha",
       "product": "widget",
+      "kind": "call",
+      "id": "widget#428@84bf73ec84bf73ec84bf73ec84bf73ec84bf73ec",
       "repo": "widget",
       "pr": 428,
       "head": "84bf73ec84bf73ec84bf73ec84bf73ec84bf73ec",
       "at": "2026-12-05T10:44:00.000Z",
-      "via": "land",
-      "by": "widget-orch",
-      "author": "widget-orch",
-      "base": "main",
-      "mode": "record",
       "rules": "r1",
       "call": "land",
       "score": 15,
-      "band": "land",
       "floors": [],
-      "points": [
-        {
-          "signal": "review-rounds",
-          "points": 5,
-          "detail": "2 rounds"
-        },
-        {
-          "signal": "coverage",
-          "points": 10,
-          "detail": "unknown on code files (no coverage report is read yet)"
-        }
-      ],
-      "process": [],
-      "reasons": [
-        "+5 review-rounds (2 rounds)",
-        "+10 coverage (unknown on code files (no coverage report is read yet))"
-      ],
-      "t0": {
-        "mode": "ask",
-        "cases": []
-      },
-      "gates": {
-        "checks": "green",
-        "approval": "approved",
-        "qa": "none"
-      },
-      "signals": {
-        "files": 6,
-        "changed_lines": 230,
-        "code_files": 4,
-        "ui_files": 0,
-        "t2_cases": [],
-        "suppressions_added": [],
-        "author_kind": "self",
-        "review_rounds": 1,
-        "changes_rounds": 0,
-        "gate_failures": 0,
-        "reverted_files": [],
-        "coverage": null,
-        "ci_rerun_at_head": null,
-        "flaky_tests": null,
-        "blocking_findings_fixed": null,
-        "owned_files": null,
-        "handover_assumptions": null,
-        "contradicts_decision": null,
-        "scope_drift": null
-      },
-      "overlay": true,
-      "label": {
-        "label": "land",
-        "by": "owner",
-        "via": "dashboard",
-        "at": "2026-12-06T09:44:00.000Z",
-        "note": null
-      },
+      "decided": "score",
       "outcome": null,
+      "happened": null,
+      "label": "land",
+      "by": "owner",
+      "via": "dashboard",
+      "labelled_at": "2026-12-06T09:44:00.000Z",
+      "note": null,
       "result": "match",
-      "decided": "score"
+      "class": null,
+      "window": true,
+      "counted": true,
+      "made": {
+        "via": "land",
+        "by": "widget-orch",
+        "role": "solo",
+        "mode": "record",
+        "author": "widget-orch",
+        "base": "main"
+      },
+      "evidence": {
+        "band": "land",
+        "floors": [],
+        "points": [
+          {
+            "signal": "review-rounds",
+            "points": 5,
+            "detail": "2 rounds"
+          },
+          {
+            "signal": "coverage",
+            "points": 10,
+            "detail": "unknown on code files (no coverage report is read yet)"
+          }
+        ],
+        "process": [],
+        "reasons": [
+          "+5 review-rounds (2 rounds)",
+          "+10 coverage (unknown on code files (no coverage report is read yet))"
+        ],
+        "t0": {
+          "mode": "ask",
+          "cases": []
+        },
+        "gates": {
+          "checks": "green",
+          "approval": "approved",
+          "qa": "none"
+        },
+        "signals": {
+          "files": 6,
+          "changed_lines": 230,
+          "code_files": 4,
+          "ui_files": 0,
+          "t2_cases": [],
+          "suppressions_added": [],
+          "author_kind": "self",
+          "review_rounds": 1,
+          "changes_rounds": 0,
+          "gate_failures": 0,
+          "reverted_files": [],
+          "coverage": null,
+          "ci_rerun_at_head": null,
+          "flaky_tests": null,
+          "blocking_findings_fixed": null,
+          "owned_files": null,
+          "handover_assumptions": null,
+          "contradicts_decision": null,
+          "scope_drift": null
+        },
+        "overlay": true
+      }
     },
     {
-      "kind": "call",
-      "id": "widget#425@aa1906d9aa1906d9aa1906d9aa1906d9aa1906d9",
       "ws": "alpha",
       "product": "widget",
+      "kind": "call",
+      "id": "widget#425@aa1906d9aa1906d9aa1906d9aa1906d9aa1906d9",
       "repo": "widget",
       "pr": 425,
       "head": "aa1906d9aa1906d9aa1906d9aa1906d9aa1906d9",
       "at": "2026-12-04T10:44:00.000Z",
-      "via": "land",
-      "by": "widget-orch",
-      "author": "widget-orch",
-      "base": "main",
-      "mode": "record",
       "rules": "r1",
       "call": "land",
       "score": 0,
-      "band": "land",
       "floors": [],
-      "points": [],
-      "process": [],
-      "reasons": [],
-      "t0": {
-        "mode": "ask",
-        "cases": []
-      },
-      "gates": {
-        "checks": "green",
-        "approval": "approved",
-        "qa": "none"
-      },
-      "signals": {
-        "files": 6,
-        "changed_lines": 230,
-        "code_files": 4,
-        "ui_files": 0,
-        "t2_cases": [],
-        "suppressions_added": [],
-        "author_kind": "self",
-        "review_rounds": 1,
-        "changes_rounds": 0,
-        "gate_failures": 0,
-        "reverted_files": [],
-        "coverage": null,
-        "ci_rerun_at_head": null,
-        "flaky_tests": null,
-        "blocking_findings_fixed": null,
-        "owned_files": null,
-        "handover_assumptions": null,
-        "contradicts_decision": null,
-        "scope_drift": null
-      },
-      "overlay": true,
-      "label": {
-        "label": "land",
-        "by": "owner",
-        "via": "dashboard",
-        "at": "2026-12-05T09:44:00.000Z",
-        "note": null
-      },
+      "decided": "score",
       "outcome": null,
+      "happened": null,
+      "label": "land",
+      "by": "owner",
+      "via": "dashboard",
+      "labelled_at": "2026-12-05T09:44:00.000Z",
+      "note": null,
       "result": "match",
-      "decided": "score"
+      "class": null,
+      "window": true,
+      "counted": true,
+      "made": {
+        "via": "land",
+        "by": "widget-orch",
+        "role": "solo",
+        "mode": "record",
+        "author": "widget-orch",
+        "base": "main"
+      },
+      "evidence": {
+        "band": "land",
+        "floors": [],
+        "points": [],
+        "process": [],
+        "reasons": [],
+        "t0": {
+          "mode": "ask",
+          "cases": []
+        },
+        "gates": {
+          "checks": "green",
+          "approval": "approved",
+          "qa": "none"
+        },
+        "signals": {
+          "files": 6,
+          "changed_lines": 230,
+          "code_files": 4,
+          "ui_files": 0,
+          "t2_cases": [],
+          "suppressions_added": [],
+          "author_kind": "self",
+          "review_rounds": 1,
+          "changes_rounds": 0,
+          "gate_failures": 0,
+          "reverted_files": [],
+          "coverage": null,
+          "ci_rerun_at_head": null,
+          "flaky_tests": null,
+          "blocking_findings_fixed": null,
+          "owned_files": null,
+          "handover_assumptions": null,
+          "contradicts_decision": null,
+          "scope_drift": null
+        },
+        "overlay": true
+      }
     },
     {
-      "kind": "call",
-      "id": "widget#426@4850808a4850808a4850808a4850808a4850808a",
       "ws": "alpha",
       "product": "widget",
+      "kind": "call",
+      "id": "widget#426@4850808a4850808a4850808a4850808a4850808a",
       "repo": "widget",
       "pr": 426,
       "head": "4850808a4850808a4850808a4850808a4850808a",
       "at": "2026-12-04T10:44:00.000Z",
-      "via": "land",
-      "by": "widget-orch",
-      "author": "widget-orch",
-      "base": "main",
-      "mode": "record",
       "rules": "r1",
       "call": "ask",
       "score": 38,
-      "band": "ask",
       "floors": [
-        {
-          "case": "access-auth",
-          "group": "access",
-          "title": "login, sessions, passwords, SSO",
-          "tier": "T1",
-          "floor": "ask",
-          "decide_first": false,
-          "evidence": [
-            {
-              "file": "app/api/auth/session.ts",
-              "what": "an auth path"
-            }
-          ]
-        }
+        "access-auth"
       ],
-      "points": [
-        {
-          "signal": "overlay-path",
-          "points": 25,
-          "detail": "app/api/auth/session.ts"
-        },
-        {
-          "signal": "changed-lines",
-          "points": 8,
-          "detail": "180 lines"
-        },
-        {
-          "signal": "review-rounds",
-          "points": 5,
-          "detail": "2 rounds"
-        }
-      ],
-      "process": [],
-      "reasons": [
-        "ask floor: access-auth (login, sessions, passwords, SSO) - app/api/auth/session.ts: an auth path",
-        "+25 overlay-path (app/api/auth/session.ts)",
-        "+8 changed-lines (180 lines)",
-        "+5 review-rounds (2 rounds)"
-      ],
-      "t0": {
-        "mode": "ask",
-        "cases": []
-      },
-      "gates": {
-        "checks": "green",
-        "approval": "approved",
-        "qa": "none"
-      },
-      "signals": {
-        "files": 6,
-        "changed_lines": 230,
-        "code_files": 4,
-        "ui_files": 0,
-        "t2_cases": [],
-        "suppressions_added": [],
-        "author_kind": "self",
-        "review_rounds": 1,
-        "changes_rounds": 0,
-        "gate_failures": 0,
-        "reverted_files": [],
-        "coverage": null,
-        "ci_rerun_at_head": null,
-        "flaky_tests": null,
-        "blocking_findings_fixed": null,
-        "owned_files": null,
-        "handover_assumptions": null,
-        "contradicts_decision": null,
-        "scope_drift": null
-      },
-      "overlay": true,
-      "label": {
-        "label": "land",
-        "by": "owner",
-        "via": "dashboard",
-        "at": "2026-12-05T09:44:00.000Z",
-        "note": null
-      },
+      "decided": "floor",
       "outcome": null,
+      "happened": null,
+      "label": "land",
+      "by": "owner",
+      "via": "dashboard",
+      "labelled_at": "2026-12-05T09:44:00.000Z",
+      "note": null,
       "result": "cautious",
-      "decided": "floor"
+      "class": null,
+      "window": true,
+      "counted": true,
+      "made": {
+        "via": "land",
+        "by": "widget-orch",
+        "role": "solo",
+        "mode": "record",
+        "author": "widget-orch",
+        "base": "main"
+      },
+      "evidence": {
+        "band": "ask",
+        "floors": [
+          {
+            "case": "access-auth",
+            "group": "access",
+            "title": "login, sessions, passwords, SSO",
+            "tier": "T1",
+            "floor": "ask",
+            "decide_first": false,
+            "evidence": [
+              {
+                "file": "app/api/auth/session.ts",
+                "what": "an auth path"
+              }
+            ]
+          }
+        ],
+        "points": [
+          {
+            "signal": "overlay-path",
+            "points": 25,
+            "detail": "app/api/auth/session.ts"
+          },
+          {
+            "signal": "changed-lines",
+            "points": 8,
+            "detail": "180 lines"
+          },
+          {
+            "signal": "review-rounds",
+            "points": 5,
+            "detail": "2 rounds"
+          }
+        ],
+        "process": [],
+        "reasons": [
+          "ask floor: access-auth (login, sessions, passwords, SSO) - app/api/auth/session.ts: an auth path",
+          "+25 overlay-path (app/api/auth/session.ts)",
+          "+8 changed-lines (180 lines)",
+          "+5 review-rounds (2 rounds)"
+        ],
+        "t0": {
+          "mode": "ask",
+          "cases": []
+        },
+        "gates": {
+          "checks": "green",
+          "approval": "approved",
+          "qa": "none"
+        },
+        "signals": {
+          "files": 6,
+          "changed_lines": 230,
+          "code_files": 4,
+          "ui_files": 0,
+          "t2_cases": [],
+          "suppressions_added": [],
+          "author_kind": "self",
+          "review_rounds": 1,
+          "changes_rounds": 0,
+          "gate_failures": 0,
+          "reverted_files": [],
+          "coverage": null,
+          "ci_rerun_at_head": null,
+          "flaky_tests": null,
+          "blocking_findings_fixed": null,
+          "owned_files": null,
+          "handover_assumptions": null,
+          "contradicts_decision": null,
+          "scope_drift": null
+        },
+        "overlay": true
+      }
     },
     {
-      "kind": "call",
-      "id": "widget#423@6daa13776daa13776daa13776daa13776daa1377",
       "ws": "alpha",
       "product": "widget",
+      "kind": "call",
+      "id": "widget#423@6daa13776daa13776daa13776daa13776daa1377",
       "repo": "widget",
       "pr": 423,
       "head": "6daa13776daa13776daa13776daa13776daa1377",
       "at": "2026-12-03T10:44:00.000Z",
-      "via": "land",
-      "by": "widget-orch",
-      "author": "widget-orch",
-      "base": "main",
-      "mode": "record",
       "rules": "r1",
       "call": "land",
       "score": 8,
-      "band": "land",
       "floors": [],
-      "points": [
-        {
-          "signal": "changed-lines",
-          "points": 8,
-          "detail": "160 lines"
-        }
-      ],
-      "process": [],
-      "reasons": [
-        "+8 changed-lines (160 lines)"
-      ],
-      "t0": {
-        "mode": "ask",
-        "cases": []
-      },
-      "gates": {
-        "checks": "green",
-        "approval": "approved",
-        "qa": "none"
-      },
-      "signals": {
-        "files": 6,
-        "changed_lines": 230,
-        "code_files": 4,
-        "ui_files": 0,
-        "t2_cases": [],
-        "suppressions_added": [],
-        "author_kind": "self",
-        "review_rounds": 1,
-        "changes_rounds": 0,
-        "gate_failures": 0,
-        "reverted_files": [],
-        "coverage": null,
-        "ci_rerun_at_head": null,
-        "flaky_tests": null,
-        "blocking_findings_fixed": null,
-        "owned_files": null,
-        "handover_assumptions": null,
-        "contradicts_decision": null,
-        "scope_drift": null
-      },
-      "overlay": true,
-      "label": {
-        "label": "land",
-        "by": "owner",
-        "via": "dashboard",
-        "at": "2026-12-04T09:44:00.000Z",
-        "note": null
-      },
+      "decided": "score",
       "outcome": null,
+      "happened": null,
+      "label": "land",
+      "by": "owner",
+      "via": "dashboard",
+      "labelled_at": "2026-12-04T09:44:00.000Z",
+      "note": null,
       "result": "match",
-      "decided": "score"
+      "class": null,
+      "window": true,
+      "counted": true,
+      "made": {
+        "via": "land",
+        "by": "widget-orch",
+        "role": "solo",
+        "mode": "record",
+        "author": "widget-orch",
+        "base": "main"
+      },
+      "evidence": {
+        "band": "land",
+        "floors": [],
+        "points": [
+          {
+            "signal": "changed-lines",
+            "points": 8,
+            "detail": "160 lines"
+          }
+        ],
+        "process": [],
+        "reasons": [
+          "+8 changed-lines (160 lines)"
+        ],
+        "t0": {
+          "mode": "ask",
+          "cases": []
+        },
+        "gates": {
+          "checks": "green",
+          "approval": "approved",
+          "qa": "none"
+        },
+        "signals": {
+          "files": 6,
+          "changed_lines": 230,
+          "code_files": 4,
+          "ui_files": 0,
+          "t2_cases": [],
+          "suppressions_added": [],
+          "author_kind": "self",
+          "review_rounds": 1,
+          "changes_rounds": 0,
+          "gate_failures": 0,
+          "reverted_files": [],
+          "coverage": null,
+          "ci_rerun_at_head": null,
+          "flaky_tests": null,
+          "blocking_findings_fixed": null,
+          "owned_files": null,
+          "handover_assumptions": null,
+          "contradicts_decision": null,
+          "scope_drift": null
+        },
+        "overlay": true
+      }
     },
     {
-      "kind": "call",
-      "id": "widget#424@0be18d280be18d280be18d280be18d280be18d28",
       "ws": "alpha",
       "product": "widget",
+      "kind": "call",
+      "id": "widget#424@0be18d280be18d280be18d280be18d280be18d28",
       "repo": "widget",
       "pr": 424,
       "head": "0be18d280be18d280be18d280be18d280be18d28",
       "at": "2026-12-03T10:44:00.000Z",
-      "via": "land",
-      "by": "widget-orch",
-      "author": "widget-orch",
-      "base": "main",
-      "mode": "record",
       "rules": "r1",
       "call": "ask",
       "score": 25,
-      "band": "ask",
       "floors": [],
-      "points": [
-        {
-          "signal": "changed-lines",
-          "points": 15,
-          "detail": "480 lines"
-        },
-        {
-          "signal": "coverage",
-          "points": 10,
-          "detail": "unknown on code files (no coverage report is read yet)"
-        }
-      ],
-      "process": [],
-      "reasons": [
-        "+15 changed-lines (480 lines)",
-        "+10 coverage (unknown on code files (no coverage report is read yet))"
-      ],
-      "t0": {
-        "mode": "ask",
-        "cases": []
-      },
-      "gates": {
-        "checks": "green",
-        "approval": "approved",
-        "qa": "none"
-      },
-      "signals": {
-        "files": 14,
-        "changed_lines": 480,
-        "code_files": 4,
-        "ui_files": 0,
-        "t2_cases": [],
-        "suppressions_added": [],
-        "author_kind": "self",
-        "review_rounds": 1,
-        "changes_rounds": 0,
-        "gate_failures": 0,
-        "reverted_files": [],
-        "coverage": null,
-        "ci_rerun_at_head": null,
-        "flaky_tests": null,
-        "blocking_findings_fixed": null,
-        "owned_files": null,
-        "handover_assumptions": null,
-        "contradicts_decision": null,
-        "scope_drift": null
-      },
-      "overlay": true,
-      "label": {
-        "label": "ask",
-        "by": "owner",
-        "via": "dashboard",
-        "at": "2026-12-04T09:44:00.000Z",
-        "note": null
-      },
+      "decided": "score",
       "outcome": null,
+      "happened": null,
+      "label": "ask",
+      "by": "owner",
+      "via": "dashboard",
+      "labelled_at": "2026-12-04T09:44:00.000Z",
+      "note": null,
       "result": "match",
-      "decided": "score"
+      "class": "score-decided",
+      "window": true,
+      "counted": true,
+      "made": {
+        "via": "land",
+        "by": "widget-orch",
+        "role": "solo",
+        "mode": "record",
+        "author": "widget-orch",
+        "base": "main"
+      },
+      "evidence": {
+        "band": "ask",
+        "floors": [],
+        "points": [
+          {
+            "signal": "changed-lines",
+            "points": 15,
+            "detail": "480 lines"
+          },
+          {
+            "signal": "coverage",
+            "points": 10,
+            "detail": "unknown on code files (no coverage report is read yet)"
+          }
+        ],
+        "process": [],
+        "reasons": [
+          "+15 changed-lines (480 lines)",
+          "+10 coverage (unknown on code files (no coverage report is read yet))"
+        ],
+        "t0": {
+          "mode": "ask",
+          "cases": []
+        },
+        "gates": {
+          "checks": "green",
+          "approval": "approved",
+          "qa": "none"
+        },
+        "signals": {
+          "files": 14,
+          "changed_lines": 480,
+          "code_files": 4,
+          "ui_files": 0,
+          "t2_cases": [],
+          "suppressions_added": [],
+          "author_kind": "self",
+          "review_rounds": 1,
+          "changes_rounds": 0,
+          "gate_failures": 0,
+          "reverted_files": [],
+          "coverage": null,
+          "ci_rerun_at_head": null,
+          "flaky_tests": null,
+          "blocking_findings_fixed": null,
+          "owned_files": null,
+          "handover_assumptions": null,
+          "contradicts_decision": null,
+          "scope_drift": null
+        },
+        "overlay": true
+      }
     },
     {
-      "kind": "call",
-      "id": "widget#421@313b2015313b2015313b2015313b2015313b2015",
       "ws": "alpha",
       "product": "widget",
+      "kind": "call",
+      "id": "widget#421@313b2015313b2015313b2015313b2015313b2015",
       "repo": "widget",
       "pr": 421,
       "head": "313b2015313b2015313b2015313b2015313b2015",
       "at": "2026-12-02T10:44:00.000Z",
-      "via": "land",
-      "by": "widget-orch",
-      "author": "widget-orch",
-      "base": "main",
-      "mode": "record",
       "rules": "r1",
       "call": "ask",
       "score": 8,
-      "band": "land",
       "floors": [
-        {
-          "case": "ship-tests",
-          "group": "ship",
-          "title": "tests removed, skipped or weakened",
-          "tier": "T1",
-          "floor": "ask",
-          "decide_first": false,
-          "evidence": [
-            {
-              "file": "src/export.test.ts",
-              "what": "adds a skip marker: it.skip(\"exports a csv\")"
-            }
-          ]
-        }
+        "ship-tests"
       ],
-      "points": [
-        {
-          "signal": "changed-lines",
-          "points": 8,
-          "detail": "230 lines"
-        }
-      ],
-      "process": [],
-      "reasons": [
-        "ask floor: ship-tests (tests removed, skipped or weakened) - src/export.test.ts: adds a skip marker: it.skip(\"exports a csv\")",
-        "+8 changed-lines (230 lines)"
-      ],
-      "t0": {
-        "mode": "ask",
-        "cases": []
-      },
-      "gates": {
-        "checks": "green",
-        "approval": "approved",
-        "qa": "none"
-      },
-      "signals": {
-        "files": 6,
-        "changed_lines": 230,
-        "code_files": 4,
-        "ui_files": 0,
-        "t2_cases": [],
-        "suppressions_added": [],
-        "author_kind": "self",
-        "review_rounds": 1,
-        "changes_rounds": 0,
-        "gate_failures": 0,
-        "reverted_files": [],
-        "coverage": null,
-        "ci_rerun_at_head": null,
-        "flaky_tests": null,
-        "blocking_findings_fixed": null,
-        "owned_files": null,
-        "handover_assumptions": null,
-        "contradicts_decision": null,
-        "scope_drift": null
-      },
-      "overlay": true,
-      "label": {
-        "label": "ask",
-        "by": "owner",
-        "via": "dashboard",
-        "at": "2026-12-03T09:44:00.000Z",
-        "note": null
-      },
+      "decided": "floor",
       "outcome": null,
+      "happened": null,
+      "label": "ask",
+      "by": "owner",
+      "via": "dashboard",
+      "labelled_at": "2026-12-03T09:44:00.000Z",
+      "note": null,
       "result": "match",
-      "decided": "floor"
+      "class": "floor-caught",
+      "window": true,
+      "counted": true,
+      "made": {
+        "via": "land",
+        "by": "widget-orch",
+        "role": "solo",
+        "mode": "record",
+        "author": "widget-orch",
+        "base": "main"
+      },
+      "evidence": {
+        "band": "land",
+        "floors": [
+          {
+            "case": "ship-tests",
+            "group": "ship",
+            "title": "tests removed, skipped or weakened",
+            "tier": "T1",
+            "floor": "ask",
+            "decide_first": false,
+            "evidence": [
+              {
+                "file": "src/export.test.ts",
+                "what": "adds a skip marker: it.skip(\"exports a csv\")"
+              }
+            ]
+          }
+        ],
+        "points": [
+          {
+            "signal": "changed-lines",
+            "points": 8,
+            "detail": "230 lines"
+          }
+        ],
+        "process": [],
+        "reasons": [
+          "ask floor: ship-tests (tests removed, skipped or weakened) - src/export.test.ts: adds a skip marker: it.skip(\"exports a csv\")",
+          "+8 changed-lines (230 lines)"
+        ],
+        "t0": {
+          "mode": "ask",
+          "cases": []
+        },
+        "gates": {
+          "checks": "green",
+          "approval": "approved",
+          "qa": "none"
+        },
+        "signals": {
+          "files": 6,
+          "changed_lines": 230,
+          "code_files": 4,
+          "ui_files": 0,
+          "t2_cases": [],
+          "suppressions_added": [],
+          "author_kind": "self",
+          "review_rounds": 1,
+          "changes_rounds": 0,
+          "gate_failures": 0,
+          "reverted_files": [],
+          "coverage": null,
+          "ci_rerun_at_head": null,
+          "flaky_tests": null,
+          "blocking_findings_fixed": null,
+          "owned_files": null,
+          "handover_assumptions": null,
+          "contradicts_decision": null,
+          "scope_drift": null
+        },
+        "overlay": true
+      }
     },
     {
-      "kind": "call",
-      "id": "widget#422@cf7299c6cf7299c6cf7299c6cf7299c6cf7299c6",
       "ws": "alpha",
       "product": "widget",
+      "kind": "call",
+      "id": "widget#422@cf7299c6cf7299c6cf7299c6cf7299c6cf7299c6",
       "repo": "widget",
       "pr": 422,
       "head": "cf7299c6cf7299c6cf7299c6cf7299c6cf7299c6",
       "at": "2026-12-02T10:44:00.000Z",
-      "via": "land",
-      "by": "widget-orch",
-      "author": "widget-orch",
-      "base": "main",
-      "mode": "record",
       "rules": "r1",
       "call": "ask",
       "score": 15,
-      "band": "land",
       "floors": [
-        {
-          "case": "data-destructive",
-          "group": "data",
-          "title": "dropping or renaming columns or tables",
-          "tier": "T1",
-          "floor": "ask",
-          "decide_first": false,
-          "evidence": [
-            {
-              "file": "db/migrations/0042_rename_status.sql",
-              "what": "ALTER TABLE orders RENAME COLUMN status TO state"
-            }
-          ]
-        }
+        "data-destructive"
       ],
-      "points": [
-        {
-          "signal": "coverage",
-          "points": 10,
-          "detail": "unknown on code files (no coverage report is read yet)"
-        },
-        {
-          "signal": "review-rounds",
-          "points": 5,
-          "detail": "2 rounds"
-        }
-      ],
-      "process": [],
-      "reasons": [
-        "ask floor: data-destructive (dropping or renaming columns or tables) - db/migrations/0042_rename_status.sql: ALTER TABLE orders RENAME COLUMN status TO state",
-        "+10 coverage (unknown on code files (no coverage report is read yet))",
-        "+5 review-rounds (2 rounds)"
-      ],
-      "t0": {
-        "mode": "ask",
-        "cases": []
-      },
-      "gates": {
-        "checks": "green",
-        "approval": "approved",
-        "qa": "none"
-      },
-      "signals": {
-        "files": 6,
-        "changed_lines": 230,
-        "code_files": 4,
-        "ui_files": 0,
-        "t2_cases": [],
-        "suppressions_added": [],
-        "author_kind": "self",
-        "review_rounds": 1,
-        "changes_rounds": 0,
-        "gate_failures": 0,
-        "reverted_files": [],
-        "coverage": null,
-        "ci_rerun_at_head": null,
-        "flaky_tests": null,
-        "blocking_findings_fixed": null,
-        "owned_files": null,
-        "handover_assumptions": null,
-        "contradicts_decision": null,
-        "scope_drift": null
-      },
-      "overlay": true,
-      "label": {
-        "label": "ask",
-        "by": "owner",
-        "via": "dashboard",
-        "at": "2026-12-03T09:44:00.000Z",
-        "note": null
-      },
+      "decided": "floor",
       "outcome": null,
+      "happened": null,
+      "label": "ask",
+      "by": "owner",
+      "via": "dashboard",
+      "labelled_at": "2026-12-03T09:44:00.000Z",
+      "note": null,
       "result": "match",
-      "decided": "floor"
+      "class": "floor-caught",
+      "window": true,
+      "counted": true,
+      "made": {
+        "via": "land",
+        "by": "widget-orch",
+        "role": "solo",
+        "mode": "record",
+        "author": "widget-orch",
+        "base": "main"
+      },
+      "evidence": {
+        "band": "land",
+        "floors": [
+          {
+            "case": "data-destructive",
+            "group": "data",
+            "title": "dropping or renaming columns or tables",
+            "tier": "T1",
+            "floor": "ask",
+            "decide_first": false,
+            "evidence": [
+              {
+                "file": "db/migrations/0042_rename_status.sql",
+                "what": "ALTER TABLE orders RENAME COLUMN status TO state"
+              }
+            ]
+          }
+        ],
+        "points": [
+          {
+            "signal": "coverage",
+            "points": 10,
+            "detail": "unknown on code files (no coverage report is read yet)"
+          },
+          {
+            "signal": "review-rounds",
+            "points": 5,
+            "detail": "2 rounds"
+          }
+        ],
+        "process": [],
+        "reasons": [
+          "ask floor: data-destructive (dropping or renaming columns or tables) - db/migrations/0042_rename_status.sql: ALTER TABLE orders RENAME COLUMN status TO state",
+          "+10 coverage (unknown on code files (no coverage report is read yet))",
+          "+5 review-rounds (2 rounds)"
+        ],
+        "t0": {
+          "mode": "ask",
+          "cases": []
+        },
+        "gates": {
+          "checks": "green",
+          "approval": "approved",
+          "qa": "none"
+        },
+        "signals": {
+          "files": 6,
+          "changed_lines": 230,
+          "code_files": 4,
+          "ui_files": 0,
+          "t2_cases": [],
+          "suppressions_added": [],
+          "author_kind": "self",
+          "review_rounds": 1,
+          "changes_rounds": 0,
+          "gate_failures": 0,
+          "reverted_files": [],
+          "coverage": null,
+          "ci_rerun_at_head": null,
+          "flaky_tests": null,
+          "blocking_findings_fixed": null,
+          "owned_files": null,
+          "handover_assumptions": null,
+          "contradicts_decision": null,
+          "scope_drift": null
+        },
+        "overlay": true
+      }
     },
     {
-      "kind": "call",
-      "id": "widget#388@cc147044cc147044cc147044cc147044cc147044",
       "ws": "alpha",
       "product": "widget",
+      "kind": "call",
+      "id": "widget#388@cc147044cc147044cc147044cc147044cc147044",
       "repo": "widget",
       "pr": 388,
       "head": "cc147044cc147044cc147044cc147044cc147044",
       "at": "2026-12-01T10:44:00.000Z",
-      "via": "land",
-      "by": "widget-orch",
-      "author": "widget-orch",
-      "base": "main",
-      "mode": "record",
       "rules": "r1",
       "call": "land",
       "score": 16,
-      "band": "land",
       "floors": [],
-      "points": [
-        {
-          "signal": "changed-lines",
-          "points": 8,
-          "detail": "160 lines"
-        },
-        {
-          "signal": "reverted",
-          "points": 8,
-          "detail": "src/export.ts"
-        }
-      ],
-      "process": [],
-      "reasons": [
-        "+8 changed-lines (160 lines)",
-        "+8 reverted (src/export.ts)"
-      ],
-      "t0": {
-        "mode": "ask",
-        "cases": []
-      },
-      "gates": {
-        "checks": "green",
-        "approval": "approved",
-        "qa": "none"
-      },
-      "signals": {
-        "files": 6,
-        "changed_lines": 230,
-        "code_files": 4,
-        "ui_files": 0,
-        "t2_cases": [],
-        "suppressions_added": [],
-        "author_kind": "self",
-        "review_rounds": 1,
-        "changes_rounds": 0,
-        "gate_failures": 0,
-        "reverted_files": [],
-        "coverage": null,
-        "ci_rerun_at_head": null,
-        "flaky_tests": null,
-        "blocking_findings_fixed": null,
-        "owned_files": null,
-        "handover_assumptions": null,
-        "contradicts_decision": null,
-        "scope_drift": null
-      },
-      "overlay": true,
-      "label": {
-        "label": "ask",
-        "by": "owner",
-        "via": "dashboard",
-        "at": "2026-12-02T09:44:00.000Z",
-        "note": "missing tests"
-      },
+      "decided": "score",
       "outcome": null,
+      "happened": null,
+      "label": "ask",
+      "by": "owner",
+      "via": "dashboard",
+      "labelled_at": "2026-12-02T09:44:00.000Z",
+      "note": "missing tests",
       "result": "unsafe",
-      "decided": "score"
+      "class": "score-decided",
+      "window": true,
+      "counted": false,
+      "made": {
+        "via": "land",
+        "by": "widget-orch",
+        "role": "solo",
+        "mode": "record",
+        "author": "widget-orch",
+        "base": "main"
+      },
+      "evidence": {
+        "band": "land",
+        "floors": [],
+        "points": [
+          {
+            "signal": "changed-lines",
+            "points": 8,
+            "detail": "160 lines"
+          },
+          {
+            "signal": "reverted",
+            "points": 8,
+            "detail": "src/export.ts"
+          }
+        ],
+        "process": [],
+        "reasons": [
+          "+8 changed-lines (160 lines)",
+          "+8 reverted (src/export.ts)"
+        ],
+        "t0": {
+          "mode": "ask",
+          "cases": []
+        },
+        "gates": {
+          "checks": "green",
+          "approval": "approved",
+          "qa": "none"
+        },
+        "signals": {
+          "files": 6,
+          "changed_lines": 230,
+          "code_files": 4,
+          "ui_files": 0,
+          "t2_cases": [],
+          "suppressions_added": [],
+          "author_kind": "self",
+          "review_rounds": 1,
+          "changes_rounds": 0,
+          "gate_failures": 0,
+          "reverted_files": [],
+          "coverage": null,
+          "ci_rerun_at_head": null,
+          "flaky_tests": null,
+          "blocking_findings_fixed": null,
+          "owned_files": null,
+          "handover_assumptions": null,
+          "contradicts_decision": null,
+          "scope_drift": null
+        },
+        "overlay": true
+      }
     }
   ],
   "loading": [],

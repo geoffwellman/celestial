@@ -1,0 +1,323 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "checkpoint-feed.schema.json",
+  "title": "The Risk checkpoint record page: GET /api/v2/checkpoint",
+  "description": "What cel dash serves the Risk checkpoint screen (docs/checkpoint.md, The record page). Every product object and every row is tools/checkpoint/gate.py's `page`: the gate's own object, every number and row exactly as `cel checkpoint gate --json` gives them, with each call's evidence on its row. The dashboard adds only `ws` and `product` and puts every product's rows in one list, newest first.",
+  "type": "object",
+  "required": ["at", "workspaces", "products", "calls", "loading", "unavailable"],
+  "additionalProperties": false,
+  "properties": {
+    "at": { "type": "string", "description": "when the feed was read" },
+    "workspaces": { "type": "array", "items": { "type": "string" } },
+    "products": {
+      "type": "array",
+      "description": "one per product of each workspace, and one per record file of a product no longer declared",
+      "items": { "oneOf": [{ "$ref": "#/$defs/product" }, { "$ref": "#/$defs/unavailableProduct" }] }
+    },
+    "calls": {
+      "type": "array",
+      "description": "every product's rows of the last 90 days, newest first; older calls are not sent (each product's older_calls counts them)",
+      "items": { "oneOf": [{ "$ref": "#/$defs/call" }, { "$ref": "#/$defs/timeout" }] }
+    },
+    "loading": { "type": "array", "items": { "type": "string" } },
+    "unavailable": {
+      "type": "array",
+      "description": "checkpoint:<ws> or checkpoint:<ws>/<product>, for each record that could not be read or counted",
+      "items": { "type": "string" }
+    }
+  },
+  "$defs": {
+    "call3": { "enum": ["land", "ask", "block"] },
+    "count": { "type": "integer", "minimum": 0 },
+    "strings": { "type": "array", "items": { "type": "string" } },
+    "text": { "type": ["string", "null"] },
+    "unavailableProduct": {
+      "type": "object",
+      "description": "a record that could not be read, or that gate.py could not count: its progress is unknown, never zero",
+      "required": ["ws", "product", "unavailable"],
+      "additionalProperties": false,
+      "properties": {
+        "ws": { "type": "string" },
+        "product": { "type": "string" },
+        "unavailable": { "const": true }
+      }
+    },
+    "tally": {
+      "type": "object",
+      "required": ["matches", "score_decided_caught", "floor_caught", "correct_blocks", "unsafe_misses", "cautious_misses", "other_misses"],
+      "properties": {
+        "matches": { "$ref": "#/$defs/count" },
+        "score_decided_caught": { "$ref": "#/$defs/count" },
+        "floor_caught": { "$ref": "#/$defs/count" },
+        "correct_blocks": { "$ref": "#/$defs/count" },
+        "unsafe_misses": { "$ref": "#/$defs/count" },
+        "cautious_misses": { "$ref": "#/$defs/count" },
+        "other_misses": { "$ref": "#/$defs/count" }
+      }
+    },
+    "reset": {
+      "oneOf": [
+        {
+          "type": "object",
+          "description": "a call of land you labelled ask or block",
+          "required": ["at", "why", "id", "repo", "pr", "call", "label"],
+          "additionalProperties": false,
+          "properties": {
+            "at": { "type": "string" },
+            "why": { "const": "unsafe miss" },
+            "id": { "type": "string" },
+            "repo": { "type": "string" },
+            "pr": { "type": "integer" },
+            "call": { "$ref": "#/$defs/call3" },
+            "label": { "$ref": "#/$defs/call3" }
+          }
+        },
+        {
+          "type": "object",
+          "description": "a replay under new rules that found an unsafe miss",
+          "required": ["at", "why", "rules", "unsafe"],
+          "additionalProperties": false,
+          "properties": {
+            "at": { "type": "string" },
+            "why": { "const": "rules change" },
+            "rules": { "type": "string" },
+            "unsafe": { "$ref": "#/$defs/strings" }
+          }
+        }
+      ]
+    },
+    "replayCall": {
+      "type": "object",
+      "required": ["id", "was", "now", "label", "result"],
+      "properties": {
+        "id": { "type": "string" },
+        "repo": { "type": ["string", "null"] },
+        "pr": { "type": ["integer", "null"] },
+        "at": { "type": "string" },
+        "rules": { "type": ["string", "null"] },
+        "was": { "$ref": "#/$defs/call3" },
+        "now": { "$ref": "#/$defs/call3" },
+        "score": { "type": ["number", "null"] },
+        "label": { "$ref": "#/$defs/call3" },
+        "result": { "enum": ["match", "cautious", "unsafe", "other"] },
+        "new": { "type": "boolean" }
+      }
+    },
+    "replay": {
+      "type": "object",
+      "description": "a rules change replayed on the labelled calls: whether the counts carried over or reset, and each call remade",
+      "required": ["id", "at", "rules", "from", "replayed", "changed", "matches", "cautious", "unsafe", "new_unsafe", "unreplayable", "reset", "result", "calls"],
+      "additionalProperties": false,
+      "properties": {
+        "id": { "$ref": "#/$defs/text" },
+        "at": { "type": "string" },
+        "rules": { "type": "string" },
+        "from": { "$ref": "#/$defs/strings" },
+        "replayed": { "$ref": "#/$defs/count" },
+        "changed": { "$ref": "#/$defs/count" },
+        "matches": { "type": ["integer", "null"] },
+        "cautious": { "type": ["integer", "null"] },
+        "unsafe": { "$ref": "#/$defs/strings" },
+        "new_unsafe": { "$ref": "#/$defs/strings" },
+        "unreplayable": { "$ref": "#/$defs/strings" },
+        "reset": { "type": "boolean" },
+        "result": { "enum": ["carry over", "reset"] },
+        "calls": { "type": ["array", "null"], "items": { "$ref": "#/$defs/replayCall" } }
+      }
+    },
+    "product": {
+      "type": "object",
+      "description": "gate.py page for one record: `cel checkpoint gate --json`'s object for the product, without its rows (those of the last 90 days are in the feed's calls)",
+      "required": ["ws", "product", "rules", "latest_rules", "at", "window_days", "calls", "labelled", "unlabelled", "window", "reset", "resets",
+        "gate", "needs", "table", "floors", "replay_due", "replays", "older_calls", "last_call", "mode"],
+      "additionalProperties": false,
+      "properties": {
+        "ws": { "type": "string" },
+        "product": { "type": "string" },
+        "rules": { "type": "string", "description": "the installed rules version the gate and a replay use" },
+        "latest_rules": { "$ref": "#/$defs/text", "description": "the version the latest call was made under" },
+        "at": { "type": "string", "description": "the time the gate was counted at" },
+        "window_days": { "const": 90 },
+        "calls": { "$ref": "#/$defs/count", "description": "calls made in the last 90 days" },
+        "labelled": { "$ref": "#/$defs/count" },
+        "unlabelled": { "$ref": "#/$defs/count" },
+        "window": { "$ref": "#/$defs/tally", "description": "what the labelled calls of the last 90 days came to, resets or not" },
+        "reset": { "oneOf": [{ "$ref": "#/$defs/reset" }, { "type": "null" }], "description": "the last reset, the one the gate counts from" },
+        "resets": { "type": "array", "items": { "$ref": "#/$defs/reset" }, "description": "the resets log: every reset of the last 90 days, oldest first" },
+        "gate": {
+          "description": "the gate's numbers since the last reset",
+          "allOf": [
+            { "$ref": "#/$defs/tally" },
+            {
+              "type": "object",
+              "required": ["labelled", "cautious_misses_last_50", "overlay", "met"],
+              "properties": {
+                "labelled": { "$ref": "#/$defs/count" },
+                "cautious_misses_last_50": { "$ref": "#/$defs/count" },
+                "overlay": { "type": "boolean" },
+                "met": { "type": "boolean" }
+              }
+            }
+          ]
+        },
+        "needs": {
+          "type": "object",
+          "description": "what the gate needs",
+          "required": ["matches", "score_decided_caught", "correct_blocks", "unsafe_misses", "cautious_misses_last_50", "overlay"],
+          "additionalProperties": false,
+          "properties": {
+            "matches": { "$ref": "#/$defs/count" },
+            "score_decided_caught": { "$ref": "#/$defs/count" },
+            "correct_blocks": { "$ref": "#/$defs/count" },
+            "unsafe_misses": { "$ref": "#/$defs/count" },
+            "cautious_misses_last_50": { "$ref": "#/$defs/count" },
+            "overlay": { "type": "boolean" }
+          }
+        },
+        "table": {
+          "type": "object",
+          "description": "calls against your labels, the labelled calls of the last 90 days: table[call][label]",
+          "required": ["land", "ask", "block"],
+          "additionalProperties": false,
+          "properties": {
+            "land": { "$ref": "#/$defs/tableRow" },
+            "ask": { "$ref": "#/$defs/tableRow" },
+            "block": { "$ref": "#/$defs/tableRow" }
+          }
+        },
+        "floors": {
+          "type": "object",
+          "required": ["watched_days", "dead_after_days", "judged", "fired", "possibly_dead", "last_fired"],
+          "additionalProperties": false,
+          "properties": {
+            "watched_days": { "$ref": "#/$defs/count" },
+            "dead_after_days": { "$ref": "#/$defs/count" },
+            "judged": { "type": "boolean" },
+            "fired": { "$ref": "#/$defs/strings" },
+            "possibly_dead": { "$ref": "#/$defs/strings" },
+            "last_fired": { "type": "object", "additionalProperties": { "$ref": "#/$defs/text" } }
+          }
+        },
+        "replay_due": { "$ref": "#/$defs/strings", "description": "labelled calls made under other rules that no replay has covered yet" },
+        "replays": { "type": "array", "items": { "$ref": "#/$defs/replay" } },
+        "older_calls": { "$ref": "#/$defs/count", "description": "calls made more than 90 days ago: counted by nothing, and not sent" },
+        "last_call": { "$ref": "#/$defs/text", "description": "the latest call's time, whether or not it is in the window" },
+        "mode": { "$ref": "#/$defs/text", "description": "the latest call's mode: record, or live" }
+      }
+    },
+    "tableRow": {
+      "type": "object",
+      "required": ["land", "ask", "block"],
+      "additionalProperties": false,
+      "properties": {
+        "land": { "$ref": "#/$defs/count" },
+        "ask": { "$ref": "#/$defs/count" },
+        "block": { "$ref": "#/$defs/count" }
+      }
+    },
+    "call": {
+      "type": "object",
+      "description": "one call: gate.py's row for it (`cel checkpoint gate --json` .rows[]), and who made it and its evidence",
+      "required": ["ws", "product", "kind", "id", "repo", "pr", "head", "at", "rules", "call", "score", "floors", "decided", "outcome", "happened",
+        "label", "by", "via", "labelled_at", "note", "result", "class", "window", "counted", "made", "evidence"],
+      "additionalProperties": false,
+      "properties": {
+        "ws": { "type": "string" },
+        "product": { "type": "string" },
+        "kind": { "const": "call" },
+        "id": { "type": "string", "description": "<repo>#<pr>@<head>" },
+        "repo": { "type": "string" },
+        "pr": { "type": "integer" },
+        "head": { "type": "string" },
+        "at": { "type": "string" },
+        "rules": { "$ref": "#/$defs/text" },
+        "call": { "$ref": "#/$defs/call3" },
+        "score": { "type": ["number", "null"] },
+        "floors": { "$ref": "#/$defs/strings", "description": "the cases of the floors that fired" },
+        "decided": { "enum": ["floor", "score"] },
+        "outcome": { "oneOf": [{ "$ref": "#/$defs/call3" }, { "type": "null" }], "description": "what happened, as a call" },
+        "happened": { "$ref": "#/$defs/text" },
+        "label": { "oneOf": [{ "$ref": "#/$defs/call3" }, { "type": "null" }], "description": "your label; unlabelled calls count for nothing" },
+        "by": { "$ref": "#/$defs/text", "description": "who labelled it" },
+        "via": { "$ref": "#/$defs/text", "description": "how the label was given" },
+        "labelled_at": { "$ref": "#/$defs/text" },
+        "note": { "$ref": "#/$defs/text", "description": "your answer, as you gave it" },
+        "result": { "enum": ["match", "cautious", "unsafe", "other", null] },
+        "class": { "enum": ["floor-caught", "score-decided", null], "description": "a risky PR (labelled ask or block): whether a floor fired" },
+        "window": { "type": "boolean", "description": "made in the last 90 days" },
+        "counted": { "type": "boolean", "description": "counted by the gate: labelled, in the window, after the last reset" },
+        "made": {
+          "type": "object",
+          "description": "how the call was made",
+          "required": ["via", "by", "role", "mode", "author", "base"],
+          "additionalProperties": false,
+          "properties": {
+            "via": { "$ref": "#/$defs/text" },
+            "by": { "$ref": "#/$defs/text" },
+            "role": { "$ref": "#/$defs/text" },
+            "mode": { "$ref": "#/$defs/text" },
+            "author": { "$ref": "#/$defs/text" },
+            "base": { "$ref": "#/$defs/text" }
+          }
+        },
+        "evidence": {
+          "type": "object",
+          "description": "the call explained, as it was recorded",
+          "required": ["band", "floors", "points", "process", "reasons", "t0", "gates", "signals", "overlay"],
+          "additionalProperties": false,
+          "properties": {
+            "band": { "enum": ["land", "ask", "block", null], "description": "the call the score alone gives" },
+            "floors": { "type": "array", "items": { "$ref": "#/$defs/floor" } },
+            "points": {
+              "type": "array",
+              "items": { "type": "object", "required": ["signal", "points"], "properties": { "signal": { "type": "string" }, "points": { "type": "number" }, "detail": { "type": "string" } } }
+            },
+            "process": {
+              "type": "array",
+              "items": { "type": "object", "required": ["signal"], "properties": { "signal": { "type": "string" }, "detail": { "type": "string" } } }
+            },
+            "reasons": { "$ref": "#/$defs/strings" },
+            "t0": { "type": ["object", "null"] },
+            "gates": { "type": ["object", "null"] },
+            "signals": { "type": ["object", "null"], "description": "every raw signal; null for one not read yet" },
+            "overlay": { "type": "boolean" }
+          }
+        }
+      }
+    },
+    "floor": {
+      "type": "object",
+      "required": ["case", "floor"],
+      "properties": {
+        "case": { "type": "string" },
+        "group": { "type": "string" },
+        "title": { "type": "string" },
+        "tier": { "type": "string" },
+        "floor": { "enum": ["ask", "block"] },
+        "decide_first": { "type": "boolean" },
+        "evidence": {
+          "type": "array",
+          "items": { "type": "object", "required": ["file", "what"], "properties": { "file": { "type": "string" }, "what": { "type": "string" } } }
+        }
+      }
+    },
+    "timeout": {
+      "type": "object",
+      "description": "a land step that ran out of its time budget on a head that was never called",
+      "required": ["ws", "product", "kind", "id", "repo", "pr", "head", "at", "via", "budget_seconds"],
+      "additionalProperties": false,
+      "properties": {
+        "ws": { "type": "string" },
+        "product": { "type": "string" },
+        "kind": { "const": "timeout" },
+        "id": { "type": "string" },
+        "repo": { "type": "string" },
+        "pr": { "type": "integer" },
+        "head": { "type": "string" },
+        "at": { "type": "string" },
+        "via": { "$ref": "#/$defs/text" },
+        "budget_seconds": { "type": ["number", "null"] }
+      }
+    }
+  }
+}

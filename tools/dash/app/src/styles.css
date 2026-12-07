@@ -1202,6 +1202,20 @@ td .meta {
   gap: calc(var(--ui-spacing) * 2);
 }
 
+.ck-log {
+  display: flex;
+  flex-direction: column;
+  gap: calc(var(--ui-spacing) * 2);
+  margin: 0;
+  padding-inline-start: calc(var(--ui-spacing) * 9);
+}
+
+.ck-more {
+  display: flex;
+  align-items: center;
+  gap: calc(var(--ui-spacing) * 2);
+}
+
 [data-slot="drawer-content"].ck-drawer {
   width: min(44rem, 100vw);
   height: 100dvh;

@@ -4,10 +4,18 @@ when a product's calls are good enough to act on (factory plan 3.6), and of
 the replay of the labelled calls when the rules change. Everything that shows
 or uses those numbers takes them from here: `cel checkpoint gate`, `labels`
 and `replay`, the steward's labelling step, and the dashboard's Risk
-checkpoint screen (tools/dash/v2.mjs, /api/v2/checkpoint).
+checkpoint screen (tools/dash/v2.mjs, /api/v2/checkpoint), which reads the
+record page below.
 
   gate.py gate   [--now ISO] <record.jsonl>...                -> a list, one object per record
+  gate.py page   [--now ISO] <record.jsonl>...                -> the same list, each row with its call's evidence
   gate.py replay [--now ISO] [--rules FILE] <record.jsonl>    -> the replay line to append, or null
+
+THE RECORD PAGE (factory plan 3.8) is the gate's own object, every number
+and every row as `gate` gives it, with each call's evidence and who made it
+added to its row, the land steps that ran out of time on a head never called
+as rows of kind "timeout", and the rows newest first. Its shape, as the
+dashboard serves it, is docs/checkpoint-feed.schema.json.
 
 A record is <ws>/.cel/checkpoint/<product>.jsonl, read only here: a line that
 does not parse is skipped, a missing file is a product with no calls yet, and
@@ -63,6 +71,9 @@ DEAD_DAYS = 90
 LAST_N = 50
 NEEDS = {"matches": 50, "score_decided_caught": 29, "correct_blocks": 5, "unsafe_misses": 0,
          "cautious_misses_last_50": 5, "overlay": True}
+# a replay line as the gate shows it: all of it, each call it remade included
+REPLAY_KEYS = ("id", "at", "rules", "from", "replayed", "changed", "matches", "cautious", "unsafe", "new_unsafe",
+               "unreplayable", "reset", "result", "calls")
 _AFTER_ALL = float("inf")
 
 
@@ -110,16 +121,18 @@ def result(call, label):
 
 
 def _parse(records):
-    """The calls in the order they were made (one per id: the first line),
-    and the latest outcome and valid label per call, and the replays."""
+    """The calls in the order they were made (one per id: the first line; a
+    call is of a PR head: its repo, number and head are there), and the
+    latest valid outcome and label per call, and the replays."""
     calls, outcomes, labels, replays = {}, {}, {}, []
     for i, r in enumerate(records):
         kind, rid = r.get("kind"), r.get("id")
         if kind == "call":
             at = _t(r.get("at"))
-            if isinstance(rid, str) and r.get("call") in CALLS and at and rid not in calls:
+            if (isinstance(rid, str) and r.get("call") in CALLS and at and rid not in calls and isinstance(r.get("repo"), str)
+                    and type(r.get("pr")) is int and isinstance(r.get("head"), str)):
                 calls[rid] = (at, i, r)
-        elif kind == "outcome" and isinstance(rid, str):
+        elif kind == "outcome" and isinstance(rid, str) and r.get("outcome") in CALLS:
             outcomes[rid] = r
         elif kind == "label" and isinstance(rid, str) and r.get("label") in CALLS:
             labels[rid] = r
@@ -145,6 +158,14 @@ def _due(order, labels, replays, since, version):
 
 
 def gate(records, now, rules=None):
+    out, _ = _gate(records, now, rules)
+    for r in out["rows"]:
+        del r["_key"]
+    return out
+
+
+def _gate(records, now, rules):
+    """gate() with each row's sort key kept, and the call record of each id."""
     rules = rules or checkpoint.RULES
     since = now - timedelta(days=WINDOW_DAYS)
     order, outcomes, labels, replays = _parse(records)
@@ -152,20 +173,23 @@ def gate(records, now, rules=None):
     for at, i, c in order:
         floors = _floors(c)
         o, lab = outcomes.get(c["id"]) or {}, labels.get(c["id"])
-        row = {"id": c["id"], "repo": c.get("repo"), "pr": c.get("pr"), "head": c.get("head"), "at": c["at"],
-               "rules": c.get("rules"), "call": c["call"], "score": c.get("score"), "floors": floors,
-               "decided": "floor" if floors else "score", "outcome": o.get("outcome"), "happened": o.get("happened"),
-               "label": None, "by": None, "via": None, "labelled_at": None, "result": None, "class": None,
+        score = c.get("score")
+        row = {"id": c["id"], "repo": c["repo"], "pr": c["pr"], "head": c["head"], "at": c["at"],
+               "rules": _str(c.get("rules")), "call": c["call"],
+               "score": score if type(score) in (int, float) else None, "floors": floors,
+               "decided": "floor" if floors else "score", "outcome": o.get("outcome"), "happened": _str(o.get("happened")),
+               "label": None, "by": None, "via": None, "labelled_at": None, "note": None, "result": None, "class": None,
                "window": at >= since, "counted": False, "_key": (at, i)}
         if lab:
-            row.update(label=lab["label"], by=lab.get("by"), via=lab.get("via"), labelled_at=lab.get("at"),
-                       result=result(c["call"], lab["label"]))
+            row.update(label=lab["label"], by=_str(lab.get("by")), via=_str(lab.get("via")), labelled_at=_str(lab.get("at")),
+                       note=_str(lab.get("note")), result=result(c["call"], lab["label"]))
             if lab["label"] != "land":
                 row["class"] = "floor-caught" if floors else "score-decided"
         rows.append(row)
     recent = [r for r in rows if r["window"]]
 
-    # ---- resets: an unsafe miss, or a replay that found one; the latest wins
+    # ---- resets: an unsafe miss, or a replay that found one; the log in the
+    # order they happened, and the latest wins
     resets = [(r["_key"], {"at": r["at"], "why": "unsafe miss", "id": r["id"], "repo": r["repo"], "pr": r["pr"],
                            "call": r["call"], "label": r["label"]})
               for r in recent if r["result"] == "unsafe"]
@@ -174,7 +198,8 @@ def gate(records, now, rules=None):
         if rp.get("reset") is True and at >= since:
             resets.append(((at, _AFTER_ALL), {"at": rp["at"], "why": "rules change", "rules": rp["rules"],
                                                "unsafe": list(rp.get("new_unsafe") or [])}))
-    last = max(resets, key=lambda x: x[0]) if resets else None
+    resets.sort(key=lambda x: x[0])
+    last = resets[-1] if resets else None
     for r in recent:
         r["counted"] = bool(r["label"]) and (last is None or r["_key"] > last[0])
 
@@ -217,8 +242,6 @@ def gate(records, now, rules=None):
     judged = watched >= DEAD_DAYS
 
     _, due, _ = _due(order, labels, replays, since, rules["version"])
-    for r in rows:
-        del r["_key"]
     return {
         "rules": rules["version"],
         "latest_rules": order[-1][2].get("rules") if order else None,
@@ -229,6 +252,7 @@ def gate(records, now, rules=None):
         "unlabelled": len(recent) - len(done),
         "window": tally(done),
         "reset": last[1] if last else None,
+        "resets": [x[1] for x in resets],
         "gate": since_reset,
         "needs": NEEDS,
         "table": table,
@@ -241,10 +265,63 @@ def gate(records, now, rules=None):
             "last_fired": {cid: last_fired.get(cid) for cid in catalogue},
         },
         "replay_due": due,
-        "replays": [{k: rp.get(k) for k in ("at", "rules", "from", "replayed", "changed", "unsafe", "new_unsafe",
-                                              "unreplayable", "reset", "result")} for rp in replays],
+        "replays": [{k: rp.get(k) for k in REPLAY_KEYS} for rp in replays],
         "rows": rows,
-    }
+    }, {c["id"]: c for _, _, c in order}
+
+
+def _str(v):
+    return v if isinstance(v, str) else None
+
+
+def _of(v, kind):
+    return [x for x in v if isinstance(x, kind)] if isinstance(v, list) else []
+
+
+def page(records, now, rules=None):
+    """The record page: gate() with every call's evidence on its row, the
+    land steps that ran out of time on a head never called, newest first -
+    the rows of the last 90 days only, and a count of the older calls, so
+    the page stays the size of its window however long the record grows."""
+    out, calls = _gate(records, now, rules)
+    since = now - timedelta(days=WINDOW_DAYS)
+    latest = calls[out["rows"][-1]["id"]] if out["rows"] else None
+    rows = []
+    for row in out["rows"]:
+        if not row["window"]:
+            continue
+        c = calls[row["id"]]
+        row["kind"] = "call"
+        row["made"] = {k: _str(c.get(k)) for k in ("via", "by", "role", "mode", "author", "base")}
+        row["evidence"] = {
+            "band": c.get("band") if c.get("band") in CALLS else None,
+            "floors": _of(c.get("floors"), dict),
+            "points": _of(c.get("points"), dict),
+            "process": _of(c.get("process"), dict),
+            "reasons": _of(c.get("reasons"), str),
+            "t0": c.get("t0") if isinstance(c.get("t0"), dict) else None,
+            "gates": c.get("gates") if isinstance(c.get("gates"), dict) else None,
+            "signals": c.get("signals") if isinstance(c.get("signals"), dict) else None,
+            "overlay": c.get("overlay") is True,
+        }
+        rows.append(row)
+    older = len(out["rows"]) - len(rows)
+    timeouts = {}  # a later line for the same head wins
+    for i, r in enumerate(records):
+        rid, at = r.get("id"), _t(r.get("at"))
+        if (r.get("kind") == "timeout" and isinstance(rid, str) and rid not in calls and at and isinstance(r.get("repo"), str)
+                and type(r.get("pr")) is int and isinstance(r.get("head"), str)):
+            budget = r.get("budget_seconds")
+            timeouts[rid] = {"kind": "timeout", "id": rid, "repo": r["repo"], "pr": r["pr"], "head": r["head"], "at": r["at"],
+                             "via": _str(r.get("via")),
+                             "budget_seconds": budget if type(budget) in (int, float) else None, "_key": (at, i)}
+    rows.extend(t for t in timeouts.values() if t["_key"][0] >= since)
+    rows.sort(key=lambda r: r["_key"], reverse=True)
+    for r in rows:
+        del r["_key"]
+    out.update(rows=rows, older_calls=older, last_call=latest["at"] if latest else None,
+               mode=_str(latest.get("mode")) if latest else None)
+    return out
 
 
 def replay(records, now, rules=None):
@@ -302,9 +379,10 @@ def _rules_from(path):
 
 
 def main(argv):
-    usage = "usage: gate.py gate [--now ISO] <record.jsonl>... | gate.py replay [--now ISO] [--rules FILE] <record.jsonl>\n"
+    usage = ("usage: gate.py gate|page [--now ISO] <record.jsonl>... | "
+             "gate.py replay [--now ISO] [--rules FILE] <record.jsonl>\n")
     args = argv[1:]
-    if not args or args[0] not in ("gate", "replay"):
+    if not args or args[0] not in ("gate", "page", "replay"):
         sys.stderr.write(usage)
         return 2
     op, args = args[0], args[1:]
@@ -321,7 +399,8 @@ def main(argv):
         else:
             files.append(a)
     now = now or datetime.now(timezone.utc)
-    if op == "gate":
+    if op in ("gate", "page"):
+        count = gate if op == "gate" else page
         out = []
         for f in files:
             product = os.path.basename(f)[: -len(".jsonl")] if f.endswith(".jsonl") else os.path.basename(f)
@@ -330,13 +409,14 @@ def main(argv):
             except OSError:
                 out.append({"product": product, "file": f, "unreadable": True})
                 continue
-            out.append(dict({"product": product, "file": f}, **gate(records, now)))
+            out.append(dict({"product": product, "file": f}, **count(records, now)))
     else:
         if len(files) != 1:
             sys.stderr.write(usage)
             return 2
         out = replay(read(files[0]), now, rules)
-    json.dump(out, sys.stdout, separators=(",", ":"))
+    # json.dumps, not json.dump: the C encoder, for a record of a thousand calls
+    sys.stdout.write(json.dumps(out, separators=(",", ":")))
     sys.stdout.write("\n")
     return 0
 

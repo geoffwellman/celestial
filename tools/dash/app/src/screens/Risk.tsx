@@ -25,21 +25,34 @@ import {
   type CallRecord,
   type Filter,
   type ProductRecord,
+  type Reset,
   type Result,
   type Row,
 } from "../checkpoint"
 import { clock, plural } from "../format"
+
+// The record page (factory plan 3.8). Every number here is the feed's, which
+// is tools/checkpoint/gate.py's - the same as `cel checkpoint gate` prints:
+// this screen draws them and counts nothing.
 
 const CALLS: Call[] = ["land", "ask", "block"]
 const DID: Record<Call, string> = { land: "landed", ask: "asked", block: "blocked" }
 const RESULT: Record<Result, string> = { match: "match", cautious: "cautious miss", unsafe: "unsafe miss · reset", other: "other miss" }
 const T0 = "backups, secrets, personal data, legal"
 const LABEL_NOTE = "Labelling from the dashboard comes with the checkpoint's labelling card (factory plan P8); this page only reads."
+// rows drawn at once: a record of a thousand calls draws its newest first
+const PAGE = 100
 
 const short = (head: string) => head.slice(0, 7)
 const when = (at: string | null) =>
   at ? new Date(at).toLocaleString([], { day: "numeric", month: "short", hour: "2-digit", minute: "2-digit" }) : "an unrecorded time"
 const day = (at: string | null) => (at ? new Date(at).toLocaleDateString([], { day: "numeric", month: "short" }) : "an unrecorded day")
+const refs = (ids: string[]) => ids.map((id) => id.split("@")[0]).join(", ")
+
+const resetText = (r: Reset) =>
+  r.why === "rules change"
+    ? `rules ${r.rules} were replayed on your labelled calls and missed ${refs(r.unsafe)} (an unsafe miss)`
+    : `it called ${r.call} on ${r.repo}#${r.pr}, you said ${r.label} (an unsafe miss)`
 
 function Tag({ call }: { call: Call }) {
   return (
@@ -56,9 +69,25 @@ function Outcome({ r }: { r: Row }) {
 }
 
 function didText(r: CallRecord) {
-  if (r.label) return DID[r.label.label] + (r.label.note ? `: ${r.label.note}` : "")
-  if (r.outcome?.happened) return `${r.outcome.happened} (not labelled)`
+  if (r.label) return DID[r.label] + (r.note ? `: ${r.note}` : "")
+  if (r.happened) return `${r.happened} (not labelled)`
   return "pending"
+}
+
+function resultText(r: CallRecord) {
+  const why = r.counted ? "counted" : !r.window ? "older than 90 days, not counted" : "made before the last reset, not counted"
+  switch (r.result) {
+    case "match":
+      return `Match: ${why}`
+    case "cautious":
+      return "Cautious miss: not counted, no reset"
+    case "unsafe":
+      return "Unsafe miss: the counts reset"
+    case "other":
+      return "Miss between ask and block: not counted"
+    default:
+      return "Unlabelled: not counted"
+  }
 }
 
 const sigText = (v: unknown) => {
@@ -106,22 +135,24 @@ function Details({ row }: { row: Row | undefined }) {
       </>
     )
   const r = row
-  const sig = r.signals ?? {}
+  const ev = r.evidence
+  const sig = ev.signals ?? {}
+  const mode = r.made.mode ?? "record"
   return (
     <>
       <DrawerTitle>
         {r.repo}#{r.pr} · called {r.call} ({r.score ?? "?"})
       </DrawerTitle>
       <DrawerDescription>
-        Head <code>{short(r.head)}</code> · rules {r.rules ?? "?"} · recorded {when(r.at)} · {r.mode === "record" ? "record-only" : r.mode} · via {r.via ?? "?"}
-        {r.by ? ` by ${r.by}` : ""}
+        Head <code>{short(r.head)}</code> · rules {r.rules ?? "?"} · recorded {when(r.at)} · {mode === "record" ? "record-only" : mode} · via {r.made.via ?? "?"}
+        {r.made.by ? ` by ${r.made.by}` : ""}
       </DrawerDescription>
       <div className="ck-scroll">
         <section aria-labelledby="ck-floors-h">
           <h3 id="ck-floors-h">Hard floors</h3>
-          {r.floors.length ? (
+          {ev.floors.length ? (
             <ul className="ck-floors">
-              {r.floors.map((f) => (
+              {ev.floors.map((f) => (
                 <li key={f.case}>
                   <Tag call={f.floor} /> <b>{f.case}</b> {f.title ?? ""}
                   {f.decide_first && <span className="ck-df"> decide first</span>}
@@ -143,7 +174,7 @@ function Details({ row }: { row: Row | undefined }) {
         </section>
         <section aria-labelledby="ck-points-h">
           <h3 id="ck-points-h">Points</h3>
-          {r.points.length ? (
+          {ev.points.length ? (
             <table>
               <thead>
                 <tr>
@@ -155,7 +186,7 @@ function Details({ row }: { row: Row | undefined }) {
                 </tr>
               </thead>
               <tbody>
-                {r.points.map((p) => (
+                {ev.points.map((p) => (
                   <tr key={p.signal}>
                     <th scope="row">{p.signal}</th>
                     <td>{p.detail}</td>
@@ -168,14 +199,14 @@ function Details({ row }: { row: Row | undefined }) {
             <p className="meta">No points.</p>
           )}
           <p className="meta">
-            Score {r.score ?? "?"}: the score alone says {r.band ?? "?"}.
+            Score {r.score ?? "?"}: the score alone says {ev.band ?? "?"}.
           </p>
         </section>
         <section aria-labelledby="ck-process-h">
           <h3 id="ck-process-h">Process signals</h3>
-          {r.process.length ? (
+          {ev.process.length ? (
             <ul>
-              {r.process.map((p) => (
+              {ev.process.map((p) => (
                 <li key={p.signal}>
                   <b>{p.signal}</b>: {p.detail}
                 </li>
@@ -198,12 +229,12 @@ function Details({ row }: { row: Row | undefined }) {
               <tr>
                 <th scope="row">Gates at the call</th>
                 <td>
-                  checks {r.gates?.checks ?? "unknown"}, approval {r.gates?.approval ?? "unknown"}, QA {r.gates?.qa ?? "unknown"}
+                  checks {ev.gates?.checks ?? "unknown"}, approval {ev.gates?.approval ?? "unknown"}, QA {ev.gates?.qa ?? "unknown"}
                 </td>
               </tr>
               <tr>
                 <th scope="row">Decide-first (T0) cases</th>
-                <td>{r.t0 && r.t0.cases.length ? `${r.t0.cases.join(", ")} (${r.t0.mode})` : "none"}</td>
+                <td>{ev.t0?.cases?.length ? `${ev.t0.cases.join(", ")} (${ev.t0.mode ?? "ask"})` : "none"}</td>
               </tr>
             </tbody>
           </table>
@@ -212,17 +243,7 @@ function Details({ row }: { row: Row | undefined }) {
           <dt>You did</dt>
           <dd>{didText(r)}</dd>
           <dt>Result</dt>
-          <dd>
-            {r.result === "match"
-              ? "Match: counted"
-              : r.result === "cautious"
-                ? "Cautious miss: not counted, no reset"
-                : r.result === "unsafe"
-                  ? "Unsafe miss: the counts reset"
-                  : r.result === "other"
-                    ? "Miss between ask and block: not counted"
-                    : "Unlabelled: not counted"}
-          </dd>
+          <dd>{resultText(r)}</dd>
         </dl>
       </div>
       <div className="ck-label">
@@ -241,63 +262,61 @@ function Details({ row }: { row: Row | undefined }) {
 }
 
 function Gate({ p }: { p: ProductRecord }) {
-  const c = p.counts
   const g = p.gate
+  const need = p.needs
   return (
     <section className="ck-gate" aria-label="Gate progress">
       <div className="panel ck-card">
-        <Meter value={c.matches} max={g.matches} getValueLabel={(v) => `${v} of ${g.matches}`}>
+        <Meter value={g.matches} max={need.matches} getValueLabel={(v) => `${v} of ${need.matches}`}>
           <MeterLabel>Matches since last reset</MeterLabel>
           <MeterValue>
-            {c.matches} of {g.matches}
+            {g.matches} of {need.matches}
           </MeterValue>
           <MeterTrack>
             <MeterIndicator />
           </MeterTrack>
         </Meter>
         <p className="meta">
-          {!p.last_reset
-            ? "No unsafe miss in the last 90 days, so no reset."
-            : p.last_reset.why === "rules change"
-              ? `Last reset ${day(p.last_reset.at)}: rules ${p.last_reset.rules} were replayed on your labelled calls and missed ${p.last_reset.unsafe.map((id) => id.split("@")[0]).join(", ")} (an unsafe miss).`
-              : `Last reset ${day(p.last_reset.at)}: it called ${p.last_reset.call} on ${p.last_reset.repo}#${p.last_reset.pr}, you said ${p.last_reset.label} (an unsafe miss).`}
+          {p.reset
+            ? `Last reset ${day(p.reset.at)}: ${resetText(p.reset)}.`
+            : `No unsafe miss in the last ${p.window_days} days, so no reset.`}
         </p>
       </div>
       <div className="panel ck-card">
-        <Meter value={c.score_caught} max={g.score_caught} getValueLabel={(v) => `${v} of ${g.score_caught}`}>
+        <Meter value={g.score_decided_caught} max={need.score_decided_caught} getValueLabel={(v) => `${v} of ${need.score_decided_caught}`}>
           <MeterLabel>Risky, no floor fired: caught by the score</MeterLabel>
           <MeterValue>
-            {c.score_caught} of {g.score_caught}
+            {g.score_decided_caught} of {need.score_decided_caught}
           </MeterValue>
           <MeterTrack>
             <MeterIndicator />
           </MeterTrack>
         </Meter>
-        <Meter value={c.correct_blocks} max={g.correct_blocks} getValueLabel={(v) => `${v} of ${g.correct_blocks}`}>
+        <Meter value={g.correct_blocks} max={need.correct_blocks} getValueLabel={(v) => `${v} of ${need.correct_blocks}`}>
           <MeterLabel>Correct blocks</MeterLabel>
           <MeterValue>
-            {c.correct_blocks} of {g.correct_blocks}
+            {g.correct_blocks} of {need.correct_blocks}
           </MeterValue>
           <MeterTrack>
             <MeterIndicator />
           </MeterTrack>
         </Meter>
         <p className="meta">
-          Floor-caught risky PRs: {c.floor_caught} (reported, not counted: a floor catches them by construction).
+          Floor-caught risky PRs: {g.floor_caught} (reported, not counted: a floor catches them by construction).
         </p>
       </div>
       <div className="panel ck-card">
         <dl className="ck-facts">
           <div>
-            <dt>Unsafe misses, last 90 days</dt>
+            <dt>Unsafe misses, last {p.window_days} days</dt>
             <dd>
-              {c.unsafe_misses} <span className="meta">(each one resets the count)</span>
+              {p.window.unsafe_misses} <span className="meta">(each one resets the count)</span>
             </dd>
           </div>
           <div>
             <dt>Cautious misses in the last 50</dt>
-            <dd data-over={c.cautious_last50 > g.cautious_limit || undefined}>
-              {c.cautious_last50} <span className="meta">(limit {g.cautious_limit})</span>
+            <dd data-over={g.cautious_misses_last_50 > need.cautious_misses_last_50 || undefined}>
+              {g.cautious_misses_last_50} <span className="meta">(limit {need.cautious_misses_last_50})</span>
             </dd>
           </div>
           <div>
@@ -308,16 +327,16 @@ function Gate({ p }: { p: ProductRecord }) {
           </div>
           <div>
             <dt>Rules version</dt>
-            <dd>{p.rules ?? "none yet"}</dd>
+            <dd>{p.rules}</dd>
           </div>
           <div>
             <dt>Product overlay</dt>
-            <dd>{p.overlay ? "declared" : <>none <span className="meta">(it cannot leave record-only)</span></>}</dd>
+            <dd>{g.overlay ? "declared" : <>none <span className="meta">(it cannot leave record-only)</span></>}</dd>
           </div>
           <div>
             <dt>Unlabelled</dt>
             <dd>
-              {c.unlabelled}{" "}
+              {p.unlabelled}{" "}
               <Button disabled aria-describedby="ck-label-note-gate">
                 Label now
               </Button>
@@ -367,8 +386,82 @@ function Against({ p }: { p: ProductRecord }) {
         </tbody>
       </table>
       <p className="meta ck-pad">
-        Diagonal: a match. Called land where you asked or blocked: less careful than you, which resets the count. Asked or blocked where you landed: more careful than you, which neither counts nor resets. Labelled calls of the last 90 days.
+        Diagonal: a match. Called land where you asked or blocked: less careful than you, which resets the count. Asked or blocked where you landed: more careful than you, which neither counts nor resets. Labelled calls of the last {p.window_days} days.
       </p>
+    </section>
+  )
+}
+
+// every reset of the last 90 days, newest first; the gate counts from the newest
+function Resets({ p }: { p: ProductRecord }) {
+  const log = [...p.resets].reverse()
+  return (
+    <section className="panel" aria-labelledby="ck-resets-h">
+      <header>
+        <h2 id="ck-resets-h">Resets</h2>
+        <p>{plural(log.length, "reset")} in the last {p.window_days} days</p>
+      </header>
+      {log.length ? (
+        <ol className="ck-pad ck-log" aria-labelledby="ck-resets-h">
+          {log.map((r, i) => (
+            <li key={`${r.at}:${i}`}>
+              <b>{day(r.at)}</b>: {resetText(r)}
+              {i === 0 && <span className="meta"> The gate counts from here.</span>}
+            </li>
+          ))}
+        </ol>
+      ) : (
+        <p className="meta ck-pad">No reset in the last {p.window_days} days: every labelled call of those days counts.</p>
+      )}
+    </section>
+  )
+}
+
+// each rules version's replay on the labelled calls: carried over or reset
+function Replays({ p }: { p: ProductRecord }) {
+  const log = [...p.replays].reverse()
+  return (
+    <section className="panel" aria-labelledby="ck-replays-h">
+      <header>
+        <h2 id="ck-replays-h">Rules changes replayed</h2>
+        <p>
+          Rules {p.rules} installed
+          {p.latest_rules && p.latest_rules !== p.rules ? `; the latest call was made under ${p.latest_rules}` : ""}
+        </p>
+      </header>
+      {p.replay_due.length > 0 && (
+        <p className="ck-pad">
+          A replay is due: {plural(p.replay_due.length, "labelled call")} made under other rules. The steward's next labelling step replays them, or <code>cel checkpoint replay</code>.
+        </p>
+      )}
+      {log.length ? (
+        <ol className="ck-pad ck-log" aria-labelledby="ck-replays-h">
+          {log.map((r) => {
+            const moved = (r.calls ?? []).filter((c) => c.was !== c.now)
+            return (
+              <li key={r.id ?? `${r.rules}@${r.at}`}>
+                <b>
+                  {day(r.at)}, rules {r.rules}
+                </b>
+                : {plural(r.replayed, "labelled call")} made under {r.from.join(", ")} remade from their signals, {r.changed} called differently.{" "}
+                {r.reset ? `An unsafe miss on ${refs(r.new_unsafe)}: every count reset.` : "No new unsafe miss: the counts carried over."}
+                {moved.length > 0 && (
+                  <ul className="ck-evidence">
+                    {moved.map((c) => (
+                      <li key={c.id}>
+                        {c.id.split("@")[0]}: {c.was} → {c.now}, you said {c.label} ({RESULT[c.result]})
+                      </li>
+                    ))}
+                  </ul>
+                )}
+                {r.unreplayable.length > 0 && <span className="meta"> Not replayable, no signals stored: {refs(r.unreplayable)}.</span>}
+              </li>
+            )
+          })}
+        </ol>
+      ) : (
+        <p className="meta ck-pad">No rules change replayed yet.</p>
+      )}
     </section>
   )
 }
@@ -404,6 +497,7 @@ export function Risk({ ws }: { ws: string }) {
   const feed = useCheckpoint(ws)
   const [pick, setPick] = useState<string | null>(null)
   const [filter, setFilter] = useState<Filter>("all")
+  const [more, setMore] = useState({ at: "", n: PAGE })
   const [drawer] = useState(() => createDrawerController<string>())
 
   const data = feed.data
@@ -413,9 +507,12 @@ export function Risk({ ws }: { ws: string }) {
   const key = product ? productKey(product) : null
   const rows = data && key ? data.calls.filter((r) => productKey(r) === key) : []
   const shown = filterRows(rows, filter)
+  const view = `${key}|${filter}`
+  const limit = more.at === view ? more.n : PAGE
+  const drawn = shown.slice(0, limit)
   const choices = products.map((p) => ({
     value: productKey(p),
-    label: `${p.name}${ws === "all" ? ` (${p.ws})` : ""}${p.unavailable ? ", couldn't read" : ""}`,
+    label: `${p.product}${ws === "all" ? ` (${p.ws})` : ""}${p.unavailable ? ", couldn't read" : ""}`,
   }))
 
   const lines: string[] = []
@@ -430,11 +527,20 @@ export function Risk({ ws }: { ws: string }) {
           {data.unavailable.length ? "Couldn't read the checkpoint's calls, so its progress is unknown." : "No product here has a checkpoint record yet."}
         </p>
       )
-    if (product.unavailable) return <p className="empty">Couldn't read {product.name}'s calls, so its progress is unknown.</p>
+    if (product.unavailable) return <p className="empty">Couldn't read {product.product}'s calls, so its progress is unknown.</p>
+    const older = product.older_calls
+      ? ` Not shown: ${plural(product.older_calls, "older call")}, made more than ${product.window_days} days ago, which count for nothing.`
+      : ""
     if (!rows.length)
       return (
         <p className="empty">
-          No calls recorded for {product.name} yet. <code>cel pr land</code> records one on each head it merges, and <code>cel checkpoint record</code> on an open PR.
+          {product.older_calls ? (
+            `No calls for ${product.product} in the last ${product.window_days} days.${older}`
+          ) : (
+            <>
+              No calls recorded for {product.product} yet. <code>cel pr land</code> records one on each head it merges, and <code>cel checkpoint record</code> on an open PR.
+            </>
+          )}
         </p>
       )
     return (
@@ -443,7 +549,10 @@ export function Risk({ ws }: { ws: string }) {
         <section className="panel" aria-labelledby="ck-calls-h">
           <header>
             <h2 id="ck-calls-h">Calls</h2>
-            <p>{plural(shown.length, "call")}</p>
+            <p>
+              {plural(shown.length, "call")} in the last {product.window_days} days
+              {older && <span className="meta">{older}</span>}
+            </p>
             <SegmentedControl aria-label="Show calls" value={filter} onValueChange={(v) => setFilter((v as Filter) ?? "all")}>
               <SegmentedControlIndicator />
               <SegmentedControlItem value="all">All</SegmentedControlItem>
@@ -468,7 +577,7 @@ export function Risk({ ws }: { ws: string }) {
                 </tr>
               </thead>
               <tbody>
-                {shown.map((r) => (
+                {drawn.map((r) => (
                   <tr key={r.id}>
                     <th scope="row">
                       <DrawerTrigger controller={drawer} payload={r.id} className="ck-open">
@@ -482,12 +591,8 @@ export function Risk({ ws }: { ws: string }) {
                     <td>{r.kind === "call" ? <Tag call={r.call} /> : <span className="meta">timed out</span>}</td>
                     <td className="num">{r.kind === "call" ? r.score ?? "?" : "-"}</td>
                     <td className="ck-reason">
-                      {r.kind === "call"
-                        ? r.floors.length
-                          ? r.floors.map((f) => f.case).join(", ")
-                          : "none"
-                        : "-"}
-                      {r.kind === "call" && r.reasons[0] && !r.floors.length && <span className="meta">{r.reasons[0]}</span>}
+                      {r.kind === "call" ? (r.floors.length ? r.floors.join(", ") : "none") : "-"}
+                      {r.kind === "call" && r.evidence.reasons[0] && !r.floors.length && <span className="meta">{r.evidence.reasons[0]}</span>}
                     </td>
                     <td>{r.kind === "call" ? didText(r) : "-"}</td>
                     <td>
@@ -498,23 +603,36 @@ export function Risk({ ws }: { ws: string }) {
               </tbody>
             </table>
           ) : (
-            <p className="empty">None of {product.name}'s calls matches this filter.</p>
+            <p className="empty">None of {product.product}'s calls matches this filter.</p>
+          )}
+          {shown.length > drawn.length && (
+            <p className="ck-pad ck-more">
+              <span className="meta">
+                Showing the newest {drawn.length} of {shown.length}.
+              </span>{" "}
+              <Button onClick={() => setMore({ at: view, n: limit + PAGE })}>Show {Math.min(PAGE, shown.length - drawn.length)} more</Button>
+            </p>
           )}
         </section>
         <div className="ck-columns">
           <Against p={product} />
           <Bands />
         </div>
+        <div className="ck-columns">
+          <Resets p={product} />
+          <Replays p={product} />
+        </div>
       </>
     )
   }
 
+  const rules = product && !product.unavailable ? product.rules : "r1"
   return (
     <div className="screen risk">
       <header className="screen-head">
         <h1 tabIndex={-1}>Risk checkpoint</h1>
         <p>
-          The checkpoint's call (land, ask or block) on every PR head, against what you did. Rules {product?.rules ?? "r1"} are starting values, tuned from these calls. It may land low-risk PRs itself only after 50 matches, 29 risky PRs caught where no hard floor fired and 5 correct blocks, with no unsafe miss.
+          The checkpoint's call (land, ask or block) on every PR head, against what you did. Rules {rules} are starting values, tuned from these calls. It may land low-risk PRs itself only after 50 matches, 29 risky PRs caught where no hard floor fired and 5 correct blocks, with no unsafe miss.
           {data && ` Updated ${clock(data.at)}.`}
         </p>
       </header>

@@ -1,5 +1,10 @@
 import { useEffect, useState } from "react"
 
+// The Risk checkpoint record page, GET /api/v2/checkpoint: its shape is
+// docs/checkpoint-feed.schema.json. Every number and every row is
+// tools/checkpoint/gate.py's, exactly as `cel checkpoint gate --json` gives
+// them; nothing here or on the screen counts.
+
 export type Call = "land" | "ask" | "block"
 export type Result = "match" | "cautious" | "unsafe" | "other"
 
@@ -13,89 +18,142 @@ export interface Floor {
   evidence?: { file: string; what: string }[]
 }
 
+export interface Evidence {
+  band: Call | null
+  floors: Floor[]
+  points: { signal: string; points: number; detail?: string }[]
+  process: { signal: string; detail?: string }[]
+  reasons: string[]
+  t0: { mode?: string; cases?: string[] } | null
+  gates: { checks?: string | null; approval?: string | null; qa?: string | null } | null
+  signals: Record<string, unknown> | null
+  overlay: boolean
+}
+
 export interface CallRecord {
-  kind: "call"
-  id: string
   ws: string
   product: string
+  kind: "call"
+  id: string
   repo: string
   pr: number
   head: string
-  at: string | null
-  via: string | null
-  by: string | null
-  author: string | null
-  base: string | null
-  mode: string
+  at: string
   rules: string | null
   call: Call
   score: number | null
-  band: Call | null
-  floors: Floor[]
-  points: { signal: string; points: number; detail: string }[]
-  process: { signal: string; detail: string }[]
-  reasons: string[]
-  t0: { mode: string; cases: string[] } | null
-  gates: { checks: string | null; approval: string | null; qa: string | null } | null
-  signals: Record<string, unknown> | null
-  overlay: boolean
-  label: { label: Call; by: string | null; via: string | null; at: string | null; note: string | null } | null
-  outcome: { outcome: Call; happened: string | null; at: string | null } | null
-  result: Result | null
+  floors: string[]
   decided: "floor" | "score"
+  outcome: Call | null
+  happened: string | null
+  label: Call | null
+  by: string | null
+  via: string | null
+  labelled_at: string | null
+  note: string | null
+  result: Result | null
+  class: "floor-caught" | "score-decided" | null
+  window: boolean
+  counted: boolean
+  made: { via: string | null; by: string | null; role: string | null; mode: string | null; author: string | null; base: string | null }
+  evidence: Evidence
 }
 
 export interface TimeoutRecord {
-  kind: "timeout"
-  id: string
   ws: string
   product: string
+  kind: "timeout"
+  id: string
   repo: string
   pr: number
   head: string
-  at: string | null
+  at: string
   via: string | null
   budget_seconds: number | null
 }
 
 export type Row = CallRecord | TimeoutRecord
 
-export interface Counts {
+export interface Tally {
   matches: number
-  score_caught: number
+  score_decided_caught: number
   floor_caught: number
   correct_blocks: number
   unsafe_misses: number
-  cautious_last50: number
-  labelled: number
-  unlabelled: number
+  cautious_misses: number
+  other_misses: number
 }
 
-// What reset the counts last (tools/checkpoint/gate.py): an unsafe miss, or a
-// replay under new rules that found one.
+// A reset (tools/checkpoint/gate.py): an unsafe miss, or a replay under new
+// rules that found one.
 export type Reset =
-  | { why: "unsafe miss"; id: string; repo: string; pr: number; call: Call; label: Call; at: string | null }
-  | { why: "rules change"; rules: string; unsafe: string[]; at: string | null }
+  | { why: "unsafe miss"; id: string; repo: string; pr: number; call: Call; label: Call; at: string }
+  | { why: "rules change"; rules: string; unsafe: string[]; at: string }
+
+export interface Replay {
+  id: string | null
+  at: string
+  rules: string
+  from: string[]
+  replayed: number
+  changed: number
+  matches: number | null
+  cautious: number | null
+  unsafe: string[]
+  new_unsafe: string[]
+  unreplayable: string[]
+  reset: boolean
+  result: "carry over" | "reset"
+  calls: { id: string; repo?: string | null; pr?: number | null; was: Call; now: Call; score?: number | null; label: Call; result: Result }[] | null
+}
 
 export interface ProductRecord {
   ws: string
-  name: string
+  product: string
+  unavailable?: undefined
+  rules: string
+  latest_rules: string | null
+  at: string
+  window_days: number
   calls: number
-  rules: string | null
-  mode: string | null
-  overlay: boolean
-  last_call: string | null
-  last_reset: Reset | null
-  counts: Counts
+  labelled: number
+  unlabelled: number
+  window: Tally
+  reset: Reset | null
+  resets: Reset[]
+  gate: Tally & { labelled: number; cautious_misses_last_50: number; overlay: boolean; met: boolean }
+  needs: { matches: number; score_decided_caught: number; correct_blocks: number; unsafe_misses: number; cautious_misses_last_50: number; overlay: boolean }
   table: Record<Call, Record<Call, number>>
-  gate: { matches: number; score_caught: number; correct_blocks: number; cautious_limit: number; met: boolean }
-  unavailable?: boolean
+  floors: {
+    watched_days: number
+    dead_after_days: number
+    judged: boolean
+    fired: string[]
+    possibly_dead: string[]
+    last_fired: Record<string, string | null>
+  }
+  replay_due: string[]
+  replays: Replay[]
+  // calls older than 90 days: counted by nothing, and not sent
+  older_calls: number
+  last_call: string | null
+  mode: string | null
 }
+
+// a record that could not be read, or counted: its progress is unknown
+export interface UnavailableProduct {
+  ws: string
+  product: string
+  unavailable: true
+  last_call?: undefined
+}
+
+export type Product = ProductRecord | UnavailableProduct
 
 export interface CheckpointFeed {
   at: string
   workspaces: string[]
-  products: ProductRecord[]
+  products: Product[]
   calls: Row[]
   loading: string[]
   unavailable: string[]
@@ -141,7 +199,7 @@ export function useCheckpoint(ws: string): CheckpointState {
   return state.ws === ws ? { data: state.data, error: state.error } : { data: null, error: null }
 }
 
-export const productKey = (p: { ws: string; name?: string; product?: string }) => `${p.ws}/${p.name ?? p.product}`
+export const productKey = (p: { ws: string; product: string }) => `${p.ws}/${p.product}`
 
 export type Filter = "all" | "misses" | "careful" | "unlabelled"
 
