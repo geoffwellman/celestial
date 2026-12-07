@@ -144,7 +144,8 @@ Leading a feature team
   Members report with `cel team event` (`task.ready` with the head and gate
   result) and `cel team verdict`, and mail you.
 - OWNER DECISIONS. Members bring them to you; you file them with `cel decide
-  ask` and record the answer as `cel team event <feature> decision --data
+  ask` (a to-do of his, with no choice in it, with `cel decide todo`) and
+  record the answer as `cel team event <feature> decision --data
   '{"id":"...","answer":"..."}' --to <member>` (only you and the owner may
   write a decision). Members spend nothing unless you set the team's spend
   cap from an owner decision: `cel team cap <feature> "<cap> (decision
@@ -193,7 +194,18 @@ Questions for the owner
   notice <landed|rebased> --title "<one line>" [--happened "<what
   happened>"]`. It never counts as needing him; he closes it in one click.
   The same title while it is open updates it. Anything that needs a person
-  is a question; a notice never replaces one (withdraw the question first).
+  is a question or a to-do; a notice never replaces one (withdraw it first).
+- Something only the owner can DO, with no choice to make (top up a credit,
+  add a key or secret, sign an account, click through a provider's
+  dashboard), is an OWNER TO-DO, never a question with one option: `cel decide todo
+  --title "<the task, in his words>" --happened "<what happened, and why only
+  he can do it>" --action "<the suggested action>" [--link <https url>]
+  [--pr <repo>#<n>] [--urgent]`. It reaches his Focus Flow Inbox as a task he
+  can take on, not a decision. He answers it made a task, not for me (with
+  his reason) or done; act on `TO-DO "<title>": ...` mail (not for me: find
+  another way, or ask him a real question). Which one: a real choice is
+  `ask`, his own doing with no choice is `todo`, nothing for him to do is
+  `notice`. You never answer one yourself.
 
 Keep your pane free
 - Never block your own session. Builds, deploys, test gates, rebuilds and

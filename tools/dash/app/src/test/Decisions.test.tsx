@@ -334,6 +334,103 @@ test("Already done and No longer needed drop with their reason", async () => {
   ])
 })
 
+// An OWNER TO-DO (cel decide todo) is its own kind: no choice in it, what to
+// do instead, and its three answers - Make a task, Not for me (with a
+// reason), Already done - each posted as action "todo". The board's Kind
+// grouping keeps to-dos in their own column.
+test("an owner to-do reads as its own kind and is answered task, not for me or done", async () => {
+  const user = userEvent.setup()
+  const todo = (id: string, title: string, extra: object = {}) => ({
+    id,
+    workspace: "alpha",
+    title,
+    asker: "widget-orch",
+    age_secs: 300,
+    options: [],
+    recommended: null,
+    todo: true,
+    happened: "Production payments need three steps in the payment dashboard that only the account owner can take.",
+    context: "Production payments need three steps in the payment dashboard that only the account owner can take.",
+    ...extra,
+  })
+  feed = decisionsFeed({
+    items: [
+      todo("5001", "Do the three dashboard steps", {
+        urgent: true,
+        action: "Finish the three steps in the payment dashboard",
+        link: "https://example.invalid/provider-steps",
+      }),
+      todo("5002", "Sign the hosting terms"),
+      todo("5003", "Top up the credit"),
+      decisionList()[1],
+    ],
+  })
+  const list = await open()
+  const first = within(list).getAllByRole("option")[0]
+  expect(first).toHaveTextContent("Do the three dashboard steps")
+  expect(first).toHaveTextContent("to-do")
+  const c = card()
+  expect(within(c).getByText("to-do")).toBeInTheDocument()
+  expect(within(c).getByText("blocking work")).toBeInTheDocument()
+  expect(c).toHaveTextContent("What happenedProduction payments need three steps")
+  expect(c).toHaveTextContent("What to doFinish the three steps in the payment dashboard")
+  expect(within(c).getByRole("link", { name: "https://example.invalid/provider-steps" })).toHaveAttribute("href", "https://example.invalid/provider-steps")
+  expect(within(c).queryByRole("radiogroup")).not.toBeInTheDocument()
+  for (const name of ["Choose this", "In my own words", "No longer needed"]) {
+    expect(within(c).queryByRole("button", { name })).not.toBeInTheDocument()
+  }
+  for (const name of ["Make a task", "Not for me", "Already done"]) {
+    expect(within(c).getByRole("button", { name })).toBeEnabled()
+  }
+
+  await user.click(within(c).getByRole("button", { name: "Make a task" }))
+  await waitFor(() => expect(posts).toHaveLength(1))
+  expect(posts[0].url).toBe("/api/decide")
+  expect(posts[0].headers).toMatchObject({ "x-cel-csrf": "page-token-123" })
+  expect(posts[0].body).toEqual({ id: "5001", action: "todo", outcome: "task" })
+  expect(await screen.findByText("Made a task: Do the three dashboard steps")).toBeInTheDocument()
+
+  // the title is what to do when it names no action
+  await user.click(within(list).getByRole("option", { name: /Sign the hosting terms/ }))
+  expect(card()).toHaveTextContent("What to doSign the hosting terms")
+  await user.click(within(card()).getByRole("button", { name: "Not for me" }))
+  const send = within(card()).getByRole("button", { name: "Send" })
+  expect(send).toBeDisabled()
+  await user.type(within(card()).getByRole("textbox", { name: "Why it is not for you" }), "the lead signs those")
+  await user.click(send)
+  await waitFor(() => expect(posts).toHaveLength(2))
+  expect(posts[1].body).toEqual({ id: "5002", action: "todo", outcome: "not_for_me", value: "the lead signs those" })
+
+  await user.click(within(list).getByRole("option", { name: /Top up the credit/ }))
+  await user.click(within(card()).getByRole("button", { name: "Already done" }))
+  await waitFor(() => expect(posts).toHaveLength(3))
+  expect(posts[2].body).toEqual({ id: "5003", action: "todo", outcome: "done" })
+  expect(entries()).toEqual(["Pick a release name"])
+})
+
+test("the board's Kind grouping puts to-dos in their own column", async () => {
+  const user = userEvent.setup()
+  feed = decisionsFeed({
+    items: [
+      { id: "5001", workspace: "alpha", title: "Top up the credit", asker: "widget-orch", age_secs: 300, options: [], todo: true },
+      ...decisionList(),
+    ],
+  })
+  await open()
+  await user.click(screen.getByRole("radio", { name: "Board" }))
+  await user.click(screen.getByRole("combobox", { name: "Group by" }))
+  await user.click(await screen.findByRole("option", { name: "Kind" }))
+  const columns = screen.getAllByRole("region", { name: /column/ }).map((col) => [
+    col.querySelector("h3")!.textContent,
+    within(col).queryAllByRole("article").map((a) => a.querySelector(".title")!.textContent),
+  ])
+  expect(columns).toEqual([
+    ["Questions3", ["widget#31: migration renames a column", "widget: react 20 upgrade", "Pick a release name"]],
+    ["To-dos1", ["Top up the credit"]],
+  ])
+  expect(screen.getByRole("region", { name: "To-dos column" })).toHaveTextContent("to-do")
+})
+
 test("a failed post says why and keeps the card, never success", async () => {
   const user = userEvent.setup()
   reply = { status: 409, text: "not recorded: already answered, or no such decision" }

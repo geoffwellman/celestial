@@ -20,6 +20,10 @@
 /* routine notices: told, never asked - quiet, folded below the decisions */
 .nycard.routine{border-left-color:var(--line)}
 .nycard .tag.notice{margin-right:8px;background:none;color:var(--dim);border:1px solid var(--line)}
+/* owner to-dos: his to do, no choice in it */
+.nycard.todo{border-left-color:var(--accent)}
+.nycard .tag.todo{margin-right:8px}
+.nytodo{font-size:13px;margin:0 0 8px}.nytodo a{color:var(--accent)}
 .nyroutine{margin-top:12px}
 .nyroutine>summary{cursor:pointer;font:600 13px var(--mono);color:var(--dim);padding:6px 0}
 .nyroutine>summary .n{margin-left:6px}

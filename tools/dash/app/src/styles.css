@@ -712,6 +712,12 @@ td .meta {
   color: var(--down);
 }
 
+/* an owner to-do: his to do, no choice in it */
+.tag[data-kind="todo"] {
+  border-color: var(--working);
+  color: var(--working);
+}
+
 .card h2 {
   font-size: 1.0625rem;
   font-weight: 650;
@@ -745,7 +751,8 @@ td .meta {
   border: 1px dashed var(--ui-input);
 }
 
-.card form {
+.card form,
+.card .todo {
   display: flex;
   flex-direction: column;
   gap: calc(var(--ui-spacing) * 4);

@@ -8,8 +8,10 @@ export interface DecisionOption {
 }
 
 // A record as `cel decide list --json` gives it. Everything after `options`
-// is optional: older records have none of P3's fields, and routine notices
-// (`routine: true`, with `notice` naming what kind) come from P3's noise class.
+// is optional: older records have none of P3's fields, routine notices
+// (`routine: true`, with `notice` naming what kind) come from P3's noise class,
+// and owner to-dos (`todo: true`: something only he can do, no choice in
+// it) carry the suggested `action` and a `link`.
 export interface Decision {
   id: string
   workspace: string
@@ -33,6 +35,9 @@ export interface Decision {
   group_key?: string
   routine?: boolean
   notice?: string
+  todo?: boolean
+  action?: string
+  link?: string
 }
 
 export interface DecisionsFeed {
@@ -44,9 +49,10 @@ export interface DecisionsFeed {
 
 // One line in the list: a decision, or several similar asks sharing a
 // group_key, answered together. `lead` is the one the card shows. A group is
-// one asker's, in one workspace, all questions or all routine notices
-// (groupOf): an ask parked under another asker's key, or a question under a
-// notice's, stays an entry of its own - never folded behind someone else's.
+// one asker's, in one workspace, all questions, all routine notices or all
+// to-dos (groupOf): an ask parked under another asker's key, or a question
+// under a notice's or a to-do's, stays an entry of its own - never folded
+// behind someone else's.
 export interface Entry {
   key: string
   lead: Decision
@@ -62,7 +68,7 @@ const RANK: Record<Urgency, number> = { urgent: 0, blocks: 1, wait: 2 }
 const byRank = (a: Decision, b: Decision) => RANK[urgencyOf(a)] - RANK[urgencyOf(b)] || (b.age_secs ?? 0) - (a.age_secs ?? 0)
 
 export const groupOf = (d: Decision): string =>
-  d.group_key ? JSON.stringify([d.workspace, d.asker ?? "", d.routine === true, d.group_key]) : ""
+  d.group_key ? JSON.stringify([d.workspace, d.asker ?? "", d.routine === true, d.todo === true, d.group_key]) : ""
 
 // A group the owner chose to answer one by one (`apart`, by groupOf) is its
 // members, each its own entry.
@@ -138,6 +144,15 @@ export const GROUPINGS: Record<string, { label: string; cols?: [string, string][
       return s < DAY ? "today" : s < 7 * DAY ? "week" : "older"
     },
   },
+  // a choice to make, or something only the owner can do
+  kind: {
+    label: "Kind",
+    cols: [
+      ["question", "Questions"],
+      ["todo", "To-dos"],
+    ],
+    of: (d) => (d.routine ? "notice" : d.todo ? "todo" : "question"),
+  },
 }
 
 export function columnsOf(entries: Entry[], by: string) {
@@ -199,8 +214,13 @@ export function useDecisions(ws: string): DecisionsState {
 }
 
 // An option goes by its number with the label the page showed for it, which
-// the server checks still sits there.
-export type Answer = { id: string; action: "answer"; option: number; label: string } | { id: string; action: "answer" | "drop"; value: string }
+// the server checks still sits there. An owner to-do is answered task (made a
+// task of it), not_for_me (`value` the reason) or done.
+export type TodoOutcome = "task" | "not_for_me" | "done"
+export type Answer =
+  | { id: string; action: "answer"; option: number; label: string }
+  | { id: string; action: "answer" | "drop"; value: string }
+  | { id: string; action: "todo"; outcome: TodoOutcome; value?: string }
 
 // The classic panel's one guarded route: POST /api/decide with the page's
 // control token, as cel decide answer|drop.

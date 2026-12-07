@@ -45,7 +45,10 @@ var NYBYS={
   age:{label:'age',cols:[['today','Today',''],['week','This week',''],['older','Older','may be stale: answer or withdraw']],
     of:function(d){var s=d.age_secs||0;return s<NYDAY?'today':s<7*NYDAY?'week':'older'}},
   // the role a question is routed to (cel decide ask --topic); unrouted is owner
-  topic:{label:'topic',of:function(d){return d.topic||'owner'}}};
+  topic:{label:'topic',of:function(d){return d.topic||'owner'}},
+  // a question (a choice) or an owner to-do (cel decide todo: his to do)
+  kind:{label:'kind',cols:[['question','Questions','a choice to make'],['todo','To-dos','only you can do it']],
+    of:function(d){return d.routine?'notice':d.todo?'todo':'question'}}};
 var NYBY=localStorage.getItem('cel-ny-board')||'urgency';
 if(!NYBYS[NYBY])NYBY='urgency';
 function nyColumns(items){
@@ -78,12 +81,16 @@ function nyCard(d,board){
   // a ROUTINE NOTICE (cel decide notice) asks nothing: no options, no
   // "other…", only the two one-click closes
   var note=d.routine===true;
+  // an OWNER TO-DO (cel decide todo) has no choice in it: its three answers
+  // are "made a task", "already done" and "not for me" (with a reason)
+  var todo=d.todo===true;
   // a question this login may not answer (routed to other people, and this
   // login is not an owner - or names no person) is shown, never sent
   var ro=d.answerable===false,route=nyRoute(d);
-  return '<article class="nycard'+(d.urgent?' urgent':'')+(note?' routine':'')+(gone?' gone':'')+(ro?' readonly':'')+'" data-id="'+esc(d.id)+'" data-ws="'+esc(d.workspace||'')+'">'+
+  return '<article class="nycard'+(d.urgent?' urgent':'')+(note?' routine':'')+(todo?' todo':'')+(gone?' gone':'')+(ro?' readonly':'')+'" data-id="'+esc(d.id)+'" data-ws="'+esc(d.workspace||'')+'">'+
     (gone?'<div class="nygone">closed elsewhere \u2014 nothing here will be sent <button class="dismiss">dismiss</button></div>':'')+
     '<div class="nyhead">'+(d.urgent?'<span class="tag urgent">urgent</span>':'')+(note?'<span class="tag notice">'+esc(d.notice||'notice')+'</span>':'')+
+      (todo?'<span class="tag todo">to-do</span>':'')+
       '<b class="nytitle">'+esc(d.title)+'</b></div>'+
     '<div class="nymeta">'+(board?'<span class="ws">'+esc(d.workspace||'')+'</span> ':'')+esc(d.asker||'')+' \u00b7 '+nyAge(d.age_secs)+
       (d.blocks?' \u00b7 <span class="blocks">blocks: '+esc(d.blocks)+'</span>':'')+
@@ -94,12 +101,18 @@ function nyCard(d,board){
     // on the board the long context folds behind "details" so a column stays
     // scannable; the options and "other…" stay visible
     (ctx?(board?'<details class="nyctxd"><summary>details</summary><div class="nyctx">'+ctx+'</div></details>':'<div class="nyctx">'+ctx+'</div>'):'')+
+    (todo&&(d.action||d.link)?'<div class="nytodo">'+(d.action?'<b>to do:</b> '+esc(d.action):'')+
+      (d.link?(d.action?' \u00b7 ':'')+'<a href="'+esc(d.link)+'" target="_blank" rel="noopener">'+esc(d.link)+'</a>':'')+'</div>':'')+
     '<div class="nyopts">'+(d.options||[]).map(function(o,i){
       var r=d.recommended===i+1;
       return '<button class="opt'+(r?' rec':'')+'" data-n="'+(i+1)+'" data-label="'+esc(o.label)+'">'+
         '<span class="lbl">'+esc(o.label)+(r?' <span class="tag">recommended</span>':'')+'</span>'+
         (o.tradeoff?'<span class="trade">'+esc(o.tradeoff)+'</span>':'')+'</button>'}).join('')+'</div>'+
-    '<div class="nyact">'+(note?'<button class="close" data-why="already done">already done</button>'+
+    '<div class="nyact">'+(todo?'<button class="todo" data-outcome="task" data-why="made a task">made a task</button>'+
+        '<button class="todo" data-outcome="done" data-why="already done">already done</button>'+
+        '<details class="other"><summary>not for me\u2026</summary>'+
+          '<div class="otherrow"><input class="why" placeholder="why it is not for you"><button class="nfm">not for me</button></div></details>':
+      note?'<button class="close" data-why="already done">already done</button>'+
         '<button class="close" data-why="no longer needed">no longer needed</button>':
       (rec?'<button class="accept" data-n="'+rec.n+'" data-label="'+esc(rec.label)+'">accept recommended</button>':'')+
       '<details class="other"><summary>other\u2026</summary>'+
@@ -300,6 +313,12 @@ function renderNeedsYou(force){
     }
     Array.prototype.forEach.call(card.querySelectorAll('button.close'),function(b){
       b.onclick=function(){arm(b,b.dataset.why,function(){nySend(card,{id:id,action:'drop',value:b.dataset.why})})}});
+    Array.prototype.forEach.call(card.querySelectorAll('button.todo'),function(b){
+      b.onclick=function(){arm(b,b.dataset.why,function(){nySend(card,{id:id,action:'todo',outcome:b.dataset.outcome})})}});
+    var nfm=card.querySelector('button.nfm');
+    if(nfm)nfm.onclick=function(){
+      var v=card.querySelector('.why').value.trim();if(!v){toast('say why it is not for you',false);return}
+      arm(this,'not for me',function(){nySend(card,{id:id,action:'todo',outcome:'not_for_me',value:v})})};
     Array.prototype.forEach.call(card.querySelectorAll('button.opt,button.accept'),function(b){
       b.onclick=function(){arm(b,b.dataset.label,function(){nySend(card,{id:id,action:'answer',option:+b.dataset.n,label:b.dataset.label})})}});
     var sb=card.querySelector('button.send');

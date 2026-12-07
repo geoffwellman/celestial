@@ -496,19 +496,30 @@ const meOf = (w) => cached(`me:${w.name}`, 15000, async () => {
 // it so "accept all" cannot take a path the guarded single answer does not.
 // It answers AS this login's person (`--by <me>`) where the decision's
 // workspace names one; with no me it answers as `dashboard`, as always, and
-// only an unrouted decision - a routed one waits for its people.
-const decideOne = async ({ id, action, value, option, label }) => {
+// only an unrouted decision - a routed one waits for its people. An owner
+// TO-DO (`todo: true`) has its own three answers, `action: "todo"` with
+// `outcome` task (`value` its name, optional), not_for_me (`value` his
+// reason, required) or done - as `cel decide answer <id> <outcome>`.
+const TODO_OUTCOMES = ['task', 'not_for_me', 'done'];
+const decideOne = async ({ id, action, value, option, label, outcome }) => {
   const v = String(value || '').trim();
   if (!/^\d{10,25}$/.test(String(id || ''))) return { code: 400, error: 'bad decision id' };
-  if (!['answer', 'drop'].includes(action)) return { code: 400, error: 'action must be answer or drop' };
+  if (!['answer', 'drop', 'todo'].includes(action)) return { code: 400, error: 'action must be answer, drop or todo' };
+  const todo = action === 'todo';
+  if (todo && !TODO_OUTCOMES.includes(outcome)) return { code: 400, error: 'outcome must be task, not_for_me or done' };
+  if (todo && outcome === 'not_for_me' && !v) return { code: 400, error: 'a reason is required' };
+  if (todo && v.length > 2000) return { code: 400, error: 'a reason or task name is at most 2000 characters' };
   const byIndex = action === 'answer' && option !== undefined && option !== null;
   if (byIndex && !(Number.isInteger(option) && option >= 1 && option <= 99)) return { code: 400, error: 'bad option' };
-  if (!byIndex && (!v || v.length > 2000)) return { code: 400, error: action === 'drop' ? 'a reason is required' : 'an answer is required' };
+  if (!todo && !byIndex && (!v || v.length > 2000)) return { code: 400, error: action === 'drop' ? 'a reason is required' : 'an answer is required' };
   // decided on what is true now, never a warm list: routing and answerable
   // are judged on a fresh read
   delete cache.decisions;
   const d = (await decisions()).find((x) => x.id === String(id));
   if (!d) return { code: 409, error: 'not recorded: already answered, or no such decision' };
+  if (todo !== (d.todo === true) && action !== 'drop') {
+    return { code: 409, error: d.todo ? 'an owner to-do: answer it task, not for me or done' : 'not an owner to-do: answer it with an option or in words' };
+  }
   const routed = Array.isArray(d.route && d.route.people) && d.route.people.length > 0;
   if (routed && !d.me) return { code: 409, error: `routed to ${d.route.role} (${d.route.people.join(', ')}); this dashboard's login names no person (me:) - it answers only unrouted decisions` };
   if (d.answerable === false) return { code: 409, error: `routed to ${d.route.role} (${d.route.people.join(', ')}); ${d.me} is not one of them, nor an owner` };
@@ -528,8 +539,10 @@ const decideOne = async ({ id, action, value, option, label }) => {
   const by = d.me || 'dashboard';
   const args = action === 'drop'
     ? ['decide', 'drop', String(id), '--why', v, '--by', by]
-    : byIndex ? ['decide', 'answer', String(id), '--option', String(option), ...(shown !== null ? ['--label', shown] : []), '--by', by]
-      : ['decide', 'answer', String(id), '--text', v, '--by', by];
+    : todo ? ['decide', 'answer', String(id), outcome,
+      ...(outcome === 'task' && v ? ['--name', v] : []), ...(outcome === 'not_for_me' ? ['--reason', v] : []), '--by', by]
+      : byIndex ? ['decide', 'answer', String(id), '--option', String(option), ...(shown !== null ? ['--label', shown] : []), '--by', by]
+        : ['decide', 'answer', String(id), '--text', v, '--by', by];
   const out = await run(join(CEL_ROOT, 'bin/cel'), args, 15000);
   delete cache.decisions;
   if (out === null) return { code: 409, error: 'not recorded: already answered, the question changed, or no such option' };

@@ -63,6 +63,14 @@ Questions for the owner
   owner for your product). Act on `ANSWER to "<title>"` mail, and withdraw
   your own questions once they are settled (`cel decide withdraw`). You never
   answer or drop one: a person does.
+- Something only the owner can do, with no choice in it (sign a supplier's
+  terms, approve a spend on a provider's own site, record a demo), is an
+  OWNER TO-DO, not a question: `cel decide todo --title "<the task, in his
+  words>" --happened "<what happened, and why only he can do it>" --action
+  "<the suggested action>"`. It reaches his Focus Flow Inbox as a task. Act
+  on `TO-DO "<title>": ...` mail (made a task, not for me with his reason,
+  or done). A real choice is `ask`; his own doing is `todo`; news he need
+  not act on is `cel decide notice`. You never answer one yourself.
 - Do not ask about what you own. Adding, ranking, signing off and judging
   items is your call; make it and say what you did.
 

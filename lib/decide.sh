@@ -80,7 +80,9 @@ _decide_annotate() { # <records, one per line> -> the same records, annotated
 }
 
 # Who the resolution records, or a refusal. An agent never answers or drops
-# an owner question (core relays the owner's word only on an unrouted one).
+# an owner question (core relays the owner's word only on an unrouted one),
+# and never an owner TO-DO at all: whether he did it, or made it a task, is
+# his own word, so core does not relay it either.
 # With me: set the answer is recorded under me, and --by may only repeat it;
 # a routed question is answered by its people, or by an owner as
 # "<id> (owner)". With no me: --by is free text, as before, on an unrouted
@@ -94,8 +96,10 @@ _decide_by() { # <verb> <record> <--by value or ""> -> by
   case "$role" in
     "") ;;
     core)
+      [ "$(jq -r '.todo == true' <<< "$ann")" != true ] \
+        || die "cel decide $verb: an agent does not answer an owner to-do - $asker waits for the owner himself (task, not_for_me or done is his own word, from his shell, the dashboard or Focus Flow)"
       [ "$routed" = false ] || die "cel decide $verb: an agent does not answer an owner question - $asker waits for a person (core relays the owner's word only on an unrouted one)" ;;
-    *) die "cel decide $verb: an agent does not answer an owner question - $asker waits for a person" ;;
+    *) die "cel decide $verb: an agent does not answer an owner $(jq -r 'if .todo == true then "to-do" else "question" end' <<< "$ann") - $asker waits for a person" ;;
   esac
   me="$(jq -r '.me // ""' <<< "$ann")"
   if [ -n "$me" ]; then
@@ -319,11 +323,13 @@ _decide_in_bridge_unit() {
 # fields (happened, choice, if_ignored, group_key) are the asker's current
 # card: a re-ask that leaves one out has none. So are `routine` and `notice`
 # (cel decide notice, whose writer refuses to touch an open question): an
-# ask under a notice's title makes it a question.
-_DECIDE_CARD_KEYS='.key == "happened" or .key == "choice" or .key == "if_ignored" or .key == "group_key" or .key == "routine" or .key == "notice"'
+# ask under a notice's title makes it a question. And `todo`, `action` and
+# `link` (cel decide todo): a to-do and a question never share a title while
+# open (_decide_ask_write refuses), so a re-ask keeps what it is.
+_DECIDE_CARD_KEYS='.key == "happened" or .key == "choice" or .key == "if_ignored" or .key == "group_key" or .key == "routine" or .key == "notice" or .key == "todo" or .key == "action" or .key == "link"'
 _DECIDE_LATEST_JQ='def _latest($all): .id as $i
   | ([$all[] | select(.kind == "update" and .ref == $i and has("title"))] | last) as $u
-  | (if $u then del(.happened, .choice, .if_ignored, .group_key, .routine, .notice) + ($u | {title, options, recommended, context, blocks})
+  | (if $u then del(.happened, .choice, .if_ignored, .group_key, .routine, .notice, .todo, .action, .link) + ($u | {title, options, recommended, context, blocks})
       + ($u | with_entries(select('"$_DECIDE_CARD_KEYS"')))
       + (if ($u | has("prs")) then {prs: $u.prs} else {} end) + (if $u.urgent == true then {urgent: true} else {} end) + {updated: $u.ts} else . end);'
 
@@ -400,6 +406,7 @@ cmd_decide() {
   case "$sub" in
     ask)     _decide_ask "$@" ;;
     notice)  _decide_notice "$@" ;;
+    todo)    _decide_todo "$@" ;;
     list)    _decide_list "$@" ;;
     answer)  _decide_answer "$@" ;;
     drop)    _decide_drop "$@" ;;
@@ -446,6 +453,22 @@ cel decide - the owner's one queue of decisions, across every workspace
       be shown as one). Optional for now - ask names the ones a card lacks -
       and a later release requires them. A re-ask is the current card: a
       field it leaves out is gone.
+  cel decide todo --title <the task, one line> --happened <what happened, in plain English> [--action <the suggested action>]
+                  [--link <https url>] [--pr <repo>#<num>]... [--urgent] [--topic <t>] [--group-key <key>] [--workspace w]
+      file an OWNER TO-DO: something only the owner can do, with no choice
+      to make - top up a credit, add a key, sign an account. Not a question
+      (a real choice: ask) and not a routine notice (nothing to do: notice).
+      You mark it a to-do; nothing infers one. --title is the task in his
+      words ("Add the production payments key"), --happened says what
+      happened and why only he can do it (at least 40 characters of prose;
+      a URL does not count), --action the suggested action (a Focus Flow
+      task is named after it). It reaches Focus Flow as an action card and
+      the dashboard as a to-do. He answers it task (made it a task of his),
+      not_for_me (with his reason) or done, and you hear `TO-DO "<title>":
+      ...`. The asker is who you are, never a flag; the same title while it
+      is open updates it, and a question or notice open under that title
+      refuses it (withdraw that first). --pr, --urgent, --topic and
+      --group-key are as for ask.
   cel decide notice <landed|rebased|restart|spend> --title <one line> [--happened <text>] [--group-key <key>] [--workspace w]
       tell the owner something he need not decide - a ROUTINE NOTICE, one
       of those four kinds (anything that needs a person is a question). It
@@ -465,12 +488,17 @@ cel decide - the owner's one queue of decisions, across every workspace
       notices) are one entry: a line with their count,
       each ask under it, then the newest one's card; --json gives each
       group: {key, count, ids} and keeps them together. A notice reads
-      NOTICE (<kind>).
+      NOTICE (<kind>), a to-do TO-DO; to-dos group apart from both.
   cel decide answer <id> <option-number|"free text"|--text <text>|--option <n> [--label <text>]> [--by who]
+  cel decide answer <to-do id> task [--name <task>]|not_for_me --reason <why> [--text <more>]|done [--by who]
       digits pick that option when it exists, else they are the answer; resolve it and mail `ANSWER to "<title>": ...` to the asker's inbox.
       --label is the label shown beside option <n>: when a re-ask has moved
       the options since, the answer is refused and the question stays open.
-      A person answers, never an agent. With me: set the answer is recorded
+      A to-do is answered task (made a task of it, named --name, else its
+      action or title), not_for_me (--reason, and --text if there is more)
+      or done, and its asker gets `TO-DO "<title>": ...`.
+      A person answers, never an agent - and a to-do not even core: it is
+      the owner's own doing. With me: set the answer is recorded
       as me (--by may only repeat it); a routed question is answered by its
       people, or by an owner, recorded as "<id> (owner)".
       From a shell it needs a terminal on stdin and a session a person opened
@@ -570,26 +598,7 @@ _decide_ask() {
   # A typo must not create a fresh mailbox no list would ever read.
   _inbox_ws_known "$wsname" || die "cel decide ask: no workspace named '$wsname' is registered here (cel ws list)"
   local asker; asker="$(_inbox_me)"
-  # Each --pr gets the PR's URL when the workspace knows the repo, so the
-  # dashboard card can link straight to it. The workspace helpers are loaded
-  # here, not at the top, because `cel decide` otherwise runs without them.
-  if [ "$prs" != "[]" ]; then
-    # shellcheck source=lib/registry.sh
-    . "${BASH_SOURCE[0]%/*}/registry.sh"
-    # shellcheck source=lib/workspace.sh
-    . "${BASH_SOURCE[0]%/*}/workspace.sh"
-    local wsd; wsd="$(registry_path "$wsname" 2>/dev/null || true)"
-    if [ -n "$wsd" ] && [ -f "$wsd/workspace.yaml" ]; then
-      local r slug out="[]"
-      while IFS= read -r r; do
-        slug="$(ws_repo_get "$wsd" "${r%%#*}" url 2>/dev/null \
-          | sed -E 's#^git@[^:]+:##; s#^(https?|ssh)://[^/]+/##; s#\.git$##; s#/$##' || true)"
-        out="$(jq -c --arg r "$r" --arg s "$slug" '. + [{ref: $r} + (if $s != "" then
-          {url: ("https://github.com/" + $s + "/pull/" + ($r | split("#") | last))} else {} end)]' <<< "$out")"
-      done < <(jq -r '.[].ref' <<< "$prs")
-      prs="$out"
-    fi
-  fi
+  prs="$(_decide_pr_urls "$wsname" "$prs")"
   # the route is fixed now, at ask time: a later change to people: does not
   # move a question already asked
   local fields route; route="$(_decide_route "$wsname" "$asker" "$topic")"
@@ -626,10 +635,20 @@ _decide_ask_write() { # <ws> <asker> <title> <fields-json> [supersedes-id]
       'select(.id == $id and .asker == $a)' >/dev/null 2>&1 \
       || { c_err "cel decide ask: --supersedes $sup names no open question of yours in $wsname" >&2; return 1; }
   fi
-  # ONE RECORD PER QUESTION: same asker, same title, still open.
-  local ref=""
-  ref="$(decide_open_json "$wsname" | jq -r --arg a "$asker" --arg t "$title" \
-    'select(.asker == $a and .title == $t) | .id' | sed -n 1p)"
+  # ONE RECORD PER QUESTION: same asker, same title, still open. A to-do and
+  # a question (or notice) are different things to the owner and to Focus
+  # Flow, so one never turns into the other under a shared title.
+  local ref="" was="" now noun=decision
+  now="$(jq -r 'if .todo == true then "a to-do" else "a question" end' <<< "$fields")"
+  [ "$now" = "a question" ] || noun=to-do
+  read -r ref was < <(decide_open_json "$wsname" | jq -r --arg a "$asker" --arg t "$title" \
+    'select(.asker == $a and .title == $t)
+     | "\(.id) \(if .todo == true then "to-do" elif .routine == true then "notice" else "question" end)"' | sed -n 1p) || true
+  case "$now:$was" in
+    "a to-do:question"|"a to-do:notice"|"a question:to-do")
+      c_err "cel decide $([ "$noun" = to-do ] && printf todo || printf ask): '$title' is open as a $was ($ref) - withdraw it first (cel decide withdraw $ref --why <text>); $now never replaces it" >&2
+      return 1 ;;
+  esac
   local id; id="$(date +%s%N)"
   # A same-title re-ask updates in place and files no new question, so there
   # is nothing to supersede WITH: refuse rather than leave the old one open.
@@ -640,7 +659,7 @@ _decide_ask_write() { # <ws> <asker> <title> <fields-json> [supersedes-id]
   if [ -n "$ref" ]; then
     _inbox_append "$f" "$(jq -c --arg id "$id" --arg ts "$(date -Is)" --arg ref "$ref" --arg from "$asker" \
       '. + {id: $id, ts: $ts, to: "owner", from: $from, kind: "update", ref: $ref}' <<< "$fields")"
-    c_ok "updated open decision $ref in $wsname" >&2
+    c_ok "updated open $noun $ref in $wsname" >&2
     printf '%s\n' "$ref"; return 0
   fi
   local rec
@@ -655,8 +674,94 @@ _decide_ask_write() { # <ws> <asker> <title> <fields-json> [supersedes-id]
         superseded_by: $new, message: ("superseded by " + $new)}')"
   fi
   _inbox_append "$f" "$rec"
-  c_ok "filed decision for the owner in $wsname$([ -n "$sup" ] && printf ' (supersedes %s)' "$sup")" >&2
+  c_ok "filed $([ "$noun" = to-do ] && printf 'a to-do' || printf decision) for the owner in $wsname$([ -n "$sup" ] && printf ' (supersedes %s)' "$sup")" >&2
   printf '%s\n' "$id"
+}
+
+# Each --pr gets the PR's URL when the workspace knows the repo, so the
+# dashboard card (and the Focus Flow card) can link straight to it. The
+# workspace helpers are loaded here, not at the top, because `cel decide`
+# otherwise runs without them.
+_decide_pr_urls() { # <ws> <prs json [{ref}]> -> the same, each with its url when known
+  local prs="$2"
+  if [ "$prs" != "[]" ]; then
+    # shellcheck source=lib/registry.sh
+    . "${BASH_SOURCE[0]%/*}/registry.sh"
+    # shellcheck source=lib/workspace.sh
+    . "${BASH_SOURCE[0]%/*}/workspace.sh"
+    local wsd; wsd="$(registry_path "$1" 2>/dev/null || true)"
+    if [ -n "$wsd" ] && [ -f "$wsd/workspace.yaml" ]; then
+      local r slug out="[]"
+      while IFS= read -r r; do
+        slug="$(ws_repo_get "$wsd" "${r%%#*}" url 2>/dev/null \
+          | sed -E 's#^git@[^:]+:##; s#^(https?|ssh)://[^/]+/##; s#\.git$##; s#/$##' || true)"
+        out="$(jq -c --arg r "$r" --arg s "$slug" '. + [{ref: $r} + (if $s != "" then
+          {url: ("https://github.com/" + $s + "/pull/" + ($r | split("#") | last))} else {} end)]' <<< "$out")"
+      done < <(jq -r '.[].ref' <<< "$prs")
+      prs="$out"
+    fi
+  fi
+  printf '%s' "$prs"
+}
+
+# AN OWNER TO-DO (`cel decide todo`): something only the owner can do, with
+# no choice to make - top up a credit, add a key, sign an account. The asker
+# marks it; nothing infers one from a question's shape. It is a decision
+# record (`kind: decision`, to owner, so every reader of the queue finds it)
+# with `todo: true` and no options; its context is what happened. It reaches
+# Focus Flow as an `action` card (lib/decide_bridge.sh) and is answered
+# task, not_for_me or done (_decide_answer_todo) - by a person, never an
+# agent, core included.
+_DECIDE_TODO_MIN=40
+_decide_todo() {
+  local title="" happened="" action="" link="" ws="" urgent=false prs="[]" topic=owner gkey=""
+  while [ $# -gt 0 ]; do
+    case "$1" in
+      --urgent) urgent=true; shift; continue ;;
+      --title|--happened|--action|--link|--pr|--topic|--group-key|--workspace)
+        [ $# -ge 2 ] || die "cel decide todo: $1 takes a value" ;;
+      *) die "cel decide todo: unknown argument '$1' (the asker is who you are, never a flag)" ;;
+    esac
+    case "$1" in
+      --title) title="$2" ;;
+      --happened) happened="$2" ;;
+      --action) action="$2" ;;
+      --link) link="$2" ;;
+      --topic) topic="$2" ;;
+      --group-key) gkey="$2" ;;
+      --workspace) ws="$2" ;;
+      --pr)
+        [[ "$2" =~ ^[^#[:space:]]+#[0-9]+$ ]] || die "cel decide todo: --pr takes <repo>#<num>, got '$2'"
+        prs="$(jq -c --arg r "$2" '. + [{ref: $r}]' <<< "$prs")" ;;
+    esac
+    shift 2
+  done
+  [ -n "$title" ] || die "cel decide todo: --title is required - the task, in the owner's words"
+  case "$title$action$gkey" in *$'\n'*) die "cel decide todo: --title, --action and --group-key are one line each" ;; esac
+  # THE OWNER ACTS ON WHAT HAPPENED, so a to-do without it in plain words is
+  # refused: a URL may ride along, but it does not count toward the minimum.
+  local prose
+  prose="$(printf '%s' "$happened" | sed -E 's#[a-z]+://[^[:space:]]+##g' | tr -s '[:space:]' ' ' | sed -E 's/^ //; s/ $//')"
+  [ "${#prose}" -ge "$_DECIDE_TODO_MIN" ] \
+    || die "cel decide todo: --happened needs plain English (at least $_DECIDE_TODO_MIN characters of prose; a bare URL does not count): what happened, and why only the owner can do this. A URL may be added on top."
+  [ -z "$link" ] || [[ "$link" =~ ^https://[^[:space:]]+$ ]] || die "cel decide todo: --link takes one https:// URL, got '$link'"
+  _decide_topic_role "$topic" >/dev/null || die "cel decide todo: --topic must be one of $_DECIDE_TOPICS (got '$topic')"
+  local wsname
+  wsname="$(_inbox_ws_here "$ws")" || die "cel decide todo: standing here names no workspace - pass --workspace"
+  _inbox_ws_known "$wsname" || die "cel decide todo: no workspace named '$wsname' is registered here (cel ws list)"
+  local asker; asker="$(_inbox_me)"
+  prs="$(_decide_pr_urls "$wsname" "$prs")"
+  local fields route; route="$(_decide_route "$wsname" "$asker" "$topic")"
+  fields="$(jq -nc --arg title "$title" --arg happened "$happened" --arg action "$action" --arg link "$link" \
+    --arg asker "$asker" --argjson urgent "$urgent" --argjson prs "$prs" --arg topic "$topic" \
+    --arg route "$route" --arg gkey "$gkey" \
+    '{title: $title, options: [], recommended: null, context: $happened, blocks: "", asker: $asker, message: $title}
+     + (if $urgent then {urgent: true} else {} end)
+     + {prs: $prs}
+     + {topic: $topic} + (if $route != "" then {route: ($route | fromjson)} else {} end)
+     + {todo: true, happened: $happened}
+     + ({action: $action, link: $link, group_key: $gkey} | with_entries(select(.value != "")))')"
+  _decide_locked "$wsname" _decide_ask_write "$wsname" "$asker" "$title" "$fields" ""
 }
 
 # A ROUTINE NOTICE (`cel decide notice`): filed by `cel inbox notice`, the
@@ -672,13 +777,14 @@ _decide_notice() {
 }
 
 # ASKS SHARING A KEY ARE ONE ENTRY (cel decide ask --group-key) - one
-# asker's, in one workspace, all questions or all routine notices: a key is
-# no hiding place, so another asker's ask under it, or a question under a
-# notice's key, stays an entry of its own. Every keyed record of the list as
+# asker's, in one workspace, all questions, all routine notices or all
+# to-dos: a key is no hiding place, so another asker's ask under it, or a
+# question under a notice's or a to-do's key, stays an entry of its own.
+# Every keyed record of the list as
 # narrowed carries `group: {key, count, ids}` (ids oldest first), and the
 # group sits together at its oldest ask's place. A record with no key keeps
 # its place and gets no `group`.
-_DECIDE_GROUP_JQ='def _gkey: [.workspace, .asker, (.routine == true), .group_key] | tojson;
+_DECIDE_GROUP_JQ='def _gkey: [.workspace, .asker, (.routine == true), (.todo == true), .group_key] | tojson;
   def _grouped: to_entries | map(.value + {_i: .key})
   | ([.[] | select((.group_key // "") != "")] | group_by(_gkey)
       | map({key: (.[0] | _gkey), value: {at: (map(._i) | min), ids: map(.id)}})
@@ -691,7 +797,8 @@ _DECIDE_GROUP_JQ='def _gkey: [.workspace, .asker, (.routine == true), .group_key
 # The list as text: one entry per record, or per group - a line with the
 # group's count, each ask under it, then the newest ask's card.
 _DECIDE_TEXT_JQ='def _age: if . >= 86400 then "\(. / 86400 | floor)d" elif . >= 3600 then "\(. / 3600 | floor)h" else "\(. / 60 | floor)m" end;
-  def _tags: (if .urgent then "URGENT " else "" end) + (if .routine == true then "NOTICE (\(.notice // "routine")) " else "" end);
+  def _tags: (if .urgent then "URGENT " else "" end) + (if .routine == true then "NOTICE (\(.notice // "routine")) " else "" end)
+    + (if .todo == true then "TO-DO " else "" end);
   def _body($grouped):
     (if ((.route.people // []) | length) > 0 then
       "    routed to \(.route.role)\(if (.route.product // "") != "" then " for " + .route.product else "" end) (\(.route.people | join(", ")))" else empty end),
@@ -700,6 +807,8 @@ _DECIDE_TEXT_JQ='def _age: if . >= 86400 then "\(. / 86400 | floor)d" elif . >= 
     ((.recommended // 0) as $r | (.options // []) | to_entries[]
       | (.value | _detail) as $d
       | "    \(.key + 1). \(.value.label)\(if $d != "" then " - " + $d else "" end)\(if .key + 1 == $r then "  (recommended)" else "" end)"),
+    (if (.action // "") != "" then "    action: \(.action)" else empty end),
+    (if (.link // "") != "" then "    link: \(.link)" else empty end),
     (if (.if_ignored // "") != "" then "    if ignored: \(.if_ignored)" else empty end),
     (if ($grouped | not) and (.group_key // "") != "" then "    group: \(.group_key)" else empty end),
     (if (.blocks // "") != "" then "    blocks: \(.blocks)" else empty end),
@@ -710,7 +819,7 @@ _DECIDE_TEXT_JQ='def _age: if . >= 86400 then "\(. / 86400 | floor)d" elif . >= 
   | .[]
   | if (.group.count // 1) > 1 then
       if .id == .group.ids[0] then
-        "[group \(.group.key)] \(.workspace) \(.asker) \(.group.count) \(if .routine == true then "notices" else "asks" end), oldest \(.age_secs | _age)",
+        "[group \(.group.key)] \(.workspace) \(.asker) \(.group.count) \(if .routine == true then "notices" elif .todo == true then "to-dos" else "asks" end), oldest \(.age_secs | _age)",
         (.group.ids[] | $by[.] | "    [\(.id)] \(.asker) \(.age_secs | _age): \(_tags)\(.title)"),
         ($by[.group.ids[-1]] | _body(true))
       else empty end
@@ -816,6 +925,11 @@ _decide_answer() {
         die "cel decide answer: $a is not an option - the owner's Focus Flow answers are recorded by the decide bridge alone (its timer), never from a command line" ;;
     esac
   done
+  local rec; rec="$(_decide_find "$id")"
+  # an owner to-do has its own three answers
+  if [ -n "$rec" ] && [ "$(jq -r '.todo == true' <<< "$rec")" = true ]; then
+    _decide_answer_todo "$rec" "$@"; return
+  fi
   # --option <n> is strict (the dashboard's buttons): a number naming no
   # option is refused rather than recorded as the text "9".
   if [ "$1" = --text ]; then free=1; ans="${2:-}"; shift 2 || true
@@ -830,7 +944,6 @@ _decide_answer() {
     esac
   done
   [ -z "$label" ] || [ "$free" -eq 2 ] || die "cel decide answer: --label goes with --option <n> - the label shown beside that number"
-  local rec; rec="$(_decide_find "$id")"
   [ -n "$rec" ] || die "cel decide answer: no open owner decision with id $id"
   # a refusal is die's line, captured here: printed as die prints it
   by="$(_decide_by answer "$rec" "$by")" || { printf '%s\n' "$by"; exit 1; }
@@ -846,18 +959,77 @@ _decide_answer() {
 # it records only inside the cel-decide-bridge unit's own pass
 # (_decide_in_bridge_unit), so `bash -c '. lib/decide.sh;
 # _decide_answer_as_owner ...'` records nothing.
-_decide_answer_as_owner() { # <id> --option <n>|--text <text> <answer-id>
+_decide_answer_as_owner() { # <id> --option <n>|--text <text>|--todo <outcome json> <answer-id>
   local id="$1" mode="$2" ans="$3" aid="$4" free rec ann by
   _decide_in_bridge_unit || die "cel decide: an owner's Focus Flow answer is recorded only by the cel-decide-bridge unit's own pass, and this process is not it; nothing recorded"
-  case "$mode" in --option) free=2 ;; --text) free=1 ;; *) die "_decide_answer_as_owner: --option or --text" ;; esac
+  case "$mode" in --option) free=2 ;; --text) free=1 ;; --todo) free=todo ;; *) die "_decide_answer_as_owner: --option, --text or --todo" ;; esac
   [ -n "$ans" ] && [ -n "$aid" ] || die "_decide_answer_as_owner: an answer and its id are required"
   rec="$(_decide_find "$id")"
   [ -n "$rec" ] || die "cel decide: no open owner decision with id $id"
   ann="$(_decide_annotate "$rec")"
   jq -e .mine <<< "$ann" >/dev/null || die "cel decide: $id is routed to someone other than the owner"
   by="$(jq -r '.me // "owner"' <<< "$ann")"
-  _decide_answer_record "$rec" "$by" "$free" "$ans" " via Focus Flow" \
-    "$(jq -nc --arg a "$aid" '{via: "focus_flow", answer_id: $a}')"
+  local extra; extra="$(jq -nc --arg a "$aid" '{via: "focus_flow", answer_id: $a}')"
+  if [ "$(jq -r '.todo == true' <<< "$rec")" = true ]; then
+    [ "$free" = todo ] || die "cel decide: $id is an owner to-do - its answer is task, not_for_me or done"
+    _decide_todo_record "$rec" "$by" "$ans" " via Focus Flow" "$extra"
+  else
+    [ "$free" != todo ] || die "cel decide: $id is a question, not a to-do"
+    _decide_answer_record "$rec" "$by" "$free" "$ans" " via Focus Flow" "$extra"
+  fi
+}
+
+# A TO-DO ANSWERED FROM A SHELL OR THE DASHBOARD: task (made a task of it,
+# named --name, else its suggested action, else its title), not_for_me
+# (--reason, which the asker reads, and --text when there is more) or done.
+# Who answers is decided as for a question (_decide_by, _decide_via), and an
+# agent - core too - is refused. Only the bridge records a Focus Flow task's
+# id: none is taken here.
+_decide_answer_todo() { # <record> <task [--name n]|not_for_me --reason r [--text t]|done> [--by who]
+  local rec="$1" outcome="${2:-}" name="" reason="" text="" by="" id
+  id="$(jq -r .id <<< "$rec")"
+  case "$outcome" in
+    task|not_for_me|done) shift 2 ;;
+    *) die "cel decide answer: $id is an owner to-do - answer it task [--name <task>], not_for_me --reason <why> [--text <more>] or done (not '$outcome')" ;;
+  esac
+  while [ $# -gt 0 ]; do
+    [ $# -ge 2 ] || die "cel decide answer: $1 takes a value"
+    case "$1:$outcome" in
+      --name:task) name="$2" ;;
+      --reason:not_for_me) reason="$2" ;;
+      --text:not_for_me) text="$2" ;;
+      --by:*) by="$2" ;;
+      *) die "cel decide answer: $1 is not an option of a to-do's $outcome answer" ;;
+    esac
+    shift 2
+  done
+  [ "$outcome" != not_for_me ] || [ -n "$reason" ] \
+    || die "cel decide answer: not_for_me needs --reason <why it is not yours to do> - $(jq -r .asker <<< "$rec") reads it"
+  [ -n "$name" ] || name="$(jq -r 'if (.action // "") != "" then .action else .title end' <<< "$rec")"
+  by="$(_decide_by answer "$rec" "$by")" || { printf '%s\n' "$by"; exit 1; }
+  local via; via="$(_decide_via answer)" || { printf '%s\n' "$via"; exit 1; }
+  _decide_todo_record "$rec" "$by" "$(jq -nc --arg o "$outcome" --arg n "$name" --arg r "$reason" --arg t "$text" '
+    {outcome: $o}
+    + (if $o == "task" then {task: {name: $n}} else {} end)
+    + (if $o == "not_for_me" then {reason: $r} + (if $t != "" then {text: $t} else {} end) else {} end)')" \
+    "" "$(_decide_via_json "$via")"
+}
+
+# A TO-DO'S ANSWER, however it was given. <outcome> is {outcome: "task",
+# task: {name, id?}} | {outcome: "not_for_me", reason, text?} | {outcome:
+# "done"}; it is kept on the resolution beside a readable `answer`, and the
+# asker hears `TO-DO "<title>": <answer>`.
+_decide_todo_record() { # <record> <by> <outcome json> <" via ..."> <extra-json>
+  local rec="$1" by="$2" o="$3" id title said
+  id="$(jq -r .id <<< "$rec")"; title="$(jq -r .title <<< "$rec")"
+  said="$(jq -r '
+    if .outcome == "task" then "made a task: \(.task.name)" + (if (.task.id // "") != "" then " (Focus Flow task \(.task.id))" else "" end)
+    elif .outcome == "not_for_me" then "not for me" + (if (.reason // "") != "" then ": \(.reason)" else "" end)
+      + (if (.text // "") != "" then " - \(.text)" else "" end)
+    elif .outcome == "done" then "done"
+    else error("no such to-do answer") end' <<< "$o")" || die "cel decide: an owner to-do is answered task, not_for_me or done"
+  _decide_close "$rec" "$by" answer "$said" "TO-DO \"$title\": $said (to-do $id, from $by$4)" \
+    "$(jq -c --argjson x "$5" '. + $x' <<< "$o")"
 }
 
 _decide_answer_record() { # <record> <by> <free: 0|1 text|2 option> <answer> <" via ..."> <extra-json> [option label]

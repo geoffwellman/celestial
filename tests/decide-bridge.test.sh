@@ -573,3 +573,151 @@ test_bridge_units_install_once() {
   [ ! -s "$SC_LOG" ] || { echo "acted again:"; cat "$SC_LOG"; rm -rf "$T"; return 1; }
   rm -rf "$T"
 }
+
+# OWNER TO-DOS (cel decide todo) reach his Inbox as `action` cards, per the
+# contract: the task its title, what happened its summary, the suggested
+# action its `action`, the link (else the first PR) its link - and none of a
+# decision's options.
+TODO_HAPPENED="Production payments need three steps in the payment dashboard that only the account owner can take."
+_todo_as() { # <asker> <ws> args...
+  local who="$1" ws="$2"; shift 2
+  CEL_INBOX_ME="$who" cmd_decide todo --workspace "$ws" --happened "$TODO_HAPPENED" "$@" 2>/dev/null
+}
+_todo_ans() { # <ref> <answer> <id> [extra json] - the owner's answer to an action card
+  local x="${4:-}"; [ -n "$x" ] || x='{}'
+  jq -nc --arg r "$1" --arg a "$2" --arg id "$3" --argjson x "$x" \
+    '{source: "celestial", ref: $r, kind: "action", answer: $a, answered_at: "2026-12-05T09:59:00Z", by: "owner", id: $id} + $x'
+}
+_todo_res() { # <id> - its resolution in bundle, the to-do fields
+  _resolutions bundle "$1" | jq -c '{by, via, answer_id, answer, outcome, task, reason, text}'
+}
+_card_of() { _reqs '.method == "POST"' | jq -c --arg r "$1" '.body.cards[] | select(.ref == $r)' | tail -1; }
+test_bridge_mirrors_a_todo_as_an_action_card() {
+  _fb || { _fb_done; return 1; }
+  local t p q
+  t="$(_todo_as alpha-orch alpha --title "Do the three dashboard steps" \
+    --action "Finish the three production steps in the payment dashboard" --link https://example.invalid/provider-steps --urgent --pr widget#7)"
+  p="$(_todo_as alpha-orch alpha --title "Add the widget deploy key" --pr widget#9)"
+  q="$(_ask_as bundle-orch bundle --title "merge now?" --option "yes::ship" --option "no::wait")"
+  _tick || { cat "$T/tick.err"; _fb_done; return 1; }
+  assert_eq "$(_posted_refs | tr '\n' ' ')" "$(printf '%s\n' "$t" "$p" "$q" | sort | tr '\n' ' ')" || { _fb_done; return 1; }
+  assert_eq "$(_card_of "$t" | jq -cS .)" "$(jq -ncS --arg r "$t" --arg s "$TODO_HAPPENED" '{source: "celestial", ref: $r, kind: "action",
+    title: "Do the three dashboard steps", summary: $s,
+    action: "Finish the three production steps in the payment dashboard",
+    asker: "alpha-orch", urgent: true, link: "https://example.invalid/provider-steps"}')" || { _card_of "$t"; _fb_done; return 1; }
+  # no --link: the PR it waits on; no --action: none, Focus Flow names the task after its title
+  assert_eq "$(_card_of "$p" | jq -c '[.kind, .link, has("action"), has("options"), has("allow_text")]')" \
+    '["action","https://github.com/someone/widget/pull/9",false,false,false]' || { _card_of "$p"; _fb_done; return 1; }
+  assert_eq "$(_card_of "$q" | jq -r .kind)" decision || { _fb_done; return 1; }
+  # Focus Flow took all three, as the contract's shapes
+  local id; for id in "$t" "$p" "$q"; do
+    assert_eq "$(_ff_card "$id" | jq -r .status)" open || { cat "$FF/cards.json"; _fb_done; return 1; }
+  done
+  # a changed to-do goes again; an unchanged one does not
+  _todo_as alpha-orch alpha --title "Add the widget deploy key" --pr widget#9 --action "Paste it into the repo's secrets" >/dev/null
+  _tick || { _fb_done; return 1; }
+  assert_eq "$(_posts)" 2 || { _fb_done; return 1; }
+  assert_eq "$(_reqs '.method == "POST"' | tail -1 | jq -c '[.body.cards[] | [.ref, .action]]')" "[[\"$p\",\"Paste it into the repo's secrets\"]]" || { _fb_done; return 1; }
+  _fb_done
+}
+
+# His three answers to an action card: Make Task (the task's id and name),
+# Not for Me (his reason, and any words) and Already Done - each recorded as
+# him, via focus_flow with the answer's id, closed, and mailed to the asker.
+# A question's answer to an action card, or a to-do's to a decision card, is
+# not his answer to it: left unapplied, the card stays open.
+test_bridge_records_each_todo_answer_as_the_owner_and_mails_the_asker() {
+  _fb || { _fb_done; return 1; }
+  local a b c q
+  a="$(_todo_as gadget-orch bundle --title "Do the three dashboard steps" --action "Do the dashboard steps")"
+  b="$(_todo_as gadget-orch bundle --title "Sign the hosting terms")"
+  c="$(_todo_as gadget-orch bundle --title "Top up the credit")"
+  q="$(_ask_as gadget-orch bundle --title "merge now?" --option "yes::ship" --option "no::wait")"
+  _tick || { _fb_done; return 1; }
+  _batch 1 "[$(_todo_ans "$a" task ia_1 '{"task": {"id": "tk_42", "name": "Dashboard steps"}}'),
+    $(_todo_ans "$b" not_for_me ia_2 '{"reason": "someone_else", "text": "the lead signs those"}'),
+    $(_todo_ans "$c" done ia_3),
+    $(_todo_ans "$q" done ia_4)]"
+  _tick || { cat "$T/tick.err"; _fb_done; return 1; }
+  assert_eq "$(_todo_res "$a")" '{"by":"owner","via":"focus_flow","answer_id":"ia_1","answer":"made a task: Dashboard steps (Focus Flow task tk_42)","outcome":"task","task":{"name":"Dashboard steps","id":"tk_42"},"reason":null,"text":null}' \
+    || { _fb_done; return 1; }
+  assert_eq "$(_todo_res "$b")" '{"by":"owner","via":"focus_flow","answer_id":"ia_2","answer":"not for me: someone_else - the lead signs those","outcome":"not_for_me","task":null,"reason":"someone_else","text":"the lead signs those"}' \
+    || { _fb_done; return 1; }
+  assert_eq "$(_todo_res "$c")" '{"by":"owner","via":"focus_flow","answer_id":"ia_3","answer":"done","outcome":"done","task":null,"reason":null,"text":null}' \
+    || { _fb_done; return 1; }
+  local mail; mail="$(_mail_for bundle gadget-orch)"
+  assert_contains "$mail" 'TO-DO "Do the three dashboard steps": made a task: Dashboard steps (Focus Flow task tk_42)' || { echo "$mail"; _fb_done; return 1; }
+  assert_contains "$mail" 'TO-DO "Sign the hosting terms": not for me: someone_else - the lead signs those' || { _fb_done; return 1; }
+  assert_contains "$mail" 'TO-DO "Top up the credit": done' || { _fb_done; return 1; }
+  assert_contains "$mail" 'via Focus Flow' || { _fb_done; return 1; }
+  # "done" to a question is no answer to it: still open, its card still there
+  assert_eq "$(_resolutions bundle "$q")" "" || { _fb_done; return 1; }
+  assert_eq "$(cmd_decide list --json 2>/dev/null | jq -r .id)" "$q" || { _fb_done; return 1; }
+  assert_contains "$(cat "$T/tick.err")" "not one its decision card gets" || { cat "$T/tick.err"; _fb_done; return 1; }
+  # and an option to a to-do is none either
+  local d; d="$(_todo_as gadget-orch bundle --title "Renew the domain")"
+  _tick || { _fb_done; return 1; }
+  _batch 2 "[$(_ans "$d" option 1 yes "" ia_5)]"
+  _tick || { _fb_done; return 1; }
+  assert_eq "$(_resolutions bundle "$d")" "" || { _fb_done; return 1; }
+  # answered there: nothing is withdrawn for them
+  assert_eq "$(_count '.method == "DELETE"')" 0 || { _fb_done; return 1; }
+  # MALFORMED, per the contract: a Not for Me with an empty or no reason, a
+  # Make Task with no task id (or no task) - nothing recorded, nothing mailed
+  # (a clean pass first: a failure is logged once per kind until one succeeds)
+  _tick || { _fb_done; return 1; }
+  : > "$T/tick.err"
+  _batch 3 "[$(_todo_ans "$d" not_for_me ia_7 '{"reason": "  ", "text": "words"}'),
+    $(_todo_ans "$d" not_for_me ia_8),
+    $(_todo_ans "$d" task ia_9 '{"task": {"name": "Renew it"}}'),
+    $(_todo_ans "$d" task ia_10)]"
+  _tick || { _fb_done; return 1; }
+  assert_eq "$(_resolutions bundle "$d")" "" || { _fb_done; return 1; }
+  assert_eq "$(_mail_for bundle gadget-orch | grep -c 'Renew the domain')" 0 || { _fb_done; return 1; }
+  assert_contains "$(cat "$T/tick.err")" "a Not for Me with no reason for $d is malformed" || { cat "$T/tick.err"; _fb_done; return 1; }
+  assert_eq "$(cat "$BR/cursor")" 3 || { _fb_done; return 1; }
+  source "$CEL_ROOT/lib/decide_bridge.sh"
+  local line; line="$(decide_bridge_doctor_line)" || true
+  assert_contains "$line" "a Make Task with no task id for $d is malformed" || { echo "$line"; _fb_done; return 1; }
+  # a Make Task with no name is named after the to-do's action, else its title
+  _batch 4 "[$(_todo_ans "$d" task ia_6 '{"task": {"id": "tk_43"}}')]"
+  _tick || { cat "$T/tick.err"; _fb_done; return 1; }
+  assert_eq "$(_todo_res "$d" | jq -c .task)" '{"name":"Renew the domain","id":"tk_43"}' || { _fb_done; return 1; }
+  _fb_done
+}
+
+# He took a to-do answer back: as for a question, it is filed again (the
+# asker and root told), the old card withdrawn and the new one posted as an
+# action card. Withdrawn or answered here, a to-do's card is withdrawn.
+test_bridge_undone_todo_reopens_and_a_todo_closed_here_is_withdrawn() {
+  _fb || { _fb_done; return 1; }
+  local id w h
+  id="$(_todo_as gadget-orch bundle --title "Top up the credit" --action "Add 20 USD" --urgent)"
+  w="$(_todo_as gadget-orch bundle --title "Sign the hosting terms")"
+  h="$(_todo_as gadget-orch bundle --title "Renew the domain")"
+  _tick || { _fb_done; return 1; }
+  _batch 1 "[$(_todo_ans "$id" done ia_1)]"
+  _tick || { _fb_done; return 1; }
+  assert_eq "$(_resolutions bundle "$id" | jq -r .outcome)" done || { _fb_done; return 1; }
+  _batch 2 "[$(_todo_ans "$id" undone ia_2)]"
+  _tick || { cat "$T/tick.err"; _fb_done; return 1; }
+  local n; n="$(cmd_decide list --json 2>/dev/null | jq -r --arg t "Top up the credit" 'select(.title == $t) | .id')"
+  [ -n "$n" ] && [ "$n" != "$id" ] || { echo "not filed again: '$n'"; _fb_done; return 1; }
+  assert_eq "$(cmd_decide list --json 2>/dev/null | jq -c --arg n "$n" 'select(.id == $n) | [.todo, .action, .urgent, .reasked_from, .happened]')" \
+    "[true,\"Add 20 USD\",true,\"$id\",\"$TODO_HAPPENED\"]" || { _fb_done; return 1; }
+  assert_contains "$(_mail_for bundle gadget-orch)" "took back his Focus Flow answer to \"Top up the credit\" (to-do $id; it was: done)" || { _mail_for bundle gadget-orch; _fb_done; return 1; }
+  assert_contains "$(_mail_for bundle root)" "UNDONE (gadget-orch's to-do)" || { _fb_done; return 1; }
+  assert_eq "$(_deletes_of "$id")" 1 || { _fb_done; return 1; }
+  assert_eq "$(_ff_card "$n" | jq -r '[.status, .kind] | join(" ")')" "open action" || { _fb_done; return 1; }
+  # withdrawn by its asker, or answered on the CLI: its card goes, once
+  CEL_INBOX_ME=gadget-orch cmd_decide withdraw "$w" --why "signed it in the end" >/dev/null 2>&1 || { _fb_done; return 1; }
+  CEL_DECIDE_TTY=1 cmd_decide answer "$h" done --by console >/dev/null 2>&1 || { echo "a CLI done was refused"; _fb_done; return 1; }
+  _tick || { cat "$T/tick.err"; _fb_done; return 1; }
+  for id in "$w" "$h"; do
+    assert_eq "$(_deletes_of "$id")" 1 || { echo "not withdrawn once: $id"; _fb_done; return 1; }
+    assert_eq "$(_ff_card "$id" | jq -r .status)" withdrawn || { _fb_done; return 1; }
+  done
+  _tick || { _fb_done; return 1; }
+  assert_eq "$(_count '.method == "DELETE"')" 3 || { _fb_done; return 1; }
+  _fb_done
+}
