@@ -90,12 +90,17 @@ test_root_unread_rust_matches_the_bash() {
   sp_save; sp_case corrupt root_unread
   sp_restore; sed -i '$d' "$CEL_INBOX_DIR/alpha.jsonl"; printf 'not json\n' > "$SP_ROSTER"
   sp_save; sp_case no_roster root_unread
-  _m_same nobody nobody_again reader read corrupt no_roster || { sp_teardown; return 1; }
+  _m_same nobody nobody_again reader read corrupt || { sp_teardown; return 1; }
+  # THE ONE INTENDED DIFFERENCE: a roster that cannot be read says nothing
+  # about that workspace this tick. The bash meant to skip it, but its
+  # `reader="$(...)"; rc=$?` under errexit ended the tick with exit 2.
+  assert_eq "$(cat "$T/old.r/no_roster/rc")" 2 || { sp_teardown; return 1; }
+  assert_eq "$(sp_got no_roster rc)" 0 || { sp_teardown; return 1; }
+  assert_eq "$(sp_got no_roster mail)" "$(cat "$T/old.r/no_roster/mail")" || { sp_teardown; return 1; }
   assert_contains "$(sp_got nobody mail)" "2 unread escalation(s)/decision(s) in alpha addressed to root and nobody is reading that mailbox - oldest is 120m old, from gadget-orch" || { sp_teardown; return 1; }
   assert_contains "$(sp_got reader out)" "core is reading root's mail in alpha again" || { sp_teardown; return 1; }
   assert_contains "$(sp_got read out)" "root's mail in alpha has been read" || { sp_teardown; return 1; }
   assert_contains "$(sp_got corrupt out)" "root's mailbox $CEL_INBOX_DIR/alpha.jsonl is corrupt" || { sp_teardown; return 1; }
-  assert_eq "$(sp_got no_roster rc)" 2 || { sp_teardown; return 1; }
   sp_teardown
 }
 

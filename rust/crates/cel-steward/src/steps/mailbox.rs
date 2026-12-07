@@ -226,12 +226,13 @@ fn unread(t: &mut Tick) -> Step<()> {
             Ok(s) if oldest >= s => {}
             _ => continue,
         }
-        // herdr unreachable is NOT evidence that nobody is reading. The
-        // bash read it as `reader="$(...)"; rc=$?` under errexit, so a
-        // roster it could not read ended the tick there.
+        // herdr unreachable is NOT evidence that nobody is reading: unknown
+        // says nothing this tick about this workspace. (The bash meant this
+        // but read it as `reader="$(...)"; rc=$?` under errexit, which ended
+        // the whole tick with exit 2 instead.)
         let r = t.ask(&["inbox_reader_of", &ws, "root"])?;
         if !r.ok() {
-            return Err(End::Fail(r.status));
+            continue;
         }
         if !r.out.is_empty() {
             t.inbox.clear(
