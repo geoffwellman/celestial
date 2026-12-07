@@ -13,6 +13,7 @@ fn main() {
         Some("inbox") => cel_inbox::main(&args[1..]),
         Some("a2a") => cel_a2a::main(&args[1..]),
         Some("a2a-serve") => cel_a2a::serve_main(&args[1..]),
+        Some("pipeline") => cel_pipeline::cli::main(&args[1..]),
         Some("sandbox") => cel_sandbox::cli::main(&args[1..]),
         Some("sandbox-lifecycle") => cel_sandbox::lifecycle::main(&args[1..]),
         Some("sandbox-proxy") => cel_proxy::main(&args[1..]),

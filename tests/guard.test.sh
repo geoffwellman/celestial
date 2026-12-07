@@ -1104,6 +1104,34 @@ test_checkpoint_record_is_written_only_by_its_two_writers() {
   assert_eq "$(guard_classify_path solo "$T/repos/widget/.cel/checkpoint/rules.json")" allow || { rm -rf "$T"; return 1; }
   rm -rf "$T"
 }
+# A PRODUCT'S PIPELINE IS THE OWNER'S (docs/pipelines.md): no role writes
+# <ws>/.cel/pipelines/ by shell or edit tool, however it is spelled, so no
+# agent edits the file that judges its own work; everyone reads it and runs
+# cel pipeline validate. A product repo's own .cel/pipelines/ is a repo file.
+test_pipeline_file_is_the_owners_to_edit() {
+  _team_ws
+  local P="$T/.cel/pipelines" c r
+  mkdir -p "$P" "$T/repos/widget/.cel/pipelines"; printf 'pipeline: widget\n' > "$P/widget.yaml"
+  for r in solo orchestrator root core other; do
+    for c in "echo x > $P/widget.yaml" "printf x >>$P/widget.yaml" "sed -i s/budget_usd/b/ $P/widget.yaml" \
+             "cp /tmp/x $P/widget.yaml" "rm -rf $P" "mv $P/widget.yaml /tmp/y" "truncate -s0 $P/widget.yaml" \
+             "yq . /tmp/x | tee $P/widget.yaml" "cd $T && rm .cel/pipelines/widget.yaml" "rm -f $T/.cel/pipe*"; do
+      _deny "$(guard_classify "$r" "$c")" "$r: $c" || { rm -rf "$T"; return 1; }
+    done
+    _deny "$(_GUARD_CWD="$P" guard_classify "$r" 'rm -f *')" "$r: rm -f * in the pipelines folder" || { rm -rf "$T"; return 1; }
+    _deny "$(guard_classify_path "$r" "$P/widget.yaml")" "$r edits a pipeline" || { rm -rf "$T"; return 1; }
+    _deny "$(guard_classify_path "$r" "$P/gadget.yaml")" "$r writes a new pipeline" || { rm -rf "$T"; return 1; }
+    _deny "$(_GUARD_CWD="$T/.cel" guard_classify_path "$r" pipelines/widget.yaml)" "$r edits a pipeline, relative" || { rm -rf "$T"; return 1; }
+    assert_eq "$(guard_classify "$r" "cat $P/widget.yaml")" allow || { rm -rf "$T"; return 1; }
+    assert_eq "$(guard_classify "$r" "yq . $P/widget.yaml")" allow || { rm -rf "$T"; return 1; }
+    assert_eq "$(guard_classify "$r" 'cel pipeline validate widget')" allow || { rm -rf "$T"; return 1; }
+    assert_eq "$(guard_classify "$r" "cel pipeline validate $P/widget.yaml --json")" allow || { rm -rf "$T"; return 1; }
+    assert_eq "$(guard_classify_read "$r" "$P/widget.yaml")" allow || { rm -rf "$T"; return 1; }
+  done
+  assert_eq "$(guard_classify solo "echo x > $T/repos/widget/.cel/pipelines/widget.yaml")" allow || { rm -rf "$T"; return 1; }
+  assert_eq "$(guard_classify_path solo "$T/repos/widget/.cel/pipelines/widget.yaml")" allow || { rm -rf "$T"; return 1; }
+  rm -rf "$T"
+}
 # `cel agent start member` is cel team add's: refused to every role, `other` (a
 # reviewer's pane) included.
 test_no_role_runs_cel_run_member() {

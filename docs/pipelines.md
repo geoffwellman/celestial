@@ -1,0 +1,466 @@
+# Pipelines
+
+A **pipeline** is how a product's changes move from an ask to `main`: a list
+of steps, each done by an agent, a command or a decision, handing the next
+ones a typed set of results. It is declared per product in one YAML file and
+checked with `cel pipeline validate`.
+
+**This is the file and its check, nothing more.** Nothing reads a pipeline
+file yet: no run is started, moved or parked by one, the steward and
+`cel pr land` do not look at it, and a product without one works exactly as
+before. The run engine that will follow these files comes in later steps of
+the factory plan (P5); when it does, it reads the file through the same code
+`cel pipeline validate` runs, so what validates is what runs.
+
+## Where the file lives
+
+```
+<workspace>/.cel/pipelines/<product>.yaml
+```
+
+One file per product, in the workspace's own `.cel/` folder, beside the
+product's other records (`.cel/checkpoint/<product>.jsonl`, and later its run
+records). Why there and not in the product's repo:
+
+- **A pipeline belongs to a product, and a product can be several repos**
+  (workspace.yaml `products:`). A file in one repo would have to pick a repo,
+  or be copied into each.
+- **The pipeline is the factory's rules for the product, so the change it
+  judges must not be able to edit it.** A file inside the repo would sit in
+  the very diff an agent writes; the risk checkpoint reads its own rules from
+  the base branch for the same reason ([checkpoint.md](checkpoint.md)). In the
+  workspace, a PR to the product cannot touch the pipeline that moves it,
+  and no agent can edit it either: `lib/guard.sh` refuses every agent's
+  edit tools and shell writes into `<ws>/.cel/pipelines/`, as it does for
+  the checkpoint's record. Agents read it and run `cel pipeline validate`;
+  the owner edits it himself.
+- **It is configuration, like workspace.yaml**, so it is YAML and is read
+  the way workspace.yaml is: through `lib/yaml.sh`'s JSON cache, the plane's
+  one YAML reader.
+
+The file's name is the product's name, and the file says it again
+(`pipeline: <product>`); validate refuses a file whose two names differ, or
+whose product the workspace does not have.
+
+**No history yet.** The workspace's `.cel/` folder is not in git (its
+`.gitignore` leaves it out), so a change to a pipeline file has no history
+and no review today: what it says now is all there is. What would give it
+both later: an exception in the workspace's `.gitignore`
+(`!.cel/pipelines/`), so the workspace's own repo tracks the files, and a
+`save` verb of `cel pipeline` that commits a change there and opens a PR for
+the owner to land - the "Save as PR" of the factory plan's pipeline editor.
+
+## An example: Celestial's own pipeline
+
+The six steps every change to Celestial goes through: intake, implement,
+review, QA, the risk checkpoint and land.
+
+```yaml
+# <plane workspace>/.cel/pipelines/celestial.yaml
+pipeline: celestial
+version: 1
+about: How a change to Celestial goes from an ask to main.
+start: [owner, a2a]
+input:
+  request: text
+output: [pr, merged_sha, summary]
+limits:
+  budget_usd: 6
+  active_time: 3h
+  back_edges: 3
+
+steps:
+  - id: intake
+    name: Intake
+    kind: agent
+    lifespan: long-lived
+    owner: product-agent
+    about: The product agent turns the ask into a typed handover.
+    takes:
+      request: text
+    returns:
+      task: text
+      acceptance_criteria: criterion[]
+      owned_files: glob[]
+      base_ref: ref
+      size_estimate: number
+    unmatched: ask
+
+  - id: implement
+    name: Implement
+    kind: agent
+    lifespan: one-time
+    about: A short-lived agent builds the change on its own branch, test first.
+    profile: opus-pi
+    runs_on:
+      sandbox: daytona
+      image: code
+    env:
+      CARGO_BUILD_JOBS: "4"
+    budget_usd: 2.50
+    max_rounds: 3
+    takes:
+      task: text
+      acceptance_criteria: criterion[]
+      owned_files: glob[]
+      base_ref: ref
+    returns:
+      pr: pr
+      branch: ref
+      head: sha
+      plan: text
+      tests_added: path[]
+      summary: text
+
+  - id: review
+    name: Review
+    kind: agent
+    lifespan: long-lived
+    owner: reviewer
+    about: The repo's reviewer records its verdict at the exact head.
+    takes:
+      pr: pr
+      head: sha
+      acceptance_criteria: criterion[]
+      plan: text
+    returns:
+      verdict: approved|changes
+      findings: finding[]
+      scope_drift: none|scope|size|non_convergence
+    next:
+      - { if: verdict=changes, to: implement }
+      - { if: scope_drift!=none, to: ask }
+    card:
+      choice: The change has drifted from its handover - go on, narrow it, or stop it?
+      group_key: celestial-scope-drift
+
+  - id: qa
+    name: QA
+    kind: agent
+    lifespan: one-time
+    about: When the dashboard changes, a short-lived agent checks each criterion in a browser.
+    when:
+      paths: ["tools/dash/**"]
+    runs_on:
+      sandbox: daytona
+      image: platform
+    budget_usd: 1.50
+    max_rounds: 2
+    takes:
+      pr: pr
+      head: sha
+      acceptance_criteria: criterion[]
+    returns:
+      outcome: pass|fail|untraceable
+      results: result[]
+      evidence: path[]
+    next:
+      - { if: outcome=fail, to: implement }
+      - { if: outcome=untraceable, to: ask }
+
+  - id: checkpoint
+    name: Risk checkpoint
+    kind: decision
+    decision: checkpoint
+    rules: r1
+    mode: record-only
+    takes:
+      pr: pr
+      head: sha
+    next:            # these apply once the checkpoint is live; a record-only call changes nothing
+      - { if: call=ask, to: ask }
+      - { if: call=block, to: park }
+
+  - id: land
+    name: Land
+    kind: script
+    run: cel pr land {pr}
+    takes:
+      pr: pr
+    returns:
+      merged_sha: sha
+
+recurring:
+  - id: reviewer
+    about: Reviews each celestial PR at its exact head, with a fresh session for each PR.
+    trigger: pr_head
+    runs_on: host
+```
+
+Read top to bottom: the owner (or another app, over A2A) asks for something;
+the product agent writes the handover; a one-time agent in a Daytona sandbox
+builds it; the repo's reviewer sends it back to implement while it asks for
+changes (at most 3 rounds, implement's `max_rounds`) and asks the owner if the
+change drifted from its handover; QA runs only when `tools/dash/**` changed;
+the checkpoint records its call; `cel pr land` merges it.
+
+## Validating
+
+```
+cel pipeline validate                   every file in this workspace's .cel/pipelines/
+cel pipeline validate celestial         .cel/pipelines/celestial.yaml
+cel pipeline validate path/to/file.yaml that file
+cel pipeline validate --json            one object per file: file, valid, problems
+```
+
+It exits 0 when every file is valid, 1 when any is not, and 2 for a usage
+error. A valid file gets one line:
+
+```
+.../.cel/pipelines/celestial.yaml: valid - 6 steps (intake > implement > review > qa > checkpoint > land), 1 recurring job
+```
+
+An invalid one gets one line per problem, each naming the field (as jq would
+reach it, a step by its id) and saying why, then a count. Every problem in the
+file is reported at once:
+
+```
+celestial.yaml: steps.implement.lifespn: unknown key "lifespn" - did you mean lifespan?; the keys here are ...
+celestial.yaml: steps.land.kind: "shell" is not a step kind: a step is agent (an agent's judgement), script (a command's certainty) or decision (control: the checkpoint or the owner)
+celestial.yaml: steps.review.takes.head: review takes head as text, but implement (the step before it) returns it as sha
+celestial.yaml: steps.review.next[0]: goes back to implement with no limit, so a run could loop forever: give the rule a limit ({if: ..., to: implement, limit: 3}), give implement max_rounds, or set limits.back_edges
+celestial.yaml: limits.budget_usd: missing: every run needs a budget in US dollars; reaching it parks the run as a decision card
+celestial.yaml: steps.implement.env.GITHUB: a step that runs in a sandbox cannot ask for host keys or secrets: its value expands something ($NAME, ${...}, $(...) or `...`): a sandbox's environment holds plain values, as written in the file, never the host's. Keys stay on the host; a sandbox gets only its own capped model token (docs/sandboxes.md)
+celestial.yaml: not valid - 6 problems
+```
+
+`cel pipeline` is a Rust command ([runtime.md](runtime.md)): the YAML is read
+by `lib/yaml.sh` and checked by `rust/crates/cel-pipeline`, the crate the run
+engine will use.
+
+## The file
+
+Every key is listed below. **A key that is not listed is refused**, so a typo
+never passes silently; a key that belongs to another kind of step says which
+kind it is for.
+
+### Top level
+
+| Key | | What it is |
+|---|---|---|
+| `pipeline` | required | The product's name; the same as the file's name. |
+| `version` | required | `1`, the version this cel reads. |
+| `about` | | One line on what the pipeline is for. |
+| `start` | default `[owner]` | Who may start a run: `owner` (the owner's ask), `triage` (a new issue a triage job turned into a run), `a2a` (another app's task over A2A). |
+| `input` | default `{request: text}` | The fields a run starts with, `field: type`. |
+| `output` | | The fields a finished run reports. Each must be returned by a step or be in `input`. |
+| `limits` | required | Run-wide limits, below. |
+| `steps` | required | The steps, in the order a run takes them. At least one. |
+| `recurring` | | Long-lived agents: the jobs below. |
+
+### Limits
+
+Reaching any limit parks the run as a decision card. A run that loops must
+stop somewhere, so the first two are required.
+
+| Key | | What it is |
+|---|---|---|
+| `budget_usd` | required | The most a run may spend, in US dollars, above 0. |
+| `active_time` | required | The most active time a run may take: `3h`, `90m`, `2h30m`. Agents on a subscription spend no dollars, so only this cap stops one that loops. |
+| `back_edges` | | How often a run may take any back-edge that has no limit of its own. |
+
+### Steps
+
+Every step has these keys:
+
+| Key | | What it is |
+|---|---|---|
+| `id` | required | Unique; lower-case letters, digits, `_` and `-`. Not `ask`, `park` or `done`. |
+| `kind` | required | `agent` (an agent's judgement), `script` (a command's certainty) or `decision` (control). |
+| `name`, `about` | | A display name and one line on what the step does. |
+| `takes` | | The fields it takes, `field: type` (see [The handover](#the-handover)). |
+| `next` | | Rules that move the run on (see [Moving on](#moving-on)). |
+| `unmatched` | default `park` | Where the run goes when the step ends without returning its fields: `park` (with the product agent) or `ask` (a decision card for the owner). |
+| `when` | | `{paths: [<glob>...]}`: the step runs only when the change touches one of them, and is skipped otherwise. |
+| `card` | | What a decision card the step raises says (see [Cards](#cards)). |
+
+**An agent step** also has:
+
+| Key | | What it is |
+|---|---|---|
+| `lifespan` | required | `one-time`: an agent made for this step from its image and destroyed when the step ends. `long-lived`: an agent that outlives the run. |
+| `owner` | long-lived: required | The long-lived agent: `product-agent`, or a recurring job's `id`. A one-time step has none. |
+| `profile` | one-time only | The profile its agent starts with (workspace.yaml's profiles). A long-lived agent keeps its own. Profile names are checked when the step starts, not by validate. |
+| `runs_on` | one-time only | `host` (the default) or a sandbox (see [Where a step runs](#where-a-step-runs)). A long-lived step runs where its agent lives. |
+| `env` | one-time only | Its environment, `NAME: value`. |
+| `returns` | | The fields it returns, `field: type`. |
+| `budget_usd` | | The most this step may spend; no more than the run's budget. |
+| `max_rounds` | | How many times a run may do this step. |
+
+**A script step** has `run`, the command, with `{field}` for a field it
+takes (every `{field}` must be in `takes`); and `runs_on`, `env`, `returns`,
+`budget_usd` and `max_rounds` as an agent step has them.
+
+**A decision step** has `decision`, one of:
+
+- `checkpoint`: the risk checkpoint ([checkpoint.md](checkpoint.md)), with
+  `rules` (default `r1`) and `mode`. Its returns are fixed: `call`
+  (`land|ask|block`), `score` (`number`) and `reasons` (`text[]`). `mode` is
+  `record-only`, the default and, for now, the only one: validate refuses
+  `live` until the checkpoint's live mode lands (factory plan P8). While it
+  only records, its call changes nothing and the run goes on to the next step;
+  its `next` rules are written now for when it is live.
+- `owner`: a decision card the owner answers. Its `card` needs a `choice` and
+  at least two `options`; it returns `answer`, one of the options' names.
+
+A decision step runs on the host, in the steward: it takes no `runs_on`,
+`env`, `returns`, `budget_usd` or `max_rounds`.
+
+### The handover
+
+A step hands the next ones a set of named fields. Each step says the type of
+every field it takes and returns, and validate checks them against each
+other: **for each field a step takes, the steps before it that return it must
+return the same type.** The nearest one before it counts first; a step that
+can be skipped (`when`) does not count on its own, so validate looks further
+back for one that always runs, or the run's `input`. A field nobody before it
+returns is refused too. (A step may take more choices than its giver returns:
+`approved|changes|abstained` takes `approved|changes`; not fewer.)
+
+A type is a named type, a list of one (`criterion[]`), or a closed set of
+choices (`approved|changes`). The named types:
+
+| Type | Holds |
+|---|---|
+| `text` | free text |
+| `number` | a number |
+| `usd` | an amount in US dollars |
+| `bool` | true or false |
+| `sha` | a commit id |
+| `ref` | a git branch or tag name |
+| `path` | a path in the repo |
+| `glob` | a path pattern, such as `lib/**` |
+| `url` | a URL |
+| `pr` | a pull request, `<repo>#<n>` |
+| `criterion` | an acceptance criterion: its id and text |
+| `finding` | a review finding: its severity, text and place |
+| `result` | one criterion's QA result: its id, pass, fail or untraceable, and its evidence |
+
+### Moving on
+
+When a step returns, its `next` rules are checked in order, and the first that
+matches moves the run. When none matches, the run goes on to the next step in
+the file; after the last, it is done.
+
+```yaml
+next:
+  - { if: verdict=changes, to: implement, limit: 3 }
+  - { if: scope_drift!=none, to: ask }
+```
+
+- `if`: `field=value` or `field!=value`. The field must be one the step
+  returns; a choice field's value must be one of its choices. A list cannot be
+  compared.
+- `to`: a step's id, or `ask` (park the run as a decision card for the
+  owner), `park` (park it with the product agent) or `done` (end it).
+- `limit`: how often a run may take this rule.
+
+A rule that sends the run back - to an earlier step, or to the same one - is a
+**back-edge**, and a back-edge must have a limit, or a run could loop
+forever. It is the rule's own `limit`, else the target step's `max_rounds`,
+else `limits.back_edges`; validate refuses a back-edge with none of the three.
+A rule list is a list, not a mapping, because the order of its rules matters.
+
+### Where a step runs
+
+`runs_on: host` runs it on this host. A sandbox ([sandboxes.md](sandboxes.md))
+is a mapping:
+
+| Key | | What it is |
+|---|---|---|
+| `sandbox` | required | The provider: `local-docker` or `daytona`. |
+| `image` | default `code` | `code` (light: implement, review) or `platform` (the app's services and a browser, for QA). |
+| `size` | | `small`, `medium` or `large`. |
+
+**Keys stay on the host.** A sandbox gets code and its own capped model token,
+never a host key. A sandbox step's environment holds plain values, as written
+in the file, so validate refuses an `env` entry of a step or job that runs in
+a sandbox when:
+
+- its value expands anything - `$NAME`, `${NAME}`, `$(...)` or a backtick -
+  whatever the name: only an expansion could fetch something from the host
+  (`$XDG_CONFIG_HOME/gh/hosts.yml` as much as `$GH_TOKEN`);
+- its value points at a place the host keeps keys: `~/.ssh`, `~/.gnupg`,
+  `~/.config/gh`, `~/.cargo/credentials`, `~/.local/share/cel`, `~/.aws`,
+  `~/.kube` ..., mounted secrets (`/run/secrets`), Docker's socket
+  (`docker.sock`), a key file (`id_rsa`, `id_ed25519`, `id_ecdsa`, `*.pem`,
+  `*.key`), an env file (`.env`, `.dev.vars`, `env.local`) or a secret store
+  (`op://`, `vault:`);
+- its value is shaped like a credential (GitHub, OpenAI and Anthropic, AWS
+  and Slack keys, a JWT, a long hex or encoded string);
+- it is a variable git or ssh runs as a command (`GIT_SSH_COMMAND`,
+  `GIT_SSH`, `GIT_ASKPASS`, `SSH_ASKPASS`): it reaches a login whatever it
+  says.
+
+**A name alone refuses nothing.** With every expansion refused, a plain value
+cannot fetch a host secret, so `CACHE_KEY: v1` or `PASS: "2"` is fine; the
+same name with a credential-shaped value, or a key place, is refused - for
+its value. These are the rules the host already applies to sandboxes
+(`lib/run.sh`, `lib/offload.sh`). On the host a step already has the host's
+environment, so its `env` is checked for one thing only: **no step writes a
+credential's value into the file** - not in `env`, and not in the command a
+script step runs (`run`), wherever it runs.
+
+### Recurring jobs
+
+A recurring job is a long-lived agent, such as the repo's reviewer, nightly QA
+or dependency bumps. It keeps its role and a warm environment, and starts a
+fresh session for each job. A long-lived step names one as its `owner`.
+
+| Key | | What it is |
+|---|---|---|
+| `id` | required | Unique; not `product-agent` (the product's own agent is built in). |
+| `trigger` | required | `pr_head` (each new head of each open PR), `issue_opened` (each new issue) or `cron <minute hour day month weekday>`. |
+| `about` | | One line on what it does. |
+| `runs_on`, `env` | | As a step's; `runs_on` defaults to `host`. |
+| `profile` | | Its profile; without one, the profile workspace.yaml gives its role. |
+| `budget_usd` | | The most one job may spend. |
+
+### Cards
+
+A step parks a run as a decision card (`to: ask`, `unmatched: ask`, or an
+owner decision). `card` says what that card says, in the fields
+`cel decide ask` takes (`--choice`, `--effect`, `--recommend`,
+`--if-ignored`, `--group-key`, `--urgent`):
+
+| Key | What it is |
+|---|---|
+| `choice` | The one line the owner answers. |
+| `options` | An owner decision's options, each `{name, effect}`: its one-word name and what choosing it does. Only an owner decision has its own; a parked run's card carries the run engine's. |
+| `recommend` | The option recommended. |
+| `if_ignored` | What happens if nobody answers. |
+| `group_key` | Cards with the same key read as one entry. |
+| `urgent` | `true` for an urgent card. |
+
+## What plugs in later
+
+The schema already has a place for each of these; none is built here.
+
+- **Runs** (P5): a run record per run under `.cel/runs/<product>/`, with each
+  step's handover in and out, its costs and the rule that moved each step; the
+  steward moves runs by the `next` rules and parks them at the limits.
+- **Adopting an open PR** (P5's adopt step): a run that starts mid-pipeline,
+  at review, with `pr` and `head` as its inputs. That needs an optional key
+  (say `adopt: {at: review, input: {pr: pr, head: sha}}`) and a handover
+  check that, for the step it names, counts those inputs as returned before
+  it. It adds to the format and breaks no file, but it is a change to the
+  crate, because validate refuses a key it does not know.
+- **Decision cards** (P3): a parked run becomes a card with the step's `card`
+  fields; the owner's answer to an `owner` decision is its `answer`.
+- **The risk checkpoint** (P8) is a `decision: checkpoint` step; its live mode
+  makes its `next` rules count.
+- **Sandboxes** (P7) run the steps whose `runs_on` names one, from the image
+  `image` names (P6).
+- **A2A** ([a2a.md](a2a.md)): with `a2a` in `start`, another app's task
+  becomes a run: its brief is the run's `input`, its state follows the run's
+  (input-required while the run waits on a card), and its artifacts are the
+  run's `output`.
+
+## YAML notes
+
+- A number where text is wanted (`CARGO_BUILD_JOBS: 4`) is accepted in `env`;
+  elsewhere, quote it.
+- A duration is text with its unit (`3h`, `90m`, `1h30m`); a bare number is
+  refused, since it has none.
+- A key given twice keeps only its last value, without a word: `yq` says
+  nothing about it, so validate cannot either.

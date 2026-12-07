@@ -25,6 +25,7 @@ RT_PORTED=(
   steward # R1: the tick runner, rust/crates/cel-steward
   gc # R1: rust/crates/cel-gc
   a2a # core's A2A service and verbs: rust/crates/cel-a2a, docs/a2a.md
+  pipeline # P5: a product's pipeline file, rust/crates/cel-pipeline, docs/pipelines.md
 )
 # The suite's seam (tests/rt-seam.test.sh): extra comma-separated entries,
 # honoured only under tests/run.sh, so the seam is proven with nothing ported.

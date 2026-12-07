@@ -32,6 +32,7 @@ dependencies = [
  "cel-format",
  "cel-gc",
  "cel-inbox",
+ "cel-pipeline",
  "cel-proxy",
  "cel-sandbox",
  "cel-steward",
@@ -98,6 +99,13 @@ name = "cel-mux"
 version = "0.0.0"
 dependencies = [
  "tokio",
+]
+
+[[package]]
+name = "cel-pipeline"
+version = "0.0.0"
+dependencies = [
+ "serde_json",
 ]
 
 [[package]]
