@@ -117,17 +117,47 @@ PY
   _MR_PIDS="$_MR_PIDS $!"
   _wait 10 test -s "$T/pport" || { echo "the proxy stand-in did not start"; cat "$T/stub.err"; return 1; }
   PPORT="$(cat "$T/pport")"
+  # The lifecycle unit leads its own process group (setsid execs it in
+  # place: a background job is no group leader, so $! is the unit itself),
+  # and the links it starts - stand-in ssh, relays, floods - stay in it.
   CEL_SANDBOX_SSH="$T/ssh" CEL_SANDBOX_PROXY_ADDR="127.0.0.1:$PPORT" CEL_SANDBOX_RELAY_SECS=0.2 CEL_SANDBOX_REAP_SECS=3600 \
-    "$XDG_DATA_HOME/cel/bin/current/cel" sandbox-lifecycle 2>"$T/life.log" &
+    setsid "$XDG_DATA_HOME/cel/bin/current/cel" sandbox-lifecycle 2>"$T/life.log" &
   _MR_PIDS="$_MR_PIDS $!"
 }
+_mr_group_gone() { # <pgid> - no process of the group runs (a zombie has ended)
+  local f s a
+  for f in /proc/[0-9]*/stat; do
+    read -r s 2>/dev/null < "$f" || continue
+    read -ra a <<<"${s##*) }"   # state ppid pgrp ...
+    [ "${a[2]}" = "$1" ] && [ "${a[0]}" != Z ] && return 1
+  done
+  return 0
+}
+# Everything the test started is stopped and waited for before $T goes.
+# Signalling alone leaves a relay still running as rm returns, and a SIGTERM
+# ends the lifecycle unit at once, orphaning the links it started -
+# the flooding sandbox's is relaunched every 0.2 s, and its stand-in ssh
+# writes $T/ssh.argv and $T/relay.pid. One that wrote into $T as rm emptied
+# it failed the test ("rm: cannot remove ...: Directory not empty", CI under
+# load). So the unit's whole process group is signalled and waited for.
 _mr_down() {
-  local p
+  local p life="${_MR_PIDS##* }"
   # Continued first: a test that stopped the lifecycle unit (SIGSTOP) and
   # ended before it sent SIGCONT would leave it stopped, its SIGTERM pending.
   # shellcheck disable=SC2086 # one pid per word
-  for p in $_MR_PIDS; do kill -CONT "$p" 2>/dev/null || true; kill "$p" 2>/dev/null || true; done
-  [ ! -s "$T/relay.pid" ] || kill "$(cat "$T/relay.pid")" 2>/dev/null || true
+  for p in $_MR_PIDS; do kill -CONT "$p" 2>/dev/null || true; done
+  if [ -n "$life" ]; then
+    kill -CONT -- "-$life" 2>/dev/null || true
+    kill -TERM -- "-$life" 2>/dev/null || true
+  fi
+  # shellcheck disable=SC2086 # one pid per word
+  for p in $_MR_PIDS; do kill "$p" 2>/dev/null || true; done
+  # shellcheck disable=SC2086 # one pid per word
+  for p in $_MR_PIDS; do wait "$p" 2>/dev/null || true; done
+  if [ -n "$life" ] && ! _wait 10 _mr_group_gone "$life"; then
+    kill -KILL -- "-$life" 2>/dev/null || true
+    _wait 5 _mr_group_gone "$life" || { echo "teardown: processes of group $life outlived SIGKILL"; return 1; }
+  fi
   rm -rf "$T"
 }
 
