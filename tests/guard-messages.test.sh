@@ -63,20 +63,31 @@ test_a_bash_53_command_substitution_is_code_in_a_message_and_a_boundary() {
            'echo ${ gh pr merge 3; }' 'x=${| gh pr merge 3; }' 'echo ${ cel review sync; }' 'echo ${| cel review sync; }'; do
     _deny "$(guard_classify orchestrator "$c")" "orchestrator: $c" || return 1
   done
-  # the card's text flags (cel decide ask) are data the same way: a funsub
-  # in one, quoted or not, is still code
-  local fl
-  for fl in --happened --choice --if-ignored --group-key --effect; do
-    for c in "cel decide ask --title t $fl \"\${ gh pr merge 3; }\" --context c" \
-             "cel decide ask --title t $fl \"1::\${| gh pr merge 3; }\" --context c" \
-             "cel decide ask --title t $fl=\"\${ cel review sync; }\" --context c" \
-             "cel decide ask --title t $fl \${| cel review sync; } --context c"; do
-      _deny "$(guard_classify orchestrator "$c")" "orchestrator: $c" || return 1
-    done
-  done
   # a parameter expansion is not one
   assert_eq "$(guard_classify orchestrator 'cel inbox send core "${X:-x; gh pr merge 3}"')" allow || return 1
 }
+
+# The card's text flags (cel decide ask) are data the same way: a funsub in
+# one - ${ cmd; } or ${| cmd; }, quoted, unquoted, after = or inside the
+# text - is still code, one case per flag.
+_decide_ask_funsub_denied() { # <flag>
+  local fl="$1" c
+  for c in "cel decide ask --title t $fl \"\${ gh pr merge 3; }\" --context c" \
+           "cel decide ask --title t $fl \"1::\${| gh pr merge 3; }\" --context c" \
+           "cel decide ask --title t $fl=\"\${ cel review sync; }\" --context c" \
+           "cel decide ask --title t $fl=\"x \${| cel review sync; }\" --context c" \
+           "cel decide ask --title t $fl \${ cel review sync; } --context c" \
+           "cel decide ask --title t $fl \${| cel review sync; } --context c"; do
+    _deny "$(guard_classify orchestrator "$c")" "orchestrator: $c" || return 1
+  done
+}
+test_a_funsub_in_decide_ask_title_is_code() { _decide_ask_funsub_denied --title; }
+test_a_funsub_in_decide_ask_context_is_code() { _decide_ask_funsub_denied --context; }
+test_a_funsub_in_decide_ask_happened_is_code() { _decide_ask_funsub_denied --happened; }
+test_a_funsub_in_decide_ask_choice_is_code() { _decide_ask_funsub_denied --choice; }
+test_a_funsub_in_decide_ask_effect_is_code() { _decide_ask_funsub_denied --effect; }
+test_a_funsub_in_decide_ask_if_ignored_is_code() { _decide_ask_funsub_denied --if-ignored; }
+test_a_funsub_in_decide_ask_group_key_is_code() { _decide_ask_funsub_denied --group-key; }
 
 # ONLY cel ITSELF HAS ITS MESSAGE BLANKED: a program word that is a path, has
 # a VAR= in front, or a line that defines a cel function or alias, uses hash

@@ -1,0 +1,2 @@
+### Fixed
+- The guard no longer refuses an agent's line that runs or reads `tests/decide-bridge.test.sh` - which keeps its own bridge folder under a temporary data folder - as touching the host's decide bridge state. A reviewer's `for t in decide decide-bridge guard; do echo "== $t"; bash tests/$t.test.sh; done` now runs; a loop that uses the name any other way, and every spelling of the host's bridge folder, is still refused to every agent.

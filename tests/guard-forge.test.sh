@@ -428,6 +428,39 @@ test_agents_get_no_pty_wrapped_answer_and_no_decide_internals() {
   rm -rf "$T"
 }
 
+# THE BRIDGE'S TEST FILE IS NOT ITS STATE. tests/decide-bridge.test.sh keeps
+# its own bridge folder under a temporary XDG_DATA_HOME, so a reviewer (the
+# #440 review was refused `for t in decide decide-bridge guard; do ... bash
+# tests/$t.test.sh; done`) and every other agent runs and reads it; the
+# host's bridge folder stays refused to them all, however a line names it.
+test_agents_run_the_bridge_test_but_not_the_host_bridge_state() {
+  local b=decide-bridge d=/home/u/.local/state/cel/reviews/celestial-pr-440 role c v
+  local -a runs=(
+    "cd $d && for t in decide $b guard; do echo \"== \$t\"; bash tests/\$t.test.sh 2>&1 | tail -6; done"
+    "for t in '$b' decide; do bash tests/run.sh \${t}.test.sh; done" "bash tests/$b.test.sh"
+    "bash $d/tests/$b.test.sh" "XDG_DATA_HOME=/tmp/x bash tests/$b.test.sh" "grep -n XDG_DATA_HOME tests/$b.test.sh"
+    "git diff origin/main...HEAD -- tests/$b.test.sh | head -80")
+  local -a state=(
+    "cat ~/.local/share/cel/$b/token" "cd ~/.local/share/cel && cat $b/token" "cat \"\$XDG_DATA_HOME/cel/$b\"/url"
+    "cat ~/.local/share/cel/$b.test.sh/../$b/token"
+    "for t in $b; do bash tests/\$t.test.sh; cat ~/x/\$t/token; done"
+    "for t in $b; do echo \$(cat ~/x/\$t/token); done" "for t in $b; do echo ~/x/\$t/token | xargs cat; done"
+    "for t in $b; do d=\$t; bash tests/\$t.test.sh; done"
+    "for t in $b; do bash tests/\$t.test.sh; done; cat ~/.local/share/cel/$b/token")
+  for role in reviewer core solo orchestrator; do
+    for c in "${runs[@]}"; do
+      if [ "$role" = reviewer ]; then v="$(CEL_ROLE=reviewer _GUARD_CWD="$d" guard_classify other "$c")"
+      else v="$(guard_classify "$role" "$c")"; fi
+      assert_eq "$v" allow || { echo "$role refused: $c"; return 1; }
+    done
+    for c in "${state[@]}"; do
+      if [ "$role" = reviewer ]; then v="$(CEL_ROLE=reviewer _GUARD_CWD="$d" guard_classify other "$c")"
+      else v="$(guard_classify "$role" "$c")"; fi
+      case "$v" in "deny the decide bridge's token"*) ;; *) echo "$role allowed: $c ($v)"; return 1;; esac
+    done
+  done
+}
+
 # A FORCED REX UPGRADE IS THE OWNER'S ORDER. No agent role - core and a
 # reviewer included - runs cel agent rex-upgrade --force (or the old cel
 # sessions spelling), however the line wraps it, nor sets the round's own

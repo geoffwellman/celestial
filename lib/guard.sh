@@ -1160,13 +1160,46 @@ _GUARD_SANDBOX_DENY='deny sandbox receipts, the spend ledger and the sandbox uni
 # the refused `--via`/`--answer-id` are refused to every agent here too.
 _guard_bridge_dir() { printf '%s/cel/decide-bridge' "${XDG_DATA_HOME:-$HOME/.local/share}"; }
 _guard_names_bridge_state() { # <command-or-path> - the literal spelling
-  [[ "$1" =~ (^|/)cel/decide-bridge([^A-Za-z0-9_.-]|$) ]] && return 0
+  _guard_unname_bridge_test "$1"; local c="$_GUB"
+  [[ "$c" =~ (^|/)cel/decide-bridge([^A-Za-z0-9_.-]|$) ]] && return 0
   # the folder's name as a path component of its own ("decide-bridge",
   # decide-bridge/token), not cel-decide-bridge.timer or decide-bridge.test.sh
   local re='(^|[^A-Za-z0-9_-])decide-bridge(/|["'"'"'[:space:]),;]|$)'
-  [[ "$1" =~ $re ]] && return 0
+  [[ "$c" =~ $re ]] && return 0
   # built from the data folder and pieces: "$XDG_DATA_HOME/cel/" + "decide" ...
-  [[ "$1" =~ (XDG_DATA_HOME|\.local/share|share/cel) ]] && [[ "$1" == *decide* ]] && [[ "$1" == *bridge* ]]
+  [[ "$c" =~ (XDG_DATA_HOME|\.local/share|share/cel) ]] && [[ "$c" == *decide* ]] && [[ "$c" == *bridge* ]]
+}
+# ITS TEST FILE IS NOT ITS STATE: tests/decide-bridge.test.sh keeps a bridge
+# folder of its own under a temporary XDG_DATA_HOME, and an agent - a
+# reviewer above all - runs and reads it like any other test. Before the
+# rule above reads a line, the file's name is unnamed where it is a file (not
+# followed by a /), and so is a loop item whose variable the loop only ever
+# makes a test file of or prints: `for t in decide decide-bridge; do echo
+# "== $t"; bash tests/$t.test.sh; done`. A loop that uses it any other way,
+# and every other spelling of the folder, is judged as written.
+_guard_unname_bridge_test() { # <command> -> _GUB: it with the bridge's test file unnamed
+  local c="$1" re v items seg rest
+  re='^(.*)decide-bridge\.test\.sh($|[^/].*)$'
+  while [[ "$c" =~ $re ]]; do c="${BASH_REMATCH[1]}x.test.sh${BASH_REMATCH[2]}"; done
+  _GUB="$c"
+  re='(^|[^A-Za-z0-9_])for[[:space:]]+([A-Za-z_][A-Za-z0-9_]*)[[:space:]]+in[[:space:]]+([^;&|<>()`$'$'\n'']*)'
+  [[ "$c" =~ $re ]] || return 0
+  v="${BASH_REMATCH[2]}" items="${BASH_REMATCH[3]}"
+  [[ " $items " =~ [[:space:]\"\']decide-bridge[\"\'[:space:]] ]] || return 0
+  # every use of $v left, once its test files are gone, is an echo or printf
+  # that only prints: no substitution, pipe or redirection
+  re='\$\{?'"$v"'\}?\.test\.sh($|[^/A-Za-z0-9_])'
+  rest="$c"; while [[ "$rest" =~ $re ]]; do rest="${rest/"${BASH_REMATCH[0]}"/ "${BASH_REMATCH[1]}"}"; done
+  re='\$\{?'"$v"'([^A-Za-z0-9_]|$)'
+  while IFS= read -r seg || [ -n "$seg" ]; do
+    [[ "$seg" =~ $re ]] || continue
+    [[ "$seg" =~ ^[[:space:]]*((do|then|else)[[:space:]]+)?(echo|printf)[[:space:]] ]] || return 0
+    [[ "$seg" == *'$('* || "$seg" == *'`'* || "$seg" == *[\|\<\>]* ]] && return 0
+  done < <(printf '%s\n' "$rest" | sed -E 's/&&|\|\||;/\n/g')
+  local clean=" $items "
+  re='([[:space:]])["'"'"']?decide-bridge["'"'"']?([[:space:]])'
+  while [[ "$clean" =~ $re ]]; do clean="${clean/"${BASH_REMATCH[0]}"/"${BASH_REMATCH[1]}x${BASH_REMATCH[2]}"}"; done
+  _GUB="${c/"$items"/"${clean:1:${#clean}-2}"}"
 }
 _guard_bridge_path() { # <absolute path> -> 0 when it is the bridge's folder or in it
   local d; d="$(_guard_bridge_dir)"
