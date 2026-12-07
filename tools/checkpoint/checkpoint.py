@@ -34,6 +34,11 @@ THE RULES (r1, every number a starting value - docs/checkpoint.md):
            cases and the overlay. 0-19 land, 20-59 ask, 60+ block.
   process  signals that raise land to ask whatever the area.
 
+The rules are data, RULES, and versioned. evaluate() first records what it
+saw, then decide() makes the call from that alone; seen_of() reads it back
+from a recorded call, so gate.py can replay any labelled call under another
+rules version without its diff.
+
 SUPPRESSIONS ARE IGNORED. No scanner here reads an inline suppression comment
 (`gitleaks:allow`, `nosec`, `cel-checkpoint: ignore`, ...): a line carrying
 one is scanned like any other, and the comments added are listed as evidence.
@@ -49,7 +54,6 @@ import sys
 sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "release"))
 import hygiene  # noqa: E402  the secret rules, one definition for both scanners
 
-RULES_VERSION = "r1"
 CALLS = ("land", "ask", "block")
 
 # ------------------------------------------------------------------ the diff
@@ -324,6 +328,36 @@ CASES = [
 ]
 CASE = {c["id"]: c for c in CASES}
 BLOCK_RANK = {"land": 0, "ask": 1, "block": 2}
+
+# THE RULES, as data and versioned: the effect of each case and every number
+# the call uses. A call records the version it was made under (`rules`), and
+# its observations, so a rules change can replay every labelled call under
+# the new version (tools/checkpoint/gate.py replay) before the counts go on.
+# Change any value here and the version must change with it.
+RULES = {
+    "version": "r1",
+    # case -> ask | t0 | block | points: the base map's cases, then the floors
+    # that come from the change's UI files, its size and the gates
+    "effects": dict({c["id"]: c["effect"] for c in CASES},
+                    **{"ui-no-qa": "ask", "unscanned": "ask", "checks-red": "block", "review-changes": "block",
+                       "qa-fail": "block"}),
+    "t2_points": 15, "t2_max": 30,
+    "overlay_points": 25,
+    "lines": [[1000, 30], [400, 15], [150, 8]],  # over N changed lines -> points, the first that applies
+    "files": [[20, 5]],
+    "coverage_unknown": 10,
+    "review_round": 5,
+    "outside_author": 10,
+    "reverted": 8,
+    "ask_from": 20, "block_from": 60,
+    "disagreement_rounds": 3,  # rounds of changes requested, at least
+    "gate_failures_over": 2,
+}
+FLOOR_TITLE = {"ui-no-qa": ("Shipping", "UI paths changed and no QA result", "T1"),
+               "unscanned": ("Shipping", "the diff is too large to scan whole", "T1"),
+               "checks-red": ("Gates", "a check failed at this head", "-"),
+               "review-changes": ("Gates", "the reviewer asked for changes at this head", "-"),
+               "qa-fail": ("Gates", "a QA agent failed this head", "-")}
 
 
 # -------------------------------------------------------- the test scanner
@@ -662,37 +696,104 @@ def evaluate(inp):
     for path, what in scan_deps(files):
         hit("access-deps", path, what)
 
-    # ---- floors
-    afk = bool(facts.get("afk"))
-    floors = []
-    for cid, ev in hits.items():
-        c = CASE[cid]
-        if c["effect"] == "points":
-            continue
-        level = "block" if c["effect"] == "block" else "ask"
-        floors.append({"case": cid, "group": c["group"], "title": c["title"], "tier": c["tier"], "floor": level,
-                       "decide_first": c["effect"] == "t0" and afk, "evidence": ev})
+    # ---- what was seen: everything the rules decide from, and no rule yet
     paths_changed = [f["path"] for f in files]
     ui = [p for p in paths_changed if paths.ui_file(p)]
-    if ui and facts.get("qa") != "approved":
-        floors.append({"case": "ui-no-qa", "group": "Shipping", "title": "UI paths changed and no QA result",
-                       "tier": "T1", "floor": "ask", "decide_first": False,
-                       "evidence": [{"file": p, "what": "UI file"} for p in ui[:20]]})
-    if inp.get("truncated"):
-        floors.append({"case": "unscanned", "group": "Shipping", "title": "the diff is too large to scan whole",
-                       "tier": "T1", "floor": "ask", "decide_first": False, "evidence": []})
+    covered = {e["file"] for cid, ev in hits.items() for e in ev}
+    code = [p for p in paths_changed if paths.code(p)]
+    tested = _tested_stems(inp.get("base_files") or [], paths_changed, paths)
+    seen = {
+        "cases": hits,
+        "ui_files": len(ui),
+        "ui_paths": ui[:20],
+        "truncated": bool(inp.get("truncated")),
+        "gates": {"checks": facts.get("checks"), "approval": facts.get("approval"), "qa": facts.get("qa")},
+        "afk": bool(facts.get("afk")),
+        "overlay_paths": [p for p in paths_changed if _any(sensitive, p) and p not in covered],
+        "changed_lines": sum(len(f["added"]) + len(f["removed"]) for f in files if paths.counted(f["path"])),
+        "files": len(files),
+        "code_files": len(code),
+        "review_rounds": facts.get("review_rounds"),
+        "changes_rounds": facts.get("changes_rounds"),
+        "gate_failures": facts.get("gate_failures"),
+        "author_kind": facts.get("author_kind"),
+        "author": facts.get("author"),
+        "reverted_files": sorted(set(facts.get("reverted_files") or []) & set(paths_changed)),
+        "untested": [p for p in code if f_status(files, p) != "deleted" and _stem(p) and _stem(p) not in tested],
+    }
+    out = decide(seen)
+    out.update({
+        "overlay": bool(overlay),
+        "signals": {
+            "files": seen["files"],
+            "changed_lines": seen["changed_lines"],
+            "code_files": seen["code_files"],
+            "ui_files": seen["ui_files"],
+            "t2_cases": sorted(cid for cid in hits if RULES["effects"].get(cid) == "points"),
+            "suppressions_added": suppressions,
+            "author_kind": seen["author_kind"],
+            "review_rounds": seen["review_rounds"],
+            "changes_rounds": seen["changes_rounds"],
+            "gate_failures": seen["gate_failures"],
+            "reverted_files": seen["reverted_files"],
+            "coverage": None,
+            "ci_rerun_at_head": None,
+            "flaky_tests": None,
+            "blocking_findings_fixed": None,
+            "owned_files": None,
+            "handover_assumptions": None,
+            "contradicts_decision": None,
+            "scope_drift": None,
+        },
+        "gates": seen["gates"],
+    })
+    return out
+
+
+def _step(table, n):
+    for over, pts in table:
+        if n > over:
+            return pts
+    return 0
+
+
+def decide(seen, rules=None):
+    """The call from what was seen on a head, under a rules version (default
+    the installed one): floors, points, process signals, the score's band and
+    the call. evaluate() makes every call through here, and a replay
+    (gate.py) remakes a recorded call through here from seen_of(record)."""
+    rules = rules or RULES
+    effects = rules["effects"]
+    afk = bool(seen.get("afk"))
+    gates = seen.get("gates") or {}
+
+    # ---- floors: the highest wins
+    floors = []
+
+    def floor(cid, evidence):
+        effect = effects.get(cid, "ask")
+        if effect not in ("ask", "t0", "block"):
+            return
+        c = CASE.get(cid) or dict(zip(("group", "title", "tier"), FLOOR_TITLE.get(cid, ("?", cid, "?"))))
+        floors.append({"case": cid, "group": c["group"], "title": c["title"], "tier": c["tier"],
+                       "floor": "block" if effect == "block" else "ask", "decide_first": effect == "t0" and afk,
+                       "evidence": evidence})
+
+    for cid, ev in seen.get("cases", {}).items():
+        floor(cid, ev)
+    if seen.get("ui_files") and gates.get("qa") != "approved":
+        floor("ui-no-qa", [{"file": p, "what": "UI file"} for p in seen.get("ui_paths") or []])
+    if seen.get("truncated"):
+        floor("unscanned", [])
     # Content-independent block floors: a definite failure at this head. A
     # review or a check that has simply not finished is a gate `cel pr land`
     # still enforces, not a block on the change.
-    if facts.get("checks") == "red":
-        floors.append({"case": "checks-red", "group": "Gates", "title": "a check failed at this head", "tier": "-",
-                       "floor": "block", "decide_first": False, "evidence": []})
-    if facts.get("approval") == "changes":
-        floors.append({"case": "review-changes", "group": "Gates", "title": "the reviewer asked for changes at this head",
-                       "tier": "-", "floor": "block", "decide_first": False, "evidence": []})
-    if facts.get("qa") == "changes":
-        floors.append({"case": "qa-fail", "group": "Gates", "title": "a QA agent failed this head", "tier": "-",
-                       "floor": "block", "decide_first": False, "evidence": []})
+    if gates.get("checks") == "red":
+        floor("checks-red", [])
+    if gates.get("approval") == "changes":
+        floor("review-changes", [])
+    if gates.get("qa") == "changes":
+        floor("qa-fail", [])
 
     # ---- score
     points = []
@@ -701,43 +802,41 @@ def evaluate(inp):
         if n:
             points.append({"signal": signal, "points": n, "detail": detail})
 
-    t2 = sorted(cid for cid in hits if CASE[cid]["effect"] == "points")
+    t2 = sorted(cid for cid in seen.get("cases", {}) if effects.get(cid) == "points")
     if t2:
-        add("t2-cases", min(30, 15 * len(t2)), ", ".join(t2))
-    covered = {e["file"] for cid, ev in hits.items() for e in ev}
-    own = [p for p in paths_changed if _any(sensitive, p) and p not in covered]
+        add("t2-cases", min(rules["t2_max"], rules["t2_points"] * len(t2)), ", ".join(t2))
+    own = seen.get("overlay_paths") or []
     if own:
-        add("overlay-path", 25, ", ".join(own[:5]))
-    lines = sum(len(f["added"]) + len(f["removed"]) for f in files if paths.counted(f["path"]))
-    add("changed-lines", 30 if lines > 1000 else 15 if lines > 400 else 8 if lines > 150 else 0, f"{lines} lines")
-    add("files", 5 if len(files) > 20 else 0, f"{len(files)} files")
-    code = [p for p in paths_changed if paths.code(p)]
-    if code:
-        add("coverage", 10, "unknown on code files (no coverage report is read yet)")
-    rounds = facts.get("review_rounds")
+        add("overlay-path", rules["overlay_points"], ", ".join(own[:5]))
+    lines, nfiles = seen.get("changed_lines") or 0, seen.get("files") or 0
+    add("changed-lines", _step(rules["lines"], lines), f"{lines} lines")
+    add("files", _step(rules["files"], nfiles), f"{nfiles} files")
+    if seen.get("code_files"):
+        add("coverage", rules["coverage_unknown"], "unknown on code files (no coverage report is read yet)")
+    rounds = seen.get("review_rounds")
     if isinstance(rounds, int) and rounds > 1:
-        add("review-rounds", 5 * (rounds - 1), f"{rounds} rounds")
-    author = facts.get("author_kind")
-    if author in ("listed", "other"):
-        add("author", 10, f"an outside author ({facts.get('author') or '?'})")
-    reverted = sorted(set(facts.get("reverted_files") or []) & set(paths_changed))
+        add("review-rounds", rules["review_round"] * (rounds - 1), f"{rounds} rounds")
+    if seen.get("author_kind") in ("listed", "other"):
+        add("author", rules["outside_author"], f"an outside author ({seen.get('author') or '?'})")
+    reverted = seen.get("reverted_files") or []
     if reverted:
-        add("reverted", 8, ", ".join(reverted[:5]))
+        add("reverted", rules["reverted"], ", ".join(reverted[:5]))
     score = sum(p["points"] for p in points)
 
     # ---- process signals
     process = []
-    tested = _tested_stems(inp.get("base_files") or [], paths_changed, paths)
-    untested = [p for p in code if f_status(files, p) != "deleted" and _stem(p) and _stem(p) not in tested]
+    untested = seen.get("untested") or []
     if untested:
         process.append({"signal": "untested-area", "detail": "no test names " + ", ".join(untested[:5])})
-    if isinstance(facts.get("changes_rounds"), int) and facts["changes_rounds"] >= 3:
-        process.append({"signal": "review-disagreement", "detail": f"{facts['changes_rounds']} rounds of changes"})
-    if isinstance(facts.get("gate_failures"), int) and facts["gate_failures"] > 2:
-        process.append({"signal": "gate-failed", "detail": f"CI failed {facts['gate_failures']} times on this branch"})
+    changes = seen.get("changes_rounds")
+    if isinstance(changes, int) and changes >= rules["disagreement_rounds"]:
+        process.append({"signal": "review-disagreement", "detail": f"{changes} rounds of changes"})
+    failures = seen.get("gate_failures")
+    if isinstance(failures, int) and failures > rules["gate_failures_over"]:
+        process.append({"signal": "gate-failed", "detail": f"CI failed {failures} times on this branch"})
 
     # ---- the call: the strictest of floors, score band and process signals
-    band = "block" if score >= 60 else "ask" if score >= 20 else "land"
+    band = "block" if score >= rules["block_from"] else "ask" if score >= rules["ask_from"] else "land"
     call = band
     for fl in floors:
         if BLOCK_RANK[fl["floor"]] > BLOCK_RANK[call]:
@@ -750,9 +849,9 @@ def evaluate(inp):
                for fl in sorted(floors, key=lambda x: -BLOCK_RANK[x["floor"]])]
     reasons += [f"process: {p['signal']} ({p['detail']})" for p in process]
     reasons += [f"+{p['points']} {p['signal']} ({p['detail']})" for p in points]
-    t0 = sorted({fl["case"] for fl in floors if CASE.get(fl["case"], {}).get("effect") == "t0"})
+    t0 = sorted({fl["case"] for fl in floors if effects.get(fl["case"]) == "t0"})
     return {
-        "rules": RULES_VERSION,
+        "rules": rules["version"],
         "call": call,
         "score": score,
         "band": band,
@@ -760,30 +859,47 @@ def evaluate(inp):
         "points": points,
         "process": process,
         "t0": {"mode": "decide-first" if afk else "ask", "cases": t0},
-        "overlay": bool(overlay),
         "reasons": reasons,
-        "signals": {
-            "files": len(files),
-            "changed_lines": lines,
-            "code_files": len(code),
-            "ui_files": len(ui),
-            "t2_cases": t2,
-            "suppressions_added": suppressions,
-            "author_kind": author,
-            "review_rounds": rounds,
-            "changes_rounds": facts.get("changes_rounds"),
-            "gate_failures": facts.get("gate_failures"),
-            "reverted_files": reverted,
-            "coverage": None,
-            "ci_rerun_at_head": None,
-            "flaky_tests": None,
-            "blocking_findings_fixed": None,
-            "owned_files": None,
-            "handover_assumptions": None,
-            "contradicts_decision": None,
-            "scope_drift": None,
-        },
-        "gates": {"checks": facts.get("checks"), "approval": facts.get("approval"), "qa": facts.get("qa")},
+    }
+
+
+def seen_of(record):
+    """What a recorded call saw, read back from its record (floors, points,
+    process signals, signals, gates, t0) - the input decide() remakes the call
+    from. None when the record keeps no signals to replay."""
+    sig = record.get("signals")
+    if not isinstance(sig, dict):
+        return None
+    floors = [f for f in record.get("floors") or [] if isinstance(f, dict) and isinstance(f.get("case"), str)]
+    cases = {f["case"]: f.get("evidence") or [] for f in floors if f["case"] not in FLOOR_TITLE}
+    for cid in sig.get("t2_cases") or []:
+        cases.setdefault(cid, [])
+    ui = next((f for f in floors if f["case"] == "ui-no-qa"), None)
+
+    def detail(items, signal, prefix=""):
+        d = next((i.get("detail") or "" for i in items if isinstance(i, dict) and i.get("signal") == signal), None)
+        return [] if d is None else [x for x in d[len(prefix):].split(", ") if x] if d.startswith(prefix) else [d]
+
+    points, process = record.get("points") or [], record.get("process") or []
+    named = re.fullmatch(r"an outside author \((.*)\)", (detail(points, "author") or [""])[0])
+    return {
+        "cases": cases,
+        "ui_files": sig.get("ui_files") or 0,
+        "ui_paths": [e.get("file") for e in (ui or {}).get("evidence") or [] if isinstance(e, dict)],
+        "truncated": any(f["case"] == "unscanned" for f in floors),
+        "gates": record.get("gates") if isinstance(record.get("gates"), dict) else {},
+        "afk": (record.get("t0") or {}).get("mode") == "decide-first",
+        "overlay_paths": detail(points, "overlay-path"),
+        "changed_lines": sig.get("changed_lines") or 0,
+        "files": sig.get("files") or 0,
+        "code_files": sig.get("code_files") or 0,
+        "review_rounds": sig.get("review_rounds"),
+        "changes_rounds": sig.get("changes_rounds"),
+        "gate_failures": sig.get("gate_failures"),
+        "author_kind": sig.get("author_kind"),
+        "author": named.group(1) if named else record.get("author"),
+        "reverted_files": sig.get("reverted_files") or [],
+        "untested": detail(process, "untested-area", "no test names "),
     }
 
 

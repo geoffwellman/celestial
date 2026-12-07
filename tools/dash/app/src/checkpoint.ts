@@ -71,6 +71,12 @@ export interface Counts {
   unlabelled: number
 }
 
+// What reset the counts last (tools/checkpoint/gate.py): an unsafe miss, or a
+// replay under new rules that found one.
+export type Reset =
+  | { why: "unsafe miss"; id: string; repo: string; pr: number; call: Call; label: Call; at: string | null }
+  | { why: "rules change"; rules: string; unsafe: string[]; at: string | null }
+
 export interface ProductRecord {
   ws: string
   name: string
@@ -79,7 +85,7 @@ export interface ProductRecord {
   mode: string | null
   overlay: boolean
   last_call: string | null
-  last_reset: { id: string; repo: string; pr: number; call: Call; label: Call; at: string | null } | null
+  last_reset: Reset | null
   counts: Counts
   table: Record<Call, Record<Call, number>>
   gate: { matches: number; score_caught: number; correct_blocks: number; cautious_limit: number; met: boolean }

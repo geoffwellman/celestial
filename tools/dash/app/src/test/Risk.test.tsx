@@ -73,6 +73,16 @@ test("the record reads as the mock: record-only, gate progress, calls, calls aga
   expect(screen.getByRole("region", { name: "Hard floors and bands, rules r1" })).toHaveTextContent("score 60 or more, or a block floor")
 })
 
+test("a reset by a rules change names the call the replay missed", async () => {
+  feed = checkpointFeed({
+    products: [checkpointProduct({ last_reset: { why: "rules change", rules: "r2", unsafe: ["widget#30@0123abcd"], at: "2026-12-04T09:00:00.000Z" } })],
+  })
+  await open()
+  expect(screen.getByRole("region", { name: "Gate progress" })).toHaveTextContent(
+    "rules r2 were replayed on your labelled calls and missed widget#30 (an unsafe miss)"
+  )
+})
+
 test("filters: misses, ask and block, unlabelled", async () => {
   const user = userEvent.setup()
   await open()

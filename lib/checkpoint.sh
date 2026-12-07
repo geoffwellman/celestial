@@ -4,7 +4,9 @@
 #   cel checkpoint record <repo>#<n>   make and record the call on a PR's head
 #   cel checkpoint show <repo>#<n>     the calls recorded for a PR, one per head
 #   cel checkpoint list                the latest calls, every product
-#   cel checkpoint labels              the owner's labels and the gate's counts
+#   cel checkpoint labels              the owner's labels on the calls
+#   cel checkpoint gate                the gate's numbers, per product
+#   cel checkpoint replay              replay the labelled calls under new rules
 #
 # A call is land, ask or block, from the base map's hard floors, process
 # signals and a score (rules r1, tools/checkpoint/checkpoint.py). In
@@ -12,7 +14,10 @@
 # before it merges and merges whatever the call says, and the record verb
 # records a PR that is not landing. The records start the checkpoint's
 # learning clock; the steward's labelling step (checkpoint_label_tick) adds
-# what really happened and the owner's label for each call.
+# what really happened and the owner's label for each call, and replays the
+# labelled calls when the rules change. The gate's numbers, the resets and
+# the replay are one computation, tools/checkpoint/gate.py, which the
+# dashboard's Risk screen reads too.
 #
 # WHAT IS JUDGED, AND FROM WHERE. The diff is git's, between the base
 # branch's merge base and the PR's head as the forge serves it
@@ -36,8 +41,6 @@ _CEL_CHECKPOINT=1
 . "${BASH_SOURCE[0]%/*}/solo.sh"  # _solo_resolve, _solo_forge, the review and author rules land applies
 # shellcheck source=lib/registry.sh
 . "${BASH_SOURCE[0]%/*}/registry.sh"
-
-CHECKPOINT_RULES=r1
 
 checkpoint_dir()  { printf '%s/.cel/checkpoint' "$1"; }              # <wsdir>
 checkpoint_file() { printf '%s/%s.jsonl' "$(checkpoint_dir "$1")" "$2"; } # <wsdir> <product>
@@ -285,6 +288,7 @@ checkpoint_record_timeout() { # <wsdir> <repo> <pr> <head> <via> <budget-seconds
 # Unlabelled calls count for nothing. Writer: the steward's labelling step
 # (checkpoint_label_tick); nothing here merges, closes or holds a PR.
 _ck_labels() { python3 "$CEL_ROOT/tools/checkpoint/labels.py" "$@"; }
+_ck_gate() { python3 "$CEL_ROOT/tools/checkpoint/gate.py" "$@"; }
 declare -gA _CK_FETCHED=()
 
 _checkpoint_all() { # <file> -> every record, any kind, one compact line each
@@ -506,10 +510,33 @@ _checkpoint_card() { # <wsdir> <product> <file>
      calls: [$c[] | {id, repo, pr, head, outcome, happened}]}')"
 }
 
+# A REPLAY ON A RULES CHANGE (tools/checkpoint/gate.py replay). The rules
+# are versioned (r1; each call records the version it was made under). When
+# a labelled call of the last 90 days was made under another version and no
+# replay under the installed rules covered it yet, every such call is remade
+# from its stored signals under the installed rules and compared with its
+# label: no new unsafe miss, the counts carry over; otherwise they reset. The
+# result is one line of kind "replay", worked out and appended under the
+# file's lock, so two runs never replay the same calls twice. Prints it;
+# nothing when no replay is due. --dry-run works it out and records nothing.
+checkpoint_replay() { # <file> [--dry-run]
+  local file="$1" dry="${2:-}"
+  [ -f "$file" ] || return 0
+  if [ "$dry" = --dry-run ]; then
+    _ck_gate replay "$file" | jq -c 'select(. != null)'
+    return "${PIPESTATUS[0]}"
+  fi
+  ( exec 9>>"$file.lock" && flock -w 10 9 || exit 1
+    line="$(_ck_gate replay "$file")" || exit 1
+    [ "$line" != null ] || exit 0
+    printf '%s\n' "$line" >> "$file" && printf '%s\n' "$line" )
+}
+
 # THE STEWARD'S LABELLING STEP for one workspace, every product: outcomes
 # (under the deadline, CEL_CHECKPOINT_LABELS_BUDGET seconds from now by
-# default, 60), then the answers, then today's card. Best effort - what cannot
-# be read now is read on a later tick; a record that cannot be written says so.
+# default, 60), then the answers, then a replay when the rules changed, then
+# today's card. Best effort - what cannot be read now is read on a later
+# tick; a record that cannot be written says so.
 checkpoint_label_tick() { # <wsdir> [deadline epoch]
   local wsdir="$1" deadline="${2:-}" p file rc=0 i
   have python3 && have jq || { c_warn "cel checkpoint: python3 and jq are needed to label calls - nothing done"; return 1; }
@@ -526,6 +553,7 @@ checkpoint_label_tick() { # <wsdir> [deadline epoch]
   _checkpoint_outcomes "$wsdir" "$deadline" "${files[@]}" || { c_warn "cel checkpoint: could not record every outcome in $(checkpoint_dir "$wsdir")"; rc=1; }
   for i in "${!files[@]}"; do
     _checkpoint_harvest "$wsdir" "${files[$i]}" || { c_warn "cel checkpoint: could not record ${prods[$i]}'s labels in ${files[$i]}"; rc=1; }
+    checkpoint_replay "${files[$i]}" >/dev/null || { c_warn "cel checkpoint: could not replay ${prods[$i]}'s labelled calls in ${files[$i]}"; rc=1; }
     _checkpoint_card "$wsdir" "${prods[$i]}" "${files[$i]}" || { c_warn "cel checkpoint: could not file ${prods[$i]}'s labelling card"; rc=1; }
   done
   return "$rc"
@@ -640,43 +668,118 @@ cmd_checkpoint_list() { # [--product P] [--workspace W] [--limit N] [--json]
     (if (.floors // [] | length) > 0 then ([.floors[].case] | join(",")) else "-" end), .via] | @tsv' <<<"$all" | column -t -s $'\t'
 }
 
-# THE LABELLED SET AND THE GATE'S COUNTS (tools/checkpoint/labels.py
-# counts): per product, the calls of the last 90 days with what happened and
-# the owner's label, and matches, cautious misses (all, and in the last 50
-# labelled), unsafe misses, risky PRs caught (score-decided and, reported
-# only, floor-caught), correct blocks and the unlabelled, which count for
-# nothing. Resets and replay come with the gate itself.
-cmd_checkpoint_labels() { # [--product P] [--workspace W] [--json]
-  local usage="usage: cel checkpoint labels [--product NAME] [--workspace NAME] [--json]"
-  local workspace="" product="" json=0
+# The records a labels, gate or replay command reads: --product's, else every
+# product's in the workspace. Sets _CK_FILES, one record path per product.
+_checkpoint_targets() { # <workspace-or-empty> <product-or-empty>
+  local wsdir p
+  wsdir="$(_checkpoint_ws "$1")" || exit 1
+  local -a products=()
+  if [ -n "$2" ]; then products=("$2"); else mapfile -t products < <(ws_product_names "$wsdir"); fi
+  _CK_FILES=()
+  for p in "${products[@]}"; do [ -z "$p" ] || _CK_FILES+=("$(checkpoint_file "$wsdir" "$p")"); done
+}
+_checkpoint_args() { # <usage> <args...>: --product, --workspace, --json, and --dry-run where usage names it
+  local usage="$1"; shift
+  _CK_PRODUCT="" _CK_WORKSPACE="" _CK_JSON=0 _CK_DRY=""
   while [ $# -gt 0 ]; do
     case "$1" in
-      --workspace) [ $# -ge 2 ] || die "$usage"; workspace="$2"; shift 2 ;;
-      --product) [ $# -ge 2 ] || die "$usage"; product="$2"; shift 2 ;;
-      --json) json=1; shift ;;
+      --workspace) [ $# -ge 2 ] || die "$usage"; _CK_WORKSPACE="$2"; shift 2 ;;
+      --product) [ $# -ge 2 ] || die "$usage"; _CK_PRODUCT="$2"; shift 2 ;;
+      --json) _CK_JSON=1; shift ;;
+      --dry-run) [[ "$usage" == *--dry-run* ]] || die "$usage"; _CK_DRY=--dry-run; shift ;;
       *) die "$usage" ;;
     esac
   done
+}
+
+# THE LABELLED SET (tools/checkpoint/gate.py gate): per product, the calls of
+# the last 90 days with what happened and the owner's label, and what the
+# labels came to in those days - matches, cautious misses, unsafe misses,
+# risky PRs caught (score-decided and, reported only, floor-caught), correct
+# blocks. Unlabelled calls count for nothing. The gate's own counts, since
+# the last reset, are `cel checkpoint gate`.
+cmd_checkpoint_labels() { # [--product P] [--workspace W] [--json]
+  _checkpoint_args "usage: cel checkpoint labels [--product NAME] [--workspace NAME] [--json]" "$@"
   have python3 || die "cel checkpoint labels: python3 is not installed"
-  local wsdir p all="[]" one
-  wsdir="$(_checkpoint_ws "$workspace")" || exit 1
-  local -a products=()
-  if [ -n "$product" ]; then products=("$product"); else mapfile -t products < <(ws_product_names "$wsdir"); fi
-  for p in "${products[@]}"; do
-    [ -n "$p" ] || continue
-    one="$(_checkpoint_all "$(checkpoint_file "$wsdir" "$p")" | jq -sc '{records: .}' | _ck_labels counts)" \
-      || die "cel checkpoint labels: could not count $p's labels"
-    all="$(jq -c --arg p "$p" --argjson o "$one" '. + [{product: $p} + $o]' <<<"$all")"
-  done
-  if [ "$json" = 1 ]; then printf '%s\n' "$all"; return 0; fi
-  jq -r '.[] |
+  _checkpoint_targets "$_CK_WORKSPACE" "$_CK_PRODUCT"
+  local all
+  all="$(_ck_gate gate "${_CK_FILES[@]}")" || die "cel checkpoint labels: could not read the labels"
+  if [ "$_CK_JSON" = 1 ]; then printf '%s\n' "$all"; return 0; fi
+  jq -r '.[] | if .unreadable then "\(.product): its record cannot be read (\(.file))" else
     "\(.product): \(.calls) calls in the last \(.window_days) days - \(.labelled) labelled, \(.unlabelled) unlabelled (unlabelled calls count for nothing)",
-    "  matches \(.matches), cautious misses \(.cautious_misses) (\(.cautious_misses_last_50) in the last 50 labelled), unsafe misses \(.unsafe_misses), ask/block mix-ups \(.other_misses)",
-    "  risky PRs caught: \(.score_decided_caught) score-decided, \(.floor_caught) floor-caught (reported only); correct blocks \(.correct_blocks)",
-    (.rows[] | "  \(.at)  \(.repo)#\(.pr) at \(.head[0:12])  called \(.call)  "
+    "  matches \(.window.matches), cautious misses \(.window.cautious_misses), unsafe misses \(.window.unsafe_misses), ask/block mix-ups \(.window.other_misses)",
+    "  risky PRs caught: \(.window.score_decided_caught) score-decided, \(.window.floor_caught) floor-caught (reported only); correct blocks \(.window.correct_blocks)",
+    "  the gate counts only the calls made since the last reset: cel checkpoint gate",
+    (.rows[] | select(.window) | "  \(.at)  \(.repo)#\(.pr) at \(.head[0:12])  called \(.call)  "
       + (if .outcome then "\(.happened) (\(.outcome))" else "no outcome yet" end) + "  "
       + (if .label then "labelled \(.label) by \(.by // "?") via \(.via // "?") - \(.result)\(if .class then ", " + .class else "" end)"
-         else "unlabelled" end))' <<<"$all"
+           + (if .counted then "" else " (before the last reset)" end)
+         else "unlabelled" end))
+  end' <<<"$all"
+}
+
+# THE GATE (tools/checkpoint/gate.py gate; factory plan 3.6), per product,
+# everything since the last reset: matches, score-decided risky PRs caught,
+# correct blocks, unsafe misses, cautious misses in the last 50, whether the
+# product has an overlay - and, reported only, floor-caught risky PRs. Then
+# the floors that have not fired in 90 days, the replays, and a replay due.
+cmd_checkpoint_gate() { # [--product P] [--workspace W] [--json]
+  _checkpoint_args "usage: cel checkpoint gate [--product NAME] [--workspace NAME] [--json]" "$@"
+  have python3 || die "cel checkpoint gate: python3 is not installed"
+  _checkpoint_targets "$_CK_WORKSPACE" "$_CK_PRODUCT"
+  local all
+  all="$(_ck_gate gate "${_CK_FILES[@]}")" || die "cel checkpoint gate: could not count the gate"
+  if [ "$_CK_JSON" = 1 ]; then printf '%s\n' "$all"; return 0; fi
+  jq -r 'def many($n; $w): "\($n) \($w)\(if $n == 1 then "" else "s" end)"; def refs: map(split("@")[0]) | join(", ");
+    .[] | if .unreadable then "\(.product): its record cannot be read (\(.file))" else
+    .gate as $g | .needs as $need | .floors as $f |
+    "\(.product) (rules \(.rules)): \(many(.calls; "call")) in the last \(.window_days) days, \(.labelled) labelled, \(.unlabelled) unlabelled - unlabelled calls count for nothing",
+    "  Since the last reset (" + (if .reset == null then "no reset in the last \(.window_days) days"
+        elif .reset.why == "unsafe miss" then "\(.reset.at[0:10]): an unsafe miss on \(.reset.repo)#\(.reset.pr), called \(.reset.call), labelled \(.reset.label)"
+        else "\(.reset.at[0:10]): rules \(.reset.rules) replayed with an unsafe miss on \(.reset.unsafe | refs)" end) + "):",
+    "    matches                          \($g.matches) of \($need.matches)",
+    "    score-decided risky PRs caught   \($g.score_decided_caught) of \($need.score_decided_caught)",
+    "    correct blocks                   \($g.correct_blocks) of \($need.correct_blocks)",
+    "    unsafe misses                    \($g.unsafe_misses) (must be 0; \(.window.unsafe_misses) in the last \(.window_days) days, each a reset)",
+    "    cautious misses in the last 50   \($g.cautious_misses_last_50) (at most \($need.cautious_misses_last_50))",
+    "    overlay declared                 " + (if $g.overlay then "yes" else "no - a product with no overlay cannot leave record-only" end),
+    "  Floor-caught risky PRs: \($g.floor_caught) (reported only, never counted: a floor catches them by construction)",
+    "  Gate: " + (if $g.met then "met" else "not met" end),
+    "  Floors fired in the last \($f.dead_after_days) days: " + (if ($f.fired | length) == 0 then "none" else ($f.fired | join(", ")) end),
+    "  Possibly dead floors: " + (if ($f.judged | not) then "reported once the record covers \($f.dead_after_days) days (it covers \(many($f.watched_days; "day")))"
+        elif ($f.possibly_dead | length) == 0 then "none - every floor fired in the last \($f.dead_after_days) days"
+        else "\($f.possibly_dead | join(", ")) (not fired in the last \($f.dead_after_days) days)" end),
+    (if (.replays | length) == 0 then "  Replays: none" else
+      (.replays[] | "  Replay \(.at[0:10]) under rules \(.rules): \(many(.replayed; "labelled call")) made under \(.from | join(", ")), \(.changed) called differently; "
+        + (if .reset then "unsafe miss on \(.new_unsafe | refs) - every count reset" else "no new unsafe miss - the counts carried over" end)) end),
+    (if (.replay_due | length) > 0 then "  A replay is due: \(many(.replay_due | length; "labelled call")) made under other rules (cel checkpoint replay, or the steward'"'"'s next labelling step)" else empty end)
+  end' <<<"$all"
+}
+
+# A REPLAY NOW (checkpoint_replay), per product: what it found, and whether
+# the counts carry over or reset. --dry-run records nothing.
+cmd_checkpoint_replay() { # [--product P] [--workspace W] [--dry-run] [--json]
+  _checkpoint_args "usage: cel checkpoint replay [--product NAME] [--workspace NAME] [--dry-run] [--json]" "$@"
+  have python3 || die "cel checkpoint replay: python3 is not installed"
+  _checkpoint_targets "$_CK_WORKSPACE" "$_CK_PRODUCT"
+  local f p line all="[]"
+  for f in "${_CK_FILES[@]}"; do
+    p="$(basename "$f" .jsonl)"
+    line="$(checkpoint_replay "$f" ${_CK_DRY:+"$_CK_DRY"})" || die "cel checkpoint replay: could not replay $p's labelled calls"
+    all="$(jq -c --arg p "$p" --argjson r "${line:-null}" '. + [{product: $p, replay: $r}]' <<<"$all")"
+  done
+  if [ "$_CK_JSON" = 1 ]; then printf '%s\n' "$all"; return 0; fi
+  jq -r --arg dry "$_CK_DRY" 'def refs: map(split("@")[0]) | join(", ");
+    def many($n; $w): "\($n) \($w)\(if $n == 1 then "" else "s" end)";
+    .[] | if .replay == null then
+      "\(.product): no replay due - every labelled call of the last 90 days was made under the installed rules, or replayed under them already"
+    else .replay as $r |
+      "\(.product): rules \($r.rules) - \(many($r.replayed; "labelled call")) made under \($r.from | join(", ")) replayed from their stored signals; \($r.changed) called differently, \($r.matches) now match their label",
+      (if $r.reset then "  unsafe miss on \($r.new_unsafe | refs): every count resets - only calls made after this replay count"
+       else "  no new unsafe miss: the counts carry over" end),
+      (if ($r.unreplayable | length) > 0 then "  not replayable, no signals stored: \($r.unreplayable | refs)" else empty end),
+      (if $dry != "" then "  dry run: nothing recorded" else empty end)
+    end' <<<"$all"
 }
 
 cmd_checkpoint() {
@@ -685,21 +788,28 @@ cmd_checkpoint() {
     show)   shift; cmd_checkpoint_show "$@" ;;
     list)   shift; cmd_checkpoint_list "$@" ;;
     labels) shift; cmd_checkpoint_labels "$@" ;;
+    gate)   shift; cmd_checkpoint_gate "$@" ;;
+    replay) shift; cmd_checkpoint_replay "$@" ;;
     ""|help|-h|--help)
       cat <<'EOS'
 usage: cel checkpoint record <repo>#<n> [--workspace NAME] [--json]
        cel checkpoint show <repo>#<n> [--workspace NAME] [--json]
        cel checkpoint list [--product NAME] [--workspace NAME] [--limit N] [--json]
        cel checkpoint labels [--product NAME] [--workspace NAME] [--json]
+       cel checkpoint gate [--product NAME] [--workspace NAME] [--json]
+       cel checkpoint replay [--product NAME] [--workspace NAME] [--dry-run] [--json]
 
 The risk checkpoint, record-only: a call (land, ask or block) on a PR's head,
 recorded once per head in <ws>/.cel/checkpoint/<product>.jsonl. `cel pr land`
 records one before it merges and merges whatever it says. Once a day the
 steward asks the owner, one card per product, to confirm what happened to
-yesterday's calls; `labels` shows his labels and the counts the gate uses.
+yesterday's calls; `labels` shows his labels, `gate` the gate's numbers since
+the last reset. When the rules change, `replay` (or the steward's next
+labelling step) remakes every labelled call under the new rules: the counts
+carry over, or reset on an unsafe miss.
 docs/checkpoint.md
 EOS
       ;;
-    *) die "cel checkpoint: unknown verb '$1' (record, show, list, labels)" ;;
+    *) die "cel checkpoint: unknown verb '$1' (record, show, list, labels, gate, replay)" ;;
   esac
 }

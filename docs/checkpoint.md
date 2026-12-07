@@ -39,20 +39,23 @@ For now the checkpoint only **records**. A call changes nothing:
   that is not landing yet. The steward or a person can run it.
 
 Recording starts the checkpoint's learning clock. Each call is then labelled
-against what really happened, by you, once a day ([Labels](#labels)). Next
-come the gate that decides when a product's calls are good enough to act on,
-and then live mode, where land calls merge by themselves and ask and block
-calls become decision cards. Neither is switched on yet.
+against what really happened, by you, once a day ([Labels](#labels)). The
+labels feed the [gate](#the-gate), which decides when a product's calls are
+good enough to act on. Live mode, where land calls merge by themselves and
+ask and block calls become decision cards, is not switched on yet.
 
 ## Commands
 
     cel checkpoint record widget#7          # make and record the call on #7's head
     cel checkpoint show widget#7            # every call recorded for #7, one per head
     cel checkpoint list --product shop      # the latest calls (all products without --product)
-    cel checkpoint labels --product shop    # your labels and the counts the gate uses
+    cel checkpoint labels --product shop    # your labels on the last 90 days' calls
+    cel checkpoint gate --product shop      # the gate's numbers since the last reset
+    cel checkpoint replay --dry-run         # what a replay under the installed rules would find
 
-`show`, `list` and `labels` take `--json`. `record`, `show`, `list` and
-`labels` take `--workspace NAME` outside a workspace directory.
+`show`, `list`, `labels`, `gate` and `replay` take `--json`. Every command
+but `record` and `show` takes `--product NAME`, and all of them take
+`--workspace NAME` outside a workspace directory.
 
 ## Labels
 
@@ -110,18 +113,10 @@ have done does not exist for them. Each call is labelled instead:
 
 **Unlabelled calls count for nothing**, rather than counting as matches.
 `cel checkpoint labels` shows, per product, the calls of the last 90 days
-with what happened and your label, and the counts the gate will use:
-
-- **matches**: the call equals your label;
-- **cautious misses**: it asked or blocked, you landed (in all, and in the
-  last 50 labelled);
-- **unsafe misses**: it called land, you labelled ask or block;
-- **risky PRs caught**: labelled ask or block and not called land, split into
-  **score-decided** (no floor fired: in the gate) and **floor-caught**
-  (reported only);
-- **correct blocks**, and the **unlabelled**.
-
-Resets and replay on a rules change come with the gate itself.
+with what happened and your label, and what the labels came to over those
+days: matches, cautious misses, unsafe misses, ask/block mix-ups, risky PRs
+caught and correct blocks. A call made before the last reset is marked so:
+the gate no longer counts it.
 
 The steward's labelling step runs every hour
 (`CEL_STEWARD_CHECKPOINT_LABELS_SECS`, default 3600); the card itself is
@@ -131,6 +126,84 @@ call gets no more than the time left, the first one that runs out of time
 ends the step, and the next run starts with the calls tried longest ago. It
 only reads the forge and git and writes the record and the card: it never
 merges, closes or holds a PR.
+
+## The gate
+
+`cel checkpoint gate` prints, per product, the numbers that decide when its
+calls are good enough to act on (factory plan 3.6). Every number counts the
+labelled calls of the last 90 days, made **since the last reset**:
+
+| Requirement | Needed |
+| --- | --- |
+| **Matches**: the call equals your label | 50 |
+| **Score-decided risky PRs caught**: labelled ask or block, no floor fired, and not called land (ask and block both keep you in the loop) | 29 |
+| **Correct blocks**: called block, labelled block | 5 |
+| **Unsafe misses**: called land, labelled ask or block | none |
+| **Cautious misses in the last 50 labelled**: it asked or blocked, you landed | at most 5 |
+| **Overlay declared**: the product's latest call was made with an overlay | yes |
+
+**Floor-caught** risky PRs (labelled ask or block, a floor fired) are
+printed beside them and never counted: a floor catches its PRs by
+construction, so counting them would pass the gate without testing the
+score.
+
+What changes the counts:
+
+- **An unsafe miss resets every count to 0.** Calls are taken in the order
+  they were made; only calls made after the unsafe one count.
+- **A cautious miss neither counts nor resets.** It shows only in the
+  cautious misses of the last 50.
+- **Calls older than 90 days drop out** of every count, by when the call
+  was made. An unsafe miss among them resets nothing.
+- **A rules change** is replayed ([below](#rules-versions-and-replay)): the
+  counts carry over, or reset.
+- Unlabelled calls count for nothing.
+
+The command also says what the last reset was, and lists the floors that
+fired in the last 90 days. Once the record covers 90 days, **a floor that has
+not fired in 90 days is reported as possibly dead**: its signal may no longer
+see real changes.
+
+These numbers are one computation, `tools/checkpoint/gate.py`. `cel
+checkpoint labels`, `cel checkpoint gate`, the replay and the dashboard's
+Risk checkpoint screen (`/api/v2/checkpoint`) all take them from there, so
+the screen and the command can never disagree.
+
+## Rules versions and replay
+
+The rules are versioned: `RULES` in `tools/checkpoint/checkpoint.py` holds
+every case's effect and every number, with its version (**r1** now). Each call
+records the version it was made under (`rules`) and every signal it saw, so
+it can be made again from the record alone. Changing any value means a new
+version (r2, ...), landed by hand like any change to the checkpoint's rules.
+
+When the installed rules are a version some labelled calls of the last 90
+days were not made under, those calls are **replayed**: each is remade from
+its stored signals under the installed rules and compared with your label.
+
+- No unsafe miss: **the counts carry over**. The calls keep counting as they
+  were called.
+- An unsafe miss (a call you labelled ask or block that the new rules would
+  have landed): **every count resets**. Only calls made after the replay count.
+
+The result is stored beside the calls as one line of kind `replay`: the
+version, the versions replayed from, each call's old call, new call, new
+score, label and result, the unsafe misses, and whether the counts reset. A
+call labelled later, made under the older rules, is replayed the next time
+round; a miss already found does not reset the counts twice.
+
+A replay is triggered two ways:
+
+- **On the next labelling step.** The steward's hourly step replays every
+  product that has calls due, right after reading your answers, so an update
+  that installs new rules is replayed within the hour.
+- **`cel checkpoint replay`**, at once. With `--dry-run` it shows what a
+  replay under the installed rules would find and records nothing; run from
+  a checkout carrying proposed rules, that is the replay before they are
+  adopted.
+
+`cel checkpoint gate` says when a replay is due and lists the replays so far.
+Nothing in either merges, lands or changes a PR.
 
 ## What is judged
 
@@ -314,10 +387,11 @@ Later lines in the same file, never editing a call ([Labels](#labels)):
 `outcome` (what happened: `outcome`, `happened`, `final`, `evidence`,
 `merged_at`, `merged_head`), `card` (the day's card: its decision id, `day`
 and its calls with their prefilled outcomes), `label` (`label`, `by`, `via`,
-`at`, `note`, `card`) and `answer` (that a card's answer was read). Outcome
+`at`, `note`, `card`), `answer` (that a card's answer was read) and `replay`
+(a rules change replayed, [above](#rules-versions-and-replay)). Outcome
 and label lines carry the call's `id`, and a later one for the same call wins. The result
 (match, cautious miss, unsafe miss) is computed from the call and its label
-by `cel checkpoint labels`, not stored.
+by `tools/checkpoint/gate.py`, not stored.
 
 Agents read the records freely, through `cel checkpoint show`, `list` and
 `labels` or the file itself. Only its writers write them: `cel pr land`'s

@@ -1441,8 +1441,9 @@ _steward_install() { # [--interval MIN] [--remove]
 
 # THE RISK CHECKPOINT'S LABELS (lib/checkpoint.sh checkpoint_label_tick), for
 # every workspace with a checkpoint record: what happened to each call, the
-# owner's answers read back as labels, and once a day per product one card
-# asking him to confirm the calls whose outcome is settled. Hourly
+# owner's answers read back as labels, a replay of the labelled calls when
+# the rules changed, and once a day per product one card asking him to
+# confirm the calls whose outcome is settled. Hourly
 # (CEL_STEWARD_CHECKPOINT_LABELS_SECS), within one time budget for every
 # workspace together (CEL_CHECKPOINT_LABELS_BUDGET, default 60s); best effort
 # - what it cannot read now it reads next time, so it never ends the tick. It

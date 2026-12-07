@@ -1131,6 +1131,8 @@ test_checkpoint_record_is_written_only_by_its_two_writers() {
     assert_eq "$(guard_classify "$r" "jq -c . $C/widget.jsonl")" allow || { rm -rf "$T"; return 1; }
     assert_eq "$(guard_classify "$r" 'cel checkpoint record widget#7')" allow || { rm -rf "$T"; return 1; }
     assert_eq "$(guard_classify "$r" 'cel checkpoint show widget#7 --json')" allow || { rm -rf "$T"; return 1; }
+    assert_eq "$(guard_classify "$r" 'cel checkpoint gate --product widget')" allow || { rm -rf "$T"; return 1; }
+    assert_eq "$(guard_classify "$r" 'cel checkpoint replay --dry-run')" allow || { rm -rf "$T"; return 1; }
     assert_eq "$(guard_classify_read "$r" "$C/widget.jsonl")" allow || { rm -rf "$T"; return 1; }
   done
   assert_eq "$(guard_classify solo "echo '{}' > $T/repos/widget/.cel/checkpoint/rules.json")" allow || { rm -rf "$T"; return 1; }

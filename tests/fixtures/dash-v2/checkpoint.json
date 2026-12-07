@@ -57,6 +57,7 @@
       "overlay": true,
       "last_call": "2026-12-07T10:44:00.000Z",
       "last_reset": {
+        "why": "unsafe miss",
         "id": "widget#388@cc147044cc147044cc147044cc147044cc147044",
         "repo": "widget",
         "pr": 388,

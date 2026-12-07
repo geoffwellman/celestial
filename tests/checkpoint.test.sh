@@ -716,7 +716,7 @@ test_label_answer_writes_labels_with_via_and_counts_only_labelled() {
   checkpoint_label_tick "$T" || { rm -rf "$T"; return 1; }
   assert_eq "$(jq -s 'map(select(.kind == "label")) | length' "$T/.cel/checkpoint/bundle.jsonl")" 3 || { rm -rf "$T"; return 1; }
   local c; c="$( cd "$T" && cmd_checkpoint_labels --product bundle --json )" || { rm -rf "$T"; return 1; }
-  assert_eq "$(jq -r '.[0] | "\(.calls) \(.labelled) \(.unlabelled) \(.matches) \(.cautious_misses) \(.unsafe_misses) \(.score_decided_caught) \(.floor_caught) \(.correct_blocks)"' <<<"$c")" \
+  assert_eq "$(jq -r '.[0] | .window as $w | "\(.calls) \(.labelled) \(.unlabelled) \($w.matches) \($w.cautious_misses) \($w.unsafe_misses) \($w.score_decided_caught) \($w.floor_caught) \($w.correct_blocks)"' <<<"$c")" \
     "5 3 2 1 1 1 1 0 1" || { jq -c '.[0] | del(.rows)' <<<"$c"; rm -rf "$T"; return 1; }
   assert_eq "$(jq -r '.[0].rows[] | select(.pr == 446) | "\(.result) \(.class)"' <<<"$c")" "unsafe floor-caught" || { rm -rf "$T"; return 1; }
   local txt; txt="$( cd "$T" && cmd_checkpoint_labels --product bundle )" || { rm -rf "$T"; return 1; }
@@ -742,21 +742,23 @@ test_label_unlabelled_answer_and_drop_label_nothing() {
 }
 
 # THE GATE'S COUNTS: unlabelled calls are left out of every count; cautious
-# misses (it asked, you landed) are counted in all and in the last 50
-# labelled - here the six are older than those 50; a call older than 90 days
-# drops out; a label that is not land, ask or block is no label.
-test_label_counts_leave_out_the_unlabelled() {
-  local recs out i
-  recs="$(for i in $(seq 1 60); do
+# misses (it asked, you landed) are counted in the last 50 labelled - here
+# the six are older than those 50; a call older than 90 days drops out; a
+# label that is not land, ask or block is no label.
+test_gate_counts_leave_out_the_unlabelled() {
+  local f out i
+  f="$(mktemp)"
+  { for i in $(seq 1 60); do
       jq -nc --argjson i "$i" --arg at "$(printf '2026-11-01T%02d:%02d:00Z' $((i / 60)) $((i % 60)))" '{kind: "call", id: "r#\($i)@h",
         repo: "r", pr: $i, head: "h", at: $at, call: (if $i <= 6 then "ask" else "land" end), floors: []}'
       [ "$i" -gt 56 ] || jq -nc --argjson i "$i" '{kind: "label", id: "r#\($i)@h", label: "land", by: "geoff", via: "dashboard"}'
     done
     jq -nc '{kind: "call", id: "old#1@h", repo: "old", pr: 1, head: "h", at: "2020-01-01T00:00:00Z", call: "land", floors: []}'
     jq -nc '{kind: "label", id: "old#1@h", label: "land"}'
-    jq -nc '{kind: "label", id: "r#60@h", label: "maybe"}')"
-  out="$(jq -sc --arg now 2026-11-02T00:00:00Z '{records: ., now: $now}' <<<"$recs" | _lb counts)" || return 1
-  assert_eq "$(jq -r '"\(.calls) \(.labelled) \(.unlabelled) \(.matches) \(.cautious_misses) \(.cautious_misses_last_50)"' <<<"$out")" \
+    jq -nc '{kind: "label", id: "r#60@h", label: "maybe"}'; } > "$f"
+  out="$(python3 "$CEL_ROOT/tools/checkpoint/gate.py" gate --now 2026-11-02T00:00:00Z "$f" | jq -c '.[0]')" || { rm -f "$f"; return 1; }
+  rm -f "$f"
+  assert_eq "$(jq -r '"\(.calls) \(.labelled) \(.unlabelled) \(.gate.matches) \(.window.cautious_misses) \(.gate.cautious_misses_last_50)"' <<<"$out")" \
     "60 56 4 50 6 0" || return 1
 }
 
@@ -836,4 +838,250 @@ test_label_step_keeps_to_its_budget_with_a_hanging_forge() {
   second="$(awk '/^pr view/ { print $3 }' "$T/gh.log" | tail -n 1)"
   [ -n "$second" ] && [ "$second" != "$first" ] || { echo "the second run asked #$first again before the others"; cat "$T/gh.log"; rm -rf "$T"; return 1; }
   rm -rf "$T"
+}
+
+# ------------------------------------------- the gate (factory plan 3.6)
+# A product's record, written call by call, each <hours> before $GT_NOW; and
+# gate.py's answer on it - the one computation the CLI and the dashboard read.
+_gt_ws() { _lb_ws; GT_F="$T/.cel/checkpoint/bundle.jsonl"; GT_NOW="$(date -u +%Y-%m-%dT%H:%M:%SZ)"; }
+_gt_at() { date -u -d "@$(( $(date -u -d "$GT_NOW" +%s) - $1 * 3600 ))" +%Y-%m-%dT%H:%M:%SZ; } # <hours ago>
+_gt_id() { printf 'widget#%s@%040d' "$1" "$1"; }
+_gt_call() { # <pr> <call> <hours ago> [floor case] [JSON merged over the call]
+  jq -nc --argjson pr "$1" --arg id "$(_gt_id "$1")" --arg c "$2" --arg at "$(_gt_at "$3")" --arg fl "${4:-}" --argjson x "${5:-{\}}" '
+    {kind: "call", id: $id, at: $at, repo: "widget", pr: $pr, head: ($id | split("@")[1]), call: $c, score: 10,
+     floors: (if $fl == "" then [] else [{case: $fl, floor: "ask"}] end), rules: "r1", mode: "record", overlay: true} + $x' >> "$GT_F"
+}
+_gt_label() { jq -nc --arg id "$(_gt_id "$1")" --arg l "$2" '{kind: "label", id: $id, label: $l, by: "owner", via: "shell"}' >> "$GT_F"; }
+_gt() { python3 "$CEL_ROOT/tools/checkpoint/gate.py" gate --now "$GT_NOW" "$GT_F" | jq -c '.[0]'; }
+# matches, score-decided caught, correct blocks, unsafe misses, cautious
+# misses in the last 50, floor-caught, labelled - all since the last reset
+_gt_nums() { _gt | jq -r '.gate | "\(.matches) \(.score_decided_caught) \(.correct_blocks) \(.unsafe_misses) \(.cautious_misses_last_50) \(.floor_caught) \(.labelled)"'; }
+
+# THE NUMBERS MATCH A HAND COUNT, AND FLOOR-CAUGHT PRS ARE NOT COUNTED (a1).
+# Nine calls, oldest first:
+#   #1 land, you land            match
+#   #2 ask, you ask              match, score-decided caught
+#   #3 block (a floor), you block match, floor-caught, correct block
+#   #4 block, you block          match, score-decided caught, correct block
+#   #5 ask, you land             cautious miss
+#   #6 ask, you block            an ask/block mix-up, score-decided caught
+#   #7 ask (a floor), you ask    match, floor-caught
+#   #8 land, unlabelled          counts for nothing
+#   #9 block, you ask            a mix-up, score-decided caught
+# By hand: 5 matches, 4 score-decided risky PRs caught, 2 correct blocks, no
+# unsafe miss, 1 cautious miss in the last 50, overlay declared; and 2
+# floor-caught, reported only. The gate is not met.
+test_gate_prints_the_hand_counted_numbers_and_leaves_floor_caught_out() {
+  _gt_ws
+  _gt_call 1 land 100; _gt_label 1 land
+  _gt_call 2 ask 90; _gt_label 2 ask
+  _gt_call 3 block 80 ship-infra; _gt_label 3 block
+  _gt_call 4 block 70; _gt_label 4 block
+  _gt_call 5 ask 60; _gt_label 5 land
+  _gt_call 6 ask 50; _gt_label 6 block
+  _gt_call 7 ask 40 access-auth; _gt_label 7 ask
+  _gt_call 8 land 30
+  _gt_call 9 block 20; _gt_label 9 ask
+  assert_eq "$(_gt_nums)" "5 4 2 0 1 2 8" || { _gt | jq -c .gate; rm -rf "$T"; return 1; }
+  local txt want
+  txt="$( cd "$T" && cmd_checkpoint_gate --product bundle )" || { rm -rf "$T"; return 1; }
+  for want in "bundle (rules r1): 9 calls in the last 90 days, 8 labelled, 1 unlabelled" \
+    "Since the last reset (no reset in the last 90 days):" \
+    "matches                          5 of 50" \
+    "score-decided risky PRs caught   4 of 29" \
+    "correct blocks                   2 of 5" \
+    "unsafe misses                    0 (must be 0; 0 in the last 90 days" \
+    "cautious misses in the last 50   1 (at most 5)" \
+    "overlay declared                 yes" \
+    "Floor-caught risky PRs: 2 (reported only, never counted" \
+    "Gate: not met" \
+    "Floors fired in the last 90 days: access-auth, ship-infra"; do
+    assert_contains "$txt" "$want" || { echo "$txt"; rm -rf "$T"; return 1; }
+  done
+  rm -rf "$T"
+}
+
+# AN UNSAFE MISS RESETS EVERY COUNT TO 0 (a3): the matches, risky PRs
+# caught, correct blocks and cautious misses made before it stop counting;
+# a call made after it counts again, from 0.
+test_gate_an_unsafe_miss_resets_every_count() {
+  _gt_ws
+  _gt_call 1 block 100; _gt_label 1 block          # match, caught, correct block
+  _gt_call 2 ask 90 money-charge; _gt_label 2 ask  # match, floor-caught
+  _gt_call 3 ask 80; _gt_label 3 land              # cautious miss
+  _gt_call 4 land 70; _gt_label 4 ask              # unsafe miss
+  assert_eq "$(_gt_nums)" "0 0 0 0 0 0 0" || { _gt | jq -c .gate; rm -rf "$T"; return 1; }
+  assert_eq "$(_gt | jq -r '"\(.reset.why) \(.reset.pr) \(.reset.call) \(.reset.label) \(.window.unsafe_misses)"')" \
+    "unsafe miss 4 land ask 1" || { rm -rf "$T"; return 1; }
+  _gt_call 5 block 10; _gt_label 5 block
+  assert_eq "$(_gt_nums)" "1 1 1 0 0 0 1" || { _gt | jq -c .gate; rm -rf "$T"; return 1; }
+  assert_contains "$( cd "$T" && cmd_checkpoint_gate --product bundle )" \
+    "Since the last reset ($(_gt_at 70 | cut -c1-10): an unsafe miss on widget#4, called land, labelled ask):" || { rm -rf "$T"; return 1; }
+  rm -rf "$T"
+}
+
+# CALLS OLDER THAN 90 DAYS DROP OUT (a3) of every count, and an unsafe miss
+# among them resets nothing.
+test_gate_calls_older_than_90_days_drop_out() {
+  _gt_ws
+  _gt_call 1 land $((95 * 24)); _gt_label 1 ask   # an unsafe miss, 95 days ago
+  _gt_call 2 land $((91 * 24)); _gt_label 2 land  # a match, 91 days ago
+  _gt_call 3 ask $((89 * 24)); _gt_label 3 ask    # a match, 89 days ago
+  assert_eq "$(_gt | jq -r '"\(.calls) \(.labelled) \(.reset) \(.window.unsafe_misses)"')" "1 1 null 0" || { rm -rf "$T"; return 1; }
+  assert_eq "$(_gt_nums)" "1 1 0 0 0 0 1" || { rm -rf "$T"; return 1; }
+  rm -rf "$T"
+}
+
+# A CAUTIOUS MISS NEITHER COUNTS NOR RESETS (a3): the matches either side of
+# it both count, it is no match and no correct block, and it shows only as a
+# cautious miss in the last 50.
+test_gate_a_cautious_miss_neither_counts_nor_resets() {
+  _gt_ws
+  _gt_call 1 land 30; _gt_label 1 land
+  _gt_call 2 block 20; _gt_label 2 land   # it blocked, you landed
+  _gt_call 3 ask 10; _gt_label 3 ask
+  assert_eq "$(_gt_nums)" "2 1 0 0 1 0 3" || { _gt | jq -c .gate; rm -rf "$T"; return 1; }
+  assert_eq "$(_gt | jq -r .reset)" null || { rm -rf "$T"; return 1; }
+  rm -rf "$T"
+}
+
+# A call as evaluate() records it, with the signals a replay remakes it
+# from: <lines> changed lines, <code> code files, nothing else. Under r1,
+# 500 lines and a code file score 25 (ask); 10 lines and none score 0 (land).
+_gt_signed() { # <pr> <call> <hours ago> <changed lines> <code files> [rules]
+  _gt_call "$1" "$2" "$3" "" "$(jq -nc --argjson l "$4" --argjson c "$5" --arg r "${6:-r1}" '{rules: $r, points: [], process: [],
+    signals: {files: 1, changed_lines: $l, code_files: $c, ui_files: 0, t2_cases: [], reverted_files: []},
+    gates: {checks: "green", approval: "approved", qa: "none"}, t0: {mode: "ask", cases: []}}')"
+}
+_gt_replay() { # <rules JSON over the installed ones> [now]
+  printf '%s' "$1" > "$T/rules.json"
+  python3 "$CEL_ROOT/tools/checkpoint/gate.py" replay --now "${2:-$GT_NOW}" --rules "$T/rules.json" "$GT_F"
+}
+
+# A RULES CHANGE WITH NO UNSAFE MISS CARRIES THE COUNTS OVER (a2): every
+# labelled call made under r1 is remade from its stored signals under r2 and
+# compared with its label, the result is a replay line stored beside the
+# record, and the counts go on as they were. Replaying again finds nothing.
+test_replay_without_an_unsafe_miss_carries_the_counts_over() {
+  _gt_ws
+  _gt_signed 1 ask 50 500 1; _gt_label 1 ask
+  _gt_signed 2 land 40 10 0; _gt_label 2 land
+  _gt_signed 3 land 30 10 0                   # unlabelled: not replayed
+  local before line
+  before="$(_gt_nums)"
+  # r2 raises the points for unknown coverage: #1 scores 30, still ask
+  line="$(_gt_replay '{"version": "r2", "coverage_unknown": 15}')" || { rm -rf "$T"; return 1; }
+  assert_eq "$(jq -r '"\(.kind) \(.rules) \(.from | join(",")) \(.replayed) \(.reset) \(.result)"' <<<"$line")" \
+    "replay r2 r1 2 false carry over" || { rm -rf "$T"; return 1; }
+  assert_eq "$(jq -r '[.calls[] | "\(.pr):\(.was)>\(.now):\(.score):\(.result)"] | join(" ")' <<<"$line")" \
+    "1:ask>ask:30:match 2:land>land:0:match" || { rm -rf "$T"; return 1; }
+  printf '%s\n' "$line" >> "$GT_F"
+  assert_eq "$(_gt_nums)" "$before" || { rm -rf "$T"; return 1; }
+  assert_eq "$before" "2 1 0 0 0 0 2" || { rm -rf "$T"; return 1; }
+  assert_eq "$(_gt | jq -r '"\(.reset) \(.replays[0].rules) \(.replays[0].result)"')" "null r2 carry over" || { rm -rf "$T"; return 1; }
+  assert_eq "$(_gt_replay '{"version": "r2", "coverage_unknown": 15}')" null || { rm -rf "$T"; return 1; }
+  rm -rf "$T"
+}
+
+# A RULES CHANGE THAT WOULD MISS A RISKY PR RESETS THE COUNTS (a2): under r2
+# a call you labelled ask would have been land - an unsafe miss. Every count
+# made before the replay stops; a call made after it counts. An r1 call
+# labelled later is replayed too, and the miss already found does not reset
+# the counts a second time.
+test_replay_with_an_unsafe_miss_resets_the_counts() {
+  _gt_ws
+  _gt_signed 1 ask 50 500 1; _gt_label 1 ask  # r2: 25 points is land - unsafe
+  _gt_signed 2 land 40 10 0; _gt_label 2 land
+  _gt_signed 4 ask 35 2000 1                  # labelled after the replay; r2: 40, ask
+  local line
+  line="$(_gt_replay '{"version": "r2", "ask_from": 30}' "$(_gt_at 20)")" || { rm -rf "$T"; return 1; }
+  assert_eq "$(jq -r '"\(.replayed) \(.changed) \(.unsafe | join(",")) \(.reset) \(.result)"' <<<"$line")" \
+    "2 1 $(_gt_id 1) true reset" || { rm -rf "$T"; return 1; }
+  printf '%s\n' "$line" >> "$GT_F"
+  assert_eq "$(_gt_nums)" "0 0 0 0 0 0 0" || { _gt | jq -c .gate; rm -rf "$T"; return 1; }
+  assert_eq "$(_gt | jq -r '.reset | "\(.why) \(.rules) \(.unsafe | join(","))"')" "rules change r2 $(_gt_id 1)" || { rm -rf "$T"; return 1; }
+  _gt_signed 3 block 10 2000 1 r2; _gt_label 3 block   # made after the replay
+  assert_eq "$(_gt_nums)" "1 1 1 0 0 0 1" || { _gt | jq -c .gate; rm -rf "$T"; return 1; }
+  _gt_label 4 ask
+  line="$(_gt_replay '{"version": "r2", "ask_from": 30}')" || { rm -rf "$T"; return 1; }
+  assert_eq "$(jq -r '"\(.replayed) \(.unsafe | length) \(.new_unsafe | length) \(.reset)"' <<<"$line")" "3 1 0 false" || { rm -rf "$T"; return 1; }
+  printf '%s\n' "$line" >> "$GT_F"
+  assert_eq "$(_gt_nums)" "1 1 1 0 0 0 1" || { rm -rf "$T"; return 1; }
+  rm -rf "$T"
+}
+
+# THE STEWARD REPLAYS ON A RULES CHANGE (a2): calls labelled under an older
+# version (r0 here; the installed rules are r1) are replayed by the next
+# labelling step and the result appended beside them, once. `cel checkpoint
+# replay --dry-run` works one out first and records nothing; afterwards the
+# command has nothing to do, and `gate` says what reset the counts.
+test_label_step_replays_labelled_calls_after_a_rules_change() {
+  _gt_ws
+  _gt_signed 1 ask 50 10 0 r0; _gt_label 1 ask    # r1: 0 points, land - an unsafe miss
+  _gt_signed 2 land 40 10 0 r0; _gt_label 2 land
+  GT_F="$T/.cel/checkpoint/lone.jsonl"
+  _gt_signed 7 ask 50 500 1 r0; _gt_label 7 ask   # r1: 25 points, ask - a match
+  local dry
+  dry="$( cd "$T" && cmd_checkpoint_replay --dry-run )" || { rm -rf "$T"; return 1; }
+  assert_contains "$dry" "lone: rules r1 - 1 labelled call made under r0 replayed from their stored signals; 0 called differently, 1 now match their label" || { echo "$dry"; rm -rf "$T"; return 1; }
+  assert_contains "$dry" "bundle: rules r1 - 2 labelled calls made under r0 replayed" || { echo "$dry"; rm -rf "$T"; return 1; }
+  assert_contains "$dry" "unsafe miss on widget#1: every count resets" || { echo "$dry"; rm -rf "$T"; return 1; }
+  assert_contains "$dry" "dry run: nothing recorded" || { rm -rf "$T"; return 1; }
+  assert_eq "$(cat "$T"/.cel/checkpoint/*.jsonl | jq -s 'map(select(.kind == "replay")) | length')" 0 || { rm -rf "$T"; return 1; }
+  checkpoint_label_tick "$T" || { rm -rf "$T"; return 1; }
+  checkpoint_label_tick "$T" || { rm -rf "$T"; return 1; }
+  assert_eq "$(jq -r 'select(.kind == "replay") | "\(.rules) \(.from | join(",")) \(.result)"' "$T/.cel/checkpoint/bundle.jsonl")" "r1 r0 reset" || { rm -rf "$T"; return 1; }
+  assert_eq "$(jq -r 'select(.kind == "replay") | .result' "$T/.cel/checkpoint/lone.jsonl")" "carry over" || { rm -rf "$T"; return 1; }
+  assert_contains "$( cd "$T" && cmd_checkpoint_gate --product bundle )" "rules r1 replayed with an unsafe miss on widget#1" || { rm -rf "$T"; return 1; }
+  assert_contains "$( cd "$T" && cmd_checkpoint_replay )" "bundle: no replay due" || { rm -rf "$T"; return 1; }
+  rm -rf "$T"
+}
+
+# A FLOOR THAT HAS NOT FIRED IN 90 DAYS IS REPORTED AS POSSIBLY DEAD (a4),
+# once the record covers 90 days: before that nothing is called dead.
+test_gate_reports_a_floor_not_fired_in_90_days_as_possibly_dead() {
+  _gt_ws
+  _gt_call 1 ask $((40 * 24)) ship-infra
+  local f
+  f="$(_gt | jq -c .floors)"
+  assert_eq "$(jq -r '"\(.judged) \(.possibly_dead | length) \(.fired | join(","))"' <<<"$f")" "false 0 ship-infra" || { rm -rf "$T"; return 1; }
+  assert_contains "$( cd "$T" && cmd_checkpoint_gate --product bundle )" \
+    "Possibly dead floors: reported once the record covers 90 days (it covers 40 days)" || { rm -rf "$T"; return 1; }
+  _gt_call 2 ask $((100 * 24)) access-auth   # the record now covers 100 days; access-auth last fired then
+  f="$(_gt | jq -c .floors)"
+  jq -e '.judged and (.possibly_dead | index("access-auth")) and (.possibly_dead | index("money-charge"))
+    and (.possibly_dead | index("ship-infra") | not) and .last_fired["access-auth"] != null' <<<"$f" >/dev/null \
+    || { echo "$f"; rm -rf "$T"; return 1; }
+  assert_contains "$( cd "$T" && cmd_checkpoint_gate --product bundle )" "Possibly dead floors: money-charge, money-pricing" || { rm -rf "$T"; return 1; }
+  rm -rf "$T"
+}
+
+# A REPLAY UNDER THE SAME RULES REMAKES EACH CALL: decide() over what the
+# record keeps (seen_of) gives back the call, score, band, floors, points,
+# process signals, T0 mode and reasons evaluate() made - so a replay under
+# new rules starts from exactly what was seen.
+test_replay_under_the_installed_rules_remakes_each_recorded_call() {
+  local recs
+  recs="$(
+    _ck_eval "$(_ck_new src/billing/charge.ts 'stripe.charges.create({})')"
+    _ck_eval "$(_ck_new web/checkout/Page.tsx 'export const x = 1;')"
+    _ck_eval "$(_ck_new src/a.ts 'x')" '{"changes_rounds": 3, "gate_failures": 4, "review_rounds": 3, "author_kind": "other", "author": "bot"}'
+    _ck_eval "$(_ck_new src/b.ts 'y')" '{"checks": "red", "approval": "changes", "qa": "changes"}'
+    _ck_eval "$(_ck_new src/payroll/run.ts 'z')" '{}' '{"sensitive": ["src/payroll/**"]}'
+    _ck_eval "$(_ck_new ops/litestream.yml 'litestream: {}')" '{"afk": true}'
+    _ck_eval "$(_ck_mod src/c.ts '-a' '+b')" '{"reverted_files": ["src/c.ts"]}')"
+  assert_eq "$(jq -r .call <<<"$recs" | sort | uniq -c | awk '{print $2 "=" $1}' | paste -sd' ')" "ask=5 block=1 land=1" || return 1
+  python3 -c '
+import json, sys
+sys.path.insert(0, sys.argv[1])
+import checkpoint
+bad = 0
+for line in sys.stdin:
+    rec = json.loads(line)
+    made = checkpoint.decide(checkpoint.seen_of(rec))
+    for k in ("rules", "call", "score", "band", "floors", "points", "process", "t0", "reasons"):
+        if made[k] != rec[k]:
+            print("%s: recorded %s, remade %s" % (k, json.dumps(rec[k]), json.dumps(made[k])))
+            bad += 1
+sys.exit(1 if bad else 0)' "$CEL_ROOT/tools/checkpoint" <<<"$recs"
 }
