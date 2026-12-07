@@ -118,7 +118,7 @@ test_dash_app_keyboard_walk_and_both_schemes_in_a_real_browser() {
     "ArrowDown -> a Runs @ /?ws=alpha",
     "ArrowDown -> a Decisions @ /?ws=alpha",
     "Enter -> h1 Decisions @ /decisions?ws=alpha",
-    "Shift+Tab -> a Risk checkpoint @ /decisions?ws=alpha",
+    "Shift+Tab -> a Talk @ /decisions?ws=alpha",
     "Home -> a Factory @ /decisions?ws=alpha",
     "Enter -> h1 Factory @ /?ws=alpha",
     "Tab -> a See what needs you @ /?ws=alpha",
