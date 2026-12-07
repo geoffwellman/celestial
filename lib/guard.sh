@@ -1160,13 +1160,84 @@ _GUARD_SANDBOX_DENY='deny sandbox receipts, the spend ledger and the sandbox uni
 # the refused `--via`/`--answer-id` are refused to every agent here too.
 _guard_bridge_dir() { printf '%s/cel/decide-bridge' "${XDG_DATA_HOME:-$HOME/.local/share}"; }
 _guard_names_bridge_state() { # <command-or-path> - the literal spelling
-  [[ "$1" =~ (^|/)cel/decide-bridge([^A-Za-z0-9_.-]|$) ]] && return 0
+  # a "test file" that is a folder - gone into or read through - is a link
+  [[ "$1" == *decide-bridge.test.sh/* ]] && return 0
+  local re='(^|[;&|({[:space:]])(cd|pushd)[[:space:]]+([^;&|]*[[:space:]])?[^;&|[:space:]]*decide-bridge\.test\.sh'
+  [[ "$1" =~ $re ]] && return 0
+  _guard_unname_bridge_test "$1"; local c="$_GUB"
+  [[ "$c" =~ (^|/)cel/decide-bridge([^A-Za-z0-9_.-]|$) ]] && return 0
   # the folder's name as a path component of its own ("decide-bridge",
   # decide-bridge/token), not cel-decide-bridge.timer or decide-bridge.test.sh
-  local re='(^|[^A-Za-z0-9_-])decide-bridge(/|["'"'"'[:space:]),;]|$)'
-  [[ "$1" =~ $re ]] && return 0
+  re='(^|[^A-Za-z0-9_-])decide-bridge(/|["'"'"'[:space:]),;]|$)'
+  [[ "$c" =~ $re ]] && return 0
   # built from the data folder and pieces: "$XDG_DATA_HOME/cel/" + "decide" ...
-  [[ "$1" =~ (XDG_DATA_HOME|\.local/share|share/cel) ]] && [[ "$1" == *decide* ]] && [[ "$1" == *bridge* ]]
+  [[ "$c" =~ (XDG_DATA_HOME|\.local/share|share/cel) ]] && [[ "$c" == *decide* ]] && [[ "$c" == *bridge* ]]
+}
+# ITS TEST FILE IS NOT ITS STATE: tests/decide-bridge.test.sh keeps a bridge
+# folder of its own under a temporary XDG_DATA_HOME, and an agent - a
+# reviewer above all - runs and reads it like any other test. Its name is
+# unnamed before the rule above reads a line only on an allow-list: the path
+# tests/decide-bridge.test.sh run by bash or sh or read by a viewer (cat,
+# grep, head, tail, wc, less, sed -n Np), or that path or the bare name
+# given to tests/run.sh; and only when nothing on the line could make its
+# words into anything else - no pipe into anything but a viewer, no
+# redirection but to /dev/null or another fd, no lone &, no $(...), `...`,
+# $_ or ${...} beyond ${NAME}, no cd, ln, eval, source, exec, xargs, env, no
+# loop or subshell. Any other line is judged as written; a loop over the
+# bridge's name is not run here (bash tests/run.sh decide-bridge.test.sh is).
+_GUARD_BRIDGE_VIEWERS=' cat grep head tail wc less sed '
+_guard_bridge_test_word() { # <word> <bare name allowed: 0|1> -> 0 when it is the test file's path
+  local w="${1//[\"\']/}"
+  [ "$2" = 1 ] && [ "$w" = decide-bridge.test.sh ] && return 0
+  [[ "$w" != *..* && "$w" =~ ^([^\$\`*?\[{]*/)?tests/decide-bridge\.test\.sh$ ]]
+}
+_guard_unname_bridge_test() { # <command> -> _GUB: it with the bridge's test file unnamed
+  local c="$1" s re seg cmd i n named ok runsh
+  local -a w
+  _GUB="$c"
+  [[ "$c" == *decide-bridge.test.sh* ]] || return 0
+  s="$c"
+  re='[0-9]*>&[0-9]'; while [[ "$s" =~ $re ]]; do s="${s/"${BASH_REMATCH[0]}"/ }"; done
+  re='[&0-9]?>[[:space:]]*/dev/null([[:space:];|]|$)'; while [[ "$s" =~ $re ]]; do s="${s/"${BASH_REMATCH[0]}"/ ${BASH_REMATCH[1]}}"; done
+  s="${s//&&/ }"
+  [[ "$s" == *[\<\>\&\`]* || "$s" == *'$('* || "$s" == *'$_'* ]] && return 0
+  re='\$\{([^A-Za-z_]|[A-Za-z_][A-Za-z0-9_]*[^A-Za-z0-9_}])'; [[ "$s" =~ $re ]] && return 0
+  s="${c//&&/$'\n'}"; s="${s//||/$'\n'}"; s="${s//;/$'\n'}"; s="${s//|/$'\n'|}"
+  while IFS= read -r seg || [ -n "$seg" ]; do
+    ok=0; named=0; runsh=0
+    [[ "$seg" == '|'* ]] && seg="${seg:1}" && ok=v
+    read -ra w <<<"$seg"
+    for ((i = 0; i < ${#w[@]}; i++)); do [[ "${w[i]}" == *decide-bridge.test.sh* ]] && named=$((named + 1)); done
+    i=0; while [ "$i" -lt "${#w[@]}" ] && [[ "${w[i]}" =~ ^[A-Za-z_][A-Za-z0-9_]*= ]]; do i=$((i + 1)); done
+    [ "$i" -lt "${#w[@]}" ] || { [ "$named" = 0 ] || return 0; continue; }
+    cmd="${w[i]//[\"\']/}"
+    case "$cmd" in
+      cd|pushd|popd|ln|eval|source|.|exec|xargs|command|builtin|env|nohup|setsid|time|sudo|for|while|until|do|then|else|if|select|case|function|'('*|'{'*) return 0 ;;
+    esac
+    if [[ "$cmd" =~ (^|/)tests/run\.sh$ ]]; then runsh=1; i=$((i + 1))
+    elif [ "$ok" != v ] && { [ "$cmd" = bash ] || [ "$cmd" = sh ]; }; then
+      i=$((i + 1)); while [ "$i" -lt "${#w[@]}" ] && [[ "${w[i]}" =~ ^-[A-Za-z]+$ && "${w[i]}" != *c* ]]; do i=$((i + 1)); done
+      if [ "$i" -lt "${#w[@]}" ] && [[ "${w[i]//[\"\']/}" =~ (^|/)tests/run\.sh$ ]]; then runsh=1; i=$((i + 1))
+      elif [ "$i" -lt "${#w[@]}" ] && _guard_bridge_test_word "${w[i]}" 0 && [ "$((i + 1))" = "${#w[@]}" ]; then named=$((named - 1)); i="${#w[@]}"
+      else return 0; fi
+    elif [[ "$_GUARD_BRIDGE_VIEWERS" == *" $cmd "* ]]; then
+      ok=v; i=$((i + 1)); n=0
+      if [ "$cmd" = sed ]; then
+        for ((; i < ${#w[@]}; i++)); do
+          case "${w[i]}" in -n) ;; -*) return 0 ;;
+            *) if [ "$n" = 0 ]; then [[ "${w[i]//[\"\']/}" =~ ^[0-9]+(,[0-9]+|,\$)?p$ ]] || return 0; n=1
+               else _guard_bridge_test_word "${w[i]}" 0 && named=$((named - 1)); fi ;; esac
+        done
+        [[ " ${w[*]} " == *' -n '* ]] || return 0
+      fi
+    elif [ "$ok" = v ]; then return 0
+    else runsh=x
+    fi
+    # a name only counts as consumed where tests/run.sh or a viewer takes it
+    [ "$runsh" = x ] || for ((; i < ${#w[@]}; i++)); do _guard_bridge_test_word "${w[i]}" "$runsh" && named=$((named - 1)); done
+    [ "$named" = 0 ] || return 0
+  done <<<"$s"
+  _GUB="${c//decide-bridge.test.sh/x.test.sh}"
 }
 _guard_bridge_path() { # <absolute path> -> 0 when it is the bridge's folder or in it
   local d; d="$(_guard_bridge_dir)"
