@@ -32,3 +32,7 @@ export const underSuite = () => {
   }
   return false;
 };
+
+// The port a server listens on: a configured 0 (whatever the kernel hands out)
+// stays 0 only under the suite; anywhere else 0 is unset, the fallback.
+export const listenPort = (configured, fallback) => (configured === 0 && underSuite() ? 0 : configured || fallback);

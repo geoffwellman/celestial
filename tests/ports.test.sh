@@ -17,22 +17,37 @@ test_port_reserve_refuses_a_low_ephemeral_range() {
   rm -rf "$T"
 }
 
-# Port 0 is a test seam: outside this checkout's tests/run.sh (here: a server
+# Port 0 is a test seam. Outside this checkout's tests/run.sh (here: a process
 # orphaned away from it, so no ancestor is the suite) the dashboard's port 0
-# still means 7770 and the pages server refuses CEL_PAGES_PORT=0.
+# resolves to 7770 and the pages server refuses CEL_PAGES_PORT=0; under it 0
+# stays 0. Nothing here listens on a real port: the dashboard's rule is asked
+# of listenPort (tools/under-suite.mjs), the function server.mjs binds by, and
+# the pages server refuses before it listens. Every process started here is
+# stopped however the test ends.
+_p0_down() {
+  local f p
+  for f in "$P0/"*.pid; do
+    [ -e "$f" ] || continue; p="$(cat "$f")"
+    # only if it is still this test's process, never a pid reused since
+    tr '\0' ' ' <"/proc/$p/cmdline" 2>/dev/null | grep -qF "$CEL_ROOT/tools/" && kill -KILL "$p" 2>/dev/null
+  done
+  rm -rf "$P0"; trap - EXIT
+}
+_p0_orphan() { # <name> <cmd...>: runs with no suite ancestor; waits for it to exit
+  local name="$1"; shift
+  ( "$@" >"$P0/$name.out" 2>&1 & echo $! >"$P0/$name.pid" )
+  # no time cap: the suite's per-test timeout bounds it, and the EXIT trap kills it
+  while kill -0 "$(cat "$P0/$name.pid")" 2>/dev/null; do sleep 0.1; done
+}
 test_port_0_is_honoured_only_under_the_suite() {
-  local T i; T="$(mktemp -d)"; mkdir -p "$T/home"
-  ( HOME="$T/home" CEL_REGISTRY="$T/none.yaml" CEL_INBOX_DIR="$T/inbox" \
-    CEL_DASH_CONFIG='{"name":"x","wsdir":"'"$T"'","host":"127.0.0.1","port":0,"repos":[],"services":[]}' \
-    node "$CEL_ROOT/tools/dash/server.mjs" >"$T/dash.log" 2>&1 & echo $! >"$T/dash.pid" )
-  ( CEL_PAGES_ROOT="$T" CEL_PAGES_PORT=0 CEL_PAGES_HOST=127.0.0.1 \
-    node "$CEL_ROOT/tools/pages/server.mjs" >"$T/pages.log" 2>&1 & echo $! >"$T/pages.pid" )
-  for i in $(seq 1 200); do grep -q '7770' "$T/dash.log" 2>/dev/null && break; sleep 0.1; done
-  for i in $(seq 1 200); do kill -0 "$(cat "$T/pages.pid")" 2>/dev/null || break; sleep 0.1; done
-  kill "$(cat "$T/dash.pid")" "$(cat "$T/pages.pid")" 2>/dev/null || true
-  assert_contains "$(cat "$T/dash.log")" "127.0.0.1:7770" || { rm -rf "$T"; return 1; }
-  assert_contains "$(cat "$T/pages.log")" "CEL_PAGES_PORT=0 is a test seam, refused" || { rm -rf "$T"; return 1; }
-  rm -rf "$T"
+  P0="$(mktemp -d)"; trap '_p0_down' EXIT
+  local probe="import { listenPort } from '$CEL_ROOT/tools/under-suite.mjs'; console.log(listenPort(0, 7770), listenPort(4321, 7770))"
+  _p0_orphan dash node --input-type=module -e "$probe"
+  assert_eq "$(cat "$P0/dash.out")" "7770 4321" || { _p0_down; return 1; }
+  assert_eq "$(node --input-type=module -e "$probe")" "0 4321" || { _p0_down; return 1; }
+  _p0_orphan pages env CEL_PAGES_ROOT="$P0" CEL_PAGES_PORT=0 CEL_PAGES_HOST=127.0.0.1 node "$CEL_ROOT/tools/pages/server.mjs"
+  assert_contains "$(cat "$P0/pages.out")" "CEL_PAGES_PORT=0 is a test seam, refused" || { _p0_down; return 1; }
+  _p0_down
 }
 
 # Two test files' worth of servers, started over and over at the same time,

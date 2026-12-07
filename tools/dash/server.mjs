@@ -20,7 +20,7 @@ import { homedir } from 'node:os';
 import { fileURLToPath } from 'node:url';
 
 import { controlSecurity, internalError } from '../http-security.mjs';
-import { underSuite } from '../under-suite.mjs';
+import { listenPort } from '../under-suite.mjs';
 import { createV2 } from './v2.mjs';
 import { store } from './store.mjs';
 import { createCached } from './cached.mjs';
@@ -51,8 +51,9 @@ const secure = (port) => controlSecurity({
   trustedOrigins: process.env.CEL_DASH_TRUSTED_ORIGINS,
   csrfToken: process.env.CEL_DASH_CSRF_TOKEN,
 });
-const ANY_PORT = cfg.port === 0 && underSuite();
-let security = ANY_PORT ? null : secure(cfg.port || 7770);
+const PORT = listenPort(cfg.port, 7770);
+const ANY_PORT = PORT === 0;
+let security = ANY_PORT ? null : secure(PORT);
 // files the classic page loads by name; anything else under / is not served
 const STATIC_FILES = new Set(['/decisions.js', '/decisions.css', '/v2.js', '/v2.css']);
 // THE APP (tools/dash/app): the factory screens on UI SDK. Vite builds it into
@@ -965,7 +966,7 @@ server.on('upgrade', async (req, socket, head) => {
   socket.on('error', () => up.destroy());
 });
 
-server.listen(ANY_PORT ? 0 : cfg.port || 7770, cfg.host || '127.0.0.1', () => {
+server.listen(PORT, cfg.host || '127.0.0.1', () => {
   const a = server.address();
   if (ANY_PORT) { cfg.port = a.port; security = secure(a.port); }
   console.log(`cel dash: ${WORKSPACES.map((w) => w.name).join(', ')} on http://${a.address}:${a.port}`);
