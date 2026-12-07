@@ -9,20 +9,63 @@
 //!
 //! The decision is [`verdict`]; everything else here is what is said about it.
 //! Through the bridge, because the rules live in other bash: the box's numbers
-//! and their wording (`mem_box`, `mem_human`), the /proc walk and its sums
-//! (`mem_tree_snapshot`, `mem_tree_rss_mb`), the servers' own attribution
+//! and their wording (`mem_box`, `mem_human`), the servers' own attribution
 //! (`serve_list_json`, `serve_adopt_json`), the orphans (`orphans_list`,
 //! `orphans_totals`), the box guard's pressure line and its sentence
 //! (`boxguard_pressure`, `boxguard_top_trees`, `boxguard_warning_text`), and
 //! the registry and products (`registry_names`, `registry_path`,
 //! `ws_product_names`). What gc's last reviewer pass stopped is its file
-//! ([`cel_gc::idle_stop_last`]).
+//! ([`cel_gc::idle_stop_last`]). The trees are summed here, with the one
+//! per-process measurement the restart step uses too ([`Proc::mem_kib`]),
+//! as lib/memory.sh's walk sums them.
 
 use super::{done, orch_dir, read_fields, tsv_rows, Step};
 use crate::say::{err, warn};
 use crate::{End, Tick};
 use cel_format::json::{self, Value};
+use cel_proc::procfs::{euid, Proc};
 use std::path::Path;
+
+/// The /proc the memory steps read: `CEL_PROC`, as lib/memory.sh reads it.
+pub(crate) fn mem_proc() -> Proc {
+    Proc::new(
+        std::env::var("CEL_PROC")
+            .ok()
+            .filter(|v| !v.is_empty())
+            .unwrap_or_else(|| "/proc".into()),
+    )
+}
+
+/// THE CWD IS THE HANDLE (lib/memory.sh `mem_tree_list`): every process of
+/// this user with a readable cwd, and what it costs in KiB. One walk serves
+/// every tree the step sums.
+fn cwd_kib(p: &Proc) -> Vec<(u64, String)> {
+    p.pids_of(euid())
+        .unwrap_or_default()
+        .into_iter()
+        .filter_map(|pid| {
+            let cwd = p.cwd(pid).filter(|c| !c.is_empty())?;
+            Some((p.mem_kib(pid)?, cwd))
+        })
+        .collect()
+}
+
+/// `mem_tree_sum <dir>`: whole megabytes of the processes in the directory or
+/// under it - `$2 == d` or under `d/`, never a bare prefix (`ABC-4` is not
+/// `ABC-49-slug`).
+fn tree_mb(snap: &[(u64, String)], dir: &str) -> i64 {
+    let d = dir.strip_suffix('/').unwrap_or(dir);
+    if d.is_empty() {
+        return 0;
+    }
+    let under = format!("{d}/");
+    let kb: u64 = snap
+        .iter()
+        .filter(|(_, c)| c == d || c.starts_with(&under))
+        .map(|(k, _)| k)
+        .sum();
+    (kb / 1024) as i64
+}
 
 /// What the box's memory says this tick: the step's whole decision.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -67,9 +110,6 @@ fn run_(t: &mut Tick) -> Step<()> {
     if v == Verdict::Unmeasured {
         return Ok(());
     }
-    if let Err(e) = t.b.run(&["mem_tree_snapshot"]) {
-        return Err(crate::bridged(Err(e)));
-    }
     match v {
         Verdict::Low => low(t, total, avail)?,
         Verdict::Recovered => {
@@ -85,9 +125,6 @@ fn run_(t: &mut Tick) -> Step<()> {
         Verdict::Holding | Verdict::Unmeasured => {}
     }
     pressure(t)?;
-    if let Err(e) = t.b.run(&["mem_tree_snapshot_clear"]) {
-        return Err(crate::bridged(Err(e)));
-    }
     Ok(())
 }
 
@@ -182,6 +219,7 @@ fn low(t: &mut Tick, total: i64, avail: i64) -> Step<()> {
 /// owns them, and they can be the true answer to "what holds the memory".
 fn trees(t: &mut Tick) -> Step<Vec<(String, i64)>> {
     let mut rows: Vec<(String, i64)> = Vec::new();
+    let snap = cwd_kib(&mem_proc());
     for ws in t.registry_names()? {
         let Some(wsdir) = t.registry_path(&ws)? else {
             continue;
@@ -194,11 +232,9 @@ fn trees(t: &mut Tick) -> Step<Vec<(String, i64)>> {
             if !Path::new(&d).is_dir() {
                 continue;
             }
-            let mb = t.ask(&["mem_tree_rss_mb", &d])?.out;
-            if let Ok(mb) = mb.parse::<i64>() {
-                if mb > 0 {
-                    rows.push((format!("{p}-orch"), mb));
-                }
+            let mb = tree_mb(&snap, &d);
+            if mb > 0 {
+                rows.push((format!("{p}-orch"), mb));
             }
         }
     }
@@ -329,5 +365,54 @@ mod tests {
         assert_eq!(paste_comma_space(&l(&["a", "b", "c", "d"])), "a,b c,d");
         assert_eq!(paste_comma_space(&l(&["a"])), "a");
         assert_eq!(paste_comma_space(&[]), "");
+    }
+}
+
+#[cfg(test)]
+mod tree_tests {
+    use super::*;
+    use std::fs;
+
+    /// A process of this user in the fixture /proc: its cwd, and its PSS
+    /// (smaps_rollup) or, when `pss` is None, only its RSS.
+    fn proc(root: &Path, pid: u32, cwd: &str, pss: Option<u64>, rss: u64) {
+        let d = root.join(pid.to_string());
+        fs::create_dir_all(&d).unwrap();
+        let u = euid();
+        fs::write(
+            d.join("status"),
+            format!("Uid:\t{u}\t{u}\t{u}\t{u}\nVmRSS:\t{rss} kB\n"),
+        )
+        .unwrap();
+        if let Some(p) = pss {
+            fs::write(
+                d.join("smaps_rollup"),
+                format!("Rss:\t{rss} kB\nPss:\t{p} kB\n"),
+            )
+            .unwrap();
+        }
+        std::os::unix::fs::symlink(cwd, d.join("cwd")).unwrap();
+    }
+
+    // A tree costs the PSS of every process in the directory or under it (RSS
+    // where PSS is unreadable), in whole megabytes; `/w/ABC-4` is not
+    // `/w/ABC-49-slug`, and a process with no measurement or cwd is no cost.
+    #[test]
+    fn a_tree_is_the_pss_of_its_directorys_processes() {
+        let root = std::env::temp_dir().join(format!("cel-steward-mem-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&root);
+        fs::create_dir_all(&root).unwrap();
+        proc(&root, 10, "/w/ABC-4", Some(512 * 1024), 900 * 1024);
+        proc(&root, 11, "/w/ABC-4/web", None, 300 * 1024);
+        proc(&root, 12, "/w/ABC-49-slug", Some(4096 * 1024), 4096 * 1024);
+        fs::create_dir_all(root.join("13")).unwrap();
+        std::os::unix::fs::symlink("/w/ABC-4", root.join("13/cwd")).unwrap();
+        let snap = cwd_kib(&Proc::new(&root));
+        assert_eq!(tree_mb(&snap, "/w/ABC-4"), 812);
+        assert_eq!(tree_mb(&snap, "/w/ABC-4/"), 812);
+        assert_eq!(tree_mb(&snap, "/w/ABC-49-slug"), 4096);
+        assert_eq!(tree_mb(&snap, "/w/ABC"), 0);
+        assert_eq!(tree_mb(&snap, ""), 0);
+        fs::remove_dir_all(root).unwrap();
     }
 }

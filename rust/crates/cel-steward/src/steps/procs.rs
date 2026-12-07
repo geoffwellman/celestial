@@ -10,8 +10,9 @@
 //! (`_serve_pid_start_in`), who owns a directory (`_serve_owner_preload`,
 //! `_serve_dir_owner`), a mailbox name (`_inbox_sanitise`), a Java process's
 //! main class (`_serve_build_daemon_class`) and the registry. The /proc reads
-//! are native, under the root the bash read (`CEL_SERVE_PROC_ROOT`, else
-//! /proc; the orphan servers' bash asked pgrep and ps, so the real /proc).
+//! are native, and of the REAL /proc: these steps kill what they find, so a
+//! fixture tree (`CEL_SERVE_PROC_ROOT`) is honoured only under this
+//! checkout's own suite ([`proc_root`]).
 
 use super::{done, read_fields, tsv_rows, Step};
 use crate::say::warn;
@@ -38,11 +39,25 @@ fn term(pid: &str) -> bool {
         .is_ok_and(|p| p > 0 && unsafe { kill(p, 15) } == 0)
 }
 
-/// CEL_SERVE_PROC_ROOT, else /proc.
+/// THE /proc THESE STEPS READ IS THE KERNEL'S. They kill what they find
+/// there, so a fixture tree (`CEL_SERVE_PROC_ROOT`) is a test seam: honoured
+/// only under this checkout's own suite (decided by ancestry, never by a
+/// variable). Anywhere else the variable - left over in a shell, or set by
+/// an agent - changes nothing.
 fn proc_root() -> PathBuf {
-    std::env::var_os("CEL_SERVE_PROC_ROOT")
-        .filter(|p| !p.is_empty())
-        .map_or_else(|| PathBuf::from("/proc"), PathBuf::from)
+    proc_root_of(
+        std::env::var_os("CEL_SERVE_PROC_ROOT"),
+        cel_inbox::under_suite,
+    )
+}
+
+/// The root for a `CEL_SERVE_PROC_ROOT` value; `suite` is asked only when one
+/// is set.
+fn proc_root_of(var: Option<std::ffi::OsString>, suite: impl FnOnce() -> bool) -> PathBuf {
+    match var.filter(|p| !p.is_empty()) {
+        Some(p) if suite() => PathBuf::from(p),
+        _ => PathBuf::from("/proc"),
+    }
 }
 
 /// `readlink -f <path>`, empty when it fails.
@@ -924,6 +939,27 @@ fn report(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    // These steps kill what they find: a fixture /proc is the suite's alone.
+    // Outside it CEL_SERVE_PROC_ROOT changes nothing - the orphan servers
+    // are looked for, and reaped, in the kernel's /proc.
+    #[test]
+    fn a_fixture_proc_counts_only_under_the_suite() {
+        let fx = || Some(std::ffi::OsString::from("/tmp/fixture-proc"));
+        assert_eq!(proc_root_of(fx(), || false), PathBuf::from("/proc"));
+        assert_eq!(
+            proc_root_of(fx(), || true),
+            PathBuf::from("/tmp/fixture-proc")
+        );
+        assert_eq!(
+            proc_root_of(Some("".into()), || true),
+            PathBuf::from("/proc")
+        );
+        assert_eq!(
+            proc_root_of(None, || unreachable!("asked without a fixture")),
+            PathBuf::from("/proc")
+        );
+    }
 
     #[test]
     fn the_size_comes_off_the_shortest_tail() {

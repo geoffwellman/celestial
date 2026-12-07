@@ -22,6 +22,8 @@ _CEL_SERVE=1
 . "${BASH_SOURCE[0]%/*}/boxguard.sh"
 # shellcheck source=lib/identity.sh
 . "${BASH_SOURCE[0]%/*}/identity.sh"
+# shellcheck source=lib/services.sh
+. "${BASH_SOURCE[0]%/*}/services.sh"   # svc_cel_units, svc_box_cmds: the plane's own services
 
 _serve_state() { printf '%s' "${CEL_SERVE_STATE:-${XDG_DATA_HOME:-$HOME/.local/share}/cel/servers}"; }
 _serve_systemctl() { "${CEL_SERVE_SYSTEMCTL:-systemctl}" --user "$@"; }
@@ -397,21 +399,63 @@ _serve_adopt_rows() {
   done < <(_serve_systemctl list-units --type=service --state=running --plain --no-legend 2>/dev/null | awk '{print $1}')
 }
 
-# CELESTIAL'S OWN UNITS: the user services cel installs and runs as the plane.
-# One by name is the plane only when systemd loaded it from the unit file cel
-# writes for it (its FragmentPath), never by the name alone: anything can
-# `systemd-run --user --unit=cel-x` a dev server.
-_SERVE_CEL_UNITS=(cel-sandbox-proxy cel-sandbox-lifecycle cel-dash cel-pages cel-pages-public
-  cel-auth-gateway cel-gateway-lan cel-steward)
+# CELESTIAL'S OWN UNITS: the user services cel installs and runs as the plane,
+# and the box services it declares (lib/services.sh svc_cel_units). One by
+# name is the plane only when systemd loaded it from the unit file cel writes
+# for it (its FragmentPath), never by the name alone: anything can
+# `systemd-run --user --unit=cel-x` a dev server. The names are read once per
+# scan (serve_adopt_json scopes the memo).
+_SERVE_OWN_READ=''
+_SERVE_OWN_UNITS=()
+_SERVE_OWN_CMDS=()
+_serve_own_load() {
+  [ -n "$_SERVE_OWN_READ" ] && return 0
+  mapfile -t _SERVE_OWN_UNITS < <(svc_cel_units)
+  mapfile -t _SERVE_OWN_CMDS < <(svc_box_cmds)
+  _SERVE_OWN_READ=1
+}
 _serve_cel_own_unit() { # <unit> -> 0 when it is one of cel's own, loaded from cel's unit file
   local u="${1%.service}" n
-  for n in "${_SERVE_CEL_UNITS[@]}"; do
+  _serve_own_load
+  for n in "${_SERVE_OWN_UNITS[@]}"; do
     [ "$u" = "$n" ] || continue
     [ "$(_serve_systemctl show "$u.service" -p FragmentPath --value 2>/dev/null)" \
       = "${CEL_SYSTEMD_DIR:-$HOME/.config/systemd/user}/$u.service" ]
     return
   done
   return 1
+}
+# A box service run outside a unit (in its pane) is known by its command: the
+# whole command line services.d declares for it, not a word of it.
+_serve_box_service_cmd() { # <command> -> 0 when it is a declared box service's
+  local c="${1%"${1##*[![:space:]]}"}" d
+  _serve_own_load
+  for d in "${_SERVE_OWN_CMDS[@]}"; do [ "$c" = "$d" ] && return 0; done
+  return 1
+}
+
+# THE REX SERVER hosts every agent's session and listens on the tailnet for its
+# clients (`--extra-listen tailnet://:7878`). It runs in whatever directory it
+# was started from, so its directory says nothing; it is the box's, never a
+# preview. Known by what it is: the rex binary running `server run` or `server
+# start`, or the pid `rex server status` names - asked once per scan, never
+# starting a server (and, under the suite, only of a fake rex). Anything else
+# named rex is judged like any other process.
+_SERVE_REX_PID=''
+_serve_rex_server() { # <pid> <command>
+  local a0 a1 a2 rex="${CEL_REX_BIN:-rex}"
+  read -r a0 a1 a2 _ <<<"$2"
+  if [ "${a0##*/}" = rex ] && [ "$a1" = server ]; then
+    case "$a2" in run|start) return 0 ;; esac
+  fi
+  if [ -z "$_SERVE_REX_PID" ]; then
+    _SERVE_REX_PID=-
+    if [ -z "${CEL_SUITE_FENCE:-}" ] || [ -n "${CEL_REX_BIN:-}" ] && cel_suite_fence "$rex"; then
+      _SERVE_REX_PID="$(timeout 5 "$rex" --autostart=false server status --json 2>/dev/null | jq -r '.pid // empty' 2>/dev/null || true)"
+      [[ "$_SERVE_REX_PID" =~ ^[1-9][0-9]*$ ]] || _SERVE_REX_PID=-
+    fi
+  fi
+  [ "$1" = "$_SERVE_REX_PID" ]
 }
 
 _serve_cgroup_is_ledgered_unit() { # <cgroup-path> <unit...>
@@ -455,6 +499,10 @@ _serve_pid_unit() { # <pid> -> unit name, or status 1
 #     would not offer (hermes-gateway, cel-dash, ...): services are judged as
 #     units, by name, never as loose pids;
 #   - owner-managed Hermes desktop SSH servers, by executable and NUL argv;
+#   - Celestial's own services and the Rex server, by what they are - one of
+#     the plane's units, a declared box service's command, the rex server
+#     (_serve_cel_own_unit, _serve_box_service_cmd, _serve_rex_server) -
+#     never by the port: a `cel` or `node` that is none of them is judged;
 #   - anything whose command contains an entry of box config `serve.ignore`
 #     (comma-separated substrings) - the operator's own standing tools.
 _serve_ignored() { # <command> -> 0 when box config serve.ignore matches it
@@ -559,8 +607,10 @@ _serve_not_a_preview() { # <pid> <command> [port]
   local pid="$1" cmd="$2" cg unit exe proc="${CEL_SERVE_PROC_ROOT:-/proc}"
   _serve_agent_argv "$cmd" && return 0
   _serve_build_daemon "$pid" "$cmd" && return 0
+  _serve_box_service_cmd "$cmd" && return 0
   if [[ "$pid" =~ ^[1-9][0-9]*$ ]]; then
     _serve_agent_browser "$pid" "$cmd" "${3:-0}" && return 0
+    _serve_rex_server "$pid" "$cmd" && return 0
     exe="$(readlink "$proc/$pid/exe" 2>/dev/null || true)"
     _cel_hermes_desktop_server "$exe" "$proc/$pid/cmdline" && return 0
     cg="$(awk -F: '$1 == "0" {print $3; exit}' "$proc/$pid/cgroup" 2>/dev/null || true)"
@@ -663,6 +713,11 @@ serve_adopt_json() {
   local rows row pid unit id f kind start
   local -a ledger_units=() ledger_starts=()
   local -A ledger_pids=() ledger_names=() covered=()
+  # one read of the plane's own services and of the rex server's pid, for this
+  # scan (the classifiers below see these locals)
+  local _SERVE_OWN_READ='' _SERVE_REX_PID=''
+  local -a _SERVE_OWN_UNITS=() _SERVE_OWN_CMDS=()
+  _serve_own_load
   mapfile -t ledger_starts < <(_serve_ledgered_pid_starts)
   for f in "$(_serve_state)"/*.json; do
     [ -f "$f" ] || continue

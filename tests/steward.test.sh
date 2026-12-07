@@ -1023,7 +1023,8 @@ _stk_steps() { # <stderr file>
 }
 
 # Ticks never overlap. A tick that finds one running exits at once, with 0,
-# before it touches herdr, gc or anything else.
+# before it touches herdr, gc or anything else; a step asked for by hand
+# (`--step`) that finds one exits 75 (EX_TEMPFAIL) - it did nothing.
 test_steward_tick_exits_when_another_holds_the_lock() {
   local T; T="$(mktemp -d)"
   _stk_fixture
@@ -1036,6 +1037,10 @@ test_steward_tick_exits_when_another_holds_the_lock() {
   assert_contains "$out" "a tick is already running (pid $holder) - this one exits" || { rm -rf "$T"; return 1; }
   [ ! -e "$T/herdr.calls" ] || { echo "a locked-out tick still ran herdr"; rm -rf "$T"; return 1; }
   if printf '%s' "$out" | grep -q 'steward tick\|steward step'; then echo "a locked-out tick started: $out"; rm -rf "$T"; return 1; fi
+  assert_eq "$(cat "$CEL_STEWARD_LOCK")" "$holder" || { rm -rf "$T"; return 1; }
+  rc=0; out="$("$CEL_ROOT/bin/cel" steward --no-gc --step memory 2>&1)" || rc=$?
+  assert_eq "$rc" "75" || { echo "$out"; rm -rf "$T"; return 1; }
+  assert_contains "$out" "a tick is already running (pid $holder) - this one exits" || { rm -rf "$T"; return 1; }
   assert_eq "$(cat "$CEL_STEWARD_LOCK")" "$holder" || { rm -rf "$T"; return 1; }
   wait "$holder"
   # and a dead holder's claim is stale, not a wedge: the next tick runs, and

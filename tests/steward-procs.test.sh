@@ -43,6 +43,15 @@ _mb_box() { # <total-kb> <available-kb>
     > "$SP_FX/alpha/workspace.yaml"
   export CEL_MEMINFO="$SP_FX/meminfo" CEL_GC_IDLE_STOP_LAST="$SP_FX/gc-idle-stop-last.txt"
   _mb_mem "$1" "$2"
+  # The bundle orchestrator's tree: one process of 800M PSS in its directory,
+  # as the step sums it; the bash side of a parity case is told the same by
+  # its mem_tree_rss_mb stub.
+  export CEL_PROC="$SP_FX/proc"
+  local u; u="$(id -u)"
+  mkdir -p "$CEL_PROC/4100"
+  printf 'Name:\tomp\nUid:\t%s\t%s\t%s\t%s\nVmRSS:\t2097152 kB\n' "$u" "$u" "$u" "$u" > "$CEL_PROC/4100/status"
+  printf 'Rss:\t2097152 kB\nPss:\t819200 kB\n' > "$CEL_PROC/4100/smaps_rollup"
+  ln -s "$SP_FX/alpha/products/bundle" "$CEL_PROC/4100/cwd"
   cat > "$SP_STUBS" <<'EOF'
 mem_tree_snapshot() { :; }
 mem_tree_snapshot_clear() { :; }

@@ -79,6 +79,27 @@ svc_box_write() { # <name> <json-spec>
   chmod 600 "$f"
 }
 
+# --- Celestial's own services ------------------------------------------------
+#
+# THE PLANE'S OWN SERVICES ARE KNOWN BY WHAT THEY ARE, never by the port they
+# hold: a port is whatever someone bound. They are the user units cel installs
+# and runs - the A2A service, the sandbox proxy and lifecycle (lib/rt.sh), the
+# dashboard (lib/dash.sh), the pages servers (lib/pages.sh), the gateway and
+# its LAN transport (cel gateway install), the decide bridge (lib/install.sh)
+# and the steward - and the box services declared above (services.d), by
+# their names and their commands. Every view that asks "is this a server
+# somebody should own?" (lib/serve.sh: the unledgered report, `cel serve
+# adopt`) asks this; anything else named `cel`, or `node`, is not one of them.
+SVC_CEL_UNITS=(cel-a2a cel-sandbox-proxy cel-sandbox-lifecycle cel-dash cel-pages cel-pages-public
+  cel-auth-gateway cel-gateway-lan cel-decide-bridge cel-steward)
+svc_cel_units() { # -> the plane's own unit names, then the box services', one per line
+  printf '%s\n' "${SVC_CEL_UNITS[@]}"
+  _svc_box | jq -r '.name // empty' 2>/dev/null || true
+}
+svc_box_cmds() { # -> each box service's declared command, one per line
+  _svc_box | jq -r '.cmd // "" | select(. != "")' 2>/dev/null || true
+}
+
 # A PORT IS THE HANDLE. Everything below - listening, health, the proxy path,
 # the row an operator clicks - keys off the port in the declared url, so a url
 # without one (http://host/path) is taken as the scheme's default rather than

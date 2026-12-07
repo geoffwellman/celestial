@@ -42,7 +42,9 @@ pub enum Claim {
     /// The file could not be opened: the tick runs unclaimed, as it did.
     Unclaimed,
     /// Another tick holds it, or its lock could not be had: the message to
-    /// print, and this tick exits 0.
+    /// print. The tick exits 0 - a timer's tick refused is no failure - but a
+    /// step asked for by hand (`--step`) exits 75 (EX_TEMPFAIL): it did
+    /// nothing.
     Refused(String),
 }
 
