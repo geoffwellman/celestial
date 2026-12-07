@@ -218,11 +218,23 @@ mod tests {
         let runner = root.join("tests/run.sh");
         std::fs::write(&runner, "\"$@\"\nexit $?\n").unwrap();
         let exe = std::env::current_exe().unwrap();
-        let child = ["--exact", "util::tests::print_clock", "--ignored", "--nocapture"];
+        let child = [
+            "--exact",
+            "util::tests::print_clock",
+            "--ignored",
+            "--nocapture",
+        ];
         let clock = |mut c: Command| -> (u64, u64) {
-            let out = c.env("CEL_ROOT", &root).env("CEL_SANDBOX_NOW", "1000").output().unwrap();
+            let out = c
+                .env("CEL_ROOT", &root)
+                .env("CEL_SANDBOX_NOW", "1000")
+                .output()
+                .unwrap();
             let text = String::from_utf8_lossy(&out.stdout).into_owned();
-            let line = text.lines().find_map(|l| l.strip_prefix("clock=")).unwrap_or_else(|| panic!("{text}"));
+            let line = text
+                .lines()
+                .find_map(|l| l.strip_prefix("clock="))
+                .unwrap_or_else(|| panic!("{text}"));
             let (s, ms) = line.split_once(' ').unwrap();
             (s.parse().unwrap(), ms.parse().unwrap())
         };
@@ -230,7 +242,10 @@ mod tests {
         under.arg(&runner).arg(&exe).args(child);
         let mut direct = Command::new(&exe);
         direct.args(child);
-        let real = SystemTime::now().duration_since(UNIX_EPOCH).unwrap().as_secs();
+        let real = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .unwrap()
+            .as_secs();
         let honoured = clock(under);
         let ignored = clock(direct);
         std::fs::remove_dir_all(&root).unwrap();
