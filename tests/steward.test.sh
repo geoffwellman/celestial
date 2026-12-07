@@ -1017,7 +1017,7 @@ _stk_fixture() {
 
 # Every step of the tick, in the tick's order (yaml_warm first, the fleet
 # cache warm-up last), less gc and box, which --no-gc skips.
-_STK_STEPS="yaml_warm rex_generation rex_upgrade rex_agents_down lane_duplicates agent_list sample held_prs_load review_sweep solo_sweep team_sweep clear_dead_panes root_unread afk_sweep blocked_agents mail_sweep page_feedback checkpoint_labels pipeline_runs update_check ready_tickets quota subscriptions orch_pool usage_pace memory mem_restart orphans services suite_lock servers orphan_servers orchestrators inbox_hooks sessions_note_roster stale_orchestrators serve_sweep preview_sweep unledgered_report build_daemons fleet_cache_warm"
+_STK_STEPS="yaml_warm rex_generation rex_upgrade rex_agents_down lane_duplicates agent_list sample held_prs_load review_sweep solo_sweep team_sweep clear_dead_panes root_unread afk_sweep blocked_agents mail_sweep page_feedback checkpoint_labels pipeline_runs update_check ready_tickets ci_runners quota subscriptions orch_pool usage_pace memory mem_restart orphans services suite_lock servers orphan_servers orchestrators inbox_hooks sessions_note_roster stale_orchestrators serve_sweep preview_sweep unledgered_report build_daemons fleet_cache_warm"
 
 # The names on a tick's `steward step <name> ...` lines, in order, one line.
 _stk_steps() { # <stderr file>
@@ -1095,7 +1095,7 @@ test_steward_tick_logs_each_step_on_stderr() {
   assert_eq "$(_stk_steps "$T/err")" "$(printf '%s\n' $_STK_STEPS | grep -vxE 'rex_upgrade|update_check' | paste -sd' ')" \
     || { cat "$T/err"; rm -rf "$T"; return 1; }
   local s
-  for s in checkpoint_labels:3600 ready_tickets:900 stale_orchestrators:1800 preview_sweep:1800 unledgered_report:1800; do
+  for s in checkpoint_labels:3600 ready_tickets:900 ci_runners:600 stale_orchestrators:1800 preview_sweep:1800 unledgered_report:1800; do
     grep -qxF "steward step ${s%%:*} skipped (runs every ${s#*:}s)" "$T/err" \
       || { echo "no skipped line for ${s%%:*}:"; cat "$T/err"; rm -rf "$T"; return 1; }
   done
