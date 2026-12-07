@@ -1583,6 +1583,24 @@ _guard_pipelines_write() { # <command> -> 0 when a piece writes to the pipelines
   _guard_shell_writes_to _guard_pipelines_target "$1"
 }
 
+# A RUN'S RECORD IS WRITTEN ONLY THROUGH CEL (docs/pipelines.md "Runs").
+# <ws>/.cel/runs/<product>/<id>/events.jsonl is a run's append-only log: its
+# steps, the fields each handed over, verdicts, costs and moves, from which
+# the run's state is derived. cel's own code appends to it (rust/crates/
+# cel-pipeline: one lock per run, every event checked against the run
+# first), so an agent's part reaches it only through a cel command; no agent
+# rewrites the record of its own work by hand. Every role's edit tools and a
+# shell command that writes there are refused, as for the checkpoint's
+# record; reading stays open to everyone (cel pipeline run show|list is the
+# way). Only the WORKSPACE's folder.
+_guard_runs_path() { _guard_ws_cel_path runs "$1"; }
+_GUARD_RUNS_DENY='deny a run'"'"'s record (<ws>/.cel/runs/) is append-only and written only through cel, never by hand - read it with cel pipeline run show|list'
+_guard_runs_target() { _guard_ws_cel_target runs "$@"; }
+_guard_runs_write() { # <command> -> 0 when a piece writes to the runs folder
+  [[ "$1" == *runs* || "$1" == *'*'* || "$1" == *'?'* || "$1" == *'['* ]] || return 1
+  _guard_shell_writes_to _guard_runs_target "$1"
+}
+
 # ANOTHER PROCESS'S ENVIRONMENT AND ARGV ARE NOT AN AGENT'S TO READ: a
 # service's environ or command line can carry what it was started with (a
 # token, a key). Any line naming /proc together with environ or cmdline is
@@ -2673,6 +2691,7 @@ guard_classify() { # <role> <command>
   if _guard_ws_local_write "$cmd"; then printf '%s' "$_GUARD_WS_LOCAL_DENY"; return 0; fi
   if _guard_checkpoint_write "$cmd"; then printf '%s' "$_GUARD_CHECKPOINT_DENY"; return 0; fi
   if _guard_pipelines_write "$cmd"; then printf '%s' "$_GUARD_PIPELINES_DENY"; return 0; fi
+  if _guard_runs_write "$cmd"; then printf '%s' "$_GUARD_RUNS_DENY"; return 0; fi
   local _bv; _bv="$(_guard_backlog_verb "$role" "$cmd")"
   if [ -n "$_bv" ]; then printf '%s' "$_bv"; return 0; fi
   if _guard_reads_proc_env "$raw"; then printf '%s' "$_GUARD_PROC_ENV_DENY"; return 0; fi
@@ -2842,6 +2861,7 @@ guard_classify_path() { # <role> <file_path>
   if _guard_path_reaches _guard_ws_local_path "$path"; then printf '%s' "$_GUARD_WS_LOCAL_DENY"; return 0; fi
   if _guard_path_reaches _guard_checkpoint_path "$path"; then printf '%s' "$_GUARD_CHECKPOINT_DENY"; return 0; fi
   if _guard_path_reaches _guard_pipelines_path "$path"; then printf '%s' "$_GUARD_PIPELINES_DENY"; return 0; fi
+  if _guard_path_reaches _guard_runs_path "$path"; then printf '%s' "$_GUARD_RUNS_DENY"; return 0; fi
   if [ "$role" = member ]; then _guard_member_path "$path"; return 0; fi
   if [ "$role" = lead ] || [ "${CEL_ROLE:-}" = lead ]; then _guard_lead_path "$path"; return 0; fi
   # Core writes its own notes and nothing else: it has no workspace, so every

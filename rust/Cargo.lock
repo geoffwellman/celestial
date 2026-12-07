@@ -105,6 +105,7 @@ dependencies = [
 name = "cel-pipeline"
 version = "0.0.0"
 dependencies = [
+ "cel-format",
  "serde_json",
 ]
 
