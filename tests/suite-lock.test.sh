@@ -599,3 +599,45 @@ test_the_runner_refuses_to_start_under_a_hook() {
   assert_contains "$out" "1 passed, 0 failed" || { rm -rf "$T"; return 1; }
   rm -rf "$T"
 }
+
+# ---- AH-261208: a runner that dies without a result -----------------------------
+# On 2026-12-08 a suite held the box-wide lock for 4h51m doing nothing: one
+# file's runner had died without writing its result, and the parallel scheduler
+# waited for that result 0.2s at a time, forever. A dead runner is a failed
+# file; the run reports it, finishes, and lets the lock go. Bounded here by
+# `timeout`, so the old runner fails this test instead of hanging it.
+test_a_runner_that_dies_without_a_result_fails_its_file_and_the_run_ends() {
+  _suite_fixture
+  rm -f "$T/tests/slow.test.sh"
+  # the test's parent is `timeout`; timeout's parent is this file's runner
+  printf 'test_kills_its_runner() { kill -KILL "$(awk '"'"'{print $4}'"'"' "/proc/$PPID/stat")"; sleep 1; }\n' \
+    > "$T/tests/dies.test.sh"
+  printf 'test_other_passes() { :; }\n' > "$T/tests/fine.test.sh"
+  local out rc=0 start elapsed
+  start="$(date +%s)"
+  out="$(CEL_TEST_JOBS=2 timeout -k 1 30 bash "$T/tests/run.sh" 2>&1)" || rc=$?
+  elapsed=$(( $(date +%s) - start ))
+  [ "$rc" -ne 124 ] && [ "$rc" -ne 137 ] || { printf 'the run hung on a dead runner (%ss):\n%s\n' "$elapsed" "$out"; rm -rf "$T"; return 1; }
+  [ "$rc" -eq 1 ] || { printf 'exit %s:\n%s\n' "$rc" "$out"; rm -rf "$T"; return 1; }
+  assert_contains "$out" "runner for dies.test.sh exited without a result (exit 137)" || { rm -rf "$T"; return 1; }
+  assert_contains "$out" "1 passed, 1 failed" || { rm -rf "$T"; return 1; }
+  [ "$elapsed" -lt 15 ] || { echo "a dead runner took ${elapsed}s to report"; rm -rf "$T"; return 1; }
+  _await_free "$CEL_SUITE_LOCK" 20 || { echo "the suite lock outlived the run"; rm -rf "$T"; return 1; }
+  rm -rf "$T"
+}
+
+# Checking a file sources it in a child before any test runs. A process that
+# file leaves running at its top level must not keep the runner waiting on
+# that child's output after the child itself is gone.
+test_a_process_left_by_a_files_top_level_does_not_hold_its_runner() {
+  _suite_fixture
+  rm -f "$T/tests/slow.test.sh"
+  local hold=$(( 60000 + $$ % 20000 ))
+  printf 'sleep %s &\ntest_after_a_leak() { :; }\n' "$hold" > "$T/tests/leaks.test.sh"
+  local out rc=0
+  out="$(CEL_TEST_JOBS=2 timeout -k 1 30 bash "$T/tests/run.sh" --no-lock 2>&1)" || rc=$?
+  pkill -f "^sleep $hold\$" 2>/dev/null || true
+  [ "$rc" -eq 0 ] || { printf 'exit %s:\n%s\n' "$rc" "$out"; rm -rf "$T"; return 1; }
+  assert_contains "$out" "1 passed, 0 failed" || { rm -rf "$T"; return 1; }
+  rm -rf "$T"
+}
