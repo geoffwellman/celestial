@@ -32,7 +32,12 @@
 port_listen() {
   local log="$1" line; shift
   LISTEN_PORT=""
-  setsid "$@" >"$log" 2>&1 &
+  # Emptied here, before the server starts: a `>` on the backgrounded command
+  # truncates only when that child gets to it, so a log reused from an earlier
+  # launch could still show the OLD server's line - and its port, now closed
+  # or another server's - to the read below.
+  : >"$log"
+  setsid "$@" >>"$log" 2>&1 &
   LISTEN_PID=$!
   # No time cap: "alive after N seconds" is not "ready" on a loaded box; the
   # suite's per-test timeout bounds a server that never comes up.
