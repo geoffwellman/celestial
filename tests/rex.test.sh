@@ -662,7 +662,9 @@ test_rex_resume_by_the_steward_runs_the_agent_in_its_own_scope() {
 # The server's own scope keeps running when the kernel kills a process in it:
 # a scope's default OOMPolicy is `stop`, which ended every agent on 2026-11-21.
 test_rex_server_starts_in_its_own_scope_with_oom_policy_continue() {
-  local words
+  local words d
+  d="$(mktemp -d)"
+  export CEL_CONFIG_FILE="$d/none.yaml"
   words="$(_rex_server_start_argv running)"
   assert_contains "$words" "$(printf 'systemd-run\n--user\n--scope\n')" || return 1
   assert_contains "$words" "$(printf -- '--unit\ncel-rex-server-')" || return 1
@@ -670,6 +672,79 @@ test_rex_server_starts_in_its_own_scope_with_oom_policy_continue() {
   assert_contains "$words" "$(printf 'server\nstart\n--tailscale')" || return 1
   words="$(_rex_server_start_argv off)"
   case "$words" in *--tailscale*) echo 'a server that did not serve the tailnet came back serving it'; return 1 ;; esac
+}
+
+# rex.extra_listen in the box config: every server cel starts also listens on
+# each endpoint, in order, after --tailscale.
+test_rex_server_start_argv_appends_each_extra_listen() {
+  local d words
+  d="$(mktemp -d)"
+  export CEL_CONFIG_FILE="$d/config.yaml"
+  printf 'update:\n  channel: stable\n' > "$CEL_CONFIG_FILE"
+  words="$(_rex_server_start_argv running)" || return 1
+  assert_eq "$(tail -n 3 <<<"$words")" "$(printf 'server\nstart\n--tailscale')" || return 1
+  printf 'rex:\n  extra_listen:\n    - tailnet://:7878\n' > "$CEL_CONFIG_FILE"
+  words="$(_rex_server_start_argv running)" || return 1
+  assert_eq "$(tail -n 5 <<<"$words")" "$(printf 'server\nstart\n--tailscale\n--extra-listen\ntailnet://:7878')" || return 1
+  printf 'rex:\n  extra_listen:\n    - tailnet://:7878\n    - "http://[::1]:7979"\n' > "$CEL_CONFIG_FILE"
+  words="$(_rex_server_start_argv off)" || return 1
+  assert_eq "$(tail -n 6 <<<"$words")" "$(printf 'server\nstart\n--extra-listen\ntailnet://:7878\n--extra-listen\nhttp://[::1]:7979')"
+}
+
+# A value that is not one endpoint word refuses the start with a plain line,
+# and a restore that finds no server starts none.
+test_rex_server_start_refuses_a_bad_extra_listen() {
+  local d out err rc bad
+  d="$(mktemp -d)"
+  export CEL_CONFIG_FILE="$d/config.yaml"
+  for bad in '"tailnet://:7878; touch /tmp/x"' '"tailnet:// :7878"' '"$(id)"' '7878' '"tailnet://:7878`id`"'; do
+    printf 'rex:\n  extra_listen:\n    - tailnet://:7878\n    - %s\n' "$bad" > "$CEL_CONFIG_FILE"
+    rc=0; out="$(_rex_server_start_argv running 2>"$d/err")" || rc=$?
+    assert_eq "$rc" 1 || { echo "accepted $bad"; return 1; }
+    assert_eq "$out" "" || return 1
+    assert_contains "$(cat "$d/err")" "Rex server start refused: rex.extra_listen in $CEL_CONFIG_FILE has" || return 1
+  done
+  printf 'rex:\n  extra_listen: tailnet://:7878\n' > "$CEL_CONFIG_FILE"
+  rc=0; _rex_server_start_argv running >/dev/null 2>"$d/err" || rc=$?
+  assert_eq "$rc" 1 || return 1
+  assert_contains "$(cat "$d/err")" 'must be a list of Rex endpoints' || return 1
+  _rex_server_status() { return 1; }
+  _rex_server_start() { echo started >> "$d/calls"; }
+  rc=0; out="$(_rex_server_ready running)" || rc=$?
+  assert_eq "$rc" 1 || return 1
+  assert_contains "$out" "$(printf 'server-failed\trex\t\tRex server start refused: rex.extra_listen')" || return 1
+  [ ! -e "$d/calls" ] || { echo 'a refused start still started a server'; return 1; }
+}
+
+# cel doctor names each configured extra listener the running server has and
+# warns, with the restart that applies it, for one it lacks.
+test_rex_doctor_reports_extra_listeners_from_server_status() {
+  local d out rc=0
+  d="$(mktemp -d)"
+  export CEL_CONFIG_FILE="$d/config.yaml"
+  printf 'rex:\n  extra_listen:\n    - tailnet://:7878\n    - http://127.0.0.1:7979\n' > "$CEL_CONFIG_FILE"
+  cat > "$d/status" <<'TXT'
+you: uid 1000 over unix
+endpoint: unix:///run/user/1000/rex/server.sock
+listener: unix:///run/user/1000/rex/server.sock (unix, peer_credentials, primary)
+listener: tailnet://:7878 at 192.0.2.10:7878, [2001:db8::10]:7878 (tailscale, tailscale_owner)
+listener: login-server:///run/user/1000/rex/login-server.sock (unix, login_server)
+sessions: 2
+tailscale: running · rex.example.ts.net
+TXT
+  source "$CEL_ROOT/lib/doctor.sh"
+  _rex_server_status_text() { cat "$d/status"; }
+  out="$(doctor_rex_extra_listen_lines 2>&1)" || rc=$?
+  assert_eq "$rc" 0 || { echo "$out"; return 1; }
+  assert_contains "$out" 'Rex extra listener: tailnet://:7878 at 192.0.2.10:7878, [2001:db8::10]:7878 (tailscale, tailscale_owner)' || return 1
+  assert_contains "$out" 'the Rex server is not listening on http://127.0.0.1:7979 (rex.extra_listen)' || return 1
+  assert_contains "$out" "server stop && systemd-run --user --scope --quiet --collect --unit cel-rex-server-\$(date +%s) -p OOMPolicy=continue --" || return 1
+  assert_contains "$out" 'server start --tailscale --extra-listen tailnet://:7878 --extra-listen http://127.0.0.1:7979' || return 1
+  case "$out" in *'not listening on tailnet://'*) echo 'warned about a listener the server has'; return 1 ;; esac
+  printf 'rex:\n  extra_listen:\n    - "tailnet://:7878 --exit-empty"\n' > "$CEL_CONFIG_FILE"
+  rc=0; out="$(doctor_rex_extra_listen_lines 2>&1)" || rc=$?
+  assert_eq "$rc" 1 || return 1
+  assert_contains "$out" 'Rex server start refused' || return 1
 }
 
 # A sandbox named for one launch (cel agent start --sandbox, in _REX_SANDBOX) is that

@@ -1,0 +1,3 @@
+### Added
+- The box config can list extra Rex listeners under `rex.extra_listen:` (for example `tailnet://:7878`, the host tailscaled's own addresses with owner-only admission, never funneled). Every Rex server cel starts - a restore that finds none answering, a managed Rex upgrade - is started with `--extra-listen <endpoint>` for each, after `--tailscale`. A value that is not one endpoint word refuses the start with a plain line, and a managed upgrade then leaves the running server alone.
+- `cel doctor` lists the configured extra Rex listeners the running server has, from the `listener:` lines of `rex server status`, and warns for each it lacks, naming the restart that applies it. A `rex.extra_listen` cel would refuse is a failure.

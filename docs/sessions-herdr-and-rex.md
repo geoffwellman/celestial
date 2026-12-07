@@ -104,7 +104,8 @@ foreground as null - an omitted key, an error, an empty or unreadable session
 counts as alive and is never touched. A
 client-autostarted server runs with `--exit-empty`, so closing the last shell
 can end it: if no server answers, a persistent one (`rex server start`, in its
-own systemd scope with `OOMPolicy=continue`, with `--tailscale` when the old one served the tailnet) is
+own systemd scope with `OOMPolicy=continue`, with `--tailscale` when the old one served the tailnet and
+each [extra listener](#extra-rex-listeners)) is
 started before any resume. If the old server served the tailnet and the new
 one does not, `rex server tailscale on` is run and verified. The summary names
 the server's version and API revision before and after.
@@ -191,6 +192,32 @@ Rex is the only thing Celestial upgrades on its own. Coding-agent runtimes
 and Celestial itself move when you run `cel update` (see
 [Versioning & updates](versioning.md#versioning--updates)).
 
+### Extra Rex listeners
+
+A box can have every Rex server cel starts (the restore above and the managed
+upgrade) listen on more endpoints, listed in the box config
+(`~/.local/share/cel/config.yaml`):
+
+```yaml
+rex:
+  extra_listen:
+    - tailnet://:7878
+```
+
+Each one is passed as `--extra-listen <endpoint>`, after `--tailscale`. Each
+must be one endpoint word (`scheme://...`, no spaces, quotes or shell
+characters); any other value refuses the start with a plain line naming it,
+and a managed upgrade then leaves the running server alone. `cel doctor` lists
+the configured listeners the running server has (from the `listener:` lines of
+`rex server status`) and warns for each it lacks, naming the restart that
+applies it.
+
+`tailnet://:7878` binds the host's own tailscaled addresses (for example
+`100.64.0.1:7878` on `host.example.ts.net`) directly, admitting only the
+tailnet's owner (`tailscale_owner`). It is not a `tailscale serve` entry, so
+it is never funneled to the public internet; `--tailscale` (Rex's own tsnet
+node) is separate and unchanged.
+
 ## Rex agents' memory: one runaway, one kill
 
 Every program a Rex terminal runs is a child of the Rex server. Each managed
@@ -249,7 +276,8 @@ busctl --user call org.freedesktop.systemd1 /org/freedesktop/systemd1 \
 ```
 
 Otherwise restart it in one line, which ends every session
-([above](#rex-server-restarts-and-rex-upgrades)):
+([above](#rex-server-restarts-and-rex-upgrades)), adding
+`--extra-listen <endpoint>` for each [extra listener](#extra-rex-listeners):
 `rex server stop && systemd-run --user --scope --unit cel-rex-server-$(date +%s) -p OOMPolicy=continue -- rex server start --tailscale`.
 
 ## Memory restarts

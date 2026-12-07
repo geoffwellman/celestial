@@ -964,6 +964,43 @@ doctor_rex_owed_lines() { # -> 1 when any resume is owed
   return "$bad"
 }
 
+# THE BOX'S EXTRA REX LISTENERS (config.yaml rex.extra_listen), each checked
+# against the running server's `listener:` lines. One it lacks is a warning
+# naming the restart that applies it; a value cel would refuse to start a
+# server with is a failure.
+doctor_rex_extra_listen_lines() { # -> 1 when rex.extra_listen refuses every server start
+  # shellcheck source=lib/run.sh
+  . "${BASH_SOURCE[0]%/*}/run.sh"
+  local eps status ep line ts=off w restart=""
+  if ! eps="$(rex_extra_listen 2>/dev/null)"; then
+    c_err "$(rex_extra_listen 2>&1 >/dev/null) - cel starts no Rex server until it is fixed"
+    return 1
+  fi
+  [ -n "$eps" ] || return 0
+  if ! status="$(_rex_server_status_text)" || [ -z "$status" ]; then
+    c_warn "Rex extra listeners $(paste -sd' ' <<<"$eps") are configured, but no Rex server answers to check them - the next server cel starts listens there"
+    return 0
+  fi
+  ! grep -qE '^tailscale: running( |$)' <<<"$status" || ts=running
+  while IFS= read -r ep; do
+    line="$(awk -v ep="$ep" '$1 == "listener:" && $2 == ep { sub(/^listener: /, ""); print; exit }' <<<"$status")"
+    if [ -n "$line" ]; then
+      c_ok "Rex extra listener: $line"
+      continue
+    fi
+    if [ -z "$restart" ]; then
+      restart="$(printf '%q' "${CEL_REX_BIN:-rex}") server stop &&"
+      while IFS= read -r w; do
+        # shellcheck disable=SC2016 # printed for a person to run, expanded there
+        case "$w" in cel-rex-server-*) w='cel-rex-server-$(date +%s)' ;; *) w="$(printf '%q' "$w")" ;; esac
+        restart+=" $w"
+      done < <(_rex_server_start_argv "$ts")
+    fi
+    c_warn "the Rex server is not listening on $ep (rex.extra_listen) - it listens there from its next restart by cel (a managed Rex upgrade, or none answering); to apply it now, which ends every Rex session: $restart"
+  done <<<"$eps"
+  return 0
+}
+
 # AN AGENT ON PATH THAT DOES NOT RUN IS NOT INSTALLED. A dead mise shim - its
 # npm package under a node that is no longer active (mise's `lts` alias moved)
 # - and a bin whose --version fails are named with the command that fixes
@@ -1277,6 +1314,7 @@ cmd_doctor() {
   doctor_shared_session_lines || fail=1
   doctor_lane_duplicate_lines || fail=1
   doctor_rex_owed_lines || fail=1
+  doctor_rex_extra_listen_lines || fail=1
   doctor_agent_roots_lines || fail=1
   # One line, never a failure: most boxes have no gateway, and a red doctor
   # for an optional door teaches people to ignore a red doctor.

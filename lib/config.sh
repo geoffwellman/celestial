@@ -23,6 +23,16 @@ cel_config_get() { # <section> <key>
   return 0
 }
 
+# The key's value as compact JSON, for a key that holds a list or a map:
+# empty when the file, the section or the key is absent; rc 1 when the file
+# is there but yq cannot read it.
+cel_config_get_json() { # <section> <key>
+  local f
+  f="$(cel_config_file)"
+  [ -f "$f" ] || return 0
+  yq -c ".$1.$2 // empty" "$f" 2>/dev/null
+}
+
 # Rewrites one key in place and leaves every other section alone: the
 # classifier's provider and key live in this file too, and a writer that
 # rebuilt the whole document from yq would drop the comments and reorder the
