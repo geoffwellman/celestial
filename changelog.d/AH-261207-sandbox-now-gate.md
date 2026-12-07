@@ -1,0 +1,2 @@
+### Fixed
+- A stray `CEL_SANDBOX_NOW` can no longer freeze a production sandbox proxy's clock. The variable is a test seam that pins the sandbox clock; it was honoured everywhere, so set on a running proxy it stopped the failed-auth and audit rate windows from ever rolling. It is now honoured only under this checkout's own test suite (`tests/run.sh`); anywhere else it is ignored, with a one-line warning, and the real clock is used.

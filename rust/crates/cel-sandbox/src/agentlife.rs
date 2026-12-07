@@ -96,8 +96,8 @@ pub fn idle_stop_secs() -> u64 {
 }
 
 pub fn now_ms() -> u64 {
-    if std::env::var_os("CEL_SANDBOX_NOW").is_some() {
-        return util::now().saturating_mul(1000);
+    if let Some(s) = util::clock_override() {
+        return s.saturating_mul(1000);
     }
     SystemTime::now()
         .duration_since(SystemTime::UNIX_EPOCH)
