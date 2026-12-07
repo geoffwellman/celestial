@@ -209,6 +209,22 @@ impl State {
             .is_ok_and(|t| t.lines().any(|l| key_of(l).starts_with(prefix)))
     }
 
+    /// The keys of the records starting with `prefix`, each once, in file
+    /// order (read only: a missing file has none).
+    pub fn keys(&self, prefix: &str) -> Vec<String> {
+        let mut v: Vec<String> = Vec::new();
+        for l in std::fs::read_to_string(&self.path)
+            .unwrap_or_default()
+            .lines()
+        {
+            let k = key_of(l);
+            if k.starts_with(prefix) && !v.iter().any(|x| x == k) {
+                v.push(k.to_string());
+            }
+        }
+        v
+    }
+
     /// Whether a warning about `key` with `cause` is news: true the first
     /// time and whenever the cause changed (the new cause is recorded),
     /// false while the recorded cause is the same. A state file that cannot

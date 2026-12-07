@@ -1,0 +1,8 @@
+{"total_count": 3, "runners": [
+  {"id": 21, "name": "mac-studio", "os": "macOS", "status": "offline", "busy": false, "ephemeral": false, "runner_group_id": 1,
+   "labels": [{"id": 1, "name": "self-hosted", "type": "read-only"}, {"id": 2, "name": "macOS", "type": "read-only"}, {"id": 3, "name": "ARM64", "type": "read-only"}]},
+  {"id": 22, "name": "linux-box", "os": "Linux", "status": "online", "busy": true, "ephemeral": false, "runner_group_id": 1,
+   "labels": [{"id": 1, "name": "self-hosted", "type": "read-only"}, {"id": 4, "name": "Linux", "type": "read-only"}, {"id": 5, "name": "X64", "type": "read-only"}]},
+  {"id": 23, "name": "linux-spare", "os": "Linux", "status": "online", "busy": false, "ephemeral": false, "runner_group_id": 1,
+   "labels": [{"id": 1, "name": "self-hosted", "type": "read-only"}, {"id": 4, "name": "Linux", "type": "read-only"}, {"id": 6, "name": "gpu", "type": "custom"}]}
+]}

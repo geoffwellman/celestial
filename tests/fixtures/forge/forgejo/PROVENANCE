@@ -47,6 +47,11 @@ uses for the gizmo repo, and neither is a secret.
   protections-empty.json        recorded 2026-11-08, Forgejo 17.0.1  /repos/{o}/{r}/branch_protections           none: no rule at all
   not-found.json                recorded 2026-11-08, Forgejo 17.0.1  /repos/{o}/{r}/branch_protections/main      none: Forgejo's 404 for a missing rule
   forbidden.json                recorded 2026-11-08, Forgejo 17.0.1  /admin/cron                                 none: a 403 for a token scope the account lacks
+  actions-runners.json          recorded 2026-12-07, Forgejo 17.0.1  /repos/{o}/{r}/actions/runners?visible=true  names, uuids (zeroes) and versions neutralised; the
+                                                                                                                 two recorded runners are the site's (owner_id and
+                                                                                                                 repo_id 0, though /admin answered 403 without
+                                                                                                                 read:admin); a repo runner (repo_id) and an
+                                                                                                                 account runner (owner_id) overlaid on that shape
 
 SPEC-DERIVED, not recorded - GET alone cannot produce them (the live repos
 have no branch protection rule, and a 409 is the answer to a merge, a write).

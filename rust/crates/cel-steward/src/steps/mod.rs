@@ -21,6 +21,7 @@ pub(crate) mod quota;
 pub(crate) mod ready;
 pub(crate) mod review;
 pub(crate) mod rex;
+pub(crate) mod runners;
 pub(crate) mod servers;
 pub(crate) mod unledgered;
 

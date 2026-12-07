@@ -90,7 +90,7 @@ cel agent start lead --product shop --restart          # relaunch it on its own 
   a lead. Its files are its own directory, `<ws>/.cel/products/<p>/lead/`,
   and /tmp. It runs only the `cel` verbs above, `cel talk reply` (its
   answer to a voice talk, [talk.md](talk.md)) and reads (`cel pr
-  view|checks|reviews|list`, `cel ci list|view|logs`, `cel fleet`,
+  view|checks|reviews|list`, `cel ci list|view|logs|runners`, `cel fleet`,
   `cel agent list`, `cel team status`).
 - **Where it runs**: in Herdr or Rex like every agent, standing in
   `.cel/products/<p>/lead/` with its role file beside it

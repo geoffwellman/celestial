@@ -136,6 +136,7 @@
 55	steward-ready.test.sh
 57	steward-review.test.sh
 21	steward-rex.test.sh
+20	steward-runners.test.sh
 1	steward-timer.test.sh
 50	steward-unledgered.test.sh
 47	steward.test.sh

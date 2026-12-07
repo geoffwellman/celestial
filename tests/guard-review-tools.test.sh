@@ -282,3 +282,21 @@ test_old_pr_ci_repo_spellings_get_the_new_ones_verdict_in_every_pane() {
   assert_eq "$seen_allow$seen_deny" 11 || { rm -rf "$T"; return 1; }
   rm -rf "$T"
 }
+
+# `cel ci runners` IS A READ like `cel ci list`: in every pane it gets the
+# same verdict, so a reviewer, a team member and the product lead - who may
+# run only forge reads - can see why CI waits; `cel ci rerun` stays a write.
+test_cel_ci_runners_is_a_read_in_every_pane() {
+  _team_ws
+  local e vr vl
+  for e in "${_FV_ROLES[@]}"; do
+    vr="$(_fv "${e%%|*}" "${e#*|}" 'cel ci runners widget --json')"
+    vl="$(_fv "${e%%|*}" "${e#*|}" 'cel ci list widget --json')"
+    assert_eq "$vr" "$vl" || { echo "$e"; rm -rf "$T"; return 1; }
+  done
+  for e in "member|TD" "lead|.cel/products/widget/lead" "reviewer|/tmp" "solo|repos/widget"; do
+    assert_eq "$(_fv "${e%%|*}" "${e#*|}" 'cel ci runners widget')" allow || { echo "$e"; rm -rf "$T"; return 1; }
+    case "$(_fv "${e%%|*}" "${e#*|}" 'cel ci rerun widget 9')" in deny*) ;; *) [ "${e%%|*}" = solo ] || { echo "$e reran"; rm -rf "$T"; return 1; } ;; esac
+  done
+  rm -rf "$T"
+}

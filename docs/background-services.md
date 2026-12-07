@@ -62,6 +62,7 @@ Each tick, in order:
 | **page feedback** | feedback whose publishing pane is gone stays a warning until someone drains it |
 | **updates** | once a day: on the `main` channel, one status item naming how many commits main is ahead of your build; on `release`, the newer tag is logged and written for the dashboard |
 | **ready tickets** | Linear workspaces only, at most every 15 minutes (`CEL_STEWARD_READY_SECS`): tickets in `tickets.trigger_state` (default `Ready`), unassigned or yours, with no branch anywhere, are handed to the product's agent, else root |
+| **CI runners** | at most every 10 minutes (`CEL_STEWARD_RUNNERS_SECS`), every repo's in-flight CI runs are listed once (twice on GitHub: queued and in progress), and the jobs of at most 20 runs old enough are read - waiting runs first, then the longest waiting. A job that has waited 30 minutes for a runner (`CEL_STEWARD_RUNNER_WAIT_SECS`) is checked against the repo's runners (`cel ci runners`, read only then and only for that repo): at most 2 + 20 + 3 reads a repo a tick, one or two for a quiet one. When no online or busy runner carries all of the job's labels (its `runs-on`), the product's builder (`<product>-orch`) and root are told once, in plain English: the repo, the job, its labels, the matching runners that are offline (or that none matches), and any runner list the token could not read. Said again only when that changes; cleared, and armed again, once no such job waits. A job whose labels hold an unevaluated `${{ }}` expression is left alone, and on GitHub so is a job without `self-hosted` that no listed runner matches (GitHub's hosted runners). A repo whose jobs or runners cannot be read is a warning naming the repo and why, once per cause, until a read succeeds. Both reads go through the forge's existing token; nothing changes a runner |
 | **API balances** | a provider below its floor that a profile routes to raises a blocker (profiles routed there are vetoed); one that recovers takes it down |
 | **subscriptions** | the 80% / 100% items per signed-in account, the orchestrators' own Claude pool, and the on-pace forecast ([Subscriptions](profiles.md#subscriptions)) |
 | **memory** | under 10% available, one blocker per workspace naming the largest trees and servers (cleared at 15%); under pressure each product agent is told once per condition. Nothing is killed |
@@ -89,7 +90,7 @@ The tick runner and `cel gc` are Rust (`rust/crates/cel-steward`,
 `rust/crates/cel-gc`; [runtime.md](runtime.md#ported-commands)); the timer,
 its unit, `cel steward [--no-gc]`, `--install` and the tick claim are as
 they were. These steps are native Rust too: review sweep, stale mailboxes,
-ready tickets, API balances, inbox hooks, unledgered servers, the Rex
+ready tickets, CI runners, API balances, inbox hooks, unledgered servers, the Rex
 restart, upgrade and agents-down checks, the orchestrators' pool, starting
 `orchestrator: auto` products (their `lead: true` leads are still bash,
 asked at the end of that step), older launch lines, box memory, orphans,

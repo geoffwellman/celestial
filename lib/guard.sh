@@ -927,7 +927,7 @@ _guard_forge_lib() { # <command> -> 0 when it sources lib/forge.sh or calls its 
   done < <(_guard_segments "$1")
   return 1
 }
-_GUARD_FORGE_LIB_DENY='deny lib/forge.sh is cel'"'"'s own code - an agent does not source it or call its _forge_*/forge_* functions (that reaches the forge with every guard and authorship check skipped); use cel pr, ci and repo instead (repo info|whoami, pr view|checks|reviews|list|open|close|ready, ci list|view|logs|rerun)'
+_GUARD_FORGE_LIB_DENY='deny lib/forge.sh is cel'"'"'s own code - an agent does not source it or call its _forge_*/forge_* functions (that reaches the forge with every guard and authorship check skipped); use cel pr, ci and repo instead (repo info|whoami, pr view|checks|reviews|list|open|close|ready, ci list|view|logs|runners|rerun)'
 
 # `cel` DECIDES WHO IS ASKING FROM THE CALLER'S ENVIRONMENT - `cel pr`, `cel ci` and
 # `cel team` by CEL_ROLE, CEL_PRODUCT and the mailbox, `cel inbox` by
@@ -2254,7 +2254,7 @@ _guard_member() { # <command> -> allow | deny <reason>
     || "$seg" =~ ^cel\ team\ (event|verdict|ack|status)(\ |$) \
     || "$seg" =~ ^cel\ repo\ (info|whoami)(\ |$) \
     || "$seg" =~ ^cel\ pr\ (view|checks|reviews|list)(\ |$) \
-    || "$seg" =~ ^cel\ ci\ (list|view|logs)(\ |$) \
+    || "$seg" =~ ^cel\ ci\ (list|view|logs|runners)(\ |$) \
     || "$seg" =~ ^cel\ decide\ (ask|list)(\ |$) \
     || "$seg" =~ ^cel\ learn\ list(\ |$) ]] && continue
     printf 'deny a %s team member runs only cel serve, inbox, box budget, fleet, forge reads, backlog reads, decide ask|list and cel team event|verdict|ack|status - not: %s' "$_GM_ROLE" "$seg"
@@ -2487,7 +2487,7 @@ _guard_reviewer_env_tamper() { # (after _guard_reviewer_pieces) -> 0 when a piec
   done
   return 1
 }
-_GUARD_REVIEWER_CEL='^cel$|^cel (help|version|status|fleet|profiles|people)( |$)|^cel box budget( |$)|^cel pr (review|approvals)( |$)|^cel review sync$|^cel inbox( |$)|^cel serve preview( |$)|^cel serve (list|start|stop)( |$)|^cel (pr (view|checks|reviews|list)|ci (list|view|logs)|repo (info|whoami))( |$)|^cel (decide|learn) list( |$)|^cel agent list( --json)?$'
+_GUARD_REVIEWER_CEL='^cel$|^cel (help|version|status|fleet|profiles|people)( |$)|^cel box budget( |$)|^cel pr (review|approvals)( |$)|^cel review sync$|^cel inbox( |$)|^cel serve preview( |$)|^cel serve (list|start|stop)( |$)|^cel (pr (view|checks|reviews|list)|ci (list|view|logs|runners)|repo (info|whoami))( |$)|^cel (decide|learn) list( |$)|^cel agent list( --json)?$'
 _GUARD_REVIEWER_GH='^gh$|^gh (help|version|status|search|browse|auth status|api|pr (view|diff|checks|list|status|comment|review)|issue (view|list|comment)|run (view|list|watch)|repo view)( |$)'
 # A REVIEWER RUNS THE PR'S CARGO CHECKS IN THE BOX'S BUILD SLOT, from its own
 # checkout (CEL_REVIEW_CHECKOUT, or below it) and into the cargo target its
@@ -3153,7 +3153,7 @@ _guard_lead_cel_ok() { # <normalised segment> -> 0 when allowed
   || "$1" =~ ^cel\ talk\ (reply|help)(\ |$) \
   || "$1" =~ ^cel\ repo\ (info|whoami)(\ |$) \
   || "$1" =~ ^cel\ pr\ (view|checks|reviews|list|approvals)(\ |$) \
-  || "$1" =~ ^cel\ ci\ (list|view|logs)(\ |$) \
+  || "$1" =~ ^cel\ ci\ (list|view|logs|runners)(\ |$) \
   || "$1" =~ ^cel\ learn\ list(\ |$) ]]
 }
 _guard_lead() { # <command> -> allow | deny <reason>
@@ -3196,7 +3196,7 @@ _guard_lead() { # <command> -> allow | deny <reason>
         [ -z "$d" ] || { printf 'deny the product lead writes no repository, the workspace'"'"'s own included (%s) - the backlog changes through cel backlog, code through %s-orch' "$seg" "$p"; return 0; } ;;
       cel|"cel "*)
         _guard_lead_cel_ok "$seg" \
-          || { printf 'deny the product lead runs only cel backlog, inbox, talk reply, decide ask|todo|list|withdraw|confirm, fleet, box budget, agent list, team status, people, learn list and forge reads (repo info|whoami, pr view|checks|reviews|list|approvals, ci list|view|logs) - not: %s' "$seg"; return 0; } ;;
+          || { printf 'deny the product lead runs only cel backlog, inbox, talk reply, decide ask|todo|list|withdraw|confirm, fleet, box budget, agent list, team status, people, learn list and forge reads (repo info|whoami, pr view|checks|reviews|list|approvals, ci list|view|logs|runners) - not: %s' "$seg"; return 0; } ;;
     esac
   done
   # Every shell write target, from every directory the command may run in.

@@ -46,7 +46,10 @@ How work ships
    ids - the ids, not the web page's numbers, are what the next commands
    take), `cel ci view <repo> <run-id>` and `cel ci logs <repo>
    <job-id> [--tail N]`; a flaky job runs again with `cel ci rerun
-   <repo> <job-id>` (same head, so an approval stands). A draft becomes ready
+   <repo> <job-id>` (same head, so an approval stands). A job that sits
+   queued is usually waiting for a runner: `cel ci runners <repo>` shows
+   which runners can take it and whether they are online - only the owner
+   brings a runner back, so tell root rather than wait. A draft becomes ready
    with `cel pr ready <repo>#<n>`; a PR you abandon is closed with
    `cel pr close <repo>#<n> [--comment-file f]` - your own product's
    repos and your account's PRs only (or a migrated one by Ghost). Run
