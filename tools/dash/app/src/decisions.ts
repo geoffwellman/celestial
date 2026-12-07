@@ -61,6 +61,12 @@ export interface Entry {
 
 export type Urgency = "urgent" | "blocks" | "wait"
 export const urgencyOf = (d: Decision): Urgency => (d.urgent ? "urgent" : d.blocks ? "blocks" : "wait")
+
+// What a routine notice's kind reads as on the screen: most kinds already
+// say what happened (landed, rebased); `talk` is a lead's answer to a voice
+// talk from the Talk screen.
+const NOTICE_LABEL: Record<string, string> = { talk: "talk answered" }
+export const noticeLabel = (kind: string | undefined): string => (kind ? (NOTICE_LABEL[kind] ?? kind) : "other")
 const RANK: Record<Urgency, number> = { urgent: 0, blocks: 1, wait: 2 }
 
 // The order an owner should answer in, as the server's own ranks it:
