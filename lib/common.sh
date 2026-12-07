@@ -541,3 +541,123 @@ repo_default_ref() { # <repository-dir> -> verified origin ref, or failure
   done
   return 1
 }
+
+# THE INSTALLED PLANE, never the checkout this code runs from, for anything
+# box-wide that outlives a worktree or a review checkout: the agy and Claude
+# hooks, the user units. It is the root of the `cel` on PATH (cel shellenv
+# puts the installed one there).
+_cel_path_root() { # -> the root of the `cel` on PATH; fails when there is none
+  local c
+  c="$(type -P cel 2>/dev/null)" && c="$(readlink -f -- "$c")" && [ "${c%/bin/cel}" != "$c" ] \
+    && { printf '%s' "${c%/bin/cel}"; return 0; }
+  return 1
+}
+_cel_linked_worktree() { # <dir> -> 0 when it is a linked git worktree (a solo or review checkout)
+  local g c
+  g="$(git -C "$1" rev-parse --absolute-git-dir 2>/dev/null)" \
+    && c="$(git -C "$1" rev-parse --path-format=absolute --git-common-dir 2>/dev/null)" \
+    && [ "$g" != "$c" ]
+}
+# STRICT, for Claude's guard (lib/link.sh): the `cel` on PATH, and only when
+# it is not a linked git worktree (a solo or review checkout put first on
+# PATH). No fallback to CEL_ROOT: fails when there is no installed plane.
+installed_plane_root() {
+  local r
+  r="$(_cel_path_root)" || return 1
+  _cel_linked_worktree "$r" && return 1
+  printf '%s' "$r"
+}
+
+# THE BOX'S USER UNITS RUN THE INSTALLED CEL. A unit under
+# ~/.config/systemd/user runs the cel it names until someone notices: one
+# written from a worktree (its own bin/cel doctor, a test that reached the
+# live unit directory) kept the box's steward on that checkout's code for two
+# days, with nothing merged since running. So only the installed plane writes
+# one. It is installed_plane_root; where no `cel` is on PATH - under systemd,
+# whose units run cel by path, without cel shellenv - CEL_ROOT stands for it,
+# unless CEL_ROOT is a linked worktree. Under this checkout's own suite
+# (cel_under_suite - never CEL_TESTING alone, which a unit's environment could
+# carry) it is CEL_INSTALLED_ROOT, else the checkout under test, and only a
+# fixture unit directory (CEL_SYSTEMD_DIR) is ever written.
+cel_installed_root() { # -> the installed plane's root; fails when it cannot be told
+  if cel_under_suite; then printf '%s' "${CEL_INSTALLED_ROOT:-$CEL_ROOT}"; return 0; fi
+  installed_plane_root && return 0
+  _cel_linked_worktree "$CEL_ROOT" && return 1
+  printf '%s' "$CEL_ROOT"
+}
+_cel_same_root() { [ "$(readlink -m -- "$1")" = "$(readlink -m -- "$2")" ]; }
+cel_box_units_writable() { # -> 0 when this process may write the box's user units
+  if [ -z "${CEL_SYSTEMD_DIR:-}" ] && { [ -n "${CEL_TESTING:-}" ] || cel_under_suite; }; then return 1; fi
+  local r
+  r="$(cel_installed_root)" && _cel_same_root "$r" "$CEL_ROOT"
+}
+cel_box_units_refusal() { # <what> -> the line a refused writer says
+  printf 'not rewriting %s from a non-installed checkout (%s)' "$1" "$CEL_ROOT"
+}
+
+# What a unit points at a cel checkout with, its drop-ins included, one
+# "<kind><TAB><path>" per line: exec - each `<root>/bin/cel` its ExecStart*
+# lines run; root - an Environment CEL_ROOT=; path - an Environment PATH
+# directory whose `cel` is some checkout's bin/cel. %h is read as $HOME, and
+# systemd's %%, $$ and \\ unescaped.
+cel_unit_refs() { # <unit file>
+  local x line p k v dir c pct='%%' dol='$$' bsl='\\' dirs
+  local re_q='"([^"]*/bin/cel)"' re_u="(^|[[:space:]'=])([^[:space:]\"']*/bin/cel)([[:space:]\"']|$)"
+  local re_e="(^|[[:space:]\"])(CEL_ROOT|PATH)=([^\"[:space:]]*)"
+  for x in "$1" "$1.d"/*.conf; do
+    [ -f "$x" ] || continue
+    while IFS= read -r line || [ -n "$line" ]; do
+      line="${line#"${line%%[![:space:]]*}"}"
+      case "$line" in
+        ExecStart*=*)
+          line="${line#*=}"
+          while [[ $line =~ $re_q ]]; do
+            p="${BASH_REMATCH[1]}"; line="${line/"${BASH_REMATCH[0]}"/ }"
+            [[ $p == %h/* ]] && p="$HOME/${p#%h/}"
+            printf 'exec\t%s\n' "$p"
+          done
+          while [[ $line =~ $re_u ]]; do
+            p="${BASH_REMATCH[2]}"; line="${line/"${BASH_REMATCH[2]}"/ }"
+            [[ $p == %h/* ]] && p="$HOME/${p#%h/}"
+            printf 'exec\t%s\n' "$p"
+          done ;;
+        Environment=*)
+          line="${line#Environment=}"
+          while [[ $line =~ $re_e ]]; do
+            k="${BASH_REMATCH[2]}" v="${BASH_REMATCH[3]}"; line="${line/"${BASH_REMATCH[0]}"/ }"
+            v="${v//"$pct"/%}"; v="${v//"$dol"/\$}"; v="${v//"$bsl"/\\}"
+            if [ "$k" = CEL_ROOT ]; then
+              [[ $v == %h/* ]] && v="$HOME/${v#%h/}"
+              printf 'root\t%s\n' "$v"
+              continue
+            fi
+            IFS=: read -r -a dirs <<<"$v"
+            for dir in "${dirs[@]}"; do
+              [[ $dir == %h/* ]] && dir="$HOME/${dir#%h/}"
+              [ -x "$dir/cel" ] || continue
+              c="$(readlink -f -- "$dir/cel")"
+              if [ "${c%/bin/cel}" != "$c" ]; then printf 'path\t%s\n' "$dir"; fi
+            done
+          done ;;
+      esac
+    done < "$x"
+  done
+}
+# The ones outside the installed plane: what a unit runs, or runs under, that
+# no `cel update` moves. Nothing when the installed plane cannot be told.
+cel_unit_foreign_refs() { # <unit file> -> "<kind><TAB><path>" lines
+  local inst kind p r
+  [ -e "$1" ] || [ -d "$1.d" ] || return 0
+  inst="$(cel_installed_root)" || return 0
+  while IFS=$'\t' read -r kind p; do
+    case "$kind" in
+      exec) r="${p%/bin/cel}" ;;
+      root) r="$p" ;;
+      *) r="$(readlink -f -- "$p/cel")"; r="${r%/bin/cel}" ;;
+    esac
+    _cel_same_root "$r" "$inst" || printf '%s\t%s\n' "$kind" "$p"
+  done < <(cel_unit_refs "$1")
+}
+cel_unit_foreign_cels() { # <unit file> -> the foreign cels its ExecStart runs
+  cel_unit_foreign_refs "$1" | awk -F'\t' '$1 == "exec" { print $2 }'
+}

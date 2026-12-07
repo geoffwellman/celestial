@@ -174,16 +174,22 @@ WantedBy=default.target
 "
 }
 
+# Only the installed plane writes the unit (lib/common.sh): from any other
+# checkout a changed unit is left as it is, said, and this fails.
 _PAGES_UNIT_CHANGED=0
 _pages_unit_install() { # <unit> <log> [--public]
   local unit="$1" dir f new; shift
   dir="$(_pages_unit_dir)"; f="$dir/$unit.service"
   new="$(pages_unit_text "$@")"
   _PAGES_UNIT_CHANGED=0
-  # No installed file yet: a live TRANSIENT unit of the same name would shadow
-  # the new file until the manager restarts - stop it once.
-  [ -f "$f" ] || systemctl --user stop "$unit.service" >/dev/null 2>&1 || true
   if [ ! -f "$f" ] || [ "$(cat "$f")" != "$new" ]; then
+    if ! cel_box_units_writable; then
+      c_warn "pages: $(cel_box_units_refusal "$unit.service")"
+      return 1
+    fi
+    # No installed file yet: a live TRANSIENT unit of the same name would
+    # shadow the new file until the manager restarts - stop it once.
+    [ -f "$f" ] || systemctl --user stop "$unit.service" >/dev/null 2>&1 || true
     mkdir -p "$dir"; printf '%s\n' "$new" >"$f"; _PAGES_UNIT_CHANGED=1
     systemctl --user daemon-reload >/dev/null 2>&1 || true
   fi
@@ -209,11 +215,16 @@ _pages_ensure() { # <public 0|1>
     return 0
   fi
   mkdir -p "$(_pages_log_dir)"
+  local unit=""
   if _pages_have_unit; then
     # An installed, enabled unit (like cel-dash), not a transient one: only
-    # that comes back when the user manager restarts.
-    local unit; unit="$(_pages_unit "$public")"
-    _pages_unit_install "$unit" "$log" "${flag[@]}"
+    # that comes back when the user manager restarts. A refused write starts
+    # the box's own unit as it is, when there is one.
+    unit="$(_pages_unit "$public")"
+    _pages_unit_install "$unit" "$log" "${flag[@]}" \
+      || [ -f "$(_pages_unit_dir)/$unit.service" ] || unit=""
+  fi
+  if [ -n "$unit" ]; then
     systemctl --user reset-failed "$unit.service" >/dev/null 2>&1 || true
     if [ "$_PAGES_UNIT_CHANGED" = 1 ]; then
       systemctl --user restart "$unit.service" >/dev/null 2>&1

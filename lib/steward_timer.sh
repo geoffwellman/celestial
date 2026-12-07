@@ -46,7 +46,14 @@ TimeoutStartSec=60
 "
 }
 
-steward_timer_dir() { printf '%s' "${CEL_SYSTEMD_DIR:-$HOME/.config/systemd/user}"; }
+# The user unit directory. Under the suite only a fixture (CEL_SYSTEMD_DIR):
+# without one this fails, so no test reads or writes the box's own units -
+# a test that ran `env -i ... cel steward guard check` once found the real
+# timer, read a stub's empty `show` as "never ticked" and mailed the real root.
+steward_timer_dir() {
+  if [ -z "${CEL_SYSTEMD_DIR:-}" ] && cel_under_suite; then return 1; fi
+  printf '%s' "${CEL_SYSTEMD_DIR:-$HOME/.config/systemd/user}"
+}
 
 # THE TIMER MUST HAVE A NEXT TRIGGER IN ANY MANAGER, HOWEVER IT STARTED.
 # OnBootSec + OnUnitActiveSec + Persistent alone cannot rearm after a user
@@ -94,22 +101,37 @@ steward_timer_interval() { # <timer-file> -> minutes (default 5)
 }
 
 # Rewrite an installed timer that does not rearm itself, and an installed
-# service that files nothing when ticks keep failing. Silent and a no-op when
-# no timer is installed or both are already current.
+# service that files nothing when ticks keep failing or that runs a cel other
+# than the installed one (a worktree's, from a doctor run there). Silent and a
+# no-op when no timer is installed or all are already current. ONLY THE
+# INSTALLED PLANE WRITES THEM (cel_box_units_writable, lib/common.sh): from any
+# other checkout this says so and returns 2, writing nothing - the units it
+# would write would run that checkout. Under the suite only a fixture unit
+# directory is read or written.
 steward_timer_upgrade() {
-  local d f s files="" what=""
-  d="$(steward_timer_dir)"; f="$d/$STEWARD_TIMER_UNIT.timer"; s="$d/$STEWARD_TIMER_UNIT.service"
+  local d f s fs files="" what="" old="" rearm=1 notice=1 line
+  d="$(steward_timer_dir)" || return 0
+  f="$d/$STEWARD_TIMER_UNIT.timer"; s="$d/$STEWARD_TIMER_UNIT.service"
+  fs="$d/$STEWARD_FAILED_UNIT.service"
   [ -e "$f" ] || return 0
-  if ! steward_timer_rearms "$f"; then
+  steward_timer_rearms "$f" || rearm=0
+  [ ! -e "$s" ] || grep -qx "OnFailure=$STEWARD_FAILED_UNIT.service" "$s" || notice=0
+  old="$(cel_unit_foreign_cels "$s"; cel_unit_foreign_cels "$fs")"; old="${old%%$'\n'*}"
+  [ "$rearm" = 0 ] || [ "$notice" = 0 ] || [ -n "$old" ] || return 0
+  if ! cel_box_units_writable; then
+    cel_box_units_refusal "the steward unit"
+    return 2
+  fi
+  if [ "$rearm" = 0 ]; then
     steward_timer_unit "$(steward_timer_interval "$f")" > "$f"
     files="$f"; what="so it rearms after a manager restart"
   fi
-  if [ -e "$s" ] && ! grep -qx "OnFailure=$STEWARD_FAILED_UNIT.service" "$s"; then
-    steward_service_unit > "$s"
-    steward_failed_unit > "$d/$STEWARD_FAILED_UNIT.service"
-    files="${files:+$files and }$s"; what="${what:+$what, and }so three failed ticks in a row file a notice"
+  if [ "$notice" = 0 ] || [ -n "$old" ]; then
+    if [ -e "$s" ]; then steward_service_unit > "$s"; files="${files:+$files and }$s"
+    else files="${files:+$files and }$fs"; fi
+    steward_failed_unit > "$fs"
+    [ "$notice" = 1 ] || what="${what:+$what, and }so three failed ticks in a row file a notice"
   fi
-  [ -n "$files" ] || return 0
   if have systemctl; then
     # A failed reload leaves the manager on the old unit, and a recent tick
     # from it would let the health check pass over a repair never applied.
@@ -119,18 +141,34 @@ steward_timer_upgrade() {
       return 1
     fi
   fi
-  printf 'rewrote %s %s' "$files" "$what"
+  line="rewrote $files${what:+ $what}"
+  [ -z "$old" ] || line="$line - the steward ran $old; now the installed cel"
+  printf '%s' "$line"
 }
 
 # One notice to root, in the box's first registered workspace, under a fixed
 # key: an open item with the key takes it, so one condition is one item.
+# Under the suite it is sent only into the suite's own data home: an inbox
+# under the box's real one (~/.local/share of the passwd home - where a test
+# that dropped its XDG_DATA_HOME, as `env -i` does, would send it) is refused.
 _steward_timer_notice() { # <key> <message>
   local ws
+  if cel_under_suite && ! _steward_timer_notice_isolated; then
+    printf 'steward: notice %s not sent - under the suite its inbox would be the box'\''s own\n' "$1" >&2
+    return 0
+  fi
   # shellcheck source=lib/registry.sh
   . "${BASH_SOURCE[0]%/*}/registry.sh"
   ws="$(registry_names 2>/dev/null | head -n1)"
   [ -n "$ws" ] || return 0
   "$CEL_ROOT/bin/cel" inbox send root "$2" --from steward --workspace "$ws" --kind blocked --fp "$1" >/dev/null 2>&1 || true
+}
+_steward_timer_notice_isolated() { # -> 0 when the inbox a notice goes to is not the box's real one
+  local home inbox real
+  home="$(cel_passwd_home)" || return 1
+  real="$(readlink -m -- "$home/.local/share")"
+  inbox="$(readlink -m -- "${CEL_INBOX_DIR:-${XDG_DATA_HOME:-${HOME:-$home}/.local/share}/cel/inbox}")"
+  case "$inbox/" in "$real"/*) return 1 ;; esac
 }
 
 # `cel steward failed <counter-file>` (internal, cel-steward-failed.service):
@@ -164,9 +202,15 @@ STEWARD_TIMER_REPAIR_GRACE=180
 # STEWARD_TIMER_REPAIR_GRACE seconds and armed is that repair still pending:
 # left alone. Healthy, or no timer installed: nothing.
 steward_guard_check() {
-  local line out ae next mono now le
-  [ -e "$(steward_timer_dir)/$STEWARD_TIMER_UNIT.timer" ] || return 0
-  line="$(steward_timer_health)" && return 0
+  local d line rc out ae next mono now le
+  d="$(steward_timer_dir)" || return 0
+  [ -e "$d/$STEWARD_TIMER_UNIT.timer" ] || return 0
+  rc=0; line="$(steward_timer_health)" || rc=$?
+  case "$rc" in
+    0) return 0 ;;
+    # systemd said nothing about the timer: not evidence it stopped
+    2) printf 'steward guard: %s - nothing restarted\n' "$line" >&2; return 0 ;;
+  esac
   out="$(systemctl --user show "$STEWARD_TIMER_UNIT.timer" -p ActiveEnterTimestamp -p LastTriggerUSec -p NextElapseUSecRealtime -p NextElapseUSecMonotonic 2>/dev/null || true)"
   ae="$(_steward_timer_epoch "$(printf '%s\n' "$out" | sed -n 's/^ActiveEnterTimestamp=//p' | head -1)")"
   le="$(_steward_timer_epoch "$(printf '%s\n' "$out" | sed -n 's/^LastTriggerUSec=//p' | head -1)")"
@@ -200,15 +244,22 @@ _steward_timer_epoch() {
 
 # The doctor verdict on the steward's last tick. Prints one line and returns
 # 1 when it is a failure: a tick older than three intervals, or a timer with
-# no next trigger at all. Prints nothing when no timer is installed.
+# no next trigger at all. Prints nothing when no timer is installed. A `show`
+# that fails or names no LastTriggerUSec is UNKNOWN (2): "never ticked" needs
+# systemd to say so.
 steward_timer_health() {
-  local f; f="$(steward_timer_dir)/$STEWARD_TIMER_UNIT.timer"
+  local d f; d="$(steward_timer_dir)" || return 0
+  f="$d/$STEWARD_TIMER_UNIT.timer"
   [ -e "$f" ] || return 0
   have systemctl || return 0
-  local mins out last next mono now le ne age repair
+  local mins out last next mono now le ne age repair src=0
   mins="$(steward_timer_interval "$f")"
   repair="systemctl --user start $STEWARD_TIMER_UNIT.service && systemctl --user restart $STEWARD_TIMER_UNIT.timer"
-  out="$(systemctl --user show "$STEWARD_TIMER_UNIT.timer" -p LastTriggerUSec -p NextElapseUSecRealtime -p NextElapseUSecMonotonic -p SubState 2>/dev/null || true)"
+  out="$(systemctl --user show "$STEWARD_TIMER_UNIT.timer" -p LastTriggerUSec -p NextElapseUSecRealtime -p NextElapseUSecMonotonic -p SubState 2>/dev/null)" || src=$?
+  if [ "$src" -ne 0 ] || ! grep -q '^LastTriggerUSec=' <<<"$out"; then
+    printf 'steward timer state unknown - systemctl --user show %s.timer gave no answer' "$STEWARD_TIMER_UNIT"
+    return 2
+  fi
   last="$(printf '%s\n' "$out" | sed -n 's/^LastTriggerUSec=//p' | head -1)"
   next="$(printf '%s\n' "$out" | sed -n 's/^NextElapseUSecRealtime=//p' | head -1)"
   # test-only seam, honoured only under the suite

@@ -1118,6 +1118,43 @@ doctor_pi_launcher_lines() {
   return 0
 }
 
+# A BOX UNIT RUNS THE INSTALLED CEL. A cel-* user unit - its drop-ins included
+# - that runs any other cel, or runs under another checkout's CEL_ROOT or bin
+# directory on its PATH (a worktree's, written from there), keeps running that
+# checkout's code through every update. A warning per unit and path, with
+# what rewrites it; nothing is changed here. Silent when the installed plane
+# cannot be told, and under the suite unless a fixture unit directory is set.
+doctor_unit_roots_lines() {
+  local d f u kind p inst fix what
+  local -A seen=()
+  if [ -z "${CEL_SYSTEMD_DIR:-}" ] && cel_under_suite; then return 0; fi
+  inst="$(cel_installed_root)" || return 0
+  d="${CEL_SYSTEMD_DIR:-$HOME/.config/systemd/user}"
+  for f in "$d"/cel-*.service "$d"/cel-*.service.d; do
+    f="${f%.d}"; u="${f##*/}"
+    [ -e "$f" ] || [ -d "$f.d" ] || continue
+    [ -z "${seen[$u]:-}" ] || continue
+    seen[$u]=1
+    case "$u" in
+      cel-steward*) fix="the installed cel rewrites it: cel doctor" ;;
+      cel-dash.service) fix="the installed cel rewrites it: cel dash --ensure" ;;
+      cel-pages-public.service) fix="the installed cel rewrites it: cel pages --public --restart" ;;
+      cel-pages.service) fix="the installed cel rewrites it: cel pages --restart" ;;
+      cel-decide-bridge.service|cel-disk-*) fix="the installed cel rewrites it: cel update" ;;
+      *) fix="point it at $inst/bin/cel" ;;
+    esac
+    while IFS=$'\t' read -r kind p; do
+      case "$kind" in
+        exec) what="runs $p" ;;
+        root) what="sets CEL_ROOT=$p" ;;
+        *) what="puts $p on its PATH" ;;
+      esac
+      c_warn "$u $what, outside the installed cel ($inst/bin/cel) - $fix"
+    done < <(cel_unit_foreign_refs "$f" | sort -u)
+  done
+  return 0
+}
+
 # The PATH a unit sets: its last `Environment=PATH=` or `export PATH="..."` in
 # ExecStart, drop-ins after the unit; $HOME expanded and the inherited $PATH
 # left out (the user manager's own, without cel's directories).
@@ -1331,18 +1368,23 @@ cmd_doctor() {
   # user-manager restart, leaving the box without a tick while every other
   # line here stays green. An old unit is rewritten in place (this is also how
   # `cel update` repairs it, since it ends in doctor); a stale tick is a
-  # failure carrying the repair command.
-  local stline
-  if stline="$(steward_timer_upgrade)"; then
-    [ -z "$stline" ] || c_ok "$stline"
-  else
-    c_err "$stline"; fail=1
-  fi
-  if stline="$(steward_timer_health)"; then
-    [ -z "$stline" ] || c_ok "$stline"
-  else
-    c_err "$stline"; fail=1
-  fi
+  # failure carrying the repair command. Only the installed plane rewrites it:
+  # a doctor run from any other checkout says so (2), a warning.
+  local stline strc
+  strc=0; stline="$(steward_timer_upgrade)" || strc=$?
+  case "$strc" in
+    0) [ -z "$stline" ] || c_ok "$stline" ;;
+    2) c_warn "$stline" ;;
+    *) c_err "$stline"; fail=1 ;;
+  esac
+  doctor_unit_roots_lines
+  # unknown (systemd answered nothing about the timer) is a warning
+  strc=0; stline="$(steward_timer_health)" || strc=$?
+  case "$strc" in
+    0) [ -z "$stline" ] || c_ok "$stline" ;;
+    2) c_warn "$stline" ;;
+    *) c_err "$stline"; fail=1 ;;
+  esac
 
   # THE DECIDE BRIDGE (lib/decide_bridge.sh): configured or not, its last
   # pass and its last error. A warning at worst - the decisions are all
