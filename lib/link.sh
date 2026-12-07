@@ -218,7 +218,7 @@ link_claude_prefs() {
 
 # CLAUDE'S GUARD HOOK, AND NOTHING ELSE: one PreToolUse entry naming the
 # INSTALLED plane's tools/hooks/orchestrator-guard.sh (installed_plane_root,
-# lib/agy.sh), never a worktree or review checkout - with no installed plane,
+# lib/common.sh), never a worktree or review checkout - with no installed plane,
 # or one without the script, it is skipped with a warning and any existing
 # entry is left alone. Every other key and hook in ~/.claude/settings.json
 # stays as it is, in its order; only a hook of exactly the shape this writes

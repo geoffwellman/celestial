@@ -25,11 +25,23 @@ dies silently with the herdr session. The timer is monotonic: two minutes
 after boot, one minute after the timer itself starts (`OnActiveSec`, so a
 user-manager restart or a `systemctl --user start` schedules a tick rather
 than leaving `NEXT` at `-`), then every interval. `cel doctor` rewrites an
-older installed timer that lacks this, and fails when the last tick is more
-than three intervals old or the timer has no next trigger. Ticks never
-overlap: a tick that finds another still running says so and exits. Enable
+older installed timer that lacks this, and a steward unit that runs any cel
+but the installed one, and fails when the last tick is more than three
+intervals old or the timer has no next trigger. Ticks never overlap: a tick
+that finds another still running says so and exits. Enable
 `loginctl enable-linger` or it stops when you log out. `cel steward --no-gc`
 runs a tick without the gc and box sweeps.
+
+**Box units run the installed cel.** The steward's, dashboard's, pages',
+decide bridge's and disk timers' user units name a cel by path and outlive
+the checkout that wrote them, so only the installed plane writes them: the
+`cel` on `PATH` (`cel shellenv` puts it there), or, where none is on `PATH`
+(under systemd), the running checkout unless it is a linked worktree. `cel
+doctor`, `cel steward --install`, `cel dash --ensure`, `cel pages --ensure`
+and `cel setup` run from any other checkout say `not rewriting ... from a
+non-installed checkout (<root>)` and write nothing, and `cel doctor` warns
+about any `cel-*` user unit whose `ExecStart` names a cel outside the
+installed plane.
 
 Each tick, in order:
 

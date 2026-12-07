@@ -1118,6 +1118,33 @@ doctor_pi_launcher_lines() {
   return 0
 }
 
+# A BOX UNIT RUNS THE INSTALLED CEL. A cel-* user unit naming any other cel
+# (a worktree's, written by a doctor run there) keeps running that checkout's
+# code through every update. A warning per unit and path, with what rewrites
+# it; nothing is changed here. Silent when the installed plane cannot be told,
+# and under the suite unless a fixture unit directory is set.
+doctor_unit_roots_lines() {
+  local d f p inst fix
+  if [ -n "${CEL_TESTING:-}" ] && [ -z "${CEL_SYSTEMD_DIR:-}" ]; then return 0; fi
+  inst="$(cel_installed_root)" || return 0
+  d="${CEL_SYSTEMD_DIR:-$HOME/.config/systemd/user}"
+  for f in "$d"/cel-*.service; do
+    [ -f "$f" ] || continue
+    case "${f##*/}" in
+      cel-steward*) fix="the installed cel rewrites it: cel doctor" ;;
+      cel-dash.service) fix="the installed cel rewrites it: cel dash --ensure" ;;
+      cel-pages-public.service) fix="the installed cel rewrites it: cel pages --public --restart" ;;
+      cel-pages.service) fix="the installed cel rewrites it: cel pages --restart" ;;
+      cel-decide-bridge.service) fix="the installed cel rewrites it: cel update" ;;
+      *) fix="point it at $inst/bin/cel" ;;
+    esac
+    while IFS= read -r p; do
+      c_warn "${f##*/} runs $p, outside the installed cel ($inst/bin/cel) - $fix"
+    done < <(cel_unit_foreign_cels "$f" | sort -u)
+  done
+  return 0
+}
+
 # The PATH a unit sets: its last `Environment=PATH=` or `export PATH="..."` in
 # ExecStart, drop-ins after the unit; $HOME expanded and the inherited $PATH
 # left out (the user manager's own, without cel's directories).
@@ -1331,13 +1358,16 @@ cmd_doctor() {
   # user-manager restart, leaving the box without a tick while every other
   # line here stays green. An old unit is rewritten in place (this is also how
   # `cel update` repairs it, since it ends in doctor); a stale tick is a
-  # failure carrying the repair command.
-  local stline
-  if stline="$(steward_timer_upgrade)"; then
-    [ -z "$stline" ] || c_ok "$stline"
-  else
-    c_err "$stline"; fail=1
-  fi
+  # failure carrying the repair command. Only the installed plane rewrites it:
+  # a doctor run from any other checkout says so (2), a warning.
+  local stline strc
+  strc=0; stline="$(steward_timer_upgrade)" || strc=$?
+  case "$strc" in
+    0) [ -z "$stline" ] || c_ok "$stline" ;;
+    2) c_warn "$stline" ;;
+    *) c_err "$stline"; fail=1 ;;
+  esac
+  doctor_unit_roots_lines
   if stline="$(steward_timer_health)"; then
     [ -z "$stline" ] || c_ok "$stline"
   else

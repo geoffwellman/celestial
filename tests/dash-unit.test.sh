@@ -153,3 +153,26 @@ test_dash_ensure_restarts_an_active_unit_whose_file_changed() {
   assert_contains "$(cat "$DU_LOG")" "--user restart cel-dash.service"
   _du_down
 }
+
+# ONLY THE INSTALLED PLANE WRITES THE BOX'S UNITS: from any other checkout a
+# changed dash or pages unit is left as it is and the refusal said - the
+# text would name that checkout's cel - and ensure starts the box's own unit.
+test_a_non_installed_checkout_leaves_the_dash_and_pages_units_alone() {
+  _du_setup
+  source "$CEL_ROOT/lib/pages.sh"
+  export CEL_INSTALLED_ROOT="$T/plane"
+  printf 'old dash\n' >"$T/units/cel-dash.service"
+  printf 'old pages\n' >"$T/units/cel-pages.service"
+  local out rc=0
+  out="$(_dash_ensure "$PORT" 127.0.0.1 2>&1)" || rc=$?
+  assert_eq "$rc" "0" || { _du_down; return 1; }
+  assert_contains "$out" "not rewriting cel-dash.service from a non-installed checkout ($CEL_ROOT)" || { _du_down; return 1; }
+  assert_contains "$(cat "$DU_LOG")" "start cel-dash.service" || { _du_down; return 1; }
+  rc=0; out="$(_pages_unit_install cel-pages "$T/logs/pages.log" 2>&1)" || rc=$?
+  assert_eq "$rc" "1" || { _du_down; return 1; }
+  assert_contains "$out" "not rewriting cel-pages.service from a non-installed checkout ($CEL_ROOT)" || { _du_down; return 1; }
+  assert_eq "$(cat "$T/units/cel-dash.service")" "old dash" || { _du_down; return 1; }
+  assert_eq "$(cat "$T/units/cel-pages.service")" "old pages" || { _du_down; return 1; }
+  ! grep -q 'daemon-reload' "$DU_LOG" || { echo "reloaded a unit it did not write"; _du_down; return 1; }
+  _du_down
+}

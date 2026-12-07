@@ -896,10 +896,12 @@ disk_dropins_name_current() {
 # Points every installed disk timer's service at `cel disk <mode>`. A box
 # without the units, or without a built runtime, is left as it is. Refuses,
 # writing nothing, while a disk pass holds the controller's lock, when a
-# 50-headroom.conf is not ours, or when a later drop-in (local or loaded by
-# the manager) sets ExecStart over ours. A failed write or reload restores
-# every drop-in it replaced, modes included, and reloads again. Under the
-# suite only a fixture unit dir (CEL_SYSTEMD_DIR) is touched - never the box's.
+# 50-headroom.conf is not ours, when a later drop-in (local or loaded by
+# the manager) sets ExecStart over ours, or from any checkout but the
+# installed plane (its drop-ins carry CEL_ROOT; lib/common.sh). A failed
+# write or reload restores every drop-in it replaced, modes included, and
+# reloads again. Under the suite only a fixture unit dir (CEL_SYSTEMD_DIR) is
+# touched - never the box's.
 install_disk_units() { # [--python]: point the timers at the Python wrapper whatever `current` is
   if [ -n "${CEL_TESTING:-}" ] && [ -z "${CEL_SYSTEMD_DIR:-}" ]; then return 0; fi
   local force_python=0
@@ -911,6 +913,7 @@ install_disk_units() { # [--python]: point the timers at the Python wrapper what
     [ -f "$dir/${pair%%:*}.service" ] && found+=("$pair")
   done
   [ "${#found[@]}" -gt 0 ] || return 0
+  cel_box_units_writable || { c_err "disk timers: $(cel_box_units_refusal "their drop-ins")"; return 1; }
   local text=disk_unit_dropin
   if [ ! -x "$bin" ] && [ "$force_python" = 0 ]; then
     c_warn "disk timers keep their command: the runtime is not built yet ($bin)"
@@ -1006,7 +1009,8 @@ _disk_units_apply() { # <unit dir> <text function> <unit:mode>...
 # when the text differs, and enabled only then: a timer the owner disabled
 # stays disabled until the unit changes. One that could not be enabled is
 # removed, so the next update tries again. Under the suite only a fixture
-# unit dir (CEL_SYSTEMD_DIR) is touched.
+# unit dir (CEL_SYSTEMD_DIR) is touched. Only the installed plane writes them
+# (lib/common.sh): from any other checkout a changed unit is left, and said.
 DECIDE_BRIDGE_UNIT=cel-decide-bridge
 decide_bridge_service_unit() {
   printf '%s\n' '# Managed by cel setup and cel update (lib/install.sh): the decide bridge.' \
@@ -1030,6 +1034,8 @@ install_decide_bridge_units() {
   for u in service timer; do
     f="$dir/$DECIDE_BRIDGE_UNIT.$u"
     "decide_bridge_${u}_unit" | cmp -s - "$f" 2>/dev/null && continue
+    cel_box_units_writable \
+      || { c_warn "decide bridge: $(cel_box_units_refusal "$DECIDE_BRIDGE_UNIT.$u")"; return 0; }
     tmp="$(mktemp "$f.XXXXXX")" || return 1
     if ! { "decide_bridge_${u}_unit" > "$tmp" && chmod 644 "$tmp" && mv -f "$tmp" "$f"; }; then
       rm -f "$tmp"; c_warn "decide bridge: cannot write $f"; return 1

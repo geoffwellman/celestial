@@ -1412,6 +1412,10 @@ _steward_install() { # [--interval MIN] [--remove]
     esac
   done
   have systemctl || die "cel steward --install: systemd --user is required (on a box without it, run 'cel steward' from cron or a supervised loop)"
+  # The units name this checkout's cel and outlive it: only the installed
+  # plane writes them (lib/common.sh), and under the suite only a fixture dir.
+  cel_box_units_writable \
+    || die "cel steward --install: $(cel_box_units_refusal "the steward unit") - run it as the installed cel"
   local d; d="$(_steward_unit_dir)"; mkdir -p "$d"
 
   if [ "$remove" -eq 1 ]; then

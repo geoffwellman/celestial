@@ -37,6 +37,24 @@ test_doctor_says_the_gateway_is_not_supervised() {
   _doctor_teardown
 }
 
+# A BOX UNIT RUNS THE INSTALLED CEL. A cel-* user unit whose ExecStart names a
+# worktree's cel is named, with the path and what rewrites it; one naming the
+# installed cel, or the runtime under ~/.local/share/cel/bin/current, is not.
+test_doctor_flags_a_box_unit_running_a_cel_outside_the_installed_plane() {
+  _doctor_setup
+  export CEL_SYSTEMD_DIR="$T/units"; mkdir -p "$CEL_SYSTEMD_DIR"
+  local wt="$T/solo/celestial/CEL-AH-x" out
+  printf '[Service]\nExecStart=/bin/bash -lc '\''exec "%s/bin/cel" steward'\''\n' "$wt" > "$CEL_SYSTEMD_DIR/cel-steward.service"
+  printf '[Service]\nExecStart=%s/bin/cel dash --port 7770\n' "$CEL_ROOT" > "$CEL_SYSTEMD_DIR/cel-dash.service"
+  printf '[Service]\nExecStart=%%h/.local/share/cel/bin/current/cel sandbox-proxy\n' > "$CEL_SYSTEMD_DIR/cel-sandbox-proxy.service"
+  out="$(doctor_unit_roots_lines)"
+  unset CEL_SYSTEMD_DIR
+  assert_contains "$out" "cel-steward.service runs $wt/bin/cel, outside the installed cel ($CEL_ROOT/bin/cel) - the installed cel rewrites it: cel doctor" \
+    || { _doctor_teardown; return 1; }
+  assert_eq "$(printf '%s\n' "$out" | grep -c .)" "1" || { _doctor_teardown; return 1; }
+  _doctor_teardown
+}
+
 test_doctor_reports_ledgered_and_unledgered_servers() {
   local t
   t="$(mktemp -d)"

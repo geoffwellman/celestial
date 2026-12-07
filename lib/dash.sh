@@ -154,7 +154,9 @@ WantedBy=default.target
 # Write the unit (only when it changed) and reload the manager. Port and host
 # are baked into ExecStart, so a changed `dash.port` rewrites it. Sets
 # _DASH_UNIT_CHANGED=1 when it wrote, so ensure restarts a running unit -
-# `start` on an active unit is a no-op and would keep the old port.
+# `start` on an active unit is a no-op and would keep the old port. Only the
+# installed plane writes it (lib/common.sh): from any other checkout a
+# changed unit is left as it is, said, and this fails.
 _DASH_UNIT_CHANGED=0
 _dash_unit_install() { # <port> <host> <log>
   local dir f wd new
@@ -163,6 +165,10 @@ _dash_unit_install() { # <port> <host> <log>
   [ -n "$wd" ] && [ -d "$wd" ] || wd="$HOME"
   new="$(dash_unit_text "$1" "$2" "$wd" "$3")"
   if [ ! -f "$f" ] || [ "$(cat "$f")" != "$new" ]; then
+    if ! cel_box_units_writable; then
+      c_warn "dash: $(cel_box_units_refusal "$DASH_UNIT.service")"
+      return 1
+    fi
     mkdir -p "$dir"
     printf '%s\n' "$new" >"$f"
     _DASH_UNIT_CHANGED=1
@@ -177,7 +183,10 @@ _dash_ensure() { # <port> <host>
   mkdir -p "$(_dash_log_dir)"
   _dash_have_unit && unit=1
   _DASH_UNIT_CHANGED=0
-  [ "$unit" -eq 0 ] || _dash_unit_install "$port" "$host" "$log"
+  # a refused write starts the box's own unit as it is, when there is one
+  if [ "$unit" -eq 1 ] && ! _dash_unit_install "$port" "$host" "$log"; then
+    [ -f "$(_dash_unit_dir)/$DASH_UNIT.service" ] || unit=0
+  fi
   if [ "$_DASH_UNIT_CHANGED" -eq 1 ] \
     && [ "$(systemctl --user is-active "$DASH_UNIT.service" 2>/dev/null || true)" = active ]; then
     systemctl --user stop "$DASH_UNIT.service" >/dev/null 2>&1 || true

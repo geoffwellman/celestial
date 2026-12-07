@@ -167,6 +167,80 @@ test_upgrade_rewrites_a_service_without_its_failure_notice() {
   _st_teardown
 }
 
+_st_path_without_cel() { # -> $PATH minus every directory holding a cel
+  local d out="" IFS=:
+  for d in $PATH; do [ -x "$d/cel" ] || out="${out:+$out:}$d"; done
+  printf '%s' "$out"
+}
+
+# ONLY THE INSTALLED PLANE WRITES THE BOX'S STEWARD UNITS. A doctor run from
+# a worktree once rewrote the box's unit to run that worktree's cel, and the
+# steward ran it for two days. From any checkout but the installed one, an
+# old unit is left exactly as it is, and doctor is told why (2, a warning).
+test_a_worktree_checkout_writes_no_steward_unit() {
+  _st_setup
+  local d="$CEL_SYSTEMD_DIR" before out rc=0
+  _st_old_timer "$d/cel-steward.timer"
+  printf '[Unit]\nDescription=old\n[Service]\nExecStart=/bin/true\n' > "$d/cel-steward.service"
+  before="$(cat "$d"/*)"
+  export CEL_INSTALLED_ROOT="$T/plane"
+  out="$(steward_timer_upgrade)" || rc=$?
+  assert_eq "$rc" "2" || { _st_teardown; return 1; }
+  assert_eq "$out" "not rewriting the steward unit from a non-installed checkout ($CEL_ROOT)" || { _st_teardown; return 1; }
+  assert_eq "$(cat "$d"/*)" "$before" || { _st_teardown; return 1; }
+  [ ! -e "$d/cel-steward-failed.service" ] || { echo "wrote the failure unit"; _st_teardown; return 1; }
+  assert_eq "$(cat "$ST_LOG" 2>/dev/null)" "" || { _st_teardown; return 1; }
+  _st_teardown
+}
+
+# The repair: from the installed plane, a steward unit (and its failure
+# counter's) that runs a worktree's cel is rewritten to run the installed one,
+# and says what it ran. Run again, the now-current units are left untouched.
+test_the_installed_plane_repairs_a_steward_unit_running_a_worktree() {
+  _st_setup
+  local d="$CEL_SYSTEMD_DIR" wt="$T/solo/celestial/CEL-AH-x" out
+  steward_timer_unit 5 > "$d/cel-steward.timer"
+  CEL_ROOT="$wt" steward_service_unit > "$d/cel-steward.service"
+  CEL_ROOT="$wt" steward_failed_unit > "$d/cel-steward-failed.service"
+  out="$(steward_timer_upgrade)" || { echo "upgrade failed: $out"; _st_teardown; return 1; }
+  assert_contains "$out" "the steward ran $wt/bin/cel; now the installed cel" || { _st_teardown; return 1; }
+  assert_eq "$(cat "$d/cel-steward.service")" "$(steward_service_unit)" || { _st_teardown; return 1; }
+  assert_eq "$(cat "$d/cel-steward-failed.service")" "$(steward_failed_unit)" || { _st_teardown; return 1; }
+  assert_contains "$(cat "$ST_LOG")" "--user daemon-reload" || { _st_teardown; return 1; }
+  assert_contains "$(cat "$ST_LOG")" "--user restart cel-steward.timer" || { _st_teardown; return 1; }
+  # already current: nothing written, nothing reloaded
+  local before; before="$(stat -c '%n %i %y' "$d"/*)"; : > "$ST_LOG"
+  assert_eq "$(steward_timer_upgrade)" "" || { _st_teardown; return 1; }
+  assert_eq "$(stat -c '%n %i %y' "$d"/*)" "$before" || { _st_teardown; return 1; }
+  assert_eq "$(cat "$ST_LOG")" "" || { _st_teardown; return 1; }
+  _st_teardown
+}
+
+# WHICH CHECKOUT IS THE INSTALLED PLANE, outside the suite: the `cel` on PATH
+# when it is not a linked worktree; with none on PATH (systemd runs a unit's
+# cel by path), the running checkout - never a linked worktree.
+test_the_installed_plane_is_the_cel_on_path_else_a_checkout_that_is_no_worktree() {
+  _st_setup
+  local g="git -c user.name=t -c user.email=t@example.invalid"
+  git init -q "$T/repo" && $g -C "$T/repo" commit -q --allow-empty -m init \
+    && git -C "$T/repo" worktree add -q "$T/wt" 2>/dev/null \
+    || { echo "fixture worktree not made"; _st_teardown; return 1; }
+  mkdir -p "$T/plane/bin"; printf '#!/bin/sh\n' > "$T/plane/bin/cel"; chmod +x "$T/plane/bin/cel"
+  local bare; bare="$(_st_path_without_cel)"
+  (
+    unset CEL_TESTING CEL_INSTALLED_ROOT
+    PATH="$bare"
+    CEL_ROOT="$T/repo" cel_box_units_writable || { echo "a main checkout with no cel on PATH was refused"; exit 1; }
+    if CEL_ROOT="$T/wt" cel_box_units_writable; then echo "a linked worktree was taken as installed"; exit 1; fi
+    PATH="$T/plane/bin:$bare"
+    CEL_ROOT="$T/plane" cel_box_units_writable || { echo "the cel on PATH was refused"; exit 1; }
+    if CEL_ROOT="$T/repo" cel_box_units_writable; then echo "a checkout other than the cel on PATH was taken as installed"; exit 1; fi
+    PATH="$T/wt/bin:$bare"; mkdir -p "$T/wt/bin"; printf '#!/bin/sh\n' > "$T/wt/bin/cel"; chmod +x "$T/wt/bin/cel"
+    CEL_ROOT="$T/repo" cel_box_units_writable || { echo "a worktree first on PATH made the main checkout uninstalled"; exit 1; }
+  ) || { _st_teardown; return 1; }
+  _st_teardown
+}
+
 # THE GUARD'S CHECK (root's tick hands a stopped or stale timer here): a
 # timer that has stopped firing is restarted, with one notice; a healthy one,
 # or none installed, is left alone and says nothing.

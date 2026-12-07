@@ -94,22 +94,37 @@ steward_timer_interval() { # <timer-file> -> minutes (default 5)
 }
 
 # Rewrite an installed timer that does not rearm itself, and an installed
-# service that files nothing when ticks keep failing. Silent and a no-op when
-# no timer is installed or both are already current.
+# service that files nothing when ticks keep failing or that runs a cel other
+# than the installed one (a worktree's, from a doctor run there). Silent and a
+# no-op when no timer is installed or all are already current. ONLY THE
+# INSTALLED PLANE WRITES THEM (cel_box_units_writable, lib/common.sh): from any
+# other checkout this says so and returns 2, writing nothing - the units it
+# would write would run that checkout. Under the suite only a fixture unit
+# directory is read or written.
 steward_timer_upgrade() {
-  local d f s files="" what=""
+  local d f s fs files="" what="" old="" rearm=1 notice=1 line
+  if [ -n "${CEL_TESTING:-}" ] && [ -z "${CEL_SYSTEMD_DIR:-}" ]; then return 0; fi
   d="$(steward_timer_dir)"; f="$d/$STEWARD_TIMER_UNIT.timer"; s="$d/$STEWARD_TIMER_UNIT.service"
+  fs="$d/$STEWARD_FAILED_UNIT.service"
   [ -e "$f" ] || return 0
-  if ! steward_timer_rearms "$f"; then
+  steward_timer_rearms "$f" || rearm=0
+  [ ! -e "$s" ] || grep -qx "OnFailure=$STEWARD_FAILED_UNIT.service" "$s" || notice=0
+  old="$(cel_unit_foreign_cels "$s"; cel_unit_foreign_cels "$fs")"; old="${old%%$'\n'*}"
+  [ "$rearm" = 0 ] || [ "$notice" = 0 ] || [ -n "$old" ] || return 0
+  if ! cel_box_units_writable; then
+    cel_box_units_refusal "the steward unit"
+    return 2
+  fi
+  if [ "$rearm" = 0 ]; then
     steward_timer_unit "$(steward_timer_interval "$f")" > "$f"
     files="$f"; what="so it rearms after a manager restart"
   fi
-  if [ -e "$s" ] && ! grep -qx "OnFailure=$STEWARD_FAILED_UNIT.service" "$s"; then
-    steward_service_unit > "$s"
-    steward_failed_unit > "$d/$STEWARD_FAILED_UNIT.service"
-    files="${files:+$files and }$s"; what="${what:+$what, and }so three failed ticks in a row file a notice"
+  if [ "$notice" = 0 ] || [ -n "$old" ]; then
+    if [ -e "$s" ]; then steward_service_unit > "$s"; files="${files:+$files and }$s"
+    else files="${files:+$files and }$fs"; fi
+    steward_failed_unit > "$fs"
+    [ "$notice" = 1 ] || what="${what:+$what, and }so three failed ticks in a row file a notice"
   fi
-  [ -n "$files" ] || return 0
   if have systemctl; then
     # A failed reload leaves the manager on the old unit, and a recent tick
     # from it would let the health check pass over a repair never applied.
@@ -119,7 +134,9 @@ steward_timer_upgrade() {
       return 1
     fi
   fi
-  printf 'rewrote %s %s' "$files" "$what"
+  line="rewrote $files${what:+ $what}"
+  [ -z "$old" ] || line="$line - the steward ran $old; now the installed cel"
+  printf '%s' "$line"
 }
 
 # One notice to root, in the box's first registered workspace, under a fixed
