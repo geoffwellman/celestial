@@ -94,7 +94,7 @@ for (const kind of ['pages', 'dash']) {
     const s = await boot(t, kind);
     const token = await session(s);
     const paths = kind === 'pages' ? ['/api/promote', '/api/revoke', '/api/feedback'] :
-      ['/api/focus', '/api/client-log', '/api/decide', '/api/decide-bulk', '/api/v2/decisions', '/api/v2/checkpoint'];
+      ['/api/focus', '/api/client-log', '/api/decide', '/api/decide-bulk', '/api/v2/decisions', '/api/v2/checkpoint', '/api/v2/backlog'];
     for (const path of paths) {
       assert.equal((await post(s, path, null, {})).status, 403, path);
       const wrongToken = (token[0] === 'A' ? 'B' : 'A') + token.slice(1);
@@ -105,7 +105,7 @@ for (const kind of ['pages', 'dash']) {
       assert.equal((await post(s, path, token, {}, { 'sec-fetch-site': 'cross-site' })).status, 403, path);
       assert.equal((await post(s, path, token, {}, { 'content-type': 'text/plain' })).status, 403, path);
     }
-    const reads = ['/', '/api/session', ...(kind === 'dash' ? ['/api/state', '/decisions', '/risk', '/api/v2/decisions?ws=all', '/api/v2/checkpoint?ws=all'] : ['/api/doc?name=t.html']), '/t.html?raw=1'];
+    const reads = ['/', '/api/session', ...(kind === 'dash' ? ['/api/state', '/decisions', '/risk', '/backlog', '/api/v2/decisions?ws=all', '/api/v2/checkpoint?ws=all', '/api/v2/backlog?ws=all'] : ['/api/doc?name=t.html']), '/t.html?raw=1'];
     for (const path of reads) {
       assert.equal((await s.call(path, { headers: { host: `attacker.example:${s.port}`, 'x-forwarded-host': `127.0.0.1:${s.port}` } })).status, 403, path);
     }
@@ -166,6 +166,34 @@ test('dashboard: the checkpoint feed is a read of one known workspace, and takes
   const headers = { origin: `http://127.0.0.1:${s.port}`, 'sec-fetch-site': 'same-origin' };
   assert.equal((await post(s, '/api/v2/checkpoint?ws=test', token, { label: 'land' }, headers)).status, 404);
   assert.equal((await readFile(join(s.dir, '.cel/checkpoint/widget.jsonl'), 'utf8')), JSON.stringify(call) + '\n');
+});
+
+test('dashboard: the backlog feed reads one known workspace with its PR reviews, and takes no writes', { timeout: 20000 }, async (t) => {
+  const bin = await mkdtemp(join(tmpdir(), 'cel-backlog-'));
+  const items = [
+    { id: 'b2', product: 'widget', title: 'second', rank: 2, status: 'proposed', acceptance: [], prs: [] },
+    { id: 'b1', product: 'widget', title: 'first', rank: 1, status: 'building', builder: 'widget-orch',
+      acceptance: [{ id: 'a1', text: 'works', evidence: 'test' }], prs: [{ repo: 'widget', number: 7, url: null }] },
+  ];
+  await writeFile(join(bin, 'cel'), `#!/bin/sh\n[ "$1 $2" = "backlog list" ] && printf '%s' '${JSON.stringify(items)}'\n`, { mode: 0o700 });
+  t.after(() => rm(bin, { recursive: true, force: true }));
+  const s = await boot(t, 'dash', { CEL_DASH_CEL: join(bin, 'cel') });
+  const token = await session(s);
+  await mkdir(join(s.dir, '.cel'), { recursive: true });
+  const reviews = JSON.stringify({ 'widget#7': { verdict: 'approved', by: 'widget-pr-7-review', head: 'a'.repeat(40), at: '2026-12-01T00:00:00Z' } });
+  await writeFile(join(s.dir, '.cel/solo-reviews.json'), reviews);
+  const res = await s.call('/api/v2/backlog?ws=test');
+  assert.equal(res.status, 200);
+  assert.equal(res.headers['cache-control'], 'no-store');
+  const feed = JSON.parse(res.text);
+  assert.deepEqual(feed.items.map((i) => [i.ws, i.product, i.id, i.rank]), [['test', 'widget', 'b1', 1], ['test', 'widget', 'b2', 2]]);
+  assert.deepEqual(feed.items[0].prs, [{ repo: 'widget', number: 7, url: null, review: { verdict: 'approved', by: 'widget-pr-7-review', head: 'a'.repeat(40), at: '2026-12-01T00:00:00.000Z', note: null }, slots: [] }]);
+  assert.deepEqual(feed.items[0].acceptance, [{ id: 'a1', text: 'works', evidence: 'test' }]);
+  assert.deepEqual([feed.loading, feed.unavailable], [[], []]);
+  assert.equal((await s.call('/api/v2/backlog?ws=nope')).status, 400);
+  const headers = { origin: `http://127.0.0.1:${s.port}`, 'sec-fetch-site': 'same-origin' };
+  assert.equal((await post(s, '/api/v2/backlog?ws=test', token, { status: 'dropped' }, headers)).status, 404);
+  assert.equal(await readFile(join(s.dir, '.cel/solo-reviews.json'), 'utf8'), reviews);
 });
 
 test('dashboard: failed async state read returns 500 and the next request survives', { timeout: 20000 }, async (t) => {

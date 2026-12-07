@@ -162,6 +162,28 @@ const main = async () => {
     await sleep(300);
     risk.afterEscape = await focused();
     out.risk = risk;
+    // the backlog on the fixture feed: each product's items in rank order,
+    // one item's drawer from Enter and Escape back to its row
+    await send('Page.navigate', { url: base + '/backlog' });
+    const items = `document.querySelectorAll('.bl-items tbody th button')`;
+    const bl = { loaded: await until(`${items}.length`) };
+    bl.items = await ev(`[...${items}].map((b) => b.closest('table').getAttribute('aria-labelledby').slice(5) + ' ' + b.closest('tr').querySelector('td').textContent + ' ' + b.textContent)`);
+    bl.banner = await ev(`document.querySelector('.backlog .banner').textContent`);
+    await schemes('backlog', true);
+    await ev(`[...${items}].find((b) => b.textContent === 'Export the report as CSV').focus()`);
+    await key('Enter');
+    await until(sheet);
+    await sleep(600);
+    bl.drawer = await ev(`${sheet}.querySelector('[data-slot=drawer-title]').textContent`);
+    bl.drawerFocus = await ev(`${sheet}.contains(document.activeElement)`);
+    bl.drawerButtons = await ev(`[...${sheet}.querySelectorAll('button')].map((b) => b.textContent)`);
+    bl.criteria = await ev(`[...${sheet}.querySelectorAll('.bl-criteria li')].map((l) => l.textContent)`);
+    await schemes('backlog-drawer');
+    await key('Escape');
+    await until(`!${sheet}`);
+    await sleep(300);
+    bl.afterEscape = await focused();
+    out.backlog = bl;
     // an old room bookmark on / opens that room on the classic page
     const appErrors = [...out.errors];
     // typed over the open app (a hash change, no reload)

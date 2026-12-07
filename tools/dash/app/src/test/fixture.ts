@@ -1,4 +1,5 @@
 import type { Home } from "../api"
+import type { BacklogFeed, Item } from "../backlog"
 import type { CallRecord, CheckpointFeed, ProductRecord, Row } from "../checkpoint"
 import type { Decision, DecisionsFeed } from "../decisions"
 
@@ -279,6 +280,67 @@ export const checkpointFeed = (over: Partial<CheckpointFeed> = {}): CheckpointFe
     }),
   ],
   calls: checkpointCalls(),
+  loading: [],
+  unavailable: [],
+  ...over,
+})
+
+const item = (over: Partial<Item> & Pick<Item, "id" | "title" | "rank" | "status">): Item => ({
+  ws: "alpha",
+  product: "widget",
+  why: null,
+  acceptance: [],
+  ready: null,
+  assignee: null,
+  builder: null,
+  prs: [],
+  verdict: null,
+  created_at: "2026-12-01T10:00:00.000Z",
+  updated_at: "2026-12-01T10:00:00.000Z",
+  url: null,
+  ...over,
+})
+
+export const backlogItems = (): Item[] => [
+  item({
+    id: "b1",
+    title: "Sign-in remembers the last workspace",
+    rank: 1,
+    status: "building",
+    builder: "widget-orch",
+    why: "Problem: every sign-in lands on the default workspace.\nWho: the owner.",
+    acceptance: [
+      { id: "a1", text: "Signing in opens the last workspace", evidence: "unit test" },
+      { id: "a2", text: "A removed workspace falls back to the default", evidence: "screenshot" },
+    ],
+    ready: { by: "widget-lead", at: "2026-12-02T10:00:00.000Z" },
+    prs: [
+      { repo: "widget", number: 41, url: "https://forge.example/widget/pull/41", review: { verdict: "approved", by: "widget-pr-41-review", head: "a".repeat(40), at: "2026-12-03T10:00:00.000Z", note: "tests green" }, slots: [] },
+      { repo: "widget", number: 42, url: null, review: null, slots: [{ slot: "review-security", verdict: "changes", by: "widget-pr-42-review-security", head: "c".repeat(40), at: "2026-12-04T10:00:00.000Z", note: null }] },
+    ],
+  }),
+  item({
+    id: "b2",
+    title: "Export the report as CSV",
+    rank: 2,
+    status: "accepted",
+    builder: "widget-orch",
+    acceptance: [{ id: "a1", text: "The report downloads as CSV", evidence: "test" }],
+    prs: [{ repo: "widget", number: 39, url: null, review: { verdict: "approved", by: "widget-pr-39-review", head: "b".repeat(40), at: "2026-11-30T10:00:00.000Z", note: null }, slots: [] }],
+    verdict: { result: "accepted", by: "widget-lead", at: "2026-12-01T12:00:00.000Z", heads: { "widget#39": "b".repeat(40) }, note: "all criteria met", evidence: [{ path: ".cel/pages/csv.png", sha256: null }] },
+  }),
+  item({ id: "b3", title: "Dark mode for the settings page", rank: 3, status: "proposed" }),
+  item({ ws: "beta", product: "gadget", id: "b1", title: "Offline queue for uploads", rank: 1, status: "ready" }),
+]
+
+export const backlogFeed = (over: Partial<BacklogFeed> = {}): BacklogFeed => ({
+  at: "2026-12-05T10:00:00.000Z",
+  workspaces: ["alpha", "beta"],
+  products: [
+    { ws: "alpha", name: "widget", state: "read", as_of: null },
+    { ws: "beta", name: "gadget", state: "read", as_of: null },
+  ],
+  items: backlogItems(),
   loading: [],
   unavailable: [],
   ...over,

@@ -5,6 +5,7 @@ export const SCREENS = [
   { path: "/pipelines", label: "Pipelines" },
   { path: "/runs", label: "Runs" },
   { path: "/decisions", label: "Decisions" },
+  { path: "/backlog", label: "Backlog" },
   { path: "/risk", label: "Risk checkpoint" },
 ] as const
 
