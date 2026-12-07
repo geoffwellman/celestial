@@ -8,26 +8,36 @@ source "$CEL_ROOT/tests/lib/guard-fixture.sh"
 # WHO MAY RUN A BACKLOG WRITE, BY VERB (_guard_backlog_verb): cel backlog
 # takes a process with no agent role for a person, so an agent that sheds
 # its role and ancestry is refused here by verb, whatever wraps the call.
-test_backlog_verbs_are_refused_by_role_whatever_wraps_them() {
-  local r c v w
+# Every role, verb and wrapper is ~580 classifications, over 100 s in CI:
+# one test per role, as the reviewer's cases are, so each stays well inside
+# the per-test limit on a loaded box.
+_backlog_refused_as() { # <role>
+  local r="$1" v w
   local -a wraps=('' 'env -u CEL_ROLE setsid -f ' 'env -i ' 'setsid ' 'nohup ' 'command ' '/home/u/celestial/bin/')
-  for r in solo orchestrator root core other member; do
-    for v in 'add --title x' 'edit b1 --title x' 'rank b1 1' 'assign b1 --to x-orch' 'drop b1 --why x' 'ready b1' \
-             'accept b1 --pr web#1 --head x' 'reject b1 --pr web#1 --head x --note n'; do
-      for w in "${wraps[@]}"; do
-        _deny "$(guard_classify "$r" "${w}cel backlog $v")" "$r: ${w}cel backlog $v" || return 1
-      done
-      _deny "$(guard_classify "$r" "bash -c 'cel backlog $v'")" "$r: bash -c cel backlog $v" || return 1
-      _deny "$(guard_classify "$r" "cd /tmp && cel --workspace alpha backlog $v")" "$r: cel --workspace backlog $v" || return 1
+  for v in 'add --title x' 'edit b1 --title x' 'rank b1 1' 'assign b1 --to x-orch' 'drop b1 --why x' 'ready b1' \
+           'accept b1 --pr web#1 --head x' 'reject b1 --pr web#1 --head x --note n'; do
+    for w in "${wraps[@]}"; do
+      _deny "$(guard_classify "$r" "${w}cel backlog $v")" "$r: ${w}cel backlog $v" || return 1
+    done
+    _deny "$(guard_classify "$r" "bash -c 'cel backlog $v'")" "$r: bash -c cel backlog $v" || return 1
+    _deny "$(guard_classify "$r" "cd /tmp && cel --workspace alpha backlog $v")" "$r: cel --workspace backlog $v" || return 1
+  done
+  # the builder's verbs are refused to every role but the product agent's
+  case "$r" in solo|orchestrator) return 0 ;; esac
+  for v in 'take b1' 'link b1 --pr web#1' 'built b1' 'release b1 --why x'; do
+    for w in "${wraps[@]}"; do
+      _deny "$(guard_classify "$r" "${w}cel backlog $v")" "$r: ${w}cel backlog $v" || return 1
     done
   done
-  for r in root core other member; do
-    for v in 'take b1' 'link b1 --pr web#1' 'built b1' 'release b1 --why x'; do
-      for w in "${wraps[@]}"; do
-        _deny "$(guard_classify "$r" "${w}cel backlog $v")" "$r: ${w}cel backlog $v" || return 1
-      done
-    done
-  done
+}
+test_backlog_verbs_are_refused_by_role_whatever_wraps_them_as_solo() { _backlog_refused_as solo; }
+test_backlog_verbs_are_refused_by_role_whatever_wraps_them_as_orchestrator() { _backlog_refused_as orchestrator; }
+test_backlog_verbs_are_refused_by_role_whatever_wraps_them_as_root() { _backlog_refused_as root; }
+test_backlog_verbs_are_refused_by_role_whatever_wraps_them_as_core() { _backlog_refused_as core; }
+test_backlog_verbs_are_refused_by_role_whatever_wraps_them_as_other() { _backlog_refused_as other; }
+test_backlog_verbs_are_refused_by_role_whatever_wraps_them_as_member() { _backlog_refused_as member; }
+test_backlog_verbs_are_refused_by_role_whatever_wraps_them() {
+  local r v
   # The builder's verbs are the product agent's and its lanes' (CEL_ROLE solo).
   for r in solo orchestrator; do
     for v in 'take b1' 'link b1 --pr web#1' 'built b1' 'release b1 --why x'; do

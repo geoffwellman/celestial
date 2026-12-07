@@ -273,27 +273,34 @@ test_cel_forge_reads_are_open_and_pr_create_is_the_builders() {
 # plain GET; tea's write verbs with its global flags before them. Every role
 # that can run the guard: orchestrators, root and core change no forge state,
 # and a solo agent changes its forge only through `cel forge` and
-# `cel solo land`.
-test_raw_forge_writes_are_refused_however_they_are_spelled() {
-  local fj=http://forgejo.internal/api/v1/repos/o/r role c
-  local -a writes=(
-    "curl -d@b.json $fj/pulls" "curl -dFILE $fj/issues/3/comments" "curl -sXPOST $fj/pulls/3/merge"
-    "curl -XPOST $fj/pulls/3/merge" "curl -X post $fj/pulls/3" "curl --request DELETE $fj/branch_protections/main"
-    "curl --request=PATCH $fj/pulls/3" "curl --data-binary @x $fj/pulls" "curl --data-raw {} https://api.github.com/repos/o/r/pulls"
-    "curl --data-urlencode a=b $fj/pulls" "curl -F f=@x $fj/releases/1/assets" "curl --form f=@x $fj/releases/1/assets"
-    "curl -T x $fj/contents/a" "curl --upload-file x $fj/contents/a" "curl --json {} $fj/pulls"
-    "curl -K cfg $fj/pulls/3/merge" "curl --config=cfg $fj/pulls/3/merge" "/usr/bin/curl -fsSd@x $fj/pulls"
-    'tea api -X POST repos/o/r/pulls/3/merge' 'tea api -XPOST repos/o/r/pulls/3/merge'
-    'tea api --method=DELETE repos/o/r/branch_protections/main' 'tea api --method PATCH repos/o/r/pulls/3'
-    'tea api -f title=x repos/o/r/pulls' 'tea api --data @b.json repos/o/r/pulls'
-    'tea pulls --repo o/r merge 3' 'tea --login fj pr close 3' 'tea pr --repo o/r create --title x'
-    'tea -l fj pulls -r o/r m 3' 'tea branches protect main' 'tea releases delete v1'
-  )
-  for role in orchestrator root core solo; do
-    for c in "${writes[@]}"; do
-      case "$(guard_classify "$role" "$c")" in deny*) ;; *) echo "$role allowed: $c"; return 1;; esac
-    done
+# `cel solo land`. One test per role: together they took most of the
+# per-test limit on a loaded box.
+_RAW_FJ=http://forgejo.internal/api/v1/repos/o/r
+_RAW_FORGE_WRITES=(
+  "curl -d@b.json $_RAW_FJ/pulls" "curl -dFILE $_RAW_FJ/issues/3/comments" "curl -sXPOST $_RAW_FJ/pulls/3/merge"
+  "curl -XPOST $_RAW_FJ/pulls/3/merge" "curl -X post $_RAW_FJ/pulls/3" "curl --request DELETE $_RAW_FJ/branch_protections/main"
+  "curl --request=PATCH $_RAW_FJ/pulls/3" "curl --data-binary @x $_RAW_FJ/pulls" "curl --data-raw {} https://api.github.com/repos/o/r/pulls"
+  "curl --data-urlencode a=b $_RAW_FJ/pulls" "curl -F f=@x $_RAW_FJ/releases/1/assets" "curl --form f=@x $_RAW_FJ/releases/1/assets"
+  "curl -T x $_RAW_FJ/contents/a" "curl --upload-file x $_RAW_FJ/contents/a" "curl --json {} $_RAW_FJ/pulls"
+  "curl -K cfg $_RAW_FJ/pulls/3/merge" "curl --config=cfg $_RAW_FJ/pulls/3/merge" "/usr/bin/curl -fsSd@x $_RAW_FJ/pulls"
+  'tea api -X POST repos/o/r/pulls/3/merge' 'tea api -XPOST repos/o/r/pulls/3/merge'
+  'tea api --method=DELETE repos/o/r/branch_protections/main' 'tea api --method PATCH repos/o/r/pulls/3'
+  'tea api -f title=x repos/o/r/pulls' 'tea api --data @b.json repos/o/r/pulls'
+  'tea pulls --repo o/r merge 3' 'tea --login fj pr close 3' 'tea pr --repo o/r create --title x'
+  'tea -l fj pulls -r o/r m 3' 'tea branches protect main' 'tea releases delete v1'
+)
+_raw_forge_writes_refused_as() { # <role>
+  local c
+  for c in "${_RAW_FORGE_WRITES[@]}"; do
+    case "$(guard_classify "$1" "$c")" in deny*) ;; *) echo "$1 allowed: $c"; return 1;; esac
   done
+}
+test_raw_forge_writes_are_refused_however_they_are_spelled_as_orchestrator() { _raw_forge_writes_refused_as orchestrator; }
+test_raw_forge_writes_are_refused_however_they_are_spelled_as_root() { _raw_forge_writes_refused_as root; }
+test_raw_forge_writes_are_refused_however_they_are_spelled_as_core() { _raw_forge_writes_refused_as core; }
+test_raw_forge_writes_are_refused_however_they_are_spelled_as_solo() { _raw_forge_writes_refused_as solo; }
+test_raw_forge_writes_are_refused_however_they_are_spelled() {
+  local fj="$_RAW_FJ" role c
   # reads stay reads
   for role in orchestrator solo other; do
     for c in "curl -s $fj/pulls/3" "curl -sSfL $fj/pulls" "curl -o out.json $fj/pulls" "curl -X GET $fj/pulls/3" \

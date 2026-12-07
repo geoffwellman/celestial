@@ -827,17 +827,21 @@ test_sandbox_proxy_settles_reservations_a_stopped_proxy_left() {
   rm -rf "$T"
 }
 
+# The unauthenticated audit budget is per calendar minute (the proxy's clock
+# over 60): a flood that runs past a minute's end gets a second budget, as it
+# should, so the proxy's clock is pinned (CEL_SANDBOX_NOW) and every request
+# lands in one minute however long a loaded runner takes to send them.
 test_sandbox_proxy_caps_unauthenticated_audit_rows_and_filters_the_query() {
   _sbx || return 1
   local tok gport pport out i code
   _fake_gateway "$T/gport" "$T/seen"; _wait_file "$T/gport" || return 1
   gport="$(cat "$T/gport")"
   pport="$(python3 -c 'import socket; s=socket.socket(); s.bind(("127.0.0.1",0)); print(s.getsockname()[1])')"
-  CEL_GATEWAY_KEY=gw-secret CEL_SANDBOX_GATEWAY="http://127.0.0.1:$gport" CEL_SANDBOX_PROXY_ADDR="127.0.0.1:$pport" \
-    "$XDG_DATA_HOME/cel/bin/current/cel" sandbox-proxy 2>"$T/proxy.log" &
+  CEL_SANDBOX_NOW="$(date +%s)" CEL_GATEWAY_KEY=gw-secret CEL_SANDBOX_GATEWAY="http://127.0.0.1:$gport" \
+    CEL_SANDBOX_PROXY_ADDR="127.0.0.1:$pport" "$XDG_DATA_HOME/cel/bin/current/cel" sandbox-proxy 2>"$T/proxy.log" &
   out="$(_cel sandbox create --provider fake --owner alice --models m1 --max-requests 5 --max-tokens 100000)" || return 1
   tok="$(jq -r .token <<<"$out")"
-  for i in $(seq 1 50); do grep -q listening "$T/proxy.log" && break; sleep 0.1; done
+  _until "grep -q listening '$T/proxy.log'" || return 1
   for i in $(seq 1 30); do
     curl -s -o /dev/null -H "Authorization: Bearer nope-$i" -d '{"model":"m1"}' "http://127.0.0.1:$pport/v1/messages"
   done
@@ -851,18 +855,19 @@ test_sandbox_proxy_caps_unauthenticated_audit_rows_and_filters_the_query() {
 }
 
 # All traffic reaches the proxy from this host, so the failed-auth bound
-# caps the work spent on bad tokens and never refuses a good one.
+# caps the work spent on bad tokens and never refuses a good one. That bound
+# is per calendar minute too, so the clock is pinned as above.
 test_sandbox_proxy_a_bad_token_loop_never_blocks_a_good_token() {
   _sbx || return 1
   local tok gport pport out i code
   _fake_gateway "$T/gport" "$T/seen"; _wait_file "$T/gport" || return 1
   gport="$(cat "$T/gport")"
   pport="$(python3 -c 'import socket; s=socket.socket(); s.bind(("127.0.0.1",0)); print(s.getsockname()[1])')"
-  CEL_GATEWAY_KEY=gw-secret CEL_SANDBOX_GATEWAY="http://127.0.0.1:$gport" CEL_SANDBOX_PROXY_ADDR="127.0.0.1:$pport" \
-    "$XDG_DATA_HOME/cel/bin/current/cel" sandbox-proxy 2>"$T/proxy.log" &
+  CEL_SANDBOX_NOW="$(date +%s)" CEL_GATEWAY_KEY=gw-secret CEL_SANDBOX_GATEWAY="http://127.0.0.1:$gport" \
+    CEL_SANDBOX_PROXY_ADDR="127.0.0.1:$pport" "$XDG_DATA_HOME/cel/bin/current/cel" sandbox-proxy 2>"$T/proxy.log" &
   out="$(_cel sandbox create --provider fake --owner alice --models m1 --max-requests 5 --max-tokens 100000)" || return 1
   tok="$(jq -r .token <<<"$out")"
-  for i in $(seq 1 50); do grep -q listening "$T/proxy.log" && break; sleep 0.1; done
+  _until "grep -q listening '$T/proxy.log'" || return 1
   # 700 requests with a bad token, past the bound of 600 a minute.
   python3 - "$pport" >"$T/codes" <<'PY'
 import http.client, sys

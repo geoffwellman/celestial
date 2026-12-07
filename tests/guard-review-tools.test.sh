@@ -244,19 +244,41 @@ _GUARD_RENAMED_PAIRS=(
   'cel solo review widget#3 approved --head 0123456789abcdef0123456789abcdef01234567 --by widget-pr-3|cel pr review widget#3 approved --head 0123456789abcdef0123456789abcdef01234567 --by widget-pr-3'
   'cd /x && cel -C alpha solo land widget#3|cd /x && cel -C alpha pr land widget#3'
 )
+# One test per pane (_FV_ROLES): all nine together crossed the per-test limit
+# on a loaded box. Each verdict is a verdict (allow, or deny and a reason), so
+# two broken answers cannot pass as equal.
+_renamed_in_pane() { # <_FV_ROLES entry: role|cwd>
+  _team_ws
+  local e="$1" p old new vo vn
+  for p in "${_GUARD_RENAMED_PAIRS[@]}"; do
+    old="${p%%|*}" new="${p#*|}"
+    vo="$(_fv "${e%%|*}" "${e#*|}" "$old")"
+    vn="$(_fv "${e%%|*}" "${e#*|}" "$new")"
+    assert_eq "$vo" "$vn" || { echo "${e}: $old"; rm -rf "$T"; return 1; }
+    case "$vn" in allow|deny\ *) ;; *) echo "${e}: no verdict for $new: $vn"; rm -rf "$T"; return 1 ;; esac
+  done
+  rm -rf "$T"
+}
+test_old_pr_ci_repo_spellings_get_the_new_ones_verdict_as_core() { _renamed_in_pane "core|repos/widget"; }
+test_old_pr_ci_repo_spellings_get_the_new_ones_verdict_as_solo() { _renamed_in_pane "solo|repos/widget"; }
+test_old_pr_ci_repo_spellings_get_the_new_ones_verdict_as_member() { _renamed_in_pane "member|TD"; }
+test_old_pr_ci_repo_spellings_get_the_new_ones_verdict_as_lane() { _renamed_in_pane "lane|.cel/solo/widget/x"; }
+test_old_pr_ci_repo_spellings_get_the_new_ones_verdict_as_lead() { _renamed_in_pane "lead|.cel/products/widget/lead"; }
+test_old_pr_ci_repo_spellings_get_the_new_ones_verdict_as_reviewer() { _renamed_in_pane "reviewer|/tmp"; }
+test_old_pr_ci_repo_spellings_get_the_new_ones_verdict_in_a_checkout() { _renamed_in_pane "|repos/widget"; }
+test_old_pr_ci_repo_spellings_get_the_new_ones_verdict_at_the_workspace() { _renamed_in_pane "|"; }
+test_old_pr_ci_repo_spellings_get_the_new_ones_verdict_outside_any_workspace() { _renamed_in_pane "|/tmp"; }
 test_old_pr_ci_repo_spellings_get_the_new_ones_verdict_in_every_pane() {
   _team_ws
-  local e p old new vo vn seen_allow=0 seen_deny=0
-  for e in "${_FV_ROLES[@]}"; do
-    for p in "${_GUARD_RENAMED_PAIRS[@]}"; do
-      old="${p%%|*}" new="${p#*|}"
-      vo="$(_fv "${e%%|*}" "${e#*|}" "$old")"
-      vn="$(_fv "${e%%|*}" "${e#*|}" "$new")"
-      assert_eq "$vo" "$vn" || { echo "${e}: $old"; rm -rf "$T"; return 1; }
-      case "$vn" in allow) seen_allow=1 ;; deny*) seen_deny=1 ;; esac
-    done
+  local e p vn seen_allow=0 seen_deny=0
+  # the tests above are every pane _FV_ROLES names
+  assert_eq "${_FV_ROLES[*]}" "core|repos/widget solo|repos/widget member|TD lane|.cel/solo/widget/x lead|.cel/products/widget/lead reviewer|/tmp |repos/widget | |/tmp" \
+    || { echo "a pane was added or changed: give it a test above"; rm -rf "$T"; return 1; }
+  # the pairs reach both verdicts (a solo pane alone does), so the equality is not vacuous
+  for p in "${_GUARD_RENAMED_PAIRS[@]}"; do
+    vn="$(_fv solo repos/widget "${p#*|}")"
+    case "$vn" in allow) seen_allow=1 ;; deny*) seen_deny=1 ;; esac
   done
-  # the pairs reach both verdicts, so the equality above is not vacuous
   assert_eq "$seen_allow$seen_deny" 11 || { rm -rf "$T"; return 1; }
   rm -rf "$T"
 }

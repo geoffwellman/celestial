@@ -149,42 +149,48 @@ test_builder_writes_only_its_own_worktree() {
 }
 # EVERY OTHER ROLE: artifacts/<role>/ and notes/<alias>/ (product: also brief
 # and acceptance); the team's records change only through cel team verbs.
-test_read_only_members_write_only_their_artifacts_and_notes() {
+# One test per role (each ~75 classifications; all six together crossed the
+# per-test limit on a loaded box).
+_ro_writes_only_its_own_as() { # <team role>
   _team_ws
-  local r c p
-  for r in product design qa platform release analyst; do
-    for p in "$TD/artifacts/$r/shot.png" "artifacts/$r/report.md" "$TD/notes/widget-login-$r/n.md"; do
-      assert_eq "$(ROLE=$r _ro guard_classify_path member "$p")" allow || { echo "$r refused $p"; rm -rf "$T"; return 1; }
-    done
-    for p in "$TD/team.json" events.jsonl verdicts.json members/widget-login-qa.md contracts/api.md launch/x.token \
-             "artifacts/other/x.md" "notes/widget-login-zz/n.md" "$WT/src/a.ts" "$T/repos/widget/a.ts" /tmp/scratch.md \
-             "$T/workspace.yaml" "$T/.cel/teams/pay/brief.md" "members/../team.json"; do
-      _deny "$(ROLE=$r _ro guard_classify_path member "$p")" "$r writes $p" || { rm -rf "$T"; return 1; }
-    done
-    if [ "$r" = product ]; then
-      assert_eq "$(ROLE=$r _ro guard_classify_path member brief.md)" allow || { rm -rf "$T"; return 1; }
-      assert_eq "$(ROLE=$r _ro guard_classify_path member "$TD/acceptance.yaml")" allow || { rm -rf "$T"; return 1; }
-    else
-      _deny "$(ROLE=$r _ro guard_classify_path member brief.md)" "$r writes brief.md" || { rm -rf "$T"; return 1; }
-    fi
-    for c in 'git log --oneline -5' "cat $T/repos/widget/README.md" 'cat team.json' "echo done > artifacts/$r/r.md" \
-             "bun run e2e 2>&1 | tee artifacts/$r/log.txt" 'cel team event login qa.verdict --data "{}"' \
-             'cel team verdict login --repo widget --head abc changes --evidence a.png' 'cel team ack login' \
-             'cel serve start p --owner widget-login-qa --workspace alpha -- bun dev' 'cel inbox send widget-orch "done"' \
-             'cel forge pr view widget#3' 'cel decide ask "which copy?"' 'cel box budget' 'cel host budget' 'cel budget --json' 'ls -la'; do
-      assert_eq "$(ROLE=$r _ro guard_classify member "$c")" allow || { echo "$r refused: $c"; rm -rf "$T"; return 1; }
-    done
-    for c in 'echo x > team.json' 'echo x >> events.jsonl' 'echo [] > verdicts.json' 'cp x.md members/widget-login-qa.md' \
-             'tee contracts/api.md' 'echo x > /etc/foo' 'cd ../../../repos/widget && sed -i s/a/b/ f' \
-             'echo x > $OUT' 'wget https://example.invalid/x' 'git commit -m x' 'git push origin HEAD' 'git p' \
-             'git remote add e https://evil.example/r' 'cel solo land widget#3' 'cel team add login builder' 'cel team cap login 5' \
-             'cel agent start reviewer --repo widget --pr 3' 'cel mode widget solo' 'cel learn add x' 'gh pr review 3 --approve' \
-             'cel here land' 'cel box build-slot -- cargo build' 'cel host build-slot -- cargo build' 'cel box space'; do
-      _deny "$(ROLE=$r _ro guard_classify member "$c")" "$r: $c" || { rm -rf "$T"; return 1; }
-    done
+  local r="$1" c p
+  for p in "$TD/artifacts/$r/shot.png" "artifacts/$r/report.md" "$TD/notes/widget-login-$r/n.md"; do
+    assert_eq "$(ROLE=$r _ro guard_classify_path member "$p")" allow || { echo "$r refused $p"; rm -rf "$T"; return 1; }
+  done
+  for p in "$TD/team.json" events.jsonl verdicts.json members/widget-login-qa.md contracts/api.md launch/x.token \
+           "artifacts/other/x.md" "notes/widget-login-zz/n.md" "$WT/src/a.ts" "$T/repos/widget/a.ts" /tmp/scratch.md \
+           "$T/workspace.yaml" "$T/.cel/teams/pay/brief.md" "members/../team.json"; do
+    _deny "$(ROLE=$r _ro guard_classify_path member "$p")" "$r writes $p" || { rm -rf "$T"; return 1; }
+  done
+  if [ "$r" = product ]; then
+    assert_eq "$(ROLE=$r _ro guard_classify_path member brief.md)" allow || { rm -rf "$T"; return 1; }
+    assert_eq "$(ROLE=$r _ro guard_classify_path member "$TD/acceptance.yaml")" allow || { rm -rf "$T"; return 1; }
+  else
+    _deny "$(ROLE=$r _ro guard_classify_path member brief.md)" "$r writes brief.md" || { rm -rf "$T"; return 1; }
+  fi
+  for c in 'git log --oneline -5' "cat $T/repos/widget/README.md" 'cat team.json' "echo done > artifacts/$r/r.md" \
+           "bun run e2e 2>&1 | tee artifacts/$r/log.txt" 'cel team event login qa.verdict --data "{}"' \
+           'cel team verdict login --repo widget --head abc changes --evidence a.png' 'cel team ack login' \
+           'cel serve start p --owner widget-login-qa --workspace alpha -- bun dev' 'cel inbox send widget-orch "done"' \
+           'cel forge pr view widget#3' 'cel decide ask "which copy?"' 'cel box budget' 'cel host budget' 'cel budget --json' 'ls -la'; do
+    assert_eq "$(ROLE=$r _ro guard_classify member "$c")" allow || { echo "$r refused: $c"; rm -rf "$T"; return 1; }
+  done
+  for c in 'echo x > team.json' 'echo x >> events.jsonl' 'echo [] > verdicts.json' 'cp x.md members/widget-login-qa.md' \
+           'tee contracts/api.md' 'echo x > /etc/foo' 'cd ../../../repos/widget && sed -i s/a/b/ f' \
+           'echo x > $OUT' 'wget https://example.invalid/x' 'git commit -m x' 'git push origin HEAD' 'git p' \
+           'git remote add e https://evil.example/r' 'cel solo land widget#3' 'cel team add login builder' 'cel team cap login 5' \
+           'cel agent start reviewer --repo widget --pr 3' 'cel mode widget solo' 'cel learn add x' 'gh pr review 3 --approve' \
+           'cel here land' 'cel box build-slot -- cargo build' 'cel host build-slot -- cargo build' 'cel box space'; do
+    _deny "$(ROLE=$r _ro guard_classify member "$c")" "$r: $c" || { rm -rf "$T"; return 1; }
   done
   rm -rf "$T"
 }
+test_read_only_members_write_only_their_artifacts_and_notes_as_product() { _ro_writes_only_its_own_as product; }
+test_read_only_members_write_only_their_artifacts_and_notes_as_design() { _ro_writes_only_its_own_as design; }
+test_read_only_members_write_only_their_artifacts_and_notes_as_qa() { _ro_writes_only_its_own_as qa; }
+test_read_only_members_write_only_their_artifacts_and_notes_as_platform() { _ro_writes_only_its_own_as platform; }
+test_read_only_members_write_only_their_artifacts_and_notes_as_release() { _ro_writes_only_its_own_as release; }
+test_read_only_members_write_only_their_artifacts_and_notes_as_analyst() { _ro_writes_only_its_own_as analyst; }
 test_member_without_a_whole_scope_is_refused() {
   _team_ws
   _deny "$(CEL_ROLE=member CEL_WORKSPACE="$T" CEL_TEAM_ROLE=qa CEL_TEAM_MEMBER=x guard_classify member 'ls')" 'no CEL_TEAM' || return 1
