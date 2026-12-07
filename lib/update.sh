@@ -981,9 +981,12 @@ cmd_update() { # [--check [--agents] | --rollback | --components | --channel mai
     target="$(git -C "$CEL_ROOT" rev-parse -q --verify 'origin/main^{commit}')" \
       && git -C "$CEL_ROOT" merge-base --is-ancestor HEAD "$target" \
       || die "could not fast-forward to origin/main from $before_main - this checkout has diverged from main"
-    _update_move "$target" ff || return 1
+    # The way back is recorded BEFORE the plane moves: an update killed right
+    # after the move must roll back to this commit, not the one before it. A
+    # move that then fails leaves it naming HEAD, which rolls back to nothing.
     mkdir -p "$(_update_dir)"
     printf '%s\n' "$before_main" >"$(_update_dir)/previous"
+    _update_move "$target" ff || return 1
     c_ok "$n commits applied - now $(cel_build_line)"
     _update_reconcile_fresh || crc=1
     _update_reapply || die "update landed but re-applying it failed - inspect above, or: cel update --rollback"
@@ -1017,9 +1020,10 @@ cmd_update() { # [--check [--agents] | --rollback | --components | --channel mai
   target="$(git -C "$CEL_ROOT" rev-parse -q --verify "v$avail^{commit}")" \
     && git -C "$CEL_ROOT" merge-base --is-ancestor HEAD "$target" \
     || die "could not fast-forward to v$avail from $before - this checkout has diverged from the releases"
-  _update_move "$target" ff || return 1
+  # The way back first, as above.
   mkdir -p "$(_update_dir)"
   printf '%s\n' "$before" >"$(_update_dir)/previous"
+  _update_move "$target" ff || return 1
   c_ok "v$inst -> v$avail ($(git -C "$CEL_ROOT" rev-parse --short HEAD))"
   _update_reconcile_fresh || crc=1
 

@@ -298,6 +298,29 @@ test_update_rt_rollback_switches_without_rebuilding() {
   _urt_cleanup
 }
 
+# The way back is recorded before the plane moves: an update killed right
+# after the move still rolls back to the commit it came from, never to the
+# one before the update before it.
+test_update_rt_an_update_killed_after_the_move_rolls_back_one_update() {
+  _urt_fixture || { _urt_cleanup; return 1; }
+  cmd_update >/dev/null 2>&1 || { _urt_cleanup; return 1; } # A -> B
+  git -C "$ROOT" checkout -q main 2>/dev/null || true
+  _urt_commit 0.3.0
+  local C rc=0 out
+  C="$(git -C "$ROOT" rev-parse HEAD)"
+  git -C "$ROOT" push -q origin main --tags
+  git -C "$ROOT" reset -q --hard "$B"
+  ( eval "_urt_real_move() $(declare -f _update_move | tail -n +2)"
+    _update_move() { _urt_real_move "$@"; exit 9; } # killed right after it
+    cmd_update ) >/dev/null 2>&1 || rc=$?
+  assert_eq "$rc" 9 || { _urt_cleanup; return 1; }
+  assert_eq "$(git -C "$ROOT" rev-parse HEAD) $(_urt_current)" "$C $C" || { _urt_cleanup; return 1; }
+  out="$(cmd_update --rollback 2>&1)" || { echo "$out"; _urt_cleanup; return 1; }
+  assert_eq "$(git -C "$ROOT" rev-parse HEAD)" "$B" || { echo "rolled back past the update it undoes"; _urt_cleanup; return 1; }
+  assert_eq "$(_urt_current)" "$B" || { _urt_cleanup; return 1; }
+  _urt_cleanup
+}
+
 test_update_rt_rollback_rebuilds_only_a_pruned_folder() {
   _urt_fixture || { _urt_cleanup; return 1; }
   cmd_update >/dev/null 2>&1 || { _urt_cleanup; return 1; }

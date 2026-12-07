@@ -146,9 +146,11 @@ go through the table: they are what repairs the runtime.
   `cel gc`) holds that lock shared for its whole run - through `flock -o`, so
   nothing a tick starts inherits it - so the switch first waits for a tick
   in flight (at most `CEL_RT_SWITCH_WAIT` seconds, default 900; then nothing
-  moves, the holder is named, and the next `cel update` switches to the kept
-  folder without building), and a tick that starts meanwhile waits and then
-  runs on the new pair. Any other command that finds the two apart waits for
+  moves, the holder is named, and `cel update` stops), and a tick that starts
+  meanwhile waits and then runs on the new pair. Ticks that overlap one
+  another can keep the lock held past that wait; nothing retries the switch
+  on its own - rerun `cel update`, which switches to the kept folder without
+  building again. Any other command that finds the two apart waits for
   the lock (30 seconds at most) before it believes it. No tick ever runs one
   commit's bash against another commit's runtime.
 * **A failed build** moves nothing: the checkout and `current` stay where
