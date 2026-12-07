@@ -77,10 +77,34 @@ each agent that was live under the old server and was not stopped, retired or
 relaunched since is resumed ONCE through that line, into its saved session, and
 root gets one summary. Each resumed agent is also told that its background
 shells, subagents and servers ended with the old server. Reviewers and team
-members never resume. Nor does an agent launched before relaunch lines were
-recorded, one whose runtime never reported a native session, or one whose
-saved session no longer matches its receipt. Each is listed in the summary
-with the command to run.
+members never resume (a reviewer is started again instead, below). Nor does
+an agent launched before relaunch lines were recorded, one whose runtime
+never reported a native session, or one whose saved session no longer
+matches its receipt. Each is listed in the summary with the command to run.
+
+A reviewer never resumes: its review starts again instead. Once the product
+agents are back, the restore takes each reviewer that died with the server:
+
+1. **Reconcile it.** Its dead restored shell is closed, as a resumed agent's
+   is, and it goes through the targeted retirement (`cel agent stop
+   reviewer`, [below](#retire-a-completed-rex-reviewer-keep-its-evidence)).
+   With its PID generation exited and its Rex terminal gone, only its
+   registry row is dropped; its receipt, checkout, native session and verdicts
+   stay. One that cannot be proven ended is listed under "Not resumed" with
+   the two lines to run by hand.
+2. **Ask its forge** (`cel pr view`). A merged or closed PR's review is over:
+   that reviewer is listed under "Left alone", saying why. A PR that cannot
+   be read is listed under "Not resumed" with the line that relaunches it.
+3. **Relaunch it for an open PR**, through `cel agent start reviewer ...
+   --session-backend rex` (on Rex, said outright: the steward runs outside any
+   agent's terminal), every refusal of that door standing. The new reviewer
+   gets a resume brief by inbox from the PR's product agent
+   (`<product>-orch`): re-read the PR, its diff and the reviews already on
+   it, then continue at the current head. The summary lists it under
+   "Reviewers of open PRs started fresh and briefed"; a launch or brief that
+   fails is listed under "FAILED", with the line to run by hand.
+
+Team members still never resume: their lead adds them again.
 
 A resume that only ran out of time - an OpenCode launcher refusing on one of
 its own timeouts (`server_not_ready`, `guard_not_loaded`, `admission_timeout`,
@@ -161,6 +185,7 @@ The steward also keeps rex current, at most every 30 minutes:
 ```sh
 cel agent rex-upgrade --check   # newer rex? busy, not resumable, live reviewers, or unmanaged sessions?
 cel agent rex-upgrade           # one round now (the steward's rex_upgrade step)
+cel agent rex-upgrade --force   # the owner's "upgrade now": past busy agents and live reviewers
 ```
 
 A round runs only when apt's candidate for rex is newer than the installed
@@ -188,10 +213,23 @@ Then
 it records the agents, installs exactly the version it vetted
 (`sudo -n apt-get install --only-upgrade -y rex=<version>`), restarts the
 per-user Rex server in its own systemd scope if the package did not, resumes
-each recorded agent, checks it is still alive after a short settle, and sends
-root one summary. New Celestial launches wait while it runs. If apt does not
-install the vetted version, nothing is stopped, and root is told once that
-the upgrade failed and why.
+each recorded agent, checks it is still alive after a short settle, starts
+the reviewers of still-open PRs again ([above](#rex-server-restarts-and-rex-upgrades)),
+and sends root one summary. New Celestial launches wait while it runs. If apt
+does not install the vetted version, nothing is stopped, and root is told
+once that the upgrade failed and why.
+
+When the owner orders the upgrade now, `cel agent rex-upgrade --force` runs
+the same round past two checks and nothing else: it does not wait for busy
+agents (each is resumed in its saved session, its unfinished turn ended by
+the restart), and live reviewers do not block it (the restore starts those of
+still-open PRs again, each with a resume brief). An agent it could not
+resume, a session Celestial does not manage, and an unreadable receipt or
+session list still refuse it, exactly as above. The summary says it was
+forced and past which agents and reviewers. It is the owner's order alone,
+run from the owner's own shell: under an agent (`CEL_ROLE` on the process or a launch
+above it) the command refuses and nothing changes; `--check` stays open to
+agents.
 
 Rex is the only thing Celestial upgrades on its own. Coding-agent runtimes
 and Celestial itself move when you run `cel update` (see
@@ -364,6 +402,22 @@ the actual Pi leaf must be settled, and no tool, background job, queued input,
 inbox retry debt, unread mail or draft may remain. A completed `changes`
 round is not an approval and retirement never changes its verdict.
 
+A reviewer whose runtime has already ended - a Rex server restart, a crash -
+has nothing left to retire, and its row would refuse every relaunch for its
+PR ("recorded reviewer ... is not confirmed live"). The targeted command
+**reconciles** it instead, and says `reconciled: runtime already ended`
+(status `reconciled`, reason `runtime_already_ended`; `eligible` with that
+reason on a dry run), when all of these hold, checked under its receipt's
+lock: its receipt is the row's, the PID generation it records (pid and start
+time) has exited, no retirement of that generation has begun, no launch for
+it is unresolved, and Rex says its terminal is gone (no window of its session
+holds its block, or the session is gone). Only the registry row goes; the
+receipt, checkout, native session and verdicts stay, and `cel agent start
+reviewer` then starts a fresh reviewer for the PR. A runtime still alive, a
+terminal Rex still shows (a shell restored in its place: once it runs
+nothing, `rex kill` it first), or a Rex that does not answer keeps the
+retirement's own answer.
+
 After a successful merge, `cel pr land` retires that PR's Rex reviewer the
 same way. A reviewer it has to keep (still mid-turn, mail owed, proof
 unavailable) is named and left for the next `cel gc` sweep; retirement never
@@ -394,8 +448,9 @@ whose watcher predates a `cel update` can still be retired. Any other child,
 or any child of a Rust watcher, keeps the reviewer `protected`.
 
 The command returns JSON with a status of `eligible` (dry run), `retired`,
-`protected` (outstanding work or an unsupported context) or `unknown` (missing
-proof or incomplete teardown). A partial failure keeps private evidence in
+`reconciled` (its runtime had already ended), `protected` (outstanding work
+or an unsupported context) or `unknown` (missing proof or incomplete
+teardown). A partial failure keeps private evidence in
 `<receipt>.retirement/` for an identity-checked retry; never purge it to force
 cleanup. Native history, verdicts, the checkout and review artefacts are
 always kept, and a fresh round uses a separate checkout. For a new head or a

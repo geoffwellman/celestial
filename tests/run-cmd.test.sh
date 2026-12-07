@@ -1392,6 +1392,43 @@ test_reviewer_relaunches_after_gc_drops_a_gone_rex_reviewers_row() {
   _ws_gateway_clean
 }
 
+# THE SAME BY HAND, WITHOUT WAITING FOR gc: a Rex server restart ended the
+# reviewer and took its terminal with it. `cel agent stop reviewer`
+# reconciles it (only its row goes; the receipt stays as evidence), and the
+# next `cel agent start reviewer` for the PR launches where it was refused.
+test_reviewer_relaunches_after_stop_reconciles_a_rex_reviewer_whose_runtime_ended() {
+  _reviewer_gateway_fixture; _reviewers_fixture
+  printf 'review:\n  runtime: claude\n  model: claude-opus-5-5\n' >> "$T/workspace.yaml"
+  . "$CEL_ROOT/lib/registry.sh"
+  export CEL_REGISTRY="$T/registry.yaml"; registry_add alpha "$T" ""
+  export CEL_REX_STATE="$T/rex" CEL_GC_RETIRE_STATE="$T/retire.json" CEL_REX_BIN="$T/bin/rex"
+  mkdir -m 700 "$CEL_REX_STATE"
+  # Rex: the reviewer's session is gone
+  printf '#!/bin/sh\ncase "$*" in *"ls --json"*) echo %s ;; *) exit 1 ;; esac\n' "'{\"sessions\":[]}'" > "$CEL_REX_BIN"
+  chmod +x "$CEL_REX_BIN"
+  local dead receipt="$T/rex/widget-pr-12-review.json" out rc=0
+  bash -c 'exit 0' & dead=$!; wait "$dead"
+  jq -n --arg ws "$T" --argjson pid "$dead" \
+    '{name:"widget-pr-12-review",agent:"pi",cwd:($ws+"/repos/widget"),role:"reviewer",workspace:$ws,repo:"widget",pr:"12",
+      pane_id:"rex/widget-review/terminal",backend:"rex",rex_session:"widget-review",rex_block:"terminal",
+      pid:$pid,pid_start:"1",agent_status:"idle"}' > "$receipt"
+  chmod 600 "$receipt"
+  reviewers_record "$T" widget 12 rex/widget-review/terminal widget-pr-12-review
+  reviewers_write "$(reviewers_rows | jq 'map(.backend="rex")')"
+  out="$(cd "$T" && _cmd_run_in_subshell reviewer --repo widget --pr 12 --dry-run 2>&1)" || rc=$?
+  [ "$rc" -ne 0 ] || { echo "a stale Rex row was reused: $out"; _ws_gateway_clean; return 1; }
+  assert_contains "$out" "not confirmed live" || { _ws_gateway_clean; return 1; }
+  rc=0; out="$( (. "$CEL_ROOT/lib/gc.sh"; cmd_reviewer_retire widget#12 --workspace alpha) 2>&1 )" || rc=$?
+  assert_eq "$rc" 0 || { echo "$out"; _ws_gateway_clean; return 1; }
+  assert_contains "$out" 'reconciled: runtime already ended' || { _ws_gateway_clean; return 1; }
+  assert_eq "$(reviewers_rows | jq -r length)" 0 || { _ws_gateway_clean; return 1; }
+  [ -f "$receipt" ] || { echo "the reconcile removed the Rex receipt"; _ws_gateway_clean; return 1; }
+  out="$(cd "$T" && _cmd_run_in_subshell reviewer --repo widget --pr 12 --dry-run 2>&1)" \
+    || { printf 'relaunch refused after the reconcile: %s\n' "$out" >&2; _ws_gateway_clean; return 1; }
+  assert_contains "$out" "agent start widget-pr-12-review --kind pi" || { _ws_gateway_clean; return 1; }
+  _ws_gateway_clean
+}
+
 # A read-modify-write with no lock is two reviewers overwriting each other.
 # The whole update is held under a lock on the registry, and a registry
 # somebody else is holding is REFUSED rather than clobbered.

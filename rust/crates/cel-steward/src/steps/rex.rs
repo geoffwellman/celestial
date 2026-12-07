@@ -114,6 +114,10 @@ fn summary(headline: &str, rows: &str) -> String {
         ("server-failed", "Rex server NEEDS ATTENTION"),
         ("server", "Rex server"),
         ("resumed", "Resumed in their saved sessions and alive"),
+        (
+            "relaunched",
+            "Reviewers of open PRs started fresh and briefed",
+        ),
         ("failed", "FAILED to resume"),
         ("held", "Not resumed"),
         ("skipped", "Left alone"),
@@ -382,8 +386,9 @@ fn upgrade_(t: &mut Tick) -> Step<()> {
         return Ok(());
     }
     let (head, rows) = head_rest(&out);
-    let h = read_fields(head, '\t', 4);
-    let (status, a, b, c) = (&h[0], &h[1], &h[2], &h[3]);
+    // A fifth field only on `upgraded`: what an owner's --force went past.
+    let h = read_fields(head, '\t', 5);
+    let (status, a, b, c, forced) = (&h[0], &h[1], &h[2], &h[3], &h[4]);
     match status.as_str() {
         "waiting" => {
             warn(&format!(
@@ -437,9 +442,16 @@ fn upgrade_(t: &mut Tick) -> Step<()> {
                 t.inbox.clear(&ws, "rex-upgrade-blocked", &m, "root");
                 t.inbox.clear(&ws, "rex-upgrade-failed", &m, "root");
             }
+            // The owner's order (`cel agent rex-upgrade --force`) went past
+            // busy agents or live reviewers: said as that, never as idle.
+            let headline = if forced.is_empty() {
+                format!("steward: upgraded rex {a} -> {b} while every Rex agent was idle; {c}.")
+            } else {
+                format!("steward: upgraded rex {a} -> {b} on the owner's order (cel agent rex-upgrade --force), {forced}; {c}.")
+            };
             report(
                 t,
-                &format!("steward: upgraded rex {a} -> {b} while every Rex agent was idle; {c}."),
+                &headline,
                 rows,
                 "rex was upgraded and its server restarted",
                 true,

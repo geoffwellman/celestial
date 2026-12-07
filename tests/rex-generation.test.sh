@@ -12,8 +12,14 @@ _rg_setup() {
   export CEL_INBOX_DIR="$RT/inbox" CEL_REGISTRY="$RT/registry.yaml" CEL_STEWARD_STATE="$RT/steward-state"
   export CEL_REX_RESUME_SETTLE_SECS=0 CEL_REX_RESUME_RETRY_SECS=0 CEL_REX_ADMIT_POLLS=100 CEL_REX_SERVER_WAIT_TENTHS=20 REXT_LOG="$RT/relaunched" CEL_INBOX_NOTIFY=0
   export REXT_SRV="$RT/srv" REXT_CALLS="$RT/calls"
+  # The reviewer registry and gc's retirement counts a restore reconciles.
+  export CEL_REVIEWERS_STATE="$RT/reviewers.json" CEL_GC_RETIRE_STATE="$RT/retire.json"
   _STEWARD_STATE="$CEL_STEWARD_STATE"
   mkdir -p "$RT/bin" "$RT/celroot/bin" "$RT/ws" "$CEL_REX_STATE" "$CEL_INBOX_DIR" "$REXT_SRV/sess"
+  # No Herdr agents: the roster a reviewer's reconcile reads is Rex's alone.
+  printf '#!/bin/sh\n[ "$*" = "agent list" ] || exit 1\necho %s\n' "'{\"result\":{\"agents\":[]}}'" > "$RT/bin/herdr"
+  chmod +x "$RT/bin/herdr"
+  export PATH="$RT/bin:$PATH"
   # The plane as installed, except `cel` itself (below).
   local e
   for e in "$CEL_ROOT"/*; do [ "${e##*/}" = bin ] || ln -s "$e" "$RT/celroot/${e##*/}"; done
@@ -74,7 +80,40 @@ SH
   #                  with <line> (its terminal shows it) and the runtime exits
   cat > "$RT/celroot/bin/cel" <<'SH'
 #!/bin/bash
+# `cel pr view <repo>#<n> ...`: what the forge says, from $REXT_SRV/pr-<n>
+# (none: unreadable). `cel inbox send ...`: recorded in $REXT_SRV/briefs, and
+# refused while $REXT_SRV/inbox-fails exists. Neither is a launch.
+case "$1 $2" in
+  'pr view') n="${3#*#}"; [ -f "$REXT_SRV/pr-$n" ] || exit 1; cat "$REXT_SRV/pr-$n"; exit 0 ;;
+  'inbox send') printf '%s\n' "$*" >> "$REXT_SRV/briefs"; [ ! -e "$REXT_SRV/inbox-fails" ] || { echo 'cel inbox: mailbox unavailable' >&2; exit 1; }; exit 0 ;;
+esac
 printf '%s|%s\n' "${REX_AUTOSTART:-}" "$*" >> "$REXT_LOG"
+# `cel agent start reviewer --repo r --pr n ...`: the canonical door, played.
+# Off a Herdr pane only Rex can open it; a recorded row it cannot confirm live
+# refuses it (that is what a restore reconciles first); $REXT_SRV/refuse-<n>
+# refuses PR <n>. Otherwise a fresh runtime in a new Rex session, under the
+# reviewer's own receipt.
+if [ "$1 $2 $3" = 'agent start reviewer' ]; then
+  repo="" pr="" backend=herdr
+  while [ $# -gt 0 ]; do
+    case "$1" in --repo) repo="$2"; shift 2 ;; --pr) pr="$2"; shift 2 ;; --session-backend) backend="$2"; shift 2 ;; *) shift ;; esac
+  done
+  [ "$backend" = rex ] || { echo 'cel agent start: not inside a herdr pane (no HERDR_WORKSPACE_ID)' >&2; exit 1; }
+  [ -s "$REXT_SRV/instance" ] || { echo 'Error: no Rex server is running' >&2; exit 1; }
+  [ ! -e "$REXT_SRV/refuse-$pr" ] || { echo "cel agent start reviewer: the box agent budget is full - no checkout changed" >&2; exit 1; }
+  if jq -e --arg r "$repo" --arg p "$pr" 'any(.[]?; .repo == $r and (.pr | tostring) == $p)' "$CEL_REVIEWERS_STATE" >/dev/null 2>&1; then
+    echo "cel agent start reviewer: recorded reviewer for $repo#$pr is not confirmed live; reconcile its canonical retirement before relaunching" >&2; exit 1
+  fi
+  name="$repo-pr-$pr-review"
+  sleep 300 >/dev/null 2>&1 &
+  pid=$!
+  printf '%s\tblock:new\t%s\n' "$name" "$pid" > "$REXT_SRV/sess/session:new-$name"
+  s="$(cat "/proc/$pid/stat")"; s="${s##*) }"; set -- $s
+  jq --argjson p "$pid" --arg s "${20}" --arg n "$name" \
+    '.pid=$p | .pid_start=$s | .agent_status="idle" | .rex_session=("session:new-" + $n) | .rex_block="block:new" | .pane_id=("rex/session:new-" + $n + "/block:new")' \
+    "$CEL_REX_STATE/$name.json" > "$CEL_REX_STATE/$name.tmp" && mv "$CEL_REX_STATE/$name.tmp" "$CEL_REX_STATE/$name.json"
+  exit 0
+fi
 product="" lane=""
 while [ $# -gt 0 ]; do
   case "$1" in --product) product="$2"; shift 2 ;; --lane) lane="$2"; shift 2 ;; *) shift ;; esac
@@ -155,6 +194,19 @@ _rg_agent() { # <name> <role> <status> [relaunch-json]
   _run_sessions_record "$cwd" "$RT/sessions/$name.jsonl" omp
 }
 _rg_line() { printf '%s\0' run orchestrator --product "$1" --workspace alpha --session-backend rex --model m1 | jq -Rsc 'split("\u0000") | .[:-1]'; }
+# A live Rex reviewer of widget#<n>, recorded in the reviewer registry as
+# `cel agent start reviewer` records it; _rg_pr says what its forge answers.
+RG_HEAD=abcdef0123456789abcdef0123456789abcdef01
+_rg_reviewer() { # <n>
+  local name="widget-pr-$1-review"
+  _rg_agent "$name" reviewer idle
+  jq --arg p "$1" '.pr=$p | .agent="pi"' "$CEL_REX_STATE/$name.json" > "$RT/r.json" && mv "$RT/r.json" "$CEL_REX_STATE/$name.json"
+  reviewers_record "$RT/ws" widget "$1" "$(jq -r .pane_id "$CEL_REX_STATE/$name.json")" "$name"
+  reviewers_write "$(reviewers_rows | jq 'map(.backend = "rex")')"
+}
+_rg_pr() { # <n> <open|merged|closed>
+  jq -n --argjson n "$1" --arg s "$2" --arg h "$RG_HEAD" '{number: $n, state: $s, head_sha: $h, url: "https://forge.invalid/acme/widget/pull/\($n)"}' > "$REXT_SRV/pr-$1"
+}
 
 # Everything the server ran ends with it. The server that answers next is a
 # client autostart: --exit-empty, no tailnet, API revision 10, and its old
@@ -200,7 +252,9 @@ test_rex_server_restart_resumes_each_previously_live_agent_exactly_once() {
   assert_contains "$out" "$(printf 'failed\tbroken-orch\t%s\tcel agent start: the launch was refused' "$RT/ws")"
   assert_contains "$out" "$(printf 'skipped\tstopped-orch\t\tstopped or retired since')"
   assert_contains "$out" "$(printf 'skipped\tretiring-orch\t%s\tits retirement had begun' "$RT/ws")"
-  assert_contains "$out" "$(printf 'held\twidget-pr-7-review\t%s\treviewers never resume' "$RT/ws")"
+  # A reviewer never resumes: it is reconciled, then its PR asked of its
+  # forge, which here does not answer - so it is held with the line by hand.
+  assert_contains "$out" "$(printf 'held\twidget-pr-7-review\t%s\tits runtime ended with the server and its row was reconciled, but widget#7 could not be read from its forge, so it was not relaunched - if it is still open: cel agent start reviewer --repo widget --pr 7 --workspace alpha --session-backend rex' "$RT/ws")"
   # The server is described before and after; the API revision was 0.
   assert_contains "$out" "$(printf 'server\tversion\t\trex v1, API revision 0 -> rex v2, API revision 10')"
   # Only the two with a canonical line were run, through their own line,
@@ -354,8 +408,9 @@ test_rex_resume_retries_past_the_cap_are_reported_not_run() {
 }
 
 # The restarted server serves the tailnet again because the old one did, and
-# the restored shells of the agents being resumed are closed - only the dead
-# ones: a session under the same label still running a program is kept.
+# the restored shells of the agents being resumed (and of the reviewers being
+# reconciled) are closed - only the dead ones: a session under the same label
+# still running a program is kept.
 test_rex_restart_restores_tailnet_and_closes_only_dead_restored_shells() {
   _rg_setup
   _rg_agent alpha-orch solo idle "$(_rg_line alpha)"
@@ -370,11 +425,11 @@ test_rex_restart_restores_tailnet_and_closes_only_dead_restored_shells() {
   assert_contains "$out" "$(printf 'server\tshells\t\tclosed dead restored sessions: alpha-orch (2)')"
   assert_contains "$out" "$(printf 'server\ttailscale\t\ttailnet serving restored (the new server came up off)')"
   assert_contains "$out" "$(printf 'resumed\talpha-orch')"
-  assert_eq "$(cat "$REXT_CALLS")" "$(printf 'kill session:alpha-orch\nkill session:shell2\ntailscale on')"
+  # The reviewer's dead restored shell goes last, with its reconcile, once
+  # the product agents are back.
+  assert_eq "$(cat "$REXT_CALLS")" "$(printf 'kill session:alpha-orch\nkill session:shell2\ntailscale on\nkill session:widget-pr-7-review')"
   assert_eq "$(cat "$REXT_SRV/tailscale")" running
   [ -f "$REXT_SRV/sess/session:busy" ] || { echo 'closed a session running a program'; _rg_down; return 1; }
-  # The held reviewer's restored shell is evidence, not ours to close.
-  [ -f "$REXT_SRV/sess/session:widget-pr-7-review" ] || { echo 'closed a held agent'"'"'s shell'; _rg_down; return 1; }
   _rg_down
 }
 
@@ -483,37 +538,51 @@ test_rex_dead_session_check_fails_closed() {
 
 # The steward's own step (`cel steward --step <name>`, native Rust) against
 # this fake box: its bridge sources the seams _rg_setup replaced in this shell
-# (CEL_BRIDGE_TEST_STUBS), resumes run through the fake `cel`, and the tick
-# finds a herdr and a gh of its own on PATH.
-_rg_steward() { # <step>
+# (CEL_BRIDGE_TEST_STUBS), resumes and a restore's reviewer launches, forge
+# reads and briefs run through the fake `cel`, a managed upgrade through the
+# fake apt (_rg_apt), and the tick finds a herdr and a gh of its own on PATH.
+_rg_cel() { # <cel args...>: the real cel, on this fake box
   printf '#!/bin/sh\necho %s\n' "'{\"result\":{\"agents\":[]}}'" > "$RT/bin/herdr"
   printf '#!/bin/sh\nexit 0\n' > "$RT/bin/gh"
   chmod +x "$RT/bin/herdr" "$RT/bin/gh"
-  { declare -f _rex_server_start
-    declare -f _rex_relaunch | sed 's#"\$CEL_ROOT/bin/cel"#"$RT/celroot/bin/cel"#'; } > "$RT/stubs.sh"
+  { declare -f _rex_server_start _rg_server_restart
+    declare -f _rex_apt_policy _rex_apt_upgrade _rex_server_stop 2>/dev/null || true
+    declare -f _rex_relaunch _rex_cel | sed 's#"\$CEL_ROOT/bin/cel"#"$RT/celroot/bin/cel"#'; } > "$RT/stubs.sh"
   RT="$RT" CEL_STEWARD_LOCK="$RT/tick.lock" CEL_BRIDGE_TEST_STUBS="$RT/stubs.sh" PATH="$RT/bin:$PATH" \
-    "$CEL_ROOT/bin/cel" steward --step "$1"
+    "$CEL_ROOT/bin/cel" "$@"
 }
+_rg_steward() { _rg_cel steward --step "$1"; } # <step>
 
 # The steward says it once: one summary to root, one note per resumed agent.
+# And the steward itself reconciles each reviewer that died with the server -
+# its registry row gone, its receipt kept - and starts the one of an open PR
+# again, once; one whose PR its forge does not answer for is held.
 test_steward_reports_a_rex_restart_once_to_root_and_notes_resumed_agents() {
   _rg_setup
   _rg_agent alpha-orch solo idle "$(_rg_line alpha)"
-  _rg_agent widget-pr-7-review reviewer idle
+  _rg_reviewer 7; _rg_pr 7 open
+  _rg_reviewer 9
   _rg_steward rex_generation >/dev/null 2>&1
   _rg_server_restart instance-B
   _rg_steward rex_generation >/dev/null 2>&1
   _rg_steward rex_generation >/dev/null 2>&1
   local f="$CEL_INBOX_DIR/alpha.jsonl" msg
-  assert_eq "$(jq -s '[.[] | select(.to == "root")] | length' "$f")" 1
-  assert_eq "$(jq -rs '.[] | select(.to == "root") | .kind' "$f")" blocked
+  assert_eq "$(jq -s '[.[] | select(.to == "root")] | length' "$f")" 1 || { _rg_down; return 1; }
+  assert_eq "$(jq -rs '.[] | select(.to == "root") | .kind' "$f")" blocked || { _rg_down; return 1; }
   msg="$(jq -rs '.[] | select(.to == "root") | .message' "$f")"
-  assert_contains "$msg" 'Resumed in their saved sessions and alive: alpha-orch.'
-  assert_contains "$msg" 'Not resumed: widget-pr-7-review (reviewers never resume'
-  assert_contains "$msg" 'Rex server: '
-  assert_contains "$msg" 'API revision 0 -> rex v2, API revision 10'
-  assert_eq "$(jq -s '[.[] | select(.to == "alpha-orch")] | length' "$f")" 1
-  assert_eq "$(jq -s '[.[] | select(.to == "widget-pr-7-review")] | length' "$f")" 0
+  assert_contains "$msg" 'Resumed in their saved sessions and alive: alpha-orch.' || { _rg_down; return 1; }
+  assert_contains "$msg" "Reviewers of open PRs started fresh and briefed: widget-pr-7-review (widget#7 is open: started fresh, briefed by widget-orch to re-read the PR and continue at ${RG_HEAD:0:12})." || { _rg_down; return 1; }
+  assert_contains "$msg" 'Not resumed: widget-pr-9-review (its runtime ended with the server and its row was reconciled, but widget#9 could not be read from its forge' || { _rg_down; return 1; }
+  assert_contains "$msg" 'Rex server: ' || { _rg_down; return 1; }
+  assert_contains "$msg" 'API revision 0 -> rex v2, API revision 10' || { _rg_down; return 1; }
+  assert_eq "$(jq -s '[.[] | select(.to == "alpha-orch")] | length' "$f")" 1 || { _rg_down; return 1; }
+  # the brief is the product agent's own mail, not the steward's note
+  assert_eq "$(jq -s '[.[] | select(.to == "widget-pr-7-review")] | length' "$f")" 0 || { _rg_down; return 1; }
+  assert_eq "$(grep -c '^inbox send widget-pr-7-review ' "$REXT_SRV/briefs")" 1 || { _rg_down; return 1; }
+  assert_eq "$(reviewers_rows | jq length)" 0 || { _rg_down; return 1; }
+  [ -f "$CEL_REX_STATE/widget-pr-9-review.json" ] || { echo 'a reconcile removed the receipt'; _rg_down; return 1; }
+  _rex_live "$CEL_REX_STATE/widget-pr-7-review.json" || { echo 'the open PR has no live reviewer'; _rg_down; return 1; }
+  assert_eq "$(grep -c 'agent start reviewer' "$REXT_LOG")" 1 || { _rg_down; return 1; }
   _rg_down
 }
 
@@ -657,6 +726,177 @@ test_rex_upgrade_refuses_while_the_server_holds_unmanaged_sessions() {
   # Once it is gone, the same round goes ahead.
   rm -f "$REXT_SRV/sess/session:owner"
   assert_contains "$(CEL_ROOT="$RT/celroot" rex_upgrade_round)" "$(printf 'upgraded\t0.0.1-gaaa\t0.0.2-gbbb')"
+  _rg_down
+}
+
+# ── reviewers after a restart ────────────────────────────────────────────────
+# A reviewer never resumes. Once the product agents are back, each reviewer
+# that died with the server is reconciled (its row dropped, its receipt and
+# evidence kept), its PR asked of its forge, and only one whose PR is still
+# open started again - fresh, on Rex, briefed by its product agent to re-read
+# the PR and continue at its head. Each says so in the summary, once.
+test_rex_restart_relaunches_open_pr_reviewers_and_leaves_merged_or_closed_ones() {
+  _rg_setup
+  _rg_agent alpha-orch solo idle "$(_rg_line alpha)"
+  _rg_reviewer 7; _rg_pr 7 open
+  _rg_reviewer 8; _rg_pr 8 merged
+  _rg_reviewer 6; _rg_pr 6 closed
+  CEL_ROOT="$RT/celroot" rex_generation_tick >/dev/null
+  _rg_server_restart instance-B
+  local out brief
+  out="$(CEL_ROOT="$RT/celroot" rex_generation_tick)"
+  assert_contains "$out" "$(printf 'resumed\talpha-orch\t%s' "$RT/ws")" || { _rg_down; return 1; }
+  assert_contains "$out" "$(printf 'relaunched\twidget-pr-7-review\t%s\twidget#7 is open: started fresh, briefed by widget-orch to re-read the PR and continue at %s' "$RT/ws" "${RG_HEAD:0:12}")" || { _rg_down; return 1; }
+  assert_contains "$out" "$(printf 'skipped\twidget-pr-8-review\t%s\twidget#8 is merged, so its review is over and it was not relaunched' "$RT/ws")" || { _rg_down; return 1; }
+  assert_contains "$out" "$(printf 'skipped\twidget-pr-6-review\t%s\twidget#6 is closed, so its review is over and it was not relaunched' "$RT/ws")" || { _rg_down; return 1; }
+  # one fresh launch, after the product agent's resume, on Rex said outright
+  assert_eq "$(cat "$REXT_LOG")" "$(printf 'false|agent start orchestrator --product alpha --workspace alpha --session-backend rex --model m1\nfalse|agent start reviewer --repo widget --pr 7 --workspace alpha --session-backend rex')" || { _rg_down; return 1; }
+  _rex_live "$CEL_REX_STATE/widget-pr-7-review.json" || { echo 'the open PR has no live reviewer'; _rg_down; return 1; }
+  brief="$(cat "$REXT_SRV/briefs")"
+  assert_eq "$(wc -l <<<"$brief" | tr -d ' ')" 1 || { _rg_down; return 1; }
+  assert_contains "$brief" 'inbox send widget-pr-7-review widget-orch: the Rex server restarted and ended your earlier review of widget#7' || { _rg_down; return 1; }
+  assert_contains "$brief" "continue the review at the current head, $RG_HEAD," || { _rg_down; return 1; }
+  assert_contains "$brief" ' --from widget-orch --workspace alpha' || { _rg_down; return 1; }
+  # every row reconciled; the receipts of the reviewers left alone stay
+  assert_eq "$(reviewers_rows | jq length)" 0 || { _rg_down; return 1; }
+  [ -f "$CEL_REX_STATE/widget-pr-8-review.json" ] && [ -f "$CEL_REX_STATE/widget-pr-6-review.json" ] || { echo 'a reconcile removed a receipt'; _rg_down; return 1; }
+  # a reviewer has no line to resume through: none is owed, and a later tick
+  # touches none of them again
+  assert_eq "$(rex_resume_owed)" "" || { _rg_down; return 1; }
+  out="$(CEL_ROOT="$RT/celroot" rex_generation_tick)"
+  ! grep -q 'widget-pr-' <<<"$out" || { echo "a later tick touched a reviewer: $out"; _rg_down; return 1; }
+  assert_eq "$(grep -c 'agent start reviewer' "$REXT_LOG")" 1 || { _rg_down; return 1; }
+  _rg_down
+}
+
+# A reviewer whose end the restore cannot prove - here a program runs in the
+# terminal restored in its place - is not reconciled: its row stays, its
+# forge is not asked, nothing is started, and the summary says the two lines
+# that finish it by hand.
+test_rex_restart_holds_a_reviewer_it_cannot_prove_ended() {
+  _rg_setup
+  _rg_agent alpha-orch solo idle "$(_rg_line alpha)"
+  _rg_reviewer 7; _rg_pr 7 open
+  CEL_ROOT="$RT/celroot" rex_generation_tick >/dev/null
+  _rg_server_restart instance-B
+  local other out; other="$(_rg_detached_sleep)"; RG_PIDS="$RG_PIDS $other"
+  printf 'widget-pr-7-review\tblock:widget-pr-7-review\t%s\n' "$other" > "$REXT_SRV/sess/session:widget-pr-7-review"
+  out="$(CEL_ROOT="$RT/celroot" rex_generation_tick)"
+  assert_contains "$out" "$(printf 'held\twidget-pr-7-review\t%s\tits runtime ended with the server, but it could not be reconciled (' "$RT/ws")" || { _rg_down; return 1; }
+  assert_contains "$out" 'so it was not relaunched - by hand: cel agent stop reviewer widget#7 --workspace alpha, then cel agent start reviewer --repo widget --pr 7 --workspace alpha --session-backend rex' || { _rg_down; return 1; }
+  assert_eq "$(reviewers_find "$RT/ws" widget 7 | jq -r .pane)" 'rex/session:widget-pr-7-review/block:widget-pr-7-review' || { _rg_down; return 1; }
+  ! grep -q 'agent start reviewer' "$REXT_LOG" || { echo 'started a reviewer over an unreconciled one'; _rg_down; return 1; }
+  [ ! -e "$REXT_SRV/briefs" ] || { _rg_down; return 1; }
+  [ -f "$REXT_SRV/sess/session:widget-pr-7-review" ] || { echo 'closed a terminal running a program'; _rg_down; return 1; }
+  _rg_down
+}
+
+# A fresh launch the canonical door refused, and a brief that could not be
+# sent, are each a `failed` row with what to do by hand - never silent, and
+# never owed: a reviewer has no recorded line a later tick could retry.
+test_rex_restart_says_a_reviewer_launch_or_brief_that_failed_and_owes_neither() {
+  _rg_setup
+  _rg_agent alpha-orch solo idle "$(_rg_line alpha)"
+  _rg_reviewer 7; _rg_pr 7 open; : > "$REXT_SRV/refuse-7"
+  _rg_reviewer 8; _rg_pr 8 open
+  CEL_ROOT="$RT/celroot" rex_generation_tick >/dev/null
+  _rg_server_restart instance-B
+  : > "$REXT_SRV/inbox-fails"
+  local out; out="$(CEL_ROOT="$RT/celroot" rex_generation_tick)"
+  assert_contains "$out" "$(printf 'failed\twidget-pr-7-review\t%s\tthe fresh reviewer for open widget#7 did not start: cel agent start reviewer: the box agent budget is full - no checkout changed - by hand: cel agent start reviewer --repo widget --pr 7 --workspace alpha --session-backend rex' "$RT/ws")" || { _rg_down; return 1; }
+  assert_contains "$out" "$(printf 'failed\twidget-pr-8-review\t%s\tthe fresh reviewer for open widget#8 started, but its resume brief was not sent (cel inbox: mailbox unavailable) - tell it to re-read the PR and continue at %s' "$RT/ws" "${RG_HEAD:0:12}")" || { _rg_down; return 1; }
+  _rex_live "$CEL_REX_STATE/widget-pr-8-review.json" || { _rg_down; return 1; }
+  assert_eq "$(rex_resume_owed)" "" || { _rg_down; return 1; }
+  _rg_down
+}
+
+# THE OWNER'S ORDER TO UPGRADE NOW (cel agent rex-upgrade --force) goes past
+# a busy agent and a live reviewer, and nothing else: the busy agent is
+# resumed in its saved session, the reviewer of the open PR started again,
+# and the round says what it went past.
+test_rex_upgrade_force_goes_past_busy_agents_and_live_reviewers() {
+  _rg_setup
+  _rg_apt 0.0.1-gaaa 0.0.2-gbbb
+  _rg_agent alpha-orch solo working "$(_rg_line alpha)"
+  _rg_reviewer 7; _rg_pr 7 open
+  local out old
+  old="$(jq -r .pid "$CEL_REX_STATE/widget-pr-7-review.json")"
+  out="$(CEL_REX_UPGRADE_IDLE_SECS=0 CEL_ROOT="$RT/celroot" rex_upgrade_round)"
+  assert_contains "$out" "$(printf 'blocked\t0.0.2-gbbb\ta restart would end these live reviewers: widget-pr-7-review')" || { _rg_down; return 1; }
+  [ ! -e "$REXT_CALLS" ] || { _rg_down; return 1; }
+  out="$(unset CEL_ROLE; CEL_REX_UPGRADE_FORCE=1 CEL_REX_UPGRADE_IDLE_SECS=0 CEL_ROOT="$RT/celroot" rex_upgrade_round)"
+  assert_eq "$(sed -n 1p <<<"$out")" "$(printf 'upgraded\t0.0.1-gaaa\t0.0.2-gbbb\tcel restarted the server\tforced by the owner past busy agents: alpha-orch (working); live reviewers: widget-pr-7-review')" || { _rg_down; return 1; }
+  assert_contains "$out" "$(printf 'resumed\talpha-orch\t%s' "$RT/ws")" || { _rg_down; return 1; }
+  assert_contains "$out" "$(printf 'relaunched\twidget-pr-7-review\t%s\twidget#7 is open' "$RT/ws")" || { _rg_down; return 1; }
+  assert_contains "$(cat "$REXT_CALLS")" 'apt 0.0.2-gbbb' || { _rg_down; return 1; }
+  _rex_live "$CEL_REX_STATE/alpha-orch.json" || { echo 'the busy agent was not resumed'; _rg_down; return 1; }
+  _rex_live "$CEL_REX_STATE/widget-pr-7-review.json" && [ "$(jq -r .pid "$CEL_REX_STATE/widget-pr-7-review.json")" != "$old" ] \
+    || { echo 'the open PR has no fresh reviewer'; _rg_down; return 1; }
+  # never handed down to what it relaunched
+  ! grep -q CEL_REX_UPGRADE_FORCE "/proc/$(jq -r .pid "$CEL_REX_STATE/alpha-orch.json")/environ" 2>/dev/null || { _rg_down; return 1; }
+  _rg_down
+}
+
+# --force skips only those two checks: an agent it could not resume, a
+# session Celestial does not manage, an unreadable receipt still refuse it.
+test_rex_upgrade_force_still_refuses_unresumable_agents_foreign_sessions_and_unreadable_receipts() {
+  _rg_setup
+  _rg_apt 0.0.1-gaaa 0.0.2-gbbb
+  _rg_agent alpha-orch solo working
+  local out
+  _rg_force() { (unset CEL_ROLE; CEL_REX_UPGRADE_FORCE=1 CEL_REX_UPGRADE_IDLE_SECS=0 CEL_ROOT="$RT/celroot" rex_upgrade_round); }
+  out="$(_rg_force)"
+  assert_contains "$out" "$(printf 'blocked\t0.0.2-gbbb\tthese Rex agents could not be resumed after a server restart: alpha-orch: its launch predates recorded relaunch lines')" || { _rg_down; return 1; }
+  kill "$(jq -r .pid "$CEL_REX_STATE/alpha-orch.json")"; rm -f "$CEL_REX_STATE/alpha-orch.json" "$REXT_SRV/sess/session:alpha-orch"
+  _rg_agent beta-orch solo working "$(_rg_line beta)"
+  local owner; owner="$(_rg_detached_sleep)"; RG_PIDS="$RG_PIDS $owner"
+  printf 'notes\tblock:n\t%s\n' "$owner" > "$REXT_SRV/sess/session:owner"
+  out="$(_rg_force)"
+  assert_eq "$out" "$(printf 'blocked\t0.0.2-gbbb\tthe Rex server holds sessions Celestial does not manage, which a restart would end: notes (session:owner)')" || { _rg_down; return 1; }
+  rm -f "$REXT_SRV/sess/session:owner"
+  printf 'not json' > "$CEL_REX_STATE/broken.json"
+  out="$(_rg_force)"
+  assert_eq "$out" "$(printf 'blocked\t0.0.2-gbbb\ta Rex receipt is unreadable - nothing was changed')" || { _rg_down; return 1; }
+  [ ! -e "$REXT_CALLS" ] || { echo "changed the box: $(cat "$REXT_CALLS")"; _rg_down; return 1; }
+  _rex_live "$CEL_REX_STATE/beta-orch.json" || { _rg_down; return 1; }
+  _rg_down
+}
+
+# Forcing is the owner's order: an agent asking - the round itself, or the
+# command - forces nothing and changes nothing.
+test_rex_upgrade_force_asked_by_an_agent_forces_nothing() {
+  _rg_setup
+  _rg_apt 0.0.1-gaaa 0.0.2-gbbb
+  _rg_agent alpha-orch solo working "$(_rg_line alpha)"
+  _rg_reviewer 7; _rg_pr 7 open
+  local out rc=0
+  out="$(CEL_ROLE=orchestrator CEL_REX_UPGRADE_FORCE=1 CEL_REX_UPGRADE_IDLE_SECS=0 CEL_ROOT="$RT/celroot" rex_upgrade_round)"
+  assert_eq "$(cut -f1,4 <<<"$out")" "$(printf 'waiting\tprecheck')" || { _rg_down; return 1; }
+  assert_contains "$out" 'an agent (orchestrator) asked for it - nothing was forced or changed' || { _rg_down; return 1; }
+  out="$( (CEL_ROLE=solo cmd_sessions rex-upgrade --force) 2>&1 )" || rc=$?
+  [ "$rc" != 0 ] || { echo "an agent's --force was accepted: $out"; _rg_down; return 1; }
+  assert_contains "$out" "forcing a Rex upgrade is the owner's order" || { _rg_down; return 1; }
+  [ ! -e "$REXT_CALLS" ] || { echo "changed the box: $(cat "$REXT_CALLS")"; _rg_down; return 1; }
+  _rex_live "$CEL_REX_STATE/alpha-orch.json" && _rex_live "$CEL_REX_STATE/widget-pr-7-review.json" || { _rg_down; return 1; }
+  assert_eq "$(reviewers_rows | jq length)" 1 || { _rg_down; return 1; }
+  _rg_down
+}
+
+# The owner's `cel agent rex-upgrade --force`, through the steward's own
+# step: the summary says the upgrade was forced and past whom - never "while
+# every Rex agent was idle" - and lists the reviewer it started again.
+test_owner_rex_upgrade_force_runs_the_steward_round_and_says_it_was_forced() {
+  _rg_setup
+  _rg_apt 0.0.1-gaaa 0.0.2-gbbb
+  _rg_agent alpha-orch solo working "$(_rg_line alpha)"
+  _rg_reviewer 7; _rg_pr 7 open
+  (unset CEL_ROLE; CEL_REX_UPGRADE_IDLE_SECS=0 _rg_cel agent rex-upgrade --force) >/dev/null 2>&1
+  local all
+  all="$(jq -rs '[.[] | (.happened // .message // "")] | join("\n")' "$CEL_INBOX_DIR/alpha.jsonl" 2>/dev/null)"
+  assert_contains "$all" "upgraded rex 0.0.1-gaaa -> 0.0.2-gbbb on the owner's order (cel agent rex-upgrade --force), forced by the owner past busy agents: alpha-orch (working); live reviewers: widget-pr-7-review; cel restarted the server." || { _rg_down; return 1; }
+  ! grep -q 'while every Rex agent was idle' <<<"$all" || { _rg_down; return 1; }
+  assert_contains "$all" 'Reviewers of open PRs started fresh and briefed: widget-pr-7-review (widget#7 is open' || { _rg_down; return 1; }
+  _rex_live "$CEL_REX_STATE/alpha-orch.json" && _rex_live "$CEL_REX_STATE/widget-pr-7-review.json" || { _rg_down; return 1; }
   _rg_down
 }
 

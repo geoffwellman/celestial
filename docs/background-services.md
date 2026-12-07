@@ -47,8 +47,8 @@ Each tick, in order:
 
 | Step | What it does |
 |---|---|
-| **Rex restarts** | a Rex server restart this plane did not drive is noticed first, before any sweep reads the missing agents as gone; [resumable agents are resumed](sessions-herdr-and-rex.md#rex-server-restarts-and-rex-upgrades) and root gets one summary |
-| **Rex upgrade** | at most every 30 minutes, the managed `rex` upgrade (`cel agent rex-upgrade`), only while every Rex agent is idle |
+| **Rex restarts** | a Rex server restart this plane did not drive is noticed first, before any sweep reads the missing agents as gone; [resumable agents are resumed](sessions-herdr-and-rex.md#rex-server-restarts-and-rex-upgrades), reviewers that died with it are reconciled and those of still-open PRs started again with a resume brief, and root gets one summary |
+| **Rex upgrade** | at most every 30 minutes, the managed `rex` upgrade (`cel agent rex-upgrade`), only while every Rex agent is idle and no live reviewer would be lost - unless the owner orders it with `cel agent rex-upgrade --force` |
 | **garbage collect** | `cel gc --reap 12` (`CEL_STEWARD_REAP_HOURS`; 2 hours when under 2 GiB of memory is available): retains dirty, unlanded, live or unverifiable work; retires only ownership-verified agents observed idle, never merely old processes |
 | **box sweep** | every 6 hours (`CEL_STEWARD_BOX_WINDOW`), docker and toolchain caches (`cel gc --box`) |
 | **sample** | one line of load, memory, swap and every pane's status to `~/.local/share/cel/samples.jsonl` (newest 2000 kept) for the dashboard |

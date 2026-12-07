@@ -7,6 +7,8 @@ _CEL_REX=1
 . "${BASH_SOURCE[0]%/*}/opencode.sh"
 # shellcheck source=lib/config.sh
 . "${BASH_SOURCE[0]%/*}/config.sh"
+# shellcheck source=lib/identity.sh
+. "${BASH_SOURCE[0]%/*}/identity.sh"   # cel_agent_role: an owner's forced upgrade refuses an agent
 
 _rex_state() {
   if [ -n "${CEL_REX_STATE:-}" ]; then printf '%s' "$CEL_REX_STATE"
@@ -492,6 +494,15 @@ _rex_block_present() { # <session> <block>
   jq -e '.windows | type == "array"' <<<"$j" >/dev/null 2>&1 || return 2
   jq -e --arg b "$2" 'any(.windows[].layers[]?.blocks[]?; .block_id == $b)' <<<"$j" >/dev/null 2>&1 && return 0
   return 1
+}
+# A REX PANE'S TERMINAL IS GONE only when Rex says so: no window of its
+# session holds its block, or the session itself is gone. 0 gone; 1 present,
+# or Rex did not answer - an unknown answer is never gone.
+rex_pane_block_gone() { # <pane: rex/<session>/<block>>
+  local p="${1#rex/}" rc=0
+  [ "$p" != "$1" ] && [[ "$p" == ?*/?* ]] || return 1
+  _rex_block_present "${p%/*}" "${p##*/}" || rc=$?
+  [ "$rc" = 1 ]
 }
 # THE OLD TERMINAL of a relaunch that came back beside it closes only when Rex
 # reports it running the receipt's own live runtime (a restart's) or a
@@ -1024,12 +1035,17 @@ rex_session_note() { # pid state [native session file/id]
 #
 # Rows: <outcome>\t<name>\t<workspace>\t<detail>, outcome one of
 #   resumed        running again; detail is the session it resumed
+#   relaunched     a reviewer of a still-open PR, started fresh and briefed
+#                  (_rex_restore_reviewers); detail says which PR and head
 #   failed         its relaunch ran and did not leave a live runtime (and, when
-#                  it was retried, says so)
-#   held           not resumed: no recorded relaunch line (reviewers never
-#                  resume; older receipts), no saved session, a
-#                  session record that disagrees with its receipt, no server
-#   skipped        stopped, retired, relaunched or still running
+#                  it was retried, says so); for a reviewer, its fresh launch
+#                  or its resume brief failed
+#   held           not resumed: no recorded relaunch line (older receipts,
+#                  team members), no saved session, a session record that
+#                  disagrees with its receipt, no server; a reviewer that
+#                  could not be reconciled or whose PR could not be read
+#   skipped        stopped, retired, relaunched or still running; a reviewer
+#                  whose PR is merged or closed
 #   server         a fact about the server (version/API revision, closed shells,
 #                  tailnet restored, a server started)
 #   server-failed  a server problem a person must fix (tailnet not restored)
@@ -1359,7 +1375,8 @@ _rex_server_ready() { # <tailscale-state-before>
 # retrying once a resume that only ran out of time (_rex_resume_transient). With
 # no server, nothing is committed, so the launches wait for the next one.
 # Whatever it could not bring back stays owed (_rex_owed_note) and later ticks
-# retry it (_rex_resume_owed).
+# retry it (_rex_resume_owed). The reviewers that died with the server come
+# last, once the product agents are back (_rex_restore_reviewers).
 _rex_restore() { # <old-generation-json>
   local out snap
   # The receipts as they are before any attempt, for a retry's line.
@@ -1372,10 +1389,16 @@ _rex_restore() { # <old-generation-json>
 
 _rex_restore_pass() { # <old-generation-json> <snapshot-dir|"">
   local old="$1" snap="$2" name pid start row todo="" closed n attempt rows="" f ws outcome detail retry="" first
+  local reviewers="" rvheld=""
   while IFS=$'\t' read -r name pid start; do
     [ -n "$name" ] || continue
     row="$(_rex_resume_check "$name" "$pid" "$start")"
-    if [ -n "$row" ]; then printf '%s\n' "$row"; else todo+="$name"$'\t'"$pid"$'\n'; fi
+    if [ -z "$row" ]; then todo+="$name"$'\t'"$pid"$'\n'
+    elif [[ "$row" == held$'\t'* ]] && [ "$(jq -r '.role // ""' "$(_rex_file "$name")" 2>/dev/null)" = reviewer ]; then
+      # Not resumable, as every reviewer: its row stays as it is until the
+      # reviewers' own pass runs, and is said unchanged if that never does.
+      reviewers+="$name"$'\n'; rvheld+="$row"$'\n'
+    else printf '%s\n' "$row"; fi
   done
   for attempt in 1 2; do
     closed=""
@@ -1390,6 +1413,7 @@ _rex_restore_pass() { # <old-generation-json> <snapshot-dir|"">
         [ -z "$name" ] || printf 'held\t%s\t%s\tno Rex server answered; it resumes when one does\n' \
           "$name" "$(jq -r '.workspace // ""' "$(_rex_file "$name")")"
       done <<<"$todo"
+      printf '%s' "$rvheld"
       return 0
     fi
     # A server started here has restored the saved sessions once more.
@@ -1407,6 +1431,7 @@ _rex_restore_pass() { # <old-generation-json> <snapshot-dir|"">
       [ -z "$name" ] || printf 'held\t%s\t%s\tthe new Rex server generation could not be recorded, so nothing was resumed\n' \
         "$name" "$(jq -r '.workspace // ""' "$(_rex_file "$name")")"
     done <<<"$todo"
+    printf '%s' "$rvheld"
     return 0
   fi
   # The receipts as they are before any attempt, for a retry's line.
@@ -1460,6 +1485,121 @@ _rex_restore_pass() { # <old-generation-json> <snapshot-dir|"">
       printf '%s\n' "$row"
     done <<<"$(_rex_resume_confirm "$rows")"
   fi
+  _rex_restore_reviewers "$reviewers"
+}
+
+# `cel <args>` as the restore runs it: no lock lease inherited, no Rex server
+# autostarted from a steward tick (it would die with the tick's cgroup).
+_rex_cel() (
+  _rex_close_leases
+  REX_AUTOSTART=false exec "$CEL_ROOT/bin/cel" "$@"
+) </dev/null
+
+# REVIEWERS AFTER A RESTART. A reviewer never resumes, and the row its launch
+# recorded outlives its runtime: `cel agent start reviewer` refuses a relaunch
+# while a recorded reviewer of the PR is not confirmed live. So each reviewer
+# that died with the server is, once the product agents are back:
+#   - RECONCILED, by the one targeted retirement (lib/gc.sh
+#     reviewer_retire_target): its PID generation has exited and its Rex
+#     terminal is gone - its own dead restored shell closed first, as a
+#     resumed agent's is - so only its registry row goes; its checkout, native
+#     session and verdicts stay. One that cannot be proven ended is held.
+#   - ASKED OF ITS FORGE (`cel pr view`): a merged or closed PR's review is
+#     over and it is left alone, saying so; one that cannot be read is held,
+#     with the line that brings it back by hand.
+#   - RELAUNCHED for an open PR through the canonical door (`cel agent start
+#     reviewer`, every refusal of it standing), and BRIEFED by inbox from the
+#     PR's product agent to re-read the PR and continue at its current head.
+# A launch or a brief that fails is a `failed` row, in the summary - never
+# silent - and never owed: a reviewer has no recorded line to resume through.
+_rex_restore_reviewers() { # <names, one per line>
+  local name f ws wsname repo pr pane oldpid slot focus kind veto rr rc status view state head line from brief out again fl
+  local -a args names
+  [ -n "${1:-}" ] || return 0
+  declare -F reviewer_retire_target >/dev/null || . "$CEL_ROOT/lib/gc.sh"
+  mapfile -t names <<<"$1"
+  for name in "${names[@]}"; do
+    [ -n "$name" ] || continue
+    f="$(_rex_file "$name")"
+    IFS=$'\x1f' read -r ws repo pr pane oldpid < <(jq -r '[.workspace // "", .repo // "", (.pr // "" | tostring), .pane_id // "", (.pid | tostring)] | join("\u001f")' "$f")
+    veto="$(_rex_resume_veto "$f" | _rex_one_line)"
+    wsname="$(ws_name "$ws" 2>/dev/null)" || wsname=""
+    # Which of the PR's reviewers it is, by its own name: the plain one, an
+    # extra reviewer (review-<focus>) or a QA agent (qa-<focus>).
+    slot="${name#"$repo-pr-$pr-"}" focus="" kind=review
+    if [ "$slot" != review ]; then kind="$(review_slot_kind "$slot")"; focus="$(review_slot_focus "$slot")"; fi
+    if [ -z "$wsname" ] || [ -z "$repo" ] || [ "$(review_alias "$repo" "$pr" "$focus" "$kind")" != "$name" ]; then
+      printf 'held\t%s\t%s\t%s\n' "$name" "$ws" "$veto"; continue
+    fi
+    # Started again already - the plain reviewer's launch starts the extra
+    # ones its PR needs - it is only briefed.
+    again=0
+    [ -f "$f" ] && _rex_receipt_valid "$f" && _rex_live "$f" && [ "$(jq -r '.pid | tostring' "$f")" != "$oldpid" ] && again=1
+    if [ "$again" = 0 ]; then
+      _rex_close_dead_duplicates "$name" >/dev/null
+      rc=0; rr="$(reviewer_retire_target "$ws" "$repo" "$pr" 0 "$focus" "$kind" 2>/dev/null)" || rc=$?
+      status="$(jq -r '.status // "" | strings' <<<"${rr:-null}" 2>/dev/null)" || status=""
+      case "$rc:$status" in
+        0:reconciled|0:retired) ;;
+        # Nothing recorded for it: nothing to reconcile, once its terminal is gone too.
+        4:absent) [ "$(jq -r '.reason // ""' <<<"$rr")" = no_reviewer_for_pull_request ] && rex_pane_block_gone "$pane" || rc=5 ;;
+        *) rc=5 ;;
+      esac
+      if [ "$rc" = 5 ]; then
+        fl=""
+        [ -z "$focus" ] || fl=" --$([ "$kind" = qa ] && printf qa || printf focus) $focus"
+        printf 'held\t%s\t%s\tits runtime ended with the server, but it could not be reconciled (%s), so it was not relaunched - by hand: cel agent stop reviewer %s#%s%s --workspace %s, then cel agent start reviewer --repo %s --pr %s%s --workspace %s --session-backend rex\n' \
+          "$name" "$ws" "$(jq -r '.reason // "no answer"' <<<"${rr:-null}" 2>/dev/null | _rex_one_line)" "$repo" "$pr" "$fl" "$wsname" "$repo" "$pr" "$fl" "$wsname"
+        continue
+      fi
+    fi
+    # On Rex, said outright: the steward runs outside any agent's terminal,
+    # where the default backend (herdr) has no pane to open one in.
+    args=(agent start reviewer --repo "$repo" --pr "$pr" --workspace "$wsname" --session-backend rex)
+    if [ -n "$focus" ]; then
+      if [ "$kind" = qa ]; then args+=(--qa "$focus"); else args+=(--focus "$focus"); fi
+    fi
+    line="cel ${args[*]}"
+    view="$(_rex_cel pr view "$repo#$pr" --json --workspace "$wsname" 2>/dev/null)" || view=""
+    state="" head=""
+    IFS=$'\x1f' read -r state head < <(jq -r 'if type == "object" then [(.state // "" | strings), (.head_sha // "" | strings)] else ["", ""] end | join("\u001f")' <<<"${view:-null}" 2>/dev/null) || true
+    case "$state" in
+      merged|closed)
+        printf 'skipped\t%s\t%s\t%s#%s is %s, so its review is over and it was not relaunched (its runtime ended with the server; its row was reconciled, its evidence kept)\n' \
+          "$name" "$ws" "$repo" "$pr" "$state"
+        continue ;;
+      open) [[ "$head" =~ ^[0-9a-f]{40}$ ]] || state="" ;;
+      *) state="" ;;
+    esac
+    if [ -z "$state" ]; then
+      printf 'held\t%s\t%s\tits runtime ended with the server and its row was reconciled, but %s#%s could not be read from its forge, so it was not relaunched - if it is still open: %s\n' \
+        "$name" "$ws" "$repo" "$pr" "$line"
+      continue
+    fi
+    if [ "$again" = 0 ]; then
+      rc=0; out="$(_rex_cel "${args[@]}" 2>&1)" || rc=$?
+      # The plain reviewer's launch also starts the extra ones its PR needs,
+      # and one of those may refuse: this reviewer counts as started when it
+      # is live.
+      if ! { [ -f "$f" ] && _rex_receipt_valid "$f" && _rex_live "$f" && [ "$(jq -r '.pid | tostring' "$f")" != "$oldpid" ]; }; then
+        out="$(printf '%s\n' "$out" | grep -v '^[[:space:]]*$' | tail -n 1 | _rex_one_line)"
+        printf 'failed\t%s\t%s\tthe fresh reviewer for open %s#%s did not start: %s - by hand: %s\n' \
+          "$name" "$ws" "$repo" "$pr" "${out:-its launch left no live runtime (exit $rc)}" "$line"
+        continue
+      fi
+    fi
+    from="$(cel_alias_norm "$(ws_product_of_repo "$ws" "$repo" 2>/dev/null || printf '%s' "$repo")-orch")"
+    brief="$from: the Rex server restarted and ended your earlier review of $repo#$pr, so you were started again in a new session that remembers none of it. Re-read the PR from the start - its description, its whole diff, and the review comments and verdicts already on it (cel pr view $repo#$pr, cel pr reviews $repo#$pr) - then continue the review at the current head, $head, and record your verdict for that head as usual."
+    rc=0; out="$(_rex_cel inbox send "$name" "$brief" --from "$from" --workspace "$wsname" 2>&1)" || rc=$?
+    if [ "$rc" != 0 ]; then
+      out="$(printf '%s\n' "$out" | grep -v '^[[:space:]]*$' | tail -n 1 | _rex_one_line)"
+      printf 'failed\t%s\t%s\tthe fresh reviewer for open %s#%s started, but its resume brief was not sent (%s) - tell it to re-read the PR and continue at %s: cel inbox send %s "..." --from %s --workspace %s\n' \
+        "$name" "$ws" "$repo" "$pr" "${out:-exit $rc}" "${head:0:12}" "$name" "$from" "$wsname"
+      continue
+    fi
+    printf 'relaunched\t%s\t%s\t%s#%s is open: started fresh, briefed by %s to re-read the PR and continue at %s\n' \
+      "$name" "$ws" "$repo" "$pr" "$from" "${head:0:12}"
+  done
 }
 
 # ── resumes still owed ───────────────────────────────────────────────────────
@@ -1517,7 +1657,9 @@ _rex_owed_note() { # <restore/retry rows> [snapshot-dir]
     [ -n "$row" ] || continue
     IFS=$'\t' read -r outcome name ws detail <<<"$row"
     case "$outcome" in
-      failed) ;;
+      # A reviewer's failed fresh launch is said in the summary; it has no
+      # recorded line a retry could resume it through.
+      failed) [ "$(jq -r '.role // ""' "$(_rex_file "$name")" 2>/dev/null)" != reviewer ] || continue ;;
       # not tried: the server or the record was missing - still owed
       held) case "$detail" in 'no Rex server answered'*|'the new Rex server generation could not be recorded'*) ;;
               *) _rex_owed_drop "$name"; continue ;; esac ;;
@@ -1739,6 +1881,16 @@ rex_generation_tick() {
 # the package did not, resumes each one in its saved session and checks it is
 # alive. The steward runs a round at most every 30 minutes.
 #
+# AN OWNER'S ORDER TO UPGRADE NOW (`cel agent rex-upgrade --force`, which
+# runs the round with CEL_REX_UPGRADE_FORCE=1) skips two checks and nothing
+# else: it does not wait for busy agents (each is resumed in its saved
+# session, mid-turn work and all) and live reviewers do not block it (the
+# restore relaunches the reviewers of still-open PRs fresh, with a brief).
+# An agent that cannot be resumed, a session Celestial does not manage, an
+# unreadable receipt or session list still refuse it. It is the owner's alone:
+# a round asked for by an agent (cel_agent_role - its CEL_ROLE, or one its
+# launch above it carries) forces nothing and changes nothing.
+#
 # Seams for tests; the real ones touch apt, sudo and systemd, so a suite that
 # forgot to replace one finds no candidate and changes nothing on the box.
 _rex_apt_policy() { [ -n "${CEL_TESTING:-}" ] || LC_ALL=C apt-cache policy rex 2>/dev/null; }
@@ -1833,7 +1985,7 @@ rex_upgrade_candidate() {
 # Sets _REX_PLAN (TSV name/pid/pid-start), _REX_BUSY (names not idle),
 # _REX_HELD ("name: why" for launches that could not be resumed),
 # _REX_REVIEWERS (live reviewers: never resumed, so a restart would end their
-# review - each retires on its own when its PR merges) and _REX_FOREIGN
+# runtime; the restore relaunches those of open PRs fresh) and _REX_FOREIGN
 # (sessions on the server that are not a live managed launch: a server stop
 # would end them, and nothing would bring them back). rc 1 when a receipt is
 # unreadable, 2 when the server's session list is.
@@ -1898,13 +2050,26 @@ _rex_wait_instance() { # <instance-to-leave|""> <present 0|1> -> instance; bound
 #                                  <code> "reviewers": live reviewers are all that
 #                                  is in the way - each retires when its PR merges
 #   failed\t<candidate>\t<why>     apt did not install it; nothing was stopped
-#   upgraded\t<from>\t<to>\t<who restarted the server>
+#   upgraded\t<from>\t<to>\t<who restarted the server>[\t<forced>]
+#                                  <forced>: an owner's --force went past these
+#                                  busy agents and live reviewers
 # then, after an upgrade, the restore's server and agent rows (see above).
 rex_upgrade_round() {
-  local versions inst cand old cur restarted out rc=0 deadline lock
+  local versions inst cand old cur restarted out rc=0 deadline lock force=0 forced="" role
   command -v "${CEL_REX_BIN:-rex}" >/dev/null 2>&1 || return 0
   versions="$(rex_upgrade_candidate)" || return 0
   IFS=$'\t' read -r inst cand <<<"$versions"
+  # Read once, and never handed down: the agents this round relaunches
+  # inherit its environment.
+  [ "${CEL_REX_UPGRADE_FORCE:-}" != 1 ] || force=1
+  unset CEL_REX_UPGRADE_FORCE
+  if [ "$force" = 1 ]; then
+    role="$(cel_agent_role)"
+    if [ -n "$role" ]; then
+      printf 'waiting\t%s\t--force is an owner'"'"'s order from the owner'"'"'s own shell, and an agent (%s) asked for it - nothing was forced or changed\tprecheck\n' "$cand" "$role"
+      return 0
+    fi
+  fi
   mkdir -p "$(_rex_state)"; chmod 700 "$(_rex_state)"
   if ! _rex_generation_lock; then
     printf 'waiting\t%s\tanother Rex server change is in progress\tprecheck\n' "$cand"; return 0
@@ -1935,11 +2100,11 @@ rex_upgrade_round() {
     # A live reviewer never resumes: a restart would end its review. Nothing a
     # person does sooner changes that, so the code says so (the steward says
     # it once, not again for every rex version that comes out meanwhile).
-    if [ -n "$_REX_REVIEWERS" ]; then
+    if [ -n "$_REX_REVIEWERS" ] && [ "$force" = 0 ]; then
       _rex_generation_unlock
       printf 'blocked\t%s\ta restart would end these live reviewers: %s\treviewers\n' "$cand" "$_REX_REVIEWERS"; return 0
     fi
-    [ -n "$_REX_BUSY" ] || break
+    [ -n "$_REX_BUSY" ] && [ "$force" = 0 ] || break
     if [ "$SECONDS" -ge "$deadline" ]; then
       _rex_generation_unlock
       printf 'waiting\t%s\tnot every Rex agent went idle within %ss: %s\tbusy\n' "$cand" "${CEL_REX_UPGRADE_IDLE_SECS:-120}" "$_REX_BUSY"; return 0
@@ -1953,9 +2118,16 @@ rex_upgrade_round() {
     printf 'waiting\t%s\tanother agent launch holds admission\tadmission\n' "$cand"; return 0
   fi
   local _RUN_ADMISSION_FD="$lock"
-  if ! _rex_upgrade_plan || [ -n "$_REX_HELD$_REX_BUSY$_REX_FOREIGN$_REX_REVIEWERS" ]; then
+  if ! _rex_upgrade_plan || [ -n "$_REX_HELD$_REX_FOREIGN" ] || { [ "$force" = 0 ] && [ -n "$_REX_BUSY$_REX_REVIEWERS" ]; }; then
     exec {lock}>&-; _rex_generation_unlock
-    printf 'waiting\t%s\tsomething changed at the last check: %s\trechecked\n' "$cand" "${_REX_BUSY:-${_REX_HELD:-${_REX_FOREIGN:-${_REX_REVIEWERS:-unreadable inventory}}}}"; return 0
+    if [ "$force" = 1 ]; then out="${_REX_HELD:-${_REX_FOREIGN:-unreadable inventory}}"
+    else out="${_REX_BUSY:-${_REX_HELD:-${_REX_FOREIGN:-${_REX_REVIEWERS:-unreadable inventory}}}}"; fi
+    printf 'waiting\t%s\tsomething changed at the last check: %s\trechecked\n' "$cand" "$out"; return 0
+  fi
+  if [ "$force" = 1 ] && [ -n "$_REX_BUSY$_REX_REVIEWERS" ]; then
+    forced="forced by the owner past"
+    [ -z "$_REX_BUSY" ] || forced+=" busy agents: $_REX_BUSY"
+    [ -z "$_REX_REVIEWERS" ] || forced+="${_REX_BUSY:+;} live reviewers: ${_REX_REVIEWERS// (would be lost; retires when its PR merges)/}"
   fi
   local oldstatus oldrec=""
   oldstatus="$(_rex_server_status || true)"
@@ -2001,7 +2173,7 @@ rex_upgrade_round() {
   fi
   exec {lock}>&-; unset _RUN_ADMISSION_FD
   [ -n "$oldrec" ] || oldrec='{}'
-  printf 'upgraded\t%s\t%s\t%s\n' "$inst" "$cand" "$restarted"
+  printf 'upgraded\t%s\t%s\t%s%s\n' "$inst" "$cand" "$restarted" "${forced:+$'\t'$forced}"
   printf '%s' "$_REX_PLAN" | _rex_restore "$oldrec"
   _rex_generation_unlock
 }
@@ -2037,12 +2209,19 @@ cmd_sessions() {
             "${_REX_BUSY:-none}" "${_REX_HELD:-none}" "${_REX_REVIEWERS:-none}" "${_REX_FOREIGN:-none}" ;;
         # One round now: the steward's own step, under its tick claim.
         '') exec "$CEL_ROOT/bin/cel" steward --step rex_upgrade ;;
-        *) die 'usage: cel agent rex-upgrade [--check]' ;;
+        # The owner's "upgrade now": the same step, past busy agents and
+        # live reviewers only (rex_upgrade_round). Never an agent's to give.
+        --force)
+          [ $# = 1 ] || die 'usage: cel agent rex-upgrade [--check | --force]'
+          local role; role="$(cel_agent_role)"
+          [ -z "$role" ] || die "cel agent rex-upgrade --force: forcing a Rex upgrade is the owner's order, run from the owner's own shell - this runs under an agent (CEL_ROLE=$role); nothing changed (cel agent rex-upgrade --check is open to agents)"
+          CEL_REX_UPGRADE_FORCE=1 exec "$CEL_ROOT/bin/cel" steward --step rex_upgrade ;;
+        *) die 'usage: cel agent rex-upgrade [--check | --force]' ;;
       esac ;;
     --json) cel_agent_list ;;
     owed) shift; _rex_owed_cmd "$@" ;;
     '') cel_agent_list | jq -r '.result.agents[] | [ .name, (.backend // "herdr"), .agent, (.agent_status // "unknown"), .pane_id ] | @tsv' ;;
-    *) die 'usage: cel agent list [--json] | owed [--drop <name>] | retire-reviewer <repo>#<pr> [--focus F | --qa F] [--workspace W] [--dry-run] | rex-upgrade [--check]' ;;
+    *) die 'usage: cel agent list [--json] | owed [--drop <name>] | retire-reviewer <repo>#<pr> [--focus F | --qa F] [--workspace W] [--dry-run] | rex-upgrade [--check | --force]' ;;
   esac
 }
 
