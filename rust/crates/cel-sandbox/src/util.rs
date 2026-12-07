@@ -2,6 +2,7 @@
 
 use sha2::{Digest, Sha256};
 use std::io::Read;
+use std::sync::LazyLock;
 use std::time::{SystemTime, UNIX_EPOCH};
 
 use crate::Result;
@@ -39,19 +40,32 @@ pub fn human_shell() -> bool {
             .all(|k| std::env::var_os(k).is_none_or(|v| v.is_empty()))
 }
 
-/// Seconds since the epoch; `CEL_SANDBOX_NOW` overrides it under tests so
-/// expiry and idleness can be proven without sleeping.
+/// Seconds since the epoch, or the test clock ([`clock_override`]).
 pub fn now() -> u64 {
-    if let Some(n) = std::env::var("CEL_SANDBOX_NOW")
-        .ok()
-        .and_then(|v| v.parse().ok())
-    {
+    if let Some(n) = clock_override() {
         return n;
     }
     SystemTime::now()
         .duration_since(UNIX_EPOCH)
         .map(|d| d.as_secs())
         .unwrap_or(0)
+}
+
+/// The test clock: `CEL_SANDBOX_NOW` (seconds since the epoch), so expiry,
+/// idleness and the proxy's rate windows can be proven without sleeping.
+/// Honoured only under this checkout's own test suite
+/// ([`cel_inbox::under_suite`]); anywhere else a stray value is ignored, so
+/// it cannot pin a production proxy's clock and stop its windows rolling.
+pub fn clock_override() -> Option<u64> {
+    static SUITE: LazyLock<bool> = LazyLock::new(|| {
+        let s = cel_inbox::under_suite();
+        if !s {
+            eprintln!("cel sandbox: CEL_SANDBOX_NOW is honoured only under the test suite (tests/run.sh): ignored, using the real clock");
+        }
+        s
+    });
+    let n = std::env::var("CEL_SANDBOX_NOW").ok()?.parse().ok()?;
+    SUITE.then_some(n)
 }
 
 /// "YYYY-MM-DD" (UTC) of a timestamp.
@@ -186,6 +200,44 @@ pub fn valid_id(id: &str) -> bool {
 mod tests {
     use super::*;
 
+    /// The child half of `the_test_clock_is_honoured_only_under_the_suite`.
+    #[test]
+    #[ignore = "run by the_test_clock_is_honoured_only_under_the_suite"]
+    fn print_clock() {
+        println!("clock={} {}", now(), crate::agentlife::now_ms());
+    }
+
+    /// CEL_SANDBOX_NOW pins the clock only for a process whose ancestor is
+    /// bash running CEL_ROOT's tests/run.sh; a stray value elsewhere (a
+    /// production proxy) leaves the real clock.
+    #[test]
+    fn the_test_clock_is_honoured_only_under_the_suite() {
+        use std::process::Command;
+        let root = std::env::temp_dir().join(format!("cel-clock-{}", random_hex(6).unwrap()));
+        std::fs::create_dir_all(root.join("tests")).unwrap();
+        let runner = root.join("tests/run.sh");
+        std::fs::write(&runner, "\"$@\"\nexit $?\n").unwrap();
+        let exe = std::env::current_exe().unwrap();
+        let child = ["--exact", "util::tests::print_clock", "--ignored", "--nocapture"];
+        let clock = |mut c: Command| -> (u64, u64) {
+            let out = c.env("CEL_ROOT", &root).env("CEL_SANDBOX_NOW", "1000").output().unwrap();
+            let text = String::from_utf8_lossy(&out.stdout).into_owned();
+            let line = text.lines().find_map(|l| l.strip_prefix("clock=")).unwrap_or_else(|| panic!("{text}"));
+            let (s, ms) = line.split_once(' ').unwrap();
+            (s.parse().unwrap(), ms.parse().unwrap())
+        };
+        let mut under = Command::new("bash");
+        under.arg(&runner).arg(&exe).args(child);
+        let mut direct = Command::new(&exe);
+        direct.args(child);
+        let real = SystemTime::now().duration_since(UNIX_EPOCH).unwrap().as_secs();
+        let honoured = clock(under);
+        let ignored = clock(direct);
+        std::fs::remove_dir_all(&root).unwrap();
+        assert_eq!(honoured, (1000, 1_000_000));
+        assert!(ignored.0 >= real && ignored.0 < real + 60, "{ignored:?}");
+        assert!(ignored.1 / 1000 >= real, "{ignored:?}");
+    }
     #[test]
     fn months() {
         assert_eq!(month_of(0), "1970-01");
