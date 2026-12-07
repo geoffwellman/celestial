@@ -37,7 +37,9 @@ in is not checked).
 [`lib/rt.sh`](../lib/rt.sh), which holds the table of ported subcommands
 (`RT_PORTED`: `"<cmd>"` or `"<cmd> <verb>"`, for example `"inbox watch"`). For
 a listed command, `bin/cel` `exec`s `current/cel` with the same arguments, so
-the process keeps its argv and PID and no bash process stays behind.
+the process keeps its argv and PID and no bash process stays behind. The
+ticks, `cel steward` and `cel gc`, are the exception: they run under the
+switch lock (below), so a `flock` process sits above the Rust one.
 
 Before the `exec` it checks the runtime:
 
@@ -50,9 +52,12 @@ A ported command has no bash left to fall back to, so there is no fallback.
 Only the test suite may run a skewed runtime for any command, and only with
 `CEL_RT_ALLOW_SKEW=1`.
 
-**The update window.** Between a merge reaching the checkout and `cel update`
-switching `current` to its build, the checkout is ahead of the runtime, and
-that build can wait a long time behind the build slot. Mail does not stop for
+**The update window.** `cel update` no longer opens one: it builds the new
+commit's runtime before the checkout moves, then moves both in one step (see
+[The switch](#build-update-and-rollback)). The checkout can still be ahead of
+the runtime when it was moved without `cel update` (a `git pull` by hand), or
+by a `cel update` whose code predates that (the update that installs it).
+Mail does not stop for
 it. The `cel inbox` verbs that only read the mailbox or append to it - `send`,
 `read`, `count`, `wait`, `watch`, `open`, `resolve`, and `whoami` with no
 arguments - are served by the installed runtime, with one line on stderr
@@ -70,7 +75,16 @@ Refused in the window:
 
 * `cel inbox prune`, `cel inbox migrate` and any other `inbox` verb: they
   rewrite mailbox files in place, which must be the checkout's own code;
-* `cel gc`, `cel steward` and `cel sandbox`, as before;
+* `cel gc`, `cel steward` and `cel sandbox`, as before. A steward tick
+  refused this way records when the skew began; once it has lasted 15
+  minutes, a refused tick sends root one plain notice saying why: a
+  `cel update` of this plane still running (with its build, or the build
+  slot it waits for), the runtime build for the checkout's commit having
+  failed (with its first error), or neither - the checkout was moved without
+  `cel update`. It is sent again only when the cause changes; the first tick
+  that runs again clears the record, so the next skew is named afresh. While
+  the record exists the failed-tick count files no "3 ticks failed" notice:
+  that one could not say why;
 * `cel pr land` (and `cel here land`) and `cel agent start` (any launch but
   `--dry-run`), before they do anything. **No reviewer can be launched and
   nothing can be landed until `cel update` has finished.**
@@ -87,11 +101,15 @@ go through the table: they are what repairs the runtime.
 * **Toolchain.** [`rust/rust-toolchain.toml`](../rust/rust-toolchain.toml)
   pins the compiler and the `x86_64-unknown-linux-musl` target. `cel setup`
   installs it with the rustup that `agents.yaml` pins (entry `cargo`).
-* **Build.** `cel update` and `cel setup` run, from `rust/`:
+* **Build.** `cel update` and `cel setup` run, from `rust/` of a copy of the
+  commit being built:
   `cel box build-slot -- cargo build --release --locked --target x86_64-unknown-linux-musl --manifest-path Cargo.toml`,
   with `CARGO_TARGET_DIR=~/.cache/cel/target` (outside the checkout, so the
-  update's clean-tree check still passes) and `CEL_BUILD_COMMIT` set to the
-  commit being built.
+  update's clean-tree check still passes) and `CEL_BUILD_COMMIT` set to that
+  commit. The copy is one clone kept at `~/.cache/cel/rt-src`, made with
+  `git clone --shared` (it borrows the plane's objects and writes nothing to
+  the plane) and checked out at each commit it builds, so only the files
+  that differ change and the cache below sees one workspace.
 * **One checkout's crates in the cache.** The suite builds whichever checkout
   runs it into the same cache, and cargo takes a workspace crate's last
   compile as fresh while the crate's files are older than it - mtimes alone,
@@ -119,9 +137,23 @@ go through the table: they are what repairs the runtime.
 * **Install.** The three binaries are copied into
   `~/.local/share/cel/bin/<commit>/`, then `current` is switched by one
   rename. The newest 5 folders are kept.
-* **A failed build** puts the checkout back at the commit it came from and
-  leaves `current` alone; `cel update` stops with the last lines of cargo's
-  output. The box never runs a checkout without its own runtime.
+* **The switch is one step.** `cel update` builds and installs the new
+  commit's folder first, while the checkout and `current` stay where they
+  are: the steward and everything else keep running on the installed pair
+  for as long as the build takes, however long it waits for the build slot.
+  Then, holding `~/.local/share/cel/bin/.switch.lock` exclusively, it moves
+  the checkout and switches `current` together. Every tick (`cel steward`,
+  `cel gc`) holds that lock shared for its whole run - through `flock -o`, so
+  nothing a tick starts inherits it - so the switch first waits for a tick
+  in flight (at most `CEL_RT_SWITCH_WAIT` seconds, default 900; then nothing
+  moves, the holder is named, and the next `cel update` switches to the kept
+  folder without building), and a tick that starts meanwhile waits and then
+  runs on the new pair. Any other command that finds the two apart waits for
+  the lock (30 seconds at most) before it believes it. No tick ever runs one
+  commit's bash against another commit's runtime.
+* **A failed build** moves nothing: the checkout and `current` stay where
+  they were, the steward runs on, and `cel update` stops with the last lines
+  of cargo's output. The box never runs a checkout without its own runtime.
 * **No cargo yet.** While nothing is ported, a box without cargo still
   updates: `cel update` warns `runtime not built: cargo not found, run cel
   setup` and goes on. Once a command is ported, a missing cargo is a failed
@@ -129,8 +161,8 @@ go through the table: they are what repairs the runtime.
 * **Already current.** A `cel update` with nothing to pull still builds the
   runtime when it is missing or stale.
 * **Rollback.** `cel update --rollback` resets the checkout and switches
-  `current` to that commit's kept folder: no network, no rebuild. It builds
-  only when that folder has been pruned.
+  `current` to that commit's kept folder in the same one step: no network,
+  no rebuild. It builds first only when that folder has been pruned.
 * **Units.** The persistent Rust user units listed in `RT_UNITS` run the
   runtime they were last started on; `~/.local/share/cel/bin/.units-runtime`
   records which. When it is not `current`, `cel update` restarts the running

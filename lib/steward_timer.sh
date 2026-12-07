@@ -151,17 +151,20 @@ steward_timer_upgrade() {
 # Under the suite it is sent only into the suite's own data home: an inbox
 # under the box's real one (~/.local/share of the passwd home - where a test
 # that dropped its XDG_DATA_HOME, as `env -i` does, would send it) is refused.
-_steward_timer_notice() { # <key> <message>
+# _steward_timer_send says whether the inbox took it (a notice that must not
+# be lost - lib/rt.sh rt_skew_note - is tried again until it does).
+_steward_timer_notice() { _steward_timer_send "$@" || true; }
+_steward_timer_send() { # <key> <message>
   local ws
   if cel_under_suite && ! _steward_timer_notice_isolated; then
     printf 'steward: notice %s not sent - under the suite its inbox would be the box'\''s own\n' "$1" >&2
-    return 0
+    return 1
   fi
   # shellcheck source=lib/registry.sh
   . "${BASH_SOURCE[0]%/*}/registry.sh"
-  ws="$(registry_names 2>/dev/null | head -n1)"
-  [ -n "$ws" ] || return 0
-  "$CEL_ROOT/bin/cel" inbox send root "$2" --from steward --workspace "$ws" --kind blocked --fp "$1" >/dev/null 2>&1 || true
+  ws="$(registry_names 2>/dev/null | head -n1)" || ws=""
+  [ -n "$ws" ] || return 1
+  "$CEL_ROOT/bin/cel" inbox send root "$2" --from steward --workspace "$ws" --kind blocked --fp "$1" >/dev/null 2>&1
 }
 _steward_timer_notice_isolated() { # -> 0 when the inbox a notice goes to is not the box's real one
   local home inbox real
@@ -173,7 +176,10 @@ _steward_timer_notice_isolated() { # -> 0 when the inbox a notice goes to is not
 
 # `cel steward failed <counter-file>` (internal, cel-steward-failed.service):
 # one more failed tick; the third in a row files one notice. The count is
-# cleared by the next tick that succeeds (the service's ExecStartPost).
+# cleared by the next tick that succeeds (the service's ExecStartPost). Ticks
+# refused because the runtime is not the checkout's are named by the refused
+# ticks themselves, with the reason (lib/rt.sh rt_skew_note): while that skew
+# is recorded, this notice, which could not say why, is not filed.
 cmd_steward_failed() { # <counter-file>
   [ $# -eq 1 ] && [ -n "$1" ] || die "usage: cel steward failed <counter-file> (internal: $STEWARD_FAILED_UNIT.service)"
   local f="$1" n
@@ -182,6 +188,9 @@ cmd_steward_failed() { # <counter-file>
   n=$((n + 1))
   printf '%s\n' "$n" > "$f"
   [ "$n" -eq 3 ] || return 0
+  # shellcheck source=lib/rt.sh
+  . "${BASH_SOURCE[0]%/*}/rt.sh"
+  [ ! -e "$(rt_skew_file)" ] || return 0
   _steward_timer_notice steward-tick-failing \
     "steward: its last 3 ticks failed in a row - read journalctl --user -u $STEWARD_TIMER_UNIT. The next tick that succeeds clears the count."
 }

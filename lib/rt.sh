@@ -6,11 +6,14 @@
 # refusal naming the repair, never a silent fallback.
 #
 # The binaries are built from rust/ by `cel update` and `cel setup` (rt_build:
-# plain cargo, in the box-wide build slot, output outside the checkout) and
-# installed per commit under ~/.local/share/cel/bin/<commit>/, with `current`
-# switched by an atomic rename (rt_install). `cel setup`, `cel update`,
-# `cel version`, `cel doctor` and `cel shellenv` never go through the table:
-# they are what repairs the binary.
+# plain cargo, in the box-wide build slot, from a copy of the commit and with
+# output outside the checkout) and installed per commit under
+# ~/.local/share/cel/bin/<commit>/, with `current` switched by an atomic
+# rename (rt_install). `cel update` builds the new commit before the checkout
+# moves, then moves the checkout and switches `current` in one step, under the
+# switch lock the ticks hold (THE SWITCH IS ONE STEP, below). `cel setup`,
+# `cel update`, `cel version`, `cel doctor` and `cel shellenv` never go
+# through the table: they are what repairs the binary.
 [ -n "${_CEL_RT:-}" ] && return 0
 _CEL_RT=1
 _RT_LIB="${BASH_SOURCE[0]%/*}"
@@ -140,10 +143,68 @@ rt_runtime_commit() {
 
 _rt_refuse() { printf '%s\n' "$*" >&2; exit 1; }
 
-# THE UPDATE WINDOW. Between a merge reaching the checkout and `cel update`
-# switching `current` to that commit's build, the installed runtime is the
-# previous commit's. That build can wait a long time behind the build slot,
-# and mail must not stop box-wide meanwhile: the commands below are served by
+# THE SWITCH IS ONE STEP. `cel update` builds and installs the new commit's
+# runtime in its own folder first, from a copy of that commit (rt_build),
+# while the checkout and `current` stay where they are and everything keeps
+# running on them. Then, holding this lock exclusively (rt_switch_hold), it
+# moves the checkout and switches `current` together (lib/update.sh
+# _update_move). A reader that finds the two apart waits for the lock,
+# shared, before it believes it (_rt_settle): a switch under way is over by
+# then. The ticks - `cel steward` and `cel gc`, which run the checkout's bash
+# through the bridge for as long as they run - hold it shared for their whole
+# run, so the switch waits for a tick in flight, and a tick never runs one
+# commit's bash against another commit's runtime. A tick holds it through
+# flock(1) -o: the flock process keeps the lock, and the tick and everything
+# it starts run without the descriptor, so nothing a tick leaves running can
+# hold a switch back. Shared locks are granted while the update waits (Linux
+# flock has no writer preference), so a tick nested in a tick never waits.
+RT_TICKS=" steward gc "
+RT_TICK_LOCK_WAIT=300 # a tick waits at most this long for a switch; flock then exits 75
+RT_SETTLE_WAIT=30
+rt_switch_lock_file() { printf '%s/.switch.lock' "$(rt_bin_base)"; }
+# How long the switch waits for the ticks in flight: CEL_RT_SWITCH_WAIT
+# seconds, 900 by default - longer than a steward tick may run (its unit's
+# TimeoutStartSec=600).
+_rt_switch_wait() {
+  local w="${CEL_RT_SWITCH_WAIT:-}"
+  [[ "$w" =~ ^[1-9][0-9]*$ ]] || w=900
+  printf '%s' "$w"
+}
+_RT_SWITCH_FD=""
+# Takes the switch lock exclusively, once every tick in flight has ended.
+# Fails, naming who still holds it, after _rt_switch_wait seconds.
+rt_switch_hold() {
+  local f
+  f="$(rt_switch_lock_file)"
+  if ! mkdir -p "${f%/*}" || ! exec {_RT_SWITCH_FD}>>"$f"; then
+    _RT_SWITCH_FD=""; c_err "cannot open the runtime's switch lock $f"; return 1
+  fi
+  flock -w "$(_rt_switch_wait)" "$_RT_SWITCH_FD" && return 0
+  c_err "a tick still holds the runtime's switch lock after $(_rt_switch_wait)s ($(_rt_lock_holder "$f")) - nothing moved; rerun cel update once it has ended (or raise CEL_RT_SWITCH_WAIT)"
+  rt_switch_release
+  return 1
+}
+rt_switch_release() {
+  [ -z "$_RT_SWITCH_FD" ] || exec {_RT_SWITCH_FD}>&-
+  _RT_SWITCH_FD=""
+}
+# Waits, shared and at most RT_SETTLE_WAIT seconds, for a switch under way.
+# 0 when there was a switch lock to wait on (read the pair again), 1 when not.
+_rt_settle() {
+  local f fd
+  f="$(rt_switch_lock_file)"
+  [ -e "$f" ] && have flock || return 1
+  { exec {fd}<"$f"; } 2>/dev/null || return 1
+  flock -s -w "$RT_SETTLE_WAIT" "$fd" || true
+  exec {fd}>&-
+  return 0
+}
+
+# THE UPDATE WINDOW. `cel update` moves the checkout only together with
+# `current` (above), so it no longer opens one. The checkout can still be
+# ahead of the runtime: moved by hand (git pull), or by a `cel update` whose
+# code predates the build-first switch (the update that installs that code).
+# Mail must not stop box-wide meanwhile: the commands below are served by
 # the installed runtime while the checkout is ahead, with one line on stderr
 # saying so. They are the ones whose effect is fixed by a protocol, not by the
 # checkout's code: the `cel inbox` verbs that only read the mailbox or append
@@ -156,7 +217,8 @@ _rt_refuse() { printf '%s\n' "$*" >&2; exit 1; }
 # newer caller's flag is never silently dropped; `whoami` takes none and
 # would ignore one, so it is served bare only. Everything else ported keeps
 # the refusal: gc retires reviewers and removes worktrees, steward runs the
-# tick's repairs and sandbox launches and stops sandboxes. bash commands that
+# tick's repairs (a skew that lasts is named to root: rt_skew_note) and
+# sandbox launches and stops sandboxes. bash commands that
 # only read or mail (decide, here status, fleet, sessions) reach the runtime
 # through `cel inbox`, so they are served with it; `cel pr land` and `cel
 # agent start` refuse the window outright (rt_require_current): in it no reviewer is
@@ -193,7 +255,14 @@ rt_check_version() { # [the command's argv...]
   local have want short skew rp cp
   have="$(rt_runtime_commit)" || _rt_refuse "cel: runtime not built: run cel update"
   want="$(rt_checkout_commit)" || _rt_refuse "cel: cannot read the checkout's commit in $CEL_ROOT"
-  [ "$have" = "$want" ] && return 0
+  if [ "$have" != "$want" ] && _rt_settle; then
+    have="$(rt_runtime_commit)" || _rt_refuse "cel: runtime not built: run cel update"
+    want="$(rt_checkout_commit)" || _rt_refuse "cel: cannot read the checkout's commit in $CEL_ROOT"
+  fi
+  if [ "$have" = "$want" ]; then
+    [ "${1:-}" != steward ] || rt_skew_clear
+    return 0
+  fi
   if [ "${CEL_RT_ALLOW_SKEW:-}" = 1 ] && cel_under_suite; then return 0; fi
   short="$(git -C "$CEL_ROOT" rev-parse --short HEAD 2>/dev/null || printf '%s' "${want:0:7}")"
   skew="cel: runtime is ${have:0:${#short}}, checkout is $short"
@@ -206,7 +275,106 @@ rt_check_version() { # [the command's argv...]
     fi
     _rt_refuse "$skew, and the runtime's mailbox protocol is $rp where the checkout's is $cp: run cel update"
   fi
+  [ "${1:-}" != steward ] || rt_skew_note "$have" "$want" || true
   _rt_refuse "$skew: run cel update"
+}
+
+# A SKEW THAT LASTS IS NAMED ONCE. While the runtime and the checkout differ
+# every steward tick is refused, so nothing the steward does happens. The
+# refused tick records when this skew (this runtime against this checkout)
+# began; once it has lasted RT_SKEW_WARN_SECS it sends root one plain notice
+# saying why (_rt_skew_cause): a `cel update` of this plane still running
+# (and its build, or its wait for a build slot), the checkout's runtime build
+# having failed (and its first error), or neither - the checkout moved without
+# `cel update`. It is sent again only when the cause changes, and the first
+# tick that runs again clears the record, so the next skew is named afresh.
+# The failed-tick count (lib/steward_timer.sh cmd_steward_failed) says
+# nothing while the record exists: its notice could not say why.
+RT_SKEW_WARN_SECS=900
+rt_skew_file() { printf '%s/.skew' "$(rt_bin_base)"; }
+rt_skew_clear() { local f; f="$(rt_skew_file)"; [ ! -e "$f" ] || rm -f "$f"; }
+# Now, in epoch seconds; the suite may set it (CEL_RT_NOW).
+_rt_now() {
+  if [[ ${CEL_RT_NOW:-} =~ ^[0-9]+$ ]] && cel_under_suite; then printf '%s' "$CEL_RT_NOW"; else date +%s; fi
+}
+_rt_skew_write() { # <file> <line>
+  local t="$1.tmp.$$"
+  { printf '%s\n' "$2" >"$t" && mv -f "$t" "$1"; } 2>/dev/null || { rm -f "$t"; return 1; }
+}
+rt_skew_note() { # <have> <want>
+  local f now h="" w="" since="" key="" cause
+  f="$(rt_skew_file)"
+  now="$(_rt_now)"
+  read -r h w since key 2>/dev/null <"$f" || true
+  if [ "$h" != "$1" ] || [ "$w" != "$2" ] || ! [[ $since =~ ^[0-9]+$ ]]; then
+    since="$now" key=-
+    _rt_skew_write "$f" "$1 $2 $since $key" || return 0
+  fi
+  [ $((now - since)) -ge "$RT_SKEW_WARN_SECS" ] || return 0
+  cause="$(_rt_skew_cause "$2" "$now")"
+  [ "${cause%%$'\t'*}" != "$key" ] || return 0
+  declare -F _steward_timer_send >/dev/null || . "$_RT_LIB/steward_timer.sh"
+  _steward_timer_send "runtime-skew-${1:0:12}-${2:0:12}" \
+    "steward: no tick has run for $(((now - since) / 60)) minutes, because the installed runtime is ${1:0:12} and the checkout is at ${2:0:12}: ${cause#*$'\t'}. The steward runs again once the two match." \
+    || return 0
+  _rt_skew_write "$f" "$1 $2 $since ${cause%%$'\t'*}" || true
+}
+# Why the runtime is not the checkout's <want>: "<key>\t<plain reason>".
+_rt_skew_cause() { # <want> <now>
+  local pid secs c="" t="" line=""
+  pid="$(_rt_update_pids | head -n1)" || pid=""
+  if [ -n "$pid" ]; then
+    secs="$(ps -o etimes= -p "$pid" 2>/dev/null | tr -d ' ')" || secs=""
+    [[ $secs =~ ^[0-9]+$ ]] || secs=0
+    printf 'update:%s\ta cel update (pid %s, running for %s minutes) has not switched them yet%s\n' \
+      "$pid" "$pid" "$((secs / 60))" "$(_rt_skew_slot)"
+    return 0
+  fi
+  IFS=$'\t' read -r c t line 2>/dev/null <"$(rt_build_failed_file)" || true
+  if [ "$c" = "$1" ] && [[ $t =~ ^[0-9]+$ ]]; then
+    printf 'failed:%s\tthe runtime build for %s failed %s minutes ago (%s) - fix that and run cel update\n' \
+      "$t" "${1:0:12}" "$((($2 - t) / 60))" "$line"
+    return 0
+  fi
+  printf 'idle\tno cel update is running, so the checkout was moved without one - run cel update\n'
+}
+# This plane's running `cel update` processes (any mode but --check), by the
+# script they run: argv `... <path>/cel update ...` whose path is this
+# checkout's bin/cel.
+_rt_update_pids() {
+  local pid i s me
+  local -a argv
+  me="$(readlink -m -- "$CEL_ROOT/bin/cel")"
+  for pid in $(pgrep -u "$(id -u)" -f 'cel update' 2>/dev/null || true); do
+    argv=()
+    { mapfile -d '' -t argv <"/proc/$pid/cmdline"; } 2>/dev/null || continue
+    for ((i = 0; i + 1 < ${#argv[@]}; i++)); do
+      [ "${argv[i + 1]}" = update ] && [[ ${argv[i]} == */cel ]] || continue
+      s="${argv[i]}"; [[ $s == /* ]] || s="/proc/$pid/cwd/$s"
+      [ "$(readlink -m -- "$s")" = "$me" ] && [[ " ${argv[*]:i+2} " != *" --check "* ]] && printf '%s\n' "$pid"
+      break
+    done
+  done
+}
+# What a runtime build is doing in the build slot: "; its runtime build ..."
+# or "; it is waiting for a build slot (held by ...)", or nothing.
+_rt_skew_slot() {
+  local dir f pid start since cwd label held
+  . "$_RT_LIB/boxguard.sh" 2>/dev/null || return 0
+  dir="$(_boxguard_slot_dir)"
+  for f in "$dir"/slot-*.holder; do
+    IFS=$'\t' read -r pid start since cwd label 2>/dev/null <"$f" || continue
+    [ "$label" = "cel runtime build" ] && [[ $since =~ ^[0-9]+$ ]] && kill -0 "$pid" 2>/dev/null || continue
+    printf '; its runtime build has been running since %s' "$(date -d "@$since" +%H:%M)"
+    return 0
+  done
+  for f in "$dir"/wait-*; do
+    IFS=$'\t' read -r pid start since cwd label 2>/dev/null <"$f" || continue
+    [ "$label" = "cel runtime build" ] && kill -0 "$pid" 2>/dev/null || continue
+    held="$(_boxguard_slot_holders "$dir" "$(boxguard_build_slots)" 2>/dev/null | paste -sd ';' - || true)"
+    printf '; it is waiting for a build slot%s' "${held:+ (held by $held)}"
+    return 0
+  done
 }
 
 # For a command whose behaviour must be the checkout's own (landing, launching
@@ -217,13 +385,31 @@ rt_require_current() { # <what>
   local have want short
   have="$(rt_runtime_commit)" || return 0
   want="$(rt_checkout_commit)" || return 0
+  if [ "$have" != "$want" ] && _rt_settle; then
+    have="$(rt_runtime_commit)" || return 0
+    want="$(rt_checkout_commit)" || return 0
+  fi
   [ "$have" = "$want" ] && return 0
   if [ "${CEL_RT_ALLOW_SKEW:-}" = 1 ] && cel_under_suite; then return 0; fi
   short="$(git -C "$CEL_ROOT" rev-parse --short HEAD 2>/dev/null || printf '%s' "${want:0:7}")"
   _rt_refuse "$1: runtime is ${have:0:${#short}}, checkout is $short - cel update has not finished; retry once it has (cel update)"
 }
 
+# A tick (RT_TICKS) checks the version and runs under the switch lock, held
+# shared by flock(1) for as long as it runs; the check reads the checkout's
+# lib/rt.sh again once it has the lock, so a tick that waited for a switch
+# runs the new pair whole. Without flock(1), or a lock file it can make, it
+# runs as any other command does.
 rt_exec() { # <original argv...>
+  local f
+  if [[ $RT_TICKS == *" ${1:-} "* ]] && have flock && f="$(rt_switch_lock_file)" \
+      && mkdir -p "${f%/*}" 2>/dev/null && { : >>"$f"; } 2>/dev/null; then
+    exec flock -o -s -w "$RT_TICK_LOCK_WAIT" -E 75 "$f" "$BASH" -euo pipefail -c \
+      'CEL_ROOT="$1"; shift; . "$CEL_ROOT/lib/rt.sh"; _rt_exec_now "$@"' _ "$CEL_ROOT" "$@"
+  fi
+  _rt_exec_now "$@"
+}
+_rt_exec_now() {
   rt_check_version "$@"
   exec "$(rt_bin_dir)/cel" "$@"
 }
@@ -347,41 +533,98 @@ rt_cargo() ( # <cargo args...>
   exit "$rc"
 )
 
-# Builds the three binaries for the checkout's commit. 0 built; 1 failed, with
-# the tail of cargo's output on stderr; 2 when there is nothing to build: this
-# checkout has no rust/ (a commit from before the runtime existed), or cargo
-# is missing while nothing is ported - a box without the toolchain must still
-# be able to update to the code whose `cel setup` installs it. Once a command
-# is ported, a missing cargo is a failure.
-rt_build() {
-  [ -f "$CEL_ROOT/rust/Cargo.toml" ] || return 2
+# Builds the three binaries for <commit> (the checkout's when none is given)
+# into the build cache. 0 built; 1 failed, with the tail of cargo's output on
+# stderr; 2 when there is nothing to build: that commit has no rust/ (a commit
+# from before the runtime existed), or cargo is missing while nothing is
+# ported - a box without the toolchain must still be able to update to the
+# code whose `cel setup` installs it. Once a command is ported, a missing
+# cargo is a failure.
+# THE BUILD READS A COPY OF THE COMMIT, never the checkout: `cel update`
+# builds the new commit before the checkout moves to it. The copy is one
+# clone kept at rt_src_dir, made with `git clone --shared` (it borrows the
+# plane's objects and writes nothing into the plane); moving it to another
+# commit rewrites only the files that differ, so the build cache's fence
+# (rt_cargo: the workspace and the commit that built into it last) sees one
+# workspace and its commits, as it saw the plane's before.
+rt_src_dir() { printf '%s/cel/rt-src' "${XDG_CACHE_HOME:-$HOME/.cache}"; }
+rt_build() { # [<commit>]
+  local commit="${1:-}" log rc=0
+  if [ -z "$commit" ]; then commit="$(rt_checkout_commit)" || { c_err "cannot read the checkout's commit"; return 1; }; fi
+  git -C "$CEL_ROOT" cat-file -e "$commit:rust/Cargo.toml" 2>/dev/null || return 2
   # rustup installs with --no-modify-path, so its bin may not be on PATH yet
   if [ -d "$HOME/.cargo/bin" ]; then case ":$PATH:" in *":$HOME/.cargo/bin:"*) ;; *) PATH="$HOME/.cargo/bin:$PATH" ;; esac; fi
   if ! have cargo; then
     if [ "${#RT_PORTED[@]}" -eq 0 ]; then c_warn "runtime not built: cargo not found, run cel setup"; return 2; fi
     c_err "cargo not found: run cel setup"; return 1
   fi
-  local log rc=0 commit
-  commit="$(rt_checkout_commit)" || { c_err "cannot read the checkout's commit"; return 1; }
   log="$(mktemp)"
-  # From rust/, so rustup reads rust/rust-toolchain.toml. Only cargo's output
-  # goes to the log: the build slot's own line - waiting, and behind whom -
-  # reaches the caller's stderr while `cel update` waits.
-  ( cd "$CEL_ROOT/rust" \
-      && . "$_RT_LIB/boxguard.sh" \
+  # Only the copy's and cargo's output goes to the log: the build slot's own
+  # line - waiting, and behind whom - reaches the caller's stderr while
+  # `cel update` waits.
+  ( . "$_RT_LIB/boxguard.sh" \
       && CEL_BUILD_SLOT_LABEL="cel runtime build" CEL_BUILD_COMMIT="$commit" CARGO_TARGET_DIR="$(rt_target_dir)" \
-        cmd_build_slot -- _rt_logged "$log" rt_cargo build --release --locked --target "$RT_TARGET" --manifest-path Cargo.toml
+        cmd_build_slot -- _rt_build_copy "$commit" "$log"
   ) >>"$log" || rc=$?
   if [ "$rc" -ne 0 ]; then
-    c_err "runtime build failed at ${commit:0:12} (cargo exit $rc); the last lines:"
+    c_err "runtime build failed at ${commit:0:12} (exit $rc); the last lines:"
     tail -n 30 "$log" | sed 's/^/    /' >&2
+    _rt_build_failed "$commit" "$log"
     rm -f "$log"
     return 1
   fi
   rm -f "$log"
+  _rt_build_failed_clear "$commit"
   return 0
 }
 _rt_logged() { local log="$1"; shift; "$@" >>"$log" 2>&1; }
+# In the build slot: the copy at <commit> (under its own lock, held without
+# handing the descriptor to cargo), then cargo from its rust/ - so rustup
+# reads its rust-toolchain.toml.
+_rt_build_copy() { # <commit> <log>
+  local src fd rc=0
+  src="$(rt_src_dir)"
+  mkdir -p "${src%/*}" && exec {fd}>>"$src.lock" || return 1
+  if ! flock -w "$(_rt_lock_wait)" "$fd"; then
+    printf 'runtime source copy %s: its lock is still held after %ss by %s - not building\n' \
+      "$src" "$(_rt_lock_wait)" "$(_rt_lock_holder "$src.lock")" >>"$2"
+    exec {fd}>&-
+    return 1
+  fi
+  ( _rt_logged "$2" _rt_src_at "$src" "$1" \
+      && cd "$src/rust" && _rt_logged "$2" rt_cargo build --release --locked --target "$RT_TARGET" --manifest-path Cargo.toml
+  ) {fd}>&- || rc=$?
+  exec {fd}>&-
+  return "$rc"
+}
+# The clone at <dir> checked out, clean, at <commit>. A clone of another
+# plane, or one that cannot reach the commit, is made again.
+_rt_src_at() { # <dir> <commit>
+  if [ "$(git -C "$1" config --get remote.origin.url 2>/dev/null)" = "$CEL_ROOT" ] \
+      && git -C "$1" checkout -q --force --detach "$2" && git -C "$1" clean -qfdx; then
+    return 0
+  fi
+  rm -rf "$1" && git clone -q --shared --no-checkout "$CEL_ROOT" "$1" \
+    && git -C "$1" checkout -q --force --detach "$2"
+}
+# The last runtime build that failed, "<commit>\t<epoch>\t<its first error>",
+# for the steward's skew notice; a later success of that commit removes it.
+rt_build_failed_file() { printf '%s/.build-failed' "$(rt_bin_base)"; }
+_rt_build_failed() { # <commit> <log>
+  local f line
+  f="$(rt_build_failed_file)"
+  line="$(grep -m1 -E '^error' "$2" 2>/dev/null || true)"
+  [ -n "$line" ] || line="$(grep -v '^[[:space:]]*$' "$2" 2>/dev/null | tail -n1 || true)"
+  line="${line//$'\t'/ }"
+  mkdir -p "${f%/*}" 2>/dev/null && _rt_skew_write "$f" "$1"$'\t'"$(_rt_now)"$'\t'"${line:0:200}" || true
+}
+_rt_build_failed_clear() { # <commit>
+  local f c=""
+  f="$(rt_build_failed_file)"
+  [ -e "$f" ] || return 0
+  IFS=$'\t' read -r c _ 2>/dev/null <"$f" || true
+  [ "$c" != "$1" ] || rm -f "$f"
+}
 
 # Points `current` at <commit>'s folder by one rename, then keeps the newest
 # RT_KEEP folders (and always the one `current` names).
@@ -416,24 +659,26 @@ rt_prune() {
 }
 
 # Copies the three binaries rt_build left in the target folder into
-# <commit>'s folder, whole or not at all, then switches to it. A folder that
-# already holds that commit's build is kept: the same commit builds the same
-# binaries, and replacing it under a running `current` would leave a moment
-# with none.
-rt_install() { # <commit>
+# <commit>'s folder, whole or not at all - without switching to it. A folder
+# that already holds that commit's build is kept: the same commit builds the
+# same binaries, and replacing it under a running `current` would leave a
+# moment with none.
+rt_install_folder() { # <commit>
   local commit="$1" base src tmp b
   base="$(rt_bin_base)"
   src="$(rt_target_dir)/$RT_TARGET/release"
   mkdir -p "$base" || return 1
-  if [ ! -x "$base/$commit/cel" ]; then
-    tmp="$(mktemp -d "$base/.install.XXXXXX")" || return 1
-    for b in "${RT_BINARIES[@]}"; do
-      install -m 0755 "$src/$b" "$tmp/$b" || { rm -rf "$tmp"; c_err "runtime install: $src/$b missing"; return 1; }
-    done
-    rm -rf "${base:?}/$commit"
-    mv -T "$tmp" "$base/$commit" || { rm -rf "$tmp"; return 1; }
-  fi
-  rt_switch "$commit"
+  [ ! -x "$base/$commit/cel" ] || return 0
+  tmp="$(mktemp -d "$base/.install.XXXXXX")" || return 1
+  for b in "${RT_BINARIES[@]}"; do
+    install -m 0755 "$src/$b" "$tmp/$b" || { rm -rf "$tmp"; c_err "runtime install: $src/$b missing"; return 1; }
+  done
+  rm -rf "${base:?}/$commit"
+  mv -T "$tmp" "$base/$commit" || { rm -rf "$tmp"; return 1; }
+}
+# ...and switches to it.
+rt_install() { # <commit>
+  rt_install_folder "$1" && rt_switch "$1"
 }
 
 # THE PERSISTENT RUST UNITS RUN THE RUNTIME THEY WERE STARTED ON. This stamp
@@ -478,7 +723,7 @@ rt_ensure() {
   c="$(rt_checkout_commit)" || return 1
   [ "$(rt_runtime_commit 2>/dev/null || true)" = "$c" ] && return 0
   if [ -x "$(rt_bin_base)/$c/cel" ]; then rt_switch "$c"; return; fi
-  rt_build || rc=$?
+  rt_build "$c" || rc=$?
   case "$rc" in
     0) rt_install "$c" ;;
     2) return 0 ;;
