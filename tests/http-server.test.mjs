@@ -5,7 +5,6 @@ import { randomBytes } from 'node:crypto';
 import { once } from 'node:events';
 import { cp, mkdtemp, mkdir, readFile, writeFile, rm, symlink } from 'node:fs/promises';
 import { existsSync } from 'node:fs';
-import { createServer } from 'node:net';
 import { request, createServer as createHttpServer } from 'node:http';
 import { join } from 'node:path';
 import { tmpdir } from 'node:os';
@@ -33,18 +32,16 @@ case "$1 $2" in
 esac
 `, { mode: 0o700 });
   for (const name of ['herdr', 'gh', 'yq', 'cel']) await symlink('fixture', join(bin, name));
-  const reserve = createServer();
-  reserve.listen(0, '127.0.0.1');
-  await once(reserve, 'listening');
-  const port = reserve.address().port;
-  await new Promise((resolve) => reserve.close(resolve));
+  // Port 0: the server binds whatever the kernel hands out and its listening
+  // line names it (tests/lib/ports.sh); a port picked beforehand could be a
+  // parallel test's by the time the server binds it.
   const env = {
     PATH: bin, HOME: dir, CALLS: join(dir, 'calls'), CEL_ROOT: dir,
     CEL_INBOX_DIR: join(dir, 'inbox'), CEL_EFFECTS_DIR: join(dir, 'effects'),
     CEL_PAGES_ROOT: dir, CEL_PAGES_PUBLIC_ROOT: join(dir, 'pub'),
     CEL_PAGES_PUBLIC_URL: 'https://share.example', CEL_PAGES_HOST: '127.0.0.1',
-    CEL_PAGES_PORT: String(port), CEL_PAGES_FEEDBACK: kind === 'public' ? '0' : '1',
-    CEL_DASH_CONFIG: JSON.stringify({ name: 'test', wsdir: dir, host: '127.0.0.1', port, repos: [], services: [] }),
+    CEL_PAGES_PORT: '0', CEL_PAGES_FEEDBACK: kind === 'public' ? '0' : '1',
+    CEL_DASH_CONFIG: JSON.stringify({ name: 'test', wsdir: dir, host: '127.0.0.1', port: 0, repos: [], services: [] }),
     ...extraEnv,
   };
   const child = spawn(process.execPath, [join(root, `tools/${kind === 'dash' ? 'dash' : 'pages'}/server.mjs`)], {
@@ -58,8 +55,14 @@ esac
     await exited;
     await rm(dir, { recursive: true, force: true });
   });
-  await Promise.race([
-    once(child.stdout, 'data'),
+  let out = '';
+  const listening = new Promise((resolve) => child.stdout.on('data', (c) => {
+    out += c;
+    const m = / on http:\/\/\S+:(\d+)$/m.exec(out);
+    if (m) resolve(Number(m[1]));
+  }));
+  const port = await Promise.race([
+    listening,
     exited.then(() => { throw new Error(`server exited before readiness: ${logs}`); }),
   ]);
   const call = (path, { method = 'GET', headers = {}, body } = {}) => new Promise((resolve, reject) => {

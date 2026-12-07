@@ -3,10 +3,7 @@
 # verifies the new server answers - or says so and fails.
 source "$CEL_ROOT/lib/common.sh"
 source "$CEL_ROOT/lib/dash.sh"
-
-_dr_free_port() {
-  python3 -c 'import socket;s=socket.socket();s.bind(("127.0.0.1",0));print(s.getsockname()[1]);s.close()'
-}
+source "$CEL_ROOT/tests/lib/ports.sh"
 
 _dr_setup() {
   T="$(mktemp -d)"
@@ -27,7 +24,8 @@ http.server.HTTPServer((sys.argv[1],int(sys.argv[2])),H).serve_forever()' "$host
 EOF
   chmod +x "$T/root/bin/cel"
   export CEL_ROOT="$T/root" CEL_DASH_LOG_DIR="$T/logs"
-  PORT="$(_dr_free_port)"
+  # `_dash_ensure` starts the server on a port named beforehand: a reserved one
+  port_reserve PORT || return 1
 }
 
 # a listener that does NOT speak http (the old server mid-shutdown), released

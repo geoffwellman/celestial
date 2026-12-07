@@ -2,27 +2,20 @@
 # The pages server is a real HTTP surface, so its contract is tested by
 # booting it on a scratch root and talking to it.
 source "$CEL_ROOT/lib/common.sh"
+source "$CEL_ROOT/tests/lib/ports.sh"
 
 _pages_boot() { # <feedback 0|1> -> sets PT (port), PROOT, SRV_PID, PNONCE
   PROOT="$(mktemp -d)"
   mkdir -p "$PROOT/pub"
   printf '<!doctype html><title>T</title><body>hello' > "$PROOT/t.html"
   printf 'a,b\n' > "$PROOT/d.csv"
-  PT=$(( 17820 + RANDOM % 400 ))
-  CEL_PAGES_ROOT="$PROOT" CEL_PAGES_PORT="$PT" CEL_PAGES_HOST=127.0.0.1 \
+  CEL_PAGES_ROOT="$PROOT" CEL_PAGES_PORT=0 CEL_PAGES_HOST=127.0.0.1 \
   CEL_PAGES_FEEDBACK="$1" CEL_PAGES_PUBLIC_ROOT="$PROOT/pub" \
   CEL_PAGES_PUBLIC_URL=https://pub.example \
-    node "$CEL_ROOT/tools/pages/server.mjs" >"$PROOT/log" 2>&1 &
-  SRV_PID=$!
-  local i
-  for i in $(seq 1 80); do
-    if curl -sf -m 1 -o /dev/null "http://127.0.0.1:$PT/"; then
-      if [ "$1" = 1 ]; then PNONCE="$(curl -sf "http://127.0.0.1:$PT/api/session" | jq -er .csrfToken)"; fi
-      return 0
-    fi
-    sleep 0.5
-  done
-  echo "server did not come up: $(cat "$PROOT/log")"; return 1
+    port_listen "$PROOT/log" node "$CEL_ROOT/tools/pages/server.mjs" || return 1
+  PT="$LISTEN_PORT"; SRV_PID="$LISTEN_PID"
+  if [ "$1" = 1 ]; then PNONCE="$(curl -sf "http://127.0.0.1:$PT/api/session" | jq -er .csrfToken)"; fi
+  return 0
 }
 _pages_stop() { kill "$SRV_PID" 2>/dev/null; rm -rf "$PROOT"; }
 
@@ -112,11 +105,10 @@ test_pages_public_tier_tokens_and_expiry() {
   printf 'gone' > "$PROOT/$dead/t.html"
   printf '{"doc":"t.html","expires":"2020-01-01T00:00:00Z"}' > "$PROOT/$dead/.share.json"
   printf 'flat' > "$PROOT/flat.html"
-  local PT; PT=$(( 18700 + RANDOM % 400 ))
-  CEL_PAGES_ROOT="$PROOT" CEL_PAGES_PORT="$PT" CEL_PAGES_HOST=127.0.0.1 CEL_PAGES_FEEDBACK=0 \
-    node "$CEL_ROOT/tools/pages/server.mjs" >"$PROOT/log" 2>&1 &
-  local pid=$! i
-  for i in $(seq 1 80); do curl -sf -m 1 -o /dev/null "http://127.0.0.1:$PT/" && break; sleep 0.5; done
+  local PT pid
+  CEL_PAGES_ROOT="$PROOT" CEL_PAGES_PORT=0 CEL_PAGES_HOST=127.0.0.1 CEL_PAGES_FEEDBACK=0 \
+    port_listen "$PROOT/log" node "$CEL_ROOT/tools/pages/server.mjs" || { rm -rf "$PROOT"; return 1; }
+  PT="$LISTEN_PORT"; pid="$LISTEN_PID"
   assert_eq "$(curl -s "http://127.0.0.1:$PT/$live/t.html")" "shared"
   assert_eq "$(curl -s -o /dev/null -w '%{http_code}' "http://127.0.0.1:$PT/$dead/t.html")" "410"
   assert_eq "$(curl -s -o /dev/null -w '%{http_code}' "http://127.0.0.1:$PT/flat.html")" "404"
@@ -196,11 +188,10 @@ test_pages_share_bundles_the_pages_assets_and_serves_only_them() {
   assert_eq "$(jq -c .assets <<<"$out")" '["full.png","shot.png"]'
   assert_eq "$(jq -c .assets "$PROOT/pub/$token/.share.json")" '["full.png","shot.png"]'
   # the public tier, on the share root
-  local PP=$(( PT + 500 ))
-  CEL_PAGES_ROOT="$PROOT/pub" CEL_PAGES_PORT="$PP" CEL_PAGES_HOST=127.0.0.1 CEL_PAGES_FEEDBACK=0 \
-    node "$CEL_ROOT/tools/pages/server.mjs" >"$PROOT/publog" 2>&1 &
-  local ppid=$! i
-  for i in $(seq 1 80); do curl -sf -m 1 -o /dev/null "http://127.0.0.1:$PP/" && break; sleep 0.25; done
+  local PP ppid
+  CEL_PAGES_ROOT="$PROOT/pub" CEL_PAGES_PORT=0 CEL_PAGES_HOST=127.0.0.1 CEL_PAGES_FEEDBACK=0 \
+    port_listen "$PROOT/publog" node "$CEL_ROOT/tools/pages/server.mjs" || { _pages_stop; return 1; }
+  PP="$LISTEN_PORT"; ppid="$LISTEN_PID"
   local code; code() { curl -s -o /dev/null -w '%{http_code}' "http://127.0.0.1:$PP/$1"; }
   assert_eq "$(code "$token/page.html")" 200
   assert_eq "$(curl -s "http://127.0.0.1:$PP/$token/shot.png")" "PNG-A"

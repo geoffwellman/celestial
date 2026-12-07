@@ -8,6 +8,7 @@ source "$CEL_ROOT/lib/common.sh"
 
 _UPD_REPO="$CEL_ROOT" # the real plane, captured before CEL_ROOT is moved
 source "$_UPD_REPO/lib/update.sh"
+source "$_UPD_REPO/tests/lib/dash-boot.sh"
 
 _upd_fixture() { # -> sets T, ROOT, ORIGIN, LOG and points CEL_ROOT at the fake
   T="$(mktemp -d)"
@@ -481,25 +482,10 @@ test_dash_build_chip_reports_an_available_update() {
   t="$(mktemp -d)"
   mkdir -p "$t/update"
   printf '0.3.0\n' >"$t/update/available"
-  port=$((17420 + RANDOM % 300))
-  CEL_DASH_CONFIG='{"name":"alpha","wsdir":"'"$t"'","port":'"$port"',"host":"127.0.0.1","repos":[],"services":[],"build":"v0.1.0 abc1234"}' \
-    CEL_UPDATE_DIR="$t/update" CEL_INBOX_DIR="$t/inbox" \
-    node "$_UPD_REPO/tools/dash/server.mjs" >"$t/log" 2>&1 &
-  pid=$!
-  local i ok=1
-  for i in $(seq 1 80); do
-    curl -sf -m 1 -o /dev/null "http://127.0.0.1:$port/" && {
-      ok=0
-      break
-    }
-    sleep 0.5
-  done
-  [ "$ok" -eq 0 ] || {
-    echo "dash server did not come up: $(cat "$t/log")"
-    kill "$pid" 2>/dev/null
-    rm -rf "$t"
-    return 1
-  }
+  CEL_UPDATE_DIR="$t/update" CEL_INBOX_DIR="$t/inbox" _dash_launch "$t/log" \
+    '{"name":"alpha","wsdir":"'"$t"'","port":0,"host":"127.0.0.1","repos":[],"services":[],"build":"v0.1.0 abc1234"}' \
+    "$PATH" "$_UPD_REPO/tools/dash/server.mjs" || { rm -rf "$t"; return 1; }
+  port="$DASH_PORT"; pid="$DASH_PID"
 
   page="$(curl -s "http://127.0.0.1:$port/")"
   assert_contains "$page" 'update available v0.3.0' || {
@@ -850,17 +836,10 @@ test_dash_build_chip_reports_commits_on_the_main_channel() {
   t="$(mktemp -d)"
   mkdir -p "$t/update"
   printf 'main+7 d43910c\n' >"$t/update/available"
-  port=$((17820 + RANDOM % 300))
-  CEL_DASH_CONFIG='{"name":"alpha","wsdir":"'"$t"'","port":'"$port"',"host":"127.0.0.1","repos":[],"services":[],"build":"v0.1.0 abc1234"}' \
-    CEL_UPDATE_DIR="$t/update" CEL_INBOX_DIR="$t/inbox" \
-    node "$_UPD_REPO/tools/dash/server.mjs" >"$t/log" 2>&1 &
-  pid=$!
-  local i ok=1
-  for i in $(seq 1 80); do
-    curl -sf -m 1 -o /dev/null "http://127.0.0.1:$port/" && { ok=0; break; }
-    sleep 0.5
-  done
-  [ "$ok" -eq 0 ] || { echo "dash server did not come up: $(cat "$t/log")"; kill "$pid" 2>/dev/null; rm -rf "$t"; return 1; }
+  CEL_UPDATE_DIR="$t/update" CEL_INBOX_DIR="$t/inbox" _dash_launch "$t/log" \
+    '{"name":"alpha","wsdir":"'"$t"'","port":0,"host":"127.0.0.1","repos":[],"services":[],"build":"v0.1.0 abc1234"}' \
+    "$PATH" "$_UPD_REPO/tools/dash/server.mjs" || { rm -rf "$t"; return 1; }
+  port="$DASH_PORT"; pid="$DASH_PID"
   page="$(curl -s "http://127.0.0.1:$port/")"
   kill "$pid" 2>/dev/null
   assert_contains "$page" 'main +7' || { rm -rf "$t"; return 1; }

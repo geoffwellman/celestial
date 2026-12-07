@@ -3,6 +3,7 @@
 # survive as an archived revision and the server must serve them read-only.
 source "$CEL_ROOT/lib/common.sh"
 source "$CEL_ROOT/lib/pages.sh"
+source "$CEL_ROOT/tests/lib/ports.sh"
 
 test_publish_archives_the_outgoing_revision() {
   local T; T="$(mktemp -d)"
@@ -25,12 +26,11 @@ test_pages_serves_archived_revisions_and_rejects_bad_ids() {
   PROOT="$(mktemp -d)"; mkdir -p "$PROOT/pub" "$PROOT/.versions/t.html"
   printf 'live' > "$PROOT/t.html"
   printf 'old' > "$PROOT/.versions/t.html/1700000000.html"
-  local PT; PT=$(( 18300 + RANDOM % 400 ))
-  CEL_PAGES_ROOT="$PROOT" CEL_PAGES_PORT="$PT" CEL_PAGES_HOST=127.0.0.1 \
+  local PT pid
+  CEL_PAGES_ROOT="$PROOT" CEL_PAGES_PORT=0 CEL_PAGES_HOST=127.0.0.1 \
   CEL_PAGES_FEEDBACK=1 CEL_PAGES_PUBLIC_ROOT="$PROOT/pub" \
-    node "$CEL_ROOT/tools/pages/server.mjs" >"$PROOT/log" 2>&1 &
-  local pid=$! i
-  for i in $(seq 1 80); do curl -sf -m 1 -o /dev/null "http://127.0.0.1:$PT/" && break; sleep 0.5; done
+    port_listen "$PROOT/log" node "$CEL_ROOT/tools/pages/server.mjs" || { rm -rf "$PROOT"; return 1; }
+  PT="$LISTEN_PORT"; pid="$LISTEN_PID"
   assert_eq "$(curl -s "http://127.0.0.1:$PT/t.html?rev=1700000000.html")" "old"
   assert_eq "$(curl -s -o /dev/null -w '%{http_code}' "http://127.0.0.1:$PT/t.html?rev=../../etc/passwd")" "400"
   assert_eq "$(curl -s -o /dev/null -w '%{http_code}' "http://127.0.0.1:$PT/t.html?rev=1.html")" "404"

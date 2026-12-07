@@ -5,6 +5,7 @@
 # mailbox, and core's answers given with `cel a2a reply|progress` as core.
 source "$CEL_ROOT/lib/common.sh"
 source "$CEL_ROOT/tests/lib/rt-fixture.sh"
+source "$CEL_ROOT/tests/lib/ports.sh"
 
 _unmarked() { # <cmd...> - without any agent's marks
   env -u CEL_ROLE -u CEL_INBOX_ME -u CEL_SESSION_ID -u CEL_SANDBOX_ID -u CEL_AGENT_NAME -u CEL_AGENT_PID \
@@ -18,14 +19,14 @@ _add_peer() { # <name> -> its token (--raw: stdin a terminal, stdout a file)
     /dev/null </dev/null >/dev/null 2>&1 || return 1
   cat "$T/tok.$1"
 }
-_free_port() { python3 -c 'import socket; s=socket.socket(); s.bind(("127.0.0.1",0)); print(s.getsockname()[1])'; }
 
 _a2a() { # -> T, A2 (state), PORT, URL, TOK (peer ff's token), the service up
   rt_fixture_install || return 1
   T="$(mktemp -d)"
   export CEL_INBOX_DIR="$T/inbox"
   A2="$XDG_DATA_HOME/cel/a2a"
-  PORT="$(_free_port)"; URL="http://127.0.0.1:$PORT/"
+  # a2a-serve listens on the port its config names: a reserved one
+  port_reserve PORT || return 1; URL="http://127.0.0.1:$PORT/"
   mkdir -p "$A2" && chmod 700 "$A2"
   printf '{"on": true, "port": %s, "workspace": "demo"}\n' "$PORT" >"$A2/config.json"
   chmod 600 "$A2/config.json"
@@ -435,7 +436,7 @@ EOS
   chmod +x "$T/bin/systemctl"
   local keep="$PATH" out rc=0 port
   PATH="$T/bin:$PATH"
-  port="$(_free_port)"
+  port=47290  # only written to the config: the unit is a stub, nothing listens
   out="$(_human a2a on --workspace demo --port "$port" --listen 192.168.1.5 2>&1)" || rc=$?
   assert_contains "$out" "not a tailnet address" || { PATH="$keep"; _done; return 1; }
   [ ! -e "$XDG_DATA_HOME/cel/a2a/config.json" ] || { PATH="$keep"; echo "a refused on wrote the config"; _done; return 1; }

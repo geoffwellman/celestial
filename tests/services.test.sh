@@ -9,18 +9,18 @@ source "$CEL_ROOT/lib/common.sh"
 source "$CEL_ROOT/lib/services.sh"
 source "$CEL_ROOT/lib/serve.sh"   # serve_adopt_json: what the unledgered-servers report lists
 source "$CEL_ROOT/tests/lib/rt-fixture.sh"
+source "$CEL_ROOT/tests/lib/ports.sh"
 rt_fixture_install  # the steward's service blockers go through `cel inbox` (Rust)
 
 CEL="$CEL_ROOT/bin/cel"
 
-_svc_free_port() {
-  python3 - <<'EOF'
-import socket
-s = socket.socket()
-s.bind(('127.0.0.1', 0))
-print(s.getsockname()[1])
-s.close()
-EOF
+# the stand-in service: <cwd> (or [dir]) served on a port of its own; sets
+# SVC_PID and SVC_PORT
+_svc_serve() { # <cwd> [dir]
+  rm -f "$T/svc.port"
+  ( cd "$1" && exec python3 "$CEL_ROOT/tests/lib/http-serve.py" "$T/svc.port" "${2:-$1}" ) &
+  SVC_PID=$!
+  SVC_PORT="$(port_wait "$T/svc.port" "$SVC_PID")"
 }
 
 _svc_setup() { # [service-yaml]
@@ -58,9 +58,8 @@ _svc_teardown() {
 # process tree in its cwd all come back in one document.
 test_services_json_reports_state_port_and_memory() {
   _svc_setup
-  local port; port="$(_svc_free_port)"
-  ( cd "$T/alpha/run" && exec python3 -m http.server "$port" --bind 127.0.0.1 >/dev/null 2>&1 ) &
-  SVC_PID=$!
+  _svc_serve "$T/alpha/run" || { _svc_teardown; return 1; }
+  local port="$SVC_PORT"
   cat >"$T/alpha/workspace.yaml" <<EOF
 name: alpha
 services:
@@ -70,11 +69,6 @@ services:
     cwd: $T/alpha/run
     health: /
 EOF
-  local i
-  for i in 1 2 3 4 5 6 7 8 9 10; do
-    curl -sf -m 1 -o /dev/null "http://127.0.0.1:$port/" && break
-    sleep 0.3
-  done
   local out; out="$("$CEL" services --workspace alpha --json)"
   assert_eq "$(printf '%s' "$out" | jq -r '.[0].name')" builder
   assert_eq "$(printf '%s' "$out" | jq -r '.[0].state')" healthy
@@ -90,7 +84,8 @@ EOF
 # service you declared and did not start is exactly what you want to see.
 test_services_declared_but_dead_is_down() {
   _svc_setup
-  local port; port="$(_svc_free_port)"
+  # a port nothing may answer on, held for this test: reserved
+  local port; port_reserve port || { _svc_teardown; return 1; }
   printf 'name: alpha\nservices:\n  - {name: builder, url: "http://127.0.0.1:%s"}\n' "$port" \
     > "$T/alpha/workspace.yaml"
   local out; out="$("$CEL" services --workspace alpha --json)"
@@ -224,12 +219,8 @@ test_services_reach_is_the_dash_proxy_url() {
   # the one dashboard's port comes from the box config; a workspace's own
   # dash.port is ignored
   export CEL_CONFIG_FILE="$T/config.yaml"
-  local dash; dash="$(_svc_free_port)"
-  printf 'dash:\n  port: %s\n' "$dash" >"$CEL_CONFIG_FILE"
-  ( cd "$T/alpha/run" && exec python3 -m http.server "$dash" --bind 127.0.0.1 >/dev/null 2>&1 ) &
-  SVC_PID=$!
-  local i; for i in 1 2 3 4 5 6 7 8 9 10; do
-    curl -sf -m 1 -o /dev/null "http://127.0.0.1:$dash/" && break; sleep 0.3; done
+  _svc_serve "$T/alpha/run" || { _svc_teardown; return 1; }
+  printf 'dash:\n  port: %s\n' "$SVC_PORT" >"$CEL_CONFIG_FILE"
   printf 'name: alpha\nservices:\n  - {name: docs, url: "http://127.0.0.1:4322/"}\n' \
     > "$T/alpha/workspace.yaml"
   CEL_DASH_HOST=127.0.0.1 assert_contains \
@@ -343,13 +334,9 @@ test_steward_sweep_watches_box_services() {
   assert_contains "$(cat "$T/calls")" "pane run"   # restart: auto, exactly once
   # ...and it comes back: a real server on the declared port, and the blocker
   # is resolved rather than left for someone to wonder about.
-  local port; port="$(_svc_free_port)"
-  printf '{"name":"cel-auth-broker","port":%s,"cmd":"omp auth-broker serve","cwd":"%s","health":"/","restart":"auto"}\n' "$port" "$T" \
+  _svc_serve "$T" || { _svc_teardown; return 1; }
+  printf '{"name":"cel-auth-broker","port":%s,"cmd":"omp auth-broker serve","cwd":"%s","health":"/","restart":"auto"}\n' "$SVC_PORT" "$T" \
     > "$CEL_SERVICES_D/cel-auth-broker.json"
-  ( cd "$T" && exec python3 -m http.server "$port" --bind 127.0.0.1 >/dev/null 2>&1 ) &
-  SVC_PID=$!
-  local i; for i in 1 2 3 4 5 6 7 8 9 10; do
-    curl -sf -m 1 -o /dev/null "http://127.0.0.1:$port/" && break; sleep 0.3; done
   _svc_tick
   assert_eq "$(_inbox_open_fp alpha "service-box-cel-auth-broker" steward root)" ""
   _svc_teardown
@@ -360,12 +347,9 @@ test_steward_sweep_watches_box_services() {
 # unauthenticated read, so the check must present the declared bearer.
 test_health_accepts_a_full_url_and_a_declared_bearer() {
   _svc_box_setup
-  local port; port="$(_svc_free_port)"
   mkdir -p "$T/srv/v1"; printf '{}' > "$T/srv/v1/models"
-  ( exec python3 -m http.server "$port" --bind 127.0.0.1 --directory "$T/srv" >/dev/null 2>&1 ) &
-  SVC_PID=$!
-  local i; for i in 1 2 3 4 5 6 7 8 9 10; do
-    curl -sf -m 1 -o /dev/null "http://127.0.0.1:$port/v1/models" && break; sleep 0.3; done
+  _svc_serve "$T" "$T/srv" || { _svc_teardown; return 1; }
+  local port="$SVC_PORT"
   svc_health_ok "$port" "http://127.0.0.1:$port/v1/models" \
     || { echo "a full health url was not read"; _svc_teardown; return 1; }
   # and with a bearer the declaration names by command rather than by value

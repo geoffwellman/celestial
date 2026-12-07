@@ -135,8 +135,9 @@ jobs:
           # exactly what these sources and this lock file make
           git diff --exit-code -- dist
           test -z "$(git status --porcelain -- dist)"
-      - name: Run HTTP security regressions
-        run: node --test tests/http-server.test.mjs
+      # The HTTP security regressions (tests/http-server.test.mjs) run in the
+      # regression shards as tests/http-server.test.sh: their servers bind
+      # port 0, a seam honoured only under tests/run.sh (tools/under-suite.mjs).
 
   shard:
     name: Regression suite (shard ${{ matrix.shard }}/${{ needs.plan.outputs.count }})

@@ -8,15 +8,14 @@
 # Everything here runs against a fixture root: a stub `cel` that answers
 # `services --json`, and a python server standing in for the dev server.
 source "$CEL_ROOT/lib/common.sh"
+source "$CEL_ROOT/tests/lib/dash-boot.sh"
+source "$CEL_ROOT/tests/lib/ports.sh"
 
-_dash_free_port() {
-  python3 - <<'EOF'
-import socket
-s = socket.socket()
-s.bind(('127.0.0.1', 0))
-print(s.getsockname()[1])
-s.close()
-EOF
+# the stand-in dev server: <dir> served on a port of its own; sets UP, UP_PID
+_dash_upstream() { # <dir>
+  python3 "$CEL_ROOT/tests/lib/http-serve.py" "$1/.port" "$1" &
+  UP_PID=$!
+  UP="$(port_wait "$1/.port" "$UP_PID")"
 }
 
 _dash_boot() { # <allowed-port>
@@ -42,23 +41,18 @@ EOF
   chmod +x "$T/bin/herdr" "$T/bin/gh"
   mkdir -p "$T/root/bin" "$T/root/tools"
   cp -r "$CEL_ROOT/tools/dash" "$T/root/tools/dash"
-  cp "$CEL_ROOT/tools/http-security.mjs" "$T/root/tools/http-security.mjs"
+  cp "$CEL_ROOT/tools/http-security.mjs" "$CEL_ROOT/tools/under-suite.mjs" "$T/root/tools/"
+  # the suite seam (port 0) is honoured under this checkout's own tests/run.sh
+  ln -s "$CEL_ROOT/tests" "$T/root/tests"
   cp "$T/bin/cel" "$T/root/bin/cel"
-  DASH_PORT="$(_dash_free_port)"
-  CEL_DASH_CONFIG="{\"name\":\"alpha\",\"wsdir\":\"$T/ws\",\"host\":\"127.0.0.1\",\"port\":$DASH_PORT,\"repos\":[],\"services\":[]}" \
-  CEL_ROOT="$T/root" CEL_INBOX_DIR="$T/inbox" PATH="$T/bin:$PATH" \
-    node "$T/root/tools/dash/server.mjs" >"$T/dash.log" 2>&1 &
-  DASH_PID=$!
-  local i
-  for i in $(seq 1 30); do
-    curl -sf -m 1 -o /dev/null "http://127.0.0.1:$DASH_PORT/api/state" && break
-    sleep 0.3
-  done
+  CEL_ROOT="$T/root" CEL_INBOX_DIR="$T/inbox" _dash_launch "$T/dash.log" \
+    "{\"name\":\"alpha\",\"wsdir\":\"$T/ws\",\"host\":\"127.0.0.1\",\"port\":0,\"repos\":[],\"services\":[]}" \
+    "$T/bin:$PATH" "$T/root/tools/dash/server.mjs" || return 1
   TOKEN="$(curl -sf "http://127.0.0.1:$DASH_PORT/api/session" | jq -r .csrfToken)"
 }
 
 _dash_shutdown() {
-  [ -n "${DASH_PID:-}" ] && kill "$DASH_PID" 2>/dev/null
+  _dash_stop_group "${DASH_PID:-}"
   [ -n "${UP_PID:-}" ] && kill "$UP_PID" 2>/dev/null
   rm -rf "$T"
 }
@@ -66,14 +60,11 @@ _dash_shutdown() {
 # The body and the upstream's own headers arrive intact: a proxy that rewrote
 # either would break exactly the dev servers it exists to carry.
 test_dash_proxies_a_known_service_port() {
-  local up; up="$(_dash_free_port)"
-  _dash_boot "$up"
   local d; d="$(mktemp -d)"
   printf 'hello from the builder' > "$d/x.txt"
-  ( cd "$d" && exec python3 -m http.server "$up" --bind 127.0.0.1 >/dev/null 2>&1 ) &
-  UP_PID=$!
-  local i; for i in $(seq 1 20); do curl -sf -m 1 -o /dev/null "http://127.0.0.1:$up/x.txt" && break; sleep 0.3; done
-  local out; out="$(curl -sf -H "x-cel-csrf: $TOKEN" "http://127.0.0.1:$DASH_PORT/svc/$up/x.txt" -D "$d/hdr")"
+  _dash_upstream "$d" || { rm -rf "$d"; return 1; }
+  _dash_boot "$UP"
+  local out; out="$(curl -sf -H "x-cel-csrf: $TOKEN" "http://127.0.0.1:$DASH_PORT/svc/$UP/x.txt" -D "$d/hdr")"
   assert_contains "$out" "hello from the builder"
   assert_contains "$(tr 'A-Z' 'a-z' < "$d/hdr")" "content-type: text/plain"
   rm -rf "$d"
@@ -83,8 +74,8 @@ test_dash_proxies_a_known_service_port() {
 # Only declared ports. A tailnet neighbour must not be able to browse this
 # box's loopback by guessing numbers.
 test_dash_refuses_an_unknown_port() {
-  local up; up="$(_dash_free_port)"
-  _dash_boot "$up"
+  # declared but never listened on: the refusal comes before any connect
+  _dash_boot 9110
   local code
   code="$(curl -s -o /dev/null -w '%{http_code}' -H "x-cel-csrf: $TOKEN" \
     "http://127.0.0.1:$DASH_PORT/svc/9111/x")"
@@ -95,10 +86,9 @@ test_dash_refuses_an_unknown_port() {
 # ...and only with the dash's own control token, the same one its control
 # endpoints require.
 test_dash_proxy_refuses_a_request_without_the_control_token() {
-  local up; up="$(_dash_free_port)"
-  _dash_boot "$up"
+  _dash_boot 9110
   local code
-  code="$(curl -s -o /dev/null -w '%{http_code}' "http://127.0.0.1:$DASH_PORT/svc/$up/x")"
+  code="$(curl -s -o /dev/null -w '%{http_code}' "http://127.0.0.1:$DASH_PORT/svc/9110/x")"
   assert_eq "$code" 403
   _dash_shutdown
 }
@@ -108,10 +98,8 @@ test_dash_proxy_refuses_a_request_without_the_control_token() {
 # socket that answers 101 and echoes, so the test proves the tunnel, not a
 # WebSocket library.
 test_dash_proxy_round_trips_a_websocket_upgrade() {
-  local up; up="$(_dash_free_port)"
-  _dash_boot "$up"
-  local out
-  out="$(UP="$up" DASH="$DASH_PORT" TOK="$TOKEN" node -e '
+  local d; d="$(mktemp -d)"
+  node -e '
 const net = require("node:net");
 const up = net.createServer((s) => {
   let seen = "";
@@ -125,22 +113,29 @@ const up = net.createServer((s) => {
     } else if (s.upgraded) s.write(b);
   });
 });
-up.listen(Number(process.env.UP), "127.0.0.1", () => {
-  const c = net.connect(Number(process.env.DASH), "127.0.0.1", () => {
-    c.write("GET /svc/" + process.env.UP + "/ws HTTP/1.1\r\nHost: 127.0.0.1:" + process.env.DASH +
-      "\r\nUpgrade: websocket\r\nConnection: Upgrade\r\nx-cel-csrf: " + process.env.TOK + "\r\n\r\n");
-    setTimeout(() => c.write("one-frame"), 300);
-  });
-  let got = "";
-  c.on("data", (b) => {
-    got += b.toString("latin1");
-    if (got.includes("one-frame")) {
-      console.log(got.split("\r\n")[0] + " echoed one-frame");
-      process.exit(0);
-    }
-  });
-  setTimeout(() => { console.log("no upgrade: " + got); process.exit(1); }, 5000);
+up.listen(0, "127.0.0.1", () => require("node:fs").writeFileSync(process.argv[1], String(up.address().port)));
+' "$d/port" &
+  UP_PID=$!
+  local up; up="$(port_wait "$d/port" "$UP_PID")" || { rm -rf "$d"; return 1; }
+  rm -rf "$d"
+  _dash_boot "$up"
+  local out
+  out="$(UP="$up" DASH="$DASH_PORT" TOK="$TOKEN" node -e '
+const net = require("node:net");
+const c = net.connect(Number(process.env.DASH), "127.0.0.1", () => {
+  c.write("GET /svc/" + process.env.UP + "/ws HTTP/1.1\r\nHost: 127.0.0.1:" + process.env.DASH +
+    "\r\nUpgrade: websocket\r\nConnection: Upgrade\r\nx-cel-csrf: " + process.env.TOK + "\r\n\r\n");
+  setTimeout(() => c.write("one-frame"), 300);
 });
+let got = "";
+c.on("data", (b) => {
+  got += b.toString("latin1");
+  if (got.includes("one-frame")) {
+    console.log(got.split("\r\n")[0] + " echoed one-frame");
+    process.exit(0);
+  }
+});
+setTimeout(() => { console.log("no upgrade: " + got); process.exit(1); }, 5000);
 ')"
   assert_contains "$out" "101"
   assert_contains "$out" "echoed one-frame"
@@ -153,13 +148,11 @@ up.listen(Number(process.env.UP), "127.0.0.1", () => {
 # same path without it, and the request line is redacted on its way to the log
 # either way.
 test_dash_proxy_never_logs_the_control_token() {
-  local up; up="$(_dash_free_port)"
-  _dash_boot "$up"
   local d; d="$(mktemp -d)"
   printf 'hello from the builder' > "$d/x.txt"
-  ( cd "$d" && exec python3 -m http.server "$up" --bind 127.0.0.1 >/dev/null 2>&1 ) &
-  UP_PID=$!
-  local i; for i in $(seq 1 20); do curl -sf -m 1 -o /dev/null "http://127.0.0.1:$up/x.txt" && break; sleep 0.3; done
+  _dash_upstream "$d" || { rm -rf "$d"; return 1; }
+  local up="$UP"
+  _dash_boot "$up"
   # the query form bounces once, hands back the cookie, and drops the token
   local hdr; hdr="$(curl -s -D - -o /dev/null "http://127.0.0.1:$DASH_PORT/svc/$up/x.txt?cel_token=$TOKEN")"
   assert_contains "$hdr" "302"
@@ -213,18 +206,15 @@ EOF
   printf 'name: beta\ndash: {port: 7771}\n' >"$T/beta/workspace.yaml"
   mkdir -p "$T/root/bin" "$T/root/tools"
   cp -r "$CEL_ROOT/tools/dash" "$T/root/tools/dash"
-  cp "$CEL_ROOT/tools/http-security.mjs" "$T/root/tools/http-security.mjs"
+  cp "$CEL_ROOT/tools/http-security.mjs" "$CEL_ROOT/tools/under-suite.mjs" "$T/root/tools/"
+  # the suite seam (port 0) is honoured under this checkout's own tests/run.sh
+  ln -s "$CEL_ROOT/tests" "$T/root/tests"
   cp "$T/bin/cel" "$T/root/bin/cel"
-  DASH_PORT="$(_dash_free_port)"
-  CEL_DASH_CONFIG="{\"name\":\"$me\",\"wsdir\":\"$T/$me\",\"host\":\"127.0.0.1\",\"port\":$DASH_PORT,\"repos\":[],\"services\":[]}" \
-  CEL_ROOT="$T/root" CEL_INBOX_DIR="$T/inbox" CEL_REGISTRY="$CEL_REGISTRY" PATH="$T/bin:$PATH" \
-    node "$T/root/tools/dash/server.mjs" >"$T/dash.log" 2>&1 &
-  DASH_PID=$!
-  local i
-  for i in $(seq 1 30); do
-    curl -sf -m 1 -o /dev/null "http://127.0.0.1:$DASH_PORT/api/state" && break
-    sleep 0.3
-  done
+  CEL_ROOT="$T/root" CEL_INBOX_DIR="$T/inbox" _dash_launch "$T/dash.log" \
+    "{\"name\":\"$me\",\"wsdir\":\"$T/$me\",\"host\":\"127.0.0.1\",\"port\":0,\"repos\":[],\"services\":[]}" \
+    "$T/bin:$PATH" "$T/root/tools/dash/server.mjs" || return 1
+  # the first read starts the box rows' fetch; the one after it carries them
+  curl -sf -m 10 -o /dev/null "http://127.0.0.1:$DASH_PORT/api/state" || true
   STATE="$(curl -sf "http://127.0.0.1:$DASH_PORT/api/state")"
 }
 

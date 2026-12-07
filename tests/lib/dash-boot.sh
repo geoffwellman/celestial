@@ -1,39 +1,24 @@
 # shellcheck shell=bash
 # Start a test dashboard on a port it really owns.
 #
-# A "free" port picked by binding port 0 and closing it can be taken by a
-# parallel test before node binds it; the loser then dies with EADDRINUSE while
-# its readiness probe answers from the WINNER's server. So a boot waits for its
-# OWN server's "listening" line; if it died on EADDRINUSE it picks again.
+# The server binds port 0 and its own "listening" line names the port the
+# kernel gave it (port_listen, tests/lib/ports.sh): no port is picked
+# beforehand, so a parallel test can neither take it first nor answer in its
+# place. Ready means that line, never "alive after N seconds": under load node
+# took longer than an old 9 s probe to load, a test sent SIGUSR2 before the
+# handler was installed, and the default action killed the server.
 #
-#   _dash_launch <port-fn> <log> <config-template> <path> [script]
-#     <config-template> holds the literal @PORT@; sets DASH_PORT and DASH_PID.
-#     [script] is what node runs, tools/dash/server.mjs unless given.
+#   _dash_launch <log> <config> <path> [script]
+#     <config> is the server's CEL_DASH_CONFIG with "port":0; sets DASH_PORT
+#     and DASH_PID. [script] is what node runs, tools/dash/server.mjs unless given.
+source "${BASH_SOURCE[0]%/*}/ports.sh"
 _dash_launch() {
-  local port_fn="$1" log="$2" tmpl="$3" path="$4" script="${5:-$CEL_ROOT/tools/dash/server.mjs}" try
-  for try in 1 2 3 4 5 6 7 8; do
-    DASH_PORT="$("$port_fn")"
-    # Its own session/process group, so a teardown can stop the server AND the
-    # CLIs it spawned (cel, gh): killing only the server left a mid-run child
-    # writing under the fixture while it was being removed.
-    CEL_DASH_CONFIG="${tmpl//@PORT@/$DASH_PORT}" PATH="$path" \
-      setsid node "$script" >"$log" 2>&1 &
-    DASH_PID=$!
-    # No time cap: "alive after N seconds" is not "ready". Under load node
-    # took longer than the old 9 s probe to load, the test sent SIGUSR2
-    # before the handler was installed, and the default action killed the
-    # server (49 of 50 runs under a CPU hog). The suite's per-test timeout
-    # bounds a server that never comes up.
-    while kill -0 "$DASH_PID" 2>/dev/null; do
-      if grep -q "on http://[^ ]*:$DASH_PORT\$" "$log" 2>/dev/null; then return 0; fi
-      sleep 0.1
-    done
-    wait "$DASH_PID" 2>/dev/null || true
-    if ! grep -q EADDRINUSE "$log" 2>/dev/null; then
-      echo "dashboard died at boot: $(cat "$log")" >&2; DASH_PID=""; return 1
-    fi
-  done
-  echo "no free port after $try tries" >&2; DASH_PID=""; return 1
+  local log="$1" cfg="$2" path="$3" script="${4:-$CEL_ROOT/tools/dash/server.mjs}"
+  # Its own session/process group, so a teardown can stop the server AND the
+  # CLIs it spawned (cel, gh): killing only the server left a mid-run child
+  # writing under the fixture while it was being removed.
+  CEL_DASH_CONFIG="$cfg" PATH="$path" port_listen "$log" node "$script" || { DASH_PORT=""; DASH_PID=""; return 1; }
+  DASH_PORT="$LISTEN_PORT"; DASH_PID="$LISTEN_PID"
 }
 
 # Stop the server and everything it started, and return only when none is left.

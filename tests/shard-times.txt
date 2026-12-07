@@ -87,6 +87,7 @@
 4	pi-side-by-side.test.sh
 3	pipeline.test.sh
 8	plugins.test.sh
+15	ports.test.sh
 6	preview.test.sh
 52	profiles.test.sh
 3	public-hygiene.test.sh

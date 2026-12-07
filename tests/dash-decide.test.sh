@@ -9,8 +9,6 @@ rt_fixture_install  # `cel inbox` is the Rust runtime (lib/rt.sh)
 # every question needs real context
 DD_CTX="The widget build broke after the alpha merge and the beta release waits on it. Option one ships today with a known gap; option two waits a day. I recommend one; if nobody answers, beta slips."
 
-_dd_port() { python3 -c 'import socket;s=socket.socket();s.bind(("127.0.0.1",0));print(s.getsockname()[1]);s.close()'; }
-
 _dd_boot() {
   T="$(mktemp -d)"
   mkdir -p "$T/bin" "$T/alpha" "$T/inbox" "$T/home"
@@ -34,8 +32,8 @@ _dd_boot() {
   # DD_NODE_OPTIONS and DD_SERVER: a test may start the server preloaded, or
   # from a script of its own
   [ -z "${DD_NODE_OPTIONS:-}" ] || export NODE_OPTIONS="$DD_NODE_OPTIONS"
-  _dash_launch _dd_port "$T/dash.log" \
-    "{\"name\":\"alpha\",\"wsdir\":\"$T/alpha\",\"host\":\"127.0.0.1\",\"port\":@PORT@,\"repos\":[],\"services\":[]${DD_CFG_EXTRA:-}}" \
+  _dash_launch "$T/dash.log" \
+    "{\"name\":\"alpha\",\"wsdir\":\"$T/alpha\",\"host\":\"127.0.0.1\",\"port\":0,\"repos\":[],\"services\":[]${DD_CFG_EXTRA:-}}" \
     "$T/bin:$PATH" ${DD_SERVER:+"$DD_SERVER"} || return 1
   unset NODE_OPTIONS
   PATH="$T/bin:$PATH" fake_unit "$T/units" cel-dash.service "$DASH_PID"

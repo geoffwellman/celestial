@@ -7,6 +7,7 @@
 # local-docker.
 source "$CEL_ROOT/lib/common.sh"
 source "$CEL_ROOT/tests/lib/rt-fixture.sh"
+source "$CEL_ROOT/tests/lib/ports.sh"
 
 _sbx() { # -> T, SB (state folder); a fresh fake provider and runtime
   rt_fixture_install || return 1
@@ -233,7 +234,7 @@ test_sandbox_proxy_enforces_caps_and_audits_before_forwarding() {
   local tok id gport pport out code
   _fake_gateway "$T/gport" "$T/seen"; _wait_file "$T/gport" || { echo "gateway stand-in did not start"; return 1; }
   gport="$(cat "$T/gport")"
-  pport="$(python3 -c 'import socket; s=socket.socket(); s.bind(("127.0.0.1",0)); print(s.getsockname()[1])')"
+  port_reserve pport || return 1
   CEL_GATEWAY_KEY=gw-secret CEL_SANDBOX_GATEWAY="http://127.0.0.1:$gport" CEL_SANDBOX_PROXY_ADDR="127.0.0.1:$pport" \
     "$XDG_DATA_HOME/cel/bin/current/cel" sandbox-proxy 2>"$T/proxy.log" &
   out="$(_cel sandbox create --provider fake --owner alice --models m1 --max-requests 1 --max-tokens 100)" || return 1
@@ -264,7 +265,7 @@ test_sandbox_caps_raise_a_live_token_and_the_proxy_admits_at_once() {
   local tok id gport pport out code sha rc=0
   _fake_gateway "$T/gport" "$T/seen"; _wait_file "$T/gport" || { echo "gateway stand-in did not start"; return 1; }
   gport="$(cat "$T/gport")"
-  pport="$(python3 -c 'import socket; s=socket.socket(); s.bind(("127.0.0.1",0)); print(s.getsockname()[1])')"
+  port_reserve pport || return 1
   CEL_GATEWAY_KEY=gw-secret CEL_SANDBOX_GATEWAY="http://127.0.0.1:$gport" CEL_SANDBOX_PROXY_ADDR="127.0.0.1:$pport" \
     "$XDG_DATA_HOME/cel/bin/current/cel" sandbox-proxy 2>"$T/proxy.log" &
   out="$(_cel sandbox create --provider fake --owner alice --models m1 --max-requests 5 --max-tokens 15)" || return 1
@@ -339,7 +340,7 @@ test_sandbox_per_day_caps_start_again_each_day_and_warn_at_80_percent() {
   local tok id gport pport out code t0
   _fake_gateway "$T/gport" "$T/seen"; _wait_file "$T/gport" || { echo "gateway stand-in did not start"; return 1; }
   gport="$(cat "$T/gport")"
-  pport="$(python3 -c 'import socket; s=socket.socket(); s.bind(("127.0.0.1",0)); print(s.getsockname()[1])')"
+  port_reserve pport || return 1
   t0="$(date +%s)"
   out="$(env CEL_SANDBOX_NOW="$t0" "$CEL_ROOT/bin/cel" sandbox create --provider fake --owner w1 --purpose agent --workspace demo \
     --agent w1 --models m1 --max-requests 100 --max-tokens 12 --per-day --ttl 4320)" || return 1
@@ -392,7 +393,7 @@ test_sandbox_a_cap_warning_that_hangs_never_holds_up_the_request() {
   local tok id gport pport out code t0 t1
   _fake_gateway "$T/gport" "$T/seen"; _wait_file "$T/gport" || { echo "gateway stand-in did not start"; return 1; }
   gport="$(cat "$T/gport")"
-  pport="$(python3 -c 'import socket; s=socket.socket(); s.bind(("127.0.0.1",0)); print(s.getsockname()[1])')"
+  port_reserve pport || return 1
   out="$(_cel sandbox create --provider fake --owner w1 --purpose agent --workspace demo --agent w1 \
     --models m1 --max-requests 100 --max-tokens 12 --per-day)" || return 1
   tok="$(jq -r .token <<<"$out")"; id="$(jq -r .id <<<"$out")"
@@ -485,7 +486,7 @@ test_sandbox_proxy_reserves_tokens_so_concurrent_requests_cannot_pass_the_cap() 
   local tok id gport pport out i n
   CEL_FAKE_GW_DELAY=1 _fake_gateway "$T/gport" "$T/seen"; _wait_file "$T/gport" || { echo "gateway stand-in did not start"; return 1; }
   gport="$(cat "$T/gport")"
-  pport="$(python3 -c 'import socket; s=socket.socket(); s.bind(("127.0.0.1",0)); print(s.getsockname()[1])')"
+  port_reserve pport || return 1
   CEL_GATEWAY_KEY=gw-secret CEL_SANDBOX_GATEWAY="http://127.0.0.1:$gport" CEL_SANDBOX_PROXY_ADDR="127.0.0.1:$pport" \
     "$XDG_DATA_HOME/cel/bin/current/cel" sandbox-proxy 2>"$T/proxy.log" &
   out="$(_cel sandbox create --provider fake --owner alice --models m1 --max-requests 10 --max-tokens 100)" || return 1
@@ -513,7 +514,7 @@ test_sandbox_proxy_refuses_paths_that_are_not_model_endpoints() {
   local tok gport pport out code
   _fake_gateway "$T/gport" "$T/seen"; _wait_file "$T/gport" || return 1
   gport="$(cat "$T/gport")"
-  pport="$(python3 -c 'import socket; s=socket.socket(); s.bind(("127.0.0.1",0)); print(s.getsockname()[1])')"
+  port_reserve pport || return 1
   CEL_GATEWAY_KEY=gw-secret CEL_SANDBOX_GATEWAY="http://127.0.0.1:$gport" CEL_SANDBOX_PROXY_ADDR="127.0.0.1:$pport" \
     "$XDG_DATA_HOME/cel/bin/current/cel" sandbox-proxy 2>"$T/proxy.log" &
   out="$(_cel sandbox create --provider fake --owner alice --models m1 --max-requests 5 --max-tokens 100000)" || return 1
@@ -815,7 +816,7 @@ test_sandbox_proxy_settles_reservations_a_stopped_proxy_left() {
   id="$(jq -r .id <<<"$out")"
   # A proxy that stopped mid-request left 300 tokens reserved.
   jq -c '.usage.reserved = 300' "$SB/receipts/$id.json" >"$T/r" && mv "$T/r" "$SB/receipts/$id.json"
-  pport="$(python3 -c 'import socket; s=socket.socket(); s.bind(("127.0.0.1",0)); print(s.getsockname()[1])')"
+  port_reserve pport || return 1
   CEL_GATEWAY_KEY=k CEL_SANDBOX_PROXY_ADDR="127.0.0.1:$pport" \
     "$XDG_DATA_HOME/cel/bin/current/cel" sandbox-proxy 2>"$T/proxy.log" &
   for i in $(seq 1 50); do grep -q listening "$T/proxy.log" && break; sleep 0.1; done
@@ -836,7 +837,7 @@ test_sandbox_proxy_caps_unauthenticated_audit_rows_and_filters_the_query() {
   local tok gport pport out i code
   _fake_gateway "$T/gport" "$T/seen"; _wait_file "$T/gport" || return 1
   gport="$(cat "$T/gport")"
-  pport="$(python3 -c 'import socket; s=socket.socket(); s.bind(("127.0.0.1",0)); print(s.getsockname()[1])')"
+  port_reserve pport || return 1
   CEL_SANDBOX_NOW="$(date +%s)" CEL_GATEWAY_KEY=gw-secret CEL_SANDBOX_GATEWAY="http://127.0.0.1:$gport" \
     CEL_SANDBOX_PROXY_ADDR="127.0.0.1:$pport" "$XDG_DATA_HOME/cel/bin/current/cel" sandbox-proxy 2>"$T/proxy.log" &
   out="$(_cel sandbox create --provider fake --owner alice --models m1 --max-requests 5 --max-tokens 100000)" || return 1
@@ -862,7 +863,7 @@ test_sandbox_proxy_a_bad_token_loop_never_blocks_a_good_token() {
   local tok gport pport out i code
   _fake_gateway "$T/gport" "$T/seen"; _wait_file "$T/gport" || return 1
   gport="$(cat "$T/gport")"
-  pport="$(python3 -c 'import socket; s=socket.socket(); s.bind(("127.0.0.1",0)); print(s.getsockname()[1])')"
+  port_reserve pport || return 1
   CEL_SANDBOX_NOW="$(date +%s)" CEL_GATEWAY_KEY=gw-secret CEL_SANDBOX_GATEWAY="http://127.0.0.1:$gport" \
     CEL_SANDBOX_PROXY_ADDR="127.0.0.1:$pport" "$XDG_DATA_HOME/cel/bin/current/cel" sandbox-proxy 2>"$T/proxy.log" &
   out="$(_cel sandbox create --provider fake --owner alice --models m1 --max-requests 5 --max-tokens 100000)" || return 1
@@ -1019,7 +1020,7 @@ test_sandbox_proxy_gives_each_sandbox_its_own_slots_and_audit_budget() {
   local tok id gport pport out i
   CEL_FAKE_GW_DELAY=2 _fake_gateway "$T/gport" "$T/seen"; _wait_file "$T/gport" || return 1
   gport="$(cat "$T/gport")"
-  pport="$(python3 -c 'import socket; s=socket.socket(); s.bind(("127.0.0.1",0)); print(s.getsockname()[1])')"
+  port_reserve pport || return 1
   CEL_GATEWAY_KEY=gw-secret CEL_SANDBOX_GATEWAY="http://127.0.0.1:$gport" CEL_SANDBOX_PROXY_ADDR="127.0.0.1:$pport" \
     "$XDG_DATA_HOME/cel/bin/current/cel" sandbox-proxy 2>"$T/proxy.log" &
   out="$(_cel sandbox create --provider fake --owner alice --models m1 --max-requests 100 --max-tokens 10000000)" || return 1

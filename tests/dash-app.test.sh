@@ -5,8 +5,7 @@
 # from tests/fixtures/dash-v2 (tests/lib/dash-app-browser.mjs), so nothing
 # here reads a real inbox, decision or agent.
 source "$CEL_ROOT/lib/common.sh"
-
-_da_port() { python3 -c 'import socket;s=socket.socket();s.bind(("127.0.0.1",0));print(s.getsockname()[1]);s.close()'; }
+source "$CEL_ROOT/tests/lib/dash-boot.sh"
 
 _da_boot() {
   DA_CHROME="${CEL_TEST_CHROME:-$(node --input-type=module -e "import {findChrome} from '$CEL_ROOT/tests/lib/dash-browser.mjs'; console.log(findChrome())")}"
@@ -20,17 +19,16 @@ _da_boot() {
   printf 'name: alpha\n' > "$T/alpha/workspace.yaml"
   printf 'main+3 abc1234\n' > "$T/update/available"
   export HOME="$T/home" CEL_REGISTRY="$T/registry.yaml" CEL_INBOX_DIR="$T/inbox" CEL_UPDATE_DIR="$T/update"
-  DASH_PORT="$(_da_port)"
-  CEL_DASH_CONFIG="{\"name\":\"alpha\",\"wsdir\":\"$T/alpha\",\"host\":\"127.0.0.1\",\"port\":$DASH_PORT,\"repos\":[],\"services\":[],\"build\":\"v9.9.9 abc1234\"}" \
-    CEL_DASH_CEL="$T/bin/cel" PATH="$T/bin:$PATH" node "$CEL_ROOT/tools/dash/server.mjs" >"$T/dash.log" 2>&1 &
-  DASH_PID=$!
   trap '_da_down' EXIT
+  CEL_DASH_CEL="$T/bin/cel" _dash_launch "$T/dash.log" \
+    "{\"name\":\"alpha\",\"wsdir\":\"$T/alpha\",\"host\":\"127.0.0.1\",\"port\":0,\"repos\":[],\"services\":[],\"build\":\"v9.9.9 abc1234\"}" \
+    "$T/bin:$PATH" || return 1
   local i; for i in $(seq 1 30); do
     curl -sf -m 1 -o /dev/null "http://127.0.0.1:$DASH_PORT/api/session" && break; sleep 0.3
   done
 }
 _da_down() {
-  if [ -n "${DASH_PID:-}" ]; then kill "$DASH_PID" 2>/dev/null || true; wait "$DASH_PID" 2>/dev/null || true; fi
+  _dash_stop_group "${DASH_PID:-}"
   DASH_PID=""; if [ -n "${T:-}" ]; then rm -rf "$T"; fi; T=""; trap - EXIT
 }
 _da_get() { curl -s -m 20 -o "$T/body" -D "$T/head" -w '%{http_code}' "http://127.0.0.1:$DASH_PORT$1"; }

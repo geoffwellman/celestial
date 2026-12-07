@@ -6,9 +6,9 @@
 source "$CEL_ROOT/lib/common.sh"
 source "$CEL_ROOT/tests/lib/dash-boot.sh"
 source "$CEL_ROOT/tests/lib/rt-fixture.sh"
+source "$CEL_ROOT/tests/lib/ports.sh"
 rt_fixture_install  # `cel inbox` is the Rust runtime (lib/rt.sh)
 
-_v2_port() { python3 -c 'import socket;s=socket.socket();s.bind(("127.0.0.1",0));print(s.getsockname()[1]);s.close()'; }
 _v2_ago() { date -u -d "@$(( $(date +%s) - $1 ))" +%Y-%m-%dT%H:%M:%SZ; }
 
 _v2_boot() {
@@ -71,8 +71,8 @@ EOF
   export CEL_DASH_ACTIVITY_KEEP=5
   export CEL_SAMPLES_FILE="$T/state/samples.jsonl" CEL_DASH_STATE_DIR="$T/state" CEL_DASH_CEL="$T/bin/cel"
   trap '_v2_down' EXIT
-  _dash_launch _v2_port "$T/dash.log" \
-    "{\"name\":\"alpha\",\"wsdir\":\"$T/alpha\",\"host\":\"127.0.0.1\",\"port\":@PORT@,\"repos\":[{\"name\":\"widget\",\"slug\":\"alpha/widget\"}],\"services\":[]}" \
+  _dash_launch "$T/dash.log" \
+    "{\"name\":\"alpha\",\"wsdir\":\"$T/alpha\",\"host\":\"127.0.0.1\",\"port\":0,\"repos\":[{\"name\":\"widget\",\"slug\":\"alpha/widget\"}],\"services\":[]}" \
     "$T/bin:$PATH" || return 1
   local i; for i in $(seq 1 30); do
     curl -sf -m 1 -o /dev/null "http://127.0.0.1:$DASH_PORT/api/session" && break; sleep 0.3
@@ -730,15 +730,14 @@ test_v2_services_lists_host_and_workspace_services() {
 # address, not loopback); the pages server on CEL_PAGES_HOST.
 test_v2_services_probe_each_service_on_its_own_host() {
   _v2_boot
-  local p2; p2="$(_v2_port)"
-  python3 -c "import socket,time;t=socket.socket();t.bind(('127.0.0.3',$p2));t.listen();time.sleep(60)" &
-  local lp=$!
-  sleep 0.5
-  kill "$DASH_PID"; wait "$DASH_PID" 2>/dev/null || true
-  CEL_PAGES_PORT="$p2" CEL_PAGES_HOST=127.0.0.3 CEL_DASH_CONFIG="{\"name\":\"alpha\",\"wsdir\":\"$T/alpha\",\"host\":\"127.0.0.1\",\"port\":$DASH_PORT,\"repos\":[{\"name\":\"widget\",\"slug\":\"alpha/widget\"}],\"services\":[]}" \
-    PATH="$T/bin:$PATH" node "$CEL_ROOT/tools/dash/server.mjs" >"$T/dash.log" 2>&1 &
-  DASH_PID=$!
-  local i; for i in $(seq 1 30); do curl -sf -m 1 -o /dev/null "http://127.0.0.1:$DASH_PORT/api/session" && break; sleep 0.3; done
+  local p2 lp
+  python3 -c "import socket,sys,time;t=socket.socket();t.bind(('127.0.0.3',0));t.listen();open(sys.argv[1],'w').write(str(t.getsockname()[1]));time.sleep(60)" "$T/pages.port" &
+  lp=$!
+  p2="$(port_wait "$T/pages.port" "$lp")" || { kill "$lp" 2>/dev/null; _v2_down; return 1; }
+  _dash_stop_group "$DASH_PID"
+  CEL_PAGES_PORT="$p2" CEL_PAGES_HOST=127.0.0.3 _dash_launch "$T/dash.log" \
+    "{\"name\":\"alpha\",\"wsdir\":\"$T/alpha\",\"host\":\"127.0.0.1\",\"port\":0,\"repos\":[{\"name\":\"widget\",\"slug\":\"alpha/widget\"}],\"services\":[]}" \
+    "$T/bin:$PATH" || { kill "$lp" 2>/dev/null; _v2_down; return 1; }
   local s; s="$(_v2_get "$(_v2_url 'services?ws=all')")"
   kill "$lp" 2>/dev/null || true
   assert_eq "$(printf '%s' "$s" | jq -r '.items[] | select(.name == "pages") | .state')" "up"
@@ -1215,29 +1214,6 @@ test_v2_merges_buckets_by_local_midnight() {
   assert_eq "$(printf '%s' "$m" | jq --arg d "$y" '.days[] | select(.day==$d) | .counts.widget')" "1"
   assert_eq "$(printf '%s' "$m" | jq --arg d "$d2" '.days[] | select(.day==$d) | .counts.widget')" "1"
   assert_eq "$(printf '%s' "$m" | jq -r '.timezone')" "$tz"
-  _v2_down
-}
-
-# A boot must end talking to its own server or not at all: a port picked by
-# bind-and-close can be taken by a parallel test's server.
-test_v2_boot_never_talks_to_a_server_it_did_not_start() {
-  local decoy port
-  port="$(_v2_port)"
-  python3 -c 'import http.server,sys
-class H(http.server.BaseHTTPRequestHandler):
-  def do_GET(s): s.send_response(200); s.send_header("content-type","application/json"); s.end_headers(); s.wfile.write(b"{\"csrfToken\":\"decoy\"}")
-  def log_message(s,*a): pass
-http.server.HTTPServer(("127.0.0.1",int(sys.argv[1])),H).serve_forever()' "$port" &
-  decoy=$!
-  local i; for i in $(seq 1 30); do curl -sf -m 1 -o /dev/null "http://127.0.0.1:$port/" && break; sleep 0.1; done
-  # the first pick is the decoy's port, as a parallel test's would be
-  local first; first="$(mktemp)"
-  _v2_port() { if [ ! -s "$first" ]; then echo 1 > "$first"; echo "$port"; else python3 -c 'import socket;s=socket.socket();s.bind(("127.0.0.1",0));print(s.getsockname()[1]);s.close()'; fi; }
-  _v2_boot; rm -f "$first"
-  kill "$decoy" 2>/dev/null || true; wait "$decoy" 2>/dev/null || true
-  if [ "$DASH_PORT" = "$port" ]; then echo "boot kept the decoy's port"; _v2_down; return 1; fi
-  if [ "$TOKEN" = decoy ]; then echo "boot took the decoy's token"; _v2_down; return 1; fi
-  assert_eq "$(_v2_get "$(_v2_url 'merges?days=14')" | jq '[.days[].counts.widget // 0] | add')" "2"
   _v2_down
 }
 

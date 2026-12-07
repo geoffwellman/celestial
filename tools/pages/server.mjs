@@ -15,20 +15,30 @@ import { join, normalize, extname } from 'node:path';
 import { execFile } from 'node:child_process';
 import { randomBytes } from 'node:crypto';
 import { controlSecurity, internalError } from '../http-security.mjs';
+import { underSuite } from '../under-suite.mjs';
 import { TOKEN_RE, bundleFor, copyBundle, regular } from './bundle.mjs';
 
 const ROOT = process.env.CEL_PAGES_ROOT;
 const PORT = Number(process.env.CEL_PAGES_PORT || 7780);
+// Port 0 binds whatever the kernel hands out - a test seam, honoured only under
+// this checkout's own suite (under-suite.mjs); anywhere else it is refused.
+if (PORT === 0 && !underSuite()) {
+  console.error('cel pages: CEL_PAGES_PORT=0 is a test seam, refused outside the test suite - set a real port');
+  process.exit(2);
+}
 const HOST = process.env.CEL_PAGES_HOST || '127.0.0.1';
 // Feedback, chrome and promote exist only on the private tier.
 const FEEDBACK = process.env.CEL_PAGES_FEEDBACK === '1';
 const PUBROOT = process.env.CEL_PAGES_PUBLIC_ROOT || '';
 const PUBURL = (process.env.CEL_PAGES_PUBLIC_URL || '').replace(/\/$/, '');
-const security = FEEDBACK ? controlSecurity({
-  host: HOST, port: PORT,
+// Port 0 (a test's server) binds whatever the kernel hands out; the Host and
+// Origin checks are built for that port once it is known, before any request.
+const secure = (port) => controlSecurity({
+  host: HOST, port,
   trustedOrigins: process.env.CEL_PAGES_TRUSTED_ORIGINS,
   csrfToken: process.env.CEL_PAGES_CSRF_TOKEN,
-}) : null;
+});
+let security = FEEDBACK && PORT !== 0 ? secure(PORT) : null;
 
 const MIME = {
   '.html': 'text/html; charset=utf-8', '.htm': 'text/html; charset=utf-8',
@@ -707,4 +717,8 @@ const server = createServer(async (req, res) => {
   }
 });
 
-server.listen(PORT, HOST, () => console.log(`cel pages: ${ROOT} on http://${HOST}:${PORT}`));
+server.listen(PORT, HOST, () => {
+  const port = server.address().port;
+  if (PORT === 0 && FEEDBACK) security = secure(port);
+  console.log(`cel pages: ${ROOT} on http://${HOST}:${port}`);
+});
