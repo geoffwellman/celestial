@@ -28,19 +28,27 @@ bash tests/run.sh release.test.sh
 A filtered run still waits for the box-wide suite lock, so only one suite runs
 at a time.
 
-CI runs the suite as four parallel shards, `bash tests/run.sh --shard i/4`
+CI runs the suite as six parallel shards, `bash tests/run.sh --shard i/6`
 (`--list` prints the files a run would take without running them). Every test
 file is in exactly one shard, chosen from the file list and
 `tests/shard-times.txt` alone (the seconds each file took in CI; any run
-also starts its longest files first), and a `Shard
-plan and coverage` job checks that the four shards together are the whole
-suite before any of them starts. The Rust runtime is built once for all four,
-the dashboard build check and HTTP regressions run once beside them, and the
-`Regression suite` check passes only when every one of those jobs passed. A
-shard leaves `cargo test` and the dependency fence to the `Rust (plain cargo)`
-job; an unsharded local run still does both. When shards drift apart in
-length, refresh `tests/shard-times.txt` from the shards' "Seconds per file"
-step output.
+also starts its longest files first), and a `Shard plan and coverage` job
+runs `bash tests/run.sh --check-shards 6` before any of them starts: the
+shards together are the whole suite, each file once, and every other file
+under `tests/` is a helper (`tests/lib/`, `tests/fixtures/`) or is named in
+`tests/run.sh` (`_SUITE_NOT_SHARDED`) with how it runs - so a test file that
+no shard would run fails the check. Write a test as `tests/<name>.test.sh`;
+one file that grows past a few minutes in CI sets the floor for its shard, so
+split it by subject (the guard's cases are `tests/guard-*.test.sh`, sharing
+`tests/lib/guard-fixture.sh`). The sandbox image is built only for a shard
+holding a test that uses `tests/lib/sandbox-image.sh`, directly or through
+another helper (`--list --using tests/lib/sandbox-image.sh`). The Rust runtime
+is built once for all shards, the dashboard build check and HTTP regressions
+run once beside them, and the `Regression suite` check passes only when every
+one of those jobs passed. A shard leaves `cargo test` and the dependency fence
+to the `Rust (plain cargo)` job; an unsharded local run still does both. When
+shards drift apart in length, refresh `tests/shard-times.txt` from the
+shards' "Seconds per file" step output.
 
 Tests use temporary Git repositories, isolated state roots and executable
 fixtures for external CLIs. Preserve that isolation. Never point a regression

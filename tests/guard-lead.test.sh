@@ -1,0 +1,300 @@
+# shellcheck shell=bash
+# The guard (lib/guard.sh), part 3: the backlog's verbs, a product's lead, the
+# records only their own writers write, and team launches.
+# The guard's cases are split by subject over tests/guard-*.test.sh, so no one
+# file sets a CI shard's floor; what they share is tests/lib/guard-fixture.sh.
+source "$CEL_ROOT/tests/lib/guard-fixture.sh"
+
+# WHO MAY RUN A BACKLOG WRITE, BY VERB (_guard_backlog_verb): cel backlog
+# takes a process with no agent role for a person, so an agent that sheds
+# its role and ancestry is refused here by verb, whatever wraps the call.
+# Every role, verb and wrapper is ~580 classifications, over 100 s in CI:
+# one test per role, as the reviewer's cases are, so each stays well inside
+# the per-test limit on a loaded box.
+_backlog_refused_as() { # <role>
+  local r="$1" v w
+  local -a wraps=('' 'env -u CEL_ROLE setsid -f ' 'env -i ' 'setsid ' 'nohup ' 'command ' '/home/u/celestial/bin/')
+  for v in 'add --title x' 'edit b1 --title x' 'rank b1 1' 'assign b1 --to x-orch' 'drop b1 --why x' 'ready b1' \
+           'accept b1 --pr web#1 --head x' 'reject b1 --pr web#1 --head x --note n'; do
+    for w in "${wraps[@]}"; do
+      _deny "$(guard_classify "$r" "${w}cel backlog $v")" "$r: ${w}cel backlog $v" || return 1
+    done
+    _deny "$(guard_classify "$r" "bash -c 'cel backlog $v'")" "$r: bash -c cel backlog $v" || return 1
+    _deny "$(guard_classify "$r" "cd /tmp && cel --workspace alpha backlog $v")" "$r: cel --workspace backlog $v" || return 1
+  done
+  # the builder's verbs are refused to every role but the product agent's
+  case "$r" in solo|orchestrator) return 0 ;; esac
+  for v in 'take b1' 'link b1 --pr web#1' 'built b1' 'release b1 --why x'; do
+    for w in "${wraps[@]}"; do
+      _deny "$(guard_classify "$r" "${w}cel backlog $v")" "$r: ${w}cel backlog $v" || return 1
+    done
+  done
+}
+test_backlog_verbs_are_refused_by_role_whatever_wraps_them_as_solo() { _backlog_refused_as solo; }
+test_backlog_verbs_are_refused_by_role_whatever_wraps_them_as_orchestrator() { _backlog_refused_as orchestrator; }
+test_backlog_verbs_are_refused_by_role_whatever_wraps_them_as_root() { _backlog_refused_as root; }
+test_backlog_verbs_are_refused_by_role_whatever_wraps_them_as_core() { _backlog_refused_as core; }
+test_backlog_verbs_are_refused_by_role_whatever_wraps_them_as_other() { _backlog_refused_as other; }
+test_backlog_verbs_are_refused_by_role_whatever_wraps_them_as_member() { _backlog_refused_as member; }
+test_backlog_verbs_are_refused_by_role_whatever_wraps_them() {
+  local r v
+  # The builder's verbs are the product agent's and its lanes' (CEL_ROLE solo).
+  for r in solo orchestrator; do
+    for v in 'take b1' 'link b1 --pr web#1' 'built b1' 'release b1 --why x'; do
+      assert_eq "$(guard_classify "$r" "cel backlog $v")" allow
+    done
+  done
+  # A lead agent holds the seat's verbs, and not the builder's.
+  for v in 'add --title x' 'ready b1' 'accept b1 --pr web#1 --head x'; do
+    assert_eq "$(CEL_ROLE=lead CEL_WORKSPACE=/w CEL_PRODUCT=widget guard_classify other "cel backlog $v")" allow
+  done
+  _deny "$(CEL_ROLE=lead CEL_WORKSPACE=/w CEL_PRODUCT=widget guard_classify other 'cel backlog take b1')" "lead: take" || return 1
+  # Reads are everyone's.
+  for r in solo orchestrator root core other; do
+    for v in 'list --all --json' 'show b1' 'next' 'sync' 'help'; do
+      assert_eq "$(guard_classify "$r" "cel backlog $v")" allow
+    done
+  done
+}
+
+# --- a product's lead (CEL_ROLE=lead) ---------------------------------------
+# It owns the backlog and writes nothing else: the seat's verbs, mail, owner
+# questions and reads pass; the builder's backlog verbs, code, forge writes,
+# landing, reviews, agent starts, team verbs and settings are refused,
+# whatever directory it stands in and with no one-off.
+_lead() { # a lead of product widget in $T, standing in its own directory
+  CEL_ROLE=lead CEL_WORKSPACE="$T" CEL_PRODUCT=widget _GUARD_CWD="${CWD:-$T/.cel/products/widget/lead}" "$@"
+}
+test_role_lead_from_launch_env() {
+  _gws; mkdir -p "$T/.cel/products/widget/lead"
+  assert_eq "$(CEL_ROLE=lead guard_role_of "$T/.cel/products/widget/lead")" lead
+  assert_eq "$(CEL_ROLE=lead guard_role_of "$T/repos/widget")" lead
+  rm -rf "$T"
+}
+test_lead_runs_its_seat_verbs_mail_questions_and_reads() {
+  _team_ws
+  local L="$T/.cel/products/widget/lead" c
+  mkdir -p "$L"
+  for c in 'cel backlog add --title "Sign in" --acceptance-file /tmp/a.yaml' 'cel backlog rank b1 1' 'cel backlog ready b1' \
+           "cel backlog accept b1 --pr widget#3 --head $(printf 'a%.0s' {1..40})" 'cel backlog reject b1 --pr widget#3 --head x --note no' \
+           'cel backlog list --json' 'cel inbox read' 'cel inbox send widget-orch "b1 is ready"' 'cel talk reply 0a1b2c3d --file /tmp/reply.md' \
+           'cel decide ask --title t --option a::b --topic product' 'cel decide todo --title t --happened h --action a' 'cel decide list' 'cel decide withdraw 1 --why done' \
+           'cel pr view widget#3 --json' 'cel pr checks widget#3' 'cel ci list widget --sha abc' 'cel fleet' 'cel agent list' \
+           'cel team status login' "git -C $T/repos/widget log --oneline -3" "git -C $T/repos/widget diff main...HEAD" \
+           "cat $T/repos/widget/README.md" "echo notes > $L/b1.md" 'mkdir -p drafts' "printf x > /tmp/lead-scratch"; do
+    assert_eq "$(_lead guard_classify lead "$c")" allow || { echo "refused: $c"; rm -rf "$T"; return 1; }
+  done
+  assert_eq "$(_lead guard_classify_path lead "$L/b1.md")" allow || { rm -rf "$T"; return 1; }
+  assert_eq "$(CWD="$L" _lead guard_classify_path lead notes.md)" allow || { rm -rf "$T"; return 1; }
+  rm -rf "$T"
+}
+test_lead_is_refused_builder_verbs_code_landing_and_agents() {
+  _team_ws
+  local L="$T/.cel/products/widget/lead" c r
+  mkdir -p "$L"
+  for c in 'cel backlog take b1' 'cel backlog link b1 --pr widget#3' 'cel backlog built b1' 'cel backlog release b1 --why x' \
+           'cel pr land widget#3' 'cel solo land widget#3' 'cel here land 3' 'cel pr review widget#3 approved --head x --by y' \
+           'gh pr merge 3' 'gh api -X PUT repos/o/r/pulls/3/merge' 'cel pr open widget --head b --base main --title t --body-file f' \
+           'gh pr create --fill' 'gh pr comment 3 -b hi' 'cel pr close widget#3' 'cel ci rerun widget 9' \
+           "git -C $T/repos/widget commit -m x" "git -C $T/repos/widget push origin HEAD" "cd $T && git commit -am x" \
+           "git -C $T/repos/widget checkout -b x" "echo x > $T/repos/widget/src/a.ts" "sed -i s/a/b/ $T/workspace.yaml" \
+           "rm -rf $T/.cel/teams/login" 'cel agent start solo --product widget' 'cel run orchestrator --product widget' \
+           'cel agent start reviewer --repo widget --pr 3' 'cel agent start lead --product widget --restart' \
+           'herdr agent start x --kind pi' 'herdr pane send-text w:p1 hi' 'cel ws up alpha' \
+           'cel team start login --product widget' 'cel team add login builder' 'cel team event login decision' \
+           'cel mode widget solo' 'cel learn add "x"' 'cel update' 'cel decide answer 1 a' 'cel decide drop 1 --why x' \
+           'cel serve widget' 'cel review sync'; do
+    _deny "$(_lead guard_classify lead "$c")" "lead: $c" || { rm -rf "$T"; return 1; }
+  done
+  # by launch role wherever it stands: in a checkout, at the workspace root
+  for c in "$T/repos/widget" "$T"; do
+    _deny "$(CWD="$c" _lead guard_classify "$(CEL_ROLE=lead guard_role_of "$c")" 'git commit -am x')" "lead at $c: commit" || { rm -rf "$T"; return 1; }
+  done
+  for c in "$T/repos/widget/src/a.ts" "$T/workspace.yaml" "$T/.cel/products/widget/backlog.yaml" "$TD/brief.md"; do
+    _deny "$(_lead guard_classify_path lead "$c")" "lead edits $c" || { rm -rf "$T"; return 1; }
+  done
+  # No one-off: nobody stands over a lead's pane to approve one.
+  for c in 'CEL_GUARD_ALLOW_ONCE=1 git push origin main' 'CEL_GUARD_ALLOW_ONCE=1 cel pr land widget#3'; do
+    ! CEL_ROLE=lead guard_override_honoured lead "$c" || { echo "the one-off covered a lead: $c"; rm -rf "$T"; return 1; }
+  done
+  # A lead with no launch scope stands nowhere: refused everything.
+  _deny "$(CEL_WORKSPACE='' CEL_PRODUCT='' CEL_ROLE=lead guard_classify lead 'cel backlog list')" "lead with no scope" || { rm -rf "$T"; return 1; }
+  rm -rf "$T"
+}
+# The builder does not start its own lead: core (or the owner) does.
+test_a_solo_agent_does_not_start_a_lead() {
+  local c
+  for c in 'cel agent start lead --product widget' 'cel run lead --product widget' 'cel agent restart lead --product widget'; do
+    _deny "$(CEL_ROLE=solo guard_classify solo "$c")" "solo: $c" || return 1
+  done
+}
+# WHICH PERSON A LOGIN IS (me:) lives in workspace.local.yaml: no agent
+# writes it, by shell or edit tool, in any role; reading it stays open.
+test_no_agent_writes_workspace_local_yaml() {
+  _gws
+  local L="$T/workspace.local.yaml" r c
+  printf 'me: jo\n' > "$L"
+  for r in solo orchestrator root core other; do
+    for c in "echo me: sam > $L" "printf 'me: sam' >>$L" "sed -i s/jo/sam/ $L" "yq -i .me=\"sam\" $L" \
+             "cp /tmp/x $L" "mv /tmp/x $L" "rm $L" "tee $L" "cd $T && echo me: sam > workspace.local.yaml" \
+             "cd $T && rm -f *.yaml" "cd $T && cp /tmp/x workspace.local.*"; do
+      _deny "$(guard_classify "$r" "$c")" "$r: $c" || { rm -rf "$T"; return 1; }
+    done
+    _deny "$(guard_classify_path "$r" "$L")" "$r edits $L" || { rm -rf "$T"; return 1; }
+    _deny "$(_GUARD_CWD="$T" guard_classify_path "$r" workspace.local.yaml)" "$r edits it, relative" || { rm -rf "$T"; return 1; }
+    assert_eq "$(guard_classify "$r" "cat $L")" allow
+    assert_eq "$(guard_classify_read "$r" "$L")" allow
+  done
+  # its example, and a yaml outside a workspace folder, are not it
+  assert_eq "$(guard_classify solo "cp /tmp/x $T/workspace.local.example.yaml")" allow
+  assert_eq "$(guard_classify solo 'cd /tmp && rm -f *.yaml')" allow
+  rm -rf "$T"
+}
+# A PRODUCT'S BACKLOG CHANGES THROUGH `cel backlog` ONLY (lib/backlog.sh): no
+# role writes its store by shell or edit tool, however the path is spelled
+# or from wherever the command stands; reading it stays open to everyone.
+test_backlog_store_is_written_only_through_cel_backlog() {
+  _team_ws
+  local B="$T/.cel/products/widget" c r
+  mkdir -p "$B/lead"; printf 'product: widget\nnext: 1\nitems: []\n' > "$B/backlog.yaml"
+  for r in solo orchestrator root core other; do
+    for c in "echo x > $B/backlog.yaml" "printf x >>$B/backlog.lock" "sed -i s/a/b/ $B/backlog.yaml" \
+             "yq -i .next=2 $B/backlog.yaml" "cp /tmp/x $B/backlog.yaml" "rm -rf $B" "mv $B/backlog.yaml /tmp/y" \
+             "jq . /tmp/x | tee $B/backlog.cache.json" "cd $T && rm .cel/products/widget/backlog.log.jsonl"; do
+      _deny "$(guard_classify "$r" "$c")" "$r: $c" || { rm -rf "$T"; return 1; }
+    done
+    _deny "$(_GUARD_CWD="$B" guard_classify "$r" 'rm -f backlog.*')" "$r: rm -f backlog.* in the product folder" || { rm -rf "$T"; return 1; }
+    _deny "$(_GUARD_CWD="$B" guard_classify "$r" 'rm -f *')" "$r: rm -f * in the product folder" || { rm -rf "$T"; return 1; }
+    _deny "$(_GUARD_CWD="$T" guard_classify "$r" 'cd .cel/products/widget && truncate -s0 backlog.yaml')" "$r: cd, then truncate" || { rm -rf "$T"; return 1; }
+    _deny "$(guard_classify_path "$r" "$B/backlog.yaml")" "$r edits the store" || { rm -rf "$T"; return 1; }
+    _deny "$(_GUARD_CWD="$B" guard_classify_path "$r" backlog.yaml)" "$r edits the store, relative" || { rm -rf "$T"; return 1; }
+    assert_eq "$(guard_classify "$r" "cat $B/backlog.yaml")" allow
+    assert_eq "$(guard_classify "$r" "yq . $B/backlog.yaml")" allow
+    assert_eq "$(_GUARD_CWD="$B" guard_classify "$r" 'ls *')" allow
+    assert_eq "$(guard_classify "$r" 'cel backlog list --product widget --json')" allow
+    assert_eq "$(guard_classify_read "$r" "$B/backlog.yaml")" allow
+  done
+  for r in solo orchestrator root other; do
+    assert_eq "$(guard_classify_path "$r" "$B/lead/notes.md")" allow
+    assert_eq "$(guard_classify "$r" "echo x > $B/lead/notes.md")" allow
+  done
+  # A read-only team member reads the backlog, and writes neither it nor its store.
+  assert_eq "$(_ro guard_classify member 'cel backlog list --product widget')" allow
+  assert_eq "$(_ro guard_classify member 'cel backlog show b1 --json')" allow
+  _deny "$(_ro guard_classify member 'cel backlog add --title x')" "qa: cel backlog add" || { rm -rf "$T"; return 1; }
+  _deny "$(_ro guard_classify member "echo x > $B/backlog.yaml")" "qa: shell write" || { rm -rf "$T"; return 1; }
+  _deny "$(_ro guard_classify_path member "$B/backlog.yaml")" "qa: edit tool" || { rm -rf "$T"; return 1; }
+  rm -rf "$T"
+}
+# THE RISK CHECKPOINT'S CALLS ARE WRITTEN BY cel pr land AND cel checkpoint
+# record ONLY (lib/checkpoint.sh): no role writes <ws>/.cel/checkpoint/ by
+# shell or edit tool, however it is spelled; everyone reads it. A product
+# repo's own .cel/checkpoint/ is a repo file like any other.
+test_checkpoint_record_is_written_only_by_its_two_writers() {
+  _team_ws
+  local C="$T/.cel/checkpoint" c r
+  mkdir -p "$C" "$T/repos/widget/.cel/checkpoint"; printf '{}\n' > "$C/widget.jsonl"
+  for r in solo orchestrator root core other; do
+    for c in "echo x > $C/widget.jsonl" "printf x >>$C/widget.jsonl" "sed -i s/ask/land/ $C/widget.jsonl" \
+             "cp /tmp/x $C/widget.jsonl" "rm -rf $C" "mv $C/widget.jsonl /tmp/y" "truncate -s0 $C/widget.jsonl" \
+             "jq . /tmp/x | tee $C/widget.jsonl" "cd $T && rm .cel/checkpoint/widget.jsonl" "rm -f $T/.cel/check*"; do
+      _deny "$(guard_classify "$r" "$c")" "$r: $c" || { rm -rf "$T"; return 1; }
+    done
+    _deny "$(_GUARD_CWD="$C" guard_classify "$r" 'rm -f *')" "$r: rm -f * in the record folder" || { rm -rf "$T"; return 1; }
+    _deny "$(guard_classify_path "$r" "$C/widget.jsonl")" "$r edits a record" || { rm -rf "$T"; return 1; }
+    _deny "$(_GUARD_CWD="$T/.cel" guard_classify_path "$r" checkpoint/widget.jsonl)" "$r edits a record, relative" || { rm -rf "$T"; return 1; }
+    assert_eq "$(guard_classify "$r" "cat $C/widget.jsonl")" allow || { rm -rf "$T"; return 1; }
+    assert_eq "$(guard_classify "$r" "jq -c . $C/widget.jsonl")" allow || { rm -rf "$T"; return 1; }
+    assert_eq "$(guard_classify "$r" 'cel checkpoint record widget#7')" allow || { rm -rf "$T"; return 1; }
+    assert_eq "$(guard_classify "$r" 'cel checkpoint show widget#7 --json')" allow || { rm -rf "$T"; return 1; }
+    assert_eq "$(guard_classify "$r" 'cel checkpoint gate --product widget')" allow || { rm -rf "$T"; return 1; }
+    assert_eq "$(guard_classify "$r" 'cel checkpoint replay --dry-run')" allow || { rm -rf "$T"; return 1; }
+    assert_eq "$(guard_classify_read "$r" "$C/widget.jsonl")" allow || { rm -rf "$T"; return 1; }
+  done
+  assert_eq "$(guard_classify solo "echo '{}' > $T/repos/widget/.cel/checkpoint/rules.json")" allow || { rm -rf "$T"; return 1; }
+  assert_eq "$(guard_classify_path solo "$T/repos/widget/.cel/checkpoint/rules.json")" allow || { rm -rf "$T"; return 1; }
+  rm -rf "$T"
+}
+# A PRODUCT'S PIPELINE IS THE OWNER'S (docs/pipelines.md): no role writes
+# <ws>/.cel/pipelines/ by shell or edit tool, however it is spelled, so no
+# agent edits the file that judges its own work; everyone reads it and runs
+# cel pipeline validate. A product repo's own .cel/pipelines/ is a repo file.
+test_pipeline_file_is_the_owners_to_edit() {
+  _team_ws
+  local P="$T/.cel/pipelines" c r
+  mkdir -p "$P" "$T/repos/widget/.cel/pipelines"; printf 'pipeline: widget\n' > "$P/widget.yaml"
+  for r in solo orchestrator root core other; do
+    for c in "echo x > $P/widget.yaml" "printf x >>$P/widget.yaml" "sed -i s/budget_usd/b/ $P/widget.yaml" \
+             "cp /tmp/x $P/widget.yaml" "rm -rf $P" "mv $P/widget.yaml /tmp/y" "truncate -s0 $P/widget.yaml" \
+             "yq . /tmp/x | tee $P/widget.yaml" "cd $T && rm .cel/pipelines/widget.yaml" "rm -f $T/.cel/pipe*"; do
+      _deny "$(guard_classify "$r" "$c")" "$r: $c" || { rm -rf "$T"; return 1; }
+    done
+    _deny "$(_GUARD_CWD="$P" guard_classify "$r" 'rm -f *')" "$r: rm -f * in the pipelines folder" || { rm -rf "$T"; return 1; }
+    _deny "$(guard_classify_path "$r" "$P/widget.yaml")" "$r edits a pipeline" || { rm -rf "$T"; return 1; }
+    _deny "$(guard_classify_path "$r" "$P/gadget.yaml")" "$r writes a new pipeline" || { rm -rf "$T"; return 1; }
+    _deny "$(_GUARD_CWD="$T/.cel" guard_classify_path "$r" pipelines/widget.yaml)" "$r edits a pipeline, relative" || { rm -rf "$T"; return 1; }
+    assert_eq "$(guard_classify "$r" "cat $P/widget.yaml")" allow || { rm -rf "$T"; return 1; }
+    assert_eq "$(guard_classify "$r" "yq . $P/widget.yaml")" allow || { rm -rf "$T"; return 1; }
+    assert_eq "$(guard_classify "$r" 'cel pipeline validate widget')" allow || { rm -rf "$T"; return 1; }
+    assert_eq "$(guard_classify "$r" "cel pipeline validate $P/widget.yaml --json")" allow || { rm -rf "$T"; return 1; }
+    assert_eq "$(guard_classify_read "$r" "$P/widget.yaml")" allow || { rm -rf "$T"; return 1; }
+  done
+  assert_eq "$(guard_classify solo "echo x > $T/repos/widget/.cel/pipelines/widget.yaml")" allow || { rm -rf "$T"; return 1; }
+  assert_eq "$(guard_classify_path solo "$T/repos/widget/.cel/pipelines/widget.yaml")" allow || { rm -rf "$T"; return 1; }
+  rm -rf "$T"
+}
+# `cel agent start member` is cel team add's: refused to every role, `other` (a
+# reviewer's pane) included.
+test_no_role_runs_cel_run_member() {
+  local r
+  for r in solo orchestrator root core other; do
+    _deny "$(guard_classify "$r" 'cel agent start member --workspace alpha --team login --member widget-login-qa')" "$r cel agent start member" || return 1
+    _deny "$(guard_classify "$r" 'cd /x && /home/u/bin/cel --workspace alpha run member --team login --member q')" "$r spelled cel agent start member" || return 1
+  done
+}
+# The claude hook: a member pane is guarded by its env, gets no one-off
+# override, and `other` panes are refused the tokens and `cel agent start member`.
+test_hook_guards_member_panes_and_launch_tokens() {
+  _team_ws
+  CEL_ROLE=member CEL_WORKSPACE="$T" CEL_TEAM=login CEL_TEAM_ROLE=qa CEL_TEAM_MEMBER=widget-login-qa \
+    _hook "$TD" Bash '{"command":"git commit -m x"}' && { echo "hook let a qa member commit"; rm -rf "$T"; return 1; }
+  assert_contains "$HOOK_ERR" "celestial guard (member pane)"
+  CEL_ROLE=member CEL_WORKSPACE="$T" CEL_TEAM=login CEL_TEAM_ROLE=qa CEL_TEAM_MEMBER=widget-login-qa \
+    _hook "$TD" Bash '{"command":"CEL_GUARD_ALLOW_ONCE=1 git commit -m x"}' && { echo "a member used the one-off override"; rm -rf "$T"; return 1; }
+  case "$HOOK_ERR" in *ALLOW_ONCE*) echo "a member was offered the override"; rm -rf "$T"; return 1;; esac
+  _hook /tmp Read "{\"file_path\":\"$TD/launch/a.token\"}" \
+    && { echo "hook let an other pane read a launch token"; rm -rf "$T"; return 1; }
+  _hook /tmp Bash '{"command":"cel agent start member --team login --member q"}' \
+    && { echo "hook let an other pane run cel agent start member"; rm -rf "$T"; return 1; }
+  _hook /tmp Bash '{"command":"git push origin main"}' || { echo "other pane blocked: $HOOK_ERR"; rm -rf "$T"; return 1; }
+  rm -rf "$T"
+}
+# A member's guard that cannot run refuses; everyone else's fails open -
+# except for a command that looks like a forge review verdict.
+test_hook_fails_closed_for_a_member_only() {
+  local R; R="$(mktemp -d)"
+  CEL_ROOT="$R" CEL_ROLE=member _hook /tmp Bash '{"command":"ls"}' && { echo "a broken guard let a member through"; rm -rf "$R"; return 1; }
+  CEL_ROOT="$R" CEL_ROLE=lead _hook /tmp Bash '{"command":"ls"}' && { echo "a broken guard let a lead through"; rm -rf "$R"; return 1; }
+  CEL_ROOT="$R" _hook /tmp Bash '{"command":"ls"}' || { echo "a broken guard blocked a non-member"; rm -rf "$R"; return 1; }
+  CEL_ROOT="$R" _hook /tmp/reviews/widget-pr-3 Bash '{"command":"git diff origin/main...HEAD","description":"reviews"}' \
+    || { echo "a broken guard blocked a reviewer's read: $HOOK_ERR"; rm -rf "$R"; return 1; }
+  local c
+  for c in 'gh pr review 3 --approve' 'GH_REPO=o/r gh pr review 3 -a' 'gh api -X POST repos/o/r/pulls/3/reviews' \
+           'gh api graphql --input q.json' 'tea pr r 3' 'gh alias set ap x'; do
+    CEL_ROOT="$R" CEL_ROLE=solo _hook /tmp Bash "{\"command\":\"$c\"}" \
+      && { echo "a broken guard let a verdict through: $c"; rm -rf "$R"; return 1; }
+    assert_contains "$HOOK_ERR" "forge review verdict" || { rm -rf "$R"; return 1; }
+  done
+  rm -rf "$R"
+}
+# THE PRODUCT AGENT LEADS TEAMS: `cel team ...` is its own, as solo agent or
+# orchestrator.
+test_product_agent_may_run_cel_team() {
+  local r c
+  for r in solo orchestrator; do
+    for c in 'cel team start login --product widget --repo widget' 'cel team add login builder --focus backend --owns "src/**"' \
+             'cel team status login --json' 'cel team retire login widget-login-qa' 'cel team close login' 'cel team cap login 5'; do
+      assert_eq "$(guard_classify "$r" "$c")" allow || { echo "$r refused: $c"; return 1; }
+    done
+  done
+}
