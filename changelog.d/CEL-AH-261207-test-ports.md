@@ -1,0 +1,2 @@
+### Fixed
+- Parallel test files no longer land on each other's servers. No test picks a port by binding port 0 and closing it: a server the test starts binds port 0 and reports the port it got (the dashboard and pages servers accept port 0 and name the real port in their listening line), and a server something else starts on a named port gets one from `tests/lib/ports.sh`'s `port_reserve` - below the kernel's ephemeral range and locked for the test's life.

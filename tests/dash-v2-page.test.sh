@@ -4,8 +4,7 @@
 # tests/fixtures/dash-v2 by the browser driver (tests/lib/dash-v2-browser.mjs)
 # and recorded, so nothing here reaches a real inbox or decision.
 source "$CEL_ROOT/lib/common.sh"
-
-_vp_port() { python3 -c 'import socket;s=socket.socket();s.bind(("127.0.0.1",0));print(s.getsockname()[1]);s.close()'; }
+source "$CEL_ROOT/tests/lib/dash-boot.sh"
 
 _vp_boot() {
   # found under the real HOME, before the fixture replaces it
@@ -25,17 +24,16 @@ EOF
   printf 'workspaces:\n  alpha: {path: "%s/alpha"}\n' "$T" > "$T/registry.yaml"
   printf 'name: alpha\n' > "$T/alpha/workspace.yaml"
   export HOME="$T/home" CEL_REGISTRY="$T/registry.yaml" CEL_INBOX_DIR="$T/inbox"
-  DASH_PORT="$(_vp_port)"
-  CEL_DASH_CONFIG="{\"name\":\"alpha\",\"wsdir\":\"$T/alpha\",\"host\":\"127.0.0.1\",\"port\":$DASH_PORT,\"repos\":[],\"services\":[]}" \
-    CEL_DASH_CEL="$T/bin/cel" PATH="$T/bin:$PATH" node "$CEL_ROOT/tools/dash/server.mjs" >"$T/dash.log" 2>&1 &
-  DASH_PID=$!
   trap '_vp_down' EXIT
+  CEL_DASH_CEL="$T/bin/cel" _dash_launch "$T/dash.log" \
+    "{\"name\":\"alpha\",\"wsdir\":\"$T/alpha\",\"host\":\"127.0.0.1\",\"port\":0,\"repos\":[],\"services\":[]}" \
+    "$T/bin:$PATH" || return 1
   local i; for i in $(seq 1 30); do
     curl -sf -m 1 -o /dev/null "http://127.0.0.1:$DASH_PORT/api/session" && break; sleep 0.3
   done
 }
 _vp_down() {
-  if [ -n "${DASH_PID:-}" ]; then kill "$DASH_PID" 2>/dev/null || true; wait "$DASH_PID" 2>/dev/null || true; fi
+  _dash_stop_group "${DASH_PID:-}"
   DASH_PID=""; if [ -n "${T:-}" ]; then rm -rf "$T"; fi; T=""; trap - EXIT
 }
 # run one scenario; a missing browser fails in CI and says so loudly elsewhere

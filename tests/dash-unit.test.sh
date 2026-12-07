@@ -6,13 +6,13 @@
 # touched.
 source "$CEL_ROOT/lib/common.sh"
 source "$CEL_ROOT/lib/dash.sh"
-
-_du_port() { python3 -c 'import socket;s=socket.socket();s.bind(("127.0.0.1",0));print(s.getsockname()[1]);s.close()'; }
+source "$CEL_ROOT/tests/lib/ports.sh"
 
 _du_setup() {
   T="$(mktemp -d)"
   mkdir -p "$T/bin" "$T/units" "$T/logs" "$T/root/bin"
-  PORT="$(_du_port)"
+  # the unit's port is named before its server starts: a reserved one
+  port_reserve PORT || return 1
   # the forked path would run this; if it ever does, the test sees it
   printf '#!/usr/bin/env bash\necho forked >>"%s/forked"\n' "$T" >"$T/root/bin/cel"
   chmod +x "$T/root/bin/cel"

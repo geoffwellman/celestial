@@ -2,6 +2,7 @@
 source "$CEL_ROOT/lib/common.sh"
 source "$CEL_ROOT/lib/steward.sh"
 source "$CEL_ROOT/tests/lib/rt-fixture.sh"
+source "$CEL_ROOT/tests/lib/ports.sh"
 rt_fixture_install  # `cel inbox` is the Rust runtime (lib/rt.sh)
 
 # The dedup window is what separates a reminder from spam: first call for a
@@ -434,7 +435,8 @@ _svc_steward_fixture() { # [restart-policy]
   export CEL_SERVICES_STATE="$T/services-state"
   export PATH="$T/bin:$PATH"
   printf 'workspaces:\n  alpha: {path: "%s/alpha"}\n' "$T" > "$CEL_REGISTRY"
-  SVC_PORT="$(python3 -c 'import socket;s=socket.socket();s.bind(("127.0.0.1",0));print(s.getsockname()[1]);s.close()')"
+  # declared down first, then started on that port: a reserved one
+  port_reserve SVC_PORT || return 1
   printf 'name: alpha\nservices:\n  - {name: builder, url: "http://127.0.0.1:%s", health: "/", cmd: "python3 -m http.server %s", cwd: "%s/alpha"%s}\n' \
     "$SVC_PORT" "$SVC_PORT" "$T" "${1:+, restart: $1}" > "$T/alpha/workspace.yaml"
   cat >"$T/bin/herdr" <<EOF

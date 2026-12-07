@@ -6,8 +6,7 @@ source "$CEL_ROOT/lib/common.sh"
 source "$CEL_ROOT/lib/dash.sh"
 source "$CEL_ROOT/tests/lib/rt-fixture.sh"
 rt_fixture_install  # the steward's servers step is the Rust runtime
-
-_do_port() { python3 -c 'import socket;s=socket.socket();s.bind(("127.0.0.1",0));print(s.getsockname()[1]);s.close()'; }
+source "$CEL_ROOT/tests/lib/ports.sh"
 
 # Two workspaces, each still carrying the port its old per-workspace server
 # held; the box config names the dashboard's port.
@@ -24,7 +23,8 @@ printf '[]'
 EOF
   printf '#!/usr/bin/env bash\nexit 1\n' >"$T/bin/tailscale"
   chmod +x "$T/bin/herdr" "$T/bin/gh" "$T/bin/tailscale"
-  PA="$(_do_port)"; PB="$(_do_port)"
+  # `cel dash` starts the server on the port its config names: reserved ones
+  port_reserve PA || return 1; port_reserve PB || return 1
   export CEL_REGISTRY="$T/registry.yaml" CEL_INBOX_DIR="$T/inbox" CEL_DASH_LOG_DIR="$T/logs" \
     CEL_CONFIG_FILE="$T/config.yaml" PATH="$T/bin:$PATH"
   printf 'dash:\n  host: 127.0.0.1\n  port: %s\n' "$PA" >"$CEL_CONFIG_FILE"

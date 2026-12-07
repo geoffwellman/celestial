@@ -6,6 +6,7 @@ source "$CEL_ROOT/lib/common.sh"
 source "$CEL_ROOT/lib/preview.sh"
 source "$CEL_ROOT/tests/lib/rt-fixture.sh"
 rt_fixture_install  # the steward's preview sweep is the Rust runtime
+source "$CEL_ROOT/tests/lib/ports.sh"
 
 # THE SWEEP IS NATIVE (rust/crates/cel-steward/src/steps/servers.rs): `cel
 # steward --step preview_sweep` with this test's environment; bash functions
@@ -103,13 +104,12 @@ test_preview_on_the_tailnet_also_prints_localhost_and_forwards_it() {
   _pv_down
 }
 
-# the forwarder itself, against 127.0.0.2 standing in for the tailnet address
-_pv_free_port() { node -e 'const s=require("net").createServer().listen(0,"127.0.0.1",()=>{console.log(s.address().port);s.close()})'; }
-
+# the forwarder itself, against 127.0.0.2 standing in for the tailnet address;
+# it listens on 127.0.0.1 at the app's own port, so that port is a reserved one
 test_preview_forward_exits_visibly_when_the_app_never_answers() {
   command -v node >/dev/null || return 0
   local port err rc=0
-  port="$(_pv_free_port)"
+  port_reserve port || return 1
   err="$(CEL_PREVIEW_FORWARD_TRIES=3 CEL_PREVIEW_FORWARD_DELAY_MS=20 \
     timeout 5 node "$CEL_ROOT/tools/preview/forward.mjs" "$port" 127.0.0.2 2>&1 >/dev/null)" || rc=$?
   # 124 would mean it took 127.0.0.1 anyway and sat there forwarding to nothing
@@ -119,13 +119,14 @@ test_preview_forward_exits_visibly_when_the_app_never_answers() {
 
 test_preview_forward_relays_once_the_app_answers() {
   command -v node >/dev/null || return 0
-  local out
-  out="$(FWD="$CEL_ROOT/tools/preview/forward.mjs" timeout 10 node -e '
+  local out port
+  port_reserve port || return 1
+  out="$(PORT="$port" FWD="$CEL_ROOT/tools/preview/forward.mjs" timeout 10 node -e '
 const net = require("net"), { spawn } = require("child_process");
 // the readiness probe of the forwarder connects and drops at once, resetting a
 // socket this side already wrote to - that reset is expected, not a failure
-const up = net.createServer((c) => { c.on("error", () => {}); c.end("hello"); }).listen(0, "127.0.0.2", () => {
-  const port = up.address().port;
+const port = Number(process.env.PORT);
+const up = net.createServer((c) => { c.on("error", () => {}); c.end("hello"); }).listen(port, "127.0.0.2", () => {
   // The forwarder must not inherit stdout: an orphan would hold the $(...)
   // pipe open past `timeout` and turn a 10 s failure into the 120 s test limit.
   const f = spawn(process.execPath, [process.env.FWD, String(port), "127.0.0.2"], { env: { ...process.env, CEL_PREVIEW_FORWARD_DELAY_MS: "20" }, stdio: ["ignore", "ignore", "inherit"] });

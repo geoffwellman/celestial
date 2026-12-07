@@ -60,8 +60,10 @@ check() { # <label> <bool-cmd...>
   local label="$1"; shift
   if "$@" >/dev/null; then echo "  ok   $label"; else echo "  FAIL $label"; FAIL=1; fi
 }
-free_port() { python3 -c 'import socket;s=socket.socket();s.bind(("127.0.0.1",0));print(s.getsockname()[1])'; }
-PORT="$(free_port)"; UP_P="$(free_port)"; UP_A="$(free_port)"; UP_B="$(free_port)"
+# the gateway and its upstreams listen on ports named in config, restarted
+# between phases: reserved ones (tests/lib/ports.sh), held until this exits
+source "$CEL_ROOT/tests/lib/ports.sh"
+port_reserve PORT; port_reserve UP_P; port_reserve UP_A; port_reserve UP_B
 LOG="$W/up.log"; : >"$LOG"
 
 cel_config_set gateway port "$PORT"

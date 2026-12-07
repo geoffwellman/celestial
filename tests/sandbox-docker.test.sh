@@ -15,6 +15,7 @@
 source "$CEL_ROOT/lib/common.sh"
 source "$CEL_ROOT/tests/lib/rt-fixture.sh"
 source "$CEL_ROOT/tests/lib/sandbox-image.sh"
+source "$CEL_ROOT/tests/lib/ports.sh"
 
 _dk_kept() { # <image> -> 0 when it carries cel.keep
   [ -n "$(docker image inspect -f '{{index .Config.Labels "cel.keep"}}' "$1" 2>/dev/null)" ]
@@ -170,7 +171,7 @@ s.serve_forever()
 PY
     gw=$!
     for i in $(seq 1 50); do [ -s "$T/gport" ] && break; sleep 0.1; done
-    pport="$(python3 -c 'import socket; s=socket.socket(); s.bind(("127.0.0.1",0)); print(s.getsockname()[1])')"
+    port_reserve pport || exit 1
     CEL_GATEWAY_KEY=gw-secret CEL_SANDBOX_GATEWAY="http://127.0.0.1:$(cat "$T/gport")" CEL_SANDBOX_PROXY_ADDR="127.0.0.1:$pport" \
       "$XDG_DATA_HOME/cel/bin/current/cel" sandbox-proxy 2>"$T/proxy.log" &
     proxy=$!
