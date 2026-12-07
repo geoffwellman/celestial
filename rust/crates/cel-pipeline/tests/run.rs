@@ -86,11 +86,16 @@ fn returned(step: &str, h: Value) -> Event {
     }
 }
 
+/// A move; by a rule, named by its `if` (the only rule here is review's
+/// next[0]).
 fn moved(to: &str, rule: Option<usize>) -> Event {
     Event::Moved {
         to: to.into(),
         rule,
+        cond: rule.map(|_| "verdict=changes".into()),
         reason: None,
+        limit: None,
+        then: None,
     }
 }
 
@@ -317,7 +322,10 @@ fn moved_for(to: &str, reason: &str) -> Event {
     Event::Moved {
         to: to.into(),
         rule: None,
+        cond: None,
         reason: Some(reason.into()),
+        limit: None,
+        then: None,
     }
 }
 
@@ -325,6 +333,8 @@ fn decided(to: &str) -> Event {
     Event::Decided {
         to: to.into(),
         note: Some("go on".into()),
+        card: Some("card-1".into()),
+        via: Some("shell".into()),
     }
 }
 
@@ -441,14 +451,14 @@ fn a_failed_step_moves_the_run_only_to_its_unmatched() {
 }
 
 #[test]
-fn a_run_leaves_ask_or_park_only_where_the_owners_decision_sends_it() {
+fn only_the_engine_moves_a_waiting_run_and_a_waiting_run_records_no_new_cost() {
     let ws = Ws::new("decide");
     let run = at_review(&ws.0, "changes");
     refused_by(
         &run,
         "owner",
         decided("implement"),
-        "the run is at review: the owner decides where a run goes while it waits on the owner's card (ask) or is parked (park)",
+        "the owner's decision is the run engine's to write",
     );
     run.append(
         "steward",
@@ -456,49 +466,72 @@ fn a_run_leaves_ask_or_park_only_where_the_owners_decision_sends_it() {
     )
     .unwrap();
     let r = |by, ev, needle| refused_by(&run, by, ev, needle);
+    // through Run::update, no one moves a waiting run or decides for it
     r(
         "steward",
         moved("implement", None),
-        "the run is parked with the product agent: it moves on only where the owner's decision (a decided event) sends it, and the owner has not decided",
-    );
-    r(
-        "steward",
-        moved("implement", Some(0)),
-        "the run is at park, which has no next rules",
-    );
-    r(
-        "steward",
-        decided("implement"),
-        "a decision is the owner's: it is written by owner, not steward",
+        "a move out of ask or park is the run engine's to write",
     );
     r(
         "owner",
-        decided("ask"),
-        "a decision sends the run to a step or done, not ask",
+        decided("implement"),
+        "the owner's decision is the run engine's to write",
     );
-    r("owner", decided("nowhere"), "\"nowhere\" is not a step");
-    run.append("owner", &decided("land")).unwrap();
-    // a later decision, before the move, replaces it
-    run.append("owner", &decided("implement")).unwrap();
     r(
         "steward",
-        moved("land", None),
-        "the owner decided implement, not land",
+        Event::Truncated { bytes: 3 },
+        "cel writes truncated itself",
     );
-    run.append("steward", &moved("implement", None)).unwrap();
-    // the decision is spent by the move it made
-    drive(&run, &[started("implement")]);
+    // a waiting run spends nothing and is judged on nothing new
+    r(
+        "steward",
+        cost(Some("review"), 1.0),
+        "the run is parked with the product agent: no cost is recorded while it waits; a bill for a step's round that has already ended is a late_cost",
+    );
+    r(
+        "reviewer",
+        Event::Verdict {
+            step: "review".into(),
+            verdict: "approved".into(),
+            head: None,
+            note: None,
+        },
+        "no verdict is recorded while it waits",
+    );
+    // a late bill for a round that ended is kept, and moves nothing
+    let late = |step: &str| Event::LateCost {
+        step: step.into(),
+        usd: 0.4,
+        note: Some("the review's tokens, billed late".into()),
+    };
+    r(
+        "steward",
+        late("land"),
+        "land has not run: a late_cost is a bill for a round that ended",
+    );
+    run.append("steward", &late("review")).unwrap();
     let st = run.state().unwrap();
-    assert!(st.problems.is_empty(), "{:?}", st.problems);
-    assert_eq!(st.at, Position::Step(1));
-    assert_eq!(st.decisions.len(), 2);
-    assert_eq!(st.decisions[1].taken_at, Position::Park);
-    assert_eq!(st.decisions[1].to, Position::Step(1));
-    let j = st.to_json();
-    assert_eq!(j["decisions"][1]["to"], "implement");
-    assert_eq!(
-        j["moves"].as_array().unwrap().last().unwrap()["from"],
-        "park"
+    assert_eq!(st.status(), "parked");
+    assert_eq!(st.cost_usd(), 0.4);
+    assert!(st.costs[0].late);
+    assert_eq!(st.to_json()["costs"][0]["late"], true);
+
+    // a decision written by hand, not answering the card the run waits
+    // on, is a problem, and the run does not move
+    let st = run.state().unwrap();
+    raw(
+        &run,
+        json!({"seq": st.last_seq + 1, "at": st.updated_at, "by": "owner", "event": "decided",
+               "to": "implement", "card": "card-9", "via": "shell"}),
+    );
+    let st = run.state().unwrap();
+    assert_eq!(st.at, Position::Park);
+    assert!(
+        st.problems[0].contains(
+            "waits on no card: a decision is the owner's answer on the card the run waits on"
+        ),
+        "{:?}",
+        st.problems
     );
 }
 
@@ -538,9 +571,19 @@ fn a_line_whose_seq_is_not_the_next_is_a_problem_and_is_not_applied() {
     // only seq 3, the next event, is applied
     assert_eq!(st.cost_usd(), 8.0);
     assert_eq!((st.events, st.last_seq), (3, 3));
-    // and the next write follows the last event applied
-    assert_eq!(run.append("steward", &cost(None, 0.5)).unwrap(), 4);
-    assert_eq!(run.state().unwrap().cost_usd(), 8.5);
+    // and the run is halted: nothing more is written to it
+    let before = std::fs::read(run.events_path()).unwrap();
+    match run.append("steward", &cost(None, 0.5)) {
+        Err(RunError::Halted(why)) => assert!(
+            why.contains(
+                "is halted: its record has 3 problems (line 3 (seq 2): its seq should be 3"
+            ),
+            "{why}"
+        ),
+        other => panic!("not refused: {other:?}"),
+    }
+    assert_eq!(std::fs::read(run.events_path()).unwrap(), before);
+    assert_eq!(run.state().unwrap().status(), "halted");
 }
 
 #[test]
@@ -558,13 +601,19 @@ fn a_line_whose_at_goes_back_is_a_problem_and_is_not_applied() {
         st.problems
     );
     assert_eq!(st.cost_usd(), 0.0);
-    // a writer's own times never go back
-    raw(&run, raw_cost(2, "2099-01-01T00:00:00+00:00", 1.0));
-    run.append("steward", &cost(None, 2.0)).unwrap();
+    assert!(matches!(
+        run.append("steward", &cost(None, 2.0)),
+        Err(RunError::Halted(_))
+    ));
+
+    // a writer's own times never go back: a clock behind the log's last
+    // event writes that event's time
+    let run = new_run(&ws.0);
+    let created = run.state().unwrap().created_at;
+    run.append_at("steward", 0, &cost(None, 2.0)).unwrap();
     let st = run.state().unwrap();
-    assert_eq!(st.cost_usd(), 3.0);
-    assert_eq!(st.updated_at, "2099-01-01T00:00:00+00:00");
-    assert_eq!(st.problems.len(), 1, "{:?}", st.problems);
+    assert_eq!(st.costs[0].at, created);
+    assert!(st.problems.is_empty(), "{:?}", st.problems);
 }
 
 #[test]
@@ -718,7 +767,7 @@ fn a_run_is_created_only_against_a_valid_pipeline_by_who_may_start_it() {
 }
 
 #[test]
-fn a_line_torn_by_a_crash_is_left_out_and_the_next_append_starts_whole() {
+fn a_last_line_torn_by_a_crash_is_dropped_and_said_elsewhere_it_halts_the_run() {
     let ws = Ws::new("torn");
     let run = new_run(&ws.0);
     let mut f = std::fs::OpenOptions::new()
@@ -726,13 +775,59 @@ fn a_line_torn_by_a_crash_is_left_out_and_the_next_append_starts_whole() {
         .open(run.events_path())
         .unwrap();
     std::io::Write::write_all(&mut f, br#"{"seq":2,"at":"2026-12-0"#).unwrap();
-    // a line still being written is not a problem yet
+    // read without the lock, a line still being written is not a problem
     assert!(run.state().unwrap().problems.is_empty());
+    // under the lock no writer is halfway through a line: it is a crash's,
+    // and with every line before it whole it is dropped, and said
     run.append("steward", &started("intake")).unwrap();
+    let text = std::fs::read_to_string(run.events_path()).unwrap();
+    let lines: Vec<Value> = text
+        .lines()
+        .map(|l| serde_json::from_str(l).unwrap())
+        .collect();
+    assert_eq!(lines.len(), 3, "{text}");
+    assert_eq!(
+        (
+            lines[1]["event"].as_str(),
+            lines[1]["by"].as_str(),
+            lines[1]["bytes"].as_u64()
+        ),
+        (Some("truncated"), Some("cel"), Some(24))
+    );
+    assert_eq!(
+        (lines[2]["seq"].as_u64(), lines[2]["event"].as_str()),
+        (Some(3), Some("step_started"))
+    );
     let st = run.state().unwrap();
+    assert!(st.problems.is_empty(), "{:?}", st.problems);
     assert_eq!(st.steps[0].status, StepStatus::Running);
-    assert_eq!(st.problems.len(), 1, "{:?}", st.problems);
-    assert!(st.problems[0].starts_with("line 2: not JSON"));
+
+    // a torn last line after another problem is not dropped: the run halts
+    let run = new_run(&ws.0);
+    let at = run.state().unwrap().created_at;
+    raw(&run, raw_cost(5, &at, 1.0));
+    let mut f = std::fs::OpenOptions::new()
+        .append(true)
+        .open(run.events_path())
+        .unwrap();
+    std::io::Write::write_all(&mut f, br#"{"seq":2,"at":"2026-12-0"#).unwrap();
+    let before = std::fs::read(run.events_path()).unwrap();
+    match run.append("steward", &started("intake")) {
+        Err(RunError::Halted(why)) => assert!(why.contains("its record has 2 problems"), "{why}"),
+        other => panic!("not refused: {other:?}"),
+    }
+    assert_eq!(std::fs::read(run.events_path()).unwrap(), before);
+
+    // a whole last line that only lacks its newline is applied, and the
+    // next write starts a line of its own
+    let run = new_run(&ws.0);
+    run.append("steward", &started("intake")).unwrap();
+    let log = std::fs::read(run.events_path()).unwrap();
+    std::fs::write(run.events_path(), &log[..log.len() - 1]).unwrap();
+    run.append("steward", &cost(Some("intake"), 1.0)).unwrap();
+    let st = run.state().unwrap();
+    assert!(st.problems.is_empty(), "{:?}", st.problems);
+    assert_eq!((st.events, st.cost_usd()), (3, 1.0));
 }
 
 /// A writer, as its own process: appends `CEL_RUN_TEST_COUNT` costs to the

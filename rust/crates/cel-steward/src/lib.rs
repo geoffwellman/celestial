@@ -208,6 +208,9 @@ pub const STEPS: &[Step] = &[
         b("checkpoint_labels", "_steward_checkpoint_labels"),
         Gate::Every(Some(("CEL_STEWARD_CHECKPOINT_LABELS_SECS", "3600"))),
     ),
+    // pipeline runs: moved by their rules, parked at their limits, halted
+    // when their record has problems - each as one card (cel pipeline tick)
+    b("pipeline_runs", "_steward_pipeline_runs"),
     // Once a day: is the plane itself behind its latest release?
     gated(
         b("update_check", "_steward_update_check"),

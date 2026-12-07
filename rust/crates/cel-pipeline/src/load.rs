@@ -11,19 +11,32 @@ use serde_json::Value;
 /// `bash -c <script> cel-pipeline <CEL_ROOT> <args...>`: stdout, or the
 /// first lines of what it said when it failed.
 fn bash(script: &str, args: &[&str]) -> Result<String, String> {
+    bash_in(None, &[], script, args)
+}
+
+/// [`bash`] in the folder `dir` (else this one), with `env` set.
+pub(crate) fn bash_in(
+    dir: Option<&Path>,
+    env: &[(&str, &str)],
+    script: &str,
+    args: &[&str],
+) -> Result<String, String> {
     let root = std::env::var("CEL_ROOT")
         .ok()
         .filter(|r| !r.is_empty())
         .ok_or("CEL_ROOT is not set: run it as cel pipeline")?;
-    let out = Command::new("bash")
-        .arg("-c")
+    let mut cmd = Command::new("bash");
+    cmd.arg("-c")
         .arg(script)
         .arg("cel-pipeline")
         .arg(&root)
         .args(args)
-        .stdin(Stdio::null())
-        .output()
-        .map_err(|e| format!("cannot run bash: {e}"))?;
+        .envs(env.iter().copied())
+        .stdin(Stdio::null());
+    if let Some(d) = dir {
+        cmd.current_dir(d);
+    }
+    let out = cmd.output().map_err(|e| format!("cannot run bash: {e}"))?;
     let text = |b: &[u8]| String::from_utf8_lossy(b).trim_end().to_string();
     if out.status.success() {
         Ok(text(&out.stdout))

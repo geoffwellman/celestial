@@ -30,6 +30,7 @@ fn steps_run_in_the_bash_ticks_order() {
             "mail_sweep",
             "page_feedback",
             "checkpoint_labels",
+            "pipeline_runs",
             "update_check",
             "ready_tickets",
             "quota",

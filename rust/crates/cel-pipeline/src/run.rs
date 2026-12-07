@@ -18,9 +18,15 @@
 //! state the other has moved on; writers on two runs never wait for each
 //! other.
 //!
-//! Nothing creates or moves runs yet: the run engine (the steward, later P5
-//! work) is to call [`Run::create`], [`Run::update`] and [`Run::state`].
+//! The run engine ([`crate::engine`], run by the steward) moves runs by
+//! their pipeline's rules and parks them at its limits through
+//! [`Run::update`]; what a write checks here is what the engine may do.
+//!
+//! A HALTED RUN IS NOT WRITTEN TO. A run whose log has a problem - a line
+//! that is not its next event - or that waits on the owner's card about one
+//! (its `halt.json`, beside the log) refuses every append ([`RunError::Halted`]).
 
+use std::collections::BTreeMap;
 use std::fmt;
 use std::fs::{self, OpenOptions};
 use std::io::{self, Read, Write};
@@ -36,6 +42,10 @@ use crate::ty::{is_word, Ty, NAMED};
 
 /// The log's file name, in the run's folder.
 pub const EVENTS: &str = "events.jsonl";
+
+/// The halt marker's file name, in the run's folder: the owner's card about
+/// a record with problems ([`Halt`]).
+pub const HALT: &str = "halt.json";
 
 /// How long a writer waits for another writer on the same run.
 const LOCK_WAIT: Duration = Duration::from_secs(30);
@@ -69,6 +79,9 @@ pub enum RunError {
     Unreadable(String),
     /// Another writer held the run's lock for the whole wait.
     Busy(String),
+    /// The run is halted: its record has problems, or it waits on the
+    /// owner's card about them. Nothing was written.
+    Halted(String),
     Io(String),
 }
 
@@ -82,6 +95,7 @@ impl fmt::Display for RunError {
             RunError::Refused(s)
             | RunError::Unreadable(s)
             | RunError::Busy(s)
+            | RunError::Halted(s)
             | RunError::Io(s) => f.write_str(s),
         }
     }
@@ -95,7 +109,7 @@ fn io_err(what: &str, path: &Path, e: &io::Error) -> RunError {
 
 /// What a writer appends to a run. The log holds each as one line, its
 /// `event` field naming it: `step_started`, `step_returned`, `step_failed`,
-/// `step_skipped`, `verdict`, `cost`, `moved` and `decided`.
+/// `step_skipped`, `verdict`, `cost`, `moved`, `decided` and `card`.
 #[derive(Clone, Debug, PartialEq)]
 pub enum Event {
     /// The step the run is at starts a round.
@@ -129,28 +143,65 @@ pub enum Event {
     /// decision card), `park` (parked with the product agent) or `done`.
     ///
     /// From a step that returned, `rule` is the index of the first of its
-    /// `next` rules that holds for what it returned, and the run goes where
-    /// that rule says. With none that holds, the run goes on to the next
-    /// step in file order (or `done` after the last), with no `rule`.
-    /// From a skipped step, it goes on to the next step the same way. From
-    /// a failed step, it goes to the step's `unmatched` (`park` or `ask`),
-    /// with no `rule`. Apart from those, the engine may move the run from a
-    /// step that returned or was skipped to `ask` or `park` for its own
-    /// reason (a limit), said in `reason`, with no `rule`.
+    /// `next` rules that holds for what it returned, `cond` that rule's `if`
+    /// as the pipeline says it (a move by a rule names it), and the run goes
+    /// where that rule says - unless it is a back-edge whose limit is used
+    /// up. With none that holds, the run goes on to the next step in file
+    /// order (or `done` after the last), with no `rule`. From a skipped
+    /// step, it goes on to the next step the same way. From a failed step,
+    /// it goes to the step's `unmatched` (`park` or `ask`), with no `rule`.
+    /// A move to a step is refused while the run is at its budget or its
+    /// active-time cap. Apart from those, the engine may move the run from a
+    /// step that is not running to `ask` or `park` for its own reason, said
+    /// in `reason`, with no `rule`; when that reason is a reached limit,
+    /// `limit` names it as the pipeline file does (`limits.budget_usd`,
+    /// `steps.implement.max_rounds`, ...) and `then` says where the run was
+    /// going, and the move goes to `ask`.
     ///
     /// From `ask` or `park` the run moves only where the owner's decision
     /// taken since it got there ([`Event::Decided`]) sends it.
     Moved {
         to: String,
         rule: Option<usize>,
+        cond: Option<String>,
         reason: Option<String>,
+        limit: Option<String>,
+        then: Option<String>,
     },
-    /// The owner's decision on a run that waits on the owner's card (`ask`)
-    /// or is parked (`park`): where it goes next, a step (by its id) or
-    /// `done`. Written by `owner`. The run then moves there with a `moved`;
-    /// a later decision, before that move, replaces it.
-    Decided { to: String, note: Option<String> },
+    /// The owner's answer on the card a run waits on at `ask`: where it
+    /// goes next, a step (by its id) or `done`. Written by `owner`, and
+    /// only by the run engine, from his answer: it names the card it
+    /// answers (the one the run waits on) and how he gave it (`via`, a
+    /// person's way: [`PERSON_VIAS`]). The run then moves there with a
+    /// `moved`; a later decision, before that move, replaces it.
+    Decided {
+        to: String,
+        note: Option<String>,
+        card: Option<String>,
+        via: Option<String>,
+    },
+    /// The owner's decision card filed for a run waiting at `ask`, by its
+    /// id (`cel decide`'s). The latest one filed since the run got there is
+    /// the one the run waits on.
+    Card { card: String },
+    /// A bill for a step's round that has already ended, arriving while
+    /// the run waits (`ask`, `park`) or is done: it counts toward the
+    /// run's cost and never moves the run.
+    LateCost {
+        step: String,
+        usd: f64,
+        note: Option<String>,
+    },
+    /// The log's last line was torn by a crash, every line before it
+    /// whole: cel dropped those `bytes` and wrote this in their place.
+    /// Written by cel itself, never by a caller.
+    Truncated { bytes: u64 },
 }
+
+/// How an answer reaches a card when a person gives it (lib/decide.sh's
+/// `via`): his shell, the dashboard, Focus Flow, his voice. An answer any
+/// other way (`core`, or none said) is not the owner's decision.
+pub const PERSON_VIAS: &[&str] = &["shell", "dashboard", "focus_flow", "voice"];
 
 impl Event {
     fn name(&self) -> &'static str {
@@ -163,6 +214,9 @@ impl Event {
             Event::Cost { .. } => "cost",
             Event::Moved { .. } => "moved",
             Event::Decided { .. } => "decided",
+            Event::Card { .. } => "card",
+            Event::LateCost { .. } => "late_cost",
+            Event::Truncated { .. } => "truncated",
         }
     }
 
@@ -199,15 +253,39 @@ impl Event {
                 put("usd", Value::from(*usd));
                 put("note", opt(note));
             }
-            Event::Moved { to, rule, reason } => {
+            Event::Moved {
+                to,
+                rule,
+                cond,
+                reason,
+                limit,
+                then,
+            } => {
                 put("to", to.clone().into());
                 put("rule", rule.map_or(Value::Null, Value::from));
+                put("if", opt(cond));
                 put("reason", opt(reason));
+                put("limit", opt(limit));
+                put("then", opt(then));
             }
-            Event::Decided { to, note } => {
+            Event::Decided {
+                to,
+                note,
+                card,
+                via,
+            } => {
                 put("to", to.clone().into());
                 put("note", opt(note));
+                put("card", opt(card));
+                put("via", opt(via));
             }
+            Event::Card { card } => put("card", card.clone().into()),
+            Event::LateCost { step, usd, note } => {
+                put("step", step.clone().into());
+                put("usd", Value::from(*usd));
+                put("note", opt(note));
+            }
+            Event::Truncated { bytes } => put("bytes", Value::from(*bytes)),
         }
         m.retain(|_, v| !v.is_null());
         m
@@ -262,11 +340,31 @@ impl Event {
                             .ok_or("a moved event's rule is not an index")?,
                     ),
                 },
+                cond: opt("if"),
                 reason: opt("reason"),
+                limit: opt("limit"),
+                then: opt("then"),
             },
             "decided" => Event::Decided {
                 to: s("to")?,
                 note: opt("note"),
+                card: opt("card"),
+                via: opt("via"),
+            },
+            "card" => Event::Card { card: s("card")? },
+            "late_cost" => Event::LateCost {
+                step: s("step")?,
+                usd: o
+                    .get("usd")
+                    .and_then(Value::as_f64)
+                    .ok_or("a late_cost event has no usd")?,
+                note: opt("note"),
+            },
+            "truncated" => Event::Truncated {
+                bytes: o
+                    .get("bytes")
+                    .and_then(Value::as_u64)
+                    .ok_or("a truncated event has no bytes")?,
             },
             "run_created" => return Err("a second run_created: a run is created once".into()),
             other => return Err(format!("\"{other}\" is not an event")),
@@ -329,6 +427,8 @@ pub struct CostEntry {
     pub step: Option<String>,
     pub usd: f64,
     pub note: Option<String>,
+    /// A late bill (`late_cost`), for a round that had already ended.
+    pub late: bool,
     pub by: String,
     pub at: String,
 }
@@ -339,7 +439,13 @@ pub struct Move {
     pub to: Position,
     /// The index of the `next` rule of the step left that moved the run.
     pub rule: Option<usize>,
+    /// That rule's `if`.
+    pub cond: Option<String>,
     pub reason: Option<String>,
+    /// The limit that parked the run, as the pipeline file names it.
+    pub limit: Option<String>,
+    /// Where the run was going when that limit parked it.
+    pub then: Option<Position>,
     pub by: String,
     pub at: String,
 }
@@ -347,13 +453,51 @@ pub struct Move {
 /// The owner's decision on a waiting or parked run.
 #[derive(Clone, Debug, PartialEq)]
 pub struct OwnerDecision {
-    /// Where the run was when it was taken: `ask` or `park`.
+    /// Where the run was when it was taken: `ask`.
     pub taken_at: Position,
     /// Where it sends the run: a step or `done`.
     pub to: Position,
     pub note: Option<String>,
+    /// The card it answers, and how the owner answered it.
+    pub card: Option<String>,
+    pub via: Option<String>,
     pub by: String,
     pub at: String,
+}
+
+/// A limit that parks a run when it is reached ([`RunState::limit_key`]
+/// names it as the pipeline file does).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Limit {
+    /// `limits.budget_usd`.
+    Budget,
+    /// `limits.active_time`.
+    ActiveTime,
+    /// `limits.back_edges`: back-edges with no limit of their own.
+    BackEdges,
+    /// `steps.<id>.next[<n>].limit`: a rule's own limit.
+    Rule { step: usize, rule: usize },
+    /// `steps.<id>.max_rounds`: the step a back-edge goes to.
+    Rounds { step: usize },
+}
+
+/// Why a run waits at `ask`, when a limit parked it there.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Parked {
+    pub limit: Limit,
+    /// Where it was going: the step "go on" sends it to.
+    pub then: Position,
+}
+
+/// A halted run's marker, `halt.json`: the owner's card about its record.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Halt {
+    /// The card's id, once it is filed.
+    pub card: Option<String>,
+    /// When the run was halted, or its card last filed.
+    pub at: String,
+    /// The owner ended the run: it stays halted for good.
+    pub ended: bool,
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -409,8 +553,18 @@ pub struct RunState {
     pub decisions: Vec<OwnerDecision>,
     pub costs: Vec<CostEntry>,
     /// Lines of the log that are not events of this run, each with why;
-    /// the state is derived from the rest.
+    /// the state is derived from the rest. While there is one, the run is
+    /// halted.
     pub problems: Vec<String>,
+    /// How often the owner has let the run go on past each limit, by its
+    /// key: each time grants the run that limit once more.
+    pub grants: BTreeMap<String, u32>,
+    /// The decision card the run waits on at `ask`, once filed.
+    pub card: Option<String>,
+    /// The limit that parked the run at `ask`, while it waits there.
+    pub parked: Option<Parked>,
+    /// Its halt marker, when it has one (read with the record, not from it).
+    pub halt: Option<Halt>,
     /// The step the run is at has ended (returned, failed or been skipped)
     /// since the run got to it.
     ended_here: bool,
@@ -437,14 +591,274 @@ impl RunState {
         self.steps.iter().map(|s| s.active_secs).sum()
     }
 
-    /// `new`, `running`, `waiting` (on the owner's card), `parked` or `done`.
+    /// `new`, `running`, `waiting` (on the owner's card), `parked` (with
+    /// the product agent), `done`, or `halted` ([`RunState::halted_why`]).
     pub fn status(&self) -> &'static str {
+        if self.halted_why().is_some() {
+            return "halted";
+        }
         match self.at {
             Position::Done => "done",
             Position::Ask => "waiting",
             Position::Park => "parked",
             Position::Step(_) if self.events == 1 => "new",
             Position::Step(_) => "running",
+        }
+    }
+
+    /// Why the run is halted, when it is: its record has problems, or it
+    /// waits on the owner's card about them, or the owner ended it while it
+    /// was halted. Nothing is written to a halted run.
+    pub fn halted_why(&self) -> Option<String> {
+        if self.halt.as_ref().is_some_and(|h| h.ended) {
+            return Some(
+                "the owner ended it while its record had problems: nothing more is written to it"
+                    .into(),
+            );
+        }
+        if let Some(first) = self.problems.first() {
+            let n = self.problems.len();
+            return Some(format!(
+                "its record has {n} problem{} ({first}): nothing is written to it until the record is repaired and the owner has answered the card about it",
+                if n == 1 { "" } else { "s" }
+            ));
+        }
+        self.halt.as_ref().map(|h| match &h.card {
+            Some(c) => format!(
+                "it waits on the owner's card {c} about its record: nothing is written to it until the owner answers"
+            ),
+            None => "it waits on the owner's card about its record: nothing is written to it until the owner answers".into(),
+        })
+    }
+
+    /// The step the run is at has ended (returned, failed or been skipped)
+    /// since the run got to it.
+    pub fn ended_here(&self) -> bool {
+        self.ended_here
+    }
+
+    /// Where the run goes from step `j`, which has ended since the run got
+    /// there, as its pipeline says: by the first of its `next` rules that
+    /// holds for what it returned (with that rule's index), else on to the
+    /// next step in the file (`done` after the last); a failed step to its
+    /// `unmatched`.
+    pub fn would_go(&self, j: usize) -> (Position, Option<usize>) {
+        let p = &self.pipeline.steps[j];
+        let next = if j + 1 < self.steps.len() {
+            Position::Step(j + 1)
+        } else {
+            Position::Done
+        };
+        match self.steps[j].status {
+            StepStatus::Failed => (
+                match p.unmatched {
+                    Unmatched::Park => Position::Park,
+                    Unmatched::Ask => Position::Ask,
+                },
+                None,
+            ),
+            StepStatus::Returned => match self.rule_that_holds(j) {
+                Some(r) => (place(p.next[r].to), Some(r)),
+                None => (next, None),
+            },
+            _ => (next, None),
+        }
+    }
+
+    /// Step `j`'s rule `r`'s `if`, as the pipeline says it: `verdict=changes`.
+    pub fn cond_of(&self, j: usize, r: usize) -> String {
+        cond(&self.pipeline.steps[j].next[r])
+    }
+
+    /// A limit's name: the field of the pipeline file that sets it.
+    pub fn limit_key(&self, l: Limit) -> String {
+        let id = |i: usize| &self.pipeline.steps[i].id;
+        match l {
+            Limit::Budget => "limits.budget_usd".into(),
+            Limit::ActiveTime => "limits.active_time".into(),
+            Limit::BackEdges => "limits.back_edges".into(),
+            Limit::Rule { step, rule } => format!("steps.{}.next[{rule}].limit", id(step)),
+            Limit::Rounds { step } => format!("steps.{}.max_rounds", id(step)),
+        }
+    }
+
+    /// The limit `key` names, when it is one this run's pipeline sets.
+    fn limit_named(&self, key: &str) -> Option<Limit> {
+        let p = &self.pipeline;
+        let l = match key {
+            "limits.budget_usd" => Limit::Budget,
+            "limits.active_time" => Limit::ActiveTime,
+            "limits.back_edges" if p.limits.back_edges.is_some() => Limit::BackEdges,
+            _ => {
+                let rest = key.strip_prefix("steps.")?;
+                if let Some(id) = rest.strip_suffix(".max_rounds") {
+                    let step = self.step_index(id).ok()?;
+                    p.steps[step].max_rounds?;
+                    Limit::Rounds { step }
+                } else {
+                    let (id, n) = rest.strip_suffix("].limit")?.rsplit_once(".next[")?;
+                    let step = self.step_index(id).ok()?;
+                    let rule: usize = n.parse().ok()?;
+                    p.steps[step].next.get(rule)?.limit?;
+                    Limit::Rule { step, rule }
+                }
+            }
+        };
+        Some(l)
+    }
+
+    /// How often the owner has let the run go on past `l`.
+    pub fn granted(&self, l: Limit) -> u32 {
+        self.grants.get(&self.limit_key(l)).copied().unwrap_or(0)
+    }
+
+    /// The run's budget now: `limits.budget_usd`, once more for each time
+    /// the owner let the run go on past it.
+    pub fn budget_now(&self) -> f64 {
+        micro(self.pipeline.limits.budget_usd * f64::from(1 + self.granted(Limit::Budget)))
+    }
+
+    /// Its active-time cap now, in seconds: `limits.active_time`, once more
+    /// for each time the owner let the run go on past it.
+    pub fn active_cap_now(&self) -> i64 {
+        i64::from(self.pipeline.limits.active_minutes)
+            * 60
+            * i64::from(1 + self.granted(Limit::ActiveTime))
+    }
+
+    /// The run-wide limit the run has reached, if any: its budget (it has
+    /// spent all of it), else its active-time cap.
+    pub fn run_limit_reached(&self) -> Option<Limit> {
+        if self.cost_usd() >= self.budget_now() {
+            Some(Limit::Budget)
+        } else if self.active_secs() >= self.active_cap_now() {
+            Some(Limit::ActiveTime)
+        } else {
+            None
+        }
+    }
+
+    /// The limit on step `j`'s rule `r` when it is a back-edge (it goes to
+    /// `j` or a step before it), and its count in the pipeline: the rule's
+    /// own `limit`, else the target step's `max_rounds`, else
+    /// `limits.back_edges`.
+    fn back_edge_limit(&self, j: usize, r: usize) -> Option<(Limit, u32)> {
+        let rule = self.pipeline.steps.get(j)?.next.get(r)?;
+        let Target::Step(t) = rule.to else {
+            return None;
+        };
+        if t > j {
+            return None;
+        }
+        if let Some(n) = rule.limit {
+            return Some((Limit::Rule { step: j, rule: r }, n));
+        }
+        if let Some(n) = self.pipeline.steps[t].max_rounds {
+            return Some((Limit::Rounds { step: t }, n));
+        }
+        self.pipeline
+            .limits
+            .back_edges
+            .map(|n| (Limit::BackEdges, n))
+    }
+
+    /// How much of back-edge limit `l` the run has used, and how much it
+    /// may use now (its count, once more for each time the owner let the
+    /// run go on past it): the moves by that rule; the target's rounds; the
+    /// moves by back-edges with no limit of their own.
+    pub(crate) fn back_edge_use(&self, l: Limit) -> Option<(u32, u32)> {
+        let base = match l {
+            Limit::Rule { step, rule } => self.pipeline.steps[step].next[rule].limit?,
+            Limit::Rounds { step } => self.pipeline.steps[step].max_rounds?,
+            Limit::BackEdges => self.pipeline.limits.back_edges?,
+            Limit::Budget | Limit::ActiveTime => return None,
+        };
+        let used = match l {
+            Limit::Rounds { step } => self.steps[step].rounds,
+            _ => {
+                let n = self
+                    .moves
+                    .iter()
+                    .filter(|m| match (m.from, m.rule) {
+                        (Position::Step(k), Some(q)) => {
+                            self.back_edge_limit(k, q).is_some_and(|(x, _)| x == l)
+                        }
+                        _ => false,
+                    })
+                    .count();
+                u32::try_from(n).unwrap_or(u32::MAX)
+            }
+        };
+        Some((used, base.saturating_mul(1 + self.granted(l))))
+    }
+
+    /// When step `j`'s rule `r` is a back-edge: its limit, how much of it
+    /// the run has used, and how much it may use now. The rule is used up
+    /// when the first is not below the second.
+    pub fn back_edge(&self, j: usize, r: usize) -> Option<(Limit, u32, u32)> {
+        let (l, _) = self.back_edge_limit(j, r)?;
+        let (used, may) = self.back_edge_use(l)?;
+        Some((l, used, may))
+    }
+
+    /// What reaching `l` means for this run, in words, with its numbers:
+    /// `it has spent USD 6.10 of its USD 6.00 budget`.
+    pub fn limit_said(&self, l: Limit) -> String {
+        let times = |n: u32| {
+            if n == 1 {
+                "time".to_string()
+            } else {
+                "times".into()
+            }
+        };
+        let rounds = |n: u32| if n == 1 { "round" } else { "rounds" };
+        let (used, may) = self.back_edge_use(l).unwrap_or((0, 0));
+        let mut s = match l {
+            Limit::Budget => format!(
+                "it has spent USD {:.2} of its USD {:.2} budget",
+                self.cost_usd(),
+                self.budget_now()
+            ),
+            Limit::ActiveTime => format!(
+                "it has been active {} of its {} cap (the time its steps spent running)",
+                dur(self.active_secs()),
+                dur(self.active_cap_now())
+            ),
+            Limit::Rule { step, rule } => {
+                let t = match self.pipeline.steps[step].next[rule].to {
+                    Target::Step(t) => self.pipeline.steps[t].id.as_str(),
+                    _ => "?",
+                };
+                format!(
+                    "{}'s rule next[{rule}] ({}) has sent it back to {t} {used} {}, all its limit allows ({may})",
+                    self.pipeline.steps[step].id,
+                    self.cond_of(step, rule),
+                    times(used)
+                )
+            }
+            Limit::Rounds { step } => format!(
+                "{} has had {used} {}, all its max_rounds allows ({may})",
+                self.pipeline.steps[step].id,
+                rounds(used)
+            ),
+            Limit::BackEdges => format!(
+                "it has gone back {used} {}, all limits.back_edges allows ({may})",
+                times(used)
+            ),
+        };
+        match self.granted(l) {
+            0 => {}
+            n => s += &format!(", after the owner let it go on past it {n} {}", times(n)),
+        }
+        s
+    }
+
+    /// Is run-wide limit `l` reached?
+    fn reached(&self, l: Limit) -> bool {
+        match l {
+            Limit::Budget => self.cost_usd() >= self.budget_now(),
+            Limit::ActiveTime => self.active_secs() >= self.active_cap_now(),
+            _ => false,
         }
     }
 
@@ -505,9 +919,28 @@ impl RunState {
     /// nothing when it does not.
     fn apply(&mut self, ev: &Event, by: &str, at: &str) -> Result<(), String> {
         let when = time::parse_iso(at);
-        if self.at == Position::Done && !matches!(ev, Event::Verdict { .. } | Event::Cost { .. }) {
+        if self.at == Position::Done
+            && !matches!(
+                ev,
+                Event::Verdict { .. }
+                    | Event::Cost { .. }
+                    | Event::LateCost { .. }
+                    | Event::Truncated { .. }
+            )
+        {
             return Err(format!(
                 "the run is done: only a verdict or a cost can still be recorded, not {}",
+                ev.name()
+            ));
+        }
+        // A waiting or parked run spends nothing and is judged on nothing
+        // new: a bill for a round that already ended is a late_cost.
+        if matches!(self.at, Position::Ask | Position::Park)
+            && matches!(ev, Event::Verdict { .. } | Event::Cost { .. })
+        {
+            return Err(format!(
+                "{}: no {} is recorded while it waits; a bill for a step's round that has already ended is a late_cost",
+                self.waiting(),
                 ev.name()
             ));
         }
@@ -525,6 +958,14 @@ impl RunState {
                         s.status.word()
                     ));
                 }
+                if let Some(l) = self.run_limit_reached() {
+                    return Err(format!(
+                        "the run is at a limit ({}) - {}: no step starts until the owner lets it go on, and the run parks at that limit",
+                        self.limit_key(l),
+                        self.limit_said(l)
+                    ));
+                }
+                let s = &mut self.steps[i];
                 s.status = StepStatus::Running;
                 s.rounds += 1;
                 s.started_at = Some(at.to_string());
@@ -598,19 +1039,80 @@ impl RunState {
                     step: step.clone(),
                     usd: *usd,
                     note: note.clone(),
+                    late: false,
                     by: by.to_string(),
                     at: at.to_string(),
                 });
             }
-            Event::Moved { to, rule, reason } => {
+            Event::LateCost { step, usd, note } => {
+                if !usd.is_finite() || *usd < 0.0 {
+                    return Err(format!("a cost is US dollars, 0 or more, not {usd}"));
+                }
+                let i = self.step_index(step)?;
+                if self.steps[i].status == StepStatus::Running {
+                    return Err(format!(
+                        "{step} is running: a bill for a running round is a cost, not a late_cost"
+                    ));
+                }
+                if self.steps[i].rounds == 0 {
+                    return Err(format!(
+                        "{step} has not run: a late_cost is a bill for a round that ended"
+                    ));
+                }
+                self.steps[i].cost_usd = micro(self.steps[i].cost_usd + usd);
+                self.costs.push(CostEntry {
+                    step: Some(step.clone()),
+                    usd: *usd,
+                    note: note.clone(),
+                    late: true,
+                    by: by.to_string(),
+                    at: at.to_string(),
+                });
+            }
+            Event::Truncated { .. } => {}
+            Event::Moved {
+                to,
+                rule,
+                cond,
+                reason,
+                limit,
+                then,
+            } => {
                 let target = self.position(to)?;
                 let from = self.at;
-                match from {
-                    Position::Step(j) => self.may_leave(j, target, *rule, reason.is_some())?,
+                if cond.is_some() && rule.is_none() {
+                    return Err(
+                        "if names the rule that moved the run: a move with no rule has no if"
+                            .into(),
+                    );
+                }
+                if (limit.is_some() || then.is_some())
+                    && (limit.is_none() || then.is_none() || reason.is_none())
+                {
+                    return Err("a move to a limit says why (reason), which limit (limit) and where the run was going (then)".into());
+                }
+                let parked = match from {
+                    Position::Step(j) => self.may_leave(
+                        j,
+                        target,
+                        &Leave {
+                            rule: *rule,
+                            cond: cond.as_deref(),
+                            for_reason: reason.is_some(),
+                            limit: limit.as_deref(),
+                            then: then.as_deref(),
+                        },
+                    )?,
                     Position::Ask | Position::Park => {
                         if rule.is_some() {
                             return Err(format!(
                                 "the run is at {}, which has no next rules",
+                                self.name_of(from)
+                            ));
+                        }
+                        if limit.is_some() {
+                            return Err(format!(
+                                "the run is at {}: a limit parks a run on its way from a step",
                                 self.name_of(from)
                             ));
                         }
@@ -629,22 +1131,39 @@ impl RunState {
                             }
                             Some(_) => {}
                         }
+                        None
                     }
                     Position::Done => return Err("the run is done".into()),
+                };
+                // The owner let a run a limit parked go on: that limit
+                // counts once more.
+                if let (Some(p), Position::Step(_)) = (self.parked, target) {
+                    let key = self.limit_key(p.limit);
+                    *self.grants.entry(key).or_default() += 1;
                 }
                 self.moves.push(Move {
                     from,
                     to: target,
                     rule: *rule,
+                    cond: cond.clone(),
                     reason: reason.clone(),
+                    limit: limit.clone(),
+                    then: parked.map(|p| p.then),
                     by: by.to_string(),
                     at: at.to_string(),
                 });
                 self.at = target;
                 self.ended_here = false;
                 self.decided = None;
+                self.card = None;
+                self.parked = parked;
             }
-            Event::Decided { to, note } => {
+            Event::Decided {
+                to,
+                note,
+                card,
+                via,
+            } => {
                 let taken_at = self.at;
                 if !matches!(taken_at, Position::Ask | Position::Park) {
                     return Err(format!(
@@ -655,6 +1174,25 @@ impl RunState {
                 if by != "owner" {
                     return Err(format!(
                         "a decision is the owner's: it is written by owner, not {by}"
+                    ));
+                }
+                let Some(waits_on) = &self.card else {
+                    return Err(format!(
+                        "{} and waits on no card: a decision is the owner's answer on the card the run waits on",
+                        self.waiting()
+                    ));
+                };
+                if card.as_deref() != Some(waits_on.as_str()) {
+                    return Err(format!(
+                        "the run waits on card {waits_on}: a decision answers it, not {}",
+                        card.as_deref().unwrap_or("no card")
+                    ));
+                }
+                if !via.as_deref().is_some_and(|v| PERSON_VIAS.contains(&v)) {
+                    return Err(format!(
+                        "a decision is a person's answer (via {}), not via {}",
+                        PERSON_VIAS.join(", "),
+                        via.as_deref().unwrap_or("nothing said")
                     ));
                 }
                 let target = self.position(to)?;
@@ -668,9 +1206,20 @@ impl RunState {
                     taken_at,
                     to: target,
                     note: note.clone(),
+                    card: card.clone(),
+                    via: via.clone(),
                     by: by.to_string(),
                     at: at.to_string(),
                 });
+            }
+            Event::Card { card } => {
+                if self.at != Position::Ask {
+                    return Err(format!(
+                        "the run is at {}: a decision card is filed for a run that waits on the owner's card (ask)",
+                        self.name_of(self.at)
+                    ));
+                }
+                self.card = Some(card.clone());
             }
         }
         Ok(())
@@ -722,27 +1271,25 @@ impl RunState {
         p.next.iter().position(|r| holds(r, h))
     }
 
-    /// Whether the run may move from step `j` to `target`: by its `next`
-    /// rule `rule`, or for the engine's own reason (`for_reason`); why not
-    /// otherwise.
-    fn may_leave(
-        &self,
-        j: usize,
-        target: Position,
-        rule: Option<usize>,
-        for_reason: bool,
-    ) -> Result<(), String> {
+    /// Whether the run may move from step `j` to `target`, as `mv` says it
+    /// moves (by a rule, for the engine's own reason, at a limit); why not
+    /// otherwise. When a limit parks it, the limit and where it was going.
+    fn may_leave(&self, j: usize, target: Position, mv: &Leave) -> Result<Option<Parked>, String> {
         let p = &self.pipeline.steps[j];
         let id = &p.id;
         let status = self.steps[j].status;
-        if !self.ended_here {
-            return Err(if status == StepStatus::Running {
-                format!("{id} is still running: it returns, fails or is skipped before the run moves on")
-            } else {
-                format!("{id} has not run since the run got to it: it starts, or is skipped, before the run moves on")
-            });
-        }
         let to = self.name_of(target);
+        if !self.ended_here {
+            if status == StepStatus::Running {
+                return Err(format!("{id} is still running: it returns, fails or is skipped before the run moves on"));
+            }
+            if !mv.for_reason || mv.rule.is_some() {
+                return Err(format!("{id} has not run since the run got to it: it starts, or is skipped, before the run moves on"));
+            }
+            // not started here: the engine may still park it (a limit
+            // reached since the run got here)
+            return self.engine_move(j, target, mv, Position::Step(j));
+        }
         let next = if j + 1 < self.steps.len() {
             Position::Step(j + 1)
         } else {
@@ -753,7 +1300,7 @@ impl RunState {
                 Unmatched::Park => Position::Park,
                 Unmatched::Ask => Position::Ask,
             };
-            if rule.is_some() {
+            if mv.rule.is_some() {
                 return Err(format!(
                     "{id} failed: next rules apply to what a step returned, and the run goes to its unmatched, {}",
                     self.name_of(goes)
@@ -765,14 +1312,17 @@ impl RunState {
                     self.name_of(goes)
                 ));
             }
-            return Ok(());
+            if mv.limit.is_some() {
+                return Err(format!("{id} failed: a limit parks a run on its way to a step, and the run goes to its unmatched"));
+            }
+            return Ok(None);
         }
         let first = if status == StepStatus::Returned {
             self.rule_that_holds(j)
         } else {
             None
         };
-        if let Some(r) = rule {
+        if let Some(r) = mv.rule {
             if status == StepStatus::Skipped {
                 return Err(format!(
                     "{id} was skipped: next rules apply to what a step returned, and the run goes on to {}",
@@ -793,40 +1343,53 @@ impl RunState {
                     self.name_of(goes)
                 ));
             }
+            match mv.cond {
+                None => {
+                    return Err(format!(
+                        "a move by a rule names it: {id}'s next[{r}] is if {}",
+                        cond(found)
+                    ))
+                }
+                Some(c) if c != cond(found) => {
+                    return Err(format!(
+                        "{id}'s next[{r}] is if {}, not if {c}",
+                        cond(found)
+                    ))
+                }
+                Some(_) => {}
+            }
             if !rules_count(&p.kind) {
                 return Err(format!(
                     "{id} only records its call: its next rules do not count yet, and the run goes on to {}",
                     self.name_of(next)
                 ));
             }
-            return match first {
-                Some(k) if k == r => Ok(()),
-                Some(k) if k < r => Err(format!(
+            match first {
+                Some(k) if k == r => {}
+                Some(k) if k < r => {
+                    return Err(format!(
                     "{id}'s next[{k}] ({}) holds first: the first rule that holds moves the run",
                     cond(&p.next[k])
-                )),
+                ))
+                }
                 _ => {
                     let got = self.steps[j]
                         .handover
                         .as_ref()
                         .and_then(|h| h.get(&found.field))
                         .map_or_else(|| "nothing".to_string(), shown);
-                    Err(format!(
+                    return Err(format!(
                         "{id}'s next[{r}] ({}) does not hold: {id} returned {}: {got}",
                         cond(found),
                         found.field
-                    ))
+                    ));
                 }
-            };
+            }
+            self.may_enter(j, Some(r), target)?;
+            return Ok(None);
         }
-        if for_reason {
-            return if matches!(target, Position::Ask | Position::Park) {
-                Ok(())
-            } else {
-                Err(format!(
-                    "a move for the engine's own reason goes to ask or park, not {to}"
-                ))
-            };
+        if mv.for_reason {
+            return self.engine_move(j, target, mv, self.would_go(j).0);
         }
         if let Some(k) = first {
             return Err(format!(
@@ -841,7 +1404,103 @@ impl RunState {
                 self.name_of(next)
             ));
         }
+        self.may_enter(j, None, target)?;
+        Ok(None)
+    }
+
+    /// A move from step `j` into step `target` (by rule `rule`, or in file
+    /// order) is refused at a limit: a back-edge whose limit is used up, or
+    /// a run at its budget or active-time cap. The run parks there instead.
+    fn may_enter(&self, j: usize, rule: Option<usize>, target: Position) -> Result<(), String> {
+        if !matches!(target, Position::Step(_)) {
+            return Ok(());
+        }
+        let to = self.name_of(target);
+        if let Some(r) = rule {
+            if let Some((l, used, may)) = self.back_edge(j, r) {
+                if used >= may {
+                    return Err(format!(
+                        "{}'s next[{r}] ({}) goes back to {to}, but {}: the run parks at that limit ({}) until the owner lets it go on",
+                        self.pipeline.steps[j].id,
+                        self.cond_of(j, r),
+                        self.limit_said(l),
+                        self.limit_key(l)
+                    ));
+                }
+            }
+        }
+        if let Some(l) = self.run_limit_reached() {
+            return Err(format!(
+                "the run is at a limit ({}) - {}: it does not move on to {to}, it parks at that limit until the owner lets it go on",
+                self.limit_key(l),
+                self.limit_said(l)
+            ));
+        }
         Ok(())
+    }
+
+    /// A move from step `j` to ask or park for the engine's own reason,
+    /// the run on its way to `going`. When that reason is a limit, it goes
+    /// to ask, the limit is reached, and `then` is `going`, a step.
+    fn engine_move(
+        &self,
+        j: usize,
+        target: Position,
+        mv: &Leave,
+        going: Position,
+    ) -> Result<Option<Parked>, String> {
+        let to = self.name_of(target);
+        if !matches!(target, Position::Ask | Position::Park) {
+            return Err(format!(
+                "a move for the engine's own reason goes to ask or park, not {to}"
+            ));
+        }
+        let (Some(key), Some(then)) = (mv.limit, mv.then) else {
+            return Ok(None);
+        };
+        let Some(l) = self.limit_named(key) else {
+            return Err(format!(
+                "\"{key}\" is not a limit this run's pipeline sets (limits.budget_usd, limits.active_time, limits.back_edges, steps.<id>.max_rounds, steps.<id>.next[<n>].limit)"
+            ));
+        };
+        if target != Position::Ask {
+            return Err(format!(
+                "a limit parks the run at ask, on the owner's card, not {to}"
+            ));
+        }
+        let then = self.position(then)?;
+        if !matches!(going, Position::Step(_)) {
+            return Err(format!(
+                "{} goes to {}, which spends nothing: a limit parks a run on its way to a step",
+                self.pipeline.steps[j].id,
+                self.name_of(going)
+            ));
+        }
+        if then != going {
+            return Err(format!(
+                "the run is on its way to {}, not {}: then says where it was going",
+                self.name_of(going),
+                self.name_of(then)
+            ));
+        }
+        let reached = match l {
+            Limit::Budget | Limit::ActiveTime => self.reached(l),
+            _ => {
+                self.ended_here
+                    && self
+                        .would_go(j)
+                        .1
+                        .and_then(|r| self.back_edge(j, r))
+                        .is_some_and(|(x, used, may)| x == l && used >= may)
+            }
+        };
+        if !reached {
+            return Err(format!(
+                "the run has not reached {key}: {}",
+                self.limit_said(l)
+            ));
+        }
+        Ok(Some(Parked { limit: l, then }))
     }
 
     /// The state as JSON: what `cel pipeline run show --json` prints.
@@ -876,7 +1535,9 @@ impl RunState {
             .iter()
             .map(|m| {
                 serde_json::json!({"from": self.name_of(m.from), "to": self.name_of(m.to),
-                    "rule": m.rule, "reason": opt(&m.reason), "by": m.by, "at": m.at})
+                    "rule": m.rule, "if": opt(&m.cond), "reason": opt(&m.reason),
+                    "limit": opt(&m.limit), "then": m.then.map(|p| self.name_of(p).to_string()),
+                    "by": m.by, "at": m.at})
             })
             .collect();
         let decisions: Vec<Value> = self
@@ -892,7 +1553,7 @@ impl RunState {
             .iter()
             .map(|c| {
                 serde_json::json!({"step": opt(&c.step), "usd": c.usd, "note": opt(&c.note),
-                    "by": c.by, "at": c.at})
+                    "late": c.late, "by": c.by, "at": c.at})
             })
             .collect();
         serde_json::json!({
@@ -906,6 +1567,10 @@ impl RunState {
             "active_time_secs": i64::from(self.pipeline.limits.active_minutes) * 60,
             "steps": steps, "moves": moves, "decisions": decisions, "costs": costs,
             "problems": self.problems,
+            "halted": self.halted_why(),
+            "card": self.card,
+            "parked_at": self.parked.map(|p| self.limit_key(p.limit)),
+            "grants": self.grants,
         })
     }
 
@@ -917,6 +1582,29 @@ impl RunState {
                 s.active_secs += (now - a).max(0);
             }
         }
+    }
+}
+
+/// How a move leaves a step: by a rule (and that rule's `if`), for the
+/// engine's own reason, at a limit (and where the run was going).
+struct Leave<'a> {
+    rule: Option<usize>,
+    cond: Option<&'a str>,
+    for_reason: bool,
+    limit: Option<&'a str>,
+    then: Option<&'a str>,
+}
+
+/// `42m`, `1h05m`, `3h`; under a minute, seconds.
+pub(crate) fn dur(secs: i64) -> String {
+    if secs < 60 {
+        return format!("{secs}s");
+    }
+    let (h, m) = (secs / 3600, secs % 3600 / 60);
+    match (h, m) {
+        (0, m) => format!("{m}m"),
+        (h, 0) => format!("{h}h"),
+        (h, m) => format!("{h}h{m:02}m"),
     }
 }
 
@@ -1310,7 +1998,7 @@ impl Run {
         Ok(out)
     }
 
-    /// The run's state, derived from its whole log.
+    /// The run's state, derived from its whole log, with its halt marker.
     pub fn state(&self) -> Result<RunState, RunError> {
         let path = self.events_path();
         let bytes = fs::read(&path).map_err(|e| match e.kind() {
@@ -1319,15 +2007,56 @@ impl Run {
             }
             _ => io_err("read", &path, &e),
         })?;
-        let mut st = replay(&self.product, &self.id, &bytes)?;
+        let mut st = replay(&self.product, &self.id, &bytes, false)?;
+        st.halt = self.halt()?;
         st.settle(time::epoch_secs());
         Ok(st)
+    }
+
+    /// The run's halt marker, `halt.json`, when it has one.
+    pub fn halt(&self) -> Result<Option<Halt>, RunError> {
+        let path = self.dir.join(HALT);
+        let text = match fs::read_to_string(&path) {
+            Ok(t) => t,
+            Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(None),
+            Err(e) => return Err(io_err("read", &path, &e)),
+        };
+        // a marker that cannot be read still halts the run: it is there
+        let v: Value = serde_json::from_str(&text).unwrap_or(Value::Null);
+        let s = |k: &str| v.get(k).and_then(Value::as_str).map(String::from);
+        Ok(Some(Halt {
+            card: s("card"),
+            at: s("at").unwrap_or_default(),
+            ended: v.get("ended").and_then(Value::as_bool).unwrap_or(false),
+        }))
+    }
+
+    /// Writes the run's halt marker whole (`problems` are the ones it was
+    /// halted for, kept beside it), or removes it with `None`.
+    pub(crate) fn set_halt(&self, h: Option<&Halt>, problems: &[String]) -> Result<(), RunError> {
+        let path = self.dir.join(HALT);
+        let Some(h) = h else {
+            return match fs::remove_file(&path) {
+                Err(e) if e.kind() != io::ErrorKind::NotFound => Err(io_err("remove", &path, &e)),
+                _ => Ok(()),
+            };
+        };
+        let v =
+            serde_json::json!({"card": h.card, "at": h.at, "ended": h.ended, "problems": problems});
+        let tmp = self.dir.join(format!(".{HALT}.tmp"));
+        fs::write(&tmp, format!("{v}\n")).map_err(|e| io_err("write", &tmp, &e))?;
+        fs::rename(&tmp, &path).map_err(|e| io_err("write", &path, &e))
     }
 
     /// Appends `ev`, written by `by` (an agent's alias, steward, owner):
     /// [`Run::update`] with that one event. Returns its seq.
     pub fn append(&self, by: &str, ev: &Event) -> Result<u64, RunError> {
-        self.update(by, |_| Ok::<_, RunError>(vec![ev.clone()]))
+        self.append_at(by, time::epoch_secs(), ev)
+    }
+
+    /// [`Run::append`] at the time `now` (epoch seconds).
+    pub fn append_at(&self, by: &str, now: i64, ev: &Event) -> Result<u64, RunError> {
+        self.update_at(by, now, |_| Ok::<_, RunError>(vec![ev.clone()]))
             .map(|(_, seq)| seq)
     }
 
@@ -1340,14 +2069,43 @@ impl Run {
     /// its error is returned. A crash in the middle of the write leaves the
     /// events before the torn line, each whole and in order, and the rest
     /// is dropped. Returns the state after them and the last event's seq.
+    ///
+    /// A HALTED RUN IS NOT WRITTEN TO: while its log has a problem, or it
+    /// has a halt marker, this refuses ([`RunError::Halted`]) before
+    /// `decide` is asked.
     pub fn update<E, F>(&self, by: &str, decide: F) -> Result<(RunState, u64), E>
     where
         E: From<RunError>,
         F: FnOnce(&RunState) -> Result<Vec<Event>, E>,
     {
+        self.update_at(by, time::epoch_secs(), decide)
+    }
+
+    /// [`Run::update`] at the time `now` (epoch seconds): the run engine
+    /// keeps its own clock, so a test can fix it.
+    pub fn update_at<E, F>(&self, by: &str, now: i64, decide: F) -> Result<(RunState, u64), E>
+    where
+        E: From<RunError>,
+        F: FnOnce(&RunState) -> Result<Vec<Event>, E>,
+    {
         check_by(by)?;
+        self.write_as(now, false, |st| {
+            Ok(decide(st)?
+                .into_iter()
+                .map(|ev| (by.to_string(), ev))
+                .collect())
+        })
+    }
+
+    /// Takes the run's lock and hands `f` the log as it is then; lets go
+    /// when `f` returns.
+    pub(crate) fn with_lock<T, E, F>(&self, f: F) -> Result<T, E>
+    where
+        E: From<RunError>,
+        F: FnOnce(&mut fs::File, Vec<u8>) -> Result<T, E>,
+    {
         let path = self.events_path();
-        let mut f = OpenOptions::new()
+        let mut file = OpenOptions::new()
             .append(true)
             .open(&path)
             .map_err(|e| match e.kind() {
@@ -1356,7 +2114,7 @@ impl Run {
                 }
                 _ => io_err("open", &path, &e),
             })?;
-        if !lock::lock_within(&f, LOCK_WAIT).map_err(|e| io_err("lock", &path, &e))? {
+        if !lock::lock_within(&file, LOCK_WAIT).map_err(|e| io_err("lock", &path, &e))? {
             return Err(RunError::Busy(format!(
                 "another writer has held run {} of {} for {}s",
                 self.id,
@@ -1366,47 +2124,164 @@ impl Run {
             .into());
         }
         let bytes = fs::read(&path).map_err(|e| io_err("read", &path, &e))?;
-        let mut st = replay(&self.product, &self.id, &bytes)?;
-        // The log's times never go back: a clock behind the log's last
-        // event writes that event's time.
-        let mut at = time::iso_now();
-        if let (Some(now), Some(last)) = (time::parse_iso(&at), time::parse_iso(&st.updated_at)) {
-            if now < last {
-                at.clone_from(&st.updated_at);
+        f(&mut file, bytes)
+    }
+
+    /// Is the run done, as the end of its log says? Reads only the log's
+    /// last lines: nothing moves a run out of `done`, and after the move
+    /// there only bills, verdicts and truncations follow. False when the
+    /// tail does not say (then the whole log is read).
+    pub fn looks_done(&self) -> bool {
+        const TAIL: u64 = 64 * 1024;
+        let Ok(mut f) = fs::File::open(self.events_path()) else {
+            return false;
+        };
+        let len = f.metadata().map(|m| m.len()).unwrap_or(0);
+        if io::Seek::seek(&mut f, io::SeekFrom::Start(len.saturating_sub(TAIL))).is_err() {
+            return false;
+        }
+        let mut tail = Vec::new();
+        if f.read_to_end(&mut tail).is_err() {
+            return false;
+        }
+        let text = String::from_utf8_lossy(&tail);
+        for l in text.lines().rev() {
+            let Ok(v) = serde_json::from_str::<Value>(l) else {
+                continue;
+            };
+            match v.get("event").and_then(Value::as_str) {
+                Some("moved") => return v.get("to").and_then(Value::as_str) == Some("done"),
+                Some("cost" | "late_cost" | "verdict" | "truncated") => {}
+                _ => return false,
             }
         }
-        let now = time::parse_iso(&at).unwrap_or_else(time::epoch_secs);
-        let mut view = st.clone();
-        view.settle(now);
-        let events = decide(&view)?;
-        let mut out = String::new();
-        if !events.is_empty() && bytes.last().is_some_and(|b| *b != b'\n') {
-            // a line torn by a crash ends here, so the first one starts whole
-            out.push('\n');
+        false
+    }
+
+    /// A LAST LINE TORN BY A CRASH, every line before it whole, is dropped
+    /// (the file cut back to the end of the line before it) and a
+    /// `truncated` event is written in its place, so the run goes on.
+    /// Anything else is left as it is. Called under the run's lock, where
+    /// no writer is halfway through a line. Returns the log as it is now.
+    pub(crate) fn heal(
+        &self,
+        f: &mut fs::File,
+        bytes: Vec<u8>,
+        now: i64,
+    ) -> Result<Vec<u8>, RunError> {
+        if bytes.is_empty() || bytes.last() == Some(&b'\n') {
+            return Ok(bytes);
         }
-        let n = events.len();
-        for (i, ev) in events.iter().enumerate() {
-            let from = st.at;
-            st.take(ev, by, &at).map_err(|why| {
-                RunError::Refused(if n == 1 {
-                    why
-                } else {
-                    format!("event {} of {n} ({}): {why}", i + 1, ev.name())
-                })
-            })?;
-            let mut body = ev.body();
-            if let Event::Moved { .. } = ev {
-                body.insert("from".into(), st.name_of(from).into());
+        let start = bytes.iter().rposition(|b| *b == b'\n').map_or(0, |i| i + 1);
+        let torn = String::from_utf8_lossy(&bytes[start..]);
+        if torn.trim().is_empty() || envelope(&torn).is_ok() || start == 0 {
+            return Ok(bytes);
+        }
+        let mut st = replay(&self.product, &self.id, &bytes[..start], true)?;
+        if !st.problems.is_empty() {
+            return Ok(bytes);
+        }
+        let path = self.events_path();
+        f.set_len(start as u64)
+            .map_err(|e| io_err("truncate", &path, &e))?;
+        let ev = Event::Truncated {
+            bytes: (bytes.len() - start) as u64,
+        };
+        let at = not_before(now, &st.updated_at);
+        st.take(&ev, "cel", &at).map_err(RunError::Refused)?;
+        let l = line(st.last_seq, &at, "cel", ev.name(), &ev.body());
+        f.write_all(l.as_bytes())
+            .map_err(|e| io_err("append to", &path, &e))?;
+        let mut out = bytes[..start].to_vec();
+        out.extend_from_slice(l.as_bytes());
+        Ok(out)
+    }
+
+    /// [`Run::update_at`], each event with its own writer. Only the run
+    /// engine (`engine`) writes the owner's decision (read from his answer
+    /// on the run's card) and the move out of `ask` or `park` it makes;
+    /// any other writer is refused them.
+    pub(crate) fn write_as<E, F>(
+        &self,
+        now: i64,
+        engine: bool,
+        decide: F,
+    ) -> Result<(RunState, u64), E>
+    where
+        E: From<RunError>,
+        F: FnOnce(&RunState) -> Result<Vec<(String, Event)>, E>,
+    {
+        let path = self.events_path();
+        self.with_lock(|f, bytes| {
+            let bytes = self.heal(f, bytes, now)?;
+            let mut st = replay(&self.product, &self.id, &bytes, true)?;
+            st.halt = self.halt()?;
+            if let Some(why) = st.halted_why() {
+                return Err(RunError::Halted(format!(
+                    "run {} of {} is halted: {why}",
+                    self.id, self.product
+                ))
+                .into());
             }
-            out.push_str(&line(st.last_seq, &at, by, ev.name(), &body));
-        }
-        if n > 0 {
-            f.write_all(out.as_bytes())
-                .map_err(|e| io_err("append to", &path, &e))?;
-        }
-        st.settle(now);
-        let seq = st.last_seq;
-        Ok((st, seq))
+            let at = not_before(now, &st.updated_at);
+            let now = time::parse_iso(&at).unwrap_or(now);
+            let mut view = st.clone();
+            view.settle(now);
+            let events = decide(&view)?;
+            let mut out = String::new();
+            if !events.is_empty() && bytes.last().is_some_and(|b| *b != b'\n') {
+                // the last line is whole but has no newline: the first one
+                // written here starts a line of its own
+                out.push('\n');
+            }
+            let n = events.len();
+            for (i, (by, ev)) in events.iter().enumerate() {
+                check_by(by)?;
+                let refuse = |why: String| {
+                    RunError::Refused(if n == 1 {
+                        why
+                    } else {
+                        format!("event {} of {n} ({}): {why}", i + 1, ev.name())
+                    })
+                };
+                if matches!(ev, Event::Truncated { .. }) {
+                    return Err(refuse("cel writes truncated itself, when it drops a line torn by a crash".into()).into());
+                }
+                let leaves_wait = matches!(ev, Event::Moved { .. })
+                    && matches!(st.at, Position::Ask | Position::Park);
+                if !engine && (matches!(ev, Event::Decided { .. }) || leaves_wait) {
+                    return Err(refuse(format!(
+                        "{} is the run engine's to write, from the owner's answer on the card the run waits on (cel pipeline tick)",
+                        if leaves_wait { "a move out of ask or park" } else { "the owner's decision" }
+                    ))
+                    .into());
+                }
+                let from = st.at;
+                st.take(ev, by, &at).map_err(refuse)?;
+                let mut body = ev.body();
+                if let Event::Moved { .. } = ev {
+                    body.insert("from".into(), st.name_of(from).into());
+                }
+                out.push_str(&line(st.last_seq, &at, by, ev.name(), &body));
+            }
+            if n > 0 {
+                f.write_all(out.as_bytes())
+                    .map_err(|e| io_err("append to", &path, &e))?;
+            }
+            st.settle(now);
+            let seq = st.last_seq;
+            Ok((st, seq))
+        })
+    }
+}
+
+/// The time `now` as the log writes it, never before `last` (the log's last
+/// event): a clock behind the log writes that event's time, so a log's
+/// times never go back.
+fn not_before(now: i64, last: &str) -> String {
+    match time::parse_iso(last) {
+        Some(l) if now < l => last.to_string(),
+        _ => time::iso_local(now),
     }
 }
 
@@ -1450,11 +2325,18 @@ fn envelope(l: &str) -> Result<Line, String> {
 
 /// The state a run's log gives, before a running round's time is counted
 /// ([`RunState::settle`]). A last line with no newline is a line still
-/// being written, and is left out. Any other line is applied only when it
-/// is the next event: its seq one more than the last event's, its `at` not
-/// before that event's, and the event fitting the state. Every line that is
-/// not is a problem, and the state is derived from the rest.
-fn replay(product: &str, id: &str, bytes: &[u8]) -> Result<RunState, RunError> {
+/// being written, and is left out - unless the log is read under its lock
+/// (`locked`), where no writer is halfway through a line, so a torn last
+/// line is a crash's and is a problem. Any other line is applied only when
+/// it is the next event: its seq one more than the last event's, its `at`
+/// not before that event's, and the event fitting the state. Every line
+/// that is not is a problem, and the state is derived from the rest.
+pub(crate) fn replay(
+    product: &str,
+    id: &str,
+    bytes: &[u8],
+    locked: bool,
+) -> Result<RunState, RunError> {
     let text = String::from_utf8_lossy(bytes);
     let complete = text.ends_with('\n');
     let lines: Vec<&str> = text.lines().collect();
@@ -1473,7 +2355,14 @@ fn replay(product: &str, id: &str, bytes: &[u8]) -> Result<RunState, RunError> {
             body,
         } = match envelope(l) {
             Ok(e) => e,
-            Err(_) if last && !complete => continue,
+            Err(_) if last && !complete && !locked => continue,
+            Err(why) if last && !complete => {
+                problems.push(format!(
+                    "line {}: the log ends partway through it ({why}): its writer stopped before finishing it, as in a crash",
+                    n + 1
+                ));
+                continue;
+            }
             Err(why) => {
                 problems.push(format!("line {}: {why}", n + 1));
                 continue;
@@ -1589,6 +2478,10 @@ fn created(
         decisions: Vec::new(),
         costs: Vec::new(),
         problems: Vec::new(),
+        grants: BTreeMap::new(),
+        card: None,
+        parked: None,
+        halt: None,
         ended_here: false,
         decided: None,
     })
