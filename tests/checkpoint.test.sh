@@ -2,6 +2,7 @@
 source "$CEL_ROOT/lib/common.sh"
 source "$CEL_ROOT/lib/checkpoint.sh"
 source "$CEL_ROOT/lib/gc.sh"
+source "$CEL_ROOT/tests/lib/outside-suite.sh"
 # A land retires its PR's reviewer through gc.sh's shared target; these
 # fixtures own no reviewer (the real proof runs in gc-rex-reviewer-retirement).
 reviewer_retire_target() { printf '%s\n' '{"status":"absent","reason":"no_reviewer_for_pull_request"}'; return 4; }
@@ -966,6 +967,40 @@ test_label_landed_pr_is_on_the_next_card_and_a_revert_relabels_it() {
   assert_eq "$(python3 "$CEL_ROOT/tools/checkpoint/gate.py" gate "$T/.cel/checkpoint/bundle.jsonl" \
     | jq -r '.[0] | "\(.labelled) \(.rows[0].label)"')" "1 block" || { rm -rf "$T"; return 1; }
   [ ! -e "$T/merged" ] || { echo "the labelling step merged a PR"; rm -rf "$T"; return 1; }
+  rm -rf "$T"
+}
+
+# THE TEST CLOCK IS THE SUITE'S: CEL_CHECKPOINT_NOW sets the labelling
+# step's clock only under this checkout's own suite (cel_under_suite), never
+# by CEL_TESTING alone - a process detached from the runner, with both
+# exported, runs on the real clock.
+test_label_clock_is_fixed_only_under_the_suite() {
+  local o; o="$(mktemp -d)"
+  CEL_TESTING=1 CEL_CHECKPOINT_NOW="$(date -u -d 2020-01-02T03:04:05Z +%s)" bash -c \
+    '. "$CEL_ROOT/lib/common.sh"; . "$CEL_ROOT/lib/checkpoint.sh"; _ck_iso' > "$o/in" 2>&1
+  assert_eq "$(cat "$o/in")" 2020-01-02T03:04:05Z || { rm -rf "$o"; return 1; }
+  run_outside_suite "$o/out" env CEL_TESTING=1 CEL_CHECKPOINT_NOW="$(date -u -d 2020-01-02T03:04:05Z +%s)" \
+    bash -c '. "$CEL_ROOT/lib/common.sh"; . "$CEL_ROOT/lib/checkpoint.sh"; _ck_iso' || { rm -rf "$o"; return 1; }
+  assert_eq "$(cat "$o/out.rc")" 0 || { cat "$o/out"; rm -rf "$o"; return 1; }
+  assert_eq "$(cut -c1-10 "$o/out")" "$(date -u +%F)" || { echo "outside the suite the clock was $(cat "$o/out")"; rm -rf "$o"; return 1; }
+  rm -rf "$o"
+}
+
+# TWO LABELLING STEPS AT ONCE READ AN ANSWER ONCE: the harvest reads which
+# cards are unread and appends their labels holding the record's lock, so a
+# second step started meanwhile (here both are slowed between the read and
+# the append) finds the answer already read and writes nothing.
+test_label_harvest_reads_an_answer_once_under_concurrent_steps() {
+  _nd_ws
+  _nd_call 31 2026-12-07T10:00:00Z land; _nd_outcome 31 land "landed unchanged" false 2026-12-07T11:00:00Z
+  checkpoint_label_tick "$T" || { rm -rf "$T"; return 1; }
+  _nd_answer 1 || { rm -rf "$T"; return 1; }
+  _ck_labels() { sleep 1; python3 "$CEL_ROOT/tools/checkpoint/labels.py" "$@"; }
+  checkpoint_label_tick "$T" & local a=$!
+  checkpoint_label_tick "$T" & local b=$!
+  wait "$a"; wait "$b"
+  assert_eq "$(_nd_labels)" "31 land" || { rm -rf "$T"; return 1; }
+  assert_eq "$(jq -s 'map(select(.kind == "answer")) | length' "$T/.cel/checkpoint/bundle.jsonl")" 1 || { rm -rf "$T"; return 1; }
   rm -rf "$T"
 }
 

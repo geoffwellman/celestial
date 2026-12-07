@@ -298,11 +298,26 @@ _checkpoint_all() { # <file> -> every record, any kind, one compact line each
   jq -cR 'fromjson? | select(type == "object" and (.kind | type) == "string")' "$1" 2>/dev/null || true
 }
 
-# Appends lines under the file's lock, all of them or none.
+# Appends lines under the file's lock, all of them or none. Inside
+# _checkpoint_locked on the same file the lock is already held, so the lines
+# are written straight away.
 _checkpoint_append() { # <file> <JSON lines>
   [ -n "$2" ] || return 0
+  if [ "${_CK_LOCKED:-}" = "$1" ]; then printf '%s\n' "$2" >> "$1"; return; fi
   mkdir -p "$(dirname "$1")" || return 1
   ( exec 9>>"$1.lock" && flock -w 10 9 && printf '%s\n' "$2" >> "$1" )
+}
+
+# Runs <fn> holding the record's lock, so what it reads and what it then
+# appends are one step no other writer gets between: two labelling steps at
+# once (a slow tick and the next, or a tick and a manual run) never both
+# read an answer as unread, nor both find no card for today.
+_checkpoint_locked() { # <file> <fn> [args...]
+  local f="$1"; shift
+  mkdir -p "$(dirname "$f")" || return 1
+  ( exec 9>>"$f.lock" && flock -w 60 9 || exit 1
+    _CK_LOCKED="$f"
+    "$@" )
 }
 
 _ck_gitdate() { date -u -d "@$1" '+%Y-%m-%d %H:%M:%S +0000'; } # <epoch>
@@ -369,10 +384,14 @@ checkpoint_outcome() { # <wsdir> <call JSON> [prior outcome JSON] -> outcome JSO
 _ck_late() { case "$1" in 124|137) return 2 ;; *) return 1 ;; esac; }
 _ck_min() { if [ "$1" -lt "$2" ]; then printf '%s' "$1"; else printf '%s' "$2"; fi; }
 
-# The labelling step's clock: now, or CEL_CHECKPOINT_NOW (epoch seconds) under
-# the test suite only. _ck_iso is it as UTC ISO; _ck_since is 90 days before
-# it, since when a call still counts (factory plan 3.6).
-_ck_now() { if [ -n "${CEL_TESTING:-}" ] && [ -n "${CEL_CHECKPOINT_NOW:-}" ]; then printf '%s' "$CEL_CHECKPOINT_NOW"; else printf '%(%s)T' -1; fi; }
+# The labelling step's clock: now, or CEL_CHECKPOINT_NOW (epoch seconds) only
+# under this checkout's own suite (cel_under_suite - never CEL_TESTING alone,
+# which a unit's environment could carry). _ck_iso is it as UTC ISO;
+# _ck_since is 90 days before it, since when a call still counts (factory
+# plan 3.6).
+_ck_now() {
+  if [ -n "${CEL_CHECKPOINT_NOW:-}" ] && cel_under_suite; then printf '%s' "$CEL_CHECKPOINT_NOW"; else printf '%(%s)T' -1; fi
+}
 _ck_iso() { date -u -d "@$(_ck_now)" +%Y-%m-%dT%H:%M:%SZ; }
 _ck_since() { date -u -d "@$(( $(_ck_now) - 90 * 86400 ))" +%Y-%m-%dT%H:%M:%SZ; }
 
@@ -572,9 +591,9 @@ checkpoint_label_tick() { # <wsdir> [deadline epoch]
   [ "${#files[@]}" -gt 0 ] || return 0
   _checkpoint_outcomes "$wsdir" "$deadline" "${files[@]}" || { c_warn "cel checkpoint: could not record every outcome in $(checkpoint_dir "$wsdir")"; rc=1; }
   for i in "${!files[@]}"; do
-    _checkpoint_harvest "$wsdir" "${files[$i]}" || { c_warn "cel checkpoint: could not record ${prods[$i]}'s labels in ${files[$i]}"; rc=1; }
+    _checkpoint_locked "${files[$i]}" _checkpoint_harvest "$wsdir" "${files[$i]}" || { c_warn "cel checkpoint: could not record ${prods[$i]}'s labels in ${files[$i]}"; rc=1; }
     checkpoint_replay "${files[$i]}" >/dev/null || { c_warn "cel checkpoint: could not replay ${prods[$i]}'s labelled calls in ${files[$i]}"; rc=1; }
-    _checkpoint_card "$wsdir" "${prods[$i]}" "${files[$i]}" || { c_warn "cel checkpoint: could not file ${prods[$i]}'s labelling card"; rc=1; }
+    _checkpoint_locked "${files[$i]}" _checkpoint_card "$wsdir" "${prods[$i]}" "${files[$i]}" || { c_warn "cel checkpoint: could not file ${prods[$i]}'s labelling card"; rc=1; }
   done
   return "$rc"
 }
