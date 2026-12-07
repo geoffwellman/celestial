@@ -423,16 +423,36 @@ function piFooterCwd(line, cwd) {
 // `🤖 <model>`, `🧠 <thinking level>`, `📁 <directory>`, `🌿 <branch>`,
 // `🪟 ctx <usage>/<window>`, `🕒 <time>`; a running tool shows as `⚙️ <name>`,
 // a prompt as `⌨ waiting for …` and a streaming turn as `💭 thinking` - then
-// at most two lines of extension statuses. Segments narrower terminals cannot
-// fit are dropped, by priority,
-// so the directory may be missing: then nothing proves the checkout and the
-// footer is unknown. So is any other prefix, separator or segment, a second
-// row, or a directory that is not this checkout's as the extension renders
-// it (formatDirectoryPath: the git root's name and the path under it, else
-// `~`-relative inside HOME; only the last three components).
+// at most two lines of extension statuses. Segments a narrower terminal
+// cannot fit are dropped, lowest retention priority first (powerline.ts:
+// time, thinking level, directory, then branch, model and context last), so
+// an idle reviewer's 80-column pane shows no directory. Its checkout is then
+// proven by the block's foreground process and that process's cwd, and the
+// row is this extension's idle row only when the drop is the extension's
+// own: neither the thinking level nor the time left, the row within the
+// terminal's width (the composer rules', which Pi draws across it), and the
+// block this checkout's directory would add - ` 📁 <dir>` and a separator,
+// five columns and the directory, in every form the extension may show it -
+// wider than what is left. Any other prefix, separator or segment, a second
+// row, a character whose width is not known, or a directory that is not
+// this checkout's as the extension renders it (formatDirectoryPath: the git
+// root's name and the path under it, else `~`-relative inside HOME; only the
+// last three components) is an unknown footer.
 const STATUSLINE_SEP = '\ue0b4';
 const STATUSLINE_SPLIT = / (?=(?:🤖|🧠|📁|🌿|🪟|🕒|⚙️|⚙|⌨|💭) )/u;
 const STATUSLINE_SEGMENT = /^(?:🤖 \S+|🧠 (?:off|minimal|low|medium|high|xhigh|max)|📁 \S.*|🌿 \S.*|🪟 ctx (?:\d+(?:\.\d+)?%|\?)\/\d+(?:\.\d+)?[km]?|🕒 \d{2}:\d{2})$/u;
+// Columns as pi-tui's visibleWidth counts them, for the characters such a
+// row shows; any other character makes the width unknown (NaN).
+const STATUSLINE_WIDE = new Set(['🤖', '🧠', '📁', '🌿', '🪟', '🕒']);
+function statuslineWidth(text) {
+  let width = 0;
+  for (const ch of text) {
+    if (STATUSLINE_WIDE.has(ch)) width += 2;
+    else if (/^[\x20-\x7e░▒▓⇡⇣\ue0b4]$/u.test(ch)) width += 1;
+    else return NaN;
+  }
+  return width;
+}
 function gitTop(dir) {
   for (let d = dir; ; d = path.dirname(d)) {
     if (fs.existsSync(path.join(d, '.git'))) return d;
@@ -454,7 +474,7 @@ function statuslineDirectories(cwd) {
   }
   return forms;
 }
-function statuslineFooter(footer, cwd) {
+function statuslineFooter(footer, cwd, columns) {
   const [row, ...statuses] = footer;
   requireProof(statuses.length <= 2 && !statuses.some(line => line.startsWith('░▒▓')) && row.startsWith('░▒▓') && row.endsWith(STATUSLINE_SEP) && row.length > 4, 'unknown_pi_footer');
   const segments = [];
@@ -466,9 +486,15 @@ function statuslineFooter(footer, cwd) {
   requireProof(!segments.some(s => /^(?:⚙️?|⌨|💭) /u.test(s)), 'unsettled_terminal_tail', 'protected');
   requireProof(segments.every(s => STATUSLINE_SEGMENT.test(s)), 'unknown_pi_footer');
   const count = prefix => segments.filter(s => s.startsWith(prefix)).length;
-  requireProof(count('🤖 ') === 1 && count('🪟 ctx ') === 1 && count('📁 ') === 1, 'unknown_pi_footer');
-  const dir = segments.find(s => s.startsWith('📁 ')).slice('📁 '.length);
-  requireProof(!cwd || statuslineDirectories(cwd).includes(dir), 'unknown_pi_footer');
+  requireProof(count('🤖 ') === 1 && count('🪟 ctx ') === 1 && count('📁 ') <= 1, 'unknown_pi_footer');
+  if (count('📁 ') === 1) {
+    const dir = segments.find(s => s.startsWith('📁 ')).slice('📁 '.length);
+    requireProof(!cwd || statuslineDirectories(cwd).includes(dir), 'unknown_pi_footer');
+  } else {
+    const width = statuslineWidth(row);
+    requireProof(count('🧠 ') === 0 && count('🕒 ') === 0 && width <= columns
+      && (!cwd || statuslineDirectories(cwd).every(dir => width + 5 + statuslineWidth(dir) > columns)), 'unknown_pi_footer');
+  }
   requireProof(!statuses.some(line => PI_BUSY.test(line)), 'unsettled_terminal_tail', 'protected');
 }
 
@@ -484,7 +510,9 @@ export function emptyComposer(capture, cwd) {
   requireProof(lines.slice(top + 1, bottom).every(line => /^\s*$/.test(line)), 'unsent_composer_draft', 'protected');
   const footer = lines.slice(bottom + 1).filter(line => line.trim()).map(line => line.trimEnd());
   if (footer.length > 0 && footer[0].startsWith('░▒▓')) {
-    statuslineFooter(footer, cwd);
+    // Pi draws both rules across the terminal: their length is its width
+    const rule = lines[bottom].trimEnd();
+    statuslineFooter(footer, cwd, lines[top].trimEnd() === rule && /^─+$/.test(rule) ? rule.length : NaN);
   } else {
     requireProof(footer.length >= 2 && footer.length <= 3 && (!cwd || piFooterCwd(footer[0], cwd)) && PI_STATS_LINE.test(footer[1]), 'unknown_pi_footer');
     // The cwd and stats lines are proven above, each in Pi's own shape; what
