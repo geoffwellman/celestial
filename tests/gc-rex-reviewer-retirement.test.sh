@@ -659,20 +659,23 @@ test_solo_land_as_the_product_agent_counts_its_reviewers_mail() {
   [ -x "${CEL_SUITE_RT_BIN:-}" ] || { echo "no built runtime"; return 1; }
   _rr_fixture
   cel_agent_list() { _rr_agents; }
-  export CEL_INBOX_DIR="$RR_T/inbox"; mkdir -p "$CEL_INBOX_DIR"
-  "$CEL_SUITE_RT_BIN" inbox send "$RR_ALIAS" "re-review the new head" --workspace bundle --from widget-orch:p1 >/dev/null 2>&1 || return
   local out rc=0
+  # the fixture is not the suite's own root, so the inbox is this test's
+  # box inbox (the suite's per-test XDG_DATA_HOME), not a scratch one
+  export CEL_INBOX_DIR="$XDG_DATA_HOME/cel/inbox"; mkdir -p "$CEL_INBOX_DIR"
+  out="$("$CEL_SUITE_RT_BIN" inbox send "$RR_ALIAS" "re-review the new head" --workspace bundle --from widget-orch:p1 2>&1)" || { echo "send: $out"; return 1; }
   out="$(RR_REAL_INBOX=1 CEL_ROLE=solo CEL_INBOX_ME=widget-orch _solo_land_retire_reviewer "$RR_WS" widget 71 2>&1)" || rc=$?
   assert_eq "$rc" 0 || return
   assert_contains "$out" 'kept the reviewer for widget#71: pending_reviewer_mail' || return
-  _rr_kept || return
+  _rr_kept || { echo "not kept after the pending count"; return 1; }
   [ -z "$(find "$CEL_INBOX_DIR" -name '*.cursor')" ] || { echo "the count moved a cursor"; return 1; }
   # another agent's land is refused the count, and says so
   rc=0; out="$(RR_REAL_INBOX=1 CEL_ROLE=solo CEL_INBOX_ME=other-orch _solo_land_retire_reviewer "$RR_WS" widget 71 2>&1)" || rc=$?
   assert_contains "$out" "reviewer retirement for widget#71 is incomplete: command_failed: cel inbox count: mailbox $RR_ALIAS is not this agent's (other-orch)" || return
-  _rr_kept || return
-  # the reviewer reads its own mail: nothing pending, retired
-  CEL_INBOX_ME="$RR_ALIAS" "$CEL_SUITE_RT_BIN" inbox read --for "$RR_ALIAS" --workspace bundle >/dev/null 2>&1 || return
+  _rr_kept || { echo "not kept after the refused count"; return 1; }
+  # the reviewer reads its own mail (as its launch: the read's parent carries
+  # its marks, as the land's does): nothing pending, retired
+  out="$(CEL_ROLE=reviewer CEL_INBOX_ME="$RR_ALIAS" bash -c '"$0" inbox read --workspace bundle; exit $?' "$CEL_SUITE_RT_BIN" 2>&1)" || { echo "read: $out"; return 1; }
   rc=0; out="$(RR_REAL_INBOX=1 CEL_ROLE=solo CEL_INBOX_ME=widget-orch _solo_land_retire_reviewer "$RR_WS" widget 71 2>&1)" || rc=$?
   assert_eq "$rc" 0 || return
   assert_contains "$out" "retired the Rex reviewer for widget#71 (pane $RR_PANE)" || return

@@ -52,13 +52,14 @@ function command(bin, args, { json = true, cwd, env } = {}) {
 // A failed command says which and why - `command_failed: cel inbox count:
 // mailbox ... is not this agent's ...` - so a refusal that starts failing
 // every retirement is read off the result, not reproduced by hand: the
-// program and its first two words, and its stderr's first line (else how it
-// ended), on one bounded line.
+// program and its first two words, and the first line it wrote to stderr,
+// else to stdout (cel's own refusals go there, as die does), else how it
+// ended - colour and status marks dropped, on one bounded line.
 function commandFailure(bin, args, result) {
   const cel = bin === 'bash' && /(^|\/)bin\/cel$/.test(args[0] ?? '');
   const label = [cel ? 'cel' : path.basename(bin), ...(cel ? args.slice(1) : args).filter(arg => !arg.startsWith('-')).slice(0, 2)].join(' ');
-  const line = String(result.stderr ?? '').split('\n').map(text => text.trim()).find(Boolean);
-  const why = result.error ? (result.error.code || result.error.message) : line ?? (result.signal ? `killed by ${result.signal}` : `exit ${result.status}`);
+  const first = text => String(text ?? '').replace(/\x1b\[[0-9;]*m/g, '').split('\n').map(line => line.trim().replace(/^[✗!✓]\s+/, '')).find(Boolean);
+  const why = result.error ? (result.error.code || result.error.message) : first(result.stderr) ?? first(result.stdout) ?? (result.signal ? `killed by ${result.signal}` : `exit ${result.status}`);
   const text = why.startsWith(`${label}: `) ? why.slice(label.length + 2) : why;
   return `command_failed: ${label}: ${text.replace(/\s+/g, ' ')}`.slice(0, 300);
 }
