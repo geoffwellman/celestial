@@ -816,7 +816,7 @@ fn build_daemons_(t: &mut Tick) -> Step<()> {
     if std::fs::create_dir_all(dir).is_err() {
         return Ok(());
     }
-    if let Some((tmp, mut f)) = crate::state::mktemp(dir, &base.to_string_lossy()) {
+    if let Ok((tmp, mut f)) = crate::state::mktemp(dir, &base.to_string_lossy()) {
         if f.write_all(out.as_bytes()).is_err() || std::fs::rename(&tmp, &file).is_err() {
             let _ = std::fs::remove_file(&tmp);
         }

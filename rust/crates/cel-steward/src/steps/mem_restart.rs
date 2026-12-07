@@ -188,7 +188,7 @@ fn sweep(t: &mut Tick) -> Step<()> {
         // Recorded before it runs: a restart that fails is not retried
         // within the window either - and one that cannot be recorded does
         // not run, or it could run again every tick.
-        if !t.state.set(&key, &[&now.to_string()]) {
+        if t.state.set(&key, &[&now.to_string()]).is_err() {
             warn(&format!(
                 "{} is at {size} of memory (limit {limit}) - not restarting it: the steward's state ({}) cannot be written, so the restart could not be counted",
                 a.name,

@@ -1123,6 +1123,32 @@ test_steward_tick_ends_at_a_failing_step() {
   rm -rf "$T"
 }
 
+# BUT A BAD SHARE RECORD OR A SERVICES STATE THAT CANNOT BE WRITTEN IS NOT A
+# FAILING STEP (b50): each is said once, every later step runs and the tick
+# completes; the next tick, the causes unchanged, says neither again.
+test_steward_tick_goes_on_past_a_bad_share_record_and_unwritable_service_counts() {
+  local T rc=0 port; T="$(mktemp -d)"
+  _stk_fixture
+  export CEL_PAGES_PUBLIC_ROOT="$T/pub" CEL_STEWARD_SVC_STATE="$T/svc-counts" CEL_SERVICES_STATE="$T/services-state"
+  mkdir -p "$T/pub/bad" "$T/services.d" "$CEL_STEWARD_SVC_STATE"
+  printf '{"expires":' > "$T/pub/bad/.share.json"
+  port="$(python3 -c 'import socket;s=socket.socket();s.bind(("127.0.0.1",0));print(s.getsockname()[1]);s.close()')"
+  printf '{"name":"broker","port":%s,"cmd":"x","cwd":"%s","health":"/"}\n' "$port" "$T" > "$T/services.d/broker.json"
+  local share="public share record $T/pub/bad/.share.json cannot be read"
+  local counts="could not record the services' down counts in $CEL_STEWARD_SVC_STATE"
+  "$CEL_ROOT/bin/cel" steward --no-gc > "$T/out" 2> "$T/err" || rc=$?
+  assert_eq "$rc" "0" || { cat "$T/out" "$T/err"; rm -rf "$T"; return 1; }
+  assert_contains "$(cat "$T/out")" "tick complete" || { rm -rf "$T"; return 1; }
+  assert_eq "$(_stk_steps "$T/err")" "$_STK_STEPS" || { cat "$T/err"; rm -rf "$T"; return 1; }
+  assert_eq "$(grep -cF -- "$share" "$T/out")" 1 || { cat "$T/out"; rm -rf "$T"; return 1; }
+  assert_eq "$(grep -cF -- "$counts" "$T/out")" 1 || { cat "$T/out"; rm -rf "$T"; return 1; }
+  rc=0; "$CEL_ROOT/bin/cel" steward --no-gc > "$T/out" 2> "$T/err" || rc=$?
+  assert_eq "$rc" "0" || { cat "$T/out" "$T/err"; rm -rf "$T"; return 1; }
+  assert_contains "$(cat "$T/out")" "tick complete" || { rm -rf "$T"; return 1; }
+  if grep -qF -e "$share" -e "$counts" "$T/out"; then echo "said again:"; cat "$T/out"; rm -rf "$T"; return 1; fi
+  rm -rf "$T"
+}
+
 # ---- a PR waiting on the owner is not nudged -----------------------------------
 # A PR linked to an open `cel decide` question (`--pr <repo>#<n>`) is blocked
 # on the owner, so NO steward nudge about it - approved, changes, red, no
