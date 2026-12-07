@@ -134,6 +134,8 @@ export interface ProductRecord {
   }
   replay_due: string[]
   replays: Replay[]
+  // calls older than 90 days: counted by nothing, and not sent
+  older_calls: number
   last_call: string | null
   mode: string | null
 }

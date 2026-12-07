@@ -302,6 +302,7 @@ export const checkpointProduct = (over: Partial<ProductRecord> = {}): ProductRec
   floors: { watched_days: 5, dead_after_days: 90, judged: false, fired: ["ship-infra"], possibly_dead: [], last_fired: { "ship-infra": "2026-12-04T10:00:00.000Z" } },
   replay_due: [],
   replays: [],
+  older_calls: 0,
   last_call: "2026-12-05T10:00:00.000Z",
   mode: "record",
   ...over,

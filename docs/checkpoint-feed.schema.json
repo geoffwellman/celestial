@@ -16,7 +16,7 @@
     },
     "calls": {
       "type": "array",
-      "description": "every product's rows, newest first",
+      "description": "every product's rows of the last 90 days, newest first; older calls are not sent (each product's older_calls counts them)",
       "items": { "oneOf": [{ "$ref": "#/$defs/call" }, { "$ref": "#/$defs/timeout" }] }
     },
     "loading": { "type": "array", "items": { "type": "string" } },
@@ -127,9 +127,9 @@
     },
     "product": {
       "type": "object",
-      "description": "gate.py page for one record: `cel checkpoint gate --json`'s object for the product, without its rows (they are in the feed's calls)",
+      "description": "gate.py page for one record: `cel checkpoint gate --json`'s object for the product, without its rows (those of the last 90 days are in the feed's calls)",
       "required": ["ws", "product", "rules", "latest_rules", "at", "window_days", "calls", "labelled", "unlabelled", "window", "reset", "resets",
-        "gate", "needs", "table", "floors", "replay_due", "replays", "last_call", "mode"],
+        "gate", "needs", "table", "floors", "replay_due", "replays", "older_calls", "last_call", "mode"],
       "additionalProperties": false,
       "properties": {
         "ws": { "type": "string" },
@@ -200,7 +200,8 @@
         },
         "replay_due": { "$ref": "#/$defs/strings", "description": "labelled calls made under other rules that no replay has covered yet" },
         "replays": { "type": "array", "items": { "$ref": "#/$defs/replay" } },
-        "last_call": { "$ref": "#/$defs/text" },
+        "older_calls": { "$ref": "#/$defs/count", "description": "calls made more than 90 days ago: counted by nothing, and not sent" },
+        "last_call": { "$ref": "#/$defs/text", "description": "the latest call's time, whether or not it is in the window" },
         "mode": { "$ref": "#/$defs/text", "description": "the latest call's mode: record, or live" }
       }
     },

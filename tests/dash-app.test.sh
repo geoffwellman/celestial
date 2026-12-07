@@ -171,14 +171,15 @@ test_dash_app_keyboard_walk_and_both_schemes_in_a_real_browser() {
 # that cannot be read is named, never drawn as no calls.
 _da_schema() { python3 "$CEL_ROOT/tests/lib/json_schema.py" "$CEL_ROOT/docs/checkpoint-feed.schema.json" "$@"; }
 # THE SAME NUMBERS AS `cel checkpoint gate --json` on the same record: every
-# field the product shares with the command's object, and every row, equal.
+# field the product shares with the command's object, and every row of the
+# last 90 days (the only ones the page sends), equal.
 _da_same_as_gate() { # <feed> <product>
   local want got
   want="$("$CEL_ROOT/bin/cel" checkpoint gate --workspace alpha --product "$2" --json)" || { echo "cel checkpoint gate failed"; return 1; }
   want="$(jq -cS '.[0] | del(.file, .at)' <<<"$want")"
   got="$(jq -cS --arg p "$2" '([.calls[] | select(.product == $p and .kind == "call") | del(.ws, .product, .kind, .made, .evidence)]
-      | sort_by(.at, .id)) as $rows | .products[] | select(.product == $p) | del(.ws, .at, .last_call, .mode) + {rows: $rows}' <<<"$1")"
-  want="$(jq -cS '.rows |= sort_by(.at, .id)' <<<"$want")"
+      | sort_by(.at, .id)) as $rows | .products[] | select(.product == $p) | del(.ws, .at, .last_call, .mode, .older_calls) + {rows: $rows}' <<<"$1")"
+  want="$(jq -cS '.rows |= (map(select(.window)) | sort_by(.at, .id))' <<<"$want")"
   [ "$got" = "$want" ] || { diff <(jq -S . <<<"$want") <(jq -S . <<<"$got") | head -40; return 1; }
 }
 test_dash_app_checkpoint_feed_reads_calls_labels_and_the_gate() {
@@ -207,15 +208,20 @@ test_dash_app_checkpoint_feed_reads_calls_labels_and_the_gate() {
     jq -nc --arg h "$(h 6)" --arg at "$(ago 0)" '{kind: "timeout", id: "widget#6@\($h)", at: $at, repo: "widget", pr: 6, head: $h, budget_seconds: 60}'
     jq -nc --arg h "$(h 7)" --arg at "$(date -u -d '-30 minutes' +%Y-%m-%dT%H:%M:%SZ)" '{kind: "timeout", id: "widget#7@\($h)", at: $at, repo: "widget", pr: 7, head: $h, budget_seconds: 60}'
     call 8 land 100; label 8 land
+    jq -nc --arg h "$(h 9)" --arg at "$(ago 100)" '{kind: "timeout", id: "widget#9@\($h)", at: $at, repo: "widget", pr: 9, head: $h, budget_seconds: 60}'
+    # no repo: not a call of a PR head, so neither it nor its label counts
+    jq -nc --arg at "$(ago 1)" '{kind: "call", id: "widget#20@x", at: $at, pr: 20, head: "x", call: "land", floors: []}'
+    jq -nc '{kind: "label", id: "widget#20@x", label: "block", by: "geoff"}'
     printf '{"kind":"call","torn\n'
   } > "$f"
   out="$(curl -sf -m 20 "http://127.0.0.1:$DASH_PORT/api/v2/checkpoint?ws=alpha")"
   j() { printf '%s' "$out" | jq -r "$@"; }
   _da_schema <<<"$out" || { _da_down; return 1; }
   assert_eq "$(j -c .unavailable)" '["checkpoint:alpha/gadget"]'
-  assert_eq "$(j -c '[.products[] | [.product, (.unavailable // false), (.calls // 0)]] | sort')" '[["gadget",true,0],["widget",false,6]]'
+  assert_eq "$(j -c '[.products[] | [.product, (.unavailable // false), (.calls // 0), (.older_calls // 0)]] | sort')" '[["gadget",true,0,0],["widget",false,6,1]]'
+  # the last 90 days only: call 8 and the timeout on #9 are older
   assert_eq "$(j -c '[.calls[] | "\(.pr):\(.kind):\(.call // "-"):\(.result // "-")"]')" \
-    '["6:call:land:-","7:timeout:-:-","5:call:ask:cautious","4:call:block:match","3:call:ask:match","2:call:land:match","1:call:land:unsafe","8:call:land:match"]'
+    '["6:call:land:-","7:timeout:-:-","5:call:ask:cautious","4:call:block:match","3:call:ask:match","2:call:land:match","1:call:land:unsafe"]'
   assert_eq "$(j '.calls[] | select(.pr == 6) | .happened')" "landed unchanged"
   assert_eq "$(j -c '.products[] | select(.product == "widget") | [.gate.matches, .gate.score_decided_caught, .gate.floor_caught, .gate.correct_blocks, .window.unsafe_misses, .gate.cautious_misses_last_50, .labelled, .unlabelled]')" \
     '[3,1,1,1,1,1,5,1]'
@@ -247,10 +253,15 @@ test_dash_app_checkpoint_fixture_is_the_documented_shape() {
   _da_schema "$CEL_ROOT/tests/fixtures/dash-v2/checkpoint.json"
 }
 
-# A RECORD OF 1,000 CALLS LOADS IN UNDER A SECOND: a generated record, every
-# call carrying floors with evidence, points, signals and gates as a real one
-# does, two in three labelled. The read that counts it from cold (no cached
-# page) is timed, the best of three; its numbers are still the command's.
+# A RECORD OF 1,000 CALLS LOADS IN UNDER A SECOND: a generated record of 1,000
+# calls in the last 90 days and 200 older ones, every call carrying floors
+# with evidence, points, signals and gates as a real one does, two in three
+# labelled. The page's whole computation (`gate.py page`: start, read, count,
+# write) takes under a second of CPU, the best of three - CPU time, not the
+# clock, so a box busy with other suites does not decide it; and the
+# dashboard serves it cold (no cached page) within the feed's own deadline.
+# Only the 1,000 are sent, the 200 counted as older; its numbers are still
+# the command's.
 test_dash_app_checkpoint_feed_loads_a_thousand_calls_in_under_a_second() {
   _da_boot
   local f="$T/alpha/.cel/checkpoint/widget.jsonl" out i t base best=9
@@ -261,17 +272,19 @@ from datetime import datetime, timedelta, timezone
 now = datetime.now(timezone.utc).replace(microsecond=0)
 calls = ["land", "ask", "block"]
 with open(sys.argv[1], "w") as fh:
-    for i in range(1000):
+    for i in range(1200):
+        j = i - 200  # the 200 before the window, then the 1,000 in it
         h = "%040x" % (i + 1)
         cid = "widget#%d@%s" % (i + 1, h)
-        c = calls[i % 3]
+        c = calls[j % 3]
+        at = now - timedelta(days=100, minutes=-j) if j < 0 else now - timedelta(minutes=120 * (1000 - j))
         floors = [{"case": "ship-infra", "group": "Shipping", "title": "CI, deploy, infrastructure", "tier": "T1", "floor": "ask",
                    "decide_first": False, "evidence": [{"file": ".github/workflows/ci-%d.yml" % k, "what": "a CI workflow"} for k in range(3)]}] if i % 5 == 0 else []
         fh.write(json.dumps({
-            "kind": "call", "id": cid, "at": (now - timedelta(minutes=120 * (1000 - i))).strftime("%Y-%m-%dT%H:%M:%SZ"),
+            "kind": "call", "id": cid, "at": at.strftime("%Y-%m-%dT%H:%M:%SZ"),
             "workspace": "alpha", "product": "widget", "repo": "widget", "pr": i + 1, "head": h, "base": "main", "base_sha": "b" * 40,
             "merge_base": "b" * 40, "author": "widget-bot", "mode": "record", "via": "land", "by": "widget-orch", "role": "solo", "rules": "r1",
-            "call": c, "score": [8, 25, 64][i % 3], "band": c, "floors": floors,
+            "call": c, "score": [8, 25, 64][j % 3], "band": c, "floors": floors,
             "points": [{"signal": "changed-lines", "points": 8, "detail": "over 150 changed lines (212)"},
                        {"signal": "coverage", "points": 10, "detail": "unknown on code files (no coverage report is read yet)"}],
             "process": [{"signal": "untested-area", "detail": "src/area-%d.ts is named by no test file" % i}] if c == "ask" else [],
@@ -281,21 +294,33 @@ with open(sys.argv[1], "w") as fh:
                         "reverted_files": [], "coverage": None, "owned_files": None, "scope_drift": None,
                         "files_list": ["src/area-%d/file-%d.ts" % (i, k) for k in range(12)]},
             "reasons": ["+8 changed-lines (over 150 changed lines (212))", "+10 coverage (unknown on code files)"]}) + "\n")
-        if i % 3:
-            fh.write(json.dumps({"kind": "label", "id": cid, "label": calls[(i * 7) % 3], "by": "geoff", "via": "dashboard",
+        if j % 3:
+            fh.write(json.dumps({"kind": "label", "id": cid, "label": calls[(j * 7) % 3], "by": "geoff", "via": "dashboard",
                                  "at": now.strftime("%Y-%m-%dT%H:%M:%SZ"), "note": "confirmed"}) + "\n")
 PY
+  local cpu wall
+  cpu="$(python3 -c '
+import resource, subprocess, sys
+best = 9.0
+for _ in range(3):
+    before = resource.getrusage(resource.RUSAGE_CHILDREN)
+    subprocess.run(sys.argv[1:], stdout=subprocess.DEVNULL, check=True)
+    after = resource.getrusage(resource.RUSAGE_CHILDREN)
+    best = min(best, after.ru_utime + after.ru_stime - before.ru_utime - before.ru_stime)
+print("%.3f" % best)' python3 "$CEL_ROOT/tools/checkpoint/gate.py" page "$f")" || { _da_down; return 1; }
   base="$(date +%s)"
   for i in 1 2 3; do
     touch -d "@$((base - 60 * i))" "$f" # a new mtime each time: no cached page
     t="$(curl -sf -m 20 -o "$T/feed" -w '%{time_total}' "http://127.0.0.1:$DASH_PORT/api/v2/checkpoint?ws=alpha")" || { _da_down; return 1; }
-    echo "cold read $i: ${t}s" >&2
     best="$(python3 -c 'import sys; print(min(float(sys.argv[1]), float(sys.argv[2])))' "$best" "$t")"
   done
-  echo "1,000-call record: $(wc -c < "$f") bytes on disk, $(wc -c < "$T/feed") bytes served, best cold read ${best}s" >&2
+  wall="$best"
+  echo "1,000-call record (and 200 older): $(wc -c < "$f") bytes on disk, $(wc -c < "$T/feed") bytes served; gate.py page ${cpu}s CPU; best cold read ${wall}s at load $(cut -d' ' -f1 /proc/loadavg)" >&2
   out="$(cat "$T/feed")"
-  assert_eq "$(jq -c '[(.calls | length), (.products[0].calls), (.products[0].labelled)]' <<<"$out")" '[1000,1000,666]' || { _da_down; return 1; }
-  python3 -c 'import sys; sys.exit(0 if float(sys.argv[1]) < 1.0 else 1)' "$best" || { echo "the 1,000-call record took ${best}s"; _da_down; return 1; }
+  assert_eq "$(jq -c '[(.calls | length), (.products[0].calls), (.products[0].older_calls), (.products[0].labelled)]' <<<"$out")" \
+    '[1000,1000,200,666]' || { _da_down; return 1; }
+  python3 -c 'import sys; sys.exit(0 if float(sys.argv[1]) < 1.0 else 1)' "$cpu" || { echo "the 1,000-call page took ${cpu}s of CPU"; _da_down; return 1; }
+  python3 -c 'import sys; sys.exit(0 if float(sys.argv[1]) < 5.0 else 1)' "$wall" || { echo "the 1,000-call feed took ${wall}s to serve"; _da_down; return 1; }
   _da_schema <<<"$out" || { _da_down; return 1; }
   _da_same_as_gate "$out" widget || { _da_down; return 1; }
   _da_down

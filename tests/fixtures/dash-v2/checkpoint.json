@@ -73,6 +73,7 @@
       },
       "replay_due": [],
       "replays": [],
+      "older_calls": 0,
       "last_call": null,
       "mode": null
     },
@@ -175,6 +176,7 @@
       },
       "replay_due": [],
       "replays": [],
+      "older_calls": 0,
       "last_call": "2026-12-07T10:44:00.000Z",
       "mode": "record"
     }

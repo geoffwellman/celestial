@@ -528,10 +528,19 @@ export function Risk({ ws }: { ws: string }) {
         </p>
       )
     if (product.unavailable) return <p className="empty">Couldn't read {product.product}'s calls, so its progress is unknown.</p>
+    const older = product.older_calls
+      ? ` Not shown: ${plural(product.older_calls, "older call")}, made more than ${product.window_days} days ago, which count for nothing.`
+      : ""
     if (!rows.length)
       return (
         <p className="empty">
-          No calls recorded for {product.product} yet. <code>cel pr land</code> records one on each head it merges, and <code>cel checkpoint record</code> on an open PR.
+          {product.older_calls ? (
+            `No calls for ${product.product} in the last ${product.window_days} days.${older}`
+          ) : (
+            <>
+              No calls recorded for {product.product} yet. <code>cel pr land</code> records one on each head it merges, and <code>cel checkpoint record</code> on an open PR.
+            </>
+          )}
         </p>
       )
     return (
@@ -540,7 +549,10 @@ export function Risk({ ws }: { ws: string }) {
         <section className="panel" aria-labelledby="ck-calls-h">
           <header>
             <h2 id="ck-calls-h">Calls</h2>
-            <p>{plural(shown.length, "call")}</p>
+            <p>
+              {plural(shown.length, "call")} in the last {product.window_days} days
+              {older && <span className="meta">{older}</span>}
+            </p>
             <SegmentedControl aria-label="Show calls" value={filter} onValueChange={(v) => setFilter((v as Filter) ?? "all")}>
               <SegmentedControlIndicator />
               <SegmentedControlItem value="all">All</SegmentedControlItem>

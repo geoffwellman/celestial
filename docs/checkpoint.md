@@ -158,6 +158,9 @@ What changes the counts:
 - **A rules change** is replayed ([below](#rules-versions-and-replay)): the
   counts carry over, or reset.
 - Unlabelled calls count for nothing.
+- A call line that lacks its repo, PR number or head is not a call: it is
+  not counted, and neither is any label on it. An outcome other than land,
+  ask or block is ignored.
 
 The command also says what the last reset was and lists every reset of the
 last 90 days, oldest first (the resets log), and lists the floors that fired
@@ -222,16 +225,19 @@ with every field described:
   the resets log (`resets`), the floors, every replay with each call it
   remade (`replays`) and a replay due (`replay_due`). The page adds the
   workspace (`ws`), the latest call's time (`last_call`) and its mode
-  (`mode`). A record that cannot be read, or counted, is `{ws, product,
-  unavailable: true}` and named in `unavailable`: its progress is unknown,
-  never zero.
-- `calls`: every product's rows, newest first. A row of kind `call` is the
-  command's row for that call (its result, class and whether the gate
-  counts it, your label and note, what happened), with who made the call
-  (`made`) and its evidence (`evidence`: the floors with what each saw,
-  the points, the process signals, the reasons, the gates and every raw
-  signal, as recorded). A row of kind `timeout` is a land step that ran out
-  of time on a head never called.
+  (`mode`), and how many calls are older than 90 days (`older_calls`). A
+  record that cannot be read, or counted, is `{ws, product, unavailable:
+  true}` and named in `unavailable`: its progress is unknown, never zero.
+- `calls`: every product's rows of the last 90 days, newest first; older
+  calls count for nothing and are not sent, so the page stays the size of
+  its window however long the record grows (`cel checkpoint show` and
+  `list` still read them). A row of kind `call` is the command's row for
+  that call (its result, class and whether the gate counts it, your label
+  and note, what happened), with who made the call (`made`) and its
+  evidence (`evidence`: the floors with what each saw, the points, the
+  process signals, the reasons, the gates and every raw signal, as
+  recorded). A row of kind `timeout` is a land step of the last 90 days
+  that ran out of time on a head never called.
 
 The feed is `gate.py page`, run once per answer for every record and kept
 for a minute while no record changes; the dashboard counts nothing and parses

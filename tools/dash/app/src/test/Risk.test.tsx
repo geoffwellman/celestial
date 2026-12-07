@@ -120,6 +120,23 @@ test("the resets log, newest first, and each rules change's replay with the call
   expect(replays).not.toHaveTextContent("widget#30:")
 })
 
+test("calls older than 90 days are not drawn; the calls header says how many there are", async () => {
+  feed = checkpointFeed({ products: [checkpointProduct({ older_calls: 1 })] })
+  await open()
+  expect(screen.getByRole("heading", { name: "Calls" }).closest("header")).toHaveTextContent(
+    "6 calls in the last 90 days Not shown: 1 older call, made more than 90 days ago, which count for nothing."
+  )
+})
+
+test("a product with only calls older than 90 days says so, never that it has none", async () => {
+  feed = checkpointFeed({ products: [checkpointProduct({ older_calls: 40 })], calls: [] })
+  history.replaceState(null, "", "/risk")
+  render(<App />)
+  expect(
+    await screen.findByText("No calls for widget in the last 90 days. Not shown: 40 older calls, made more than 90 days ago, which count for nothing.")
+  ).toBeInTheDocument()
+})
+
 test("no reset and no replay say so", async () => {
   feed = checkpointFeed({ products: [checkpointProduct({ reset: null, resets: [] })] })
   await open()

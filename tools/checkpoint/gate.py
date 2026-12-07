@@ -280,10 +280,16 @@ def _of(v, kind):
 
 def page(records, now, rules=None):
     """The record page: gate() with every call's evidence on its row, the
-    land steps that ran out of time on a head never called, newest first."""
+    land steps that ran out of time on a head never called, newest first -
+    the rows of the last 90 days only, and a count of the older calls, so
+    the page stays the size of its window however long the record grows."""
     out, calls = _gate(records, now, rules)
+    since = now - timedelta(days=WINDOW_DAYS)
+    latest = calls[out["rows"][-1]["id"]] if out["rows"] else None
     rows = []
     for row in out["rows"]:
+        if not row["window"]:
+            continue
         c = calls[row["id"]]
         row["kind"] = "call"
         row["made"] = {k: _str(c.get(k)) for k in ("via", "by", "role", "mode", "author", "base")}
@@ -299,7 +305,7 @@ def page(records, now, rules=None):
             "overlay": c.get("overlay") is True,
         }
         rows.append(row)
-    latest = calls[rows[-1]["id"]] if rows else None
+    older = len(out["rows"]) - len(rows)
     timeouts = {}  # a later line for the same head wins
     for i, r in enumerate(records):
         rid, at = r.get("id"), _t(r.get("at"))
@@ -309,11 +315,12 @@ def page(records, now, rules=None):
             timeouts[rid] = {"kind": "timeout", "id": rid, "repo": r["repo"], "pr": r["pr"], "head": r["head"], "at": r["at"],
                              "via": _str(r.get("via")),
                              "budget_seconds": budget if type(budget) in (int, float) else None, "_key": (at, i)}
-    rows.extend(timeouts.values())
+    rows.extend(t for t in timeouts.values() if t["_key"][0] >= since)
     rows.sort(key=lambda r: r["_key"], reverse=True)
     for r in rows:
         del r["_key"]
-    out.update(rows=rows, last_call=latest["at"] if latest else None, mode=_str(latest.get("mode")) if latest else None)
+    out.update(rows=rows, older_calls=older, last_call=latest["at"] if latest else None,
+               mode=_str(latest.get("mode")) if latest else None)
     return out
 
 
