@@ -469,9 +469,9 @@ cel decide - the owner's one queue of decisions, across every workspace
       is open updates it, and a question or notice open under that title
       refuses it (withdraw that first). --pr, --urgent, --topic and
       --group-key are as for ask.
-  cel decide notice <landed|rebased|restart|spend> --title <one line> [--happened <text>] [--group-key <key>] [--workspace w]
+  cel decide notice <landed|rebased|restart|spend|talk> --title <one line> [--happened <text>] [--group-key <key>] [--workspace w]
       tell the owner something he need not decide - a ROUTINE NOTICE, one
-      of those four kinds (anything that needs a person is a question). It
+      of those five kinds (anything that needs a person is a question). It
       is a card with no options, kept apart from the questions (the
       dashboard hides it behind its routine toggle) and never counted as
       needing him, nor mirrored into Focus Flow; he closes it with drop

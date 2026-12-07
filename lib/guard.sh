@@ -3059,6 +3059,7 @@ _guard_lead_cel_ok() { # <normalised segment> -> 0 when allowed
   || "$1" =~ ^cel\ box\ budget(\ |$) \
   || "$1" =~ ^cel\ agent\ list(\ |$) \
   || "$1" =~ ^cel\ team\ (status|help)(\ |$) \
+  || "$1" =~ ^cel\ talk\ (reply|help)(\ |$) \
   || "$1" =~ ^cel\ repo\ (info|whoami)(\ |$) \
   || "$1" =~ ^cel\ pr\ (view|checks|reviews|list|approvals)(\ |$) \
   || "$1" =~ ^cel\ ci\ (list|view|logs)(\ |$) \
@@ -3104,7 +3105,7 @@ _guard_lead() { # <command> -> allow | deny <reason>
         [ -z "$d" ] || { printf 'deny the product lead writes no repository, the workspace'"'"'s own included (%s) - the backlog changes through cel backlog, code through %s-orch' "$seg" "$p"; return 0; } ;;
       cel|"cel "*)
         _guard_lead_cel_ok "$seg" \
-          || { printf 'deny the product lead runs only cel backlog, inbox, decide ask|todo|list|withdraw|confirm, fleet, box budget, agent list, team status, people, learn list and forge reads (repo info|whoami, pr view|checks|reviews|list|approvals, ci list|view|logs) - not: %s' "$seg"; return 0; } ;;
+          || { printf 'deny the product lead runs only cel backlog, inbox, talk reply, decide ask|todo|list|withdraw|confirm, fleet, box budget, agent list, team status, people, learn list and forge reads (repo info|whoami, pr view|checks|reviews|list|approvals, ci list|view|logs) - not: %s' "$seg"; return 0; } ;;
     esac
   done
   # Every shell write target, from every directory the command may run in.

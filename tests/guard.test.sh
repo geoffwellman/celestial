@@ -1001,7 +1001,7 @@ test_lead_runs_its_seat_verbs_mail_questions_and_reads() {
   mkdir -p "$L"
   for c in 'cel backlog add --title "Sign in" --acceptance-file /tmp/a.yaml' 'cel backlog rank b1 1' 'cel backlog ready b1' \
            "cel backlog accept b1 --pr widget#3 --head $(printf 'a%.0s' {1..40})" 'cel backlog reject b1 --pr widget#3 --head x --note no' \
-           'cel backlog list --json' 'cel inbox read' 'cel inbox send widget-orch "b1 is ready"' \
+           'cel backlog list --json' 'cel inbox read' 'cel inbox send widget-orch "b1 is ready"' 'cel talk reply 0a1b2c3d --file /tmp/reply.md' \
            'cel decide ask --title t --option a::b --topic product' 'cel decide todo --title t --happened h --action a' 'cel decide list' 'cel decide withdraw 1 --why done' \
            'cel pr view widget#3 --json' 'cel pr checks widget#3' 'cel ci list widget --sha abc' 'cel fleet' 'cel agent list' \
            'cel team status login' "git -C $T/repos/widget log --oneline -3" "git -C $T/repos/widget diff main...HEAD" \

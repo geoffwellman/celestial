@@ -276,6 +276,22 @@ test("routine notices stay out of the count and show on request", async () => {
   expect(screen.queryByRole("listbox", { name: "Routine notices" })).toBeNull()
 })
 
+test("a lead's answer to a voice talk is a routine notice that reads as a talk answered", async () => {
+  const user = userEvent.setup()
+  feed = decisionsFeed({
+    items: [
+      ...decisionList(),
+      { id: "1009", workspace: "alpha", title: "Talk 0a1b2c3d (widget): Added b12 at rank 2", asker: "widget-lead", age_secs: 60, routine: true, notice: "talk", group_key: "talk:widget", options: [] },
+    ],
+  })
+  await open()
+  expect(screen.getByText("2 routine notices hidden: 1 landed, 1 talk answered")).toBeInTheDocument()
+  await user.click(screen.getByRole("button", { name: "Show routine notices (2)" }))
+  const talk = within(screen.getByRole("listbox", { name: "Routine notices" })).getByRole("option", { name: /Talk 0a1b2c3d/ })
+  expect(talk).toHaveTextContent("talk answered")
+  expect(screen.getByRole("heading", { name: /Waiting on you/ })).toHaveTextContent("3")
+})
+
 test("with no routine notices it says so", async () => {
   feed = decisionsFeed({ items: decisionList().filter((d) => !d.routine) })
   await open()

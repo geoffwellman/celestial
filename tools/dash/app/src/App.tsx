@@ -22,6 +22,7 @@ import { Backlog } from "./screens/Backlog"
 import { Home } from "./screens/Home"
 import { Placeholder } from "./screens/Placeholder"
 import { Risk } from "./screens/Risk"
+import { Talk } from "./screens/Talk"
 
 function HostCard({ data }: { data: HomeData | null }) {
   if (!data) return null
@@ -144,6 +145,8 @@ export function App() {
             <Decisions ws={ws} />
           ) : screen.path === "/risk" ? (
             <Risk ws={ws} />
+          ) : screen.path === "/talk" ? (
+            <Talk ws={ws} />
           ) : (
             <Placeholder path={screen.path} />
           )}

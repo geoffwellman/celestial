@@ -151,6 +151,7 @@ test("an agent can find every control by name and use them", async () => {
     "Runs",
     "Decisions",
     "Risk checkpoint",
+    "Talk",
     "Classic dashboard",
     "See what needs you",
     "Show agents",
@@ -217,7 +218,7 @@ test("the keyboard reaches every control, moves through the screens and lands fo
   expect(screen.getByRole("link", { name: "Decisions" })).toHaveAttribute("aria-current", "page")
 
   await user.keyboard("{Shift>}{Tab}{/Shift}")
-  expect(screen.getByRole("link", { name: "Risk checkpoint" })).toHaveFocus()
+  expect(screen.getByRole("link", { name: "Talk" })).toHaveFocus()
   await user.keyboard("{Home}")
   expect(screen.getByRole("link", { name: "Factory" })).toHaveFocus()
   await user.keyboard("{Enter}")

@@ -1,0 +1,289 @@
+import { act, render, screen, waitFor, within } from "@testing-library/react"
+import userEvent from "@testing-library/user-event"
+import { createAgent } from "@ui-sdk/react/agent"
+import { afterEach, beforeEach, expect, test, vi } from "vitest"
+import { App } from "../App"
+import type { Grant, TalkStatus } from "../talk"
+import { AUDIO, PROVIDERS, type LiveEvents } from "../voice"
+import { home } from "./fixture"
+
+const agent = createAgent({ allow: () => true })
+
+const talkStatus = (over: Partial<TalkStatus> = {}): TalkStatus => ({
+  at: "2026-12-07T10:00:00.000Z",
+  provider: "gemini",
+  label: "Gemini Live",
+  configured: true,
+  line: null,
+  budget: { used: 1.5, cap: 20, resets: "2027-01-01", rate: 0.023, rate_source: "https://ai.google.dev/gemini-api/docs/pricing (Gemini 4 Live)", session_minutes: 10, session_usd: 0.23 },
+  check: null,
+  products: [
+    {
+      ws: "alpha",
+      name: "widget",
+      lead: true,
+      talks: [
+        {
+          id: "0a1b2c3d",
+          ws: "alpha",
+          product: "widget",
+          at: "2026-12-06T09:00:00.000Z",
+          ended: "2026-12-06T09:05:00.000Z",
+          minutes: 10,
+          test: false,
+          drafts: [],
+          sent: "1",
+          file: "/ws/alpha/.cel/products/widget/lead/talks/2026-12-06-0a1b2c3d.md",
+          reply: { text: "talk 0a1b2c3d: added b7 Magic link at rank 2", at: "2026-12-06T09:20:00.000Z" },
+        },
+      ],
+    },
+    { ws: "alpha", name: "plain", lead: false, talks: [] },
+  ],
+  ...over,
+})
+
+const grant: Grant = {
+  session: "feedbeef",
+  test: false,
+  provider: "fake",
+  label: "Fake voice",
+  minutes: 10,
+  expires_at: "2026-12-07T10:10:00.000Z",
+  connect: { url: "fake://voice", token: "single-use" },
+  budget: talkStatus().budget,
+}
+
+let status: TalkStatus = talkStatus()
+let grantReply: { status: number; body: unknown } = { status: 200, body: grant }
+const posts: { url: string; body: Record<string, unknown> }[] = []
+let events: LiveEvents | null = null
+const sent: ArrayBuffer[] = []
+let micStopped = 0
+
+beforeEach(() => {
+  status = talkStatus()
+  grantReply = { status: 200, body: grant }
+  posts.length = 0
+  events = null
+  sent.length = 0
+  micStopped = 0
+  Object.defineProperty(window, "isSecureContext", { value: true, configurable: true })
+  Object.defineProperty(navigator, "webdriver", { value: false, configurable: true })
+  Object.defineProperty(navigator, "userActivation", { value: { hasBeenActive: true, isActive: true }, configurable: true })
+  PROVIDERS.fake = (_grant, ev) => {
+    events = ev
+    return { sendAudio: (pcm) => sent.push(pcm), close: () => ev.closed(1000, "") }
+  }
+  vi.spyOn(AUDIO, "mic").mockImplementation(async (onChunk) => {
+    onChunk(new Int16Array([1, 2]).buffer)
+    return { stop: () => micStopped++ }
+  })
+  vi.spyOn(AUDIO, "player").mockImplementation(() => ({ play() {}, flush() {}, close() {} }))
+  vi.stubGlobal(
+    "fetch",
+    vi.fn(async (url: string, init?: RequestInit) => {
+      if (init?.method === "POST") {
+        const body = JSON.parse(String(init.body)) as Record<string, unknown>
+        posts.push({ url, body })
+        expect(new Headers(init.headers).get("x-cel-csrf")).toBe("test-token")
+        if (url === "/api/talk/grant") return Response.json(grantReply.body, { status: grantReply.status })
+        if (url === "/api/talk/tool")
+          return Response.json({
+            responses: [{ id: "c1", name: "draft_item", response: { drafted: 1 } }],
+            drafts: [{ title: "Magic link", why: "Passwords get lost.", criteria: ["A link signs in once"], at: "2026-12-07T10:01:00.000Z" }],
+          })
+        if (url === "/api/talk/alive") return Response.json({ ok: true })
+        if (url === "/api/talk/end")
+          return Response.json({ ...talkStatus().products[0].talks[0], id: "feedbeef", reply: null, drafts: [{ title: "Magic link" }], line: null })
+        throw new Error(`unexpected POST ${url}`)
+      }
+      if (url.startsWith("/api/talk/status")) return Response.json(status)
+      return Response.json(home())
+    })
+  )
+  const token = document.createElement("meta")
+  token.name = "cel-csrf-token"
+  token.content = "test-token"
+  document.head.append(token)
+})
+
+afterEach(() => {
+  delete PROVIDERS.fake
+  vi.restoreAllMocks()
+  document.head.querySelector('meta[name="cel-csrf-token"]')?.remove()
+})
+
+const open = async () => {
+  history.replaceState(null, "", "/talk")
+  render(<App />)
+  return screen.findByRole("button", { name: "Start talking" })
+}
+
+test("the screen offers a talk per product, with the month's spend, its rate and the lead's replies", async () => {
+  const start = await open()
+  expect(screen.getByRole("heading", { level: 1 })).toHaveTextContent("Talk")
+  expect(screen.getByRole("combobox", { name: "Product" })).toHaveTextContent("widget (alpha)")
+  expect(start).toBeEnabled()
+  const spend = screen.getByRole("meter", { name: "This month's voice spend" })
+  expect(spend).toHaveAttribute("aria-valuenow", "1.5")
+  expect(spend).toHaveAttribute("aria-valuemax", "20")
+  const budget = screen.getByRole("region", { name: "Spend and connection" })
+  expect(budget).toHaveTextContent("USD 1.50 of USD 20.00")
+  expect(budget).toHaveTextContent("at USD 0.023 a minute for its 10 minutes (USD 0.23)")
+  expect(budget).toHaveTextContent("Rate: https://ai.google.dev/gemini-api/docs/pricing (Gemini 4 Live)")
+  expect(budget).toHaveTextContent(/Resets (1 January|January 1,) 2027/)
+  const talks = screen.getByRole("region", { name: "Talks about widget and the lead's replies" })
+  expect(talks).toHaveTextContent("talk 0a1b2c3d: added b7 Magic link at rank 2")
+})
+
+test("a talk: the voice is heard, a draft is relayed through the server, and ending sends it to the lead", async () => {
+  const user = userEvent.setup()
+  await user.click(await open())
+  await waitFor(() => expect(events).not.toBeNull())
+  expect(posts[0]).toEqual({ url: "/api/talk/grant", body: { ws: "alpha", product: "widget", webdriver: false, activated: true } })
+  act(() => events!.ready())
+  expect(screen.getByText("Listening: talking with widget-lead's voice")).toBeInTheDocument()
+  act(() => {
+    events!.heard("owner", "Can we drop ")
+    events!.heard("owner", "passwords?")
+    events!.heard("model", "I can draft that.")
+  })
+  const transcript = screen.getByRole("region", { name: "Transcript" })
+  expect([...within(transcript).getAllByRole("listitem")].map((l) => l.textContent)).toEqual(["You Can we drop passwords?", "Lead's voice I can draft that."])
+
+  let answers: unknown
+  await act(async () => {
+    answers = await events!.tools([{ id: "c1", name: "draft_item", args: { title: "Magic link", why: "Passwords get lost." } }])
+  })
+  expect(posts[1]).toEqual({ url: "/api/talk/tool", body: { session: "feedbeef", calls: [{ id: "c1", name: "draft_item", args: { title: "Magic link", why: "Passwords get lost." } }] } })
+  expect(answers).toEqual([{ id: "c1", name: "draft_item", response: { drafted: 1 } }])
+  const drafts = screen.getByRole("region", { name: "Drafts" })
+  expect(drafts).toHaveTextContent("Magic link")
+  expect(drafts).toHaveTextContent("A link signs in once")
+
+  await user.click(screen.getByRole("button", { name: "End talk" }))
+  await screen.findByRole("region", { name: "After this talk" })
+  const ends = posts.filter((p) => p.url === "/api/talk/end")
+  expect(ends).toEqual([
+    {
+      url: "/api/talk/end",
+      body: { session: "feedbeef", close: null, transcript: [{ who: "owner", text: "Can we drop passwords?" }, { who: "model", text: "I can draft that." }] },
+    },
+  ])
+  expect(screen.getByRole("region", { name: "After this talk" })).toHaveTextContent("Sent to widget-lead with 1 draft")
+  expect(micStopped).toBe(1)
+  expect(sent.length).toBe(0)
+  expect(await screen.findByRole("button", { name: "Start talking" })).toBeEnabled()
+})
+
+test("a session the provider closes on the owner's problem ends the talk and shows the server's one line", async () => {
+  const user = userEvent.setup()
+  await user.click(await open())
+  await waitFor(() => expect(events).not.toBeNull())
+  const line = "The Google key has no credit left, so Talk cannot run: add credit in Google AI Studio (https://ai.studio/projects), then try again."
+  vi.mocked(fetch).mockImplementationOnce(async (url, init) => {
+    posts.push({ url: String(url), body: JSON.parse(String(init?.body)) as Record<string, unknown> })
+    return Response.json({ ...talkStatus().products[0].talks[0], id: "feedbeef", sent: null, line })
+  })
+  await act(async () => events!.closed(1011, "Your prepayment credits are depleted."))
+  expect(posts.at(-1)!.body.close).toEqual({ code: 1011, reason: "Your prepayment credits are depleted." })
+  expect(await screen.findByText(line)).toBeInTheDocument()
+  expect(screen.getByRole("region", { name: "After this talk" })).toHaveTextContent("Nothing was said, so nothing went to the lead.")
+})
+
+test("the page says whether a browser is driven and was clicked, and a missing hint reads as driven", async () => {
+  const user = userEvent.setup()
+  Object.defineProperty(navigator, "webdriver", { value: true, configurable: true })
+  Object.defineProperty(navigator, "userActivation", { value: undefined, configurable: true })
+  await user.click(await open())
+  await waitFor(() => expect(posts[0]?.body).toEqual({ ws: "alpha", product: "widget", webdriver: true, activated: false }))
+})
+
+test("a live talk tells the server every 30 s that the page is there, with what it has heard", async () => {
+  const every = vi.spyOn(window, "setInterval")
+  const stop = vi.spyOn(window, "clearInterval")
+  const user = userEvent.setup()
+  await user.click(await open())
+  await waitFor(() => expect(events).not.toBeNull())
+  const at = every.mock.calls.findIndex(([, ms]) => ms === 30000)
+  expect(at).toBeGreaterThanOrEqual(0)
+  act(() => events!.heard("owner", "Keep this."))
+  await act(async () => (every.mock.calls[at][0] as () => void)())
+  expect(posts.filter((p) => p.url === "/api/talk/alive")).toEqual([
+    { url: "/api/talk/alive", body: { session: "feedbeef", transcript: [{ who: "owner", text: "Keep this." }] } },
+  ])
+  await user.click(screen.getByRole("button", { name: "End talk" }))
+  await screen.findByRole("region", { name: "After this talk" })
+  expect(stop).toHaveBeenCalledWith(every.mock.results[at].value)
+})
+
+test("a talk the server marks as a test says it never reaches the lead", async () => {
+  const user = userEvent.setup()
+  grantReply = { status: 200, body: { ...grant, test: true } }
+  await user.click(await open())
+  await waitFor(() => expect(events).not.toBeNull())
+  expect(screen.getByText(/A test talk: the dashboard could not tell it came from you/)).toBeInTheDocument()
+  vi.mocked(fetch).mockImplementationOnce(async (url, init) => {
+    posts.push({ url: String(url), body: JSON.parse(String(init?.body)) as Record<string, unknown> })
+    return Response.json({ ...talkStatus().products[0].talks[0], id: "feedbeef", test: true, sent: null, reply: null, line: null })
+  })
+  await user.click(screen.getByRole("button", { name: "End talk" }))
+  expect(await screen.findByRole("region", { name: "After this talk" })).toHaveTextContent("A test talk: kept on the dashboard's side and not sent to the lead.")
+})
+
+test("refusals read as one plain line: past the cap, no key, no lead, no HTTPS", async () => {
+  const user = userEvent.setup()
+  grantReply = { status: 402, body: { line: "Talk is off until 1 January 2027: this month's voice spend is USD 19.90 of its USD 20.00 cap, and a talk can cost up to USD 0.23." } }
+  await user.click(await open())
+  expect(await screen.findByText(/Talk is off until 1 January 2027/)).toBeInTheDocument()
+  expect(events).toBeNull()
+  expect(micStopped).toBe(1)
+  expect(screen.getByRole("button", { name: "Start talking" })).toBeEnabled()
+})
+
+test("with no key the screen says what to do and does not offer a talk", async () => {
+  status = talkStatus({ configured: false, line: "Talk needs a Google Gemini key on this box: put GEMINI_API_KEY=... in a workspace's env.local, then run cel dash --restart." })
+  expect(await open()).toBeDisabled()
+  expect(screen.getByText(/Talk needs a Google Gemini key on this box/)).toBeInTheDocument()
+  expect(screen.getByRole("button", { name: "Check the connection" })).toBeDisabled()
+})
+
+test("a product with no lead and a page that is not HTTPS each say why there is no talk", async () => {
+  Object.defineProperty(window, "isSecureContext", { value: false, configurable: true })
+  expect(await open()).toBeDisabled()
+  expect(screen.getByText(/which a browser opens only on an HTTPS page or on localhost/)).toBeInTheDocument()
+})
+
+test("the connection check opens a real session through the server and reports its reply", async () => {
+  const user = userEvent.setup()
+  await open()
+  vi.mocked(fetch).mockImplementationOnce(async (url) => {
+    posts.push({ url: String(url), body: {} })
+    return Response.json({ at: "2026-12-07T10:00:00.000Z", ok: true, line: null, setupComplete: true, setupMs: 400, firstReplyMs: 1300, reply: "Hello there, friend.", closeCode: 1000, closeReason: "" })
+  })
+  await user.click(screen.getByRole("button", { name: "Check the connection" }))
+  expect(posts.at(-1)!.url).toBe("/api/talk/check")
+  expect(await screen.findByText(/Google answered in 1.3 s \("Hello there, friend."\)/)).toBeInTheDocument()
+})
+
+test("an agent can find every Talk control by name and start a talk", async () => {
+  await open()
+  const components = agent.snapshot().filter((entry) => !entry.offPage && entry.component !== "more")
+  for (const entry of components) expect(entry.label, `${entry.component} ${entry.ref} has no name`).toBeTruthy()
+  const labels = components.map((entry) => entry.label)
+  for (const label of ["Product", "Start talking", "Check the connection", "Talk"]) expect(labels).toContain(label)
+  const found = await agent.query({ within: "Product", text: "plain" })
+  if ("error" in found) throw new Error(found.error)
+  let result = await agent.act({ steps: [{ ref: "Product", action: "setValue", args: [found[0].items![0].value] }] })
+  expect(result.ok, result.error?.message).toBe(true)
+  expect(await screen.findByText(/plain has no lead to hand a talk to/)).toBeInTheDocument()
+  expect(screen.getByRole("button", { name: "Start talking" })).toBeDisabled()
+  const widget = await agent.query({ within: "Product", text: "widget" })
+  if ("error" in widget) throw new Error(widget.error)
+  result = await agent.act({ steps: [{ ref: "Product", action: "setValue", args: [widget[0].items![0].value] }] })
+  expect(result.ok, result.error?.message).toBe(true)
+  result = await agent.act({ steps: [{ ref: "Start talking", action: "press" }] })
+  expect(result.ok, result.error?.message).toBe(true)
+  await waitFor(() => expect(events).not.toBeNull())
+})

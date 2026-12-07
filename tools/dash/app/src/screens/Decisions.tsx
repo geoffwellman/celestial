@@ -19,6 +19,7 @@ import {
   groupAnswer,
   groupOf,
   happenedOf,
+  noticeLabel,
   send,
   urgencyOf,
   useDecisions,
@@ -98,7 +99,7 @@ function EntryLine({ e, ws }: { e: Entry; ws: string }) {
       <span className="line">
         <span className="title">{d.title}</span>
         <span className="meta">
-          <Meta d={d} ws={ws} extra={e.members.length > 1 ? `${e.members.length} grouped` : d.routine ? d.notice : d.todo ? "to-do" : ""} />
+          <Meta d={d} ws={ws} extra={e.members.length > 1 ? `${e.members.length} grouped` : d.routine ? noticeLabel(d.notice) : d.todo ? "to-do" : ""} />
         </span>
       </span>
     </>
@@ -469,7 +470,7 @@ export function Decisions({ ws }: { ws: string }) {
 
   const notices = routine.flatMap((e) => e.members)
   const kinds = new Map<string, number>()
-  for (const d of notices) kinds.set(d.notice || "other", (kinds.get(d.notice || "other") ?? 0) + 1)
+  for (const d of notices) kinds.set(noticeLabel(d.notice), (kinds.get(noticeLabel(d.notice)) ?? 0) + 1)
 
   const listOf = (name: string, entries: Entry[]) => (
     <Listbox

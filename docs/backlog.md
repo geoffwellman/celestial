@@ -88,7 +88,8 @@ cel agent start lead --product shop --restart          # relaunch it on its own 
   stop agents, run a feature team, or change settings. The agent guard
   refuses each at the tool call, and no `CEL_GUARD_ALLOW_ONCE` one-off covers
   a lead. Its files are its own directory, `<ws>/.cel/products/<p>/lead/`,
-  and /tmp. It runs only the `cel` verbs above plus reads (`cel pr
+  and /tmp. It runs only the `cel` verbs above, `cel talk reply` (its
+  answer to a voice talk, [talk.md](talk.md)) and reads (`cel pr
   view|checks|reviews|list`, `cel ci list|view|logs`, `cel fleet`,
   `cel agent list`, `cel team status`).
 - **Where it runs**: in Herdr or Rex like every agent, standing in

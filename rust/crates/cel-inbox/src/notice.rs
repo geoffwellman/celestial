@@ -1,7 +1,8 @@
 //! `cel inbox notice` (also `cel decide notice`): a ROUTINE NOTICE for the
 //! owner - a PR landed, a branch rebased, a server restarted, spend passed a
-//! step. It is a `cel decide` record (`kind: decision`, `to: owner`, a
-//! title) carrying `routine: true` and `notice: <kind>`, with no options:
+//! step, a product's lead answered a voice talk. It is a `cel decide` record
+//! (`kind: decision`, `to: owner`, a title) carrying `routine: true` and
+//! `notice: <kind>`, with no options:
 //! the owner is told, never asked to choose. Every reader that counts what
 //! needs him skips it; he closes it with `cel decide drop` ("already done",
 //! "no longer needed"), and the Focus Flow bridge does not mirror it.
@@ -32,7 +33,7 @@ use std::path::Path;
 pub struct Notice<'a> {
     /// Who files it: the record's `asker` and `from`.
     pub asker: &'a str,
-    /// What it is about: `landed`, `rebased`, `restart`, `spend`, ...
+    /// What it is about: `landed`, `rebased`, `restart`, `spend`, `talk`.
     pub kind: &'a str,
     /// One line.
     pub title: &'a str,
@@ -54,9 +55,10 @@ pub enum Filed {
 /// The kinds a notice may be: what this plane files (`restart` - the
 /// steward, after a Rex restart that brought every agent back; `spend` -
 /// cel sandbox, at each USD 50 step) and what agents report (`landed`,
-/// `rebased`). Anything else - blocked, down, ceiling, escalation - needs a
-/// person and is a question or root mail, never a notice.
-pub const KINDS: &[&str] = &["landed", "rebased", "restart", "spend"];
+/// `rebased`; `talk` - `cel talk reply`, a product's lead telling the owner
+/// what it made of a voice talk). Anything else - blocked, down, ceiling,
+/// escalation - needs a person and is a question or root mail, never a notice.
+pub const KINDS: &[&str] = &["landed", "rebased", "restart", "spend", "talk"];
 
 pub fn kind_ok(k: &str) -> bool {
     KINDS.contains(&k)
@@ -204,7 +206,7 @@ fn open_ref(s: &Scan, asker: &str, title: &str) -> Option<(String, bool)> {
 }
 
 pub(crate) fn notice(ctx: &Ctx, args: &[String]) -> i32 {
-    const USAGE: &str = "usage: cel inbox notice <landed|rebased|restart|spend> --title <one line> [--happened <text>] [--group-key <key>] [--workspace w]";
+    const USAGE: &str = "usage: cel inbox notice <landed|rebased|restart|spend|talk> --title <one line> [--happened <text>] [--group-key <key>] [--workspace w]";
     let Some((kind, rest)) = args.split_first() else {
         return die(USAGE);
     };
@@ -344,6 +346,29 @@ mod tests {
             file(&d, "w", &n("a-orch", "PR #7 landed", "")).unwrap(),
             Filed::New(_)
         ));
+        std::fs::remove_dir_all(d).unwrap();
+    }
+
+    #[test]
+    fn a_talk_reply_files_as_a_routine_notice_grouped_by_its_product() {
+        let d = std::env::temp_dir().join(format!("cel-notice-talk-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&d);
+        std::fs::create_dir_all(&d).unwrap();
+        let talk = Notice {
+            kind: "talk",
+            group_key: "talk:widget",
+            ..n(
+                "widget-lead",
+                "Talk 0a1b2c3d (widget): added b7",
+                "added b7 at rank 2",
+            )
+        };
+        assert!(matches!(file(&d, "w", &talk).unwrap(), Filed::New(_)));
+        let r = &lines(&d)[0];
+        assert_eq!(r.get("routine"), Some(&Value::Bool(true)));
+        assert_eq!(r.get_str("notice"), Some("talk"));
+        assert_eq!(r.get_str("group_key"), Some("talk:widget"));
+        assert_eq!(r.get("options"), Some(&Value::Arr(Vec::new())));
         std::fs::remove_dir_all(d).unwrap();
     }
 
