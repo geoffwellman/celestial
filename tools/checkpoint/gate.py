@@ -35,7 +35,9 @@ never counted: a floor catches its PRs by construction.
 
 WHAT COUNTS: the labelled calls of the last 90 days - by when the call was
 made; an older call drops out of everything - in the order they were made.
-Unlabelled calls count for nothing. A later label line for a call wins.
+Unlabelled calls count for nothing. A later label line for a call wins: a
+relabel (the call asked again after a revert) replaces the earlier label in
+every count, and in the replay.
 
 RESETS: an unsafe miss resets every count to 0: only calls made after it
 count. A cautious miss neither counts nor resets. A replay that finds an
@@ -44,11 +46,12 @@ unsafe miss resets every count too: only calls made after the replay count.
 REPLAY ON A RULES CHANGE: the rules are versioned (checkpoint.RULES, r1, and
 each call records the version it was made under). A replay is due when a
 labelled call of the last 90 days was made under another version and no
-replay under the installed version has covered it. It remakes every such
-call from its stored signals (checkpoint.seen_of, then checkpoint.decide
-under the new rules) and compares the new call with the label. No unsafe
-miss among the calls it had not replayed before: the counts carry over (the
-calls keep counting as they were called). Otherwise every count resets. Its
+replay under the installed version has covered it with the label it has now
+(a relabel makes it due again). It remakes every such call from its stored
+signals (checkpoint.seen_of, then checkpoint.decide under the new rules) and
+compares the new call with the label. No unsafe miss that no earlier replay
+under this version already found: the counts carry over (the calls keep
+counting as they were called). Otherwise every count resets. Its
 result is one line of kind "replay", appended to the record by
 lib/checkpoint.sh. A call whose record keeps no signals cannot be replayed:
 it is listed, and decides nothing.
@@ -147,14 +150,18 @@ def _floors(call):
 
 def _due(order, labels, replays, since, version):
     """The labelled calls of the window made under rules other than
-    <version>, and those of them no replay under <version> covered yet."""
-    covered = set()
+    <version>; those of them no replay under <version> covered yet with the
+    label they have now; the (id, label) pairs covered; and the ids an
+    earlier replay under <version> already found unsafe."""
+    covered, gone, unsafe = set(), set(), set()
     for rp in replays:
         if rp["rules"] == version:
-            covered.update(c.get("id") for c in rp.get("calls") or [] if isinstance(c, dict))
-            covered.update(rp.get("unreplayable") or [])
+            covered.update((c.get("id"), c.get("label")) for c in rp.get("calls") or [] if isinstance(c, dict))
+            gone.update(rp.get("unreplayable") or [])
+            unsafe.update(rp.get("unsafe") or [])
     old = [c for at, _, c in order if at >= since and c["id"] in labels and c.get("rules") != version]
-    return old, [c["id"] for c in old if c["id"] not in covered], covered
+    due = [c["id"] for c in old if c["id"] not in gone and (c["id"], labels[c["id"]]["label"]) not in covered]
+    return old, due, covered, unsafe
 
 
 def gate(records, now, rules=None):
@@ -241,7 +248,7 @@ def _gate(records, now, rules):
     watched = (now - order[0][0]).days if order else 0
     judged = watched >= DEAD_DAYS
 
-    _, due, _ = _due(order, labels, replays, since, rules["version"])
+    _, due, _, _ = _due(order, labels, replays, since, rules["version"])
     return {
         "rules": rules["version"],
         "latest_rules": order[-1][2].get("rules") if order else None,
@@ -330,7 +337,7 @@ def replay(records, now, rules=None):
     rules = rules or checkpoint.RULES
     since = now - timedelta(days=WINDOW_DAYS)
     order, _, labels, replays = _parse(records)
-    old, due, covered = _due(order, labels, replays, since, rules["version"])
+    old, due, covered, found = _due(order, labels, replays, since, rules["version"])
     if not due:
         return None
     calls, unreplayable = [], []
@@ -343,9 +350,9 @@ def replay(records, now, rules=None):
         label = labels[c["id"]]["label"]
         calls.append({"id": c["id"], "repo": c.get("repo"), "pr": c.get("pr"), "at": c["at"], "rules": c.get("rules"),
                       "was": c["call"], "now": made["call"], "score": made["score"], "label": label,
-                      "result": result(made["call"], label), "new": c["id"] not in covered})
+                      "result": result(made["call"], label), "new": (c["id"], label) not in covered})
     unsafe = [x["id"] for x in calls if x["result"] == "unsafe"]
-    new_unsafe = [x["id"] for x in calls if x["result"] == "unsafe" and x["new"]]
+    new_unsafe = [x["id"] for x in calls if x["result"] == "unsafe" and x["new"] and x["id"] not in found]
     return {
         "kind": "replay",
         "id": "replay:%s@%s" % (rules["version"], _iso(now)),

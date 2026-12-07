@@ -78,15 +78,26 @@ have done does not exist for them. Each call is labelled instead:
 
    A PR still open has no outcome yet. A landed one stays open to a revert
    for 14 days; its outcome is **final** after that, or once it is closed or
-   reverted. A later line for the same call wins.
-2. **One card a day per product.** The steward files one decision card
-   (`cel decide`) holding every call made before today whose outcome is
-   final and that was on no card, each prefilled with its outcome. A call
-   still open, or landed less than 14 days ago, waits, so a land is never
-   confirmed while a revert could still come. The first card holds every
-   settled call recorded so far. The cards of one product share a group key
-   (`checkpoint-labels:<product>`), so the decision list shows them as one.
-3. **Your answer is the label.**
+   reverted. A later line for the same call wins, so a revert within those
+   14 days is recorded as a **corrective outcome**: a second `outcome` line,
+   block ("reverted").
+2. **One card a day per product, the next day.** The steward files one
+   decision card (`cel decide`) holding every call made before today that
+   has an outcome and was on no card, each prefilled with what has happened
+   so far. A PR landed yesterday is on today's card: a land is not held back
+   for its 14 days. A call still open waits until it has an outcome. The
+   first card holds every call with an outcome recorded so far. The cards of
+   one product share a group key (`checkpoint-labels:<product>`), so the
+   decision list shows them as one.
+3. **A revert asks that call again.** When a call already on a card is
+   reverted within 14 days of its land, whether its land was labelled yet or
+   not, the next card holds that call again, prefilled block ("reverted"),
+   and says what the earlier card prefilled and how you labelled it. Its new
+   label replaces the earlier one. Nothing else on the old card is asked
+   again. An answer to the old card given after the revert labels the other
+   calls on it but not the reverted one: its prefill is no longer what
+   happened, and the answer's line says so.
+4. **Your answer is the label.**
    - Pick **Confirm all** (recommended) and every call takes its prefilled
      outcome.
    - Typed text labels **only the calls it names**, each with the label it
@@ -102,7 +113,8 @@ have done does not exist for them. Each call is labelled instead:
      calls were not understood, and the next day's card asks them again,
      once. Free text that names no call (`no, these are wrong`) labels
      nothing.
-   - **Leave them unlabelled**, or dropping the card, labels nothing.
+   - **Leave them unlabelled**, or dropping the card, labels nothing. A call
+     asked again after a revert keeps the label you gave it before, if any.
 
    The steward reads the answer within the hour and writes one line of kind
    `label` per labelled call: `label`, `by` and `via` (how you answered:
@@ -111,7 +123,8 @@ have done does not exist for them. Each call is labelled instead:
    with topic owner: with no `people:` declared it is unrouted, so core may
    relay your answer (recorded `via core`).
 
-**Unlabelled calls count for nothing**, rather than counting as matches.
+**Unlabelled calls count for nothing**, rather than counting as matches. The
+gate counts each call's latest label, so a relabel replaces the earlier one.
 `cel checkpoint labels` shows, per product, the calls of the last 90 days
 with what happened and your label, and what the labels came to over those
 days: matches, cautious misses, unsafe misses, ask/block mix-ups, risky PRs
@@ -194,7 +207,8 @@ The result is stored beside the calls as one line of kind `replay`: the
 version, the versions replayed from, each call's old call, new call, new
 score, label and result, the unsafe misses, and whether the counts reset. A
 call labelled later, made under the older rules, is replayed the next time
-round; a miss already found does not reset the counts twice.
+round, and so is one relabelled since its replay; a miss already found does
+not reset the counts twice.
 
 A replay is triggered two ways:
 
@@ -425,8 +439,10 @@ contradicted decision, and `scope_drift`.
 Later lines in the same file, never editing a call ([Labels](#labels)):
 `outcome` (what happened: `outcome`, `happened`, `final`, `evidence`,
 `merged_at`, `merged_head`), `card` (the day's card: its decision id, `day`
-and its calls with their prefilled outcomes), `label` (`label`, `by`, `via`,
-`at`, `note`, `card`), `answer` (that a card's answer was read) and `replay`
+and its calls with their prefilled outcomes, `relabel` on a call asked again
+after a revert), `label` (`label`, `by`, `via`,
+`at`, `note`, `card`), `answer` (that a card's answer was read; `changed`
+lists the calls reverted since the card, which it did not label) and `replay`
 (a rules change replayed, [above](#rules-versions-and-replay)). Outcome
 and label lines carry the call's `id`, and a later one for the same call wins. The result
 (match, cautious miss, unsafe miss) is computed from the call and its label
