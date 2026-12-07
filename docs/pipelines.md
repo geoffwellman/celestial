@@ -473,9 +473,11 @@ fields:
 | `step_skipped` | `step`, `reason` | The step the run is at does not run (its `when` paths were not touched). |
 | `verdict` | `step`, `verdict`, `head`, `note` | A verdict on a step's work, such as a review's, at the head it was given at. |
 | `cost` | `step`, `usd`, `note` | Money spent, in US dollars, by a step or (with no `step`) by the run as a whole. |
+| `late_cost` | `step`, `usd`, `note` | A bill for a round of `step` that had already ended, arriving after the run moved on: it counts toward the run's cost and never moves the run. The only way a bill is recorded while the run waits at `ask` or `park`. |
 | `moved` | `from`, `to`, `rule`, `if`, `reason`, `limit`, `then` | The run moves: to a step, `ask` (it waits on the owner's decision card), `park` (parked with the product agent) or `done`. `rule` is the index of the `next` rule of the step it left that moved it, and `if` that rule's condition as the file says it (`verdict=changes`), so the line names its rule; there is none when it went on to the next step in file order, when its step failed and it went to the step's `unmatched`, when it left `ask` or `park` by the owner's decision, or when it moved for the engine's own `reason`. When that reason is a limit, `limit` names it as the file's field (`limits.budget_usd`, `limits.active_time`, `limits.back_edges`, `steps.<id>.max_rounds`, `steps.<id>.next[<n>].limit`) and `then` is the step the run was on its way to. |
-| `decided` | `to`, `note` | The owner's decision on a run waiting at `ask` or parked at `park`: where it goes next, a step or `done`. Written by `owner` (the engine writes the owner's answer to the run's card as `owner`); the run then moves there. A later decision, before that move, replaces it. |
+| `decided` | `to`, `note`, `card`, `via` | The owner's decision on a run waiting at `ask` or parked at `park`: where it goes next, a step or `done`. Written only by the run engine, as `owner`, from the owner's answer to the run's card: `card` is that card, and `via` how he answered it (`shell`, `dashboard`, `focus_flow` or `voice`: a person's way). The run then moves there; a later decision, before that move, replaces it. |
 | `card` | `card` | The id of the decision card (`cel decide`'s) the run waits on at `ask`. The latest filed since the run got there is the one it waits on. |
+| `truncated` | `bytes` | The log's last line was torn by a crash, every line before it whole: cel cut those `bytes` off and wrote this in their place ([Halted runs](#halted-runs)). Written by `cel`, never by a caller. |
 
 A few lines of the run shown below, where review asked for changes and its
 first `next` rule sent the run back to implement:
@@ -515,16 +517,24 @@ One that does not fit is refused, says why, and nothing is written:
     the `limit`, which must be reached, goes to `ask`, and says in `then`
     the step the run was on its way to;
   - from `ask` or `park`, only where the owner's decision taken since the
-    run got there (`decided`) sends it: back to a step, or `done`. Nothing
-    else moves a waiting or parked run.
+    run got there (`decided`) sends it: back to a step, or `done`. Only the
+    run engine writes that move and that decision. Nothing else moves a
+    waiting or parked run.
 - A move into a step is refused at a limit: by a back-edge whose limit is
   used up, or while the run is at its budget or its active-time cap. The
   run parks there instead ([Limits park a run](#limits-park-a-run)).
 - No step starts while the run is at its budget or its active-time cap.
 - A decision is taken only while the run is at `ask` or `park`, only by
-  `owner`, and sends the run to a step or `done`.
+  the run engine (as `owner`), naming the card the run waits on and a
+  person's way of answering it (`via`), and sends the run to a step or
+  `done`.
 - A card is filed only for a run at `ask`.
-- Once a run is `done`, only a verdict or a cost (a late bill) is recorded.
+- **A run at `ask` or `park` records no `cost` and no `verdict`**: it spends
+  nothing and is judged on nothing new while it waits. A bill that arrives
+  then, for a round that had already ended, is a `late_cost`: it is added
+  to the run's cost, and moves nothing. A `late_cost` is refused for a step
+  still running (its bill is a `cost`) or one that has not run.
+- Once a run is `done`, only a verdict, a cost or a late cost is recorded.
 - A cost is 0 dollars or more.
 - **Nothing is written to a halted run** ([Halted runs](#halted-runs)).
 
@@ -553,18 +563,19 @@ seconds for another, then gives up and says so. When any of its events does
 not fit, none is written.
 
 A writer reads the log under the run's lock, so no other writer is halfway
-through a line: a last line torn by a crash (the box died mid-write) is a
-problem then, and halts the run. Of several events written at once, a
-crash keeps those before the torn line, each whole and in order, and drops
-the rest. Any line that is not the run's next event - its `seq` not one
+through a line. A last line torn by a crash (the box died mid-write), with
+every line before it whole, is cut off and a `truncated` event written in
+its place, so the run goes on; of several events written at once, a crash
+keeps those before the torn line, each whole and in order, and drops the
+rest. Any other line that is not the run's next event - its `seq` not one
 more than the event before it (a gap, a repeat, or no number at all), its
-`at` before that event's, or an event that does not fit - is left out and
-shown by `cel pipeline run show` as a problem, never hidden, and the state
-is worked out from the rest; while there is one, **the run is halted**
-([Halted runs](#halted-runs)). A reader that does not take the lock treats
-a torn last line as one still being written. A writer whose clock is behind
-the log's last event writes that event's time, so a log's times never go
-back.
+`at` before that event's, an event that does not fit, or a torn line after
+another problem - is left out and shown by `cel pipeline run show` as a
+problem, never hidden, and the state is worked out from the rest; while
+there is one, **the run is halted** ([Halted runs](#halted-runs)). A reader
+that does not take the lock treats a torn last line as one still being
+written. A writer whose clock is behind the log's last event writes that
+event's time, so a log's times never go back.
 
 ### Who writes it
 
@@ -575,8 +586,9 @@ record of its own work by hand. When an agent's part goes into a run - a
 reviewer's verdict, a step's handover - it goes in through a cel command,
 which appends through `rust/crates/cel-pipeline`, under the run's lock and
 the checks above. The run engine writes its moves, parks and cards as
-`steward`, and the owner's answer to a card as `owner`. Anyone may read a
-record.
+`steward`, and the owner's decision, read from his answer to a card, as
+`owner`; no one else writes a decision or a move out of `ask` or `park`.
+Anyone may read a record.
 
 ## Moving runs
 
@@ -588,15 +600,25 @@ each run, under that run's lock); the owner can run the same by hand:
 cel pipeline tick [<product>] [--json]   one pass over this workspace's runs; prints what it did
 ```
 
+A tick reads the workspace's decision mailbox once, however many runs wait
+on cards. A finished run (`done`) is skipped from the end of its log,
+without reading the rest. A tick stops after 20 seconds (having passed
+over at least one run) and the next tick carries on from the run after the
+last one it reached, so many runs cannot hold up the steward's tick.
+
 For a run at a step that has ended, it writes the move the pipeline makes,
 as [What a write checks](#what-a-write-checks) says: by the first `next`
 rule that holds, named by its index and `if`; else on to the next step in
 the file; a failed step to its `unmatched`. **A run never moves by
 anything else**, and the record refuses any other move, from the engine or
 anyone. It does not start, run or end steps (that comes with step kinds),
-leaves a running step alone, and leaves alone a run that waits at `ask`
-because a rule or a failed step sent it there, or that is parked with the
-product agent (`park`): their cards come with step kinds too.
+and leaves a running step alone.
+
+**A run that a rule or a failed step sends to `ask` or `park` gets no card
+yet.** It waits there, with nothing filed and nothing that moves it, until
+step kinds come: they file the card for a step's `card` (and tell the
+product agent of a `park`). Only a run the engine parks itself - at a limit
+or for a bad record - gets a card now.
 
 ### Limits park a run
 
@@ -620,12 +642,16 @@ A run whose costs reach its budget after it got to a step, before that
 step started (a late bill), parks from there too. A step already running
 is not stopped; the run parks when it ends.
 
-The card is filed with `cel decide ask`, as the product's agent
-(`<product>-orch`, who is told the answer), with every field of the card
-filled: what happened (the limit, with the run's numbers), the choice in
-one line ("Let celestial run 261207-100000-a1b2 go on to review, or stop
-it here?"), each option with what it does, what happens if nobody answers,
-and a group key (`<product>-run-limits`):
+The engine writes the move to `ask` first, and files the card only after
+that move is in the log, under the run's lock and only while the run still
+waits there with no card: a crash between the two files the card on the
+next pass, and no answer can come for a run that never parked. The card is
+filed with `cel decide ask`, as the product's agent (`<product>-orch`, who
+is told the answer), with every field of the card filled: what happened
+(the limit, with the run's numbers), the choice in one line ("Let celestial
+run 261207-100000-a1b2 go on to review, or stop it here?"), each option
+with what it does, what happens if nobody answers, and a group key
+(`<product>-run-limits`):
 
 - **go on**: the run goes on to the step it was on its way to, and the
   limit counts once more - another `budget_usd`, another `active_time`,
@@ -633,20 +659,24 @@ and a group key (`<product>-run-limits`):
 - **stop**: the run ends here (`done`); no step of it runs again.
 
 **A parked run spends nothing until its card is answered.** It is at
-`ask`, where no step starts and only the owner's decision moves it; the
-engine files its card once and then only reads it, however often it
-passes. When the owner answers, the engine writes his decision (`decided`,
-by `owner`, noting the card) and moves the run there. An answer that is
-neither option, or a card dropped or withdrawn, gets one new card saying
-so; the run stays parked meanwhile.
+`ask`, where no step starts, no cost or verdict is recorded (a late bill is
+a `late_cost`), and only the owner's decision moves it; the engine files
+its card once and then only reads it, however often it passes. **Only a
+person's answer counts**: one given from his shell, the dashboard, Focus
+Flow or by voice. When he answers, the engine writes his decision
+(`decided`, by `owner`, naming the card and how he answered it) and moves
+the run there. An answer given any other way - by `core` relaying it, or
+with no way said - moves nothing: one new card says so, for a person to
+answer. So does an answer that is neither option, or a card dropped or
+withdrawn; the run stays parked meanwhile.
 
 ### Halted runs
 
 **When a run's record has problems, the engine halts the run.** A problem
 is a line that is not the run's next event: a gap in the seqs, a bad seq
 (a repeat, or none that is a number), a line out of order (its `at` before
-the event before it), a line torn by a crash, or an event that does not
-fit. A record like that cannot be trusted to say where the run is, so:
+the event before it), or an event that does not fit. A record like that
+cannot be trusted to say where the run is, so:
 
 - **The run is parked**: nothing more is written to it - `Run::update`, and
   so every cel command and the engine, refuses to append while the record
@@ -666,6 +696,13 @@ fit. A record like that cannot be trusted to say where the run is, so:
   goes on. Answered `repaired` while a problem is still there, or with an
   answer that is neither option, or a card closed with no answer: one new
   card says so. A finished run (`done`) is left alone.
+
+**A last line torn by a crash does not halt a run** when every line before
+it is whole and the run's: the next writer, under the run's lock, cuts the
+torn line off and writes a `truncated` event (with the bytes it dropped) in
+its place, and the run goes on. The event that line was writing is lost,
+as the crash left it; its writer did not see it written. A torn line after
+any other problem is not cut: it is one more problem, and the run halts.
 
 ### Showing a run
 

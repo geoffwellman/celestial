@@ -275,7 +275,8 @@ test_pipeline_tick_parks_a_run_at_its_budget_with_one_whole_card_and_follows_the
   local out rc=0 cards id
   out="$(_tick 2>&1)" || rc=$?
   assert_eq "$rc" 0 || { printf '%s\n' "$out" >&2; return 1; }
-  assert_contains "$out" "celestial run $_RUN_ID: parked at limits.budget_usd on its way from checkpoint to checkpoint: it has spent USD 6.04 of its USD 6.00 budget - filed card " || return 1
+  assert_contains "$out" "celestial run $_RUN_ID: parked at limits.budget_usd on its way from checkpoint to checkpoint: it has spent USD 6.04 of its USD 6.00 budget" || return 1
+  assert_contains "$out" "celestial run $_RUN_ID: filed card " || return 1
   cards="$(_cards)"
   assert_eq "$(jq length <<<"$cards")" 1 || return 1
   id="$(jq -r '.[0].id' <<<"$cards")"

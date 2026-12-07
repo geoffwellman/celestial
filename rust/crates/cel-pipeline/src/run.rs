@@ -168,16 +168,40 @@ pub enum Event {
         limit: Option<String>,
         then: Option<String>,
     },
-    /// The owner's decision on a run that waits on the owner's card (`ask`)
-    /// or is parked (`park`): where it goes next, a step (by its id) or
-    /// `done`. Written by `owner`. The run then moves there with a `moved`;
-    /// a later decision, before that move, replaces it.
-    Decided { to: String, note: Option<String> },
+    /// The owner's answer on the card a run waits on at `ask`: where it
+    /// goes next, a step (by its id) or `done`. Written by `owner`, and
+    /// only by the run engine, from his answer: it names the card it
+    /// answers (the one the run waits on) and how he gave it (`via`, a
+    /// person's way: [`PERSON_VIAS`]). The run then moves there with a
+    /// `moved`; a later decision, before that move, replaces it.
+    Decided {
+        to: String,
+        note: Option<String>,
+        card: Option<String>,
+        via: Option<String>,
+    },
     /// The owner's decision card filed for a run waiting at `ask`, by its
     /// id (`cel decide`'s). The latest one filed since the run got there is
     /// the one the run waits on.
     Card { card: String },
+    /// A bill for a step's round that has already ended, arriving while
+    /// the run waits (`ask`, `park`) or is done: it counts toward the
+    /// run's cost and never moves the run.
+    LateCost {
+        step: String,
+        usd: f64,
+        note: Option<String>,
+    },
+    /// The log's last line was torn by a crash, every line before it
+    /// whole: cel dropped those `bytes` and wrote this in their place.
+    /// Written by cel itself, never by a caller.
+    Truncated { bytes: u64 },
 }
+
+/// How an answer reaches a card when a person gives it (lib/decide.sh's
+/// `via`): his shell, the dashboard, Focus Flow, his voice. An answer any
+/// other way (`core`, or none said) is not the owner's decision.
+pub const PERSON_VIAS: &[&str] = &["shell", "dashboard", "focus_flow", "voice"];
 
 impl Event {
     fn name(&self) -> &'static str {
@@ -191,6 +215,8 @@ impl Event {
             Event::Moved { .. } => "moved",
             Event::Decided { .. } => "decided",
             Event::Card { .. } => "card",
+            Event::LateCost { .. } => "late_cost",
+            Event::Truncated { .. } => "truncated",
         }
     }
 
@@ -242,11 +268,24 @@ impl Event {
                 put("limit", opt(limit));
                 put("then", opt(then));
             }
-            Event::Decided { to, note } => {
+            Event::Decided {
+                to,
+                note,
+                card,
+                via,
+            } => {
                 put("to", to.clone().into());
                 put("note", opt(note));
+                put("card", opt(card));
+                put("via", opt(via));
             }
             Event::Card { card } => put("card", card.clone().into()),
+            Event::LateCost { step, usd, note } => {
+                put("step", step.clone().into());
+                put("usd", Value::from(*usd));
+                put("note", opt(note));
+            }
+            Event::Truncated { bytes } => put("bytes", Value::from(*bytes)),
         }
         m.retain(|_, v| !v.is_null());
         m
@@ -309,8 +348,24 @@ impl Event {
             "decided" => Event::Decided {
                 to: s("to")?,
                 note: opt("note"),
+                card: opt("card"),
+                via: opt("via"),
             },
             "card" => Event::Card { card: s("card")? },
+            "late_cost" => Event::LateCost {
+                step: s("step")?,
+                usd: o
+                    .get("usd")
+                    .and_then(Value::as_f64)
+                    .ok_or("a late_cost event has no usd")?,
+                note: opt("note"),
+            },
+            "truncated" => Event::Truncated {
+                bytes: o
+                    .get("bytes")
+                    .and_then(Value::as_u64)
+                    .ok_or("a truncated event has no bytes")?,
+            },
             "run_created" => return Err("a second run_created: a run is created once".into()),
             other => return Err(format!("\"{other}\" is not an event")),
         })
@@ -372,6 +427,8 @@ pub struct CostEntry {
     pub step: Option<String>,
     pub usd: f64,
     pub note: Option<String>,
+    /// A late bill (`late_cost`), for a round that had already ended.
+    pub late: bool,
     pub by: String,
     pub at: String,
 }
@@ -396,11 +453,14 @@ pub struct Move {
 /// The owner's decision on a waiting or parked run.
 #[derive(Clone, Debug, PartialEq)]
 pub struct OwnerDecision {
-    /// Where the run was when it was taken: `ask` or `park`.
+    /// Where the run was when it was taken: `ask`.
     pub taken_at: Position,
     /// Where it sends the run: a step or `done`.
     pub to: Position,
     pub note: Option<String>,
+    /// The card it answers, and how the owner answered it.
+    pub card: Option<String>,
+    pub via: Option<String>,
     pub by: String,
     pub at: String,
 }
@@ -859,9 +919,28 @@ impl RunState {
     /// nothing when it does not.
     fn apply(&mut self, ev: &Event, by: &str, at: &str) -> Result<(), String> {
         let when = time::parse_iso(at);
-        if self.at == Position::Done && !matches!(ev, Event::Verdict { .. } | Event::Cost { .. }) {
+        if self.at == Position::Done
+            && !matches!(
+                ev,
+                Event::Verdict { .. }
+                    | Event::Cost { .. }
+                    | Event::LateCost { .. }
+                    | Event::Truncated { .. }
+            )
+        {
             return Err(format!(
                 "the run is done: only a verdict or a cost can still be recorded, not {}",
+                ev.name()
+            ));
+        }
+        // A waiting or parked run spends nothing and is judged on nothing
+        // new: a bill for a round that already ended is a late_cost.
+        if matches!(self.at, Position::Ask | Position::Park)
+            && matches!(ev, Event::Verdict { .. } | Event::Cost { .. })
+        {
+            return Err(format!(
+                "{}: no {} is recorded while it waits; a bill for a step's round that has already ended is a late_cost",
+                self.waiting(),
                 ev.name()
             ));
         }
@@ -960,10 +1039,37 @@ impl RunState {
                     step: step.clone(),
                     usd: *usd,
                     note: note.clone(),
+                    late: false,
                     by: by.to_string(),
                     at: at.to_string(),
                 });
             }
+            Event::LateCost { step, usd, note } => {
+                if !usd.is_finite() || *usd < 0.0 {
+                    return Err(format!("a cost is US dollars, 0 or more, not {usd}"));
+                }
+                let i = self.step_index(step)?;
+                if self.steps[i].status == StepStatus::Running {
+                    return Err(format!(
+                        "{step} is running: a bill for a running round is a cost, not a late_cost"
+                    ));
+                }
+                if self.steps[i].rounds == 0 {
+                    return Err(format!(
+                        "{step} has not run: a late_cost is a bill for a round that ended"
+                    ));
+                }
+                self.steps[i].cost_usd = micro(self.steps[i].cost_usd + usd);
+                self.costs.push(CostEntry {
+                    step: Some(step.clone()),
+                    usd: *usd,
+                    note: note.clone(),
+                    late: true,
+                    by: by.to_string(),
+                    at: at.to_string(),
+                });
+            }
+            Event::Truncated { .. } => {}
             Event::Moved {
                 to,
                 rule,
@@ -1052,7 +1158,12 @@ impl RunState {
                 self.card = None;
                 self.parked = parked;
             }
-            Event::Decided { to, note } => {
+            Event::Decided {
+                to,
+                note,
+                card,
+                via,
+            } => {
                 let taken_at = self.at;
                 if !matches!(taken_at, Position::Ask | Position::Park) {
                     return Err(format!(
@@ -1063,6 +1174,25 @@ impl RunState {
                 if by != "owner" {
                     return Err(format!(
                         "a decision is the owner's: it is written by owner, not {by}"
+                    ));
+                }
+                let Some(waits_on) = &self.card else {
+                    return Err(format!(
+                        "{} and waits on no card: a decision is the owner's answer on the card the run waits on",
+                        self.waiting()
+                    ));
+                };
+                if card.as_deref() != Some(waits_on.as_str()) {
+                    return Err(format!(
+                        "the run waits on card {waits_on}: a decision answers it, not {}",
+                        card.as_deref().unwrap_or("no card")
+                    ));
+                }
+                if !via.as_deref().is_some_and(|v| PERSON_VIAS.contains(&v)) {
+                    return Err(format!(
+                        "a decision is a person's answer (via {}), not via {}",
+                        PERSON_VIAS.join(", "),
+                        via.as_deref().unwrap_or("nothing said")
                     ));
                 }
                 let target = self.position(to)?;
@@ -1076,6 +1206,8 @@ impl RunState {
                     taken_at,
                     to: target,
                     note: note.clone(),
+                    card: card.clone(),
+                    via: via.clone(),
                     by: by.to_string(),
                     at: at.to_string(),
                 });
@@ -1421,7 +1553,7 @@ impl RunState {
             .iter()
             .map(|c| {
                 serde_json::json!({"step": opt(&c.step), "usd": c.usd, "note": opt(&c.note),
-                    "by": c.by, "at": c.at})
+                    "late": c.late, "by": c.by, "at": c.at})
             })
             .collect();
         serde_json::json!({
@@ -1957,7 +2089,7 @@ impl Run {
         F: FnOnce(&RunState) -> Result<Vec<Event>, E>,
     {
         check_by(by)?;
-        self.write_as(now, |st| {
+        self.write_as(now, false, |st| {
             Ok(decide(st)?
                 .into_iter()
                 .map(|ev| (by.to_string(), ev))
@@ -1995,15 +2127,93 @@ impl Run {
         f(&mut file, bytes)
     }
 
-    /// [`Run::update_at`], each event with its own writer: the engine
-    /// writes the owner's decision, read from the owner's card, as owner.
-    pub(crate) fn write_as<E, F>(&self, now: i64, decide: F) -> Result<(RunState, u64), E>
+    /// Is the run done, as the end of its log says? Reads only the log's
+    /// last lines: nothing moves a run out of `done`, and after the move
+    /// there only bills, verdicts and truncations follow. False when the
+    /// tail does not say (then the whole log is read).
+    pub fn looks_done(&self) -> bool {
+        const TAIL: u64 = 64 * 1024;
+        let Ok(mut f) = fs::File::open(self.events_path()) else {
+            return false;
+        };
+        let len = f.metadata().map(|m| m.len()).unwrap_or(0);
+        if io::Seek::seek(&mut f, io::SeekFrom::Start(len.saturating_sub(TAIL))).is_err() {
+            return false;
+        }
+        let mut tail = Vec::new();
+        if f.read_to_end(&mut tail).is_err() {
+            return false;
+        }
+        let text = String::from_utf8_lossy(&tail);
+        for l in text.lines().rev() {
+            let Ok(v) = serde_json::from_str::<Value>(l) else {
+                continue;
+            };
+            match v.get("event").and_then(Value::as_str) {
+                Some("moved") => return v.get("to").and_then(Value::as_str) == Some("done"),
+                Some("cost" | "late_cost" | "verdict" | "truncated") => {}
+                _ => return false,
+            }
+        }
+        false
+    }
+
+    /// A LAST LINE TORN BY A CRASH, every line before it whole, is dropped
+    /// (the file cut back to the end of the line before it) and a
+    /// `truncated` event is written in its place, so the run goes on.
+    /// Anything else is left as it is. Called under the run's lock, where
+    /// no writer is halfway through a line. Returns the log as it is now.
+    pub(crate) fn heal(
+        &self,
+        f: &mut fs::File,
+        bytes: Vec<u8>,
+        now: i64,
+    ) -> Result<Vec<u8>, RunError> {
+        if bytes.is_empty() || bytes.last() == Some(&b'\n') {
+            return Ok(bytes);
+        }
+        let start = bytes.iter().rposition(|b| *b == b'\n').map_or(0, |i| i + 1);
+        let torn = String::from_utf8_lossy(&bytes[start..]);
+        if torn.trim().is_empty() || envelope(&torn).is_ok() || start == 0 {
+            return Ok(bytes);
+        }
+        let mut st = replay(&self.product, &self.id, &bytes[..start], true)?;
+        if !st.problems.is_empty() {
+            return Ok(bytes);
+        }
+        let path = self.events_path();
+        f.set_len(start as u64)
+            .map_err(|e| io_err("truncate", &path, &e))?;
+        let ev = Event::Truncated {
+            bytes: (bytes.len() - start) as u64,
+        };
+        let at = not_before(now, &st.updated_at);
+        st.take(&ev, "cel", &at).map_err(RunError::Refused)?;
+        let l = line(st.last_seq, &at, "cel", ev.name(), &ev.body());
+        f.write_all(l.as_bytes())
+            .map_err(|e| io_err("append to", &path, &e))?;
+        let mut out = bytes[..start].to_vec();
+        out.extend_from_slice(l.as_bytes());
+        Ok(out)
+    }
+
+    /// [`Run::update_at`], each event with its own writer. Only the run
+    /// engine (`engine`) writes the owner's decision (read from his answer
+    /// on the run's card) and the move out of `ask` or `park` it makes;
+    /// any other writer is refused them.
+    pub(crate) fn write_as<E, F>(
+        &self,
+        now: i64,
+        engine: bool,
+        decide: F,
+    ) -> Result<(RunState, u64), E>
     where
         E: From<RunError>,
         F: FnOnce(&RunState) -> Result<Vec<(String, Event)>, E>,
     {
         let path = self.events_path();
         self.with_lock(|f, bytes| {
+            let bytes = self.heal(f, bytes, now)?;
             let mut st = replay(&self.product, &self.id, &bytes, true)?;
             st.halt = self.halt()?;
             if let Some(why) = st.halted_why() {
@@ -2013,14 +2223,7 @@ impl Run {
                 ))
                 .into());
             }
-            // The log's times never go back: a clock behind the log's last
-            // event writes that event's time.
-            let mut at = time::iso_local(now);
-            if let Some(last) = time::parse_iso(&st.updated_at) {
-                if now < last {
-                    at.clone_from(&st.updated_at);
-                }
-            }
+            let at = not_before(now, &st.updated_at);
             let now = time::parse_iso(&at).unwrap_or(now);
             let mut view = st.clone();
             view.settle(now);
@@ -2034,14 +2237,27 @@ impl Run {
             let n = events.len();
             for (i, (by, ev)) in events.iter().enumerate() {
                 check_by(by)?;
-                let from = st.at;
-                st.take(ev, by, &at).map_err(|why| {
+                let refuse = |why: String| {
                     RunError::Refused(if n == 1 {
                         why
                     } else {
                         format!("event {} of {n} ({}): {why}", i + 1, ev.name())
                     })
-                })?;
+                };
+                if matches!(ev, Event::Truncated { .. }) {
+                    return Err(refuse("cel writes truncated itself, when it drops a line torn by a crash".into()).into());
+                }
+                let leaves_wait = matches!(ev, Event::Moved { .. })
+                    && matches!(st.at, Position::Ask | Position::Park);
+                if !engine && (matches!(ev, Event::Decided { .. }) || leaves_wait) {
+                    return Err(refuse(format!(
+                        "{} is the run engine's to write, from the owner's answer on the card the run waits on (cel pipeline tick)",
+                        if leaves_wait { "a move out of ask or park" } else { "the owner's decision" }
+                    ))
+                    .into());
+                }
+                let from = st.at;
+                st.take(ev, by, &at).map_err(refuse)?;
                 let mut body = ev.body();
                 if let Event::Moved { .. } = ev {
                     body.insert("from".into(), st.name_of(from).into());
@@ -2056,6 +2272,16 @@ impl Run {
             let seq = st.last_seq;
             Ok((st, seq))
         })
+    }
+}
+
+/// The time `now` as the log writes it, never before `last` (the log's last
+/// event): a clock behind the log writes that event's time, so a log's
+/// times never go back.
+fn not_before(now: i64, last: &str) -> String {
+    match time::parse_iso(last) {
+        Some(l) if now < l => last.to_string(),
+        _ => time::iso_local(now),
     }
 }
 

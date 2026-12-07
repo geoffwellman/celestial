@@ -8,7 +8,7 @@
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 
-use cel_pipeline::engine::{advance, Answer, CardAsk, Cards};
+use cel_pipeline::engine::{advance, tick, Answer, CardAsk, Cards};
 use cel_pipeline::{Event, Position, Run, RunError, HALT};
 use serde_json::{json, Map, Value};
 
@@ -45,11 +45,23 @@ fn t0() -> i64 {
 }
 
 /// `cel decide`, faked: a card filed again under a title still open is the
-/// same card, as `cel decide ask` does.
+/// same card, as `cel decide ask` does. `failing` makes that many filings
+/// fail; `log`, when set, is the run whose log is checked at each filing:
+/// a card is filed only for a run already moved to ask.
 #[derive(Default)]
 struct Fake {
     asked: Vec<(String, CardAsk)>,
     answers: HashMap<String, Answer>,
+    failing: usize,
+    log: Option<PathBuf>,
+}
+
+/// An answer a person gave, from his shell.
+fn by_hand(a: &str) -> Answer {
+    Answer::Chose {
+        answer: a.into(),
+        via: Some("shell".into()),
+    }
 }
 
 impl Fake {
@@ -64,6 +76,19 @@ impl Fake {
 
 impl Cards for Fake {
     fn ask(&mut self, c: &CardAsk) -> Result<String, String> {
+        if let Some(log) = &self.log {
+            let text = std::fs::read_to_string(log).unwrap();
+            let last: Value = serde_json::from_str(text.lines().last().unwrap()).unwrap();
+            assert_eq!(
+                (last["event"].as_str(), last["to"].as_str()),
+                (Some("moved"), Some("ask")),
+                "a card was filed before the run's move to ask was written"
+            );
+        }
+        if self.failing > 0 {
+            self.failing -= 1;
+            return Err("cel decide is not there".into());
+        }
         if let Some((id, _)) = self
             .asked
             .iter()
@@ -385,7 +410,8 @@ fn a_back_edge_at_its_limit_parks_the_run_with_one_card() {
     }
     // the engine parks it instead, naming the limit, and files one card
     let did = advance(&run, now, &mut cards).unwrap();
-    assert_eq!(did.len(), 1, "{did:?}");
+    assert_eq!(did.len(), 2, "{did:?}");
+    assert_eq!(did[1], "filed card card-1 for steps.implement.max_rounds");
     assert!(
         did[0].starts_with(
             "parked at steps.implement.max_rounds on its way from review to implement"
@@ -440,7 +466,7 @@ fn a_back_edge_at_its_limit_parks_the_run_with_one_card() {
 
     // go on: the owner's decision, then the move, and implement gets its
     // max_rounds once more
-    cards.answer_last(Answer::Chose("go on".into()));
+    cards.answer_last(by_hand("go on"));
     advance(&run, now, &mut cards).unwrap();
     let tail = lines(&run, n + 1);
     assert_eq!(
@@ -493,7 +519,7 @@ fn the_budget_parks_the_run_and_a_parked_run_spends_nothing_until_its_card_is_an
 
     // over budget: it does not go on to review, it parks there
     let did = advance(&run, now, &mut cards).unwrap();
-    assert!(did[0].starts_with("parked at limits.budget_usd on its way from implement to review: it has spent USD 5.25 of its USD 5.00 budget - filed card card-1"), "{did:?}");
+    assert_eq!(did, ["parked at limits.budget_usd on its way from implement to review: it has spent USD 5.25 of its USD 5.00 budget", "filed card card-1 for limits.budget_usd"]);
     let c = &cards.asked[0].1;
     card_is_whole(c);
     assert_eq!(
@@ -529,9 +555,31 @@ fn the_budget_parks_the_run_and_a_parked_run_spends_nothing_until_its_card_is_an
         assert!(advance(&run, now + 3600, &mut cards).unwrap().is_empty());
     }
     assert_eq!((log_len(&run), cards.asked.len()), (n, 1));
+    // and it records no new cost or verdict while it waits: a bill for a
+    // round that ended is a late cost, which moves nothing
+    match run.append_at("steward", now, &cost("implement", 1.0)) {
+        Err(RunError::Refused(why)) => assert!(
+            why.contains(
+                "the run waits on the owner's decision card: no cost is recorded while it waits"
+            ),
+            "{why}"
+        ),
+        other => panic!("{other:?}"),
+    }
+    run.append_at(
+        "steward",
+        now,
+        &Event::LateCost {
+            step: "implement".into(),
+            usd: 0.5,
+            note: None,
+        },
+    )
+    .unwrap();
+    assert_eq!(run.state().unwrap().at, Position::Ask);
 
     // answered go on: it goes on to review with its budget once more
-    cards.answer_last(Answer::Chose("Go on".into()));
+    cards.answer_last(by_hand("Go on"));
     let did = advance(&run, now, &mut cards).unwrap();
     assert_eq!(did, ["the owner answered card card-1 \"go on\": moved ask > review, with limits.budget_usd once more"]);
     let st = run.state().unwrap();
@@ -563,7 +611,7 @@ fn the_budget_parks_the_run_and_a_parked_run_spends_nothing_until_its_card_is_an
         "{did:?}"
     );
     // stop: the run ends
-    cards.answer_last(Answer::Chose("stop".into()));
+    cards.answer_last(by_hand("stop"));
     assert_eq!(
         advance(&run, now, &mut cards).unwrap(),
         [format!(
@@ -601,7 +649,7 @@ fn the_active_time_cap_parks_the_run_and_an_unclear_answer_gets_a_new_card() {
         .contains("may be active up to 2h more (4h in all)"));
 
     // an answer that is neither option: one new card saying so
-    cards.answer_last(Answer::Chose("maybe later".into()));
+    cards.answer_last(by_hand("maybe later"));
     advance(&run, t + 9100, &mut cards).unwrap();
     assert_eq!(cards.asked.len(), 2);
     assert_ne!(cards.asked[1].0, cards.asked[0].0);
@@ -682,7 +730,7 @@ fn halted_by(name: &str, bad: impl Fn(&str) -> Value, problem: &str) {
     assert_eq!(cards.asked.len(), 1);
 
     // "repaired" while the line is still there: one new card
-    cards.answer_last(Answer::Chose("repaired".into()));
+    cards.answer_last(by_hand("repaired"));
     advance(&run, now, &mut cards).unwrap();
     assert_eq!(cards.asked.len(), 2);
     assert!(cards.asked[1]
@@ -702,7 +750,7 @@ fn halted_by(name: &str, bad: impl Fn(&str) -> Value, problem: &str) {
         ),
         "the card is not answered yet"
     );
-    cards.answer_last(Answer::Chose("repaired".into()));
+    cards.answer_last(by_hand("repaired"));
     let did = advance(&run, now, &mut cards).unwrap();
     assert_eq!(
         did,
@@ -767,7 +815,7 @@ fn a_halted_run_the_owner_ends_stays_halted_for_good() {
     )
     .unwrap();
     advance(&run, now, &mut cards).unwrap();
-    cards.answer_last(Answer::Chose("end".into()));
+    cards.answer_last(by_hand("end"));
     assert_eq!(
         advance(&run, now, &mut cards).unwrap(),
         ["the owner ended it on card card-1: it stays halted for good"]
@@ -794,4 +842,179 @@ fn a_halted_run_the_owner_ends_stays_halted_for_good() {
         Err(RunError::Halted(_))
     ));
     assert_eq!(run.state().unwrap().status(), "halted");
+}
+
+/// A run at implement, which has just returned with `usd` spent.
+fn spent(ws: &Path, cards: &mut Fake, now: i64, usd: f64) -> Run {
+    let run = new_run(ws, &pipeline());
+    work(
+        &run,
+        now,
+        &[started("intake"), returned("intake", json!({"task": "x"}))],
+    );
+    advance(&run, now, cards).unwrap();
+    work(
+        &run,
+        now,
+        &[
+            started("implement"),
+            returned("implement", json!({"pr": "widget#7"})),
+            cost("implement", usd),
+        ],
+    );
+    run
+}
+
+#[test]
+fn an_answer_not_given_by_a_person_moves_nothing_and_a_new_card_says_so() {
+    let ws = Ws::new("notaperson");
+    let mut cards = Fake::default();
+    let now = t0();
+    let run = spent(&ws.0, &mut cards, now, 6.0);
+    advance(&run, now, &mut cards).unwrap();
+    let n = log_len(&run);
+    // core answered it (an agent relaying), or no one said how
+    for (k, via) in [(1, Some("core")), (2, None)] {
+        cards.answer_last(Answer::Chose {
+            answer: "go on".into(),
+            via: via.map(String::from),
+        });
+        let did = advance(&run, now, &mut cards).unwrap();
+        let id = format!("card-{}", k + 1);
+        assert_eq!(did, [format!("filed card {id} for limits.budget_usd")]);
+        assert!(
+            cards.asked.last().unwrap().1.happened.starts_with(&format!(
+                "Card card-{k} was answered via {}, not by a person: only a person's answer moves the run, so a person must answer this one.",
+                via.unwrap_or("no way said")
+            )),
+            "{:?}",
+            cards.asked.last()
+        );
+        let st = run.state().unwrap();
+        assert_eq!(
+            (st.at, st.card.as_deref()),
+            (Position::Ask, Some(id.as_str()))
+        );
+        assert!(st.decisions.is_empty());
+    }
+    assert_eq!(log_len(&run), n + 2, "only the new cards were written");
+    // a person's answer then moves it, and the decision says how
+    cards.answer_last(by_hand("stop"));
+    advance(&run, now, &mut cards).unwrap();
+    let st = run.state().unwrap();
+    assert_eq!(st.status(), "done");
+    assert_eq!(
+        (
+            st.decisions[0].card.as_deref(),
+            st.decisions[0].via.as_deref()
+        ),
+        (Some("card-3"), Some("shell"))
+    );
+}
+
+#[test]
+fn a_limits_card_is_filed_only_once_the_move_to_ask_is_written() {
+    let ws = Ws::new("cardafter");
+    let mut cards = Fake::default();
+    let now = t0();
+    let run = spent(&ws.0, &mut cards, now, 6.0);
+    cards.log = Some(run.events_path());
+    // the filing fails, as a crash right after the move would leave it:
+    // the run is parked with no card, and nothing could have answered one
+    cards.failing = 1;
+    let did = advance(&run, now, &mut cards).unwrap();
+    assert_eq!(did.len(), 2, "{did:?}");
+    assert!(
+        did[1].ends_with("could not file its card: cel decide is not there - filed next time"),
+        "{did:?}"
+    );
+    let st = run.state().unwrap();
+    assert_eq!((st.at, st.card.as_deref()), (Position::Ask, None));
+    assert!(cards.asked.is_empty());
+    // the next pass files it, once, and later passes file nothing
+    assert_eq!(
+        advance(&run, now, &mut cards).unwrap(),
+        ["filed card card-1 for limits.budget_usd"]
+    );
+    cards.log = None;
+    for _ in 0..3 {
+        assert!(advance(&run, now, &mut cards).unwrap().is_empty());
+    }
+    assert_eq!(cards.asked.len(), 1);
+    assert_eq!(run.state().unwrap().card.as_deref(), Some("card-1"));
+}
+
+#[test]
+fn a_tick_skips_finished_runs_from_their_logs_end_and_stops_at_its_budget() {
+    let ws = Ws::new("tick");
+    let mut cards = Fake::default();
+    let now = t0();
+    // a finished run whose first line is broken: reading it whole fails,
+    // so a tick that skips it never read it whole
+    let done = spent(&ws.0, &mut cards, now, 6.0);
+    advance(&done, now, &mut cards).unwrap();
+    cards.answer_last(by_hand("stop"));
+    advance(&done, now, &mut cards).unwrap();
+    assert!(done.looks_done());
+    let text = std::fs::read_to_string(done.events_path()).unwrap();
+    let rest: Vec<&str> = text.lines().skip(1).collect();
+    std::fs::write(
+        done.events_path(),
+        format!(
+            "{}\n{}\n",
+            json!({"seq": 1, "at": "2026-01-01T00:00:00+00:00", "by": "x", "event": "cost", "usd": 1}),
+            rest.join("\n")
+        ),
+    )
+    .unwrap();
+    assert!(advance(&done, now, &mut cards).is_err());
+
+    // three runs whose step has returned, each with a move to make
+    let mut live = Vec::new();
+    for _ in 0..3 {
+        let r = new_run(&ws.0, &pipeline());
+        work(
+            &r,
+            now,
+            &[started("intake"), returned("intake", json!({"task": "x"}))],
+        );
+        live.push(r.id().to_string());
+    }
+    live.sort();
+
+    // a clock 15s on at each look, a 20s budget: one run a tick, each
+    // tick carrying on from the run after the last
+    let mut t = now;
+    let mut clock = || {
+        t += 15;
+        t
+    };
+    let mut passed = Vec::new();
+    for _ in 0..3 {
+        let r = tick(&ws.0, Some("widget"), &mut cards, &mut clock, 20).unwrap();
+        assert_eq!(r.runs.len(), 1, "{r:?}");
+        assert!(r.left > 0, "{r:?}");
+        let (_, id, did) = &r.runs[0];
+        assert_eq!(
+            did.as_ref().unwrap(),
+            &["moved intake > implement, the next step in the file"]
+        );
+        passed.push(id.clone());
+    }
+    let mut seen = passed.clone();
+    seen.sort();
+    assert_eq!(seen, live, "each run once, in turn");
+    assert!(ws.0.join(".cel/runs/.tick-cursor.widget").is_file());
+
+    // with time enough, a tick passes over every run, skips the finished
+    // one without reading it whole, and leaves no note behind
+    let r = tick(&ws.0, Some("widget"), &mut cards, &mut || now, 20).unwrap();
+    assert_eq!((r.runs.len(), r.done, r.left), (3, 1, 0), "{r:?}");
+    assert!(
+        r.runs
+            .iter()
+            .all(|(_, _, d)| d.as_ref().unwrap().is_empty()),
+        "{r:?}"
+    );
+    assert!(!ws.0.join(".cel/runs/.tick-cursor.widget").exists());
 }

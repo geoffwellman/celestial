@@ -357,37 +357,55 @@ fn tick(args: &[String]) -> i32 {
         );
         return 2;
     };
-    let runs = match Run::all(&ws, words.first().copied()) {
-        Ok(r) => r,
+    // one Decide for the whole tick: the mailbox is read once
+    let mut cards = Decide::new(&ws);
+    let t = match engine::tick(
+        &ws,
+        words.first().copied(),
+        &mut cards,
+        &mut time::epoch_secs,
+        engine::TICK_BUDGET_SECS,
+    ) {
+        Ok(t) => t,
         Err(e) => {
             eprintln!("cel pipeline tick: {e}");
             return 1;
         }
     };
-    let mut cards = Decide::new(&ws);
     let mut ok = true;
     let mut report = Vec::new();
-    for r in &runs {
-        match engine::advance(r, time::epoch_secs(), &mut cards) {
+    for (product, id, did) in &t.runs {
+        match did {
             Ok(did) => {
                 if !json_out {
-                    for d in &did {
-                        println!("{} run {}: {d}", r.product(), r.id());
+                    for d in did {
+                        println!("{product} run {id}: {d}");
                     }
                 }
-                report.push(json!({"product": r.product(), "id": r.id(), "did": did}));
+                report.push(json!({"product": product, "id": id, "did": did}));
             }
             Err(e) => {
                 ok = false;
                 if !json_out {
-                    eprintln!("{} run {}: {e}", r.product(), r.id());
+                    eprintln!("{product} run {id}: {e}");
                 }
-                report.push(json!({"product": r.product(), "id": r.id(), "error": e.to_string()}));
+                report.push(json!({"product": product, "id": id, "error": e}));
             }
         }
     }
+    if t.left > 0 && !json_out {
+        println!(
+            "stopped at the tick's {}s budget: {} run{} left, carried on from there next tick",
+            engine::TICK_BUDGET_SECS,
+            t.left,
+            if t.left == 1 { "" } else { "s" }
+        );
+    }
     if json_out {
-        println!("{}", Value::Array(report));
+        println!(
+            "{}",
+            json!({"runs": report, "done_skipped": t.done, "left": t.left})
+        );
     }
     i32::from(!ok)
 }
