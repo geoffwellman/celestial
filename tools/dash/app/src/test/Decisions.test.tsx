@@ -185,6 +185,19 @@ test.each([
   expect(posts[0].body).toEqual({ id: "2001", action: "answer", option: 1, label: "Upgrade" })
 })
 
+test("words typed on a group go with its first member when it is answered one by one", async () => {
+  const user = userEvent.setup()
+  feed = grouped([{ id: "2001", options: ["Upgrade", "Hold"] }, { id: "2002", options: ["Hold"] }])
+  await open()
+  await user.click(within(card()).getByRole("button", { name: "In my own words" }))
+  await user.type(within(card()).getByRole("textbox", { name: "Your answer" }), "Hold it until Monday")
+  await user.click(within(card()).getByRole("button", { name: "Answer them one by one" }))
+  expect(entries()).toEqual(["ask 2001", "ask 2002"])
+  expect(within(card()).getByRole("heading", { level: 2 })).toHaveTextContent("ask 2001")
+  expect(within(card()).getByRole("textbox", { name: "Your answer" })).toHaveValue("Hold it until Monday")
+  expect(posts).toHaveLength(0)
+})
+
 test("a group answers each member at its own number for the same label", async () => {
   const user = userEvent.setup()
   feed = grouped([{ id: "2001", options: ["Upgrade", "Hold"] }, { id: "2002", options: ["Hold", "Later", "Upgrade"] }])

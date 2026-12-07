@@ -588,6 +588,11 @@ export function Decisions({ ws }: { ws: string }) {
               const key = groupOf(current.lead)
               if (!key) return
               setApart((s) => new Set(s).add(key))
+              // what was started on the group goes on with its first member:
+              // words typed in its own-words box are not lost by the split
+              setDrafts(({ [current.key]: started, ...rest }) =>
+                started ? { ...rest, [current.lead.id]: { ...started, error: undefined } } : rest,
+              )
               setSelected(current.lead.id)
             }}
             answer={answer}
