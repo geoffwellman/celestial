@@ -24,6 +24,7 @@ case "$1" in
   image)
     f="$(st "${!#}")"
     [ -f "$f" ] || { echo "Error: No such image: ${!#}" >&2; exit 1; }
+    case "${!#}" in cel/*) [ ! -e "$IM_DIR/badinspect" ] || { echo "garbage"; exit 0; } ;; esac
     cat "$f" ;;
   build)
     tag="" labels='{}' df="" ctx="${!#}"
@@ -77,7 +78,7 @@ _im() { # <args...> -> IM_OUT (stdout and stderr), IM_RC
   IM_OUT="$(cd "$T/ws" && _im_env "$CEL_ROOT/bin/cel" image build "$@" 2>&1)" || IM_RC=$?
 }
 _im_builds() { grep -c '^build ' "$T/docker.log" || true; }
-_im_recipe8() { sha256sum "$T/ws/.cel/images/fixture.yaml" | cut -c1-8; }
+_im_recipe8() { (source "$CEL_ROOT/lib/image.sh"; _image_recipe_sha "$T/ws/.cel/images/fixture.yaml") | cut -c1-8; }
 
 test_image_build_makes_the_tools_and_dependencies_layers_with_the_planned_tags() {
   _im_fixture
@@ -176,6 +177,8 @@ test_image_recipe_asking_for_secrets_logins_or_agy_is_refused() {
   GH_TOKEN: abc' "env: keys stay on the host - a recipe has no environment, build arguments or secrets" || return 1
   _refused 'secrets: [npm_token]' "secrets: keys stay on the host" || return 1
   _refused 'login: claude' "login: no agent login goes in an image" || return 1
+  _refused 'Packages: [curl]' "Packages: not a recipe field" || return 1
+  _refused 'Repo: fixture' "Repo: not a recipe field" || return 1
   _refused 'packages: [agy]' "agy: agy never goes in an image (owner rule)" || return 1
   printf '%s\n' "$base" | sed 's/^  - Cargo.lock$/&\n  - .claude\/.credentials.json/' >"$r"
   _im fixture
@@ -262,4 +265,38 @@ test_image_build_takes_the_build_slot_and_names_it() {
   wait "$wp"
   assert_contains "$err" ": image fixture code)" || return 1
   assert_eq "$(_im_builds)" 2
+}
+
+# The deps Dockerfile template is part of the tag: editing it is a new tag.
+test_image_dependencies_template_is_in_the_tag_hash() {
+  _im_fixture
+  local a b
+  a="$(source "$CEL_ROOT/lib/image.sh"; _image_recipe_sha "$T/ws/.cel/images/fixture.yaml")"
+  b="$(source "$CEL_ROOT/lib/image.sh"
+    _image_deps_dockerfile() { printf 'FROM %s\nRUN true\n' "$IMG_TOOLS"; }
+    _image_recipe_sha "$T/ws/.cel/images/fixture.yaml")"
+  [ -n "$a" ] && [ "$a" != "$b" ] || { echo "template change kept the hash: $a"; return 1; }
+}
+
+# An image that can't be inspected is refused, never passed as clean.
+test_image_unreadable_inspect_fails_closed() {
+  _im_fixture
+  touch "$T/badinspect"
+  _im fixture
+  assert_eq "$IM_RC" 1 || { printf '%s\n' "$IM_OUT"; return 1; }
+  assert_contains "$IM_OUT" "cannot inspect cel/tools-code:" || return 1
+  assert_contains "$(grep '^rmi ' "$T/docker.log")" "cel/tools-code:"
+}
+
+# An input git can't read on the default branch (here a gitlink) fails the
+# build before anything is built, never hashes as empty.
+test_image_unreadable_input_fails_closed() {
+  _im_fixture
+  git -C "$T/src" update-index --add --cacheinfo "160000,$(printf '1%.0s' {1..40}),crates/b/Cargo.toml"
+  git -C "$T/src" -c user.name=t -c user.email=t@example.invalid commit -qm gitlink
+  git -C "$T/ws/repos/fixture" fetch -q origin
+  _im fixture
+  assert_eq "$IM_RC" 1 || { printf '%s\n' "$IM_OUT"; return 1; }
+  assert_contains "$IM_OUT" "cannot read every input on origin/main - nothing was built" || return 1
+  assert_eq "$(_im_builds)" 0
 }

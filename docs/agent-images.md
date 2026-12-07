@@ -16,7 +16,8 @@ product, in host Docker, from a recipe the product's agent owns.
 
 `<hash12>` is the first 12 hex digits of a sha256 over the base image's id,
 the build arguments and `docker/image-tools`' files. `<recipe8>` is the
-recipe file's sha256 and `<lock8>` the sha256 over the inputs' paths and
+sha256 over the recipe file and the dependencies Dockerfile template (so a
+change to either rebuilds), and `<lock8>` the sha256 over the inputs' paths and
 contents, 8 digits each. The dependencies image is labelled with the tools tag
 it was built on, so a new tools layer rebuilds it under the same tag.
 
