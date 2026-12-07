@@ -1,0 +1,1044 @@
+//! RUNNING A STEP (docs/pipelines.md "Running steps"): what the run engine
+//! does at the step a run is at, by the step's kind, each pass
+//! ([`crate::engine::pass`]), under the run's lock.
+//!
+//! A step not started since the run got there is started - skipped first
+//! when its `when` paths are not touched - and the fields it takes are
+//! handed to it (its handover in, `steps/<step>.<round>/in.json` beside
+//! the log):
+//!
+//! - AN AGENT STEP. A one-time step's agent is a lane of the product's
+//!   agent, started through `cel agent start solo --lane` - on this host, or
+//!   in a sandbox with `--sandbox`, where it holds no host key and reaches
+//!   models through its sandbox's model link - and mailed its task. A
+//!   long-lived step owned by the product agent is mailed to it. Either
+//!   hands over by mail: one JSON object of the step's fields, sent to
+//!   `<product>-orch` with the step's condition key.
+//! - A SCRIPT STEP. Its command, `{field}`s filled (each quoted), runs
+//!   detached from the steward's tick with exactly the environment its
+//!   pipeline gives it - `PATH`, `HOME`, `CEL_HANDOVER` (the file it writes
+//!   its fields to) and its `env` - and nothing else of the steward's; in a
+//!   sandbox, through `cel sandbox dispatch`, capped at what the run has
+//!   left to spend.
+//! - A DECISION STEP. `owner`: a card for the owner (the step's `card`),
+//!   and only a person's answer, one of its options, is what it returns.
+//!   `checkpoint`: `cel checkpoint record` on the run's PR; its call, score
+//!   and reasons are what it returns.
+//!
+//! A running step that has ended - its agent handed over, its command
+//! exited, the owner answered - ends here: WHAT IT HANDED OVER IS CHECKED
+//! AGAINST THE FIELDS IT DECLARES before the run moves on. All of them,
+//! each of its type, and no other: it returned; otherwise it failed, the
+//! reason naming each field that is missing or wrong, and the run goes to
+//! its `unmatched` (a card, [`crate::engine`]). What a sandbox spent on it
+//! is recorded as its cost, so the run's budget sees it before its next
+//! step.
+
+use std::fs;
+use std::path::{Path, PathBuf};
+
+use cel_format::time;
+use serde_json::{json, Map, Value};
+
+use crate::engine::{heard, is, not_a_person, CardAsk, Cards, Heard, ENGINE};
+use crate::model::{Decision, Kind, Lifespan, RunsOn, Step};
+use crate::run::{fields_problems, Event, Position, Run, RunError, RunState, StepStatus};
+use crate::ty::Ty;
+
+/// What the run engine does outside the run's record to run a step,
+/// through cel's own commands ([`crate::hands::Host`]), or a test's.
+pub trait Hands {
+    /// Starts a one-time step's agent (`cel agent start solo --lane`).
+    fn launch(&mut self, l: &Launch) -> Result<(), String>;
+    /// Mails `text` to agent `to`, from the steward.
+    fn mail(&mut self, to: &str, text: &str) -> Result<(), String>;
+    /// The handover mail with condition key `fp` from agent `from`: the
+    /// first one's text, or none yet.
+    fn handover(&mut self, fp: &str, from: &str) -> Result<Option<String>, String>;
+    /// Starts a step's command, detached from the steward's tick: it writes
+    /// its pid, stdout, stderr and, when it ends, its exit code into `dir`.
+    fn spawn(&mut self, s: &Spawn) -> Result<(), String>;
+    /// The first of `globs` a PR touches, with the file (`forge_pr_files`):
+    /// none when it touches none of them.
+    fn touches(&mut self, pr: &str, globs: &[String]) -> Result<Option<(String, String)>, String>;
+    /// What a sandbox (or every sandbox of an owner) has spent, in USD.
+    fn spent(&mut self, s: &Spent) -> Result<f64, String>;
+}
+
+/// A one-time step's agent: lane `lane` of `product`'s agent, named `agent`.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Launch {
+    pub product: String,
+    pub lane: String,
+    pub agent: String,
+    pub profile: Option<String>,
+    /// The sandbox provider it runs in; none on this host.
+    pub sandbox: Option<String>,
+}
+
+/// Where a step's command runs, and with what environment.
+#[derive(Clone, Debug, PartialEq)]
+pub enum Place {
+    /// On this host, with exactly `env` and nothing else.
+    Host { env: Vec<(String, String)> },
+    /// cel's own command (the checkpoint's), with the steward's environment.
+    Cel,
+    /// In a fresh sandbox (`cel sandbox dispatch`), capped at `max_usd`,
+    /// the command run there with exactly `env`; `git_ref` is the commit
+    /// put in (the run's latest handed-over sha), else the checkout's HEAD.
+    Sandbox {
+        provider: String,
+        max_usd: f64,
+        git_ref: Option<String>,
+        env: Vec<(String, String)>,
+    },
+}
+
+/// A step's command to start.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Spawn {
+    pub product: String,
+    /// The round's folder: its stdout, stderr, pid and exit go there.
+    pub dir: PathBuf,
+    /// A name for it alone (its user unit's).
+    pub unit: String,
+    pub cmd: String,
+    pub place: Place,
+}
+
+/// Whose spend to read.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Spent {
+    /// Every sandbox of this owner (an agent).
+    Owner(String),
+    /// This sandbox.
+    Id(String),
+}
+
+/// The file a script writes the fields it returns to (`$CEL_HANDOVER`).
+pub const OUT: &str = "out.json";
+/// The handover in: what the step takes, and what it must return.
+pub const IN: &str = "in.json";
+/// How long a started command may go without its pid before it counts as
+/// one that never started.
+const START_GRACE_SECS: i64 = 120;
+
+/// The folder of round `round` of step `step` of `run`.
+pub fn round_dir(run: &Run, step: &str, round: u32) -> PathBuf {
+    run.dir().join("steps").join(format!("{step}.{round}"))
+}
+
+/// The condition key a step's handover mail carries.
+pub fn handover_key(product: &str, id: &str, step: &str, round: u32) -> String {
+    format!("pipeline:{product}:{id}:{step}:{round}")
+}
+
+/// A one-time step's lane: the run id's last four hex digits, the step,
+/// the round (`a1b2-implement-r1`), as a lane name may be.
+pub fn lane(run_id: &str, step: &str, round: u32) -> String {
+    let salt = run_id.rsplit('-').next().unwrap_or(run_id);
+    let words: Vec<&str> = step
+        .split(|c: char| !c.is_ascii_alphanumeric())
+        .filter(|w| !w.is_empty())
+        .collect();
+    format!("{salt}-{}-r{round}", words.join("-").to_ascii_lowercase())
+}
+
+/// The longest name an agent may have (cel_alias_norm cuts there).
+const AGENT_NAME_MAX: usize = 32;
+
+/// One pass over the step `run` is at: started, or taken in when it has
+/// ended; what it did, one line each.
+pub fn work(
+    run: &Run,
+    now: i64,
+    cards: &mut dyn Cards,
+    hands: &mut dyn Hands,
+) -> Result<Vec<String>, RunError> {
+    let mut said = Vec::new();
+    match run.write_as(now, true, |st| {
+        Ok::<_, RunError>(at(run, st, now, cards, hands, &mut said))
+    }) {
+        // a halted run is the halt's to handle (engine::advance)
+        Ok(_) | Err(RunError::Halted(_)) => Ok(said),
+        Err(e) => Err(e),
+    }
+}
+
+fn eng(ev: Event) -> (String, Event) {
+    (ENGINE.to_string(), ev)
+}
+
+fn at(
+    run: &Run,
+    st: &RunState,
+    now: i64,
+    cards: &mut dyn Cards,
+    hands: &mut dyn Hands,
+    said: &mut Vec<String>,
+) -> Vec<(String, Event)> {
+    let Position::Step(i) = st.at else {
+        return Vec::new();
+    };
+    if st.ended_here() {
+        return Vec::new();
+    }
+    if st.steps[i].status == StepStatus::Running {
+        return collect(run, st, i, now, cards, hands, said);
+    }
+    // a run at a limit starts nothing: the engine parks it there
+    if st.run_limit_reached().is_some() {
+        return Vec::new();
+    }
+    start(run, st, i, cards, hands, said)
+}
+
+/// The latest handed-over value of a field of named type `ty` before step
+/// `i` (the nearest step first), else the run's input's.
+fn latest_of_type(st: &RunState, i: usize, ty: &str) -> Option<String> {
+    let named = |t: &Ty| matches!(t, Ty::Named(n) if n == ty);
+    for j in (0..i).rev() {
+        let Some(h) = &st.steps[j].handover else {
+            continue;
+        };
+        for f in st.pipeline.steps[j].returns.iter().filter(|f| named(&f.ty)) {
+            if let Some(v) = h.get(&f.name).and_then(Value::as_str) {
+                return Some(v.to_string());
+            }
+        }
+    }
+    st.pipeline
+        .input
+        .iter()
+        .filter(|f| named(&f.ty))
+        .find_map(|f| st.input.get(&f.name).and_then(Value::as_str))
+        .map(String::from)
+}
+
+/// What step `i` takes, from the steps before it (the nearest first, its
+/// latest round's handover) and the run's input; why not, naming the
+/// field, when one has not been handed over.
+fn takes(st: &RunState, i: usize) -> Result<Map<String, Value>, String> {
+    let p = &st.pipeline.steps[i];
+    let mut out = Map::new();
+    for f in &p.takes {
+        let given = (0..i)
+            .rev()
+            .find_map(|j| st.steps[j].handover.as_ref()?.get(&f.name).cloned())
+            .or_else(|| st.input.get(&f.name).cloned());
+        match given {
+            Some(v) => {
+                out.insert(f.name.clone(), v);
+            }
+            None => {
+                let giver = (0..i).rev().find(|&j| {
+                    st.pipeline.steps[j]
+                        .returns
+                        .iter()
+                        .any(|r| r.name == f.name)
+                });
+                let why = match giver {
+                    Some(j) => {
+                        let g = &st.steps[j];
+                        format!(
+                            "{} (which returns it) has not handed it over: it {}{}",
+                            g.id,
+                            g.status.word(),
+                            g.reason
+                                .as_deref()
+                                .map(|r| format!(" ({r})"))
+                                .unwrap_or_default()
+                        )
+                    }
+                    None => "the run's input has none".to_string(),
+                };
+                return Err(format!("{} takes {} ({}), and {why}", p.id, f.name, f.ty));
+            }
+        }
+    }
+    Ok(out)
+}
+
+/// `'...'`, for the shell.
+fn quote(s: &str) -> String {
+    format!("'{}'", s.replace('\'', "'\\''"))
+}
+
+/// A value as a command gets it: text as it is, anything else as JSON.
+fn plain(v: &Value) -> String {
+    match v {
+        Value::String(s) => s.clone(),
+        v => v.to_string(),
+    }
+}
+
+/// A script's command with each `{field}` it takes filled, quoted, so a
+/// handed-over value is one word of the command and never code.
+fn fill(cmd: &str, takes: &Map<String, Value>) -> String {
+    let mut out = cmd.to_string();
+    for (k, v) in takes {
+        out = out.replace(&format!("{{{k}}}"), &quote(&plain(v)));
+    }
+    out
+}
+
+/// What the run has left to spend, as a step's cap: its own `budget_usd`
+/// when that is less.
+fn cap(st: &RunState, p: &Step) -> f64 {
+    let left = ((st.budget_now() - st.cost_usd()) * 1e6).round() / 1e6;
+    p.budget_usd.map_or(left, |b| b.min(left)).max(0.0)
+}
+
+/// The environment of a script step on this host: `PATH` (cel's own bin,
+/// then the system's), `HOME`, `CEL_HANDOVER`, then its pipeline `env`.
+/// Nothing else: no variable of the steward's is passed on.
+pub fn script_env(p: &Step, dir: &Path) -> Vec<(String, String)> {
+    let root = std::env::var("CEL_ROOT").unwrap_or_default();
+    let mut env = vec![
+        (
+            "PATH".to_string(),
+            format!("{root}/bin:/usr/local/bin:/usr/bin:/bin"),
+        ),
+        (
+            "HOME".to_string(),
+            std::env::var("HOME").unwrap_or_else(|_| "/".into()),
+        ),
+        (
+            "CEL_HANDOVER".to_string(),
+            dir.join(OUT).display().to_string(),
+        ),
+    ];
+    env.extend(p.env.iter().cloned());
+    env
+}
+
+/// The fields a step returns, `name (type)`, for words.
+fn returns_said(p: &Step) -> String {
+    if p.returns.is_empty() {
+        return "none".into();
+    }
+    p.returns
+        .iter()
+        .map(|f| format!("{} ({})", f.name, f.ty))
+        .collect::<Vec<_>>()
+        .join(", ")
+}
+
+/// The handover in, written for the step and its agent to read.
+fn write_in(
+    dir: &Path,
+    st: &RunState,
+    i: usize,
+    round: u32,
+    takes: &Map<String, Value>,
+) -> Result<(), String> {
+    let p = &st.pipeline.steps[i];
+    let returns: Map<String, Value> = p
+        .returns
+        .iter()
+        .map(|f| (f.name.clone(), Value::String(f.ty.to_string())))
+        .collect();
+    let env: Map<String, Value> = p
+        .env
+        .iter()
+        .map(|(k, v)| (k.clone(), Value::String(v.clone())))
+        .collect();
+    let v = json!({
+        "product": st.product, "run": st.id, "step": p.id, "name": p.name, "about": p.about,
+        "round": round, "takes": takes, "returns": returns, "env": env,
+        "budget_usd": cap(st, p), "max_rounds": p.max_rounds,
+    });
+    fs::create_dir_all(dir).map_err(|e| format!("cannot make {}: {e}", dir.display()))?;
+    let tmp = dir.join(format!(".{IN}.tmp"));
+    fs::write(&tmp, format!("{v:#}\n"))
+        .map_err(|e| format!("cannot write {}: {e}", tmp.display()))?;
+    fs::rename(&tmp, dir.join(IN)).map_err(|e| format!("cannot write {}: {e}", dir.display()))
+}
+
+/// An agent's task, in words: the step, what it takes, what it returns and
+/// how to hand over.
+fn task(st: &RunState, i: usize, round: u32, takes: &Map<String, Value>, fp: &str) -> String {
+    let p = &st.pipeline.steps[i];
+    let mut t = format!(
+        "{} run {}: your step is {}{} (round {round}).",
+        st.product,
+        st.id,
+        p.id,
+        p.name
+            .as_deref()
+            .map(|n| format!(", {n}"))
+            .unwrap_or_default()
+    );
+    if let Some(a) = &p.about {
+        t += &format!(" {a}");
+    }
+    t += &format!(
+        "\n\nWhat it takes (JSON): {}\n\nWhat you hand over: {}.",
+        Value::Object(takes.clone()),
+        returns_said(p)
+    );
+    if !p.env.is_empty() {
+        let env: Vec<String> = p.env.iter().map(|(k, v)| format!("{k}={v}")).collect();
+        t += &format!(
+            "\nThe environment its commands run with: {}.",
+            env.join(" ")
+        );
+    }
+    let example: Map<String, Value> = p
+        .returns
+        .iter()
+        .map(|f| (f.name.clone(), Value::String(format!("<{}>", f.ty))))
+        .collect();
+    t += &format!(
+        "\n\nWhen you are done, hand over once, with one message that is a JSON object of exactly those fields, each of its type:\n  cel inbox send {}-orch --fp {fp} '{}'\nA field missing, of the wrong type or not one of them fails the step, the reason naming it.",
+        st.product,
+        Value::Object(example)
+    );
+    t
+}
+
+fn start(
+    run: &Run,
+    st: &RunState,
+    i: usize,
+    cards: &mut dyn Cards,
+    hands: &mut dyn Hands,
+    said: &mut Vec<String>,
+) -> Vec<(String, Event)> {
+    let p = &st.pipeline.steps[i];
+    let id = p.id.clone();
+    let round = st.steps[i].rounds + 1;
+    if !p.when_paths.is_empty() {
+        let globs = p.when_paths.join(", ");
+        match latest_of_type(st, i, "pr") {
+            Some(pr) => match hands.touches(&pr, &p.when_paths) {
+                Ok(None) => {
+                    let reason = format!("the change ({pr}) touches no path under {globs}");
+                    said.push(format!("skipped {id}: {reason}"));
+                    return vec![eng(Event::Skipped { step: id, reason })];
+                }
+                Ok(Some((g, f))) => said.push(format!("{id} runs: the change ({pr}) touches {f} ({g})")),
+                Err(e) => said.push(format!(
+                    "{id} runs: the paths the change ({pr}) touches could not be read ({e}), so its when paths ({globs}) cannot skip it"
+                )),
+            },
+            None => said.push(format!(
+                "{id} runs: no PR has been handed over, so its when paths ({globs}) cannot skip it"
+            )),
+        }
+    }
+    let started = eng(Event::Started { step: id.clone() });
+    let fail = |said: &mut Vec<String>, why: String| {
+        said.push(format!(
+            "started {id} (round {round}), and it failed: {why}"
+        ));
+        vec![
+            started.clone(),
+            eng(Event::Failed {
+                step: id.clone(),
+                reason: why,
+            }),
+        ]
+    };
+    let takes = match takes(st, i) {
+        Ok(t) => t,
+        Err(why) => return fail(said, why),
+    };
+    let dir = round_dir(run, &id, round);
+    if let Err(e) = write_in(&dir, st, i, round, &takes) {
+        return fail(said, format!("its handover in could not be written: {e}"));
+    }
+    let product = st.product.clone();
+    let fp = handover_key(&product, &st.id, &id, round);
+    match &p.kind {
+        Kind::Agent {
+            lifespan: Lifespan::OneTime,
+            profile,
+            ..
+        } => {
+            let lane = lane(&st.id, &id, round);
+            let agent = format!("{product}-{lane}");
+            if agent.len() > AGENT_NAME_MAX {
+                return fail(said, format!(
+                    "its agent would be named {agent}, longer than the {AGENT_NAME_MAX} characters an agent's name may have: give the step a shorter id"
+                ));
+            }
+            let sandbox = match &p.runs_on {
+                RunsOn::Sandbox { provider, .. } => Some(provider.clone()),
+                RunsOn::Host => None,
+            };
+            let l = Launch {
+                product,
+                lane,
+                agent: agent.clone(),
+                profile: profile.clone(),
+                sandbox: sandbox.clone(),
+            };
+            if let Err(e) = hands.launch(&l) {
+                return fail(said, format!("its agent {agent} could not be started: {e}"));
+            }
+            if let Err(e) = hands.mail(&agent, &task(st, i, round, &takes, &fp)) {
+                return fail(
+                    said,
+                    format!(
+                    "its agent {agent} was started, but its task could not be mailed to it: {e}"
+                ),
+                );
+            }
+            said.push(format!(
+                "started {id} (round {round}): its agent {agent}{}, mailed its task",
+                sandbox
+                    .map(|s| format!(" in a {s} sandbox"))
+                    .unwrap_or_default()
+            ));
+            vec![started]
+        }
+        Kind::Agent { owner, .. } => {
+            let owner = owner.as_deref().unwrap_or("product-agent");
+            if owner != "product-agent" {
+                return fail(said, format!(
+                    "its owner, the recurring job {owner}, has no agent yet: recurring jobs start with factory plan P6, so a step one owns cannot run"
+                ));
+            }
+            let agent = format!("{product}-orch");
+            if let Err(e) = hands.mail(&agent, &task(st, i, round, &takes, &fp)) {
+                return fail(
+                    said,
+                    format!("its task could not be mailed to {agent}: {e}"),
+                );
+            }
+            said.push(format!(
+                "started {id} (round {round}): mailed its task to {agent}"
+            ));
+            vec![started]
+        }
+        Kind::Script { run: cmd } => {
+            let cmd = fill(cmd, &takes);
+            let place = match &p.runs_on {
+                RunsOn::Host => Place::Host {
+                    env: script_env(p, &dir),
+                },
+                RunsOn::Sandbox { provider, .. } => Place::Sandbox {
+                    provider: provider.clone(),
+                    max_usd: cap(st, p),
+                    git_ref: latest_of_type(st, i, "sha"),
+                    env: p.env.clone(),
+                },
+            };
+            let where_ = match &place {
+                Place::Sandbox {
+                    provider, max_usd, ..
+                } => format!(" in a {provider} sandbox, capped at USD {max_usd:.2}"),
+                _ => String::new(),
+            };
+            let s = Spawn {
+                product,
+                unit: unit(st, &id, round),
+                dir,
+                cmd,
+                place,
+            };
+            if let Err(e) = hands.spawn(&s) {
+                return fail(said, format!("its command could not be started: {e}"));
+            }
+            said.push(format!(
+                "started {id} (round {round}): its command runs{where_}"
+            ));
+            vec![started]
+        }
+        Kind::Decision(Decision::Checkpoint { .. }) => {
+            let Some(pr) = p
+                .takes
+                .iter()
+                .find(|f| matches!(&f.ty, Ty::Named(n) if n == "pr"))
+                .and_then(|f| takes.get(&f.name))
+                .and_then(Value::as_str)
+            else {
+                return fail(said, "it takes no PR, and the checkpoint calls a PR".into());
+            };
+            let s = Spawn {
+                product,
+                unit: unit(st, &id, round),
+                dir,
+                cmd: format!(
+                    "\"$CEL_ROOT/bin/cel\" checkpoint record {} --json",
+                    quote(pr)
+                ),
+                place: Place::Cel,
+            };
+            if let Err(e) = hands.spawn(&s) {
+                return fail(said, format!("the checkpoint could not be asked: {e}"));
+            }
+            said.push(format!(
+                "started {id} (round {round}): the checkpoint calls {pr}"
+            ));
+            vec![started]
+        }
+        Kind::Decision(Decision::Owner) => {
+            said.push(format!(
+                "started {id} (round {round}): a decision for the owner"
+            ));
+            let mut out = vec![started];
+            out.extend(owner_card(st, i, &takes, cards, said, None));
+            out
+        }
+    }
+}
+
+/// A step's command's unit name, its own on this host.
+fn unit(st: &RunState, step: &str, round: u32) -> String {
+    format!("cel-step-{}-{}-{step}-{round}", st.product, st.id)
+        .chars()
+        .map(|c| {
+            if c.is_ascii_alphanumeric() || matches!(c, '-' | '_' | '.') {
+                c
+            } else {
+                '-'
+            }
+        })
+        .collect()
+}
+
+/// Files the card of owner decision step `i` (the step's `card`): a new
+/// card event, or nothing when it could not be filed (filed next pass).
+fn owner_card(
+    st: &RunState,
+    i: usize,
+    takes: &Map<String, Value>,
+    cards: &mut dyn Cards,
+    said: &mut Vec<String>,
+    note: Option<&str>,
+) -> Vec<(String, Event)> {
+    let p = &st.pipeline.steps[i];
+    let c = p.card.clone().unwrap_or_default();
+    let (prod, id, sid) = (&st.product, &st.id, &p.id);
+    let given = if takes.is_empty() {
+        String::new()
+    } else {
+        let parts: Vec<String> = takes
+            .iter()
+            .map(|(k, v)| format!("{k}: {}", plain(v)))
+            .collect();
+        format!(" It has handed over: {}.", parts.join("; "))
+    };
+    let card = CardAsk {
+        asker: format!("{prod}-orch"),
+        title: format!("{prod} run {id}: {}", p.name.as_deref().unwrap_or(sid)),
+        happened: format!(
+            "{}{prod}'s run {id} is at {sid}, a decision its pipeline leaves to you{}.{given} No step of it runs until you answer.",
+            note.map(|w| format!("{w} ")).unwrap_or_default(),
+            p.about
+                .as_deref()
+                .map(|a| format!(" ({})", a.trim_end_matches('.')))
+                .unwrap_or_default()
+        ),
+        choice: c
+            .choice
+            .unwrap_or_else(|| format!("What should {prod} run {id} do at {sid}?")),
+        options: c.options.clone(),
+        if_ignored: c.if_ignored.unwrap_or_else(|| {
+            format!("The run waits at {sid}: no step of it runs and it spends nothing until you answer.")
+        }),
+        group_key: c
+            .group_key
+            .unwrap_or_else(|| format!("{prod}-run-decisions")),
+        recommend: c.recommend,
+        urgent: c.urgent,
+    };
+    match cards.ask(&card) {
+        Ok(card) => {
+            said.push(format!("filed card {card} for {sid}"));
+            vec![eng(Event::Card { card })]
+        }
+        Err(e) => {
+            said.push(format!(
+                "{sid}: could not file its card: {e} - filed next time"
+            ));
+            Vec::new()
+        }
+    }
+}
+
+/// How a step's command ended, as its round's folder says.
+enum Exit {
+    /// Still running (or not yet said so).
+    Running,
+    /// Ended with this code.
+    Code(i32),
+    /// It is gone and never said how it ended: why.
+    Lost(String),
+}
+
+fn exit_of(dir: &Path, started: Option<i64>, now: i64) -> Exit {
+    if let Ok(t) = fs::read_to_string(dir.join("exit")) {
+        return match t.trim().parse() {
+            Ok(c) => Exit::Code(c),
+            Err(_) => Exit::Lost(format!("its exit code, \"{}\", is not a number", t.trim())),
+        };
+    }
+    match fs::read_to_string(dir.join("pid"))
+        .ok()
+        .and_then(|t| t.trim().parse::<u32>().ok())
+    {
+        Some(pid) if Path::new(&format!("/proc/{pid}")).exists() => Exit::Running,
+        Some(_) => Exit::Lost(
+            "its command ended without saying how (the box restarted, or it was killed)".into(),
+        ),
+        None if started.is_some_and(|s| now - s > START_GRACE_SECS) => Exit::Lost(format!(
+            "its command never started ({}s after the step started)",
+            START_GRACE_SECS
+        )),
+        None => Exit::Running,
+    }
+}
+
+/// The last line a command wrote (stderr first), cut short, for a reason.
+fn last_words(dir: &Path) -> String {
+    for f in ["stderr", "stdout"] {
+        if let Ok(t) = fs::read_to_string(dir.join(f)) {
+            if let Some(l) = t.lines().rev().find(|l| !l.trim().is_empty()) {
+                let l: String = l.trim().chars().take(200).collect();
+                return format!(": {l}");
+            }
+        }
+    }
+    String::new()
+}
+
+/// A JSON object, or why the text is not one.
+fn object(text: &str, what: &str) -> Result<Map<String, Value>, String> {
+    match serde_json::from_str::<Value>(text.trim()) {
+        Ok(Value::Object(o)) => Ok(o),
+        _ => {
+            let shown: String = text.trim().chars().take(80).collect();
+            Err(format!(
+                "{what} is not a JSON object of its fields (it was \"{shown}\")"
+            ))
+        }
+    }
+}
+
+/// The step's end, from what it handed over: returned when that is every
+/// field it declares, each of its type, and no other; failed otherwise,
+/// the reason naming each field that is missing or wrong.
+fn end(st: &RunState, i: usize, handover: Result<Map<String, Value>, String>) -> Event {
+    let p = &st.pipeline.steps[i];
+    let step = p.id.clone();
+    match handover {
+        Err(reason) => Event::Failed { step, reason },
+        Ok(h) => {
+            let bad = fields_problems(&p.id, "returns", &p.returns, &h);
+            if bad.is_empty() {
+                Event::Returned { step, handover: h }
+            } else {
+                Event::Failed {
+                    step,
+                    reason: format!("its handover does not fit: {}", bad.join("; ")),
+                }
+            }
+        }
+    }
+}
+
+fn ended_said(ev: &Event) -> String {
+    match ev {
+        Event::Returned { step, .. } => format!("{step} returned its fields"),
+        Event::Failed { step, reason } => format!("{step} failed: {reason}"),
+        _ => String::new(),
+    }
+}
+
+/// A sandbox's spend, as the step's cost: none when it spent nothing, or
+/// when it cannot be read (said).
+fn spent_cost(
+    hands: &mut dyn Hands,
+    step: &str,
+    s: Spent,
+    said: &mut Vec<String>,
+) -> Option<(String, Event)> {
+    let (what, r) = match &s {
+        Spent::Owner(o) => (format!("the sandbox of {o}"), hands.spent(&s)),
+        Spent::Id(id) => (format!("sandbox {id}"), hands.spent(&s)),
+    };
+    match r {
+        Ok(usd) if usd > 0.0 => Some(eng(Event::Cost {
+            step: Some(step.to_string()),
+            usd,
+            note: Some(format!("what {what} spent")),
+        })),
+        Ok(_) => None,
+        Err(e) => {
+            said.push(format!(
+                "{step}: what {what} spent could not be read ({e}): no cost recorded for it"
+            ));
+            None
+        }
+    }
+}
+
+/// A running step: taken in when it has ended.
+fn collect(
+    run: &Run,
+    st: &RunState,
+    i: usize,
+    now: i64,
+    cards: &mut dyn Cards,
+    hands: &mut dyn Hands,
+    said: &mut Vec<String>,
+) -> Vec<(String, Event)> {
+    let p = &st.pipeline.steps[i];
+    let id = p.id.clone();
+    let round = st.steps[i].rounds;
+    let dir = round_dir(run, &id, round);
+    let mut out = Vec::new();
+    let ended = match &p.kind {
+        Kind::Agent { lifespan, .. } => {
+            let agent = match lifespan {
+                Lifespan::OneTime => format!("{}-{}", st.product, lane(&st.id, &id, round)),
+                Lifespan::LongLived => format!("{}-orch", st.product),
+            };
+            let fp = handover_key(&st.product, &st.id, &id, round);
+            let text = match hands.handover(&fp, &agent) {
+                Ok(Some(t)) => t,
+                Ok(None) => return Vec::new(),
+                Err(e) => {
+                    said.push(format!(
+                        "{id}: its handover could not be read ({e}) - read again next time"
+                    ));
+                    return Vec::new();
+                }
+            };
+            if *lifespan == Lifespan::OneTime && matches!(p.runs_on, RunsOn::Sandbox { .. }) {
+                out.extend(spent_cost(hands, &id, Spent::Owner(agent.clone()), said));
+            }
+            end(st, i, object(&text, &format!("{agent}'s handover")))
+        }
+        Kind::Script { .. } | Kind::Decision(Decision::Checkpoint { .. }) => {
+            let since = st.steps[i].started_at.as_deref().and_then(time::parse_iso);
+            let code = match exit_of(&dir, since, now) {
+                Exit::Running => return Vec::new(),
+                Exit::Lost(why) => {
+                    let ev = eng(Event::Failed {
+                        step: id.clone(),
+                        reason: why,
+                    });
+                    said.push(ended_said(&ev.1));
+                    return vec![ev];
+                }
+                Exit::Code(c) => c,
+            };
+            match &p.kind {
+                Kind::Decision(_) => end(st, i, checkpoint_call(&dir, code)),
+                _ => match &p.runs_on {
+                    RunsOn::Host => end(st, i, script_out(&dir, code)),
+                    RunsOn::Sandbox { .. } => {
+                        let (h, sbx) = dispatched(&dir);
+                        if let Some(sbx) = sbx {
+                            out.extend(spent_cost(hands, &id, Spent::Id(sbx), said));
+                        }
+                        end(st, i, h)
+                    }
+                },
+            }
+        }
+        Kind::Decision(Decision::Owner) => return owner_answer(st, i, cards, said),
+    };
+    said.push(ended_said(&ended));
+    out.push(eng(ended));
+    out
+}
+
+/// A host script's handover: what it wrote to `$CEL_HANDOVER`, when its
+/// command exited 0. None written is no fields: all a step that returns
+/// none hands over, and each field missing for one that returns some.
+fn script_out(dir: &Path, code: i32) -> Result<Map<String, Value>, String> {
+    if code != 0 {
+        return Err(format!("its command exited {code}{}", last_words(dir)));
+    }
+    match fs::read_to_string(dir.join(OUT)) {
+        Ok(t) => object(&t, "what its command wrote to $CEL_HANDOVER"),
+        Err(_) => Ok(Map::new()),
+    }
+}
+
+/// A sandbox script's handover, from `cel sandbox dispatch`'s answer: the
+/// command's exit and the file it wrote, brought back; and the sandbox's
+/// id, for its spend.
+fn dispatched(dir: &Path) -> (Result<Map<String, Value>, String>, Option<String>) {
+    let out = fs::read_to_string(dir.join("stdout")).unwrap_or_default();
+    let Some(v) = out
+        .lines()
+        .rev()
+        .find_map(|l| serde_json::from_str::<Value>(l).ok())
+        .filter(Value::is_object)
+    else {
+        return (
+            Err(format!(
+                "cel sandbox dispatch gave no answer{}",
+                last_words(dir)
+            )),
+            None,
+        );
+    };
+    let sbx = v.get("id").and_then(Value::as_str).map(String::from);
+    if let Some(e) = v.get("error").and_then(Value::as_str) {
+        return (Err(format!("its sandbox could not run it: {e}")), sbx);
+    }
+    let code = v.get("exit").and_then(Value::as_i64).unwrap_or(-1);
+    if code != 0 {
+        let last = v
+            .get("stderr")
+            .and_then(Value::as_str)
+            .and_then(|s| s.lines().rev().find(|l| !l.trim().is_empty()))
+            .map(|l| format!(": {}", l.trim().chars().take(200).collect::<String>()))
+            .unwrap_or_default();
+        return (
+            Err(format!("its command exited {code} in its sandbox{last}")),
+            sbx,
+        );
+    }
+    let file = v
+        .get("files")
+        .and_then(Value::as_array)
+        .and_then(|a| a.first())
+        .and_then(|f| f.get("file"))
+        .and_then(Value::as_str);
+    let h = match file {
+        Some(f) => fs::read_to_string(f)
+            .map_err(|e| format!("its handover file {f} could not be read: {e}"))
+            .and_then(|t| object(&t, "what its command wrote to $CEL_HANDOVER")),
+        None => Ok(Map::new()),
+    };
+    (h, sbx)
+}
+
+/// The checkpoint's call, from `cel checkpoint record --json`: `call`,
+/// `score` and `reasons` (its floors, process signals and points, in
+/// words).
+fn checkpoint_call(dir: &Path, code: i32) -> Result<Map<String, Value>, String> {
+    if code != 0 {
+        return Err(format!(
+            "the checkpoint made no call: it exited {code}{}",
+            last_words(dir)
+        ));
+    }
+    let out = fs::read_to_string(dir.join("stdout")).unwrap_or_default();
+    let Some(r) = out
+        .lines()
+        .rev()
+        .find_map(|l| serde_json::from_str::<Value>(l).ok())
+        .filter(Value::is_object)
+    else {
+        return Err(format!(
+            "the checkpoint's answer is not its call{}",
+            last_words(dir)
+        ));
+    };
+    let list = |k: &str| {
+        r.get(k)
+            .and_then(Value::as_array)
+            .cloned()
+            .unwrap_or_default()
+    };
+    let s = |v: &Value, k: &str| v.get(k).map(plain).unwrap_or_default();
+    let mut reasons: Vec<Value> = Vec::new();
+    for f in list("floors") {
+        reasons.push(
+            format!(
+                "floor {} {} - {}",
+                s(&f, "floor"),
+                s(&f, "case"),
+                s(&f, "title")
+            )
+            .into(),
+        );
+    }
+    for x in list("process") {
+        reasons.push(format!("{} - {}", s(&x, "signal"), s(&x, "detail")).into());
+    }
+    for x in list("points") {
+        reasons.push(
+            format!(
+                "+{} {} - {}",
+                s(&x, "points"),
+                s(&x, "signal"),
+                s(&x, "detail")
+            )
+            .into(),
+        );
+    }
+    let mut h = Map::new();
+    h.insert("call".into(), r.get("call").cloned().unwrap_or(Value::Null));
+    h.insert(
+        "score".into(),
+        r.get("score").cloned().unwrap_or(Value::Null),
+    );
+    h.insert("reasons".into(), Value::Array(reasons));
+    Ok(h)
+}
+
+/// An owner decision step while it runs: its card read, and a person's
+/// answer - one of its options - written as what it returns, by the owner.
+fn owner_answer(
+    st: &RunState,
+    i: usize,
+    cards: &mut dyn Cards,
+    said: &mut Vec<String>,
+) -> Vec<(String, Event)> {
+    let p = &st.pipeline.steps[i];
+    let refile = |cards: &mut dyn Cards, said: &mut Vec<String>, note: Option<&str>| {
+        let takes = takes(st, i).unwrap_or_default();
+        owner_card(st, i, &takes, cards, said, note)
+    };
+    let Some(card) = st.card.clone() else {
+        return refile(cards, said, None);
+    };
+    let answer = match cards.answer(&card) {
+        Ok(a) => heard(a),
+        Err(e) => {
+            said.push(format!(
+                "could not read card {card}: {e} - read again next time"
+            ));
+            return Vec::new();
+        }
+    };
+    let options: Vec<&str> = p
+        .card
+        .as_ref()
+        .map(|c| c.options.iter().map(|(n, _)| n.as_str()).collect())
+        .unwrap_or_default();
+    match answer {
+        Heard::Open => Vec::new(),
+        Heard::NotAPerson(via) => refile(cards, said, Some(&not_a_person(&card, &via))),
+        Heard::Chose(a, _) => match options.iter().find(|n| is(&a, n)) {
+            Some(name) => {
+                let mut h = Map::new();
+                h.insert("answer".into(), Value::String((*name).to_string()));
+                said.push(format!(
+                    "the owner answered card {card} \"{name}\": {} returned it",
+                    p.id
+                ));
+                vec![(
+                    "owner".to_string(),
+                    Event::Returned {
+                        step: p.id.clone(),
+                        handover: h,
+                    },
+                )]
+            }
+            None => refile(
+                cards,
+                said,
+                Some(&format!(
+                    "Your answer on card {card}, \"{a}\", is not one of its options ({}).",
+                    options.join(", ")
+                )),
+            ),
+        },
+        Heard::Closed(w) => refile(
+            cards,
+            said,
+            Some(&format!("Card {card} was closed with no answer ({w}).")),
+        ),
+    }
+}

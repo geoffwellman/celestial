@@ -9,6 +9,7 @@ use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 
 use cel_pipeline::engine::{advance, tick, Answer, CardAsk, Cards};
+use cel_pipeline::steps::{Hands, Launch, Spawn, Spent};
 use cel_pipeline::{Event, Position, Run, RunError, HALT};
 use serde_json::{json, Map, Value};
 
@@ -105,6 +106,42 @@ impl Cards for Fake {
     fn answer(&mut self, id: &str) -> Result<Answer, String> {
         Ok(self.answers.get(id).cloned().unwrap_or(Answer::Open))
     }
+    fn tell(&mut self, _to: &str, _text: &str) -> Result<(), String> {
+        Ok(())
+    }
+}
+
+/// The steward's hands, faked: what a tick starts is recorded, and no
+/// step it starts ever hands over.
+#[derive(Default)]
+struct Started {
+    launched: Vec<Launch>,
+}
+
+impl Hands for Started {
+    fn launch(&mut self, l: &Launch) -> Result<(), String> {
+        self.launched.push(l.clone());
+        Ok(())
+    }
+    fn mail(&mut self, _to: &str, _text: &str) -> Result<(), String> {
+        Ok(())
+    }
+    fn handover(&mut self, _fp: &str, _from: &str) -> Result<Option<String>, String> {
+        Ok(None)
+    }
+    fn spawn(&mut self, _s: &Spawn) -> Result<(), String> {
+        Ok(())
+    }
+    fn touches(
+        &mut self,
+        _pr: &str,
+        _globs: &[String],
+    ) -> Result<Option<(String, String)>, String> {
+        Ok(None)
+    }
+    fn spent(&mut self, _s: &Spent) -> Result<f64, String> {
+        Ok(0.0)
+    }
 }
 
 /// Every field of a card is filled, in words, with an effect per option.
@@ -181,7 +218,7 @@ fn cost(step: &str, usd: f64) -> Event {
     }
 }
 
-/// The work a step's runner writes (the engine does not start steps).
+/// The work a step's runner writes ([`advance`] starts no step: [`tick`] does).
 fn work(run: &Run, now: i64, events: &[Event]) {
     for ev in events {
         run.append_at("steward", now, ev)
@@ -990,25 +1027,47 @@ fn a_tick_skips_finished_runs_from_their_logs_end_and_stops_at_its_budget() {
         t
     };
     let mut passed = Vec::new();
+    let mut hands = Started::default();
     for _ in 0..3 {
-        let r = tick(&ws.0, Some("widget"), &mut cards, &mut clock, 20).unwrap();
+        let r = tick(
+            &ws.0,
+            Some("widget"),
+            &mut cards,
+            &mut hands,
+            &mut clock,
+            20,
+        )
+        .unwrap();
         assert_eq!(r.runs.len(), 1, "{r:?}");
         assert!(r.left > 0, "{r:?}");
         let (_, id, did) = &r.runs[0];
+        // moved on, and the step it moved to started, in the same pass
+        let did = did.as_ref().unwrap();
         assert_eq!(
-            did.as_ref().unwrap(),
-            &["moved intake > implement, the next step in the file"]
+            did[0],
+            "moved intake > implement, the next step in the file"
         );
+        assert!(did[1].starts_with("started implement (round 1)"), "{did:?}");
         passed.push(id.clone());
     }
+    assert_eq!(hands.launched.len(), 3);
     let mut seen = passed.clone();
     seen.sort();
     assert_eq!(seen, live, "each run once, in turn");
     assert!(ws.0.join(".cel/runs/.tick-cursor.widget").is_file());
 
     // with time enough, a tick passes over every run, skips the finished
-    // one without reading it whole, and leaves no note behind
-    let r = tick(&ws.0, Some("widget"), &mut cards, &mut || now, 20).unwrap();
+    // one without reading it whole, and leaves no note behind; each run's
+    // step runs, and has handed nothing over yet
+    let r = tick(
+        &ws.0,
+        Some("widget"),
+        &mut cards,
+        &mut hands,
+        &mut || now,
+        20,
+    )
+    .unwrap();
     assert_eq!((r.runs.len(), r.done, r.left), (3, 1, 0), "{r:?}");
     assert!(
         r.runs

@@ -81,6 +81,17 @@ impl Cards for Decide {
             args.push("--effect".into());
             args.push(format!("{}::{effect}", n + 1));
         }
+        if let Some(n) = c
+            .recommend
+            .as_ref()
+            .and_then(|r| c.options.iter().position(|(name, _)| name == r))
+        {
+            args.push("--recommend".into());
+            args.push((n + 1).to_string());
+        }
+        if c.urgent {
+            args.push("--urgent".into());
+        }
         let args: Vec<&str> = args.iter().map(String::as_str).collect();
         // the workspace is the one this folder names; the id is its last line
         let out = bash_in(
@@ -113,5 +124,15 @@ impl Cards for Decide {
                 via,
             },
         })
+    }
+
+    fn tell(&mut self, to: &str, text: &str) -> Result<(), String> {
+        bash_in(
+            Some(&self.ws),
+            &[],
+            r#"exec "$1/bin/cel" inbox send "$2" "$3" --from steward"#,
+            &[to, text],
+        )
+        .map(|_| ())
     }
 }

@@ -559,7 +559,8 @@ pub struct RunState {
     /// How often the owner has let the run go on past each limit, by its
     /// key: each time grants the run that limit once more.
     pub grants: BTreeMap<String, u32>,
-    /// The decision card the run waits on at `ask`, once filed.
+    /// The decision card the run waits on: at `ask` or `park`, or at an
+    /// owner decision step while it runs, once filed.
     pub card: Option<String>,
     /// The limit that parked the run at `ask`, while it waits there.
     pub parked: Option<Parked>,
@@ -872,6 +873,11 @@ impl RunState {
         }
     }
 
+    /// Is step `i` an owner decision (a card the owner answers)?
+    pub fn owner_decision(&self, i: usize) -> bool {
+        matches!(self.pipeline.steps[i].kind, Kind::Decision(Decision::Owner))
+    }
+
     fn step_index(&self, id: &str) -> Result<usize, String> {
         self.pipeline
             .steps
@@ -975,6 +981,11 @@ impl RunState {
             }
             Event::Returned { step, handover } => {
                 let i = self.running(step, "returns")?;
+                if self.owner_decision(i) && by != "owner" {
+                    return Err(format!(
+                        "{step} is the owner's decision: what it returns is his answer, written by owner, not {by}"
+                    ));
+                }
                 let declared = &self.pipeline.steps[i].returns;
                 let bad = fields_problems(step, "returns", declared, handover);
                 if !bad.is_empty() {
@@ -1213,9 +1224,16 @@ impl RunState {
                 });
             }
             Event::Card { card } => {
-                if self.at != Position::Ask {
+                let waits = match self.at {
+                    Position::Ask | Position::Park => true,
+                    Position::Step(i) => {
+                        self.owner_decision(i) && self.steps[i].status == StepStatus::Running
+                    }
+                    Position::Done => false,
+                };
+                if !waits {
                     return Err(format!(
-                        "the run is at {}: a decision card is filed for a run that waits on the owner's card (ask)",
+                        "the run is at {}: a decision card is filed for a run that waits on the owner (at ask or park) or for an owner decision step while it runs",
                         self.name_of(self.at)
                     ));
                 }
@@ -1656,7 +1674,7 @@ impl StepState {
 
 /// Every way `given` differs from the fields `step` declares: one missing,
 /// one it does not declare, one of the wrong type.
-fn fields_problems(
+pub(crate) fn fields_problems(
     step: &str,
     verb: &str,
     declared: &[Field],
@@ -2249,10 +2267,22 @@ impl Run {
                 }
                 let leaves_wait = matches!(ev, Event::Moved { .. })
                     && matches!(st.at, Position::Ask | Position::Park);
-                if !engine && (matches!(ev, Event::Decided { .. }) || leaves_wait) {
+                let answers = match ev {
+                    Event::Returned { step, .. } => st
+                        .step_index(step)
+                        .is_ok_and(|i| st.owner_decision(i)),
+                    _ => false,
+                };
+                if !engine && (matches!(ev, Event::Decided { .. }) || leaves_wait || answers) {
                     return Err(refuse(format!(
                         "{} is the run engine's to write, from the owner's answer on the card the run waits on (cel pipeline tick)",
-                        if leaves_wait { "a move out of ask or park" } else { "the owner's decision" }
+                        if leaves_wait {
+                            "a move out of ask or park"
+                        } else if answers {
+                            "an owner decision's answer"
+                        } else {
+                            "the owner's decision"
+                        }
                     ))
                     .into());
                 }

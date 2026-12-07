@@ -1,6 +1,7 @@
 //! `cel pipeline <verb>` (docs/pipelines.md): `validate` checks pipeline
 //! files; `run list` and `run show` read run records; `tick` is one pass
-//! of the run engine over this workspace's runs (the steward runs it).
+//! of the run engine over this workspace's runs, moving them and running
+//! their steps (the steward runs it).
 
 use std::path::{Path, PathBuf};
 
@@ -10,6 +11,7 @@ use serde_json::{json, Value};
 use crate::cards::Decide;
 use crate::check::{check, Problem};
 use crate::engine;
+use crate::hands::Host;
 use crate::load;
 use crate::model::Pipeline;
 use crate::run::{dur, Position, Run, RunState, StepStatus};
@@ -29,11 +31,16 @@ usage: cel pipeline validate [<product> | <file.yaml>]... [--json]
   run show shows one run: its steps, their states, rounds, costs and
   verdicts, what each step handed over, and how the run moved.
   tick is one pass of the run engine over this workspace's runs (of
-  <product> only, when named): each run whose step has ended moves by its
-  pipeline's rules, or parks at a limit with one decision card; a parked
-  run whose card is answered moves where the answer says; a run whose
-  record has problems is halted, with one card. The steward runs it every
-  tick. It prints what it did, one line per thing.
+  <product> only, when named): the step each run is at is started by its
+  kind - an agent's (cel agent start, mailed its task), a command's, the
+  owner's card or the checkpoint's call - and, once it ends, what it handed
+  over is checked against the fields it declares; each run whose step has
+  ended moves by its pipeline's rules, or parks at a limit with one
+  decision card; a run a rule or a failed step sends to ask or park gets
+  one card too; a waiting run whose card a person answers moves where the
+  answer says; a run whose record has problems is halted, with one card.
+  The steward runs it every tick. It prints what it did, one line per
+  thing.
   --json prints JSON instead.
   Exit 0: every file is valid, the runs were read, or every run was
   passed over; 1: a file is not valid, or a run cannot be read or
@@ -357,12 +364,15 @@ fn tick(args: &[String]) -> i32 {
         );
         return 2;
     };
-    // one Decide for the whole tick: the mailbox is read once
+    // one Decide and one Host for the whole tick: the mailbox is read once
+    // for the cards, and once for the handovers
     let mut cards = Decide::new(&ws);
+    let mut hands = Host::new(&ws);
     let t = match engine::tick(
         &ws,
         words.first().copied(),
         &mut cards,
+        &mut hands,
         &mut time::epoch_secs,
         engine::TICK_BUDGET_SECS,
     ) {

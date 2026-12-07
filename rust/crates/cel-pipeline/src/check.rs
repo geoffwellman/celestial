@@ -14,7 +14,8 @@ use crate::ty::{is_word, Ty};
 
 /// The pipeline file versions this crate reads.
 pub const VERSION: u32 = 1;
-/// cel-sandbox's providers (`provider::NAMES`), less its test fake.
+/// cel-sandbox's providers (`provider::NAMES`), less its test fake (taken
+/// under the test suite alone: [`runs_on`]).
 pub const PROVIDERS: &[&str] = &["local-docker", "daytona"];
 /// The words a `next` rule's `to` may name besides a step.
 const TARGETS: &[&str] = &["ask", "park", "done"];
@@ -349,6 +350,12 @@ fn runs_on(ck: &mut Ck, at: &str, v: &Value) -> Option<RunsOn> {
                         "missing: name the sandbox provider (local-docker or daytona)",
                     );
                     None
+                }
+                // cel-sandbox's test fake, and only under the test suite
+                // (lib/common.sh cel_under_suite): the suite runs a sandbox
+                // step there, never a real one.
+                Some(Value::String(s)) if s == "fake" && cel_inbox::under_suite() => {
+                    Some(s.clone())
                 }
                 Some(v) => one_of(
                     ck,

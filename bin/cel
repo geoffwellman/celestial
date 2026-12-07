@@ -297,9 +297,13 @@ cel - the celestial plane
                                 moved (docs/pipelines.md)
   cel pipeline tick [<product>] [--json]
                                 one pass of the run engine (the steward runs
-                                it each tick): runs move by their pipeline's
-                                rules; a limit parks a run, and a record with
-                                problems halts it, each with one card
+                                it each tick): each run's step runs by its
+                                kind (an agent, a command, the owner's card)
+                                and its handover is checked against its
+                                fields; runs move by their pipeline's rules;
+                                a limit, a failed step or a rule's ask/park
+                                files one card, and a record with problems
+                                halts it, with one card
   cel image build <product> [--variant code|platform]
                                 build the product's agent image in host Docker,
                                 in the box's build slot: the tools layer

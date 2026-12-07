@@ -87,6 +87,7 @@
 4	pages.test.sh
 3	pi-catalog.test.sh
 4	pi-side-by-side.test.sh
+20	pipeline-steps.test.sh
 3	pipeline.test.sh
 8	plugins.test.sh
 15	ports.test.sh

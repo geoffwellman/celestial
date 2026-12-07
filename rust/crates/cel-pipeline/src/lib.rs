@@ -8,9 +8,11 @@
 //! under `<workspace>/.cel/runs/<product>/<id>/`, one lock per run, from
 //! which the run's state is derived; `cel pipeline run show|list` read it.
 //! The run engine ([`engine`]) moves runs by their pipeline's rules and
-//! parks them at its limits, as decision cards; the steward runs it each
-//! tick (`cel pipeline tick`). Runs are created from the file through
-//! [`check`], so what validates is exactly what runs.
+//! parks them at its limits, as decision cards, and runs the step each run
+//! is at by its kind ([`steps`]: an agent's, a command's, a decision's),
+//! checking what it hands over against the fields it declares; the steward
+//! runs it each tick (`cel pipeline tick`). Runs are created from the file
+//! through [`check`], so what validates is exactly what runs.
 //!
 //! The file is YAML, read through `lib/yaml.sh`'s JSON cache - the one YAML
 //! reader the plane has - so [`check`] takes the JSON it produces.
@@ -19,14 +21,17 @@ mod cards;
 mod check;
 pub mod cli;
 pub mod engine;
+mod hands;
 mod load;
 mod model;
 mod run;
 mod secret;
+pub mod steps;
 mod ty;
 
 pub use cards::Decide;
 pub use check::{check, Problem};
+pub use hands::Host;
 pub use model::*;
 pub use run::{
     is_run_id, runs_dir, CostEntry, Event, Halt, Limit, Move, OwnerDecision, Parked, Position, Run,
