@@ -60,6 +60,7 @@
 124	guard-teams.test.sh
 5	here.test.sh
 7	http-server.test.sh
+10	image.test.sh
 13	inbox-alias.test.sh
 10	inbox-conformance.test.sh
 142	inbox-omp.test.sh
