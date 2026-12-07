@@ -809,7 +809,9 @@ test_rex_restart_reconciles_a_window_scoped_reviewer() {
   out="$(CEL_ROOT="$RT/celroot" rex_generation_tick)"
   assert_contains "$out" "$(printf 'relaunched\twidget-pr-7-review\t%s\twidget#7 is open' "$RT/ws")" || { echo "$out"; _rg_down; return 1; }
   assert_eq "$(reviewers_rows | jq length)" 0 || { _rg_down; return 1; }
-  assert_eq "$(grep -v '^tailscale on$' "$REXT_CALLS")" 'kill session:alpha-orch' || { _rg_down; return 1; }
+  # one close, the product agent's own session (the last one: a persistent
+  # server is started after it) - none by the reviewer's label, no window
+  assert_eq "$(grep -E '^(kill|close|window)' "$REXT_CALLS")" 'kill session:alpha-orch' || { cat "$REXT_CALLS"; _rg_down; return 1; }
   _rg_down
 }
 
