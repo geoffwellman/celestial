@@ -1,21 +1,27 @@
 //! `ci_runners`: CI JOBS NO ONLINE RUNNER CAN TAKE. For every repo of every
 //! registered workspace, the jobs that have waited for a runner for
 //! CEL_STEWARD_RUNNER_WAIT_SECS or more (default 1800) - `forge_queued_jobs`
-//! (lib/forge.sh: one listing of the in-flight runs, then the jobs of only
-//! the old ones) - and, only for a repo that has such a job, its runners
-//! (`forge_runners`, once per repo per tick). A job whose labels (its
-//! runs-on) no online or busy runner carries is told once, in plain English,
-//! to the product's builder (`<product>-orch`) and to root: the repo, the
-//! job, its labels and the matching runners that are offline. Said again
-//! only when the cause changes (other offline runners, or none at all); once
-//! no job with those labels waits, the warning is cleared and re-armed.
+//! (lib/forge.sh: one listing of the in-flight runs - two on GitHub - then
+//! the jobs of at most 20 old runs, `_FORGE_QUEUED_RUNS`) - and, only for a
+//! repo that has such a job, its runners (`forge_runners`: one read on
+//! Forgejo, three when that one is refused; two on GitHub). So a repo costs
+//! at most 2 + 20 + 3 reads a tick, and a quiet one 1 or 2. A job whose
+//! labels (its runs-on) no online or busy runner carries is told once, in
+//! plain English, to the product's builder (`<product>-orch`) and to root:
+//! the repo, the job, its labels and the matching runners that are offline.
+//! Said again only when the cause changes (other offline runners, or none at
+//! all); once no job with those labels waits, the warning is cleared and
+//! re-armed. A job whose labels hold an unevaluated expression (`${{`) is
+//! left alone: what it runs on is not known.
 //!
 //! Nothing here changes a runner: both forge calls are reads, through the
 //! forge seam and the workspace's existing token. A repo whose jobs or
-//! runners cannot be read this tick is left as it was - nothing said,
-//! nothing cleared. On GitHub a job without the `self-hosted` label that no
-//! listed runner matches is for GitHub's own hosted runners, which no API
-//! lists: it is left alone.
+//! runners cannot be read this tick is left as it was - nothing told,
+//! nothing cleared - and the failure is a warning, said once per repo and
+//! cause (and again when the cause changes), so a dead alarm says it is. On
+//! GitHub a job without the `self-hosted` label that no listed runner
+//! matches is for GitHub's own hosted runners, which no API lists: it is
+//! left alone.
 
 use super::{done, Step};
 use crate::say::warn;
@@ -26,6 +32,8 @@ use cel_format::json::{self, Value};
 /// The state key prefix: `ci-runners:<ws>/<repo>/<labels>`, its value the
 /// cause last said.
 const WARNED: &str = "ci-runners:";
+/// A read that failed: `ci-runners-read:<ws>/<repo>`, its value why.
+const READ_FAILED: &str = "ci-runners-read:";
 
 pub(crate) fn run(t: &mut Tick) -> End {
     done(run_(t))
@@ -53,21 +61,57 @@ fn run_(t: &mut Tick) -> Step<()> {
     Ok(())
 }
 
+/// `_forge_read_why <read> <wsdir> <repo> [args]` (lib/forge.sh): the JSON
+/// answer, or why it could not be had.
+fn read(
+    t: &mut Tick,
+    f: &str,
+    wsdir: &str,
+    repo: &str,
+    more: &[&str],
+) -> Step<Result<Value, String>> {
+    let mut argv = vec!["_forge_read_why", f, wsdir, repo];
+    argv.extend_from_slice(more);
+    let r = t.ask_quiet(&argv)?;
+    if !r.ok() {
+        return Ok(Err(r.out.trim().to_string()));
+    }
+    Ok(json::parse(&r.out).map_err(|e| format!("its answer is not JSON ({e})")))
+}
+
+/// Said once per repo and cause: a read that failed.
+fn read_failed(t: &mut Tick, ws: &str, repo: &str, what: &str, why: &str) {
+    let key = format!("{READ_FAILED}{ws}/{repo}");
+    if t.state.news(&key, &format!("{what}: {why}")) {
+        warn(&format!(
+            "steward: could not read {what} for {repo} ({ws}): {why} - a CI job stuck waiting for a runner on {repo} goes unreported until it can be read (cel ci runners {repo} --workspace {ws})"
+        ));
+    }
+}
+
 fn repo_(t: &mut Tick, ws: &str, wsdir: &str, repo: &str, age: &str) -> Step<()> {
-    let r = t.ask_quiet(&["forge_queued_jobs", wsdir, repo, "--older-than", age])?;
-    let Some(jobs) = r.ok().then(|| json::parse(&r.out).ok()).flatten() else {
-        return Ok(());
-    };
-    let Value::Arr(jobs) = jobs else {
-        return Ok(());
+    let what = "its waiting CI jobs";
+    let jobs = match read(t, "forge_queued_jobs", wsdir, repo, &["--older-than", age])? {
+        Ok(Value::Arr(j)) => j,
+        Ok(_) => {
+            read_failed(t, ws, repo, what, "the answer is not a list");
+            return Ok(());
+        }
+        Err(why) => {
+            read_failed(t, ws, repo, what, &why);
+            return Ok(());
+        }
     };
     let prefix = format!("{WARNED}{ws}/{repo}/");
     let mut keep: Vec<String> = Vec::new();
     let mut builder = None;
     if !jobs.is_empty() {
-        let r = t.ask_quiet(&["forge_runners", wsdir, repo])?;
-        let Some(runners) = r.ok().then(|| json::parse(&r.out).ok()).flatten() else {
-            return Ok(());
+        let runners = match read(t, "forge_runners", wsdir, repo, &[])? {
+            Ok(r) => r,
+            Err(why) => {
+                read_failed(t, ws, repo, "its runners", &why);
+                return Ok(());
+            }
         };
         for s in stuck(&jobs, &runners) {
             let lw = word(&s.labels.join(","));
@@ -83,6 +127,11 @@ fn repo_(t: &mut Tick, ws: &str, wsdir: &str, repo: &str, age: &str) -> Step<()>
             t.inbox.raise_to(ws, &to, &fp, "status", &msg);
             t.inbox.raise_to(ws, "root", &fp, "blocked", &msg);
         }
+    }
+    // Both reads answered: a failure said before is over.
+    let failed = format!("{READ_FAILED}{ws}/{repo}");
+    if t.state.has(&failed) {
+        t.state.forget(&failed);
     }
     // What no longer waits is cleared, and may be said again if it returns.
     let gone: Vec<String> = t
@@ -278,7 +327,9 @@ fn stuck(jobs: &[Value], runners: &Value) -> Vec<Stuck> {
     let mut groups: Vec<(Vec<String>, Vec<Job>)> = Vec::new();
     for j in jobs {
         let labels = norm(&strs(j.get("labels")));
-        if labels.is_empty() {
+        // An unevaluated expression (`${{ matrix.os }}`) is no label a
+        // runner carries: what the job runs on is not known.
+        if labels.is_empty() || labels.iter().any(|l| l.contains("${{")) {
             continue;
         }
         let job = Job {
@@ -387,6 +438,15 @@ mod tests {
         let s = stuck(&j, &gh);
         assert_eq!(s.len(), 1);
         assert_eq!(s[0].labels, vec!["linux", "self-hosted"]);
+    }
+
+    #[test]
+    fn a_job_whose_labels_are_an_unevaluated_expression_is_left_alone() {
+        let j = jobs(
+            r#"[{"name":"m","run_id":5,"labels":["${{ matrix.os }}"],"waited_secs":9999},
+               {"name":"n","run_id":6,"labels":["self-hosted","${{ inputs.arch }}"],"waited_secs":9999}]"#,
+        );
+        assert!(stuck(&j, &v(FJ)).is_empty());
     }
 
     #[test]

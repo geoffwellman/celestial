@@ -94,13 +94,14 @@ test_steward_warns_of_a_job_only_offline_runners_match() {
   sp_teardown
 }
 
-# An online or busy runner with the labels, or a job not yet 30 minutes
-# waiting, is no news; and a repo whose runners cannot be read this tick is
-# left as it was.
+# An online or busy runner with the labels, a job not yet 30 minutes
+# waiting, or one whose labels are an unevaluated expression, is no news; and
+# a repo whose jobs or runners cannot be read this tick is left as it was -
+# with a warning, once per cause, that it could not be read.
 test_steward_says_nothing_while_a_runner_can_take_the_job() {
   _cr_box || { sp_teardown; return 1; }
-  local l
-  for l in '["docker"]' '["gpu"]' '["ubuntu-latest","docker"]'; do
+  local l out
+  for l in '["docker"]' '["gpu"]' '["ubuntu-latest","docker"]' '["${{ matrix.os }}"]'; do
     _cr_waiting "$l"
     _cr >/dev/null 2>&1 || { sp_teardown; return 1; }
   done
@@ -110,9 +111,21 @@ test_steward_says_nothing_while_a_runner_can_take_the_job() {
   assert_eq "$(_cr_sent | wc -l | tr -d ' ')" 0 || { _cr_sent; sp_teardown; return 1; }
   # a young job's runners are not even read
   if grep -q 'actions/runners' "$FJ_LOG"; then echo "read the runners for a young job"; sp_teardown; return 1; fi
+  # the runners cannot be read: nothing told, one warning, not twice
   _cr_waiting '["macos"]'
-  STUB_FJ_RUNNERS=500 _cr >/dev/null 2>&1
+  out="$(STUB_FJ_RUNNERS=500 _cr 2>/dev/null)"
+  assert_contains "$out" "steward: could not read its runners for widget (alpha): forge runners: Forgejo answered HTTP 500" || { echo "$out"; sp_teardown; return 1; }
+  assert_contains "$out" "goes unreported until it can be read (cel ci runners widget --workspace alpha)" || { echo "$out"; sp_teardown; return 1; }
+  out="$(STUB_FJ_RUNNERS=500 _cr 2>/dev/null)"
+  case "$out" in *"could not read"*) echo "said twice: $out"; sp_teardown; return 1 ;; esac
   assert_eq "$(_cr_sent | wc -l | tr -d ' ')" 0 || { _cr_sent; sp_teardown; return 1; }
+  # another cause - the jobs cannot be read - is said; a good read ends it,
+  # and the same failure after that is said again
+  out="$(STUB_FJ_JOBS='{}' _cr 2>/dev/null)"
+  assert_contains "$out" "steward: could not read its waiting CI jobs for widget (alpha): forge queued_jobs: Forgejo answered HTTP 404" || { echo "$out"; sp_teardown; return 1; }
+  STUB_FJ_RUNS='[]' _cr >/dev/null 2>&1
+  if grep -q '^ci-runners-read:' "$CEL_STEWARD_STATE"; then echo "a good read left the failure recorded"; sp_teardown; return 1; fi
+  assert_contains "$(STUB_FJ_JOBS='{}' _cr 2>/dev/null)" "could not read its waiting CI jobs for widget" || { sp_teardown; return 1; }
   sp_teardown
 }
 

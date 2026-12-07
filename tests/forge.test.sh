@@ -804,6 +804,32 @@ test_forgejo_queued_jobs_waiting_for_a_runner() {
   rm -rf "$T"
 }
 
+# THE TRAFFIC BOUND: whatever is in flight, one call reads the jobs of at
+# most 20 runs - the waiting ones first, then the longest waiting - after one
+# listing; on GitHub the queued runs first, after two.
+test_queued_jobs_reads_the_jobs_of_at_most_twenty_runs() {
+  _fj_ws
+  local runs jobs n
+  runs="$(jq -nc --arg o "$(_ago 90000)" '[range(100; 125) | {id: ., status: "running", created: $o, updated: $o}]
+    + [{id: 130, status: "waiting", created: "2026-12-07T13:00:00Z", updated: "2026-12-07T13:00:00Z"}]')"
+  jobs="$(jq -nc '[range(100; 131) | {key: tostring, value: [{id: (. * 10), name: "j", status: "waiting", runs_on: ["macos"]}]}] | from_entries')"
+  STUB_FJ_RUNS="$runs" STUB_FJ_JOBS="$jobs" forge_queued_jobs "$T" widget --older-than 60 >/dev/null || { cat "$FJ_LOG"; rm -rf "$T"; return 1; }
+  assert_eq "$(grep -c '/jobs$' "$FJ_LOG")" 20 || { cat "$FJ_LOG"; rm -rf "$T"; return 1; }
+  assert_eq "$(grep '/jobs$' "$FJ_LOG" | head -n1)" "GET http://forgejo.internal/api/v1/repos/geoff/gizmo/actions/runs/130/jobs" || { cat "$FJ_LOG"; rm -rf "$T"; return 1; }
+  assert_eq "$(grep -c '/actions/runs?' "$FJ_LOG")" 1 || { cat "$FJ_LOG"; rm -rf "$T"; return 1; }
+  rm -rf "$T"
+  _forge_ws git@github.com:acme/widget.git; _forge_gh_stub
+  local q p
+  q="$(jq -nc --arg a "$(_ago 3000)" '{workflow_runs: [{id: 900, created_at: $a}]}')"
+  p="$(jq -nc --arg a "$(_ago 90000)" '{workflow_runs: [range(600; 630) | {id: ., created_at: $a}]}')"
+  STUB_GH_RUNS_QUEUED="$q" STUB_GH_RUNS_IN_PROGRESS="$p" forge_queued_jobs "$T" widget --older-than 60 >/dev/null || { cat "$GH_LOG"; rm -rf "$T"; return 1; }
+  n="$(grep -c '/jobs?per_page=100' "$GH_LOG")"
+  assert_eq "$n" 20 || { cat "$GH_LOG"; rm -rf "$T"; return 1; }
+  assert_contains "$(grep '/jobs?per_page=100' "$GH_LOG" | head -n1)" "actions/runs/900/jobs" || { cat "$GH_LOG"; rm -rf "$T"; return 1; }
+  _gh_only_reads || { rm -rf "$T"; return 1; }
+  rm -rf "$T"
+}
+
 # GitHub: the repo's runners and its organisation's, online/offline and busy
 # in one status; the organisation's refused (a token without admin:org) is
 # named, and a repo an account owns has no owner scope at all.

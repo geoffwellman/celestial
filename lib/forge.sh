@@ -89,8 +89,10 @@
 #       `waiting`, GitHub `queued`) whose wait began SECS or more ago
 #       (default 0); `labels` is the job's runs-on. Forgejo does not date a
 #       job, so its wait counts from its run's last change, never earlier
-#       than it began. One listing of the in-flight runs (GitHub: queued and
-#       in progress), then the jobs of only the runs old enough.
+#       than it began. Per call: one listing of the in-flight runs (GitHub:
+#       two, queued and in progress), then the jobs of at most
+#       $_FORGE_QUEUED_RUNS (20) of the runs old enough - the waiting
+#       (queued) runs first, then the longest waiting.
 #   A run's or job's `state` is the check vocabulary: success | failure |
 #   cancelled | skipped | running | queued | unknown. Forgejo Actions says it
 #   in `status` and leaves `conclusion` null, so a status of `failure` IS the
@@ -270,6 +272,27 @@ _forge_queued_args() { # [--older-than SECS]
       *) printf 'forge queued_jobs: unknown argument: %s\n' "$1" >&2; return 1 ;;
     esac
   done
+}
+
+# The most runs whose jobs one forge_queued_jobs reads: the steward asks it
+# of every repo every ten minutes, so its cost is bounded here, not by how
+# many runs a repo has in flight.
+_FORGE_QUEUED_RUNS=20
+
+# <fn> [args...] (forge_queued_jobs or forge_runners): its answer on stdout
+# when it succeeds; else, on stdout, why - its last line on stderr that is
+# not the plain-http notice every request says - and its status. For the
+# steward, which says a read that keeps failing once rather than never.
+_forge_read_why() {
+  case "${1:-}" in forge_queued_jobs|forge_runners) ;; *) printf 'forge: %s is not a read this answers for\n' "${1:-}"; return 2 ;; esac
+  local ef out rc=0 why
+  ef="$(mktemp)" || return 1
+  out="$("$@" 2>"$ef")" || rc=$?
+  if [ "$rc" -eq 0 ]; then rm -f -- "$ef"; printf '%s\n' "$out"; return 0; fi
+  why="$(grep -v -e '^forge: token sent unencrypted' -e '^[[:space:]]*$' "$ef" | tail -n1 | cut -c1-300)"
+  rm -f -- "$ef"
+  printf '%s\n' "${why:-it failed with status $rc and said nothing}"
+  return "$rc"
 }
 
 # A forge's timestamp (RFC 3339: Z or an offset, fractions dropped) as epoch
@@ -630,19 +653,20 @@ _forge_github_runners() { # <wsdir> <slug>
 }
 
 # The queued and the in-progress runs (one can hold a queued job), then the
-# jobs of the runs created before the cut; a job is dated by its own
-# created_at.
+# jobs of at most $_FORGE_QUEUED_RUNS runs created before the cut, queued
+# runs first, oldest first; a job is dated by its own created_at.
 _forge_github_queued_jobs() { # <wsdir> <slug> [--older-than SECS]
-  local wsdir="$1" slug="$2" st runs ids="" id jobs all='[]' _QJ_AGE
+  local wsdir="$1" slug="$2" st runs listed='[]' id jobs all='[]' _QJ_AGE
   shift 2
   _forge_queued_args "$@" || return 1
   for st in queued in_progress; do
     runs="$(_forge_gh "$wsdir" api "repos/$slug/actions/runs?status=$st&per_page=100")" || return 1
-    ids="$ids $(printf '%s' "$runs" | jq -r --argjson age "$_QJ_AGE" "$_FORGE_JQ_TIME"'
-      [(.workflow_runs // [])[] | select((.created_at | _epoch) as $t | $t != null and now - $t >= $age) | .id] | map(tostring) | join(" ")')" \
+    listed="$(printf '%s\n%s' "$listed" "$runs" | jq -sc --arg st "$st" '.[0] + [(.[1].workflow_runs // [])[] | . + {_st: $st}]' 2>/dev/null)" \
       || { printf 'forge queued_jobs: GitHub did not answer a list of runs for %s\n' "$slug" >&2; return 1; }
   done
-  for id in $(printf '%s\n' $ids | sort -un); do
+  for id in $(printf '%s' "$listed" | jq -r --argjson age "$_QJ_AGE" --argjson cap "$_FORGE_QUEUED_RUNS" "$_FORGE_JQ_TIME"'
+      [unique_by(.id)[] | (.created_at | _epoch) as $t | select($t != null and now - $t >= $age)
+       | {id, t: $t, w: (._st != "queued")}] | sort_by([.w, .t]) | .[:$cap][] | .id'); do
     [[ "$id" =~ ^[0-9]+$ ]] || continue
     jobs="$(_forge_gh "$wsdir" api "repos/$slug/actions/runs/$id/jobs?per_page=100")" || return 1
     all="$(printf '%s\n%s' "$all" "$jobs" | jq -sc --argjson age "$_QJ_AGE" --argjson r "$id" "$_FORGE_JQ_TIME"'
@@ -1182,9 +1206,14 @@ _forge_forgejo_runners() { # <wsdir> <desc>
 
 # The in-flight runs (waiting, running, blocked: a running run can hold a
 # waiting job) from the first page - the newest fifty, should the server
-# ignore the status filter - then the jobs of the runs whose last change is
-# older than the cut. A job is dated by its run's last change: Forgejo dates
-# no job, and that is never before the job began to wait.
+# ignore the status filter. Repeated status= values are a union: recorded
+# 2026-12-08 on Forgejo 17.0.1, status=cancelled&status=failure answered
+# only those two, status=waiting&status=running&status=blocked the waiting
+# runs alone (none running); the status is checked here again all the same.
+# Then the jobs of at most $_FORGE_QUEUED_RUNS runs whose last change is
+# older than the cut, waiting runs first, oldest first. A job is dated by its
+# run's last change: Forgejo dates no job, and that is never before the job
+# began to wait.
 _forge_forgejo_queued_jobs() { # <wsdir> <desc> [--older-than SECS]
   local host api runs id since jobs all='[]' _QJ_AGE
   host="$(_forge_fj_host "$2")" api="$(_forge_fj_api "$2")"
@@ -1199,10 +1228,11 @@ _forge_forgejo_queued_jobs() { # <wsdir> <desc> [--older-than SECS]
         | {run_id: $r, job_id: .id, name, labels: [(.runs_on // [])[] | strings], queued_since: $q,
            waited_secs: (now - ($q | _epoch) | floor), url: .html_url}]' 2>/dev/null)" \
       || { printf 'forge queued_jobs: run %s did not answer a list of jobs\n' "$id" >&2; return 1; }
-  done < <(printf '%s' "$runs" | jq -r --argjson age "$_QJ_AGE" "$_FORGE_JQ_TIME"'
-    unique_by(.id) | .[] | select(.status == "waiting" or .status == "running" or .status == "blocked")
-    | ((.updated // .created // .created_at) | if . == "" then null else . end) as $q
-    | ($q | _epoch) as $t | select($t != null and now - $t >= $age) | [.id, $q] | @tsv')
+  done < <(printf '%s' "$runs" | jq -r --argjson age "$_QJ_AGE" --argjson cap "$_FORGE_QUEUED_RUNS" "$_FORGE_JQ_TIME"'
+    [unique_by(.id)[] | select(.status == "waiting" or .status == "running" or .status == "blocked")
+     | ((.updated // .created // .created_at) | if . == "" then null else . end) as $q
+     | ($q | _epoch) as $t | select($t != null and now - $t >= $age) | {id, q: $q, t: $t, w: (.status != "waiting")}]
+    | sort_by([.w, .t]) | .[:$cap][] | [.id, .q] | @tsv')
   printf '%s\n' "$all"
 }
 
