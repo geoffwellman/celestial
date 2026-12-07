@@ -70,6 +70,27 @@
 #       {run_id, job_id} (job_id null for a run's url) - the API ids behind a
 #       run's or job's web page; refused when the page cannot be matched
 #       exactly (Forgejo: by the run's and the job's own html_url).
+#   forge_runners <wsdir> <repo>
+#       {provider, scopes: [{scope: repo|user|org|site, name, readable, error}],
+#        runners: [{id, name, scope, labels: [name, ...],
+#        status: online|busy|offline|unknown, last_seen}]} - READ ONLY. Every
+#       runner that can take the repo's jobs, by scope: the repo's own, its
+#       owner's (Forgejo: the workspace account's own when it owns the repo,
+#       else the organisation's; GitHub: the organisation's, when one owns
+#       it - a GitHub account has no runners of its own) and, on Forgejo,
+#       the site's. A scope the forge refuses (403) or does not know (404) is
+#       listed with readable false and the forge's reason, never left out;
+#       any other failure fails the read. `busy` is online and running a
+#       job. Neither forge's API says when a runner was last seen: last_seen
+#       is null.
+#   forge_queued_jobs <wsdir> <repo> [--older-than SECS]
+#       [{run_id, job_id, name, labels: [name, ...], queued_since,
+#         waited_secs, url}, ...] - the jobs waiting for a runner (Forgejo
+#       `waiting`, GitHub `queued`) whose wait began SECS or more ago
+#       (default 0); `labels` is the job's runs-on. Forgejo does not date a
+#       job, so its wait counts from its run's last change, never earlier
+#       than it began. One listing of the in-flight runs (GitHub: queued and
+#       in progress), then the jobs of only the runs old enough.
 #   A run's or job's `state` is the check vocabulary: success | failure |
 #   cancelled | skipped | running | queued | unknown. Forgejo Actions says it
 #   in `status` and leaves `conclusion` null, so a status of `failure` IS the
@@ -129,6 +150,8 @@ forge_run_view()   { _forge_call run_view "$@"; }
 forge_run_logs()   { _forge_call run_logs "$@"; }
 forge_run_rerun()  { _forge_call run_rerun "$@"; }
 forge_run_resolve() { _forge_call run_resolve "$@"; }
+forge_runners()    { _forge_call runners "$@"; }
+forge_queued_jobs() { _forge_call queued_jobs "$@"; }
 
 # With --sha every run carries its jobs: an agent finding a commit's runs
 # wants the job ids its logs and reruns take, not the web UI's numbers.
@@ -237,6 +260,32 @@ _forge_log_strip() { # [--github] < log
   fi
 }
 
+# forge_queued_jobs' argument, one reading for both backends: sets _QJ_AGE.
+_forge_queued_args() { # [--older-than SECS]
+  _QJ_AGE=0
+  while [ $# -gt 0 ]; do
+    case "$1" in
+      --older-than) [[ "${2:-}" =~ ^[0-9]+$ ]] || { printf "forge queued_jobs: --older-than needs a number of seconds (got: '%s')\n" "${2:-}" >&2; return 1; }
+                    _QJ_AGE="$2"; shift 2 ;;
+      *) printf 'forge queued_jobs: unknown argument: %s\n' "$1" >&2; return 1 ;;
+    esac
+  done
+}
+
+# A forge's timestamp (RFC 3339: Z or an offset, fractions dropped) as epoch
+# seconds; null for anything else, which no age test then passes.
+_FORGE_JQ_TIME='
+def _epoch:
+  if type != "string" then null
+  else (capture("^(?<d>[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2})(\\.[0-9]+)?(?<z>Z|[+-][0-9]{2}:?[0-9]{2})$") // null)
+    | if . == null then null
+      else (.d + "Z" | fromdateiso8601)
+           - (if .z == "Z" then 0
+              else (.z | sub(":"; "")) as $o
+                | (if $o[0:1] == "-" then -1 else 1 end) * (($o[1:3] | tonumber) * 3600 + ($o[3:5] | tonumber) * 60) end)
+      end
+  end;'
+
 # ---- GitHub, through gh ----------------------------------------------------
 
 # gh as the workspace's account (ws_gh, which resolves the binary itself);
@@ -295,7 +344,12 @@ def gh_run:
   | { id: .databaseId, number: (.number // null), workflow: (.workflowName | _s), title: (.displayTitle | _s),
       event: (.event | _s), branch: (.headBranch | _s), head_sha: (.headSha | _s), state: gh_state,
       url: (.url | _s), created_at: (.createdAt | _s) };
-def gh_job: { id: .databaseId, name: (.name | _s), state: gh_state, url: (.url | _s) };'
+def gh_job: { id: .databaseId, name: (.name | _s), state: gh_state, url: (.url | _s) };
+def gh_runner($scope):
+  { id, name: (.name | _s), scope: $scope, labels: [(.labels // [])[] | .name? | strings],
+    status: (if .status == "online" then (if .busy == true then "busy" else "online" end)
+             elif .status == "offline" then "offline" else "unknown" end),
+    last_seen: null };'
 
 _forge_github_pr_view() { # <wsdir> <slug> <number>
   _forge_number_ok pr_view "${3:-}" || return 1
@@ -537,6 +591,71 @@ _forge_github_run_resolve() { # <wsdir> <slug> <url>
   jq -nc --argjson r "${BASH_REMATCH[2]}" --arg j "${BASH_REMATCH[4]}" '{run_id: $r, job_id: (if $j == "" then null else ($j | tonumber) end)}'
 }
 
+# One scope's runners, every page, as gh reads them: {scope, name, readable,
+# error, runners}. GitHub refusing (403) or not knowing (404) it is the scope
+# unreadable, with gh's reason; any other failure fails.
+_forge_gh_runner_scope() { # <wsdir> <scope> <name> <api-path>
+  local out ef rc=0 why
+  ef="$(mktemp)" || return 1
+  out="$(_forge_gh "$1" api "$4?per_page=100" --paginate --slurp 2>"$ef")" || rc=$?
+  if [ "$rc" -eq 0 ]; then
+    rm -f -- "$ef"
+    printf '%s' "$out" | jq -ce --arg s "$2" --arg n "$3" "$_FORGE_JQ_GH"'
+      if type == "array" then . else error("not pages") end
+      | {scope: $s, name: $n, readable: true, error: null, runners: [.[] | (.runners // [])[] | gh_runner($s)]}' 2>/dev/null \
+      || { printf 'forge runners: GitHub did not answer a runner list for the %s %s\n' "$2" "$3" >&2; return 1; }
+    return 0
+  fi
+  why="$(grep -m1 -E 'HTTP (403|404)' "$ef" | sed -E 's/^gh: //' | cut -c1-200)"
+  if [ -z "$why" ]; then
+    cat "$ef" >&2; rm -f -- "$ef"
+    printf 'forge runners: could not read the runners of the %s %s\n' "$2" "$3" >&2
+    return 1
+  fi
+  rm -f -- "$ef"
+  jq -nc --arg s "$2" --arg n "$3" --arg e "$why" '{scope: $s, name: $n, readable: false, error: $e, runners: []}'
+}
+
+# The repo's runners, and its organisation's when one owns it: a GitHub
+# account (owner.type User) has no runners of its own.
+_forge_github_runners() { # <wsdir> <slug>
+  local all type
+  all="$(_forge_gh_runner_scope "$1" repo "$2" "repos/$2/actions/runners")" || return 1
+  type="$(_forge_gh "$1" api "repos/$2" --jq '.owner.type')" \
+    || { printf 'forge runners: could not tell who owns %s\n' "$2" >&2; return 1; }
+  if [ "$type" = Organization ]; then
+    all="$all"$'\n'"$(_forge_gh_runner_scope "$1" org "${2%%/*}" "orgs/${2%%/*}/actions/runners")" || return 1
+  fi
+  printf '%s\n' "$all" | jq -sc '{provider: "github", scopes: map(del(.runners)), runners: [.[].runners[]]}'
+}
+
+# The queued and the in-progress runs (one can hold a queued job), then the
+# jobs of the runs created before the cut; a job is dated by its own
+# created_at.
+_forge_github_queued_jobs() { # <wsdir> <slug> [--older-than SECS]
+  local wsdir="$1" slug="$2" st runs ids="" id jobs all='[]' _QJ_AGE
+  shift 2
+  _forge_queued_args "$@" || return 1
+  for st in queued in_progress; do
+    runs="$(_forge_gh "$wsdir" api "repos/$slug/actions/runs?status=$st&per_page=100")" || return 1
+    ids="$ids $(printf '%s' "$runs" | jq -r --argjson age "$_QJ_AGE" "$_FORGE_JQ_TIME"'
+      [(.workflow_runs // [])[] | select((.created_at | _epoch) as $t | $t != null and now - $t >= $age) | .id] | map(tostring) | join(" ")')" \
+      || { printf 'forge queued_jobs: GitHub did not answer a list of runs for %s\n' "$slug" >&2; return 1; }
+  done
+  for id in $(printf '%s\n' $ids | sort -un); do
+    [[ "$id" =~ ^[0-9]+$ ]] || continue
+    jobs="$(_forge_gh "$wsdir" api "repos/$slug/actions/runs/$id/jobs?per_page=100")" || return 1
+    all="$(printf '%s\n%s' "$all" "$jobs" | jq -sc --argjson age "$_QJ_AGE" --argjson r "$id" "$_FORGE_JQ_TIME"'
+      .[0] + [(.[1].jobs // [])[] | select(.status == "queued")
+        | ((.created_at // .started_at) | if . == "" then null else . end) as $q
+        | ($q | _epoch) as $t | select($t != null and now - $t >= $age)
+        | {run_id: $r, job_id: .id, name, labels: [(.labels // [])[] | strings], queued_since: $q,
+           waited_secs: (now - $t | floor), url: .html_url}]' 2>/dev/null)" \
+      || { printf 'forge queued_jobs: run %s did not answer a list of jobs\n' "$id" >&2; return 1; }
+  done
+  printf '%s\n' "$all"
+}
+
 # ---- Forgejo, over its REST API ---------------------------------------------
 
 _forge_forgejo_token_path() { # <host>
@@ -690,6 +809,12 @@ def fj_run:
       event: (.event | _s), branch: ((.prettyref // .head_branch) | _s), head_sha: ((.commit_sha // .head_sha) | _s),
       state: fj_state, url: (.html_url | _s), created_at: ((.created // .created_at) | _s) };
 def fj_job: { id, name: (.name | _s), state: fj_state, url: (.html_url | _s) };
+def fj_runner($oscope):
+  { id, name: (.name | _s),
+    scope: (if (.repo_id // 0) != 0 then "repo" elif (.owner_id // 0) != 0 then $oscope else "site" end),
+    labels: [(.labels // [])[] | strings],
+    status: ({idle: "online", active: "busy", offline: "offline"}[(.status // "") | ascii_downcase] // "unknown"),
+    last_seen: null };
 def fj_review_state:
   if .dismissed == true then "dismissed"
   else ({APPROVED: "approved", REQUEST_CHANGES: "changes_requested", COMMENT: "commented",
@@ -998,10 +1123,93 @@ _forge_forgejo_whoami() { # <wsdir> <desc>
   jq -nc --arg l "$login" '{login: $l}'
 }
 
+# The runners read at <url>, every page, keeping those of the scopes named: a
+# runner's scope is its ids' (repo_id: the repo's; owner_id: its owner's,
+# <oscope>; neither: the site's). {readable, error, runners}. Forgejo
+# refusing (403) or not knowing (404) the read is readable false, with its
+# reason; any other failure fails. The pages are read in this shell, not a
+# $( ), so the failing request's FJ_CODE and FJ_BODY are still here.
+_forge_fj_runner_read() { # <host> <url> <oscope> <scope...>
+  local host="$1" url="$2" oscope="$3" of ef rc=0 why keep
+  shift 3
+  keep="$(printf '%s\n' "$@" | jq -Rsc 'split("\n") | map(select(length > 0))')"
+  of="$(mktemp)" && ef="$(mktemp)" || return 1
+  _forge_fj_pages runners "$host" "$url" . >"$of" 2>"$ef" || rc=$?
+  if [ "$rc" -eq 0 ]; then
+    jq -ce --arg o "$oscope" --argjson k "$keep" "$_FORGE_JQ_FJ"'
+      {readable: true, error: null, runners: [.[] | fj_runner($o) | select(.scope as $s | $k | index($s))]}' "$of" 2>/dev/null \
+      || { printf 'forge runners: %s did not answer a list of runners\n' "${url%%\?*}" >&2; rc=1; }
+  elif [ "$FJ_CODE" = 403 ] || [ "$FJ_CODE" = 404 ]; then
+    rc=0
+    why="$(printf '%s' "$FJ_BODY" | jq -r '.message // empty' 2>/dev/null | cut -c1-200)"
+    jq -nc --arg c "$FJ_CODE" --arg m "$why" \
+      '{readable: false, error: ("HTTP " + $c + (if $m == "" then "" else ": " + $m end)), runners: []}'
+  else
+    cat "$ef" >&2
+  fi
+  rm -f -- "$of" "$ef"
+  return "$rc"
+}
+
+# Every runner that can take the repo's jobs is one read: the repo's runners
+# with visible=true (recorded on 17.0.1: the site's runners come with them,
+# owner_id and repo_id 0, though /admin refuses a token without read:admin).
+# Only when that read is refused are the owner's - the account's own (/user)
+# when this workspace's account owns the repo, else the organisation's - and
+# the site's (/admin) read on their own, each readable or not.
+_forge_forgejo_runners() { # <wsdir> <desc>
+  local host root owner me oscope ourl seen o s
+  host="$(_forge_fj_host "$2")" root="$(_forge_fj_root "$2")" owner="$(printf '%s' "$2" | jq -r .owner)"
+  me="$(_forge_forgejo_whoami "$1" "$2")" || return 1
+  if [ "$(printf '%s' "$me" | jq -r .login)" = "$owner" ]; then
+    oscope=user ourl="$root/user/actions/runners"
+  else
+    oscope=org ourl="$root/orgs/$(jq -rn --arg o "$owner" '$o | @uri')/actions/runners"
+  fi
+  seen="$(_forge_fj_runner_read "$host" "$(_forge_fj_api "$2")/actions/runners?visible=true" "$oscope" repo "$oscope" site)" || return 1
+  o='null' s='null'
+  if [ "$(printf '%s' "$seen" | jq -r .readable)" != true ]; then
+    o="$(_forge_fj_runner_read "$host" "$ourl" "$oscope" "$oscope")" || return 1
+    s="$(_forge_fj_runner_read "$host" "$root/admin/actions/runners" "$oscope" site)" || return 1
+  fi
+  jq -nc --argjson v "$seen" --argjson o "$o" --argjson s "$s" --arg os "$oscope" --arg owner "$owner" \
+    --arg repo "$(printf '%s' "$2" | jq -r '"\(.owner)/\(.repo)"')" --arg host "$host" '
+    def scope($sc; $n; $r): {scope: $sc, name: $n, readable: $r.readable, error: $r.error};
+    {provider: "forgejo",
+     scopes: [scope("repo"; $repo; $v), scope($os; $owner; $o // $v), scope("site"; $host; $s // $v)],
+     runners: ($v.runners + ($o.runners // []) + ($s.runners // []))}'
+}
+
+# The in-flight runs (waiting, running, blocked: a running run can hold a
+# waiting job) from the first page - the newest fifty, should the server
+# ignore the status filter - then the jobs of the runs whose last change is
+# older than the cut. A job is dated by its run's last change: Forgejo dates
+# no job, and that is never before the job began to wait.
+_forge_forgejo_queued_jobs() { # <wsdir> <desc> [--older-than SECS]
+  local host api runs id since jobs all='[]' _QJ_AGE
+  host="$(_forge_fj_host "$2")" api="$(_forge_fj_api "$2")"
+  shift 2
+  _forge_queued_args "$@" || return 1
+  runs="$(_forge_fj_pages queued_jobs "$host" "$api/actions/runs?status=waiting&status=running&status=blocked" workflow_runs 50)" || return 1
+  while IFS=$'\t' read -r id since; do
+    [[ "$id" =~ ^[0-9]+$ ]] || continue
+    jobs="$(_forge_fj_get queued_jobs "$host" "$api/actions/runs/$id/jobs")" || return 1
+    all="$(printf '%s\n%s' "$all" "$jobs" | jq -sc --argjson r "$id" --arg q "$since" "$_FORGE_JQ_TIME"'
+      .[0] + [(.[1] | if type == "array" then .[] else error("jobs not a list") end) | select(.status == "waiting")
+        | {run_id: $r, job_id: .id, name, labels: [(.runs_on // [])[] | strings], queued_since: $q,
+           waited_secs: (now - ($q | _epoch) | floor), url: .html_url}]' 2>/dev/null)" \
+      || { printf 'forge queued_jobs: run %s did not answer a list of jobs\n' "$id" >&2; return 1; }
+  done < <(printf '%s' "$runs" | jq -r --argjson age "$_QJ_AGE" "$_FORGE_JQ_TIME"'
+    unique_by(.id) | .[] | select(.status == "waiting" or .status == "running" or .status == "blocked")
+    | ((.updated // .created // .created_at) | if . == "" then null else . end) as $q
+    | ($q | _epoch) as $t | select($t != null and now - $t >= $age) | [.id, $q] | @tsv')
+  printf '%s\n' "$all"
+}
+
 # ---- cel pr, cel ci, cel repo ---------------------------------------------
 # The same operations from a shell, for an agent or a person, on either
-# provider. Reads for everyone (CI runs and job logs included: a Forgejo's
-# web UI wants a login and its token is no agent's to read); `pr open` for
+# provider. Reads for everyone (CI runs, job logs and runners included: a
+# Forgejo's web UI wants a login and its token is no agent's to read); `pr open` for
 # whoever opens PRs (a solo agent) - the guard refuses it to orchestrators and
 # core, and a reviewer never opens one; `pr close`, `pr ready` and `ci rerun`
 # only for the product's own agent (solo or orchestrator) on its own
@@ -1022,6 +1230,7 @@ _forge_forgejo_whoami() { # <wsdir> <desc>
 #   cel ci view <repo> <run-id|run page url> [--json]      the run and its jobs
 #   cel ci logs <repo> <job-id|job page url> [--tail N] [--raw]
 #   cel ci rerun <repo> <job-id|job page url> [--json]
+#   cel ci runners <repo> [--json]                  its runners, its owner's and the site's: READ ONLY
 #
 # Every verb takes --workspace <name>; without it, the workspace you stand
 # in, else the pane's own (CEL_WORKSPACE, then CEL_INBOX_WS).
@@ -1121,13 +1330,13 @@ _cmd_forge() { # <pr|ci|repo> [verb] [args...]
   shift
   case "$noun" in
     pr) usage='usage: cel pr view|checks|reviews|ready <repo>#<n> | cel pr close <repo>#<n> [--comment-file f] | cel pr list <repo> [open|closed|merged|all] [--author L|@me] [--head B] [--limit N] | cel pr open <repo> --head <branch> --base <branch> --title <title> --body-file <file>   (each: [--json] [--workspace NAME]) | cel pr review|land|approvals <repo>#<n> ...' ;;
-    ci) usage='usage: cel ci list <repo> [--branch B] [--sha <head>] [--limit N] | cel ci view <repo> <run-id|url> | cel ci logs <repo> <job-id|url> [--tail N] [--raw] | cel ci rerun <repo> <job-id|url>   (each: [--json] [--workspace NAME])' ;;
+    ci) usage='usage: cel ci list <repo> [--branch B] [--sha <head>] [--limit N] | cel ci view <repo> <run-id|url> | cel ci logs <repo> <job-id|url> [--tail N] [--raw] | cel ci rerun <repo> <job-id|url> | cel ci runners <repo>   (each: [--json] [--workspace NAME])' ;;
     repo) usage='usage: cel repo info|whoami <repo>   (each: [--json] [--workspace NAME])' ;;
   esac
   verb="${1:-}"
   [ $# -eq 0 ] || shift
   case "$noun $verb" in
-    "repo info"|"repo whoami"|"pr view"|"pr checks"|"pr reviews"|"pr list"|"pr open"|"pr close"|"pr ready"|"ci list"|"ci view"|"ci logs"|"ci rerun") ;;
+    "repo info"|"repo whoami"|"pr view"|"pr checks"|"pr reviews"|"pr list"|"pr open"|"pr close"|"pr ready"|"ci list"|"ci view"|"ci logs"|"ci rerun"|"ci runners") ;;
     *" help"|*" -h"|*" --help"|*" ") printf '%s\n' "$usage"; return 0 ;;
     *) die "cel $noun: unknown command '$verb' - $usage" ;;
   esac
@@ -1152,7 +1361,7 @@ _cmd_forge() { # <pr|ci|repo> [verb] [args...]
   local wsdir repo num out
   wsdir="$(_forge_cli_ws "$workspace")" || exit 1
   case "$noun $verb" in
-    "repo info"|"repo whoami"|"pr list"|"pr open"|"ci list")
+    "repo info"|"repo whoami"|"pr list"|"pr open"|"ci list"|"ci runners")
       repo="${pos[0]:-}"; _forge_cli_repo "$wsdir" "$repo" ;;
     "ci view"|"ci logs"|"ci rerun")
       [ "${#pos[@]}" -eq 2 ] || die "cel ci $verb: name the repo and the $(if [ "$verb" = view ]; then printf run; else printf job; fi) id: cel ci $verb <repo> <id> (cel ci list <repo> --sha <head> shows them)"
@@ -1231,6 +1440,21 @@ _cmd_forge() { # <pr|ci|repo> [verb] [args...]
         "run \(.id) \(.state)  \(.workflow // "?") on \(.branch // "?") at \((.head_sha // "?")[0:12])  \(.title // "")\(if .number then "  (web #\(.number))" else "" end)",
         "  \(.url // "")",
         (.jobs[] | "  job \(.id)  \(.state)  \(.name // "?")")'; fi ;;
+    # Read only: nothing here registers, changes or removes a runner. A
+    # scope the token cannot read is said, never left out.
+    "ci runners")
+      out="$(forge_runners "$wsdir" "$repo")" || exit 1
+      if [ "$json" = 1 ]; then printf '%s\n' "$out"; else printf '%s\n' "$out" | jq -r '
+        . as $all
+        | ($all.scopes[] as $sc
+           | if $sc.readable | not then "\($sc.scope) \($sc.name): unreadable - \($sc.error // "refused")"
+             else [$all.runners[] | select(.scope == $sc.scope)] as $rs
+               | (if ($rs | length) == 0 then "\($sc.scope) \($sc.name): no runners" else "\($sc.scope) \($sc.name):" end),
+                 ($rs[] | "  \(.name // "?")  \(.status)  labels: \(if (.labels | length) == 0 then "none" else (.labels | join(", ")) end)  last seen: \(.last_seen // "not reported")")
+             end),
+          (if any($all.runners[]; .last_seen == null) then
+             "(\(if $all.provider == "forgejo" then "Forgejo" else "GitHub" end)'"'"'s API does not say when a runner was last seen; its web UI does)"
+           else empty end)'; fi ;;
     "ci rerun")
       _forge_cli_authorise "$wsdir" "$repo" "ci rerun"
       out="$(forge_run_rerun "$wsdir" "$repo" "$num")" || exit 1

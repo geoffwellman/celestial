@@ -82,6 +82,7 @@ pub enum Native {
     ReviewSweep,
     MailSweep,
     ReadyTickets,
+    CiRunners,
     Quota,
     InboxHooks,
     UnledgeredReport,
@@ -220,6 +221,13 @@ pub const STEPS: &[Step] = &[
     gated(
         n("ready_tickets", Native::ReadyTickets),
         Gate::Every(Some(("CEL_STEWARD_READY_SECS", "900"))),
+    ),
+    // CI jobs that no online runner can take, told to the builder and root:
+    // at most every 10 minutes, one read of each repo's in-flight runs, and
+    // its runners only when a job has waited 30 minutes.
+    gated(
+        n("ci_runners", Native::CiRunners),
+        Gate::Every(Some(("CEL_STEWARD_RUNNERS_SECS", "600"))),
     ),
     n("quota", Native::Quota),
     b("subscriptions", "_steward_subscriptions"),
@@ -594,6 +602,7 @@ impl Tick {
             Kind::Native(Native::ReviewSweep) => steps::review::run(self),
             Kind::Native(Native::MailSweep) => steps::mail_sweep::run(self),
             Kind::Native(Native::ReadyTickets) => steps::ready::run(self),
+            Kind::Native(Native::CiRunners) => steps::runners::run(self),
             Kind::Native(Native::Quota) => steps::quota::run(self),
             Kind::Native(Native::InboxHooks) => steps::hooks::run(self),
             Kind::Native(Native::UnledgeredReport) => steps::unledgered::run(self),

@@ -1,0 +1,6 @@
+[
+  {"id": 1, "uuid": "00000000-0000-0000-0000-000000000000", "name": "linux-runner-1", "version": "v12.0.0", "owner_id": 0, "repo_id": 0, "description": "", "labels": ["ubuntu-latest", "ubuntu-24.04", "docker"], "status": "idle", "ephemeral": false},
+  {"id": 2, "uuid": "00000000-0000-0000-0000-000000000000", "name": "mac-runner", "version": "v12.0.0", "owner_id": 0, "repo_id": 0, "description": "", "labels": ["macos-latest", "macos-15", "macos"], "status": "offline", "ephemeral": false},
+  {"id": 3, "uuid": "00000000-0000-0000-0000-000000000000", "name": "gizmo-gpu", "version": "v12.0.0", "owner_id": 0, "repo_id": 7, "description": "", "labels": ["gpu", "docker"], "status": "active", "ephemeral": false},
+  {"id": 4, "uuid": "00000000-0000-0000-0000-000000000000", "name": "geoff-arm", "version": "v12.0.0", "owner_id": 1, "repo_id": 0, "description": "", "labels": ["arm64", "macos"], "status": "offline", "ephemeral": false}
+]

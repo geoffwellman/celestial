@@ -73,6 +73,31 @@ case "$1 $2" in
   "api repos/acme/widget/pulls/12/files")
     if [ -n "${STUB_FILES:-}" ]; then printf '%s\n' "$STUB_FILES"
     else printf '%s\n' '[[{"sha":"1","filename":"db/migrate/001.sql","status":"renamed","previous_filename":"migrations/001.sql"},{"sha":"2","filename":"lib/auth/login.ts","status":"modified"}],[{"sha":"3","filename":"README.md","status":"modified"}]]'; fi ;;
+  # Runners (`--paginate --slurp`: one page) or gh's refusal: STUB_GH_RUNNERS
+  # 403|404|502 for the repo's, STUB_GH_ORG_RUNNERS a page (default 403) for
+  # the organisation's; STUB_GH_OWNER_TYPE is the repo's owner.type.
+  "api repos/acme/widget/actions/runners?per_page=100")
+    case "${STUB_GH_RUNNERS:-}" in
+      403) echo 'gh: Must have admin rights to Repository. (HTTP 403)' >&2; exit 1 ;;
+      404) echo 'gh: Not Found (HTTP 404)' >&2; exit 1 ;;
+      502) echo 'gh: Bad Gateway (HTTP 502)' >&2; exit 1 ;;
+    esac
+    printf '[%s]\n' "$(cat "$FX/runners.json")" ;;
+  "api orgs/acme/actions/runners?per_page=100")
+    case "${STUB_GH_ORG_RUNNERS:-403}" in
+      403) echo 'gh: Resource not accessible by integration (HTTP 403)' >&2; exit 1 ;;
+      *) printf '[%s]\n' "$STUB_GH_ORG_RUNNERS" ;;
+    esac ;;
+  "api repos/acme/widget") echo "${STUB_GH_OWNER_TYPE:-Organization}" ;;
+  # In-flight runs by status (STUB_GH_RUNS_QUEUED, STUB_GH_RUNS_IN_PROGRESS)
+  # and a run's jobs (STUB_GH_JOBS: run id -> the jobs answer).
+  "api repos/acme/widget/actions/runs?status="*)
+    st="${2#*status=}"; st="${st%%&*}"; v="STUB_GH_RUNS_${st^^}"
+    if [ -n "${!v:-}" ]; then printf '%s\n' "${!v}"; else echo '{"workflow_runs":[]}'; fi ;;
+  "api repos/acme/widget/actions/runs/"*"/jobs?per_page=100")
+    id="${2#repos/acme/widget/actions/runs/}"; id="${id%%/*}"
+    j="${STUB_GH_JOBS:-}"; [ -n "$j" ] || j='{}'
+    jq -c --arg i "$id" '.[$i] // {jobs: []}' <<<"$j" ;;
   *) echo "unexpected gh call: $*" >&2; exit 9 ;;
 esac
 SH
@@ -694,6 +719,135 @@ test_run_states_map_to_the_check_vocabulary() {
     '["failure","success","running","queued","queued","cancelled","skipped","unknown"]' || return 1
   assert_eq "$(jq -nc "$_FORGE_JQ_GH"' [{status:"completed",conclusion:"timed_out"},{status:"completed",conclusion:"neutral"},{status:"in_progress",conclusion:""},{status:"queued"},{status:"waiting"},{status:"completed",conclusion:"cancelled"},{status:"completed",conclusion:"startup_failure"}] | map(gh_state)')" \
     '["failure","success","running","queued","queued","cancelled","failure"]' || return 1
+}
+
+# ---- runners and queued jobs (read only) ----------------------------------
+_ago() { date -u -d "@$(( $(date +%s) - $1 ))" +%Y-%m-%dT%H:%M:%SZ; }
+# Nothing the runner reads sends anything but a read.
+_fj_only_gets() { assert_eq "$(grep -vc '^GET ' "$FJ_LOG")" 0 || { echo "a runner read wrote: $(cat "$FJ_LOG")"; return 1; }; }
+_gh_only_reads() {
+  if grep -E -- '(^| )(-X|--method|-f|-F|--field|--raw-field|--input)( |$)' "$GH_LOG"; then echo "a runner read wrote"; return 1; fi
+  assert_eq "$(grep -vc '^api ' "$GH_LOG")" 0 || { echo "not an api read: $(cat "$GH_LOG")"; return 1; }
+}
+
+# Forgejo: one read with visible=true is every runner that can take the
+# repo's jobs - the site's come with it (recorded: owner_id and repo_id 0),
+# though /admin refuses a token without read:admin - each in its scope, with
+# Celestial's status words (idle online, active busy).
+test_forgejo_runners_read_every_runner_the_repo_can_use() {
+  _fj_ws
+  local out
+  out="$(forge_runners "$T" widget)" || { cat "$FJ_LOG"; rm -rf "$T"; return 1; }
+  assert_eq "$(jq -c '.scopes | map([.scope, .name, .readable])' <<<"$out")" \
+    '[["repo","geoff/gizmo",true],["user","geoff",true],["site","forgejo.internal",true]]' || { rm -rf "$T"; return 1; }
+  assert_eq "$(jq -r '.runners | map("\(.name)=\(.scope)/\(.status)/\(.labels | join(","))") | join(" ")' <<<"$out")" \
+    "linux-runner-1=site/online/ubuntu-latest,ubuntu-24.04,docker mac-runner=site/offline/macos-latest,macos-15,macos gizmo-gpu=repo/busy/gpu,docker geoff-arm=user/offline/arm64,macos" \
+    || { rm -rf "$T"; return 1; }
+  assert_eq "$(jq -c '[.provider, (.runners | map(.last_seen) | unique)]' <<<"$out")" '["forgejo",[null]]' || { rm -rf "$T"; return 1; }
+  assert_contains "$(cat "$FJ_LOG")" "GET http://forgejo.internal/api/v1/repos/geoff/gizmo/actions/runners?visible=true&limit=50&page=1" || { rm -rf "$T"; return 1; }
+  if grep -q 'admin' "$FJ_LOG"; then echo "read /admin though the visible read answered"; rm -rf "$T"; return 1; fi
+  _fj_only_gets || { rm -rf "$T"; return 1; }
+  out="$(cd "$T" && cmd_ci runners widget)" || { rm -rf "$T"; return 1; }
+  assert_contains "$out" $'site forgejo.internal:\n  linux-runner-1  online  labels: ubuntu-latest, ubuntu-24.04, docker  last seen: not reported\n  mac-runner  offline' || { echo "$out"; rm -rf "$T"; return 1; }
+  assert_contains "$out" $'repo geoff/gizmo:\n  gizmo-gpu  busy  labels: gpu, docker' || { echo "$out"; rm -rf "$T"; return 1; }
+  assert_contains "$out" "Forgejo's API does not say when a runner was last seen" || { rm -rf "$T"; return 1; }
+  _fj_no_gh || { rm -rf "$T"; return 1; }
+  rm -rf "$T"
+}
+
+# A scope Forgejo refuses (403) or does not know (404) is named unreadable,
+# never dropped: with the visible read refused, the account's runners and
+# the site's are read on their own. Any other failure fails the read.
+test_forgejo_runners_name_an_unreadable_scope() {
+  _fj_ws
+  local out
+  out="$(STUB_FJ_RUNNERS=403 STUB_FJ_OWNER_RUNNERS="$(jq -c '[.[] | select(.owner_id == 1)]' "$FJX/actions-runners.json")" forge_runners "$T" widget)" \
+    || { cat "$FJ_LOG"; rm -rf "$T"; return 1; }
+  assert_eq "$(jq -c '.scopes | map([.scope, .readable, .error])' <<<"$out")" \
+    '[["repo",false,"HTTP 403: token does not have at least one of required scope(s): [read:admin]"],["user",true,null],["site",false,"HTTP 403: token does not have at least one of required scope(s): [read:admin]"]]' \
+    || { rm -rf "$T"; return 1; }
+  assert_eq "$(jq -r '.runners | map(.name) | join(" ")' <<<"$out")" geoff-arm || { rm -rf "$T"; return 1; }
+  assert_contains "$(cat "$FJ_LOG")" "GET http://forgejo.internal/api/v1/user/actions/runners?limit=50&page=1" || { rm -rf "$T"; return 1; }
+  assert_contains "$(cat "$FJ_LOG")" "GET http://forgejo.internal/api/v1/admin/actions/runners?limit=50&page=1" || { rm -rf "$T"; return 1; }
+  out="$(cd "$T" && STUB_FJ_RUNNERS=404 STUB_FJ_OWNER_RUNNERS=404 cmd_ci runners widget)" || { rm -rf "$T"; return 1; }
+  assert_contains "$out" "repo geoff/gizmo: unreadable - HTTP 404: The target couldn't be found." || { echo "$out"; rm -rf "$T"; return 1; }
+  assert_contains "$out" "user geoff: unreadable - HTTP 404" || { echo "$out"; rm -rf "$T"; return 1; }
+  assert_contains "$out" "site forgejo.internal: unreadable - HTTP 403" || { echo "$out"; rm -rf "$T"; return 1; }
+  ( cd "$T" && STUB_FJ_RUNNERS=500 cmd_ci runners widget ) >/dev/null 2>"$T/err" && { echo "a failed read answered"; rm -rf "$T"; return 1; }
+  assert_contains "$(cat "$T/err")" "HTTP 500" || { rm -rf "$T"; return 1; }
+  _fj_only_gets || { rm -rf "$T"; return 1; }
+  rm -rf "$T"
+}
+
+# Forgejo's waiting jobs, dated by their run's last change (Forgejo dates no
+# job): only the in-flight runs old enough have their jobs read, and only a
+# `waiting` job counts (`blocked` waits on another job, not a runner).
+test_forgejo_queued_jobs_waiting_for_a_runner() {
+  _fj_ws
+  local runs jobs out
+  runs="$(jq -nc --arg a "$(_ago 7200)" --arg b "$(_ago 3600)" --arg c "$(_ago 300)" '[
+    {id: 40, status: "running", created: $a, updated: $b},
+    {id: 41, status: "waiting", created: $c, updated: $c},
+    {id: 42, status: "success", created: $a, updated: $a}]')"
+  jobs='{"40":[{"id":400,"name":"mac build","status":"waiting","runs_on":["macos"],"html_url":"http://forgejo.internal/geoff/gizmo/actions/runs/7/jobs/0"},
+              {"id":401,"name":"lint","status":"running","runs_on":["docker"]},{"id":402,"name":"deploy","status":"blocked","runs_on":["docker"]}],
+         "41":[{"id":410,"name":"test","status":"waiting","runs_on":["docker"]}]}'
+  out="$(STUB_FJ_RUNS="$runs" STUB_FJ_JOBS="$jobs" forge_queued_jobs "$T" widget --older-than 1800)" || { cat "$FJ_LOG"; rm -rf "$T"; return 1; }
+  assert_eq "$(jq -c 'map([.run_id, .job_id, .name, .labels, .url])' <<<"$out")" \
+    '[[40,400,"mac build",["macos"],"http://forgejo.internal/geoff/gizmo/actions/runs/7/jobs/0"]]' || { rm -rf "$T"; return 1; }
+  assert_eq "$(jq -r --arg b "$(_ago 3600)" '.[0] | (.queued_since <= $b) and .waited_secs >= 3590 and .waited_secs < 3700' <<<"$out")" true || { echo "$out"; rm -rf "$T"; return 1; }
+  assert_contains "$(cat "$FJ_LOG")" "actions/runs?status=waiting&status=running&status=blocked&limit=50&page=1" || { rm -rf "$T"; return 1; }
+  if grep -qE 'runs/(41|42)/jobs' "$FJ_LOG"; then echo "read the jobs of a run too young or done"; rm -rf "$T"; return 1; fi
+  assert_eq "$(STUB_FJ_RUNS="$runs" STUB_FJ_JOBS="$jobs" forge_queued_jobs "$T" widget | jq -c 'map(.job_id)')" '[400,410]' || { rm -rf "$T"; return 1; }
+  assert_fails forge_queued_jobs "$T" widget --older-than soon || { rm -rf "$T"; return 1; }
+  _fj_only_gets || { rm -rf "$T"; return 1; }
+  rm -rf "$T"
+}
+
+# GitHub: the repo's runners and its organisation's, online/offline and busy
+# in one status; the organisation's refused (a token without admin:org) is
+# named, and a repo an account owns has no owner scope at all.
+test_github_runners_read_the_repo_and_its_organisation() {
+  _forge_ws git@github.com:acme/widget.git; _forge_gh_stub
+  local out
+  out="$(forge_runners "$T" widget)" || { cat "$GH_LOG"; rm -rf "$T"; return 1; }
+  assert_eq "$(jq -c '[.provider, (.scopes | map([.scope, .name, .readable, .error]))]' <<<"$out")" \
+    '["github",[["repo","acme/widget",true,null],["org","acme",false,"Resource not accessible by integration (HTTP 403)"]]]' || { rm -rf "$T"; return 1; }
+  assert_eq "$(jq -r '.runners | map("\(.name)=\(.status)/\(.labels | join(","))") | join(" ")' <<<"$out")" \
+    "mac-studio=offline/self-hosted,macOS,ARM64 linux-box=busy/self-hosted,Linux,X64 linux-spare=online/self-hosted,Linux,gpu" || { rm -rf "$T"; return 1; }
+  assert_contains "$(cat "$GH_LOG")" "api repos/acme/widget/actions/runners?per_page=100 --paginate --slurp" || { rm -rf "$T"; return 1; }
+  : > "$GH_LOG"
+  out="$(STUB_GH_OWNER_TYPE=User forge_runners "$T" widget)" || { rm -rf "$T"; return 1; }
+  assert_eq "$(jq -c '.scopes | map(.scope)' <<<"$out")" '["repo"]' || { rm -rf "$T"; return 1; }
+  if grep -q 'orgs/' "$GH_LOG"; then echo "asked an account for organisation runners"; rm -rf "$T"; return 1; fi
+  out="$(cd "$T" && STUB_GH_RUNNERS=404 cmd_ci runners widget)" || { rm -rf "$T"; return 1; }
+  assert_contains "$out" "repo acme/widget: unreadable - Not Found (HTTP 404)" || { echo "$out"; rm -rf "$T"; return 1; }
+  assert_contains "$out" "org acme: unreadable - Resource not accessible by integration (HTTP 403)" || { echo "$out"; rm -rf "$T"; return 1; }
+  assert_eq "$(cd "$T" && STUB_GH_ORG_RUNNERS='{"runners":[]}' cmd_ci runners widget --json | jq -c '.scopes | map(.readable)')" '[true,true]' || { rm -rf "$T"; return 1; }
+  ( cd "$T" && STUB_GH_RUNNERS=502 cmd_ci runners widget ) >/dev/null 2>&1 && { echo "a failed read answered"; rm -rf "$T"; return 1; }
+  _gh_only_reads || { rm -rf "$T"; return 1; }
+  rm -rf "$T"
+}
+
+# GitHub's queued jobs: the queued and the in-progress runs (one can hold a
+# queued job), the jobs of only those created before the cut, each dated by
+# its own created_at (a rerun of an old run is young).
+test_github_queued_jobs_waiting_for_a_runner() {
+  _forge_ws git@github.com:acme/widget.git; _forge_gh_stub
+  local q p j out
+  q="$(jq -nc --arg a "$(_ago 7200)" --arg c "$(_ago 60)" '{workflow_runs: [{id: 500, created_at: $a}, {id: 501, created_at: $c}]}')"
+  p="$(jq -nc --arg a "$(_ago 4000)" '{workflow_runs: [{id: 502, created_at: $a}]}')"
+  j="$(jq -nc --arg a "$(_ago 7000)" --arg c "$(_ago 100)" '{
+    "500": {jobs: [{id: 5000, name: "mac build", status: "queued", labels: ["self-hosted", "macOS"], created_at: $a, html_url: "https://github.com/acme/widget/actions/runs/500/job/5000"}]},
+    "502": {jobs: [{id: 5020, name: "lint", status: "in_progress", labels: ["ubuntu-latest"], created_at: $a},
+                   {id: 5021, name: "rerun", status: "queued", labels: ["self-hosted"], created_at: $c}]}}')"
+  out="$(STUB_GH_RUNS_QUEUED="$q" STUB_GH_RUNS_IN_PROGRESS="$p" STUB_GH_JOBS="$j" forge_queued_jobs "$T" widget --older-than 1800)" || { cat "$GH_LOG"; rm -rf "$T"; return 1; }
+  assert_eq "$(jq -c 'map([.run_id, .job_id, .name, .labels])' <<<"$out")" '[[500,5000,"mac build",["self-hosted","macOS"]]]' || { rm -rf "$T"; return 1; }
+  assert_eq "$(jq -r '.[0].waited_secs >= 6990' <<<"$out")" true || { rm -rf "$T"; return 1; }
+  assert_contains "$(cat "$GH_LOG")" "api repos/acme/widget/actions/runs?status=in_progress&per_page=100" || { rm -rf "$T"; return 1; }
+  if grep -q 'runs/501/jobs' "$GH_LOG"; then echo "read the jobs of a young run"; rm -rf "$T"; return 1; fi
+  _gh_only_reads || { rm -rf "$T"; return 1; }
+  rm -rf "$T"
 }
 
 # `cel pr close|ready` on Forgejo: the comment goes first, the state is

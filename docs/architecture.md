@@ -646,16 +646,20 @@ example:
 vocabulary (`forge_pr_view`, `forge_pr_list`, `forge_pr_checks`,
 `forge_pr_reviews`, `forge_pr_files`, `forge_pr_merge`, `forge_pr_create`, `forge_pr_close`,
 `forge_pr_comment`, `forge_pr_ready`, `forge_whoami`, `forge_run_list`, `forge_run_view`,
-`forge_run_rerun`, `forge_run_resolve`): each prints one normalised JSON value
+`forge_run_rerun`, `forge_run_resolve`, `forge_runners`, `forge_queued_jobs`): each prints one normalised JSON value
 or fails, with the same shape from either backend; `forge_run_logs` prints a
 job's log as plain text. Run and job ids are the API's (the web UI's run
 number is shown beside them as `web #N`, never taken as an id); `run list
 --sha <head>` lists a commit's runs with their job ids, and a web page is
 mapped to ids only through Forgejo's own `html_url` of the run and job, else
-refused. `cel pr`, `cel ci` and `cel repo` put them on the command line (`repo info`, `repo whoami`, `pr
-view|checks|reviews|list|open|close|ready`, `ci list|view|logs|rerun`,
-`--json` for the normalised value). The guard leaves its reads - CI runs and
-job logs included - to every role; it refuses `pr open` to orchestrators
+refused. `forge_runners` is read only - every runner that can take the
+repo's jobs, by scope (repo, owner, and on Forgejo the site's, which the
+repo's `visible=true` listing carries), a scope the token cannot read named
+unreadable rather than left out; `forge_queued_jobs` is the jobs waiting
+for a runner, which the steward's CI runners step reads. `cel pr`, `cel ci` and `cel repo` put them on the command line (`repo info`, `repo whoami`, `pr
+view|checks|reviews|list|open|close|ready`, `ci list|view|logs|runners|rerun`,
+`--json` for the normalised value). The guard leaves its reads - CI runs,
+job logs and runners included - to every role; it refuses `pr open` to orchestrators
 and core, as it refuses `gh pr create`, and a reviewer never opens a PR; `pr
 close`, `pr ready` and `run rerun` belong to the product's own agent (solo or
 orchestrator) alone, refused to core, root, members and reviewers.

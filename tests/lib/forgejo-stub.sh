@@ -26,6 +26,14 @@
 #                      (default: a rename out of migrations/ and a README edit)
 #   STUB_FJ_MERGE      ok (default) | conflict
 #   STUB_FJ_WRITE      ok (default) | denied: a PATCH or comment POST answers 403
+#   STUB_FJ_RUNNERS    the repo's runners with visible=true: a JSON array of
+#                      ActionRunner (default actions-runners.json), or 403 | 404 | 500
+#   STUB_FJ_OWNER_RUNNERS, STUB_FJ_SITE_RUNNERS
+#                      /user (or /orgs/<o>) and /admin runners, the same way
+#                      (default: [] for the owner, 403 for the site - recorded:
+#                      a token without read:admin)
+#   STUB_FJ_RUNS       a JSON array of ActionRun replacing the fixture's runs
+#   STUB_FJ_JOBS       a JSON object, run id -> its jobs (ActionRunJob array)
 # The token is minted per harness from /dev/urandom - a synthetic value, never
 # a committed literal. CEL_FORGE_CURL is honoured only under CEL_TESTING and
 # for a process under this checkout's tests/run.sh (cel_under_suite).
@@ -108,12 +116,32 @@ case "$method $path" in
   # and its jobs; job 15's plain-text log; a job rerun answers 204.
   "GET $R/actions/runs")
     sha=""; [[ "$query" =~ (^|&)head_sha=([0-9a-f]+) ]] && sha="${BASH_REMATCH[2]}"
-    [ "$page" = 1 ] && say 200 "$(jq -c --arg s "$sha" 'if $s == "" then . else .workflow_runs |= map(select(.commit_sha == $s)) end' "$FJX/actions-runs.json")"
-    say 200 '{"workflow_runs":[],"total_count":6}' ;;
+    [ "$page" = 1 ] || say 200 '{"workflow_runs":[],"total_count":6}'
+    [ -z "${STUB_FJ_RUNS:-}" ] || say 200 "$(jq -nc --argjson r "$STUB_FJ_RUNS" '{workflow_runs: $r, total_count: ($r | length)}')"
+    say 200 "$(jq -c --arg s "$sha" 'if $s == "" then . else .workflow_runs |= map(select(.commit_sha == $s)) end' "$FJX/actions-runs.json")" ;;
+  # Runners: a list page by page (page 2 empty), or the knob's 403 / 404.
+  "GET $R/actions/runners"|"GET $API/user/actions/runners"|"GET $API/orgs/"*/actions/runners|"GET $API/admin/actions/runners")
+    case "$path" in
+      "$R/actions/runners") v="${STUB_FJ_RUNNERS:-$(cat "$FJX/actions-runners.json")}" ;;
+      "$API/admin/actions/runners") v="${STUB_FJ_SITE_RUNNERS:-403}" ;;
+      *) v="${STUB_FJ_OWNER_RUNNERS:-[]}" ;;
+    esac
+    case "$v" in
+      403) say 403 "$(cat "$FJX/forbidden.json")" ;;
+      404) say 404 "$(cat "$FJX/not-found.json")" ;;
+      500) say 500 '{"message":"database is locked"}' ;;
+    esac
+    [ "$page" = 1 ] && say 200 "$v"
+    say 200 '[]' ;;
+  "GET $R/actions/runs/"*/jobs)
+    id="${path%/jobs}"; id="${id##*/}"
+    if [ -n "${STUB_FJ_JOBS:-}" ] && jq -e --arg i "$id" 'has($i)' <<<"$STUB_FJ_JOBS" >/dev/null; then
+      say 200 "$(jq -c --arg i "$id" '.[$i]' <<<"$STUB_FJ_JOBS")"
+    fi
+    [ "$id" = 9 ] && say 200 "$(cat "$FJX/actions-jobs.json")" ;;
   "POST $R/actions/jobs/"*/rerun)
     [ "${STUB_FJ_WRITE:-ok}" = ok ] || say 403 "$(cat "$FJX/forbidden.json")"
     say 204 '' ;;
-  "GET $R/actions/runs/9/jobs") say 200 "$(cat "$FJX/actions-jobs.json")" ;;
   "GET $R/actions/runs/9") say 200 "$(cat "$FJX/actions-run.json")" ;;
   "GET $R/actions/jobs/15/logs") say 200 "$(cat "$FJX/actions-job.log")" ;;
   "GET $R/commits/"*/status)

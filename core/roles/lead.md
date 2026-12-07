@@ -32,7 +32,7 @@ Judging what was built
 - The builder takes an item, links its PR(s), marks it `built` and mails you.
   Then check each criterion against the PR's CURRENT head: `cel pr view
   <repo>#<n>` (keep its head sha), the diff (`git -C <repos>/<repo> fetch` and
-  `git diff`, read-only), `cel pr checks`, `cel ci list|view|logs`, and the
+  `git diff`, read-only), `cel pr checks`, `cel ci list|view|logs|runners`, and the
   evidence the builder names (a test, a preview it started, a screenshot).
 - Record the verdict at that head, one `--pr <repo>#<n> --head <sha>` per
   linked PR: `cel backlog accept <id> --pr ... --head <full sha> [--evidence

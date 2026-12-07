@@ -2,7 +2,7 @@ use super::*;
 
 /// The bash tick's order, every line it timed (lib/steward.sh cmd_steward
 /// before the port), plus the untimed reap-window check and the native-only
-/// mem_restart after the memory sweep.
+/// ci_runners after the ready tickets and mem_restart after the memory sweep.
 #[test]
 fn steps_run_in_the_bash_ticks_order() {
     let names: Vec<&str> = STEPS.iter().map(|s| s.name).collect();
@@ -33,6 +33,7 @@ fn steps_run_in_the_bash_ticks_order() {
             "pipeline_runs",
             "update_check",
             "ready_tickets",
+            "ci_runners",
             "quota",
             "subscriptions",
             "orch_pool",
@@ -74,6 +75,10 @@ fn steps_run_in_the_bash_ticks_order() {
             (
                 "ready_tickets",
                 Gate::Every(Some(("CEL_STEWARD_READY_SECS", "900")))
+            ),
+            (
+                "ci_runners",
+                Gate::Every(Some(("CEL_STEWARD_RUNNERS_SECS", "600")))
             ),
             ("stale_orchestrators", Gate::Every(None)),
             ("preview_sweep", Gate::Every(None)),
