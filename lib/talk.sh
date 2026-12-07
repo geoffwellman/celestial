@@ -63,7 +63,10 @@ _talk_reply() {
   p="$(_backlog_product "$wsdir" "$product")" || exit 1
   _backlog_seat "$wsdir" "$p" "talk reply"
   dir="$(_backlog_dir "$wsdir" "$p")/lead/talks"
-  talk="$(find "$dir" -maxdepth 1 -name "*-$id.md" -print -quit 2>/dev/null)"
+  # a product no talk has reached yet has no talks folder: find would fail,
+  # and under set -e that would end this without a word
+  talk=""
+  [ ! -d "$dir" ] || talk="$(find "$dir" -maxdepth 1 -name "*-$id.md" -print -quit)"
   [ -n "$talk" ] || _backlog_fail "cel talk reply: $p has no talk $id (its transcript would be in $dir)"
   out="${talk%.md}.reply.json"
   tmp="$(mktemp "$dir/.reply.XXXXXX")" || _backlog_fail "cel talk reply: cannot write in $dir"

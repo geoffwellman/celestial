@@ -86,7 +86,9 @@ EOS
 }
 _tk_down() {
   _dash_stop_group "${DASH_PID:-}"; DASH_PID=""
-  [ -z "${TK_GOOGLE_PID:-}" ] || { kill "$TK_GOOGLE_PID" 2>/dev/null; wait "$TK_GOOGLE_PID" 2>/dev/null; }
+  # the stand-in dies by the kill, so its wait is non-zero: under the
+  # runner's set -e that must not end the teardown half done
+  if [ -n "${TK_GOOGLE_PID:-}" ]; then kill "$TK_GOOGLE_PID" 2>/dev/null || true; wait "$TK_GOOGLE_PID" 2>/dev/null || true; fi
   TK_GOOGLE_PID=""
   if [ -n "${T:-}" ]; then rm -rf "$T"; fi; T=""; trap - EXIT
 }
@@ -309,6 +311,16 @@ test_talk_reply_shows_on_its_own_talk_and_files_a_routine_notice() {
   if ( cd "$W" && "$CEL_ROOT/bin/cel" talk reply "$b" --text x --product gadget ) 2>"$T/err"; then echo "gadget answered widget's talk"; return 1; fi
   assert_contains "$(cat "$T/err")" "gadget has no talk $b"
   assert_eq "$(curl -sf "$session$b" | jq -r .reply)" "null"
+  # CEL_DASH_SHOTS: the answered talk on the Talk and Decisions screens, as
+  # the dash-app tests keep theirs
+  if [ -n "${CEL_DASH_SHOTS:-}" ]; then
+    local chrome s
+    chrome="${CEL_TEST_CHROME:-$(node --input-type=module -e "import {findChrome} from '$CEL_ROOT/tests/lib/dash-browser.mjs'; console.log(findChrome())")}"
+    for s in talk decisions; do
+      "$chrome" --headless --no-sandbox --disable-gpu --hide-scrollbars --window-size=1280,900 --virtual-time-budget=6000 \
+        --screenshot="$CEL_DASH_SHOTS/talk-reply-$s.png" "http://127.0.0.1:$DASH_PORT/$s?ws=alpha" >/dev/null 2>&1 || true
+    done
+  fi
   _tk_down
 }
 
