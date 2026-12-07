@@ -168,7 +168,7 @@ if (cmd === 'gh') {
   }
   if (state.windowScope && args.includes('kill')) { state.sessionKilled=true; save(); process.exit(95); }
   if (args[0] === 'session' && args[1] === 'inspect') {
-    if (state.inspectFailure) process.exit(1);
+    if (state.inspectFailure || state.sessionGone) process.exit(1);
     state.observations=(state.observations||0)+1;
     save();
     if(state.unrelatedRoundChurn) {
@@ -219,7 +219,7 @@ if (cmd === 'gh') {
     state.absent=true; save();
   } else if (args[0] === 'ls') {
     if (state.listFailure) process.exit(1);
-    emit({sessions:state.absent ? [] : [{session_id:'widget-review',label:'widget-pr-71-review'}]});
+    emit({sessions:state.absent || state.sessionGone ? [] : [{session_id:'widget-review',label:'widget-pr-71-review'}]});
   } else process.exit(92);
 } else process.exit(93);
 NODE
@@ -1103,6 +1103,68 @@ test_gc_rex_row_with_a_live_generation_is_kept_when_its_pane_is_unlisted() {
   _rr_gc 0 '{"result":{"agents":[]}}'
   assert_eq "$(reviewers_find "$RR_WS" widget 71 | jq -r .pane)" "$RR_PANE" || return
   kill -0 "$RR_PID" && [ -f "$RR_RECEIPT" ] || return 1
+  _rr_preserved
+}
+
+# `cel agent stop reviewer widget#71 --workspace bundle [args]` as the command
+# runs (its refusals exit): its JSON in stop.out, what it says in stop.err.
+_rr_stop() { ( cmd_reviewer_retire widget#71 --workspace bundle "$@" ) > "$RR_T/stop.out" 2> "$RR_T/stop.err"; }
+_rr_end_runtime() { kill "$RR_PID"; wait "$RR_PID" 2>/dev/null || true; }
+_rr_no_roster() { cel_agent_list() { printf '%s\n' '{"result":{"agents":[]}}'; }; }
+
+# A REVIEWER WHOSE RUNTIME ALREADY ENDED - here, with its Rex server - has
+# nothing left to retire: its PID generation has exited and its terminal is
+# gone. `cel agent stop reviewer` used to answer unknown
+# (runtime_generation_exited) and keep the row that refused every relaunch
+# for the PR; it reconciles it now: the row goes, the evidence stays.
+test_stop_reviewer_reconciles_a_reviewer_whose_runtime_and_terminal_are_gone() {
+  _rr_fixture
+  _rr_no_roster
+  _rr_end_runtime
+  _rr_set '.sessionGone=true'
+  local rc=0
+  _rr_stop --dry-run || rc=$?
+  assert_eq "$rc" 0 || return
+  assert_eq "$(jq -r '[.status, .reason] | join(" ")' "$RR_T/stop.out")" 'eligible runtime_already_ended' || return
+  assert_contains "$(cat "$RR_T/stop.err")" 'would reconcile: runtime already ended' || return
+  assert_eq "$(reviewers_find "$RR_WS" widget 71 | jq -r .pane)" "$RR_PANE" || return
+  rc=0; _rr_stop || rc=$?
+  assert_eq "$rc" 0 || return
+  assert_eq "$(jq -r '[.status, .reason, .pane] | join(" ")' "$RR_T/stop.out")" "reconciled runtime_already_ended $RR_PANE" || return
+  assert_contains "$(cat "$RR_T/stop.err")" 'reconciled: runtime already ended' || return
+  assert_eq "$(reviewers_rows | jq length)" 0 || return
+  [ -f "$RR_RECEIPT" ] || return 1
+  assert_eq "$(sha256sum "$RR_NATIVE")" "$RR_NATIVE_BEFORE" || return
+  # nothing was closed, and its forge was not asked: there was nothing to retire
+  assert_eq "$(jq -s '[.[] | select((.cmd == "rex" and (.args | index("kill"))) or .cmd == "gh")] | length' "$RR_T/calls.jsonl")" 0 || return
+  _rr_preserved
+}
+
+# Alive, or not provably ended, is today's answer, and the row stays: a
+# runtime that still runs (its terminal gone or not), a terminal Rex still
+# shows (a shell restored in its place), a Rex that does not answer.
+test_stop_reviewer_keeps_its_answer_while_the_runtime_lives_or_its_terminal_may() {
+  _rr_fixture
+  local rc=0
+  cel_agent_list() { _rr_agents; }
+  _rr_set '.prState="OPEN" | .sessionGone=true'
+  _rr_stop || rc=$?
+  assert_eq "$rc" 3 || return
+  assert_eq "$(jq -r '[.status, .reason] | join(" ")' "$RR_T/stop.out")" 'protected pull_request_open' || return
+  _rr_kept || return
+  _rr_no_roster
+  _rr_end_runtime
+  _rr_set '.prState="MERGED" | .sessionGone=false'
+  rc=0; _rr_stop || rc=$?
+  assert_eq "$rc" 2 || return
+  assert_eq "$(jq -r '[.status, .reason] | join(" ")' "$RR_T/stop.out")" 'unknown runtime_generation_exited' || return
+  assert_eq "$(reviewers_find "$RR_WS" widget 71 | jq -r .pane)" "$RR_PANE" || return
+  _rr_set '.inspectFailure=true | .listFailure=true'
+  rc=0; _rr_stop || rc=$?
+  assert_eq "$rc" 2 || return
+  assert_eq "$(reviewers_find "$RR_WS" widget 71 | jq -r .pane)" "$RR_PANE" || return
+  ! grep -q reconcile "$RR_T/stop.err" || return 1
+  [ -f "$RR_RECEIPT" ] || return 1
   _rr_preserved
 }
 

@@ -33,7 +33,7 @@ usage: cel agent start <role> [...]          start an agent pane (no role: Direc
        cel agent tail <orch> [--json] [--follow] [--since <entry-id>]
        cel agent send <orch> <message> [--workspace w] [--json]
        cel agent runtimes                    agent CLIs, install status, injection strategy
-       cel agent rex-upgrade [--check] | owed [--drop <name>] | note <pid> <state> <session>
+       cel agent rex-upgrade [--check | --force] | owed [--drop <name>] | note <pid> <state> <session>
 EOS
 }
 

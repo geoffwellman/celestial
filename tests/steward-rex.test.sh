@@ -297,6 +297,26 @@ test_rex_upgrade_rust_matches_the_bash() {
   sp_teardown
 }
 
+# BEYOND THE BASH: an owner's forced upgrade (cel agent rex-upgrade --force)
+# is said as forced and past whom - never "while every Rex agent was idle" -
+# and the reviewers a restore started again for open PRs have their own line
+# in the summary, with no "you were resumed" note: their brief came from
+# their product agent.
+test_rex_upgrade_says_a_forced_round_and_the_reviewers_it_started_again() {
+  _rx_box || { sp_teardown; return 1; }
+  local a="$SP_FX/alpha" all
+  _round "$(printf 'upgraded\t0.0.1-gaaa\t0.0.2-gbbb\tcel restarted the server\tforced by the owner past busy agents: alpha-orch (working); live reviewers: widget-pr-7-review\nresumed\talpha-orch\t%s\t/s/a.jsonl\nrelaunched\twidget-pr-7-review\t%s\twidget#7 is open: started fresh, briefed by widget-orch to re-read the PR and continue at abcdef012345\nskipped\twidget-pr-8-review\t%s\twidget#8 is merged, so its review is over and it was not relaunched' "$a" "$a" "$a")"
+  _rx rex_upgrade >/dev/null 2>&1
+  all="$(jq -rs '[.[] | (.happened // .message // "")] | join("\n")' "$CEL_INBOX_DIR/alpha.jsonl")"
+  assert_contains "$all" "steward: upgraded rex 0.0.1-gaaa -> 0.0.2-gbbb on the owner's order (cel agent rex-upgrade --force), forced by the owner past busy agents: alpha-orch (working); live reviewers: widget-pr-7-review; cel restarted the server." || { sp_teardown; return 1; }
+  ! grep -q 'while every Rex agent was idle' <<<"$all" || { sp_teardown; return 1; }
+  assert_contains "$all" 'Reviewers of open PRs started fresh and briefed: widget-pr-7-review (widget#7 is open: started fresh, briefed by widget-orch to re-read the PR and continue at abcdef012345).' || { sp_teardown; return 1; }
+  assert_contains "$all" 'Left alone: widget-pr-8-review (widget#8 is merged, so its review is over and it was not relaunched).' || { sp_teardown; return 1; }
+  assert_eq "$(jq -s '[.[] | select(.to == "alpha-orch")] | length' "$CEL_INBOX_DIR/alpha.jsonl")" 1 || { sp_teardown; return 1; }
+  assert_eq "$(jq -s '[.[] | select(.to == "widget-pr-7-review")] | length' "$CEL_INBOX_DIR/alpha.jsonl")" 0 || { sp_teardown; return 1; }
+  sp_teardown
+}
+
 test_rex_agents_down_rust_matches_the_bash() {
   _rx_box || { sp_teardown; return 1; }
   local now=2000000000

@@ -900,7 +900,9 @@ _solo_land_retire_reviewer() { # <wsdir> <repo> <pr> [slot, one per line]
     reason="$(printf '%s' "$out" | jq -r '.reason // empty' 2>/dev/null)" || reason=""
     pane="$(printf '%s' "$out" | jq -r '.pane // empty' 2>/dev/null)" || pane=""
     case "$rc" in
-      0) c_ok "retired the Rex reviewer for $who${pane:+ (pane $pane)}; native evidence and checkout kept" ;;
+      0) if [ "$(printf '%s' "$out" | jq -r '.status // ""' 2>/dev/null)" = reconciled ]; then
+           c_ok "reconciled the Rex reviewer for $who${pane:+ (pane $pane)}: its runtime had already ended; its row dropped, native evidence and checkout kept"
+         else c_ok "retired the Rex reviewer for $who${pane:+ (pane $pane)}; native evidence and checkout kept"; fi ;;
       4) : ;;
       3) c_warn "kept the reviewer for $who: ${reason:-protected} - \`cel gc\` retires it once it settles" ;;
       *) owner="$(cel_alias_norm "$(ws_product_of_repo "$1" "$2" 2>/dev/null || printf '%s' "$2")-orch")"

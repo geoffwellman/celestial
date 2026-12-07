@@ -798,12 +798,51 @@ _gc_retire_target_unknown() { # <reason>
   [ "$dry" != 0 ] || _gc_retire_note "$wsdir" "$repo" "$pr" "$pane" "$agent" unknown "$1"
 }
 
+# A REVIEWER WHOSE RUNTIME HAS ALREADY ENDED - a Rex server restart, a crash -
+# cannot be retired: there is nothing left to shut down, and the native proof
+# refuses it (runtime_generation_exited, or before that). Its registry row
+# would still refuse every relaunch for its PR ("not confirmed live"). It is
+# RECONCILED instead when all of these are facts, the last ones checked under
+# its receipt's lock: the retirement answered, naming no retirement proof of
+# ours; no launch for its alias is unresolved; its receipt is this row's
+# (name, pane, repo, PR, a Rex reviewer); the PID generation it records (pid
+# and start time) has exited; no retirement of that generation has begun; and
+# Rex says its terminal is gone (lib/rex.sh rex_pane_block_gone). Then the
+# row - only the row - goes (not on a dry run): the receipt, checkout, native
+# session and verdicts stay, and the PR can be reviewed again. 0 reconciled
+# (reconcilable on a dry run); 1 not provably ended, which keeps the
+# retirement's own answer; 2 provably ended but the registry was not updated.
+_gc_rex_reviewer_reconcile() { # <agent> <pane> <repo> <pr> <retirement-json> <dry 0|1>
+  local agent="$1" pane="$2" f fd pid start rc=1
+  [ -n "$agent" ] && [[ "$pane" == rex/?*/?* ]] || return 1
+  printf '%s' "$5" | jq -e 'type == "object" and (.status | IN("unknown", "protected")) and (has("proof") | not)' >/dev/null 2>&1 || return 1
+  f="$(_rex_file "$agent")"
+  [ -f "$f" ] && [ ! -L "$f" ] && [ ! -L "$f.lock" ] || return 1
+  exec {fd}>"$f.lock" || return 1
+  if flock -n "$fd" && [ ! -e "$f.pending" ] && [ ! -e "$f.pid" ] && [ ! -e "$f.replacing" ] \
+     && _rex_receipt_valid "$f" \
+     && jq -e --arg n "$agent" --arg p "$pane" --arg r "$3" --arg pr "$4" \
+          '.name == $n and .pane_id == $p and .backend == "rex" and .role == "reviewer" and .repo == $r and (.pr | tostring) == $pr' "$f" >/dev/null 2>&1 \
+     && ! _rex_live "$f"; then
+    IFS=$'\t' read -r pid start < <(jq -r '[(.pid | tostring), .pid_start] | @tsv' "$f")
+    if ! compgen -G "$(_rex_state)/retirements/$agent-$pid-$start-*.json" >/dev/null \
+       && rex_pane_block_gone "$pane" && ! _rex_live "$f"; then
+      rc=0
+      [ "$6" = 1 ] || reviewers_update --arg r "$3" --arg p "$4" --arg pane "$pane" \
+        'map(select(.repo != $r or (.pr|tostring) != $p or .pane != $pane))' >&2 || rc=2
+    fi
+  fi
+  exec {fd}>&-
+  return "$rc"
+}
+
 # THE ONE TARGETED RETIREMENT: `cel agent stop reviewer` and `cel pr
 # land` (after its merge) share it, with the same proof the GC sweep uses.
 # It never releases a checkout or native log. Prints the result JSON; returns
-# 0 retired (eligible on a dry run), 3 protected, 2 unknown, and 4 when this
-# PR has no Rex reviewer to retire - none at all, or a Herdr one, which keeps
-# its canonical GC path.
+# 0 retired (eligible on a dry run), or reconciled - a reviewer whose runtime
+# had already ended (_gc_rex_reviewer_reconcile) -, 3 protected, 2 unknown,
+# and 4 when this PR has no Rex reviewer to retire - none at all, or a Herdr
+# one, which keeps its canonical GC path.
 # An extra reviewer is targeted by its focus (and a QA agent by its focus and
 # kind `qa`); with none, the plain reviewer. A retired QA agent's preview is
 # stopped with it (lib/preview.sh preview_qa_stop).
@@ -834,6 +873,21 @@ reviewer_retire_target() { # <wsdir> <repo> <pr> <dry 0|1> [focus] [kind]
   result="$(rex_reviewer_retire "$repo" "$pr" "$pane" "$agent" "$dry" "$wsdir/repos/$repo")" || rc=$?
   status="$(printf '%s' "$result" | jq -er '.status | select(type == "string")' 2>/dev/null)" \
     || { _gc_retire_target_unknown 'invalid native retirement response'; return 2; }
+  # NOTHING LEFT TO RETIRE: a runtime that had already ended is reconciled,
+  # and the count of failed attempts ends with it.
+  if [ "$status" != retired ] && [ "$status" != eligible ]; then
+    local recon=0
+    _gc_rex_reviewer_reconcile "$agent" "$pane" "$repo" "$pr" "$result" "$dry" || recon=$?
+    case "$recon" in
+      0) [ "$dry" = 1 ] || _gc_retire_note "$wsdir" "$repo" "$pr" "$pane" "$agent" retired ""
+         jq -cn --arg s "$([ "$dry" = 1 ] && printf eligible || printf reconciled)" --arg f "$(_rex_file "$agent")" --arg pane "$pane" \
+           '{status:$s, reason:"runtime_already_ended", receipt:$f, pane:$pane}'
+         return 0 ;;
+      2) [ "$dry" = 1 ] || _gc_retire_note "$wsdir" "$repo" "$pr" "$pane" "$agent" unknown "runtime already ended; reviewer registry cleanup remains owed"
+         jq -cn --arg pane "$pane" '{status:"unknown", reason:"runtime already ended; reviewer registry cleanup remains owed", pane:$pane}'
+         return 2 ;;
+    esac
+  fi
   # The same count gc keeps (_gc_retire_note): land's attempt is its first.
   if [ "$dry" = 0 ]; then
     case "$rc:$status" in
@@ -892,6 +946,12 @@ cmd_reviewer_retire() { # repo#pr [--focus F | --qa F] [--workspace W] [--dry-ru
       *) die 'reviewer retirement: no unique recorded reviewer target' ;;
     esac
   fi
+  case "$(printf '%s' "$result" | jq -r '[.status, .reason] | join(" ")' 2>/dev/null)" in
+    'reconciled runtime_already_ended')
+      c_ok "reconciled: runtime already ended - the reviewer for $ref (pane $(printf '%s' "$result" | jq -r .pane)) had no runtime left to retire and its terminal is gone; its registry row was dropped, its receipt, checkout, native session and verdicts are kept, and cel agent start reviewer can start a fresh one" >&2 ;;
+    'eligible runtime_already_ended')
+      c_ok "would reconcile: runtime already ended - the reviewer for $ref (pane $(printf '%s' "$result" | jq -r .pane)) has no runtime left and its terminal is gone; only its registry row would go" >&2 ;;
+  esac
   printf '%s\n' "$result"
   return "$rc"
 }
