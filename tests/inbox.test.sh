@@ -611,16 +611,42 @@ test_inbox_count_all_workspaces_sums_every_mailbox() {
 }
 # A decision landing in one workspace must not wait for the operator to be on
 # that tab: core tails every mailbox at once.
+# The watch is this shell's own child (not double-forked), so it stays under
+# the suite and reads CEL_PROC_DIR: an empty process root says no agent is
+# above it, wherever the suite itself runs.
 test_inbox_watch_all_workspaces_sees_a_new_line_from_either() {
   _inbox_registry_fixture
-  local out; out="$(mktemp)"
-  ( CEL_INBOX_ME=monitor CEL_INBOX_NOTIFY=0 timeout 5 "$CEL_ROOT/bin/cel" inbox watch --for root --all-workspaces > "$out" 2>/dev/null & )
+  local out P pid got; out="$(mktemp)"; P="$(mktemp -d)"
+  CEL_PROC_DIR="$P" CEL_INBOX_ME=monitor CEL_INBOX_NOTIFY=0 timeout 5 "$CEL_ROOT/bin/cel" inbox watch --for root --all-workspaces > "$out" 2>/dev/null &
+  pid=$!
   sleep 1.5
   ( CEL_INBOX_ME=t _cel_inbox send root "late news" --workspace beta ) >/dev/null 2>&1
   sleep 2
-  assert_contains "$(cat "$out")" "late news"
-  assert_contains "$(cat "$out")" "[beta]"
-  rm -f "$out"; rm -rf "$CEL_INBOX_DIR" "$REG"
+  kill "$pid" 2>/dev/null || true; wait "$pid" 2>/dev/null || true
+  got="$(cat "$out")"
+  rm -f "$out"; rm -rf "$P" "$CEL_INBOX_DIR" "$REG"
+  assert_contains "$got" "late news" || return 1
+  assert_contains "$got" "[beta]"
+}
+
+# ...and the same watch under an agent's launch (a fixture proc root whose
+# ancestor is w1's) is refused: root's mailbox is not that agent's.
+test_inbox_watch_all_workspaces_under_an_agent_is_refused() {
+  _inbox_registry_fixture
+  local P out; P="$(mktemp -d)"
+  out="$(mkdir -p "$P/$BASHPID" "$P/4242"
+    printf '%s\0' CEL_ROLE=solo CEL_INBOX_ME=w1 > "$P/4242/environ"
+    printf '4242 (omp) S 1 1 1' > "$P/4242/stat"
+    printf '%s\0' HOME=/h > "$P/$BASHPID/environ"
+    printf '%s (bash) S 4242 1 1' "$BASHPID" > "$P/$BASHPID/stat"
+    # cel's parent must be this subshell (the fixture's $BASHPID), so no
+    # timeout(1) in between; a watchdog stops a watch that is not refused
+    CEL_PROC_DIR="$P" CEL_INBOX_ME=monitor CEL_INBOX_NOTIFY=0 "$CEL_ROOT/bin/cel" inbox watch --for root --all-workspaces 2>&1 &
+    c=$!; ( sleep 5; kill "$c" ) >/dev/null 2>&1 & w=$!
+    wait "$c"; rc=$?; kill "$w" 2>/dev/null; echo "rc=$rc")"
+  rm -rf "$P" "$CEL_INBOX_DIR" "$REG"
+  assert_contains "$out" "mailbox root is not this agent's (w1)" || return 1
+  assert_contains "$out" "rc=1"
 }
 
 # A decision or a blocker is the only mail worth interrupting a human for.
@@ -1346,13 +1372,16 @@ test_inbox_watch_all_workspaces_with_one_workspace_names_it() {
   _inbox_sandbox; export CEL_INBOX_DIR
   REG="$(mktemp -d)"; export CEL_REGISTRY="$REG/registry.yaml"
   mkdir -p "$REG/alpha"; printf 'workspaces:\n  alpha:\n    path: %s\n' "$REG/alpha" > "$CEL_REGISTRY"
-  local out; out="$(mktemp)"
-  ( CEL_INBOX_ME=monitor CEL_INBOX_NOTIFY=0 timeout 5 "$CEL_ROOT/bin/cel" inbox watch --for root --all-workspaces > "$out" 2>/dev/null & )
+  local out P pid got; out="$(mktemp)"; P="$(mktemp -d)"
+  CEL_PROC_DIR="$P" CEL_INBOX_ME=monitor CEL_INBOX_NOTIFY=0 timeout 5 "$CEL_ROOT/bin/cel" inbox watch --for root --all-workspaces > "$out" 2>/dev/null &
+  pid=$!
   sleep 1.5
   ( CEL_INBOX_ME=t _cel_inbox send root "solo" --workspace alpha ) >/dev/null 2>&1
   sleep 2
-  assert_contains "$(cat "$out")" "[alpha] INBOX"
-  rm -f "$out"; rm -rf "$CEL_INBOX_DIR" "$REG"
+  kill "$pid" 2>/dev/null || true; wait "$pid" 2>/dev/null || true
+  got="$(cat "$out")"
+  rm -f "$out"; rm -rf "$P" "$CEL_INBOX_DIR" "$REG"
+  assert_contains "$got" "[alpha] INBOX"
 }
 
 # A worker launched with CEL_INBOX_WS but standing outside every workspace
