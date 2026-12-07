@@ -78,31 +78,38 @@ test_inbox_count_is_the_recipients_backlog() {
 test_inbox_for_is_an_agents_own_mailbox_only() {
   _inbox_sandbox
   _cel_inbox send root "for root only" --workspace demo >/dev/null 2>&1
+  _cel_inbox send root "root's question" --kind decision --workspace demo >/dev/null 2>&1
   _cel_inbox send w1 "for w1" --workspace demo >/dev/null 2>&1
   local sub out
-  for sub in read count wait watch; do
-    out="$(CEL_ROLE=solo CEL_INBOX_ME=w1 timeout 10 "$CEL_ROOT/bin/cel" inbox "$sub" --for root --workspace demo 2>&1; echo "rc=$?")"
-    assert_contains "$out" "cel inbox $sub: --for root is not this agent's mailbox (w1)" || { rm -rf "$CEL_INBOX_DIR"; return 1; }
+  for sub in read count wait watch open "resolve --all"; do
+    # shellcheck disable=SC2086 # resolve --all is two words
+    out="$(CEL_ROLE=solo CEL_INBOX_ME=w1 timeout 10 "$CEL_ROOT/bin/cel" inbox $sub --for root --workspace demo 2>&1; echo "rc=$?")"
+    assert_contains "$out" "cel inbox ${sub% *}: mailbox root is not this agent's (w1)" || { rm -rf "$CEL_INBOX_DIR"; return 1; }
     assert_contains "$out" "rc=1" || { rm -rf "$CEL_INBOX_DIR"; return 1; }
   done
   out="$(CEL_ROLE=core timeout 10 "$CEL_ROOT/bin/cel" inbox read --for w1 --workspace demo 2>&1; echo "rc=$?")"
-  assert_contains "$out" "--for w1 is not this agent's mailbox (root)" || { rm -rf "$CEL_INBOX_DIR"; return 1; }
-  # nothing of root's was read: no cursor moved, its mail still waits
+  assert_contains "$out" "mailbox w1 is not this agent's (root)" || { rm -rf "$CEL_INBOX_DIR"; return 1; }
+  # an agent that unset CEL_ROLE still carries its launch's other marks
+  out="$(CEL_ROLE_FILE=/r.md CEL_INBOX_ME=w1 "$CEL_ROOT/bin/cel" inbox read --for root --workspace demo 2>&1; echo "rc=$?")"
+  assert_contains "$out" "mailbox root is not this agent's (w1)" || { rm -rf "$CEL_INBOX_DIR"; return 1; }
+  # nothing of root's was read or closed: no cursor moved, no resolution
   [ -z "$(find "$CEL_INBOX_DIR" -name '*.cursor')" ] || { echo "a refused read moved a cursor"; rm -rf "$CEL_INBOX_DIR"; return 1; }
+  ! grep -q '"resolution"' "$CEL_INBOX_DIR/demo.jsonl" || { echo "a refused resolve closed root's item"; rm -rf "$CEL_INBOX_DIR"; return 1; }
   # its own, however it is spelled; core's root
   assert_contains "$(CEL_ROLE=solo CEL_INBOX_ME=w1 _cel_inbox read --for W1 --workspace demo 2>/dev/null)" "for w1" || { rm -rf "$CEL_INBOX_DIR"; return 1; }
-  assert_eq "$(CEL_ROLE=core _cel_inbox count --for root --workspace demo 2>/dev/null)" 1 || { rm -rf "$CEL_INBOX_DIR"; return 1; }
-  # the LAUNCH says who it is: a shell that exports another mailbox and drops
-  # its role is still the agent its launch made (a fixture proc root)
+  assert_eq "$(CEL_ROLE=core _cel_inbox count --for root --workspace demo 2>/dev/null)" 2 || { rm -rf "$CEL_INBOX_DIR"; return 1; }
+  # the LAUNCH says who it is, --for or not: a shell (or a script) that
+  # exports root's mailbox and drops its role is still the agent its launch
+  # made (a fixture proc root)
   local P; P="$(mktemp -d)"
   out="$(mkdir -p "$P/$BASHPID" "$P/4242"
     printf '%s\0' CEL_ROLE=solo CEL_INBOX_ME=w1 > "$P/4242/environ"
     printf '4242 (omp) S 1 1 1' > "$P/4242/stat"
     printf '%s\0' HOME=/h > "$P/$BASHPID/environ"
     printf '%s (bash) S 4242 1 1' "$BASHPID" > "$P/$BASHPID/stat"
-    CEL_PROC_DIR="$P" CEL_INBOX_ME=root "$CEL_ROOT/bin/cel" inbox read --for root --workspace demo 2>&1; echo "rc=$?")"
+    CEL_PROC_DIR="$P" CEL_INBOX_ME=root "$CEL_ROOT/bin/cel" inbox read --workspace demo 2>&1; echo "rc=$?")"
   rm -rf "$P"
-  assert_contains "$out" "--for root is not this agent's mailbox (w1)" || { rm -rf "$CEL_INBOX_DIR"; return 1; }
+  assert_contains "$out" "mailbox root is not this agent's (w1)" || { rm -rf "$CEL_INBOX_DIR"; return 1; }
   # a person's own shell reads for anyone, as before
   assert_contains "$(_cel_inbox read --for root --workspace demo)" "for root only" || { rm -rf "$CEL_INBOX_DIR"; return 1; }
   rm -rf "$CEL_INBOX_DIR"

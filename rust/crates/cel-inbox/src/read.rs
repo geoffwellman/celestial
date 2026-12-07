@@ -32,7 +32,8 @@ pub fn read(ctx: &Ctx, args: &[String]) -> i32 {
     }
     if who.is_empty() {
         who = ctx.me().to_string();
-    } else if let Some(e) = ctx.for_refused("read", &who) {
+    }
+    if let Some(e) = ctx.for_refused("read", &who) {
         return crate::die(&e);
     }
     if every {
@@ -267,7 +268,8 @@ pub fn count(ctx: &Ctx, args: &[String]) -> i32 {
     }
     if who.is_empty() {
         who = ctx.me().to_string();
-    } else if let Some(e) = ctx.for_refused("count", &who) {
+    }
+    if let Some(e) = ctx.for_refused("count", &who) {
         return crate::die(&e);
     }
     let report = |state: &str, ws: Value, n: usize, items: Vec<Value>| {

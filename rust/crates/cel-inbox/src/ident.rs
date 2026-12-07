@@ -362,25 +362,34 @@ impl Ctx {
         list.split_whitespace().map(str::to_string).collect()
     }
 
-    /// AN AGENT READS ITS OWN MAIL. `read --for` someone else moves their
-    /// cursor (their mail is gone before they see it), `watch` prints it,
-    /// `wait` holds their one waiter's lock and `count` reports their
-    /// backlog. So `--for` another mailbox is a person's (their own shell,
-    /// with no agent launch above it) or a service's, never an agent's: the
-    /// refusal, as `cel inbox <sub>: ...`, when it is one. An agent is a
-    /// process whose CEL_ROLE says so, or one below a launch whose
-    /// environment (fixed at its exec) carries one, as lib/identity.sh
-    /// `cel_agent_role` decides, so `env -u CEL_ROLE` changes nothing; its
-    /// mailbox is that launch's CEL_INBOX_ME, which a later export does not
-    /// move, else [`Ctx::me`]. Inside a sandbox every process is the
-    /// launcher's agent. Core is no exception: root, the one mailbox it
-    /// reads, is its own. A best effort, as every same-user rule is; the
+    /// AN AGENT READS ITS OWN MAIL. `read` for someone else moves their
+    /// cursor (their mail is gone before they see it), `watch` and `open`
+    /// print it, `wait` holds their one waiter's lock, `count` reports their
+    /// backlog and `resolve --all` closes their items. So the mailbox a
+    /// command reads - `--for`, or with none the reader derived from
+    /// CEL_INBOX_ME and the cwd ([`Ctx::me`]) - is a person's or a service's
+    /// choice, never an agent's: an agent's is its launch's, and anything
+    /// else is refused, as `cel inbox <sub>: ...`. An agent is a process
+    /// whose own environment carries CEL_ROLE or CEL_ROLE_FILE, or one with
+    /// an ancestor whose environment - fixed at its exec - carries a launch
+    /// marker (those, or CEL_INBOX_ME: `cel agent start` sets them), so
+    /// unsetting CEL_ROLE alone, or `env -u CEL_ROLE`, changes nothing.
+    /// (CEL_INBOX_ME in this process's own environment is how a person
+    /// names the reader they are, so it alone is no mark here.) Its mailbox
+    /// is the CEL_INBOX_ME of the nearest ancestor carrying CEL_ROLE (its
+    /// launch), which a later export or `CEL_INBOX_ME=root` in a script
+    /// does not move, else [`Ctx::me`].
+    /// Inside a sandbox every process is the launcher's agent. Core is no
+    /// exception: root, the one mailbox it reads, is its own.
+    /// THE LIMIT: a process that sheds every marker and detaches from its
+    /// launch (a double fork, systemd-run) looks like a person - the
+    /// same-user boundary docs/inbox.md states. A best effort; the
     /// guard refuses the spellings too (lib/guard.sh `_guard_inbox_for`).
     pub fn for_refused(&self, sub: &str, who: &str) -> Option<String> {
         let own = self.agent_mailbox()?;
         (who != own).then(|| {
             format!(
-                "cel inbox {sub}: --for {who} is not this agent's mailbox ({own}) - an agent reads only its own mail, and reading another's moves their cursor before they see it. Drop --for, or ask {who} with cel inbox send {who} \"<what you need>\""
+                "cel inbox {sub}: mailbox {who} is not this agent's ({own}) - an agent reads only its own mail, and reading another's moves their cursor before they see it. Drop --for and leave CEL_INBOX_ME as your launch set it, or ask {who} with cel inbox send {who} \"<what you need>\""
             )
         })
     }
@@ -391,8 +400,8 @@ impl Ctx {
         if self.sandbox.is_some() {
             return Some(self.me().to_string());
         }
-        let launch = launch_environ();
-        if env("CEL_ROLE").is_none() && launch.is_none() {
+        let (launch, marked) = launch_scan();
+        if !marked && !OWN_MARKERS.iter().any(|k| env(k).is_some()) {
             return None;
         }
         let own = launch
@@ -410,40 +419,57 @@ impl Default for Ctx {
     }
 }
 
-/// The environment of this process's agent launch: the nearest ancestor,
-/// from the parent up, whose environment carries CEL_ROLE. Under this
-/// checkout's suite the ancestry is the developer's (an agent, often), so
-/// there only a fixture proc root (CEL_PROC_DIR) is walked, as
-/// lib/identity.sh does.
-fn launch_environ() -> Option<Vec<u8>> {
+/// What `cel agent start` puts in every agent's launch environment; any of
+/// them on an ancestor marks an agent.
+const LAUNCH_MARKERS: &[&str] = &["CEL_ROLE", "CEL_INBOX_ME", "CEL_ROLE_FILE"];
+/// The ones that mark this process itself.
+const OWN_MARKERS: &[&str] = &["CEL_ROLE", "CEL_ROLE_FILE"];
+
+/// This process's ancestry: the environment of its agent launch (the
+/// nearest ancestor, from the parent up, carrying CEL_ROLE), and whether
+/// any ancestor carries a launch marker. Under this checkout's suite the
+/// ancestry is the developer's (an agent, often), so there only a fixture
+/// proc root (CEL_PROC_DIR) is walked, as lib/identity.sh does.
+fn launch_scan() -> (Option<Vec<u8>>, bool) {
     let start = std::os::unix::process::parent_id();
     if under_suite() {
-        return launch_in(Path::new(&env("CEL_PROC_DIR")?), start);
+        return match env("CEL_PROC_DIR") {
+            Some(r) => launch_in(Path::new(&r), start),
+            None => (None, false),
+        };
     }
     launch_in(Path::new("/proc"), start)
 }
 
-/// Walks `<root>/<pid>` upward from `start`, at most 64 steps, for the
-/// first environment holding a non-empty CEL_ROLE.
-fn launch_in(root: &Path, start: u32) -> Option<Vec<u8>> {
-    let mut pid = start;
+/// Walks `<root>/<pid>` upward from `start`, at most 64 steps.
+fn launch_in(root: &Path, start: u32) -> (Option<Vec<u8>>, bool) {
+    let (mut pid, mut marked) = (start, false);
     for _ in 0..64 {
         if pid <= 1 {
-            return None;
+            break;
         }
         let dir = root.join(pid.to_string());
         if let Ok(e) = std::fs::read(dir.join("environ")) {
             if environ_value(&e, "CEL_ROLE").is_some() {
-                return Some(e);
+                return (Some(e), true);
             }
+            marked |= LAUNCH_MARKERS
+                .iter()
+                .any(|k| environ_value(&e, k).is_some());
         }
-        let stat = std::fs::read_to_string(dir.join("stat")).ok()?;
-        pid = stat
-            .rfind(')')
-            .and_then(|i| stat[i + 1..].split_whitespace().nth(1))
-            .and_then(|p| p.parse().ok())?;
+        let Some(next) = std::fs::read_to_string(dir.join("stat"))
+            .ok()
+            .and_then(|s| {
+                s.rfind(')')
+                    .and_then(|i| s[i + 1..].split_whitespace().nth(1))
+                    .and_then(|p| p.parse().ok())
+            })
+        else {
+            break;
+        };
+        pid = next;
     }
-    None
+    (None, marked)
 }
 
 /// `NAME`'s non-empty value in a NUL-separated environment.
@@ -567,7 +593,7 @@ mod tests {
         entry(40, 1, "HOME=/h CEL_ROLE=solo CEL_INBOX_ME=Widget-Orch");
         entry(50, 40, "HOME=/h CEL_ROLE= CEL_INBOX_ME=root");
         entry(60, 50, "HOME=/h");
-        let e = launch_in(&t, 60).expect("a launch above");
+        let e = launch_in(&t, 60).0.expect("a launch above");
         assert_eq!(
             environ_value(&e, "CEL_INBOX_ME").as_deref(),
             Some("Widget-Orch")
@@ -575,7 +601,11 @@ mod tests {
         assert_eq!(environ_value(&e, "CEL_ROLE").as_deref(), Some("solo"));
         assert_eq!(environ_value(&e, "CEL_INBOX"), None);
         entry(70, 1, "HOME=/h CEL_ROLE=");
-        assert!(launch_in(&t, 70).is_none());
+        assert_eq!(launch_in(&t, 70), (None, false));
+        // a marker with no launch above: an agent that shed its role
+        entry(80, 1, "HOME=/h CEL_ROLE_FILE=/r.md");
+        entry(90, 80, "HOME=/h");
+        assert_eq!(launch_in(&t, 90), (None, true));
         let _ = std::fs::remove_dir_all(&t);
     }
 }

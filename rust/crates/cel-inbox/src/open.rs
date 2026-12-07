@@ -32,6 +32,9 @@ pub fn open(ctx: &Ctx, args: &[String]) -> i32 {
     if who.is_empty() {
         who = ctx.me().to_string();
     }
+    if let Some(e) = ctx.for_refused("open", &who) {
+        return die(&e);
+    }
     let j = if json { "1" } else { "0" };
     // RANKED is lib/triage.sh's question (a decision model scores the
     // unread); it stays bash and is reached through a bridge.
@@ -319,6 +322,9 @@ fn resolve_all(ctx: &Ctx, args: &[String]) -> i32 {
     let ws = ctx.ws(ws);
     if who.is_empty() {
         who = ctx.me().to_string();
+    }
+    if let Some(e) = ctx.for_refused("resolve", &who) {
+        return die(&e);
     }
     if by.is_empty() {
         by = ctx.me().to_string();

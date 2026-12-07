@@ -697,7 +697,7 @@ test_sandbox_agent_inbox_answers_as_the_host_does_byte_for_byte() {
   # An agent reads its own mail only, inside as on the host.
   rc=0; mine="$(CEL_INBOX_DIR="$T/sandbox-inbox" CEL_OUTBOX_DIR="$T/outbox" CEL_INBOX_WS=demo CEL_INBOX_ME=w1 "$agent" inbox read --for boss 2>&1)" || rc=$?
   assert_eq "$rc" 1 || return 1
-  assert_contains "$mine" "--for boss is not this agent's mailbox (w1)" || return 1
+  assert_contains "$mine" "mailbox boss is not this agent's (w1)" || return 1
   assert_eq "$("$agent" version --json | jq -r '.program + " " + (.mailbox_protocol | tostring)')" "cel-agent 1" || return 1
   rm -rf "$T"
 }

@@ -511,7 +511,7 @@ test_an_agent_reads_only_its_own_mailbox() {
              "bash -c 'cel inbox read --for root'" 'env -u CEL_ROLE cel inbox read --for root' \
              'setsid -f cel inbox read --for root' 'nohup cel inbox read --for root &' 'cd /tmp && cel inbox read --for root' \
              "python3 -c 'import subprocess; subprocess.run([\"cel\", \"inbox\", \"read\", \"--for\", \"root\"])'" \
-             'cel inbox read --for'; do
+             'cel inbox open --for root --json' 'cel inbox resolve --all --matching ship --for root' 'cel inbox read --for'; do
       case "$(CEL_ROLE='' CEL_INBOX_ME=w1 guard_classify "$role" "$c")" in "deny an agent reads only its own mailbox"*) ;; *) echo "$role allowed: $c"; return 1;; esac
     done
     # a value the guard cannot read is refused (here by the environment rule first)
@@ -524,7 +524,7 @@ test_an_agent_reads_only_its_own_mailbox() {
   done
   for c in 'cel inbox read --for W1' 'cel inbox read' 'cel inbox count --for w1 --json' 'cel inbox wait --for "$CEL_INBOX_ME" --check' \
            'cel inbox read --for w1; cel decide list' "cel inbox send root 'run cel inbox read --for root'" \
-           'cel inbox open --for root' 'cel here inbox'; do
+           'cel inbox open' 'cel inbox open --for w1' 'cel inbox resolve 123' 'cel here inbox'; do
     case "$(CEL_ROLE='' CEL_INBOX_ME=w1 guard_classify solo "$c")" in "deny an agent reads only"*) echo "refused: $c"; return 1;; esac
   done
   case "$(CEL_ROLE=core CEL_INBOX_ME='' guard_classify core 'cel inbox watch --all-workspaces --for root')" in "deny an agent reads only"*) echo "core refused its own"; return 1;; esac

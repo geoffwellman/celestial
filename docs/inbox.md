@@ -72,6 +72,23 @@ are the code's. Below `triage.min_confidence` (0.6) a message keeps its kind's
 default rank, so an unreachable model degrades to the old ordering rather than
 losing messages.
 
+## An agent reads only its own mail
+
+Reading moves a mailbox's cursor, so mail one agent reads for another is gone
+before its owner sees it. An agent's `cel inbox read`, `count`, `watch`,
+`wait`, `open` and `resolve --all` act only on the mailbox its launch named
+(`CEL_INBOX_ME` as `cel agent start` set it; root for core). Naming another,
+with `--for` or by exporting a different `CEL_INBOX_ME`, is refused. An agent is
+a process carrying a launch marker (`CEL_ROLE`, `CEL_ROLE_FILE`) itself, or
+below an ancestor whose environment carries one or `CEL_INBOX_ME`, so
+unsetting one variable changes nothing. A person's own shell keeps `--for`
+anyone, and the guard refuses the agent's spellings however they are wrapped.
+
+This is a best effort against a deliberately detached process, the same
+same-user boundary as the rest of the guard: an agent that sheds every
+marker and detaches from its launch (a double fork, `systemd-run`) looks like
+a person.
+
 ## The command is Rust
 
 `cel inbox` runs in the Rust `cel` ([runtime.md](runtime.md)); its output and

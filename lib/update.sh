@@ -699,7 +699,7 @@ _update_components() {
 # THE AGENTS' SAFETY SETTINGS: what a runtime's own config must say for the
 # guard to hold - codex's `disabled_tools` for REA's tools that run a program
 # (codex has no guard hook: npm_tools_codex_policy) and Claude's PreToolUse
-# guard entry with its matcher (link_claude_prefs). They are settings files,
+# guard entry with its matcher (link_claude_guard, which writes that entry and nothing else). They are settings files,
 # not agents: nothing is installed, updated or restarted. So every update
 # converges them - with --skip-agents, which skips the components above, and
 # when the plane did not move, which skips the re-link.
@@ -707,7 +707,7 @@ _update_safety_settings() {
   local rc=0
   c_hd "Agent safety settings"
   npm_tools_codex_policy || rc=1
-  link_claude_prefs || rc=1
+  link_claude_guard || rc=1
   return "$rc"
 }
 

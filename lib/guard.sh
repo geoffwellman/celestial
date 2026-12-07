@@ -1267,7 +1267,7 @@ _guard_inbox_for() { # <role> <commands> -> 0 and deny <reason> when refused
   [ "$1" != other ] || [ -n "${CEL_ROLE:-}" ] || return 1
   local own="${CEL_INBOX_ME:-}" seg flat i v
   local -a w
-  local re=' cel +inbox +(read|count|wait|watch) (.*)$' strip='[],[()]' mine='its own (no CEL_INBOX_ME names it)'
+  local re=' cel +inbox +(read|count|wait|watch|open|resolve) (.*)$' strip='[],[()]' mine='its own (no CEL_INBOX_ME names it)'
   if [ -z "$own" ] && { [ "$1" = core ] || [ "${CEL_ROLE:-}" = core ]; }; then own=root; fi
   _guard_alias_norm "$own"; own="$_GAN"
   while IFS= read -r seg || [ -n "$seg" ]; do
@@ -1284,7 +1284,7 @@ _guard_inbox_for() { # <role> <commands> -> 0 and deny <reason> when refused
         *) continue ;;
       esac
       _guard_inbox_own "$v" "$own" && continue
-      printf 'deny an agent reads only its own mailbox: cel inbox read|count|wait|watch --for %s is not %s - reading it moves its cursor, so its mail is gone before it sees it. Drop --for, and reach %s with cel inbox send %s "<what you need>"' \
+      printf 'deny an agent reads only its own mailbox: cel inbox read|count|wait|watch|open|resolve --for %s is not %s - reading it moves its cursor, so its mail is gone before it sees it. Drop --for, and reach %s with cel inbox send %s "<what you need>"' \
         "${v:-<unreadable>}" "${own:-$mine}" "${v:-them}" "${v:-<who>}"
       return 0
     done

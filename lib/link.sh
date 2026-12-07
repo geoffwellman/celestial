@@ -180,40 +180,21 @@ link_herdr_layouts() {
 # Box-wide Claude Code preferences the plane asserts everywhere. Objects are
 # deep-merged; the plane's UserPromptSubmit hook is appended once, preserving
 # the user's handlers. Its script path is resolved here so Claude need not
-# inherit CEL_ROOT in unrelated sessions. Claude's guard
-# (tools/hooks/orchestrator-guard.sh) is one PreToolUse entry naming the
-# INSTALLED plane (installed_plane_root, lib/agy.sh), never a worktree or
-# review checkout: with no installed plane, or one without the script, it is
-# skipped with a warning and any existing entry is left alone. Every other
-# PreToolUse hook (the user's, moshi's, Orca's, another project's guard)
-# stays as it is; only a hook of exactly the shape this writes - our matcher
-# (or the one before it), command `bash <path>/tools/hooks/orchestrator-guard.sh`
-# and nothing else - naming another path is replaced. The matcher is the
-# native shell, edit and write tools plus REA's MCP tools (mcp__rea__<tool>),
-# whose calls that run a program the guard judges as a shell line. Codex has
-# no hook API, so it has no guard.
+# inherit CEL_ROOT in unrelated sessions. The guard entry is link_claude_guard's.
 link_claude_prefs() {
   local prefs="$CEL_ROOT/tools/claude/settings-prefs.json"
   local settings="$HOME/.claude/settings.json"
   if [ -f "$prefs" ]; then
     mkdir -p "$HOME/.claude"
     [ -f "$settings" ] || echo '{}' > "$settings"
-    local hook_command guard_command="" groot merged
+    local hook_command merged
     printf -v hook_command 'bash %q' "$CEL_ROOT/tools/hooks/inbox-drain.sh"
-    if groot="$(installed_plane_root)" && [ -f "$groot/tools/hooks/orchestrator-guard.sh" ]; then
-      printf -v guard_command 'bash %q' "$groot/tools/hooks/orchestrator-guard.sh"
-    else
-      c_warn "claude guard: no installed plane with tools/hooks/orchestrator-guard.sh (the cel on PATH, not a worktree) - guard entry not registered; cel update from the installed plane"
-    fi
-    merged="$(jq -S --arg hook_command "$hook_command" --arg guard_command "$guard_command" --slurpfile p "$prefs" '
+    merged="$(jq -S --arg hook_command "$hook_command" --slurpfile p "$prefs" '
       def append_unique:
         reduce .[] as $item
           ([]; if any(.[]; . == $item) then . else . + [$item] end);
       . as $current
       | ($p[0] | .hooks.UserPromptSubmit[0].hooks[0].command = $hook_command) as $plane
-      | {matcher: "^(Bash|Edit|Write|MultiEdit|NotebookEdit|mcp__rea__.*)$",
-         hooks: [{type: "command", command: $guard_command, timeout: 10}]} as $guard
-      | [$guard.matcher, "Bash|Edit|Write|MultiEdit|NotebookEdit"] as $ours
       | ($current * $plane)
       # An entry an older install wrote with the placeholder unresolved runs a
       # command that does not exist on every prompt; the plane wrote it, so it
@@ -223,22 +204,6 @@ link_claude_prefs() {
               | map(.hooks = [(.hooks // [])[] | select(((.command // "") | test("^__CEL_[A-Z_]+__$")) | not)])
               | map(select((.hooks | length) > 0)) +
             ($plane.hooks.UserPromptSubmit // [])) | append_unique)
-      # The guard entry, once, unless there is no installed plane to name
-      # (then PreToolUse is left exactly as it was). A stale hook is one of
-      # exactly our shape in an entry with our matcher (or the one before
-      # it); it is dropped from its entry and an entry left empty goes.
-      # ONE-TIME REORDER: when a stale
-      # guard shared an entry with a user hook, that user hook keeps its
-      # entry and place, and the new guard entry is appended at the end -
-      # after that, a re-run moves nothing.
-      | if $guard_command == "" then . else
-        .hooks.PreToolUse =
-          (($current.hooks.PreToolUse // [])
-            | map(if . == $guard or (.matcher | IN($ours[]) | not) then . else
-                .hooks = [(.hooks // [])[] | select(((.command // "") | test("^bash (\u0027[^\u0027]*/tools/hooks/orchestrator-guard\\.sh\u0027|([^\\s\\\\\u0027]|\\\\.)+/tools/hooks/orchestrator-guard\\.sh)$")) | not)] end)
-            | map(select((.hooks | length) > 0))
-            | if any(.[]; . == $guard) then . else . + [$guard] end)
-        end
     ' "$settings")" || return 1
     if [ "$merged" != "$(jq -S . "$settings")" ]; then
       printf '%s\n' "$merged" > "$settings"
@@ -246,7 +211,60 @@ link_claude_prefs() {
     else
       c_ok "claude settings already carry the plane prefs"
     fi
+    link_claude_guard || return 1
   fi
+  link_claude_extras
+}
+
+# CLAUDE'S GUARD HOOK, AND NOTHING ELSE: one PreToolUse entry naming the
+# INSTALLED plane's tools/hooks/orchestrator-guard.sh (installed_plane_root,
+# lib/agy.sh), never a worktree or review checkout - with no installed plane,
+# or one without the script, it is skipped with a warning and any existing
+# entry is left alone. Every other key and hook in ~/.claude/settings.json
+# stays as it is, in its order; only a hook of exactly the shape this writes
+# - our matcher (or the one before it), command `bash <path>/tools/hooks/
+# orchestrator-guard.sh` and nothing else - naming another path is replaced,
+# and a file that already carries the entry is not written. The matcher is
+# the native shell, edit and write tools plus REA's MCP tools
+# (mcp__rea__<tool>), whose calls that run a program the guard judges as a
+# shell line. Codex has no hook API, so it has no guard. `cel update` runs
+# this on every update, --skip-agents included (_update_safety_settings).
+link_claude_guard() {
+  local settings="$HOME/.claude/settings.json" guard_command groot merged
+  if ! groot="$(installed_plane_root)" || [ ! -f "$groot/tools/hooks/orchestrator-guard.sh" ]; then
+    c_warn "claude guard: no installed plane with tools/hooks/orchestrator-guard.sh (the cel on PATH, not a worktree) - guard entry not registered; cel update from the installed plane"
+    return 0
+  fi
+  printf -v guard_command 'bash %q' "$groot/tools/hooks/orchestrator-guard.sh"
+  mkdir -p "$HOME/.claude"
+  [ -f "$settings" ] || echo '{}' > "$settings"
+  merged="$(jq --arg guard_command "$guard_command" '
+      {matcher: "^(Bash|Edit|Write|MultiEdit|NotebookEdit|mcp__rea__.*)$",
+       hooks: [{type: "command", command: $guard_command, timeout: 10}]} as $guard
+      | [$guard.matcher, "Bash|Edit|Write|MultiEdit|NotebookEdit"] as $ours
+      # A stale hook is one of exactly our shape in an entry with our matcher
+      # (or the one before it); it is dropped from its entry and an entry
+      # left empty goes. ONE-TIME REORDER: when a stale guard shared an entry
+      # with a user hook, that user hook keeps its entry and place, and the
+      # new guard entry is appended at the end - after that, a re-run moves
+      # nothing.
+      | .hooks.PreToolUse =
+          ((.hooks.PreToolUse // [])
+            | map(if . == $guard or (.matcher | IN($ours[]) | not) then . else
+                .hooks = [(.hooks // [])[] | select(((.command // "") | test("^bash (\u0027[^\u0027]*/tools/hooks/orchestrator-guard\\.sh\u0027|([^\\s\\\\\u0027]|\\\\.)+/tools/hooks/orchestrator-guard\\.sh)$")) | not)] end)
+            | map(select((.hooks | length) > 0))
+            | if any(.[]; . == $guard) then . else . + [$guard] end)
+  ' "$settings")" || return 1
+  if [ "$merged" != "$(jq . "$settings")" ]; then
+    printf '%s\n' "$merged" > "$settings"
+    c_ok "claude guard hook registered in $settings"
+  else
+    c_ok "claude guard hook already registered"
+  fi
+}
+
+# The claude-hud config and the in-agent /cel-* commands, as links into the plane.
+link_claude_extras() {
   local hud="$CEL_ROOT/tools/claude/claude-hud.json"
   if [ -f "$hud" ]; then
     mkdir -p "$HOME/.claude/plugins/claude-hud"
