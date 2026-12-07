@@ -29,11 +29,21 @@ fn sigterm_releases_the_tick_claim() {
         include_str!("../../../../lib/bridge.sh"),
     )
     .unwrap();
+    // the first step still a bash function, found in STEPS so a port of it
+    // does not leave this test waiting on a step that no longer runs in bash;
+    // run alone (`--step`), so no native step before it asks the empty libs
+    let (step, f) = cel_steward::STEPS
+        .iter()
+        .find_map(|s| match s.kind {
+            cel_steward::Kind::Bridge { f, .. } => Some((s.name, f)),
+            cel_steward::Kind::Native(_) => None,
+        })
+        .expect("a bridged step");
     let blk = t.join("sigblk");
     std::fs::write(
         t.join("lib/steward.sh"),
         format!(
-            "_steward_yaml_warm() {{ grep SigBlk /proc/self/status > {}; sleep 30; }}\n",
+            "{f}() {{ grep SigBlk /proc/self/status > {}; sleep 30; }}\n",
             blk.display()
         ),
     )
@@ -44,7 +54,7 @@ fn sigterm_releases_the_tick_claim() {
     let lock = t.join("tick.lock");
     let path = format!("{}:/usr/bin:/bin", t.join("bin").display());
     let mut c = Command::new(env!("CARGO_BIN_EXE_cel"))
-        .args(["steward", "--no-gc"])
+        .args(["steward", "--step", step])
         .env("CEL_ROOT", &t)
         .env("CEL_STEWARD_LOCK", &lock)
         .env("PATH", path)

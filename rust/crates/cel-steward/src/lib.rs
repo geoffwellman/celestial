@@ -102,6 +102,17 @@ pub enum Native {
     ServeSweep,
     PreviewSweep,
     BuildDaemons,
+    YamlWarm,
+    Box,
+    Sample,
+    ClearDeadPanes,
+    RootUnread,
+    AfkSweep,
+    UpdateCheck,
+    Subscriptions,
+    UsagePace,
+    SessionsNoteRoster,
+    FleetCacheWarm,
 }
 
 #[derive(Clone, Copy, Debug)]
@@ -119,7 +130,7 @@ pub(crate) const REUSE: &[(&str, &str)] =
 /// The libraries the bridge shell sources: lib/steward.sh, and what the
 /// native steps ask that it sourced only inside the bash steps they replaced.
 pub const LIBS: &[&str] = &[
-    "steward", "solo", "decide", "quota", "profiles", "version", "preview",
+    "steward", "solo", "decide", "quota", "profiles", "version", "preview", "afk",
 ];
 
 const fn b(name: &'static str, f: &'static str) -> Step {
@@ -128,17 +139,6 @@ const fn b(name: &'static str, f: &'static str) -> Step {
         kind: Kind::Bridge {
             f,
             agents: false,
-            env: &[],
-        },
-        gate: Gate::Always,
-    }
-}
-const fn ba(name: &'static str, f: &'static str) -> Step {
-    Step {
-        name,
-        kind: Kind::Bridge {
-            f,
-            agents: true,
             env: &[],
         },
         gate: Gate::Always,
@@ -157,7 +157,7 @@ const fn gated(s: Step, gate: Gate) -> Step {
 
 /// The tick, in order.
 pub const STEPS: &[Step] = &[
-    b("yaml_warm", "_steward_yaml_warm"),
+    n("yaml_warm", Native::YamlWarm),
     // FIRST: a Rex server that restarted took its agents with it, and every
     // sweep below would read their absence as the truth. Then, at most every
     // 30 minutes, the managed rex upgrade (skipped while any Rex agent is busy).
@@ -171,9 +171,9 @@ pub const STEPS: &[Step] = &[
     b("lane_duplicates", "_steward_lane_duplicates"),
     n("reap_window", Native::ReapWindow),
     gated(n("gc", Native::Gc), Gate::Gc),
-    gated(b("box", "_steward_box"), Gate::Gc),
+    gated(n("box", Native::Box), Gate::Gc),
     n("agent_list", Native::AgentList),
-    ba("sample", "_steward_sample"),
+    n("sample", Native::Sample),
     // one listing of our open PRs per repo for the whole tick: the review
     // sweep reads it first, the solo sweep reuses it; and one read of the open
     // owner decisions, whose linked PRs no sweep nudges
@@ -192,10 +192,10 @@ pub const STEPS: &[Step] = &[
     // outdated - the lead is told; nothing is retired
     b("team_sweep", "_steward_team_sweep"),
     // An item naming a pane that no longer exists cannot be acted on by anyone.
-    b("clear_dead_panes", "_steward_clear_dead_panes"),
+    n("clear_dead_panes", Native::ClearDeadPanes),
     // And the mailbox itself: unread escalations with nobody alive to read them.
-    b("root_unread", "_steward_root_unread"),
-    b("afk_sweep", "_steward_afk_sweep"),
+    n("root_unread", Native::RootUnread),
+    n("afk_sweep", Native::AfkSweep),
     // blocked agents are the human's queue - named every tick, no dedup
     n("blocked_agents", Native::BlockedAgents),
     // STALE ACTIONABLE MAIL GETS A RATE-LIMITED INBOX REMINDER.
@@ -214,7 +214,7 @@ pub const STEPS: &[Step] = &[
     b("pipeline_runs", "_steward_pipeline_runs"),
     // Once a day: is the plane itself behind its latest release?
     gated(
-        b("update_check", "_steward_update_check"),
+        n("update_check", Native::UpdateCheck),
         Gate::Due("86400", "cel-update-check"),
     ),
     // The Linear board's trigger state, at most every 15 minutes.
@@ -230,9 +230,9 @@ pub const STEPS: &[Step] = &[
         Gate::Every(Some(("CEL_STEWARD_RUNNERS_SECS", "600"))),
     ),
     n("quota", Native::Quota),
-    b("subscriptions", "_steward_subscriptions"),
+    n("subscriptions", Native::Subscriptions),
     n("orch_pool", Native::OrchPool),
-    b("usage_pace", "_steward_usage_pace"),
+    n("usage_pace", Native::UsagePace),
     // Before the server sweeps: a box at 5% available is why the next thing
     // in this tick fails to start.
     n("memory", Native::Memory),
@@ -248,7 +248,7 @@ pub const STEPS: &[Step] = &[
     n("orphan_servers", Native::OrphanServers),
     n("orchestrators", Native::Orchestrators),
     n("inbox_hooks", Native::InboxHooks),
-    ba("sessions_note_roster", "run_sessions_note_roster"),
+    n("sessions_note_roster", Native::SessionsNoteRoster),
     // HYGIENE THAT NEED NOT BE FIVE MINUTES FRESH: launch lines older than
     // the installed build, previews of PRs that closed, long-lived servers
     // nobody ledgered. Each reports a change once.
@@ -263,7 +263,7 @@ pub const STEPS: &[Step] = &[
         Gate::Every(None),
     ),
     n("build_daemons", Native::BuildDaemons),
-    b("fleet_cache_warm", "_steward_fleet_cache_warm"),
+    n("fleet_cache_warm", Native::FleetCacheWarm),
 ];
 
 /// The steward's state file (`_STEWARD_STATE`): CEL_STEWARD_STATE, else
@@ -469,6 +469,8 @@ impl Tick {
                         | Native::Orchestrators
                         | Native::MemRestart
                         | Native::OrphanServers
+                        | Native::Sample
+                        | Native::SessionsNoteRoster
                 )
         );
         if roster {
@@ -622,6 +624,17 @@ impl Tick {
             Kind::Native(Native::ServeSweep) => steps::servers::serve_sweep(self),
             Kind::Native(Native::PreviewSweep) => steps::servers::preview_sweep(self),
             Kind::Native(Native::BuildDaemons) => steps::procs::build_daemons(self),
+            Kind::Native(Native::YamlWarm) => steps::small::yaml_warm(self),
+            Kind::Native(Native::Box) => steps::small::box_sweep(self),
+            Kind::Native(Native::Sample) => steps::small::sample(self),
+            Kind::Native(Native::ClearDeadPanes) => steps::mailbox::clear_dead_panes(self),
+            Kind::Native(Native::RootUnread) => steps::mailbox::root_unread(self),
+            Kind::Native(Native::AfkSweep) => steps::mailbox::afk_sweep(self),
+            Kind::Native(Native::UpdateCheck) => steps::small::update_check(self),
+            Kind::Native(Native::Subscriptions) => steps::subs::subscriptions(self),
+            Kind::Native(Native::UsagePace) => steps::subs::usage_pace(self),
+            Kind::Native(Native::SessionsNoteRoster) => steps::small::sessions_note_roster(self),
+            Kind::Native(Native::FleetCacheWarm) => steps::small::fleet_cache_warm(self),
             Kind::Native(Native::ReapWindow) => End::Ok,
         }
     }

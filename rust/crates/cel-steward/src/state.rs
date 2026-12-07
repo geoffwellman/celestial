@@ -295,6 +295,25 @@ impl State {
         .map(drop)
     }
 
+    /// `_steward_state_add <key> <n>`: the record's value plus n, as one
+    /// record at the end (awk's `%.0f`).
+    pub fn add(&self, key: &str, n: i64) -> bool {
+        self.edit(Box::new(move |lines| {
+            let mut t = 0.0;
+            let mut out = Vec::with_capacity(lines.len() + 1);
+            for l in lines {
+                if key_of(l) == key {
+                    t = num(fields(l).nth(1).unwrap_or(""));
+                } else {
+                    out.push(l.to_string());
+                }
+            }
+            out.push(format!("{key} {:.0}", t + n as f64));
+            Some(out)
+        }))
+        .unwrap_or(false)
+    }
+
     /// The last record of `key`, its fields after the key (awk `$1 == k {
     /// r = $2 " " $3 ... }` read back by `read -r a b c`); empty when there
     /// is none or the file cannot be read.

@@ -30,7 +30,36 @@ pub use ident::pwd;
 // "Under this checkout's own suite": the one test, for every test seam.
 pub use ident::under_suite;
 pub use mail::corrupt_report;
+pub use mail::jq_cmp;
 pub use open::{resolve_id, Refused};
+
+/// For the steward: `inbox_unread_json <ws> <who> 2>/dev/null` - the unread
+/// records, None when the mailbox does not parse (nothing said about it).
+pub fn unread_quiet(ws: &str, who: &str) -> Option<Vec<cel_format::json::Value>> {
+    match mail::unread_rows(&Ctx::new(), ws, who) {
+        None => Some(Vec::new()),
+        Some((_, Some(_))) => None,
+        Some((rows, None)) => Some(rows),
+    }
+}
+
+/// For the steward: `cel inbox open --for <who> --workspace <ws> --json
+/// 2>/dev/null` - the open items, each with its count and last_ts; nothing
+/// for a mailbox that does not parse, or a read this process may not make.
+pub fn open_quiet(ws: &str, who: &str) -> Vec<cel_format::json::Value> {
+    let ctx = Ctx::new();
+    let who = alias_norm(who);
+    if ctx.for_refused("open", &who).is_some() {
+        return Vec::new();
+    }
+    match cel_format::mailbox::load(
+        &cel_format::mailbox::mailbox_path(&ctx.dir, &ctx.ws(ws)),
+        false,
+    ) {
+        Ok(Some(s)) if s.corrupt.is_none() => open::open_items(&s, &who),
+        _ => Vec::new(),
+    }
+}
 
 const USAGE: &str = include_str!("usage.txt");
 

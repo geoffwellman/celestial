@@ -13,6 +13,7 @@ use cel_proc::bridge::Reply;
 
 pub(crate) mod hooks;
 pub(crate) mod mail_sweep;
+pub(crate) mod mailbox;
 pub(crate) mod mem_restart;
 pub(crate) mod memory;
 pub(crate) mod orch;
@@ -23,6 +24,8 @@ pub(crate) mod review;
 pub(crate) mod rex;
 pub(crate) mod runners;
 pub(crate) mod servers;
+pub(crate) mod small;
+pub(crate) mod subs;
 pub(crate) mod unledgered;
 
 /// A step's early end: the bridge died (the tick ends with its status).
