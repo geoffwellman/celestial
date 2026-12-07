@@ -429,24 +429,34 @@ test_agents_get_no_pty_wrapped_answer_and_no_decide_internals() {
 }
 
 # THE BRIDGE'S TEST FILE IS NOT ITS STATE. tests/decide-bridge.test.sh keeps
-# its own bridge folder under a temporary XDG_DATA_HOME, so a reviewer (the
-# #440 review was refused `for t in decide decide-bridge guard; do ... bash
-# tests/$t.test.sh; done`) and every other agent runs and reads it; the
-# host's bridge folder stays refused to them all, however a line names it.
+# its own bridge folder under a temporary XDG_DATA_HOME, so a reviewer and
+# every other agent runs it (bash, tests/run.sh) and reads it (a viewer) even
+# on a line that names the data folder. Only that allow-list: a loop over the
+# bridge's name (the #440 review's `for t in decide decide-bridge guard; do
+# ... bash tests/$t.test.sh; done`), its output run, a lone &, an indirect
+# expansion, cd or ln stay refused, and the host's folder to every agent.
 test_agents_run_the_bridge_test_but_not_the_host_bridge_state() {
-  local b=decide-bridge d=/home/u/.local/state/cel/reviews/celestial-pr-440 role c v
+  local b=decide-bridge d=/home/u/.local/state/cel/reviews/celestial-pr-440 s='~/.local/share/cel' role c v
   local -a runs=(
-    "cd $d && for t in decide $b guard; do echo \"== \$t\"; bash tests/\$t.test.sh 2>&1 | tail -6; done"
-    "for t in '$b' decide; do bash tests/run.sh \${t}.test.sh; done" "bash tests/$b.test.sh"
-    "bash $d/tests/$b.test.sh" "XDG_DATA_HOME=/tmp/x bash tests/$b.test.sh" "grep -n XDG_DATA_HOME tests/$b.test.sh"
+    "bash tests/$b.test.sh" "bash $d/tests/$b.test.sh" "XDG_DATA_HOME=/tmp/x bash tests/$b.test.sh"
+    "grep -n XDG_DATA_HOME tests/$b.test.sh" "bash tests/run.sh $b.test.sh 2>&1 | grep -n XDG_DATA_HOME"
+    "bash tests/run.sh --no-lock tests/$b.test.sh 2>&1 | tail -20" "sed -n 1,40p tests/$b.test.sh | grep XDG_DATA_HOME"
     "git diff origin/main...HEAD -- tests/$b.test.sh | head -80")
   local -a state=(
-    "cat ~/.local/share/cel/$b/token" "cd ~/.local/share/cel && cat $b/token" "cat \"\$XDG_DATA_HOME/cel/$b\"/url"
-    "cat ~/.local/share/cel/$b.test.sh/../$b/token"
+    "cat $s/$b/token" "cd $s && cat $b/token" "cat \"\$XDG_DATA_HOME/cel/$b\"/url" "cat $s/$b.test.sh/../$b/token"
+    "cd $d && for t in decide $b guard; do echo \"== \$t\"; bash tests/\$t.test.sh 2>&1 | tail -6; done"
     "for t in $b; do bash tests/\$t.test.sh; cat ~/x/\$t/token; done"
-    "for t in $b; do echo \$(cat ~/x/\$t/token); done" "for t in $b; do echo ~/x/\$t/token | xargs cat; done"
-    "for t in $b; do d=\$t; bash tests/\$t.test.sh; done"
-    "for t in $b; do bash tests/\$t.test.sh; done; cat ~/.local/share/cel/$b/token")
+    # its output run
+    "for t in $b; do echo cat $s/\$t/token; done | sh" "for t in $b; do echo $s/\$t/token; done | xargs cat"
+    "for t in $b; do echo cat $s/\$t/token; done > /tmp/s; sh /tmp/s" "for t in $b; do echo cat \$t/token; done | (cd $s; sh)"
+    "grep XDG_DATA_HOME tests/$b.test.sh | sh"
+    # a lone &, an indirect or positional expansion
+    "for t in $b; do echo \$t&cat $s/\$t/token; done" "bash tests/$b.test.sh & cat \"\$XDG_DATA_HOME/cel/de\"cide-bridge/token"
+    "for t in $b; do n=t; cat $s/\${!n}/token; done" "cat tests/$b.test.sh; f=\$_; cat \$XDG_DATA_HOME/cel/\${f:6:13}/token"
+    "t=tests/$b.test.sh; cat \$XDG_DATA_HOME/cel/\${t:6:13}/token"
+    # a link named for the test file
+    "ln -s \"\$XDG_DATA_HOME/cel/de\"\"cide-bridge\" tests/$b.test.sh; cd tests/$b.test.sh; cat token"
+    "cd tests/$b.test.sh && cat token" "cat tests/$b.test.sh/token")
   for role in reviewer core solo orchestrator; do
     for c in "${runs[@]}"; do
       if [ "$role" = reviewer ]; then v="$(CEL_ROLE=reviewer _GUARD_CWD="$d" guard_classify other "$c")"
