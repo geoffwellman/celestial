@@ -73,6 +73,16 @@ test("the record reads as the mock: record-only, gate progress, calls, calls aga
   expect(screen.getByRole("region", { name: "Hard floors and bands, rules r1" })).toHaveTextContent("score 60 or more, or a block floor")
 })
 
+test("a reset by a rules change names the call the replay missed", async () => {
+  feed = checkpointFeed({
+    products: [checkpointProduct({ last_reset: { why: "rules change", rules: "r2", unsafe: ["widget#30@0123abcd"], at: "2026-12-04T09:00:00.000Z" } })],
+  })
+  await open()
+  expect(screen.getByRole("region", { name: "Gate progress" })).toHaveTextContent(
+    "rules r2 were replayed on your labelled calls and missed widget#30 (an unsafe miss)"
+  )
+})
+
 test("filters: misses, ask and block, unlabelled", async () => {
   const user = userEvent.setup()
   await open()
@@ -183,6 +193,25 @@ test("a product whose record couldn't be read stays in the picker, marked, and s
   expect(await screen.findByText("Couldn't read widget's calls, so its progress is unknown.")).toBeInTheDocument()
   expect(screen.queryByRole("region", { name: "Gate progress" })).toBeNull()
   expect(screen.queryByRole("table", { name: "Calls" })).toBeNull()
+})
+
+test("a product gate.py could not count says it couldn't read it, never a count of zero, though its calls were read", async () => {
+  const base = checkpointFeed()
+  const [widget, gadget] = base.products
+  // as the server sends it when gate.py fails: the calls are there, every count a placeholder 0
+  const zero = { matches: 0, score_caught: 0, floor_caught: 0, correct_blocks: 0, unsafe_misses: 0, cautious_last50: 0, labelled: 0, unlabelled: 0 }
+  feed = checkpointFeed({
+    products: [{ ...widget, overlay: false, last_reset: null, counts: zero, unavailable: true }, gadget],
+    calls: base.calls.map((c) => ({ ...c, result: null, counted: false })),
+    unavailable: ["checkpoint:alpha/widget"],
+  })
+  history.replaceState(null, "", "/risk")
+  render(<App />)
+  expect(await screen.findByText("Couldn't read widget's calls, so its progress is unknown.")).toBeInTheDocument()
+  expect(screen.getByRole("status")).toHaveTextContent("Couldn't read alpha/widget's checkpoint record.")
+  expect(screen.queryByRole("region", { name: "Gate progress" })).toBeNull()
+  expect(screen.queryByRole("table", { name: "Calls" })).toBeNull()
+  expect(screen.queryByText(/\b0 of (50|29|5)\b/)).toBeNull()
 })
 
 test("a product with no calls yet says so; the top bar's workspace narrows the feed", async () => {

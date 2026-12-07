@@ -1,13 +1,12 @@
 #!/usr/bin/env python3
 """The risk checkpoint's labels: what happened to each call, the daily card
-that asks the owner to confirm it, his answer read back as labels, and the
-counts the gate uses. Pure: lib/checkpoint.sh reads the forge, git and the
-mailbox and writes the record; this only computes.
+that asks the owner to confirm it, and his answer read back as labels. Pure:
+lib/checkpoint.sh reads the forge, git and the mailbox and writes the record;
+this only computes. The counts the labels give the gate are gate.py's.
 
   labels.py outcome < input.json  -> the outcome a call's PR came to
   labels.py card    < input.json  -> the decision card's fields
   labels.py answer  < input.json  -> the labels an answer gives
-  labels.py counts  < input.json  -> the labelled set and the gate's counts
 
 OUTCOME (factory plan 3.5): landed as it was -> land; changes asked for after
 the call, or a later head landed -> ask; closed, or a revert of its merge
@@ -22,8 +21,6 @@ import sys
 from datetime import datetime, timedelta, timezone
 
 REVERT_DAYS = 14
-WINDOW_DAYS = 90
-LAST_N = 50
 LABELS = ("land", "ask", "block")
 
 
@@ -209,69 +206,10 @@ def answer(inp):
             "unclear": sorted(set(unclear), key=[c["id"] for c in calls].index), "unknown": unknown}
 
 
-def _result(call, label):
-    if call == label:
-        return "match"
-    if call == "land":
-        return "unsafe"
-    if label == "land":
-        return "cautious"
-    return "other"
-
-
-def counts(inp):
-    now = _t(inp.get("now")) or datetime.now(timezone.utc)
-    since = now - timedelta(days=WINDOW_DAYS)
-    calls, outcomes, labels = {}, {}, {}
-    for r in inp["records"]:
-        k = r.get("kind")
-        if k == "call":
-            calls.setdefault(r["id"], r)
-        elif k == "outcome":
-            outcomes[r["id"]] = r
-        elif k == "label" and r.get("label") in LABELS:
-            labels[r["id"]] = r
-    rows = []
-    for c in sorted(calls.values(), key=lambda c: c.get("at") or ""):
-        at = _t(c.get("at"))
-        if not at or at < since:
-            continue
-        o, lab = outcomes.get(c["id"]) or {}, labels.get(c["id"])
-        row = {"id": c["id"], "repo": c["repo"], "pr": c["pr"], "head": c["head"], "at": c["at"],
-               "call": c.get("call"), "score": c.get("score"),
-               "floors": [f.get("case") for f in c.get("floors") or []],
-               "outcome": o.get("outcome"), "happened": o.get("happened"),
-               "label": None, "by": None, "via": None, "labelled_at": None, "result": None, "class": None}
-        if lab:
-            row.update(label=lab["label"], by=lab.get("by"), via=lab.get("via"), labelled_at=lab.get("at"),
-                       result=_result(row["call"], lab["label"]))
-            if lab["label"] != "land":
-                row["class"] = "floor-caught" if row["floors"] else "score-decided"
-        rows.append(row)
-    done = [r for r in rows if r["label"]]
-    last = done[-LAST_N:]
-    caught = [r for r in done if r["class"] and r["call"] != "land"]
-    return {
-        "window_days": WINDOW_DAYS,
-        "calls": len(rows),
-        "labelled": len(done),
-        "unlabelled": len(rows) - len(done),
-        "matches": sum(r["result"] == "match" for r in done),
-        "cautious_misses": sum(r["result"] == "cautious" for r in done),
-        "cautious_misses_last_50": sum(r["result"] == "cautious" for r in last),
-        "unsafe_misses": sum(r["result"] == "unsafe" for r in done),
-        "other_misses": sum(r["result"] == "other" for r in done),
-        "score_decided_caught": sum(r["class"] == "score-decided" for r in caught),
-        "floor_caught": sum(r["class"] == "floor-caught" for r in caught),
-        "correct_blocks": sum(r["call"] == "block" and r["label"] == "block" for r in done),
-        "rows": rows,
-    }
-
-
 def main(argv):
-    ops = {"outcome": outcome, "card": card, "answer": answer, "counts": counts}
+    ops = {"outcome": outcome, "card": card, "answer": answer}
     if len(argv) != 2 or argv[1] not in ops:
-        sys.stderr.write("usage: labels.py outcome|card|answer|counts < input.json\n")
+        sys.stderr.write("usage: labels.py outcome|card|answer < input.json\n")
         return 2
     json.dump(ops[argv[1]](json.load(sys.stdin)), sys.stdout, separators=(",", ":"))
     sys.stdout.write("\n")

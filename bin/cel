@@ -273,8 +273,16 @@ cel - the celestial plane
                                 and points (docs/checkpoint.md)
   cel checkpoint labels [--product p]
                                 the owner's labels on the calls (a daily card
-                                per product) and the counts the gate uses:
-                                matches, cautious misses, unlabelled
+                                per product): matches and misses, unlabelled
+  cel checkpoint gate [--product p]
+                                the gate's numbers since the last reset:
+                                matches, risky PRs caught, correct blocks,
+                                misses, overlay; floors not fired in 90 days
+  cel checkpoint replay [--product p] [--dry-run]
+                                after a rules change, remake every labelled
+                                call under the new rules: the counts carry
+                                over, or reset on an unsafe miss (the steward
+                                also does this on its next labelling step)
   cel pipeline validate [<product> | <file.yaml>]... [--json]
                                 check a product's pipeline file
                                 (.cel/pipelines/<product>.yaml; no argument:

@@ -256,9 +256,11 @@ function Gate({ p }: { p: ProductRecord }) {
           </MeterTrack>
         </Meter>
         <p className="meta">
-          {p.last_reset
-            ? `Last reset ${day(p.last_reset.at)}: it called ${p.last_reset.call} on ${p.last_reset.repo}#${p.last_reset.pr}, you said ${p.last_reset.label} (an unsafe miss).`
-            : "No unsafe miss in the last 90 days, so no reset."}
+          {!p.last_reset
+            ? "No unsafe miss in the last 90 days, so no reset."
+            : p.last_reset.why === "rules change"
+              ? `Last reset ${day(p.last_reset.at)}: rules ${p.last_reset.rules} were replayed on your labelled calls and missed ${p.last_reset.unsafe.map((id) => id.split("@")[0]).join(", ")} (an unsafe miss).`
+              : `Last reset ${day(p.last_reset.at)}: it called ${p.last_reset.call} on ${p.last_reset.repo}#${p.last_reset.pr}, you said ${p.last_reset.label} (an unsafe miss).`}
         </p>
       </div>
       <div className="panel ck-card">

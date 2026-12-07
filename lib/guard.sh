@@ -1452,8 +1452,9 @@ _guard_ws_cel_target() { # <folder> <word> <dirs, tab-separated> -> 0 when the w
 }
 
 # THE RISK CHECKPOINT'S RECORD IS WRITTEN BY ITS OWN WRITERS ONLY (lib/
-# checkpoint.sh): `cel pr land`'s record step, `cel checkpoint record` and the
-# steward's labelling step (outcomes, cards and the owner's labels).
+# checkpoint.sh): `cel pr land`'s record step, `cel checkpoint record`, `cel
+# checkpoint replay` and the steward's labelling step (outcomes, cards, the
+# owner's labels and replays).
 # <ws>/.cel/checkpoint/ - the calls the checkpoint learns from, append-only
 # and keyed by head - is refused to every agent's edit tools and to a shell
 # command that writes there (a redirect into it, or a file-changing command
@@ -1463,7 +1464,7 @@ _guard_ws_cel_target() { # <folder> <word> <dirs, tab-separated> -> 0 when the w
 # .cel/checkpoint/ (its rules, judged from the base branch) is a repo file
 # like any other. Best-effort, like every same-user rule here.
 _guard_checkpoint_path() { _guard_ws_cel_path checkpoint "$1"; }
-_GUARD_CHECKPOINT_DENY='deny the risk checkpoint'"'"'s calls and labels (<ws>/.cel/checkpoint/) are written only by cel pr land, cel checkpoint record and the steward'"'"'s labelling step - read them with cel checkpoint show|list|labels'
+_GUARD_CHECKPOINT_DENY='deny the risk checkpoint'"'"'s calls and labels (<ws>/.cel/checkpoint/) are written only by cel pr land, cel checkpoint record|replay and the steward'"'"'s labelling step - read them with cel checkpoint show|list|labels|gate'
 _guard_checkpoint_target() { _guard_ws_cel_target checkpoint "$@"; }
 _guard_checkpoint_write() { # <command> -> 0 when a piece writes to the record folder
   [[ "$1" == *checkpoint* || "$1" == *'*'* || "$1" == *'?'* || "$1" == *'['* ]] || return 1

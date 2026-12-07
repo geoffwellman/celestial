@@ -254,7 +254,7 @@ export const checkpointProduct = (over: Partial<ProductRecord> = {}): ProductRec
   mode: "record",
   overlay: true,
   last_call: "2026-12-05T10:00:00.000Z",
-  last_reset: { id: `widget#29@${head("a")}`, repo: "widget", pr: 29, call: "land", label: "ask", at: "2026-12-01T10:00:00.000Z" },
+  last_reset: { why: "unsafe miss", id: `widget#29@${head("a")}`, repo: "widget", pr: 29, call: "land", label: "ask", at: "2026-12-01T10:00:00.000Z" },
   counts: { matches: 2, score_caught: 0, floor_caught: 1, correct_blocks: 1, unsafe_misses: 1, cautious_last50: 1, labelled: 4, unlabelled: 1 },
   table: { land: { land: 1, ask: 1, block: 0 }, ask: { land: 1, ask: 0, block: 0 }, block: { land: 0, ask: 0, block: 1 } },
   gate: { matches: 50, score_caught: 29, correct_blocks: 5, cautious_limit: 5, met: false },

@@ -209,6 +209,19 @@ test_dash_app_checkpoint_feed_reads_calls_labels_and_the_gate() {
   assert_eq "$(j -c '.products[] | select(.name == "widget") | .table')" '{"land":{"land":1,"ask":1,"block":0},"ask":{"land":1,"ask":1,"block":0},"block":{"land":0,"ask":0,"block":1}}'
   assert_eq "$(j -c '.products[] | select(.name == "widget") | [.last_reset.pr, .last_reset.label, .gate.met, .rules, .overlay]')" '[1,"ask",false,"r1",true]'
   assert_eq "$(j '.calls[] | select(.pr == 4) | .decided')" "floor"
+  # THE SAME NUMBERS AS `cel checkpoint gate`: the feed counts nothing itself.
+  # A replay under new rules that found an unsafe miss resets every count;
+  # the screen's numbers are still exactly gate.py's on the same record.
+  _da_gate() { python3 "$CEL_ROOT/tools/checkpoint/gate.py" gate "$f" | jq -c '.[0] | .gate as $g | {matches: $g.matches,
+    score_caught: $g.score_decided_caught, floor_caught: $g.floor_caught, correct_blocks: $g.correct_blocks,
+    unsafe_misses: .window.unsafe_misses, cautious_last50: $g.cautious_misses_last_50, labelled, unlabelled}'; }
+  assert_eq "$(j -c '.products[] | select(.name == "widget") | .counts')" "$(_da_gate)"
+  jq -nc --arg at "$(date -u -d '-12 hours' +%Y-%m-%dT%H:%M:%SZ)" --arg h "$(h 3)" \
+    '{kind: "replay", id: "replay:r2@\($at)", at: $at, rules: "r2", from: ["r1"], replayed: 5, changed: 1,
+      unsafe: ["widget#3@\($h)"], new_unsafe: ["widget#3@\($h)"], unreplayable: [], reset: true, result: "reset", calls: []}' >> "$f"
+  out="$(curl -sf -m 20 "http://127.0.0.1:$DASH_PORT/api/v2/checkpoint?ws=alpha")"
+  assert_eq "$(j -c '.products[] | select(.name == "widget") | [.last_reset.why, .last_reset.rules, .counts.matches, .counts.correct_blocks, .counts.labelled]')" '["rules change","r2",0,0,5]'
+  assert_eq "$(j -c '.products[] | select(.name == "widget") | .counts')" "$(_da_gate)"
   assert_eq "$(curl -s -m 20 -o /dev/null -w '%{http_code}' "http://127.0.0.1:$DASH_PORT/api/v2/checkpoint?ws=nope")" "400"
   _da_down
 }
