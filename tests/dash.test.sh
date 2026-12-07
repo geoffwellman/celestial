@@ -41,7 +41,9 @@ EOF
   chmod +x "$T/bin/herdr" "$T/bin/gh"
   mkdir -p "$T/root/bin" "$T/root/tools"
   cp -r "$CEL_ROOT/tools/dash" "$T/root/tools/dash"
-  cp "$CEL_ROOT/tools/http-security.mjs" "$T/root/tools/http-security.mjs"
+  cp "$CEL_ROOT/tools/http-security.mjs" "$CEL_ROOT/tools/under-suite.mjs" "$T/root/tools/"
+  # the suite seam (port 0) is honoured under this checkout's own tests/run.sh
+  ln -s "$CEL_ROOT/tests" "$T/root/tests"
   cp "$T/bin/cel" "$T/root/bin/cel"
   CEL_ROOT="$T/root" CEL_INBOX_DIR="$T/inbox" _dash_launch "$T/dash.log" \
     "{\"name\":\"alpha\",\"wsdir\":\"$T/ws\",\"host\":\"127.0.0.1\",\"port\":0,\"repos\":[],\"services\":[]}" \
@@ -204,7 +206,9 @@ EOF
   printf 'name: beta\ndash: {port: 7771}\n' >"$T/beta/workspace.yaml"
   mkdir -p "$T/root/bin" "$T/root/tools"
   cp -r "$CEL_ROOT/tools/dash" "$T/root/tools/dash"
-  cp "$CEL_ROOT/tools/http-security.mjs" "$T/root/tools/http-security.mjs"
+  cp "$CEL_ROOT/tools/http-security.mjs" "$CEL_ROOT/tools/under-suite.mjs" "$T/root/tools/"
+  # the suite seam (port 0) is honoured under this checkout's own tests/run.sh
+  ln -s "$CEL_ROOT/tests" "$T/root/tests"
   cp "$T/bin/cel" "$T/root/bin/cel"
   CEL_ROOT="$T/root" CEL_INBOX_DIR="$T/inbox" _dash_launch "$T/dash.log" \
     "{\"name\":\"$me\",\"wsdir\":\"$T/$me\",\"host\":\"127.0.0.1\",\"port\":0,\"repos\":[],\"services\":[]}" \

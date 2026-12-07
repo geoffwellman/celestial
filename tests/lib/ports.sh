@@ -23,6 +23,11 @@
 # lock lives on a file descriptor of the shell that took it.
 #
 #   port_reserve <var>       sets <var> to the port
+#
+# A box whose ephemeral range starts under 10000 leaves no safe block below
+# it (the well-known and service ports live there): port_reserve refuses,
+# naming the range, rather than pick a low port. PORT_RANGE_FILE (default the
+# kernel's ip_local_port_range) is where it reads the range.
 
 port_listen() {
   local log="$1" line; shift
@@ -56,7 +61,12 @@ port_wait() {
 PORT_RESERVE_SPAN=4000
 port_reserve() {
   local _pr_var="$1" _pr_lo _pr_hi _pr_dir _pr_p _pr_fd _pr_i
-  read -r _pr_lo _pr_hi </proc/sys/net/ipv4/ip_local_port_range 2>/dev/null || _pr_lo=32768
+  local _pr_range="${PORT_RANGE_FILE:-/proc/sys/net/ipv4/ip_local_port_range}"
+  read -r _pr_lo _pr_hi <"$_pr_range" 2>/dev/null || _pr_lo=32768
+  if ! [[ "$_pr_lo" =~ ^[0-9]+$ ]] || [ "$_pr_lo" -lt 10000 ]; then
+    echo "port_reserve: the ephemeral port range starts at ${_pr_lo:-?} ($_pr_range), under 10000 - no safe block below it; refusing to pick a low port" >&2
+    return 1
+  fi
   _pr_dir="${TMPDIR:-/tmp}/cel-test-ports"
   mkdir -p "$_pr_dir" 2>/dev/null
   for _pr_i in $(seq 1 500); do

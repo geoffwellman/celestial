@@ -15,10 +15,17 @@ import { join, normalize, extname } from 'node:path';
 import { execFile } from 'node:child_process';
 import { randomBytes } from 'node:crypto';
 import { controlSecurity, internalError } from '../http-security.mjs';
+import { underSuite } from '../under-suite.mjs';
 import { TOKEN_RE, bundleFor, copyBundle, regular } from './bundle.mjs';
 
 const ROOT = process.env.CEL_PAGES_ROOT;
 const PORT = Number(process.env.CEL_PAGES_PORT || 7780);
+// Port 0 binds whatever the kernel hands out - a test seam, honoured only under
+// this checkout's own suite (under-suite.mjs); anywhere else it is refused.
+if (PORT === 0 && !underSuite()) {
+  console.error('cel pages: CEL_PAGES_PORT=0 is a test seam, refused outside the test suite - set a real port');
+  process.exit(2);
+}
 const HOST = process.env.CEL_PAGES_HOST || '127.0.0.1';
 // Feedback, chrome and promote exist only on the private tier.
 const FEEDBACK = process.env.CEL_PAGES_FEEDBACK === '1';

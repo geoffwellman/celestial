@@ -20,6 +20,7 @@ import { homedir } from 'node:os';
 import { fileURLToPath } from 'node:url';
 
 import { controlSecurity, internalError } from '../http-security.mjs';
+import { underSuite } from '../under-suite.mjs';
 import { createV2 } from './v2.mjs';
 import { store } from './store.mjs';
 import { createCached } from './cached.mjs';
@@ -41,14 +42,17 @@ const wsParam = (req) => new URL(req.url || '/', 'http://x').searchParams.get('w
 const CEL_ROOT = process.env.CEL_ROOT || join(dirname(fileURLToPath(import.meta.url)), '..', '..');
 const FX_DIR = process.env.CEL_EFFECTS_DIR || join(process.env.XDG_DATA_HOME || join(homedir(), '.local/share'), 'cel/vendor/canvasui');
 const WORKTREES = join(homedir(), '.herdr', 'worktrees');
-// Port 0 (a test's dashboard) binds whatever the kernel hands out; the Host and
-// Origin checks are built for that port once it is known, before any request.
+// Port 0 binds whatever the kernel hands out - a test seam, honoured only under
+// this checkout's own suite (under-suite.mjs); anywhere else 0 is unset, 7770,
+// as it always was. The Host and Origin checks are then built for the real
+// port once it is known, before any request.
 const secure = (port) => controlSecurity({
   host: cfg.host || '127.0.0.1', port,
   trustedOrigins: process.env.CEL_DASH_TRUSTED_ORIGINS,
   csrfToken: process.env.CEL_DASH_CSRF_TOKEN,
 });
-let security = cfg.port === 0 ? null : secure(cfg.port ?? 7770);
+const ANY_PORT = cfg.port === 0 && underSuite();
+let security = ANY_PORT ? null : secure(cfg.port || 7770);
 // files the classic page loads by name; anything else under / is not served
 const STATIC_FILES = new Set(['/decisions.js', '/decisions.css', '/v2.js', '/v2.css']);
 // THE APP (tools/dash/app): the factory screens on UI SDK. Vite builds it into
@@ -961,8 +965,8 @@ server.on('upgrade', async (req, socket, head) => {
   socket.on('error', () => up.destroy());
 });
 
-server.listen(cfg.port ?? 7770, cfg.host || '127.0.0.1', () => {
+server.listen(ANY_PORT ? 0 : cfg.port || 7770, cfg.host || '127.0.0.1', () => {
   const a = server.address();
-  if (cfg.port === 0) { cfg.port = a.port; security = secure(a.port); }
+  if (ANY_PORT) { cfg.port = a.port; security = secure(a.port); }
   console.log(`cel dash: ${WORKSPACES.map((w) => w.name).join(', ')} on http://${a.address}:${a.port}`);
 });
