@@ -144,9 +144,11 @@ export function Talk({ ws }: { ws: string }) {
     setLines(next)
   }
 
+  // what the page has heard goes with every call: the server records an
+  // answer by voice only once it hears him say yes after the read-back
   const relay = async (calls: ToolCall[]): Promise<ToolResponse[]> => {
     const g = grant.current
-    const r = g ? await post<{ responses: ToolResponse[]; drafts: Draft[] }>("tool", { session: g.session, calls }) : null
+    const r = g ? await post<{ responses: ToolResponse[]; drafts: Draft[] }>("tool", { session: g.session, calls, transcript: heard.current }) : null
     if (!r || !r.ok) return calls.map((c) => ({ id: c.id, name: c.name, response: { error: r ? r.line : "This talk has ended." } }))
     setDrafts(r.value.drafts)
     return r.value.responses
@@ -229,7 +231,7 @@ export function Talk({ ws }: { ws: string }) {
       <header className="screen-head">
         <h1 tabIndex={-1}>Talk</h1>
         <p>
-          Talk an idea through with a product's lead by voice. The voice reads that product's backlog, plan and spec pages and open pull requests, and drafts items; it never changes the backlog. When you end, the transcript and the drafts go to the product's lead, which turns them into proposed items, ranks them and replies here.
+          Talk an idea through with a product's lead by voice. The voice reads that product's backlog, plan and spec pages and open pull requests, and drafts items; it never changes the backlog. It reads your open decision cards and records your answer once it has read the card and your option back and you say yes (never a decide-first card), says what is in flight, and sends your note to the lead or the builder. When you end, the transcript and the drafts go to the product's lead, which turns them into proposed items, ranks them and replies here.
         </p>
       </header>
       <div className="toolbar">

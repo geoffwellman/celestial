@@ -326,12 +326,16 @@ _decide_in_bridge_unit() {
 # ask under a notice's title makes it a question. And `todo`, `action` and
 # `link` (cel decide todo): a to-do and a question never share a title while
 # open (_decide_ask_write refuses), so a re-ask keeps what it is.
+# `decide_first` (cel decide ask --decide-first) is kept as `urgent` is: a
+# re-ask that leaves it out does not clear it - the safe way round, since a
+# decide-first card is never answered by voice.
 _DECIDE_CARD_KEYS='.key == "happened" or .key == "choice" or .key == "if_ignored" or .key == "group_key" or .key == "routine" or .key == "notice" or .key == "todo" or .key == "action" or .key == "link"'
 _DECIDE_LATEST_JQ='def _latest($all): .id as $i
   | ([$all[] | select(.kind == "update" and .ref == $i and has("title"))] | last) as $u
   | (if $u then del(.happened, .choice, .if_ignored, .group_key, .routine, .notice, .todo, .action, .link) + ($u | {title, options, recommended, context, blocks})
       + ($u | with_entries(select('"$_DECIDE_CARD_KEYS"')))
-      + (if ($u | has("prs")) then {prs: $u.prs} else {} end) + (if $u.urgent == true then {urgent: true} else {} end) + {updated: $u.ts} else . end);'
+      + (if ($u | has("prs")) then {prs: $u.prs} else {} end) + (if $u.urgent == true then {urgent: true} else {} end)
+      + (if $u.decide_first == true then {decide_first: true} else {} end) + {updated: $u.ts} else . end);'
 
 # What an option says under its label, everywhere it is shown (list, the
 # Focus Flow card): what picking it does, then its tradeoff - the tradeoff
@@ -427,13 +431,18 @@ _decide_usage() {
 cel decide - the owner's one queue of decisions, across every workspace
 
   cel decide ask --title <one line> [--option <label>::<tradeoff>]... [--recommend <n>]
-                 --context <what/why, options, recommendation, if unanswered> [--blocks <what waits on it>] [--urgent] [--workspace w]
+                 --context <what/why, options, recommendation, if unanswered> [--blocks <what waits on it>] [--urgent] [--decide-first] [--workspace w]
                  [--happened <text>] [--choice <one line>] [--effect <n>::<text>]... [--if-ignored <text>] [--group-key <key>]
                  [--supersedes <id>] [--pr <repo>#<num>]... [--topic product|qa|design|release|merge|owner]
       file a question for the owner; prints its id. The asker is who you are
       (cel inbox whoami), never a flag. Re-asking the same title updates the
       open record instead of adding a second one. --urgent is for live risk,
       money, or work that is blocked now: the dashboard sorts it first.
+      --decide-first marks a question the owner must decide himself before
+      any work starts - backups and restores, secrets, keys and network
+      rules, a new kind of personal data, terms, consent or legal wording:
+      it is never answered by voice (Talk), only on the dashboard, in Focus
+      Flow or from his shell. A re-ask keeps it, as it keeps --urgent.
       --supersedes closes your own older question <id> as replaced by this
       one, in the same write. --context is required: at least 120 characters
       of plain prose (URLs do not count) saying what happened and why it needs
@@ -492,6 +501,10 @@ cel decide - the owner's one queue of decisions, across every workspace
   cel decide answer <id> <option-number|"free text"|--text <text>|--option <n> [--label <text>]> [--by who]
   cel decide answer <to-do id> task [--name <task>]|not_for_me --reason <why> [--text <more>]|done [--by who]
       digits pick that option when it exists, else they are the answer; resolve it and mail `ANSWER to "<title>": ...` to the asker's inbox.
+      --voice <talk-id> goes with --option <n> --label <text>: the owner's
+      answer by voice, which only the dashboard's own Talk records (its unit's
+      server, after he heard the card and the option read back and said
+      yes); a decide-first question or a to-do is refused.
       --label is the label shown beside option <n>: when a re-ask has moved
       the options since, the answer is refused and the question stays open.
       A to-do is answered task (made a task of it, named --name, else its
@@ -505,9 +518,9 @@ cel decide - the owner's one queue of decisions, across every workspace
       (a Rex or herdr pane, ssh, tmux, a terminal) with no agent between; a
       process that carries an agent's identity (CEL_PRODUCT, CEL_INBOX_ME,
       CEL_TEAM*) is refused. The dashboard answers through its own unit.
-      The resolution records how it was given: via shell, dashboard,
-      focus_flow or core. There is no command-line way to record an answer
-      as given in Focus Flow: --via and --answer-id are refused.
+      The resolution records how it was given: via shell, dashboard, voice
+      (with its talk), focus_flow or core. There is no command-line way to
+      record an answer as given in Focus Flow: --via and --answer-id are refused.
   cel decide drop <id> --why <text> [--by who]
       resolve a question that no longer matters; the asker is told why. Who
       may drop it is who may answer it.
@@ -529,7 +542,7 @@ EOS
 }
 
 _decide_ask() {
-  local title="" recommend="" context="" blocks="" ws="" opts="[]" o label trade urgent=false supersedes="" prs="[]" topic=owner
+  local title="" recommend="" context="" blocks="" ws="" opts="[]" o label trade urgent=false first=false supersedes="" prs="[]" topic=owner
   local happened="" choice="" ifign="" gkey="" effects="[]"
   while [ $# -gt 0 ]; do
     case "$1" in
@@ -543,6 +556,7 @@ _decide_ask() {
       --context) context="$2"; shift 2 ;;
       --blocks) blocks="$2"; shift 2 ;;
       --urgent) urgent=true; shift ;;
+      --decide-first) first=true; shift ;;
       --workspace) ws="$2"; shift 2 ;;
       --supersedes) supersedes="$2"; shift 2 ;;
       --topic) topic="${2:-}"; shift 2 ;;
@@ -603,13 +617,15 @@ _decide_ask() {
   # move a question already asked
   local fields route; route="$(_decide_route "$wsname" "$asker" "$topic")"
   fields="$(jq -nc --arg title "$title" --argjson options "$opts" --arg rec "$recommend" \
-    --arg context "$context" --arg blocks "$blocks" --arg asker "$asker" --argjson urgent "$urgent" \
+    --arg context "$context" --arg blocks "$blocks" --arg asker "$asker" --argjson urgent "$urgent" --argjson first "$first" \
     --arg sup "$supersedes" --argjson prs "$prs" --arg topic "$topic" --arg route "$route" \
     --arg happened "$happened" --arg choice "$choice" --arg ifign "$ifign" --arg gkey "$gkey" \
     '{title: $title, options: $options, recommended: (if $rec == "" then null else ($rec | tonumber) end),
       context: $context, blocks: $blocks, asker: $asker, message: $title}
      # urgent only when asked: a re-ask that omits it must not clear it
      + (if $urgent then {urgent: true} else {} end)
+     # and decide-first the same way (_DECIDE_LATEST_JQ)
+     + (if $first then {decide_first: true} else {} end)
      + (if $sup != "" then {supersedes: $sup} else {} end)
      # always present, even empty: a re-ask is the current word from the asker on
      # which PRs wait, so one that drops --pr must unlink them
@@ -797,7 +813,8 @@ _DECIDE_GROUP_JQ='def _gkey: [.workspace, .asker, (.routine == true), (.todo == 
 # The list as text: one entry per record, or per group - a line with the
 # group's count, each ask under it, then the newest ask's card.
 _DECIDE_TEXT_JQ='def _age: if . >= 86400 then "\(. / 86400 | floor)d" elif . >= 3600 then "\(. / 3600 | floor)h" else "\(. / 60 | floor)m" end;
-  def _tags: (if .urgent then "URGENT " else "" end) + (if .routine == true then "NOTICE (\(.notice // "routine")) " else "" end)
+  def _tags: (if .urgent then "URGENT " else "" end) + (if .decide_first == true then "DECIDE FIRST " else "" end)
+    + (if .routine == true then "NOTICE (\(.notice // "routine")) " else "" end)
     + (if .todo == true then "TO-DO " else "" end);
   def _body($grouped):
     (if ((.route.people // []) | length) > 0 then
@@ -916,20 +933,23 @@ _decide_close_locked() {
 
 _decide_answer() {
   [ $# -ge 2 ] || die "usage: cel decide answer <id> <option-number|\"free text\"|--text <text>|--option <n> [--label <text>]> [--by who]"
-  local id="$1" ans="" by="" label="" free=0 a; shift
+  local id="$1" ans="" by="" label="" free=0 voice="" a; shift
   # An answer the owner gave in Focus Flow is recorded by the decide bridge's
   # own pass, in-process (_decide_answer_as_owner) - never from a command line.
   for a in "$@"; do
     case "$a" in
       --via|--via=*|--answer-id|--answer-id=*)
         die "cel decide answer: $a is not an option - the owner's Focus Flow answers are recorded by the decide bridge alone (its timer), never from a command line" ;;
+      --voice|--voice=*) voice=1 ;;
     esac
   done
   local rec; rec="$(_decide_find "$id")"
-  # an owner to-do has its own three answers
+  # an owner to-do has its own three answers, never given by voice
   if [ -n "$rec" ] && [ "$(jq -r '.todo == true' <<< "$rec")" = true ]; then
+    [ -z "$voice" ] || die "cel decide answer: $id is an owner to-do - it is answered task, not_for_me or done on the dashboard's Decisions screen, in Focus Flow or from your shell, never by voice; nothing recorded"
     _decide_answer_todo "$rec" "$@"; return
   fi
+  voice=""
   # --option <n> is strict (the dashboard's buttons): a number naming no
   # option is refused rather than recorded as the text "9".
   if [ "$1" = --text ]; then free=1; ans="${2:-}"; shift 2 || true
@@ -939,6 +959,8 @@ _decide_answer() {
   while [ $# -gt 0 ]; do
     case "$1" in
       --by) by="$2"; shift 2 ;;
+      # the talk the owner answered in (lib/decide.sh _decide_voice)
+      --voice) voice="${2:-}"; [ -n "$voice" ] || die "cel decide answer: --voice takes the talk's id"; shift 2 ;;
       --label) label="${2:-}"; [ -n "$label" ] || die "cel decide answer: --label takes the label shown beside the option"; shift 2 ;;
       *) die "cel decide answer: unknown argument '$1'" ;;
     esac
@@ -948,7 +970,33 @@ _decide_answer() {
   # a refusal is die's line, captured here: printed as die prints it
   by="$(_decide_by answer "$rec" "$by")" || { printf '%s\n' "$by"; exit 1; }
   local via; via="$(_decide_via answer)" || { printf '%s\n' "$via"; exit 1; }
+  if [ -n "$voice" ]; then
+    _decide_voice "$rec" "$free" "$label" "$voice" "$via"
+    _decide_answer_record "$rec" "$by" "$free" "$ans" " by voice in talk $voice" "$(jq -nc --arg t "$voice" '{via: "voice", talk: $t}')" "$label"
+    return
+  fi
   _decide_answer_record "$rec" "$by" "$free" "$ans" "" "$(_decide_via_json "$via")" "$label"
+}
+
+# THE OWNER'S ANSWER BY VOICE (docs/talk.md, tools/dash/talk.mjs): `cel
+# decide answer <id> --option <n> --label <text> --voice <talk>`, recorded
+# `via: voice` with the talk's id. Only the dashboard's own server records
+# one (_decide_via said dashboard: the cel-dash unit's main process started
+# this cel), and only after its Talk read the card and the option back and
+# heard the owner say yes - that server checks it, this cannot. An option
+# with the label he heard, never words, so a re-ask since is refused
+# (_decide_label_changed). A decide-first question is never answered by
+# voice, whatever asks.
+_decide_voice() { # <record> <free> <label> <talk> <via>
+  local rec="$1" free="$2" label="$3" talk="$4" via="$5" id
+  id="$(jq -r .id <<< "$rec")"
+  [[ "$talk" =~ ^[0-9a-f]{8}$ ]] || die "cel decide answer: --voice takes the talk's id (8 hex characters)"
+  [ "$free" -eq 2 ] && [ -n "$label" ] \
+    || die "cel decide answer: by voice the answer is --option <n> --label <the label read back to the owner>, never words; nothing recorded"
+  [ "$(jq -r '.decide_first == true' <<< "$rec")" != true ] \
+    || die "cel decide answer: $id is decide-first - it is never answered by voice; the owner answers it on the dashboard's Decisions screen, in Focus Flow or from his shell; nothing recorded"
+  [ "$via" = dashboard ] \
+    || die "cel decide answer: --voice is recorded only by the dashboard's own Talk (the cel-dash unit's server), and this is $via; nothing recorded"
 }
 
 # THE OWNER'S ANSWER IN FOCUS FLOW (lib/decide_bridge.sh). Not a cel decide

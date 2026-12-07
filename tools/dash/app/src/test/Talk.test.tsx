@@ -156,7 +156,15 @@ test("a talk: the voice is heard, a draft is relayed through the server, and end
   await act(async () => {
     answers = await events!.tools([{ id: "c1", name: "draft_item", args: { title: "Magic link", why: "Passwords get lost." } }])
   })
-  expect(posts[1]).toEqual({ url: "/api/talk/tool", body: { session: "feedbeef", calls: [{ id: "c1", name: "draft_item", args: { title: "Magic link", why: "Passwords get lost." } }] } })
+  // with what the page has heard, which the server reads for the owner's yes
+  expect(posts[1]).toEqual({
+    url: "/api/talk/tool",
+    body: {
+      session: "feedbeef",
+      calls: [{ id: "c1", name: "draft_item", args: { title: "Magic link", why: "Passwords get lost." } }],
+      transcript: [{ who: "owner", text: "Can we drop passwords?" }, { who: "model", text: "I can draft that." }],
+    },
+  })
   expect(answers).toEqual([{ id: "c1", name: "draft_item", response: { drafted: 1 } }])
   const drafts = screen.getByRole("region", { name: "Drafts" })
   expect(drafts).toHaveTextContent("Magic link")

@@ -27,6 +27,7 @@ import { createCached } from './cached.mjs';
 import { createSaved } from './saved.mjs';
 import { createTalk } from './talk.mjs';
 import { createGemini } from './talk-gemini.mjs';
+import { checksOf } from './forge.mjs';
 const cfg = JSON.parse(process.env.CEL_DASH_CONFIG || '{}');
 // One server carries every workspace; a config without the list (an old
 // launcher, a test fixture) is a list of one.
@@ -153,18 +154,12 @@ const wsLabels = () => cached('wslabels', 30000, async () => {
 const prs = (w) => cached(`prs:${w.name}`, 60000, async () => {
   const got = await v2.openFor(w.name);
   if (!got) return undefined;
-  const all = got.rows.map((p) => {
-    // Forgejo's list carries no check rollup: its checks are unknown, never none
-    const checks = p.statusCheckRollup || [];
-    const bad = checks.filter((c) => ['FAILURE', 'ERROR'].includes(c.conclusion || c.state)).length;
-    const pending = checks.filter((c) => !c.conclusion && (c.status || c.state) !== 'COMPLETED' && c.state !== 'SUCCESS').length;
-    return {
-      repo: p.repo, number: p.number, title: p.title, branch: p.headRefName,
-      url: p.url, draft: p.isDraft, review: p.reviewDecision || 'NONE',
-      author: p.author?.login || '',
-      checks: !p.statusCheckRollup ? 'unknown' : checks.length === 0 ? 'none' : bad ? 'failing' : pending ? 'pending' : 'green',
-    };
-  });
+  const all = got.rows.map((p) => ({
+    repo: p.repo, number: p.number, title: p.title, branch: p.headRefName,
+    url: p.url, draft: p.isDraft, review: p.reviewDecision || 'NONE',
+    author: p.author?.login || '',
+    checks: checksOf(p.statusCheckRollup),
+  }));
   // every repo unreadable is a failed read; one of several is a partial list
   if (got.repos && got.unreadable.length === got.repos) return undefined;
   return Object.assign(all, { unreadable: got.unreadable });

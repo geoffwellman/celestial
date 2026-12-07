@@ -5,6 +5,7 @@
 source "$CEL_ROOT/lib/common.sh"
 source "$CEL_ROOT/tests/lib/dash-boot.sh"
 source "$CEL_ROOT/tests/lib/rt-fixture.sh"
+source "$CEL_ROOT/tests/lib/fake-units.sh"
 rt_fixture_install  # `cel inbox` is the Rust runtime (lib/rt.sh)
 
 TK_KEY="AIzaTEST-key-never-shown-0123456789"
@@ -76,6 +77,9 @@ _tk_boot() {
   W="$T/alpha"
   mkdir -p "$T/bin" "$T/inbox" "$T/home" "$T/state" "$W/.cel/products/widget/pages" "$W/.cel/products/gadget/pages"
   printf '#!/usr/bin/env bash\nprintf %s\n' "'{\"result\":{\"agents\":[],\"workspaces\":[],\"panes\":[]}}'" > "$T/bin/herdr"
+  # cel decide takes an answer (by voice too) as the dashboard's only from the
+  # cel-dash unit's own main process: systemd's word for it (fake-units.sh)
+  fake_units_install "$T/bin" "$T/units"
   printf '#!/usr/bin/env bash\nprintf "[]"\n' > "$T/bin/gh"
   chmod +x "$T/bin/herdr" "$T/bin/gh"
   cat >"$W/workspace.yaml" <<'EOS'
@@ -112,6 +116,7 @@ EOS
     "{\"name\":\"alpha\",\"wsdir\":\"$W\",\"host\":\"127.0.0.1\",\"port\":0,\"repos\":[],\"services\":[]}" \
     "$T/bin:$PATH" || return 1
   unset GEMINI_API_KEY CEL_TALK_GEMINI_BASE
+  PATH="$T/bin:$PATH" fake_unit "$T/units" cel-dash.service "$DASH_PID"
   TOKEN="$(curl -sf "http://127.0.0.1:$DASH_PORT/api/session" | jq -r .csrfToken)"
 }
 _tk_down() {
@@ -209,7 +214,7 @@ test_talk_grant_locks_the_session_and_never_hands_out_the_key() {
   assert_eq "$(jq -r "$s.generationConfig.speechConfig.voiceConfig.prebuiltVoiceConfig.voiceName" <<<"$g")" "Kore"
   assert_eq "$(jq -c "$s | [has(\"inputAudioTranscription\"), has(\"outputAudioTranscription\")]" <<<"$g")" "[true,true]"
   assert_eq "$(jq -r "[$s.tools[0].functionDeclarations[].name] | join(\" \")" <<<"$g")" \
-    "list_backlog show_item list_pages read_page list_open_prs draft_item"
+    "list_backlog show_item list_pages read_page list_open_prs draft_item list_decisions read_decision propose_answer confirm_answer in_flight send_note"
   assert_eq "$(jq -r "$s.tools[0].functionDeclarations[1].parameters.type" <<<"$g")" "OBJECT"
   assert_contains "$(jq -r "$s.systemInstruction.parts[0].text" <<<"$g")" 'the lead of the product "widget"'
   # short-lived: a minute to start, the session's ten minutes to talk
@@ -573,5 +578,128 @@ console.log(JSON.stringify({ grant: g.code, provider: g.body.provider, url: g.bo
 JS
   local out; out="$(node "$T/fake.mjs")"
   rm -rf "$T"
-  assert_eq "$out" '{"grant":200,"provider":"fake","url":"fake://voice","usd":0.1,"tools":6,"drafted":1,"end":200,"line":"fake says no","mailed":1}'
+  assert_eq "$out" '{"grant":200,"provider":"fake","url":"fake://voice","usd":0.1,"tools":12,"drafted":1,"end":200,"line":"fake says no","mailed":1}'
+}
+
+# DECISIONS BY VOICE (docs/talk.md): the owner's own talk reads his cards
+# from the real `cel decide list` and records an answer through the real
+# `cel decide answer --voice`, from the dashboard's own process, only once
+# the page heard the read-back and then his yes. tests/dash-talk-voice.test.sh
+# has the tools' every case on a clock the test moves.
+TK_CTX="The launch screens need a style before the beta, and the beta waits on it. Option one ships today and looks plain; option two takes a day and looks finished. I recommend two; if nobody answers, the beta slips."
+_tk_ask() { # <asker> <title> [cel decide ask args...] -> the decision's id
+  local asker="$1" title="$2"; shift 2
+  ( cd "$W" && CEL_INBOX_ME="$asker" "$CEL_ROOT/bin/cel" decide ask --workspace alpha --context "$TK_CTX" --title "$title" "$@" 2>/dev/null )
+}
+_tk_said() { # <session> <tool> <args-json> <transcript-json> -> the one response, the call made with what the page heard
+  _tk_post tool "{\"session\":\"$1\",\"transcript\":$4,\"calls\":[{\"id\":\"c1\",\"name\":\"$2\",\"args\":$3}]}" >/dev/null
+  jq -c '.responses[0].response' "$T/out"
+}
+_tk_resolutions() { jq -c 'select(.kind == "resolution")' "$T/inbox/alpha.jsonl" 2>/dev/null || true; }
+
+test_talk_records_the_owners_answer_by_voice_after_the_read_back_and_his_yes() {
+  _tk_boot
+  local d id r heard tok rb
+  d="$(_tk_ask widget-orch "Pick a style" --option "flat::quick" --option "glossy::pretty" --recommend 2 \
+    --happened "The launch screens need a style before the beta." --choice "Flat or glossy for the launch screens?" \
+    --effect "1::ships today and looks plain" --effect "2::takes a day and looks finished" --if-ignored "The beta slips a day.")"
+  [[ "$d" =~ ^[0-9]{10,25}$ ]] || _tk_fail "no decision was filed: $d"
+  id="$(_tk_grant)"
+  # the card whole, in plain English, as the real cel decide list has it
+  r="$(_tk_tool "$id" read_decision "{\"id\":\"$d\"}")"
+  assert_contains "$(jq -r .read <<<"$r")" "What happened: The launch screens need a style before the beta."
+  assert_contains "$(jq -r .read <<<"$r")" "The choice: Flat or glossy for the launch screens?"
+  assert_contains "$(jq -r .read <<<"$r")" 'Option 2, "glossy": takes a day and looks finished (the tradeoff: pretty).'
+  assert_contains "$(jq -r .read <<<"$r")" 'widget-orch recommends option 2, "glossy".'
+  assert_contains "$(jq -r .read <<<"$r")" "If nobody answers: The beta slips a day."
+  heard='[{"who":"owner","text":"Glossy, option two."}]'
+  r="$(_tk_said "$id" propose_answer "{\"id\":\"$d\",\"option\":2,\"label\":\"glossy\"}" "$heard")"
+  tok="$(jq -r .token <<<"$r")"; rb="$(jq -r .read_back <<<"$r")"
+  assert_eq "$rb" 'You are answering "Pick a style": Flat or glossy for the launch screens. Your answer is option 2, "glossy": takes a day and looks finished. Shall I record it as your answer?'
+  assert_eq "$(_tk_resolutions)" ""
+  # read back, and no yes from him yet: nothing is recorded
+  heard="$(jq -c --arg rb "$rb" '. + [{who: "model", text: $rb}]' <<<"$heard")"
+  assert_contains "$(_tk_said "$id" confirm_answer "{\"token\":\"$tok\"}" "$heard" | jq -r .error)" "He has not answered the read-back yet"
+  assert_eq "$(_tk_resolutions)" ""
+  # his yes: recorded once, by the owner, by voice, in this talk
+  heard="$(jq -c '. + [{who: "owner", text: "Yes, record it."}]' <<<"$heard")"
+  assert_eq "$(_tk_said "$id" confirm_answer "{\"token\":\"$tok\"}" "$heard" | jq -r .recorded)" "true"
+  assert_eq "$(_tk_resolutions | jq -r '[.ref, .by, .via, .talk, .answer] | join(" ")')" "$d owner voice $id glossy"
+  assert_contains "$(jq -r 'select(.to == "widget-orch") | .message' "$T/inbox/alpha.jsonl")" \
+    "ANSWER to \"Pick a style\": glossy (decision $d, from owner by voice in talk $id)"
+  # the token records once
+  assert_contains "$(_tk_said "$id" confirm_answer "{\"token\":\"$tok\"}" "$heard" | jq -r .error)" "No answer waits for his yes"
+  assert_eq "$(_tk_resolutions | grep -c .)" "1"
+  # his spoken note reaches the lead as one message from him
+  assert_eq "$(_tk_tool "$id" send_note '{"to":"lead","text":"Ship glossy first."}' | jq -r .sent)" "widget-lead"
+  local note; note="$(jq -c 'select(.to == "widget-lead")' "$T/inbox/alpha.jsonl")"
+  assert_eq "$(printf '%s\n' "$note" | grep -c .)" "1"
+  assert_eq "$(jq -r .from <<<"$note")" "owner"
+  assert_eq "$(jq -r .message <<<"$note")" "NOTE from the owner, by voice (talk $id): Ship glossy first."
+  _tk_down
+}
+
+test_talk_never_answers_without_his_yes_nor_a_decide_first_card_nor_for_a_test_or_an_agent() {
+  _tk_boot
+  local d f todo id other test r tok rb heard out
+  local where="on the dashboard's Decisions screen (/decisions), in Focus Flow or from your shell"
+  d="$(_tk_ask widget-orch "Pick a style" --option "flat::quick" --option "glossy::pretty")"
+  f="$(_tk_ask widget-orch "Keep nightly backups" --option "keep::safe" --option "stop::cheaper" --decide-first)"
+  todo="$( (cd "$W" && CEL_INBOX_ME=widget-orch "$CEL_ROOT/bin/cel" decide todo --workspace alpha --title "Add the payments key" \
+    --happened "Production payments need the live key, and only the owner holds it." 2>/dev/null) )"
+  [[ "$f" =~ ^[0-9]{10,25}$ && "$todo" =~ ^[0-9]{10,25}$ ]] || _tk_fail "cards not filed: $f $todo"
+  id="$(_tk_grant)"
+  # a decide-first card: one line saying where to answer it, and nothing more
+  assert_eq "$(_tk_tool "$id" propose_answer "{\"id\":\"$f\",\"option\":1,\"label\":\"keep\"}" | jq -r .error)" \
+    "This one is decide-first (backups, secrets and network rules, new personal data or legal wording), so it is never answered by voice: answer it $where."
+  assert_eq "$(_tk_tool "$id" read_decision "{\"id\":\"$f\"}" | jq -c '[.decide_first, .by_voice]')" '[true,false]'
+  assert_contains "$(_tk_tool "$id" propose_answer "{\"id\":\"$todo\",\"option\":1,\"label\":\"x\"}" | jq -r .error)" "This is a to-do, not a choice"
+  # the label he heard must still be the option's (#453)
+  assert_eq "$(_tk_tool "$id" propose_answer "{\"id\":\"$d\",\"option\":2,\"label\":\"shiny\"}" | jq -r .error)" \
+    "The question changed: option 2 of $d is now \"glossy\", not \"shiny\". Read the card to him again and let him choose."
+  heard='[{"who":"owner","text":"Glossy."}]'
+  r="$(_tk_said "$id" propose_answer "{\"id\":\"$d\",\"option\":2,\"label\":\"glossy\"}" "$heard")"
+  tok="$(jq -r .token <<<"$r")"; rb="$(jq -r .read_back <<<"$r")"
+  # a voice that did not read the option back, then a yes: refused
+  assert_contains "$(_tk_said "$id" confirm_answer "{\"token\":\"$tok\"}" '[{"who":"owner","text":"Glossy."},{"who":"model","text":"Okay."},{"who":"owner","text":"Yes."}]' | jq -r .error)" \
+    'The read-back did not name option 2, "glossy"'
+  # a token of another talk is no token here
+  other="$(_tk_grant)"
+  assert_contains "$(_tk_said "$other" confirm_answer "{\"token\":\"$tok\"}" "$(jq -c --arg rb "$rb" '. + [{who: "model", text: $rb}, {who: "owner", text: "Yes."}]' <<<"$heard")" | jq -r .error)" \
+    "No answer waits for his yes"
+  # he says no: refused, and that read-back is spent - a later yes records nothing
+  heard="$(jq -c --arg rb "$rb" '. + [{who: "model", text: $rb}, {who: "owner", text: "No, wait."}]' <<<"$heard")"
+  assert_contains "$(_tk_said "$id" confirm_answer "{\"token\":\"$tok\"}" "$heard" | jq -r .error)" 'He did not say yes ("No, wait.")'
+  heard="$(jq -c '. + [{who: "owner", text: "Yes."}]' <<<"$heard")"
+  assert_contains "$(_tk_said "$id" confirm_answer "{\"token\":\"$tok\"}" "$heard" | jq -r .error)" "No answer waits for his yes"
+  # the question changes between the read-back and his yes: refused (#453)
+  heard='[{"who":"owner","text":"Glossy."}]'
+  r="$(_tk_said "$id" propose_answer "{\"id\":\"$d\",\"option\":2,\"label\":\"glossy\"}" "$heard")"
+  tok="$(jq -r .token <<<"$r")"; rb="$(jq -r .read_back <<<"$r")"
+  _tk_ask widget-orch "Pick a style" --option "flat::quick" --option "matte::calm" >/dev/null
+  heard="$(jq -c --arg rb "$rb" '. + [{who: "model", text: $rb}, {who: "owner", text: "Yes."}]' <<<"$heard")"
+  assert_eq "$(_tk_said "$id" confirm_answer "{\"token\":\"$tok\"}" "$heard" | jq -r .error)" \
+    "The question changed: option 2 of $d is now \"matte\", not \"glossy\". Read the card to him again and let him choose."
+  # a test talk (a script, an agent) reads, but answers nothing and sends nothing
+  TK_SCRIPT=1 _tk_post grant "$TK_OWNER" >/dev/null; test="$(jq -r .session "$T/out")"
+  assert_eq "$(jq -r .test "$T/out")" "true"
+  assert_eq "$(_tk_tool "$test" read_decision "{\"id\":\"$d\"}" | jq -r .id)" "$d"
+  local refused="This is a test talk, not the owner's own: only his own talk on the dashboard answers a decision or sends a note. Nothing was recorded or sent."
+  assert_eq "$(_tk_tool "$test" propose_answer "{\"id\":\"$d\",\"option\":1,\"label\":\"flat\"}" | jq -r .error)" "$refused"
+  assert_eq "$(_tk_tool "$test" confirm_answer "{\"token\":\"$tok\"}" | jq -r .error)" "$refused"
+  assert_eq "$(_tk_tool "$test" send_note '{"to":"lead","text":"From a script."}' | jq -r .error)" "$refused"
+  # and the voice path is the dashboard's alone: an agent, or a person's
+  # shell, asking cel for it is refused
+  out="$( (cd "$W" && CEL_INBOX_ME=widget-orch "$CEL_ROOT/bin/cel" decide answer "$d" --option 1 --label flat --voice "$id") 2>&1)" \
+    && _tk_fail "an agent recorded an answer by voice: $out"
+  assert_contains "$out" "carries CEL_INBOX_ME"
+  out="$( (cd "$W" && CEL_DECIDE_TTY=1 "$CEL_ROOT/bin/cel" decide answer "$d" --option 1 --label flat --voice "$id") 2>&1)" \
+    && _tk_fail "a shell recorded an answer by voice: $out"
+  assert_contains "$out" "--voice is recorded only by the dashboard's own Talk"
+  out="$( (cd "$W" && CEL_DECIDE_TTY=1 "$CEL_ROOT/bin/cel" decide answer "$f" --option 1 --label keep --voice "$id") 2>&1)" \
+    && _tk_fail "a decide-first card was answered by voice: $out"
+  assert_contains "$out" "is decide-first - it is never answered by voice"
+  assert_eq "$(_tk_resolutions)" ""
+  assert_eq "$(jq -c 'select(.to == "widget-lead")' "$T/inbox/alpha.jsonl")" ""
+  _tk_down
 }

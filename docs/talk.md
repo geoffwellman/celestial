@@ -8,8 +8,12 @@ draft go to `<product>-lead` in one inbox message. The lead turns the drafts
 into proposed items, ranks them and replies, and the reply shows on the Talk
 screen beside the talk.
 
-The voice only reads and drafts. Adding, ranking, signing off and dropping
-items stays with the lead (`core/roles/lead.md`, "A talk from the owner").
+The voice reads and drafts. It also reads the owner's open decision cards
+and records his spoken answer to one (below), says what is in flight, and
+sends his spoken note to the product's lead or builder. Adding, ranking,
+signing off and dropping items stays with the lead (`core/roles/lead.md`, "A
+talk from the owner"), and the voice has no way to land, merge or close a pull
+request, or to start or stop an agent.
 
 ## Using it
 
@@ -37,16 +41,87 @@ a token mint both succeed on a key whose credit is used up.
 | `list_pages`, `read_page` | the product's plan and spec pages (below) |
 | `list_open_prs` | the open PRs in the product's repos |
 | `draft_item` | collects a draft (title, why, criteria) for the lead; writes nothing |
+| `list_decisions`, `read_decision` | the owner's open decision cards about the product, and one card whole in plain English (below) |
+| `propose_answer`, `confirm_answer` | record his answer to a card, in two steps (below) |
+| `in_flight` | each building or built item with its PRs' state, review and CI, and what waits on him |
+| `send_note` | his note, in his words, to the product's lead or builder |
 
 Every tool call is answered by the dashboard server, for the product the talk
 was started for. The browser holds the voice session, so it passes each call
-to `POST /api/talk/tool`. The server never takes the product from the call:
-a call that names another product, an item id that is not `b<n>`, or a page
-the product does not have is refused.
+to `POST /api/talk/tool`, with the transcript it has heard so far. The server
+never takes the product from the call: a call that names another product, an
+item id that is not `b<n>`, or a page the product does not have is refused.
 
 A product's plan and spec pages are the `.md`, `.html` and `.txt` files in
 `<ws>/.cel/products/<p>/pages/`. In a workspace that builds only this
 product, they also include `<ws>/.cel/pages/` and `<ws>/.cel/specs/`.
+
+## Decisions by voice
+
+The voice reads the owner's open decision cards about the talk's product
+(`cel decide list`, read fresh each time): a card routed for the product, one
+whose asker is one of its mailboxes (`<p>-orch`, `<p>-lead`, a lane), one
+that links a PR in its repos, and in a workspace that builds one product,
+every card. Routine notices are left out, and so is a card routed to someone
+other than this login's person. `read_decision` gives a card whole and as one
+plain-English read: who asks and how long ago, what happened, the choice,
+each option with what picking it does and its tradeoff, the recommendation,
+what happens if nobody answers, what it holds up, its PRs, and how it is
+answered.
+
+The answer is always the owner's own: the voice never picks for him. It is
+recorded in two steps, both checked by the server, and only in the owner's own
+talk (see "Who started a talk"); a test talk is refused both, so an agent or
+a script cannot answer by voice.
+
+1. **`propose_answer`** with the option he named, by number and by the label
+   the voice read him. The label must still be that option's (a re-ask that
+   moved the options is refused, as on the Decisions screen). It records
+   nothing; it answers with the read-back to say ("You are answering ...;
+   your answer is option 2, "glossy": .... Shall I record it?") and a token,
+   kept on the talk with the card, the option, its label and the transcript's
+   length at that moment. A token is good for two minutes, and only in its
+   own talk.
+2. **`confirm_answer`** with the token. The server records the answer only if,
+   in the transcript the page sends after the proposal, the voice spoke (and
+   named the option's label) and then the owner's last words are a yes
+   ("yes", "correct", "go ahead", "record it" ...) with nothing that takes it
+   back ("no", "not", "wait", "cancel" ...). Not yet read back, or not yet
+   answered: refused, the token still waiting. A no: refused, and the token is
+   spent. The page's lines are what the microphone heard; the model never
+   writes them. The card is read once more, and then the dashboard runs `cel
+   decide answer <id> --option <n> --label <label> --by <me, else owner>
+   --voice <talk>`, which checks the label again under the mailbox lock. A
+   token records once.
+
+The resolution reads `via: voice` with `talk: <id>`, and the asker hears
+`ANSWER to "<title>": <label> (decision <id>, from owner by voice in talk
+<id>)`. `cel decide answer --voice` is the dashboard's alone: from an agent,
+or from a person's shell, it is refused.
+
+Never answered by voice, and said in one line with where to answer instead
+(the Decisions screen, Focus Flow, or his own shell):
+
+- a **decide-first** card (`cel decide ask --decide-first`): backups and
+  restores, secrets, keys and network rules, a new kind of personal data,
+  terms, consent or legal wording;
+- an owner **to-do** (task, not for me or done);
+- a card with no options, which is answered in words.
+
+## In flight, and notes
+
+`in_flight` reads the product's building and built items (`cel backlog list
+--status building,built`) and, for each linked PR, its state and CI from the
+forge's open PRs (failing, pending, green, none or unknown; a PR the forge no
+longer lists as open is merged or closed) and its review as `cel pr review`
+recorded it, else as the forge has it. Then what waits on the owner: his open
+cards about the product.
+
+`send_note` sends his words, once, as one inbox message from `owner`
+(`NOTE from the owner, by voice (talk <id>): ...`) to `<p>-lead`, or to the
+builder: an item's `builder` when he names the item, else `<p>-orch`. The same
+words to the same mailbox are not sent twice in one talk. A test talk sends
+nothing.
 
 ## Who started a talk
 

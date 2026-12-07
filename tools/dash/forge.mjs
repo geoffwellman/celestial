@@ -24,6 +24,17 @@ const GH_LOGGED_OUT = /refused: gh account '([^']+)' is not logged in/;
 // Forgejo: no token for the host, or the host refusing it
 const FJ_DENIED = /no Forgejo API token|Forgejo answered HTTP (401|403|404)/;
 
+// An open PR's checks in one word, from its statusCheckRollup: failing,
+// pending, green, none (no checks) or unknown - Forgejo's list carries no
+// rollup, so its checks are unknown, never none.
+export const checksOf = (rollup) => {
+  if (!rollup) return 'unknown';
+  if (rollup.length === 0) return 'none';
+  if (rollup.some((c) => ['FAILURE', 'ERROR'].includes(c.conclusion || c.state))) return 'failing';
+  if (rollup.some((c) => !c.conclusion && (c.status || c.state) !== 'COMPLETED' && c.state !== 'SUCCESS')) return 'pending';
+  return 'green';
+};
+
 export const createForge = ({ CEL_ROOT, cel }) => {
   // ws_gh honours a stub gh only under the plane's own test suite
   // (lib/common.sh cel_gh_bin); anywhere else it runs the system gh, so the
