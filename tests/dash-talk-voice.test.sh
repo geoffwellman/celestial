@@ -19,7 +19,8 @@ TV_DECISIONS="$(jq -c . <<EOF
   {"id":"1765100000000000006","asker":"widget-orch","title":"Landed widget#4","options":[],"routine":true,"notice":"landed","workspace":"alpha","age_secs":60,"mine":true,"answerable":true},
   {"id":"1765100000000000007","asker":"checkpoint","title":"Label yesterday's calls","options":[{"label":"confirm"}],"prs":[{"ref":"widget#9"}],"workspace":"alpha","age_secs":60,"mine":true,"answerable":true},
   {"id":"1765100000000000008","asker":"widget-orch","title":"Routed to sam","options":[{"label":"a"}],"route":{"role":"qa","product":"widget","people":["sam"]},"workspace":"alpha","age_secs":60,"mine":false,"answerable":false},
-  {"id":"1765100000000000009","asker":"root","title":"Routed for widget","options":[{"label":"a"}],"route":{"role":"owner","product":"widget","people":["geoff"]},"me":"geoff","workspace":"alpha","age_secs":60,"mine":true,"answerable":true}
+  {"id":"1765100000000000009","asker":"root","title":"Routed for widget","options":[{"label":"a"}],"route":{"role":"owner","product":"widget","people":["geoff"]},"me":"geoff","workspace":"alpha","age_secs":60,"mine":true,"answerable":true},
+  {"id":"1765100000000000010","asker":"widget-orch","title":"Short labels","options":[{"label":"Go"},{"label":"No"},{"label":"A"},{"label":"1"}],"workspace":"alpha","age_secs":60,"mine":true,"answerable":true}
 ]
 EOF
 )"
@@ -27,7 +28,8 @@ EOF
 # <js body> -> what it prints. The body runs in a harness that has:
 #   t        the clock (ms), which the body may move
 #   grant(b) a talk granted for widget; {test: true} asks for a test talk
-#   tool(session, name, args, transcript) the one response to one call
+#   tool(session, name, args, transcript, heard) the one response to one call,
+#            the page's transcript tail and how many lines it heard in all
 #   cels     every `cel` call made, as argv arrays
 #   out      an object the harness prints as JSON at the end
 # TV_FIXTURE (JSON): decisions, items (the backlog), prs (the forge's open
@@ -73,7 +75,7 @@ const call = async (method, url, body) => {
   return { code, body: text ? JSON.parse(text) : null };
 };
 const grant = async (b) => (await call('POST', '/api/talk/grant', { ws: 'alpha', product: 'widget', webdriver: false, activated: true, ...(b || {}) })).body.session;
-const tool = async (session, name, args, transcript) => (await call('POST', '/api/talk/tool', { session, transcript: transcript || [], calls: [{ id: 'c', name, args }] })).body.responses[0].response;
+const tool = async (session, name, args, transcript, heard) => (await call('POST', '/api/talk/tool', { session, transcript: transcript || [], ...(heard === undefined ? {} : { heard }), calls: [{ id: 'c', name, args }] })).body.responses[0].response;
 const answers = () => cels.filter((a) => a[0] === 'decide' && a[1] === 'answer');
 const out = {};
 JS
@@ -96,7 +98,7 @@ out.todo = await tool(g, "read_decision", { id: "1765100000000000003" });
 out.gadget = await tool(g, "read_decision", { id: "1765100000000000005" });
 out.other = await tool(g, "list_decisions", { product: "gadget" });
 ')" || return 1
-  assert_eq "$(jq -c '[.list.decisions[] | .id[-1:]]' <<<"$out")" '["1","2","3","7","9"]'
+  assert_eq "$(jq -c '[.list.decisions[] | .id[-2:]]' <<<"$out")" '["01","02","03","07","09","10"]'
   assert_eq "$(jq -c '.list.decisions[] | select(.id == "1765100000000000002") | [.decide_first, .by_voice]' <<<"$out")" '[true,false]'
   assert_eq "$(jq -r .card.read <<<"$out")" "$(cat <<'EOF'
 Urgent. A question from widget-orch, asked 2 hours ago: Pick a style.
@@ -169,6 +171,59 @@ out.g = g;
     "[[\"decide\",\"answer\",\"1765100000000000001\",\"--option\",\"2\",\"--label\",\"glossy\",\"--by\",\"owner\",\"--voice\",\"$(jq -r .g <<<"$out")\"]]"
 }
 
+# a3: the yes counts only after the voice's LAST line, and that line must
+# name the option by its number and hold its whole label: chatter, a yes to
+# something else, then a read-back, is no yes; a short label ("A", "No") is
+# no read-back without the number; another option's number is refused; a
+# read-back the page no longer sends (a long talk since) is refused
+test_talk_voice_the_yes_must_follow_the_last_line_that_reads_the_option_back() {
+  local out
+  out="$(TV_FIXTURE="{\"decisions\":$TV_DECISIONS}" _tv_run '
+const g = await grant();
+const d = "1765100000000000001";
+const s = "1765100000000000010";
+const said = [{ who: "owner", text: "Glossy." }];
+let p = await tool(g, "propose_answer", { id: d, option: 2, label: "glossy" }, said);
+const rb = { who: "model", text: p.read_back };
+out.yesFirst = await tool(g, "confirm_answer", { token: p.token }, [...said, { who: "model", text: "Shall I go on?" }, { who: "owner", text: "Yes." }, rb]);
+out.chatterAfter = await tool(g, "confirm_answer", { token: p.token }, [...said, rb, { who: "owner", text: "Yes." }, { who: "model", text: "Great, glossy it is, option 2." }]);
+out.wrongNumber = await tool(g, "confirm_answer", { token: p.token }, [...said, { who: "model", text: "Your answer is option 3, glossy. Shall I record it?" }, { who: "owner", text: "Yes." }]);
+out.twoNumbers = await tool(g, "confirm_answer", { token: p.token }, [...said, { who: "model", text: "Option 1 or option 2, glossy? Shall I record it?" }, { who: "owner", text: "Yes." }]);
+out.halfLabel = await tool(g, "confirm_answer", { token: p.token }, [...said, { who: "model", text: "Option two, gloss. Shall I record it?" }, { who: "owner", text: "Yes." }]);
+// the number may be spoken as a word
+out.spoken = await tool(g, "confirm_answer", { token: p.token }, [...said, { who: "model", text: "Your answer is option two, glossy. Shall I record it?" }, { who: "owner", text: "Yes." }]);
+out.answers = answers().length;
+// short labels: "A", "No" and "Go" are in any sentence, so the number decides
+p = await tool(g, "propose_answer", { id: s, option: 3, label: "A" }, [{ who: "owner", text: "A." }]);
+out.shortNoNumber = await tool(g, "confirm_answer", { token: p.token }, [{ who: "owner", text: "A." }, { who: "model", text: "Got a moment? I will record a go." }, { who: "owner", text: "Yes." }]);
+out.shortOther = await tool(g, "confirm_answer", { token: p.token }, [{ who: "owner", text: "A." }, { who: "model", text: "No problem: option 1, A, go." }, { who: "owner", text: "Yes." }]);
+out.shortAnswers = answers().length;
+out.shortOk = await tool(g, "confirm_answer", { token: p.token }, [{ who: "owner", text: "A." }, { who: "model", text: p.read_back }, { who: "owner", text: "Yes." }]);
+// a long talk: the page sends its last lines and how many it heard
+p = await tool(g, "propose_answer", { id: d, option: 2, label: "glossy" }, [{ who: "model", text: "Which one?" }, { who: "owner", text: "Glossy." }], 500);
+out.long = await tool(g, "confirm_answer", { token: p.token }, [{ who: "owner", text: "Glossy." }, { who: "model", text: p.read_back }, { who: "owner", text: "Yes." }], 502);
+p = await tool(g, "propose_answer", { id: d, option: 2, label: "glossy" }, [{ who: "owner", text: "Glossy." }], 600);
+out.gone = await tool(g, "confirm_answer", { token: p.token }, Array.from({ length: 8 }, (_, i) => ({ who: i % 2 ? "owner" : "model", text: i % 2 ? "Yes." : p.read_back })), 640);
+out.answersAll = answers().map((a) => a.slice(2, 7));
+')" || return 1
+  local readBack='Your last words did not read back option 2, "glossy" (its number and its whole label): read it back to him, then ask him to confirm.'
+  assert_eq "$(jq -r .yesFirst.error <<<"$out")" "He has not answered the read-back yet: ask him to confirm, and wait for his yes."
+  assert_eq "$(jq -r .chatterAfter.error <<<"$out")" "He has not answered the read-back yet: ask him to confirm, and wait for his yes."
+  assert_eq "$(jq -r .wrongNumber.error <<<"$out")" "$readBack"
+  assert_eq "$(jq -r .twoNumbers.error <<<"$out")" "$readBack"
+  assert_eq "$(jq -r .halfLabel.error <<<"$out")" "$readBack"
+  assert_eq "$(jq -r .spoken.recorded <<<"$out")" "true"
+  assert_eq "$(jq -r .answers <<<"$out")" "1"
+  assert_contains "$(jq -r .shortNoNumber.error <<<"$out")" 'Your last words did not read back option 3, "A"'
+  assert_contains "$(jq -r .shortOther.error <<<"$out")" 'Your last words did not read back option 3, "A"'
+  assert_eq "$(jq -r .shortAnswers <<<"$out")" "1"
+  assert_eq "$(jq -r .shortOk.recorded <<<"$out")" "true"
+  assert_eq "$(jq -r .long.recorded <<<"$out")" "true"
+  assert_contains "$(jq -r .gone.error <<<"$out")" "The read-back was too long ago in this talk"
+  assert_eq "$(jq -c .answersAll <<<"$out")" \
+    '[["1765100000000000001","--option","2","--label","glossy"],["1765100000000000010","--option","3","--label","A"],["1765100000000000001","--option","2","--label","glossy"]]'
+}
+
 # a3: what refuses before anything is read back - a test talk, a card of
 # another product, one routed to someone else, a label that is not the
 # option's (#453), a number with no option - and a routed card answered as
@@ -223,7 +278,7 @@ b1 "Sign-in" is building (builder widget-orch): widget#5 is open, review approve
 b2 "Export" is built (builder widget-orch): widget#3 is not open (merged or closed), review unknown, CI unknown.
 b3 "Search" is building (builder widget-orch): no pull request yet.
 b4 "Themes" is built (builder widget-orch): widget#7 is open, review changes requested, CI failing.
-Waiting on him: 5 cards - "Pick a style" (urgent), "Keep nightly backups", "Add the payments key" (a to-do), "Label yesterday's calls", "Routed for widget".
+Waiting on him: 6 cards - "Pick a style" (urgent), "Keep nightly backups", "Add the payments key" (a to-do), "Label yesterday's calls", "Routed for widget", "Short labels".
 EOF
 )"
   assert_eq "$(jq -c .asked <<<"$out")" '["backlog","list","--status","building,built","--product","widget","--workspace","alpha","--json"]'
@@ -238,8 +293,9 @@ out.flight = await tool(g, "in_flight", {});
 }
 
 # a6: a note is one inbox message from the owner, to the lead or the
-# builder; and the voice's whole tool set, which holds nothing that lands,
-# merges, closes a PR, starts or stops an agent or changes the backlog
+# builder, at most five a talk and twenty seconds apart; and the voice's
+# whole tool set, which holds nothing that lands, merges, closes a PR,
+# starts or stops an agent or changes the backlog
 test_talk_voice_sends_his_note_once_and_has_no_tool_that_acts() {
   local items out
   items='[{"id":"b2","title":"Export","status":"building","builder":"widget-lane-export","prs":[]}]'
@@ -247,10 +303,14 @@ test_talk_voice_sends_his_note_once_and_has_no_tool_that_acts() {
 const g = await grant();
 out.lead = await tool(g, "send_note", { to: "lead", text: "Rank export first." });
 out.again = await tool(g, "send_note", { to: "lead", text: "Rank export first." });
+out.soon = await tool(g, "send_note", { to: "builder", text: "Ping me when CI is green." });
+t += 20000;
 out.builder = await tool(g, "send_note", { to: "builder", text: "Ping me when CI is green." });
+t += 20000;
 out.item = await tool(g, "send_note", { to: "builder", item: "b2", text: "Keep the CSV columns." });
 out.nobody = await tool(g, "send_note", { to: "root", text: "Hello." });
 out.empty = await tool(g, "send_note", { to: "lead", text: "  " });
+for (const n of [4, 5, 6]) { t += 20000; out["n" + n] = await tool(g, "send_note", { to: "lead", text: "Note " + n + "." }); }
 const x = await grant({ test: true });
 out.test = await tool(x, "send_note", { to: "lead", text: "From a script." });
 out.mail = cels.filter((a) => a[0] === "inbox").map((a) => [a[2], a[3], a[5], a[9]]);
@@ -259,14 +319,18 @@ out.merge = await tool(g, "merge_pr", { number: 5 });
 ')" || return 1
   assert_eq "$(jq -r .lead.sent <<<"$out")" "widget-lead"
   assert_contains "$(jq -r .again.error <<<"$out")" "That note already went to widget-lead in this talk; it was not sent twice."
+  assert_eq "$(jq -r .soon.error <<<"$out")" "The last note went under 20 seconds ago; nothing was sent. Put it together with him, then send it once."
   assert_eq "$(jq -r .builder.sent <<<"$out")" "widget-orch"
   assert_eq "$(jq -r .item.sent <<<"$out")" "widget-lane-export"
   assert_eq "$(jq -r .nobody.error <<<"$out")" "A note goes to the lead or the builder."
   assert_contains "$(jq -r .empty.error <<<"$out")" "The note is empty"
+  assert_eq "$(jq -c '[.n4.sent, .n5.sent, .n6.error]' <<<"$out")" \
+    '["widget-lead","widget-lead","This talk has sent its 5 notes; nothing more was sent. For more, he writes to them himself or starts another talk."]'
   assert_contains "$(jq -r .test.error <<<"$out")" "This is a test talk"
   local g; g="$(jq -r '.mail[0][1]' <<<"$out" | sed -n 's/.*(talk \([0-9a-f]*\)).*/\1/p')"
-  assert_eq "$(jq -c .mail <<<"$out")" \
+  assert_eq "$(jq -c '.mail[0:3]' <<<"$out")" \
     "[[\"widget-lead\",\"NOTE from the owner, by voice (talk $g): Rank export first.\",\"owner\",\"owner\"],[\"widget-orch\",\"NOTE from the owner, by voice (talk $g): Ping me when CI is green.\",\"owner\",\"owner\"],[\"widget-lane-export\",\"NOTE from the owner, by voice (talk $g): Keep the CSV columns.\",\"owner\",\"owner\"]]"
+  assert_eq "$(jq -r '.mail | length' <<<"$out")" "5"
   assert_eq "$(jq -r '.tools | join(" ")' <<<"$out")" \
     "list_backlog show_item list_pages read_page list_open_prs draft_item list_decisions read_decision propose_answer confirm_answer in_flight send_note"
   assert_eq "$(jq -r '[.tools[] | select(test("land|merge|close|start|stop|spawn|kill|add|edit|rank|drop|sign|accept|reject|update|delete"))] | length' <<<"$out")" "0"

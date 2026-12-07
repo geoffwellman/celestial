@@ -102,7 +102,20 @@ const TEST_LINE = "This is a test talk, not the owner's own: only his own talk o
 // the owner's word after the read-back: a yes, and nothing that takes it back
 const YES = /\b(yes|yeah|yep|yup|correct|confirm|confirmed|go ahead|do it|record it|please do|that['’]?s right|that is right|sure)\b/i;
 const NO = /\b(no|nope|not|don['’]?t|wait|stop|cancel|hold on|wrong)\b/i;
-const wordsOf = (t) => String(t || '').toLowerCase().split(/[^a-z0-9]+/).filter(Boolean);
+// a line as words: lower case, every run of other characters one space
+const plain = (t) => ` ${String(t || '').toLowerCase().replace(/[^a-z0-9]+/g, ' ').trim()} `;
+const NUMBER_WORDS = ['zero', 'one', 'two', 'three', 'four', 'five', 'six', 'seven', 'eight', 'nine', 'ten', 'eleven', 'twelve', 'thirteen', 'fourteen', 'fifteen', 'sixteen', 'seventeen', 'eighteen', 'nineteen', 'twenty'];
+// "option 2" or "option two" in a line: the numbers it names
+const optionsNamed = (t) => [...plain(t).matchAll(/ option ([a-z0-9]+)(?= )/g)]
+  .map((m) => (/^\d+$/.test(m[1]) ? Number(m[1]) : NUMBER_WORDS.indexOf(m[1]))).filter((n) => n >= 0);
+// WHAT A TOOL CALL CARRIES OF THE TRANSCRIPT: the last lines the page heard
+// (each cut to its last characters, where a read-back and a yes are), and
+// how many lines it has heard in all - so a long talk is never sent whole.
+const TAIL_LINES = 8;
+const TAIL_CHARS = 1500;
+// a talk sends at most five notes, at least twenty seconds apart
+const NOTES_MAX = 5;
+const NOTE_GAP_MS = 20000;
 const sentence = (t) => { const s = String(t || '').trim(); return !s || /[.!?]$/.test(s) ? s : `${s}.`; };
 const ago = (secs) => {
   const s = Math.max(0, Number(secs) || 0);
@@ -182,7 +195,7 @@ const systemFor = (ws, product) => [
   "You can read this product's backlog (list_backlog, show_item), its plan and spec pages (list_pages, read_page) and its open pull requests (list_open_prs). Look before you answer about them.",
   'You cannot add, edit, rank, sign off or drop backlog items, and you never say you did. When the owner asks for something to be built or changed in the product, that is an item to draft, not something you do yourself: capture it with draft_item, in his words - a title, why it matters, and criteria someone could check. Ask what you need to fill those in.',
   "You can read the owner's open decision cards about this product (list_decisions, read_decision). Read a card whole, in plain English: what happened, the choice, each option and what picking it does, the recommendation, and what happens if nobody answers.",
-  "An answer is always his own: never choose an option for him or steer him to one (reading the card's recommendation is reading the card). When he names an option, call propose_answer with its number and label, say the read-back it gives you word for word, and ask him to confirm. Only after he says yes, call confirm_answer with its token. If he says no or hesitates, record nothing. A decide-first card or a to-do is never answered by voice: tell him in one line where to answer it, as the tool says.",
+  "An answer is always his own: never choose an option for him or steer him to one (reading the card's recommendation is reading the card). When he names an option, call propose_answer with its number and label, say the read-back it gives you word for word (it names the option's number and label), and ask him to confirm; say nothing else after it. When he says yes, call confirm_answer with its token at once, before you say anything more. If he says no or hesitates, record nothing. A decide-first card or a to-do is never answered by voice: tell him in one line where to answer it, as the tool says.",
   'Asked what is in flight, call in_flight and say each item with its pull request, review and CI state, then what waits on him.',
   'When he asks you to tell the lead or the builder something, send it with send_note, in his words, once.',
   'You cannot land, merge or close a pull request, or start or stop an agent, and you never say you did.',
@@ -440,29 +453,36 @@ export const createTalk = ({ run, CEL, CEL_ROOT, STATE_DIR, workspaces, openPrs,
   // #453's check: the label he heard must still be the option's label
   const changed = (id, n, now, said) => `The question changed: option ${n} of ${id} is ${now === null ? 'gone' : `now "${now}"`}, not "${said}". Read the card to him again and let him choose.`;
   const sameToken = (x, y) => typeof x === 'string' && typeof y === 'string' && x.length === y.length && x.length > 0 && timingSafeEqual(Buffer.from(x), Buffer.from(y));
-  // HIS YES, from what the page heard after propose_answer: the voice spoke
-  // (naming the option), and then the owner's last words are a yes with
-  // nothing in them that takes it back. The page relays its transcript with
-  // every tool call; the model's words are never his lines. `drop` ends the
-  // read-back: a no needs a new one.
+  // HIS YES, from the lines the page heard since propose_answer: the voice's
+  // LAST line names the option by its number ("option 2", or "option two")
+  // and holds its whole label, every word in order, and names no other
+  // option; after it comes one line of his, and nothing else, which is a yes
+  // with nothing in it that takes it back. Chatter, a yes to something else,
+  // then a read-back: the yes came before the read-back, so it is no yes to
+  // it. The page's lines are what the microphone heard; the model's words are
+  // never his lines. `drop` ends the read-back: a no needs a new one.
   const confirmation = (heard, p) => {
-    const after = heard.slice(p.mark);
-    const first = after.findIndex((l) => l.who === 'model');
-    if (first < 0) return { line: 'Read the card and his option back to him first (the read_back propose_answer gave), then ask him to confirm.' };
-    const spoken = new Set(wordsOf(after.filter((l) => l.who === 'model').map((l) => l.text).join(' ')));
-    if (wordsOf(p.label).some((w) => /^[a-z]{3,}$/.test(w) && !spoken.has(w))) {
-      return { line: `The read-back did not name option ${p.option}, "${p.label}": read it back to him, then ask him to confirm.` };
+    const from = heard.count - heard.lines.length;
+    if (p.mark < from) return { drop: true, line: 'The read-back was too long ago in this talk, so nothing was recorded: read the card and his option back again (propose_answer) and ask him.' };
+    const since = heard.lines.slice(p.mark - from);
+    let last = -1;
+    since.forEach((l, i) => { if (l.who === 'model') last = i; });
+    if (last < 0) return { line: 'Read the card and his option back to him first (the read_back propose_answer gave), then ask him to confirm.' };
+    const said = since[last].text;
+    const named = optionsNamed(said);
+    if (!named.includes(p.option) || named.some((n) => n !== p.option) || !plain(said).includes(plain(p.label))) {
+      return { line: `Your last words did not read back option ${p.option}, "${p.label}" (its number and its whole label): read it back to him, then ask him to confirm.` };
     }
-    const his = after.slice(first + 1).filter((l) => l.who === 'owner');
-    if (!his.length) return { line: 'He has not answered the read-back yet: ask him to confirm, and wait for his yes.' };
-    const last = his[his.length - 1].text;
-    if (NO.test(last) || !YES.test(last)) return { drop: true, line: `He did not say yes ("${last.slice(0, 120)}"), so nothing was recorded. To answer it, he names the option again and you read it back again.` };
+    const after = since.slice(last + 1);
+    if (!after.length) return { line: 'He has not answered the read-back yet: ask him to confirm, and wait for his yes.' };
+    const his = after.map((l) => l.text).join(' ');
+    if (after.length > 1 || NO.test(his) || !YES.test(his)) return { drop: true, line: `He did not say yes ("${his.slice(0, 120)}"), so nothing was recorded. To answer it, he names the option again and you read it back again.` };
     return null;
   };
 
-  // One tool call, for the session's product only. `heard` is the transcript
-  // the page sent with it.
-  const tool = async (s, name, args, heard = []) => {
+  // One tool call, for the session's product only. `heard` is what the page
+  // sent with it: {lines, count} (TAIL_LINES).
+  const tool = async (s, name, args, heard = { lines: [], count: 0 }) => {
     const a = args && typeof args === 'object' && !Array.isArray(args) ? args : {};
     if (a.product !== undefined && a.product !== null && String(a.product) !== s.product) {
       return { error: `This talk is about ${s.product}; ${String(a.product).slice(0, 80)} is not open to it. Start a talk for that product from its own Talk screen.` };
@@ -545,17 +565,22 @@ export const createTalk = ({ run, CEL, CEL_ROOT, STATE_DIR, workspaces, openPrs,
         if (o.label.trim() !== said) return { error: changed(id, n, o.label, said) };
         const token = randomBytes(16).toString('hex');
         const readBack = `You are answering "${clause(d.title)}"${d.choice ? `: ${clause(d.choice)}` : ''}. Your answer is option ${n}, "${o.label}"${o.effect ? `: ${clause(o.effect)}` : ''}. Shall I record it as your answer?`;
-        // one read-back waits at a time; a new one replaces it
+        // one read-back waits at a time; a new one replaces it. Its mark is
+        // the line it starts at: the voice's line now being spoken, when the
+        // last line heard is the voice's (the page adds to a line while the
+        // same one speaks), else the next
+        const tail = heard.lines[heard.lines.length - 1];
+        const mark = tail && tail.who === 'model' ? heard.count - 1 : heard.count;
         const kept = update(s.id, (x) => {
           if (!x || x.ended || expired(x)) return false;
-          x.pending = { token, decision: id, option: n, label: o.label, title: String(d.title || ''), asker: d.asker || null, mark: heard.length, at: iso(now()), expires: iso(now() + PENDING_MS) };
+          x.pending = { token, decision: id, option: n, label: o.label, title: String(d.title || ''), asker: d.asker || null, mark, at: iso(now()), expires: iso(now() + PENDING_MS) };
           save(x);
           return true;
         });
         if (!kept) return { error: 'This talk has ended, so nothing can be recorded.' };
         return {
           token, read_back: readBack, expires_in_seconds: PENDING_MS / 1000,
-          next: 'Nothing is recorded yet. Say the read-back to him word for word and ask him to confirm. Call confirm_answer with this token only after he says yes; if he says no or hesitates, record nothing.',
+          next: 'Nothing is recorded yet. Say the read-back to him word for word, with nothing after it, and wait. When he says yes, call confirm_answer with this token at once, before you say anything more; if he says no or hesitates, record nothing.',
         };
       }
       case 'confirm_answer': {
@@ -644,17 +669,23 @@ export const createTalk = ({ run, CEL, CEL_ROOT, STATE_DIR, workspaces, openPrs,
         } else return { error: 'A note goes to the lead or the builder.' };
         const to = await alias(name);
         // one message per note: the same words to the same mailbox, asked
-        // twice in one talk (a retried call), are sent once
+        // twice in one talk (a retried call), are sent once; and a talk sends
+        // at most NOTES_MAX, NOTE_GAP_MS apart
         const claim = update(s.id, (x) => {
           if (!x || x.ended || expired(x)) return 'ended';
           x.notes = Array.isArray(x.notes) ? x.notes : [];
           if (x.notes.some((nt) => nt.to === to && nt.text === text)) return 'again';
+          if (x.notes.length >= NOTES_MAX) return 'full';
+          const lastAt = x.notes.length ? Date.parse(x.notes[x.notes.length - 1].at) : null;
+          if (lastAt !== null && now() - lastAt < NOTE_GAP_MS) return 'soon';
           x.notes.push({ to, text, at: iso(now()) });
           save(x);
           return 'ok';
         });
         if (claim === 'ended') return { error: 'This talk has ended, so nothing was sent.' };
         if (claim === 'again') return { error: `That note already went to ${to} in this talk; it was not sent twice.` };
+        if (claim === 'full') return { error: `This talk has sent its ${NOTES_MAX} notes; nothing more was sent. For more, he writes to them himself or starts another talk.` };
+        if (claim === 'soon') return { error: `The last note went under ${NOTE_GAP_MS / 1000} seconds ago; nothing was sent. Put it together with him, then send it once.` };
         const sent = await run(CEL(), ['inbox', 'send', to, `NOTE from the owner, by voice (talk ${s.id}): ${text}`, '--from', 'owner', '--workspace', s.ws, '--kind', 'owner'], 15000);
         if (sent === null) {
           update(s.id, (x) => { if (x && Array.isArray(x.notes)) { x.notes = x.notes.filter((nt) => !(nt.to === to && nt.text === text)); save(x); } });
@@ -871,21 +902,26 @@ export const createTalk = ({ run, CEL, CEL_ROOT, STATE_DIR, workspaces, openPrs,
       return true;
     }
     if (name === 'tool') {
-      // the calls, and what the page has heard so far (confirm_answer reads it)
-      const b = await body(400000);
+      // the calls, and the end of what the page has heard (confirm_answer
+      // reads it): its last TAIL_LINES lines and how many it heard in all
+      const b = await body(32000);
       if (!b) { refuse(res, 400, 'invalid request body'); return true; }
       const s = load(b.session);
       if (!s) { refuse(res, 404, 'No such talk.'); return true; }
       if (s.ended || expired(s)) { refuse(res, 410, 'This talk has ended.'); return true; }
       const calls = Array.isArray(b.calls) ? b.calls.slice(0, 20) : [];
-      const heard = linesOf(b.transcript);
+      const lines = (Array.isArray(b.transcript) ? b.transcript : []).slice(-TAIL_LINES)
+        .map((l) => ({ who: l && l.who === 'owner' ? 'owner' : 'model', text: String((l && l.text) || '').trim().slice(-TAIL_CHARS) }));
+      const count = Number.isInteger(b.heard) && b.heard >= lines.length && b.heard <= 1e6 ? b.heard : lines.length;
+      const heard = { lines, count };
       const responses = [];
       for (const call of calls) {
         const cname = String((call && call.name) || '');
         responses.push({ id: call && call.id !== undefined ? String(call.id).slice(0, 200) : undefined, name: cname, response: await tool(s, cname, call && call.args, heard) });
       }
-      // a tool call is a sign of life, and brings what was heard
-      const after = update(s.id, (x) => { if (x && !x.ended) { x.seen = iso(now()); if (heard.length) x.transcript = heard; save(x); } return x; });
+      // a tool call is a sign of life (the transcript the sweep hands over
+      // comes with the page's alive beat, whole)
+      const after = update(s.id, (x) => { if (x && !x.ended) { x.seen = iso(now()); save(x); } return x; });
       json(res, 200, { responses, drafts: (after || s).drafts });
       return true;
     }

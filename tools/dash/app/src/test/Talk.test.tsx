@@ -156,13 +156,14 @@ test("a talk: the voice is heard, a draft is relayed through the server, and end
   await act(async () => {
     answers = await events!.tools([{ id: "c1", name: "draft_item", args: { title: "Magic link", why: "Passwords get lost." } }])
   })
-  // with what the page has heard, which the server reads for the owner's yes
+  // with the end of what the page has heard, which the server reads for the owner's yes
   expect(posts[1]).toEqual({
     url: "/api/talk/tool",
     body: {
       session: "feedbeef",
       calls: [{ id: "c1", name: "draft_item", args: { title: "Magic link", why: "Passwords get lost." } }],
       transcript: [{ who: "owner", text: "Can we drop passwords?" }, { who: "model", text: "I can draft that." }],
+      heard: 2,
     },
   })
   expect(answers).toEqual([{ id: "c1", name: "draft_item", response: { drafted: 1 } }])
@@ -183,6 +184,29 @@ test("a talk: the voice is heard, a draft is relayed through the server, and end
   expect(micStopped).toBe(1)
   expect(sent.length).toBe(0)
   expect(await screen.findByRole("button", { name: "Start talking" })).toBeEnabled()
+})
+
+test("a long talk sends a tool call only the last lines it heard, each cut to its end, and how many lines there were", async () => {
+  const user = userEvent.setup()
+  await user.click(await open())
+  await waitFor(() => expect(events).not.toBeNull())
+  act(() => events!.ready())
+  act(() => {
+    for (let i = 0; i < 300; i++) {
+      events!.heard("owner", `Line ${i} from me. `.repeat(i === 298 ? 400 : 1))
+      events!.heard("model", `Line ${i} from the voice.`)
+    }
+  })
+  await act(async () => {
+    await events!.tools([{ id: "c1", name: "list_decisions", args: {} }])
+  })
+  const body = posts.find((p) => p.url === "/api/talk/tool")!.body as { transcript: { who: string; text: string }[]; heard: number }
+  expect(body.heard).toBe(600)
+  expect(body.transcript.length).toBe(8)
+  expect(body.transcript.at(-1)).toEqual({ who: "model", text: "Line 299 from the voice." })
+  expect(body.transcript[4].text.length).toBe(1500)
+  expect(body.transcript[4].text.endsWith("Line 298 from me. ")).toBe(true)
+  expect(JSON.stringify(body).length).toBeLessThan(32000)
 })
 
 test("a session the provider closes on the owner's problem ends the talk and shows the server's one line", async () => {

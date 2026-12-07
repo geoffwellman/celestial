@@ -591,8 +591,10 @@ _tk_ask() { # <asker> <title> [cel decide ask args...] -> the decision's id
   local asker="$1" title="$2"; shift 2
   ( cd "$W" && CEL_INBOX_ME="$asker" "$CEL_ROOT/bin/cel" decide ask --workspace alpha --context "$TK_CTX" --title "$title" "$@" 2>/dev/null )
 }
-_tk_said() { # <session> <tool> <args-json> <transcript-json> -> the one response, the call made with what the page heard
-  _tk_post tool "{\"session\":\"$1\",\"transcript\":$4,\"calls\":[{\"id\":\"c1\",\"name\":\"$2\",\"args\":$3}]}" >/dev/null
+_tk_said() { # <session> <tool> <args-json> <transcript-json> [lines heard in all] -> the one response, the call made with what the page heard
+  local code
+  code="$(_tk_post tool "{\"session\":\"$1\",\"transcript\":$4,${5:+\"heard\":$5,}\"calls\":[{\"id\":\"c1\",\"name\":\"$2\",\"args\":$3}]}")"
+  [ "$code" = 200 ] || { _tk_fail "the tool call answered $code: $(cat "$T/out")"; return 1; }
   jq -c '.responses[0].response' "$T/out"
 }
 _tk_resolutions() { jq -c 'select(.kind == "resolution")' "$T/inbox/alpha.jsonl" 2>/dev/null || true; }
@@ -612,23 +614,25 @@ test_talk_records_the_owners_answer_by_voice_after_the_read_back_and_his_yes() {
   assert_contains "$(jq -r .read <<<"$r")" 'Option 2, "glossy": takes a day and looks finished (the tradeoff: pretty).'
   assert_contains "$(jq -r .read <<<"$r")" 'widget-orch recommends option 2, "glossy".'
   assert_contains "$(jq -r .read <<<"$r")" "If nobody answers: The beta slips a day."
-  heard='[{"who":"owner","text":"Glossy, option two."}]'
-  r="$(_tk_said "$id" propose_answer "{\"id\":\"$d\",\"option\":2,\"label\":\"glossy\"}" "$heard")"
+  # a long talk: the page sends its last eight lines (each at most 1500
+  # characters) and how many it heard, and the server still reads his yes
+  heard="$(jq -nc '[range(7) | {who: (if . % 2 == 0 then "model" else "owner" end), text: ("words " * 300)[0:1500]}] + [{who: "owner", text: "Glossy, option two."}]')"
+  r="$(_tk_said "$id" propose_answer "{\"id\":\"$d\",\"option\":2,\"label\":\"glossy\"}" "$heard" 4000)"
   tok="$(jq -r .token <<<"$r")"; rb="$(jq -r .read_back <<<"$r")"
   assert_eq "$rb" 'You are answering "Pick a style": Flat or glossy for the launch screens. Your answer is option 2, "glossy": takes a day and looks finished. Shall I record it as your answer?'
   assert_eq "$(_tk_resolutions)" ""
   # read back, and no yes from him yet: nothing is recorded
-  heard="$(jq -c --arg rb "$rb" '. + [{who: "model", text: $rb}]' <<<"$heard")"
-  assert_contains "$(_tk_said "$id" confirm_answer "{\"token\":\"$tok\"}" "$heard" | jq -r .error)" "He has not answered the read-back yet"
+  heard="$(jq -c --arg rb "$rb" '(. + [{who: "model", text: $rb}])[-8:]' <<<"$heard")"
+  assert_contains "$(_tk_said "$id" confirm_answer "{\"token\":\"$tok\"}" "$heard" 4001 | jq -r .error)" "He has not answered the read-back yet"
   assert_eq "$(_tk_resolutions)" ""
   # his yes: recorded once, by the owner, by voice, in this talk
-  heard="$(jq -c '. + [{who: "owner", text: "Yes, record it."}]' <<<"$heard")"
-  assert_eq "$(_tk_said "$id" confirm_answer "{\"token\":\"$tok\"}" "$heard" | jq -r .recorded)" "true"
+  heard="$(jq -c '(. + [{who: "owner", text: "Yes, record it."}])[-8:]' <<<"$heard")"
+  assert_eq "$(_tk_said "$id" confirm_answer "{\"token\":\"$tok\"}" "$heard" 4002 | jq -r .recorded)" "true"
   assert_eq "$(_tk_resolutions | jq -r '[.ref, .by, .via, .talk, .answer] | join(" ")')" "$d owner voice $id glossy"
   assert_contains "$(jq -r 'select(.to == "widget-orch") | .message' "$T/inbox/alpha.jsonl")" \
     "ANSWER to \"Pick a style\": glossy (decision $d, from owner by voice in talk $id)"
   # the token records once
-  assert_contains "$(_tk_said "$id" confirm_answer "{\"token\":\"$tok\"}" "$heard" | jq -r .error)" "No answer waits for his yes"
+  assert_contains "$(_tk_said "$id" confirm_answer "{\"token\":\"$tok\"}" "$heard" 4002 | jq -r .error)" "No answer waits for his yes"
   assert_eq "$(_tk_resolutions | grep -c .)" "1"
   # his spoken note reaches the lead as one message from him
   assert_eq "$(_tk_tool "$id" send_note '{"to":"lead","text":"Ship glossy first."}' | jq -r .sent)" "widget-lead"
@@ -662,7 +666,7 @@ test_talk_never_answers_without_his_yes_nor_a_decide_first_card_nor_for_a_test_o
   tok="$(jq -r .token <<<"$r")"; rb="$(jq -r .read_back <<<"$r")"
   # a voice that did not read the option back, then a yes: refused
   assert_contains "$(_tk_said "$id" confirm_answer "{\"token\":\"$tok\"}" '[{"who":"owner","text":"Glossy."},{"who":"model","text":"Okay."},{"who":"owner","text":"Yes."}]' | jq -r .error)" \
-    'The read-back did not name option 2, "glossy"'
+    'Your last words did not read back option 2, "glossy"'
   # a token of another talk is no token here
   other="$(_tk_grant)"
   assert_contains "$(_tk_said "$other" confirm_answer "{\"token\":\"$tok\"}" "$(jq -c --arg rb "$rb" '. + [{who: "model", text: $rb}, {who: "owner", text: "Yes."}]' <<<"$heard")" | jq -r .error)" \
