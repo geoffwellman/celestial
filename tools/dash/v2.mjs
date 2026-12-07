@@ -898,6 +898,62 @@ export const createV2 = ({ cfg, run, cached, cache, CEL_ROOT, INBOX_DIR, REGISTR
     return { at: new Date(now).toISOString(), workspaces: wss.map((w) => w.name), products, calls, loading: [], unavailable };
   };
 
+  // ---- every product's backlog (tools/dash/app's Backlog screen) -----------
+  // `cel backlog list --all --json` per workspace (lib/backlog.sh), whichever
+  // backend keeps it, and each linked PR's plain-review verdict as `cel pr
+  // review` records it in the workspace's .cel/solo-reviews.json. Read only:
+  // a backlog changes through its product's lead. A workspace whose backlog
+  // has not answered yet is `loading`, one that failed `unavailable` - never
+  // drawn as a product with no items.
+  const backlogList = (ws) => slow(`backlog:${ws.name}`, 15000, async () => {
+    const out = await run(CEL(), ['backlog', 'list', '--all', '--json', '--workspace', ws.name], 20000);
+    try { const doc = JSON.parse(out || ''); return Array.isArray(doc) ? doc : null; } catch { return null; }
+  });
+  const soloReviews = (ws) => {
+    try { const v = JSON.parse(readFileSync(join(ws.path, '.cel', 'solo-reviews.json'), 'utf8')); return isObj(v) ? v : null; } catch (err) {
+      return err && err.code === 'ENOENT' ? {} : null;
+    }
+  };
+  const blReview = (reviews, key) => {
+    const v = reviews && reviews[key];
+    if (!isObj(v) || !isStr(v.verdict)) return null;
+    return { verdict: v.verdict, by: isStr(v.by) ? v.by : null, head: isStr(v.head) ? v.head : null, at: iso(v.at), note: isStr(v.note) ? v.note : null };
+  };
+  const blItem = (ws, it, reviews) => ({
+    ws: ws.name, product: it.product, id: it.id, title: isStr(it.title) ? it.title : it.id, why: isStr(it.why) ? it.why : null,
+    acceptance: ckArr(it.acceptance).filter(isObj).map((a) => ({ id: isStr(a.id) ? a.id : null, text: isStr(a.text) ? a.text : '', evidence: isStr(a.evidence) ? a.evidence : null })),
+    rank: Number.isFinite(it.rank) ? it.rank : null, status: isStr(it.status) ? it.status : 'proposed',
+    ready: isObj(it.ready) ? { by: it.ready.by || null, at: iso(it.ready.at) } : null,
+    assignee: isStr(it.assignee) ? it.assignee : null, builder: isStr(it.builder) ? it.builder : null,
+    prs: ckArr(it.prs).filter((p) => isObj(p) && isStr(p.repo) && Number.isInteger(p.number))
+      .map((p) => ({ repo: p.repo, number: p.number, url: isStr(p.url) ? p.url : null, review: blReview(reviews, `${p.repo}#${p.number}`) })),
+    verdict: isObj(it.verdict) ? { result: it.verdict.result, by: it.verdict.by || null, at: iso(it.verdict.at),
+      heads: isObj(it.verdict.heads) ? it.verdict.heads : {}, note: isStr(it.verdict.note) ? it.verdict.note : null,
+      evidence: ckArr(it.verdict.evidence).filter((e) => isObj(e) && isStr(e.path)).map((e) => ({ path: e.path, sha256: isStr(e.sha256) ? e.sha256 : null })) } : null,
+    created_at: iso(it.created_at), updated_at: iso(it.updated_at), url: isStr(it.url) ? it.url : null,
+  });
+  const backlogFeed = async (wss) => {
+    const per = await Promise.all(wss.map(async (ws) => {
+      const r = await within(backlogList(ws), FAST_WAIT());
+      const state = !r ? 'loading' : r.v ? 'read' : 'unavailable';
+      const list = state === 'read' ? r.v.filter((it) => isObj(it) && isStr(it.id) && isStr(it.product)) : [];
+      const reviews = list.length ? soloReviews(ws) : {};
+      const names = [...new Set([...ws.products.map((p) => p.name), ...list.map((it) => it.product)])];
+      const order = (it) => names.indexOf(it.product);
+      list.sort((a, b) => order(a) - order(b) || (Number.isFinite(a.rank) ? a.rank : Infinity) - (Number.isFinite(b.rank) ? b.rank : Infinity));
+      return { ws, state, reviews: reviews !== null, names, items: list.map((it) => blItem(ws, it, reviews)) };
+    }));
+    return {
+      at: new Date().toISOString(),
+      workspaces: wss.map((w) => w.name),
+      products: per.flatMap((p) => p.names.map((name) => ({ ws: p.ws.name, name, state: p.state }))),
+      items: per.flatMap((p) => p.items),
+      loading: per.filter((p) => p.state === 'loading').map((p) => `backlog:${p.ws.name}`),
+      unavailable: [...per.filter((p) => p.state === 'unavailable').map((p) => `backlog:${p.ws.name}`),
+        ...per.filter((p) => !p.reviews).map((p) => `reviews:${p.ws.name}`)],
+    };
+  };
+
   // ---- feature teams --------------------------------------------------------
   // Each workspace's .cel/teams/<feature>/ exactly as `cel team` writes it:
   // team.json (the roster), events.jsonl (what happened) and verdicts.json
@@ -1474,7 +1530,7 @@ export const createV2 = ({ cfg, run, cached, cache, CEL_ROOT, INBOX_DIR, REGISTR
   // one feed's answer as { v, t }: `since` is per browser (its cookie and
   // ?at), so it is built fresh from the cached activity and stuck lists; every
   // other feed is cached whole per (feed, query)
-  const FEED_NAMES = new Set(['since', 'activity', 'stuck', 'lanes', 'load', 'merges', 'cycle', 'heat', 'usage', 'fleet', 'services', 'teams', 'home', 'decisions', 'checkpoint']);
+  const FEED_NAMES = new Set(['since', 'activity', 'stuck', 'lanes', 'load', 'merges', 'cycle', 'heat', 'usage', 'fleet', 'services', 'teams', 'home', 'decisions', 'checkpoint', 'backlog']);
   const answer = async (name, req, url, wss, peek = false) => {
     if (name === 'since') {
       const v = await since(req, url, wss, peek === 'now' ? 'now' : false);
@@ -1520,6 +1576,8 @@ export const createV2 = ({ cfg, run, cached, cache, CEL_ROOT, INBOX_DIR, REGISTR
       case 'decisions': return { v: await decisionsFeed(wss, filterOf(raw) === 'all'), at: Date.now() };
       // the files themselves, read each ask (store.mjs keeps them parsed)
       case 'checkpoint': return { v: checkpointFeed(wss), at: Date.now() };
+      // each workspace's `cel backlog list`, kept 15 s; the reviews file read each ask
+      case 'backlog': return { v: await backlogFeed(wss), at: Date.now() };
       case 'teams': return feed(key, () => teams(wss), peek);
       default: return feed(key, () => services(wss), peek);
     }

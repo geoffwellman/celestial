@@ -887,6 +887,100 @@ td .meta {
   }
 }
 
+.backlog .toolbar {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: end;
+  gap: calc(var(--ui-spacing) * 3);
+}
+
+.backlog .toolbar [data-slot="select"] {
+  min-width: 12rem;
+}
+
+.backlog .banner {
+  padding: 2px 8px;
+  border: 1px solid var(--ui-border);
+  font-size: 0.8125rem;
+}
+
+.backlog code {
+  font-family: var(--ui-font-mono);
+  font-size: 0.75rem;
+}
+
+.backlog > section + section {
+  margin-top: calc(var(--ui-spacing) * 4);
+}
+
+.bl-status,
+.bl-review {
+  display: inline-block;
+  padding: 0 6px;
+  border: 1px solid currentColor;
+  font-size: 0.75rem;
+  white-space: nowrap;
+}
+
+.bl-status[data-status="building"],
+.bl-status[data-status="built"],
+.bl-status[data-status="ready"] {
+  color: var(--ck-ask);
+  background: var(--ck-ask-bg);
+}
+
+.bl-status[data-status="accepted"],
+.bl-status[data-status="landed"],
+.bl-review[data-verdict="approved"] {
+  color: var(--ck-land);
+  background: var(--ck-land-bg);
+}
+
+.bl-status[data-status="rejected"],
+.bl-review[data-verdict="changes"] {
+  color: var(--ck-block);
+  background: var(--ck-block-bg);
+}
+
+.bl-status[data-status="proposed"],
+.bl-status[data-status="dropped"] {
+  border-style: dashed;
+  color: var(--ui-muted-foreground);
+}
+
+.bl-title {
+  max-width: 32rem;
+  white-space: normal !important;
+}
+
+.bl-title .ck-open {
+  text-align: start;
+  white-space: normal;
+}
+
+.bl-title .meta {
+  display: block;
+}
+
+.bl-prs {
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+
+.bl-why {
+  white-space: pre-wrap;
+}
+
+.bl-criteria {
+  margin: 0;
+  padding-inline-start: 1.25rem;
+}
+
+.bl-criteria .meta {
+  display: block;
+}
+
 :root {
   --ck-land: light-dark(oklch(0.42 0.12 150), oklch(0.82 0.13 150));
   --ck-land-bg: light-dark(oklch(0.95 0.05 150), oklch(0.3 0.06 150));

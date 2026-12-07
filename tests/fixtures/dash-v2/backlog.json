@@ -1,0 +1,197 @@
+{
+  "at": "2026-12-05T10:00:00.000Z",
+  "workspaces": [
+    "alpha"
+  ],
+  "products": [
+    {
+      "ws": "alpha",
+      "name": "widget",
+      "state": "read"
+    },
+    {
+      "ws": "alpha",
+      "name": "gadget",
+      "state": "read"
+    }
+  ],
+  "items": [
+    {
+      "ws": "alpha",
+      "product": "widget",
+      "id": "b1",
+      "title": "Sign-in remembers the last workspace",
+      "why": "Problem: every sign-in lands on the default workspace.\nWho: the owner.\nIn scope: remember and reopen it.",
+      "acceptance": [
+        {
+          "id": "a1",
+          "text": "Signing in opens the last workspace",
+          "evidence": "unit test"
+        },
+        {
+          "id": "a2",
+          "text": "A removed workspace falls back to the default",
+          "evidence": "screenshot"
+        }
+      ],
+      "rank": 1,
+      "status": "building",
+      "ready": {
+        "by": "widget-lead",
+        "at": "2026-12-02T10:00:00.000Z"
+      },
+      "assignee": "widget-orch",
+      "builder": "widget-orch",
+      "prs": [
+        {
+          "repo": "widget",
+          "number": 441,
+          "url": null,
+          "review": {
+            "verdict": "approved",
+            "by": "widget-pr-441-review",
+            "head": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+            "at": "2026-12-03T10:00:00.000Z",
+            "note": "tests green"
+          }
+        },
+        {
+          "repo": "widget",
+          "number": 442,
+          "url": null,
+          "review": null
+        }
+      ],
+      "verdict": null,
+      "created_at": "2026-12-01T10:00:00.000Z",
+      "updated_at": "2026-12-01T10:00:00.000Z",
+      "url": null
+    },
+    {
+      "ws": "alpha",
+      "product": "widget",
+      "id": "b2",
+      "title": "Export the report as CSV",
+      "why": null,
+      "acceptance": [
+        {
+          "id": "a1",
+          "text": "The report downloads as CSV",
+          "evidence": "test"
+        }
+      ],
+      "rank": 2,
+      "status": "accepted",
+      "ready": null,
+      "assignee": null,
+      "builder": "widget-orch",
+      "prs": [
+        {
+          "repo": "widget",
+          "number": 439,
+          "url": null,
+          "review": {
+            "verdict": "approved",
+            "by": "widget-pr-439-review",
+            "head": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+            "at": "2026-11-30T10:00:00.000Z",
+            "note": null
+          }
+        }
+      ],
+      "verdict": {
+        "result": "accepted",
+        "by": "widget-lead",
+        "at": "2026-12-01T12:00:00.000Z",
+        "heads": {
+          "widget#439": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"
+        },
+        "note": "all criteria met",
+        "evidence": [
+          {
+            "path": ".cel/pages/csv.png",
+            "sha256": null
+          }
+        ]
+      },
+      "created_at": "2026-12-01T10:00:00.000Z",
+      "updated_at": "2026-12-01T10:00:00.000Z",
+      "url": null
+    },
+    {
+      "ws": "alpha",
+      "product": "widget",
+      "id": "b3",
+      "title": "Dark mode for the settings page",
+      "why": null,
+      "acceptance": [
+        {
+          "id": "a1",
+          "text": "Settings follow the system scheme",
+          "evidence": "screenshot"
+        }
+      ],
+      "rank": 3,
+      "status": "ready",
+      "ready": null,
+      "assignee": null,
+      "builder": null,
+      "prs": [],
+      "verdict": null,
+      "created_at": "2026-12-01T10:00:00.000Z",
+      "updated_at": "2026-12-01T10:00:00.000Z",
+      "url": null
+    },
+    {
+      "ws": "alpha",
+      "product": "widget",
+      "id": "b4",
+      "title": "Retire the legacy importer",
+      "why": null,
+      "acceptance": [],
+      "rank": 4,
+      "status": "proposed",
+      "ready": null,
+      "assignee": null,
+      "builder": null,
+      "prs": [],
+      "verdict": null,
+      "created_at": "2026-12-01T10:00:00.000Z",
+      "updated_at": "2026-12-01T10:00:00.000Z",
+      "url": null
+    },
+    {
+      "ws": "alpha",
+      "product": "gadget",
+      "id": "b1",
+      "title": "Offline queue for uploads",
+      "why": null,
+      "acceptance": [],
+      "rank": 1,
+      "status": "building",
+      "ready": null,
+      "assignee": null,
+      "builder": "gadget-orch",
+      "prs": [
+        {
+          "repo": "gadget",
+          "number": 58,
+          "url": null,
+          "review": {
+            "verdict": "changes",
+            "by": "gadget-pr-58-review",
+            "head": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+            "at": "2026-12-04T10:00:00.000Z",
+            "note": "retry loop has no cap"
+          }
+        }
+      ],
+      "verdict": null,
+      "created_at": "2026-12-01T10:00:00.000Z",
+      "updated_at": "2026-12-01T10:00:00.000Z",
+      "url": null
+    }
+  ],
+  "loading": [],
+  "unavailable": []
+}

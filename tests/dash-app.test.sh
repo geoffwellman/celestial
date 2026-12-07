@@ -38,7 +38,7 @@ _da_get() { curl -s -m 20 -o "$T/body" -D "$T/head" -w '%{http_code}' "http://12
 test_dash_app_is_the_front_door_every_screen_loads_it_and_classic_stays() {
   _da_boot
   local p asset
-  for p in / '/?ws=alpha' /pipelines /runs /decisions '/decisions?ws=alpha' /risk; do
+  for p in / '/?ws=alpha' /pipelines /runs /decisions '/decisions?ws=alpha' /backlog /risk; do
     assert_eq "$(_da_get "$p")" "200"
     assert_contains "$(cat "$T/body")" 'id="root"'
     assert_contains "$(tr -d '\r' < "$T/head")" "cache-control: no-store, must-revalidate"
@@ -148,6 +148,16 @@ test_dash_app_keyboard_walk_and_both_schemes_in_a_real_browser() {
   assert_eq "$(j .risk.drawerFocus)" "true"
   assert_eq "$(j -c .risk.labels)" "[\"I'd land disabled\",\"I'd ask disabled\",\"I'd block disabled\"]"
   assert_eq "$(j .risk.afterEscape)" "button widget#421"
+  # the backlog: rank order per product, read only, a drawer from Enter with
+  # only Close to press, and Escape back to the row it came from
+  assert_eq "$(j .backlog.loaded)" "true"
+  assert_eq "$(j -c .backlog.items)" '["alpha-widget 1 Sign-in remembers the last workspace","alpha-widget 2 Export the report as CSV","alpha-widget 3 Dark mode for the settings page","alpha-widget 4 Retire the legacy importer","alpha-gadget 1 Offline queue for uploads"]'
+  assert_contains "$(j .backlog.banner)" "Read only. Nothing on this page changes a backlog"
+  assert_eq "$(j .backlog.drawer)" "b2 · Export the report as CSV"
+  assert_eq "$(j .backlog.drawerFocus)" "true"
+  assert_eq "$(j -c .backlog.drawerButtons)" '["Close"]'
+  assert_eq "$(j -c .backlog.criteria)" '["The report downloads as CSV Evidence: test"]'
+  assert_eq "$(j .backlog.afterEscape)" "button Export the report as CSV"
   if [ -n "${CEL_DASH_SHOTS:-}" ]; then cp "$T"/shots/app-*.png "$CEL_DASH_SHOTS"/ 2>/dev/null || true; fi
   assert_eq "$(j .room)" "/classic?ws=alpha#room=alpha-orch"
   assert_eq "$(j .roomFresh)" "/classic#room=bundle-orch"
@@ -200,5 +210,42 @@ test_dash_app_checkpoint_feed_reads_calls_labels_and_the_gate() {
   assert_eq "$(j -c '.products[] | select(.name == "widget") | [.last_reset.pr, .last_reset.label, .gate.met, .rules, .overlay]')" '[1,"ask",false,"r1",true]'
   assert_eq "$(j '.calls[] | select(.pr == 4) | .decided')" "floor"
   assert_eq "$(curl -s -m 20 -o /dev/null -w '%{http_code}' "http://127.0.0.1:$DASH_PORT/api/v2/checkpoint?ws=nope")" "400"
+  _da_down
+}
+
+# The backlog's feed: each workspace's `cel backlog list --all --json` in rank
+# order per product, each linked PR with its plain review from
+# .cel/solo-reviews.json. A backlog that does not read, or a reviews file that
+# does not parse, is named - never drawn as no items or no review.
+test_dash_app_backlog_feed_reads_items_reviews_and_says_what_failed() {
+  _da_boot
+  local out
+  printf 'name: alpha\nproducts:\n  - {name: widget}\n  - {name: gadget}\n' > "$T/alpha/workspace.yaml"
+  mkdir -p "$T/alpha/.cel"
+  printf '{"widget#7":{"verdict":"changes","by":"widget-pr-7-review","head":"%040d","note":"no test"}}' 0 > "$T/alpha/.cel/solo-reviews.json"
+  cat > "$T/bin/cel" <<'SH'
+#!/usr/bin/env bash
+if [ "$1 $2" = "backlog list" ]; then
+  [ -f "${0%/*}/backlog-fails" ] && exit 1
+  printf '%s' '[{"id":"b9","product":"gadget","title":"g","rank":1,"status":"ready","prs":[]},{"id":"b2","product":"widget","title":"two","rank":2,"status":"proposed"},{"id":"b1","product":"widget","title":"one","rank":1,"status":"building","prs":[{"repo":"widget","number":7,"url":null},{"repo":"widget","number":8,"url":null}]}]'
+  exit 0
+fi
+printf '[]'
+SH
+  j() { printf '%s' "$out" | jq -r "$@"; }
+  touch "$T/bin/backlog-fails"
+  out="$(curl -sf -m 20 "http://127.0.0.1:$DASH_PORT/api/v2/backlog?ws=alpha")"
+  assert_eq "$(j -c '[.unavailable, .items, [.products[] | "\(.name):\(.state)"]]')" '[["backlog:alpha"],[],["widget:unavailable","gadget:unavailable"]]'
+  rm "$T/bin/backlog-fails"
+  out="$(curl -sf -m 20 "http://127.0.0.1:$DASH_PORT/api/v2/backlog?ws=alpha")"
+  assert_eq "$(j -c '[.items[] | "\(.product)/\(.id)/\(.rank)"]')" '["widget/b1/1","widget/b2/2","gadget/b9/1"]'
+  assert_eq "$(j -c '[.items[0].prs[] | [.number, (.review.verdict // null)]]')" '[[7,"changes"],[8,null]]'
+  assert_eq "$(j -c '[.products[] | "\(.name):\(.state)"]')" '["widget:read","gadget:read"]'
+  assert_eq "$(j -c '[.loading, .unavailable]')" '[[],[]]'
+  printf '{"widget#7":' > "$T/alpha/.cel/solo-reviews.json"
+  out="$(curl -sf -m 20 "http://127.0.0.1:$DASH_PORT/api/v2/backlog?ws=alpha")"
+  assert_eq "$(j -c .unavailable)" '["reviews:alpha"]'
+  assert_eq "$(j -c '[.items[0].prs[].review]')" '[null,null]'
+  assert_eq "$(curl -s -m 20 -o /dev/null -w '%{http_code}' "http://127.0.0.1:$DASH_PORT/api/v2/backlog?ws=nope")" "400"
   _da_down
 }

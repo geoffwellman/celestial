@@ -3,12 +3,14 @@
 The factory screens of `cel dash`, in React on UI SDK (`@ui-sdk/core` and
 `@ui-sdk/react`, both pinned to `0.1.0-beta.24`). `tools/dash/server.mjs`
 serves the build in `dist/` at `/` and at each screen's path (`/pipelines`,
-`/runs`, `/decisions`, `/risk`); the classic page stays at `/classic` for one
+`/runs`, `/decisions`, `/backlog`, `/risk`); the classic page stays at `/classic` for one
 release. Each screen reads one feed in `tools/dash/v2.mjs`: the home
 `/api/v2/home`, Decisions `/api/v2/decisions` (every open record of `cel decide
 list --json`, routine notices included for the screen to keep apart), Risk
 checkpoint `/api/v2/checkpoint` (each workspace's `.cel/checkpoint/*.jsonl`,
-read only, with the gate counted per product).
+read only, with the gate counted per product), Backlog `/api/v2/backlog`
+(each workspace's `cel backlog list --all --json` with each linked PR's
+recorded review from `.cel/solo-reviews.json`, read only).
 Decisions answers through the classic panel's route, `POST /api/decide`, with
 the page's control token.
 

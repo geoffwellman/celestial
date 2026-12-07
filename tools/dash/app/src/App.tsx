@@ -18,6 +18,7 @@ import { meta, useHome, type Home as HomeData } from "./api"
 import { plural } from "./format"
 import { Link, SCREENS, hrefFor, navigate, useLocation } from "./router"
 import { Decisions } from "./screens/Decisions"
+import { Backlog } from "./screens/Backlog"
 import { Home } from "./screens/Home"
 import { Placeholder } from "./screens/Placeholder"
 import { Risk } from "./screens/Risk"
@@ -137,6 +138,8 @@ export function App() {
         <main id="main" ref={main}>
           {screen.path === "/" ? (
             <Home feed={feed} ws={ws} />
+          ) : screen.path === "/backlog" ? (
+            <Backlog ws={ws} />
           ) : screen.path === "/decisions" ? (
             <Decisions ws={ws} />
           ) : screen.path === "/risk" ? (
