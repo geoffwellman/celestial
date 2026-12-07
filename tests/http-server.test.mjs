@@ -3,7 +3,8 @@ import { test } from 'node:test';
 import { spawn } from 'node:child_process';
 import { randomBytes } from 'node:crypto';
 import { once } from 'node:events';
-import { mkdtemp, mkdir, readFile, writeFile, rm, symlink } from 'node:fs/promises';
+import { cp, mkdtemp, mkdir, readFile, writeFile, rm, symlink } from 'node:fs/promises';
+import { existsSync } from 'node:fs';
 import { createServer } from 'node:net';
 import { request, createServer as createHttpServer } from 'node:http';
 import { join } from 'node:path';
@@ -150,11 +151,31 @@ test('dashboard: absent inbox returns complete empty state on repeated HTTP read
   assert.equal((await s.call('/')).status, 200);
 });
 
+// The checkpoint feed asks `python3 <cel root>/tools/checkpoint/gate.py` for
+// every count. Beside the fixture bin: the real python3 and a copy of this
+// checkout's tools/checkpoint with the tools/release/hygiene.py it imports
+// ('missing' leaves gate.py's directory out, 'failing' makes gate.py exit
+// non-zero); nothing else of the checkout or the box.
+const python3 = (process.env.PATH || '').split(':').map((d) => join(d, 'python3')).find((p) => existsSync(p));
+const withGate = async (s, gate = 'real') => {
+  assert.ok(python3, 'python3 is on PATH');
+  if (!existsSync(join(s.dir, 'bin/python3'))) await symlink(python3, join(s.dir, 'bin/python3'));
+  const tools = join(s.dir, 'tools/checkpoint');
+  await rm(tools, { recursive: true, force: true });
+  if (gate === 'missing') return;
+  await cp(join(root, 'tools/checkpoint'), tools, { recursive: true, filter: (src) => !src.includes('__pycache__') });
+  await mkdir(join(s.dir, 'tools/release'), { recursive: true });
+  await cp(join(root, 'tools/release/hygiene.py'), join(s.dir, 'tools/release/hygiene.py'));
+  if (gate === 'failing') await writeFile(join(tools, 'gate.py'), 'import sys\nsys.exit(3)\n');
+};
+const checkpointCall = () => ({ kind: 'call', id: 'widget#7@' + 'a'.repeat(40), at: new Date().toISOString(), repo: 'widget', pr: 7, head: 'a'.repeat(40), call: 'ask', score: 25, floors: [], points: [], process: [], reasons: [] });
+
 test('dashboard: the checkpoint feed is a read of one known workspace, and takes no writes', { timeout: 20000 }, async (t) => {
   const s = await boot(t, 'dash');
+  await withGate(s);
   const token = await session(s);
   await mkdir(join(s.dir, '.cel/checkpoint'), { recursive: true });
-  const call = { kind: 'call', id: 'widget#7@' + 'a'.repeat(40), at: new Date().toISOString(), repo: 'widget', pr: 7, head: 'a'.repeat(40), call: 'ask', score: 25, floors: [], points: [], process: [], reasons: [] };
+  const call = checkpointCall();
   await writeFile(join(s.dir, '.cel/checkpoint/widget.jsonl'), JSON.stringify(call) + '\n');
   const res = await s.call('/api/v2/checkpoint?ws=test');
   assert.equal(res.status, 200);
@@ -162,10 +183,30 @@ test('dashboard: the checkpoint feed is a read of one known workspace, and takes
   const feed = JSON.parse(res.text);
   assert.deepEqual(feed.calls.map((c) => [c.ws, c.id, c.call]), [['test', call.id, 'ask']]);
   assert.deepEqual(feed.unavailable, []);
+  assert.deepEqual(feed.products.map((p) => [p.name, p.unavailable === true, p.counts.unlabelled]), [['widget', false, 1]]);
   assert.equal((await s.call('/api/v2/checkpoint?ws=nope')).status, 400);
   const headers = { origin: `http://127.0.0.1:${s.port}`, 'sec-fetch-site': 'same-origin' };
   assert.equal((await post(s, '/api/v2/checkpoint?ws=test', token, { label: 'land' }, headers)).status, 404);
   assert.equal((await readFile(join(s.dir, '.cel/checkpoint/widget.jsonl'), 'utf8')), JSON.stringify(call) + '\n');
+});
+
+test('dashboard: a checkpoint record gate.py cannot count is unavailable, never counted as zero', { timeout: 20000 }, async (t) => {
+  const s = await boot(t, 'dash');
+  await mkdir(join(s.dir, '.cel/checkpoint'), { recursive: true });
+  await writeFile(join(s.dir, '.cel/checkpoint/widget.jsonl'), JSON.stringify(checkpointCall()) + '\n');
+  const read = async () => JSON.parse((await s.call('/api/v2/checkpoint?ws=test')).text);
+  // no python3 at all, then no gate.py, then a gate.py that fails
+  for (const gate of [null, 'missing', 'failing']) {
+    if (gate) await withGate(s, gate);
+    const feed = await read();
+    assert.deepEqual(feed.unavailable, ['checkpoint:test/widget'], String(gate));
+    assert.deepEqual(feed.products.map((p) => [p.name, p.unavailable, p.gate.met]), [['widget', true, false]], String(gate));
+  }
+  // a failed count is not kept: once gate.py answers, the next ask counts the call
+  await withGate(s);
+  const feed = await read();
+  assert.deepEqual(feed.unavailable, []);
+  assert.deepEqual(feed.products.map((p) => [p.name, p.unavailable === true, p.counts.unlabelled]), [['widget', false, 1]]);
 });
 
 test('dashboard: the backlog feed reads one known workspace with its PR reviews, and takes no writes', { timeout: 20000 }, async (t) => {
