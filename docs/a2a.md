@@ -165,6 +165,26 @@ nothing answers for it, and `GetTask` shows it so.
   every read or write of it; agents use `cel a2a status|list|show`, and core
   answers through `cel a2a reply|progress` (which only core, or the owner,
   may run).
+* **What the guard catches, and what the service catches.** The guard
+  refuses an agent's shell line that names the store (`cel/a2a`, spelt out,
+  by a glob, or built from the data folder and pieces), and any Read or
+  Write tool path that reaches it, symlinks resolved. It does not resolve a
+  shell line's words through a symlink whose name holds no `a2a`: `ln -s`
+  of the store is itself refused, but a symlink that already exists under
+  another name (`/tmp/x` pointing at the store) lets `cat >/tmp/x/peers.json`
+  pass the guard. The service catches what that reaches:
+  - the store folder, `config.json` or `peers.json` replaced by a symlink,
+    under any name: refused by its owner-only check (`symlink_metadata`,
+    files opened `O_NOFOLLOW`) - every call 401, `cel a2a status` says
+    REFUSED;
+  - a file written anew through the other name (a new file, so a new mode):
+    refused by the same check unless it is 0600;
+  - a row written into `peers.json` in place (mode kept): refused when it
+    is not strict (a bad hash, a name twice); a well-formed row is served,
+    and only the tamper evidence says so - the new sha256 in the service
+    log and a row for the peer no `peer add` accounts for.
+  So a well-formed peer written in place through a symlink under another
+  name is detected after the fact, not refused.
 * **The audit log** has a row per call (peer, method, task, outcome), per
   refusal and per verb (`peer add`, `reply`, ...). Tokens never appear in it.
 * **Durable.** Tasks are written whole by one rename under a lock, so a

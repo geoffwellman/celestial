@@ -834,10 +834,10 @@ test_sandbox_life_a_receipt_with_no_history_gets_its_metered_hours() {
   _lc_down
 }
 
-_rex_receipt() { # <name> <sandbox id> <cwd> - the agent's Rex receipt, as cel run writes it
+_rex_receipt() { # <name> <sandbox id> <cwd> [repo] - the agent's Rex receipt, as cel run writes it
   mkdir -p "$CEL_REX_STATE"
-  jq -n --arg n "$1" --arg s "$2" --arg c "$3" --arg w "$T/ws" \
-    '{name: $n, pid: 4242, pid_start: "1", agent: "pi", cwd: $c, role: "solo", workspace: $w, repo: "", pr: "",
+  jq -n --arg n "$1" --arg s "$2" --arg c "$3" --arg r "${4:-}" --arg w "$T/ws" \
+    '{name: $n, pid: 4242, pid_start: "1", agent: "pi", cwd: $c, role: "solo", workspace: $w, repo: $r, pr: "",
       sandbox: $s, relaunch: ["run", "solo", "--product", "gizmo", "--lane", "x", "--sandbox", "fake"]}' >"$CEL_REX_STATE/$1.json"
 }
 
@@ -866,9 +866,48 @@ test_sandbox_life_a_sandbox_with_no_host_repo_infers_its_agents_checkout() {
   _rex_receipt w1 "$id" "$T/repo/lane"
   _cel sandbox save "$id" >"$T/save.json" 2>/dev/null || { cat "$T/save.json"; unset CEL_REX_STATE; _lc_down; return 1; }
   assert_eq "$(_field "$id" life.host_repo)" "$(realpath "$T/repo")" || { _cel sandbox status "$id"; unset CEL_REX_STATE; _lc_down; return 1; }
-  assert_contains "$(_field "$id" life.host_repo_from)" "Rex receipt w1" || { _cel sandbox status "$id"; unset CEL_REX_STATE; _lc_down; return 1; }
+  assert_eq "$(_field "$id" life.host_repo_from)" commit || { _cel sandbox status "$id"; unset CEL_REX_STATE; _lc_down; return 1; }
   assert_eq "$(git -C "$T/repo" rev-parse "refs/cel-sandbox/$id/heads/main")" \
     "$(git -C "$T/fake/fake-$id/root/cel/work" rev-parse HEAD)" || { git -C "$T/repo" for-each-ref; unset CEL_REX_STATE; _lc_down; return 1; }
+  unset CEL_REX_STATE
+  _lc_down
+}
+
+# A fork or sibling clone shares commits with the host checkout too: the
+# candidate whose origin URL is /cel/work's wins over an earlier one that
+# only shares a commit, and the receipt says the proof was the URL.
+test_sandbox_life_host_repo_inference_prefers_the_origin_url_over_a_shared_commit() {
+  _lc || return 1
+  local id
+  export CEL_REX_STATE="$T/rex"
+  _host_repo || { _lc_down; return 1; }
+  git clone -q "$T/repo" "$T/host" && git clone -q "$T/repo" "$T/fork" \
+    && git -C "$T/fork" remote set-url origin "$T/elsewhere" || { _lc_down; return 1; }
+  id="$(_agent)" || { _lc_down; return 1; }
+  _in "$id" "git clone -q '$T/repo' work && cd work && echo two >g && git add g && $_git_id commit -qm two" || { _lc_down; return 1; }
+  # the fork is the receipt's repo, tried first; the host is its cwd
+  _rex_receipt w1 "$id" "$T/host" "$T/fork"
+  _cel sandbox save "$id" >"$T/save.json" 2>/dev/null || { cat "$T/save.json"; unset CEL_REX_STATE; _lc_down; return 1; }
+  assert_eq "$(_field "$id" life.host_repo)" "$(realpath "$T/host")" || { _cel sandbox status "$id"; unset CEL_REX_STATE; _lc_down; return 1; }
+  assert_eq "$(_field "$id" life.host_repo_from)" url || { unset CEL_REX_STATE; _lc_down; return 1; }
+  unset CEL_REX_STATE
+  _lc_down
+}
+
+# A stopped sandbox is never resumed by inference: a save that starts one
+# for a moment infers nothing, so its host checkout stays unrecorded.
+test_sandbox_life_a_stopped_sandbox_never_infers_its_host_repo() {
+  _lc || return 1
+  local id rc
+  export CEL_REX_STATE="$T/rex"
+  _host_repo || { _lc_down; return 1; }
+  id="$(_agent)" || { _lc_down; return 1; }
+  _in "$id" "git clone -q '$T/repo' work && cd work && echo two >g && git add g && $_git_id commit -qm two" || { _lc_down; return 1; }
+  _cel sandbox stop "$id" </dev/null >/dev/null 2>&1 || { _lc_down; return 1; }
+  _rex_receipt w1 "$id" "$T/repo"
+  rc=0; _cel sandbox save "$id" >"$T/save.json" 2>/dev/null || rc=$?
+  assert_eq "$(_field "$id" life.host_repo)" null || { _cel sandbox status "$id"; unset CEL_REX_STATE; _lc_down; return 1; }
+  assert_eq "$(_field "$id" state)" stopped || { unset CEL_REX_STATE; _lc_down; return 1; }
   unset CEL_REX_STATE
   _lc_down
 }

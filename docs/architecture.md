@@ -759,6 +759,18 @@ read; a debugger command with its shell escape - gdb `shell`/`!`, rizin `!`,
 (`o`/`oo dbg://prog args`) read as that command line) and judges that line
 as it would the shell tool's, so a refused command is refused through REA
 too.
+`execute_rizin_command`'s `path` is not judged, because it cannot start a
+program (read in rea-agents 6.10.1, `dist/mcp/createServer-Brv7NMx6.js`, the
+bundle `rea mcp` runs): `rizinCommand` passes it as rizin's last argument,
+after `-c <command>`, never with `-d` (lines 132785-132800, the same as
+`dist/rizin/RizinCommand.js` lines 3-20); it first goes through
+`absoluteCallerPath`, so it always begins with `/` and can be neither an
+option nor a `dbg://`, `|` or `!` URI (`dist/filesystem/callerPath.js` lines
+36-55: `dbg://gh` becomes `<cwd>/dbg:/gh`); and before rizin starts, the
+target preflight refuses anything but a regular file (line 132662,
+`digestFile`'s `isFile()` check, reached from line 132187). A program
+reaches rizin only through `command`, which is judged. A REA bump past
+6.10.1 must re-read this: `tests/guard.test.sh` fails when the pin moves.
 The call is recognised however the runtime spells it (`mcp__rea__<tool>` in
 claude and pi, `mcp__rea_<tool>` in omp, `mcp_rea_<tool>` in agy,
 `rea_<tool>` in OpenCode) and through agy's by-name `call_mcp_tool`; pi's

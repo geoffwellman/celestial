@@ -475,7 +475,7 @@ async fn judge(p: &Any, r: &Receipt, listing: &[Info], now: u64, rep: &mut Repor
         }
         // The save takes a while, and the agent may be wanted meanwhile: the
         // stop is decided again on the receipt as it is after the save.
-        let saved = agentlife::save(p, r, &i.provider_id).await;
+        let saved = agentlife::save(p, r, &i.provider_id, true).await;
         let r = receipt::load(&r.id)?;
         let again = agentlife::judge_use(&r, util::now(), secs, agentlife::alive);
         if !again.idle {

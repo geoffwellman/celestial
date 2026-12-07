@@ -262,8 +262,10 @@ pub struct Life {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub host_repo: Option<String>,
     /// Where `host_repo` came from when not `create --host-repo`: inferred
-    /// from its agent's Rex receipt (agentlife::infer_host_repo), set by the
-    /// owner (`cel sandbox set`), or `save --repo`.
+    /// from its agent's Rex receipt (agentlife::infer_host_repo) by the proof
+    /// that matched, `url` (its `origin` URL is /cel/work's) or `commit` (it
+    /// holds a commit /cel/work's `origin` had); set by the owner (`cel
+    /// sandbox set`); or `save --repo`.
     #[serde(default, skip_serializing_if = "String::is_empty")]
     pub host_repo_from: String,
     /// The last save of its branches; cleared when it runs again.
