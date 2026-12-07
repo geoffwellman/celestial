@@ -505,7 +505,8 @@ fn blocked(t: &mut Tick, ws: &str, ver: &str, why: &str, code: &str) {
         match t.inbox.open_fp(ws, KEY, "steward", "root") {
             None => return,
             Some(None) => {
-                t.state
+                let _ = t
+                    .state
                     .set(KEY, &[&old, &since.to_string(), &stage, "reviewers"]);
                 return;
             }
@@ -545,7 +546,7 @@ fn blocked(t: &mut Tick, ws: &str, ver: &str, why: &str, code: &str) {
     if reviewers {
         fields.push("reviewers");
     }
-    t.state.set(KEY, &fields);
+    let _ = t.state.set(KEY, &fields);
 }
 
 /// No round output: no newer rex from its origin - or apt could not say.

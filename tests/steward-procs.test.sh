@@ -993,6 +993,83 @@ EOF
   sp_teardown
 }
 
+# --- the server steps: what they cannot read or write -----------------------------
+# A step's own failure warns and the tick goes on (b50): one bad file must not
+# stop every later step on every tick. Each warning is said once per file and
+# cause, again when the cause changes, and again after it was fixed and broke.
+_said() { grep -cF -- "$2" <<<"$1" || true; } # <out> <text> -> how many lines say it
+
+test_steward_unreadable_share_record_warns_once_and_the_step_goes_on() {
+  sp_setup || { sp_teardown; return 1; }
+  printf 'workspaces: {}\n' > "$CEL_REGISTRY"
+  export CEL_PAGES_PUBLIC_ROOT="$SP_FX/pub"
+  local m="$SP_FX/pub/bad/.share.json" w out rc=0
+  w="public share record $m cannot be read"
+  mkdir -p "$SP_FX/pub/bad" "$SP_FX/pub/old"
+  printf '{"expires":' > "$m"
+  printf '{"expires":"2020-01-01T00:00:00Z"}\n' > "$SP_FX/pub/old/.share.json"
+  cat > "$SP_STUBS" <<'EOF'
+cmd_dash() { :; }
+cmd_pages() { printf '%s\n' "$*" >> "$SP_FX/pages"; }
+dash_port() { printf 7770; }
+EOF
+  out="$(_step servers 2>/dev/null)" || rc=$?
+  assert_eq "$rc" 0 || { echo "$out"; sp_teardown; return 1; }
+  assert_eq "$(_said "$out" "$w")" 1 || { echo "$out"; sp_teardown; return 1; }
+  # the rest of the step ran: the expired share went, both pages tiers were asked
+  assert_contains "$out" "swept 1 expired public share(s)" || { sp_teardown; return 1; }
+  [ -e "$SP_FX/pub/bad" ] && [ ! -e "$SP_FX/pub/old" ] || { echo "the sweep took the wrong shares"; sp_teardown; return 1; }
+  assert_eq "$(grep -c -- '--ensure' "$SP_FX/pages")" 2 || { sp_teardown; return 1; }
+  # the next tick, the same cause: not said again
+  out="$(_step servers 2>/dev/null)" || rc=$?
+  assert_eq "$rc" 0 || { echo "$out"; sp_teardown; return 1; }
+  assert_eq "$(_said "$out" "$w")" 0 || { echo "said again: $out"; sp_teardown; return 1; }
+  # another cause: said
+  printf 'not json\n' > "$m"
+  assert_eq "$(_said "$(_step servers 2>/dev/null)" "$w")" 1 || { sp_teardown; return 1; }
+  # it reads again: nothing said, nothing kept; broken again: said again
+  printf '{"expires":"2999-01-01T00:00:00Z"}\n' > "$m"
+  assert_eq "$(_said "$(_step servers 2>/dev/null)" "$w")" 0 || { sp_teardown; return 1; }
+  ! grep -q '^warned-share:' "$CEL_STEWARD_STATE" || { echo "the warning outlived its cause"; sp_teardown; return 1; }
+  printf 'not json\n' > "$m"
+  assert_eq "$(_said "$(_step servers 2>/dev/null)" "$w")" 1 || { sp_teardown; return 1; }
+  sp_teardown
+}
+
+test_steward_unwritable_services_state_warns_once_and_the_step_goes_on() {
+  sp_setup || { sp_teardown; return 1; }
+  local port out rc=0 w
+  port="$(_sv_port)"
+  mkdir -p "$SP_FX/alpha/.cel" "$SP_FX/services.d"
+  export CEL_SERVICES_D="$SP_FX/services.d" CEL_SERVICES_STATE="$SP_FX/services-state"
+  # a directory where the down counts go: no write to it can succeed
+  export CEL_STEWARD_SVC_STATE="$SP_FX/svc-counts"
+  mkdir "$CEL_STEWARD_SVC_STATE"
+  w="could not record the services' down counts in $CEL_STEWARD_SVC_STATE (Is a directory"
+  printf 'workspaces:\n  alpha: {path: "%s/alpha"}\n' "$SP_FX" > "$CEL_REGISTRY"
+  printf 'name: alpha\nservices:\n  - {name: builder, url: "http://127.0.0.1:%s", health: "/", cmd: "x", cwd: "%s/alpha"}\n' \
+    "$port" "$SP_FX" > "$SP_FX/alpha/workspace.yaml"
+  printf '{"name":"broker","port":%s,"cmd":"x","cwd":"%s","health":"/"}\n' "$port" "$SP_FX" > "$CEL_SERVICES_D/broker.json"
+  out="$(_step services 2>/dev/null)" || rc=$?
+  assert_eq "$rc" 0 || { echo "$out"; sp_teardown; return 1; }
+  assert_eq "$(_said "$out" "$w")" 1 || { echo "$out"; sp_teardown; return 1; }
+  # every service was still probed: the workspace's, then the box's own
+  assert_contains "$out" "alpha: builder did not answer on :$port (first miss)" || { sp_teardown; return 1; }
+  assert_contains "$out" "box: broker did not answer on :$port (first miss)" || { sp_teardown; return 1; }
+  # the next tick, the same cause: not said again
+  out="$(_step services 2>/dev/null)" || rc=$?
+  assert_eq "$rc" 0 || { echo "$out"; sp_teardown; return 1; }
+  assert_eq "$(_said "$out" "$w")" 0 || { echo "said again: $out"; sp_teardown; return 1; }
+  # it can be written again: nothing said, nothing kept; broken again: said again
+  rmdir "$CEL_STEWARD_SVC_STATE"
+  assert_eq "$(_said "$(_step services 2>/dev/null)" "$w")" 0 || { sp_teardown; return 1; }
+  assert_contains "$(cat "$CEL_STEWARD_SVC_STATE")" "alpha/builder 1 0" || { sp_teardown; return 1; }
+  ! grep -q '^warned-services-state:' "$CEL_STEWARD_STATE" || { echo "the warning outlived its cause"; sp_teardown; return 1; }
+  rm -f "$CEL_STEWARD_SVC_STATE"; mkdir "$CEL_STEWARD_SVC_STATE"
+  assert_eq "$(_said "$(_step services 2>/dev/null)" "$w")" 1 || { sp_teardown; return 1; }
+  sp_teardown
+}
+
 test_serve_sweep_rust_matches_the_bash() {
   sp_setup || { sp_teardown; return 1; }
   mkdir -p "$SP_FX/alpha" "$CEL_SERVE_STATE" "$SP_FX/wt"

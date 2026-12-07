@@ -84,60 +84,54 @@ impl State {
         &self.path
     }
 
-    /// `_steward_state_edit <file> <fn>`: true when the edit was published.
-    fn edit(&self, f: Box<Edit<'_>>) -> bool {
+    /// `_steward_state_edit <file> <fn>`: Ok(true) when the edit was
+    /// published, Ok(false) when it refused; Err says why it could not be.
+    fn edit(&self, f: Box<Edit<'_>>) -> std::io::Result<bool> {
         let p = &self.path;
-        let Some(dir) = p.parent() else { return false };
-        if std::fs::create_dir_all(dir).is_err() {
-            return false;
-        }
-        if std::fs::OpenOptions::new()
+        let dir = p
+            .parent()
+            .ok_or_else(|| std::io::Error::other("it has no directory"))?;
+        std::fs::create_dir_all(dir)?;
+        std::fs::OpenOptions::new()
             .create(true)
             .append(true)
-            .open(p)
-            .is_err()
-        {
-            return false;
-        }
+            .open(p)?;
         let mut lockp = p.as_os_str().to_owned();
         lockp.push(".lock");
-        let Ok(lock) = cel_format::lock::open_append(Path::new(&lockp)) else {
-            return false;
-        };
-        if cel_format::lock::lock(&lock).is_err() {
-            return false;
-        }
+        let lock = cel_format::lock::open_append(Path::new(&lockp))?;
+        cel_format::lock::lock(&lock)?;
         let base = p
             .file_name()
             .map(|b| b.to_string_lossy().into_owned())
             .unwrap_or_default();
         sweep_temps(dir, &base);
-        let Ok(old) = std::fs::read(p) else {
-            return false;
-        };
+        let old = std::fs::read(p)?;
         let old = String::from_utf8_lossy(&old);
         let mut lines: Vec<&str> = old.split('\n').collect();
         if lines.last() == Some(&"") {
             lines.pop();
         }
-        let Some(new) = f(lines) else { return false };
+        let Some(new) = f(lines) else {
+            return Ok(false);
+        };
         let mut text = String::new();
         for l in new {
             text.push_str(&l);
             text.push('\n');
         }
-        let Some((tmp, mut file)) = mktemp(dir, &base) else {
-            return false;
-        };
+        let (tmp, mut file) = mktemp(dir, &base)?;
         if let Ok(m) = std::fs::metadata(p) {
             let mode = m.mode() & 0o7777;
             let _ = std::fs::set_permissions(&tmp, std::fs::Permissions::from_mode(mode));
         }
-        if file.write_all(text.as_bytes()).is_err() || std::fs::rename(&tmp, p).is_err() {
+        if let Err(e) = file
+            .write_all(text.as_bytes())
+            .and_then(|()| std::fs::rename(&tmp, p))
+        {
             let _ = std::fs::remove_file(&tmp);
-            return false;
+            return Err(e);
         }
-        true
+        Ok(true)
     }
 
     /// `_steward_due <key>` under `window`: records now and is true when
@@ -160,6 +154,7 @@ impl State {
             out.push(format!("{key} {now}"));
             Some(out)
         }))
+        .unwrap_or(false)
     }
 
     /// `_steward_state_note`: records now unless the key is recorded.
@@ -173,11 +168,12 @@ impl State {
             out.push(format!("{key} {now}"));
             Some(out)
         }))
+        .unwrap_or(false)
     }
 
     /// `_steward_forget <key>`: drops the record (nothing when none).
     pub fn forget(&self, key: &str) {
-        self.edit(Box::new(move |lines| {
+        let _ = self.edit(Box::new(move |lines| {
             let n = lines.len();
             let out: Vec<String> = lines
                 .iter()
@@ -191,7 +187,7 @@ impl State {
     /// `_steward_forget_unseen <prefix> [key...]`: drops every `<prefix>*`
     /// record but the keys named.
     pub fn forget_unseen(&self, prefix: &str, keep: &[String]) {
-        self.edit(Box::new(move |lines| {
+        let _ = self.edit(Box::new(move |lines| {
             let mut f = false;
             let mut out = Vec::with_capacity(lines.len());
             for l in lines {
@@ -204,6 +200,32 @@ impl State {
             }
             f.then_some(out)
         }));
+    }
+
+    /// Whether a warning about `key` with `cause` is news: true the first
+    /// time and whenever the cause changed (the new cause is recorded),
+    /// false while the recorded cause is the same. A state file that cannot
+    /// be written makes every warning news: said again rather than lost.
+    /// `forget` the key once the cause is gone, so a return is news too.
+    pub fn news(&self, key: &str, cause: &str) -> bool {
+        let cause = word(cause);
+        self.edit(Box::new(move |lines| {
+            let mut same = false;
+            let mut out = Vec::with_capacity(lines.len() + 1);
+            for l in lines {
+                if key_of(l) == key {
+                    same = fields(l).skip(1).eq([cause.as_str()]);
+                } else {
+                    out.push(l.to_string());
+                }
+            }
+            if same {
+                return None;
+            }
+            out.push(format!("{key} {cause}"));
+            Some(out)
+        }))
+        .unwrap_or(true)
     }
 
     /// `_steward_first_seen <key>`: when the key was first recorded
@@ -235,8 +257,8 @@ impl State {
     }
 
     /// `_steward_state_set <key> <value...>`: replaces every record of the
-    /// key with one, at the end; true when the edit was published.
-    pub fn set(&self, key: &str, values: &[&str]) -> bool {
+    /// key with one, at the end; Err says why it could not be published.
+    pub fn set(&self, key: &str, values: &[&str]) -> std::io::Result<()> {
         let line = format!("{key} {}", values.join(" "));
         self.edit(Box::new(move |lines| {
             let mut out: Vec<String> = lines
@@ -247,6 +269,7 @@ impl State {
             out.push(line);
             Some(out)
         }))
+        .map(drop)
     }
 
     /// The last record of `key`, its fields after the key (awk `$1 == k {
@@ -266,8 +289,21 @@ impl State {
     }
 }
 
+/// One blank-free word of a record for any text (a path, an error): `%`,
+/// blanks and line ends as `%XX`, so it reads back as it was written.
+pub(crate) fn word(s: &str) -> String {
+    let mut w = String::with_capacity(s.len());
+    for c in s.chars() {
+        match c {
+            '%' | ' ' | '\t' | '\n' | '\r' => w.push_str(&format!("%{:02X}", c as u32)),
+            _ => w.push(c),
+        }
+    }
+    w
+}
+
 /// `mktemp "<file>.XXXXXX"` beside the file, opened 0600.
-pub(crate) fn mktemp(dir: &Path, base: &str) -> Option<(PathBuf, std::fs::File)> {
+pub(crate) fn mktemp(dir: &Path, base: &str) -> std::io::Result<(PathBuf, std::fs::File)> {
     use std::os::unix::fs::OpenOptionsExt;
     const AN: &[u8] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789";
     let mut seed = cel_format::time::id_now()
@@ -283,16 +319,18 @@ pub(crate) fn mktemp(dir: &Path, base: &str) -> Option<(PathBuf, std::fs::File)>
             s.push(AN[((seed >> 64) % AN.len() as u128) as usize] as char);
         }
         let p = dir.join(format!("{base}.{s}"));
-        if let Ok(f) = std::fs::OpenOptions::new()
+        match std::fs::OpenOptions::new()
             .write(true)
             .create_new(true)
             .mode(0o600)
             .open(&p)
         {
-            return Some((p, f));
+            Ok(f) => return Ok((p, f)),
+            Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => {}
+            Err(e) => return Err(e),
         }
     }
-    None
+    Err(std::io::Error::from(std::io::ErrorKind::AlreadyExists))
 }
 
 /// The file's own leftovers over an hour old: mktemp's `<base>.XXXXXX`
@@ -368,6 +406,43 @@ mod tests {
         s.forget_unseen("p-", &["p-2".to_string()]);
         assert_eq!(std::fs::read_to_string(&p).unwrap(), "p-2 2\nq 3\n");
         assert!(s.has("q") && !s.has("p-1"));
+        std::fs::remove_dir_all(d).unwrap();
+    }
+
+    /// A warning is news once per cause: the same cause again is not, a new
+    /// cause is, and once the record is forgotten (its cause went away) the
+    /// same cause is news again. A cause with blanks or `%` reads back whole.
+    #[test]
+    fn a_warning_is_news_once_per_cause_until_forgotten() {
+        let d = tmp("news");
+        let s = State::new(d.join("state"));
+        let k = "warned-x:/pub/a%20b/.share.json";
+        assert!(s.news(k, "expected value at byte 0"));
+        assert!(!s.news(k, "expected value at byte 0"));
+        assert!(s.news(k, "expected value at byte 3"));
+        assert!(!s.news(k, "expected value at byte 3"));
+        assert!(s.news(k, "expected%20value%20at%20byte%203"));
+        assert!(s.news("warned-x:other", "x"));
+        s.forget_unseen("warned-x:", &[k.to_string()]);
+        assert!(!s.has("warned-x:other"));
+        assert!(!s.news(k, "expected%20value%20at%20byte%203"));
+        s.forget_unseen("warned-x:", &[]);
+        assert!(s.news(k, "expected%20value%20at%20byte%203"));
+        std::fs::remove_dir_all(d).unwrap();
+    }
+
+    /// A state file that cannot be written says why, and every warning is
+    /// news: said again rather than lost.
+    #[test]
+    fn an_unwritable_state_says_why_and_every_warning_is_news() {
+        let d = tmp("unwritable");
+        let p = d.join("state");
+        std::fs::create_dir(&p).unwrap();
+        let s = State::new(p);
+        let e = s.set("k", &["1"]).unwrap_err();
+        assert!(e.to_string().contains("Is a directory"), "{e}");
+        assert!(s.news("w", "cause"));
+        assert!(s.news("w", "cause"));
         std::fs::remove_dir_all(d).unwrap();
     }
 

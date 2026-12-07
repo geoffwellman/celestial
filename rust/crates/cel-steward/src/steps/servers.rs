@@ -16,6 +16,7 @@
 
 use super::{done, raw, raw_or, Step};
 use crate::say::{err, ok, warn};
+use crate::state::{word, State};
 use crate::{End, Tick};
 use cel_format::json::{self, Value};
 use cel_format::time::epoch_secs;
@@ -84,6 +85,7 @@ fn servers_(t: &mut Tick) -> Step<()> {
         ));
     }
     let pubroot = t.ask(&["_pages_public_root"])?.out;
+    let mut bad = Vec::new();
     if Path::new(&pubroot).is_dir() {
         let mut n = 0;
         let mut dirs: Vec<PathBuf> = std::fs::read_dir(&pubroot)
@@ -101,13 +103,25 @@ fn servers_(t: &mut Tick) -> Step<()> {
             if !m.is_file() {
                 continue;
             }
-            // `exp="$(jq ... "$m" 2>/dev/null)"` under errexit: a record jq
-            // cannot read ended the tick with jq's status
-            let Some(v) = std::fs::read_to_string(&m)
-                .ok()
-                .and_then(|t| json::parse(&t).ok())
-            else {
-                return Err(End::Fail(2));
+            // A record that cannot be read is left in place and said once per
+            // file and cause; the sweep, and the tick, go on (one bad file
+            // once ended every tick, under the bash's errexit).
+            let v = match std::fs::read_to_string(&m)
+                .map_err(|e| e.to_string())
+                .and_then(|s| json::parse(&s))
+            {
+                Ok(v) => v,
+                Err(e) => {
+                    let key = format!("{SHARE_WARNED}{}", word(&m.to_string_lossy()));
+                    if t.state.news(&key, &e) {
+                        warn(&format!(
+                            "public share record {} cannot be read ({e}) - its share is left in place and not swept until it can be",
+                            m.display()
+                        ));
+                    }
+                    bad.push(key);
+                    continue;
+                }
             };
             let exp = raw_or(&v, "expires", "");
             if exp.is_empty() {
@@ -128,6 +142,8 @@ fn servers_(t: &mut Tick) -> Step<()> {
             ok(&format!("swept {n} expired public share(s)"));
         }
     }
+    // a record that reads again (or is gone) may be said again if it breaks
+    t.state.forget_unseen(SHARE_WARNED, &bad);
     if !t.ok(&["cel_bridge_quiet", "cmd_pages", "--ensure"])? {
         err("pages server is down and would not start - cel pages --ensure");
     }
@@ -136,6 +152,12 @@ fn servers_(t: &mut Tick) -> Step<()> {
     }
     Ok(())
 }
+
+/// The state keys of the warnings said once per cause: an unreadable share
+/// record (`<prefix><path>`), the services' down counts that could not be
+/// written (`<prefix><file>`).
+const SHARE_WARNED: &str = "warned-share:";
+const SVC_WARNED: &str = "warned-services-state:";
 
 // --- declared services ------------------------------------------------------------
 
@@ -159,19 +181,43 @@ fn services_(t: &mut Tick) -> Step<()> {
             },
             PathBuf::from,
         );
-    let counts = crate::state::State::new(file);
+    let counts = State::new(file);
+    // A down count that cannot be written does not end the tick: the probes
+    // go on, and the file and the first write's error are said once per
+    // cause. Only the count is lost: a service may go unescalated meanwhile.
+    let mut failed = None;
     for ws in t.registry_names()? {
         let wsdir = t.ask(&["registry_path", &ws])?.out;
-        services_for(t, &counts, &ws, &wsdir)?;
+        services_for(t, &counts, &ws, &wsdir, &mut failed)?;
     }
     // ...and the box's own: the services no workspace declares.
-    services_for(t, &counts, "box", "")
+    services_for(t, &counts, "box", "", &mut failed)?;
+    let Some(e) = failed else {
+        t.state.forget_unseen(SVC_WARNED, &[]);
+        return Ok(());
+    };
+    let key = format!("{SVC_WARNED}{}", word(&counts.path().to_string_lossy()));
+    t.state
+        .forget_unseen(SVC_WARNED, std::slice::from_ref(&key));
+    if t.state.news(&key, &e) {
+        warn(&format!(
+            "could not record the services' down counts in {} ({e}) - a service that stays down may not be escalated until they can be",
+            counts.path().display()
+        ));
+    }
+    Ok(())
 }
 
 /// One workspace, or the box (`box`, no directory). A box service's blocker
 /// goes to root in the first registered workspace: no agent reads a `box`
 /// mailbox.
-fn services_for(t: &mut Tick, counts: &crate::state::State, ws: &str, wsdir: &str) -> Step<()> {
+fn services_for(
+    t: &mut Tick,
+    counts: &State,
+    ws: &str,
+    wsdir: &str,
+    failed: &mut Option<String>,
+) -> Step<()> {
     let mws = if ws == "box" {
         let first = t.ask_quiet(&["registry_names"])?.out;
         Some(first.split('\n').next().unwrap_or(""))
@@ -212,8 +258,8 @@ fn services_for(t: &mut Tick, counts: &crate::state::State, ws: &str, wsdir: &st
         let hauth = raw_or(&v, "health_auth", "");
         let fp = format!("service-{ws}-{name}");
         if t.ok(&["svc_listening", &port])? && t.ok(&["svc_health_ok", &port, &health, &hauth])? {
-            if !counts.set(&key, &["0", "0"]) {
-                return Err(End::Fail(1));
+            if let Err(e) = counts.set(&key, &["0", "0"]) {
+                failed.get_or_insert(e.to_string());
             }
             if count >= 2 {
                 t.inbox.clear(
@@ -234,8 +280,8 @@ fn services_for(t: &mut Tick, counts: &crate::state::State, ws: &str, wsdir: &st
             restarted = 1;
             note = " I restarted it once (restart: auto) and it did not come back.";
         }
-        if !counts.set(&key, &[&count.to_string(), &restarted.to_string()]) {
-            return Err(End::Fail(1));
+        if let Err(e) = counts.set(&key, &[&count.to_string(), &restarted.to_string()]) {
+            failed.get_or_insert(e.to_string());
         }
         if count < 2 {
             warn(&format!(
@@ -436,7 +482,7 @@ extern "C" {
 
 /// The row rewritten (`jq <filter> <<<"$row" > tmp && chmod 600 && mv`).
 fn rewrite(dir: &str, f: &Path, row: &Value) {
-    let Some((tmp, mut w)) = crate::state::mktemp(Path::new(dir), ".gone") else {
+    let Ok((tmp, mut w)) = crate::state::mktemp(Path::new(dir), ".gone") else {
         return;
     };
     use std::io::Write;
