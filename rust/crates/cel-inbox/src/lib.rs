@@ -61,6 +61,13 @@ pub fn open_quiet(ws: &str, who: &str) -> Vec<cel_format::json::Value> {
     }
 }
 
+/// The mailbox of the agent this process is (on the host), by the rule an
+/// agent reads only its own mail by: None for a person's shell or a
+/// service. `cel pipeline key` gives a step's key by it.
+pub fn agent_mailbox() -> Option<String> {
+    Ctx::new().agent_mailbox()
+}
+
 const USAGE: &str = include_str!("usage.txt");
 
 pub(crate) fn ok_line(s: &str) -> String {

@@ -304,6 +304,10 @@ cel - the celestial plane
                                 a limit, a failed step or a rule's ask/park
                                 files one card, and a record with problems
                                 halts it, with one card
+  cel pipeline key <product> <run-id> <step>
+                                the step key of a running agent step, for
+                                its own agent alone (or a person): its
+                                handover carries it
   cel image build <product> [--variant code|platform]
                                 build the product's agent image in host Docker,
                                 in the box's build slot: the tools layer

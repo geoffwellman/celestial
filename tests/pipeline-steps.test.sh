@@ -66,14 +66,14 @@ steps:
       - { if: answer=hold, to: park }
 YAML
 )" "$WS" || { _srun_down; return 1; }
-  local out agent=widget-a1b2-build-r1 id sbx root
+  local out agent=widget-a1b2-build-r1 id sbx root key keyfile fp="pipeline:widget:$_PS_ID:build:1"
 
   # the agent step: its lane started in a fake sandbox by cel agent start,
-  # then mailed its task
+  # given its step key, then mailed its task
   _ps_secrets
   out="$(_ps_tick 2>&1)" || { echo "$out"; _ps_secrets_clean; _srun_down; return 1; }
   _ps_secrets_clean
-  assert_contains "$out" "widget run $_PS_ID: started build (round 1): its agent $agent in a fake sandbox, mailed its task" || { _srun_down; return 1; }
+  assert_contains "$out" "widget run $_PS_ID: started build (round 1): its agent $agent in a fake sandbox, given its step key and mailed its task" || { _srun_down; return 1; }
   sbx="$("$CEL_ROOT/bin/cel" sandbox list | jq -r --arg a "$agent" '.[] | select(.owner == $a) | .id')"
   [ -n "$sbx" ] || { echo "no sandbox for $agent"; "$CEL_ROOT/bin/cel" sandbox list; _srun_down; return 1; }
   _until "[ -s '$TMUX_FAKE_DIR/env' ]" || { _srun_down; return 1; }
@@ -86,16 +86,31 @@ YAML
   grep -q '^ANTHROPIC_AUTH_TOKEN=celsbx_' "$TMUX_FAKE_DIR/env" || { cat "$TMUX_FAKE_DIR/env"; _srun_down; return 1; }
   assert_eq "$(sed -n 2p "$TMUX_FAKE_DIR/observed") $(sed -n 4p "$TMUX_FAKE_DIR/observed")" "$agent http://127.0.0.1:8318" || { _srun_down; return 1; }
   assert_eq "$(_ps_mail "select(.to == \"$agent\") | .from" alpha)" '["steward"]' || { _srun_down; return 1; }
-  assert_contains "$(_ps_mail "select(.to == \"$agent\") | .message" alpha)" "--fp pipeline:widget:$_PS_ID:build:1" || { _srun_down; return 1; }
+  # its step key: in its sandbox (0600), kept on the host in a folder of its
+  # own (0600), and never mailed or logged - the task says where it is
+  keyfile="$XDG_DATA_HOME/cel/step-keys/alpha/widget/$_PS_ID/build.1"
+  key="$(cat "$keyfile" 2>/dev/null)"
+  [ "${#key}" = 32 ] || { echo "no step key kept at $keyfile"; _srun_down; return 1; }
+  assert_eq "$(stat -c %a "$keyfile") $(stat -c %a "$root/cel/state/step-key.build.1")" "600 600" || { _srun_down; return 1; }
+  assert_eq "$(cat "$root/cel/state/step-key.build.1")" "$key" || { _srun_down; return 1; }
+  ! grep -qF "$key" "$CEL_INBOX_DIR/alpha.jsonl" "$R/events.jsonl" || { echo "the step key was mailed or logged"; _srun_down; return 1; }
+  assert_contains "$(_ps_mail "select(.to == \"$agent\") | .message" alpha)" "--fp \\\"$fp:\$(cat /cel/state/step-key.build.1)\\\"" || { _srun_down; return 1; }
 
-  # it hands over (its relay brings its mail up as itself)
-  (cd "$WS" && "$CEL_ROOT/bin/cel" inbox send widget-orch '{"pr": "widget#7"}' --from "$agent" --fp "pipeline:widget:$_PS_ID:build:1") >/dev/null 2>&1 \
+  # a forger hands over first, as the agent, with the step's condition key
+  # but not its step key; then the agent hands over (its relay brings its
+  # mail up as itself), its key after the condition key: the agent's is taken
+  (cd "$WS" && "$CEL_ROOT/bin/cel" inbox send widget-orch '{"pr": "widget#666"}' --from "$agent" --fp "$fp") >/dev/null 2>&1 \
+    || { _srun_down; return 1; }
+  (cd "$WS" && "$CEL_ROOT/bin/cel" inbox send widget-orch '{"pr": "widget#7"}' --from "$agent" --fp "$fp:$key") >/dev/null 2>&1 \
     || { _srun_down; return 1; }
   _ps_secrets
   out="$(_ps_tick 2>&1)" || { echo "$out"; _ps_secrets_clean; _srun_down; return 1; }
   _ps_secrets_clean
+  assert_contains "$out" "build: ignored mail $(_ps_mail "select(.fp == \"$fp\") | .id" alpha | jq -r '.[0]') from $agent: its condition key does not carry the step's key" || { echo "$out"; _srun_down; return 1; }
   assert_contains "$out" "build returned its fields" || { _srun_down; return 1; }
   assert_contains "$out" "started check (round 1): its command runs" || { _srun_down; return 1; }
+  assert_eq "$(_ps_events 'select(.event == "step_returned" and .step == "build") | .handover.pr')" '["widget#7"]' || { _srun_down; return 1; }
+  [ ! -e "$keyfile" ] || { echo "the step key outlived its step"; _srun_down; return 1; }
 
   # the script: its command ran with exactly its pipeline's environment
   _until "[ -f '$R/steps/check.1/exit' ]" || { _srun_down; return 1; }
@@ -169,4 +184,64 @@ YAML
   out="$(_ps_tick 2>&1)" || { echo "$out"; return 1; }
   assert_contains "$out" "\"stop\": moved park > done" || return 1
   assert_eq "$(_ps_events 'select(.event == "decided") | [.by, .to, .via]')" '[["owner","done","shell"]]'
+}
+
+# A STEP'S KEY IS ITS AGENT'S ALONE: kept in a host-only folder, which the
+# guard keeps every agent out of, and printed by `cel pipeline key` to that
+# step's agent (by the rule an agent reads only its own mail by) or a
+# person - never to another agent. The agent's handover carries it.
+test_pipeline_steps_a_step_key_is_given_to_its_own_agent_alone() {
+  rt_fixture_install || return 1
+  WS="$(mktemp -d)"
+  trap 'rm -rf "$WS"' EXIT
+  export CEL_INBOX_DIR="$WS/inbox"
+  mkdir -p "$CEL_INBOX_DIR" && : >"$CEL_INBOX_DIR/demo.jsonl"
+  printf 'name: demo\nrepos:\n  - name: widget\n' >"$WS/workspace.yaml"
+  _ps_run "$(cat <<'YAML'
+pipeline: widget
+version: 1
+limits: { budget_usd: 5, active_time: 2h }
+steps:
+  - id: plan
+    kind: agent
+    lifespan: long-lived
+    owner: product-agent
+    takes: { request: text }
+    returns: { task: text }
+YAML
+)" "$WS" || return 1
+  local out key keyfile="$XDG_DATA_HOME/cel/step-keys/demo/widget/$_PS_ID/plan.1" role c
+  out="$(_ps_tick 2>&1)" || { echo "$out"; return 1; }
+  assert_contains "$out" "started plan (round 1): gave widget-orch its step key and mailed it its task" || return 1
+  key="$(cat "$keyfile" 2>/dev/null)"
+  [ "${#key}" = 32 ] || { echo "no step key kept at $keyfile"; return 1; }
+  assert_contains "$(_ps_mail 'select(.to == "widget-orch" and .from == "steward") | .message' demo)" "\$(cel pipeline key widget $_PS_ID plan)" || return 1
+
+  # its agent gets it; another agent is refused; a person's shell gets any
+  _pk() { (cd "$WS" && env -u CEL_ROLE -u CEL_ROLE_FILE -u CEL_INBOX_ME "$@" "$CEL_ROOT/bin/cel" pipeline key widget "$_PS_ID" plan); }
+  assert_eq "$(_pk CEL_ROLE=orchestrator CEL_INBOX_ME=widget-orch)" "$key" || return 1
+  out="$(_pk CEL_ROLE=solo CEL_INBOX_ME=widget-a1b2-build-r1 2>&1)" && { echo "another agent got the key: $out"; return 1; }
+  assert_contains "$out" "plan of widget run $_PS_ID is widget-orch's step, not this agent's (widget-a1b2-build-r1)" || return 1
+  assert_eq "$(_pk)" "$key" || return 1
+
+  # no agent reaches the folder itself, however it names it
+  source "$CEL_ROOT/lib/guard.sh"
+  local -a deny=(
+    "cat $keyfile" 'cat ~/.local/share/cel/step-keys/demo/widget/x/plan.1'
+    "cd $XDG_DATA_HOME/cel && cat step-k*/*/*/*/*" 'ls "$XDG_DATA_HOME/cel/step-keys"'
+    'python3 -c "import os; print(os.listdir(os.path.join(os.environ[\"XDG_DATA_HOME\"], \"cel\", \"step-keys\")))"')
+  for role in solo orchestrator root core member other; do
+    for c in "${deny[@]}"; do
+      case "$(guard_classify "$role" "$c")" in deny*) ;; *) echo "$role allowed: $c"; return 1;; esac
+    done
+    case "$(guard_classify_read "$role" "$keyfile")" in deny*) ;; *) echo "$role reads a step key"; return 1;; esac
+    case "$(guard_classify_path "$role" "$keyfile")" in deny*) ;; *) echo "$role writes a step key"; return 1;; esac
+  done
+  case "$(guard_classify solo "cel pipeline key widget $_PS_ID plan")" in allow) ;; *) echo "cel pipeline key refused"; return 1;; esac
+
+  # its handover, with the key, is taken; the key goes with its step
+  (cd "$WS" && "$CEL_ROOT/bin/cel" inbox send widget-orch '{"task": "Make it blue"}' --from widget-orch --fp "pipeline:widget:$_PS_ID:plan:1:$key") >/dev/null 2>&1 || return 1
+  out="$(_ps_tick 2>&1)" || { echo "$out"; return 1; }
+  assert_contains "$out" "plan returned its fields" || return 1
+  [ ! -e "$keyfile" ] || { echo "the step key outlived its step"; return 1; }
 }

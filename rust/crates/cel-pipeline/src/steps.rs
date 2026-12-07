@@ -11,11 +11,18 @@
 //!   agent, started through `cel agent start solo --lane` - on this host, or
 //!   in a sandbox with `--sandbox`, where it holds no host key and reaches
 //!   models through its sandbox's model link - and mailed its task. A
-//!   long-lived step owned by the product agent is mailed to it. Either
-//!   hands over by mail: one JSON object of the step's fields, sent to
-//!   `<product>-orch` with the step's condition key.
-//! - A SCRIPT STEP. Its command, `{field}`s filled (each quoted), runs
-//!   detached from the steward's tick with exactly the environment its
+//!   long-lived step owned by the product agent is mailed to it. Each round
+//!   has a STEP KEY, a secret made for it and given to its agent alone -
+//!   put into its sandbox, or kept in a host-only folder from which `cel
+//!   pipeline key` gives it to that agent only - and never mailed or
+//!   logged. The agent hands over by mail: one JSON object of the step's
+//!   fields, sent to `<product>-orch` with the step's condition key and its
+//!   step key after it. Mail without the key, or from another agent, is
+//!   not its handover: it is ignored, and said once. So a sender's name,
+//!   which anyone can give, is never what makes a handover the agent's.
+//! - A SCRIPT STEP. Its command, `{field}`s filled (each quoted, in one
+//!   pass over the command, so no value is read for another `{field}`),
+//!   runs detached from the steward's tick with exactly the environment its
 //!   pipeline gives it - `PATH`, `HOME`, `CEL_HANDOVER` (the file it writes
 //!   its fields to) and its `env` - and nothing else of the steward's; in a
 //!   sandbox, through `cel sandbox dispatch`, capped at what the run has
@@ -32,7 +39,11 @@
 //! reason naming each field that is missing or wrong, and the run goes to
 //! its `unmatched` (a card, [`crate::engine`]). What a sandbox spent on it
 //! is recorded as its cost, so the run's budget sees it before its next
-//! step.
+//! step; a step whose spend cannot be read stays running, read again next
+//! tick, and ends only once it is. A step that runs in a sandbox starts
+//! only with [`SPEND_FLOOR_USD`] of the run's budget left (the run parks
+//! at its budget otherwise), and no step starts once the tick's time is
+//! spent: the next tick starts it.
 
 use std::fs;
 use std::path::{Path, PathBuf};
@@ -42,7 +53,9 @@ use serde_json::{json, Map, Value};
 
 use crate::engine::{heard, is, not_a_person, CardAsk, Cards, Heard, ENGINE};
 use crate::model::{Decision, Kind, Lifespan, RunsOn, Step};
-use crate::run::{fields_problems, Event, Position, Run, RunError, RunState, StepStatus};
+use crate::run::{
+    fields_problems, Event, Position, Run, RunError, RunState, StepStatus, SPEND_FLOOR_USD,
+};
 use crate::ty::Ty;
 
 /// What the run engine does outside the run's record to run a step,
@@ -52,9 +65,18 @@ pub trait Hands {
     fn launch(&mut self, l: &Launch) -> Result<(), String>;
     /// Mails `text` to agent `to`, from the steward.
     fn mail(&mut self, to: &str, text: &str) -> Result<(), String>;
-    /// The handover mail with condition key `fp` from agent `from`: the
-    /// first one's text, or none yet.
-    fn handover(&mut self, fp: &str, from: &str) -> Result<Option<String>, String>;
+    /// Keeps `key` as the step key of `k`'s round, in a host-only folder,
+    /// and gives it to its agent alone: into the agent's sandbox when it
+    /// has one (the step's, or the long-lived agent's own), else for `cel
+    /// pipeline key`. Where the agent finds it.
+    fn keep_key(&mut self, k: &StepKey, key: &str) -> Result<KeyAt, String>;
+    /// The step key kept for `k`'s round: none when none is kept.
+    fn kept_key(&mut self, k: &StepKey) -> Result<Option<String>, String>;
+    /// Forgets the step key of `k`'s round: its step has ended.
+    fn forget_key(&mut self, k: &StepKey);
+    /// Every handover mail to agent `to` whose condition key starts with
+    /// `prefix`, oldest first.
+    fn handovers(&mut self, prefix: &str, to: &str) -> Result<Vec<Mail>, String>;
     /// Starts a step's command, detached from the steward's tick: it writes
     /// its pid, stdout, stderr and, when it ends, its exit code into `dir`.
     fn spawn(&mut self, s: &Spawn) -> Result<(), String>;
@@ -63,6 +85,39 @@ pub trait Hands {
     fn touches(&mut self, pr: &str, globs: &[String]) -> Result<Option<(String, String)>, String>;
     /// What a sandbox (or every sandbox of an owner) has spent, in USD.
     fn spent(&mut self, s: &Spent) -> Result<f64, String>;
+    /// Is this tick's time spent? No step starts then: the next tick
+    /// starts it.
+    fn out_of_time(&mut self) -> bool;
+}
+
+/// Whose step key: round `round` of step `step` of run `run`, its agent
+/// `agent` - in a sandbox of `sandbox` when the step runs in one.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct StepKey {
+    pub product: String,
+    pub run: String,
+    pub step: String,
+    pub round: u32,
+    pub agent: String,
+    pub sandbox: Option<String>,
+}
+
+/// Where an agent finds its step key.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum KeyAt {
+    /// This file in its sandbox.
+    Sandbox(String),
+    /// On this host, from `cel pipeline key`.
+    Host,
+}
+
+/// A mail in the mailbox.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Mail {
+    pub id: String,
+    pub fp: String,
+    pub from: String,
+    pub message: String,
 }
 
 /// A one-time step's agent: lane `lane` of `product`'s agent, named `agent`.
@@ -128,9 +183,48 @@ pub fn round_dir(run: &Run, step: &str, round: u32) -> PathBuf {
     run.dir().join("steps").join(format!("{step}.{round}"))
 }
 
-/// The condition key a step's handover mail carries.
+/// The condition key a step's handover mail carries, before its step key
+/// (`<this>:<key>`).
 pub fn handover_key(product: &str, id: &str, step: &str, round: u32) -> String {
     format!("pipeline:{product}:{id}:{step}:{round}")
+}
+
+/// The agent step `i` of `st` is done by, at round `round`: a one-time
+/// step's lane of the product's agent, or the product's agent itself; none
+/// for any other step.
+pub fn step_key(st: &RunState, i: usize, round: u32) -> Option<StepKey> {
+    let p = &st.pipeline.steps[i];
+    let Kind::Agent { lifespan, .. } = &p.kind else {
+        return None;
+    };
+    let (agent, sandbox) = match lifespan {
+        Lifespan::OneTime => (
+            format!("{}-{}", st.product, lane(&st.id, &p.id, round)),
+            match &p.runs_on {
+                RunsOn::Sandbox { provider, .. } => Some(provider.clone()),
+                RunsOn::Host => None,
+            },
+        ),
+        Lifespan::LongLived => (format!("{}-orch", st.product), None),
+    };
+    Some(StepKey {
+        product: st.product.clone(),
+        run: st.id.clone(),
+        step: p.id.clone(),
+        round,
+        agent,
+        sandbox,
+    })
+}
+
+/// A new step key: 32 hex digits from the system's random source.
+fn new_key() -> Result<String, String> {
+    use std::io::Read;
+    let mut b = [0u8; 16];
+    fs::File::open("/dev/urandom")
+        .and_then(|mut f| f.read_exact(&mut b))
+        .map_err(|e| format!("no random bytes for its step key: {e}"))?;
+    Ok(b.iter().map(|x| format!("{x:02x}")).collect())
 }
 
 /// A one-time step's lane: the run id's last four hex digits, the step,
@@ -148,7 +242,8 @@ pub fn lane(run_id: &str, step: &str, round: u32) -> String {
 const AGENT_NAME_MAX: usize = 32;
 
 /// One pass over the step `run` is at: started, or taken in when it has
-/// ended; what it did, one line each.
+/// ended; what it did, one line each. An agent step that ended has its
+/// step key forgotten once that is written.
 pub fn work(
     run: &Run,
     now: i64,
@@ -156,11 +251,18 @@ pub fn work(
     hands: &mut dyn Hands,
 ) -> Result<Vec<String>, RunError> {
     let mut said = Vec::new();
+    let mut ended: Option<StepKey> = None;
     match run.write_as(now, true, |st| {
-        Ok::<_, RunError>(at(run, st, now, cards, hands, &mut said))
+        Ok::<_, RunError>(at(run, st, now, cards, hands, &mut said, &mut ended))
     }) {
+        Ok(_) => {
+            if let Some(k) = ended {
+                hands.forget_key(&k);
+            }
+            Ok(said)
+        }
         // a halted run is the halt's to handle (engine::advance)
-        Ok(_) | Err(RunError::Halted(_)) => Ok(said),
+        Err(RunError::Halted(_)) => Ok(said),
         Err(e) => Err(e),
     }
 }
@@ -176,6 +278,7 @@ fn at(
     cards: &mut dyn Cards,
     hands: &mut dyn Hands,
     said: &mut Vec<String>,
+    ended: &mut Option<StepKey>,
 ) -> Vec<(String, Event)> {
     let Position::Step(i) = st.at else {
         return Vec::new();
@@ -184,10 +287,17 @@ fn at(
         return Vec::new();
     }
     if st.steps[i].status == StepStatus::Running {
-        return collect(run, st, i, now, cards, hands, said);
+        return collect(run, st, i, now, cards, hands, said, ended);
     }
     // a run at a limit starts nothing: the engine parks it there
-    if st.run_limit_reached().is_some() {
+    if st.limit_before(i).is_some() {
+        return Vec::new();
+    }
+    if hands.out_of_time() {
+        said.push(format!(
+            "{} starts next tick: this tick's time is spent",
+            st.pipeline.steps[i].id
+        ));
         return Vec::new();
     }
     start(run, st, i, cards, hands, said)
@@ -273,19 +383,41 @@ fn plain(v: &Value) -> String {
 }
 
 /// A script's command with each `{field}` it takes filled, quoted, so a
-/// handed-over value is one word of the command and never code.
+/// handed-over value is one word of the command and never code. One pass
+/// over the command, left to right: each `{field}` is replaced once, and
+/// what a value holds is never read again - a value with `{other}` in it
+/// stays that text. Any other `{` is left as it is.
 fn fill(cmd: &str, takes: &Map<String, Value>) -> String {
-    let mut out = cmd.to_string();
-    for (k, v) in takes {
-        out = out.replace(&format!("{{{k}}}"), &quote(&plain(v)));
+    let mut out = String::with_capacity(cmd.len());
+    let mut rest = cmd;
+    while let Some(open) = rest.find('{') {
+        out.push_str(&rest[..open]);
+        let after = &rest[open + 1..];
+        let field = after
+            .find('}')
+            .map(|close| (&after[..close], close))
+            .and_then(|(name, close)| takes.get(name).map(|v| (v, close)));
+        match field {
+            Some((v, close)) => {
+                out.push_str(&quote(&plain(v)));
+                rest = &after[close + 1..];
+            }
+            None => {
+                out.push('{');
+                rest = after;
+            }
+        }
     }
+    out.push_str(rest);
     out
 }
 
 /// What the run has left to spend, as a step's cap: its own `budget_usd`
-/// when that is less.
+/// when that is less. A step that runs in a sandbox starts only when this
+/// is at least [`SPEND_FLOOR_USD`], so a cap is never 0 (which a sandbox
+/// reads as none).
 fn cap(st: &RunState, p: &Step) -> f64 {
-    let left = ((st.budget_now() - st.cost_usd()) * 1e6).round() / 1e6;
+    let left = st.left_usd();
     p.budget_usd.map_or(left, |b| b.min(left)).max(0.0)
 }
 
@@ -356,8 +488,16 @@ fn write_in(
 }
 
 /// An agent's task, in words: the step, what it takes, what it returns and
-/// how to hand over.
-fn task(st: &RunState, i: usize, round: u32, takes: &Map<String, Value>, fp: &str) -> String {
+/// how to hand over - with its step key, from where `at` says it is. The
+/// key itself is not in it.
+fn task(
+    st: &RunState,
+    i: usize,
+    round: u32,
+    takes: &Map<String, Value>,
+    fp: &str,
+    at: &KeyAt,
+) -> String {
     let p = &st.pipeline.steps[i];
     let mut t = format!(
         "{} run {}: your step is {}{} (round {round}).",
@@ -389,8 +529,18 @@ fn task(st: &RunState, i: usize, round: u32, takes: &Map<String, Value>, fp: &st
         .iter()
         .map(|f| (f.name.clone(), Value::String(format!("<{}>", f.ty))))
         .collect();
+    let (key, where_) = match at {
+        KeyAt::Sandbox(f) => (format!("$(cat {f})"), format!("in {f}, in your sandbox")),
+        KeyAt::Host => (
+            format!("$(cel pipeline key {} {} {})", st.product, st.id, p.id),
+            format!(
+                "printed by cel pipeline key {} {} {}, for you alone",
+                st.product, st.id, p.id
+            ),
+        ),
+    };
     t += &format!(
-        "\n\nWhen you are done, hand over once, with one message that is a JSON object of exactly those fields, each of its type:\n  cel inbox send {}-orch --fp {fp} '{}'\nA field missing, of the wrong type or not one of them fails the step, the reason naming it.",
+        "\n\nWhen you are done, hand over once, with one message that is a JSON object of exactly those fields, each of its type, its condition key followed by this step's key:\n  cel inbox send {}-orch --fp \"{fp}:{key}\" '{}'\nThe step's key is {where_}: it is yours alone, and goes nowhere but into that condition key. Mail without it is not taken as your handover. A field missing, of the wrong type or not one of them fails the step, the reason naming it.",
         st.product,
         Value::Object(example)
     );
@@ -440,6 +590,14 @@ fn start(
             }),
         ]
     };
+    // the run's budget left is the engine's (it parks there); a step's own
+    // budget_usd under the floor validate refuses - so this is a backstop
+    if p.spends() && cap(st, p) < SPEND_FLOOR_USD {
+        return fail(said, format!(
+            "it may spend USD {:.2}, less than the USD {SPEND_FLOOR_USD:.2} a step that runs in a sandbox starts with",
+            cap(st, p)
+        ));
+    }
     let takes = match takes(st, i) {
         Ok(t) => t,
         Err(why) => return fail(said, why),
@@ -456,28 +614,42 @@ fn start(
             profile,
             ..
         } => {
-            let lane = lane(&st.id, &id, round);
-            let agent = format!("{product}-{lane}");
+            let Some(k) = step_key(st, i, round) else {
+                return fail(said, "it is not an agent's step".into());
+            };
+            let agent = k.agent.clone();
             if agent.len() > AGENT_NAME_MAX {
                 return fail(said, format!(
                     "its agent would be named {agent}, longer than the {AGENT_NAME_MAX} characters an agent's name may have: give the step a shorter id"
                 ));
             }
-            let sandbox = match &p.runs_on {
-                RunsOn::Sandbox { provider, .. } => Some(provider.clone()),
-                RunsOn::Host => None,
+            let key = match new_key() {
+                Ok(key) => key,
+                Err(e) => return fail(said, e),
             };
             let l = Launch {
                 product,
-                lane,
+                lane: lane(&st.id, &id, round),
                 agent: agent.clone(),
                 profile: profile.clone(),
-                sandbox: sandbox.clone(),
+                sandbox: k.sandbox.clone(),
             };
             if let Err(e) = hands.launch(&l) {
                 return fail(said, format!("its agent {agent} could not be started: {e}"));
             }
-            if let Err(e) = hands.mail(&agent, &task(st, i, round, &takes, &fp)) {
+            let at = match hands.keep_key(&k, &key) {
+                Ok(at) => at,
+                Err(e) => {
+                    return fail(
+                        said,
+                        format!(
+                            "its agent {agent} was started, but its step key could not be given to it: {e}"
+                        ),
+                    )
+                }
+            };
+            if let Err(e) = hands.mail(&agent, &task(st, i, round, &takes, &fp, &at)) {
+                hands.forget_key(&k);
                 return fail(
                     said,
                     format!(
@@ -486,8 +658,8 @@ fn start(
                 );
             }
             said.push(format!(
-                "started {id} (round {round}): its agent {agent}{}, mailed its task",
-                sandbox
+                "started {id} (round {round}): its agent {agent}{}, given its step key and mailed its task",
+                k.sandbox
                     .map(|s| format!(" in a {s} sandbox"))
                     .unwrap_or_default()
             ));
@@ -500,15 +672,32 @@ fn start(
                     "its owner, the recurring job {owner}, has no agent yet: recurring jobs start with factory plan P6, so a step one owns cannot run"
                 ));
             }
-            let agent = format!("{product}-orch");
-            if let Err(e) = hands.mail(&agent, &task(st, i, round, &takes, &fp)) {
+            let Some(k) = step_key(st, i, round) else {
+                return fail(said, "it is not an agent's step".into());
+            };
+            let agent = k.agent.clone();
+            let key = match new_key() {
+                Ok(key) => key,
+                Err(e) => return fail(said, e),
+            };
+            let at = match hands.keep_key(&k, &key) {
+                Ok(at) => at,
+                Err(e) => {
+                    return fail(
+                        said,
+                        format!("its step key could not be given to {agent}: {e}"),
+                    )
+                }
+            };
+            if let Err(e) = hands.mail(&agent, &task(st, i, round, &takes, &fp, &at)) {
+                hands.forget_key(&k);
                 return fail(
                     said,
                     format!("its task could not be mailed to {agent}: {e}"),
                 );
             }
             said.push(format!(
-                "started {id} (round {round}): mailed its task to {agent}"
+                "started {id} (round {round}): gave {agent} its step key and mailed it its task"
             ));
             vec![started]
         }
@@ -560,8 +749,9 @@ fn start(
                 product,
                 unit: unit(st, &id, round),
                 dir,
+                // `--`: whatever the PR's name, it is never read as an option
                 cmd: format!(
-                    "\"$CEL_ROOT/bin/cel\" checkpoint record {} --json",
+                    "\"$CEL_ROOT/bin/cel\" checkpoint record --json -- {}",
                     quote(pr)
                 ),
                 place: Place::Cel,
@@ -748,35 +938,113 @@ fn ended_said(ev: &Event) -> String {
     }
 }
 
-/// A sandbox's spend, as the step's cost: none when it spent nothing, or
-/// when it cannot be read (said).
+/// A sandbox's spend, as the step's cost: none when it spent nothing. Err
+/// when it cannot be read (said): the step then stays running, and ends
+/// next tick, once it is - it never ends without its cost.
 fn spent_cost(
     hands: &mut dyn Hands,
     step: &str,
     s: Spent,
     said: &mut Vec<String>,
-) -> Option<(String, Event)> {
+) -> Result<Option<(String, Event)>, ()> {
     let (what, r) = match &s {
         Spent::Owner(o) => (format!("the sandbox of {o}"), hands.spent(&s)),
         Spent::Id(id) => (format!("sandbox {id}"), hands.spent(&s)),
     };
     match r {
-        Ok(usd) if usd > 0.0 => Some(eng(Event::Cost {
+        Ok(usd) if usd > 0.0 => Ok(Some(eng(Event::Cost {
             step: Some(step.to_string()),
             usd,
             note: Some(format!("what {what} spent")),
-        })),
-        Ok(_) => None,
+        }))),
+        Ok(_) => Ok(None),
         Err(e) => {
             said.push(format!(
-                "{step}: what {what} spent could not be read ({e}): no cost recorded for it"
+                "{step} has ended, but what {what} spent could not be read ({e}): it ends once that is read, tried again next tick"
             ));
-            None
+            Err(())
         }
     }
 }
 
+/// The file in a round's folder listing the mail ids already said to be
+/// ignored, one per line, so each is said once.
+const IGNORED: &str = "ignored";
+
+/// An agent step's handover: the first mail to `<product>-orch` whose
+/// condition key is the step's followed by its step key, and that is from
+/// its agent. Every other mail with the step's condition key is ignored -
+/// said once, by id, never with what its key was. Err is a reason the step
+/// fails; Ok(None), no handover yet (or one that cannot be read, said).
+fn keyed_handover(
+    dir: &Path,
+    k: &StepKey,
+    hands: &mut dyn Hands,
+    said: &mut Vec<String>,
+) -> Result<Option<String>, String> {
+    let id = &k.step;
+    let key = match hands.kept_key(k) {
+        Ok(Some(key)) => key,
+        Ok(None) => {
+            return Err(
+                "its step key is not kept on this host any more, so no mail can be taken as its agent's handover"
+                    .into(),
+            )
+        }
+        Err(e) => {
+            said.push(format!(
+                "{id}: its step key could not be read ({e}) - read again next time"
+            ));
+            return Ok(None);
+        }
+    };
+    let base = handover_key(&k.product, &k.run, &k.step, k.round);
+    let mails = match hands.handovers(&base, &format!("{}-orch", k.product)) {
+        Ok(m) => m,
+        Err(e) => {
+            said.push(format!(
+                "{id}: its handover could not be read ({e}) - read again next time"
+            ));
+            return Ok(None);
+        }
+    };
+    let seen = fs::read_to_string(dir.join(IGNORED)).unwrap_or_default();
+    let mut seen: Vec<String> = seen.lines().map(String::from).collect();
+    let mut found = None;
+    // the step's condition key alone, or with something after a `:` (not
+    // round 1's key matching round 10's)
+    for m in mails.into_iter().filter(|m| {
+        m.fp.strip_prefix(&base)
+            .is_some_and(|r| r.is_empty() || r.starts_with(':'))
+    }) {
+        let keyed =
+            m.fp.strip_prefix(&base).and_then(|r| r.strip_prefix(':')) == Some(key.as_str());
+        if keyed && m.from == k.agent {
+            found = Some(m.message);
+            break;
+        }
+        if seen.contains(&m.id) {
+            continue;
+        }
+        said.push(if keyed {
+            format!(
+                "{id}: ignored mail {} from {}: it carries the step's key, but its agent is {}",
+                m.id, m.from, k.agent
+            )
+        } else {
+            format!(
+                "{id}: ignored mail {} from {}: its condition key does not carry the step's key, so it is not its agent's handover",
+                m.id, m.from
+            )
+        });
+        seen.push(m.id);
+        let _ = fs::write(dir.join(IGNORED), seen.join("\n") + "\n");
+    }
+    Ok(found)
+}
+
 /// A running step: taken in when it has ended.
+#[allow(clippy::too_many_arguments)]
 fn collect(
     run: &Run,
     st: &RunState,
@@ -785,6 +1053,7 @@ fn collect(
     cards: &mut dyn Cards,
     hands: &mut dyn Hands,
     said: &mut Vec<String>,
+    ended_key: &mut Option<StepKey>,
 ) -> Vec<(String, Event)> {
     let p = &st.pipeline.steps[i];
     let id = p.id.clone();
@@ -793,25 +1062,27 @@ fn collect(
     let mut out = Vec::new();
     let ended = match &p.kind {
         Kind::Agent { lifespan, .. } => {
-            let agent = match lifespan {
-                Lifespan::OneTime => format!("{}-{}", st.product, lane(&st.id, &id, round)),
-                Lifespan::LongLived => format!("{}-orch", st.product),
+            let Some(k) = step_key(st, i, round) else {
+                return Vec::new();
             };
-            let fp = handover_key(&st.product, &st.id, &id, round);
-            let text = match hands.handover(&fp, &agent) {
-                Ok(Some(t)) => t,
+            let text = match keyed_handover(&dir, &k, hands, said) {
+                Ok(Some(t)) => Ok(t),
                 Ok(None) => return Vec::new(),
-                Err(e) => {
-                    said.push(format!(
-                        "{id}: its handover could not be read ({e}) - read again next time"
-                    ));
-                    return Vec::new();
-                }
+                Err(why) => Err(why),
             };
-            if *lifespan == Lifespan::OneTime && matches!(p.runs_on, RunsOn::Sandbox { .. }) {
-                out.extend(spent_cost(hands, &id, Spent::Owner(agent.clone()), said));
+            if *lifespan == Lifespan::OneTime && p.spends() {
+                match spent_cost(hands, &id, Spent::Owner(k.agent.clone()), said) {
+                    Ok(c) => out.extend(c),
+                    Err(()) => return Vec::new(),
+                }
             }
-            end(st, i, object(&text, &format!("{agent}'s handover")))
+            let agent = k.agent.clone();
+            *ended_key = Some(k);
+            end(
+                st,
+                i,
+                text.and_then(|t| object(&t, &format!("{agent}'s handover"))),
+            )
         }
         Kind::Script { .. } | Kind::Decision(Decision::Checkpoint { .. }) => {
             let since = st.steps[i].started_at.as_deref().and_then(time::parse_iso);
@@ -834,7 +1105,10 @@ fn collect(
                     RunsOn::Sandbox { .. } => {
                         let (h, sbx) = dispatched(&dir);
                         if let Some(sbx) = sbx {
-                            out.extend(spent_cost(hands, &id, Spent::Id(sbx), said));
+                            match spent_cost(hands, &id, Spent::Id(sbx), said) {
+                                Ok(c) => out.extend(c),
+                                Err(()) => return Vec::new(),
+                            }
                         }
                         end(st, i, h)
                     }

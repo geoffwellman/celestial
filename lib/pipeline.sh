@@ -13,6 +13,9 @@
 #   pipeline_detach <unit> <dir> <cwd> dispatch <provider> <product> <max-usd> <ref|""> <cmd> [K=V...]
 #       a step's command, detached from the steward's tick
 #   pipeline_handovers    the handover mail in this workspace's mailbox
+#   pipeline_key_dir <ws>   where this workspace's step keys are kept
+#   pipeline_give_key <ws> <agent> <key-file> <name>
+#       a step key into its agent's sandbox, when it has one running
 #   pipeline_touches <ws> <repo>#<n> <glob>...   the first glob a PR touches
 #   pipeline_spent owner <agent> | id <sandbox-id>   USD its sandboxes spent
 [ -n "${_CEL_PIPELINE:-}" ] && return 0
@@ -115,15 +118,42 @@ pipeline_detach() {
 }
 
 # Every handover in this workspace's mailbox - mail whose condition key is
-# a step's (pipeline:<product>:<run>:<step>:<round>) - one JSON line each:
-# {fp, from, message}.
+# a step's (pipeline:<product>:<run>:<step>:<round>:<step key>) - one JSON
+# line each, oldest first: {id, fp, from, to, message}. Which of them is the
+# step's agent's is the run engine's to judge, by the step key.
 pipeline_handovers() {
   local ws f
   ws="$(_inbox_ws_here "")" || { echo "this folder names no workspace"; return 1; }
   f="$(_inbox_file "$ws")"
   [ -f "$f" ] || return 0
-  jq -cR 'fromjson? | select(((.fp // "") | startswith("pipeline:")) and .kind != "update" and .kind != "resolution")
-    | {fp, from, message}' "$f"
+  jq -cR 'fromjson? | select(((.fp // "") | tostring | startswith("pipeline:")) and .kind != "update" and .kind != "resolution")
+    | {id, fp, from, to, message}' "$f"
+}
+
+# STEP KEYS (docs/pipelines.md "Step keys"): a secret for each round of an
+# agent step, kept in a host-only folder (lib/guard.sh refuses it to every
+# agent) and given to that step's agent alone - put into its sandbox here,
+# or printed to it by `cel pipeline key`, which refuses any other agent.
+pipeline_key_dir() { # <ws>
+  printf '%s/cel/step-keys/%s\n' "${XDG_DATA_HOME:-$HOME/.local/share}" "$(ws_name "$1")"
+}
+
+# The key in <key-file> into the agent's sandbox - its newest running agent
+# sandbox of this workspace - as /cel/state/step-key.<name> (0600): prints
+# that path. Prints nothing when the agent has no running sandbox (it is on
+# this host, and asks cel pipeline key).
+pipeline_give_key() { # <ws> <agent> <key-file> <name>
+  local ws="$1" agent="$2" file="$3" name="$4" id dest
+  id="$("$CEL_ROOT/bin/cel" sandbox list --owner "$agent" \
+    | jq -r --arg w "$(ws_name "$ws")" --arg a "$agent" \
+      '[.[] | select(.purpose == "agent" and .workspace == $w and .agent == $a and .state == "running")]
+       | sort_by(.created_at) | last | .id // empty')" \
+    || { echo "cannot list the sandboxes of $agent"; return 1; }
+  [ -n "$id" ] || return 0
+  dest="/cel/state/step-key.$name"
+  "$CEL_ROOT/bin/cel" sandbox put "$id" "$file" "$dest" --mode 0600 >/dev/null 2>&1 \
+    || { echo "it could not be put into sandbox $id"; return 1; }
+  printf '%s\n' "$dest"
 }
 
 # The first of <glob>s the PR touches, as {glob, file}; nothing when it

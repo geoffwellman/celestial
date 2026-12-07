@@ -9,6 +9,7 @@ use std::collections::HashMap;
 use serde_json::{Map, Value};
 
 use crate::model::*;
+use crate::run::SPEND_FLOOR_USD;
 use crate::secret;
 use crate::ty::{is_word, Ty};
 
@@ -893,7 +894,7 @@ fn step(ck: &mut Ck, at: &str, label: &str, o: &Map<String, Value>, ctx: &Ctx) -
             None => {
                 ck.bad(
                     &join(at, "lifespan"),
-                    "missing: one-time (an agent made for this step and destroyed after it) or long-lived (the product agent, or a recurring job's agent)",
+                    "missing: one-time (an agent made for this step) or long-lived (the product agent, or a recurring job's agent)",
                 );
                 None
             }
@@ -940,6 +941,14 @@ fn step(ck: &mut Ck, at: &str, label: &str, o: &Map<String, Value>, ctx: &Ctx) -
                 v,
                 matches!(r, RunsOn::Sandbox { .. }),
                 "step",
+            );
+        }
+    }
+    if let (Some(b), Some(RunsOn::Sandbox { .. })) = (budget_usd, runs.as_ref()) {
+        if b < SPEND_FLOOR_USD {
+            ck.bad(
+                &join(at, "budget_usd"),
+                format!("is less than USD {SPEND_FLOOR_USD:.2}, the least a step that runs in a sandbox starts with, so it would never start"),
             );
         }
     }

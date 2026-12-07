@@ -10,7 +10,7 @@ use std::path::{Path, PathBuf};
 use serde_json::Value;
 
 use crate::engine::{Answer, CardAsk, Cards};
-use crate::load::bash_in;
+use crate::load::{bash_in, READ_SECS};
 
 /// The cards of the workspace at `ws`. Make one per tick: the mailbox's
 /// resolutions are read on the first [`Cards::answer`] and kept.
@@ -32,6 +32,7 @@ impl Decide {
     fn resolutions(&mut self) -> Result<&HashMap<String, Value>, String> {
         if self.resolutions.is_none() {
             let out = bash_in(
+                READ_SECS,
                 Some(&self.ws),
                 &[],
                 r#". "$1/lib/decide.sh" || exit 3
@@ -95,6 +96,7 @@ impl Cards for Decide {
         let args: Vec<&str> = args.iter().map(String::as_str).collect();
         // the workspace is the one this folder names; the id is its last line
         let out = bash_in(
+            READ_SECS,
             Some(&self.ws),
             &[("CEL_INBOX_ME", &c.asker)],
             r#"exec "$1/bin/cel" decide ask "${@:2}""#,
@@ -128,6 +130,7 @@ impl Cards for Decide {
 
     fn tell(&mut self, to: &str, text: &str) -> Result<(), String> {
         bash_in(
+            READ_SECS,
             Some(&self.ws),
             &[],
             r#"exec "$1/bin/cel" inbox send "$2" "$3" --from steward"#,

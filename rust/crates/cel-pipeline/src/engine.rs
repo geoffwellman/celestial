@@ -371,19 +371,19 @@ fn at_step(st: &RunState, i: usize, said: &mut Vec<String>) -> Vec<(String, Even
         if st.steps[i].status == StepStatus::Running {
             return Vec::new();
         }
-        return match st.run_limit_reached() {
+        return match st.limit_before(i) {
             Some(l) => park(st, i, l, Position::Step(i), said),
             None => Vec::new(),
         };
     }
     let (to, rule) = st.would_go(i);
-    if let Position::Step(_) = to {
+    if let Position::Step(t) = to {
         if let Some((l, used, may)) = rule.and_then(|r| st.back_edge(i, r)) {
             if used >= may {
                 return park(st, i, l, to, said);
             }
         }
-        if let Some(l) = st.run_limit_reached() {
+        if let Some(l) = st.limit_before(t) {
             return park(st, i, l, to, said);
         }
     }

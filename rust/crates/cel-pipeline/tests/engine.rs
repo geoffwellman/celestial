@@ -9,7 +9,7 @@ use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 
 use cel_pipeline::engine::{advance, tick, Answer, CardAsk, Cards};
-use cel_pipeline::steps::{Hands, Launch, Spawn, Spent};
+use cel_pipeline::steps::{Hands, KeyAt, Launch, Mail, Spawn, Spent, StepKey};
 use cel_pipeline::{Event, Position, Run, RunError, HALT};
 use serde_json::{json, Map, Value};
 
@@ -126,8 +126,15 @@ impl Hands for Started {
     fn mail(&mut self, _to: &str, _text: &str) -> Result<(), String> {
         Ok(())
     }
-    fn handover(&mut self, _fp: &str, _from: &str) -> Result<Option<String>, String> {
-        Ok(None)
+    fn keep_key(&mut self, _k: &StepKey, _key: &str) -> Result<KeyAt, String> {
+        Ok(KeyAt::Host)
+    }
+    fn kept_key(&mut self, _k: &StepKey) -> Result<Option<String>, String> {
+        Ok(Some("k".into()))
+    }
+    fn forget_key(&mut self, _k: &StepKey) {}
+    fn handovers(&mut self, _prefix: &str, _to: &str) -> Result<Vec<Mail>, String> {
+        Ok(Vec::new())
     }
     fn spawn(&mut self, _s: &Spawn) -> Result<(), String> {
         Ok(())
@@ -141,6 +148,9 @@ impl Hands for Started {
     }
     fn spent(&mut self, _s: &Spent) -> Result<f64, String> {
         Ok(0.0)
+    }
+    fn out_of_time(&mut self) -> bool {
+        false
     }
 }
 

@@ -281,18 +281,22 @@ Every step has these keys:
 
 | Key | | What it is |
 |---|---|---|
-| `lifespan` | required | `one-time`: an agent made for this step from its image and destroyed when the step ends. `long-lived`: an agent that outlives the run. |
+| `lifespan` | required | `one-time`: an agent made for this step (its lane is not yet ended when the step ends, see [What plugs in later](#what-plugs-in-later)). `long-lived`: an agent that outlives the run. |
 | `owner` | long-lived: required | The long-lived agent: `product-agent`, or a recurring job's `id`. A one-time step has none. |
 | `profile` | one-time only | The profile its agent starts with (workspace.yaml's profiles). A long-lived agent keeps its own. Profile names are checked when the step starts, not by validate. |
 | `runs_on` | one-time only | `host` (the default) or a sandbox (see [Where a step runs](#where-a-step-runs)). A long-lived step runs where its agent lives. |
 | `env` | one-time only | Its environment, `NAME: value`. |
 | `returns` | | The fields it returns, `field: type`. |
-| `budget_usd` | | The most this step may spend; no more than the run's budget. |
+| `budget_usd` | | The most this step may spend; no more than the run's budget, and, for a step in a sandbox, at least USD 0.50 (less would never start: [Running steps](#running-steps)). |
 | `max_rounds` | | How many times a run may do this step. |
 
 **A script step** has `run`, the command, with `{field}` for a field it
 takes (every `{field}` must be in `takes`); and `runs_on`, `env`, `returns`,
-`budget_usd` and `max_rounds` as an agent step has them.
+`budget_usd` and `max_rounds` as an agent step has them. A `{field}` is
+filled with its value as one quoted word, never code. Write `--` before a
+field your command takes as an argument (`git push origin -- {base}`), so
+a value can never be read as an option; a value of type `ref`, `path`,
+`pr` or `url` starting with `-` is refused anyway.
 
 **A decision step** has `decision`, one of:
 
@@ -338,6 +342,10 @@ choices (`approved|changes`). The named types:
 | `criterion` | an acceptance criterion: its id and text |
 | `finding` | a review finding: its severity, text and place |
 | `result` | one criterion's QA result: its id, pass, fail or untraceable, and its evidence |
+
+A value of type `ref`, `path`, `pr` or `url` never starts with `-` (a
+command would read it as an option): one that does is refused, in a run's
+input and in a handover alike.
 
 ### Moving on
 
@@ -649,7 +657,10 @@ limit named (`limit`, and in `reason` in words, with its numbers), and
   (the times the run has gone back by any back-edge with no limit of its
   own). When the rule that holds would go past it, the run parks.
 - **The run's budget** (`limits.budget_usd`): when the run's costs reach
-  it, the run parks.
+  it, the run parks. A step that runs in a sandbox needs at least USD 0.50
+  of it left to start: with less, the run parks at its budget on its way
+  into that step (`it has USD 0.40 left of its USD 5.00 budget, less than
+  the USD 0.50 a step that runs in a sandbox starts with`).
 - **The run's active-time cap** (`limits.active_time`): when the time its
   steps spent running reaches it, the run parks.
 
@@ -811,7 +822,8 @@ commands - `cel agent start`, `cel inbox send`, `cel sandbox dispatch`,
 
 **Starting a step.** A step not started since the run got there is
 started, unless the run is at its budget or its active-time cap (then it
-parks there: [Limits park a run](#limits-park-a-run)):
+parks there: [Limits park a run](#limits-park-a-run)), or the tick's time
+is spent (it starts next tick):
 
 1. A step with `when` paths is skipped when the run's PR (the latest field
    of type `pr` handed over before it, else the run's input) touches none of
@@ -830,11 +842,11 @@ parks there: [Limits park a run](#limits-park-a-run)):
 
 | Kind | How it runs | How it hands over |
 |---|---|---|
-| `agent`, `one-time` | Its agent is a lane of the product's agent, `<product>-<lane>` with the lane `<run's 4 hex>-<step>-r<round>` (`celestial-a1b2-implement-r1`), started by `cel agent start solo --product <p> --lane <lane>`, with `--profile` when the step names one. In a sandbox (`runs_on: {sandbox: ...}`) it adds `--sandbox <provider> --sandbox-models <model>`, the model of the step's profile (else the one the product's agent starts on) as the sandbox's proxy serves it. Then its task is mailed to it, from `steward`. | One message, to `<product>-orch` with the step's condition key, `pipeline:<product>:<run>:<step>:<round>`, that is a JSON object of its fields: `cel inbox send <product>-orch --fp <key> '{"pr": "celestial#460", ...}'`. Its task says so, with the fields and their types. Only a handover from its own agent counts. |
-| `agent`, `long-lived` | Owned by `product-agent`: its task is mailed to `<product>-orch`. Owned by a recurring job: it fails, as no recurring job has an agent yet (factory plan P6). | As a one-time agent's, from `<product>-orch`. |
+| `agent`, `one-time` | Its agent is a lane of the product's agent, `<product>-<lane>` with the lane `<run's 4 hex>-<step>-r<round>` (`celestial-a1b2-implement-r1`), started by `cel agent start solo --product <p> --lane <lane>`, with `--profile` when the step names one. In a sandbox (`runs_on: {sandbox: ...}`) it adds `--sandbox <provider> --sandbox-models <model>`, the model of the step's profile (else the one the product's agent starts on) as the sandbox's proxy serves it. Then it is given its [step key](#step-keys) and its task is mailed to it, from `steward`. | One message, to `<product>-orch`, that is a JSON object of its fields, its condition key the step's, `pipeline:<product>:<run>:<step>:<round>`, followed by `:` and its step key: `cel inbox send <product>-orch --fp "pipeline:...:1:$(cel pipeline key <product> <run> <step>)" '{"pr": "celestial#460", ...}'` (in a sandbox, `$(cat /cel/state/step-key.<step>.<round>)`). Its task says so, with the fields and their types. Only mail with its step key, from its own agent, counts. |
+| `agent`, `long-lived` | Owned by `product-agent`: it is given its step key and its task is mailed to `<product>-orch`. Owned by a recurring job: it fails, as no recurring job has an agent yet (factory plan P6). | As a one-time agent's, from `<product>-orch`. |
 | `script` | Its `run`, each `{field}` replaced by the field's value in single quotes (so a value is one word of the command, never code), runs detached from the steward's tick (a user unit of its own, as the tick's end would end it; `setsid` when there is no user manager), in the workspace's folder. On this host it runs with **exactly** `PATH` (cel's own `bin`, then `/usr/local/bin:/usr/bin:/bin`), `HOME`, `CEL_HANDOVER` and the step's `env` - no other variable of the steward's. In a sandbox it runs in a fresh one through `cel sandbox dispatch`, on the commit of the latest field of type `sha` handed over (else the checkout's `HEAD`), capped at what the run has left to spend (or the step's `budget_usd`, when that is less), with exactly `PATH`, `HOME`, `CEL_HANDOVER` and its `env` there. | It writes its fields to `$CEL_HANDOVER` as one JSON object; a command that exits 0 and writes nothing hands over no fields. One that exits non-zero fails, the reason its exit code and its last line of output. |
 | `decision`, `owner` | One card for the owner, the step's `card`: its choice and options (and `recommend`, `if_ignored`, `group_key`, `urgent`), what happened saying what it was handed over. | A person's answer, one of its options, is what it returns (`answer`), written as `owner`. An answer relayed by `core`, or one that is not an option, or a card closed with no answer, gets one new card saying so; the step keeps running meanwhile, and its time counts as active time. |
-| `decision`, `checkpoint` | `cel checkpoint record <pr> --json` on the PR it takes, detached as a script is, with the steward's environment (the checkpoint is cel's own). | Its call: `call`, `score`, and `reasons` - its floors, process signals and points, one line each. |
+| `decision`, `checkpoint` | `cel checkpoint record --json -- <pr>` on the PR it takes, detached as a script is, with the steward's environment (the checkpoint is cel's own). | Its call: `call`, `score`, and `reasons` - its floors, process signals and points, one line each. |
 
 **Taking a step's handover in.** When a running step has handed over -
 its agent's message is in the mailbox, its command has exited, the owner
@@ -855,19 +867,82 @@ and the run goes to the step's `unmatched`, where it waits on one card
 same way, saying so. A step still running is left alone: a running step
 is never stopped, by a limit or anything else.
 
-**Keys stay on the host.** An agent step in a sandbox is started by
-`cel agent start --sandbox`, which puts no host key, token or credential
-file in the sandbox: its runtime reaches models through the sandbox's own
-capped model token and model link ([sandboxes.md](sandboxes.md)), its mail
-through the relay. Validate already refuses a sandbox step's `env` that
-could reach a host key ([Where a step runs](#where-a-step-runs)); an agent
-step's `env` is given to its agent in its task, as the environment its
-commands run with, and in its handover in.
+### Step keys
 
-**Spend.** No step starts while the run is at its budget. A sandbox
-script is capped at what the run has left; what a step's sandbox spent
-(`cel sandbox cost`) is recorded as the step's `cost` when it ends, so
-the run parks at its budget before its next step starts.
+A sender's name in the mailbox is whatever the sender gave (`cel inbox
+send --from` is anyone's), so it is never what makes mail an agent step's
+handover. **Each round of an agent step has a step key**: 32 hex digits from
+the system's random source, made when the step starts. It is
+
+- **kept on the host**, in
+  `~/.local/share/cel/step-keys/<workspace>/<product>/<run>/<step>.<round>`
+  (the folder 0700, the file 0600), which the guard (`lib/guard.sh`)
+  refuses to every agent: a shell line naming it, a read or an edit under
+  it. It is removed when the step ends;
+- **given to the step's agent alone**: when the agent has a running
+  sandbox (a one-time step in a sandbox, or a product agent that lives in
+  one) it is put into it, `/cel/state/step-key.<step>.<round>` (0600),
+  and nothing else of the host's goes with it; on this host, `cel pipeline
+  key <product> <run> <step>` prints it, to that step's agent and no other
+  (by the rule an agent reads only its own mail by,
+  [inbox.md](inbox.md#an-agent-reads-only-its-own-mail)) - or to a person's
+  own shell;
+- **never mailed and never logged**: the task says where the key is, not
+  what it is, and no line of the run's record holds it.
+
+The agent hands over with its key after the step's condition key. The
+engine takes **the first mail to `<product>-orch` that carries the
+round's key and is from the step's agent**. Any other mail with the step's
+condition key - no key, a wrong one, another step's or round's, or the
+right one from another sender - is ignored, and the tick says so once
+(`build: ignored mail 1765... from widget-orch: its condition key does not
+carry the step's key, so it is not its agent's handover`), never with
+what its key was. So a forger who sends first blocks nothing: its mail
+is not the handover, and the agent's own still is. A key seen in the
+mailbox after its handover opens no other step: each round has its own.
+A step whose key is lost (its file gone) fails rather than take anyone's
+mail, saying so, and the run goes to its `unmatched`.
+
+The limit is the guard's own: an agent runs as the same user as the
+steward, so an agent that sheds every launch marker and reads the folder
+by a path the guard cannot see past could take a key - the same boundary
+[inbox.md](inbox.md#an-agent-reads-only-its-own-mail) states.
+
+### Keys stay on the host
+
+An agent step in a sandbox is started by `cel agent start --sandbox`,
+which puts no host key, token or credential file in the sandbox: its
+runtime reaches models through the sandbox's own capped model token and
+model link ([sandboxes.md](sandboxes.md)), its mail through the relay.
+Validate already refuses a sandbox step's `env` that could reach a host
+key ([Where a step runs](#where-a-step-runs)); an agent step's `env` is
+given to its agent in its task, as the environment its commands run with,
+and in its handover in.
+
+### Spend
+
+No step starts while the run is at its budget, and a step that runs in a
+sandbox starts only with at least USD 0.50 left of it (the run parks at
+its budget otherwise, [Limits park a run](#limits-park-a-run)). A sandbox
+script is capped at what the run has left (or its own `budget_usd`, when
+less) - never at 0, which a sandbox reads as no cap. An agent's sandbox
+has no USD cap: `cel agent start --sandbox` caps its model use by
+requests and tokens, not dollars, so the floor is what keeps it from
+starting on the budget's last cents, and it may spend past what the run
+has left. What a step's sandbox spent (`cel sandbox cost`) is recorded as
+the step's `cost` when it ends, so the run parks at its budget before its
+next step starts. **A step whose spend cannot be read does not end**: it
+stays running, the tick saying so, and ends on a later tick once its
+spend is read - never without its cost.
+
+### Time
+
+Every call the engine makes - `cel agent start`, the mailbox, a PR's
+files from its forge, `cel sandbox cost`, `cel decide` - is stopped when it
+runs too long (3 minutes for an agent's start, a minute to put a key into
+a sandbox, 30 seconds for the rest), with everything it started, and
+fails saying so. A tick stops passing over runs after 20 seconds, and no
+step starts after that in the run it is on: the next tick starts it.
 
 ## What plugs in later
 

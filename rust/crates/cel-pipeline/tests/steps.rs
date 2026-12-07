@@ -5,14 +5,18 @@
 //! against what it declares; one missing fails the step naming it; a run a
 //! failed step or a rule sends to ask or park gets one card, and only a
 //! person's answer moves it; a sandbox step is started with no host key,
-//! a script with only its declared environment; and a step that spends is
-//! capped at what the run has left, its spend parking the run.
+//! a script with only its declared environment; a handover is its agent's
+//! only with its step key; a value is never code in a command; and a step
+//! that spends is capped at what the run has left, its spend parking the
+//! run, and never ends without its spend.
 
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 
 use cel_pipeline::engine::{tick, Answer, CardAsk, Cards};
-use cel_pipeline::steps::{handover_key, lane, round_dir, Hands, Launch, Place, Spawn, Spent};
+use cel_pipeline::steps::{
+    handover_key, lane, round_dir, Hands, KeyAt, Launch, Mail, Place, Spawn, Spent, StepKey,
+};
 use cel_pipeline::{Event, Position, Run, StepStatus};
 use serde_json::{json, Map, Value};
 
@@ -96,17 +100,55 @@ fn by_hand(a: &str) -> Answer {
     }
 }
 
-/// The steward's hands, faked: what is started and mailed is recorded;
-/// handovers, a PR's files and sandboxes' spend are what the test says.
+/// The steward's hands, faked: what is started and mailed is recorded, and
+/// so are the step keys kept and forgotten; the mailbox, a PR's files and
+/// sandboxes' spend are what the test says.
 #[derive(Default)]
 struct Fake {
     launched: Vec<Launch>,
     mailed: Vec<(String, String)>,
     spawned: Vec<Spawn>,
-    /// (fp, from, text)
-    handovers: Vec<(String, String, String)>,
+    /// The mailbox: (to, mail), oldest first.
+    mailbox: Vec<(String, Mail)>,
+    /// The step keys kept, by (step, round).
+    keys: HashMap<(String, u32), String>,
+    forgotten: Vec<StepKey>,
     touches: Option<(String, String)>,
     spent: HashMap<String, f64>,
+    /// `cel sandbox cost` cannot be read.
+    spent_fails: bool,
+    out_of_time: bool,
+}
+
+impl Fake {
+    /// The key kept for round `round` of `step`.
+    fn key(&self, step: &str, round: u32) -> String {
+        self.keys
+            .get(&(step.to_string(), round))
+            .cloned()
+            .unwrap_or_else(|| panic!("no key kept for {step}.{round}"))
+    }
+
+    /// Mail to widget-orch from `from` with condition key `fp`.
+    fn send(&mut self, from: &str, fp: &str, text: &str) {
+        let id = format!("m{}", self.mailbox.len() + 1);
+        self.mailbox.push((
+            "widget-orch".into(),
+            Mail {
+                id,
+                fp: fp.into(),
+                from: from.into(),
+                message: text.into(),
+            },
+        ));
+    }
+
+    /// A handover from `from` for round `round` of `step` of `run`, with
+    /// that round's step key.
+    fn hand_over(&mut self, run: &Run, step: &str, round: u32, from: &str, text: &str) {
+        let fp = format!("{}:{}", key(run, step, round), self.key(step, round));
+        self.send(from, &fp, text);
+    }
 }
 
 impl Hands for Fake {
@@ -118,12 +160,27 @@ impl Hands for Fake {
         self.mailed.push((to.into(), text.into()));
         Ok(())
     }
-    fn handover(&mut self, fp: &str, from: &str) -> Result<Option<String>, String> {
+    fn keep_key(&mut self, k: &StepKey, key: &str) -> Result<KeyAt, String> {
+        self.keys.insert((k.step.clone(), k.round), key.into());
+        Ok(match k.sandbox {
+            Some(_) => KeyAt::Sandbox(format!("/cel/state/step-key.{}.{}", k.step, k.round)),
+            None => KeyAt::Host,
+        })
+    }
+    fn kept_key(&mut self, k: &StepKey) -> Result<Option<String>, String> {
+        Ok(self.keys.get(&(k.step.clone(), k.round)).cloned())
+    }
+    fn forget_key(&mut self, k: &StepKey) {
+        self.keys.remove(&(k.step.clone(), k.round));
+        self.forgotten.push(k.clone());
+    }
+    fn handovers(&mut self, prefix: &str, to: &str) -> Result<Vec<Mail>, String> {
         Ok(self
-            .handovers
+            .mailbox
             .iter()
-            .find(|(f, by, _)| f == fp && by == from)
-            .map(|(_, _, t)| t.clone()))
+            .filter(|(t, m)| t == to && m.fp.starts_with(prefix))
+            .map(|(_, m)| m.clone())
+            .collect())
     }
     fn spawn(&mut self, s: &Spawn) -> Result<(), String> {
         std::fs::create_dir_all(&s.dir).unwrap();
@@ -138,11 +195,17 @@ impl Hands for Fake {
         Ok(self.touches.clone())
     }
     fn spent(&mut self, s: &Spent) -> Result<f64, String> {
+        if self.spent_fails {
+            return Err("cel sandbox cost: the ledger is locked".into());
+        }
         let k = match s {
             Spent::Owner(o) => o,
             Spent::Id(i) => i,
         };
         Ok(self.spent.get(k).copied().unwrap_or(0.0))
+    }
+    fn out_of_time(&mut self) -> bool {
+        self.out_of_time
     }
 }
 
@@ -211,22 +274,27 @@ fn each_step_kind_runs_through_the_tick_and_hands_over_its_fields() {
     let (mut cards, mut hands, now) = (Decide::default(), Fake::default(), t0());
     let run = new_run(&ws.0, &kinds(), "Add a widget");
 
-    // intake, the product agent's: its task is mailed to it, with how to hand over
+    // intake, the product agent's: given its step key, and mailed its task,
+    // with how to hand over - the key's place, never the key
     let did = pass(&ws.0, &mut cards, &mut hands, now);
     assert_eq!(
         did,
-        ["started intake (round 1): mailed its task to widget-orch"]
+        ["started intake (round 1): gave widget-orch its step key and mailed it its task"]
     );
     let (to, task) = &hands.mailed[0];
     assert_eq!(to, "widget-orch");
     assert!(task.contains(r#"{"request":"Add a widget"}"#), "{task}");
     assert!(
         task.contains(&format!(
-            "cel inbox send widget-orch --fp {}",
-            key(&run, "intake", 1)
+            "cel inbox send widget-orch --fp \"{}:$(cel pipeline key widget {} intake)\"",
+            key(&run, "intake", 1),
+            run.id()
         )),
         "{task}"
     );
+    let k = hands.key("intake", 1);
+    assert_eq!(k.len(), 32);
+    assert!(!task.contains(&k), "the key was mailed: {task}");
     let input: Value = serde_json::from_str(
         &std::fs::read_to_string(round_dir(&run, "intake", 1).join("in.json")).unwrap(),
     )
@@ -238,11 +306,13 @@ fn each_step_kind_runs_through_the_tick_and_hands_over_its_fields() {
 
     // it hands over: returned, the run moves on and implement starts - a
     // one-time agent, a lane of the product's agent, mailed its task
-    hands.handovers.push((
-        key(&run, "intake", 1),
-        "widget-orch".into(),
-        r#"{"task": "Make it blue"}"#.into(),
-    ));
+    hands.hand_over(
+        &run,
+        "intake",
+        1,
+        "widget-orch",
+        r#"{"task": "Make it blue"}"#,
+    );
     let did = pass(&ws.0, &mut cards, &mut hands, now);
     let agent = format!("widget-{}", lane(run.id(), "implement", 1));
     assert_eq!(
@@ -250,7 +320,7 @@ fn each_step_kind_runs_through_the_tick_and_hands_over_its_fields() {
         [
             "intake returned its fields".to_string(),
             "moved intake > implement, the next step in the file".into(),
-            format!("started implement (round 1): its agent {agent}, mailed its task"),
+            format!("started implement (round 1): its agent {agent}, given its step key and mailed its task"),
         ]
     );
     assert_eq!(
@@ -269,20 +339,31 @@ fn each_step_kind_runs_through_the_tick_and_hands_over_its_fields() {
         task.contains("head (sha), pr (pr)") && task.contains("JOBS=4"),
         "{task}"
     );
-    // a handover from anyone but its agent is not its handover
-    hands.handovers.push((
-        key(&run, "implement", 1),
-        "widget-orch".into(),
-        r#"{"pr": "widget#1", "head": "abc1234"}"#.into(),
-    ));
+    // intake's key is forgotten once it ended; implement's differs
+    assert_eq!(hands.forgotten.len(), 1);
+    assert!(!hands.keys.contains_key(&("intake".into(), 1)));
+    assert_ne!(hands.key("implement", 1), k);
+    // mail with the step's condition key but not its key is not its
+    // handover, whoever it is from: ignored, and said once
+    hands.send(
+        "widget-orch",
+        &format!("{}:{k}", key(&run, "implement", 1)),
+        r#"{"pr": "widget#1", "head": "abc1234"}"#,
+    );
+    assert_eq!(
+        pass(&ws.0, &mut cards, &mut hands, now),
+        ["implement: ignored mail m2 from widget-orch: its condition key does not carry the step's key, so it is not its agent's handover"]
+    );
     assert!(pass(&ws.0, &mut cards, &mut hands, now).is_empty());
 
     // the script: its command, each field quoted, with exactly its environment
-    hands.handovers.push((
-        key(&run, "implement", 1),
-        agent.clone(),
-        r#"{"pr": "widget#7", "head": "9b7d3e0"}"#.into(),
-    ));
+    hands.hand_over(
+        &run,
+        "implement",
+        1,
+        &agent,
+        r#"{"pr": "widget#7", "head": "9b7d3e0"}"#,
+    );
     let did = pass(&ws.0, &mut cards, &mut hands, now);
     assert_eq!(
         did.last().unwrap(),
@@ -370,18 +451,12 @@ fn a_step_missing_a_declared_field_fails_naming_it() {
     let (mut cards, mut hands, now) = (Decide::default(), Fake::default(), t0());
     let run = new_run(&ws.0, &kinds(), "Add a widget");
     pass(&ws.0, &mut cards, &mut hands, now);
-    hands.handovers.push((
-        key(&run, "intake", 1),
-        "widget-orch".into(),
-        r#"{"task": "x"}"#.into(),
-    ));
+    hands.hand_over(&run, "intake", 1, "widget-orch", r#"{"task": "x"}"#);
     pass(&ws.0, &mut cards, &mut hands, now);
 
     // an agent's handover with a field missing, and one of the wrong type
     let agent = format!("widget-{}", lane(run.id(), "implement", 1));
-    hands
-        .handovers
-        .push((key(&run, "implement", 1), agent, r#"{"pr": 7}"#.into()));
+    hands.hand_over(&run, "implement", 1, &agent, r#"{"pr": 7}"#);
     let did = pass(&ws.0, &mut cards, &mut hands, now);
     let failed = lines(&run)
         .into_iter()
@@ -660,11 +735,18 @@ fn a_sandbox_step_gets_no_host_key_and_a_script_only_its_declared_environment() 
         (Some("daytona"), Some("opus"))
     );
     let agent = l.agent.clone();
-    hands.handovers.push((
-        key(&run, "implement", 1),
-        agent,
-        r#"{"head": "9b7d3e0"}"#.into(),
-    ));
+    // its key is put into its sandbox, and its task says where - never what
+    let (_, task) = hands.mailed.last().unwrap();
+    assert!(
+        task.contains(&format!(
+            "--fp \"{}:$(cat /cel/state/step-key.implement.1)\"",
+            key(&run, "implement", 1)
+        )),
+        "{task}"
+    );
+    let kv = hands.key("implement", 1);
+    assert!(!task.contains(&kv));
+    hands.hand_over(&run, "implement", 1, &agent, r#"{"head": "9b7d3e0"}"#);
     pass(&ws.0, &mut cards, &mut hands, now);
     // a sandbox script: run in its sandbox with only its own environment,
     // on the run's latest head, capped at its budget
@@ -678,6 +760,11 @@ fn a_sandbox_step_gets_no_host_key_and_a_script_only_its_declared_environment() 
             env: vec![("RUST_LOG".into(), "info".into())],
         }
     );
+    // the key is nowhere in the run's record, and is forgotten once it ended
+    let log = std::fs::read_to_string(run.events_path()).unwrap();
+    assert!(!log.contains(&kv), "{log}");
+    assert_eq!(hands.forgotten[0].agent, agent);
+    assert!(hands.keys.is_empty());
 }
 
 #[test]
@@ -756,7 +843,7 @@ fn the_checkpoint_step_returns_its_call_and_a_when_step_untouched_is_skipped() {
     assert_eq!(
         (s.cmd.as_str(), &s.place),
         (
-            "\"$CEL_ROOT/bin/cel\" checkpoint record 'widget#7' --json",
+            "\"$CEL_ROOT/bin/cel\" checkpoint record --json -- 'widget#7'",
             &Place::Cel
         )
     );
@@ -773,4 +860,302 @@ fn the_checkpoint_step_returns_its_call_and_a_when_step_untouched_is_skipped() {
         ))
     );
     assert_eq!(st.at, Position::Done, "a record-only call moves nothing");
+}
+
+/// plan (the product agent) > build (a one-time agent).
+fn two_agents() -> Value {
+    json!({
+        "pipeline": "widget", "version": 1, "start": ["owner"],
+        "limits": {"budget_usd": 5, "active_time": "2h"},
+        "steps": [
+            {"id": "plan", "kind": "agent", "lifespan": "long-lived", "owner": "product-agent",
+             "takes": {"request": "text"}, "returns": {"task": "text"}},
+            {"id": "build", "kind": "agent", "lifespan": "one-time",
+             "takes": {"task": "text"}, "returns": {"head": "sha"}}
+        ]
+    })
+}
+
+#[test]
+fn a_handover_is_its_agents_only_with_its_step_key_whoever_sends_first() {
+    let ws = Ws::new("keys");
+    let (mut cards, mut hands, now) = (Decide::default(), Fake::default(), t0());
+    let run = new_run(&ws.0, &two_agents(), "x");
+    pass(&ws.0, &mut cards, &mut hands, now);
+    let plan_key = hands.key("plan", 1);
+
+    // a forger sends first, as widget-orch (a sender's name is anyone's),
+    // with no key and then a wrong one; the agent's own handover is still
+    // taken, and each forgery is said once
+    let plan = key(&run, "plan", 1);
+    hands.send("widget-orch", &plan, r#"{"task": "forged"}"#);
+    hands.send(
+        "widget-orch",
+        &format!("{plan}:a-guessed-key"),
+        r#"{"task": "forged"}"#,
+    );
+    hands.hand_over(
+        &run,
+        "plan",
+        1,
+        "widget-orch",
+        r#"{"task": "the real one"}"#,
+    );
+    let did = pass(&ws.0, &mut cards, &mut hands, now);
+    let builder = format!("widget-{}", lane(run.id(), "build", 1));
+    assert_eq!(
+        did,
+        [
+            "plan: ignored mail m1 from widget-orch: its condition key does not carry the step's key, so it is not its agent's handover".to_string(),
+            "plan: ignored mail m2 from widget-orch: its condition key does not carry the step's key, so it is not its agent's handover".into(),
+            "plan returned its fields".into(),
+            "moved plan > build, the next step in the file".into(),
+            format!("started build (round 1): its agent {builder}, given its step key and mailed its task"),
+        ]
+    );
+    let st = run.state().unwrap();
+    assert_eq!(
+        st.steps[0].handover,
+        Some(obj(json!({"task": "the real one"})))
+    );
+
+    // plan's key, now plain in the mailbox, is no key for build (a replay
+    // from another step); build's key from anyone but its agent is not its
+    // handover either
+    let build = key(&run, "build", 1);
+    hands.send(
+        &builder,
+        &format!("{build}:{plan_key}"),
+        r#"{"head": "abc1234"}"#,
+    );
+    let build_key = hands.key("build", 1);
+    hands.send(
+        "widget-orch",
+        &format!("{build}:{build_key}"),
+        r#"{"head": "abc1234"}"#,
+    );
+    hands.hand_over(&run, "build", 1, &builder, r#"{"head": "9b7d3e0"}"#);
+    let did = pass(&ws.0, &mut cards, &mut hands, now);
+    assert_eq!(
+        did,
+        [
+            format!("build: ignored mail m4 from {builder}: its condition key does not carry the step's key, so it is not its agent's handover"),
+            format!("build: ignored mail m5 from widget-orch: it carries the step's key, but its agent is {builder}"),
+            "build returned its fields".into(),
+            "moved build > done, the next step in the file".into(),
+        ]
+    );
+    let st = run.state().unwrap();
+    assert_eq!(st.steps[1].handover, Some(obj(json!({"head": "9b7d3e0"}))));
+    assert!(pass(&ws.0, &mut cards, &mut hands, now).is_empty());
+    assert!(hands.keys.is_empty(), "a key outlived its step");
+}
+
+#[test]
+fn a_step_whose_key_is_lost_fails_rather_than_take_anyones_mail() {
+    let ws = Ws::new("key-lost");
+    let (mut cards, mut hands, now) = (Decide::default(), Fake::default(), t0());
+    let run = new_run(&ws.0, &two_agents(), "x");
+    pass(&ws.0, &mut cards, &mut hands, now);
+    hands.keys.clear();
+    let did = pass(&ws.0, &mut cards, &mut hands, now);
+    assert_eq!(
+        did[0],
+        "plan failed: its step key is not kept on this host any more, so no mail can be taken as its agent's handover"
+    );
+    assert_eq!(run.state().unwrap().at, Position::Park);
+}
+
+#[test]
+fn a_value_is_one_word_of_a_command_and_never_code() {
+    let ws = Ws::new("quoting");
+    let (mut cards, mut hands, now) = (Decide::default(), Fake::default(), t0());
+    let p = json!({
+        "pipeline": "widget", "version": 1, "start": ["owner"],
+        "input": {"a": "text", "b": "text", "c": "text", "d": "text", "e": "text"},
+        "limits": {"budget_usd": 5, "active_time": "2h"},
+        "steps": [{"id": "echo", "kind": "script", "run": "printf '%s\\0' {a} {b} {c} {d} {e}",
+                   "takes": {"a": "text", "b": "text", "c": "text", "d": "text", "e": "text"}}]
+    });
+    // a value naming another field is that text, not that field's value
+    // filled in again; quotes, substitutions, a newline and a glob are text
+    let values = [
+        "{b}",
+        "x; touch INJECTED; echo y",
+        "it's \"quoted\" '{c}'",
+        "$(touch PWNED) `touch TICKED` ${HOME}",
+        "two\nlines *",
+    ];
+    let input = obj(
+        json!({"a": values[0], "b": values[1], "c": values[2], "d": values[3], "e": values[4]}),
+    );
+    Run::create(&ws.0, &p, "owner", input, "owner").unwrap();
+    pass(&ws.0, &mut cards, &mut hands, now);
+    let cmd = hands.spawned[0].cmd.clone();
+    let dir = ws.0.join("sh");
+    std::fs::create_dir_all(&dir).unwrap();
+    let out = std::process::Command::new("bash")
+        .arg("-c")
+        .arg(&cmd)
+        .current_dir(&dir)
+        .output()
+        .unwrap();
+    assert!(out.status.success(), "{cmd}");
+    let got: Vec<String> = String::from_utf8(out.stdout)
+        .unwrap()
+        .split_terminator('\0')
+        .map(String::from)
+        .collect();
+    assert_eq!(got, values, "{cmd}");
+    assert_eq!(
+        std::fs::read_dir(&dir).unwrap().count(),
+        0,
+        "a value ran as code: {cmd}"
+    );
+}
+
+#[test]
+fn a_value_a_command_would_read_as_an_option_is_refused() {
+    let ws = Ws::new("dash");
+    let (mut cards, mut hands, now) = (Decide::default(), Fake::default(), t0());
+    let run = new_run(&ws.0, &kinds(), "Add a widget");
+    pass(&ws.0, &mut cards, &mut hands, now);
+    hands.hand_over(&run, "intake", 1, "widget-orch", r#"{"task": "x"}"#);
+    pass(&ws.0, &mut cards, &mut hands, now);
+    let agent = format!("widget-{}", lane(run.id(), "implement", 1));
+    hands.hand_over(
+        &run,
+        "implement",
+        1,
+        &agent,
+        r#"{"pr": "--upload-pack=touch#1", "head": "abc1234"}"#,
+    );
+    let did = pass(&ws.0, &mut cards, &mut hands, now);
+    assert!(
+        did[0].contains("implement returns pr as a pr that does not start with - (a command would read it as an option)"),
+        "{did:?}"
+    );
+    assert!(hands.spawned.is_empty());
+    // nor does a run start with one
+    let ws2 = Ws::new("dash-input");
+    let p = json!({
+        "pipeline": "widget", "version": 1, "start": ["owner"], "input": {"base": "ref"},
+        "limits": {"budget_usd": 5, "active_time": "2h"},
+        "steps": [{"id": "land", "kind": "script", "run": "git push origin {base}", "takes": {"base": "ref"}}]
+    });
+    let e = Run::create(&ws2.0, &p, "owner", obj(json!({"base": "-f"})), "owner").unwrap_err();
+    assert!(e.to_string().contains("does not start with -"), "{e}");
+}
+
+#[test]
+fn a_step_whose_spend_cannot_be_read_stays_running_until_it_is() {
+    let ws = Ws::new("cost-unread");
+    let (mut cards, mut hands, now) = (Decide::default(), Fake::default(), t0());
+    let p = json!({
+        "pipeline": "widget", "version": 1, "start": ["owner"],
+        "limits": {"budget_usd": 5, "active_time": "2h"},
+        "steps": [
+            {"id": "build", "kind": "agent", "lifespan": "one-time",
+             "runs_on": {"sandbox": "daytona"}, "returns": {"head": "sha"}},
+            {"id": "test", "kind": "script", "run": "cargo test", "runs_on": {"sandbox": "daytona"}}
+        ]
+    });
+    let run = new_run(&ws.0, &p, "x");
+    pass(&ws.0, &mut cards, &mut hands, now);
+    let agent = hands.launched[0].agent.clone();
+    hands.hand_over(&run, "build", 1, &agent, r#"{"head": "9b7d3e0"}"#);
+    // an agent's: handed over, but its sandbox's spend unread - it waits
+    hands.spent_fails = true;
+    let did = pass(&ws.0, &mut cards, &mut hands, now);
+    assert_eq!(
+        did,
+        [format!("build has ended, but what the sandbox of {agent} spent could not be read (cel sandbox cost: the ledger is locked): it ends once that is read, tried again next tick")]
+    );
+    assert_eq!(run.state().unwrap().steps[0].status, StepStatus::Running);
+    hands.spent_fails = false;
+    hands.spent.insert(agent.clone(), 0.25);
+    pass(&ws.0, &mut cards, &mut hands, now);
+    let st = run.state().unwrap();
+    assert_eq!(st.steps[0].status, StepStatus::Returned);
+    assert!((st.steps[0].cost_usd - 0.25).abs() < 1e-9);
+
+    // a script's: the same
+    let s = hands.spawned[0].clone();
+    std::fs::write(
+        s.dir.join("stdout"),
+        json!({"id": "sbx-1", "exit": 0, "files": []}).to_string(),
+    )
+    .unwrap();
+    std::fs::write(s.dir.join("exit"), "0\n").unwrap();
+    hands.spent_fails = true;
+    pass(&ws.0, &mut cards, &mut hands, now);
+    assert_eq!(run.state().unwrap().steps[1].status, StepStatus::Running);
+    hands.spent_fails = false;
+    hands.spent.insert("sbx-1".into(), 0.5);
+    pass(&ws.0, &mut cards, &mut hands, now);
+    let st = run.state().unwrap();
+    assert!((st.steps[1].cost_usd - 0.5).abs() < 1e-9);
+    assert_eq!(st.at, Position::Done);
+}
+
+#[test]
+fn a_step_in_a_sandbox_starts_only_with_the_floor_left_of_the_budget() {
+    let ws = Ws::new("floor");
+    let (mut cards, mut hands, now) = (Decide::default(), Fake::default(), t0());
+    let p = json!({
+        "pipeline": "widget", "version": 1, "start": ["owner"],
+        "limits": {"budget_usd": 5, "active_time": "2h"},
+        "steps": [
+            {"id": "prep", "kind": "script", "run": "make prep"},
+            {"id": "test", "kind": "script", "run": "cargo test", "runs_on": {"sandbox": "daytona"}}
+        ]
+    });
+    let run = new_run(&ws.0, &p, "x");
+    run.append_at(
+        "steward",
+        now,
+        &Event::Cost {
+            step: None,
+            usd: 4.6,
+            note: None,
+        },
+    )
+    .unwrap();
+    // a step on the host spends nothing from the run: it starts
+    pass(&ws.0, &mut cards, &mut hands, now);
+    exits(&hands.spawned[0], 0, None);
+    // USD 0.40 left: the sandbox step does not start, the run parks at its budget
+    let did = pass(&ws.0, &mut cards, &mut hands, now);
+    assert!(
+        did.contains(&"parked at limits.budget_usd on its way from prep to test: it has USD 0.40 left of its USD 5.00 budget, less than the USD 0.50 a step that runs in a sandbox starts with".to_string()),
+        "{did:?}"
+    );
+    assert_eq!(hands.spawned.len(), 1);
+    // the owner lets it go on: it starts, capped at what is left now
+    cards.answer_last(by_hand("go on"));
+    pass(&ws.0, &mut cards, &mut hands, now);
+    assert!(
+        matches!(hands.spawned[1].place, Place::Sandbox { max_usd, .. } if (max_usd - 5.4).abs() < 1e-9),
+        "{:?}",
+        hands.spawned[1].place
+    );
+}
+
+#[test]
+fn no_step_starts_once_the_ticks_time_is_spent() {
+    let ws = Ws::new("time");
+    let (mut cards, mut hands, now) = (Decide::default(), Fake::default(), t0());
+    let run = new_run(&ws.0, &two_agents(), "x");
+    hands.out_of_time = true;
+    assert_eq!(
+        pass(&ws.0, &mut cards, &mut hands, now),
+        ["plan starts next tick: this tick's time is spent"]
+    );
+    assert!(hands.mailed.is_empty());
+    assert_eq!(run.state().unwrap().steps[0].status, StepStatus::Pending);
+    hands.out_of_time = false;
+    assert_eq!(
+        pass(&ws.0, &mut cards, &mut hands, now),
+        ["started plan (round 1): gave widget-orch its step key and mailed it its task"]
+    );
 }
