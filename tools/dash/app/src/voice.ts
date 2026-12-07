@@ -1,0 +1,190 @@
+import type { Grant, ToolCall, ToolResponse } from "./talk"
+
+// THE BROWSER'S HALF OF A PROVIDER ADAPTER: open the session the server
+// granted and turn its traffic into these events. The Talk screen only sees
+// the events, so another provider is one more entry in PROVIDERS.
+export interface LiveEvents {
+  ready(): void
+  audio(pcm16: ArrayBuffer, rate: number): void
+  interrupted(): void
+  heard(who: "owner" | "model", text: string): void
+  tools(calls: ToolCall[]): Promise<ToolResponse[]>
+  closed(code: number, reason: string): void
+}
+
+export interface LiveSession {
+  sendAudio(pcm16: ArrayBuffer): void
+  close(): void
+}
+
+export type LiveProvider = (grant: Grant, events: LiveEvents) => LiveSession
+
+const toBase64 = (buf: ArrayBuffer) => {
+  const bytes = new Uint8Array(buf)
+  let s = ""
+  for (let i = 0; i < bytes.length; i += 0x8000) s += String.fromCharCode(...bytes.subarray(i, i + 0x8000))
+  return btoa(s)
+}
+const fromBase64 = (b64: string) => {
+  const s = atob(b64)
+  const out = new Uint8Array(s.length)
+  for (let i = 0; i < s.length; i++) out[i] = s.charCodeAt(i)
+  return out.buffer
+}
+
+interface GeminiPart {
+  inlineData?: { data?: string; mimeType?: string }
+}
+interface GeminiMessage {
+  setupComplete?: unknown
+  serverContent?: {
+    interrupted?: boolean
+    inputTranscription?: { text?: string }
+    outputTranscription?: { text?: string }
+    modelTurn?: { parts?: GeminiPart[] }
+  }
+  toolCall?: { functionCalls?: ToolCall[] }
+}
+
+// Gemini Live over its constrained endpoint: the token carries the whole
+// setup, so the setup sent here names the model and nothing else.
+const gemini: LiveProvider = (grant, ev) => {
+  const ws = new WebSocket(`${grant.connect.url}?access_token=${encodeURIComponent(grant.connect.token)}`)
+  ws.binaryType = "arraybuffer"
+  ws.onopen = () => ws.send(JSON.stringify({ setup: { model: `models/${grant.connect.model ?? ""}` } }))
+  ws.onmessage = async (event: MessageEvent<string | ArrayBuffer>) => {
+    let m: GeminiMessage
+    try {
+      m = JSON.parse(typeof event.data === "string" ? event.data : new TextDecoder().decode(event.data)) as GeminiMessage
+    } catch {
+      return
+    }
+    if (m.setupComplete) ev.ready()
+    const sc = m.serverContent
+    if (sc) {
+      if (sc.interrupted) ev.interrupted()
+      if (sc.inputTranscription?.text) ev.heard("owner", sc.inputTranscription.text)
+      if (sc.outputTranscription?.text) ev.heard("model", sc.outputTranscription.text)
+      for (const part of sc.modelTurn?.parts ?? []) {
+        const data = part.inlineData?.data
+        if (!data) continue
+        const rate = Number(/rate=(\d+)/.exec(part.inlineData?.mimeType ?? "")?.[1]) || 24000
+        ev.audio(fromBase64(data), rate)
+      }
+    }
+    const calls = m.toolCall?.functionCalls
+    if (calls?.length) {
+      const responses = await ev.tools(calls)
+      if (ws.readyState === WebSocket.OPEN) ws.send(JSON.stringify({ toolResponse: { functionResponses: responses } }))
+    }
+  }
+  ws.onclose = (event) => ev.closed(event.code, event.reason)
+  return {
+    sendAudio(pcm16) {
+      if (ws.readyState !== WebSocket.OPEN) return
+      ws.send(JSON.stringify({ realtimeInput: { audio: { data: toBase64(pcm16), mimeType: "audio/pcm;rate=16000" } } }))
+    },
+    close() {
+      if (ws.readyState === WebSocket.OPEN || ws.readyState === WebSocket.CONNECTING) ws.close(1000)
+    },
+  }
+}
+
+export const PROVIDERS: Record<string, LiveProvider> = { gemini }
+
+// The microphone as 16 kHz 16-bit PCM in chunks of about 40 ms, whatever rate
+// the device runs at; the model's audio played back gaplessly at its own rate.
+const CAPTURE = `
+class Capture extends AudioWorkletProcessor {
+  constructor() { super(); this.buf = []; this.pos = 0; this.step = sampleRate / 16000; }
+  process(inputs) {
+    const ch = inputs[0] && inputs[0][0];
+    if (!ch) return true;
+    for (; this.pos < ch.length; this.pos += this.step) {
+      const s = Math.max(-1, Math.min(1, ch[Math.floor(this.pos)]));
+      this.buf.push(s < 0 ? s * 0x8000 : s * 0x7fff);
+    }
+    this.pos -= ch.length;
+    if (this.buf.length >= 640) {
+      const out = Int16Array.from(this.buf);
+      this.buf = [];
+      this.port.postMessage(out.buffer, [out.buffer]);
+    }
+    return true;
+  }
+}
+registerProcessor('cel-talk-capture', Capture);
+`
+
+export interface Mic {
+  stop(): void
+}
+
+export interface Player {
+  play(pcm16: ArrayBuffer, rate: number): void
+  flush(): void
+  close(): void
+}
+
+export interface Audio {
+  mic(onChunk: (pcm16: ArrayBuffer) => void): Promise<Mic>
+  player(): Player
+}
+
+export const AUDIO: Audio = {
+  async mic(onChunk) {
+    const stream = await navigator.mediaDevices.getUserMedia({ audio: { channelCount: 1, echoCancellation: true, noiseSuppression: true } })
+    const ctx = new AudioContext()
+    const url = URL.createObjectURL(new Blob([CAPTURE], { type: "text/javascript" }))
+    try {
+      await ctx.audioWorklet.addModule(url)
+    } finally {
+      URL.revokeObjectURL(url)
+    }
+    const source = ctx.createMediaStreamSource(stream)
+    const node = new AudioWorkletNode(ctx, "cel-talk-capture")
+    node.port.onmessage = (event: MessageEvent<ArrayBuffer>) => onChunk(event.data)
+    source.connect(node)
+    return {
+      stop() {
+        node.port.onmessage = null
+        source.disconnect()
+        for (const track of stream.getTracks()) track.stop()
+        void ctx.close()
+      },
+    }
+  },
+  // Made inside the click that starts a talk: a phone's browser plays
+  // nothing from an AudioContext created outside a gesture.
+  player() {
+    const ctx = new AudioContext()
+    let next = 0
+    const playing = new Set<AudioBufferSourceNode>()
+    return {
+      play(pcm16, rate) {
+        const ints = new Int16Array(pcm16)
+        if (!ints.length) return
+        const buffer = ctx.createBuffer(1, ints.length, rate)
+        const data = buffer.getChannelData(0)
+        for (let i = 0; i < ints.length; i++) data[i] = ints[i] / 0x8000
+        const src = ctx.createBufferSource()
+        src.buffer = buffer
+        src.connect(ctx.destination)
+        next = Math.max(next, ctx.currentTime)
+        src.start(next)
+        next += buffer.duration
+        playing.add(src)
+        src.onended = () => playing.delete(src)
+      },
+      flush() {
+        for (const src of playing) src.stop()
+        playing.clear()
+        next = 0
+      },
+      close() {
+        this.flush()
+        void ctx.close()
+      },
+    }
+  },
+}

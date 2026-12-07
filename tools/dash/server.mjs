@@ -24,6 +24,8 @@ import { createV2 } from './v2.mjs';
 import { store } from './store.mjs';
 import { createCached } from './cached.mjs';
 import { createSaved } from './saved.mjs';
+import { createTalk } from './talk.mjs';
+import { createGemini } from './talk-gemini.mjs';
 const cfg = JSON.parse(process.env.CEL_DASH_CONFIG || '{}');
 // One server carries every workspace; a config without the list (an old
 // launcher, a test fixture) is a list of one.
@@ -52,7 +54,7 @@ const STATIC_FILES = new Set(['/decisions.js', '/decisions.css', '/v2.js', '/v2.
 // screen's path loads the one index and the app routes in the browser; its
 // assets carry their content hash in the name, so they are cached for good.
 const APP_DIST = new URL('./app/dist/', import.meta.url);
-const APP_ROUTES = new Set(['/', '/pipelines', '/runs', '/decisions', '/backlog', '/risk']);
+const APP_ROUTES = new Set(['/', '/pipelines', '/runs', '/decisions', '/backlog', '/risk', '/talk']);
 const APP_ASSET = /^\/assets\/[A-Za-z0-9_-]+(\.[A-Za-z0-9_-]+)*\.(js|css)$/;
 const pathOf = (url) => String(url || '').split('?')[0];
 const UPDATE_DIR = process.env.CEL_UPDATE_DIR || join(process.env.XDG_DATA_HOME || join(homedir(), '.local/share'), 'cel/update');
@@ -666,6 +668,17 @@ const logReq = (req, code) => {
 // the v2 page's feeds and its one named-action door
 const v2 = createV2({ cfg, run, cached, cache, CEL_ROOT, INBOX_DIR, REGISTRY, agents, STATE_DIR, saved, decisions });
 
+// Talk (talk.mjs): a voice talk with a product's lead. The provider key stays
+// in this process's environment; the browser only ever gets a session token.
+const talk = createTalk({
+  run, CEL_ROOT, STATE_DIR,
+  CEL: () => process.env.CEL_DASH_CEL || join(CEL_ROOT, 'bin/cel'),
+  workspaces: () => WORKSPACES,
+  openPrs: async (name) => { const got = await v2.openFor(name); return got ? got.rows : null; },
+  providers: { gemini: createGemini() },
+  configFile: () => process.env.CEL_CONFIG_FILE || join(process.env.XDG_DATA_HOME || join(homedir(), '.local/share'), 'cel/config.yaml'),
+});
+
 // /api/state is served warm, like the v2 feeds: the last answer at once, a
 // refresh behind it past CEL_DASH_STATE_TTL_MS (default the page refresh, at
 // most 5 s), kept warm for a minute after a page last asked. A failed read is
@@ -795,6 +808,7 @@ const server = createServer(async (req, res) => {
       return;
     }
     if (await v2.handle(req, res, readBody)) return;
+    if (await talk.handle(req, res, readBody)) return;
     if (req.method === 'GET' && req.url === '/api/session') {
       security.session(req, res);
       return;

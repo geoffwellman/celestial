@@ -53,7 +53,7 @@ Each line is one JSON object, compact (`jq -c` form), ending in `\n`. Fields:
 | `ref` | string | On `update`: the open item it repeats. On `resolution`: the item it closes |
 | `by` | string | On `resolution`: who closed it |
 | `route` | object | On decisions filed by `cel decide`: `{role, product, people: [ids]}` |
-| `routine`, `notice` | bool, string | On decisions filed by `cel inbox notice` / `cel decide notice`: `routine: true` and the notice's kind (`landed`, `rebased`, `restart`, `spend`, ...). A routine notice has no options and never counts as needing the owner |
+| `routine`, `notice` | bool, string | On decisions filed by `cel inbox notice` / `cel decide notice`: `routine: true` and the notice's kind (`landed`, `rebased`, `restart`, `spend`, `talk`). A routine notice has no options and never counts as needing the owner |
 | `todo`, `action`, `link` | bool, string, string | On decisions filed by `cel decide todo`: `todo: true` (an owner to-do - something only he can do, no choice in it), the suggested action and an https link when given. A to-do has no options; its context is what happened |
 | `outcome`, `task`, `reason`, `text` | string, object, string, string | On the `resolution` of a to-do: `outcome` is `task` (with `task: {name, id?}` - `id` only from Focus Flow), `not_for_me` (with `reason` and, when given, `text`) or `done` |
 | `legacy_to` | string | Set by `migrate`: the recipient name the line had before |

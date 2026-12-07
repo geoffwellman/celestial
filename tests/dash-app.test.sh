@@ -38,7 +38,7 @@ _da_get() { curl -s -m 20 -o "$T/body" -D "$T/head" -w '%{http_code}' "http://12
 test_dash_app_is_the_front_door_every_screen_loads_it_and_classic_stays() {
   _da_boot
   local p asset
-  for p in / '/?ws=alpha' /pipelines /runs /decisions '/decisions?ws=alpha' /backlog /risk; do
+  for p in / '/?ws=alpha' /pipelines /runs /decisions '/decisions?ws=alpha' /backlog /risk /talk; do
     assert_eq "$(_da_get "$p")" "200"
     assert_contains "$(cat "$T/body")" 'id="root"'
     assert_contains "$(tr -d '\r' < "$T/head")" "cache-control: no-store, must-revalidate"

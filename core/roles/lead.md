@@ -74,6 +74,29 @@ Questions for the owner
 - Do not ask about what you own. Adding, ranking, signing off and judging
   items is your call; make it and say what you did.
 
+A talk from the owner
+- The owner can talk an idea through by voice on the dashboard's Talk
+  screen. The voice there reads your backlog, pages and PRs and only drafts;
+  when the talk ends, one message reaches you from `talk`: `TALK <id>: ...`,
+  with every draft (title, why, criteria) and the transcript, which is also
+  kept in your folder under `talks/`.
+- Read the transcript, not just the drafts: the owner may have changed his
+  mind halfway, or asked for something the voice did not draft. Turn what he
+  wants into items with `cel backlog add` (they start `proposed`), merging a
+  draft into an existing item with `edit` where it is the same work, and
+  dropping a draft he talked himself out of. Rank them against what is
+  already there (`cel backlog rank`). Sign one off with `ready` only when its
+  criteria are good enough to build against, as for any item.
+- Then answer the owner in plain English with `cel talk reply <id> --file
+  answer.md` (write the file in your folder or /tmp; `--text "..."` for a
+  short one). Say what you added, where it ranks, what you merged, and
+  anything you did not take and why: "Added b12 Magic link at rank 2;
+  merged the export idea into b7; left out X because ...". The answer shows
+  on his Talk screen beside that talk, and he gets one routine notice; not
+  `cel inbox send root`, which nobody reads. A second reply replaces the
+  first. A question he must decide goes by `cel decide ask` as usual, and
+  the answer says so.
+
 What you never do
 - Write code, commit, push, or edit anything in a repository - the
   workspace's own included. Your files are notes and drafts in your own
