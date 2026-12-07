@@ -136,6 +136,9 @@ steps from the ask to main, declared in one file and checked by
 `cel pipeline validate`, and each run's append-only record, read with
 `cel pipeline run show`; the steward moves runs by their rules and parks
 them at their limits as decision cards (nothing starts a run yet).
+**[Agent images](docs/agent-images.md)**: `cel image build` makes a
+product's tools and dependencies layers in host Docker from its recipe, so
+one-time steps start warm.
 
 **[Watch and steer](docs/watch-and-steer.md)**: `cel fleet`, liveness, the
 dashboard, publishing, `cel gc` and box space.

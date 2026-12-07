@@ -300,6 +300,15 @@ cel - the celestial plane
                                 it each tick): runs move by their pipeline's
                                 rules; a limit parks a run, and a record with
                                 problems halts it, each with one card
+  cel image build <product> [--variant code|platform]
+                                build the product's agent image in host Docker,
+                                in the box's build slot: the tools layer
+                                (cel/tools-<variant>) and the dependencies layer
+                                (cel/<product>-<variant>) warmed from the
+                                recipe .cel/images/<product>.yaml. A layer
+                                built from the same inputs is skipped, and
+                                says why; no key, login or agy goes in
+                                (docs/agent-images.md)
   cel review sync               (a PR's reviewer, in its own checkout) move the
                                 checkout to the PR's current head: fetched
                                 from the forge, checked out detached, printed;
@@ -651,6 +660,7 @@ case "${1:-help}" in
   quota)    shift; . "$CEL_ROOT/lib/quota.sh";    cmd_quota "$@";;
   gateway)  shift; . "$CEL_ROOT/lib/gateway.sh";  cmd_gateway "$@";;
   learn)    shift; . "$CEL_ROOT/lib/learn.sh";    cmd_learn "$@";;
+  image)    shift; . "$CEL_ROOT/lib/image.sh";   cmd_image "$@";;
   box)      shift
             case "${1:-}" in
               build-slot) shift; . "$CEL_ROOT/lib/boxguard.sh"; cmd_build_slot "$@" ;;
