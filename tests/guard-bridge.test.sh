@@ -74,6 +74,51 @@ test_a_recursive_search_over_the_data_folder_is_refused() {
   for role in core orchestrator reviewer; do
     _bg_refused "$role" "grep -rl ff- $s" || rc=1
   done
+  # the refusal says what to write instead, and that it judges shell
+  # commands only (a runtime's own search tools never reach the guard)
+  local c v
+  for c in 'rg tok ~' "grep -r tok $s" "cat $s/\$x/token"; do
+    v="$(guard_classify solo "$c")"
+    case "$v" in *'name the folder you need (logs/, inbox/, a repo)'*|*'spell the folder out (logs/, inbox/)'*) ;;
+      *) echo "the refusal of '$c' does not say which folder to name: $v"; rc=1 ;; esac
+    case "$v" in *'judges shell commands only: a tripwire, not a wall'*) ;;
+      *) echo "the refusal of '$c' does not say it is a tripwire: $v"; rc=1 ;; esac
+  done
+  rm -rf "$T"; return "$rc"
+}
+
+# TWO RECURSIVE READERS THE FIRST REVIEW FOUND OPEN. `diff -r` has no
+# destination - `diff -N -r /tmp/empty <data>` prints every file under the
+# data folder as added lines - and grep recurses under `-d recurse` and
+# `--directories=recurse` as it does under -r.
+test_a_recursive_diff_and_grep_d_recurse_are_refused() {
+  _bg
+  local s='~/.local/share/cel' rc=0
+  _bg_refused "diff -N -r /tmp/empty $s" "diff -rN /tmp/empty $s" "diff -r $s /tmp/empty" \
+    'diff --recursive --new-file /tmp/empty ~/.local/share' || rc=1
+  _bg_refused "grep -d recurse tok $s" "grep -drecurse tok $s" "grep -Id recurse tok $s" \
+    "grep --directories=recurse tok $s" 'grep --directories recurse tok ~' || rc=1
+  assert_eq "$(guard_classify solo 'diff -r lib /tmp/lib.old')" allow || rc=1
+  assert_eq "$(guard_classify solo "grep -d skip error $s/logs/steward.log")" allow || rc=1
+  rm -rf "$T"; return "$rc"
+}
+
+# NAMES ARE NOT CONTENTS. A find over the data folder, or one above it, whose
+# names go to a verb that opens no file - ls, stat, wc, du, through xargs or
+# -exec - stays open; the same find with a verb that reads (cat, head, grep, a
+# shell), or with a reader after the lister, is refused.
+test_a_find_feeds_a_listing_verb_but_not_a_reading_one() {
+  _bg
+  local s='~/.local/share/cel' c rc=0
+  for c in "find $s -maxdepth 1 | xargs ls -ld" "find / -name 'foo*' -exec ls {} +" \
+           "find $s -type f | xargs wc -l" "find $s -name '*.jsonl' -exec stat -c %n {} +" \
+           "find $s -type f -print0 | xargs -0 -n 20 du -h | sort -h | tail"; do
+    assert_eq "$(guard_classify solo "$c")" allow || { echo "solo refused: $c"; rc=1; }
+  done
+  _bg_refused "find $s -type f | xargs cat" "find $s -type f | xargs -n 1 head -1" \
+    "find $s -name token -exec cat {} +" "find $s -exec ls {} + -exec cat {} +" \
+    "find $s -type f | xargs ls | xargs cat" "find $s -type f | xargs -I{} sh -c 'ls {}; cat {}'" \
+    "find ~ -name '*.md' | xargs grep -l foo" || rc=1
   rm -rf "$T"; return "$rc"
 }
 

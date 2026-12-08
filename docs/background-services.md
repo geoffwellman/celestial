@@ -205,11 +205,13 @@ server. A `decide.bridge` entry there is ignored, and `cel doctor` warns
 about it.
 
 The token reaches `curl` on its stdin, never its command line or a log. The
-guard keeps agents out of the bridge's folder - reading the token, or
-editing `url` to point the bridge elsewhere - and out of every process's
-`/proc/<pid>/environ` and `cmdline`. An agent runs as the same user as the
-bridge, so no file mode stops it: the guard is the only control, and
-[what it refuses and what it cannot](#what-the-guard-refuses-and-what-an-agent-could-still-do)
+guard refuses agents' shell commands, and Read and edit tool paths, that
+reach the bridge's folder - reading the token, or editing `url` to point
+the bridge elsewhere - or any process's `/proc/<pid>/environ` and
+`cmdline`. That is a tripwire on shell commands, **not protection of the
+token**: an agent runs as the same user as the bridge, so no file mode
+stops it, and a runtime's own search tools never pass through the guard.
+[What it refuses and what it cannot](#what-the-guard-refuses-and-what-an-agent-could-still-do)
 is set out below.
 
 Nothing else depends on secrecy. The owner's Focus Flow answers are
@@ -236,7 +238,8 @@ and its last error.
 
 ### What the guard refuses, and what an agent could still do
 
-The guard judges where a shell line's words point, not how they are spelt.
+This covers shell commands (bash) only. There, the guard judges where a
+line's words point, not how they are spelt.
 Before a line runs, its words are spelt out as far as the line itself says
 (quotes and backslashes dropped; `$HOME`, `$XDG_DATA_HOME` and every
 variable the line sets put in; `{a,b}` spread out), then resolved against
@@ -252,11 +255,14 @@ refuses:
   (`.../cel/$x/token`, a `$(...)`, xargs' `{}`): that fails closed;
 * a command that reads, copies or packs a whole tree, given the bridge's
   folder or any folder above it - the cel data folder, `~/.local/share`,
-  `~`, `/` - or run in one and given no folder of its own: `grep -r`, `rg`,
-  `ag`, `ack`, `git grep --no-index`, `tar`, `zip`, `7z`, `cp -r`, `rsync`,
-  `scp -r`, `diff -r`, `mv`, and a `find` or `fd` that runs a command on what
-  it finds (`-exec`, `-delete`) or hands its list to anything but a viewer
-  (`| xargs cat`, `$(find ...)`).
+  `~`, `/` - or run in one and given no folder of its own: `grep -r` (and
+  `-d recurse`), `rg`, `ag`, `ack`, `git grep --no-index`, `tar`, `zip`,
+  `7z`, `cp -r`, `rsync`, `scp -r`, `diff -r`, `mv`, and a `find` or `fd`
+  that runs a command on what it finds (`-exec cat`, `-delete`) or hands its
+  list on (`| xargs cat`, `$(find ...)`). A find whose names go only to a
+  viewer (`head`, `wc`, `grep`, `sort`) or, through `xargs` or `-exec`, to a
+  verb that opens no file (`ls`, `stat`, `wc`, `du`, `basename`, `dirname`,
+  `realpath`, `readlink`, `echo`, `printf`) is not refused.
 
 So an agent names the folder it needs. These work:
 
@@ -264,6 +270,7 @@ So an agent names the folder it needs. These work:
 grep -rn error ~/.local/share/cel/logs
 cp -r ~/.local/share/cel/logs /tmp/logs
 find ~/.local/share/cel -name '*.jsonl'     # only prints
+find ~/.local/share/cel -type f | xargs wc -l
 ```
 
 and these are refused, though nothing in them names the bridge:
@@ -273,12 +280,13 @@ grep -r error ~/.local/share/cel
 rg error ~
 cp -a ~/.local/share /tmp/copy
 tar czf /tmp/home.tgz ~/.local
-find ~/.local/share/cel -type f | xargs wc -l
+find ~/.local/share/cel -type f | xargs cat
 ```
 
 The Read tool's path and the edit tools' are judged too, symlinks resolved.
 
-That is a tripwire, not a wall. As the same user, an agent could still:
+That is a tripwire, not a wall, and it does not see a runtime's own search
+tools at all. As the same user, an agent could still:
 
 * **run a program that works the path out itself** - a script file, or
   `python3`, `node` or `awk` code that joins the name or walks the tree.
@@ -288,9 +296,11 @@ That is a tripwire, not a wall. As the same user, an agent could still:
   folder an earlier call left in its shell, a file of names read later
   (`xargs -a list cat`), a variable set before the agent started. A line
   says nothing of those unless it also names the data folder;
-* **use a reader the guard does not judge** - its runtime's own search
-  tools (Grep, Glob) pointed at the data folder, an archiver or sync tool
-  not listed above, a container given the folder as a volume;
+* **use a reader the guard does not judge** - above all its runtime's own
+  search tools (Grep, Glob, find) pointed at the data folder or the home:
+  only shell commands, Read and the edit tools reach the guard, so those
+  read the token today; also an archiver or sync tool not listed above, and
+  a container given the folder as a volume;
 * **read the token where it is in use** - the bridge's `curl` holds it in
   memory for the length of a call, and one process may read another of the
   same user where the kernel's ptrace setting allows it.
