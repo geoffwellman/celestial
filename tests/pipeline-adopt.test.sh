@@ -266,7 +266,7 @@ test_pipeline_adopt_every_open_pr_becomes_a_run_at_the_step_its_state_implies() 
   assert_eq "$(grep -cvE '^(pr list |pr view |api repos/acme/widget/(branches/main/protection|rules/branches/main)( |$))' "$FORGE_DIR/log")" 0 \
     || { cat "$FORGE_DIR/log"; return 1; }
   assert_eq "$(find "$CEL_INBOX_DIR" -type f | wc -l)" 0 || return 1
-  assert_eq "$(cd "$T/.cel/runs" && find . -type f ! -name events.jsonl | LC_ALL=C sort)" "./widget/.adopt.lock" || return 1
+  assert_eq "$(cd "$T/.cel/runs" && find . -type f ! -name events.jsonl | LC_ALL=C sort)" "./widget/.create.lock" || return 1
   [ ! -e "$XDG_DATA_HOME/cel/step-keys" ] || { echo "a step key was made"; return 1; }
   [ ! -e "$T/.cel/solo" ] || { echo "an agent's folder was made"; return 1; }
 }
@@ -325,7 +325,7 @@ test_pipeline_adopt_a_dry_run_says_what_would_be_adopted_and_writes_nothing() {
 
 # A PRODUCT'S PRS ARE ADOPTED BY ITS OWN AGENT OR BY A PERSON: another
 # product's agent, a lane of the product's own and a reviewer are refused
-# before anything is read.
+# before any PR is read.
 test_pipeline_adopt_another_products_agent_is_refused() {
   _pa_ws || return 1
   local out rc before who
@@ -336,7 +336,7 @@ test_pipeline_adopt_another_products_agent_is_refused() {
     # shellcheck disable=SC2086
     out="$(_pa_as $who -- widget 2>&1)" || rc=$?
     assert_eq "$rc" 1 || { echo "$who was not refused: $out"; return 1; }
-    assert_contains "$out" "cel pipeline adopt: widget's open PRs are adopted by widget's own agent (widget-orch) or by a person, not by ${who##*=} - nothing was read or written" || return 1
+    assert_contains "$out" "cel pipeline adopt: widget's open PRs are adopted by widget's own agent (widget-orch) or by a person, not by ${who##*=} - no PR was read and nothing was written" || return 1
   done
   rc=0; out="$(_pa_as CEL_ROLE=solo CEL_INBOX_ME=gadget-orch -- 'widget#2' 2>&1)" || rc=$?
   assert_eq "$rc" 1 || return 1

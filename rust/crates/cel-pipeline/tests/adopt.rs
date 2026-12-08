@@ -6,8 +6,10 @@
 //! a run is left byte for byte as it is; a dry run writes nothing; what
 //! cannot be placed says why; and adopt itself starts nothing.
 
+use std::cell::RefCell;
 use std::collections::{BTreeMap, HashMap};
 use std::path::{Path, PathBuf};
+use std::rc::Rc;
 
 use cel_pipeline::adopt::{adopt, checks_of, review_of, Ask, Checks, Outcome, Reads, Review};
 use cel_pipeline::engine::{tick, Answer, CardAsk, Cards};
@@ -128,6 +130,9 @@ struct Forge {
     /// The list of open PRs cannot be read.
     list_fails: bool,
     read: Vec<String>,
+    /// What another writer does while PR `n`'s review is being read: work
+    /// on the product's runs in the middle of an adoption.
+    meanwhile: HashMap<u64, Box<dyn FnOnce()>>,
 }
 
 impl Reads for Forge {
@@ -153,6 +158,9 @@ impl Reads for Forge {
         _head: &str,
     ) -> Result<(Option<Value>, Option<String>), String> {
         self.read.push(format!("review {repo}#{number}"));
+        if let Some(f) = self.meanwhile.remove(&number) {
+            f();
+        }
         Ok((
             self.recorded.get(&number).cloned(),
             Some(
@@ -571,12 +579,11 @@ fn an_event_marked_adopted_in_a_run_started_another_way_is_a_problem() {
     assert_eq!(step(&st, "intake").status, StepStatus::Pending);
 }
 
-#[test]
-fn adopting_again_changes_no_byte_and_a_pr_with_a_run_is_left_as_it_is() {
-    let ws = Ws::new("twice");
-    // widget#9 has a run started the usual way, which has made its PR
-    let own = Run::create(
-        &ws.0,
+/// A run of widget started the usual way: at implement, started, its PR
+/// not made yet.
+fn at_implement(ws: &Path) -> Run {
+    let run = Run::create(
+        ws,
         &pipeline(),
         "owner",
         obj(json!({"request": "Add a widget"})),
@@ -604,15 +611,31 @@ fn adopting_again_changes_no_byte_and_a_pr_with_a_run_is_left_as_it_is() {
         Event::Started {
             step: "implement".into(),
         },
-        Event::Returned {
-            step: "implement".into(),
-            handover: obj(
-                json!({"pr": "widget#9", "branch": "change-9", "head": head(9), "summary": "Added"}),
-            ),
-        },
     ] {
-        own.append("steward", &ev).unwrap();
+        run.append("steward", &ev).unwrap();
     }
+    run
+}
+
+/// The run's implement step returns, having made widget#`n`.
+fn makes_pr(run: &Run, n: u64) {
+    let handover = json!({"pr": format!("widget#{n}"), "branch": format!("change-{n}"), "head": head(n), "summary": "Added"});
+    run.append(
+        "steward",
+        &Event::Returned {
+            step: "implement".into(),
+            handover: obj(handover),
+        },
+    )
+    .unwrap();
+}
+
+#[test]
+fn adopting_again_changes_no_byte_and_a_pr_with_a_run_is_left_as_it_is() {
+    let ws = Ws::new("twice");
+    // widget#9 has a run started the usual way, which has made its PR
+    let own = at_implement(&ws.0);
+    makes_pr(&own, 9);
     let mut forge = every_state();
     forge.open.push(pr(9));
     let now = t0();
@@ -656,6 +679,63 @@ fn adopting_again_changes_no_byte_and_a_pr_with_a_run_is_left_as_it_is() {
     let one = go(&ws.0, &mut forge, &pipeline(), Some(2), now + 7200, false);
     assert_eq!(one["widget#2"], second["widget#2"]);
     assert_eq!(tree(&runs), before);
+}
+
+#[test]
+fn a_run_made_or_written_for_a_pr_while_adopt_reads_the_forge_is_found_before_adopt_files() {
+    let ws = Ws::new("meanwhile");
+    // a run started the usual way is still making its PR when adopt begins
+    let own = at_implement(&ws.0);
+    let mut forge = Forge {
+        open: vec![pr(1), pr(2), pr(3)],
+        ..Forge::default()
+    };
+    // after adopt has looked through the runs, and before it files: while
+    // it reads widget#1's review a run is started for widget#1, and while
+    // it reads widget#2's the run already there makes widget#2
+    let started = Rc::new(RefCell::new(None));
+    let (dir, into) = (ws.0.clone(), Rc::clone(&started));
+    forge.meanwhile.insert(
+        1,
+        Box::new(move || {
+            let run = at_implement(&dir);
+            makes_pr(&run, 1);
+            *into.borrow_mut() = Some(run.id().to_string());
+        }),
+    );
+    let making = own.clone();
+    forge
+        .meanwhile
+        .insert(2, Box::new(move || makes_pr(&making, 2)));
+    let out = go(&ws.0, &mut forge, &pipeline(), None, t0(), false);
+    assert!(forge.meanwhile.is_empty());
+
+    // each is found just before adopt would file its run, and said to
+    // have one: no PR is given a second run
+    let started = started.borrow().clone().unwrap();
+    assert_eq!(
+        out["widget#1"],
+        Outcome::Already {
+            run: started.clone()
+        }
+    );
+    assert_eq!(
+        out["widget#2"],
+        Outcome::Already {
+            run: own.id().to_string()
+        }
+    );
+    // a PR nothing else took is adopted as ever
+    let (third, at, _) = adopted(&out, "widget#3");
+    assert_eq!(at, "review");
+    let runs: Vec<String> = Run::all(&ws.0, Some("widget"))
+        .unwrap()
+        .iter()
+        .map(|r| r.id().to_string())
+        .collect();
+    let mut want = vec![own.id().to_string(), started, third];
+    want.sort();
+    assert_eq!(runs, want);
 }
 
 #[test]
@@ -761,17 +841,14 @@ fn a_pr_that_cannot_be_placed_says_why_and_nothing_is_written_for_it() {
     let out = go(&ws.0, &mut forge, &pipeline(), Some(1), t0(), false);
     assert!(why_not(&out, "widget#1").contains("its forge names no head commit for it"));
 
-    // no run was made: the one file there is the empty one adoptions of a
-    // product take turns on
+    // no run was made, and nothing at all was written: not even the lock
+    // new runs are made under is taken for a PR that fits no step
     assert!(Run::all(&ws.0, Some("widget")).unwrap().is_empty());
     let files: Vec<(PathBuf, Vec<u8>)> = tree(&ws.0)
         .into_iter()
         .filter(|(p, _)| p.is_file())
         .collect();
-    assert_eq!(
-        files,
-        [(ws.0.join(".cel/runs/widget/.adopt.lock"), Vec::new())]
-    );
+    assert!(files.is_empty(), "{files:?}");
 }
 
 #[test]
@@ -1022,7 +1099,7 @@ fn adopt_starts_nothing_and_the_run_engine_takes_an_adopted_run_on_as_any_other(
         .collect();
     assert_eq!(names.iter().filter(|n| *n == EVENTS).count(), 6);
     assert!(
-        names.iter().all(|n| n == EVENTS || n == ".adopt.lock"),
+        names.iter().all(|n| n == EVENTS || n == ".create.lock"),
         "{names:?}"
     );
 

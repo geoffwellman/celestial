@@ -17,24 +17,31 @@
 //! skipped, a verdict, a move - each checked as any write to a run is and
 //! marked `adopted` ([`Adopting`]), written whole or not at all.
 //!
+//! ONE RUN A PR. A PR that has a run is left as it is. The runs are looked
+//! through once before the forge is read, and again for each PR just
+//! before its run is filed, under the lock every new run of the product is
+//! made under ([`Creating`]): a run made, or written, for the PR while its
+//! forge was being read is found then, and the PR is said to have one. The
+//! lock is never held while the forge is read.
+//!
 //! ADOPT ONLY READS AND RECORDS. It reads a PR from its forge and the
 //! verdict recorded for it ([`Reads`]) and writes a run record; it starts
 //! no agent, reviewer or command, mails nothing, and does not touch the PR.
 //! The run engine's next pass takes an adopted run on as it does any other.
 
+use std::collections::btree_map::Entry;
 use std::collections::BTreeMap;
 use std::fs;
 use std::path::{Path, PathBuf};
-use std::time::Duration;
 
-use cel_format::{lock, time};
+use cel_format::time;
 use serde_json::{json, Map, Value};
 
 use crate::check::check;
 use crate::hands::Host;
 use crate::load::{self, READ_SECS};
 use crate::model::{Kind, Pipeline, Step};
-use crate::run::{runs_dir, Adopted, Adopting, Event, Position, Run, RunState};
+use crate::run::{Adopted, Adopting, Creating, Event, Position, Run, RunState};
 use crate::ty::Ty;
 
 /// An open PR, as its forge gives it (lib/forge.sh's PR object).
@@ -340,9 +347,6 @@ pub struct Adoption {
     pub errors: Vec<String>,
 }
 
-/// How long one adoption waits for another of the same product.
-const LOCK_WAIT: Duration = Duration::from_secs(30);
-
 /// Adopts what `ask` names in the workspace `ws`: each open PR becomes a
 /// run at the step its review and checks imply, unless it has a run
 /// already (it is left as it is) or cannot be placed (it is reported, with
@@ -388,40 +392,13 @@ pub fn adopt(ws: &Path, ask: &Ask, reads: &mut dyn Reads) -> Adoption {
                 )
             })
     });
-    // One adoption of a product at a time: two at once could each find a PR
-    // without a run and make it one.
-    let _held = if ask.dry_run || pipeline.is_err() {
-        None
-    } else {
-        match hold(ws, ask.product) {
-            Ok(f) => Some(f),
-            Err(e) => {
-                out.errors.push(e);
-                return out;
-            }
-        }
-    };
-    let mut runs = runs_by_pr(ws, ask.product);
+    let mut runs = Runs::default();
+    let mut runs = runs.read(ws, ask.product).map(|()| runs);
     for (repo, v) in &prs {
         out.prs
             .push(one(ws, ask, &pipeline, &mut runs, reads, repo, v));
     }
     out
-}
-
-/// Takes the lock adoptions of `product` share, in its runs' folder.
-fn hold(ws: &Path, product: &str) -> Result<fs::File, String> {
-    let path = runs_dir(ws).join(product).join(".adopt.lock");
-    let cannot = |e: std::io::Error| format!("cannot lock {}: {e}", path.display());
-    let f = lock::open_append(&path).map_err(cannot)?;
-    if lock::lock_within(&f, LOCK_WAIT).map_err(cannot)? {
-        Ok(f)
-    } else {
-        Err(format!(
-            "another cel pipeline adopt of {product} has run for {}s - nothing adopted; try again",
-            LOCK_WAIT.as_secs()
-        ))
-    }
 }
 
 /// The PRs a run is of: the one it was adopted from, and every value of
@@ -452,20 +429,44 @@ fn prs_of(st: &RunState) -> Vec<String> {
     out
 }
 
-/// Every PR of `product` that has a run, with that run's id (the oldest,
-/// when it has several). A run that cannot be read fails the whole answer:
-/// it may be any PR's.
-fn runs_by_pr(ws: &Path, product: &str) -> Result<BTreeMap<String, String>, String> {
-    let mut out = BTreeMap::new();
-    for r in Run::all(ws, Some(product)).map_err(|e| e.to_string())? {
-        let st = r
-            .state()
-            .map_err(|e| format!("run {} of {product} cannot be read ({e})", r.id()))?;
-        for pr in prs_of(&st) {
-            out.entry(pr).or_insert_with(|| r.id().to_string());
+/// WHAT ADOPT KNOWS OF A PRODUCT'S RUNS: every PR that has a run, with that
+/// run's id (the oldest, when it has several), from each run's log as long
+/// as it was when it was read.
+#[derive(Default)]
+struct Runs {
+    by_pr: BTreeMap<String, String>,
+    /// Each run read, and how long its log was then.
+    read: BTreeMap<String, u64>,
+}
+
+impl Runs {
+    /// Reads each run of `product` not read yet, or written since it was. A
+    /// run that cannot be read fails the whole answer: it may be any PR's.
+    fn read(&mut self, ws: &Path, product: &str) -> Result<(), String> {
+        for r in Run::all(ws, Some(product)).map_err(|e| e.to_string())? {
+            let cannot = |e: &dyn std::fmt::Display| {
+                format!("run {} of {product} cannot be read ({e})", r.id())
+            };
+            let len = fs::metadata(r.events_path()).map_err(|e| cannot(&e))?.len();
+            if self.read.get(r.id()) == Some(&len) {
+                continue;
+            }
+            let st = r.state().map_err(|e| cannot(&e))?;
+            for pr in prs_of(&st) {
+                match self.by_pr.entry(pr) {
+                    Entry::Vacant(e) => {
+                        e.insert(r.id().to_string());
+                    }
+                    Entry::Occupied(mut e) if r.id() < e.get().as_str() => {
+                        e.insert(r.id().to_string());
+                    }
+                    Entry::Occupied(_) => {}
+                }
+            }
+            self.read.insert(r.id().to_string(), len);
         }
+        Ok(())
     }
-    Ok(out)
 }
 
 /// One PR: what becomes of it.
@@ -473,7 +474,7 @@ fn one(
     ws: &Path,
     ask: &Ask,
     pipeline: &Result<(&Value, Pipeline), String>,
-    runs: &mut Result<BTreeMap<String, String>, String>,
+    runs: &mut Result<Runs, String>,
     reads: &mut dyn Reads,
     repo: &str,
     v: &Value,
@@ -487,8 +488,8 @@ fn one(
         Err((name, why)) => return not(name, why),
     };
     let name = pr.name();
-    let runs = match runs {
-        Ok(m) => m,
+    let known = match runs {
+        Ok(k) => k,
         Err(e) => {
             return not(
                 name,
@@ -496,11 +497,12 @@ fn one(
             )
         }
     };
-    if let Some(run) = runs.get(&name) {
-        return Report {
-            pr: name,
-            outcome: Outcome::Already { run: run.clone() },
-        };
+    let already = |run: &String| Report {
+        pr: name.clone(),
+        outcome: Outcome::Already { run: run.clone() },
+    };
+    if let Some(run) = known.by_pr.get(&name) {
+        return already(run);
     }
     let (doc, p) = match pipeline {
         Ok(x) => x,
@@ -534,24 +536,42 @@ fn one(
         Ok(x) => x,
         Err(why) => return not(name, why),
     };
-    let run = if ask.dry_run {
-        None
-    } else {
-        match placed.record.file(ws) {
-            Ok((run, _)) => {
-                runs.insert(name.clone(), run.id().to_string());
-                Some(run.id().to_string())
-            }
-            Err(e) => return not(name, format!("its run record could not be written: {e}")),
-        }
+    if ask.dry_run {
+        return Report {
+            pr: name,
+            outcome: Outcome::Adopted {
+                run: None,
+                at: placed.at,
+                said: placed.said,
+            },
+        };
+    }
+    // look again, under the lock no other run of the product is made
+    // without, and file only if no run of the PR has appeared meanwhile
+    let written = |e: &dyn std::fmt::Display| format!("its run record could not be written: {e}");
+    let held = match Creating::take(ws, ask.product) {
+        Ok(h) => h,
+        Err(e) => return not(name, written(&e)),
     };
-    Report {
-        pr: name,
-        outcome: Outcome::Adopted {
-            run,
-            at: placed.at,
-            said: placed.said,
+    if let Err(e) = known.read(ws, ask.product) {
+        return not(
+            name,
+            format!("whether it already has a run cannot be told: {e}"),
+        );
+    }
+    if let Some(run) = known.by_pr.get(&name) {
+        return already(run);
+    }
+    match placed.record.file(&held) {
+        Ok((run, _)) => Report {
+            pr: name,
+            outcome: Outcome::Adopted {
+                run: Some(run.id().to_string()),
+                at: placed.at,
+                said: placed.said,
+            },
         },
+        Err(e) => not(name, written(&e)),
     }
 }
 
@@ -1121,7 +1141,7 @@ pub(crate) fn main(args: &[String], usage: &str) -> i32 {
         Some(own) if own == format!("{product}-orch") => own,
         Some(own) => {
             eprintln!(
-                "cel pipeline adopt: {product}'s open PRs are adopted by {product}'s own agent ({product}-orch) or by a person, not by {own} - nothing was read or written. Ask {product}-orch: cel inbox send {product}-orch \"<the PRs to adopt>\""
+                "cel pipeline adopt: {product}'s open PRs are adopted by {product}'s own agent ({product}-orch) or by a person, not by {own} - no PR was read and nothing was written. Ask {product}-orch: cel inbox send {product}-orch \"<the PRs to adopt>\""
             );
             return 1;
         }

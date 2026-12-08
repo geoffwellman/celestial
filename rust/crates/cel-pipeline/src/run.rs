@@ -18,6 +18,11 @@
 //! state the other has moved on; writers on two runs never wait for each
 //! other.
 //!
+//! A NEW RUN IS MADE UNDER ITS PRODUCT'S LOCK ([`Creating`]), one at a
+//! time, so whoever holds that lock knows no run of the product appears
+//! until it lets go: `cel pipeline adopt` looks for a PR's run under it
+//! before it makes the PR one.
+//!
 //! The run engine ([`crate::engine`], run by the steward) moves runs by
 //! their pipeline's rules and parks them at its limits through
 //! [`Run::update`]; what a write checks here is what the engine may do.
@@ -56,8 +61,13 @@ pub const EVENTS: &str = "events.jsonl";
 /// a record with problems ([`Halt`]).
 pub const HALT: &str = "halt.json";
 
-/// How long a writer waits for another writer on the same run.
+/// How long a writer waits for another writer on the same run, or for the
+/// lock its product's new runs are made under.
 const LOCK_WAIT: Duration = Duration::from_secs(30);
+
+/// The lock a product's new runs are made under ([`Creating`]): an empty
+/// file beside its runs' folders.
+const CREATE_LOCK: &str = ".create.lock";
 
 /// A workspace's run records: `<ws>/.cel/runs/`.
 pub fn runs_dir(ws: &Path) -> PathBuf {
@@ -86,7 +96,8 @@ pub enum RunError {
     Refused(String),
     /// There is no such run, or its record cannot be read, and why.
     Unreadable(String),
-    /// Another writer held the run's lock for the whole wait.
+    /// Another writer held the run's lock, or the lock its product's new
+    /// runs are made under, for the whole wait.
     Busy(String),
     /// The run is halted: its record has problems, or it waits on the
     /// owner's card about them. Nothing was written.
@@ -2067,6 +2078,7 @@ impl Run {
     /// `start`) with `input` (exactly the pipeline's `input` fields, each of
     /// its type); `by` is who writes it. The pipeline must be valid: the run
     /// keeps it as it is now. The run is at its first step, not started.
+    /// It is made under its product's lock ([`Creating`]).
     pub fn create(
         ws: &Path,
         doc: &Value,
@@ -2087,18 +2099,13 @@ impl Run {
         if !bad.is_empty() {
             return Err(RunError::Refused(format!("its input: {}", bad.join("; "))));
         }
-        let at = time::iso_now();
         let mut body = Map::new();
         body.insert("pipeline".into(), doc.clone());
         body.insert("start".into(), start.into());
         body.insert("input".into(), Value::Object(input));
-        let first = line(1, &at, by, "run_created", &body);
-        let (dir, id) = file_log(ws, &p.product, &at, &first)?;
-        Ok(Run {
-            dir,
-            product: p.product,
-            id,
-        })
+        let held = Creating::take(ws, &p.product)?;
+        let at = time::iso_now();
+        held.file(&at, &line(1, &at, by, "run_created", &body))
     }
 
     /// The run `id` of `product` in the workspace `ws`.
@@ -2736,37 +2743,73 @@ fn logged(
     Value::Object(o)
 }
 
-/// Makes a new run's folder under `<ws>/.cel/runs/<product>/`, its id from
-/// `at` (the time on its first line), and writes `log` there as its record.
-/// Written whole and renamed in: a reader or writer finds the log complete,
-/// or no log (a run still being made, which none counts).
-fn file_log(ws: &Path, product: &str, at: &str, log: &str) -> Result<(PathBuf, String), RunError> {
-    let base = runs_dir(ws).join(product);
-    fs::create_dir_all(&base).map_err(|e| io_err("create", &base, &e))?;
-    let stamp: String = format!(
-        "{}{}{}-{}{}{}",
-        &at[2..4],
-        &at[5..7],
-        &at[8..10],
-        &at[11..13],
-        &at[14..16],
-        &at[17..19]
-    );
-    let mut tries = 0;
-    let (dir, id) = loop {
-        let id = format!("{stamp}-{}", salt());
-        let dir = base.join(&id);
-        match fs::create_dir(&dir) {
-            Ok(()) => break (dir, id),
-            Err(e) if e.kind() == io::ErrorKind::AlreadyExists && tries < 64 => tries += 1,
-            Err(e) => return Err(io_err("create", &dir, &e)),
+/// THE LOCK A PRODUCT'S NEW RUNS ARE MADE UNDER: an exclusive `flock` on
+/// `<ws>/.cel/runs/<product>/.create.lock`, an empty file. A run's record is
+/// filed only by its holder ([`Run::create`], [`Adopting::file`]), so a
+/// product's runs are made one at a time, and while it is held no run of
+/// the product appears. A write to a run that is there already takes that
+/// run's own lock, not this one.
+pub(crate) struct Creating {
+    base: PathBuf,
+    product: String,
+    _held: fs::File,
+}
+
+impl Creating {
+    /// Takes the lock `product`'s new runs are made under, waiting for
+    /// whoever holds it as a writer waits for a run's lock.
+    pub(crate) fn take(ws: &Path, product: &str) -> Result<Creating, RunError> {
+        check_product(product)?;
+        let base = runs_dir(ws).join(product);
+        let path = base.join(CREATE_LOCK);
+        let f = lock::open_append(&path).map_err(|e| io_err("open", &path, &e))?;
+        if !lock::lock_within(&f, LOCK_WAIT).map_err(|e| io_err("lock", &path, &e))? {
+            return Err(RunError::Busy(format!(
+                "another writer has been making a run of {product} for {}s",
+                LOCK_WAIT.as_secs()
+            )));
         }
-    };
-    let tmp = dir.join(format!(".{EVENTS}.tmp"));
-    fs::write(&tmp, log).map_err(|e| io_err("write", &tmp, &e))?;
-    let path = dir.join(EVENTS);
-    fs::rename(&tmp, &path).map_err(|e| io_err("write", &path, &e))?;
-    Ok((dir, id))
+        Ok(Creating {
+            base,
+            product: product.to_string(),
+            _held: f,
+        })
+    }
+
+    /// Makes a new run's folder under the product's, its id from `at` (the
+    /// time on its first line), and writes `log` there as its record.
+    /// Written whole and renamed in: a reader or writer finds the log
+    /// complete, or no log (a run still being made, which none counts).
+    fn file(&self, at: &str, log: &str) -> Result<Run, RunError> {
+        let stamp: String = format!(
+            "{}{}{}-{}{}{}",
+            &at[2..4],
+            &at[5..7],
+            &at[8..10],
+            &at[11..13],
+            &at[14..16],
+            &at[17..19]
+        );
+        let mut tries = 0;
+        let (dir, id) = loop {
+            let id = format!("{stamp}-{}", salt());
+            let dir = self.base.join(&id);
+            match fs::create_dir(&dir) {
+                Ok(()) => break (dir, id),
+                Err(e) if e.kind() == io::ErrorKind::AlreadyExists && tries < 64 => tries += 1,
+                Err(e) => return Err(io_err("create", &dir, &e)),
+            }
+        };
+        let tmp = dir.join(format!(".{EVENTS}.tmp"));
+        fs::write(&tmp, log).map_err(|e| io_err("write", &tmp, &e))?;
+        let path = dir.join(EVENTS);
+        fs::rename(&tmp, &path).map_err(|e| io_err("write", &path, &e))?;
+        Ok(Run {
+            dir,
+            product: self.product.clone(),
+            id,
+        })
+    }
 }
 
 /// A RUN BEING ADOPTED from an open PR (`cel pipeline adopt`,
@@ -2849,13 +2892,12 @@ impl Adopting {
         Ok(())
     }
 
-    /// Files the record in the workspace `ws` as a new run: the run, and
-    /// its state.
-    pub(crate) fn file(mut self, ws: &Path) -> Result<(Run, RunState), RunError> {
-        let product = self.st.product.clone();
-        let (dir, id) = file_log(ws, &product, &self.at, &self.log)?;
-        self.st.id.clone_from(&id);
-        Ok((Run { dir, product, id }, self.st))
+    /// Files the record as a new run, under `held`, the lock its product's
+    /// new runs are made under: the run, and its state.
+    pub(crate) fn file(mut self, held: &Creating) -> Result<(Run, RunState), RunError> {
+        let run = held.file(&self.at, &self.log)?;
+        self.st.id.clone_from(&run.id);
+        Ok((run, self.st))
     }
 }
 

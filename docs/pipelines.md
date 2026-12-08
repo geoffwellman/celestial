@@ -593,6 +593,13 @@ Writers on two runs never wait for each other. A writer waits up to 30
 seconds for another, then gives up and says so. When any of its events does
 not fit, none is written.
 
+**A new run is made under its product's lock** - an exclusive `flock` on
+the empty file `<workspace>/.cel/runs/<product>/.create.lock` - held only
+while its record is filed. Every new run of the product is made holding it,
+however the run is started, so a product's runs are made one at a time,
+and while one writer holds it no run of that product appears. A write to a
+run that is already there takes only that run's lock.
+
 A writer reads the log under the run's lock, so no other writer is halfway
 through a line. A last line torn by a crash (the box died mid-write), with
 every line before it whole, is cut off and a `truncated` event written in
@@ -1158,8 +1165,11 @@ decision asks for them or the recorded verdict does at that head. Its
 checks are read only when it is approved at its head, where they decide;
 by `cel pr land`'s words, a check that concluded `failure` or `error` has
 failed, and one not yet completed is running. A PR conflicts with its base
-when its forge says so (Forgejo never does: there it is read as not
-conflicting, as `cel pr land` reads it).
+when its forge says so. On Forgejo the forge layer never says so (a PR there
+reads only `clean`, `behind` or `unknown`), so adopt cannot see a conflict
+there: an approved PR that conflicts with its base is adopted after review,
+and its land step refuses it, visibly - the step fails and the run goes to
+its `unmatched`, with its card.
 
 | The PR's state | Where its run is |
 |---|---|
@@ -1279,9 +1289,20 @@ PR: no new run, no new event, every file of every run byte for byte as it
 was. So adopting a product again is safe at any time, and picks up only the
 PRs opened, marked ready or fixed since. A run record that cannot be read
 could be any PR's, so while there is one nothing of that product is
-adopted. Two adoptions of one product take turns (an empty
-`.cel/runs/<product>/.adopt.lock`, the one file adopt makes beside the
-records), so neither makes a second run of a PR.
+adopted.
+
+**What the lock covers.** Adopt looks through the runs once before it
+reads the forge, and again for each PR just before it files that PR's run,
+holding the lock every new run of the product is made under
+([One lock per run](#one-lock-per-run)); it files only if the PR still has
+no run. So a run made for the PR while adopt was reading its forge -
+started any other way, or by a second adoption - is found then, and the PR
+is said to be `already a run`, not given a second; so is a run already
+there whose step handed the PR over meanwhile. The lock is held for that
+one look and that one filing, never while the forge is read, so a run
+started meanwhile waits for it a moment at most. It does not hold off
+writes to a run already there: a step that hands the PR over after that
+last look, in the instant before adopt files, is not seen.
 
 ### What adopt does not do
 
@@ -1304,9 +1325,9 @@ From there the run's limits, cards and halts are any run's.
 **Whose PRs.** A PR is of a product when its repo is one of the product's
 repos in workspace.yaml. A product's PRs are adopted by a person, or by the
 product's own agent (`<product>-orch`); any other agent - another
-product's, a step's one-time agent, a reviewer - is refused before anything
-is read, by the rule `cel pipeline key` knows an agent by
-([Step keys](#step-keys)), with that rule's limit.
+product's, a step's one-time agent, a reviewer - is refused before any PR
+is read, and nothing is written, by the rule `cel pipeline key` knows an
+agent by ([Step keys](#step-keys)), with that rule's limit.
 
 **Not read.** A feature team's own verdicts (`cel team verdict`) are not:
 a team's PR lands through `cel pr land` like any other, on the plain
