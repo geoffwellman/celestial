@@ -131,6 +131,7 @@
 3	spike.test.sh
 0	stall.test.sh
 0	steward-cost.test.sh
+20	steward-dead.test.sh
 32	steward-hooks.test.sh
 17	steward-mail.test.sh
 8	steward-mem-restart.test.sh

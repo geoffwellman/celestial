@@ -1269,27 +1269,20 @@ _rex_resume_retry() { # <name> <receipt-before-first-attempt> <after> -> one row
   _rex_relaunch_one "$name" "$(jq -r '.pid | tostring' "$snap")" "$snap"
 }
 
-# THE MEMORY RESTART (the steward's mem_restart step, cel-steward
-# src/steps/mem_restart.rs): a live agent restarted in place through its own
-# recorded line with `--restart --pane <its terminal>` - the in-place Rex
-# restart (_run_restart_in_place), back in its own session and window, into
-# its saved native session (`--restart` resumes it; resuming frees what a long
-# run grew). `cel agent start --restart` refuses a working agent itself. One
-# row: restarted<TAB><native session> | refused<TAB><why> (its runtime still
-# runs, untouched) | failed<TAB><why> (nothing of it runs) | gone<TAB><why>
-# (stopped or retired since the steward looked: nothing was done).
-rex_memory_restart() { # <name>
-  local name="$1" f pid start pane out rc=0 row
+# THE RECORDED LINE WITH --restart, AND WHAT BECAME OF IT: the one restart the
+# steward runs on an agent, live or dead. A live one over the memory limit
+# (rex_memory_restart) names its terminal - `--pane`, the in-place Rex restart
+# (_run_restart_in_place). A dead one (rex_death_restart) has no live terminal
+# to replace, so no pane: the launch comes back into the agent's own Rex
+# session by itself (_rex_prev_session), beside its dead terminal, which then
+# closes. Either way `--restart` resumes the saved native session, and the
+# line names the profile, model and thinking its owner chose. One row:
+# restarted<TAB><native session> | refused<TAB><why> (the old runtime still
+# runs, untouched) | failed<TAB><why> (nothing of it runs).
+_rex_restart_recorded() { # <name> <old-pid> <old-pid-start> [pane]
+  local name="$1" pid="$2" start="$3" pane="${4:-}" f out rc=0 row
   f="$(_rex_file "$name")"
-  if ! { [ -f "$f" ] && _rex_receipt_valid "$f" && _rex_live "$f"; }; then
-    printf 'gone\tit was stopped since (no live receipt)\n'; return 0
-  fi
-  IFS=$'\t' read -r pid start pane < <(jq -r '[(.pid | tostring), .pid_start, (.pane_id // "")] | @tsv' "$f")
-  # Without its terminal the restart cannot be in place: never a bare --pane.
-  if [ -z "$pane" ]; then
-    printf 'refused\tits receipt names no Rex terminal (pane_id), so it cannot be restarted in place\n'; return 0
-  fi
-  out="$(_rex_relaunch "$f" --restart --pane "$pane" 2>&1)" || rc=$?
+  out="$(_rex_relaunch "$f" --restart ${pane:+--pane "$pane"} 2>&1)" || rc=$?
   if [ "$rc" = 0 ] && [ -f "$f" ] && _rex_receipt_valid "$f" && _rex_live "$f" \
      && [ "$(jq -r '.pid | tostring' "$f")" != "$pid" ]; then
     row="$(_rex_resume_confirm "$(jq -r --arg n "$name" '[ "resumed", $n, (.workspace // "-"), (.agent_session.value // "") ] | @tsv' "$f")")"
@@ -1304,6 +1297,176 @@ rex_memory_restart() { # <name>
   else
     printf 'failed\t%s\n' "${out:-its relaunch left no live runtime (exit $rc)}"
   fi
+}
+
+# THE MEMORY RESTART (the steward's mem_restart step, cel-steward
+# src/steps/mem_restart.rs): a live agent restarted in place through its own
+# recorded line with `--restart --pane <its terminal>` - the in-place Rex
+# restart (_run_restart_in_place), back in its own session and window, into
+# its saved native session (`--restart` resumes it; resuming frees what a long
+# run grew). `cel agent start --restart` refuses a working agent itself. One
+# row: restarted<TAB><native session> | refused<TAB><why> (its runtime still
+# runs, untouched) | failed<TAB><why> (nothing of it runs) | gone<TAB><why>
+# (stopped or retired since the steward looked: nothing was done).
+rex_memory_restart() { # <name>
+  local name="$1" f pid start pane
+  f="$(_rex_file "$name")"
+  if ! { [ -f "$f" ] && _rex_receipt_valid "$f" && _rex_live "$f"; }; then
+    printf 'gone\tit was stopped since (no live receipt)\n'; return 0
+  fi
+  IFS=$'\t' read -r pid start pane < <(jq -r '[(.pid | tostring), .pid_start, (.pane_id // "")] | @tsv' "$f")
+  # Without its terminal the restart cannot be in place: never a bare --pane.
+  if [ -z "$pane" ]; then
+    printf 'refused\tits receipt names no Rex terminal (pane_id), so it cannot be restarted in place\n'; return 0
+  fi
+  _rex_restart_recorded "$name" "$pid" "$start" "$pane"
+}
+
+# ── an agent that died ───────────────────────────────────────────────────────
+# WHAT BECAME OF A LAUNCH THE STEWARD SAW ALIVE AND NO LONGER FINDS (its
+# dead_agents step, cel-steward src/steps/dead.rs). On 8 Dec 2026 the kernel
+# killed a product agent's runtime for memory; the roster stopped listing it
+# and nothing else noticed for four hours and forty minutes.
+# A STOP IS NOT A DEATH, AND A STOP RECORDS ITSELF. `cel ws down`, `cel agent
+# stop` and a retirement remove the receipt (_rex_stop_receipt,
+# _rex_close_owned) or leave a retirement record. A person who ends the
+# runtime in its own terminal leaves that there: Rex reports the terminal's
+# last exit as 0 (`/exit`) or 130 (Ctrl-C), or the terminal is closed, or it
+# now runs something else. A launch in flight holds the receipt's lock. A
+# runtime that died - killed for memory, a crash - leaves its receipt, its
+# kept-open terminal and any other exit status. One row:
+#   stopped<TAB><why>   not a death: nothing is said
+#   owed<TAB><why>      it ended with its Rex server and its resume is owed:
+#                       the Rex steps own that (rex_agents_down)
+#   unknown<TAB><why>   it cannot be told now; asked again next tick
+#   dead<TAB><how it ended><TAB><pid><TAB><pid-start><TAB><workspace dir>
+#     <TAB><product><TAB><why it cannot be resumed automatically><TAB><line>
+#     (`cel <line>` resumes it; `-` for a field with nothing in it; pid and
+#     pid-start are the receipt's, which a relaunch since may have changed)
+rex_death_check() { # <name> <pid> <pid-start>
+  local name="$1" pid="$2" start="$3" f lock s b rc=0 info end how ws product veto line
+  f="$(_rex_file "$name")"
+  if [ ! -f "$f" ]; then
+    printf 'stopped\tits receipt is gone: it was stopped or retired\n'; return 0
+  fi
+  if ! _rex_receipt_valid "$f"; then printf 'unknown\tits Rex receipt is unreadable\n'; return 0; fi
+  # A restart or a relaunch by hand, right now, is nobody's death.
+  if exec {lock}>>"$f.lock"; then
+    if ! flock -n "$lock"; then exec {lock}>&-; printf 'unknown\ta launch of it is in progress\n'; return 0; fi
+    exec {lock}>&-
+  fi
+  # Relaunched since the steward last saw it: that launch is judged as itself.
+  pid="$(jq -r '.pid | tostring' "$f")"; start="$(jq -r '.pid_start' "$f")"
+  if _rex_live "$f"; then printf 'unknown\tit is running again (pid %s)\n' "$pid"; return 0; fi
+  if compgen -G "$(_rex_state)/retirements/$name-$pid-$start-*.json" >/dev/null; then
+    printf 'stopped\tits retirement had begun\n'; return 0
+  fi
+  if [ -f "$(_rex_owed_dir)/$name.tsv" ] && [ -f "$(_rex_owed_dir)/$name.json" ]; then
+    printf 'owed\tit ended with its Rex server and its resume is owed (cel agent owed)\n'; return 0
+  fi
+  IFS=$'\t' read -r s b < <(jq -r '[(.rex_session // "" | if . == "" then "-" else . end), (.rex_block // "" | if . == "" then "-" else . end)] | @tsv' "$f")
+  _rex_block_present "$s" "$b" || rc=$?
+  case "$rc" in
+    0) ;;
+    1) printf 'stopped\tits Rex terminal was closed\n'; return 0 ;;
+    *) printf 'unknown\tRex did not say whether its terminal is still there\n'; return 0 ;;
+  esac
+  info="$(_rex_cli --autostart=false block call process '{}' -s "$s" -b "$b" 2>/dev/null)" \
+    || { printf 'unknown\tRex did not say what its terminal last ran\n'; return 0; }
+  end="$(jq -r 'if type != "object" or (.error // null) != null then ""
+    elif (.child // null) != null or (.foreground // null) != null then "running"
+    elif (.last_exit | type) != "object" then "?"
+    elif (.last_exit.signal // null) != null then "signal \(.last_exit.signal)"
+    elif (.last_exit.exit_code | type) == "number" then (.last_exit.exit_code | tostring)
+    else "?" end' <<<"$info" 2>/dev/null)" || end=""
+  case "$end" in
+    '') printf 'unknown\tRex did not say what its terminal last ran\n'; return 0 ;;
+    running) printf 'stopped\tits terminal now runs something else\n'; return 0 ;;
+    0) printf 'stopped\tits runtime exited cleanly (exit status 0): it was closed from its own terminal\n'; return 0 ;;
+    130) printf 'stopped\tits runtime was interrupted from its own terminal (exit status 130, Ctrl-C)\n'; return 0 ;;
+    '?') how='its runtime is gone and its terminal reports no exit status' ;;
+    signal\ *) how="its runtime was killed by ${end}" ;;
+    *) how="its runtime ended with exit status $end"
+       if [[ "$end" =~ ^[0-9]+$ ]] && [ "$end" -gt 128 ] && [ "$end" -lt 193 ]; then how+=" (killed by signal $((end - 128)))"; fi ;;
+  esac
+  ws="$(jq -r '.workspace // "" | if . == "" then "-" else . end' "$f")"
+  product="$(jq -r "$REX_RELAUNCH_JQ"' (.relaunch // []) | relaunch_words as $r
+    | ([$r | to_entries[] | select(.value == "--product") | .key][0]) as $i
+    | if $i == null then "-" else ($r[$i + 1] // "-") end' "$f" 2>/dev/null)" || product=-
+  line="$(jq -r "$REX_RELAUNCH_JQ"' (.relaunch // []) | relaunch_words | join(" ")' "$f" 2>/dev/null)" || line=""
+  if [ -z "$line" ] && [ "$(jq -r '.role // ""' "$f")" = core ]; then line='agent start core --session-backend rex'; fi
+  veto="$(_rex_resume_veto "$f" | _rex_one_line)" || veto=""
+  printf 'dead\t%s\t%s\t%s\t%s\t%s\t%s\t%s\n' "$how" "$pid" "$start" "$ws" "${product:--}" "${veto:--}" "${line:--}"
+}
+
+# THE DEATH RESTART: a dead launch brought back through the restart the
+# memory restart runs (_rex_restart_recorded) - its own recorded line with
+# `--restart`, into its saved native session, on the model that line names.
+# Checked first as every resume of a dead launch is (_rex_resume_check): never
+# a launch stopped, retired, relaunched or running since, never into another
+# conversation. One row: restarted<TAB><native session><TAB><pid><TAB><pid-start>
+# | gone<TAB><why> (no longer that dead launch: nothing was done) |
+# held<TAB><why> (it cannot be resumed through its line) | failed<TAB><why>.
+rex_death_restart() { # <name> <pid> <pid-start>
+  local name="$1" row f
+  row="$(_rex_resume_check "$name" "$2" "$3")"
+  if [ -n "$row" ]; then
+    case "$row" in
+      skipped$'\t'*) printf 'gone\t%s\n' "${row##*$'\t'}" ;;
+      *) printf 'held\t%s\n' "${row##*$'\t'}" ;;
+    esac
+    return 0
+  fi
+  row="$(_rex_restart_recorded "$name" "$2" "$3")"
+  f="$(_rex_file "$name")"
+  case "$row" in
+    restarted$'\t'*)
+      if [ -f "$f" ] && _rex_receipt_valid "$f" && _rex_live "$f"; then
+        printf '%s\t%s\t%s\n' "$row" "$(jq -r '.pid | tostring' "$f")" "$(jq -r '.pid_start' "$f")"
+      else
+        printf 'failed\tit started, then exited\n'
+      fi ;;
+    *) printf '%s\n' "${row/#refused$'\t'/failed$'\t'}" ;;
+  esac
+}
+
+# journalctl, bounded (CEL_JOURNAL_SECS, 10), its errors dropped; under the
+# test suite only a test's own fake runs (lib/common.sh CEL_SUITE_FENCE).
+_rex_journalctl() {
+  local p
+  p="$(type -P journalctl)" || return 1
+  if [ -n "${CEL_SUITE_FENCE:-}" ]; then
+    case "$(readlink -f -- "$p" 2>/dev/null)" in "$CEL_SUITE_FENCE"/*) ;; *) return 1 ;; esac
+  fi
+  timeout -k 1 "${CEL_JOURNAL_SECS:-10}" "$p" "$@" 2>/dev/null
+}
+
+# THE OUT-OF-MEMORY RECORD OF A DEAD LAUNCH, from journald, as one line, or
+# nothing. First the kernel's own (`journalctl -k`): the last "Killed
+# process" line since <since> that names the launch's pid, or follows an
+# `oom-kill:` line naming the agent's scope (cel-agent-<name>-..., lib/rex.sh
+# _rex_agent_scope - the kernel may kill a child of the runtime). A login that
+# may not read the kernel's log gets none, so then the user manager's own word
+# on that scope ("The kernel OOM killer killed some processes in this unit").
+# No journal, no access, nothing found: nothing, and no failure.
+rex_oom_line() { # <name> <pid> <since: epoch seconds>
+  local name="$1" pid="$2" since="$3" unit scope line=""
+  [[ "$since" =~ ^[0-9]+$ ]] || return 0
+  # this agent's scope, cel-agent-<name>-<epoch>-<pid>.scope - never the scope
+  # of an agent whose name only starts the same way
+  unit="cel-agent-${name//[^A-Za-z0-9_.-]/_}-"
+  scope="${unit//./[.]}[0-9]+-[0-9]+[.]scope"
+  line="$(_rex_journalctl -k --no-pager -o short-iso --since "@$since" | awk -v pid="$pid" -v scope="/$scope" '
+    /oom-kill:/ { scoped = ($0 ~ scope); next }
+    /Killed process/ { if (scoped || index($0, "Killed process " pid " (") > 0) hit = $0; scoped = 0 }
+    END { if (hit != "") print hit }')" || line=""
+  if [ -z "$line" ]; then
+    line="$(_rex_journalctl --user --no-pager -o short-iso --since "@$since" -u "${unit}*.scope" \
+      | grep -E "$scope: .*OOM killer" | tail -n 1)" || line=""
+  fi
+  [ -n "$line" ] || return 0
+  # "<time> <host> <source>: <message>" without the host
+  printf '%s' "$line" | sed -E 's/^([^ ]+) [^ ]+ /\1 /' | _rex_one_line
 }
 
 # RESTORED SHELLS: sessions labelled <name> in which no block runs a program.

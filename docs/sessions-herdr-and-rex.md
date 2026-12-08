@@ -393,6 +393,72 @@ memory:
   restart_every_hours: 12   # at most one memory restart per agent (default: 12)
 ```
 
+## An agent that died
+
+On 2026-12-08 the kernel killed a product agent's runtime for memory. The
+agent list stopped showing it, and nothing else happened for four hours and
+forty minutes: its product was `orchestrator: manual`, so nothing started it,
+nobody was told, and a test run it had started kept the box's suite lock.
+
+The steward now looks each tick (its `dead_agents` step, as soon as the agent
+list is read). It watches core and each product's own agent
+(`<product>-orch`), and remembers who of them was on the list, beside its
+state (`~/.local/share/cel/steward-state.agents`). An agent that was there and
+is not now is judged from what it left behind - nothing is reported about an
+agent the steward never saw alive. An agent in a [sandbox](sandboxes.md) is
+not watched: its terminal ends whenever its sandbox stops, and a sandbox its
+owner stopped stays stopped.
+
+**A stop is not a death**, and is said to nobody:
+
+* its Rex receipt is gone (`cel ws down`, a retirement), or its retirement
+  had begun;
+* its Rex terminal was closed, or now runs something else;
+* its runtime was closed from its own terminal: Rex reports the terminal's
+  last exit as 0 (`/exit`) or 130 (Ctrl-C);
+* a launch of it is in flight (asked again next tick), or it ended with its
+  Rex server and its resume is owed ([above](#rex-server-restarts-and-rex-upgrades):
+  `cel agent owed` and the agents-down item say that).
+
+What is left died: the receipt is still that launch, its kept-open terminal
+reports another exit status (137 is a kill, which is what the kernel's
+out-of-memory killer sends). A herdr agent has no receipt and no exit status:
+one gone from a pane that is still open is reported as no longer running
+there, and one whose pane was closed was stopped.
+
+Root is told once, in the agent's workspace (core's death in the box's
+first): the agent, when it was last seen alive and when it was found dead,
+how it ended, the out-of-memory record from the journal when there is one,
+why it was or was not restarted, and the line that resumes it. The record is
+the kernel's own line (`journalctl -k`: the `Killed process` line naming the
+runtime, or the one in the agent's own scope, `cel-agent-<name>-...`); a login
+that may not read the kernel's log gets the user manager's line about that
+scope instead, and one that can read neither gets the message without it. If
+a test run the agent started still holds the suite lock, the message names
+the lock, the process and the run. Nothing is killed.
+
+A death left down is a `blocked` item. It is not said again while the agent
+stays down, and it comes down when the agent is back on the list, or was
+stopped since - after which its next death is said again.
+
+**Who is restarted.** Only a Rex agent of a product that resolves
+`orchestrator: auto` on this login. It is restarted at once, by the restart
+[memory restarts](#memory-restarts) use: its own recorded launch line with
+`--restart`, so it comes back in its own Rex session, in its saved
+conversation, on the profile and model that line names. Root hears that it
+died and was restarted, and the agent is told too: whatever it was running
+died with it. **At most once per agent per hour**: a second death inside the
+hour is reported and left down, and so is one whose restart failed - a crash
+loop is not restarted forever. While it is left down the steward's "ensure
+product agents" step does not start it either; a person runs the line.
+
+Never restarted, only reported: core; a product set to `manual` (declared or
+the default) or `none`; a product switched off on this box
+(`orchestrator: manual` in workspace.local.yaml); another login's product; a
+launch that cannot come back into its own conversation (its runtime never
+reported a session, or the directory's saved session is another one). A herdr
+agent of an `auto` product is started again by the ensure step as before.
+
 ## Retire a completed Rex reviewer, keep its evidence
 
 ```sh

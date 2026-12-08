@@ -1,0 +1,6 @@
+### Added
+- The steward notices an agent that died. Core, or a product's own agent, that was on the agent list and is not on the next tick is checked: if it was stopped (`cel ws down`, a retirement, its terminal closed, `/exit` or Ctrl-C in its own terminal) nothing is said; if it died - killed for memory, a crash - root gets one plain-English message naming the agent, when it was last seen alive and found dead, how it ended, the kernel's out-of-memory line from the journal when there is one, the suite lock if a test run it started still holds it, and the command that resumes it. The message is not repeated while the agent stays down, and comes down when it is back.
+- An `orchestrator: auto` product's Rex agent that died is restarted at once in its saved session, on the model its launch line names, and root and the agent are told - at most once per agent per hour. A second death inside the hour, or a restart that fails, is reported and left down for a person (the "ensure product agents" step no longer restarts it every half hour). Core, a `manual` or `none` product and one switched off on the box are reported, never restarted.
+
+### Changed
+- `cel steward` has a new step, `dead_agents`, right after the agent list is read (`cel steward --step dead_agents`).
