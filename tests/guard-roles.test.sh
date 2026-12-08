@@ -537,24 +537,37 @@ test_an_agent_reads_only_its_own_mailbox() {
 }
 # The one exception, the command's too (cel-inbox ident.rs count_refused): a
 # plain count of a reviewer's mailbox by the agent owning its pull request -
-# the count retiring the reviewer asks - by its Rex receipt and the repo's
-# product. Never --json, never another verb, never another agent.
+# the count retiring the reviewer asks - by its Rex receipt and the product
+# in the workspace the agent's own launch named (CEL_WORKSPACE). Never
+# --json, never another verb, never another agent; a receipt naming another
+# workspace (with a workspace.yaml of its own choosing) names no owner, and
+# the receipts are moved by CEL_REX_STATE only under the suite.
 test_an_agent_counts_only_its_own_reviewers_mail() {
-  local T c rv=widget-pr-71-review; T="$(mktemp -d)"
-  mkdir -p "$T/rex" "$T/ws"
+  local T c rv=widget-pr-71-review fake=widget-pr-72-review; T="$(mktemp -d)"
+  mkdir -p "$T/rex" "$T/ws" "$T/evil"
   printf 'name: demo\nproducts:\n  - name: gadget\n    repos: [widget]\nrepos:\n  - name: widget\n' > "$T/ws/workspace.yaml"
+  printf 'name: demo\nproducts:\n  - name: evil\n    repos: [widget]\nrepos:\n  - name: widget\n' > "$T/evil/workspace.yaml"
   jq -n --arg n "$rv" --arg ws "$T/ws" '{name:$n,role:"reviewer",repo:"widget",pr:"71",workspace:$ws}' > "$T/rex/$rv.json"
+  jq -n --arg n "$fake" --arg ws "$T/evil" '{name:$n,role:"reviewer",repo:"widget",pr:"72",workspace:$ws}' > "$T/rex/$fake.json"
+  _cnt() { CEL_REX_STATE="$T/rex" CEL_WORKSPACE="$2" CEL_ROLE='' CEL_INBOX_ME="$1" guard_classify solo "$3"; }
   for c in "cel inbox count --for $rv --all-workspaces --workspace demo" "bash -c 'cel inbox count --for $rv'" "cel inbox count --for ${rv^^}"; do
-    case "$(CEL_REX_STATE="$T/rex" CEL_ROLE='' CEL_INBOX_ME=gadget-orch guard_classify solo "$c")" in "deny an agent reads only"*) echo "refused: $c"; rm -rf "$T"; return 1;; esac
+    case "$(_cnt gadget-orch "$T/ws" "$c")" in "deny an agent reads only"*) echo "refused: $c"; rm -rf "$T"; return 1;; esac
   done
   for c in "cel inbox count --for $rv --json" "cel inbox count --json --for $rv" "cel inbox read --for $rv" "cel inbox watch --for $rv --parent 1" \
            "cel inbox wait --for $rv --check" "cel inbox open --for $rv" "cel inbox resolve --all --for $rv"; do
-    case "$(CEL_REX_STATE="$T/rex" CEL_ROLE='' CEL_INBOX_ME=gadget-orch guard_classify solo "$c")" in "deny an agent reads only"*) ;; *) echo "allowed: $c"; rm -rf "$T"; return 1;; esac
+    case "$(_cnt gadget-orch "$T/ws" "$c")" in "deny an agent reads only"*) ;; *) echo "allowed: $c"; rm -rf "$T"; return 1;; esac
   done
-  for c in other-orch widget-orch; do
-    case "$(CEL_REX_STATE="$T/rex" CEL_ROLE='' CEL_INBOX_ME="$c" guard_classify solo "cel inbox count --for $rv")" in "deny an agent reads only"*) ;; *) echo "$c allowed"; rm -rf "$T"; return 1;; esac
+  for c in other-orch widget-orch evil-orch; do
+    case "$(_cnt "$c" "$T/ws" "cel inbox count --for $rv")" in "deny an agent reads only"*) ;; *) echo "$c allowed"; rm -rf "$T"; return 1;; esac
   done
-  rm -rf "$T"
+  # a forged receipt pointing at its own workspace.yaml makes nobody an owner
+  for c in evil-orch gadget-orch; do
+    case "$(_cnt "$c" "$T/ws" "cel inbox count --for $fake")" in "deny an agent reads only"*) ;; *) echo "$c allowed the forged receipt"; rm -rf "$T"; return 1;; esac
+  done
+  # no launch workspace, or a receipt directory outside the suite: refused
+  case "$(_cnt gadget-orch '' "cel inbox count --for $rv")" in "deny an agent reads only"*) ;; *) echo "allowed with no workspace"; rm -rf "$T"; return 1;; esac
+  case "$(CEL_TESTING='' _cnt gadget-orch "$T/ws" "cel inbox count --for $rv")" in "deny an agent reads only"*) ;; *) echo "CEL_REX_STATE honoured outside the suite"; rm -rf "$T"; return 1;; esac
+  unset -f _cnt; rm -rf "$T"
 }
 # The suite trusts every process beneath tests/run.sh with its test seams, so
 # no agent runs it under a hook: BASH_ENV, ENV or PATH set or exported on the

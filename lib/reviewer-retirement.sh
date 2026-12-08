@@ -63,12 +63,21 @@ rex_reviewer_retire() ( # repo pr pane agent dry [repodir]
 # (a regular file of this user's, role reviewer, named for it) names the repo
 # and PR the alias is the reviewer of, and <mailbox> is that repo's PR owner
 # (ws_repo_pr_owner: a declared lane, else <product>-orch) or its product's
-# agent. cel-inbox (ident.rs count_refused) and the guard (_guard_inbox_for)
-# both ask this, so they cannot disagree.
-reviewer_count_owner() { # <reviewer alias> <mailbox> -> 0 when that mailbox owns the reviewer
-  local who="$1" own="$2" file row repo pr ws product
-  [[ "$who" =~ ^[a-z0-9][a-z0-9_-]*$ ]] && [ -n "$own" ] || return 1
-  file="$(_rex_file "$who")" || return 1
+# agent. Who owns the repo is the CALLER's word, never the receipt's: <wsdir>
+# is the workspace the caller's own launch named (CEL_WORKSPACE), the receipt
+# must name that same directory (both resolved), and only that workspace.yaml
+# is read - a receipt pointing at a workspace.yaml of its own choosing names
+# no owner. The receipt is read from this user's Rex state; CEL_REX_STATE
+# moves it only under the test suite (CEL_TESTING). cel-inbox (ident.rs
+# count_refused) and the guard (_guard_inbox_for) both ask this, so they
+# cannot disagree.
+reviewer_count_owner() { # <reviewer alias> <mailbox> <caller's wsdir> -> 0 when that mailbox owns the reviewer
+  local who="$1" own="$2" mine file row repo pr ws product state
+  [[ "$who" =~ ^[a-z0-9][a-z0-9_-]*$ ]] && [ -n "$own" ] && [[ "${3:-}" == /* ]] || return 1
+  mine="$(realpath -e -- "$3" 2>/dev/null)" && [ -f "$mine/workspace.yaml" ] || return 1
+  if [ -n "${CEL_TESTING:-}" ]; then state="$(_rex_state)"
+  else state="${XDG_STATE_HOME:-$HOME/.local/state}/cel/rex"; fi
+  file="$state/$who.json"
   [ -f "$file" ] && [ ! -L "$file" ] && [ -O "$file" ] || return 1
   row="$(jq -er --arg n "$who" 'select(type == "object" and .name == $n and .role == "reviewer"
       and (.repo | type == "string" and test("^[A-Za-z0-9][A-Za-z0-9_.-]*$"))
@@ -76,11 +85,12 @@ reviewer_count_owner() { # <reviewer alias> <mailbox> -> 0 when that mailbox own
       and (.workspace | type == "string" and startswith("/")))
     | [.repo, (.pr | tostring), .workspace] | @tsv' "$file" 2>/dev/null)" || return 1
   IFS=$'\t' read -r repo pr ws <<< "$row"
+  [ "$(realpath -e -- "$ws" 2>/dev/null)" = "$mine" ] || return 1
   # the alias is this PR's reviewer's: <repo>/pr-<n>-review[-<focus>] or
   # <repo>/pr-<n>-qa-<focus>, as cel_alias_norm cut it
   [[ "$who" == "$(cel_alias_norm "$repo/pr-$pr-review")"* || "$who" == "$(cel_alias_norm "$repo/pr-$pr-qa")"* ]] || return 1
-  product="$(ws_product_of_repo "$ws" "$repo")" && [ -n "$product" ] || return 1
-  [ "$own" = "$(cel_alias_norm "$(ws_repo_pr_owner "$ws" "$repo")")" ] || [ "$own" = "$(cel_alias_norm "$product-orch")" ]
+  product="$(ws_product_of_repo "$mine" "$repo")" && [ -n "$product" ] || return 1
+  [ "$own" = "$(cel_alias_norm "$(ws_repo_pr_owner "$mine" "$repo")")" ] || [ "$own" = "$(cel_alias_norm "$product-orch")" ]
 }
 
 # Read-only deletion veto. A prepared packet protects evidence even if close

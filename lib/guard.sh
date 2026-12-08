@@ -1323,7 +1323,8 @@ _guard_decide_person_only() { # <role> <normalised command> <raw command> -> 0 a
 # exception is cel-inbox's too (ident.rs count_refused): a plain count - never
 # --json, whose items carry the messages - of a reviewer's mailbox by the
 # agent that owns its pull request, the count retiring it asks
-# (lib/reviewer-retirement.sh reviewer_count_owner decides, for both).
+# (lib/reviewer-retirement.sh reviewer_count_owner decides, for both, by the
+# workspace the agent's launch named - CEL_WORKSPACE - never the receipt's).
 _guard_alias_norm() { # <name> -> _GAN, cel_alias_norm's alias (lib/common.sh), by builtins
   local n="${1,,}"
   n="${n//[^a-z0-9_-]/-}"
@@ -1343,7 +1344,7 @@ _guard_inbox_count_owner() { # <--for value> <own mailbox> <the count's words...
   for w in "$@"; do [[ "$w" != --json* ]] || return 1; done
   _guard_alias_norm "$v"
   ( . "$lib/workspace.sh" && . "$lib/rex.sh" && . "$lib/reviewer-retirement.sh" \
-      && reviewer_count_owner "$_GAN" "$own" ) 2>/dev/null
+      && reviewer_count_owner "$_GAN" "$own" "${CEL_WORKSPACE:-}" ) 2>/dev/null
 }
 _guard_inbox_for() { # <role> <commands> -> 0 and deny <reason> when refused
   [[ "$2" == *inbox* && "$2" == *--for* ]] || return 1

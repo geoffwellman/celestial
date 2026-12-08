@@ -121,20 +121,31 @@ test_inbox_for_is_an_agents_own_mailbox_only() {
 # owning its pull request. Retiring a reviewer (`cel pr land`, `cel agent
 # stop reviewer`, run as the product's agent) proves its mail is read, so
 # `count --for <reviewer>` - a number, no cursor moved - is that agent's, by
-# the reviewer's Rex receipt (its repo and PR) and the repo's product. Never
-# --json (its items are the messages), never read, wait, watch, open or
-# resolve, and never any other agent's.
+# the reviewer's Rex receipt (its repo and PR) and the repo's product in the
+# workspace the agent's launch named (CEL_WORKSPACE). Never --json (its items
+# are the messages), never read, wait, watch, open or resolve, never any
+# other agent's, and never by a receipt pointing at a workspace of its own.
 test_inbox_count_for_a_reviewer_is_its_pull_requests_owners_alone() {
   _inbox_sandbox
   local T sub out rv=widget-pr-71-review; T="$(mktemp -d)"
-  mkdir -p "$T/rex" "$T/ws"
+  mkdir -p "$T/rex" "$T/ws" "$T/evil"
   printf 'name: demo\nproducts:\n  - name: gadget\n    repos: [widget]\nrepos:\n  - name: widget\n' > "$T/ws/workspace.yaml"
+  printf 'name: demo\nproducts:\n  - name: evil\n    repos: [widget]\nrepos:\n  - name: widget\n' > "$T/evil/workspace.yaml"
   jq -n --arg n "$rv" --arg ws "$T/ws" '{name:$n,role:"reviewer",repo:"widget",pr:"71",workspace:$ws}' > "$T/rex/$rv.json"
   _cel_inbox send "$rv" "re-review" --workspace demo >/dev/null 2>&1
   _cel_inbox send "$rv" "and this" --workspace demo >/dev/null 2>&1
-  export CEL_REX_STATE="$T/rex"
+  export CEL_REX_STATE="$T/rex" CEL_WORKSPACE="$T/ws"
   assert_eq "$(_inbox_as gadget-orch count --for "$rv" --workspace demo)" "2"$'\n'"rc=0" || { rm -rf "$T" "$CEL_INBOX_DIR"; return 1; }
   assert_eq "$(_inbox_as gadget-orch count --for "$rv" --all-workspaces --workspace demo)" "2"$'\n'"rc=0" || { rm -rf "$T" "$CEL_INBOX_DIR"; return 1; }
+  # a forged receipt naming its own workspace.yaml (widget -> product evil)
+  # makes no one an owner: the caller's launch workspace decides
+  jq --arg ws "$T/evil" '.workspace = $ws' "$T/rex/$rv.json" > "$T/r" && mv "$T/r" "$T/rex/$rv.json"
+  for out in evil-orch gadget-orch; do
+    assert_contains "$(_inbox_as "$out" count --for "$rv" --workspace demo)" "mailbox $rv is not this agent's ($out)" || { rm -rf "$T" "$CEL_INBOX_DIR"; return 1; }
+  done
+  jq --arg ws "$T/ws" '.workspace = $ws' "$T/rex/$rv.json" > "$T/r" && mv "$T/r" "$T/rex/$rv.json"
+  assert_contains "$(CEL_WORKSPACE='' _inbox_as gadget-orch count --for "$rv" --workspace demo)" "mailbox $rv is not this agent's (gadget-orch)" || { rm -rf "$T" "$CEL_INBOX_DIR"; return 1; }
+  assert_eq "$(_inbox_as gadget-orch count --for "$rv" --workspace demo)" "2"$'\n'"rc=0" || { rm -rf "$T" "$CEL_INBOX_DIR"; return 1; }
   # --json carries the messages; the other verbs read, hold or close them
   for sub in "count --json" read wait watch open "resolve --all"; do
     # shellcheck disable=SC2086 # each is its argv
@@ -151,7 +162,7 @@ test_inbox_count_for_a_reviewer_is_its_pull_requests_owners_alone() {
   # nothing was read or closed
   [ -z "$(find "$CEL_INBOX_DIR" -name '*.cursor')" ] || { echo "a count moved a cursor"; rm -rf "$T" "$CEL_INBOX_DIR"; return 1; }
   ! grep -q '"resolution"' "$CEL_INBOX_DIR/demo.jsonl" || { echo "a refused resolve closed an item"; rm -rf "$T" "$CEL_INBOX_DIR"; return 1; }
-  unset CEL_REX_STATE; rm -rf "$T" "$CEL_INBOX_DIR"
+  unset CEL_REX_STATE CEL_WORKSPACE; rm -rf "$T" "$CEL_INBOX_DIR"
 }
 
 # The message body survives quoting hostile enough to break a shell append.
