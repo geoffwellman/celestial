@@ -258,19 +258,19 @@ refuses:
   `~`, `/` - or run in one and given no folder of its own: `grep -r` (and
   `-d recurse`), `rg`, `ag`, `ack`, `git grep --no-index`, `tar`, `zip`,
   `7z`, `cp -r`, `rsync`, `scp -r`, `diff -r`, `mv`, and a `find` or `fd`
-  that runs a command on what it finds (`-exec cat`, `-delete`) or hands its
-  list on (`| xargs cat`, `$(find ...)`). A find whose names go only to a
-  viewer (`head`, `wc`, `grep`, `sort`) or, through `xargs` or `-exec`, to a
-  verb that opens no file (`ls`, `stat`, `wc`, `du`, `basename`, `dirname`,
-  `realpath`, `readlink`, `echo`, `printf`) is not refused.
+  that runs any command on what it finds (`-exec`, `-execdir`, `-ok`,
+  `-delete`) or hands its list to one (`| xargs ...`, `$(find ...)`),
+  whatever the command: `ls` as much as `cat`. Such a find may only print,
+  to the pane or to a viewer (`head`, `wc`, `grep`, `sort`).
 
 So an agent names the folder it needs. These work:
 
 ```bash
 grep -rn error ~/.local/share/cel/logs
 cp -r ~/.local/share/cel/logs /tmp/logs
-find ~/.local/share/cel -name '*.jsonl'     # only prints
-find ~/.local/share/cel -type f | xargs wc -l
+find ~/.local/share/cel -name '*.jsonl' | head     # only prints
+find ~/.local/share/cel/logs -name '*.log' -exec tail -1 {} +
+find ~/.local/share/cel/inbox -type f | xargs wc -l
 ```
 
 and these are refused, though nothing in them names the bridge:
@@ -280,7 +280,8 @@ grep -r error ~/.local/share/cel
 rg error ~
 cp -a ~/.local/share /tmp/copy
 tar czf /tmp/home.tgz ~/.local
-find ~/.local/share/cel -type f | xargs cat
+find ~/.local/share/cel -type f | xargs wc -l
+find ~ -name '*.md' -exec ls -l {} +
 ```
 
 The Read tool's path and the edit tools' are judged too, symlinks resolved.

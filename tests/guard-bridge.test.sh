@@ -103,27 +103,45 @@ test_a_recursive_diff_and_grep_d_recurse_are_refused() {
   rm -rf "$T"; return "$rc"
 }
 
-# NAMES ARE NOT CONTENTS. A find over the data folder, or one above it, whose
-# names go to a verb that opens no file - ls, stat, wc, du, through xargs or
-# -exec - stays open; the same find with a verb that reads (cat, head, grep, a
-# shell), or with a reader after the lister, is refused.
-test_a_find_feeds_a_listing_verb_but_not_a_reading_one() {
+# A FIND ABOVE THE BRIDGE THAT RUNS OR FEEDS ANY COMMAND IS REFUSED, WHATEVER
+# THE VERB. Allowing listing verbs (ls, stat, wc) through -exec and xargs was
+# tried and gave three holes, each from how a line splits into commands (two
+# -exec clauses, a `\;`, a `\( ... \)` group), so it fails closed: -exec,
+# -execdir, -ok, -okdir or -delete anywhere on the line, or a pipe to anything
+# but a viewer. The refusal says to root the find in the folder needed, and
+# such a find - under logs/, in a repo - stays open with -exec and xargs.
+test_a_find_above_the_bridge_runs_and_feeds_no_command_whatever_the_verb() {
   _bg
-  local s='~/.local/share/cel' c rc=0
-  for c in "find $s -maxdepth 1 | xargs ls -ld" "find / -name 'foo*' -exec ls {} +" \
-           "find $s -type f | xargs wc -l" "find $s -name '*.jsonl' -exec stat -c %n {} +" \
-           "find $s -type f -print0 | xargs -0 -n 20 du -h | sort -h | tail"; do
-    assert_eq "$(guard_classify solo "$c")" allow || { echo "solo refused: $c"; rc=1; }
-  done
-  _bg_refused "find $s -type f | xargs cat" "find $s -type f | xargs -n 1 head -1" \
-    "find $s -name token -exec cat {} +" "find $s -exec ls {} + -exec cat {} +" \
-    "find $s -type f | xargs ls | xargs cat" "find $s -type f | xargs -I{} sh -c 'ls {}; cat {}'" \
-    "find ~ -name '*.md' | xargs grep -l foo" || rc=1
-  # every -exec, -execdir, -ok and -okdir of a find is judged, whatever ends it
+  local s='~/.local/share/cel' c v rc=0
+  # the groupings the reviews found open
+  _bg_refused 'find ~ -name token \( -exec ls {} \; \) -exec cat {} \;' || rc=1
+  _bg_refused 'find ~ -name token \( -exec ls {} \; -o -name x \) -exec cat {} \;' || rc=1
   _bg_refused 'find ~ -exec ls {} \; -exec cat {} \;' "find $s -type f -exec stat {} ';' -exec head -1 {} ';'" \
     'find ~ -name token -execdir ls {} \; -execdir cat {} \;' "find $s -ok ls {} \\; -ok cat {} \\;" \
-    "find $s -okdir ls {} \\; -okdir cat {} \\;" 'find ~ -exec ls {} \; -exec cat {} +' || rc=1
-  assert_eq "$(guard_classify solo "find $s -maxdepth 1 -exec ls -ld {} \\; -exec stat -c %n {} \\;")" allow || rc=1
+    "find $s -okdir ls {} \\; -okdir cat {} \\;" 'find ~ -exec ls {} \; -exec cat {} +' \
+    'find ~ ! -name x -exec cat {} \;' 'find ~ -name x -o -name token -exec cat {} \;' \
+    'find ~ \( \( -name token \) -o \( -name url \) \) -exec cat {} \;' \
+    'find ~ -name .git -prune -o -name token -exec cat {} \;' \
+    'find ~ -name token \( -exec ls {} \; \) -delete' || rc=1
+  # a listing verb is a command too
+  _bg_refused "find $s -maxdepth 1 | xargs ls -ld" "find / -name 'foo*' -exec ls {} +" \
+    "find $s -type f | xargs wc -l" "find $s -name '*.jsonl' -exec stat -c %n {} +" \
+    "find $s -type f -print0 | xargs -0 -n 20 du -h | sort -h | tail" || rc=1
+  # and a reading one
+  _bg_refused "find $s -type f | xargs cat" "find $s -type f | xargs -n 1 head -1" \
+    "find $s -name token -exec cat {} +" "find $s -type f | xargs ls | xargs cat" \
+    "find $s -type f | xargs -I{} sh -c 'ls {}; cat {}'" "find ~ -name '*.md' | xargs grep -l foo" || rc=1
+  v="$(guard_classify solo "find $s -name '*.jsonl' -exec stat -c %n {} +")"
+  case "$v" in *'name the folder you need (logs/, inbox/, a repo)'*'a find with -exec, or piped to a command or xargs, is open when rooted in that folder'*) ;;
+    *) echo "the refusal of a find -exec over the data folder does not say what to do: $v"; rc=1 ;; esac
+  # rooted below the data folder, or in a repo, it is everyday work
+  for c in "find $s/logs -name '*.log' -exec tail -1 {} +" "find $s/logs -name '*.log' -exec ls -l {} \\;" \
+           "find $s/logs -type f | xargs wc -l" "find $s/inbox -name '*.jsonl' -print0 | xargs -0 grep -c msg" \
+           "find $s/logs \\( -name '*.log' -o -name '*.out' \\) -exec head -1 {} \\;" \
+           "find . -name '*.sh' -exec grep -l guard {} +" "find lib -type f | xargs cat | wc -l" \
+           "find $s -name '*.jsonl' | head" "find $s -maxdepth 1 -type d | sort"; do
+    assert_eq "$(guard_classify solo "$c")" allow || { echo "solo refused: $c"; rc=1; }
+  done
   rm -rf "$T"; return "$rc"
 }
 

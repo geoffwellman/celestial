@@ -1264,7 +1264,7 @@ _GUARD_BRIDGE_DENY='deny the decide bridge'"'"'s token, cursor and state (~/.loc
 # What _guard_store_reached found (_GSR_WHY), said: a command that reads a
 # whole folder above the store, and a path with a part the line gives no
 # value for, are told what to write instead.
-_GUARD_BRIDGE_TREE_DENY='deny the decide bridge'"'"'s token, cursor and state (~/.local/share/cel/decide-bridge/) are host-only, and this reads, copies or packs everything under a folder above them - name the folder you need (logs/, inbox/, a repo), not the cel data folder or one above it; to look at names only, find or ls it and pipe to a viewer or xargs ls|stat|wc. (The guard judges shell commands only: a tripwire, not a wall.)'
+_GUARD_BRIDGE_TREE_DENY='deny the decide bridge'"'"'s token, cursor and state (~/.local/share/cel/decide-bridge/) are host-only, and this reads, copies or packs everything under a folder above them - name the folder you need (logs/, inbox/, a repo), not the cel data folder or one above it: a find with -exec, or piped to a command or xargs, is open when rooted in that folder, and one over the data folder or above may only print (to the pane or head, wc, sort, grep). (The guard judges shell commands only: a tripwire, not a wall.)'
 _GUARD_BRIDGE_UNKNOWN_DENY='deny the decide bridge'"'"'s token, cursor and state (~/.local/share/cel/decide-bridge/) are host-only, and this path under the cel data folder has a part the line gives no value for ($VAR, $(...), {}) that could name them - spell the folder out (logs/, inbox/), or set the variable on this line. (The guard judges shell commands only: a tripwire, not a wall.)'
 _guard_bridge_refusal() { # (after _guard_cmd_reaches_bridge) -> the refusal for what it found
   case "${_GSR_WHY:-}" in
@@ -1894,9 +1894,6 @@ _guard_spell() { # <command> -> _GSP: it with its words spelt out, as far as the
   local -; set -f
   local HU="$H"$'\001'
   s="${s//\\$nl/}"
-  # find's `\;` (or ';') ends an -exec, not the command: as `+`, so the
-  # clauses after it stay in the find they belong to
-  s="${s//\\;/+}"; s="${s//\';\'/+}"; s="${s//\";\"/+}"
   # xargs -I <mark>: the mark stands for whatever xargs reads
   re='xargs[^|;&]*[[:space:]]-I[[:space:]]*([^[:space:]]+)'
   if [[ "$s" =~ $re ]]; then
@@ -2044,8 +2041,6 @@ _guard_tree_names_root() { # <verb> <the words after it...> -> 0 when it does
 }
 # What may take a find's output without opening the files it names.
 _GUARD_TREE_VIEWERS=' head tail wc sort uniq grep egrep fgrep cut tr column nl less more cat tee sed awk jq fmt tac echo true '
-# What xargs or find -exec may run on a find's names without opening them.
-_GUARD_TREE_NAMERS=' ls stat wc du basename dirname realpath readlink echo printf '
 _guard_store_reached() { # <store folder> <command> <its commands, spelt out> -> 0 and _GSR_WHY (in, glob, unknown or tree) when a word reaches the store
   local store="$1" raw="$2" sp="$3" U="$_GUARD_U" dh="${XDG_DATA_HOME:-$HOME/.local/share}"
   local re='(^|[^A-Za-z0-9_.-])(e?grep|[fz]grep|rgrep|ugrep|rg|ag|ack|find|fd|fdfind|(bsd)?tar|zip|7za?|cp|rsync|scp|diff|mv)([^A-Za-z0-9_-]|$)'
@@ -2054,24 +2049,19 @@ _guard_store_reached() { # <store folder> <command> <its commands, spelt out> ->
   local -i i j n last pati handed=0 fed=0 blind=0 near=0 readers=0 hit
   local -a ds bases nb words ek=() ep=() ex=() res pats parts
   local -; set -f
-  # is what a find prints handed on - to a $(...), or down a pipe to anything but a viewer?
+  # is what a find prints handed on - to a $(...), down a pipe to anything
+  # but a viewer, or to a command of its own (-exec, -ok, -delete)? Read off
+  # the WHOLE line, raw and spelt, whatever the verb and however the line
+  # splits (`\;`, `\( ... \)`): fail closed.
   [[ "$raw" != *'$('* && "$raw" != *'`'* && "$raw" != *'<('* ]] || handed=1
   t="${raw//|&/|}"; re='\|[[:space:]]*([^[:space:]|;&()]+)'
   while [[ "$t" =~ $re ]]; do
     v="${BASH_REMATCH[1]##*/}"; t="${t#*"${BASH_REMATCH[0]}"}"
-    case "$v" in
-      xargs)
-        # xargs of a verb that opens no file hands nothing on
-        fed=1; v=""; i=0
-        for w in ${t%%[|;&()]*}; do
-          if [ "$i" = 1 ]; then i=0; continue; fi
-          case "$w" in -[InPLdsaE]) i=1 ;; -*) ;; *) v="${w##*/}"; break ;; esac
-        done
-        [[ "$_GUARD_TREE_NAMERS" == *" $v "* ]] || handed=1 ;;
-      parallel) fed=1; handed=1 ;;
-      *) [[ "$_GUARD_TREE_VIEWERS" == *" $v "* ]] || handed=1 ;;
-    esac
+    [[ "$_GUARD_TREE_VIEWERS" == *" $v "* ]] || handed=1
+    case "$v" in xargs|parallel) fed=1 ;; esac
   done
+  re='(^|[^A-Za-z0-9_-])-(exec|execdir|ok|okdir|delete|fprint[a-z0-9]*|fls)([^A-Za-z0-9_-]|$)'
+  [[ ! "$raw" =~ $re && ! "$sp" =~ $re ]] || handed=1
   # every word that needs its place known: ek its kind (w a glob, u a word
   # with an unknown part, r a tree reader's folder, p any other plain word),
   # ep its plain start made absolute, ex the pattern after that start
@@ -2085,18 +2075,13 @@ _guard_store_reached() { # <store folder> <command> <its commands, spelt out> ->
     verb="${words[0]##*/}"; kind=""; bases=("${ds[@]}"); last=-1
     if _guard_tree_kind "${words[@]}"; then
       kind="$_GTK"
-      # a find that only prints, to the pane or a viewer, or runs a verb
-      # that opens no file on what it finds, opens nothing
+      # a find that only prints, to the pane or a viewer, opens nothing -
+      # one with a word the line gives no value for may do anything
       if [ "$kind" = find ] && [ "$handed" = 0 ]; then
-        t=""
-        for ((j = 1; j < n; j++)); do
-          case "${words[j]}" in
-            -exec|-execdir|-ok|-okdir|-x|--exec|-X|--exec-batch)
-              v="${words[j + 1]:-}"; [[ "$_GUARD_TREE_NAMERS" == *" ${v##*/} "* ]] || t=1 ;;
-            -delete|-fprint*|-fls) t=1 ;;
-          esac
-        done
-        [ -n "$t" ] || kind=""
+        case " ${words[*]} " in
+          *"$U"*|*' -x '*|*' --exec '*|*' -X '*|*' --exec-batch '*) ;;
+          *) kind="" ;;
+        esac
       fi
     fi
     [ -z "$kind" ] || readers+=1
