@@ -620,10 +620,7 @@ fn takes(st: &RunState, i: usize) -> Result<Map<String, Value>, String> {
     let p = &st.pipeline.steps[i];
     let mut out = Map::new();
     for f in &p.takes {
-        let given = (0..i)
-            .rev()
-            .find_map(|j| st.steps[j].handover.as_ref()?.get(&f.name).cloned())
-            .or_else(|| st.input.get(&f.name).cloned());
+        let given = st.given(i, &f.name).map(|(v, _)| v);
         match given {
             Some(v) => {
                 out.insert(f.name.clone(), v);

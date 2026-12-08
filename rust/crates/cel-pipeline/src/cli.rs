@@ -20,7 +20,7 @@ use crate::steps::{self, Hands};
 
 const USAGE: &str = "\
 usage: cel pipeline validate [<product> | <file.yaml>]... [--json]
-       cel pipeline run list [<product>] [--json]
+       cel pipeline run list [<product>] [--latest <n>] [--json]
        cel pipeline run show <product> <run-id> [--json]
        cel pipeline tick [<product>] [--json]
        cel pipeline key <product> <run-id> <step>
@@ -30,7 +30,9 @@ usage: cel pipeline validate [<product> | <file.yaml>]... [--json]
   .cel/pipelines/<product>.yaml; a path reads that file. Each problem names
   its field and says why.
   run list lists this workspace's runs (of <product> only, when named),
-  oldest first: where each is and what it has cost.
+  oldest first: where each is and what it has cost. --latest <n> lists
+  every run not yet done, and of the done ones only the <n> latest of each
+  product (the rest are not read).
   run show shows one run: its steps, their states, rounds, costs and
   verdicts, what each step handed over, and how the run moved.
   tick is one pass of the run engine over this workspace's runs (of
@@ -233,10 +235,19 @@ fn one(path: &Path) -> Result<Pipeline, Vec<Problem>> {
 /// `cel pipeline run <list|show>`.
 fn run(args: &[String]) -> i32 {
     let mut json_out = false;
+    let mut latest: Option<usize> = None;
     let mut words: Vec<&str> = Vec::new();
-    for a in args {
+    let mut it = args.iter();
+    while let Some(a) = it.next() {
         match a.as_str() {
             "--json" => json_out = true,
+            "--latest" => match it.next().and_then(|n| n.parse::<usize>().ok()) {
+                Some(n) => latest = Some(n),
+                None => {
+                    eprint!("cel pipeline run: --latest takes a number of runs\n\n{USAGE}");
+                    return 2;
+                }
+            },
             "-h" | "--help" => {
                 print!("{USAGE}");
                 return 0;
@@ -260,8 +271,9 @@ fn run(args: &[String]) -> i32 {
         return 2;
     };
     match words.as_slice() {
-        ["list"] => list(&ws, None, json_out),
-        ["list", product] => list(&ws, Some(product), json_out),
+        ["list"] => list(&ws, None, latest, json_out),
+        ["list", product] => list(&ws, Some(product), latest, json_out),
+        ["show", _, _] if latest.is_some() => usage("--latest is for list"),
         ["show", product, id] => show(&ws, product, id, json_out),
         ["show", ..] => usage("show takes a product and a run id"),
         ["list", ..] => usage("list takes at most a product"),
@@ -270,14 +282,33 @@ fn run(args: &[String]) -> i32 {
     }
 }
 
-fn list(ws: &Path, product: Option<&str>, json_out: bool) -> i32 {
-    let runs = match Run::all(ws, product) {
+fn list(ws: &Path, product: Option<&str>, latest: Option<usize>, json_out: bool) -> i32 {
+    let mut runs = match Run::all(ws, product) {
         Ok(r) => r,
         Err(e) => {
             eprintln!("cel pipeline run list: {e}");
             return 1;
         }
     };
+    if let Some(n) = latest {
+        // newest first per product, done runs past the n-th dropped unread
+        let mut kept = vec![false; runs.len()];
+        let mut done: std::collections::HashMap<String, usize> = std::collections::HashMap::new();
+        for (k, r) in runs.iter().enumerate().rev() {
+            if !r.looks_done() {
+                kept[k] = true;
+                continue;
+            }
+            let seen = done.entry(r.product().to_string()).or_default();
+            kept[k] = *seen < n;
+            *seen += 1;
+        }
+        let mut k = 0;
+        runs.retain(|_| {
+            k += 1;
+            kept[k - 1]
+        });
+    }
     let mut ok = true;
     let mut report = Vec::new();
     let mut rows = Vec::new();
@@ -288,6 +319,7 @@ fn list(ws: &Path, product: Option<&str>, json_out: bool) -> i32 {
                     "product": s.product, "id": s.id, "status": s.status(),
                     "at": at_step(&s), "cost_usd": s.cost_usd(),
                     "created_at": s.created_at, "updated_at": s.updated_at,
+                    "input": s.input, "said": where_is(&s), "card": s.card,
                 }));
                 rows.push([
                     s.product.clone(),
@@ -325,15 +357,18 @@ fn list(ws: &Path, product: Option<&str>, json_out: bool) -> i32 {
 }
 
 fn show(ws: &Path, product: &str, id: &str, json_out: bool) -> i32 {
-    let st = match Run::open(ws, product, id).and_then(|r| r.state()) {
-        Ok(s) => s,
+    let (run, st) = match Run::open(ws, product, id).and_then(|r| r.state().map(|s| (r, s))) {
+        Ok(x) => x,
         Err(e) => {
             eprintln!("cel pipeline run show: {e}");
             return 1;
         }
     };
     if json_out {
-        println!("{}", st.to_json());
+        let mut j = st.to_json();
+        j["said"] = where_is(&st).into();
+        j["record"] = run.events_path().display().to_string().into();
+        println!("{j}");
     } else {
         print!("{}", text(&st));
     }

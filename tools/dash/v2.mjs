@@ -940,6 +940,153 @@ export const createV2 = ({ cfg, run, cached, cache, CEL_ROOT, INBOX_DIR, REGISTR
     };
   };
 
+  // ---- pipeline runs (tools/dash/app's Runs screen) --------------------------
+  // Each workspace's runs as `cel pipeline run list --latest --json` gives
+  // them, and which products have a pipeline file (`cel pipeline validate
+  // --json`); one run as `cel pipeline run show --json` gives it. NOTHING
+  // HERE READS A RUN'S FOLDER: the record is the CLI's to read. A read that
+  // fails is named, never drawn as no runs. Read only, but for the one
+  // write, run.mail in `act`.
+  const RUNS_LATEST = 20;
+  const RUN_LOG_KEEP = 40;
+  const RUNS_TTL = () => Number(process.env.CEL_DASH_RUNS_TTL_MS) || 5000;
+  const RUN_ID = /^\d{6}-\d{6}-[0-9a-f]{4}$/;
+  const WORD = /^[a-z0-9][a-z0-9_-]{0,63}$/;
+  // `cel` in a workspace's folder (the pipeline commands read the workspace
+  // they stand in): { code, out, err }; code null when it never ended
+  const celIn = (ws, args, timeout = 20000) => new Promise((done) => {
+    execFile(CEL(), args, { cwd: ws.path, timeout, maxBuffer: 16 * 1024 * 1024 }, (err, out, stderr) =>
+      done({ code: err ? (typeof err.code === 'number' ? err.code : null) : 0, out: String(out || ''), err: String(stderr || '') }));
+  });
+  const jsonOf = (r) => { if (r.code !== 0 && r.code !== 1) return null; try { return JSON.parse(r.out); } catch { return null; } };
+  const runsOf = async (ws) => {
+    const [list, files] = await Promise.all([
+      celIn(ws, ['pipeline', 'run', 'list', '--latest', String(RUNS_LATEST), '--json']).then(jsonOf),
+      celIn(ws, ['pipeline', 'validate', '--json']).then(jsonOf),
+    ]);
+    if (!Array.isArray(list) || !Array.isArray(files)) return null;
+    const dir = join(ws.path, '.cel', 'pipelines') + '/';
+    return {
+      runs: list.filter((r) => isObj(r) && isStr(r.product) && isStr(r.id)),
+      files: files.filter((f) => isObj(f) && isStr(f.file) && f.file.startsWith(dir) && f.file.endsWith('.yaml'))
+        .map((f) => ({ product: f.file.slice(dir.length, -'.yaml'.length), valid: f.valid === true, problems: ckArr(f.problems).length })),
+    };
+  };
+  const LIVE = (r) => r.status !== 'done';
+  const runsFeed = async (wss) => {
+    const per = await Promise.all(wss.map(async (ws) => {
+      const r = await within(slow(`runs:${ws.name}`, RUNS_TTL(), () => runsOf(ws)), FAST_WAIT());
+      return { ws, state: !r ? 'loading' : r.v ? 'read' : 'unavailable', v: r && r.v };
+    }));
+    const products = []; const runs = [];
+    for (const p of per) {
+      const files = p.v ? p.v.files : [];
+      const names = [...new Set([...p.ws.products.map((x) => x.name), ...files.map((f) => f.product), ...(p.v ? p.v.runs.map((r) => r.product) : [])])];
+      for (const name of names) {
+        const f = files.find((x) => x.product === name);
+        products.push({ ws: p.ws.name, name, state: p.state, pipeline: p.state !== 'read' ? null : !f ? 'none' : f.valid ? 'valid' : 'invalid', problems: f ? f.problems : 0 });
+      }
+      for (const r of p.v ? p.v.runs : []) {
+        runs.push({ ws: p.ws.name, product: r.product, id: r.id, status: isStr(r.status) ? r.status : 'unreadable', at: isStr(r.at) ? r.at : null,
+          cost_usd: Number.isFinite(r.cost_usd) ? r.cost_usd : null, created_at: iso(r.created_at), updated_at: iso(r.updated_at),
+          input: isObj(r.input) ? r.input : {}, said: isStr(r.said) ? r.said : isStr(r.error) ? r.error : '', card: isStr(r.card) ? r.card : null });
+      }
+    }
+    // live runs first, then finished ones, each newest first
+    runs.sort((a, b) => Number(LIVE(b)) - Number(LIVE(a)) || (Date.parse(b.updated_at) || 0) - (Date.parse(a.updated_at) || 0));
+    return {
+      at: new Date().toISOString(), workspaces: wss.map((w) => w.name), latest: RUNS_LATEST, products, runs,
+      loading: per.filter((p) => p.state === 'loading').map((p) => `runs:${p.ws.name}`),
+      unavailable: per.filter((p) => p.state === 'unavailable').map((p) => `runs:${p.ws.name}`),
+    };
+  };
+  // One run: `cel pipeline run show --json`, kept RUNS_TTL/2; a run nobody
+  // asked for in ten minutes is forgotten, and at most 200 are kept.
+  const runReads = new Map();
+  const runIn = async (url) => {
+    const wsName = url.searchParams.get('ws') || '';
+    const product = url.searchParams.get('product') || '';
+    const id = url.searchParams.get('id') || '';
+    if (!WORD.test(product) || !RUN_ID.test(id)) return { code: 400, error: 'a run is named by its product and id' };
+    const ws = (await workspaces()).find((w) => w.name === wsName);
+    if (!ws) return { code: 400, error: 'unknown workspace' };
+    return { ws, product, id };
+  };
+  const showRun = async (ws, product, id, fresh = false) => {
+    const key = `${ws.name}/${product}/${id}`;
+    const now = Date.now();
+    for (const [k, e] of runReads) if (now - e.asked > 600000) runReads.delete(k);
+    let e = runReads.get(key);
+    if (fresh || !e || now - e.at >= RUNS_TTL() / 2) {
+      const r = await celIn(ws, ['pipeline', 'run', 'show', product, id, '--json']);
+      const v = jsonOf(r);
+      const got = isObj(v) && r.code === 0 ? { run: v } : r.code === 1 ? { gone: (r.err.trim().split('\n').pop() || 'no such run').replace(/^cel pipeline run show: /, '') } : { failed: true };
+      if (got.failed) return got;
+      e = { ...got, at: now, asked: now };
+      runReads.delete(key);
+      runReads.set(key, e);
+      while (runReads.size > 200) runReads.delete(runReads.keys().next().value);
+    }
+    e.asked = now;
+    return e;
+  };
+  const runFeed = async (url) => {
+    const q = await runIn(url);
+    if (q.error) return q;
+    const e = await showRun(q.ws, q.product, q.id);
+    if (e.failed) return { code: 502, error: 'cel pipeline run show did not answer' };
+    if (e.gone) return { code: 404, error: e.gone };
+    const log = ckArr(e.run.log);
+    return { code: 200, v: { ...e.run, ws: q.ws.name, log: log.slice(-RUN_LOG_KEEP), earlier: Math.max(0, log.length - RUN_LOG_KEEP), read_at: new Date(e.at).toISOString() } };
+  };
+  // A STEP'S AGENT TERMINAL, read only, through what its session backend
+  // offers: `rex capture` for a Rex terminal, `herdr pane read` for a Herdr
+  // pane, the agent found by the name the run record gives it in `cel agent
+  // list` (server.mjs `agents`). Redacted as `cel agent tail` redacts
+  // (tools/drive/transcript.mjs), and sent as text, never markup.
+  const PANE_LINES = 200;
+  let redactor = null;
+  const paneText = async (row) => {
+    const m = /^rex\/([^/\s]+)\/([^/\s]+)$/.exec(String(row.pane || ''));
+    let out = null;
+    let open = null;
+    if (row.backend === 'rex' && m) {
+      out = await run('rex', ['capture', '-s', m[1], '-b', m[2], '--trim'], 5000);
+      open = { app: 'Rex', command: `rex focus -s ${m[1]} ${m[2]}` };
+    } else if (row.backend === 'herdr' && /^[A-Za-z0-9]+:[A-Za-z0-9]+$/.test(String(row.pane || ''))) {
+      out = await run('herdr', ['pane', 'read', row.pane, '--source', 'recent', '--lines', String(PANE_LINES)], 5000);
+      open = { app: 'Herdr', command: `herdr pane focus ${row.pane}` };
+    } else return { note: `${row.name}'s terminal is on a backend the dashboard has no read for (${row.backend || 'unknown'}).` };
+    if (out === null) return { open, note: `${row.name}'s terminal did not answer just now.` };
+    try { redactor ||= (await import('../drive/transcript.mjs')).redact; } catch { return { open, note: `${row.name}'s terminal is not shown: its redaction could not be loaded.` }; }
+    const lines = out.replace(/\n+$/, '').split('\n');
+    return { open, earlier: Math.max(0, lines.length - PANE_LINES), text: redactor(lines.slice(-PANE_LINES).join('\n')) };
+  };
+  const paneFeed = async (url) => {
+    const q = await runIn(url);
+    if (q.error) return q;
+    const e = await showRun(q.ws, q.product, q.id);
+    if (e.failed) return { code: 502, error: 'cel pipeline run show did not answer' };
+    if (e.gone) return { code: 404, error: e.gone };
+    const step = ckArr(e.run.steps).find((s) => isObj(s) && s.id === url.searchParams.get('step'));
+    if (!step) return { code: 404, error: 'the run has no such step' };
+    const base = { at: new Date().toISOString(), step: step.id, agent: isStr(step.agent) ? step.agent : null,
+      live: e.run.status === 'running' && e.run.at === step.id && step.state === 'running' };
+    if (step.kind !== 'agent') {
+      return { code: 200, v: { ...base, note: step.kind === 'script' ? `A command runs this step on the host (${step.run}): it has no agent terminal.`
+        : 'A decision runs this step in the steward: it has no agent terminal.' } };
+    }
+    if (!base.agent) {
+      return { code: 200, v: { ...base, note: step.owner && step.owner !== 'product-agent' ? `Its owner, ${step.owner}, has no agent yet.` : 'Its agent is started with the step, and the step has not started.' } };
+    }
+    const row = ((await agents()) || []).find((a) => a.name === base.agent);
+    if (!row) {
+      return { code: 200, v: { ...base, note: step.lifespan === 'one-time' && step.state !== 'running'
+        ? `${base.agent} was shut down when its round ended.` : `${base.agent} is not running on this box now.` } };
+    }
+    return { code: 200, v: { ...base, backend: row.backend, ...(await paneText(row)) } };
+  };
+
   // ---- feature teams --------------------------------------------------------
   // Each workspace's .cel/teams/<feature>/ exactly as `cel team` writes it:
   // team.json (the roster), events.jsonl (what happened) and verdicts.json
@@ -1452,6 +1599,28 @@ export const createV2 = ({ cfg, run, cached, cache, CEL_ROOT, INBOX_DIR, REGISTR
     // page shows - or root. A typo here would otherwise be a message nobody sees.
     const ws = all.find((w) => w.name === wsName);
     const repos = new Set(ws.repos.map((r) => r.name));
+    // THE RUN VIEW'S BOX: one message from the owner to a step's agent, the
+    // agent as the RUN RECORD names it (read now, not from a warm answer) and
+    // never an address the page sends, and only while that step runs.
+    // `cel inbox send`, the text one argument, no shell; never a pane.
+    if (action === 'run.mail') {
+      if (target !== undefined || args.to !== undefined || args.agent !== undefined) return [400, 'run.mail takes no address: the run record names the step\'s agent'];
+      const text = String(args.text || '').trim();
+      if (!text || text.length > 4000) return [400, 'run.mail needs text, at most 4000 characters'];
+      const product = String(args.product || ''), id = String(args.run || ''), stepId = String(args.step || '');
+      if (!WORD.test(product) || !RUN_ID.test(id) || !WORD.test(stepId)) return [400, 'run.mail names a run by its product, id and step'];
+      const e = await showRun(ws, product, id, true);
+      if (e.failed) return [502, 'cel pipeline run show did not answer'];
+      if (e.gone) return [404, e.gone];
+      const step = ckArr(e.run.steps).find((s) => isObj(s) && s.id === stepId);
+      if (!step) return [404, 'the run has no such step'];
+      if (!(e.run.status === 'running' && e.run.at === step.id && step.state === 'running')) return [409, `${step.id} is not running, so its agent has no box`];
+      if (step.kind !== 'agent' || !isStr(step.agent)) return [409, `${step.id} has no agent to write to`];
+      const sent = await celIn(ws, ['inbox', 'send', step.agent, text, '--from', 'owner', '--workspace', wsName, '--kind', 'owner'], 30000);
+      if (sent.code !== 0) return [502, 'inbox send failed'];
+      logAct(wsName, `dashboard: message to ${step.agent} (run ${id}, ${step.id})`);
+      return [200, JSON.stringify({ to: step.agent, id: sent.out.trim() })];
+    }
     if (action === 'message') {
       const text = String(args.text || '').trim();
       if (!NAME.test(String(target || '')) || !text || text.length > 4000) return [400, 'message needs a target and text'];
@@ -1516,7 +1685,7 @@ export const createV2 = ({ cfg, run, cached, cache, CEL_ROOT, INBOX_DIR, REGISTR
   // one feed's answer as { v, t }: `since` is per browser (its cookie and
   // ?at), so it is built fresh from the cached activity and stuck lists; every
   // other feed is cached whole per (feed, query)
-  const FEED_NAMES = new Set(['since', 'activity', 'stuck', 'lanes', 'load', 'merges', 'cycle', 'heat', 'usage', 'fleet', 'services', 'teams', 'home', 'decisions', 'checkpoint', 'backlog']);
+  const FEED_NAMES = new Set(['since', 'activity', 'stuck', 'lanes', 'load', 'merges', 'cycle', 'heat', 'usage', 'fleet', 'services', 'teams', 'home', 'decisions', 'checkpoint', 'backlog', 'runs']);
   const answer = async (name, req, url, wss, peek = false) => {
     if (name === 'since') {
       const v = await since(req, url, wss, peek === 'now' ? 'now' : false);
@@ -1565,6 +1734,8 @@ export const createV2 = ({ cfg, run, cached, cache, CEL_ROOT, INBOX_DIR, REGISTR
       case 'checkpoint': return { v: await checkpointFeed(wss), at: Date.now() };
       // each workspace's `cel backlog list`, kept 15 s; the reviews file read each ask
       case 'backlog': return { v: await backlogFeed(wss), at: Date.now() };
+      // each workspace's `cel pipeline` reads, kept RUNS_TTL
+      case 'runs': return { v: await runsFeed(wss), at: Date.now() };
       case 'teams': return feed(key, () => teams(wss), peek);
       default: return feed(key, () => services(wss), peek);
     }
@@ -1740,6 +1911,12 @@ export const createV2 = ({ cfg, run, cached, cache, CEL_ROOT, INBOX_DIR, REGISTR
       const r = await driveReceipt(id);
       if (!r) { res.writeHead(404, { 'cache-control': 'no-store' }).end('no such message'); return true; }
       json(res, 200, r); return true;
+    }
+    // one run, and a step's agent terminal, for the Runs screen
+    if (name === 'run' || name === 'run-pane') {
+      const r = await (name === 'run' ? runFeed(url) : paneFeed(url));
+      if (r.error) { res.writeHead(r.code, { 'content-type': 'text/plain', 'cache-control': 'no-store' }).end(r.error); return true; }
+      json(res, 200, r.v); return true;
     }
     // the snapshot answers a cold start without waiting for the workspace list
     if (name === 'snapshot') {

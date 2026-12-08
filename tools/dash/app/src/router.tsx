@@ -30,7 +30,7 @@ const here = () => location.pathname + location.search
 export function useLocation() {
   const at = useSyncExternalStore(subscribe, here)
   const url = new URL(at, location.origin)
-  return { path: url.pathname, ws: url.searchParams.get("ws") || "all" }
+  return { path: url.pathname, ws: url.searchParams.get("ws") || "all", query: url.searchParams }
 }
 
 export function navigate(to: string, replace = false) {
@@ -40,8 +40,11 @@ export function navigate(to: string, replace = false) {
   notify()
 }
 
-export function hrefFor(path: string, ws: string) {
-  return ws === "all" ? path : `${path}?ws=${encodeURIComponent(ws)}`
+// A screen's path with the workspace filter and, for a screen that opens
+// one thing (a run, a decision card), what it opens.
+export function hrefFor(path: string, ws: string, open: Record<string, string> = {}) {
+  const q = new URLSearchParams(ws === "all" ? open : { ws, ...open }).toString()
+  return q ? `${path}?${q}` : path
 }
 
 type LinkProps = AnchorHTMLAttributes<HTMLAnchorElement> & {

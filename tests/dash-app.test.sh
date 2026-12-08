@@ -417,3 +417,50 @@ SH
   assert_eq "$(curl -s -m 20 -o /dev/null -w '%{http_code}' "http://127.0.0.1:$DASH_PORT/api/v2/backlog?ws=nope")" "400"
   _da_down
 }
+
+# THE RUNS SCREEN'S FEEDS, on runs made through the real `cel pipeline`
+# (tests/lib/pipeline-sample-run.sh) and read back through it by the real
+# server: each run where the CLI says it is, a halted run's card, and a run
+# or workspace that is not there refused, never drawn as no runs.
+test_dash_app_runs_feed_reads_real_runs_through_cel() {
+  source "$CEL_ROOT/tests/lib/rt-fixture.sh"
+  source "$CEL_ROOT/tests/lib/pipeline-sample-run.sh"
+  rt_fixture_install || return 1
+  T="$(mktemp -d)"
+  export CEL_INBOX_DIR="$T/inbox"
+  sample_runs "$T" || { rm -rf "$T"; return 1; }
+  printf 'workspaces:\n  sample: {path: "%s"}\n' "$SAMPLE_WS" >"$T/registry.yaml"
+  export CEL_REGISTRY="$T/registry.yaml"
+  trap '_da_down' EXIT
+  _dash_launch "$T/dash.log" \
+    "{\"name\":\"sample\",\"wsdir\":\"$SAMPLE_WS\",\"host\":\"127.0.0.1\",\"port\":0,\"repos\":[{\"name\":\"widget\"}],\"services\":[]}" \
+    "$PATH" || return 1
+  local i body
+  for i in $(seq 1 30); do
+    curl -sf -m 1 -o /dev/null "http://127.0.0.1:$DASH_PORT/api/session" && break; sleep 0.3
+  done
+  for i in $(seq 1 40); do
+    body="$(curl -s -m 20 "http://127.0.0.1:$DASH_PORT/api/v2/runs?ws=sample")"
+    [ "$(jq '.runs | length' <<<"$body")" = 4 ] && break; sleep 0.5
+  done
+  [ "$(jq '.runs | length' <<<"$body")" = 4 ] || { echo "runs feed: $body"; _da_down; return 1; }
+  # live runs (running, waiting, halted) before the finished one
+  assert_eq "$(jq -c '[.runs[:3][] | "\(.id):\(.status)"] | sort' <<<"$body")" \
+    "$(jq -cn --arg h "$SAMPLE_HALTED" --arg l "$SAMPLE_LIVE" --arg w "$SAMPLE_WAITING" '["\($h):halted", "\($l):running", "\($w):waiting"] | sort')"
+  assert_eq "$(jq -r '.runs[3] | "\(.id):\(.status)"' <<<"$body")" "$SAMPLE_DONE:done"
+  assert_eq "$(jq -c '[.products[] | "\(.name):\(.pipeline)"], .unavailable' <<<"$body" | tr -d '\n')" '["widget:valid"][]'
+  # the waiting run names the card it waits on, the one `cel pipeline` gives
+  assert_eq "$(jq -r ".runs[] | select(.id == \"$SAMPLE_WAITING\") | .card" <<<"$body")" "$(_sample_card "$SAMPLE_WAITING")"
+  body="$(curl -s -m 20 "http://127.0.0.1:$DASH_PORT/api/v2/run?ws=sample&product=widget&id=$SAMPLE_LIVE")"
+  assert_eq "$(jq -c '[.status, .at, ([.steps[] | "\(.id):\(.state)"] | join(" "))]' <<<"$body")" \
+    '["running","review","intake:returned implement:returned review:running qa:pending checkpoint:pending land:pending"]'
+  assert_eq "$(jq -r '.steps[] | select(.id == "review") | .agent' <<<"$body")" widget-orch
+  assert_eq "$(jq -r '.steps[] | select(.id == "review") | [.takes[] | select(.name == "head") | .from] | .[0]' <<<"$body")" implement
+  body="$(curl -s -m 20 "http://127.0.0.1:$DASH_PORT/api/v2/run?ws=sample&product=widget&id=$SAMPLE_HALTED")"
+  assert_eq "$(jq -r .status <<<"$body")" halted
+  assert_eq "$(jq -r .halt_card <<<"$body")" "$(_sample_card "$SAMPLE_HALTED")"
+  # a run that is not there, and a workspace that is not this box's
+  assert_eq "$(curl -s -m 20 -o /dev/null -w '%{http_code}' "http://127.0.0.1:$DASH_PORT/api/v2/run?ws=sample&product=widget&id=261208-000000-ffff")" "404"
+  assert_eq "$(curl -s -m 20 -o /dev/null -w '%{http_code}' "http://127.0.0.1:$DASH_PORT/api/v2/runs?ws=nope")" "400"
+  _da_down
+}

@@ -15,7 +15,11 @@ gate`'s), Backlog `/api/v2/backlog`
 (each workspace's `cel backlog list --all --json` with each linked PR's
 recorded reviews, plain and extra slots, from `.cel/solo-reviews.json`, read
 only; a failed refresh keeps the last good read for at most 5 minutes, marked
-stale).
+stale), Runs `/api/v2/runs` (each workspace's `cel pipeline run list
+--latest 20 --json` and `cel pipeline validate --json`: every run not done,
+and the latest finished ones), one run `/api/v2/run` (`cel pipeline run show
+--json`), and a step's agent terminal `/api/v2/run-pane`. Nothing reads a
+run's folder: the record is the CLI's to read ([pipelines.md](../../../docs/pipelines.md#seeing-a-run-on-the-dashboard)).
 Decisions answers through the classic panel's route, `POST /api/decide`, with
 the page's control token.
 

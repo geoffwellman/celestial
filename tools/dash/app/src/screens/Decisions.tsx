@@ -29,6 +29,7 @@ import {
   type Entry,
 } from "../decisions"
 import { age, clock, plural } from "../format"
+import { useLocation } from "../router"
 
 type Filter = "all" | "blocking" | "wait"
 type View = "list" | "board"
@@ -406,6 +407,19 @@ export function Decisions({ ws }: { ws: string }) {
     for (const e of [...waiting, ...routine]) known.current.set(e.key, e)
   })
 
+  // a link to one card (a run's banner): that card, once the feed has it
+  const asked = useLocation().query.get("card")
+  const opened = useRef<string | null>(null)
+  const linked = asked ? [...waiting, ...routine].find((e) => e.members.some((m) => m.id === asked)) : undefined
+  useEffect(() => {
+    if (!asked || opened.current === asked || !items) return
+    opened.current = asked
+    if (linked) {
+      setSelected(linked.key)
+      if (linked.lead.routine) setShowRoutine(true)
+    }
+  }, [asked, items, linked])
+
   const move = (delta: number, wrap: boolean) => {
     if (!visible.length) return
     const from = index < 0 ? (delta > 0 ? -1 : visible.length) : index
@@ -467,6 +481,7 @@ export function Decisions({ ws }: { ws: string }) {
   const lines: string[] = []
   if (feed.error) lines.push(`The dashboard server did not answer (${feed.error}). Trying again.`)
   if (feed.data?.loading.length) lines.push("Still reading decisions.")
+  if (asked && items && !linked) lines.push(`Card ${asked} is not waiting on you any more: it was answered or closed.`)
 
   const notices = routine.flatMap((e) => e.members)
   const kinds = new Map<string, number>()

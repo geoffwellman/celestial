@@ -2,6 +2,7 @@ import type { Home } from "../api"
 import type { BacklogFeed, Item } from "../backlog"
 import type { CallRecord, CheckpointFeed, Evidence, ProductRecord, Row } from "../checkpoint"
 import type { Decision, DecisionsFeed } from "../decisions"
+import type { Pane, Run, RunRow, RunsFeed, Step } from "../runs"
 
 export const home = (over: Partial<Home> = {}): Home => ({
   at: "2026-12-05T10:00:00.000Z",
@@ -395,4 +396,103 @@ export const backlogFeed = (over: Partial<BacklogFeed> = {}): BacklogFeed => ({
   loading: [],
   unavailable: [],
   ...over,
+})
+
+const H1 = "4f2a9c1e0b7d3a5f6c8e9d0a1b2c3d4e5f607182"
+const H2 = "9b7d3e0f1a2c4b6d8e0f1a3c5b7d9e1f2a4c6b8d"
+const CRITERIA = [{ id: "a1", text: "The report downloads as CSV" }]
+
+const step = (over: Partial<Step> & Pick<Step, "id" | "kind">): Step => ({
+  name: null, about: null, state: "pending", lifespan: null, owner: null, agent: null, decision: null, run: null, runs_on: "host",
+  when_paths: [], rounds: 0, max_rounds: null, budget_usd: null, timeout_secs: 3600, cost_usd: 0, active_secs: 0, started_at: null,
+  ended_at: null, reason: null, takes: [], returns: [], handover: null, verdicts: [], next: [], unmatched: "park", ...over,
+})
+
+export const runSteps = (): Step[] => [
+  step({
+    id: "intake", name: "Intake", kind: "agent", state: "returned", lifespan: "long-lived", owner: "product-agent", agent: "widget-orch",
+    rounds: 1, active_secs: 120, started_at: "2026-12-08T09:00:05+00:00", ended_at: "2026-12-08T09:02:05+00:00",
+    takes: [{ name: "request", type: "text", value: "Export the report as CSV", from: "input" }],
+    returns: [{ name: "acceptance_criteria", type: "criterion[]" }, { name: "task", type: "text" }],
+    handover: { acceptance_criteria: CRITERIA, task: "Export the report as CSV" },
+  }),
+  step({
+    id: "implement", name: "Implement", kind: "agent", state: "returned", lifespan: "long-lived", owner: "product-agent", agent: "widget-orch",
+    rounds: 2, max_rounds: 3, cost_usd: 1.12, active_secs: 2460, timeout_secs: 7200, started_at: "2026-12-08T09:30:00+00:00", ended_at: "2026-12-08T09:41:00+00:00",
+    takes: [{ name: "acceptance_criteria", type: "criterion[]", value: CRITERIA, from: "intake" }, { name: "task", type: "text", value: "Export the report as CSV", from: "intake" }],
+    returns: [{ name: "head", type: "sha" }, { name: "pr", type: "pr" }, { name: "summary", type: "text" }],
+    handover: { head: H2, pr: "widget#7", summary: "Streams the rows instead of buffering them" },
+  }),
+  step({
+    id: "review", name: "Review", kind: "agent", state: "running", lifespan: "long-lived", owner: "product-agent", agent: "widget-orch",
+    rounds: 2, active_secs: 600, started_at: "2026-12-08T09:42:00+00:00",
+    takes: [{ name: "acceptance_criteria", type: "criterion[]", value: CRITERIA, from: "intake" }, { name: "head", type: "sha", value: H2, from: "implement" }, { name: "pr", type: "pr", value: "widget#7", from: "implement" }],
+    returns: [{ name: "findings", type: "finding[]" }, { name: "scope_drift", type: "none|scope|size" }, { name: "verdict", type: "approved|changes" }],
+    handover: { findings: [{ severity: "major", text: "The export buffers every row", place: "lib/export.ts" }], scope_drift: "none", verdict: "changes" },
+    verdicts: [{ verdict: "changes", head: H1, note: "buffers every row", by: "widget-pr-7-review", at: "2026-12-08T09:29:00+00:00" }],
+    next: [
+      { if: "verdict=changes", to: "implement", limit: null, back_edge: true, limit_key: "steps.implement.max_rounds", used: 2, may: 3 },
+      { if: "scope_drift!=none", to: "ask", limit: null, back_edge: false, limit_key: null, used: null, may: null },
+    ],
+  }),
+  step({
+    id: "qa", name: "QA", kind: "agent", lifespan: "one-time", runs_on: { sandbox: "daytona", image: "platform", size: null }, budget_usd: 1.5, max_rounds: 2,
+    takes: [{ name: "pr", type: "pr", value: "widget#7", from: "implement" }], returns: [{ name: "outcome", type: "pass|fail|untraceable" }],
+    next: [{ if: "outcome=fail", to: "implement", limit: null, back_edge: true, limit_key: "steps.implement.max_rounds", used: 2, may: 3 }],
+  }),
+  step({ id: "checkpoint", name: "Risk checkpoint", kind: "decision", decision: { call: "checkpoint", rules: "r1", mode: "record-only" } }),
+  step({ id: "land", name: "Land", kind: "script", run: "cel pr land {pr}", timeout_secs: 600, takes: [{ name: "pr", type: "pr", value: "widget#7", from: "implement" }] }),
+]
+
+export const run = (over: Partial<Run> = {}): Run => ({
+  ws: "alpha", product: "widget", id: "261208-090000-a1b2", status: "running", at: "review", start: "owner",
+  input: { request: "Export the report as CSV" }, created_at: "2026-12-08T09:00:00+00:00", created_by: "owner",
+  updated_at: "2026-12-08T09:42:00+00:00", events: 18, cost_usd: 1.12, active_secs: 3180,
+  limits: { budget_usd: 6, active_time_secs: 10800, back_edges: { used: 0, may: 3 } },
+  steps: runSteps(),
+  moves: [
+    { from: "intake", to: "implement", rule: null, if: null, reason: null, limit: null, then: null, by: "steward", at: "2026-12-08T09:02:10+00:00" },
+    { from: "review", to: "implement", rule: 0, if: "verdict=changes", reason: null, limit: null, then: null, by: "steward", at: "2026-12-08T09:29:05+00:00" },
+  ],
+  decisions: [], problems: [], halted: null, halt_card: null, card: null, parked_at: null,
+  said: "running, review is running (round 2)", record: "/ws/alpha/.cel/runs/widget/261208-090000-a1b2/events.jsonl",
+  log: [
+    { seq: 15, at: "2026-12-08T09:02:10+00:00", by: "steward", event: "moved", from: "intake", to: "implement" },
+    { seq: 16, at: "2026-12-08T09:29:05+00:00", by: "steward", event: "moved", from: "review", to: "implement", rule: 0, if: "verdict=changes" },
+    { seq: 17, at: "2026-12-08T09:41:00+00:00", by: "steward", event: "cost", step: "implement", usd: 1.12 },
+    { seq: 18, at: "2026-12-08T09:42:00+00:00", by: "steward", event: "step_started", step: "review" },
+  ],
+  earlier: 14, read_at: "2026-12-08T09:52:00+00:00",
+  ...over,
+})
+
+export const runRow = (over: Partial<RunRow> = {}): RunRow => ({
+  ws: "alpha", product: "widget", id: "261208-090000-a1b2", status: "running", at: "review", cost_usd: 1.12,
+  created_at: "2026-12-08T09:00:00+00:00", updated_at: "2026-12-08T09:42:00+00:00", input: { request: "Export the report as CSV" },
+  said: "running, review is running (round 2)", card: null, ...over,
+})
+
+export const runsFeed = (over: Partial<RunsFeed> = {}): RunsFeed => ({
+  at: "2026-12-08T09:52:00.000Z",
+  workspaces: ["alpha", "beta"],
+  latest: 20,
+  products: [
+    { ws: "alpha", name: "widget", state: "read", pipeline: "valid", problems: 0 },
+    { ws: "beta", name: "gadget", state: "read", pipeline: "none", problems: 0 },
+  ],
+  runs: [
+    runRow(),
+    runRow({ id: "261208-091000-c3d4", status: "waiting", at: null, updated_at: "2026-12-08T09:20:00+00:00", input: { request: "Add a dark mode" },
+      said: "waiting on the owner's decision card 1765001", card: "1765001" }),
+    runRow({ id: "261208-080000-e5f6", status: "done", at: null, updated_at: "2026-12-08T09:50:00+00:00", input: { request: "Rename the settings page" }, said: "done" }),
+  ],
+  loading: [],
+  unavailable: [],
+  ...over,
+})
+
+export const pane = (over: Partial<Pane> = {}): Pane => ({
+  at: "2026-12-08T09:52:00.000Z", step: "review", agent: "widget-orch", live: true, backend: "rex",
+  text: "reading widget#7 at 9b7d3e0\n<b>not markup</b>", earlier: 0,
+  open: { app: "Rex", command: "rex focus -s session:fake0001 block:fake0003" }, ...over,
 })

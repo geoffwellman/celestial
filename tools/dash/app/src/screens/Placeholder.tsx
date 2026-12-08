@@ -3,10 +3,6 @@ const COPY: Record<string, { title: string; body: string }> = {
     title: "Pipelines",
     body: "Each product's pipeline: its steps, who owns each one, and what one step hands the next. This screen arrives with the pipeline editor.",
   },
-  "/runs": {
-    title: "Runs",
-    body: "Every run moving through a pipeline, with its step strip and the working agent's terminal beside it. This screen arrives with the run view.",
-  },
 }
 
 export function Placeholder({ path }: { path: string }) {
