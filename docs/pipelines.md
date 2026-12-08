@@ -194,7 +194,8 @@ recurring:
 
 Read top to bottom: the owner (or another app, over A2A) asks for something;
 the product agent writes the handover; a one-time agent in a Daytona sandbox
-builds it; the repo's reviewer sends it back to implement while it asks for
+builds it, within two hours (its `timeout`), and is shut down when its step
+ends; the repo's reviewer sends it back to implement while it asks for
 changes (at most 3 rounds, implement's `max_rounds`) and asks the owner if the
 change drifted from its handover; QA runs only when `tools/dash/**` changed;
 the checkpoint records its call; `cel pr land` merges it.
@@ -283,7 +284,7 @@ Every step has these keys:
 
 | Key | | What it is |
 |---|---|---|
-| `lifespan` | required | `one-time`: an agent made for this step (its lane is not yet ended when the step ends, see [What plugs in later](#what-plugs-in-later)). `long-lived`: an agent that outlives the run. |
+| `lifespan` | required | `one-time`: an agent made for this step, and shut down when the step ends ([When a step ends](#when-a-step-ends)). `long-lived`: an agent that outlives the run. |
 | `owner` | long-lived: required | The long-lived agent: `product-agent`, or a recurring job's `id`. A one-time step has none. |
 | `profile` | one-time only | The profile its agent starts with (workspace.yaml's profiles). A long-lived agent keeps its own. Profile names are checked when the step starts, not by validate. |
 | `runs_on` | one-time only | `host` (the default) or a sandbox (see [Where a step runs](#where-a-step-runs)). A long-lived step runs where its agent lives. |
@@ -291,14 +292,15 @@ Every step has these keys:
 | `returns` | | The fields it returns, `field: type`. |
 | `budget_usd` | | The most this step may spend; no more than the run's budget, and, for a step in a sandbox, at least USD 0.50 (less would never start: [Running steps](#running-steps)). |
 | `max_rounds` | | How many times a run may do this step. |
+| `timeout` | default `1h` | How long a round of this step may run before it fails ([Timeouts](#timeouts)): a duration of a minute or more (`30m`, `2h`, `1h30m`), no more than the run's `limits.active_time`. Not set, it is an hour, or the run's `active_time` when that is less. |
 
 **A script step** has `run`, the command, with `{field}` for a field it
 takes (every `{field}` must be in `takes`); and `runs_on`, `env`, `returns`,
-`budget_usd` and `max_rounds` as an agent step has them. A `{field}` is
-filled with its value as one quoted word, never code. Write `--` before a
-field your command takes as an argument (`git push origin -- {base}`), so
-a value can never be read as an option; a value of type `ref`, `path`,
-`pr` or `url` starting with `-` is refused anyway.
+`budget_usd`, `max_rounds` and `timeout` as an agent step has them. A
+`{field}` is filled with its value as one quoted word, never code. Write `--`
+before a field your command takes as an argument (`git push origin --
+{base}`), so a value can never be read as an option; a value of type `ref`,
+`path`, `pr` or `url` starting with `-` is refused anyway.
 
 **A decision step** has `decision`, one of:
 
@@ -313,7 +315,9 @@ a value can never be read as an option; a value of type `ref`, `path`,
   at least two `options`; it returns `answer`, one of the options' names.
 
 A decision step runs on the host, in the steward: it takes no `runs_on`,
-`env`, `returns`, `budget_usd` or `max_rounds`.
+`env`, `returns`, `budget_usd`, `max_rounds` or `timeout`. An owner decision
+waits for a person, however long; the checkpoint's call has the default
+timeout.
 
 ### The handover
 
@@ -844,7 +848,7 @@ is spent (it starts next tick):
 
 | Kind | How it runs | How it hands over |
 |---|---|---|
-| `agent`, `one-time` | Its agent is a lane of the product's agent, `<product>-<lane>` with the lane `<run's 4 hex>-<step>-r<round>` (`celestial-a1b2-implement-r1`), started by `cel agent start solo --product <p> --lane <lane>`, with `--profile` when the step names one. In a sandbox (`runs_on: {sandbox: ...}`) it adds `--sandbox <provider> --sandbox-models <model>`, the model of the step's profile (else the one the product's agent starts on) as the sandbox's proxy serves it. Then it is given its [step key](#step-keys) and its task is mailed to it, from `steward`. | One message, to `<product>-orch`, that is a JSON object of its fields, its condition key the step's, `pipeline:<product>:<run>:<step>:<round>`, followed by `:` and its step key: `cel inbox send <product>-orch --fp "pipeline:...:1:$(cel pipeline key <product> <run> <step>)" '{"pr": "celestial#460", ...}'` (in a sandbox, `$(cat /cel/state/step-key.<step>.<round>)`). Its task says so, with the fields and their types. Only mail with its step key, from its own agent, counts. |
+| `agent`, `one-time` | Its agent is a lane of the product's agent, `<product>-<lane>` with the lane `<run's 4 hex>-<step>-r<round>` (`celestial-a1b2-implement-r1`), started by `cel agent start solo --product <p> --lane <lane> --session-backend rex`, with `--profile` when the step names one: its session is a Rex session whatever the workspace's `session_backend`, as that is the one its shutdown closes. In a sandbox (`runs_on: {sandbox: ...}`) it adds `--sandbox <provider> --sandbox-models <model>`, the model of the step's profile (else the one the product's agent starts on) as the sandbox's proxy serves it. Its start runs detached from the tick ([Time](#time)); once it is up, a later tick gives it its [step key](#step-keys) and mails it its task, from `steward`. It is shut down when its round ends ([When a step ends](#when-a-step-ends)). | One message, to `<product>-orch`, that is a JSON object of its fields, its condition key the step's, `pipeline:<product>:<run>:<step>:<round>`, followed by `:` and its step key: `cel inbox send <product>-orch --fp "pipeline:...:1:$(cel pipeline key <product> <run> <step>)" '{"pr": "celestial#460", ...}'` (in a sandbox, `$(cat /cel/state/step-key.<step>.<round>)`). Its task says so, with the fields and their types. Only mail with its step key, from its own agent, counts. |
 | `agent`, `long-lived` | Owned by `product-agent`: it is given its step key and its task is mailed to `<product>-orch`. Owned by a recurring job: it fails, as no recurring job has an agent yet (factory plan P6). | As a one-time agent's, from `<product>-orch`. |
 | `script` | Its `run`, each `{field}` replaced by the field's value in single quotes (so a value is one word of the command, never code), runs detached from the steward's tick (a user unit of its own, as the tick's end would end it; `setsid` when there is no user manager), in the workspace's folder. On this host it runs with **exactly** `PATH` (cel's own `bin`, then `/usr/local/bin:/usr/bin:/bin`), `HOME`, `CEL_HANDOVER` and the step's `env` - no other variable of the steward's. In a sandbox it runs in a fresh one through `cel sandbox dispatch`, on the commit of the latest field of type `sha` handed over (else the checkout's `HEAD`), capped at what the run has left to spend (or the step's `budget_usd`, when that is less), with exactly `PATH`, `HOME`, `CEL_HANDOVER` and its `env` there. | It writes its fields to `$CEL_HANDOVER` as one JSON object; a command that exits 0 and writes nothing hands over no fields. One that exits non-zero fails, the reason its exit code and its last line of output. |
 | `decision`, `owner` | One card for the owner, the step's `card`: its choice and options (and `recommend`, `if_ignored`, `group_key`, `urgent`), what happened saying what it was handed over. | A person's answer, one of its options, is what it returns (`answer`), written as `owner`. An answer relayed by `core`, or one that is not an option, or a card closed with no answer, gets one new card saying so; the step keeps running meanwhile, and its time counts as active time. |
@@ -866,8 +870,83 @@ check failed: its handover does not fit: check returns report (text), and it is 
 and the run goes to the step's `unmatched`, where it waits on one card
 ([Moving runs](#moving-runs)). A command that ended without saying how
 (its process gone with no exit code), or that never started, fails the
-same way, saying so. A step still running is left alone: a running step
-is never stopped, by a limit or anything else.
+same way, saying so. A step still running is left alone until its
+[timeout](#timeouts): no limit stops a running step.
+
+### Timeouts
+
+**A running step does not run for ever.** Each round of an agent or script
+step, and of the checkpoint, has a timeout, counted from its
+`step_started`: the step's `timeout`, else an hour (the run's
+`limits.active_time`, when that is less). An owner decision has none. A
+round that passes it without handing over **fails** (`step_failed`), the
+reason naming the step, the timeout, where the file sets it, and when the
+round started:
+
+```
+implement failed: implement did not hand over within its timeout of 2h (steps.implement.timeout): it started at 2026-12-08T10:00:00+00:00, 2h ago; its agent celestial-a1b2-implement-r1 is shut down
+```
+
+and the run goes to the step's `unmatched`, where it waits on its one card
+([Moving runs](#moving-runs)) - filed only once the move is written, and
+again by the next tick when a crash came between, as a limit's card is.
+Its active time stops counting there, and nothing but a person's answer
+moves it. What is done with what was running:
+
+- **An agent step**: its step key is forgotten, so a handover its agent
+  sends afterwards is not taken. A one-time agent is shut down ([When a
+  step ends](#when-a-step-ends)); a long-lived one is left running, the
+  reason saying so.
+- **A command on this host** is stopped, with everything it started (its
+  user unit, else its process group).
+- **A command in a sandbox** is stopped by its sandbox at the timeout
+  (`cel sandbox dispatch --timeout`), which brings back what it wrote and
+  says what it spent; only when it has not ended 5 minutes past its timeout
+  is it stopped from here.
+
+**A one-time agent that is gone fails its step at the next tick**, without
+waiting for the timeout: `its agent celestial-a1b2-implement-r1 is gone,
+and it has not handed over: no process of it runs on this host any more
+(its runtime ended, or the box restarted)`. An agent on this host is gone
+when no agent of its name stands in its own folder and nothing of cel's is
+bringing it back - no launch or restart of it under way, no resume owed to
+it, no Rex server coming back with its sessions. An agent in a sandbox is
+gone when it has no sandbox being made, running or stopped: a stopped
+sandbox is resumed by its mail, and one the owner stopped is his to resume,
+so there the timeout is what ends the step. When the roster or the
+sandboxes cannot be read, nothing is made of it: the step stays running.
+A handover already in the mailbox is taken first, timeout or not.
+
+### When a step ends
+
+**A one-time step's agent is shut down when its round ends** - returned,
+failed or timed out - once the round's end is written to the run's record.
+Nothing of it is left running, and no session, sandbox or worktree of it
+is left behind:
+
+- **its sandbox** is destroyed by `cel sandbox destroy`, which saves its
+  work to the host first and keeps, stopped, a sandbox whose work cannot be
+  saved ([sandboxes.md](sandboxes.md)); never with `--discard`, which is
+  the owner's;
+- **its session** is closed - the terminal cel opened for it, nothing the
+  owner added beside it - and no resume is owed to it any more;
+- **its folder** (`.cel/solo/<product>/lane-<lane>`) goes, with every git
+  worktree of the product's repos in it. Commits on a branch stay in the
+  repo; what a worktree held uncommitted is kept there first, as a commit
+  under `refs/cel-step/<agent>/` (`<worktree>-wip`, and a detached `HEAD`
+  as `<worktree>-head`). A worktree whose work cannot be kept so stays.
+
+The shutdown runs detached from the tick, as the agent's launch does, and
+is stopped after 10 minutes. A later tick reads how it ended: anything
+left - a sandbox kept because its work could not be saved, a session that
+would not close, a folder that still holds a checkout - is said by the
+tick and mailed to `<product>-orch`, once. A crash between the round's end
+and the shutdown loses nothing: the next pass starts it, and a finished
+run is passed over until every one-time agent it started is shut down.
+
+**A long-lived agent is never shut down by this**: the product's agent
+(`<product>-orch`) and its lead outlive every run, and only a step's own
+lane (`<run's 4 hex>-<step>-r<round>`) is ever ended.
 
 ### Step keys
 
@@ -939,12 +1018,19 @@ spend is read - never without its cost.
 
 ### Time
 
-Every call the engine makes - `cel agent start`, the mailbox, a PR's
-files from its forge, `cel sandbox cost`, `cel decide` - is stopped when it
-runs too long (3 minutes for an agent's start, a minute to put a key into
-a sandbox, 30 seconds for the rest), with everything it started, and
-fails saying so. A tick stops passing over runs after 20 seconds, and no
-step starts after that in the run it is on: the next tick starts it.
+Every call the engine waits for - the mailbox, a PR's files from its
+forge, `cel sandbox cost`, `cel decide` - is stopped when it
+runs too long (a minute to put a key into a sandbox, 30 seconds for the
+rest), with everything it started, and fails saying so. **A one-time
+agent's start never holds the tick**: `cel agent start` runs detached, as a
+step's command does, stopped after 3 minutes. The step is started
+(`step_started`) when its launch is, and a later tick reads how the launch
+ended: an agent that is up is given its step key and mailed its task; a
+launch that failed, was stopped or is gone fails the step with its reason
+(`its agent celestial-a1b2-implement-r1 could not be started: ...`), and
+what it left behind is shut down. A tick stops passing over runs after 20
+seconds, and no step starts after that in the run it is on: the next tick
+starts it.
 
 ## What plugs in later
 
@@ -961,8 +1047,7 @@ The schema already has a place for each of these; none is built here.
   it. It adds to the format and breaks no file, but it is a change to the
   crate, because validate refuses a key it does not know.
 - **Recurring jobs' agents** (P6): a long-lived step owned by a recurring
-  job (`owner: reviewer`) fails today, saying its owner has no agent yet;
-  and a one-time agent is not yet ended when its step ends.
+  job (`owner: reviewer`) fails today, saying its owner has no agent yet.
 - **The risk checkpoint** (P8) is a `decision: checkpoint` step; its live mode
   makes its `next` rules count.
 - **Images** (P6): a sandbox step's `image` and `size`. Today an agent step

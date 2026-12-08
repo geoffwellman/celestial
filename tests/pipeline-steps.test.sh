@@ -334,8 +334,10 @@ YAML
   local ldir="$R/steps/build.1/launch" edir="$R/steps/build.1/end" lanedir="$WS/.cel/solo/widget/lane-a1b2-build-r1"
   local repo="$WS/repos/widget"
 
-  # the product's agent, in a session of its own, does its step
-  out="$(cd "$WS" && "$CEL_ROOT/bin/cel" agent start solo --product widget 2>&1)" || { echo "$out"; _ps_down; return 1; }
+  # the product's agent, in a session of its own, does its step. The
+  # workspace names no session backend: build's agent gets a Rex session all
+  # the same, the one its shutdown can close
+  out="$(cd "$WS" && "$CEL_ROOT/bin/cel" agent start solo --product widget --session-backend rex 2>&1)" || { echo "$out"; _ps_down; return 1; }
   orch="$(jq -r .pid "$CEL_REX_STATE/widget-orch.json")"
   out="$(_ps_tick 2>&1)" || { echo "$out"; _ps_down; return 1; }
   assert_contains "$out" "started plan (round 1): gave widget-orch its step key and mailed it its task" || { _ps_down; return 1; }
@@ -407,6 +409,16 @@ YAML
   # the product's agent, whose step ended before: its runtime and its session, as they were
   kill -0 "$orch" 2>/dev/null && [ -f "$CEL_REX_STATE/widget-orch.json" ] || { echo "the product's agent was shut down"; _ps_down; return 1; }
   assert_eq "$(jq -r '[.sessions[].label] | join(",")' "$FAKE_REX_DIR/state.json")" widget-orch || { _ps_down; return 1; }
+  # and the shutdown itself takes no name but a step's own lane: asked for
+  # the product's agent or its lead, it refuses and closes nothing
+  local l rc
+  for l in orch lead; do
+    rc=0
+    out="$(cd "$WS" && bash -c '. "$CEL_ROOT/lib/pipeline.sh" && pipeline_end_agent "$@"' cel-end "$WS" widget "$l" 2>&1)" || rc=$?
+    assert_eq "$rc" 2 || { echo "$out"; _ps_down; return 1; }
+    assert_contains "$out" "'$l' is not a one-time step's lane, so nothing is shut down" || { _ps_down; return 1; }
+  done
+  kill -0 "$orch" 2>/dev/null && [ -f "$CEL_REX_STATE/widget-orch.json" ] || { echo "the product's agent was shut down by name"; _ps_down; return 1; }
   # the run is finished: a later tick has nothing left to do for it
   out="$(_ps_tick 2>&1)" || { echo "$out"; _ps_down; return 1; }
   assert_eq "$out" "" || { _ps_down; return 1; }
@@ -434,6 +446,9 @@ steps:
 YAML
 )" "$WS" || { _ps_down; return 1; }
   local out a1=widget-a1b2-build-r1 a2=widget-a1b2-build-r2 pid cards i
+  # the workspace's mailbox is there, as a registered workspace's is: no
+  # agent of it has started yet to make it
+  mkdir -p "$CEL_INBOX_DIR" && : >"$CEL_INBOX_DIR/alpha.jsonl" || { _ps_down; return 1; }
 
   # its launch fails: nothing the tick waited for, and the step fails with
   # what cel agent start said
@@ -445,7 +460,7 @@ YAML
   out="$(_ps_tick 2>&1)" || { echo "$out"; _ps_down; return 1; }
   assert_contains "$out" "build failed: its agent $a1 could not be started: cel agent start exited " || { echo "$out"; _ps_down; return 1; }
   assert_contains "$out" "moved build > ask: build failed, and goes to its unmatched" || { _ps_down; return 1; }
-  cards="$(_ps_mail 'select(.kind == "decision")' alpha)"
+  cards="$(_ps_mail 'select(.kind == "decision")' alpha)" || { echo "$out"; _ps_down; return 1; }
   assert_eq "$(jq length <<<"$cards")" 1 || { _ps_down; return 1; }
   assert_contains "$(jq -r '.[0].happened' <<<"$cards")" "its step build failed: its agent $a1 could not be started: cel agent start exited " || { _ps_down; return 1; }
   _ps_wait "$R/steps/build.1/end/exit" || { _ps_down; return 1; }

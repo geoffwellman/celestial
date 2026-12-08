@@ -40,15 +40,18 @@ _CEL_PIPELINE=1
 . "${BASH_SOURCE[0]%/*}/inbox.sh"
 
 # A ONE-TIME STEP'S AGENT is a lane of the product's own agent: started by
-# the launcher every lane is started by, with its pane, mailbox and
-# session. In a sandbox the launcher keeps every host key out (the sandbox
+# the launcher every lane is started by, with its mailbox and session -
+# always a Rex session (--session-backend rex), whatever the workspace's
+# session backend, as that is the session its shutdown can prove its own and
+# close (pipeline_end_agent). In a sandbox the launcher keeps every host key
+# out (the sandbox
 # gets its own capped model token, and reaches models through its model
 # link); that token may use the step's profile's model - the step's
 # profile, else the one the product's agent starts on - named as the
 # sandbox's proxy serves it.
 pipeline_launch() { # <ws> <product> <lane> <profile|""> <provider|"">
   local ws="$1" product="$2" lane="$3" profile="$4" provider="$5" p m
-  local -a args=(agent start solo --product "$product" --lane "$lane")
+  local -a args=(agent start solo --product "$product" --lane "$lane" --session-backend rex)
   [ -z "$profile" ] || args+=(--profile "$profile")
   if [ -n "$provider" ]; then
     p="${profile:-$(role_profile_for "$ws" orchestrator "$product")}"

@@ -1440,20 +1440,34 @@ fn a_one_time_agent_that_is_gone_fails_at_the_next_tick_without_waiting_for_its_
     assert!(pass(&ws.0, &mut cards, &mut hands, now + 120).is_empty());
 
     // build's agent is gone: failed at the next tick, an hour before its
-    // timeout, to its unmatched, with one card; what is left of it goes
+    // timeout, to its unmatched; what is left of it goes. Its card cannot
+    // be filed just now (a crash between the two is the same): none is
     let why = "no process of it runs on this host any more (its runtime ended, or the box restarted)";
     hands.gone.insert(builder.clone(), why.into());
+    cards.fail_asks = 99;
+    let did = pass(&ws.0, &mut cards, &mut hands, now + 180);
     assert_eq!(
-        pass(&ws.0, &mut cards, &mut hands, now + 180),
+        did[..3],
         [
             format!("build failed: its agent {builder} is gone, and it has not handed over: {why}"),
             format!("build: its round 1 has ended, so its agent {builder} is shut down"),
-            "moved build > park: build failed, and goes to its unmatched".into(),
-            "filed card card-1 for its wait at park".into(),
-            "told widget-orch it is parked with it".into(),
-        ]
+            "moved build > park: build failed, and goes to its unmatched".to_string(),
+        ],
+        "{did:?}"
     );
-    assert!(pass(&ws.0, &mut cards, &mut hands, now + 240).is_empty());
+    let st = run.state().unwrap();
+    assert_eq!(
+        (st.at, st.steps[1].status, st.card.as_deref()),
+        (Position::Park, StepStatus::Failed, None)
+    );
+    assert!(cards.asked.is_empty());
+    // the next pass files it: once, and no pass after files another
+    cards.fail_asks = 0;
+    let did = pass(&ws.0, &mut cards, &mut hands, now + 240);
+    assert_eq!(did[0], "filed card card-1 for its wait at park", "{did:?}");
+    for later in [300, 3600, 36000] {
+        assert!(pass(&ws.0, &mut cards, &mut hands, now + later).is_empty());
+    }
     assert_eq!(cards.asked.len(), 1);
     assert!(
         cards.asked[0].1.happened.contains(&format!(
