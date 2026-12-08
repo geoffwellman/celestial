@@ -626,6 +626,33 @@ test_a_runner_that_dies_without_a_result_fails_its_file_and_the_run_ends() {
   rm -rf "$T"
 }
 
+# The agent host that started a run can be killed under it; every file the
+# run then opens fails, its scratch folder included. A run that cannot write
+# a dead runner's result must stop, not look for that result for ever.
+test_a_run_that_cannot_write_its_results_stops_and_frees_the_lock() {
+  _suite_fixture
+  rm -f "$T/tests/slow.test.sh"
+  # the results folder sits at the top of the run's scratch folder; the test's
+  # parent is `timeout`, and timeout's parent is this file's runner
+  cat > "$T/tests/dies.test.sh" <<'EOF'
+test_loses_the_results_folder_and_its_runner() {
+  local d="$TMPDIR"
+  until [ -d "$d/.results" ] || [ "$d" = / ]; do d="$(dirname "$d")"; done
+  rm -rf "$d/.results"
+  kill -KILL "$(awk '{print $4}' "/proc/$PPID/stat")"; sleep 1
+}
+EOF
+  printf 'test_other_passes() { :; }\n' > "$T/tests/fine.test.sh"
+  local out rc=0
+  out="$(CEL_TEST_JOBS=2 timeout -k 1 30 bash "$T/tests/run.sh" 2>&1)" || rc=$?
+  [ "$rc" -ne 124 ] && [ "$rc" -ne 137 ] || { printf 'the run went on looking for a result it could not write:\n%s\n' "$(printf '%s' "$out" | tail -n 5)"; rm -rf "$T"; return 1; }
+  [ "$rc" -eq 1 ] || { printf 'exit %s:\n%s\n' "$rc" "$out"; rm -rf "$T"; return 1; }
+  assert_contains "$out" "the suite cannot write its results under" || { rm -rf "$T"; return 1; }
+  assert_contains "$out" "the suite lock is freed" || { rm -rf "$T"; return 1; }
+  _await_free "$CEL_SUITE_LOCK" 20 || { echo "the suite lock outlived the run"; rm -rf "$T"; return 1; }
+  rm -rf "$T"
+}
+
 # Checking a file sources it in a child before any test runs. A process that
 # file leaves running at its top level must not keep the runner waiting on
 # that child's output after the child itself is gone.
