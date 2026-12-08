@@ -1,24 +1,30 @@
 # shellcheck shell=bash
-# cel talk - the lead's side of a voice talk (docs/talk.md). The dashboard's
-# Talk screen hands a talk to <product>-lead and keeps its transcript in
-# <ws>/.cel/products/<p>/lead/talks/<date>-<id>.md; the lead answers it here.
-# The answer is kept beside the transcript as <date>-<id>.reply.json, which
-# the Talk screen shows for that talk, and the owner is told by one routine
-# notice (kind talk, grouped per product), never a question.
+# cel talk - the answering side of a voice talk (docs/talk.md). The
+# dashboard's Talk screen hands a talk to the agent the owner chose to talk
+# to - <product>-lead, or core - and keeps its transcript in that agent's
+# folder for the product, <ws>/.cel/products/<p>/<lead|core>/talks/
+# <date>-<id>.md. That agent, and no other, answers it here. The answer is
+# kept beside the transcript as <date>-<id>.reply.json, which the Talk screen
+# shows for that talk, and the owner is told by one routine notice (kind
+# talk, grouped per product), never a question.
 [ -n "${_CEL_TALK:-}" ] && return 0
 _CEL_TALK=1
 . "$CEL_ROOT/lib/backlog.sh"
 
 _talk_usage() {
   cat <<'EOF'
-cel talk - a voice talk with a product's lead (the dashboard's Talk screen)
+cel talk - a voice talk with a product's lead or with core (the dashboard's Talk screen)
 
   cel talk reply <talk-id> (--text T | --file f) [--product p] [--workspace w]
-      the lead's answer to a talk: what it added from the drafts, where they
-      rank, what it left out and why. Kept beside the talk's transcript, shown
-      on the Talk screen for that talk, and told to the owner as one routine
-      notice. The product's lead seat only, as for cel backlog add. A second
-      reply to the same talk replaces the first.
+      the answer to a talk, from the agent the owner talked to. A product's
+      lead says what it added from the drafts, where they rank, what it left
+      out and why; core says what it did with what he asked, what it passed
+      on and to whom, and what it left. Kept beside the talk's transcript,
+      shown on the Talk screen for that talk, and told to the owner as one
+      routine notice. Only the agent the talk was with answers it: the
+      product's lead seat (as for cel backlog add) a talk with the lead, core
+      a talk with core (it names --workspace and --product, as its TALK
+      message does). A second reply to the same talk replaces the first.
 EOF
 }
 
@@ -32,8 +38,26 @@ cmd_talk() {
   esac
 }
 
+# WHO A TALK WAS WITH is the folder its transcript is kept in: the dashboard
+# writes it under the seat of the agent the owner chose (tools/dash/talk.mjs
+# RECIPIENTS), for the product the server found. Only that agent answers.
+_TALK_SEATS='lead core'
+
+# Core's seat: the box's coordinator, as its launch made it. Not a person's
+# own shell, and not another agent - a product's lead or builder included.
+_talk_core_seat() { # <talk id>
+  local role who="this process carries no agent role"
+  role="$(cel_agent_role)"
+  [ -z "$role" ] || who="this process is CEL_ROLE=$role"
+  [ "$role" = core ] || _backlog_fail "cel talk reply: talk $1 was with core, so only core answers it - $who"
+  [ "${CEL_ROLE:-}" = core ] \
+    || _backlog_fail "cel talk reply: this process says CEL_ROLE=${CEL_ROLE:-<unset>} but its launch says CEL_ROLE=core - an agent acts as the one it was launched as; nothing recorded"
+  cel_launch_identity "cel talk reply"
+  _BL_BY=core
+}
+
 _talk_reply() {
-  local id="" text="" file="" given=0 wsname="" product="" wsdir p dir talk out tmp first title
+  local id="" text="" file="" given=0 wsname="" product="" wsdir p dir talk="" seat="" s role out tmp first title
   while [ $# -gt 0 ]; do
     case "$1" in
       --text|--file|--product|--workspace)
@@ -61,18 +85,30 @@ _talk_reply() {
   [ "${#text}" -le 4000 ] || _backlog_fail "cel talk reply: the answer is ${#text} characters - keep it to 4000, plain English for the owner"
   wsdir="$(_backlog_wsdir "$wsname")" || exit 1
   p="$(_backlog_product "$wsdir" "$product")" || exit 1
-  _backlog_seat "$wsdir" "$p" "talk reply"
-  dir="$(_backlog_dir "$wsdir" "$p")/lead/talks"
   # a product no talk has reached yet has no talks folder: find would fail,
   # and under set -e that would end this without a word
-  talk=""
-  [ ! -d "$dir" ] || talk="$(find "$dir" -maxdepth 1 -name "*-$id.md" -print -quit)"
-  [ -n "$talk" ] || _backlog_fail "cel talk reply: $p has no talk $id (its transcript would be in $dir)"
+  for s in $_TALK_SEATS; do
+    dir="$(_backlog_dir "$wsdir" "$p")/$s/talks"
+    [ -d "$dir" ] || continue
+    talk="$(find "$dir" -maxdepth 1 -name "*-$id.md" -print -quit)"
+    [ -z "$talk" ] || { seat="$s"; break; }
+  done
+  role="$(cel_agent_role)"
+  case "$seat" in
+    core) _talk_core_seat "$id" ;;
+    lead)
+      [ "$role" != core ] || _backlog_fail "cel talk reply: talk $id was with $p-lead, so only $p's lead seat answers it - this process is CEL_ROLE=core"
+      _backlog_seat "$wsdir" "$p" "talk reply" ;;
+    # no such talk: said below, and only to a caller who holds a seat
+    *) [ "$role" = core ] || _backlog_seat "$wsdir" "$p" "talk reply" ;;
+  esac
+  [ -n "$talk" ] || _backlog_fail "cel talk reply: $p has no talk $id (its transcript would be in $(_backlog_dir "$wsdir" "$p")/lead/talks, or core/talks for a talk with core)"
+  dir="${talk%/*}"
   out="${talk%.md}.reply.json"
   tmp="$(mktemp "$dir/.reply.XXXXXX")" || _backlog_fail "cel talk reply: cannot write in $dir"
-  jq -n --arg talk "$id" --arg product "$p" --arg ws "$(ws_name "$wsdir")" --arg by "$_BL_BY" \
+  jq -n --arg talk "$id" --arg product "$p" --arg ws "$(ws_name "$wsdir")" --arg to "$seat" --arg by "$_BL_BY" \
     --arg at "$(_backlog_now)" --arg text "$text" \
-    '{talk: $talk, product: $product, ws: $ws, by: $by, at: $at, text: $text}' > "$tmp" \
+    '{talk: $talk, product: $product, ws: $ws, to: $to, by: $by, at: $at, text: $text}' > "$tmp" \
     && chmod 600 "$tmp" && mv -f "$tmp" "$out" || { rm -f "$tmp"; _backlog_fail "cel talk reply: the answer was not kept"; }
   first="$(printf '%s' "$text" | head -1 | cut -c1-120)"
   title="Talk $id ($p): $first"

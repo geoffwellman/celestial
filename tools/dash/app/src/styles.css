@@ -1321,6 +1321,12 @@ td .meta {
   gap: calc(var(--ui-spacing) * 2);
 }
 
+.tk-to {
+  flex-direction: row;
+  align-items: center;
+  gap: calc(var(--ui-spacing) * 2);
+}
+
 .tk-mic {
   min-height: 2.75rem;
   padding-inline: calc(var(--ui-spacing) * 5);

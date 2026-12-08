@@ -1,6 +1,7 @@
-// TALK: the owner talks an idea through with a product's lead by voice
-// (docs/talk.md). The server's half: it grants a session, serves the voice
-// model's tools, counts the spend and hands the talk to <product>-lead.
+// TALK: the owner talks an idea through by voice with a product's lead, or
+// with core (docs/talk.md). The server's half: it grants a session, serves
+// the voice model's tools, counts the spend and hands the talk to the agent
+// it was with (RECIPIENTS).
 //
 // A PROVIDER ADAPTER is what Talk needs of a live voice service; the Talk
 // screen and the lead handoff never see which one runs. One implementation
@@ -98,6 +99,7 @@ const WHERE = "on the dashboard's Decisions screen (/decisions), in Focus Flow o
 const DECIDE_FIRST_LINE = `This one is decide-first (backups, secrets and network rules, new personal data or legal wording), so it is never answered by voice: answer it ${WHERE}.`;
 const TODO_LINE = `This is a to-do, not a choice: mark it task, not for me or done ${WHERE}; a to-do is not answered by voice.`;
 const WORDS_LINE = `This card has no options to pick, and by voice only an option is recorded: answer it in words ${WHERE}.`;
+const NO_ANSWER_LINE = `A talk with core records no answer: he answers it ${WHERE}.`;
 const TEST_LINE = "This is a test talk, not the owner's own: only his own talk on the dashboard answers a decision or sends a note. Nothing was recorded or sent.";
 // the owner's word after the read-back: a yes, and nothing that takes it back
 const YES = /\b(yes|yeah|yep|yup|correct|confirm|confirmed|go ahead|do it|record it|please do|that['’]?s right|that is right|sure)\b/i;
@@ -203,7 +205,112 @@ const systemFor = (ws, product) => [
   `Only ${product} is open to you. If the owner asks about another product, say this talk is about ${product}.`,
 ].join('\n');
 
-export const createTalk = ({ run, CEL, CEL_ROOT, STATE_DIR, workspaces, openPrs, providers, configFile, now = () => Date.now() }) => {
+// ---- CORE'S TOOLS: every one reads, none changes anything. They are given
+// to, and answered for, a talk with core only (RECIPIENTS; tool, below).
+const BOX_ARGS = {
+  workspace: { type: 'string', description: 'The workspace, as list_products names it. Leave it out for the workspace this talk was started from.' },
+  product: { type: 'string', description: 'The product, as list_products names it. Leave it out for the product this talk was started from.' },
+};
+const BOX_FILTER = {
+  workspace: { type: 'string', description: 'Only this workspace, as list_products names it. Leave it out for every workspace.' },
+  product: { type: 'string', description: 'Only this product. Leave it out for every product.' },
+};
+export const CORE_TOOLS = [
+  { name: 'list_products', description: 'Every workspace on this box and the products each builds: name, repos, and whether it has a lead.', parameters: { type: 'object', properties: { workspace: BOX_FILTER.workspace } } },
+  { name: 'list_agents', description: 'The agents running on this box: name, what it runs on, whether it is working, idle or blocked, and its workspace when its record names one.', parameters: { type: 'object', properties: { workspace: BOX_FILTER.workspace } } },
+  { name: 'list_backlog', description: "List one product's backlog items in rank order: id, title, status, rank.", parameters: { type: 'object', properties: { status: { type: 'string', description: 'Only items with this status: proposed, ready, building, built, accepted, rejected, landed or dropped.' }, ...BOX_ARGS } } },
+  { name: 'show_item', description: 'Read one backlog item whole: why, acceptance criteria, status, linked PRs.', parameters: { type: 'object', properties: { id: { type: 'string', description: 'The item id, like b12.' }, ...BOX_ARGS }, required: ['id'] } },
+  { name: 'list_pages', description: "List one product's plan and spec pages by name.", parameters: { type: 'object', properties: { ...BOX_ARGS } } },
+  { name: 'read_page', description: 'Read one plan or spec page by the name list_pages gave.', parameters: { type: 'object', properties: { name: { type: 'string' }, ...BOX_ARGS }, required: ['name'] } },
+  { name: 'list_open_prs', description: "List one product's open pull requests.", parameters: { type: 'object', properties: { ...BOX_ARGS } } },
+  { name: 'in_flight', description: "What is in flight, for every product of every workspace or only the workspace or product you name: each building or built backlog item with its pull requests' state, review and CI, and what waits on the owner.", parameters: { type: 'object', properties: { ...BOX_FILTER } } },
+  { name: 'list_decisions', description: "List the owner's open decision cards in every workspace, or only the workspace or product you name: id, workspace, product, title, whether it is urgent, a to-do, or decide-first. Read one whole with read_decision before you talk about it.", parameters: { type: 'object', properties: { ...BOX_FILTER } } },
+  { name: 'read_decision', description: 'Read one open decision card whole, in plain English: who asks and when, what happened, the choice, each option and what picking it does, the recommendation, what happens if nobody answers, and where he answers it. Read it to the owner as it is. A talk with core records no answer.', parameters: { type: 'object', properties: { id: { type: 'string', description: 'The decision id list_decisions gave.' }, workspace: BOX_FILTER.workspace }, required: ['id'] } },
+  {
+    name: 'draft_request',
+    description: 'Note something the owner wants core to do. It only collects a request for core, which acts on it after the talk with the authority it already has; it does nothing itself.',
+    parameters: {
+      type: 'object',
+      properties: {
+        title: { type: 'string', description: 'What he wants, one line.' },
+        why: { type: 'string', description: 'What he wants done and why, and which workspace and product it is about.' },
+        criteria: { type: 'array', items: { type: 'string' }, description: 'How he would know it is done.' },
+      },
+      required: ['title', 'why'],
+    },
+  },
+];
+
+const systemForCore = (ws, product) => [
+  `You are the voice of core, the one agent that coordinates every product on this box. The owner started this talk from the product "${product}" in the workspace "${ws}", and he may ask about any workspace or product.`,
+  'Speak plain English in short turns. Ask a question when something is unclear.',
+  "You can read every workspace: which products each builds (list_products) and which agents are running (list_agents); any product's backlog (list_backlog, show_item), plan and spec pages (list_pages, read_page) and open pull requests (list_open_prs); what is in flight for one product or for all of them (in_flight); and the owner's open decision cards wherever they are (list_decisions, read_decision). Name the workspace and the product when you ask about one that is not this talk's. Look before you answer about them.",
+  "You only read. You cannot change a backlog, answer a decision card, send anyone a message, land, merge or close a pull request, or start, stop or restart an agent, and you never say you did. A decision card is answered on the dashboard's Decisions screen, in Focus Flow or from his shell: read it to him whole and tell him where.",
+  'When the owner asks for something to be done - the order across products changed, a product agent told something or restarted, a blocker chased - that is a request for core, not something you do yourself: capture it with draft_request, in his words - a title, what he wants and for which product, and how he would know it is done. Ask what you need to fill those in.',
+  'When the talk ends, the transcript and the requests go to core, which acts on them with the authority it already has - it coordinates and directs product agents, and never builds or lands - and replies to the owner.',
+].join('\n');
+
+// ---- TALK TO (docs/talk.md, "Talk to"): the agent a talk is with. The page
+// names one at the grant; the server looks it up in THIS table, by its own
+// key, and everything after comes from the table and the product the server
+// found in the workspace's own file - never from a name the page or the
+// model sends:
+//   name     - what the owner knows it as
+//   mailbox  - who the talk is handed to
+//   seat     - the folder under .cel/products/<p>/ its talks are kept in,
+//              which is how `cel talk reply` knows whose a talk is (lib/talk.sh)
+//   open     - whether this product has that agent; closed says why not
+//              (core is one agent for the whole box: every product has it)
+//   box      - its tools read every workspace (core), not one product
+//   system, tools, names - what the voice session is locked to, and the
+//              only tools a talk with it is answered
+//   drafts   - what it calls the things the voice collects
+//   head     - the hand-off message's first lines
+// A new choice (a product's orchestrator) is one more row here and one more
+// seat in lib/talk.sh.
+const count = (n, word) => `${n} ${word}${n === 1 ? '' : 's'}`;
+const namesOf = (tools) => new Set(tools.map((t) => t.name));
+export const RECIPIENTS = {
+  lead: {
+    name: (product) => `${product}-lead`,
+    mailbox: (product) => `${product}-lead`,
+    seat: 'lead',
+    open: (p) => p.lead === true,
+    closed: (p) => `${p.name} has no lead to hand a talk to: set lead: true on it in workspace.yaml and start it (cel agent start lead --product ${p.name}).`,
+    box: false,
+    system: systemFor,
+    tools: TOOLS,
+    names: namesOf(TOOLS),
+    drafts: 'Drafts',
+    head: (s, mins, tail) => [
+      `TALK ${s.id}: the owner talked ${s.product} through by voice (about ${mins} min, ${count(s.drafts.length, 'draft')}).${tail}`,
+      `Turn the drafts into proposed items, rank them, and answer the owner in plain English with what you added, where it ranks and what you left out: cel talk reply ${s.id} --file <answer.md>. It shows on his Talk screen beside this talk.`,
+    ],
+  },
+  core: {
+    name: () => 'core',
+    mailbox: () => 'root',
+    seat: 'core',
+    open: () => true,
+    box: true,
+    system: systemForCore,
+    tools: CORE_TOOLS,
+    names: namesOf(CORE_TOOLS),
+    drafts: 'Requests',
+    head: (s, mins, tail) => [
+      `TALK ${s.id}: the owner talked to core by voice, from ${s.product} in ${s.ws} (about ${mins} min, ${count(s.drafts.length, 'request')}).${tail}`,
+      `Act on what he asked with the authority you already have - a talk gives you no more - and answer him in plain English with what you did, what you passed on and to whom, and what you left and why: cel talk reply ${s.id} --workspace ${s.ws} --product ${s.product} --file <answer.md>. It shows on his Talk screen beside this talk.`,
+    ],
+  },
+};
+// who a talk is with, as its session says; one from before the choice was
+// the lead's. Own keys only: `to` is a string that came from a request.
+const toOf = (s) => (typeof s.to === 'string' && Object.hasOwn(RECIPIENTS, s.to) ? s.to : 'lead');
+const openTo = (p) => Object.keys(RECIPIENTS).filter((k) => RECIPIENTS[k].open(p));
+export const toolsFor = (to) => (typeof to === 'string' && Object.hasOwn(RECIPIENTS, to) ? RECIPIENTS[to].tools : []);
+const named = (v) => v !== undefined && v !== null && v !== '';
+
+export const createTalk = ({ run, CEL, CEL_ROOT, STATE_DIR, workspaces, openPrs, agents, providers, configFile, now = () => Date.now() }) => {
   const DIR = join(STATE_DIR, 'talk');
   const SESSIONS = join(DIR, 'sessions');
   const SPEND = join(DIR, 'spend.jsonl');
@@ -411,11 +518,12 @@ export const createTalk = ({ run, CEL, CEL_ROOT, STATE_DIR, workspaces, openPrs,
   // A card whole, and as one plain-English read: who asks and when, what
   // happened, the choice, each option and what picking it does, the
   // recommendation, what happens if nobody answers, and how it is answered.
-  const cardOf = (d) => {
+  // `voice`: whether this talk can record an answer (the lead's); core's cannot
+  const cardOf = (d, voice = true) => {
     const options = optionsOf(d);
     const rec = options.find((o) => o.recommended) || null;
     const happened = String(d.happened || d.context || '');
-    const bar = voiceBar(d);
+    const bar = voice ? voiceBar(d) : NO_ANSWER_LINE;
     const asker = String(d.asker || 'an agent');
     const prs = (Array.isArray(d.prs) ? d.prs : []).map((p) => String((p && p.ref) || '')).filter(Boolean);
     const read = [
@@ -480,13 +588,29 @@ export const createTalk = ({ run, CEL, CEL_ROOT, STATE_DIR, workspaces, openPrs,
     return null;
   };
 
-  // One tool call, for the session's product only. `heard` is what the page
-  // sent with it: {lines, count} (TAIL_LINES).
-  const tool = async (s, name, args, heard = { lines: [], count: 0 }) => {
-    const a = args && typeof args === 'object' && !Array.isArray(args) ? args : {};
-    if (a.product !== undefined && a.product !== null && String(a.product) !== s.product) {
-      return { error: `This talk is about ${s.product}; ${String(a.product).slice(0, 80)} is not open to it. Start a talk for that product from its own Talk screen.` };
-    }
+  // What the owner wants, collected on the talk for the agent it is with:
+  // onto the talk as it is on disk, under its lock, so two calls at once both
+  // keep theirs and a talk that has ended takes none. Nothing else is written.
+  const keepDraft = (talk, a, note, missing) => {
+    const title = String(a.title || '').trim().slice(0, 200);
+    const why = String(a.why || '').trim().slice(0, 4000);
+    if (!title || !why) return { error: missing };
+    const criteria = (Array.isArray(a.criteria) ? a.criteria : []).map((c) => String(c).trim().slice(0, 500)).filter(Boolean).slice(0, 20);
+    return update(talk.id, (x) => {
+      if (!x || x.ended || expired(x)) return { error: 'This talk has ended, so the draft was not kept.' };
+      if (x.drafts.length >= 50) return { error: 'This talk already holds 50 drafts.' };
+      x.drafts.push({ title, why, criteria, at: iso(now()) });
+      x.seen = iso(now());
+      save(x);
+      talk.drafts = x.drafts;
+      return { drafted: x.drafts.length, note };
+    });
+  };
+
+  // One tool call about ONE product: `s` is the talk, with the workspace,
+  // product and repos the call is about (tool, below, decides those).
+  // `heard` is what the page sent with it: {lines, count} (TAIL_LINES).
+  const productTool = async (s, name, a, heard) => {
     switch (name) {
       case 'list_backlog': {
         const items = await backlog(s, ['list', ...(typeof a.status === 'string' && /^[a-z,]{1,80}$/.test(a.status) ? ['--status', a.status] : [])]);
@@ -515,23 +639,8 @@ export const createTalk = ({ run, CEL, CEL_ROOT, STATE_DIR, workspaces, openPrs,
         const repos = new Set(s.repos);
         return { product: s.product, prs: rows.filter((r) => repos.has(r.repo)).map((r) => ({ repo: r.repo, number: r.number, title: r.title, url: r.url, review: r.reviewDecision || 'none', draft: !!r.isDraft })) };
       }
-      case 'draft_item': {
-        const title = String(a.title || '').trim().slice(0, 200);
-        const why = String(a.why || '').trim().slice(0, 4000);
-        if (!title || !why) return { error: 'A draft needs a title and why it matters.' };
-        const criteria = (Array.isArray(a.criteria) ? a.criteria : []).map((c) => String(c).trim().slice(0, 500)).filter(Boolean).slice(0, 20);
-        // onto the talk as it is on disk, under its lock: two calls at once
-        // both keep their draft, and a talk that has ended takes none
-        return update(s.id, (x) => {
-          if (!x || x.ended || expired(x)) return { error: 'This talk has ended, so the draft was not kept.' };
-          if (x.drafts.length >= 50) return { error: 'This talk already holds 50 drafts.' };
-          x.drafts.push({ title, why, criteria, at: iso(now()) });
-          x.seen = iso(now());
-          save(x);
-          s.drafts = x.drafts;
-          return { drafted: x.drafts.length, note: 'Kept as a draft for the lead. Nothing was added to the backlog; the lead decides after the talk.' };
-        });
-      }
+      case 'draft_item':
+        return keepDraft(s, a, 'Kept as a draft for the lead. Nothing was added to the backlog; the lead decides after the talk.', 'A draft needs a title and why it matters.');
       case 'list_decisions': {
         const cards = await cardsOf(s);
         if (!cards) return { error: "Couldn't read the decisions just now." };
@@ -698,16 +807,127 @@ export const createTalk = ({ run, CEL, CEL_ROOT, STATE_DIR, workspaces, openPrs,
     }
   };
 
-  // The lead's answer, kept by `cel talk reply` beside the talk's transcript.
+  // The product one of core's per-product reads is about: the one the call
+  // names (in the workspace it names, else this talk's), else this talk's
+  // own - always one the server finds in that workspace's own file.
+  const scopeOf = async (talk, a) => {
+    const ws = named(a.workspace) ? String(a.workspace) : talk.ws;
+    const name = named(a.product) ? String(a.product) : ws === talk.ws ? talk.product : '';
+    if (!name) return { error: `Name the product in ${ws.slice(0, 80)} you mean; list_products gives them.` };
+    const found = PRODUCT.test(name) ? await productOf(ws, name) : null;
+    if (!found) return { error: `There is no product ${name.slice(0, 80)} in ${ws.slice(0, 80)}; list_products names every workspace and its products.` };
+    return { ws: found.w.name, product: found.p.name, repos: found.p.repos };
+  };
+
+  // CORE'S READS OF THE WHOLE BOX, for a talk with core only (tool, below,
+  // reaches this for no other). `workspace` and `product` narrow them; a
+  // workspace this box does not have is an error. Returns undefined for a
+  // call about one product, which productTool answers.
+  const boxTool = async (talk, name, a) => {
+    const all = workspaces();
+    const wss = named(a.workspace) ? all.filter((w) => w.name === String(a.workspace)) : all;
+    if (!wss.length) return { error: `There is no workspace ${String(a.workspace).slice(0, 80)} on this box; list_products names them.` };
+    switch (name) {
+      case 'list_products': {
+        const out = [];
+        for (const w of wss) out.push({ workspace: w.name, products: (await products(w)).map((p) => ({ name: p.name, repos: p.repos, lead: p.lead })) });
+        return { workspaces: out };
+      }
+      case 'list_agents': {
+        const rows = agents ? await agents() : null;
+        if (!Array.isArray(rows)) return { error: "Couldn't read the agents just now." };
+        // an agent's workspace: the one its record names, else the one it stands in
+        const wsName = (x) => {
+          const cwd = String(x.cwd || '');
+          const w = all.find((v) => v.wsdir && (x.workspace === v.wsdir || cwd === v.wsdir || cwd.startsWith(`${v.wsdir}/`)));
+          return w ? w.name : null;
+        };
+        const list = rows.filter((x) => x && typeof x === 'object').map((x) => ({ name: String(x.name || ''), runs_on: x.runtime || null, status: String(x.status || 'unknown'), workspace: wsName(x) }));
+        return { agents: named(a.workspace) ? list.filter((x) => x.workspace === String(a.workspace)) : list };
+      }
+      case 'list_decisions':
+      case 'read_decision': {
+        const cards = [];
+        for (const w of wss) {
+          const got = await decisionsIn({ ws: w.name });
+          if (!got) return { error: `Couldn't read ${w.name}'s decisions just now.` };
+          for (const d of got.list) if (d.routine !== true && !routedAway(d)) cards.push({ d, workspace: w.name, product: decisionProduct(d, got.ps) });
+        }
+        if (name === 'list_decisions') {
+          const mine = named(a.product) ? cards.filter((c) => c.product === String(a.product)) : cards;
+          return {
+            decisions: mine.map((c) => { const v = cardOf(c.d, false); return { id: v.id, workspace: c.workspace, product: c.product, title: v.title, kind: v.kind, urgent: v.urgent, decide_first: v.decide_first }; }),
+            note: mine.length ? 'Read one whole with read_decision before you talk about it.' : 'Nothing there waits on him.',
+          };
+        }
+        const id = String(a.id || '');
+        if (!DECISION.test(id)) return { error: 'A decision id is the long number list_decisions gives.' };
+        const c = cards.find((x) => String(x.d.id) === id);
+        if (!c) return { error: `There is no open decision ${id}; list_decisions gives the open ones.` };
+        return { workspace: c.workspace, product: c.product, ...cardOf(c.d, false) };
+      }
+      case 'in_flight': {
+        if (named(a.product)) return undefined;
+        const out = [];
+        for (const w of wss) {
+          for (const p of await products(w)) {
+            const got = await productTool({ ...talk, ws: w.name, product: p.name, repos: p.repos }, 'in_flight', {});
+            out.push({ workspace: w.name, product: p.name, ...got });
+          }
+        }
+        const quiet = (x) => !x.error && !x.items.length && Array.isArray(x.waits_on_owner) && !x.waits_on_owner.length;
+        const still = out.filter(quiet);
+        const read = [
+          ...out.filter((x) => !quiet(x)).map((x) => `${x.product} (${x.workspace}):\n${x.error || x.read}`),
+          ...(still.length ? [`Nothing is in flight or waiting in: ${still.map((x) => `${x.product} (${x.workspace})`).join(', ')}.`] : []),
+        ].join('\n');
+        return { products: out, read: read || 'No workspace here builds a product yet.' };
+      }
+      case 'draft_request':
+        return keepDraft(talk, a, 'Kept as a request for core. Nothing was done; core decides what to do with it after the talk.', 'A request needs a title and what he wants.');
+      default:
+        return undefined;
+    }
+  };
+
+  // ONE TOOL CALL, answered for the agent the talk is with and no other: a
+  // tool that agent's voice was not given does not exist for this talk, so
+  // core's reach is never open to a lead's talk, whatever the call names. A
+  // lead's talk reads its own product only; a talk with core reads the
+  // product the call names, found in its workspace's own file.
+  const tool = async (talk, name, args, heard = { lines: [], count: 0 }) => {
+    const a = args && typeof args === 'object' && !Array.isArray(args) ? args : {};
+    const r = RECIPIENTS[toOf(talk)];
+    if (!r.names.has(name)) return { error: `There is no tool called ${String(name).slice(0, 80)}.` };
+    if (!r.box) {
+      if (a.workspace !== undefined && a.workspace !== null && String(a.workspace) !== talk.ws) {
+        return { error: `This talk is about ${talk.product} in ${talk.ws}; ${String(a.workspace).slice(0, 80)} is not open to it.` };
+      }
+      if (a.product !== undefined && a.product !== null && String(a.product) !== talk.product) {
+        return { error: `This talk is about ${talk.product}; ${String(a.product).slice(0, 80)} is not open to it. Start a talk for that product from its own Talk screen.` };
+      }
+      return productTool(talk, name, a, heard);
+    }
+    const wide = await boxTool(talk, name, a);
+    if (wide !== undefined) return wide;
+    const scope = await scopeOf(talk, a);
+    if (scope.error) return scope;
+    const out = await productTool({ ...talk, ...scope }, name, a, heard);
+    return out && !out.error ? { workspace: scope.ws, ...out } : out;
+  };
+
+  // The answer `cel talk reply` kept beside the talk's transcript: this
+  // talk's, from the seat of the agent it was with.
   const replyOf = (s) => {
     if (!s.file) return null;
     try {
       const r = JSON.parse(readFileSync(s.file.replace(/\.md$/, '.reply.json'), 'utf8'));
-      if (r.talk !== s.id || r.product !== s.product || typeof r.text !== 'string') return null;
+      if (r.talk !== s.id || r.product !== s.product || typeof r.text !== 'string' || (r.to || 'lead') !== toOf(s)) return null;
       return { text: r.text, at: r.at || null, by: r.by || null };
     } catch { return null; }
   };
   const view = async (s) => ({
+    to: toOf(s),
     id: s.id, ws: s.ws, product: s.product, at: s.at, ended: s.ended || null, unended: !!s.unended, minutes: s.minutes,
     test: s.who !== 'owner', drafts: s.drafts, sent: s.sent || null, file: s.file || null, reply: replyOf(s),
   });
@@ -736,15 +956,18 @@ export const createTalk = ({ run, CEL, CEL_ROOT, STATE_DIR, workspaces, openPrs,
     return 'owner';
   };
 
-  // ---- the handoff: the transcript kept in the lead's folder and ONE
-  // message to <product>-lead with the transcript and every draft. A test
-  // talk's transcript is kept under the dashboard's own state, labelled as a
-  // test, and nothing is sent.
+  // ---- the handoff: the transcript kept in the folder of the agent the talk
+  // was with (its seat, for the talk's product) and ONE message to that
+  // agent's mailbox with the transcript and everything the voice collected.
+  // Both come from RECIPIENTS and the talk's own product. A test talk's
+  // transcript is kept under the dashboard's own state, labelled as a test,
+  // and nothing is sent.
   const say = (s, who) => (who === 'owner' ? (s.who === 'owner' ? 'Owner' : 'Test') : 'Voice');
   const handoff = async (s, lines) => {
     const day = new Date(s.at).toISOString().slice(0, 10);
     const test = s.who !== 'owner';
-    const dir = test ? join(DIR, 'tests') : join(wsOf(s.ws).wsdir, '.cel', 'products', s.product, 'lead', 'talks');
+    const r = RECIPIENTS[toOf(s)];
+    const dir = test ? join(DIR, 'tests') : join(wsOf(s.ws).wsdir, '.cel', 'products', s.product, r.seat, 'talks');
     ensureDir(dir);
     const file = join(dir, `${day}-${s.id}.md`);
     // a talk nobody ended is counted to its settled minutes (sweep)
@@ -760,20 +983,19 @@ export const createTalk = ({ run, CEL, CEL_ROOT, STATE_DIR, workspaces, openPrs,
     const transcript = lines.length ? lines.map((l) => `${say(s, l.who)}: ${l.text}`).join('\n') : '(nothing was transcribed)';
     writeFileSync(file, [
       `# ${test ? 'TEST talk' : 'Talk'} ${s.id}: ${s.product}`, '',
-      `Workspace ${s.ws}, ${new Date(s.at).toISOString()}, about ${mins} min, voice ${s.provider}, started by ${test ? 'a test, not the owner' : 'the owner on the dashboard'}.`, '',
+      `Workspace ${s.ws}, ${new Date(s.at).toISOString()}, about ${mins} min, voice ${s.provider}, with ${r.name(s.product)}, started by ${test ? 'a test, not the owner' : 'the owner on the dashboard'}.`, '',
       ...(unended ? [unended, ''] : []),
-      '## Drafts', '', draftText, '',
+      `## ${r.drafts}`, '', draftText, '',
       '## Transcript', '', transcript, '',
     ].join('\n'), { mode: 0o600 });
     if (test) return { file, sent: null };
     const head = [
-      `TALK ${s.id}: the owner talked ${s.product} through by voice (about ${mins} min, ${s.drafts.length} draft${s.drafts.length === 1 ? '' : 's'}).${unended ? ` ${unended}` : ''}`,
-      `Turn the drafts into proposed items, rank them, and answer the owner in plain English with what you added, where it ranks and what you left out: cel talk reply ${s.id} --file <answer.md>. It shows on his Talk screen beside this talk.`,
-      '', 'Drafts:', draftText, '',
+      ...r.head(s, mins, unended ? ` ${unended}` : ''),
+      '', `${r.drafts}:`, draftText, '',
       `Transcript (kept at ${file}):`,
     ].join('\n');
     const body = transcript.length > MAIL_TRANSCRIPT_MAX ? `${transcript.slice(0, MAIL_TRANSCRIPT_MAX)}\n[... cut here; the whole transcript is in the file above]` : transcript;
-    const to = await alias(`${s.product}-lead`);
+    const to = await alias(r.mailbox(s.product));
     const sent = await run(CEL(), ['inbox', 'send', to, `${head}\n${body}`, '--from', 'talk', '--workspace', s.ws, '--kind', 'owner'], 15000);
     return { file, sent: sent === null ? null : String(sent).trim() || 'sent' };
   };
@@ -856,7 +1078,7 @@ export const createTalk = ({ run, CEL, CEL_ROOT, STATE_DIR, workspaces, openPrs,
       for (const w of workspaces()) {
         if (want !== 'all' && w.name !== want) continue;
         for (const p of await products(w)) {
-          list.push({ ws: w.name, name: p.name, lead: p.lead, talks: await Promise.all(recent(w.name, p.name).map(view)) });
+          list.push({ ws: w.name, name: p.name, lead: p.lead, to: openTo(p), talks: await Promise.all(recent(w.name, p.name).map(view)) });
         }
       }
       json(res, 200, { at: new Date(now()).toISOString(), ...(await statusOf(c)), products: list });
@@ -876,29 +1098,34 @@ export const createTalk = ({ run, CEL, CEL_ROOT, STATE_DIR, workspaces, openPrs,
       if (!b) { refuse(res, 400, 'invalid request body'); return true; }
       const found = PRODUCT.test(String(b.product || '')) ? await productOf(String(b.ws || ''), String(b.product)) : null;
       if (!found) { refuse(res, 404, `There is no product ${String(b.product || '').slice(0, 64)} in ${String(b.ws || '').slice(0, 64)}.`); return true; }
-      if (!found.p.lead) { refuse(res, 409, `${found.p.name} has no lead to hand a talk to: set lead: true on it in workspace.yaml and start it (cel agent start lead --product ${found.p.name}).`); return true; }
+      // who the talk is with: one of this product's choices, by the server's
+      // own table (RECIPIENTS) - a string, and one of its own keys
+      const to = b.to === undefined || b.to === null ? 'lead' : b.to;
+      if (typeof to !== 'string' || !Object.hasOwn(RECIPIENTS, to)) { refuse(res, 400, `A talk is with a product's lead or with core; ${String(JSON.stringify(to)).slice(0, 60)} is neither.`); return true; }
+      const r = RECIPIENTS[to];
+      if (!r.open(found.p)) { refuse(res, 409, r.closed(found.p)); return true; }
       if (!p.configured()) { refuse(res, 503, p.missingLine); return true; }
       await sweep();
       const need = c.minutes * c.rate;
       const id = randomBytes(4).toString('hex');
-      const s = { id, ws: found.w.name, product: found.p.name, repos: found.p.repos, provider: p.name, who: whoStarted(req, b), at: iso(now()), minutes: c.minutes, usd: need, expires: iso(now() + c.minutes * 60000), startBy: iso(now() + p.startMs), drafts: [] };
+      const s = { id, ws: found.w.name, product: found.p.name, repos: found.p.repos, to, provider: p.name, who: whoStarted(req, b), at: iso(now()), minutes: c.minutes, usd: need, expires: iso(now() + c.minutes * 60000), startBy: iso(now() + p.startMs), drafts: [] };
       // the talk is counted BEFORE the provider is asked, under the ledger's
       // lock, and refunded if no session comes of it
-      const over = reserve(c, need, { kind: 'grant', session: id, ws: s.ws, product: s.product, provider: p.name, minutes: c.minutes });
+      const over = reserve(c, need, { kind: 'grant', session: id, ws: s.ws, product: s.product, to, provider: p.name, minutes: c.minutes });
       if (over) { refuse(res, 402, over); return true; }
       save(s);
       let g;
       try {
-        g = await p.grant({ model: c.model, voice: c.voice, system: systemFor(found.w.name, found.p.name), tools: TOOLS }, c.minutes);
+        g = await p.grant({ model: c.model, voice: c.voice, system: r.system(found.w.name, found.p.name), tools: r.tools }, c.minutes);
       } catch (e) {
-        record({ kind: 'refund', session: id, ws: s.ws, product: s.product, provider: p.name, minutes: 0, usd: -need });
+        record({ kind: 'refund', session: id, ws: s.ws, product: s.product, to, provider: p.name, minutes: 0, usd: -need });
         rmSync(sessionFile(id), { force: true });
         refuse(res, e.code || 502, e.message || 'The talk could not start. Try again.');
         return true;
       }
       // the session can be opened from now until its start window closes
       update(id, (x) => { if (x) { x.expires = g.expiresAt; x.startBy = iso(now() + p.startMs); save(x); } });
-      json(res, 200, { session: id, test: s.who !== 'owner', provider: p.name, label: p.label, minutes: c.minutes, expires_at: g.expiresAt, connect: g.connect, budget: budget(c) });
+      json(res, 200, { session: id, to, test: s.who !== 'owner', provider: p.name, label: p.label, minutes: c.minutes, expires_at: g.expiresAt, connect: g.connect, budget: budget(c) });
       return true;
     }
     if (name === 'tool') {

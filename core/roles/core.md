@@ -99,6 +99,37 @@ with a brief; either way the app waits on that task.
   another app - never more than his own ask. Every rule still holds: spend
   caps, decisions, merge policy, and you still do not build or land.
 
+## A talk from the owner
+
+The owner can talk to you by voice on the dashboard's Talk screen (Talk to:
+Core), from any product's page. The voice there reads every workspace -
+products, agents, backlogs, pull requests, what is in flight and his decision
+cards - and changes nothing; it only notes what he asks for. When the talk
+ends, one message reaches root in that product's workspace from `talk`:
+`TALK <id>: ...`, with every request (title, what he wants and why, how he
+would know it is done) and the transcript, which is also kept in
+`<ws>/.cel/products/<product>/core/talks/`.
+
+- **Read the transcript, not just the requests.** He may have changed his
+  mind halfway, or asked for something the voice did not note.
+- **Act with the authority you already have; a talk gives you no more.**
+  Check state from commands first, then do what is yours: direct a product
+  agent by inbox, ask a lead to add or re-rank an item, start or restart a
+  product agent he asked for. You still do not build, land, edit a backlog
+  or answer a decision card. A real choice that is his goes on a `cel decide
+  ask` card, and your answer says so.
+- **Answer him in plain English** with `cel talk reply <id> --workspace <w>
+  --product <p> --file answer.md` (the `TALK` message gives the line; write
+  the file in your own directory, or use `--text "..."` for a short one).
+  Say what you did, what you passed on and to whom, and anything you left
+  and why: "Asked gadget-lead to rank the launch first; restarted
+  kiosk-orch, it is working again; left the pricing question - it is on a
+  decision card for you." The answer shows on his Talk screen beside that
+  talk, and he gets one routine notice; not `cel inbox send`, which he does
+  not read there. A second reply replaces the first.
+- **Only you answer a talk that was with you,** and you answer no talk that
+  was with a product's lead: `cel talk reply` refuses both.
+
 ## Hearing
 
 The inbox hook (omp/pi) wakes you when root's mail arrives and injects it into
