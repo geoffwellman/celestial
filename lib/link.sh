@@ -222,12 +222,13 @@ link_claude_prefs() {
 # or one without the script, it is skipped with a warning and any existing
 # entry is left alone. Every other key and hook in ~/.claude/settings.json
 # stays as it is, in its order; only a hook of exactly the shape this writes
-# - our matcher (or the one before it), command `bash <path>/tools/hooks/
+# - our matcher (or one before it), command `bash <path>/tools/hooks/
 # orchestrator-guard.sh` and nothing else - naming another path is replaced,
 # and a file that already carries the entry is not written. The matcher is
-# the native shell, edit and write tools plus REA's MCP tools
+# the native shell, read, search, edit and write tools (Bash, Read, Grep,
+# Glob, Edit, Write, MultiEdit, NotebookEdit) plus REA's MCP tools
 # (mcp__rea__<tool>), whose calls that run a program the guard judges as a
-# shell line. Codex has no hook API, so it has no guard. `cel update` runs
+# shell line. Codex has no guard (docs/runtimes.md). `cel update` runs
 # this on every update, --skip-agents included (_update_safety_settings).
 link_claude_guard() {
   local settings="$HOME/.claude/settings.json" guard_command groot merged
@@ -239,11 +240,11 @@ link_claude_guard() {
   mkdir -p "$HOME/.claude"
   [ -f "$settings" ] || echo '{}' > "$settings"
   merged="$(jq --arg guard_command "$guard_command" '
-      {matcher: "^(Bash|Edit|Write|MultiEdit|NotebookEdit|mcp__rea__.*)$",
+      {matcher: "^(Bash|Read|Grep|Glob|Edit|Write|MultiEdit|NotebookEdit|mcp__rea__.*)$",
        hooks: [{type: "command", command: $guard_command, timeout: 10}]} as $guard
-      | [$guard.matcher, "Bash|Edit|Write|MultiEdit|NotebookEdit"] as $ours
+      | [$guard.matcher, "^(Bash|Edit|Write|MultiEdit|NotebookEdit|mcp__rea__.*)$", "Bash|Edit|Write|MultiEdit|NotebookEdit"] as $ours
       # A stale hook is one of exactly our shape in an entry with our matcher
-      # (or the one before it); it is dropped from its entry and an entry
+      # (or one before it); it is dropped from its entry and an entry
       # left empty goes. ONE-TIME REORDER: when a stale guard shared an entry
       # with a user hook, that user hook keeps its entry and place, and the
       # new guard entry is appended at the end - after that, a re-run moves

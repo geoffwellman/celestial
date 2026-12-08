@@ -3243,11 +3243,37 @@ _guard_orch_command() { # <command> <its verb> <1: a git write is a product writ
   return 0
 }
 
+# A TOOL'S PATH IS JUDGED AS EVERY SPELLING THE TOOL MAY TAKE IT FOR. pi
+# reads `@path` as `path` and a file URL as the path it names, decoded
+# (resolveToCwd in its tools/path-utils.js); claude and the rest read the same
+# text as a plain name. So the text as given, without its `@`, and a file
+# URL's path are each judged, and the call is refused when any one is.
+_guard_tool_path() { # <path as a tool call gives it> -> _GTP: each path it may name
+  local p u
+  _GTP=("$1")
+  [[ "$1" != @?* ]] || _GTP+=("${1#@}")
+  for p in "${_GTP[@]}"; do
+    case "$p" in file://*) ;; *) continue ;; esac
+    u="${p#file://}"; u="${u#localhost}"
+    printf -v u '%b' "${u//%/\\x}"
+    _GTP+=("$u")
+  done
+}
+
 # For the native edit tools (Edit/Write/MultiEdit/NotebookEdit), which never
 # pass through a shell: a path under any workspace's repos/ is a repository
 # write. Everything else - specs and notes under <ws>/.cel/, the workspace
 # file, scratch - is the orchestrator's to write. The forge token is nobody's.
 guard_classify_path() { # <role> <file_path>
+  local p v
+  _guard_tool_path "$2"
+  for p in "${_GTP[@]:1}"; do
+    v="$(_guard_classify_write "$1" "$p")"
+    [ "$v" = allow ] || { printf '%s' "$v"; return 0; }
+  done
+  _guard_classify_write "$1" "$2"
+}
+_guard_classify_write() { # <role> <file_path>, one spelling
   local role="$1" path="$2"
   if _guard_names_forge_token "$path"; then printf '%s' "$_GUARD_TOKEN_DENY"; return 0; fi
   if _guard_path_reaches_launch "$path"; then printf '%s' "$_GUARD_LAUNCH_TOKEN_DENY"; return 0; fi
@@ -3283,14 +3309,208 @@ guard_classify_path() { # <role> <file_path>
 # bridge's folder, core's A2A state, the pipeline's step keys and another
 # process's environ or cmdline.
 guard_classify_read() { # <role> <file_path>
-  if _guard_names_forge_token "$2"; then printf '%s' "$_GUARD_TOKEN_DENY"; return 0; fi
-  if _guard_path_reaches_launch "$2"; then printf '%s' "$_GUARD_LAUNCH_TOKEN_DENY"; return 0; fi
-  if _guard_path_reaches _guard_sandbox_key_path "$2"; then printf '%s' "$_GUARD_SANDBOX_DENY"; return 0; fi
-  if _guard_path_reaches _guard_bridge_path "$2"; then printf '%s' "$_GUARD_BRIDGE_DENY"; return 0; fi
-  if _guard_path_reaches _guard_a2a_path "$2"; then printf '%s' "$_GUARD_A2A_DENY"; return 0; fi
-  if _guard_path_reaches _guard_step_keys_path "$2"; then printf '%s' "$_GUARD_STEP_KEYS_DENY"; return 0; fi
-  if _guard_proc_env_path "$2"; then printf '%s' "$_GUARD_PROC_ENV_DENY"; return 0; fi
+  local p
+  _guard_tool_path "$2"
+  for p in "${_GTP[@]}"; do
+    if _guard_read_refusal "$p"; then printf '%s' "$_GRR"; return 0; fi
+  done
   printf allow
+}
+_guard_read_refusal() { # <file_path>, one spelling -> 0 and _GRR, the refusal, when it may not be read
+  _GRR=""
+  if _guard_names_forge_token "$1"; then _GRR="$_GUARD_TOKEN_DENY"
+  elif _guard_path_reaches_launch "$1"; then _GRR="$_GUARD_LAUNCH_TOKEN_DENY"
+  elif _guard_path_reaches _guard_sandbox_key_path "$1"; then _GRR="$_GUARD_SANDBOX_DENY"
+  elif _guard_path_reaches _guard_bridge_path "$1"; then _GRR="$_GUARD_BRIDGE_DENY"
+  elif _guard_path_reaches _guard_a2a_path "$1"; then _GRR="$_GUARD_A2A_DENY"
+  elif _guard_path_reaches _guard_step_keys_path "$1"; then _GRR="$_GUARD_STEP_KEYS_DENY"
+  elif _guard_proc_env_path "$1"; then _GRR="$_GUARD_PROC_ENV_DENY"
+  fi
+  [ -n "$_GRR" ]
+}
+
+# A RUNTIME'S OWN SEARCH AND LIST TOOLS ARE JUDGED BY THE READ TOOL'S RULES.
+# Claude's Grep and Glob; omp's grep, glob, find, ast_grep and ast_edit; pi's
+# grep, find and ls; OpenCode's grep and glob; agy's grep_search,
+# find_by_name and list_dir: each walks a folder and reads, or lists, what is
+# under it. Every guard adapter turns such a call into its roots, the
+# patterns that narrow them, whether it reads the files it finds or only
+# their names, and how deep it walks (docs/runtimes.md has each tool's
+# arguments), and asks this one function, which answers with the read tool's
+# own reason. A search is wider than a read, so it is refused:
+#   - when a root - or, for a root that is a glob (`.../cel/*/token`), the
+#     folder it starts from, or the glob spelt out - is one the read tool
+#     may not read: a store, or a path in one (_guard_read_refusal);
+#   - when a root is a folder ABOVE a store the read tool protects as a
+#     folder - the forge token's, the sandbox key files', the decide
+#     bridge's, core's A2A state, the step keys - or above a process's
+#     environ or cmdline, so the walk would enter it: the cel data folder,
+#     ~/.local/share, ~, /, ~/.config/cel, ~/.config, /proc. Such a root
+#     stays open only where the call provably keeps out of every store: it
+#     lists one folder (ls, list_dir; a find_by_name MaxDepth that stops
+#     above the store), or each of its patterns is anchored at the root
+#     with a part the store's path does not match (`logs/**`, `inbox/*.jsonl`
+#     from the cel data folder). A pattern with no `/` matches a name at any
+#     depth, so it keeps nothing out, and neither does `**`, a `!` exclusion
+#     or no pattern at all. A pattern ending in a folder above the store
+#     keeps nothing out either: that folder may be searched whole;
+#   - when a pattern reaches a store from any root: an absolute one, or one
+#     whose `..` climbs out of its root, is judged as a root of its own.
+# A tool that lists only names reaches a store folder by listing what is in
+# it (the read tool refuses that listing too), and never reaches a single
+# file such as /proc/<pid>/environ, whose name is no secret. Paths are taken
+# as the tools take them: a relative one and a missing one against the
+# pane's folder, `~`, `@path` and a file URL (_guard_tool_path), an omp
+# line-range or `:raw` selector dropped, `{a,b}` spread out (`{}` and
+# `{1..3}` match anything), `.` and `..` folded, symlinks followed - the
+# root's own, and the stores', as the read rule follows them. A relative
+# root whose first part is a glob (`*/token`) matches at any depth, as omp
+# reads it. A pattern is compared without case, so a tool that ignores case
+# gets no other answer. Every role is judged, as by the read rule.
+# WHAT IT DOES NOT SEE (docs/runtimes.md "What a runtime's own tools can
+# still reach"): a symlink BELOW a root - Claude's, pi's and OpenCode's
+# walks do not follow one, omp's only under skill://; a team's launch
+# folder walked into from the workspace above it (it is judged as a root,
+# and its tokens are spent at launch); a name an internal URL stands for
+# (omp's local://, skill://, ssh://), judged as the read tool judges it;
+# and any tool or runtime with no adapter.
+guard_classify_search() { # <role> <contents|names> <depth: all or N> <root count> <root>... [<pattern>...] -> allow | deny <reason>
+  local what="$2" depth="$3" n="$4" cwd="${_GUARD_CWD:-$PWD}" r v w h g hr i j k
+  if [ "$#" -lt 4 ] || [[ ! "$n" =~ ^[0-9]+$ ]] || [ "$n" -gt $(($# - 4)) ] \
+    || { [ "$what" != contents ] && [ "$what" != names ]; }; then
+    printf 'deny the guard could not read this search call'"'"'s arguments, so it is refused'; return 0
+  fi
+  [[ "$depth" =~ ^[1-9][0-9]*$ ]] || depth=all
+  shift 4
+  local -a roots=("${@:1:n}") pats=("${@:n+1}") texts=() res
+  [ "${#roots[@]}" -gt 0 ] || roots=(.)
+  # every spelling each root may stand for
+  for r in "${roots[@]}"; do
+    _guard_tool_path "${r:-.}"
+    for v in "${_GTP[@]}"; do
+      texts+=("$v")
+      while [[ "$v" =~ ^(.+):(raw|conflicts|-?[0-9]+([-+][0-9]+)?(,[0-9]+([-+][0-9]+)?)*)$ ]]; do
+        v="${BASH_REMATCH[1]}"; texts+=("$v")
+      done
+    done
+  done
+  # each spelling as (the folder the walk starts from, the glob it is narrowed to)
+  _GSR_H=(); _GSR_G=()
+  for r in "${texts[@]}"; do
+    _guard_braces "$r"
+    for w in "${_GBR[@]}"; do _guard_search_root "$cwd" "$w" "${pats[@]}"; done
+  done
+  _guard_search_stores
+  mapfile -t res < <(_guard_resolve "${_GSR_H[@]}" "${_GSS_P[@]}")
+  [ "${#res[@]}" -eq $(( ${#_GSR_H[@]} + ${#_GSS_P[@]} )) ] || res=("${_GSR_H[@]}" "${_GSS_P[@]}")
+  k="${#_GSR_H[@]}"
+  for i in "${!_GSR_H[@]}"; do
+    h="${_GSR_H[i]}" g="${_GSR_G[i]}" hr="${res[i]}"
+    if _guard_read_refusal "$h" || { [ -n "$g" ] && _guard_read_refusal "${h%/}/$g"; }; then
+      printf '%s' "$_GRR"; return 0
+    fi
+    for j in "${!_GSS_P[@]}"; do
+      [ "$what" = contents ] || [ "${_GSS_F[j]}" = 0 ] || continue
+      for r in "$h" "$hr"; do
+        for v in "${_GSS_P[j]}" "${res[k + j]}"; do
+          if _guard_search_reaches "$r" "$g" "$depth" "$v" "${_GSS_F[j]}"; then printf '%s' "${_GSS_R[j]}"; return 0; fi
+        done
+      done
+    done
+  done
+  printf allow
+}
+# The stores a walk may enter, in the read rule's order: _GSS_P[i] its path
+# (a part `*` is any name), _GSS_F[i] 1 for a single file, _GSS_R[i] the read
+# tool's refusal. A team's launch folder, which any workspace may hold, is
+# judged by the read rule alone.
+_guard_search_stores() {
+  local p
+  # one fork for the store folders, not one each: this runs on every search call
+  mapfile -t _GSS_P < <(printf '%s/cel/forge\n' "${XDG_CONFIG_HOME:-$HOME/.config}"; _guard_sandbox_dir; printf '/keys\n'
+    _guard_bridge_dir; echo; _guard_a2a_dir; echo; _guard_step_keys_dir; echo)
+  _GSS_F=(0 0 0 0 0)
+  _GSS_R=("$_GUARD_TOKEN_DENY" "$_GUARD_SANDBOX_DENY" "$_GUARD_BRIDGE_DENY" "$_GUARD_A2A_DENY" "$_GUARD_STEP_KEYS_DENY")
+  for p in '/proc/*/environ' '/proc/*/cmdline' '/proc/*/task/*/environ' '/proc/*/task/*/cmdline'; do
+    _GSS_P+=("$p"); _GSS_F+=(1); _GSS_R+=("$_GUARD_PROC_ENV_DENY")
+  done
+}
+# One root, spelt out, with the tool's patterns -> (folder, glob) pairs added
+# to _GSR_H and _GSR_G; an empty glob is the whole walk.
+_guard_search_root() { # <folder it is relative to> <root> [<pattern>...]
+  local base="$1" w="$2" p q head pos=0
+  shift 2
+  case "$w" in
+    /*|'~'|'~/'*) ;;
+    *) [[ "${w%%/*}" != *[*?[]* && "${w%%/*}" != *"$_GUARD_U"* ]] || w="**/$w" ;;
+  esac
+  _guard_search_fold "$base" "$w"
+  _guard_search_split "$_GSF"
+  head="$_GSH"
+  if [ -n "$_GSQ" ]; then _GSR_H+=("$head"); _GSR_G+=("$_GSQ"); return 0; fi
+  for p in "$@"; do
+    _guard_braces "$p"
+    for q in "${_GBR[@]}"; do
+      while [[ "$q" == ./* ]]; do q="${q#./}"; done
+      case "$q" in ''|'!'*) continue ;; /*|'~'|'~/'*) _guard_search_root / "$q"; continue ;; esac
+      if [[ "/$q/" == */../* ]]; then _guard_search_root "$head" "$q"; continue; fi
+      q="${q%/}"
+      [[ "$q" == */* ]] || q="**/$q"
+      _GSR_H+=("$head"); _GSR_G+=("$q"); pos=1
+    done
+  done
+  [ "$pos" = 1 ] || { _GSR_H+=("$head"); _GSR_G+=(""); }
+}
+_guard_search_fold() { # <folder> <path, globs kept> -> _GSF: it made absolute, `.` and `..` folded
+  local w="$2" part IFS=/
+  local -a out=()
+  local -; set -f
+  case "$w" in '~') w="$HOME" ;; '~/'*) w="$HOME/${w#'~/'}" ;; /*) ;; *) w="$1/$w" ;; esac
+  for part in $w; do
+    case "$part" in ''|.) ;; ..) [ "${#out[@]}" -eq 0 ] || unset 'out[-1]' ;; *) out+=("$part") ;; esac
+  done
+  _GSF="/${out[*]}"
+}
+_guard_search_split() { # <absolute folded path> -> _GSH, its parts before the first with a wildcard; _GSQ, the rest
+  local part IFS=/
+  local -a head=() rest=()
+  local -; set -f
+  for part in $1; do
+    [ -n "$part" ] || continue
+    if [ "${#rest[@]}" -gt 0 ] || [[ "$part" == *[*?[]* || "$part" == *"$_GUARD_U"* ]]; then rest+=("$part"); else head+=("$part"); fi
+  done
+  _GSH="/${head[*]}"; _GSQ="${rest[*]}"
+}
+# Does a walk from <folder>, narrowed to <glob>, reach <store>? Paths are
+# absolute and folded; a store part `*` is any name.
+_guard_search_reaches() { # <folder> <glob or empty> <depth: all or N> <store> <1: the store is one file> -> 0 when it does
+  local g="${2//"$_GUARD_U"/*}" depth="$3" file="$5" c s IFS=/
+  local -a hc=() sc=() qc=()
+  local -i i lh ls kk
+  local -; set -f
+  for c in $1; do [ -z "$c" ] || hc+=("$c"); done
+  for c in $4; do [ -z "$c" ] || sc+=("$c"); done
+  lh="${#hc[@]}" ls="${#sc[@]}"
+  # the folder and the store part ways: the walk never enters it
+  for ((i = 0; i < lh && i < ls; i++)); do
+    [ "${sc[i]}" = '*' ] || [ "${sc[i]}" = "${hc[i]}" ] || return 1
+  done
+  # the folder is the store or in it
+  [ "$lh" -lt "$ls" ] || return 0
+  # the folder is above it: kk parts down to it, one more to what is in a folder
+  kk=$((ls - lh))
+  [ "$depth" = all ] || [ "$depth" -ge $((kk + 1 - file)) ] || return 1
+  for c in $g; do [ -z "$c" ] || qc+=("$c"); done
+  for ((i = 0; i < ${#qc[@]}; i++)); do
+    c="${qc[i],,}"
+    [[ "$c" != *'**'* ]] || return 0
+    # past the store's own path: what is in a store folder, nothing in a file
+    [ "$i" -lt "$kk" ] || { [ "$file" = 0 ]; return; }
+    s="${sc[lh + i],,}"
+    # shellcheck disable=SC2053 # the pattern part is a pattern on purpose
+    [ "$s" = '*' ] || [[ "$s" == $c ]] || return 1
+  done
+  return 0
 }
 
 # REA'S TOOLS THAT RUN A PROGRAM ARE A SHELL LINE (owner, 2026-12-06). REA

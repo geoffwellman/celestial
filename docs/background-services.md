@@ -205,12 +205,12 @@ server. A `decide.bridge` entry there is ignored, and `cel doctor` warns
 about it.
 
 The token reaches `curl` on its stdin, never its command line or a log. The
-guard refuses agents' shell commands, and Read and edit tool paths, that
-reach the bridge's folder - reading the token, or editing `url` to point
-the bridge elsewhere - or any process's `/proc/<pid>/environ` and
-`cmdline`. That is a tripwire on shell commands, **not protection of the
-token**: an agent runs as the same user as the bridge, so no file mode
-stops it, and a runtime's own search tools never pass through the guard.
+guard refuses agents' shell commands, Read and edit tool paths, and the
+runtimes' own search and list tools, that reach the bridge's folder -
+reading the token, or editing `url` to point the bridge elsewhere - or any
+process's `/proc/<pid>/environ` and `cmdline`. That is a tripwire, **not
+protection of the token**: an agent runs as the same user as the bridge, so
+no file mode stops it.
 [What it refuses and what it cannot](#what-the-guard-refuses-and-what-an-agent-could-still-do)
 is set out below.
 
@@ -238,8 +238,8 @@ and its last error.
 
 ### What the guard refuses, and what an agent could still do
 
-This covers shell commands (bash) only. There, the guard judges where a
-line's words point, not how they are spelt.
+First, shell commands (bash). There, the guard judges where a line's words
+point, not how they are spelt.
 Before a line runs, its words are spelt out as far as the line itself says
 (quotes and backslashes dropped; `$HOME`, `$XDG_DATA_HOME` and every
 variable the line sets put in; `{a,b}` spread out), then resolved against
@@ -284,24 +284,29 @@ find ~/.local/share/cel -type f | xargs wc -l
 find ~ -name '*.md' -exec ls -l {} +
 ```
 
-The Read tool's path and the edit tools' are judged too, symlinks resolved.
+The Read tool's path and the edit tools' are judged too, symlinks resolved,
+and so are the runtimes' own search and list tools (Grep, Glob, find, ls and
+their kin): a search rooted in the bridge's folder or above it - the cel
+data folder, `~/.local/share`, `~`, `/` - or narrowed by a pattern that
+reaches into it is refused with the Read tool's reason, while one rooted in
+`logs/` or `inbox/`, or narrowed to them, is not ([Runtimes](runtimes.md#a-runtimes-own-search-and-list-tools)).
 
-That is a tripwire, not a wall, and it does not see a runtime's own search
-tools at all. As the same user, an agent could still:
+That is a tripwire, not a wall. As the same user, an agent could still:
 
 * **run a program that works the path out itself** - a script file, or
   `python3`, `node` or `awk` code that joins the name or walks the tree.
   The guard reads the line, and code on it that names the folder outright;
-  it does not run a program to see what it computes;
+  it does not run a program to see what it computes. omp's `eval` tool is
+  such a program;
 * **bring the path in from outside the line** - a variable or working
   folder an earlier call left in its shell, a file of names read later
   (`xargs -a list cat`), a variable set before the agent started. A line
   says nothing of those unless it also names the data folder;
-* **use a reader the guard does not judge** - above all its runtime's own
-  search tools (Grep, Glob, find) pointed at the data folder or the home:
-  only shell commands, Read and the edit tools reach the guard, so those
-  read the token today; also an archiver or sync tool not listed above, and
-  a container given the folder as a volume;
+* **use a reader the guard does not judge** - codex, which has no guard at
+  all; a tool with no adapter (an MCP server's own file tools); a link
+  under a skills folder searched through omp's `skill://`; also an archiver
+  or sync tool not listed above, and a container given the folder as a
+  volume;
 * **read the token where it is in use** - the bridge's `curl` holds it in
   memory for the length of a call, and one process may read another of the
   same user where the kernel's ptrace setting allows it.
@@ -437,7 +442,8 @@ celestial guard entry is replaced); `cel agent start` adds the async
 `SessionStart`/`UserPromptSubmit` session hook and the active-turn `Stop`
 hook to every Claude launch. `inbox-guard.sh` and `learn-stow.sh` are **not**
 installed by cel: register them in `~/.claude/settings.json` yourself (each
-file's header gives the entry). Codex has no hook API, so no guard; `cel
+file's header gives the entry). Cel registers no codex hook, so codex has
+no guard (codex 0.174 has a `PreToolUse` hook no adapter uses yet); `cel
 setup` switches REA's tools that run a program off in its
 `~/.codex/config.toml` instead ([architecture](architecture.md)). Pi and
 omp load their inbox and guard extensions from `agents.yaml`
@@ -452,11 +458,11 @@ programs fail open on their own errors, except where a row says otherwise:
 | `claude-session.sh` / `claude-idle-mail.py` | Claude async session/submit hooks, then native peer socket | reports the exact native session; in a Rex launch, retains one lifetime-bound watcher as Claude's own child that wakes it idle; never writes terminal input |
 | `inbox.omp.ts` | Pi/omp extension, every launch | runs `cel inbox watch --parent` for `ui.notify`, drains unread mail into the next turn (starting one when idle), registers the `/cel-*` commands and runs reviewer retirement; never types into the composer |
 | `orchestrator-guard.omp.ts` | Pi/omp extension: core, root, product-agent, member and reviewer launches | the same guard as `orchestrator-guard.sh` |
-| `guard-classify.sh` | called by every guard adapter | the one classifier: `command`, `path` (write) or `read` → `allow` or `deny <reason>`; exits 2 when it cannot decide |
+| `guard-classify.sh` | called by every guard adapter | the one classifier: `command`, `path` (write), `read` or `search` (a runtime's own search or list tool) → `allow` or `deny <reason>`; exits 2 when it cannot decide |
 | `agy-guard.sh` | agy `PreToolUse` | the guard for Antigravity, for every agy session by where it stands; refuses what it cannot judge for an agent cel launched |
 | `agy-hook.sh` | agy `SessionStart`, `PreInvocation`, `Stop` | reports the conversation id to Rex, attaches waiting mail to a turn, and keeps a `cel inbox wait` running as agy's wake |
 | `inbox-guard.sh` | Claude `Stop` | when configured, blocks once for unresolved decisions/blockers and gives resolution steps; it does not wake an idle session |
-| `orchestrator-guard.sh` | Claude `PreToolUse` (registered by `cel setup`) | **read-only coordinators**: from a root, core or orchestrator pane, refuses commits, pushes, merges, branch switches and edits under `repos/` (by shell or by the native edit tools); a solo pane may write and push but not start other agents or `gh pr merge`. In every pane a guard adapter runs in - Claude panes where the hook is registered; omp/pi core, root, product-agent, member and reviewer launches; OpenCode (shell, write, edit, patch - not reads); agy - the forge API token (`~/.config/cel/forge`) is refused to shell commands and the native read/edit tools that adapter checks, and so is sourcing `lib/forge.sh` or calling its `_forge_*`/`forge_*` functions (also via `eval` or a variable; they reach the forge without `cel pr`'s checks) and running any `cel` command on a line that sets, exports or declares a `CEL_*` or `HERDR_*` variable (even to empty; `CEL_GUARD_ALLOW_ONCE` aside). No pane posts a forge review verdict: `gh pr review --approve|-a|--request-changes|-r`, a `gh api`/curl/`tea api` write to a PR's `/reviews` (events and dismissals too, percent-encoded too), a graphql review mutation or a graphql query the guard cannot read (`--input`, `query=@file`), and `tea pr approve|reject|review` (or a prefix, `tea pr r`) are refused, through any wrapper (`env -u X`, `xargs -n1`, `sudo`); so is `gh alias set|import|delete`. An agent's verdict is `cel pr review`, reported by inbox (`review.post: github` is retired; `cel doctor` says so); comments (`gh pr review --comment`, `gh pr comment`) are not refused. `cel pr close|ready` and `run rerun` are the product agent's alone, refused to core, root, members and reviewers. These are text tripwires, not a sandbox (a script file still runs), and **no adapter inspects MCP tool calls**; codex has no guard. `cel pr` and `cel team` themselves also check who is asking and change nothing for a process with no agent identity, and `cel team` refuses an identity its launch's `/proc` environ does not carry. `CEL_GUARD=0` opts a pane out; `CEL_GUARD_ALLOW_ONCE=1` approves one call, except a forge verdict, a gh alias write and in a member's pane (every adapter, OpenCode included). An adapter whose classifier cannot run fails open, except for a member, a verdict-shaped command or a classifier that did not finish within `CEL_GUARD_TIMEOUT` seconds (default 10); agy's adapter fails closed for any agent cel launched, and OpenCode's refuses every classifier failure but the classifier's own error exit |
+| `orchestrator-guard.sh` | Claude `PreToolUse` (registered by `cel setup`) | **read-only coordinators**: from a root, core or orchestrator pane, refuses commits, pushes, merges, branch switches and edits under `repos/` (by shell or by the native edit tools); a solo pane may write and push but not start other agents or `gh pr merge`. In every pane a guard adapter runs in - Claude panes where the hook is registered; omp/pi core, root, product-agent, member and reviewer launches; OpenCode (shell, write, edit, patch, read, grep, glob); agy - the forge API token (`~/.config/cel/forge`) is refused to shell commands and the native read/edit tools that adapter checks, and so is sourcing `lib/forge.sh` or calling its `_forge_*`/`forge_*` functions (also via `eval` or a variable; they reach the forge without `cel pr`'s checks) and running any `cel` command on a line that sets, exports or declares a `CEL_*` or `HERDR_*` variable (even to empty; `CEL_GUARD_ALLOW_ONCE` aside). No pane posts a forge review verdict: `gh pr review --approve|-a|--request-changes|-r`, a `gh api`/curl/`tea api` write to a PR's `/reviews` (events and dismissals too, percent-encoded too), a graphql review mutation or a graphql query the guard cannot read (`--input`, `query=@file`), and `tea pr approve|reject|review` (or a prefix, `tea pr r`) are refused, through any wrapper (`env -u X`, `xargs -n1`, `sudo`); so is `gh alias set|import|delete`. An agent's verdict is `cel pr review`, reported by inbox (`review.post: github` is retired; `cel doctor` says so); comments (`gh pr review --comment`, `gh pr comment`) are not refused. `cel pr close|ready` and `run rerun` are the product agent's alone, refused to core, root, members and reviewers. These are text tripwires, not a sandbox (a script file still runs), and **no adapter inspects MCP tool calls**; codex has no guard. `cel pr` and `cel team` themselves also check who is asking and change nothing for a process with no agent identity, and `cel team` refuses an identity its launch's `/proc` environ does not carry. `CEL_GUARD=0` opts a pane out; `CEL_GUARD_ALLOW_ONCE=1` approves one call, except a forge verdict, a gh alias write and in a member's pane (every adapter, OpenCode included). An adapter whose classifier cannot run fails open, except for a member, a verdict-shaped command or a classifier that did not finish within `CEL_GUARD_TIMEOUT` seconds (default 10); agy's adapter fails closed for any agent cel launched, and OpenCode's refuses every classifier failure but the classifier's own error exit |
 | `learn-stow.sh` | `SessionEnd` | decays and budgets the workspace's `learnings.md` |
 
 Inbox hooks use explicit `CEL_INBOX_ME`/`CEL_INBOX_WS` when the launcher

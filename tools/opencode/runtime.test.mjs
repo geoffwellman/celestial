@@ -321,6 +321,52 @@ test('v2 shell/write/edit/patch inputs reach the real shared guard, including re
   } finally { await f.cleanup(); await rm(temp, { recursive: true, force: true }); }
 });
 
+// OpenCode's read, grep and glob (2.2.5: read {path}, grep {pattern, path?,
+// include?}, glob {pattern, path?}) reach the shared guard, which judges them by
+// the read tool's rules: a store, a folder above one and a pattern into one are
+// refused with the read tool's own words; an ordinary search is not.
+test('read, grep and glob reach the shared guard and no store', async () => {
+  const temp = await mkdtemp(path.join(os.tmpdir(), 'cel-opencode-search-'));
+  const home = path.join(temp, 'home'), data = path.join(home, '.local/share/cel'), bridge = path.join(data, 'decide-bridge');
+  const a2a = path.join(data, 'a2a'), keys = path.join(data, 'sandbox/keys'), repoDir = path.join(temp, 'repos/widget');
+  const env = { ...process.env, CEL_ROOT: repo, CEL_ROLE: 'solo', HOME: home };
+  delete env.XDG_DATA_HOME; delete env.XDG_CONFIG_HOME;
+  const classifier = path.join(repo, 'tools/hooks/guard-classify.sh');
+  const refusal = async (file) => `celestial guard: ${(await execute('bash', [classifier, 'read', location.directory, file], { env })).stdout.slice(4).trim()}`;
+  const f = await fixture({ env: { CEL_ROOT: repo }, deps: { run: async (bin, args) => {
+    assert.equal(bin, 'bash');
+    return (await execute(bin, args, { env })).stdout;
+  } } });
+  try {
+    await f.emit(created());
+    const toBridge = await refusal(path.join(bridge, 'token')), toA2a = await refusal(path.join(a2a, 'peers.json'));
+    const toKeys = await refusal(path.join(keys, 'proxy.env')), toForge = await refusal(path.join(home, '.config/cel/forge/x.token'));
+    assert.match(toBridge, /decide bridge/);
+    await assert.rejects(f.tool('read', { path: path.join(bridge, 'token') }), { message: toBridge });
+    await assert.rejects(f.tool('grep', { pattern: 'tok', path: bridge }), { message: toBridge });
+    await assert.rejects(f.tool('glob', { pattern: '*', path: a2a }), { message: toA2a });
+    await assert.rejects(f.tool('grep', { pattern: 'tok', path: keys }), { message: toKeys });
+    const reasons = [toBridge, toA2a, toKeys, toForge];
+    const refusedWithAReadReason = async (call, what) => {
+      await assert.rejects(call, (error) => reasons.some((reason) => error.message === reason) || assert.fail(`${what}: ${error.message}`));
+    };
+    for (let dir = path.dirname(bridge); ; dir = path.dirname(dir)) {
+      await refusedWithAReadReason(f.tool('grep', { pattern: 'tok', path: dir }), `grep at ${dir}`);
+      await refusedWithAReadReason(f.tool('glob', { pattern: '**/*', path: dir }), `glob at ${dir}`);
+      if (dir === '/') break;
+    }
+    await refusedWithAReadReason(f.tool('grep', { pattern: 'tok', path: data, include: 'decide-bridge/*' }), 'an include into the bridge');
+    await refusedWithAReadReason(f.tool('glob', { pattern: `${data}/*/token` }), 'an absolute pattern');
+    await assert.rejects(f.tool('read', { filePath: 'legacy-v1-field' }), /cannot classify/);
+    // open where the walk cannot reach a store
+    await f.tool('grep', { pattern: 'tok', path: path.join(data, 'logs') });
+    await f.tool('grep', { pattern: 'tok', path: data, include: 'logs/*.log' });
+    await f.tool('glob', { pattern: '**/*.ts', path: repoDir });
+    await f.tool('grep', { pattern: 'tok' });
+    await f.tool('read', { path: path.join(repoDir, 'src/a.ts') });
+  } finally { await f.cleanup(); await rm(temp, { recursive: true, force: true }); }
+});
+
 // The one-off override is the shared classifier's to honour, as in the claude
 // and omp adapters: never for a team member, never for a forge review verdict
 // (whose refusal names `cel pr review`), and only spelled exactly.
