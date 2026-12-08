@@ -41,7 +41,8 @@ _tk_google() {
 
 # Workspace alpha builds two products with leads, widget and gadget, each
 # with a backlog item and a page of its own. TK_NO_KEY=1 starts the server
-# with no Google key; TK_CONFIG is the box config's talk: section.
+# with no Google key; TK_CONFIG is the box config's talk: section; TK_TWIN=1
+# gives the box a second workspace, beta, which builds a widget of its own.
 # Nothing of the caller's reaches the server: no Google key, no CEL_TALK_*
 # knob. Each test has its own stand-in, port, log and dashboard, and the
 # EXIT trap stops both however the test ends.
@@ -81,6 +82,13 @@ repos:
     url: git@github.com:example/plain.git
 EOS
   printf 'workspaces:\n  alpha: {path: "%s"}\n' "$W" > "$T/registry.yaml"
+  local cfg; cfg="$(jq -nc --arg w "$W" '{name: "alpha", wsdir: $w, host: "127.0.0.1", port: 0, repos: [], services: []}')"
+  if [ "${TK_TWIN:-0}" = 1 ]; then
+    mkdir -p "$T/beta"
+    printf 'name: beta\nproducts:\n  - {name: widget, repos: [widget], lead: true}\n' > "$T/beta/workspace.yaml"
+    printf '  beta: {path: "%s"}\n' "$T/beta" >> "$T/registry.yaml"
+    cfg="$(jq -c --arg b "$T/beta" '. + {workspaces: [{name, wsdir, repos, services}, {name: "beta", wsdir: $b, repos: [], services: []}]}' <<<"$cfg")"
+  fi
   export HOME="$T/home" CEL_REGISTRY="$T/registry.yaml" CEL_INBOX_DIR="$T/inbox"
   ( cd "$W" && "$CEL_ROOT/bin/cel" backlog add --title "Widget sign-in" --why "widget users cannot sign in" --product widget >/dev/null \
     && "$CEL_ROOT/bin/cel" backlog add --title "Gadget secret plan" --why "gadget only" --product gadget >/dev/null ) || return 1
@@ -91,9 +99,7 @@ EOS
   _tk_google
   if [ "${TK_NO_KEY:-0}" = 1 ]; then unset GEMINI_API_KEY; else export GEMINI_API_KEY="$TK_KEY"; fi
   export CEL_TALK_GEMINI_BASE="$TK_GOOGLE" CEL_CONFIG_FILE="$T/config.yaml" CEL_DASH_STATE_DIR="$T/state"
-  _dash_launch "$T/dash.log" \
-    "{\"name\":\"alpha\",\"wsdir\":\"$W\",\"host\":\"127.0.0.1\",\"port\":0,\"repos\":[],\"services\":[]}" \
-    "$T/bin:$PATH" || return 1
+  _dash_launch "$T/dash.log" "$cfg" "$T/bin:$PATH" || return 1
   unset GEMINI_API_KEY CEL_TALK_GEMINI_BASE
   PATH="$T/bin:$PATH" fake_unit "$T/units" cel-dash.service "$DASH_PID"
   TOKEN="$(curl -sf "http://127.0.0.1:$DASH_PORT/api/session" | jq -r .csrfToken)"

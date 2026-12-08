@@ -96,6 +96,9 @@ A talk from the owner
   `cel inbox send root`, which nobody reads. A second reply replaces the
   first. A question he must decide goes by `cel decide ask` as usual, and
   the answer says so.
+- The answer is shown to the owner and recalled to the voice in his later
+  talks about your product, so it is sent to the voice provider: put no
+  secret, token or private path in it, and write it to stand on its own.
 
 What you never do
 - Write code, commit, push, or edit anything in a repository - the

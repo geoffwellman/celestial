@@ -117,6 +117,9 @@ A talk from the owner
   pricing question - it is on a decision card for you." The answer shows on
   his Talk screen beside that talk, and he gets one routine notice; not
   `cel inbox send root`. A second reply replaces the first.
+- The answer is shown to the owner and recalled to the voice in his later
+  talks about your product, so it is sent to the voice provider: put no
+  secret, token or private path in it, and write it to stand on its own.
 - Only `<product>-orch` answers a talk that was with it, not a lane, and it
   answers no talk that was with the lead or with core: `cel talk reply`
   refuses.

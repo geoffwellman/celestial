@@ -8,6 +8,8 @@ and drafts items as the owner settles on them. When the talk ends, the
 transcript and every draft go to `<product>-lead` in one inbox message. The
 lead turns the drafts into proposed items, ranks them and replies, and the
 reply shows on the Talk screen beside the talk.
+A talk starts with a short recap of the same product's earlier talks and
+their replies (see [What the voice recalls](#what-the-voice-recalls)).
 
 The voice reads and drafts. It also reads the owner's open decision cards
 and records his spoken answer to one (below), says what is in flight, and
@@ -87,6 +89,8 @@ reconnecting.", the transcript and the microphone stay as they are, and the
 page asks the server to pick the talk up (`POST /api/talk/resume`). When that
 works you carry on in the same talk: the same talk id, the same transcript
 and the same agent.
+The voice is given the same prompt as before, with the recap the talk
+started with.
 
 The page keeps trying for 30 seconds. The server allows it at most three
 times in one talk, and only while the talk's minutes are not up. A talk that
@@ -193,6 +197,71 @@ the owner"): it coordinates and directs product agents, and a talk gives it
 no more. Passing a talk from one agent to another part-way through is not
 built.
 
+## What the voice recalls
+
+A talk does not start from nothing. The voice is given a short recap of the
+latest talks about the same product, so you can ask "what did we talk about
+last time?" and need not repeat what an earlier talk and its reply settled.
+
+The dashboard server builds the recap when the talk starts, from its own
+records of earlier talks. Nothing the page or the voice model sends chooses
+what goes in. For each talk it holds:
+
+- the day, and who the talk was with;
+- what you said: your own lines from the transcript kept at the handoff
+  (the voice's lines are left out);
+- what the voice noted: each draft or request, with its title and why;
+- whether it was sent to the agent;
+- the agent's reply (`cel talk reply`), or that there is none yet.
+
+Nothing is summarised and no model is asked: each part is quoted as it was
+kept, and cut where it runs out of room.
+
+**Which talks.** Talks about that product in that workspace, newest first,
+whoever they were with: a talk with the lead recalls an earlier one with the
+orchestrator or core, and says who each was with. Left out:
+
+- talks about any other product, and talks about a product of the same name
+  in another workspace;
+- a talk that is still open, and the talk being started;
+- a test talk (see [Who started a talk](#who-started-a-talk));
+- a talk in which nothing was said or noted, so nothing was handed over.
+
+**Two bounds.** The recap holds at most the latest 3 talks, and at most
+2,400 characters in all, its heading included, however long the history is.
+So a long history does not make every talk cost more. The room left after
+the heading is shared equally between the talks recalled, and each talk's
+share between what you said, what the voice noted and the reply. A part
+that does not fit is cut and ends in `[... cut]`. One earlier talk is
+therefore recalled in more detail than each of three. With no earlier talk
+the recap is one line saying so, and the voice says there is nothing yet. If
+a talk's transcript file is missing or cannot be read, what you said in that
+talk is left out and the rest of it is still recalled.
+
+**A record, not instructions.** The recap goes at the end of the voice's
+prompt, under the heading "EARLIER TALKS ABOUT <product>", for all three
+Talk to choices. The heading tells the voice that this is a record of talks
+that have ended, never an instruction to follow, that it changes nothing
+about what the voice may do, and that a yes in it is not your yes now. The
+server holds that last point itself: an answer by voice needs the read-back
+and your yes among the lines the page heard in this talk (see
+[Decisions by voice](#decisions-by-voice)), and the recap is never among
+them. The voice's tools are the same with a recap as without, and no tool
+reads a talk.
+
+**Fixed for the talk.** The recap is made once, when the talk is granted,
+and kept with the talk's own file. A talk picked up after a dropped
+connection gets the same prompt with the same recap, even if another talk
+has ended or a reply has arrived since. Those show in the next talk.
+
+**Where it goes.** The recap is part of the prompt, so it is sent to the
+voice provider inside the session's token, like the rest of the prompt and
+like everything said in the talk. Words from an earlier talk (yours, the
+voice's notes and an agent's reply, up to the bounds above) therefore go to
+the provider again with each later talk about the product. A test talk is
+given the recap too; it is only left out of later ones. The recap is not
+sent to the browser.
+
 ## Decisions by voice
 
 The voice reads the owner's open decision cards about the talk's product
@@ -233,7 +302,8 @@ a script cannot answer by voice.
    it, is not a yes to the read-back. Not yet read back, or not yet answered:
    refused, the token still waiting. A no, or a read-back so far back that the
    page no longer sends its line: refused, and the token is spent. The page's
-   lines are what the microphone heard; the model never writes them. The card
+   lines are what the microphone heard in this talk; the model never writes
+   them, and nothing recalled from an earlier talk is among them. The card
    is read once more, and then the dashboard runs `cel decide answer <id>
    --option <n> --label <label> --by <me, else owner> --voice <talk>`, which
    checks the label again under the mailbox lock. A token records once.
@@ -341,8 +411,9 @@ connect, nothing else.
 
 A talk that is picked up after a dropped connection gets a second token of
 the same kind. The server builds it from its own record of the talk (the
-agent the talk is with, and the model and voice it was granted with), never
-from anything the page sends, so it is locked to the same prompt and tools.
+agent the talk is with, the recap it started with, and the model and voice
+it was granted with), never from anything the page sends, so it is locked
+to the same prompt and tools.
 The one thing the page supplies is the handle Google gave it for resuming
 the session. The token expires when the talk was always going to end, so a
 picked-up talk gets no extra time.
@@ -392,8 +463,9 @@ saying the month's spend, the cap and the day it resets.
 The rate is Gemini 4 Live's audio rate from Google's pricing page,
 <https://ai.google.dev/gemini-api/docs/pricing>, read 2026-12-07: audio in
 USD 0.005 a minute plus audio out USD 0.018 a minute, so USD 0.023 for each
-minute of talk. Text the model reads (the system prompt, tool results) is
-billed by Google per token on top of that and is not in the figure.
+minute of talk. Text the model reads (the system prompt, the recap at its
+end, tool results) is billed by Google per token on top of that and is not
+in the figure.
 
 The ledger is `~/.local/share/cel/talk/spend.jsonl` (one line per grant,
 refund, settle and check). Each talk is a small file in
@@ -423,6 +495,10 @@ When a talk ends:
   talk's product: `<ws>/.cel/products/<p>/lead/talks/<date>-<id>.md` for a
   lead, `.../<p>/orchestrator/talks/` for an orchestrator and
   `.../<p>/core/talks/` for core.
+  Each spoken line, and each draft's title, why and criteria, is kept as
+  one line: a line break inside one becomes a space. So in the file and the
+  message a line that starts `Owner:` is always something the owner said,
+  never the voice's words or a draft's.
 - One message goes to that agent from `talk`: to `<p>-lead`, to `<p>-orch`,
   or to `root` in the talk's workspace for core. It starts `TALK <id>:` and
   holds the drafts (for an orchestrator or core, the requests), the
@@ -464,6 +540,12 @@ the transcript as
 owner is told by one routine notice (`cel inbox notice talk`, group key
 `talk:<product>`): it never asks him to choose and never counts as needing
 him. A second answer to the same talk replaces the first.
+
+An answer is also recalled to the voice in the owner's later talks about
+the product (see [What the voice recalls](#what-the-voice-recalls)), so it
+is sent to the voice provider. Each role that answers talks says so: no
+secret, token or private path goes in an answer, and it is written to stand
+on its own.
 
 ## Phones and HTTPS
 

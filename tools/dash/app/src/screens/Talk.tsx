@@ -138,6 +138,7 @@ export function Talk({ ws }: { ws: string }) {
         <h1 tabIndex={-1}>Talk</h1>
         <p>
           Talk an idea through by voice with a product's lead, its orchestrator, or core. The lead's voice reads that product's backlog, plan and spec pages and open pull requests, and drafts items; it never changes the backlog. It reads your open decision cards and records your answer once it has read the card and your option back and you say yes (never a decide-first card), says what is in flight, and sends your note to the lead or the builder. The orchestrator's voice reads the same product - its backlog, its pull requests with their review and CI, what is in flight and your decision cards about it - changes nothing, and notes what you ask the orchestrator to do. Core's voice reads every workspace - products, agents, backlogs, pull requests, what is in flight and your decision cards - changes nothing, and notes what you ask core to do. When you end, the transcript and what the voice noted go to the agent you talked to: a lead turns drafts into proposed items and ranks them, the orchestrator and core act on your requests with the authority they already have, and each replies here.
+          Whichever you talk to, the voice recalls the product's recent talks and their replies.
         </p>
       </header>
       <div className="toolbar">

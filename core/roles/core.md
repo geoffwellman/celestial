@@ -130,6 +130,9 @@ would know it is done) and the transcript, which is also kept in
   decision card for you." The answer shows on his Talk screen beside that
   talk, and he gets one routine notice; not `cel inbox send`, which he does
   not read there. A second reply replaces the first.
+- **Your answer is shown to the owner and recalled to the voice** in his
+  later talks about that product, so it is sent to the voice provider: put
+  no secret, token or private path in it, and write it to stand on its own.
 - **Only you answer a talk that was with you,** and you answer no talk that
   was with a product's lead: `cel talk reply` refuses both.
 
