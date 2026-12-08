@@ -247,12 +247,18 @@ _image_dirty() { # <docker> <tag>
 # IMG_CHECK_SECS (CEL_IMAGE_SMOKE_TIMEOUT) is ended, its container, named for
 # this, removed so nothing of it stays running, and it returns 124. A
 # container's own exit 124 is returned as 1, so 124 always means it timed out.
+# timeout says 124 when TERM ended the run and 137 when it had to KILL it 10s
+# later - the usual case, since `docker run` waits on a container whose PID 1
+# (`sh -c` here) ignores TERM - so either, once the time is up, is a timeout.
 _image_run_bounded() { # <docker> <docker run args...>
   local d="$1" name="cel-image-check-$$-$RANDOM$RANDOM" t0=$SECONDS rc=0
   shift
   /usr/bin/timeout -k 10 "$IMG_CHECK_SECS" "$d" run --rm --name "$name" "$@" || rc=$?
-  [ "$rc" -eq 124 ] || return "$rc"
-  [ $((SECONDS - t0)) -ge "$IMG_CHECK_SECS" ] || return 1
+  case "$rc" in
+    124) [ $((SECONDS - t0)) -ge "$IMG_CHECK_SECS" ] || return 1 ;;
+    137) [ $((SECONDS - t0)) -ge "$IMG_CHECK_SECS" ] || return 137 ;;
+    *) return "$rc" ;;
+  esac
   "$d" rm -f "$name" >/dev/null 2>&1 || true
   return 124
 }

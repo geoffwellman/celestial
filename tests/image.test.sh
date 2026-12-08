@@ -73,9 +73,11 @@ case "$1" in
     if [ -f "$IM_DIR/smoke-fail" ] && [ "$(head -n 1 "$IM_DIR/smoke-fail")" = "$check" ]; then
       tail -n +2 "$IM_DIR/smoke-fail" >&2; exit 1
     fi
-    # A check named in smoke-hang hangs (for 15s at most, so a run with no
-    # timeout ends too, and passes).
+    # A check named in smoke-hang hangs, ignoring TERM as a container's
+    # `sh -c` does, so timeout has to KILL it (for 15s at most, so a run with
+    # no timeout ends too, and passes).
     if [ -f "$IM_DIR/smoke-hang" ] && [ "$(head -n 1 "$IM_DIR/smoke-hang")" = "$check" ]; then
+      trap '' TERM
       for _ in $(seq 150); do sleep 0.1; done
     fi
     printf '%s: fine\n' "$check" ;;
