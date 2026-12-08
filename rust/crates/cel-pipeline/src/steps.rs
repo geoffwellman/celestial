@@ -10,7 +10,11 @@
 //! - AN AGENT STEP. A one-time step's agent is a lane of the product's
 //!   agent, started through `cel agent start solo --lane` - on this host, or
 //!   in a sandbox with `--sandbox`, where it holds no host key and reaches
-//!   models through its sandbox's model link - and mailed its task. A
+//!   models through its sandbox's model link. ITS LAUNCH RUNS DETACHED
+//!   FROM THE TICK, as a step's command does, so a slow one holds up
+//!   nothing: a later tick reads how it ended, and gives a launched agent
+//!   its step key and mails it its task, or fails the step with the
+//!   launch's reason. A
 //!   long-lived step owned by the product agent is mailed to it. Each round
 //!   has a STEP KEY, a secret made for it and given to its agent alone -
 //!   put into its sandbox, or kept in a host-only folder from which `cel
@@ -44,6 +48,24 @@
 //! only with [`SPEND_FLOOR_USD`] of the run's budget left (the run parks
 //! at its budget otherwise), and no step starts once the tick's time is
 //! spent: the next tick starts it.
+//!
+//! A RUNNING STEP DOES NOT RUN FOR EVER. Each has a timeout (its
+//! `timeout`, else an hour or the run's active time when that is less;
+//! an owner decision has none): a round that passes it without handing
+//! over fails, the reason naming the step and the timeout, and its command
+//! is stopped. A one-time agent whose process is gone - none of it on this
+//! host, no sandbox of it left, and nothing of cel's bringing it back -
+//! fails the same way at the next tick, without waiting for the timeout.
+//! Either way the run goes to the step's `unmatched`, and waits there on
+//! its one card.
+//!
+//! A ONE-TIME STEP'S AGENT GOES WHEN ITS ROUND ENDS ([`sweep`]) - returned,
+//! failed or timed out: its session is closed, its sandbox destroyed once
+//! its work is saved to the host (`cel sandbox destroy`'s own rule), and
+//! its folder and the worktrees in it removed, what was uncommitted kept
+//! in the repo as a commit. That runs detached too, once the round's end
+//! is written, and again on a later pass when a crash came between. A
+//! long-lived agent is never shut down.
 
 use std::fs;
 use std::path::{Path, PathBuf};
@@ -54,15 +76,31 @@ use serde_json::{json, Map, Value};
 use crate::engine::{heard, is, not_a_person, CardAsk, Cards, Heard, ENGINE};
 use crate::model::{Decision, Kind, Lifespan, RunsOn, Step};
 use crate::run::{
-    fields_problems, Event, Position, Run, RunError, RunState, StepStatus, SPEND_FLOOR_USD,
+    dur, fields_problems, Event, Position, Run, RunError, RunState, StepStatus, SPEND_FLOOR_USD,
 };
 use crate::ty::Ty;
 
 /// What the run engine does outside the run's record to run a step,
 /// through cel's own commands ([`crate::hands::Host`]), or a test's.
 pub trait Hands {
-    /// Starts a one-time step's agent (`cel agent start solo --lane`).
+    /// Starts a one-time step's agent (`cel agent start solo --lane`),
+    /// detached from the steward's tick as a step's command is: its launch
+    /// writes its pid, its output and, when it ends, its exit code into
+    /// `l.dir`, stopped when it has run [`LAUNCH_SECS`].
     fn launch(&mut self, l: &Launch) -> Result<(), String>;
+    /// Why the one-time agent of `k`'s round is gone: no process of it
+    /// runs on this host, or it has no sandbox left - and nothing of cel's
+    /// is bringing it back. None while it runs, and when that cannot be
+    /// told.
+    fn gone(&mut self, k: &StepKey) -> Option<String>;
+    /// Shuts a one-time step's agent down, detached as its launch was: its
+    /// session closed, its sandbox destroyed once its work is saved to the
+    /// host, its folder and the worktrees in it removed. It writes its
+    /// pid, its output and, when it ends, its exit code into `s.dir`.
+    fn shut_down(&mut self, s: &Shutdown) -> Result<(), String>;
+    /// Stops a step's command, started as `unit` with its round's folder
+    /// `dir`, and everything it started: its timeout has passed.
+    fn stop(&mut self, unit: &str, dir: &Path) -> Result<(), String>;
     /// Mails `text` to agent `to`, from the steward.
     fn mail(&mut self, to: &str, text: &str) -> Result<(), String>;
     /// Keeps `key` as the step key of `k`'s round, in a host-only folder,
@@ -129,6 +167,23 @@ pub struct Launch {
     pub profile: Option<String>,
     /// The sandbox provider it runs in; none on this host.
     pub sandbox: Option<String>,
+    /// Where its launch writes its pid, output and exit code.
+    pub dir: PathBuf,
+    /// A name for its launch alone (its user unit's).
+    pub unit: String,
+}
+
+/// A one-time step's agent to shut down: lane `lane` of `product`'s agent,
+/// named `agent`.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Shutdown {
+    pub product: String,
+    pub lane: String,
+    pub agent: String,
+    /// Where its shutdown writes its pid, output and exit code.
+    pub dir: PathBuf,
+    /// A name for its shutdown alone (its user unit's).
+    pub unit: String,
 }
 
 /// Where a step's command runs, and with what environment.
@@ -139,13 +194,15 @@ pub enum Place {
     /// cel's own command (the checkpoint's), with the steward's environment.
     Cel,
     /// In a fresh sandbox (`cel sandbox dispatch`), capped at `max_usd`,
-    /// the command run there with exactly `env`; `git_ref` is the commit
-    /// put in (the run's latest handed-over sha), else the checkout's HEAD.
+    /// the command run there with exactly `env`, and stopped there after
+    /// `timeout_secs`; `git_ref` is the commit put in (the run's latest
+    /// handed-over sha), else the checkout's HEAD.
     Sandbox {
         provider: String,
         max_usd: f64,
         git_ref: Option<String>,
         env: Vec<(String, String)>,
+        timeout_secs: i64,
     },
 }
 
@@ -177,6 +234,28 @@ pub const IN: &str = "in.json";
 /// How long a started command may go without its pid before it counts as
 /// one that never started.
 const START_GRACE_SECS: i64 = 120;
+/// How long `cel agent start` may take before its launch is stopped: a
+/// sandbox is made, the agent's files put in and its runtime started.
+pub const LAUNCH_SECS: u64 = 180;
+/// How long shutting an agent down may take before it is stopped: a
+/// sandbox's work is saved to the host first.
+pub const SHUTDOWN_SECS: u64 = 600;
+/// How long past its timeout a sandbox's command has to end by itself: its
+/// sandbox stops it there (`cel sandbox dispatch --timeout`), brings back
+/// what it wrote and says what it spent. Only after this is it stopped
+/// from here.
+const SANDBOX_GRACE_SECS: i64 = 300;
+/// In a one-time agent's round folder: its launch's folder; the mark that
+/// it was given its step key and mailed its task; its shutdown's folder,
+/// with when that was started and the mark that its end was read.
+pub const LAUNCH: &str = "launch";
+const TASKED: &str = "tasked";
+pub const END: &str = "end";
+const END_AT: &str = "at";
+const END_READ: &str = "read";
+/// In a run's folder: the mark that every one-time agent of a finished run
+/// is shut down, so a later tick looks no further.
+const AGENTS_ENDED: &str = "agents-ended";
 
 /// The folder of round `round` of step `step` of `run`.
 pub fn round_dir(run: &Run, step: &str, round: u32) -> PathBuf {
@@ -243,7 +322,8 @@ const AGENT_NAME_MAX: usize = 32;
 
 /// One pass over the step `run` is at: started, or taken in when it has
 /// ended; what it did, one line each. An agent step that ended has its
-/// step key forgotten once that is written.
+/// step key forgotten once that is written, and a one-time agent whose
+/// round has ended is shut down ([`sweep`]).
 pub fn work(
     run: &Run,
     now: i64,
@@ -255,16 +335,164 @@ pub fn work(
     match run.write_as(now, true, |st| {
         Ok::<_, RunError>(at(run, st, now, cards, hands, &mut said, &mut ended))
     }) {
-        Ok(_) => {
+        Ok((st, _)) => {
             if let Some(k) = ended {
                 hands.forget_key(&k);
             }
+            sweep(run, &st, now, hands, &mut said);
             Ok(said)
         }
         // a halted run is the halt's to handle (engine::advance)
         Err(RunError::Halted(_)) => Ok(said),
         Err(e) => Err(e),
     }
+}
+
+/// A ONE-TIME AGENT GOES WHEN ITS ROUND ENDS. Every round of a one-time
+/// agent step of `st` that was launched and has ended - returned, failed or
+/// timed out - has its agent shut down ([`Hands::shut_down`], detached),
+/// once: only now its end is in the run's record, so a crash between the
+/// two shuts it down on the next pass. How a shutdown ended is read on a
+/// later pass: one that left something of the agent behind is said, and
+/// mailed to the product's agent, once. A round still running is left
+/// alone, and so is every long-lived agent: only a one-time step's round
+/// has a launch. True once nothing of this is left to do.
+pub fn sweep(
+    run: &Run,
+    st: &RunState,
+    now: i64,
+    hands: &mut dyn Hands,
+    said: &mut Vec<String>,
+) -> bool {
+    let mut settled = true;
+    for (p, s) in st.pipeline.steps.iter().zip(&st.steps) {
+        let one_time = matches!(
+            p.kind,
+            Kind::Agent {
+                lifespan: Lifespan::OneTime,
+                ..
+            }
+        );
+        if !one_time {
+            continue;
+        }
+        for round in 1..=s.rounds {
+            if round == s.rounds && s.status == StepStatus::Running {
+                settled = false;
+            } else {
+                settled &= sweep_round(run, &p.id, round, now, hands, said);
+            }
+        }
+    }
+    settled
+}
+
+/// [`sweep`] over a finished run, every round of which has ended, from its
+/// folder alone (a tick does not read a finished run's record): each round
+/// that was launched. Once every one of them is shut down and that has
+/// been read, a mark in the run's folder says so, and a later tick looks
+/// no further.
+pub fn sweep_done(run: &Run, now: i64, hands: &mut dyn Hands) -> Vec<String> {
+    let mark = run.dir().join(AGENTS_ENDED);
+    let mut said = Vec::new();
+    if mark.exists() {
+        return said;
+    }
+    let mut rounds: Vec<(String, u32)> = fs::read_dir(run.dir().join("steps"))
+        .map(|d| {
+            d.flatten()
+                .filter_map(|e| {
+                    let name = e.file_name().to_string_lossy().into_owned();
+                    let (step, round) = name.rsplit_once('.')?;
+                    Some((step.to_string(), round.parse().ok()?))
+                })
+                .collect()
+        })
+        .unwrap_or_default();
+    rounds.sort();
+    let mut settled = true;
+    for (step, round) in rounds {
+        settled &= sweep_round(run, &step, round, now, hands, &mut said);
+    }
+    if settled {
+        let _ = fs::write(mark, "");
+    }
+    said
+}
+
+/// One ended round of a one-time agent step: its agent's shutdown started,
+/// when the round was launched and that has not been done; or how that
+/// shutdown ended read, once it has. True when nothing of it is left to do.
+fn sweep_round(
+    run: &Run,
+    step: &str,
+    round: u32,
+    now: i64,
+    hands: &mut dyn Hands,
+    said: &mut Vec<String>,
+) -> bool {
+    let dir = round_dir(run, step, round);
+    let end = dir.join(END);
+    if !dir.join(LAUNCH).is_dir() || end.join(END_READ).exists() {
+        return true;
+    }
+    let (product, id) = (run.product(), run.id());
+    let lane = lane(id, step, round);
+    let agent = format!("{product}-{lane}");
+    if !end.is_dir() {
+        let made = fs::create_dir_all(&end)
+            .and_then(|()| fs::write(end.join(END_AT), now.to_string()))
+            .map_err(|e| format!("cannot write {}: {e}", end.display()))
+            .and_then(|()| {
+                hands.shut_down(&Shutdown {
+                    product: product.to_string(),
+                    lane,
+                    agent: agent.clone(),
+                    dir: end.clone(),
+                    unit: format!("{}-end", unit(product, id, step, round)),
+                })
+            });
+        match made {
+            Ok(()) => said.push(format!(
+                "{step}: its round {round} has ended, so its agent {agent} is shut down"
+            )),
+            Err(e) => {
+                let _ = fs::remove_dir_all(&end);
+                said.push(format!(
+                    "{step}: its agent {agent} could not be shut down ({e}) - tried again next time"
+                ));
+            }
+        }
+        return false;
+    }
+    let since = fs::read_to_string(end.join(END_AT))
+        .ok()
+        .and_then(|t| t.trim().parse().ok());
+    let left = match exit_of(&end, since, now, "shutdown") {
+        Exit::Running => return false,
+        Exit::Code(0) => None,
+        Exit::Code(124 | 137) => Some(format!(
+            "its shutdown gave no answer in {}, so it was stopped",
+            dur(i64::try_from(SHUTDOWN_SECS).unwrap_or(i64::MAX))
+        )),
+        Exit::Code(c) => {
+            Some(last_line(&end, 1000).unwrap_or_else(|| format!("its shutdown exited {c}")))
+        }
+        Exit::Lost(why) => Some(why),
+    };
+    if let Some(left) = left {
+        said.push(format!(
+            "{step}: its agent {agent} was not shut down completely: {left}"
+        ));
+        let text = format!(
+            "{product} run {id}: {step}'s agent {agent} (round {round}) was not shut down completely when its step ended: {left}"
+        );
+        if let Err(e) = hands.mail(&format!("{product}-orch"), &text) {
+            said.push(format!("could not tell {product}-orch: {e}"));
+        }
+    }
+    let _ = fs::write(end.join(END_READ), "");
+    true
 }
 
 fn eng(ev: Event) -> (String, Event) {
@@ -479,6 +707,7 @@ fn write_in(
         "product": st.product, "run": st.id, "step": p.id, "name": p.name, "about": p.about,
         "round": round, "takes": takes, "returns": returns, "env": env,
         "budget_usd": cap(st, p), "max_rounds": p.max_rounds,
+        "timeout": st.pipeline.timeout_minutes(i).map(|m| dur(i64::from(m) * 60)),
     });
     fs::create_dir_all(dir).map_err(|e| format!("cannot make {}: {e}", dir.display()))?;
     let tmp = dir.join(format!(".{IN}.tmp"));
@@ -544,6 +773,28 @@ fn task(
         st.product,
         Value::Object(example)
     );
+    if let Some(m) = st.pipeline.timeout_minutes(i) {
+        t += &format!(
+            "\n\nThe step has a timeout of {} from when it started: hand over before it passes, or the step fails and a later handover is not taken.",
+            dur(i64::from(m) * 60)
+        );
+    }
+    if matches!(
+        p.kind,
+        Kind::Agent {
+            lifespan: Lifespan::OneTime,
+            ..
+        }
+    ) {
+        t += &match &p.runs_on {
+            RunsOn::Sandbox { .. } => "\n\nYou are made for this step alone: when it ends - handed over, failed or timed out - you are shut down, and your sandbox is destroyed once its work is saved to the host. Commit and push what the next step needs before you hand over.".to_string(),
+            RunsOn::Host => format!(
+                "\n\nYou are made for this step alone: when it ends - handed over, failed or timed out - you are shut down, and the folder you started in goes, with every git worktree in it. So make the worktrees you work in under that folder (git -C <repo> worktree add \"$PWD/<name>\" ...). Commits on a branch stay in the repo; what you leave uncommitted is kept there as a commit under refs/cel-step/{}-{}/. Commit and push what the next step needs before you hand over.",
+                st.product,
+                lane(&st.id, &p.id, round)
+            ),
+        };
+    }
     t
 }
 
@@ -623,42 +874,29 @@ fn start(
                     "its agent would be named {agent}, longer than the {AGENT_NAME_MAX} characters an agent's name may have: give the step a shorter id"
                 ));
             }
-            let key = match new_key() {
-                Ok(key) => key,
-                Err(e) => return fail(said, e),
-            };
+            let ldir = dir.join(LAUNCH);
+            if let Err(e) = fs::create_dir_all(&ldir) {
+                return fail(
+                    said,
+                    format!("its agent {agent} could not be started: cannot make {}: {e}", ldir.display()),
+                );
+            }
             let l = Launch {
                 product,
                 lane: lane(&st.id, &id, round),
                 agent: agent.clone(),
                 profile: profile.clone(),
                 sandbox: k.sandbox.clone(),
+                dir: ldir.clone(),
+                unit: format!("{}-launch", unit(&st.product, &st.id, &id, round)),
             };
             if let Err(e) = hands.launch(&l) {
+                // nothing of it was started: there is no agent to shut down
+                let _ = fs::remove_dir_all(&ldir);
                 return fail(said, format!("its agent {agent} could not be started: {e}"));
             }
-            let at = match hands.keep_key(&k, &key) {
-                Ok(at) => at,
-                Err(e) => {
-                    return fail(
-                        said,
-                        format!(
-                            "its agent {agent} was started, but its step key could not be given to it: {e}"
-                        ),
-                    )
-                }
-            };
-            if let Err(e) = hands.mail(&agent, &task(st, i, round, &takes, &fp, &at)) {
-                hands.forget_key(&k);
-                return fail(
-                    said,
-                    format!(
-                    "its agent {agent} was started, but its task could not be mailed to it: {e}"
-                ),
-                );
-            }
             said.push(format!(
-                "started {id} (round {round}): its agent {agent}{}, given its step key and mailed its task",
+                "started {id} (round {round}): its agent {agent} is starting{}",
                 k.sandbox
                     .map(|s| format!(" in a {s} sandbox"))
                     .unwrap_or_default()
@@ -712,6 +950,7 @@ fn start(
                     max_usd: cap(st, p),
                     git_ref: latest_of_type(st, i, "sha"),
                     env: p.env.clone(),
+                    timeout_secs: i64::from(st.pipeline.timeout_minutes(i).unwrap_or(0)) * 60,
                 },
             };
             let where_ = match &place {
@@ -722,7 +961,7 @@ fn start(
             };
             let s = Spawn {
                 product,
-                unit: unit(st, &id, round),
+                unit: unit(&st.product, &st.id, &id, round),
                 dir,
                 cmd,
                 place,
@@ -747,7 +986,7 @@ fn start(
             };
             let s = Spawn {
                 product,
-                unit: unit(st, &id, round),
+                unit: unit(&st.product, &st.id, &id, round),
                 dir,
                 // `--`: whatever the PR's name, it is never read as an option
                 cmd: format!(
@@ -776,8 +1015,8 @@ fn start(
 }
 
 /// A step's command's unit name, its own on this host.
-fn unit(st: &RunState, step: &str, round: u32) -> String {
-    format!("cel-step-{}-{}-{step}-{round}", st.product, st.id)
+fn unit(product: &str, run: &str, step: &str, round: u32) -> String {
+    format!("cel-step-{product}-{run}-{step}-{round}")
         .chars()
         .map(|c| {
             if c.is_ascii_alphanumeric() || matches!(c, '-' | '_' | '.') {
@@ -849,7 +1088,8 @@ fn owner_card(
     }
 }
 
-/// How a step's command ended, as its round's folder says.
+/// How something started detached - a step's command, an agent's launch or
+/// its shutdown - ended, as its folder says.
 enum Exit {
     /// Still running (or not yet said so).
     Running,
@@ -859,11 +1099,16 @@ enum Exit {
     Lost(String),
 }
 
-fn exit_of(dir: &Path, started: Option<i64>, now: i64) -> Exit {
+/// How the `what` (a command, a launch, a shutdown) whose pid, output and
+/// exit code go into `dir` ended; `started` is when it was started.
+fn exit_of(dir: &Path, started: Option<i64>, now: i64, what: &str) -> Exit {
     if let Ok(t) = fs::read_to_string(dir.join("exit")) {
         return match t.trim().parse() {
             Ok(c) => Exit::Code(c),
-            Err(_) => Exit::Lost(format!("its exit code, \"{}\", is not a number", t.trim())),
+            Err(_) => Exit::Lost(format!(
+                "its {what}'s exit code, \"{}\", is not a number",
+                t.trim()
+            )),
         };
     }
     match fs::read_to_string(dir.join("pid"))
@@ -871,28 +1116,64 @@ fn exit_of(dir: &Path, started: Option<i64>, now: i64) -> Exit {
         .and_then(|t| t.trim().parse::<u32>().ok())
     {
         Some(pid) if Path::new(&format!("/proc/{pid}")).exists() => Exit::Running,
-        Some(_) => Exit::Lost(
-            "its command ended without saying how (the box restarted, or it was killed)".into(),
-        ),
+        Some(_) => Exit::Lost(format!(
+            "its {what} ended without saying how (the box restarted, or it was killed)"
+        )),
         None if started.is_some_and(|s| now - s > START_GRACE_SECS) => Exit::Lost(format!(
-            "its command never started ({}s after the step started)",
-            START_GRACE_SECS
+            "its {what} never started ({START_GRACE_SECS}s after it was asked for)"
         )),
         None => Exit::Running,
     }
 }
 
+/// Why the running round of step `i` is past its timeout at `now` (by
+/// `grace` seconds or more): the step, its timeout and where the file sets
+/// it, and when the round started. None while it is within it, and for an
+/// owner decision, which has none.
+fn overdue(st: &RunState, i: usize, now: i64, grace: i64) -> Option<String> {
+    let p = &st.pipeline.steps[i];
+    let limit = i64::from(st.pipeline.timeout_minutes(i)?) * 60;
+    let started = st.steps[i].started_at.as_deref()?;
+    let since = time::parse_iso(started)?;
+    if now - since < limit + grace {
+        return None;
+    }
+    Some(format!(
+        "{} did not {} within its timeout of {} ({}): it started at {started}, {} ago",
+        p.id,
+        if matches!(p.kind, Kind::Agent { .. }) {
+            "hand over"
+        } else {
+            "end"
+        },
+        dur(limit),
+        match p.timeout_minutes {
+            Some(_) => format!("steps.{}.timeout", p.id),
+            None => "the default, as its pipeline sets none".to_string(),
+        },
+        dur(now - since)
+    ))
+}
+
+/// How a sandbox script's failure starts when `cel sandbox dispatch` could
+/// not run its command to its end (its timeout there, among others).
+const NOT_RUN: &str = "its sandbox could not run it";
+
+/// The last line something started detached wrote into `dir` (stderr
+/// first), cut at `max` characters.
+fn last_line(dir: &Path, max: usize) -> Option<String> {
+    ["stderr", "stdout"].iter().find_map(|f| {
+        let t = fs::read_to_string(dir.join(f)).ok()?;
+        let l = t.lines().rev().find(|l| !l.trim().is_empty())?;
+        Some(l.trim().chars().take(max).collect())
+    })
+}
+
 /// The last line a command wrote (stderr first), cut short, for a reason.
 fn last_words(dir: &Path) -> String {
-    for f in ["stderr", "stdout"] {
-        if let Ok(t) = fs::read_to_string(dir.join(f)) {
-            if let Some(l) = t.lines().rev().find(|l| !l.trim().is_empty()) {
-                let l: String = l.trim().chars().take(200).collect();
-                return format!(": {l}");
-            }
-        }
-    }
-    String::new()
+    last_line(dir, 200)
+        .map(|l| format!(": {l}"))
+        .unwrap_or_default()
 }
 
 /// A JSON object, or why the text is not one.
@@ -971,22 +1252,34 @@ fn spent_cost(
 /// ignored, one per line, so each is said once.
 const IGNORED: &str = "ignored";
 
+/// What the mailbox holds of an agent step's handover.
+enum Handed {
+    /// Its agent's handover.
+    Mail(String),
+    /// None yet.
+    NotYet,
+    /// The mailbox (or its key) could not be read, said: read again next
+    /// time, and nothing is made of its absence meanwhile.
+    Unread,
+    /// None can ever be taken: why. The step fails.
+    Never(String),
+}
+
 /// An agent step's handover: the first mail to `<product>-orch` whose
 /// condition key is the step's followed by its step key, and that is from
 /// its agent. Every other mail with the step's condition key is ignored -
-/// said once, by id, never with what its key was. Err is a reason the step
-/// fails; Ok(None), no handover yet (or one that cannot be read, said).
+/// said once, by id, never with what its key was.
 fn keyed_handover(
     dir: &Path,
     k: &StepKey,
     hands: &mut dyn Hands,
     said: &mut Vec<String>,
-) -> Result<Option<String>, String> {
+) -> Handed {
     let id = &k.step;
     let key = match hands.kept_key(k) {
         Ok(Some(key)) => key,
         Ok(None) => {
-            return Err(
+            return Handed::Never(
                 "its step key is not kept on this host any more, so no mail can be taken as its agent's handover"
                     .into(),
             )
@@ -995,7 +1288,7 @@ fn keyed_handover(
             said.push(format!(
                 "{id}: its step key could not be read ({e}) - read again next time"
             ));
-            return Ok(None);
+            return Handed::Unread;
         }
     };
     let base = handover_key(&k.product, &k.run, &k.step, k.round);
@@ -1005,7 +1298,7 @@ fn keyed_handover(
             said.push(format!(
                 "{id}: its handover could not be read ({e}) - read again next time"
             ));
-            return Ok(None);
+            return Handed::Unread;
         }
     };
     let seen = fs::read_to_string(dir.join(IGNORED)).unwrap_or_default();
@@ -1040,7 +1333,91 @@ fn keyed_handover(
         seen.push(m.id);
         let _ = fs::write(dir.join(IGNORED), seen.join("\n") + "\n");
     }
-    Ok(found)
+    found.map_or(Handed::NotYet, Handed::Mail)
+}
+
+/// What became of a one-time agent's launch.
+enum Launched {
+    /// Still starting.
+    Starting,
+    /// It is up, and has now been given its step key and mailed its task:
+    /// what to say of it.
+    Tasked(String),
+    /// It is not up, or could not be given its task: why. The step fails.
+    Failed(String),
+}
+
+/// A one-time agent's launch, read from its folder: once `cel agent start`
+/// has ended well the agent is given its step key and mailed its task -
+/// once, marked in its round's folder - and one that ended badly, was
+/// stopped at [`LAUNCH_SECS`] or is gone fails the step, with its reason.
+fn launched(
+    st: &RunState,
+    i: usize,
+    round: u32,
+    dir: &Path,
+    k: &StepKey,
+    now: i64,
+    hands: &mut dyn Hands,
+) -> Launched {
+    let agent = &k.agent;
+    let ldir = dir.join(LAUNCH);
+    let since = st.steps[i].started_at.as_deref().and_then(time::parse_iso);
+    let not = |why: String| {
+        Launched::Failed(format!("its agent {agent} could not be started: {why}"))
+    };
+    match exit_of(&ldir, since, now, "launch") {
+        Exit::Running => return Launched::Starting,
+        Exit::Lost(why) => return not(why),
+        Exit::Code(0) => {}
+        Exit::Code(124 | 137) => {
+            return not(format!(
+                "cel agent start gave no answer in {}, so it was stopped",
+                dur(i64::try_from(LAUNCH_SECS).unwrap_or(i64::MAX))
+            ))
+        }
+        Exit::Code(c) => {
+            return not(format!(
+                "cel agent start exited {c}{}",
+                last_words(&ldir)
+            ))
+        }
+    }
+    let but = |why: String| {
+        Launched::Failed(format!("its agent {agent} was started, but {why}"))
+    };
+    let takes = match takes(st, i) {
+        Ok(t) => t,
+        Err(why) => return Launched::Failed(why),
+    };
+    let key = match new_key() {
+        Ok(key) => key,
+        Err(e) => return Launched::Failed(e),
+    };
+    let at = match hands.keep_key(k, &key) {
+        Ok(at) => at,
+        Err(e) => return but(format!("its step key could not be given to it: {e}")),
+    };
+    let fp = handover_key(&st.product, &st.id, &k.step, round);
+    if let Err(e) = hands.mail(agent, &task(st, i, round, &takes, &fp, &at)) {
+        hands.forget_key(k);
+        return but(format!("its task could not be mailed to it: {e}"));
+    }
+    if let Err(e) = fs::write(dir.join(TASKED), "") {
+        hands.forget_key(k);
+        return but(format!(
+            "that could not be noted in {}: {e}",
+            dir.display()
+        ));
+    }
+    Launched::Tasked(format!(
+        "{}: its agent {agent} is up{}, given its step key and mailed its task",
+        k.step,
+        k.sandbox
+            .as_ref()
+            .map(|s| format!(" in a {s} sandbox"))
+            .unwrap_or_default()
+    ))
 }
 
 /// A running step: taken in when it has ended.
@@ -1065,18 +1442,54 @@ fn collect(
             let Some(k) = step_key(st, i, round) else {
                 return Vec::new();
             };
-            let text = match keyed_handover(&dir, &k, hands, said) {
-                Ok(Some(t)) => Ok(t),
-                Ok(None) => return Vec::new(),
-                Err(why) => Err(why),
+            let one_time = *lifespan == Lifespan::OneTime;
+            let agent = k.agent.clone();
+            // a one-time agent is mailed its task once its launch has ended
+            let tasked = !one_time || dir.join(TASKED).exists();
+            let handed = if tasked {
+                match keyed_handover(&dir, &k, hands, said) {
+                    Handed::Mail(t) => Ok(Some(t)),
+                    Handed::NotYet => Ok(None),
+                    Handed::Unread => return Vec::new(),
+                    Handed::Never(why) => Err(why),
+                }
+            } else {
+                match launched(st, i, round, &dir, &k, now, hands) {
+                    Launched::Starting => Ok(None),
+                    Launched::Tasked(line) => {
+                        said.push(line);
+                        return Vec::new();
+                    }
+                    Launched::Failed(why) => Err(why),
+                }
             };
-            if *lifespan == Lifespan::OneTime && p.spends() {
-                match spent_cost(hands, &id, Spent::Owner(k.agent.clone()), said) {
+            // nothing handed over: it goes on, unless its timeout has
+            // passed or - a one-time agent, once up - it is gone
+            let text = match handed {
+                Ok(Some(t)) => Ok(t),
+                Err(why) => Err(why),
+                Ok(None) => match overdue(st, i, now, 0) {
+                    Some(why) if one_time => {
+                        Err(format!("{why}; its agent {agent} is shut down"))
+                    }
+                    Some(why) => Err(format!(
+                        "{why}; its agent {agent} is long-lived and is left running, and a handover it sends now is not taken"
+                    )),
+                    None if one_time && tasked => match hands.gone(&k) {
+                        Some(why) => Err(format!(
+                            "its agent {agent} is gone, and it has not handed over: {why}"
+                        )),
+                        None => return Vec::new(),
+                    },
+                    None => return Vec::new(),
+                },
+            };
+            if one_time && p.spends() {
+                match spent_cost(hands, &id, Spent::Owner(agent.clone()), said) {
                     Ok(c) => out.extend(c),
                     Err(()) => return Vec::new(),
                 }
             }
-            let agent = k.agent.clone();
             *ended_key = Some(k);
             end(
                 st,
@@ -1086,8 +1499,27 @@ fn collect(
         }
         Kind::Script { .. } | Kind::Decision(Decision::Checkpoint { .. }) => {
             let since = st.steps[i].started_at.as_deref().and_then(time::parse_iso);
-            let code = match exit_of(&dir, since, now) {
-                Exit::Running => return Vec::new(),
+            let in_sandbox = matches!(p.kind, Kind::Script { .. }) && p.spends();
+            let code = match exit_of(&dir, since, now, "command") {
+                Exit::Running => {
+                    // a sandbox stops its own command at the timeout, and
+                    // then says what it spent: it has until the grace to
+                    let grace = if in_sandbox { SANDBOX_GRACE_SECS } else { 0 };
+                    let Some(why) = overdue(st, i, now, grace) else {
+                        return Vec::new();
+                    };
+                    let stopped = match hands.stop(&unit(&st.product, &st.id, &id, round), &dir) {
+                        Ok(()) if in_sandbox => "its command was stopped, and what its sandbox spent could not be read".to_string(),
+                        Ok(()) => "its command was stopped".to_string(),
+                        Err(e) => format!("its command could not be stopped ({e})"),
+                    };
+                    let ev = eng(Event::Failed {
+                        step: id.clone(),
+                        reason: format!("{why}; {stopped}"),
+                    });
+                    said.push(ended_said(&ev.1));
+                    return vec![ev];
+                }
                 Exit::Lost(why) => {
                     let ev = eng(Event::Failed {
                         step: id.clone(),
@@ -1110,6 +1542,13 @@ fn collect(
                                 Err(()) => return Vec::new(),
                             }
                         }
+                        // its sandbox stopped it at its timeout
+                        let h = match (h, overdue(st, i, now, 0)) {
+                            (Err(e), Some(why)) if e.starts_with(NOT_RUN) => {
+                                Err(format!("{why}; {e}"))
+                            }
+                            (h, _) => h,
+                        };
                         end(st, i, h)
                     }
                 },
@@ -1156,7 +1595,7 @@ fn dispatched(dir: &Path) -> (Result<Map<String, Value>, String>, Option<String>
     };
     let sbx = v.get("id").and_then(Value::as_str).map(String::from);
     if let Some(e) = v.get("error").and_then(Value::as_str) {
-        return (Err(format!("its sandbox could not run it: {e}")), sbx);
+        return (Err(format!("{NOT_RUN}: {e}")), sbx);
     }
     let code = v.get("exit").and_then(Value::as_i64).unwrap_or(-1);
     if code != 0 {

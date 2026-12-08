@@ -103,6 +103,7 @@ steps:
       CARGO_BUILD_JOBS: "4"
     budget_usd: 2.50
     max_rounds: 3
+    timeout: 2h
     takes:
       task: text
       acceptance_criteria: criterion[]
@@ -179,6 +180,7 @@ steps:
     name: Land
     kind: script
     run: cel pr land {pr}
+    timeout: 10m
     takes:
       pr: pr
     # cel pr land writes no fields: land hands over none

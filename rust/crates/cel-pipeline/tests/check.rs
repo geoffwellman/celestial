@@ -577,6 +577,71 @@ fn a_sandbox_step_budget_under_the_floor_would_never_start() {
 }
 
 #[test]
+fn a_step_timeout_is_a_duration_with_a_default_within_the_runs_active_time() {
+    // set on an agent step and a script step: read, in minutes
+    let mut d = base();
+    step(&mut d, "implement")["timeout"] = json!("1h30m");
+    step(&mut d, "land")["timeout"] = json!("10m");
+    let p = check(&d, Some("widget")).unwrap_or_else(|e| panic!("{e:#?}"));
+    let of = |id: &str| p.steps.iter().position(|s| s.id == id).unwrap();
+    assert_eq!(p.steps[of("implement")].timeout_minutes, Some(90));
+    assert_eq!(p.timeout_minutes(of("implement")), Some(90));
+    assert_eq!(p.timeout_minutes(of("land")), Some(10));
+    // not set: the default, an hour - for the checkpoint's call too - and
+    // an owner decision has none
+    assert_eq!(p.steps[of("intake")].timeout_minutes, None);
+    assert_eq!(p.timeout_minutes(of("intake")), Some(60));
+    assert_eq!(p.timeout_minutes(of("checkpoint")), Some(60));
+    let mut d = base();
+    d["steps"].as_array_mut().unwrap().insert(
+        5,
+        json!({"id": "approve", "kind": "decision", "decision": "owner",
+               "card": {"choice": "Ship it?", "options": [
+                   {"name": "ship", "effect": "It lands."}, {"name": "hold", "effect": "It waits."}]}}),
+    );
+    let p = check(&d, Some("widget")).unwrap_or_else(|e| panic!("{e:#?}"));
+    assert_eq!(p.timeout_minutes(5), None);
+    // a run whose whole active time is under an hour: the default is that
+    let mut d = base();
+    d["limits"]["active_time"] = json!("45m");
+    let p = check(&d, Some("widget")).unwrap_or_else(|e| panic!("{e:#?}"));
+    assert_eq!(p.timeout_minutes(0), Some(45));
+
+    // its type: a duration with its unit, a minute or more - each refusal
+    // names the step
+    for (bad, says) in [
+        (json!(30), "implement's timeout must be a duration of a minute or more, such as 30m, 2h or 1h30m, not a number (a number has no unit)"),
+        (json!(true), "implement's timeout must be a duration of a minute or more, such as 30m, 2h or 1h30m, not true or false"),
+        (json!("soon"), "implement's timeout, \"soon\", is not a duration of a minute or more"),
+        (json!("0m"), "implement's timeout, \"0m\", is not a duration of a minute or more"),
+        (json!("45s"), "implement's timeout, \"45s\", is not a duration of a minute or more"),
+    ] {
+        let mut d = base();
+        step(&mut d, "implement")["timeout"] = bad;
+        refused(&d, "steps.implement.timeout", &[says]);
+    }
+    // its bounds: no more than the run's whole active time
+    let mut d = base();
+    step(&mut d, "land")["timeout"] = json!("4h");
+    refused(
+        &d,
+        "steps.land.timeout",
+        &["land's timeout, 4h, is more than the whole run's active time (limits.active_time: 3h): a round of land that long would take the run past its cap"],
+    );
+    let mut d = base();
+    step(&mut d, "land")["timeout"] = json!("3h");
+    assert!(check(&d, Some("widget")).is_ok(), "the cap itself is allowed");
+    // a decision step takes none
+    let mut d = base();
+    step(&mut d, "checkpoint")["timeout"] = json!("5m");
+    refused(
+        &d,
+        "steps.checkpoint.timeout",
+        &["is for agent and script steps: an owner decision waits for a person, however long, and the checkpoint's call has the default timeout"],
+    );
+}
+
+#[test]
 fn the_output_a2a_reports_must_be_returned_by_some_step() {
     let mut d = base();
     d["output"] = json!(["pr", "deploy_url"]);

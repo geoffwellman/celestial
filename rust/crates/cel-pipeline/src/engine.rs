@@ -738,7 +738,9 @@ pub struct TickReport {
 /// named), reading the time from `clock`: [`pass`] on each, the oldest
 /// first, from the run after the last one the tick before stopped at. A
 /// finished run is skipped from the end of its log, without reading the
-/// rest ([`Run::looks_done`]). Once `budget_secs` have gone by, and it has
+/// rest ([`Run::looks_done`]); a one-time agent of it not yet shut down
+/// (a crash came between its step's end and that) is ([`steps::sweep_done`]).
+/// Once `budget_secs` have gone by, and it has
 /// passed over at least one run, it stops, noting where in
 /// `<ws>/.cel/runs/.tick-cursor`, so the next tick carries on from there;
 /// a tick that passes over every run removes the note.
@@ -763,20 +765,28 @@ pub fn tick(
     let order: Vec<&Run> = runs[start..].iter().chain(&runs[..start]).collect();
     let began = clock();
     let mut report = TickReport::default();
+    let mut passed = 0;
     for (n, r) in order.iter().enumerate() {
         if r.looks_done() {
             report.done += 1;
+            let did = steps::sweep_done(r, began, hands);
+            if !did.is_empty() {
+                report
+                    .runs
+                    .push((r.product().to_string(), r.id().to_string(), Ok(did)));
+            }
             continue;
         }
         let now = clock();
         // at least one run a tick, so every tick gets somewhere
-        if !report.runs.is_empty() && now - began >= budget_secs {
+        if passed > 0 && now - began >= budget_secs {
             report.left = order.len() - n;
             std::fs::write(&cursor, name(order[n - 1]))
                 .map_err(|e| RunError::Io(format!("cannot write {}: {e}", cursor.display())))?;
             return Ok(report);
         }
         let did = pass(r, now, cards, hands).map_err(|e| e.to_string());
+        passed += 1;
         report
             .runs
             .push((r.product().to_string(), r.id().to_string(), did));

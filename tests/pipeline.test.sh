@@ -66,6 +66,20 @@ test_pipeline_validate_refuses_a_missing_run_budget() {
   _pl_refused 'limits.budget_usd: missing: every run needs a budget in US dollars'
 }
 
+# A STEP'S TIMEOUT is a duration with its unit, no more than the run's whole
+# active time, and for agent and script steps; each refusal names the step.
+test_pipeline_validate_checks_a_steps_timeout() {
+  _pl_ws || return 1
+  grep -qx '    timeout: 2h' "$F" || { echo "the example gives implement no timeout of 2h"; return 1; }
+  sed -i 's/^    timeout: 2h$/    timeout: 4h/' "$F"
+  _pl_refused "steps.implement.timeout: implement's timeout, 4h, is more than the whole run's active time (limits.active_time: 3h): a round of implement that long would take the run past its cap" || return 1
+  sed -i 's/^    timeout: 4h$/    timeout: 90/' "$F"
+  _pl_refused "steps.implement.timeout: implement's timeout must be a duration of a minute or more, such as 30m, 2h or 1h30m, not a number (a number has no unit)" || return 1
+  sed -i 's/^    timeout: 90$/    timeout: 90m/; s/^    mode: record-only$/&\n    timeout: 5m/' "$F"
+  _pl_refused "steps.checkpoint.timeout: is for agent and script steps: an owner decision waits for a person, however long, and the checkpoint's call has the default timeout" \
+    "celestial.yaml: not valid - 1 problem"
+}
+
 test_pipeline_validate_refuses_a_sandbox_step_asking_for_host_keys() {
   _pl_ws || return 1
   sed -i 's/^      CARGO_BUILD_JOBS: "4"$/&\n      GITHUB: ${XDG_CONFIG_HOME}\/gh\/hosts.yml\n      DEPLOY: keys\/deploy.pem\n      GIT_SSH_COMMAND: ssh -i deploy/' "$F"
