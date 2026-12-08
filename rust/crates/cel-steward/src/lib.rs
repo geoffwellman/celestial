@@ -76,6 +76,7 @@ pub enum Native {
     ReapWindow,
     Gc,
     AgentList,
+    DeadAgents,
     HeldPrsLoad,
     BlockedAgents,
     PageFeedback,
@@ -173,6 +174,11 @@ pub const STEPS: &[Step] = &[
     gated(n("gc", Native::Gc), Gate::Gc),
     gated(n("box", Native::Box), Gate::Gc),
     n("agent_list", Native::AgentList),
+    // Who was on that roster last tick and is not now: a product's agent or
+    // core that died is said to root once, and an `orchestrator: auto`
+    // product's is restarted in its saved session, at most once an hour
+    // (steps/dead.rs).
+    n("dead_agents", Native::DeadAgents),
     n("sample", Native::Sample),
     // one listing of our open PRs per repo for the whole tick: the review
     // sweep reads it first, the solo sweep reuses it; and one read of the open
@@ -468,6 +474,7 @@ impl Tick {
                         | Native::BlockedAgents
                         | Native::Orchestrators
                         | Native::MemRestart
+                        | Native::DeadAgents
                         | Native::OrphanServers
                         | Native::Sample
                         | Native::SessionsNoteRoster
@@ -615,6 +622,7 @@ impl Tick {
             Kind::Native(Native::Orchestrators) => steps::orch::orchestrators(self),
             Kind::Native(Native::StaleOrchestrators) => steps::orch::stale(self),
             Kind::Native(Native::MemRestart) => steps::mem_restart::run(self),
+            Kind::Native(Native::DeadAgents) => steps::dead::run(self),
             Kind::Native(Native::Memory) => steps::memory::run(self),
             Kind::Native(Native::Orphans) => steps::procs::orphans(self),
             Kind::Native(Native::Services) => steps::servers::services(self),

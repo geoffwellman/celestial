@@ -431,6 +431,64 @@ fn cap(s: &str, n: usize) -> String {
     s.chars().take(n).collect()
 }
 
+/// WHO HOLDS IT IS THE KERNEL'S ANSWER, NOT THE FILE'S (2026-11-19: the
+/// file's pid was long gone while another tool's `flock <lockfile> bun
+/// test` held it): the pid and start tick of the process the kernel names
+/// (`?` and nothing when it names none), and when that process started.
+fn live_holder(t: &mut Tick, path: &str, proc: &Path) -> Step<(String, String, Option<i64>)> {
+    let ps = proc.to_string_lossy().into_owned();
+    let r = t.ask(&["suite_lock_live_holder", path, &ps])?;
+    if !r.ok() {
+        return Ok(("?".to_string(), String::new(), None));
+    }
+    let live = r.out.as_str();
+    let pid = live.split_once(' ').map_or(live, |p| p.0).to_string();
+    let start = live.split_once(' ').map_or(live, |p| p.1).to_string();
+    let sepoch = ticks_epoch(proc, &start);
+    Ok((pid, start, sepoch))
+}
+
+/// The holder record (tests/run.sh writes it beside the lock) when it is
+/// this live holder's: its pid and start tick are the kernel's.
+fn holder_record(rec: &str, pid: &str, start: &str) -> Option<HashMap<String, String>> {
+    (pid != "?").then(|| record(rec)).flatten().filter(|m| {
+        m.get("pid").map(String::as_str) == Some(pid)
+            && m.get("start").is_some_and(|s| !s.is_empty() && s == start)
+    })
+}
+
+/// THE SUITE LOCK, WHILE A RUN ONE OF <who> STARTED STILL HOLDS IT (the
+/// dead-agents step: an agent's test run outlives the agent, and every other
+/// gate on the box queues behind a lock nobody is waiting on). The live
+/// holder's own record names the mailbox that started the run. A sentence
+/// naming the lock, the process and the run; None when the lock is free, the
+/// kernel names no holder, or the holder is not theirs.
+pub(crate) fn suite_lock_of(t: &mut Tick, who: &[&str]) -> Step<Option<String>> {
+    let path = suite_lock_path();
+    if path == "none" || !Path::new(&path).is_file() || free(&path) {
+        return Ok(None);
+    }
+    let proc = proc_root();
+    let (pid, start, _) = live_holder(t, &path, &proc)?;
+    let Some(m) = holder_record(&format!("{path}.holder"), &pid, &start) else {
+        return Ok(None);
+    };
+    let get = |k: &str, d: &str| {
+        m.get(k)
+            .filter(|v| !v.is_empty())
+            .cloned()
+            .unwrap_or_else(|| d.into())
+    };
+    if !who.contains(&get("agent", "").as_str()) {
+        return Ok(None);
+    }
+    Ok(Some(format!(
+        "It still holds the suite lock ({path}): pid {pid}, a test run it started in {} (running {}), outlived it, and every other test run on this box queues behind that process until it ends.",
+        cap(&get("worktree", "an unknown checkout"), 200),
+        cap(&get("files", "all"), 200)
+    )))
+}
+
 fn suite_lock_(t: &mut Tick) -> Step<()> {
     let path = suite_lock_path();
     if path == "none" {
@@ -472,19 +530,9 @@ fn suite_lock_(t: &mut Tick) -> Step<()> {
         return Ok(());
     }
 
-    // WHO HOLDS IT IS THE KERNEL'S ANSWER, NOT THE FILE'S (2026-11-19: the
-    // file's pid was long gone while another tool's `flock <lockfile> bun
-    // test` held it): the process the kernel names, dated from its start or
-    // from first sight.
-    let ps = proc.to_string_lossy().into_owned();
-    let (mut pid, mut start, mut sepoch) = ("?".to_string(), String::new(), None);
-    let r = t.ask(&["suite_lock_live_holder", &path, &ps])?;
-    if r.ok() {
-        let live = r.out.as_str();
-        pid = live.split_once(' ').map_or(live, |p| p.0).to_string();
-        start = live.split_once(' ').map_or(live, |p| p.1).to_string();
-        sepoch = ticks_epoch(&proc, &start);
-    }
+    // Who holds it is the kernel's answer (live_holder), dated from its
+    // start or from first sight.
+    let (pid, start, sepoch) = live_holder(t, &path, &proc)?;
     let key = if start.is_empty() {
         pid.clone()
     } else {
@@ -494,9 +542,7 @@ fn suite_lock_(t: &mut Tick) -> Step<()> {
 
     // Whose run, where and doing what, from the holder record when it is this
     // holder's - and since when, in its own word: a run queues before it holds.
-    let held = (pid != "?").then(|| record(&rec)).flatten().filter(|m| {
-        m.get("pid") == Some(&pid) && m.get("start").is_some_and(|s| !s.is_empty() && *s == start)
-    });
+    let held = holder_record(&rec, &pid, &start);
     if let Some(m) = &held {
         if let Some(rs) = m
             .get("since")

@@ -60,7 +60,7 @@ fn head_rest(out: &str) -> (&str, &str) {
 }
 
 /// `date -d "@<epoch>" '+%d %b %H:%M' 2>/dev/null`: empty when date fails.
-fn when(epoch: &str) -> String {
+pub(crate) fn when(epoch: &str) -> String {
     std::process::Command::new("date")
         .args(["-d", &format!("@{epoch}"), "+%d %b %H:%M"])
         .stderr(std::process::Stdio::null())

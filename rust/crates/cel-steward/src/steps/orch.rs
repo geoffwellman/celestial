@@ -151,6 +151,14 @@ fn orchestrators_(t: &mut Tick) -> Step<()> {
                     .clear(&ws, &key, &format!("{want} is back on the roster"), "root");
                 continue;
             }
+            // A DEATH LEFT DOWN FOR A PERSON STAYS DOWN (steps/dead.rs): its
+            // second death inside an hour, or a restart that failed. Root
+            // has the item and the line; starting it here every half hour
+            // would be the crash loop that item ended.
+            if super::dead::held(t, &want) {
+                warn(&format!("{want} died and was left down for a person - root has the item and the line that resumes it; not started automatically"));
+                continue;
+            }
             // An orchestrator that crash-loops would otherwise be relaunched
             // every tick, which is a fork bomb at five-minute cadence.
             if !t.state.due(&format!("orch-ensure-{ws}-{p}"), 1800) {

@@ -11,6 +11,7 @@ use crate::{died, End, Tick};
 use cel_format::json::Value;
 use cel_proc::bridge::Reply;
 
+pub(crate) mod dead;
 pub(crate) mod hooks;
 pub(crate) mod mail_sweep;
 pub(crate) mod mailbox;

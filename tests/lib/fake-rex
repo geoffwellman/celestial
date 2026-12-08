@@ -13,8 +13,9 @@
 #   block call process '{}' -s S [-w W] -b B   (B not in S/W: exit 3)
 #   block close -s S [-w W] B   (a window whose last block closes goes too)
 # Knobs: FAKE_REX_CHILD_PID=<pid> reports that pid as every live child (a
-# repurposed terminal). Calls are appended to $FAKE_REX_DIR/calls (one argv
-# per line, NUL-free).
+# repurposed terminal); a file $FAKE_REX_DIR/exit.<block-id> holds the exit
+# status a block whose program has ended reports (default 0). Calls are
+# appended to $FAKE_REX_DIR/calls (one argv per line, NUL-free).
 set -u
 d="${FAKE_REX_DIR:?FAKE_REX_DIR is required}"; mkdir -p "$d"
 st="$d/state.json"
@@ -123,7 +124,8 @@ case "${1:-} ${2:-}" in
       p="${FAKE_REX_CHILD_PID:-$p}"
       jq -nc --argjson p "$p" '{last_exit:null,child:{pid:$p,name:"runtime"},foreground:{pid:$p,name:"runtime"},home:"/home/fixture"}'
     else
-      jq -nc '{last_exit:{exit_code:0},home:"/home/fixture"}'
+      code="$(cat "$d/exit.$b" 2>/dev/null)"; [[ "$code" =~ ^[0-9]+$ ]] || code=0
+      jq -nc --argjson c "$code" '{last_exit:{exit_code:$c},home:"/home/fixture"}'
     fi ;;
   "block close")
     s="$(opt -s "$@")"; w="$(opt -w "$@" || true)"; b="${*: -1}"
