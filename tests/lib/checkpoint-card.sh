@@ -35,3 +35,17 @@ _ck_card25() { # [day] -> labels.py card input
 _ck_card_reads() { # <card fields JSON>
   jq -r '[.title, .happened, .choice, .if_ignored, (.options[] | .label, .effect)] | join("\n")' <<<"$1"
 }
+# A PR title written to do harm where the card is shown: a leading dash and
+# heading mark, a markdown link, a mention, an escape sequence, code ticks, a
+# right-to-left override (U+202E), an image tag, emphasis, a table bar, a
+# character entity and a zero-width space (U+200B).
+_ck_hostile_title() {
+  printf -- '- # [click me](https://evil.example/x) @everyone \033[31mred `code` \xe2\x80\xaetxt.exe <img src=x onerror=alert(1)> **bold** _it_ a|b &#8238; \xe2\x80\x8bend'
+}
+# 0 when <text> shows none of what that title carries; else says what it shows.
+_ck_no_markup() { # <text> <where>
+  local bad
+  for bad in $'\033' $'\xe2\x80\xae' $'\xe2\x80\x8b' '`' '](' '://' '<img' '@everyone' '**' '_it_' '&#' 'a|b' '[click'; do
+    case "$1" in *"$bad"*) printf '%s shows %q from a PR title\n' "$2" "$bad"; return 1 ;; esac
+  done
+}

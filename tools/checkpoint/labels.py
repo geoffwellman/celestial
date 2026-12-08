@@ -23,12 +23,16 @@ that merged unchanged as one line of refs. Confirming gives each call the
 label its outcome stands for. A call already on a card comes back on a later
 one only when its outcome changed since (a revert: `relabel`) or the answer
 gave it no clear label (`again`). The body fits what Focus Flow shows of a
-card (CARD_MAX): titles are cut, then the reasons dropped, before a row is.
+card (CARD_MAX): titles are cut, then the reasons dropped, then each group
+is one line; calls that still do not fit are left off the card (`shown`
+names the ones on it) and wait for the next. A PR's title is shown as plain
+words only (_plain_words): it is text from outside.
 """
 
 import json
 import re
 import sys
+import unicodedata
 from datetime import datetime, timedelta, timezone
 
 REVERT_DAYS = 14
@@ -175,9 +179,30 @@ def _join(parts):
     return parts[0] if len(parts) == 1 else ", ".join(parts[:-1]) + " and " + parts[-1]
 
 
+# A PR'S TITLE IS TEXT FROM OUTSIDE: anyone who can open a PR writes it, and
+# the card shows it where markdown is rendered (Focus Flow) and where a URL
+# becomes a link (the dashboard). So it is shown as plain words: no control
+# or format character (an escape sequence, a right-to-left override, a
+# zero-width space), no markdown or HTML character, no URL scheme, and no
+# leading dash.
+_MARKUP = frozenset("[]()`*_<>!@#|\\&~")
+_SCHEME = re.compile(r"\b[a-z][a-z0-9+.-]*://", re.IGNORECASE)
+
+
+def _plain_words(s):
+    out = []
+    for ch in str(s):
+        if ch.isspace() or ch in _MARKUP:
+            out.append(" ")
+        elif unicodedata.category(ch)[0] != "C":
+            out.append(ch)
+    return " ".join(_SCHEME.sub("", "".join(out)).split()).lstrip("-+= ")
+
+
 def _clip(s, n):
-    """<s> on one line, at most <n> characters: cut at a word when one ends in its second half."""
-    s = " ".join(str(s).split())
+    """The title <s> as plain words on one line, at most <n> characters: cut at
+    a word when one ends in its second half. Empty when it has no words."""
+    s = _plain_words(s or "")
     if len(s) <= n:
         return s
     cut = s[:n - 1]
@@ -232,7 +257,8 @@ def _refs(calls):
 
 
 def _row(c, g, cap, why):
-    s = "- " + _ref(c) + (" " + _clip(c["title"], cap) if c.get("title") else "")
+    title = _clip(c.get("title"), cap)
+    s = "- " + _ref(c) + (" " + title if title else "")
     w = _why(c) if why else ""
     if g not in _UNUSUAL:
         return s + (" - " + w if w else "")
@@ -244,9 +270,9 @@ def _row(c, g, cap, why):
     return s + " - " + tail
 
 
-def _body(lead, groups, fit):
-    """The lead, then a block a group. `fit` shortens the rows of the groups
-    that merged unchanged; an unusual group's rows keep their reasons."""
+def _body(lead, groups, fit, note=""):
+    """The lead, then a block a group, then the note. `fit` shortens the rows of
+    the groups that merged unchanged; an unusual group's rows keep their reasons."""
     blocks = [lead]
     for g, rows in groups:
         n = len(rows)
@@ -259,14 +285,14 @@ def _body(lead, groups, fit):
             blocks.append("%s: %s" % (head, _refs(rows)))
         else:
             blocks.append("\n".join([head + ":"] + [_row(c, g, cap, why) for c in rows]))
-    return "\n\n".join(blocks)
+    return "\n\n".join(blocks + ([note] if note else []))
 
 
 def _one(c):
     """A card of one PR is a sentence, not a table."""
-    w = _why(c)
+    w, title = _why(c), _clip(c.get("title"), 80)
     s = ("The risk check only watches for now; it stopped nothing. On %s%s it %s%s, and the PR %s."
-         % (_ref(c), ' "%s"' % _clip(c["title"], 80) if c.get("title") else "", _WOULD[c["call"]],
+         % (_ref(c), ' "%s"' % title if title else "", _WOULD[c["call"]],
             " (%s)" % w if w else "", _went(c["happened"])))
     if c.get("relabel"):
         s += " Asked again: %s. Your new answer replaces that one." % _before(c)
@@ -276,8 +302,27 @@ def _one(c):
 
 
 def card(inp):
+    """The card's fields, and `shown`: the ids of the calls on it. THE OWNER
+    LABELS ONLY WHAT HE IS SHOWN: when even one line a group is longer than
+    Focus Flow shows, the card holds the oldest calls that fit and says how
+    many wait for the next card - the caller puts only the shown on it."""
     calls, product, day = inp["calls"], inp["product"], inp["day"]
+    fields, fits = _card(calls, product, day, 0)
+    if not fits:
+        lo, hi = 1, len(calls) - 1
+        while lo < hi:  # the most calls, oldest first, whose card fits
+            mid = (lo + hi + 1) // 2
+            lo, hi = (mid, hi) if _card(calls[:mid], product, day, len(calls) - mid)[1] else (lo, mid - 1)
+        calls = calls[:lo]
+        fields = _card(calls, product, day, len(inp["calls"]) - lo)[0]
+    return dict(fields, shown=[c["id"] for c in calls])
+
+
+def _card(calls, product, day, held):
+    """The fields of a card of these calls, and whether its body fits; `held`
+    more calls wait for the next card."""
     n = len(calls)
+    note = ("%d more %s for the next card." % (held, "PR waits" if held == 1 else "PRs wait")) if held else ""
     days = sorted({c["day"] for c in calls})
     span = days[0] if len(days) == 1 else "%s to %s" % (days[0], days[-1])
     plural = "call" if n == 1 else "calls"
@@ -297,8 +342,9 @@ def card(inp):
                else "Nothing is learned from these PRs, and they are not asked again.")
     if any(c.get("relabel") for c in calls):
         ignored += " A PR asked again after a revert keeps the answer you gave before, if any."
+    room = CARD_MAX - 28 - len(choice) - len(ignored)
     if n == 1:
-        happened = _one(calls[0])
+        happened = _one(calls[0]) + (" " + note if note else "")
     else:
         when = _day(days[0]) if len(days) == 1 else (
             "%d to %s" % (int(days[0][8:10]), _day(days[-1])) if days[0][:7] == days[-1][:7]
@@ -313,9 +359,8 @@ def card(inp):
                    ("Both" if n == 2 else "All %d" % n) + " merged without changes" if plain
                    else _join(["%d %s" % (went[h], _went(h, went[h])) for h in _WENT if h in went]
                               + ["%d %s" % (went[h], h) for h in went if h not in _WENT])))
-        room = CARD_MAX - 28 - len(choice) - len(ignored)
         for fit in _FITS:
-            happened = _body(lead, groups, fit)
+            happened = _body(lead, groups, fit, note)
             if len(happened) <= room:
                 break
     cautious = sum(_RANK[c["call"]] > _RANK[c["outcome"]] for c in calls)
@@ -354,7 +399,7 @@ def card(inp):
                                                        else "these PRs, and they are not asked again")},
         ],
         "recommended": 1,
-    }
+    }, len(happened) <= room
 
 
 _REF = re.compile(r"(?:(?P<repo>[A-Za-z0-9._-]+(?:/[A-Za-z0-9._-]+)?))?#(?P<n>[0-9]+)(?:@(?P<h>[0-9a-f]{4,40}))?")

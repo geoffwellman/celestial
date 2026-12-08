@@ -545,9 +545,9 @@ _checkpoint_titled() { # <wsdir> <file> <rows JSON> -> rows JSON
     [ "$left" -gt 0 ] || break
     prs="$(CEL_CHECKPOINT_FORGE_TIMEOUT="$(_ck_min "${CEL_CHECKPOINT_FORGE_TIMEOUT:-20}" "$left")" \
       _ck_timed _solo_forge forge_pr_list "$wsdir" "$repo" all --since "$(date -d "$since -1 day" +%F)" --limit 300 2>/dev/null)" || continue
-    new="$(jq -c --arg r "$repo" --arg at "$(_ck_iso)" --argjson rows "$rows" '
-      ([$rows[] | select(.repo == $r and (.title // "") == "") | .pr] | unique) as $want
-      | .[] | select((.title // "") != "" and (.number as $n | $want | index($n)) != null)
+    new="$(jq -c --arg r "$repo" --arg at "$(_ck_iso)" \
+      --argjson want "$(jq -c --arg r "$repo" '[.[] | select(.repo == $r and (.title // "") == "") | .pr] | unique' <<<"$rows")" '
+      .[] | select((.title // "") != "" and (.number as $n | $want | index($n)) != null)
       | {kind: "title", repo: $r, pr: .number, title, at: $at}' <<<"$prs" 2>/dev/null)" || continue
     [ -z "$new" ] || lines+="${lines:+$'\n'}$new"
   done < <(jq -r '[.[] | select((.title // "") == "")] | group_by(.repo)[] | [.[0].repo, (map(.day) | min)] | @tsv' <<<"$rows")
@@ -571,7 +571,9 @@ _checkpoint_dfields() { # <ws> <fields JSON>
 # calls, as it was filed (_filed), and when its text differs the open
 # decision is updated under its id - the same card to the owner, to Focus
 # Flow and to the answer that labels its calls; never a second one. A card
-# that reads the same is left alone.
+# that reads the same is left alone, and so is one the installed card could
+# not show whole (labels.py card's `shown`): its answer labels every call on
+# its line, so it is never rewritten to show fewer.
 _checkpoint_refresh() { # <wsdir> <product> <file>
   local wsdir="$1" product="$2" file="$3" all ws open card cur rows fields dfields rc=0
   all="$(_checkpoint_all "$file" | jq -sc .)"
@@ -588,8 +590,9 @@ _checkpoint_refresh() { # <wsdir> <product> <file>
     rows="$(jq -c --argjson c "$card" "$_CK_ROWS_JQ"'_filed($c)' <<<"$all")"
     [ "$(jq length <<<"$rows")" -gt 0 ] || continue
     rows="$(_checkpoint_titled "$wsdir" "$file" "$rows")"
-    fields="$(jq -nc --arg p "$product" --arg d "$(jq -r .day <<<"$card")" --argjson c "$rows" '{product: $p, day: $d, calls: $c}' \
+    fields="$(jq -c --arg p "$product" --arg d "$(jq -r .day <<<"$card")" '{product: $p, day: $d, calls: .}' <<<"$rows" \
       | _ck_labels card)" || { rc=1; continue; }
+    [ "$(jq '.shown | length' <<<"$fields")" = "$(jq length <<<"$rows")" ] || continue
     dfields="$(_checkpoint_dfields "$ws" "$fields")"
     jq -e --argjson f "$dfields" 'def text: [.title, .happened, .choice, .if_ignored, .options, .recommended, .context];
       text == ($f | text)' <<<"$cur" >/dev/null && continue
@@ -606,7 +609,11 @@ _checkpoint_refresh() { # <wsdir> <product> <file>
 # last card - a revert within 14 days of the land, recorded as a corrective
 # outcome line - so it is labelled again and that label replaces the earlier
 # one; or (2) that card's answer gave it no clear label. Nothing else on an
-# old card is asked again. Filed as one owner decision (lib/decide.sh) with
+# old card is asked again. THE CARD HOLDS ONLY THE CALLS IT SHOWS: what would
+# not fit what Focus Flow shows of a card (labels.py card's `shown`, the
+# oldest first) is left off its line too, so no answer labels a call the
+# owner was not shown - those are on no card yet and are on the next day's.
+# Filed as one owner decision (lib/decide.sh) with
 # the card fields and a group key the product's cards share.
 _checkpoint_card() { # <wsdir> <product> <file>
   local wsdir="$1" product="$2" file="$3" today all calls fields ws dfields id
@@ -631,8 +638,10 @@ _checkpoint_card() { # <wsdir> <product> <file>
                                           label: ($lab[$i] // null)}} else {} end)]' <<<"$all")"
   [ "$(jq length <<<"$calls")" -gt 0 ] || return 0
   calls="$(_checkpoint_titled "$wsdir" "$file" "$calls")"
-  fields="$(jq -nc --arg p "$product" --arg d "$today" --argjson c "$calls" '{product: $p, day: $d, calls: $c}' \
+  # (the rows go in on stdin, here and below: a long day's are more than one argument may hold)
+  fields="$(jq -c --arg p "$product" --arg d "$today" '{product: $p, day: $d, calls: .}' <<<"$calls" \
     | _ck_labels card)" || return 1
+  calls="$(jq -c --argjson s "$(jq -c .shown <<<"$fields")" 'map(select(.id as $i | $s | index($i) != null))' <<<"$calls")"
   # shellcheck source=lib/decide.sh
   . "${BASH_SOURCE[0]%/*}/decide.sh"
   ws="$(ws_name "$wsdir")"
@@ -641,10 +650,10 @@ _checkpoint_card() { # <wsdir> <product> <file>
   # line) is updated in place and keeps its id
   id="$(_decide_locked "$ws" _decide_ask_write "$ws" checkpoint "$(jq -r .title <<<"$fields")" "$dfields" 2>/dev/null)" \
     && [ -n "$id" ] || return 1
-  _checkpoint_append "$file" "$(jq -nc --arg id "$id" --arg d "$today" --arg at "$(_ck_iso)" \
-    --arg ws "$ws" --arg p "$product" --argjson f "$fields" --argjson c "$calls" '
-    {kind: "card", id: $id, day: $d, at: $at, workspace: $ws, product: $p, title: $f.title,
-     calls: [$c[] | {id, repo, pr, head, outcome, happened} + (if .relabel then {relabel: true} else {} end)]}')"
+  _checkpoint_append "$file" "$(jq -c --arg id "$id" --arg d "$today" --arg at "$(_ck_iso)" \
+    --arg ws "$ws" --arg p "$product" --arg t "$(jq -r .title <<<"$fields")" '
+    {kind: "card", id: $id, day: $d, at: $at, workspace: $ws, product: $p, title: $t,
+     calls: [.[] | {id, repo, pr, head, outcome, happened} + (if .relabel then {relabel: true} else {} end)]}' <<<"$calls")"
 }
 
 # A REPLAY ON A RULES CHANGE (tools/checkpoint/gate.py replay). The rules

@@ -188,7 +188,11 @@ If ignored: Nothing is learned from these PRs, and they are not asked again.
   wording) or, for an older call, from the forge: one list of the repo's
   recently changed PRs, read within the step's time budget, and each title
   kept as a line of kind `title`. A title that cannot be read is left out;
-  the card is filed without it and gets it on a later step.
+  the card is filed without it and gets it on a later step. A title is
+  shown as plain words, since whoever opens a PR writes it: control and
+  invisible characters, markdown and HTML characters (`[ ] ( ) * _ < > ! @
+  # | & ~`, backticks) and a URL's scheme are taken out, so it cannot draw a
+  link, a mention or an image on the card.
 - **Why** is each rule that fired, in a few plain words (the rule's own
   description when it has no short name), or the two strongest signals when
   no rule did. The head, the score and the rule ids are not on the card:
@@ -196,13 +200,19 @@ If ignored: Nothing is learned from these PRs, and they are not asked again.
   `cel checkpoint show <repo>#<n>`.
 - **It fits a phone card.** Focus Flow shows 2,000 characters of a card. On
   a long card the titles are cut shorter, then the reasons are dropped, and
-  past that each group is one line of refs - a PR is never cut off. The
-  dashboard and Focus Flow both show its line breaks.
+  past that each group is one line of refs. The dashboard and Focus Flow
+  both show its line breaks.
+- **You label only what you were shown.** When a day's PRs do not fit even
+  as bare refs (about 200 of them), the card holds the oldest that fit and
+  ends "85 more PRs wait for the next card." Its answer, "Yes, all fine"
+  included, labels the PRs on it and no other; the rest are on no card yet
+  and come on the next day's.
 - **An open card is rewritten in place.** When a card not yet answered would
   read differently now - it was filed before this wording, or a title could
   not be read when it was filed - the next labelling step rewrites that same
   decision: one card for the product and day, the same id, and your answer
-  labels the same calls.
+  labels the same calls. (An old card too long to show whole in the new
+  wording is left as it was.)
 
 ## The gate
 

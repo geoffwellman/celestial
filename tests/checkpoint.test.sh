@@ -741,7 +741,7 @@ test_label_card_reads_in_plain_words_grouped_with_the_counts_first() {
 }
 
 # A LONG CARD STILL FITS: titles are cut shorter, then the reasons dropped,
-# and past that each group is one line of refs - a PR is never cut off.
+# and past that each group is one line of refs - with every PR on it still.
 test_label_card_fits_a_phone_card_however_many_prs() {
   local inp card h
   inp="$(_ck_card25 | jq -c '.calls += ([.calls[] | .pr += 100] + [.calls[] | .pr += 200] | map(.id = "widget#\(.pr)@\(.head)"))')"
@@ -751,6 +751,51 @@ test_label_card_fits_a_phone_card_however_many_prs() {
   assert_contains "$h" "Would have BLOCKED - 18, all merged without changes: widget#606, #605," || { echo "$h"; return 1; }
   [ "$(jq -r '(.happened | length) + (.choice | length) + (.if_ignored | length) + 28' <<<"$card")" -le 2000 ] \
     || { echo "the card is longer than Focus Flow shows"; return 1; }
+}
+
+# NO CARD ASKS ABOUT WHAT IT DOES NOT SHOW. Three hundred calls are more than
+# a phone card holds even as bare refs: the card takes the oldest that fit,
+# names them (`shown`), says how many wait for the next card, and counts only
+# those in its title, its first sentence and its context. Every PR it names
+# as shown is inside the 2,000 characters Focus Flow shows, and no other is.
+test_label_card_too_long_for_a_phone_shows_what_fits_and_says_how_many_wait() {
+  local inp card n body
+  inp="$(_ck_card25 | jq -c '.calls = [range(0; 12) as $k | .calls[] | .pr += $k * 100 | .id = "widget#\(.pr)@\(.head)"]')"
+  assert_eq "$(jq '.calls | length' <<<"$inp")" 300 || return 1
+  card="$(_lb card <<<"$inp")" || return 1
+  n="$(jq '.shown | length' <<<"$card")"
+  [ "$n" -ge 100 ] && [ "$n" -lt 300 ] || { echo "the card shows $n of 300 calls"; return 1; }
+  assert_eq "$(jq -c .shown <<<"$card")" "$(jq -c --argjson n "$n" '[.calls[0:$n][].id]' <<<"$inp")" || return 1
+  body="$(jq -r '.happened + "\n\nThe choice: " + .choice + "\n\nIf ignored: " + .if_ignored' <<<"$card")"
+  [ "${#body}" -le 2000 ] || { echo "the card is ${#body} characters, more than Focus Flow shows"; return 1; }
+  assert_eq "$(grep -oE '#[0-9]+' <<<"${body:0:2000}" | sort -u)" \
+    "$(jq -r '.shown[] | "#" + (split("#")[1] | split("@")[0])' <<<"$card" | sort -u)" || return 1
+  assert_eq "$(jq -r '.happened | split("\n\n") | last' <<<"$card")" "$((300 - n)) more PRs wait for the next card." || return 1
+  assert_eq "$(jq -r .title <<<"$card")" "Risk check review, 8 Dec: $n bundle PRs" || return 1
+  assert_contains "$(jq -r .happened <<<"$card" | sed -n 1p)" "On $n bundle PRs from 7 Dec" || return 1
+  assert_eq "$(jq -r .context <<<"$card" | grep -c ': called ')" "$n" || return 1
+  # a card that fits shows every call, and says nothing of a next one
+  card="$(_ck_card25 | _lb card)" || return 1
+  assert_eq "$(jq '.shown | length' <<<"$card")" 25 || return 1
+  case "$(jq -r .happened <<<"$card")" in *"for the next card"*) echo "a card that fits speaks of a next one"; return 1 ;; esac
+}
+
+# A PR'S TITLE IS SHOWN AS PLAIN WORDS, WHATEVER IT HOLDS. Whoever opens a PR
+# writes its title, and the card is drawn as markdown in Focus Flow and with
+# live links on the dashboard: a title carrying a link, a mention, an escape
+# sequence, code ticks, a right-to-left override, an image tag, emphasis, a
+# character entity or a zero-width space is shown with none of them. A title
+# of nothing but markup is no title.
+test_label_card_shows_a_hostile_pr_title_as_plain_words() {
+  local inp card
+  inp="$(_ck_card25 | jq -c --arg t "$(_ck_hostile_title)" '.calls[5].title = $t')"
+  card="$(_lb card <<<"$inp")" || return 1
+  _ck_no_markup "$(_ck_card_reads "$card")" "the card" || return 1
+  assert_contains "$(jq -r .happened <<<"$card" | grep '^- widget#406 ')" "- widget#406 click me evil.example/x everyone" || return 1
+  card="$(jq -c '.calls |= [.[5]]' <<<"$inp" | _lb card)" || return 1
+  assert_eq "$(jq -r .happened <<<"$card")" 'The risk check only watches for now; it stopped nothing. On widget#406 "click me evil.example/x everyone 31mred code txt.exe img src=x onerror=alert 1…" it would have blocked it (agent and risk rules, UI changed without QA), and the PR merged without changes.' || return 1
+  card="$(jq -c '.calls |= [.[5]] | .calls[0].title = "**[]()** `` <>"' <<<"$inp" | _lb card)" || return 1
+  assert_contains "$(jq -r .happened <<<"$card")" "On widget#406 it would have blocked it" || return 1
 }
 
 # ONE PR IS A SENTENCE, NOT A TABLE. Its title is shown when the call knows
@@ -1064,6 +1109,38 @@ _nd_answer() { # <option number | text> - the owner answers the newest card, fro
   _decide_answer_record "$(_decide_find "$(_lb_cards bundle | tail -n 1 | jq -r .id)")" geoff "$free" "$1" "" '{"via":"dashboard"}' >/dev/null 2>&1
 }
 _nd_labels() { jq -r 'select(.kind == "label") | "\(.pr) \(.label)"' "$T/.cel/checkpoint/bundle.jsonl" | paste -sd,; }
+
+# A DAY TOO LONG FOR ONE CARD IS SPLIT, AND AN ANSWER LABELS ONLY WHAT WAS
+# SHOWN. Of 300 calls the card holds the oldest that fit a phone card and
+# says how many wait; its line lists exactly those, each inside the 2,000
+# characters Focus Flow shows. "Yes, all fine" labels them and no other. The
+# rest were on no card, so the next day's card shows them.
+test_label_long_day_is_split_and_the_answer_labels_only_what_was_shown() {
+  _nd_ws
+  local f="$T/.cel/checkpoint/bundle.jsonl" d n
+  jq -nc 'range(1001; 1301) as $n | ("widget#\($n)@" + ("\($n)" * 10)) as $id
+    | {kind: "call", id: $id, at: "2026-12-07T10:00:00Z", repo: "widget", pr: $n, head: ($id | split("@")[1]), base: "main",
+       call: (if $n % 3 == 0 then "ask" else "land" end), score: 20, floors: [], mode: "record", rules: "r1"},
+      {kind: "outcome", id: $id, repo: "widget", pr: $n, head: ($id | split("@")[1]), at: "2026-12-08T00:00:00Z",
+       outcome: "land", happened: "landed unchanged", final: true, evidence: [], merged_at: null, merged_head: null}' >> "$f"
+  checkpoint_label_tick "$T" || { rm -rf "$T"; return 1; }
+  d="$(_lb_decisions | jq -c last)"
+  n="$(_lb_cards bundle | jq '.calls | length')"
+  [ "$n" -ge 100 ] && [ "$n" -lt 300 ] || { echo "the card's line holds $n of 300 calls"; rm -rf "$T"; return 1; }
+  assert_eq "$(_lb_cards bundle | jq -c '[.calls[].pr] | [.[0], .[-1]]')" "[1001,$((1000 + n))]" || { rm -rf "$T"; return 1; }
+  assert_eq "$(jq -r '.happened + "\n\nThe choice: " + .choice + "\n\nIf ignored: " + .if_ignored | .[0:2000]' <<<"$d" \
+    | grep -oE '#[0-9]+' | sort -u | wc -l)" "$n" || { rm -rf "$T"; return 1; }
+  assert_contains "$(jq -r .happened <<<"$d")" "$((300 - n)) more PRs wait for the next card." || { rm -rf "$T"; return 1; }
+  assert_eq "$(jq -r .title <<<"$d")" "Risk check review, 8 Dec: $n bundle PRs" || { rm -rf "$T"; return 1; }
+  _nd_answer 1 || { rm -rf "$T"; return 1; }
+  checkpoint_label_tick "$T" || { rm -rf "$T"; return 1; }
+  assert_eq "$(jq -sc 'map(select(.kind == "label") | .pr) | [length, min, max]' "$f")" "[$n,1001,$((1000 + n))]" || { rm -rf "$T"; return 1; }
+  _nd_clock 2026-12-09T09:00:00Z
+  checkpoint_label_tick "$T" || { rm -rf "$T"; return 1; }
+  assert_eq "$(_lb_cards bundle | tail -n 1 | jq -c '[.day, .calls[0].pr, (.calls | length)]')" \
+    "[\"2026-12-09\",$((1001 + n)),$((300 - n))]" || { rm -rf "$T"; return 1; }
+  rm -rf "$T"
+}
 
 # A PR LANDED YESTERDAY IS ON TODAY'S CARD, prefilled with what happened: a
 # land does not wait out the 14 days a revert could still come in. A call
