@@ -3,7 +3,9 @@
 # child of the steward's oneshot unit stays in its cgroup and dies when the
 # tick ends. systemctl is a stub that logs argv
 # and, on start/restart, brings up a fake server - the live manager is never
-# touched.
+# touched. The fake names the commit it serves the way $T/served says: by
+# /api/version ("api <sha>"), or only by its page's build line ("page <sha>"),
+# as a server from before that endpoint does.
 source "$CEL_ROOT/lib/common.sh"
 source "$CEL_ROOT/lib/dash.sh"
 source "$CEL_ROOT/tests/lib/ports.sh"
@@ -22,12 +24,19 @@ printf '%s\n' "$*" >>"$DU_LOG"
 case "$*" in
   *start\ cel-dash.service*|*restart\ cel-dash.service*)
     python3 -c '
-import http.server,sys
+import http.server,json,sys
 class H(http.server.BaseHTTPRequestHandler):
     def do_GET(s):
-        s.send_response(200);s.end_headers();s.wfile.write(b"{}")
+        try: kind,sha=open(sys.argv[2]).read().split()
+        except Exception: kind,sha="",""
+        if s.path=="/api/version" and kind!="api":
+            s.send_response(404);s.end_headers();return
+        body=b"{}"
+        if s.path=="/api/version": body=json.dumps({"commit":sha}).encode()
+        elif s.path=="/" and kind=="page": body=("<meta name=\"cel-build\" content=\"v0.5.0+303 %s\">"%sha).encode()
+        s.send_response(200);s.end_headers();s.wfile.write(body)
     def log_message(*a): pass
-http.server.HTTPServer(("127.0.0.1",int(sys.argv[1])),H).serve_forever()' "$DU_PORT" >/dev/null 2>&1 &
+http.server.HTTPServer(("127.0.0.1",int(sys.argv[1])),H).serve_forever()' "$DU_PORT" "$DU_SERVED" >/dev/null 2>&1 &
     echo $! >"$DU_PID" ;;
   *is-active*) cat "$DU_ACTIVE" 2>/dev/null || echo inactive ;;
   *is-enabled*) echo enabled ;;
@@ -35,8 +44,15 @@ esac
 exit 0
 S
   chmod +x "$T/bin/systemctl"
-  export DU_LOG="$T/log" DU_PORT="$PORT" DU_PID="$T/srv.pid" DU_ACTIVE="$T/active" \
+  # by default the fake serves this checkout's commit - the installed one
+  printf 'api %s\n' "$(git -C "$CEL_ROOT" rev-parse HEAD)" >"$T/served"
+  # never the box's config or registry: the doctor line reads the dash port
+  # from one and the unit's workdir from the other
+  printf 'dash:\n  port: %s\n  host: 127.0.0.1\n' "$PORT" >"$T/config.yaml"
+  printf 'workspaces: {}\n' >"$T/registry.yaml"
+  export DU_LOG="$T/log" DU_PORT="$PORT" DU_PID="$T/srv.pid" DU_ACTIVE="$T/active" DU_SERVED="$T/served" \
     CEL_SYSTEMD_DIR="$T/units" CEL_DASH_LOG_DIR="$T/logs" CEL_ROOT_SAVED="$CEL_ROOT" \
+    CEL_CONFIG_FILE="$T/config.yaml" CEL_REGISTRY="$T/registry.yaml" \
     PATH="$T/bin:$PATH"
 }
 
@@ -76,14 +92,33 @@ test_dash_ensure_starts_the_unit_not_a_fork() {
 
 test_dash_restart_restarts_the_unit_and_keeps_the_port_wait() {
   _du_setup
-  # never the live registry: its legacy dash ports are the box's real servers
-  export CEL_REGISTRY="$T/registry.yaml"; printf 'workspaces: {}\n' >"$CEL_REGISTRY"
   local out rc=0
   out="$(CEL_DASH_PORT_WAIT_S=2 _dash_restart "$PORT" 127.0.0.1 2>&1)" || rc=$?
-  assert_eq "$rc" "0"
+  assert_eq "$rc" "0" || { echo "$out"; _du_down; return 1; }
   assert_contains "$(cat "$DU_LOG")" "--user stop cel-dash.service"
   assert_contains "$(cat "$DU_LOG")" "start cel-dash.service"
+  assert_contains "$out" "dash serves the installed commit $(git -C "$CEL_ROOT" rev-parse HEAD | cut -c1-12)" || { _du_down; return 1; }
   [ ! -e "$T/forked" ] || { echo "restart forked a server"; _du_down; return 1; }
+  _du_down
+}
+
+# AN ANSWERING PORT IS NOT A RESTART. A dashboard that comes back on another
+# commit - its unit still runs an old plane, or the old server never let go -
+# fails the restart, naming what it serves and what is installed, so cel update
+# can tell root instead of calling it done.
+test_dash_restart_fails_when_the_dashboard_serves_another_commit() {
+  _du_setup
+  local out rc=0 want
+  want="$(git -C "$CEL_ROOT" rev-parse HEAD)"
+  printf 'api 685e4ed2a1b2c3d4e5f60718293a4b5c6d7e8f90\n' >"$T/served"
+  out="$(CEL_DASH_PORT_WAIT_S=2 _dash_restart "$PORT" 127.0.0.1 2>&1)" || rc=$?
+  assert_eq "$rc" "1" || { echo "$out"; _du_down; return 1; }
+  assert_contains "$out" "dash: restarted, but it serves 685e4ed2a1b2 - the installed plane is ${want:0:12}" || { _du_down; return 1; }
+  # a server from before /api/version is named by its page's build line
+  printf 'page 685e4ed\n' >"$T/served"
+  rc=0; out="$(CEL_DASH_PORT_WAIT_S=2 _dash_restart "$PORT" 127.0.0.1 2>&1)" || rc=$?
+  assert_eq "$rc" "1" || { echo "$out"; _du_down; return 1; }
+  assert_contains "$out" "it serves 685e4ed - the installed plane is ${want:0:12}" || { _du_down; return 1; }
   _du_down
 }
 
@@ -92,6 +127,27 @@ test_dash_doctor_names_the_unit_state() {
   echo active >"$DU_ACTIVE"
   local out; out="$(dash_doctor_line)"
   assert_contains "$out" "cel-dash.service: active, enabled"
+  _du_down
+}
+
+# Doctor names a dashboard that is up on another commit than the installed
+# one - both commits - and says nothing when it serves the installed one.
+test_dash_doctor_flags_a_dashboard_serving_another_commit() {
+  _du_setup
+  local out want
+  want="$(git -C "$CEL_ROOT" rev-parse HEAD)"
+  systemctl --user start cel-dash.service
+  for _ in $(seq 1 50); do _dash_answers 127.0.0.1 "$PORT" && break; sleep 0.1; done
+  out="$(dash_doctor_line 2>&1)"
+  assert_contains "$out" "dashboard: one for the box, http://127.0.0.1:$PORT - up" || { _du_down; return 1; }
+  case "$out" in *serving*) echo "flagged the installed commit: $out"; _du_down; return 1 ;; esac
+  printf 'api 685e4ed2a1b2c3d4e5f60718293a4b5c6d7e8f90\n' >"$T/served"
+  out="$(dash_doctor_line 2>&1)"
+  assert_contains "$out" "dashboard: serving 685e4ed2a1b2, the installed plane is ${want:0:12} - restart it: cel dash --restart" || { _du_down; return 1; }
+  # the build line, from a dashboard older than /api/version
+  printf 'page 685e4ed\n' >"$T/served"
+  out="$(dash_doctor_line 2>&1)"
+  assert_contains "$out" "dashboard: serving 685e4ed, the installed plane is ${want:0:12}" || { _du_down; return 1; }
   _du_down
 }
 

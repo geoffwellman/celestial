@@ -39,6 +39,16 @@ haven't got, and `cel update` fast-forwards to main's tip. Both channels
 refuse to touch a dirty tree or one that is off `main`, record where they came
 from, and undo with `cel update --rollback`.
 
+An update that moved the plane then re-links, syncs every workspace, restarts
+the dashboard and the pages servers, updates the agents and runs doctor. It
+does all of that even when what reads its output stops reading (`cel update |
+grep ... | head`): its output is copied, whole, into
+`~/.local/share/cel/update/last.log`, so a filtered run hides nothing for good.
+The restarted dashboard must serve the installed commit - its `/api/version`
+names the commit it was started from - and one that does not is said, and
+root is told once; `cel doctor` names a dashboard serving another commit than
+the installed plane, with both.
+
 `cel update` also brings every installed coding agent up to date with the
 updater `agents.yaml` names ([Runtimes](runtimes.md#runtimes)), Pi extensions to their
 pins, and npm tools and gateway registrations, unless `--skip-agents` is

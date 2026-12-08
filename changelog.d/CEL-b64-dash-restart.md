@@ -1,0 +1,4 @@
+### Fixed
+- `cel update` finishes when whatever reads its output stops reading. A caller that filtered it (`cel update | grep ... | head -2`) ended it at the next line it wrote - SIGPIPE, or EPIPE and `set -e` in an agent's shell - with the checkout already moved and nothing after it done: no re-link, no workspace sync, no dashboard or pages restart, no agent step, no doctor. Its output now goes through `tee -p`, and all of it is kept in `~/.local/share/cel/update/last.log`.
+- Every `cel update` restarts the dashboard and checks that it serves the installed commit; one that comes back on another commit (or not at all) is said, and root is told once, in plain English. `cel dash --restart` fails when the restarted dashboard serves another commit than the installed plane, naming both.
+- `cel doctor` flags a dashboard serving another commit than the installed plane, naming both - by its new `/api/version`, or by the page's build line on a dashboard older than that.

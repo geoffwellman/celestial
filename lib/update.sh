@@ -350,9 +350,27 @@ _update_reapply() {
   done
   # One dashboard for the box; its restart also stops any server a workspace
   # still runs of its own, so the old ports can redirect.
-  "$CEL_ROOT/bin/cel" dash --restart || c_warn "dash did not restart"
+  _update_dash_restart
   "$CEL_ROOT/bin/cel" pages --restart || c_warn "pages did not restart"
   "$CEL_ROOT/bin/cel" pages --public --restart || c_warn "public pages did not restart"
+}
+
+# THE DASHBOARD SERVES WHAT WAS INSTALLED. `cel dash --restart` succeeds only
+# when the restarted server's /api/version names the installed commit
+# (lib/dash.sh); anything else leaves the page and its server apart, and a
+# screen whose feed changed shape shows nothing. A warning here can scroll by
+# unread, so root is told too - once, under one key, while it stays open.
+_update_dash_restart() {
+  local out rc=0 sha why
+  out="$("$CEL_ROOT/bin/cel" dash --restart 2>&1)" || rc=$?
+  [ -z "$out" ] || printf '%s\n' "$out"
+  [ "$rc" -ne 0 ] || return 0
+  sha="$(git -C "$CEL_ROOT" rev-parse --short HEAD 2>/dev/null)"
+  why="$(printf '%s\n' "$out" | sed 's/\x1b\[[0-9;]*m//g; s/^ *\(✗\|!\|✓\) //; s/^dash: //' | grep . | tail -n1 || true)"
+  c_warn "the dashboard did not restart onto $sha - root is told"
+  declare -F _steward_timer_notice >/dev/null || . "${BASH_SOURCE[0]%/*}/steward_timer.sh"
+  _steward_timer_notice dash-not-current \
+    "cel update installed $sha, but the dashboard did not restart onto it (${why:-cel dash --restart failed}), so its pages can show old or broken screens. Restart it with: cel dash --restart - cel doctor names the commit it serves. The update's full output: $(_update_dir)/last.log"
 }
 
 # --- agents and gateway ------------------------------------------------------
@@ -924,7 +942,33 @@ _update_components_fresh() { # [--skip-agents]
   fi
 }
 
-cmd_update() { # [--check [--agents] | --rollback | --components | --channel main|release] [--skip-agents] [--restart-orchestrators]
+# AN UPDATE OUTLIVES WHATEVER READS ITS OUTPUT. It moves the plane first and
+# then re-links, restarts the box's services and runs doctor; a caller that
+# stops reading half-way (`cel update | grep ... | head -2`) used to end it
+# there - SIGPIPE, or EPIPE and set -e where SIGPIPE is ignored, as in an
+# agent's shell - with the checkout moved and nothing after it done, so the
+# dashboard and pages kept serving the old code through every install. Each
+# stream goes through `tee -p`, which keeps copying into
+# $(_update_dir)/last.log when its reader is gone, so the update itself never
+# writes into a closed pipe. Only the outermost run copies: the children it
+# starts (--reconcile, --components) carry CEL_UPDATE_LOG and write into the
+# same streams. Reads (--check) and --channel are left as they are.
+cmd_update() {
+  local a log
+  for a in "$@"; do
+    case "$a" in --check|--channel|--reconcile) _cmd_update "$@"; return ;; esac
+  done
+  [ -z "${CEL_UPDATE_LOG:-}" ] || { _cmd_update "$@"; return; }
+  log="$(_update_dir)/last.log"
+  mkdir -p "${log%/*}" && : >"$log" || true
+  {
+    CEL_UPDATE_LOG="$log" _cmd_update "$@" 2>&1 1>&3 3>&- | tee -p -a "$log" >&2 3>&-
+    exit "${PIPESTATUS[0]}"
+  } 3>&1 | tee -p -a "$log"
+  return "${PIPESTATUS[0]}"
+}
+
+_cmd_update() { # [--check [--agents] | --rollback | --components | --channel main|release] [--skip-agents] [--restart-orchestrators]
   local mode=update chan="" restart_orch=0 check_agents=0 crc=0
   local -a agents=()
   while [ $# -gt 0 ]; do

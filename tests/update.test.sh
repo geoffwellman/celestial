@@ -520,6 +520,8 @@ test_dash_restart_is_idempotent_when_nothing_is_running() {
   local log
   log="$(mktemp -d)"
   _dash_ensure() { printf 'ensure %s %s\n' "$1" "$2" >>"$log/calls"; }
+  # the server ensure brought up serves the install
+  dash_served_commit() { git -C "$CEL_ROOT" rev-parse HEAD; }
   # never the live registry: its legacy dash ports are the box's real servers
   export CEL_REGISTRY="$log/registry.yaml"; printf 'workspaces: {}\n' >"$CEL_REGISTRY"
   _dash_restart alpha 17999 127.0.0.1
@@ -527,6 +529,93 @@ test_dash_restart_is_idempotent_when_nothing_is_running() {
   local rc=$?
   rm -rf "$log"
   return $rc
+}
+
+# The dashboard names the commit it was started from at /api/version, which is
+# what cel update and cel doctor compare with the installed plane.
+test_dash_version_names_the_commit_it_was_started_from() {
+  source "$_UPD_REPO/lib/dash.sh"
+  local t cfg want
+  t="$(mktemp -d)"
+  mkdir -p "$t/alpha"
+  printf 'name: alpha\n' >"$t/alpha/workspace.yaml"
+  printf 'workspaces:\n  alpha: {path: "%s/alpha"}\n' "$t" >"$t/registry.yaml"
+  want="$(git -C "$CEL_ROOT" rev-parse HEAD)"
+  cfg="$(CEL_REGISTRY="$t/registry.yaml" _dash_config 0 127.0.0.1)"
+  assert_eq "$(printf '%s' "$cfg" | jq -r .commit)" "$want" || { rm -rf "$t"; return 1; }
+  CEL_UPDATE_DIR="$t/update" CEL_INBOX_DIR="$t/inbox" _dash_launch "$t/log" "$cfg" "$PATH" \
+    "$_UPD_REPO/tools/dash/server.mjs" || { rm -rf "$t"; return 1; }
+  local got
+  got="$(dash_served_commit 127.0.0.1 "$DASH_PORT")"
+  _dash_stop_group "$DASH_PID"
+  rm -rf "$t"
+  assert_eq "$got" "$want"
+}
+
+# A box whose origin/main carries a cel that fakes the box: it logs every call
+# to $FAKE_CEL_LOG, and `dash --restart` fails the way lib/dash.sh does when
+# the restarted dashboard serves FAKE_DASH_SERVES instead of the install.
+_upd_fake_cel_fixture() {
+  _upd_channel_fixture
+  printf 'update:\n  channel: main\n' >"$CEL_CONFIG_FILE"
+  local dev="$T/dev"
+  git clone -q -b main "$ORIGIN" "$dev" 2>/dev/null
+  git -C "$dev" config user.email t@example.com
+  git -C "$dev" config user.name tester
+  mkdir -p "$dev/bin"
+  cat >"$dev/bin/cel" <<'C'
+#!/usr/bin/env bash
+printf '%s\n' "$*" >>"${FAKE_CEL_LOG:?}"
+case "$1 ${2:-}" in
+  'dash --restart')
+    if [ -n "${FAKE_DASH_SERVES:-}" ]; then
+      printf '  \033[31m✗\033[0m dash: restarted, but it serves %s - the installed plane is %s\n' \
+        "$FAKE_DASH_SERVES" "$(git -C "${0%/bin/cel}" rev-parse --short=12 HEAD)"
+      exit 1
+    fi
+    printf '  \033[32m✓\033[0m dash serves the installed commit\n' ;;
+esac
+exit 0
+C
+  chmod +x "$dev/bin/cel"
+  git -C "$dev" add -A
+  git -C "$dev" commit -qm 'a cel that fakes the box'
+  git -C "$dev" push -q origin main
+  export FAKE_CEL_LOG="$T/cel.log"
+  : >"$FAKE_CEL_LOG"
+}
+
+# THROUGH THE SWITCH (main channel: build first, then move under the switch
+# lock): the update restarts the dashboard, and when it comes back on another
+# commit the update still finishes, says so, and tells root in plain English.
+test_update_tells_root_when_the_dashboard_serves_another_commit() {
+  local real_reapply out rc=0 sha
+  real_reapply="$(declare -f _update_reapply)"
+  _upd_fake_cel_fixture
+  eval "$real_reapply"
+  link_all() { :; }
+  out="$(FAKE_DASH_SERVES=685e4ed2a1b2 cmd_update --skip-agents 2>&1)" || rc=$?
+  assert_eq "$rc" 0 || { echo "$out"; _upd_cleanup; return 1; }
+  sha="$(git -C "$ROOT" rev-parse --short HEAD)"
+  assert_contains "$(cat "$FAKE_CEL_LOG")" 'dash --restart' || { _upd_cleanup; return 1; }
+  assert_contains "$out" "the dashboard did not restart onto $sha - root is told" || { echo "$out"; _upd_cleanup; return 1; }
+  assert_contains "$(cat "$FAKE_CEL_LOG")" "inbox send root cel update installed $sha, but the dashboard did not restart onto it (restarted, but it serves 685e4ed2a1b2 - the installed plane is $(git -C "$ROOT" rev-parse --short=12 HEAD)), so its pages can show old or broken screens. Restart it with: cel dash --restart" || { cat "$FAKE_CEL_LOG"; _upd_cleanup; return 1; }
+  assert_contains "$(cat "$FAKE_CEL_LOG")" "--kind blocked --fp dash-not-current" || { _upd_cleanup; return 1; }
+  _upd_cleanup
+}
+
+test_update_restarts_the_dashboard_and_tells_nobody_when_it_serves_the_install() {
+  local real_reapply out rc=0
+  real_reapply="$(declare -f _update_reapply)"
+  _upd_fake_cel_fixture
+  eval "$real_reapply"
+  link_all() { :; }
+  out="$(cmd_update --skip-agents 2>&1)" || rc=$?
+  assert_eq "$rc" 0 || { echo "$out"; _upd_cleanup; return 1; }
+  assert_contains "$(cat "$FAKE_CEL_LOG")" 'dash --restart' || { _upd_cleanup; return 1; }
+  assert_contains "$(cat "$FAKE_CEL_LOG")" 'pages --restart' || { _upd_cleanup; return 1; }
+  ! grep -q '^inbox send' "$FAKE_CEL_LOG" || { echo "told root about a dashboard on the install"; _upd_cleanup; return 1; }
+  _upd_cleanup
 }
 
 # --- the channel ------------------------------------------------------------
@@ -634,6 +723,27 @@ test_update_on_main_channel_pulls_the_tip_and_records_previous() {
   out="$(cmd_update 2>&1)" || rc=$?
   assert_eq "$rc" 1 || { _upd_cleanup; return 1; }
   assert_contains "$out" 'uncommitted' || { _upd_cleanup; return 1; }
+  _upd_cleanup
+}
+
+# THE CALLER STOPPING READING DOES NOT STOP THE UPDATE. A land helper ran
+# `cel update | grep ... | head -2`; once head had its two lines every write
+# failed (SIGPIPE, or EPIPE and set -e in an agent's shell, which ignores
+# SIGPIPE) and the update ended with the checkout moved and nothing after it
+# done: no re-link, no dashboard or pages restart, no doctor, through twenty
+# installs. Run as bin/cel runs it (set -euo pipefail), into a reader that has
+# already gone, the update finishes and keeps all of its output in last.log.
+test_update_finishes_when_its_reader_stops_reading() {
+  _upd_channel_fixture
+  printf 'update:\n  channel: main\n' >"$CEL_CONFIG_FILE"
+  local stubs
+  stubs="$(declare -f _update_reapply _update_components _update_safety_settings _update_stale_gateway_env _update_verify)"
+  LOG="$LOG" bash -c 'set -euo pipefail; . "$1/lib/update.sh"; eval "$2"; cmd_update --skip-agents' \
+    _ "$_UPD_REPO" "$stubs" 2>&1 | true
+  git -C "$ROOT" fetch -q origin main
+  assert_eq "$(git -C "$ROOT" rev-parse HEAD)" "$(git -C "$ROOT" rev-parse origin/main)" || { _upd_cleanup; return 1; }
+  assert_eq "$(tr '\n' ' ' <"$LOG")" 'reapply verify ' || { echo "the update stopped with its reader"; _upd_cleanup; return 1; }
+  assert_contains "$(cat "$CEL_UPDATE_DIR/last.log")" 'commits applied - now' || { _upd_cleanup; return 1; }
   _upd_cleanup
 }
 
