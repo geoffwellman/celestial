@@ -442,6 +442,150 @@ test("a pick-up the server cannot make yet is asked again, and the talk carries 
   expect(ends()).toEqual([])
 })
 
+// From here on a voice connection opens and then says nothing: it never
+// becomes ready. Closed by the page, it reports what a browser does for a
+// socket closed before it connected (1006, which reads as a drop). Returns
+// how many the page has closed.
+const hang = () => {
+  let closedByPage = 0
+  PROVIDERS.fake = (granted, ev) => {
+    events = ev
+    opens.push(granted)
+    return {
+      sendAudio: (pcm) => sent.push(pcm),
+      close: () => {
+        closedByPage++
+        ev.closed(1006, "", true)
+      },
+    }
+  }
+  return () => closedByPage
+}
+// A clock the test moves. The page's own long waits (two seconds and more:
+// the gap between tries, a connection's time to answer, the talk's minutes)
+// are kept here instead of on the real clock, and come due, in order, as
+// `pass` moves the time on; a wait the page cancels never does. Shorter
+// waits are the test tools' own and run for real.
+const clock = () => {
+  let now = Date.now()
+  vi.spyOn(Date, "now").mockImplementation(() => now)
+  const waits = new Map<number, { due: number; run: () => void }>()
+  const set = window.setTimeout.bind(window)
+  const clear = window.clearTimeout.bind(window)
+  let last = 1e9
+  vi.spyOn(window, "setTimeout").mockImplementation(((run: () => void, ms = 0) => {
+    if (ms < 2000) return set(run, ms)
+    waits.set(++last, { due: now + ms, run })
+    return last
+  }) as typeof window.setTimeout)
+  vi.spyOn(window, "clearTimeout").mockImplementation((id) => {
+    if (typeof id !== "number" || !waits.delete(id)) clear(id)
+  })
+  return async (ms: number) => {
+    const end = now + ms
+    for (;;) {
+      const next = [...waits].filter(([, wait]) => wait.due <= end).sort((p, q) => p[1].due - q[1].due)[0]
+      if (!next) break
+      waits.delete(next[0])
+      now = next[1].due
+      await act(async () => next[1].run())
+    }
+    now = end
+  }
+}
+const pickUps = () => posts.filter((p) => p.url === "/api/talk/resume").length
+
+test("a pick-up whose connection never becomes ready is closed by the page and tried again, and the talk ends once when the time to reconnect is spent", async () => {
+  const user = userEvent.setup()
+  const pass = clock()
+  await live(user)
+  act(() => {
+    events!.resumable("handle-1")
+    events!.heard("owner", "Before the drop.")
+  })
+  const closedByPage = hang()
+  act(() => events!.closed(1006, "", true))
+  await waitFor(() => expect(opens.length).toBe(2))
+  // each way back in opens and says nothing: when its ten seconds are up the
+  // page closes it and asks for the next, while the thirty last
+  for (const n of [2, 3]) {
+    expect(screen.getByText("The connection to the voice dropped; reconnecting.")).toBeInTheDocument()
+    expect(ends()).toEqual([])
+    expect(micStopped).toBe(0)
+    await pass(10000)
+    await waitFor(() => expect(opens.length).toBe(n + 1))
+    // the page's own close of a silent connection is no new drop: once the
+    // gap between tries has passed too, nothing more was asked on its account
+    await pass(2000)
+    expect(pickUps()).toBe(n)
+  }
+  // the third is silent too, and the thirty seconds are spent
+  await pass(10000)
+  expect(await screen.findByText("The connection to the voice dropped and could not be restored, so the talk ended and was sent to widget-lead.")).toBeInTheDocument()
+  expect(ends()).toEqual([
+    { url: "/api/talk/end", body: { session: "feedbeef", close: { code: 1006, reason: "" }, transcript: [{ who: "owner", text: "Before the drop." }] } },
+  ])
+  expect(pickUps()).toBe(3)
+  expect(opens.length).toBe(4)
+  expect(closedByPage()).toBe(3)
+  expect(micStopped).toBe(1)
+  expect(screen.queryByText("The connection to the voice dropped; reconnecting.")).toBeNull()
+  expect(await screen.findByRole("button", { name: "Start talking" })).toBeEnabled()
+})
+
+test("a pick-up whose first connection hangs and whose next one answers carries on the same talk", async () => {
+  const user = userEvent.setup()
+  const pass = clock()
+  await live(user)
+  act(() => {
+    events!.resumable("handle-1")
+    events!.heard("owner", "Before the drop.")
+  })
+  const closedByPage = hang()
+  act(() => events!.closed(1006, "", true))
+  await waitFor(() => expect(opens.length).toBe(2))
+  const hung = events!
+  await pass(10000)
+  await waitFor(() => expect(opens.length).toBe(3))
+  await pass(2000)
+  expect(pickUps()).toBe(2)
+  expect(closedByPage()).toBe(1)
+  act(() => events!.ready())
+  expect(screen.getByText("Listening: talking with widget-lead's voice")).toBeInTheDocument()
+  // the hung one is gone for good, and the one that answered is not held to
+  // its ten seconds once it is ready
+  act(() => {
+    hung.ready()
+    hung.heard("model", "From the hung connection.")
+    events!.heard("model", "Back with you.")
+  })
+  await pass(10000)
+  expect(screen.getByText("Listening: talking with widget-lead's voice")).toBeInTheDocument()
+  expect(said()).toEqual(["You Before the drop.", "Lead's voice Back with you."])
+  expect(closedByPage()).toBe(1)
+  expect(pickUps()).toBe(2)
+  expect(posts.filter((p) => p.url === "/api/talk/grant").length).toBe(1)
+  expect(opens.map((o) => o.session)).toEqual(["feedbeef", "feedbeef", "feedbeef"])
+  expect(ends()).toEqual([])
+  expect(micStopped).toBe(0)
+})
+
+test("a talk whose voice never answers at the start is ended by the page, with one line and the microphone off", async () => {
+  const user = userEvent.setup()
+  const pass = clock()
+  const closedByPage = hang()
+  await user.click(await open())
+  await waitFor(() => expect(opens.length).toBe(1))
+  expect(screen.getByText("Connecting to the voice model")).toBeInTheDocument()
+  await pass(10000)
+  expect(await screen.findByText("The voice did not answer, so the talk did not start. Press Start talking again; if it keeps happening, use Check the connection.")).toBeInTheDocument()
+  expect(ends()).toEqual([{ url: "/api/talk/end", body: { session: "feedbeef", close: null, transcript: [] } }])
+  expect(closedByPage()).toBe(1)
+  expect(posts.filter((p) => p.url === "/api/talk/resume")).toEqual([])
+  expect(micStopped).toBe(1)
+  expect(await screen.findByRole("button", { name: "Start talking" })).toBeEnabled()
+})
+
 test("a dropped connection that cannot be picked up ends the talk once, with one line, and switches the microphone off", async () => {
   const user = userEvent.setup()
   resumeReply = { status: 409, body: { line: "This talk has been picked up 3 times already, which is its limit." } }

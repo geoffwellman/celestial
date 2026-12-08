@@ -41,6 +41,7 @@ export interface TalkSession extends View {
 export const RECONNECTING = "The connection to the voice dropped; reconnecting."
 const TEST = "A test talk: the dashboard could not tell it came from you in a browser, so it stays here and never reaches an agent."
 const CLOSED = "The voice closed the session, so the talk ended."
+const SILENT = "The voice did not answer, so the talk did not start. Press Start talking again; if it keeps happening, use Check the connection."
 // how often a live talk tells the server the page is still here
 const ALIVE_MS = 30000
 // what a tool call carries of the transcript (tools/dash/talk.mjs TAIL_LINES, TAIL_CHARS)
@@ -49,6 +50,11 @@ const TAIL_CHARS = 1500
 // a dropped talk tries to come back for this long, asking again this often
 const RESUME_WINDOW_MS = 30000
 const RESUME_RETRY_MS = 2000
+// A voice connection, a talk's first or a way back in, that is not ready by
+// then is closed by the page. A third of the window: the server allows three
+// ways back in a talk (tools/dash/talk.mjs RESUMES_MAX), and a silent one
+// must not hold the window against the next.
+const READY_MS = RESUME_WINDOW_MS / 3
 // a voice session that closes this near the talk's last minute ran out of time; it did not drop
 const TIME_UP_SLACK_MS = 3000
 // the end sent as the page goes must fit the browser's 64 KiB for a request that outlives it
@@ -85,6 +91,7 @@ function createSession(publish: (view: View) => void) {
   let timer: ReturnType<typeof setTimeout> | undefined
   let beat: ReturnType<typeof setInterval> | undefined
   let again: ReturnType<typeof setTimeout> | undefined
+  let silent: ReturnType<typeof setTimeout> | undefined
 
   const set = (patch: Partial<View>) => {
     view = { ...view, ...patch }
@@ -97,6 +104,7 @@ function createSession(publish: (view: View) => void) {
     clearTimeout(timer)
     clearInterval(beat)
     clearTimeout(again)
+    clearTimeout(silent)
     link++
     mic?.stop()
     mic = null
@@ -154,7 +162,7 @@ function createSession(publish: (view: View) => void) {
   const resume = async () => {
     const g = grant
     if (!g || view.phase !== "reconnecting") return
-    if (Date.now() > until) return void finish(dropped, lost)
+    if (Date.now() >= until) return void finish(dropped, lost)
     if (navigator.onLine === false) {
       again = setTimeout(() => void resume(), RESUME_RETRY_MS)
       return
@@ -169,11 +177,14 @@ function createSession(publish: (view: View) => void) {
 
   const open = (g: Grant) => {
     const mine = ++link
+    // a way back in after a drop, not a talk's first connection
+    const back = view.phase === "reconnecting"
     let ready = false
     live = PROVIDERS[g.provider](g, {
       ready() {
         if (mine !== link) return
         ready = true
+        clearTimeout(silent)
         set({ phase: "live" })
       },
       audio(pcm, rate) {
@@ -191,25 +202,43 @@ function createSession(publish: (view: View) => void) {
       },
       closed(code, reason, drop) {
         if (mine !== link) return
+        clearTimeout(silent)
         live = null
         const close = { code, reason }
-        const coming = view.phase === "reconnecting"
         if (Date.now() >= endsAt - TIME_UP_SLACK_MS) void finish(null, timeUp(g.minutes))
-        else if (!drop || !(ready || coming)) void finish(close, (e) => e.line ?? CLOSED)
+        else if (!drop || !(ready || back)) void finish(close, (e) => e.line ?? CLOSED)
         else if (!handle) void finish(close, lost)
         else {
           dropped = close
-          if (!coming) {
+          if (ready) {
+            // a live connection went: the window to pick the talk up opens
             until = Date.now() + RESUME_WINDOW_MS
             player?.flush()
             set({ phase: "reconnecting" })
+            void resume()
           }
           // a way back in that closed before it was ready waits a moment before the next
-          if (ready) void resume()
           else again = setTimeout(() => void resume(), RESUME_RETRY_MS)
         }
       },
     })
+    // NOT READY IN TIME: a connection that opens and then says nothing would
+    // hold the talk, microphone open, until its minutes ran out. The page
+    // closes it - under another number first, so the close that follows is
+    // not read as a fresh drop with a window of its own. A way back in is
+    // then a pick-up that failed: asked for again while the window (which it
+    // never outlasts) and the server allow, else the talk ends. A talk's
+    // first connection has no way back in to ask for: the talk ends.
+    silent = setTimeout(
+      () => {
+        link++
+        live?.close()
+        live = null
+        if (back) void resume()
+        else void finish(null, () => SILENT)
+      },
+      back ? Math.min(READY_MS, until - Date.now()) : READY_MS
+    )
   }
 
   const start = async (target: TalkTarget) => {
