@@ -22,7 +22,7 @@ const talkStatus = (over: Partial<TalkStatus> = {}): TalkStatus => ({
       ws: "alpha",
       name: "widget",
       lead: true,
-      to: ["lead", "core"],
+      to: ["lead", "orchestrator", "core"],
       talks: [
         {
           id: "0a1b2c3d",
@@ -52,9 +52,23 @@ const talkStatus = (over: Partial<TalkStatus> = {}): TalkStatus => ({
           file: "/ws/alpha/.cel/products/widget/core/talks/2026-12-05-0c0de0c0.md",
           reply: { text: "talk 0c0de0c0: asked gadget-lead to rank the launch first", at: "2026-12-05T09:30:00.000Z", by: "core" },
         },
+        {
+          id: "0bc4e570",
+          ws: "alpha",
+          product: "widget",
+          to: "orchestrator",
+          at: "2026-12-04T09:00:00.000Z",
+          ended: "2026-12-04T09:03:00.000Z",
+          minutes: 10,
+          test: false,
+          drafts: [{ title: "Rebase the sign-in PR", why: "It is behind main.", criteria: [], at: "2026-12-04T09:01:00.000Z" }],
+          sent: "3",
+          file: "/ws/alpha/.cel/products/widget/orchestrator/talks/2026-12-04-0bc4e570.md",
+          reply: { text: "talk 0bc4e570: rebased widget#5, its checks are green", at: "2026-12-04T09:40:00.000Z", by: "widget-orch" },
+        },
       ],
     },
-    { ws: "alpha", name: "plain", lead: false, to: ["core"], talks: [] },
+    { ws: "alpha", name: "plain", lead: false, to: ["orchestrator", "core"], talks: [] },
   ],
   ...over,
 })
@@ -137,12 +151,13 @@ const open = async () => {
   return screen.findByRole("button", { name: "Start talking" })
 }
 
-test("the screen offers a talk per product with its lead or with core, the lead first, with the month's spend, its rate and the replies", async () => {
+test("the screen offers a talk per product with its lead, its orchestrator or core, the lead first, with the month's spend, its rate and the replies", async () => {
   const start = await open()
   expect(screen.getByRole("heading", { level: 1 })).toHaveTextContent("Talk")
   expect(screen.getByRole("combobox", { name: "Product" })).toHaveTextContent("widget (alpha)")
   const to = screen.getByRole("radiogroup", { name: "Talk to" })
-  expect(within(to).getAllByRole("radio").map((r) => r.textContent)).toEqual(["Lead", "Core"])
+  expect(within(to).getAllByRole("radio").map((r) => r.textContent)).toEqual(["Lead", "Orchestrator", "Core"])
+  expect(within(to).getByRole("radio", { name: "Orchestrator" })).not.toBeChecked()
   expect(within(to).getByRole("radio", { name: "Lead" })).toBeChecked()
   expect(within(to).getByRole("radio", { name: "Core" })).not.toBeChecked()
   expect(start).toBeEnabled()
@@ -159,6 +174,8 @@ test("the screen offers a talk per product with its lead or with core, the lead 
   expect(talks[0]).toHaveTextContent("talk 0a1b2c3d: added b7 Magic link at rank 2")
   expect(talks[1]).toHaveTextContent("talk 0c0de0c0 with core, 1 request")
   expect(talks[1]).toHaveTextContent("talk 0c0de0c0: asked gadget-lead to rank the launch first")
+  expect(talks[2]).toHaveTextContent("talk 0bc4e570 with widget-orch, 1 request")
+  expect(talks[2]).toHaveTextContent("talk 0bc4e570: rebased widget#5, its checks are green")
 })
 
 test("a talk: the voice is heard, a draft is relayed through the server, and ending sends it to the lead", async () => {
@@ -335,12 +352,42 @@ test("a talk with core: the choice goes with the grant, the voice and what it no
   expect(posts.at(-1)!.url).toBe("/api/talk/end")
 })
 
-test("a product with no lead is talked about with core, and the screen says why", async () => {
+test("a talk with the orchestrator: the choice goes with the grant, the voice and what it notes are the orchestrator's, and ending sends it there", async () => {
+  const user = userEvent.setup()
+  const start = await open()
+  await user.click(screen.getByRole("radio", { name: "Orchestrator" }))
+  expect(screen.getByRole("radio", { name: "Orchestrator" })).toBeChecked()
+  expect(screen.getByRole("region", { name: "Requests" })).toHaveTextContent("No requests yet. Tell the voice what you want the orchestrator to do")
+  grantReply = { status: 200, body: { ...grant, to: "orchestrator" } }
+  await user.click(start)
+  await waitFor(() => expect(events).not.toBeNull())
+  expect(posts[0]).toEqual({ url: "/api/talk/grant", body: { ws: "alpha", product: "widget", to: "orchestrator", webdriver: false, activated: true } })
+  act(() => events!.ready())
+  expect(screen.getByText("Listening: talking with widget-orch's voice")).toBeInTheDocument()
+  act(() => {
+    events!.heard("owner", "Rebase the sign-in PR.")
+    events!.heard("model", "Noted for the orchestrator.")
+  })
+  expect([...within(screen.getByRole("region", { name: "Transcript" })).getAllByRole("listitem")].map((l) => l.textContent)).toEqual([
+    "You Rebase the sign-in PR.",
+    "Orchestrator's voice Noted for the orchestrator.",
+  ])
+  vi.mocked(fetch).mockImplementationOnce(async (url, init) => {
+    posts.push({ url: String(url), body: JSON.parse(String(init?.body)) as Record<string, unknown> })
+    return Response.json({ ...talkStatus().products[0].talks[2], id: "feedbeef", reply: null, line: null })
+  })
+  await user.click(screen.getByRole("button", { name: "End talk" }))
+  expect(await screen.findByRole("region", { name: "After this talk" })).toHaveTextContent("Sent to widget-orch with 1 request; the transcript is kept in its folder.")
+  expect(posts.at(-1)!.url).toBe("/api/talk/end")
+})
+
+test("a product with no lead is talked about with its orchestrator or core, and the screen says why", async () => {
   status = talkStatus({ products: [talkStatus().products[1]] })
   const start = await open()
   expect(screen.getByRole("radio", { name: "Lead" })).toBeDisabled()
-  expect(screen.getByRole("radio", { name: "Core" })).toBeChecked()
-  expect(screen.getByText(/plain has no lead, so a talk about it is with core/)).toBeInTheDocument()
+  expect(screen.getByRole("radio", { name: "Orchestrator" })).toBeChecked()
+  expect(screen.getByRole("radio", { name: "Core" })).toBeEnabled()
+  expect(screen.getByText(/plain has no lead, so a talk about it is with its orchestrator or core/)).toBeInTheDocument()
   expect(start).toBeEnabled()
 })
 
@@ -372,8 +419,8 @@ test("an agent can find every Talk control by name and start a talk", async () =
   if ("error" in found) throw new Error(found.error)
   let result = await agent.act({ steps: [{ ref: "Product", action: "setValue", args: [found[0].items![0].value] }] })
   expect(result.ok, result.error?.message).toBe(true)
-  expect(await screen.findByText(/plain has no lead, so a talk about it is with core/)).toBeInTheDocument()
-  expect(screen.getByRole("radio", { name: "Core" })).toBeChecked()
+  expect(await screen.findByText(/plain has no lead, so a talk about it is with its orchestrator or core/)).toBeInTheDocument()
+  expect(screen.getByRole("radio", { name: "Orchestrator" })).toBeChecked()
   const widget = await agent.query({ within: "Product", text: "widget" })
   if ("error" in widget) throw new Error(widget.error)
   result = await agent.act({ steps: [{ ref: "Product", action: "setValue", args: [widget[0].items![0].value] }] })

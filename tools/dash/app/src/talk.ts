@@ -9,7 +9,7 @@ export interface Draft {
 }
 
 // who a talk is with (tools/dash/talk.mjs RECIPIENTS)
-export type Recipient = "lead" | "core"
+export type Recipient = "lead" | "orchestrator" | "core"
 
 export interface TalkRecord {
   id: string

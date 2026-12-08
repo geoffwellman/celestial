@@ -108,6 +108,8 @@ out.gadget = await tool(g, "read_decision", { id: "1765100000000000005" });
 out.other = await tool(g, "list_decisions", { product: "gadget" });
 ')" || return 1
   assert_eq "$(jq -c '[.list.decisions[] | .id[-2:]]' <<<"$out")" '["01","02","03","07","09","10"]'
+  # each card in the list says whether the lead's talk can answer it by voice
+  assert_eq "$(jq -c '[.list.decisions[] | .by_voice]' <<<"$out")" '[true,false,false,true,true,true]'
   assert_eq "$(jq -c '.list.decisions[] | select(.id == "1765100000000000002") | [.decide_first, .by_voice]' <<<"$out")" '[true,false]'
   assert_eq "$(jq -r .card.read <<<"$out")" "$(cat <<'EOF'
 Urgent. A question from widget-orch, asked 2 hours ago: Pick a style.
@@ -431,4 +433,68 @@ Waiting on him: 1 card - "Pick a till".'
   assert_contains "$(jq -r .lead_flight.error <<<"$out")" "This talk is about widget in alpha; beta is not open to it"
   assert_contains "$(jq -r .lead_card.error <<<"$out")" "widget has no open decision 1765100000000000021"
   assert_eq "$(jq -c '[.lead_list.decisions[] | .id[-2:]]' <<<"$out")" '["01"]'
+}
+
+# Talk to a product's orchestrator (docs/talk.md, "Talk to"). Its voice reads
+# its own product: the backlog, the open pull requests with their review and
+# CI, what is in flight and the owner's cards about the product. Its whole
+# tool set holds nothing that answers, sends or otherwise changes anything,
+# every `cel` it runs is a read, and it reads no other product or workspace.
+test_talk_voice_orchestrator_reads_its_product_and_changes_nothing() {
+  local fx out
+  fx="$(jq -nc --argjson decisions "$TV_DECISIONS" '{
+    decisions: $decisions,
+    itemsOf: {"alpha/widget": [{id: "b1", title: "Sign in", status: "building", builder: "widget-orch", prs: [{repo: "widget", number: 5}]}]},
+    prs: [
+      {repo: "widget", number: 5, title: "Sign in", url: null, reviewDecision: "APPROVED", isDraft: false, statusCheckRollup: [{conclusion: "FAILURE"}]},
+      {repo: "gadget", number: 9, title: "Not widget", url: null, reviewDecision: "", isDraft: false, statusCheckRollup: []}
+    ]
+  }')"
+  out="$(TV_FIXTURE="$fx" _tv_run '
+out.tools = toolsFor("orchestrator").map((t) => t.name);
+const g = await grant({ to: "orchestrator" });
+out.backlog = await tool(g, "list_backlog", {});
+out.item = await tool(g, "show_item", { id: "b1" });
+out.prs = await tool(g, "list_open_prs", {});
+out.flight = await tool(g, "in_flight", {});
+out.list = await tool(g, "list_decisions", {});
+out.card = await tool(g, "read_decision", { id: "1765100000000000001" });
+out.first = await tool(g, "read_decision", { id: "1765100000000000002" });
+out.gadget_card = await tool(g, "read_decision", { id: "1765100000000000005" });
+out.answer = await tool(g, "propose_answer", { id: "1765100000000000001", option: 1, label: "flat" });
+out.confirm = await tool(g, "confirm_answer", { token: "x" });
+out.note = await tool(g, "send_note", { to: "builder", text: "Ping me." });
+out.item_draft = await tool(g, "draft_item", { title: "x", why: "y" });
+out.products = await tool(g, "list_products", {});
+out.agents = await tool(g, "list_agents", {});
+out.gadget = await tool(g, "list_backlog", { product: "gadget" });
+out.beta = await tool(g, "in_flight", { workspace: "beta" });
+out.draft = await tool(g, "draft_request", { title: "Fix CI on the sign-in PR", why: "it is failing" });
+out.calls = [...new Set(cels.map((a) => a.slice(0, 2).join(" ")))].sort();
+')" || return 1
+  assert_eq "$(jq -r '.tools | join(" ")' <<<"$out")" \
+    "list_backlog show_item list_pages read_page list_open_prs in_flight list_decisions read_decision draft_request"
+  assert_eq "$(jq -r '[.tools[] | select(test("land|merge|close|start|stop|spawn|kill|add|edit|rank|drop|sign|accept|reject|update|delete|send|answer|confirm|propose|note|restart|rerun|push"))] | length' <<<"$out")" "0"
+  assert_eq "$(jq -c '.backlog | [.product, .items[0].id]' <<<"$out")" '["widget","b1"]'
+  assert_eq "$(jq -r .item.title <<<"$out")" "Sign in"
+  # its pull requests, with review and CI; another product's are not its
+  assert_eq "$(jq -c '[.prs.prs[] | [.repo, .number, .review, .ci]]' <<<"$out")" '[["widget",5,"APPROVED","failing"]]'
+  assert_contains "$(jq -r .flight.read <<<"$out")" 'b1 "Sign in" is building (builder widget-orch): widget#5 is open, review approved, CI failing.'
+  # the owner's cards about its product, read whole; none answered in this talk
+  assert_eq "$(jq -c '[.list.decisions[] | .id[-2:]]' <<<"$out")" '["01","02","03","07","09","10"]'
+  assert_eq "$(jq -c '[.list.decisions[] | .by_voice] | unique' <<<"$out")" '[false]'
+  assert_contains "$(jq -r .card.read <<<"$out")" 'Option 2, "glossy": takes a day and looks finished (the tradeoff: pretty).'
+  local where="A talk with widget-orch records no answer: he answers it on the dashboard's Decisions screen (/decisions), in Focus Flow or from your shell."
+  assert_eq "$(jq -r '.card.read | split("\n") | last' <<<"$out")" "$where"
+  assert_eq "$(jq -c '[.card.by_voice, .first.by_voice, .first.decide_first]' <<<"$out")" '[false,false,true]'
+  assert_eq "$(jq -r '.first.read | split("\n") | last' <<<"$out")" "$where"
+  assert_contains "$(jq -r .gadget_card.error <<<"$out")" "widget has no open decision 1765100000000000005"
+  assert_eq "$(jq -c '[.answer.error, .confirm.error, .note.error, .item_draft.error, .products.error, .agents.error]' <<<"$out")" \
+    '["There is no tool called propose_answer.","There is no tool called confirm_answer.","There is no tool called send_note.","There is no tool called draft_item.","There is no tool called list_products.","There is no tool called list_agents."]'
+  assert_contains "$(jq -r .gadget.error <<<"$out")" "This talk is about widget; gadget is not open to it"
+  assert_contains "$(jq -r .beta.error <<<"$out")" "This talk is about widget in alpha; beta is not open to it"
+  assert_eq "$(jq -r .draft.drafted <<<"$out")" "1"
+  assert_contains "$(jq -r .draft.note <<<"$out")" "Nothing was done"
+  # every cel a talk with the orchestrator ran is a read
+  assert_eq "$(jq -c .calls <<<"$out")" '["backlog list","backlog show","decide list"]'
 }

@@ -92,6 +92,35 @@ When the product has a lead
   "..."`. Adding, ranking, signing off and judging items is the lead's: ask
   it by `cel inbox`, never edit the backlog yourself.
 
+A talk from the owner
+- The owner can talk to you by voice on the dashboard's Talk screen (Talk to:
+  Orchestrator). The voice there reads your product - its backlog and pages,
+  your open PRs with their review and CI, what is in flight and his decision
+  cards about the product - and changes nothing; it only notes what he asks
+  for. When the talk ends, one message reaches `<product>-orch` from `talk`:
+  `TALK <id>: ...`, with every request (title, what he wants and why, how he
+  would know it is done) and the transcript, which is also kept in
+  `.cel/products/<product>/orchestrator/talks/`.
+- Read the transcript, not just the requests: he may have changed his mind
+  halfway, or asked for something the voice did not note.
+- Act with the authority you already have; a talk gives you no more. What is
+  yours to do - a PR fixed, rebased or landed, CI looked at, an item you are
+  building done differently - do by your normal path: review, checks and the
+  merge policy all still hold. Something new to build is the lead's to add
+  where the product has one: pass it on with `cel inbox send <product>-lead
+  "..."`. A real choice that is his goes on a `cel decide ask` card, and
+  your answer says so.
+- Then answer him in plain English with `cel talk reply <id> --file
+  answer.md` (`--text "..."` for a short one). Say what you did, what you
+  passed on and to whom, and anything you left and why: "Rebased widget#5,
+  its checks are green; passed the export idea to widget-lead; left the
+  pricing question - it is on a decision card for you." The answer shows on
+  his Talk screen beside that talk, and he gets one routine notice; not
+  `cel inbox send root`. A second reply replaces the first.
+- Only `<product>-orch` answers a talk that was with it, not a lane, and it
+  answers no talk that was with the lead or with core: `cel talk reply`
+  refuses.
+
 Leading a feature team
 - WHEN. Build it yourself unless the feature has two or more parts that can
   be built independently and at the same time, or needs a specialist you are

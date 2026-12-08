@@ -1,8 +1,9 @@
 # shellcheck shell=bash
 # cel talk - the answering side of a voice talk (docs/talk.md). The
 # dashboard's Talk screen hands a talk to the agent the owner chose to talk
-# to - <product>-lead, or core - and keeps its transcript in that agent's
-# folder for the product, <ws>/.cel/products/<p>/<lead|core>/talks/
+# to - <product>-lead, <product>-orch or core - and keeps its transcript in
+# that agent's folder for the product,
+# <ws>/.cel/products/<p>/<lead|orchestrator|core>/talks/
 # <date>-<id>.md. That agent, and no other, answers it here. The answer is
 # kept beside the transcript as <date>-<id>.reply.json, which the Talk screen
 # shows for that talk, and the owner is told by one routine notice (kind
@@ -13,18 +14,19 @@ _CEL_TALK=1
 
 _talk_usage() {
   cat <<'EOF'
-cel talk - a voice talk with a product's lead or with core (the dashboard's Talk screen)
+cel talk - a voice talk with a product's lead, its orchestrator or core (the dashboard's Talk screen)
 
   cel talk reply <talk-id> (--text T | --file f) [--product p] [--workspace w]
       the answer to a talk, from the agent the owner talked to. A product's
       lead says what it added from the drafts, where they rank, what it left
-      out and why; core says what it did with what he asked, what it passed
-      on and to whom, and what it left. Kept beside the talk's transcript,
-      shown on the Talk screen for that talk, and told to the owner as one
-      routine notice. Only the agent the talk was with answers it: the
-      product's lead seat (as for cel backlog add) a talk with the lead, core
-      a talk with core (it names --workspace and --product, as its TALK
-      message does). A second reply to the same talk replaces the first.
+      out and why; its orchestrator and core say what they did with what he
+      asked, what they passed on and to whom, and what they left. Kept beside
+      the talk's transcript, shown on the Talk screen for that talk, and told
+      to the owner as one routine notice. Only the agent the talk was with
+      answers it: the product's lead seat (as for cel backlog add) a talk
+      with the lead, <product>-orch a talk with the orchestrator, core a talk
+      with core (it names --workspace and --product, as its TALK message
+      does). A second reply to the same talk replaces the first.
 EOF
 }
 
@@ -41,7 +43,7 @@ cmd_talk() {
 # WHO A TALK WAS WITH is the folder its transcript is kept in: the dashboard
 # writes it under the seat of the agent the owner chose (tools/dash/talk.mjs
 # RECIPIENTS), for the product the server found. Only that agent answers.
-_TALK_SEATS='lead core'
+_TALK_SEATS='lead orchestrator core'
 
 # Core's seat: the box's coordinator, as its launch made it. Not a person's
 # own shell, and not another agent - a product's lead or builder included.
@@ -54,6 +56,22 @@ _talk_core_seat() { # <talk id>
     || _backlog_fail "cel talk reply: this process says CEL_ROLE=${CEL_ROLE:-<unset>} but its launch says CEL_ROLE=core - an agent acts as the one it was launched as; nothing recorded"
   cel_launch_identity "cel talk reply"
   _BL_BY=core
+}
+
+# The orchestrator's seat: the product's own <product>-orch, as its launch
+# made it. Not a lane of the product, not another product's orchestrator,
+# not the lead or core, and not a person's own shell.
+_talk_orch_seat() { # <wsdir> <product> <talk id>
+  local role who="this process carries no agent role"
+  role="$(cel_agent_role)"
+  [ -z "$role" ] || who="this process is CEL_ROLE=$role"
+  case "$role" in
+    solo|orchestrator) ;;
+    *) _backlog_fail "cel talk reply: talk $3 was with $2-orch, so only $2-orch answers it - $who" ;;
+  esac
+  _backlog_builder "$1" "$2" "talk reply"
+  [ "$_BL_BY" = "$2-orch" ] \
+    || _backlog_fail "cel talk reply: talk $3 was with $2-orch, so only $2-orch answers it - this agent is $_BL_BY"
 }
 
 _talk_reply() {
@@ -96,13 +114,21 @@ _talk_reply() {
   role="$(cel_agent_role)"
   case "$seat" in
     core) _talk_core_seat "$id" ;;
+    orchestrator) _talk_orch_seat "$wsdir" "$p" "$id" ;;
     lead)
-      [ "$role" != core ] || _backlog_fail "cel talk reply: talk $id was with $p-lead, so only $p's lead seat answers it - this process is CEL_ROLE=core"
+      case "$role" in
+        core|solo|orchestrator) _backlog_fail "cel talk reply: talk $id was with $p-lead, so only $p's lead seat answers it - this process is CEL_ROLE=$role" ;;
+      esac
       _backlog_seat "$wsdir" "$p" "talk reply" ;;
     # no such talk: said below, and only to a caller who holds a seat
-    *) [ "$role" = core ] || _backlog_seat "$wsdir" "$p" "talk reply" ;;
+    *)
+      case "$role" in
+        core) ;;
+        solo|orchestrator) _backlog_builder "$wsdir" "$p" "talk reply" ;;
+        *) _backlog_seat "$wsdir" "$p" "talk reply" ;;
+      esac ;;
   esac
-  [ -n "$talk" ] || _backlog_fail "cel talk reply: $p has no talk $id (its transcript would be in $(_backlog_dir "$wsdir" "$p")/lead/talks, or core/talks for a talk with core)"
+  [ -n "$talk" ] || _backlog_fail "cel talk reply: $p has no talk $id (its transcript would be under $(_backlog_dir "$wsdir" "$p"), in lead/talks, orchestrator/talks or core/talks)"
   dir="${talk%/*}"
   out="${talk%.md}.reply.json"
   tmp="$(mktemp "$dir/.reply.XXXXXX")" || _backlog_fail "cel talk reply: cannot write in $dir"
