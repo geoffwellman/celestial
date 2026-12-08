@@ -36,7 +36,7 @@ const TAIL_LINES = 8
 const TAIL_CHARS = 1500
 
 // who a talk can be with (tools/dash/talk.mjs RECIPIENTS), the lead first
-const ORDER: Recipient[] = ["lead", "core"]
+const ORDER: Recipient[] = ["lead", "orchestrator", "core"]
 const WITH: Record<Recipient, { pick: string; name: (product: string) => string; short: string; voice: string; drafts: string; draft: string; note: string; empty: string }> = {
   lead: {
     pick: "Lead",
@@ -47,6 +47,16 @@ const WITH: Record<Recipient, { pick: string; name: (product: string) => string;
     draft: "draft",
     note: "For the lead to add; nothing here is in the backlog yet.",
     empty: "No drafts yet. Ask the voice to draft an item when you settle on something worth building.",
+  },
+  orchestrator: {
+    pick: "Orchestrator",
+    name: (product) => `${product}-orch`,
+    short: "the orchestrator",
+    voice: "Orchestrator's voice",
+    drafts: "Requests",
+    draft: "request",
+    note: "For the orchestrator to act on; nothing here has been done yet.",
+    empty: "No requests yet. Tell the voice what you want the orchestrator to do, and it notes it for the orchestrator.",
   },
   core: {
     pick: "Core",
@@ -265,7 +275,7 @@ export function Talk({ ws }: { ws: string }) {
   if (status.error) notices.push(`The dashboard server did not answer (${status.error}). Trying again.`)
   if (data?.line) notices.push(data.line)
   if (!secure) notices.push(INSECURE)
-  if (product && !product.lead) notices.push(`${product.name} has no lead, so a talk about it is with core. For a lead, set lead: true on it in workspace.yaml and start it.`)
+  if (product && !product.lead) notices.push(`${product.name} has no lead, so a talk about it is with its orchestrator or core. For a lead, set lead: true on it in workspace.yaml and start it.`)
   if (said) notices.push(said)
 
   const budget = data?.budget
@@ -279,7 +289,7 @@ export function Talk({ ws }: { ws: string }) {
       <header className="screen-head">
         <h1 tabIndex={-1}>Talk</h1>
         <p>
-          Talk an idea through by voice with a product's lead, or with core. The lead's voice reads that product's backlog, plan and spec pages and open pull requests, and drafts items; it never changes the backlog. It reads your open decision cards and records your answer once it has read the card and your option back and you say yes (never a decide-first card), says what is in flight, and sends your note to the lead or the builder. Core's voice reads every workspace - products, agents, backlogs, pull requests, what is in flight and your decision cards - changes nothing, and notes what you ask core to do. When you end, the transcript and what the voice noted go to the agent you talked to: a lead turns drafts into proposed items and ranks them, core acts on your requests with the authority it already has, and either replies here.
+          Talk an idea through by voice with a product's lead, its orchestrator, or core. The lead's voice reads that product's backlog, plan and spec pages and open pull requests, and drafts items; it never changes the backlog. It reads your open decision cards and records your answer once it has read the card and your option back and you say yes (never a decide-first card), says what is in flight, and sends your note to the lead or the builder. The orchestrator's voice reads the same product - its backlog, its pull requests with their review and CI, what is in flight and your decision cards about it - changes nothing, and notes what you ask the orchestrator to do. Core's voice reads every workspace - products, agents, backlogs, pull requests, what is in flight and your decision cards - changes nothing, and notes what you ask core to do. When you end, the transcript and what the voice noted go to the agent you talked to: a lead turns drafts into proposed items and ranks them, the orchestrator and core act on your requests with the authority they already have, and each replies here.
         </p>
       </header>
       <div className="toolbar">

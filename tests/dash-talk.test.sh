@@ -713,16 +713,20 @@ test_talk_never_answers_without_his_yes_nor_a_decide_first_card_nor_for_a_test_o
   _tk_down
 }
 
-# ---- Talk to (docs/talk.md, "Talk to"): the lead, or core ------------------
+# ---- Talk to (docs/talk.md, "Talk to"): the lead, the orchestrator, or core --
 TK_LEAD_TOOLS="list_backlog show_item list_pages read_page list_open_prs draft_item list_decisions read_decision propose_answer confirm_answer in_flight send_note"
 TK_CORE_TOOLS="list_products list_agents list_backlog show_item list_pages read_page list_open_prs in_flight list_decisions read_decision draft_request"
+TK_ORCH_TOOLS="list_backlog show_item list_pages read_page list_open_prs in_flight list_decisions read_decision draft_request"
 TK_CORE='{"ws":"alpha","product":"widget","to":"core","webdriver":false,"activated":true}'
+TK_ORCH='{"ws":"alpha","product":"widget","to":"orchestrator","webdriver":false,"activated":true}'
 _tk_grant_core() { _tk_post grant "$TK_CORE" >/dev/null; jq -r .session "$T/out"; }
+_tk_grant_orch() { _tk_post grant "$TK_ORCH" >/dev/null; jq -r .session "$T/out"; }
 # `cel talk reply` as an agent: its role, its product (none for core) and its
-# mailbox, from outside the workspace, as core stands in none
+# mailbox, from outside the workspace, as core stands in none (TK_CWD: from
+# there instead, as a product's own agent stands in its workspace)
 _tk_reply_as() { # <role> <product-or-empty> <mailbox> <talk reply args...>
   local role="$1" product="$2" box="$3"; shift 3
-  ( cd "$T" && launch_mirror_at "$T/proc" && export CEL_ROLE="$role" CEL_INBOX_ME="$box" \
+  ( cd "${TK_CWD:-$T}" && launch_mirror_at "$T/proc" && export CEL_ROLE="$role" CEL_INBOX_ME="$box" \
     && { [ -z "$product" ] || export CEL_PRODUCT="$product"; } && cmd_talk reply "$@" ) 2>&1
 }
 _tk_state() { sha256sum "$W"/.cel/products/*/backlog.yaml "$W"/.cel/products/*/backlog.log.jsonl; cat "$T/inbox/alpha.jsonl" 2>/dev/null | sha256sum; }
@@ -736,7 +740,8 @@ _tk_state() { sha256sum "$W"/.cel/products/*/backlog.yaml "$W"/.cel/products/*/b
 test_talk_to_core_is_offered_and_locked_to_cores_read_only_tools() {
   _tk_boot
   local st; st="$(curl -sf "http://127.0.0.1:$DASH_PORT/api/talk/status?ws=alpha")"
-  assert_eq "$(jq -c '[.products[] | [.name, (.to | join(","))]]' <<<"$st")" '[["widget","lead,core"],["gadget","lead,core"],["plain","core"]]'
+  assert_eq "$(jq -c '[.products[] | [.name, (.to | join(","))]]' <<<"$st")" \
+    '[["widget","lead,orchestrator,core"],["gadget","lead,orchestrator,core"],["plain","orchestrator,core"]]'
   assert_eq "$(_tk_post grant "$TK_OWNER")" "200"
   assert_eq "$(jq -r .to "$T/out")" "lead"
   local lead; lead="$(jq -r .session "$T/out")"
@@ -754,9 +759,9 @@ test_talk_to_core_is_offered_and_locked_to_cores_read_only_tools() {
   _tk_absent "$sys" "the lead of the product"
   # who a talk is with is one of this product's choices, by the server's own list
   local bad
-  for bad in '"orchestrator"' '"widget-orch"' '"gadget-lead"' '"root"' '"__proto__"' '"constructor"' '""' '["core"]' '{"core":1}' 'true'; do
+  for bad in '"orch"' '"widget-orch"' '"gadget-orch"' '"gadget-lead"' '"root"' '"__proto__"' '"constructor"' '""' '["core"]' '{"core":1}' 'true'; do
     assert_eq "$(_tk_post grant "{\"ws\":\"alpha\",\"product\":\"widget\",\"to\":$bad,\"webdriver\":false,\"activated\":true}")" "400"
-    assert_contains "$(jq -r .line "$T/out")" "A talk is with a product's lead or with core"
+    assert_contains "$(jq -r .line "$T/out")" "A talk is with a product's lead, its orchestrator or core"
   done
   assert_eq "$(_tk_post grant '{"ws":"alpha","product":"plain","to":"lead"}')" "409"
   assert_contains "$(jq -r .line "$T/out")" "plain has no lead to hand a talk to"
@@ -859,20 +864,149 @@ test_talk_to_core_reaches_core_once_and_only_core_answers_it() {
   _tk_down
 }
 
-# One cap for every talk: a talk with core is counted in the same ledger as a
-# talk with a lead, so either one's spend can close Talk for both.
-test_talk_to_core_counts_toward_the_one_monthly_cap() {
-  TK_CONFIG='  monthly_cap_usd: 0.5
+# One cap for every talk: a talk with the orchestrator or with core is counted
+# in the same ledger as a talk with a lead, so any one's spend can close Talk
+# for all three.
+test_talk_every_choice_counts_toward_the_one_monthly_cap() {
+  TK_CONFIG='  monthly_cap_usd: 0.7
 ' _tk_boot
   _tk_grant >/dev/null
+  _tk_grant_orch >/dev/null
   _tk_grant_core >/dev/null
-  assert_eq "$(curl -sf "http://127.0.0.1:$DASH_PORT/api/talk/status" | jq -r .budget.used)" "0.46"
-  assert_eq "$(jq -r 'select(.kind == "grant") | .to' "$T/state/talk/spend.jsonl" | tr '\n' ' ')" "lead core "
-  local reset; reset="$(date -u -d "$(date -u +%Y-%m-01) +1 month" '+%-d %B %Y')"
-  assert_eq "$(_tk_post grant "$TK_CORE")" "402"
-  assert_eq "$(jq -r .line "$T/out")" "Talk is off until $reset: this month's voice spend is USD 0.46 of its USD 0.50 cap, and a talk can cost up to USD 0.23."
-  assert_eq "$(_tk_post grant "$TK_OWNER")" "402"
-  assert_eq "$(wc -l <"$T/google.log" | tr -d ' ')" "2"
-  assert_eq "$(curl -sf "http://127.0.0.1:$DASH_PORT/api/talk/status" | jq -r .budget.used)" "0.46"
+  assert_eq "$(curl -sf "http://127.0.0.1:$DASH_PORT/api/talk/status" | jq -r .budget.used)" "0.69"
+  assert_eq "$(jq -r 'select(.kind == "grant") | .to' "$T/state/talk/spend.jsonl" | tr '\n' ' ')" "lead orchestrator core "
+  local reset to; reset="$(date -u -d "$(date -u +%Y-%m-01) +1 month" '+%-d %B %Y')"
+  for to in "$TK_OWNER" "$TK_ORCH" "$TK_CORE"; do
+    assert_eq "$(_tk_post grant "$to")" "402"
+    assert_eq "$(jq -r .line "$T/out")" "Talk is off until $reset: this month's voice spend is USD 0.69 of its USD 0.70 cap, and a talk can cost up to USD 0.23."
+  done
+  assert_eq "$(wc -l <"$T/google.log" | tr -d ' ')" "3"
+  assert_eq "$(curl -sf "http://127.0.0.1:$DASH_PORT/api/talk/status" | jq -r .budget.used)" "0.69"
+  _tk_down
+}
+
+# A grant for a product's orchestrator is locked to that orchestrator's prompt
+# and tools: its product's backlog, pages, pull requests with their review and
+# CI, what is in flight and the owner's cards about the product - and nothing
+# that answers, sends or otherwise changes anything. It reads no other
+# product or workspace and has none of core's tools. A product with no lead
+# still has its orchestrator.
+test_talk_to_orchestrator_is_locked_to_its_products_read_only_tools() {
+  _tk_boot
+  assert_eq "$(_tk_post grant "$TK_ORCH")" "200"
+  assert_eq "$(jq -r .to "$T/out")" "orchestrator"
+  local id; id="$(jq -r .session "$T/out")"
+  local g s='.body.bidiGenerateContentSetup'
+  g="$(sed -n 1p "$T/google.log")"
+  assert_eq "$(jq -r "[$s.tools[0].functionDeclarations[].name] | join(\" \")" <<<"$g")" "$TK_ORCH_TOOLS"
+  local sys; sys="$(jq -r "$s.systemInstruction.parts[0].text" <<<"$g")"
+  assert_contains "$sys" "You are the voice of widget-orch"
+  assert_contains "$sys" "You only read."
+  _tk_absent "$sys" "the lead of the product"
+  _tk_absent "$sys" "the voice of core"
+  # its own product, read
+  assert_eq "$(jq -c '[.product, .items[0].title]' <<<"$(_tk_tool "$id" list_backlog '{}')")" '["widget","Widget sign-in"]'
+  assert_eq "$(jq -r .title <<<"$(_tk_tool "$id" show_item '{"id":"b1"}')")" "Widget sign-in"
+  assert_eq "$(jq -c .pages <<<"$(_tk_tool "$id" list_pages '{}')")" '["product/plan.md"]'
+  assert_eq "$(jq -c '[.product, (.prs | length)]' <<<"$(_tk_tool "$id" list_open_prs '{}')")" '["widget",0]'
+  assert_contains "$(jq -r .read <<<"$(_tk_tool "$id" in_flight '{}')")" "Nothing in widget is building or built now."
+  assert_eq "$(jq -c '.decisions' <<<"$(_tk_tool "$id" list_decisions '{}')")" '[]'
+  # no other product or workspace, and none of core's tools
+  assert_contains "$(jq -r .error <<<"$(_tk_tool "$id" list_backlog '{"product":"gadget"}')")" "This talk is about widget; gadget is not open to it"
+  assert_contains "$(jq -r .error <<<"$(_tk_tool "$id" list_backlog '{"workspace":"beta"}')")" "beta is not open to it"
+  assert_contains "$(jq -r .error <<<"$(_tk_tool "$id" read_page '{"name":"product/gadget-plan.md"}')")" "widget has no page named"
+  # nothing that changes anything: no answer, no note, and what he asks for is only collected
+  local t r before; before="$(_tk_state)"
+  for t in list_products list_agents propose_answer confirm_answer send_note draft_item; do
+    assert_eq "$(jq -r .error <<<"$(_tk_tool "$id" "$t" '{"to":"lead","text":"x","title":"x","why":"y","id":"1","option":1,"label":"a","token":"t"}')")" "There is no tool called $t."
+  done
+  r="$(_tk_tool "$id" draft_request '{"title":"Rebase the sign-in PR","why":"it is behind main","criteria":["its checks are green"]}')"
+  assert_eq "$(jq -r .drafted <<<"$r")" "1"
+  assert_contains "$(jq -r .note <<<"$r")" "Nothing was done"
+  assert_contains "$(jq -r .error <<<"$(_tk_tool "$id" draft_request '{"title":"x","why":"y","product":"gadget"}')")" "gadget is not open to it"
+  assert_eq "$(_tk_state)" "$before"
+  # a product with no lead has its orchestrator
+  assert_eq "$(_tk_post grant '{"ws":"alpha","product":"plain","to":"orchestrator"}')" "200"
+  assert_contains "$(jq -r "$s.systemInstruction.parts[0].text" <<<"$(sed -n 2p "$T/google.log")")" "You are the voice of plain-orch"
+  _tk_down
+}
+
+# A talk with a product's orchestrator is kept in that orchestrator's folder
+# for the product and mailed to <product>-orch once; no other product's
+# orchestrator, no lead and not core hear of it. Only that orchestrator
+# answers it: a person's shell, the lead, core, another product's
+# orchestrator and one of the product's own lanes are refused, and a reply
+# file written beside the talk without the verb is not shown. Its answer
+# shows on that talk. And it answers no talk that was with the lead or core.
+test_talk_to_orchestrator_reaches_it_once_and_only_it_answers() {
+  _tk_boot
+  local id out; id="$(_tk_grant_orch)"
+  _tk_tool "$id" draft_request '{"title":"Rebase the sign-in PR","why":"it is behind main","criteria":["its checks are green"]}' >/dev/null
+  local end="{\"session\":\"$id\",\"transcript\":[{\"who\":\"owner\",\"text\":\"Rebase the sign-in PR.\"},{\"who\":\"model\",\"text\":\"I have noted that for the orchestrator.\"}]}"
+  assert_eq "$(_tk_post end "$end")" "200"
+  assert_eq "$(jq -r .to "$T/out")" "orchestrator"
+  local file; file="$(jq -r .file "$T/out")"
+  assert_contains "$file" "$W/.cel/products/widget/orchestrator/talks/"
+  assert_contains "$(cat "$file")" "with widget-orch"
+  assert_contains "$(cat "$file")" "1. Rebase the sign-in PR"
+  assert_contains "$(cat "$file")" "Owner: Rebase the sign-in PR."
+  # a second end (a retry, another tab) sends nothing more
+  assert_eq "$(_tk_post end "$end")" "200"
+  local mail; mail="$(jq -c 'select(.to == "widget-orch")' "$T/inbox/alpha.jsonl")"
+  assert_eq "$(printf '%s\n' "$mail" | grep -c .)" "1"
+  assert_eq "$(jq -r .from <<<"$mail")" "talk"
+  local msg; msg="$(jq -r .message <<<"$mail")"
+  assert_contains "$msg" "TALK $id: the owner talked to you about widget by voice"
+  assert_contains "$msg" "cel talk reply $id --file <answer.md>"
+  assert_contains "$msg" "1. Rebase the sign-in PR"
+  assert_contains "$msg" "   - its checks are green"
+  assert_contains "$msg" "Owner: Rebase the sign-in PR."
+  assert_contains "$msg" "Voice: I have noted that for the orchestrator."
+  assert_contains "$msg" "$file"
+  assert_eq "$(jq -c 'select(.to == "gadget-orch" or .to == "plain-orch" or .to == "widget-lead" or .to == "root")' "$T/inbox/alpha.jsonl")" ""
+  # only widget-orch answers it
+  local session="http://127.0.0.1:$DASH_PORT/api/talk/session?id="
+  if out="$( (cd "$W" && "$CEL_ROOT/bin/cel" talk reply "$id" --text "from a shell" --product widget) 2>&1)"; then _tk_fail "a person's shell answered the orchestrator's talk"; fi
+  assert_contains "$out" "talk $id was with widget-orch, so only widget-orch answers it"
+  if out="$(_tk_reply_as lead widget widget-lead "$id" --text "from the lead" --workspace alpha --product widget)"; then _tk_fail "the lead answered the orchestrator's talk"; fi
+  assert_contains "$out" "talk $id was with widget-orch, so only widget-orch answers it"
+  if out="$(_tk_reply_as core '' root "$id" --text "from core" --workspace alpha --product widget)"; then _tk_fail "core answered the orchestrator's talk"; fi
+  assert_contains "$out" "talk $id was with widget-orch, so only widget-orch answers it"
+  if out="$(TK_CWD="$W" _tk_reply_as solo gadget gadget-orch "$id" --text "from gadget's orchestrator" --product widget)"; then _tk_fail "another product's orchestrator answered it"; fi
+  assert_contains "$out" "this agent belongs to product 'gadget', not 'widget'"
+  if out="$(TK_CWD="$W" _tk_reply_as solo gadget gadget-orch "$id" --text "from gadget's orchestrator")"; then _tk_fail "another product's orchestrator answered it as its own"; fi
+  assert_contains "$out" "gadget has no talk $id"
+  if out="$(TK_CWD="$W" _tk_reply_as solo widget widget-lane-ui "$id" --text "from a lane")"; then _tk_fail "a lane answered the orchestrator's talk"; fi
+  assert_contains "$out" "talk $id was with widget-orch, so only widget-orch answers it - this agent is widget-lane-ui"
+  assert_eq "$(curl -sf "$session$id" | jq -r .reply)" "null"
+  printf '{"talk":"%s","product":"widget","by":"widget-lead","text":"written by hand"}' "$id" > "${file%.md}.reply.json"
+  assert_eq "$(curl -sf "$session$id" | jq -r .reply)" "null"
+  # its own answer, by the line its TALK message gave, shows beside its talk
+  out="$(TK_CWD="$W" _tk_reply_as solo widget widget-orch "$id" --text "Rebased widget#5; its checks are green.")" || _tk_fail "the orchestrator could not answer its own talk: $out"
+  assert_eq "$(curl -sf "$session$id" | jq -c '[.to, .reply.text, .reply.by]')" '["orchestrator","Rebased widget#5; its checks are green.","widget-orch"]'
+  assert_eq "$(curl -sf "http://127.0.0.1:$DASH_PORT/api/talk/status?ws=alpha" \
+    | jq -c --arg a "$id" '.products[] | select(.name == "widget") | .talks[] | select(.id == $a) | [.to, .reply.by]')" '["orchestrator","widget-orch"]'
+  assert_eq "$(curl -sf "http://127.0.0.1:$DASH_PORT/api/talk/status?ws=alpha" | jq -c '.products[] | select(.name == "gadget") | .talks')" "[]"
+  local n; n="$(jq -c 'select(.kind == "decision" and .notice == "talk")' "$T/inbox/alpha.jsonl")"
+  assert_eq "$(printf '%s\n' "$n" | grep -c .)" "1"
+  assert_eq "$(jq -r .title <<<"$n")" "Talk $id (widget): Rebased widget#5; its checks are green."
+  # a talk that was with the lead, or with core, is not the orchestrator's to answer
+  local l c; l="$(_tk_grant)"
+  _tk_post end "{\"session\":\"$l\",\"transcript\":[{\"who\":\"owner\",\"text\":\"For the lead.\"}]}" >/dev/null
+  if out="$(TK_CWD="$W" _tk_reply_as solo widget widget-orch "$l" --text "from the orchestrator")"; then _tk_fail "the orchestrator answered the lead's talk"; fi
+  assert_contains "$out" "talk $l was with widget-lead, so only widget's lead seat answers it"
+  assert_eq "$(curl -sf "$session$l" | jq -r .reply)" "null"
+  c="$(_tk_grant_core)"
+  _tk_post end "{\"session\":\"$c\",\"transcript\":[{\"who\":\"owner\",\"text\":\"For core.\"}]}" >/dev/null
+  if out="$(TK_CWD="$W" _tk_reply_as solo widget widget-orch "$c" --text "from the orchestrator")"; then _tk_fail "the orchestrator answered core's talk"; fi
+  assert_contains "$out" "talk $c was with core, so only core answers it"
+  assert_eq "$(curl -sf "$session$c" | jq -r .reply)" "null"
+  # CEL_DASH_SHOTS: the Talk screen with its three Talk to choices and the orchestrator's answer
+  if [ -n "${CEL_DASH_SHOTS:-}" ]; then
+    local chrome
+    chrome="${CEL_TEST_CHROME:-$(node --input-type=module -e "import {findChrome} from '$CEL_ROOT/tests/lib/dash-browser.mjs'; console.log(findChrome())")}"
+    timeout -k 2 60 "$chrome" --headless --no-sandbox --disable-gpu --hide-scrollbars --window-size=1280,1100 --virtual-time-budget=6000 \
+      --screenshot="$CEL_DASH_SHOTS/talk-to-orchestrator.png" "http://127.0.0.1:$DASH_PORT/talk?ws=alpha" >/dev/null 2>&1 || true
+  fi
   _tk_down
 }

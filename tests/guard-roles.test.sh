@@ -200,6 +200,7 @@ test_solo_may_build_and_ship() {
   assert_eq "$(guard_classify solo 'gh pr create --fill')" allow
   assert_eq "$(guard_classify solo 'cel agent start reviewer --repo widget --pr 12')" allow
   assert_eq "$(guard_classify solo 'cel mode bundle solo')" allow
+  assert_eq "$(guard_classify solo 'cel talk reply 0a1b2c3d --file answer.md')" allow
   assert_eq "$(guard_classify_path solo /ws/repos/widget/src/x.ts)" allow
 }
 test_solo_may_not_start_agents() {

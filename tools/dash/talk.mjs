@@ -1,5 +1,5 @@
-// TALK: the owner talks an idea through by voice with a product's lead, or
-// with core (docs/talk.md). The server's half: it grants a session, serves
+// TALK: the owner talks an idea through by voice with a product's lead, its
+// orchestrator or core (docs/talk.md). The server's half: it grants a session, serves
 // the voice model's tools, counts the spend and hands the talk to the agent
 // it was with (RECIPIENTS).
 //
@@ -99,7 +99,7 @@ const WHERE = "on the dashboard's Decisions screen (/decisions), in Focus Flow o
 const DECIDE_FIRST_LINE = `This one is decide-first (backups, secrets and network rules, new personal data or legal wording), so it is never answered by voice: answer it ${WHERE}.`;
 const TODO_LINE = `This is a to-do, not a choice: mark it task, not for me or done ${WHERE}; a to-do is not answered by voice.`;
 const WORDS_LINE = `This card has no options to pick, and by voice only an option is recorded: answer it in words ${WHERE}.`;
-const NO_ANSWER_LINE = `A talk with core records no answer: he answers it ${WHERE}.`;
+const noAnswerLine = (who) => `A talk with ${who} records no answer: he answers it ${WHERE}.`;
 const TEST_LINE = "This is a test talk, not the owner's own: only his own talk on the dashboard answers a decision or sends a note. Nothing was recorded or sent.";
 // the owner's word after the read-back: a yes, and nothing that takes it back
 const YES = /\b(yes|yeah|yep|yup|correct|confirm|confirmed|go ahead|do it|record it|please do|that['’]?s right|that is right|sure)\b/i;
@@ -142,7 +142,7 @@ export const TOOLS = [
   { name: 'show_item', description: 'Read one backlog item whole: why, acceptance criteria, status, linked PRs.', parameters: { type: 'object', properties: { id: { type: 'string', description: 'The item id, like b12.' }, ...PRODUCT_ARG }, required: ['id'] } },
   { name: 'list_pages', description: "List this product's plan and spec pages by name.", parameters: { type: 'object', properties: { ...PRODUCT_ARG } } },
   { name: 'read_page', description: 'Read one plan or spec page by the name list_pages gave.', parameters: { type: 'object', properties: { name: { type: 'string' }, ...PRODUCT_ARG }, required: ['name'] } },
-  { name: 'list_open_prs', description: "List this product's open pull requests.", parameters: { type: 'object', properties: { ...PRODUCT_ARG } } },
+  { name: 'list_open_prs', description: "List this product's open pull requests, each with its review and CI state.", parameters: { type: 'object', properties: { ...PRODUCT_ARG } } },
   {
     name: 'draft_item',
     description: 'Note a candidate backlog item the owner wants. It only collects a draft for the lead, who decides whether to add it after the talk; it adds nothing.',
@@ -215,6 +215,20 @@ const BOX_FILTER = {
   workspace: { type: 'string', description: 'Only this workspace, as list_products names it. Leave it out for every workspace.' },
   product: { type: 'string', description: 'Only this product. Leave it out for every product.' },
 };
+// what the owner asks an agent to do, collected for it; `why` says what to put there
+const draftRequest = (who, why) => ({
+  name: 'draft_request',
+  description: `Note something the owner wants ${who} to do. It only collects a request for ${who}, which acts on it after the talk with the authority it already has; it does nothing itself.`,
+  parameters: {
+    type: 'object',
+    properties: {
+      title: { type: 'string', description: 'What he wants, one line.' },
+      why: { type: 'string', description: why },
+      criteria: { type: 'array', items: { type: 'string' }, description: 'How he would know it is done.' },
+    },
+    required: ['title', 'why'],
+  },
+});
 export const CORE_TOOLS = [
   { name: 'list_products', description: 'Every workspace on this box and the products each builds: name, repos, and whether it has a lead.', parameters: { type: 'object', properties: { workspace: BOX_FILTER.workspace } } },
   { name: 'list_agents', description: 'The agents running on this box: name, what it runs on, whether it is working, idle or blocked, and its workspace when its record names one.', parameters: { type: 'object', properties: { workspace: BOX_FILTER.workspace } } },
@@ -222,23 +236,22 @@ export const CORE_TOOLS = [
   { name: 'show_item', description: 'Read one backlog item whole: why, acceptance criteria, status, linked PRs.', parameters: { type: 'object', properties: { id: { type: 'string', description: 'The item id, like b12.' }, ...BOX_ARGS }, required: ['id'] } },
   { name: 'list_pages', description: "List one product's plan and spec pages by name.", parameters: { type: 'object', properties: { ...BOX_ARGS } } },
   { name: 'read_page', description: 'Read one plan or spec page by the name list_pages gave.', parameters: { type: 'object', properties: { name: { type: 'string' }, ...BOX_ARGS }, required: ['name'] } },
-  { name: 'list_open_prs', description: "List one product's open pull requests.", parameters: { type: 'object', properties: { ...BOX_ARGS } } },
+  { name: 'list_open_prs', description: "List one product's open pull requests, each with its review and CI state.", parameters: { type: 'object', properties: { ...BOX_ARGS } } },
   { name: 'in_flight', description: "What is in flight, for every product of every workspace or only the workspace or product you name: each building or built backlog item with its pull requests' state, review and CI, and what waits on the owner.", parameters: { type: 'object', properties: { ...BOX_FILTER } } },
   { name: 'list_decisions', description: "List the owner's open decision cards in every workspace, or only the workspace or product you name: id, workspace, product, title, whether it is urgent, a to-do, or decide-first. Read one whole with read_decision before you talk about it.", parameters: { type: 'object', properties: { ...BOX_FILTER } } },
   { name: 'read_decision', description: 'Read one open decision card whole, in plain English: who asks and when, what happened, the choice, each option and what picking it does, the recommendation, what happens if nobody answers, and where he answers it. Read it to the owner as it is. A talk with core records no answer.', parameters: { type: 'object', properties: { id: { type: 'string', description: 'The decision id list_decisions gave.' }, workspace: BOX_FILTER.workspace }, required: ['id'] } },
-  {
-    name: 'draft_request',
-    description: 'Note something the owner wants core to do. It only collects a request for core, which acts on it after the talk with the authority it already has; it does nothing itself.',
-    parameters: {
-      type: 'object',
-      properties: {
-        title: { type: 'string', description: 'What he wants, one line.' },
-        why: { type: 'string', description: 'What he wants done and why, and which workspace and product it is about.' },
-        criteria: { type: 'array', items: { type: 'string' }, description: 'How he would know it is done.' },
-      },
-      required: ['title', 'why'],
-    },
-  },
+  draftRequest('core', 'What he wants done and why, and which workspace and product it is about.'),
+];
+
+// ---- THE ORCHESTRATOR'S TOOLS: its own product, read. They are the lead's
+// reads, without the two things a lead's talk does on the owner's word (an
+// answer by voice, a note), and with a request in place of a draft item.
+const pick = (tools, ...names) => names.map((n) => tools.find((t) => t.name === n));
+export const ORCH_TOOLS = [
+  ...pick(TOOLS, 'list_backlog', 'show_item', 'list_pages', 'read_page', 'list_open_prs', 'in_flight'),
+  { name: 'list_decisions', description: "List the owner's open decision cards about this product: id, title, whether it is urgent, a to-do, or decide-first. Read one whole with read_decision before you talk about it.", parameters: { type: 'object', properties: { ...PRODUCT_ARG } } },
+  { name: 'read_decision', description: 'Read one open decision card whole, in plain English: who asks and when, what happened, the choice, each option and what picking it does, the recommendation, what happens if nobody answers, and where he answers it. Read it to the owner as it is. A talk with the orchestrator records no answer.', parameters: { type: 'object', properties: { id: { type: 'string', description: 'The decision id list_decisions gave.' }, ...PRODUCT_ARG }, required: ['id'] } },
+  draftRequest("this product's orchestrator", 'What he wants done and why.'),
 ];
 
 const systemForCore = (ws, product) => [
@@ -248,6 +261,17 @@ const systemForCore = (ws, product) => [
   "You only read. You cannot change a backlog, answer a decision card, send anyone a message, land, merge or close a pull request, or start, stop or restart an agent, and you never say you did. A decision card is answered on the dashboard's Decisions screen, in Focus Flow or from his shell: read it to him whole and tell him where.",
   'When the owner asks for something to be done - the order across products changed, a product agent told something or restarted, a blocker chased - that is a request for core, not something you do yourself: capture it with draft_request, in his words - a title, what he wants and for which product, and how he would know it is done. Ask what you need to fill those in.',
   'When the talk ends, the transcript and the requests go to core, which acts on them with the authority it already has - it coordinates and directs product agents, and never builds or lands - and replies to the owner.',
+].join('\n');
+
+const systemForOrch = (ws, product) => [
+  `You are the voice of ${product}-orch, the agent that builds the product "${product}" in the workspace "${ws}": it takes the backlog items that are ready, opens pull requests for them and lands them. The owner is talking to you about that work.`,
+  'Speak plain English in short turns. Ask a question when something is unclear.',
+  "You can read this product's backlog (list_backlog, show_item), its plan and spec pages (list_pages, read_page), its open pull requests with their review and CI (list_open_prs), what is in flight (in_flight), and the owner's open decision cards about this product (list_decisions, read_decision). Look before you answer about them.",
+  'Asked what is in flight, call in_flight and say each item with its pull request, review and CI state, then what waits on him.',
+  "You only read. You cannot change the backlog, answer a decision card, send anyone a message, push, land, merge or close a pull request, rerun CI, or start or stop an agent, and you never say you did. A decision card is answered on the dashboard's Decisions screen, in Focus Flow or from his shell: read it to him whole and tell him where.",
+  `When the owner asks for something to be done - a pull request fixed, rebased or landed, CI looked at, an item built differently - that is a request for ${product}-orch, not something you do yourself: capture it with draft_request, in his words - a title, what he wants and why, and how he would know it is done. Ask what you need to fill those in. Something new to build is for the product's backlog: note it as a request all the same, and say the orchestrator will pass it on.`,
+  `When the talk ends, the transcript and the requests go to ${product}-orch, which acts on them with the authority it already has and replies to the owner.`,
+  `Only ${product} is open to you. If the owner asks about another product, say this talk is about ${product}.`,
 ].join('\n');
 
 // ---- TALK TO (docs/talk.md, "Talk to"): the agent a talk is with. The page
@@ -260,14 +284,16 @@ const systemForCore = (ws, product) => [
 //   seat     - the folder under .cel/products/<p>/ its talks are kept in,
 //              which is how `cel talk reply` knows whose a talk is (lib/talk.sh)
 //   open     - whether this product has that agent; closed says why not
-//              (core is one agent for the whole box: every product has it)
+//              (every product has its orchestrator, <product>-orch, and
+//              core is one agent for the whole box)
 //   box      - its tools read every workspace (core), not one product
+//   answers  - its talk records the owner's answer to a decision card by
+//              voice (the lead's); the others read a card and say where
 //   system, tools, names - what the voice session is locked to, and the
 //              only tools a talk with it is answered
 //   drafts   - what it calls the things the voice collects
+//   draft    - the one tool that collects them, and what it says back
 //   head     - the hand-off message's first lines
-// A new choice (a product's orchestrator) is one more row here and one more
-// seat in lib/talk.sh.
 const count = (n, word) => `${n} ${word}${n === 1 ? '' : 's'}`;
 const namesOf = (tools) => new Set(tools.map((t) => t.name));
 export const RECIPIENTS = {
@@ -281,10 +307,29 @@ export const RECIPIENTS = {
     system: systemFor,
     tools: TOOLS,
     names: namesOf(TOOLS),
+    answers: true,
     drafts: 'Drafts',
+    draft: { tool: 'draft_item', note: 'Kept as a draft for the lead. Nothing was added to the backlog; the lead decides after the talk.', missing: 'A draft needs a title and why it matters.' },
     head: (s, mins, tail) => [
       `TALK ${s.id}: the owner talked ${s.product} through by voice (about ${mins} min, ${count(s.drafts.length, 'draft')}).${tail}`,
       `Turn the drafts into proposed items, rank them, and answer the owner in plain English with what you added, where it ranks and what you left out: cel talk reply ${s.id} --file <answer.md>. It shows on his Talk screen beside this talk.`,
+    ],
+  },
+  orchestrator: {
+    name: (product) => `${product}-orch`,
+    mailbox: (product) => `${product}-orch`,
+    seat: 'orchestrator',
+    open: () => true,
+    box: false,
+    system: systemForOrch,
+    tools: ORCH_TOOLS,
+    names: namesOf(ORCH_TOOLS),
+    answers: false,
+    drafts: 'Requests',
+    draft: { tool: 'draft_request', note: 'Kept as a request for the orchestrator. Nothing was done; it decides what to do with it after the talk.', missing: 'A request needs a title and what he wants.' },
+    head: (s, mins, tail) => [
+      `TALK ${s.id}: the owner talked to you about ${s.product} by voice (about ${mins} min, ${count(s.drafts.length, 'request')}).${tail}`,
+      `Act on what he asked with the authority you already have - a talk gives you no more: what is yours to do, do by your normal path; something new to build goes to ${s.product}-lead where the product has one. Answer him in plain English with what you did, what you passed on and to whom, and what you left and why: cel talk reply ${s.id} --file <answer.md>. It shows on his Talk screen beside this talk.`,
     ],
   },
   core: {
@@ -296,7 +341,9 @@ export const RECIPIENTS = {
     system: systemForCore,
     tools: CORE_TOOLS,
     names: namesOf(CORE_TOOLS),
+    answers: false,
     drafts: 'Requests',
+    draft: { tool: 'draft_request', note: 'Kept as a request for core. Nothing was done; core decides what to do with it after the talk.', missing: 'A request needs a title and what he wants.' },
     head: (s, mins, tail) => [
       `TALK ${s.id}: the owner talked to core by voice, from ${s.product} in ${s.ws} (about ${mins} min, ${count(s.drafts.length, 'request')}).${tail}`,
       `Act on what he asked with the authority you already have - a talk gives you no more - and answer him in plain English with what you did, what you passed on and to whom, and what you left and why: cel talk reply ${s.id} --workspace ${s.ws} --product ${s.product} --file <answer.md>. It shows on his Talk screen beside this talk.`,
@@ -306,6 +353,9 @@ export const RECIPIENTS = {
 // who a talk is with, as its session says; one from before the choice was
 // the lead's. Own keys only: `to` is a string that came from a request.
 const toOf = (s) => (typeof s.to === 'string' && Object.hasOwn(RECIPIENTS, s.to) ? s.to : 'lead');
+// whether a talk records the owner's answer to a decision card by voice:
+// true, or the line that says where he answers it instead
+const voiceOf = (talk) => { const r = RECIPIENTS[toOf(talk)]; return r.answers || noAnswerLine(r.name(talk.product)); };
 const openTo = (p) => Object.keys(RECIPIENTS).filter((k) => RECIPIENTS[k].open(p));
 export const toolsFor = (to) => (typeof to === 'string' && Object.hasOwn(RECIPIENTS, to) ? RECIPIENTS[to].tools : []);
 const named = (v) => v !== undefined && v !== null && v !== '';
@@ -518,12 +568,13 @@ export const createTalk = ({ run, CEL, CEL_ROOT, STATE_DIR, workspaces, openPrs,
   // A card whole, and as one plain-English read: who asks and when, what
   // happened, the choice, each option and what picking it does, the
   // recommendation, what happens if nobody answers, and how it is answered.
-  // `voice`: whether this talk can record an answer (the lead's); core's cannot
-  const cardOf = (d, voice = true) => {
+  // `voice`: true when this talk can record an answer by voice (voiceOf),
+  // else the line that says where he answers instead
+  const cardOf = (d, voice) => {
     const options = optionsOf(d);
     const rec = options.find((o) => o.recommended) || null;
     const happened = String(d.happened || d.context || '');
-    const bar = voice ? voiceBar(d) : NO_ANSWER_LINE;
+    const bar = voice === true ? voiceBar(d) : voice;
     const asker = String(d.asker || 'an agent');
     const prs = (Array.isArray(d.prs) ? d.prs : []).map((p) => String((p && p.ref) || '')).filter(Boolean);
     const read = [
@@ -637,16 +688,14 @@ export const createTalk = ({ run, CEL, CEL_ROOT, STATE_DIR, workspaces, openPrs,
         const rows = await openPrs(s.ws);
         if (!rows) return { error: `Couldn't read ${s.product}'s pull requests just now.` };
         const repos = new Set(s.repos);
-        return { product: s.product, prs: rows.filter((r) => repos.has(r.repo)).map((r) => ({ repo: r.repo, number: r.number, title: r.title, url: r.url, review: r.reviewDecision || 'none', draft: !!r.isDraft })) };
+        return { product: s.product, prs: rows.filter((r) => repos.has(r.repo)).map((r) => ({ repo: r.repo, number: r.number, title: r.title, url: r.url, review: r.reviewDecision || 'none', ci: checksOf(r.statusCheckRollup), draft: !!r.isDraft })) };
       }
-      case 'draft_item':
-        return keepDraft(s, a, 'Kept as a draft for the lead. Nothing was added to the backlog; the lead decides after the talk.', 'A draft needs a title and why it matters.');
       case 'list_decisions': {
         const cards = await cardsOf(s);
         if (!cards) return { error: "Couldn't read the decisions just now." };
         return {
           product: s.product,
-          decisions: cards.map(cardOf).map((c) => ({ id: c.id, title: c.title, kind: c.kind, urgent: c.urgent, decide_first: c.decide_first, by_voice: c.by_voice })),
+          decisions: cards.map((d) => cardOf(d, voiceOf(s))).map((c) => ({ id: c.id, title: c.title, kind: c.kind, urgent: c.urgent, decide_first: c.decide_first, by_voice: c.by_voice })),
           note: cards.length ? 'Read one whole with read_decision before you talk about it.' : `Nothing about ${s.product} waits on him.`,
         };
       }
@@ -657,7 +706,7 @@ export const createTalk = ({ run, CEL, CEL_ROOT, STATE_DIR, workspaces, openPrs,
         if (!cards) return { error: "Couldn't read the decisions just now." };
         const d = cards.find((x) => String(x.id) === id);
         if (!d) return { error: `${s.product} has no open decision ${id}; list_decisions gives the open ones.` };
-        return { product: s.product, ...cardOf(d) };
+        return { product: s.product, ...cardOf(d, voiceOf(s)) };
       }
       case 'propose_answer': {
         if (s.who !== 'owner') return { error: TEST_LINE };
@@ -856,7 +905,7 @@ export const createTalk = ({ run, CEL, CEL_ROOT, STATE_DIR, workspaces, openPrs,
         if (name === 'list_decisions') {
           const mine = named(a.product) ? cards.filter((c) => c.product === String(a.product)) : cards;
           return {
-            decisions: mine.map((c) => { const v = cardOf(c.d, false); return { id: v.id, workspace: c.workspace, product: c.product, title: v.title, kind: v.kind, urgent: v.urgent, decide_first: v.decide_first }; }),
+            decisions: mine.map((c) => { const v = cardOf(c.d, voiceOf(talk)); return { id: v.id, workspace: c.workspace, product: c.product, title: v.title, kind: v.kind, urgent: v.urgent, decide_first: v.decide_first }; }),
             note: mine.length ? 'Read one whole with read_decision before you talk about it.' : 'Nothing there waits on him.',
           };
         }
@@ -864,7 +913,7 @@ export const createTalk = ({ run, CEL, CEL_ROOT, STATE_DIR, workspaces, openPrs,
         if (!DECISION.test(id)) return { error: 'A decision id is the long number list_decisions gives.' };
         const c = cards.find((x) => String(x.d.id) === id);
         if (!c) return { error: `There is no open decision ${id}; list_decisions gives the open ones.` };
-        return { workspace: c.workspace, product: c.product, ...cardOf(c.d, false) };
+        return { workspace: c.workspace, product: c.product, ...cardOf(c.d, voiceOf(talk)) };
       }
       case 'in_flight': {
         if (named(a.product)) return undefined;
@@ -883,8 +932,6 @@ export const createTalk = ({ run, CEL, CEL_ROOT, STATE_DIR, workspaces, openPrs,
         ].join('\n');
         return { products: out, read: read || 'No workspace here builds a product yet.' };
       }
-      case 'draft_request':
-        return keepDraft(talk, a, 'Kept as a request for core. Nothing was done; core decides what to do with it after the talk.', 'A request needs a title and what he wants.');
       default:
         return undefined;
     }
@@ -892,9 +939,10 @@ export const createTalk = ({ run, CEL, CEL_ROOT, STATE_DIR, workspaces, openPrs,
 
   // ONE TOOL CALL, answered for the agent the talk is with and no other: a
   // tool that agent's voice was not given does not exist for this talk, so
-  // core's reach is never open to a lead's talk, whatever the call names. A
-  // lead's talk reads its own product only; a talk with core reads the
-  // product the call names, found in its workspace's own file.
+  // core's reach is never open to a lead's or an orchestrator's talk, nor a
+  // lead's writes to anyone else's, whatever the call names. A lead's or an
+  // orchestrator's talk reads its own product only; a talk with core reads
+  // the product the call names, found in its workspace's own file.
   const tool = async (talk, name, args, heard = { lines: [], count: 0 }) => {
     const a = args && typeof args === 'object' && !Array.isArray(args) ? args : {};
     const r = RECIPIENTS[toOf(talk)];
@@ -906,8 +954,9 @@ export const createTalk = ({ run, CEL, CEL_ROOT, STATE_DIR, workspaces, openPrs,
       if (a.product !== undefined && a.product !== null && String(a.product) !== talk.product) {
         return { error: `This talk is about ${talk.product}; ${String(a.product).slice(0, 80)} is not open to it. Start a talk for that product from its own Talk screen.` };
       }
-      return productTool(talk, name, a, heard);
     }
+    if (name === r.draft.tool) return keepDraft(talk, a, r.draft.note, r.draft.missing);
+    if (!r.box) return productTool(talk, name, a, heard);
     const wide = await boxTool(talk, name, a);
     if (wide !== undefined) return wide;
     const scope = await scopeOf(talk, a);
@@ -1101,7 +1150,7 @@ export const createTalk = ({ run, CEL, CEL_ROOT, STATE_DIR, workspaces, openPrs,
       // who the talk is with: one of this product's choices, by the server's
       // own table (RECIPIENTS) - a string, and one of its own keys
       const to = b.to === undefined || b.to === null ? 'lead' : b.to;
-      if (typeof to !== 'string' || !Object.hasOwn(RECIPIENTS, to)) { refuse(res, 400, `A talk is with a product's lead or with core; ${String(JSON.stringify(to)).slice(0, 60)} is neither.`); return true; }
+      if (typeof to !== 'string' || !Object.hasOwn(RECIPIENTS, to)) { refuse(res, 400, `A talk is with a product's lead, its orchestrator or core; ${String(JSON.stringify(to)).slice(0, 60)} is none of them.`); return true; }
       const r = RECIPIENTS[to];
       if (!r.open(found.p)) { refuse(res, 409, r.closed(found.p)); return true; }
       if (!p.configured()) { refuse(res, 503, p.missingLine); return true; }
