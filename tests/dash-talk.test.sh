@@ -1364,3 +1364,31 @@ Drafts (1): 1. Magic link $flat (why: Passwords get lost, $flat)
 Sent to widget-lead. No reply yet."
   _tk_down
 }
+
+# A talk record from before the server kept who started a talk has no `who`
+# at all. Nothing says it was the owner's own, so it is never recalled -
+# though it has ended, was handed over and sent, and its transcript's lines
+# read `Owner:`, as every talk's did then, a test's included.
+test_talk_recap_leaves_out_a_record_that_does_not_say_who_started_it() {
+  _tk_boot
+  local old f r
+  old="$(_tk_past "$TK_OWNER" "Foregone words from before." draft_item "Foregone draft" "foregone why")"
+  f="$T/state/talk/sessions/$old.json"
+  # the record as it was kept then: these keys and no others
+  jq -c '{at, drafts, ended, expires, file, id, minutes, product, provider, repos, sent, usd, ws}' "$f" > "$f.new" && mv "$f.new" "$f"
+  assert_eq "$(jq -c '[has("who"), (.sent != null), (.drafts | length)]' "$f")" "[false,true,1]"
+  assert_contains "$(cat "$(jq -r .file "$f")")" "Owner: Foregone words from before."
+  # alone, it is no earlier talk
+  _tk_grant >/dev/null
+  assert_eq "$(_tk_recap)" "EARLIER TALKS ABOUT widget: there are none on record yet. Asked what you talked about before, say there has been no earlier talk about widget."
+  # beside an ordinary talk of the owner's, only that one is recalled
+  _tk_past "$TK_OWNER" "Widget words of his own." draft_item "His own draft" "his own why" >/dev/null
+  _tk_grant >/dev/null
+  r="$(_tk_recap)"
+  assert_eq "$(grep -c ', with .*:$' <<<"$r")" "1"
+  assert_contains "$r" "The owner said: Widget words of his own."
+  assert_contains "$r" "Drafts (1): 1. His own draft (why: his own why)"
+  _tk_absent "$(_tk_prompt)" "oregone"
+  _tk_absent "$(_tk_prompt)" "$old"
+  _tk_down
+}
