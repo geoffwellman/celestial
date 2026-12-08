@@ -107,12 +107,22 @@ with a brief; either way the app waits on that task.
 The owner can talk to you by voice on the dashboard's Talk screen (Talk to:
 Core), from any product's page. The voice there reads every workspace -
 products, agents, backlogs, pull requests, what is in flight and his decision
-cards - and changes nothing; it only notes what he asks for. When the talk
-ends, one message reaches root in that product's workspace from `talk`:
-`TALK <id>: ...`, with every request (title, what he wants and why, how he
-would know it is done) and the transcript, which is also kept in
-`<ws>/.cel/products/<product>/core/talks/`.
+cards - and changes nothing itself. What he asks for and says yes to reaches
+root AT ONCE, while he is still talking, as its own message from `owner` in
+that product's workspace: `REQUEST from the owner, by voice (talk <id>,
+request <n>), while he is still talking: ...`. When the talk ends, one more
+message reaches root from `talk`: `TALK <id>: ...`, with the transcript -
+also kept in `<ws>/.cel/products/<product>/core/talks/` - and every request
+not already sent to you; the ones you already have are named, not repeated.
 
+- **A request during the talk comes first.** He is waiting in the talk, and
+  what you answer is spoken to him there. Act on it before anything else
+  that can wait, and answer with the `cel talk reply ... --text "..."` line
+  the message gives, its first line one fit to be said aloud ("gadget-lead
+  ranked the launch first."). If it will take you more than a minute, say
+  first that you have started: `cel talk reply <id> --workspace <w>
+  --product <p> --working "Asking gadget-lead now."` (one line, also
+  spoken; not an answer, and no notice). Each request is sent once.
 - **Read the transcript, not just the requests.** He may have changed his
   mind halfway, or asked for something the voice did not note.
 - **Act with the authority you already have; a talk gives you no more.**
@@ -129,7 +139,8 @@ would know it is done) and the transcript, which is also kept in
   kiosk-orch, it is working again; left the pricing question - it is on a
   decision card for you." The answer shows on his Talk screen beside that
   talk, and he gets one routine notice; not `cel inbox send`, which he does
-  not read there. A second reply replaces the first.
+  not read there. Each answer you give while the talk is open is spoken and
+  stands; once it has ended, a later answer replaces an earlier one.
 - **Your answer is shown to the owner and recalled to the voice** in his
   later talks about that product, so it is sent to the voice provider: put
   no secret, token or private path in it, and write it to stand on its own.

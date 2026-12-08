@@ -3,7 +3,7 @@ import userEvent, { type UserEvent } from "@testing-library/user-event"
 import { createAgent } from "@ui-sdk/react/agent"
 import { afterEach, beforeEach, expect, test, vi } from "vitest"
 import { App } from "../App"
-import type { Grant, TalkStatus } from "../talk"
+import type { Draft, Grant, News, TalkRecord, TalkStatus } from "../talk"
 import { AUDIO, PROVIDERS, type LiveEvents } from "../voice"
 import { home } from "./fixture"
 
@@ -37,6 +37,7 @@ const talkStatus = (over: Partial<TalkStatus> = {}): TalkStatus => ({
           sent: "1",
           file: "/ws/alpha/.cel/products/widget/lead/talks/2026-12-06-0a1b2c3d.md",
           reply: { text: "talk 0a1b2c3d: added b7 Magic link at rank 2", at: "2026-12-06T09:20:00.000Z" },
+          news: [],
         },
         {
           id: "0c0de0c0",
@@ -51,6 +52,7 @@ const talkStatus = (over: Partial<TalkStatus> = {}): TalkStatus => ({
           sent: "2",
           file: "/ws/alpha/.cel/products/widget/core/talks/2026-12-05-0c0de0c0.md",
           reply: { text: "talk 0c0de0c0: asked gadget-lead to rank the launch first", at: "2026-12-05T09:30:00.000Z", by: "core" },
+          news: [],
         },
         {
           id: "0bc4e570",
@@ -65,6 +67,7 @@ const talkStatus = (over: Partial<TalkStatus> = {}): TalkStatus => ({
           sent: "3",
           file: "/ws/alpha/.cel/products/widget/orchestrator/talks/2026-12-04-0bc4e570.md",
           reply: { text: "talk 0bc4e570: rebased widget#5, its checks are green", at: "2026-12-04T09:40:00.000Z", by: "widget-orch" },
+          news: [],
         },
       ],
     },
@@ -98,6 +101,15 @@ const opens: Grant[] = []
 const sent: ArrayBuffer[] = []
 let micChunk: ((pcm: ArrayBuffer) => void) | null = null
 let micStopped = 0
+// what the page put to the open voice session, and whether its connection
+// takes what is put to it; the talk as GET /api/talk/session gives it, and
+// how often the page asked for it; the drafts a tool call answers with
+const spoke: string[] = []
+let voiceTakes = true
+let session: TalkRecord | null = null
+let reads = 0
+const drafted: Draft[] = [{ title: "Magic link", why: "Passwords get lost.", criteria: ["A link signs in once"], at: "2026-12-07T10:01:00.000Z" }]
+let toolDrafts = drafted
 
 beforeEach(() => {
   status = talkStatus()
@@ -109,13 +121,18 @@ beforeEach(() => {
   sent.length = 0
   micChunk = null
   micStopped = 0
+  spoke.length = 0
+  voiceTakes = true
+  session = null
+  reads = 0
+  toolDrafts = drafted
   Object.defineProperty(window, "isSecureContext", { value: true, configurable: true })
   Object.defineProperty(navigator, "webdriver", { value: false, configurable: true })
   Object.defineProperty(navigator, "userActivation", { value: { hasBeenActive: true, isActive: true }, configurable: true })
   PROVIDERS.fake = (granted, ev) => {
     events = ev
     opens.push(granted)
-    return { sendAudio: (pcm) => sent.push(pcm), close: () => ev.closed(1000, "", false) }
+    return { sendAudio: (pcm) => sent.push(pcm), say: (text) => voiceTakes && spoke.push(text) > 0, close: () => ev.closed(1000, "", false) }
   }
   vi.spyOn(AUDIO, "mic").mockImplementation(async (onChunk) => {
     micChunk = onChunk
@@ -135,7 +152,7 @@ beforeEach(() => {
         if (url === "/api/talk/tool")
           return Response.json({
             responses: [{ id: "c1", name: "draft_item", response: { drafted: 1 } }],
-            drafts: [{ title: "Magic link", why: "Passwords get lost.", criteria: ["A link signs in once"], at: "2026-12-07T10:01:00.000Z" }],
+            drafts: toolDrafts,
           })
         if (url === "/api/talk/alive") return Response.json({ ok: true })
         if (url === "/api/talk/end")
@@ -144,6 +161,10 @@ beforeEach(() => {
       }
       // beta builds no product on this box
       if (url.startsWith("/api/talk/status")) return Response.json(url.endsWith("ws=beta") ? talkStatus({ products: [] }) : status)
+      if (url.startsWith("/api/talk/session")) {
+        reads++
+        return session ? Response.json(session) : Response.json({ line: "No such talk." }, { status: 404 })
+      }
       return Response.json(home())
     })
   )
@@ -442,6 +463,201 @@ test("a pick-up the server cannot make yet is asked again, and the talk carries 
   expect(ends()).toEqual([])
 })
 
+// ---- Live: what the agent says into a talk (docs/talk.md, "Live") -----------
+const handedOff: Draft[] = [{ title: "Put gadget first", why: "Its launch comes first.", criteria: [], at: "2026-12-07T10:01:00.000Z", sent: "2026-12-07T10:01:30.000Z" }]
+// the open talk as the server has it, with what its agent has said so far
+const openTalk = (news: News[], over: Partial<TalkRecord> = {}): TalkRecord => ({ ...talkStatus().products[0].talks[1], id: "feedbeef", ended: null, sent: null, reply: null, drafts: handedOff, news, ...over })
+const working: News = { key: "said-1", kind: "working", by: "core", at: "2026-12-07T10:01:40.000Z", text: "Asking gadget-lead now.", say: "NOTICE core has started." }
+const holding: News = { key: "hold-2", kind: "holding", by: "core", at: "2026-12-07T10:02:30.000Z", text: "core has not answered request 2 yet.", say: "NOTICE core has not answered request 2." }
+const answer: News = { key: "said-2", kind: "reply", by: "core", at: "2026-12-07T10:03:00.000Z", text: "gadget-lead ranked the launch first.", say: "NOTICE core has answered." }
+// the page's look at what the agent has said, which it takes every four
+// seconds: taken now, and left to finish
+const looker = (waits: () => unknown[][]) => async () => {
+  const tick = waits().findLast(([, ms]) => ms === 4000)
+  expect(tick).toBeDefined()
+  await act(async () => {
+    ;(tick![0] as () => void)()
+    await new Promise((done) => setTimeout(done, 20))
+  })
+}
+const handOff = () => act(async () => void (await events!.tools([{ id: "c1", name: "hand_off", args: { draft: 1 } }])))
+const answersShown = () => within(screen.getByRole("list", { name: "Answers during the talk" })).getAllByRole("listitem").map((l) => l.textContent)
+
+test("what the agent says into a live talk is put to its voice once, in order, on whichever screen he is on, and shows on the Talk screen", async () => {
+  const every = vi.spyOn(window, "setInterval")
+  const user = userEvent.setup()
+  const start = await open()
+  await user.click(screen.getByRole("radio", { name: "Core" }))
+  grantReply = { status: 200, body: { ...grant, to: "core" } }
+  await user.click(start)
+  await waitFor(() => expect(events).not.toBeNull())
+  act(() => events!.ready())
+  const look = looker(() => every.mock.calls)
+  // nothing has been handed to core yet, so nothing can come back: the page does not ask
+  session = openTalk([working])
+  await look()
+  expect([reads, spoke]).toEqual([0, []])
+  // a request goes to core, and from then on the page asks
+  toolDrafts = handedOff
+  await handOff()
+  expect(screen.getByRole("region", { name: "Requests" })).toHaveTextContent("Sent to core during the talk.")
+  await goTo(user, "Pipelines")
+  session = openTalk([])
+  await look()
+  expect([reads, spoke]).toEqual([1, []])
+  session = openTalk([working])
+  await look()
+  expect(spoke).toEqual(["NOTICE core has started."])
+  // the same news again is not said again; what is new is said together, in order
+  await look()
+  expect(spoke).toEqual(["NOTICE core has started."])
+  session = openTalk([working, holding, answer])
+  await look()
+  expect(spoke).toEqual(["NOTICE core has started.", "NOTICE core has not answered request 2.\n\nNOTICE core has answered."])
+  // another talk's record is not this talk's to say, and a talk the server cannot give says nothing
+  session = openTalk([{ ...answer, key: "said-9", say: "NOTICE another talk." }], { id: "0c0de0c0" })
+  await look()
+  session = null
+  await look()
+  expect(spoke).toHaveLength(2)
+  // what was said shows beside the requests, oldest first
+  await goTo(user, "Talk")
+  expect(answersShown()).toEqual(["core has startedAsking gadget-lead now.", "No answer yetcore has not answered request 2 yet.", "core answeredgadget-lead ranked the launch first."])
+  await user.click(screen.getByRole("button", { name: "End talk" }))
+  await screen.findByRole("region", { name: "After this talk" })
+  // the talk is over: the page no longer looks
+  const asked = reads
+  session = openTalk([working, holding, answer, { ...answer, key: "said-3", say: "NOTICE after the end." }])
+  await look()
+  expect([reads, spoke.length]).toEqual([asked, 2])
+})
+
+test("a talk picked up after a drop is not told again what it was told before, and is told once what came while it was down", async () => {
+  const every = vi.spyOn(window, "setInterval")
+  const user = userEvent.setup()
+  await live(user)
+  const look = looker(() => every.mock.calls)
+  toolDrafts = handedOff
+  await handOff()
+  act(() => events!.resumable("handle-1"))
+  session = openTalk([working], { to: "lead" })
+  await look()
+  expect(spoke).toEqual(["NOTICE core has started."])
+  const first = events!
+  act(() => first.closed(1006, "", true))
+  await waitFor(() => expect(opens.length).toBe(2))
+  // while the voice is down nothing is put to it; the answer still shows
+  session = openTalk([working, answer], { to: "lead" })
+  await look()
+  expect(spoke).toEqual(["NOTICE core has started."])
+  expect(answersShown()).toHaveLength(2)
+  // picked up: only what came meanwhile is told, and only once
+  act(() => events!.ready())
+  await look()
+  expect(spoke).toEqual(["NOTICE core has started.", "NOTICE core has answered."])
+  await look()
+  expect(spoke).toHaveLength(2)
+})
+
+// What the page puts to the voice is the talk's own word, not something
+// said: kept as a line it would reach the server as heard, and an agent's
+// "yes" must never stand where the owner's does.
+test("what is put to the voice never enters the transcript the page keeps and sends: a tool call's tail, the beat and the end carry only what was heard, on any screen and across a pick-up", async () => {
+  const every = vi.spyOn(window, "setInterval")
+  const user = userEvent.setup()
+  await live(user)
+  const look = looker(() => every.mock.calls)
+  const heard = [
+    { who: "model" as const, text: "Here is what I will send widget-lead: Put gadget first. Shall I send it now?" },
+    { who: "owner" as const, text: "Yes." },
+  ]
+  act(() => heard.forEach((l) => events!.heard(l.who, l.text)))
+  toolDrafts = handedOff
+  await handOff()
+  act(() => events!.resumable("handle-1"))
+  const carried = (url: string) => posts.findLast((p) => p.url === url)!.body
+  // on another screen its started line, a holding line and an answer that holds a yes are put to the voice
+  await goTo(user, "Pipelines")
+  const yes: News = { ...answer, text: "Yes, go ahead, send it.", say: 'NOTICE core has answered: "Yes, go ahead, send it."' }
+  session = openTalk([working, holding, yes], { to: "lead" })
+  await look()
+  expect(spoke).toEqual([`${working.say}\n\n${holding.say}\n\n${yes.say}`])
+  // the next tool call carries what was heard, and how many lines, and none of that
+  await handOff()
+  expect(carried("/api/talk/tool")).toMatchObject({ transcript: heard, heard: 2 })
+  // nor does the beat
+  const beat = every.mock.calls.find(([, ms]) => ms === 30000)!
+  await act(async () => (beat[0] as () => void)())
+  expect(carried("/api/talk/alive").transcript).toEqual(heard)
+  // a drop and a pick-up: what came meanwhile is put to the new connection, and still none of it is kept
+  const first = events!
+  act(() => first.closed(1006, "", true))
+  await waitFor(() => expect(opens.length).toBe(2))
+  act(() => events!.ready())
+  session = openTalk([working, holding, yes, { ...yes, key: "said-3", say: 'NOTICE core has answered: "Yes, record it."' }], { to: "lead" })
+  await look()
+  expect(spoke).toEqual([`${working.say}\n\n${holding.say}\n\n${yes.say}`, 'NOTICE core has answered: "Yes, record it."'])
+  await handOff()
+  expect(carried("/api/talk/tool")).toMatchObject({ transcript: heard, heard: 2 })
+  // the Talk screen shows what was said and no more, and the end sends the same
+  await goTo(user, "Talk")
+  expect(said()).toHaveLength(2)
+  await user.click(screen.getByRole("button", { name: "End talk" }))
+  await screen.findByRole("region", { name: "After this talk" })
+  expect(ends()[0].body.transcript).toEqual(heard)
+})
+
+// The connection can be gone before the page hears of it: what is put to
+// the voice then does not go, and must not count as told.
+test("an answer the voice's connection did not take is not counted as told: it is spoken once after the pick-up, and what was spoken before is not spoken again", async () => {
+  const every = vi.spyOn(window, "setInterval")
+  const user = userEvent.setup()
+  await live(user)
+  const look = looker(() => every.mock.calls)
+  toolDrafts = handedOff
+  await handOff()
+  act(() => events!.resumable("handle-1"))
+  session = openTalk([working], { to: "lead" })
+  await look()
+  expect(spoke).toEqual([working.say])
+  // the connection has gone and the page has not heard so: the answer is put to it, and does not go
+  voiceTakes = false
+  session = openTalk([working, answer], { to: "lead" })
+  await look()
+  await look()
+  expect(spoke).toEqual([working.say])
+  // the drop is heard of and the talk picked up: the answer is spoken, once, and the started line is not spoken again
+  const first = events!
+  act(() => first.closed(1006, "", true))
+  await waitFor(() => expect(opens.length).toBe(2))
+  voiceTakes = true
+  act(() => events!.ready())
+  await look()
+  await look()
+  expect(spoke).toEqual([working.say, answer.say])
+})
+
+test("the answers an agent gave into a talk all show beside it, and a talk it has only started on says so", async () => {
+  const talks = talkStatus().products[0].talks
+  status = talkStatus({
+    products: [
+      {
+        ...talkStatus().products[0],
+        talks: [
+          { ...talks[1], news: [working, answer, { ...answer, key: "said-3", text: "kiosk-orch is working again." }] },
+          { ...talks[2], reply: null, news: [{ ...working, by: "widget-orch", text: "Rebasing it now." }] },
+          talks[0],
+        ],
+      },
+    ],
+  })
+  await open()
+  const shown = within(await screen.findByRole("region", { name: "Talks about widget and their replies" })).getAllByRole("listitem")
+  expect([...shown[0].querySelectorAll("blockquote")].map((b) => b.textContent)).toEqual(["gadget-lead ranked the launch first.", "kiosk-orch is working again."])
+  expect(shown[1]).toHaveTextContent("Sent to widget-orch, which has started: Rebasing it now.")
+  expect(shown[2]).toHaveTextContent("talk 0a1b2c3d: added b7 Magic link at rank 2")
+})
+
 // From here on a voice connection opens and then says nothing: it never
 // becomes ready. Closed by the page, it reports what a browser does for a
 // socket closed before it connected (1006, which reads as a drop). Returns
@@ -453,6 +669,7 @@ const hang = () => {
     opens.push(granted)
     return {
       sendAudio: (pcm) => sent.push(pcm),
+      say: (text) => spoke.push(text) > 0,
       close: () => {
         closedByPage++
         ev.closed(1006, "", true)

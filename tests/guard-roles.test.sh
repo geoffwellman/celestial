@@ -201,6 +201,7 @@ test_solo_may_build_and_ship() {
   assert_eq "$(guard_classify solo 'cel agent start reviewer --repo widget --pr 12')" allow
   assert_eq "$(guard_classify solo 'cel mode bundle solo')" allow
   assert_eq "$(guard_classify solo 'cel talk reply 0a1b2c3d --file answer.md')" allow
+  assert_eq "$(guard_classify solo 'cel talk reply 0a1b2c3d --working "Rebasing it now."')" allow
   assert_eq "$(guard_classify_path solo /ws/repos/widget/src/x.ts)" allow
 }
 test_solo_may_not_start_agents() {
@@ -705,6 +706,7 @@ test_core_may_read_coordinate_and_switch_mode() {
            'cel agent stop reviewer widget#3' 'cel agent stop reviewer widget#3 --dry-run' \
            'cel sessions retire-reviewer widget#3' 'cel --workspace w agent stop reviewer widget#3' \
            'cel talk reply 0a1b2c3d --workspace w --product games --file answer.md' \
+           'cel talk reply 0a1b2c3d --workspace w --product games --working "Asking games-lead now."' \
            'gh pr view 3' 'gh pr diff 3' 'git -C repos/x log --oneline' 'herdr agent focus w1:p1'; do
     assert_eq "$(guard_classify core "$c")" allow
   done

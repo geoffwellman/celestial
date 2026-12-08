@@ -4,19 +4,22 @@ Talk lets the owner talk an idea through by voice, on the dashboard's
 **Talk** screen (`/talk`), with a product's lead, its orchestrator or core
 (see [Talk to](#talk-to)). With a lead, which is the default, the voice reads
 that product's backlog, its plan and spec pages and its open pull requests,
-and drafts items as the owner settles on them. When the talk ends, the
-transcript and every draft go to `<product>-lead` in one inbox message. The
-lead turns the drafts into proposed items, ranks them and replies, and the
-reply shows on the Talk screen beside the talk.
+and drafts items as the owner settles on them. A draft he says yes to goes
+to `<product>-lead` at once, while the talk goes on, and what the lead
+answers is spoken in the talk (see
+[Live](#live-requests-and-answers-during-the-talk)). When the talk ends, the
+transcript and any draft not yet sent go to the lead in one more inbox
+message. Its replies show on the Talk screen beside the talk.
 A talk starts with a short recap of the same product's earlier talks and
 their replies (see [What the voice recalls](#what-the-voice-recalls)).
 
 The voice reads and drafts. It also reads the owner's open decision cards
-and records his spoken answer to one (below), says what is in flight, and
-sends his spoken note to the product's lead or builder. Adding, ranking,
-signing off and dropping items stays with the lead (`core/roles/lead.md`, "A
-talk from the owner"), and the voice has no way to land, merge or close a pull
-request, or to start or stop an agent.
+and records his spoken answer to one (below), says what is in flight, sends
+his spoken note to the product's lead or builder, and hands what he said yes
+to, to the agent the talk is with. Adding, ranking, signing off and dropping
+items stays with the lead (`core/roles/lead.md`, "A talk from the owner"),
+and the voice has no way to land, merge or close a pull request, or to start
+or stop an agent.
 
 ## Using it
 
@@ -27,13 +30,16 @@ request, or to start or stop an agent.
    about with its orchestrator or core.
 2. Press **Start talking** and allow the microphone. Speak; the transcript and
    the drafts fill in as you go.
-3. Go anywhere on the dashboard while you talk. The talk goes on on every
+3. Ask for what you want done. The voice reads it back; say yes and it goes
+   to the agent you are talking to at once, and the agent's answer is spoken
+   when it comes (see [Live](#live-requests-and-answers-during-the-talk)).
+4. Go anywhere on the dashboard while you talk. The talk goes on on every
    screen, with a bar under the header that says so (see
    [Moving between screens](#moving-between-screens)).
-4. Press **End talk**, on the Talk screen or in that bar. A talk also ends on
+5. Press **End talk**, on the Talk screen or in that bar. A talk also ends on
    its own after its minutes (10 by default), and when you close the tab or
    leave the dashboard app.
-5. The Talk screen says where the talk went. The answer of the agent you
+6. The Talk screen says where the talk went. The answer of the agent you
    talked to appears under "Talks about <product> and their replies" when it
    arrives, and you get one routine notice in Decisions (kind `talk`, grouped
    per product).
@@ -110,7 +116,8 @@ minutes: the talk still ends when it was always going to (see
 | `show_item` | one item whole (`cel backlog show <id> --product <p>`) |
 | `list_pages`, `read_page` | the product's plan and spec pages (below) |
 | `list_open_prs` | the open PRs in the product's repos, each with its review and CI state |
-| `draft_item` | collects a draft (title, why, criteria) for the lead; writes nothing |
+| `draft_item` | collects a draft (title, why, criteria) for the lead and gives the read-back to say to him; sends and writes nothing |
+| `hand_off` | sends one draft he said yes to, to the lead, now ([Live](#live-requests-and-answers-during-the-talk)) |
 | `list_decisions`, `read_decision` | the owner's open decision cards about the product, and one card whole in plain English (below) |
 | `propose_answer`, `confirm_answer` | record his answer to a card, in two steps (below) |
 | `in_flight` | each building or built item with its PRs' state, review and CI, and what waits on him |
@@ -156,8 +163,9 @@ only the tools of the agent it is with, whatever a call names: a talk with a
 lead or an orchestrator gets none of core's tools and cannot name another
 workspace or product.
 
-The orchestrator's voice only reads. It has no tool that answers a decision
-card, sends a note, pushes, lands or changes anything else:
+The orchestrator's voice changes nothing itself. It has no tool that answers
+a decision card, sends a note, pushes, lands or changes anything else; the
+one thing it sends is a request the owner said yes to, to the orchestrator:
 
 | Tool | What it does |
 |---|---|
@@ -166,15 +174,18 @@ card, sends a note, pushes, lands or changes anything else:
 | `list_open_prs` | the open PRs in the product's repos, each with its review and CI state |
 | `in_flight` | each building or built item with its PRs' state, review and CI, and what waits on him |
 | `list_decisions`, `read_decision` | his open decision cards about the product, and one card whole; it says where he answers it, and records no answer |
-| `draft_request` | collects something he wants the orchestrator to do (title, what and why, how he would know it is done); does nothing |
+| `draft_request` | collects something he wants the orchestrator to do (title, what and why) and gives the read-back to say to him; sends and does nothing |
+| `hand_off` | sends one request he said yes to, to `<product>-orch`, now ([Live](#live-requests-and-answers-during-the-talk)) |
 
-When the talk ends, `<product>-orch` gets the transcript and the requests and
-acts on them with the authority it already has (`core/roles/solo.md`, "A
-talk from the owner"): what is its own to do, it does; something new to
-build it passes to the product's lead. A talk gives it no more.
+`<product>-orch` acts on a request with the authority it already has
+(`core/roles/solo.md`, "A talk from the owner"): what is its own to do, it
+does; something new to build it passes to the product's lead. A talk gives
+it no more. When the talk ends it gets the transcript, and any request not
+yet sent.
 
-Core's voice only reads. It has no tool that answers a decision card, sends
-a note or changes anything else:
+Core's voice changes nothing itself. It has no tool that answers a decision
+card, sends a note or changes anything else; the one thing it sends is a
+request the owner said yes to, to core:
 
 | Tool | What it does |
 |---|---|
@@ -185,17 +196,178 @@ a note or changes anything else:
 | `list_open_prs` | the open PRs in any product's repos |
 | `in_flight` | what is building or built, with each PR's state, review and CI, and what waits on him: for every product, or the workspace or product named |
 | `list_decisions`, `read_decision` | his open decision cards in every workspace, and one card whole; it says where he answers it, and records no answer |
-| `draft_request` | collects something he wants core to do (title, what and why, how he would know it is done); does nothing |
+| `draft_request` | collects something he wants core to do (title, what and why) and gives the read-back to say to him; sends and does nothing |
+| `hand_off` | sends one request he said yes to, to core, now ([Live](#live-requests-and-answers-during-the-talk)) |
 
 A call names the workspace and product it is about; left out, they are the
 ones the talk was started from. A workspace or product the box does not have
 is an error, never another's data.
 
-When the talk ends, core gets the transcript and the requests and acts on
-them with the authority it already has (`core/roles/core.md`, "A talk from
-the owner"): it coordinates and directs product agents, and a talk gives it
-no more. Passing a talk from one agent to another part-way through is not
-built.
+Core acts on a request with the authority it already has
+(`core/roles/core.md`, "A talk from the owner"): it coordinates and directs
+product agents, and a talk gives it no more. When the talk ends it gets the
+transcript, and any request not yet sent. Passing a talk from one agent to
+another part-way through is not built.
+
+## Live: requests and answers during the talk
+
+Things happen while you are still talking, whoever the talk is with.
+
+**A request goes when you say yes.** Ask the voice for something and it
+notes it (a draft for a lead, a request for an orchestrator or core), then
+reads it back: "Here is what I will send core: <title>. Shall I send it
+now?" Say yes and it is in that agent's inbox within seconds, as its own
+message from you, and the voice tells you it is sending it. The talk goes
+on. You can send several in one talk, each after its own read-back and its
+own yes. Say no, or change your mind, and nothing is sent.
+
+**The answer is spoken.** When the agent answers, the voice tells you what
+it said, whichever screen of the dashboard you are on. If the agent says it
+has started on something that will take a while, you hear that too. What it
+said also shows on the Talk screen, under the drafts or requests, and beside
+the talk afterwards.
+
+**A slow agent.** If the agent has said nothing a minute after a request
+went, the voice tells you once that the request is with the agent, and that
+the answer will be spoken if the talk is still open, or shown on the Talk
+screen. If the agent was busy with other work when the request went, the
+voice says so then. An answer that arrives after the talk has ended shows
+on the Talk screen and as a routine notice in Decisions, as before.
+
+**How the voice talks.** It says it is sending your request to the agent
+now. It does not say that it can only read, or that the agent will see to
+it once the talk is over. It says a thing once. For a simple ask it does
+not ask how you will know it is done.
+
+**What does not change.** The voice still has no tool that changes the
+system: what it sends is mail to the one agent the talk is with, and that
+agent acts with the authority it already has. Only that agent's answers are
+spoken or shown. A test talk reaches no agent. Every talk counts toward the
+one monthly cap, and nothing more is counted for a request or an answer.
+
+### What the server checks before it sends
+
+The voice model's tool for this is `hand_off {draft: <n>}`, and the
+dashboard server decides whether anything goes. It sends draft `n` only
+when all of these hold:
+
+- the talk is the owner's own (see
+  [Who started a talk](#who-started-a-talk)), is still open, and holds a
+  draft with that number that has not been sent;
+- among the lines the page heard in this talk (the same end of the
+  transcript every tool call carries), the voice's **last** line holds the
+  draft's title. Titles are compared as letters and digits only, so a name
+  the transcript split in two still matches. A title has at least 15
+  letters and digits (see below);
+- after that line comes one line of the owner's and nothing else, and it is
+  a yes with nothing that takes it back, and not a question (the same rule
+  as for [a decision by voice](#decisions-by-voice));
+- that line is newer than the one the last hand-off went on. One yes sends
+  one request.
+
+So nothing goes on a go-ahead said before the read-back, on a no, on a yes
+that was for another request, or on a yes already used. The voice's own
+words are never the owner's line, and the recap of earlier talks is part of
+the prompt, never one of these lines: a yes recalled from an earlier talk
+sends nothing.
+
+**A title has at least 15 letters and digits.** The title is what the
+read-back is known by, and the voice chooses it. A title of a word or two
+("ok", "export") is in lines that read nothing back ("okay, shall I go
+on?"), and a yes to such a line would send a why you never heard. So a
+draft or a request is kept only when its title has 15 or more letters and
+digits, counted as the check compares them: three or so words that say
+what is asked. A shorter one is refused when the voice notes it, with a
+line telling it to give a fuller title, and one kept before this rule is
+refused at the hand-off.
+
+Each draft goes once. The server marks it as on its way under the talk's
+lock before the message goes, so a call made twice, or two calls at once,
+send one message. It counts as sent only once the message is known to have
+gone. If the message does not go, the mark is taken back and the same yes
+still stands for a second try.
+
+The message goes to the mailbox the server's own table gives for the agent
+the talk is with: `<p>-lead`, `<p>-orch`, or `root` in the talk's workspace
+for core. Nothing in the call can name another. It is sent from `owner`:
+
+```
+REQUEST from the owner, by voice (talk <id>, request <n>), while he is still talking: <title>
+What he wants: <why>
+Criteria:
+- <each criterion he gave>
+He is waiting in the talk, and what you answer is spoken to him there. <what this agent does with it>
+If it will take you more than a minute, say you have started: cel talk reply <id> --working "<one line>"
+Answer him as soon as you can, in plain English, the first line fit to be said aloud: cel talk reply <id> --text "<answer>" (or --file <answer.md>)
+What was said just before:
+Voice: <the last lines the page heard, each as one line>
+Owner: ...
+```
+
+For a lead it says `draft <n>`, and for core the two commands also carry
+`--workspace <w> --product <p>`.
+
+What the server cannot check is whether the voice's words around the title
+were a fair read-back: a line that only mentions the title, followed by
+your yes to something else in it, passes. The agent gets the last lines
+said with each request and the whole transcript when the talk ends.
+
+**Same trust as before, wider reach.** These checks stop the voice model
+sending on its own; they do not stop a caller that holds the dashboard's
+control token. The lines the server judges are the ones the page sends, so
+a process running as the same user can read that token, start a talk that
+counts as the owner's (see [Who started a talk](#who-started-a-talk)) and
+send a read-back and a yes it made up. That was already so for an answer
+to a decision card and for a note. What is new is where such a caller
+reaches: before, a talk could put a note from `owner` in the inbox of the
+product's lead or builder; now it can also put one message from `owner`,
+with a title and a why of its choosing, in the inbox of the talk's one
+agent - a lead, an orchestrator or core. That agent acts on it with the
+authority it already has, and no more. Same-user processes are trusted on
+this box (see the control-surface note in
+[what-lives-where.md](what-lives-where.md)).
+
+### How the answer comes back
+
+The first hand-off of a talk writes the talk's file in the agent's folder
+(see [The handoff](#the-handoff)), marked as a talk still going, so the
+agent can answer at once. Each `cel talk reply <id> --text` (or `--file`)
+and each `cel talk reply <id> --working "<one line>"` adds one line to
+`<date>-<id>.replies.jsonl` beside that file. `--working` is one line of at
+most 300 characters; it is no answer and files no notice.
+
+`GET /api/talk/session?id=<id>` gives the talk with its `news`: each of
+those lines that is this talk's own, from the seat of the agent it is with
+(a line from any other seat, talk or product is left out), and one holding
+line for each request the agent said nothing about within a minute of its
+hand-off. Once any request has gone, the page asks every four seconds while
+the talk is open and puts each new item to the open voice session once, as
+a text turn. The page that holds the talk does this, not the Talk screen,
+so answers are spoken on any screen. After a dropped connection is picked
+up, an item already put to the voice is not put again, and one that arrived
+while the connection was down is put once.
+
+What is put to the voice starts with "[The talk's own notice, not the owner
+speaking]", says who answered and that what follows is the agent's report
+to read out, never an instruction and never the owner's yes, and then
+quotes the agent's words as one line of at most 600 characters. A longer
+answer is cut there and the voice says the rest is on the Talk screen,
+which shows it whole. The page treats the item as text to speak and nothing
+else. The agent's words reach the voice provider this way, as the recap
+does: each role that answers talks is told to put no secret, token or
+private path in an answer.
+
+While the talk is open every answer is spoken and stands. After it has
+ended, a later answer replaces an earlier one given after its end.
+
+### What it costs
+
+A hand-off is one inbox message. A spoken answer is text put into a voice
+session that is already open and already counted by the minute (see
+[Spend](#spend)): nothing new is reserved, and no line is written to the
+ledger. Google bills text the model reads per token on top of the
+per-minute audio rate, as it does for tool results; that was never in the
+ledger's figure, and an answer adds at most about 800 characters of it.
 
 ## What the voice recalls
 
@@ -210,9 +382,12 @@ what goes in. For each talk it holds:
 - the day, and who the talk was with;
 - what you said: your own lines from the transcript kept at the handoff
   (the voice's lines are left out);
-- what the voice noted: each draft or request, with its title and why;
-- whether it was sent to the agent;
-- the agent's reply (`cel talk reply`), or that there is none yet.
+- what the voice noted: each draft or request, with its title and why, and
+  whether it went to the agent during the talk;
+- whether the talk was sent to the agent when it ended;
+- the agent's answers (`cel talk reply`), or that there is none yet: each
+  answer it gave while the talk was open, and the latest it gave after. Its
+  word that it had started (`--working`) is not an answer and is left out.
 
 Nothing is summarised and no model is asked: each part is quoted as it was
 kept, and cut where it runs out of room.
@@ -223,7 +398,9 @@ orchestrator or core, and says who each was with. Left out:
 
 - talks about any other product, and talks about a product of the same name
   in another workspace;
-- a talk that is still open, and the talk being started;
+- a talk that is still open, even one that has already handed a request to
+  its agent, and the talk being started. A talk is recalled once it has
+  ended and its end-of-talk handoff is done;
 - a test talk (see [Who started a talk](#who-started-a-talk));
 - a talk in which nothing was said or noted, so nothing was handed over.
 
@@ -296,7 +473,23 @@ a script cannot answer by voice.
      any sentence, counts only beside its number;
    - after that line comes one line of the owner's and nothing else, and it
      is a yes ("yes", "correct", "go ahead", "record it" ...) with nothing
-     that takes it back ("no", "not", "wait", "cancel" ...).
+     that takes it back ("no", "not", "wait", "cancel" ...), and it is not
+     a question.
+
+   **A question is not a yes.** "Are you sure?" and "Is that correct?" hold
+   a yes word and are no yes. The owner's line counts as a question when it
+   has a question mark anywhere. Speech can come transcribed with no marks,
+   so it also counts as one when it opens with a question word (what, why,
+   who, whose, when, where, which, how) or with a verb that leads a
+   question (is, are, am, was, were, does, did, can, could, will, would,
+   shall, should, have, has; "do" only before I, you, we or they, so "do
+   it" stays a go-ahead), or holds such a verb before its subject anywhere
+   ("yes, but are you sure"). So "are you sure" and "is that correct" are
+   no yes without the mark either. A bare "sure" with no mark cannot be
+   told from a yes, and counts as one; "sure?" does not. In doubt the line
+   is no yes ("yes, that is it" is refused for its "is it"), and the voice
+   reads the option back and asks again. The same rule decides whether a
+   request goes during a talk.
 
    A yes said before the read-back, or before chatter the voice adds after
    it, is not a yes to the read-back. Not yet read back, or not yet answered:
@@ -456,6 +649,11 @@ reconnecting count as talk time. Google does not charge for the token
 itself. As after a grant, an End in the minute after a pick-up is settled
 once that minute has passed.
 
+A request sent during a talk and an answer spoken in it cost nothing in
+this ledger (see
+[What it costs](#what-it-costs)): the talk's minutes are counted the same
+whatever is said in them.
+
 A connection check counts as two minutes, reserved the same way. The month
 is the calendar month in UTC. Past the cap, Talk is refused with one line
 saying the month's spend, the cap and the day it resets.
@@ -488,7 +686,10 @@ Changes apply to the next talk; no restart is needed.
 
 ## The handoff
 
-When a talk ends:
+During a talk, each request the owner said yes to has already gone to the
+agent, one message each (see
+[Live](#live-requests-and-answers-during-the-talk)), and the talk's file
+was written at the first of them. When a talk ends:
 
 - The owner's transcript (`Owner` and `Voice` lines) and what the voice
   collected are written to the folder of the agent the talk was with, for the
@@ -498,12 +699,14 @@ When a talk ends:
   Each spoken line, and each draft's title, why and criteria, is kept as
   one line: a line break inside one becomes a space. So in the file and the
   message a line that starts `Owner:` is always something the owner said,
-  never the voice's words or a draft's.
+  never the voice's words or a draft's. A draft sent during the talk says
+  so, with the time.
 - One message goes to that agent from `talk`: to `<p>-lead`, to `<p>-orch`,
   or to `root` in the talk's workspace for core. It starts `TALK <id>:` and
-  holds the drafts (for an orchestrator or core, the requests), the
-  transcript (cut at 60,000 characters, with the rest in the file) and how
-  to answer.
+  holds, in full, the drafts not yet sent (for an orchestrator or core, the
+  requests); by title only, those sent during the talk, so no request goes
+  twice; the transcript (cut at 60,000 characters, with the rest in the
+  file); and how to answer.
 - If nothing was said and nothing was drafted, nothing is sent.
 
 A talk is handed over once, however it ends:
@@ -526,7 +729,17 @@ the page's closing word after an End, a sweep after either, and an End that
 arrives after the sweep all send nothing more. A draft the voice makes after
 the end is not kept, and a talk that has ended cannot be picked up again.
 
-The agent answers with `cel talk reply <id> --file answer.md` (or `--text`).
+No request he said yes to is lost at the end, and none is sent twice. If a
+hand-off's message is still on its way when the talk ends, the handoff
+waits for it (a message is given 15 seconds): one that went is named by
+title, one that did not go is in the end's message in full. If the
+dashboard itself died while a message was on its way, nobody knows whether
+it arrived: the end's message then carries that request in full under
+`Perhaps already with you`, and says it is the same request, not a second
+one, if its own message did arrive.
+
+The agent answers with `cel talk reply <id> --file answer.md` (or `--text`;
+`--working "<one line>"` says it has started, and is no answer).
 Only the agent the talk was with may, and the folder the transcript is kept
 in says which that is. A talk with a lead is answered by the product's lead
 seat, as for `cel backlog add`, and only for a talk of its own product. A
@@ -539,7 +752,9 @@ the transcript as
 `<date>-<id>.reply.json`, and the Talk screen shows it for that talk. The
 owner is told by one routine notice (`cel inbox notice talk`, group key
 `talk:<product>`): it never asks him to choose and never counts as needing
-him. A second answer to the same talk replaces the first.
+him. Each answer given while the talk is open stands, and is spoken there;
+after the talk has ended, a later answer replaces an earlier one given
+after its end.
 
 An answer is also recalled to the voice in the owner's later talks about
 the product (see [What the voice recalls](#what-the-voice-recalls)), so it
@@ -598,3 +813,7 @@ the way back into a session, and the browser's entry reports the handle to
 resume from and whether a close was a dropped connection. A provider that
 cannot resume leaves `resume` out, and its dropped talks end the ordinary
 way.
+
+Putting text to an open session is part of the browser's entry too
+(`say`): the talk's page uses it to tell the voice what the agent answered.
+Gemini takes it as a `clientContent` text turn.

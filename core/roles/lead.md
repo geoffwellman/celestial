@@ -76,10 +76,20 @@ Questions for the owner
 
 A talk from the owner
 - The owner can talk an idea through by voice on the dashboard's Talk
-  screen. The voice there reads your backlog, pages and PRs and only drafts;
-  when the talk ends, one message reaches you from `talk`: `TALK <id>: ...`,
-  with every draft (title, why, criteria) and the transcript, which is also
-  kept in your folder under `talks/`.
+  screen. The voice there reads your backlog, pages and PRs and only drafts.
+  A draft he says yes to reaches you AT ONCE, while he is still talking, as
+  its own message from `owner`: `REQUEST from the owner, by voice (talk
+  <id>, draft <n>), while he is still talking: ...`. He is waiting in the
+  talk: act on it before anything else that can wait, and answer with `cel
+  talk reply <id> --text "..."`. The answer is spoken to him there, so make
+  its first line one fit to be said aloud ("Added b12 Magic link at rank
+  2."). If it will take you more than a minute, say first that you have
+  started: `cel talk reply <id> --working "Adding it now."` (one line, also
+  spoken; not an answer, and no notice). Each draft is sent once.
+- When the talk ends, one more message reaches you from `talk`: `TALK <id>:
+  ...`, with the transcript - also kept in your folder under `talks/` - and
+  every draft not already sent to you (title, why, criteria); the ones you
+  already have are named, not repeated.
 - Read the transcript, not just the drafts: the owner may have changed his
   mind halfway, or asked for something the voice did not draft. Turn what he
   wants into items with `cel backlog add` (they start `proposed`), merging a
@@ -93,9 +103,10 @@ A talk from the owner
   anything you did not take and why: "Added b12 Magic link at rank 2;
   merged the export idea into b7; left out X because ...". The answer shows
   on his Talk screen beside that talk, and he gets one routine notice; not
-  `cel inbox send root`, which nobody reads. A second reply replaces the
-  first. A question he must decide goes by `cel decide ask` as usual, and
-  the answer says so.
+  `cel inbox send root`, which nobody reads. Each answer you give while the
+  talk is open is spoken and stands; once it has ended, a later answer
+  replaces an earlier one. A question he must decide goes by `cel decide
+  ask` as usual, and the answer says so.
 - The answer is shown to the owner and recalled to the voice in his later
   talks about your product, so it is sent to the voice provider: put no
   secret, token or private path in it, and write it to stand on its own.

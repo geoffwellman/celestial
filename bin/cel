@@ -338,12 +338,14 @@ cel - the celestial plane
                                 (accept|reject at the PR's head), the product's
                                 builder takes, links and marks built; anyone
                                 reads. cel backlog help
-  cel talk reply <talk-id> (--text T | --file f)
+  cel talk reply <talk-id> (--text T | --file f | --working T)
                                 the answer to a voice talk from the
                                 dashboard's Talk screen, by the agent it was
                                 with (the product's lead, its orchestrator
-                                or core): shown there beside the talk, and
-                                one routine notice for the owner. cel talk help
+                                or core): spoken in the talk while it is
+                                open, shown there beside the talk, and one
+                                routine notice for the owner. --working says
+                                in one line that it has started. cel talk help
   cel repo info|whoami <repo>   a repo's forge (GitHub or Forgejo) and the
                                 account this workspace acts as on it
   cel pr view|checks|reviews <repo>#<n> [--json]
