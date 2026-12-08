@@ -1322,7 +1322,7 @@ td .meta {
 }
 
 .tk-to {
-  display: flex;
+  flex-direction: row;
   align-items: center;
   gap: calc(var(--ui-spacing) * 2);
 }
