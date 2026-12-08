@@ -5,8 +5,9 @@
 //! key put into a sandbox by `cel sandbox put`, a PR's files from its
 //! forge, a sandbox's spend from `cel sandbox cost`. Nothing here is a
 //! launcher of its own. Every call the tick waits for is stopped when it
-//! runs too long ([`bash_in`]), and no step is started once the tick's
-//! time is spent.
+//! runs too long ([`bash_in`]), no step is started once the tick's time is
+//! spent, and whether an agent is gone - asked every tick of every running
+//! one-time step - is read only inside that time ([`GONE_SECS`]).
 
 use std::fs;
 use std::io::Write;
@@ -24,6 +25,11 @@ use crate::steps::{
 
 /// How long putting a step key into a sandbox may take.
 const KEY_SECS: u64 = 60;
+/// How long reading whether a one-time agent is gone (the roster, or its
+/// sandboxes from their provider) may take: well inside a tick's time, and
+/// never past what is left of it. A listing slower than that says nothing
+/// this tick, and is read again on the next.
+pub const GONE_SECS: u64 = 5;
 
 /// The hands of the workspace at `ws`. Make one per tick: the mailbox's
 /// handovers are read on the first [`Hands::handovers`] and kept.
@@ -121,10 +127,18 @@ impl Hands for Host {
     }
 
     fn gone(&mut self, k: &StepKey) -> Option<String> {
+        let secs = self.until.map_or(GONE_SECS, |u| {
+            u.saturating_duration_since(Instant::now())
+                .as_secs()
+                .min(GONE_SECS)
+        });
+        if secs == 0 {
+            return None;
+        }
         let ws = self.ws.display().to_string();
         let why = self
             .lib(
-                READ_SECS,
+                secs,
                 "pipeline_agent_gone",
                 &[
                     &ws,
@@ -156,8 +170,12 @@ impl Hands for Host {
     }
 
     fn stop(&mut self, unit: &str, dir: &Path) -> Result<(), String> {
-        self.lib(READ_SECS, "pipeline_stop", &[unit, &dir.display().to_string()])
-            .map(|_| ())
+        self.lib(
+            READ_SECS,
+            "pipeline_stop",
+            &[unit, &dir.display().to_string()],
+        )
+        .map(|_| ())
     }
 
     fn mail(&mut self, to: &str, text: &str) -> Result<(), String> {
