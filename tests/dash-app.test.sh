@@ -270,7 +270,7 @@ test_dash_app_checkpoint_feed_reads_calls_labels_and_the_gate() {
   assert_eq "$(j -c '.products[] | select(.product == "widget") | [.gate.matches, .gate.score_decided_caught, .gate.floor_caught, .gate.correct_blocks, .window.unsafe_misses, .gate.cautious_misses_last_50, .labelled, .unlabelled]')" \
     '[3,1,1,1,1,1,5,1]'
   assert_eq "$(j -c '.products[] | select(.product == "widget") | .table')" '{"land":{"land":1,"ask":1,"block":0},"ask":{"land":1,"ask":1,"block":0},"block":{"land":0,"ask":0,"block":1}}'
-  assert_eq "$(j -c '.products[] | select(.product == "widget") | [.reset.pr, .reset.label, (.resets | length), .gate.met, .rules, .gate.overlay]')" '[1,"ask",1,false,"r1",true]'
+  assert_eq "$(j -c '.products[] | select(.product == "widget") | [.reset.pr, .reset.label, (.resets | length), .gate.met, .rules, .gate.overlay]')" '[1,"ask",1,false,"r2",true]'
   # each call's evidence and who made it, as it was recorded
   assert_eq "$(j -c '.calls[] | select(.pr == 4) | [.decided, .floors, .evidence.floors[0].evidence[0].file, .made.via, .made.by, .note, .counted]')" \
     '["floor",["ship-infra"],".github/workflows/ci.yml","land","widget-orch","as it was",true]'

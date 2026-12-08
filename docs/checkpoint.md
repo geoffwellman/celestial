@@ -8,7 +8,7 @@ The risk checkpoint looks at a pull request's head and makes a **call**:
 
 The call comes from three things, each listed with the call so it can be
 explained: **hard floors** from a base map of high-risk changes, **process
-signals**, and a **score**. The rules are version **r1**. Every number in
+signals**, and a **score**. The rules are version **r2**. Every number in
 them is a starting value, not a tuned one.
 
 ## Record-only mode
@@ -263,10 +263,39 @@ from there, so the screen and the command can never disagree.
 ## Rules versions and replay
 
 The rules are versioned: `RULES` in `tools/checkpoint/checkpoint.py` holds
-every case's effect and every number, with its version (**r1** now). Each call
+every case's effect and every number, with its version (**r2** now). Each call
 records the version it was made under (`rules`) and every signal it saw, so
-it can be made again from the record alone. Changing any value means a new
-version (r2, ...), landed by hand like any change to the checkpoint's rules.
+it can be made again from the record alone. Changing any value, or what a
+rule reads, means a new version (r3, ...), landed by hand like any change to
+the checkpoint's rules.
+
+The versions so far:
+
+- **r1**: the first rules.
+- **r2**: three signals that r1 read in the wrong place are read in the
+  right one. No score, threshold, other floor or other signal changed.
+  - `money-invoices` fires on a money document, not on any file named
+    receipt ([a money document](#hard-floors)). Under r1 a change to a
+    sandbox's receipt format got this floor. Every path r2 matches, r1
+    matched too: it only leaves receipts out.
+  - A case seen by what a change adds or removes does not read
+    machine-written files when the change also touches files that are not
+    machine-written ([below](#hard-floors)). Under r1 a rebuilt, minified
+    bundle, beside the source change that rebuilt it, fired `privacy-logs`:
+    one of its lines held a library's logging call and, far along it, the
+    word `email`. A change that lives only in such files is read in full,
+    as under r1. Each call records what this rule read (`machine_written`).
+  - `untested-area` knows a Rust crate's integration tests, and a test the
+    change itself adds or changes for the file's module
+    ([Process signals](#process-signals)). Under r1 a change to two files of
+    a crate's `src/`, which added the crate's `tests/check.rs` and the
+    repository's own suite for that crate, was told no test names them.
+    Each call now records what this signal read (`tested`,
+    [What is recorded](#what-is-recorded)).
+
+  The first two lower a hard floor, which is the owner's to approve. Each is
+  kept beside the rules (`NARROWED` in `tools/checkpoint/checkpoint.py`) with
+  its reason and the decision that approved it.
 
 When the installed rules are a version some labelled calls of the last 90
 days were not made under, those calls are **replayed**: each is remade from
@@ -283,6 +312,40 @@ score, label and result, the unsafe misses, and whether the counts reset. A
 call labelled later, made under the older rules, is replayed the next time
 round, and so is one relabelled since its replay; a miss already found does
 not reset the counts twice.
+
+A record keeps what was seen, not the diff. So where a version changes what
+a rule reads, a replay reads a call again only as far as its record can say:
+
+- **A floor's evidence is kept** (each file and what was seen there, up to
+  20 pieces), so a floor is dropped when the installed rules would take
+  none of it: a path the case no longer matches, or lines read from a
+  machine-written file in a change known to have touched other files too.
+  An r2 call says that itself (`machine_written`). An r1 call does not, so
+  its record has to prove it: it counts a code file, or names a file that
+  is not machine-written in a floor's evidence or as untested. Where an r1
+  record proves nothing, the floor stays: the change may have lived in the
+  bundle alone, which r2 reads. A floor with any piece these rules still
+  take stays. So does a path your overlay named, a literal secret wherever
+  it was written, and a floor with 20 pieces, since there may have been
+  more.
+- **What `untested-area` read is kept, from r2 on** (`tested`: each changed
+  file some test cleared, with every ground that held, up to 20 files). A
+  replay under rules that count fewer grounds (`tested_by` in `RULES`)
+  decides the signal again from it: a call that was land only because the
+  change touched its module's suite becomes ask under rules that do not
+  count that. Files past the 20 stay cleared.
+- **What a record does not keep stays as it was recorded**: a path the
+  older rules did not match and the installed ones do, the lines behind a
+  `+15` case, and, in an r1 call, the tests behind `untested-area` (it
+  keeps the names of up to five untested files and nothing else).
+
+For r2 that means a replay of r1 calls shows `money-invoices` no longer
+firing on a receipt that is no money document, and a content floor such as
+`privacy-logs` no longer firing from a built file beside other changes. It
+cannot show `untested-area` no longer firing: an r1 call that was ask for
+that signal alone is replayed as ask, though r2 might have called it land,
+so a replay of r1 calls cannot find an unsafe miss that comes from that
+change.
 
 A replay is triggered two ways:
 
@@ -389,7 +452,7 @@ score can raise a call above its floors but never lower one below them.
 | --- | --- | --- | --- |
 | Money | `money-charge`: charging, refunds, payouts, credits | ask | billing/payment paths; payment SDK names in added code |
 | Money | `money-pricing`: prices, tax, discounts, plan limits | ask | pricing, plan, tax paths |
-| Money | `money-invoices`: invoices, receipts, ledgers | ask | invoice, receipt, ledger paths |
+| Money | `money-invoices`: invoices, money receipts, ledgers | ask | invoice, ledger and payroll paths; a receipt path that also names money (below) |
 | Money | `money-checkout`: checkout, sign-up, upgrade flows | +15 | checkout, sign-up, upgrade paths |
 | Money | `money-per-call`: anything that spends per call | +15 | paid API hosts and SDKs in added code |
 | Data | `data-destructive`: drop, rename, retype | ask | SQL and migration helpers (`DROP`, `RENAME`, `ALTER ... TYPE`, `dropColumn` ...) |
@@ -422,6 +485,53 @@ score can raise a call above its floors but never lower one below them.
 Test files are not read for content cases (the test scanner reads them), and
 documentation files only for the cases that live in documents (`ship-rules`,
 `privacy-terms`, `msg-wording`).
+
+**A money document** (`money-invoices`) is an invoice, a ledger or payroll
+wherever it is, and a receipt only where the same path also names money.
+The money words are `billing`, `payment(s)`, `purchase(s)`, `orders`,
+`sales`, `subscription(s)`, `refund(s)`, `payout(s)`, `tax(es)`, `finance`,
+`financial(s)`, `revenue`, `expense(s)`, `invoice(s)` and `invoicing`, each
+as a whole word of the path: `src/billing/receipt.ts`,
+`payments/receipts/render.ts`, `orders/receipt_email.py`. A receipt named
+for anything else records that something ran or arrived (a sandbox's, a
+run's, a delivery's) and is no floor, whatever directory it is in. A
+product that keeps money receipts at a path naming no money
+(`templates/receipt.html`) lists that path in its overlay, under
+`cases: money-invoices`.
+
+**Machine-written files beside a change's own are not read for content.**
+When a change also touches at least one file that is not machine-written, a
+case seen by what a change adds or removes (`privacy-logs`, a payment SDK's
+name, a `DROP TABLE` ...) does not read its machine-written files; a change
+whose every file is machine-written is read in full. Machine-written is:
+
+- a file anywhere below a directory named exactly `dist`, at any depth
+  (`dist/app.js`, `web/app/dist/assets/index-1a2b.js`; not a file named
+  `dist.js`, and not `dist-old/`);
+- a minified file: a name ending `.min.js` or `.min.css`;
+- a source map: a name ending `.js.map`, `.mjs.map`, `.cjs.map` or
+  `.css.map`;
+- a lockfile, by its exact name at any depth: `package-lock.json`,
+  `npm-shrinkwrap.json`, `yarn.lock`, `pnpm-lock.yaml`, `bun.lock`,
+  `bun.lockb`, `Cargo.lock`, `go.sum`, `poetry.lock`, `Pipfile.lock`,
+  `uv.lock`, `Gemfile.lock`, `composer.lock`. No other `*.lock` file.
+
+Beside a change's own files, their lines are a tool's output, not the
+change's writing: a rebuilt bundle next to the source that rebuilt it, a
+lockfile next to its manifest. The same line in a source file fires as
+before, and so it does in a `build/` directory, which often holds build
+scripts written by hand. A change that touches nothing but such files (a
+bundle edited by hand or vendored, a lockfile changed alone) has no source
+to stand for it, so every line is read, as under r1. A path always counts:
+a UI file under `dist/` is a UI change and `dist/billing/` is a billing
+path. The literal-secret scan reads every file, since a secret is a block
+wherever it is written; the test scanner and the dependency scanner read
+their own files as before.
+
+What this does not catch: **a machine-written file edited by hand in a
+change that also touches any other file** is not read for content. The list
+goes by a file's name only, never by how it looks, and it is short on
+purpose, so that nothing written by hand should live at one of these paths.
 
 **T0 cases** (`data-backup`, `access-secrets`, `privacy-new-data`,
 `privacy-terms`) are ask floors. While `cel afk` is on they are marked
@@ -477,8 +587,25 @@ until the pipeline work.
 
 Each one raises a land call to ask, whatever the area:
 
-- `untested-area`: a code file that no test file names, at the base or in
-  the change;
+- `untested-area`: a changed code file with no test. A file has one on any
+  of three grounds (`tested_by` in `RULES` names the ones that count: all
+  three):
+  - **name**: a test file names it, at the base or in the change;
+  - **crate**: it is under the `src/` of a Rust crate (a directory with a
+    `Cargo.toml`) that has an integration test, `<crate>/tests/<name>.rs`,
+    at the base or in the change;
+  - **module**: the change itself adds or changes a test file named for
+    the file's module. The module is the directory the file is in, or its
+    crate. The test's name is the module's, whole or without its leading
+    words, alone or followed by `-`: `tests/pipeline.test.sh` and
+    `tests/pipeline-steps.test.sh` for `crates/cel-pipeline/`,
+    `tests/planner.test.sh` for `tools/planner/`. A directory that only
+    holds code (`src`, `lib`, `tools`, `scripts`, `crates` ...) names no
+    module.
+
+  A test for another area does not count, wherever in the change it is, and
+  neither does the module's own suite when the change leaves it untouched.
+  The call records what was read, as `tested`;
 - `review-disagreement`: three or more rounds of changes requested;
 - `gate-failed`: CI failed more than twice on the PR's branch.
 
@@ -494,7 +621,7 @@ nothing new. A new push is a new head and gets its own line.
 | `kind`, `id` | `call`, and `<repo>#<n>@<head>`. A land step that ran out of time writes a line of kind `timeout` instead, with `status: "timed out"` and `budget_seconds`; it is not a call |
 | `at`, `workspace`, `product`, `repo`, `pr`, `head` | when and what was called |
 | `base`, `base_sha`, `merge_base`, `author`, `title` | what the diff was taken against, whose PR it is, and its title as the forge gave it (shown on the day's card) |
-| `mode`, `rules`, `via`, `by`, `role` | `record`, `r1`, `land` or `record`, and who made the call |
+| `mode`, `rules`, `via`, `by`, `role` | `record`, `r2`, `land` or `record`, and who made the call |
 | `call`, `score`, `band` | the call, its score, and the call the score alone gives |
 | `floors` | each floor: case, group, tier, `ask` or `block`, `decide_first`, and up to 20 pieces of evidence (file and what was seen) |
 | `points` | each scored signal with its points and why |
@@ -503,6 +630,8 @@ nothing new. A new push is a new head and gets its own line.
 | `overlay` | whether the product has an overlay |
 | `gates` | checks, approval and QA as they stood at the call |
 | `signals` | every raw signal, including suppression comments added; the ones not read yet are `null` (below) |
+| `tested` | what `untested-area` read (from r2): `files`, each changed code file some test cleared as `{file, by}`, `by` listing every ground that held (`name`, `crate`, `module`), fewest grounds first, at most 20; `more`, how many cleared files are past those 20; `tests`, the test files the change itself added or changed that were counted, at most 20. A file no test cleared is not here: it is in `process` |
+| `machine_written` | what the machine-written rule read (from r2): `files`, how many of the change's files are machine-written, and `other`, how many are not. Their lines were read for content only when `other` is 0 |
 | `reasons` | the call explained, one line each |
 
 Not read yet, and recorded as `null` until the work that provides them lands:

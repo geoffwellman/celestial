@@ -73,6 +73,28 @@ test("the record reads as the mock: record-only, gate progress, calls, calls aga
   expect(screen.getByRole("region", { name: "Hard floors and bands, rules r1" })).toHaveTextContent("score 60 or more, or a block floor")
 })
 
+test("the rules version shown is the one the feed gives, and none where no record is read", async () => {
+  const intro = () => screen.getByRole("heading", { level: 1 }).closest("header")!
+  history.replaceState(null, "", "/risk")
+  const first = render(<App />)
+  expect(await screen.findByRole("region", { name: "Hard floors and bands, rules r1" })).toBeInTheDocument()
+  expect(intro()).toHaveTextContent("Rules r1 are starting values")
+  first.unmount()
+
+  feed = checkpointFeed({ products: [checkpointProduct({ rules: "r2", latest_rules: "r2" })] })
+  const second = render(<App />)
+  expect(await screen.findByRole("region", { name: "Hard floors and bands, rules r2" })).toBeInTheDocument()
+  expect(screen.queryByRole("region", { name: "Hard floors and bands, rules r1" })).toBeNull()
+  expect(intro()).toHaveTextContent("Rules r2 are starting values")
+  second.unmount()
+
+  feed = checkpointFeed({ products: [], calls: [] })
+  render(<App />)
+  expect(await screen.findByText("No product here has a checkpoint record yet.")).toBeInTheDocument()
+  expect(intro()).toHaveTextContent("The rules are starting values")
+  expect(intro()).not.toHaveTextContent(/\br\d+\b/)
+})
+
 test("a reset by a rules change names the call the replay missed", async () => {
   const reset: Reset = { why: "rules change", rules: "r2", unsafe: ["widget#30@0123abcd"], at: "2026-12-04T09:00:00.000Z" }
   feed = checkpointFeed({ products: [checkpointProduct({ reset, resets: [reset] })] })

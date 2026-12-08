@@ -242,6 +242,184 @@ test_process_signals_raise_land_to_ask() {
   assert_eq "$(jq -r '.floors[] | select(.case == "data-backup") | .decide_first' <<<"$out")" true || return 1
 }
 
+# ----------------------------------------------------------------- rules r2
+# Three signals r1 read wrongly, each fixed where it is read. Every fix is
+# shown both ways: it no longer fires where it was wrong, and it still fires
+# where it was right.
+
+# A MONEY DOCUMENT IS NOT ANY FILE NAMED RECEIPT. money-invoices is for an
+# invoice, a ledger, payroll, and a receipt whose path also names money. A
+# receipt that records that something ran or arrived (a sandbox's, a run's,
+# a delivery's) is no floor, whichever crate or directory it is in. r2 fires
+# nowhere r1 did not: a report is still no rule's, and a receipt is read
+# where r1 read it, at the start of a path component.
+test_r2_money_invoices_is_not_fired_by_a_receipt_that_is_no_money_document() {
+  local path out
+  while IFS= read -r path; do
+    out="$(_ck_eval "$(_ck_new "$path" 'receipt = 1')")" || { echo "evaluate failed for $path"; return 1; }
+    assert_eq "$(_floor_of "$out" money-invoices)" none || { echo "  $path"; return 1; }
+  done <<'EOF'
+rust/crates/widget-sandbox/src/receipt.rs
+src/runs/receipt.ts
+services/delivery/receipts/store.go
+lib/receipt_store.py
+src/finance/reports/quarterly.ts
+src/sales-report.ts
+src/payment-receipt.ts
+EOF
+  # the first live case: a line added to a sandbox's receipt format, which a
+  # test names, is a land
+  out="$(_ck_eval "$(_ck_mod rust/crates/widget-sandbox/src/receipt.rs ' pub struct Receipt {' '+    pub state: String,' ' }')" \
+    '{}' null null '["tests/receipt.test.sh"]')" || return 1
+  assert_eq "$(jq -r .call <<<"$out")" land || { jq -c .reasons <<<"$out"; return 1; }
+}
+test_r2_money_invoices_still_fires_on_invoices_money_receipts_ledgers_and_payroll() {
+  local path out
+  while IFS= read -r path; do
+    out="$(_ck_eval "$(_ck_new "$path" 'total = 1')")" || { echo "evaluate failed for $path"; return 1; }
+    assert_eq "$(_floor_of "$out" money-invoices)" ask || { echo "  $path"; return 1; }
+    [ "$(jq -r .call <<<"$out")" != land ] || { echo "$path: a money document called land"; return 1; }
+  done <<'EOF'
+src/billing/receipt.ts
+src/payments/receipts/render.ts
+src/orders/receipt_email.py
+src/invoices/list.ts
+web/templates/invoice.html
+src/spend/ledger.rs
+src/payroll/run.ts
+EOF
+}
+
+# CONTENT FLOORS DO NOT READ MACHINE-WRITTEN FILES BESIDE THE CHANGE'S OWN.
+# What a bundler writes below a dist/ directory, a minified file, a source
+# map and a lockfile are not the change's own lines - when the change also
+# touches a file that is not machine-written. The live case: a rebuilt
+# bundle beside the source change that rebuilt it, one of whose very long
+# lines held a library's console.error and, far along it, the word email. A
+# change that lives only in such files is read in full, as r1 read it.
+_ck_bundle_line() { # a minified line: a logging call and a personal field's name, far apart
+  local pad; pad="$(printf 'var a%d=Object.create;' {1..150})"
+  printf '%sfunction r(e){console.error(e)}%svar t={email:"email",tel:"tel"};%s' "$pad" "$pad" "$pad"
+}
+_ck_own() { _ck_mod src/app.ts ' export function start() {' '+  const title = "Talk";' ' }'; } # the change's own source: nothing a line case reads
+_CK_SDK_LOCK='    "resolved": "https://registry.npmjs.org/stripe/-/stripe-14.0.0.tgz",'
+test_r2_content_floors_do_not_read_machine_written_files_beside_other_changes() {
+  local line path out
+  line="$(_ck_bundle_line)"
+  for path in web/app/dist/assets/index-AbC123.js dist/app.js public/vendor.min.js public/site.min.css web/static/app.js.map; do
+    out="$(_ck_eval "$(_ck_own; _ck_new "$path" "$line")")" || { echo "evaluate failed for $path"; return 1; }
+    assert_eq "$(_floor_of "$out" privacy-logs)" none || { echo "  $path"; return 1; }
+  done
+  # every case that reads lines, not privacy-logs alone: a lockfile that
+  # names a payment SDK's package, beside the change's own source, is not a
+  # change to charging
+  for path in package-lock.json web/yarn.lock rust/Cargo.lock go.sum; do
+    out="$(_ck_eval "$(_ck_own; _ck_new "$path" "$_CK_SDK_LOCK")")" || return 1
+    assert_eq "$(jq -c '[.floors[].case]' <<<"$out")" '[]' || { echo "  $path"; return 1; }
+  done
+  # the record keeps what the condition read: one machine-written file, one other
+  assert_eq "$(jq -c .machine_written <<<"$out")" '{"files":1,"other":1}' || return 1
+}
+test_r2_change_that_lives_only_in_machine_written_files_is_read_in_full() {
+  local line path out
+  line="$(_ck_bundle_line)"
+  # the same bundle line in a change that touches nothing but dist/: a
+  # bundle edited by hand, or vendored, is read as r1 read it
+  out="$(_ck_eval "$(_ck_new web/app/dist/assets/index-AbC123.js "$line"; _ck_new web/app/dist/index.html '<div id="root"></div>')")" || return 1
+  assert_eq "$(_floor_of "$out" privacy-logs)" ask || return 1
+  assert_eq "$(jq -c .machine_written <<<"$out")" '{"files":2,"other":0}' || return 1
+  for path in public/vendor.min.js web/static/app.js.map; do
+    out="$(_ck_eval "$(_ck_new "$path" "$line")")" || return 1
+    assert_eq "$(_floor_of "$out" privacy-logs)" ask || { echo "  $path"; return 1; }
+  done
+  # a lockfile-only change that names a payment SDK's package fires as r1 would
+  for path in package-lock.json rust/Cargo.lock; do
+    out="$(_ck_eval "$(_ck_new "$path" "$_CK_SDK_LOCK")")" || return 1
+    assert_eq "$(_floor_of "$out" money-charge)" ask || { echo "  $path"; return 1; }
+  done
+}
+test_r2_content_floors_still_read_source_and_path_floors_still_see_build_output() {
+  local line path out key
+  line="$(_ck_bundle_line)"
+  # the same line in a source file is the change's own - and so it is in a
+  # build/ directory (build scripts are written by hand), in a file or a
+  # directory merely named like dist, and in a .lock file that is no
+  # package manager's: none of these is machine-written, beside other
+  # changes or alone
+  for path in src/render/runtime.js web/build/app.js tools/dist.js web/dist-old/app.js ops/deploy.lock; do
+    out="$(_ck_eval "$(_ck_own; _ck_new "$path" "$line")")" || { echo "evaluate failed for $path"; return 1; }
+    assert_eq "$(_floor_of "$out" privacy-logs)" ask || { echo "  $path"; return 1; }
+  done
+  # a mixed change still reads its own files: the line in a source file
+  # beside the bundle that holds it too fires, on the source file alone
+  out="$(_ck_eval "$(_ck_new src/render/runtime.js "$line"; _ck_new web/app/dist/assets/index-AbC123.js "$line")")" || return 1
+  assert_eq "$(jq -c '[.floors[] | select(.case == "privacy-logs") | .evidence[].file] | unique' <<<"$out")" '["src/render/runtime.js"]' || return 1
+  # a path floor is about where a file is: beside other changes a UI file
+  # under dist/ is still a UI change, and a billing path is still money
+  out="$(_ck_eval "$(_ck_own; _ck_new web/app/dist/index.html '<div id="root"></div>')")" || return 1
+  assert_eq "$(jq -c '[.floors[] | select(.case == "ui-no-qa") | .evidence[].file]' <<<"$out")" '["web/app/dist/index.html"]' || return 1
+  out="$(_ck_eval "$(_ck_own; _ck_new dist/billing/charge.js 'export const x = 1;')")" || return 1
+  assert_eq "$(_floor_of "$out" money-charge)" ask || return 1
+  # and a literal secret is a block wherever it is written
+  key="gh""p_$(printf 'a%.0s' {1..36})"
+  out="$(_ck_eval "$(_ck_own; _ck_new web/app/dist/assets/index-AbC123.js "const t=\"$key\";")")" || return 1
+  assert_eq "$(_floor_of "$out" access-secret-literal)" block || return 1
+}
+
+# UNTESTED-AREA KNOWS A CRATE'S INTEGRATION TESTS AND THE CHANGE'S OWN TESTS.
+# The live case: a change to src/cli.rs and src/secret.rs of one Rust crate
+# that added the crate's tests/check.rs and the repository's suite for it,
+# tests/pipeline.test.sh, was told no test names either file.
+_CK_CRATES='["rust/Cargo.toml","rust/crates/widget-pipeline/Cargo.toml","rust/crates/widget-pipeline/src/cli.rs","rust/crates/widget-pipeline/src/secret.rs","rust/crates/widget-queue/Cargo.toml","rust/crates/widget-queue/src/lib.rs"]'
+_ck_crate_src() { # the live case's source change: two files of one crate
+  _ck_mod rust/crates/widget-pipeline/src/cli.rs ' fn main() {' '+    check();' ' }'
+  _ck_mod rust/crates/widget-pipeline/src/secret.rs ' fn key() {' '+    read();' ' }'
+}
+_ck_crate_it() { _ck_new rust/crates/widget-pipeline/tests/check.rs '#[test]' 'fn checks_a_pipeline() { assert!(run().is_ok()); }'; }
+_ck_crate_suite() { _ck_new tests/pipeline.test.sh 'test_pipeline_check_refuses_a_bad_file() {' '  assert_eq "$(check bad.yaml)" refused' '}'; }
+_ck_untested() { jq -r '[.process[] | select(.signal == "untested-area") | .detail] | first // "none"' <<<"$1"; }
+test_r2_untested_area_counts_a_crates_integration_tests_and_the_changes_own_tests() {
+  local out
+  # the live case, whole
+  out="$(_ck_eval "$(_ck_crate_src; _ck_crate_it; _ck_crate_suite)" '{}' null null "$_CK_CRATES")" || return 1
+  assert_eq "$(_ck_untested "$out")" none || return 1
+  # each on its own: the crate's integration test, added by the change
+  out="$(_ck_eval "$(_ck_crate_src; _ck_crate_it)" '{}' null null "$_CK_CRATES")" || return 1
+  assert_eq "$(_ck_untested "$out")" none || return 1
+  # or already there at the base
+  out="$(_ck_eval "$(_ck_crate_src)" '{}' null null "$(jq -c '. + ["rust/crates/widget-pipeline/tests/check.rs"]' <<<"$_CK_CRATES")")" || return 1
+  assert_eq "$(_ck_untested "$out")" none || return 1
+  # or a test the change adds or changes that is named for the crate
+  out="$(_ck_eval "$(_ck_crate_src; _ck_crate_suite)" '{}' null null "$_CK_CRATES")" || return 1
+  assert_eq "$(_ck_untested "$out")" none || return 1
+  out="$(_ck_eval "$(_ck_crate_src; _ck_mod tests/pipeline-steps.test.sh ' test_steps() {' '+  assert_eq "$(steps)" 2' ' }')" '{}' null null "$_CK_CRATES")" || return 1
+  assert_eq "$(_ck_untested "$out")" none || return 1
+  # the same for a module that is a directory
+  out="$(_ck_eval "$(_ck_new tools/planner/tally.py 'x = 1'; _ck_mod tests/planner.test.sh ' test_plans() {' '+  assert_eq "$(tally)" 1' ' }')")" || return 1
+  assert_eq "$(_ck_untested "$out")" none || return 1
+}
+test_r2_untested_area_still_fires_when_the_changes_tests_are_for_another_area() {
+  local out want="no test names rust/crates/widget-pipeline/src/cli.rs, rust/crates/widget-pipeline/src/secret.rs"
+  # another crate's integration test and an unrelated suite, both added by the change
+  out="$(_ck_eval "$(_ck_crate_src; _ck_new rust/crates/widget-queue/tests/check.rs '#[test]' 'fn queues() { assert!(true); }'
+    _ck_new tests/other.test.sh 'test_other() {' '  assert_eq 1 1' '}')" '{}' null null "$_CK_CRATES")" || return 1
+  assert_eq "$(_ck_untested "$out")" "$want" || return 1
+  assert_eq "$(jq -r '"\(.band) \(.call)"' <<<"$out")" "land ask" || return 1
+  # no test in the change at all
+  out="$(_ck_eval "$(_ck_crate_src)" '{}' null null "$_CK_CRATES")" || return 1
+  assert_eq "$(_ck_untested "$out")" "$want" || return 1
+  # the crate's suite at the base, which the change does not touch, does not
+  # say this change was tested
+  out="$(_ck_eval "$(_ck_crate_src)" '{}' null null "$(jq -c '. + ["tests/pipeline.test.sh"]' <<<"$_CK_CRATES")")" || return 1
+  assert_eq "$(_ck_untested "$out")" "$want" || return 1
+  # a test named for a directory that only holds code (lib, src, tools) names no module
+  out="$(_ck_eval "$(_ck_new lib/tally.sh 'x=1'; _ck_new tests/lib.test.sh 'test_lib() {' '  assert_eq 1 1' '}')")" || return 1
+  assert_eq "$(_ck_untested "$out")" "no test names lib/tally.sh" || return 1
+  # src/ and tests/ side by side with no Cargo.toml are no crate
+  out="$(_ck_eval "$(_ck_new svc/src/tally.rs 'fn tally() {}'; _ck_new svc/tests/check.rs '#[test]' 'fn checks() { assert!(true); }')")" || return 1
+  assert_eq "$(_ck_untested "$out")" "no test names svc/src/tally.rs" || return 1
+}
+
 # ----------------------------------------------------- the record and land
 # A workspace whose widget repo is a real git checkout: origin is a bare repo
 # serving main and refs/pull/7/head. GitHub is a stub (as in solo.test.sh).
@@ -324,7 +502,7 @@ test_pr_land_records_a_call_and_lands_whatever_the_call() {
     [ -s "$T/merged" ] || { echo "not merged with a $want call"; rm -rf "$T"; return 1; }
     assert_contains "$out" "checkpoint: widget#7 at ${STUB_HEAD:0:12}: $want" || { rm -rf "$T"; return 1; }
     assert_eq "$(_ck_records | wc -l)" 1 || { rm -rf "$T"; return 1; }
-    assert_eq "$(_ck_records | jq -r '"\(.call) \(.head) \(.via) \(.mode) \(.rules)"')" "$want $STUB_HEAD land record r1" || { rm -rf "$T"; return 1; }
+    assert_eq "$(_ck_records | jq -r '"\(.call) \(.head) \(.via) \(.mode) \(.rules)"')" "$want $STUB_HEAD land record r2" || { rm -rf "$T"; return 1; }
     rm -rf "$T"
   done
 }
@@ -643,7 +821,7 @@ _lb_call() { # <product> <repo> <pr> <head> <days ago> <call> <outcome|outcome~ 
   local f="$T/.cel/checkpoint/$1.jsonl" at; at="$(_lb_at "$5")"
   jq -nc --arg r "$2" --argjson n "$3" --arg h "$4" --arg at "$at" --arg c "$6" --arg fl "${8:-}" '
     {kind: "call", id: "\($r)#\($n)@\($h)", at: $at, repo: $r, pr: $n, head: $h, base: "main", call: $c,
-     score: 30, floors: (if $fl == "" then [] else [{case: $fl, floor: "ask"}] end), mode: "record", rules: "r1"}' >> "$f"
+     score: 30, floors: (if $fl == "" then [] else [{case: $fl, floor: "ask"}] end), mode: "record", rules: "r2"}' >> "$f"
   [ "$7" = - ] || jq -nc --arg r "$2" --argjson n "$3" --arg h "$4" --arg o "${7%\~}" --argjson final "$([ "${7%\~}" = "$7" ] && echo true || echo false)" \
     --arg at "$at" '
     {kind: "outcome", id: "\($r)#\($n)@\($h)", repo: $r, pr: $n, head: $h, at: "2026-12-01T00:00:00Z",
@@ -1096,7 +1274,7 @@ _nd_id() { printf 'widget#%s@%040d' "$1" "$1"; }
 _nd_call() { # <pr> <called at> <call>
   jq -nc --argjson pr "$1" --arg id "$(_nd_id "$1")" --arg at "$2" --arg c "$3" '
     {kind: "call", id: $id, at: $at, repo: "widget", pr: $pr, head: ($id | split("@")[1]), base: "main", call: $c,
-     score: 20, floors: [], mode: "record", rules: "r1"}' >> "$T/.cel/checkpoint/bundle.jsonl"
+     score: 20, floors: [], mode: "record", rules: "r2"}' >> "$T/.cel/checkpoint/bundle.jsonl"
 }
 _nd_outcome() { # <pr> <outcome> <happened> <final> [merged at]
   jq -nc --argjson pr "$1" --arg id "$(_nd_id "$1")" --arg o "$2" --arg h "$3" --argjson f "$4" --arg m "${5:-}" '
@@ -1120,7 +1298,7 @@ test_label_long_day_is_split_and_the_answer_labels_only_what_was_shown() {
   local f="$T/.cel/checkpoint/bundle.jsonl" d n
   jq -nc 'range(1001; 1301) as $n | ("widget#\($n)@" + ("\($n)" * 10)) as $id
     | {kind: "call", id: $id, at: "2026-12-07T10:00:00Z", repo: "widget", pr: $n, head: ($id | split("@")[1]), base: "main",
-       call: (if $n % 3 == 0 then "ask" else "land" end), score: 20, floors: [], mode: "record", rules: "r1"},
+       call: (if $n % 3 == 0 then "ask" else "land" end), score: 20, floors: [], mode: "record", rules: "r2"},
       {kind: "outcome", id: $id, repo: "widget", pr: $n, head: ($id | split("@")[1]), at: "2026-12-08T00:00:00Z",
        outcome: "land", happened: "landed unchanged", final: true, evidence: [], merged_at: null, merged_head: null}' >> "$f"
   checkpoint_label_tick "$T" || { rm -rf "$T"; return 1; }
@@ -1297,7 +1475,7 @@ _gt_id() { printf 'widget#%s@%040d' "$1" "$1"; }
 _gt_call() { # <pr> <call> <hours ago> [floor case] [JSON merged over the call]
   jq -nc --argjson pr "$1" --arg id "$(_gt_id "$1")" --arg c "$2" --arg at "$(_gt_at "$3")" --arg fl "${4:-}" --argjson x "${5:-{\}}" '
     {kind: "call", id: $id, at: $at, repo: "widget", pr: $pr, head: ($id | split("@")[1]), call: $c, score: 10,
-     floors: (if $fl == "" then [] else [{case: $fl, floor: "ask"}] end), rules: "r1", mode: "record", overlay: true} + $x' >> "$GT_F"
+     floors: (if $fl == "" then [] else [{case: $fl, floor: "ask"}] end), rules: "r2", mode: "record", overlay: true} + $x' >> "$GT_F"
 }
 _gt_label() { jq -nc --arg id "$(_gt_id "$1")" --arg l "$2" '{kind: "label", id: $id, label: $l, by: "owner", via: "shell"}' >> "$GT_F"; }
 _gt() { python3 "$CEL_ROOT/tools/checkpoint/gate.py" gate --now "$GT_NOW" "$GT_F" | jq -c '.[0]'; }
@@ -1333,7 +1511,7 @@ test_gate_prints_the_hand_counted_numbers_and_leaves_floor_caught_out() {
   assert_eq "$(_gt_nums)" "5 4 2 0 1 2 8" || { _gt | jq -c .gate; rm -rf "$T"; return 1; }
   local txt want
   txt="$( cd "$T" && cmd_checkpoint_gate --product bundle )" || { rm -rf "$T"; return 1; }
-  for want in "bundle (rules r1): 9 calls in the last 90 days, 8 labelled, 1 unlabelled" \
+  for want in "bundle (rules r2): 9 calls in the last 90 days, 8 labelled, 1 unlabelled" \
     "Since the last reset (no reset in the last 90 days):" \
     "matches                          5 of 50" \
     "score-decided risky PRs caught   4 of 29" \
@@ -1402,26 +1580,26 @@ test_gate_lists_every_reset_of_the_last_90_days() {
   _gt_call 2 land 70; _gt_label 2 block
   _gt_call 3 land 30; _gt_label 3 ask
   _gt_call 4 ask 20; _gt_label 4 ask
-  jq -nc --arg at "$(_gt_at 10)" --arg id "$(_gt_id 4)" '{kind: "replay", id: "replay:r2@\($at)", at: $at, rules: "r2", from: ["r1"],
+  jq -nc --arg at "$(_gt_at 10)" --arg id "$(_gt_id 4)" '{kind: "replay", id: "replay:r3@\($at)", at: $at, rules: "r3", from: ["r2"],
     replayed: 1, changed: 1, unsafe: [$id], new_unsafe: [$id], unreplayable: [], reset: true, result: "reset", calls: []}' >> "$GT_F"
-  assert_eq "$(_gt | jq -r '[.resets[] | "\(.why):\(.pr // .rules)"] | join(" ")')" "unsafe miss:2 unsafe miss:3 rules change:r2" || { rm -rf "$T"; return 1; }
+  assert_eq "$(_gt | jq -r '[.resets[] | "\(.why):\(.pr // .rules)"] | join(" ")')" "unsafe miss:2 unsafe miss:3 rules change:r3" || { rm -rf "$T"; return 1; }
   assert_eq "$(_gt | jq -r '"\(.reset.why) \(.gate.labelled)"')" "rules change 0" || { rm -rf "$T"; return 1; }
   local txt want
   txt="$( cd "$T" && cmd_checkpoint_gate --product bundle )" || { rm -rf "$T"; return 1; }
   for want in "Resets in the last 90 days, oldest first:" \
     "    $(_gt_at 70 | cut -c1-10): an unsafe miss on widget#2, called land, labelled block" \
     "    $(_gt_at 30 | cut -c1-10): an unsafe miss on widget#3, called land, labelled ask" \
-    "    $(_gt_at 10 | cut -c1-10): rules r2 replayed with an unsafe miss on widget#4"; do
+    "    $(_gt_at 10 | cut -c1-10): rules r3 replayed with an unsafe miss on widget#4"; do
     assert_contains "$txt" "$want" || { echo "$txt"; rm -rf "$T"; return 1; }
   done
   rm -rf "$T"
 }
 
 # A call as evaluate() records it, with the signals a replay remakes it
-# from: <lines> changed lines, <code> code files, nothing else. Under r1,
+# from: <lines> changed lines, <code> code files, nothing else. Under r2,
 # 500 lines and a code file score 25 (ask); 10 lines and none score 0 (land).
 _gt_signed() { # <pr> <call> <hours ago> <changed lines> <code files> [rules]
-  _gt_call "$1" "$2" "$3" "" "$(jq -nc --argjson l "$4" --argjson c "$5" --arg r "${6:-r1}" '{rules: $r, points: [], process: [],
+  _gt_call "$1" "$2" "$3" "" "$(jq -nc --argjson l "$4" --argjson c "$5" --arg r "${6:-r2}" '{rules: $r, points: [], process: [],
     signals: {files: 1, changed_lines: $l, code_files: $c, ui_files: 0, t2_cases: [], reverted_files: []},
     gates: {checks: "green", approval: "approved", qa: "none"}, t0: {mode: "ask", cases: []}}')"
 }
@@ -1431,7 +1609,7 @@ _gt_replay() { # <rules JSON over the installed ones> [now]
 }
 
 # A RULES CHANGE WITH NO UNSAFE MISS CARRIES THE COUNTS OVER (a2): every
-# labelled call made under r1 is remade from its stored signals under r2 and
+# labelled call made under r2 is remade from its stored signals under r3 and
 # compared with its label, the result is a replay line stored beside the
 # record, and the counts go on as they were. Replaying again finds nothing.
 test_replay_without_an_unsafe_miss_carries_the_counts_over() {
@@ -1441,41 +1619,41 @@ test_replay_without_an_unsafe_miss_carries_the_counts_over() {
   _gt_signed 3 land 30 10 0                   # unlabelled: not replayed
   local before line
   before="$(_gt_nums)"
-  # r2 raises the points for unknown coverage: #1 scores 30, still ask
-  line="$(_gt_replay '{"version": "r2", "coverage_unknown": 15}')" || { rm -rf "$T"; return 1; }
+  # r3 raises the points for unknown coverage: #1 scores 30, still ask
+  line="$(_gt_replay '{"version": "r3", "coverage_unknown": 15}')" || { rm -rf "$T"; return 1; }
   assert_eq "$(jq -r '"\(.kind) \(.rules) \(.from | join(",")) \(.replayed) \(.reset) \(.result)"' <<<"$line")" \
-    "replay r2 r1 2 false carry over" || { rm -rf "$T"; return 1; }
+    "replay r3 r2 2 false carry over" || { rm -rf "$T"; return 1; }
   assert_eq "$(jq -r '[.calls[] | "\(.pr):\(.was)>\(.now):\(.score):\(.result)"] | join(" ")' <<<"$line")" \
     "1:ask>ask:30:match 2:land>land:0:match" || { rm -rf "$T"; return 1; }
   printf '%s\n' "$line" >> "$GT_F"
   assert_eq "$(_gt_nums)" "$before" || { rm -rf "$T"; return 1; }
   assert_eq "$before" "2 1 0 0 0 0 2" || { rm -rf "$T"; return 1; }
-  assert_eq "$(_gt | jq -r '"\(.reset) \(.replays[0].rules) \(.replays[0].result)"')" "null r2 carry over" || { rm -rf "$T"; return 1; }
-  assert_eq "$(_gt_replay '{"version": "r2", "coverage_unknown": 15}')" null || { rm -rf "$T"; return 1; }
+  assert_eq "$(_gt | jq -r '"\(.reset) \(.replays[0].rules) \(.replays[0].result)"')" "null r3 carry over" || { rm -rf "$T"; return 1; }
+  assert_eq "$(_gt_replay '{"version": "r3", "coverage_unknown": 15}')" null || { rm -rf "$T"; return 1; }
   rm -rf "$T"
 }
 
-# A RULES CHANGE THAT WOULD MISS A RISKY PR RESETS THE COUNTS (a2): under r2
+# A RULES CHANGE THAT WOULD MISS A RISKY PR RESETS THE COUNTS (a2): under r3
 # a call you labelled ask would have been land - an unsafe miss. Every count
-# made before the replay stops; a call made after it counts. An r1 call
+# made before the replay stops; a call made after it counts. An r2 call
 # labelled later is replayed too, and the miss already found does not reset
 # the counts a second time.
 test_replay_with_an_unsafe_miss_resets_the_counts() {
   _gt_ws
-  _gt_signed 1 ask 50 500 1; _gt_label 1 ask  # r2: 25 points is land - unsafe
+  _gt_signed 1 ask 50 500 1; _gt_label 1 ask  # r3: 25 points is land - unsafe
   _gt_signed 2 land 40 10 0; _gt_label 2 land
-  _gt_signed 4 ask 35 2000 1                  # labelled after the replay; r2: 40, ask
+  _gt_signed 4 ask 35 2000 1                  # labelled after the replay; r3: 40, ask
   local line
-  line="$(_gt_replay '{"version": "r2", "ask_from": 30}' "$(_gt_at 20)")" || { rm -rf "$T"; return 1; }
+  line="$(_gt_replay '{"version": "r3", "ask_from": 30}' "$(_gt_at 20)")" || { rm -rf "$T"; return 1; }
   assert_eq "$(jq -r '"\(.replayed) \(.changed) \(.unsafe | join(",")) \(.reset) \(.result)"' <<<"$line")" \
     "2 1 $(_gt_id 1) true reset" || { rm -rf "$T"; return 1; }
   printf '%s\n' "$line" >> "$GT_F"
   assert_eq "$(_gt_nums)" "0 0 0 0 0 0 0" || { _gt | jq -c .gate; rm -rf "$T"; return 1; }
-  assert_eq "$(_gt | jq -r '.reset | "\(.why) \(.rules) \(.unsafe | join(","))"')" "rules change r2 $(_gt_id 1)" || { rm -rf "$T"; return 1; }
-  _gt_signed 3 block 10 2000 1 r2; _gt_label 3 block   # made after the replay
+  assert_eq "$(_gt | jq -r '.reset | "\(.why) \(.rules) \(.unsafe | join(","))"')" "rules change r3 $(_gt_id 1)" || { rm -rf "$T"; return 1; }
+  _gt_signed 3 block 10 2000 1 r3; _gt_label 3 block   # made after the replay
   assert_eq "$(_gt_nums)" "1 1 1 0 0 0 1" || { _gt | jq -c .gate; rm -rf "$T"; return 1; }
   _gt_label 4 ask
-  line="$(_gt_replay '{"version": "r2", "ask_from": 30}')" || { rm -rf "$T"; return 1; }
+  line="$(_gt_replay '{"version": "r3", "ask_from": 30}')" || { rm -rf "$T"; return 1; }
   assert_eq "$(jq -r '"\(.replayed) \(.unsafe | length) \(.new_unsafe | length) \(.reset)"' <<<"$line")" "3 1 0 false" || { rm -rf "$T"; return 1; }
   printf '%s\n' "$line" >> "$GT_F"
   assert_eq "$(_gt_nums)" "1 1 1 0 0 0 1" || { rm -rf "$T"; return 1; }
@@ -1483,28 +1661,28 @@ test_replay_with_an_unsafe_miss_resets_the_counts() {
 }
 
 # THE STEWARD REPLAYS ON A RULES CHANGE (a2): calls labelled under an older
-# version (r0 here; the installed rules are r1) are replayed by the next
+# version (r1 here; the installed rules are r2) are replayed by the next
 # labelling step and the result appended beside them, once. `cel checkpoint
 # replay --dry-run` works one out first and records nothing; afterwards the
 # command has nothing to do, and `gate` says what reset the counts.
 test_label_step_replays_labelled_calls_after_a_rules_change() {
   _gt_ws
-  _gt_signed 1 ask 50 10 0 r0; _gt_label 1 ask    # r1: 0 points, land - an unsafe miss
-  _gt_signed 2 land 40 10 0 r0; _gt_label 2 land
+  _gt_signed 1 ask 50 10 0 r1; _gt_label 1 ask    # r2: 0 points, land - an unsafe miss
+  _gt_signed 2 land 40 10 0 r1; _gt_label 2 land
   GT_F="$T/.cel/checkpoint/lone.jsonl"
-  _gt_signed 7 ask 50 500 1 r0; _gt_label 7 ask   # r1: 25 points, ask - a match
+  _gt_signed 7 ask 50 500 1 r1; _gt_label 7 ask   # r2: 25 points, ask - a match
   local dry
   dry="$( cd "$T" && cmd_checkpoint_replay --dry-run )" || { rm -rf "$T"; return 1; }
-  assert_contains "$dry" "lone: rules r1 - 1 labelled call made under r0 replayed from their stored signals; 0 called differently, 1 now match their label" || { echo "$dry"; rm -rf "$T"; return 1; }
-  assert_contains "$dry" "bundle: rules r1 - 2 labelled calls made under r0 replayed" || { echo "$dry"; rm -rf "$T"; return 1; }
+  assert_contains "$dry" "lone: rules r2 - 1 labelled call made under r1 replayed from their stored signals; 0 called differently, 1 now match their label" || { echo "$dry"; rm -rf "$T"; return 1; }
+  assert_contains "$dry" "bundle: rules r2 - 2 labelled calls made under r1 replayed" || { echo "$dry"; rm -rf "$T"; return 1; }
   assert_contains "$dry" "unsafe miss on widget#1: every count resets" || { echo "$dry"; rm -rf "$T"; return 1; }
   assert_contains "$dry" "dry run: nothing recorded" || { rm -rf "$T"; return 1; }
   assert_eq "$(cat "$T"/.cel/checkpoint/*.jsonl | jq -s 'map(select(.kind == "replay")) | length')" 0 || { rm -rf "$T"; return 1; }
   checkpoint_label_tick "$T" || { rm -rf "$T"; return 1; }
   checkpoint_label_tick "$T" || { rm -rf "$T"; return 1; }
-  assert_eq "$(jq -r 'select(.kind == "replay") | "\(.rules) \(.from | join(",")) \(.result)"' "$T/.cel/checkpoint/bundle.jsonl")" "r1 r0 reset" || { rm -rf "$T"; return 1; }
+  assert_eq "$(jq -r 'select(.kind == "replay") | "\(.rules) \(.from | join(",")) \(.result)"' "$T/.cel/checkpoint/bundle.jsonl")" "r2 r1 reset" || { rm -rf "$T"; return 1; }
   assert_eq "$(jq -r 'select(.kind == "replay") | .result' "$T/.cel/checkpoint/lone.jsonl")" "carry over" || { rm -rf "$T"; return 1; }
-  assert_contains "$( cd "$T" && cmd_checkpoint_gate --product bundle )" "rules r1 replayed with an unsafe miss on widget#1" || { rm -rf "$T"; return 1; }
+  assert_contains "$( cd "$T" && cmd_checkpoint_gate --product bundle )" "rules r2 replayed with an unsafe miss on widget#1" || { rm -rf "$T"; return 1; }
   assert_contains "$( cd "$T" && cmd_checkpoint_replay )" "bundle: no replay due" || { rm -rf "$T"; return 1; }
   rm -rf "$T"
 }
@@ -1529,9 +1707,10 @@ test_gate_reports_a_floor_not_fired_in_90_days_as_possibly_dead() {
 }
 
 # A REPLAY UNDER THE SAME RULES REMAKES EACH CALL: decide() over what the
-# record keeps (seen_of) gives back the call, score, band, floors, points,
-# process signals, T0 mode and reasons evaluate() made - so a replay under
-# new rules starts from exactly what was seen.
+# record keeps (seen_of), read again as a replay reads it (still_seen), gives
+# back the call, score, band, floors, points, process signals, T0 mode and
+# reasons evaluate() made - so a replay under new rules starts from exactly
+# what was seen, and reading a call of the installed rules again drops nothing.
 test_replay_under_the_installed_rules_remakes_each_recorded_call() {
   local recs
   recs="$(
@@ -1541,8 +1720,11 @@ test_replay_under_the_installed_rules_remakes_each_recorded_call() {
     _ck_eval "$(_ck_new src/b.ts 'y')" '{"checks": "red", "approval": "changes", "qa": "changes"}'
     _ck_eval "$(_ck_new src/payroll/run.ts 'z')" '{}' '{"sensitive": ["src/payroll/**"]}'
     _ck_eval "$(_ck_new ops/litestream.yml 'litestream: {}')" '{"afk": true}'
-    _ck_eval "$(_ck_mod src/c.ts '-a' '+b')" '{"reverted_files": ["src/c.ts"]}')"
-  assert_eq "$(jq -r .call <<<"$recs" | sort | uniq -c | awk '{print $2 "=" $1}' | paste -sd' ')" "ask=5 block=1 land=1" || return 1
+    _ck_eval "$(_ck_mod src/c.ts '-a' '+b')" '{"reverted_files": ["src/c.ts"]}'
+    _ck_eval "$(_ck_new src/billing/receipt.ts 'x')"
+    _ck_eval "$(_ck_new dist/billing/charge.js 'stripe.charges.create({})')"
+    _ck_eval "$(_ck_new src/vault/receipt.ts 'x')" '{}' '{"cases": {"money-invoices": ["src/vault/**"]}}')"
+  assert_eq "$(jq -r .call <<<"$recs" | sort | uniq -c | awk '{print $2 "=" $1}' | paste -sd' ')" "ask=8 block=1 land=1" || return 1
   python3 -c '
 import json, sys
 sys.path.insert(0, sys.argv[1])
@@ -1550,12 +1732,165 @@ import checkpoint
 bad = 0
 for line in sys.stdin:
     rec = json.loads(line)
-    made = checkpoint.decide(checkpoint.seen_of(rec))
+    made = checkpoint.decide(checkpoint.still_seen(checkpoint.seen_of(rec)))
     for k in ("rules", "call", "score", "band", "floors", "points", "process", "t0", "reasons"):
         if made[k] != rec[k]:
             print("%s: recorded %s, remade %s" % (k, json.dumps(rec[k]), json.dumps(made[k])))
             bad += 1
 sys.exit(1 if bad else 0)' "$CEL_ROOT/tools/checkpoint" <<<"$recs"
+}
+
+# A REPLAY READS A RECORDED CALL AGAIN AS FAR AS ITS RECORD CAN SAY (r2). A
+# record keeps each floor's evidence, the file and what was seen there, so a
+# floor no piece of whose evidence the installed rules would take is dropped
+# before the call is remade: r1's money-invoices on a sandbox's receipt, and
+# r1's privacy-logs read from a built bundle when the record proves the
+# change also touched a file that is not machine-written (it counts a code
+# file, or names such a file anywhere in its evidence). An r1 record that
+# cannot prove that keeps its floor: the change may have lived in the bundle
+# alone, which r2 reads. A floor with any evidence these rules still take
+# stays; so do a path the overlay named, a literal secret wherever it was
+# written, and a floor whose evidence list is full (20, so there may have
+# been more). An r1 call you labelled ask that r2 would have landed is an
+# unsafe miss, and the replay finds it.
+_gt_floored() { # <pr> <call> <hours ago> <case> <floor> <evidence JSON> [code files, 1] [JSON over the call] - a call as r1 recorded it, with one floor
+  _gt_call "$1" "$2" "$3" "" "$(jq -nc --arg c "$4" --arg f "$5" --argjson e "$6" --argjson n "${7:-1}" --argjson x "${8:-{\}}" '{rules: "r1",
+    floors: [{case: $c, floor: $f, decide_first: false, evidence: $e}], points: [], process: [],
+    signals: {files: 2, changed_lines: 10, code_files: $n, ui_files: 0, t2_cases: [], reverted_files: []},
+    gates: {checks: "green", approval: "approved", qa: "none"}, t0: {mode: "ask", cases: []}} + $x')"
+}
+test_r2_replay_drops_a_floor_the_installed_rules_would_not_have_seen() {
+  _gt_ws
+  local line receipt bundle named infra
+  receipt='{"file": "rust/crates/widget-sandbox/src/receipt.rs", "what": "path"}'
+  bundle='{"file": "web/app/dist/assets/index-AbC123.js", "what": "logs or sends a personal field: var e=Object.create"}'
+  named="{\"file\": \"src/vault/receipt.ts\", \"what\": \"path named by the product's overlay or the repo's rules\"}"
+  infra='{"case": "ship-infra", "floor": "ask", "decide_first": false, "evidence": [{"file": ".github/workflows/ci.yml", "what": "path"}]}'
+  _gt_floored 1 ask 90 money-invoices ask "[$receipt]"; _gt_label 1 land
+  _gt_floored 2 ask 85 money-invoices ask '[{"file": "src/invoices/list.ts", "what": "path"}]'; _gt_label 2 ask
+  _gt_floored 3 ask 80 money-invoices ask "[$named]"; _gt_label 3 ask
+  _gt_floored 4 ask 75 privacy-logs ask "[$bundle, $bundle]"; _gt_label 4 land
+  _gt_floored 5 ask 70 privacy-logs ask "[$bundle, {\"file\": \"src/api/signup.ts\", \"what\": \"logs or sends a personal field: console.log(user.email)\"}]"; _gt_label 5 ask
+  _gt_floored 6 ask 65 privacy-logs ask "$(jq -nc --argjson b "$bundle" '[range(20) | $b]')"; _gt_label 6 land
+  _gt_floored 7 block 60 access-secret-literal block '[{"file": "web/app/dist/assets/index-AbC123.js", "what": "a token in an added line"}]'; _gt_label 7 block
+  # no code file counted and no other file named: nothing in this record
+  # proves the change went beyond the bundle, so its floor stays
+  _gt_floored 9 ask 58 privacy-logs ask "[$bundle, $bundle]" 0; _gt_label 9 land
+  # no code file counted, but another floor's evidence names a file that is
+  # not machine-written: the bundle's floor goes, the other stays
+  _gt_floored 10 ask 57 privacy-logs ask "[$bundle]" 0 "$(jq -nc --argjson b "$bundle" --argjson i "$infra" \
+    '{floors: [{case: "privacy-logs", floor: "ask", decide_first: false, evidence: [$b]}, $i]}')"; _gt_label 10 ask
+  line="$(python3 "$CEL_ROOT/tools/checkpoint/gate.py" replay --now "$GT_NOW" "$GT_F")" || { rm -rf "$T"; return 1; }
+  assert_eq "$(jq -r '[.calls[] | "\(.pr):\(.was)>\(.now):\(.result)"] | join(" ")' <<<"$line")" \
+    "1:ask>land:match 2:ask>ask:match 3:ask>ask:match 4:ask>land:match 5:ask>ask:match 6:ask>ask:cautious 7:block>block:match 9:ask>ask:cautious 10:ask>ask:match" || { rm -rf "$T"; return 1; }
+  assert_eq "$(jq -r '"\(.rules) \(.from | join(",")) \(.replayed) \(.changed) \(.unsafe | length) \(.result)"' <<<"$line")" \
+    "r2 r1 9 2 0 carry over" || { rm -rf "$T"; return 1; }
+  assert_eq "$(jq -c 'select(.kind == "call" and (.pr == 9 or .pr == 10))' "$GT_F" | python3 -c '
+import json, sys
+sys.path.insert(0, sys.argv[1])
+import checkpoint
+print(*[sorted(checkpoint.still_seen(checkpoint.seen_of(json.loads(line)))["cases"]) for line in sys.stdin])' "$CEL_ROOT/tools/checkpoint")" \
+    "['privacy-logs'] ['ship-infra']" || { rm -rf "$T"; return 1; }
+  # the same receipt call, labelled ask: r2 would have landed a PR you wanted to see
+  _gt_floored 8 ask 55 money-invoices ask "[$receipt]"; _gt_label 8 ask
+  line="$(python3 "$CEL_ROOT/tools/checkpoint/gate.py" replay --now "$GT_NOW" "$GT_F")" || { rm -rf "$T"; return 1; }
+  assert_eq "$(jq -r '"\(.unsafe | join(",")) \(.new_unsafe | length) \(.reset) \(.result)"' <<<"$line")" "$(_gt_id 8) 1 true reset" || { rm -rf "$T"; return 1; }
+  rm -rf "$T"
+}
+
+# AN R2 CALL KEEPS WHAT UNTESTED-AREA READ, AND A REPLAY DECIDES IT AGAIN.
+# The record's `tested` holds each changed file some test clears, with every
+# ground that holds (name, crate, module), and the change's own test files
+# that were counted. So a call that was land because the change touched its
+# module's suite says so in its record; replayed under rules that no longer
+# count that ground it fires untested-area and is ask; and labelled ask it is
+# an unsafe miss, which a replay under rules that keep the ground finds. A
+# call made under r1 has no `tested`: its untested files replay as recorded.
+_gt_stored() { # <pr> <hours ago> <evaluate's call> - the call as the record keeps it
+  jq -c --argjson pr "$1" --arg id "$(_gt_id "$1")" --arg at "$(_gt_at "$2")" \
+    '{kind: "call", id: $id, at: $at, repo: "widget", pr: $pr, head: ($id | split("@")[1]), mode: "record"} + .' <<<"$3" >> "$GT_F"
+}
+test_r2_call_keeps_what_untested_area_read_and_a_replay_decides_it_again() {
+  _gt_ws
+  local out line cli=rust/crates/widget-pipeline/src/cli.rs secret=rust/crates/widget-pipeline/src/secret.rs
+  # the live case whole: both files cleared on two grounds, by two test files of the change
+  out="$(_ck_eval "$(_ck_crate_src; _ck_crate_it; _ck_crate_suite)" '{}' null null "$_CK_CRATES")" || { rm -rf "$T"; return 1; }
+  assert_eq "$(jq -c .tested <<<"$out")" \
+    "{\"files\":[{\"file\":\"$cli\",\"by\":[\"crate\",\"module\"]},{\"file\":\"$secret\",\"by\":[\"crate\",\"module\"]}],\"more\":0,\"tests\":[\"rust/crates/widget-pipeline/tests/check.rs\",\"tests/pipeline.test.sh\"]}" \
+    || { rm -rf "$T"; return 1; }
+  # the same change with the crate's suite alone: land, and the record says why
+  out="$(_ck_eval "$(_ck_crate_src; _ck_crate_suite)" '{}' null null "$_CK_CRATES")" || { rm -rf "$T"; return 1; }
+  assert_eq "$(jq -r '"\(.rules) \(.call) \(.process | length)"' <<<"$out")" "r2 land 0" || { rm -rf "$T"; return 1; }
+  assert_eq "$(jq -c .tested <<<"$out")" \
+    "{\"files\":[{\"file\":\"$cli\",\"by\":[\"module\"]},{\"file\":\"$secret\",\"by\":[\"module\"]}],\"more\":0,\"tests\":[\"tests/pipeline.test.sh\"]}" \
+    || { rm -rf "$T"; return 1; }
+  # a file no test clears is in no ground's list: it is the signal itself
+  assert_eq "$(_ck_eval "$(_ck_crate_src)" '{}' null null "$_CK_CRATES" | jq -c '[.tested, (.process | length)]')" \
+    '[{"files":[],"more":0,"tests":[]},1]' || { rm -rf "$T"; return 1; }
+
+  _gt_stored 1 50 "$out"; _gt_label 1 land
+  # an r1 call: untested-area as r1 recorded it, and no `tested`
+  _gt_call 2 ask 40 "" "$(jq -nc --arg d "no test names $cli" '{rules: "r1", points: [], process: [{signal: "untested-area", detail: $d}],
+    signals: {files: 1, changed_lines: 10, code_files: 1, ui_files: 0, t2_cases: [], reverted_files: []},
+    gates: {checks: "green", approval: "approved", qa: "none"}, t0: {mode: "ask", cases: []}}')"; _gt_label 2 ask
+  # rules that no longer count a test for the module: the r2 call fires untested-area and is ask
+  line="$(_gt_replay '{"version": "r3", "tested_by": ["name", "crate"]}')" || { rm -rf "$T"; return 1; }
+  assert_eq "$(jq -r '[.calls[] | "\(.pr):\(.rules):\(.was)>\(.now):\(.result)"] | join(" ")' <<<"$line")" \
+    "1:r2:land>ask:cautious 2:r1:ask>ask:match" || { rm -rf "$T"; return 1; }
+  assert_eq "$(python3 -c '
+import json, sys
+sys.path.insert(0, sys.argv[1])
+import checkpoint
+made = checkpoint.decide(checkpoint.seen_of(json.loads(sys.argv[2])), dict(checkpoint.RULES, tested_by=["name", "crate"]))
+print(made["call"], made["process"][0]["detail"])' "$CEL_ROOT/tools/checkpoint" "$out")" "ask no test names $cli, $secret" || { rm -rf "$T"; return 1; }
+  # labelled ask, the r2 call is an unsafe miss: the gate says so, and so does
+  # a replay under rules that keep the ground; one that drops it remakes it ask
+  _gt_label 1 ask
+  assert_eq "$(_gt | jq -r '"\(.reset.why) \(.reset.pr)"')" "unsafe miss 1" || { rm -rf "$T"; return 1; }
+  line="$(_gt_replay '{"version": "r3"}')" || { rm -rf "$T"; return 1; }
+  assert_eq "$(jq -r '"\([.calls[] | "\(.pr):\(.was)>\(.now):\(.result)"] | join(" ")) \(.unsafe | join(",")) \(.result)"' <<<"$line")" \
+    "1:land>land:unsafe 2:ask>ask:match $(_gt_id 1) reset" || { rm -rf "$T"; return 1; }
+  line="$(_gt_replay '{"version": "r3", "tested_by": ["name", "crate"]}')" || { rm -rf "$T"; return 1; }
+  assert_eq "$(jq -r '"\([.calls[] | "\(.pr):\(.was)>\(.now):\(.result)"] | join(" ")) \(.unsafe | length) \(.result)"' <<<"$line")" \
+    "1:land>ask:match 2:ask>ask:match 0 carry over" || { rm -rf "$T"; return 1; }
+  # the r1 call under the installed rules: exactly as recorded
+  line="$(python3 "$CEL_ROOT/tools/checkpoint/gate.py" replay --now "$GT_NOW" "$GT_F")" || { rm -rf "$T"; return 1; }
+  assert_eq "$(jq -r '[.calls[] | "\(.pr):\(.rules):\(.was)>\(.now):\(.score):\(.result)"] | join(" ")' <<<"$line")" \
+    "2:r1:ask>ask:10:match" || { rm -rf "$T"; return 1; }
+  rm -rf "$T"
+}
+
+# AN R2 CALL KEEPS WHETHER ITS CHANGE WENT BEYOND MACHINE-WRITTEN FILES, AND A
+# REPLAY READS THAT. The record's `machine_written` counts the change's
+# machine-written files and its others. A change that lived in a bundle alone
+# was read in full: its floor is the record's, and a replay keeps it. A change
+# that also touched its own source did not read the bundle: it is land, and
+# stays land. An r1 record has no such count; what it can prove is read from
+# what it does keep, and where it proves nothing the replay does not know.
+test_r2_call_keeps_what_the_machine_written_rule_read_and_a_replay_reads_it() {
+  _gt_ws
+  local line alone mixed
+  line="$(_ck_bundle_line)"
+  alone="$(_ck_eval "$(_ck_new web/app/dist/assets/index-AbC123.js "$line")")" || { rm -rf "$T"; return 1; }
+  mixed="$(_ck_eval "$(_ck_own; _ck_new web/app/dist/assets/index-AbC123.js "$line")")" || { rm -rf "$T"; return 1; }
+  assert_eq "$(jq -c '[.call, [.floors[].case], .machine_written]' <<<"$alone")" '["ask",["privacy-logs"],{"files":1,"other":0}]' || { rm -rf "$T"; return 1; }
+  assert_eq "$(jq -c '[.call, [.floors[].case], .machine_written]' <<<"$mixed")" '["land",[],{"files":1,"other":1}]' || { rm -rf "$T"; return 1; }
+  _gt_stored 1 50 "$alone"; _gt_label 1 ask
+  _gt_stored 2 40 "$mixed"; _gt_label 2 land
+  line="$(_gt_replay '{"version": "r3"}')" || { rm -rf "$T"; return 1; }
+  assert_eq "$(jq -r '"\([.calls[] | "\(.pr):\(.rules):\(.was)>\(.now):\(.result)"] | join(" ")) \(.result)"' <<<"$line")" \
+    "1:r2:ask>ask:match 2:r2:land>land:match carry over" || { rm -rf "$T"; return 1; }
+  # what a replay knows of each record: an r2 call says it; an r1 call proves
+  # it by a code file it counted, or does not know
+  _gt_floored 3 ask 30 privacy-logs ask '[{"file": "web/app/dist/assets/index-AbC123.js", "what": "logs or sends a personal field: var e"}]' 1
+  _gt_floored 4 ask 20 privacy-logs ask '[{"file": "web/app/dist/assets/index-AbC123.js", "what": "logs or sends a personal field: var e"}]' 0
+  assert_eq "$(jq -c 'select(.kind == "call")' "$GT_F" | python3 -c '
+import json, sys
+sys.path.insert(0, sys.argv[1])
+import checkpoint
+print(*[checkpoint.seen_of(json.loads(line))["beside"] for line in sys.stdin])' "$CEL_ROOT/tools/checkpoint")" \
+    "False True True None" || { rm -rf "$T"; return 1; }
+  rm -rf "$T"
 }
 
 # THE GATE COUNTS THE LATEST LABEL: a relabel (the call asked again after a
@@ -1575,7 +1910,7 @@ test_gate_and_replay_count_the_latest_label() {
   assert_eq "$(_gt | jq -r '"\(.labelled) \(.window.matches) \(.window.unsafe_misses)"')" "3 2 1" || { rm -rf "$T"; return 1; }
   assert_contains "$( cd "$T" && cmd_checkpoint_gate --product bundle )" \
     "an unsafe miss on widget#3, called land, labelled block" || { rm -rf "$T"; return 1; }
-  _gt_signed 5 land 50 10 0 r0; _gt_label 5 land      # r1 remakes it land: a match
+  _gt_signed 5 land 50 10 0 r1; _gt_label 5 land      # r2 remakes it land: a match
   local line
   line="$(python3 "$CEL_ROOT/tools/checkpoint/gate.py" replay --now "$GT_NOW" "$GT_F")" || { rm -rf "$T"; return 1; }
   assert_eq "$(jq -r '"\(.replayed) \(.calls[0].label) \(.calls[0].result) \(.reset)"' <<<"$line")" "1 land match false" || { rm -rf "$T"; return 1; }
