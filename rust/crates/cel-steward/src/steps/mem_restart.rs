@@ -61,10 +61,15 @@
 //! idle - then not held back by the window, since it stopped for this - and an
 //! agent that ignores the mail keeps running, the kernel still the last
 //! resort. Its restart is in place in its saved session, and the agent hears
-//! of it on the next tick, which says whether that session gave the memory
-//! back: over the limit still, it is restarted once more, FRESH (`--restart
-//! --fresh`, lib/rex.sh), and pointed at the handoff it wrote since it was
-//! asked - with no such handoff it is left to the window. Core is told (root's
+//! of it once the new runtime has run SETTLE_SECS - before then it may still
+//! be loading that session and read small - which says whether that session
+//! gave the memory back: over the limit still, it is restarted once more,
+//! FRESH (`--restart --fresh`, lib/rex.sh), and pointed at the handoff it
+//! wrote since it was asked - with no such handoff it is left to the window.
+//! A restart that is refused or fails keeps the ask: it is tried again the
+//! next time the agent is idle, with no second ask and no second word to
+//! root. A restart whose follow-up cannot be recorded is said so, the agent
+//! told at once, and held to the window like any other. Core is told (root's
 //! mailbox is its own), never asked and never restarted; an agent its owner
 //! stopped or switched off is left alone, as above.
 //!
@@ -99,6 +104,9 @@ const QUIET_SECS: u64 = 900;
 const GRACE_SECS: i64 = 120;
 /// How much of a transcript's end is read for its last message.
 const TAIL_BYTES: u64 = 4 << 20;
+/// How long a runtime restarted in its saved session runs before its memory
+/// is judged: until then it may still be loading that session.
+const SETTLE_SECS: i64 = 300;
 
 /// An agent's ceiling episode in the steward's state: `mem-ceiling-<name>`.
 const EPISODE: &str = "mem-ceiling-";
@@ -119,7 +127,8 @@ enum Episode {
     /// Asked at `at`, at `mb`, to hand off and stop.
     Asked { at: i64, mb: u64 },
     /// Asked at `at` (at `mb`) and restarted in its saved session since: the
-    /// next tick that sees it says whether that gave the memory back.
+    /// first tick after its new runtime has run SETTLE_SECS says whether that
+    /// gave the memory back.
     Resumed { at: i64, mb: u64 },
     /// Core: told, never asked.
     Told,
@@ -258,6 +267,15 @@ fn one(t: &mut Tick, a: &Agent, procs: &Procs, l: &Limits) -> Step<()> {
     let key = format!("{EPISODE}{}", a.name);
     let ep = Episode::read(t, &key);
     let (size, limit) = (human(mb), human(l.limit_mb));
+    if let Some(Episode::Resumed { .. }) = ep {
+        if let Some(age) = procs.age(a.pid).filter(|s| *s < SETTLE_SECS) {
+            ok(&format!(
+                "{} was restarted in its saved session {age}s ago: its memory ({size}) is judged once it has run {SETTLE_SECS}s, as it may still be loading that session",
+                a.name
+            ));
+            return Ok(());
+        }
+    }
     if mb <= l.limit_mb {
         if let Some(e) = ep {
             t.state.forget(&key);
@@ -299,7 +317,11 @@ fn one(t: &mut Tick, a: &Agent, procs: &Procs, l: &Limits) -> Step<()> {
     if let Some(Episode::Resumed { at, mb: was }) = ep {
         return after_resume(t, a, procs, l, &key, at, was, mb);
     }
-    let asked = matches!(ep, Some(Episode::Asked { .. }));
+    let asked_at = match ep {
+        Some(Episode::Asked { at, .. }) => Some(at),
+        _ => None,
+    };
+    let asked = asked_at.is_some();
     let rkey = format!("mem-restart-{}", a.name);
     let now = epoch_secs();
     let last = t
@@ -307,8 +329,11 @@ fn one(t: &mut Tick, a: &Agent, procs: &Procs, l: &Limits) -> Step<()> {
         .value(&rkey)
         .and_then(|v| v.parse::<i64>().ok())
         .unwrap_or(0);
-    // An agent asked to stop for its restart is not held back by the window.
-    let held = !asked && last > 0 && now - last < (l.hours * 3600) as i64;
+    // An agent asked to stop for its restart is not held back by the window -
+    // unless that restart has run since it was asked (and could not be
+    // followed up): a refused or failed one gives its attempt back below.
+    let held =
+        !asked_at.is_some_and(|at| last < at) && last > 0 && now - last < (l.hours * 3600) as i64;
     let window = || {
         warn(&format!(
             "{} is at {size} of memory (limit {limit}) - it was restarted for memory {}h ago, and is not again within {}h",
@@ -354,8 +379,16 @@ fn one(t: &mut Tick, a: &Agent, procs: &Procs, l: &Limits) -> Step<()> {
     let r = t.ask(&["rex_memory_restart", &a.name])?;
     let line = r.out.split('\n').next().unwrap_or("").to_string();
     let (outcome, detail) = line.split_once('\t').unwrap_or((line.as_str(), ""));
-    if outcome != "restarted" && asked {
-        t.state.forget(&key);
+    if asked && outcome != "restarted" {
+        if outcome == "gone" {
+            t.state.forget(&key);
+        } else if last > 0 {
+            // the ask is kept, and the attempt does not hold the next one
+            // back: tried again the next time it is idle
+            let _ = t.state.set(&rkey, &[&last.to_string()]);
+        } else {
+            t.state.forget(&rkey);
+        }
     }
     if outcome == "gone" {
         // stopped since the roster was read: the owner's, not a failure
@@ -376,10 +409,10 @@ fn one(t: &mut Tick, a: &Agent, procs: &Procs, l: &Limits) -> Step<()> {
                 &ws,
                 &size,
                 &limit,
-                l.hours,
                 outcome,
                 detail,
                 "in-place restart",
+                &format!("The steward will not try again for {}h", l.hours),
                 &a.restart_cmd,
             );
         }
@@ -392,10 +425,10 @@ fn one(t: &mut Tick, a: &Agent, procs: &Procs, l: &Limits) -> Step<()> {
             &ws,
             &size,
             &limit,
-            l.hours,
             outcome,
             detail,
             "in-place restart",
+            "It was asked to stop for this restart, so the steward tries again the next time it finds it idle",
             &a.restart_cmd,
         );
         return Ok(());
@@ -413,15 +446,25 @@ fn one(t: &mut Tick, a: &Agent, procs: &Procs, l: &Limits) -> Step<()> {
     );
     ok(&happened);
     notice(t, &ws, &a.name, &happened);
-    // The agent hears of it next tick, which says whether its session gave
-    // the memory back; told now when that cannot be recorded.
+    // The agent hears of it once its new runtime has settled, which says
+    // whether its session gave the memory back. A follow-up that cannot be
+    // recorded leaves the ask, which the window then holds (see `held`): the
+    // agent is told now, and not restarted again before the window passes.
     let resumed = [String::from("resumed"), at.to_string(), was.to_string()];
     let resumed: Vec<&str> = resumed.iter().map(String::as_str).collect();
-    if t.state.set(&key, &resumed).is_err() && !ws.is_empty() {
-        t.inbox.send(&ws, &a.name, "status", "", &format!(
-            "steward: you were restarted in place, in your own Rex window and your saved session, to free memory, as the steward told you it would: you had grown to {}, over this box's hard ceiling of {}. Read your handoff at {} if you wrote one, and carry on from where you stopped.",
-            human(was), human(l.ceiling_mb), a.handoff
+    if t.state.set(&key, &resumed).is_err() {
+        warn(&format!(
+            "{} was restarted in place, but the steward's state ({}) cannot be written to follow it up: it is told now, and not judged again after its restart - it is restarted for memory again only after {}h, like any agent",
+            a.name,
+            t.state.path().display(),
+            l.hours
         ));
+        if !ws.is_empty() {
+            t.inbox.send(&ws, &a.name, "status", "", &format!(
+                "steward: you were restarted in place, in your own Rex window and your saved session, to free memory, as the steward told you it would: you had grown to {}, over this box's hard ceiling of {}. Read your handoff at {} if you wrote one, and carry on from where you stopped.",
+                human(was), human(l.ceiling_mb), a.handoff
+            ));
+        }
     }
     Ok(())
 }
@@ -468,9 +511,9 @@ fn ask(t: &mut Tick, a: &Agent, key: &str, mb: u64, l: &Limits) -> Step<()> {
     Ok(())
 }
 
-/// The tick after an asked agent's restart in its saved session: still over
-/// the limit, it is restarted fresh from the handoff it wrote since it was
-/// asked - once it is idle.
+/// An asked agent restarted in its saved session, once its new runtime has
+/// settled: still over the limit, it is restarted fresh from the handoff it
+/// wrote since it was asked - once it is idle.
 #[allow(clippy::too_many_arguments)]
 fn after_resume(
     t: &mut Tick,
@@ -537,10 +580,10 @@ fn after_resume(
             &ws,
             &size,
             &limit,
-            l.hours,
             outcome,
             detail,
             "fresh restart from its handoff",
+            &format!("The steward will not try again for {}h", l.hours),
             &by_hand,
         );
         return Ok(());
@@ -642,8 +685,8 @@ fn restarted(t: &Tick, a: &Agent, ws: &str, size: &str, limit: &str, hours: u64,
     );
 }
 
-/// A restart that failed: root's. `what` names the restart, `by_hand` is the
-/// line that does it by hand.
+/// A restart that failed: root's. `what` names the restart, `again` says
+/// when the steward tries again, `by_hand` is the line that does it by hand.
 #[allow(clippy::too_many_arguments)]
 fn failed(
     t: &Tick,
@@ -651,10 +694,10 @@ fn failed(
     ws: &str,
     size: &str,
     limit: &str,
-    hours: u64,
     outcome: &str,
     detail: &str,
     what: &str,
+    again: &str,
     by_hand: &str,
 ) {
     let (state, kind) = if outcome == "refused" {
@@ -668,7 +711,7 @@ fn failed(
         detail
     };
     let msg = format!(
-        "steward: {} had grown to {size} of memory, over the box limit of {limit}, and its {what} failed: {detail}. {state}. The steward will not try again for {hours}h; by hand: {by_hand}",
+        "steward: {} had grown to {size} of memory, over the box limit of {limit}, and its {what} failed: {detail}. {state}. {again}; by hand: {by_hand}",
         a.name
     );
     err(&msg);
@@ -959,6 +1002,8 @@ struct Procs {
     p: Proc,
     kids: HashMap<u32, Vec<u32>>,
     start: HashMap<u32, i64>,
+    /// The box's uptime in whole seconds, when it can be read.
+    up: Option<i64>,
 }
 
 impl Procs {
@@ -979,7 +1024,13 @@ impl Procs {
             kids.entry(pp).or_insert_with(Vec::new).push(pid);
             start.insert(pid, st);
         }
-        Procs { p, kids, start }
+        let up = p.uptime_word().and_then(|u| u.parse::<i64>().ok());
+        Procs { p, kids, start, up }
+    }
+
+    /// Seconds since the process started; None when that cannot be read.
+    fn age(&self, pid: u32) -> Option<i64> {
+        Some(self.up? - self.start.get(&pid)? / clk_tck().unwrap_or(100))
     }
 
     /// A process and everything under it, in KiB.

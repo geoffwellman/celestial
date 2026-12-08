@@ -423,16 +423,33 @@ is restarted, exactly as above, only once it is idle - and then not held back
 by `memory.restart_every_hours`, since it stopped for this. An agent that
 ignores the mail keeps running; the kernel is still the last resort. The
 steward does not escalate to a kill. An agent that goes idle without writing
-a handoff is restarted the same way.
+a handoff is restarted the same way. An agent that is idle but has a
+long-lived process of its own still running under it (one started after its
+first two minutes) reads busy, so it is never restarted; that is left as it
+is.
+
+An in-place restart that is refused (the agent was working again) or fails
+keeps the ask: root hears of the failure, and the steward tries the restart
+again the next time it finds the agent idle - it does not ask the agent
+again, nor tell root of the ceiling again. The ask is recorded before its
+mail is sent, so a steward that dies between the two leaves the agent
+recorded as asked but unmailed; and root's mail is sent once, not retried if
+it cannot be queued.
 
 The restart is in place, in its saved session, with the owner's usual
-`restart` notice. On the next tick the steward reads the agent's memory
-again: under the limit, the agent is told it was restarted and pointed at its
+`restart` notice. A runtime just resumed may still be loading its saved
+session and read small, so the steward reads the agent's memory again only
+once the new runtime has run five minutes, and does nothing with it before
+then. Under the limit, the agent is told it was restarted and pointed at its
 handoff; still over it - the saved session itself is what holds the memory -
 the agent is restarted once more, once idle, **fresh** in the same window
 (`--restart --fresh`), the owner told again, and its first mail tells it to
 read the handoff and carry on from it. That needs a handoff written since the
 ask; with none, it is told so and left to `memory.restart_every_hours`.
+If the steward cannot write its state to follow the restart up, it says so
+on its output, tells the agent at once, and holds the agent to
+`memory.restart_every_hours` like any other, so it is not restarted again
+each time it goes idle.
 
 Core is told (in root's mailbox, which is its own, in the box's first
 workspace), never asked to stop and never restarted: the owner restarts it

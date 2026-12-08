@@ -12,7 +12,9 @@ source "$CEL_ROOT/tests/lib/steward-parity.sh"
 # else an empty omp composer). The restart itself (lib/rex.sh
 # rex_memory_restart) is stubbed: each call is logged to $SP_FX/restarts (its
 # arguments: `<name>`, or `<name> fresh`) and answers $SP_FX/restart.out
-# (default: restarted).
+# (default: restarted); with $SP_FX/freeze-state present it leaves the
+# steward's state unwritable behind it. A runtime's age is read from
+# $CEL_PROC/uptime, when a test writes one.
 _mr_box() {
   sp_setup || return 1
   printf 'workspaces:\n' > "$CEL_REGISTRY"
@@ -35,7 +37,7 @@ SH
 cel_agent_list() { jq -c '{result: {agents: .}}' "$SP_FX/agents.json"; }
 ws_orchestrator_mode() { if [ -f "$SP_FX/mode.$2" ]; then cat "$SP_FX/mode.$2"; else printf 'manual\tdefault'; fi; }
 ws_name() { printf '%s' "${1##*/}"; }
-rex_memory_restart() { printf '%s\n' "$*" >> "$SP_FX/restarts"; if [ -f "$SP_FX/restart.out" ]; then cat "$SP_FX/restart.out"; else printf 'restarted\t/sess/%s.jsonl\n' "$1"; fi; }
+rex_memory_restart() { printf '%s\n' "$*" >> "$SP_FX/restarts"; [ ! -f "$SP_FX/freeze-state" ] || chmod a-w "${CEL_STEWARD_STATE%/*}"; if [ -f "$SP_FX/restart.out" ]; then cat "$SP_FX/restart.out"; else printf 'restarted\t/sess/%s.jsonl\n' "$1"; fi; }
 EOF
 }
 _mr() { CEL_BRIDGE_TEST_STUBS="$SP_STUBS" "$CEL_ROOT/bin/cel" steward --step mem_restart; }
@@ -297,8 +299,9 @@ test_steward_asks_a_busy_agent_over_the_memory_ceiling_to_hand_off_once() {
 
 # ONCE IT STOPS, IT IS RESTARTED IN PLACE IN ITS SAVED SESSION - the window
 # does not hold it back, since it stopped for this - with the owner's routine
-# restart notice; the agent is told on the next tick, once its memory says
-# the session gave it back, and pointed at its handoff. The episode is then
+# restart notice; the agent is told once its new runtime has settled (this
+# fixture's /proc has no uptime, so on the next tick), its memory saying the
+# session gave it back, and pointed at its handoff. The episode is then
 # over: a later climb over the ceiling asks again.
 test_steward_restarts_an_asked_agent_in_its_session_once_it_stops() {
   _mr_box || { sp_teardown; return 1; }
@@ -360,6 +363,107 @@ test_steward_restarts_an_asked_agent_fresh_from_its_handoff_when_its_session_hol
   out="$(_mr 2>&1)"
   assert_eq "$(_restarts)" "alpha-orch beta-orch alpha-orch fresh" || { echo "$out"; sp_teardown; return 1; }
   assert_contains "$out" "beta-orch is at 5.5G of memory (limit 2.5G) - it was restarted for memory 0h ago" || { echo "$out"; sp_teardown; return 1; }
+  sp_teardown
+}
+
+# A RUNTIME JUST RESUMED IN ITS SAVED SESSION IS NOT JUDGED until it has run
+# five minutes: it may still be loading its transcript, and read small. Until
+# then nothing is done - its episode kept, nobody told, no fresh restart;
+# after, under the limit ends the episode and the agent is told, and over it
+# the fresh restart from its handoff follows.
+_mr_resumed() { # <name> <new pid> <PSS kB>: its runtime since its restart, started 2000s after boot
+  _mr_proc "$2" 1 200000 "$3" /usr/bin/omp --resume x
+  _mr_set "$1" ".pid = $2"
+}
+test_steward_judges_a_resumed_agent_only_once_its_new_runtime_has_settled() {
+  _mr_box || { sp_teardown; return 1; }
+  local out b_off="$SP_FX/beta/.cel/products/beta/orchestrator/handoff.md"
+  _mr_agent alpha-orch 4951 5767168 solo working
+  _mr_agent beta-orch 4952 5767168 solo working beta
+  _mr >/dev/null 2>&1
+  mkdir -p "${b_off%/*}"; echo 'open: gadget#7, waits on its review' > "$b_off"
+  _mr_set alpha-orch '.agent_status = "idle"'
+  _mr_set beta-orch '.agent_status = "idle"'
+  _mr >/dev/null 2>&1
+  assert_eq "$(_restarts)" "alpha-orch beta-orch" || { sp_teardown; return 1; }
+  # a minute after: alpha reads small while it loads, beta still big - neither judged
+  _mr_resumed alpha-orch 5951 1000000
+  _mr_resumed beta-orch 5952 5767168
+  printf '2060.00 1000.00\n' > "$CEL_PROC/uptime"
+  out="$(_mr 2>&1)"
+  assert_eq "$(_restarts)" "alpha-orch beta-orch" || { echo "$out"; sp_teardown; return 1; }
+  assert_eq "$(_mail alpha '.to == "alpha-orch" and (.message | contains("you were restarted"))')" 0 || { echo "$out"; sp_teardown; return 1; }
+  assert_eq "$(_mail beta '.to == "beta-orch" and (.message | contains("you were restarted"))')" 0 || { echo "$out"; sp_teardown; return 1; }
+  assert_contains "$out" "alpha-orch was restarted in its saved session 60s ago: its memory (976M) is judged once it has run 300s" || { echo "$out"; sp_teardown; return 1; }
+  assert_eq "$(grep -c '^mem-ceiling-alpha-orch resumed ' "$CEL_STEWARD_STATE")" 1 || { sp_teardown; return 1; }
+  # settled: alpha's episode ends and it is told; beta is restarted fresh from its handoff
+  printf '2400.00 1000.00\n' > "$CEL_PROC/uptime"
+  out="$(_mr 2>&1)"
+  assert_eq "$(_restarts)" "alpha-orch beta-orch beta-orch fresh" || { echo "$out"; sp_teardown; return 1; }
+  assert_eq "$(_mail alpha '.to == "alpha-orch" and (.message | contains("and are at 976M now"))')" 1 || { echo "$out"; sp_teardown; return 1; }
+  assert_eq "$(grep -c '^mem-ceiling-alpha-orch ' "$CEL_STEWARD_STATE")" 0 || { sp_teardown; return 1; }
+  assert_contains "$out" "beta-orch was restarted again to free memory: its saved session alone was still at 5.5G" || { echo "$out"; sp_teardown; return 1; }
+  sp_teardown
+}
+
+# A REFUSED IN-PLACE RESTART KEEPS THE ASK: root hears of the refusal, and the
+# restart is tried again the next time the agent is idle - the agent is not
+# asked again, root not told of the ceiling again, and the refused attempt
+# does not hold the retry back to the window.
+test_steward_retries_a_refused_restart_of_an_asked_agent_without_asking_again() {
+  _mr_box || { sp_teardown; return 1; }
+  local out
+  _mr_agent alpha-orch 4961 5767168 solo working
+  printf 'mem-restart-alpha-orch %s\n' "$(( $(date +%s) - 3600 ))" > "$CEL_STEWARD_STATE"
+  _mr >/dev/null 2>&1
+  # idle, but working again by the time its restart acts: refused
+  _mr_set alpha-orch '.agent_status = "idle"'
+  printf 'refused\tcel agent start orchestrator --restart: alpha-orch is working\n' > "$SP_FX/restart.out"
+  out="$(_mr 2>&1)"
+  assert_eq "$(_restarts)" "alpha-orch" || { echo "$out"; sp_teardown; return 1; }
+  assert_eq "$(_mail alpha '.to == "root" and .kind == "escalation" and .fp == "mem-restart-alpha-orch"')" 1 || { echo "$out"; sp_teardown; return 1; }
+  # working again: no second ask, no second word to root of the ceiling (a
+  # second would roll up into the first item, so the messages are counted)
+  _mr_set alpha-orch '.agent_status = "working"'
+  out="$(_mr 2>&1)"
+  assert_eq "$(_mail alpha '.to == "alpha-orch" and (.message | contains("write a handoff to"))')" 1 || { echo "$out"; sp_teardown; return 1; }
+  assert_eq "$(_mail alpha '.to == "root" and (.message | contains("It has been asked, once"))')" 1 || { echo "$out"; sp_teardown; return 1; }
+  assert_contains "$out" "alpha-orch is at 5.5G of memory (limit 2.5G) - its restart waits until it is idle: it is working; it was asked to hand off and stop" || { echo "$out"; sp_teardown; return 1; }
+  # idle again: restarted in its saved session, the window not holding it back
+  _mr_set alpha-orch '.agent_status = "idle"'
+  rm -f "$SP_FX/restart.out"
+  out="$(_mr 2>&1)"
+  assert_eq "$(_restarts)" "alpha-orch alpha-orch" || { echo "$out"; sp_teardown; return 1; }
+  assert_eq "$(_mail alpha '.to == "owner" and .notice == "restart" and .group_key == "mem-restart"')" 1 || { echo "$out"; sp_teardown; return 1; }
+  assert_eq "$(grep -c '^mem-ceiling-alpha-orch resumed ' "$CEL_STEWARD_STATE")" 1 || { sp_teardown; return 1; }
+  # what root heard of the refusal: that it is tried again, not held for the window
+  assert_contains "$(jq -rs '.[] | select(.fp == "mem-restart-alpha-orch") | .message' "$CEL_INBOX_DIR/alpha.jsonl")" \
+    "It was not stopped and still runs. It was asked to stop for this restart, so the steward tries again the next time it finds it idle; by hand: cel agent start orchestrator --product alpha --workspace alpha --session-backend rex --restart" || { sp_teardown; return 1; }
+  sp_teardown
+}
+
+# A RESTART WHOSE FOLLOW-UP CANNOT BE RECORDED (the steward's state could not
+# be written for a moment, as it ran) is said so on the steward's output, the
+# agent told at once, and the agent held to the window like any other: idle
+# and still over the limit, it is not restarted again each time it goes idle.
+_mr_thaw() { chmod u+w "${CEL_STEWARD_STATE%/*}"; rm -f "$SP_FX/freeze-state"; }
+test_steward_holds_an_asked_agent_to_the_window_when_its_restart_cannot_be_followed_up() {
+  _mr_box || { sp_teardown; return 1; }
+  local out said
+  _mr_agent alpha-orch 4971 5767168 solo working
+  _mr >/dev/null 2>&1
+  _mr_set alpha-orch '.agent_status = "idle"'
+  : > "$SP_FX/freeze-state"
+  said="$(_mr 2>&1)"
+  _mr_thaw
+  assert_eq "$(_restarts)" "alpha-orch" || { echo "$said"; sp_teardown; return 1; }
+  # the state writable again: idle and over the limit, held to the window
+  out="$(_mr 2>&1)"
+  _mr_thaw
+  assert_eq "$(_restarts)" "alpha-orch" || { echo "$out"; sp_teardown; return 1; }
+  assert_contains "$out" "alpha-orch is at 5.5G of memory (limit 2.5G) - it was restarted for memory 0h ago, and is not again within 12h" || { echo "$out"; sp_teardown; return 1; }
+  assert_contains "$said" "alpha-orch was restarted in place, but the steward's state ($CEL_STEWARD_STATE) cannot be written to follow it up: it is told now" || { echo "$said"; sp_teardown; return 1; }
+  assert_eq "$(_mail alpha '.to == "alpha-orch" and (.message | contains("you were restarted in place, in your own Rex window and your saved session"))')" 1 || { sp_teardown; return 1; }
   sp_teardown
 }
 
