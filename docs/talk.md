@@ -1,12 +1,13 @@
 # Talk
 
-Talk lets the owner talk an idea through with a product's lead by voice, on
-the dashboard's **Talk** screen (`/talk`). The voice reads that product's
-backlog, its plan and spec pages and its open pull requests, and drafts items
-as the owner settles on them. When the talk ends, the transcript and every
-draft go to `<product>-lead` in one inbox message. The lead turns the drafts
-into proposed items, ranks them and replies, and the reply shows on the Talk
-screen beside the talk.
+Talk lets the owner talk an idea through by voice, on the dashboard's
+**Talk** screen (`/talk`), with a product's lead or with core (see
+[Talk to](#talk-to)). With a lead, which is the default, the voice reads
+that product's backlog, its plan and spec pages and its open pull requests,
+and drafts items as the owner settles on them. When the talk ends, the
+transcript and every draft go to `<product>-lead` in one inbox message. The
+lead turns the drafts into proposed items, ranks them and replies, and the
+reply shows on the Talk screen beside the talk.
 
 The voice reads and drafts. It also reads the owner's open decision cards
 and records his spoken answer to one (below), says what is in flight, and
@@ -17,16 +18,19 @@ request, or to start or stop an agent.
 
 ## Using it
 
-1. Open the dashboard's Talk screen and pick a product. A product needs a lead
-   (`lead: true` in `workspace.yaml`, see [backlog.md](backlog.md)) to take a
-   talk.
+1. Open the dashboard's Talk screen and pick a product, then who to **Talk
+   to**: its lead or core. The lead is picked unless you change it. A product
+   needs a lead (`lead: true` in `workspace.yaml`, see
+   [backlog.md](backlog.md)) for a talk with its lead; one without is talked
+   about with core.
 2. Press **Start talking** and allow the microphone. Speak; the transcript and
    the drafts fill in as you go.
 3. Press **End talk**, or leave the screen. A talk also ends on its own after
    its minutes (10 by default).
-4. The screen says where the talk went. The lead's answer appears under
-   "Talks about <product> and the lead's replies" when it arrives, and you
-   get one routine notice in Decisions (kind `talk`, grouped per product).
+4. The screen says where the talk went. The answer of the agent you talked
+   to appears under "Talks about <product> and their replies" when it
+   arrives, and you get one routine notice in Decisions (kind `talk`, grouped
+   per product).
 
 **Check the connection** opens a short real voice session and waits for a
 reply. This is the only check that proves the key can talk: a model list and
@@ -46,8 +50,9 @@ a token mint both succeed on a key whose credit is used up.
 | `in_flight` | each building or built item with its PRs' state, review and CI, and what waits on him |
 | `send_note` | his note, in his words, to the product's lead or builder |
 
-Every tool call is answered by the dashboard server, for the product the talk
-was started for. The browser holds the voice session, so it passes each call
+These are the tools of a talk with a lead; a talk with core has its own
+([Talk to](#talk-to)). Every tool call is answered by the dashboard server,
+for the product the talk was started for. The browser holds the voice session, so it passes each call
 to `POST /api/talk/tool`, with the end of what it has heard: its last eight
 lines, each cut to its last 1,500 characters, and how many lines it has
 heard in all. A long talk is never sent whole with a call (the whole
@@ -58,6 +63,50 @@ id that is not `b<n>`, or a page the product does not have is refused.
 A product's plan and spec pages are the `.md`, `.html` and `.txt` files in
 `<ws>/.cel/products/<p>/pages/`. In a workspace that builds only this
 product, they also include `<ws>/.cel/pages/` and `<ws>/.cel/specs/`.
+
+## Talk to
+
+The Talk screen's **Talk to** choice says which agent a talk is with:
+
+| Choice | Who gets the talk | What its voice reads |
+|---|---|---|
+| Lead (the default) | `<product>-lead` | this product only: the tools above |
+| Core | core, the box's coordinator (its `root` mailbox) | every workspace: the tools below |
+
+The page sends the choice with the grant, and the server looks it up in its
+own list: a name that is not one of the choices is refused with nothing
+counted and nothing asked of Google, and a lead is only offered for a
+product that has one. Everything after that comes from the server's list and
+the product it found in the workspace's own file, never from a name the page
+or the voice model sends: the prompt and tools the voice session is locked
+to, the tools a talk is answered, the mailbox the talk is handed to and the
+folder its transcript is kept in. A talk with a lead is never answered one
+of core's tools, whatever a call names, and it cannot name another workspace
+or product.
+
+Core's voice only reads. It has no tool that answers a decision card, sends
+a note or changes anything else:
+
+| Tool | What it does |
+|---|---|
+| `list_products` | every workspace on the box and the products each builds |
+| `list_agents` | the agents running on the box: name, what it runs on, its state, its workspace when known |
+| `list_backlog`, `show_item` | any product's backlog and one item whole |
+| `list_pages`, `read_page` | any product's plan and spec pages |
+| `list_open_prs` | the open PRs in any product's repos |
+| `in_flight` | what is building or built, with each PR's state, review and CI, and what waits on him: for every product, or the workspace or product named |
+| `list_decisions`, `read_decision` | his open decision cards in every workspace, and one card whole; it says where he answers it, and records no answer |
+| `draft_request` | collects something he wants core to do (title, what and why, how he would know it is done); does nothing |
+
+A call names the workspace and product it is about; left out, they are the
+ones the talk was started from. A workspace or product the box does not have
+is an error, never another's data.
+
+When the talk ends, core gets the transcript and the requests and acts on
+them with the authority it already has (`core/roles/core.md`, "A talk from
+the owner"): it coordinates and directs product agents, and a talk gives it
+no more. Passing a talk from one agent to another part-way through is not
+built.
 
 ## Decisions by voice
 
@@ -211,7 +260,9 @@ saying what to fix.
 
 ## Spend
 
-Spend is counted against a monthly cap. A talk is counted at its full
+Spend is counted against one monthly cap for every talk, whoever it is
+with: a talk with core and a talk with a lead are lines in the same ledger,
+and either can use the month up. A talk is counted at its full
 minutes when it is granted: the cap check and that reservation are one step
 under a lock on the ledger, taken before Google is asked for the token, so
 grants asked at the same moment (from one dashboard or several) cannot all
@@ -266,11 +317,14 @@ Changes apply to the next talk; no restart is needed.
 
 When a talk ends:
 
-- The owner's transcript (`Owner` and `Voice` lines) and drafts are written to
-  `<ws>/.cel/products/<p>/lead/talks/<date>-<id>.md`.
-- One message goes to `<p>-lead` from `talk`. It starts `TALK <id>:` and
-  holds the drafts, the transcript (cut at 60,000 characters, with the
-  rest in the file) and how to answer.
+- The owner's transcript (`Owner` and `Voice` lines) and what the voice
+  collected are written to the folder of the agent the talk was with, for the
+  talk's product: `<ws>/.cel/products/<p>/lead/talks/<date>-<id>.md` for a
+  lead, `<ws>/.cel/products/<p>/core/talks/<date>-<id>.md` for core.
+- One message goes to that agent from `talk`: to `<p>-lead`, or to `root`
+  in the talk's workspace for core. It starts `TALK <id>:` and holds the
+  drafts (for core, the requests), the transcript (cut at 60,000 characters,
+  with the rest in the file) and how to answer.
 - If nothing was said and nothing was drafted, nothing is sent.
 
 A talk is marked ended before it is handed over, so a second End (another
@@ -279,9 +333,14 @@ not kept. An owner's talk that never reached End is handed over once by the
 sweep (see Spend), with its drafts and the transcript as the page last sent
 it (with each alive beat), and the message and file say it ended without End.
 
-The lead answers with `cel talk reply <id> --file answer.md` (or `--text`).
-Only the product's lead seat may, as for `cel backlog add`, and only for a
-talk of its own product. The answer is kept beside the transcript as
+The agent answers with `cel talk reply <id> --file answer.md` (or `--text`).
+Only the agent the talk was with may, and the folder the transcript is kept
+in says which that is. A talk with a lead is answered by the product's lead
+seat, as for `cel backlog add`, and only for a talk of its own product; core
+is refused it. A talk with core is answered by core alone (it names
+`--workspace` and `--product`, as its `TALK` message does): the product's
+lead, its builder and a person's own shell are refused. The answer is kept
+beside the transcript as
 `<date>-<id>.reply.json`, and the Talk screen shows it for that talk. The
 owner is told by one routine notice (`cel inbox notice talk`, group key
 `talk:<product>`): it never asks him to choose and never counts as needing

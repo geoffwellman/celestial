@@ -339,10 +339,11 @@ cel - the celestial plane
                                 builder takes, links and marks built; anyone
                                 reads. cel backlog help
   cel talk reply <talk-id> (--text T | --file f)
-                                the lead's answer to a voice talk from the
-                                dashboard's Talk screen: shown there beside
-                                the talk, and one routine notice for the
-                                owner. cel talk help
+                                the answer to a voice talk from the
+                                dashboard's Talk screen, by the agent it was
+                                with (the product's lead, or core): shown
+                                there beside the talk, and one routine notice
+                                for the owner. cel talk help
   cel repo info|whoami <repo>   a repo's forge (GitHub or Forgejo) and the
                                 account this workspace acts as on it
   cel pr view|checks|reviews <repo>#<n> [--json]

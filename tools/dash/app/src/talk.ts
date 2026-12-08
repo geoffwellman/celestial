@@ -8,10 +8,14 @@ export interface Draft {
   at: string
 }
 
+// who a talk is with (tools/dash/talk.mjs RECIPIENTS)
+export type Recipient = "lead" | "core"
+
 export interface TalkRecord {
   id: string
   ws: string
   product: string
+  to: Recipient
   at: string
   ended: string | null
   minutes: number
@@ -26,6 +30,7 @@ export interface TalkProduct {
   ws: string
   name: string
   lead: boolean
+  to: Recipient[]
   talks: TalkRecord[]
 }
 
@@ -64,6 +69,7 @@ export interface TalkStatus {
 
 export interface Grant {
   session: string
+  to: Recipient
   test: boolean
   provider: string
   label: string

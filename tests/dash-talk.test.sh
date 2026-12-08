@@ -7,6 +7,11 @@ source "$CEL_ROOT/tests/lib/dash-boot.sh"
 source "$CEL_ROOT/tests/lib/rt-fixture.sh"
 source "$CEL_ROOT/tests/lib/fake-units.sh"
 rt_fixture_install  # `cel inbox` is the Rust runtime (lib/rt.sh)
+# `cel talk reply` as an agent, in this shell: the verb checks the caller
+# against its launch, so each call is given one that says the same
+source "$CEL_ROOT/lib/talk.sh"
+source "$CEL_ROOT/tests/lib/launch-mirror.sh"
+launch_mirror_wrap cmd_talk
 
 TK_KEY="AIzaTEST-key-never-shown-0123456789"
 
@@ -705,5 +710,169 @@ test_talk_never_answers_without_his_yes_nor_a_decide_first_card_nor_for_a_test_o
   assert_contains "$out" "is decide-first - it is never answered by voice"
   assert_eq "$(_tk_resolutions)" ""
   assert_eq "$(jq -c 'select(.to == "widget-lead")' "$T/inbox/alpha.jsonl")" ""
+  _tk_down
+}
+
+# ---- Talk to (docs/talk.md, "Talk to"): the lead, or core ------------------
+TK_LEAD_TOOLS="list_backlog show_item list_pages read_page list_open_prs draft_item list_decisions read_decision propose_answer confirm_answer in_flight send_note"
+TK_CORE_TOOLS="list_products list_agents list_backlog show_item list_pages read_page list_open_prs in_flight list_decisions read_decision draft_request"
+TK_CORE='{"ws":"alpha","product":"widget","to":"core","webdriver":false,"activated":true}'
+_tk_grant_core() { _tk_post grant "$TK_CORE" >/dev/null; jq -r .session "$T/out"; }
+# `cel talk reply` as an agent: its role, its product (none for core) and its
+# mailbox, from outside the workspace, as core stands in none
+_tk_reply_as() { # <role> <product-or-empty> <mailbox> <talk reply args...>
+  local role="$1" product="$2" box="$3"; shift 3
+  ( cd "$T" && launch_mirror_at "$T/proc" && export CEL_ROLE="$role" CEL_INBOX_ME="$box" \
+    && { [ -z "$product" ] || export CEL_PRODUCT="$product"; } && cmd_talk reply "$@" ) 2>&1
+}
+_tk_state() { sha256sum "$W"/.cel/products/*/backlog.yaml "$W"/.cel/products/*/backlog.log.jsonl; cat "$T/inbox/alpha.jsonl" 2>/dev/null | sha256sum; }
+
+# The status says who each product's talk can be with, and the lead is who a
+# grant is for when it names nobody. A grant for core is locked to core's
+# prompt and core's tools: they read any product of any workspace and change
+# nothing. Who a talk is with is looked up by the server: a name that is not
+# one of this product's choices is refused before anything is counted or
+# asked of Google. The lead's talk is given none of core's reach.
+test_talk_to_core_is_offered_and_locked_to_cores_read_only_tools() {
+  _tk_boot
+  local st; st="$(curl -sf "http://127.0.0.1:$DASH_PORT/api/talk/status?ws=alpha")"
+  assert_eq "$(jq -c '[.products[] | [.name, (.to | join(","))]]' <<<"$st")" '[["widget","lead,core"],["gadget","lead,core"],["plain","core"]]'
+  assert_eq "$(_tk_post grant "$TK_OWNER")" "200"
+  assert_eq "$(jq -r .to "$T/out")" "lead"
+  local lead; lead="$(jq -r .session "$T/out")"
+  assert_eq "$(_tk_post grant "$TK_CORE")" "200"
+  assert_eq "$(jq -r .to "$T/out")" "core"
+  local id; id="$(jq -r .session "$T/out")"
+  local g s='.body.bidiGenerateContentSetup'
+  g="$(sed -n 1p "$T/google.log")"
+  assert_eq "$(jq -r "[$s.tools[0].functionDeclarations[].name] | join(\" \")" <<<"$g")" "$TK_LEAD_TOOLS"
+  g="$(sed -n 2p "$T/google.log")"
+  assert_eq "$(jq -r "[$s.tools[0].functionDeclarations[].name] | join(\" \")" <<<"$g")" "$TK_CORE_TOOLS"
+  local sys; sys="$(jq -r "$s.systemInstruction.parts[0].text" <<<"$g")"
+  assert_contains "$sys" "You are the voice of core"
+  assert_contains "$sys" "You only read."
+  _tk_absent "$sys" "the lead of the product"
+  # who a talk is with is one of this product's choices, by the server's own list
+  local bad
+  for bad in '"orchestrator"' '"widget-orch"' '"gadget-lead"' '"root"' '"__proto__"' '"constructor"' '""' '["core"]' '{"core":1}' 'true'; do
+    assert_eq "$(_tk_post grant "{\"ws\":\"alpha\",\"product\":\"widget\",\"to\":$bad,\"webdriver\":false,\"activated\":true}")" "400"
+    assert_contains "$(jq -r .line "$T/out")" "A talk is with a product's lead or with core"
+  done
+  assert_eq "$(_tk_post grant '{"ws":"alpha","product":"plain","to":"lead"}')" "409"
+  assert_contains "$(jq -r .line "$T/out")" "plain has no lead to hand a talk to"
+  assert_eq "$(wc -l <"$T/google.log" | tr -d ' ')" "2"
+  assert_eq "$(curl -sf "http://127.0.0.1:$DASH_PORT/api/talk/status" | jq -r .budget.used)" "0.46"
+  # core's tools read any product; a product no workspace has is not found
+  assert_eq "$(jq -c '[.workspaces[] | [.workspace, ([.products[].name] | join(","))]]' <<<"$(_tk_tool "$id" list_products '{}')")" '[["alpha","widget,gadget,plain"]]'
+  assert_eq "$(jq -c '[.product, .items[0].title]' <<<"$(_tk_tool "$id" list_backlog '{}')")" '["widget","Widget sign-in"]'
+  assert_eq "$(jq -c '[.product, .items[0].title]' <<<"$(_tk_tool "$id" list_backlog '{"workspace":"alpha","product":"gadget"}')")" '["gadget","Gadget secret plan"]'
+  assert_contains "$(jq -r .text <<<"$(_tk_tool "$id" read_page '{"product":"gadget","name":"product/gadget-plan.md"}')")" "Not for widget."
+  assert_contains "$(jq -r .error <<<"$(_tk_tool "$id" read_page '{"product":"gadget","name":"../../widget/pages/plan.md"}')")" "gadget has no page named"
+  assert_contains "$(jq -r .error <<<"$(_tk_tool "$id" list_backlog '{"workspace":"beta","product":"widget"}')")" "There is no workspace beta on this box"
+  assert_contains "$(jq -r .error <<<"$(_tk_tool "$id" show_item '{"id":"b1","product":"../gadget"}')")" "There is no product ../gadget in alpha"
+  # and none that changes anything: no answer, no note, and what he asks for is only collected
+  local t r before; before="$(_tk_state)"
+  for t in propose_answer confirm_answer send_note draft_item; do
+    assert_eq "$(jq -r .error <<<"$(_tk_tool "$id" "$t" '{"to":"lead","text":"x","title":"x","why":"y","id":"1","option":1,"label":"a","token":"t"}')")" "There is no tool called $t."
+  done
+  r="$(_tk_tool "$id" draft_request '{"title":"Put gadget ahead of widget","why":"the gadget launch comes first","criteria":["gadget-lead ranks the launch first"]}')"
+  assert_eq "$(jq -r .drafted <<<"$r")" "1"
+  assert_contains "$(jq -r .note <<<"$r")" "Nothing was done"
+  assert_eq "$(jq -c '.drafts | map(.title)' "$T/out")" '["Put gadget ahead of widget"]'
+  assert_eq "$(_tk_state)" "$before"
+  # the lead's talk: none of core's tools, and no other product or workspace
+  for t in list_products list_agents draft_request; do
+    assert_eq "$(jq -r .error <<<"$(_tk_tool "$lead" "$t" '{"title":"x","why":"y"}')")" "There is no tool called $t."
+  done
+  assert_contains "$(jq -r .error <<<"$(_tk_tool "$lead" list_backlog '{"workspace":"alpha","product":"gadget"}')")" "gadget is not open to it"
+  assert_contains "$(jq -r .error <<<"$(_tk_tool "$lead" list_backlog '{"workspace":"beta"}')")" "beta is not open to it"
+  assert_eq "$(jq -c '[.product, .items[0].title]' <<<"$(_tk_tool "$lead" list_backlog '{"workspace":"alpha"}')")" '["widget","Widget sign-in"]'
+  _tk_down
+}
+
+# A talk with core is kept in core's folder for the product and mailed to core
+# (the root mailbox) once, with what he asked for and the transcript; the
+# product's lead hears nothing. Only core answers it: a person's shell, the
+# product's lead and its builder are refused, and a reply file written beside
+# the talk without the verb is not shown. Core's answer shows on that talk.
+# And core does not answer a talk that was with the lead.
+test_talk_to_core_reaches_core_once_and_only_core_answers_it() {
+  _tk_boot
+  local id out; id="$(_tk_grant_core)"
+  _tk_tool "$id" draft_request '{"title":"Put gadget ahead of widget","why":"the gadget launch comes first","criteria":["gadget-lead ranks the launch first"]}' >/dev/null
+  local end="{\"session\":\"$id\",\"transcript\":[{\"who\":\"owner\",\"text\":\"Put gadget first.\"},{\"who\":\"model\",\"text\":\"I have noted that for core.\"}]}"
+  assert_eq "$(_tk_post end "$end")" "200"
+  assert_eq "$(jq -r .to "$T/out")" "core"
+  local file; file="$(jq -r .file "$T/out")"
+  assert_contains "$file" "$W/.cel/products/widget/core/talks/"
+  assert_contains "$(cat "$file")" "with core"
+  assert_contains "$(cat "$file")" "1. Put gadget ahead of widget"
+  assert_contains "$(cat "$file")" "Owner: Put gadget first."
+  # a second end (a retry, another tab) sends nothing more
+  assert_eq "$(_tk_post end "$end")" "200"
+  local mail; mail="$(jq -c 'select(.to == "root")' "$T/inbox/alpha.jsonl")"
+  assert_eq "$(printf '%s\n' "$mail" | grep -c .)" "1"
+  assert_eq "$(jq -r .from <<<"$mail")" "talk"
+  local msg; msg="$(jq -r .message <<<"$mail")"
+  assert_contains "$msg" "TALK $id: the owner talked to core by voice, from widget in alpha"
+  assert_contains "$msg" "cel talk reply $id --workspace alpha --product widget --file <answer.md>"
+  assert_contains "$msg" "1. Put gadget ahead of widget"
+  assert_contains "$msg" "   - gadget-lead ranks the launch first"
+  assert_contains "$msg" "Owner: Put gadget first."
+  assert_contains "$msg" "Voice: I have noted that for core."
+  assert_contains "$msg" "$file"
+  assert_eq "$(jq -c 'select(.to == "widget-lead" or .to == "widget-orch")' "$T/inbox/alpha.jsonl")" ""
+  # only core answers it
+  local session="http://127.0.0.1:$DASH_PORT/api/talk/session?id="
+  if out="$( (cd "$W" && "$CEL_ROOT/bin/cel" talk reply "$id" --text "from a shell" --product widget) 2>&1)"; then _tk_fail "a person's shell answered core's talk"; fi
+  assert_contains "$out" "talk $id was with core, so only core answers it"
+  if out="$(_tk_reply_as lead widget widget-lead "$id" --text "from the lead" --workspace alpha --product widget)"; then _tk_fail "the lead answered core's talk"; fi
+  assert_contains "$out" "talk $id was with core, so only core answers it"
+  if out="$(_tk_reply_as solo widget widget-orch "$id" --text "from the builder" --workspace alpha --product widget)"; then _tk_fail "the builder answered core's talk"; fi
+  assert_contains "$out" "talk $id was with core, so only core answers it"
+  assert_eq "$(curl -sf "$session$id" | jq -r .reply)" "null"
+  printf '{"talk":"%s","product":"widget","by":"widget-lead","text":"written by hand"}' "$id" > "${file%.md}.reply.json"
+  assert_eq "$(curl -sf "$session$id" | jq -r .reply)" "null"
+  out="$(_tk_reply_as core '' root "$id" --text "Asked gadget-lead to rank the launch first." --workspace alpha --product widget)" || _tk_fail "core could not answer its own talk: $out"
+  assert_eq "$(curl -sf "$session$id" | jq -c '[.to, .reply.text, .reply.by]')" '["core","Asked gadget-lead to rank the launch first.","core"]'
+  assert_eq "$(curl -sf "http://127.0.0.1:$DASH_PORT/api/talk/status?ws=alpha" \
+    | jq -c --arg a "$id" '.products[] | select(.name == "widget") | .talks[] | select(.id == $a) | [.to, .reply.by]')" '["core","core"]'
+  local n; n="$(jq -c 'select(.kind == "decision" and .notice == "talk")' "$T/inbox/alpha.jsonl")"
+  assert_eq "$(printf '%s\n' "$n" | grep -c .)" "1"
+  assert_eq "$(jq -r .title <<<"$n")" "Talk $id (widget): Asked gadget-lead to rank the launch first."
+  # a talk that was with the lead is not core's to answer, and stays the lead seat's
+  local l; l="$(_tk_grant)"
+  _tk_post end "{\"session\":\"$l\",\"transcript\":[{\"who\":\"owner\",\"text\":\"For the lead.\"}]}" >/dev/null
+  assert_eq "$(jq -r .to "$T/out")" "lead"
+  if out="$(_tk_reply_as core '' root "$l" --text "from core" --workspace alpha --product widget)"; then _tk_fail "core answered the lead's talk"; fi
+  assert_contains "$out" "talk $l was with widget-lead, so only widget's lead seat answers it"
+  assert_eq "$(curl -sf "$session$l" | jq -r .reply)" "null"
+  out="$(_tk_reply_as lead widget widget-lead "$l" --text "Added b2." --workspace alpha --product widget)" || _tk_fail "the lead could not answer its own talk: $out"
+  assert_eq "$(curl -sf "$session$l" | jq -c '[.to, .reply.text, .reply.by]')" '["lead","Added b2.","widget-lead"]'
+  # CEL_DASH_SHOTS: the Talk screen with its Talk to choice and core's answer
+  if [ -n "${CEL_DASH_SHOTS:-}" ]; then
+    local chrome
+    chrome="${CEL_TEST_CHROME:-$(node --input-type=module -e "import {findChrome} from '$CEL_ROOT/tests/lib/dash-browser.mjs'; console.log(findChrome())")}"
+    timeout -k 2 60 "$chrome" --headless --no-sandbox --disable-gpu --hide-scrollbars --window-size=1280,1100 --virtual-time-budget=6000 \
+      --screenshot="$CEL_DASH_SHOTS/talk-to-core.png" "http://127.0.0.1:$DASH_PORT/talk?ws=alpha" >/dev/null 2>&1 || true
+  fi
+  _tk_down
+}
+
+# One cap for every talk: a talk with core is counted in the same ledger as a
+# talk with a lead, so either one's spend can close Talk for both.
+test_talk_to_core_counts_toward_the_one_monthly_cap() {
+  TK_CONFIG='  monthly_cap_usd: 0.5
+' _tk_boot
+  _tk_grant >/dev/null
+  _tk_grant_core >/dev/null
+  assert_eq "$(curl -sf "http://127.0.0.1:$DASH_PORT/api/talk/status" | jq -r .budget.used)" "0.46"
+  assert_eq "$(jq -r 'select(.kind == "grant") | .to' "$T/state/talk/spend.jsonl" | tr '\n' ' ')" "lead core "
+  local reset; reset="$(date -u -d "$(date -u +%Y-%m-01) +1 month" '+%-d %B %Y')"
+  assert_eq "$(_tk_post grant "$TK_CORE")" "402"
+  assert_eq "$(jq -r .line "$T/out")" "Talk is off until $reset: this month's voice spend is USD 0.46 of its USD 0.50 cap, and a talk can cost up to USD 0.23."
+  assert_eq "$(_tk_post grant "$TK_OWNER")" "402"
+  assert_eq "$(wc -l <"$T/google.log" | tr -d ' ')" "2"
+  assert_eq "$(curl -sf "http://127.0.0.1:$DASH_PORT/api/talk/status" | jq -r .budget.used)" "0.46"
   _tk_down
 }

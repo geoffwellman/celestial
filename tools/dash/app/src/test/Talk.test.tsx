@@ -22,11 +22,13 @@ const talkStatus = (over: Partial<TalkStatus> = {}): TalkStatus => ({
       ws: "alpha",
       name: "widget",
       lead: true,
+      to: ["lead", "core"],
       talks: [
         {
           id: "0a1b2c3d",
           ws: "alpha",
           product: "widget",
+          to: "lead",
           at: "2026-12-06T09:00:00.000Z",
           ended: "2026-12-06T09:05:00.000Z",
           minutes: 10,
@@ -36,15 +38,30 @@ const talkStatus = (over: Partial<TalkStatus> = {}): TalkStatus => ({
           file: "/ws/alpha/.cel/products/widget/lead/talks/2026-12-06-0a1b2c3d.md",
           reply: { text: "talk 0a1b2c3d: added b7 Magic link at rank 2", at: "2026-12-06T09:20:00.000Z" },
         },
+        {
+          id: "0c0de0c0",
+          ws: "alpha",
+          product: "widget",
+          to: "core",
+          at: "2026-12-05T09:00:00.000Z",
+          ended: "2026-12-05T09:04:00.000Z",
+          minutes: 10,
+          test: false,
+          drafts: [{ title: "Put gadget first", why: "Its launch comes first.", criteria: [], at: "2026-12-05T09:02:00.000Z" }],
+          sent: "2",
+          file: "/ws/alpha/.cel/products/widget/core/talks/2026-12-05-0c0de0c0.md",
+          reply: { text: "talk 0c0de0c0: asked gadget-lead to rank the launch first", at: "2026-12-05T09:30:00.000Z", by: "core" },
+        },
       ],
     },
-    { ws: "alpha", name: "plain", lead: false, talks: [] },
+    { ws: "alpha", name: "plain", lead: false, to: ["core"], talks: [] },
   ],
   ...over,
 })
 
 const grant: Grant = {
   session: "feedbeef",
+  to: "lead",
   test: false,
   provider: "fake",
   label: "Fake voice",
@@ -120,10 +137,14 @@ const open = async () => {
   return screen.findByRole("button", { name: "Start talking" })
 }
 
-test("the screen offers a talk per product, with the month's spend, its rate and the lead's replies", async () => {
+test("the screen offers a talk per product with its lead or with core, the lead first, with the month's spend, its rate and the replies", async () => {
   const start = await open()
   expect(screen.getByRole("heading", { level: 1 })).toHaveTextContent("Talk")
   expect(screen.getByRole("combobox", { name: "Product" })).toHaveTextContent("widget (alpha)")
+  const to = screen.getByRole("radiogroup", { name: "Talk to" })
+  expect(within(to).getAllByRole("radio").map((r) => r.textContent)).toEqual(["Lead", "Core"])
+  expect(within(to).getByRole("radio", { name: "Lead" })).toBeChecked()
+  expect(within(to).getByRole("radio", { name: "Core" })).not.toBeChecked()
   expect(start).toBeEnabled()
   const spend = screen.getByRole("meter", { name: "This month's voice spend" })
   expect(spend).toHaveAttribute("aria-valuenow", "1.5")
@@ -133,15 +154,18 @@ test("the screen offers a talk per product, with the month's spend, its rate and
   expect(budget).toHaveTextContent("at USD 0.023 a minute for its 10 minutes (USD 0.23)")
   expect(budget).toHaveTextContent("Rate: https://ai.google.dev/gemini-api/docs/pricing (Gemini 4 Live)")
   expect(budget).toHaveTextContent(/Resets (1 January|January 1,) 2027/)
-  const talks = screen.getByRole("region", { name: "Talks about widget and the lead's replies" })
-  expect(talks).toHaveTextContent("talk 0a1b2c3d: added b7 Magic link at rank 2")
+  const talks = within(screen.getByRole("region", { name: "Talks about widget and their replies" })).getAllByRole("listitem")
+  expect(talks[0]).toHaveTextContent("talk 0a1b2c3d with widget-lead, 0 drafts")
+  expect(talks[0]).toHaveTextContent("talk 0a1b2c3d: added b7 Magic link at rank 2")
+  expect(talks[1]).toHaveTextContent("talk 0c0de0c0 with core, 1 request")
+  expect(talks[1]).toHaveTextContent("talk 0c0de0c0: asked gadget-lead to rank the launch first")
 })
 
 test("a talk: the voice is heard, a draft is relayed through the server, and ending sends it to the lead", async () => {
   const user = userEvent.setup()
   await user.click(await open())
   await waitFor(() => expect(events).not.toBeNull())
-  expect(posts[0]).toEqual({ url: "/api/talk/grant", body: { ws: "alpha", product: "widget", webdriver: false, activated: true } })
+  expect(posts[0]).toEqual({ url: "/api/talk/grant", body: { ws: "alpha", product: "widget", to: "lead", webdriver: false, activated: true } })
   act(() => events!.ready())
   expect(screen.getByText("Listening: talking with widget-lead's voice")).toBeInTheDocument()
   act(() => {
@@ -229,7 +253,7 @@ test("the page says whether a browser is driven and was clicked, and a missing h
   Object.defineProperty(navigator, "webdriver", { value: true, configurable: true })
   Object.defineProperty(navigator, "userActivation", { value: undefined, configurable: true })
   await user.click(await open())
-  await waitFor(() => expect(posts[0]?.body).toEqual({ ws: "alpha", product: "widget", webdriver: true, activated: false }))
+  await waitFor(() => expect(posts[0]?.body).toEqual({ ws: "alpha", product: "widget", to: "lead", webdriver: true, activated: false }))
 })
 
 test("a live talk tells the server every 30 s that the page is there, with what it has heard", async () => {
@@ -281,7 +305,46 @@ test("with no key the screen says what to do and does not offer a talk", async (
   expect(screen.getByRole("button", { name: "Check the connection" })).toBeDisabled()
 })
 
-test("a product with no lead and a page that is not HTTPS each say why there is no talk", async () => {
+test("a talk with core: the choice goes with the grant, the voice and what it notes are core's, and ending sends it to core", async () => {
+  const user = userEvent.setup()
+  const start = await open()
+  await user.click(screen.getByRole("radio", { name: "Core" }))
+  expect(screen.getByRole("radio", { name: "Core" })).toBeChecked()
+  expect(screen.getByRole("region", { name: "Requests" })).toHaveTextContent("No requests yet. Tell the voice what you want core to do")
+  grantReply = { status: 200, body: { ...grant, to: "core" } }
+  await user.click(start)
+  await waitFor(() => expect(events).not.toBeNull())
+  expect(posts[0]).toEqual({ url: "/api/talk/grant", body: { ws: "alpha", product: "widget", to: "core", webdriver: false, activated: true } })
+  act(() => events!.ready())
+  expect(screen.getByText("Listening: talking with core's voice")).toBeInTheDocument()
+  // who a live talk is with cannot be changed under it
+  expect(screen.getByRole("radio", { name: "Lead" })).toHaveAttribute("data-disabled")
+  await user.click(screen.getByRole("radio", { name: "Lead" }))
+  expect(screen.getByRole("radio", { name: "Core" })).toBeChecked()
+  act(() => {
+    events!.heard("owner", "Put gadget first.")
+    events!.heard("model", "Noted for core.")
+  })
+  expect([...within(screen.getByRole("region", { name: "Transcript" })).getAllByRole("listitem")].map((l) => l.textContent)).toEqual(["You Put gadget first.", "Core's voice Noted for core."])
+  vi.mocked(fetch).mockImplementationOnce(async (url, init) => {
+    posts.push({ url: String(url), body: JSON.parse(String(init?.body)) as Record<string, unknown> })
+    return Response.json({ ...talkStatus().products[0].talks[1], id: "feedbeef", reply: null, line: null })
+  })
+  await user.click(screen.getByRole("button", { name: "End talk" }))
+  expect(await screen.findByRole("region", { name: "After this talk" })).toHaveTextContent("Sent to core with 1 request; the transcript is kept in its folder.")
+  expect(posts.at(-1)!.url).toBe("/api/talk/end")
+})
+
+test("a product with no lead is talked about with core, and the screen says why", async () => {
+  status = talkStatus({ products: [talkStatus().products[1]] })
+  const start = await open()
+  expect(screen.getByRole("radio", { name: "Lead" })).toBeDisabled()
+  expect(screen.getByRole("radio", { name: "Core" })).toBeChecked()
+  expect(screen.getByText(/plain has no lead, so a talk about it is with core/)).toBeInTheDocument()
+  expect(start).toBeEnabled()
+})
+
+test("a page that is not HTTPS says why there is no talk", async () => {
   Object.defineProperty(window, "isSecureContext", { value: false, configurable: true })
   expect(await open()).toBeDisabled()
   expect(screen.getByText(/which a browser opens only on an HTTPS page or on localhost/)).toBeInTheDocument()
@@ -304,18 +367,21 @@ test("an agent can find every Talk control by name and start a talk", async () =
   const components = agent.snapshot().filter((entry) => !entry.offPage && entry.component !== "more")
   for (const entry of components) expect(entry.label, `${entry.component} ${entry.ref} has no name`).toBeTruthy()
   const labels = components.map((entry) => entry.label)
-  for (const label of ["Product", "Start talking", "Check the connection", "Talk"]) expect(labels).toContain(label)
+  for (const label of ["Product", "Talk to", "Start talking", "Check the connection", "Talk"]) expect(labels).toContain(label)
   const found = await agent.query({ within: "Product", text: "plain" })
   if ("error" in found) throw new Error(found.error)
   let result = await agent.act({ steps: [{ ref: "Product", action: "setValue", args: [found[0].items![0].value] }] })
   expect(result.ok, result.error?.message).toBe(true)
-  expect(await screen.findByText(/plain has no lead to hand a talk to/)).toBeInTheDocument()
-  expect(screen.getByRole("button", { name: "Start talking" })).toBeDisabled()
+  expect(await screen.findByText(/plain has no lead, so a talk about it is with core/)).toBeInTheDocument()
+  expect(screen.getByRole("radio", { name: "Core" })).toBeChecked()
   const widget = await agent.query({ within: "Product", text: "widget" })
   if ("error" in widget) throw new Error(widget.error)
   result = await agent.act({ steps: [{ ref: "Product", action: "setValue", args: [widget[0].items![0].value] }] })
   expect(result.ok, result.error?.message).toBe(true)
+  result = await agent.act({ steps: [{ ref: "Talk to", action: "setValue", args: ["core"] }] })
+  expect(result.ok, result.error?.message).toBe(true)
   result = await agent.act({ steps: [{ ref: "Start talking", action: "press" }] })
   expect(result.ok, result.error?.message).toBe(true)
   await waitFor(() => expect(events).not.toBeNull())
+  expect(posts[0].body.to).toBe("core")
 })

@@ -35,25 +35,33 @@ EOF
 # TV_FIXTURE (JSON): decisions, items (the backlog), prs (the forge's open
 # PRs; null when the forge does not answer), answerFails; TV_REVIEWS: the
 # workspace's .cel/solo-reviews.json.
+# The box has a second workspace, beta, which builds kiosk (no lead): a
+# decision is its workspace's (its `workspace`, alpha when it names none),
+# TV_FIXTURE's itemsOf gives one product's backlog by "<workspace>/<product>"
+# (else items), and agents is what `cel agent list` gave, each with `ws`,
+# the workspace its record names, if any. {to: "core"} grants a talk with core.
 _tv_run() {
   local T rc=0 reviews="${TV_REVIEWS:-}"; T="$(mktemp -d)"
   [ -n "$reviews" ] || reviews='{}'
-  mkdir -p "$T/ws/.cel"
+  mkdir -p "$T/ws/.cel" "$T/beta"
   printf 'name: alpha\nproducts:\n  - {name: widget, repos: [widget], lead: true}\n  - {name: widget-x, repos: [wx], lead: true}\n  - {name: gadget, repos: [gadget], lead: true}\n' > "$T/ws/workspace.yaml"
+  printf 'name: beta\nproducts:\n  - {name: kiosk, repos: [kiosk]}\n' > "$T/beta/workspace.yaml"
   printf 'talk:\n  provider: fake\n' > "$T/config.yaml"
   printf '%s' "$reviews" > "$T/ws/.cel/solo-reviews.json"
   cat >"$T/h.mjs" <<JS
-import { createTalk, TOOLS } from '$CEL_ROOT/tools/dash/talk.mjs';
+import { createTalk, TOOLS, toolsFor } from '$CEL_ROOT/tools/dash/talk.mjs';
 import { execFile } from 'node:child_process';
 const fx = JSON.parse(process.env.TV_FIXTURE || '{}');
 const cels = [];
+const flag = (args, name) => args[args.indexOf(name) + 1];
+const itemsFor = (args) => (fx.itemsOf && fx.itemsOf[flag(args, '--workspace') + '/' + flag(args, '--product')]) || fx.items || [];
 const run = (cmd, args) => new Promise((resolve) => {
   if (cmd.endsWith('/cel')) {
     cels.push(args);
-    if (args[0] === 'decide' && args[1] === 'list') return resolve((fx.decisions || []).map((d) => JSON.stringify(d)).join('\n'));
+    if (args[0] === 'decide' && args[1] === 'list') return resolve((fx.decisions || []).filter((d) => (d.workspace || 'alpha') === flag(args, '--workspace')).map((d) => JSON.stringify(d)).join('\n'));
     if (args[0] === 'decide' && args[1] === 'answer') return resolve(fx.answerFails ? null : '');
-    if (args[0] === 'backlog' && args[1] === 'list') return resolve(JSON.stringify(fx.items || []));
-    if (args[0] === 'backlog' && args[1] === 'show') { const i = (fx.items || []).find((x) => x.id === args[2]); return resolve(i ? JSON.stringify(i) : null); }
+    if (args[0] === 'backlog' && args[1] === 'list') return resolve(JSON.stringify(itemsFor(args)));
+    if (args[0] === 'backlog' && args[1] === 'show') { const i = itemsFor(args).find((x) => x.id === args[2]); return resolve(i ? JSON.stringify(i) : null); }
     if (args[0] === 'inbox') return resolve('id1');
     return resolve(null);
   }
@@ -66,7 +74,8 @@ const fake = {
   grant: async (cfg, minutes) => ({ connect: { url: 'fake://voice', token: 't' }, expiresAt: new Date(t + minutes * 60000).toISOString() }),
 };
 const talk = createTalk({ run, CEL: () => '/x/cel', CEL_ROOT: '$CEL_ROOT', STATE_DIR: '$T/state', now: () => t,
-  workspaces: () => [{ name: 'alpha', wsdir: '$T/ws' }], openPrs: async () => (fx.prs === null ? null : fx.prs || []),
+  workspaces: () => [{ name: 'alpha', wsdir: '$T/ws' }, { name: 'beta', wsdir: '$T/beta' }], openPrs: async () => (fx.prs === null ? null : fx.prs || []),
+  agents: async () => (fx.agents === null ? undefined : (fx.agents || []).map((a) => ({ ...a, workspace: a.ws === 'alpha' ? '$T/ws' : a.ws === 'beta' ? '$T/beta' : null }))),
   providers: { gemini: { ...fake, name: 'gemini' }, fake }, configFile: () => '$T/config.yaml' });
 const call = async (method, url, body) => {
   let code; let text = '';
@@ -335,4 +344,91 @@ out.merge = await tool(g, "merge_pr", { number: 5 });
     "list_backlog show_item list_pages read_page list_open_prs draft_item list_decisions read_decision propose_answer confirm_answer in_flight send_note"
   assert_eq "$(jq -r '[.tools[] | select(test("land|merge|close|start|stop|spawn|kill|add|edit|rank|drop|sign|accept|reject|update|delete"))] | length' <<<"$out")" "0"
   assert_eq "$(jq -r .merge.error <<<"$out")" "There is no tool called merge_pr."
+}
+
+# Talk to core (docs/talk.md, "Talk to"). Core's voice reads every workspace:
+# its products, the agents running, any product's backlog, what is in flight
+# for one product or all of them, and the owner's cards wherever they are.
+# Its whole tool set holds nothing that answers, sends or otherwise changes
+# anything, and every `cel` it runs is a read. The lead's voice is given none
+# of that reach, whatever a call names.
+test_talk_voice_core_reads_every_workspace_and_changes_nothing() {
+  local fx out
+  fx="$(jq -nc --argjson card "$TV_CARD" '{
+    decisions: [$card, {id: "1765100000000000021", asker: "kiosk-orch", title: "Pick a till", options: [{label: "old"}, {label: "new"}], workspace: "beta", age_secs: 60, mine: true, answerable: true}],
+    itemsOf: {
+      "alpha/widget": [{id: "b1", title: "Sign in", status: "building", builder: "widget-orch", prs: [{repo: "widget", number: 5}]}],
+      "beta/kiosk": [{id: "b3", title: "Till", status: "built", builder: "kiosk-orch", prs: []}]
+    },
+    prs: [{repo: "widget", number: 5, title: "Sign in", url: null, reviewDecision: "APPROVED", isDraft: false, statusCheckRollup: []}],
+    agents: [{name: "root", runtime: "omp", status: "idle", cwd: "/somewhere", pane: "rex/core/1"}, {name: "kiosk-orch", runtime: "pi", status: "working", ws: "beta"}]
+  }')"
+  out="$(TV_FIXTURE="$fx" _tv_run '
+out.tools = toolsFor("core").map((t) => t.name);
+out.leadTools = toolsFor("lead").map((t) => t.name);
+const g = await grant({ to: "core" });
+out.products = await tool(g, "list_products", {});
+out.agents = await tool(g, "list_agents", {});
+out.beta_agents = await tool(g, "list_agents", { workspace: "beta" });
+out.decisions = await tool(g, "list_decisions", {});
+out.beta = await tool(g, "list_decisions", { workspace: "beta" });
+out.card = await tool(g, "read_decision", { id: "1765100000000000021" });
+out.flight = await tool(g, "in_flight", {});
+out.one = await tool(g, "in_flight", { workspace: "beta", product: "kiosk" });
+out.backlog = await tool(g, "list_backlog", { workspace: "beta", product: "kiosk" });
+out.item = await tool(g, "show_item", { workspace: "beta", product: "kiosk", id: "b3" });
+out.own = await tool(g, "list_backlog", {});
+out.nowhere = await tool(g, "list_backlog", { workspace: "gamma", product: "kiosk" });
+out.answer = await tool(g, "propose_answer", { id: "1765100000000000001", option: 1, label: "flat" });
+out.confirm = await tool(g, "confirm_answer", { token: "x" });
+out.note = await tool(g, "send_note", { to: "lead", text: "Rank export first." });
+out.draft = await tool(g, "draft_request", { title: "Restart kiosk-orch", why: "it has been stuck since noon" });
+out.calls = [...new Set(cels.map((a) => a.slice(0, 2).join(" ")))].sort();
+const l = await grant();
+out.lead_products = await tool(l, "list_products", {});
+out.lead_agents = await tool(l, "list_agents", {});
+out.lead_beta = await tool(l, "list_backlog", { workspace: "beta", product: "kiosk" });
+out.lead_flight = await tool(l, "in_flight", { workspace: "beta" });
+out.lead_card = await tool(l, "read_decision", { id: "1765100000000000021" });
+out.lead_list = await tool(l, "list_decisions", {});
+')" || return 1
+  assert_eq "$(jq -r '.tools | join(" ")' <<<"$out")" \
+    "list_products list_agents list_backlog show_item list_pages read_page list_open_prs in_flight list_decisions read_decision draft_request"
+  assert_eq "$(jq -r '[.tools[] | select(test("land|merge|close|start|stop|spawn|kill|add|edit|rank|drop|sign|accept|reject|update|delete|send|answer|confirm|propose|note|restart"))] | length' <<<"$out")" "0"
+  assert_eq "$(jq -r '.leadTools | join(" ")' <<<"$out")" \
+    "list_backlog show_item list_pages read_page list_open_prs draft_item list_decisions read_decision propose_answer confirm_answer in_flight send_note"
+  assert_eq "$(jq -c '[.products.workspaces[] | [.workspace, [.products[] | [.name, .lead]]]]' <<<"$out")" \
+    '[["alpha",[["widget",true],["widget-x",true],["gadget",true]]],["beta",[["kiosk",false]]]]'
+  assert_eq "$(jq -c '[.agents.agents[] | [.name, .runs_on, .status, .workspace]]' <<<"$out")" '[["root","omp","idle",null],["kiosk-orch","pi","working","beta"]]'
+  assert_eq "$(jq -c '.agents.agents[0] | keys' <<<"$out")" '["name","runs_on","status","workspace"]'
+  assert_eq "$(jq -c '[.beta_agents.agents[].name]' <<<"$out")" '["kiosk-orch"]'
+  assert_eq "$(jq -c '[.decisions.decisions[] | [.id[-2:], .workspace, .product, .title]]' <<<"$out")" '[["01","alpha","widget","Pick a style"],["21","beta","kiosk","Pick a till"]]'
+  assert_eq "$(jq -c '[.beta.decisions[] | .id[-2:]]' <<<"$out")" '["21"]'
+  assert_eq "$(jq -c '.card | [.workspace, .product, .title, .by_voice]' <<<"$out")" '["beta","kiosk","Pick a till",false]'
+  assert_eq "$(jq -r '.card.read | split("\n") | last' <<<"$out")" \
+    "A talk with core records no answer: he answers it on the dashboard's Decisions screen (/decisions), in Focus Flow or from your shell."
+  assert_contains "$(jq -r .flight.read <<<"$out")" 'widget (alpha):
+b1 "Sign in" is building (builder widget-orch): widget#5 is open, review approved, CI '
+  assert_contains "$(jq -r .flight.read <<<"$out")" 'Waiting on him: 1 card - "Pick a style" (urgent).'
+  assert_contains "$(jq -r .flight.read <<<"$out")" 'kiosk (beta):
+b3 "Till" is built (builder kiosk-orch): no pull request yet.
+Waiting on him: 1 card - "Pick a till".'
+  assert_contains "$(jq -r .flight.read <<<"$out")" "Nothing is in flight or waiting in: widget-x (alpha), gadget (alpha)."
+  assert_eq "$(jq -c '[.flight.products[] | [.workspace, .product, (.items | length)]]' <<<"$out")" '[["alpha","widget",1],["alpha","widget-x",0],["alpha","gadget",0],["beta","kiosk",1]]'
+  assert_eq "$(jq -c '.one | [.workspace, .product, .items[0].id]' <<<"$out")" '["beta","kiosk","b3"]'
+  assert_eq "$(jq -c '.backlog | [.workspace, .product, .items[0].title]' <<<"$out")" '["beta","kiosk","Till"]'
+  assert_eq "$(jq -r .item.title <<<"$out")" "Till"
+  assert_eq "$(jq -c '.own | [.workspace, .product, .items[0].title]' <<<"$out")" '["alpha","widget","Sign in"]'
+  assert_contains "$(jq -r .nowhere.error <<<"$out")" "There is no workspace gamma on this box"
+  assert_eq "$(jq -c '[.answer.error, .confirm.error, .note.error]' <<<"$out")" \
+    '["There is no tool called propose_answer.","There is no tool called confirm_answer.","There is no tool called send_note."]'
+  assert_eq "$(jq -r .draft.drafted <<<"$out")" "1"
+  # every cel a talk with core ran is a read
+  assert_eq "$(jq -c .calls <<<"$out")" '["backlog list","backlog show","decide list"]'
+  # the lead's talk has none of it
+  assert_eq "$(jq -c '[.lead_products.error, .lead_agents.error]' <<<"$out")" '["There is no tool called list_products.","There is no tool called list_agents."]'
+  assert_contains "$(jq -r .lead_beta.error <<<"$out")" "This talk is about widget in alpha; beta is not open to it"
+  assert_contains "$(jq -r .lead_flight.error <<<"$out")" "This talk is about widget in alpha; beta is not open to it"
+  assert_contains "$(jq -r .lead_card.error <<<"$out")" "widget has no open decision 1765100000000000021"
+  assert_eq "$(jq -c '[.lead_list.decisions[] | .id[-2:]]' <<<"$out")" '["01"]'
 }

@@ -1,5 +1,7 @@
 import { Button } from "@ui-sdk/react/button"
+import { Field, FieldLabel } from "@ui-sdk/react/field"
 import { Meter, MeterIndicator, MeterLabel, MeterTrack, MeterValue } from "@ui-sdk/react/meter"
+import { SegmentedControl, SegmentedControlIndicator, SegmentedControlItem } from "@ui-sdk/react/segmented-control"
 import { Select, SelectContent, SelectItem, SelectLabel, SelectTrigger, SelectValue } from "@ui-sdk/react/select"
 import { useEffect, useRef, useState } from "react"
 import { plural } from "../format"
@@ -11,6 +13,7 @@ import {
   type Draft,
   type Grant,
   type Line,
+  type Recipient,
   type TalkProduct,
   type TalkRecord,
   type ToolCall,
@@ -24,7 +27,7 @@ type Ended = TalkRecord & { line: string | null }
 const key = (p: { ws: string; name: string }) => `${p.ws}/${p.name}`
 const when = (at: string) => new Date(at).toLocaleString([], { day: "numeric", month: "short", hour: "2-digit", minute: "2-digit" })
 const resetDay = (day: string) => new Date(`${day}T00:00:00Z`).toLocaleDateString([], { day: "numeric", month: "long", year: "numeric", timeZone: "UTC" })
-const TEST = "A test talk: the dashboard could not tell it came from you in a browser, so it stays here and never reaches the lead."
+const TEST = "A test talk: the dashboard could not tell it came from you in a browser, so it stays here and never reaches an agent."
 const INSECURE = "Talk needs the microphone, which a browser opens only on an HTTPS page or on localhost. Open the dashboard over HTTPS to talk."
 // how often a live talk tells the server the page is still here
 const ALIVE_MS = 30000
@@ -32,13 +35,38 @@ const ALIVE_MS = 30000
 const TAIL_LINES = 8
 const TAIL_CHARS = 1500
 
+// who a talk can be with (tools/dash/talk.mjs RECIPIENTS), the lead first
+const ORDER: Recipient[] = ["lead", "core"]
+const WITH: Record<Recipient, { pick: string; name: (product: string) => string; short: string; voice: string; drafts: string; draft: string; note: string; empty: string }> = {
+  lead: {
+    pick: "Lead",
+    name: (product) => `${product}-lead`,
+    short: "the lead",
+    voice: "Lead's voice",
+    drafts: "Drafts",
+    draft: "draft",
+    note: "For the lead to add; nothing here is in the backlog yet.",
+    empty: "No drafts yet. Ask the voice to draft an item when you settle on something worth building.",
+  },
+  core: {
+    pick: "Core",
+    name: () => "core",
+    short: "core",
+    voice: "Core's voice",
+    drafts: "Requests",
+    draft: "request",
+    note: "For core to act on; nothing here has been done yet.",
+    empty: "No requests yet. Tell the voice what you want core to do, and it notes it for core.",
+  },
+}
+
 function checkLine(c: Check) {
   if (c.ok) return `Last connection check ${when(c.at)}: Google answered in ${((c.firstReplyMs ?? 0) / 1000).toFixed(1)} s${c.reply ? ` ("${c.reply.trim()}")` : ""}.`
   return `Last connection check ${when(c.at)} failed: ${c.line ?? "the voice model did not answer."}`
 }
 
-function Drafts({ drafts }: { drafts: Draft[] }) {
-  if (!drafts.length) return <p className="empty">No drafts yet. Ask the voice to draft an item when you settle on something worth building.</p>
+function Drafts({ drafts, empty }: { drafts: Draft[]; empty: string }) {
+  if (!drafts.length) return <p className="empty">{empty}</p>
   return (
     <ol className="tk-drafts">
       {drafts.map((d) => (
@@ -62,24 +90,30 @@ function Talks({ product }: { product: TalkProduct }) {
   if (!product.talks.length) return <p className="empty">No talks about {product.name} yet.</p>
   return (
     <ol className="tk-talks">
-      {product.talks.map((t) => (
-        <li key={t.id}>
-          <p>
-            <b>{when(t.at)}</b> <span className="meta">{t.test ? "test talk" : "talk"} {t.id}, {plural(t.drafts.length, "draft")}</span>
-          </p>
-          {t.reply ? (
-            <blockquote>{t.reply.text}</blockquote>
-          ) : !t.ended ? (
-            <p className="meta">Still open, or the page closed before it ended.</p>
-          ) : t.test ? (
-            <p className="meta">A test: kept here, never sent to the lead.</p>
-          ) : t.sent ? (
-            <p className="meta">Sent to {product.name}-lead; no reply yet.</p>
-          ) : (
-            <p className="meta">Nothing was said, so nothing went to the lead.</p>
-          )}
-        </li>
-      ))}
+      {product.talks.map((t) => {
+        const w = WITH[t.to]
+        return (
+          <li key={t.id}>
+            <p>
+              <b>{when(t.at)}</b>{" "}
+              <span className="meta">
+                {t.test ? "test talk" : "talk"} {t.id} with {w.name(product.name)}, {plural(t.drafts.length, w.draft)}
+              </span>
+            </p>
+            {t.reply ? (
+              <blockquote>{t.reply.text}</blockquote>
+            ) : !t.ended ? (
+              <p className="meta">Still open, or the page closed before it ended.</p>
+            ) : t.test ? (
+              <p className="meta">A test: kept here, never sent to {w.short}.</p>
+            ) : t.sent ? (
+              <p className="meta">Sent to {w.name(product.name)}; no reply yet.</p>
+            ) : (
+              <p className="meta">Nothing was said, so nothing went to {w.short}.</p>
+            )}
+          </li>
+        )
+      })}
     </ol>
   )
 }
@@ -87,6 +121,8 @@ function Talks({ product }: { product: TalkProduct }) {
 export function Talk({ ws }: { ws: string }) {
   const status = useTalkStatus(ws)
   const [pick, setPick] = useState<string | null>(null)
+  const [toPick, setToPick] = useState<Recipient | null>(null)
+  const [started, setStarted] = useState<Recipient | null>(null)
   const [phase, setPhase] = useState<Phase>("idle")
   const [lines, setLines] = useState<Line[]>([])
   const [drafts, setDrafts] = useState<Draft[]>([])
@@ -107,6 +143,8 @@ export function Talk({ ws }: { ws: string }) {
   const product = products.find((p) => key(p) === pick) ?? products.find((p) => p.lead) ?? products[0] ?? null
   const secure = window.isSecureContext
   const choices = products.map((p) => ({ value: key(p), label: `${p.name}${ws === "all" ? ` (${p.ws})` : ""}${p.lead ? "" : ", no lead"}` }))
+  const offered = product?.to ?? []
+  const to = toPick && offered.includes(toPick) ? toPick : (ORDER.find((r) => offered.includes(r)) ?? null)
 
   const stopAudio = () => {
     clearTimeout(timer.current)
@@ -162,7 +200,8 @@ export function Talk({ ws }: { ws: string }) {
   }
 
   const start = async () => {
-    if (!product) return
+    if (!product || !to) return
+    setStarted(to)
     // read at the click: the server counts a talk as the owner's only when
     // the page says it is not driven by automation and was clicked by hand
     const hints = { webdriver: navigator.webdriver !== false, activated: navigator.userActivation?.hasBeenActive === true }
@@ -181,7 +220,7 @@ export function Talk({ ws }: { ws: string }) {
       setSaid(`The microphone did not open (${error instanceof Error ? error.message : String(error)}). Allow it for this page, then try again.`)
       return
     }
-    const r = await post<Grant>("grant", { ws: product.ws, product: product.name, ...hints })
+    const r = await post<Grant>("grant", { ws: product.ws, product: product.name, to, ...hints })
     if (!r.ok) {
       stopAudio()
       setPhase("idle")
@@ -210,7 +249,7 @@ export function Talk({ ws }: { ws: string }) {
       void finish(null)
     }, r.value.minutes * 60000)
     // the page is still here, with what it has heard: a talk whose tab is
-    // closed without End still reaches the lead (the server's sweep)
+    // closed without End still reaches the agent it was with (the server's sweep)
     const session = r.value.session
     beat.current = setInterval(() => void post("alive", { session, transcript: heard.current }), ALIVE_MS)
   }
@@ -226,19 +265,21 @@ export function Talk({ ws }: { ws: string }) {
   if (status.error) notices.push(`The dashboard server did not answer (${status.error}). Trying again.`)
   if (data?.line) notices.push(data.line)
   if (!secure) notices.push(INSECURE)
-  if (product && !product.lead) notices.push(`${product.name} has no lead to hand a talk to: set lead: true on it in workspace.yaml and start it.`)
+  if (product && !product.lead) notices.push(`${product.name} has no lead, so a talk about it is with core. For a lead, set lead: true on it in workspace.yaml and start it.`)
   if (said) notices.push(said)
 
   const budget = data?.budget
   const busy = phase !== "idle"
-  const canStart = !!product && product.lead && !!data?.configured && secure && !busy
+  const canStart = !!product && !!to && !!data?.configured && secure && !busy
+  // the talk on the screen is labelled by who it was started with; before one, by the choice
+  const shown = WITH[(busy || ended || lines.length > 0 ? started : null) ?? to ?? "lead"]
 
   return (
     <div className="screen talk">
       <header className="screen-head">
         <h1 tabIndex={-1}>Talk</h1>
         <p>
-          Talk an idea through with a product's lead by voice. The voice reads that product's backlog, plan and spec pages and open pull requests, and drafts items; it never changes the backlog. It reads your open decision cards and records your answer once it has read the card and your option back and you say yes (never a decide-first card), says what is in flight, and sends your note to the lead or the builder. When you end, the transcript and the drafts go to the product's lead, which turns them into proposed items, ranks them and replies here.
+          Talk an idea through by voice with a product's lead, or with core. The lead's voice reads that product's backlog, plan and spec pages and open pull requests, and drafts items; it never changes the backlog. It reads your open decision cards and records your answer once it has read the card and your option back and you say yes (never a decide-first card), says what is in flight, and sends your note to the lead or the builder. Core's voice reads every workspace - products, agents, backlogs, pull requests, what is in flight and your decision cards - changes nothing, and notes what you ask core to do. When you end, the transcript and what the voice noted go to the agent you talked to: a lead turns drafts into proposed items and ranks them, core acts on your requests with the authority it already has, and either replies here.
         </p>
       </header>
       <div className="toolbar">
@@ -264,6 +305,19 @@ export function Talk({ ws }: { ws: string }) {
             </SelectContent>
           </Select>
         )}
+        {product && (
+          <Field className="tk-to">
+            <FieldLabel>Talk to</FieldLabel>
+            <SegmentedControl value={to} disabled={busy} onValueChange={(v) => setToPick(v as Recipient | null)}>
+              <SegmentedControlIndicator />
+              {ORDER.map((r) => (
+                <SegmentedControlItem key={r} value={r} disabled={!offered.includes(r)}>
+                  {WITH[r].pick}
+                </SegmentedControlItem>
+              ))}
+            </SegmentedControl>
+          </Field>
+        )}
         {phase === "idle" ? (
           <Button className="tk-mic" disabled={!canStart} onClick={start}>
             Start talking
@@ -274,7 +328,7 @@ export function Talk({ ws }: { ws: string }) {
           </Button>
         )}
         <span className="tk-phase" role="status">
-          {phase === "connecting" ? "Connecting to the voice model" : phase === "live" ? `Listening: talking with ${product?.name ?? "the"}-lead's voice` : phase === "ending" ? "Sending the talk to the lead" : ""}
+          {phase === "connecting" ? "Connecting to the voice model" : phase === "live" ? `Listening: talking with ${shown.name(product?.name ?? "")}'s voice` : phase === "ending" ? `Sending the talk to ${shown.short}` : ""}
         </span>
       </div>
       <div role="status" className="notice">
@@ -292,13 +346,13 @@ export function Talk({ ws }: { ws: string }) {
             <section className="panel" aria-labelledby="tk-transcript-h">
               <header>
                 <h2 id="tk-transcript-h">Transcript</h2>
-                <p>{ended ? `Talk ${ended.id}` : busy ? `Talk with ${product?.name}-lead's voice` : "Starts when you talk"}</p>
+                <p>{ended ? `Talk ${ended.id}` : busy ? `Talk with ${shown.name(product?.name ?? "")}'s voice` : "Starts when you talk"}</p>
               </header>
               {lines.length ? (
                 <ol className="tk-lines" aria-live="polite">
                   {lines.map((l, i) => (
                     <li key={`${i}-${l.who}`} data-who={l.who}>
-                      <b>{l.who === "owner" ? "You" : "Lead's voice"}</b> {l.text.trim()}
+                      <b>{l.who === "owner" ? "You" : shown.voice}</b> {l.text.trim()}
                     </li>
                   ))}
                 </ol>
@@ -308,10 +362,10 @@ export function Talk({ ws }: { ws: string }) {
             </section>
             <section className="panel" aria-labelledby="tk-drafts-h">
               <header>
-                <h2 id="tk-drafts-h">Drafts</h2>
-                <p>For the lead to add; nothing here is in the backlog yet.</p>
+                <h2 id="tk-drafts-h">{shown.drafts}</h2>
+                <p>{shown.note}</p>
               </header>
-              <Drafts drafts={drafts} />
+              <Drafts drafts={drafts} empty={shown.empty} />
             </section>
           </div>
           {ended && (
@@ -321,13 +375,13 @@ export function Talk({ ws }: { ws: string }) {
               </header>
               <div className="tk-pad">
                 {ended.test ? (
-                  <p>A test talk: kept on the dashboard's side and not sent to the lead.</p>
+                  <p>A test talk: kept on the dashboard's side and not sent to {WITH[ended.to].short}.</p>
                 ) : ended.sent ? (
                   <p>
-                    Sent to {ended.product}-lead with {plural(ended.drafts.length, "draft")}; the transcript is kept in its folder. Its reply shows below when it comes.
+                    Sent to {WITH[ended.to].name(ended.product)} with {plural(ended.drafts.length, WITH[ended.to].draft)}; the transcript is kept in its folder. Its reply shows below when it comes.
                   </p>
                 ) : (
-                  <p>Nothing was said, so nothing went to the lead.</p>
+                  <p>Nothing was said, so nothing went to {WITH[ended.to].short}.</p>
                 )}
               </div>
             </section>
@@ -335,7 +389,7 @@ export function Talk({ ws }: { ws: string }) {
           {product && (
             <section className="panel" aria-labelledby="tk-talks-h">
               <header>
-                <h2 id="tk-talks-h">Talks about {product.name} and the lead's replies</h2>
+                <h2 id="tk-talks-h">Talks about {product.name} and their replies</h2>
               </header>
               <Talks product={product} />
             </section>

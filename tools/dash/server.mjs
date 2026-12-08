@@ -671,13 +671,15 @@ const logReq = (req, code) => {
 // the v2 page's feeds and its one named-action door
 const v2 = createV2({ cfg, run, cached, cache, CEL_ROOT, INBOX_DIR, REGISTRY, agents, STATE_DIR, saved, decisions });
 
-// Talk (talk.mjs): a voice talk with a product's lead. The provider key stays
-// in this process's environment; the browser only ever gets a session token.
+// Talk (talk.mjs): a voice talk with a product's lead, or with core. The
+// provider key stays in this process's environment; the browser only ever
+// gets a session token.
 const talk = createTalk({
   run, CEL_ROOT, STATE_DIR,
   CEL: () => process.env.CEL_DASH_CEL || join(CEL_ROOT, 'bin/cel'),
   workspaces: () => WORKSPACES,
   openPrs: async (name) => { const got = await v2.openFor(name); return got ? got.rows : null; },
+  agents,
   providers: { gemini: createGemini() },
   configFile: () => process.env.CEL_CONFIG_FILE || join(process.env.XDG_DATA_HOME || join(homedir(), '.local/share'), 'cel/config.yaml'),
 });
