@@ -298,6 +298,11 @@ _wd_fake() {
   mkdir -p "$R/usr/bin" "$R/usr/sbin" "$R/etc/systemd/system" "$R/opt/cel-rust/cargo/bin" "$T/work/rust" "$T/work/bin"
   local g="git -C $T/work -c user.name=t -c user.email=t@example.invalid"
   git init -q -b main "$T/work"
+  # NO BACKGROUND MAINTENANCE IN THE STAND-IN. A commit ends by starting a
+  # detached `git maintenance run --auto`, whose objects/maintenance.lock comes
+  # and goes under the clone below, which copies the folder file by file and
+  # dies on a file that left ("failed to copy file to .../maintenance.lock").
+  git -C "$T/work" config maintenance.auto false
   printf '[toolchain]\nchannel = "1.98.1"\n' > "$T/work/rust/rust-toolchain.toml"
   # the repo's bin/cel: what root's clone re-execs - it records how it was run
   cat > "$T/work/bin/cel" <<EOF
