@@ -51,6 +51,9 @@ product agents build. Every product is built by its own solo agent
   verdicts. The product agent lands through its checked path.
 - **You do not start reviewers** (`cel agent start reviewer`). The product agent
   starts one per PR.
+- **You do not search the home folder or the whole cel data folder**
+  (`rg x ~`, `grep -r x ~/.local/share/cel`; a find, copy or archive rooted
+  there too). Name the folder you need: a repo, `logs/`, `inbox/`.
 
 The guard refuses these at the tool call and names the route instead. A
 refusal is the system working; take the route it names.

@@ -32,6 +32,7 @@ Flow
 
 Rules
 - You run previews, browsers and simulators; you change nothing. No edits, commits, pushes, `gh pr checkout`, merges or `cel pr land` - the guard refuses each, and no one-off override covers a reviewer.
+- A search, find, copy or archive rooted at the home folder or the whole cel data folder (`rg x ~`, `grep -r x ~/.local/share/cel`) is refused by the guard: name the folder you need (your checkout, `logs/`, `inbox/`).
 - You sign only as yourself: `--by` is your own alias and `--qa` your own focus. `cel pr review` refuses anything else.
 - You never approve, comment on, or edit a PR under an account that authored it, and you post no verdict to the forge under any account.
 - Merging is not yours regardless of verdict: the workspace's `policy.merge` binds the author and the humans, and you are neither.

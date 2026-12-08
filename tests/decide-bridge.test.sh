@@ -7,6 +7,7 @@ source "$CEL_ROOT/lib/common.sh"
 source "$CEL_ROOT/lib/decide.sh"
 source "$CEL_ROOT/tests/lib/rt-fixture.sh"
 source "$CEL_ROOT/tests/lib/fake-units.sh"
+source "$CEL_ROOT/tests/lib/checkpoint-card.sh"
 
 DECIDE_CTX="The widget build broke after the alpha merge and the beta release waits on it. Option one ships today with a known gap; option two waits a day. I recommend one; if nobody answers, beta slips."
 
@@ -127,6 +128,50 @@ test_bridge_carries_the_card_fields_in_summary_and_option_detail() {
   _tick || { _fb_done; return 1; }
   assert_eq "$(_posts)" 2 || { echo "a changed effect was not posted again"; _fb_done; return 1; }
   assert_eq "$(_ff_card "$a" | jq -r '.options[1].detail')" "Lands now; two reports fail." || { _fb_done; return 1; }
+  _fb_done
+}
+
+# A RISK-CHECKPOINT CARD REACHES FOCUS FLOW WHOLE: the day's card of 25 PRs
+# (tools/checkpoint/labels.py card) is mirrored with every line break of what
+# happened - a group a paragraph, a PR a "- " row, which Focus Flow's markdown
+# shows as a list - then the choice and what happens if ignored. Nothing is
+# cut: the card is written to fit the 2,000 characters Focus Flow shows.
+_fb_checkpoint_card() { # <labels.py card fields> -> the card Focus Flow was sent for it
+  local id
+  id="$(_decide_locked alpha _decide_ask_write alpha checkpoint "$(jq -r .title <<<"$1")" "$(jq -c '
+    {title, options, recommended, context, blocks: "", asker: "checkpoint", message: .title, prs: [], topic: "owner",
+     happened, choice, if_ignored, group_key}' <<<"$1")" 2>/dev/null)"
+  _tick || { cat "$T/tick.err" >&2; return 1; }
+  _reqs '.method == "POST"' | jq -c --arg r "$id" '.body.cards[] | select(.ref == $r)'
+}
+test_bridge_mirrors_a_checkpoint_card_whole_with_its_line_breaks() {
+  _fb || { _fb_done; return 1; }
+  local card c
+  card="$(_ck_card25 | python3 "$CEL_ROOT/tools/checkpoint/labels.py" card)" || { _fb_done; return 1; }
+  c="$(_fb_checkpoint_card "$card")" || { _fb_done; return 1; }
+  assert_eq "$(jq -r .summary <<<"$c")" \
+    "$(jq -r '.happened + "\n\nThe choice: " + .choice + "\n\nIf ignored: " + .if_ignored' <<<"$card")" || { echo "$c"; _fb_done; return 1; }
+  assert_eq "$(jq -r '.summary | split("\n") | map(select(startswith("- widget#"))) | length' <<<"$c")" 16 || { _fb_done; return 1; }
+  assert_eq "$(jq -r '.summary | split("\n\n") | length' <<<"$c")" 6 || { _fb_done; return 1; }
+  assert_eq "$(jq -r '"\(.title) | \([.options[].label] | join(", ")) | \(.recommended)"' <<<"$c")" \
+    "Risk check review, 8 Dec: 25 bundle PRs | Yes, all fine, Skip this card | 1" || { _fb_done; return 1; }
+  _fb_done
+}
+
+# A PR'S TITLE REACHES FOCUS FLOW AS PLAIN WORDS. Focus Flow draws a card's
+# summary as markdown, and a PR's title is written by whoever opened the PR:
+# one carrying a link, a mention, an escape sequence, code ticks, a
+# right-to-left override, an image tag, emphasis or a zero-width space is
+# mirrored with none of them - its words only.
+test_bridge_mirrors_a_hostile_pr_title_as_plain_words() {
+  _fb || { _fb_done; return 1; }
+  local card c
+  card="$(_ck_card25 | jq -c --arg t "$(_ck_hostile_title)" '.calls[5].title = $t' | python3 "$CEL_ROOT/tools/checkpoint/labels.py" card)" \
+    || { _fb_done; return 1; }
+  c="$(_fb_checkpoint_card "$card")" || { _fb_done; return 1; }
+  _ck_no_markup "$(jq -r '[.title, .summary, (.options[] | .label, (.detail // ""))] | join("\n")' <<<"$c")" "the Focus Flow card" \
+    || { _fb_done; return 1; }
+  assert_contains "$(jq -r .summary <<<"$c")" "- widget#406 click me evil.example/x everyone" || { echo "$c"; _fb_done; return 1; }
   _fb_done
 }
 

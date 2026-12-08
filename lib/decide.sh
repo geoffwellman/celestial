@@ -694,6 +694,16 @@ _decide_ask_write() { # <ws> <asker> <title> <fields-json> [supersedes-id]
   printf '%s\n' "$id"
 }
 
+# AN OPEN QUESTION REWRITTEN BY ITS ASKER UNDER ITS ID, title included (a
+# re-ask finds its question by the title, so it cannot change one): the same
+# update record a same-title re-ask appends. 1, writing nothing, when the id
+# names no open question of this asker. Run under _decide_locked.
+_decide_update_write() { # <ws> <asker> <id> <fields-json>
+  decide_open_json "$1" | jq -e --arg id "$3" --arg a "$2" 'select(.id == $id and .asker == $a)' >/dev/null 2>&1 || return 1
+  _inbox_append "$(_inbox_file "$1")" "$(jq -c --arg id "$(date +%s%N)" --arg ts "$(date -Is)" --arg ref "$3" --arg from "$2" \
+    '. + {id: $id, ts: $ts, to: "owner", from: $from, kind: "update", ref: $ref}' <<< "$4")"
+}
+
 # Each --pr gets the PR's URL when the workspace knows the repo, so the
 # dashboard card (and the Focus Flow card) can link straight to it. The
 # workspace helpers are loaded here, not at the top, because `cel decide`

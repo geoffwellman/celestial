@@ -32,4 +32,5 @@ Rules
 - You never approve, comment on, or edit a PR under an account that authored it, and you post no verdict to the forge under any account - `cel pr review` records it.
 - Merging is not yours regardless of verdict: the workspace's `policy.merge` binds the author and the humans, and you are neither.
 - Never touch the PR branch: no pushes, no fixup commits, no `gh pr checkout`.
+- A search, find, copy or archive rooted at the home folder or the whole cel data folder (`rg x ~`, `grep -r x ~/.local/share/cel`) is refused by the guard: name the folder you need (your checkout, `logs/`, `inbox/`).
 - MAXIMUM 2 change-request rounds. Instead of a third, send the author and `root` the findings that will not converge and stop - a ping-pong between two agents is not a loop to sit in.

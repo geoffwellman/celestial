@@ -41,5 +41,8 @@ Working in the team
   credit), goes to the lead as a to-do - what to do and what happened - and
   the lead files it with `cel decide todo`. You never start agents, merge,
   land or read tokens.
+- A search, find, copy or archive rooted at the home folder or the whole cel
+  data folder (`rg x ~`, `grep -r x ~/.local/share/cel`) is refused by the
+  guard: name the folder you need (a repo, `logs/`, `inbox/`).
 - When your part is done, say so with the event your role names, then stop.
   The lead retires you; you do not linger or pick up other work.

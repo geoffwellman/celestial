@@ -205,12 +205,14 @@ server. A `decide.bridge` entry there is ignored, and `cel doctor` warns
 about it.
 
 The token reaches `curl` on its stdin, never its command line or a log. The
-guard keeps agents out of the bridge's folder - reading the token, or
-editing `url` to point the bridge elsewhere - however its path is spelt,
-where it can tell, and out of every process's `/proc/<pid>/environ` and
-`cmdline`. That protection is **best-effort, not a hard boundary**: an agent
-runs as the same user as the bridge, and a path built cleverly enough
-escapes any text rule.
+guard refuses agents' shell commands, and Read and edit tool paths, that
+reach the bridge's folder - reading the token, or editing `url` to point
+the bridge elsewhere - or any process's `/proc/<pid>/environ` and
+`cmdline`. That is a tripwire on shell commands, **not protection of the
+token**: an agent runs as the same user as the bridge, so no file mode
+stops it, and a runtime's own search tools never pass through the guard.
+[What it refuses and what it cannot](#what-the-guard-refuses-and-what-an-agent-could-still-do)
+is set out below.
 
 Nothing else depends on secrecy. The owner's Focus Flow answers are
 recorded only inside the bridge's own pass: `cel decide answer` has no
@@ -233,6 +235,91 @@ until a pass succeeds again, and never mailed; while Focus Flow is
 unreachable the bridge backs off, from a minute up to thirty. `cel doctor`
 shows whether it is configured, its last pass, how many cards it mirrors,
 and its last error.
+
+### What the guard refuses, and what an agent could still do
+
+This covers shell commands (bash) only. There, the guard judges where a
+line's words point, not how they are spelt.
+Before a line runs, its words are spelt out as far as the line itself says
+(quotes and backslashes dropped; `$HOME`, `$XDG_DATA_HOME` and every
+variable the line sets put in; `{a,b}` spread out), then resolved against
+the folder their command runs in, `..` folded and symlinks followed. It
+refuses:
+
+* a word that is the bridge's folder or a file in it, under any name: one
+  joined from pieces (`dec""ide-bridge`, `$d-bridge`), a symlink that
+  already exists, a path that climbs back out of `logs/..`;
+* a glob that could match it, however the folder before it is spelt
+  (`"$HOME"/.local/share/cel/*/token`);
+* a path under the cel data folder with a part the line gives no value for
+  (`.../cel/$x/token`, a `$(...)`, xargs' `{}`): that fails closed;
+* a command that reads, copies or packs a whole tree, given the bridge's
+  folder or any folder above it - the cel data folder, `~/.local/share`,
+  `~`, `/` - or run in one and given no folder of its own: `grep -r` (and
+  `-d recurse`), `rg`, `ag`, `ack`, `git grep --no-index`, `tar`, `zip`,
+  `7z`, `cp -r`, `rsync`, `scp -r`, `diff -r`, `mv`, and a `find` or `fd`
+  that runs any command on what it finds (`-exec`, `-execdir`, `-ok`,
+  `-delete`) or hands its list to one (`| xargs ...`, `$(find ...)`),
+  whatever the command: `ls` as much as `cat`. Such a find may only print,
+  to the pane or to a viewer (`head`, `wc`, `grep`, `sort`).
+
+So an agent names the folder it needs. These work:
+
+```bash
+grep -rn error ~/.local/share/cel/logs
+cp -r ~/.local/share/cel/logs /tmp/logs
+find ~/.local/share/cel -name '*.jsonl' | head     # only prints
+find ~/.local/share/cel/logs -name '*.log' -exec tail -1 {} +
+find ~/.local/share/cel/inbox -type f | xargs wc -l
+```
+
+and these are refused, though nothing in them names the bridge:
+
+```bash
+grep -r error ~/.local/share/cel
+rg error ~
+cp -a ~/.local/share /tmp/copy
+tar czf /tmp/home.tgz ~/.local
+find ~/.local/share/cel -type f | xargs wc -l
+find ~ -name '*.md' -exec ls -l {} +
+```
+
+The Read tool's path and the edit tools' are judged too, symlinks resolved.
+
+That is a tripwire, not a wall, and it does not see a runtime's own search
+tools at all. As the same user, an agent could still:
+
+* **run a program that works the path out itself** - a script file, or
+  `python3`, `node` or `awk` code that joins the name or walks the tree.
+  The guard reads the line, and code on it that names the folder outright;
+  it does not run a program to see what it computes;
+* **bring the path in from outside the line** - a variable or working
+  folder an earlier call left in its shell, a file of names read later
+  (`xargs -a list cat`), a variable set before the agent started. A line
+  says nothing of those unless it also names the data folder;
+* **use a reader the guard does not judge** - above all its runtime's own
+  search tools (Grep, Glob, find) pointed at the data folder or the home:
+  only shell commands, Read and the edit tools reach the guard, so those
+  read the token today; also an archiver or sync tool not listed above, and
+  a container given the folder as a volume;
+* **read the token where it is in use** - the bridge's `curl` holds it in
+  memory for the length of a call, and one process may read another of the
+  same user where the kernel's ptrace setting allows it.
+
+What the token and `url` are worth: the token is the owner's credential at
+his Focus Flow gateway - its holder can fetch his answers and post cards to
+his Inbox, and whatever else the gateway allows it - and whoever edits `url`
+chooses the server the bridge takes "the owner's answers" from. Nothing on
+the box checks an answer beyond the bridge's own pass having fetched it,
+with that token, from that URL. Each answer recorded this way is a
+resolution in the workspace's mailbox marked `via: focus_flow` with its
+Focus Flow answer id, so one the owner did not give can be found afterwards
+by comparing with Focus Flow's own history - found, not prevented.
+
+A hard boundary needs the bridge's folder out of an agent's reach
+altogether: the bridge under a system user of its own, or agents in
+sandboxes that never see the host's data folder. Celestial does neither for
+agents on the host.
 
 ## Servers — started on demand, kept alive by the steward
 
