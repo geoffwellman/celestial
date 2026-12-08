@@ -203,6 +203,41 @@ box-wide suite lock `tests/run.sh` takes: a hold past
 holder, named from `/proc/locks` rather than the lock file, and the lock is
 never broken.
 
+### omp agents: a heavy command runs as its own process
+
+omp's bash tool is a shell built into the omp process, and that shell runs a
+bare `bash` or `sh` itself - first on a line, under `time`, its built-in
+`timeout`, `command` or `env`, in `( )`, `$( )`, a pipe, or with `&`. No child
+starts, and the script's memory is the agent's own and is never given back: an
+orchestrator went from 0.6 to 3.3 GiB in two minutes on `(time timeout 280
+bash check.sh)`. A program named by its path always starts a real process, and
+so does whatever a real process starts (`/usr/bin/timeout 60 bash x`). No omp
+setting moves the built-in shell out, so three things keep a heavy command out
+of the agent:
+
+- **The launch.** Every omp runtime - core, a product's agent, a lane, a lead,
+  a reviewer, a team member, and one in a sandbox - starts with
+  `PI_DISABLE_TIMEOUT_BUILTIN=1` (`_run_launch_env`; a sandbox's `launch.sh`).
+  omp reads it once, from the environment it starts with; `shell.env` in a
+  `--config` overlay is not a setting and does nothing. With it, `timeout N
+  bash x` starts the real `timeout` and a real `bash`. An agent gets it when
+  it next starts.
+- **The guard.** When the process that asks the classifier is omp itself
+  (`_guard_caller_is_omp`), a bare `timeout`, `time`, `bash` or `sh` at a
+  command position is refused first, whatever the role and with no one-off,
+  and the reason names the path to type: `/usr/bin/timeout`, `/usr/bin/time`,
+  `/bin/bash`, `/bin/sh` (`guard_omp_own_process`). It reads the shell's own
+  top-level commands: the same words inside quotes, a `cel` message, a
+  heredoc body or an array literal are not commands, and neither is what a
+  real process is handed (`/bin/bash -c '...'`). The classifier is read on
+  every call, so running agents get the rule with the install.
+- **The role.** Every role file an omp runtime is handed ends with the rule
+  (`_run_omp_shell_brief`, appended in `_run_agent_args`).
+
+A tripwire like the rest of the guard: a command held in a variable, an
+`eval` or `source`, and omp's built-in utilities that run a command line
+(`xargs`, `find -exec`, `flock`) still reach the built-in shell.
+
 ### Launch environment by role
 
 A runtime inherits its pane's shell: the environment Herdr or Rex was started

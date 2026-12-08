@@ -186,6 +186,12 @@ _guard_orch_owns_checkout() { # <command> -> 0 = allow
 # followed by a space, tab, newline or `|`) - is read the cautious way
 # instead: every newline and separator ends a command, and so does such a
 # `${`, and nothing is data.
+# THE TOP-LEVEL VIEW (awk -v TOP=1; _guard_lines' third argument) is the
+# commands THIS shell runs itself, for a rule about the shell rather than
+# about what a line could reach (guard_omp_own_process): what another program
+# is handed stays one word of its command - a quoted string, `bash -c`'s
+# included, a heredoc body whoever reads it (only its $(...) and backquotes
+# are commands) - and so do the elements of an array literal (`a=(x y)`).
 read -r -d '' _GUARD_LINES_AWK <<'AWK' || :
 # A heredoc body that is data is quiet: only the commands its $(...) and
 # backquotes run are written out.
@@ -199,6 +205,7 @@ function push(t, code, closer) {
 function pop() { if (d > 0) d--; else bad = 1 }
 # Does the command so far hand its next quoted word to a shell as code?
 function iscode(x) {
+  if (TOP) return 0
   gsub(/[\047"\\]/, "", x)
   if (x ~ /(^|[^A-Za-z0-9_.-])(ba|z|da|k|mk|a)?sh([ \t].*)?[ \t]-[A-Za-z]*c/) return 1
   if (x ~ /(^|[^A-Za-z0-9_.-])(su|flock|script)([ \t].*)?[ \t](-[A-Za-z]*c|--command)/) return 1
@@ -386,6 +393,15 @@ function lex(   li, line, m, cont, ci, c, nx, pv, t, k, b) {
         }
         emit(c); continue
       }
+      # TOP: an array literal's elements are words of the assignment
+      if (t == "R") {
+        if (c == "\047") push("S", 0, "\047")
+        else if (c == "$" && nx == "\047") { push("Q", 0, "\047"); emit("$\047"); ci++; continue }
+        else if (c == "\"") push("D", 0, "\"")
+        else if (c == "(") pc[d]++
+        else if (c == ")") { if (pc[d] > 0) pc[d]--; else { emit(c); pop(); ws = 0; continue } }
+        emit(c); continue
+      }
       # a command: T (the line), C ($(...)), B (`...`)
       if (c == "\047") { push("S", iscode(cur[cl[d]]), "\047"); emit(c); ws = 0; continue }
       if (c == "$" && nx == "\047") { push("Q", iscode(cur[cl[d]]), "\047"); emit("$\047"); ci++; ws = 0; continue }
@@ -408,6 +424,7 @@ function lex(   li, line, m, cont, ci, c, nx, pv, t, k, b) {
       if (c == "|") { if (nx == "|") { brk("o"); ci++ } else { if (nx == "&") ci++; brk("|") } continue }
       if (c == "&") { if (nx == "&") { brk("o"); ci++ } else brk("&"); continue }
       if (c == ";") { brk(";"); continue }
+      if (c == "(" && TOP && pv == "=" && !ws) { emit(c); push("R", 0, ")"); continue }
       if (c == "(") { pc[d]++; brk("("); continue }
       if (c == ")") {
         if (t == "C" && pc[d] == 0) { brk(")"); pop(); emit(c); ws = 0; continue }
@@ -423,11 +440,11 @@ function lex(   li, line, m, cont, ci, c, nx, pv, t, k, b) {
     # the end of a line
     t = st[d]
     if (t == "S" || t == "Q" || t == "D" || t == "H" || t == "P") { if (cf[d]) brk("n"); else emit(J); continue }
-    if (t == "A") { emit(" "); continue }
+    if (t == "A" || t == "R") { emit(" "); continue }
     brk("n")
     if (nh > 0 && !hact) {
       split(out, S, "\n")
-      for (k = 1; k <= nh; k++) hc[k] = (hid[k] in force) || !datasink(k)
+      for (k = 1; k <= nh; k++) hc[k] = !TOP && ((hid[k] in force) || !datasink(k))
       hact = 1; hk = 1; hstart()
     }
   }
@@ -435,7 +452,7 @@ function lex(   li, line, m, cont, ci, c, nx, pv, t, k, b) {
 # Is a file a data heredoc wrote run anywhere in the line? Then that body is
 # commands: read the line again with it so.
 function rerun(   n, a, h, nt, T, i, j, again) {
-  if (bad) return 0
+  if (bad || TOP) return 0
   n = split(out, a, "\n"); again = 0
   for (h in tg) {
     if (h in force) continue
@@ -458,10 +475,10 @@ END {
   printf "%s", out
 }
 AWK
-_guard_lines() { # <command> [join] -> the commands it runs, one per line
+_guard_lines() { # <command> [join] [top] -> the commands it runs, one per line
   # If the reader itself fails, the cautious split: never an empty, allowed line.
   local s
-  s="$(printf '%s' "$1" | LC_ALL=C awk -v J="${2- }" "$_GUARD_LINES_AWK" 2>/dev/null)" && { printf '%s' "$s"; return 0; }
+  s="$(printf '%s' "$1" | LC_ALL=C awk -v J="${2- }" -v TOP="${3-}" "$_GUARD_LINES_AWK" 2>/dev/null)" && { printf '%s' "$s"; return 0; }
   s="${1//$'\\\n'/}"; s="${s//\$\(/$'\n'}"; s="${s//\$\[/$'\n'}"
   s="${s//\$\{[[:space:]|]/$'\n'}"
   printf '%s' "${s//[;&|()\`]/$'\n'}"
@@ -3314,3 +3331,139 @@ _guard_cmd_reaches_step_keys() { # <command> -> 0 when it does
   _guard_glob_reaches "$(_guard_step_keys_dir)" "$1"
 }
 _GUARD_STEP_KEYS_DENY='deny a pipeline'"'"'s step keys (~/.local/share/cel/step-keys/) are host-only - an agent gets its own step'"'"'s key with cel pipeline key <product> <run-id> <step>'
+
+# ── omp: a heavy command runs as its own process ────────────────────────────
+# OMP'S BASH TOOL IS A SHELL INSIDE THE OMP PROCESS, and that shell runs a
+# bare `bash` or `sh` itself: no child starts, the script's memory is the
+# agent's own and is never given back. On 2026-12-08 an orchestrator went
+# from 0.6 to 3.3 GiB in two minutes on `(time timeout 280 bash check.sh)`
+# and was killed for memory three times. Measured on omp 19.4.5: a bare
+# `bash`/`sh` stays inside omp wherever the shell resolves the word - first
+# on a line, under `time`, its built-in `timeout`, `command` or `env`, in
+# `( )`, `$( )`, a pipe, or with `&` - and no setting moves it out. A name
+# with a slash always starts a real process, and so does everything a real
+# process starts (`/usr/bin/timeout 60 bash x`, `nice bash x`, `cel ...`).
+# The launch switches omp's built-in `timeout` off (lib/run.sh
+# _run_launch_env), which covers `timeout N bash x` in an agent started
+# since; this rule covers the rest, and every agent started before.
+#
+# So in an omp agent's bash call a bare `timeout`, `time`, `bash` or `sh` at
+# a command position is refused, naming the path to type. Read from the
+# shell's own top-level commands (_guard_lines' top-level view) after cel
+# message arguments are blanked (_guard_data_blank): a word inside quotes, a
+# heredoc body or an array literal is never a command position; assignments
+# and the keywords in front of a command are stepped over, and so are
+# `time`, `timeout`, `command` and `env`, to the shell they run. `time` and
+# `timeout` with nothing to run, `command -v`, and a one-word line between
+# `case` and `esac` (a pattern) are left alone. A TRIPWIRE like the rest: a
+# command held in a variable, an `eval` or `source`, and the built-in
+# utilities that run a command line (`xargs`, `find -exec`, `flock`) still
+# reach the built-in shell.
+read -r -d '' _GUARD_OMP_AWK <<'AWK' || :
+function endw() {
+  if (!inw) return
+  if (drop) drop = 0
+  else { nw++; W[nw] = val; Q[nw] = quoted }
+  inw = 0; val = ""; quoted = 0
+}
+# One command's words as bash splits them - W[1..nw], quotes and backslashes
+# removed, Q[i] set when any of word i was quoted - without its redirections.
+function words(s,   n, i, j, c, nx, pd) {
+  nw = 0; inw = 0; val = ""; quoted = 0; drop = 0; pd = 0; n = length(s)
+  for (i = 1; i <= n; i++) {
+    c = substr(s, i, 1); nx = substr(s, i + 1, 1)
+    if (pd == 0 && (c == " " || c == "\t")) { endw(); continue }
+    if (pd == 0 && (c == "<" || c == ">" || (c == "&" && nx == ">"))) {
+      # a redirection: its descriptor, its operator and its target are no word
+      if (inw && !quoted && val ~ /^[0-9]+$/) { inw = 0; val = "" }
+      endw()
+      while (i < n && substr(s, i + 1, 1) ~ /[<>&|]/) i++
+      drop = 1; continue
+    }
+    inw = 1
+    if (c == "\\") { val = val nx; i++; quoted = 1; continue }
+    if (c == "\047" || (c == "$" && nx == "\047")) {
+      if (c == "$") i++
+      j = index(substr(s, i + 1), "\047")
+      if (!j) { val = val substr(s, i + 1); i = n } else { val = val substr(s, i + 1, j - 1); i += j }
+      quoted = 1; continue
+    }
+    if (c == "\"") {
+      for (i++; i <= n; i++) {
+        c = substr(s, i, 1)
+        if (c == "\\") { val = val substr(s, i + 1, 1); i++; continue }
+        if (c == "\"") break
+        val = val c
+      }
+      quoted = 1; continue
+    }
+    # an array literal is one word: a=(x y)
+    if (c == "(" && (pd > 0 || val ~ /=$/)) pd++
+    else if (c == ")" && pd > 0) pd--
+    val = val c
+  }
+  endw()
+}
+function hit(w) { if (!(w in seen)) { seen[w] = 1; hits = hits (hits == "" ? "" : " ") w } }
+function walk(   i, w) {
+  i = 1
+  while (i <= nw && (W[i] ~ /^[A-Za-z_][A-Za-z0-9_]*(\[[^]]*\])?\+?=/ || (!Q[i] && W[i] ~ /^(if|then|else|elif|do|while|until|!|\{|\})$/))) i++
+  if (i > nw) return
+  if (!Q[i] && W[i] == "case") { incase++; return }
+  if (!Q[i] && W[i] == "esac") { if (incase > 0) incase--; return }
+  # between case and esac a line of one word is a pattern
+  if (incase > 0 && nw == 1) return
+  while (i <= nw) {
+    w = W[i]
+    if (w == "bash" || w == "sh") { hit(w); return }
+    if (w == "time" || w == "timeout") {
+      if (i == nw) return
+      hit(w); i++
+      while (i <= nw && W[i] ~ /^-/) i += (W[i] ~ /^(-s|-k|--signal|--kill-after)$/) ? 2 : 1
+      if (w == "timeout") i++
+      continue
+    }
+    if (w == "command") {
+      i++
+      while (i <= nw && W[i] ~ /^-/) { if (W[i] ~ /^-[A-Za-z]*[vV]/) return; i++ }
+      continue
+    }
+    if (w == "env") {
+      i++
+      while (i <= nw && (W[i] ~ /^-/ || W[i] ~ /^[A-Za-z_][A-Za-z0-9_]*=/)) i += (W[i] ~ /^(-u|--unset|-C|--chdir)$/) ? 2 : 1
+      continue
+    }
+    return
+  }
+}
+{ words($0); walk() }
+END { printf "%s", hits }
+AWK
+# The path to type for one of those words: the usual one, else wherever this
+# box keeps the program, else nothing (GNU time is not on every box).
+_guard_omp_path() { # <timeout|time|bash|sh>
+  local p
+  case "$1" in bash|sh) p="/bin/$1" ;; *) p="/usr/bin/$1" ;; esac
+  [ -x "$p" ] || p="$(type -P "$1" 2>/dev/null)" || p=""
+  printf '%s' "$p"
+}
+guard_omp_own_process() { # <command> -> a deny line when omp would keep part of it inside itself; else nothing
+  local hits w p fix=""
+  [[ "$1" == *time* || "$1" == *sh* ]] || return 0
+  hits="$(_guard_lines "$(_guard_data_blank "$1")" " " 1 | LC_ALL=C awk "$_GUARD_OMP_AWK" 2>/dev/null)" || return 0
+  [ -n "$hits" ] || return 0
+  for w in $hits; do
+    p="$(_guard_omp_path "$w")"
+    if [ -n "$p" ]; then fix+="${fix:+, }\`$w\` -> $p"
+    else fix+="${fix:+, }\`$w\` -> leave it out (this box has no $w program)"; fi
+  done
+  printf 'deny on omp a bare `timeout`, `time`, `bash` or `sh` keeps the work inside your own omp process - no child process starts, and the memory it uses is charged to you and never given back (omp agents have been killed for it). Type the path so it starts a real process: %s. Nothing ran - retype the line; no CEL_GUARD_ALLOW_ONCE override covers this' "$fix"
+}
+# Is the process that asked - this classifier's parent - omp itself? Its
+# adapter (tools/hooks/orchestrator-guard.omp.ts) runs the classifier as a
+# direct child; pi loads the same adapter, and its bash tool starts a real shell.
+_guard_caller_is_omp() {
+  local c=""
+  { read -r c < "/proc/$PPID/comm"; } 2>/dev/null || return 1
+  [ "$c" = omp ]
+}
