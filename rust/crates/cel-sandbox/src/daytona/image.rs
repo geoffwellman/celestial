@@ -542,7 +542,8 @@ async fn tested(o: &Refresh<'_>, name: &str, sha: &str) -> Result<Value> {
             r.id
         );
     }
-    let usd = ledger::compute_spent(&r.id).unwrap_or(0.0);
+    // The provider's figure can come back a hair under what was booked.
+    let usd = ledger::compute_spent(&r.id).unwrap_or(0.0).max(0.0) + 0.0;
     let out = ran.map_err(|e| {
         Error(format!(
             "the test in sandbox {} could not be run (it cost USD {usd:.4}): {e}",

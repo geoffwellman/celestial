@@ -254,7 +254,13 @@ fn send_to(to: &str, ws: &str, msg: &str, fp: &str) -> Result<()> {
     if !o.status.success() {
         bail!(
             "cel inbox send {to}: {}",
-            String::from_utf8_lossy(&o.stderr).trim()
+            // `cel inbox` says a refusal on stdout.
+            String::from_utf8_lossy(if o.stderr.is_empty() {
+                &o.stdout
+            } else {
+                &o.stderr
+            })
+            .trim()
         );
     }
     Ok(())

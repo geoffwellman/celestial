@@ -119,19 +119,20 @@ test_refresh_a_failed_test_or_build_leaves_the_default_and_root_is_told_once() {
   _dr || return 1
   local rc before sum2
   before="$(sha256sum "$SB/daytona-agent-image.json")"
-  # cargo does not run in the new image: the run cel update starts fails.
+  # cargo does not run in the new image: the run cel update starts (--auto;
+  # here in the foreground - a detached process is not under the suite, so
+  # its mail would not reach the tests' inbox) fails.
   _tool cargo broken
-  _follow
-  assert_contains "$FOLLOW" "in the background" || { echo "$FOLLOW"; return 1; }
-  _until 30 test -s "$SB/daytona-agent-image-failed.json" || { echo "the failure was not recorded:"; cat "$SB/image-refresh.log"; return 1; }
-  _until 10 grep -q 'keep booting' "$SB/image-refresh.log" || { cat "$SB/image-refresh.log"; return 1; }
-  assert_contains "$(cat "$SB/image-refresh.log")" "failed its test" || return 1
-  assert_contains "$(cat "$SB/image-refresh.log")" "cargo --version failed: cargo: its runtime is missing" || return 1
-  assert_contains "$(cat "$SB/image-refresh.log")" "New agent and offload sandboxes keep booting $OLD" || return 1
+  rc=0; _cel sandbox image refresh --provider daytona --auto >"$T/out" 2>"$T/err" || rc=$?
+  assert_eq "$rc" 1 || { echo "a snapshot whose cargo does not run passed: $(cat "$T/out")"; return 1; }
+  assert_contains "$(cat "$T/err")" "failed its test" || return 1
+  assert_contains "$(cat "$T/err")" "cargo --version failed: cargo: its runtime is missing" || return 1
+  assert_contains "$(cat "$T/err")" "New agent and offload sandboxes keep booting $OLD" || return 1
+  assert_contains "$(cat "$T/err")" "it cost USD 0.0" || { cat "$T/err"; return 1; }
   assert_eq "$(sha256sum "$SB/daytona-agent-image.json")" "$before" || { echo "a failed test changed the default"; return 1; }
   assert_eq "$(_calls '.method == "DELETE" and (.path | test("^/sandbox/"))')" 1 || { echo "the failed test's sandbox was left"; return 1; }
   # Root is told: both names, why, and the one command.
-  assert_eq "$(_told)" 1 || { echo "root was told $(_told) times"; return 1; }
+  assert_eq "$(_told)" 1 || { echo "root was told $(_told) times:"; cat "$T/err" "$T"/inbox/*.jsonl 2>&1; return 1; }
   local said; said="$(cat "$T"/inbox/*.jsonl | jq -r 'select(.to == "root") | .message')"
   assert_contains "$said" "$NEW" || return 1
   assert_contains "$said" "$OLD" || return 1
@@ -147,7 +148,7 @@ test_refresh_a_failed_test_or_build_leaves_the_default_and_root_is_told_once() {
   assert_eq "$rc" 0 || return 1
   jq -e '.status == "failed-before" and .default == false' "$T/out" >/dev/null || { cat "$T/out"; return 1; }
   assert_eq "$(_calls 'true')" 0 || { echo "a failed recipe was tried again by itself"; return 1; }
-  assert_eq "$(grep -c '^== ' "$SB/image-refresh.log")" 1 || { echo "a second refresh was started"; return 1; }
+  [ ! -e "$SB/image-refresh.log" ] || { echo "a second refresh was started"; return 1; }
   assert_eq "$(_told)" 1 || return 1
   # By hand, once the cause is fixed: it becomes the default, and the failure is history.
   _tool cargo ok
