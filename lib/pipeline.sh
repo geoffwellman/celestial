@@ -241,12 +241,18 @@ _pipeline_close_session() { # <receipt>
 # A WORKTREE THE AGENT LEFT IN ITS FOLDER GOES, ITS WORK KEPT IN THE REPO. A
 # branch it was on stays a branch of the repo. What is on no branch is kept
 # under refs/cel-step/<agent>/: its changed and untracked files as one commit
-# on top of its HEAD (<worktree's name>-wip), and a detached HEAD as it is
-# (<worktree's name>-head). Only once those are written is the worktree
-# removed. Kept instead, saying why, when its work cannot be kept so.
-_pipeline_drop_worktree() { # <repodir> <worktree> <agent>
-  local repodir="$1" wt="$2" name="$3" key head dirty idx tree commit=""
-  key="$(basename -- "$wt" | tr -c 'A-Za-z0-9._\n-' '-')"
+# on top of its HEAD (<key>-wip), and a detached HEAD as it is (<key>-head).
+# <key> is the worktree's own: its name, then 8 hex of the sha256 of its path
+# under the agent's folder - so two worktrees of one name (a/wt, b/wt) each
+# keep their work, neither over the other's. Only once those are written is
+# the worktree removed. Kept instead, saying why, when its work cannot be
+# kept so.
+_pipeline_drop_worktree() { # <repodir> <worktree> <agent> <agent's folder>
+  local repodir="$1" wt="$2" name="$3" rel key head dirty idx tree commit=""
+  rel="$(realpath -m -- "$wt")"; rel="${rel#"$(realpath -m -- "$4")"/}"
+  key="$(printf '%s' "$rel" | sha256sum | cut -c1-8)" && [ "${#key}" = 8 ] \
+    || { echo "no key for its work could be made of its path"; return 1; }
+  key="$(basename -- "$wt" | tr -c 'A-Za-z0-9._\n-' '-')-$key"
   [ -d "$wt" ] || { git -C "$repodir" worktree prune >/dev/null 2>&1; return 0; }
   dirty="$(git -C "$wt" status --porcelain 2>/dev/null)" || { echo "its state cannot be read"; return 1; }
   head="$(git -C "$wt" rev-parse -q --verify HEAD 2>/dev/null)" || head=""
@@ -260,7 +266,7 @@ _pipeline_drop_worktree() { # <repodir> <worktree> <agent>
       && GIT_INDEX_FILE="$idx" git -C "$wt" add -A >/dev/null 2>&1 \
       && tree="$(GIT_INDEX_FILE="$idx" git -C "$wt" write-tree 2>/dev/null)"; then
       commit="$(git -C "$wt" -c user.name=cel -c user.email=cel@localhost commit-tree "$tree" ${head:+-p "$head"} \
-        -m "What $name left uncommitted in $key when its step ended" 2>/dev/null)" || commit=""
+        -m "What $name left uncommitted in its worktree $rel when its step ended" 2>/dev/null)" || commit=""
     fi
     rm -f -- "$idx"
     [ -n "$commit" ] && git -C "$repodir" update-ref "refs/cel-step/$name/$key-wip" "$commit" >/dev/null 2>&1 \
@@ -281,7 +287,9 @@ _pipeline_drop_worktree() { # <repodir> <worktree> <agent>
 #   its session   closed (_pipeline_close_session), and no resume owed to it
 #   its folder    .cel/solo/<product>/lane-<lane>, with every worktree of the
 #                 product's repos in it, each one's work kept in its repo
-#                 first (_pipeline_drop_worktree)
+#                 first (_pipeline_drop_worktree). EVERYTHING ELSE IN IT GOES
+#                 WITH IT, kept nowhere: a file the agent wrote beside its
+#                 worktrees is in no repo, and its task says so
 # Only ever a step's own lane (<run's 4 hex>-<step>-r<round>): the product's
 # agent and its lead outlive every run, and no name of theirs is one. Safe
 # to run again. Exits 0 when nothing is left; else 1, saying on stderr, in
@@ -320,7 +328,7 @@ pipeline_end_agent() { # <ws> <product> <lane>
       git -C "$repodir" rev-parse --git-dir >/dev/null 2>&1 || continue
       while IFS= read -r wt; do
         case "$(realpath -m -- "$wt")" in "$real"/*) ;; *) continue ;; esac
-        why="$(_pipeline_drop_worktree "$repodir" "$wt" "$name")" || left+=("its worktree $wt is kept: $why")
+        why="$(_pipeline_drop_worktree "$repodir" "$wt" "$name" "$real")" || left+=("its worktree $wt is kept: $why")
       done < <(git -C "$repodir" worktree list --porcelain 2>/dev/null | sed -n 's/^worktree //p')
       git -C "$repodir" worktree prune >/dev/null 2>&1 || true
     done
