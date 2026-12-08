@@ -84,6 +84,18 @@ below an ancestor whose environment carries one or `CEL_INBOX_ME`, so
 unsetting one variable changes nothing. A person's own shell keeps `--for`
 anyone, and the guard refuses the agent's spellings however they are wrapped.
 
+One exception, in the command and the guard alike: the agent that owns a
+reviewer's pull request may run a plain `cel inbox count --for <reviewer>`.
+Retiring a reviewer (`cel pr land`, `cel agent stop reviewer`, both run as the
+product's agent) first proves its mail is all read, and a count is only a
+number: it moves no cursor and shows no message. The owner is the agent named
+by the reviewer's Rex receipt - role reviewer, its repo and PR - as that
+repo's PR owner: the repo's declared lane, else `<product>-orch`, or the
+product's agent either way - read from the workspace the counting agent's own
+launch named (`CEL_WORKSPACE`), which the receipt must name too; a receipt
+pointing at another workspace names no owner. `count --json` (whose items are the messages) and
+every other verb stay refused, and so does every other agent.
+
 This is a best effort against a deliberately detached process, the same
 same-user boundary as the rest of the guard: an agent that sheds every
 marker and detaches from its launch (a double fork, `systemd-run`) looks like

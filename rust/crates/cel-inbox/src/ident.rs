@@ -171,26 +171,67 @@ pub fn ws_current(start: &str) -> Option<String> {
 /// Runs `script` in bash with lib/ at hand, `$1..` = `args`; stdout with
 /// trailing newlines removed (as `$( )` does), and whether it succeeded.
 pub fn bash(script: &str, args: &[&str], quiet: bool) -> (bool, String) {
+    bash_within(script, args, quiet, None)
+}
+
+/// [`bash`] with an optional deadline. Past it the script's whole process
+/// group is killed and the answer is a failure, so a caller that asks bash
+/// a yes-or-no question gets "no" from a hang, never a wait.
+pub fn bash_within(
+    script: &str,
+    args: &[&str],
+    quiet: bool,
+    deadline: Option<std::time::Duration>,
+) -> (bool, String) {
+    use std::io::Read;
+    use std::os::unix::process::CommandExt;
     let root = std::env::var("CEL_ROOT").unwrap_or_default();
     let mut c = sys::command("bash");
     c.arg("-c")
         .arg(format!("L={}/lib; {script}", shell_quote(&root)))
         .arg("cel-inbox")
         .args(args)
-        .stdin(Stdio::null());
+        .stdin(Stdio::null())
+        .stdout(Stdio::piped());
     if quiet {
         c.stderr(Stdio::null());
     }
-    match c.output() {
-        Ok(o) => {
-            let mut s = String::from_utf8_lossy(&o.stdout).into_owned();
-            while s.ends_with('\n') {
-                s.pop();
-            }
-            (o.status.success(), s)
-        }
-        Err(_) => (false, String::new()),
+    if deadline.is_some() {
+        c.process_group(0);
     }
+    let Ok(mut child) = c.spawn() else {
+        return (false, String::new());
+    };
+    let mut out = child.stdout.take().expect("piped stdout");
+    let reader = std::thread::spawn(move || {
+        let mut b = Vec::new();
+        let _ = out.read_to_end(&mut b);
+        b
+    });
+    let status = match deadline {
+        None => child.wait().ok(),
+        Some(d) => {
+            let end = std::time::Instant::now() + d;
+            loop {
+                match child.try_wait() {
+                    Ok(Some(s)) => break Some(s),
+                    Ok(None) if std::time::Instant::now() < end => {
+                        std::thread::sleep(std::time::Duration::from_millis(10))
+                    }
+                    _ => {
+                        sys::kill_group(child.id() as i32);
+                        let _ = child.wait();
+                        return (false, String::new());
+                    }
+                }
+            }
+        }
+    };
+    let mut s = String::from_utf8_lossy(&reader.join().unwrap_or_default()).into_owned();
+    while s.ends_with('\n') {
+        s.pop();
+    }
+    (status.is_some_and(|s| s.success()), s)
 }
 
 pub fn shell_quote(s: &str) -> String {
@@ -387,11 +428,38 @@ impl Ctx {
     /// guard refuses the spellings too (lib/guard.sh `_guard_inbox_for`).
     pub fn for_refused(&self, sub: &str, who: &str) -> Option<String> {
         let own = self.agent_mailbox()?;
-        (who != own).then(|| {
-            format!(
-                "cel inbox {sub}: mailbox {who} is not this agent's ({own}) - an agent reads only its own mail, and reading another's moves their cursor before they see it. Drop --for and leave CEL_INBOX_ME as your launch set it, or ask {who} with cel inbox send {who} \"<what you need>\""
-            )
-        })
+        (who != own).then(|| refusal(sub, who, &own))
+    }
+
+    /// [`Ctx::for_refused`] for `count`, with its one exception: the plain
+    /// count (a number - no message, no cursor moved; never `--json`, whose
+    /// items carry the messages) of a reviewer's mailbox, asked by the agent
+    /// that owns the reviewer's pull request. Retiring a reviewer proves its
+    /// mail is all read first (tools/reviewers/retire.mjs), and `cel pr land`
+    /// and `cel agent stop reviewer` run as that agent. Who owns it is
+    /// lib/reviewer-retirement.sh `reviewer_count_owner`'s answer, the one
+    /// the guard asks too (lib/guard.sh `_guard_inbox_for`).
+    pub fn count_refused(&self, who: &str, json: bool) -> Option<String> {
+        let own = self.agent_mailbox()?;
+        if who == own || (!json && reviewer_count_owner(who, &own, &self.agent_workspace())) {
+            return None;
+        }
+        Some(refusal("count", who, &own))
+    }
+
+    /// The workspace directory this agent was launched in: its launch's
+    /// CEL_WORKSPACE (fixed at that exec, as its mailbox is), else this
+    /// process's own when it is the launch; empty when neither names one,
+    /// and inside a sandbox (no receipts there). Never a receipt's or a
+    /// workspace.yaml's own word.
+    fn agent_workspace(&self) -> String {
+        if self.sandbox.is_some() {
+            return String::new();
+        }
+        match launch_scan().0 {
+            Some(e) => environ_value(&e, "CEL_WORKSPACE").unwrap_or_default(),
+            None => env("CEL_WORKSPACE").unwrap_or_default(),
+        }
     }
 
     /// The mailbox this process reads as when it is an agent; None for a
@@ -412,6 +480,26 @@ impl Ctx {
             .filter(|m| !m.is_empty());
         Some(own.unwrap_or_else(|| self.me().to_string()))
     }
+}
+
+fn refusal(sub: &str, who: &str, own: &str) -> String {
+    format!(
+        "cel inbox {sub}: mailbox {who} is not this agent's ({own}) - an agent reads only its own mail, and reading another's moves their cursor before they see it. Drop --for and leave CEL_INBOX_ME as your launch set it, or ask {who} with cel inbox send {who} \"<what you need>\""
+    )
+}
+
+/// Does mailbox `own`, launched in workspace `ws`, own reviewer `who`?
+/// lib/reviewer-retirement.sh `reviewer_count_owner` decides, for this and
+/// the guard alike. Bounded: past 10 seconds the bash is killed and the
+/// answer is no, so a hang refuses the count rather than holding it.
+fn reviewer_count_owner(who: &str, own: &str, ws: &str) -> bool {
+    bash_within(
+        ". \"$L/workspace.sh\" && . \"$L/rex.sh\" && . \"$L/reviewer-retirement.sh\" && reviewer_count_owner \"$1\" \"$2\" \"$3\"",
+        &[who, own, ws],
+        true,
+        Some(std::time::Duration::from_secs(10)),
+    )
+    .0
 }
 
 impl Default for Ctx {

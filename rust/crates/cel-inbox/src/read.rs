@@ -269,7 +269,7 @@ pub fn count(ctx: &Ctx, args: &[String]) -> i32 {
     if who.is_empty() {
         who = ctx.me().to_string();
     }
-    if let Some(e) = ctx.for_refused("count", &who) {
+    if let Some(e) = ctx.count_refused(&who, json) {
         return crate::die(&e);
     }
     let report = |state: &str, ws: Value, n: usize, items: Vec<Value>| {

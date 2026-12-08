@@ -116,6 +116,7 @@ NODE
 #!/usr/bin/env node
 import fs from 'node:fs';
 import path from 'node:path';
+import {spawnSync} from 'node:child_process';
 const root = process.env.RR_T;
 let args = process.argv.slice(2);
 const cmd = path.basename(process.argv[1]);
@@ -134,6 +135,11 @@ if (cmd === 'gh') {
   if (args[1] !== 'view') process.exit(90);
   if (state.forgeFailure) process.exit(1);
   emit({number:state.forgeNumber||71,state:state.prState.toLowerCase(),head_sha:state.head,head_ref:'review-widget',base_ref:'main',author:'acme',draft:false,mergeable:'unknown',merged_at:null,url:state.forgeUrl||'http://forgejo.example/acme/widget/pulls/71',labels:[]});
+} else if (cmd === 'cel' && process.env.RR_REAL_INBOX === '1' && args[0] === 'inbox' && args[1] === 'count') {
+  // the real `cel inbox count`, its agent check and all, for a caller that
+  // set RR_REAL_INBOX (never the reviewer, launched before it was)
+  const real = spawnSync(process.env.CEL_SUITE_RT_BIN, args, {stdio:'inherit'});
+  process.exit(real.status ?? 1);
 } else if (cmd === 'cel') {
   if (args[0] !== 'inbox' || args[1] !== 'count') process.exit(91);
   if (state.mailFailure) process.exit(1);
@@ -640,6 +646,40 @@ test_solo_land_retirement_uses_the_shared_proof_and_never_fails_the_land() {
   [ ! -e "$RR_RECEIPT" ] || return 1
   assert_eq "$(reviewers_rows | jq length)" 0 || return
   assert_eq "$(sha256sum "$RR_NATIVE")" "$RR_NATIVE_BEFORE" || return
+  _rr_preserved
+}
+
+# `cel pr land` RUNS AS THE PRODUCT'S AGENT, and an agent reads only its own
+# mail - so the count retirement asks of the reviewer's mailbox is the one
+# exception the real `cel inbox count` makes: the agent owning the PR counts
+# its reviewer's backlog (unread: kept, pending_reviewer_mail; read: retired),
+# and moves no cursor doing it. Any other agent's land is refused that count,
+# and the result names the command and why.
+test_solo_land_as_the_product_agent_counts_its_reviewers_mail() {
+  [ -x "${CEL_SUITE_RT_BIN:-}" ] || { echo "no built runtime"; return 1; }
+  _rr_fixture
+  cel_agent_list() { _rr_agents; }
+  local out rc=0
+  # the fixture is not the suite's own root, so the inbox is this test's
+  # box inbox (the suite's per-test XDG_DATA_HOME), not a scratch one
+  export CEL_INBOX_DIR="$XDG_DATA_HOME/cel/inbox"; mkdir -p "$CEL_INBOX_DIR"
+  out="$("$CEL_SUITE_RT_BIN" inbox send "$RR_ALIAS" "re-review the new head" --workspace bundle --from widget-orch:p1 2>&1)" || { echo "send: $out"; return 1; }
+  out="$(RR_REAL_INBOX=1 CEL_ROLE=solo CEL_WORKSPACE="$RR_WS" CEL_INBOX_ME=widget-orch _solo_land_retire_reviewer "$RR_WS" widget 71 2>&1)" || rc=$?
+  assert_eq "$rc" 0 || return
+  assert_contains "$out" 'kept the reviewer for widget#71: pending_reviewer_mail' || return
+  _rr_kept || { echo "not kept after the pending count"; return 1; }
+  [ -z "$(find "$CEL_INBOX_DIR" -name '*.cursor')" ] || { echo "the count moved a cursor"; return 1; }
+  # another agent's land is refused the count, and says so
+  rc=0; out="$(RR_REAL_INBOX=1 CEL_ROLE=solo CEL_WORKSPACE="$RR_WS" CEL_INBOX_ME=other-orch _solo_land_retire_reviewer "$RR_WS" widget 71 2>&1)" || rc=$?
+  assert_contains "$out" "reviewer retirement for widget#71 is incomplete: command_failed: cel inbox count: mailbox $RR_ALIAS is not this agent's (other-orch)" || return
+  _rr_kept || { echo "not kept after the refused count"; return 1; }
+  # the reviewer reads its own mail (as its launch: the read's parent carries
+  # its marks, as the land's does): nothing pending, retired
+  out="$(CEL_ROLE=reviewer CEL_INBOX_ME="$RR_ALIAS" bash -c '"$0" inbox read --workspace bundle; exit $?' "$CEL_SUITE_RT_BIN" 2>&1)" || { echo "read: $out"; return 1; }
+  rc=0; out="$(RR_REAL_INBOX=1 CEL_ROLE=solo CEL_WORKSPACE="$RR_WS" CEL_INBOX_ME=widget-orch _solo_land_retire_reviewer "$RR_WS" widget 71 2>&1)" || rc=$?
+  assert_eq "$rc" 0 || return
+  assert_contains "$out" "retired the Rex reviewer for widget#71 (pane $RR_PANE)" || return
+  _rr_exited || return
   _rr_preserved
 }
 
