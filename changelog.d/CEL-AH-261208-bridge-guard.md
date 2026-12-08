@@ -1,0 +1,5 @@
+### Fixed
+- Agents can no longer read the decide bridge's Focus Flow token (`~/.local/share/cel/decide-bridge/`) by spelling its path another way. Three ways round the guard were open: the folder's name joined from pieces (`d=dec""ide; cat .../$d-bridge/token`), a glob under the cel data folder spelt with `$HOME`, and a recursive search of the whole data folder. The guard now judges where a line's words point - variables the line sets put in, `..` folded, symlinks followed - and a path under the data folder with a part the line gives no value for is refused.
+
+### Changed
+- The guard refuses an agent's command that reads, copies or packs a whole tree from the cel data folder or any folder above it (`~/.local/share`, `~`, `/`): `grep -r`, `rg`, `tar`, `zip`, `cp -r`, `rsync`, `mv`, and a `find` that runs a command on what it finds or pipes its list to one. Name the folder you need instead: `grep -rn error ~/.local/share/cel/logs`, `rg x ~/ws/plane`. `docs/background-services.md` ("What the guard refuses, and what an agent could still do") lists what is refused and what an agent running as the same user could still do.
