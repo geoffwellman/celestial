@@ -11,7 +11,7 @@
 // Prints one JSON object of what the page and the stand-in showed at each
 // step, or {skip} when the box has no headless Chrome. With a shot dir, the
 // session control on two screens is saved there as PNGs.
-import { rmSync, writeFileSync } from 'node:fs';
+import { writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { findChrome, launchChrome } from './dash-browser.mjs';
 
@@ -36,7 +36,7 @@ const WATCH = `(() => {
 const main = async () => {
   const bin = process.env.CEL_TEST_CHROME || findChrome();
   if (!bin) { console.log(JSON.stringify({ skip: 'no headless chrome on this box' })); return; }
-  const { chrome, prof, port } = await launchChrome(bin, ['--window-size=1280,900',
+  const { chrome, port } = await launchChrome(bin, ['--window-size=1280,900',
     '--use-fake-device-for-media-stream', '--use-fake-ui-for-media-stream', '--autoplay-policy=no-user-gesture-required']);
   const out = { errors: [], screens: [] };
   try {
@@ -160,8 +160,11 @@ const main = async () => {
     out.talks = talks.map((t) => ({ id: t.id, ended: !!t.ended, unended: t.unended, test: t.test, file: t.file }));
     out.voice = (await voice()).talks;
   } finally {
+    // Chrome's profile folder is left to the run's own temp dir, which goes
+    // with the run (as dash-card-phone.mjs leaves its): the kill only sends
+    // the signal, and removing the folder here raced Chrome's processes still
+    // writing in it, failing a talk that had passed ("Directory not empty").
     chrome.kill('SIGKILL');
-    rmSync(prof, { recursive: true, force: true });
   }
   console.log(JSON.stringify(out));
 };
