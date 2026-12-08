@@ -326,6 +326,25 @@ test_a_runtime_build_waiting_for_the_build_slot_names_the_holder_at_once_and_aga
   rm -rf "$T"
 }
 
+# An agent restarted by the steward has no ~/.cargo/bin on its PATH, and the
+# guard refuses a line that sets PATH for the suite. The runtime is looked for
+# where rustup puts cargo, as the installer's own build does.
+test_a_filtered_run_finds_cargo_in_the_home_folder_when_the_path_lacks_it() {
+  _suite_rust_fixture
+  mkdir -p "$T/home/.cargo/bin"
+  mv "$T/fakebin/cargo" "$T/home/.cargo/bin/cargo"
+  local d path="" out IFS=:
+  # the system folders stay whatever they hold, so the run keeps its tools
+  for d in $PATH; do case "$d" in /usr/bin|/bin) path="${path:+$path:}$d" ;; *) [ -x "$d/cargo" ] || path="${path:+$path:}$d" ;; esac; done
+  unset IFS
+  out="$(HOME="$T/home" XDG_DATA_HOME="$T/data" PATH="$path" bash "$T/tests/run.sh" slow.test.sh 2>&1)" || true
+  case "$out" in *"cargo not found"*) printf 'cargo in the home folder was not found:\n%s\n' "$out"; rm -rf "$T"; return 1 ;; esac
+  # the fixture's cargo builds nothing: reaching the build is the proof
+  assert_contains "$out" "no runtime for tests/lib/rt-fixture.sh: cargo build failed" || { rm -rf "$T"; return 1; }
+  assert_contains "$out" "1 passed, 0 failed" || { rm -rf "$T"; return 1; }
+  rm -rf "$T"
+}
+
 # THE FILE IS NOT THE HOLDER. The lock file can name a pid long gone - another
 # tool's `flock <lockfile> bun test` writes nothing to it - so the waiting lines
 # name the process the kernel says holds the lock (suite_lock_live_holder):

@@ -818,6 +818,11 @@ _suite_cargo() { # <head> <cargo args...> - from rust/, in the box's build slot
 }
 _suite_rt_resolve() { # -> 0 with the binaries in $_SUITE_RT_DIR; the report on stdout
   local head src b
+  # rustup installs with --no-modify-path, and an agent the steward restarted
+  # starts without ~/.cargo/bin on its PATH (lib/rt.sh's rt_cargo looks there
+  # too). The guard refuses a line that sets PATH for this script, so a run
+  # that did not look here could not be given cargo at all.
+  if [ -d "$HOME/.cargo/bin" ]; then case ":$PATH:" in *":$HOME/.cargo/bin:"*) ;; *) PATH="$HOME/.cargo/bin:$PATH" ;; esac; fi
   if ! command -v cargo >/dev/null 2>&1; then printf 'cargo not found: run cel setup\n'; return 1; fi
   head="$(git -C "$CEL_ROOT" rev-parse HEAD)" || return 1
   if [ "$(readlink "$_suite_real_data/cel/bin/current" 2>/dev/null)" = "$head" ] \
