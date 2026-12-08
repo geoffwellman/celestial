@@ -101,10 +101,11 @@ const opens: Grant[] = []
 const sent: ArrayBuffer[] = []
 let micChunk: ((pcm: ArrayBuffer) => void) | null = null
 let micStopped = 0
-// what the page put to the open voice session; the talk as GET
-// /api/talk/session gives it, and how often the page asked for it; the
-// drafts a tool call answers with
+// what the page put to the open voice session, and whether its connection
+// takes what is put to it; the talk as GET /api/talk/session gives it, and
+// how often the page asked for it; the drafts a tool call answers with
 const spoke: string[] = []
+let voiceTakes = true
 let session: TalkRecord | null = null
 let reads = 0
 const drafted: Draft[] = [{ title: "Magic link", why: "Passwords get lost.", criteria: ["A link signs in once"], at: "2026-12-07T10:01:00.000Z" }]
@@ -121,6 +122,7 @@ beforeEach(() => {
   micChunk = null
   micStopped = 0
   spoke.length = 0
+  voiceTakes = true
   session = null
   reads = 0
   toolDrafts = drafted
@@ -130,7 +132,7 @@ beforeEach(() => {
   PROVIDERS.fake = (granted, ev) => {
     events = ev
     opens.push(granted)
-    return { sendAudio: (pcm) => sent.push(pcm), say: (text) => spoke.push(text), close: () => ev.closed(1000, "", false) }
+    return { sendAudio: (pcm) => sent.push(pcm), say: (text) => voiceTakes && spoke.push(text) > 0, close: () => ev.closed(1000, "", false) }
   }
   vi.spyOn(AUDIO, "mic").mockImplementation(async (onChunk) => {
     micChunk = onChunk
@@ -605,6 +607,36 @@ test("what is put to the voice never enters the transcript the page keeps and se
   expect(ends()[0].body.transcript).toEqual(heard)
 })
 
+// The connection can be gone before the page hears of it: what is put to
+// the voice then does not go, and must not count as told.
+test("an answer the voice's connection did not take is not counted as told: it is spoken once after the pick-up, and what was spoken before is not spoken again", async () => {
+  const every = vi.spyOn(window, "setInterval")
+  const user = userEvent.setup()
+  await live(user)
+  const look = looker(() => every.mock.calls)
+  toolDrafts = handedOff
+  await handOff()
+  act(() => events!.resumable("handle-1"))
+  session = openTalk([working], { to: "lead" })
+  await look()
+  expect(spoke).toEqual([working.say])
+  // the connection has gone and the page has not heard so: the answer is put to it, and does not go
+  voiceTakes = false
+  session = openTalk([working, answer], { to: "lead" })
+  await look()
+  await look()
+  expect(spoke).toEqual([working.say])
+  // the drop is heard of and the talk picked up: the answer is spoken, once, and the started line is not spoken again
+  const first = events!
+  act(() => first.closed(1006, "", true))
+  await waitFor(() => expect(opens.length).toBe(2))
+  voiceTakes = true
+  act(() => events!.ready())
+  await look()
+  await look()
+  expect(spoke).toEqual([working.say, answer.say])
+})
+
 test("the answers an agent gave into a talk all show beside it, and a talk it has only started on says so", async () => {
   const talks = talkStatus().products[0].talks
   status = talkStatus({
@@ -637,7 +669,7 @@ const hang = () => {
     opens.push(granted)
     return {
       sendAudio: (pcm) => sent.push(pcm),
-      say: (text) => spoke.push(text),
+      say: (text) => spoke.push(text) > 0,
       close: () => {
         closedByPage++
         ev.closed(1006, "", true)

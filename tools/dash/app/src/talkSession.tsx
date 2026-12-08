@@ -165,10 +165,11 @@ function createSession(publish: (view: View) => void) {
   // WHAT THE AGENT HAS SAID SINCE THE LAST LOOK - its answer, its word that
   // it has started, or the holding line for a slow one (tools/dash/talk.mjs
   // newsOf) - is put to the open voice session, each item once in the talk,
-  // and the voice says it, whichever screen he is on. While the connection is
-  // down nothing is put to it and nothing counts as told: what arrived
-  // meanwhile is told once the talk is picked up, and what was told before
-  // the drop is not told again.
+  // and the voice says it, whichever screen he is on. An item counts as told
+  // only once the connection has taken it: while the connection is down, or
+  // gone before the page has heard so, nothing is told, and what arrived
+  // meanwhile is told once the talk is picked up. What was told before the
+  // drop is not told again.
   const listen = async () => {
     const g = grant
     // nothing comes back before something was handed off
@@ -179,8 +180,7 @@ function createSession(publish: (view: View) => void) {
     if (view.phase !== "live" || !live) return
     const fresh = t.news.filter((n) => !told.has(n.key))
     if (!fresh.length) return
-    for (const n of fresh) told.add(n.key)
-    live.say(fresh.map((n) => n.say).join("\n\n"))
+    if (live.say(fresh.map((n) => n.say).join("\n\n"))) for (const n of fresh) told.add(n.key)
   }
 
   // A DROPPED CONNECTION IS PICKED UP IN THE SAME TALK: the server mints a

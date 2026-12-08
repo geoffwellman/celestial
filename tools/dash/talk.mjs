@@ -117,11 +117,24 @@ const TODO_LINE = `This is a to-do, not a choice: mark it task, not for me or do
 const WORDS_LINE = `This card has no options to pick, and by voice only an option is recorded: answer it in words ${WHERE}.`;
 const noAnswerLine = (who) => `A talk with ${who} records no answer: he answers it ${WHERE}.`;
 const TEST_LINE = "This is a test talk, not the owner's own: only his own talk on the dashboard answers a decision, sends a note or hands a request to an agent. Nothing was recorded or sent.";
-// the owner's word after the read-back: a yes, and nothing that takes it back
+// the owner's word after a read-back (saysYes, below): a yes, nothing that
+// takes it back, and not a question
 const YES = /\b(yes|yeah|yep|yup|correct|confirm|confirmed|go ahead|do it|record it|please do|that['’]?s right|that is right|sure)\b/i;
 const NO = /\b(no|nope|not|don['’]?t|wait|stop|cancel|hold on|wrong)\b/i;
 // a line as words: lower case, every run of other characters one space
 const plain = (t) => ` ${String(t || '').toLowerCase().replace(/[^a-z0-9]+/g, ' ').trim()} `;
+// A QUESTION IS NOT A YES ("are you sure?", "is that correct?"), though it
+// holds a yes word. His line asks when it has a question mark anywhere; or,
+// since speech may come transcribed with no marks, when it opens (after a
+// filler) with a question word or a verb that leads a question, or holds
+// such a verb before its subject anywhere ("are you", "is that", "do we").
+// "do it" is his go-ahead: "do" asks only before a person. A plain "sure"
+// with no mark cannot be told from a yes and is one. In doubt it is no
+// yes: the voice reads it back and asks again.
+const ASKS_FIRST = /^ (?:(?:so|and|but|well|um|uh|er|hmm|oh) )*(?:what|why|who|whom|whose|when|where|which|how|is|are|am|was|were|does|did|can|could|will|would|shall|should|have|has|do (?:i|you|we|they)) /;
+const ASKS_PAIR = / (?:(?:is|are|am|was|were|does|did|can|could|will|would|shall|should|have|has) (?:i|you|we|they|he|she|it|that|this|there)|do (?:i|you|we|they)) /;
+const asks = (t) => /[?？]/.test(t) || ASKS_FIRST.test(plain(t)) || ASKS_PAIR.test(plain(t));
+const saysYes = (t) => YES.test(t) && !NO.test(t) && !asks(t);
 const NUMBER_WORDS = ['zero', 'one', 'two', 'three', 'four', 'five', 'six', 'seven', 'eight', 'nine', 'ten', 'eleven', 'twelve', 'thirteen', 'fourteen', 'fifteen', 'sixteen', 'seventeen', 'eighteen', 'nineteen', 'twenty'];
 // "option 2" or "option two" in a line: the numbers it names
 const optionsNamed = (t) => [...plain(t).matchAll(/ option ([a-z0-9]+)(?= )/g)]
@@ -149,6 +162,13 @@ const SAY_CHARS = 600;
 // a line with its spaces gone too: the voice's own words come back
 // transcribed, and a name may come back split in two
 const squash = (t) => plain(t).replace(/ /g, '');
+// A TITLE IS WHAT THE READ-BACK IS KNOWN BY (goAhead): the voice's last line
+// must hold it, as letters and digits. A title of a word or two ("ok",
+// "export") is in lines that read nothing back ("okay, shall I go on?"), so
+// his yes to those would send a why he never heard. A draft is kept only
+// with a title of this many letters and digits - three or so words that say
+// what is asked - counted as the check compares them.
+const TITLE_MIN = 15;
 const sentence = (t) => { const s = String(t || '').trim(); return !s || /[.!?]$/.test(s) ? s : `${s}.`; };
 // ONE LINE: every run of whitespace, newlines included, is one space. What
 // a talk keeps of the voice session - each spoken line (linesOf) and each
@@ -199,7 +219,7 @@ export const TOOLS = [
     parameters: {
       type: 'object',
       properties: {
-        title: { type: 'string', description: 'What to build, one line.' },
+        title: { type: 'string', description: 'What to build, one line of a few of his words, at least 15 letters and digits: he hears it read back before it goes.' },
         why: { type: 'string', description: 'The problem, who it is for, what is in and out of scope.' },
         criteria: { type: 'array', items: { type: 'string' }, description: 'Checks another agent could run to judge the result.' },
         ...PRODUCT_ARG,
@@ -286,7 +306,7 @@ const draftRequest = (who, why) => ({
   parameters: {
     type: 'object',
     properties: {
-      title: { type: 'string', description: 'What he wants, one line.' },
+      title: { type: 'string', description: 'What he wants, one line of a few of his words, at least 15 letters and digits: he hears it read back before it goes.' },
       why: { type: 'string', description: why },
       criteria: { type: 'array', items: { type: 'string' }, description: 'How he said he would know it is done; leave it out when he did not say.' },
     },
@@ -721,7 +741,7 @@ export const createTalk = ({ run, CEL, CEL_ROOT, STATE_DIR, workspaces, openPrs,
     const after = since.slice(last + 1);
     if (!after.length) return { line: 'He has not answered the read-back yet: ask him to confirm, and wait for his yes.' };
     const his = after.map((l) => l.text).join(' ');
-    if (after.length > 1 || NO.test(his) || !YES.test(his)) return { drop: true, line: `He did not say yes ("${his.slice(0, 120)}"), so nothing was recorded. To answer it, he names the option again and you read it back again.` };
+    if (after.length > 1 || !saysYes(his)) return { drop: true, line: `He did not say yes ("${his.slice(0, 120)}"), so nothing was recorded. To answer it, he names the option again and you read it back again.` };
     return null;
   };
 
@@ -735,6 +755,8 @@ export const createTalk = ({ run, CEL, CEL_ROOT, STATE_DIR, workspaces, openPrs,
     const title = oneLine(a.title || '').slice(0, 200);
     const why = oneLine(a.why || '').slice(0, 4000);
     if (!title || !why) return { error: r.draft.missing };
+    const letters = squash(title).length;
+    if (letters < TITLE_MIN) return { error: `Nothing was kept: the title "${title.slice(0, 80)}" is too short to be read back to him (${letters} letters and digits; a ${r.one} needs at least ${TITLE_MIN}). Call ${r.draft.tool} again with a title that says what is asked in a few of his words.` };
     const criteria = (Array.isArray(a.criteria) ? a.criteria : []).map((c) => oneLine(c).slice(0, 500)).filter(Boolean).slice(0, 20);
     return update(talk.id, (x) => {
       if (!x || x.ended || expired(x)) return { error: 'This talk has ended, so the draft was not kept.' };
@@ -758,14 +780,14 @@ export const createTalk = ({ run, CEL, CEL_ROOT, STATE_DIR, workspaces, openPrs,
   // no yes to this one.
   const goAhead = (heard, back, title, used) => {
     const want = squash(title);
-    if (!want) return { line: 'Nothing was sent. Its title has no words to read back: note it again with a title in words.' };
+    if (want.length < TITLE_MIN) return { line: `Nothing was sent. Its title is too short to tell a read-back of it from other words (under ${TITLE_MIN} letters and digits): note it again with a title that says what is asked.` };
     let last = -1;
     heard.lines.forEach((l, i) => { if (l.who === 'model') last = i; });
     if (last < 0 || !squash(heard.lines[last].text).includes(want)) return { line: `Nothing was sent. Read it back to him first (say: "${back}"), then call hand_off when he has said yes.` };
     const after = heard.lines.slice(last + 1);
     if (!after.length) return { line: 'Nothing was sent. He has not answered the read-back yet: ask him whether to send it, and wait for his yes.' };
     const his = after.map((l) => l.text).join(' ');
-    if (after.length > 1 || NO.test(his) || !YES.test(his)) return { line: `He did not say yes ("${his.slice(0, 120)}"), so nothing was sent. If he still wants it sent, read it back again and ask him.` };
+    if (after.length > 1 || !saysYes(his)) return { line: `He did not say yes ("${his.slice(0, 120)}"), so nothing was sent. If he still wants it sent, read it back again and ask him.` };
     const at = heard.count - 1;
     if (at <= used) return { line: 'Nothing was sent. His yes was for what you already sent: read this one back to him and ask him again.' };
     return { at };

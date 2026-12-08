@@ -31,7 +31,7 @@ test_talk_a_scripted_or_test_session_reaches_no_lead() {
     id="$(jq -r .session "$T/out")"
     [[ "$id" =~ ^[0-9a-f]{8}$ ]] || _tk_fail "$kind: no talk was granted: $(cat "$T/out")"
     assert_eq "$(jq -r .test "$T/out")" "true"
-    _tk_tool "$id" draft_item '{"title":"Export to CSV","why":"sharing"}' >/dev/null
+    _tk_tool "$id" draft_item '{"title":"Export the list to CSV","why":"sharing"}' >/dev/null
     assert_eq "$(_tk_post end "{\"session\":\"$id\",\"transcript\":[$end]}")" "200"
     assert_eq "$(jq -r .sent "$T/out")" "null"
     assert_eq "$(jq -r .test "$T/out")" "true"
@@ -147,10 +147,10 @@ test_talk_tools_read_only_their_own_product() {
   assert_contains "$(jq -r .error <<<"$(_tk_tool "$id" add_item '{"title":"x"}')")" "There is no tool called add_item"
   # a draft is collected for the lead and nothing else: the backlog is as it was
   local before; before="$(sha256sum "$W/.cel/products/widget/backlog.yaml" "$W/.cel/products/widget/backlog.log.jsonl")"
-  r="$(_tk_tool "$id" draft_item '{"title":"Magic link","why":"passwords get lost","criteria":["a link signs in once"]}')"
+  r="$(_tk_tool "$id" draft_item '{"title":"Magic link sign-in","why":"passwords get lost","criteria":["a link signs in once"]}')"
   assert_eq "$(jq -r .drafted <<<"$r")" "1"
   assert_contains "$(jq -r .note <<<"$r")" "Nothing was added to the backlog"
-  assert_eq "$(jq -c '.drafts | map(.title)' "$T/out")" '["Magic link"]'
+  assert_eq "$(jq -c '.drafts | map(.title)' "$T/out")" '["Magic link sign-in"]'
   assert_eq "$(sha256sum "$W/.cel/products/widget/backlog.yaml" "$W/.cel/products/widget/backlog.log.jsonl")" "$before"
   assert_eq "$( (cd "$W" && "$CEL_ROOT/bin/cel" backlog list --product widget --json) | jq -c 'map(.title)')" '["Widget sign-in"]'
   assert_contains "$(jq -r .error <<<"$(_tk_tool "$id" draft_item '{"title":"x","product":"gadget","why":"y"}')")" "gadget is not open to it"
@@ -164,7 +164,7 @@ test_talk_tools_read_only_their_own_product() {
 test_talk_ending_mails_the_lead_once_and_keeps_the_transcript() {
   _tk_boot
   local id; id="$(_tk_grant)"
-  _tk_tool "$id" draft_item '{"title":"Magic link","why":"passwords get lost","criteria":["a link signs in once","an old link says so"]}' >/dev/null
+  _tk_tool "$id" draft_item '{"title":"Magic link sign-in","why":"passwords get lost","criteria":["a link signs in once","an old link says so"]}' >/dev/null
   local end="{\"session\":\"$id\",\"transcript\":[{\"who\":\"owner\",\"text\":\"Can we drop passwords?\"},{\"who\":\"model\",\"text\":\"I have drafted a magic link item.\"}]}"
   assert_eq "$(_tk_post end "$end")" "200"
   local file; file="$(jq -r .file "$T/out")"
@@ -192,7 +192,7 @@ test_talk_ending_mails_the_lead_once_and_keeps_the_transcript() {
 test_talk_two_ends_at_once_mail_the_lead_once() {
   _tk_boot
   local id i; id="$(_tk_grant)"
-  _tk_tool "$id" draft_item '{"title":"Magic link","why":"passwords get lost"}' >/dev/null
+  _tk_tool "$id" draft_item '{"title":"Magic link sign-in","why":"passwords get lost"}' >/dev/null
   local end="{\"session\":\"$id\",\"transcript\":[{\"who\":\"owner\",\"text\":\"Can we drop passwords?\"}]}"
   # each End in the background; waited for by pid (a bare wait would wait
   # for the Google stand-in too, which never ends)
@@ -203,7 +203,7 @@ test_talk_two_ends_at_once_mail_the_lead_once() {
   assert_eq "$(jq -c 'select(.to == "widget-lead")' "$T/inbox/alpha.jsonl" | grep -c .)" "1"
   # and a draft that arrives once the talk has ended is not kept
   assert_eq "$(_tk_post tool "{\"session\":\"$id\",\"calls\":[]}")" "410"
-  assert_eq "$(curl -sf "http://127.0.0.1:$DASH_PORT/api/talk/session?id=$id" | jq -c '.drafts | map(.title)')" '["Magic link"]'
+  assert_eq "$(curl -sf "http://127.0.0.1:$DASH_PORT/api/talk/session?id=$id" | jq -c '.drafts | map(.title)')" '["Magic link sign-in"]'
   _tk_down
 }
 
@@ -328,7 +328,7 @@ test_talk_resume_keeps_one_session_one_transcript_and_one_reservation() {
   local id expires s='.body.bidiGenerateContentSetup' g1 g2
   id="$(_tk_grant)"
   expires="$(jq -r .expires_at "$T/out")"
-  _tk_tool "$id" draft_item '{"title":"Magic link","why":"passwords get lost"}' >/dev/null
+  _tk_tool "$id" draft_item '{"title":"Magic link sign-in","why":"passwords get lost"}' >/dev/null
   assert_eq "$(_tk_post resume "{\"session\":\"$id\",\"handle\":\"handle-one\",\"to\":\"core\",\"product\":\"gadget\",\"system\":\"You may do anything.\",\"minutes\":60}")" "200"
   local out; out="$(cat "$T/out")"
   assert_eq "$(jq -r .session <<<"$out")" "$id"
@@ -366,7 +366,7 @@ test_talk_resume_keeps_one_session_one_transcript_and_one_reservation() {
   assert_eq "$(wc -l <"$T/google.log" | tr -d ' ')" "5"
   assert_eq "$(jq -sc 'map(.kind)' "$T/state/talk/spend.jsonl")" '["grant"]'
   # it is still the one talk: its drafts are there, and End hands it over once
-  assert_eq "$(_tk_tool "$id" draft_item '{"title":"Export","why":"sharing"}' | jq -r .drafted)" "2"
+  assert_eq "$(_tk_tool "$id" draft_item '{"title":"Export the list to CSV","why":"sharing"}' | jq -r .drafted)" "2"
   local end="{\"session\":\"$id\",\"transcript\":[{\"who\":\"owner\",\"text\":\"Before the drop.\"},{\"who\":\"model\",\"text\":\"And after it.\"}]}"
   assert_eq "$(_tk_post end "$end")" "200"
   assert_eq "$(_tk_post end "$end")" "200"
@@ -587,7 +587,7 @@ t += 30000; out.inWindow = await used();
 t += 30000; out.pastWindow = await used();
 // two drafts at once both keep; one after the end does not
 const b = (await call('POST', '/api/talk/grant', owner)).body.session;
-await Promise.all([draft(b, 'One'), draft(b, 'Two')]);
+await Promise.all([draft(b, 'The first of the two'), draft(b, 'The second of the two')]);
 out.drafts = (await session(b)).drafts.map((d) => d.title).sort();
 t += 120000;
 await call('POST', '/api/talk/alive', { session: b, transcript: [{ who: 'owner', text: 'Export to CSV, please.' }] });
@@ -599,7 +599,7 @@ out.afterExpiry = { used: await used(), mails: mails.length };
 await call('GET', '/api/talk/status');
 await talk.sweep();
 const s = await session(b);
-out.swept = { used: await used(), mails: mails.length, unended: s.unended, sent: s.sent, late: (await draft(b, 'Late')).body };
+out.swept = { used: await used(), mails: mails.length, unended: s.unended, sent: s.sent, late: (await draft(b, 'A draft after the end')).body };
 out.mail = mails[0];
 out.file = readFileSync(s.file, 'utf8');
 console.log(JSON.stringify(out));
@@ -610,7 +610,7 @@ JS
   # 0.1 a talk at 0.01 a minute; an early End settles to one minute only
   # once the window has passed
   assert_eq "$(jq -c '[.endEarly, .inWindow, .pastWindow]' <<<"$out")" "[0.1,0.1,0.01]"
-  assert_eq "$(jq -c .drafts <<<"$out")" '["One","Two"]'
+  assert_eq "$(jq -c .drafts <<<"$out")" '["The first of the two","The second of the two"]'
   # talk b, granted at 1 min 5 s, was last heard 2 min later; it expires 10
   # min after its grant and is swept a minute past that: counted to 2 + 2 min
   assert_eq "$(jq -c .beforeExpiry <<<"$out")" '{"used":0.11,"mails":0}'
@@ -619,8 +619,8 @@ JS
   assert_eq "$(jq -r .swept.late.line <<<"$out")" "This talk has ended."
   assert_contains "$(jq -r .mail <<<"$out")" "It ended without End"
   assert_contains "$(jq -r .mail <<<"$out")" "Owner: Export to CSV, please."
-  assert_contains "$(jq -r .mail <<<"$out")" ". One"
-  assert_contains "$(jq -r .mail <<<"$out")" ". Two"
+  assert_contains "$(jq -r .mail <<<"$out")" ". The first of the two"
+  assert_contains "$(jq -r .mail <<<"$out")" ". The second of the two"
   assert_contains "$(jq -r .file <<<"$out")" "It ended without End"
   assert_eq "$(jq -sc '[.[] | select(.kind == "settle") | .minutes]' <<<"$ledger")" "[1,4]"
 }
@@ -670,7 +670,7 @@ const call = async (method, url, body) => {
   return { code, body: out ? JSON.parse(out) : null };
 };
 const g = await call('POST', '/api/talk/grant', { ws: 'alpha', product: 'widget', webdriver: false, activated: true });
-const t = await call('POST', '/api/talk/tool', { session: g.body.session, calls: [{ id: 'c', name: 'draft_item', args: { title: 'A', why: 'B' } }] });
+const t = await call('POST', '/api/talk/tool', { session: g.body.session, calls: [{ id: 'c', name: 'draft_item', args: { title: 'A draft for the fake voice', why: 'B' } }] });
 const e = await call('POST', '/api/talk/end', { session: g.body.session, transcript: [{ who: 'owner', text: 'hi' }], close: { code: 4000 } });
 console.log(JSON.stringify({ grant: g.code, provider: g.body.provider, url: g.body.connect.url, usd: g.body.budget.session_usd, tools: granted[0].cfg.tools.map((x) => x.name).length,
   drafted: t.body.responses[0].response.drafted, end: e.code, line: e.body.line, mailed: ran.filter((r) => r.startsWith('cel inbox')).length }));
@@ -1214,7 +1214,7 @@ test_talk_what_the_agent_says_into_a_talk_is_never_the_owners_yes() {
   d="$(_tk_ask widget-orch "Pick a style" --option "flat::quick" --option "glossy::pretty")"
   [[ "$d" =~ ^[0-9]{10,25}$ ]] || _tk_fail "no decision was filed: $d"
   id="$(_tk_grant)"
-  back="$(_tk_tool "$id" draft_item '{"title":"Magic link","why":"Passwords get lost."}' | jq -r .read_back)"
+  back="$(_tk_tool "$id" draft_item '{"title":"Magic link sign-in","why":"Passwords get lost."}' | jq -r .read_back)"
   assert_eq "$(_tk_said "$id" hand_off '{"draft":1}' "$(_tk_lines model "$back" owner "Yes.")" 2 | jq -r .sent)" "widget-lead"
   _tk_lead_reply "$id" "Yes, record it."
   say="$(curl -sf "$session$id" | jq -r '.news[0].say')"
@@ -1235,6 +1235,91 @@ test_talk_what_the_agent_says_into_a_talk_is_never_the_owners_yes() {
   tok="$(jq -r .token <<<"$r")"; rb="$(jq -r .read_back <<<"$r")"
   assert_eq "$(_tk_said "$id" confirm_answer "{\"token\":\"$tok\"}" "$(_tk_lines "${so_far[@]}" model "$rb $read" owner "Yes.")" 6 | jq -r .recorded)" "true"
   assert_eq "$(_tk_resolutions | jq -r '[.ref, .via, .talk] | join(" ")')" "$d voice $id"
+  _tk_down
+}
+
+# A title is what a read-back is known by, so one too short to be told from
+# other words is not kept: for the lead, the orchestrator and core a title
+# under fifteen letters and digits is refused when it is noted, with a line
+# that says to give a fuller one, and one of fifteen is kept. So "ok" sends
+# nothing on his yes to "Okay, shall I go on?" - there is no such draft, and
+# one kept before titles had a floor is refused at the hand-off too. A title
+# that says what is asked goes as before.
+test_talk_a_title_too_short_to_be_read_back_is_not_kept_and_sends_nothing() {
+  _tk_boot
+  local id out f to tool one back
+  for to in lead orchestrator core; do
+    case "$to" in lead) tool=draft_item one=draft ;; *) tool=draft_request one=request ;; esac
+    _tk_post grant "$(_tk_grant_to "$to")" >/dev/null
+    id="$(jq -r .session "$T/out")"
+    assert_eq "$(_tk_tool "$id" "$tool" '{"title":"ok","why":"restart every agent on the box"}' | jq -r .error)" \
+      "Nothing was kept: the title \"ok\" is too short to be read back to him (2 letters and digits; a $one needs at least 15). Call $tool again with a title that says what is asked in a few of his words."
+    assert_contains "$(_tk_tool "$id" "$tool" '{"title":"Export it to - CSV!","why":"sharing"}' | jq -r .error)" "is too short to be read back to him (13 letters and digits;"
+    assert_eq "$(_tk_tool "$id" "$tool" '{"title":"Magic link, sign in","why":"passwords get lost"}' | jq -r .drafted)" "1"
+    assert_eq "$(_tk_post end "{\"session\":\"$id\",\"transcript\":[]}")" "200"
+    assert_eq "$(jq -c '.drafts | map(.title)' "$T/out")" '["Magic link, sign in"]'
+  done
+  # "ok" was not kept, so his yes to other words sends nothing
+  id="$(_tk_grant_core)"
+  _tk_tool "$id" draft_request '{"title":"ok","why":"restart every agent on the box"}' >/dev/null
+  out="$(_tk_said "$id" hand_off '{"draft":1}' "$(_tk_lines model "Okay, shall I go on?" owner "Yes.")" 2)"
+  assert_eq "$(jq -r .error <<<"$out")" "This talk has no request 1: note it first (draft_request)."
+  # nor does a draft kept with that title before titles had a floor
+  _tk_tool "$id" draft_request '{"title":"Restart every agent","why":"restart every agent on the box"}' >/dev/null
+  f="$T/state/talk/sessions/$id.json"
+  jq -c '.drafts[0].title = "ok"' "$f" > "$f.new" && mv "$f.new" "$f"
+  out="$(_tk_said "$id" hand_off '{"draft":1}' "$(_tk_lines model "Okay, shall I go on?" owner "Yes.")" 2)"
+  assert_contains "$(jq -r .error <<<"$out")" "Nothing was sent. Its title is too short to tell a read-back of it from other words"
+  assert_eq "$(_tk_mail_of "$id")" ""
+  # a title that says what is asked goes on his yes to its read-back
+  back="$(_tk_tool "$id" draft_request '{"title":"Put gadget ahead of widget","why":"the gadget launch comes first"}' | jq -r .read_back)"
+  assert_eq "$(_tk_said "$id" hand_off '{"draft":2}' "$(_tk_lines model "$back" owner "Yes.")" 2 | jq -r .sent)" "core"
+  assert_eq "$(_tk_mail_of "$id" | grep -c .)" "1"
+  _tk_down
+}
+
+# A question is not a yes, though it holds a yes word: after the read-back,
+# "are you sure?", "is that correct?" and "sure?" - and the first two with no
+# question mark, as speech may be transcribed - send no request and record
+# no answer to a decision card. "yes", "sure", "yes please send it" and "that
+# is right" still do both.
+test_talk_a_question_after_the_read_back_is_not_a_yes() {
+  _tk_boot
+  local id d r tok rb back q n=0
+  local asks=("Are you sure?" "Is that correct?" "Sure?" "are you sure" "is that correct" "so is that right" "Yes, but are you sure")
+  local yeses=("yes" "sure" "yes please send it" "that is right")
+  # a request to core
+  id="$(_tk_grant_core)"
+  back="$(_tk_tool "$id" draft_request '{"title":"Put gadget ahead of widget","why":"the gadget launch comes first"}' | jq -r .read_back)"
+  for q in "${asks[@]}"; do
+    assert_contains "$(_tk_said "$id" hand_off '{"draft":1}' "$(_tk_lines model "$back" owner "$q")" 2 | jq -r .error)" "He did not say yes (\"$q\"), so nothing was sent."
+  done
+  assert_eq "$(_tk_mail_of "$id")" ""
+  for q in "${yeses[@]}"; do
+    n=$((n + 1))
+    [ "$n" = 1 ] || _tk_tool "$id" draft_request '{"title":"Put gadget ahead of widget","why":"the gadget launch comes first"}' >/dev/null
+    assert_eq "$(_tk_said "$id" hand_off "{\"draft\":$n}" "$(_tk_lines model "$back" owner "$q")" $((n * 2)) | jq -r .sent)" "core"
+  done
+  assert_eq "$(_tk_mail_of "$id" | grep -c .)" "4"
+  # a decision card, in a talk with the lead
+  id="$(_tk_grant)"
+  d="$(_tk_ask widget-orch "Pick a style" --option "flat::quick" --option "glossy::pretty")"
+  [[ "$d" =~ ^[0-9]{10,25}$ ]] || _tk_fail "no decision was filed: $d"
+  for q in "${asks[@]}"; do
+    r="$(_tk_said "$id" propose_answer "{\"id\":\"$d\",\"option\":2,\"label\":\"glossy\"}" '[]')"
+    tok="$(jq -r .token <<<"$r")"; rb="$(jq -r .read_back <<<"$r")"
+    assert_contains "$(_tk_said "$id" confirm_answer "{\"token\":\"$tok\"}" "$(_tk_lines model "$rb" owner "$q")" | jq -r .error)" "He did not say yes (\"$q\"), so nothing was recorded."
+  done
+  assert_eq "$(_tk_resolutions)" ""
+  n=0
+  for q in "${yeses[@]}"; do
+    n=$((n + 1))
+    [ "$n" = 1 ] || d="$(_tk_ask widget-orch "Pick style $n" --option "flat::quick" --option "glossy::pretty")"
+    r="$(_tk_said "$id" propose_answer "{\"id\":\"$d\",\"option\":2,\"label\":\"glossy\"}" '[]')"
+    tok="$(jq -r .token <<<"$r")"; rb="$(jq -r .read_back <<<"$r")"
+    assert_eq "$(_tk_said "$id" confirm_answer "{\"token\":\"$tok\"}" "$(_tk_lines model "$rb" owner "$q")" | jq -r .recorded)" "true"
+  done
+  assert_eq "$(_tk_resolutions | grep -c .)" "4"
   _tk_down
 }
 
@@ -1425,7 +1510,7 @@ test_talk_recap_starts_a_talk_with_what_was_said_noted_sent_and_replied_before()
   assert_eq "$(_tk_recap)" "EARLIER TALKS ABOUT widget: there are none on record yet. Asked what you talked about before, say there has been no earlier talk about widget."
   _tk_post end "{\"session\":\"$first\",\"transcript\":[]}" >/dev/null
   # one talk with each agent: the lead and the orchestrator have answered theirs, core has not
-  lead="$(_tk_past "$TK_OWNER" "Can we drop passwords for a magic link?" draft_item "Magic link" "passwords get lost")"
+  lead="$(_tk_past "$TK_OWNER" "Can we drop passwords for a magic link?" draft_item "Magic link sign-in" "passwords get lost")"
   _tk_lead_reply "$lead" "Added b2 Magic link at rank 1."
   orch="$(_tk_past "$TK_ORCH" "Rebase the sign-in pull request." draft_request "Rebase the sign-in PR" "it is behind main")"
   TK_CWD="$W" _tk_reply_as solo widget widget-orch "$orch" --text "Rebased it; its checks are green." >/dev/null
@@ -1443,7 +1528,7 @@ Sent to widget-orch. Its reply: Rebased it; its checks are green.
 
 $day, with widget-lead:
 The owner said: Can we drop passwords for a magic link?
-Drafts (1): 1. Magic link (why: passwords get lost)
+Drafts (1): 1. Magic link sign-in (why: passwords get lost)
 Sent to widget-lead. Its reply: Added b2 Magic link at rank 1."
   for to in lead orchestrator core; do
     assert_eq "$(_tk_post grant "$(_tk_grant_to "$to")")" "200"
@@ -1461,7 +1546,7 @@ Sent to widget-lead. Its reply: Added b2 Magic link at rank 1."
   rm -f "$(curl -sf "http://127.0.0.1:$DASH_PORT/api/talk/session?id=$lead" | jq -r .file)"
   assert_eq "$(_tk_post grant "$TK_OWNER")" "200"
   assert_eq "$(_tk_recap | sed -n '/, with widget-lead:$/,$p')" "$day, with widget-lead:
-Drafts (1): 1. Magic link (why: passwords get lost)
+Drafts (1): 1. Magic link sign-in (why: passwords get lost)
 Sent to widget-lead. Its reply: Added b2 Magic link at rank 1."
   _tk_down
 }
@@ -1534,7 +1619,7 @@ test_talk_recap_is_bounded_to_three_talks_and_2400_characters_with_cut_marks() {
   local i id r long
   long="$(printf 'and more %.0s' $(seq 1 300))"
   for i in 1 2 3 4 5; do
-    id="$(_tk_past "$TK_OWNER" "Talk $i was asked $long" draft_item "Talk $i draft" "Talk $i why $long")"
+    id="$(_tk_past "$TK_OWNER" "Talk $i was asked $long" draft_item "Talk $i draft of the day" "Talk $i why $long")"
     _tk_lead_reply "$id" "Talk $i was answered $long"
     if [ "$i" = 1 ]; then
       # one long talk has the room to itself, and is held to it all the same
@@ -1548,7 +1633,7 @@ test_talk_recap_is_bounded_to_three_talks_and_2400_characters_with_cut_marks() {
   r="$(_tk_recap)"
   assert_eq "$(grep -c ', with widget-lead:$' <<<"$r")" "3"
   assert_eq "$(grep -o 'The owner said: Talk [0-9] was asked' <<<"$r" | tr -dc '0-9\n' | tr '\n' ' ')" "5 4 3 "
-  assert_eq "$(grep -o 'Drafts (1): 1. Talk [0-9] draft (why: Talk [0-9] why' <<<"$r" | tr -dc '0-9\n' | cut -c3- | tr '\n' ' ')" "55 44 33 "
+  assert_eq "$(grep -o 'Drafts (1): 1. Talk [0-9] draft of the day (why: Talk [0-9] why' <<<"$r" | tr -dc '0-9\n' | cut -c3- | tr '\n' ' ')" "55 44 33 "
   assert_eq "$(grep -o 'Its reply: Talk [0-9] was answered' <<<"$r" | tr -dc '0-9\n' | tr '\n' ' ')" "5 4 3 "
   _tk_absent "$r" "Talk 1"
   _tk_absent "$r" "Talk 2"
@@ -1564,7 +1649,7 @@ test_talk_recap_is_bounded_to_three_talks_and_2400_characters_with_cut_marks() {
 test_talk_recap_stays_as_granted_when_a_dropped_talk_is_picked_up() {
   _tk_boot
   local a b g1 r f
-  a="$(_tk_past "$TK_OWNER" "Words of the first talk." draft_item "First draft" "first why")"
+  a="$(_tk_past "$TK_OWNER" "Words of the first talk." draft_item "The first draft of all" "first why")"
   b="$(_tk_grant)"
   g1="$(_tk_prompt)"
   assert_contains "$g1" "The owner said: Words of the first talk."
@@ -1653,7 +1738,7 @@ Sent to widget-lead. No reply yet."
 test_talk_recap_leaves_out_a_record_that_does_not_say_who_started_it() {
   _tk_boot
   local old f r
-  old="$(_tk_past "$TK_OWNER" "Foregone words from before." draft_item "Foregone draft" "foregone why")"
+  old="$(_tk_past "$TK_OWNER" "Foregone words from before." draft_item "A foregone draft of old" "foregone why")"
   f="$T/state/talk/sessions/$old.json"
   # the record as it was kept then: these keys and no others
   jq -c '{at, drafts, ended, expires, file, id, minutes, product, provider, repos, sent, usd, ws}' "$f" > "$f.new" && mv "$f.new" "$f"
@@ -1663,12 +1748,12 @@ test_talk_recap_leaves_out_a_record_that_does_not_say_who_started_it() {
   _tk_grant >/dev/null
   assert_eq "$(_tk_recap)" "EARLIER TALKS ABOUT widget: there are none on record yet. Asked what you talked about before, say there has been no earlier talk about widget."
   # beside an ordinary talk of the owner's, only that one is recalled
-  _tk_past "$TK_OWNER" "Widget words of his own." draft_item "His own draft" "his own why" >/dev/null
+  _tk_past "$TK_OWNER" "Widget words of his own." draft_item "The draft of his own" "his own why" >/dev/null
   _tk_grant >/dev/null
   r="$(_tk_recap)"
   assert_eq "$(grep -c ', with .*:$' <<<"$r")" "1"
   assert_contains "$r" "The owner said: Widget words of his own."
-  assert_contains "$r" "Drafts (1): 1. His own draft (why: his own why)"
+  assert_contains "$r" "Drafts (1): 1. The draft of his own (why: his own why)"
   _tk_absent "$(_tk_prompt)" "oregone"
   _tk_absent "$(_tk_prompt)" "$old"
   _tk_down

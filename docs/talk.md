@@ -257,10 +257,11 @@ when all of these hold:
 - among the lines the page heard in this talk (the same end of the
   transcript every tool call carries), the voice's **last** line holds the
   draft's title. Titles are compared as letters and digits only, so a name
-  the transcript split in two still matches;
+  the transcript split in two still matches. A title has at least 15
+  letters and digits (see below);
 - after that line comes one line of the owner's and nothing else, and it is
-  a yes with nothing that takes it back (the same words as for
-  [a decision by voice](#decisions-by-voice));
+  a yes with nothing that takes it back, and not a question (the same rule
+  as for [a decision by voice](#decisions-by-voice));
 - that line is newer than the one the last hand-off went on. One yes sends
   one request.
 
@@ -269,6 +270,16 @@ that was for another request, or on a yes already used. The voice's own
 words are never the owner's line, and the recap of earlier talks is part of
 the prompt, never one of these lines: a yes recalled from an earlier talk
 sends nothing.
+
+**A title has at least 15 letters and digits.** The title is what the
+read-back is known by, and the voice chooses it. A title of a word or two
+("ok", "export") is in lines that read nothing back ("okay, shall I go
+on?"), and a yes to such a line would send a why you never heard. So a
+draft or a request is kept only when its title has 15 or more letters and
+digits, counted as the check compares them: three or so words that say
+what is asked. A shorter one is refused when the voice notes it, with a
+line telling it to give a fuller title, and one kept before this rule is
+refused at the hand-off.
 
 Each draft goes once. The server marks it as on its way under the talk's
 lock before the message goes, so a call made twice, or two calls at once,
@@ -297,9 +308,24 @@ For a lead it says `draft <n>`, and for core the two commands also carry
 `--workspace <w> --product <p>`.
 
 What the server cannot check is whether the voice's words around the title
-were a fair read-back, and whether a short title could be told from the
-words around it. The agent gets the last lines said with each request and
-the whole transcript when the talk ends.
+were a fair read-back: a line that only mentions the title, followed by
+your yes to something else in it, passes. The agent gets the last lines
+said with each request and the whole transcript when the talk ends.
+
+**Same trust as before, wider reach.** These checks stop the voice model
+sending on its own; they do not stop a caller that holds the dashboard's
+control token. The lines the server judges are the ones the page sends, so
+a process running as the same user can read that token, start a talk that
+counts as the owner's (see [Who started a talk](#who-started-a-talk)) and
+send a read-back and a yes it made up. That was already so for an answer
+to a decision card and for a note. What is new is where such a caller
+reaches: before, a talk could put a note from `owner` in the inbox of the
+product's lead or builder; now it can also put one message from `owner`,
+with a title and a why of its choosing, in the inbox of the talk's one
+agent - a lead, an orchestrator or core. That agent acts on it with the
+authority it already has, and no more. Same-user processes are trusted on
+this box (see the control-surface note in
+[what-lives-where.md](what-lives-where.md)).
 
 ### How the answer comes back
 
@@ -447,7 +473,23 @@ a script cannot answer by voice.
      any sentence, counts only beside its number;
    - after that line comes one line of the owner's and nothing else, and it
      is a yes ("yes", "correct", "go ahead", "record it" ...) with nothing
-     that takes it back ("no", "not", "wait", "cancel" ...).
+     that takes it back ("no", "not", "wait", "cancel" ...), and it is not
+     a question.
+
+   **A question is not a yes.** "Are you sure?" and "Is that correct?" hold
+   a yes word and are no yes. The owner's line counts as a question when it
+   has a question mark anywhere. Speech can come transcribed with no marks,
+   so it also counts as one when it opens with a question word (what, why,
+   who, whose, when, where, which, how) or with a verb that leads a
+   question (is, are, am, was, were, does, did, can, could, will, would,
+   shall, should, have, has; "do" only before I, you, we or they, so "do
+   it" stays a go-ahead), or holds such a verb before its subject anywhere
+   ("yes, but are you sure"). So "are you sure" and "is that correct" are
+   no yes without the mark either. A bare "sure" with no mark cannot be
+   told from a yes, and counts as one; "sure?" does not. In doubt the line
+   is no yes ("yes, that is it" is refused for its "is it"), and the voice
+   reads the option back and asks again. The same rule decides whether a
+   request goes during a talk.
 
    A yes said before the read-back, or before chatter the voice adds after
    it, is not a yes to the read-back. Not yet read back, or not yet answered:
