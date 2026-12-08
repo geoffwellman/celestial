@@ -1,5 +1,5 @@
 import { act, render, screen, waitFor, within } from "@testing-library/react"
-import userEvent from "@testing-library/user-event"
+import userEvent, { type UserEvent } from "@testing-library/user-event"
 import { createAgent } from "@ui-sdk/react/agent"
 import { afterEach, beforeEach, expect, test, vi } from "vitest"
 import { App } from "../App"
@@ -85,28 +85,40 @@ const grant: Grant = {
   budget: talkStatus().budget,
 }
 
+// what POST /api/talk/resume answers: a fresh way into the same talk
+const resumed = { session: "feedbeef", connect: { url: "fake://voice", token: "picked-up" }, expires_at: grant.expires_at }
+
 let status: TalkStatus = talkStatus()
 let grantReply: { status: number; body: unknown } = { status: 200, body: grant }
-const posts: { url: string; body: Record<string, unknown> }[] = []
+let resumeReply: { status: number; body: unknown } = { status: 200, body: resumed }
+const posts: { url: string; body: Record<string, unknown>; keepalive?: true }[] = []
 let events: LiveEvents | null = null
+// every voice session the page opened, by what it was opened with
+const opens: Grant[] = []
 const sent: ArrayBuffer[] = []
+let micChunk: ((pcm: ArrayBuffer) => void) | null = null
 let micStopped = 0
 
 beforeEach(() => {
   status = talkStatus()
   grantReply = { status: 200, body: grant }
+  resumeReply = { status: 200, body: resumed }
   posts.length = 0
   events = null
+  opens.length = 0
   sent.length = 0
+  micChunk = null
   micStopped = 0
   Object.defineProperty(window, "isSecureContext", { value: true, configurable: true })
   Object.defineProperty(navigator, "webdriver", { value: false, configurable: true })
   Object.defineProperty(navigator, "userActivation", { value: { hasBeenActive: true, isActive: true }, configurable: true })
-  PROVIDERS.fake = (_grant, ev) => {
+  PROVIDERS.fake = (granted, ev) => {
     events = ev
-    return { sendAudio: (pcm) => sent.push(pcm), close: () => ev.closed(1000, "") }
+    opens.push(granted)
+    return { sendAudio: (pcm) => sent.push(pcm), close: () => ev.closed(1000, "", false) }
   }
   vi.spyOn(AUDIO, "mic").mockImplementation(async (onChunk) => {
+    micChunk = onChunk
     onChunk(new Int16Array([1, 2]).buffer)
     return { stop: () => micStopped++ }
   })
@@ -116,9 +128,10 @@ beforeEach(() => {
     vi.fn(async (url: string, init?: RequestInit) => {
       if (init?.method === "POST") {
         const body = JSON.parse(String(init.body)) as Record<string, unknown>
-        posts.push({ url, body })
+        posts.push({ url, body, ...(init.keepalive ? { keepalive: true as const } : {}) })
         expect(new Headers(init.headers).get("x-cel-csrf")).toBe("test-token")
         if (url === "/api/talk/grant") return Response.json(grantReply.body, { status: grantReply.status })
+        if (url === "/api/talk/resume") return Response.json(resumeReply.body, { status: resumeReply.status })
         if (url === "/api/talk/tool")
           return Response.json({
             responses: [{ id: "c1", name: "draft_item", response: { drafted: 1 } }],
@@ -129,7 +142,8 @@ beforeEach(() => {
           return Response.json({ ...talkStatus().products[0].talks[0], id: "feedbeef", reply: null, drafts: [{ title: "Magic link" }], line: null })
         throw new Error(`unexpected POST ${url}`)
       }
-      if (url.startsWith("/api/talk/status")) return Response.json(status)
+      // beta builds no product on this box
+      if (url.startsWith("/api/talk/status")) return Response.json(url.endsWith("ws=beta") ? talkStatus({ products: [] }) : status)
       return Response.json(home())
     })
   )
@@ -142,6 +156,7 @@ beforeEach(() => {
 afterEach(() => {
   delete PROVIDERS.fake
   vi.restoreAllMocks()
+  vi.unstubAllGlobals()
   document.head.querySelector('meta[name="cel-csrf-token"]')?.remove()
 })
 
@@ -250,6 +265,474 @@ test("a long talk sends a tool call only the last lines it heard, each cut to it
   expect(JSON.stringify(body).length).toBeLessThan(32000)
 })
 
+const ends = () => posts.filter((p) => p.url === "/api/talk/end")
+const said = () => [...within(screen.getByRole("region", { name: "Transcript" })).getAllByRole("listitem")].map((l) => l.textContent)
+const live = async (user: UserEvent) => {
+  await user.click(await open())
+  await waitFor(() => expect(events).not.toBeNull())
+  act(() => events!.ready())
+}
+const goTo = async (user: UserEvent, name: string) => {
+  await user.click(screen.getByRole("link", { name }))
+  await waitFor(() => expect(screen.getByRole("heading", { level: 1 })).toHaveTextContent(name))
+}
+const traverse = async (step: () => void, path: string) => {
+  step()
+  await waitFor(() => expect(location.pathname).toBe(path))
+}
+
+test("a talk goes on while he moves between screens, back and forward: one grant, one voice session, one transcript", async () => {
+  const user = userEvent.setup()
+  await live(user)
+  act(() => events!.heard("owner", "Said on the Talk screen."))
+
+  await goTo(user, "Pipelines")
+  // the voice still talks and the microphone still listens
+  act(() => {
+    events!.heard("model", "Heard on the Pipelines screen.")
+    micChunk!(new Int16Array([3, 4]).buffer)
+  })
+  expect(sent.length).toBe(1)
+
+  await goTo(user, "Runs")
+  act(() => events!.heard("owner", "Said on the Runs screen."))
+  await traverse(() => history.back(), "/pipelines")
+  await traverse(() => history.back(), "/talk")
+  await traverse(() => history.forward(), "/pipelines")
+  act(() => events!.heard("model", "Heard after going back and forward."))
+  await traverse(() => history.back(), "/talk")
+
+  await screen.findByRole("region", { name: "Transcript" })
+  expect(said()).toEqual([
+    "You Said on the Talk screen.",
+    "Lead's voice Heard on the Pipelines screen.",
+    "You Said on the Runs screen.",
+    "Lead's voice Heard after going back and forward.",
+  ])
+  expect(screen.getByText("Listening: talking with widget-lead's voice")).toBeInTheDocument()
+  expect(posts.filter((p) => p.url === "/api/talk/grant").length).toBe(1)
+  expect(opens.length).toBe(1)
+  expect(ends()).toEqual([])
+  expect(micStopped).toBe(0)
+
+  await user.click(screen.getByRole("button", { name: "End talk" }))
+  await screen.findByRole("region", { name: "After this talk" })
+  expect(ends().map((p) => [p.body.session, (p.body.transcript as unknown[]).length])).toEqual([["feedbeef", 4]])
+  expect(micStopped).toBe(1)
+})
+
+test("the session control is on every screen while a talk is open: who it is with, its state, a way back and an End that ends it", async () => {
+  const user = userEvent.setup()
+  await live(user)
+  expect(within(screen.getByRole("region", { name: "Talk session" })).getByRole("status")).toHaveTextContent("Listening: talking with widget-lead's voice")
+
+  await goTo(user, "Pipelines")
+  const bar = screen.getByRole("region", { name: "Talk session" })
+  expect(bar).toHaveTextContent("Talk with widget-lead")
+  expect(bar).toHaveTextContent("Microphone on")
+  expect(within(bar).getByRole("status")).toHaveTextContent("Listening: talking with widget-lead's voice")
+  expect(within(bar).getByRole("link", { name: "Open Talk" })).toHaveAttribute("href", "/talk")
+  act(() => events!.heard("owner", "End it from here."))
+
+  await user.click(within(bar).getByRole("button", { name: "End talk with widget-lead" }))
+  await waitFor(() => expect(screen.queryByRole("region", { name: "Talk session" })).toBeNull())
+  expect(ends()).toEqual([{ url: "/api/talk/end", body: { session: "feedbeef", close: null, transcript: [{ who: "owner", text: "End it from here." }] } }])
+  expect(micStopped).toBe(1)
+  expect(screen.getByRole("heading", { level: 1 })).toHaveFocus()
+
+  await user.click(screen.getByRole("link", { name: "Talk" }))
+  expect(await screen.findByRole("region", { name: "After this talk" })).toHaveTextContent("Sent to widget-lead with 1 draft")
+  expect(said()).toEqual(["You End it from here."])
+})
+
+test("changing the workspace in the header leaves a live talk as it is, with its own product", async () => {
+  const user = userEvent.setup()
+  await live(user)
+  act(() => events!.heard("owner", "Before the switch."))
+
+  await user.click(screen.getByRole("combobox", { name: "Workspace" }))
+  await user.click(await screen.findByRole("option", { name: "beta" }))
+  expect(location.pathname + location.search).toBe("/talk?ws=beta")
+  await waitFor(() => expect(vi.mocked(fetch).mock.calls.some(([url]) => url === "/api/talk/status?ws=beta")).toBe(true))
+  act(() => events!.heard("model", "Still with you."))
+
+  expect(screen.getByText("Listening: talking with widget-lead's voice")).toBeInTheDocument()
+  expect(screen.getByRole("combobox", { name: "Product" })).toHaveTextContent("widget (alpha)")
+  expect(said()).toEqual(["You Before the switch.", "Lead's voice Still with you."])
+  expect(opens.length).toBe(1)
+  expect(ends()).toEqual([])
+
+  await user.click(screen.getByRole("button", { name: "End talk" }))
+  await screen.findByRole("region", { name: "After this talk" })
+  expect(ends().map((p) => p.body.session)).toEqual(["feedbeef"])
+})
+
+test.each([
+  ["NotAllowedError", "The microphone is blocked for this page, so the talk did not start. Allow the microphone for this site in the browser's address bar, then press Start talking again."],
+  ["NotFoundError", "No microphone was found, so the talk did not start. Plug one in or switch it on, then press Start talking again."],
+  ["NotReadableError", "The microphone could not be opened, so the talk did not start. Close any other app that is using it, then press Start talking again."],
+])("a microphone that will not open (%s) is said in one plain line, and nothing is asked of the server or counted", async (name, line) => {
+  const user = userEvent.setup()
+  vi.mocked(AUDIO.mic).mockRejectedValueOnce(new DOMException("Permission denied by system", name))
+  await user.click(await open())
+  expect(await screen.findByText(line)).toBeInTheDocument()
+  expect(screen.queryByText(/Permission denied by system/)).toBeNull()
+  expect(posts).toEqual([])
+  expect(events).toBeNull()
+  expect(screen.getByRole("button", { name: "Start talking" })).toBeEnabled()
+})
+
+test("a dropped connection is picked up in the same talk: one line while it reconnects, the transcript and the microphone kept", async () => {
+  const user = userEvent.setup()
+  await live(user)
+  act(() => {
+    events!.resumable("handle-1")
+    events!.heard("owner", "Before the drop.")
+  })
+  const first = events!
+  act(() => first.closed(1006, "", true))
+  expect(screen.getByText("The connection to the voice dropped; reconnecting.")).toBeInTheDocument()
+  await waitFor(() => expect(opens.length).toBe(2))
+  expect(posts.filter((p) => p.url === "/api/talk/resume")).toEqual([{ url: "/api/talk/resume", body: { session: "feedbeef", handle: "handle-1" } }])
+  expect(opens[1].session).toBe("feedbeef")
+  expect(opens[1].connect.token).toBe("picked-up")
+  act(() => events!.ready())
+  expect(screen.getByText("Listening: talking with widget-lead's voice")).toBeInTheDocument()
+  expect(screen.queryByText("The connection to the voice dropped; reconnecting.")).toBeNull()
+  // the voice that dropped is gone; the one picked up carries on the same transcript
+  act(() => {
+    first.heard("model", "From the dead connection.")
+    events!.heard("model", "Back with you.")
+    micChunk!(new Int16Array([5, 6]).buffer)
+  })
+  expect(said()).toEqual(["You Before the drop.", "Lead's voice Back with you."])
+  expect(sent.length).toBe(1)
+  expect(micStopped).toBe(0)
+  expect(posts.filter((p) => p.url === "/api/talk/grant").length).toBe(1)
+  expect(ends()).toEqual([])
+
+  await user.click(screen.getByRole("button", { name: "End talk" }))
+  await screen.findByRole("region", { name: "After this talk" })
+  expect(ends().map((p) => [p.body.session, p.body.close, (p.body.transcript as unknown[]).length])).toEqual([["feedbeef", null, 2]])
+})
+
+test("a pick-up the server cannot make yet is asked again, and the talk carries on when it can", async () => {
+  const later = vi.spyOn(window, "setTimeout")
+  const user = userEvent.setup()
+  resumeReply = { status: 502, body: { line: "Couldn't reach Google to start the talk (network error). Try again." } }
+  await live(user)
+  act(() => {
+    events!.resumable("handle-1")
+    events!.heard("owner", "Before the drop.")
+  })
+  act(() => events!.closed(1006, "", true))
+  await waitFor(() => expect(posts.filter((p) => p.url === "/api/talk/resume").length).toBe(1))
+  await waitFor(() => expect(later.mock.calls.some(([, ms]) => ms === 2000)).toBe(true))
+  expect(screen.getByText("The connection to the voice dropped; reconnecting.")).toBeInTheDocument()
+  expect(ends()).toEqual([])
+  expect(micStopped).toBe(0)
+
+  resumeReply = { status: 200, body: resumed }
+  const again = later.mock.calls.findLast(([, ms]) => ms === 2000)!
+  await act(async () => (again[0] as () => void)())
+  await waitFor(() => expect(opens.length).toBe(2))
+  act(() => events!.ready())
+  expect(screen.getByText("Listening: talking with widget-lead's voice")).toBeInTheDocument()
+  expect(said()).toEqual(["You Before the drop."])
+  expect(ends()).toEqual([])
+})
+
+// From here on a voice connection opens and then says nothing: it never
+// becomes ready. Closed by the page, it reports what a browser does for a
+// socket closed before it connected (1006, which reads as a drop). Returns
+// how many the page has closed.
+const hang = () => {
+  let closedByPage = 0
+  PROVIDERS.fake = (granted, ev) => {
+    events = ev
+    opens.push(granted)
+    return {
+      sendAudio: (pcm) => sent.push(pcm),
+      close: () => {
+        closedByPage++
+        ev.closed(1006, "", true)
+      },
+    }
+  }
+  return () => closedByPage
+}
+// A clock the test moves. The page's own long waits (two seconds and more:
+// the gap between tries, a connection's time to answer, the talk's minutes)
+// are kept here instead of on the real clock, and come due, in order, as
+// `pass` moves the time on; a wait the page cancels never does. Shorter
+// waits are the test tools' own and run for real.
+const clock = () => {
+  let now = Date.now()
+  vi.spyOn(Date, "now").mockImplementation(() => now)
+  const waits = new Map<number, { due: number; run: () => void }>()
+  const set = window.setTimeout.bind(window)
+  const clear = window.clearTimeout.bind(window)
+  let last = 1e9
+  vi.spyOn(window, "setTimeout").mockImplementation(((run: () => void, ms = 0) => {
+    if (ms < 2000) return set(run, ms)
+    waits.set(++last, { due: now + ms, run })
+    return last
+  }) as typeof window.setTimeout)
+  vi.spyOn(window, "clearTimeout").mockImplementation((id) => {
+    if (typeof id !== "number" || !waits.delete(id)) clear(id)
+  })
+  return async (ms: number) => {
+    const end = now + ms
+    for (;;) {
+      const next = [...waits].filter(([, wait]) => wait.due <= end).sort((p, q) => p[1].due - q[1].due)[0]
+      if (!next) break
+      waits.delete(next[0])
+      now = next[1].due
+      await act(async () => next[1].run())
+    }
+    now = end
+  }
+}
+const pickUps = () => posts.filter((p) => p.url === "/api/talk/resume").length
+
+test("a pick-up whose connection never becomes ready is closed by the page and tried again, and the talk ends once when the time to reconnect is spent", async () => {
+  const user = userEvent.setup()
+  const pass = clock()
+  await live(user)
+  act(() => {
+    events!.resumable("handle-1")
+    events!.heard("owner", "Before the drop.")
+  })
+  const closedByPage = hang()
+  act(() => events!.closed(1006, "", true))
+  await waitFor(() => expect(opens.length).toBe(2))
+  // each way back in opens and says nothing: when its ten seconds are up the
+  // page closes it and asks for the next, while the thirty last
+  for (const n of [2, 3]) {
+    expect(screen.getByText("The connection to the voice dropped; reconnecting.")).toBeInTheDocument()
+    expect(ends()).toEqual([])
+    expect(micStopped).toBe(0)
+    await pass(10000)
+    await waitFor(() => expect(opens.length).toBe(n + 1))
+    // the page's own close of a silent connection is no new drop: once the
+    // gap between tries has passed too, nothing more was asked on its account
+    await pass(2000)
+    expect(pickUps()).toBe(n)
+  }
+  // the third is silent too, and the thirty seconds are spent
+  await pass(10000)
+  expect(await screen.findByText("The connection to the voice dropped and could not be restored, so the talk ended and was sent to widget-lead.")).toBeInTheDocument()
+  expect(ends()).toEqual([
+    { url: "/api/talk/end", body: { session: "feedbeef", close: { code: 1006, reason: "" }, transcript: [{ who: "owner", text: "Before the drop." }] } },
+  ])
+  expect(pickUps()).toBe(3)
+  expect(opens.length).toBe(4)
+  expect(closedByPage()).toBe(3)
+  expect(micStopped).toBe(1)
+  expect(screen.queryByText("The connection to the voice dropped; reconnecting.")).toBeNull()
+  expect(await screen.findByRole("button", { name: "Start talking" })).toBeEnabled()
+})
+
+test("a pick-up whose first connection hangs and whose next one answers carries on the same talk", async () => {
+  const user = userEvent.setup()
+  const pass = clock()
+  await live(user)
+  act(() => {
+    events!.resumable("handle-1")
+    events!.heard("owner", "Before the drop.")
+  })
+  const closedByPage = hang()
+  act(() => events!.closed(1006, "", true))
+  await waitFor(() => expect(opens.length).toBe(2))
+  const hung = events!
+  await pass(10000)
+  await waitFor(() => expect(opens.length).toBe(3))
+  await pass(2000)
+  expect(pickUps()).toBe(2)
+  expect(closedByPage()).toBe(1)
+  act(() => events!.ready())
+  expect(screen.getByText("Listening: talking with widget-lead's voice")).toBeInTheDocument()
+  // the hung one is gone for good, and the one that answered is not held to
+  // its ten seconds once it is ready
+  act(() => {
+    hung.ready()
+    hung.heard("model", "From the hung connection.")
+    events!.heard("model", "Back with you.")
+  })
+  await pass(10000)
+  expect(screen.getByText("Listening: talking with widget-lead's voice")).toBeInTheDocument()
+  expect(said()).toEqual(["You Before the drop.", "Lead's voice Back with you."])
+  expect(closedByPage()).toBe(1)
+  expect(pickUps()).toBe(2)
+  expect(posts.filter((p) => p.url === "/api/talk/grant").length).toBe(1)
+  expect(opens.map((o) => o.session)).toEqual(["feedbeef", "feedbeef", "feedbeef"])
+  expect(ends()).toEqual([])
+  expect(micStopped).toBe(0)
+})
+
+test("a talk whose voice never answers at the start is ended by the page, with one line and the microphone off", async () => {
+  const user = userEvent.setup()
+  const pass = clock()
+  const closedByPage = hang()
+  await user.click(await open())
+  await waitFor(() => expect(opens.length).toBe(1))
+  expect(screen.getByText("Connecting to the voice model")).toBeInTheDocument()
+  await pass(10000)
+  expect(await screen.findByText("The voice did not answer, so the talk did not start. Press Start talking again; if it keeps happening, use Check the connection.")).toBeInTheDocument()
+  expect(ends()).toEqual([{ url: "/api/talk/end", body: { session: "feedbeef", close: null, transcript: [] } }])
+  expect(closedByPage()).toBe(1)
+  expect(posts.filter((p) => p.url === "/api/talk/resume")).toEqual([])
+  expect(micStopped).toBe(1)
+  expect(await screen.findByRole("button", { name: "Start talking" })).toBeEnabled()
+})
+
+test("a dropped connection that cannot be picked up ends the talk once, with one line, and switches the microphone off", async () => {
+  const user = userEvent.setup()
+  resumeReply = { status: 409, body: { line: "This talk has been picked up 3 times already, which is its limit." } }
+  await live(user)
+  act(() => {
+    events!.resumable("handle-1")
+    events!.heard("owner", "Before the drop.")
+  })
+  act(() => events!.closed(1006, "", true))
+  const line = "The connection to the voice dropped and could not be restored, so the talk ended and was sent to widget-lead."
+  expect(await screen.findByText(line)).toBeInTheDocument()
+  expect(posts.filter((p) => p.url === "/api/talk/resume").length).toBe(1)
+  expect(ends()).toEqual([
+    { url: "/api/talk/end", body: { session: "feedbeef", close: { code: 1006, reason: "" }, transcript: [{ who: "owner", text: "Before the drop." }] } },
+  ])
+  expect(opens.length).toBe(1)
+  expect(micStopped).toBe(1)
+  expect(screen.queryByText("The connection to the voice dropped; reconnecting.")).toBeNull()
+  expect(await screen.findByRole("button", { name: "Start talking" })).toBeEnabled()
+})
+
+test("a voice that gave nothing to pick the talk up with ends it at the drop, with the same one line", async () => {
+  const user = userEvent.setup()
+  await live(user)
+  act(() => events!.heard("owner", "Before the drop."))
+  act(() => events!.closed(1006, "", true))
+  expect(await screen.findByText("The connection to the voice dropped and could not be restored, so the talk ended and was sent to widget-lead.")).toBeInTheDocument()
+  expect(posts.filter((p) => p.url === "/api/talk/resume")).toEqual([])
+  expect(ends().length).toBe(1)
+  expect(micStopped).toBe(1)
+})
+
+test("a talk that runs out of time while he is on another screen says so there until he dismisses it", async () => {
+  const later = vi.spyOn(window, "setTimeout")
+  const user = userEvent.setup()
+  await live(user)
+  act(() => events!.heard("owner", "Still talking."))
+  await goTo(user, "Pipelines")
+  const at = later.mock.calls.findIndex(([, ms]) => ms === 600000)
+  expect(at).toBeGreaterThanOrEqual(0)
+  await act(async () => (later.mock.calls[at][0] as () => void)())
+
+  const line = "This talk reached its 10 minutes and ended; start another to go on."
+  const bar = await screen.findByRole("region", { name: "Talk session" })
+  await waitFor(() => expect(within(bar).getByRole("status")).toHaveTextContent(line))
+  expect(within(bar).queryByRole("button", { name: /End talk/ })).toBeNull()
+  expect(bar).not.toHaveTextContent("Microphone on")
+  expect(ends().length).toBe(1)
+  expect(micStopped).toBe(1)
+
+  await user.click(within(bar).getByRole("button", { name: "Dismiss" }))
+  expect(screen.queryByRole("region", { name: "Talk session" })).toBeNull()
+  expect(screen.getByRole("heading", { level: 1 })).toHaveFocus()
+  await user.click(screen.getByRole("link", { name: "Talk" }))
+  expect(await screen.findByText(line)).toBeInTheDocument()
+})
+
+test("a page that is closed mid-talk sends the end with what it heard, in a request that outlives it, and frees the microphone", async () => {
+  const user = userEvent.setup()
+  await live(user)
+  act(() => events!.heard("owner", "The tab closes on this."))
+  act(() => {
+    window.dispatchEvent(new Event("pagehide"))
+  })
+  expect(ends()).toEqual([
+    { url: "/api/talk/end", keepalive: true, body: { session: "feedbeef", close: null, transcript: [{ who: "owner", text: "The tab closes on this." }] } },
+  ])
+  expect(micStopped).toBe(1)
+  // the page has said its last: a second leaving sends nothing more
+  act(() => {
+    window.dispatchEvent(new Event("pagehide"))
+  })
+  expect(ends().length).toBe(1)
+})
+
+test("a transcript too long for a request that outlives the page goes without it: the server hands over what the last beat carried", async () => {
+  const user = userEvent.setup()
+  await live(user)
+  act(() => events!.heard("owner", "A long talk. ".repeat(6000)))
+  act(() => {
+    window.dispatchEvent(new Event("pagehide"))
+  })
+  expect(ends()).toEqual([{ url: "/api/talk/end", keepalive: true, body: { session: "feedbeef", close: null, transcript: [] } }])
+})
+
+test("End pressed while the microphone is still opening starts nothing: the microphone is closed and no talk is asked for", async () => {
+  const user = userEvent.setup()
+  let opened: (mic: { stop(): void }) => void = () => {}
+  vi.mocked(AUDIO.mic).mockImplementationOnce(() => new Promise((resolve) => (opened = resolve)))
+  await user.click(await open())
+  await user.click(screen.getByRole("button", { name: "End talk" }))
+  expect(await screen.findByRole("button", { name: "Start talking" })).toBeEnabled()
+  await act(async () => opened({ stop: () => micStopped++ }))
+  expect(micStopped).toBe(1)
+  expect(posts).toEqual([])
+  expect(events).toBeNull()
+})
+
+test("a microphone the browser opened but the page could not wire up is switched off again", async () => {
+  vi.mocked(AUDIO.mic).mockRestore()
+  const track = { readyState: "live", stop() { this.readyState = "ended" } }
+  const contexts: { state: string }[] = []
+  vi.stubGlobal(
+    "AudioContext",
+    class {
+      state = "running"
+      audioWorklet = { addModule: () => Promise.reject(new Error("worklet refused")) }
+      constructor() {
+        contexts.push(this)
+      }
+      async close() {
+        this.state = "closed"
+      }
+    }
+  )
+  Object.defineProperty(navigator, "mediaDevices", { value: { getUserMedia: async () => ({ getTracks: () => [track] }) }, configurable: true })
+  URL.createObjectURL ??= () => "blob:capture"
+  URL.revokeObjectURL ??= () => {}
+  await expect(AUDIO.mic(() => {})).rejects.toThrow("worklet refused")
+  Reflect.deleteProperty(navigator, "mediaDevices")
+  expect(track.readyState).toBe("ended")
+  expect(contexts.map((c) => c.state)).toEqual(["closed"])
+})
+
+test("a talk granted for a voice this build cannot open is ended at once, with the microphone off and one line saying to update", async () => {
+  const user = userEvent.setup()
+  grantReply = { status: 200, body: { ...grant, provider: "unknown-voice", label: "Another voice" } }
+  await user.click(await open())
+  expect(await screen.findByText("This dashboard build cannot talk to Another voice: update it (cel update).")).toBeInTheDocument()
+  expect(ends().map((p) => p.body.session)).toEqual(["feedbeef"])
+  expect(opens).toEqual([])
+  expect(micStopped).toBe(1)
+  expect(await screen.findByRole("button", { name: "Start talking" })).toBeEnabled()
+})
+
+test("an agent can find the session control on another screen and end the talk", async () => {
+  const user = userEvent.setup()
+  await live(user)
+  await goTo(user, "Pipelines")
+  const labels = agent.snapshot().filter((entry) => !entry.offPage).map((entry) => entry.label)
+  for (const label of ["Open Talk", "End talk with widget-lead"]) expect(labels).toContain(label)
+  const result = await agent.act({ steps: [{ ref: "End talk with widget-lead", action: "press" }] })
+  expect(result.ok, result.error?.message).toBe(true)
+  await waitFor(() => expect(ends().length).toBe(1))
+  await waitFor(() => expect(screen.queryByRole("region", { name: "Talk session" })).toBeNull())
+})
+
 test("a session the provider closes on the owner's problem ends the talk and shows the server's one line", async () => {
   const user = userEvent.setup()
   await user.click(await open())
@@ -259,7 +742,7 @@ test("a session the provider closes on the owner's problem ends the talk and sho
     posts.push({ url: String(url), body: JSON.parse(String(init?.body)) as Record<string, unknown> })
     return Response.json({ ...talkStatus().products[0].talks[0], id: "feedbeef", sent: null, line })
   })
-  await act(async () => events!.closed(1011, "Your prepayment credits are depleted."))
+  await act(async () => events!.closed(1011, "Your prepayment credits are depleted.", true))
   expect(posts.at(-1)!.body.close).toEqual({ code: 1011, reason: "Your prepayment credits are depleted." })
   expect(await screen.findByText(line)).toBeInTheDocument()
   expect(screen.getByRole("region", { name: "After this talk" })).toHaveTextContent("Nothing was said, so nothing went to the lead.")

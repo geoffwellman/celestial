@@ -25,16 +25,78 @@ request, or to start or stop an agent.
    about with its orchestrator or core.
 2. Press **Start talking** and allow the microphone. Speak; the transcript and
    the drafts fill in as you go.
-3. Press **End talk**, or leave the screen. A talk also ends on its own after
-   its minutes (10 by default).
-4. The screen says where the talk went. The answer of the agent you talked
-   to appears under "Talks about <product> and their replies" when it
+3. Go anywhere on the dashboard while you talk. The talk goes on on every
+   screen, with a bar under the header that says so (see
+   [Moving between screens](#moving-between-screens)).
+4. Press **End talk**, on the Talk screen or in that bar. A talk also ends on
+   its own after its minutes (10 by default), and when you close the tab or
+   leave the dashboard app.
+5. The Talk screen says where the talk went. The answer of the agent you
+   talked to appears under "Talks about <product> and their replies" when it
    arrives, and you get one routine notice in Decisions (kind `talk`, grouped
    per product).
 
 **Check the connection** opens a short real voice session and waits for a
 reply. This is the only check that proves the key can talk: a model list and
 a token mint both succeed on a key whose credit is used up.
+
+## Moving between screens
+
+A talk belongs to the page, not to the Talk screen. The voice keeps talking
+and listening, with one transcript, while you open Backlog, Decisions or any
+other screen, go back and forward, or pick another workspace in the header.
+A talk keeps the product and the agent it was started with, whatever the
+header shows.
+
+While a talk is open, every screen shows a bar under the header with:
+
+- who the talk is with ("Talk with widget-lead"), and "Microphone on" while
+  the microphone is open;
+- its state in words: connecting, listening, reconnecting, or sending the
+  talk to its agent;
+- **Open Talk**, a link to the Talk screen, and **End talk**.
+
+End talk in the bar and End talk on the Talk screen do the same thing. If a
+talk ends without you pressing End (its minutes ran out, or its connection
+dropped and could not be restored) while you are on another screen, the bar
+stays, with one line saying what happened, until you press **Dismiss** or
+open the Talk screen, which shows the same line.
+
+Three things still end a talk: closing the tab, reloading the page, and
+following a link out of the app (the header's **Classic dashboard** is one).
+The talk is handed over as the page goes (see [The handoff](#the-handoff)).
+
+### The microphone
+
+The page opens the microphone before it asks the server for a talk. If the
+microphone does not open, no talk is started and nothing is counted against
+the month. The screen says why in one line: the browser blocked it (allow it
+for the site, then start again), no microphone was found, or it could not be
+opened (another app may be using it).
+
+When a talk ends, however it ends, the page stops every microphone track it
+opened and closes its audio, so the browser's microphone indicator goes off.
+The same happens when a start fails part-way, for example when the server
+refuses the talk.
+
+### A dropped connection
+
+If the connection to the voice drops in the middle of a talk, the talk does
+not end at once. The bar says "The connection to the voice dropped;
+reconnecting.", the transcript and the microphone stay as they are, and the
+page asks the server to pick the talk up (`POST /api/talk/resume`). When that
+works you carry on in the same talk: the same talk id, the same transcript
+and the same agent.
+
+The page keeps trying for 30 seconds. The server allows it at most three
+times in one talk, and only while the talk's minutes are not up. A talk that
+cannot be picked up ends the ordinary way: it is handed to its agent once,
+the microphone is switched off, and one line says the connection dropped
+and where the talk went.
+
+Picking a talk up reserves nothing more against the monthly cap and adds no
+minutes: the talk still ends when it was always going to (see
+[Spend](#spend)).
 
 ## What the voice can do
 
@@ -277,6 +339,14 @@ the tools. The token has no field mask, so Google ignores the setup the
 browser sends and uses the token's. The browser gets the token and where to
 connect, nothing else.
 
+A talk that is picked up after a dropped connection gets a second token of
+the same kind. The server builds it from its own record of the talk (the
+agent the talk is with, and the model and voice it was granted with), never
+from anything the page sends, so it is locked to the same prompt and tools.
+The one thing the page supplies is the handle Google gave it for resuming
+the session. The token expires when the talk was always going to end, so a
+picked-up talk gets no extra time.
+
 With no key, the screen says so in one line and offers no talk. A key Google
 refuses, or one with no credit left, ends the attempt with one plain line
 saying what to fix.
@@ -306,6 +376,14 @@ heard from its page, at most its minutes. The page says it is alive every
 never sees the voice session itself, so this is what it can show, not a
 meter: a talk whose tab died at once is counted as two minutes, and a talk
 whose page kept beating is counted in full.
+
+Picking a dropped talk up (see
+[A dropped connection](#a-dropped-connection)) costs nothing in this ledger.
+No new line is written, and the talk is still settled once, to the minutes
+between its start and its end by the server's clock, so the seconds spent
+reconnecting count as talk time. Google does not charge for the token
+itself. As after a grant, an End in the minute after a pick-up is settled
+once that minute has passed.
 
 A connection check counts as two minutes, reserved the same way. The month
 is the calendar month in UTC. Past the cap, Talk is refused with one line
@@ -352,11 +430,25 @@ When a talk ends:
   to answer.
 - If nothing was said and nothing was drafted, nothing is sent.
 
-A talk is marked ended before it is handed over, so a second End (another
-tab, a retry) sends nothing, and a draft the voice makes after the end is
-not kept. An owner's talk that never reached End is handed over once by the
-sweep (see Spend), with its drafts and the transcript as the page last sent
-it (with each alive beat), and the message and file say it ended without End.
+A talk is handed over once, however it ends:
+
+- **End talk**, on the Talk screen or in the bar on any other screen.
+- **The page goes**: the tab is closed, the page is reloaded, or you follow a
+  link out of the app. The page sends the end as it leaves, with what it
+  heard, in a request the browser finishes after the page has gone. Browsers
+  hold such a request to 64 KiB, so a transcript longer than that is left
+  out, and the server hands over the transcript from the page's last alive
+  beat instead.
+- **Its minutes run out**: the page ends it at the minute. When the page is
+  gone as well (a crash, a lost network), the sweep ends it (see Spend),
+  with its drafts and the transcript as the page last sent it (with each
+  alive beat), and the message and file say it ended without End.
+
+A talk is marked ended before it is handed over, under the talk's own lock,
+so whichever of these arrives first is the one that counts. A second End,
+the page's closing word after an End, a sweep after either, and an End that
+arrives after the sweep all send nothing more. A draft the voice makes after
+the end is not kept, and a talk that has ended cannot be picked up again.
 
 The agent answers with `cel talk reply <id> --file answer.md` (or `--text`).
 Only the agent the talk was with may, and the folder the transcript is kept
@@ -418,3 +510,9 @@ The provider sits behind an adapter. On the server it is an object in
 `tools/dash/app/src/voice.ts`. Adding a provider adds one of each. The Talk
 screen, the tools, the spend and the handoff do not change. `talk.provider`
 in the box config picks it.
+
+Picking a dropped talk up is part of the adapter: the server's `resume` mints
+the way back into a session, and the browser's entry reports the handle to
+resume from and whether a close was a dropped connection. A provider that
+cannot resume leaves `resume` out, and its dropped talks end the ordinary
+way.

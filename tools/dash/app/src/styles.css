@@ -69,8 +69,8 @@ a {
 
 .app {
   min-height: 100vh;
-  display: grid;
-  grid-template-rows: auto 1fr;
+  display: flex;
+  flex-direction: column;
 }
 
 .top {
@@ -105,8 +105,46 @@ a {
 }
 
 .body {
+  flex: 1;
   display: grid;
   grid-template-columns: var(--side) minmax(0, 1fr);
+}
+
+.talkbar {
+  position: sticky;
+  top: 0;
+  z-index: 5;
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: calc(var(--ui-spacing) * 2) calc(var(--ui-spacing) * 3);
+  padding: calc(var(--ui-spacing) * 2) calc(var(--ui-spacing) * 4);
+  border-bottom: 1px solid var(--ui-border);
+  background: var(--ui-background);
+}
+
+.talkbar[data-live] {
+  border-bottom-color: var(--working);
+}
+
+.talkbar [role="status"] {
+  flex: 1 1 14rem;
+  color: var(--ui-muted-foreground);
+}
+
+.talkbar-mic {
+  display: inline-flex;
+  align-items: center;
+  gap: calc(var(--ui-spacing) * 1.5);
+  font-size: 0.75rem;
+}
+
+.talkbar-mic::before {
+  content: "";
+  width: 0.5rem;
+  height: 0.5rem;
+  border-radius: 50%;
+  background: var(--down);
 }
 
 .side {
@@ -1336,10 +1374,6 @@ td .meta {
 .tk-mic[data-live] {
   outline: 2px solid var(--working);
   outline-offset: 2px;
-}
-
-.tk-phase {
-  color: var(--ui-muted-foreground);
 }
 
 .tk-columns {

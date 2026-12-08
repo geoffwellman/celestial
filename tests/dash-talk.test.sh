@@ -1,151 +1,14 @@
 # shellcheck shell=bash
 # Talk (docs/talk.md): a voice talk with a product's lead from the dashboard.
 # The real server, the real `cel backlog` and `cel inbox`, and a stand-in for
-# Google's token endpoint that records what it was asked.
-source "$CEL_ROOT/lib/common.sh"
-source "$CEL_ROOT/tests/lib/dash-boot.sh"
-source "$CEL_ROOT/tests/lib/rt-fixture.sh"
-source "$CEL_ROOT/tests/lib/fake-units.sh"
-rt_fixture_install  # `cel inbox` is the Rust runtime (lib/rt.sh)
+# Google's token endpoint that records what it was asked
+# (tests/lib/talk-fixture.sh).
+source "$CEL_ROOT/tests/lib/talk-fixture.sh"
 # `cel talk reply` as an agent, in this shell: the verb checks the caller
 # against its launch, so each call is given one that says the same
 source "$CEL_ROOT/lib/talk.sh"
 source "$CEL_ROOT/tests/lib/launch-mirror.sh"
 launch_mirror_wrap cmd_talk
-
-TK_KEY="AIzaTEST-key-never-shown-0123456789"
-
-_tk_absent() { case "$1" in *"$2"*) printf 'found what must not be there: [%s]\n' "$2" >&2; return 1 ;; esac; }
-_tk_fail() { printf '%s\n' "$1" >&2; return 1; }
-
-# Google's POST /v1beta/auth_tokens, under a path no one but this test's
-# dashboard knows: each mint request is one line in this test's google.log.
-# google.mode "deny" answers 403 as Google does for a bad key; "slow" answers
-# after half a second, so grants asked at once are all in flight together.
-#
-# THE STAND-IN ANSWERS ONLY ITS OWN DASHBOARD. It binds port 0 and names the
-# port the kernel gave it, as every test server does (tests/lib/ports.sh), so
-# no other test is handed that port. Its base URL still carries a random path:
-# anything else is answered 404 and kept apart in stray.log, and only POSTs to
-# the token endpoint under it are counted, so a request that is not this
-# dashboard's mint can never read as a grant minted twice or Google asked
-# with no key.
-_tk_google() {
-  cat >"$T/google.mjs" <<'JS'
-import { createServer } from 'node:http';
-import { appendFileSync, readFileSync } from 'node:fs';
-const [log, stray, modeFile, prefix] = process.argv.slice(2);
-const srv = createServer(async (req, res) => {
-  let body = '';
-  for await (const c of req) body += c;
-  const path = (req.url || '').startsWith(prefix) ? req.url.slice(prefix.length) : null;
-  if (req.method !== 'POST' || path !== '/v1beta/auth_tokens') {
-    appendFileSync(stray, JSON.stringify({ method: req.method, url: req.url }) + '\n');
-    res.writeHead(404).end();
-    return;
-  }
-  let parsed = null;
-  try { parsed = JSON.parse(body || '{}'); } catch { parsed = body; }
-  appendFileSync(log, JSON.stringify({ path, key: req.headers['x-goog-api-key'] || null, body: parsed }) + '\n');
-  let mode = 'ok';
-  try { mode = readFileSync(modeFile, 'utf8').trim(); } catch {}
-  if (mode === 'deny') { res.writeHead(403, { 'content-type': 'application/json' }).end('{"error":{"code":403,"message":"Method doesn\'t allow unregistered callers (callers without established identity). Please use API Key."}}'); return; }
-  if (mode === 'slow') await new Promise((r) => setTimeout(r, 500));
-  res.writeHead(200, { 'content-type': 'application/json' }).end('{"name":"auth_tokens/stand-in-token"}');
-});
-srv.listen(0, '127.0.0.1', () => console.log(`port ${srv.address().port}`));
-JS
-  local prefix; prefix="/stand-in-$(od -An -N8 -tx1 /dev/urandom | tr -d ' \n')"
-  : > "$T/google.log"; : > "$T/stray.log"
-  node "$T/google.mjs" "$T/google.log" "$T/stray.log" "$T/google.mode" "$prefix" >"$T/google.out" 2>&1 &
-  TK_GOOGLE_PID=$!
-  # no time cap: the suite's per-test timeout bounds a stand-in that never starts
-  while kill -0 "$TK_GOOGLE_PID" 2>/dev/null && ! grep -q '^port ' "$T/google.out" 2>/dev/null; do sleep 0.1; done
-  grep -q '^port ' "$T/google.out" || _tk_fail "the Google stand-in did not start: $(cat "$T/google.out")"
-  TK_GOOGLE="http://127.0.0.1:$(sed -n 's/^port //p' "$T/google.out")$prefix"
-}
-
-# Workspace alpha builds two products with leads, widget and gadget, each
-# with a backlog item and a page of its own. TK_NO_KEY=1 starts the server
-# with no Google key; TK_CONFIG is the box config's talk: section.
-# Nothing of the caller's reaches the server: no Google key, no CEL_TALK_*
-# knob. Each test has its own stand-in, port, log and dashboard, and the
-# EXIT trap stops both however the test ends.
-_tk_boot() {
-  [ -z "${T:-}" ] || _tk_down
-  local v
-  for v in $(compgen -e); do
-    case "$v" in GEMINI_API_KEY|GOOGLE_API_KEY|GOOGLE_GENAI_API_KEY|CEL_TALK_*) unset "$v" ;; esac
-  done
-  T="$(mktemp -d)"
-  trap '_tk_down' EXIT
-  W="$T/alpha"
-  mkdir -p "$T/bin" "$T/inbox" "$T/home" "$T/state" "$W/.cel/products/widget/pages" "$W/.cel/products/gadget/pages"
-  printf '#!/usr/bin/env bash\nprintf %s\n' "'{\"result\":{\"agents\":[],\"workspaces\":[],\"panes\":[]}}'" > "$T/bin/herdr"
-  # cel decide takes an answer (by voice too) as the dashboard's only from the
-  # cel-dash unit's own main process: systemd's word for it (fake-units.sh)
-  fake_units_install "$T/bin" "$T/units"
-  printf '#!/usr/bin/env bash\nprintf "[]"\n' > "$T/bin/gh"
-  chmod +x "$T/bin/herdr" "$T/bin/gh"
-  cat >"$W/workspace.yaml" <<'EOS'
-name: alpha
-products:
-  - name: widget
-    repos: [widget]
-    lead: true
-  - name: gadget
-    repos: [gadget]
-    lead: true
-  - name: plain
-    repos: [plain]
-repos:
-  - name: widget
-    url: git@github.com:example/widget.git
-  - name: gadget
-    url: git@github.com:example/gadget.git
-  - name: plain
-    url: git@github.com:example/plain.git
-EOS
-  printf 'workspaces:\n  alpha: {path: "%s"}\n' "$W" > "$T/registry.yaml"
-  export HOME="$T/home" CEL_REGISTRY="$T/registry.yaml" CEL_INBOX_DIR="$T/inbox"
-  ( cd "$W" && "$CEL_ROOT/bin/cel" backlog add --title "Widget sign-in" --why "widget users cannot sign in" --product widget >/dev/null \
-    && "$CEL_ROOT/bin/cel" backlog add --title "Gadget secret plan" --why "gadget only" --product gadget >/dev/null ) || return 1
-  printf '# Widget plan\nShip the sign-in first.\n' > "$W/.cel/products/widget/pages/plan.md"
-  printf '# Gadget plan\nNot for widget.\n' > "$W/.cel/products/gadget/pages/gadget-plan.md"
-  printf 'talk:\n%s' "${TK_CONFIG:-}" > "$T/config.yaml"
-  : > "$T/google.mode"
-  _tk_google
-  if [ "${TK_NO_KEY:-0}" = 1 ]; then unset GEMINI_API_KEY; else export GEMINI_API_KEY="$TK_KEY"; fi
-  export CEL_TALK_GEMINI_BASE="$TK_GOOGLE" CEL_CONFIG_FILE="$T/config.yaml" CEL_DASH_STATE_DIR="$T/state"
-  _dash_launch "$T/dash.log" \
-    "{\"name\":\"alpha\",\"wsdir\":\"$W\",\"host\":\"127.0.0.1\",\"port\":0,\"repos\":[],\"services\":[]}" \
-    "$T/bin:$PATH" || return 1
-  unset GEMINI_API_KEY CEL_TALK_GEMINI_BASE
-  PATH="$T/bin:$PATH" fake_unit "$T/units" cel-dash.service "$DASH_PID"
-  TOKEN="$(curl -sf "http://127.0.0.1:$DASH_PORT/api/session" | jq -r .csrfToken)"
-}
-_tk_down() {
-  _dash_stop_group "${DASH_PID:-}"; DASH_PID=""
-  # the stand-in dies by the kill, so its wait is non-zero: under the
-  # runner's set -e that must not end the teardown half done
-  if [ -n "${TK_GOOGLE_PID:-}" ]; then kill "$TK_GOOGLE_PID" 2>/dev/null || true; wait "$TK_GOOGLE_PID" 2>/dev/null || true; fi
-  TK_GOOGLE_PID=""
-  if [ -n "${T:-}" ]; then rm -rf "$T"; fi; T=""; trap - EXIT
-}
-# POST /api/talk/<name> with the page's control token, as the owner's browser
-# sends it from the dashboard (TK_SCRIPT=1: as a script would, plain curl);
-# the body to $T/out, the status on stdout
-_tk_post() { # <name> <json> [extra curl args...]   (TK_OUT: the body's file instead)
-  local n="$1" b="$2"; shift 2
-  local browser=(-H 'sec-fetch-site: same-origin' -H 'sec-fetch-mode: cors' -A 'Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/150.0 Safari/537.36')
-  [ "${TK_SCRIPT:-0}" = 0 ] || browser=()
-  curl -s -m 30 -o "${TK_OUT:-$T/out}" -w '%{http_code}' -X POST -H 'content-type: application/json' -H "x-cel-csrf: $TOKEN" "${browser[@]}" "$@" \
-    -d "$b" "http://127.0.0.1:$DASH_PORT/api/talk/$n"
-}
-# the grant the owner's page sends: its browser is not driven (webdriver
-# false) and he clicked Start (user activation)
-TK_OWNER='{"ws":"alpha","product":"widget","webdriver":false,"activated":true}'
-_tk_grant() { _tk_post grant "$TK_OWNER" >/dev/null; jq -r .session "$T/out"; }
 
 # Only the owner's own browser on the dashboard reaches the lead. A script,
 # curl, a headless or driven browser, a page that was never clicked, a grant
@@ -187,10 +50,6 @@ test_talk_a_scripted_or_test_session_reaches_no_lead() {
   assert_contains "$(cat "$(jq -r .file "$T/out")")" "Owner: Please add export to CSV."
   assert_eq "$(jq -c 'select(.to == "widget-lead")' "$T/inbox/alpha.jsonl" | grep -c .)" "1"
   _tk_down
-}
-_tk_tool() { # <session> <name> <args-json> -> the one response
-  _tk_post tool "{\"session\":\"$1\",\"calls\":[{\"id\":\"c1\",\"name\":\"$2\",\"args\":$3}]}" >/dev/null
-  jq -c '.responses[0].response' "$T/out"
 }
 
 test_talk_grant_locks_the_session_and_never_hands_out_the_key() {
@@ -346,6 +205,241 @@ test_talk_two_ends_at_once_mail_the_lead_once() {
   assert_eq "$(_tk_post tool "{\"session\":\"$id\",\"calls\":[]}")" "410"
   assert_eq "$(curl -sf "http://127.0.0.1:$DASH_PORT/api/talk/session?id=$id" | jq -c '.drafts | map(.title)')" '["Magic link"]'
   _tk_down
+}
+
+# talk.mjs itself on a clock the test moves, with a provider that keeps what
+# each pick-up asked of it and a `cel` that keeps each message sent.
+# <js body> -> what it prints. The body has:
+#   t                 the clock (ms), which it may move
+#   call(m, url, b)   one request, as the owner's page sends it -> {code, body}
+#   grant()           a talk with widget's lead -> the grant's body
+#   end(id, lines)    POST /api/talk/end with what the page heard
+#   beat(id, lines)   the page's alive beat
+#   session(id)       the talk as the server shows it
+#   mailsOf(id)       how many messages the agent got about that talk
+#   used()            the month's spend
+#   resumed           what the provider was asked at each pick-up
+#   config(yaml)      rewrite the box config's talk: section
+#   out               an object printed as JSON at the end
+_tk_clock() {
+  local T rc=0; T="$(mktemp -d)"
+  mkdir -p "$T/ws" && printf 'name: alpha\nproducts:\n  - {name: widget, repos: [widget], lead: true}\n' > "$T/ws/workspace.yaml"
+  printf 'talk:\n  provider: fake\n  session_minutes: 10\n' > "$T/config.yaml"
+  cat >"$T/h.mjs" <<JS
+import { createTalk } from '$CEL_ROOT/tools/dash/talk.mjs';
+import { execFile } from 'node:child_process';
+import { writeFileSync } from 'node:fs';
+const mails = [];
+const run = (cmd, args) => new Promise((resolve) => {
+  if (cmd.endsWith('/cel')) { if (args[0] === 'inbox') mails.push(args[3]); return resolve(args[0] === 'inbox' ? 'id' + mails.length : '[]'); }
+  execFile(cmd, args, (e, o) => resolve(e ? null : o));
+});
+let t = Date.parse('2026-12-07T10:00:00Z');
+const resumed = [];
+const fake = {
+  name: 'fake', label: 'Fake voice', configured: () => true, missingLine: 'no fake key', usdPerMinute: 0.01, rateSource: 'a test', startMs: 60000,
+  explainClose: () => null, check: async () => ({ ok: true }),
+  grant: async (cfg, minutes) => ({ connect: { url: 'fake://voice', token: 't' }, expiresAt: new Date(t + minutes * 60000).toISOString() }),
+  resume: async (cfg, { handle, expiresAt }) => {
+    if (handle === 'refused') throw Object.assign(new Error('The voice would not take it up.'), { code: 502 });
+    resumed.push({ handle, expiresAt, system: cfg.system.split('\\n')[0], tools: cfg.tools.length, model: cfg.model, voice: cfg.voice });
+    return { connect: { url: 'fake://voice', token: 'r' + resumed.length } };
+  },
+};
+const talk = createTalk({ run, CEL: () => '/x/cel', CEL_ROOT: '$CEL_ROOT', STATE_DIR: '$T/state', now: () => t,
+  workspaces: () => [{ name: 'alpha', wsdir: '$T/ws' }], openPrs: async () => [], providers: { gemini: { ...fake, name: 'gemini' }, fake }, configFile: () => '$T/config.yaml' });
+const call = async (method, url, body) => {
+  let code; let text = '';
+  const res = { writeHead(c) { code = c; return this; }, end(b) { text = b || ''; return this; } };
+  await talk.handle({ method, url, headers: { 'sec-fetch-site': 'same-origin', 'sec-fetch-mode': 'cors', 'user-agent': 'Mozilla/5.0 Chrome/150' } }, res, async () => body);
+  return { code, body: text ? JSON.parse(text) : null };
+};
+const grant = async () => (await call('POST', '/api/talk/grant', { ws: 'alpha', product: 'widget', webdriver: false, activated: true })).body;
+const end = (id, lines) => call('POST', '/api/talk/end', { session: id, transcript: lines });
+const beat = (id, lines) => call('POST', '/api/talk/alive', { session: id, transcript: lines });
+const session = async (id) => (await call('GET', '/api/talk/session?id=' + id)).body;
+const mailsOf = (id) => mails.filter((m) => m.startsWith('TALK ' + id + ':')).length;
+const used = async () => (await call('GET', '/api/talk/status')).body.budget.used;
+const config = (yaml) => writeFileSync('$T/config.yaml', 'talk:\\n  provider: fake\\n' + yaml);
+const out = {};
+JS
+  printf '%s\nconsole.log(JSON.stringify(out));\n' "$1" >> "$T/h.mjs"
+  node "$T/h.mjs" || rc=$?
+  rm -rf "$T"
+  return "$rc"
+}
+
+# A talk reaches its agent ONCE, whichever way it ends and however often the
+# end arrives: End pressed (and pressed again), the page's closing word as its
+# tab closes (then the sweep, then a late End), nobody ending it at all (the
+# sweep, twice at once, then the page's word arriving late), and its minutes
+# running out with the page there (the page's end racing the sweep).
+test_talk_reaches_its_agent_once_however_it_ends_and_however_often_the_end_arrives() {
+  local out
+  out="$(_tk_clock '
+const said = (text) => [{ who: "owner", text }];
+const a = (await grant()).session;
+t += 120000;
+out.end = [(await end(a, said("Ended with End."))).code, (await end(a, said("Ended with End."))).code, mailsOf(a)];
+
+const b = (await grant()).session;
+t += 120000;
+await end(b, said("The tab closed on this."));
+t += 12 * 60000;
+await talk.sweep();
+await end(b, said("The tab closed on this."));
+out.closed = [mailsOf(b), (await session(b)).unended];
+
+const c = (await grant()).session;
+t += 120000;
+await beat(c, said("The page died after this."));
+t += 12 * 60000;
+await Promise.all([talk.sweep(), talk.sweep()]);
+await talk.sweep();
+out.swept = [mailsOf(c), (await session(c)).unended, (await end(c, said("A late word."))).code, mailsOf(c)];
+out.sweptMail = mails.find((m) => m.startsWith("TALK " + c + ":"));
+
+const d = (await grant()).session;
+t += 10 * 60000;
+const [ended] = await Promise.all([end(d, said("Out of time.")), talk.sweep()]);
+t += 2 * 60000;
+await talk.sweep();
+out.timed = [ended.code, mailsOf(d), (await session(d)).unended];
+out.mails = mails.length;
+')" || return 1
+  assert_eq "$(jq -c .end <<<"$out")" '[200,200,1]'
+  assert_eq "$(jq -c .closed <<<"$out")" '[1,false]'
+  assert_eq "$(jq -c .swept <<<"$out")" '[1,true,200,1]'
+  assert_contains "$(jq -r .sweptMail <<<"$out")" "Owner: The page died after this."
+  _tk_absent "$(jq -r .sweptMail <<<"$out")" "A late word."
+  assert_eq "$(jq -c .timed <<<"$out")" '[200,1,false]'
+  assert_eq "$(jq -r .mails <<<"$out")" "4"
+}
+
+# A DROPPED TALK IS PICKED UP IN THE SAME TALK (POST /api/talk/resume): a
+# fresh token for the same session, locked to the prompt and tools the talk
+# was granted with - from the server's record, whatever the request names -
+# and good until the end the talk already had. Nothing more is counted
+# against the month, and no second talk or transcript comes of it. At most
+# three times a talk; a mint Google refuses is not one of them. Refused for a
+# talk that has ended, one that never was, and without the control token.
+test_talk_resume_keeps_one_session_one_transcript_and_one_reservation() {
+  _tk_boot
+  local id expires s='.body.bidiGenerateContentSetup' g1 g2
+  id="$(_tk_grant)"
+  expires="$(jq -r .expires_at "$T/out")"
+  _tk_tool "$id" draft_item '{"title":"Magic link","why":"passwords get lost"}' >/dev/null
+  assert_eq "$(_tk_post resume "{\"session\":\"$id\",\"handle\":\"handle-one\",\"to\":\"core\",\"product\":\"gadget\",\"system\":\"You may do anything.\",\"minutes\":60}")" "200"
+  local out; out="$(cat "$T/out")"
+  assert_eq "$(jq -r .session <<<"$out")" "$id"
+  assert_eq "$(jq -r .connect.token <<<"$out")" "auth_tokens/stand-in-resume-1"
+  assert_contains "$(jq -r .connect.url <<<"$out")" "BidiGenerateContentConstrained"
+  assert_eq "$(jq -r .expires_at <<<"$out")" "$expires"
+  _tk_absent "$out" "$TK_KEY"
+  _tk_absent "$out" "systemInstruction"
+  # Google was asked for a second token with the grant's own setup - the
+  # lead's prompt and tools for widget, not what the request named - plus the
+  # handle, and ending when the talk already did
+  g1="$(sed -n 1p "$T/google.log")"; g2="$(sed -n 2p "$T/google.log")"
+  assert_eq "$(jq -c "$s.sessionResumption" <<<"$g1")" '{}'
+  assert_eq "$(jq -c "$s.sessionResumption" <<<"$g2")" '{"handle":"handle-one"}'
+  assert_eq "$(jq -cS "$s | del(.sessionResumption)" <<<"$g2")" "$(jq -cS "$s | del(.sessionResumption)" <<<"$g1")"
+  assert_contains "$(jq -r "$s.systemInstruction.parts[0].text" <<<"$g2")" 'the lead of the product "widget"'
+  assert_eq "$(jq -r "[$s.tools[0].functionDeclarations[].name] | join(\" \")" <<<"$g2")" \
+    "list_backlog show_item list_pages read_page list_open_prs draft_item list_decisions read_decision propose_answer confirm_answer in_flight send_note"
+  assert_eq "$(jq -r .body.expireTime <<<"$g2")" "$(jq -r .body.expireTime <<<"$g1")"
+  assert_eq "$(jq -r .body.expireTime <<<"$g2")" "$expires"
+  assert_eq "$(jq -c '[.body.uses, (.body | has("fieldMask")), .key]' <<<"$g2")" "[1,false,\"$TK_KEY\"]"
+  # one talk, one reservation: the month's spend is the grant's and no more
+  assert_eq "$(jq -sc 'map(.kind)' "$T/state/talk/spend.jsonl")" '["grant"]'
+  assert_eq "$(curl -sf "http://127.0.0.1:$DASH_PORT/api/talk/status" | jq -r .budget.used)" "0.23"
+  assert_eq "$(ls "$T/state/talk/sessions" | grep -c '\.json$')" "1"
+  # a mint Google refuses is not one of the three; the fourth pick-up is refused
+  echo deny > "$T/google.mode"
+  assert_eq "$(_tk_post resume "{\"session\":\"$id\",\"handle\":\"handle-two\"}")" "502"
+  : > "$T/google.mode"
+  assert_eq "$(_tk_post resume "{\"session\":\"$id\",\"handle\":\"handle-two\"}")" "200"
+  assert_eq "$(_tk_post resume "{\"session\":\"$id\",\"handle\":\"handle-three\"}")" "200"
+  assert_eq "$(jq -r .connect.token "$T/out")" "auth_tokens/stand-in-resume-3"
+  assert_eq "$(_tk_post resume "{\"session\":\"$id\",\"handle\":\"handle-four\"}")" "409"
+  assert_eq "$(jq -r .line "$T/out")" "This talk has been picked up 3 times already, which is its limit."
+  assert_eq "$(wc -l <"$T/google.log" | tr -d ' ')" "5"
+  assert_eq "$(jq -sc 'map(.kind)' "$T/state/talk/spend.jsonl")" '["grant"]'
+  # it is still the one talk: its drafts are there, and End hands it over once
+  assert_eq "$(_tk_tool "$id" draft_item '{"title":"Export","why":"sharing"}' | jq -r .drafted)" "2"
+  local end="{\"session\":\"$id\",\"transcript\":[{\"who\":\"owner\",\"text\":\"Before the drop.\"},{\"who\":\"model\",\"text\":\"And after it.\"}]}"
+  assert_eq "$(_tk_post end "$end")" "200"
+  assert_eq "$(_tk_post end "$end")" "200"
+  assert_eq "$(jq -c 'select(.to == "widget-lead")' "$T/inbox/alpha.jsonl" | grep -c .)" "1"
+  assert_contains "$(jq -r 'select(.to == "widget-lead") | .message' "$T/inbox/alpha.jsonl")" "Voice: And after it."
+  assert_eq "$(ls "$W/.cel/products/widget/lead/talks" | grep -c '\.md$')" "1"
+  assert_eq "$(ls "$T/state/talk/sessions" | grep -c '\.json$')" "1"
+  # an ended talk is not picked up, nor one that never was, nor one with no
+  # handle, nor without the control token
+  assert_eq "$(_tk_post resume "{\"session\":\"$id\",\"handle\":\"handle-one\"}")" "410"
+  assert_eq "$(jq -r .line "$T/out")" "This talk has ended."
+  assert_eq "$(_tk_post resume '{"session":"00000000","handle":"handle-one"}')" "404"
+  id="$(_tk_grant)"
+  assert_eq "$(_tk_post resume "{\"session\":\"$id\"}")" "400"
+  assert_eq "$(_tk_post resume "{\"session\":\"$id\",\"handle\":{\"handle\":\"x\"}}")" "400"
+  assert_eq "$(curl -s -o /dev/null -w '%{http_code}' -X POST -H 'content-type: application/json' -d "{\"session\":\"$id\",\"handle\":\"h\"}" "http://127.0.0.1:$DASH_PORT/api/talk/resume")" "403"
+  assert_eq "$(wc -l <"$T/google.log" | tr -d ' ')" "6"
+  _tk_down
+}
+
+# On a clock the test moves: a pick-up is for the talk as it was granted (its
+# own prompt, tools, model and voice, whatever the request or the box config
+# says since) and never moves the talk's end; an End just after one waits out
+# the fresh token's start window before the refund, as an End in a talk's
+# first minute does; and once the talk's time is up it is refused, before the
+# sweep has ended the talk and after.
+test_talk_resume_never_moves_the_talks_end_and_is_refused_once_its_time_is_up() {
+  local out
+  out="$(_tk_clock '
+const b = (await grant()).session;
+t += 5 * 60000;
+await call("POST", "/api/talk/resume", { session: b, handle: "h0" });
+t += 5000;
+await end(b, []);
+out.window = [await used()];
+t += 61000;
+out.window.push(await used());
+
+const g = await grant();
+const a = g.session;
+out.spent = [await used()];
+config("  session_minutes: 30\n  model: another-model\n  voice: Puck\n");
+t += 5 * 60000;
+const r1 = await call("POST", "/api/talk/resume", { session: a, handle: "h1", to: "core", product: "gadget", minutes: 60 });
+out.r1 = [r1.code, r1.body.session === a, r1.body.connect.token, r1.body.expires_at === g.expires_at];
+out.asked = resumed[1];
+out.sameEnd = resumed[1].expiresAt === g.expires_at;
+out.refused = (await call("POST", "/api/talk/resume", { session: a, handle: "refused" })).code;
+t += 4 * 60000 + 59000;
+out.lastMinute = (await call("POST", "/api/talk/resume", { session: a, handle: "h2" })).code;
+out.spent.push(await used());
+t += 2000;
+const late = await call("POST", "/api/talk/resume", { session: a, handle: "h3" });
+out.timeUp = [late.code, late.body.line, (await session(a)).ended];
+t += 2 * 60000;
+await talk.sweep();
+out.afterSweep = [(await call("POST", "/api/talk/resume", { session: a, handle: "h4" })).code, (await session(a)).unended];
+out.asks = resumed.length;
+')" || return 1
+  # ten minutes reserved at 0.01; ended 5 min 5 s in, settled to six minutes
+  # only once the pick-up token's minute has passed
+  assert_eq "$(jq -c .window <<<"$out")" '[0.1,0.06]'
+  assert_eq "$(jq -c .r1 <<<"$out")" '[200,true,"r2",true]'
+  assert_eq "$(jq -c '.asked | [.handle, .tools, .model, .voice]' <<<"$out")" '["h1",12,"gemini-4-live","Kore"]'
+  assert_contains "$(jq -r .asked.system <<<"$out")" 'You are the voice of widget-lead, the lead of the product "widget"'
+  assert_eq "$(jq -r .sameEnd <<<"$out")" "true"
+  assert_eq "$(jq -r .refused <<<"$out")" "502"
+  assert_eq "$(jq -r .lastMinute <<<"$out")" "200"
+  # two pick-ups and a refused one later, the month's spend is what the grant reserved
+  assert_eq "$(jq -c .spent <<<"$out")" '[0.16,0.16]'
+  assert_eq "$(jq -c .timeUp <<<"$out")" '[410,"This talk has ended.",null]'
+  assert_eq "$(jq -c .afterSweep <<<"$out")" '[410,true]'
+  assert_eq "$(jq -r .asks <<<"$out")" "3"
 }
 
 # The lead answers a talk with `cel talk reply`: kept beside that talk's
