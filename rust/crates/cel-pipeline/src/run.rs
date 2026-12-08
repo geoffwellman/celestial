@@ -43,7 +43,7 @@ use serde_json::{Map, Value};
 
 use crate::check::{check, Problem};
 use crate::model::{
-    Decision, Field, Kind, Lifespan, Pipeline, Rule, RunsOn, Step, Target, Unmatched,
+    cond, Decision, Field, Kind, Lifespan, Pipeline, Rule, Step, Target, Unmatched,
 };
 use crate::ty::{is_word, Ty, NAMED};
 
@@ -1639,31 +1639,7 @@ impl RunState {
                             "note": opt(&v.note), "by": v.by, "at": v.at})
                     })
                     .collect();
-                let (kind, lifespan, owner) = match &p.kind {
-                    Kind::Agent { lifespan, owner, .. } => (
-                        "agent",
-                        Some(match lifespan {
-                            Lifespan::OneTime => "one-time",
-                            Lifespan::LongLived => "long-lived",
-                        }),
-                        owner.clone(),
-                    ),
-                    Kind::Script { .. } => ("script", None, None),
-                    Kind::Decision(_) => ("decision", None, None),
-                };
-                let decision = match &p.kind {
-                    Kind::Decision(Decision::Checkpoint { rules, mode }) => {
-                        serde_json::json!({"call": "checkpoint", "rules": rules, "mode": mode})
-                    }
-                    Kind::Decision(Decision::Owner) => serde_json::json!({"call": "owner"}),
-                    _ => Value::Null,
-                };
-                let runs_on = match &p.runs_on {
-                    RunsOn::Host => Value::from("host"),
-                    RunsOn::Sandbox { provider, image, size } => {
-                        serde_json::json!({"sandbox": provider, "image": image, "size": size})
-                    }
-                };
+                let (kind, lifespan, owner) = p.kind.words();
                 let takes: Vec<Value> = p
                     .takes
                     .iter()
@@ -1698,9 +1674,9 @@ impl RunState {
                 serde_json::json!({
                     "id": s.id, "name": opt(&p.name), "about": opt(&p.about), "state": s.status.word(),
                     "kind": kind, "lifespan": lifespan, "owner": owner, "agent": self.step_agent(i),
-                    "decision": decision,
+                    "decision": p.kind.decision_json(),
                     "run": match &p.kind { Kind::Script { run } => Value::from(run.clone()), _ => Value::Null },
-                    "runs_on": runs_on, "when_paths": p.when_paths,
+                    "runs_on": p.runs_on.to_json(), "when_paths": p.when_paths,
                     "rounds": s.rounds, "max_rounds": p.max_rounds, "budget_usd": p.budget_usd,
                     "timeout_secs": self.pipeline.timeout_minutes(i).map(|m| i64::from(m) * 60),
                     "cost_usd": s.cost_usd, "active_secs": s.active_secs,
@@ -1810,16 +1786,6 @@ fn place(t: Target) -> Position {
         Target::Park => Position::Park,
         Target::Done => Position::Done,
     }
-}
-
-/// A rule's `if`: `field=value`, `field!=value`.
-fn cond(r: &Rule) -> String {
-    format!(
-        "{}{}{}",
-        r.field,
-        if r.negate { "!=" } else { "=" },
-        r.value
-    )
 }
 
 /// Does `rule`'s `if` hold for what a step handed over? A text value is

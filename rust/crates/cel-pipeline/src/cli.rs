@@ -1,8 +1,9 @@
 //! `cel pipeline <verb>` (docs/pipelines.md): `validate` checks pipeline
-//! files; `run list` and `run show` read run records; `tick` is one pass
-//! of the run engine over this workspace's runs, moving them and running
-//! their steps (the steward runs it); `adopt` makes a run of an open PR
-//! ([`crate::adopt`]); `key` gives an agent step's agent its step key.
+//! files; `save` writes one, checked first, for the owner; `run list` and
+//! `run show` read run records; `tick` is one pass of the run engine over
+//! this workspace's runs, moving them and running their steps (the steward
+//! runs it); `adopt` makes a run of an open PR ([`crate::adopt`]); `key`
+//! gives an agent step's agent its step key.
 
 use std::path::{Path, PathBuf};
 
@@ -20,6 +21,7 @@ use crate::steps::{self, Hands};
 
 const USAGE: &str = "\
 usage: cel pipeline validate [<product> | <file.yaml>]... [--json]
+       cel pipeline save <product> [--file <path>] [--check] [--json]
        cel pipeline run list [<product>] [--latest <n>] [--json]
        cel pipeline run show <product> <run-id> [--json]
        cel pipeline tick [<product>] [--json]
@@ -29,7 +31,14 @@ usage: cel pipeline validate [<product> | <file.yaml>]... [--json]
   validate checks pipeline files (docs/pipelines.md). With no argument:
   every file in this workspace's .cel/pipelines/. A product's name reads
   .cel/pipelines/<product>.yaml; a path reads that file. Each problem names
-  its field and says why.
+  its field and says why. With --json, each file's object also holds the
+  file as written (text) and, when it is valid, the pipeline as read.
+  save writes <product>'s pipeline file, .cel/pipelines/<product>.yaml in
+  this workspace, from --file <path> or what is piped in. It is checked
+  first, as validate checks the file there, with the same words; while it
+  is not valid nothing is written. A valid one replaces the file at once
+  (written beside it, then renamed). The owner's alone: an agent is
+  refused. --check checks it as save would and writes nothing.
   run list lists this workspace's runs (of <product> only, when named),
   oldest first: where each is and what it has cost. --latest <n> lists
   every run not yet done, and of the done ones only the <n> latest of each
@@ -66,10 +75,10 @@ usage: cel pipeline validate [<product> | <file.yaml>]... [--json]
   its own step's key only (as an agent reads only its own mail), a person
   any. The agent's handover carries it (docs/pipelines.md \"Step keys\").
   --json prints JSON instead.
-  Exit 0: every file is valid, the runs were read, every run was passed
-  over, or every PR was adopted or had a run; 1: a file is not valid, a
-  run cannot be read or written, or a PR was not adopted; 2: a usage
-  error.
+  Exit 0: every file is valid (saved, for save), the runs were read, every
+  run was passed over, or every PR was adopted or had a run; 1: a file is
+  not valid, an agent asked to save, a run or file cannot be read or
+  written, or a PR was not adopted; 2: a usage error.
 ";
 
 pub fn main(args: &[String]) -> i32 {
@@ -79,6 +88,7 @@ pub fn main(args: &[String]) -> i32 {
     };
     match sub {
         "validate" => validate(rest),
+        "save" => save(rest),
         "run" => run(rest),
         "tick" => tick(rest),
         "adopt" => crate::adopt::main(rest, USAGE),
@@ -155,43 +165,58 @@ fn validate(args: &[String]) -> i32 {
         let r = one(path);
         valid &= r.is_ok();
         if json_out {
-            let problems: Vec<Value> = r
-                .as_ref()
-                .err()
-                .into_iter()
-                .flatten()
-                .map(|p| json!({"field": p.field, "reason": p.reason}))
-                .collect();
-            report.push(json!({"file": shown, "valid": r.is_ok(), "problems": problems}));
+            let text = std::fs::read_to_string(path).ok();
+            report.push(as_json(shown, &r, text.as_deref()));
             continue;
         }
-        match r {
-            Ok(p) => {
-                let ids: Vec<&str> = p.steps.iter().map(|s| s.id.as_str()).collect();
-                println!(
-                    "{shown}: valid - {} steps ({}), {} recurring job{}",
-                    ids.len(),
-                    ids.join(" > "),
-                    p.recurring.len(),
-                    if p.recurring.len() == 1 { "" } else { "s" }
-                );
-            }
-            Err(ps) => {
-                for p in &ps {
-                    eprintln!("{shown}: {p}");
-                }
-                eprintln!(
-                    "{shown}: not valid - {} problem{}",
-                    ps.len(),
-                    if ps.len() == 1 { "" } else { "s" }
-                );
-            }
-        }
+        say(shown, &r);
     }
     if json_out {
         println!("{}", Value::Array(report));
     }
     i32::from(!valid)
+}
+
+/// One file's object in validate's --json: file, valid, problems, the file
+/// as written (`text`, null when it could not be read) and the pipeline as
+/// read (null unless valid).
+fn as_json(shown: &str, r: &Result<Pipeline, Vec<Problem>>, text: Option<&str>) -> Value {
+    let problems: Vec<Value> = r
+        .as_ref()
+        .err()
+        .into_iter()
+        .flatten()
+        .map(|p| json!({"field": p.field, "reason": p.reason}))
+        .collect();
+    json!({"file": shown, "valid": r.is_ok(), "problems": problems, "text": text,
+        "pipeline": r.as_ref().ok().map(Pipeline::to_json)})
+}
+
+/// One file's lines in validate's words: one for a valid file, on stdout;
+/// one per problem and a count, on stderr.
+fn say(shown: &str, r: &Result<Pipeline, Vec<Problem>>) {
+    match r {
+        Ok(p) => {
+            let ids: Vec<&str> = p.steps.iter().map(|s| s.id.as_str()).collect();
+            println!(
+                "{shown}: valid - {} steps ({}), {} recurring job{}",
+                ids.len(),
+                ids.join(" > "),
+                p.recurring.len(),
+                if p.recurring.len() == 1 { "" } else { "s" }
+            );
+        }
+        Err(ps) => {
+            for p in ps {
+                eprintln!("{shown}: {p}");
+            }
+            eprintln!(
+                "{shown}: not valid - {} problem{}",
+                ps.len(),
+                if ps.len() == 1 { "" } else { "s" }
+            );
+        }
+    }
 }
 
 fn whole(reason: impl Into<String>) -> Vec<Problem> {
@@ -217,14 +242,21 @@ fn one(path: &Path) -> Result<Pipeline, Vec<Problem>> {
         .file_stem()
         .and_then(|s| s.to_str())
         .unwrap_or_default();
-    let doc =
-        load::yaml_json(path).map_err(|e| whole(format!("is not YAML that can be read: {e}")))?;
+    judge(load::yaml_json(path), stem, load::ws_of(path).as_deref())
+}
+
+/// A file's YAML (as JSON, or what kept it from being read) judged as the
+/// file `<stem>.yaml` is: the schema, and, in the workspace at `ws`, that
+/// the product it names is one of the workspace's.
+fn judge(
+    doc: Result<Value, String>,
+    stem: &str,
+    ws: Option<&Path>,
+) -> Result<Pipeline, Vec<Problem>> {
+    let doc = doc.map_err(|e| whole(format!("is not YAML that can be read: {e}")))?;
     let mut extra = Vec::new();
-    if let (Some(ws), Some(p)) = (
-        load::ws_of(path),
-        doc.get("pipeline").and_then(Value::as_str),
-    ) {
-        match load::products(&ws) {
+    if let (Some(ws), Some(p)) = (ws, doc.get("pipeline").and_then(Value::as_str)) {
+        match load::products(ws) {
             Ok(list) if !list.iter().any(|x| x == p) => extra.push(Problem {
                 field: "pipeline".into(),
                 reason: format!(
@@ -248,6 +280,202 @@ fn one(path: &Path) -> Result<Pipeline, Vec<Problem>> {
             Err(ps)
         }
     }
+}
+
+/// The most a pipeline file save takes: more is not a pipeline.
+const SAVE_MAX_BYTES: u64 = 1 << 20;
+
+/// What [`save_draft`] found: the file it is for, the draft judged as that
+/// file, and whether it was written.
+pub struct Saved {
+    pub file: PathBuf,
+    pub result: Result<Pipeline, Vec<Problem>>,
+    pub saved: bool,
+}
+
+/// `<ws>/.cel/pipelines/<product>.yaml` from `text`: judged as that file is
+/// by `cel pipeline validate`, and, when it is valid and `write`, written
+/// beside it and renamed over it, so a reader sees the old file or the new
+/// one whole. An invalid one writes nothing. Err: it could not be read or
+/// written at all.
+pub fn save_draft(ws: &Path, product: &str, text: &str, write: bool) -> Result<Saved, String> {
+    let dir = ws.join(".cel/pipelines");
+    let file = dir.join(format!("{product}.yaml"));
+    if write {
+        std::fs::create_dir_all(&dir).map_err(|e| format!("cannot make {}: {e}", dir.display()))?;
+    }
+    let beside = if dir.is_dir() {
+        dir.clone()
+    } else {
+        std::env::temp_dir()
+    };
+    let nanos = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map_or(0, |d| d.subsec_nanos());
+    let tmp = beside.join(format!(
+        ".{product}.yaml.{}-{nanos}.tmp",
+        std::process::id()
+    ));
+    let put = || -> std::io::Result<()> {
+        use std::io::Write;
+        let mut f = std::fs::OpenOptions::new()
+            .write(true)
+            .create_new(true)
+            .open(&tmp)?;
+        f.write_all(text.as_bytes())?;
+        f.sync_all()
+    };
+    if let Err(e) = put() {
+        let _ = std::fs::remove_file(&tmp);
+        return Err(format!("cannot write {}: {e}", tmp.display()));
+    }
+    let (tmp_s, file_s) = (tmp.display().to_string(), file.display().to_string());
+    let doc = load::yaml_json(&tmp).map_err(|e| e.replace(&tmp_s, &file_s));
+    let result = judge(doc, product, Some(ws));
+    if !write || result.is_err() {
+        let _ = std::fs::remove_file(&tmp);
+        return Ok(Saved {
+            file,
+            result,
+            saved: false,
+        });
+    }
+    if let Err(e) = std::fs::rename(&tmp, &file) {
+        let _ = std::fs::remove_file(&tmp);
+        return Err(format!("cannot write {file_s}: {e}"));
+    }
+    Ok(Saved {
+        file,
+        result,
+        saved: true,
+    })
+}
+
+/// Why `cel pipeline save` refuses this process, or None: an agent, by the
+/// rule an agent reads only its own mail by (cel_inbox::agent_mailbox - its
+/// launch's marks, on it or any process above it), as `key` refuses one
+/// another's step key. A person's shell and the dashboard's own unit carry
+/// no launch, so they save.
+fn save_refused(product: &str) -> Option<String> {
+    let own = cel_inbox::agent_mailbox()?;
+    Some(format!(
+        "cel pipeline save: {product}'s pipeline is the owner's to save, and this is an agent ({own}) - nothing written; check a draft with cel pipeline save {product} --check"
+    ))
+}
+
+/// `cel pipeline save <product> [--file <path>] [--check] [--json]`.
+fn save(args: &[String]) -> i32 {
+    let usage = |why: &str| {
+        eprint!("cel pipeline save: {why}\n\n{USAGE}");
+        2
+    };
+    let (mut json_out, mut check_only) = (false, false);
+    let mut from: Option<&str> = None;
+    let mut words: Vec<&str> = Vec::new();
+    let mut it = args.iter();
+    while let Some(a) = it.next() {
+        match a.as_str() {
+            "--json" => json_out = true,
+            "--check" => check_only = true,
+            "--file" => match it.next() {
+                Some(f) => from = Some(f),
+                None => return usage("--file takes a path"),
+            },
+            "-h" | "--help" => {
+                print!("{USAGE}");
+                return 0;
+            }
+            s if s.starts_with('-') => return usage(&format!("unknown argument '{s}'")),
+            s => words.push(s),
+        }
+    }
+    let [product] = words.as_slice() else {
+        return usage("it takes one product");
+    };
+    if product.starts_with('.')
+        || product.contains(['/', '\\'])
+        || product.chars().any(char::is_whitespace)
+    {
+        return usage(&format!("\"{product}\" is not a product's name"));
+    }
+    let cwd = std::env::current_dir().unwrap_or_else(|_| PathBuf::from("."));
+    let Some(ws) = load::ws_current(&cwd) else {
+        eprintln!("cel pipeline save: not in a workspace - a pipeline is saved in a workspace's .cel/pipelines/");
+        return 2;
+    };
+    let fail = |file: Option<&Path>, why: String| {
+        if json_out {
+            println!(
+                "{}",
+                json!({"file": file.map(|f| f.display().to_string()), "saved": false, "refused": why})
+            );
+        } else {
+            eprintln!("{why}");
+        }
+        1
+    };
+    let file = ws.join(".cel/pipelines").join(format!("{product}.yaml"));
+    if !check_only {
+        if let Some(why) = save_refused(product) {
+            return fail(Some(&file), why);
+        }
+    }
+    let text = match read_draft(from) {
+        Ok(t) => t,
+        Err(why) if why.starts_with("usage: ") => return usage(&why["usage: ".len()..]),
+        Err(why) => return fail(Some(&file), format!("cel pipeline save: {why}")),
+    };
+    let s = match save_draft(&ws, product, &text, !check_only) {
+        Ok(s) => s,
+        Err(why) => return fail(Some(&file), format!("cel pipeline save: {why}")),
+    };
+    let shown = s.file.display().to_string();
+    if json_out {
+        let mut o = as_json(&shown, &s.result, Some(&text));
+        o["saved"] = Value::Bool(s.saved);
+        println!("{o}");
+    } else {
+        say(&shown, &s.result);
+        if s.saved {
+            println!("saved {shown}");
+        } else if s.result.is_err() && !check_only {
+            eprintln!("cel pipeline save: nothing written - {shown} is as it was");
+        }
+    }
+    i32::from(s.result.is_err())
+}
+
+/// The draft save is given: the file at `from`, else what is piped in (a
+/// terminal is no file). Err "usage: ..." for a usage error.
+fn read_draft(from: Option<&str>) -> Result<String, String> {
+    use std::io::{IsTerminal, Read};
+    let mut bytes = Vec::new();
+    match from {
+        Some(f) => {
+            let h = std::fs::File::open(f).map_err(|e| format!("cannot read {f}: {e}"))?;
+            h.take(SAVE_MAX_BYTES + 1)
+                .read_to_end(&mut bytes)
+                .map_err(|e| format!("cannot read {f}: {e}"))?;
+        }
+        None => {
+            let stdin = std::io::stdin();
+            if stdin.is_terminal() {
+                return Err("usage: give the file with --file <path>, or pipe it in".into());
+            }
+            stdin
+                .lock()
+                .take(SAVE_MAX_BYTES + 1)
+                .read_to_end(&mut bytes)
+                .map_err(|e| format!("cannot read what was piped in: {e}"))?;
+        }
+    }
+    if bytes.len() as u64 > SAVE_MAX_BYTES {
+        return Err(format!(
+            "the file is over {} KiB: a pipeline file is far smaller",
+            SAVE_MAX_BYTES >> 10
+        ));
+    }
+    String::from_utf8(bytes).map_err(|_| "the file is not UTF-8 text".into())
 }
 
 /// `cel pipeline run <list|show>`.

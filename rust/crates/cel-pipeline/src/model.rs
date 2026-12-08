@@ -2,6 +2,8 @@
 //! passed [`crate::check`]: ids are unique, every `next` target exists, every
 //! back-edge has a limit, and every field a step takes is returned before it.
 
+use serde_json::{json, Value};
+
 use crate::ty::Ty;
 
 #[derive(Clone, Debug, PartialEq)]
@@ -85,6 +87,81 @@ impl Pipeline {
                 .unwrap_or_else(|| STEP_TIMEOUT_MINUTES.min(self.limits.active_minutes)),
         )
     }
+
+    /// The pipeline as JSON: what `cel pipeline validate --json` gives for
+    /// a valid file, and the dashboard's Pipelines screen draws. Every value
+    /// is the checked one: a step's `runs_on` defaulted, a decision's fixed
+    /// returns, each rule's target by name.
+    pub fn to_json(&self) -> Value {
+        let fields = |fs: &[Field]| -> Vec<Value> {
+            fs.iter()
+                .map(|f| json!({"name": f.name, "type": f.ty.to_string()}))
+                .collect()
+        };
+        let steps: Vec<Value> = self
+            .steps
+            .iter()
+            .enumerate()
+            .map(|(i, s)| {
+                let (kind, lifespan, owner) = s.kind.words();
+                let next: Vec<Value> = s
+                    .next
+                    .iter()
+                    .map(|r| {
+                        json!({"if": cond(r), "to": self.target_name(r.to), "limit": r.limit,
+                            "back_edge": matches!(r.to, Target::Step(t) if t <= i)})
+                    })
+                    .collect();
+                json!({
+                    "id": s.id, "name": s.name, "about": s.about,
+                    "kind": kind, "lifespan": lifespan, "owner": owner,
+                    "profile": match &s.kind { Kind::Agent { profile, .. } => profile.clone(), _ => None },
+                    "decision": s.kind.decision_json(),
+                    "run": match &s.kind { Kind::Script { run } => Some(run.clone()), _ => None },
+                    "runs_on": s.runs_on.to_json(), "when_paths": s.when_paths,
+                    "max_rounds": s.max_rounds, "budget_usd": s.budget_usd,
+                    "timeout_secs": self.timeout_minutes(i).map(|m| i64::from(m) * 60),
+                    "takes": fields(&s.takes), "returns": fields(&s.returns),
+                    "next": next, "unmatched": match s.unmatched { Unmatched::Park => "park", Unmatched::Ask => "ask" },
+                })
+            })
+            .collect();
+        let recurring: Vec<Value> = self
+            .recurring
+            .iter()
+            .map(|j| {
+                json!({
+                    "id": j.id, "about": j.about,
+                    "trigger": match &j.trigger {
+                        Trigger::PrHead => "pr_head".to_string(),
+                        Trigger::IssueOpened => "issue_opened".to_string(),
+                        Trigger::Cron(c) => format!("cron {c}"),
+                    },
+                    "runs_on": j.runs_on.to_json(), "profile": j.profile, "budget_usd": j.budget_usd,
+                })
+            })
+            .collect();
+        json!({
+            "product": self.product, "version": self.version, "about": self.about,
+            "start": self.start, "input": fields(&self.input), "output": self.output,
+            "limits": {
+                "budget_usd": self.limits.budget_usd,
+                "active_time_secs": i64::from(self.limits.active_minutes) * 60,
+                "back_edges": self.limits.back_edges,
+            },
+            "steps": steps, "recurring": recurring,
+        })
+    }
+
+    /// A rule's `to` by name: the step's id, or ask, park, done.
+    pub fn target_name(&self, t: Target) -> &str {
+        match t {
+            Target::Step(k) => &self.steps[k].id,
+            Target::Ask => "ask",
+            Target::Park => "park",
+            Target::Done => "done",
+        }
+    }
 }
 
 impl Step {
@@ -92,6 +169,63 @@ impl Step {
     /// does: the sandbox's spend is its cost.
     pub fn spends(&self) -> bool {
         matches!(self.runs_on, RunsOn::Sandbox { .. })
+    }
+}
+
+/// A rule's `if`: `field=value`, `field!=value`.
+pub(crate) fn cond(r: &Rule) -> String {
+    format!(
+        "{}{}{}",
+        r.field,
+        if r.negate { "!=" } else { "=" },
+        r.value
+    )
+}
+
+impl Kind {
+    /// Its kind, an agent step's lifespan and its long-lived agent, as the
+    /// file words them.
+    pub fn words(&self) -> (&'static str, Option<&'static str>, Option<String>) {
+        match self {
+            Kind::Agent {
+                lifespan, owner, ..
+            } => (
+                "agent",
+                Some(match lifespan {
+                    Lifespan::OneTime => "one-time",
+                    Lifespan::LongLived => "long-lived",
+                }),
+                owner.clone(),
+            ),
+            Kind::Script { .. } => ("script", None, None),
+            Kind::Decision(_) => ("decision", None, None),
+        }
+    }
+
+    /// A decision step's call: the checkpoint's rules and mode, or the
+    /// owner's card; null for any other step.
+    pub fn decision_json(&self) -> Value {
+        match self {
+            Kind::Decision(Decision::Checkpoint { rules, mode }) => {
+                json!({"call": "checkpoint", "rules": rules, "mode": mode})
+            }
+            Kind::Decision(Decision::Owner) => json!({"call": "owner"}),
+            _ => Value::Null,
+        }
+    }
+}
+
+impl RunsOn {
+    /// `"host"`, or the sandbox: its provider, image and size.
+    pub fn to_json(&self) -> Value {
+        match self {
+            RunsOn::Host => Value::from("host"),
+            RunsOn::Sandbox {
+                provider,
+                image,
+                size,
+            } => json!({"sandbox": provider, "image": image, "size": size}),
+        }
     }
 }
 

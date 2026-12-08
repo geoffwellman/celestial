@@ -680,3 +680,89 @@ fn an_empty_or_shapeless_file_says_so() {
         .reason
         .contains("holds a list"));
 }
+
+/// What `cel pipeline validate --json` gives for a valid file, and the
+/// dashboard's Pipelines screen draws: each step's kind, lifespan, owner and
+/// where it runs (a default resolved), its typed handover in and out, its
+/// rules by target name, the run-wide limits and the recurring jobs.
+#[test]
+fn a_valid_pipeline_reads_as_json_with_every_default_resolved() {
+    let j = check(&base(), Some("widget")).unwrap().to_json();
+    let s = &j["steps"];
+    assert_eq!(j["product"], "widget");
+    assert_eq!(
+        j["limits"],
+        json!({"budget_usd": 6.0, "active_time_secs": 10800, "back_edges": 3})
+    );
+    assert_eq!(
+        [
+            &s[0]["kind"],
+            &s[0]["lifespan"],
+            &s[0]["owner"],
+            &s[0]["runs_on"]
+        ],
+        [
+            &json!("agent"),
+            &json!("long-lived"),
+            &json!("product-agent"),
+            &json!("host")
+        ]
+    );
+    assert_eq!(
+        [
+            &s[1]["lifespan"],
+            &s[1]["owner"],
+            &s[1]["profile"],
+            &s[1]["runs_on"]
+        ],
+        [
+            &json!("one-time"),
+            &Value::Null,
+            &json!("sonnet55-pi-gateway"),
+            &json!({"sandbox": "daytona", "image": "code", "size": null})
+        ]
+    );
+    assert_eq!(
+        s[1]["takes"],
+        json!([{"name": "acceptance_criteria", "type": "criterion[]"}, {"name": "base_ref", "type": "ref"},
+            {"name": "owned_files", "type": "glob[]"}, {"name": "task", "type": "text"}])
+    );
+    assert_eq!(
+        [
+            &s[1]["budget_usd"],
+            &s[1]["max_rounds"],
+            &s[1]["timeout_secs"]
+        ],
+        [&json!(2.5), &json!(3), &json!(3600)]
+    );
+    assert_eq!(
+        s[2]["next"],
+        json!([{"if": "verdict=changes", "to": "implement", "limit": null, "back_edge": true},
+            {"if": "scope_drift!=none", "to": "ask", "limit": null, "back_edge": false}])
+    );
+    assert_eq!(s[3]["when_paths"], json!(["app/**"]));
+    assert_eq!(
+        s[4]["decision"],
+        json!({"call": "checkpoint", "rules": "r1", "mode": "record-only"})
+    );
+    assert_eq!(
+        s[4]["returns"][0],
+        json!({"name": "call", "type": "land|ask|block"})
+    );
+    assert_eq!(
+        [&s[5]["kind"], &s[5]["run"], &s[5]["lifespan"]],
+        [&json!("script"), &json!("cel pr land {pr}"), &Value::Null]
+    );
+    assert_eq!(
+        j["recurring"],
+        json!([
+            {"id": "reviewer", "about": null, "trigger": "pr_head", "runs_on": "host", "profile": "sonnet55-pi-gateway", "budget_usd": null},
+            {"id": "nightly-qa", "about": null, "trigger": "cron 0 2 * * *",
+             "runs_on": {"sandbox": "daytona", "image": "platform", "size": null}, "profile": null, "budget_usd": null}
+        ])
+    );
+    assert!(
+        s[1].get("env").is_none(),
+        "a step's environment is not shown"
+    );
+}
