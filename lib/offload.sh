@@ -14,6 +14,14 @@
 #     a secret), or the sandbox cannot take it (Daytona not set up, the
 #     month's spend at its ceiling, the owner stopped the repo's sandbox, or
 #     uncommitted changes or untracked files that would not reach it).
+# A RUN THE SANDBOX WAS WANTED FOR AND DID NOT GET IS NEVER SILENT (owner,
+# 2026-12-08: a first boot outlasted the create, the heavy command ran here
+# and the line saying so was missed). With --heavy the caller insists on the
+# sandbox: when it cannot go there - at the decision, or because the sandbox
+# did not start it - nothing runs here and the exit is 125, unless he also
+# said --allow-local. Any other run that falls back to this box says so on a
+# line of its own, with the reason, before the command's output and again
+# after it.
 # The sandbox half - shipping the commit, the run, the ledger row - is the
 # runtime's `cel sandbox offload`; every run is booked with its reason.
 [ -n "${_CEL_OFFLOAD:-}" ] && return 0
@@ -234,14 +242,18 @@ offload_pressure() {
 }
 
 _offload_say() { printf 'cel box offload: %s\n' "$*" >&2; }
+_offload_refuse() { # <why the sandbox does not get it>
+  _offload_say "NOT RUN - --heavy asks for the sandbox, and $1. Nothing ran on this box: fix that, or let it run here with --allow-local"
+}
 
 cmd_offload() { # [flags] -- <command...>
-  local heavy=0 local_=0 dry=0 noslot=0 repo="" provider="" timeout="" image="" to=""
+  local heavy=0 local_=0 allow=0 dry=0 noslot=0 repo="" provider="" timeout="" image="" to=""
   local -a arts=()
   while [ $# -gt 0 ]; do
     case "$1" in
       --heavy) heavy=1 ;;
       --local) local_=1 ;;
+      --allow-local) allow=1 ;;
       --dry-run) dry=1 ;;
       --no-slot) noslot=1 ;;
       --repo) repo="${2:-}"; shift ;;
@@ -253,16 +265,18 @@ cmd_offload() { # [flags] -- <command...>
       --) shift; break ;;
       -h|--help)
         cat <<'TXT'
-usage: cel box offload [--heavy|--local] [--repo PATH] [--provider daytona] [--timeout S]
+usage: cel box offload [--heavy [--allow-local]|--local] [--repo PATH] [--provider daytona] [--timeout S]
                        [--artifact PATH]... [--artifact-to DIR] [--image I] [--no-slot] [--dry-run] -- <command...>
 Runs a heavy command here (in the build slot) or in the repo's sandbox, and says which and why.
+--heavy insists on the sandbox: when it cannot take the command, nothing runs (exit 125) unless
+--allow-local lets it run here. Any run that falls back to this box says so on a line of its own.
 TXT
         return 0 ;;
       *) die "cel box offload: unknown option '$1' (the command goes after --)" ;;
     esac
     shift
   done
-  [ $# -gt 0 ] || die "usage: cel box offload [--heavy|--local] [options] -- <command...>"
+  [ $# -gt 0 ] || die "usage: cel box offload [--heavy [--allow-local]|--local] [options] -- <command...>"
   [ -n "$provider" ] || provider="$(cel_config_get sandbox offload_provider 2>/dev/null || true)"
   provider="${provider:-daytona}"
   local subdir="" top
@@ -273,11 +287,15 @@ TXT
   fi
   subdir="${subdir%/}"
 
-  # The decision: where, and why.
-  local where=here why cls cwhy box
+  # The decision: where, and why. `nope`: why the sandbox, wanted, does not
+  # get it.
+  local where=here why cls cwhy box nope=""
   local what; what="$(offload_what "$@")"
   IFS=$'\t' read -r cls cwhy <<<"$(offload_classify "$@")"
-  if box="$(_offload_box_only "$@")"; then why="it needs this box: $box"
+  if box="$(_offload_box_only "$@")"; then
+    why="it needs this box: $box"
+    # --heavy asks for the sandbox all the same: that is why it is not run.
+    if [ "$heavy" -eq 1 ] && [ "$local_" -eq 0 ]; then nope="$why" why="--heavy: the caller says it is heavy"; fi
   elif [ "$local_" -eq 1 ]; then why="--local: the caller keeps it here"
   elif [ "$heavy" -eq 1 ]; then where=sandbox why="--heavy: the caller says it is heavy"
   elif [ "$cls" = scoped ]; then why="$cwhy"
@@ -286,7 +304,7 @@ TXT
   else why="not a heavy class and the box is not under pressure"
   fi
   if [ "$where" = sandbox ]; then
-    local nope="" dirty js errf; errf="$(mktemp)"
+    local dirty js errf; errf="$(mktemp)"
     local -a chk=(--provider "$provider" --repo "$repo" --workspace "${CEL_INBOX_WS:--}")
     [ -n "$image" ] && chk+=(--image "$image")
     if [ -z "$repo" ]; then nope="it is not run in a git checkout"
@@ -299,11 +317,15 @@ TXT
       nope="${nope:-the sandbox runtime gave no answer it could read}"
     fi
     rm -f "$errf"
-    if [ -n "$nope" ]; then where=here why="wanted the sandbox ($why), but $nope"; fi
   fi
   local how="build slot"; [ "$noslot" -eq 1 ] && how="directly"
+  if [ -n "$nope" ]; then
+    if [ "$heavy" -eq 1 ] && [ "$allow" -eq 0 ]; then _offload_refuse "$nope"; return 125; fi
+    where=here why="wanted the sandbox ($why), but $nope"
+  fi
   if [ "$where" = sandbox ]; then _offload_say "sandbox ($provider) - $why"
   else _offload_say "here ($how) - $why"; fi
+  if [ -n "$nope" ]; then _offload_say "FALLBACK - this runs on this box, not in the sandbox: $nope"; fi
   [ "$dry" -eq 1 ] && return 0
 
   local owner="${CEL_INBOX_ME:-offload}" rc=0 t0
@@ -316,11 +338,15 @@ TXT
     [ -n "$to" ] && args+=(--artifact-to "$to")
     local a; for a in "${arts[@]}"; do args+=(--artifact "$a"); done
     "$CEL_ROOT/bin/cel" sandbox offload run "${args[@]}" -- "$@" || rc=$?
-    # Nothing ran there: it runs here instead, said so.
+    # Nothing ran there: with --heavy it is not run at all; else it runs here
+    # instead, said so.
     if [ -s "$rep" ] && [ "$(jq -r '.started' "$rep" 2>/dev/null)" = false ]; then
-      why="wanted the sandbox ($why), but it could not run it: $(jq -r '.error // "no reason given"' "$rep" 2>/dev/null || true)"
-      _offload_say "here ($how) - $why"
+      nope="it could not run it: $(jq -r '.error // "no reason given"' "$rep" 2>/dev/null || true)"
       rm -f "$rep"
+      if [ "$heavy" -eq 1 ] && [ "$allow" -eq 0 ]; then _offload_refuse "$nope"; return 125; fi
+      why="wanted the sandbox ($why), but $nope"
+      _offload_say "here ($how) - $why"
+      _offload_say "FALLBACK - this runs on this box, not in the sandbox: $nope"
     else
       rm -f "$rep"
       return "$rc"
@@ -329,6 +355,9 @@ TXT
   rc=0; t0="$(date +%s)"
   if [ "$noslot" -eq 1 ]; then "$@" || rc=$?
   else cmd_build_slot "$@" || rc=$?; fi
+  if [ -n "$nope" ]; then
+    _offload_say "FALLBACK - exit $rc after $(( $(date +%s) - t0 ))s on this box, not in the sandbox: $nope"
+  fi
   if [ -n "$repo" ] && ! "$CEL_ROOT/bin/cel" sandbox offload record --repo "$repo" --why "$why" --what "$what" \
       --owner "$owner" --exit "$rc" --took "$(( $(date +%s) - t0 ))" >/dev/null 2>&1; then
     _offload_say "the run was not booked in the spend ledger (no sandbox runtime?)"

@@ -268,6 +268,11 @@ pub struct Life {
     /// sandbox set`); or `save --repo`.
     #[serde(default, skip_serializing_if = "String::is_empty")]
     pub host_repo_from: String,
+    /// The snapshot (image) it was made from, when one was named: `--image`,
+    /// `CEL_SANDBOX_DAYTONA_IMAGE` or the agent snapshot. An offload run that
+    /// uses it again says when that is no longer the one a new sandbox boots.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub image: Option<String>,
     /// The last save of its branches; cleared when it runs again.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub saved: Option<Saved>,

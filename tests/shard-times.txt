@@ -116,6 +116,7 @@
 2	runtime-evidence.test.sh
 35	runtime-verdict.test.sh
 56	sandbox-daytona-image.test.sh
+60	sandbox-daytona-refresh.test.sh
 32	sandbox-daytona.test.sh
 25	sandbox-docker.test.sh
 6	sandbox-image.test.sh

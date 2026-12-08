@@ -578,11 +578,13 @@ cel - the celestial plane
                                 (build.slots), CARGO_BUILD_JOBS = half the cores
                                 (renamed: cel host, cel budget and cel build-slot
                                 still work, with a warning, until v0.7)
-  cel box offload [--heavy|--local] -- <cmd>
+  cel box offload [--heavy [--allow-local]|--local] -- <cmd>
                                 run a heavy command here (in the build slot) or
                                 in the repo's sandbox (Daytona): heavy classes
                                 and a box under pressure go away, scoped and
-                                box-only ones stay; it says which and why
+                                box-only ones stay; it says which and why.
+                                --heavy insists on the sandbox: it is not run
+                                here (exit 125) unless --allow-local says so
   cel agent list --orchestrators [--json]
   cel agent tail <orch> [--json] [--follow] | send <orch> <message>
   cel inbox receipt <id> [--json]

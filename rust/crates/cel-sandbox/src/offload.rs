@@ -15,7 +15,9 @@
 //!   incremental); one run at a time there, by a lock in the sandbox. The
 //!   command's output comes back as it is written, then its exit code and
 //!   the named artifacts. A hold keeps the reaper's idle stop off while it
-//!   runs; after it, the sandbox idle-stops (`sandbox.idle_stop_min`).
+//!   runs; after it, the sandbox idle-stops (`sandbox.idle_stop_min`). A
+//!   sandbox used again whose snapshot is not the one `--image` names, or
+//!   not the installed image recipe's, is said in one line ([`image_note`]).
 //! * [`record`]: a run kept on this box, booked with its reason.
 //!
 //! Each read of the output brings back at most 1 MiB of each stream.
@@ -265,6 +267,42 @@ pub async fn run(o: &Opts<'_>) -> Outcome {
     out
 }
 
+/// What to say, in one line, of the snapshot a sandbox used again was made
+/// from: `--image` names another, or (on Daytona) it is not the installed
+/// image recipe's. Nothing when it is the one a new sandbox would boot.
+fn image_note(r: &Receipt, provider: &str, asked: Option<&str>) -> Option<String> {
+    use crate::daytona::image;
+    let has = r.life.image.as_deref();
+    let gone = format!(
+        "destroy this one first (it holds only build output): cel sandbox destroy {} --discard",
+        r.id
+    );
+    if let Some(a) = asked.filter(|a| Some(*a) != has) {
+        return Some(format!(
+            "--image {a} is not booted: the repo's sandbox {} ({}) is used while it lives. To boot {a}, {gone}",
+            r.id,
+            match has {
+                Some(h) => format!("made from {h}"),
+                None => "made from its provider's default image".into(),
+            }
+        ));
+    }
+    if provider != "daytona" {
+        return None;
+    }
+    let has = has?;
+    let line = image::behind(has)?;
+    match image::recipe() {
+        // The installed recipe's snapshot is the default already: only this
+        // sandbox is behind it.
+        Ok((want, _)) if image::default_name().as_deref() == Some(want.as_str()) => Some(format!(
+            "the repo's sandbox {} was made from snapshot {has}, not the installed image recipe's {want}, which new sandboxes boot. To move this repo to it, {gone}",
+            r.id
+        )),
+        _ => Some(line),
+    }
+}
+
 async fn run_in(o: &Opts<'_>, out: &mut Outcome) -> Result<()> {
     let repo = o.repo.display().to_string();
     out.commit = crate::cli::git_out(o.repo, &["rev-parse", "--verify", "HEAD^{commit}"])?;
@@ -279,6 +317,9 @@ async fn run_in(o: &Opts<'_>, out: &mut Outcome) -> Result<()> {
                 "cel box offload: using the repo's warm sandbox {} ({})",
                 r.id, o.provider
             );
+            if let Some(n) = image_note(&r, o.provider, o.image.as_deref()) {
+                eprintln!("cel box offload: {n}");
+            }
             // What it cost before this run is not this run's.
             if let Some(pid) = &r.provider_id {
                 if let Err(e) = reaper::record_cost(&p, &r, pid).await {
@@ -292,6 +333,9 @@ async fn run_in(o: &Opts<'_>, out: &mut Outcome) -> Result<()> {
                 "cel box offload: resuming the repo's sandbox {} ({}), stopped while idle",
                 r.id, o.provider
             );
+            if let Some(n) = image_note(&r, o.provider, o.image.as_deref()) {
+                eprintln!("cel box offload: {n}");
+            }
             spend::admit(&p, "resume")?;
             let pid = r.provider_id.clone().unwrap_or_default();
             agentlife::resume(&p, &r, &pid, PURPOSE, false).await?

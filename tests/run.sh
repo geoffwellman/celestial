@@ -66,11 +66,13 @@ export CEL_ROOT
 # THE SUITE MAY RUN AWAY FROM THIS BOX (opt-in): `--offload`, or
 # CEL_TEST_OFFLOAD=1, hands the run to `cel box offload`, which runs it in
 # the repo's sandbox or keeps it here, and says which and why
-# (docs/sandboxes.md "Offloading heavy work"). A full run goes as heavy; a
-# filtered one is the offload's to judge (scoped: here); `--list` runs
-# nothing, so it stays here. Kept here, it runs directly, never in the build
-# slot - the suite's own cargo takes that slot. The run it starts has
-# neither, so it never offloads again.
+# (docs/sandboxes.md "Offloading heavy work"). A full run goes as --heavy:
+# the sandbox, or not at all (exit 125, the reason said) - never the whole
+# suite on this box because the sandbox could not take it. A filtered one is
+# the offload's to judge (scoped: here); `--list` runs nothing, so it stays
+# here. Kept here, it runs directly, never in the build slot - the suite's
+# own cargo takes that slot. The run it starts has neither, so it never
+# offloads again.
 _suite_offload="${CEL_TEST_OFFLOAD:-}" _suite_list=0
 _suite_args=()
 for _suite_a in "$@"; do
