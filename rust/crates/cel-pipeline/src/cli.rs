@@ -403,31 +403,31 @@ fn save(args: &[String]) -> i32 {
         eprintln!("cel pipeline save: not in a workspace - a pipeline is saved in a workspace's .cel/pipelines/");
         return 2;
     };
-    let fail = |file: Option<&Path>, why: String| {
+    let file = ws.join(".cel/pipelines").join(format!("{product}.yaml"));
+    // with --json, what stopped it: `refused` (an agent), else `error`
+    let fail = |key: &str, why: String| {
         if json_out {
-            println!(
-                "{}",
-                json!({"file": file.map(|f| f.display().to_string()), "saved": false, "refused": why})
-            );
+            let mut o = json!({"file": file.display().to_string(), "saved": false});
+            o[key] = Value::String(why);
+            println!("{o}");
         } else {
             eprintln!("{why}");
         }
         1
     };
-    let file = ws.join(".cel/pipelines").join(format!("{product}.yaml"));
     if !check_only {
         if let Some(why) = save_refused(product) {
-            return fail(Some(&file), why);
+            return fail("refused", why);
         }
     }
     let text = match read_draft(from) {
         Ok(t) => t,
         Err(why) if why.starts_with("usage: ") => return usage(&why["usage: ".len()..]),
-        Err(why) => return fail(Some(&file), format!("cel pipeline save: {why}")),
+        Err(why) => return fail("error", format!("cel pipeline save: {why}")),
     };
     let s = match save_draft(&ws, product, &text, !check_only) {
         Ok(s) => s,
-        Err(why) => return fail(Some(&file), format!("cel pipeline save: {why}")),
+        Err(why) => return fail("error", format!("cel pipeline save: {why}")),
     };
     let shown = s.file.display().to_string();
     if json_out {

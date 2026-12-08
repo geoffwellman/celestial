@@ -157,7 +157,7 @@ test_pipeline_validate_json_gives_the_text_and_the_pipeline_as_read() {
   assert_eq "$(jq -r '.[0].text' <<<"$j")" "$(cat "$F")" || return 1
   assert_eq "$(jq -c '[.[0].pipeline.steps[] | "\(.id):\(.kind):\(.lifespan // "-"):\(.runs_on | if type == "string" then . else .sandbox end)"]' <<<"$j")" \
     '["intake:agent:long-lived:host","implement:agent:one-time:daytona","review:agent:long-lived:host","qa:agent:one-time:daytona","checkpoint:decision:-:host","land:script:-:host"]' || return 1
-  assert_eq "$(jq -c '[.[0].pipeline.limits, .[0].pipeline.recurring[0].trigger]' <<<"$j")" '[{"active_time_secs":10800,"back_edges":3,"budget_usd":6},"pr_head"]' || return 1
+  assert_eq "$(jq -c '[.[0].pipeline.limits | .budget_usd == 6, .active_time_secs, .back_edges] + [.[0].pipeline.recurring[0].trigger]' <<<"$j")" '[true,10800,3,"pr_head"]' || return 1
   sed -i 's/^    kind: script$/    kind: shell/' "$F"
   j="$(_pl celestial --json)" || true
   assert_eq "$(jq -c '[.[0].valid, .[0].pipeline, (.[0].text | test("kind: shell"))]' <<<"$j")" '[false,null,true]'
@@ -192,7 +192,7 @@ test_pipeline_save_refuses_an_invalid_file_in_validates_words() {
   for edit in 's/^    run: cel pr land {pr}$/&\n    colour: blue/' 's/^steps:$/steps: [/'; do
     sed "$edit" "$F" >"$T/bad.yaml"
     cp "$F" "$T/good.yaml"; cp "$T/bad.yaml" "$F"
-    want="$(_pl celestial 2>&1)"; cp "$T/good.yaml" "$F"
+    want="$(_pl celestial 2>&1)" || true; cp "$T/good.yaml" "$F"
     rc=0; out="$(_pl_save celestial --file "$T/bad.yaml" 2>&1)" || rc=$?
     assert_eq "$rc" 1 || { printf '%s\n' "$out"; return 1; }
     assert_eq "$(grep -v '^cel pipeline save: ' <<<"$out")" "$want" || return 1

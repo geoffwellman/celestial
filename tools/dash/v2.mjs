@@ -2,12 +2,14 @@
 // feed here; none of them is a new store. Activity is what the inbox and gh
 // already say; lanes are each live solo agent's own pane-status samples from
 // the steward's ring; load is the same ring.
-// The one write path is /api/v2/act, and it maps a NAME to one existing
-// command - the page never sends a command line, and nothing here types into
-// a pane: a dashboard that could would be a remote shell behind a cookie.
-import { existsSync, readFileSync, readdirSync, statSync, writeFileSync, appendFileSync, mkdirSync } from 'node:fs';
+// The write paths are /api/v2/act, which maps a NAME to one existing
+// command, and /api/v2/pipeline/save, which is `cel pipeline save` with the
+// draft piped in - the page never sends a command line, and nothing here
+// types into a pane: a dashboard that could would be a remote shell behind
+// a cookie.
+import { existsSync, readFileSync, readdirSync, statSync, writeFileSync, appendFileSync, mkdirSync, mkdtempSync, rmSync } from 'node:fs';
 import { join, dirname, resolve } from 'node:path';
-import { homedir, hostname, cpus, loadavg, totalmem, freemem, networkInterfaces } from 'node:os';
+import { homedir, hostname, cpus, loadavg, totalmem, freemem, networkInterfaces, tmpdir } from 'node:os';
 import { connect } from 'node:net';
 import { execFile } from 'node:child_process';
 import { randomBytes } from 'node:crypto';
@@ -959,19 +961,30 @@ export const createV2 = ({ cfg, run, cached, cache, CEL_ROOT, INBOX_DIR, REGISTR
       done({ code: err ? (typeof err.code === 'number' ? err.code : null) : 0, out: String(out || ''), err: String(stderr || '') }));
   });
   const jsonOf = (r) => { if (r.code !== 0 && r.code !== 1) return null; try { return JSON.parse(r.out); } catch { return null; } };
+  // the workspace's pipeline files as `cel pipeline validate --json` judges
+  // them: each product's file, valid or not and how many problems
+  const filesOf = async (ws) => {
+    const files = jsonOf(await celIn(ws, ['pipeline', 'validate', '--json']));
+    if (!Array.isArray(files)) return null;
+    const dir = join(ws.path, '.cel', 'pipelines') + '/';
+    return files.filter((f) => isObj(f) && isStr(f.file) && f.file.startsWith(dir) && f.file.endsWith('.yaml'))
+      .map((f) => ({ product: f.file.slice(dir.length, -'.yaml'.length), valid: f.valid === true, problems: ckArr(f.problems).length }));
+  };
   const runsOf = async (ws) => {
     const [list, files] = await Promise.all([
       celIn(ws, ['pipeline', 'run', 'list', '--latest', String(RUNS_LATEST), '--json']).then(jsonOf),
-      celIn(ws, ['pipeline', 'validate', '--json']).then(jsonOf),
+      filesOf(ws),
     ]);
-    if (!Array.isArray(list) || !Array.isArray(files)) return null;
-    const dir = join(ws.path, '.cel', 'pipelines') + '/';
-    return {
-      runs: list.filter((r) => isObj(r) && isStr(r.product) && isStr(r.id)),
-      files: files.filter((f) => isObj(f) && isStr(f.file) && f.file.startsWith(dir) && f.file.endsWith('.yaml'))
-        .map((f) => ({ product: f.file.slice(dir.length, -'.yaml'.length), valid: f.valid === true, problems: ckArr(f.problems).length })),
-    };
+    if (!Array.isArray(list) || !files) return null;
+    return { runs: list.filter((r) => isObj(r) && isStr(r.product) && isStr(r.id)), files };
   };
+  // each product of the workspace (and each with a file or a run), with its
+  // pipeline: valid, invalid, none - or null while the files are not read
+  const productsOf = (ws, state, files, more = []) =>
+    [...new Set([...ws.products.map((x) => x.name), ...files.map((f) => f.product), ...more])].map((name) => {
+      const f = files.find((x) => x.product === name);
+      return { ws: ws.name, name, state, pipeline: state !== 'read' ? null : !f ? 'none' : f.valid ? 'valid' : 'invalid', problems: f ? f.problems : 0 };
+    });
   const LIVE = (r) => r.status !== 'done';
   const runsFeed = async (wss) => {
     const per = await Promise.all(wss.map(async (ws) => {
@@ -980,12 +993,7 @@ export const createV2 = ({ cfg, run, cached, cache, CEL_ROOT, INBOX_DIR, REGISTR
     }));
     const products = []; const runs = [];
     for (const p of per) {
-      const files = p.v ? p.v.files : [];
-      const names = [...new Set([...p.ws.products.map((x) => x.name), ...files.map((f) => f.product), ...(p.v ? p.v.runs.map((r) => r.product) : [])])];
-      for (const name of names) {
-        const f = files.find((x) => x.product === name);
-        products.push({ ws: p.ws.name, name, state: p.state, pipeline: p.state !== 'read' ? null : !f ? 'none' : f.valid ? 'valid' : 'invalid', problems: f ? f.problems : 0 });
-      }
+      products.push(...productsOf(p.ws, p.state, p.v ? p.v.files : [], p.v ? p.v.runs.map((r) => r.product) : []));
       for (const r of p.v ? p.v.runs : []) {
         runs.push({ ws: p.ws.name, product: r.product, id: r.id, status: isStr(r.status) ? r.status : 'unreadable', at: isStr(r.at) ? r.at : null,
           cost_usd: Number.isFinite(r.cost_usd) ? r.cost_usd : null, created_at: iso(r.created_at), updated_at: iso(r.updated_at),
@@ -1085,6 +1093,94 @@ export const createV2 = ({ cfg, run, cached, cache, CEL_ROOT, INBOX_DIR, REGISTR
         ? `${base.agent} was shut down when its round ended.` : `${base.agent} is not running on this box now.` } };
     }
     return { code: 200, v: { ...base, backend: row.backend, ...(await paneText(row)) } };
+  };
+
+  // ---- pipelines (tools/dash/app's Pipelines screen) -----------------------
+  // A product's pipeline file as `cel pipeline validate <product> --json`
+  // gives it - the file as written, its problems in validate's words, the
+  // pipeline as read - and a draft checked or saved through `cel pipeline
+  // save`, its text piped in. NOTHING HERE READS OR JUDGES YAML: cel reads it
+  // (lib/yaml.sh) and judges it (the one validator). Saving is the owner's:
+  // cel refuses an agent - so a dashboard an agent started cannot save - the
+  // page's Save carries the dashboard's control token, and the guard refuses
+  // an agent's request to the save door, as it does /api/decide.
+  const DRAFT_MAX = 256 * 1024;
+  // `cel` in a workspace's folder with `input` piped in: { code, out, err }
+  const celPipe = (ws, args, input, timeout = 20000) => new Promise((done) => {
+    const child = execFile(CEL(), args, { cwd: ws.path, timeout, maxBuffer: 16 * 1024 * 1024 }, (err, out, stderr) =>
+      done({ code: err ? (typeof err.code === 'number' ? err.code : null) : 0, out: String(out || ''), err: String(stderr || '') }));
+    // a refusal can end cel before it reads what is piped in
+    child.stdin.on('error', () => {});
+    child.stdin.end(input);
+  });
+  const pipelinesFeed = async (wss) => {
+    const per = await Promise.all(wss.map(async (ws) => {
+      const r = await within(slow(`pfiles:${ws.name}`, RUNS_TTL(), () => filesOf(ws)), FAST_WAIT());
+      return { ws, state: !r ? 'loading' : r.v ? 'read' : 'unavailable', v: r && r.v };
+    }));
+    return {
+      at: new Date().toISOString(), workspaces: wss.map((w) => w.name),
+      products: per.flatMap((p) => productsOf(p.ws, p.state, p.v || [])),
+      loading: per.filter((p) => p.state === 'loading').map((p) => `pipelines:${p.ws.name}`),
+      unavailable: per.filter((p) => p.state === 'unavailable').map((p) => `pipelines:${p.ws.name}`),
+    };
+  };
+  const pipelineOf = async (wsName, product) => {
+    if (!WORD.test(String(product || ''))) return { code: 400, error: 'a pipeline is named by its product' };
+    const ws = (await workspaces()).find((w) => w.name === wsName);
+    if (!ws) return { code: 400, error: 'unknown workspace' };
+    return { ws, product: String(product) };
+  };
+  // Celestial's own pipeline, the example docs/pipelines.md shows, read as
+  // any file is: what the screen shows a product with no file yet. Read
+  // once; a failed read is tried again on the next ask.
+  let exampleRead = null;
+  const example = () => (exampleRead ||= (async () => {
+    const page = readFileSync(join(CEL_ROOT, 'docs', 'pipelines.md'), 'utf8');
+    const m = /^## An example: Celestial's own pipeline\n[\s\S]*?^```yaml\n([\s\S]*?)^```$/m.exec(page);
+    if (!m) return null;
+    const dir = mkdtempSync(join(tmpdir(), 'cel-dash-example-'));
+    try {
+      writeFileSync(join(dir, 'celestial.yaml'), m[1]);
+      const v = jsonOf(await celIn({ path: dir }, ['pipeline', 'validate', join(dir, 'celestial.yaml'), '--json']));
+      const f = Array.isArray(v) && isObj(v[0]) && v[0].valid === true ? v[0] : null;
+      return f && { text: m[1], pipeline: f.pipeline };
+    } finally { rmSync(dir, { recursive: true, force: true }); }
+  })().then((e) => { if (!e) exampleRead = null; return e; }, () => { exampleRead = null; return null; }));
+  const pipelineFeed = async (url) => {
+    const q = await pipelineOf(url.searchParams.get('ws') || '', url.searchParams.get('product'));
+    if (q.error) return q;
+    const v = jsonOf(await celIn(q.ws, ['pipeline', 'validate', q.product, '--json']));
+    const f = Array.isArray(v) && isObj(v[0]) ? v[0] : null;
+    if (!f) return { code: 502, error: 'cel pipeline validate did not answer' };
+    const text = typeof f.text === 'string' ? f.text : null;
+    return { code: 200, v: {
+      ws: q.ws.name, product: q.product, file: String(f.file || ''), text, valid: f.valid === true,
+      problems: ckArr(f.problems).filter(isObj), pipeline: isObj(f.pipeline) ? f.pipeline : null,
+      example: text === null ? await example() : null, read_at: new Date().toISOString(),
+    } };
+  };
+  // A draft, checked (`save --check`, any caller) or saved (`save`, the
+  // owner's): [status, JSON or text]. cel says which - a valid one, the
+  // problems, an agent refused, or what kept it from being written.
+  const pipelineDraft = async (body, write) => {
+    const q = await pipelineOf(String((body && body.ws) || ''), body && body.product);
+    if (q.error) return [q.code, q.error];
+    const text = body && typeof body.text === 'string' ? body.text : null;
+    if (text === null || Buffer.byteLength(text) > DRAFT_MAX) return [400, `a draft is the file's text, at most ${DRAFT_MAX / 1024} KiB`];
+    const r = await celPipe(q.ws, ['pipeline', 'save', q.product, '--json', ...(write ? [] : ['--check'])], text);
+    let v = null;
+    try { v = JSON.parse(r.out); } catch { /* answered below */ }
+    if (!isObj(v)) return [502, 'cel pipeline save did not answer'];
+    if (isStr(v.refused)) return [403, v.refused];
+    if (isStr(v.error)) return [502, v.error];
+    const out = { ws: q.ws.name, product: q.product, file: String(v.file || ''), valid: v.valid === true, saved: v.saved === true,
+      problems: ckArr(v.problems).filter(isObj), pipeline: isObj(v.pipeline) ? v.pipeline : null };
+    if (write && out.saved) {
+      delete flights[`pfiles:${q.ws.name}`]; delete flights[`runs:${q.ws.name}`];
+      logAct(q.ws.name, `dashboard: saved ${q.product}'s pipeline`);
+    }
+    return [out.valid ? 200 : 409, JSON.stringify(out)];
   };
 
   // ---- feature teams --------------------------------------------------------
@@ -1685,7 +1781,7 @@ export const createV2 = ({ cfg, run, cached, cache, CEL_ROOT, INBOX_DIR, REGISTR
   // one feed's answer as { v, t }: `since` is per browser (its cookie and
   // ?at), so it is built fresh from the cached activity and stuck lists; every
   // other feed is cached whole per (feed, query)
-  const FEED_NAMES = new Set(['since', 'activity', 'stuck', 'lanes', 'load', 'merges', 'cycle', 'heat', 'usage', 'fleet', 'services', 'teams', 'home', 'decisions', 'checkpoint', 'backlog', 'runs']);
+  const FEED_NAMES = new Set(['since', 'activity', 'stuck', 'lanes', 'load', 'merges', 'cycle', 'heat', 'usage', 'fleet', 'services', 'teams', 'home', 'decisions', 'checkpoint', 'backlog', 'runs', 'pipelines']);
   const answer = async (name, req, url, wss, peek = false) => {
     if (name === 'since') {
       const v = await since(req, url, wss, peek === 'now' ? 'now' : false);
@@ -1736,6 +1832,8 @@ export const createV2 = ({ cfg, run, cached, cache, CEL_ROOT, INBOX_DIR, REGISTR
       case 'backlog': return { v: await backlogFeed(wss), at: Date.now() };
       // each workspace's `cel pipeline` reads, kept RUNS_TTL
       case 'runs': return { v: await runsFeed(wss), at: Date.now() };
+      // each workspace's pipeline files as `cel pipeline validate` judges them, kept RUNS_TTL
+      case 'pipelines': return { v: await pipelinesFeed(wss), at: Date.now() };
       case 'teams': return feed(key, () => teams(wss), peek);
       default: return feed(key, () => services(wss), peek);
     }
@@ -1892,6 +1990,15 @@ export const createV2 = ({ cfg, run, cached, cache, CEL_ROOT, INBOX_DIR, REGISTR
         res.writeHead(code, { 'content-type': 'text/plain' }).end(text);
         return true;
       }
+      // a draft of a product's pipeline file: checked, or saved (the owner's)
+      if (name === 'pipeline/check' || name === 'pipeline/save') {
+        let body;
+        try { body = await readBody(req, DRAFT_MAX * 2); } catch { res.writeHead(400).end('invalid request body'); return true; }
+        const [code, text] = await pipelineDraft(body, name === 'pipeline/save');
+        if (code === 200 && name === 'pipeline/save') feedDrop();
+        res.writeHead(code, { 'content-type': code === 200 || code === 409 ? 'application/json' : 'text/plain', 'cache-control': 'no-store' }).end(text);
+        return true;
+      }
       res.writeHead(404).end('not found');
       return true;
     }
@@ -1912,9 +2019,10 @@ export const createV2 = ({ cfg, run, cached, cache, CEL_ROOT, INBOX_DIR, REGISTR
       if (!r) { res.writeHead(404, { 'cache-control': 'no-store' }).end('no such message'); return true; }
       json(res, 200, r); return true;
     }
-    // one run, and a step's agent terminal, for the Runs screen
-    if (name === 'run' || name === 'run-pane') {
-      const r = await (name === 'run' ? runFeed(url) : paneFeed(url));
+    // one run, and a step's agent terminal, for the Runs screen; one
+    // product's pipeline file, for the Pipelines screen
+    if (name === 'run' || name === 'run-pane' || name === 'pipeline') {
+      const r = await (name === 'run' ? runFeed(url) : name === 'run-pane' ? paneFeed(url) : pipelineFeed(url));
       if (r.error) { res.writeHead(r.code, { 'content-type': 'text/plain', 'cache-control': 'no-store' }).end(r.error); return true; }
       json(res, 200, r.v); return true;
     }

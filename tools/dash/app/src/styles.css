@@ -225,8 +225,7 @@ main {
   max-width: 90rem;
 }
 
-.screen-head h1,
-.placeholder h1 {
+.screen-head h1 {
   font-size: 1.25rem;
   font-weight: 650;
   letter-spacing: -0.01em;
@@ -242,16 +241,6 @@ h1:focus {
 
 h1:focus-visible {
   outline: 2px solid var(--ui-ring-border);
-}
-
-.placeholder {
-  max-width: 40rem;
-  align-items: flex-start;
-}
-
-.placeholder .lead {
-  font-size: 1rem;
-  font-weight: 600;
 }
 
 .notice:empty {
@@ -1828,5 +1817,253 @@ td .meta {
 
   .run-strip [data-slot="tabs-tab"].run-step-tab {
     border-inline-start-width: 1px;
+  }
+}
+
+/* the Pipelines screen: a product's pipeline file, its steps beside the
+   selected step's handover, and its YAML (the factory mock's pipeline frame) */
+.pipe-head {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: calc(var(--ui-spacing) * 3);
+}
+
+.pipe-actions {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: flex-end;
+  gap: calc(var(--ui-spacing) * 2);
+  margin-top: calc(var(--ui-spacing) * -2);
+}
+
+.pipe-actions .primary:not([aria-disabled="true"]) {
+  background: var(--ui-primary);
+  border-color: var(--ui-primary);
+  color: var(--ui-primary-foreground);
+}
+
+.pipe-empty {
+  display: grid;
+  gap: calc(var(--ui-spacing) * 2);
+  padding: calc(var(--ui-spacing) * 3) calc(var(--ui-spacing) * 4);
+  border: 1px solid var(--ui-border);
+  border-inline-start-width: 4px;
+}
+
+.pipe-empty h2,
+.pipe-limits h2,
+.pipe-step h2 {
+  font-size: 0.9375rem;
+  font-weight: 650;
+}
+
+.pipe-grid {
+  display: grid;
+  grid-template-columns: minmax(0, 1.65fr) minmax(0, 1fr);
+  align-items: start;
+  gap: calc(var(--ui-spacing) * 4);
+  margin-top: calc(var(--ui-spacing) * 2);
+}
+
+.pipe-left {
+  display: grid;
+  gap: calc(var(--ui-spacing) * 3);
+}
+
+.pipe-steps[data-slot="listbox"] {
+  display: flex;
+  flex-direction: column;
+  width: auto;
+  max-height: none;
+  padding: 0;
+  border: 1px solid var(--ui-border);
+  border-radius: 0;
+}
+
+.pipe-steps [data-slot="listbox-item"].pipe-step-row {
+  display: grid;
+  grid-template-columns: auto auto 1fr auto;
+  align-items: center;
+  gap: 2px calc(var(--ui-spacing) * 2);
+  height: auto;
+  padding: calc(var(--ui-spacing) * 2.5) calc(var(--ui-spacing) * 4);
+  border-bottom: 1px solid var(--ui-border);
+  border-radius: 0;
+  white-space: normal;
+}
+
+.pipe-steps [data-slot="listbox-item"].pipe-step-row:last-child {
+  border-bottom: 0;
+}
+
+.pipe-steps [data-slot="listbox-item"][data-selected] {
+  outline: 2px solid var(--ui-foreground);
+  outline-offset: -2px;
+  background: var(--ui-background);
+  color: var(--ui-foreground);
+}
+
+.pipe-step-row .lifespan {
+  justify-self: start;
+}
+
+.pipe-step-row .n {
+  font-weight: 650;
+}
+
+.pipe-step-row .o {
+  grid-column: 1 / 4;
+  color: var(--ui-muted-foreground);
+  font-size: 0.75rem;
+  overflow-wrap: anywhere;
+}
+
+.pipe-step-row .m {
+  grid-column: 4;
+  grid-row: 1 / 3;
+  color: var(--ui-muted-foreground);
+  font-size: 0.75rem;
+  white-space: nowrap;
+}
+
+.pipe-limits {
+  border: 1px solid var(--ui-border);
+}
+
+.pipe-limits h2 {
+  padding: calc(var(--ui-spacing) * 3) calc(var(--ui-spacing) * 4);
+  border-bottom: 1px solid var(--ui-border);
+}
+
+.pipe-limits dl {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: calc(var(--ui-spacing) * 4);
+  margin: 0;
+  padding: calc(var(--ui-spacing) * 4);
+}
+
+.pipe-limits dt {
+  font-size: 0.8125rem;
+}
+
+.pipe-limits dd {
+  margin: 4px 0 0;
+}
+
+.pipe-limits dd:not(.meta) {
+  padding: 6px 10px;
+  border: 1px solid var(--ui-input);
+  font-variant-numeric: tabular-nums;
+}
+
+.pipe-limits dd.meta {
+  font-size: 0.75rem;
+}
+
+.pipe-step {
+  display: grid;
+  gap: calc(var(--ui-spacing) * 3);
+  padding: calc(var(--ui-spacing) * 4);
+  border: 1px solid var(--ui-border);
+}
+
+.pipe-step > header {
+  display: flex;
+  align-items: center;
+  gap: calc(var(--ui-spacing) * 2);
+}
+
+.pipe-step h3 {
+  font-size: 0.875rem;
+  font-weight: 650;
+}
+
+.pipe-fields {
+  margin: 0;
+  padding: calc(var(--ui-spacing) * 3) calc(var(--ui-spacing) * 3) calc(var(--ui-spacing) * 3) calc(var(--ui-spacing) * 7);
+  background: var(--ui-muted);
+  font-size: 0.8125rem;
+}
+
+.pipe-fields code {
+  font-family: var(--ui-font-mono);
+}
+
+.pipe-yaml[data-slot="tabs-panel"] {
+  display: grid;
+  gap: calc(var(--ui-spacing) * 3);
+  justify-items: start;
+  margin-top: calc(var(--ui-spacing) * 2);
+}
+
+.pipe-yaml [data-slot="field"] {
+  width: 100%;
+}
+
+.pipe-code {
+  display: flex;
+  border: 1px solid var(--ui-input);
+}
+
+.pipe-gutter {
+  margin: 0;
+  padding: 8px 8px 8px 10px;
+  overflow: hidden;
+  border-inline-end: 1px solid var(--ui-border);
+  color: var(--ui-muted-foreground);
+  font-family: var(--ui-font-mono);
+  font-size: 12px;
+  line-height: 1.5;
+  text-align: end;
+  user-select: none;
+}
+
+.pipe-gutter [data-bad] {
+  color: var(--down);
+  font-weight: 700;
+}
+
+.pipe-code [data-slot="textarea"] {
+  flex: 1;
+  min-width: 0;
+  padding: 8px 10px;
+  border: 0;
+  border-radius: 0;
+  font-family: var(--ui-font-mono);
+  font-size: 12px;
+  line-height: 1.5;
+  white-space: pre;
+  overflow-wrap: normal;
+  resize: vertical;
+}
+
+.pipe-problems {
+  display: grid;
+  gap: calc(var(--ui-spacing) * 2);
+  width: 100%;
+  padding: calc(var(--ui-spacing) * 3);
+  border: 1px solid var(--down);
+}
+
+.pipe-problems h3 {
+  font-size: 0.875rem;
+  font-weight: 650;
+}
+
+.pipe-problems ul {
+  margin: 0;
+  padding-inline-start: calc(var(--ui-spacing) * 5);
+  font-size: 0.8125rem;
+  overflow-wrap: anywhere;
+}
+
+@media (max-width: 900px) {
+  .pipe-grid,
+  .pipe-limits dl {
+    grid-template-columns: minmax(0, 1fr);
   }
 }

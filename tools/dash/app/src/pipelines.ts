@@ -1,0 +1,149 @@
+import { meta } from "./api"
+import { usePoll, type Field, type RunsProduct } from "./runs"
+
+// The Pipelines screen's feeds: GET /api/v2/pipelines (each workspace's
+// products and whether `cel pipeline validate` finds their file valid), GET
+// /api/v2/pipeline (one product's file: its text, validate's problems, the
+// pipeline as read, and with no file Celestial's documented example), and
+// POST /api/v2/pipeline/check and /save (a draft through `cel pipeline
+// save`). Every word and value is cel's; nothing here reads YAML.
+
+export interface Problem {
+  field: string
+  reason: string
+}
+
+export interface PipelineRule {
+  if: string
+  to: string
+  limit: number | null
+  back_edge: boolean
+}
+
+export type RunsOn = "host" | { sandbox: string; image: string; size: string | null }
+
+export interface PipelineStep {
+  id: string
+  name: string | null
+  about: string | null
+  kind: "agent" | "script" | "decision"
+  lifespan: "one-time" | "long-lived" | null
+  owner: string | null
+  profile: string | null
+  decision: { call: "checkpoint"; rules: string; mode: string } | { call: "owner" } | null
+  run: string | null
+  runs_on: RunsOn
+  when_paths: string[]
+  max_rounds: number | null
+  budget_usd: number | null
+  timeout_secs: number | null
+  takes: Field[]
+  returns: Field[]
+  next: PipelineRule[]
+  unmatched: "park" | "ask"
+}
+
+export interface PipelineJob {
+  id: string
+  about: string | null
+  trigger: string
+  runs_on: RunsOn
+  profile: string | null
+  budget_usd: number | null
+}
+
+export interface Pipeline {
+  product: string
+  version: number
+  about: string | null
+  start: string[]
+  input: Field[]
+  output: string[]
+  limits: { budget_usd: number; active_time_secs: number; back_edges: number | null }
+  steps: PipelineStep[]
+  recurring: PipelineJob[]
+}
+
+export interface PipelineFile {
+  ws: string
+  product: string
+  file: string
+  text: string | null
+  valid: boolean
+  problems: Problem[]
+  pipeline: Pipeline | null
+  example: { text: string; pipeline: Pipeline } | null
+  read_at: string
+}
+
+export interface PipelinesFeed {
+  at: string
+  workspaces: string[]
+  products: RunsProduct[]
+  loading: string[]
+  unavailable: string[]
+}
+
+export interface Checked {
+  ws: string
+  product: string
+  file: string
+  valid: boolean
+  saved: boolean
+  problems: Problem[]
+  pipeline: Pipeline | null
+}
+
+const q = (o: Record<string, string>) => new URLSearchParams(o).toString()
+
+export const usePipelines = (ws: string) => usePoll<PipelinesFeed>(`/api/v2/pipelines?${q({ ws })}`)
+export const usePipelineFile = (ws: string | null, product: string | null) =>
+  usePoll<PipelineFile>(ws && product ? `/api/v2/pipeline?${q({ ws, product })}` : null)
+
+// A feed of another shape (an old server, a wrong answer) reads as nothing.
+export const productsOf = (feed: PipelinesFeed | null): RunsProduct[] =>
+  Array.isArray(feed?.products) ? feed.products.filter((p) => typeof p?.name === "string" && typeof p?.ws === "string" && "pipeline" in p && "state" in p) : []
+export const isFile = (f: PipelineFile | null): f is PipelineFile =>
+  !!f && typeof f.product === "string" && Array.isArray(f.problems) && (f.text === null || typeof f.text === "string")
+
+// `<ws>/<product>`, the pipeline's place in the page's address
+export const pipelineKey = (p: { ws: string; name: string }) => `${p.ws}/${p.name}`
+export function parsePipelineKey(key: string | null) {
+  const m = /^([^/]+)\/([^/]+)$/.exec(key ?? "")
+  return m ? { ws: m[1], name: m[2] } : null
+}
+
+// The line validate gives a problem at, when it gives one: yq's own words
+// for YAML that cannot be read ("line 5").
+export const lineOf = (p: Problem) => {
+  const m = /\bline (\d+)\b/.exec(p.reason)
+  return m ? Number(m[1]) : null
+}
+
+export type DraftAnswer = { ok: true; checked: Checked } | { ok: false; status: number; text: string; checked?: Checked }
+
+// A draft through cel: checked (writes nothing) or saved (the owner's: the
+// server runs `cel pipeline save`, which refuses an agent and an invalid
+// file).
+export async function sendDraft(what: "check" | "save", ws: string, product: string, text: string): Promise<DraftAnswer> {
+  try {
+    const response = await fetch(`/api/v2/pipeline/${what}`, {
+      method: "POST",
+      headers: { "content-type": "application/json", "x-cel-csrf": meta("cel-csrf-token") },
+      body: JSON.stringify({ ws, product, text }),
+    })
+    const body = await response.text()
+    const json = (() => {
+      try {
+        return JSON.parse(body) as Checked
+      } catch {
+        return null
+      }
+    })()
+    if (response.ok && json) return { ok: true, checked: json }
+    if (response.status === 409 && json) return { ok: false, status: 409, text: "", checked: json }
+    return { ok: false, status: response.status, text: body.trim() || String(response.status) }
+  } catch (error) {
+    return { ok: false, status: 0, text: error instanceof Error ? error.message : String(error) }
+  }
+}
