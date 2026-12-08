@@ -1894,6 +1894,9 @@ _guard_spell() { # <command> -> _GSP: it with its words spelt out, as far as the
   local -; set -f
   local HU="$H"$'\001'
   s="${s//\\$nl/}"
+  # find's `\;` (or ';') ends an -exec, not the command: as `+`, so the
+  # clauses after it stay in the find they belong to
+  s="${s//\\;/+}"; s="${s//\';\'/+}"; s="${s//\";\"/+}"
   # xargs -I <mark>: the mark stands for whatever xargs reads
   re='xargs[^|;&]*[[:space:]]-I[[:space:]]*([^[:space:]]+)'
   if [[ "$s" =~ $re ]]; then

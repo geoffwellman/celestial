@@ -119,6 +119,11 @@ test_a_find_feeds_a_listing_verb_but_not_a_reading_one() {
     "find $s -name token -exec cat {} +" "find $s -exec ls {} + -exec cat {} +" \
     "find $s -type f | xargs ls | xargs cat" "find $s -type f | xargs -I{} sh -c 'ls {}; cat {}'" \
     "find ~ -name '*.md' | xargs grep -l foo" || rc=1
+  # every -exec, -execdir, -ok and -okdir of a find is judged, whatever ends it
+  _bg_refused 'find ~ -exec ls {} \; -exec cat {} \;' "find $s -type f -exec stat {} ';' -exec head -1 {} ';'" \
+    'find ~ -name token -execdir ls {} \; -execdir cat {} \;' "find $s -ok ls {} \\; -ok cat {} \\;" \
+    "find $s -okdir ls {} \\; -okdir cat {} \\;" 'find ~ -exec ls {} \; -exec cat {} +' || rc=1
+  assert_eq "$(guard_classify solo "find $s -maxdepth 1 -exec ls -ld {} \\; -exec stat -c %n {} \\;")" allow || rc=1
   rm -rf "$T"; return "$rc"
 }
 
