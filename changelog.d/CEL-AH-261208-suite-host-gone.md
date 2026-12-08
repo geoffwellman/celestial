@@ -6,3 +6,7 @@
   minutes on 2026-12-08, every other gate queued behind it). The run now stops
   with a plain line as soon as it cannot write a result, and the lock is
   freed. The same applies when a run's scratch folder is removed under it.
+- A test run started by an agent the steward restarted finds cargo again. Such
+  an agent has no `~/.cargo/bin` on its PATH, and the guard refuses a PATH set
+  on the suite's own line, so every test that needs the built runtime failed
+  with "cargo not found". The suite now looks where rustup installs cargo.
