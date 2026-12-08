@@ -818,6 +818,11 @@ _suite_cargo() { # <head> <cargo args...> - from rust/, in the box's build slot
 }
 _suite_rt_resolve() { # -> 0 with the binaries in $_SUITE_RT_DIR; the report on stdout
   local head src b
+  # rustup installs with --no-modify-path, and an agent the steward restarted
+  # starts without ~/.cargo/bin on its PATH (lib/rt.sh's rt_cargo looks there
+  # too). The guard refuses a line that sets PATH for this script, so a run
+  # that did not look here could not be given cargo at all.
+  if [ -d "$HOME/.cargo/bin" ]; then case ":$PATH:" in *":$HOME/.cargo/bin:"*) ;; *) PATH="$HOME/.cargo/bin:$PATH" ;; esac; fi
   if ! command -v cargo >/dev/null 2>&1; then printf 'cargo not found: run cel setup\n'; return 1; fi
   head="$(git -C "$CEL_ROOT" rev-parse HEAD)" || return 1
   if [ "$(readlink "$_suite_real_data/cel/bin/current" 2>/dev/null)" = "$head" ] \
@@ -909,9 +914,21 @@ else
       [ ! -e "$RESULTS/$i.count" ] || continue
       rc=0; wait "${PID_OF[$i]}" 2>/dev/null || rc=$?
       printf '  \033[31mFAIL\033[0m runner for %s exited without a result (exit %s)\n' \
-        "$(basename "${FILES[$i]}")" "$rc" >> "$RESULTS/$i.out"
-      # the tests it finished before it died still count as they ended
-      printf '%s %s\n' "$(grep -c '32mok' "$RESULTS/$i.out")" "$(grep -c '31mFAIL' "$RESULTS/$i.out")" > "$RESULTS/$i.count"
+        "$(basename "${FILES[$i]}")" "$rc" 2>/dev/null >> "$RESULTS/$i.out"
+      # the tests it finished before it died still count as they ended.
+      # A RESULT THAT CANNOT BE WRITTEN ENDS THE RUN: without <n>.count this
+      # loop never finishes. On 2026-12-08 a suite whose agent host had been
+      # killed got an error from every file it opened (the scratch folder,
+      # even /dev/null), so it found its runner dead 20,365 times in 68 min,
+      # recorded nothing, and held the box-wide lock throughout. The same
+      # happens when the scratch folder is removed under a run. The redirect
+      # of the error is part of the check: where nothing can be opened, it
+      # fails too.
+      { printf '%s %s\n' "$(grep -c '32mok' "$RESULTS/$i.out")" "$(grep -c '31mFAIL' "$RESULTS/$i.out")" > "$RESULTS/$i.count"; } 2>/dev/null || {
+        printf '\n  \033[31mFAIL\033[0m the suite cannot write its results under %s: that folder is gone, or the process that started this run died and took its file access with it. Stopping with %d of %d file(s) unreported; the suite lock is freed.\n' \
+          "$RESULTS" "$(( ${#ORDER[@]} - printed ))" "${#ORDER[@]}"
+        exit 1
+      }
     done
     while [ "$printed" -lt "$next" ] && [ -e "$RESULTS/${ORDER[$printed]}.count" ]; do
       i="${ORDER[$printed]}"

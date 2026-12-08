@@ -326,6 +326,25 @@ test_a_runtime_build_waiting_for_the_build_slot_names_the_holder_at_once_and_aga
   rm -rf "$T"
 }
 
+# An agent restarted by the steward has no ~/.cargo/bin on its PATH, and the
+# guard refuses a line that sets PATH for the suite. The runtime is looked for
+# where rustup puts cargo, as the installer's own build does.
+test_a_filtered_run_finds_cargo_in_the_home_folder_when_the_path_lacks_it() {
+  _suite_rust_fixture
+  mkdir -p "$T/home/.cargo/bin"
+  mv "$T/fakebin/cargo" "$T/home/.cargo/bin/cargo"
+  local d path="" out IFS=:
+  # the system folders stay whatever they hold, so the run keeps its tools
+  for d in $PATH; do case "$d" in /usr/bin|/bin) path="${path:+$path:}$d" ;; *) [ -x "$d/cargo" ] || path="${path:+$path:}$d" ;; esac; done
+  unset IFS
+  out="$(HOME="$T/home" XDG_DATA_HOME="$T/data" PATH="$path" bash "$T/tests/run.sh" slow.test.sh 2>&1)" || true
+  case "$out" in *"cargo not found"*) printf 'cargo in the home folder was not found:\n%s\n' "$out"; rm -rf "$T"; return 1 ;; esac
+  # the fixture's cargo builds nothing: reaching the build is the proof
+  assert_contains "$out" "no runtime for tests/lib/rt-fixture.sh: cargo build failed" || { rm -rf "$T"; return 1; }
+  assert_contains "$out" "1 passed, 0 failed" || { rm -rf "$T"; return 1; }
+  rm -rf "$T"
+}
+
 # THE FILE IS NOT THE HOLDER. The lock file can name a pid long gone - another
 # tool's `flock <lockfile> bun test` writes nothing to it - so the waiting lines
 # name the process the kernel says holds the lock (suite_lock_live_holder):
@@ -622,6 +641,33 @@ test_a_runner_that_dies_without_a_result_fails_its_file_and_the_run_ends() {
   assert_contains "$out" "runner for dies.test.sh exited without a result (exit 137)" || { rm -rf "$T"; return 1; }
   assert_contains "$out" "1 passed, 1 failed" || { rm -rf "$T"; return 1; }
   [ "$elapsed" -lt 15 ] || { echo "a dead runner took ${elapsed}s to report"; rm -rf "$T"; return 1; }
+  _await_free "$CEL_SUITE_LOCK" 20 || { echo "the suite lock outlived the run"; rm -rf "$T"; return 1; }
+  rm -rf "$T"
+}
+
+# The agent host that started a run can be killed under it; every file the
+# run then opens fails, its scratch folder included. A run that cannot write
+# a dead runner's result must stop, not look for that result for ever.
+test_a_run_that_cannot_write_its_results_stops_and_frees_the_lock() {
+  _suite_fixture
+  rm -f "$T/tests/slow.test.sh"
+  # the results folder sits at the top of the run's scratch folder; the test's
+  # parent is `timeout`, and timeout's parent is this file's runner
+  cat > "$T/tests/dies.test.sh" <<'EOF'
+test_loses_the_results_folder_and_its_runner() {
+  local d="$TMPDIR"
+  until [ -d "$d/.results" ] || [ "$d" = / ]; do d="$(dirname "$d")"; done
+  rm -rf "$d/.results"
+  kill -KILL "$(awk '{print $4}' "/proc/$PPID/stat")"; sleep 1
+}
+EOF
+  printf 'test_other_passes() { :; }\n' > "$T/tests/fine.test.sh"
+  local out rc=0
+  out="$(CEL_TEST_JOBS=2 timeout -k 1 30 bash "$T/tests/run.sh" 2>&1)" || rc=$?
+  [ "$rc" -ne 124 ] && [ "$rc" -ne 137 ] || { printf 'the run went on looking for a result it could not write:\n%s\n' "$(printf '%s' "$out" | tail -n 5)"; rm -rf "$T"; return 1; }
+  [ "$rc" -eq 1 ] || { printf 'exit %s:\n%s\n' "$rc" "$out"; rm -rf "$T"; return 1; }
+  assert_contains "$out" "the suite cannot write its results under" || { rm -rf "$T"; return 1; }
+  assert_contains "$out" "the suite lock is freed" || { rm -rf "$T"; return 1; }
   _await_free "$CEL_SUITE_LOCK" 20 || { echo "the suite lock outlived the run"; rm -rf "$T"; return 1; }
   rm -rf "$T"
 }
