@@ -123,6 +123,15 @@ impl Hands for Started {
         self.launched.push(l.clone());
         Ok(())
     }
+    fn gone(&mut self, _k: &StepKey) -> Option<String> {
+        None
+    }
+    fn shut_down(&mut self, _s: &cel_pipeline::steps::Shutdown) -> Result<(), String> {
+        Ok(())
+    }
+    fn stop(&mut self, _unit: &str, _dir: &Path) -> Result<(), String> {
+        Ok(())
+    }
     fn mail(&mut self, _to: &str, _text: &str) -> Result<(), String> {
         Ok(())
     }

@@ -1,10 +1,13 @@
 //! The run engine's hands on this host ([`crate::steps::Hands`]), through
 //! cel's own commands and `lib/pipeline.sh`: an agent started by `cel agent
-//! start`, mail by `cel inbox send`, a step key put into a sandbox by `cel
-//! sandbox put`, a command detached from the steward's tick, a PR's files
-//! from its forge, a sandbox's spend from `cel sandbox cost`. Nothing here
-//! is a launcher of its own. Every call is stopped when it runs too long
-//! ([`bash_in`]), and no step is started once the tick's time is spent.
+//! start` and shut down when its step ends, both detached from the
+//! steward's tick as a step's command is, mail by `cel inbox send`, a step
+//! key put into a sandbox by `cel sandbox put`, a PR's files from its
+//! forge, a sandbox's spend from `cel sandbox cost`. Nothing here is a
+//! launcher of its own. Every call the tick waits for is stopped when it
+//! runs too long ([`bash_in`]), no step is started once the tick's time is
+//! spent, and whether an agent is gone - asked every tick of every running
+//! one-time step - is read only inside that time ([`GONE_SECS`]).
 
 use std::fs;
 use std::io::Write;
@@ -15,13 +18,18 @@ use std::time::Instant;
 use serde_json::Value;
 
 use crate::load::{bash_in, READ_SECS};
-use crate::steps::{Hands, KeyAt, Launch, Mail, Place, Spawn, Spent, StepKey};
+use crate::steps::{
+    lane, Hands, KeyAt, Launch, Mail, Place, Shutdown, Spawn, Spent, StepKey, LAUNCH_SECS,
+    SHUTDOWN_SECS,
+};
 
-/// How long `cel agent start` may take: a sandbox is made, the agent's
-/// files put in and its runtime started.
-const LAUNCH_SECS: u64 = 180;
 /// How long putting a step key into a sandbox may take.
 const KEY_SECS: u64 = 60;
+/// How long reading whether a one-time agent is gone (the roster, or its
+/// sandboxes from their provider) may take: well inside a tick's time, and
+/// never past what is left of it. A listing slower than that says nothing
+/// this tick, and is read again on the next.
+pub const GONE_SECS: u64 = 5;
 
 /// The hands of the workspace at `ws`. Make one per tick: the mailbox's
 /// handovers are read on the first [`Hands::handovers`] and kept.
@@ -99,17 +107,73 @@ fn write_key(file: &Path, key: &str) -> Result<(), String> {
 
 impl Hands for Host {
     fn launch(&mut self, l: &Launch) -> Result<(), String> {
-        let ws = self.ws.display().to_string();
+        let (ws, dir) = (self.ws.display().to_string(), l.dir.display().to_string());
         self.lib(
-            LAUNCH_SECS,
-            "pipeline_launch",
+            READ_SECS,
+            "pipeline_detach",
             &[
+                &l.unit,
+                &dir,
                 &ws,
+                "launch",
+                &LAUNCH_SECS.to_string(),
                 &l.product,
                 &l.lane,
                 l.profile.as_deref().unwrap_or(""),
                 l.sandbox.as_deref().unwrap_or(""),
             ],
+        )
+        .map(|_| ())
+    }
+
+    fn gone(&mut self, k: &StepKey) -> Option<String> {
+        let secs = self.until.map_or(GONE_SECS, |u| {
+            u.saturating_duration_since(Instant::now())
+                .as_secs()
+                .min(GONE_SECS)
+        });
+        if secs == 0 {
+            return None;
+        }
+        let ws = self.ws.display().to_string();
+        let why = self
+            .lib(
+                secs,
+                "pipeline_agent_gone",
+                &[
+                    &ws,
+                    &k.product,
+                    &lane(&k.run, &k.step, k.round),
+                    k.sandbox.as_deref().unwrap_or(""),
+                ],
+            )
+            .ok()?;
+        Some(why.trim().to_string()).filter(|w| !w.is_empty())
+    }
+
+    fn shut_down(&mut self, s: &Shutdown) -> Result<(), String> {
+        let (ws, dir) = (self.ws.display().to_string(), s.dir.display().to_string());
+        self.lib(
+            READ_SECS,
+            "pipeline_detach",
+            &[
+                &s.unit,
+                &dir,
+                &ws,
+                "end",
+                &SHUTDOWN_SECS.to_string(),
+                &s.product,
+                &s.lane,
+            ],
+        )
+        .map(|_| ())
+    }
+
+    fn stop(&mut self, unit: &str, dir: &Path) -> Result<(), String> {
+        self.lib(
+            READ_SECS,
+            "pipeline_stop",
+            &[unit, &dir.display().to_string()],
         )
         .map(|_| ())
     }
@@ -215,12 +279,14 @@ impl Hands for Host {
                 max_usd,
                 git_ref,
                 env,
+                timeout_secs,
             } => {
                 args.push("dispatch".into());
                 args.push(provider.clone());
                 args.push(s.product.clone());
                 args.push(format!("{max_usd:.6}"));
                 args.push(git_ref.clone().unwrap_or_default());
+                args.push(timeout_secs.to_string());
                 args.push(s.cmd.clone());
                 args.extend(env.iter().map(|(k, v)| format!("{k}={v}")));
             }

@@ -58,8 +58,33 @@ pub struct Step {
     pub unmatched: Unmatched,
     pub budget_usd: Option<f64>,
     pub max_rounds: Option<u32>,
+    /// How long a round of it may run before it is failed, in minutes, as
+    /// the file says it (`timeout`); none there is the default
+    /// ([`Pipeline::timeout_minutes`]).
+    pub timeout_minutes: Option<u32>,
     /// What a decision card this step raises says (P3's card fields).
     pub card: Option<Card>,
+}
+
+/// A step's timeout when its file gives it none, in minutes: an hour, or
+/// the run's whole active time when that is less.
+pub const STEP_TIMEOUT_MINUTES: u32 = 60;
+
+impl Pipeline {
+    /// How long a round of step `i` may run before it is failed, in
+    /// minutes: its `timeout`, else [`STEP_TIMEOUT_MINUTES`] (the run's
+    /// `limits.active_time`, when that is less). None for an owner
+    /// decision: it waits for a person, however long.
+    pub fn timeout_minutes(&self, i: usize) -> Option<u32> {
+        let p = &self.steps[i];
+        if matches!(p.kind, Kind::Decision(Decision::Owner)) {
+            return None;
+        }
+        Some(
+            p.timeout_minutes
+                .unwrap_or_else(|| STEP_TIMEOUT_MINUTES.min(self.limits.active_minutes)),
+        )
+    }
 }
 
 impl Step {
@@ -88,8 +113,7 @@ pub enum Kind {
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Lifespan {
-    /// An agent made for the step (its agent is not yet ended when the
-    /// step ends).
+    /// An agent made for the step, and shut down when the step ends.
     OneTime,
     /// The product agent, or a recurring job's agent.
     LongLived,

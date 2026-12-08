@@ -54,6 +54,7 @@ const AGENT: &[&str] = &[
     "returns",
     "budget_usd",
     "max_rounds",
+    "timeout",
 ];
 const SCRIPT: &[&str] = &[
     "run",
@@ -62,6 +63,7 @@ const SCRIPT: &[&str] = &[
     "returns",
     "budget_usd",
     "max_rounds",
+    "timeout",
 ];
 const DECISION: &[&str] = &["decision", "rules", "mode"];
 const JOB: &[&str] = &[
@@ -254,6 +256,58 @@ fn duration(ck: &mut Ck, field: &str, v: &Value) -> Option<u32> {
             ck.bad(field, format!("\"{s}\" is not {help}"));
             None
         }
+    }
+}
+
+/// `42m`, `1h05m`, `3h`: minutes as a duration is written.
+fn minutes_said(m: u32) -> String {
+    match (m / 60, m % 60) {
+        (0, m) => format!("{m}m"),
+        (h, 0) => format!("{h}h"),
+        (h, m) => format!("{h}h{m:02}m"),
+    }
+}
+
+/// A step's `timeout`: a duration, a minute or more, and no more than the
+/// run's whole active time (`run_active`, in minutes, when that was read).
+/// Each problem names the step.
+fn timeout(
+    ck: &mut Ck,
+    field: &str,
+    step: &str,
+    v: &Value,
+    run_active: Option<u32>,
+) -> Option<u32> {
+    let help = "a duration of a minute or more, such as 30m, 2h or 1h30m";
+    let Value::String(s) = v else {
+        let unit = if v.is_number() {
+            " (a number has no unit)"
+        } else {
+            ""
+        };
+        ck.bad(
+            field,
+            format!("{step}'s timeout must be {help}, not {}{unit}", what(v)),
+        );
+        return None;
+    };
+    let Some(t) = minutes(s) else {
+        ck.bad(field, format!("{step}'s timeout, \"{s}\", is not {help}"));
+        return None;
+    };
+    match run_active {
+        Some(a) if t > a => {
+            ck.bad(
+                field,
+                format!(
+                    "{step}'s timeout, {}, is more than the whole run's active time (limits.active_time: {}): a round of {step} that long would take the run past its cap",
+                    minutes_said(t),
+                    minutes_said(a)
+                ),
+            );
+            None
+        }
+        _ => Some(t),
     }
 }
 
@@ -588,6 +642,8 @@ struct Ctx<'a> {
     ids: &'a [String],
     jobs: &'a [String],
     run_budget: Option<f64>,
+    /// The run's `limits.active_time`, in minutes.
+    run_active: Option<u32>,
 }
 
 fn condition(ck: &mut Ck, at: &str, s: &str, returns: &[Field]) -> Option<(String, bool, String)> {
@@ -757,6 +813,7 @@ fn elsewhere(kind: &str) -> Vec<(&'static str, &'static str)> {
             ("returns", "a decision step's returns are fixed by its decision (docs/pipelines.md)"),
             ("budget_usd", "a decision step spends nothing"),
             ("max_rounds", "is for agent and script steps: limit a back-edge to a decision step with the rule's limit"),
+            ("timeout", "is for agent and script steps: an owner decision waits for a person, however long, and the checkpoint's call has the default timeout"),
         ],
     }
 }
@@ -887,6 +944,10 @@ fn step(ck: &mut Ck, at: &str, label: &str, o: &Map<String, Value>, ctx: &Ctx) -
             _ => Some(b),
         }
     });
+    let timeout_minutes = o
+        .get("timeout")
+        .filter(|_| spends)
+        .and_then(|v| timeout(ck, &join(at, "timeout"), label, v, ctx.run_active));
 
     // Where it runs, and its environment: one-time agent steps and scripts.
     let lifespan = if k == "agent" {
@@ -1155,6 +1216,7 @@ fn step(ck: &mut Ck, at: &str, label: &str, o: &Map<String, Value>, ctx: &Ctx) -
             unmatched,
             budget_usd,
             max_rounds,
+            timeout_minutes,
             card: card_v,
         }),
         _ => None,
@@ -1561,6 +1623,7 @@ pub fn check(doc: &Value, stem: Option<&str>) -> Result<Pipeline, Vec<Problem>> 
         ids: &ids,
         jobs: &job_ids,
         run_budget: budget,
+        run_active: active,
     };
     let mut drafts: Vec<Draft> = Vec::new();
     for (i, s) in arr.iter().enumerate() {

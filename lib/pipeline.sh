@@ -10,8 +10,18 @@
 #       capped model token may use the profile's model)
 #   pipeline_detach <unit> <dir> <cwd> exact <cmd> [K=V...]
 #   pipeline_detach <unit> <dir> <cwd> cel <cmd>
-#   pipeline_detach <unit> <dir> <cwd> dispatch <provider> <product> <max-usd> <ref|""> <cmd> [K=V...]
+#   pipeline_detach <unit> <dir> <cwd> dispatch <provider> <product> <max-usd> <ref|""> <timeout-secs> <cmd> [K=V...]
 #       a step's command, detached from the steward's tick
+#   pipeline_detach <unit> <dir> <cwd> launch <secs> <product> <lane> <profile|""> <provider|"">
+#   pipeline_detach <unit> <dir> <cwd> end <secs> <product> <lane>
+#       a one-time step's agent started (pipeline_launch), or shut down
+#       (pipeline_end_agent), detached the same way and stopped after <secs>
+#   pipeline_stop <unit> <dir>   a step's command stopped: its timeout passed
+#   pipeline_agent_gone <ws> <product> <lane> <provider|"">
+#       why a one-time step's agent is gone, or nothing while it is not
+#   pipeline_end_agent <ws> <product> <lane>
+#       a one-time step's agent shut down: its session closed, its sandbox
+#       destroyed once its work is saved, its folder and worktrees removed
 #   pipeline_handovers    the handover mail in this workspace's mailbox
 #   pipeline_key_dir <ws>   where this workspace's step keys are kept
 #   pipeline_give_key <ws> <agent> <key-file> <name>
@@ -30,15 +40,18 @@ _CEL_PIPELINE=1
 . "${BASH_SOURCE[0]%/*}/inbox.sh"
 
 # A ONE-TIME STEP'S AGENT is a lane of the product's own agent: started by
-# the launcher every lane is started by, with its pane, mailbox and
-# session. In a sandbox the launcher keeps every host key out (the sandbox
+# the launcher every lane is started by, with its mailbox and session -
+# always a Rex session (--session-backend rex), whatever the workspace's
+# session backend, as that is the session its shutdown can prove its own and
+# close (pipeline_end_agent). In a sandbox the launcher keeps every host key
+# out (the sandbox
 # gets its own capped model token, and reaches models through its model
 # link); that token may use the step's profile's model - the step's
 # profile, else the one the product's agent starts on - named as the
 # sandbox's proxy serves it.
 pipeline_launch() { # <ws> <product> <lane> <profile|""> <provider|"">
   local ws="$1" product="$2" lane="$3" profile="$4" provider="$5" p m
-  local -a args=(agent start solo --product "$product" --lane "$lane")
+  local -a args=(agent start solo --product "$product" --lane "$lane" --session-backend rex)
   [ -z "$profile" ] || args+=(--profile "$profile")
   if [ -n "$provider" ]; then
     p="${profile:-$(role_profile_for "$ws" orchestrator "$product")}"
@@ -75,9 +88,16 @@ printf "%s\n" "$r" >"$d/.exit" && mv -f "$d/.exit" "$d/exit"'
 #   dispatch  the step's command in a fresh sandbox (`cel sandbox
 #             dispatch`, cel's own, with the steward's), there with exactly
 #             PATH, HOME, CEL_HANDOVER and the K=V given; capped at
-#             <max-usd>, the commit put in <ref> (else the checkout's HEAD)
+#             <max-usd>, stopped there after <timeout-secs>, the commit put
+#             in <ref> (else the checkout's HEAD)
+#   launch    a one-time step's agent started (pipeline_launch), so a slow
+#   end       `cel agent start` never holds the tick; and shut down when its
+#             step ends (pipeline_end_agent). Each is cel's own, stopped -
+#             with everything in its process group - after <secs>, and runs
+#             with the environment the steward's own unit has (a login
+#             shell's, as lib/steward_timer.sh starts the tick)
 pipeline_detach() {
-  local unit="$1" dir="$2" cwd="$3" mode="$4" bash_bin cmd
+  local unit="$1" dir="$2" cwd="$3" mode="$4" bash_bin cmd login=""
   shift 4
   bash_bin="$(command -v bash)" || { echo "no bash on PATH"; return 1; }
   local -a run=()
@@ -86,8 +106,8 @@ pipeline_detach() {
            run=(env -i "$@" "$bash_bin" -c "$_PIPELINE_WRAP" cel-step "$dir" "$cwd" "$cmd") ;;
     cel)   run=("$bash_bin" -c "$_PIPELINE_WRAP" cel-step "$dir" "$cwd" "$1") ;;
     dispatch)
-      local provider="$1" product="$2" max="$3" ref="$4" inner kv repo
-      cmd="$5"; shift 5
+      local provider="$1" product="$2" max="$3" ref="$4" secs="$5" inner kv repo
+      cmd="$6"; shift 6
       repo="$(ws_product_repos "$cwd" "$product" | head -1)"
       [ -n "$repo" ] || { echo "product $product has no repo to run its command on"; return 1; }
       inner='env -i PATH=/usr/local/bin:/usr/bin:/bin HOME="$HOME" CEL_HANDOVER=/cel/work/.cel-handover.json'
@@ -98,6 +118,17 @@ pipeline_detach() {
       cmd+=" --workspace $(_pipeline_q "$(ws_name "$cwd")") --max-usd $(_pipeline_q "$max")"
       cmd+=" --result .cel-handover.json --cmd $(_pipeline_q "$inner")"
       [ -z "$ref" ] || cmd+=" --ref $(_pipeline_q "$ref")"
+      [[ ! "$secs" =~ ^[1-9][0-9]*$ ]] || cmd+=" --timeout $(_pipeline_q "$secs")"
+      run=("$bash_bin" -c "$_PIPELINE_WRAP" cel-step "$dir" "$cwd" "$cmd") ;;
+    launch|end)
+      local secs="$1" f=pipeline_launch a
+      shift
+      [ "$mode" = launch ] || f=pipeline_end_agent
+      [[ "$secs" =~ ^[1-9][0-9]*$ ]] || { echo "pipeline_detach $mode: '$secs' is not a number of seconds"; return 2; }
+      cmd="CEL_ROOT=$(_pipeline_q "$CEL_ROOT") exec timeout --kill-after=10 $secs $(_pipeline_q "$bash_bin") -c"
+      cmd+=" $(_pipeline_q ". \"\$CEL_ROOT/lib/pipeline.sh\" && $f \"\$@\"") cel-$mode $(_pipeline_q "$cwd")"
+      for a in "$@"; do cmd+=" $(_pipeline_q "$a")"; done
+      login=1
       run=("$bash_bin" -c "$_PIPELINE_WRAP" cel-step "$dir" "$cwd" "$cmd") ;;
     *) echo "pipeline_detach: no mode '$mode'"; return 2 ;;
   esac
@@ -110,11 +141,210 @@ pipeline_detach() {
         [ -z "${!v:-}" ] || envs+=(--setenv="$v=${!v}")
       done
     fi
+    # shellcheck disable=SC2016 # expanded by the login shell the unit runs
+    [ -z "$login" ] || run=("$bash_bin" -lc 'export PATH="$0"; exec "$@"' "$PATH" "${run[@]}")
     systemd-run --user --quiet --collect --unit "$unit" "${envs[@]}" "${run[@]}" >/dev/null 2>&1 && return 0
     echo "systemd-run could not start $unit"; return 1
   fi
   setsid "${run[@]}" >/dev/null 2>&1 </dev/null &
   return 0
+}
+
+# Is <pid> still the wrapper of the command whose round folder is <dir>
+# (_PIPELINE_WRAP: that folder is one of its arguments)? A pid the box has
+# since given to another process is not.
+_pipeline_is_step() { # <pid> <dir>
+  [ -r "/proc/$1/cmdline" ] && tr '\0' '\n' <"/proc/$1/cmdline" 2>/dev/null | grep -qxF -- "$2"
+}
+
+# A STEP'S COMMAND, STOPPED (its timeout has passed): its user unit, with
+# everything in it; else its wrapper's process group - it leads a session of
+# its own (pipeline_detach) - asked to end, then killed. Only while the pid
+# its folder names is still that wrapper. Fails, saying so, when it is still
+# there afterwards.
+pipeline_stop() { # <unit> <dir>
+  local unit="$1" dir="$2" pid i
+  if ! cel_under_suite && have systemctl && systemctl --user show-environment >/dev/null 2>&1; then
+    systemctl --user stop "$unit" >/dev/null 2>&1 || true
+  fi
+  pid="$(cat "$dir/pid" 2>/dev/null)" || pid=""
+  [[ "$pid" =~ ^[0-9]+$ ]] && [ "$pid" -gt 1 ] || return 0
+  _pipeline_is_step "$pid" "$dir" || return 0
+  kill -TERM -- "-$pid" 2>/dev/null || kill -TERM "$pid" 2>/dev/null || true
+  for i in $(seq 1 30); do
+    _pipeline_is_step "$pid" "$dir" || return 0
+    [ "$i" != 20 ] || kill -KILL -- "-$pid" 2>/dev/null || kill -KILL "$pid" 2>/dev/null || true
+    sleep 0.1
+  done
+  echo "its process $pid did not end"; return 1
+}
+
+# IS A ONE-TIME STEP'S AGENT GONE? Prints why when it is, and nothing while
+# it runs or when that cannot be told: a roster or a listing that cannot be
+# read proves nothing either way.
+#   in a sandbox  no sandbox of it is being made, running or stopped (a
+#                 stopped one is resumed by its mail; one the owner stopped
+#                 is his to resume, and the step's timeout is what ends it)
+#   on this host  no agent of its name stands in its own folder (as `cel
+#                 mode` reads a lane: lib/run.sh run_lane_running) - and
+#                 nothing of cel's is bringing it back: no launch or restart
+#                 of it holds its record's lock, no resume is owed to it, and
+#                 no Rex server is coming back with its sessions
+pipeline_agent_gone() { # <ws> <product> <lane> <provider|"">
+  local ws="$1" product="$2" lane="$3" provider="$4" name list last roster rc=0 f
+  name="$(cel_alias_norm "$product/$lane")"
+  if [ -n "$provider" ]; then
+    list="$("$CEL_ROOT/bin/cel" sandbox list --owner "$name" --all 2>/dev/null)" || return 0
+    list="$(jq -ce --arg w "$(ws_name "$ws")" --arg a "$name" \
+      'if type == "array" then [.[] | select(.purpose == "agent" and .workspace == $w and .agent == $a)] | sort_by(.created_at)
+       else error("not a list") end' <<<"$list" 2>/dev/null)" || return 0
+    ! jq -e 'any(.[]; .state == "creating" or .state == "running" or .state == "stopped")' <<<"$list" >/dev/null 2>&1 || return 0
+    last="$(jq -r 'last | if . == null then "" else "\(.id) is \(.state)" end' <<<"$list" 2>/dev/null)"
+    printf 'it has no sandbox any more%s\n' "${last:+ (its sandbox $last)}"
+    return 0
+  fi
+  # shellcheck source=lib/run.sh
+  . "${BASH_SOURCE[0]%/*}/run.sh"
+  roster="$(cel_agent_list 2>/dev/null)" || return 0
+  run_lane_running "$ws" "$product" "$lane" "$roster" || rc=$?
+  [ "$rc" = 1 ] || return 0
+  f="$(_rex_file "$name")"
+  ! suite_lock_live_holder "$f.lock" >/dev/null 2>&1 || return 0
+  [ ! -f "$(_rex_owed_dir)/$name.json" ] || return 0
+  ! suite_lock_live_holder "$(_rex_generation_file).lock" >/dev/null 2>&1 || return 0
+  echo "no process of it runs on this host any more (its runtime ended, or the box restarted)"
+}
+
+# Its terminal: the Rex session cel opened for it, proven its own
+# (rex_agent_close: Rex shows that session holding its one terminal, running
+# its runtime or nothing), closed whole. A session that holds more - a tab
+# the owner added - keeps the rest: only the agent's own terminal closes
+# (_rex_stop_receipt). One whose runtime is gone and that Rex no longer has
+# leaves only its record, which goes. 0 once nothing of it is left running.
+_pipeline_close_session() { # <receipt>
+  local f="$1" rc prc try
+  for try in 1 2 3; do
+    [ -f "$f" ] || return 0
+    rc=0; rex_agent_close "$f" >/dev/null 2>&1 || rc=$?
+    [ "$rc" != 0 ] && [ -f "$f" ] || return 0
+    if _rex_live "$f"; then
+      ! _rex_stop_receipt "$f" >/dev/null 2>&1 || return 0
+    else
+      prc=0; _rex_container_present "$f" >/dev/null 2>&1 || prc=$?
+      [ "$prc" != 1 ] || { rm -f -- "$f"; return 0; }
+    fi
+    [ "$try" = 3 ] || sleep 2
+  done
+  return 1
+}
+
+# A WORKTREE THE AGENT LEFT IN ITS FOLDER GOES, ITS WORK KEPT IN THE REPO. A
+# branch it was on stays a branch of the repo. What is on no branch is kept
+# under refs/cel-step/<agent>/: its changed and untracked files as one commit
+# on top of its HEAD (<key>-wip), and a detached HEAD as it is (<key>-head).
+# <key> is the worktree's own: its name, then 8 hex of the sha256 of its path
+# under the agent's folder - so two worktrees of one name (a/wt, b/wt) each
+# keep their work, neither over the other's. Only once those are written is
+# the worktree removed. Kept instead, saying why, when its work cannot be
+# kept so.
+_pipeline_drop_worktree() { # <repodir> <worktree> <agent> <agent's folder>
+  local repodir="$1" wt="$2" name="$3" rel key head dirty idx tree commit=""
+  rel="$(realpath -m -- "$wt")"; rel="${rel#"$(realpath -m -- "$4")"/}"
+  key="$(printf '%s' "$rel" | sha256sum | cut -c1-8)" && [ "${#key}" = 8 ] \
+    || { echo "no key for its work could be made of its path"; return 1; }
+  key="$(basename -- "$wt" | tr -c 'A-Za-z0-9._\n-' '-')-$key"
+  [ -d "$wt" ] || { git -C "$repodir" worktree prune >/dev/null 2>&1; return 0; }
+  dirty="$(git -C "$wt" status --porcelain 2>/dev/null)" || { echo "its state cannot be read"; return 1; }
+  head="$(git -C "$wt" rev-parse -q --verify HEAD 2>/dev/null)" || head=""
+  if [ -n "$head" ] && ! git -C "$wt" symbolic-ref -q HEAD >/dev/null 2>&1; then
+    git -C "$repodir" update-ref "refs/cel-step/$name/$key-head" "$head" >/dev/null 2>&1 \
+      || { echo "its detached HEAD could not be kept as a ref"; return 1; }
+  fi
+  if [ -n "$dirty" ]; then
+    idx="$(mktemp -u)" || { echo "no temporary index for its uncommitted work"; return 1; }
+    if GIT_INDEX_FILE="$idx" git -C "$wt" read-tree "${head:---empty}" >/dev/null 2>&1 \
+      && GIT_INDEX_FILE="$idx" git -C "$wt" add -A >/dev/null 2>&1 \
+      && tree="$(GIT_INDEX_FILE="$idx" git -C "$wt" write-tree 2>/dev/null)"; then
+      commit="$(git -C "$wt" -c user.name=cel -c user.email=cel@localhost commit-tree "$tree" ${head:+-p "$head"} \
+        -m "What $name left uncommitted in its worktree $rel when its step ended" 2>/dev/null)" || commit=""
+    fi
+    rm -f -- "$idx"
+    [ -n "$commit" ] && git -C "$repodir" update-ref "refs/cel-step/$name/$key-wip" "$commit" >/dev/null 2>&1 \
+      || { echo "its uncommitted work could not be kept as a commit"; return 1; }
+  fi
+  git -C "$repodir" worktree remove --force "$wt" >/dev/null 2>&1 || { echo "git worktree remove refused"; return 1; }
+}
+
+# A ONE-TIME STEP'S AGENT, SHUT DOWN WHEN ITS STEP ENDS (docs/pipelines.md
+# "When a step ends"): nothing of it is left running, and no session, sandbox
+# or worktree of it is left behind. In this order:
+#   its sandbox   destroyed by `cel sandbox destroy`, which saves its work to
+#                 the host first and keeps, stopped, a sandbox whose work
+#                 cannot be saved (docs/sandboxes.md "Saved before it stops
+#                 or goes") - never --discard, which is the owner's. First,
+#                 while its session's record still says which checkout its
+#                 work came from
+#   its session   closed (_pipeline_close_session), and no resume owed to it
+#   its folder    .cel/solo/<product>/lane-<lane>, with every worktree of the
+#                 product's repos in it, each one's work kept in its repo
+#                 first (_pipeline_drop_worktree). EVERYTHING ELSE IN IT GOES
+#                 WITH IT, kept nowhere: a file the agent wrote beside its
+#                 worktrees is in no repo, and its task says so
+# Only ever a step's own lane (<run's 4 hex>-<step>-r<round>): the product's
+# agent and its lead outlive every run, and no name of theirs is one. Safe
+# to run again. Exits 0 when nothing is left; else 1, saying on stderr, in
+# one line, what is left and why.
+pipeline_end_agent() { # <ws> <product> <lane>
+  local ws="$1" product="$2" lane="$3" name f id why dir real repo repodir wt out
+  local -a left=()
+  [[ "$lane" =~ ^[0-9a-f]{4}-[a-z0-9]+(-[a-z0-9]+)*-r[0-9]+$ ]] \
+    || { echo "'$lane' is not a one-time step's lane, so nothing is shut down" >&2; return 2; }
+  # shellcheck source=lib/run.sh
+  . "${BASH_SOURCE[0]%/*}/run.sh"
+  name="$(cel_alias_norm "$product/$lane")"
+  [ "$name" = "$product-$lane" ] || { echo "'$lane' makes the agent name $name, not $product-$lane" >&2; return 2; }
+
+  if out="$("$CEL_ROOT/bin/cel" sandbox list --owner "$name" 2>/dev/null)" \
+    && out="$(jq -r --arg w "$(ws_name "$ws")" --arg a "$name" \
+      '.[] | select(.purpose == "agent" and .workspace == $w and .agent == $a) | .id' <<<"$out" 2>/dev/null)"; then
+    for id in $out; do
+      why="$("$CEL_ROOT/bin/cel" sandbox destroy "$id" 2>&1 >/dev/null)" \
+        || left+=("its sandbox $id is kept: $(printf '%s' "${why#cel sandbox destroy: }" | tr '\n' ' ')")
+    done
+  else
+    left+=("its sandboxes could not be listed, so one may be left")
+  fi
+
+  rex_owed_cancel "$name" >/dev/null 2>&1 || true
+  f="$(_rex_file "$name")"
+  _pipeline_close_session "$f" \
+    || left+=("its session could not be closed (close it by hand, then remove $f)")
+
+  dir="$(ws_solo_dir "$ws" "$product")/lane-$lane"
+  if [ -d "$dir" ]; then
+    real="$(realpath -- "$dir")"
+    for repo in $(ws_product_repos "$ws" "$product"); do
+      repodir="$ws/repos/$repo"
+      git -C "$repodir" rev-parse --git-dir >/dev/null 2>&1 || continue
+      while IFS= read -r wt; do
+        case "$(realpath -m -- "$wt")" in "$real"/*) ;; *) continue ;; esac
+        why="$(_pipeline_drop_worktree "$repodir" "$wt" "$name" "$real")" || left+=("its worktree $wt is kept: $why")
+      done < <(git -C "$repodir" worktree list --porcelain 2>/dev/null | sed -n 's/^worktree //p')
+      git -C "$repodir" worktree prune >/dev/null 2>&1 || true
+    done
+    if [ -n "$(find "$dir" -name .git -print -quit 2>/dev/null)" ]; then
+      left+=("its folder $dir is kept: a checkout is still in it")
+    else
+      rm -rf -- "$dir" || left+=("its folder $dir could not be removed")
+    fi
+  fi
+
+  if [ "${#left[@]}" = 0 ]; then
+    echo "$name is shut down: no session, sandbox or worktree of it is left"
+    return 0
+  fi
+  ( IFS=';'; printf '%s\n' "${left[*]}" ) | sed 's/;/; /g' >&2
+  return 1
 }
 
 # Every handover in this workspace's mailbox - mail whose condition key is
