@@ -90,6 +90,7 @@
 4	pages.test.sh
 3	pi-catalog.test.sh
 4	pi-side-by-side.test.sh
+40	pipeline-adopt.test.sh
 95	pipeline-steps.test.sh
 3	pipeline.test.sh
 8	plugins.test.sh

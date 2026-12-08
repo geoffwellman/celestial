@@ -231,8 +231,10 @@ test_pipeline_adopt_every_open_pr_becomes_a_run_at_the_step_its_state_implies() 
 ["widget-pr-2-review","verdict","review",true]
 ["owner","moved","implement",true]' || return 1
   st="$(_pa_show "$id" --json)" || return 1
-  assert_eq "$(jq -c '[.status, .at, .problems, .steps[1].rounds, .steps[2].handover.verdict, (.moves | last | [.from, .to, .rule, .if]), .cost_usd, .active_secs]' <<<"$st")" \
-    '["running","implement",[],1,"changes",["review","implement",0,"verdict=changes"],0,0]' || return 1
+  assert_eq "$(jq -c '[.status, .at, .problems, .steps[1].rounds, .steps[2].handover.verdict, (.moves | last | [.from, .to, .rule, .if])]' <<<"$st")" \
+    '["running","implement",[],1,"changes",["review","implement",0,"verdict=changes"]]' || return 1
+  # no step ran for it: it has cost nothing and been active no time
+  assert_contains "$(_pa_show "$id")" "cost USD 0.00 of its USD 5.00 budget; active 0s of its 2h" || return 1
   assert_eq "$(jq -cS '.adopted' <<<"$st")" "{\"checks\":null,\"events\":11,\"head\":\"$(_pa_head 2)\",\"pr\":\"widget#2\",\"review\":\"changes\"}" || return 1
   assert_eq "$(jq -cS '[.steps[1].handover, .steps[2].verdicts[0].by, .steps[2].verdicts[0].note]' <<<"$st")" \
     "[{\"head\":\"$(_pa_head 2)\",\"pr\":\"widget#2\",\"summary\":\"Change 2\"},\"widget-pr-2-review\",\"note on 2\"]" || return 1

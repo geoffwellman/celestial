@@ -410,7 +410,8 @@ fn every_open_pr_becomes_a_run_at_the_step_its_review_and_checks_imply() {
         assert_eq!(st.problems, Vec::<String>::new());
         assert_eq!(st.halted_why(), None);
         assert_eq!(st.start, "adopt");
-        assert_eq!(st.cost_usd(), 0.0);
+        // no step ran for it: it has cost nothing and been active no time
+        assert_eq!(format!("USD {:.2}", st.cost_usd()), "USD 0.00");
         assert_eq!(st.active_secs(), 0);
     }
 
@@ -899,6 +900,7 @@ impl Cards for Decide {
 #[derive(Default)]
 struct Hand {
     launched: Vec<Launch>,
+    shut: Vec<Shutdown>,
     spawned: Vec<Spawn>,
     mailed: Vec<(String, String)>,
     keys: HashMap<(String, String, u32), String>,
@@ -912,7 +914,8 @@ impl Hands for Hand {
     fn gone(&mut self, _k: &StepKey) -> Option<String> {
         None
     }
-    fn shut_down(&mut self, _s: &Shutdown) -> Result<(), String> {
+    fn shut_down(&mut self, s: &Shutdown) -> Result<(), String> {
+        self.shut.push(s.clone());
         Ok(())
     }
     fn stop(&mut self, _unit: &str, _dir: &Path) -> Result<(), String> {
@@ -1041,6 +1044,14 @@ fn adopt_starts_nothing_and_the_run_engine_takes_an_adopted_run_on_as_any_other(
         hands.spawned
     );
     assert!(cards.asked.is_empty());
+    // an adopted round is not one the engine ran: it shuts down no agent
+    // for the round the PR was built in, and mails nobody but a step's agent
+    assert!(hands.shut.is_empty(), "{:?}", hands.shut);
+    assert!(
+        hands.mailed.iter().all(|(to, _)| to == "widget-orch"),
+        "{:?}",
+        hands.mailed
+    );
 
     // what the engine wrote is not marked adopted, and no record has a
     // problem

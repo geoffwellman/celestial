@@ -617,9 +617,10 @@ pub struct RunState {
 }
 
 /// A sum of dollars to the micro-dollar, so 0.08 + 1.12 + 0.64 + 0.2 is 2.04
-/// and not 2.0400000000000005.
+/// and not 2.0400000000000005 - and a sum of nothing is 0, not the -0 an
+/// empty sum of floats is (a run with no cost would show `USD -0.00`).
 fn micro(usd: f64) -> f64 {
-    (usd * 1e6).round() / 1e6
+    (usd * 1e6).round() / 1e6 + 0.0
 }
 
 impl RunState {
