@@ -652,7 +652,11 @@ test_a_run_that_cannot_write_its_results_stops_and_frees_the_lock() {
   _suite_fixture
   rm -f "$T/tests/slow.test.sh"
   # the results folder sits at the top of the run's scratch folder; the test's
-  # parent is `timeout`, and timeout's parent is this file's runner
+  # parent is `timeout`, and timeout's parent is this file's runner. ONE file
+  # only: a second file's runner writes into the results folder while this
+  # test removes it, and on a loaded box the removal then failed ("Directory
+  # not empty"), the test stopped before its kill, and the run ended normally
+  # (seen in CI, 2026-12-08). Two jobs still pick the parallel loop.
   cat > "$T/tests/dies.test.sh" <<'EOF'
 test_loses_the_results_folder_and_its_runner() {
   local d="$TMPDIR"
@@ -661,7 +665,6 @@ test_loses_the_results_folder_and_its_runner() {
   kill -KILL "$(awk '{print $4}' "/proc/$PPID/stat")"; sleep 1
 }
 EOF
-  printf 'test_other_passes() { :; }\n' > "$T/tests/fine.test.sh"
   local out rc=0
   out="$(CEL_TEST_JOBS=2 timeout -k 1 30 bash "$T/tests/run.sh" 2>&1)" || rc=$?
   [ "$rc" -ne 124 ] && [ "$rc" -ne 137 ] || { printf 'the run went on looking for a result it could not write:\n%s\n' "$(printf '%s' "$out" | tail -n 5)"; rm -rf "$T"; return 1; }
