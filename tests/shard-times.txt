@@ -51,6 +51,7 @@
 40	gc-review-checkouts.test.sh
 216	gc-rex-reviewer-retirement.test.sh
 153	gc.test.sh
+40	guard-bridge.test.sh
 101	guard-forge.test.sh
 162	guard-lead.test.sh
 52	guard-messages.test.sh

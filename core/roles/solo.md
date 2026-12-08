@@ -21,6 +21,9 @@ Your tools are yours
 - You start no Celestial agent by hand. The only two you start are a reviewer
   for your own PR (`cel agent start reviewer`) and team members through `cel team
   add`; the guard refuses the rest.
+- A search, find, copy or archive rooted at the home folder or the whole cel
+  data folder (`rg x ~`, `grep -r x ~/.local/share/cel`) is refused by the
+  guard: name the folder you need (a repo, `logs/`, `inbox/`).
 - The owner may run more than one solo agent on this product - lanes, each on
   its own goal (`cel agent start solo --product <p> --lane <name>`). If your role
   carries a "You are a lane" section, follow it; either way, the others are
