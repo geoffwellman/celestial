@@ -44,6 +44,12 @@ missing explicit paths, unreadable/malformed declarations, selected symlinks
 container inspection refuse all Docker mutation. Absent default paths are
 allowed; absent executor ownership preserves the whole executor namespace.
 
+Celestial's own agent images are one such producer: `cel image` owns
+`cel-images.patterns`, rewritten whole under the lock from its records, naming
+each product's current and previous image and the tools layer each was built
+on, and any image being built and tested (docs/agent-images.md "Disk and the
+steward's sweep"). Every other `cel/` image is the sweep's to remove.
+
 **Producers must share the ownership lock**, including builds, image import,
 tag moves and keep-file replacement. The sweep never waits for the lock: if a
 producer holds it, nothing is touched and it exits 1. Holding it, the sweep

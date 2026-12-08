@@ -315,8 +315,13 @@ cel - the celestial plane
                                 (cel/<product>-<variant>) warmed from the
                                 recipe .cel/images/<product>.yaml. A layer
                                 built from the same inputs is skipped, and
-                                says why; no key, login or agy goes in
+                                says why; no key, login or agy goes in. A new
+                                image becomes current only once it passes the
+                                smoke test; the current one becomes previous
                                 (docs/agent-images.md)
+  cel image rollback <product> [--variant code|platform]
+                                swap the product's current and previous
+                                images; refused when there is no previous
   cel review sync               (a PR's reviewer, in its own checkout) move the
                                 checkout to the PR's current head: fetched
                                 from the forge, checked out detached, printed;

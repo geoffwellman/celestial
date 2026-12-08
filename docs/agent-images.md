@@ -6,6 +6,7 @@ that installs everything again. `cel image build` builds that image for one
 product, in host Docker, from a recipe the product's agent owns.
 
     cel image build <product> [--variant code|platform] [--workspace <ws>]
+    cel image rollback <product> [--variant code|platform] [--workspace <ws>]
 
 ## Layers and tags
 
@@ -36,8 +37,8 @@ A layer whose image already exists is skipped, and the build says so and why:
 A lockfile change on the default branch is a new `<lock8>`: the tools layer is
 skipped and only the dependencies layer builds. Inputs are read from the
 clone's `origin` default branch as it was last fetched; the build never
-fetches. Nothing is pushed anywhere: promotion, the smoke test and pushing to
-a sandbox provider come later.
+fetches. Nothing is pushed anywhere: pushing an image to a sandbox provider
+comes later.
 
 Both variants share one tools layer per variant. **code** is the light one
 (implement, review, triage); **platform** adds a browser for QA.
@@ -69,6 +70,13 @@ warm:
   - npm: tools/dash/app
 ```
 
+An optional `test:` names the product's quick test, one command line the
+smoke test runs (below):
+
+```yaml
+test: cargo test --offline -p cel-format
+```
+
 | Field | Meaning |
 | --- | --- |
 | `repo` | The repo whose lockfiles warm the image. Optional when the product has one repo |
@@ -76,9 +84,10 @@ warm:
 | `packages` | Extra Debian packages, in both variants. Optional |
 | `inputs` | The files read from the default branch into the build: lockfiles and the manifests they need. A `*` may stand for any part of a path; a pattern that matches nothing is an error |
 | `warm` | The stores to warm, in order, each one kind and its directory: `cargo` (`cargo fetch --locked`; every member's manifest must be an input, and a `rust-toolchain` file there names the toolchain), `bun` (`bun install --frozen-lockfile`), `npm` (`npm ci`), or `pip` with its requirements file (`pip download`). No package's install scripts run |
+| `test` | The product's quick test: one command line, run only by the smoke test, in a checkout of the default branch, with no network. Optional |
 
-A recipe can't run commands of its own, and anything else is refused before
-anything builds, each problem named with its field:
+A recipe can't run commands of its own beyond its quick test, and anything
+else is refused before anything builds, each problem named with its field:
 
 - an environment, build arguments or secrets (`env:`, `args:`, `secrets:` and
   the like), or a value shaped like a credential: keys stay on the host, and a
@@ -97,9 +106,75 @@ agy on the `PATH` and for the places keys and agent logins live in any home
 `.config/gh`, `.git-credentials`, `.netrc`, `.ssh` and the rest). An image
 with any of them is removed and the build fails.
 
-## Disk
+## The smoke test and promotion
 
-Each image is several GB; the platform variant more, for its browser. These
-images are not yet in the host's Docker retention contract
-([docker-retention.md](docker-retention.md)), so the steward's Docker sweep
-can remove them, and the next build makes them again.
+A new dependencies image becomes the product's **current** image only after
+it passes the smoke test; the image that was current becomes **previous**,
+and the one that was previous is no longer kept. The checks, in order, each
+in a container of its own of the new image (by its digest) with no network,
+as its own user; the first that fails ends the test:
+
+| Check | What it runs |
+| --- | --- |
+| `start` | a container of it starts and runs a shell |
+| `no key, login or agy` | the inspection above, again |
+| `checkout` | the commit of the default branch the build read, fetched from a git bundle |
+| `install` | each `warm:` store installed in the checkout from the warm store, offline (`cargo fetch --locked --offline`, `bun install --frozen-lockfile`, `npm ci --offline`, `pip install --no-index` from the warmed wheels) |
+| `quick test` | the recipe's `test:`, after the install; passed as "none" when the recipe names none |
+| `claude --version`, `pi --version`, `omp --version` | every agent CLI the image ships, each with a throwaway home. Never agy: it is left out of the list by rule, even if the list names it |
+| `playwright launch` | the **platform** variant only: Chromium launched by Playwright |
+
+    smoke: start - ok
+    ...
+    cel image: cel/celestial-code:9b1c0e2a-77d0f3a1 (3c4d5e6f7a8b) passed the smoke test (8 checks) - it is current now; previous: cel/celestial-code:9b1c0e2a-1a2b3c4d (0f1e2d3c4b5a)
+
+A failure promotes nothing: current and previous stay exactly as they were,
+and one line says which check failed and its last line of output:
+
+    cel image: cel/celestial-code:9b1c0e2a-5e6f7a8b failed the smoke test at install: error: no matching package named `serde` found - current stays cel/celestial-code:9b1c0e2a-77d0f3a1 (3c4d5e6f7a8b), previous cel/celestial-code:9b1c0e2a-1a2b3c4d (0f1e2d3c4b5a)
+
+The image that failed stays built but is not kept: the steward's sweep
+removes it, or the next build, finding it built, runs the smoke test on it
+again. A build whose image is already current says so and does nothing; one
+whose image is the previous one (after a rollback) does not make it current
+again - `cel image rollback` does.
+
+The smoke test runs inside the build slot with the build. The suite runs it
+with a stand-in Docker only: whether `install` really finds the warm store,
+whether the CLIs answer and Chromium launches is shown by a real build alone.
+
+## The record
+
+One record per product and variant, `~/.local/share/cel/images/<product>/<variant>.json`:
+
+| Field | What it holds |
+| --- | --- |
+| `current` | The image one-time steps start from: `tag` (the dependencies tag it was built as), `kept` (`cel/<product>-<variant>:kept-<12 hex of its id>`, the tag that keeps it even when a later build reuses its dependencies tag), `digest` (its image id), `tools`, `repo`, `commit` (the repo SHA its inputs were read at, from the image's own label), `recipe_sha256`, `setup_sha256` (the setup scripts every image is built with: `docker/image-tools`' files, by name and content), `built_at`, `promoted_at` and `smoke` (each check, whether it passed and its first line) |
+| `previous` | The current before it, the same fields, or null |
+| `candidate` | An image being built and smoke-tested now (`tag`, `tools`, `since`), or null |
+
+It is changed only under the Docker image lock (below), written whole and
+renamed into place. A promotion is that one rename, so a crash leaves the
+old record or the new one, never no current.
+
+## Rollback
+
+`cel image rollback <product> [--variant code|platform]` swaps current and
+previous; a second rollback swaps them back. With no previous it is refused
+in one line, and so is a previous image no longer in Docker; either way
+nothing changes.
+
+    cel image: cel/celestial-code rolled back - current is cel/celestial-code:9b1c0e2a-1a2b3c4d (0f1e2d3c4b5a) (built from celestial 1f2e3d4c5b6a), previous is cel/celestial-code:9b1c0e2a-77d0f3a1 (3c4d5e6f7a8b)
+
+## Disk and the steward's sweep
+
+Each image is several GB; the platform variant more, for its browser. Only
+current and previous are kept, per product and variant: both, by their kept
+tags, and the tools layers they were built on, are listed in this producer's
+file of the host's Docker retention contract
+([docker-retention.md](docker-retention.md)),
+`~/.config/cel/docker-keep-patterns.d/cel-images.patterns`, which `cel image`
+rewrites whole from every record under the shared Docker image lock. An image
+being built and tested is listed by its dependencies tag while it is. The
+steward's Docker sweep removes everything else of `cel/`. It is the only
+sweep that removes images: Celestial deletes no Daytona snapshot.

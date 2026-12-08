@@ -18,11 +18,21 @@
 # current tools layer) is skipped, and says why; a changed lockfile is a new
 # <lock8>, so only the dependencies layer builds. Nothing is pushed anywhere.
 #
+# CURRENT AND PREVIOUS: a new dependencies image becomes the product's
+# current one only after it passes the smoke test (_image_smoke), and the
+# promotion is one rename of its record (_image_record): the old current
+# becomes previous, the old previous is no longer kept. `cel image rollback`
+# swaps the two. Both are listed in this producer's file of the Docker
+# retention contract (_image_keep_write, docs/docker-retention.md), so the
+# steward's sweep never removes them; an image being built and tested is
+# listed too while it is.
+#
 # NO KEY, LOGIN OR AGY IN ANY IMAGE (owner rules): a recipe that asks for an
 # environment, build arguments, secrets, a login, a key file or agy is
 # refused before anything builds, and every built image is inspected - its
 # environment, and a run of it with no network looking for agy and for the
-# places keys and agent logins live - and removed if any is there.
+# places keys and agent logins live - and removed if any is there. The smoke
+# test runs that inspection again, and never runs agy.
 [ -n "${_CEL_IMAGE:-}" ] && return 0
 _CEL_IMAGE=1
 # shellcheck source=lib/common.sh
@@ -35,6 +45,8 @@ _CEL_IMAGE=1
 . "${BASH_SOURCE[0]%/*}/install.sh"    # SANDBOX_BASE_IMAGE, _sandbox_docker
 # shellcheck source=lib/offload.sh
 . "${BASH_SOURCE[0]%/*}/offload.sh"    # _offload_secret; boxguard's cmd_build_slot
+# shellcheck source=lib/box.sh
+. "${BASH_SOURCE[0]%/*}/box.sh"        # the Docker image lock and keep folder
 
 IMAGE_VARIANTS="code platform"
 IMAGE_WARM_KINDS="cargo bun npm pip"
@@ -44,7 +56,11 @@ _image_usage() {
 cel image build <product> [--variant code|platform] [--workspace <ws>]
     build the product's tools and dependencies layers in host Docker, in the
     box's build slot, from <ws>/.cel/images/<product>.yaml (variant: code)
-    - a layer already built from the same inputs is skipped, and says why
+    - a layer already built from the same inputs is skipped, and says why;
+    a new image becomes current only once it passes the smoke test, and the
+    current one becomes previous
+cel image rollback <product> [--variant code|platform] [--workspace <ws>]
+    swap the product's current and previous images (variant: code)
 (docs/agent-images.md)
 EOF
 }
@@ -54,6 +70,7 @@ cmd_image() {
   [ $# -eq 0 ] || shift
   case "$verb" in
     build) _image_build "$@" ;;
+    rollback) _image_rollback "$@" ;;
     help|-h|--help) _image_usage ;;
     *) c_err "cel image: unknown verb '$verb' (cel image help)" >&2; return 2 ;;
   esac
@@ -100,16 +117,16 @@ _image_key_place() { # <path>
 _image_recipe_problems() { # <json-file> <repos newline-separated>
   local j="$1" repos="$2" k s why kind path i n
   if [ "$(jq -r 'type' "$j")" != object ]; then
-    printf 'recipe: a recipe is a map (repo, variants, packages, inputs, warm)\n'; return 0
+    printf 'recipe: a recipe is a map (repo, variants, packages, inputs, warm, test)\n'; return 0
   fi
   while IFS= read -r k; do
     case "$k" in
-      repo|variants|packages|inputs|warm) ;;
+      repo|variants|packages|inputs|warm|test) ;;
       env|environment|secret|secrets|args|arg|build_args|build-args|buildargs|credentials|tokens|token|keys)
         printf '%s: keys stay on the host - a recipe has no environment, build arguments or secrets (a sandbox gets its own capped token when it starts)\n' "$k" ;;
       login|logins|auth|accounts)
         printf '%s: no agent login goes in an image - a sandbox gets its own capped token when it starts\n' "$k" ;;
-      *) printf '%s: not a recipe field (repo, variants, packages, inputs, warm)\n' "$k" ;;
+      *) printf '%s: not a recipe field (repo, variants, packages, inputs, warm, test)\n' "$k" ;;
     esac
   done < <(jq -r 'keys_unsorted[]' "$j")
   # Anything anywhere: agy, a login, a credential.
@@ -172,6 +189,9 @@ _image_recipe_problems() { # <json-file> <repos newline-separated>
       case " $IMAGE_WARM_KINDS " in *" $kind "*) ;; *) printf 'warm[%s]: %s is not a kind this builds (cargo, bun, npm, pip)\n' "$i" "$kind"; continue ;; esac
       [[ "$path" =~ ^[A-Za-z0-9._/+-]+$ && "$path" != /* && "/$path/" != */../* ]] || printf 'warm[%s]: %s is not a path inside the repo\n' "$i" "$path"
     done
+  fi
+  if jq -e 'has("test")' "$j" >/dev/null && ! jq -e '.test | type == "string" and test("\\S")' "$j" >/dev/null; then
+    printf 'test: one command line, the quick test the smoke test runs in a checkout of the default branch\n'
   fi
 }
 
@@ -276,13 +296,255 @@ _image_check_built() { # <docker> <tag>
 
 _image_human_size() { numfmt --to=iec --suffix=B "${1:-0}" 2>/dev/null || printf '%sB' "${1:-0}"; }
 
-# The two layers, in the build slot (IMG_* set by _image_build).
+# ── the record: current and previous ─────────────────────────────────────────
+# ONE RECORD PER PRODUCT AND VARIANT, <data>/cel/images/<product>/<variant>.json:
+#   current    the image one-time steps start from, its facts recorded once
+#              here when it was promoted (_image_facts): tag (the
+#              dependencies tag it was built as), kept (the tag that keeps
+#              it, named by its digest, so a rebuild under the same
+#              dependencies tag never takes it away), digest (its image id),
+#              tools, repo, commit (the repo SHA its inputs were read at),
+#              recipe_sha256, setup_sha256 (docker/image-tools: the setup
+#              scripts every image is built with), built_at, promoted_at and
+#              smoke (each check, in order)
+#   previous   the current before it, the same fields, or null
+#   candidate  an image being built and smoke-tested now (tag, tools,
+#              since), kept from the sweep while it is, or null
+# Read and written only under the Docker image lock (_image_locked), whole,
+# renamed into place: a crash leaves the old record or the new one, so there
+# is never no current once there was one.
+_image_record() { printf '%s/cel/images/%s/%s.json' "${XDG_DATA_HOME:-$HOME/.local/share}" "$1" "$2"; } # <product> <variant>
+_image_now() { date -u +%Y-%m-%dT%H:%M:%SZ; }
+
+# Runs <fn> holding the lock every producer of Docker images shares with the
+# steward's sweep (docs/docker-retention.md), in a subshell. Waits for it: the
+# sweep holds it only while it removes.
+_image_locked() { # <fn> [args...]
+  local lock; lock="$(_box_docker_lock_file)"
+  mkdir -p -- "${lock%/*}" && [ ! -L "$lock" ] \
+    || { printf 'cel image: cannot use the Docker image lock %s\n' "$lock" >&2; return 1; }
+  ( exec 9>>"$lock" || exit 1
+    flock -x -w 600 9 || { printf 'cel image: the Docker image lock %s stayed held for 10 minutes\n' "$lock" >&2; exit 1; }
+    "$@" )
+}
+
+_image_record_read() { # <product> <variant> -> its JSON (an empty record when there is none); fails on one it cannot read
+  local f; f="$(_image_record "$1" "$2")"
+  if [ ! -e "$f" ]; then
+    jq -nc --arg p "$1" --arg v "$2" '{product: $p, variant: $v, current: null, previous: null, candidate: null}'
+    return 0
+  fi
+  jq -ce --arg p "$1" --arg v "$2" 'select(type == "object" and .product == $p and .variant == $v
+    and all(.current, .previous; . == null or (type == "object" and all(.tag, .kept, .digest; type == "string"))))' "$f" 2>/dev/null \
+    || { printf 'cel image: the image record %s cannot be read - nothing changed\n' "$f" >&2; return 1; }
+}
+
+# The record written whole and renamed into place, then the keep file from
+# every record: the new set is kept before anything the old one kept is
+# let go, so a crash between the two keeps more, never less.
+_image_record_put() { # <product> <variant> <json>
+  local f tmp; f="$(_image_record "$1" "$2")"
+  mkdir -p -- "${f%/*}" && tmp="$(mktemp "${f%/*}/.record.XXXXXX")" || return 1
+  if ! jq . <<<"$3" >"$tmp" || ! mv -fT -- "$tmp" "$f"; then rm -f -- "$tmp"; return 1; fi
+  _image_keep_write
+}
+
+# THIS PRODUCER'S FILE OF THE DOCKER RETENTION CONTRACT,
+# <keep_dir>/cel-images.patterns, written whole from every record under the
+# lock: each current and previous image (by its kept tag) and the tools
+# layer it was built on, and each candidate (by its dependencies tag) with
+# its tools layer. Everything else of cel/ is the steward's sweep's to remove.
+_image_keep_write() {
+  local dir f tmp list
+  dir="$(_box_docker_keep_dir)"
+  list="$(set -o pipefail
+    for f in "${XDG_DATA_HOME:-$HOME/.local/share}"/cel/images/*/*.json; do
+      [ -e "$f" ] || continue
+      jq -r '(.current, .previous | select(. != null) | .kept, .tools), (.candidate | select(. != null) | .tag, .tools)
+        | select(type == "string" and . != "")' "$f" || exit 1
+    done | LC_ALL=C sort -u)" || { printf 'cel image: an image record cannot be read - the keep file was not rewritten\n' >&2; return 1; }
+  mkdir -p -- "$dir" && tmp="$(mktemp "$dir/.cel-images.XXXXXX")" || return 1
+  if ! { printf '# cel image (docs/agent-images.md): every product'"'"'s current and previous image, and any being built\n'
+         [ -z "$list" ] || printf '%s\n' "$list"; } >"$tmp" \
+     || ! mv -fT -- "$tmp" "$dir/cel-images.patterns"; then
+    rm -f -- "$tmp"; return 1
+  fi
+}
+
+# An image about to be built and tested is kept from the sweep (its tags are
+# known before it exists); it is let go when it fails, or becomes current.
+_image_admit() { # <product> <variant> <tag> <tools>   (under the lock)
+  local j
+  j="$(_image_record_read "$1" "$2")" || return 1
+  _image_record_put "$1" "$2" "$(jq -c --arg t "$3" --arg tools "$4" --arg now "$(_image_now)" \
+    '.candidate = {tag: $t, tools: $tools, since: $now}' <<<"$j")"
+}
+_image_unadmit() { # <product> <variant>   (under the lock)
+  local j
+  j="$(_image_record_read "$1" "$2")" || return 1
+  _image_record_put "$1" "$2" "$(jq -c '.candidate = null' <<<"$j")"
+}
+
+# THE PROMOTION, one rename: the old current is previous, <facts> current,
+# the old previous no longer kept. The kept tag goes on the image first.
+_image_promote() { # <product> <variant> <facts JSON>   (under the lock)
+  local j
+  j="$(_image_record_read "$1" "$2")" || return 1
+  "$IMG_D" tag "$(jq -r .digest <<<"$3")" "$(jq -r .kept <<<"$3")" >/dev/null \
+    || { printf 'cel image: cannot tag %s - nothing changed\n' "$(jq -r .kept <<<"$3")" >&2; return 1; }
+  _image_record_put "$1" "$2" "$(jq -c --argjson c "$3" '.previous = .current | .current = $c | .candidate = null' <<<"$j")"
+}
+
+# The facts of image <digest> as the record keeps them: from its own labels,
+# so an image built at an earlier commit says that commit.
+_image_facts() { # <digest> <smoke JSON> -> JSON
+  local j
+  j="$(_image_inspect "$IMG_D" "$1")" || return 1
+  jq -c --arg tag "$IMG_DEPS" --arg setup "$IMG_SETUP_SHA" --arg now "$(_image_now)" --argjson smoke "$2" \
+    --arg kept "cel/$IMG_PRODUCT-$IMG_VARIANT:kept-$(cut -c8-19 <<<"$1")" '
+    (.Config.Labels // {}) as $l
+    | {tag: $tag, kept: $kept, digest: .Id, tools: ($l["cel.image.tools"] // ""),
+       repo: ($l["cel.image.repo"] // ""), commit: ($l["cel.image.commit"] // ""),
+       recipe_sha256: ($l["cel.image.recipe"] // ""), setup_sha256: ($l["cel.image.setup"] // $setup),
+       built_at: (.Created // null), promoted_at: $now, smoke: $smoke}' <<<"$j"
+}
+
+_image_short() { # <record entry JSON or null> -> "<tag> (<digest12>)" or "none"
+  jq -r 'if . == null then "none" else "\(.tag) (\(.digest | ltrimstr("sha256:") | .[0:12]))" end' <<<"$1"
+}
+
+# ── the smoke test ───────────────────────────────────────────────────────────
+# THE ONE DEFINITION OF THE CHECKS A NEW IMAGE PASSES BEFORE IT IS CURRENT,
+# in order. Each but the key check runs in a container of its own of the new
+# image (by its digest), with no network, as the image's own user, and the
+# first that fails ends the test: what a one-time step needs must already be
+# in the image.
+#   start                  a container of it starts and runs a shell
+#   no key, login or agy   the build's own inspection, again (_image_dirty)
+#   checkout               the default branch's commit, from a git bundle
+#   install                each warm: store installed offline in the checkout
+#   quick test             the recipe's test, after the install
+#   <cli> --version        every agent CLI the image ships (IMAGE_AGENT_CLIS);
+#                          agy never, by rule (_image_smoke_clis)
+#   playwright launch      platform only: Chromium launched by Playwright
+# The agent CLIs the layers install: claude and pi (docker/sandbox-base), omp
+# (docker/image-tools).
+IMAGE_AGENT_CLIS="claude pi omp"
+_image_smoke_clis() {
+  local c
+  for c in $IMAGE_AGENT_CLIS; do
+    [[ "${c,,}" =~ (^|[^a-z0-9])(agy|antigravity)([^a-z0-9]|$) ]] || printf '%s\n' "$c"
+  done
+}
+_image_smoke_checks() { # <variant>
+  printf '%s\n' start "no key, login or agy" checkout install "quick test"
+  _image_smoke_clis | sed 's/$/ --version/'
+  [ "$1" != platform ] || printf 'playwright launch\n'
+}
+
+# What each check runs in its container (sh), with the smoke folder at
+# /tmp/cel-smoke and CEL_REF, CEL_COMMIT, CEL_WARM and CEL_TEST set.
+# shellcheck disable=SC2016 # expanded in the container
+_IMAGE_SMOKE_CHECKOUT='git init -q /tmp/cel-work && git -C /tmp/cel-work fetch -q /tmp/cel-smoke/repo.bundle "$CEL_REF" && git -C /tmp/cel-work checkout -q --detach "$CEL_COMMIT" && cd /tmp/cel-work'
+# shellcheck disable=SC2016
+_IMAGE_SMOKE_INSTALL='for w in $CEL_WARM; do k="${w%%:*}" p="${w#*:}"; echo "install: $k $p"
+  case "$k" in
+    cargo) (cd "$p" && cargo fetch --locked --offline) ;;
+    bun) (cd "$p" && bun install --frozen-lockfile --ignore-scripts) ;;
+    npm) (cd "$p" && npm ci --offline --ignore-scripts --no-audit --no-fund) ;;
+    pip) pip install --user --quiet --no-index --find-links "$HOME/.cache/cel-wheels" -r "$p" ;;
+  esac || exit 1
+done'
+_image_smoke_script() { # <check>
+  case "$1" in
+    start) printf 'exit 0' ;;
+    checkout) printf '%s' "$_IMAGE_SMOKE_CHECKOUT" ;;
+    install) printf '%s && %s' "$_IMAGE_SMOKE_CHECKOUT" "$_IMAGE_SMOKE_INSTALL" ;;
+    "quick test") printf '%s && { %s\n} && sh -c "$CEL_TEST"' "$_IMAGE_SMOKE_CHECKOUT" "$_IMAGE_SMOKE_INSTALL" ;;
+    "playwright launch")
+      # shellcheck disable=SC2016
+      printf '%s' 'NODE_PATH="$(npm root -g)" node -e '"'"'require("playwright").chromium.launch().then((b) => b.close())'"'" ;;
+    *" --version") printf 'h="$(mktemp -d)" && HOME="$h" %s --version' "${1% --version}" ;;
+  esac
+}
+
+# Runs every check against image <digest>, saying each. Sets IMAGE_SMOKE (a
+# JSON list: check, ok, and its first line of output or why) and, when one
+# failed, IMAGE_SMOKE_FAILED ("<check>: <its last line>").
+_image_smoke() { # <digest>
+  local digest="$1" dir check out rc line ref
+  IMAGE_SMOKE='[]' IMAGE_SMOKE_FAILED=""
+  dir="$(mktemp -d)" && chmod 755 "$dir" || return 1
+  ref="$(git -C "$IMG_REPO_DIR" rev-parse --symbolic-full-name "$IMG_REF")" \
+    && git -C "$IMG_REPO_DIR" bundle create -q "$dir/repo.bundle" "$ref" 2>/dev/null && chmod 644 "$dir/repo.bundle" \
+    || { rm -rf "$dir"; IMAGE_SMOKE_FAILED="checkout: no git bundle of $IMG_REPO's $IMG_REF could be made"; return 1; }
+  while IFS= read -r check; do
+    rc=0
+    case "$check" in
+      "no key, login or agy") out="$(_image_dirty "$IMG_D" "$digest" 2>/dev/null)" || { rc=1; out="it cannot be inspected"; }
+                              [ -z "$out" ] || rc=1 ;;
+      "quick test") if [ -z "$IMG_TEST" ]; then
+                      IMAGE_SMOKE="$(jq -c '. + [{check: "quick test", ok: true, out: "none: the recipe names no test"}]' <<<"$IMAGE_SMOKE")"
+                      printf 'smoke: quick test - none: the recipe names no test\n'
+                      continue
+                    fi ;&
+      *) out="$("$IMG_D" run --rm --network none --label "cel.image.smoke=$check" \
+               --mount "type=bind,source=$dir,target=/tmp/cel-smoke,readonly" \
+               -e "CEL_REF=$ref" -e "CEL_COMMIT=$IMG_COMMIT" -e "CEL_WARM=$IMG_WARM" -e "CEL_TEST=$IMG_TEST" \
+               --entrypoint /bin/sh "$digest" -c "$(_image_smoke_script "$check")" 2>&1)" || rc=$? ;;
+    esac
+    if [ "$rc" -ne 0 ]; then
+      line="$(grep -v '^[[:space:]]*$' <<<"$out" | tail -n 1 | cut -c1-200)"
+      IMAGE_SMOKE_FAILED="$check: ${line:-exit $rc}"
+      IMAGE_SMOKE="$(jq -c --arg c "$check" --arg o "${line:-exit $rc}" '. + [{check: $c, ok: false, out: $o}]' <<<"$IMAGE_SMOKE")"
+      printf 'smoke: %s - FAILED\n' "$check"
+      rm -rf "$dir"
+      return 1
+    fi
+    line="$(grep -v '^[[:space:]]*$' <<<"$out" | head -n 1 | cut -c1-200)"
+    IMAGE_SMOKE="$(jq -c --arg c "$check" --arg o "$line" '. + [{check: $c, ok: true} + (if $o == "" then {} else {out: $o} end)]' <<<"$IMAGE_SMOKE")"
+    printf 'smoke: %s - ok\n' "$check"
+  done < <(_image_smoke_checks "$IMG_VARIANT")
+  rm -rf "$dir"
+}
+
+# The layers, then the smoke test and the promotion, in the build slot (IMG_*
+# set by _image_build). The new image is kept from the sweep while it is
+# built and tested; a failure leaves current and previous exactly as they
+# were, and says which check failed in one line.
 _image_build_layers() {
-  local log ctx rc=0
+  local log ctx rc=0 digest facts j
+  _image_locked _image_admit "$IMG_PRODUCT" "$IMG_VARIANT" "$IMG_DEPS" "$IMG_TOOLS" || return 1
   log="$(mktemp)"; ctx="$(mktemp -d)"
   _image_layers "$log" "$ctx" || rc=$?
   rm -rf "$log" "$ctx"
-  return "$rc"
+  if [ "$rc" -eq 0 ]; then
+    digest="$(_image_inspect "$IMG_D" "$IMG_DEPS" | jq -r '.Id // empty')"
+    [ -n "$digest" ] || { c_err "cannot read the id of $IMG_DEPS" >&2; rc=1; }
+    # Only its tools layer was missing: the image itself is current already.
+    if [ "$rc" -eq 0 ] && j="$(_image_record_read "$IMG_PRODUCT" "$IMG_VARIANT")" \
+      && [ "$(jq -r '.current.digest // empty' <<<"$j")" = "$digest" ]; then
+      _image_locked _image_unadmit "$IMG_PRODUCT" "$IMG_VARIANT"
+      return
+    fi
+  fi
+  if [ "$rc" -eq 0 ] && ! _image_smoke "$digest"; then
+    j="$(_image_record_read "$IMG_PRODUCT" "$IMG_VARIANT")" || j='{}'
+    printf 'cel image: %s failed the smoke test at %s - current stays %s, previous %s\n' "$IMG_DEPS" \
+      "$IMAGE_SMOKE_FAILED" "$(_image_short "$(jq -c '.current // null' <<<"$j")")" \
+      "$(_image_short "$(jq -c '.previous // null' <<<"$j")")" >&2
+    rc=1
+  fi
+  if [ "$rc" -ne 0 ]; then
+    _image_locked _image_unadmit "$IMG_PRODUCT" "$IMG_VARIANT" || true
+    return "$rc"
+  fi
+  facts="$(_image_facts "$digest" "$IMAGE_SMOKE")" || { _image_locked _image_unadmit "$IMG_PRODUCT" "$IMG_VARIANT"; return 1; }
+  _image_locked _image_promote "$IMG_PRODUCT" "$IMG_VARIANT" "$facts" || return 1
+  j="$(_image_record_read "$IMG_PRODUCT" "$IMG_VARIANT")" || return 1
+  printf 'cel image: %s passed the smoke test (%s checks) - it is current now; previous: %s\n' \
+    "$(_image_short "$(jq -c .current <<<"$j")")" "$(jq 'length' <<<"$IMAGE_SMOKE")" \
+    "$(_image_short "$(jq -c .previous <<<"$j")")"
 }
 _image_layers() { # <log> <context dir>
   local log="$1" ctx="$2" t0 j f
@@ -316,32 +578,69 @@ _image_layers() { # <log> <context dir>
   _image_docker_build "$IMG_D" "$IMG_DEPS" "$log" \
     --label "cel.image=dependencies" --label "cel.image.product=$IMG_PRODUCT" --label "cel.image.variant=$IMG_VARIANT" \
     --label "cel.image.tools=$IMG_TOOLS" --label "cel.image.recipe=$IMG_RECIPE_SHA" --label "cel.image.lock=$IMG_LOCK_SHA" \
-    --label "cel.image.repo=$IMG_REPO" --label "cel.image.commit=$IMG_COMMIT" \
+    --label "cel.image.repo=$IMG_REPO" --label "cel.image.commit=$IMG_COMMIT" --label "cel.image.setup=$IMG_SETUP_SHA" \
     -f "$ctx/Dockerfile" "$ctx" || return 1
   _image_check_built "$IMG_D" "$IMG_DEPS" || return 1
   j="$(_image_inspect "$IMG_D" "$IMG_DEPS")" || return 1
   printf 'dependencies layer %s: built in %ss (%s)\n' "$IMG_DEPS" "$((SECONDS - t0))" "$(_image_human_size "$(jq -r '.Size' <<<"$j")")"
 }
 
-_image_build() {
-  local wsname="" product="" variant=code ws j repos problems s omp gh n k v j2 have
+# The product and variant a verb names, checked as `build` checks them; sets
+# IMG_WS, IMG_PRODUCT and IMG_VARIANT.
+_image_target() { # <verb> <args...>
+  local verb="$1" wsname="" product="" variant=code
+  shift
   while [ $# -gt 0 ]; do
     case "$1" in
       --variant|--workspace)
         [ $# -ge 2 ] || _image_fail "$1 needs a value"
         [ "$1" = --variant ] && variant="$2" || wsname="$2"
         shift 2 ;;
-      -h|--help) _image_usage; return 0 ;;
+      -h|--help) _image_usage; exit 0 ;;
       -*) _image_fail "unknown option '$1' (cel image help)" ;;
       *) [ -z "$product" ] || _image_fail "one product at a time (cel image help)"; product="$1"; shift ;;
     esac
   done
-  [ -n "$product" ] || _image_fail "usage: cel image build <product> [--variant code|platform]"
+  [ -n "$product" ] || _image_fail "usage: cel image $verb <product> [--variant code|platform]"
   case " $IMAGE_VARIANTS " in *" $variant "*) ;; *) _image_fail "--variant is code or platform (got: $variant)" ;; esac
-  ws="$(_image_wsdir "$wsname")" || exit 1
-  grep -qxF -- "$product" < <(ws_product_names "$ws") \
-    || _image_fail "'$product' is not a product of workspace '$(ws_name "$ws")'"
+  IMG_WS="$(_image_wsdir "$wsname")" || exit 1
+  grep -qxF -- "$product" < <(ws_product_names "$IMG_WS") \
+    || _image_fail "'$product' is not a product of workspace '$(ws_name "$IMG_WS")'"
   [[ "$product" =~ ^[a-z0-9][a-z0-9._-]*$ ]] || _image_fail "'$product' cannot name a Docker image (lowercase letters, digits, . _ -)"
+  IMG_PRODUCT="$product" IMG_VARIANT="$variant"
+}
+
+# ── rollback ─────────────────────────────────────────────────────────────────
+# Current and previous swap, under the lock: the previous image must still be
+# in Docker (it is kept from the sweep, so only a hand can have removed it),
+# its kept tag put back on it if that went. A second rollback swaps back.
+_image_rollback() {
+  _image_target rollback "$@"
+  IMG_D="$(_sandbox_docker)" || _image_fail "no usable Docker here"
+  _image_locked _image_swap "$IMG_PRODUCT" "$IMG_VARIANT" || exit 1
+}
+_image_swap() { # <product> <variant>   (under the lock)
+  local j prev name="cel/$1-$2"
+  j="$(_image_record_read "$1" "$2")" || return 1
+  prev="$(jq -c .previous <<<"$j")"
+  if [ "$prev" = null ]; then
+    printf 'cel image: %s has no previous image to roll back to - current is %s\n' "$name" "$(_image_short "$(jq -c .current <<<"$j")")" >&2
+    return 1
+  fi
+  _image_inspect "$IMG_D" "$(jq -r .digest <<<"$prev")" >/dev/null \
+    || { printf 'cel image: %s'"'"'s previous image %s is no longer in Docker - nothing changed\n' "$name" "$(_image_short "$prev")" >&2; return 1; }
+  "$IMG_D" tag "$(jq -r .digest <<<"$prev")" "$(jq -r .kept <<<"$prev")" >/dev/null \
+    || { printf 'cel image: cannot tag %s - nothing changed\n' "$(jq -r .kept <<<"$prev")" >&2; return 1; }
+  _image_record_put "$1" "$2" "$(jq -c '.current as $c | .current = .previous | .previous = $c' <<<"$j")" || return 1
+  printf 'cel image: %s rolled back - current is %s (built from %s), previous is %s\n' "$name" "$(_image_short "$prev")" \
+    "$(jq -r '"\(.repo) \(.commit | .[0:12])"' <<<"$prev")" "$(_image_short "$(jq -c .current <<<"$j")")"
+}
+
+# ── build ────────────────────────────────────────────────────────────────────
+_image_build() {
+  local ws j repos problems s omp gh n k v j2 have product variant rec
+  _image_target build "$@"
+  ws="$IMG_WS" product="$IMG_PRODUCT" variant="$IMG_VARIANT"
 
   IMG_RECIPE_NAME=".cel/images/$product.yaml"
   local recipe="$ws/$IMG_RECIPE_NAME"
@@ -358,7 +657,7 @@ _image_build() {
     _image_fail "$IMG_RECIPE_NAME builds only $(jq -r '.variants | join(" and ")' "$j"), not $variant"
   fi
 
-  IMG_PRODUCT="$product" IMG_VARIANT="$variant"
+  IMG_TEST="$(jq -r '.test // empty' "$j")"
   IMG_REPO="$(jq -r '.repo // empty' "$j")"; [ -n "$IMG_REPO" ] || IMG_REPO="$repos"
   IMG_REPO_DIR="$ws/repos/$IMG_REPO"
   git -C "$IMG_REPO_DIR" rev-parse --git-dir >/dev/null 2>&1 || _image_fail "no clone of $IMG_REPO at $IMG_REPO_DIR"
@@ -393,6 +692,9 @@ _image_build() {
   } | sha256sum | cut -c1-64)"
   IMG_TOOLS="cel/tools-$variant:${IMG_TOOLS_HASH:0:12}"
   IMG_RECIPE_SHA="$(_image_recipe_sha "$recipe")"
+  # The setup scripts every image is built with: docker/image-tools' files
+  # (its Dockerfile and warm.sh), by name and content.
+  IMG_SETUP_SHA="$(cd "$CEL_ROOT/docker/image-tools" && find . -type f -print0 | LC_ALL=C sort -z | xargs -0 sha256sum | sha256sum | cut -c1-64)"
   IMG_LOCK_SHA="$(set -o pipefail
     while IFS= read -r s; do
       printf '%s\0' "$s"; git -C "$IMG_REPO_DIR" show "$IMG_REF:$s" | sha256sum || exit 1
@@ -418,7 +720,18 @@ _image_build() {
   else
     IMG_DEPS_WHY="no image yet for recipe ${IMG_RECIPE_SHA:0:8} and lockfiles ${IMG_LOCK_SHA:0:8} ($IMG_REPO ${IMG_REF#origin/} at ${IMG_COMMIT:0:12})"
   fi
-  [ "$tools_ok$deps_ok" != 11 ] || return 0
+  if [ "$deps_ok" = 1 ]; then
+    rec="$(_image_record_read "$product" "$variant")" || exit 1
+    case "$(jq -r '.Id' <<<"$j2")" in
+      "$(jq -r '.current.digest // empty' <<<"$rec")")
+        printf 'cel image: %s is current\n' "$(_image_short "$(jq -c .current <<<"$rec")")"
+        [ "$tools_ok" = 1 ] && return 0 ;;
+      "$(jq -r '.previous.digest // empty' <<<"$rec")")
+        printf 'cel image: %s is the previous image, rolled back from: a build does not make it current again (cel image rollback does) - current stays %s\n' \
+          "$(_image_short "$(jq -c .previous <<<"$rec")")" "$(_image_short "$(jq -c .current <<<"$rec")")"
+        return 0 ;;
+    esac
+  fi
 
   printf 'cel image: %s %s - taking the box build slot\n' "$product" "$variant"
   CEL_BUILD_SLOT_LABEL="image $product $variant" cmd_build_slot -- _image_build_layers
