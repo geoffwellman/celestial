@@ -1261,6 +1261,18 @@ _guard_bridge_path() { # <absolute path> -> 0 when it is the bridge's folder or 
   [ "$1" = "$d" ] || [[ "$1" == "$d"/* ]]
 }
 _GUARD_BRIDGE_DENY='deny the decide bridge'"'"'s token, cursor and state (~/.local/share/cel/decide-bridge/) are host-only - cel doctor shows how it is doing; its timer alone reads and writes them'
+# What _guard_store_reached found (_GSR_WHY), said: a command that reads a
+# whole folder above the store, and a path with a part the line gives no
+# value for, are told what to write instead.
+_GUARD_BRIDGE_TREE_DENY='deny the decide bridge'"'"'s token, cursor and state (~/.local/share/cel/decide-bridge/) are host-only, and this reads, copies or packs everything under a folder above them - name the folder you need (logs/, inbox/, a repo), not the cel data folder or one above it'
+_GUARD_BRIDGE_UNKNOWN_DENY='deny the decide bridge'"'"'s token, cursor and state (~/.local/share/cel/decide-bridge/) are host-only, and this path under the cel data folder has a part the line gives no value for ($VAR, $(...), {}) that could name them - spell the folder out'
+_guard_bridge_refusal() { # (after _guard_cmd_reaches_bridge) -> the refusal for what it found
+  case "${_GSR_WHY:-}" in
+    tree) printf '%s' "$_GUARD_BRIDGE_TREE_DENY" ;;
+    unknown) printf '%s' "$_GUARD_BRIDGE_UNKNOWN_DENY" ;;
+    *) printf '%s' "$_GUARD_BRIDGE_DENY" ;;
+  esac
+}
 _GUARD_BRIDGE_RUN_DENY='deny cel decide bridge is the host'"'"'s decide bridge (the cel-decide-bridge timer), and cel decide answer takes no --via/--answer-id - the owner answers in Focus Flow or on the dashboard'
 _guard_decide_bridge_run() { # <command lines> -> 0 when one runs the bridge or answers as it
   _guard_starts "$1" 'cel decide bridge' && return 0
@@ -1718,10 +1730,22 @@ _guard_cmd_reaches_sandbox() { # <command> -> 0 when it does
   _guard_glob_reaches "$(_guard_sandbox_dir)" "$1"
 }
 # ... or the decide bridge's folder?
-_guard_cmd_reaches_bridge() { # <command> -> 0 when it does
+# Its folder is judged twice: the line as written (a name, a word, a glob),
+# then the commands it runs with their words spelt out (_guard_spell), where
+# a name joined from pieces is whole again and _guard_store_reached reads
+# where each word points. _GSR_WHY says which refusal fits.
+_guard_cmd_reaches_bridge() { # <command> [the commands it runs: _guard_lines] -> 0 when it does
+  local d; d="$(_guard_bridge_dir)"
+  _GSR_WHY=in
   _guard_names_bridge_state "$1" && return 0
   _guard_cmd_reaches _guard_bridge_path "$1" && return 0
-  _guard_glob_reaches "$(_guard_bridge_dir)" "$1"
+  _guard_glob_reaches "$d" "$1" && return 0
+  _guard_spell "${2-$1}"
+  if [ "$_GSP" != "${2-$1}" ]; then
+    _guard_names_bridge_state "$_GSP" && return 0
+    _guard_cmd_reaches _guard_bridge_path "$_GSP" && return 0
+  fi
+  _guard_store_reached "$d" "$1" "$_GSP"
 }
 # A GLOB HAS NO VALUE IN THE TEXT, so _guard_norm skips it: `cd
 # ~/.local/share/cel && cat s*/keys/*` names the key files all the same. A
@@ -1806,6 +1830,339 @@ _guard_path_reaches_launch() { # <file path> -> 0 when it is in a launch dir
 _guard_path_reaches() { # <predicate> <file path> -> 0 when the path, resolved, satisfies it
   _guard_norm "${_GUARD_CWD:-$PWD}" "$2" || return 1
   "$1" "$_GN" || "$1" "$(_guard_resolve "$_GN")"
+}
+
+# A HOST-ONLY STORE IS JUDGED BY WHERE A WORD POINTS, NOT HOW IT IS SPELT.
+# The rules above read a line as written, so a folder name joined from
+# pieces (`dec""ide`, `${d}-bridge`, `$HOME/.../*/token`), or a command that
+# reads everything under a folder ABOVE the store (`grep -r x
+# ~/.local/share/cel`), names nothing they look for. Two steps close that:
+#
+# 1. _guard_spell SPELLS THE LINE OUT, as far as the line itself says:
+#    quotes and backslashes go, `$HOME`, `$XDG_DATA_HOME` and `$PWD` and
+#    every name the line gives a value (NAME=value, `for NAME in ...`) are
+#    put in - a name given several values as `{a,b}` - `${NAME:-word}` takes
+#    its word, and `{a,b}` is spread out. What the line gives no value for -
+#    any other `$NAME` or `${...}`, `$(...)`, a backquote, `$'\x..'`, `{}`,
+#    `{1..3}`, a name `read` sets, xargs' -I mark - becomes one UNKNOWN mark
+#    (_GUARD_U) in its word. The old rules then read the spelt line too.
+# 2. _guard_store_reached RESOLVES EACH WORD against every folder its
+#    command may run in (_guard_walk), `..` folded and symlinks followed
+#    (the store's own path too), and refuses:
+#    - a glob or unknown word that could be the store or a file in it: its
+#      plain start is the store or above it, and each part after matches
+#      the store's path part for part (as _guard_glob_reaches). A word with
+#      an UNKNOWN part is judged only when its plain start is the store's
+#      data home or under it (`.../cel/$x/token`): there it FAILS CLOSED.
+#      Further up (`~/$x`, `/$a/d` in a sed script) nothing is known of it;
+#    - a command that reads, copies or packs a WHOLE TREE (_guard_tree_kind)
+#      given the store or any folder above it - the cel data folder, ~, / -
+#      or, for a search, run in one and given none of its own (`cd
+#      ~/.local/share/cel && rg x`). `find` counts when it runs a command
+#      on what it finds or its output is handed on to anything but a
+#      viewer; a copy's destination does not;
+#    - a tree reader whose folder the line gives no value for (`grep -r x
+#      $d`, `... | xargs grep -r x`) on a line that names the cel data
+#      folder or its data home.
+# A TRIPWIRE STILL (docs/background-services.md "What an agent could still
+# do"): a path a program builds (python, awk, a script file), a variable or
+# folder an EARLIER call set, a file of names read later, an agent's own
+# search tool - nothing on the line says where those point.
+_GUARD_U=$'$\001'
+_guard_braces() { # <word> -> _GBR: it with each {a,b} spread out; {} and {1..3} are unknown
+  local re='^(.*)\{([^{}]*)\}(.*)$' t pre body post
+  local -a todo=("$1")
+  _GBR=()
+  while [ "${#todo[@]}" -gt 0 ]; do
+    t="${todo[0]}"; todo=("${todo[@]:1}")
+    [[ "$t" =~ $re ]] || { _GBR+=("$t"); continue; }
+    pre="${BASH_REMATCH[1]}" body="${BASH_REMATCH[2]}" post="${BASH_REMATCH[3]}"
+    if [[ "$body" != *,* ]] || [ $(( ${#todo[@]} + ${#_GBR[@]} )) -gt 64 ]; then
+      todo+=("$pre$_GUARD_U$post"); continue
+    fi
+    body+=,
+    while [ -n "$body" ]; do todo+=("$pre${body%%,*}$post"); body="${body#*,}"; done
+  done
+}
+_guard_spell() { # <command> -> _GSP: it with its words spelt out, as far as the line itself says
+  local s="$1" dh="${XDG_DATA_HOME:-$HOME/.local/share}" H=$'\002' B=$'\003' FS=$'\034' nl=$'\n' IFS=$' \t\n'
+  local re m n v w t out rest line op
+  local -i bt pass
+  local -A val=()
+  _GSP="$s"
+  case "$s" in *[\$\\\`{\'\"]*|*xargs*-I*) ;; *) return 0 ;; esac
+  local -; set -f
+  local HU="$H"$'\001'
+  s="${s//\\$nl/}"
+  # xargs -I <mark>: the mark stands for whatever xargs reads
+  re='xargs[^|;&]*[[:space:]]-I[[:space:]]*([^[:space:]]+)'
+  if [[ "$s" =~ $re ]]; then
+    m=${BASH_REMATCH[1]//[\'\"]/}
+    # (not ${s//"$m"/...}: a mark of % or # would anchor that pattern)
+    [ -z "$m" ] || while [[ "$s" == *"$m"* ]]; do s="${s%%"$m"*}$HU${s#*"$m"}"; done
+  fi
+  # $'...': its text, or unknown when it holds an escape
+  re='\$'"'"'([^'"'"']*)'"'"
+  while [[ "$s" =~ $re ]]; do
+    v="${BASH_REMATCH[1]}"; [[ "$v" != *\\* ]] || v="$HU"
+    s="${s/"${BASH_REMATCH[0]}"/"$v"}"
+  done
+  # the values the line itself gives a name (\034 between several); a
+  # value that is a command's output, a list, or added to (+=) is unknown
+  re='(^|[[:space:];&|(`'"'"'"])([A-Za-z_][A-Za-z0-9_]*)(\+?)=([^[:space:];&|)]*)'
+  rest="$s"
+  while [[ "$rest" =~ $re ]]; do
+    n="${BASH_REMATCH[2]}" v="${BASH_REMATCH[4]}"
+    [ -z "${BASH_REMATCH[3]}" ] || v="$HU"
+    rest="${rest#*"${BASH_REMATCH[0]}"}"
+    case "$v" in *'$('*|*'`'*|'('*) v="$HU" ;; esac
+    val[$n]="${val[$n]+${val[$n]}$FS}$v"
+  done
+  re='(^|[[:space:];&|(`'"'"'"])for[[:space:]]+([A-Za-z_][A-Za-z0-9_]*)[[:space:]]+in[[:space:]]+([^;&|)'"$nl"']*)'
+  rest="$s"
+  while [[ "$rest" =~ $re ]]; do
+    n="${BASH_REMATCH[2]}" v="${BASH_REMATCH[3]}"
+    rest="${rest#*"${BASH_REMATCH[0]}"}"
+    case "$v" in *'$('*|*'`'*) v="$HU" ;; esac
+    for w in $v; do val[$n]="${val[$n]+${val[$n]}$FS}$w"; done
+  done
+  # a name something else sets (read, mapfile, getopts, select, printf -v)
+  re='(^|[[:space:];&|(`'"'"'"])(read|mapfile|readarray|getopts|select|printf)[[:space:]]+([^;&|)'"$nl"']*)'
+  rest="$s"
+  while [[ "$rest" =~ $re ]]; do
+    v="${BASH_REMATCH[3]}"
+    rest="${rest#*"${BASH_REMATCH[0]}"}"
+    for w in $v; do [[ "$w" =~ ^[A-Za-z_][A-Za-z0-9_]*$ ]] && [ -n "${val[$w]+x}" ] && val[$w]="$HU"; done
+  done
+  # every $... put in or marked unknown, innermost first; a value may hold
+  # another name, so up to four rounds. Marks carry \002 for their `$`.
+  re='^([^$`]*)(\$\{[A-Za-z_][A-Za-z0-9_]*(:?[-=][^{}$`]*)?\}|\$\{[^{}$`]*\}|\$\(\(|\$\(|\$[A-Za-z_][A-Za-z0-9_]*|\$[0-9@*#?!$-]|`|\$)(.*)$'
+  for pass in 1 2 3 4; do
+    out=""; rest="$s"; bt=0
+    while [[ "$rest" =~ $re ]]; do
+      out+="${BASH_REMATCH[1]}"; t="${BASH_REMATCH[2]}"; rest="${BASH_REMATCH[4]}"
+      case "$t" in
+        '$((') out+="$HU" ;;
+        '$(') out+="$HU$H(" ;;
+        '`') bt=$((1 - bt)); [ "$bt" = 0 ] || out+="$HU"; out+="$B" ;;
+        '$') out+='$' ;;
+        '${'*|'$'[A-Za-z_]*)
+          n="${t#\$}"; n="${n#\{}"; n="${n%\}}"
+          op="${n#"${n%%[!A-Za-z0-9_]*}"}"; n="${n%"$op"}"
+          case "$op" in :[-=]*) op="${op:2}"; w=1 ;; [-=]*) op="${op:1}"; w=1 ;; '') w=1 ;; *) w=0 ;; esac
+          case "$w$n" in
+            0*|1) v="$HU" ;;
+            1HOME) v="$HOME" ;;
+            1XDG_DATA_HOME) v="$dh" ;;
+            1PWD) v=. ;;
+            1USER|1LOGNAME) v="${USER:-${LOGNAME:-$HU}}" ;;
+            *)
+              # no value on the line: unknown, or its default word too
+              v="${val[$n]-}"
+              if [ -z "$v" ]; then
+                case "$op" in ''|*[{},]*) v="$HU" ;; *) v="{$HU,$op}" ;; esac
+              elif [[ "$v" == *"$FS"* ]]; then
+                case "$v" in *[{},]*) v="$HU" ;; *) v="{${v//"$FS"/,}}" ;; esac
+              fi ;;
+          esac
+          out+="$v" ;;
+        *) out+="$HU" ;;
+      esac
+    done
+    out+="$rest"
+    [ "$out" != "$s" ] || break
+    s="$out"
+  done
+  s=${s//\$/$HU}; s=${s//$H/\$}; s=${s//$B/\`}
+  s=${s//[\'\"]/}
+  s=${s//\\\\/$B}; s=${s//\\/}; s=${s//$B/\\}
+  if [[ "$s" == *'{'*'}'* ]]; then
+    out=""
+    while IFS= read -r line || [ -n "$line" ]; do
+      for w in $line; do
+        if [[ "$w" == *'{'*'}'* ]]; then _guard_braces "$w"; out+="${_GBR[*]} "; else out+="$w "; fi
+      done
+      out+="$nl"
+    done <<< "$s"
+    s="${out%"$nl"}"
+  fi
+  _GSP="$s"
+}
+# A COMMAND THAT READS, COPIES OR PACKS A WHOLE TREE, by its verb (one
+# normalised command: _guard_segments has taken sudo, env, xargs, bash -c
+# and the like off its front).
+_guard_tree_kind() { # <a command's words...> -> 0 and _GTK (search, find, pack or copy) when it is one
+  local v="${1##*/}" f=" ${*:2} "
+  _GTK=""
+  case "$v" in
+    rg|ag|ack|rgrep|ugrep) _GTK=search ;;
+    grep|egrep|fgrep|zgrep) [[ "$f" =~ \ (-[A-Za-z]*[rR][A-Za-z]*|--(dereference-)?recursive)\  ]] && _GTK=search ;;
+    git) [[ "$f" == *' grep '* && "$f" == *' --no-index '* ]] && _GTK=search ;;
+    find|fd|fdfind) _GTK=find ;;
+    # reading an archive (x, t) is not reading a tree
+    tar|bsdtar) [[ "$f" =~ ^\ [A-Za-z]*[xt]|\ (-[A-Za-z]*[xt][A-Za-z]*|--extract|--get|--list)\  ]] || _GTK=pack ;;
+    zip|7z|7za) _GTK=pack ;;
+    cp) [[ "$f" =~ \ (-[A-Za-z]*[rRa][A-Za-z]*|--recursive|--archive)\  ]] && _GTK=copy ;;
+    scp|diff) [[ "$f" =~ \ (-[A-Za-z]*r[A-Za-z]*|--recursive)\  ]] && _GTK=copy ;;
+    rsync|mv) _GTK=copy ;;
+  esac
+  [ -n "$_GTK" ]
+}
+# Does a search or find name a folder of its own? One that does not reads
+# the folder it runs in. Counted cautiously: an option that may take the
+# next word takes it, so a doubtful line reads its own folder.
+_guard_tree_names_root() { # <verb> <the words after it...> -> 0 when it does
+  local verb="$1" w
+  local -i skip=0 n=0 need=1
+  shift
+  # git grep: the words after `grep`
+  if [ "$verb" = git ]; then while [ $# -gt 0 ] && [ "$1" != grep ]; do shift; done; [ $# -eq 0 ] || shift; fi
+  if [ "$verb" = find ]; then
+    for w in "$@"; do case "$w" in -[HLP]|-O*) ;; -*|'('|'!') return 1 ;; *) return 0 ;; esac; done
+    return 1
+  fi
+  for w in "$@"; do
+    if [ "$skip" = 1 ]; then skip=0; continue; fi
+    case "$w" in
+      --regexp|--file) need=0; skip=1 ;;
+      --regexp=*|--file=*|--files) need=0 ;;
+      --*=*) ;;
+      --glob|--iglob|--type|--type-not|--type-add|--max-count|--max-depth|--maxdepth|--threads|--context|--after-context|--before-context|--include|--exclude|--exclude-dir|--exclude-from|--ignore-file|--color|--colors|--sort|--sortr|--encoding|--engine|--pre|--replace|--extension|--max-filesize|--max-columns) skip=1 ;;
+      --*) ;;
+      -*[ef]) need=0; skip=1 ;;
+      -*[gtTABCmMjdE]) skip=1 ;;
+      -*) ;;
+      *) n+=1 ;;
+    esac
+  done
+  [ "$n" -gt "$need" ]
+}
+# What may take a find's output without opening the files it names.
+_GUARD_TREE_VIEWERS=' head tail wc sort uniq grep egrep fgrep cut tr column nl less more cat tee sed awk jq fmt tac echo true '
+_guard_store_reached() { # <store folder> <command> <its commands, spelt out> -> 0 and _GSR_WHY (in, glob, unknown or tree) when a word reaches the store
+  local store="$1" raw="$2" sp="$3" U="$_GUARD_U" dh="${XDG_DATA_HOME:-$HOME/.local/share}"
+  local re='(^|[^A-Za-z0-9_.-])(e?grep|[fz]grep|rgrep|ugrep|rg|ag|ack|find|fd|fdfind|(bsd)?tar|zip|7za?|cp|rsync|scp|diff|mv)([^A-Za-z0-9_-]|$)'
+  [[ "$sp" == *"$U"* || "$sp" == *[*?[]* || "$sp" =~ $re ]] || return 1
+  local w d k t v r S DH head pat kind verb rest IFS=$' \t\n'
+  local -i i j n last pati handed=0 fed=0 blind=0 near=0 readers=0 hit
+  local -a ds bases nb words ek=() ep=() ex=() res pats parts
+  local -; set -f
+  # is what a find prints handed on - to a $(...), or down a pipe to anything but a viewer?
+  [[ "$raw" != *'$('* && "$raw" != *'`'* && "$raw" != *'<('* ]] || handed=1
+  t="${raw//|&/|}"; re='\|[[:space:]]*([^[:space:]|;&()]+)'
+  while [[ "$t" =~ $re ]]; do
+    v="${BASH_REMATCH[1]##*/}"; t="${t#*"${BASH_REMATCH[0]}"}"
+    [[ "$_GUARD_TREE_VIEWERS" == *" $v "* ]] || handed=1
+    case "$v" in xargs|parallel) fed=1 ;; esac
+  done
+  # every word that needs its place known: ek its kind (w a glob, u a word
+  # with an unknown part, r a tree reader's folder, p any other plain word),
+  # ep its plain start made absolute, ex the pattern after that start
+  _guard_walk "$sp"
+  for i in "${!_GW_SEG[@]}"; do
+    if [[ "${_GW_DIRS[i]}" == *$'\t'* ]]; then IFS=$'\t' read -r -a ds <<< "${_GW_DIRS[i]}"; else ds=("${_GW_DIRS[i]}"); fi
+    # shellcheck disable=SC2206 # word splitting is the point; globbing is off
+    words=(${_GW_SEG[i]})
+    [ "${words[0]:-}" != eval ] || words=("${words[@]:1}")
+    n=${#words[@]}; [ "$n" -gt 0 ] || continue
+    verb="${words[0]##*/}"; kind=""; bases=("${ds[@]}"); last=-1
+    if _guard_tree_kind "${words[@]}"; then
+      kind="$_GTK"
+      # a find that only prints, to the pane or a viewer, opens nothing
+      if [ "$kind" = find ] && [ "$handed" = 0 ]; then
+        case " ${words[*]} " in
+          *' -exec '*|*' -execdir '*|*' -ok '*|*' -okdir '*|*' -delete '*|*' -fprint'*|*' -fls '*|*' -x '*|*' --exec '*|*' -X '*|*' --exec-batch '*) ;;
+          *) kind="" ;;
+        esac
+      fi
+    fi
+    [ -z "$kind" ] || readers+=1
+    # a search's first plain word is what it looks for, not a folder -
+    # unless an option before it (-e, -f, --files) already said what
+    pati=-1
+    if [ "$kind" = search ]; then
+      j=1
+      [ "$verb" != git ] || for ((j = 1; j < n; j++)); do [ "${words[j]}" != grep ] || { j+=1; break; }; done
+      for ((; j < n; j++)); do
+        case "${words[j]}" in
+          --regexp*|--file|--file=*|--files*) break ;;
+          --*) ;;
+          -*[ef]*) break ;;
+          -*) ;;
+          *) pati=$j; break ;;
+        esac
+      done
+    fi
+    # cp, mv, rsync, scp INTO a folder read nothing under it
+    if [ "$kind" = copy ] && [[ " ${words[*]} " != *' -t '* && " ${words[*]} " != *' --target-directory'* ]]; then
+      for ((j = n - 1; j > 0; j--)); do
+        [[ "${words[j]}" == -* || "${words[j]}" == *[\<\>]* || "${words[j - 1]}" =~ ^[0-9]*(\>\>?|\<)$ ]] || { last=$j; break; }
+      done
+    fi
+    for ((j = 0; j < n; j++)); do
+      [ "$j" != "$pati" ] || continue
+      w="${words[j]}"
+      # tar -C <folder>: the words after it are read from there
+      if [ "$kind" = pack ] && { [ "$w" = -C ] || [ "$w" = --directory ]; }; then
+        j+=1; w="${words[j]:-}"; nb=()
+        [[ "$w" != *"$U"* ]] || blind=1
+        for d in "${bases[@]}"; do ! _guard_norm "$d" "$w" || nb+=("$_GN"); done
+        bases=("${nb[@]}"); continue
+      fi
+      w="${w#*=}"; w="${w##*[<>]}"
+      [ -n "$w" ] || continue
+      if [[ "$w" == *"$U"* || "$w" == *[*?[]* ]]; then
+        k=w
+        if [[ "$w" == *"$U"* ]]; then k=u; [ -z "$kind" ] || [[ "${words[j]}" == -* ]] || blind=1; fi
+        # the plain head (the parts before the first wildcard or unknown) and the rest
+        head="${w%%[*?[\$]*}"
+        if [[ "$head" == */* ]]; then head="${head%/*}"; pat="${w#"$head"}"; pat="${pat#/}"; [ -n "$head" ] || head=/
+        else pat="$w"; head=.; fi
+        for d in "${ds[@]}"; do ! _guard_norm "$d" "$head" || { ek+=("$k"); ep+=("$_GN"); ex+=("$pat"); }; done
+        continue
+      fi
+      [ "$j" -gt 0 ] && [[ "${words[j]}" != -* ]] || continue
+      if [ -n "$kind" ]; then [ "$j" != "$last" ] || continue; k=r
+      else case "$verb" in cd|pushd|popd) continue ;; esac; k=p; fi
+      for d in "${bases[@]}"; do ! _guard_norm "$d" "$w" || { ek+=("$k"); ep+=("$_GN"); ex+=(""); }; done
+    done
+    case "$kind" in search|find)
+      _guard_tree_names_root "$verb" "${words[@]:1}" || for d in "${ds[@]}"; do
+        [ "$d" = '?' ] || { ek+=(r); ep+=("$d"); ex+=(""); }
+      done ;;
+    esac
+  done
+  [ "${#ep[@]}" -gt 0 ] || return 1
+  mapfile -t res < <(_guard_resolve "$store" "$dh" "${ep[@]}")
+  [ "${#res[@]}" -eq $(( ${#ep[@]} + 2 )) ] || res=("$store" "$dh" "${ep[@]}")
+  S="${res[0]:-$store}" DH="${res[1]:-$dh}"
+  for i in "${!ep[@]}"; do
+    r="${res[i + 2]:-${ep[i]}}"; r="${r%/}"; [ -n "$r" ] || r=/
+    if [ "$r" = "$S" ] || [[ "$r" == "$S"/* ]]; then _GSR_WHY=in; return 0; fi
+    [ "$r" = / ] || [[ "$S" == "$r"/* ]] || continue
+    case "${ek[i]}" in
+      r) _GSR_WHY=tree; return 0 ;;
+      p) if [ "$r" = "${S%/*}" ] || [ "$r" = "$DH" ]; then near=1; fi ;;
+      *)
+        [ "${ek[i]}" = w ] || [ "$r" = "$DH" ] || [[ "$r" == "$DH"/* ]] || continue
+        rest="${S#"$r"}"; pat="${ex[i]//"$U"/*}"
+        IFS=/ read -r -a pats <<< "$pat"
+        IFS=/ read -r -a parts <<< "${rest#/}"
+        hit=1
+        for j in "${!pats[@]}"; do
+          [ "$j" -lt "${#parts[@]}" ] || break
+          # shellcheck disable=SC2053 # the part is a pattern on purpose
+          [[ "${parts[j]}" == ${pats[j]} ]] || { hit=0; break; }
+        done
+        [ "$hit" = 1 ] || continue
+        if [ "${ek[i]}" = u ]; then _GSR_WHY=unknown; else _GSR_WHY=glob; fi
+        return 0 ;;
+    esac
+  done
+  # a tree reader whose folder the line gives no value for, on a line that
+  # names the cel data folder or its data home
+  if [ "$near" = 1 ] && [ "$readers" -gt 0 ] && { [ "$blind" = 1 ] || [ "$fed" = 1 ]; }; then _GSR_WHY=tree; return 0; fi
+  return 1
 }
 
 # A GIT WRITE anywhere in the line. `git -C <dir> commit`, `git --git-dir=x
@@ -2715,7 +3072,7 @@ guard_classify() { # <role> <command>
   if _guard_gateway_rotate "$cmd"; then printf '%s' "$_GUARD_GATEWAY_ROTATE_DENY"; return 0; fi
   if _guard_cmd_reaches_launch "$raw"; then printf '%s' "$_GUARD_LAUNCH_TOKEN_DENY"; return 0; fi
   if _guard_cmd_reaches_sandbox "$raw"; then printf '%s' "$_GUARD_SANDBOX_DENY"; return 0; fi
-  if _guard_cmd_reaches_bridge "$raw"; then printf '%s' "$_GUARD_BRIDGE_DENY"; return 0; fi
+  if _guard_cmd_reaches_bridge "$raw" "$cmd"; then _guard_bridge_refusal; return 0; fi
   if _guard_cmd_reaches_a2a "$raw"; then printf '%s' "$_GUARD_A2A_DENY"; return 0; fi
   if _guard_cmd_reaches_step_keys "$raw"; then printf '%s' "$_GUARD_STEP_KEYS_DENY"; return 0; fi
   if _guard_a2a_verb "$cmd"; then printf '%s' "$_GUARD_A2A_VERB_DENY"; return 0; fi

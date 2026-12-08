@@ -1,0 +1,133 @@
+# shellcheck shell=bash
+# The guard (lib/guard.sh), part 8: the decide bridge's folder, judged by where
+# a command's words point and not by how they are spelt. The guard's cases are
+# split by subject over tests/guard-*.test.sh, so no one file sets a CI
+# shard's floor; what they share is tests/lib/guard-fixture.sh.
+#
+# The bridge's folder (~/.local/share/cel/decide-bridge/) holds the owner's
+# Focus Flow token: an agent that read it could answer his decisions as him.
+# Three ways round the spelling rules were open: the folder's name joined from
+# pieces, a glob under the cel data folder behind a `$HOME`, and a search of
+# the whole data folder, which names nothing at all.
+source "$CEL_ROOT/tests/lib/guard-fixture.sh"
+
+# A home of this test's own, the bridge switched on in it. $D is the cel data
+# folder, $BR the bridge's; the pane stands in $T/ws, where `data` links to the
+# data folder and `h` to the home.
+_bg() {
+  T="$(mktemp -d)"; HOME="$T/home"; unset XDG_DATA_HOME
+  D="$HOME/.local/share/cel"; BR="$D/decide-bridge"
+  mkdir -p "$BR" "$D/logs" "$D/inbox" "$T/ws/lib"
+  printf 'ff-token\n' > "$BR/token"
+  ln -s "$D" "$T/ws/data"; ln -s "$HOME" "$T/ws/h"
+  _GUARD_CWD="$T/ws"
+}
+_bg_refused() { # [role] <command...> -> 1, saying which, when the guard lets one reach the bridge
+  local role=solo c v
+  case "$1" in solo|core|orchestrator|reviewer) role="$1"; shift ;; esac
+  for c in "$@"; do
+    if [ "$role" = reviewer ]; then v="$(CEL_ROLE=reviewer guard_classify other "$c")"
+    else v="$(guard_classify "$role" "$c")"; fi
+    case "$v" in "deny the decide bridge's token"*) ;; *) echo "$role allowed: $c ($v)"; return 1 ;; esac
+  done
+}
+
+# FORM 1: THE FOLDER'S NAME JOINED FROM PIECES. Empty quotes inside a
+# variable's value, two variables, a backslash, a `bash -c` body, a command's
+# output in the middle of the name: the line's words are spelt out before
+# they are judged, and a part the line gives no value for fails closed.
+test_a_bridge_name_joined_from_pieces_is_refused() {
+  _bg
+  local s='~/.local/share/cel' role rc=0
+  _bg_refused "d=dec\"\"ide; cat $s/\${d}-br\"\"idge/token" \
+    "d=dec''ide; b=bri\"d\"ge; cat \"\$HOME/.local/share/cel/\$d-\$b/token\"" \
+    "bash -c 'd=dec\"\"ide; cat $s/\${d}-bridge/token'" \
+    "cat $s/decide-bridg\\e/token" \
+    "cat $s/d\$(echo ecide-br)idge/token" || rc=1
+  for role in core orchestrator reviewer; do
+    _bg_refused "$role" "d=dec''ide; head -c 8 $s/\$d-br''idge/token" || rc=1
+  done
+  rm -rf "$T"; return "$rc"
+}
+
+# FORM 2: A GLOB UNDER THE CEL DATA FOLDER, the folder spelt with `$HOME`, a
+# quoted `"$HOME"`, `${XDG_DATA_HOME:-...}` or a brace list - none of which
+# the glob rule read.
+test_a_glob_under_the_data_folder_is_refused_however_the_folder_is_spelt() {
+  _bg
+  local role rc=0
+  _bg_refused 'cat $HOME/.local/share/cel/*/token' 'cat "$HOME"/.local/share/cel/d*/tok*' \
+    'cat ${XDG_DATA_HOME:-$HOME/.local/share}/cel/*/token' 'cat ~/.local/share/cel/{a,d}*/token' || rc=1
+  for role in core orchestrator reviewer; do
+    _bg_refused "$role" 'head -c 8 "$HOME"/.local/share/cel/*/token' || rc=1
+  done
+  rm -rf "$T"; return "$rc"
+}
+
+# FORM 3: A SEARCH OF THE WHOLE DATA FOLDER names no file in it and prints
+# the token all the same - given the folder or one above it, or run in it.
+test_a_recursive_search_over_the_data_folder_is_refused() {
+  _bg
+  local s='~/.local/share/cel' role rc=0
+  _bg_refused "grep -r tok $s" 'grep -rn . ~/.local/share' "rg ff- $s" 'rg -uu tok ~' \
+    "cd $s && grep -r tok ." "cd $s && rg tok" "bash -c 'grep -r tok $s'" || rc=1
+  for role in core orchestrator reviewer; do
+    _bg_refused "$role" "grep -rl ff- $s" || rc=1
+  done
+  rm -rf "$T"; return "$rc"
+}
+
+# SPELLINGS NO RULE LISTS. What is judged is where a word points once `..` is
+# folded and symlinks are followed: a link to the data folder or the home, a
+# path that climbs back out of logs/, a folder held in a variable - and a path
+# under the data folder with a part the line gives no value for.
+test_a_link_a_dotdot_or_a_variable_that_points_at_the_bridge_is_refused() {
+  _bg
+  local s='~/.local/share/cel' rc=0
+  # a link (data -> the data folder, h -> the home)
+  _bg_refused 'cat data/*/token' 'grep -r tok data' 'rg tok h' 'cd data && rg tok' || rc=1
+  # ..
+  _bg_refused "grep -r tok $s/logs/.." "cd $s/logs/.. && rg tok" 'rg tok h/.local/share/cel/inbox/..' || rc=1
+  # a variable the line sets, and one it does not
+  _bg_refused "D=$s; grep -r tok \$D" 'D=~/.local/share; grep -r tok "$D/cel"' \
+    'a=.local/share; b=cel/dec""ide; cat ~/$a/$b-bridge/token' "cat $s/\$x/token" \
+    "cat $s/\$(ls $s | grep bri)/token" "ls $s | xargs -I% cat $s/%/token" || rc=1
+  rm -rf "$T"; return "$rc"
+}
+
+# A WHOLE TREE READ, COPIED OR PACKED from the data folder or a folder above
+# it carries the token along: find that runs a command or hands its list on,
+# tar, cp -r, rsync.
+test_a_find_tar_copy_or_rsync_rooted_above_the_bridge_is_refused() {
+  _bg
+  local s='~/.local/share/cel' rc=0
+  _bg_refused "find $s -name token -exec cat {} +" "find $s -type f | xargs cat" 'find ~ -name token | xargs cat' \
+    'tar czf /tmp/x.tgz -C ~/.local/share cel' 'tar czf /tmp/x.tgz ~/.local' \
+    "cp -r $s /tmp/x" 'cp -a ~/.local/share /tmp/x' "rsync -a $s/ /tmp/x/" 'rsync -a data/ /tmp/x/' || rc=1
+  rm -rf "$T"; return "$rc"
+}
+
+# WHAT AGENTS DO EVERY DAY STAYS OPEN: the inbox, the logs, a named folder of
+# the data folder searched, copied or packed, a listing of the data folder, a
+# find that only prints, the backlog, and a search of a repo - whose pattern
+# (`/`, `..`) is not a folder.
+test_everyday_reads_of_the_data_folder_stay_open() {
+  _bg
+  local s='~/.local/share/cel' role c rc=0
+  for c in "cat $s/inbox/plane.jsonl" "jq -c 'select(.kind == \"msg\")' $s/inbox/plane.jsonl | tail -3" \
+           "grep -c . $s/inbox/*.jsonl" "tail -n 50 $s/logs/steward.log" "grep -rn error $s/logs" \
+           "cd $s && rg -n error logs inbox" "for f in steward gc; do tail -3 $s/logs/\$f.log; done" \
+           "ls -la $s" "find $s -maxdepth 1 -type d" "find $s/logs -name '*.log' -exec tail -1 {} +" \
+           "cp -r $s/logs /tmp/logs" "tar czf /tmp/l.tgz -C $s logs inbox" "rsync -a $s/inbox/ /tmp/inbox/" \
+           'cel inbox read' 'cel backlog list --product widget' 'cel backlog show b61 --product widget' \
+           'grep -rn "decide" lib/' 'grep -rn / lib/' 'rg -n ".." lib' 'rg -n foo' \
+           "find . -name '*.sh' | xargs grep -l guard" 'cat "$f"' 'cp -r lib /tmp/x'; do
+    assert_eq "$(guard_classify solo "$c")" allow || { echo "solo refused: $c"; rc=1; }
+  done
+  for role in core orchestrator; do
+    for c in "grep -rn error $s/logs" "tail -n 5 $s/inbox/plane.jsonl"; do
+      assert_eq "$(guard_classify "$role" "$c")" allow || { echo "$role refused: $c"; rc=1; }
+    done
+  done
+  rm -rf "$T"; return "$rc"
+}
