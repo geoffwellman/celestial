@@ -37,7 +37,9 @@ use cel_format::{lock, time};
 use serde_json::{Map, Value};
 
 use crate::check::{check, Problem};
-use crate::model::{Decision, Field, Kind, Pipeline, Rule, Step, Target, Unmatched};
+use crate::model::{
+    Decision, Field, Kind, Lifespan, Pipeline, Rule, RunsOn, Step, Target, Unmatched,
+};
 use crate::ty::{is_word, Ty, NAMED};
 
 /// The least of its budget a run must have left for a step that runs in a
@@ -573,6 +575,11 @@ pub struct RunState {
     pub parked: Option<Parked>,
     /// Its halt marker, when it has one (read with the record, not from it).
     pub halt: Option<Halt>,
+    /// Each event the state is derived from, in order, without its bodies
+    /// (a step's handover, the run's pipeline and input): its `seq`, `at`,
+    /// `by` and `event`, and its own short fields; a move also names where
+    /// it left (`from`). What `cel pipeline run show --json` lists as `log`.
+    pub log: Vec<Value>,
     /// The step the run is at has ended (returned, failed or been skipped)
     /// since the run got to it.
     ended_here: bool,
@@ -895,6 +902,36 @@ impl RunState {
     /// Is step `i` an owner decision (a card the owner answers)?
     pub fn owner_decision(&self, i: usize) -> bool {
         matches!(self.pipeline.steps[i].kind, Kind::Decision(Decision::Owner))
+    }
+
+    /// What step `i` is handed for its field `name`: the latest round's
+    /// handover of the nearest step before it that handed it over, else the
+    /// run's input - with that step's index, none for the input.
+    pub fn given(&self, i: usize, name: &str) -> Option<(Value, Option<usize>)> {
+        (0..i)
+            .rev()
+            .find_map(|j| Some((self.steps[j].handover.as_ref()?.get(name)?.clone(), Some(j))))
+            .or_else(|| self.input.get(name).map(|v| (v.clone(), None)))
+    }
+
+    /// The agent that does step `i`, as the run engine names it: a
+    /// one-time step's lane for its latest round, once it has started, and
+    /// the product's agent for a long-lived step it owns. None for any other
+    /// step: a script, a decision, or one a recurring job owns (no recurring
+    /// job has an agent yet).
+    pub fn step_agent(&self, i: usize) -> Option<String> {
+        let Kind::Agent {
+            lifespan, owner, ..
+        } = &self.pipeline.steps[i].kind
+        else {
+            return None;
+        };
+        let round = self.steps[i].rounds;
+        match lifespan {
+            Lifespan::OneTime if round == 0 => None,
+            Lifespan::LongLived if owner.as_deref() != Some("product-agent") => None,
+            _ => crate::steps::step_key(self, i, round.max(1)).map(|k| k.agent),
+        }
     }
 
     fn step_index(&self, id: &str) -> Result<usize, String> {
@@ -1551,7 +1588,8 @@ impl RunState {
             .steps
             .iter()
             .zip(&self.steps)
-            .map(|(p, s)| {
+            .enumerate()
+            .map(|(i, (p, s))| {
                 let verdicts: Vec<Value> = s
                     .verdicts
                     .iter()
@@ -1560,13 +1598,78 @@ impl RunState {
                             "note": opt(&v.note), "by": v.by, "at": v.at})
                     })
                     .collect();
+                let (kind, lifespan, owner) = match &p.kind {
+                    Kind::Agent { lifespan, owner, .. } => (
+                        "agent",
+                        Some(match lifespan {
+                            Lifespan::OneTime => "one-time",
+                            Lifespan::LongLived => "long-lived",
+                        }),
+                        owner.clone(),
+                    ),
+                    Kind::Script { .. } => ("script", None, None),
+                    Kind::Decision(_) => ("decision", None, None),
+                };
+                let decision = match &p.kind {
+                    Kind::Decision(Decision::Checkpoint { rules, mode }) => {
+                        serde_json::json!({"call": "checkpoint", "rules": rules, "mode": mode})
+                    }
+                    Kind::Decision(Decision::Owner) => serde_json::json!({"call": "owner"}),
+                    _ => Value::Null,
+                };
+                let runs_on = match &p.runs_on {
+                    RunsOn::Host => Value::from("host"),
+                    RunsOn::Sandbox { provider, image, size } => {
+                        serde_json::json!({"sandbox": provider, "image": image, "size": size})
+                    }
+                };
+                let takes: Vec<Value> = p
+                    .takes
+                    .iter()
+                    .map(|f| {
+                        let given = self.given(i, &f.name);
+                        serde_json::json!({
+                            "name": f.name, "type": f.ty.to_string(),
+                            "value": given.as_ref().map_or(Value::Null, |(v, _)| v.clone()),
+                            "from": given.map(|(_, from)| from.map_or("input", |j| self.pipeline.steps[j].id.as_str()).to_string()),
+                        })
+                    })
+                    .collect();
+                let returns: Vec<Value> = p
+                    .returns
+                    .iter()
+                    .map(|f| serde_json::json!({"name": f.name, "type": f.ty.to_string()}))
+                    .collect();
+                let next: Vec<Value> = p
+                    .next
+                    .iter()
+                    .enumerate()
+                    .map(|(r, rule)| {
+                        let back = self.back_edge(i, r);
+                        serde_json::json!({
+                            "if": cond(rule), "to": self.name_of(place(rule.to)), "limit": rule.limit,
+                            "back_edge": matches!(rule.to, Target::Step(t) if t <= i),
+                            "limit_key": back.map(|(l, _, _)| self.limit_key(l)),
+                            "used": back.map(|(_, used, _)| used), "may": back.map(|(_, _, may)| may),
+                        })
+                    })
+                    .collect();
                 serde_json::json!({
-                    "id": s.id, "name": opt(&p.name), "state": s.status.word(),
-                    "rounds": s.rounds, "cost_usd": s.cost_usd, "active_secs": s.active_secs,
+                    "id": s.id, "name": opt(&p.name), "about": opt(&p.about), "state": s.status.word(),
+                    "kind": kind, "lifespan": lifespan, "owner": owner, "agent": self.step_agent(i),
+                    "decision": decision,
+                    "run": match &p.kind { Kind::Script { run } => Value::from(run.clone()), _ => Value::Null },
+                    "runs_on": runs_on, "when_paths": p.when_paths,
+                    "rounds": s.rounds, "max_rounds": p.max_rounds, "budget_usd": p.budget_usd,
+                    "timeout_secs": self.pipeline.timeout_minutes(i).map(|m| i64::from(m) * 60),
+                    "cost_usd": s.cost_usd, "active_secs": s.active_secs,
                     "started_at": opt(&s.started_at), "ended_at": opt(&s.ended_at),
                     "reason": opt(&s.reason),
+                    "takes": takes, "returns": returns,
                     "handover": s.handover.clone().map_or(Value::Null, Value::Object),
                     "verdicts": verdicts,
+                    "next": next,
+                    "unmatched": match p.unmatched { Unmatched::Park => "park", Unmatched::Ask => "ask" },
                 })
             })
             .collect();
@@ -1605,12 +1708,19 @@ impl RunState {
             "cost_usd": self.cost_usd(), "budget_usd": self.pipeline.limits.budget_usd,
             "active_secs": self.active_secs(),
             "active_time_secs": i64::from(self.pipeline.limits.active_minutes) * 60,
+            "limits": {
+                "budget_usd": self.budget_now(),
+                "active_time_secs": self.active_cap_now(),
+                "back_edges": self.back_edge_use(Limit::BackEdges).map(|(used, may)| serde_json::json!({"used": used, "may": may})),
+            },
             "steps": steps, "moves": moves, "decisions": decisions, "costs": costs,
             "problems": self.problems,
             "halted": self.halted_why(),
+            "halt_card": self.halt.as_ref().and_then(|h| h.card.clone()),
             "card": self.card,
             "parked_at": self.parked.map(|p| self.limit_key(p.limit)),
             "grants": self.grants,
+            "log": self.log,
         })
     }
 
@@ -2461,8 +2571,10 @@ pub(crate) fn replay(
                 continue;
             }
         }
-        if let Err(why) = Event::parse(&event, &body).and_then(|ev| s.take(&ev, &by, &at)) {
-            problems.push(format!("{place}: {why}"));
+        let from = s.name_of(s.at).to_string();
+        match Event::parse(&event, &body).and_then(|ev| s.take(&ev, &by, &at)) {
+            Ok(()) => s.log.push(logged(seq, &at, &by, &event, &body, &from)),
+            Err(why) => problems.push(format!("{place}: {why}")),
         }
     }
     let mut st = st.ok_or_else(|| {
@@ -2544,9 +2656,41 @@ fn created(
         card: None,
         parked: None,
         halt: None,
+        log: vec![logged(1, at, by, "run_created", body, "")],
         ended_here: false,
         decided: None,
     })
+}
+
+/// One event as the run's `log` lists it: its envelope and its own short
+/// fields, never a body (a handover, the pipeline, the input); a move with
+/// where it left (`from`).
+fn logged(
+    seq: u64,
+    at: &str,
+    by: &str,
+    event: &str,
+    body: &Map<String, Value>,
+    from: &str,
+) -> Value {
+    const SHORT: &[&str] = &[
+        "step", "to", "rule", "if", "reason", "limit", "then", "usd", "note", "verdict", "head",
+        "card", "via", "start", "bytes",
+    ];
+    let mut o = Map::new();
+    o.insert("seq".into(), seq.into());
+    o.insert("at".into(), at.into());
+    o.insert("by".into(), by.into());
+    o.insert("event".into(), event.into());
+    if event == "moved" {
+        o.insert("from".into(), from.into());
+    }
+    for k in SHORT {
+        if let Some(v) = body.get(*k) {
+            o.insert((*k).into(), v.clone());
+        }
+    }
+    Value::Object(o)
 }
 
 #[cfg(test)]

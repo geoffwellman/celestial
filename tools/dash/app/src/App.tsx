@@ -22,6 +22,7 @@ import { Backlog } from "./screens/Backlog"
 import { Home } from "./screens/Home"
 import { Placeholder } from "./screens/Placeholder"
 import { Risk } from "./screens/Risk"
+import { Runs } from "./screens/Runs"
 import { Talk } from "./screens/Talk"
 import { WITH } from "./talk"
 import { RECONNECTING, TalkSessionProvider, useTalkSession } from "./talkSession"
@@ -208,6 +209,8 @@ function Shell() {
             <Decisions ws={ws} />
           ) : screen.path === "/risk" ? (
             <Risk ws={ws} />
+          ) : screen.path === "/runs" ? (
+            <Runs ws={ws} />
           ) : screen.path === "/talk" ? (
             <Talk ws={ws} />
           ) : (

@@ -1,0 +1,240 @@
+import { useEffect, useState } from "react"
+import { meta } from "./api"
+
+// The Runs screen's feeds: GET /api/v2/runs (each workspace's `cel pipeline
+// run list --latest --json` and which products have a pipeline file), GET
+// /api/v2/run (one run, `cel pipeline run show --json`, its log capped) and
+// GET /api/v2/run-pane (a step's agent terminal, read only). Every field is
+// the CLI's; nothing here counts or derives a state.
+
+export interface RunRow {
+  ws: string
+  product: string
+  id: string
+  status: string
+  at: string | null
+  cost_usd: number | null
+  created_at: string | null
+  updated_at: string | null
+  input: Record<string, unknown>
+  said: string
+  card: string | null
+}
+
+export interface RunsProduct {
+  ws: string
+  name: string
+  state: "read" | "loading" | "unavailable"
+  pipeline: "valid" | "invalid" | "none" | null
+  problems: number
+}
+
+export interface RunsFeed {
+  at: string
+  workspaces: string[]
+  latest: number
+  products: RunsProduct[]
+  runs: RunRow[]
+  loading: string[]
+  unavailable: string[]
+}
+
+export interface Field {
+  name: string
+  type: string
+}
+
+export interface Rule {
+  if: string
+  to: string
+  limit: number | null
+  back_edge: boolean
+  limit_key: string | null
+  used: number | null
+  may: number | null
+}
+
+export interface Verdict {
+  verdict: string
+  head: string | null
+  note: string | null
+  by: string
+  at: string
+}
+
+export interface Step {
+  id: string
+  name: string | null
+  about: string | null
+  state: "pending" | "running" | "returned" | "failed" | "skipped"
+  kind: "agent" | "script" | "decision"
+  lifespan: "one-time" | "long-lived" | null
+  owner: string | null
+  agent: string | null
+  decision: { call: "checkpoint"; rules: string; mode: string } | { call: "owner" } | null
+  run: string | null
+  runs_on: "host" | { sandbox: string; image: string; size: string | null }
+  when_paths: string[]
+  rounds: number
+  max_rounds: number | null
+  budget_usd: number | null
+  timeout_secs: number | null
+  cost_usd: number
+  active_secs: number
+  started_at: string | null
+  ended_at: string | null
+  reason: string | null
+  takes: (Field & { value: unknown; from: string | null })[]
+  returns: Field[]
+  handover: Record<string, unknown> | null
+  verdicts: Verdict[]
+  next: Rule[]
+  unmatched: "park" | "ask"
+}
+
+export interface Move {
+  from: string
+  to: string
+  rule: number | null
+  if: string | null
+  reason: string | null
+  limit: string | null
+  then: string | null
+  by: string
+  at: string
+}
+
+export interface LogEvent {
+  seq: number
+  at: string
+  by: string
+  event: string
+  [field: string]: unknown
+}
+
+export interface Run {
+  ws: string
+  product: string
+  id: string
+  status: "new" | "running" | "waiting" | "parked" | "done" | "halted"
+  at: string | null
+  start: string
+  input: Record<string, unknown>
+  created_at: string
+  created_by: string
+  updated_at: string
+  events: number
+  cost_usd: number
+  active_secs: number
+  limits: { budget_usd: number; active_time_secs: number; back_edges: { used: number; may: number } | null }
+  steps: Step[]
+  moves: Move[]
+  decisions: { taken_at: string; to: string; note: string | null; by: string; at: string }[]
+  problems: string[]
+  halted: string | null
+  halt_card: string | null
+  card: string | null
+  parked_at: string | null
+  said: string
+  record: string
+  log: LogEvent[]
+  earlier: number
+  read_at: string
+}
+
+export interface Pane {
+  at: string
+  step: string
+  agent: string | null
+  live: boolean
+  backend?: string
+  text?: string
+  earlier?: number
+  note?: string
+  open?: { app: string; command: string } | null
+}
+
+const REFRESH_MS = 8000
+const LOADING_REFRESH_MS = 2000
+
+export interface Polled<T> {
+  data: T | null
+  error: string | null
+}
+
+// One poll per URL, as the other screens poll; a feed still reading says
+// so in `loading`, and the next ask comes sooner. A URL of null asks nothing.
+function usePoll<T>(url: string | null, every = REFRESH_MS): Polled<T> {
+  const [state, setState] = useState<Polled<T> & { url: string | null }>({ data: null, error: null, url })
+  useEffect(() => {
+    if (!url) return
+    let alive = true
+    let timer: ReturnType<typeof setTimeout> | undefined
+    const controller = new AbortController()
+    const tick = async () => {
+      let next = every
+      try {
+        const response = await fetch(url, { signal: controller.signal, headers: { accept: "application/json" } })
+        if (!response.ok) throw new Error(`${response.status} ${(await response.text()).slice(0, 160)}`)
+        const data = (await response.json()) as T & { loading?: string[] }
+        if (data.loading?.length) next = LOADING_REFRESH_MS
+        if (alive) setState({ data, error: null, url })
+      } catch (error) {
+        if (!alive || controller.signal.aborted) return
+        setState((s) => ({ ...s, url, error: error instanceof Error ? error.message : String(error) }))
+      }
+      if (alive) timer = setTimeout(tick, next)
+    }
+    void tick()
+    return () => {
+      alive = false
+      controller.abort()
+      clearTimeout(timer)
+    }
+  }, [url, every])
+  return state.url === url ? { data: state.data, error: state.error } : { data: null, error: null }
+}
+
+export interface RunRef {
+  ws: string
+  product: string
+  id: string
+}
+
+const q = (o: Record<string, string>) => new URLSearchParams(o).toString()
+
+export const useRuns = (ws: string) => usePoll<RunsFeed>(`/api/v2/runs?${q({ ws })}`)
+export const useRun = (r: RunRef | null) => usePoll<Run>(r && `/api/v2/run?${q({ ws: r.ws, product: r.product, id: r.id })}`)
+export const usePane = (r: RunRef | null, step: string | null) =>
+  usePoll<Pane>(r && step ? `/api/v2/run-pane?${q({ ws: r.ws, product: r.product, id: r.id, step })}` : null, 4000)
+
+// `<ws>/<product>/<id>`, the run's place in the page's address
+export const runKey = (r: RunRef) => `${r.ws}/${r.product}/${r.id}`
+export function parseRunKey(key: string | null): RunRef | null {
+  const m = /^([^/]+)\/([^/]+)\/(\d{6}-\d{6}-[0-9a-f]{4})$/.exec(key ?? "")
+  return m ? { ws: m[1], product: m[2], id: m[3] } : null
+}
+
+export const LIVE = (status: string) => status !== "done"
+
+// What a run was asked to do: its request, else its first text field.
+export function askOf(input: Record<string, unknown>) {
+  const text = typeof input.request === "string" ? input.request : Object.values(input).find((v) => typeof v === "string")
+  return typeof text === "string" ? text : ""
+}
+
+// The box: one message, the owner's, to the agent the run record names for
+// the step - the page sends which step, never an address.
+export async function mail(r: RunRef, step: string, text: string): Promise<{ ok: boolean; text: string }> {
+  try {
+    const response = await fetch("/api/v2/act", {
+      method: "POST",
+      headers: { "content-type": "application/json", "x-cel-csrf": meta("cel-csrf-token") },
+      body: JSON.stringify({ action: "run.mail", args: { ws: r.ws, product: r.product, run: r.id, step, text } }),
+    })
+    const body = (await response.text()).trim()
+    return { ok: response.ok, text: body || `${response.status}` }
+  } catch (error) {
+    return { ok: false, text: error instanceof Error ? error.message : String(error) }
+  }
+}

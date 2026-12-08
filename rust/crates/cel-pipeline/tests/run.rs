@@ -210,6 +210,117 @@ fn a_run_record_holds_steps_handover_verdicts_and_costs_in_an_append_only_log() 
     assert_eq!(j["cost_usd"], 3.0);
 }
 
+// What the dashboard's run view reads: each step as the run's pipeline
+// declares it (kind, lifespan, owner, its agent, where it runs, its rules
+// with which go back and how much of their limit is used), each field it
+// takes with the value it is handed and who gave it, the run's limits as
+// they stand, and its log without the bodies.
+#[test]
+fn show_json_gives_each_steps_definition_its_handover_in_and_the_log() {
+    let ws = Ws::new("show-json");
+    let run = new_run(&ws.0);
+    let events = [
+        started("intake"),
+        returned(
+            "intake",
+            json!({"task": "Add a widget", "acceptance_criteria": []}),
+        ),
+        moved("implement", None),
+        started("implement"),
+        returned("implement", json!({"pr": "widget#7", "head": HEAD1})),
+        moved("review", None),
+        started("review"),
+        returned("review", json!({"verdict": "changes"})),
+        moved("implement", Some(0)),
+        started("implement"),
+    ];
+    for ev in &events {
+        run.append("steward", ev).unwrap();
+    }
+    let j = run.state().unwrap().to_json();
+    let salt = run.id().rsplit('-').next().unwrap().to_string();
+    let step = |id: &str| {
+        j["steps"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|s| s["id"] == id)
+            .unwrap()
+            .clone()
+    };
+
+    let intake = step("intake");
+    assert_eq!(
+        (
+            intake["kind"].as_str(),
+            intake["lifespan"].as_str(),
+            intake["owner"].as_str()
+        ),
+        (Some("agent"), Some("long-lived"), Some("product-agent"))
+    );
+    assert_eq!(intake["agent"], "widget-orch");
+    assert_eq!(
+        intake["takes"],
+        json!([{"name": "request", "type": "text", "value": "Add a widget", "from": "input"}])
+    );
+    assert_eq!(
+        intake["returns"][0],
+        json!({"name": "acceptance_criteria", "type": "criterion[]"})
+    );
+
+    let implement = step("implement");
+    assert_eq!(implement["lifespan"], "one-time");
+    assert_eq!(implement["agent"], format!("widget-{salt}-implement-r2"));
+    assert_eq!(implement["runs_on"], "host");
+    assert_eq!(implement["timeout_secs"], 3600);
+    assert_eq!(
+        implement["takes"][0],
+        json!({"name": "acceptance_criteria", "type": "criterion[]", "value": [], "from": "intake"})
+    );
+
+    let review = step("review");
+    assert_eq!(
+        review["takes"][1],
+        json!({"name": "pr", "type": "pr", "value": "widget#7", "from": "implement"})
+    );
+    // the back-edge, with the target's max_rounds as its limit, two used
+    assert_eq!(
+        review["next"],
+        json!([{"if": "verdict=changes", "to": "implement", "limit": null, "back_edge": true,
+        "limit_key": "steps.implement.max_rounds", "used": 2, "may": 3}])
+    );
+
+    let land = step("land");
+    assert_eq!(
+        (
+            land["kind"].as_str(),
+            land["run"].as_str(),
+            land["agent"].as_str()
+        ),
+        (Some("script"), Some("cel pr land {pr}"), None)
+    );
+    assert_eq!(land["takes"][0]["value"], "widget#7");
+
+    assert_eq!(
+        j["limits"],
+        json!({"budget_usd": 5.0, "active_time_secs": 7200, "back_edges": {"used": 0, "may": 3}})
+    );
+    assert_eq!(j["halt_card"], Value::Null);
+    let log = j["log"].as_array().unwrap();
+    assert_eq!(log.len(), events.len() + 1);
+    assert_eq!(
+        log[0],
+        json!({"seq": 1, "at": log[0]["at"], "by": "owner", "event": "run_created", "start": "owner"})
+    );
+    assert!(log.iter().all(|e| e.get("handover").is_none()
+        && e.get("pipeline").is_none()
+        && e.get("input").is_none()));
+    assert_eq!(
+        log[9],
+        json!({"seq": 10, "at": log[9]["at"], "by": "steward", "event": "moved", "from": "review", "to": "implement", "rule": 0, "if": "verdict=changes"})
+    );
+}
+
 #[test]
 fn an_event_that_does_not_fit_the_run_is_refused_and_nothing_is_written() {
     let ws = Ws::new("refused");

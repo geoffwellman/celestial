@@ -739,8 +739,8 @@ any other problem is not cut: it is one more problem, and the run halts.
 ### Showing a run
 
 ```
-cel pipeline run list [<product>] [--json]          every run in this workspace (of one product), oldest first
-cel pipeline run show <product> <run-id> [--json]   one run
+cel pipeline run list [<product>] [--latest <n>] [--json]   every run in this workspace (of one product), oldest first
+cel pipeline run show <product> <run-id> [--json]           one run
 ```
 
 ```
@@ -801,22 +801,50 @@ limit `at` that limit, and the owner's decisions are listed after the
 moves, each with its note.
 
 `--json` prints the same as one object: `product`, `id`, `status`, `at` (the
-step it is at), `start`, `input`, `created_at`, `created_by`, `updated_at`,
-`events`, `cost_usd`, `budget_usd`, `active_secs`, `active_time_secs`, and
-`steps` (each with `id`, `name`, `state`, `rounds`, `cost_usd`,
-`active_secs`, `started_at`, `ended_at`, `reason`, `handover`, `verdicts`),
-`moves` (`from`, `to`, `rule`, `if`, `reason`, `limit`, `then`, `by`, `at`), `decisions`
+step it is at), `said` (the status line the text form prints), `start`,
+`input`, `created_at`, `created_by`, `updated_at`, `events`, `record` (the
+path of its `events.jsonl`), `cost_usd`, `budget_usd`, `active_secs`,
+`active_time_secs`, `limits` (the budget and active time the run is held to
+now, an owner's grant included, and `back_edges`, `used` of `may`, when the
+pipeline sets a run-wide back-edge limit), and `steps` (each with `id`,
+`name`, `about`, `state`, `kind` (`agent`, `script` or `decision`),
+`lifespan`, `owner`, `agent` (the agent its round runs as, when there is
+one), `decision`, `run`, `runs_on`, `when_paths`, `rounds`, `max_rounds`,
+`budget_usd`, `timeout_secs`, `cost_usd`, `active_secs`, `started_at`,
+`ended_at`, `reason`, `takes` (each field it takes, its type, the value it
+gets and the step it is `from`, or `input`), `returns`, `next` (its rules,
+each with `if`, `to`, `limit`, and for a back-edge `back_edge`, `limit_key`,
+`used` and `may`), `unmatched`, `handover`, `verdicts`), `moves` (`from`, `to`, `rule`, `if`, `reason`, `limit`, `then`, `by`, `at`), `decisions`
 (`taken_at`, `to`, `note`, `by`, `at`), `costs` (`step`,
 `usd`, `note`, `by`, `at`), `problems`, `halted` (why it is halted, or
-null), `card` (the card it waits on: at `ask` or `park`, or an owner decision's), `parked_at` (the limit that
-parked it) and `grants` (each limit the owner has let it go on past, and
-how often). `run list --json` gives each run's `product`, `id`, `status`,
-`at`, `cost_usd`, `created_at` and `updated_at`. `tick --json` gives, for
+null), `halt_card` (the card a halted run filed), `card` (the card it waits on: at `ask` or `park`, or an owner decision's), `parked_at` (the limit that
+parked it), `grants` (each limit the owner has let it go on past, and
+how often) and `log` (its events as read, newest last). `run list --json` gives each run's `product`, `id`, `status`,
+`at`, `said`, `input`, `card`, `cost_usd`, `created_at` and `updated_at`;
+with `--latest <n>` it lists every run not yet done and, of each product's
+done runs, only the `n` latest (the older ones are not read). `tick --json` gives, for
 each run, what it did (`did`, one line each) or its `error`.
 
 All three exit 0 when they read (or passed over) what they were asked
 for, 1 when a run is not there or cannot be read or written, and 2 for a
 usage error.
+
+### Seeing a run on the dashboard
+
+The dashboard's **Runs** screen (`cel dash`, `/runs`) lists each product's
+runs, live first, with where each is and what it has cost; a run opens on
+its own view: the step strip (each step's state, lifespan, owner, round and
+cost, in pipeline order, back-edges marked), the selected step's details
+(what it takes and from where, what it returns, its verdicts, timing, its
+limits and its `next` rules), the run's limits, and its moves. A halted run
+shows why and a parked one which limit parked it, each with a link to its
+decision card on the Decisions screen. Beside them, in a pane that can be
+resized, is the step's agent terminal as its session backend lets it be
+read (`rex capture` for Rex, `herdr pane read` for Herdr; nothing for a
+sandbox or a script step, which says so), with the command that opens it in
+Rex or Herdr. While a step runs, the owner can mail its agent one message
+(`cel inbox send`). Everything on it comes through `cel pipeline run list
+--latest` and `run show --json`; nothing on it moves or runs a run.
 
 ## Running steps
 
