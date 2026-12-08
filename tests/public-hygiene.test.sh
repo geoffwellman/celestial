@@ -55,6 +55,25 @@ test_hygiene_rejects_letter_and_mixed_ticket_keys() {
   rm -rf "$T"
 }
 
+# The dashboard's minified bundle is built from scanned source: a minifier
+# name minus a number there is not a ticket. The same text in its source is,
+# and a secret in the bundle is still found.
+test_hygiene_ticket_rule_skips_the_minified_dashboard_bundle() {
+  _hygiene_fixture
+  mkdir -p "$T/repo/tools/dash/app/dist/assets" "$T/repo/tools/dash/app/src"
+  printf 'if(a<=%s-120)return z();\n' Y2 > "$T/repo/tools/dash/app/dist/assets/index-x.js"
+  git -C "$T/repo" add -A
+  _hygiene_scan || { rm -rf "$T"; return 1; }
+  printf 'if(a<=%s-120)return z();\n' Y2 > "$T/repo/tools/dash/app/src/x.ts"
+  git -C "$T/repo" add -A
+  assert_fails _hygiene_scan || { rm -rf "$T"; return 1; }
+  rm "$T/repo/tools/dash/app/src/x.ts"
+  printf -- '-----BEGIN %s KEY-----\n' 'PRIVATE' >> "$T/repo/tools/dash/app/dist/assets/index-x.js"
+  git -C "$T/repo" add -A
+  assert_fails _hygiene_scan || { rm -rf "$T"; return 1; }
+  rm -rf "$T"
+}
+
 # Vendored upstream text names standards the same way a ticket looks: the FIPS
 # 203/204 parameter sets, a UTC offset, the Apache licence URL, the CC-BY-4.0
 # licence id. Exactly those tokens pass; the same prefixes with any other

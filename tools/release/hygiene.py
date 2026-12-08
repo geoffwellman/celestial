@@ -61,7 +61,15 @@ def git(root, *args):
     return subprocess.check_output(["git", "-C", str(root), *args], stderr=subprocess.PIPE)
 
 
-def scan_text(label, text, private_rules, findings):
+# The dashboard's built bundle is minified from tools/dash/app/src, which is
+# scanned itself: its names are the minifier's, so a short name minus a number
+# is code, not a ticket. The ticket rule skips it; secrets and private
+# patterns read it all.
+def minified_bundle(name):
+    return name.startswith("tools/dash/app/dist/assets/") and name.endswith(".js")
+
+
+def scan_text(label, text, private_rules, findings, tickets=True):
     for number, line in enumerate(text.splitlines(), 1):
         for category, rule in SECRET_RULES.items():
             if rule.search(line):
@@ -69,6 +77,8 @@ def scan_text(label, text, private_rules, findings):
         for index, rule in enumerate(private_rules, 1):
             if rule.search(line):
                 findings.add((label, number, f"private pattern {index}"))
+        if not tickets:
+            continue
         # Do not mistake the literal standard regex character class for a
         # ticket. Only this exact syntax is exempt, not bracketed content.
         ticket_text = line.replace("[A-Z0-9]", " " * len("[A-Z0-9]"))
@@ -165,7 +175,7 @@ def main():
                 if link:
                     findings.add((label, 0, "symlink or submodule requires explicit publication review"))
                 scan_text(label, label, rules, findings)
-                scan_text(label, content.decode("utf-8", errors="replace"), rules, findings)
+                scan_text(label, content.decode("utf-8", errors="replace"), rules, findings, tickets=not minified_bundle(name))
         for label, line, category in sorted(findings):
             safe_label = label
             for rule in [*SECRET_RULES.values(), *rules]:
