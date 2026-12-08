@@ -1993,6 +1993,10 @@ td .meta {
   font-family: var(--ui-font-mono);
 }
 
+.pipe-fields .meta {
+  display: inline;
+}
+
 .pipe-yaml[data-slot="tabs-panel"] {
   display: grid;
   gap: calc(var(--ui-spacing) * 3);
