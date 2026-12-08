@@ -504,7 +504,7 @@ test_dash_app_pipelines_read_check_and_save_through_cel() {
     "$(cd "$SAMPLE_WS" && "$CEL_ROOT/bin/cel" pipeline validate widget --json | jq -c '[.[0].valid, .[0].problems, [.[0].pipeline.steps[].id], null]')" || { _da_down; return 1; }
   # gadget has none: Celestial's documented example, read by cel
   body="$(curl -s -m 20 "http://127.0.0.1:$DASH_PORT/api/v2/pipeline?ws=sample&product=gadget")"
-  assert_eq "$(jq -c '[.text, (.example.pipeline.steps | map(.id)), (.example.text | test("^pipeline: celestial$"; "m"))]' <<<"$body")" \
+  assert_eq "$(jq -c '[.text, (.example.pipeline.steps | map(.id)), (.example.text | split("\n") | index("pipeline: celestial") != null)]' <<<"$body")" \
     '[null,["intake","implement","review","qa","checkpoint","land"],true]' || { _da_down; return 1; }
   # a draft with an unknown key: the same lines `cel pipeline validate` prints for it in that file
   draft="$(sed 's/^    run: cel pr land {pr}$/&\n    colour: blue/' "$F")"
