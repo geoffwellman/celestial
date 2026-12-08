@@ -429,7 +429,8 @@ CASES = [
                          r"|(?:^|/)wrangler\.[^/]+$|\.tf$|\.tfvars$|(?:^|/)terraform/|\.(?:service|timer|socket)$"
                          r"|(?:^|/)systemd/|(?:^|/)(?:fly\.toml|render\.yaml|vercel\.json|netlify\.toml|Procfile)$"
                          r"|(?:^|/)\.devcontainer/|(?:^|/)(?:k8s|helm|kubernetes|charts)/|(?:^|/)dns/"
-                         r"|(?:^|/)(?:setup|install|bootstrap|deploy)\.sh$", I)),
+                         r"|(?:^|/)(?:setup|install|bootstrap|deploy)\.sh$"
+                         r"|^\.cel/images/|^docker/image-tools/", I)),
     dict(id="ship-flags", group="Shipping", title="feature flag defaults, schedules, rate limits", tier="T2",
          effect="points",
          path=re.compile(r"(?:^|/)(?:feature-?flags?|flags|toggles)(?:/|[._-])|(?:^|/)(?:crontab|[^/]*\.cron)$"

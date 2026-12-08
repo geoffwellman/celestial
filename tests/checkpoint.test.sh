@@ -2056,3 +2056,21 @@ test_gate_and_replay_count_the_latest_label() {
   assert_eq "$(python3 "$CEL_ROOT/tools/checkpoint/gate.py" replay --now "$GT_NOW" "$GT_F")" null || { rm -rf "$T"; return 1; }
   rm -rf "$T"
 }
+
+# AN IMAGE RECIPE OR SETUP SCRIPT SHIPS CHANGES: a product's image recipe
+# (.cel/images/) and the setup scripts every image is built with
+# (docker/image-tools/, warm.sh as much as its Dockerfile) are the
+# `ship-infra` ask floor; the code that reads recipes and a file named like
+# one elsewhere are not.
+test_image_recipe_and_setup_script_are_a_ship_infra_floor() {
+  local path out
+  for path in .cel/images/widget.yaml docker/image-tools/warm.sh docker/image-tools/Dockerfile; do
+    out="$(_ck_eval "$(_ck_mod "$path" ' warm:' '+  - npm: web')")" || return 1
+    assert_eq "$(_floor_of "$out" ship-infra)" ask || { echo "  $path"; return 1; }
+    [ "$(jq -r .call <<<"$out")" != land ] || { echo "$path: called land"; return 1; }
+  done
+  for path in lib/image.sh tools/images/widget.yaml; do
+    out="$(_ck_eval "$(_ck_mod "$path" ' warm:' '+  - npm: web')")" || return 1
+    assert_eq "$(_floor_of "$out" ship-infra)" none || { echo "  $path fired ship-infra"; return 1; }
+  done
+}

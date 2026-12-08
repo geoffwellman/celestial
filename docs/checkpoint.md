@@ -273,7 +273,8 @@ The versions so far:
 
 - **r1**: the first rules.
 - **r2**: three signals that r1 read in the wrong place are read in the
-  right one. No score, threshold, other floor or other signal changed.
+  right one, and one floor reads two more paths. No score, threshold or
+  other signal changed.
   - `money-invoices` does not fire on a receipt whose path says it is a
     sandbox's, a run's, a delivery's or a read receipt and names no money
     ([a money document](#hard-floors)). Under r1 a change to a sandbox's
@@ -294,6 +295,10 @@ The versions so far:
     repository's own suite for that crate, was told no test names them.
     Each call now records what this signal read (`tested`,
     [What is recorded](#what-is-recorded)).
+  - `ship-infra` also fires on a product's agent image recipe
+    (`.cel/images/`) and on the setup scripts every agent image is built
+    with (`docker/image-tools/`): an image's contents ship as surely as a
+    Dockerfile's. This one widens a floor; it needs no approval.
 
   The first two lower a hard floor, which is the owner's to approve. Each is
   kept beside the rules (`NARROWED` in `tools/checkpoint/checkpoint.py`) with
@@ -492,7 +497,7 @@ score can raise a call above its floors but never lower one below them.
 | Contracts | `contract-analytics`: removing or changing an event | +15 | tracking plans; a removed `track(...)` call |
 | Shipping | `ship-rules`: the checkpoint's rules, agent rules, roles | **block** | `AGENTS.md`/`CLAUDE.md`, `.cel/pipelines/`, `.cel/checkpoint/`, `core/roles/`, CODEOWNERS and rulesets, the checkpoint's own code |
 | Shipping | `ship-tests`: tests removed, skipped or weakened | ask | the test scanner (below) |
-| Shipping | `ship-infra`: CI, deploy, infrastructure | ask | workflows, Dockerfiles, compose, `wrangler.*`, Terraform, systemd units, setup scripts |
+| Shipping | `ship-infra`: CI, deploy, infrastructure | ask | workflows, Dockerfiles, compose, `wrangler.*`, Terraform, systemd units, setup scripts, agent image recipes (`.cel/images/`) and the setup scripts every agent image is built with (`docker/image-tools/`) |
 | Shipping | `ship-flags`: flag defaults, schedules, rate limits | +15 | flag, cron and rate-limit paths |
 | Shipping | `ui-no-qa`: UI paths changed, no QA pass | ask | UI files with no QA agent approval at the head |
 | Shipping | `unscanned`: the diff is too large to scan whole | ask | a diff over 2 MiB on the land path (`CEL_CHECKPOINT_LAND_MAX_DIFF`), 16 MiB for `cel checkpoint record` (`CEL_CHECKPOINT_MAX_DIFF`) |
