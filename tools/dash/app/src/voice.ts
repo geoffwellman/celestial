@@ -20,6 +20,9 @@ export interface LiveEvents {
 
 export interface LiveSession {
   sendAudio(pcm16: ArrayBuffer): void
+  // words put to the voice that are not the owner's speech: the talk's own
+  // notice of what the agent has answered, which the voice then says
+  say(text: string): void
   close(): void
 }
 
@@ -98,6 +101,10 @@ const gemini: LiveProvider = (grant, ev) => {
     sendAudio(pcm16) {
       if (ws.readyState !== WebSocket.OPEN) return
       ws.send(JSON.stringify({ realtimeInput: { audio: { data: toBase64(pcm16), mimeType: "audio/pcm;rate=16000" } } }))
+    },
+    say(text) {
+      if (ws.readyState !== WebSocket.OPEN) return
+      ws.send(JSON.stringify({ clientContent: { turns: [{ role: "user", parts: [{ text }] }], turnComplete: true } }))
     },
     close() {
       if (ws.readyState === WebSocket.OPEN || ws.readyState === WebSocket.CONNECTING) ws.close(1000)

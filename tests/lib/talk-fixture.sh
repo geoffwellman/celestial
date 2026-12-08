@@ -43,6 +43,10 @@ _tk_google() {
 # with a backlog item and a page of its own. TK_NO_KEY=1 starts the server
 # with no Google key; TK_CONFIG is the box config's talk: section; TK_TWIN=1
 # gives the box a second workspace, beta, which builds a widget of its own.
+# TK_MAIL=1 puts a wrapper in front of the server's `cel`: its next `inbox
+# send` after $T/mail.mode is written ("hold": delivered; anything else: not)
+# says it has started ($T/mail.flying) and waits for $T/mail.go, so a test
+# can end a talk while a message is on its way.
 # Nothing of the caller's reaches the server: no Google key, no CEL_TALK_*
 # knob. Each test has its own stand-in, port, log and dashboard, and the
 # EXIT trap stops both however the test ends.
@@ -99,8 +103,21 @@ EOS
   _tk_google
   if [ "${TK_NO_KEY:-0}" = 1 ]; then unset GEMINI_API_KEY; else export GEMINI_API_KEY="$TK_KEY"; fi
   export CEL_TALK_GEMINI_BASE="$TK_GOOGLE" CEL_CONFIG_FILE="$T/config.yaml" CEL_DASH_STATE_DIR="$T/state"
+  if [ "${TK_MAIL:-0}" = 1 ]; then
+    cat >"$T/bin/talk-cel" <<EOS
+#!/usr/bin/env bash
+if [ "\${1:-} \${2:-}" = "inbox send" ] && [ -s "$T/mail.mode" ]; then
+  mode="\$(cat "$T/mail.mode")"; : > "$T/mail.mode"; : > "$T/mail.flying"
+  while [ ! -e "$T/mail.go" ]; do sleep 0.05; done
+  [ "\$mode" = hold ] || exit 1
+fi
+exec "$CEL_ROOT/bin/cel" "\$@"
+EOS
+    chmod +x "$T/bin/talk-cel"
+    export CEL_DASH_CEL="$T/bin/talk-cel"
+  fi
   _dash_launch "$T/dash.log" "$cfg" "$T/bin:$PATH" || return 1
-  unset GEMINI_API_KEY CEL_TALK_GEMINI_BASE
+  unset GEMINI_API_KEY CEL_TALK_GEMINI_BASE CEL_DASH_CEL
   PATH="$T/bin:$PATH" fake_unit "$T/units" cel-dash.service "$DASH_PID"
   TOKEN="$(curl -sf "http://127.0.0.1:$DASH_PORT/api/session" | jq -r .csrfToken)"
 }

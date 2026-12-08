@@ -1,5 +1,5 @@
 import { createContext, useContext, useEffect, useMemo, useState, type ReactNode } from "react"
-import { WITH, post, type Draft, type Grant, type Line, type Recipient, type Resumed, type TalkRecord, type ToolCall, type ToolResponse } from "./talk"
+import { WITH, post, readTalk, type Draft, type Grant, type Line, type News, type Recipient, type Resumed, type TalkRecord, type ToolCall, type ToolResponse } from "./talk"
 import { AUDIO, PROVIDERS, type LiveSession, type Mic, type Player } from "./voice"
 
 // THE ONE LIVE TALK OF THE PAGE. It is owned here, above the router (App
@@ -24,6 +24,8 @@ interface View {
   mic: boolean
   lines: Line[]
   drafts: Draft[]
+  // what the agent has said into the talk, oldest first
+  news: News[]
   said: string | null
   // `said` came of something he did not press End for, and no screen has shown it yet
   unread: boolean
@@ -44,6 +46,8 @@ const CLOSED = "The voice closed the session, so the talk ended."
 const SILENT = "The voice did not answer, so the talk did not start. Press Start talking again; if it keeps happening, use Check the connection."
 // how often a live talk tells the server the page is still here
 const ALIVE_MS = 30000
+// how often a live talk asks what the agent has said since
+const NEWS_MS = 4000
 // what a tool call carries of the transcript (tools/dash/talk.mjs TAIL_LINES, TAIL_CHARS)
 const TAIL_LINES = 8
 const TAIL_CHARS = 1500
@@ -60,7 +64,7 @@ const TIME_UP_SLACK_MS = 3000
 // the end sent as the page goes must fit the browser's 64 KiB for a request that outlives it
 const KEEPALIVE_MAX = 60000
 
-const IDLE: View = { phase: "idle", talk: null, mic: false, lines: [], drafts: [], said: null, unread: false, ended: null, settled: 0 }
+const IDLE: View = { phase: "idle", talk: null, mic: false, lines: [], drafts: [], news: [], said: null, unread: false, ended: null, settled: 0 }
 
 type Close = { code: number; reason: string }
 // the one line for an end he did not ask for, from how the server ended it
@@ -90,6 +94,9 @@ function createSession(publish: (view: View) => void) {
   let until = 0
   let timer: ReturnType<typeof setTimeout> | undefined
   let beat: ReturnType<typeof setInterval> | undefined
+  let watch: ReturnType<typeof setInterval> | undefined
+  // the news already put to the voice in this talk, by key
+  const told = new Set<string>()
   let again: ReturnType<typeof setTimeout> | undefined
   let silent: ReturnType<typeof setTimeout> | undefined
 
@@ -103,6 +110,7 @@ function createSession(publish: (view: View) => void) {
   const stop = () => {
     clearTimeout(timer)
     clearInterval(beat)
+    clearInterval(watch)
     clearTimeout(again)
     clearTimeout(silent)
     link++
@@ -152,6 +160,27 @@ function createSession(publish: (view: View) => void) {
     if (!r || !r.ok) return calls.map((c) => ({ id: c.id, name: c.name, response: { error: r ? r.line : "This talk has ended." } }))
     set({ drafts: r.value.drafts })
     return r.value.responses
+  }
+
+  // WHAT THE AGENT HAS SAID SINCE THE LAST LOOK - its answer, its word that
+  // it has started, or the holding line for a slow one (tools/dash/talk.mjs
+  // newsOf) - is put to the open voice session, each item once in the talk,
+  // and the voice says it, whichever screen he is on. While the connection is
+  // down nothing is put to it and nothing counts as told: what arrived
+  // meanwhile is told once the talk is picked up, and what was told before
+  // the drop is not told again.
+  const listen = async () => {
+    const g = grant
+    // nothing comes back before something was handed off
+    if (!g || !view.drafts.some((d) => d.sent)) return
+    const t = await readTalk(g.session)
+    if (!t || grant !== g) return
+    if (t.news.map((n) => n.key).join() !== view.news.map((n) => n.key).join()) set({ news: t.news })
+    if (view.phase !== "live" || !live) return
+    const fresh = t.news.filter((n) => !told.has(n.key))
+    if (!fresh.length) return
+    for (const n of fresh) told.add(n.key)
+    live.say(fresh.map((n) => n.say).join("\n\n"))
   }
 
   // A DROPPED CONNECTION IS PICKED UP IN THE SAME TALK: the server mints a
@@ -248,8 +277,9 @@ function createSession(publish: (view: View) => void) {
     // the page says it is not driven by automation and was clicked by hand
     const hints = { webdriver: navigator.webdriver !== false, activated: navigator.userActivation?.hasBeenActive === true }
     handle = null
+    told.clear()
     player = AUDIO.player()
-    set({ phase: "connecting", talk: target, lines: [], drafts: [], said: null, unread: false, ended: null })
+    set({ phase: "connecting", talk: target, lines: [], drafts: [], news: [], said: null, unread: false, ended: null })
     // the microphone first: a talk whose microphone will not open asks the
     // server for nothing, so nothing is counted against the month
     let opened: Mic
@@ -285,6 +315,7 @@ function createSession(publish: (view: View) => void) {
     // the page is still here, with what it has heard: a talk whose page dies
     // without a word still reaches the agent it was with (the server's sweep)
     beat = setInterval(() => void post("alive", { session: g.session, transcript: view.lines }), ALIVE_MS)
+    watch = setInterval(() => void listen(), NEWS_MS)
   }
 
   const end = () => {

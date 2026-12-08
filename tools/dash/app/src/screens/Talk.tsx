@@ -5,7 +5,7 @@ import { SegmentedControl, SegmentedControlIndicator, SegmentedControlItem } fro
 import { Select, SelectContent, SelectItem, SelectLabel, SelectTrigger, SelectValue } from "@ui-sdk/react/select"
 import { useEffect, useRef, useState } from "react"
 import { plural } from "../format"
-import { ORDER, WITH, post, usd, useTalkStatus, type Check, type Draft, type Recipient, type TalkProduct } from "../talk"
+import { ORDER, WITH, post, usd, useTalkStatus, type Check, type Draft, type News, type Recipient, type TalkProduct } from "../talk"
 import { useTalkSession } from "../talkSession"
 
 const keyOf = (ws: string, name: string) => `${ws}/${name}`
@@ -18,7 +18,7 @@ function checkLine(c: Check) {
   return `Last connection check ${when(c.at)} failed: ${c.line ?? "the voice model did not answer."}`
 }
 
-function Drafts({ drafts, empty }: { drafts: Draft[]; empty: string }) {
+function Drafts({ drafts, empty, sentTo }: { drafts: Draft[]; empty: string; sentTo: string }) {
   if (!drafts.length) return <p className="empty">{empty}</p>
   return (
     <ol className="tk-drafts">
@@ -33,6 +33,22 @@ function Drafts({ drafts, empty }: { drafts: Draft[]; empty: string }) {
               ))}
             </ul>
           )}
+          {d.sent && <p className="meta">Sent to {sentTo} during the talk.</p>}
+        </li>
+      ))}
+    </ol>
+  )
+}
+
+// what the agent has said into the talk, oldest first
+function Said({ news }: { news: News[] }) {
+  if (!news.length) return null
+  return (
+    <ol className="tk-talks" aria-label="Answers during the talk">
+      {news.map((n) => (
+        <li key={n.key}>
+          <p className="meta">{n.kind === "reply" ? `${n.by} answered` : n.kind === "working" ? `${n.by} has started` : "No answer yet"}</p>
+          {n.kind === "holding" ? <p>{n.text}</p> : <blockquote>{n.text}</blockquote>}
         </li>
       ))}
     </ol>
@@ -45,6 +61,9 @@ function Talks({ product }: { product: TalkProduct }) {
     <ol className="tk-talks">
       {product.talks.map((t) => {
         const w = WITH[t.to]
+        // its answers that stand, as it gave them into the talk; a talk answered before there were any has the one
+        const answers = t.news.filter((n) => n.kind === "reply")
+        const begun = t.news.findLast((n) => n.kind === "working")
         return (
           <li key={t.id}>
             <p>
@@ -53,14 +72,16 @@ function Talks({ product }: { product: TalkProduct }) {
                 {t.test ? "test talk" : "talk"} {t.id} with {w.name(product.name)}, {plural(t.drafts.length, w.draft)}
               </span>
             </p>
-            {t.reply ? (
+            {answers.length ? (
+              answers.map((n) => <blockquote key={n.key}>{n.text}</blockquote>)
+            ) : t.reply ? (
               <blockquote>{t.reply.text}</blockquote>
             ) : !t.ended ? (
-              <p className="meta">Still open, or the page closed before it ended.</p>
+              <p className="meta">Still open, or the page closed before it ended.{begun ? ` ${begun.by} has started: ${begun.text}` : ""}</p>
             ) : t.test ? (
               <p className="meta">A test: kept here, never sent to {w.short}.</p>
             ) : t.sent ? (
-              <p className="meta">Sent to {w.name(product.name)}; no reply yet.</p>
+              <p className="meta">{begun ? `Sent to ${w.name(product.name)}, which has started: ${begun.text}` : `Sent to ${w.name(product.name)}; no reply yet.`}</p>
             ) : (
               <p className="meta">Nothing was said, so nothing went to {w.short}.</p>
             )}
@@ -79,7 +100,7 @@ export function Talk({ ws }: { ws: string }) {
   const [pick, setPick] = useState<string | null>(null)
   const [toPick, setToPick] = useState<Recipient | null>(null)
   const [checking, setChecking] = useState<string | null>(null)
-  const { phase, lines, drafts, ended, said, unread, settled, dismiss } = session
+  const { phase, lines, drafts, news, ended, said, unread, settled, dismiss } = session
   const refresh = status.refresh
 
   // a talk that was refused or has ended changed the list of talks and the spend
@@ -137,7 +158,7 @@ export function Talk({ ws }: { ws: string }) {
       <header className="screen-head">
         <h1 tabIndex={-1}>Talk</h1>
         <p>
-          Talk an idea through by voice with a product's lead, its orchestrator, or core. The lead's voice reads that product's backlog, plan and spec pages and open pull requests, and drafts items; it never changes the backlog. It reads your open decision cards and records your answer once it has read the card and your option back and you say yes (never a decide-first card), says what is in flight, and sends your note to the lead or the builder. The orchestrator's voice reads the same product - its backlog, its pull requests with their review and CI, what is in flight and your decision cards about it - changes nothing, and notes what you ask the orchestrator to do. Core's voice reads every workspace - products, agents, backlogs, pull requests, what is in flight and your decision cards - changes nothing, and notes what you ask core to do. When you end, the transcript and what the voice noted go to the agent you talked to: a lead turns drafts into proposed items and ranks them, the orchestrator and core act on your requests with the authority they already have, and each replies here.
+          Talk an idea through by voice with a product's lead, its orchestrator, or core. The lead's voice reads that product's backlog, plan and spec pages and open pull requests, and drafts items; it never changes the backlog. It reads your open decision cards and records your answer once it has read the card and your option back and you say yes (never a decide-first card), says what is in flight, and sends your note to the lead or the builder. The orchestrator's voice reads the same product - its backlog, its pull requests with their review and CI, what is in flight and your decision cards about it - and changes nothing itself. Core's voice reads every workspace - products, agents, backlogs, pull requests, what is in flight and your decision cards - and changes nothing itself. What you ask for, the voice reads back; when you say yes it goes to the agent you are talking to at once, and what the agent answers is spoken here while the talk is open. When you end, the transcript and anything not yet sent go to that agent: a lead turns drafts into proposed items and ranks them, the orchestrator and core act on your requests with the authority they already have, and each replies here.
           Whichever you talk to, the voice recalls the product's recent talks and their replies.
         </p>
       </header>
@@ -227,7 +248,8 @@ export function Talk({ ws }: { ws: string }) {
                 <h2 id="tk-drafts-h">{shown.drafts}</h2>
                 <p>{shown.note}</p>
               </header>
-              <Drafts drafts={drafts} empty={shown.empty} />
+              <Drafts drafts={drafts} empty={shown.empty} sentTo={shown.name(on?.product ?? product?.name ?? "")} />
+              <Said news={news} />
             </section>
           </div>
           {ended && (
@@ -240,7 +262,8 @@ export function Talk({ ws }: { ws: string }) {
                   <p>A test talk: kept on the dashboard's side and not sent to {WITH[ended.to].short}.</p>
                 ) : ended.sent ? (
                   <p>
-                    Sent to {WITH[ended.to].name(ended.product)} with {plural(ended.drafts.length, WITH[ended.to].draft)}; the transcript is kept in its folder. Its reply shows below when it comes.
+                    Sent to {WITH[ended.to].name(ended.product)} with {plural(ended.drafts.length, WITH[ended.to].draft)}
+                    {ended.drafts.some((d) => d.sent) ? ` (${ended.drafts.filter((d) => d.sent).length} already sent during the talk)` : ""}; the transcript is kept in its folder. Its reply shows below when it comes.
                   </p>
                 ) : (
                   <p>Nothing was said, so nothing went to {WITH[ended.to].short}.</p>

@@ -96,11 +96,21 @@ A talk from the owner
 - The owner can talk to you by voice on the dashboard's Talk screen (Talk to:
   Orchestrator). The voice there reads your product - its backlog and pages,
   your open PRs with their review and CI, what is in flight and his decision
-  cards about the product - and changes nothing; it only notes what he asks
-  for. When the talk ends, one message reaches `<product>-orch` from `talk`:
-  `TALK <id>: ...`, with every request (title, what he wants and why, how he
-  would know it is done) and the transcript, which is also kept in
-  `.cel/products/<product>/orchestrator/talks/`.
+  cards about the product - and changes nothing itself. What he asks for and
+  says yes to reaches `<product>-orch` AT ONCE, while he is still talking,
+  as its own message from `owner`: `REQUEST from the owner, by voice (talk
+  <id>, request <n>), while he is still talking: ...`. He is waiting in the
+  talk: act on it before anything else that can wait, and answer with `cel
+  talk reply <id> --text "..."`. The answer is spoken to him there, so make
+  its first line one fit to be said aloud ("Rebased widget#5; its checks
+  are running."). If it will take you more than a minute, say first that
+  you have started: `cel talk reply <id> --working "Rebasing it now."` (one
+  line, also spoken; not an answer, and no notice). Each request is sent
+  once.
+- When the talk ends, one more message reaches you from `talk`: `TALK <id>:
+  ...`, with the transcript - also kept in
+  `.cel/products/<product>/orchestrator/talks/` - and every request not
+  already sent to you; the ones you already have are named, not repeated.
 - Read the transcript, not just the requests: he may have changed his mind
   halfway, or asked for something the voice did not note.
 - Act with the authority you already have; a talk gives you no more. What is
@@ -116,7 +126,9 @@ A talk from the owner
   its checks are green; passed the export idea to widget-lead; left the
   pricing question - it is on a decision card for you." The answer shows on
   his Talk screen beside that talk, and he gets one routine notice; not
-  `cel inbox send root`. A second reply replaces the first.
+  `cel inbox send root`. Each answer you give while the talk is open is
+  spoken and stands; once it has ended, a later answer replaces an earlier
+  one.
 - The answer is shown to the owner and recalled to the voice in his later
   talks about your product, so it is sent to the voice provider: put no
   secret, token or private path in it, and write it to stand on its own.

@@ -6,6 +6,20 @@ export interface Draft {
   why: string
   criteria: string[]
   at: string
+  // when it was handed to the agent during the talk (hand_off), if it was
+  sent?: string
+}
+
+// What the agent has said into a talk (tools/dash/talk.mjs newsOf): its
+// answer, its word that it has started, or the holding line for a request it
+// has not answered yet. `say` is what a live talk puts to its voice, once.
+export interface News {
+  key: string
+  kind: "reply" | "working" | "holding"
+  by: string
+  at: string
+  text: string
+  say: string
 }
 
 // who a talk is with (tools/dash/talk.mjs RECIPIENTS), the lead first, and
@@ -20,7 +34,7 @@ export const WITH: Record<Recipient, { pick: string; name: (product: string) => 
     voice: "Lead's voice",
     drafts: "Drafts",
     draft: "draft",
-    note: "For the lead to add; nothing here is in the backlog yet.",
+    note: "For the lead to add; nothing here is in the backlog yet. One goes to the lead when you say yes to it, the rest when the talk ends.",
     empty: "No drafts yet. Ask the voice to draft an item when you settle on something worth building.",
   },
   orchestrator: {
@@ -30,8 +44,8 @@ export const WITH: Record<Recipient, { pick: string; name: (product: string) => 
     voice: "Orchestrator's voice",
     drafts: "Requests",
     draft: "request",
-    note: "For the orchestrator to act on; nothing here has been done yet.",
-    empty: "No requests yet. Tell the voice what you want the orchestrator to do, and it notes it for the orchestrator.",
+    note: "For the orchestrator to act on. One goes to it when you say yes to it, the rest when the talk ends.",
+    empty: "No requests yet. Tell the voice what you want the orchestrator to do: it reads it back, and sends it when you say yes.",
   },
   core: {
     pick: "Core",
@@ -40,8 +54,8 @@ export const WITH: Record<Recipient, { pick: string; name: (product: string) => 
     voice: "Core's voice",
     drafts: "Requests",
     draft: "request",
-    note: "For core to act on; nothing here has been done yet.",
-    empty: "No requests yet. Tell the voice what you want core to do, and it notes it for core.",
+    note: "For core to act on. One goes to it when you say yes to it, the rest when the talk ends.",
+    empty: "No requests yet. Tell the voice what you want core to do: it reads it back, and sends it when you say yes.",
   },
 }
 
@@ -58,6 +72,7 @@ export interface TalkRecord {
   sent: string | null
   file: string | null
   reply: { text: string; at: string | null; by?: string | null } | null
+  news: News[]
 }
 
 export interface TalkProduct {
@@ -209,3 +224,15 @@ export async function post<T>(name: string, body: unknown, keepalive = false): P
 }
 
 export const usd = (n: number) => `USD ${n.toFixed(2)}`
+
+// One talk as the server has it now; null when it could not be read.
+export async function readTalk(id: string): Promise<TalkRecord | null> {
+  try {
+    const response = await fetch(`/api/talk/session?id=${encodeURIComponent(id)}`, { headers: { accept: "application/json" } })
+    if (!response.ok) return null
+    const value = (await response.json()) as TalkRecord
+    return value && value.id === id && Array.isArray(value.news) ? value : null
+  } catch {
+    return null
+  }
+}
