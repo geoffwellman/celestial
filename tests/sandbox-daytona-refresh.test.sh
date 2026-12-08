@@ -157,7 +157,9 @@ test_refresh_a_failed_test_or_build_leaves_the_default_and_root_is_told_once() {
   assert_eq "$(_default)" "$NEW" || return 1
   [ ! -e "$SB/daytona-agent-image-failed.json" ] || { echo "the failure outlived the default"; return 1; }
   # A recipe whose build fails at Daytona: no sandbox is booted, the default
-  # stays, root is told of that recipe too.
+  # stays, and the failure is held against that recipe. (Run from another
+  # root, the runtime is not under this suite, so its mail to root is not
+  # looked for here.)
   mkdir -p "$T/root/docker/sandbox-base"
   { cat "$CEL_ROOT/docker/sandbox-base/Dockerfile"; printf 'LABEL broken=1\n'; } >"$T/root/docker/sandbox-base/Dockerfile"
   sum2="$(sha256sum "$T/root/docker/sandbox-base/Dockerfile" | cut -d' ' -f1)"
@@ -169,7 +171,8 @@ test_refresh_a_failed_test_or_build_leaves_the_default_and_root_is_told_once() {
   assert_contains "$(cat "$T/err")" "keep booting $NEW" || return 1
   assert_eq "$(_boots)" 0 || { echo "a sandbox was booted from a snapshot that did not build"; return 1; }
   assert_eq "$(_default)" "$NEW" || return 1
-  assert_eq "$(_told)" 2 || return 1
+  jq -e --arg n "cel-agent-$sum2" '.name == $n and (.why | contains("failed to build"))' "$SB/daytona-agent-image-failed.json" >/dev/null \
+    || { echo "the failed build was not recorded:"; cat "$SB/daytona-agent-image-failed.json"; return 1; }
   rm -rf "$T"
 }
 
