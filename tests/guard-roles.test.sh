@@ -703,6 +703,7 @@ test_core_may_read_coordinate_and_switch_mode() {
            'cel agent start orchestrator --product games --workspace w --restart' \
            'cel agent stop reviewer widget#3' 'cel agent stop reviewer widget#3 --dry-run' \
            'cel sessions retire-reviewer widget#3' 'cel --workspace w agent stop reviewer widget#3' \
+           'cel talk reply 0a1b2c3d --workspace w --product games --file answer.md' \
            'gh pr view 3' 'gh pr diff 3' 'git -C repos/x log --oneline' 'herdr agent focus w1:p1'; do
     assert_eq "$(guard_classify core "$c")" allow
   done

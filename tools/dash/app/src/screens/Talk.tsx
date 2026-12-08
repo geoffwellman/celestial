@@ -174,7 +174,7 @@ export function Talk({ ws }: { ws: string }) {
     status.refresh()
   }
 
-  // leaving the screen mid-talk ends it, so the lead still gets what was said
+  // leaving the screen mid-talk ends it, so what was said is still handed over
   useEffect(() => () => void finish(null), [])
 
   const hear = (who: Line["who"], text: string) => {
