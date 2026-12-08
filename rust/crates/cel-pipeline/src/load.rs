@@ -11,11 +11,19 @@ use serde_json::Value;
 /// `bash -c <script> cel-pipeline <CEL_ROOT> <args...>`: stdout, or the
 /// first lines of what it said when it failed.
 fn bash(script: &str, args: &[&str]) -> Result<String, String> {
-    bash_in(None, &[], script, args)
+    bash_in(READ_SECS, None, &[], script, args)
 }
 
-/// [`bash`] in the folder `dir` (else this one), with `env` set.
+/// How long a read through bash (a file, the mailbox, a forge, a cost) may
+/// take before it is stopped.
+pub(crate) const READ_SECS: u64 = 30;
+
+/// [`bash`] in the folder `dir` (else this one), with `env` set, stopped -
+/// it and everything it started in its process group - when it has run
+/// `secs` seconds (coreutils `timeout`): a call that hangs fails, saying
+/// so, and holds up nothing after it.
 pub(crate) fn bash_in(
+    secs: u64,
     dir: Option<&Path>,
     env: &[(&str, &str)],
     script: &str,
@@ -25,8 +33,11 @@ pub(crate) fn bash_in(
         .ok()
         .filter(|r| !r.is_empty())
         .ok_or("CEL_ROOT is not set: run it as cel pipeline")?;
-    let mut cmd = Command::new("bash");
-    cmd.arg("-c")
+    let mut cmd = Command::new("timeout");
+    cmd.arg("--kill-after=5")
+        .arg(secs.to_string())
+        .arg("bash")
+        .arg("-c")
         .arg(script)
         .arg("cel-pipeline")
         .arg(&root)
@@ -40,6 +51,8 @@ pub(crate) fn bash_in(
     let text = |b: &[u8]| String::from_utf8_lossy(b).trim_end().to_string();
     if out.status.success() {
         Ok(text(&out.stdout))
+    } else if matches!(out.status.code(), Some(124 | 137)) {
+        Err(format!("it gave no answer in {secs}s, so it was stopped"))
     } else {
         let mut said = text(&out.stdout);
         if said.is_empty() {

@@ -1017,11 +1017,13 @@ _steward_checkpoint_labels() {
   ) || true
 }
 
-# THE RUN ENGINE (docs/pipelines.md "Moving runs"), for every workspace with
-# run records: `cel pipeline tick` in each, one pass over every run under its
-# own lock - moved by its pipeline's rules, parked at its limits, halted when
-# its record has problems, each parked or halted run with one card. Best
-# effort: what it cannot do now it does next tick, so it never ends the tick.
+# THE RUN ENGINE (docs/pipelines.md "Moving runs", "Running steps"), for
+# every workspace with run records: `cel pipeline tick` in each, one pass
+# over every run under its own lock - its step run by its kind and its
+# handover checked, moved by its pipeline's rules, parked at its limits,
+# halted when its record has problems, each waiting or halted run with one
+# card. Best effort: what it cannot do now it does next tick, so it never
+# ends the tick.
 _steward_pipeline_runs() {
   local ws wsdir
   for ws in $(registry_names 2>/dev/null); do

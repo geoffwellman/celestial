@@ -7,11 +7,12 @@ checked with `cel pipeline validate`. Each change that goes through it is a
 **run**, with a record of its own ([Runs](#runs)).
 
 **This is the file, its check, the run record and the engine that moves a
-run, nothing more.** Nothing starts a run or runs its steps yet (factory
-plan P5's step kinds and adoption do that), and `cel pr land` does not look
-at a pipeline file, so a product without runs works exactly as before. The
-run engine ([Moving runs](#moving-runs)) moves a run that has one: it reads
-the pipeline through the same code `cel pipeline validate` runs, so what
+run and runs its steps, nothing more.** Nothing starts a run yet (factory
+plan P5's adoption does that), and `cel pr land` does not look at a
+pipeline file, so a product without runs works exactly as before. The run
+engine ([Moving runs](#moving-runs)) moves a run that has one and runs the
+step it is at by its kind ([Running steps](#running-steps)): it reads the
+pipeline through the same code `cel pipeline validate` runs, so what
 validates is what runs, and writes each run's record through the same code
 `cel pipeline run show` reads it with.
 
@@ -66,7 +67,7 @@ about: How a change to Celestial goes from an ask to main.
 start: [owner, a2a]
 input:
   request: text
-output: [pr, merged_sha, summary]
+output: [pr, summary]
 limits:
   budget_usd: 6
   active_time: 3h
@@ -134,7 +135,7 @@ steps:
       - { if: verdict=changes, to: implement }
       - { if: scope_drift!=none, to: ask }
     card:
-      choice: The change has drifted from its handover - go on, narrow it, or stop it?
+      choice: The change has drifted from its handover - go on to QA, review it again, or stop it?
       group_key: celestial-scope-drift
 
   - id: qa
@@ -180,8 +181,7 @@ steps:
     run: cel pr land {pr}
     takes:
       pr: pr
-    returns:
-      merged_sha: sha
+    # cel pr land writes no fields: land hands over none
 
 recurring:
   - id: reviewer
@@ -281,18 +281,22 @@ Every step has these keys:
 
 | Key | | What it is |
 |---|---|---|
-| `lifespan` | required | `one-time`: an agent made for this step from its image and destroyed when the step ends. `long-lived`: an agent that outlives the run. |
+| `lifespan` | required | `one-time`: an agent made for this step (its lane is not yet ended when the step ends, see [What plugs in later](#what-plugs-in-later)). `long-lived`: an agent that outlives the run. |
 | `owner` | long-lived: required | The long-lived agent: `product-agent`, or a recurring job's `id`. A one-time step has none. |
 | `profile` | one-time only | The profile its agent starts with (workspace.yaml's profiles). A long-lived agent keeps its own. Profile names are checked when the step starts, not by validate. |
 | `runs_on` | one-time only | `host` (the default) or a sandbox (see [Where a step runs](#where-a-step-runs)). A long-lived step runs where its agent lives. |
 | `env` | one-time only | Its environment, `NAME: value`. |
 | `returns` | | The fields it returns, `field: type`. |
-| `budget_usd` | | The most this step may spend; no more than the run's budget. |
+| `budget_usd` | | The most this step may spend; no more than the run's budget, and, for a step in a sandbox, at least USD 0.50 (less would never start: [Running steps](#running-steps)). |
 | `max_rounds` | | How many times a run may do this step. |
 
 **A script step** has `run`, the command, with `{field}` for a field it
 takes (every `{field}` must be in `takes`); and `runs_on`, `env`, `returns`,
-`budget_usd` and `max_rounds` as an agent step has them.
+`budget_usd` and `max_rounds` as an agent step has them. A `{field}` is
+filled with its value as one quoted word, never code. Write `--` before a
+field your command takes as an argument (`git push origin -- {base}`), so
+a value can never be read as an option; a value of type `ref`, `path`,
+`pr` or `url` starting with `-` is refused anyway.
 
 **A decision step** has `decision`, one of:
 
@@ -338,6 +342,10 @@ choices (`approved|changes`). The named types:
 | `criterion` | an acceptance criterion: its id and text |
 | `finding` | a review finding: its severity, text and place |
 | `result` | one criterion's QA result: its id, pass, fail or untraceable, and its evidence |
+
+A value of type `ref`, `path`, `pr` or `url` never starts with `-` (a
+command would read it as an option): one that does is refused, in a run's
+input and in a handover alike.
 
 ### Moving on
 
@@ -422,15 +430,17 @@ fresh session for each job. A long-lived step names one as its `owner`.
 
 ### Cards
 
-A step parks a run as a decision card (`to: ask`, `unmatched: ask`, or an
-owner decision). `card` says what that card says, in the fields
+A run waits on a decision card when a rule sends it to `ask` or `park`,
+when its step fails and its `unmatched` is either, and while an owner
+decision runs. `card` says what that card says, in the fields
 `cel decide ask` takes (`--choice`, `--effect`, `--recommend`,
-`--if-ignored`, `--group-key`, `--urgent`):
+`--if-ignored`, `--group-key`, `--urgent`); what it leaves out, the run
+engine fills in ([Running steps](#running-steps)):
 
 | Key | What it is |
 |---|---|
 | `choice` | The one line the owner answers. |
-| `options` | An owner decision's options, each `{name, effect}`: its one-word name and what choosing it does. Only an owner decision has its own; a parked run's card carries the run engine's. |
+| `options` | An owner decision's options, each `{name, effect}`: its one-word name and what choosing it does. Only an owner decision has its own; a waiting run's card carries the run engine's (`go on`, `retry`, `stop`). |
 | `recommend` | The option recommended. |
 | `if_ignored` | What happens if nobody answers. |
 | `group_key` | Cards with the same key read as one entry. |
@@ -468,7 +478,7 @@ fields:
 |---|---|---|
 | `run_created` | `pipeline`, `start`, `input` | The first line, once. `pipeline` is the pipeline file, as JSON, as it was when the run was created, so a later edit of the file does not change a run under way; `start` is who started it (one of the pipeline's `start`); `input` holds the run's `input` fields. The run is at its first step. |
 | `step_started` | `step` | The step the run is at starts a round. |
-| `step_returned` | `step`, `handover` | The running step ended and handed over its fields: every field it `returns`, each of its type, and no other. A decision step's are its decision's (`call`, `score`, `reasons`; `answer`). |
+| `step_returned` | `step`, `handover` | The running step ended and handed over its fields: every field it `returns`, each of its type, and no other. A decision step's are its decision's (`call`, `score`, `reasons`; `answer`). An owner decision's is written by `owner`, and only by the run engine, from a person's answer to its card. |
 | `step_failed` | `step`, `reason` | The running step ended without returning its fields; its `unmatched` says where the run goes. |
 | `step_skipped` | `step`, `reason` | The step the run is at does not run (its `when` paths were not touched). |
 | `verdict` | `step`, `verdict`, `head`, `note` | A verdict on a step's work, such as a review's, at the head it was given at. |
@@ -476,7 +486,7 @@ fields:
 | `late_cost` | `step`, `usd`, `note` | A bill for a round of `step` that had already ended, arriving after the run moved on: it counts toward the run's cost and never moves the run. The only way a bill is recorded while the run waits at `ask` or `park`. |
 | `moved` | `from`, `to`, `rule`, `if`, `reason`, `limit`, `then` | The run moves: to a step, `ask` (it waits on the owner's decision card), `park` (parked with the product agent) or `done`. `rule` is the index of the `next` rule of the step it left that moved it, and `if` that rule's condition as the file says it (`verdict=changes`), so the line names its rule; there is none when it went on to the next step in file order, when its step failed and it went to the step's `unmatched`, when it left `ask` or `park` by the owner's decision, or when it moved for the engine's own `reason`. When that reason is a limit, `limit` names it as the file's field (`limits.budget_usd`, `limits.active_time`, `limits.back_edges`, `steps.<id>.max_rounds`, `steps.<id>.next[<n>].limit`) and `then` is the step the run was on its way to. |
 | `decided` | `to`, `note`, `card`, `via` | The owner's decision on a run waiting at `ask` or parked at `park`: where it goes next, a step or `done`. Written only by the run engine, as `owner`, from the owner's answer to the run's card: `card` is that card, and `via` how he answered it (`shell`, `dashboard`, `focus_flow` or `voice`: a person's way). The run then moves there; a later decision, before that move, replaces it. |
-| `card` | `card` | The id of the decision card (`cel decide`'s) the run waits on at `ask`. The latest filed since the run got there is the one it waits on. |
+| `card` | `card` | The id of the decision card (`cel decide`'s) the run waits on: at `ask` or `park`, or at an owner decision while it runs. The latest filed since the run got there (or the step started) is the one it waits on. |
 | `truncated` | `bytes` | The log's last line was torn by a crash, every line before it whole: cel cut those `bytes` off and wrote this in their place ([Halted runs](#halted-runs)). Written by `cel`, never by a caller. |
 
 A few lines of the run shown below, where review asked for changes and its
@@ -528,7 +538,9 @@ One that does not fit is refused, says why, and nothing is written:
   the run engine (as `owner`), naming the card the run waits on and a
   person's way of answering it (`via`), and sends the run to a step or
   `done`.
-- A card is filed only for a run at `ask`.
+- A card is filed only for a run at `ask` or `park`, or for an owner
+  decision while it runs; that decision's answer (its `step_returned`) is
+  written only by the run engine, as `owner`.
 - **A run at `ask` or `park` records no `cost` and no `verdict`**: it spends
   nothing and is judged on nothing new while it waits. A bill that arrives
   then, for a round that had already ended, is a `late_cost`: it is added
@@ -611,14 +623,25 @@ as [What a write checks](#what-a-write-checks) says: by the first `next`
 rule that holds, named by its index and `if`; else on to the next step in
 the file; a failed step to its `unmatched`. **A run never moves by
 anything else**, and the record refuses any other move, from the engine or
-anyone. It does not start, run or end steps (that comes with step kinds),
-and leaves a running step alone.
+anyone. The step the run is at, it runs ([Running steps](#running-steps)),
+in the same pass: a step that ends moves the run on, and the next step
+starts, until the run waits on an agent, a command or the owner.
 
-**A run that a rule or a failed step sends to `ask` or `park` gets no card
-yet.** It waits there, with nothing filed and nothing that moves it, until
-step kinds come: they file the card for a step's `card` (and tell the
-product agent of a `park`). Only a run the engine parks itself - at a limit
-or for a bad record - gets a card now.
+**A run that a rule or a failed step sends to `ask` or `park` gets one
+card**, the same way a limit's does: filed only once the move is written,
+with every field of a card filled - what happened (the step that failed
+and why, or the rule that sent it, with its `if`), the choice (the step's
+`card.choice`, else "go on to ..., run ... again, or stop it here?"),
+three options and what each does (`go on`: to the step after it in the
+file, or `done` after the last; `retry`: the step runs again; `stop`: the
+run ends), what happens if nobody answers (the step's `card.if_ignored`,
+else it stays waiting), and a group key (the step's `card.group_key`, else
+`<product>-run-asks` or `<product>-run-parks`). A run sent to `park` is
+parked with the product agent (`<product>-orch`): the card is filed as it,
+and it is mailed that the run is parked with it. Only a person's answer
+moves the run, as for a limit's card: an answer relayed by `core`, or one
+that is none of the options, or a card closed with no answer, gets one new
+card saying so.
 
 ### Limits park a run
 
@@ -634,7 +657,10 @@ limit named (`limit`, and in `reason` in words, with its numbers), and
   (the times the run has gone back by any back-edge with no limit of its
   own). When the rule that holds would go past it, the run parks.
 - **The run's budget** (`limits.budget_usd`): when the run's costs reach
-  it, the run parks.
+  it, the run parks. A step that runs in a sandbox needs at least USD 0.50
+  of it left to start: with less, the run parks at its budget on its way
+  into that step (`it has USD 0.40 left of its USD 5.00 budget, less than
+  the USD 0.50 a step that runs in a sandbox starts with`).
 - **The run's active-time cap** (`limits.active_time`): when the time its
   steps spent running reaches it, the run parks.
 
@@ -776,7 +802,7 @@ step it is at), `start`, `input`, `created_at`, `created_by`, `updated_at`,
 `moves` (`from`, `to`, `rule`, `if`, `reason`, `limit`, `then`, `by`, `at`), `decisions`
 (`taken_at`, `to`, `note`, `by`, `at`), `costs` (`step`,
 `usd`, `note`, `by`, `at`), `problems`, `halted` (why it is halted, or
-null), `card` (the card it waits on at `ask`), `parked_at` (the limit that
+null), `card` (the card it waits on: at `ask` or `park`, or an owner decision's), `parked_at` (the limit that
 parked it) and `grants` (each limit the owner has let it go on past, and
 how often). `run list --json` gives each run's `product`, `id`, `status`,
 `at`, `cost_usd`, `created_at` and `updated_at`. `tick --json` gives, for
@@ -786,27 +812,160 @@ All three exit 0 when they read (or passed over) what they were asked
 for, 1 when a run is not there or cannot be read or written, and 2 for a
 usage error.
 
+## Running steps
+
+In each pass over a run, after moving it, the run engine runs the step the
+run is at (`rust/crates/cel-pipeline/src/steps.rs`, its hands on this host
+in `hands.rs` and `lib/pipeline.sh`). Each step is run through cel's own
+commands - `cel agent start`, `cel inbox send`, `cel sandbox dispatch`,
+`cel decide ask`, `cel checkpoint record` - never a launcher of its own.
+
+**Starting a step.** A step not started since the run got there is
+started, unless the run is at its budget or its active-time cap (then it
+parks there: [Limits park a run](#limits-park-a-run)), or the tick's time
+is spent (it starts next tick):
+
+1. A step with `when` paths is skipped when the run's PR (the latest field
+   of type `pr` handed over before it, else the run's input) touches none of
+   them (`step_skipped`, its reason naming the PR and the globs). When the
+   PR's files cannot be read, or no PR has been handed over, it runs, and
+   the tick says why.
+2. Its **handover in**: each field it takes, from the latest round of the
+   nearest step before it that handed it over, else the run's input. A
+   field nothing has handed over - its giver failed or was skipped - starts
+   the step and fails it at once, the reason naming the field and its giver
+   (`implement takes task (text), and intake (which returns it) has not
+   handed it over: it failed (...)`). The handover in is written for the
+   step to read, beside the run's log: `steps/<step>.<round>/in.json` (what
+   it takes, what it returns and their types, its `env`, its budget).
+3. It starts (`step_started`), by its kind:
+
+| Kind | How it runs | How it hands over |
+|---|---|---|
+| `agent`, `one-time` | Its agent is a lane of the product's agent, `<product>-<lane>` with the lane `<run's 4 hex>-<step>-r<round>` (`celestial-a1b2-implement-r1`), started by `cel agent start solo --product <p> --lane <lane>`, with `--profile` when the step names one. In a sandbox (`runs_on: {sandbox: ...}`) it adds `--sandbox <provider> --sandbox-models <model>`, the model of the step's profile (else the one the product's agent starts on) as the sandbox's proxy serves it. Then it is given its [step key](#step-keys) and its task is mailed to it, from `steward`. | One message, to `<product>-orch`, that is a JSON object of its fields, its condition key the step's, `pipeline:<product>:<run>:<step>:<round>`, followed by `:` and its step key: `cel inbox send <product>-orch --fp "pipeline:...:1:$(cel pipeline key <product> <run> <step>)" '{"pr": "celestial#460", ...}'` (in a sandbox, `$(cat /cel/state/step-key.<step>.<round>)`). Its task says so, with the fields and their types. Only mail with its step key, from its own agent, counts. |
+| `agent`, `long-lived` | Owned by `product-agent`: it is given its step key and its task is mailed to `<product>-orch`. Owned by a recurring job: it fails, as no recurring job has an agent yet (factory plan P6). | As a one-time agent's, from `<product>-orch`. |
+| `script` | Its `run`, each `{field}` replaced by the field's value in single quotes (so a value is one word of the command, never code), runs detached from the steward's tick (a user unit of its own, as the tick's end would end it; `setsid` when there is no user manager), in the workspace's folder. On this host it runs with **exactly** `PATH` (cel's own `bin`, then `/usr/local/bin:/usr/bin:/bin`), `HOME`, `CEL_HANDOVER` and the step's `env` - no other variable of the steward's. In a sandbox it runs in a fresh one through `cel sandbox dispatch`, on the commit of the latest field of type `sha` handed over (else the checkout's `HEAD`), capped at what the run has left to spend (or the step's `budget_usd`, when that is less), with exactly `PATH`, `HOME`, `CEL_HANDOVER` and its `env` there. | It writes its fields to `$CEL_HANDOVER` as one JSON object; a command that exits 0 and writes nothing hands over no fields. One that exits non-zero fails, the reason its exit code and its last line of output. |
+| `decision`, `owner` | One card for the owner, the step's `card`: its choice and options (and `recommend`, `if_ignored`, `group_key`, `urgent`), what happened saying what it was handed over. | A person's answer, one of its options, is what it returns (`answer`), written as `owner`. An answer relayed by `core`, or one that is not an option, or a card closed with no answer, gets one new card saying so; the step keeps running meanwhile, and its time counts as active time. |
+| `decision`, `checkpoint` | `cel checkpoint record --json -- <pr>` on the PR it takes, detached as a script is, with the steward's environment (the checkpoint is cel's own). | Its call: `call`, `score`, and `reasons` - its floors, process signals and points, one line each. |
+
+**Taking a step's handover in.** When a running step has handed over -
+its agent's message is in the mailbox, its command has exited, the owner
+has answered - **what it handed over is checked against the fields it
+declares before the run moves on**: every field it `returns`, each of its
+type ([The handover](#the-handover)), and no other. Then it returned
+(`step_returned`), and the engine moves the run by its `next` rules. Any
+field missing, of the wrong type or not declared, and the step failed
+(`step_failed`), the reason naming each one:
+
+```
+check failed: its handover does not fit: check returns report (text), and it is missing
+```
+
+and the run goes to the step's `unmatched`, where it waits on one card
+([Moving runs](#moving-runs)). A command that ended without saying how
+(its process gone with no exit code), or that never started, fails the
+same way, saying so. A step still running is left alone: a running step
+is never stopped, by a limit or anything else.
+
+### Step keys
+
+A sender's name in the mailbox is whatever the sender gave (`cel inbox
+send --from` is anyone's), so it is never what makes mail an agent step's
+handover. **Each round of an agent step has a step key**: 32 hex digits from
+the system's random source, made when the step starts. It is
+
+- **kept on the host**, in
+  `~/.local/share/cel/step-keys/<workspace>/<product>/<run>/<step>.<round>`
+  (the folder 0700, the file 0600), which the guard (`lib/guard.sh`)
+  refuses to every agent: a shell line naming it, a read or an edit under
+  it. It is removed when the step ends;
+- **given to the step's agent alone**: when the agent has a running
+  sandbox (a one-time step in a sandbox, or a product agent that lives in
+  one) it is put into it, `/cel/state/step-key.<step>.<round>` (0600),
+  and nothing else of the host's goes with it; on this host, `cel pipeline
+  key <product> <run> <step>` prints it, to that step's agent and no other
+  (by the rule an agent reads only its own mail by,
+  [inbox.md](inbox.md#an-agent-reads-only-its-own-mail)) - or to a person's
+  own shell;
+- **never mailed and never logged**: the task says where the key is, not
+  what it is, and no line of the run's record holds it.
+
+The agent hands over with its key after the step's condition key. The
+engine takes **the first mail to `<product>-orch` that carries the
+round's key and is from the step's agent**. Any other mail with the step's
+condition key - no key, a wrong one, another step's or round's, or the
+right one from another sender - is ignored, and the tick says so once
+(`build: ignored mail 1765... from widget-orch: its condition key does not
+carry the step's key, so it is not its agent's handover`), never with
+what its key was. So a forger who sends first blocks nothing: its mail
+is not the handover, and the agent's own still is. A key seen in the
+mailbox after its handover opens no other step: each round has its own.
+A step whose key is lost (its file gone) fails rather than take anyone's
+mail, saying so, and the run goes to its `unmatched`.
+
+The limit is the guard's own: an agent runs as the same user as the
+steward, so an agent that sheds every launch marker and reads the folder
+by a path the guard cannot see past could take a key - the same boundary
+[inbox.md](inbox.md#an-agent-reads-only-its-own-mail) states.
+
+### Keys stay on the host
+
+An agent step in a sandbox is started by `cel agent start --sandbox`,
+which puts no host key, token or credential file in the sandbox: its
+runtime reaches models through the sandbox's own capped model token and
+model link ([sandboxes.md](sandboxes.md)), its mail through the relay.
+Validate already refuses a sandbox step's `env` that could reach a host
+key ([Where a step runs](#where-a-step-runs)); an agent step's `env` is
+given to its agent in its task, as the environment its commands run with,
+and in its handover in.
+
+### Spend
+
+No step starts while the run is at its budget, and a step that runs in a
+sandbox starts only with at least USD 0.50 left of it (the run parks at
+its budget otherwise, [Limits park a run](#limits-park-a-run)). A sandbox
+script is capped at what the run has left (or its own `budget_usd`, when
+less) - never at 0, which a sandbox reads as no cap. An agent's sandbox
+has no USD cap: `cel agent start --sandbox` caps its model use by
+requests and tokens, not dollars, so the floor is what keeps it from
+starting on the budget's last cents, and it may spend past what the run
+has left. What a step's sandbox spent (`cel sandbox cost`) is recorded as
+the step's `cost` when it ends, so the run parks at its budget before its
+next step starts. **A step whose spend cannot be read does not end**: it
+stays running, the tick saying so, and ends on a later tick once its
+spend is read - never without its cost.
+
+### Time
+
+Every call the engine makes - `cel agent start`, the mailbox, a PR's
+files from its forge, `cel sandbox cost`, `cel decide` - is stopped when it
+runs too long (3 minutes for an agent's start, a minute to put a key into
+a sandbox, 30 seconds for the rest), with everything it started, and
+fails saying so. A tick stops passing over runs after 20 seconds, and no
+step starts after that in the run it is on: the next tick starts it.
+
 ## What plugs in later
 
 The schema already has a place for each of these; none is built here.
 
-- **Starting runs and running steps** (P5): the steward creates a run and
-  starts its steps by their kinds; the engine above already moves them by
-  the `next` rules, parks them at the limits, and halts a bad record.
+- **Starting runs** (P5): the steward creates a run from the owner's ask
+  (or a triage job's, or another app's over A2A); the engine above already
+  runs its steps, moves them by the `next` rules, parks them at the limits,
+  and halts a bad record.
 - **Adopting an open PR** (P5's adopt step): a run that starts mid-pipeline,
   at review, with `pr` and `head` as its inputs. That needs an optional key
   (say `adopt: {at: review, input: {pr: pr, head: sha}}`) and a handover
   check that, for the step it names, counts those inputs as returned before
   it. It adds to the format and breaks no file, but it is a change to the
   crate, because validate refuses a key it does not know.
-- **Decision cards** (P3): a run that a rule or a failed step sends to
-  `ask` becomes a card with the step's `card` fields (a run parked at a
-  limit, or halted, already does - with the engine's own); the owner's
-  answer to an `owner` decision is its `answer`.
+- **Recurring jobs' agents** (P6): a long-lived step owned by a recurring
+  job (`owner: reviewer`) fails today, saying its owner has no agent yet;
+  and a one-time agent is not yet ended when its step ends.
 - **The risk checkpoint** (P8) is a `decision: checkpoint` step; its live mode
   makes its `next` rules count.
-- **Sandboxes** (P7) run the steps whose `runs_on` names one, from the image
-  `image` names (P6).
+- **Images** (P6): a sandbox step's `image` and `size`. Today an agent step
+  in a sandbox boots the agent image `cel agent start --sandbox` boots, and a
+  script step the provider's base image.
 - **A2A** ([a2a.md](a2a.md)): with `a2a` in `start`, another app's task
   becomes a run: its brief is the run's `input`, its state follows the run's
   (input-required while the run waits on a card), and its artifacts are the

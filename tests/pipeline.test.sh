@@ -298,10 +298,16 @@ test_pipeline_tick_parks_a_run_at_its_budget_with_one_whole_card_and_follows_the
   # the owner answers go on: his decision, then the move, and the budget once more
   out="$(CEL_DECIDE_TTY=1 "$CEL_ROOT/bin/cel" decide answer "$id" --option 1 --by owner 2>&1)" \
     || { printf 'cel decide answer failed: %s\n' "$out"; return 1; }
-  out="$(_tick 2>&1)" || { printf '%s\n' "$out" >&2; return 1; }
-  assert_eq "$out" "celestial run $_RUN_ID: the owner answered card $id \"go on\": moved ask > checkpoint, with limits.budget_usd once more" || return 1
-  assert_eq "$(tail -n 2 "$R/events.jsonl" | jq -sc '[.[] | [.by, .event, .to]]')" '[["owner","decided","checkpoint"],["steward","moved","checkpoint"]]' || return 1
-  assert_eq "$(_run show celestial "$_RUN_ID" --json | jq -c '[.status, .at, .grants]')" '["running","checkpoint",{"limits.budget_usd":1}]'
+  # the step it goes on to starts in the same pass: the checkpoint, asked
+  # of a stub forge that knows no PR, so it ends at once
+  printf '#!/bin/sh\nexit 1\n' >"$T/gh" && chmod +x "$T/gh"
+  out="$(CEL_FORGE_GH="$T/gh" _tick 2>&1)" || { printf '%s\n' "$out" >&2; return 1; }
+  assert_eq "$out" "celestial run $_RUN_ID: the owner answered card $id \"go on\": moved ask > checkpoint, with limits.budget_usd once more
+celestial run $_RUN_ID: started checkpoint (round 1): the checkpoint calls celestial#460" || return 1
+  assert_eq "$(tail -n 3 "$R/events.jsonl" | jq -sc '[.[] | [.by, .event, .to // .step]]')" '[["owner","decided","checkpoint"],["steward","moved","checkpoint"],["steward","step_started","checkpoint"]]' || return 1
+  assert_eq "$(_run show celestial "$_RUN_ID" --json | jq -c '[.status, .at, .grants]')" '["running","checkpoint",{"limits.budget_usd":1}]' || return 1
+  local i; for i in $(seq 1 100); do [ -f "$R/steps/checkpoint.1/exit" ] && return 0; sleep 0.1; done
+  echo "the checkpoint's command never ended"; return 1
 }
 
 test_pipeline_tick_halts_a_run_whose_record_has_a_gap_with_one_card() {

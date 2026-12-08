@@ -1,0 +1,260 @@
+//! The run engine's hands on this host ([`crate::steps::Hands`]), through
+//! cel's own commands and `lib/pipeline.sh`: an agent started by `cel agent
+//! start`, mail by `cel inbox send`, a step key put into a sandbox by `cel
+//! sandbox put`, a command detached from the steward's tick, a PR's files
+//! from its forge, a sandbox's spend from `cel sandbox cost`. Nothing here
+//! is a launcher of its own. Every call is stopped when it runs too long
+//! ([`bash_in`]), and no step is started once the tick's time is spent.
+
+use std::fs;
+use std::io::Write;
+use std::os::unix::fs::{DirBuilderExt, OpenOptionsExt};
+use std::path::{Path, PathBuf};
+use std::time::Instant;
+
+use serde_json::Value;
+
+use crate::load::{bash_in, READ_SECS};
+use crate::steps::{Hands, KeyAt, Launch, Mail, Place, Spawn, Spent, StepKey};
+
+/// How long `cel agent start` may take: a sandbox is made, the agent's
+/// files put in and its runtime started.
+const LAUNCH_SECS: u64 = 180;
+/// How long putting a step key into a sandbox may take.
+const KEY_SECS: u64 = 60;
+
+/// The hands of the workspace at `ws`. Make one per tick: the mailbox's
+/// handovers are read on the first [`Hands::handovers`] and kept.
+pub struct Host {
+    ws: PathBuf,
+    handovers: Option<Vec<(String, Mail)>>,
+    keys: Option<PathBuf>,
+    until: Option<Instant>,
+}
+
+impl Host {
+    pub fn new(ws: &Path) -> Host {
+        Host {
+            ws: ws.to_path_buf(),
+            handovers: None,
+            keys: None,
+            until: None,
+        }
+    }
+
+    /// These hands, for a tick whose time is spent at `until`.
+    pub fn until(mut self, until: Instant) -> Host {
+        self.until = Some(until);
+        self
+    }
+
+    /// `lib/pipeline.sh`'s function `f`, with `args`, in the workspace,
+    /// stopped after `secs`.
+    fn lib(&self, secs: u64, f: &str, args: &[&str]) -> Result<String, String> {
+        let script = format!(r#". "$1/lib/pipeline.sh" || exit 3; {f} "${{@:2}}""#);
+        bash_in(secs, Some(&self.ws), &[], &script, args)
+    }
+
+    /// The file a step key is kept in: `<data>/cel/step-keys/<workspace>/
+    /// <product>/<run>/<step>.<round>`, a host-only folder (lib/guard.sh
+    /// refuses it to every agent).
+    pub fn key_file(&mut self, k: &StepKey) -> Result<PathBuf, String> {
+        if self.keys.is_none() {
+            let ws = self.ws.display().to_string();
+            let d = self.lib(READ_SECS, "pipeline_key_dir", &[&ws])?;
+            self.keys = Some(PathBuf::from(d.trim()));
+        }
+        let keys = self.keys.as_ref().ok_or("no step-key folder")?;
+        Ok(keys
+            .join(&k.product)
+            .join(&k.run)
+            .join(format!("{}.{}", k.step, k.round)))
+    }
+}
+
+/// Writes `key` to `file` (0600) in its folder (0700, made as needed),
+/// whole or not at all.
+fn write_key(file: &Path, key: &str) -> Result<(), String> {
+    let dir = file.parent().ok_or("a key file with no folder")?;
+    fs::DirBuilder::new()
+        .recursive(true)
+        .mode(0o700)
+        .create(dir)
+        .map_err(|e| format!("cannot make {}: {e}", dir.display()))?;
+    let tmp = dir.join(format!(
+        ".{}.tmp",
+        file.file_name().and_then(|n| n.to_str()).unwrap_or("key")
+    ));
+    let mut f = fs::OpenOptions::new()
+        .write(true)
+        .create(true)
+        .truncate(true)
+        .mode(0o600)
+        .open(&tmp)
+        .map_err(|e| format!("cannot write {}: {e}", tmp.display()))?;
+    f.write_all(key.as_bytes())
+        .map_err(|e| format!("cannot write {}: {e}", tmp.display()))?;
+    fs::rename(&tmp, file).map_err(|e| format!("cannot write {}: {e}", file.display()))
+}
+
+impl Hands for Host {
+    fn launch(&mut self, l: &Launch) -> Result<(), String> {
+        let ws = self.ws.display().to_string();
+        self.lib(
+            LAUNCH_SECS,
+            "pipeline_launch",
+            &[
+                &ws,
+                &l.product,
+                &l.lane,
+                l.profile.as_deref().unwrap_or(""),
+                l.sandbox.as_deref().unwrap_or(""),
+            ],
+        )
+        .map(|_| ())
+    }
+
+    fn mail(&mut self, to: &str, text: &str) -> Result<(), String> {
+        bash_in(
+            READ_SECS,
+            Some(&self.ws),
+            &[],
+            r#"exec "$1/bin/cel" inbox send "$2" "$3" --from steward"#,
+            &[to, text],
+        )
+        .map(|_| ())
+    }
+
+    fn keep_key(&mut self, k: &StepKey, key: &str) -> Result<KeyAt, String> {
+        let file = self.key_file(k)?;
+        write_key(&file, key)?;
+        let (ws, f) = (self.ws.display().to_string(), file.display().to_string());
+        let name = format!("{}.{}", k.step, k.round);
+        let given = self.lib(KEY_SECS, "pipeline_give_key", &[&ws, &k.agent, &f, &name]);
+        let at = match (given, &k.sandbox) {
+            (Err(e), _) => Err(e),
+            (Ok(p), Some(provider)) if p.trim().is_empty() => Err(format!(
+                "{} has no running {provider} sandbox to put it in",
+                k.agent
+            )),
+            (Ok(p), _) if p.trim().is_empty() => Ok(KeyAt::Host),
+            (Ok(p), _) => Ok(KeyAt::Sandbox(p.trim().to_string())),
+        };
+        if at.is_err() {
+            let _ = fs::remove_file(&file);
+        }
+        at
+    }
+
+    fn kept_key(&mut self, k: &StepKey) -> Result<Option<String>, String> {
+        let file = self.key_file(k)?;
+        match fs::read_to_string(&file) {
+            Ok(t) => Ok(Some(t.trim().to_string()).filter(|t| !t.is_empty())),
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(None),
+            Err(e) => Err(format!("cannot read {}: {e}", file.display())),
+        }
+    }
+
+    fn forget_key(&mut self, k: &StepKey) {
+        if let Ok(file) = self.key_file(k) {
+            let _ = fs::remove_file(file);
+        }
+    }
+
+    fn handovers(&mut self, prefix: &str, to: &str) -> Result<Vec<Mail>, String> {
+        if self.handovers.is_none() {
+            let out = self.lib(READ_SECS, "pipeline_handovers", &[])?;
+            let mut all = Vec::new();
+            for l in out.lines().filter(|l| !l.trim().is_empty()) {
+                let v: Value = serde_json::from_str(l)
+                    .map_err(|e| format!("a handover in the mailbox does not parse: {e}"))?;
+                let s = |k: &str| {
+                    v.get(k).map_or_else(String::new, |x| match x {
+                        Value::String(s) => s.clone(),
+                        Value::Null => String::new(),
+                        x => x.to_string(),
+                    })
+                };
+                all.push((
+                    s("to"),
+                    Mail {
+                        id: s("id"),
+                        fp: s("fp"),
+                        from: s("from"),
+                        message: s("message"),
+                    },
+                ));
+            }
+            self.handovers = Some(all);
+        }
+        Ok(self
+            .handovers
+            .iter()
+            .flatten()
+            .filter(|(t, m)| t == to && m.fp.starts_with(prefix))
+            .map(|(_, m)| m.clone())
+            .collect())
+    }
+
+    fn spawn(&mut self, s: &Spawn) -> Result<(), String> {
+        let dir = s.dir.display().to_string();
+        let ws = self.ws.display().to_string();
+        let mut args: Vec<String> = vec![s.unit.clone(), dir, ws];
+        match &s.place {
+            Place::Host { env } => {
+                args.push("exact".into());
+                args.push(s.cmd.clone());
+                args.extend(env.iter().map(|(k, v)| format!("{k}={v}")));
+            }
+            Place::Cel => {
+                args.push("cel".into());
+                args.push(s.cmd.clone());
+            }
+            Place::Sandbox {
+                provider,
+                max_usd,
+                git_ref,
+                env,
+            } => {
+                args.push("dispatch".into());
+                args.push(provider.clone());
+                args.push(s.product.clone());
+                args.push(format!("{max_usd:.6}"));
+                args.push(git_ref.clone().unwrap_or_default());
+                args.push(s.cmd.clone());
+                args.extend(env.iter().map(|(k, v)| format!("{k}={v}")));
+            }
+        }
+        let args: Vec<&str> = args.iter().map(String::as_str).collect();
+        self.lib(READ_SECS, "pipeline_detach", &args).map(|_| ())
+    }
+
+    fn touches(&mut self, pr: &str, globs: &[String]) -> Result<Option<(String, String)>, String> {
+        let ws = self.ws.display().to_string();
+        let mut args: Vec<&str> = vec![&ws, pr];
+        args.extend(globs.iter().map(String::as_str));
+        let out = self.lib(READ_SECS, "pipeline_touches", &args)?;
+        if out.trim().is_empty() {
+            return Ok(None);
+        }
+        let v: Value = serde_json::from_str(out.trim())
+            .map_err(|e| format!("its forge's answer does not parse: {e}"))?;
+        let s = |k: &str| v.get(k).and_then(Value::as_str).unwrap_or("").to_string();
+        Ok(Some((s("glob"), s("file"))))
+    }
+
+    fn spent(&mut self, s: &Spent) -> Result<f64, String> {
+        let (how, who) = match s {
+            Spent::Owner(o) => ("owner", o.as_str()),
+            Spent::Id(id) => ("id", id.as_str()),
+        };
+        let out = self.lib(READ_SECS, "pipeline_spent", &[how, who])?;
+        out.trim()
+            .parse()
+            .map_err(|_| format!("cel sandbox cost said \"{}\", not a number", out.trim()))
+    }
+
+    fn out_of_time(&mut self) -> bool {
+        self.until.is_some_and(|u| Instant::now() >= u)
+    }
+}

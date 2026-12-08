@@ -23,11 +23,15 @@
 //!   grants the run that limit once more. An answer given another way
 //!   (core, or no way said) is no answer: one new card says a person must
 //!   answer.
-//!
-//! It does not start, run or end steps - what runs a step comes with step
-//! kinds (factory plan P5) - and it files no card for a run that waits at
-//! `ask` for another reason (a rule's `to: ask`, an `unmatched: ask`) or
-//! that is parked with the product agent (`park`): it leaves them alone.
+//! - FILES ONE CARD FOR A RUN A RULE OR A FAILED STEP SENT TO `ask` OR
+//!   `park`, the same way: once that move is written, with the step's own
+//!   `card` fields over the engine's (`go on` to the next step, `retry` the
+//!   step, or `stop`), and only a person's answer moves it. A run sent to
+//!   `park` is parked with the product agent, who is told.
+//! - RUNS THE STEP THE RUN IS AT ([`crate::steps`], by its kind), in
+//!   [`pass`]: an agent's, a command's or a decision's, and when it ends
+//!   writes what it handed over - checked against the fields it declares -
+//!   or why it failed.
 //!
 //! [`tick`] passes over a workspace's runs: a finished run is skipped from
 //! the end of its log alone, and a tick stops at its time budget, the next
@@ -40,12 +44,15 @@ use cel_format::time;
 use crate::run::{
     dur, replay, Event, Halt, Limit, Position, Run, RunError, RunState, StepStatus, PERSON_VIAS,
 };
+use crate::steps::{self, Hands};
 
 /// Who the engine writes as.
 pub const ENGINE: &str = "steward";
 
-/// The options of a card the engine files: a parked run's, a halted run's.
+/// The options of a card the engine files: a parked run's (`go on`, and
+/// `retry` for one a rule or a failed step sent there), a halted run's.
 pub const GO_ON: &str = "go on";
+pub const RETRY: &str = "retry";
 pub const STOP: &str = "stop";
 pub const REPAIRED: &str = "repaired";
 pub const END: &str = "end";
@@ -58,6 +65,8 @@ pub trait Cards {
     fn ask(&mut self, card: &CardAsk) -> Result<String, String>;
     /// What has become of card `id`.
     fn answer(&mut self, id: &str) -> Result<Answer, String>;
+    /// Tells agent `to` something, by mail (a run parked with it).
+    fn tell(&mut self, to: &str, text: &str) -> Result<(), String>;
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -80,14 +89,14 @@ fn by_person(via: Option<&str>) -> bool {
 }
 
 /// What the engine makes of an answer: a person's, or why it is none.
-enum Heard {
+pub(crate) enum Heard {
     Open,
     Chose(String, String),
     Closed(String),
     NotAPerson(String),
 }
 
-fn heard(a: Answer) -> Heard {
+pub(crate) fn heard(a: Answer) -> Heard {
     match a {
         Answer::Open => Heard::Open,
         Answer::Chose { via, .. } | Answer::Closed { via, .. } if !by_person(via.as_deref()) => {
@@ -99,7 +108,7 @@ fn heard(a: Answer) -> Heard {
 }
 
 /// The note on a new card when the last was answered not by a person.
-fn not_a_person(card: &str, via: &str) -> String {
+pub(crate) fn not_a_person(card: &str, via: &str) -> String {
     format!(
         "Card {card} was answered via {via}, not by a person: only a person's answer moves the run, so a person must answer this one."
     )
@@ -123,6 +132,10 @@ pub struct CardAsk {
     pub if_ignored: String,
     /// Cards with the same key read as one entry (`--group-key`).
     pub group_key: String,
+    /// The option recommended, by its name (`--recommend`).
+    pub recommend: Option<String>,
+    /// An urgent card (`--urgent`).
+    pub urgent: bool,
 }
 
 impl CardAsk {
@@ -144,7 +157,7 @@ impl CardAsk {
 }
 
 /// Is the owner's answer `name`?
-fn is(answer: &str, name: &str) -> bool {
+pub(crate) fn is(answer: &str, name: &str) -> bool {
     answer.trim().eq_ignore_ascii_case(name)
 }
 
@@ -159,12 +172,13 @@ pub fn advance(run: &Run, now: i64, cards: &mut dyn Cards) -> Result<Vec<String>
     let (st, _) = run.write_as(now, true, |st| {
         Ok::<_, RunError>(decide(st, cards, &mut said))
     })?;
-    // A run parked at a limit with no card yet: its card is filed only
-    // now its move to ask is written, under the lock again and only while
-    // it is still parked with none, so a crash between the two files the
-    // card on the next pass, once.
+    // A run waiting at ask or park with no card yet - parked at a limit, or
+    // sent there by a rule or a failed step: its card is filed only now its
+    // move there is written, under the lock again and only while it still
+    // waits with none, so a crash between the two files the card on the
+    // next pass, once.
     let wants_card =
-        |st: &RunState| st.at == Position::Ask && st.parked.is_some() && st.card.is_none();
+        |st: &RunState| matches!(st.at, Position::Ask | Position::Park) && st.card.is_none();
     if wants_card(&st) {
         run.write_as(now, true, |st| {
             Ok::<_, RunError>(if wants_card(st) {
@@ -330,14 +344,16 @@ fn halt_card(run: &Run, st: &RunState, note: Option<&str>) -> CardAsk {
         ],
         if_ignored: "The run stays halted: nothing is written to it, no step of it runs and it spends nothing. No other run waits on it.".into(),
         group_key: format!("{p}-halted-runs"),
+        recommend: None,
+        urgent: false,
     }
 }
 
 /// What the engine writes for a run that is not halted, as `st` stands.
 fn decide(st: &RunState, cards: &mut dyn Cards, said: &mut Vec<String>) -> Vec<(String, Event)> {
     match st.at {
-        Position::Done | Position::Park => Vec::new(),
-        Position::Ask => at_ask(st, cards, said),
+        Position::Done => Vec::new(),
+        Position::Ask | Position::Park => at_wait(st, cards, said),
         Position::Step(i) => at_step(st, i, said),
     }
 }
@@ -355,19 +371,19 @@ fn at_step(st: &RunState, i: usize, said: &mut Vec<String>) -> Vec<(String, Even
         if st.steps[i].status == StepStatus::Running {
             return Vec::new();
         }
-        return match st.run_limit_reached() {
+        return match st.limit_before(i) {
             Some(l) => park(st, i, l, Position::Step(i), said),
             None => Vec::new(),
         };
     }
     let (to, rule) = st.would_go(i);
-    if let Position::Step(_) = to {
+    if let Position::Step(t) = to {
         if let Some((l, used, may)) = rule.and_then(|r| st.back_edge(i, r)) {
             if used >= may {
                 return park(st, i, l, to, said);
             }
         }
-        if let Some(l) = st.run_limit_reached() {
+        if let Some(l) = st.limit_before(t) {
             return park(st, i, l, to, said);
         }
     }
@@ -417,11 +433,29 @@ fn park(
     })]
 }
 
-/// A run waiting at ask that a limit parked, its card filed: the card
-/// read, and a person's answer written and followed. A run with no card
-/// yet has it filed by [`advance`]; any other waiting run is left alone.
-fn at_ask(st: &RunState, cards: &mut dyn Cards, said: &mut Vec<String>) -> Vec<(String, Event)> {
-    let (Some(p), Some(card)) = (st.parked, st.card.clone()) else {
+/// The step a run waiting at ask or park that no limit parked left to get
+/// there (a rule of it sent the run, or it failed).
+fn waited_from(st: &RunState) -> Option<usize> {
+    match st.moves.last()?.from {
+        Position::Step(j) => Some(j),
+        _ => None,
+    }
+}
+
+/// The step after step `j` in the file, or done after the last.
+fn after(st: &RunState, j: usize) -> Position {
+    if j + 1 < st.steps.len() {
+        Position::Step(j + 1)
+    } else {
+        Position::Done
+    }
+}
+
+/// A run waiting at ask or park, its card filed: the card read, and a
+/// person's answer written and followed. A run with no card yet has it
+/// filed by [`advance`].
+fn at_wait(st: &RunState, cards: &mut dyn Cards, said: &mut Vec<String>) -> Vec<(String, Event)> {
+    let Some(card) = st.card.clone() else {
         return Vec::new();
     };
     let answer = match cards.answer(&card) {
@@ -432,6 +466,27 @@ fn at_ask(st: &RunState, cards: &mut dyn Cards, said: &mut Vec<String>) -> Vec<(
             ));
             return Vec::new();
         }
+    };
+    let wait = st.name_of(st.at).to_string();
+    // Each option the card has: its name, where it sends the run, and what
+    // more the engine says of the move.
+    let options: Vec<(&str, Position, String)> = match st.parked {
+        Some(p) => vec![
+            (
+                GO_ON,
+                p.then,
+                format!(", with {} once more", st.limit_key(p.limit)),
+            ),
+            (STOP, Position::Done, String::new()),
+        ],
+        None => match waited_from(st) {
+            Some(j) => vec![
+                (GO_ON, after(st, j), String::new()),
+                (RETRY, Position::Step(j), String::new()),
+                (STOP, Position::Done, String::new()),
+            ],
+            None => return Vec::new(),
+        },
     };
     let decided = |to: &str, note: String, via: String| {
         vec![
@@ -457,28 +512,32 @@ fn at_ask(st: &RunState, cards: &mut dyn Cards, said: &mut Vec<String>) -> Vec<(
     match answer {
         Heard::Open => Vec::new(),
         Heard::NotAPerson(via) => refile(st, cards, said, Some(&not_a_person(&card, &via))),
-        Heard::Chose(a, via) if is(&a, GO_ON) => {
-            let then = st.name_of(p.then).to_string();
-            said.push(format!(
-                "the owner answered card {card} \"{GO_ON}\": moved ask > {then}, with {} once more",
-                st.limit_key(p.limit)
-            ));
-            decided(&then, format!("{GO_ON}, on card {card}"), via)
-        }
-        Heard::Chose(a, via) if is(&a, STOP) => {
-            said.push(format!(
-                "the owner answered card {card} \"{STOP}\": moved ask > done"
-            ));
-            decided("done", format!("{STOP}, on card {card}"), via)
-        }
-        Heard::Chose(a, _) => refile(
-            st,
-            cards,
-            said,
-            Some(&format!(
-                "Your answer on card {card}, \"{a}\", is neither {GO_ON} nor {STOP}."
-            )),
-        ),
+        Heard::Chose(a, via) => match options.iter().find(|(n, _, _)| is(&a, n)) {
+            Some((name, to, more)) => {
+                let to = st.name_of(*to).to_string();
+                said.push(format!(
+                    "the owner answered card {card} \"{name}\": moved {wait} > {to}{more}"
+                ));
+                decided(&to, format!("{name}, on card {card}"), via)
+            }
+            None => {
+                let names: Vec<&str> = options.iter().map(|(n, _, _)| *n).collect();
+                let why = match names.as_slice() {
+                    [a1, b1] => format!("neither {a1} nor {b1}"),
+                    _ => format!(
+                        "none of {} or {}",
+                        names[..names.len() - 1].join(", "),
+                        names[names.len() - 1]
+                    ),
+                };
+                refile(
+                    st,
+                    cards,
+                    said,
+                    Some(&format!("Your answer on card {card}, \"{a}\", is {why}.")),
+                )
+            }
+        },
         Heard::Closed(w) => refile(
             st,
             cards,
@@ -488,30 +547,176 @@ fn at_ask(st: &RunState, cards: &mut dyn Cards, said: &mut Vec<String>) -> Vec<(
     }
 }
 
-/// Files the parked run's card: the first, once its move to ask is
-/// written, or a new one after an answer that moved nothing.
+/// Files the waiting run's card: the first, once its move to ask or park
+/// is written, or a new one after an answer that moved nothing. The first
+/// card of a run parked with the product agent tells that agent too.
 fn refile(
     st: &RunState,
     cards: &mut dyn Cards,
     said: &mut Vec<String>,
     note: Option<&str>,
 ) -> Vec<(String, Event)> {
-    let Some(p) = st.parked else {
-        return Vec::new();
+    let (card, what) = match st.parked {
+        Some(p) => (limit_card(st, p.limit, p.then, note), st.limit_key(p.limit)),
+        None => match step_card(st, note) {
+            Some(c) => (c, format!("its wait at {}", st.name_of(st.at))),
+            None => return Vec::new(),
+        },
     };
-    match cards.ask(&limit_card(st, p.limit, p.then, note)) {
+    match cards.ask(&card) {
         Ok(id) => {
-            said.push(format!("filed card {id} for {}", st.limit_key(p.limit)));
+            said.push(format!("filed card {id} for {what}"));
+            if note.is_none() && st.at == Position::Park {
+                let text = format!(
+                    "{} run {} is parked with you. {} The owner answers card {id} ({}); cel pipeline run show {} {} shows the run.",
+                    st.product,
+                    st.id,
+                    card.happened,
+                    card.options
+                        .iter()
+                        .map(|(n, _)| n.as_str())
+                        .collect::<Vec<_>>()
+                        .join(", "),
+                    st.product,
+                    st.id
+                );
+                match cards.tell(&card.asker, &text) {
+                    Ok(()) => said.push(format!("told {} it is parked with it", card.asker)),
+                    Err(e) => said.push(format!("could not tell {}: {e}", card.asker)),
+                }
+            }
             vec![engine(Event::Card { card: id })]
         }
         Err(e) => {
-            said.push(format!(
-                "parked at {}; could not file its card: {e} - filed next time",
-                st.limit_key(p.limit)
-            ));
+            said.push(match st.parked {
+                Some(p) => format!(
+                    "parked at {}; could not file its card: {e} - filed next time",
+                    st.limit_key(p.limit)
+                ),
+                None => format!(
+                    "waiting at {}; could not file its card: {e} - filed next time",
+                    st.name_of(st.at)
+                ),
+            });
             Vec::new()
         }
     }
+}
+
+/// The card for a run a rule or a failed step sent to ask or park: the
+/// step's own `card` fields where it has them, the engine's otherwise, and
+/// the engine's options - on to the next step, the step again, or stop.
+fn step_card(st: &RunState, note: Option<&str>) -> Option<CardAsk> {
+    let j = waited_from(st)?;
+    let m = st.moves.last()?;
+    let (p, id) = (&st.product, &st.id);
+    let step = &st.pipeline.steps[j];
+    let sid = &step.id;
+    let s = &st.steps[j];
+    let park = st.at == Position::Park;
+    let to = st.name_of(st.at);
+    let why = if s.status == StepStatus::Failed {
+        format!(
+            "its step {sid} failed: {}",
+            s.reason.as_deref().unwrap_or("it gave no reason")
+        )
+    } else if let (Some(r), Some(c)) = (m.rule, &m.cond) {
+        format!("{sid} returned, and its rule next[{r}] ({c}) sends the run to {to}")
+    } else if let Some(r) = &m.reason {
+        format!("it left {sid} for {to}: {r}")
+    } else {
+        format!("it left {sid} for {to}")
+    };
+    let waits = if park {
+        format!("parked with {p}'s agent ({p}-orch), who has been told")
+    } else {
+        "waiting on your decision".to_string()
+    };
+    let next = after(st, j);
+    let go_on = match next {
+        Position::Done => format!("The run ends as done here, without running {sid} again."),
+        n => format!(
+            "The run goes on to {}, the step after {sid} in its pipeline.{}",
+            st.name_of(n),
+            if s.status == StepStatus::Failed {
+                format!(" A field {} takes that {sid} did not hand over makes it fail in turn, naming the field.", st.name_of(n))
+            } else {
+                String::new()
+            }
+        ),
+    };
+    let c = step.card.clone().unwrap_or_default();
+    Some(CardAsk {
+        asker: format!("{p}-orch"),
+        title: format!(
+            "{p} run {id} {} after {sid}",
+            if park { "is parked" } else { "waits on you" }
+        ),
+        happened: format!(
+            "{}{p}'s run {id}: {why}. So it is {waits}: no step of it runs and it spends nothing until you answer.",
+            note.map(|w| format!("{w} ")).unwrap_or_default()
+        ),
+        choice: c.choice.unwrap_or_else(|| {
+            format!(
+                "Let {p} run {id} go on to {}, run {sid} again, or stop it here?",
+                st.name_of(next)
+            )
+        }),
+        options: vec![
+            (GO_ON.into(), go_on),
+            (
+                RETRY.into(),
+                format!("{sid} runs again (its round {}), as its pipeline says to run it, and the run goes on from there.", s.rounds + 1),
+            ),
+            (
+                STOP.into(),
+                "The run ends here: no step of it runs again and it spends nothing more. Anything it made so far, such as a branch or a PR, is left as it is.".into(),
+            ),
+        ],
+        if_ignored: c.if_ignored.unwrap_or_else(|| {
+            format!(
+                "The run stays {}: no step of it runs and it spends nothing until you answer.",
+                if park { "parked" } else { "waiting" }
+            )
+        }),
+        group_key: c
+            .group_key
+            .unwrap_or_else(|| format!("{p}-run-{}", if park { "parks" } else { "asks" })),
+        recommend: None,
+        urgent: c.urgent,
+    })
+}
+
+/// How many times one pass moves a run and works its step before it lets
+/// the run be until the next tick: a step that ends moves the run on, and
+/// the next step starts, in the same pass.
+const PASS_ROUNDS: usize = 8;
+
+/// One pass over `run` at `now`: [`advance`] (halt, move, park, cards),
+/// then the step the run is at worked ([`steps::work`]: started by its
+/// kind, or what it handed over taken in), again while either does
+/// something new - so a run goes as far as it can before it waits on an
+/// agent, a command or the owner.
+pub fn pass(
+    run: &Run,
+    now: i64,
+    cards: &mut dyn Cards,
+    hands: &mut dyn Hands,
+) -> Result<Vec<String>, RunError> {
+    let mut said = Vec::new();
+    let mut last: Vec<String> = Vec::new();
+    for _ in 0..PASS_ROUNDS {
+        let mut did = advance(run, now, cards)?;
+        did.extend(steps::work(run, now, cards, hands)?);
+        // nothing new, or only what the last round said again (a card or a
+        // mailbox that cannot be read): it waits
+        if did.is_empty() || did == last {
+            break;
+        }
+        said.extend(did.iter().cloned());
+        last = did;
+    }
+    Ok(said)
 }
 
 /// How long one tick passes over runs before it stops, carrying on from
@@ -530,7 +735,7 @@ pub struct TickReport {
 }
 
 /// One tick over the runs of the workspace `ws` (of `product` only, when
-/// named), reading the time from `clock`: [`advance`] on each, the oldest
+/// named), reading the time from `clock`: [`pass`] on each, the oldest
 /// first, from the run after the last one the tick before stopped at. A
 /// finished run is skipped from the end of its log, without reading the
 /// rest ([`Run::looks_done`]). Once `budget_secs` have gone by, and it has
@@ -541,6 +746,7 @@ pub fn tick(
     ws: &Path,
     product: Option<&str>,
     cards: &mut dyn Cards,
+    hands: &mut dyn Hands,
     clock: &mut dyn FnMut() -> i64,
     budget_secs: i64,
 ) -> Result<TickReport, RunError> {
@@ -570,7 +776,7 @@ pub fn tick(
                 .map_err(|e| RunError::Io(format!("cannot write {}: {e}", cursor.display())))?;
             return Ok(report);
         }
-        let did = advance(r, now, cards).map_err(|e| e.to_string());
+        let did = pass(r, now, cards, hands).map_err(|e| e.to_string());
         report
             .runs
             .push((r.product().to_string(), r.id().to_string(), did));
@@ -669,5 +875,7 @@ fn limit_card(st: &RunState, l: Limit, then: Position, note: Option<&str>) -> Ca
         ],
         if_ignored: "The run stays parked: no step of it runs and it spends nothing until you answer.".into(),
         group_key: format!("{p}-run-limits"),
+        recommend: None,
+        urgent: false,
     }
 }

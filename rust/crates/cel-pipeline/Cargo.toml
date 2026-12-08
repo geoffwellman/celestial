@@ -8,4 +8,5 @@ publish.workspace = true
 
 [dependencies]
 cel-format = { path = "../cel-format" }
+cel-inbox = { path = "../cel-inbox" }
 serde_json = "1"

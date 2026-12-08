@@ -558,6 +558,25 @@ fn a_step_budget_above_the_run_budget_can_never_be_spent() {
 }
 
 #[test]
+fn a_sandbox_step_budget_under_the_floor_would_never_start() {
+    let mut d = base();
+    step(&mut d, "implement")["budget_usd"] = json!(0.2);
+    refused(
+        &d,
+        "steps.implement.budget_usd",
+        &["less than USD 0.50, the least a step that runs in a sandbox starts with"],
+    );
+    // on the host, a step spends nothing from the run, so any budget is one
+    let mut d = base();
+    step(&mut d, "implement")["budget_usd"] = json!(0.2);
+    step(&mut d, "implement")
+        .as_object_mut()
+        .unwrap()
+        .remove("runs_on");
+    assert!(check(&d, Some("widget")).is_ok());
+}
+
+#[test]
 fn the_output_a2a_reports_must_be_returned_by_some_step() {
     let mut d = base();
     d["output"] = json!(["pr", "deploy_url"]);

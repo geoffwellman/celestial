@@ -62,6 +62,14 @@ pub struct Step {
     pub card: Option<Card>,
 }
 
+impl Step {
+    /// Does it spend from the run's budget as it runs? A step in a sandbox
+    /// does: the sandbox's spend is its cost.
+    pub fn spends(&self) -> bool {
+        matches!(self.runs_on, RunsOn::Sandbox { .. })
+    }
+}
+
 #[derive(Clone, Debug, PartialEq)]
 pub enum Kind {
     /// An agent's judgement.
@@ -80,7 +88,8 @@ pub enum Kind {
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Lifespan {
-    /// An agent made for the step and destroyed when it ends.
+    /// An agent made for the step (its agent is not yet ended when the
+    /// step ends).
     OneTime,
     /// The product agent, or a recurring job's agent.
     LongLived,

@@ -37,8 +37,15 @@ use cel_format::{lock, time};
 use serde_json::{Map, Value};
 
 use crate::check::{check, Problem};
-use crate::model::{Decision, Field, Kind, Pipeline, Rule, Target, Unmatched};
+use crate::model::{Decision, Field, Kind, Pipeline, Rule, Step, Target, Unmatched};
 use crate::ty::{is_word, Ty, NAMED};
+
+/// The least of its budget a run must have left for a step that runs in a
+/// sandbox to start: a sandbox capped at nothing would have no cap at all,
+/// and an agent's sandbox has no USD cap (its model use is capped by
+/// requests and tokens), so this is what keeps one from starting on the
+/// last cents.
+pub const SPEND_FLOOR_USD: f64 = 0.5;
 
 /// The log's file name, in the run's folder.
 pub const EVENTS: &str = "events.jsonl";
@@ -559,7 +566,8 @@ pub struct RunState {
     /// How often the owner has let the run go on past each limit, by its
     /// key: each time grants the run that limit once more.
     pub grants: BTreeMap<String, u32>,
-    /// The decision card the run waits on at `ask`, once filed.
+    /// The decision card the run waits on: at `ask` or `park`, or at an
+    /// owner decision step while it runs, once filed.
     pub card: Option<String>,
     /// The limit that parked the run at `ask`, while it waits there.
     pub parked: Option<Parked>,
@@ -726,16 +734,18 @@ impl RunState {
             * i64::from(1 + self.granted(Limit::ActiveTime))
     }
 
-    /// The run-wide limit the run has reached, if any: its budget (it has
-    /// spent all of it), else its active-time cap.
-    pub fn run_limit_reached(&self) -> Option<Limit> {
-        if self.cost_usd() >= self.budget_now() {
-            Some(Limit::Budget)
-        } else if self.active_secs() >= self.active_cap_now() {
-            Some(Limit::ActiveTime)
-        } else {
-            None
-        }
+    /// The USD left of the run's budget now.
+    pub fn left_usd(&self) -> f64 {
+        micro(self.budget_now() - self.cost_usd())
+    }
+
+    /// The run-wide limit that keeps step `i` from starting, if any: its
+    /// budget - all of it spent, or, for a step that runs in a sandbox,
+    /// less than [`SPEND_FLOOR_USD`] of it left - else its active-time cap.
+    pub fn limit_before(&self, i: usize) -> Option<Limit> {
+        [Limit::Budget, Limit::ActiveTime]
+            .into_iter()
+            .find(|&l| self.reached(l, i))
     }
 
     /// The limit on step `j`'s rule `r` when it is a back-edge (it goes to
@@ -814,6 +824,11 @@ impl RunState {
         let rounds = |n: u32| if n == 1 { "round" } else { "rounds" };
         let (used, may) = self.back_edge_use(l).unwrap_or((0, 0));
         let mut s = match l {
+            Limit::Budget if self.cost_usd() < self.budget_now() => format!(
+                "it has USD {:.2} left of its USD {:.2} budget, less than the USD {SPEND_FLOOR_USD:.2} a step that runs in a sandbox starts with",
+                self.left_usd(),
+                self.budget_now()
+            ),
             Limit::Budget => format!(
                 "it has spent USD {:.2} of its USD {:.2} budget",
                 self.cost_usd(),
@@ -853,10 +868,15 @@ impl RunState {
         s
     }
 
-    /// Is run-wide limit `l` reached?
-    fn reached(&self, l: Limit) -> bool {
+    /// Is run-wide limit `l` reached for step `t`, the step the run would
+    /// go into ([`RunState::limit_before`])?
+    fn reached(&self, l: Limit, t: usize) -> bool {
+        let spends = self.pipeline.steps.get(t).is_some_and(Step::spends);
         match l {
-            Limit::Budget => self.cost_usd() >= self.budget_now(),
+            Limit::Budget => {
+                self.cost_usd() >= self.budget_now()
+                    || (spends && self.left_usd() < SPEND_FLOOR_USD)
+            }
             Limit::ActiveTime => self.active_secs() >= self.active_cap_now(),
             _ => false,
         }
@@ -870,6 +890,11 @@ impl RunState {
             Position::Park => "park",
             Position::Done => "done",
         }
+    }
+
+    /// Is step `i` an owner decision (a card the owner answers)?
+    pub fn owner_decision(&self, i: usize) -> bool {
+        matches!(self.pipeline.steps[i].kind, Kind::Decision(Decision::Owner))
     }
 
     fn step_index(&self, id: &str) -> Result<usize, String> {
@@ -958,7 +983,7 @@ impl RunState {
                         s.status.word()
                     ));
                 }
-                if let Some(l) = self.run_limit_reached() {
+                if let Some(l) = self.limit_before(i) {
                     return Err(format!(
                         "the run is at a limit ({}) - {}: no step starts until the owner lets it go on, and the run parks at that limit",
                         self.limit_key(l),
@@ -975,6 +1000,11 @@ impl RunState {
             }
             Event::Returned { step, handover } => {
                 let i = self.running(step, "returns")?;
+                if self.owner_decision(i) && by != "owner" {
+                    return Err(format!(
+                        "{step} is the owner's decision: what it returns is his answer, written by owner, not {by}"
+                    ));
+                }
                 let declared = &self.pipeline.steps[i].returns;
                 let bad = fields_problems(step, "returns", declared, handover);
                 if !bad.is_empty() {
@@ -1213,9 +1243,16 @@ impl RunState {
                 });
             }
             Event::Card { card } => {
-                if self.at != Position::Ask {
+                let waits = match self.at {
+                    Position::Ask | Position::Park => true,
+                    Position::Step(i) => {
+                        self.owner_decision(i) && self.steps[i].status == StepStatus::Running
+                    }
+                    Position::Done => false,
+                };
+                if !waits {
                     return Err(format!(
-                        "the run is at {}: a decision card is filed for a run that waits on the owner's card (ask)",
+                        "the run is at {}: a decision card is filed for a run that waits on the owner (at ask or park) or for an owner decision step while it runs",
                         self.name_of(self.at)
                     ));
                 }
@@ -1412,9 +1449,9 @@ impl RunState {
     /// order) is refused at a limit: a back-edge whose limit is used up, or
     /// a run at its budget or active-time cap. The run parks there instead.
     fn may_enter(&self, j: usize, rule: Option<usize>, target: Position) -> Result<(), String> {
-        if !matches!(target, Position::Step(_)) {
+        let Position::Step(t) = target else {
             return Ok(());
-        }
+        };
         let to = self.name_of(target);
         if let Some(r) = rule {
             if let Some((l, used, may)) = self.back_edge(j, r) {
@@ -1429,7 +1466,7 @@ impl RunState {
                 }
             }
         }
-        if let Some(l) = self.run_limit_reached() {
+        if let Some(l) = self.limit_before(t) {
             return Err(format!(
                 "the run is at a limit ({}) - {}: it does not move on to {to}, it parks at that limit until the owner lets it go on",
                 self.limit_key(l),
@@ -1484,7 +1521,10 @@ impl RunState {
             ));
         }
         let reached = match l {
-            Limit::Budget | Limit::ActiveTime => self.reached(l),
+            Limit::Budget | Limit::ActiveTime => match then {
+                Position::Step(t) => self.reached(l, t),
+                _ => false,
+            },
             _ => {
                 self.ended_here
                     && self
@@ -1656,7 +1696,7 @@ impl StepState {
 
 /// Every way `given` differs from the fields `step` declares: one missing,
 /// one it does not declare, one of the wrong type.
-fn fields_problems(
+pub(crate) fn fields_problems(
     step: &str,
     verb: &str,
     declared: &[Field],
@@ -1735,6 +1775,16 @@ pub(crate) fn fits(ty: &Ty, v: &Value) -> Result<(), String> {
         Ty::Named(n) => {
             let text = v.as_str();
             let word = text.filter(|s| !s.trim().is_empty() && !s.contains(char::is_whitespace));
+            // A value a command is given as an argument never starts with
+            // `-`, which a command would read as an option of its own.
+            if matches!(n.as_str(), "ref" | "path" | "pr" | "url")
+                && word.is_some_and(|s| s.starts_with('-'))
+            {
+                return Err(format!(
+                    "a {n} that does not start with - (a command would read it as an option), not {}",
+                    shown(v)
+                ));
+            }
             let ok = match n.as_str() {
                 "text" => text.is_some(),
                 "number" => v.is_number(),
@@ -2249,10 +2299,22 @@ impl Run {
                 }
                 let leaves_wait = matches!(ev, Event::Moved { .. })
                     && matches!(st.at, Position::Ask | Position::Park);
-                if !engine && (matches!(ev, Event::Decided { .. }) || leaves_wait) {
+                let answers = match ev {
+                    Event::Returned { step, .. } => st
+                        .step_index(step)
+                        .is_ok_and(|i| st.owner_decision(i)),
+                    _ => false,
+                };
+                if !engine && (matches!(ev, Event::Decided { .. }) || leaves_wait || answers) {
                     return Err(refuse(format!(
                         "{} is the run engine's to write, from the owner's answer on the card the run waits on (cel pipeline tick)",
-                        if leaves_wait { "a move out of ask or park" } else { "the owner's decision" }
+                        if leaves_wait {
+                            "a move out of ask or park"
+                        } else if answers {
+                            "an owner decision's answer"
+                        } else {
+                            "the owner's decision"
+                        }
                     ))
                     .into());
                 }

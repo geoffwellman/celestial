@@ -612,13 +612,15 @@ _checkpoint_ws() { # <workspace-or-empty> -> wsdir
   registry_require "$CEL_INBOX_WS"
 }
 
-cmd_checkpoint_record() { # <repo>#<n> [--workspace W] [--json]
-  local usage="usage: cel checkpoint record <repo>#<n> [--workspace NAME] [--json]"
+cmd_checkpoint_record() { # [--workspace W] [--json] [--] <repo>#<n>
+  local usage="usage: cel checkpoint record [--workspace NAME] [--json] [--] <repo>#<n>"
   local ref="" workspace="" json=0
   while [ $# -gt 0 ]; do
     case "$1" in
       --workspace) [ $# -ge 2 ] || die "$usage"; workspace="$2"; shift 2 ;;
       --json) json=1; shift ;;
+      # after --, the PR alone: a name that starts with - is not an option
+      --) shift; [ $# -eq 1 ] && [ -z "$ref" ] || die "$usage"; ref="$1"; shift ;;
       -*) die "$usage" ;;
       *) [ -z "$ref" ] || die "$usage"; ref="$1"; shift ;;
     esac
@@ -834,7 +836,7 @@ cmd_checkpoint() {
     replay) shift; cmd_checkpoint_replay "$@" ;;
     ""|help|-h|--help)
       cat <<'EOS'
-usage: cel checkpoint record <repo>#<n> [--workspace NAME] [--json]
+usage: cel checkpoint record [--workspace NAME] [--json] [--] <repo>#<n>
        cel checkpoint show <repo>#<n> [--workspace NAME] [--json]
        cel checkpoint list [--product NAME] [--workspace NAME] [--limit N] [--json]
        cel checkpoint labels [--product NAME] [--workspace NAME] [--json]

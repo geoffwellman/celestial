@@ -1,6 +1,8 @@
 //! `cel pipeline <verb>` (docs/pipelines.md): `validate` checks pipeline
 //! files; `run list` and `run show` read run records; `tick` is one pass
-//! of the run engine over this workspace's runs (the steward runs it).
+//! of the run engine over this workspace's runs, moving them and running
+//! their steps (the steward runs it); `key` gives an agent step's agent its
+//! step key.
 
 use std::path::{Path, PathBuf};
 
@@ -10,15 +12,18 @@ use serde_json::{json, Value};
 use crate::cards::Decide;
 use crate::check::{check, Problem};
 use crate::engine;
+use crate::hands::Host;
 use crate::load;
 use crate::model::Pipeline;
 use crate::run::{dur, Position, Run, RunState, StepStatus};
+use crate::steps::{self, Hands};
 
 const USAGE: &str = "\
 usage: cel pipeline validate [<product> | <file.yaml>]... [--json]
        cel pipeline run list [<product>] [--json]
        cel pipeline run show <product> <run-id> [--json]
        cel pipeline tick [<product>] [--json]
+       cel pipeline key <product> <run-id> <step>
 
   validate checks pipeline files (docs/pipelines.md). With no argument:
   every file in this workspace's .cel/pipelines/. A product's name reads
@@ -29,11 +34,19 @@ usage: cel pipeline validate [<product> | <file.yaml>]... [--json]
   run show shows one run: its steps, their states, rounds, costs and
   verdicts, what each step handed over, and how the run moved.
   tick is one pass of the run engine over this workspace's runs (of
-  <product> only, when named): each run whose step has ended moves by its
-  pipeline's rules, or parks at a limit with one decision card; a parked
-  run whose card is answered moves where the answer says; a run whose
-  record has problems is halted, with one card. The steward runs it every
-  tick. It prints what it did, one line per thing.
+  <product> only, when named): the step each run is at is started by its
+  kind - an agent's (cel agent start, mailed its task), a command's, the
+  owner's card or the checkpoint's call - and, once it ends, what it handed
+  over is checked against the fields it declares; each run whose step has
+  ended moves by its pipeline's rules, or parks at a limit with one
+  decision card; a run a rule or a failed step sends to ask or park gets
+  one card too; a waiting run whose card a person answers moves where the
+  answer says; a run whose record has problems is halted, with one card.
+  The steward runs it every tick. It prints what it did, one line per
+  thing.
+  key prints the step key of an agent step that is running: an agent gets
+  its own step's key only (as an agent reads only its own mail), a person
+  any. The agent's handover carries it (docs/pipelines.md \"Step keys\").
   --json prints JSON instead.
   Exit 0: every file is valid, the runs were read, or every run was
   passed over; 1: a file is not valid, or a run cannot be read or
@@ -49,6 +62,7 @@ pub fn main(args: &[String]) -> i32 {
         "validate" => validate(rest),
         "run" => run(rest),
         "tick" => tick(rest),
+        "key" => key(rest),
         "help" | "--help" | "-h" => {
             print!("{USAGE}");
             0
@@ -357,12 +371,18 @@ fn tick(args: &[String]) -> i32 {
         );
         return 2;
     };
-    // one Decide for the whole tick: the mailbox is read once
+    // one Decide and one Host for the whole tick: the mailbox is read once
+    // for the cards, and once for the handovers
     let mut cards = Decide::new(&ws);
+    let mut hands = Host::new(&ws).until(
+        std::time::Instant::now()
+            + std::time::Duration::from_secs(engine::TICK_BUDGET_SECS.unsigned_abs()),
+    );
     let t = match engine::tick(
         &ws,
         words.first().copied(),
         &mut cards,
+        &mut hands,
         &mut time::epoch_secs,
         engine::TICK_BUDGET_SECS,
     ) {
@@ -408,6 +428,83 @@ fn tick(args: &[String]) -> i32 {
         );
     }
     i32::from(!ok)
+}
+
+/// `cel pipeline key <product> <run-id> <step>`: the step key of an agent
+/// step that is running, for its agent - an agent is refused another's, by
+/// the rule an agent reads only its own mail by - or a person.
+fn key(args: &[String]) -> i32 {
+    let usage = |why: &str| {
+        eprint!("cel pipeline key: {why}\n\n{USAGE}");
+        2
+    };
+    let [product, id, step] = args else {
+        return usage("it takes a product, a run id and a step");
+    };
+    if [product, id, step].iter().any(|a| a.starts_with('-')) {
+        return usage("it takes no option");
+    }
+    let cwd = std::env::current_dir().unwrap_or_else(|_| PathBuf::from("."));
+    let Some(ws) = load::ws_current(&cwd) else {
+        eprintln!(
+            "cel pipeline key: not in a workspace - runs are kept in a workspace's .cel/runs/"
+        );
+        return 2;
+    };
+    let st = match Run::open(&ws, product, id).and_then(|r| r.state()) {
+        Ok(s) => s,
+        Err(e) => {
+            eprintln!("cel pipeline key: {e}");
+            return 1;
+        }
+    };
+    let Some(i) = st.pipeline.steps.iter().position(|p| &p.id == step) else {
+        eprintln!("cel pipeline key: {product}'s pipeline has no step {step}");
+        return 1;
+    };
+    let s = &st.steps[i];
+    let k = match steps::step_key(&st, i, s.rounds) {
+        Some(k) if s.status == StepStatus::Running => k,
+        Some(_) => {
+            eprintln!(
+                "cel pipeline key: {step} of {product} run {id} is not running ({}): it has no key now",
+                s.status.word()
+            );
+            return 1;
+        }
+        None => {
+            eprintln!(
+                "cel pipeline key: {step} is not an agent's step: only an agent's step has a key"
+            );
+            return 1;
+        }
+    };
+    if let Some(own) = cel_inbox::agent_mailbox() {
+        if own != k.agent {
+            eprintln!(
+                "cel pipeline key: {step} of {product} run {id} is {}'s step, not this agent's ({own}) - a step's key is its own agent's alone",
+                k.agent
+            );
+            return 1;
+        }
+    }
+    match Host::new(&ws).kept_key(&k) {
+        Ok(Some(key)) => {
+            println!("{key}");
+            0
+        }
+        Ok(None) => {
+            eprintln!(
+                "cel pipeline key: no key is kept for {step} (round {}) of {product} run {id}",
+                k.round
+            );
+            1
+        }
+        Err(e) => {
+            eprintln!("cel pipeline key: {e}");
+            1
+        }
+    }
 }
 
 fn at_step(s: &RunState) -> Value {

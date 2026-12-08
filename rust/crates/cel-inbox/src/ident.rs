@@ -395,8 +395,9 @@ impl Ctx {
     }
 
     /// The mailbox this process reads as when it is an agent; None for a
-    /// person's shell or a service.
-    fn agent_mailbox(&self) -> Option<String> {
+    /// person's shell or a service. `cel pipeline key` gives an agent its
+    /// own step's key alone by the same rule.
+    pub fn agent_mailbox(&self) -> Option<String> {
         if self.sandbox.is_some() {
             return Some(self.me().to_string());
         }
