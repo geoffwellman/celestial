@@ -1157,14 +1157,16 @@ forge's own review decision is an approval, changes when the forge's
 decision asks for them or the recorded verdict does at that head. Its
 checks are read only when it is approved at its head, where they decide;
 by `cel pr land`'s words, a check that concluded `failure` or `error` has
-failed, and one not yet completed is running.
+failed, and one not yet completed is running. A PR conflicts with its base
+when its forge says so (Forgejo never does: there it is read as not
+conflicting, as `cel pr land` reads it).
 
 | The PR's state | Where its run is |
 |---|---|
 | **No verdict for its current head**: none on record, or one for an older head, which counts as none | At the step after the one that makes the PR - the review step, in the usual pipeline - **not started**. |
 | **Changes asked for at its current head** | The review step is adopted as returned with the verdict `changes`, and the run moves where that step's own `next` rule sends it: back to `implement` in the example, for round 2. The round the PR was built in is counted, so `max_rounds` and the back-edge limits count it too. |
-| **Approved at its current head, no check failed** (green, still running, or none) | The review step is adopted as returned with the verdict `approved`, and the run moves on by its rules to **the step after review, not started**. Nothing after review is adopted, whatever its checks say: QA, the checkpoint and the land step's own look at CI are the pipeline's to run. Adopt never lands. |
-| **Approved at its current head, a check failed** | **Not adopted: it fits no step.** The fix makes a new head, a new head is reviewed again, and nothing after review takes an approved change back for that. Once it is fixed, adopt enters it at review. |
+| **Approved at its current head, no check failed** (green, still running, or none) **and no conflict with its base** | The review step is adopted as returned with the verdict `approved`, and the run moves on by its rules to **the step after review, not started**. Nothing after review is adopted, whatever its checks say: QA, the checkpoint and the land step's own look at CI are the pipeline's to run. Adopt never lands. |
+| **Approved at its current head, which cannot land as it is**: a check failed there, or it conflicts with its base branch (the two things `cel pr land` refuses a head for) | **Not adopted: it fits no step.** What fixes it makes a new head, a new head is reviewed again, and nothing after review takes an approved change back for that. Once it is fixed or rebased, adopt enters it at review. |
 | **A draft** | **Not adopted**: its author has not said it is ready for review. Mark it ready (`cel pr ready`), then adopt it. |
 | **It has a run already**, adopted or started any other way | Left exactly as it is ([Adopting twice](#adopting-twice)). |
 

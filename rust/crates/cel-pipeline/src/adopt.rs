@@ -51,6 +51,8 @@ pub struct Pr {
     pub url: Option<String>,
     /// None when its forge does not say.
     pub draft: Option<bool>,
+    /// Its forge says it conflicts with its base branch.
+    pub conflicting: bool,
 }
 
 fn short(sha: &str) -> String {
@@ -113,6 +115,7 @@ impl Pr {
             base: word("base_ref"),
             url: word("url").filter(|u| u.contains("://")),
             draft: v.get("draft").and_then(Value::as_bool),
+            conflicting: text("mergeable") == Some("conflicting"),
         })
     }
 }
@@ -702,24 +705,39 @@ fn place(
         (vi, verdict, w, handover(&p.steps[vi], pr, &stage))
     });
 
-    // An approval takes the run past review, so the checks at that head
-    // are read: a failed one needs a new head, and a new head is reviewed
-    // again - which nothing after review does.
+    // An approval takes the run past review, where nothing takes a change
+    // back. So a PR approved at a head that cannot land as it is - a check
+    // failed there, or it conflicts with its base, the two things `cel pr
+    // land` refuses a head for - fits no step: what fixes it makes a new
+    // head, and a new head is reviewed again.
     let mut seen = None;
     if let Some((vi, _, _, Ok(_))) = judged.as_ref().filter(|j| j.1 == "approved") {
+        let stuck = |what: String, fix: &str, fixed: &str| {
+            format!(
+                "it is approved at its head {h7}, but {what}: {fix} makes a new head, which is reviewed again, and no step of {product}'s pipeline takes an approved change back for that, so it fits no step. Adopt it once it is {fixed}: it then enters at {}",
+                p.steps[*vi].id
+            )
+        };
+        if pr.conflicting {
+            return Err(stuck(
+                "it conflicts with its base branch".into(),
+                "resolving that",
+                "rebased",
+            ));
+        }
         let c = checks().map_err(|e| {
             format!("it is approved at its head {h7}, and its checks cannot be read from its forge: {e}")
         })?;
         if let Checks::Failed(names) = &c {
-            return Err(format!(
-                "it is approved at its head {h7}, but {} there ({}): the fix makes a new head, which is reviewed again, and no step of {product}'s pipeline takes an approved change back for that, so it fits no step. Adopt it once it is fixed: it then enters at {}",
-                if names.len() == 1 {
-                    "a check failed".to_string()
-                } else {
-                    format!("{} checks failed", names.len())
-                },
-                names.join(", "),
-                p.steps[*vi].id
+            let n = if names.len() == 1 {
+                "a check failed".to_string()
+            } else {
+                format!("{} checks failed", names.len())
+            };
+            return Err(stuck(
+                format!("{n} there ({})", names.join(", ")),
+                "the fix",
+                "fixed",
             ));
         }
         seen = Some(c);

@@ -775,6 +775,36 @@ fn a_pr_that_cannot_be_placed_says_why_and_nothing_is_written_for_it() {
 }
 
 #[test]
+fn a_pr_approved_at_a_head_that_conflicts_with_its_base_fits_no_step() {
+    let ws = Ws::new("conflict");
+    let mut forge = Forge {
+        open: vec![pr(1), pr(2), pr(3)],
+        ..Forge::default()
+    };
+    for p in &mut forge.open {
+        p["mergeable"] = json!("conflicting");
+    }
+    forge.recorded.insert(2, verdict("changes", 2, &head(2)));
+    forge.recorded.insert(3, verdict("approved", 3, &head(3)));
+    forge
+        .checks
+        .insert(3, checks(3, &[("tests", "completed", Some("success"))]));
+    let out = go(&ws.0, &mut forge, &pipeline(), None, t0(), true);
+    // before an approval a conflict is the review's to see and the next
+    // round's to resolve: those PRs enter as any other
+    assert!(matches!(&out["widget#1"], Outcome::Adopted { at, .. } if at == "review"));
+    assert!(matches!(&out["widget#2"], Outcome::Adopted { at, .. } if at == "implement"));
+    // approved, it cannot land as it is, and nothing after review takes it
+    // back
+    let why = why_not(&out, "widget#3");
+    assert!(
+        why.contains("it conflicts with its base branch: resolving that makes a new head, which is reviewed again")
+            && why.contains("so it fits no step. Adopt it once it is rebased: it then enters at review"),
+        "{why}"
+    );
+}
+
+#[test]
 fn a_list_that_cannot_be_read_and_a_run_that_cannot_be_read_adopt_nothing() {
     let ws = Ws::new("unread");
     let repos = ["widget".to_string()];

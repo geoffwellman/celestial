@@ -55,12 +55,13 @@ usage: cel pipeline validate [<product> | <file.yaml>]... [--json]
   step's rule sends it, that round counted; approved at its head with no
   check failed: at the step after review - recorded as the run engine's
   own events, each marked adopted. A PR that has a run already is left
-  exactly as it is; a draft, a PR approved with a failed check, and one
-  that fits no step of the pipeline are not adopted, and say why. Every
-  open PR is listed with what became of it. Adopt starts no agent, mails
-  nothing and does not touch the PR: the run engine's next pass takes an
-  adopted run on. A product's PRs are adopted by its own agent or by a
-  person. --dry-run says what would be adopted, and writes nothing.
+  exactly as it is; a draft, a PR approved at a head that cannot land (a
+  check failed, or it conflicts with its base), and one that fits no step
+  of the pipeline are not adopted, and say why. Every open PR is listed
+  with what became of it. Adopt starts no agent, mails nothing and does
+  not touch the PR: the run engine's next pass takes an adopted run on. A
+  product's PRs are adopted by its own agent or by a person. --dry-run
+  says what would be adopted, and writes nothing.
   key prints the step key of an agent step that is running: an agent gets
   its own step's key only (as an agent reads only its own mail), a person
   any. The agent's handover carries it (docs/pipelines.md \"Step keys\").
