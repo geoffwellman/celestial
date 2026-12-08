@@ -536,6 +536,32 @@ pub struct StepState {
     running_since: Option<i64>,
 }
 
+/// How a run began when `cel pipeline adopt` made it from an open PR
+/// (docs/pipelines.md "Adopting open PRs"; [`crate::adopt`]): the PR, its
+/// head, and what its review and its checks said then. Its `run_created`
+/// says so (`start` is [`ADOPT`], and `adopted` holds these), and every
+/// event adopt wrote after it is marked `adopted` in the log: no step of
+/// the run ran for them.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Adopted {
+    /// The PR, `<repo>#<n>`.
+    pub pr: String,
+    /// Its head when it was adopted.
+    pub head: String,
+    /// What was on record for that head: `none`, `older head`, `changes`
+    /// or `approved`.
+    pub review: String,
+    /// What its checks said (`none`, `green` or `running`), when they were
+    /// read: they are for a PR approved at its head only.
+    pub checks: Option<String>,
+    /// How many of the log's first events adopt wrote, its `run_created`
+    /// included.
+    pub events: u64,
+}
+
+/// Who starts an adopted run: its `run_created`'s `start`.
+pub const ADOPT: &str = "adopt";
+
 /// A run, as its log says it is now.
 #[derive(Clone, Debug, PartialEq)]
 pub struct RunState {
@@ -544,7 +570,8 @@ pub struct RunState {
     /// The pipeline as it was when the run was created: a later edit of the
     /// file does not change a run already under way.
     pub pipeline: Pipeline,
-    /// Who started it: one of the pipeline's `start` (owner, triage, a2a).
+    /// Who started it: one of the pipeline's `start` (owner, triage, a2a), or
+    /// [`ADOPT`] for a run made from an open PR.
     pub start: String,
     pub input: Map<String, Value>,
     pub created_at: String,
@@ -580,6 +607,8 @@ pub struct RunState {
     /// `by` and `event`, and its own short fields; a move also names where
     /// it left (`from`). What `cel pipeline run show --json` lists as `log`.
     pub log: Vec<Value>,
+    /// How it began, when `cel pipeline adopt` made it from an open PR.
+    pub adopted: Option<Adopted>,
     /// The step the run is at has ended (returned, failed or been skipped)
     /// since the run got to it.
     ended_here: bool,
@@ -1703,6 +1732,9 @@ impl RunState {
             "product": self.product, "id": self.id, "status": self.status(),
             "at": match self.at { Position::Step(i) => Value::from(self.pipeline.steps[i].id.clone()), _ => Value::Null },
             "start": self.start, "input": self.input,
+            "adopted": self.adopted.as_ref().map(|a| serde_json::json!({
+                "pr": a.pr, "head": a.head, "review": a.review, "checks": a.checks, "events": a.events,
+            })),
             "created_at": self.created_at, "created_by": self.created_by,
             "updated_at": self.updated_at, "events": self.events,
             "cost_usd": self.cost_usd(), "budget_usd": self.pipeline.limits.budget_usd,
@@ -2054,41 +2086,13 @@ impl Run {
         if !bad.is_empty() {
             return Err(RunError::Refused(format!("its input: {}", bad.join("; "))));
         }
-        let base = runs_dir(ws).join(&p.product);
-        fs::create_dir_all(&base).map_err(|e| io_err("create", &base, &e))?;
         let at = time::iso_now();
-        let (dir, id) = {
-            let stamp: String = format!(
-                "{}{}{}-{}{}{}",
-                &at[2..4],
-                &at[5..7],
-                &at[8..10],
-                &at[11..13],
-                &at[14..16],
-                &at[17..19]
-            );
-            let mut tries = 0;
-            loop {
-                let id = format!("{stamp}-{}", salt());
-                let dir = base.join(&id);
-                match fs::create_dir(&dir) {
-                    Ok(()) => break (dir, id),
-                    Err(e) if e.kind() == io::ErrorKind::AlreadyExists && tries < 64 => tries += 1,
-                    Err(e) => return Err(io_err("create", &dir, &e)),
-                }
-            }
-        };
         let mut body = Map::new();
         body.insert("pipeline".into(), doc.clone());
         body.insert("start".into(), start.into());
         body.insert("input".into(), Value::Object(input));
         let first = line(1, &at, by, "run_created", &body);
-        // Written whole and renamed in: a reader or writer finds the log
-        // complete, or no log (a run still being made, which none counts).
-        let tmp = dir.join(format!(".{EVENTS}.tmp"));
-        fs::write(&tmp, first).map_err(|e| io_err("write", &tmp, &e))?;
-        let log = dir.join(EVENTS);
-        fs::rename(&tmp, &log).map_err(|e| io_err("write", &log, &e))?;
+        let (dir, id) = file_log(ws, &p.product, &at, &first)?;
         Ok(Run {
             dir,
             product: p.product,
@@ -2571,9 +2575,26 @@ pub(crate) fn replay(
                 continue;
             }
         }
+        // Only the first events of a run adopt made are marked adopted:
+        // each of them, up to the first event that is not.
+        let marked = body.get("adopted").is_some_and(|v| !v.is_null());
+        let adopting = s.adopted.as_ref().is_some_and(|a| a.events == s.events);
+        if marked && !adopting {
+            problems.push(format!(
+                "{place}: it is marked adopted, but only the first events of a run that cel pipeline adopt made are: none after an event that is not, and none of a run started another way"
+            ));
+            continue;
+        }
         let from = s.name_of(s.at).to_string();
         match Event::parse(&event, &body).and_then(|ev| s.take(&ev, &by, &at)) {
-            Ok(()) => s.log.push(logged(seq, &at, &by, &event, &body, &from)),
+            Ok(()) => {
+                if marked {
+                    if let Some(a) = s.adopted.as_mut() {
+                        a.events += 1;
+                    }
+                }
+                s.log.push(logged(seq, &at, &by, &event, &body, &from));
+            }
             Err(why) => problems.push(format!("{place}: {why}")),
         }
     }
@@ -2635,6 +2656,26 @@ fn created(
             running_since: None,
         })
         .collect();
+    let adopted = match body.get("adopted") {
+        None | Some(Value::Null) => None,
+        Some(a) => {
+            let s = |k: &str| a.get(k).and_then(Value::as_str).map(String::from);
+            match (s("pr"), s("head")) {
+                (Some(pr), Some(head)) => Some(Adopted {
+                    pr,
+                    head,
+                    review: s("review").unwrap_or_default(),
+                    checks: s("checks"),
+                    events: 1,
+                }),
+                _ => {
+                    return Err(bad(
+                        "its run_created says it was adopted, but names no pr and head".into(),
+                    ))
+                }
+            }
+        }
+    };
     Ok(RunState {
         product: product.to_string(),
         id: id.to_string(),
@@ -2657,6 +2698,7 @@ fn created(
         parked: None,
         halt: None,
         log: vec![logged(1, at, by, "run_created", body, "")],
+        adopted,
         ended_here: false,
         decided: None,
     })
@@ -2691,6 +2733,129 @@ fn logged(
         }
     }
     Value::Object(o)
+}
+
+/// Makes a new run's folder under `<ws>/.cel/runs/<product>/`, its id from
+/// `at` (the time on its first line), and writes `log` there as its record.
+/// Written whole and renamed in: a reader or writer finds the log complete,
+/// or no log (a run still being made, which none counts).
+fn file_log(ws: &Path, product: &str, at: &str, log: &str) -> Result<(PathBuf, String), RunError> {
+    let base = runs_dir(ws).join(product);
+    fs::create_dir_all(&base).map_err(|e| io_err("create", &base, &e))?;
+    let stamp: String = format!(
+        "{}{}{}-{}{}{}",
+        &at[2..4],
+        &at[5..7],
+        &at[8..10],
+        &at[11..13],
+        &at[14..16],
+        &at[17..19]
+    );
+    let mut tries = 0;
+    let (dir, id) = loop {
+        let id = format!("{stamp}-{}", salt());
+        let dir = base.join(&id);
+        match fs::create_dir(&dir) {
+            Ok(()) => break (dir, id),
+            Err(e) if e.kind() == io::ErrorKind::AlreadyExists && tries < 64 => tries += 1,
+            Err(e) => return Err(io_err("create", &dir, &e)),
+        }
+    };
+    let tmp = dir.join(format!(".{EVENTS}.tmp"));
+    fs::write(&tmp, log).map_err(|e| io_err("write", &tmp, &e))?;
+    let path = dir.join(EVENTS);
+    fs::rename(&tmp, &path).map_err(|e| io_err("write", &path, &e))?;
+    Ok((dir, id))
+}
+
+/// A RUN BEING ADOPTED from an open PR (`cel pipeline adopt`,
+/// [`crate::adopt`]): its record, built in memory. Each event is checked
+/// against the state the ones before it leave, exactly as a write to a run
+/// is ([`RunState::take`]), and its line is marked `adopted`; nothing is on
+/// disk until [`Adopting::file`] writes the whole record at once, so a run
+/// is adopted whole or not at all, and a dry run is the same record never
+/// filed.
+pub(crate) struct Adopting {
+    st: RunState,
+    at: String,
+    log: String,
+}
+
+impl Adopting {
+    /// Begins the record of a run of the pipeline `doc`, adopted from
+    /// `from` with `input`, written by `by` at `now` (epoch seconds): its
+    /// `run_created`. The pipeline must be valid and the input its own, as
+    /// for [`Run::create`].
+    pub(crate) fn begin(
+        doc: &Value,
+        input: Map<String, Value>,
+        from: &Adopted,
+        by: &str,
+        now: i64,
+    ) -> Result<Adopting, RunError> {
+        check_by(by)?;
+        let p = check(doc, None).map_err(RunError::Pipeline)?;
+        let bad = fields_problems("the run", "takes", &p.input, &input);
+        if !bad.is_empty() {
+            return Err(RunError::Refused(format!("its input: {}", bad.join("; "))));
+        }
+        let at = time::iso_local(now);
+        let mut body = Map::new();
+        body.insert("pipeline".into(), doc.clone());
+        body.insert("start".into(), ADOPT.into());
+        body.insert("input".into(), Value::Object(input));
+        body.insert(
+            "adopted".into(),
+            serde_json::json!({
+                "pr": from.pr, "head": from.head, "review": from.review, "checks": from.checks,
+            }),
+        );
+        let st = created(&p.product, "", &at, by, &body)?;
+        let log = line(1, &at, by, "run_created", &body);
+        Ok(Adopting { st, at, log })
+    }
+
+    /// The run as the events taken so far leave it.
+    pub(crate) fn state(&self) -> &RunState {
+        &self.st
+    }
+
+    /// Takes `ev`, written by `by`, as the run's next event, marked
+    /// adopted, when it fits; changes nothing, and says why, otherwise.
+    pub(crate) fn take(&mut self, by: &str, ev: &Event) -> Result<(), String> {
+        check_by(by).map_err(|e| e.to_string())?;
+        let from = self.st.at;
+        let left = self.st.name_of(from).to_string();
+        self.st.take(ev, by, &self.at)?;
+        if let Some(a) = self.st.adopted.as_mut() {
+            a.events += 1;
+        }
+        let mut body = ev.body();
+        if let Event::Moved { .. } = ev {
+            body.insert("from".into(), left.as_str().into());
+        }
+        body.insert("adopted".into(), true.into());
+        self.st.log.push(logged(
+            self.st.last_seq,
+            &self.at,
+            by,
+            ev.name(),
+            &body,
+            &left,
+        ));
+        self.log
+            .push_str(&line(self.st.last_seq, &self.at, by, ev.name(), &body));
+        Ok(())
+    }
+
+    /// Files the record in the workspace `ws` as a new run: the run, and
+    /// its state.
+    pub(crate) fn file(mut self, ws: &Path) -> Result<(Run, RunState), RunError> {
+        let product = self.st.product.clone();
+        let (dir, id) = file_log(ws, &product, &self.at, &self.log)?;
+        self.st.id.clone_from(&id);
+        Ok((Run { dir, product, id }, self.st))
+    }
 }
 
 #[cfg(test)]

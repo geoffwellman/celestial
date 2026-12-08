@@ -6,14 +6,15 @@ ones a typed set of results. It is declared per product in one YAML file and
 checked with `cel pipeline validate`. Each change that goes through it is a
 **run**, with a record of its own ([Runs](#runs)).
 
-**This is the file, its check, the run record and the engine that moves a
-run and runs its steps, nothing more.** Nothing starts a run yet (factory
-plan P5's adoption does that), and `cel pr land` does not look at a
-pipeline file, so a product without runs works exactly as before. The run
-engine ([Moving runs](#moving-runs)) moves a run that has one and runs the
-step it is at by its kind ([Running steps](#running-steps)): it reads the
-pipeline through the same code `cel pipeline validate` runs, so what
-validates is what runs, and writes each run's record through the same code
+**This is the file, its check, the run record, the engine that moves a run
+and runs its steps, and the way an open PR becomes a run, nothing more.** A
+run begins when an open PR is adopted ([Adopting open PRs](#adopting-open-prs));
+nothing else starts one yet, and `cel pr land` does not look at a pipeline
+file, so a product without runs works exactly as before. The run engine
+([Moving runs](#moving-runs)) moves a run that has one and runs the step it
+is at by its kind ([Running steps](#running-steps)): it reads the pipeline
+through the same code `cel pipeline validate` runs, so what validates is
+what runs, and writes each run's record through the same code
 `cel pipeline run show` reads it with.
 
 ## Where the file lives
@@ -482,7 +483,7 @@ fields:
 
 | `event` | Its fields | What it records |
 |---|---|---|
-| `run_created` | `pipeline`, `start`, `input` | The first line, once. `pipeline` is the pipeline file, as JSON, as it was when the run was created, so a later edit of the file does not change a run under way; `start` is who started it (one of the pipeline's `start`); `input` holds the run's `input` fields. The run is at its first step. |
+| `run_created` | `pipeline`, `start`, `input`, `adopted` | The first line, once. `pipeline` is the pipeline file, as JSON, as it was when the run was created, so a later edit of the file does not change a run under way; `start` is who started it (one of the pipeline's `start`, or `adopt` for a run made from an open PR); `input` holds the run's `input` fields. A run made from an open PR says so in `adopted`: its `pr`, the PR's `head`, and what its `review` and `checks` said then ([Adopting open PRs](#adopting-open-prs)). The run is at its first step. |
 | `step_started` | `step` | The step the run is at starts a round. |
 | `step_returned` | `step`, `handover` | The running step ended and handed over its fields: every field it `returns`, each of its type, and no other. A decision step's are its decision's (`call`, `score`, `reasons`; `answer`). An owner decision's is written by `owner`, and only by the run engine, from a person's answer to its card. |
 | `step_failed` | `step`, `reason` | The running step ended without returning its fields; its `unmatched` says where the run goes. |
@@ -494,6 +495,12 @@ fields:
 | `decided` | `to`, `note`, `card`, `via` | The owner's decision on a run waiting at `ask` or parked at `park`: where it goes next, a step or `done`. Written only by the run engine, as `owner`, from the owner's answer to the run's card: `card` is that card, and `via` how he answered it (`shell`, `dashboard`, `focus_flow` or `voice`: a person's way). The run then moves there; a later decision, before that move, replaces it. |
 | `card` | `card` | The id of the decision card (`cel decide`'s) the run waits on: at `ask` or `park`, or at an owner decision while it runs. The latest filed since the run got there (or the step started) is the one it waits on. |
 | `truncated` | `bytes` | The log's last line was torn by a crash, every line before it whole: cel cut those `bytes` off and wrote this in their place ([Halted runs](#halted-runs)). Written by `cel`, never by a caller. |
+
+**An adopted line says so.** The events `cel pipeline adopt` writes for an
+open PR - the run's first lines, up to where the PR's state puts it - each
+carry `"adopted": true` beside their own fields: the step did not run in
+this run, its event stands for work done before the run began. No other
+line carries it.
 
 A few lines of the run shown below, where review asked for changes and its
 first `next` rule sent the run back to implement:
@@ -568,6 +575,12 @@ one word with `://`; `pr`, `<repo>#<n>`; `criterion`, `{id, text}`;
 `outcome` pass, fail or untraceable; a list, a JSON list of them; choices,
 one of them.
 
+**An `adopted` mark is only where adopt put it**: on the first lines of a
+run whose `run_created` says it was adopted, each line up to the first that
+is not marked. A marked line after an unmarked one, or in a run started
+another way, is not the run's next event: it is a problem, and the run
+halts ([Halted runs](#halted-runs)).
+
 ### One lock per run
 
 A writer takes the run's lock - an exclusive `flock` on its
@@ -606,7 +619,9 @@ which appends through `rust/crates/cel-pipeline`, under the run's lock and
 the checks above. The run engine writes its moves, parks and cards as
 `steward`, and the owner's decision, read from his answer to a card, as
 `owner`; no one else writes a decision or a move out of `ask` or `park`.
-Anyone may read a record.
+`cel pipeline adopt` writes a new run's first lines, whole and at once, as
+who ran it ([Adopting open PRs](#adopting-open-prs)). Anyone may read a
+record.
 
 ## Moving runs
 
@@ -802,19 +817,22 @@ moves, each with its note.
 
 `--json` prints the same as one object: `product`, `id`, `status`, `at` (the
 step it is at), `said` (the status line the text form prints), `start`,
-`input`, `created_at`, `created_by`, `updated_at`, `events`, `record` (the
-path of its `events.jsonl`), `cost_usd`, `budget_usd`, `active_secs`,
-`active_time_secs`, `limits` (the budget and active time the run is held to
-now, an owner's grant included, and `back_edges`, `used` of `may`, when the
-pipeline sets a run-wide back-edge limit), and `steps` (each with `id`,
-`name`, `about`, `state`, `kind` (`agent`, `script` or `decision`),
-`lifespan`, `owner`, `agent` (the agent its round runs as, when there is
-one), `decision`, `run`, `runs_on`, `when_paths`, `rounds`, `max_rounds`,
-`budget_usd`, `timeout_secs`, `cost_usd`, `active_secs`, `started_at`,
-`ended_at`, `reason`, `takes` (each field it takes, its type, the value it
-gets and the step it is `from`, or `input`), `returns`, `next` (its rules,
-each with `if`, `to`, `limit`, and for a back-edge `back_edge`, `limit_key`,
-`used` and `may`), `unmatched`, `handover`, `verdicts`), `moves` (`from`, `to`, `rule`, `if`, `reason`, `limit`, `then`, `by`, `at`), `decisions`
+`input`, `adopted` (for a run made from an open PR: its `pr`, `head`,
+`review`, `checks`, and `events`, how many of the log's first lines adopt
+wrote; else null), `created_at`, `created_by`, `updated_at`, `events`,
+`record` (the path of its `events.jsonl`), `cost_usd`, `budget_usd`,
+`active_secs`, `active_time_secs`, `limits` (the budget and active time the
+run is held to now, an owner's grant included, and `back_edges`, `used` of
+`may`, when the pipeline sets a run-wide back-edge limit), and `steps` (each
+with `id`, `name`, `about`, `state`, `kind` (`agent`, `script` or
+`decision`), `lifespan`, `owner`, `agent` (the agent its round runs as, when
+there is one), `decision`, `run`, `runs_on`, `when_paths`, `rounds`,
+`max_rounds`, `budget_usd`, `timeout_secs`, `cost_usd`, `active_secs`,
+`started_at`, `ended_at`, `reason`, `takes` (each field it takes, its type,
+the value it gets and the step it is `from`, or `input`), `returns`, `next`
+(its rules, each with `if`, `to`, `limit`, and for a back-edge `back_edge`,
+`limit_key`, `used` and `may`), `unmatched`, `handover`, `verdicts`),
+`moves` (`from`, `to`, `rule`, `if`, `reason`, `limit`, `then`, `by`, `at`), `decisions`
 (`taken_at`, `to`, `note`, `by`, `at`), `costs` (`step`,
 `usd`, `note`, `by`, `at`), `problems`, `halted` (why it is halted, or
 null), `halt_card` (the card a halted run filed), `card` (the card it waits on: at `ask` or `park`, or an owner decision's), `parked_at` (the limit that
@@ -1087,6 +1105,213 @@ what it left behind is shut down. A tick stops passing over runs after 20
 seconds, and no step starts after that in the run it is on: the next tick
 starts it.
 
+## Adopting open PRs
+
+Work already under way when a product gets its pipeline - a PR its agent
+opened, its reviewer judged and CI checked - enters the pipeline as a run,
+without being done again:
+
+```
+cel pipeline adopt <repo>#<n> [--dry-run] [--json]   one open PR
+cel pipeline adopt <product> [--dry-run] [--json]    every open PR of each of the product's repos
+```
+
+Each open PR becomes a run at the step its state implies, and **every open
+PR is listed with what became of it**: adopted, already a run, or not
+adopted and why. None is passed over without a word.
+
+```
+$ cel pipeline adopt celestial
+celestial#460: already a run (261207-100000-a1b2)
+celestial#461: adopted as run 261209-101500-3c9e, at review: no review verdict is on record for its head 51d0c2a
+celestial#462: adopted as run 261209-101500-7a40, at implement: celestial-pr-462-review asked for changes at its head 4f2a9c1, and review's rule next[0] (verdict=changes) sends it back for round 2
+celestial#463: adopted as run 261209-101500-b1f2, at qa: celestial-pr-463-review approved it at its head 9b7d3e0; its checks: green
+celestial#464: not adopted: it is a draft: its author has not said it is ready for review. Mark it ready (cel pr ready celestial#464), then adopt it
+celestial: 3 adopted, 1 already a run, 1 not adopted
+```
+
+It exits 0 when every PR was adopted or had a run, 1 when any was not
+adopted or could not be read, and 2 for a usage error. `--dry-run` reads
+the same and prints `would be adopted at <step>` for each, and **writes
+nothing**. `--json` prints one object: `product`, `dry_run`, `prs` (each
+with `pr`, `outcome` - `adopted`, `already_a_run` or `not_adopted` - and
+`run`, `at` and `said`, or `why`) and `errors`.
+
+### Where a PR enters
+
+The step is read from the pipeline itself, never from a step's name:
+
+- **the step that makes the PR** is the first step that returns a field of
+  type `pr` (`implement`, in the example above);
+- **the review step** is the first step after it, an agent's or a command's,
+  that returns a choice with both `approved` and `changes` (`review`, with
+  `verdict: approved|changes`).
+
+What is read of the PR: from its forge, through the same reads `cel pr view`,
+`cel pr reviews` and `cel pr checks` make, that it is open, whether it is a
+draft, its head, branch, base branch, title and URL; and **the plain
+reviewer's word on its current head, by the rule `cel pr land` reads it
+by** - approved when the verdict `cel pr review` recorded
+(`<workspace>/.cel/solo-reviews.json`) approves exactly that head or the
+forge's own review decision is an approval, changes when the forge's
+decision asks for them or the recorded verdict does at that head. Its
+checks are read only when it is approved at its head, where they decide;
+by `cel pr land`'s words, a check that concluded `failure` or `error` has
+failed, and one not yet completed is running.
+
+| The PR's state | Where its run is |
+|---|---|
+| **No verdict for its current head**: none on record, or one for an older head, which counts as none | At the step after the one that makes the PR - the review step, in the usual pipeline - **not started**. |
+| **Changes asked for at its current head** | The review step is adopted as returned with the verdict `changes`, and the run moves where that step's own `next` rule sends it: back to `implement` in the example, for round 2. The round the PR was built in is counted, so `max_rounds` and the back-edge limits count it too. |
+| **Approved at its current head, no check failed** (green, still running, or none) | The review step is adopted as returned with the verdict `approved`, and the run moves on by its rules to **the step after review, not started**. Nothing after review is adopted, whatever its checks say: QA, the checkpoint and the land step's own look at CI are the pipeline's to run. Adopt never lands. |
+| **Approved at its current head, a check failed** | **Not adopted: it fits no step.** The fix makes a new head, a new head is reviewed again, and nothing after review takes an approved change back for that. Once it is fixed, adopt enters it at review. |
+| **A draft** | **Not adopted**: its author has not said it is ready for review. Mark it ready (`cel pr ready`), then adopt it. |
+| **It has a run already**, adopted or started any other way | Left exactly as it is ([Adopting twice](#adopting-twice)). |
+
+A PR is not adopted, and its line says which of these it is, when:
+
+- its product has no pipeline file, or one `cel pipeline validate` refuses;
+- the pipeline has no step that fits an open PR: no step returns a `pr`;
+  the step that does is the last one; a step up to it is a decision (the
+  owner's answer and the checkpoint's call are never adopted), or returns a
+  field an open PR gives no value for ([below](#what-an-adopted-step-hands-over));
+  or changes were asked for and the review step has no rule that sends a
+  change back, so the run would go on as if it were approved;
+- its forge gives a state no open PR has: no head commit, or no word on
+  whether it is a draft;
+- its forge, or a run record of its product, cannot be read: nothing is
+  guessed.
+
+Three finer points, each decided by the pipeline's own rules:
+
+- **Steps between the one that makes the PR and the review step.** For a PR
+  reviewed at its head they are adopted as skipped (`step_skipped`, the
+  reason starting `adopted:`): it is past them, and nothing is on record of
+  them. For a PR with no verdict the run is at the first of them, and they
+  run.
+- **A limit in the way.** When the move out of review would pass a limit -
+  the back-edge's, with the PR's round counted - adopt leaves the run at the
+  review step, ended, and the run engine parks it at that limit, with its
+  card, on its next pass. The same when the review step's rule sends the run
+  to `ask`, `park` or `done`: that move is the engine's.
+- **A review step that returns more than a review recorded.** When it
+  returns a field no record gives (a choice without `none`, say), the
+  verdict is kept on the step (a `verdict` event) and the run is put before
+  it, so review runs in the pipeline. A pipeline with no review step reads
+  no verdict: every PR is at the step after the one that makes it.
+
+### What an adopted step hands over
+
+A step adopted as returned hands over every field it declares, as any step
+does, so the steps after it take what they take. What each field holds is
+what the PR and its review give; a field they say nothing of gets its type's
+empty value, because nothing was recorded:
+
+| A field of type | Holds |
+|---|---|
+| `pr` | the PR, `<repo>#<n>` |
+| `sha` | its head |
+| `url` | its URL |
+| `ref` | its branch; its base branch in a step before the one that makes the PR |
+| `text` | its title; in the review step, the verdict's note |
+| a list (`criterion[]`, `finding[]`, `path[]`...) | empty |
+| `number`, `usd` | 0 |
+| `bool` | false |
+| the review's verdict (a choice with `approved` and `changes`), in the review step | the verdict on record |
+| any other choice that has `none` among its choices | `none` |
+| anything else (`path`, `glob`, one `criterion`, `finding` or `result`, a choice without `none`) | nothing: a step that returns one cannot be adopted |
+
+The run's `input` is filled the same way (`request: text` is the PR's
+title).
+
+### The record adopt writes
+
+The run engine's own events, from the run's start to where the PR's state
+puts it, as if the run had got there itself - a step started and returned,
+the move after it, the review's verdict - **each marked `adopted`**, and
+each checked against the run's state as any write to a run is
+([What a write checks](#what-a-write-checks)). For `celestial#462` above:
+
+```jsonl
+{"seq":1,"at":"2026-12-09T10:15:00+11:00","by":"owner","event":"run_created","adopted":{"checks":null,"head":"4f2a9c1e0b7d3a5f6c8e9d0a1b2c3d4e5f607182","pr":"celestial#462","review":"changes"},"input":{"request":"Say how long each step took"},"pipeline":{...},"start":"adopt"}
+{"seq":2,"at":"2026-12-09T10:15:00+11:00","by":"owner","event":"step_started","adopted":true,"step":"intake"}
+{"seq":3,"at":"2026-12-09T10:15:00+11:00","by":"owner","event":"step_returned","adopted":true,"handover":{"acceptance_criteria":[],"base_ref":"main","owned_files":[],"size_estimate":0,"task":"Say how long each step took"},"step":"intake"}
+{"seq":4,"at":"2026-12-09T10:15:00+11:00","by":"owner","event":"moved","adopted":true,"from":"intake","to":"implement"}
+{"seq":5,"at":"2026-12-09T10:15:00+11:00","by":"owner","event":"step_started","adopted":true,"step":"implement"}
+{"seq":6,"at":"2026-12-09T10:15:00+11:00","by":"owner","event":"step_returned","adopted":true,"handover":{"branch":"step-times","head":"4f2a9c1e0b7d3a5f6c8e9d0a1b2c3d4e5f607182","plan":"Say how long each step took","pr":"celestial#462","summary":"Say how long each step took","tests_added":[]},"step":"implement"}
+{"seq":7,"at":"2026-12-09T10:15:00+11:00","by":"owner","event":"moved","adopted":true,"from":"implement","to":"review"}
+{"seq":8,"at":"2026-12-09T10:15:00+11:00","by":"owner","event":"step_started","adopted":true,"step":"review"}
+{"seq":9,"at":"2026-12-09T10:15:00+11:00","by":"owner","event":"step_returned","adopted":true,"handover":{"findings":[],"scope_drift":"none","verdict":"changes"},"step":"review"}
+{"seq":10,"at":"2026-12-09T10:15:00+11:00","by":"celestial-pr-462-review","event":"verdict","adopted":true,"head":"4f2a9c1e0b7d3a5f6c8e9d0a1b2c3d4e5f607182","note":"a running step is not tested","step":"review","verdict":"changes"}
+{"seq":11,"at":"2026-12-09T10:15:00+11:00","by":"owner","event":"moved","adopted":true,"from":"review","if":"verdict=changes","rule":0,"to":"implement"}
+```
+
+- `run_created` says how the run began: `start` is `adopt`, and `adopted`
+  holds the PR, its head, and what its review (`none`, `older head`,
+  `changes`, `approved`) and its checks (`none`, `green`, `running`; null
+  when they were not read) said.
+- `by` is who ran adopt: `owner` for a person, or the product's agent. A
+  `verdict` is by the reviewer whose recorded verdict it is, or `forge`
+  when it is the forge's own review decision.
+- Every line has the one time, the time of adoption: no step ran, so the
+  run has no active time and no cost. A PR with no verdict gets lines 1 to
+  7; a PR approved at its head gets the same eleven, its verdict `approved`
+  and its last move the one to the step after review.
+- The record is written whole, at once: a run is adopted entirely or not at
+  all. What the run engine writes after it is not marked, and a mark
+  anywhere else is a problem that halts the run.
+
+`cel pipeline run show` says it of an adopted run, under its first line:
+`adopted from celestial#462 at its head 4f2a9c1 (review: changes; checks:
+not read): its first 11 events were written by cel pipeline adopt, and no
+step ran for them`.
+
+### Adopting twice
+
+**A PR that has a run is left exactly as it is.** Adopt looks through the
+product's runs for the PR by its repo and number - the PR a run was adopted
+from, and any field of type `pr` in a run's input or in what its steps
+handed over, so a run started any other way counts too, and a finished one.
+It finds one, says `already a run (<id>)`, and reads nothing more of that
+PR: no new run, no new event, every file of every run byte for byte as it
+was. So adopting a product again is safe at any time, and picks up only the
+PRs opened, marked ready or fixed since. A run record that cannot be read
+could be any PR's, so while there is one nothing of that product is
+adopted. Two adoptions of one product take turns (an empty
+`.cel/runs/<product>/.adopt.lock`, the one file adopt makes beside the
+records), so neither makes a second run of a PR.
+
+### What adopt does not do
+
+**Adopt reads and records, and nothing else.** It starts no agent, no
+reviewer and no command; it mails nothing and files no card; it asks its
+forge only to read, so the PR is not commented on, marked, merged or
+closed; nothing is landed. The run it leaves is an ordinary one, and the
+run engine's next pass ([Moving runs](#moving-runs)) takes it on as it does
+any other, by where it is:
+
+| The adopted run is | The run engine's next pass |
+|---|---|
+| at the review step, not started (or a step before it) | Starts that step by its kind ([Running steps](#running-steps)): its agent is given its step key and mailed its task, with `pr`, `head` and whatever else it takes from the adopted steps' handovers. A review step owned by a recurring job fails, as in any run, until recurring jobs have agents. |
+| back at the step that makes the PR, after changes | Starts its next round as after any review that asked for changes: a one-time agent for round 2, handed what the step takes. |
+| at the step after review | Starts it by its kind: a step with `when` paths is skipped or run by the PR's files, a command runs, the checkpoint makes its call. A land step runs its own command, and `cel pr land` proves the approval and the checks at the head itself; a PR whose checks are still running or have since failed makes that step fail, and the run goes to its `unmatched`, with its card. |
+| at the review step, ended, with a limit or a rule to `ask`, `park` or `done` ahead | Moves it as the rule says, or parks it at the limit, with one card ([Limits park a run](#limits-park-a-run)). |
+
+From there the run's limits, cards and halts are any run's.
+
+**Whose PRs.** A PR is of a product when its repo is one of the product's
+repos in workspace.yaml. A product's PRs are adopted by a person, or by the
+product's own agent (`<product>-orch`); any other agent - another
+product's, a step's one-time agent, a reviewer - is refused before anything
+is read, by the rule `cel pipeline key` knows an agent by
+([Step keys](#step-keys)), with that rule's limit.
+
+**Not read.** A feature team's own verdicts (`cel team verdict`) are not:
+a team's PR lands through `cel pr land` like any other, on the plain
+reviewer's verdict, which is the one adopt reads. An extra reviewer's or a
+QA agent's verdict is not read either; the land step's command proves
+those.
+
 ## What plugs in later
 
 The schema already has a place for each of these; none is built here.
@@ -1094,13 +1319,8 @@ The schema already has a place for each of these; none is built here.
 - **Starting runs** (P5): the steward creates a run from the owner's ask
   (or a triage job's, or another app's over A2A); the engine above already
   runs its steps, moves them by the `next` rules, parks them at the limits,
-  and halts a bad record.
-- **Adopting an open PR** (P5's adopt step): a run that starts mid-pipeline,
-  at review, with `pr` and `head` as its inputs. That needs an optional key
-  (say `adopt: {at: review, input: {pr: pr, head: sha}}`) and a handover
-  check that, for the step it names, counts those inputs as returned before
-  it. It adds to the format and breaks no file, but it is a change to the
-  crate, because validate refuses a key it does not know.
+  and halts a bad record. Until then a run begins by
+  [adopting an open PR](#adopting-open-prs).
 - **Recurring jobs' agents** (P6): a long-lived step owned by a recurring
   job (`owner: reviewer`) fails today, saying its owner has no agent yet.
 - **The risk checkpoint** (P8) is a `decision: checkpoint` step; its live mode

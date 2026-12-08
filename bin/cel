@@ -304,6 +304,15 @@ cel - the celestial plane
                                 a limit, a failed step or a rule's ask/park
                                 files one card, and a record with problems
                                 halts it, with one card
+  cel pipeline adopt <repo>#<n> | <product> [--dry-run] [--json]
+                                make a run of an open PR built before its
+                                product had runs - one PR, or every open PR
+                                of a product - at the step its pipeline and
+                                its review and checks imply, as events
+                                marked adopted; a PR with a run is left as
+                                it is, and one that fits no step says why.
+                                Starts and mails nothing; --dry-run writes
+                                nothing (docs/pipelines.md)
   cel pipeline key <product> <run-id> <step>
                                 the step key of a running agent step, for
                                 its own agent alone (or a person): its
