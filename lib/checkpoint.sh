@@ -198,11 +198,12 @@ checkpoint_evaluate() { # <wsdir> <product> <repo> <pr> <pr-json> <via> -> recor
   jq -c --arg at "$(date -u +%Y-%m-%dT%H:%M:%SZ)" --arg ws "$(ws_name "$wsdir")" --arg product "$product" \
     --arg repo "$repo" --argjson pr "$num" --arg head "$head" --arg base "$base" --arg base_sha "$base_sha" \
     --arg mb "$mb" --arg via "$via" --arg by "${CEL_INBOX_ME:-}" --arg role "${CEL_ROLE:-}" \
-    --arg author "$(jq -r '.author // ""' <<<"$pr")" '
+    --arg author "$(jq -r '.author // ""' <<<"$pr")" --arg title "$(jq -r '.title // ""' <<<"$pr")" '
     def n: if . == "" then null else . end;
     {kind: "call", id: "\($repo)#\($pr)@\($head)", at: $at, workspace: $ws, product: $product,
      repo: $repo, pr: $pr, head: $head, base: $base, base_sha: $base_sha, merge_base: $mb,
-     author: ($author | n), mode: "record", via: $via, by: ($by | n), role: (if $role == "" then "person" else $role end)}
+     author: ($author | n), title: ($title | n), mode: "record", via: $via, by: ($by | n),
+     role: (if $role == "" then "person" else $role end)}
     + .' <<<"$out"
 }
 
@@ -287,6 +288,8 @@ checkpoint_record_timeout() { # <wsdir> <repo> <pr> <head> <via> <budget-seconds
 #            label (land|ask|block), by, via, at, note, card. Later wins, so
 #            a relabel replaces the earlier label.
 #   answer   that a card's answer (or its drop) was read, so it is read once.
+#   title    a PR's title, read from the forge for a card's rows when its
+#            call was recorded without one.
 # Unlabelled calls count for nothing. Writer: the steward's labelling step
 # (checkpoint_label_tick); nothing here merges, closes or holds a PR.
 _ck_labels() { python3 "$CEL_ROOT/tools/checkpoint/labels.py" "$@"; }
@@ -405,6 +408,7 @@ _ck_since() { date -u -d "@$(( $(_ck_now) - 90 * 86400 ))" +%Y-%m-%dT%H:%M:%SZ; 
 _checkpoint_outcomes() { # <wsdir> <deadline epoch> <file>...
   local wsdir="$1" deadline="$2"; shift 2
   local seen item f call prior out at left rc=0 ok=0 checked='{}'
+  _CK_LATE=""
   local -A add=()
   seen="$(checkpoint_dir "$wsdir")/.labels-checked.json"
   if [ -s "$seen" ]; then
@@ -416,6 +420,7 @@ _checkpoint_outcomes() { # <wsdir> <deadline epoch> <file>...
     left=$((deadline - EPOCHSECONDS))
     if [ "$left" -le 0 ]; then
       c_warn "cel checkpoint: the labelling step's time budget ran out - the remaining outcomes are read next time"
+      _CK_LATE=1
       break
     fi
     f="$(jq -r .file <<<"$item")" call="$(jq -c .call <<<"$item")" prior="$(jq -c '.prior // empty' <<<"$item")"
@@ -426,6 +431,7 @@ _checkpoint_outcomes() { # <wsdir> <deadline epoch> <file>...
       checkpoint_outcome "$wsdir" "$call" "$prior")" || ok=$?
     if [ "$ok" = 2 ]; then
       c_warn "cel checkpoint: a forge or git read ran out of time - no more outcomes this time"
+      _CK_LATE=1
       break
     fi
     [ "$ok" = 0 ] || continue
@@ -448,12 +454,13 @@ _checkpoint_outcomes() { # <wsdir> <deadline epoch> <file>...
 }
 
 # THE OWNER'S ANSWERS: each card not yet read whose decision is resolved.
-# An answer gives labels (labels.py answer): the option "Confirm all" every
-# call's prefilled outcome; typed text only the calls it names, with the
+# An answer gives labels (labels.py answer): the first option ("Yes, all
+# fine"; "Confirm all" on a card from before) every call the label its
+# outcome stands for; typed text only the calls it names, with the
 # label it clearly gives each (and, when it confirms the rest - "confirm",
-# "confirm all", "confirm, ..." or "confirm except ..." - every
-# other call's prefilled outcome). A named call with no clear label is
-# `unclear` - noted, and asked again on the next card. "Leave them
+# "yes ...", "... the rest fine" - every other call's). A named call with no
+# clear label is `unclear` - noted, and asked again on the next card. "Skip
+# this card" ("Leave them
 # unlabelled", a drop or a withdrawal labels nothing. The label carries who
 # answered and how (the resolution's by and via). A call whose outcome
 # changed after the card was filed (it was reverted) takes no label from
@@ -499,9 +506,102 @@ _checkpoint_harvest() { # <wsdir> <file>
   _checkpoint_append "$file" "$lines"
 }
 
+# A CARD'S ROWS, as labels.py card reads them. _row is one call's: what the
+# check would have done and why (the rules that fired with their own titles,
+# else its two strongest signals), and the PR's title - the call's own, or
+# the one read later (a line of kind "title"). _filed is the rows of a card
+# already filed, as they were filed: its stored outcomes, and from the cards
+# before it whether a call is asked again and what it was then.
+_CK_ROWS_JQ='
+  def _titles: map(select(.kind == "title")) | reduce .[] as $t ({}; .["\($t.repo)#\($t.pr)"] = $t.title);
+  def _row($titles):
+    {id, repo, pr, head, call, score, floors: [.floors[]? | {case, title}],
+     signals: ([.process[]?.signal] + [(.points // []) | sort_by(-(.points // 0))[] | .signal | select(. != "coverage")])[0:2],
+     title: ($titles["\(.repo)#\(.pr)"] // .title // null),
+     day: (.at | fromdateiso8601 | strflocaltime("%Y-%m-%d"))};
+  def _filed($c):
+    . as $all | _titles as $titles
+    | (map(select(.kind == "call")) | INDEX(.id)) as $calls
+    | (map(select(.kind == "label")) | reduce .[] as $l ({}; .[$l.id] = $l.label)) as $lab
+    | (reduce (.[] | select(.kind == "card" and .day < $c.day) | . as $p | .calls[] | {id, day: $p.day, outcome, happened}) as $x
+        ({}; .[$x.id] = $x)) as $last
+    | [$c.calls[] | . as $x | $last[.id] as $l | $calls[.id] | select(. != null) | _row($titles)
+       + {again: ($l != null and $x.relabel != true), outcome: $x.outcome, happened: $x.happened}
+       + (if $x.relabel == true and $l != null then {relabel: {card_day: $l.day, outcome: $l.outcome, happened: $l.happened,
+                                                              label: ($lab[$x.id] // null)}} else {} end)];'
+
+# THE TITLES A CARD'S ROWS STILL LACK, read from the forge and kept as lines
+# of kind "title" (a call made since titles were recorded carries its own):
+# one list a repo - its PRs changed since the day before the oldest such
+# call, 300 at most - not a read a PR. Within the step's deadline only, and
+# not at all once a read ran out of time. A title that cannot be read is
+# left out - the card is filed without it, never held back. Prints the rows,
+# each with the title now known.
+_checkpoint_titled() { # <wsdir> <file> <rows JSON> -> rows JSON
+  local wsdir="$1" file="$2" rows="$3" repo since prs new left lines=""
+  while IFS=$'\t' read -r repo since; do
+    [ -n "$repo" ] && [ -z "${_CK_LATE:-}" ] || break
+    left=$(( ${_CK_DEADLINE:-0} - EPOCHSECONDS ))
+    [ "$left" -gt 0 ] || break
+    prs="$(CEL_CHECKPOINT_FORGE_TIMEOUT="$(_ck_min "${CEL_CHECKPOINT_FORGE_TIMEOUT:-20}" "$left")" \
+      _ck_timed _solo_forge forge_pr_list "$wsdir" "$repo" all --since "$(date -d "$since -1 day" +%F)" --limit 300 2>/dev/null)" || continue
+    new="$(jq -c --arg r "$repo" --arg at "$(_ck_iso)" --argjson rows "$rows" '
+      ([$rows[] | select(.repo == $r and (.title // "") == "") | .pr] | unique) as $want
+      | .[] | select((.title // "") != "" and (.number as $n | $want | index($n)) != null)
+      | {kind: "title", repo: $r, pr: .number, title, at: $at}' <<<"$prs" 2>/dev/null)" || continue
+    [ -z "$new" ] || lines+="${lines:+$'\n'}$new"
+  done < <(jq -r '[.[] | select((.title // "") == "")] | group_by(.repo)[] | [.[0].repo, (map(.day) | min)] | @tsv' <<<"$rows")
+  _checkpoint_append "$file" "$lines" || lines=""
+  jq -c --argjson t "$(jq -sc 'map({key: "\(.repo)#\(.pr)", value: .title}) | from_entries' <<<"$lines")" \
+    'map(.title = (.title // $t["\(.repo)#\(.pr)"]))' <<<"$rows"
+}
+
+# The card's fields as the owner's decision holds them (lib/decide.sh).
+_checkpoint_dfields() { # <ws> <fields JSON>
+  jq -c --arg route "$(_decide_route "$1" checkpoint owner)" '
+    {title, options, recommended, context, blocks: "", asker: "checkpoint", message: .title, prs: [], topic: "owner"}
+    + (if $route != "" then {route: ($route | fromjson)} else {} end)
+    + {happened, choice, if_ignored, group_key}' <<<"$2"
+}
+
+# AN OPEN CARD IS REWRITTEN IN PLACE when the installed card would read
+# differently: one filed by an older release (its machine lines), or one
+# whose PR titles could not be read when it was filed. Each card of the
+# product not answered yet and still open is written again from its own
+# calls, as it was filed (_filed), and when its text differs the open
+# decision is updated under its id - the same card to the owner, to Focus
+# Flow and to the answer that labels its calls; never a second one. A card
+# that reads the same is left alone.
+_checkpoint_refresh() { # <wsdir> <product> <file>
+  local wsdir="$1" product="$2" file="$3" all ws open card cur rows fields dfields rc=0
+  all="$(_checkpoint_all "$file" | jq -sc .)"
+  jq -e '(map(select(.kind == "answer") | .card)) as $read | any(.[]; .kind == "card" and ([.id] | inside($read) | not))' \
+    <<<"$all" >/dev/null || return 0
+  # shellcheck source=lib/decide.sh
+  . "${BASH_SOURCE[0]%/*}/decide.sh"
+  ws="$(ws_name "$wsdir")"
+  open="$(decide_open_json "$ws" | jq -sc 'map(select(.asker == "checkpoint")) | INDEX(.id)')"
+  while IFS= read -r card; do
+    [ -n "$card" ] || continue
+    cur="$(jq -c --arg id "$(jq -r .id <<<"$card")" '.[$id] // empty' <<<"$open")"
+    [ -n "$cur" ] || continue
+    rows="$(jq -c --argjson c "$card" "$_CK_ROWS_JQ"'_filed($c)' <<<"$all")"
+    [ "$(jq length <<<"$rows")" -gt 0 ] || continue
+    rows="$(_checkpoint_titled "$wsdir" "$file" "$rows")"
+    fields="$(jq -nc --arg p "$product" --arg d "$(jq -r .day <<<"$card")" --argjson c "$rows" '{product: $p, day: $d, calls: $c}' \
+      | _ck_labels card)" || { rc=1; continue; }
+    dfields="$(_checkpoint_dfields "$ws" "$fields")"
+    jq -e --argjson f "$dfields" 'def text: [.title, .happened, .choice, .if_ignored, .options, .recommended, .context];
+      text == ($f | text)' <<<"$cur" >/dev/null && continue
+    _decide_locked "$ws" _decide_update_write "$ws" checkpoint "$(jq -r .id <<<"$card")" "$dfields" >/dev/null 2>&1 || rc=1
+  done < <(jq -c '(map(select(.kind == "answer") | .card)) as $read
+    | .[] | select(.kind == "card" and ([.id] | inside($read) | not))' <<<"$all")
+  return "$rc"
+}
+
 # THE DAY'S CARD, ONE PER PRODUCT: the calls made before today (local time)
 # that have an outcome - landed ones the next day, not 14 days on - each
-# prefilled with what has happened so far, and that were on no card. A call
+# with what has happened so far, and that were on no card. A call
 # already on a card comes back only when (1) its outcome changed since its
 # last card - a revert within 14 days of the land, recorded as a corrective
 # outcome line - so it is labelled again and that label replaces the earlier
@@ -513,32 +613,30 @@ _checkpoint_card() { # <wsdir> <product> <file>
   today="$(date -d "@$(_ck_now)" +%F)"
   all="$(_checkpoint_all "$file" | jq -sc .)"
   jq -e --arg d "$today" 'any(.[]; .kind == "card" and .day == $d)' <<<"$all" >/dev/null && return 0
-  calls="$(jq -c --arg d "$today" --arg since "$(_ck_since)" '
-    (map(select(.kind == "outcome")) | reduce .[] as $o ({}; .[$o.id] = $o)) as $o
+  calls="$(jq -c --arg d "$today" --arg since "$(_ck_since)" "$_CK_ROWS_JQ"'
+    _titles as $titles
+    | (map(select(.kind == "outcome")) | reduce .[] as $o ({}; .[$o.id] = $o)) as $o
     | (map(select(.kind == "label")) | reduce .[] as $l ({}; .[$l.id] = $l.label)) as $lab
     | (map(select(.kind == "answer")) | reduce .[] as $a ({}; .[$a.card] = ($a.unclear // []))) as $unclear
     | (reduce (.[] | select(.kind == "card") | . as $c | .calls[] | {id, card: $c.id, day: $c.day, outcome, happened}) as $x
         ({}; .[$x.id] = $x)) as $last
     | [.[] | select(.kind == "call" and .at >= $since and ($o[.id].outcome // null) != null)
          | .id as $i | $o[$i] as $oc | $last[$i] as $l
-         | (.at | fromdateiso8601 | strflocaltime("%Y-%m-%d")) as $day
+         | _row($titles) as $row
          | ($l != null and [$oc.outcome, $oc.happened] != [$l.outcome, $l.happened]) as $relabel
          | ($l != null and ($relabel | not) and (($unclear[$l.card] // []) | index($i)) != null) as $again
-         | select($day < $d and ($l == null or $relabel or $again))
-         | {id, repo, pr, head, call, score, floors: [.floors[]?.case], day: $day, again: $again,
-            outcome: $oc.outcome, happened: $oc.happened}
+         | select($row.day < $d and ($l == null or $relabel or $again))
+         | $row + {again: $again, outcome: $oc.outcome, happened: $oc.happened}
            + (if $relabel then {relabel: {card_day: $l.day, outcome: $l.outcome, happened: $l.happened,
                                           label: ($lab[$i] // null)}} else {} end)]' <<<"$all")"
   [ "$(jq length <<<"$calls")" -gt 0 ] || return 0
+  calls="$(_checkpoint_titled "$wsdir" "$file" "$calls")"
   fields="$(jq -nc --arg p "$product" --arg d "$today" --argjson c "$calls" '{product: $p, day: $d, calls: $c}' \
     | _ck_labels card)" || return 1
   # shellcheck source=lib/decide.sh
   . "${BASH_SOURCE[0]%/*}/decide.sh"
   ws="$(ws_name "$wsdir")"
-  dfields="$(jq -c --arg route "$(_decide_route "$ws" checkpoint owner)" '
-    {title, options, recommended, context, blocks: "", asker: "checkpoint", message: .title, prs: [], topic: "owner"}
-    + (if $route != "" then {route: ($route | fromjson)} else {} end)
-    + {happened, choice, if_ignored, group_key}' <<<"$fields")"
+  dfields="$(_checkpoint_dfields "$ws" "$fields")"
   # a same-title card already open (a tick that filed it and died before its
   # line) is updated in place and keeps its id
   id="$(_decide_locked "$ws" _decide_ask_write "$ws" checkpoint "$(jq -r .title <<<"$fields")" "$dfields" 2>/dev/null)" \
@@ -574,13 +672,14 @@ checkpoint_replay() { # <file> [--dry-run]
 # THE STEWARD'S LABELLING STEP for one workspace, every product: outcomes
 # (under the deadline, CEL_CHECKPOINT_LABELS_BUDGET seconds from now by
 # default, 60), then the answers, then a replay when the rules changed, then
-# today's card. Best effort - what cannot be read now is read on a later
+# any open card the installed release would word differently, then today's
+# card. Best effort - what cannot be read now is read on a later
 # tick; a record that cannot be written says so.
 checkpoint_label_tick() { # <wsdir> [deadline epoch]
   local wsdir="$1" deadline="${2:-}" p file rc=0 i
   have python3 && have jq || { c_warn "cel checkpoint: python3 and jq are needed to label calls - nothing done"; return 1; }
   [ -n "$deadline" ] || deadline="$(checkpoint_labels_deadline)"
-  _CK_FETCHED=()
+  _CK_FETCHED=() _CK_DEADLINE="$deadline" _CK_LATE=""
   local -a files=() prods=()
   while IFS= read -r p; do
     [ -n "$p" ] || continue
@@ -593,6 +692,7 @@ checkpoint_label_tick() { # <wsdir> [deadline epoch]
   for i in "${!files[@]}"; do
     _checkpoint_locked "${files[$i]}" _checkpoint_harvest "$wsdir" "${files[$i]}" || { c_warn "cel checkpoint: could not record ${prods[$i]}'s labels in ${files[$i]}"; rc=1; }
     checkpoint_replay "${files[$i]}" >/dev/null || { c_warn "cel checkpoint: could not replay ${prods[$i]}'s labelled calls in ${files[$i]}"; rc=1; }
+    _checkpoint_locked "${files[$i]}" _checkpoint_refresh "$wsdir" "${prods[$i]}" "${files[$i]}" || { c_warn "cel checkpoint: could not rewrite ${prods[$i]}'s open card"; rc=1; }
     _checkpoint_locked "${files[$i]}" _checkpoint_card "$wsdir" "${prods[$i]}" "${files[$i]}" || { c_warn "cel checkpoint: could not file ${prods[$i]}'s labelling card"; rc=1; }
   done
   return "$rc"

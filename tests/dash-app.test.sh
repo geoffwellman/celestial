@@ -6,6 +6,7 @@
 # here reads a real inbox, decision or agent.
 source "$CEL_ROOT/lib/common.sh"
 source "$CEL_ROOT/tests/lib/dash-boot.sh"
+source "$CEL_ROOT/tests/lib/checkpoint-card.sh"
 
 _da_boot() {
   DA_CHROME="${CEL_TEST_CHROME:-$(node --input-type=module -e "import {findChrome} from '$CEL_ROOT/tests/lib/dash-browser.mjs'; console.log(findChrome())")}"
@@ -159,6 +160,43 @@ test_dash_app_keyboard_walk_and_both_schemes_in_a_real_browser() {
   if [ -n "${CEL_DASH_SHOTS:-}" ]; then cp "$T"/shots/app-*.png "$CEL_DASH_SHOTS"/ 2>/dev/null || true; fi
   assert_eq "$(j .room)" "/classic?ws=alpha#room=alpha-orch"
   assert_eq "$(j .roomFresh)" "/classic#room=bundle-orch"
+  _da_down
+}
+
+# A RISK-CHECKPOINT CARD AT PHONE WIDTH: the day's card as
+# tools/checkpoint/labels.py writes it (25 PRs) on the Decisions screen, in a
+# real browser 390 px wide. Every line break of what happened is shown - a
+# group a paragraph, a PR a line, never one run-on paragraph - and nothing
+# runs off the side. CEL_TEST_DASH_CARD=<file of card fields> looks at that
+# card instead of the fixture's, and CEL_DASH_SHOTS keeps the picture.
+test_dash_app_checkpoint_card_keeps_its_lines_at_phone_width() {
+  _da_boot
+  local card out
+  if [ -n "${CEL_TEST_DASH_CARD:-}" ]; then card="$(cat "$CEL_TEST_DASH_CARD")"; else
+    card="$(_ck_card25 | python3 "$CEL_ROOT/tools/checkpoint/labels.py" card)"; fi
+  jq -n --argjson c "$card" '{at: "2026-12-08T10:00:00.000Z", loading: [], unavailable: [], items: [$c + {id: "1796000000000000001",
+    ts: "2026-12-08T09:00:00+00:00", to: "owner", from: "checkpoint", kind: "decision", workspace: "alpha", asker: "checkpoint",
+    age_secs: 3600, urgent: false, blocks: "", prs: [], topic: "owner", answerable: true, mine: true, me: null}]}' > "$T/feed.json"
+  out="$(CEL_TEST_CHROME="$DA_CHROME" node "$CEL_ROOT/tests/lib/dash-card-phone.mjs" \
+    "http://127.0.0.1:$DASH_PORT" "$CEL_ROOT/tests/fixtures/dash-v2" "$T/feed.json" "$T/shots/app-checkpoint-card-phone.png")"
+  if printf '%s' "$out" | jq -e .skip >/dev/null 2>&1; then
+    echo "SKIP: $(printf '%s' "$out" | jq -r .skip) - set CEL_TEST_CHROME" >&2
+    _da_down
+    [ -z "${CI:-}" ] && return 2
+    return 1
+  fi
+  j() { printf '%s' "$out" | jq -r "$@"; }
+  assert_eq "$(j .loaded)" "true" || { echo "$out"; _da_down; return 1; }
+  assert_eq "$(j -c .errors)" "[]" || { _da_down; return 1; }
+  assert_eq "$(j .title)" "$(jq -r .title <<<"$card")" || { _da_down; return 1; }
+  assert_eq "$(j .width)" "390" || { _da_down; return 1; }
+  # the lines the browser lays out are the card's own: its lead, a blank line,
+  # each group's heading and each PR's row
+  assert_eq "$(j -c .happened)" "$(jq -c '.happened | split("\n")' <<<"$card")" || { _da_down; return 1; }
+  [ "$(j '.happened | length')" -ge 5 ] || { echo "the card is one paragraph: $(j -c .happened)"; _da_down; return 1; }
+  assert_eq "$(j .pageOverflow)" "0" || { _da_down; return 1; }
+  [ "$(j .cardOverflow)" -le 0 ] || { echo "the card runs $(j .cardOverflow)px off the side"; _da_down; return 1; }
+  if [ -n "${CEL_DASH_SHOTS:-}" ]; then cp "$T"/shots/app-checkpoint-card-phone.png "$CEL_DASH_SHOTS"/ 2>/dev/null || true; fi
   _da_down
 }
 
