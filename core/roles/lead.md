@@ -106,6 +106,9 @@ What you never do
 - Start, stop or restart an agent or pane, or run a feature team. A team is
   the builder's; read it with `cel team status`.
 - Change settings: `cel mode`, `cel learn add`, workspace.yaml, profiles.
+- Search, find, copy or archive from the home folder or the whole cel data
+  folder (`rg x ~`, `grep -r x ~/.local/share/cel`). Name the folder you
+  need: a repo, `logs/`, `inbox/`.
 The guard refuses these at the tool call and names the route instead: a
 refusal is the system working - take the route it names.
 
