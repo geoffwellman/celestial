@@ -438,8 +438,8 @@ a test run the agent started still holds the suite lock, the message names
 the lock, the process and the run. Nothing is killed.
 
 A death left down is a `blocked` item. It is not said again while the agent
-stays down, and it comes down when the agent is back on the list, or was
-stopped since - after which its next death is said again.
+stays down, and it comes down when the agent is back on the list (or its
+dead terminal was closed since) - after which its next death is said again.
 
 **Who is restarted.** Only a Rex agent of a product that resolves
 `orchestrator: auto` on this login. It is restarted at once, by the restart

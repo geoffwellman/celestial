@@ -44,8 +44,10 @@
 //! (steps/procs.rs `suite_lock_of`), why it was or was not restarted, and
 //! the line that resumes it. A death left down is a `blocked` item (key
 //! `agent-dead-<name>`), not said again while it stays down, taken down when
-//! the agent is back on the roster (or was stopped since) - which arms the
-//! next one.
+//! the agent is back on the roster - which arms the next one - or when its
+//! dead terminal was closed since. A receipt that vanishes AFTER the report
+//! takes nothing down: a relaunch that dies during startup closes its
+//! terminal and removes its receipt too, and the agent is as down as it was.
 //!
 //! WHO IS RESTARTED. Only a Rex agent of a product that resolves
 //! `orchestrator: auto` on this login (`ws_orchestrator_mode`, the value the
@@ -334,7 +336,8 @@ fn sweep(t: &mut Tick) -> Step<()> {
 /// What became of a watched agent that is off the roster.
 enum Verdict {
     Stopped(String),
-    Owed,
+    /// Nothing to say or change this tick.
+    Keep,
     Unknown(String),
     Dead(Dead),
 }
@@ -367,7 +370,11 @@ fn rex_verdict(t: &mut Tick, a: &Seen) -> Step<Verdict> {
     let why = || f.get(1).copied().unwrap_or("").to_string();
     Ok(match f[0] {
         "stopped" => Verdict::Stopped(why()),
-        "owed" => Verdict::Owed,
+        // No receipt: before a death was reported, a stop. After one it
+        // proves nothing (a relaunch that died starting up removes it too).
+        "gone" if a.down != 0 => Verdict::Keep,
+        "gone" => Verdict::Stopped(why()),
+        "owed" => Verdict::Keep,
         "dead" if f.len() == 8 => Verdict::Dead(Dead {
             how: f[1].into(),
             pid: f[2].into(),
@@ -449,7 +456,7 @@ fn gone(t: &mut Tick, prev: Seen, agents: &[Value], now: i64) -> Step<Option<See
             }
             None
         }
-        Verdict::Owed => Some(prev),
+        Verdict::Keep => Some(prev),
         Verdict::Unknown(why) => {
             if prev.down == 0 {
                 warn(&format!(

@@ -26,7 +26,7 @@ _da_live() { # <product|core> <workspace>: a live Rex launch and its receipt
     line='["agent","start","core","--session-backend","rex"]'
   else
     name="$p-orch" role=solo wsdir="$SP_FX/$ws" cwd="$SP_FX/$ws/repos/$p"
-    line="$(jq -nc --arg p "$p" --arg w "$ws" '["agent","start","orchestrator","--product",$p,"--workspace",$w,"--session-backend","rex","--model","m1"]')"
+    line="$(jq -nc --arg p "$p" --arg w "$ws" '["agent","start","orchestrator","--product",$p,"--workspace",$w,"--session-backend","rex","--model","m1","--thinking","high"]')"
   fi
   mkdir -p "$cwd" "$SP_FX/sess" "$CEL_REX_STATE"
   out="$("$CEL_REX_BIN" new "$name" --cwd "$cwd" --json -- sleep 300)" || return 1
@@ -132,7 +132,7 @@ EOF
   assert_contains "$msg" "It was last seen alive $(_da_when 2000000000) and found dead $(_da_when 2000000300)." || { _da_down; return 1; }
   assert_contains "$msg" "The journal's out-of-memory record: 2033-05-18T03:35:01+00:00 kernel: Memory cgroup out of memory: Killed process 777001 (omp) total-vm:27891516kB, anon-rss:9328236kB, file-rss:53516kB." || { _da_down; return 1; }
   assert_contains "$msg" "The steward did not restart it: alpha/alpha is set to orchestrator: manual (via product)" || { _da_down; return 1; }
-  assert_contains "$msg" "Resume it in its saved session with: cel agent start orchestrator --product alpha --workspace alpha --session-backend rex --model m1" || { _da_down; return 1; }
+  assert_contains "$msg" "Resume it in its saved session with: cel agent start orchestrator --product alpha --workspace alpha --session-backend rex --model m1 --thinking high" || { _da_down; return 1; }
   # the journal was asked from just before it was last seen alive
   assert_contains "$(cat "$SP_FX/journal.calls")" "-k --no-pager -o short-iso --since @1999999940" || { _da_down; return 1; }
   assert_eq "$(_relaunches)" "" || { _da_down; return 1; }
@@ -169,7 +169,7 @@ test_steward_restarts_a_dead_auto_agent_once_an_hour_then_leaves_it_down() {
   old="$(jq -r .pid "$CEL_REX_STATE/alpha-orch.json")"
   _da_kill alpha-orch; _da_clock 300
   out="$(_da 2>&1)" || { echo "$out"; _da_down; return 1; }
-  assert_eq "$(_relaunches)" "agent start orchestrator --product alpha --workspace alpha --session-backend rex --model m1 | --restart" || { echo "$out"; _da_down; return 1; }
+  assert_eq "$(_relaunches)" "agent start orchestrator --product alpha --workspace alpha --session-backend rex --model m1 --thinking high | --restart" || { echo "$out"; _da_down; return 1; }
   [ "$(jq -r .pid "$CEL_REX_STATE/alpha-orch.json")" != "$old" ] && kill -0 "$(jq -r .pid "$CEL_REX_STATE/alpha-orch.json")" \
     || { echo "no new runtime is live: $out"; _da_down; return 1; }
   assert_eq "$(_mail alpha '.to == "root"')" 1 || { echo "$out"; _da_down; return 1; }
@@ -197,6 +197,45 @@ test_steward_restarts_a_dead_auto_agent_once_an_hour_then_leaves_it_down() {
   out="$(_da 2>&1)" || { echo "$out"; _da_down; return 1; }
   assert_eq "$(_relaunches | wc -l | tr -d ' ')" 2 || { echo "$out"; _da_down; return 1; }
   assert_eq "$(_mail alpha '.to == "root" and .kind == "escalation"')" 2 || { _da_down; return 1; }
+  _da_down
+}
+
+# THE DAY IT HAPPENED: the same agent died twice, fourteen and a half hours
+# apart (00:49 and 15:24). Each death is its own news. In an orchestrator:
+# auto product each is restarted (they are over an hour apart) and told; in
+# a manual one each is reported, the second once a person had brought it
+# back in between. A third death ten minutes after the second restart is
+# reported and left down.
+test_steward_says_both_of_two_deaths_hours_apart_and_restarts_neither_inside_the_hour() {
+  _da_box || { _da_down; return 1; }
+  local out
+  _da_ws alpha auto
+  _da_live alpha alpha; _da_live beta beta
+  _da >/dev/null 2>&1
+  # 00:49
+  _da_kill alpha-orch; _da_kill beta-orch; _da_clock 300
+  out="$(_da 2>&1)" || { echo "$out"; _da_down; return 1; }
+  assert_eq "$(_relaunches | wc -l | tr -d ' ')" 1 || { echo "$out"; _da_down; return 1; }
+  assert_eq "$(_mail alpha '.to == "root" and .kind == "escalation"')" 1 || { echo "$out"; _da_down; return 1; }
+  assert_eq "$(_mail beta '.to == "root" and .fp == "agent-dead-beta-orch"')" 1 || { echo "$out"; _da_down; return 1; }
+  # 05:29: a person resumes the manual one
+  _da_live beta beta; _da_clock 16800
+  out="$(_da 2>&1)" || { echo "$out"; _da_down; return 1; }
+  assert_eq "$(_inbox_open_fp beta agent-dead-beta-orch steward root)" "" || { echo "$out"; _da_down; return 1; }
+  # 15:24: both die again
+  _da_kill alpha-orch; _da_kill beta-orch; _da_clock 35700
+  out="$(_da 2>&1)" || { echo "$out"; _da_down; return 1; }
+  assert_eq "$(_relaunches | wc -l | tr -d ' ')" 2 || { echo "$out"; _da_down; return 1; }
+  assert_eq "$(_mail alpha '.to == "root" and .kind == "escalation"')" 2 || { echo "$out"; _da_down; return 1; }
+  assert_eq "$(_mail beta '.to == "root" and .kind == "blocked" and .fp == "agent-dead-beta-orch"')" 2 || { echo "$out"; _da_down; return 1; }
+  assert_contains "$(_said beta '.kind == "blocked" and .fp == "agent-dead-beta-orch"')" "It was last seen alive $(_da_when 2000017100) and found dead $(_da_when 2000052800)." || { _da_down; return 1; }
+  # ten minutes after that restart it dies a third time: said, not restarted
+  _da_clock 300; _da >/dev/null 2>&1
+  _da_kill alpha-orch; _da_clock 300
+  out="$(_da 2>&1)" || { echo "$out"; _da_down; return 1; }
+  assert_eq "$(_relaunches | wc -l | tr -d ' ')" 2 || { echo "$out"; _da_down; return 1; }
+  assert_eq "$(_mail alpha "$_DEAD")" 1 || { echo "$out"; _da_down; return 1; }
+  assert_contains "$(_said alpha "$_DEAD")" "restarts a dead agent at most once an hour - a second death inside the hour is left for a person." || { _da_down; return 1; }
   _da_down
 }
 
@@ -289,6 +328,13 @@ test_steward_reports_a_failed_restart_and_tolerates_an_unreadable_journal() {
   assert_eq "$(_relaunches | wc -l | tr -d ' ')" 1 || { _da_down; return 1; }
   [ ! -e "$SP_FX/ensured" ] || { echo "the ensure step started it"; _da_down; return 1; }
   assert_eq "$(_mail alpha '.to == "root"')" 1 || { _da_down; return 1; }
+  # its receipt gone since (a relaunch that dies starting up removes it):
+  # it is as down as it was - the item stays, and nothing starts it
+  mv "$CEL_REX_STATE/alpha-orch.json" "$SP_FX/receipt.kept"
+  _da_clock 300; _da >/dev/null 2>&1; _da orchestrators >/dev/null 2>&1
+  [ -n "$(_inbox_open_fp alpha agent-dead-alpha-orch steward root)" ] || { echo "a vanished receipt took the item down"; _da_down; return 1; }
+  [ ! -e "$SP_FX/ensured" ] || { echo "the ensure step started it once its receipt was gone"; _da_down; return 1; }
+  mv "$SP_FX/receipt.kept" "$CEL_REX_STATE/alpha-orch.json"
   # a person closes its dead terminal: stopped, the item comes down
   "$CEL_REX_BIN" block close -s "$(jq -r .rex_session "$CEL_REX_STATE/alpha-orch.json")" "$(jq -r .rex_block "$CEL_REX_STATE/alpha-orch.json")"
   _da_clock 300; _da >/dev/null 2>&1
@@ -436,7 +482,9 @@ EOF
 # lib/rex.sh rex_death_restart: the restart the memory restart runs - the
 # launch's own recorded line with --restart, and no --pane (nothing live is
 # replaced) - and only for the dead launch the steward judged: never one that
-# runs again, was stopped, or would come back into another conversation.
+# runs again, was stopped, or would come back into another conversation. The
+# line is run as recorded: `cel` is given the model and thinking it names,
+# so the restart never comes back on a workspace profile's default.
 test_rex_death_restart_runs_the_recorded_line_and_never_another_conversation() {
   local T; T="$(mktemp -d)"
   (
@@ -449,15 +497,24 @@ test_rex_death_restart_runs_the_recorded_line_and_never_another_conversation() {
     _receipt() { # <pid> <pid-start>
       jq -n --argjson p "$1" --arg s "$2" --arg sess "$T/s.jsonl" \
         '{name: "alpha-orch", pid: $p, pid_start: $s, agent: "omp", cwd: "/w/alpha/repos/alpha", workspace: "/w/alpha",
-          relaunch: ["agent", "start", "orchestrator", "--product", "alpha", "--workspace", "alpha", "--model", "m1"],
+          relaunch: ["agent", "start", "orchestrator", "--product", "alpha", "--workspace", "alpha", "--model", "m1", "--thinking", "high"],
           agent_session: {value: $sess}}' > "$f"
     }
-    _spawn() { sh -c 'sleep 300 </dev/null >/dev/null 2>&1 & echo $!'; }
-    # a dead launch: a pid that is no process
+    # a dead launch: a pid that is no process. The real relaunch runs `cel`
+    # (here a stand-in that records its arguments and brings a launch up)
     _receipt 4194000 123
-    _rex_relaunch() { printf '%s\n' "$*" > "$T/argv"; new="$(_spawn)"; _receipt "$new" "$(_rex_pid_start "$new")"; }
-    out="$(rex_death_restart alpha-orch 4194000 123)"
-    assert_eq "$(cat "$T/argv")" "$f --restart" || exit 1
+    mkdir -p "$T/root/bin"
+    cat > "$T/root/bin/cel" <<'SH'
+#!/usr/bin/env bash
+printf '%s\n' "$*" > "$DA_T/argv"
+sleep 300 </dev/null >/dev/null 2>&1 &
+p=$!; s="$(cat "/proc/$p/stat")"; s="${s##*) }"; set -- $s
+jq --argjson p "$p" --arg s "${20}" '.pid = $p | .pid_start = $s' "$DA_F" > "$DA_F.new" && mv -f "$DA_F.new" "$DA_F"
+SH
+    chmod +x "$T/root/bin/cel"
+    out="$(CEL_ROOT="$T/root" DA_T="$T" DA_F="$f" rex_death_restart alpha-orch 4194000 123)"
+    _rex_relaunch() { : > "$T/argv"; }   # from here on nothing may launch
+    assert_eq "$(cat "$T/argv")" "agent start orchestrator --product alpha --workspace alpha --model m1 --thinking high --restart" || exit 1
     new="$(jq -r .pid "$f")"
     assert_eq "$out" "$(printf 'restarted\t%s/s.jsonl\t%s\t%s' "$T" "$new" "$(_rex_pid_start "$new")")" || { kill "$new"; exit 1; }
     # running again: nothing is run

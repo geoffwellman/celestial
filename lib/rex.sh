@@ -1336,6 +1336,9 @@ rex_memory_restart() { # <name>
 # runtime that died - killed for memory, a crash - leaves its receipt, its
 # kept-open terminal and any other exit status. One row:
 #   stopped<TAB><why>   not a death: nothing is said
+#   gone<TAB><why>      its receipt is gone. Before a death was reported that
+#                       is a stop; after, it says nothing new - a relaunch
+#                       that dies starting up removes its receipt as well
 #   owed<TAB><why>      it ended with its Rex server and its resume is owed:
 #                       the Rex steps own that (rex_agents_down)
 #   unknown<TAB><why>   it cannot be told now; asked again next tick
@@ -1347,7 +1350,7 @@ rex_death_check() { # <name> <pid> <pid-start>
   local name="$1" pid="$2" start="$3" f lock s b rc=0 info end how ws product veto line
   f="$(_rex_file "$name")"
   if [ ! -f "$f" ]; then
-    printf 'stopped\tits receipt is gone: it was stopped or retired\n'; return 0
+    printf 'gone\tits receipt is gone: it was stopped or retired\n'; return 0
   fi
   if ! _rex_receipt_valid "$f"; then printf 'unknown\tits Rex receipt is unreadable\n'; return 0; fi
   # A restart or a relaunch by hand, right now, is nobody's death.
