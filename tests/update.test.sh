@@ -553,8 +553,10 @@ test_dash_version_names_the_commit_it_was_started_from() {
 }
 
 # A box whose origin/main carries a cel that fakes the box: it logs every call
-# to $FAKE_CEL_LOG, and `dash --restart` fails the way lib/dash.sh does when
-# the restarted dashboard serves FAKE_DASH_SERVES instead of the install.
+# to $FAKE_CEL_LOG, `dash --restart` fails the way lib/dash.sh does when the
+# restarted dashboard serves FAKE_DASH_SERVES instead of the install, and
+# `pages --restart` with FAKE_STRAY set leaves a child running on the output
+# it inherited (its pid in $FAKE_STRAY), as a careless installer daemon would.
 _upd_fake_cel_fixture() {
   _upd_channel_fixture
   printf 'update:\n  channel: main\n' >"$CEL_CONFIG_FILE"
@@ -574,6 +576,8 @@ case "$1 ${2:-}" in
       exit 1
     fi
     printf '  \033[32m✓\033[0m dash serves the installed commit\n' ;;
+  'pages --restart')
+    if [ -n "${FAKE_STRAY:-}" ]; then sleep 30 & echo $! >"$FAKE_STRAY"; fi ;;
 esac
 exit 0
 C
@@ -615,6 +619,50 @@ test_update_restarts_the_dashboard_and_tells_nobody_when_it_serves_the_install()
   assert_contains "$(cat "$FAKE_CEL_LOG")" 'dash --restart' || { _upd_cleanup; return 1; }
   assert_contains "$(cat "$FAKE_CEL_LOG")" 'pages --restart' || { _upd_cleanup; return 1; }
   ! grep -q '^inbox send' "$FAKE_CEL_LOG" || { echo "told root about a dashboard on the install"; _upd_cleanup; return 1; }
+  _upd_cleanup
+}
+
+# A CHILD THE UPDATE LEAVES RUNNING DOES NOT HOLD IT OPEN: one that kept the
+# update's stdout and stderr would keep the tees reading, and the update would
+# end only when it did. Once the update is done the tees get their drain
+# time and stop; the update's own output is all there.
+test_update_does_not_wait_for_a_child_it_left_running() {
+  local real_reapply out rc=0 t0 took
+  real_reapply="$(declare -f _update_reapply)"
+  _upd_fake_cel_fixture
+  eval "$real_reapply"
+  link_all() { :; }
+  t0=$SECONDS
+  out="$(FAKE_STRAY="$T/stray.pid" CEL_UPDATE_DRAIN_S=1 cmd_update --skip-agents 2>&1)" || rc=$?
+  took=$((SECONDS - t0))
+  kill "$(cat "$T/stray.pid" 2>/dev/null)" 2>/dev/null || true
+  assert_eq "$rc" 0 || { echo "$out"; _upd_cleanup; return 1; }
+  [ -s "$T/stray.pid" ] || { echo "the fake left no child running"; _upd_cleanup; return 1; }
+  [ "$took" -lt 15 ] || { echo "the update waited ${took}s for the child it left running"; _upd_cleanup; return 1; }
+  assert_contains "$out" 'dash serves the installed commit' || { echo "$out"; _upd_cleanup; return 1; }
+  assert_contains "$(cat "$CEL_UPDATE_DIR/last.log")" 'dash serves the installed commit' || { _upd_cleanup; return 1; }
+  _upd_cleanup
+}
+
+# THE NOTICE COMES DOWN BY ITSELF: an update that finds the dashboard on the
+# install takes down the dash-not-current item a bad one left root, and says
+# it is cleared.
+test_update_resolves_the_dashboard_notice_once_it_serves_the_install() {
+  local real_reapply out rc=0 sha
+  real_reapply="$(declare -f _update_reapply)"
+  _upd_fake_cel_fixture
+  eval "$real_reapply"
+  link_all() { :; }
+  printf '%s\n' \
+    '{"id":"1000000000000000111","ts":"2026-12-07T09:00:00Z","from":"steward","to":"root","kind":"blocked","fp":"dash-not-current","message":"cel update installed abc1234, but the dashboard did not restart onto it"}' \
+    '{"id":"1000000000000000112","ts":"2026-12-07T09:00:00Z","from":"steward","to":"root","kind":"blocked","fp":"something-else","message":"other"}' \
+    >"$CEL_INBOX_DIR/alpha.jsonl"
+  out="$(cmd_update --skip-agents 2>&1)" || rc=$?
+  assert_eq "$rc" 0 || { echo "$out"; _upd_cleanup; return 1; }
+  sha="$(git -C "$ROOT" rev-parse --short HEAD)"
+  assert_contains "$(cat "$FAKE_CEL_LOG")" 'inbox resolve 1000000000000000111 --by steward --workspace alpha' || { cat "$FAKE_CEL_LOG"; _upd_cleanup; return 1; }
+  ! grep -q 'inbox resolve 1000000000000000112' "$FAKE_CEL_LOG" || { echo "resolved another key's item"; _upd_cleanup; return 1; }
+  assert_contains "$(cat "$FAKE_CEL_LOG")" "inbox send root cleared: the dashboard serves the installed commit $sha --from steward --workspace alpha --kind status" || { cat "$FAKE_CEL_LOG"; _upd_cleanup; return 1; }
   _upd_cleanup
 }
 
@@ -744,6 +792,24 @@ test_update_finishes_when_its_reader_stops_reading() {
   assert_eq "$(git -C "$ROOT" rev-parse HEAD)" "$(git -C "$ROOT" rev-parse origin/main)" || { _upd_cleanup; return 1; }
   assert_eq "$(tr '\n' ' ' <"$LOG")" 'reapply verify ' || { echo "the update stopped with its reader"; _upd_cleanup; return 1; }
   assert_contains "$(cat "$CEL_UPDATE_DIR/last.log")" 'commits applied - now' || { _upd_cleanup; return 1; }
+  _upd_cleanup
+}
+
+# The log holds the whole update's output, so it is the owner's alone; and a
+# --rollback after a bad update keeps that update's log as last.log.1.
+test_update_log_is_private_and_a_rollback_keeps_the_last_one() {
+  _upd_channel_fixture
+  printf 'update:\n  channel: main\n' >"$CEL_CONFIG_FILE"
+  local out rc=0
+  out="$(umask 022; cmd_update --skip-agents 2>&1)" || rc=$?
+  assert_eq "$rc" 0 || { echo "$out"; _upd_cleanup; return 1; }
+  assert_eq "$(stat -c %a "$CEL_UPDATE_DIR/last.log")" 600 || { _upd_cleanup; return 1; }
+  rc=0; out="$(umask 022; cmd_update --rollback 2>&1)" || rc=$?
+  assert_eq "$rc" 0 || { echo "$out"; _upd_cleanup; return 1; }
+  assert_contains "$(cat "$CEL_UPDATE_DIR/last.log.1")" 'commits applied - now' || { _upd_cleanup; return 1; }
+  assert_contains "$(cat "$CEL_UPDATE_DIR/last.log")" 'rolled back to' || { _upd_cleanup; return 1; }
+  assert_eq "$(stat -c %a "$CEL_UPDATE_DIR/last.log")" 600 || { _upd_cleanup; return 1; }
+  assert_eq "$(stat -c %a "$CEL_UPDATE_DIR/last.log.1")" 600 || { _upd_cleanup; return 1; }
   _upd_cleanup
 }
 

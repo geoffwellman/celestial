@@ -43,10 +43,11 @@ An update that moved the plane then re-links, syncs every workspace, restarts
 the dashboard and the pages servers, updates the agents and runs doctor. It
 does all of that even when what reads its output stops reading (`cel update |
 grep ... | head`): its output is copied, whole, into
-`~/.local/share/cel/update/last.log`, so a filtered run hides nothing for good.
+`~/.local/share/cel/update/last.log` (readable by you alone; the run before it
+is kept as `last.log.1`), so a filtered run hides nothing for good.
 The restarted dashboard must serve the installed commit - its `/api/version`
 names the commit it was started from - and one that does not is said, and
-root is told once; `cel doctor` names a dashboard serving another commit than
+root is told once, until an update or `cel doctor` finds it current again; `cel doctor` names a dashboard serving another commit than
 the installed plane, with both.
 
 `cel update` also brings every installed coding agent up to date with the

@@ -370,11 +370,16 @@ dash_doctor_line() {
   if _dash_answers "$host" "$port"; then
     printf '  dashboard: one for the box, http://%s:%s - up\n' "$host" "$port"
     # Up on the code the box no longer has: the page and its server drift
-    # apart, and a screen whose feed changed shape shows nothing.
+    # apart, and a screen whose feed changed shape shows nothing. Found on
+    # the installed commit, the notice an update left root about it
+    # (lib/update.sh _update_dash_restart) is taken down.
     want="$(_dash_want_commit)"
     if [ -n "$want" ]; then
       served="$(dash_served_commit "$host" "$port")"
-      if ! _dash_same_commit "$served" "$want"; then
+      if _dash_same_commit "$served" "$want"; then
+        declare -F _steward_timer_resolve >/dev/null || . "${BASH_SOURCE[0]%/*}/steward_timer.sh"
+        _steward_timer_resolve dash-not-current "the dashboard serves the installed commit ${want:0:12}"
+      else
         served="${served:0:12}"
         c_warn "dashboard: serving ${served:-a build that does not name its commit}, the installed plane is ${want:0:12} - restart it: cel dash --restart"
       fi
