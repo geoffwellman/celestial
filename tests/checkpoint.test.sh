@@ -721,7 +721,7 @@ test_label_card_reads_in_plain_words_grouped_with_the_counts_first() {
   assert_eq "$(grep '^Would have let through' <<<"$h")" \
     "Would have let through - 9, all merged without changes: widget#425, #424, #423, #422, #421, #420, #419, #418, #417" || return 1
   assert_eq "$(jq -r .choice <<<"$card")" \
-    'Were these 25 merges fine as they went? To answer one by one, type e.g. "widget#401 block, the rest fine" (block, ask or fine for each).' || return 1
+    "$(printf '%s\n%s' 'Were these 25 merges fine as they went?' 'To answer one by one, type e.g. "widget#406 block, the rest fine" (block, ask or fine for each).')" || return 1
   assert_eq "$(jq -r '[.options[] | "\(.label): \(.effect)"] | join(" | ")' <<<"$card")" \
     "Yes, all fine: the check learns it was too cautious on 16 and right on 9 | Skip this card: nothing is learned from these PRs, and they are not asked again" || return 1
   assert_eq "$(jq -r .if_ignored <<<"$card")" "Nothing is learned from these PRs, and they are not asked again." || return 1
@@ -761,7 +761,7 @@ test_label_card_of_one_pr_is_a_sentence_with_its_title_when_known() {
   card="$(_lb card <<<"$inp")" || return 1
   assert_eq "$(jq -r .title <<<"$card")" "Risk check review, 8 Dec: 1 bundle PR" || return 1
   assert_eq "$(jq -r .happened <<<"$card")" 'The risk check only watches for now; it stopped nothing. On widget#407 "Suite runner frees its lock when the results cannot be written" it would have asked you first (UI changed without QA), and the PR merged without changes.' || return 1
-  assert_eq "$(jq -r .choice <<<"$card")" 'Was that merge fine as it went? To say otherwise, type e.g. "widget#407 block" (block, ask or fine).' || return 1
+  assert_eq "$(jq -r .choice <<<"$card")" "$(printf '%s\n%s' 'Was that merge fine as it went?' 'To say otherwise, type e.g. "widget#407 block" (block, ask or fine).')" || return 1
   assert_eq "$(jq -r '[.options[].label] | join("|")' <<<"$card")" "Yes, fine|Skip this card" || return 1
   card="$(jq -c '.calls[0].title = null' <<<"$inp" | _lb card)" || return 1
   assert_eq "$(jq -r .happened <<<"$card")" 'The risk check only watches for now; it stopped nothing. On widget#407 it would have asked you first (UI changed without QA), and the PR merged without changes.' || return 1

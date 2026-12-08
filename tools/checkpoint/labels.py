@@ -133,9 +133,11 @@ _UNUSUAL = {"relabel": "Asked again after a revert", "again": "Asked again, your
 _ORDER = tuple(_UNUSUAL) + ("block", "ask", "land")
 _MONTHS = ("Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec")
 # A row's title is cut to this many characters and its reasons kept or not:
-# the first that fits is used. () is each group that merged unchanged as one
-# line of refs, the unusual ones still a row a PR; None is every group so.
-_FITS = ((60, True), (48, True), (40, True), (48, False), (40, False), (32, False), (24, False), (), None)
+# the first that fits is used - the longest titles with the reasons (60 down
+# to 40), then without them (60 down to 24). () is each group that merged
+# unchanged as one line of refs, the unusual ones still a row a PR; None is
+# every group so.
+_FITS = (tuple((n, True) for n in range(60, 36, -4)) + tuple((n, False) for n in range(60, 20, -4)) + ((), None))
 # Each rule and signal in a few plain words; one not listed here reads as its
 # own description from the call (the rules' title), else as its id spelt out.
 _PLAIN = {
@@ -174,8 +176,14 @@ def _join(parts):
 
 
 def _clip(s, n):
+    """<s> on one line, at most <n> characters: cut at a word when one ends in its second half."""
     s = " ".join(str(s).split())
-    return s if len(s) <= n else s[:n - 1].rstrip() + "…"
+    if len(s) <= n:
+        return s
+    cut = s[:n - 1]
+    if s[n - 1] != " " and cut.rfind(" ") >= n // 2:
+        cut = cut[:cut.rfind(" ")]
+    return cut.rstrip(" ,;:-") + "…"
 
 
 def _went(happened, n=1):
@@ -274,12 +282,15 @@ def card(inp):
     span = days[0] if len(days) == 1 else "%s to %s" % (days[0], days[-1])
     plural = "call" if n == 1 else "calls"
     plain = all(c["happened"] == "landed unchanged" for c in calls)
-    ref = _ref(calls[0])
+    newest = sorted(calls, key=lambda c: (c["repo"], -int(c["pr"])))  # a repo together, its newest PR first
+    groups = [(g, [c for c in newest if _group(c) == g]) for g in _ORDER]
+    groups = [(g, rows) for g, rows in groups if rows]
+    ref = _ref(groups[0][1][0])  # the card's first row: the example its hint names
     if n == 1:
-        choice = ("%s To say otherwise, type e.g. \"%s block\" (block, ask or fine)."
+        choice = ("%s\nTo say otherwise, type e.g. \"%s block\" (block, ask or fine)."
                   % ("Was that merge fine as it went?" if plain else "Did that PR end as it should have?", ref))
     else:
-        choice = ("%s To answer one by one, type e.g. \"%s block, the rest fine\" (block, ask or fine for each)."
+        choice = ("%s\nTo answer one by one, type e.g. \"%s block, the rest fine\" (block, ask or fine for each)."
                   % ("Were these %d merges fine as they went?" % n if plain
                      else "Did these %d PRs end as they should have?" % n, ref))
     ignored = ("Nothing is learned from this PR, and it is not asked again." if n == 1
@@ -302,9 +313,6 @@ def card(inp):
                    ("Both" if n == 2 else "All %d" % n) + " merged without changes" if plain
                    else _join(["%d %s" % (went[h], _went(h, went[h])) for h in _WENT if h in went]
                               + ["%d %s" % (went[h], h) for h in went if h not in _WENT])))
-        newest = sorted(calls, key=lambda c: (c["repo"], -int(c["pr"])))  # a repo together, its newest PR first
-        groups = [(g, [c for c in newest if _group(c) == g]) for g in _ORDER]
-        groups = [(g, rows) for g, rows in groups if rows]
         room = CARD_MAX - 28 - len(choice) - len(ignored)
         for fit in _FITS:
             happened = _body(lead, groups, fit)

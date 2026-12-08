@@ -176,8 +176,8 @@ Would have ASKED you first - 10, all merged without changes:
 
 Would have let through - 9, all merged without changes: widget#425, #424, #423, #422, #421, #420, #419, #418, #417
 
-The choice: Were these 25 merges fine as they went? To answer one by one,
-type e.g. "widget#401 block, the rest fine" (block, ask or fine for each).
+The choice: Were these 25 merges fine as they went?
+To answer one by one, type e.g. "widget#406 block, the rest fine" (block, ask or fine for each).
 1. Yes, all fine - the check learns it was too cautious on 16 and right on 9  (recommended)
 2. Skip this card - nothing is learned from these PRs, and they are not asked again
 
