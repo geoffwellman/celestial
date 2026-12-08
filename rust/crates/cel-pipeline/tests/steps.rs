@@ -380,8 +380,20 @@ fn each_step_kind_runs_through_the_tick_and_hands_over_its_fields() {
     );
     let l = &hands.launched[0];
     assert_eq!(
-        (l.product.as_str(), &l.lane, &l.agent, l.profile.as_deref(), &l.sandbox),
-        ("widget", &lane(run.id(), "implement", 1), &agent, Some("opus"), &None)
+        (
+            l.product.as_str(),
+            &l.lane,
+            &l.agent,
+            l.profile.as_deref(),
+            &l.sandbox
+        ),
+        (
+            "widget",
+            &lane(run.id(), "implement", 1),
+            &agent,
+            Some("opus"),
+            &None
+        )
     );
     assert_eq!(l.dir, round_dir(&run, "implement", 1).join("launch"));
     let (to, task) = hands.mailed.last().unwrap();
@@ -1246,7 +1258,9 @@ fn a_step_past_its_timeout_fails_naming_it_and_the_run_waits_on_one_card() {
     .unwrap();
     assert_eq!(input["timeout"], "30m");
     assert!(
-        hands.mailed[0].1.contains("The step has a timeout of 30m from when it started"),
+        hands.mailed[0]
+            .1
+            .contains("The step has a timeout of 30m from when it started"),
         "{}",
         hands.mailed[0].1
     );
@@ -1311,7 +1325,10 @@ fn a_step_past_its_timeout_fails_naming_it_and_the_run_waits_on_one_card() {
     let t2 = now + 610 * 60;
     let did = pass(&ws.0, &mut cards, &mut hands, t2);
     assert!(
-        did.contains(&"started plan (round 2): gave widget-orch its step key and mailed it its task".to_string()),
+        did.contains(
+            &"started plan (round 2): gave widget-orch its step key and mailed it its task"
+                .to_string()
+        ),
         "{did:?}"
     );
     assert!(pass(&ws.0, &mut cards, &mut hands, t2 + 29 * 60).is_empty());
@@ -1335,7 +1352,10 @@ fn a_step_past_its_timeout_fails_naming_it_and_the_run_waits_on_one_card() {
     );
     assert_eq!(hands.stopped, [(s.unit.clone(), s.dir.clone())]);
     let st = run.state().unwrap();
-    assert_eq!((st.at, st.steps[1].status), (Position::Park, StepStatus::Failed));
+    assert_eq!(
+        (st.at, st.steps[1].status),
+        (Position::Park, StepStatus::Failed)
+    );
     assert_eq!(cards.asked.len(), 2);
     assert!(pass(&ws.0, &mut cards, &mut hands, t3 + 7200).is_empty());
     assert_eq!((cards.asked.len(), hands.stopped.len()), (2, 1));
@@ -1380,7 +1400,13 @@ fn a_sandbox_stops_its_own_command_at_the_timeout_and_the_engine_only_after() {
     pass(&ws.0, &mut cards, &mut hands, now);
     let s = hands.spawned[0].clone();
     assert!(
-        matches!(s.place, Place::Sandbox { timeout_secs: 1200, .. }),
+        matches!(
+            s.place,
+            Place::Sandbox {
+                timeout_secs: 1200,
+                ..
+            }
+        ),
         "{:?}",
         s.place
     );
@@ -1442,7 +1468,8 @@ fn a_one_time_agent_that_is_gone_fails_at_the_next_tick_without_waiting_for_its_
     // build's agent is gone: failed at the next tick, an hour before its
     // timeout, to its unmatched; what is left of it goes. Its card cannot
     // be filed just now (a crash between the two is the same): none is
-    let why = "no process of it runs on this host any more (its runtime ended, or the box restarted)";
+    let why =
+        "no process of it runs on this host any more (its runtime ended, or the box restarted)";
     hands.gone.insert(builder.clone(), why.into());
     cards.fail_asks = 99;
     let did = pass(&ws.0, &mut cards, &mut hands, now + 180);
@@ -1492,7 +1519,10 @@ fn a_one_time_agent_that_is_gone_fails_at_the_next_tick_without_waiting_for_its_
     hands.gone.insert(builder, why.into());
     pass(&ws.0, &mut cards, &mut hands, now + 60);
     let st = run.state().unwrap();
-    assert_eq!((st.at, st.steps[1].status), (Position::Done, StepStatus::Returned));
+    assert_eq!(
+        (st.at, st.steps[1].status),
+        (Position::Done, StepStatus::Returned)
+    );
 }
 
 #[test]
@@ -1526,7 +1556,9 @@ fn a_one_time_agent_is_shut_down_when_its_round_ends_and_a_long_lived_one_never(
     hands.shutdown_holds = true;
     assert_eq!(
         pass(&ws.0, &mut cards, &mut hands, now + 120),
-        [format!("build: its round 1 has ended, so its agent {builder} is shut down")]
+        [format!(
+            "build: its round 1 has ended, so its agent {builder} is shut down"
+        )]
     );
     assert_eq!(
         hands.shut,
@@ -1538,7 +1570,11 @@ fn a_one_time_agent_is_shut_down_when_its_round_ends_and_a_long_lived_one_never(
             unit: hands.shut[0].unit.clone(),
         }]
     );
-    assert!(hands.shut[0].unit.ends_with("-build-1-end"), "{}", hands.shut[0].unit);
+    assert!(
+        hands.shut[0].unit.ends_with("-build-1-end"),
+        "{}",
+        hands.shut[0].unit
+    );
     assert!(pass(&ws.0, &mut cards, &mut hands, now + 180).is_empty());
     // it left something behind: said once, and the product's agent told
     ends(
@@ -1615,14 +1651,18 @@ fn a_one_time_agents_launch_holds_no_tick_and_a_later_tick_takes_its_result() {
     assert!(hands.mailed.iter().all(|(to, _)| to != &builder));
     // while it starts, a tick has nothing to do - and does not take it for
     // gone, whatever the roster says of an agent not yet up
-    hands.gone.insert(builder.clone(), "no process of it runs".into());
+    hands
+        .gone
+        .insert(builder.clone(), "no process of it runs".into());
     assert!(pass(&ws.0, &mut cards, &mut hands, now + 30).is_empty());
     hands.gone.clear();
     // it is up: the next tick gives it its step key and mails it its task
     ends(&hands.launched[0].dir, 0, "");
     assert_eq!(
         pass(&ws.0, &mut cards, &mut hands, now + 60),
-        [format!("build: its agent {builder} is up, given its step key and mailed its task")]
+        [format!(
+            "build: its agent {builder} is up, given its step key and mailed its task"
+        )]
     );
     assert_eq!(hands.key("build", 1).len(), 32);
     let (to, task) = hands.mailed.last().unwrap();
@@ -1630,6 +1670,9 @@ fn a_one_time_agents_launch_holds_no_tick_and_a_later_tick_takes_its_result() {
     assert!(
         task.contains("The step has a timeout of 1h from when it started")
             && task.contains("You are made for this step alone")
+            && task.contains(
+                "Any other file in that folder, in no git worktree, is deleted and kept nowhere"
+            )
             && task.contains(&format!("refs/cel-step/{builder}/")),
         "{task}"
     );
@@ -1651,11 +1694,29 @@ fn a_launch_that_fails_fails_its_step_with_the_launchs_reason() {
         Never,
     }
     for (n, how, why) in [
-        (1, How::Exit(1, "cel agent start --sandbox: no sandbox was made on daytona\n"),
-         "cel agent start exited 1: cel agent start --sandbox: no sandbox was made on daytona"),
-        (2, How::Exit(124, ""), "cel agent start gave no answer in 3m, so it was stopped"),
-        (3, How::Gone, "its launch ended without saying how (the box restarted, or it was killed)"),
-        (4, How::Never, "its launch never started (120s after it was asked for)"),
+        (
+            1,
+            How::Exit(
+                1,
+                "cel agent start --sandbox: no sandbox was made on daytona\n",
+            ),
+            "cel agent start exited 1: cel agent start --sandbox: no sandbox was made on daytona",
+        ),
+        (
+            2,
+            How::Exit(124, ""),
+            "cel agent start gave no answer in 3m, so it was stopped",
+        ),
+        (
+            3,
+            How::Gone,
+            "its launch ended without saying how (the box restarted, or it was killed)",
+        ),
+        (
+            4,
+            How::Never,
+            "its launch never started (120s after it was asked for)",
+        ),
     ] {
         let ws = Ws::new(&format!("launch-fails-{n}"));
         let (mut cards, mut hands) = (Decide::default(), Fake::default());
@@ -1683,12 +1744,154 @@ fn a_launch_that_fails_fails_its_step_with_the_launchs_reason() {
         let reason = format!("its agent {builder} could not be started: {why}");
         assert_eq!(did[0], format!("build failed: {reason}"), "{did:?}");
         let st = run.state().unwrap();
-        assert_eq!((st.at, st.steps[1].status), (Position::Park, StepStatus::Failed));
+        assert_eq!(
+            (st.at, st.steps[1].status),
+            (Position::Park, StepStatus::Failed)
+        );
         assert_eq!(cards.asked.len(), 1);
-        assert!(cards.asked[0].1.happened.contains(&reason), "{:?}", cards.asked[0].1);
+        assert!(
+            cards.asked[0].1.happened.contains(&reason),
+            "{:?}",
+            cards.asked[0].1
+        );
         assert_eq!(hands.shut.len(), 1);
         assert!(hands.mailed.iter().all(|(to, _)| to != &builder));
         assert!(pass(&ws.0, &mut cards, &mut hands, at + 60).is_empty());
         assert_eq!(cards.asked.len(), 1);
     }
+}
+
+/// plan > build, a one-time agent with the shortest timeout there is, its
+/// launch still running when the first pass of `run` is over -> (the run,
+/// build's agent, its launch's folder).
+fn slow_launch(
+    ws: &Path,
+    cards: &mut Decide,
+    hands: &mut Fake,
+    now: i64,
+) -> (Run, String, PathBuf) {
+    let mut p = two_agents();
+    p["steps"][1]["timeout"] = json!("1m");
+    let run = new_run(ws, &p, "x");
+    hands.launch_holds = true;
+    pass(ws, cards, hands, now);
+    hands.hand_over(&run, "plan", 1, "widget-orch", r#"{"task": "t"}"#);
+    pass(ws, cards, hands, now);
+    let builder = format!("widget-{}", lane(run.id(), "build", 1));
+    let ldir = hands.launched[0].dir.clone();
+    // `cel agent start` is a process that is there (this one)
+    std::fs::write(ldir.join("pid"), format!("{}\n", std::process::id())).unwrap();
+    (run, builder, ldir)
+}
+
+#[test]
+fn a_one_time_agent_is_shut_down_only_once_its_launch_has_ended() {
+    let ws = Ws::new("shutdown-launching");
+    let (mut cards, mut hands, now) = (Decide::default(), Fake::default(), t0());
+    let (run, builder, ldir) = slow_launch(&ws.0, &mut cards, &mut hands, now);
+    // its timeout passes under its launch: the step fails, and nothing is
+    // shut down - `cel agent start` may yet make the agent
+    let did = pass(&ws.0, &mut cards, &mut hands, now + 60);
+    assert!(
+        did[0].starts_with(
+            "build failed: build did not hand over within its timeout of 1m (steps.build.timeout)"
+        ),
+        "{did:?}"
+    );
+    assert_eq!(run.state().unwrap().at, Position::Park);
+    assert!(hands.shut.is_empty(), "shut down under its launch: {did:?}");
+    assert!(pass(&ws.0, &mut cards, &mut hands, now + 120).is_empty());
+    assert!(hands.shut.is_empty(), "shut down under its launch");
+    assert!(!round_dir(&run, "build", 1).join("end").exists());
+    // the launch ends, the agent made: now it is shut down, never tasked
+    ends(&ldir, 0, "");
+    assert_eq!(
+        pass(&ws.0, &mut cards, &mut hands, now + 150),
+        [format!(
+            "build: its round 1 has ended, so its agent {builder} is shut down"
+        )]
+    );
+    assert_eq!(hands.shut.len(), 1);
+    assert_eq!(hands.shut[0].agent, builder);
+    assert!(hands.mailed.iter().all(|(to, _)| to != &builder));
+    assert!(pass(&ws.0, &mut cards, &mut hands, now + 210).is_empty());
+    assert_eq!(hands.shut.len(), 1);
+
+    // a pid still there longer than a launch can run is another process's
+    // (the box restarted): the shutdown waits on it no longer
+    let ws = Ws::new("shutdown-launch-pid");
+    let (mut cards, mut hands) = (Decide::default(), Fake::default());
+    let (_run, builder, _ldir) = slow_launch(&ws.0, &mut cards, &mut hands, now);
+    pass(&ws.0, &mut cards, &mut hands, now + 60);
+    assert!(pass(&ws.0, &mut cards, &mut hands, now + 330).is_empty());
+    assert!(hands.shut.is_empty());
+    assert_eq!(
+        pass(&ws.0, &mut cards, &mut hands, now + 331),
+        [format!(
+            "build: its round 1 has ended, so its agent {builder} is shut down"
+        )]
+    );
+    assert_eq!(hands.shut.len(), 1);
+}
+
+#[test]
+fn a_shutdown_that_is_lost_is_started_again_and_one_that_ran_is_not() {
+    let ws = Ws::new("shutdown-lost");
+    let (mut cards, mut hands, now) = (Decide::default(), Fake::default(), t0());
+    let run = new_run(&ws.0, &two_agents(), "x");
+    pass(&ws.0, &mut cards, &mut hands, now);
+    hands.hand_over(&run, "plan", 1, "widget-orch", r#"{"task": "t"}"#);
+    pass(&ws.0, &mut cards, &mut hands, now);
+    let builder = format!("widget-{}", lane(run.id(), "build", 1));
+    hands.hand_over(&run, "build", 1, &builder, r#"{"head": "9b7d3e0"}"#);
+    hands.shutdown_holds = true;
+    pass(&ws.0, &mut cards, &mut hands, now + 60);
+    assert_eq!(hands.shut.len(), 1);
+    let end = hands.shut[0].dir.clone();
+    // it never started (a crash came before it was): started again, and
+    // nobody is told yet
+    assert!(pass(&ws.0, &mut cards, &mut hands, now + 180).is_empty());
+    let never = "its shutdown never started (120s after it was asked for)";
+    assert_eq!(
+        pass(&ws.0, &mut cards, &mut hands, now + 181),
+        [format!(
+            "build: {never}, so its agent {builder} is shut down again"
+        )]
+    );
+    assert_eq!(hands.shut.len(), 2);
+    // the box restarted under the second: started a third time, the last
+    let killed = "its shutdown ended without saying how (the box restarted, or it was killed)";
+    std::fs::write(end.join("pid"), "4999999\n").unwrap();
+    assert_eq!(
+        pass(&ws.0, &mut cards, &mut hands, now + 240),
+        [format!(
+            "build: {killed}, so its agent {builder} is shut down again"
+        )]
+    );
+    assert_eq!(hands.shut.len(), 3);
+    assert!(
+        !end.join("pid").exists(),
+        "the lost shutdown's pid was left"
+    );
+    assert!(hands
+        .mailed
+        .iter()
+        .all(|(_, t)| !t.contains("not shut down completely")));
+    // lost again: said once, the product's agent told, and no fourth
+    std::fs::write(end.join("pid"), "4999999\n").unwrap();
+    let left = format!("{killed} - at the last of its 3 starts");
+    assert_eq!(
+        pass(&ws.0, &mut cards, &mut hands, now + 300),
+        [format!(
+            "build: its agent {builder} was not shut down completely: {left}"
+        )]
+    );
+    let (to, text) = hands.mailed.last().unwrap();
+    assert_eq!(to, "widget-orch");
+    assert!(text.contains(&left), "{text}");
+    let mails = hands.mailed.len();
+    for later in [360, 600, 6000] {
+        assert!(pass(&ws.0, &mut cards, &mut hands, now + later).is_empty());
+    }
+    assert_eq!((hands.shut.len(), hands.mailed.len()), (3, mails));
 }

@@ -915,14 +915,23 @@ gone when it has no sandbox being made, running or stopped: a stopped
 sandbox is resumed by its mail, and one the owner stopped is his to resume,
 so there the timeout is what ends the step. When the roster or the
 sandboxes cannot be read, nothing is made of it: the step stays running.
-A handover already in the mailbox is taken first, timeout or not.
+That reading never holds the tick: it is stopped after 5 seconds, or
+sooner when less of the tick's 20 seconds is left, and is not started once
+they are spent - a listing slower than that says nothing this tick, and is
+read again on the next. A handover already in the mailbox is taken first,
+timeout or not.
 
 ### When a step ends
 
 **A one-time step's agent is shut down when its round ends** - returned,
-failed or timed out - once the round's end is written to the run's record.
-Nothing of it is left running, and no session, sandbox or worktree of it
-is left behind:
+failed or timed out - once the round's end is written to the run's record
+**and its launch has ended**. A round can time out or fail while `cel agent
+start` is still running (a timeout may be a minute; a launch may take 3):
+a shutdown then would find nothing, and the launch would make the agent
+after it. So the tick waits for the launch's exit code - a few minutes at
+most, as a launch is stopped after 3 - and only then shuts down what it
+made. Nothing of it is left running, and no session, sandbox or worktree
+of it is left behind:
 
 - **its sandbox** is destroyed by `cel sandbox destroy`, which saves its
   work to the host first and keeps, stopped, a sandbox whose work cannot be
@@ -933,16 +942,33 @@ is left behind:
 - **its folder** (`.cel/solo/<product>/lane-<lane>`) goes, with every git
   worktree of the product's repos in it. Commits on a branch stay in the
   repo; what a worktree held uncommitted is kept there first, as a commit
-  under `refs/cel-step/<agent>/` (`<worktree>-wip`, and a detached `HEAD`
-  as `<worktree>-head`). A worktree whose work cannot be kept so stays.
+  under `refs/cel-step/<agent>/` (`<key>-wip`, and a detached `HEAD` as
+  `<key>-head`; list them with `git for-each-ref refs/cel-step/<agent>/`).
+  `<key>` is the worktree's own - its name, then 8 hex of the sha256 of its
+  path under the agent's folder (`feat-1a2b3c4d`) - so two worktrees of one
+  name in different subfolders each keep their work. A worktree whose work
+  cannot be kept so stays. **Everything else in the folder is deleted with
+  it and kept nowhere**: a file the agent wrote beside its worktrees, in no
+  git worktree, is gone. The agent's task says so; what must outlive the
+  step goes into a worktree, or into its handover.
 
 The shutdown runs detached from the tick, as the agent's launch does, and
-is stopped after 10 minutes. A later tick reads how it ended: anything
-left - a sandbox kept because its work could not be saved, a session that
-would not close, a folder that still holds a checkout - is said by the
-tick and mailed to `<product>-orch`, once. A crash between the round's end
-and the shutdown loses nothing: the next pass starts it, and a finished
-run is passed over until every one-time agent it started is shut down.
+is stopped after 10 minutes. A later tick reads how it ended:
+
+- **It could not be started**: the tick says so, and the next pass starts
+  it. A crash between the round's end and the shutdown is the same.
+- **It was lost** - it never started (nothing of it two minutes after it
+  was asked for), or it ended without an exit code (the box restarted, or
+  it was killed): it is safe to run again, so it is started again, up to 3
+  starts in all. After the third, what follows applies.
+- **It ran and left something** - a sandbox kept because its work could
+  not be saved, a session that would not close, a folder that still holds
+  a checkout - or was stopped at its 10 minutes: that is said by the tick
+  and mailed to `<product>-orch`, **once, and the shutdown is not run
+  again**: what it left needs a person, and the mail names it.
+
+A finished run is passed over until every one-time agent it started is
+shut down, or what was left of one has been mailed.
 
 **A long-lived agent is never shut down by this**: the product's agent
 (`<product>-orch`) and its lead outlive every run, and only a step's own
@@ -1020,8 +1046,9 @@ spend is read - never without its cost.
 
 Every call the engine waits for - the mailbox, a PR's files from its
 forge, `cel sandbox cost`, `cel decide` - is stopped when it
-runs too long (a minute to put a key into a sandbox, 30 seconds for the
-rest), with everything it started, and fails saying so. **A one-time
+runs too long (a minute to put a key into a sandbox, 5 seconds to read
+whether a one-time agent is gone, 30 seconds for the rest), with everything
+it started, and fails saying so. **A one-time
 agent's start never holds the tick**: `cel agent start` runs detached, as a
 step's command does, stopped after 3 minutes. The step is started
 (`step_started`) when its launch is, and a later tick reads how the launch

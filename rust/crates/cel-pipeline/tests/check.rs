@@ -630,7 +630,10 @@ fn a_step_timeout_is_a_duration_with_a_default_within_the_runs_active_time() {
     );
     let mut d = base();
     step(&mut d, "land")["timeout"] = json!("3h");
-    assert!(check(&d, Some("widget")).is_ok(), "the cap itself is allowed");
+    assert!(
+        check(&d, Some("widget")).is_ok(),
+        "the cap itself is allowed"
+    );
     // a decision step takes none
     let mut d = base();
     step(&mut d, "checkpoint")["timeout"] = json!("5m");

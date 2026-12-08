@@ -64,7 +64,9 @@
 //! its work is saved to the host (`cel sandbox destroy`'s own rule), and
 //! its folder and the worktrees in it removed, what was uncommitted kept
 //! in the repo as a commit. That runs detached too, once the round's end
-//! is written, and again on a later pass when a crash came between. A
+//! is written AND ITS LAUNCH HAS ENDED - a launch still running may yet
+//! make the agent, which a shutdown before it would miss - and again on a
+//! later pass when a crash came between, or when the shutdown was lost. A
 //! long-lived agent is never shut down.
 
 use std::fs;
@@ -247,12 +249,22 @@ pub const SHUTDOWN_SECS: u64 = 600;
 const SANDBOX_GRACE_SECS: i64 = 300;
 /// In a one-time agent's round folder: its launch's folder; the mark that
 /// it was given its step key and mailed its task; its shutdown's folder,
-/// with when that was started and the mark that its end was read.
+/// with which start of it this is and the mark that its end was read. In
+/// the launch's and the shutdown's: when it was asked for.
 pub const LAUNCH: &str = "launch";
 const TASKED: &str = "tasked";
 pub const END: &str = "end";
-const END_AT: &str = "at";
+const AT: &str = "at";
+const END_TRIES: &str = "tries";
 const END_READ: &str = "read";
+/// How long after it was asked for a launch can still be running: it may
+/// take [`START_GRACE_SECS`] to start, is stopped at [`LAUNCH_SECS`], and
+/// killed 10 seconds on when it has not ended. Past this, a pid in its
+/// folder is another process's (the box restarted).
+const LAUNCH_WAIT_SECS: i64 = START_GRACE_SECS + 180 + 30;
+/// How often a shutdown is started when it was lost (it never started, or
+/// ended without saying how).
+pub const SHUTDOWN_TRIES: u32 = 3;
 /// In a run's folder: the mark that every one-time agent of a finished run
 /// is shut down, so a later tick looks no further.
 const AGENTS_ENDED: &str = "agents-ended";
@@ -350,13 +362,17 @@ pub fn work(
 
 /// A ONE-TIME AGENT GOES WHEN ITS ROUND ENDS. Every round of a one-time
 /// agent step of `st` that was launched and has ended - returned, failed or
-/// timed out - has its agent shut down ([`Hands::shut_down`], detached),
-/// once: only now its end is in the run's record, so a crash between the
-/// two shuts it down on the next pass. How a shutdown ended is read on a
-/// later pass: one that left something of the agent behind is said, and
-/// mailed to the product's agent, once. A round still running is left
-/// alone, and so is every long-lived agent: only a one-time step's round
-/// has a launch. True once nothing of this is left to do.
+/// timed out - has its agent shut down ([`Hands::shut_down`], detached):
+/// only now its end is in the run's record, so a crash between the two
+/// shuts it down on the next pass - and ONLY ONCE ITS LAUNCH HAS ENDED, as
+/// a launch still running (a round may time out or fail under it) would
+/// make the agent after a shutdown that found nothing. How a shutdown
+/// ended is read on a later pass: one that was lost is started again
+/// ([`SHUTDOWN_TRIES`] starts in all), and one that left something of the
+/// agent behind is said, and mailed to the product's agent, once. A round
+/// still running is left alone, and so is every long-lived agent: only a
+/// one-time step's round has a launch. True once nothing of this is left
+/// to do.
 pub fn sweep(
     run: &Run,
     st: &RunState,
@@ -420,9 +436,44 @@ pub fn sweep_done(run: &Run, now: i64, hands: &mut dyn Hands) -> Vec<String> {
     said
 }
 
+/// When what was started detached into `dir` (a launch, a shutdown) was
+/// asked for.
+fn asked_at(dir: &Path) -> Option<i64> {
+    fs::read_to_string(dir.join(AT))
+        .ok()
+        .and_then(|t| t.trim().parse().ok())
+}
+
+/// Is the launch in `ldir` still running at `now`: started or about to be,
+/// with no exit code yet, and no longer ago than a launch can run.
+fn launching(ldir: &Path, now: i64) -> bool {
+    match asked_at(ldir) {
+        Some(since) if now - since <= LAUNCH_WAIT_SECS => {
+            matches!(exit_of(ldir, Some(since), now, "launch"), Exit::Running)
+        }
+        _ => false,
+    }
+}
+
+/// Starts shutdown `s`, its `nth` start, in a folder of its own that says
+/// when and which; nothing of it is left when it could not be started.
+fn shut(s: &Shutdown, now: i64, nth: u32, hands: &mut dyn Hands) -> Result<(), String> {
+    let _ = fs::remove_dir_all(&s.dir);
+    let started = fs::create_dir_all(&s.dir)
+        .and_then(|()| fs::write(s.dir.join(AT), now.to_string()))
+        .and_then(|()| fs::write(s.dir.join(END_TRIES), nth.to_string()))
+        .map_err(|e| format!("cannot write {}: {e}", s.dir.display()))
+        .and_then(|()| hands.shut_down(s));
+    if started.is_err() {
+        let _ = fs::remove_dir_all(&s.dir);
+    }
+    started
+}
+
 /// One ended round of a one-time agent step: its agent's shutdown started,
-/// when the round was launched and that has not been done; or how that
-/// shutdown ended read, once it has. True when nothing of it is left to do.
+/// when the round was launched, that launch has ended and it has not been
+/// done; or how that shutdown ended read, once it has - and started again
+/// when it was lost. True when nothing of it is left to do.
 fn sweep_round(
     run: &Run,
     step: &str,
@@ -439,36 +490,35 @@ fn sweep_round(
     let (product, id) = (run.product(), run.id());
     let lane = lane(id, step, round);
     let agent = format!("{product}-{lane}");
+    let s = Shutdown {
+        product: product.to_string(),
+        lane,
+        agent: agent.clone(),
+        dir: end.clone(),
+        unit: format!("{}-end", unit(product, id, step, round)),
+    };
+    let not_started = |e: String| {
+        format!("{step}: its agent {agent} could not be shut down ({e}) - tried again next time")
+    };
     if !end.is_dir() {
-        let made = fs::create_dir_all(&end)
-            .and_then(|()| fs::write(end.join(END_AT), now.to_string()))
-            .map_err(|e| format!("cannot write {}: {e}", end.display()))
-            .and_then(|()| {
-                hands.shut_down(&Shutdown {
-                    product: product.to_string(),
-                    lane,
-                    agent: agent.clone(),
-                    dir: end.clone(),
-                    unit: format!("{}-end", unit(product, id, step, round)),
-                })
-            });
-        match made {
-            Ok(()) => said.push(format!(
-                "{step}: its round {round} has ended, so its agent {agent} is shut down"
-            )),
-            Err(e) => {
-                let _ = fs::remove_dir_all(&end);
-                said.push(format!(
-                    "{step}: its agent {agent} could not be shut down ({e}) - tried again next time"
-                ));
-            }
+        // `cel agent start` may yet make the agent: a shutdown now would
+        // find nothing, and leave what the launch makes after it
+        if launching(&dir.join(LAUNCH), now) {
+            return false;
         }
+        said.push(match shut(&s, now, 1, hands) {
+            Ok(()) => {
+                format!("{step}: its round {round} has ended, so its agent {agent} is shut down")
+            }
+            Err(e) => not_started(e),
+        });
         return false;
     }
-    let since = fs::read_to_string(end.join(END_AT))
+    let nth = fs::read_to_string(end.join(END_TRIES))
         .ok()
-        .and_then(|t| t.trim().parse().ok());
-    let left = match exit_of(&end, since, now, "shutdown") {
+        .and_then(|t| t.trim().parse::<u32>().ok())
+        .unwrap_or(1);
+    let left = match exit_of(&end, asked_at(&end), now, "shutdown") {
         Exit::Running => return false,
         Exit::Code(0) => None,
         Exit::Code(124 | 137) => Some(format!(
@@ -478,7 +528,17 @@ fn sweep_round(
         Exit::Code(c) => {
             Some(last_line(&end, 1000).unwrap_or_else(|| format!("its shutdown exited {c}")))
         }
-        Exit::Lost(why) => Some(why),
+        // nothing says what it did: it is safe to run again, so it is
+        Exit::Lost(why) if nth < SHUTDOWN_TRIES => {
+            said.push(match shut(&s, now, nth + 1, hands) {
+                Ok(()) => format!("{step}: {why}, so its agent {agent} is shut down again"),
+                Err(e) => not_started(e),
+            });
+            return false;
+        }
+        Exit::Lost(why) => Some(format!(
+            "{why} - at the last of its {SHUTDOWN_TRIES} starts"
+        )),
     };
     if let Some(left) = left {
         said.push(format!(
@@ -528,7 +588,7 @@ fn at(
         ));
         return Vec::new();
     }
-    start(run, st, i, cards, hands, said)
+    start(run, st, i, now, cards, hands, said)
 }
 
 /// The latest handed-over value of a field of named type `ty` before step
@@ -789,7 +849,7 @@ fn task(
         t += &match &p.runs_on {
             RunsOn::Sandbox { .. } => "\n\nYou are made for this step alone: when it ends - handed over, failed or timed out - you are shut down, and your sandbox is destroyed once its work is saved to the host. Commit and push what the next step needs before you hand over.".to_string(),
             RunsOn::Host => format!(
-                "\n\nYou are made for this step alone: when it ends - handed over, failed or timed out - you are shut down, and the folder you started in goes, with every git worktree in it. So make the worktrees you work in under that folder (git -C <repo> worktree add \"$PWD/<name>\" ...). Commits on a branch stay in the repo; what you leave uncommitted is kept there as a commit under refs/cel-step/{}-{}/. Commit and push what the next step needs before you hand over.",
+                "\n\nYou are made for this step alone: when it ends - handed over, failed or timed out - you are shut down, and the folder you started in goes, with every git worktree in it. So make the worktrees you work in under that folder (git -C <repo> worktree add \"$PWD/<name>\" ...). Commits on a branch stay in the repo; what you leave uncommitted in a worktree is kept there as a commit under refs/cel-step/{}-{}/. Any other file in that folder, in no git worktree, is deleted and kept nowhere. Commit and push what the next step needs before you hand over.",
                 st.product,
                 lane(&st.id, &p.id, round)
             ),
@@ -802,6 +862,7 @@ fn start(
     run: &Run,
     st: &RunState,
     i: usize,
+    now: i64,
     cards: &mut dyn Cards,
     hands: &mut dyn Hands,
     said: &mut Vec<String>,
@@ -875,10 +936,15 @@ fn start(
                 ));
             }
             let ldir = dir.join(LAUNCH);
-            if let Err(e) = fs::create_dir_all(&ldir) {
+            if let Err(e) =
+                fs::create_dir_all(&ldir).and_then(|()| fs::write(ldir.join(AT), now.to_string()))
+            {
                 return fail(
                     said,
-                    format!("its agent {agent} could not be started: cannot make {}: {e}", ldir.display()),
+                    format!(
+                        "its agent {agent} could not be started: cannot make {}: {e}",
+                        ldir.display()
+                    ),
                 );
             }
             let l = Launch {
@@ -1363,9 +1429,8 @@ fn launched(
     let agent = &k.agent;
     let ldir = dir.join(LAUNCH);
     let since = st.steps[i].started_at.as_deref().and_then(time::parse_iso);
-    let not = |why: String| {
-        Launched::Failed(format!("its agent {agent} could not be started: {why}"))
-    };
+    let not =
+        |why: String| Launched::Failed(format!("its agent {agent} could not be started: {why}"));
     match exit_of(&ldir, since, now, "launch") {
         Exit::Running => return Launched::Starting,
         Exit::Lost(why) => return not(why),
@@ -1376,16 +1441,9 @@ fn launched(
                 dur(i64::try_from(LAUNCH_SECS).unwrap_or(i64::MAX))
             ))
         }
-        Exit::Code(c) => {
-            return not(format!(
-                "cel agent start exited {c}{}",
-                last_words(&ldir)
-            ))
-        }
+        Exit::Code(c) => return not(format!("cel agent start exited {c}{}", last_words(&ldir))),
     }
-    let but = |why: String| {
-        Launched::Failed(format!("its agent {agent} was started, but {why}"))
-    };
+    let but = |why: String| Launched::Failed(format!("its agent {agent} was started, but {why}"));
     let takes = match takes(st, i) {
         Ok(t) => t,
         Err(why) => return Launched::Failed(why),
@@ -1405,10 +1463,7 @@ fn launched(
     }
     if let Err(e) = fs::write(dir.join(TASKED), "") {
         hands.forget_key(k);
-        return but(format!(
-            "that could not be noted in {}: {e}",
-            dir.display()
-        ));
+        return but(format!("that could not be noted in {}: {e}", dir.display()));
     }
     Launched::Tasked(format!(
         "{}: its agent {agent} is up{}, given its step key and mailed its task",
@@ -1509,7 +1564,10 @@ fn collect(
                         return Vec::new();
                     };
                     let stopped = match hands.stop(&unit(&st.product, &st.id, &id, round), &dir) {
-                        Ok(()) if in_sandbox => "its command was stopped, and what its sandbox spent could not be read".to_string(),
+                        Ok(()) if in_sandbox => {
+                            "its command was stopped, and what its sandbox spent could not be read"
+                                .to_string()
+                        }
                         Ok(()) => "its command was stopped".to_string(),
                         Err(e) => format!("its command could not be stopped ({e})"),
                     };
