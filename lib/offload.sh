@@ -287,10 +287,12 @@ TXT
   fi
   if [ "$where" = sandbox ]; then
     local nope="" dirty js errf; errf="$(mktemp)"
+    local -a chk=(--provider "$provider" --repo "$repo" --workspace "${CEL_INBOX_WS:--}")
+    [ -n "$image" ] && chk+=(--image "$image")
     if [ -z "$repo" ]; then nope="it is not run in a git checkout"
     elif dirty="$(git -C "$repo" status --porcelain --untracked-files=normal 2>/dev/null | wc -l)" && [ "$dirty" -gt 0 ]; then
       nope="$dirty uncommitted change(s) or untracked file(s) would not reach the sandbox, which runs $(git -C "$repo" rev-parse --short HEAD) - commit them (or ignore them) to offload"
-    elif ! js="$("$CEL_ROOT/bin/cel" sandbox offload check --provider "$provider" --repo "$repo" --workspace "${CEL_INBOX_WS:--}" 2>"$errf")"; then
+    elif ! js="$("$CEL_ROOT/bin/cel" sandbox offload check "${chk[@]}" 2>"$errf")"; then
       nope="the sandbox runtime could not be asked: $(tail -1 "$errf")"
     elif [ "$(jq -r '.ok' <<<"$js" 2>/dev/null || true)" != true ]; then
       nope="$(jq -r '.why // empty' <<<"$js" 2>/dev/null || true)"

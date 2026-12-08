@@ -175,7 +175,7 @@ PY
   chmod -R a+rX "$d"
   # As the sandbox runs it: its own user, no network, no new privileges.
   out="$(docker run --rm --network none --security-opt no-new-privileges --cap-drop ALL -v "$d:/w:ro" "$tag" sh -c '
-    for c in python3 pip gcc make jq unzip ssh; do command -v "$c" >/dev/null || echo "missing $c"; done
+    for c in python3 pip gcc make jq yq ss unzip ssh; do command -v "$c" >/dev/null || echo "missing $c"; done
     python3 -m venv /tmp/v && /tmp/v/bin/python -c "print(\"venv ok\")"
     if [ -e /w/celtiny-1.0-py3-none-any.whl ]; then
       pip install --user --no-index /w/celtiny-1.0-py3-none-any.whl >/dev/null && python3 -c "import celtiny; print(\"user install\", celtiny.X)"
@@ -186,4 +186,65 @@ PY
   assert_contains "$out" "venv ok" || return 1
   [ "$wheel" = 0 ] || assert_contains "$out" "user install 42" || return 1
   assert_contains "$out" "/home/agent/.local/bin" || return 1
+}
+
+# THE IMAGE'S RUST IS rust/rust-toolchain.toml'S. Daytona builds the
+# Dockerfile's text alone, so it cannot read the toolchain file: the
+# Dockerfile carries a copy of its pins, held to the file here.
+_tc_value() { sed -n "s/^$1 *= *\"\\([^\"]*\\)\".*/\\1/p" "$CEL_ROOT/rust/rust-toolchain.toml"; }
+_tc_list() { # <key> -> the toolchain file's array, one item per line
+  sed -n "s/^$1 *= *\\[\\(.*\\)\\]/\\1/p" "$CEL_ROOT/rust/rust-toolchain.toml" | tr ',' '\n' | tr -d ' "' | grep . || true
+}
+
+test_sandbox_image_rust_pins_are_the_toolchain_files() {
+  local df="$CEL_ROOT/docker/sandbox-base/Dockerfile" want inst x n
+  want="$(_tc_value channel)"
+  [ -n "$want" ] || { echo "rust/rust-toolchain.toml names no channel"; return 1; }
+  assert_eq "$(sed -n 's/^ARG RUST_VERSION=//p' "$df")" "$want" || return 1
+  # The RUN that installs it, its continuations joined (its `sha256sum -c -`
+  # is no rustup flag).
+  inst=" $(sed -e ':a' -e '/\\$/N; s/\\\n//; ta' "$df" | grep 'rustup-init -y') "
+  [[ "$inst" == *' --default-toolchain "${RUST_VERSION}" '* ]] || { echo "rustup-init installs another toolchain: $inst"; return 1; }
+  [[ "$inst" == *" --profile $(_tc_value profile) "* ]] || { echo "rustup-init's profile is not the toolchain file's: $inst"; return 1; }
+  n=0
+  for x in $(_tc_list components); do
+    [[ "$inst" == *" -c $x "* ]] || { echo "the image lacks component $x"; return 1; }
+    n=$((n + 1))
+  done
+  for x in $(_tc_list targets); do
+    [[ "$inst" == *" -t $x "* ]] || { echo "the image lacks target $x"; return 1; }
+    n=$((n + 1))
+  done
+  # Nothing the file does not list.
+  assert_eq "$(grep -oE ' -[ct] [A-Za-z0-9_][^ ]*' <<<"$inst" | grep -c .)" "$n" || return 1
+}
+
+test_sandbox_image_builds_rust_offline_at_the_toolchain_files_version() {
+  if ! docker info >/dev/null 2>&1; then
+    echo "skipped: Docker is not usable here (docker info failed)"; return 0
+  fi
+  source "$CEL_ROOT/tests/lib/sandbox-image.sh"
+  local tag d out want; tag="$(sandbox_image_tag)"; d="$(mktemp -d)"
+  want="$(_tc_value channel)"
+  sandbox_image_build "$d/build.log" || { echo "image build failed:"; tail -20 "$d/build.log"; rm -rf "$d"; return 1; }
+  # A crate with no dependencies, beside a copy of the toolchain file: with no
+  # network, rustup can fetch nothing, so a build passes only when the image
+  # has every piece the file asks for.
+  mkdir -p "$d/hi/src"
+  cp "$CEL_ROOT/rust/rust-toolchain.toml" "$d/hi/"
+  printf '[package]\nname = "hi"\nversion = "0.1.0"\nedition = "2021"\n' >"$d/hi/Cargo.toml"
+  printf 'fn main() {\n    println!("hello from musl");\n}\n' >"$d/hi/src/main.rs"
+  chmod -R a+rX "$d"
+  out="$(docker run --rm --network none --security-opt no-new-privileges --cap-drop ALL -v "$d/hi:/w:ro" "$tag" sh -c '
+    cp -r /w /tmp/hi && cd /tmp/hi || exit 1
+    rustc --version
+    cargo clippy --version >/dev/null && echo "clippy ok"
+    cargo fmt --version >/dev/null && echo "rustfmt ok"
+    cargo build -q --offline --target x86_64-unknown-linux-musl && ./target/x86_64-unknown-linux-musl/debug/hi' 2>&1)" \
+    || { echo "failed in the image: $out"; rm -rf "$d"; return 1; }
+  rm -rf "$d"
+  assert_contains "$out" "rustc $want (" || return 1
+  assert_contains "$out" "clippy ok" || return 1
+  assert_contains "$out" "rustfmt ok" || return 1
+  assert_contains "$out" "hello from musl" || return 1
 }

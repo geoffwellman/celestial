@@ -1,22 +1,23 @@
 # THE ONE GENERAL SANDBOX IMAGE for the local-docker provider, and the agent
-# image on Daytona (docs/sandboxes.md). git, tmux and the basics agent
-# runtimes build on, Python with pip and venv, a C toolchain, Node, and the
-# agent CLIs (claude, pi); no Celestial code
+# and offload image on Daytona (docs/sandboxes.md). git, tmux and the basics
+# agent runtimes build on, Python with pip and venv, a C toolchain, jq and yq,
+# Node, Rust at rust/rust-toolchain.toml's version, and the agent CLIs
+# (claude, pi): enough to build and test Celestial itself. No Celestial code
 # - cel-agent and the checkout are put in when a sandbox is created, and
 # cel-agent carries the agent's model requests to the host. It is built by
 # cel setup and cel update (lib/install.sh) and by the tests and CI
 # (tests/lib/sandbox-image.sh); `cel sandbox image push --provider daytona`
 # sends this file's text to Daytona to build there, so it copies no file
-# from the host. Each tool is its own layer, the slowest last, so a change
-# to one rebuilds only what follows it.
+# from the host. Each tool is its own layer, the ones whose pins change most
+# often last, so a change to one rebuilds only what follows it.
 FROM node:22-bookworm-slim@sha256:be979e5523c76fa4d5ca4ebd3099078f220aa47ec39c48ad5b5df9314debd6eb AS node
 
 FROM debian:bookworm-slim@sha256:e67eeead736ff7bbe258ef088bff683635c561b1fcfefad0806c1df4ab49ce0e
 
 RUN apt-get update \
  && apt-get install -y --no-install-recommends \
-      bash ca-certificates curl git tmux procps \
-      python3 python3-pip python3-venv build-essential unzip jq openssh-client ncurses-term \
+      bash ca-certificates curl git tmux procps iproute2 \
+      python3 python3-pip python3-venv build-essential unzip jq yq openssh-client ncurses-term \
  && rm -rf /var/lib/apt/lists/* \
  && useradd --create-home --uid 1000 --shell /bin/bash agent \
  && mkdir -p /cel \
@@ -32,6 +33,28 @@ COPY --from=node /usr/local/lib/node_modules/npm /usr/local/lib/node_modules/npm
 RUN ln -s ../lib/node_modules/npm/bin/npm-cli.js /usr/local/bin/npm \
  && ln -s ../lib/node_modules/npm/bin/npx-cli.js /usr/local/bin/npx \
  && node --version && npm --version
+
+# Rust, exactly as rust/rust-toolchain.toml names it - its channel, profile,
+# components and targets (the musl target is the runtime build's) - so a
+# cargo build of Celestial fetches no toolchain; tests/sandbox-image.test.sh
+# holds these lines to that file. rustup-init is checked against its pinned
+# sha256, and rustup checks each component it fetches against the channel's
+# own hashes. Installed for every user, as the official rust image is:
+# cargo's caches under CARGO_HOME are anyone's to write.
+ARG RUSTUP_VERSION=1.29.3
+ARG RUSTUP_SHA256=b1c8cb14e30889e7e2999e6b69e62d9e9b9ffc0f4df8180564d306d9680e6c55
+ARG RUST_VERSION=1.98.1
+ENV RUSTUP_HOME=/usr/local/rustup \
+    CARGO_HOME=/usr/local/cargo
+RUN curl -fsSLo /tmp/rustup-init "https://static.rust-lang.org/rustup/archive/${RUSTUP_VERSION}/x86_64-unknown-linux-gnu/rustup-init" \
+ && echo "${RUSTUP_SHA256}  /tmp/rustup-init" | sha256sum -c - \
+ && chmod 0755 /tmp/rustup-init \
+ && /tmp/rustup-init -y --no-modify-path --default-toolchain "${RUST_VERSION}" \
+      --profile minimal -c clippy -c rustfmt -t x86_64-unknown-linux-musl \
+ && rm -f /tmp/rustup-init \
+ && rm -rf "$RUSTUP_HOME/downloads" "$RUSTUP_HOME/tmp" \
+ && chmod -R a+w "$RUSTUP_HOME" "$CARGO_HOME" \
+ && "$CARGO_HOME/bin/rustc" --version && "$CARGO_HOME/bin/cargo" --version
 
 # The agent CLI of runtime `pi`, pinned as agents.yaml pins it: an exact
 # version, its tarball checked against the integrity the registry published
@@ -64,7 +87,7 @@ RUN cd /tmp \
 # the agent user's home; /home/daytona is the home of Daytona's own user,
 # in case a Daytona sandbox runs its commands as that.
 ENV PIP_BREAK_SYSTEM_PACKAGES=1 \
-    PATH=/home/agent/.local/bin:/home/daytona/.local/bin:/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin
+    PATH=/home/agent/.local/bin:/home/daytona/.local/bin:/usr/local/cargo/bin:/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin
 
 USER agent
 WORKDIR /cel

@@ -94,18 +94,88 @@ test_daytona_image_a_changed_dockerfile_registers_anew() {
   rm -rf "$T"
 }
 
-test_daytona_image_agent_creates_boot_it_and_jobs_do_not() {
+test_daytona_image_agent_and_offload_creates_boot_it_and_jobs_do_not() {
   _di || return 1
-  local name pid out
+  local name pid out p
   _cel sandbox image push --provider daytona >"$T/out" 2>"$T/err" || { echo "push failed: $(cat "$T/err")"; return 1; }
   name="$(jq -r .name "$T/out")"
-  _cel sandbox create --provider daytona --owner alice --purpose agent >"$T/out" 2>"$T/err" || { echo "agent create failed: $(cat "$T/err")"; return 1; }
-  pid="$(jq -r .provider_id "$T/out")"
-  assert_eq "$(jq -r .snapshot "$D/create-$pid.json")" "$name" || { echo "the agent sandbox did not boot the registered snapshot"; return 1; }
+  # An agent, and a repo's `cel box offload` sandbox, boot it.
+  for p in agent offload; do
+    _cel sandbox create --provider daytona --owner alice --purpose "$p" >"$T/out" 2>"$T/err" || { echo "$p create failed: $(cat "$T/err")"; return 1; }
+    pid="$(jq -r .provider_id "$T/out")"
+    assert_eq "$(jq -r .snapshot "$D/create-$pid.json")" "$name" || { echo "the $p sandbox did not boot the registered snapshot"; return 1; }
+  done
   # A job keeps the platform's default snapshot.
   _cel sandbox create --provider daytona --owner alice --purpose job >"$T/out" 2>"$T/err" || { echo "job create failed: $(cat "$T/err")"; return 1; }
   pid="$(jq -r .provider_id "$T/out")"
   assert_eq "$(jq -r 'has("snapshot")' "$D/create-$pid.json")" false || { echo "a job create named a snapshot"; return 1; }
+  rm -rf "$T"
+}
+
+# `cel box offload` on Daytona boots the agent snapshot, so its route line is
+# honest about it: with none pushed and none named, it says here and why, and
+# nothing is made at Daytona; with one named or pushed, the sandbox.
+test_daytona_image_offload_with_no_snapshot_stays_here_and_says_so() {
+  _di || return 1
+  local l rc
+  git init -q -b main "$T/repo" && printf 'one\n' >"$T/repo/README" && git -C "$T/repo" add README \
+    && git -C "$T/repo" -c user.email=t@t -c user.name=t commit -qm one || return 1
+  _offroute() { (cd "$T/repo" && "$CEL_ROOT/bin/cel" box offload --provider daytona --heavy "$@" -- cargo build 2>&1) | grep -m1 '^cel box offload: '; }
+  l="$(_offroute --dry-run)"
+  assert_contains "$l" "here (build slot)" || return 1
+  assert_contains "$l" "no agent snapshot is registered with Daytona" || return 1
+  # A run with none goes here from its first line, and makes nothing there.
+  rc=0; (cd "$T/repo" && "$CEL_ROOT/bin/cel" box offload --provider daytona --heavy --no-slot -- true) >"$T/out" 2>"$T/err" || rc=$?
+  assert_eq "$rc" 0 || { cat "$T/err"; return 1; }
+  assert_contains "$(head -1 "$T/err")" "cel box offload: here (directly)" || { cat "$T/err"; return 1; }
+  assert_eq "$(_calls '.method == "POST" and .path == "/sandbox"')" 0 || { echo "a sandbox was made with no snapshot"; return 1; }
+  # --image names one: the sandbox.
+  l="$(_offroute --dry-run --image my-own)"
+  assert_contains "$l" "sandbox (daytona)" || return 1
+  # A pushed one: the sandbox.
+  _cel sandbox image push --provider daytona >"$T/out" 2>"$T/err" || { echo "push failed: $(cat "$T/err")"; return 1; }
+  l="$(_offroute --dry-run)"
+  assert_contains "$l" "sandbox (daytona)" || return 1
+  rm -rf "$T"
+}
+
+# A candidate (an unmerged Dockerfile, say) is built and named, and boots only
+# where --image names it: the snapshot sandboxes boot by default is untouched
+# until a plain push of that Dockerfile, which finds it built.
+test_daytona_image_a_candidate_push_leaves_the_default_alone() {
+  _di || return 1
+  local before sum2 cand pid
+  _cel sandbox image push --provider daytona >"$T/out" 2>"$T/err" || { echo "push failed: $(cat "$T/err")"; return 1; }
+  assert_eq "$(jq -r .default "$T/out")" true || return 1
+  before="$(sha256sum "$SB/daytona-agent-image.json")"
+  mkdir -p "$T/root/docker/sandbox-base"
+  { cat "$CEL_ROOT/docker/sandbox-base/Dockerfile"; printf 'LABEL candidate=1\n'; } >"$T/root/docker/sandbox-base/Dockerfile"
+  sum2="$(sha256sum "$T/root/docker/sandbox-base/Dockerfile" | cut -d' ' -f1)"
+  CEL_ROOT="$T/root" "$XDG_DATA_HOME/cel/bin/current/cel" sandbox image push --provider daytona --candidate >"$T/out" 2>"$T/err" \
+    || { echo "candidate push failed: $(cat "$T/err")"; return 1; }
+  jq -e --arg n "cel-agent-$sum2" '.name == $n and .status == "active" and .reused == false and .default == false' "$T/out" >/dev/null \
+    || { echo "candidate push printed:"; cat "$T/out"; return 1; }
+  cand="$(jq -r .name "$T/out")"
+  assert_eq "$(sha256sum "$SB/daytona-agent-image.json")" "$before" || { echo "a candidate push changed the default"; return 1; }
+  # Agent creates still boot the default; --image boots the candidate.
+  _cel sandbox create --provider daytona --owner alice --purpose agent >"$T/out" 2>"$T/err" || { echo "agent create failed: $(cat "$T/err")"; return 1; }
+  pid="$(jq -r .provider_id "$T/out")"
+  assert_eq "$(jq -r .snapshot "$D/create-$pid.json")" "cel-agent-$SUM" || return 1
+  _cel sandbox create --provider daytona --owner alice --purpose offload --image "$cand" >"$T/out" 2>"$T/err" || { echo "offload create failed: $(cat "$T/err")"; return 1; }
+  pid="$(jq -r .provider_id "$T/out")"
+  assert_eq "$(jq -r .snapshot "$D/create-$pid.json")" "$cand" || return 1
+  # A plain push of the same Dockerfile promotes it, building nothing.
+  : >"$D/requests.log"
+  CEL_ROOT="$T/root" "$XDG_DATA_HOME/cel/bin/current/cel" sandbox image push --provider daytona >"$T/out" 2>"$T/err" \
+    || { echo "promoting push failed: $(cat "$T/err")"; return 1; }
+  jq -e '.reused == true and .default == true' "$T/out" >/dev/null || { echo "promoting push printed:"; cat "$T/out"; return 1; }
+  assert_eq "$(_builds)" 0 || { echo "promotion built again"; return 1; }
+  assert_eq "$(jq -r .name "$SB/daytona-agent-image.json")" "$cand" || return 1
+  # With nothing promoted, a candidate push writes no default at all.
+  rm -f "$SB/daytona-agent-image.json"
+  CEL_ROOT="$T/root" "$XDG_DATA_HOME/cel/bin/current/cel" sandbox image push --provider daytona --candidate >"$T/out" 2>"$T/err" \
+    || { echo "second candidate push failed: $(cat "$T/err")"; return 1; }
+  [ ! -e "$SB/daytona-agent-image.json" ] || { echo "a candidate push wrote the default file"; return 1; }
   rm -rf "$T"
 }
 
