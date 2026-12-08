@@ -174,6 +174,27 @@ _steward_timer_notice_isolated() { # -> 0 when the inbox a notice goes to is not
   case "$inbox/" in "$real"/*) return 1 ;; esac
 }
 
+# ...and takes it down once a later check finds the condition gone: every open
+# item under the key, then one `cleared:` line (lib/steward.sh _steward_clear,
+# for callers outside the steward). Nothing open, nothing said; the same
+# fence under the suite as the notice.
+_steward_timer_resolve() { # <key> <message>
+  local ws ids id n=0
+  if cel_under_suite && ! _steward_timer_notice_isolated; then return 0; fi
+  # shellcheck source=lib/registry.sh
+  . "${BASH_SOURCE[0]%/*}/registry.sh"
+  ws="$(registry_names 2>/dev/null | head -n1)" || ws=""
+  [ -n "$ws" ] || return 0
+  # shellcheck source=lib/inbox.sh
+  declare -F _inbox_open_fp_ids >/dev/null || . "${BASH_SOURCE[0]%/*}/inbox.sh"
+  ids="$(_inbox_open_fp_ids "$ws" "$1" steward root 2>/dev/null)" || return 0
+  for id in $ids; do
+    if "$CEL_ROOT/bin/cel" inbox resolve "$id" --by steward --workspace "$ws" >/dev/null 2>&1; then n=$((n + 1)); fi
+  done
+  [ "$n" -gt 0 ] || return 0
+  "$CEL_ROOT/bin/cel" inbox send root "cleared: $2" --from steward --workspace "$ws" --kind status >/dev/null 2>&1 || true
+}
+
 # `cel steward failed <counter-file>` (internal, cel-steward-failed.service):
 # one more failed tick; the third in a row files one notice. The count is
 # cleared by the next tick that succeeds (the service's ExecStartPost). Ticks

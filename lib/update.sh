@@ -350,9 +350,35 @@ _update_reapply() {
   done
   # One dashboard for the box; its restart also stops any server a workspace
   # still runs of its own, so the old ports can redirect.
-  "$CEL_ROOT/bin/cel" dash --restart || c_warn "dash did not restart"
+  _update_dash_restart
   "$CEL_ROOT/bin/cel" pages --restart || c_warn "pages did not restart"
   "$CEL_ROOT/bin/cel" pages --public --restart || c_warn "public pages did not restart"
+}
+
+# THE DASHBOARD SERVES WHAT WAS INSTALLED. `cel dash --restart` succeeds only
+# when the restarted server's /api/version names the installed commit
+# (lib/dash.sh); anything else leaves the page and its server apart, and a
+# screen whose feed changed shape shows nothing. A warning here can scroll by
+# unread, so root is told too - once, under one key, while it stays open - and
+# the item is taken down by the next restart (or doctor) that finds the
+# dashboard on the installed commit. Its output is read back from a file, not
+# a command substitution: a server it forks would otherwise hold the read open.
+_update_dash_restart() {
+  local out f rc=0 sha why
+  f="$(mktemp)"
+  "$CEL_ROOT/bin/cel" dash --restart >"$f" 2>&1 || rc=$?
+  out="$(cat "$f")"; rm -f "$f"
+  [ -z "$out" ] || printf '%s\n' "$out"
+  declare -F _steward_timer_resolve >/dev/null || . "${BASH_SOURCE[0]%/*}/steward_timer.sh"
+  sha="$(git -C "$CEL_ROOT" rev-parse --short HEAD 2>/dev/null)"
+  if [ "$rc" -eq 0 ]; then
+    _steward_timer_resolve dash-not-current "the dashboard serves the installed commit $sha"
+    return 0
+  fi
+  why="$(printf '%s\n' "$out" | sed 's/\x1b\[[0-9;]*m//g; s/^ *\(✗\|!\|✓\) //; s/^dash: //' | grep . | tail -n1 || true)"
+  c_warn "the dashboard did not restart onto $sha - root is told"
+  _steward_timer_notice dash-not-current \
+    "cel update installed $sha, but the dashboard did not restart onto it (${why:-cel dash --restart failed}), so its pages can show old or broken screens. Restart it with: cel dash --restart - cel doctor names the commit it serves. The update's full output: $(_update_dir)/last.log"
 }
 
 # --- agents and gateway ------------------------------------------------------
@@ -924,7 +950,75 @@ _update_components_fresh() { # [--skip-agents]
   fi
 }
 
-cmd_update() { # [--check [--agents] | --rollback | --components | --channel main|release] [--skip-agents] [--restart-orchestrators]
+# AN UPDATE OUTLIVES WHATEVER READS ITS OUTPUT. It moves the plane first and
+# then re-links, restarts the box's services and runs doctor; a caller that
+# stops reading half-way (`cel update | grep ... | head -2`) used to end it
+# there - SIGPIPE, or EPIPE and set -e where SIGPIPE is ignored, as in an
+# agent's shell - with the checkout moved and nothing after it done, so the
+# dashboard and pages kept serving the old code through every install. Each
+# stream goes through `tee -p`, which keeps copying into
+# $(_update_dir)/last.log when its reader is gone, so the update itself never
+# writes into a closed pipe; a `cat` after each tee takes up to a pipe buffer
+# that a slow reader has not read yet. Only a CLOSED reader is handled: one
+# that stays open and stops reading still blocks the update once that buffer
+# fills, as it always has. Only the outermost run copies: the children it
+# starts (--reconcile, --components) carry CEL_UPDATE_LOG and write into the
+# same streams. Reads (--check) and --channel are left as they are.
+# A CHILD LEFT RUNNING DOES NOT HOLD THE UPDATE OPEN. Every background child
+# the plane starts sends its output elsewhere (the dash and pages forks to
+# their logs, fleet's refill and mode's launch to /dev/null), but an installer's
+# daemon may keep the stdout it inherited: then the tee never sees the end of
+# its input. Once the update itself has finished, both tees share one
+# CEL_UPDATE_DRAIN_S (default 5 s) to empty their pipes, and any still
+# running then is stopped - whatever the update wrote is in the log by then.
+cmd_update() {
+  local a log
+  for a in "$@"; do
+    case "$a" in --check|--channel|--reconcile) _cmd_update "$@"; return ;; esac
+  done
+  [ -z "${CEL_UPDATE_LOG:-}" ] || { _cmd_update "$@"; return; }
+  log="$(_update_log_open)"
+  (
+    # Under these tees stdout and stderr are pipes, even in a terminal: nothing
+    # inside cel update may decide anything by [ -t 1 ] or [ -t 2 ].
+    exec > >(exec tee -p -a "$log" > >(exec cat))
+    _UPDATE_TEES="$!"
+    exec 2> >(exec tee -p -a "$log" > >(exec cat >&2))
+    _UPDATE_TEES+=" $!"
+    trap _update_log_close EXIT
+    CEL_UPDATE_LOG="$log" _cmd_update "$@"
+  )
+}
+
+# This run's log, created 0600 (it holds the whole update's output); the run
+# before it is kept as last.log.1, so a --rollback after a bad update does not
+# write over the log that says what went wrong.
+_update_log_open() {
+  local d log
+  d="$(_update_dir)"; log="$d/last.log"
+  ( umask 077; mkdir -p "$d" && { [ ! -e "$log" ] || mv -f "$log" "$log.1"; } && : >"$log" ) || true
+  printf '%s' "$log"
+}
+
+# `builtin kill`: these signals are the update's own tees, never a session -
+# a test that stubs `kill` to prove the update signals no live session must
+# not see them.
+_update_log_close() { # EXIT trap of cmd_update's subshell
+  local pid left t0=$SECONDS
+  exec 1>&- 2>&-
+  while :; do
+    left=""
+    for pid in $_UPDATE_TEES; do
+      builtin kill -0 "$pid" 2>/dev/null && left+=" $pid"
+    done
+    [ -n "$left" ] || return 0
+    [ $((SECONDS - t0)) -lt "${CEL_UPDATE_DRAIN_S:-5}" ] || break
+    sleep 0.05
+  done
+  for pid in $left; do builtin kill "$pid" 2>/dev/null || true; done
+}
+
+_cmd_update() { # [--check [--agents] | --rollback | --components | --channel main|release] [--skip-agents] [--restart-orchestrators]
   local mode=update chan="" restart_orch=0 check_agents=0 crc=0
   local -a agents=()
   while [ $# -gt 0 ]; do

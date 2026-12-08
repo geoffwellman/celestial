@@ -819,6 +819,13 @@ const server = createServer(async (req, res) => {
       security.session(req, res);
       return;
     }
+    // WHICH CODE THIS SERVER RUNS: the commit it was started from. cel update
+    // and cel doctor compare it with the installed plane (lib/dash.sh).
+    if (req.method === 'GET' && req.url === '/api/version') {
+      res.writeHead(200, { 'content-type': 'application/json', 'cache-control': 'no-store' })
+        .end(JSON.stringify({ build: cfg.build || null, commit: cfg.commit || null }));
+      return;
+    }
     if ((req.method === 'GET' || req.method === 'HEAD') && STATIC_FILES.has(req.url)) {
       const body = readFileSync(new URL('.' + req.url, import.meta.url));
       const type = req.url.endsWith('.js') ? 'text/javascript' : 'text/css';

@@ -62,17 +62,18 @@ _dash_ws_config() { # <wsdir> -> one workspace's JSON
 }
 
 _dash_config() { # <port> <host> -> JSON on stdout
-  local port="$1" host="$2" ws d build list=""
+  local port="$1" host="$2" ws d build commit list=""
   build="v$(tr -d '[:space:]' < "$CEL_ROOT/VERSION" 2>/dev/null || printf '?') $(git -C "$CEL_ROOT" rev-parse --short HEAD 2>/dev/null || printf 'nogit')"
+  commit="$(git -C "$CEL_ROOT" rev-parse HEAD 2>/dev/null || true)"
   for ws in $(registry_names); do
     d="$(registry_path "$ws")" || continue
     [ -n "$d" ] && [ -f "$d/workspace.yaml" ] || continue
     list+="$(_dash_ws_config "$d")"$'\n'
   done
-  printf '%s' "$list" | jq -sc --argjson port "$port" --arg host "$host" --arg build "$build" '{
+  printf '%s' "$list" | jq -sc --argjson port "$port" --arg host "$host" --arg build "$build" --arg commit "$commit" '{
       # the first workspace is the default wherever a page shows one
       name: (.[0].name // ""), wsdir: (.[0].wsdir // ""), repos: (.[0].repos // []),
-      port: $port, host: $host, build: $build,
+      port: $port, host: $host, build: $build, commit: $commit,
       workspaces: .
     }'
 }
@@ -97,6 +98,32 @@ _dash_port_free() { # <host> <port> -> 0 when nothing accepts a connection
 # under load reports a running dashboard DOWN and --ensure starts a second one.
 _dash_answers() { # <host> <port>
   curl -sf -m "${CEL_DASH_PROBE_S:-10}" -o /dev/null "http://$1:$2/api/session"
+}
+
+# WHICH COMMIT A DASHBOARD SERVES: its /api/version, or - from a server older
+# than that endpoint - the build line its page carries (<meta name="cel-build">,
+# whose last word is a short sha). Empty when it says neither.
+dash_served_commit() { # <host> <port>
+  local v=""
+  v="$(curl -sf -m "${CEL_DASH_PROBE_S:-10}" "http://$1:$2/api/version" 2>/dev/null | jq -r '.commit // empty' 2>/dev/null)" || v=""
+  if [ -z "$v" ]; then
+    v="$(curl -sf -m "${CEL_DASH_PROBE_S:-10}" "http://$1:$2/" 2>/dev/null \
+      | sed -n 's/.*<meta name="cel-build" content="[^"]* \([0-9a-f]\{7,40\}\)".*/\1/p' | head -n1)" || v=""
+  fi
+  printf '%s' "$v"
+}
+
+# The commit the box's dashboard must serve: the installed plane's. The unit
+# runs the installed cel (lib/common.sh), whichever checkout restarted it.
+# Empty when the installed plane cannot be told.
+_dash_want_commit() {
+  local r
+  r="$(cel_installed_root 2>/dev/null)" || return 0
+  git -C "$r" rev-parse HEAD 2>/dev/null || true
+}
+
+_dash_same_commit() { # <served: full or short sha> <want: full sha>
+  [ "${#1}" -ge 7 ] && [ "${2#"$1"}" != "$2" ]
 }
 
 # Wait (bounded, CEL_DASH_PORT_WAIT_S, default 15 s) for the port to come
@@ -269,6 +296,9 @@ _dash_stop() { # <port>...
   return "$left"
 }
 
+# A restart is done when the dashboard serves the installed commit, not when
+# its port answers: a server that answers on the old code is the failure
+# this exists to catch (an update left it on 685e4ed for a day).
 _dash_restart() { # <port> <host>
   # The unit first (a stop is the switch from a transient or forked server to
   # the installed one), then anything forked outside it; the port-free wait
@@ -277,7 +307,18 @@ _dash_restart() { # <port> <host>
     systemctl --user stop "$DASH_UNIT.service" >/dev/null 2>&1 || true
   fi
   _dash_stop "$1" || { c_err "dash: the old server would not stop - not restarting"; return 1; }
-  _dash_ensure "$1" "$2"
+  _dash_ensure "$1" "$2" || return 1
+  local want served
+  want="$(_dash_want_commit)"
+  [ -n "$want" ] || return 0
+  served="$(dash_served_commit "$2" "$1")"
+  if _dash_same_commit "$served" "$want"; then
+    c_ok "dash serves the installed commit ${want:0:12}"
+    return 0
+  fi
+  served="${served:0:12}"
+  c_err "dash: restarted, but it serves ${served:-a build that does not name its commit} - the installed plane is ${want:0:12}"
+  return 1
 }
 
 cmd_dash() { # [--port n] [--host h] [--ensure] [--restart]
@@ -324,10 +365,25 @@ cmd_dash() { # [--port n] [--host h] [--ensure] [--restart]
 # THE DOCTOR'S LINE: one dashboard, where it is, and whether it answers. More
 # than one dash server running is named too - the extras are leftovers.
 dash_doctor_line() {
-  local port host n
+  local port host n want served
   port="$(dash_port)"; host="$(dash_host)"
   if _dash_answers "$host" "$port"; then
     printf '  dashboard: one for the box, http://%s:%s - up\n' "$host" "$port"
+    # Up on the code the box no longer has: the page and its server drift
+    # apart, and a screen whose feed changed shape shows nothing. Found on
+    # the installed commit, the notice an update left root about it
+    # (lib/update.sh _update_dash_restart) is taken down.
+    want="$(_dash_want_commit)"
+    if [ -n "$want" ]; then
+      served="$(dash_served_commit "$host" "$port")"
+      if _dash_same_commit "$served" "$want"; then
+        declare -F _steward_timer_resolve >/dev/null || . "${BASH_SOURCE[0]%/*}/steward_timer.sh"
+        _steward_timer_resolve dash-not-current "the dashboard serves the installed commit ${want:0:12}"
+      else
+        served="${served:0:12}"
+        c_warn "dashboard: serving ${served:-a build that does not name its commit}, the installed plane is ${want:0:12} - restart it: cel dash --restart"
+      fi
+    fi
   else
     printf '  dashboard: one for the box, http://%s:%s - DOWN (cel dash --ensure)\n' "$host" "$port"
   fi
