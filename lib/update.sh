@@ -958,18 +958,19 @@ _update_components_fresh() { # [--skip-agents]
 # dashboard and pages kept serving the old code through every install. Each
 # stream goes through `tee -p`, which keeps copying into
 # $(_update_dir)/last.log when its reader is gone, so the update itself never
-# writes into a closed pipe; a `cat` after each tee holds what a slow reader
-# has not taken yet, so the log never waits for the reader. Only the outermost
-# run copies: the children it starts (--reconcile, --components) carry
-# CEL_UPDATE_LOG and write into the same streams. Reads (--check) and
-# --channel are left as they are.
+# writes into a closed pipe; a `cat` after each tee takes up to a pipe buffer
+# that a slow reader has not read yet. Only a CLOSED reader is handled: one
+# that stays open and stops reading still blocks the update once that buffer
+# fills, as it always has. Only the outermost run copies: the children it
+# starts (--reconcile, --components) carry CEL_UPDATE_LOG and write into the
+# same streams. Reads (--check) and --channel are left as they are.
 # A CHILD LEFT RUNNING DOES NOT HOLD THE UPDATE OPEN. Every background child
 # the plane starts sends its output elsewhere (the dash and pages forks to
 # their logs, fleet's refill and mode's launch to /dev/null), but an installer's
 # daemon may keep the stdout it inherited: then the tee never sees the end of
-# its input. Once the update itself has finished, each tee gets
-# CEL_UPDATE_DRAIN_S (default 5 s) to empty its pipe and is then stopped -
-# whatever the update wrote is in the log by then.
+# its input. Once the update itself has finished, both tees share one
+# CEL_UPDATE_DRAIN_S (default 5 s) to empty their pipes, and any still
+# running then is stopped - whatever the update wrote is in the log by then.
 cmd_update() {
   local a log
   for a in "$@"; do
@@ -999,15 +1000,22 @@ _update_log_open() {
   printf '%s' "$log"
 }
 
+# `builtin kill`: these signals are the update's own tees, never a session -
+# a test that stubs `kill` to prove the update signals no live session must
+# not see them.
 _update_log_close() { # EXIT trap of cmd_update's subshell
-  local pid t0=$SECONDS
+  local pid left t0=$SECONDS
   exec 1>&- 2>&-
-  for pid in $_UPDATE_TEES; do
-    while kill -0 "$pid" 2>/dev/null; do
-      [ $((SECONDS - t0)) -lt "${CEL_UPDATE_DRAIN_S:-5}" ] || { kill "$pid" 2>/dev/null; break; }
-      sleep 0.05
+  while :; do
+    left=""
+    for pid in $_UPDATE_TEES; do
+      builtin kill -0 "$pid" 2>/dev/null && left+=" $pid"
     done
+    [ -n "$left" ] || return 0
+    [ $((SECONDS - t0)) -lt "${CEL_UPDATE_DRAIN_S:-5}" ] || break
+    sleep 0.05
   done
+  for pid in $left; do builtin kill "$pid" 2>/dev/null || true; done
 }
 
 _cmd_update() { # [--check [--agents] | --rollback | --components | --channel main|release] [--skip-agents] [--restart-orchestrators]
