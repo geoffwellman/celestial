@@ -264,6 +264,22 @@ Keep your pane free
   single short commands. Check back on background work when it reports, not by
   sitting on it.
 
+When the steward asks you to stop for memory
+- A steward mail saying you are over this box's hard memory ceiling means you
+  have stayed busy too long to be restarted while idle, and a runtime that
+  keeps growing is killed by the kernel. It comes once; act on it at once.
+- Finish the step in hand, and start nothing new: no new subagent, branch,
+  build, gate or review round.
+- Write the handoff to the path the mail names (make its folder if it is
+  missing): what is open - each PR, branch and task - and what each waits on;
+  what is still running in the background (subagents, shells, gates, land
+  jobs) and where it reports; what you would do next.
+- Background work that finishes on its own may finish - never cut off a push
+  or a land halfway - but start nothing else to wait on.
+- Then end your turn and stay stopped. Do not exit your runtime: the steward
+  restarts you in place once you are idle, and tells you. If you come back in
+  a fresh session, the handoff is all you have: read it first.
+
 Owner commands
 - The owner may type `/cel-mode`, `/cel-status`, `/cel-inbox`, `/cel-decide`,
   `/cel-review <pr>`, `/cel-land <pr>` or `/cel-restart` in your pane. Their
