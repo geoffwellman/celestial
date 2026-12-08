@@ -52,13 +52,14 @@ a token mint both succeed on a key whose credit is used up.
 
 These are the tools of a talk with a lead; a talk with core has its own
 ([Talk to](#talk-to)). Every tool call is answered by the dashboard server,
-for the product the talk was started for. The browser holds the voice session, so it passes each call
-to `POST /api/talk/tool`, with the end of what it has heard: its last eight
-lines, each cut to its last 1,500 characters, and how many lines it has
-heard in all. A long talk is never sent whole with a call (the whole
-transcript goes with the page's alive beat and with End). The server never
-takes the product from the call: a call that names another product, an item
-id that is not `b<n>`, or a page the product does not have is refused.
+for the product the talk was started for. The browser holds the voice
+session, so it passes each call to `POST /api/talk/tool`, with the end of
+what it has heard: its last eight lines, each cut to its last 1,500
+characters, and how many lines it has heard in all. A long talk is never
+sent whole with a call (the whole transcript goes with the page's alive beat
+and with End). For a talk with a lead, the server never takes the product
+from the call: a call that names another product or workspace, an item id
+that is not `b<n>`, or a page the product does not have is refused.
 
 A product's plan and spec pages are the `.md`, `.html` and `.txt` files in
 `<ws>/.cel/products/<p>/pages/`. In a workspace that builds only this

@@ -120,13 +120,13 @@ would know it is done) and the transcript, which is also kept in
   ask` card, and your answer says so.
 - **Answer him in plain English** with `cel talk reply <id> --workspace <w>
   --product <p> --file answer.md` (the `TALK` message gives the line; write
-  the file in your own directory, or use `--text "..."` for a short one). Say what you
-  did, what you passed on and to whom, and anything you left and why: "Asked
-  gadget-lead to rank the launch first; restarted kiosk-orch, it is working
-  again; left the pricing question - it is on a decision card for you." The
-  answer shows on his Talk screen beside that talk, and he gets one routine
-  notice; not `cel inbox send`, which he does not read there. A second reply
-  replaces the first.
+  the file in your own directory, or use `--text "..."` for a short one).
+  Say what you did, what you passed on and to whom, and anything you left
+  and why: "Asked gadget-lead to rank the launch first; restarted
+  kiosk-orch, it is working again; left the pricing question - it is on a
+  decision card for you." The answer shows on his Talk screen beside that
+  talk, and he gets one routine notice; not `cel inbox send`, which he does
+  not read there. A second reply replaces the first.
 - **Only you answer a talk that was with you,** and you answer no talk that
   was with a product's lead: `cel talk reply` refuses both.
 
