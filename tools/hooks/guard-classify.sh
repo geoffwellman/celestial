@@ -1,7 +1,9 @@
 #!/usr/bin/env bash
 # The classifier as a command, so every runtime adapter asks the SAME rules:
 #   guard-classify.sh command <cwd> <shell command>   -> allow | deny <reason>
-#                     (a human's CEL_GUARD_ALLOW_ONCE=1 one-off is decided here too)
+#                     (a human's CEL_GUARD_ALLOW_ONCE=1 one-off is decided here too;
+#                     asked by omp itself, a bare timeout, time, bash or sh is
+#                     refused first, whatever the role - guard_omp_own_process)
 #   guard-classify.sh path    <cwd> <file path>       -> allow | deny <reason>  (a write)
 #   guard-classify.sh read    <cwd> <file path>       -> allow | deny <reason>
 #   guard-classify.sh mcp     <cwd> <tool name> <arguments JSON> -> allow | deny <reason>
@@ -29,7 +31,12 @@ role="$(guard_role_of "$cwd")"
 # are resolved against it (lib/guard.sh).
 _GUARD_CWD="$cwd"
 case "$mode" in
-  command) if guard_override_honoured "$role" "$arg"; then printf allow; else guard_classify "$role" "$arg"; fi ;;
+  command)
+    own=""
+    ! _guard_caller_is_omp || own="$(guard_omp_own_process "$arg")"
+    if [ -n "$own" ]; then printf '%s' "$own"
+    elif guard_override_honoured "$role" "$arg"; then printf allow
+    else guard_classify "$role" "$arg"; fi ;;
   path)    guard_classify_path "$role" "$arg" ;;
   read)    guard_classify_read "$role" "$arg" ;;
   mcp)     guard_classify_mcp "$role" "$arg" "${4:-}" ;;

@@ -155,6 +155,41 @@ _run_retry_overlay_args() { # <runtime> <role>
   AGENT_ARGS=("--config=$CEL_ROOT/core/omp-orchestrator.yml" "${AGENT_ARGS[@]}")
 }
 
+# AN OMP AGENT'S SHELL IS INSIDE ITS OWN PROCESS, and a bare `bash` or `sh`
+# runs there too: the script's memory is the agent's and never given back
+# (0.6 to 3.3 GiB in two minutes on 2026-12-08; three agents killed). No omp
+# setting moves the built-in shell out, so every role an omp runtime is
+# handed - core, a product's agent, a lane, a lead, a reviewer, a team member -
+# ends with the rule: this text is appended where the role is written
+# (_run_agent_args), on omp only. The launch switches omp's built-in `timeout`
+# off (_run_launch_env) and the guard refuses the bare words
+# (lib/guard.sh guard_omp_own_process).
+_run_omp_shell_brief() {
+  cat <<'EOF'
+## Your shell on omp: a heavy command runs as its own process
+
+Your bash tool is a shell built into your own omp process. It runs a bare
+`bash` or `sh` itself - first on a line, under `time`, `timeout`, `command`
+or `env`, in `( )`, `$( )`, a pipe, or with `&`: no child process starts, the
+memory the script uses is charged to you and never given back, and omp agents
+have been killed for it. A program named by its path always starts a real
+process. So:
+
+- Type `/bin/bash script.sh` and `/bin/bash -c '...'` (`/bin/sh` likewise),
+  never a bare `bash` or `sh`.
+- Type `/usr/bin/timeout N <command>` and `/usr/bin/time <command>`, never a
+  bare `timeout` or `time`.
+- A gate, a doc or a role that says `bash tests/run.sh` or `timeout 60 x`
+  means that command: you type it with the path (`/bin/bash tests/run.sh`).
+- Send long output to a file (`> out.txt 2>&1`) and read the part you need.
+
+The guard refuses a bare `timeout`, `time`, `bash` or `sh` at the start of a
+command and names the path to type; the same words inside quoted text (a
+message, a commit subject) are never read as a command. `source` and `eval`
+still run in your process: keep them for small things.
+EOF
+}
+
 # Fills the global AGENT_ARGS array per the runtime's role_injection strategy
 # in agents.yaml. File writes are real side effects, so they are skipped on a dry
 # run - only the herdr command line is ever a preview.
@@ -163,6 +198,7 @@ _run_retry_overlay_args() { # <runtime> <role>
 # launch environment below carries it, and `cel gc` proves ownership with it.
 _run_agent_args() { # <runtime> <tag> <body> <dry-run 0|1> <wsdir> [rolefile] [agent-name]
   local rt="$1" tag="$2" body="$3" dry="$4" wsdir="$5" rolefile="${6:-}" agent="${7:-}" strategy
+  [ "$rt" != omp ] || body="$body"$'\n\n'"$(_run_omp_shell_brief)"
   AGENT_ROLE_FILE=""
   strategy="$(agent_injection "$rt" strategy)"
   case "$strategy" in
@@ -371,7 +407,12 @@ _run_launch_env() { # <role> <wsdir> [rolefile] [inbox-me] [runtime] -> `env K=V
   local omp_unset=""
   case "$runtime" in
     pi)  printf -v out '%s PI_CODING_AGENT_DIR=%q' "$out" "$(gateway_pi_dir)" ;;
-    omp) if [ "$(gateway_omp_dir)" = "$HOME/.omp/agent" ]; then omp_unset=" env -u PI_CODING_AGENT_DIR"
+    # ITS BUILT-IN `timeout` IS OFF: omp reads PI_DISABLE_TIMEOUT_BUILTIN once,
+    # from the environment it starts with (no config key sets it), and with
+    # it `timeout N bash x` starts the real timeout and a real bash instead of
+    # running the script inside the agent (_run_omp_shell_brief).
+    omp) printf -v out '%s PI_DISABLE_TIMEOUT_BUILTIN=1' "$out"
+         if [ "$(gateway_omp_dir)" = "$HOME/.omp/agent" ]; then omp_unset=" env -u PI_CODING_AGENT_DIR"
          else printf -v out '%s PI_CODING_AGENT_DIR=%q' "$out" "$(gateway_omp_dir)"; fi ;;
   esac
   # Gateway credentials and the per-agent session key (_run_profile_gateway_setup
@@ -1828,6 +1869,8 @@ _run_sandbox_up() ( # provider name ws inbox-me cwd runtime env-role models toke
       printf 'export CEL_ROLE=%q CEL_AGENT_NAME=%q\n' "$env_role" "$name"
       printf 'if [ -d "$CEL_ROOT/state/terminfo" ]; then export TERMINFO="$CEL_ROOT/state/terminfo"; fi\n'
       [ "$rt" != pi ] || printf 'export PI_CODING_AGENT_DIR="$CEL_ROOT/state/pi"\n'
+      # omp's built-in `timeout` off, as on the host (_run_launch_env)
+      [ "$rt" != omp ] || printf 'export PI_DISABLE_TIMEOUT_BUILTIN=1\n'
       printf 'export CEL_IN_SANDBOX=1\n'
       # The runtime's pid, for its hooks: this script becomes it (exec).
       printf 'export CEL_AGENT_PID=$$\n'

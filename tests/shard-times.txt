@@ -79,6 +79,7 @@
 15	node-globals.test.sh
 5	npm-tools.test.sh
 4	offload.test.sh
+10	omp-own-process.test.sh
 51	opencode-launch.test.sh
 15	opencode.test.sh
 8	orphans.test.sh

@@ -128,6 +128,8 @@ test_sandbox_run_carries_in_the_files_and_folders_a_host_launch_uses() {
   cmp -s "$root/state/args/4-mcp.json" "$RT/mcp.json" || { _srun_down; return 1; }
   assert_contains "$(cat "$root/state/launch.sh")" '--add-dir "$CEL_ROOT"/state/args/3-skills' || { _srun_down; return 1; }
   assert_contains "$(cat "$root/state/launch.sh")" '--settings="$CEL_ROOT"/state/args/4-mcp.json' || { cat "$root/state/launch.sh"; _srun_down; return 1; }
+  # an omp runtime starts with its built-in `timeout` off, as on the host
+  grep -qx 'export PI_DISABLE_TIMEOUT_BUILTIN=1' "$root/state/launch.sh" || { cat "$root/state/launch.sh"; _srun_down; return 1; }
   assert_contains "$(cat "$RT/err")" "copied $RT/ws/.cel/skills into sandbox $id" || { _srun_down; return 1; }
   assert_eq "$(grep -c '^  cel agent start --sandbox: copied ' "$RT/err")" 3 || { cat "$RT/err"; _srun_down; return 1; }
   _srun_down
