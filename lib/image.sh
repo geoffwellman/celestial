@@ -25,7 +25,7 @@
 # swaps the two. Both are listed in this producer's file of the Docker
 # retention contract (_image_keep_write, docs/docker-retention.md), so the
 # steward's sweep never removes them; an image being built and tested is
-# listed too while it is.
+# listed too while its own build runs, however many builds run at once.
 #
 # NO KEY, LOGIN OR AGY IN ANY IMAGE (owner rules): a recipe that asks for an
 # environment, build arguments, secrets, a login, a key file or agy is
@@ -240,7 +240,21 @@ _image_dirty() { # <docker> <tag>
     [ -n "$e" ] || continue
     why="$(_offload_secret "$e")" && printf 'its environment holds %s (%s)\n' "$why" "${e%%=*}"
   done <<<"$envs"
-  "$d" run --rm --network none --user 0 --entrypoint /bin/sh "$tag" -c "$_IMAGE_PROBE"
+  _image_run_bounded "$d" --network none --user 0 --entrypoint /bin/sh "$tag" -c "$_IMAGE_PROBE"
+}
+
+# A docker run of an image for a check, bounded: a run still going after
+# IMG_CHECK_SECS (CEL_IMAGE_SMOKE_TIMEOUT) is ended, its container, named for
+# this, removed so nothing of it stays running, and it returns 124. A
+# container's own exit 124 is returned as 1, so 124 always means it timed out.
+_image_run_bounded() { # <docker> <docker run args...>
+  local d="$1" name="cel-image-check-$$-$RANDOM$RANDOM" t0=$SECONDS rc=0
+  shift
+  /usr/bin/timeout -k 10 "$IMG_CHECK_SECS" "$d" run --rm --name "$name" "$@" || rc=$?
+  [ "$rc" -eq 124 ] || return "$rc"
+  [ $((SECONDS - t0)) -ge "$IMG_CHECK_SECS" ] || return 1
+  "$d" rm -f "$name" >/dev/null 2>&1 || true
+  return 124
 }
 
 # The dependencies layer's Dockerfile, from IMG_*. Its own text is part of
@@ -285,8 +299,14 @@ _image_docker_build() { # <docker> <tag> <log> <docker build args...>
 
 # A built image with a key, login or agy in it is removed, never kept.
 _image_check_built() { # <docker> <tag>
-  local dirty
-  dirty="$(_image_dirty "$1" "$2")" || { c_err "cannot inspect $2 - removing it" >&2; "$1" rmi -f "$2" >/dev/null 2>&1; return 1; }
+  local dirty rc=0
+  dirty="$(_image_dirty "$1" "$2")" || rc=$?
+  if [ "$rc" -ne 0 ]; then
+    if [ "$rc" -eq 124 ]; then c_err "inspecting $2 timed out after ${IMG_CHECK_SECS}s - removing it" >&2
+    else c_err "cannot inspect $2 - removing it" >&2; fi
+    "$1" rmi -f "$2" >/dev/null 2>&1
+    return 1
+  fi
   [ -z "$dirty" ] && return 0
   c_err "$2 is refused and removed - no key, login or agy goes in an image:" >&2
   sed 's/^/      /' <<<"$dirty" >&2
@@ -308,8 +328,10 @@ _image_human_size() { numfmt --to=iec --suffix=B "${1:-0}" 2>/dev/null || printf
 #              scripts every image is built with), built_at, promoted_at and
 #              smoke (each check, in order)
 #   previous   the current before it, the same fields, or null
-#   candidate  an image being built and smoke-tested now (tag, tools,
-#              since), kept from the sweep while it is, or null
+#   candidates every image being built and smoke-tested now, one entry per
+#              build (id, tag, tools, since), each kept from the sweep until
+#              its own build ends, or [] - a record from before the list,
+#              with one `candidate`, is read as a list of that one
 # Read and written only under the Docker image lock (_image_locked), whole,
 # renamed into place: a crash leaves the old record or the new one, so there
 # is never no current once there was one.
@@ -331,22 +353,27 @@ _image_locked() { # <fn> [args...]
 _image_record_read() { # <product> <variant> -> its JSON (an empty record when there is none); fails on one it cannot read
   local f; f="$(_image_record "$1" "$2")"
   if [ ! -e "$f" ]; then
-    jq -nc --arg p "$1" --arg v "$2" '{product: $p, variant: $v, current: null, previous: null, candidate: null}'
+    jq -nc --arg p "$1" --arg v "$2" '{product: $p, variant: $v, current: null, previous: null, candidates: []}'
     return 0
   fi
   jq -ce --arg p "$1" --arg v "$2" 'select(type == "object" and .product == $p and .variant == $v
-    and all(.current, .previous; . == null or (type == "object" and all(.tag, .kept, .digest; type == "string"))))' "$f" 2>/dev/null \
+    and all(.current, .previous; . == null or (type == "object" and all(.tag, .kept, .digest; type == "string")))
+    and (.candidates // [] | type == "array") and (.candidate == null or (.candidate | type == "object")))
+    | .candidates = (.candidates // []) + (if .candidate == null then [] else [.candidate] end) | del(.candidate)' "$f" 2>/dev/null \
     || { printf 'cel image: the image record %s cannot be read - nothing changed\n' "$f" >&2; return 1; }
 }
 
 # The record written whole and renamed into place, then the keep file from
 # every record: the new set is kept before anything the old one kept is
-# let go, so a crash between the two keeps more, never less.
+# let go, so a crash between the two keeps more, never less. Once the
+# rename is done the change stands: a keep file that cannot be rewritten is
+# said as a warning of its own, never as the change failing.
 _image_record_put() { # <product> <variant> <json>
   local f tmp; f="$(_image_record "$1" "$2")"
   mkdir -p -- "${f%/*}" && tmp="$(mktemp "${f%/*}/.record.XXXXXX")" || return 1
   if ! jq . <<<"$3" >"$tmp" || ! mv -fT -- "$tmp" "$f"; then rm -f -- "$tmp"; return 1; fi
-  _image_keep_write
+  _image_keep_write \
+    || printf 'cel image: the record changed, but the sweep'"'"'s protection may be stale until the next record write (%s)\n' "$f" >&2
 }
 
 # THIS PRODUCER'S FILE OF THE DOCKER RETENTION CONTRACT,
@@ -354,15 +381,19 @@ _image_record_put() { # <product> <variant> <json>
 # lock: each current and previous image (by its kept tag) and the tools
 # layer it was built on, and each candidate (by its dependencies tag) with
 # its tools layer. Everything else of cel/ is the steward's sweep's to remove.
+# Every line is a plain tag of the record's own product and variant (or of
+# its variant's tools layer), never a pattern; one bad record and the old
+# keep file stays, naming it. A candidate older than the bound is let go.
 _image_keep_write() {
-  local dir f tmp list
+  local dir f tmp list="" rows p v
   dir="$(_box_docker_keep_dir)"
-  list="$(set -o pipefail
-    for f in "${XDG_DATA_HOME:-$HOME/.local/share}"/cel/images/*/*.json; do
-      [ -e "$f" ] || continue
-      jq -r '(.current, .previous | select(. != null) | .kept, .tools), (.candidate | select(. != null) | .tag, .tools)
-        | select(type == "string" and . != "")' "$f" || exit 1
-    done | LC_ALL=C sort -u)" || { printf 'cel image: an image record cannot be read - the keep file was not rewritten\n' >&2; return 1; }
+  for f in "${XDG_DATA_HOME:-$HOME/.local/share}"/cel/images/*/*.json; do
+    [ -e "$f" ] || continue
+    p="${f%/*}" v="${f##*/}"
+    rows="$(_image_keep_lines "$f" "${p##*/}" "${v%.json}")" || return 1
+    list+="$rows"$'\n'
+  done
+  list="$(grep -v '^$' <<<"$list" | LC_ALL=C sort -u)"
   mkdir -p -- "$dir" && tmp="$(mktemp "$dir/.cel-images.XXXXXX")" || return 1
   if ! { printf '# cel image (docs/agent-images.md): every product'"'"'s current and previous image, and any being built\n'
          [ -z "$list" ] || printf '%s\n' "$list"; } >"$tmp" \
@@ -371,28 +402,82 @@ _image_keep_write() {
   fi
 }
 
-# An image about to be built and tested is kept from the sweep (its tags are
-# known before it exists); it is let go when it fails, or becomes current.
-_image_admit() { # <product> <variant> <tag> <tools>   (under the lock)
-  local j
-  j="$(_image_record_read "$1" "$2")" || return 1
-  _image_record_put "$1" "$2" "$(jq -c --arg t "$3" --arg tools "$4" --arg now "$(_image_now)" \
-    '.candidate = {tag: $t, tools: $tools, since: $now}' <<<"$j")"
+# A candidate whose build began longer ago than IMG_CANDIDATE_SECS
+# (CEL_IMAGE_CANDIDATE_MAX_SECS), or at no time its record says, is taken to
+# have died: a killed build never lets go of its own.
+_IMAGE_JQ_STALE='def stale($max): ((.since | strings | fromdateiso8601?) // 0) as $s | now - $s > $max;'
+_image_say_stale() { # <record file> <tag> <since>
+  printf 'cel image: %s: %s began building at %s, over %ss ago - its build is taken to have died, and it is no longer kept\n' \
+    "$1" "$2" "$3" "$IMG_CANDIDATE_SECS" >&2
 }
-_image_unadmit() { # <product> <variant>   (under the lock)
+
+# The tags record <file> keeps, one per line, checked; fails naming the
+# record and what is wrong with it.
+_image_keep_lines() { # <record file> <product from its path> <variant from its path>
+  local f="$1" p="$2" v="$3" rows="" why="" kind val since re='^cel/[a-z0-9._-]+:[A-Za-z0-9._-]+$'
+  if [[ ! "$p" =~ ^[a-z0-9][a-z0-9._-]*$ ]] || [ "$p" = tools ]; then
+    why="is under $p, which names no product's images"
+  elif [[ " $IMAGE_VARIANTS " != *" $v "* ]]; then
+    why="is for $v, which is not a variant (code, platform)"
+  elif ! rows="$(jq -r --arg p "$p" --arg v "$v" --argjson max "$IMG_CANDIDATE_SECS" "$_IMAGE_JQ_STALE"'
+      def s: if type == "string" then . else tojson end;
+      def kept: "image\t\(.kept | s)", (.tools | select(. != null and . != "") | "tools\t\(s)");
+      if type != "object" then "bad\tis not an image record"
+      elif .product != $p or .variant != $v then "bad\tis for \(.product | s) \(.variant | s), not \($p) \($v) as its file name says"
+      else (.current, .previous | select(. != null) | kept),
+        ((.candidates // []) + (if .candidate == null then [] else [.candidate] end) | .[]
+         | if stale($max) then "stale\t\(.tag | s)\t\(.since | s)" else (.kept = .tag | kept) end)
+      end' "$f" 2>/dev/null)"; then
+    why="cannot be read"
+  fi
+  [ -n "$why" ] || while IFS=$'\t' read -r kind val since; do
+    [ -n "$kind" ] || continue
+    case "$kind" in
+      bad) why="$val"; break ;;
+      stale) _image_say_stale "$f" "$val" "$since"; continue ;;
+    esac
+    if [[ ! "$val" =~ $re ]]; then why="names $val, which is not an image tag (cel/<name>:<tag>, no pattern)"; break; fi
+    if [ "$kind" = image ] && [[ "$val" != "cel/$p-$v:"* ]]; then why="names $val, which is not an image of cel/$p-$v"; break; fi
+    if [ "$kind" = tools ] && [[ "$val" != "cel/tools-$v:"* ]]; then why="names $val, which is not a cel/tools-$v layer"; break; fi
+    printf '%s\n' "$val"
+  done <<<"$rows"
+  [ -z "$why" ] && return 0
+  printf 'cel image: the image record %s %s - the keep file was not rewritten\n' "$f" "$why" >&2
+  return 1
+}
+
+# An image about to be built and tested is kept from the sweep (its tags are
+# known before it exists), as one entry of this build's own <id> among any
+# other builds' of the product; it is let go when it fails, or becomes
+# current, by that id alone. Entries of builds that died go here too.
+_image_admit() { # <product> <variant> <id> <tag> <tools>   (under the lock)
+  local j f tag since
+  j="$(_image_record_read "$1" "$2")" || return 1
+  f="$(_image_record "$1" "$2")"
+  while IFS=$'\t' read -r tag since; do
+    [ -z "$tag" ] || _image_say_stale "$f" "$tag" "$since"
+  done < <(jq -r --argjson max "$IMG_CANDIDATE_SECS" "$_IMAGE_JQ_STALE"'
+    .candidates[] | select(stale($max)) | [(.tag | tostring), (.since | tostring)] | @tsv' <<<"$j")
+  _image_record_put "$1" "$2" "$(jq -c --argjson max "$IMG_CANDIDATE_SECS" --arg id "$3" --arg t "$4" --arg tools "$5" \
+    --arg now "$(_image_now)" "$_IMAGE_JQ_STALE"'
+    .candidates = [.candidates[] | select(stale($max) | not)] + [{id: $id, tag: $t, tools: $tools, since: $now}]' <<<"$j")"
+}
+_image_unadmit() { # <product> <variant> <id>   (under the lock)
   local j
   j="$(_image_record_read "$1" "$2")" || return 1
-  _image_record_put "$1" "$2" "$(jq -c '.candidate = null' <<<"$j")"
+  _image_record_put "$1" "$2" "$(jq -c --arg id "$3" '.candidates |= map(select(.id != $id))' <<<"$j")"
 }
 
 # THE PROMOTION, one rename: the old current is previous, <facts> current,
-# the old previous no longer kept. The kept tag goes on the image first.
-_image_promote() { # <product> <variant> <facts JSON>   (under the lock)
+# the old previous no longer kept, and build <id> no longer a candidate. The
+# kept tag goes on the image first.
+_image_promote() { # <product> <variant> <id> <facts JSON>   (under the lock)
   local j
   j="$(_image_record_read "$1" "$2")" || return 1
-  "$IMG_D" tag "$(jq -r .digest <<<"$3")" "$(jq -r .kept <<<"$3")" >/dev/null \
-    || { printf 'cel image: cannot tag %s - nothing changed\n' "$(jq -r .kept <<<"$3")" >&2; return 1; }
-  _image_record_put "$1" "$2" "$(jq -c --argjson c "$3" '.previous = .current | .current = $c | .candidate = null' <<<"$j")"
+  "$IMG_D" tag "$(jq -r .digest <<<"$4")" "$(jq -r .kept <<<"$4")" >/dev/null \
+    || { printf 'cel image: cannot tag %s - nothing changed\n' "$(jq -r .kept <<<"$4")" >&2; return 1; }
+  _image_record_put "$1" "$2" "$(jq -c --arg id "$3" --argjson c "$4" \
+    '.previous = .current | .current = $c | .candidates |= map(select(.id != $id))' <<<"$j")"
 }
 
 # The facts of image <digest> as the record keeps them: from its own labels,
@@ -418,7 +503,8 @@ _image_short() { # <record entry JSON or null> -> "<tag> (<digest12>)" or "none"
 # in order. Each but the key check runs in a container of its own of the new
 # image (by its digest), with no network, as the image's own user, and the
 # first that fails ends the test: what a one-time step needs must already be
-# in the image.
+# in the image. A check's container still running after
+# CEL_IMAGE_SMOKE_TIMEOUT seconds (600) fails it as timed out, and is removed.
 #   start                  a container of it starts and runs a shell
 #   no key, login or agy   the build's own inspection, again (_image_dirty)
 #   checkout               the default branch's commit, from a git bundle
@@ -481,17 +567,20 @@ _image_smoke() { # <digest>
   while IFS= read -r check; do
     rc=0
     case "$check" in
-      "no key, login or agy") out="$(_image_dirty "$IMG_D" "$digest" 2>/dev/null)" || { rc=1; out="it cannot be inspected"; }
-                              [ -z "$out" ] || rc=1 ;;
+      "no key, login or agy") out="$(_image_dirty "$IMG_D" "$digest" 2>/dev/null)" || rc=$?
+                              if [ "$rc" -eq 124 ]; then out="timed out after ${IMG_CHECK_SECS}s"
+                              elif [ "$rc" -ne 0 ]; then out="it cannot be inspected"
+                              elif [ -n "$out" ]; then rc=1; fi ;;
       "quick test") if [ -z "$IMG_TEST" ]; then
                       IMAGE_SMOKE="$(jq -c '. + [{check: "quick test", ok: true, out: "none: the recipe names no test"}]' <<<"$IMAGE_SMOKE")"
                       printf 'smoke: quick test - none: the recipe names no test\n'
                       continue
                     fi ;&
-      *) out="$("$IMG_D" run --rm --network none --label "cel.image.smoke=$check" \
+      *) out="$(_image_run_bounded "$IMG_D" --network none --label "cel.image.smoke=$check" \
                --mount "type=bind,source=$dir,target=/tmp/cel-smoke,readonly" \
                -e "CEL_REF=$ref" -e "CEL_COMMIT=$IMG_COMMIT" -e "CEL_WARM=$IMG_WARM" -e "CEL_TEST=$IMG_TEST" \
-               --entrypoint /bin/sh "$digest" -c "$(_image_smoke_script "$check")" 2>&1)" || rc=$? ;;
+               --entrypoint /bin/sh "$digest" -c "$(_image_smoke_script "$check")" 2>&1)" || rc=$?
+         [ "$rc" -ne 124 ] || out="timed out after ${IMG_CHECK_SECS}s" ;;
     esac
     if [ "$rc" -ne 0 ]; then
       line="$(grep -v '^[[:space:]]*$' <<<"$out" | tail -n 1 | cut -c1-200)"
@@ -510,11 +599,13 @@ _image_smoke() { # <digest>
 
 # The layers, then the smoke test and the promotion, in the build slot (IMG_*
 # set by _image_build). The new image is kept from the sweep while it is
-# built and tested; a failure leaves current and previous exactly as they
-# were, and says which check failed in one line.
+# built and tested, as this build's own candidate (IMG_BUILD_ID); a failure
+# leaves current and previous exactly as they were, and says which check
+# failed in one line.
 _image_build_layers() {
   local log ctx rc=0 digest facts j
-  _image_locked _image_admit "$IMG_PRODUCT" "$IMG_VARIANT" "$IMG_DEPS" "$IMG_TOOLS" || return 1
+  IMG_BUILD_ID="$(date -u +%s)-$$-$RANDOM$RANDOM"
+  _image_locked _image_admit "$IMG_PRODUCT" "$IMG_VARIANT" "$IMG_BUILD_ID" "$IMG_DEPS" "$IMG_TOOLS" || return 1
   log="$(mktemp)"; ctx="$(mktemp -d)"
   _image_layers "$log" "$ctx" || rc=$?
   rm -rf "$log" "$ctx"
@@ -524,7 +615,7 @@ _image_build_layers() {
     # Only its tools layer was missing: the image itself is current already.
     if [ "$rc" -eq 0 ] && j="$(_image_record_read "$IMG_PRODUCT" "$IMG_VARIANT")" \
       && [ "$(jq -r '.current.digest // empty' <<<"$j")" = "$digest" ]; then
-      _image_locked _image_unadmit "$IMG_PRODUCT" "$IMG_VARIANT"
+      _image_locked _image_unadmit "$IMG_PRODUCT" "$IMG_VARIANT" "$IMG_BUILD_ID"
       return
     fi
   fi
@@ -536,11 +627,12 @@ _image_build_layers() {
     rc=1
   fi
   if [ "$rc" -ne 0 ]; then
-    _image_locked _image_unadmit "$IMG_PRODUCT" "$IMG_VARIANT" || true
+    _image_locked _image_unadmit "$IMG_PRODUCT" "$IMG_VARIANT" "$IMG_BUILD_ID" || true
     return "$rc"
   fi
-  facts="$(_image_facts "$digest" "$IMAGE_SMOKE")" || { _image_locked _image_unadmit "$IMG_PRODUCT" "$IMG_VARIANT"; return 1; }
-  _image_locked _image_promote "$IMG_PRODUCT" "$IMG_VARIANT" "$facts" || return 1
+  facts="$(_image_facts "$digest" "$IMAGE_SMOKE")" \
+    && _image_locked _image_promote "$IMG_PRODUCT" "$IMG_VARIANT" "$IMG_BUILD_ID" "$facts" \
+    || { _image_locked _image_unadmit "$IMG_PRODUCT" "$IMG_VARIANT" "$IMG_BUILD_ID"; return 1; }
   j="$(_image_record_read "$IMG_PRODUCT" "$IMG_VARIANT")" || return 1
   printf 'cel image: %s passed the smoke test (%s checks) - it is current now; previous: %s\n' \
     "$(_image_short "$(jq -c .current <<<"$j")")" "$(jq 'length' <<<"$IMAGE_SMOKE")" \
@@ -607,7 +699,18 @@ _image_target() { # <verb> <args...>
   grep -qxF -- "$product" < <(ws_product_names "$IMG_WS") \
     || _image_fail "'$product' is not a product of workspace '$(ws_name "$IMG_WS")'"
   [[ "$product" =~ ^[a-z0-9][a-z0-9._-]*$ ]] || _image_fail "'$product' cannot name a Docker image (lowercase letters, digits, . _ -)"
+  # cel/tools-<variant> is both a product `tools`'s image and the shared tools layer.
+  [ "$product" != tools ] || _image_fail "'tools' cannot name a product's images: cel/tools-<variant> is the shared tools layer"
   IMG_PRODUCT="$product" IMG_VARIANT="$variant"
+  IMG_CHECK_SECS="$(_image_secs CEL_IMAGE_SMOKE_TIMEOUT 600)" || exit 1
+  IMG_CANDIDATE_SECS="$(_image_secs CEL_IMAGE_CANDIDATE_MAX_SECS 86400)" || exit 1
+}
+
+# A whole number of seconds from env <name>, or <default> when it is unset.
+_image_secs() { # <name> <default>
+  local s="${!1:-$2}"
+  [[ "$s" =~ ^[1-9][0-9]*$ ]] || { printf 'cel image: %s is a whole number of seconds (got: %s)\n' "$1" "$s" >&2; return 1; }
+  printf '%s' "$s"
 }
 
 # ── rollback ─────────────────────────────────────────────────────────────────

@@ -54,7 +54,8 @@ waits: the skip is decided before the slot is taken.
 ## The recipe
 
 `<ws>/.cel/images/<product>.yaml`, landed by PR like any other change. The
-recipe for Celestial itself:
+recipe for Celestial itself (a product may not be named `tools`:
+`cel/tools-<variant>` is the shared tools layer, so its images are refused):
 
 ```yaml
 variants: [code, platform]
@@ -106,13 +107,24 @@ agy on the `PATH` and for the places keys and agent logins live in any home
 `.config/gh`, `.git-credentials`, `.netrc`, `.ssh` and the rest). An image
 with any of them is removed and the build fails.
 
+What the run looks at is a fixed list: those paths under `/root` and each
+`/home/*`, a few system paths (`/usr/local/cargo/credentials`,
+`/run/secrets`), and the environment by variable name and value shape. A key
+anywhere else (under `/opt` or `/tmp`, say), one in an image label, or an
+agy binary that is not on the `PATH` is not found by it; the recipe checks
+above are what keep such things from being asked for.
+
 ## The smoke test and promotion
 
 A new dependencies image becomes the product's **current** image only after
 it passes the smoke test; the image that was current becomes **previous**,
 and the one that was previous is no longer kept. The checks, in order, each
 in a container of its own of the new image (by its digest) with no network,
-as its own user; the first that fails ends the test:
+as its own user; the first that fails ends the test. A check whose container
+is still running after `CEL_IMAGE_SMOKE_TIMEOUT` seconds (600 unless set)
+fails as timed out, saying so (`failed the smoke test at install: timed out
+after 600s`), and its container is removed so nothing of it stays running;
+the same bound holds for the build's own inspection run:
 
 | Check | What it runs |
 | --- | --- |
@@ -139,6 +151,11 @@ again. A build whose image is already current says so and does nothing; one
 whose image is the previous one (after a rollback) does not make it current
 again - `cel image rollback` does.
 
+The checkout fetches the default branch as the clone has it when the smoke
+test starts and checks out the commit the build read. If that branch was
+force-pushed (and fetched) between the two, so the commit is no longer on it,
+the checkout check fails and nothing is promoted.
+
 The smoke test runs inside the build slot with the build. The suite runs it
 with a stand-in Docker only: whether `install` really finds the warm store,
 whether the CLIs answer and Chromium launches is shown by a real build alone.
@@ -151,7 +168,7 @@ One record per product and variant, `~/.local/share/cel/images/<product>/<varian
 | --- | --- |
 | `current` | The image one-time steps start from: `tag` (the dependencies tag it was built as), `kept` (`cel/<product>-<variant>:kept-<12 hex of its id>`, the tag that keeps it even when a later build reuses its dependencies tag), `digest` (its image id), `tools`, `repo`, `commit` (the repo SHA its inputs were read at, from the image's own label), `recipe_sha256`, `setup_sha256` (the setup scripts every image is built with: `docker/image-tools`' files, by name and content), `built_at`, `promoted_at` and `smoke` (each check, whether it passed and its first line) |
 | `previous` | The current before it, the same fields, or null |
-| `candidate` | An image being built and smoke-tested now (`tag`, `tools`, `since`), or null |
+| `candidates` | Every image being built and smoke-tested now, one entry per build (`id`, `tag`, `tools`, `since`), each listed until its own build ends; `[]` when none. A record written before the list, with one `candidate`, still reads |
 
 It is changed only under the Docker image lock (below), written whole and
 renamed into place. A promotion is that one rename, so a crash leaves the
@@ -174,7 +191,21 @@ tags, and the tools layers they were built on, are listed in this producer's
 file of the host's Docker retention contract
 ([docker-retention.md](docker-retention.md)),
 `~/.config/cel/docker-keep-patterns.d/cel-images.patterns`, which `cel image`
-rewrites whole from every record under the shared Docker image lock. An image
-being built and tested is listed by its dependencies tag while it is. The
+rewrites whole from every record under the shared Docker image lock. Every
+image being built and tested is listed by its dependencies tag (with its
+tools layer) until its own build ends, so two builds of one product at once
+each keep theirs. A build that was killed never ends: an entry whose build
+began more than `CEL_IMAGE_CANDIDATE_MAX_SECS` seconds ago (86400, a day,
+unless set) is taken to have died - it is no longer listed, that is said on
+stderr, and the product's next build drops it from the record. The
 steward's Docker sweep removes everything else of `cel/`. It is the only
 sweep that removes images: Celestial deletes no Daytona snapshot.
+
+Each line of the keep file is a plain tag - `cel/<name>:<tag>`, letters,
+digits, `.`, `_` and `-`, never a pattern - of the record's own product and
+variant, or of its variant's tools layer, and a record's file name must
+match the product and variant it names. One record that breaks this and the
+keep file is not rewritten: the old one stays, and a warning names the
+record. The record change that asked for the rewrite still stands, and says
+so: "the record changed, but the sweep's protection may be stale until the
+next record write".

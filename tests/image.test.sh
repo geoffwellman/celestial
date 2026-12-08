@@ -4,8 +4,9 @@
 # runs them, on a fixture workspace whose one product has a clone with
 # lockfiles on origin/main. A stub docker (CEL_SANDBOX_DOCKER) keeps each
 # image tag as a JSON file, logs every call, keeps the context of the last
-# dependencies build, and can hold a build, fail one, report what a run of an
-# image found, or fail one named check of the smoke test; it answers the
+# dependencies build, and can hold a build (or release one held build), fail
+# one, report what a run of an image found, or fail or hang one named check
+# of the smoke test; it answers the
 # steward's Docker sweep too (CEL_BOX_DOCKER). The box's own docker is never
 # called.
 source "$CEL_ROOT/lib/common.sh"
@@ -59,7 +60,8 @@ case "$1" in
     done
     [ -z "$df" ] || { cp "$df" "$IM_DIR/last-Dockerfile"; (cd "$ctx" && find inputs -type f | sort) >"$IM_DIR/last-inputs"; }
     touch "$IM_DIR/building"
-    while [ -e "$IM_DIR/hold" ]; do sleep 0.1; done
+    # Held while "hold" is there, unless this tag has its own release file.
+    while [ -e "$IM_DIR/hold" ] && [ ! -e "$IM_DIR/release-${tag//[\/:]/_}" ]; do sleep 0.1; done
     [ ! -e "$IM_DIR/failbuild" ] || { echo "step 4/9 failed" >&2; exit 1; }
     env='[]'; [ -f "$IM_DIR/env" ] && env="$(cat "$IM_DIR/env")"
     jq -nc --arg id "sha256:$(od -An -N32 -tx1 /dev/urandom | tr -d ' \n')" --arg t "$tag" --argjson l "$labels" --argjson e "$env" \
@@ -70,6 +72,11 @@ case "$1" in
     if [ -z "$check" ]; then [ ! -f "$IM_DIR/found" ] || cat "$IM_DIR/found"; exit 0; fi
     if [ -f "$IM_DIR/smoke-fail" ] && [ "$(head -n 1 "$IM_DIR/smoke-fail")" = "$check" ]; then
       tail -n +2 "$IM_DIR/smoke-fail" >&2; exit 1
+    fi
+    # A check named in smoke-hang hangs (for 15s at most, so a run with no
+    # timeout ends too, and passes).
+    if [ -f "$IM_DIR/smoke-hang" ] && [ "$(head -n 1 "$IM_DIR/smoke-hang")" = "$check" ]; then
+      for _ in $(seq 150); do sleep 0.1; done
     fi
     printf '%s: fine\n' "$check" ;;
   rmi) rm -f "$(st "${!#}")" ;;
@@ -298,6 +305,8 @@ test_image_build_takes_the_build_slot_and_names_it() {
   for ((i = 0; i < 100; i++)); do grep -q "waiting for a build slot" "$T/out" 2>/dev/null && break; sleep 0.1; done
   assert_contains "$(cat "$T/out")" "waiting for a build slot (1 in use box-wide, held by pid" || { kill $bp; return 1; }
   assert_contains "$(cat "$T/out")" ": other build)" || { kill $bp; return 1; }
+  # the waiter says so before it writes its wait record: wait for the record
+  for ((i = 0; i < 100; i++)); do compgen -G "$T/slot/wait-*" >/dev/null && break; sleep 0.1; done
   assert_eq "$(cut -f5 "$T"/slot/wait-* 2>/dev/null)" "image fixture code" || { kill $bp; return 1; }
   assert_eq "$(_im_builds)" 0 || { kill $bp; return 1; }
   # The other build ends: this one takes the slot, and while it builds a
@@ -371,7 +380,7 @@ test_image_passing_smoke_test_makes_the_image_current_with_its_provenance() {
     "$deps $id $tools fixture $(git -C "$T/src" rev-parse HEAD)" || return 1
   assert_eq "$(jq -r '"\(.current.recipe_sha256 | .[0:8]) \(.current.setup_sha256) \(.current.kept)"' <<<"$rec")" \
     "$(_im_recipe8) $setup cel/fixture-code:kept-${id:7:12}" || return 1
-  assert_eq "$(jq -r '"\(.previous) \(.candidate)"' <<<"$rec")" "null null" || return 1
+  assert_eq "$(jq -c '[.previous, .candidates]' <<<"$rec")" "[null,[]]" || return 1
   assert_eq "$(jq -r '[.current.smoke[] | "\(.check)=\(.ok)"] | join(",")' <<<"$rec")" \
     "start=true,no key, login or agy=true,checkout=true,install=true,quick test=true,claude --version=true,pi --version=true,omp --version=true" || return 1
   assert_eq "$(jq -r '.current.smoke[4].out' <<<"$rec")" "none: the recipe names no test" || return 1
@@ -445,7 +454,7 @@ test_image_failing_smoke_test_leaves_current_and_previous_untouched() {
   _im fixture --variant platform
   assert_eq "$IM_RC" 1 || { printf '%s\n' "$IM_OUT"; return 1; }
   assert_contains "$IM_OUT" "failed the smoke test at playwright launch: browserType.launch: Executable does not exist - current stays none, previous none" || { printf '%s\n' "$IM_OUT"; return 1; }
-  assert_eq "$(_im_rec platform | jq -c '[.current, .previous, .candidate]')" "[null,null,null]" || return 1
+  assert_eq "$(_im_rec platform | jq -c '[.current, .previous, .candidates]')" "[null,null,[]]" || return 1
 }
 
 # A SECOND PROMOTION DROPS THE OLD PREVIOUS: only current and previous are
@@ -532,10 +541,10 @@ test_image_sweep_keeps_current_and_previous_and_removes_the_rest() {
   for ((i = 0; i < 100; i++)); do [ -e "$T/building" ] && break; sleep 0.1; done
   tag="$(grep -o "cel/fixture-code:[0-9a-f]*-[0-9a-f]*" "$T/out" | head -1)"
   assert_contains "$(_im_keep)" "$tag" || { rm -f "$T/hold"; wait "$bp"; return 1; }
-  assert_eq "$(_im_rec | jq -r .candidate.tag)" "$tag" || { rm -f "$T/hold"; wait "$bp"; return 1; }
+  assert_eq "$(_im_rec | jq -r '.candidates[].tag')" "$tag" || { rm -f "$T/hold"; wait "$bp"; return 1; }
   rm -f "$T/hold"
   wait "$bp" || { cat "$T/out"; return 1; }
-  assert_eq "$(_im_rec | jq -r .candidate)" null || return 1
+  assert_eq "$(_im_rec | jq -c .candidates)" "[]" || return 1
   assert_eq "$(_im_rec | jq -r .current.tag)" "$tag"
 }
 
@@ -545,4 +554,159 @@ test_image_smoke_test_never_runs_agy() {
   local checks
   checks="$(source "$CEL_ROOT/lib/image.sh"; IMAGE_AGENT_CLIS="claude agy pi Antigravity omp"; _image_smoke_checks code)"
   assert_eq "$(grep -- '--version' <<<"$checks" | paste -sd,)" "claude --version,pi --version,omp --version"
+}
+
+# TWO BUILDS OF ONE PRODUCT AT ONCE (the box may run several builds): each
+# image, and the tools layer it is built on, stays kept from the sweep until
+# its own build ends, whichever ends first; after both, neither is listed as
+# being built.
+test_image_overlapping_builds_each_stay_kept_until_their_own_end() {
+  _im_fixture
+  _im_promoted one || return 1
+  local tools ta tb pa pb i
+  tools="$(_im_rec | jq -r .current.tools)"
+  touch "$T/hold"
+  _im_bump two; rm -f "$T/building"
+  ( cd "$T/ws" && _im_env CEL_BUILD_SLOTS=2 "$CEL_ROOT/bin/cel" image build fixture >"$T/out-a" 2>&1 ) &
+  pa=$!
+  for ((i = 0; i < 100; i++)); do [ -e "$T/building" ] && break; sleep 0.1; done
+  ta="$(grep -o "cel/fixture-code:[0-9a-f]*-[0-9a-f]*" "$T/out-a" | head -1)"
+  _im_bump three; rm -f "$T/building"
+  ( cd "$T/ws" && _im_env CEL_BUILD_SLOTS=2 "$CEL_ROOT/bin/cel" image build fixture >"$T/out-b" 2>&1 ) &
+  pb=$!
+  for ((i = 0; i < 100; i++)); do [ -e "$T/building" ] && break; sleep 0.1; done
+  tb="$(grep -o "cel/fixture-code:[0-9a-f]*-[0-9a-f]*" "$T/out-b" | head -1)"
+  _done() { rm -f "$T/hold"; wait "$pa"; wait "$pb"; }
+  [ -n "$ta" ] && [ -n "$tb" ] && [ "$ta" != "$tb" ] || { echo "builds: '$ta' '$tb'"; _done; return 1; }
+  assert_eq "$(_im_keep | grep -cxF -e "$ta" -e "$tb" -e "$tools")" 3 || { _im_keep; _done; return 1; }
+  # The second ends first and is promoted: the first is still kept, with its tools layer.
+  touch "$T/release-${tb//[\/:]/_}"
+  wait "$pb" || { cat "$T/out-b"; _done; return 1; }
+  assert_contains "$(cat "$T/out-b")" "it is current now" || { _done; return 1; }
+  assert_eq "$(_im_keep | grep -cxF -e "$ta" -e "$tools")" 2 || { _im_keep; _done; return 1; }
+  assert_eq "$(_im_rec | jq -r '.candidates[].tag')" "$ta" || { _done; return 1; }
+  rm -f "$T/hold"
+  wait "$pa" || { cat "$T/out-a"; return 1; }
+  assert_eq "$(_im_rec | jq -c .candidates)" "[]" || return 1
+  assert_eq "$(_im_keep | grep -cxF -e "$ta" -e "$tb")" 0 || { _im_keep; return 1; }
+}
+
+# A record from before the list (one `candidate`) still reads; a candidate
+# whose build began longer ago than the bound is taken to have died: it is
+# no longer kept, and that is said - on the product's own next build, which
+# also drops it from its record, and for any other product's record whenever
+# the keep file is written.
+test_image_old_style_and_stale_candidates() {
+  _im_fixture
+  _im_promoted one || return 1
+  local d="$XDG_DATA_HOME/cel/images" tools now
+  tools="$(_im_rec | jq -r .current.tools)"
+  now="$(date -u +%Y-%m-%dT%H:%M:%SZ)"
+  _im_rec | jq --arg t "$tools" '.candidate = {tag: "cel/fixture-code:dead-1", tools: $t, since: "2026-01-01T00:00:00Z"}
+    | del(.candidates)' >"$d/fixture/code.json.new"
+  mv "$d/fixture/code.json.new" "$d/fixture/code.json"
+  mkdir -p "$d/gadget" "$d/widget"
+  jq -n --arg n "$now" '{product: "gadget", variant: "code", current: null, previous: null,
+    candidate: {tag: "cel/gadget-code:live-1", tools: "cel/tools-code:aaaa", since: $n}}' >"$d/gadget/code.json"
+  jq -n --arg n "$now" '{product: "widget", variant: "code", current: null, previous: null, candidates: [
+    {id: "x", tag: "cel/widget-code:dead-2", tools: "cel/tools-code:bbbb", since: "2026-01-02T00:00:00Z"},
+    {id: "y", tag: "cel/widget-code:live-2", tools: "cel/tools-code:cccc", since: $n}]}' >"$d/widget/code.json"
+  _im_bump two
+  IM_RC=0
+  IM_OUT="$(cd "$T/ws" && _im_env CEL_IMAGE_CANDIDATE_MAX_SECS=3600 "$CEL_ROOT/bin/cel" image build fixture 2>&1)" || IM_RC=$?
+  assert_eq "$IM_RC" 0 || { printf '%s\n' "$IM_OUT"; return 1; }
+  assert_contains "$IM_OUT" "it is current now" || { printf '%s\n' "$IM_OUT"; return 1; }
+  assert_contains "$IM_OUT" "$d/fixture/code.json: cel/fixture-code:dead-1 began building at 2026-01-01T00:00:00Z, over 3600s ago - its build is taken to have died, and it is no longer kept" || { printf '%s\n' "$IM_OUT"; return 1; }
+  assert_contains "$IM_OUT" "$d/widget/code.json: cel/widget-code:dead-2 began building at 2026-01-02T00:00:00Z, over 3600s ago" || { printf '%s\n' "$IM_OUT"; return 1; }
+  assert_eq "$(_im_rec | jq -c '[has("candidate"), .candidates]')" "[false,[]]" || return 1
+  assert_eq "$(_im_keep | grep -c dead-)" 0 || { _im_keep; return 1; }
+  assert_eq "$(_im_keep | grep -cxF -e cel/gadget-code:live-1 -e cel/tools-code:aaaa -e cel/widget-code:live-2 -e cel/tools-code:cccc)" 4 || { _im_keep; return 1; }
+  # Another product's old-style record is read, and left as it was.
+  assert_eq "$(jq -r .candidate.tag "$d/gadget/code.json")" "cel/gadget-code:live-1" || return 1
+}
+
+# THE KEEP FILE IS NEVER WRITTEN FROM A BAD RECORD: a pattern, another
+# product's image or a record under another product's name leaves the old
+# keep file, and the warning names the record. The record change that wrote
+# it still stands, and says so.
+test_image_keep_file_is_not_rewritten_from_a_bad_record() {
+  _im_fixture
+  _im_promoted one two || return 1
+  local g="$XDG_DATA_HOME/cel/images/gadget" keep
+  keep="$(_im_keep)"
+  mkdir -p "$g"
+  _bad() { # <record JSON> <why>
+    printf '%s\n' "$1" >"$g/code.json"
+    local before; before="$(_im_rec | jq -c .current)"
+    _im_rollback fixture
+    assert_eq "$IM_RC" 0 || { printf '%s\n' "$IM_OUT"; return 1; }
+    assert_contains "$IM_OUT" "cel image: cel/fixture-code rolled back" || { printf '%s\n' "$IM_OUT"; return 1; }
+    assert_eq "$(_im_rec | jq -c .previous)" "$before" || return 1
+    assert_contains "$IM_OUT" "cel image: the image record $g/code.json $2 - the keep file was not rewritten" || { printf '%s\n' "$IM_OUT"; return 1; }
+    assert_contains "$IM_OUT" "the record changed, but the sweep's protection may be stale until the next record write" || { printf '%s\n' "$IM_OUT"; return 1; }
+    assert_eq "$(_im_keep)" "$keep" || { _im_keep; return 1; }
+  }
+  _bad '{"product":"gadget","variant":"code","current":{"tag":"cel/gadget-code:a-b","kept":"*","digest":"sha256:1","tools":"cel/tools-code:abc"},"previous":null,"candidates":[]}' \
+    "names *, which is not an image tag (cel/<name>:<tag>, no pattern)" || return 1
+  _bad '{"product":"gadget","variant":"code","current":{"tag":"cel/gadget-code:a-b","kept":"cel/widget-code:kept-1","digest":"sha256:1","tools":"cel/tools-code:abc"},"previous":null,"candidates":[]}' \
+    "names cel/widget-code:kept-1, which is not an image of cel/gadget-code" || return 1
+  _bad '{"product":"gadget","variant":"code","current":null,"previous":null,"candidates":[{"id":"x","tag":"cel/gadget-code:a-b","tools":"cel/tools-platform:abc","since":"2099-01-01T00:00:00Z"}]}' \
+    "names cel/tools-platform:abc, which is not a cel/tools-code layer" || return 1
+  _bad '{"product":"widget","variant":"code","current":null,"previous":null,"candidates":[]}' \
+    "is for widget code, not gadget code as its file name says" || return 1
+}
+
+# A promotion whose keep file cannot be rewritten still happened: the build
+# says so, warns that the sweep's protection may be stale, and the image is
+# no longer listed as being built.
+test_image_promotion_stands_when_only_the_keep_file_cannot_be_rewritten() {
+  _im_fixture
+  _im_promoted one || return 1
+  local g="$XDG_DATA_HOME/cel/images/gadget" keep
+  keep="$(_im_keep)"
+  mkdir -p "$g"
+  printf '%s\n' '{"product":"gadget","variant":"code","current":{"tag":"cel/gadget-code:a-b","kept":"*","digest":"sha256:1","tools":"cel/tools-code:abc"},"previous":null,"candidates":[]}' >"$g/code.json"
+  _im_bump two
+  _im fixture
+  assert_eq "$IM_RC" 0 || { printf '%s\n' "$IM_OUT"; return 1; }
+  assert_contains "$IM_OUT" "passed the smoke test (8 checks) - it is current now; previous: " || { printf '%s\n' "$IM_OUT"; return 1; }
+  assert_contains "$IM_OUT" "the record changed, but the sweep's protection may be stale until the next record write" || return 1
+  assert_eq "$(_im_rec | jq -r .current.commit)" "$(git -C "$T/src" rev-parse HEAD)" || return 1
+  assert_eq "$(_im_rec | jq -c .candidates)" "[]" || return 1
+  assert_eq "$(_im_keep)" "$keep" || return 1
+}
+
+# `tools` is no product's name for images: cel/tools-<variant> is the
+# shared tools layer.
+test_image_product_named_tools_is_refused() {
+  _im_fixture
+  printf '  - name: tools\n' >>"$T/ws/workspace.yaml"
+  _im tools
+  assert_eq "$IM_RC" 1 || { printf '%s\n' "$IM_OUT"; return 1; }
+  assert_eq "$IM_OUT" "cel image: 'tools' cannot name a product's images: cel/tools-<variant> is the shared tools layer" || return 1
+  _im_rollback tools
+  assert_eq "$IM_RC" 1 || return 1
+  assert_contains "$IM_OUT" "'tools' cannot name a product's images" || return 1
+  assert_eq "$(_im_builds)" 0
+}
+
+# A CHECK THAT HANGS TIMES OUT: it fails, saying so in one line, its
+# container is removed, nothing of it is left running, and current stays.
+test_image_smoke_check_that_hangs_times_out_and_its_container_is_removed() {
+  _im_fixture
+  _im_promoted one || return 1
+  local rec name; rec="$(_im_rec)"
+  printf 'install\n' >"$T/smoke-hang"
+  _im_bump two
+  IM_RC=0
+  IM_OUT="$(cd "$T/ws" && _im_env CEL_IMAGE_SMOKE_TIMEOUT=1 "$CEL_ROOT/bin/cel" image build fixture 2>&1)" || IM_RC=$?
+  assert_eq "$IM_RC" 1 || { printf '%s\n' "$IM_OUT"; return 1; }
+  assert_contains "$IM_OUT" "failed the smoke test at install: timed out after 1s - current stays $(jq -r '"\(.current.tag) (\(.current.digest | .[7:19]))"' <<<"$rec")" || { printf '%s\n' "$IM_OUT"; return 1; }
+  assert_eq "$(_im_rec)" "$(jq . <<<"$rec")" || return 1
+  name="$(grep 'cel.image.smoke=install' "$T/docker.log" | tail -n 1 | grep -o -- '--name [^ ]*' | cut -d' ' -f2)"
+  [ -n "$name" ] || { grep 'cel.image.smoke=install' "$T/docker.log"; return 1; }
+  grep -qxF "rm -f $name" "$T/docker.log" || { echo "no rm -f $name"; return 1; }
+  assert_eq "$(pgrep -f -- "$T/bin/docker run" || true)" "" || return 1
+  # The check after it never ran (the one claude ran was the first build's).
+  assert_eq "$(grep -c 'cel.image.smoke=claude --version' "$T/docker.log")" 1
 }
