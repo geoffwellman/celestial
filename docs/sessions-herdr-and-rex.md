@@ -391,7 +391,53 @@ memory:
   restart: true             # false turns memory restarts off  (default: true)
   restart_mb: 2560          # PSS over which an idle agent restarts (default: 2560)
   restart_every_hours: 12   # at most one memory restart per agent (default: 12)
+  ceiling_mb: 5120          # PSS over which a busy agent is asked to hand off and stop (default: twice restart_mb)
 ```
+
+### The hard ceiling: an agent that is never idle
+
+On 2026-12-08 a product's agent was never idle: subagents and land jobs kept
+writing to its session, so the steward saw it at 5.3 GB, then 6.8 GB, and
+waited each time, until the kernel killed it at 9.3 GB. An agent that is
+always busy grows until the kernel kills it.
+
+Over `memory.ceiling_mb` (default twice `memory.restart_mb`) a busy agent is
+**asked**, once, by inbox mail: finish the step in hand, write a handoff
+saying what is open and what each item waits on (background jobs and
+subagents still running included), start nothing new, end the turn and stay
+stopped. The handoff goes in the agent's own folder in the workspace:
+
+* a product's agent: `.cel/products/<product>/orchestrator/handoff.md`;
+* a lane: `.cel/solo/<product>/lane-<lane>/handoff.md`;
+* a lead: `.cel/products/<product>/lead/handoff.md`.
+
+Root is told once, in plain English: the agent, its memory, the limit, the
+ceiling and that it was asked to stop. Neither is said again until the
+episode is over - the agent has been restarted, or has dropped back under the
+limit; a later climb over the ceiling asks again. A ceiling that is not above
+`memory.restart_mb` is refused (said once on the steward's output) and the
+default is used.
+
+**The ceiling asks; it never kills.** Nothing is stopped mid-turn: the agent
+is restarted, exactly as above, only once it is idle - and then not held back
+by `memory.restart_every_hours`, since it stopped for this. An agent that
+ignores the mail keeps running; the kernel is still the last resort. The
+steward does not escalate to a kill. An agent that goes idle without writing
+a handoff is restarted the same way.
+
+The restart is in place, in its saved session, with the owner's usual
+`restart` notice. On the next tick the steward reads the agent's memory
+again: under the limit, the agent is told it was restarted and pointed at its
+handoff; still over it - the saved session itself is what holds the memory -
+the agent is restarted once more, once idle, **fresh** in the same window
+(`--restart --fresh`), the owner told again, and its first mail tells it to
+read the handoff and carry on from it. That needs a handoff written since the
+ask; with none, it is told so and left to `memory.restart_every_hours`.
+
+Core is told (in root's mailbox, which is its own, in the box's first
+workspace), never asked to stop and never restarted: the owner restarts it
+with `/cel-restart` when it suits. An agent the owner stopped or switched off
+is left alone, as above.
 
 ## An agent that died
 

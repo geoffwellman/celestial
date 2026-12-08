@@ -1276,13 +1276,15 @@ _rex_resume_retry() { # <name> <receipt-before-first-attempt> <after> -> one row
 # to replace, so no pane: the launch comes back into the agent's own Rex
 # session by itself (_rex_prev_session), beside its dead terminal, which then
 # closes. Either way `--restart` resumes the saved native session, and the
-# line names the profile, model and thinking its owner chose. One row:
+# line names the profile, model and thinking its owner chose. `fresh` (the
+# memory ceiling's second restart, when the saved session alone was over the
+# limit) adds `--fresh`: the same window, a new session. One row:
 # restarted<TAB><native session> | refused<TAB><why> (the old runtime still
 # runs, untouched) | failed<TAB><why> (nothing of it runs).
-_rex_restart_recorded() { # <name> <old-pid> <old-pid-start> [pane]
-  local name="$1" pid="$2" start="$3" pane="${4:-}" f out rc=0 row
+_rex_restart_recorded() { # <name> <old-pid> <old-pid-start> [pane] [fresh]
+  local name="$1" pid="$2" start="$3" pane="${4:-}" fresh="${5:-}" f out rc=0 row
   f="$(_rex_file "$name")"
-  out="$(_rex_relaunch "$f" --restart ${pane:+--pane "$pane"} 2>&1)" || rc=$?
+  out="$(_rex_relaunch "$f" --restart ${fresh:+--fresh} ${pane:+--pane "$pane"} 2>&1)" || rc=$?
   if [ "$rc" = 0 ] && [ -f "$f" ] && _rex_receipt_valid "$f" && _rex_live "$f" \
      && [ "$(jq -r '.pid | tostring' "$f")" != "$pid" ]; then
     row="$(_rex_resume_confirm "$(jq -r --arg n "$name" '[ "resumed", $n, (.workspace // "-"), (.agent_session.value // "") ] | @tsv' "$f")")"
@@ -1304,11 +1306,14 @@ _rex_restart_recorded() { # <name> <old-pid> <old-pid-start> [pane]
 # recorded line with `--restart --pane <its terminal>` - the in-place Rex
 # restart (_run_restart_in_place), back in its own session and window, into
 # its saved native session (`--restart` resumes it; resuming frees what a long
-# run grew). `cel agent start --restart` refuses a working agent itself. One
+# run grew). `cel agent start --restart` refuses a working agent itself.
+# `fresh` starts a new session in the same window instead (`--restart
+# --fresh`): the memory ceiling's restart when the saved session did not give
+# the memory back; the steward then points the agent at its handoff. One
 # row: restarted<TAB><native session> | refused<TAB><why> (its runtime still
 # runs, untouched) | failed<TAB><why> (nothing of it runs) | gone<TAB><why>
 # (stopped or retired since the steward looked: nothing was done).
-rex_memory_restart() { # <name>
+rex_memory_restart() { # <name> [fresh]
   local name="$1" f pid start pane
   f="$(_rex_file "$name")"
   if ! { [ -f "$f" ] && _rex_receipt_valid "$f" && _rex_live "$f"; }; then
@@ -1319,7 +1324,7 @@ rex_memory_restart() { # <name>
   if [ -z "$pane" ]; then
     printf 'refused\tits receipt names no Rex terminal (pane_id), so it cannot be restarted in place\n'; return 0
   fi
-  _rex_restart_recorded "$name" "$pid" "$start" "$pane"
+  _rex_restart_recorded "$name" "$pid" "$start" "$pane" "${2:+fresh}"
 }
 
 # ── an agent that died ───────────────────────────────────────────────────────

@@ -153,3 +153,11 @@ The inbox hook (omp/pi) wakes you when root's mail arrives and injects it into
 your next turn. If your runtime instead exposes a persistent Monitor tool,
 start it once per session:
 `Monitor(command: "cel inbox watch --all-workspaces --for root", persistent: true)`.
+
+## Your memory
+
+The steward may tell you, in root's mail, that you are over this box's hard
+memory ceiling. It never asks you to stop and never restarts you. Say so to
+the owner in one line in your next answer: he restarts you in your saved
+session with `/cel-restart` in your pane, which waits for your turn to end.
+Until then, start no long background work you can leave for later.

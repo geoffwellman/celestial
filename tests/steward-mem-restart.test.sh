@@ -10,8 +10,9 @@ source "$CEL_ROOT/tests/lib/steward-parity.sh"
 # stat, status, smaps_rollup, cmdline); its native transcript a file under
 # $SP_FX/sess; its terminal's screen what the fake rex prints ($SP_FX/screen,
 # else an empty omp composer). The restart itself (lib/rex.sh
-# rex_memory_restart) is stubbed: each call is logged to $SP_FX/restarts and
-# answers $SP_FX/restart.out (default: restarted).
+# rex_memory_restart) is stubbed: each call is logged to $SP_FX/restarts (its
+# arguments: `<name>`, or `<name> fresh`) and answers $SP_FX/restart.out
+# (default: restarted).
 _mr_box() {
   sp_setup || return 1
   printf 'workspaces:\n' > "$CEL_REGISTRY"
@@ -34,7 +35,7 @@ SH
 cel_agent_list() { jq -c '{result: {agents: .}}' "$SP_FX/agents.json"; }
 ws_orchestrator_mode() { if [ -f "$SP_FX/mode.$2" ]; then cat "$SP_FX/mode.$2"; else printf 'manual\tdefault'; fi; }
 ws_name() { printf '%s' "${1##*/}"; }
-rex_memory_restart() { printf '%s\n' "$1" >> "$SP_FX/restarts"; if [ -f "$SP_FX/restart.out" ]; then cat "$SP_FX/restart.out"; else printf 'restarted\t/sess/%s.jsonl\n' "$1"; fi; }
+rex_memory_restart() { printf '%s\n' "$*" >> "$SP_FX/restarts"; if [ -f "$SP_FX/restart.out" ]; then cat "$SP_FX/restart.out"; else printf 'restarted\t/sess/%s.jsonl\n' "$1"; fi; }
 EOF
 }
 _mr() { CEL_BRIDGE_TEST_STUBS="$SP_STUBS" "$CEL_ROOT/bin/cel" steward --step mem_restart; }
@@ -253,6 +254,172 @@ test_steward_escalates_a_failed_memory_restart_to_root() {
   sp_teardown
 }
 
+# THE HARD CEILING (memory.ceiling_mb, default twice the limit): an agent
+# over it that stays busy is never killed or restarted mid-turn; it is ASKED,
+# once, to write a handoff to its own folder and stop at its turn's end, and
+# root is told once - who, its memory, the limit, the ceiling, that it was
+# asked. Ticks after say nothing more, and the restart window (it was
+# restarted for memory an hour ago) does not hold the ask back. A busy agent
+# over the limit but under the ceiling waits for its idle restart, as before.
+_mr_set() { # <name> <jq update>: one roster row changed
+  jq --arg n "$1" "(.[] | select(.name == \$n)) |= ($2)" "$SP_FX/agents.json" > "$SP_FX/a.tmp" && mv "$SP_FX/a.tmp" "$SP_FX/agents.json"
+}
+test_steward_asks_a_busy_agent_over_the_memory_ceiling_to_hand_off_once() {
+  _mr_box || { sp_teardown; return 1; }
+  local out handoff="$SP_FX/alpha/.cel/products/alpha/orchestrator/handoff.md"
+  _mr_agent alpha-orch 4901 5767168 solo working
+  printf 'mem-restart-alpha-orch %s\n' "$(( $(date +%s) - 3600 ))" > "$CEL_STEWARD_STATE"
+  _mr_agent beta-orch 4902 3500000 solo working beta
+  out="$(_mr 2>&1)"
+  assert_eq "$(_restarts)" "" || { echo "$out"; sp_teardown; return 1; }
+  assert_eq "$(_mail alpha '.to == "alpha-orch" and .kind == "status" and .fp == "mem-ceiling-alpha-orch"')" 1 || { echo "$out"; sp_teardown; return 1; }
+  local ask; ask="$(jq -rs '.[] | select(.to == "alpha-orch") | .message' "$CEL_INBOX_DIR/alpha.jsonl")"
+  assert_contains "$ask" "you have grown to 5.5G of memory (PSS), over this box's hard ceiling of 5.0G (memory.ceiling_mb)" || { sp_teardown; return 1; }
+  assert_contains "$ask" "finish the step in hand; write a handoff to $handoff" || { sp_teardown; return 1; }
+  assert_contains "$ask" "start nothing new; then end your turn and stay stopped" || { sp_teardown; return 1; }
+  assert_contains "$ask" "the steward restarts you in place, in your own Rex window and your saved session" || { sp_teardown; return 1; }
+  assert_eq "$(_mail alpha '.to == "root" and .fp == "mem-ceiling-alpha-orch"')" 1 || { sp_teardown; return 1; }
+  local root; root="$(jq -rs '.[] | select(.to == "root") | .message' "$CEL_INBOX_DIR/alpha.jsonl")"
+  assert_contains "$root" "alpha-orch has grown to 5.5G of memory (PSS), over this box's hard ceiling of 5.0G (memory.ceiling_mb). Its restart limit is 2.5G (memory.restart_mb)" || { sp_teardown; return 1; }
+  assert_contains "$root" "It has been asked, once, to finish the step in hand, write a handoff to $handoff and stop at the end of its turn" || { sp_teardown; return 1; }
+  assert_contains "$root" "Nothing is killed" || { sp_teardown; return 1; }
+  # under the ceiling: as before, waiting for its idle restart, nobody told
+  assert_contains "$out" "beta-orch is at 3.3G of memory (limit 2.5G) - its restart waits until it is idle: it is working" || { echo "$out"; sp_teardown; return 1; }
+  assert_eq "$(_mail beta 'true')" 0 || { sp_teardown; return 1; }
+  # the second and third ticks: nothing more, still no restart
+  _mr >/dev/null 2>&1
+  out="$(_mr 2>&1)"
+  assert_eq "$(_mail alpha 'true')" 2 || { echo "$out"; sp_teardown; return 1; }
+  assert_eq "$(_restarts)" "" || { sp_teardown; return 1; }
+  assert_contains "$out" "alpha-orch is at 5.5G of memory (limit 2.5G) - its restart waits until it is idle: it is working; it was asked to hand off and stop" || { echo "$out"; sp_teardown; return 1; }
+  sp_teardown
+}
+
+# ONCE IT STOPS, IT IS RESTARTED IN PLACE IN ITS SAVED SESSION - the window
+# does not hold it back, since it stopped for this - with the owner's routine
+# restart notice; the agent is told on the next tick, once its memory says
+# the session gave it back, and pointed at its handoff. The episode is then
+# over: a later climb over the ceiling asks again.
+test_steward_restarts_an_asked_agent_in_its_session_once_it_stops() {
+  _mr_box || { sp_teardown; return 1; }
+  local out handoff="$SP_FX/alpha/.cel/products/alpha/orchestrator/handoff.md"
+  _mr_agent alpha-orch 4911 5767168 solo working
+  printf 'mem-restart-alpha-orch %s\n' "$(( $(date +%s) - 3600 ))" > "$CEL_STEWARD_STATE"
+  _mr >/dev/null 2>&1
+  _mr_set alpha-orch '.agent_status = "idle"'
+  out="$(_mr 2>&1)"
+  assert_eq "$(_restarts)" "alpha-orch" || { echo "$out"; sp_teardown; return 1; }
+  assert_eq "$(_mail alpha '.to == "owner" and .notice == "restart" and .routine == true and .group_key == "mem-restart"')" 1 || { sp_teardown; return 1; }
+  assert_contains "$(jq -rs '.[] | select(.to == "owner") | .happened // .message' "$CEL_INBOX_DIR/alpha.jsonl")" "so it was asked to write a handoff and stop at the end of its turn. It stopped, and was restarted in place, in its own Rex window and its saved session (/sess/alpha-orch.jsonl)" || { echo "$out"; sp_teardown; return 1; }
+  # told next tick, not yet
+  assert_eq "$(_mail alpha '.to == "alpha-orch" and (.message | contains("you were restarted"))')" 0 || { sp_teardown; return 1; }
+  # the next tick: its session gave the memory back
+  _mr_proc 4911 1 100000 1000000 /usr/bin/omp --resume x
+  out="$(_mr 2>&1)"
+  assert_eq "$(_restarts)" "alpha-orch" || { echo "$out"; sp_teardown; return 1; }
+  assert_eq "$(_mail alpha '.to == "alpha-orch" and (.message | contains("you were restarted in place, in your own Rex window and your saved session, to free memory"))')" 1 || { echo "$out"; sp_teardown; return 1; }
+  assert_contains "$(jq -rs '.[] | select(.to == "alpha-orch") | .message' "$CEL_INBOX_DIR/alpha.jsonl")" "and are at 976M now. Read your handoff at $handoff if you wrote one" || { sp_teardown; return 1; }
+  _mr >/dev/null 2>&1
+  assert_eq "$(_mail alpha '.to == "alpha-orch"')" 2 || { sp_teardown; return 1; }
+  # a new episode: over the ceiling and busy again, asked again
+  _mr_proc 4911 1 100000 5767168 /usr/bin/omp --resume x
+  _mr_set alpha-orch '.agent_status = "working"'
+  _mr >/dev/null 2>&1
+  assert_eq "$(jq -s '[.[] | select(.to == "alpha-orch" and (.message | contains("write a handoff to")))] | length' "$CEL_INBOX_DIR/alpha.jsonl")" 2 || { sp_teardown; return 1; }
+  sp_teardown
+}
+
+# STILL OVER THE LIMIT STRAIGHT AFTER ITS RESTART IN ITS SESSION: the next
+# restart, once it is idle, is fresh, from the handoff it wrote since it was
+# asked - the owner told, the agent pointed at the handoff. With no handoff
+# written since the ask (an old one does not count) it is not restarted
+# again: it is told so, and left to the window.
+test_steward_restarts_an_asked_agent_fresh_from_its_handoff_when_its_session_holds_the_memory() {
+  _mr_box || { sp_teardown; return 1; }
+  local out a_off="$SP_FX/alpha/.cel/products/alpha/orchestrator/handoff.md" b_off="$SP_FX/beta/.cel/products/beta/orchestrator/handoff.md"
+  _mr_agent alpha-orch 4921 5767168 solo working
+  _mr_agent beta-orch 4922 5767168 solo working beta
+  mkdir -p "${b_off%/*}"; echo 'an old handoff' > "$b_off"; touch -d '-1 hour' "$b_off"
+  _mr >/dev/null 2>&1
+  mkdir -p "${a_off%/*}"; echo 'open: widget#5, waits on its review' > "$a_off"
+  _mr_set alpha-orch '.agent_status = "idle"'
+  _mr_set beta-orch '.agent_status = "idle"'
+  _mr >/dev/null 2>&1
+  assert_eq "$(_restarts)" "alpha-orch beta-orch" || { sp_teardown; return 1; }
+  # the next tick: both still over the limit
+  out="$(_mr 2>&1)"
+  assert_eq "$(_restarts)" "alpha-orch beta-orch alpha-orch fresh" || { echo "$out"; sp_teardown; return 1; }
+  assert_contains "$out" "alpha-orch was restarted again to free memory: its saved session alone was still at 5.5G right after its restart in place" || { echo "$out"; sp_teardown; return 1; }
+  local told; told="$(jq -rs '.[] | select(.to == "alpha-orch" and (.message | contains("restarted fresh"))) | .message' "$CEL_INBOX_DIR/alpha.jsonl")"
+  assert_contains "$told" "This is a new session - your earlier conversation is not in it. Read your handoff at $a_off first" || { sp_teardown; return 1; }
+  assert_contains "$(jq -rs '[.[] | select(.to == "owner") | .happened // .message] | join("\n")' "$CEL_INBOX_DIR/alpha.jsonl")" "so it was restarted fresh, in its own Rex window, and pointed at the handoff it wrote ($a_off)" || { sp_teardown; return 1; }
+  # no handoff since the ask: not restarted again, told so
+  assert_contains "$out" "beta-orch's saved session did not give the memory back (5.5G, limit 2.5G), and it wrote no handoff to $b_off since it was asked" || { sp_teardown; return 1; }
+  assert_eq "$(_mail beta '.to == "beta-orch" and (.message | contains("there is no handoff from you"))')" 1 || { sp_teardown; return 1; }
+  # and that was the end of both episodes
+  out="$(_mr 2>&1)"
+  assert_eq "$(_restarts)" "alpha-orch beta-orch alpha-orch fresh" || { echo "$out"; sp_teardown; return 1; }
+  assert_contains "$out" "beta-orch is at 5.5G of memory (limit 2.5G) - it was restarted for memory 0h ago" || { echo "$out"; sp_teardown; return 1; }
+  sp_teardown
+}
+
+# CORE IS TOLD, NOT ASKED (root's mailbox is its own, in the box's first
+# workspace): once per episode, never restarted. AN AGENT ITS OWNER STOPPED
+# OR SWITCHED OFF IS LEFT ALONE: its retirement begun, its product `none` or
+# switched off on this box - no ask, no word to root.
+test_steward_tells_core_and_leaves_an_owner_stopped_agent_alone_at_the_memory_ceiling() {
+  _mr_box || { sp_teardown; return 1; }
+  local out
+  _mr_agent core 4931 5767168 core working
+  _mr_agent alpha-orch 4932 5767168 solo working
+  printf 'manual\tworkspace.local.yaml' > "$SP_FX/mode.alpha"
+  _mr_agent beta-orch 4933 5767168 solo working beta
+  printf 'none\tproduct' > "$SP_FX/mode.beta"
+  _mr_agent delta-orch 4934 5767168 solo working beta
+  _mr_set delta-orch '.relaunch[4] = "delta"'
+  mkdir -p "$CEL_REX_STATE/retirements"; : > "$CEL_REX_STATE/retirements/delta-orch-4934-100000-1.json"
+  out="$(_mr 2>&1)"
+  assert_eq "$(_restarts)" "" || { echo "$out"; sp_teardown; return 1; }
+  assert_eq "$(_mail alpha '.to == "root" and .fp == "mem-ceiling-core"')" 1 || { echo "$out"; sp_teardown; return 1; }
+  local msg; msg="$(jq -rs '.[] | select(.to == "root") | .message' "$CEL_INBOX_DIR/alpha.jsonl")"
+  assert_contains "$msg" "core has grown to 5.5G of memory (PSS), over this box's hard ceiling of 5.0G (memory.ceiling_mb; the restart limit is 2.5G, memory.restart_mb). The steward never restarts core and does not ask it to stop" || { sp_teardown; return 1; }
+  assert_eq "$(_mail alpha '.to != "root"')" 0 || { sp_teardown; return 1; }
+  assert_eq "$(_mail beta 'true')" 0 || { sp_teardown; return 1; }
+  _mr >/dev/null 2>&1
+  assert_eq "$(_mail alpha 'true')" 1 || { sp_teardown; return 1; }
+  # back under the limit and over the ceiling again: told again
+  _mr_proc 4931 1 100000 1000000 /usr/bin/omp --resume x
+  _mr >/dev/null 2>&1
+  _mr_proc 4931 1 100000 5767168 /usr/bin/omp --resume x
+  _mr >/dev/null 2>&1
+  assert_eq "$(jq -s '[.[] | select(.to == "root" and (.message | contains("core has grown")))] | length' "$CEL_INBOX_DIR/alpha.jsonl")" 2 || { sp_teardown; return 1; }
+  assert_eq "$(_restarts)" "" || { sp_teardown; return 1; }
+  sp_teardown
+}
+
+# A CEILING NOT ABOVE THE LIMIT IS REFUSED, said once: the ceiling is then
+# twice the limit. A ceiling above it is the box's own.
+test_steward_refuses_a_memory_ceiling_below_the_limit() {
+  _mr_box || { sp_teardown; return 1; }
+  local out
+  printf 'memory:\n  restart_mb: 2048\n  ceiling_mb: 1024\n' > "$CEL_CONFIG_FILE"
+  _mr_agent alpha-orch 4941 3700000 solo working
+  out="$(_mr 2>&1)"
+  assert_contains "$out" "memory.ceiling_mb in the box config is 1024, which is not a number of megabytes above memory.restart_mb (2048): it is ignored, and the hard memory ceiling is twice the limit, 4.0G" || { echo "$out"; sp_teardown; return 1; }
+  assert_eq "$(_mail alpha 'true')" 0 || { sp_teardown; return 1; }   # 3.5G is under 4.0G
+  _mr_proc 4941 1 100000 4500000 /usr/bin/omp --resume x
+  out="$(_mr 2>&1)"
+  case "$out" in *"memory.ceiling_mb in the box config"*) echo "said again: $out"; sp_teardown; return 1 ;; esac
+  assert_contains "$(jq -rs '.[] | select(.to == "root") | .message' "$CEL_INBOX_DIR/alpha.jsonl")" "alpha-orch has grown to 4.3G of memory (PSS), over this box's hard ceiling of 4.0G" || { echo "$out"; sp_teardown; return 1; }
+  # the box's own ceiling, above the limit
+  printf '[]' > "$SP_FX/agents.json"
+  printf 'memory:\n  restart_mb: 2048\n  ceiling_mb: 3072\n' > "$CEL_CONFIG_FILE"
+  _mr_agent beta-orch 4942 3300000 solo working beta
+  out="$(_mr 2>&1)"
+  assert_contains "$(jq -rs '.[] | select(.to == "root") | .message' "$CEL_INBOX_DIR/beta.jsonl")" "over this box's hard ceiling of 3.0G" || { echo "$out"; sp_teardown; return 1; }
+  sp_teardown
+}
+
 # lib/rex.sh rex_memory_restart: the agent's own recorded line with
 # `--restart --pane <its terminal>`, and what became of it - restarted (a new
 # live runtime under the receipt), refused (the old one still runs; or its
@@ -279,6 +446,12 @@ test_rex_memory_restart_runs_the_recorded_line_in_place() {
     out="$(rex_memory_restart alpha-orch)"
     assert_eq "$(cat "$T/argv")" "$CEL_REX_STATE/alpha-orch.json --restart --pane rex/session:1/block:1" || exit 1
     assert_eq "$out" "$(printf 'restarted\t%s/s.jsonl' "$T")" || exit 1
+    kill "$(jq -r .pid "$CEL_REX_STATE/alpha-orch.json")" 2>/dev/null
+    # fresh: the same line, a new session in the same terminal
+    _receipt "$old"
+    out="$(rex_memory_restart alpha-orch fresh)"
+    assert_eq "$(cat "$T/argv")" "$CEL_REX_STATE/alpha-orch.json --restart --fresh --pane rex/session:1/block:1" || exit 1
+    assert_eq "${out%%$'\t'*}" restarted || exit 1
     kill "$(jq -r .pid "$CEL_REX_STATE/alpha-orch.json")" 2>/dev/null
     # refused: the old runtime is untouched
     _receipt "$old"

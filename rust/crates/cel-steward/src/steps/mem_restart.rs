@@ -46,6 +46,28 @@
 //! Codex, agy) is never idle here, and is said so on stdout. `cel agent start
 //! --restart` refuses a working agent itself, at the moment it acts.
 //!
+//! THE HARD CEILING: AN AGENT THAT IS NEVER IDLE. On 2026-12-08 a product's
+//! agent was never idle - subagents and land jobs kept writing to its
+//! session - so this step waited at 5.3 GB and again at 6.8 GB, until the
+//! kernel killed it at 9.3 GB and it stayed down for hours. Over
+//! `memory.ceiling_mb` (box config, default twice the limit; a configured
+//! ceiling not above the limit is refused, said once, and the default used)
+//! a busy agent is ASKED, once per episode (steward state `mem-ceiling-<name>`,
+//! from that tick until it was restarted or dropped back under the limit):
+//! the agent to finish the step in hand, write a handoff to the file named
+//! for it (`Agent::handoff`), start nothing new and end its turn; root, in
+//! one message, who, its memory, the limit and the ceiling. NOTHING IS KILLED
+//! and no turn is cut short: the agent is restarted, as above, only once it is
+//! idle - then not held back by the window, since it stopped for this - and an
+//! agent that ignores the mail keeps running, the kernel still the last
+//! resort. Its restart is in place in its saved session, and the agent hears
+//! of it on the next tick, which says whether that session gave the memory
+//! back: over the limit still, it is restarted once more, FRESH (`--restart
+//! --fresh`, lib/rex.sh), and pointed at the handoff it wrote since it was
+//! asked - with no such handoff it is left to the window. Core is told (root's
+//! mailbox is its own), never asked and never restarted; an agent its owner
+//! stopped or switched off is left alone, as above.
+//!
 //! WHAT IS SAID. A restart is a routine `restart` notice for the owner (one
 //! per agent, group `mem-restart`), and the agent is told. A restart that
 //! failed goes to root: an escalation when the agent still runs untouched, a
@@ -77,6 +99,44 @@ const QUIET_SECS: u64 = 900;
 const GRACE_SECS: i64 = 120;
 /// How much of a transcript's end is read for its last message.
 const TAIL_BYTES: u64 = 4 << 20;
+
+/// An agent's ceiling episode in the steward's state: `mem-ceiling-<name>`.
+const EPISODE: &str = "mem-ceiling-";
+/// A configured ceiling the step refused, said once while it stands.
+const CEILING_NOTE: &str = "memory-ceiling-config";
+
+/// The box's numbers, read once per step.
+struct Limits {
+    limit_mb: u64,
+    ceiling_mb: u64,
+    hours: u64,
+}
+
+/// Where an agent stands with the hard ceiling (steward state
+/// `mem-ceiling-<name>`).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Episode {
+    /// Asked at `at`, at `mb`, to hand off and stop.
+    Asked { at: i64, mb: u64 },
+    /// Asked at `at` (at `mb`) and restarted in its saved session since: the
+    /// next tick that sees it says whether that gave the memory back.
+    Resumed { at: i64, mb: u64 },
+    /// Core: told, never asked.
+    Told,
+}
+
+impl Episode {
+    fn read(t: &Tick, key: &str) -> Option<Episode> {
+        let r = t.state.record(key);
+        let n = |i: usize| r.get(i).and_then(|v| v.parse::<u64>().ok());
+        match (r.first().map(String::as_str), n(1), n(2)) {
+            (Some("asked"), Some(at), Some(mb)) => Some(Episode::Asked { at: at as i64, mb }),
+            (Some("resumed"), Some(at), Some(mb)) => Some(Episode::Resumed { at: at as i64, mb }),
+            (Some("told"), _, _) => Some(Episode::Told),
+            _ => None,
+        }
+    }
+}
 
 pub(crate) fn run(t: &mut Tick) -> End {
     match sweep(t) {
@@ -125,6 +185,30 @@ pub(crate) fn human(mb: u64) -> String {
     }
 }
 
+/// The hard ceiling: `memory.ceiling_mb` when it is above the limit, else
+/// twice the limit - a refused value said once while it stands.
+fn ceiling(t: &mut Tick, limit_mb: u64) -> Step<u64> {
+    let raw = config(t, "ceiling_mb")?;
+    let twice = limit_mb.saturating_mul(2);
+    match raw.parse::<u64>() {
+        Ok(n) if n > limit_mb => {}
+        _ if raw.is_empty() => {}
+        _ => {
+            if t.state.news(CEILING_NOTE, &raw) {
+                warn(&format!(
+                    "memory.ceiling_mb in the box config is {raw}, which is not a number of megabytes above memory.restart_mb ({limit_mb}): it is ignored, and the hard memory ceiling is twice the limit, {}",
+                    human(twice)
+                ));
+            }
+            return Ok(twice);
+        }
+    }
+    if t.state.has(CEILING_NOTE) {
+        t.state.forget(CEILING_NOTE);
+    }
+    Ok(raw.parse::<u64>().unwrap_or(twice))
+}
+
 fn sweep(t: &mut Tick) -> Step<()> {
     if switched_off(t)? {
         return Ok(());
@@ -137,85 +221,403 @@ fn sweep(t: &mut Tick) -> Step<()> {
         _ => return Ok(()),
     };
     let candidates: Vec<Agent> = agents.iter().filter_map(Agent::of).collect();
-    if candidates.is_empty() {
+    let core = agents.iter().find_map(Core::of);
+    // An episode outlives no agent: one off the roster was stopped.
+    if t.state.any(EPISODE) {
+        let keep: Vec<String> = candidates
+            .iter()
+            .map(|a| a.name.as_str())
+            .chain(core.iter().map(|c| c.name.as_str()))
+            .map(|n| format!("{EPISODE}{n}"))
+            .collect();
+        t.state.forget_unseen(EPISODE, &keep);
+    }
+    if candidates.is_empty() && core.is_none() {
         return Ok(());
     }
     let limit_mb = positive(&config(t, "restart_mb")?, DEFAULT_MB);
-    let hours = positive(&config(t, "restart_every_hours")?, DEFAULT_HOURS);
+    let l = Limits {
+        limit_mb,
+        ceiling_mb: ceiling(t, limit_mb)?,
+        hours: positive(&config(t, "restart_every_hours")?, DEFAULT_HOURS),
+    };
     let procs = Procs::read();
+    if let Some(c) = &core {
+        core_ceiling(t, c, &procs, &l)?;
+    }
     for a in candidates {
-        let mb = procs.tree_kib(a.pid) / 1024;
-        if mb <= limit_mb {
-            continue;
-        }
-        let (size, limit) = (human(mb), human(limit_mb));
-        // MANUAL = NOT AUTO-STARTED, NOT DO-NOT-TOUCH: only `none` and the
-        // owner's local off switch (manual from workspace.local.yaml) keep
-        // a running agent from its restart.
-        let m = t
-            .ask_quiet(&["ws_orchestrator_mode", &a.wsdir, &a.product])?
-            .out;
-        let mut f = m.split('\n').next().unwrap_or("").split('\t');
-        let (mode, src) = (f.next().unwrap_or(""), f.next().unwrap_or(""));
-        if mode == "none" || src == "workspace.local.yaml" {
-            continue;
-        }
-        if retiring(&a) {
-            continue;
-        }
-        let key = format!("mem-restart-{}", a.name);
-        let now = epoch_secs();
-        let last = t
-            .state
-            .value(&key)
-            .and_then(|v| v.parse::<i64>().ok())
-            .unwrap_or(0);
-        if last > 0 && now - last < (hours * 3600) as i64 {
-            warn(&format!(
-                "{} is at {size} of memory (limit {limit}) - it was restarted for memory {}h ago, and is not again within {hours}h",
-                a.name,
-                (now - last) / 3600
-            ));
-            continue;
-        }
-        if let Some(why) = busy(&a, &procs) {
-            warn(&format!(
-                "{} is at {size} of memory (limit {limit}) - its restart waits until it is idle: {why}",
-                a.name
-            ));
-            continue;
-        }
-        // Recorded before it runs: a restart that fails is not retried
-        // within the window either - and one that cannot be recorded does
-        // not run, or it could run again every tick.
-        if t.state.set(&key, &[&now.to_string()]).is_err() {
-            warn(&format!(
-                "{} is at {size} of memory (limit {limit}) - not restarting it: the steward's state ({}) cannot be written, so the restart could not be counted",
-                a.name,
-                t.state.path().display()
-            ));
-            continue;
-        }
-        let r = t.ask(&["rex_memory_restart", &a.name])?;
-        let line = r.out.split('\n').next().unwrap_or("").to_string();
-        let (outcome, detail) = line.split_once('\t').unwrap_or((line.as_str(), ""));
-        if outcome == "gone" {
-            // stopped since the roster was read: the owner's, not a failure
-            ok(&format!(
-                "{} was not restarted for memory: {detail}",
-                a.name
-            ));
-            continue;
-        }
-        let ws = t.ask_quiet(&["ws_name", &a.wsdir])?.out;
-        let ws = ws.split('\n').next().unwrap_or("").to_string();
-        if outcome == "restarted" {
-            restarted(t, &a, &ws, &size, &limit, hours, detail);
-        } else {
-            failed(t, &a, &ws, &size, &limit, hours, outcome, detail);
-        }
+        one(t, &a, &procs, &l)?;
     }
     Ok(())
+}
+
+/// One agent: restarted when it is over the limit and idle, asked to hand
+/// off and stop when it is over the ceiling and busy.
+fn one(t: &mut Tick, a: &Agent, procs: &Procs, l: &Limits) -> Step<()> {
+    let mb = procs.tree_kib(a.pid) / 1024;
+    let key = format!("{EPISODE}{}", a.name);
+    let ep = Episode::read(t, &key);
+    let (size, limit) = (human(mb), human(l.limit_mb));
+    if mb <= l.limit_mb {
+        if let Some(e) = ep {
+            t.state.forget(&key);
+            if let Episode::Resumed { mb: was, .. } = e {
+                ok(&format!(
+                    "{} was restarted in its saved session to free memory and is at {size} now, under the limit of {limit}",
+                    a.name
+                ));
+                let ws = ws_of(t, a)?;
+                if !ws.is_empty() {
+                    t.inbox.send(&ws, &a.name, "status", "", &format!(
+                        "steward: you were restarted in place, in your own Rex window and your saved session, to free memory, as the steward told you it would: you had grown to {}, over this box's hard ceiling of {}, and are at {size} now. Read your handoff at {} if you wrote one, and carry on from where you stopped.",
+                        human(was), human(l.ceiling_mb), a.handoff
+                    ));
+                }
+            } else {
+                ok(&format!(
+                    "{} is back under the memory limit ({size}, limit {limit}): it is no longer waited on to hand off and stop",
+                    a.name
+                ));
+            }
+        }
+        return Ok(());
+    }
+    // MANUAL = NOT AUTO-STARTED, NOT DO-NOT-TOUCH: only `none` and the
+    // owner's local off switch (manual from workspace.local.yaml) keep a
+    // running agent from its restart - and from being asked to stop.
+    let m = t
+        .ask_quiet(&["ws_orchestrator_mode", &a.wsdir, &a.product])?
+        .out;
+    let mut f = m.split('\n').next().unwrap_or("").split('\t');
+    let (mode, src) = (f.next().unwrap_or(""), f.next().unwrap_or(""));
+    if mode == "none" || src == "workspace.local.yaml" || retiring(&a.name, a.pid) {
+        if ep.is_some() {
+            t.state.forget(&key);
+        }
+        return Ok(());
+    }
+    if let Some(Episode::Resumed { at, mb: was }) = ep {
+        return after_resume(t, a, procs, l, &key, at, was, mb);
+    }
+    let asked = matches!(ep, Some(Episode::Asked { .. }));
+    let rkey = format!("mem-restart-{}", a.name);
+    let now = epoch_secs();
+    let last = t
+        .state
+        .value(&rkey)
+        .and_then(|v| v.parse::<i64>().ok())
+        .unwrap_or(0);
+    // An agent asked to stop for its restart is not held back by the window.
+    let held = !asked && last > 0 && now - last < (l.hours * 3600) as i64;
+    let window = || {
+        warn(&format!(
+            "{} is at {size} of memory (limit {limit}) - it was restarted for memory {}h ago, and is not again within {}h",
+            a.name,
+            (now - last) / 3600,
+            l.hours
+        ))
+    };
+    if held && mb <= l.ceiling_mb {
+        window();
+        return Ok(());
+    }
+    if let Some(why) = busy(a, procs) {
+        if ep.is_none() && mb > l.ceiling_mb {
+            return ask(t, a, &key, mb, l);
+        }
+        warn(&format!(
+            "{} is at {size} of memory (limit {limit}) - its restart waits until it is idle: {why}{}",
+            a.name,
+            if asked {
+                "; it was asked to hand off and stop"
+            } else {
+                ""
+            }
+        ));
+        return Ok(());
+    }
+    if held {
+        window();
+        return Ok(());
+    }
+    // Recorded before it runs: a restart that fails is not retried
+    // within the window either - and one that cannot be recorded does
+    // not run, or it could run again every tick.
+    if t.state.set(&rkey, &[&now.to_string()]).is_err() {
+        warn(&format!(
+            "{} is at {size} of memory (limit {limit}) - not restarting it: the steward's state ({}) cannot be written, so the restart could not be counted",
+            a.name,
+            t.state.path().display()
+        ));
+        return Ok(());
+    }
+    let r = t.ask(&["rex_memory_restart", &a.name])?;
+    let line = r.out.split('\n').next().unwrap_or("").to_string();
+    let (outcome, detail) = line.split_once('\t').unwrap_or((line.as_str(), ""));
+    if outcome != "restarted" && asked {
+        t.state.forget(&key);
+    }
+    if outcome == "gone" {
+        // stopped since the roster was read: the owner's, not a failure
+        ok(&format!(
+            "{} was not restarted for memory: {detail}",
+            a.name
+        ));
+        return Ok(());
+    }
+    let ws = ws_of(t, a)?;
+    let Some(Episode::Asked { at, mb: was }) = ep else {
+        if outcome == "restarted" {
+            restarted(t, a, &ws, &size, &limit, l.hours, detail);
+        } else {
+            failed(
+                t,
+                a,
+                &ws,
+                &size,
+                &limit,
+                l.hours,
+                outcome,
+                detail,
+                "in-place restart",
+                &a.restart_cmd,
+            );
+        }
+        return Ok(());
+    };
+    if outcome != "restarted" {
+        failed(
+            t,
+            a,
+            &ws,
+            &size,
+            &limit,
+            l.hours,
+            outcome,
+            detail,
+            "in-place restart",
+            &a.restart_cmd,
+        );
+        return Ok(());
+    }
+    let session = if detail.is_empty() {
+        String::new()
+    } else {
+        format!(" ({detail})")
+    };
+    let happened = format!(
+        "steward: {} had grown to {size} of memory (PSS), over this box's hard ceiling of {} (memory.ceiling_mb; its restart limit is {limit}, memory.restart_mb), while it stayed busy, so it was asked to write a handoff and stop at the end of its turn. It stopped, and was restarted in place, in its own Rex window and its saved session{session}. If that session alone is still over the limit, it is restarted once more, fresh, from its handoff ({}).",
+        a.name,
+        human(l.ceiling_mb),
+        a.handoff
+    );
+    ok(&happened);
+    notice(t, &ws, &a.name, &happened);
+    // The agent hears of it next tick, which says whether its session gave
+    // the memory back; told now when that cannot be recorded.
+    let resumed = [String::from("resumed"), at.to_string(), was.to_string()];
+    let resumed: Vec<&str> = resumed.iter().map(String::as_str).collect();
+    if t.state.set(&key, &resumed).is_err() && !ws.is_empty() {
+        t.inbox.send(&ws, &a.name, "status", "", &format!(
+            "steward: you were restarted in place, in your own Rex window and your saved session, to free memory, as the steward told you it would: you had grown to {}, over this box's hard ceiling of {}. Read your handoff at {} if you wrote one, and carry on from where you stopped.",
+            human(was), human(l.ceiling_mb), a.handoff
+        ));
+    }
+    Ok(())
+}
+
+/// Asks a busy agent over the ceiling, once, to hand off and stop, and tells
+/// root. Nothing is said that cannot be recorded as said.
+fn ask(t: &mut Tick, a: &Agent, key: &str, mb: u64, l: &Limits) -> Step<()> {
+    let (size, limit, ceiling) = (human(mb), human(l.limit_mb), human(l.ceiling_mb));
+    let ws = ws_of(t, a)?;
+    if ws.is_empty() {
+        warn(&format!(
+            "{} is at {size} of memory, over the hard ceiling of {ceiling}, and busy - not asked to stop: its workspace has no name to mail it in",
+            a.name
+        ));
+        return Ok(());
+    }
+    let now = epoch_secs().to_string();
+    if t.state.set(key, &["asked", &now, &mb.to_string()]).is_err() {
+        warn(&format!(
+            "{} is at {size} of memory, over the hard ceiling of {ceiling}, and busy - not asked to stop: the steward's state ({}) cannot be written, so the ask could not be counted",
+            a.name,
+            t.state.path().display()
+        ));
+        return Ok(());
+    }
+    let to_agent = format!(
+        "steward: you have grown to {size} of memory (PSS), over this box's hard ceiling of {ceiling} (memory.ceiling_mb). Over {limit} (memory.restart_mb) an agent is restarted to free memory once it is idle, but you have stayed busy, and a runtime that keeps growing is killed by the kernel. So, once: finish the step in hand; write a handoff to {} (make its folder if it is missing) saying what is open and what each item waits on, including any background job or subagent still running; start nothing new; then end your turn and stay stopped - do not exit your runtime. Background jobs that finish on their own may finish: the restart waits for them. Once you are idle the steward restarts you in place, in your own Rex window and your saved session, and tells you; if that session alone is still over {limit}, you are restarted fresh and pointed at your handoff.",
+        a.handoff
+    );
+    if !t.inbox.send(&ws, &a.name, "status", key, &to_agent) {
+        t.state.forget(key);
+        warn(&format!(
+            "{} is at {size} of memory, over the hard ceiling of {ceiling}, and busy - the ask to hand off and stop could not be mailed to it in {ws}; asked again next tick",
+            a.name
+        ));
+        return Ok(());
+    }
+    let to_root = format!(
+        "steward: {} has grown to {size} of memory (PSS), over this box's hard ceiling of {ceiling} (memory.ceiling_mb). Its restart limit is {limit} (memory.restart_mb), but it has stayed busy, so it could not be restarted while idle. It has been asked, once, to finish the step in hand, write a handoff to {} and stop at the end of its turn. Once it is idle the steward restarts it in place, in its saved session (fresh, from that handoff, if the session alone is still over the limit). Nothing is killed: if it keeps working it keeps running, and if it keeps growing the kernel may kill it when the box runs out of memory.",
+        a.name, a.handoff
+    );
+    warn(&to_root);
+    t.inbox.send(&ws, "root", "escalation", key, &to_root);
+    Ok(())
+}
+
+/// The tick after an asked agent's restart in its saved session: still over
+/// the limit, it is restarted fresh from the handoff it wrote since it was
+/// asked - once it is idle.
+#[allow(clippy::too_many_arguments)]
+fn after_resume(
+    t: &mut Tick,
+    a: &Agent,
+    procs: &Procs,
+    l: &Limits,
+    key: &str,
+    at: i64,
+    was: u64,
+    mb: u64,
+) -> Step<()> {
+    let (size, limit, ceiling) = (human(mb), human(l.limit_mb), human(l.ceiling_mb));
+    if let Some(why) = busy(a, procs) {
+        warn(&format!(
+            "{} is at {size} right after its restart in its saved session (limit {limit}) - its fresh restart from its handoff waits until it is idle: {why}",
+            a.name
+        ));
+        return Ok(());
+    }
+    let since = SystemTime::UNIX_EPOCH + std::time::Duration::from_secs(at.max(0) as u64);
+    let handed_off = std::fs::metadata(&a.handoff)
+        .is_ok_and(|m| m.is_file() && m.len() > 0 && m.modified().is_ok_and(|w| w >= since));
+    if !handed_off {
+        t.state.forget(key);
+        warn(&format!(
+            "{}'s saved session did not give the memory back ({size}, limit {limit}), and it wrote no handoff to {} since it was asked, so it is not restarted fresh: it is restarted for memory again only after {}h",
+            a.name, a.handoff, l.hours
+        ));
+        let ws = ws_of(t, a)?;
+        if !ws.is_empty() {
+            t.inbox.send(&ws, &a.name, "status", "", &format!(
+                "steward: you were restarted in place, in your own Rex window and your saved session, to free memory: you had grown to {}, over this box's hard ceiling of {ceiling}. You are still at {size}, over the limit of {limit}, and there is no handoff from you at {} written since the steward asked, so you were not restarted again. Carry on from where you stopped.",
+                human(was), a.handoff
+            ));
+        }
+        return Ok(());
+    }
+    let rkey = format!("mem-restart-{}", a.name);
+    if t.state.set(&rkey, &[&epoch_secs().to_string()]).is_err() {
+        warn(&format!(
+            "{} is at {size} of memory (limit {limit}) - not restarting it fresh: the steward's state ({}) cannot be written, so the restart could not be counted",
+            a.name,
+            t.state.path().display()
+        ));
+        return Ok(());
+    }
+    let r = t.ask(&["rex_memory_restart", &a.name, "fresh"])?;
+    t.state.forget(key);
+    let line = r.out.split('\n').next().unwrap_or("").to_string();
+    let (outcome, detail) = line.split_once('\t').unwrap_or((line.as_str(), ""));
+    if outcome == "gone" {
+        ok(&format!(
+            "{} was not restarted fresh for memory: {detail}",
+            a.name
+        ));
+        return Ok(());
+    }
+    let ws = ws_of(t, a)?;
+    if outcome != "restarted" {
+        let by_hand = format!("{} --fresh", a.restart_cmd);
+        failed(
+            t,
+            a,
+            &ws,
+            &size,
+            &limit,
+            l.hours,
+            outcome,
+            detail,
+            "fresh restart from its handoff",
+            &by_hand,
+        );
+        return Ok(());
+    }
+    let happened = format!(
+        "steward: {} was restarted again to free memory: its saved session alone was still at {size} right after its restart in place (limit {limit}; it had grown to {}, over the hard ceiling of {ceiling}), so it was restarted fresh, in its own Rex window, and pointed at the handoff it wrote ({}). Its earlier conversation is not in the new session.",
+        a.name,
+        human(was),
+        a.handoff
+    );
+    ok(&happened);
+    notice(t, &ws, &a.name, &happened);
+    if !ws.is_empty() {
+        t.inbox.send(&ws, &a.name, "status", "", &format!(
+            "steward: you were restarted fresh to free memory: you had grown to {}, over this box's hard ceiling of {ceiling}, and your saved session alone still held {size} right after its restart, over the limit of {limit}. This is a new session - your earlier conversation is not in it. Read your handoff at {} first and carry on from it; anything it lists as running may have finished or died since, so check it before you rerun it.",
+            human(was), a.handoff
+        ));
+    }
+    Ok(())
+}
+
+/// Core over the ceiling: root (core's own mailbox) is told once per episode,
+/// in the box's first workspace. Core is never asked to stop or restarted.
+fn core_ceiling(t: &mut Tick, c: &Core, procs: &Procs, l: &Limits) -> Step<()> {
+    let mb = procs.tree_kib(c.pid) / 1024;
+    let key = format!("{EPISODE}{}", c.name);
+    let told = Episode::read(t, &key).is_some();
+    if mb <= l.limit_mb {
+        if told {
+            t.state.forget(&key);
+        }
+        return Ok(());
+    }
+    if told || mb <= l.ceiling_mb || retiring(&c.name, c.pid) {
+        return Ok(());
+    }
+    let ws = t.first_ws()?;
+    if ws.is_empty() || t.state.set(&key, &["told"]).is_err() {
+        return Ok(());
+    }
+    let msg = format!(
+        "steward: core has grown to {} of memory (PSS), over this box's hard ceiling of {} (memory.ceiling_mb; the restart limit is {}, memory.restart_mb). The steward never restarts core and does not ask it to stop, so it keeps running; if it keeps growing, the kernel may kill it when the box runs out of memory. To give the memory back, restart it in its saved session when it suits: /cel-restart in its pane (it restarts once its turn ends), or cel agent start core --restart while it is idle.",
+        human(mb),
+        human(l.ceiling_mb),
+        human(l.limit_mb)
+    );
+    warn(&msg);
+    if !t.inbox.send(&ws, "root", "escalation", &key, &msg) {
+        t.state.forget(&key);
+    }
+    Ok(())
+}
+
+/// The agent's workspace's name, empty when it has none.
+fn ws_of(t: &mut Tick, a: &Agent) -> Step<String> {
+    let ws = t.ask_quiet(&["ws_name", &a.wsdir])?.out;
+    Ok(ws.split('\n').next().unwrap_or("").to_string())
+}
+
+/// The owner's routine `restart` notice (group `mem-restart`); root hears it
+/// when it cannot be filed.
+fn notice(t: &Tick, ws: &str, name: &str, happened: &str) {
+    if ws.is_empty() {
+        return;
+    }
+    let title = format!("{name} was restarted to free memory");
+    let n = cel_inbox::notice::Notice {
+        asker: "steward",
+        kind: "restart",
+        title: &title,
+        happened,
+        group_key: "mem-restart",
+        cwd: &cel_inbox::pwd(),
+    };
+    if cel_inbox::notice::file(&t.inbox.dir, ws, &n).is_err() {
+        t.inbox.send(ws, "root", "escalation", "", happened);
+    }
 }
 
 fn restarted(t: &Tick, a: &Agent, ws: &str, size: &str, limit: &str, hours: u64, session: &str) {
@@ -228,19 +630,7 @@ fn restarted(t: &Tick, a: &Agent, ws: &str, size: &str, limit: &str, hours: u64,
     if ws.is_empty() {
         return;
     }
-    let title = format!("{} was restarted to free memory", a.name);
-    let n = cel_inbox::notice::Notice {
-        asker: "steward",
-        kind: "restart",
-        title: &title,
-        happened: &happened,
-        group_key: "mem-restart",
-        cwd: &cel_inbox::pwd(),
-    };
-    if cel_inbox::notice::file(&t.inbox.dir, ws, &n).is_err() {
-        // a notice that could not be filed: root hears it instead
-        t.inbox.send(ws, "root", "escalation", "", &happened);
-    }
+    notice(t, ws, &a.name, &happened);
     t.inbox.send(
         ws,
         &a.name,
@@ -252,6 +642,8 @@ fn restarted(t: &Tick, a: &Agent, ws: &str, size: &str, limit: &str, hours: u64,
     );
 }
 
+/// A restart that failed: root's. `what` names the restart, `by_hand` is the
+/// line that does it by hand.
 #[allow(clippy::too_many_arguments)]
 fn failed(
     t: &Tick,
@@ -262,6 +654,8 @@ fn failed(
     hours: u64,
     outcome: &str,
     detail: &str,
+    what: &str,
+    by_hand: &str,
 ) {
     let (state, kind) = if outcome == "refused" {
         ("It was not stopped and still runs", "escalation")
@@ -274,8 +668,8 @@ fn failed(
         detail
     };
     let msg = format!(
-        "steward: {} had grown to {size} of memory, over the box limit of {limit}, and its in-place restart failed: {detail}. {state}. The steward will not try again for {hours}h; by hand: {}",
-        a.name, a.restart_cmd
+        "steward: {} had grown to {size} of memory, over the box limit of {limit}, and its {what} failed: {detail}. {state}. The steward will not try again for {hours}h; by hand: {by_hand}",
+        a.name
     );
     err(&msg);
     if !ws.is_empty() {
@@ -297,6 +691,12 @@ struct Agent {
     rex_session: String,
     rex_block: String,
     restart_cmd: String,
+    /// Where it writes its handoff when it is asked to stop at the ceiling:
+    /// its own folder under the workspace's .cel/ - a lane's
+    /// (`.cel/solo/<p>/lane-<l>/`), the lead's (`.cel/products/<p>/lead/`,
+    /// the one folder its guard lets it write), the product agent's
+    /// (`.cel/products/<p>/orchestrator/`, beside its talks).
+    handoff: String,
 }
 
 impl Agent {
@@ -333,12 +733,25 @@ impl Agent {
             _ => return None,
         };
         let s = |k: &str| v.get_str(k).unwrap_or("").to_string();
+        let wsdir = s("workspace");
+        let lane = words
+            .iter()
+            .position(|w| w == "--lane")
+            .and_then(|i| words.get(i + 1))
+            .filter(|l| !l.is_empty());
+        let handoff = match lane {
+            Some(l) => format!("{wsdir}/.cel/solo/{product}/lane-{l}/handoff.md"),
+            None if words.get(2).map(String::as_str) == Some("lead") => {
+                format!("{wsdir}/.cel/products/{product}/lead/handoff.md")
+            }
+            None => format!("{wsdir}/.cel/products/{product}/orchestrator/handoff.md"),
+        };
         Some(Agent {
             name: s("name"),
             pid,
             status: s("agent_status"),
             runtime: s("agent"),
-            wsdir: s("workspace"),
+            wsdir,
             product,
             session: v
                 .get("agent_session")
@@ -348,16 +761,37 @@ impl Agent {
             rex_session: s("rex_session"),
             rex_block: s("rex_block"),
             restart_cmd: format!("cel {} --restart", words.join(" ")),
+            handoff,
         })
         .filter(|a| !a.name.is_empty() && a.pid > 1)
+    }
+}
+
+/// Core's roster row, when it is a live Rex launch.
+struct Core {
+    name: String,
+    pid: u32,
+}
+
+impl Core {
+    fn of(v: &Value) -> Option<Core> {
+        if v.get_str("backend") != Some("rex") || v.get_str("role") != Some("core") {
+            return None;
+        }
+        let pid = match v.get("pid") {
+            Some(Value::Num(n)) => n.parse().ok()?,
+            _ => return None,
+        };
+        let name = v.get_str("name").unwrap_or("").to_string();
+        (!name.is_empty() && pid > 1).then_some(Core { name, pid })
     }
 }
 
 /// Its retirement has begun (lib/rex.sh writes
 /// `retirements/<name>-<pid>-<start>-*.json` before it stops a launch): the
 /// agent is being stopped, not restarted.
-fn retiring(a: &Agent) -> bool {
-    let prefix = format!("{}-{}-", a.name, a.pid);
+fn retiring(name: &str, pid: u32) -> bool {
+    let prefix = format!("{name}-{pid}-");
     std::fs::read_dir(super::hooks::rex_state().join("retirements")).is_ok_and(|rd| {
         rd.filter_map(|e| e.ok())
             .any(|e| e.file_name().to_string_lossy().starts_with(&prefix))
@@ -615,6 +1049,39 @@ mod tests {
         assert_eq!(human(2560), "2.5G");
         assert_eq!(human(5060), "4.9G");
         assert_eq!(human(24576), "24G");
+    }
+
+    /// The handoff an agent is asked for is in its own folder: one its guard
+    /// lets it write (the lead writes nowhere else), never a repo checkout.
+    #[test]
+    fn the_handoff_is_asked_for_in_the_agents_own_folder() {
+        let at = |line: &str| {
+            Agent::of(
+                &json::parse(&format!(
+                    r#"{{"backend":"rex","name":"alpha-x","role":"solo","pid":4242,"workspace":"/w","relaunch":{line}}}"#
+                ))
+                .unwrap(),
+            )
+            .unwrap()
+            .handoff
+        };
+        assert_eq!(
+            at(r#"["agent","start","orchestrator","--product","alpha","--workspace","w"]"#),
+            "/w/.cel/products/alpha/orchestrator/handoff.md"
+        );
+        assert_eq!(
+            at(r#"["agent","start","solo","--product","alpha","--lane","ui","--workspace","w"]"#),
+            "/w/.cel/solo/alpha/lane-ui/handoff.md"
+        );
+        assert_eq!(
+            at(r#"["agent","start","lead","--product","alpha","--workspace","w"]"#),
+            "/w/.cel/products/alpha/lead/handoff.md"
+        );
+        // a line recorded before the renames
+        assert_eq!(
+            at(r#"["run","lead","--product","alpha","--workspace","w"]"#),
+            "/w/.cel/products/alpha/lead/handoff.md"
+        );
     }
 
     #[test]
