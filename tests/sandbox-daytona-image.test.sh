@@ -113,21 +113,31 @@ test_daytona_image_agent_and_offload_creates_boot_it_and_jobs_do_not() {
 }
 
 # `cel box offload` on Daytona boots the agent snapshot, so its route line is
-# honest about it: with none pushed and none named, it says here and why, and
-# nothing is made at Daytona; with one named or pushed, the sandbox.
+# honest about it: with none pushed and none named, a heavy class says here
+# and why, --heavy (which asks for the sandbox) is not run at all unless
+# --allow-local, and nothing is made at Daytona; with one named or pushed,
+# the sandbox.
 test_daytona_image_offload_with_no_snapshot_stays_here_and_says_so() {
   _di || return 1
   local l rc
   git init -q -b main "$T/repo" && printf 'one\n' >"$T/repo/README" && git -C "$T/repo" add README \
     && git -C "$T/repo" -c user.email=t@t -c user.name=t commit -qm one || return 1
-  _offroute() { (cd "$T/repo" && "$CEL_ROOT/bin/cel" box offload --provider daytona --heavy "$@" -- cargo build 2>&1) | grep -m1 '^cel box offload: '; }
+  _offroute() { (cd "$T/repo" && "$CEL_ROOT/bin/cel" box offload --provider daytona "$@" -- cargo build 2>&1) | grep -m1 '^cel box offload: '; }
   l="$(_offroute --dry-run)"
   assert_contains "$l" "here (build slot)" || return 1
   assert_contains "$l" "no agent snapshot is registered with Daytona" || return 1
-  # A run with none goes here from its first line, and makes nothing there.
-  rc=0; (cd "$T/repo" && "$CEL_ROOT/bin/cel" box offload --provider daytona --heavy --no-slot -- true) >"$T/out" 2>"$T/err" || rc=$?
+  l="$(_offroute --dry-run --heavy)"
+  assert_contains "$l" "NOT RUN - --heavy asks for the sandbox, and no agent snapshot is registered with Daytona" || return 1
+  # A --heavy run with none runs nothing, here or there.
+  rc=0; (cd "$T/repo" && "$CEL_ROOT/bin/cel" box offload --provider daytona --heavy --no-slot -- sh -c 'echo ran >"$1"' _ "$T/ran") >"$T/out" 2>"$T/err" || rc=$?
+  assert_eq "$rc" 125 || { cat "$T/err"; return 1; }
+  [ ! -e "$T/ran" ] || { echo "a --heavy command ran here with no snapshot to boot"; return 1; }
+  # Allowed to: it goes here from its first line, a line of its own says it
+  # fell back, and nothing is made there.
+  rc=0; (cd "$T/repo" && "$CEL_ROOT/bin/cel" box offload --provider daytona --heavy --allow-local --no-slot -- true) >"$T/out" 2>"$T/err" || rc=$?
   assert_eq "$rc" 0 || { cat "$T/err"; return 1; }
   assert_contains "$(head -1 "$T/err")" "cel box offload: here (directly)" || { cat "$T/err"; return 1; }
+  assert_contains "$(sed -n 2p "$T/err")" "cel box offload: FALLBACK - this runs on this box, not in the sandbox: no agent snapshot is registered with Daytona" || { cat "$T/err"; return 1; }
   assert_eq "$(_calls '.method == "POST" and .path == "/sandbox"')" 0 || { echo "a sandbox was made with no snapshot"; return 1; }
   # --image names one: the sandbox.
   l="$(_offroute --dry-run --image my-own)"

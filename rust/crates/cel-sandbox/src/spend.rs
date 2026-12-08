@@ -184,7 +184,7 @@ fn owner_ws() -> String {
 }
 
 /// `cel inbox send root <msg> --kind escalation --fp <fp>`, by this same binary.
-fn send(msg: &str, fp: &str) -> Result<()> {
+pub(crate) fn send(msg: &str, fp: &str) -> Result<()> {
     send_to("root", &owner_ws(), msg, fp)
 }
 

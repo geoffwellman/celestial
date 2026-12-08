@@ -631,6 +631,86 @@ sandbox_image_ensure() {
   c_ok "sandbox image: $SANDBOX_BASE_IMAGE built from docker/sandbox-base/Dockerfile (${sum:0:12})"
 }
 
+# THE DAYTONA SNAPSHOT FOLLOWS THE INSTALLED IMAGE RECIPE (docs/sandboxes.md
+# "The agent image"). Agent and offload sandboxes on Daytona boot the default
+# snapshot, and until 2026-12-08 only a push by hand moved it: a merged
+# change to docker/sandbox-base/Dockerfile was installed here and never
+# reached Daytona. Now every `cel update`'s reconcile pass asks the runtime
+# (`cel sandbox image status`, which reads this host alone) and, when the
+# default is not the installed recipe's, starts `cel sandbox image refresh
+# --provider daytona --auto` DETACHED, with a log of its own
+# (sandbox_snapshot_log): it builds the snapshot at Daytona, boots one
+# sandbox from it, runs the agent CLIs and cargo there, and only then makes
+# it the default; a failure leaves the default as it was and tells root,
+# once. The update never waits for it and never fails for it. Nothing is
+# started when Daytona is not configured, when no registered workspace
+# allows Daytona sandboxes (its workspace.yaml `sandbox:`), or for a recipe
+# whose refresh already failed (that is said, with the way to try again). It
+# costs a few minutes of one sandbox - said here, checked against the
+# month's ceiling by the refresh and booked in the spend ledger. Under the
+# suite only a Daytona on loopback (the tests' fake) is ever asked.
+SANDBOX_SNAPSHOT_UNIT=cel-sandbox-image-refresh
+sandbox_snapshot_log() { printf '%s' "${XDG_DATA_HOME:-$HOME/.local/share}/cel/sandbox/image-refresh.log"; }
+sandbox_snapshot_follow() {
+  local cel="$CEL_ROOT/bin/cel" js name ws="" w d n=0 log
+  [ -f "$CEL_ROOT/docker/sandbox-base/Dockerfile" ] || return 0
+  js="$("$cel" sandbox image status --provider daytona 2>/dev/null)" || return 0
+  [ "$(jq -r '.configured' <<<"$js" 2>/dev/null)" = true ] || return 0
+  [ "$(jq -r '.current' <<<"$js")" != true ] || return 0
+  name="$(jq -r '.recipe.name' <<<"$js")"
+  if [ "$(jq -r '.failed != null' <<<"$js")" = true ]; then
+    c_warn "sandbox snapshot: $name (the installed image recipe's) did not become the default at Daytona: $(jq -r '.failed.why' <<<"$js"). Sandboxes boot $(jq -r '.default.name // "no snapshot"' <<<"$js"). Root was told; once the cause is fixed: cel sandbox image refresh --provider daytona"
+    return 0
+  fi
+  if cel_under_suite; then
+    case "${DAYTONA_API_URL:-}" in http://127.0.0.1:*) ;; *) return 0 ;; esac
+  fi
+  # shellcheck source=lib/registry.sh
+  . "${BASH_SOURCE[0]%/*}/registry.sh"
+  # shellcheck source=lib/workspace.sh
+  . "${BASH_SOURCE[0]%/*}/workspace.sh"
+  while IFS= read -r w; do
+    [ -n "$w" ] || continue
+    n=$((n + 1))
+    d="$(registry_path "$w" 2>/dev/null)" || d=""
+    # No workspace.yaml: no switch to turn, as the runtime reads it.
+    if [ -n "$d" ] && [ -f "$d/workspace.yaml" ] && ! ws_sandbox_allows "$d" daytona >/dev/null 2>&1; then continue; fi
+    ws="$w"; break
+  done < <(registry_names 2>/dev/null)
+  if [ "$n" -gt 0 ] && [ -z "$ws" ]; then
+    c_ok "sandbox snapshot: $name not built at Daytona - no workspace allows Daytona sandboxes (sandbox: in its workspace.yaml)"
+    return 0
+  fi
+  log="$(sandbox_snapshot_log)"
+  if _sandbox_snapshot_detach "$log" "$name" "$cel" sandbox image refresh --provider daytona --auto --workspace "${ws:--}"; then
+    c_ok "sandbox snapshot: the default at Daytona is not the installed image recipe's - building $name, testing it in one sandbox and making it the default, in the background (a few minutes of one sandbox, about USD 0.01, booked in the spend ledger). Its log: $log - a failure leaves the default as it is, and root is told"
+  else
+    c_warn "sandbox snapshot: the refresh of $name could not be started - run it: cel sandbox image refresh --provider daytona"
+  fi
+  return 0
+}
+# Runs <cmd...> detached from the update, its output appended to <log>: a
+# transient user unit where there is a user manager - a cgroup of its own, so
+# it outlives an update that a unit or an agent's session ran (a plain setsid
+# would die with it: lib/dash.sh) - else setsid. A unit still running is left
+# to finish; the refresh holds a lock of its own besides. Under the suite
+# never the live user manager.
+_sandbox_snapshot_detach() { # <log> <snapshot name> <cmd...>
+  local log="$1" name="$2" v; shift 2
+  ( umask 077; mkdir -p "${log%/*}" ) || return 1
+  printf '\n== %s cel update: %s ==\n' "$(date -u +%Y-%m-%dT%H:%M:%SZ)" "$name" >>"$log" || return 1
+  if [ -z "${CEL_TESTING:-}" ] && have systemd-run && systemctl --user show-environment >/dev/null 2>&1; then
+    systemctl --user is-active --quiet "$SANDBOX_SNAPSHOT_UNIT.service" 2>/dev/null && return 0
+    local -a envs=(--setenv=PATH="$PATH" --setenv=HOME="$HOME" --setenv=CEL_ROOT="$CEL_ROOT")
+    for v in XDG_DATA_HOME XDG_STATE_HOME XDG_CONFIG_HOME CEL_REGISTRY; do
+      [ -z "${!v:-}" ] || envs+=(--setenv="$v=${!v}")
+    done
+    systemd-run --user --quiet --collect --unit "$SANDBOX_SNAPSHOT_UNIT" "${envs[@]}" \
+      -p StandardOutput="append:$log" -p StandardError="append:$log" "$@" && return 0
+  fi
+  setsid nohup "$@" >>"$log" 2>&1 </dev/null &
+}
+
 # THE TWO SANDBOX UNITS (docs/sandboxes.md) are installed unit files, never
 # systemd-run transients (those vanish when the user manager restarts). Each
 # reads only its own key file: the proxy's holds the gateway key alone, the

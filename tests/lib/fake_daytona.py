@@ -20,7 +20,10 @@ The sshCommand names a gateway at 127.0.0.1:2222; nothing listens there (the
 tests' ssh is a stand-in).
 
 A sandbox moves one step per read: creating -> started, stopping -> stopped,
-starting -> started. Its name is unique: a second create of it is 409. A
+starting -> started. One created while <state dir>/slow-create exists stays
+`creating` for the seconds that file names, however often it is read: a
+first boot from a snapshot its runner has yet to pull. Its name is unique: a
+second create of it is 409. A
 stop of a sandbox already stopped (or archived) is 400 "Sandbox is not in a
 stoppable state", as daytona.io answers. POST /sandbox/<id>/last-activity
 (201) sets its `lastActivityAt` to now; POST /sandbox/<id>/ttl/<minutes> sets
@@ -94,6 +97,7 @@ ORG = "org-" + uuid.uuid4().hex[:12]
 SSH_PORT = 2222
 LOCK = threading.Lock()
 BOXES = {}  # id -> sandbox dict
+READY = {}  # id -> when a slow create leaves `creating` (time.time())
 SESSIONS = {}  # (sandbox id, session id) -> {cmd id -> command dict}
 SNAPS = {}  # id -> snapshot dict
 AUDIT = []  # AuditLog entries, oldest first
@@ -181,6 +185,9 @@ def new_sandbox(body):
         s["autoDestroyAt"] = time.strftime("%Y-%m-%dT%H:%M:%S.000Z", time.gmtime(time.time() + 60 * body["ttlMinutes"]))
     os.makedirs(root_of(sid), exist_ok=True)
     BOXES[sid] = s
+    if exists("slow-create"):
+        with open(os.path.join(STATE, "slow-create")) as f:
+            READY[sid] = time.time() + float(f.read().strip() or 0)
     return s
 
 
@@ -190,7 +197,7 @@ def find_box(key):
 
 def advance(s):
     step = {"creating": "started", "starting": "started", "stopping": "stopped"}
-    if s.get("pending"):
+    if s.get("pending") or (s["state"] == "creating" and time.time() < READY.get(s["id"], 0)):
         return
     if s["state"] in step:
         s["state"] = step[s["state"]]

@@ -30,7 +30,9 @@
 //! never in an error, a log or a file of ours. An API key belongs to one
 //! organization, so no `X-Daytona-Organization-ID` is sent (the API wants it
 //! with a JWT only). Every call has a deadline (the provider deadline,
-//! `CEL_SANDBOX_DEADLINE_SECS`) and a retry budget
+//! `CEL_SANDBOX_DEADLINE_SECS`; a create waits past it, to the boot deadline
+//! `CEL_SANDBOX_BOOT_SECS`, for a sandbox Daytona says is still being made:
+//! `wait_started`) and a retry budget
 //! (`CEL_SANDBOX_DAYTONA_RETRIES`, default 3): a 429, 500, 502, 503 or 504, or a
 //! connection that never opened, is tried again with back-off while time is
 //! left - except a command start, which is retried only when curl never
@@ -67,8 +69,8 @@ use std::time::{Duration, Instant};
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 
 use crate::provider::{
-    check_path, deadline, Capabilities, Cost, Destroyed, ExecOut, Info, Keep, Link, Provider, Spec,
-    Start,
+    boot_deadline, check_path, deadline, Capabilities, Cost, Destroyed, ExecOut, Info, Keep, Link,
+    Provider, Spec, Start,
 };
 use crate::{bail, boxconfig, paths, util, Error, Result};
 
@@ -844,6 +846,61 @@ impl Daytona {
         Ok(())
     }
 
+    /// Reads a new sandbox until it is `started`. Until 2026-12-08 this wait
+    /// ended with the create's one provider deadline (120 s for the create
+    /// call, the wait and `/cel` together), and a first boot from a snapshot
+    /// its runner had yet to pull outlasted it: the sandbox was given up
+    /// while Daytona was still making it. Now one Daytona says is still
+    /// being made at that deadline (`creating`, `pulling_snapshot`, ...) is
+    /// waited on, said once, to the boot deadline. One in any other state
+    /// then, or that ends somewhere it cannot leave, is refused as before.
+    async fn wait_started(&self, pid: &str, t0: Instant) -> Result<Value> {
+        let (soft, hard) = (t0 + deadline(), t0 + boot_deadline());
+        let mut pause = Duration::from_millis(250);
+        let mut said = false;
+        loop {
+            let v = self
+                .sandbox(pid, (Instant::now() + deadline()).min(hard))
+                .await?;
+            let st = v["state"].as_str().unwrap_or_default();
+            if st == "started" {
+                return Ok(v);
+            }
+            if matches!(st, "error" | "build_failed") || being_destroyed(&v) {
+                let why = v["errorReason"].as_str().unwrap_or("");
+                bail!(
+                    "sandbox {pid} is {st} while waiting for started{}",
+                    if why.is_empty() {
+                        String::new()
+                    } else {
+                        format!(": {why}")
+                    }
+                );
+            }
+            let now = Instant::now();
+            if now + pause >= soft {
+                let waited = now.duration_since(t0).as_secs();
+                if state_word(st) != "starting" {
+                    bail!("sandbox {pid} is still {st}, not started, at the deadline ({waited}s)");
+                }
+                if now + pause >= hard {
+                    bail!(
+                        "sandbox {pid} is still {st}, not started, at the boot deadline ({waited}s; CEL_SANDBOX_BOOT_SECS sets it)"
+                    );
+                }
+                if !said {
+                    said = true;
+                    eprintln!(
+                        "cel sandbox: daytona sandbox {pid} is still {st} after {waited}s - a first boot from a snapshot takes minutes while Daytona pulls it; waiting for it, up to {}s in all (CEL_SANDBOX_BOOT_SECS)",
+                        boot_deadline().as_secs()
+                    );
+                }
+            }
+            tokio::time::sleep(pause).await;
+            pause = (pause * 3 / 2).min(Duration::from_secs(2));
+        }
+    }
+
     /// Reads the sandbox until it is `want` (`stopped` takes `archived`
     /// too), or ends somewhere it cannot leave.
     async fn wait_for(&self, pid: &str, want: &str, until: Instant) -> Result<Value> {
@@ -1209,8 +1266,14 @@ impl Provider for Daytona {
         }
     }
 
+    /// The create call, the wait for `started` (`wait_started`), then `/cel`.
+    fn create_deadline(&self) -> Duration {
+        boot_deadline() + deadline()
+    }
+
     async fn create(&self, spec: &Spec) -> Result<String> {
-        let until = Instant::now() + deadline();
+        let t0 = Instant::now();
+        let until = t0 + deadline();
         let idle = if spec.idle_secs > 0 {
             spec.idle_secs
         } else {
@@ -1273,11 +1336,16 @@ impl Provider for Daytona {
         let Some(pid) = v["id"].as_str().map(String::from) else {
             bail!("daytona accepted the create but named no sandbox");
         };
-        let v = self.wait_for(&pid, "started", until).await?;
+        let v = self.wait_started(&pid, t0).await?;
         // `/cel` is Celestial's folder in every sandbox, its user's to write.
         let tb = Self::toolbox_of(&pid, &v)?;
         let mk = self
-            .run(&tb, INIT_CEL, Duration::from_secs(30), until)
+            .run(
+                &tb,
+                INIT_CEL,
+                Duration::from_secs(30),
+                Instant::now() + deadline(),
+            )
             .await?;
         if mk.exit != 0 {
             bail!("sandbox {pid}: cannot make /cel: {}", mk.stderr.trim());

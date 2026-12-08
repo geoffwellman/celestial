@@ -21,6 +21,13 @@ change to either rebuilds), and `<lock8>` the sha256 over the inputs' paths and
 contents, 8 digits each. The dependencies image is labelled with the tools tag
 it was built on, so a new tools layer rebuilds it under the same tag.
 
+`docker/sandbox-base/Dockerfile` is also the recipe of the agent snapshot
+sandboxes boot on Daytona, which is named with its sha256. A change to it
+that `cel update` installs is built there, tested in a sandbox and made the
+default by the refresh the update starts (docs/sandboxes.md "The agent
+image"); `docker/image-tools` is these host layers' alone and changes no
+snapshot.
+
 A layer whose image already exists is skipped, and the build says so and why:
 
     tools layer cel/tools-code:3f2a9c0d1e4b: current - base image, pins and docker/image-tools unchanged: skipped

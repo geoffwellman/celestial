@@ -143,6 +143,11 @@ pub trait Provider {
     fn capabilities(&self) -> Capabilities;
     /// Makes the sandbox; the provider's id for it.
     async fn create(&self, spec: &Spec) -> Result<String>;
+    /// The longest a create may take: the provider deadline, unless a new
+    /// sandbox of this provider can take longer to start.
+    fn create_deadline(&self) -> Duration {
+        deadline()
+    }
     /// The sandbox labelled with receipt `cel_id`, if the provider has one.
     async fn resolve(&self, cel_id: &str) -> Result<Option<Info>>;
     async fn status(&self, pid: &str) -> Result<Info>;
@@ -214,6 +219,19 @@ pub fn deadline() -> Duration {
     )
 }
 
+/// How long a new sandbox is waited on while its provider says it is still
+/// being made: a first boot from a snapshot its runner has yet to pull takes
+/// minutes. `CEL_SANDBOX_BOOT_SECS` overrides it; never under [`deadline`].
+pub fn boot_deadline() -> Duration {
+    Duration::from_secs(
+        std::env::var("CEL_SANDBOX_BOOT_SECS")
+            .ok()
+            .and_then(|v| v.parse().ok())
+            .unwrap_or(600),
+    )
+    .max(deadline())
+}
+
 /// Run in the target's folder: the temporary file `$1` renamed over `$2`
 /// (or removed when it cannot be), then the leftovers of earlier tries
 /// removed by name.
@@ -263,7 +281,7 @@ impl Any {
         each!(self, p => p.capabilities())
     }
     pub async fn create(&self, spec: &Spec) -> Result<String> {
-        each!(self, p => within(p.name(), "create", deadline(), p.create(spec)).await)
+        each!(self, p => within(p.name(), "create", p.create_deadline(), p.create(spec)).await)
     }
     pub async fn resolve(&self, cel_id: &str) -> Result<Option<Info>> {
         each!(self, p => within(p.name(), "resolve", deadline(), p.resolve(cel_id)).await)

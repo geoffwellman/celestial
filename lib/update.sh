@@ -96,7 +96,9 @@ _update_move() { # <target commit> <ff|reset>
 # bridge's timer (written and enabled only when its units differ -
 # install_decide_bridge_units); the local-docker image (built only when
 # missing or from another Dockerfile, skipped without Docker -
-# sandbox_image_ensure); the config sections renamed since the box was
+# sandbox_image_ensure); the Daytona snapshot, whose refresh is started
+# detached when the default is not the installed image recipe's and never
+# waited for (sandbox_snapshot_follow); the config sections renamed since the box was
 # configured (_update_config_sections); and the retired delegation ledgers,
 # archived (_update_archive_ledgers). Every step runs even when one before it
 # failed; any failure fails the pass.
@@ -120,6 +122,7 @@ _update_reconcile() {
   _update_disk_units || rc=1
   install_decide_bridge_units || rc=1
   sandbox_image_ensure || rc=1
+  sandbox_snapshot_follow
   _update_archive_ledgers
   return "$rc"
 }

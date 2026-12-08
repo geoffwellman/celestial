@@ -44,6 +44,12 @@ const USAGE: &str = "usage: cel sandbox <op> ...
   reap     --once [--owner O]
   image    push --provider daytona [--timeout S] [--candidate]   (builds the agent snapshot; agent and
            offload creates boot it - not one built with --candidate, until a plain push names it)
+           refresh --provider daytona [--timeout S] [--workspace W] [--auto]   (what cel update starts
+           when the image recipe it installed is not the default's: builds its snapshot, boots one
+           sandbox from it, runs claude, pi and cargo there, and only then makes it the default;
+           a failure leaves the default as it was; --auto: cel update's own run, which tells root)
+           status --provider daytona   (read-only, this host alone: the installed recipe's snapshot,
+           the default one, and the last refresh that failed)
   provider-check --provider daytona   (read-only: what the account answers; makes and spends nothing)
   offload  check --provider P --repo PATH [--workspace W] [--image I]
            run --provider P --repo PATH --why TEXT --what LABEL [--subdir D] [--owner O] [--workspace W]
@@ -67,6 +73,7 @@ const SWITCHES: &[&str] = &[
     "--per-day",
     "--discard",
     "--candidate",
+    "--auto",
 ];
 
 /// `--owner` is a switch to `resume` (the owner himself), a value elsewhere.
@@ -416,6 +423,19 @@ async fn make(nb: NewBox) -> Result<(Receipt, Any, Option<String>)> {
     let p = Any::open(&nb.provider)?;
     let image = boot_image(nb.image.clone(), &nb.provider, &nb.purpose)?;
     crate::spend::admit(&p, "create")?;
+    // The snapshot it boots, when one is named. An agent's or an offload
+    // run's that is not the installed recipe's is said, in one line.
+    let daytona = nb.provider == "daytona";
+    let booting = image.clone().or_else(|| {
+        std::env::var("CEL_SANDBOX_DAYTONA_IMAGE")
+            .ok()
+            .filter(|v| daytona && !v.is_empty())
+    });
+    if daytona && matches!(nb.purpose.as_str(), "agent" | crate::offload::PURPOSE) {
+        if let Some(line) = booting.as_deref().and_then(crate::daytona::image::behind) {
+            eprintln!("cel sandbox: {line}");
+        }
+    }
     let id = util::new_id()?;
     let now = util::now();
     let r = Receipt {
@@ -445,6 +465,7 @@ async fn make(nb: NewBox) -> Result<(Receipt, Any, Option<String>)> {
         relayed_at: 0,
         life: receipt::Life {
             host_repo: nb.host_repo.clone(),
+            image: booting,
             ..receipt::Life::default()
         },
     };
@@ -498,6 +519,35 @@ async fn make(nb: NewBox) -> Result<(Receipt, Any, Option<String>)> {
             bail!("{e} (receipt {id} handed to the reaper)")
         }
     }
+}
+
+/// The one sandbox `image refresh` tests a snapshot in (daytona/image.rs): a
+/// job's, booted from that snapshot, with no model token and no agent. The
+/// refresh destroys it once the test has run; its hour of life and ten idle
+/// minutes are the reaper's backstop.
+pub(crate) async fn make_probe(
+    provider: &str,
+    owner: &str,
+    workspace: &str,
+    image: &str,
+) -> Result<(Receipt, Any)> {
+    let (r, p, _) = make(NewBox {
+        provider: provider.into(),
+        owner: owner.into(),
+        workspace: workspace.into(),
+        purpose: "job".into(),
+        requester: None,
+        ttl_min: 60,
+        idle_min: 10,
+        caps: Caps::default(),
+        image: Some(image.into()),
+        token: None,
+        agent: None,
+        branch: None,
+        host_repo: None,
+    })
+    .await?;
+    Ok((r, p))
 }
 
 /// A repo's `cel box offload` sandbox (offload.rs): no model token, no
@@ -1251,14 +1301,25 @@ async fn reap(a: &Args) -> Out {
     Ok((to_json(&rep), code))
 }
 
-/// `image push --provider daytona`: has Daytona build the agent snapshot,
-/// or finds it built, and remembers its name (docs/sandboxes.md "The agent
-/// image"). `--timeout` bounds the wait for its build (30 minutes).
-/// `--candidate` builds it without making it the one sandboxes boot.
+/// `image push|refresh|status --provider daytona` (docs/sandboxes.md "The
+/// agent image"). `push` has Daytona build the agent snapshot, or finds it
+/// built, and remembers its name; `--candidate` builds it without making it
+/// the one sandboxes boot. `refresh` builds the installed recipe's, tests it
+/// in a sandbox and only then makes it the default. `--timeout` bounds the
+/// wait for a build (30 minutes). `status` reads this host alone.
 async fn image(a: &Args) -> Out {
-    a.only(&["provider", "timeout", "candidate"])?;
-    if a.pos.as_slice() != ["push"] {
-        bail!("usage: cel sandbox image push --provider daytona [--timeout S] [--candidate]");
+    use crate::daytona::image as snapshot;
+    let verb = match a.pos.as_slice() {
+        [v] => v.as_str(),
+        _ => "",
+    };
+    match verb {
+        "push" => a.only(&["provider", "timeout", "candidate"])?,
+        "refresh" => a.only(&["provider", "timeout", "workspace", "auto"])?,
+        "status" => a.only(&["provider"])?,
+        _ => bail!(
+            "usage: cel sandbox image push --provider daytona [--timeout S] [--candidate] | refresh --provider daytona [--timeout S] [--workspace W] [--auto] | status --provider daytona"
+        ),
     }
     match a.need("provider")? {
         "daytona" => {}
@@ -1268,7 +1329,16 @@ async fn image(a: &Args) -> Out {
         p => bail!("provider {p:?} has no image to push (only daytona)"),
     }
     let wait = Duration::from_secs(a.num("timeout", 1800)?);
-    ok(crate::daytona::image::push(wait, !a.has("candidate")).await?)
+    match verb {
+        "push" => ok(snapshot::push(wait, !a.has("candidate")).await?),
+        "status" => ok(snapshot::status()?),
+        _ => ok(snapshot::refresh(&snapshot::Refresh {
+            wait,
+            workspace: a.one("workspace").unwrap_or("-"),
+            auto: a.has("auto"),
+        })
+        .await?),
+    }
 }
 
 /// `provider-check --provider daytona`: read-only calls showing what the

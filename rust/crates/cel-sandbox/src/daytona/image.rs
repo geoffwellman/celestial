@@ -25,15 +25,26 @@
 //! `error`, `removing` or any other state is refused at once. The name a
 //! plain push built last is kept in [`state_file`]; a `--candidate` push
 //! leaves it as it was.
+//!
+//! THE DEFAULT FOLLOWS THE INSTALLED RECIPE ([`refresh`], `cel sandbox image
+//! refresh --provider daytona`, which `cel update` starts detached when the
+//! Dockerfile it installed is not the default's): the snapshot is built as a
+//! candidate, one sandbox is booted from it and the agent CLIs and cargo are
+//! run there ([`SMOKE`]), and only a snapshot that passes becomes the
+//! default. Anything else leaves the default as it was, is recorded
+//! ([`failed_file`]) so `cel update` starts no second try of that recipe,
+//! and - from `cel update`'s run (`--auto`) - root is told, once. Until the
+//! default is the installed recipe's, every agent or offload sandbox that
+//! boots says so in one line ([`behind`]).
 
 use serde_json::{json, Value};
 use std::fs;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
 
 use super::{error_text, q, Body, Daytona, Retry, JSON_MAX};
-use crate::provider::deadline;
-use crate::{bail, paths, util, Error, Result};
+use crate::provider::{deadline, Any};
+use crate::{bail, ledger, paths, reaper, receipt, util, Error, Result};
 
 /// Every snapshot `push` builds is named this, then the Dockerfile's sha256.
 pub const PREFIX: &str = "cel-agent-";
@@ -303,16 +314,284 @@ pub async fn push(wait: Duration, promote: bool) -> Result<Value> {
     }))
 }
 
-/// Writes [`state_file`]: a temporary file renamed into place.
-fn remember(name: &str, id: &str, sha: &str) -> Result<()> {
-    let f = state_file();
+/// Writes `f` in the sandbox state folder: a temporary file renamed into place.
+fn write_json(f: &Path, v: &Value) -> Result<()> {
     let dir = paths::root();
     fs::create_dir_all(&dir)?;
-    let v = json!({"name": name, "id": id, "sha256": sha, "pushed_at": util::now()});
-    let tmp = dir.join(format!(".daytona-agent-image.{}.tmp", std::process::id()));
+    let name = f.file_name().and_then(|n| n.to_str()).unwrap_or("state");
+    let tmp = dir.join(format!(".{name}.{}.tmp", std::process::id()));
     fs::write(&tmp, format!("{v}\n"))?;
-    fs::rename(&tmp, &f)?;
+    fs::rename(&tmp, f)?;
     Ok(())
+}
+
+/// `f`'s JSON, when it is there and is JSON.
+fn read_json(f: &Path) -> Option<Value> {
+    serde_json::from_str(&fs::read_to_string(f).ok()?).ok()
+}
+
+/// Writes [`state_file`]: this snapshot is the default from now on, and a
+/// failed try of an earlier recipe is history.
+fn remember(name: &str, id: &str, sha: &str) -> Result<()> {
+    let v = json!({"name": name, "id": id, "sha256": sha, "pushed_at": util::now()});
+    write_json(&state_file(), &v)?;
+    let _ = fs::remove_file(failed_file());
+    Ok(())
+}
+
+/// The command every note names: it builds the installed recipe's snapshot,
+/// tests it and makes it the default.
+pub const REFRESH: &str = "cel sandbox image refresh --provider daytona";
+
+/// What a snapshot must run before [`refresh`] makes it the default: the
+/// agent CLIs the image carries, and cargo.
+const SMOKE: &[&str] = &["claude", "pi", "cargo"];
+/// `--version` of each program named: its name, a tab and the first line it
+/// printed on stdout; for one that fails, why on stderr, and exit 1.
+const SMOKE_SH: &str = r#"rc=0
+for c in "$@"; do
+  if v=$("$c" --version 2>&1); then
+    printf '%s\t%s\n' "$c" "$(printf '%s\n' "$v" | head -n 1)"
+  else
+    printf '%s --version failed: %s\n' "$c" "$(printf '%s\n' "$v" | tail -n 1)" >&2
+    rc=1
+  fi
+done
+exit $rc"#;
+
+/// The installed recipe (`docker/sandbox-base/Dockerfile` under `CEL_ROOT`):
+/// the name of the snapshot built from it, and its sha256.
+pub fn recipe() -> Result<(String, String)> {
+    let sha = util::sha256_hex(dockerfile()?.as_bytes());
+    Ok((format!("{PREFIX}{sha}"), sha))
+}
+
+/// The default snapshot's name ([`state_file`]), if there is one.
+pub fn default_name() -> Option<String> {
+    read_json(&state_file())?["name"]
+        .as_str()
+        .filter(|n| !n.is_empty())
+        .map(String::from)
+}
+
+/// One line when `booting`, a snapshot `push` built, is not the installed
+/// recipe's: both named, and how to make the installed one the default.
+/// None for any other snapshot, and where the recipe cannot be read.
+pub fn behind(booting: &str) -> Option<String> {
+    let (want, _) = recipe().ok()?;
+    (booting.starts_with(PREFIX) && booting != want).then(|| {
+        format!(
+            "snapshot {booting} was not built from the installed image recipe, which builds {want} (docker/sandbox-base/Dockerfile): the sandbox runs the image as it was. To build the installed one, test it and make it the default: {REFRESH}"
+        )
+    })
+}
+
+/// The last [`refresh`] of a recipe that did not end as the default: `name`,
+/// `sha256`, `why` and `at`. Removed by the push or refresh that makes a
+/// snapshot the default.
+pub fn failed_file() -> PathBuf {
+    paths::root().join("daytona-agent-image-failed.json")
+}
+
+/// Where the refresh `cel update` starts writes what it does
+/// (lib/install.sh `sandbox_snapshot_follow`).
+pub fn log_file() -> PathBuf {
+    paths::root().join("image-refresh.log")
+}
+
+/// `image status`: what is installed and what sandboxes boot, read from this
+/// host alone - Daytona is not asked.
+pub fn status() -> Result<Value> {
+    let (name, sha) = recipe()?;
+    let default = read_json(&state_file());
+    let current = default
+        .as_ref()
+        .is_some_and(|d| d["sha256"] == sha.as_str());
+    let failed = read_json(&failed_file()).filter(|f| f["sha256"] == sha.as_str());
+    Ok(json!({
+        "configured": super::configured(),
+        "recipe": { "name": name, "sha256": sha },
+        "default": default,
+        "current": current,
+        "failed": failed,
+        "log": log_file(),
+    }))
+}
+
+pub struct Refresh<'a> {
+    /// The longest the build is waited on.
+    pub wait: Duration,
+    /// The workspace the test sandbox is made for (`-`: none).
+    pub workspace: &'a str,
+    /// `cel update`'s own run: a recipe whose refresh failed before is not
+    /// tried again, and root is told of a failure.
+    pub auto: bool,
+}
+
+/// Makes the installed recipe's snapshot the default, once it has passed its
+/// test: built (or found built) as a candidate, one sandbox booted from it,
+/// [`SMOKE`] run there, the sandbox destroyed and its cost booked - then,
+/// and only then, [`remember`]. One at a time on this box. Refused before
+/// anything is built or spent: a workspace that turned Daytona sandboxes
+/// off, and the month's spend at its ceiling. Anything that fails after
+/// that leaves the default as it was and is recorded ([`failed_file`]).
+/// One JSON object: name, sha256, status (`current`: it was the default
+/// already; `failed-before`: an `auto` run of a recipe that failed; else
+/// `active`), default, and for a snapshot tested: id, reused, tested (each
+/// program's version line), sandbox, usd (what the test cost), previous.
+pub async fn refresh(o: &Refresh<'_>) -> Result<Value> {
+    let (name, sha) = recipe()?;
+    fs::create_dir_all(paths::root())?;
+    let lock = fs::OpenOptions::new()
+        .create(true)
+        .truncate(false)
+        .write(true)
+        .open(paths::root().join("daytona-agent-image-refresh.lock"))?;
+    if lock.try_lock().is_err() {
+        bail!(
+            "another refresh of the agent snapshot is running on this box (the one cel update starts writes {})",
+            log_file().display()
+        );
+    }
+    let before = read_json(&state_file());
+    if before.as_ref().is_some_and(|b| b["sha256"] == sha.as_str()) {
+        eprintln!("cel sandbox image refresh: {name} is the default already: nothing to do");
+        return Ok(json!({"name": name, "sha256": sha, "status": "current", "default": true}));
+    }
+    if o.auto {
+        if let Some(f) = read_json(&failed_file()).filter(|f| f["sha256"] == sha.as_str()) {
+            eprintln!(
+                "cel sandbox image refresh: {name} failed before ({}): not tried again by itself - {REFRESH}",
+                f["why"].as_str().unwrap_or("no reason kept")
+            );
+            return Ok(json!({
+                "name": name, "sha256": sha, "status": "failed-before", "default": false,
+                "why": f["why"], "at": f["at"],
+            }));
+        }
+    }
+    crate::cli::workspace_allows(o.workspace, "daytona")?;
+    crate::spend::admit(&Any::open("daytona")?, "the image refresh")?;
+    let old = before
+        .as_ref()
+        .and_then(|b| b["name"].as_str())
+        .map(String::from);
+    match tested(o, &name, &sha).await {
+        Ok(mut v) => {
+            v["previous"] = json!(old);
+            Ok(v)
+        }
+        Err(e) => {
+            let why = e.0;
+            let keeps = match &old {
+                Some(n) => format!("New agent and offload sandboxes keep booting {n}"),
+                None => "There is still no default snapshot".into(),
+            };
+            let rec = json!({"name": name, "sha256": sha, "why": why, "at": util::now()});
+            if let Err(e) = write_json(&failed_file(), &rec) {
+                eprintln!("cel sandbox image refresh: the failure was not recorded: {e}");
+            }
+            if o.auto {
+                let msg = format!(
+                    "The sandbox image recipe changed (docker/sandbox-base/Dockerfile, snapshot {name}) and its snapshot did not become the default at Daytona: {why}. {keeps}. cel update does not try this recipe again by itself: fix the cause, then run {REFRESH}. Its log: {}",
+                    log_file().display()
+                );
+                if let Err(e) = crate::spend::send(&msg, &format!("sandbox-image-{}", &sha[..12])) {
+                    eprintln!("cel sandbox image refresh: root was not told: {e}");
+                }
+            }
+            bail!("{why}. {keeps}")
+        }
+    }
+}
+
+/// The build, the test and the promotion of [`refresh`]: the snapshot's JSON
+/// once it is the default, else why it is not.
+async fn tested(o: &Refresh<'_>, name: &str, sha: &str) -> Result<Value> {
+    let d = Daytona::open()?;
+    let rate = d.vcpus as f64 * super::VCPU_USD_H + d.memory_gib as f64 * super::MEM_GIB_USD_H;
+    eprintln!(
+        "cel sandbox image refresh: building {name} at Daytona, then testing it in one sandbox ({} vCPU, {} GiB: USD {rate:.2} an hour for the minutes it runs, booked in the spend ledger)",
+        d.vcpus, d.memory_gib
+    );
+    let built = push(o.wait, false).await?;
+    let id = built["id"].as_str().unwrap_or_default().to_string();
+    let (r, p) = crate::cli::make_probe("daytona", "image-refresh", o.workspace, name)
+        .await
+        .map_err(|e| Error(format!("no sandbox started from snapshot {name}: {e}")))?;
+    let pid = r.provider_id.clone().unwrap_or_default();
+    let argv: Vec<String> = ["sh", "-c", SMOKE_SH, "cel-image-test"]
+        .iter()
+        .chain(SMOKE)
+        .map(|s| s.to_string())
+        .collect();
+    let ran = p.exec(&pid, &argv, "/cel", Duration::from_secs(120)).await;
+    // Its cost booked and the sandbox gone, whatever the test said.
+    if let Err(e) = reaper::record_cost(&p, &r, &pid).await {
+        eprintln!(
+            "cel sandbox image refresh: the test sandbox's cost was not read ({e}): the reaper books it"
+        );
+    }
+    let _ = receipt::update(&r.id, |x| {
+        x.life.discard_work = true;
+        Ok(())
+    });
+    if let Err(e) = reaper::destroy_now(&r.id).await {
+        eprintln!(
+            "cel sandbox image refresh: test sandbox {} was not destroyed ({e}): the reaper's next pass destroys it",
+            r.id
+        );
+    }
+    let usd = ledger::compute_spent(&r.id).unwrap_or(0.0);
+    let out = ran.map_err(|e| {
+        Error(format!(
+            "the test in sandbox {} could not be run (it cost USD {usd:.4}): {e}",
+            r.id
+        ))
+    })?;
+    let versions: serde_json::Map<String, Value> = out
+        .stdout
+        .lines()
+        .filter_map(|l| l.split_once('\t'))
+        .map(|(k, v)| (k.to_string(), json!(v.trim())))
+        .collect();
+    if out.exit != 0 {
+        let why: Vec<&str> = out
+            .stderr
+            .lines()
+            .map(str::trim)
+            .filter(|l| !l.is_empty())
+            .collect();
+        bail!(
+            "snapshot {name} failed its test in sandbox {} (it cost USD {usd:.4}): {}",
+            r.id,
+            if why.is_empty() {
+                format!("exit {}", out.exit)
+            } else {
+                why.join("; ")
+            }
+        );
+    }
+    remember(name, &id, sha)?;
+    eprintln!(
+        "cel sandbox image refresh: {name} passed its test ({}) and is now the default for new agent and offload sandboxes; the test cost USD {usd:.4}",
+        versions
+            .iter()
+            .map(|(_, v)| v.as_str().unwrap_or_default())
+            .collect::<Vec<_>>()
+            .join(", ")
+    );
+    Ok(json!({
+        "name": name,
+        "id": id,
+        "sha256": sha,
+        "reused": built["reused"],
+        "status": "active",
+        "default": true,
+        "tested": versions,
+        "sandbox": r.id,
+        "usd": usd,
+    }))
 }
 
 #[cfg(test)]
@@ -335,6 +614,60 @@ mod tests {
         std::env::set_var("CEL_SANDBOX_DAYTONA_IMAGE", "mine");
         assert_eq!(agent_image().unwrap(), None);
         std::env::remove_var("CEL_SANDBOX_DAYTONA_IMAGE");
+        fs::remove_dir_all(d).unwrap();
+    }
+
+    /// A snapshot `push` built from another Dockerfile than the installed
+    /// one is said with both names and the way to push; the installed one,
+    /// and a snapshot of any other kind, say nothing.
+    #[test]
+    fn a_snapshot_behind_the_installed_recipe_is_said_with_both_names() {
+        let _g = ENV.lock().unwrap_or_else(|e| e.into_inner());
+        let d = tmp_home();
+        let root = d.join("root");
+        fs::create_dir_all(root.join("docker/sandbox-base")).unwrap();
+        fs::write(
+            root.join("docker/sandbox-base/Dockerfile"),
+            "FROM scratch\n",
+        )
+        .unwrap();
+        let had = std::env::var_os("CEL_ROOT");
+        std::env::set_var("CEL_ROOT", &root);
+        let (want, sha) = recipe().unwrap();
+        assert_eq!(want, format!("cel-agent-{sha}"));
+        assert_eq!(sha, util::sha256_hex(b"FROM scratch\n"));
+        assert_eq!(behind(&want), None);
+        assert_eq!(behind("my-own"), None);
+        let line = behind("cel-agent-old").unwrap();
+        assert!(
+            line.contains("cel-agent-old") && line.contains(&want) && line.contains(REFRESH),
+            "{line}"
+        );
+        assert!(!line.contains('\n'), "{line}");
+        // What `cel update` reads: behind until the recipe's is the default,
+        // and a failed try of this recipe is history once it is.
+        let s = status().unwrap();
+        assert_eq!(s["current"], false);
+        assert_eq!(s["default"], Value::Null);
+        remember("cel-agent-old", "img_0", "old").unwrap();
+        write_json(
+            &failed_file(),
+            &json!({"name": want, "sha256": sha, "why": "x", "at": 1}),
+        )
+        .unwrap();
+        let s = status().unwrap();
+        assert_eq!(s["current"], false);
+        assert_eq!(s["default"]["name"], "cel-agent-old");
+        assert_eq!(s["failed"]["why"], "x");
+        remember(&want, "img_1", &sha).unwrap();
+        let s = status().unwrap();
+        assert_eq!(s["current"], true);
+        assert_eq!(s["failed"], Value::Null);
+        assert_eq!(default_name().as_deref(), Some(want.as_str()));
+        match had {
+            Some(v) => std::env::set_var("CEL_ROOT", v),
+            None => std::env::remove_var("CEL_ROOT"),
+        }
         fs::remove_dir_all(d).unwrap();
     }
 

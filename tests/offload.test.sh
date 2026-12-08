@@ -58,10 +58,17 @@ test_offload_routes_each_command_class_and_says_why() {
   assert_contains "$l" "here (build slot)" || return 1; assert_contains "$l" "not a heavy class" || return 1
   l="$(_route --provider fake --heavy -- echo hi)"
   assert_contains "$l" "sandbox (fake)" || return 1; assert_contains "$l" "--heavy" || return 1
-  # box-only things stay here, --heavy or not
+  # box-only things stay here; called --heavy, which asks for the sandbox,
+  # they are not run at all unless the caller allows this box
   for c in "cel dash" "rex ls" "systemctl --user restart x" "curl http://127.0.0.1:8317/v1/models"; do
     # shellcheck disable=SC2086
+    l="$(_route --provider fake -- $c)"
+    assert_contains "$l" "here (build slot) - it needs this box" || { echo "for: $c"; return 1; }
+    # shellcheck disable=SC2086
     l="$(_route --provider fake --heavy -- $c)"
+    assert_contains "$l" "NOT RUN - --heavy asks for the sandbox, and it needs this box" || { echo "for: $c"; return 1; }
+    # shellcheck disable=SC2086
+    l="$(_route --provider fake --heavy --allow-local -- $c)"
     assert_contains "$l" "here (build slot)" || { echo "for: $c"; return 1; }
     assert_contains "$l" "needs this box" || { echo "for: $c"; return 1; }
   done
@@ -238,6 +245,67 @@ test_offload_never_gives_the_sandbox_a_secret() {
     echo "a secret reached the sandbox:"; grep -rl 'sentinel-' "$T/fake"; return 1
   fi
   jq -e 'select(.purpose == "offload") | .life.host_repo != null' "$SB"/receipts/*.json >/dev/null || return 1
+  rm -rf "$T"
+}
+
+# A run the sandbox was wanted for and did not get is never silent. --heavy
+# insists on the sandbox: nothing runs here (exit 125) unless --allow-local
+# says it may; any other run that falls back says so on a line of its own,
+# with the reason, before the command's output and after it.
+test_offload_heavy_is_not_run_here_unless_allowed_and_a_fallback_says_so() {
+  _off_setup || return 1
+  local rc out id
+  # at the decision: uncommitted work would not reach the sandbox
+  printf 'two\n' >"$T/repo/README"
+  rc=0; out="$(_off --dry-run --provider fake --heavy -- echo hi 2>&1)" || rc=$?
+  assert_eq "$rc" 125 || { echo "$out"; return 1; }
+  assert_contains "$out" "cel box offload: NOT RUN - --heavy asks for the sandbox, and 1 uncommitted" || return 1
+  assert_contains "$out" "--allow-local" || return 1
+  case "$out" in *"here ("*) echo "a run that was refused named a place: $out"; return 1 ;; esac
+  rc=0; _off --provider fake --heavy --no-slot -- sh -c 'echo ran >"$1"' _ "$T/ran" >/dev/null 2>"$T/err" || rc=$?
+  assert_eq "$rc" 125 || { cat "$T/err"; return 1; }
+  [ ! -e "$T/ran" ] || { echo "a --heavy command the sandbox could not take ran here"; return 1; }
+  # allowed, or a heavy class nobody insisted on: here, and it says so
+  out="$(_off --dry-run --provider fake --heavy --allow-local -- echo hi 2>&1)" || { echo "$out"; return 1; }
+  assert_contains "$(sed -n 1p <<<"$out")" "here (build slot) - wanted the sandbox (--heavy" || return 1
+  assert_contains "$(sed -n 2p <<<"$out")" "cel box offload: FALLBACK - this runs on this box, not in the sandbox: 1 uncommitted" || return 1
+  out="$(_off --dry-run --provider fake -- cargo test --workspace 2>&1)" || { echo "$out"; return 1; }
+  assert_contains "$(sed -n 2p <<<"$out")" "cel box offload: FALLBACK - this runs on this box, not in the sandbox: 1 uncommitted" || return 1
+  git -C "$T/repo" checkout -q README
+  # the sandbox is chosen, then does not start it: the same two answers
+  export CEL_SANDBOX_FAKE_FAIL=create
+  rc=0; _off --provider fake --heavy --no-slot -- sh -c 'echo ran >"$1"' _ "$T/ran" >/dev/null 2>"$T/err" || rc=$?
+  assert_eq "$rc" 125 || { cat "$T/err"; return 1; }
+  [ ! -e "$T/ran" ] || { echo "a --heavy command the sandbox did not start ran here"; return 1; }
+  assert_contains "$(tail -1 "$T/err")" "cel box offload: NOT RUN - --heavy asks for the sandbox, and it could not run it:" || { cat "$T/err"; return 1; }
+  rc=0; _off --provider fake --heavy --allow-local --no-slot -- sh -c 'echo ran >"$1"; exit 4' _ "$T/ran" >/dev/null 2>"$T/err" || rc=$?
+  assert_eq "$rc" 4 || { cat "$T/err"; return 1; }
+  [ -s "$T/ran" ] || { echo "--allow-local did not run it here"; return 1; }
+  assert_eq "$(grep -c '^cel box offload: FALLBACK - this runs on this box, not in the sandbox: it could not run it: ' "$T/err")" 1 || { cat "$T/err"; return 1; }
+  assert_contains "$(tail -1 "$T/err")" "cel box offload: FALLBACK - exit 4 after" || { cat "$T/err"; return 1; }
+  jq -e 'select(.run != null and .run.where == "here" and .run.exit == 4) | .run.why | contains("wanted the sandbox")' \
+    "$SB/spend.jsonl" >/dev/null || { echo "the fallback was not booked with its reason:"; cat "$SB/spend.jsonl"; return 1; }
+  # a plain command the box's pressure sent away falls back the same way
+  _meminfo 3; rm -f "$T/ran"
+  rc=0; _off --provider fake --no-slot -- sh -c 'echo ran >"$1"' _ "$T/ran" >/dev/null 2>"$T/err" || rc=$?
+  assert_eq "$rc" 0 || { cat "$T/err"; return 1; }
+  [ -s "$T/ran" ] || return 1
+  assert_eq "$(grep -c '^cel box offload: FALLBACK - ' "$T/err")" 2 || { cat "$T/err"; return 1; }
+  unset CEL_SANDBOX_FAKE_FAIL CEL_MEMINFO
+  # a run that goes where it was sent says no such thing
+  rc=0; _off --provider fake --heavy -- true >/dev/null 2>"$T/err" || rc=$?
+  assert_eq "$rc" 0 || { cat "$T/err"; return 1; }
+  ! grep -q 'FALLBACK\|NOT RUN' "$T/err" || { cat "$T/err"; return 1; }
+  rc=0; _off --provider fake --no-slot -- true >/dev/null 2>"$T/err" || rc=$?
+  assert_eq "$rc" 0 || return 1
+  ! grep -q 'FALLBACK\|NOT RUN' "$T/err" || { cat "$T/err"; return 1; }
+  # --image asked of a repo whose warm sandbox was made from another: said,
+  # with the way to boot the one asked for
+  id="$(jq -r 'select(.purpose == "offload" and .state == "running") | .id' "$SB"/receipts/*.json)"
+  rc=0; _off --provider fake --heavy --image two -- true >/dev/null 2>"$T/err" || rc=$?
+  assert_eq "$rc" 0 || { cat "$T/err"; return 1; }
+  assert_contains "$(cat "$T/err")" "cel box offload: --image two is not booted: the repo's sandbox $id (made from its provider's default image)" || return 1
+  assert_contains "$(cat "$T/err")" "cel sandbox destroy $id --discard" || return 1
   rm -rf "$T"
 }
 
