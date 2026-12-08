@@ -6,6 +6,13 @@
 // system prompt, tools - was fixed when it was minted: with no field mask the
 // Live API takes the setup from the token and ignores the one the browser
 // sends (ai.google.dev/api/live, "Ephemeral authentication tokens").
+//
+// A DROPPED SESSION IS PICKED UP WITH A SECOND TOKEN. The setup asks for
+// session resumption, so Google sends the browser a handle to resume from
+// (sessionResumptionUpdate, ai.google.dev/gemini-api/docs/live-session). The
+// browser cannot name that handle itself - its setup is ignored - so a
+// resume is a fresh token with the same setup and the handle in it, expiring
+// when the first one does.
 const GOOGLE = 'https://generativelanguage.googleapis.com';
 const WS_PATH = '/ws/google.ai.generativelanguage.v1beta.GenerativeService.BidiGenerateContentConstrained';
 
@@ -46,7 +53,7 @@ export const createGemini = ({ key = () => process.env.GEMINI_API_KEY || '', bas
     if (code === 1000 || code === 1005) return null;
     return `The voice session closed early (${code}${why ? `: ${why.slice(0, 160)}` : ''}). Try again; if it keeps happening, run the connection check.`;
   };
-  const setupOf = ({ model, voice, system, tools }) => ({
+  const setupOf = ({ model, voice, system, tools }, handle) => ({
     model: `models/${model}`,
     generationConfig: {
       responseModalities: ['AUDIO'],
@@ -56,16 +63,18 @@ export const createGemini = ({ key = () => process.env.GEMINI_API_KEY || '', bas
     ...(tools.length ? { tools: [{ functionDeclarations: tools.map((t) => ({ ...t, parameters: schemaOf(t.parameters) })) }] } : {}),
     inputAudioTranscription: {},
     outputAudioTranscription: {},
+    sessionResumption: handle ? { handle } : {},
   });
-  const mint = async (cfg, minutes) => {
-    const now = Date.now();
-    const expiresAt = new Date(now + minutes * 60000).toISOString();
+  // one single-use token: good to open its session for START_MS, never past
+  // the session's own end
+  const mint = async (setup, expiresAt) => {
+    const startBy = new Date(Math.min(Date.now() + START_MS, Date.parse(expiresAt))).toISOString();
     let res;
     try {
       res = await fetch(`${base()}/v1beta/auth_tokens`, {
         method: 'POST',
         headers: { 'content-type': 'application/json', 'x-goog-api-key': key() },
-        body: JSON.stringify({ uses: 1, expireTime: expiresAt, newSessionExpireTime: new Date(now + START_MS).toISOString(), bidiGenerateContentSetup: setupOf(cfg) }),
+        body: JSON.stringify({ uses: 1, expireTime: expiresAt, newSessionExpireTime: startBy, bidiGenerateContentSetup: setup }),
         signal: AbortSignal.timeout(15000),
       });
     } catch (e) {
@@ -80,8 +89,10 @@ export const createGemini = ({ key = () => process.env.GEMINI_API_KEY || '', bas
     let token = '';
     try { token = JSON.parse(text).name || ''; } catch { /* refused below */ }
     if (!token) throw Object.assign(new Error('Google answered the talk request without a token. Try again.'), { code: 502 });
-    return { token, expiresAt };
+    return token;
   };
+  const connectOf = (token, model) => ({ url: `${wsBase()}${WS_PATH}`, token, model });
+  const inMinutes = (n) => new Date(Date.now() + n * 60000).toISOString();
   return {
     name: 'gemini',
     label: 'Gemini Live',
@@ -93,8 +104,13 @@ export const createGemini = ({ key = () => process.env.GEMINI_API_KEY || '', bas
     explainClose,
     // the browser's half: where to connect and with what; never the key
     async grant(cfg, minutes) {
-      const { token, expiresAt } = await mint(cfg, minutes);
-      return { connect: { url: `${wsBase()}${WS_PATH}`, token, model: cfg.model }, expiresAt };
+      const expiresAt = inMinutes(minutes);
+      return { connect: connectOf(await mint(setupOf(cfg), expiresAt), cfg.model), expiresAt };
+    },
+    // the same session picked up after a drop: the same setup, the handle
+    // Google gave the browser, and the end the session already had
+    async resume(cfg, { handle, expiresAt }) {
+      return { connect: connectOf(await mint(setupOf(cfg, handle), expiresAt), cfg.model) };
     },
     // A REAL session, the only proof the key can talk: a model list and a
     // token mint both succeed on a key whose credit is spent. Mint, open the
@@ -103,7 +119,7 @@ export const createGemini = ({ key = () => process.env.GEMINI_API_KEY || '', bas
       const t0 = Date.now();
       const out = { ok: false, setupComplete: false, setupMs: null, firstReplyMs: null, reply: '', closeCode: null, closeReason: '' };
       let token;
-      try { ({ token } = await mint(cfg, 2)); } catch (e) { return { ...out, line: e.message }; }
+      try { token = await mint(setupOf(cfg), inMinutes(2)); } catch (e) { return { ...out, line: e.message }; }
       return new Promise((resolve) => {
         let ws;
         let done = false;

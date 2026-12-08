@@ -25,6 +25,7 @@
 7	dash-fast.test.sh
 8	dash-one.test.sh
 20	dash-restart.test.sh
+17	dash-talk-browser.test.sh
 64	dash-talk.test.sh
 8	dash-talk-voice.test.sh
 3	dash-unit.test.sh

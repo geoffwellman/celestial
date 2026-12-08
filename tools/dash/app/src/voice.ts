@@ -1,15 +1,21 @@
 import type { Grant, ToolCall, ToolResponse } from "./talk"
 
 // THE BROWSER'S HALF OF A PROVIDER ADAPTER: open the session the server
-// granted and turn its traffic into these events. The Talk screen only sees
-// the events, so another provider is one more entry in PROVIDERS.
+// granted and turn its traffic into these events. The talk's owner
+// (talkSession.tsx) only sees the events, so another provider is one more
+// entry in PROVIDERS.
 export interface LiveEvents {
   ready(): void
   audio(pcm16: ArrayBuffer, rate: number): void
   interrupted(): void
   heard(who: "owner" | "model", text: string): void
   tools(calls: ToolCall[]): Promise<ToolResponse[]>
-  closed(code: number, reason: string): void
+  // the provider's word for where this session can be picked up again after
+  // a drop: the server mints the way back in from it (POST /api/talk/resume)
+  resumable(handle: string): void
+  // dropped: the connection went, not the talk - anything but a clean close
+  // nobody warned of
+  closed(code: number, reason: string, dropped: boolean): void
 }
 
 export interface LiveSession {
@@ -44,12 +50,17 @@ interface GeminiMessage {
     modelTurn?: { parts?: GeminiPart[] }
   }
   toolCall?: { functionCalls?: ToolCall[] }
+  sessionResumptionUpdate?: { newHandle?: string; resumable?: boolean }
+  goAway?: unknown
 }
 
 // Gemini Live over its constrained endpoint: the token carries the whole
-// setup, so the setup sent here names the model and nothing else.
+// setup, so the setup sent here names the model and nothing else. Google
+// resets a connection from time to time and says so first (goAway): the
+// close that follows is a drop, whatever its code.
 const gemini: LiveProvider = (grant, ev) => {
   const ws = new WebSocket(`${grant.connect.url}?access_token=${encodeURIComponent(grant.connect.token)}`)
+  let going = false
   ws.binaryType = "arraybuffer"
   ws.onopen = () => ws.send(JSON.stringify({ setup: { model: `models/${grant.connect.model ?? ""}` } }))
   ws.onmessage = async (event: MessageEvent<string | ArrayBuffer>) => {
@@ -60,6 +71,10 @@ const gemini: LiveProvider = (grant, ev) => {
       return
     }
     if (m.setupComplete) ev.ready()
+    if (m.goAway) going = true
+    // a handle comes only while the session can be picked up whole; between
+    // those points the last one still stands
+    if (m.sessionResumptionUpdate?.resumable && m.sessionResumptionUpdate.newHandle) ev.resumable(m.sessionResumptionUpdate.newHandle)
     const sc = m.serverContent
     if (sc) {
       if (sc.interrupted) ev.interrupted()
@@ -78,7 +93,7 @@ const gemini: LiveProvider = (grant, ev) => {
       if (ws.readyState === WebSocket.OPEN) ws.send(JSON.stringify({ toolResponse: { functionResponses: responses } }))
     }
   }
-  ws.onclose = (event) => ev.closed(event.code, event.reason)
+  ws.onclose = (event) => ev.closed(event.code, event.reason, going || (event.code !== 1000 && event.code !== 1005))
   return {
     sendAudio(pcm16) {
       if (ws.readyState !== WebSocket.OPEN) return
@@ -135,23 +150,31 @@ export const AUDIO: Audio = {
   async mic(onChunk) {
     const stream = await navigator.mediaDevices.getUserMedia({ audio: { channelCount: 1, echoCancellation: true, noiseSuppression: true } })
     const ctx = new AudioContext()
+    // everything the microphone holds is given back: every track ended (the
+    // browser's indicator goes off) and the context closed
+    const release = () => {
+      for (const track of stream.getTracks()) track.stop()
+      void ctx.close()
+    }
     const url = URL.createObjectURL(new Blob([CAPTURE], { type: "text/javascript" }))
     try {
       await ctx.audioWorklet.addModule(url)
+      const source = ctx.createMediaStreamSource(stream)
+      const node = new AudioWorkletNode(ctx, "cel-talk-capture")
+      node.port.onmessage = (event: MessageEvent<ArrayBuffer>) => onChunk(event.data)
+      source.connect(node)
+      return {
+        stop() {
+          node.port.onmessage = null
+          source.disconnect()
+          release()
+        },
+      }
+    } catch (error) {
+      release()
+      throw error
     } finally {
       URL.revokeObjectURL(url)
-    }
-    const source = ctx.createMediaStreamSource(stream)
-    const node = new AudioWorkletNode(ctx, "cel-talk-capture")
-    node.port.onmessage = (event: MessageEvent<ArrayBuffer>) => onChunk(event.data)
-    source.connect(node)
-    return {
-      stop() {
-        node.port.onmessage = null
-        source.disconnect()
-        for (const track of stream.getTracks()) track.stop()
-        void ctx.close()
-      },
     }
   },
   // Made inside the click that starts a talk: a phone's browser plays

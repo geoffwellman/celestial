@@ -5,70 +5,13 @@ import { SegmentedControl, SegmentedControlIndicator, SegmentedControlItem } fro
 import { Select, SelectContent, SelectItem, SelectLabel, SelectTrigger, SelectValue } from "@ui-sdk/react/select"
 import { useEffect, useRef, useState } from "react"
 import { plural } from "../format"
-import {
-  post,
-  usd,
-  useTalkStatus,
-  type Check,
-  type Draft,
-  type Grant,
-  type Line,
-  type Recipient,
-  type TalkProduct,
-  type TalkRecord,
-  type ToolCall,
-  type ToolResponse,
-} from "../talk"
-import { AUDIO, PROVIDERS, type LiveSession, type Mic, type Player } from "../voice"
+import { ORDER, WITH, post, usd, useTalkStatus, type Check, type Draft, type Recipient, type TalkProduct } from "../talk"
+import { useTalkSession } from "../talkSession"
 
-type Phase = "idle" | "connecting" | "live" | "ending"
-type Ended = TalkRecord & { line: string | null }
-
-const key = (p: { ws: string; name: string }) => `${p.ws}/${p.name}`
+const keyOf = (ws: string, name: string) => `${ws}/${name}`
 const when = (at: string) => new Date(at).toLocaleString([], { day: "numeric", month: "short", hour: "2-digit", minute: "2-digit" })
 const resetDay = (day: string) => new Date(`${day}T00:00:00Z`).toLocaleDateString([], { day: "numeric", month: "long", year: "numeric", timeZone: "UTC" })
-const TEST = "A test talk: the dashboard could not tell it came from you in a browser, so it stays here and never reaches an agent."
 const INSECURE = "Talk needs the microphone, which a browser opens only on an HTTPS page or on localhost. Open the dashboard over HTTPS to talk."
-// how often a live talk tells the server the page is still here
-const ALIVE_MS = 30000
-// what a tool call carries of the transcript (tools/dash/talk.mjs TAIL_LINES, TAIL_CHARS)
-const TAIL_LINES = 8
-const TAIL_CHARS = 1500
-
-// who a talk can be with (tools/dash/talk.mjs RECIPIENTS), the lead first
-const ORDER: Recipient[] = ["lead", "orchestrator", "core"]
-const WITH: Record<Recipient, { pick: string; name: (product: string) => string; short: string; voice: string; drafts: string; draft: string; note: string; empty: string }> = {
-  lead: {
-    pick: "Lead",
-    name: (product) => `${product}-lead`,
-    short: "the lead",
-    voice: "Lead's voice",
-    drafts: "Drafts",
-    draft: "draft",
-    note: "For the lead to add; nothing here is in the backlog yet.",
-    empty: "No drafts yet. Ask the voice to draft an item when you settle on something worth building.",
-  },
-  orchestrator: {
-    pick: "Orchestrator",
-    name: (product) => `${product}-orch`,
-    short: "the orchestrator",
-    voice: "Orchestrator's voice",
-    drafts: "Requests",
-    draft: "request",
-    note: "For the orchestrator to act on; nothing here has been done yet.",
-    empty: "No requests yet. Tell the voice what you want the orchestrator to do, and it notes it for the orchestrator.",
-  },
-  core: {
-    pick: "Core",
-    name: () => "core",
-    short: "core",
-    voice: "Core's voice",
-    drafts: "Requests",
-    draft: "request",
-    note: "For core to act on; nothing here has been done yet.",
-    empty: "No requests yet. Tell the voice what you want core to do, and it notes it for core.",
-  },
-}
 
 function checkLine(c: Check) {
   if (c.ok) return `Last connection check ${when(c.at)}: Google answered in ${((c.firstReplyMs ?? 0) / 1000).toFixed(1)} s${c.reply ? ` ("${c.reply.trim()}")` : ""}.`
@@ -128,147 +71,52 @@ function Talks({ product }: { product: TalkProduct }) {
   )
 }
 
+// The Talk screen draws the page's one talk (talkSession.tsx) and starts and
+// ends it; it holds none of it, so leaving this screen changes nothing.
 export function Talk({ ws }: { ws: string }) {
   const status = useTalkStatus(ws)
+  const session = useTalkSession()
   const [pick, setPick] = useState<string | null>(null)
   const [toPick, setToPick] = useState<Recipient | null>(null)
-  const [started, setStarted] = useState<Recipient | null>(null)
-  const [phase, setPhase] = useState<Phase>("idle")
-  const [lines, setLines] = useState<Line[]>([])
-  const [drafts, setDrafts] = useState<Draft[]>([])
-  const [said, setSaid] = useState<string | null>(null)
-  const [ended, setEnded] = useState<Ended | null>(null)
   const [checking, setChecking] = useState<string | null>(null)
-  const grant = useRef<Grant | null>(null)
-  const live = useRef<LiveSession | null>(null)
-  const mic = useRef<Mic | null>(null)
-  const player = useRef<Player | null>(null)
-  const heard = useRef<Line[]>([])
-  const ending = useRef(false)
-  const timer = useRef<ReturnType<typeof setTimeout> | undefined>(undefined)
-  const beat = useRef<ReturnType<typeof setInterval> | undefined>(undefined)
+  const { phase, lines, drafts, ended, said, unread, settled, dismiss } = session
+  const refresh = status.refresh
+
+  // a talk that was refused or has ended changed the list of talks and the spend
+  const counted = useRef(settled)
+  useEffect(() => {
+    if (counted.current === settled) return
+    counted.current = settled
+    refresh()
+  }, [settled, refresh])
+  // what a talk said as it ended on its own is shown here, so the session
+  // control need not keep saying it on the other screens
+  useEffect(() => {
+    if (unread) dismiss()
+  }, [unread, dismiss])
 
   const data = status.data
   const products = data?.products ?? []
-  const product = products.find((p) => key(p) === pick) ?? products.find((p) => p.lead) ?? products[0] ?? null
   const secure = window.isSecureContext
-  const choices = products.map((p) => ({ value: key(p), label: `${p.name}${ws === "all" ? ` (${p.ws})` : ""}${p.lead ? "" : ", no lead"}` }))
+  const busy = phase !== "idle"
+  // the talk on the screen: the live one, else the last one while its
+  // transcript or its end still shows. A live talk keeps its own product,
+  // whatever workspace the header shows
+  const on = busy || ended || lines.length > 0 ? session.talk : null
+  const live = busy ? session.talk : null
+  const product = live
+    ? (products.find((p) => keyOf(p.ws, p.name) === keyOf(live.ws, live.product)) ?? null)
+    : (products.find((p) => keyOf(p.ws, p.name) === pick) ?? products.find((p) => p.lead) ?? products[0] ?? null)
+  const choices = products.map((p) => ({ value: keyOf(p.ws, p.name), label: `${p.name}${ws === "all" ? ` (${p.ws})` : ""}${p.lead ? "" : ", no lead"}` }))
+  if (live && !product) choices.push({ value: keyOf(live.ws, live.product), label: `${live.product} (${live.ws})` })
   const offered = product?.to ?? []
-  const to = toPick && offered.includes(toPick) ? toPick : (ORDER.find((r) => offered.includes(r)) ?? null)
-
-  const stopAudio = () => {
-    clearTimeout(timer.current)
-    clearInterval(beat.current)
-    mic.current?.stop()
-    mic.current = null
-    live.current?.close()
-    live.current = null
-    player.current?.close()
-    player.current = null
-  }
-
-  const finish = async (close: { code: number; reason: string } | null) => {
-    const g = grant.current
-    if (!g || ending.current) return
-    ending.current = true
-    stopAudio()
-    setPhase("ending")
-    const r = await post<Ended>("end", { session: g.session, transcript: heard.current, close })
-    if (r.ok) {
-      setEnded(r.value)
-      if (r.value.line) setSaid(r.value.line)
-    } else setSaid(r.line)
-    grant.current = null
-    ending.current = false
-    setPhase("idle")
-    status.refresh()
-  }
-
-  // leaving the screen mid-talk ends it, so what was said is still handed over
-  useEffect(() => () => void finish(null), [])
-
-  const hear = (who: Line["who"], text: string) => {
-    const all = heard.current
-    const last = all[all.length - 1]
-    const next = last && last.who === who ? [...all.slice(0, -1), { who, text: last.text + text }] : [...all, { who, text }]
-    heard.current = next
-    setLines(next)
-  }
-
-  // the end of what the page has heard goes with every call - its last
-  // lines, each cut to its last characters, and how many lines it heard in
-  // all - never the whole talk: the server records an answer by voice only
-  // once it hears him say yes after the read-back
-  const relay = async (calls: ToolCall[]): Promise<ToolResponse[]> => {
-    const g = grant.current
-    const all = heard.current
-    const transcript = all.slice(-TAIL_LINES).map((l) => ({ who: l.who, text: l.text.slice(-TAIL_CHARS) }))
-    const r = g ? await post<{ responses: ToolResponse[]; drafts: Draft[] }>("tool", { session: g.session, calls, transcript, heard: all.length }) : null
-    if (!r || !r.ok) return calls.map((c) => ({ id: c.id, name: c.name, response: { error: r ? r.line : "This talk has ended." } }))
-    setDrafts(r.value.drafts)
-    return r.value.responses
-  }
-
-  const start = async () => {
-    if (!product || !to) return
-    setStarted(to)
-    // read at the click: the server counts a talk as the owner's only when
-    // the page says it is not driven by automation and was clicked by hand
-    const hints = { webdriver: navigator.webdriver !== false, activated: navigator.userActivation?.hasBeenActive === true }
-    setSaid(null)
-    setEnded(null)
-    setLines([])
-    setDrafts([])
-    heard.current = []
-    player.current = AUDIO.player()
-    setPhase("connecting")
-    try {
-      mic.current = await AUDIO.mic((chunk) => live.current?.sendAudio(chunk))
-    } catch (error) {
-      stopAudio()
-      setPhase("idle")
-      setSaid(`The microphone did not open (${error instanceof Error ? error.message : String(error)}). Allow it for this page, then try again.`)
-      return
-    }
-    const r = await post<Grant>("grant", { ws: product.ws, product: product.name, to, ...hints })
-    if (!r.ok) {
-      stopAudio()
-      setPhase("idle")
-      setSaid(r.line)
-      status.refresh()
-      return
-    }
-    grant.current = r.value
-    if (r.value.test) setSaid(TEST)
-    const open = PROVIDERS[r.value.provider]
-    if (!open) {
-      setSaid(`This dashboard build cannot talk to ${r.value.label}: update it (cel update).`)
-      void finish(null)
-      return
-    }
-    live.current = open(r.value, {
-      ready: () => setPhase("live"),
-      audio: (pcm, rate) => player.current?.play(pcm, rate),
-      interrupted: () => player.current?.flush(),
-      heard: hear,
-      tools: relay,
-      closed: (code, reason) => void finish({ code, reason }),
-    })
-    timer.current = setTimeout(() => {
-      setSaid(`This talk reached its ${r.value.minutes} minutes and ended; start another to go on.`)
-      void finish(null)
-    }, r.value.minutes * 60000)
-    // the page is still here, with what it has heard: a talk whose tab is
-    // closed without End still reaches the agent it was with (the server's sweep)
-    const session = r.value.session
-    beat.current = setInterval(() => void post("alive", { session, transcript: heard.current }), ALIVE_MS)
-  }
+  const to = live ? live.to : toPick && offered.includes(toPick) ? toPick : (ORDER.find((r) => offered.includes(r)) ?? null)
 
   const check = async () => {
     setChecking("Opening a short real session with the voice model.")
     const r = await post<Check>("check", {})
     setChecking(r.ok ? checkLine(r.value) : r.line)
-    status.refresh()
+    refresh()
   }
 
   const notices: string[] = []
@@ -279,10 +127,10 @@ export function Talk({ ws }: { ws: string }) {
   if (said) notices.push(said)
 
   const budget = data?.budget
-  const busy = phase !== "idle"
   const canStart = !!product && !!to && !!data?.configured && secure && !busy
   // the talk on the screen is labelled by who it was started with; before one, by the choice
-  const shown = WITH[(busy || ended || lines.length > 0 ? started : null) ?? to ?? "lead"]
+  const shown = WITH[on?.to ?? to ?? "lead"]
+  const voice = `${shown.name(on?.product ?? product?.name ?? "")}'s voice`
 
   return (
     <div className="screen talk">
@@ -293,10 +141,10 @@ export function Talk({ ws }: { ws: string }) {
         </p>
       </header>
       <div className="toolbar">
-        {products.length > 0 && (
+        {choices.length > 0 && (
           <Select
             items={choices}
-            value={product ? key(product) : null}
+            value={live ? keyOf(live.ws, live.product) : product ? keyOf(product.ws, product.name) : null}
             disabled={busy}
             onValueChange={(value) => {
               if (value) setPick(value)
@@ -328,27 +176,30 @@ export function Talk({ ws }: { ws: string }) {
             </SegmentedControl>
           </Field>
         )}
-        {phase === "idle" ? (
-          <Button className="tk-mic" disabled={!canStart} onClick={start}>
-            Start talking
-          </Button>
-        ) : (
-          <Button className="tk-mic" data-live={phase === "live" || undefined} disabled={phase === "ending"} onClick={() => finish(null)}>
+        {busy ? (
+          <Button className="tk-mic" data-live={phase === "live" || undefined} disabled={phase === "ending"} onClick={session.end}>
             End talk
           </Button>
+        ) : (
+          <Button
+            className="tk-mic"
+            disabled={!canStart}
+            onClick={() => {
+              if (product && to) session.start({ ws: product.ws, product: product.name, to })
+            }}
+          >
+            Start talking
+          </Button>
         )}
-        <span className="tk-phase" role="status">
-          {phase === "connecting" ? "Connecting to the voice model" : phase === "live" ? `Listening: talking with ${shown.name(product?.name ?? "")}'s voice` : phase === "ending" ? `Sending the talk to ${shown.short}` : ""}
-        </span>
       </div>
       <div role="status" className="notice">
         {notices.map((l) => (
           <p key={l}>{l}</p>
         ))}
       </div>
-      {!data ? (
+      {!on && !data ? (
         <p className="empty">{status.error ? "Couldn't read Talk's state from the dashboard server." : "Reading Talk's state."}</p>
-      ) : !products.length ? (
+      ) : !on && !products.length ? (
         <p className="empty">No workspace here builds a product yet.</p>
       ) : (
         <>
@@ -356,7 +207,7 @@ export function Talk({ ws }: { ws: string }) {
             <section className="panel" aria-labelledby="tk-transcript-h">
               <header>
                 <h2 id="tk-transcript-h">Transcript</h2>
-                <p>{ended ? `Talk ${ended.id}` : busy ? `Talk with ${shown.name(product?.name ?? "")}'s voice` : "Starts when you talk"}</p>
+                <p>{ended ? `Talk ${ended.id}` : busy ? `Talk with ${voice}` : "Starts when you talk"}</p>
               </header>
               {lines.length ? (
                 <ol className="tk-lines" aria-live="polite">
@@ -423,9 +274,9 @@ export function Talk({ ws }: { ws: string }) {
                   Counted when a talk starts, at USD {budget.rate.toFixed(3)} a minute for its {budget.session_minutes} minutes ({usd(budget.session_usd)}), and settled to the minutes used when it ends. Resets {resetDay(budget.resets)}. Rate: {budget.rate_source}.
                 </p>
                 <p className="meta">
-                  Voice: {data.label}.{data.check ? ` ${checkLine(data.check)}` : " The connection has not been checked yet."}
+                  Voice: {data?.label}.{data?.check ? ` ${checkLine(data.check)}` : " The connection has not been checked yet."}
                 </p>
-                <Button disabled={!data.configured || busy || !!checking?.startsWith("Opening")} onClick={check}>
+                <Button disabled={!data?.configured || busy || !!checking?.startsWith("Opening")} onClick={check}>
                   Check the connection
                 </Button>
                 <p className="meta">Opens a short real session and waits for a reply; counted as two minutes.</p>

@@ -15,6 +15,11 @@
 //   grant(cfg, minutes) - mint a single-use, short-lived session for the
 //                         browser with cfg {model, voice, system, tools}
 //                         locked in it: { connect, expiresAt }
+//   resume(cfg, {handle, expiresAt}) - a fresh way into a session that
+//                         dropped, with the same cfg locked in it, from the
+//                         handle the provider gave the browser, ending when
+//                         the session already did: { connect }. Left out by
+//                         a provider that cannot: its dropped talk just ends
 //   check(cfg)          - open a REAL session and wait for a reply:
 //                         { ok, line, setupComplete, setupMs, firstReplyMs, reply, closeCode, closeReason }
 //   explainClose(code, reason) - one plain line for a close the owner must
@@ -89,6 +94,8 @@ const GRACE_MS = 60000;
 // timer in a background tab to a minute): a talk that never ended is
 // counted up to two minutes past the last time it was heard from
 const ALIVE_SLACK_MS = 120000;
+// a talk whose connection drops is picked up at most this many times
+const RESUMES_MAX = 3;
 const iso = (t) => new Date(t).toISOString();
 
 // ---- decisions by voice (docs/talk.md, "Decisions by voice")
@@ -1157,7 +1164,7 @@ export const createTalk = ({ run, CEL, CEL_ROOT, STATE_DIR, workspaces, openPrs,
       await sweep();
       const need = c.minutes * c.rate;
       const id = randomBytes(4).toString('hex');
-      const s = { id, ws: found.w.name, product: found.p.name, repos: found.p.repos, to, provider: p.name, who: whoStarted(req, b), at: iso(now()), minutes: c.minutes, usd: need, expires: iso(now() + c.minutes * 60000), startBy: iso(now() + p.startMs), drafts: [] };
+      const s = { id, ws: found.w.name, product: found.p.name, repos: found.p.repos, to, provider: p.name, model: c.model, voice: c.voice, who: whoStarted(req, b), at: iso(now()), minutes: c.minutes, usd: need, expires: iso(now() + c.minutes * 60000), startBy: iso(now() + p.startMs), drafts: [] };
       // the talk is counted BEFORE the provider is asked, under the ledger's
       // lock, and refunded if no session comes of it
       const over = reserve(c, need, { kind: 'grant', session: id, ws: s.ws, product: s.product, to, provider: p.name, minutes: c.minutes });
@@ -1175,6 +1182,48 @@ export const createTalk = ({ run, CEL, CEL_ROOT, STATE_DIR, workspaces, openPrs,
       // the session can be opened from now until its start window closes
       update(id, (x) => { if (x) { x.expires = g.expiresAt; x.startBy = iso(now() + p.startMs); save(x); } });
       json(res, 200, { session: id, to, test: s.who !== 'owner', provider: p.name, label: p.label, minutes: c.minutes, expires_at: g.expiresAt, connect: g.connect, budget: budget(c) });
+      return true;
+    }
+    if (name === 'resume') {
+      // A DROPPED CONNECTION, PICKED UP IN THE SAME TALK. The page sends its
+      // talk and the handle the provider gave it; everything the new token
+      // is locked to - who the talk is with, its prompt, tools, model and
+      // voice - is the talk's own record, never the request. Nothing is
+      // reserved again and the talk's end does not move: the token expires
+      // when the talk already did. The claim is made under the talk's lock,
+      // where End and the sweep mark it ended: an ended talk, one whose time
+      // is up, or one picked up RESUMES_MAX times already gets no token.
+      const b = await body(8000);
+      if (!b) { refuse(res, 400, 'invalid request body'); return true; }
+      const handle = typeof b.handle === 'string' ? b.handle : '';
+      if (!handle || handle.length > 4096) { refuse(res, 400, 'A talk is picked up with the handle its voice session gave.'); return true; }
+      const claim = update(b.session, (x) => {
+        if (!x) return { code: 404, line: 'No such talk.' };
+        if (x.ended || now() >= Date.parse(x.expires)) return { code: 410, line: 'This talk has ended.' };
+        const sp = providers[x.provider];
+        if (!sp.resume) return { code: 409, line: `${sp.label} cannot pick a dropped talk up again.` };
+        if ((x.resumes || 0) >= RESUMES_MAX) return { code: 409, line: `This talk has been picked up ${RESUMES_MAX} times already, which is its limit.` };
+        x.resumes = (x.resumes || 0) + 1;
+        x.seen = iso(now());
+        // the new token can open a session for its start window, so an End
+        // inside it waits for the sweep to refund, as in a talk's first minute
+        x.startBy = iso(Math.min(now() + sp.startMs, Date.parse(x.expires)));
+        save(x);
+        return { s: x, sp };
+      });
+      if (claim.code) { refuse(res, claim.code, claim.line); return true; }
+      const { s, sp } = claim;
+      const r = RECIPIENTS[toOf(s)];
+      let g;
+      try {
+        g = await sp.resume({ model: s.model, voice: s.voice, system: r.system(s.ws, s.product), tools: r.tools }, { handle, expiresAt: s.expires });
+      } catch (e) {
+        // a token the provider refused is not one of the talk's pick-ups
+        update(s.id, (x) => { if (x && x.resumes > 0) { x.resumes -= 1; save(x); } });
+        refuse(res, e.code || 502, e.message || 'The talk could not be picked up. Try again.');
+        return true;
+      }
+      json(res, 200, { session: s.id, connect: g.connect, expires_at: s.expires });
       return true;
     }
     if (name === 'tool') {

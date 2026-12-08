@@ -23,6 +23,8 @@ import { Home } from "./screens/Home"
 import { Placeholder } from "./screens/Placeholder"
 import { Risk } from "./screens/Risk"
 import { Talk } from "./screens/Talk"
+import { WITH } from "./talk"
+import { RECONNECTING, TalkSessionProvider, useTalkSession } from "./talkSession"
 
 function HostCard({ data }: { data: HomeData | null }) {
   if (!data) return null
@@ -46,7 +48,67 @@ function HostCard({ data }: { data: HomeData | null }) {
   )
 }
 
+// The talk's session control, on every screen while a talk is open: who it is
+// with, whether the microphone is on, its state in words, the way to the Talk
+// screen and End. A talk that ended without End being pressed leaves its one
+// line here, on the screens that do not show it themselves, until dismissed.
+function TalkBar({ ws, onTalk }: { ws: string; onTalk: boolean }) {
+  const session = useTalkSession()
+  const { phase, talk } = session
+  const over = phase === "idle"
+  const shown = !!talk && (!over || (session.unread && !onTalk))
+  // pressing End or Dismiss here takes the control away from under the
+  // focus, which then goes to the screen's heading
+  const pressed = useRef(false)
+  useEffect(() => {
+    if (shown || !pressed.current) return
+    pressed.current = false
+    document.querySelector<HTMLElement>("#main h1")?.focus()
+  }, [shown])
+  if (!shown || !talk) return null
+  const w = WITH[talk.to]
+  const name = w.name(talk.product)
+  return (
+    <section className="talkbar" aria-label="Talk session" data-live={phase === "live" || undefined}>
+      <b>Talk with {name}</b>
+      {session.mic && <span className="talkbar-mic">Microphone on</span>}
+      <span role="status">
+        {phase === "connecting"
+          ? "Connecting to the voice model"
+          : phase === "live"
+            ? `Listening: talking with ${name}'s voice`
+            : phase === "reconnecting"
+              ? RECONNECTING
+              : phase === "ending"
+                ? `Sending the talk to ${w.short}`
+                : session.said}
+      </span>
+      <Button render={<Link href={hrefFor("/talk", ws)} />}>Open Talk</Button>
+      <Button
+        aria-label={over ? undefined : `End talk with ${name}`}
+        disabled={phase === "ending"}
+        onClick={() => {
+          pressed.current = true
+          if (over) session.dismiss()
+          else session.end()
+        }}
+      >
+        {over ? "Dismiss" : "End talk"}
+      </Button>
+    </section>
+  )
+}
+
+// The talk's owner sits above every screen, so a talk outlives all of them.
 export function App() {
+  return (
+    <TalkSessionProvider>
+      <Shell />
+    </TalkSessionProvider>
+  )
+}
+
+function Shell() {
   const { path, ws } = useLocation()
   const feed = useHome(ws)
   const screen = SCREENS.find((s) => s.path === path) ?? SCREENS[0]
@@ -103,6 +165,7 @@ export function App() {
         )}
         <Button render={<a href="/classic" />}>Classic dashboard</Button>
       </header>
+      <TalkBar ws={ws} onTalk={screen.path === "/talk"} />
       <div className="body">
         <aside className="side">
           <NavigationMenu aria-label="Screens" orientation="vertical">

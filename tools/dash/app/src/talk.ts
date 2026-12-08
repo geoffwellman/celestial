@@ -8,8 +8,42 @@ export interface Draft {
   at: string
 }
 
-// who a talk is with (tools/dash/talk.mjs RECIPIENTS)
+// who a talk is with (tools/dash/talk.mjs RECIPIENTS), the lead first, and
+// what each is called on the page
 export type Recipient = "lead" | "orchestrator" | "core"
+export const ORDER: Recipient[] = ["lead", "orchestrator", "core"]
+export const WITH: Record<Recipient, { pick: string; name: (product: string) => string; short: string; voice: string; drafts: string; draft: string; note: string; empty: string }> = {
+  lead: {
+    pick: "Lead",
+    name: (product) => `${product}-lead`,
+    short: "the lead",
+    voice: "Lead's voice",
+    drafts: "Drafts",
+    draft: "draft",
+    note: "For the lead to add; nothing here is in the backlog yet.",
+    empty: "No drafts yet. Ask the voice to draft an item when you settle on something worth building.",
+  },
+  orchestrator: {
+    pick: "Orchestrator",
+    name: (product) => `${product}-orch`,
+    short: "the orchestrator",
+    voice: "Orchestrator's voice",
+    drafts: "Requests",
+    draft: "request",
+    note: "For the orchestrator to act on; nothing here has been done yet.",
+    empty: "No requests yet. Tell the voice what you want the orchestrator to do, and it notes it for the orchestrator.",
+  },
+  core: {
+    pick: "Core",
+    name: () => "core",
+    short: "core",
+    voice: "Core's voice",
+    drafts: "Requests",
+    draft: "request",
+    note: "For core to act on; nothing here has been done yet.",
+    empty: "No requests yet. Tell the voice what you want core to do, and it notes it for core.",
+  },
+}
 
 export interface TalkRecord {
   id: string
@@ -79,6 +113,13 @@ export interface Grant {
   budget: Budget
 }
 
+// a dropped talk's way back in: the same talk, a fresh connection
+export interface Resumed {
+  session: string
+  connect: Grant["connect"]
+  expires_at: string
+}
+
 export interface ToolCall {
   id?: string
   name: string
@@ -140,13 +181,17 @@ export function useTalkStatus(ws: string): TalkState {
 }
 
 // Every Talk write goes through the dashboard's guarded POST, with the page's
-// control token. A refusal carries one plain line for the owner.
-export async function post<T>(name: string, body: unknown): Promise<{ ok: true; value: T } | { ok: false; line: string }> {
+// control token. A refusal carries one plain line for the owner and the
+// server's status, 0 when it did not answer at all. `keepalive` is for the
+// one write sent as the page goes: the browser finishes it after the tab has
+// closed, and holds such a request to 64 KiB.
+export async function post<T>(name: string, body: unknown, keepalive = false): Promise<{ ok: true; value: T } | { ok: false; line: string; status: number }> {
   try {
     const response = await fetch(`/api/talk/${name}`, {
       method: "POST",
       headers: { "content-type": "application/json", "x-cel-csrf": meta("cel-csrf-token") },
       body: JSON.stringify(body),
+      keepalive,
     })
     const text = await response.text()
     let value: unknown = null
@@ -157,9 +202,9 @@ export async function post<T>(name: string, body: unknown): Promise<{ ok: true; 
     }
     if (response.ok) return { ok: true, value: value as T }
     const line = value && typeof value === "object" && "line" in value ? String(value.line) : text.trim()
-    return { ok: false, line: line || `The dashboard refused it (${response.status}).` }
+    return { ok: false, line: line || `The dashboard refused it (${response.status}).`, status: response.status }
   } catch (error) {
-    return { ok: false, line: `The dashboard server did not answer (${error instanceof Error ? error.message : String(error)}).` }
+    return { ok: false, line: `The dashboard server did not answer (${error instanceof Error ? error.message : String(error)}).`, status: 0 }
   }
 }
 
