@@ -83,38 +83,45 @@ have done does not exist for them. Each call is labelled instead:
    block ("reverted").
 2. **One card a day per product, the next day.** The steward files one
    decision card (`cel decide`) holding every call made before today that
-   has an outcome and was on no card, each prefilled with what has happened
-   so far. A PR landed yesterday is on today's card: a land is not held back
-   for its 14 days. A call still open waits until it has an outcome. The
-   first card holds every call with an outcome recorded so far. The cards of
-   one product share a group key (`checkpoint-labels:<product>`), so the
-   decision list shows them as one.
+   has an outcome and was on no card, with what has happened to each so far
+   ([what the card says](#what-the-card-says)). A PR landed yesterday is on
+   today's card: a land is not held back for its 14 days. A call still open
+   waits until it has an outcome. The first card holds every call with an
+   outcome recorded so far. The cards of one product share a group key
+   (`checkpoint-labels:<product>`), so the decision list shows them as one.
 3. **A revert asks that call again.** When a call already on a card is
    reverted within 14 days of its land, whether its land was labelled yet or
-   not, the next card holds that call again, prefilled block ("reverted"),
-   and says what the earlier card prefilled and how you labelled it. Its new
-   label replaces the earlier one. Nothing else on the old card is asked
-   again. An answer to the old card given after the revert labels the other
-   calls on it but not the reverted one: its prefill is no longer what
-   happened, and the answer's line says so.
+   not, the next card holds that call again, under "Asked again after a
+   revert", and says what the earlier card showed and how you answered it.
+   Its new label replaces the earlier one. Nothing else on the old card is
+   asked again. An answer to the old card given after the revert labels the
+   other calls on it but not the reverted one: what the card showed is no
+   longer what happened, and the answer's line says so.
 4. **Your answer is the label.**
-   - Pick **Confirm all** (recommended) and every call takes its prefilled
-     outcome.
+   - Pick **Yes, all fine** (recommended; it reads **Yes, as shown** when
+     something on the card did not simply merge) and every call takes the
+     label its outcome stands for: merged without changes is land, merged
+     after changes is ask, closed or reverted is block.
    - Typed text labels **only the calls it names**, each with the label it
      clearly gives: `widget#12 block, #14 ask` labels those two and leaves
-     the rest unlabelled. **"confirm"** on its own, or followed by "all", a
-     comma or "except", also confirms every call the text does not name:
+     the rest unlabelled. The words are `block`, `ask` and `fine` (or
+     `land`). **"the rest fine"** anywhere, or text that starts with "yes",
+     or with "fine" or "confirm" on its own or followed by "all", a comma or
+     "except", also confirms every call the text does not name:
+     `widget#12 block, the rest fine`, or
      `confirm, except widget#12 block, #14 skip`. A negation in that first
      clause undoes it: `confirm nothing, they are all wrong` confirms
      nothing. `skip` leaves a named call unlabelled.
    - A negated label is never that label: in `#12 should not be land, it is
-     ask`, #12 is ask; `#12 isn't land` or `#12 not land or ask` gives #12 no
-     clear label. Such a call stays unlabelled, the answer's line says which
-     calls were not understood, and the next day's card asks them again,
-     once. Free text that names no call (`no, these are wrong`) labels
-     nothing.
-   - **Leave them unlabelled**, or dropping the card, labels nothing. A call
-     asked again after a revert keeps the label you gave it before, if any.
+     ask`, #12 is ask; `#12 isn't land`, `#12 is not fine` or `#12 not land
+     or ask` gives #12 no clear label. Such a call stays unlabelled, the
+     answer's line says which calls were not understood, and the next day's
+     card asks them again, once. Free text that names no call (`no, these
+     are wrong`) labels nothing.
+   - **Skip this card**, or dropping the card, labels nothing. A call asked
+     again after a revert keeps the label you gave it before, if any.
+   - An answer to a card filed before this wording still reads as it did:
+     **Confirm all** confirms, **Leave them unlabelled** labels nothing.
 
    The steward reads the answer within the hour and writes one line of kind
    `label` per labelled call: `label`, `by` and `via` (how you answered:
@@ -139,6 +146,73 @@ call gets no more than the time left, the first one that runs out of time
 ends the step, and the next run starts with the calls tried longest ago. It
 only reads the forge and git and writes the record and the card: it never
 merges, closes or holds a PR.
+
+### What the card says
+
+The card is written to be read on a phone, in plain words. It says first
+what the check would have done and what happened, with the counts. Then the
+PRs, grouped that way, one short row each: the PR, its title, and why the
+check would have stopped it. The PRs it would have let through and that
+merged without changes are one line. Anything unusual has its own named
+group above the rest: asked again after a revert, asked again because your
+last answer was unclear, reverted after merging, closed without merging,
+merged after changes. A card of one PR is a sentence.
+
+```
+Risk check review, 8 Dec: 25 bundle PRs
+
+The risk check only watches for now; it stopped nothing. On 25 bundle PRs
+from 7 Dec it would have blocked 6, asked you first on 10 and let 9
+through. All 25 merged without changes.
+
+Would have BLOCKED - 6, all merged without changes:
+- widget#406 Settings page gets a dark scheme - agent and risk rules, UI changed without QA
+- widget#405 Agent rules say who may merge - tests removed or weakened
+  ... 4 more rows ...
+
+Would have ASKED you first - 10, all merged without changes:
+- widget#416 Guard allows a read of the registry - no test covers it, a large change
+  ... 9 more rows ...
+
+Would have let through - 9, all merged without changes: widget#425, #424, #423, #422, #421, #420, #419, #418, #417
+
+The choice: Were these 25 merges fine as they went?
+To answer one by one, type e.g. "widget#406 block, the rest fine" (block, ask or fine for each).
+1. Yes, all fine - the check learns it was too cautious on 16 and right on 9  (recommended)
+2. Skip this card - nothing is learned from these PRs, and they are not asked again
+
+If ignored: Nothing is learned from these PRs, and they are not asked again.
+```
+
+- **The PR's title** comes from the call (recorded with it since this
+  wording) or, for an older call, from the forge: one list of the repo's
+  recently changed PRs, read within the step's time budget, and each title
+  kept as a line of kind `title`. A title that cannot be read is left out;
+  the card is filed without it and gets it on a later step. A title is
+  shown as plain words, since whoever opens a PR writes it: control and
+  invisible characters, markdown and HTML characters (`[ ] ( ) * _ < > ! @
+  # | & ~`, backticks) and a URL's scheme are taken out, so it cannot draw a
+  link, a mention or an image on the card.
+- **Why** is each rule that fired, in a few plain words (the rule's own
+  description when it has no short name), or the two strongest signals when
+  no rule did. The head, the score and the rule ids are not on the card:
+  they are in the decision's context (`cel decide list --json`) and in
+  `cel checkpoint show <repo>#<n>`.
+- **It fits a phone card.** Focus Flow shows 2,000 characters of a card. On
+  a long card the titles are cut shorter, then the reasons are dropped, and
+  past that each group is one line of refs. The dashboard and Focus Flow
+  both show its line breaks.
+- **You label only what you were shown.** When a day's PRs do not fit even
+  as bare refs (about 200 of them), the card holds the oldest that fit and
+  ends "85 more PRs wait for the next card." Its answer, "Yes, all fine"
+  included, labels the PRs on it and no other; the rest are on no card yet
+  and come on the next day's.
+- **An open card is rewritten in place.** When a card not yet answered would
+  read differently now - it was filed before this wording, or a title could
+  not be read when it was filed - the next labelling step rewrites that same
+  decision: one card for the product and day, the same id, and your answer
+  labels the same calls. (An old card too long to show whole in the new
+  wording is left as it was.)
 
 ## The gate
 
@@ -419,7 +493,7 @@ nothing new. A new push is a new head and gets its own line.
 | --- | --- |
 | `kind`, `id` | `call`, and `<repo>#<n>@<head>`. A land step that ran out of time writes a line of kind `timeout` instead, with `status: "timed out"` and `budget_seconds`; it is not a call |
 | `at`, `workspace`, `product`, `repo`, `pr`, `head` | when and what was called |
-| `base`, `base_sha`, `merge_base`, `author` | what the diff was taken against, and whose PR it is |
+| `base`, `base_sha`, `merge_base`, `author`, `title` | what the diff was taken against, whose PR it is, and its title as the forge gave it (shown on the day's card) |
 | `mode`, `rules`, `via`, `by`, `role` | `record`, `r1`, `land` or `record`, and who made the call |
 | `call`, `score`, `band` | the call, its score, and the call the score alone gives |
 | `floors` | each floor: case, group, tier, `ask` or `block`, `decide_first`, and up to 20 pieces of evidence (file and what was seen) |
@@ -439,10 +513,11 @@ contradicted decision, and `scope_drift`.
 Later lines in the same file, never editing a call ([Labels](#labels)):
 `outcome` (what happened: `outcome`, `happened`, `final`, `evidence`,
 `merged_at`, `merged_head`), `card` (the day's card: its decision id, `day`
-and its calls with their prefilled outcomes, `relabel` on a call asked again
+and its calls with the outcome each had then, `relabel` on a call asked again
 after a revert), `label` (`label`, `by`, `via`,
 `at`, `note`, `card`), `answer` (that a card's answer was read; `changed`
-lists the calls reverted since the card, which it did not label) and `replay`
+lists the calls reverted since the card, which it did not label), `title` (a
+PR's title, read for a card when its call was recorded without one) and `replay`
 (a rules change replayed, [above](#rules-versions-and-replay)). Outcome
 and label lines carry the call's `id`, and a later one for the same call wins. The result
 (match, cautious miss, unsafe miss) is computed from the call and its label
