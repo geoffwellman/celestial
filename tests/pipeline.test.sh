@@ -148,6 +148,105 @@ test_pipeline_validate_says_what_yq_could_not_read() {
   _pl_refused 'celestial.yaml: (file): is not YAML that can be read:'
 }
 
+# validate --json carries the file as written and, valid, the pipeline as
+# read (the dashboard's Pipelines screen draws it); invalid, no pipeline.
+test_pipeline_validate_json_gives_the_text_and_the_pipeline_as_read() {
+  _pl_ws || return 1
+  local j
+  j="$(_pl celestial --json)" || { echo "$j"; return 1; }
+  assert_eq "$(jq -r '.[0].text' <<<"$j")" "$(cat "$F")" || return 1
+  assert_eq "$(jq -c '[.[0].pipeline.steps[] | "\(.id):\(.kind):\(.lifespan // "-"):\(.runs_on | if type == "string" then . else .sandbox end)"]' <<<"$j")" \
+    '["intake:agent:long-lived:host","implement:agent:one-time:daytona","review:agent:long-lived:host","qa:agent:one-time:daytona","checkpoint:decision:-:host","land:script:-:host"]' || return 1
+  assert_eq "$(jq -c '[.[0].pipeline.limits | .budget_usd == 6, .active_time_secs, .back_edges] + [.[0].pipeline.recurring[0].trigger]' <<<"$j")" '[true,10800,3,"pr_head"]' || return 1
+  sed -i 's/^    kind: script$/    kind: shell/' "$F"
+  j="$(_pl celestial --json)" || true
+  assert_eq "$(jq -c '[.[0].valid, .[0].pipeline, (.[0].text | test("kind: shell"))]' <<<"$j")" '[false,null,true]'
+}
+
+# SAVE WRITES THE FILE, CHECKED FIRST (docs/pipelines.md "Saving"): a valid
+# one from --file or piped in replaces the product's file at once, with
+# validate's line; nothing is left beside it.
+_pl_save() { (cd "$T" && "$CEL_ROOT/bin/cel" pipeline save "$@"); }
+test_pipeline_save_writes_a_valid_file_at_once() {
+  _pl_ws || return 1
+  local D="$T/draft.yaml" out rc=0
+  mv "$F" "$D"
+  out="$(_pl_save celestial --file "$D" 2>&1)" || rc=$?
+  assert_eq "$rc" 0 || { printf '%s\n' "$out"; return 1; }
+  assert_contains "$out" "$F: valid - 6 steps (intake > implement > review > qa > checkpoint > land), 1 recurring job" || return 1
+  assert_contains "$out" "saved $F" || return 1
+  cmp -s "$D" "$F" || { echo "the saved file is not the draft"; return 1; }
+  sed 's/^  budget_usd: 6$/  budget_usd: 7/' "$D" >"$T/seven.yaml"
+  rc=0; out="$(_pl_save celestial <"$T/seven.yaml" 2>&1)" || rc=$?
+  assert_eq "$rc" 0 || { printf '%s\n' "$out"; return 1; }
+  cmp -s "$T/seven.yaml" "$F" || { echo "the piped draft was not saved"; return 1; }
+  assert_eq "$(find "$T/.cel/pipelines" -mindepth 1 -printf '%f\n')" celestial.yaml
+}
+
+# WHILE IT IS NOT VALID NOTHING IS WRITTEN, and save says why in validate's
+# own words: the same lines validate prints for that text in that file.
+test_pipeline_save_refuses_an_invalid_file_in_validates_words() {
+  _pl_ws || return 1
+  local before rc=0 out want
+  before="$(cat "$F")"
+  for edit in 's/^    run: cel pr land {pr}$/&\n    colour: blue/' 's/^steps:$/steps: [/'; do
+    sed "$edit" "$F" >"$T/bad.yaml"
+    cp "$F" "$T/good.yaml"; cp "$T/bad.yaml" "$F"
+    want="$(_pl celestial 2>&1)" || true; cp "$T/good.yaml" "$F"
+    rc=0; out="$(_pl_save celestial --file "$T/bad.yaml" 2>&1)" || rc=$?
+    assert_eq "$rc" 1 || { printf '%s\n' "$out"; return 1; }
+    assert_eq "$(grep -v '^cel pipeline save: ' <<<"$out")" "$want" || return 1
+    assert_contains "$out" "cel pipeline save: nothing written - $F is as it was" || return 1
+    assert_eq "$(cat "$F")" "$before" || return 1
+  done
+  assert_contains "$want" "celestial.yaml: (file): is not YAML that can be read:" || return 1
+  assert_eq "$(find "$T/.cel/pipelines" -mindepth 1 -printf '%f\n')" celestial.yaml
+}
+
+# Another product's file is refused, and so is a product the workspace has
+# not: in each case no file is made.
+test_pipeline_save_refuses_another_products_file_and_one_the_workspace_lacks() {
+  _pl_ws || return 1
+  local out rc=0
+  out="$(_pl_save widget --file "$F" 2>&1)" || rc=$?
+  assert_eq "$rc" 1 || return 1
+  assert_contains "$out" 'widget.yaml: pipeline: "celestial" does not match the file'"'"'s name (widget.yaml)' || return 1
+  sed 's/^pipeline: celestial$/pipeline: gadget/' "$F" >"$T/gadget.yaml"
+  rc=0; out="$(_pl_save gadget --file "$T/gadget.yaml" 2>&1)" || rc=$?
+  assert_eq "$rc" 1 || return 1
+  assert_contains "$out" 'gadget.yaml: pipeline: "gadget" is not a product of the workspace' || return 1
+  assert_eq "$(find "$T/.cel/pipelines" -mindepth 1 -printf '%f\n')" celestial.yaml
+}
+
+# THE OWNER'S ALONE. An agent - by its own role, or by its launch above it
+# when it dropped the role - is refused and nothing is written; it may still
+# check a draft. A person's shell saves (above).
+test_pipeline_save_is_refused_to_an_agent_who_may_still_check() {
+  _pl_ws || return 1
+  local out rc=0 before P
+  before="$(cat "$F")"
+  sed 's/^  budget_usd: 6$/  budget_usd: 7/' "$F" >"$T/seven.yaml"
+  out="$(cd "$T" && CEL_ROLE=solo CEL_INBOX_ME=celestial-orch "$CEL_ROOT/bin/cel" pipeline save celestial --file "$T/seven.yaml" 2>&1)" || rc=$?
+  assert_eq "$rc" 1 || return 1
+  assert_contains "$out" "cel pipeline save: celestial's pipeline is the owner's to save, and this is an agent (celestial-orch) - nothing written" || return 1
+  assert_eq "$(cat "$F")" "$before" || return 1
+  P="$(mktemp -d)"
+  rc=0; out="$(mkdir -p "$P/$BASHPID" "$P/4242"
+    printf '%s\0' CEL_ROLE=solo CEL_INBOX_ME=celestial-orch > "$P/4242/environ"
+    printf '4242 (omp) S 1 1 1' > "$P/4242/stat"
+    printf '%s\0' HOME=/h > "$P/$BASHPID/environ"
+    printf '%s (bash) S 4242 1 1' "$BASHPID" > "$P/$BASHPID/stat"
+    cd "$T" && CEL_PROC_DIR="$P" "$CEL_ROOT/bin/cel" pipeline save celestial --file "$T/seven.yaml" --json 2>&1)" || rc=$?
+  rm -rf "$P"
+  assert_eq "$rc" 1 || return 1
+  assert_eq "$(jq -r '[.saved, (.refused | test("this is an agent \\(celestial-orch\\)"))] | @csv' <<<"$out")" 'false,true' || return 1
+  assert_eq "$(cat "$F")" "$before" || return 1
+  rc=0; out="$(cd "$T" && CEL_ROLE=solo "$CEL_ROOT/bin/cel" pipeline save celestial --file "$T/seven.yaml" --check 2>&1)" || rc=$?
+  assert_eq "$rc" 0 || { printf '%s\n' "$out"; return 1; }
+  assert_contains "$out" "$F: valid - 6 steps" || return 1
+  assert_eq "$(cat "$F")" "$before"
+}
+
 # A RUN'S RECORD, FROM OUTSIDE (docs/pipelines.md "Runs"): the real runtime's
 # `cel pipeline run show|list`, through bin/cel, on a run of the page's own
 # example pipeline whose log is written here line by line as the run engine

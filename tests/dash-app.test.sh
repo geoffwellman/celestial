@@ -464,3 +464,78 @@ test_dash_app_runs_feed_reads_real_runs_through_cel() {
   assert_eq "$(curl -s -m 20 -o /dev/null -w '%{http_code}' "http://127.0.0.1:$DASH_PORT/api/v2/runs?ws=nope")" "400"
   _da_down
 }
+
+# THE PIPELINES SCREEN'S FEEDS AND ITS SAVE, through the real `cel pipeline`
+# and the real server, on the sample workspace (widget has a file, gadget
+# none): the file as cel reads it, a draft's problems in validate's very
+# words, a save refused without the page's token, while invalid, and when
+# the dashboard is an agent's - and a valid one written.
+_da_pl_post() { # <path> <json body> [token] -> status; the body in $T/body
+  curl -s -m 30 -o "$T/body" -w '%{http_code}' -X POST -H 'content-type: application/json' \
+    ${3:+-H "x-cel-csrf: $3"} --data-binary "$2" "http://127.0.0.1:$DASH_PORT$1"
+}
+test_dash_app_pipelines_read_check_and_save_through_cel() {
+  source "$CEL_ROOT/tests/lib/rt-fixture.sh"
+  source "$CEL_ROOT/tests/lib/pipeline-sample-run.sh"
+  rt_fixture_install || return 1
+  T="$(mktemp -d)"
+  export CEL_INBOX_DIR="$T/inbox"
+  sample_runs "$T" || { rm -rf "$T"; return 1; }
+  printf 'name: sample\nproducts:\n  - name: widget\n    repos: [widget]\n  - name: gadget\n    repos: [widget]\nrepos:\n  - name: widget\n' >"$SAMPLE_WS/workspace.yaml"
+  printf 'workspaces:\n  sample: {path: "%s"}\n' "$SAMPLE_WS" >"$T/registry.yaml"
+  export CEL_REGISTRY="$T/registry.yaml"
+  trap '_da_down' EXIT
+  local F="$SAMPLE_WS/.cel/pipelines/widget.yaml" good body tok want draft i
+  good="$(cat "$F")"
+  _dash_launch "$T/dash.log" \
+    "{\"name\":\"sample\",\"wsdir\":\"$SAMPLE_WS\",\"host\":\"127.0.0.1\",\"port\":0,\"repos\":[{\"name\":\"widget\"}],\"services\":[]}" \
+    "$PATH" || return 1
+  for i in $(seq 1 30); do curl -sf -m 1 -o /dev/null "http://127.0.0.1:$DASH_PORT/api/session" && break; sleep 0.3; done
+  tok="$(curl -sf "http://127.0.0.1:$DASH_PORT/api/session" | jq -r .csrfToken)"
+  for i in $(seq 1 40); do
+    body="$(curl -s -m 20 "http://127.0.0.1:$DASH_PORT/api/v2/pipelines?ws=sample")"
+    [ "$(jq -r '.loading | length' <<<"$body")" = 0 ] && break; sleep 0.5
+  done
+  assert_eq "$(jq -c '[.products[] | "\(.name):\(.pipeline)"]' <<<"$body")" '["widget:valid","gadget:none"]' || { _da_down; return 1; }
+  # widget's file as cel reads it: the text as written, the steps as validate reads them
+  body="$(curl -s -m 20 "http://127.0.0.1:$DASH_PORT/api/v2/pipeline?ws=sample&product=widget")"
+  assert_eq "$(jq -r .text <<<"$body")" "$good" || { _da_down; return 1; }
+  assert_eq "$(jq -c '[.valid, .problems, [.pipeline.steps[].id], .example]' <<<"$body")" \
+    "$(cd "$SAMPLE_WS" && "$CEL_ROOT/bin/cel" pipeline validate widget --json | jq -c '[.[0].valid, .[0].problems, [.[0].pipeline.steps[].id], null]')" || { _da_down; return 1; }
+  # gadget has none: Celestial's documented example, read by cel
+  body="$(curl -s -m 20 "http://127.0.0.1:$DASH_PORT/api/v2/pipeline?ws=sample&product=gadget")"
+  assert_eq "$(jq -c '[.text, (.example.pipeline.steps | map(.id)), (.example.text | split("\n") | index("pipeline: celestial") != null)]' <<<"$body")" \
+    '[null,["intake","implement","review","qa","checkpoint","land"],true]' || { _da_down; return 1; }
+  # a draft with an unknown key: the same lines `cel pipeline validate` prints for it in that file
+  draft="$(sed 's/^    run: cel pr land {pr}$/&\n    colour: blue/' "$F")"
+  printf '%s\n' "$draft" >"$F"
+  want="$(cd "$SAMPLE_WS" && "$CEL_ROOT/bin/cel" pipeline validate widget 2>&1 | grep -v ': not valid - ')" || true
+  printf '%s\n' "$good" >"$F"
+  [ -n "$want" ] || { echo "validate found nothing wrong with the draft"; _da_down; return 1; }
+  assert_eq "$(_da_pl_post /api/v2/pipeline/check "$(jq -nc --arg t "$draft" '{ws: "sample", product: "widget", text: $t}')" "$tok")" 409 || { _da_down; return 1; }
+  assert_eq "$(jq -r --arg f "$F" '.problems[] | "\($f): \(.field): \(.reason)"' "$T/body")" "$want" || { _da_down; return 1; }
+  # save: refused without the page's token, and while invalid; the file as it was
+  assert_eq "$(_da_pl_post /api/v2/pipeline/save "$(jq -nc --arg t "$draft" '{ws: "sample", product: "widget", text: $t}')")" 403 || { _da_down; return 1; }
+  assert_eq "$(_da_pl_post /api/v2/pipeline/save "$(jq -nc --arg t "$draft" '{ws: "sample", product: "widget", text: $t}')" "$tok")" 409 || { _da_down; return 1; }
+  assert_eq "$(cat "$F")" "$good" || { _da_down; return 1; }
+  # a valid one is written whole, and the feeds read it back
+  draft="$(sed 's/budget_usd: 6/budget_usd: 7/' "$F")"
+  assert_eq "$(_da_pl_post /api/v2/pipeline/save "$(jq -nc --arg t "$draft" '{ws: "sample", product: "widget", text: $t}')" "$tok")" 200 || { cat "$T/body"; _da_down; return 1; }
+  assert_eq "$(jq -c '[.saved, .valid]' "$T/body")" '[true,true]' || { _da_down; return 1; }
+  assert_eq "$(cat "$F")" "$draft" || { _da_down; return 1; }
+  assert_eq "$(curl -s -m 20 "http://127.0.0.1:$DASH_PORT/api/v2/pipeline?ws=sample&product=widget" | jq -c '.pipeline.limits.budget_usd == 7')" true || { _da_down; return 1; }
+  _dash_stop_group "$DASH_PID"; DASH_PID=""
+  # a dashboard an agent started saves nothing: cel refuses its agent
+  printf '%s\n' "$good" >"$F"
+  CEL_ROLE=solo CEL_INBOX_ME=widget-orch _dash_launch "$T/agent-dash.log" \
+    "{\"name\":\"sample\",\"wsdir\":\"$SAMPLE_WS\",\"host\":\"127.0.0.1\",\"port\":0,\"repos\":[{\"name\":\"widget\"}],\"services\":[]}" \
+    "$PATH" || { _da_down; return 1; }
+  for i in $(seq 1 30); do curl -sf -m 1 -o /dev/null "http://127.0.0.1:$DASH_PORT/api/session" && break; sleep 0.3; done
+  tok="$(curl -sf "http://127.0.0.1:$DASH_PORT/api/session" | jq -r .csrfToken)"
+  assert_eq "$(_da_pl_post /api/v2/pipeline/save "$(jq -nc --arg t "$draft" '{ws: "sample", product: "widget", text: $t}')" "$tok")" 403 || { cat "$T/body"; _da_down; return 1; }
+  assert_contains "$(cat "$T/body")" "widget's pipeline is the owner's to save, and this is an agent (widget-orch) - nothing written" || { _da_down; return 1; }
+  assert_eq "$(cat "$F")" "$good" || { _da_down; return 1; }
+  # it may still check one
+  assert_eq "$(_da_pl_post /api/v2/pipeline/check "$(jq -nc --arg t "$draft" '{ws: "sample", product: "widget", text: $t}')" "$tok")" 200 || { _da_down; return 1; }
+  _da_down
+}

@@ -2,6 +2,7 @@ import type { Home } from "../api"
 import type { BacklogFeed, Item } from "../backlog"
 import type { CallRecord, CheckpointFeed, Evidence, ProductRecord, Row } from "../checkpoint"
 import type { Decision, DecisionsFeed } from "../decisions"
+import type { Checked, Pipeline, PipelineFile, PipelineStep, PipelinesFeed } from "../pipelines"
 import type { Pane, Run, RunRow, RunsFeed, Step } from "../runs"
 
 export const home = (over: Partial<Home> = {}): Home => ({
@@ -495,4 +496,57 @@ export const pane = (over: Partial<Pane> = {}): Pane => ({
   at: "2026-12-08T09:52:00.000Z", step: "review", agent: "widget-orch", live: true, backend: "rex",
   text: "reading widget#7 at 9b7d3e0\n<b>not markup</b>", earlier: 0,
   open: { app: "Rex", command: "rex focus -s session:fake0001 block:fake0003" }, ...over,
+})
+
+const pstep = (over: Partial<PipelineStep> & Pick<PipelineStep, "id" | "kind">): PipelineStep => ({
+  name: null, about: null, lifespan: null, owner: null, profile: null, decision: null, run: null, runs_on: "host", when_paths: [],
+  max_rounds: null, budget_usd: null, timeout_secs: 3600, takes: [], returns: [], next: [], unmatched: "park", ...over,
+})
+
+export const pipeline = (over: Partial<Pipeline> = {}): Pipeline => ({
+  product: "widget", version: 1, about: "How a change to widget goes from an ask to main.", start: ["owner"],
+  input: [{ name: "request", type: "text" }], output: ["pr"],
+  limits: { budget_usd: 6, active_time_secs: 10800, back_edges: 3 },
+  steps: [
+    pstep({ id: "intake", name: "Intake", kind: "agent", lifespan: "long-lived", owner: "product-agent", about: "The product agent turns the ask into a typed handover.",
+      takes: [{ name: "request", type: "text" }], returns: [{ name: "acceptance_criteria", type: "criterion[]" }, { name: "task", type: "text" }] }),
+    pstep({ id: "implement", name: "Implement", kind: "agent", lifespan: "one-time", profile: "opus-pi", about: "A short-lived agent builds the change.",
+      runs_on: { sandbox: "daytona", image: "code", size: null }, budget_usd: 2.5, max_rounds: 3, timeout_secs: 7200,
+      takes: [{ name: "acceptance_criteria", type: "criterion[]" }, { name: "task", type: "text" }],
+      returns: [{ name: "head", type: "sha" }, { name: "pr", type: "pr" }, { name: "summary", type: "text" }] }),
+    pstep({ id: "review", name: "Review", kind: "agent", lifespan: "long-lived", owner: "reviewer",
+      takes: [{ name: "head", type: "sha" }, { name: "pr", type: "pr" }], returns: [{ name: "verdict", type: "approved|changes" }],
+      next: [{ if: "verdict=changes", to: "implement", limit: null, back_edge: true }] }),
+    pstep({ id: "checkpoint", name: "Risk checkpoint", kind: "decision", decision: { call: "checkpoint", rules: "r1", mode: "record-only" },
+      takes: [{ name: "pr", type: "pr" }], returns: [{ name: "call", type: "land|ask|block" }, { name: "score", type: "number" }, { name: "reasons", type: "text[]" }] }),
+    pstep({ id: "land", name: "Land", kind: "script", run: "cel pr land {pr}", timeout_secs: 600, takes: [{ name: "pr", type: "pr" }] }),
+  ],
+  recurring: [
+    { id: "reviewer", about: "Reviews each widget PR at its exact head.", trigger: "pr_head", runs_on: "host", profile: null, budget_usd: null },
+    { id: "nightly-qa", about: null, trigger: "cron 0 2 * * *", runs_on: { sandbox: "daytona", image: "platform", size: null }, profile: "sonnet", budget_usd: 1 },
+  ],
+  ...over,
+})
+
+export const PIPELINE_TEXT = "pipeline: widget\nversion: 1\nlimits: { budget_usd: 6, active_time_secs: 3h, back_edges: 3 }\nsteps:\n  - id: intake\n"
+
+export const pipelineFile = (over: Partial<PipelineFile> = {}): PipelineFile => ({
+  ws: "alpha", product: "widget", file: "/ws/alpha/.cel/pipelines/widget.yaml", text: PIPELINE_TEXT, valid: true, problems: [],
+  pipeline: pipeline(), example: null, read_at: "2026-12-08T09:52:00.000Z", ...over,
+})
+
+export const pipelinesFeed = (over: Partial<PipelinesFeed> = {}): PipelinesFeed => ({
+  at: "2026-12-08T09:52:00.000Z",
+  workspaces: ["alpha", "beta"],
+  products: [
+    { ws: "alpha", name: "widget", state: "read", pipeline: "valid", problems: 0 },
+    { ws: "beta", name: "gadget", state: "read", pipeline: "none", problems: 0 },
+  ],
+  loading: [],
+  unavailable: [],
+  ...over,
+})
+
+export const checked = (over: Partial<Checked> = {}): Checked => ({
+  ws: "alpha", product: "widget", file: "/ws/alpha/.cel/pipelines/widget.yaml", valid: true, saved: false, problems: [], pipeline: pipeline(), ...over,
 })

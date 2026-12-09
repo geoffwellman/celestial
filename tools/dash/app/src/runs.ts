@@ -164,7 +164,7 @@ export interface Polled<T> {
 
 // One poll per URL, as the other screens poll; a feed still reading says
 // so in `loading`, and the next ask comes sooner. A URL of null asks nothing.
-function usePoll<T>(url: string | null, every = REFRESH_MS): Polled<T> {
+export function usePoll<T>(url: string | null, every = REFRESH_MS): Polled<T> {
   const [state, setState] = useState<Polled<T> & { url: string | null }>({ data: null, error: null, url })
   useEffect(() => {
     if (!url) return

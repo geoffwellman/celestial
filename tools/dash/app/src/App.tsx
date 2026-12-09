@@ -20,7 +20,7 @@ import { Link, SCREENS, hrefFor, navigate, useLocation } from "./router"
 import { Decisions } from "./screens/Decisions"
 import { Backlog } from "./screens/Backlog"
 import { Home } from "./screens/Home"
-import { Placeholder } from "./screens/Placeholder"
+import { Pipelines } from "./screens/Pipelines"
 import { Risk } from "./screens/Risk"
 import { Runs } from "./screens/Runs"
 import { Talk } from "./screens/Talk"
@@ -214,7 +214,7 @@ function Shell() {
           ) : screen.path === "/talk" ? (
             <Talk ws={ws} />
           ) : (
-            <Placeholder path={screen.path} />
+            <Pipelines ws={ws} />
           )}
         </main>
       </div>

@@ -1317,10 +1317,12 @@ _guard_decide_pty() { # <raw command> -> 0 when a line that answers or drops run
   [[ "$r" =~ decide[\"\',[:space:]]{1,6}(answer|drop)([^[:alnum:]_-]|$) ]] || return 1
   [[ "$r" =~ (^|[^[:alnum:]_-])(script|socat|expect|unbuffer|pexpect|ptyprocess|zpty|pty|openpty|forkpty|io::pty)([^[:alnum:]_-]|$) ]]
 }
-_guard_decide_dash_api() { # <raw command> -> 0 when it sends a request to the decisions API
-  [[ "$1" == *api/decide* ]] || return 1
+_guard_sends_request() { # <raw command> -> 0 when it sends an HTTP request
   [[ "$1" =~ (^|[^[:alnum:]_-])(curl|wget|https?|xh|nc|ncat|socat)([^[:alnum:]_-]|$) ]] \
     || [[ "$1" == *fetch\(* ]] || [[ "$1" == *urllib* ]] || [[ "$1" == *requests.* ]]
+}
+_guard_decide_dash_api() { # <raw command> -> 0 when it sends a request to the decisions API
+  [[ "$1" == *api/decide* ]] && _guard_sends_request "$1"
 }
 _guard_decide_person_only() { # <role> <normalised command> <raw command> -> 0 and deny <reason> when refused
   [[ "$3" == *decide* ]] || return 1
@@ -1332,6 +1334,28 @@ _guard_decide_person_only() { # <role> <normalised command> <raw command> -> 0 a
   fi
   [ "$1" = core ] && _guard_decide_wrapped "$3" && _guard_starts "$2" 'cel decide (answer|drop)' || return 1
   printf '%s' "$_GUARD_DECIDE_CORE_WRAPPED_DENY"
+}
+
+# A PRODUCT'S PIPELINE IS SAVED BY ITS OWNER (docs/pipelines.md "Saving").
+# `cel pipeline save` writes the file and refuses an agent itself, by its
+# launch (cel-inbox agent_mailbox); the dashboard's Save is that command,
+# run by the owner's dashboard. This is the tripwire in front of both, for
+# every agent role (a person's own shell, `other` with no CEL_ROLE, is
+# untouched): a line that runs `cel pipeline save` without --check, however
+# the segmenter reads it, and a request to the dashboard's save door
+# (/api/v2/pipeline/save), as no agent posts to /api/decide. Checking a
+# draft (save --check, validate) and reading the code stay open.
+_GUARD_PIPELINE_SAVE_DENY='deny saving a product'"'"'s pipeline is the owner'"'"'s, from his own shell or his dashboard, never an agent'"'"'s - check a draft with cel pipeline save <product> --file <path> --check, and tell the owner what to change'
+_guard_pipeline_save() { # <role> <normalised command> <raw command> -> 0 when refused
+  [[ "$3" == *pipeline* ]] || return 1
+  [ "$1" != other ] || [ -n "${CEL_ROLE:-}" ] || return 1
+  [[ "$3" == *api/v2/pipeline/save* ]] && _guard_sends_request "$3" && return 0
+  local seg
+  while IFS= read -r seg || [ -n "$seg" ]; do
+    [[ "$seg" =~ ^cel\ pipeline\ save(\ |$) ]] || continue
+    [[ " $seg " == *" --check "* ]] || return 0
+  done < <(_guard_segments "$2")
+  return 1
 }
 
 # AN AGENT READS ITS OWN MAIL. `cel inbox read --for <someone else>` moves
@@ -3109,6 +3133,7 @@ guard_classify() { # <role> <command>
     return 0
   fi
   if _guard_decide_person_only "$role" "$cmd" "$raw"; then return 0; fi
+  if _guard_pipeline_save "$role" "$cmd" "$raw"; then printf '%s' "$_GUARD_PIPELINE_SAVE_DENY"; return 0; fi
   if _guard_inbox_for "$role" "$cmd"; then return 0; fi
   if _guard_rex_upgrade_force "$role" "$cmd"; then printf '%s' "$_GUARD_REX_FORCE_DENY"; return 0; fi
   # A member or a reviewer (by role, or by its launch's CEL_ROLE, whatever

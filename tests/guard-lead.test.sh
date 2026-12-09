@@ -244,6 +244,29 @@ test_pipeline_file_is_the_owners_to_edit() {
   assert_eq "$(guard_classify_path solo "$T/repos/widget/.cel/pipelines/widget.yaml")" allow || { rm -rf "$T"; return 1; }
   rm -rf "$T"
 }
+# SAVING A PIPELINE IS THE OWNER'S (docs/pipelines.md "Saving"): no agent
+# runs cel pipeline save, however it is wrapped, nor sends a request to the
+# dashboard's save door; checking a draft and reading the code stay open,
+# and a person's own shell is untouched.
+test_pipeline_save_is_the_owners_alone() {
+  _team_ws
+  local c r v="CEL""_ROLE"
+  for r in solo orchestrator root core; do
+    for c in 'cel pipeline save widget --file /tmp/x' "env -u $v cel pipeline save widget < /tmp/x" \
+             "bash -c 'cel pipeline save widget --file /tmp/x'" '/home/x/bin/cel pipeline save widget --file /tmp/x --json' \
+             'cat /tmp/x | cel pipeline save widget' \
+             "curl -s -X POST -H 'x-cel-csrf: t' -H 'content-type: application/json' -d @/tmp/d http://127.0.0.1:7770/api/v2/pipeline/save" \
+             "python3 -c 'import urllib.request as u; u.urlopen(\"http://127.0.0.1:7770/api/v2/pipeline/save\", b\"{}\")'"; do
+      case "$(guard_classify "$r" "$c")" in "deny saving a product's pipeline is the owner's"*) ;;
+        *) echo "$r allowed: $c"; rm -rf "$T"; return 1;; esac
+    done
+    assert_eq "$(guard_classify "$r" 'cel pipeline save widget --file /tmp/x --check')" allow || { rm -rf "$T"; return 1; }
+    assert_eq "$(guard_classify "$r" 'cel pipeline save widget --check --json < /tmp/x')" allow || { rm -rf "$T"; return 1; }
+    assert_eq "$(guard_classify "$r" 'grep -n api/v2/pipeline/save tools/dash/v2.mjs')" allow || { rm -rf "$T"; return 1; }
+  done
+  assert_eq "$(guard_classify other 'cel pipeline save widget --file /tmp/x')" allow || { rm -rf "$T"; return 1; }
+  rm -rf "$T"
+}
 # A RUN'S RECORD IS WRITTEN ONLY THROUGH CEL (docs/pipelines.md "Runs"): no
 # role writes <ws>/.cel/runs/ by shell or edit tool, however it is spelled,
 # so no agent rewrites the record of its own work; everyone reads it and runs

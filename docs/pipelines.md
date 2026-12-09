@@ -38,7 +38,8 @@ records in `.cel/runs/<product>/`). Why there and not in the product's repo:
   and no agent can edit it either: `lib/guard.sh` refuses every agent's
   edit tools and shell writes into `<ws>/.cel/pipelines/`, as it does for
   the checkpoint's record. Agents read it and run `cel pipeline validate`;
-  the owner edits it himself.
+  the owner edits it himself, by hand or with `cel pipeline save` (from his
+  shell or the dashboard's Pipelines screen), which refuses an agent.
 - **It is configuration, like workspace.yaml**, so it is YAML and is read
   the way workspace.yaml is: through `lib/yaml.sh`'s JSON cache, the plane's
   one YAML reader.
@@ -47,13 +48,11 @@ The file's name is the product's name, and the file says it again
 (`pipeline: <product>`); validate refuses a file whose two names differ, or
 whose product the workspace does not have.
 
-**No history yet.** The workspace's `.cel/` folder is not in git (its
+**No history.** The workspace's `.cel/` folder is not in git (its
 `.gitignore` leaves it out), so a change to a pipeline file has no history
-and no review today: what it says now is all there is. What would give it
-both later: an exception in the workspace's `.gitignore`
-(`!.cel/pipelines/`), so the workspace's own repo tracks the files, and a
-`save` verb of `cel pipeline` that commits a change there and opens a PR for
-the owner to land - the "Save as PR" of the factory plan's pipeline editor.
+and no review: what it says now is all there is. A save is checked first
+and written whole ([Saving](#saving)), so the file is never half-written or
+invalid by a save, but the version it replaces is gone.
 
 ## An example: Celestial's own pipeline
 
@@ -207,7 +206,7 @@ the checkpoint records its call; `cel pr land` merges it.
 cel pipeline validate                   every file in this workspace's .cel/pipelines/
 cel pipeline validate celestial         .cel/pipelines/celestial.yaml
 cel pipeline validate path/to/file.yaml that file
-cel pipeline validate --json            one object per file: file, valid, problems
+cel pipeline validate --json            one object per file: file, valid, problems, text, pipeline
 ```
 
 It exits 0 when every file is valid, 1 when any is not, and 2 for a usage
@@ -234,6 +233,58 @@ celestial.yaml: not valid - 6 problems
 `cel pipeline` is a Rust command ([runtime.md](runtime.md)): the YAML is read
 by `lib/yaml.sh` and checked by `rust/crates/cel-pipeline`, the crate the run
 engine will use.
+
+With `--json`, each file's object also holds the file as written (`text`,
+null when there is none) and, for a valid file, the pipeline as it is read
+(`pipeline`): each step's kind, lifespan, owner, where it runs (a default
+filled in), its typed handover in and out, its rules by target name, the
+run-wide limits and the recurring jobs. The dashboard's Pipelines screen
+draws from it.
+
+## Saving
+
+```
+cel pipeline save celestial --file new.yaml   write .cel/pipelines/celestial.yaml from new.yaml
+cel pipeline save celestial < new.yaml        the same, the file piped in
+cel pipeline save celestial --file new.yaml --check   check it as save would; write nothing
+cel pipeline save celestial --json ...         one object, as validate's, with saved
+```
+
+`save` writes a product's pipeline file in this workspace. The new file is
+checked first exactly as `cel pipeline validate celestial` checks the file
+there - the same validator, the same lines, the product's name against the
+file's and against the workspace's products - and while it is not valid
+nothing is written and the old file stays as it was. A valid one is written
+beside the file and renamed over it, so a reader sees the old file or the
+new one, whole. `--check` checks a draft the same way and writes nothing.
+It exits 0 for a valid file (saved, or checked), 1 when it is not valid or
+cannot be written, and 2 for a usage error.
+
+**The owner's alone.** `save` refuses an agent, by the rule an agent reads
+only its own mail by: any mark of an agent's launch, on the process or on
+one above it (`cel pipeline key` and `cel inbox --for` use the same test).
+A person's shell and the dashboard's own service carry none, so they save; a
+dashboard an agent started cannot. `lib/guard.sh` refuses an agent's `cel
+pipeline save` line (but `--check`) and any request it sends to the
+dashboard's save door, as it does the decisions door. Same-user limits
+apply, as everywhere: a process that sheds every mark and detaches from its
+launch looks like a person.
+
+### The Pipelines screen
+
+The dashboard's **Pipelines** screen (`cel dash`, `/pipelines`) shows a
+product's pipeline file: its steps in order, each with its kind, lifespan,
+owner and where it runs; the selected step's handover in and out with their
+types, its limits and its rules; the run-wide limits; and the recurring
+jobs. The YAML tab edits the file: each edit is checked by `cel pipeline
+save --check` as it is typed, and its problems are listed in validate's own
+words, a problem at its line where cel gives one (YAML that does not read).
+Save is pressed once the draft is valid, and the server refuses an invalid
+one anyway: it runs `cel pipeline save`, with the page's control token. An
+agent driving the page is refused Save. A product with no file yet shows
+the example above, and Start from the example puts it in the editor under
+the product's name. Nothing on the screen reads YAML itself: every value is
+what `cel pipeline validate --json` gives.
 
 ## The file
 
