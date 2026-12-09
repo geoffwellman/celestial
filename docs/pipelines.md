@@ -506,6 +506,10 @@ is not valid runs no job (`cel pipeline validate` says why).
 - **The first time a job is seen, what is already there fires nothing**: the
   open PRs' heads and the open issues of that moment are its baseline, and
   a schedule starts from that minute. Only what comes after is a job.
+- **Triggers that cannot be read** (no forge named for a repo, a forge that
+  does not answer) queue nothing and take no baseline; they are read again
+  each tick, and the reason is said **once** - again only when it changes,
+  or once they can be read again.
 - **One job at a time.** A job waits while the agent is busy, or still on
   its last job. A newer head of a PR whose older head is still waiting
   replaces it (and a schedule's newer minute its older one): only the
@@ -535,7 +539,8 @@ Each job's record is one append-only log,
 lock: `baseline`, then for each key `queued`, then `launching` and `started`
 (with its runtime), `done`, `ended` (its agent stopped or died first),
 `failed` (its start), `superseded` or `skipped`; `said` and `live` mark a
-stop told and over. Each job's launch keeps its output in `<n>/launch/`
+stop told and over, `unreadable` and `readable` a read of its triggers that
+failed and one that worked again. Each job's launch keeps its output in `<n>/launch/`
 beside it.
 
 Not yet applied: a job's `env` and `budget_usd` are checked by validate,

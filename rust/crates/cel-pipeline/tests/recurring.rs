@@ -478,20 +478,35 @@ fn a_start_that_fails_fails_its_job_and_the_next_trigger_starts_again() {
 }
 
 #[test]
-fn a_trigger_that_cannot_be_read_takes_no_baseline_and_queues_nothing() {
+fn a_trigger_that_cannot_be_read_takes_no_baseline_queues_nothing_and_is_said_once() {
     let ws = Ws::new("unread");
     let (j, t) = (job("pr_head"), t0());
     let mut f = Fake::new();
     f.heads = Err("cannot read widget's open PRs from its forge".into());
     let said = go(&ws.0, &j, &mut f, t);
     assert!(
-        said[0].starts_with("its triggers could not be read, so its baseline is taken next tick"),
+        said[0].starts_with(
+            "its triggers could not be read, so its baseline is taken once they can be"
+        ),
         "{said:?}"
     );
-    assert!(events(&ws.0).is_empty());
+    // the same reason, tick after tick: said once
+    assert_eq!(go(&ws.0, &j, &mut f, t + 60), Vec::<String>::new());
+    f.heads = Err("its forge did not answer".into());
+    assert_eq!(go(&ws.0, &j, &mut f, t + 90).len(), 1);
+    assert!(named(&ws.0, "baseline").is_empty());
     f.heads(&[("widget#1", "a")]);
-    go(&ws.0, &j, &mut f, t + 60);
-    assert_eq!(events(&ws.0)[0]["keys"], json!(["widget#1@a"]));
+    let said = go(&ws.0, &j, &mut f, t + 120);
+    assert_eq!(said[0], "its triggers can be read again");
+    let base: Vec<Value> = events(&ws.0)
+        .into_iter()
+        .filter(|e| e["event"] == "baseline")
+        .collect();
+    assert_eq!(base[0]["keys"], json!(["widget#1@a"]));
+    // once read, a later failure is said again, once
+    f.heads = Err("cannot read widget's open PRs from its forge".into());
+    assert_eq!(go(&ws.0, &j, &mut f, t + 180).len(), 1);
+    assert_eq!(go(&ws.0, &j, &mut f, t + 240), Vec::<String>::new());
 }
 
 #[test]

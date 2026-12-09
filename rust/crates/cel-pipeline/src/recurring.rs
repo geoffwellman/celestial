@@ -351,6 +351,9 @@ struct State {
     /// The last minute of its schedule it fired, or when it was first seen.
     since: i64,
     seq: u32,
+    /// Why its triggers could not be read, as last said: said again only
+    /// once it changes, or after they were read.
+    unreadable: Option<String>,
 }
 
 fn s(v: &Value, k: &str) -> String {
@@ -434,6 +437,8 @@ impl State {
             }
             "said" => self.said = true,
             "live" => self.said = false,
+            "unreadable" => self.unreadable = Some(s(e, "why")),
+            "readable" => self.unreadable = None,
             _ => {}
         }
     }
@@ -492,6 +497,30 @@ impl Record {
         writeln!(self.file, "{v}")
             .map_err(|e| format!("cannot write {}: {e}", self.path.display()))?;
         self.st.apply(&v);
+        Ok(())
+    }
+
+    /// Its triggers could not be read, for `why`: said (`line`) and
+    /// recorded once, not every tick while the reason stays the same.
+    fn unreadable(
+        &mut self,
+        why: &str,
+        line: String,
+        said: &mut Vec<String>,
+    ) -> Result<(), String> {
+        if self.st.unreadable.as_deref() != Some(why) {
+            self.put("unreadable", json!({"why": why}))?;
+            said.push(line);
+        }
+        Ok(())
+    }
+
+    /// Its triggers were read: after a read that failed, that is said once.
+    fn readable(&mut self, said: &mut Vec<String>) -> Result<(), String> {
+        if self.st.unreadable.is_some() {
+            self.put("readable", json!({}))?;
+            said.push("its triggers can be read again".to_string());
+        }
         Ok(())
     }
 }
@@ -559,11 +588,14 @@ pub fn pass(
         let keys = match &job.trigger {
             Trigger::Cron(_) => Vec::new(),
             _ => match fired(product, job, &rec.st, hands, now, local) {
-                Ok(f) => f.into_iter().map(|f| f.key).collect(),
+                Ok(f) => {
+                    rec.readable(&mut said)?;
+                    f.into_iter().map(|f| f.key).collect()
+                }
                 Err(e) => {
-                    said.push(format!(
-                        "its triggers could not be read, so its baseline is taken next tick: {e}"
-                    ));
+                    let line =
+                        format!("its triggers could not be read, so its baseline is taken once they can be: {e}");
+                    rec.unreadable(&e, line, &mut said)?;
                     return Ok(said);
                 }
             },
@@ -581,6 +613,7 @@ pub fn pass(
     // one of its subject
     match fired(product, job, &rec.st, hands, now, local) {
         Ok(f) => {
+            rec.readable(&mut said)?;
             let new: Vec<Fired> = f
                 .into_iter()
                 .filter(|f| !rec.st.known.contains(&f.key))
@@ -605,9 +638,10 @@ pub fn pass(
                 said.push(format!("queued {}: {}", f.key, f.what));
             }
         }
-        Err(e) => said.push(format!(
-            "its triggers could not be read: {e} - read again next tick"
-        )),
+        Err(e) => {
+            let line = format!("its triggers could not be read: {e} - read again each tick, and said again if that changes");
+            rec.unreadable(&e, line, &mut said)?;
+        }
     }
 
     // the job running now
