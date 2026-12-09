@@ -927,11 +927,12 @@ _gpb_case() { # <case>
     ended|ended-shown)
       _gpb_answer 2 '{"status":"unknown","reason":"runtime_generation_exited"}'
       [ "$1" = ended-shown ] || : > "$GPB_FX/block-gone" ;;
-    elsewhere) # a row with no workspace, and another workspace has the repo
+    elsewhere) # a row naming no workspace (none recorded, no repodir to tell
+      # it by), and another workspace has the repo
       mkdir -p "$GPB_FX/other/repos/widget"
       printf 'name: other\nrepos:\n  - name: widget\n    url: git@github.com:someone/widget.git\n' > "$GPB_FX/other/workspace.yaml"
       registry_add other "$GPB_FX/other" ""
-      reviewers_write "$(reviewers_rows | jq 'map(del(.workspace))')"
+      reviewers_write "$(reviewers_rows | jq 'map(del(.workspace, .repodir))')"
       _gpb_roster '{"pane_id":"rex/widget-review/terminal","name":"widget-pr-71-review","agent":"pi","cwd":"/nowhere","agent_status":"gone","backend":"rex"}' ;;
   esac
 }
@@ -1055,7 +1056,7 @@ test_gc_bash_parity_stop_reviewer() {
       printf '%s\n' "$rc" > "$o/rc"; _gpb_left "$o"
     done
     _gpb_same "$T/stop/$n" || { _gpb_teardown; return 1; }
-    echo "stop ${line#*|}: rc $(cat "$T/stop/$n/new/rc"), $(head -c 90 "$T/stop/$n/new/out" "$T/stop/$n/new/err" | tr '\n' ' ') - same"
+    echo "stop ${line#*|}: rc $(cat "$T/stop/$n/new/rc"), $(cat "$T/stop/$n/new/out" "$T/stop/$n/new/err" | tr '\n' ' ' | head -c 90) - same"
   done
   for line in "usage: cel agent stop reviewer" "reviewer retirement requires --workspace outside a registered workspace" \
       "reviewer retirement: repo is not in the requested workspace" "reviewer retirement: no unique recorded reviewer target" \
@@ -1084,7 +1085,9 @@ _gpb_spawn() {
 }
 _gpb_kill() {
   local l p r
-  while read -r l p r; do kill -9 "$p" 2>/dev/null; done < "${GPB_FX:-/nonexistent}/pids" 2>/dev/null
+  if [ -f "${GPB_FX:-/nonexistent}/pids" ]; then
+    while read -r l p r; do kill -9 "$p" 2>/dev/null || :; done < "$GPB_FX/pids"
+  fi
   [ -z "${GPB_IN:-}" ] || { exec {GPB_IN}>&-; GPB_IN=""; }
   return 0
 }
