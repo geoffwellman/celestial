@@ -311,6 +311,38 @@ window (`--window` changes it). It writes one JSON file to
 `~/.local/share/cel/baseline/<date>-<commit>.json`. Commit tags come from
 subject keywords; `tools/baseline/fix-tags.txt` holds hand-checked overrides.
 
+### Where the move ended (2026-12-10)
+
+Measured over 30 minutes on the box at be6a6eb, after the last bash copies
+of ported code were deleted (`lib/gc.sh`, `lib/inbox.sh`; the steward keeps
+only the bash steps with no Rust version: the solo and team sweeps, the
+duplicate-runtime check, the risk checkpoint's labels, the run engine and
+the product-image rebuild):
+
+| component | PSS mean / max | processes started | CPU s |
+|---|---|---|---|
+| steward (tick) | 9.9 / 86.7 MiB | 1,186 | 233.7 |
+| gc (its own timer) | 0.4 / 61.3 MiB | 11 | 1.9 |
+| inbox watchers | 3.0 / 4.1 MiB | 0 | 0.0 |
+| idle-mail checker | 4.9 / 5.9 MiB | 50 | 0.2 |
+| disk controller | 0 (between runs) | 2 | 0.1 |
+| sandbox units | 3.2 / 3.3 MiB | 12 | 1.6 |
+
+Against the first full 30-minute reading (2026-12-04, 713b6ad, when the
+steward and gc had just moved to a Rust runner over a bash bridge): the
+steward starts 24% fewer processes and uses 23% less CPU, gc 97% fewer
+processes and 78% less CPU, the idle-mail checker 90% fewer processes and
+99% less CPU, and the inbox watchers use a fifth of the memory. The
+steward's 24% is the conservative figure: that reading attributed all its
+1,563 processes by cgroup, this one 878 by cgroup and 308 by parent tree or
+command line - by cgroup alone it is 44% fewer. gc's peak memory rose
+(14.4 to 61.3 MiB), most likely because its sweep is now one Rust process
+holding what the bash bridge spread over several short ones (not measured
+apart). The box's own fork count in the
+window (312,755) rose: it counts every agent and build on the box, not
+these components. The R0 reading (2026-12-02, 7a0061a) covered 120 seconds
+while the full suite ran, so it is a rate, not a like-for-like figure.
+
 ## Jobs called by path
 
 `~/.local/share/cel/bin/current/cel disk <monitor|release-drain|drain|retire>` (crate `cel-disk`) is not a `bin/cel` subcommand and is not in `RT_PORTED`: the four `cel-disk-*` timers run `%h/.local/share/cel/bin/current/cel disk <mode>` directly, through drop-ins `cel setup` writes. See [disk-headroom.md](disk-headroom.md).
