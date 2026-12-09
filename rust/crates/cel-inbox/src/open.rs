@@ -35,12 +35,9 @@ pub fn open(ctx: &Ctx, args: &[String]) -> i32 {
             Arg::Flag(x) => return a.unknown(x),
         }
     }
-    if who.is_empty() {
-        who = ctx.me().to_string();
-    }
-    if let Some(e) = ctx.for_refused("open", &who) {
-        return die(&e);
-    }
+    // THE OPEN IDS OF ONE CONDITION are a sender's look at what it raised
+    // (the steward taking its own items down): ids, never a message, and no
+    // cursor moves, so no agent is refused here; with no --for, any reader.
     if fp.is_some() || from.is_some() {
         let Some(fp) = fp else {
             return die("cel inbox open: --from goes with --fp (the open items of one condition)");
@@ -49,6 +46,12 @@ pub fn open(ctx: &Ctx, args: &[String]) -> i32 {
             return die("cel inbox open --fp: the open ids of one condition in one workspace - not with --ranked, --all-workspaces or --json");
         }
         return open_fp(ctx, &ctx.ws(ws), fp, from.unwrap_or(""), &who);
+    }
+    if who.is_empty() {
+        who = ctx.me().to_string();
+    }
+    if let Some(e) = ctx.for_refused("open", &who) {
+        return die(&e);
     }
     let j = if json { "1" } else { "0" };
     // RANKED is lib/triage.sh's question (a decision model scores the

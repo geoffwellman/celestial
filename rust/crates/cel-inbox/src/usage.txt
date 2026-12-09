@@ -72,10 +72,11 @@ cel inbox - messages between agents that never type into a pane
       Looking, not reading: the cursor does not move.
   cel inbox open --fp <key> [--from <who>] [--for <to>] [--workspace w]
       the ids of every OPEN item carrying condition key <key>, oldest first,
-      one per line: any kind but an update or a resolution, from <who> when
-      given, to the reader (--for) - how a sender finds the condition it
-      raised, to take every copy of it down. A mailbox that does not parse
-      fails naming the file, as `open` does.
+      one per line: any kind but an update or a resolution, from <who> and
+      to <to> when given (any reader else) - how a sender finds the
+      condition it raised, to take every copy of it down. Ids, never a
+      message, so any agent may ask. A mailbox that does not parse fails
+      naming the file, as `open` does.
   cel inbox resolve <id> [--by <who>] [--workspace w]  close a decision/blocker
       an id that is already resolved is refused, naming who closed it.
   cel inbox resolve --all [--from <who>] [--matching <substr>] [--kind k]

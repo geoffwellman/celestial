@@ -30,7 +30,9 @@ pub fn path(ctx: &Ctx, args: &[String]) -> i32 {
     let folder = ctx.dir.display().to_string();
     if dir {
         if !ws.is_empty() || json {
-            return die("cel inbox path: --dir is the inbox folder alone (no --workspace, no --json)");
+            return die(
+                "cel inbox path: --dir is the inbox folder alone (no --workspace, no --json)",
+            );
         }
         sys::out(format!("{folder}\n").as_bytes());
         return 0;
@@ -93,7 +95,12 @@ pub fn mail(ctx: &Ctx, args: &[String]) -> i32 {
     };
     // one roster for every recipient: who is alive does not change between them
     let roster = roster();
-    let reader = |who: &str| roster.as_deref().map(|r| reader_in(r, who)).unwrap_or_default();
+    let reader = |who: &str| {
+        roster
+            .as_deref()
+            .map(|r| reader_in(r, who))
+            .unwrap_or_default()
+    };
     let f = mailbox::mailbox_path(&ctx.dir, &wsname);
     let scan = match mailbox::load(&f, false) {
         Ok(s) => s,
@@ -162,7 +169,9 @@ pub fn mail(ctx: &Ctx, args: &[String]) -> i32 {
 /// senders are; the age of the oldest says how far behind the reader is.
 fn oldest_secs(rows: &[Value]) -> i64 {
     let Some(first) = rows.first() else { return 0 };
-    let ts = first.get("ts").map_or_else(|| "null".to_string(), Value::interp);
+    let ts = first
+        .get("ts")
+        .map_or_else(|| "null".to_string(), Value::interp);
     match cel_format::time::parse_iso(&ts) {
         Some(then) if then > 0 => cel_format::time::epoch_secs() - then,
         _ => 0,

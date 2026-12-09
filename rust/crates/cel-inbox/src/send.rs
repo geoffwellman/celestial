@@ -268,7 +268,9 @@ pub(crate) fn append_records(ctx: &Ctx, args: &[String]) -> i32 {
         }
     }
     if ws.is_empty() {
-        return die("cel inbox append: --workspace is required - a record goes into a named mailbox");
+        return die(
+            "cel inbox append: --workspace is required - a record goes into a named mailbox",
+        );
     }
     let mut input = Vec::new();
     if let Err(e) = std::io::stdin().read_to_end(&mut input) {

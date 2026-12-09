@@ -114,8 +114,8 @@ pub fn ws_current(start: &Path) -> Option<PathBuf> {
 /// JSON; none when it holds no mailbox yet. Fails when the folder names no
 /// workspace or the file cannot be read.
 pub fn mailbox_records(ws: &Path) -> Result<Vec<Value>, String> {
-    let name = cel_inbox::workspace_at(&ws.to_string_lossy())
-        .ok_or("this folder names no workspace")?;
+    let name =
+        cel_inbox::workspace_at(&ws.to_string_lossy()).ok_or("this folder names no workspace")?;
     let f = cel_format::mailbox::mailbox_path(&cel_format::mailbox::inbox_dir(), &name);
     let bytes = match std::fs::read(&f) {
         Ok(b) => b,
