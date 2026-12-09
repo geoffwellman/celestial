@@ -35,7 +35,8 @@ pub enum Res {
     /// Every mailbox: mail to root and to agents, and the owner's decisions
     /// filed there (`cel decide`).
     Mail,
-    /// The tick's roster: the agent list read once, by `agent_list`.
+    /// The tick's roster: the agent list `agent_list` reads, read again by
+    /// `dead_agents` once it has restarted an agent.
     Roster,
     /// Live agents: their terminals (herdr panes, Rex sessions), their Rex
     /// receipts and their saved sessions - started, restarted, stopped.

@@ -123,12 +123,13 @@ writes does not build. What such a step says is held, and said after the
 step before it with its own `steward step` line, so the journal and every
 mailbox read as they did when each step ran in turn. Few steps qualify:
 nearly every step writes the state file or a mailbox, or asks the tick's
-bash shell, and those keep their order. Today the dashboard's samples run
-beside the dead-agents check, and the blocked-agents lines beside the AFK
-sweep. `CEL_STEWARD_SERIAL=1` in the steward's environment runs every step
-one after another, as before - by hand, `CEL_STEWARD_SERIAL=1 cel steward`;
-for the timer's ticks, `systemctl --user set-environment
-CEL_STEWARD_SERIAL=1` (and `unset-environment` to go back).
+bash shell, and those keep their order. Today only the blocked-agents
+lines run beside the AFK sweep (the dashboard's samples read the roster,
+which the dead-agents check reads again after a restart).
+`CEL_STEWARD_SERIAL=1` in the steward's environment runs every step one
+after another, as before - by hand, `CEL_STEWARD_SERIAL=1 cel steward`; for
+the timer's ticks, `systemctl --user set-environment CEL_STEWARD_SERIAL=1`
+(and `unset-environment` to go back).
 
 To run or time one step by hand, under the tick's claim and without its
 interval stamp: `cel steward --step <name>` (the names are the ones on

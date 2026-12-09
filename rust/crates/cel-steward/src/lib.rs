@@ -228,13 +228,12 @@ pub const STEPS: &[Step] = {
         // Who was on that roster last tick and is not now: a product's agent or
         // core that died is said to root once, and an `orchestrator: auto`
         // product's is restarted in its saved session, at most once an hour
-        // (steps/dead.rs).
+        // (steps/dead.rs) - and the roster read again after a restart.
         n("dead_agents", Native::DeadAgents)
-            .uses(&[Config, Roster, Rex, Procs], &[Shell, State, Agents, Mail]),
-        // the samples ring reads the roster alone: it runs beside dead_agents
-        n("sample", Native::Sample)
-            .uses(&[Roster], &[Samples])
-            .beside(),
+            .uses(&[Config, Rex, Procs], &[Shell, State, Roster, Agents, Mail]),
+        // the samples ring reads the roster alone - but the roster dead_agents
+        // may have read again, so not beside it
+        n("sample", Native::Sample).uses(&[Roster], &[Samples]),
         // one listing of our open PRs per repo for the whole tick: the review
         // sweep reads it first, the solo sweep reuses it; and one read of the open
         // owner decisions, whose linked PRs no sweep nudges

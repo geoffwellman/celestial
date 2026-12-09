@@ -102,77 +102,65 @@ fn every_step_declares_what_it_reads_and_writes() {
 }
 
 /// Two steps marked to run together are refused when one writes what the
-/// other reads or writes - the state file, the mailboxes, anything - or when
-/// one declares nothing or needs the tick's shell; declared apart, the same
-/// pair is accepted.
+/// other reads or writes - the state file, the roster, the mailboxes,
+/// anything - or when one declares nothing or needs the tick's shell; the
+/// tick's own declarations are used where they show it.
 #[test]
 fn steps_that_share_a_write_cannot_run_side_by_side() {
     use uses::{refusal, Refusal, Res::*};
-    let dead = n("dead_agents", Native::DeadAgents).uses(&[Roster], &[Shell, State, Mail]);
-    let afk = n("afk_sweep", Native::AfkSweep).uses(&[Config], &[Shell, Mail]);
-    let sample = n("sample", Native::Sample).uses(&[Roster], &[Samples]);
-    let blocked = n("blocked_agents", Native::BlockedAgents).uses(&[Roster], &[]);
-    assert_eq!(
-        refusal(&[dead, sample.beside(), afk, blocked.beside()]),
-        None
-    );
-    // both write the steward's state file
-    let writes_state = n("sample", Native::Sample).uses(&[Roster], &[Samples, State]);
-    assert_eq!(
-        refusal(&[dead, writes_state.beside()]),
+    let step = |name: &str| *STEPS.iter().find(|s| s.name == name).unwrap();
+    let (afk, blocked, sample) = (step("afk_sweep"), step("blocked_agents"), step("sample"));
+    let shared = |earlier, later, res| {
         Some(Refusal::Shared {
-            earlier: 0,
-            later: 1,
-            res: State
+            earlier,
+            later,
+            res,
         })
+    };
+    assert_eq!(refusal(&[afk, blocked]), None);
+    assert_eq!(refusal(&[sample, blocked.beside()]), None);
+    // both write the steward's state file
+    let writes_state = blocked.uses(&[Roster], &[State]);
+    assert_eq!(
+        refusal(&[step("mail_sweep"), writes_state]),
+        shared(0, 1, State)
+    );
+    // dead_agents reads the roster again after a restart: the samples, which
+    // read it, cannot run beside it
+    assert_eq!(
+        refusal(&[step("dead_agents"), sample.beside()]),
+        shared(0, 1, Roster)
     );
     // one reads the mail the other writes
-    let reads_mail = n("blocked_agents", Native::BlockedAgents).uses(&[Roster, Mail], &[]);
-    assert_eq!(
-        refusal(&[afk, reads_mail.beside()]),
-        Some(Refusal::Shared {
-            earlier: 0,
-            later: 1,
-            res: Mail
-        })
-    );
+    let reads_mail = blocked.uses(&[Roster, Mail], &[]);
+    assert_eq!(refusal(&[afk, reads_mail]), shared(0, 1, Mail));
     // two steps beside the same one, sharing between themselves
-    let reads_samples = n("blocked_agents", Native::BlockedAgents).uses(&[Samples], &[]);
+    let reads_samples = blocked.uses(&[Samples], &[]);
     assert_eq!(
-        refusal(&[afk, sample.beside(), reads_samples.beside()]),
-        Some(Refusal::Shared {
-            earlier: 1,
-            later: 2,
-            res: Samples
-        })
+        refusal(&[afk, sample.beside(), reads_samples]),
+        shared(1, 2, Samples)
     );
     // what a step may reach unnamed is shared with everything it meets
-    let anything = n("pipeline_runs", Native::Memory).uses(&[Unknown], &[Shell, Unknown]);
     assert_eq!(
-        refusal(&[anything, blocked.beside()]),
-        Some(Refusal::Shared {
-            earlier: 0,
-            later: 1,
-            res: Unknown
-        })
+        refusal(&[step("pipeline_runs"), blocked]),
+        shared(0, 1, Unknown)
     );
+    let undeclared = Step {
+        uses: None,
+        ..blocked
+    };
+    assert_eq!(refusal(&[afk, undeclared]), Some(Refusal::Undeclared(1)));
     assert_eq!(
-        refusal(&[afk, n("blocked_agents", Native::BlockedAgents).beside()]),
-        Some(Refusal::Undeclared(1))
-    );
-    assert_eq!(
-        refusal(&[n("afk_sweep", Native::AfkSweep), blocked.beside()]),
+        refusal(&[Step { uses: None, ..afk }, blocked]),
         Some(Refusal::Undeclared(0))
     );
     // a step that asks bash, or is gated by it, needs the tick's shell
-    let memory = n("memory", Native::Memory).uses(&[Procs], &[Mail]);
     assert_eq!(
-        refusal(&[sample, memory.beside()]),
+        refusal(&[sample, step("memory").beside()]),
         Some(Refusal::NeedsShell(1))
     );
-    let every = gated(blocked, Gate::Every(None));
     assert_eq!(
-        refusal(&[afk, every.beside()]),
+        refusal(&[afk, gated(blocked, Gate::Every(None))]),
         Some(Refusal::NeedsShell(1))
     );
 }

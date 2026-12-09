@@ -2,6 +2,7 @@
 source "$CEL_ROOT/lib/common.sh"
 source "$CEL_ROOT/lib/steward.sh"
 source "$CEL_ROOT/tests/lib/rt-fixture.sh"
+source "$CEL_ROOT/tests/lib/steward-parity.sh"   # sp_snapshot
 source "$CEL_ROOT/tests/lib/ports.sh"
 rt_fixture_install  # `cel inbox` is the Rust runtime (lib/rt.sh)
 
@@ -1110,6 +1111,140 @@ test_steward_tick_goes_on_past_a_bad_share_record_and_unwritable_service_counts(
   assert_contains "$(cat "$T/out")" "tick complete" || { rm -rf "$T"; return 1; }
   if grep -qF -e "$share" -e "$counts" "$T/out"; then echo "said again:"; cat "$T/out"; rm -rf "$T"; return 1; fi
   rm -rf "$T"
+}
+
+# --- steps side by side, against every step in turn --------------------------
+# A step declared to share nothing with the one before it runs beside it
+# (rust/crates/cel-steward/src/uses.rs): the blocked agents beside the AFK
+# sweep. From copies of the same box, a tick that way and the same tick with
+# every step in turn (CEL_STEWARD_SERIAL=1) end with the same status, say the
+# same - the tick's clock, the steps' times and the box's free memory aside -
+# and leave every mailbox and state file byte for byte the same
+# (sp_snapshot). The box is _stk_fixture's, its data, state and cache homes
+# inside it (the runtime linked there, as sp_setup does), with herdr naming
+# the roster in $T/roster.json and the panes in $T/panes, the dead-agent
+# check's clock in $T/now and the box's memory a fixture.
+_par_box() {
+  R="$(mktemp -d)"; T="$R/box"; mkdir -p "$T"
+  _stk_fixture
+  export XDG_DATA_HOME="$T/data" XDG_STATE_HOME="$T/state-home" XDG_CACHE_HOME="$T/cache-home"
+  rt_fixture_install || return 1
+  export CEL_STEWARD_STATE="$T/steward/state" CEL_AFK_STATE="$T/afk" CEL_FLEET_CACHE_SECS=0
+  export CEL_MEMINFO="$T/meminfo" CEL_BRIDGE_TEST_STUBS="$T/stubs.sh" TZ=UTC
+  mkdir -p "$T/steward"
+  printf 'MemTotal: 16777216 kB\nMemAvailable: 12582912 kB\nSwapTotal: 0 kB\nSwapFree: 0 kB\n' > "$T/meminfo"
+  printf '_rex_now() { cat "%s/now"; }\n' "$T" > "$T/stubs.sh"
+  printf '2000000000\n' > "$T/now"
+  : > "$T/panes"
+  cat > "$T/bin/herdr" <<SH
+#!/usr/bin/env bash
+case "\$1 \$2" in
+  "agent list") cat "$T/roster.json" ;;
+  "workspace list") awk '{ print \$1 }' "$T/panes" | sort -u | jq -Rn '{result: {workspaces: [inputs | {workspace_id: .}]}}' ;;
+  "pane list") awk -v w="\$4" '\$1 == w { print \$2 }' "$T/panes" | jq -Rn '{result: {panes: [inputs | {pane_id: .}]}}' ;;
+  *) echo '{}' ;;
+esac
+SH
+  _par_roster
+}
+_par_roster() { # <name:status:workspace:pane>...: the agents herdr names, each in an open pane
+  local e n s w p a=""
+  : > "$T/panes"
+  for e in "$@"; do
+    IFS=: read -r n s w p <<<"$e"
+    a+="${a:+,}{\"name\":\"$n\",\"agent_status\":\"$s\",\"pane_id\":\"$w:$p\",\"cwd\":\"$T/alpha\"}"
+    printf '%s %s:%s\n' "$w" "$w" "$p" >> "$T/panes"
+  done
+  printf '{"result":{"agents":[%s]}}\n' "$a" > "$T/roster.json"
+}
+_par_save() { tar -C "$R" -cf "$R/box.tar" box; }
+_par_restore() { rm -rf "$T" && tar -C "$R" -xf "$R/box.tar"; }
+# One tick from the saved box: serial (every step in turn) or side (side by
+# side); <prep> runs on the restored box first.
+_par_run() { # <out dir> <serial|side> [prep]
+  local o="$1" rc=0 t0 serial=""
+  [ "$2" = serial ] && serial=1
+  _par_restore; [ -z "${3:-}" ] || "$3"
+  mkdir -p "$o"; t0="$(date +%s%N)"
+  env -u CEL_STEWARD_SERIAL ${serial:+CEL_STEWARD_SERIAL=1} "$CEL_ROOT/bin/cel" steward --no-gc >"$o/out.raw" 2>"$o/err.raw" || rc=$?
+  printf '%s\n' "$(( ($(date +%s%N) - t0) / 1000000 ))" > "$o/wall"
+  printf '%s\n' "$rc" > "$o/rc"
+  sed -E 's/steward tick [0-9]{4}-[0-9]{2}-[0-9]{2} [0-9]{2}:[0-9]{2}:[0-9]{2}/steward tick <clock>/; s/memory pressure: [0-9]+MB available/memory pressure: <n>MB available/' \
+    "$o/out.raw" > "$o/out"
+  sed -E 's/^(steward step [a-z_]+) [0-9]+ms/\1 <ms>/' "$o/err.raw" > "$o/err"
+  SP_EXTRA="$XDG_DATA_HOME/cel/samples.jsonl $T/update/*" sp_snapshot "$o"
+}
+_par_case() { # <name> [prep for the side-by-side run]
+  _par_run "$R/serial/$1" serial
+  _par_run "$R/side/$1" side "${2:-}"
+}
+# A step's time on a run's line, and every step's together, in ms.
+_par_ms() { sed -nE "s/^steward step $2 ([0-9]+)ms.*/\1/p" "$R/$1/err.raw"; }
+_par_sum() { awk '/^steward step [a-z_]+ [0-9]+ms/ { s += $4 } END { print s + 0 }' "$R/$1/err.raw"; }
+_par_same() { # <name>
+  local f
+  for f in rc out err mail state; do
+    if ! diff -u "$R/serial/$1/$f" "$R/side/$1/$f" > "$R/diff"; then
+      echo "$1: side by side and in turn differ in $f:"; cat "$R/diff"; return 1
+    fi
+  done
+  printf 'tick parity %s: rc %s, %s out, %s err, %s mail, %s state lines - same; in turn / side by side: wall %s / %sms, steps %s / %sms, afk_sweep %s / %sms, blocked_agents %s / %sms\n' \
+    "$1" "$(cat "$R/side/$1/rc")" "$(wc -l < "$R/side/$1/out")" "$(wc -l < "$R/side/$1/err")" \
+    "$(wc -l < "$R/side/$1/mail")" "$(wc -l < "$R/side/$1/state")" \
+    "$(cat "$R/serial/$1/wall")" "$(cat "$R/side/$1/wall")" "$(_par_sum "serial/$1")" "$(_par_sum "side/$1")" \
+    "$(_par_ms "serial/$1" afk_sweep)" "$(_par_ms "side/$1" afk_sweep)" \
+    "$(_par_ms "serial/$1" blocked_agents)" "$(_par_ms "side/$1" blocked_agents)" >&2
+}
+_par_one_more_blocked() { # the same box, one more agent waiting on input
+  sed -i 's/]}}$/,{"name":"gadget-worker","agent_status":"blocked","pane_id":"w9:p1","cwd":"x"}]}}/' "$T/roster.json"
+}
+
+test_steward_side_by_side_tick_matches_every_step_in_turn() {
+  local R T c
+  _par_box || { rm -rf "$R"; return 1; }
+  # quiet: nobody on the roster, nothing in the mail
+  _par_save; _par_case quiet
+  # busy: core, the product's agent and a worker waiting on input, each in
+  # its pane; an AFK that ran out
+  _par_restore
+  _par_roster core:idle:w1:p1 bundle-orch:idle:w2:p1 widget-worker:blocked:w3:p1
+  ( source "$CEL_ROOT/lib/afk.sh"; cmd_afk on --until '2020-01-01T00:00:00Z' --reason asleep ) >/dev/null 2>&1
+  _par_save; _par_case busy
+  # again: the tick after, the AFK still said and every stamp-gated step
+  # inside its interval (the box the busy tick left)
+  _par_save; _par_case again
+  # died: the product's agent is gone from its pane, which is still open
+  _par_restore
+  _par_roster core:idle:w1:p1 widget-worker:blocked:w3:p1
+  printf 'w2 w2:p1\n' >> "$T/panes"
+  printf '2000000300\n' > "$T/now"
+  _par_save; _par_case died
+  # broken: a roster entry that is not an agent - the blocked-agents step
+  # fails as jq did (5), and the tick ends there, beside the AFK sweep
+  _par_restore
+  printf '{"result":{"agents":[1]}}\n' > "$T/roster.json"
+  _par_save; _par_case broken
+  for c in quiet busy again died broken; do
+    _par_same "$c" || { rm -rf "$R"; return 1; }
+  done
+  # each case reached what it is for
+  assert_contains "$(cat "$R/side/quiet/out")" "tick complete" || { cat "$R/side/quiet/out.raw" "$R/side/quiet/err.raw"; rm -rf "$R"; return 1; }
+  assert_contains "$(cat "$R/side/busy/out")" "BLOCKED agent in w3:p1" || { cat "$R/side/busy/out.raw"; rm -rf "$R"; return 1; }
+  assert_contains "$(cat "$R/side/busy/mail")" '"fp":"afk-expired"' || { cat "$R/side/busy/mail"; rm -rf "$R"; return 1; }
+  assert_contains "$(cat "$R/side/busy/state")" "bundle-orch" || { cat "$R/side/busy/state"; rm -rf "$R"; return 1; }
+  assert_contains "$(cat "$R/side/again/err")" "skipped (runs every" || { rm -rf "$R"; return 1; }
+  assert_contains "$(cat "$R/side/died/mail")" "bundle-orch is not running" || { rm -rf "$R"; return 1; }
+  assert_eq "$(cat "$R/side/broken/rc")" 5 || { cat "$R/side/broken/err"; rm -rf "$R"; return 1; }
+  assert_eq "$(_stk_steps "$R/side/broken/err" | awk '{ print $NF }')" blocked_agents || { rm -rf "$R"; return 1; }
+  # and a difference is seen: the busy box with one more agent waiting on
+  # input, on the side-by-side run only
+  _par_restore; _par_roster core:idle:w1:p1 bundle-orch:idle:w2:p1 widget-worker:blocked:w3:p1
+  ( source "$CEL_ROOT/lib/afk.sh"; cmd_afk on --until '2020-01-01T00:00:00Z' --reason asleep ) >/dev/null 2>&1
+  _par_save; _par_case doctored _par_one_more_blocked
+  local said; said="$(_par_same doctored 2>/dev/null)" && { echo "a differing run read as the same"; rm -rf "$R"; return 1; }
+  assert_contains "$said" "doctored: side by side and in turn differ in out:" || { rm -rf "$R"; return 1; }
+  assert_contains "$(grep '^+' <<<"$said")" "BLOCKED agent in w9:p1 (x) - needs input" || { echo "$said"; rm -rf "$R"; return 1; }
+  rm -rf "$R"
 }
 
 # ---- a PR waiting on the owner is not nudged -----------------------------------
