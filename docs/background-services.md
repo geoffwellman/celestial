@@ -182,7 +182,12 @@ decision in `~/.local/state/cel/gc-cache.json`, reused only while its branch,
 HEAD, remote default and the forge's PRs for the branch are unchanged (at
 most 6 hours, `CEL_GC_CACHE_MAX_AGE`); nothing is ever removed on the
 cache's word. Its reviewer, review-checkout and empty-pane passes are Rust
-too. Every GitHub PR it needs for one sweep - each worktree's PRs by branch,
+too, and so are the idle reap with the process checks that decide which agent
+it stops, the reviewer retirement `cel pr land` and `cel agent stop reviewer`
+run (`cel gc retire-target`, `cel gc retire-reviewer`) and the lines `cel
+doctor` prints of the last sweep (`cel gc doctor-lines`); only `--box`,
+`--orphans` and the build-cache cleanup are other bash, asked through the
+bridge. Every GitHub PR it needs for one sweep - each worktree's PRs by branch,
 each clone's recent updates, each reviewer's and review checkout's PR - is
 asked in one GraphQL query per gh account. A clone with more than one remote,
 a Forgejo repo, or a query that fails is asked per item, as before. Nothing

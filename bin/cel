@@ -580,6 +580,14 @@ cel - the celestial plane
                                 caches and what the factory itself made
                                 (never a volume, a kept or in-use image, or
                                 anything irreplaceable); --dry-run to see them first
+  cel gc retire-target <wsdir> <repo> <pr> <dry 0|1> [focus] [kind]
+                                retire one PR's Rex reviewer by its native
+                                proof, as cel pr land does after its merge;
+                                the answer as JSON (exit 0 retired or
+                                reconciled, 2 unknown, 3 kept, 4 none)
+  cel gc retire-reviewer <repo>#<pr> [...]
+                                what cel agent stop reviewer runs (its flags)
+  cel gc doctor-lines           what cel doctor says of the last gc sweep
   cel box space [--json]        what is large on this box, what of it is
                                 reclaimable, and which of it the janitor may
                                 delete - ours, regenerable, or someone's

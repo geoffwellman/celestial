@@ -112,7 +112,7 @@ test_gc_removes_landed_outside_worktrees_prunes_stale_entries_and_doctor_reports
   local line="demo/widget ($GR_CLONE): 6 worktrees, 2 removed, 1 stale entry pruned; kept 1 owner, 1 follow-main owned, 1 open-pr"
   assert_contains "$(cat "$out")" "gc: $line" || { cat "$out"; _gr_teardown; return 1; }
   # cel doctor reads the last sweep's per-repo counts; it never sweeps.
-  assert_contains "$(gc_doctor_repo_lines)" "$line" || { gc_doctor_repo_lines; _gr_teardown; return 1; }
+  assert_contains "$("$CEL_ROOT/bin/cel" gc doctor-lines)" "$line" || { "$CEL_ROOT/bin/cel" gc doctor-lines; _gr_teardown; return 1; }
   _gr_teardown
 }
 

@@ -385,6 +385,14 @@ fn removable_needs_every_agent_in_the_dir_identified_and_vetoes_rex() {
     assert!(!removable(&p, &mut w, &working, &b.wt, "alpha", &b.home).unwrap());
     let rex = agents.replace("\"agent\":\"pi\"", "\"agent\":\"pi\",\"backend\":\"rex\"");
     assert!(!removable(&p, &mut w, &rex, &b.wt, "alpha", &b.home).unwrap());
+    // an agent in a folder below the worktree is in it, and vetoes unless it
+    // is identified (here its runtime's cwd is not the roster's); one in a
+    // sibling whose name only starts the same is not in it
+    let cwd = format!("\"cwd\":\"{}\"", b.wt);
+    let below = agents.replace(&cwd, &format!("\"cwd\":\"{}/sub\"", b.wt));
+    assert!(!removable(&p, &mut w, &below, &b.wt, "alpha", &b.home).unwrap());
+    let sibling = agents.replace(&cwd, &format!("\"cwd\":\"{}-other\"", b.wt));
+    assert!(removable(&p, &mut w, &sibling, &b.wt, "alpha", &b.home).unwrap());
     // nobody in this dir: nothing vetoes
     assert!(removable(&p, &mut w, &agents, "/nowhere", "alpha", &b.home).unwrap());
     assert!(!removable(&p, &mut w, "{}", &b.wt, "alpha", &b.home).unwrap());

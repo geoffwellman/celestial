@@ -92,7 +92,7 @@ tab_label_set() { # <pane> <label> [herdr-command...]
 # never overwrite each other's role body; an implicit one keeps the original
 # path so nothing about an existing workspace moves.
 #
-# The filename must keep ending in `role-orchestrator.md`: lib/gc.sh tells a
+# The filename must keep ending in `role-orchestrator.md`: `cel gc` tells a
 # long-lived agent from a stray one by that substring in the cmdline, and a
 # renamed file would have the reaper collecting orchestrators.
 _run_role_file() { # <wsdir> <tag> [product]
@@ -1679,7 +1679,7 @@ _run_core() { # <profile> <model-opt> <thinking-opt> <dry-run> <restart> <fresh>
 
   local RUN_BODY; RUN_BODY="$(_run_core_body)"
   local AGENT_ARGS=() AGENT_ROLE_FILE=""
-  # The role file keeps the `role-*.md` shape on purpose: lib/gc.sh tells a
+  # The role file keeps the `role-*.md` shape on purpose: `cel gc` tells a
   # long-lived agent from a stray one by that substring in the cmdline, and
   # core is the longest-lived pane on the box.
   _run_agent_args "$runtime" core "$RUN_BODY" "$dry" "$cwd" "$cwd/role-core.md"
@@ -3914,7 +3914,7 @@ _cmd_run() { # shared role/runtime resolution; cmd_run holds admission for actua
   esac
   # What the launched process is told it is (CEL_ROLE, read by the guard).
   # Plumbing keeps `$tag` (orchestrator): the role FILE must keep ending in
-  # role-orchestrator.md, which lib/gc.sh reads as "long-lived agent, never
+  # role-orchestrator.md, which `cel gc` reads as "long-lived agent, never
   # reap".
   local env_role="$tag"
   if [ "$solo" -eq 1 ]; then env_role=solo; fi
@@ -4143,11 +4143,11 @@ $(_run_reviewer_focus_brief "$repo" "$pr" "$review_focus")"
   local AGENT_ARGS=() AGENT_ROLE_FILE="" bodyfile
   bodyfile="$(_run_role_file "$wsdir" "$tag" "${product:-}")"
   # A lane's role file stands in its own directory, or it would overwrite the
-  # main agent's (role-*.md, the shape lib/gc.sh recognises).
+  # main agent's (role-*.md, the shape `cel gc` recognises).
   [ -z "$lane" ] || bodyfile="$cwd/role-solo.md"
   # ONE ROLE FILE PER PULL REQUEST. The body carries a head SHA, so a shared
   # $ws/.cel/role-reviewer.md would have two reviewers reading each other's
-  # brief. The name still ENDS in role-reviewer.md: lib/gc.sh tells a
+  # brief. The name still ENDS in role-reviewer.md: `cel gc` tells a
   # long-lived agent from a stray one by that substring. A QA agent's is
   # qa-<focus>.role-reviewer.md: it runs as a reviewer.
   if [ "$role" = "reviewer" ]; then

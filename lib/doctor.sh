@@ -19,8 +19,6 @@ _CEL_DOCTOR=1
 . "${BASH_SOURCE[0]%/*}/run.sh"   # run_stale_orchestrators and the launch helpers
 # shellcheck source=lib/boxguard.sh
 . "${BASH_SOURCE[0]%/*}/boxguard.sh"
-# shellcheck source=lib/afk.sh
-. "${BASH_SOURCE[0]%/*}/afk.sh"   # afk_state_json
 # shellcheck source=lib/box.sh
 . "${BASH_SOURCE[0]%/*}/box.sh"   # box_doctor_line, for the floor check
 # shellcheck source=lib/orphans.sh
@@ -842,6 +840,22 @@ doctor_afk_line() { # -> one line about AFK, or nothing
     "$until_t" "$(printf '%s' "$s" | jq -r 'if (.reason // "") == "" then "" else " (" + .reason + ")" end')"
 }
 
+# GC'S LINES (`cel gc doctor-lines`), from the last sweep's state, not a sweep
+# of its own - doctor must not take the registry lock to run: a GC that can
+# identify nothing, which is invisible otherwise (it prints the same summary
+# as one with nothing to do); each Rex reviewer gc keeps as protected, with
+# its reason; and per registered repo, wherever its clone lives, its
+# worktrees, what the last sweep removed and why it kept the rest. When they
+# cannot be had - no runtime built, or one that is not the checkout's - one
+# warning says why: the command's first line on stderr.
+doctor_gc_lines() { # -> gc's lines, or one warning why there are none
+  local err rc=0
+  { err="$("$CEL_ROOT/bin/cel" gc doctor-lines 2>&1 >&3 3>&-)" || rc=$?; } 3>&1
+  [ "$rc" -ne 0 ] || return 0
+  err="${err%%$'\n'*}"
+  c_warn "gc: no gc lines - ${err:-the runtime is not built for this checkout}"
+}
+
 doctor_stale_orchestrator_lines() {
   # shellcheck source=lib/run.sh
   . "${BASH_SOURCE[0]%/*}/run.sh"
@@ -1398,20 +1412,7 @@ cmd_doctor() {
   local dbline
   if dbline="$(decide_bridge_doctor_line)"; then c_ok "$dbline"; else c_warn "$dbline"; fi
 
-  # gc's lines (`cel gc doctor-lines`), from the last sweep's state, not a
-  # sweep of its own - doctor must not take the registry lock to run: a GC
-  # that can identify nothing, which is invisible otherwise (it prints the
-  # same summary as one with nothing to do); each Rex reviewer gc keeps as
-  # protected, with its reason; and per registered repo, wherever its clone
-  # lives, its worktrees, what the last sweep removed and why it kept the
-  # rest. When they cannot be had - no runtime built, or one that is not the
-  # checkout's - one warning says why: the command's first line on stderr.
-  local gcerr gcrc=0
-  { gcerr="$("$CEL_ROOT/bin/cel" gc doctor-lines 2>&1 >&3 3>&-)" || gcrc=$?; } 3>&1
-  if [ "$gcrc" -ne 0 ]; then
-    gcerr="${gcerr%%$'\n'*}"
-    c_warn "gc: no gc lines - ${gcerr:-the runtime is not built for this checkout}"
-  fi
+  doctor_gc_lines
 
   # Exec load is always one line, a failure over its bound. The suite lock is
   # one line only when the box-wide lock is held by something that is not

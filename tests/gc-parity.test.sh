@@ -769,3 +769,430 @@ test_gc_reads_the_retirement_evidence_once_and_decides_as_before() {
   echo "planted: $(grep -c '^[-+] ' "$T/planted") line(s) differ, first: $(grep -m1 '^[-+] ' "$T/planted")"
   _gpe_teardown
 }
+
+# ── the last of lib/gc.sh ────────────────────────────────────────────────────
+# THE BASH THAT WAS LEFT, AND THE RUST THAT REPLACED IT. Until it was ported,
+# lib/gc.sh held `cel gc`'s idle reap, the one targeted reviewer retirement
+# (`cel pr land` after its merge, the Rex restore, `cel agent stop reviewer`)
+# and cel doctor's gc lines. GC_BASH_PARITY_BASE is the last commit with that
+# file; its lib/ is unpacked beside this checkout (nothing to build) and its
+# functions run as their callers ran them ($T/old-run.sh), each from the same
+# copy of one fixture as this checkout's `cel`:
+#   doctor   cel doctor's three gc statements (gc_doctor_line,
+#            gc_doctor_reviewer_lines, gc_doctor_repo_lines) and
+#            `cel gc doctor-lines`, on states read whole, partly and not at all
+#   target   reviewer_retire_target and `cel gc retire-target`: every refusal,
+#            each answer of the native proof, the reconcile of a runtime that
+#            already ended, the attempt count and the report it sends
+#   stop     cmd_reviewer_retire and `cel agent stop reviewer`: its refusals
+#            and what it says of each answer
+#   reap     _gc_reap and `cel gc --reap`: a first sighting, a dry run and a
+#            real one two hours on, over runtimes identified by their launch
+#            environment, by a legacy argv stamp and by neither, working,
+#            resumed, with a null session, sharing a pane, of another
+#            workspace, one that exits on INT and one that never exits
+# Each run's exit status, stdout, stderr and what it leaves (the reviewer
+# registry, the retirement counts, what it asked of the stubs; for the reap
+# its lines, gc-idle.json and who is still running) must be the same. The
+# native retirement proof (lib/reviewer-retirement.sh rex_reviewer_retire),
+# Rex's word on a terminal, the roster, the inbox and a QA checkout's release
+# are the same bash stubs on both sides (here through the bridge's suite
+# seam); /proc is the real one, its uptime one fixed reading on both
+# (CEL_PROC_DIR here, a `read` of it there). Retire this with the others when
+# gc's rules change on purpose.
+GC_BASH_PARITY_BASE=5f96b3f3b005f3b1865c4ee74ed97b064289f37f
+
+_gpb_fixture() {
+  T="$(cd "$(mktemp -d)" && pwd -P)"
+  local fx="$T/fx"
+  export HOME="$fx/home" CEL_REGISTRY="$fx/registry.yaml" XDG_DATA_HOME="$fx/data" XDG_STATE_HOME="$fx/state" \
+    CEL_REVIEW_DIR="$fx/reviews" CEL_REVIEWERS_STATE="$fx/reviewers.json" CEL_REX_STATE="$fx/rex" \
+    CEL_MANIFEST="$fx/agents.yaml" CEL_GC_GRACE=1 CEL_GC_RETIRE_ALERT_ATTEMPTS=2 \
+    GPB_FX="$fx" GPB_OLD="$T/old" GPB_STUBS="$T/stubs.sh"
+  rt_fixture_install || return 1
+  GPB_WS="$fx/ws"
+  mkdir -p "$GPB_WS/repos/widget" "$GPB_WS/repos/gadget" "$GPB_WS/.cel" "$fx/rex" "$fx/reviews/widget-pr-71" \
+    "$fx/state/cel" "$fx/elsewhere/.cel" "$fx/info" "$fx/bin" "$HOME" "$T/bin"
+  printf 'name: demo\nproducts:\n  - name: widget\n    repos: [widget]\nrepos:\n  - name: widget\n    url: git@github.com:someone/widget.git\n  - name: gadget\n    url: git@github.com:someone/gadget.git\n' \
+    > "$GPB_WS/workspace.yaml"
+  printf 'reviewer role\n' | tee "$GPB_WS/.cel/role-reviewer.md" > "$fx/elsewhere/.cel/role-reviewer.md"
+  registry_add demo "$GPB_WS" ""
+  { printf 'agents:\n  bash:\n    role_injection: {strategy: append_flag_file, flag: --role-file}\n'
+    printf '  pi:\n    role_injection: {strategy: append_flag_file, flag: --append-system-prompt}\n    signal: int\n'; } > "$CEL_MANIFEST"
+  # the PR's Rex reviewer: its row, the roster's word on it, and a receipt
+  # whose PID generation has exited (this shell's pid, another start)
+  reviewers_record "$GPB_WS" widget 71 rex/widget-review/terminal widget-pr-71-review "$fx/reviews/widget-pr-71" "$GPB_WS/repos/widget"
+  _gpb_roster "$(_gpb_rex_row rex/widget-review/terminal widget-pr-71-review)"
+  jq -n --argjson pid "$$" '{name:"widget-pr-71-review", pid:$pid, pid_start:"1", pane_id:"rex/widget-review/terminal",
+    backend:"rex", role:"reviewer", repo:"widget", pr:"71"}' > "$fx/rex/widget-pr-71-review.json"
+  chmod 700 "$fx/rex"; chmod 600 "$fx/rex/widget-pr-71-review.json"
+  # pi ignores the role path in its argv: a copy of bash under that name
+  cp "$(command -v bash)" "$fx/bin/pi"
+  printf 'read -r line\n' > "$fx/agent.sh"
+  printf 'trap "" INT TERM\nwhile :; do read -r line; done\n' > "$fx/stubborn.sh"
+  # herdr: no workspace or pane of its own; each pane's foreground group from
+  # info/<pane>
+  cat > "$T/bin/herdr" <<'SH'
+#!/usr/bin/env bash
+case "$1 $2" in
+  "workspace list") printf '{"result":{"workspaces":[]}}';;
+  "pane list") printf '{"result":{"panes":[]}}';;
+  "agent list") cat "$GPB_FX/roster.json";;
+  "pane process-info") cat "$GPB_FX/info/$4" 2>/dev/null || exit 1;;
+  *) exit 1;;
+esac
+SH
+  chmod +x "$T/bin/herdr"
+  export PATH="$T/bin:$PATH"
+  cat > "$GPB_STUBS" <<'SH'
+cel_agent_list() { [ ! -e "$GPB_FX/roster.fail" ] || return 1; cat "$GPB_FX/roster.json"; }
+rex_reviewer_retire() { printf 'retire %s\n' "$*" >> "$GPB_FX/asked"; cat "$GPB_FX/answer.json"; return "$(cat "$GPB_FX/answer.rc")"; }
+rex_pane_block_gone() { printf 'gone? %s\n' "$*" >> "$GPB_FX/asked"; [ -e "$GPB_FX/block-gone" ]; }
+reviewer_checkout_release() { printf 'release %s\n' "$*" >> "$GPB_FX/asked"; }
+cmd_inbox() { printf 'inbox %s\n' "$*" >> "$GPB_FX/asked"; }
+SH
+  # The base's bash, each function as its callers ran it, the stubs last.
+  cat > "$T/old-run.sh" <<'SH'
+mode="$1"; shift
+# bin/cel's options for `cel agent stop reviewer`
+[ "$mode" != stop ] || set -euo pipefail
+export CEL_ROOT="$GPB_OLD"
+. "$CEL_ROOT/lib/common.sh"
+. "$CEL_ROOT/lib/gc.sh"
+. "$GPB_STUBS"
+case "$mode" in
+  # `out="$(reviewer_retire_target ...)" || rc=$?` (lib/solo.sh, lib/rex.sh)
+  target) rc=0; reviewer_retire_target "$@" || rc=$?; exit "$rc" ;;
+  stop) cmd_reviewer_retire "$@" ;;
+  # lib/doctor.sh's gc statements as they were
+  doctor)
+    gcline="$(gc_doctor_line)"
+    [ -z "$gcline" ] || c_warn "$gcline"
+    while IFS= read -r gcline; do [ -z "$gcline" ] || c_warn "$gcline"; done < <(gc_doctor_reviewer_lines)
+    while IFS= read -r gcline; do [ -z "$gcline" ] || c_ok "$gcline"; done < <(gc_doctor_repo_lines) ;;
+  # <hours> <dry>: the sweep's reap as `cel gc` asked it through its bridge,
+  # the uptime GPB_UPTIME
+  reap)
+    read() { if [ "$*" = "-r now ignored" ]; then now="$GPB_UPTIME" ignored=0; return 0; fi; builtin read "$@"; }
+    gc_bridge_init "$2"
+    _gc_reap "$1" "$2" "$(cel_agent_list)" "$(registry_names)"
+    printf 'gc: %s agents reaped\n' "$reaped" ;;
+esac
+SH
+  git -C "$CEL_ROOT" cat-file -e "$GC_BASH_PARITY_BASE^{commit}" 2>/dev/null \
+    || git -C "$CEL_ROOT" fetch -q origin "$GC_BASH_PARITY_BASE" 2>/dev/null || true
+  mkdir -p "$T/old/tests"
+  git -C "$CEL_ROOT" archive "$GC_BASH_PARITY_BASE" lib bin core tools agents.yaml | tar -x -C "$T/old" || return 1
+  [ -f "$T/old/lib/gc.sh" ] || { echo "the base has no lib/gc.sh"; return 1; }
+  ln -sf "$CEL_ROOT/tests/run.sh" "$T/old/tests/run.sh"
+  tar -C "$T" -cf "$T/fx.tar" fx
+}
+_gpb_teardown() { _gpb_kill; rm -rf "$T"; }
+_gpb_restore() { _gpb_kill; rm -rf "$GPB_FX" && tar -C "$T" -xf "$T/fx.tar"; }
+_gpb_rex_row() { # <pane> <alias>: a Rex reviewer the roster lists, idle
+  jq -nc --arg p "$1" --arg n "$2" --arg c "$GPB_FX/reviews/widget-pr-71" '{pane_id:$p, name:$n, agent:"pi", cwd:$c, agent_status:"idle", backend:"rex"}'
+}
+_gpb_roster() { # <row JSON...>
+  jq -nc '{result:{agents:$ARGS.positional | map(fromjson)}}' --args "$@" > "$GPB_FX/roster.json"
+}
+_gpb_answer() { # <rc> <native proof's answer>
+  printf '%s\n' "$2" > "$GPB_FX/answer.json"; printf '%s\n' "$1" > "$GPB_FX/answer.rc"
+}
+_gpb_retire_file() { printf '%s/cel/gc-reviewer-retire.json' "$XDG_STATE_HOME"; }
+
+# The fixture as one case finds it; every case's native proof answers
+# `retired` unless it says otherwise.
+_gpb_case() { # <case>
+  local f; f="$(_gpb_retire_file)"
+  _gpb_answer 0 '{"status":"retired","reason":"runtime_exited_session_absent_evidence_preserved"}'
+  case "$1" in
+    roster-fails) : > "$GPB_FX/roster.fail" ;;
+    registry-unreadable) printf 'not json\n' > "$CEL_REVIEWERS_STATE" ;;
+    herdr) reviewers_write "$(reviewers_rows | jq 'map(.pane = "w1:p1" | del(.backend))')"
+      _gpb_roster '{"pane_id":"w1:p1","name":"widget-pr-71-review","agent":"pi","cwd":"/fixture","agent_status":"idle"}' ;;
+    two) reviewers_write "$(reviewers_rows | jq '. + [.[0] | .pane = "rex/widget-two/terminal"]')" ;;
+    no-alias) reviewers_write "$(reviewers_rows | jq 'map(.agent = "")')" ;;
+    retired) # a count the retirement ends
+      jq -n '{"rex/widget-review/terminal widget-pr-71-review widget#71": {pane:"rex/widget-review/terminal",
+        agent:"widget-pr-71-review", repo:"widget", pr:"71", since:1700000000, attempts:3, reason:"x", reported:false}}' > "$f" ;;
+    qa) reviewers_record "$GPB_WS" widget 71 rex/widget-qa/terminal widget-pr-71-qa-browser "" "" "" browser qa
+      _gpb_roster "$(_gpb_rex_row rex/widget-review/terminal widget-pr-71-review)" "$(_gpb_rex_row rex/widget-qa/terminal widget-pr-71-qa-browser)" ;;
+    protected) _gpb_answer 3 '{"status":"protected","reason":"pending_reviewer_mail"}' ;;
+    unknown) # the second attempt of two: reported
+      _gpb_answer 2 '{"status":"unknown","reason":"unknown_pi_footer"}'
+      jq -n '{"rex/widget-review/terminal widget-pr-71-review widget#71": {pane:"rex/widget-review/terminal",
+        agent:"widget-pr-71-review", repo:"widget", pr:"71", since:1700000000, attempts:1, reason:"unknown_pi_footer", reported:false}}' > "$f" ;;
+    not-json) _gpb_answer 0 'oops' ;;
+    eligible) _gpb_answer 0 '{"status":"eligible","reason":"ready"}' ;;
+    ended|ended-shown)
+      _gpb_answer 2 '{"status":"unknown","reason":"runtime_generation_exited"}'
+      [ "$1" = ended-shown ] || : > "$GPB_FX/block-gone" ;;
+    elsewhere) # a row with no workspace, and another workspace has the repo
+      mkdir -p "$GPB_FX/other/repos/widget"
+      printf 'name: other\nrepos:\n  - name: widget\n    url: git@github.com:someone/widget.git\n' > "$GPB_FX/other/workspace.yaml"
+      registry_add other "$GPB_FX/other" ""
+      reviewers_write "$(reviewers_rows | jq 'map(del(.workspace))')"
+      _gpb_roster '{"pane_id":"rex/widget-review/terminal","name":"widget-pr-71-review","agent":"pi","cwd":"/nowhere","agent_status":"gone","backend":"rex"}' ;;
+  esac
+}
+
+# What one run leaves, beside its status and output.
+_gpb_left() { # <out dir>
+  jq -S 'if type == "array" then map(.started_at = "<clock>") else . end' "$CEL_REVIEWERS_STATE" > "$1/rows" 2>/dev/null || cp "$CEL_REVIEWERS_STATE" "$1/rows"
+  jq -S 'map_values(if (.since | type) == "number" and .since != 1700000000 then .since = "<clock>" else . end)' \
+    "$(_gpb_retire_file)" > "$1/retire" 2>/dev/null || : > "$1/retire"
+  cat "$GPB_FX/asked" > "$1/asked" 2>/dev/null || : > "$1/asked"
+}
+_gpb_same() { # <case dir>: the first difference, said
+  local f
+  for f in rc out err rows retire asked; do
+    if ! diff -u "$1/old/$f" "$1/new/$f" > "$T/diff"; then
+      echo "${1##*/}: the bash and the Rust differ in $f:"; cat "$T/diff"; return 1
+    fi
+  done
+}
+
+test_gc_bash_parity_doctor_lines() {
+  _gpb_fixture || { _gpb_teardown; return 1; }
+  local c o kept retire at rc side
+  at="$((EPOCHSECONDS - 3630))"
+  for c in none whole unreadable odd; do
+    for side in old new; do
+      _gpb_restore
+      kept="$XDG_STATE_HOME/cel/gc-kept.json" retire="$(_gpb_retire_file)"
+      case "$c" in
+        whole)
+          jq -n --argjson at "$at" '{owner:1, unidentified:2, at:$at, dry:true, repos:[
+            {label:"demo/widget", clone:"/c/widget", total:1, removed:0, pruned:1, review:0, kept:[{r:"open-pr", n:1}], dry:true}, 3,
+            {label:"demo/gadget", clone:"/c/gadget", total:4, removed:2, pruned:2, review:1, kept:[], dry:false}]}' > "$kept"
+          jq -n '{"a":{status:"protected", agent:"widget-pr-71-review", pane:"rex/a/t", repo:"widget", pr:"71", since:86400, reason:"pending_reviewer_mail"},
+            "b":{status:"unknown", agent:"x", repo:"widget", pr:"72", since:1, attempts:2},
+            "c":{status:"protected", agent:"", pane:"rex/c/t", repo:"widget", pr:"73", since:1700000000, reason:"native_turn_active"},
+            "d":[1],
+            "e":{status:"protected", agent:"y", repo:"widget", pr:"74", since:"later", reason:"r"},
+            "f":{status:"protected", agent:"z", repo:"widget", pr:"75", since:1, reason:"after the stop"}}' > "$retire" ;;
+        unreadable) printf 'not json\n' > "$kept"; printf '[1]\n' > "$retire" ;;
+        odd) printf '{"unidentified":2.5,"at":"soon","repos":[{"label":"x"}]}\n' > "$kept"; printf '{"a":{"status":"protected"}}\n' > "$retire" ;;
+      esac
+      o="$T/doctor/$c/$side"; mkdir -p "$o"; rc=0
+      if [ "$side" = old ]; then /bin/bash "$T/old-run.sh" doctor > "$o/out" 2> "$o/err" || rc=$?
+      else "$CEL_ROOT/bin/cel" gc doctor-lines > "$o/out" 2> "$o/err" || rc=$?; fi
+      printf '%s\n' "$rc" > "$o/rc"; _gpb_left "$o"
+    done
+    _gpb_same "$T/doctor/$c" || { _gpb_teardown; return 1; }
+    echo "doctor $c: rc $(cat "$T/doctor/$c/new/rc"), $(wc -l < "$T/doctor/$c/new/out") line(s) - same"
+  done
+  # every kind of line reached
+  o="$T/doctor/whole/new/out"
+  for c in "gc: 2 worktrees unidentified - cel gc --dry-run to see them" \
+      "Rex reviewer widget-pr-71-review for widget#71 kept since 02 Jan 00:00 UTC: pending_reviewer_mail" \
+      "Rex reviewer  for widget#73 kept since" "last gc sweep 60m ago, a dry run: demo/widget (/c/widget): 1 worktree, 0 would be removed, 1 stale entry would be pruned; kept 1 open-pr" \
+      "demo/gadget (/c/gadget): 4 worktrees, 2 removed, 2 stale entries pruned, 1 left to the review-checkout pass"; do
+    assert_contains "$(cat "$o")" "$c" || { _gpb_teardown; return 1; }
+  done
+  ! grep -q 'after the stop' "$o" || { echo "a reviewer past an unreadable since was listed"; _gpb_teardown; return 1; }
+  _gpb_teardown
+}
+
+test_gc_bash_parity_retire_target() {
+  _gpb_fixture || { _gpb_teardown; return 1; }
+  local line c dry pr focus kind o side rc
+  local -a args
+  for line in "roster-fails 0" "registry-unreadable 0" "none 0 99" "herdr 0" "two 0" "no-alias 0" "retired 0" \
+      "retired 1" "qa 0 71 browser qa" "protected 0" "unknown 0" "not-json 0" "eligible 0" "eligible 1" \
+      "ended 0" "ended 1" "ended-shown 0" "elsewhere 0"; do
+    read -r c dry pr focus kind <<<"$line"
+    args=("$GPB_WS" widget "${pr:-71}" "$dry")
+    [ -z "$focus" ] || args+=("$focus" "$kind")
+    for side in old new; do
+      _gpb_restore; _gpb_case "$c"
+      o="$T/target/$c-$dry/$side"; mkdir -p "$o"; rc=0
+      if [ "$side" = old ]; then /bin/bash "$T/old-run.sh" target "${args[@]}" > "$o/out" 2> "$o/err" || rc=$?
+      else CEL_BRIDGE_TEST_STUBS="$GPB_STUBS" "$CEL_ROOT/bin/cel" gc retire-target "${args[@]}" > "$o/out" 2> "$o/err" || rc=$?; fi
+      printf '%s\n' "$rc" > "$o/rc"; _gpb_left "$o"
+    done
+    _gpb_same "$T/target/$c-$dry" || { _gpb_teardown; return 1; }
+    echo "target $c dry=$dry: rc $(cat "$T/target/$c-$dry/new/rc") $(jq -r '[.status, .reason] | join(" ")' "$T/target/$c-$dry/new/out" 2>/dev/null | tail -n1) - same"
+  done
+  # every case reached its own decision: <case>/<what it left>|<what it says>
+  o="$T/target"
+  for line in "roster-fails-0/out|native_inventory_unreadable" "none-0/out|no_reviewer_for_pull_request" \
+      "herdr-0/out|herdr_reviewer_keeps_gc_path" "two-0/out|multiple_reviewers_for_pull_request" \
+      "no-alias-0/out|reviewer_identity_missing" "retired-0/out|\"status\":\"retired\"" \
+      "qa-0/asked|release widget 71 rex/widget-qa/terminal" "protected-0/retire|\"status\": \"protected\"" \
+      "unknown-0/asked|could not be retired: unknown_pi_footer - 2 attempts since" \
+      "not-json-0/out|invalid native retirement response" "eligible-0/out|native retirement phase did not match its result" \
+      "eligible-1/out|\"status\":\"eligible\"" "ended-0/out|\"status\":\"reconciled\"" \
+      "ended-1/out|\"status\":\"eligible\",\"reason\":\"runtime_already_ended\"" \
+      "ended-shown-0/out|runtime_generation_exited" "elsewhere-0/out|no_reviewer_for_pull_request"; do
+    c="${line%%|*}"
+    assert_contains "$(cat "$o/${c%%/*}/new/${c#*/}")" "${line#*|}" || { _gpb_teardown; return 1; }
+  done
+  [ "$(jq length "$o/retired-0/new/rows")" = 0 ] && [ "$(jq length "$o/ended-1/new/rows")" = 1 ] \
+    || { echo "a retirement or a dry reconcile left the wrong rows"; _gpb_teardown; return 1; }
+  _gpb_teardown
+}
+
+test_gc_bash_parity_stop_reviewer() {
+  _gpb_fixture || { _gpb_teardown; return 1; }
+  local line c where n=0 o side rc dir
+  local -a args
+  for line in "retired|out|" "retired|out|widget" "retired|out|widget#x --workspace demo" "retired|out|widget#71 --bogus" \
+      "retired|out|widget#71" "retired|out|widget#71 --workspace nosuch" "retired|out|nope#71 --workspace demo" \
+      "retired|out|widget#71 --focus Bad --workspace demo" "retired|out|widget#99 --workspace demo" \
+      "herdr|out|widget#71 --workspace demo" "retired|out|widget#71 --workspace demo" "retired|ws|widget#71" \
+      "protected|out|widget#71 --workspace demo --dry-run" "ended|out|widget#71 --workspace demo --dry-run" \
+      "ended|out|widget#71 --workspace demo" "qa|out|widget#71 --qa browser --workspace demo"; do
+    IFS='|' read -r c where n <<<"$line"
+    read -r -a args <<<"$n"
+    n="$(printf '%s' "$line" | tr -c 'a-z0-9-' '_')"
+    dir="$T"; [ "$where" = out ] || dir="$GPB_WS"
+    for side in old new; do
+      _gpb_restore; _gpb_case "$c"
+      o="$T/stop/$n/$side"; mkdir -p "$o"; rc=0
+      if [ "$side" = old ]; then (cd "$dir" && exec /bin/bash "$T/old-run.sh" stop "${args[@]}") > "$o/out" 2> "$o/err" || rc=$?
+      else (cd "$dir" && CEL_BRIDGE_TEST_STUBS="$GPB_STUBS" exec "$CEL_ROOT/bin/cel" agent stop reviewer "${args[@]}") > "$o/out" 2> "$o/err" || rc=$?; fi
+      printf '%s\n' "$rc" > "$o/rc"; _gpb_left "$o"
+    done
+    _gpb_same "$T/stop/$n" || { _gpb_teardown; return 1; }
+    echo "stop ${line#*|}: rc $(cat "$T/stop/$n/new/rc"), $(head -c 90 "$T/stop/$n/new/out" "$T/stop/$n/new/err" | tr '\n' ' ') - same"
+  done
+  for line in "usage: cel agent stop reviewer" "reviewer retirement requires --workspace outside a registered workspace" \
+      "reviewer retirement: repo is not in the requested workspace" "reviewer retirement: no unique recorded reviewer target" \
+      "Herdr reviewers retain their canonical GC path" "would reconcile: runtime already ended" "reconciled: runtime already ended"; do
+    grep -rqF -- "$line" "$T/stop" || { echo "no stop case said: $line"; _gpb_teardown; return 1; }
+  done
+  _gpb_teardown
+}
+
+# THE REAP'S RUNTIMES, one per pane in its own folder: <label> <comm> <pane
+# and folder> <how it is marked: env, argv, none, other> [stubborn].
+_gpb_spawn() {
+  local d="$GPB_FX/wt/$3" role="$GPB_WS/.cel/role-reviewer.md" script="$GPB_FX/agent.sh"
+  local -a env=(env --default-signal=INT "HERDR_PANE_ID=gpb:$3") argv
+  mkdir -p "$d"
+  [ "${5:-}" != stubborn ] || script="$GPB_FX/stubborn.sh"
+  case "$4" in
+    env) env+=("CEL_ROLE_FILE=$role" "CEL_WORKSPACE=$GPB_WS") ;;
+    other) env+=("CEL_ROLE_FILE=$GPB_FX/elsewhere/.cel/role-reviewer.md" "CEL_WORKSPACE=$GPB_FX/elsewhere") ;;
+  esac
+  if [ "$2" = pi ]; then argv=("$GPB_FX/bin/pi" "$script"); else argv=(bash "$script"); fi
+  [ "$4" != argv ] || argv+=(--role-file "$role")
+  # --default-signal=INT: an async child of this shell has INT ignored
+  (cd "$d" && exec "${env[@]}" "${argv[@]}") < "$GPB_FX/input" > /dev/null 2>&1 &
+  printf '%s %s %s %s\n' "$1" "$!" "$2" "$3" >> "$GPB_FX/pids"
+}
+_gpb_kill() {
+  local l p r
+  while read -r l p r; do kill -9 "$p" 2>/dev/null; done < "${GPB_FX:-/nonexistent}/pids" 2>/dev/null
+  [ -z "${GPB_IN:-}" ] || { exec {GPB_IN}>&-; GPB_IN=""; }
+  return 0
+}
+_gpb_row() { # <pane> <runtime> <status> <session JSON> <seq>
+  jq -nc --arg p "gpb:$1" --arg c "$GPB_FX/wt/$1" --arg rt "$2" --arg s "$3" --argjson v "$4" --argjson q "$5" \
+    '{pane_id:$p, name:("widget-" + ($p | ltrimstr("gpb:"))), agent:$rt, cwd:$c, agent_status:$s, terminal_id:("t-" + $p), state_change_seq:$q, agent_session:{value:$v}}'
+}
+_gpb_agents() { # <p7's seq>
+  _gpb_roster "$(_gpb_row p1 pi idle '"s1"' 4)" "$(_gpb_row p2 bash idle '"s2"' 4)" "$(_gpb_row p3 pi working '"s3"' 4)" \
+    "$(_gpb_row p4 pi idle '"s4"' 4)" "$(_gpb_row p5 pi idle '"s5"' 4)" "$(_gpb_row p6 pi idle null 4)" \
+    "$(_gpb_row p7 pi idle '"s7"' "$1")" "$(_gpb_row p8 pi idle '"s8"' 4)" "$(_gpb_row p10 pi idle '"s10"' 4)"
+}
+_gpb_reap_restore() {
+  local l p rt pane i
+  _gpb_restore
+  # no reviewer here: the sweep's reviewer pass has nothing to do
+  reviewers_write '[]'; rm -f "$CEL_REX_STATE/widget-pr-71-review.json"
+  mkfifo "$GPB_FX/input"; exec {GPB_IN}<>"$GPB_FX/input"
+  : > "$GPB_FX/pids"
+  _gpb_spawn P1 pi p1 env; _gpb_spawn P2 bash p2 argv; _gpb_spawn P3 pi p3 env; _gpb_spawn P4 pi p4 none
+  _gpb_spawn P5 pi p5 env stubborn; _gpb_spawn P6 pi p6 env; _gpb_spawn P7 pi p7 env
+  _gpb_spawn P8a pi p8 env; _gpb_spawn P8b pi p8 env; _gpb_spawn P10 pi p10 other
+  : > "$GPB_FX/labels.sed"
+  while read -r l p rt pane; do
+    for ((i=0;i<200;i++)); do [ "$(cat "/proc/$p/comm" 2>/dev/null)" = "$rt" ] && break; sleep 0.01; done
+    printf 's/pid %s /pid %s /g\ns/"pid":"%s"/"pid":"%s"/g\n' "$p" "$l" "$p" "$l" >> "$GPB_FX/labels.sed"
+  done < "$GPB_FX/pids"
+  # each pane's foreground group: its runtime alone, beside a shell (p8: two)
+  while read -r pane; do
+    awk -v p="$pane" '$4 == p {print $2}' "$GPB_FX/pids" \
+      | jq -sc --arg p "gpb:$pane" '{result:{process_info:{pane_id:$p, shell_pid:1, foreground_process_group_id:.[0], foreground_processes:map({pid:.})}}}' \
+      > "$GPB_FX/info/gpb:$pane"
+  done < <(awk '{print $4}' "$GPB_FX/pids" | sort -u)
+  _gpb_agents 4
+}
+# This checkout's proc root for the reap: the real /proc's processes of this
+# user, its uptime <seconds>.
+_gpb_proc() {
+  local p="$T/proc" d; local -a own=()
+  rm -rf "$p"; mkdir -p "$p/sys/kernel/random"
+  cp /proc/sys/kernel/random/boot_id "$p/sys/kernel/random/boot_id"
+  printf '%s.00 0.00\n' "$1" > "$p/uptime"
+  for d in /proc/[0-9]*; do [ ! -O "$d" ] || own+=("$d"); done
+  ln -s -t "$p" "${own[@]}"
+}
+_gpb_reap_run() { # <old|new> <out dir> <uptime> <dry 0|1>
+  local o="$2" rc=0 l p r
+  local -a dry=()
+  [ "$4" = 0 ] || dry=(--dry-run)
+  mkdir -p "$o"
+  if [ "$1" = old ]; then GPB_UPTIME="$3" /bin/bash "$T/old-run.sh" reap 1 "$4" > "$o/raw" 2> "$o/err" || rc=$?
+  else
+    _gpb_proc "$3"
+    CEL_PROC_DIR="$T/proc" CEL_BRIDGE_TEST_STUBS="$GPB_STUBS" "$CEL_ROOT/bin/cel" gc --reap 1 "${dry[@]}" > "$o/raw" 2> "$o/err" || rc=$?
+  fi
+  printf '%s\n' "$rc" > "$o/rc"
+  { grep -E 'would reap idle|reaped idle|did not exit' "$o/raw" || :
+    sed -n 's/.*[ ,]\([0-9][0-9]*\) agents reaped.*/gc: \1 agents reaped/p' "$o/raw"; } | sed -f "$GPB_FX/labels.sed" > "$o/out"
+  # each clock as written - its key's own text - less the start times
+  { jq -r '.idle | to_entries[] | "\(.key) \(.value)"' "$XDG_STATE_HOME/cel/gc-idle.json" 2>/dev/null || :; } \
+    | sed -e 's/"start":"[0-9]*"/"start":"<start>"/' -f "$GPB_FX/labels.sed" | sort > "$o/idle"
+  sleep 0.3   # a TERM delivered, not yet acted on
+  while read -r l p r; do
+    case "$(cut -d' ' -f3 "/proc/$p/stat" 2>/dev/null)" in ''|Z|X) printf '%s gone\n' "$l" ;; *) printf '%s running\n' "$l" ;; esac
+  done < "$GPB_FX/pids" > "$o/left"
+}
+_gpb_reap_side() { # <old|new>
+  local o="$T/reap/$1"
+  _gpb_reap_restore
+  _gpb_reap_run "$1" "$o/first" 100000 0
+  # two hours on, and p7 resumed: herdr's sequence moved on
+  _gpb_agents 5
+  _gpb_reap_run "$1" "$o/dry" 107200 1
+  _gpb_reap_run "$1" "$o/real" 107200 0
+  _gpb_kill
+}
+
+test_gc_bash_parity_idle_reap() {
+  _gpb_fixture || { _gpb_teardown; return 1; }
+  _gpb_reap_side old
+  _gpb_reap_side new
+  local run f
+  for run in first dry real; do
+    for f in rc out idle left; do
+      if ! diff -u "$T/reap/old/$run/$f" "$T/reap/new/$run/$f" > "$T/diff"; then
+        echo "$run: the bash and the Rust differ in $f:"; cat "$T/diff"
+        echo "-- bash stderr:"; tail -n 20 "$T/reap/old/$run/err"; echo "-- Rust stderr:"; tail -n 20 "$T/reap/new/$run/err"
+        _gpb_teardown; return 1
+      fi
+    done
+    echo "reap $run: $(tr '\n' ';' < "$T/reap/new/$run/out") $(grep -c running "$T/reap/new/$run/left") running - same"
+  done
+  # every runtime got its own decision
+  local o="$T/reap/new"
+  assert_eq "$(cat "$o/first/out")" "gc: 0 agents reaped" || { _gpb_teardown; return 1; }
+  assert_eq "$(grep -c . "$o/first/idle")" 5 || { cat "$o/first/idle"; _gpb_teardown; return 1; }
+  for f in "would reap idle plane pid P1 after 7200 observed idle seconds" "would reap idle plane pid P2 after 7200" \
+      "would reap idle plane pid P5 after 7200" "would reap idle plane pid P6 after 7200" "gc: 4 agents reaped" \
+      "reaped idle plane pid P1 after 7200 observed idle seconds" "reaped idle plane pid P2 after 7200" \
+      "reaped idle plane pid P6 after 7200" "idle plane pid P5 did not exit - kept" "gc: 3 agents reaped"; do
+    assert_contains "$(cat "$o/dry/out" "$o/real/out")" "$f" || { _gpb_teardown; return 1; }
+  done
+  [ "$(grep -c 'reap idle' "$o/dry/out")" = 4 ] && [ "$(grep -c 'reaped idle' "$o/real/out")" = 3 ] \
+    || { cat "$o/dry/out" "$o/real/out"; _gpb_teardown; return 1; }
+  assert_eq "$(tr '\n' ' ' < "$o/real/left")" "P1 gone P2 gone P3 running P4 running P5 running P6 gone P7 running P8a running P8b running P10 running " \
+    || { _gpb_teardown; return 1; }
+  # the resumed runtime's clock started again; the stubborn one's ended
+  assert_contains "$(cat "$o/real/idle")" '"pid":"P7"' || { _gpb_teardown; return 1; }
+  assert_eq "$(grep -c . "$o/real/idle")" 1 || { cat "$o/real/idle"; _gpb_teardown; return 1; }
+  _gpb_teardown
+}

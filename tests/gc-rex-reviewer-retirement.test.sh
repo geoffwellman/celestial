@@ -335,6 +335,26 @@ _rr_gc() {
     || printf 'cel gc exited %s\n' "$?" >> "$RR_T/gc.out"
   cat "$RR_T/gc.out" >&2
 }
+# The bash this test overrode, for the runtime's bridge as _rr_gc hands it:
+# the roster as cel_agent_list answers now (or how it fails), cmd_inbox and
+# reviewer_checkout_release. Prints the stubs file.
+_rr_stubs() {
+  local stubs="$RR_T/bridge-stubs.sh" rc=0
+  cel_agent_list > "$RR_T/agents.next" 2>/dev/null || rc=$?
+  mv -f "$RR_T/agents.next" "$RR_T/agents.json"
+  { if [ "$rc" = 0 ]; then printf 'cel_agent_list() { cat %q; }\n' "$RR_T/agents.json"
+    else printf 'cel_agent_list() { return %d; }\n' "$rc"; fi
+    declare -f cmd_inbox reviewer_checkout_release || true; } > "$stubs"
+  printf '%s' "$stubs"
+}
+# `cel gc retire-target <wsdir> <repo> <pr> <dry 0|1> [focus] [kind]` - the
+# one targeted retirement `cel pr land` and the Rex restore ask - run as the
+# runtime itself (this fixture's bin/cel is the boundary); land's own call of
+# it (lib/solo.sh _solo_retire_target) goes the same way.
+_rr_target() { CEL_BRIDGE_TEST_STUBS="$(_rr_stubs)" "$CEL_SUITE_RT_BIN" gc retire-target "$@"; }
+_solo_retire_target() { _rr_target "$@"; }
+# What `cel gc doctor-lines` says - cel doctor's gc lines.
+_rr_doctor() { "$CEL_SUITE_RT_BIN" gc doctor-lines; }
 _rr_closed() { # the last sweep's count of reviewers closed
   sed -n 's/^gc: [0-9]* worktrees removed, \([0-9]*\) reviewers closed.*/\1/p' "$RR_T/gc.out"
 }
@@ -501,11 +521,11 @@ test_targeted_rex_reviewer_retirement_dry_run_then_retires() {
   _rr_fixture
   cel_agent_list() { _rr_agents; }
   local out rc=0
-  out="$(reviewer_retire_target "$RR_WS" widget 71 1)" || rc=$?
+  out="$(_rr_target "$RR_WS" widget 71 1)" || rc=$?
   assert_eq "$rc" 0 || return
   assert_eq "$(printf '%s' "$out" | jq -r .status)" eligible || return
   _rr_kept || return
-  rc=0; out="$(reviewer_retire_target "$RR_WS" widget 71 0)" || rc=$?
+  rc=0; out="$(_rr_target "$RR_WS" widget 71 0)" || rc=$?
   assert_eq "$rc" 0 || return
   assert_eq "$(printf '%s' "$out" | jq -r '[.status, .pane] | join(" ")')" "retired $RR_PANE" || return
   _rr_exited || return
@@ -535,7 +555,7 @@ test_targeted_rex_reviewer_retirement_counts_a_tagged_cargo_target_as_one_cache_
   cel_agent_list() { _rr_agents; }
   _rr_cargo_target valid
   local out rc=0 packet
-  out="$(reviewer_retire_target "$RR_WS" widget 71 0)" || rc=$?
+  out="$(_rr_target "$RR_WS" widget 71 0)" || rc=$?
   assert_eq "$rc" 0 || { echo "$out"; return 1; }
   assert_eq "$(printf '%s' "$out" | jq -r .status)" retired || return
   _rr_exited || return
@@ -552,7 +572,7 @@ test_targeted_rex_reviewer_retirement_inventories_an_untrusted_cargo_tag_and_ref
     _rr_fixture
     cel_agent_list() { _rr_agents; }
     _rr_cargo_target "$kind"
-    rc=0; out="$(reviewer_retire_target "$RR_WS" widget 71 0)" || rc=$?
+    rc=0; out="$(_rr_target "$RR_WS" widget 71 0)" || rc=$?
     [ "$rc" -ne 0 ] || { echo "$kind: retired"; return 1; }
     assert_eq "$(printf '%s' "$out" | jq -r .reason)" artifact_byte_inventory_too_large || { echo "$kind: $out"; return 1; }
     _rr_kept || return
@@ -580,7 +600,7 @@ test_targeted_rex_reviewer_retirement_counts_a_locked_node_modules_as_one_cache_
   cel_agent_list() { _rr_agents; }
   _rr_node_modules with
   local out rc=0 packet
-  out="$(reviewer_retire_target "$RR_WS" widget 71 0)" || rc=$?
+  out="$(_rr_target "$RR_WS" widget 71 0)" || rc=$?
   assert_eq "$rc" 0 || { echo "$out"; return 1; }
   assert_eq "$(printf '%s' "$out" | jq -r .status)" retired || return
   _rr_exited || return
@@ -594,10 +614,10 @@ test_targeted_rex_reviewer_retirement_walks_a_node_modules_with_no_lockfile_and_
   cel_agent_list() { _rr_agents; }
   _rr_node_modules without
   local out rc=0
-  out="$(reviewer_retire_target "$RR_WS" widget 71 1)" || rc=$?
+  out="$(_rr_target "$RR_WS" widget 71 1)" || rc=$?
   [ "$rc" -ne 0 ] || { echo "the dry run said eligible: $out"; return 1; }
   assert_eq "$(printf '%s' "$out" | jq -r .reason)" artifact_inventory_too_large || { echo "$out"; return 1; }
-  rc=0; out="$(reviewer_retire_target "$RR_WS" widget 71 0)" || rc=$?
+  rc=0; out="$(_rr_target "$RR_WS" widget 71 0)" || rc=$?
   [ "$rc" -ne 0 ] || { echo "retired"; return 1; }
   assert_eq "$(printf '%s' "$out" | jq -r .reason)" artifact_inventory_too_large || { echo "$out"; return 1; }
   _rr_kept || return
@@ -609,18 +629,18 @@ test_targeted_rex_reviewer_retirement_refuses_open_absent_and_herdr_targets() {
   cel_agent_list() { _rr_agents; }
   local out rc=0
   _rr_set '.prState="OPEN"'
-  out="$(reviewer_retire_target "$RR_WS" widget 71 0)" || rc=$?
+  out="$(_rr_target "$RR_WS" widget 71 0)" || rc=$?
   assert_eq "$rc" 3 || return
   assert_eq "$(printf '%s' "$out" | jq -r '[.status, .reason] | join(" ")')" 'protected pull_request_open' || return
-  rc=0; out="$(reviewer_retire_target "$RR_WS" widget 72 0)" || rc=$?
+  rc=0; out="$(_rr_target "$RR_WS" widget 72 0)" || rc=$?
   assert_eq "$rc" 4 || return
   reviewers_write "$(reviewers_rows | jq 'map(.pane="window:pane" | .backend="herdr")')"
   cel_agent_list() { printf '%s' '{"result":{"agents":[{"pane_id":"window:pane","name":"widget-pr-71-review","agent_status":"idle","cwd":"/fixture","backend":"herdr"}]}}'; }
-  rc=0; out="$(reviewer_retire_target "$RR_WS" widget 71 0)" || rc=$?
+  rc=0; out="$(_rr_target "$RR_WS" widget 71 0)" || rc=$?
   assert_eq "$rc" 4 || return
   assert_eq "$(printf '%s' "$out" | jq -r .reason)" herdr_reviewer_keeps_gc_path || return
   cel_agent_list() { return 1; }
-  rc=0; out="$(reviewer_retire_target "$RR_WS" widget 71 0)" || rc=$?
+  rc=0; out="$(_rr_target "$RR_WS" widget 71 0)" || rc=$?
   assert_eq "$rc" 2 || return
   kill -0 "$RR_PID" && [ -f "$RR_RECEIPT" ] || return 1
   assert_eq "$(jq -s '[.[]|select(.cmd=="rex" and (.args|index("kill"))!=null)]|length' "$RR_T/calls.jsonl")" 0 || return
@@ -777,7 +797,7 @@ test_gc_rex_protected_retirement_reports_its_reason_in_summary_and_doctor() {
   assert_contains "$(cat "$RR_T/gc.out")" ', 1 reviewer kept (widget#71: pending_reviewer_mail)' || return
   assert_eq "$(jq -r --arg k "$(_rr_key)" '.[$k] | [.status, .reason] | join(" ")' "$CEL_GC_RETIRE_STATE")" 'protected pending_reviewer_mail' || return
   assert_eq "$(_rr_attempts)" 0 || return
-  out="$(gc_doctor_reviewer_lines)"
+  out="$(_rr_doctor)"
   assert_contains "$out" "Rex reviewer $RR_ALIAS for widget#71 kept since" || return
   assert_contains "$out" 'pending_reviewer_mail' || return
   [ ! -s "$RR_T/mail" ] || return 1
@@ -789,7 +809,7 @@ test_gc_rex_protected_retirement_reports_its_reason_in_summary_and_doctor() {
   # retired: nothing left to report
   _rr_set '.mail=0'
   _rr_gc; _rr_exited || return
-  assert_eq "$(gc_doctor_reviewer_lines)" '' || return
+  ! _rr_doctor | grep -q 'Rex reviewer' || return 1
   _rr_cleanup
 }
 
@@ -841,7 +861,8 @@ test_solo_land_early_unknown_retirement_is_counted_and_reported() {
 # A count belongs to one reviewer: pane, alias and PR. A reviewer that went
 # some other way (on neither registry nor roster) loses its entry at the next
 # gc pass, and a pane id that now carries another reviewer does not inherit
-# the old one's count or its `reported`.
+# the old one's count or its `reported` (the note alone: cel-gc retire.rs,
+# a_pane_carrying_another_reviewer_starts_afresh).
 test_gc_retire_counts_are_pruned_and_reset_with_the_reviewer() {
   _rr_fixture
   cmd_inbox() { printf '%s\n' "$*" >> "$RR_T/mail"; }
@@ -857,10 +878,6 @@ test_gc_retire_counts_are_pruned_and_reset_with_the_reviewer() {
   assert_eq "$(_rr_attempts)" 1 || return
   assert_eq "$(jq -r --arg k "$(_rr_key)" '.[$k].reported' "$CEL_GC_RETIRE_STATE")" false || return
   [ ! -s "$RR_T/mail" ] || return 1
-  # The same pane id, relaunched as another reviewer: a fresh count.
-  _gc_retire_note "$RR_WS" widget 71 "$RR_PANE" widget-pr-71-qa unknown unknown_pi_footer
-  assert_eq "$(jq -c 'keys' "$CEL_GC_RETIRE_STATE")" "$(jq -nc --arg k "$RR_PANE widget-pr-71-qa widget#71" '[$k]')" || return
-  assert_eq "$(jq -r --arg k "$RR_PANE widget-pr-71-qa widget#71" '.[$k].attempts' "$CEL_GC_RETIRE_STATE")" 1 || return
   _rr_cleanup
 }
 
@@ -875,25 +892,6 @@ test_gc_retire_prune_skips_an_empty_roster() {
   assert_eq "$(jq 'keys | length' "$CEL_GC_RETIRE_STATE")" 1 || return
   _rr_gc 0 '{"result":{"agents":[{"pane_id":"w:1","name":"widget-orch","agent_status":"idle","cwd":"/nowhere"}]}}' 2>/dev/null
   assert_eq "$(jq 'keys | length' "$CEL_GC_RETIRE_STATE")" 0 || return
-  _rr_cleanup
-}
-
-# gc and land update the same file; concurrent notes lose nothing: every
-# reviewer's entry is there, and one reviewer noted N times counts N.
-test_gc_retire_notes_from_concurrent_runs_lose_no_update() {
-  _rr_fixture
-  cmd_inbox() { :; }
-  printf '{}\n' > "$CEL_GC_RETIRE_STATE"
-  local i pids=()
-  for i in $(seq 1 16); do
-    _gc_retire_note "" widget "$i" "rex/r$i/terminal" "widget-pr-$i-review" unknown fixture & pids+=($!)
-    _gc_retire_note "" widget 99 rex/r99/terminal widget-pr-99-review unknown fixture & pids+=($!)
-  done
-  wait "${pids[@]}"
-  assert_eq "$(jq 'keys | length' "$CEL_GC_RETIRE_STATE")" 17 || return
-  assert_eq "$(jq -r '.["rex/r99/terminal widget-pr-99-review widget#99"].attempts' "$CEL_GC_RETIRE_STATE")" 16 || return
-  # No temp left beside it.
-  assert_eq "$(find "$(dirname "$CEL_GC_RETIRE_STATE")" -maxdepth 1 -name '.retire.json.*' | wc -l)" 0 || return
   _rr_cleanup
 }
 
@@ -1148,7 +1146,7 @@ test_gc_rex_row_with_a_live_generation_is_kept_when_its_pane_is_unlisted() {
 
 # `cel agent stop reviewer widget#71 --workspace bundle [args]` as the command
 # runs (its refusals exit): its JSON in stop.out, what it says in stop.err.
-_rr_stop() { ( cmd_reviewer_retire widget#71 --workspace bundle "$@" ) > "$RR_T/stop.out" 2> "$RR_T/stop.err"; }
+_rr_stop() { CEL_BRIDGE_TEST_STUBS="$(_rr_stubs)" "$CEL_SUITE_RT_BIN" gc retire-reviewer widget#71 --workspace bundle "$@" > "$RR_T/stop.out" 2> "$RR_T/stop.err"; }
 _rr_end_runtime() { kill "$RR_PID"; wait "$RR_PID" 2>/dev/null || true; }
 _rr_no_roster() { cel_agent_list() { printf '%s\n' '{"result":{"agents":[]}}'; }; }
 

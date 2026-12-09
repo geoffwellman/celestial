@@ -1038,8 +1038,8 @@ impl Gc {
     }
 
     /// A reviewer that went some other way - its row dropped, its pane closed
-    /// by hand - is never retired by gc, so its retire count (lib/gc.sh
-    /// _gc_retire_note) would stay forever: each sweep keeps only the
+    /// by hand - is never retired by gc, so its retire count (`retire::note`)
+    /// would stay forever: each sweep keeps only the
     /// entries of the reviewers it saw.
     fn retire_prune(&mut self, seen: &[Value]) -> R<()> {
         let f = self.env_path("CEL_GC_RETIRE_STATE", "gc-reviewer-retire.json");

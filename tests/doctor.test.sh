@@ -290,6 +290,22 @@ test_doctor_is_silent_when_afk_was_never_armed() {
   _doctor_afk_teardown
 }
 
+# GC'S LINES, OR WHY THERE ARE NONE. Doctor says what the last gc sweep left
+# (`cel gc doctor-lines`: here, worktrees it could not identify). With no
+# runtime built for the checkout it cannot ask, and says so once - never
+# nothing, which would read as a gc with nothing to report.
+test_doctor_says_gc_lines_or_why_it_has_none() {
+  source "$CEL_ROOT/tests/lib/rt-fixture.sh"
+  local T out; T="$(mktemp -d)"
+  printf '{"unidentified":3}\n' > "$T/kept.json"
+  out="$(CEL_GC_KEPT_STATE="$T/kept.json" XDG_DATA_HOME="$T/no-runtime" doctor_gc_lines 2>&1)"
+  assert_eq "$out" "$(c_warn 'gc: no gc lines - cel: runtime not built: run cel update')" || { rm -rf "$T"; return 1; }
+  rt_fixture_install || { rm -rf "$T"; return 1; }
+  out="$(CEL_GC_KEPT_STATE="$T/kept.json" doctor_gc_lines 2>&1)"
+  assert_eq "$out" "$(c_warn 'gc: 3 worktrees unidentified - cel gc --dry-run to see them')" || { rm -rf "$T"; return 1; }
+  rm -rf "$T"
+}
+
 # The ssh alias check matches the declared alias as a literal, standalone
 # Host token, never a regex: a dot is not any character, and a wildcard Host
 # pattern is not the entry.

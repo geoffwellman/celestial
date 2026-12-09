@@ -899,7 +899,7 @@ _update_verify() {
 
 # An agent that was already running keeps the previous build's role prompt and
 # guard hook in memory - the CLI it shells out to is new, the prompt it is
-# obeying is not. Same recognition lib/gc.sh uses to avoid reaping them.
+# obeying is not. Same recognition `cel gc` uses to avoid reaping them.
 _update_stale_agents() {
   local out line pid cmd role cwd shown=0
   out="$(pgrep -af 'role-[a-z-]+\.md' 2>/dev/null)" || return 0

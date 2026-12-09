@@ -1,5 +1,5 @@
-//! The gc state files `cel gc` and `cel pr land` both read-modify-write
-//! (lib/gc.sh `_gc_state_locked`, `_gc_state_write`). ONE WRITER AT A TIME:
+//! The gc state files `cel gc` and `cel pr land` (through `cel gc
+//! retire-target`) both read-modify-write. ONE WRITER AT A TIME:
 //! each runs its whole look-then-write under an exclusive flock on a sidecar
 //! `<file>.lock`, and the new contents go to a private temp in the same
 //! directory renamed over the file, so neither loses the other's update nor

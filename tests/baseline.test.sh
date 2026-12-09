@@ -10,9 +10,9 @@ test_baseline_writes_one_file_with_every_component() {
   git init -q -b main "$T/repo"
   git -C "$T/repo" config user.email t@example.com
   git -C "$T/repo" config user.name tester
-  mkdir -p "$T/repo/lib"
-  printf 'a\n' >"$T/repo/lib/gc.sh"; git -C "$T/repo" add -A; git -C "$T/repo" commit -qm 'gc: quoting of a path with spaces'
-  printf 'b\n' >>"$T/repo/lib/gc.sh"; git -C "$T/repo" commit -qam 'gc: keep a reviewer whose PR is open'
+  mkdir -p "$T/repo/rust/crates/cel-gc/src"
+  printf 'a\n' >"$T/repo/rust/crates/cel-gc/src/lib.rs"; git -C "$T/repo" add -A; git -C "$T/repo" commit -qm 'gc: quoting of a path with spaces'
+  printf 'b\n' >>"$T/repo/rust/crates/cel-gc/src/lib.rs"; git -C "$T/repo" commit -qam 'gc: keep a reviewer whose PR is open'
   out="$("$CEL_ROOT/tools/baseline/measure.sh" --window 1 --interval 0.2 --sample-every 0.5 --repo "$T/repo" --out-dir "$T/out")" \
     || { echo "measure.sh failed: $out"; rm -rf "$T"; return 1; }
   f="$T/out/$(date +%F)-$(git -C "$T/repo" rev-parse --short=7 HEAD).json"
