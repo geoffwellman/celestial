@@ -332,11 +332,16 @@ Against the first full 30-minute reading (2026-12-04, 713b6ad, when the
 steward and gc had just moved to a Rust runner over a bash bridge): the
 steward starts 24% fewer processes and uses 23% less CPU, gc 97% fewer
 processes and 78% less CPU, the idle-mail checker 90% fewer processes and
-99% less CPU, and the inbox watchers use a fifth of the memory. The box's
-own fork count in the window (312,755) rose: it counts every agent and
-build on the box, not these components. The R0 reading (2026-12-02,
-7a0061a) covered 120 seconds while the full suite ran, so it is a rate, not
-a like-for-like figure.
+99% less CPU, and the inbox watchers use a fifth of the memory. The
+steward's 24% is the conservative figure: that reading attributed all its
+1,563 processes by cgroup, this one 878 by cgroup and 308 by parent tree or
+command line - by cgroup alone it is 44% fewer. gc's peak memory rose
+(14.4 to 61.3 MiB), most likely because its sweep is now one Rust process
+holding what the bash bridge spread over several short ones (not measured
+apart). The box's own fork count in the
+window (312,755) rose: it counts every agent and build on the box, not
+these components. The R0 reading (2026-12-02, 7a0061a) covered 120 seconds
+while the full suite ran, so it is a rate, not a like-for-like figure.
 
 ## Jobs called by path
 
