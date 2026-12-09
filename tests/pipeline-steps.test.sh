@@ -880,13 +880,13 @@ test_pipeline_steps_an_agent_in_host_docker_starts_from_its_products_image_and_r
   assert_contains "$out" "started build (round 1): its agent $agent is starting in a fake sandbox from its code image cel/widget-code:1a2b3c4d-5e6f7a8b (aaaaaaaaaaaa), built from widget 0f1e2d3c4b5a" || { _ps_down; return 1; }
   # its run record says what it started from: the image's tag and digest,
   # the repo SHA and the setup scripts' hash
-  assert_eq "$(_ps_events 'select(.event == "step_started") | .image')" \
-    "$(jq -c '[.current | {tag, digest, repo, commit, setup_sha256}]' "$XDG_DATA_HOME/cel/images/widget/code.json")" || { _ps_down; return 1; }
+  assert_eq "$(_ps_events 'select(.event == "step_started") | .image' | jq -cS .)" \
+    "$(jq -cS '[.current | {tag, digest, repo, commit, setup_sha256}]' "$XDG_DATA_HOME/cel/images/widget/code.json")" || { _ps_down; return 1; }
   _ps_wait "$ldir/exit" || { _ps_down; return 1; }
   assert_eq "$(cat "$ldir/exit")" 0 || { cat "$ldir/stdout" "$ldir/stderr"; _ps_down; return 1; }
   # its sandbox was made from that digest, and its provider says it runs it
   sbx="$("$CEL_ROOT/bin/cel" sandbox list | jq -r --arg a "$agent" '.[] | select(.owner == $a) | .id')"
-  assert_eq "$("$CEL_ROOT/bin/cel" sandbox status "$sbx" | jq -r '.image + " " + .provider_image')" "$d $d" || { _ps_down; return 1; }
+  assert_eq "$("$CEL_ROOT/bin/cel" sandbox status "$sbx" | jq -r '.life.image + " " + .provider_image')" "$d $d" || { _ps_down; return 1; }
   # once it is up: how long its launch took (the timing a real host's
   # launch from an image gives the same line)
   out="$(_ps_tick 2>&1)" || { echo "$out"; _ps_down; return 1; }

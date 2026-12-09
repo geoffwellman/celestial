@@ -449,7 +449,7 @@ test_sandbox_run_from_an_image_is_made_from_it_and_refused_once_its_provider_run
   out="$(_srun --sandbox-image "$a")" || { echo "$out"; _srun_down; return 1; }
   id="$("$CEL_ROOT/bin/cel" sandbox list | jq -r '.[0].id')"
   # its receipt names the image it was made from, and its provider says it runs it
-  assert_eq "$("$CEL_ROOT/bin/cel" sandbox status "$id" | jq -r '.image + " " + .provider_image')" "$a $a" || { _srun_down; return 1; }
+  assert_eq "$("$CEL_ROOT/bin/cel" sandbox status "$id" | jq -r '.life.image + " " + .provider_image')" "$a $a" || { _srun_down; return 1; }
   rec="$CEL_REX_STATE/widget-orch.json"
   jq -e --arg a "$a" '.relaunch | index("--sandbox-image") as $i | $i != null and .[$i + 1] == $a' "$rec" >/dev/null \
     || { echo "the relaunch line lost the image"; jq .relaunch "$rec"; _srun_down; return 1; }
