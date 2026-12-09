@@ -125,7 +125,7 @@ command in a child.
   reader as one JSON line - counts, never a message; and `cel inbox open
   --fp <key>` lists the ids of every open item carrying a condition key, so
   the sender of a condition can take every copy of it down (`--from` and
-  `--for` narrow it; ids, never a message, so any agent may ask).
+  `--for` narrow it; ids, never a message; an agent may ask only about what the steward raised, `--from steward`, or what it raised itself).
 
 - **`cel inbox watch … --parent N` is one process** with no children. It
   sleeps on inotify for the mailbox and on a pidfd for its parent, so it
