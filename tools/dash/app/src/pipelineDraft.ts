@@ -187,14 +187,48 @@ function stepAt(doc: Document, i: number) {
 }
 const pairOf = (m: YAMLMap<Node, Node>, key: string) => m.items.find((p) => isScalar(p.key) && p.key.value === key) as Pair<Node, Node> | undefined
 
-// A sequence item out, with the blank lines that part it from the next.
+// A block sequence item's dash: the last `-` opening a line before its
+// content, past any anchor, tag or comment between them.
+function dashAt(t: string, it: Node) {
+  const before = t.slice(0, range(it)[0])
+  const m = [...before.matchAll(/^[ \t]*-(?=[ \t\r\n])/gm)].pop()
+  return m ? m.index + m[0].length - 1 : range(it)[0]
+}
+
+// Where an item starts: its dash line, or the comment lines right above it
+// (as deep as the dash, with no blank line between), which are the item's.
+function itemStart(t: string, it: Node) {
+  const dash = dashAt(t, it)
+  const col = column(t, dash)
+  let start = lineStart(t, dash)
+  while (start > 0) {
+    const above = lineStart(t, start - 1)
+    const line = t.slice(above, start)
+    if (!/^\s*#/.test(line) || line.length - line.trimStart().length < col) break
+    start = above
+  }
+  return start
+}
+
+// "- " up to the item's content column, as the items are written.
+const dashText = (t: string, it: Node) => {
+  const dash = dashAt(t, it)
+  return `${" ".repeat(column(t, dash))}-${" ".repeat(Math.max(1, column(t, range(it)[0]) - column(t, dash) - 1))}`
+}
+
+// A sequence item out: its leading comments, its lines, and the blank lines
+// after it; the next item keeps its own comments.
 function dropItem(t: string, seq: YAMLSeq<Node>, k: number): Span {
   const items = seq.items
   const it = items[k]
   const ind = column(t, range(it)[0])
-  if (k + 1 < items.length) return { from: lineStart(t, range(it)[0]), to: lineStart(t, range(items[k + 1])[0]), text: "" }
-  if (k > 0) return { from: afterContent(t, items[k - 1], ind), to: afterContent(t, it, ind), text: "" }
-  return { from: lineStart(t, range(it)[0]), to: afterContent(t, it, ind), text: "" }
+  if (k + 1 < items.length) {
+    let to = afterContent(t, it, ind)
+    while (to < itemStart(t, items[k + 1]) && !t.slice(to, lineEnd(t, to)).trim()) to = lineEnd(t, to)
+    return { from: itemStart(t, it), to, text: "" }
+  }
+  if (k > 0) return { from: Math.min(afterContent(t, items[k - 1], ind), itemStart(t, it)), to: afterContent(t, it, ind), text: "" }
+  return { from: itemStart(t, it), to: afterContent(t, it, ind), text: "" }
 }
 
 // A key's line (and what hangs under it) out of a block mapping.
@@ -214,16 +248,18 @@ function setKey(t: string, m: YAMLMap<Node, Node>, key: string, value: string | 
     return { from: range(m)[0], to: range(m)[1], text: flowText(js, padded(t, m)) }
   }
   if (value === null) return p ? dropPair(t, p) : { from: 0, to: 0, text: "" }
-  if (p?.value && isScalar(p.value)) return { from: range(p.value)[0], to: range(p.value)[1], text: scalar(value) }
+  if (isScalar(p?.value) && p.value.value !== null) return { from: range(p.value)[0], to: range(p.value)[1], text: scalar(value) }
   if (p) return { ...dropPair(t, p), text: `${" ".repeat(column(t, range(p.key as Node)[0]))}${key}: ${scalar(value)}\n` }
   const col = column(t, range(m)[0])
   const at = afterContent(t, m, col)
   return { from: at, to: at, text: atEnd(t, at, `${" ".repeat(col)}${key}: ${scalar(value)}\n`) }
 }
 
+// Every edit writes its lines with the draft's own line end.
 function edit(draft: string, f: (doc: Document, t: string) => Span): string {
   const s = f(parseDocument(draft), draft)
-  return draft.slice(0, s.from) + s.text + draft.slice(s.to)
+  const text = draft.includes("\r\n") ? s.text.replace(/\r?\n/g, "\r\n") : s.text
+  return draft.slice(0, s.from) + text + draft.slice(s.to)
 }
 
 export interface Rule {
@@ -266,7 +302,7 @@ export function addRule(draft: string, step: number, r: Rule) {
     if (isSeq(next) && next.items.length && !next.flow) {
       const last = next.items[next.items.length - 1] as Node
       const col = column(t, range(last)[0])
-      const dash = t.slice(lineStart(t, range(last)[0]), range(last)[0])
+      const dash = dashText(t, last)
       const body = isMap(last) && !last.flow ? stringify(ruleJs(r), { lineWidth: 0 }).trimEnd().replace(/\n/g, `\n${" ".repeat(col)}`) : flowText(ruleJs(r), padded(t, last))
       const at = afterContent(t, last, col)
       return { from: at, to: at, text: atEnd(t, at, `${dash}${body}\n`) }
@@ -314,11 +350,11 @@ export function addStep(draft: string, at: number, s: NewStep) {
     }
     const first = items[0] as Node
     const col = column(t, range(first)[0])
-    const dash = t.slice(lineStart(t, range(first)[0]), range(first)[0])
+    const dash = dashText(t, first)
     const block = `${dash}${stringify(js, { lineWidth: 0 }).trimEnd().replace(/\n/g, `\n${" ".repeat(col)}`)}\n`
-    const spaced = items.length > 1 && t.slice(afterContent(t, first, col), lineStart(t, range(items[1] as Node)[0])).includes("\n")
+    const spaced = items.length > 1 && t.slice(afterContent(t, first, col), itemStart(t, items[1] as Node)).includes("\n")
     if (at < items.length) {
-      const before = lineStart(t, range(items[at] as Node)[0])
+      const before = itemStart(t, items[at] as Node)
       return { from: before, to: before, text: block + (spaced ? "\n" : "") }
     }
     const end = afterContent(t, items[items.length - 1] as Node, col)

@@ -3,6 +3,7 @@ import userEvent from "@testing-library/user-event"
 import { createAgent } from "@ui-sdk/react/agent"
 import { beforeEach, expect, test, vi } from "vitest"
 import { App } from "../App"
+import { addRule, addStep, draw, removeStep, setRule, setUnmatched } from "../pipelineDraft"
 import type { Checked, PipelineFile, PipelinesFeed } from "../pipelines"
 import { EXAMPLE_TEXT, PIPELINE_TEXT, checked, examplePipeline, home, pipeline, pipelineFile, pipelinesFeed } from "./fixture"
 
@@ -515,4 +516,40 @@ test("an agent finds every canvas control by name, opens a rule and edits it, re
   result = await agent.act({ steps: [{ ref: "Save", action: "press" }] })
   expect(result.ok).toBe(false)
   expect(saves()).toEqual([])
+})
+
+// THE CANVAS'S EDITS AT THE EDGES OF YAML: each gives a draft that reads, and
+// takes or keeps exactly the lines it should
+test("a key written with no value gets one: unmatched and a rule's limit become key: value", () => {
+  const draft = "steps:\n  - id: a\n    kind: script\n    unmatched:\n    run: x\n    next:\n      - if: ok=1\n        to: done\n        limit:\n"
+  expect(setUnmatched(draft, 0, "ask")).toBe(draft.replace("    unmatched:\n", "    unmatched: ask\n"))
+  expect(setRule(draft, 0, 0, { if: "ok=1", limit: 2 })).toBe(draft.replace("        limit:\n", "        limit: 2\n"))
+})
+
+test("an anchored or tagged step goes whole, its dash line too", () => {
+  const draft = "steps:\n  - id: a\n    kind: agent\n    lifespan: one-time\n  - &bb\n    id: b\n    kind: agent\n    lifespan: one-time\n  - !!map\n    id: c\n    kind: agent\n    lifespan: one-time\n"
+  expect(removeStep(draft, draw(draft, null), 1).draft).toBe("steps:\n  - id: a\n    kind: agent\n    lifespan: one-time\n  - !!map\n    id: c\n    kind: agent\n    lifespan: one-time\n")
+  expect(removeStep(draft, draw(draft, null), 2).draft).toBe("steps:\n  - id: a\n    kind: agent\n    lifespan: one-time\n  - &bb\n    id: b\n    kind: agent\n    lifespan: one-time\n")
+})
+
+test("a comment right above a step is that step's: it goes with it, and the next step keeps its own", () => {
+  const draft = "steps:\n  # first\n  - id: a\n    kind: agent\n    lifespan: one-time\n\n  # second\n  - id: b\n    kind: agent\n    lifespan: one-time\n"
+  expect(removeStep(draft, draw(draft, null), 0).draft).toBe("steps:\n  # second\n  - id: b\n    kind: agent\n    lifespan: one-time\n")
+  expect(removeStep(draft, draw(draft, null), 1).draft).toBe("steps:\n  # first\n  - id: a\n    kind: agent\n    lifespan: one-time\n")
+  expect(addStep(draft, 1, { id: "n", kind: "agent", run: "" })).toBe(
+    "steps:\n  # first\n  - id: a\n    kind: agent\n    lifespan: one-time\n\n  - id: n\n    kind: agent\n    lifespan: one-time\n\n  # second\n  - id: b\n    kind: agent\n    lifespan: one-time\n",
+  )
+})
+
+test("a draft with CRLF line ends keeps them in every line an edit writes", () => {
+  const draft = "steps:\r\n  - id: a\r\n    kind: agent\r\n    lifespan: one-time\r\n"
+  const lf = (t: string) => t.replace(/\r\n/g, "\n")
+  for (const t of [
+    addStep(draft, 1, { id: "b", kind: "script", run: "make" }),
+    addRule(draft, 0, { if: "ok=1", to: "done", limit: 3 }),
+    setUnmatched(draft, 0, "ask"),
+  ]) {
+    expect(t.split("\n").slice(0, -1).every((l) => l.endsWith("\r")), JSON.stringify(t)).toBe(true)
+    expect(lf(t)).not.toBe(lf(draft))
+  }
 })
