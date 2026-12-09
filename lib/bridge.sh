@@ -58,7 +58,7 @@ cel_bridge_in() { # <dir> <fn> [args...]
 # The directories `"$dir"/<pattern>` names, one per line, in the shell's glob
 # order - sorted by the locale's collation, as `for d in "$dir"/*/*` gives
 # them - for a job whose bash walked a glob. `compgen -G` is no substitute:
-# bash 5.2 leaves its matches in the directory's own order.
+# bash 5.3 sorts its matches, but CI's bash 5.2 gave them in listing order.
 cel_bridge_dirs() { # <dir> <pattern, no spaces>
   local _b_d
   # shellcheck disable=SC2086 # the pattern is globbed, as the job's was
