@@ -429,7 +429,9 @@ test_steward_retries_a_refused_restart_of_an_asked_agent_without_asking_again() 
   assert_eq "$(_mail alpha '.to == "alpha-orch" and (.message | contains("write a handoff to"))')" 1 || { echo "$out"; sp_teardown; return 1; }
   assert_eq "$(_mail alpha '.to == "root" and (.message | contains("It has been asked, once"))')" 1 || { echo "$out"; sp_teardown; return 1; }
   assert_contains "$out" "alpha-orch is at 5.5G of memory (limit 2.5G) - its restart waits until it is idle: it is working; it was asked to hand off and stop" || { echo "$out"; sp_teardown; return 1; }
-  # idle again: restarted in its saved session, the window not holding it back
+  # idle again, its refused attempt 16 minutes ago: restarted in its saved
+  # session, the window not holding it back
+  _mr_tried alpha-orch 960
   _mr_set alpha-orch '.agent_status = "idle"'
   rm -f "$SP_FX/restart.out"
   out="$(_mr 2>&1)"
@@ -438,7 +440,42 @@ test_steward_retries_a_refused_restart_of_an_asked_agent_without_asking_again() 
   assert_eq "$(grep -c '^mem-ceiling-alpha-orch resumed ' "$CEL_STEWARD_STATE")" 1 || { sp_teardown; return 1; }
   # what root heard of the refusal: that it is tried again, not held for the window
   assert_contains "$(jq -rs '.[] | select(.fp == "mem-restart-alpha-orch") | .message' "$CEL_INBOX_DIR/alpha.jsonl")" \
-    "It was not stopped and still runs. It was asked to stop for this restart, so the steward tries again the next time it finds it idle; by hand: cel agent start orchestrator --product alpha --workspace alpha --session-backend rex --restart" || { sp_teardown; return 1; }
+    "It was not stopped and still runs. It was asked to stop for this restart, so the steward tries again the next time it finds it idle, once 15 minutes have passed; by hand: cel agent start orchestrator --product alpha --workspace alpha --session-backend rex --restart" || { sp_teardown; return 1; }
+  sp_teardown
+}
+
+# A REFUSAL THAT PERSISTS IS NOT RETRIED EVERY TICK: after a refused restart
+# of an asked agent the next attempt waits until 15 minutes have passed since
+# it (recorded in its episode), however often the agent reads idle - no
+# attempt and no word to root in between, and no second ask.
+_mr_tried() { # <name> <seconds ago>: its last refused or failed restart
+  local f="$CEL_STEWARD_STATE"
+  awk -v k="mem-ceiling-$1" -v t="$(( $(date +%s) - $2 ))" '$1 == k && $2 == "asked" { $5 = t } { print }' "$f" > "$f.tmp" && mv "$f.tmp" "$f"
+}
+test_steward_waits_before_retrying_a_refused_restart_of_an_asked_agent() {
+  _mr_box || { sp_teardown; return 1; }
+  local out
+  _mr_agent alpha-orch 4971 5767168 solo working
+  printf 'mem-restart-alpha-orch %s\n' "$(( $(date +%s) - 3600 ))" > "$CEL_STEWARD_STATE"
+  _mr >/dev/null 2>&1
+  _mr_set alpha-orch '.agent_status = "idle"'
+  printf 'refused\tits receipt names no Rex terminal (pane_id), so it cannot be restarted in place\n' > "$SP_FX/restart.out"
+  out="$(_mr 2>&1)"
+  assert_eq "$(_restarts)" "alpha-orch" || { echo "$out"; sp_teardown; return 1; }
+  # idle 5 minutes later: no attempt, nothing more to root
+  _mr_tried alpha-orch 300
+  out="$(_mr 2>&1)"
+  assert_eq "$(_restarts)" "alpha-orch" || { echo "$out"; sp_teardown; return 1; }
+  assert_contains "$out" "alpha-orch is at 5.5G of memory (limit 2.5G) - its restart was refused or failed 300s ago, and is tried again once 900s have passed" || { echo "$out"; sp_teardown; return 1; }
+  assert_eq "$(_mail alpha '.to == "root" and .fp == "mem-restart-alpha-orch"')" 1 || { echo "$out"; sp_teardown; return 1; }
+  # 16 minutes later: tried again, and once it works the agent is resumed
+  _mr_tried alpha-orch 960
+  rm -f "$SP_FX/restart.out"
+  out="$(_mr 2>&1)"
+  assert_eq "$(_restarts)" "alpha-orch alpha-orch" || { echo "$out"; sp_teardown; return 1; }
+  assert_eq "$(grep -c '^mem-ceiling-alpha-orch resumed ' "$CEL_STEWARD_STATE")" 1 || { sp_teardown; return 1; }
+  # never a second ask
+  assert_eq "$(_mail alpha '.to == "alpha-orch" and (.message | contains("write a handoff to"))')" 1 || { echo "$out"; sp_teardown; return 1; }
   sp_teardown
 }
 

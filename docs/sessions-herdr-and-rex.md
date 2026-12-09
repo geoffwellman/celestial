@@ -430,8 +430,11 @@ is.
 
 An in-place restart that is refused (the agent was working again) or fails
 keeps the ask: root hears of the failure, and the steward tries the restart
-again the next time it finds the agent idle - it does not ask the agent
-again, nor tell root of the ceiling again. The ask is recorded before its
+again the next time it finds the agent idle, once 15 minutes have passed
+since that attempt - so a refusal that persists (such as a receipt that
+names no Rex terminal) is tried at most every 15 minutes, not on every
+steward tick. It does not ask the agent again, nor tell root of the ceiling
+again. The ask is recorded before its
 mail is sent, so a steward that dies between the two leaves the agent
 recorded as asked but unmailed; and root's mail is sent once, not retried if
 it cannot be queued.
