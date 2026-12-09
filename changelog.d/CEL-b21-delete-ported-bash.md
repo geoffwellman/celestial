@@ -1,0 +1,2 @@
+### Changed
+- The steward keeps no bash copy of a step it runs in Rust (b21). The old bash versions of the subscriptions, usage-pace, root-mail, AFK, dead-pane, update-check, box, samples, YAML warm-up and fleet-cache steps are gone; what the steward does is unchanged. Only the solo sweep, the team sweep and the duplicate-runtime check stay in bash (now in `lib/steward-legacy.sh`), beside the risk checkpoint's labels and the run engine.

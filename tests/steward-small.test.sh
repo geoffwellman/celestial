@@ -230,9 +230,14 @@ SH
   _m_same newer same behind level || { sp_teardown; return 1; }
   assert_contains "$(sp_got newer out)" "celestial v0.6.0 is out (installed v0.5.0)" || { sp_teardown; return 1; }
   assert_contains "$(sp_got newer state)" "0.6.0" || { sp_teardown; return 1; }
+  # the marker comes down once the box is current, on either channel
+  if grep -q '^== available$' <<<"$(sp_got same state)"; then echo "marker survived a current box"; sp_teardown; return 1; fi
+  if grep -q 'main+' <<<"$(sp_got level state)"; then echo "marker survived a box level with main"; sp_teardown; return 1; fi
   assert_contains "$(sp_got behind state)" "main+3 abc1234" || { sp_teardown; return 1; }
   assert_contains "$(sp_got behind state)" "fetch origin main" || { sp_teardown; return 1; }
   assert_contains "$(sp_got behind mail)" "3 new commits on celestial main since your build (abc1234)" || { sp_teardown; return 1; }
+  # said once per workspace, as a status line: nobody has to answer it
+  assert_eq "$(grep -F 'new commits on celestial main' <<<"$(sp_got behind mail)" | jq -r .kind | sort | uniq -c | tr -s ' ')" " 2 status" || { sp_teardown; return 1; }
   assert_contains "$(sp_got level out)" "celestial is level with main again" || { sp_teardown; return 1; }
   sp_teardown
 }
@@ -253,6 +258,7 @@ test_sample_rust_matches_the_bash() {
   _m_same ring empty_roster no_roster || { sp_teardown; return 1; }
   assert_eq "$(sp_got ring state | grep -c '"ts":"string"')" 3 || { sp_teardown; return 1; }
   assert_contains "$(sp_got ring state)" '"panes":[{"cwd":"/w","status":"idle"},{"cwd":"/x y","status":"working"},{"cwd":null,"status":null}]' || { sp_teardown; return 1; }
+  assert_contains "$(sp_got ring state)" '"load":"number","mem_pct":"number","swap_pct":"number"' || { sp_teardown; return 1; }
   sp_teardown
 }
 

@@ -1198,7 +1198,7 @@ export const createV2 = ({ cfg, run, cached, cache, CEL_ROOT, INBOX_DIR, REGISTR
   const isObj = (v) => !!v && typeof v === 'object' && !Array.isArray(v);
   const isStr = (v) => typeof v === 'string' && v !== '';
   const readTeamJson = (f) => JSON.parse(readFileSync(f, 'utf8'));
-  // the steward's rules (lib/steward.sh _steward_team_read), word for word
+  // the steward's rules (lib/steward-legacy.sh _steward_team_read), word for word
   const teamProblem = (t, feature, vs) => {
     if (!isObj(t)) return 'team.json is not an object';
     if (t.feature !== feature) return `team.json names feature ${JSON.stringify(t.feature ?? null)}, not its directory`;

@@ -233,21 +233,6 @@ test_v2_existing_state_still_answers() {
   _v2_down
 }
 
-test_steward_sample_appends_and_trims_the_ring() {
-  local t; t="$(mktemp -d)"
-  mkdir -p "$t/bin"
-  printf '#!/usr/bin/env bash\nprintf %s\n' "'{\"result\":{\"agents\":[{\"cwd\":\"/w/a\",\"agent_status\":\"working\"}]}}'" > "$t/bin/herdr"
-  chmod +x "$t/bin/herdr"
-  ( export CEL_SAMPLES_FILE="$t/s.jsonl" CEL_SAMPLES_KEEP=3 PATH="$t/bin:$PATH"
-    source "$CEL_ROOT/lib/steward.sh"
-    local agents; agents="$(herdr agent list)"
-    for _ in 1 2 3 4 5; do _steward_sample "$agents"; done )
-  assert_eq "$(wc -l < "$t/s.jsonl" | tr -d ' ')" "3"
-  assert_eq "$(tail -1 "$t/s.jsonl" | jq -r '.panes[0].status')" "working"
-  assert_eq "$(tail -1 "$t/s.jsonl" | jq '(.load|type) == "number" and (.mem_pct|type) == "number"')" "true"
-  rm -rf "$t"
-}
-
 # A target is a mailbox somebody reads - a main agent, a solo lane, a live
 # reviewer, or root - and a stuck fix's repo is one the workspace declares.
 # Anything else would mint a phantom mailbox.
