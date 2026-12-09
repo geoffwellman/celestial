@@ -37,7 +37,10 @@ pub fn open(ctx: &Ctx, args: &[String]) -> i32 {
     }
     // THE OPEN IDS OF ONE CONDITION are a sender's look at what it raised
     // (the steward taking its own items down): ids, never a message, and no
-    // cursor moves, so no agent is refused here; with no --for, any reader.
+    // cursor moves; with no --for, any reader. An agent may look only at
+    // what the steward raised or what it raised itself - `cel update`, run
+    // from an agent's shell, takes the steward's notices down this way - so
+    // it cannot probe others' open conditions by guessing their keys.
     if fp.is_some() || from.is_some() {
         let Some(fp) = fp else {
             return die("cel inbox open: --from goes with --fp (the open items of one condition)");
@@ -45,7 +48,13 @@ pub fn open(ctx: &Ctx, args: &[String]) -> i32 {
         if ranked || every || json {
             return die("cel inbox open --fp: the open ids of one condition in one workspace - not with --ranked, --all-workspaces or --json");
         }
-        return open_fp(ctx, &ctx.ws(ws), fp, from.unwrap_or(""), &who);
+        let from = from.unwrap_or("");
+        if let Some(own) = ctx.agent_mailbox() {
+            if from != "steward" && alias_norm(from) != own {
+                return die(&format!("cel inbox open --fp: an agent ({own}) looks only at the open items the steward raised (--from steward) or it raised itself (--from {own}), not at other senders' conditions"));
+            }
+        }
+        return open_fp(ctx, &ctx.ws(ws), fp, from, &who);
     }
     if who.is_empty() {
         who = ctx.me().to_string();
