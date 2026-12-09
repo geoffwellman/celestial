@@ -749,6 +749,37 @@ SH
   eval "$down"
 }
 
+# A WORKSPACE WITH A PIPELINE FILE BUT NO RUNS AND NO RECURRING JOBS - which
+# the steward now ticks, as it has a .cel/pipelines folder - gets nothing from
+# a tick: it says nothing, asks no forge, starts nothing and writes nothing.
+test_pipeline_steps_a_tick_with_no_runs_and_no_recurring_jobs_does_nothing() {
+  rt_fixture_install || return 1
+  WS="$(mktemp -d)"
+  trap 'rm -rf "$WS"' EXIT
+  export CEL_INBOX_DIR="$WS/inbox"
+  mkdir -p "$CEL_INBOX_DIR" "$WS/.cel/pipelines" "$WS/bin" && : >"$CEL_INBOX_DIR/demo.jsonl"
+  printf 'name: demo\nrepos:\n  - name: widget\n' >"$WS/workspace.yaml"
+  printf '#!/usr/bin/env bash\nprintf "%%s\\n" "$*" >>"%s/gh.log"\nexit 9\n' "$WS" >"$WS/bin/gh" && chmod +x "$WS/bin/gh"
+  cat >"$WS/.cel/pipelines/widget.yaml" <<'YAML'
+pipeline: widget
+version: 1
+limits: { budget_usd: 5, active_time: 2h }
+steps:
+  - id: land
+    kind: script
+    run: 'true'
+YAML
+  local before out
+  before="$(cd "$WS" && find . | sort)"
+  out="$(cd "$WS" && CEL_FORGE_GH="$WS/bin/gh" "$CEL_ROOT/bin/cel" pipeline tick 2>&1)" || { echo "$out"; return 1; }
+  assert_eq "$out" "" || return 1
+  assert_eq "$(cd "$WS" && find . | sort)" "$before" || return 1
+  assert_eq "$(cat "$CEL_INBOX_DIR/demo.jsonl")" "" || return 1
+  out="$(cd "$WS" && "$CEL_ROOT/bin/cel" pipeline tick --json)" || { echo "$out"; return 1; }
+  assert_eq "$(jq -c '[.runs, .jobs]' <<<"$out")" '[[],[]]' || return 1
+  assert_eq "$(cd "$WS" && find . | sort)" "$before"
+}
+
 # A STEP THAT PASSES ITS TIMEOUT FAILS, the reason naming the step and the
 # timeout; its command is stopped; the run goes to the step's unmatched and
 # waits there on the usual one card.
