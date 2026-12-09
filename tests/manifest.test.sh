@@ -150,6 +150,24 @@ test_manifest_declares_an_update_command_for_every_agent() {
     [ -n "$(agent_update_get "$a" command)" ] || { echo "no update command for $a"; return 1; }
   done
 }
+# A pinned agent (`update.pinned`, the reason) is checked by cel update
+# against `version`, so the release its assets install must be that version:
+# OpenCode and agy are pinned on purpose, each with its reason.
+test_manifest_pinned_agents_give_a_reason_and_install_their_pin() {
+  CEL_MANIFEST="$CEL_ROOT/agents.yaml"
+  local a v url
+  for a in opencode agy; do
+    [ -n "$(agent_update_get "$a" pinned)" ] || { echo "$a is not pinned with a reason"; return 1; }
+  done
+  for a in $(agent_names); do
+    [ -n "$(agent_update_get "$a" pinned)" ] || continue
+    v="$(agent_get "$a" version)"
+    [ -n "$v" ] || { echo "$a is pinned but declares no version"; return 1; }
+    for url in $(_mq -r --arg a "$a" '.agents[$a].assets // {} | .[].url'); do
+      case "$url" in *[/v]"$v"[-/]*) ;; *) echo "$a pins $v but its asset is $url"; return 1 ;; esac
+    done
+  done
+}
 test_manifest_owned_children_are_exact_argv_pairs() {
   CEL_MANIFEST="$CEL_ROOT/agents.yaml"
   assert_eq "$(agent_owned_children claude)" "$(printf 'node\t/.hindsight/coding-agents/dist/mcp-server.js')"

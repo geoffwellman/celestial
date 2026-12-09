@@ -42,7 +42,11 @@ files is otherwise outside every guard.
 - **Setup and update.** `cel setup` installs every runtime (`--agents a,b`:
   only those). `cel update` updates what is installed with each updater above
   and never installs a missing optional runtime. Pins govern fresh installs;
-  see [Requirements](requirements.md#requirements).
+  see [Requirements](requirements.md#requirements). OpenCode and agy are
+  pinned on purpose (`update.pinned` in `agents.yaml` says why): `cel update`
+  reinstalls the pin and counts them current at it, fails one it leaves off
+  the pin, and names a newer published release under Pinned exceptions -
+  never as a failure.
 - **agy's hooks.** Every agy launch merges one `celestial` entry into
   `~/.gemini/config/hooks.json` (guard, session, inbox), keeping the entries
   already there; if it cannot, nothing is launched.
@@ -161,11 +165,14 @@ the rest of the guard, not a wall:
 ## OpenCode: the scoped gateway launch
 
 OpenCode is pinned to the verified **2.2.5 CLI release** (`agents.yaml`), not
-the legacy npm package or GitHub's stale latest-release pointer. `cel setup`
+the legacy npm package or GitHub's stale latest-release pointer:
+`tools/opencode/launch.mjs` refuses a server of any other version. `cel setup`
 and `cel update` install the digest-checked official asset next to the
 existing executable (fresh installs use `~/.local/bin`); they never restart an
-agent or change accounts. OpenCode runs only as a product agent (solo or
-lane), on a `via: gateway` profile.
+agent or change accounts. A newer OpenCode release is named by `cel update`
+under Pinned exceptions; moving to it means bumping the pin and its assets in
+`agents.yaml`. OpenCode runs only as a product agent (solo or lane), on a
+`via: gateway` profile.
 
 The gateway path starts with a prepared per-agent native-v2 configuration:
 `ompgw-codex/gpt-6.1-sol`, medium effort, evidenced 500K context/128K output

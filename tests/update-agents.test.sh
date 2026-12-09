@@ -142,6 +142,78 @@ test_update_reports_an_agent_still_behind_the_latest_as_a_blocker() {
   _uag_cleanup
 }
 
+# gamma declared as opencode and agy are: its updater reinstalls the release
+# agents.yaml pins (`version`), and `update.pinned` says why it is pinned.
+_uag_pin_gamma() { # <pin> <updater command>
+  yq -y -i --arg v "$1" --arg c "$2" \
+    '.agents.gamma.version = $v | .agents.gamma.update.command = $c | .agents.gamma.update.pinned = "the launcher is verified on this release only"' \
+    "$CEL_MANIFEST"
+}
+
+# A PIN IS CURRENT AT ITS PIN. A pinned agent is checked against its pin, not
+# the newest upstream release: a newer release is one line under Pinned
+# exceptions (published, pinned on purpose, where the pin is set), never a
+# failure - in the update and in --check --agents alike.
+test_update_keeps_a_pinned_agent_at_its_pin_and_names_a_newer_release_once() {
+  _uag_fixture
+  _uag_pin_gamma 1.0.0 'gamma install 1.0.0'
+  local out rc=0
+  out="$(cmd_update 2>&1)" || rc=$?
+  assert_eq "$rc" 0 || { echo "$out"; _uag_cleanup; return 1; }
+  grep -q '^gamma install 1.0.0$' "$LOG" || { echo "the pinned updater did not run"; _uag_cleanup; return 1; }
+  assert_contains "$out" "gamma 1.0.0 (pin 1.0.0: current)" || { echo "$out"; _uag_cleanup; return 1; }
+  assert_eq "$(printf '%s\n' "$out" | grep -c 'gamma.*1\.1\.0')" 1 || { echo "$out"; _uag_cleanup; return 1; }
+  assert_contains "$out" "gamma pinned at 1.0.0 on purpose (the launcher is verified on this release only); 1.1.0 is published" \
+    || { echo "$out"; _uag_cleanup; return 1; }
+  assert_contains "$out" "agents.gamma.version" || { echo "$out"; _uag_cleanup; return 1; }
+  case "$out" in *"NOT current"* | *"incomplete"* | *"did not update"*)
+    echo "a CLI at its pin was reported as a failure"; echo "$out"; _uag_cleanup; return 1 ;;
+  esac
+  rc=0; out="$(cmd_update --check --agents 2>&1)" || rc=$?
+  assert_eq "$rc" 0 || { echo "$out"; _uag_cleanup; return 1; }
+  assert_contains "$out" "gamma 1.0.0 (pin 1.0.0: current; 1.1.0 published)" || { echo "$out"; _uag_cleanup; return 1; }
+  _uag_cleanup
+}
+
+# A pinned agent its updater leaves BELOW the pin is still a failure, naming
+# it and the pin, and the pin is not reported as held.
+test_update_fails_a_pinned_agent_its_updater_leaves_below_the_pin() {
+  _uag_fixture
+  printf '1.3.0\n' >"$T/gamma.latest"
+  _uag_pin_gamma 1.2.0 true
+  local out rc=0
+  out="$(cmd_update 2>&1)" || rc=$?
+  [ "$rc" -ne 0 ] || { echo "a CLI below its pin exited 0"; echo "$out"; _uag_cleanup; return 1; }
+  assert_contains "$out" "gamma still 1.0.0 after its updater ran, below its pin 1.2.0" || { echo "$out"; _uag_cleanup; return 1; }
+  case "$out" in *"gamma pinned at"*) echo "a pin the CLI does not hold was reported"; echo "$out"; _uag_cleanup; return 1 ;; esac
+  _uag_cleanup
+}
+
+# WHEN ONLY A THIRD-PARTY CLI DID NOT UPDATE, the update ends with one plain
+# line naming it and the version it stayed on and saying Celestial itself
+# completed, and exits 2. A Celestial failure beside it is still exit 1 and
+# "update incomplete", and nothing then claims Celestial completed.
+test_update_names_only_the_cli_that_did_not_update_and_says_celestial_completed() {
+  _uag_fixture
+  : >"$T/gamma.stuck"
+  local out rc=0 line
+  out="$(cmd_update 2>&1)" || rc=$?
+  assert_eq "$rc" 2 || { echo "$out"; _uag_cleanup; return 1; }
+  assert_eq "$(printf '%s\n' "$out" | grep -c 'Celestial itself completed')" 1 || { echo "$out"; _uag_cleanup; return 1; }
+  line="$(printf '%s\n' "$out" | grep 'Celestial itself completed')"
+  assert_contains "$line" "gamma stayed on 1.0.0" || { echo "$out"; _uag_cleanup; return 1; }
+  case "$line" in *alpha* | *beta*) echo "named a CLI that did update: $line"; _uag_cleanup; return 1 ;; esac
+  case "$out" in *"update incomplete"*) echo "called a CLI-only miss a Celestial failure"; echo "$out"; _uag_cleanup; return 1 ;; esac
+  GW_REFRESH_RC=1
+  rc=0; out="$(cmd_update 2>&1)" || rc=$?
+  unset GW_REFRESH_RC
+  assert_eq "$rc" 1 || { echo "$out"; _uag_cleanup; return 1; }
+  assert_contains "$out" "update incomplete" || { echo "$out"; _uag_cleanup; return 1; }
+  assert_contains "$out" "gamma stayed on 1.0.0" || { echo "$out"; _uag_cleanup; return 1; }
+  case "$out" in *"Celestial itself completed"*) echo "claimed Celestial completed when it did not"; echo "$out"; _uag_cleanup; return 1 ;; esac
+  _uag_cleanup
+}
+
 # A pin is reported by name, not silently treated as current.
 test_update_reports_a_held_agent_and_does_not_run_its_updater() {
   _uag_fixture

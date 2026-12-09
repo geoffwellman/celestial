@@ -59,8 +59,19 @@ guard hook and its matcher - are settings, not agents: every `cel update`
 sets them, `--skip-agents` or not, and restarts nothing. An agent named in the box
 config's `update.hold` (or `CEL_UPDATE_HOLD`) is reported and left alone, an
 updater that "succeeds" while still behind counts as a failure, and the old
-version is recorded for `--rollback`. `--check --agents` compares installed
-agents with their latest releases. `--restart-orchestrators` restarts the
+version is recorded for `--rollback`. An agent `agents.yaml` pins on purpose
+(`update.pinned`, with the reason) is behind only when it is off its pin: a
+newer published release is one line under Pinned exceptions, never a
+failure. `--check --agents` compares installed agents with their latest
+releases, and pinned ones with their pins.
+
+`cel update` exits 0 when everything completed and 1 when part of Celestial's
+own update did not. When Celestial itself completed and only third-party
+CLIs (the coding agents above) did not update, its last line names each with
+the version it stayed on and says Celestial completed, and it exits 2. Every
+non-zero exit means "not done": rerun `cel update` once the cause is fixed.
+
+`--restart-orchestrators` restarts the
 idle orchestrators still on an older launch line, resumed. The steward checks
 once a day and tells you when a release (or new main commits) is waiting; it
 never updates Celestial itself.

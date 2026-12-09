@@ -75,6 +75,12 @@
 #                                  as a blocker instead of "current"
 #                        rollback  optional: reinstall $CEL_OLD_VERSION; an
 #                                  agent without one is named, never guessed
+#                        pinned    optional: why this agent stays at
+#                                  `version` on purpose (its `command`
+#                                  reinstalls that release). It is then current
+#                                  at its pin, failing only off it; a newer
+#                                  `latest` is one line under Pinned
+#                                  exceptions, never a failure
 #                      `update.hold` in the box config pins an agent by name.
 #   version_cmd        optional: prints the installed version (default
 #                      `<bin> --version`)
@@ -310,6 +316,7 @@ agents:
     update:
       command: 'source "$CEL_ROOT/lib/install.sh"; existing="$(type -P opencode || true)"; destination="$HOME/.local/bin"; [ -z "$existing" ] || destination="${existing%/*}"; install_pinned_binary agents opencode opencode "$destination"'
       latest: "curl -fsSL -m 20 'https://api.github.com/repos/anomalyco/opencode/releases?per_page=100' | jq -er '[.[] | select(.draft == false and .prerelease == false) | select(any(.assets[]?; .name == \"opencode-linux-x64-baseline.tar.gz\")) | .tag_name | capture(\"^v?(?<major>[0-9]+)\\\\.(?<minor>[0-9]+)\\\\.(?<patch>[0-9]+)$\") | [.major,.minor,.patch] | map(tonumber) | select(.[0] >= 2)] | sort | last | select(. != null) | map(tostring) | join(\".\")'"
+      pinned: "tools/opencode/launch.mjs refuses a server of any other version, and the plugin and native config are verified on this one"
     version: 2.2.5
     install: 'existing="$(type -P opencode || true)"; destination="$HOME/.local/bin"; [ -z "$existing" ] || destination="${existing%/*}"; install_pinned_binary agents opencode opencode "$destination"'
     # Baseline x64 runs without AVX2. Digests are from the release assets API.
@@ -345,6 +352,7 @@ agents:
     update:
       command: 'source "$CEL_ROOT/lib/install.sh"; existing="$(type -P agy || true)"; destination="$HOME/.local/bin"; [ -z "$existing" ] || destination="${existing%/*}"; install_pinned_binary agents agy agy "$destination"'
       latest: "curl -fsSL -m 20 https://antigravity-cli-auto-updater-974169037036.us-central1.run.app/manifests/linux_amd64.json | jq -er .version"
+      pinned: "the guard hook (tools/hooks/agy-guard.sh) and the agent files lib/agy.sh writes read this release's tool names and payloads"
     version: 1.5.14
     install: 'existing="$(type -P agy || true)"; destination="$HOME/.local/bin"; [ -z "$existing" ] || destination="${existing%/*}"; install_pinned_binary agents agy agy "$destination"'
     # The artifacts install.sh fetches (never run here): its manifest
