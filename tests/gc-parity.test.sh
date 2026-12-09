@@ -369,8 +369,12 @@ _gpp_fixture() {
   export GPP_NOW="$EPOCHSECONDS"
   export CEL_GC_NOW="$GPP_NOW"
   jq -n --arg k "w5:p3@$h" --argjson t "$((GPP_NOW - 7200))" '{($k): $t}' > "$fx/state/cel/gc-reviewer-stop.json"
+  # A PR closed long ago is 700 days and half a day before now: the bash and
+  # Rust passes read the clock seconds apart, and "Nd ago" must be the same
+  # number for both - a fixed date flipped a day between them at midnight UTC.
   export GPP_FX="$fx" GPP_HEAD="$h" GPP_RV="$rv" GPP_WT="$wt" GPP_PIDS="$T/pids" GPP_SINK="$T/sink" \
-    GPP_RECENT="$(date -u -d "@$((GPP_NOW - 3600))" +%FT%TZ)"
+    GPP_RECENT="$(date -u -d "@$((GPP_NOW - 3600))" +%FT%TZ)" \
+    GPP_OLD="$(date -u -d "@$((GPP_NOW - 700 * 86400 - 43200))" +%FT%TZ)"
   cat > "$T/bin/herdr" <<'SH'
 #!/usr/bin/env bash
 case "$1 $2" in
@@ -412,9 +416,9 @@ _pr() { # <repo> <n> -> the PR node, or fail
   local s c=null
   [ "$1" = widget ] || return 1
   case "$2" in
-    71|75|76|77|78|81|85) s=MERGED c='"2025-01-01T00:00:00Z"';;
+    71|75|76|77|78|81|85) s=MERGED c="\"$GPP_OLD\"";;
     73) s=MERGED c="\"$GPP_RECENT\"";;
-    82) s=CLOSED c='"2025-01-01T00:00:00Z"';;
+    82) s=CLOSED c="\"$GPP_OLD\"";;
     83|84|86) s=OPEN;;
     *) return 1;;
   esac
