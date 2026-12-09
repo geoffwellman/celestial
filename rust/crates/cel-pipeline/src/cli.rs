@@ -855,7 +855,9 @@ fn verdict_args<'a>(verb: &str, args: &'a [String]) -> Result<VerdictArgs<'a>, i
         return usage("--head <sha> is required: a verdict is at the head it was given at");
     };
     if !(7..=64).contains(&h.len()) || !h.bytes().all(|c| c.is_ascii_hexdigit()) {
-        return usage(&format!("--head is a commit id, 7 to 64 hex digits, not '{h}'"));
+        return usage(&format!(
+            "--head is a commit id, 7 to 64 hex digits, not '{h}'"
+        ));
     }
     if let Some(pr) = a.words.get(1) {
         let n = pr.rsplit_once('#').and_then(|(r, n)| {
@@ -908,7 +910,9 @@ fn verdict(args: &[String]) -> i32 {
     }
     let cwd = std::env::current_dir().unwrap_or_else(|_| PathBuf::from("."));
     let Some(ws) = load::ws_current(&cwd) else {
-        eprintln!("cel pipeline verdict: not in a workspace - runs are kept in a workspace's .cel/runs/");
+        eprintln!(
+            "cel pipeline verdict: not in a workspace - runs are kept in a workspace's .cel/runs/"
+        );
         return 2;
     };
     let v = crate::run::Verdict {
@@ -928,7 +932,11 @@ fn verdict(args: &[String]) -> i32 {
             } else {
                 println!(
                     "{pr}: {word} at {}, in the record of run {} at its review step",
-                    a.head.unwrap_or_default().chars().take(12).collect::<String>(),
+                    a.head
+                        .unwrap_or_default()
+                        .chars()
+                        .take(12)
+                        .collect::<String>(),
                     runs.join(", ")
                 );
             }
@@ -954,7 +962,9 @@ fn verdicts(args: &[String]) -> i32 {
     };
     let cwd = std::env::current_dir().unwrap_or_else(|_| PathBuf::from("."));
     let Some(ws) = load::ws_current(&cwd) else {
-        eprintln!("cel pipeline verdicts: not in a workspace - runs are kept in a workspace's .cel/runs/");
+        eprintln!(
+            "cel pipeline verdicts: not in a workspace - runs are kept in a workspace's .cel/runs/"
+        );
         return 2;
     };
     let head = a.head.unwrap_or_default();

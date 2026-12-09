@@ -47,7 +47,9 @@ fn pipeline() -> Value {
 
 /// A run of `pr`, at review (implement handed over `pr` at `head`).
 fn at_review(ws: &Path, pr: &str, head: &str) -> Run {
-    let input: Map<String, Value> = [("request".to_string(), Value::from("x"))].into_iter().collect();
+    let input: Map<String, Value> = [("request".to_string(), Value::from("x"))]
+        .into_iter()
+        .collect();
     let run = Run::create(ws, &pipeline(), "owner", input, "owner").unwrap();
     let handover = match json!({"pr": pr, "head": head}) {
         Value::Object(o) => o,
@@ -96,12 +98,24 @@ fn the_plain_reviewers_verdict_reaches_the_prs_run_at_review_only_at_its_head() 
 
     // at the run's current head: written on its review step, scope drift
     // and all; another PR's run is untouched
-    let ran = record(&ws.0, "widget", "widget#7", &reviewer("approved", H1, Some("size")), now).unwrap();
+    let ran = record(
+        &ws.0,
+        "widget",
+        "widget#7",
+        &reviewer("approved", H1, Some("size")),
+        now,
+    )
+    .unwrap();
     assert_eq!(ran, [seven.id().to_string()]);
     let st = seven.state().unwrap();
     let v = &st.steps[1].verdicts[0];
     assert_eq!(
-        (v.verdict.as_str(), v.head.as_deref(), v.scope_drift.as_deref(), v.by.as_str()),
+        (
+            v.verdict.as_str(),
+            v.head.as_deref(),
+            v.scope_drift.as_deref(),
+            v.by.as_str()
+        ),
         ("approved", Some(H1), Some("size"), "widget-pr-7-review")
     );
     assert_eq!(std::fs::read(eight.events_path()).unwrap(), eight_before);
@@ -110,7 +124,14 @@ fn the_plain_reviewers_verdict_reaches_the_prs_run_at_review_only_at_its_head() 
 
     // at another head: refused, and nothing written
     let before = std::fs::read(seven.events_path()).unwrap();
-    let why = record(&ws.0, "widget", "widget#7", &reviewer("changes", H2, None), now).unwrap_err();
+    let why = record(
+        &ws.0,
+        "widget",
+        "widget#7",
+        &reviewer("changes", H2, None),
+        now,
+    )
+    .unwrap_err();
     assert!(
         why.contains(&format!("run {} of widget#7 refuses it: a verdict on review is at the run's current head, 4f2a9c1e0b7d", seven.id())),
         "{why}"
@@ -118,11 +139,31 @@ fn the_plain_reviewers_verdict_reaches_the_prs_run_at_review_only_at_its_head() 
     assert_eq!(std::fs::read(seven.events_path()).unwrap(), before);
 
     // a scope drift the step has no word for: refused too
-    let why = record(&ws.0, "widget", "widget#7", &reviewer("approved", H1, Some("huge")), now).unwrap_err();
-    assert!(why.contains("review's scope_drift is one of none|scope|size|non_convergence, not \"huge\""), "{why}");
+    let why = record(
+        &ws.0,
+        "widget",
+        "widget#7",
+        &reviewer("approved", H1, Some("huge")),
+        now,
+    )
+    .unwrap_err();
+    assert!(
+        why.contains(
+            "review's scope_drift is one of none|scope|size|non_convergence, not \"huge\""
+        ),
+        "{why}"
+    );
 
     // a PR with no run, or whose run is not at a review step: nothing to write
-    assert!(record(&ws.0, "widget", "widget#9", &reviewer("approved", H1, None), now).unwrap().is_empty());
+    assert!(record(
+        &ws.0,
+        "widget",
+        "widget#9",
+        &reviewer("approved", H1, None),
+        now
+    )
+    .unwrap()
+    .is_empty());
     seven
         .append(
             "steward",
@@ -157,6 +198,14 @@ fn the_plain_reviewers_verdict_reaches_the_prs_run_at_review_only_at_its_head() 
         )
         .unwrap();
     let before = std::fs::read(seven.events_path()).unwrap();
-    assert!(record(&ws.0, "widget", "widget#7", &reviewer("changes", H1, None), now).unwrap().is_empty());
+    assert!(record(
+        &ws.0,
+        "widget",
+        "widget#7",
+        &reviewer("changes", H1, None),
+        now
+    )
+    .unwrap()
+    .is_empty());
     assert_eq!(std::fs::read(seven.events_path()).unwrap(), before);
 }

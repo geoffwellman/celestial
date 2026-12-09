@@ -980,7 +980,11 @@ impl RunState {
             let Some(h) = &self.steps[j].handover else {
                 continue;
             };
-            for f in self.pipeline.steps[j].returns.iter().filter(|f| named(&f.ty)) {
+            for f in self.pipeline.steps[j]
+                .returns
+                .iter()
+                .filter(|f| named(&f.ty))
+            {
                 if let Some(v) = h.get(&f.name).and_then(Value::as_str) {
                     return Some(v.to_string());
                 }
@@ -1089,9 +1093,8 @@ impl RunState {
                     "{id} returns no {SCOPE_DRIFT}, so a verdict on it says nothing of one (\"{d}\")"
                 ));
             };
-            fits(&f.ty, &Value::from(d)).map_err(|_| {
-                format!("{id}'s {SCOPE_DRIFT} is one of {}, not \"{d}\"", f.ty)
-            })?;
+            fits(&f.ty, &Value::from(d))
+                .map_err(|_| format!("{id}'s {SCOPE_DRIFT} is one of {}, not \"{d}\"", f.ty))?;
         }
         Ok(())
     }
@@ -2835,8 +2838,22 @@ fn logged(
     from: &str,
 ) -> Value {
     const SHORT: &[&str] = &[
-        "step", "to", "rule", "if", "reason", "limit", "then", "usd", "note", "verdict", "head",
-        "scope_drift", "card", "via", "start", "bytes",
+        "step",
+        "to",
+        "rule",
+        "if",
+        "reason",
+        "limit",
+        "then",
+        "usd",
+        "note",
+        "verdict",
+        "head",
+        "scope_drift",
+        "card",
+        "via",
+        "start",
+        "bytes",
     ];
     let mut o = Map::new();
     o.insert("seq".into(), seq.into());

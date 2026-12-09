@@ -522,8 +522,11 @@ fn a_verdict_is_taken_only_at_the_runs_current_head_and_in_its_steps_words() {
         verdict("approved", Some(HEAD2), Some("size")),
         "review returns no scope_drift",
     );
-    run.append("widget-pr-7-review", &verdict("approved", Some(&HEAD2[..12]), None))
-        .unwrap();
+    run.append(
+        "widget-pr-7-review",
+        &verdict("approved", Some(&HEAD2[..12]), None),
+    )
+    .unwrap();
     let st = run.state().unwrap();
     assert!(st.problems.is_empty(), "{:?}", st.problems);
     let v = st.steps[2].verdicts.last().unwrap();

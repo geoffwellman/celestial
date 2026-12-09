@@ -709,10 +709,7 @@ fn a_run_a_rule_sends_to_ask_gets_the_steps_card() {
     );
     cards.log = Some(run.events_path());
     let did = pass(&ws.0, &mut cards, &mut hands, now);
-    assert_eq!(
-        did[1],
-        "review's verdict, approved, is in the run's record"
-    );
+    assert_eq!(did[1], "review's verdict, approved, is in the run's record");
     assert_eq!(did[2], "moved review > ask by next[0] (scope_drift!=none)");
     assert_eq!(did[3], "filed card card-1 for its wait at ask");
     let c = &cards.asked[0].1;
@@ -776,12 +773,20 @@ fn a_review_and_a_qa_step_record_their_verdict_at_the_head_they_judged() {
     let (mut cards, mut hands, now) = (Decide::default(), Fake::default(), t0());
     let run = new_run(
         &ws.0,
-        &judged(json!({"verdict": "approved|changes", "findings": "finding[]",
-                       "scope_drift": "none|scope|size|non_convergence"})),
+        &judged(
+            json!({"verdict": "approved|changes", "findings": "finding[]",
+                       "scope_drift": "none|scope|size|non_convergence"}),
+        ),
         "Add a widget",
     );
     pass(&ws.0, &mut cards, &mut hands, now);
-    hands.hand_over(&run, "implement", 1, "widget-orch", &json!({"pr": "widget#7", "head": H1}).to_string());
+    hands.hand_over(
+        &run,
+        "implement",
+        1,
+        "widget-orch",
+        &json!({"pr": "widget#7", "head": H1}).to_string(),
+    );
     pass(&ws.0, &mut cards, &mut hands, now);
     hands.hand_over(
         &run,
@@ -792,7 +797,8 @@ fn a_review_and_a_qa_step_record_their_verdict_at_the_head_they_judged() {
     );
     let did = pass(&ws.0, &mut cards, &mut hands, now);
     assert!(
-        did.iter().any(|d| d == "review's verdict, approved at 4f2a9c1e0b7d, is in the run's record"),
+        did.iter()
+            .any(|d| d == "review's verdict, approved at 4f2a9c1e0b7d, is in the run's record"),
         "{did:?}"
     );
     hands.hand_over(&run, "qa", 1, "widget-orch", r#"{"outcome": "fail"}"#);
@@ -808,12 +814,29 @@ fn a_review_and_a_qa_step_record_their_verdict_at_the_head_they_judged() {
     };
     let rv = after("review");
     assert_eq!(
-        (&rv["event"], &rv["by"], &rv["verdict"], &rv["head"], &rv["scope_drift"]),
-        (&json!("verdict"), &json!("widget-orch"), &json!("approved"), &json!(H1), &json!("size"))
+        (
+            &rv["event"],
+            &rv["by"],
+            &rv["verdict"],
+            &rv["head"],
+            &rv["scope_drift"]
+        ),
+        (
+            &json!("verdict"),
+            &json!("widget-orch"),
+            &json!("approved"),
+            &json!(H1),
+            &json!("size")
+        )
     );
     let qa = after("qa");
     assert_eq!(
-        (&qa["event"], &qa["verdict"], &qa["head"], qa.get("scope_drift")),
+        (
+            &qa["event"],
+            &qa["verdict"],
+            &qa["head"],
+            qa.get("scope_drift")
+        ),
         (&json!("verdict"), &json!("fail"), &json!(H1), None)
     );
     let st = run.state().unwrap();
@@ -822,12 +845,19 @@ fn a_review_and_a_qa_step_record_their_verdict_at_the_head_they_judged() {
     let said = cel_pipeline::verdicts::at_head(&ws.0, "widget", "widget#7", H1).unwrap();
     assert_eq!(said["runs"], json!([run.id()]));
     assert_eq!(
-        (&said["review"]["verdict"], &said["review"]["scope_drift"], &said["review"]["by"]),
+        (
+            &said["review"]["verdict"],
+            &said["review"]["scope_drift"],
+            &said["review"]["by"]
+        ),
         (&json!("approved"), &json!("size"), &json!("widget-orch"))
     );
     assert_eq!(said["qa"]["outcome"], "fail");
     let other = cel_pipeline::verdicts::at_head(&ws.0, "widget", "widget#7", H2).unwrap();
-    assert_eq!((&other["review"], &other["qa"]), (&Value::Null, &Value::Null));
+    assert_eq!(
+        (&other["review"], &other["qa"]),
+        (&Value::Null, &Value::Null)
+    );
     let none = cel_pipeline::verdicts::at_head(&ws.0, "widget", "widget#8", H1).unwrap();
     assert_eq!(none["runs"], json!([]));
 }
@@ -846,7 +876,13 @@ fn a_step_that_judged_another_head_than_the_runs_fails() {
         "Add a widget",
     );
     pass(&ws.0, &mut cards, &mut hands, now);
-    hands.hand_over(&run, "implement", 1, "widget-orch", &json!({"pr": "widget#7", "head": H1}).to_string());
+    hands.hand_over(
+        &run,
+        "implement",
+        1,
+        "widget-orch",
+        &json!({"pr": "widget#7", "head": H1}).to_string(),
+    );
     pass(&ws.0, &mut cards, &mut hands, now);
     hands.hand_over(
         &run,
