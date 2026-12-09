@@ -578,3 +578,67 @@ test_dash_app_pipelines_read_check_and_save_through_cel() {
   assert_eq "$(_da_pl_post /api/v2/pipeline/check "$(jq -nc --arg t "$draft" '{ws: "sample", product: "widget", text: $t}')" "$tok")" 200 || { _da_down; return 1; }
   _da_down
 }
+
+# THE CANVAS VIEW, in a real browser against the real server and `cel`: the
+# sample workspace's gadget has no file, so its canvas draws Celestial's
+# documented example (six steps, the end nodes, each rule labelled, the
+# back-edges with their limit) and fits 1280 wide; an edit made on the canvas
+# from the keyboard is checked by the real `cel pipeline save --check`, and
+# the problem lands on the rule it names. CEL_DASH_SHOTS keeps the pictures.
+test_dash_app_pipeline_canvas_draws_the_example_and_cel_checks_an_edit() {
+  source "$CEL_ROOT/tests/lib/rt-fixture.sh"
+  source "$CEL_ROOT/tests/lib/pipeline-sample-run.sh"
+  rt_fixture_install || return 1
+  T="$(mktemp -d)"
+  export CEL_INBOX_DIR="$T/inbox"
+  sample_runs "$T" || { rm -rf "$T"; return 1; }
+  printf 'name: sample\nproducts:\n  - name: widget\n    repos: [widget]\n  - name: gadget\n    repos: [widget]\nrepos:\n  - name: widget\n' >"$SAMPLE_WS/workspace.yaml"
+  printf 'workspaces:\n  sample: {path: "%s"}\n' "$SAMPLE_WS" >"$T/registry.yaml"
+  export CEL_REGISTRY="$T/registry.yaml"
+  # the page's other feeds ask Herdr and gh: stand-ins with nothing to say
+  mkdir -p "$T/bin"
+  printf '#!/usr/bin/env bash\nprintf "{\\"result\\":{\\"agents\\":[],\\"panes\\":[],\\"workspaces\\":[]}}"\n' >"$T/bin/herdr"
+  printf '#!/usr/bin/env bash\nprintf "[]"\n' >"$T/bin/gh"
+  chmod +x "$T/bin/herdr" "$T/bin/gh"
+  trap '_da_down' EXIT
+  _dash_launch "$T/dash.log" \
+    "{\"name\":\"sample\",\"wsdir\":\"$SAMPLE_WS\",\"host\":\"127.0.0.1\",\"port\":0,\"repos\":[{\"name\":\"widget\"}],\"services\":[]}" \
+    "$T/bin:$PATH" || return 1
+  local i out chrome
+  for i in $(seq 1 30); do curl -sf -m 1 -o /dev/null "http://127.0.0.1:$DASH_PORT/api/session" && break; sleep 0.3; done
+  mkdir -p "$T/shots"
+  chrome="${CEL_TEST_CHROME:-$(node --input-type=module -e "import {findChrome} from '$CEL_ROOT/tests/lib/dash-browser.mjs'; console.log(findChrome())")}"
+  out="$(CEL_TEST_CHROME="$chrome" node "$CEL_ROOT/tests/lib/dash-pipeline-canvas.mjs" "http://127.0.0.1:$DASH_PORT" sample/gadget "$T/shots" --edit)" \
+    || { echo "the browser run failed: $out"; _da_down; return 1; }
+  if printf '%s' "$out" | jq -e .skip >/dev/null 2>&1; then
+    echo "SKIP: $(printf '%s' "$out" | jq -r .skip) - set CEL_TEST_CHROME" >&2
+    _da_down
+    [ -z "${CI:-}" ] && return 2
+    return 1
+  fi
+  echo "canvas: $out" >&2
+  if [ -n "${CEL_DASH_SHOTS:-}" ]; then cp "$T"/shots/canvas-*.png "$CEL_DASH_SHOTS"/ 2>/dev/null || true; fi
+  j() { printf '%s' "$out" | jq -r "$@"; }
+  assert_eq "$(j -c .errors)" "[]" || { _da_down; return 1; }
+  assert_eq "$(j .name)" "Canvas of gadget's pipeline" || { _da_down; return 1; }
+  assert_eq "$(j -c '[.steps[] | split(":")[0]]')" '["Step 1, Intake (intake)","Step 2, Implement (implement)","Step 3, Review (review)","Step 4, QA (qa)","Step 5, Risk checkpoint (checkpoint)","Step 6, Land (land)"]' || { _da_down; return 1; }
+  assert_eq "$(j '.steps[1]')" "Step 2, Implement (implement): agent, runs sandbox · daytona · code image" || { _da_down; return 1; }
+  assert_eq "$(j -c .ends)" '["End: ask, a decision card for you","End: park, parked with the product agent","End: done, the run ends"]' || { _da_down; return 1; }
+  assert_eq "$(j '.rules[0]')" "From Review, if verdict=changes, to Implement; goes back at most 3 times (implement's max_rounds)" || { _da_down; return 1; }
+  assert_eq "$(j '.rules | length')" 6 || { _da_down; return 1; }
+  assert_eq "$(j .implicit)" 12 || { _da_down; return 1; }
+  assert_eq "$(j .fits)" true || { _da_down; return 1; }
+  for i in light dark; do
+    [ "$(j ".contrast.$i.low >= 4.5")" = true ] || { echo "$i text contrast $(j -c ".contrast.$i")"; _da_down; return 1; }
+  done
+  # the edit, from the keyboard: cel's own words on the rule, focus back on it
+  assert_eq "$(j .dialog)" "A rule of Review, to implement" || { _da_down; return 1; }
+  assert_eq "$(j .focusBack)" "steps.review.next[0]" || { _da_down; return 1; }
+  assert_eq "$(j .invalid)" true || { _da_down; return 1; }
+  assert_contains "$(j .problem)" "steps.review.next[0].if: \"maybe\" is not one of verdict's choices" || { _da_down; return 1; }
+  assert_contains "$(j .status)" "Changed review's rule: if verdict=maybe, to implement." || { _da_down; return 1; }
+  assert_eq "$(j .connect)" "Connect: a new rule" || { _da_down; return 1; }
+  # nothing was written: gadget still has no file
+  [ ! -e "$SAMPLE_WS/.cel/pipelines/gadget.yaml" ] || { echo "the canvas wrote gadget's file"; _da_down; return 1; }
+  _da_down
+}

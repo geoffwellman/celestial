@@ -4,6 +4,7 @@ import type { CallRecord, CheckpointFeed, Evidence, ProductRecord, Row } from ".
 import type { Decision, DecisionsFeed } from "../decisions"
 import type { Checked, Pipeline, PipelineFile, PipelineStep, PipelinesFeed } from "../pipelines"
 import type { Pane, Run, RunRow, RunsFeed, Step } from "../runs"
+import docs from "../../../../../docs/pipelines.md?raw"
 
 export const home = (over: Partial<Home> = {}): Home => ({
   at: "2026-12-05T10:00:00.000Z",
@@ -529,6 +530,31 @@ export const pipeline = (over: Partial<Pipeline> = {}): Pipeline => ({
 })
 
 export const PIPELINE_TEXT = "pipeline: widget\nversion: 1\nlimits: { budget_usd: 6, active_time_secs: 3h, back_edges: 3 }\nsteps:\n  - id: intake\n"
+
+// docs/pipelines.md's example, Celestial's own pipeline, as the docs give it,
+// and as cel reads it
+export const EXAMPLE_TEXT = /```yaml\n([\s\S]*?)```/.exec(docs)![1]
+
+export const examplePipeline = (): Pipeline =>
+  pipeline({
+    product: "celestial",
+    steps: [
+      pstep({ id: "intake", name: "Intake", kind: "agent", lifespan: "long-lived", owner: "product-agent", unmatched: "ask",
+        returns: [{ name: "task", type: "text" }, { name: "acceptance_criteria", type: "criterion[]" }] }),
+      pstep({ id: "implement", name: "Implement", kind: "agent", lifespan: "one-time", profile: "opus-pi", runs_on: { sandbox: "daytona", image: "code", size: null },
+        max_rounds: 3, returns: [{ name: "pr", type: "pr" }, { name: "head", type: "sha" }, { name: "summary", type: "text" }] }),
+      pstep({ id: "review", name: "Review", kind: "agent", lifespan: "long-lived", owner: "reviewer",
+        returns: [{ name: "verdict", type: "approved|changes" }, { name: "findings", type: "finding[]" }, { name: "scope_drift", type: "none|scope|size|non_convergence" }],
+        next: [{ if: "verdict=changes", to: "implement", limit: null, back_edge: true }, { if: "scope_drift!=none", to: "ask", limit: null, back_edge: false }] }),
+      pstep({ id: "qa", name: "QA", kind: "agent", lifespan: "one-time", runs_on: { sandbox: "daytona", image: "platform", size: null }, max_rounds: 2,
+        returns: [{ name: "outcome", type: "pass|fail|untraceable" }],
+        next: [{ if: "outcome=fail", to: "implement", limit: null, back_edge: true }, { if: "outcome=untraceable", to: "ask", limit: null, back_edge: false }] }),
+      pstep({ id: "checkpoint", name: "Risk checkpoint", kind: "decision", decision: { call: "checkpoint", rules: "r1", mode: "record-only" },
+        next: [{ if: "call=ask", to: "ask", limit: null, back_edge: false }, { if: "call=block", to: "park", limit: null, back_edge: false }] }),
+      pstep({ id: "land", name: "Land", kind: "script", run: "cel pr land {pr}", timeout_secs: 600 }),
+    ],
+    recurring: [{ id: "reviewer", about: null, trigger: "pr_head", runs_on: "host", profile: null, budget_usd: null }],
+  })
 
 export const pipelineFile = (over: Partial<PipelineFile> = {}): PipelineFile => ({
   ws: "alpha", product: "widget", file: "/ws/alpha/.cel/pipelines/widget.yaml", text: PIPELINE_TEXT, valid: true, problems: [],
