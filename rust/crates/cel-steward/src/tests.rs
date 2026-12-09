@@ -67,7 +67,7 @@ fn steps_run_in_the_bash_ticks_order() {
         gated,
         [
             ("rex_upgrade", Gate::Due("1800", "rex-upgrade")),
-            ("gc", Gate::Gc),
+            ("gc", Gate::GcHere),
             ("box", Gate::Gc),
             (
                 "checkpoint_labels",
