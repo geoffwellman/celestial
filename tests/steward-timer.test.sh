@@ -152,6 +152,45 @@ test_steward_service_counts_failures_and_clears_them_on_success() {
   _st_teardown
 }
 
+# Runs cel-steward-gc.service from its unit text as systemd would, the run
+# ending with <status>: one that is no success (0, or what SuccessExitStatus
+# names) starts its OnFailure unit (`cel steward failed <counter> gc`), and
+# ExecStopPost runs either way, EXIT_STATUS set.
+_st_gc_run() { # <unit text> <exit status>
+  local u="$1" s="$2" post failed
+  failed="$(steward_gc_failed_unit | sed -n "s/.* steward failed \([^']*\)'.*/\1/p")"
+  # shellcheck disable=SC2086 # its counter file and its `gc`
+  [[ " 0 $(sed -n 's/^SuccessExitStatus=//p' <<<"$u") " == *" $s "* ]] \
+    || cmd_steward_failed ${failed//%S/$T/state}
+  post="$(sed -n 's/^ExecStopPost=-//p' <<<"$u")"
+  post="${post//%S/$T/state}"; post="${post//\$\$/\$}"
+  [ -z "$post" ] || ( export EXIT_STATUS="$s"; eval "$post" )
+}
+
+# A GC RUN THAT ONLY WAITED OUT THE CLAIM SKIPPED ITS SLOT (exit 75): it files
+# no notice and leaves the count as it was; three real failures in a row
+# still file one, and a run that succeeds clears the count. And it waits
+# longer than a tick may run, so a timer's tick never makes it skip.
+test_gc_service_counts_real_failures_not_a_skipped_slot() {
+  _st_setup
+  local u w; u="$(steward_gc_service_unit)"
+  _steward_timer_notice() { printf '%s|%s\n' "$1" "$2" >> "$T/notices"; }
+  _st_gc_run "$u" 1; _st_gc_run "$u" 75; _st_gc_run "$u" 75; _st_gc_run "$u" 1
+  [ ! -e "$T/notices" ] || { echo "a skipped slot counted as a failure:"; cat "$T/notices"; _st_teardown; return 1; }
+  _st_gc_run "$u" 1
+  assert_eq "$(wc -l < "$T/notices" | tr -d ' ')" 1 || { _st_teardown; return 1; }
+  assert_contains "$(cat "$T/notices")" "steward-gc-failing|steward: its last 3 gc runs failed in a row" || { _st_teardown; return 1; }
+  _st_gc_run "$u" 0
+  [ ! -e "$T/state/cel/steward-gc-failures" ] || { echo "a run that succeeded left the count"; _st_teardown; return 1; }
+  : > "$T/notices"; _st_gc_run "$u" 1; _st_gc_run "$u" 1
+  assert_eq "$(cat "$T/notices")" "" || { _st_teardown; return 1; }
+  w="$(sed -n 's/^Environment=CEL_STEWARD_CLAIM_WAIT=//p' <<<"$u")"
+  [ "${w:-0}" -gt "$(steward_service_unit | sed -n 's/^TimeoutStartSec=//p')" ] \
+    || { echo "gc waits ${w:-300} s, less than a tick may run"; _st_teardown; return 1; }
+  [ "$(sed -n 's/^TimeoutStartSec=//p' <<<"$u")" -gt "$w" ] || { echo "gc's wait does not fit its own timeout"; _st_teardown; return 1; }
+  _st_teardown
+}
+
 # An installed service from before files nothing when ticks keep failing:
 # doctor and update rewrite it, and write the counter's unit beside it.
 test_upgrade_rewrites_a_service_without_its_failure_notice() {
@@ -225,24 +264,6 @@ test_upgrade_writes_gc_units_beside_a_tick_that_has_none() {
   steward_gc_timer_unit 5 > "$d/cel-steward-gc.timer"
   assert_contains "$(steward_timer_upgrade)" "rewrote $d/cel-steward-gc.service" || { _st_teardown; return 1; }
   assert_eq "$(steward_timer_interval "$d/cel-steward-gc.timer")" 10 || { _st_teardown; return 1; }
-  _st_teardown
-}
-
-# Three failed gc runs in a row file one notice, on gc's own count: a tick
-# that succeeds in between does not clear it.
-test_gc_service_counts_its_own_failures() {
-  _st_setup
-  local s; s="$(steward_gc_service_unit)"
-  assert_contains "$s" "OnFailure=cel-steward-gc-failed.service" || { _st_teardown; return 1; }
-  assert_contains "$s" "ExecStartPost=-/bin/rm -f %S/cel/steward-gc-failures" || { _st_teardown; return 1; }
-  assert_contains "$(steward_gc_failed_unit)" "steward failed %S/cel/steward-gc-failures gc" || { _st_teardown; return 1; }
-  _steward_timer_notice() { printf '%s|%s\n' "$1" "$2" >> "$T/notices"; }
-  cmd_steward_failed "$T/state/cel/steward-gc-failures" gc
-  cmd_steward_failed "$T/state/cel/steward-gc-failures" gc
-  [ ! -e "$T/notices" ] || { echo "a notice before the third failure"; _st_teardown; return 1; }
-  cmd_steward_failed "$T/state/cel/steward-gc-failures" gc
-  assert_eq "$(cat "$T/notices")" "steward-gc-failing|steward: its last 3 gc runs failed in a row - read journalctl --user -u cel-steward-gc. The next gc run that succeeds clears the count." \
-    || { _st_teardown; return 1; }
   _st_teardown
 }
 

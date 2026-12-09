@@ -3,6 +3,7 @@ source "$CEL_ROOT/lib/common.sh"
 source "$CEL_ROOT/lib/registry.sh"
 source "$CEL_ROOT/lib/run.sh"   # reviewers_record: the reviewer pass's row
 source "$CEL_ROOT/tests/lib/rt-fixture.sh"
+source "$CEL_ROOT/tests/lib/gc-parity-base.sh" # GC_PASSES_PARITY_BASE and its runtime
 
 # PARITY OF THE RUST `cel gc` WITH THE BASH ONE IT REPLACED (phase R1). The
 # last commit whose `cel gc` was bash is checked out beside this one. One
@@ -311,7 +312,6 @@ test_gc_rust_matches_the_bash_on_every_row() {
 }
 
 # ── the passes ───────────────────────────────────────────────────────────────
-GC_PASSES_PARITY_BASE=0fc590d19a66a0dfdcd20b4a495895bdc0801fc6
 
 _gpp_fixture() {
   T="$(mktemp -d)"
@@ -459,24 +459,21 @@ SH
   chmod +x "$T/bin/herdr" "$T/bin/gh"
   PATH="$T/bin:$PATH"; export PATH
   # The base's `cel gc` is already Rust (its passes bridged): its own checkout
-  # (a shared clone, HEAD the base) and its own runtime build, kept between
-  # runs in rust/target/gc-passes-parity, installed beside this checkout's.
-  git -C "$CEL_ROOT" cat-file -e "$GC_PASSES_PARITY_BASE^{commit}" 2>/dev/null \
-    || git -C "$CEL_ROOT" fetch -q origin "$GC_PASSES_PARITY_BASE" 2>/dev/null || true
+  # (a shared clone, HEAD the base) for its bin/cel, and its runtime, built
+  # once (tests/lib/gc-parity-base.sh; CI builds it before the suite),
+  # installed beside this checkout's.
+  gc_parity_base_build "$T/old-build.log" \
+    || { echo "the base's runtime did not build:"; tail -20 "$T/old-build.log"; return 1; }
   git clone -q --shared --no-checkout "$CEL_ROOT" "$T/old" \
     && git -C "$T/old" checkout -q --detach "$GC_PASSES_PARITY_BASE" || return 1
   ln -sf "$CEL_ROOT/tests/run.sh" "$T/old/tests/run.sh"
-  local tgt="$CEL_ROOT/rust/target/gc-passes-parity"
-  ( cd "$T/old/rust" && CEL_BUILD_COMMIT="$GC_PASSES_PARITY_BASE" CARGO_TARGET_DIR="$tgt" \
-      "$CEL_ROOT/bin/cel" box build-slot -- cargo build -q --locked --manifest-path Cargo.toml -p cel --bin cel ) >"$T/old-build.log" 2>&1 \
-    || { echo "the base's runtime did not build:"; tail -20 "$T/old-build.log"; return 1; }
   # Installed in the saved fixture, beside this checkout's own: every restore
   # brings both back, and `current` names the side's (_gpp_restore). This
   # checkout at the base itself would compare the new runtime with itself.
   GPP_NEW_RT="$(readlink "$XDG_DATA_HOME/cel/bin/current")"
   [ "$GPP_NEW_RT" != "$GC_PASSES_PARITY_BASE" ] || { echo "this checkout is the parity base: nothing to compare"; return 1; }
   mkdir -p "$XDG_DATA_HOME/cel/bin/$GC_PASSES_PARITY_BASE" \
-    && ln -sfn "$tgt/debug/cel" "$XDG_DATA_HOME/cel/bin/$GC_PASSES_PARITY_BASE/cel" || return 1
+    && ln -sfn "$(gc_parity_base_cel)" "$XDG_DATA_HOME/cel/bin/$GC_PASSES_PARITY_BASE/cel" || return 1
   tar -C "$T" -cf "$T/fx.tar" fx
 }
 
@@ -621,7 +618,7 @@ _gpe_packet() { # <file name> <checkout> [jq edit]: a retained prepared packet c
 
 _gpe_fixture() {
   T="$(mktemp -d)"
-  local fx="$T/fx" ws r rv n i=0 tgt
+  local fx="$T/fx" ws r rv n i=0
   export HOME="$fx/home" CEL_REGISTRY="$fx/registry.yaml" XDG_DATA_HOME="$fx/data" XDG_STATE_HOME="$fx/state" \
     CEL_REVIEW_DIR="$fx/reviews" CEL_REVIEWERS_STATE="$fx/reviewers.json" CEL_REX_STATE="$fx/rex" \
     CEL_GC_LAUNCH_LOCK_WAIT=1
@@ -686,22 +683,18 @@ jq -n --arg at "$GPE_CLOSED" --arg h "$(git -C "$GPE_CLONE" rev-parse HEAD)" --a
 SH
   chmod +x "$T/bin/herdr" "$T/bin/gh"
   PATH="$T/bin:$PATH"; export PATH
-  # The base's own checkout and runtime build, kept between runs in
-  # rust/target/gc-passes-parity (the passes' base: one build), installed
-  # beside this checkout's.
-  git -C "$CEL_ROOT" cat-file -e "$GC_EVIDENCE_PARITY_BASE^{commit}" 2>/dev/null \
-    || git -C "$CEL_ROOT" fetch -q origin "$GC_EVIDENCE_PARITY_BASE" 2>/dev/null || true
+  # The base's own checkout for its bin/cel, and the passes' base runtime,
+  # built once (tests/lib/gc-parity-base.sh), installed beside this
+  # checkout's.
+  gc_parity_base_build "$T/old-build.log" \
+    || { echo "the base's runtime did not build:"; tail -20 "$T/old-build.log"; return 1; }
   git clone -q --shared --no-checkout "$CEL_ROOT" "$T/old" \
     && git -C "$T/old" checkout -q --detach "$GC_EVIDENCE_PARITY_BASE" || return 1
   ln -sf "$CEL_ROOT/tests/run.sh" "$T/old/tests/run.sh"
-  tgt="$CEL_ROOT/rust/target/gc-passes-parity"
-  ( cd "$T/old/rust" && CEL_BUILD_COMMIT="$GC_EVIDENCE_PARITY_BASE" CARGO_TARGET_DIR="$tgt" \
-      "$CEL_ROOT/bin/cel" box build-slot -- cargo build -q --locked --manifest-path Cargo.toml -p cel --bin cel ) >"$T/old-build.log" 2>&1 \
-    || { echo "the base's runtime did not build:"; tail -20 "$T/old-build.log"; return 1; }
   GPE_NEW_RT="$(readlink "$XDG_DATA_HOME/cel/bin/current")"
   [ "$GPE_NEW_RT" != "$GC_EVIDENCE_PARITY_BASE" ] || { echo "this checkout is the parity base: nothing to compare"; return 1; }
   mkdir -p "$XDG_DATA_HOME/cel/bin/$GC_EVIDENCE_PARITY_BASE" \
-    && ln -sfn "$tgt/debug/cel" "$XDG_DATA_HOME/cel/bin/$GC_EVIDENCE_PARITY_BASE/cel" || return 1
+    && ln -sfn "$(gc_parity_base_cel)" "$XDG_DATA_HOME/cel/bin/$GC_EVIDENCE_PARITY_BASE/cel" || return 1
   tar -C "$T" -cf "$T/fx.tar" fx
 }
 
@@ -711,6 +704,8 @@ _gpe_teardown() { _gpe_kill; rm -rf "$T"; }
 _gpe_restore() { # <runtime commit `current` names>
   _gpe_kill
   rm -rf "$GPE_FX" && tar -C "$T" -xf "$T/fx.tar"
+  # tar applies the runner's umask: the one packet others can read, again
+  chmod 640 "$CEL_REX_STATE/retirements/b-79.json"
   ln -sfn "$1" "$XDG_DATA_HOME/cel/bin/current"
 }
 

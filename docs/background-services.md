@@ -47,11 +47,14 @@ gc and a tick **never act at the same moment**, as when gc was one of the
 tick's steps: both run under the one tick claim. A tick that finds gc running
 waits for it (`... is already running (pid N) - this one waits for it, up to
 300s`, `CEL_STEWARD_CLAIM_WAIT`) and then runs every step; gc that finds a
-tick running waits for the tick. So gc never removes a worktree, closes a
+tick running waits for the tick - up to 660 s, longer than a tick may run
+(its unit stops it at 600 s). So gc never removes a worktree, closes a
 reviewer or reaps an agent while a tick step is restarting that agent,
 starting that reviewer or nudging that PR: the step finishes first, and gc's
 own checks see what it left. Three failed gc runs in a row file one notice
-to root, on their own count (`cel-steward-gc-failed.service`), and `cel
+to root, on their own count (`cel-steward-gc-failed.service`); a run that
+waited the whole time and did nothing (exit 75: a run by hand held the
+claim) skipped its slot - no failure, and the count stays as it was. `cel
 doctor` fails a gc timer whose last run is three intervals old.
 
 **Box units run the installed cel.** The steward's, dashboard's, pages',

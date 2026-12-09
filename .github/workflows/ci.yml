@@ -178,9 +178,9 @@ jobs:
           channel="$(sed -n 's/^channel *= *"\([^"]*\)".*/\1/p' rust/rust-toolchain.toml)"
           rustup toolchain install "$channel" --profile minimal -c clippy -c rustfmt -t x86_64-unknown-linux-musl
           echo "$HOME/.cargo/bin" >> "$GITHUB_PATH"
-      # The crates a test's own cargo build needs (gc-parity builds its base
-      # commit's runtime inside a 120 s test limit): fetched here, outside
-      # that limit, as the unsharded suite's cargo test used to leave them.
+      # The crates a test's own cargo build needs (the gc parity base's
+      # runtime, below, and any test that builds): fetched here, outside the
+      # 120 s test limit, as the unsharded suite's cargo test used to leave them.
       - name: Fetch the crates
         run: cargo fetch --locked --manifest-path rust/Cargo.toml
       - name: Fetch the runtime built for this commit
@@ -211,6 +211,19 @@ jobs:
             CEL_ROOT="$PWD" bash -c '. tests/lib/sandbox-image.sh && sandbox_image_build /dev/stderr && sandbox_image_tag'
           else
             echo "no test in shard $PART uses the sandbox image"
+          fi
+      # gc-parity.test.sh compares gc with GC_PASSES_PARITY_BASE's runtime,
+      # whose cold build is too long for its 120 s limit: built here, only on
+      # the shard that holds a test using it (tests/lib/gc-parity-base.sh;
+      # the tests reuse it, and still build it themselves when it is absent).
+      - name: Prebuild the gc parity base's runtime (when this shard uses it)
+        run: |
+          users="$(bash tests/run.sh --shard "$PART" --list --using tests/lib/gc-parity-base.sh)"
+          if [ -n "$users" ]; then
+            echo "used by: $users" | paste -sd' '
+            bash tests/lib/gc-parity-base.sh
+          else
+            echo "no test in shard $PART uses the gc parity base"
           fi
       - name: Run regression suite (shard ${{ matrix.shard }}/${{ needs.plan.outputs.count }})
         env:
