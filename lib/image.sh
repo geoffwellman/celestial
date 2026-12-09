@@ -831,6 +831,11 @@ _image_rebuild() { # <ws> <wsdir> <product> <variant> <record JSON>
       printf 'image: %s %s: the rebuild as %s ended (exit %s) and it is not current: %s - current stays %s (its log: %s)\n' \
         "$p" "$v" "$tag" "$code" "$(grep -v '^$' "$(jq -r '.log // ""' <<<"$m")" 2>/dev/null | tail -n 1)" "$cur" "$(jq -r '.log // ""' <<<"$m")"
       _image_mark_put "$mark" '.said = true' || true
+    elif [ -z "$(jq -r '.exit // empty' <<<"$m")" ] && ! jq -e --arg t "$tag" --argjson max "$IMG_CANDIDATE_SECS" "$_IMAGE_JQ_STALE"'
+        any(.candidates[]; .tag == $t and (stale($max) | not))' <<<"$rec" >/dev/null; then
+      printf 'image: %s %s: the build of %s started by hand has ended and it is not current - current stays %s (cel image build %s --variant %s says why)\n' \
+        "$p" "$v" "$tag" "$cur" "$p" "$v"
+      _image_mark_put "$mark" '.said = true' || true
     fi
   fi
   if ! out="$( (IMG_WS="$wsdir"; IMG_PRODUCT="$p"; IMG_VARIANT="$v"
@@ -838,8 +843,12 @@ _image_rebuild() { # <ws> <wsdir> <product> <variant> <record JSON>
     _image_rebuild_cannot "$mark" "$p" "$v" "$out"; return 0
   fi
   IFS=$'\t' read -r dir ref <<<"$out"
-  timeout 60 git -C "$dir" fetch -q origin "+refs/heads/${ref#origin/}:refs/remotes/$ref" </dev/null >/dev/null 2>&1 \
-    || printf 'image: %s %s: %s could not be fetched from its origin - its default branch is read as last fetched\n' "$p" "$v" "$dir"
+  if timeout 60 git -C "$dir" fetch -q origin "+refs/heads/${ref#origin/}:refs/remotes/$ref" </dev/null >/dev/null 2>&1; then
+    [ "$(jq -r '.unfetched // empty' "$mark" 2>/dev/null)" != true ] || _image_mark_put "$mark" 'del(.unfetched)' || true
+  elif [ "$(jq -r '.unfetched // empty' "$mark" 2>/dev/null)" != true ]; then
+    printf 'image: %s %s: %s could not be fetched from its origin - its default branch is read as last fetched (said once until a fetch works)\n' "$p" "$v" "$dir"
+    _image_mark_put "$mark" '.unfetched = true' || true
+  fi
   if ! out="$( (IMG_WS="$wsdir"; IMG_PRODUCT="$p"; IMG_VARIANT="$v"
                _image_plan_recipe && _image_plan_inputs \
                  && printf '%s\t%s\t%s\t%s' "$IMG_DEPS" "$IMG_REPO" "$IMG_COMMIT" "$(git -C "$IMG_REPO_DIR" log -1 --format=%ct "$IMG_COMMIT")") 2>&1)"; then

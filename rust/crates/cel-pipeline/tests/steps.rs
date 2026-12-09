@@ -1027,6 +1027,35 @@ fn widget_image() -> StepImage {
     }
 }
 
+/// An image's record is read back only with a tag and a digest a sandbox can
+/// be made from; anything else is refused when it is read, not later at the
+/// sandbox.
+#[test]
+fn an_image_record_with_no_tag_or_a_digest_that_is_not_an_image_id_is_refused() {
+    let good = widget_image().to_json();
+    assert_eq!(
+        StepImage::from_json(&good).unwrap().digest,
+        widget_image().digest
+    );
+    let with = |k: &str, v: &str| {
+        let mut j = good.clone();
+        j[k] = json!(v);
+        StepImage::from_json(&j)
+    };
+    assert_eq!(with("tag", "").unwrap_err(), "names no tag");
+    let bad = [
+        String::new(),
+        "c".repeat(64),
+        format!("sha256:{}", "c".repeat(63)),
+        format!("sha256:{}", "C".repeat(64)),
+        format!("sha256:{}g", "c".repeat(63)),
+    ];
+    for d in &bad {
+        let e = with("digest", d).unwrap_err();
+        assert!(e.contains("not sha256: and 64 hex digits"), "{d}: {e}");
+    }
+}
+
 /// One one-time implement step, in a sandbox of `provider` with the code image.
 fn image_pipeline(provider: &str) -> Value {
     json!({

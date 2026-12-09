@@ -272,11 +272,13 @@ record, in `<product>/<variant>.rebuild` (its tag, the commit and when it
 landed, when it was seen, the build's log and exit file), so a rebuild that
 failed is not started again each tick: the next change is, and `cel image
 build` by hand always builds. A build of that tag already running (started
-by hand) is not started twice, and while an earlier rebuild of the image
-still runs a newer change waits for a later tick. A rollback stands: the
-steward does not rebuild the image that was rolled back from. A recipe that
-can no longer be planned (refused, its clone gone) is said once per reason,
-and a fetch that fails is said, the branch read as last fetched. A
+by hand) is not started twice; when it ends and its image is not current,
+that is said once. While an earlier rebuild of the image still runs, a newer
+change waits for a later tick. A rollback stands: the steward does not make
+the image rolled back from current again (a rebuild of it is refused by the
+build, and said once). A recipe that can no longer be planned (refused, its
+clone gone) is said once per reason, and a fetch that fails is said once,
+the branch read as last fetched, until a fetch works again. A
 product's first image is a person's to build (`cel image build`): the
 steward rebuilds only an image that is current. Only the recipe and its
 inputs are watched; a new tools layer (a new base image from `cel update`,

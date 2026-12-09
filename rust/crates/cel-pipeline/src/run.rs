@@ -256,8 +256,9 @@ impl StepImage {
         Value::Object(m)
     }
 
-    /// Its JSON: an object of those five fields, each text, its tag and
-    /// digest not empty.
+    /// Its JSON: an object of those five fields, each text, its tag not
+    /// empty and its digest an image id (`sha256:` and 64 hex digits), the
+    /// only form a sandbox is made from.
     pub fn from_json(v: &Value) -> Result<StepImage, String> {
         let s = |k: &str| -> Result<String, String> {
             match v.get(k) {
@@ -272,8 +273,19 @@ impl StepImage {
             commit: s("commit")?,
             setup_sha256: s("setup_sha256")?,
         };
-        if i.tag.is_empty() || i.digest.is_empty() {
-            return Err("names no tag or no digest".into());
+        if i.tag.is_empty() {
+            return Err("names no tag".into());
+        }
+        let hex = i.digest.strip_prefix("sha256:").unwrap_or("");
+        if hex.len() != 64
+            || !hex
+                .bytes()
+                .all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b))
+        {
+            return Err(format!(
+                "has digest {:?}, not sha256: and 64 hex digits",
+                i.digest
+            ));
         }
         Ok(i)
     }
