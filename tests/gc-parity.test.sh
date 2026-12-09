@@ -591,8 +591,10 @@ test_gc_passes_rust_matches_the_bridged_bash() {
 # THE REVIEW-CHECKOUT PASS READS EVERY RETAINED REX RETIREMENT PACKET ONCE PER
 # SWEEP, where it read them all again for each settled checkout (on a busy box
 # ~0.3-1s each, for over a hundred checkouts: most of a sweep). Its decisions
-# must not move: GC_EVIDENCE_PARITY_BASE, the last commit that asked once per
-# checkout, runs beside this one on copies of one fake box, and each run's
+# must not move: GC_PASSES_PARITY_BASE, whose review-checkout pass (bridged
+# bash then) asked once per checkout - as every commit did until this one,
+# and the base the passes above build already - runs beside this one on
+# copies of one fake box, and each run's
 # status, stdout, stderr, review-checkout state, doctor's summary and what was
 # left on disk must be the same byte for byte. The review checkouts are all
 # known settled ten days ago, so the pass's first look reads what each holds
@@ -608,7 +610,7 @@ test_gc_passes_rust_matches_the_bridged_bash() {
 # side's sweeps take most of the test's time limit; what a directory that is
 # not private leaves counted is node-tested, tools/reviewers/retire.test.mjs).
 # One more packet on this side alone shows the comparison sees a difference.
-GC_EVIDENCE_PARITY_BASE=6bc87cf2da965c6968dafacb74756457e25a3824
+GC_EVIDENCE_PARITY_BASE="$GC_PASSES_PARITY_BASE"
 
 _gpe_packet() { # <file name> <checkout> [jq edit]: a retained prepared packet citing it
   jq -n --arg c "$2" --arg r "$CEL_REX_STATE/widget-review.json" \
@@ -685,13 +687,14 @@ SH
   chmod +x "$T/bin/herdr" "$T/bin/gh"
   PATH="$T/bin:$PATH"; export PATH
   # The base's own checkout and runtime build, kept between runs in
-  # rust/target/gc-evidence-parity, installed beside this checkout's.
+  # rust/target/gc-passes-parity (the passes' base: one build), installed
+  # beside this checkout's.
   git -C "$CEL_ROOT" cat-file -e "$GC_EVIDENCE_PARITY_BASE^{commit}" 2>/dev/null \
     || git -C "$CEL_ROOT" fetch -q origin "$GC_EVIDENCE_PARITY_BASE" 2>/dev/null || true
   git clone -q --shared --no-checkout "$CEL_ROOT" "$T/old" \
     && git -C "$T/old" checkout -q --detach "$GC_EVIDENCE_PARITY_BASE" || return 1
   ln -sf "$CEL_ROOT/tests/run.sh" "$T/old/tests/run.sh"
-  tgt="$CEL_ROOT/rust/target/gc-evidence-parity"
+  tgt="$CEL_ROOT/rust/target/gc-passes-parity"
   ( cd "$T/old/rust" && CEL_BUILD_COMMIT="$GC_EVIDENCE_PARITY_BASE" CARGO_TARGET_DIR="$tgt" \
       "$CEL_ROOT/bin/cel" box build-slot -- cargo build -q --locked --manifest-path Cargo.toml -p cel --bin cel ) >"$T/old-build.log" 2>&1 \
     || { echo "the base's runtime did not build:"; tail -20 "$T/old-build.log"; return 1; }
