@@ -382,7 +382,7 @@ test_run_orchestrator_autofills_a_lone_product() {
   rm -rf "$T"
 }
 # The role body of two products must not overwrite each other, and the name
-# must keep ending in role-orchestrator.md: lib/gc.sh recognises long-lived
+# must keep ending in role-orchestrator.md: cel gc recognises long-lived
 # agents by that substring in the cmdline.
 test_run_role_file_is_per_declared_product() {
   _ws_products
@@ -621,7 +621,7 @@ test_run_core_takes_its_model_from_the_manifest_default() {
   assert_contains "$out" "high"
   rm -rf "${CORE%/core}"
 }
-# The role file must end in role-*.md: lib/gc.sh recognises a long-lived agent
+# The role file must end in role-*.md: cel gc recognises a long-lived agent
 # by that substring in its cmdline.
 test_run_core_role_travels_as_a_file_beside_the_core_dir() {
   _core
@@ -1418,7 +1418,7 @@ test_reviewer_relaunches_after_stop_reconciles_a_rex_reviewer_whose_runtime_ende
   out="$(cd "$T" && _cmd_run_in_subshell reviewer --repo widget --pr 12 --dry-run 2>&1)" || rc=$?
   [ "$rc" -ne 0 ] || { echo "a stale Rex row was reused: $out"; _ws_gateway_clean; return 1; }
   assert_contains "$out" "not confirmed live" || { _ws_gateway_clean; return 1; }
-  rc=0; out="$( (. "$CEL_ROOT/lib/gc.sh"; cmd_reviewer_retire widget#12 --workspace alpha) 2>&1 )" || rc=$?
+  rc=0; out="$("$CEL_ROOT/bin/cel" agent stop reviewer widget#12 --workspace alpha 2>&1)" || rc=$?
   assert_eq "$rc" 0 || { echo "$out"; _ws_gateway_clean; return 1; }
   assert_contains "$out" 'reconciled: runtime already ended' || { _ws_gateway_clean; return 1; }
   assert_eq "$(reviewers_rows | jq -r length)" 0 || { _ws_gateway_clean; return 1; }

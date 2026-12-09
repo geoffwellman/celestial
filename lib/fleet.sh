@@ -250,8 +250,8 @@ _fleet_orch_tsv() { # <ws> <wsdir> <roster-json> <candidates>
 }
 
 # ONE LINE FOR A MAILBOX NOBODY READS, for `cel doctor`. It lives here rather
-# than in lib/doctor.sh for the same reason gc_doctor_line and
-# orphans_doctor_line do: the check belongs beside the facts it reads.
+# than in lib/doctor.sh for the same reason orphans_doctor_line does: the
+# check belongs beside the facts it reads.
 #
 # Silent when someone is reading, and silent when there is nothing unread. A
 # watcher that speaks every tick is a watcher people stop reading. A mailbox

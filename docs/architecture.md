@@ -454,9 +454,10 @@ the exact head of a GitHub-merged PR; additional local commits invalidate
 that proof.
 
 A worktree is live while any process of this user stands in it. The cwd
-table is read once per run (one `/proc` pass) and can only keep;
-`_gc_has_process_live` walks `/proc` again for that one worktree immediately
-before any removal. A process whose cwd cannot be read vetoes every removal,
+table is read once per run (one `/proc` pass) and can only keep; its live
+recheck (`has_process_live`, rust/crates/cel-gc) walks `/proc` again for that
+one worktree immediately before any removal. A process whose cwd cannot be
+read vetoes every removal,
 except a fixed set of system processes matched by exact name (the user
 systemd manager, `(sd-pam)`, `ssh-agent`, `sshd-session`, `sftp-server`) and
 zombies, and Samba's `smbd`, which occupies only the shares it exports. A
@@ -875,7 +876,8 @@ on `cel_tool_path` (lib/common.sh): the system directories, then this user's
 caller's `PATH`. The Forgejo token goes only to the system's `curl`, and `jq`
 must be the system's; both refuse to run otherwise. Every `gh` call - `ws_gh`
 with a workspace's token, and the plain ones in lib/afk.sh, lib/release.sh
-and lib/gc.sh - runs `cel_gh_bin` (system, then `~/.local/bin`) through
+and `cel gc` (through its bash bridge) - runs `cel_gh_bin` (system, then
+`~/.local/bin`) through
 `cel_gh_run`, which runs it on the tool path with `GH_PAGER=cat`: gh starts
 git and a pager through `PATH`, and they inherit `GH_TOKEN`, so a git
 planted first on the caller's `PATH` is never handed the token.
@@ -1006,7 +1008,7 @@ the head, copied to `.cel/qa-evidence/<repo>-pr-<n>/<slot>/` and listed in the
 verdict. Its model resolves `role_profiles.qa`, then `role_profiles.reviewer`,
 then `review.model`. Retiring it (`reviewer_checkout_release`, which `cel gc`
 calls for a closed PR, a gone pane and a finished QA agent;
-`reviewer_retire_target` for Rex and `cel pr land`) stops that preview and
+`cel gc retire-target` for Rex and `cel pr land`) stops that preview and
 removes its checkout through `preview_qa_stop`, and releases the agent's own
 checkout (a Rex one keeps it as native evidence); the steward's
 `preview_sweep` still stops any preview of a closed PR.

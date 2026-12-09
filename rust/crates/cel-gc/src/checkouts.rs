@@ -41,7 +41,7 @@
 
 use crate::procs::{self, overlaps, Open};
 use crate::sys::{self, git, ok, out, readlink_f, warn};
-use crate::{lines, BridgeShares, Gc, R};
+use crate::{lines, samba, Gc, R};
 use cel_format::json::{self, Value};
 use std::collections::{HashMap, HashSet};
 use std::fs::{File, OpenOptions};
@@ -349,14 +349,9 @@ impl Gc {
         })
     }
 
-    /// [`procs::open_paths`] with Samba's exports named through the bridge.
+    /// [`procs::open_paths`] with Samba's exports named afresh.
     fn open_at(&mut self, prefix: &str) -> R<Option<Open>> {
-        let mut sh = BridgeShares(&mut self.b, None);
-        let o = procs::open_paths(&self.proc, prefix, &mut sh);
-        match sh.1 {
-            Some(e) => Err(e),
-            None => Ok(o),
-        }
+        Ok(procs::open_paths(&self.proc, prefix, &mut samba::System))
     }
 
     /// `_gc_rc_holds`: what only this checkout holds - an untracked or

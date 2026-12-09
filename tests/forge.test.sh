@@ -483,7 +483,8 @@ test_cel_tool_bin_resolves_from_the_box_never_the_callers_path() {
 # Outside the suite - a process the runner did not start (detached, then
 # reparented away from it) - neither a gh first on PATH nor a stub named by
 # CEL_WS_GH_BIN, CEL_FORGE_GH or CEL_AFK_GH ever runs: ws_gh, cel forge's
-# gh, afk's, release's and gc's all run the system gh (or refuse, on a box
+# gh, afk's, release's and the one `cel gc` runs outside a workspace
+# (cel_gh_run of cel_gh_bin) all run the system gh (or refuse, on a box
 # with none). Under the suite those stubs stand, as every other test shows.
 test_gh_outside_the_suite_is_never_a_planted_or_named_stub() {
   local T o; T="$(mktemp -d)"; o="$T/out"
@@ -498,8 +499,8 @@ test_gh_outside_the_suite_is_never_a_planted_or_named_stub() {
     . "$CEL_ROOT/lib/common.sh"
     if cel_under_suite; then echo under; else echo outside; fi
     for call in "ws_gh $OUT_T/ws --version" "_forge_gh $OUT_T/ws --version" "_afk_ws_gh \"\" --version" \
-                "_release_gh \"\" --version" "_gc_gh $OUT_T --version"; do
-      bash -c ". \"\$CEL_ROOT/lib/common.sh\"; . \"\$CEL_ROOT/lib/workspace.sh\"; . \"\$CEL_ROOT/lib/forge.sh\"; . \"\$CEL_ROOT/lib/afk.sh\"; . \"\$CEL_ROOT/lib/release.sh\"; . \"\$CEL_ROOT/lib/gc.sh\"; $call" 2>&1 \
+                "_release_gh \"\" --version" "cel_gh_run \"\$(cel_gh_bin)\" --version"; do
+      bash -c ". \"\$CEL_ROOT/lib/common.sh\"; . \"\$CEL_ROOT/lib/workspace.sh\"; . \"\$CEL_ROOT/lib/forge.sh\"; . \"\$CEL_ROOT/lib/afk.sh\"; . \"\$CEL_ROOT/lib/release.sh\"; $call" 2>&1 \
         | grep -E -m1 "^gh version|no gh in the system" || echo "NOTHING: $call"
     done
     echo finished

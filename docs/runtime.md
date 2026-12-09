@@ -277,7 +277,8 @@ workspace crate) so a dependency added there cannot reach root unchecked.
   with `/proc` reading and the bash bridge in `cel-proc`. Their unit, flags,
   output lines, tick claim, keep cache and state files are unchanged
   ([background-services.md](background-services.md#the-steward--the-only-scheduled-process)).
-  Steps and gc passes not yet ported are bash functions run through the
+  Steward steps not yet ported, and the gc passes other bash owns (`--box`,
+  `--orphans`, the Rust build cache), are bash functions run through the
   bridge: **one bash per job**, with `lib/common.sh`, the job's library and
   `lib/bridge.sh` sourced once under `set -euo pipefail`, which runs the
   functions in the job's order and keeps the shell state they shared in the
@@ -289,7 +290,11 @@ workspace crate) so a dependency added there cannot reach root unchecked.
   can stub those bash helpers: `lib/bridge.sh` sources the file named by
   `CEL_BRIDGE_TEST_STUBS` after every library. Each later R1 PR ports steps
   by measured cost and deletes their bash; `tests/lib/steward-parity.sh` runs
-  a ported step beside the bash it replaced.
+  a ported step beside the bash it replaced. All of gc's own rules are Rust:
+  the bash that asks them - `cel pr land`'s reviewer retirement, the Rex
+  restore, `cel agent stop reviewer`, `cel doctor` - runs `cel gc
+  retire-target`, `cel gc retire-reviewer` and `cel gc doctor-lines`, and
+  `tests/gc-parity.test.sh` runs them beside the last bash they replaced.
 * **`cel pipeline`** (P5), crate `cel-pipeline`: born in Rust, as the run
   engine that will follow a pipeline is to read the file through the same
   crate. It reads the YAML through `lib/yaml.sh`'s cache and the workspace's

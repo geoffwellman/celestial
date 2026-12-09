@@ -12,7 +12,7 @@
 //! a worktree. A zombie, dead or exiting pid runs nothing. smbd forks one
 //! server per client, as the connecting user, that can hold files anywhere
 //! under the shares it exports: it occupies every exported path (named by
-//! the bash `_gc_samba_shares`, through the bridge), and vetoes everything
+//! [`crate::samba`]), and vetoes everything
 //! when they cannot be named. Anything else unreadable, an agent included,
 //! vetoes.
 

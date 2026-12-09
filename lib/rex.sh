@@ -1710,8 +1710,8 @@ _rex_cel() (
 # recorded outlives its runtime: `cel agent start reviewer` refuses a relaunch
 # while a recorded reviewer of the PR is not confirmed live. So each reviewer
 # that died with the server is, once the product agents are back:
-#   - RECONCILED, by the one targeted retirement (lib/gc.sh
-#     reviewer_retire_target): its PID generation has exited and its Rex
+#   - RECONCILED, by the one targeted retirement (`cel gc retire-target`,
+#     rust/crates/cel-gc retire.rs): its PID generation has exited and its Rex
 #     terminal is gone - the dead terminal its own receipt names (its window,
 #     or its session) closed first when Rex proves it runs nothing
 #     (_rex_close_dead_reviewer_terminal), never a session found by label -
@@ -1729,7 +1729,6 @@ _rex_restore_reviewers() { # <names, one per line>
   local name f ws wsname repo pr pane oldpid slot focus kind veto rr rc status view state head line from brief out again fl
   local -a args names
   [ -n "${1:-}" ] || return 0
-  declare -F reviewer_retire_target >/dev/null || . "$CEL_ROOT/lib/gc.sh"
   mapfile -t names <<<"$1"
   for name in "${names[@]}"; do
     [ -n "$name" ] || continue
@@ -1750,7 +1749,7 @@ _rex_restore_reviewers() { # <names, one per line>
     [ -f "$f" ] && _rex_receipt_valid "$f" && _rex_live "$f" && [ "$(jq -r '.pid | tostring' "$f")" != "$oldpid" ] && again=1
     if [ "$again" = 0 ]; then
       _rex_close_dead_reviewer_terminal "$f" || true
-      rc=0; rr="$(reviewer_retire_target "$ws" "$repo" "$pr" 0 "$focus" "$kind" 2>/dev/null)" || rc=$?
+      rc=0; rr="$(_rex_cel gc retire-target "$ws" "$repo" "$pr" 0 "$focus" "$kind" 2>/dev/null)" || rc=$?
       status="$(jq -r '.status // "" | strings' <<<"${rr:-null}" 2>/dev/null)" || status=""
       case "$rc:$status" in
         0:reconciled|0:retired) ;;
@@ -2441,8 +2440,7 @@ cmd_sessions() {
       fi ;;
     retire-reviewer)
       shift
-      . "$CEL_ROOT/lib/gc.sh"
-      cmd_reviewer_retire "$@" ;;
+      exec "$CEL_ROOT/bin/cel" gc retire-reviewer "$@" ;;
     rex-upgrade)
       shift
       . "$CEL_ROOT/lib/steward.sh"

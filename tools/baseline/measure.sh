@@ -45,7 +45,7 @@ PROC = a.proc
 # name -> (cgroup substrings, cmdline regex, files whose commits count)
 COMPONENTS = {
     "steward": (["/cel-steward.service"], r"(^|/)cel steward( |$)", ["lib/steward.sh", "lib/steward-legacy.sh", "lib/steward_timer.sh"]),
-    "gc": (["/cel-gc"], r"(^|/)cel gc( |$)", ["lib/gc.sh", "lib/orphans.sh"]),
+    "gc": (["/cel-gc"], r"(^|/)cel gc( |$)", ["rust/crates/cel-gc/", "lib/orphans.sh"]),
     "inbox_watchers": ([], r"(^|/)cel inbox (watch|wait)( |$)", ["lib/inbox.sh", "lib/inbox-migrate.sh"]),
     "idle_mail_checker": ([], r"claude-idle-mail", ["tools/hooks/claude-session.sh"]),
     "disk_controller": (["/cel-disk-"], r"disk-headroom/controller\.py|(^|/)cel disk( |$)", ["tools/disk-headroom/", "rust/crates/cel-disk/"]),

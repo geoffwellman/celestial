@@ -1,38 +1,52 @@
 //! `cel gc`: reclaims only positively identified, settled worktrees and
 //! panes. A closed PR, a missing pane, or elapsed process lifetime is not
 //! proof that work is disposable. Unknown discovery, process, or Git state
-//! always keeps it. (Port of lib/gc.sh cmd_gc; docs/background-services.md.)
+//! always keeps it. (docs/background-services.md.)
 //!
 //! Native here: the flags, the registry lock, discovery of every candidate
 //! worktree (herdr's, solo agents', every registered repo's), the worktree
-//! pass with its keep cache ([`cache`]) and its one /proc read ([`procs`]),
-//! the stale-record prune, the per-repo report, the reviewer pass
-//! ([`reviewers`], with the gc state files' lock and write in [`state`]), the
-//! empty panes ([`panes`]), the review checkouts ([`checkouts`], their /proc
-//! read in [`procs`] too), the summary and the gc-kept.json cel doctor reads.
+//! pass with its keep cache ([`cache`]) and its one /proc read ([`procs`],
+//! with Samba's exports from [`samba`]), the process identity a removal asks
+//! and the idle reap ([`ident`]), the forge's questions and who asks them
+//! ([`forge`]), the stale-record prune, the per-repo report, the reviewer
+//! pass ([`reviewers`], with the gc state files' lock and write in
+//! [`state`]), the empty panes ([`panes`]), the review checkouts
+//! ([`checkouts`], their /proc read in [`procs`] too), the summary and the
+//! gc-kept.json cel doctor reads.
+//!
+//! Verbs beside the sweep, for the bash that asks them: `cel gc
+//! retire-target` and `cel gc retire-reviewer` (the one targeted
+//! retirement, [`retire`]: `cel pr land` and `cel agent stop reviewer`) and
+//! `cel gc doctor-lines` (what `cel doctor` says of the last sweep).
 //!
 //! Through the bash bridge (cel-proc), because the rules live in other bash
-//! libraries or in gc passes not yet ported: the registry and workspace
-//! readers (registry_names, registry_path, ws_name, ws_product_names,
-//! ws_solo_worktrees, _gc_rc_clones), the agent roster (cel_agent_list), the
-//! forge's per-call fallbacks (`_gc_gh` - gh as the workspace's account -
-//! and _gc_forge_pr_json; [`forge`] asks the rest in one query per account),
-//! repo_default_ref, process
-//! identity before a removal (_gc_agents_removable), Samba's exports
-//! (gc_bridge_samba_shares), the reviewer and review-checkout rules other
-//! bash shares (see [`reviewers`] and [`checkouts`]), and the passes not
-//! ported: idle agents (_gc_reap), --box (box_sweep), --orphans
-//! (orphans_reap) and
-//! the Rust build cache (rt_gc_target).
+//! libraries: the registry and workspace readers (registry_names,
+//! registry_path, ws_name, ws_repo_names, ws_product_names,
+//! ws_solo_worktrees, ws_of_checkout, ws_github_user, forge_repo), gh as a
+//! workspace's account (ws_gh, cel_gh_run), the agent roster
+//! (cel_agent_list), the agents.yaml readers, repo_default_ref, the reviewer
+//! and review-checkout rules other bash shares (see [`reviewers`],
+//! [`retire`] and [`checkouts`]), and the passes kept in bash: --box
+//! (box_sweep), --orphans (orphans_reap) and the Rust build cache
+//! (rt_gc_target).
 
 pub mod cache;
 mod checkouts;
 mod forge;
+mod ident;
+mod jq;
 mod panes;
 pub mod procs;
+mod retire;
 mod reviewers;
+mod samba;
 mod state;
 pub mod sys;
+
+/// The libraries every bridge of `cel gc` sources, beside lib/common.sh.
+const LIBS: &[&str] = &[
+    "registry", "solo", "manifest", "orphans", "box", "run", "memory", "rt", "inbox",
+];
 
 use cache::{is_digits, is_state, Rec};
 use cel_format::json::{self, Value};
@@ -114,6 +128,17 @@ pub fn parse(args: &[String]) -> Result<Opts, String> {
 /// `cel gc <args>`: the exit status. Never exits the process itself, so the
 /// steward's gc step runs the same code in its own process.
 pub fn main(args: &[String]) -> i32 {
+    let rest = args.get(1..).unwrap_or_default();
+    match args.first().map(String::as_str).unwrap_or("") {
+        "doctor-lines" if rest.is_empty() => return retire::doctor_main(),
+        "doctor-lines" => {
+            out(&cel_format::term::err("usage: cel gc doctor-lines"));
+            return 1;
+        }
+        "retire-target" => return verb(rest, retire::target_main),
+        "retire-reviewer" => return verb(rest, retire::stop_main),
+        _ => {}
+    }
     let opts = match parse(args) {
         Ok(o) => o,
         Err(e) => {
@@ -124,22 +149,8 @@ pub fn main(args: &[String]) -> i32 {
     if opts.old_host {
         sys::err("cel gc --host is now cel gc --box (old name works until v0.7)\n");
     }
-    let Some(root) = std::env::var_os("CEL_ROOT").filter(|r| !r.is_empty()) else {
-        out(&cel_format::term::err(
-            "cel gc: CEL_ROOT is not set - run it as cel gc",
-        ));
+    let Some(bridge) = bridge() else {
         return 1;
-    };
-    // inbox: the reviewer reports (cmd_inbox) the bash sweep sent from its
-    // own process, which had every library loaded.
-    let bridge = match Bridge::spawn(Path::new(&root), &["gc", "rt", "inbox"]) {
-        Ok(b) => b,
-        Err(e) => {
-            out(&cel_format::term::err(&format!(
-                "cel gc: cannot start bash: {e}"
-            )));
-            return 1;
-        }
     };
     let mut gc = Gc::new(bridge, opts);
     let code = match gc.run() {
@@ -151,6 +162,43 @@ pub fn main(args: &[String]) -> i32 {
         }
     };
     gc.b.close();
+    code
+}
+
+/// The bridge every `cel gc` job asks the bash it needs through; None (said)
+/// when it cannot start.
+fn bridge() -> Option<Bridge> {
+    let Some(root) = std::env::var_os("CEL_ROOT").filter(|r| !r.is_empty()) else {
+        out(&cel_format::term::err(
+            "cel gc: CEL_ROOT is not set - run it as cel gc",
+        ));
+        return None;
+    };
+    match Bridge::spawn(Path::new(&root), LIBS) {
+        Ok(b) => Some(b),
+        Err(e) => {
+            out(&cel_format::term::err(&format!(
+                "cel gc: cannot start bash: {e}"
+            )));
+            None
+        }
+    }
+}
+
+/// One verb beside the sweep, run with its own bridge: its exit status.
+fn verb(args: &[String], f: fn(&mut Bridge, &[String]) -> R<i32>) -> i32 {
+    let Some(mut b) = bridge() else {
+        return 1;
+    };
+    let code = match f(&mut b, args) {
+        Ok(c) => c,
+        Err(BridgeError::Died(c)) => return c,
+        Err(BridgeError::Io(e)) => {
+            out(&cel_format::term::err(&format!("cel gc: {e}")));
+            1
+        }
+    };
+    b.close();
     code
 }
 
@@ -192,6 +240,12 @@ struct Gc {
     b: Bridge,
     o: Opts,
     proc: Proc,
+    /// The proc root the identity and the reap read ([`ident::proc_root`]).
+    idproc: Proc,
+    idmemo: ident::Memo,
+    /// Every registered repo's clone: "<real clone path>\t<wsdir>\t<repo>"
+    /// lines, read once a sweep.
+    clones: String,
     home: String,
     kept: u64,
     removed: u64,
@@ -220,6 +274,17 @@ struct Gc {
 
 fn lines(s: &str) -> impl Iterator<Item = &str> {
     s.split('\n').filter(|l| !l.is_empty())
+}
+
+/// `~/.herdr/worktrees/*/*` that are directories, in bash's glob order (the
+/// locale's collation, sorted), as the bash walk that chose this pass's row
+/// order gave them. The bridge globs, so the order is bash's own in every
+/// locale; a directory listing's order is the filesystem's and differs
+/// from box to box.
+fn worktree_dirs(b: &mut Bridge, home: &str) -> R<Vec<String>> {
+    let root = format!("{home}/.herdr/worktrees");
+    let r = b.call(&["cel_bridge_dirs", &root, "*/*"])?;
+    Ok(lines(&r.out).map(str::to_string).collect())
 }
 
 /// jq's `.a.b` on a value, null when a step is absent or not an object.
@@ -318,6 +383,9 @@ impl Gc {
             b,
             o,
             proc: Proc::default(),
+            idproc: ident::proc_root(),
+            idmemo: ident::Memo::default(),
+            clones: String::new(),
             home: std::env::var("HOME").unwrap_or_default(),
             kept: 0,
             removed: 0,
@@ -366,18 +434,8 @@ impl Gc {
         }
     }
 
-    fn state_dir(&self) -> PathBuf {
-        match std::env::var("XDG_STATE_HOME") {
-            Ok(x) if !x.is_empty() => PathBuf::from(x).join("cel"),
-            _ => PathBuf::from(&self.home).join(".local/state/cel"),
-        }
-    }
-
     fn env_path(&self, var: &str, file: &str) -> PathBuf {
-        match std::env::var(var) {
-            Ok(x) if !x.is_empty() => PathBuf::from(x),
-            _ => self.state_dir().join(file),
-        }
+        state_path(var, file)
     }
 
     fn run(&mut self) -> R<i32> {
@@ -451,8 +509,8 @@ impl Gc {
             return Ok(0);
         };
 
-        self.b.run(&["gc_bridge_init", dry])?;
-        let clones = self.b.get("_GC_CLONES")?;
+        self.clones = self.rc_clones()?;
+        let clones = self.clones.clone();
         // NEVER SILENT: announce the sweep up front, so a slow run is
         // distinguishable from a hung one.
         sys::err(&format!(
@@ -496,11 +554,11 @@ impl Gc {
                 repo: false,
             });
         }
-        let dirs = self.b.call(&["gc_bridge_worktree_dirs"])?.out;
-        for d in lines(&dirs) {
+        let dirs = worktree_dirs(&mut self.b, &self.home)?;
+        for d in &dirs {
             if !self.managed.iter().any(|m| m == d) {
                 self.cands.push(Cand {
-                    dir: d.to_string(),
+                    dir: d.clone(),
                     ws: String::new(),
                     solo: false,
                     repo: false,
@@ -509,10 +567,7 @@ impl Gc {
         }
         // A SOLO AGENT'S OWN WORKTREES: they must show a MERGED or CLOSED PR
         // for their exact head, as one with no PR yet may be brand new.
-        let solo = self
-            .b
-            .call(&["gc_bridge_solo_worktrees", &self.names.clone()])?
-            .out;
+        let solo = self.solo_worktrees()?;
         for d in lines(&solo) {
             self.cands.push(Cand {
                 dir: d.to_string(),
@@ -550,13 +605,27 @@ impl Gc {
         let repos_json = self.repo_report();
         let mut reaped = 0u64;
         if let Some(h) = self.o.reap.clone() {
-            let (agents, names) = (self.agents.clone(), self.names.clone());
-            self.b.run(&["_gc_reap", &h, dry, &agents, &names])?;
-            reaped = self.b.get("reaped")?.parse().unwrap_or(0);
-            let stubborn: u64 = self.b.get("GC_KEPT[stubborn]")?.parse().unwrap_or(0);
-            if stubborn > 0 {
-                *self.counts.entry("stubborn").or_insert(0) += stubborn;
-                self.kept += stubborn;
+            let (agents, names, home) =
+                (self.agents.clone(), self.names.clone(), self.home.clone());
+            let file = state_dir().join("gc-idle.json");
+            let mut w = ident::Live {
+                b: &mut self.b,
+                m: &mut self.idmemo,
+            };
+            let r = ident::reap(
+                &self.idproc,
+                &mut w,
+                &h,
+                self.o.dry,
+                &agents,
+                &names,
+                &home,
+                &file,
+            )?;
+            reaped = r.reaped;
+            if r.stubborn > 0 {
+                *self.counts.entry("stubborn").or_insert(0) += r.stubborn;
+                self.kept += r.stubborn;
             }
         }
         // THE REVIEWERS, which no pass here ever looked at: a reviewer runs in
@@ -833,12 +902,7 @@ impl Gc {
 
     fn snap_load(&mut self) -> R<()> {
         if self.snap.is_none() {
-            let mut sh = BridgeShares(&mut self.b, None);
-            let s = Snapshot::load(&self.proc, &mut sh);
-            if let Some(e) = sh.1 {
-                return Err(e);
-            }
-            self.snap = Some(s);
+            self.snap = Some(Snapshot::load(&self.proc, &mut samba::System));
         }
         Ok(())
     }
@@ -848,18 +912,65 @@ impl Gc {
         Ok(self.snap.as_ref().is_some_and(|s| s.has_process(d)))
     }
 
+    /// The live check right before a removal: /proc again, and Samba's
+    /// exports read afresh.
     fn has_process_live(&mut self, d: &str) -> R<bool> {
-        let mut sh = BridgeShares(&mut self.b, None);
-        let live = Snapshot::fresh(&self.proc, &mut sh, d);
-        match sh.1 {
-            Some(e) => Err(e),
-            None => Ok(live),
-        }
+        Ok(Snapshot::fresh(&self.proc, &mut samba::System, d))
     }
 
     fn default_ref(&mut self, d: &str) -> R<Option<String>> {
         let r = self.b.call(&["repo_default_ref", d])?;
         Ok(r.ok().then_some(r.out))
+    }
+
+    /// Every agent in `d` is an identified runtime of ours ([`ident`]).
+    fn removable(&mut self, agents: &str, d: &str) -> R<bool> {
+        let (names, home) = (self.names.clone(), self.home.clone());
+        let mut w = ident::Live {
+            b: &mut self.b,
+            m: &mut self.idmemo,
+        };
+        ident::removable(&self.idproc, &mut w, agents, d, &names, &home)
+    }
+
+    /// Every repo every registered workspace declares, by the real path of
+    /// its clone (repos/<r> may be a symlink to a clone elsewhere):
+    /// "<real clone path>\t<wsdir>\t<repo>" lines.
+    fn rc_clones(&mut self) -> R<String> {
+        let mut out = Vec::new();
+        for ws in lines(&self.names.clone()) {
+            let p = self.b.call_quiet(&["registry_path", ws])?;
+            if !p.ok() || p.out.is_empty() || !Path::new(&p.out).join("workspace.yaml").is_file() {
+                continue;
+            }
+            let repos = self.b.call_quiet(&["ws_repo_names", &p.out])?.out;
+            for r in lines(&repos) {
+                if let Some(real) =
+                    readlink_f(&format!("{}/repos/{r}", p.out)).filter(|x| Path::new(x).is_dir())
+                {
+                    out.push(format!("{real}\t{}\t{r}", p.out));
+                }
+            }
+        }
+        Ok(out.join("\n"))
+    }
+
+    /// A SOLO AGENT'S OWN WORKTREES (<ws>/.cel/solo/<product>/<branch>), one
+    /// per line.
+    fn solo_worktrees(&mut self) -> R<String> {
+        let mut out = Vec::new();
+        for ws in lines(&self.names.clone()) {
+            let p = self.b.call_quiet(&["registry_path", ws])?;
+            if !p.ok() {
+                continue;
+            }
+            let products = self.b.call_quiet(&["ws_product_names", &p.out])?.out;
+            for sp in products.split_whitespace() {
+                let wts = self.b.call(&["ws_solo_worktrees", &p.out, sp])?.out;
+                out.extend(lines(&wts).map(str::to_string));
+            }
+        }
+        Ok(out.join("\n"))
     }
 
     /// `_gc_landed_clean`: a clean tree whose HEAD the remote default
@@ -886,9 +997,7 @@ impl Gc {
         if !head.ok {
             return Ok(false);
         }
-        let pr = self
-            .b
-            .call_quiet(&["_gc_gh", d, "pr", "view", "--json", "state,headRefOid"])?;
+        let pr = self.gc_gh(d, &["pr", "view", "--json", "state,headRefOid"])?;
         Ok(pr.ok() && merged_head(&pr.out, &head.out) == Some(true))
     }
 
@@ -1056,9 +1165,7 @@ impl Gc {
             return Ok(false);
         }
         if row.merged.is_empty() {
-            let pr =
-                self.b
-                    .call_quiet(&["_gc_gh", d, "pr", "view", "--json", "state,headRefOid"])?;
+            let pr = self.gc_gh(d, &["pr", "view", "--json", "state,headRefOid"])?;
             if !pr.ok() {
                 return Ok(false);
             }
@@ -1220,8 +1327,7 @@ impl Gc {
         }
         let a = self.b.call_quiet(&["cel_agent_list"])?;
         self.agents = a.out.clone();
-        let names = self.names.clone();
-        if !a.ok() || self.b.cond(&["_gc_agents_removable", &a.out, d, &names])? != 0 {
+        if !a.ok() || !self.removable(&a.out, d)? {
             self.keep("unidentified", d);
             return Ok(());
         }
@@ -1450,23 +1556,6 @@ impl Gc {
     }
 }
 
-/// The bridge's `_gc_samba_shares` for a [`Snapshot`]; a bridge failure is
-/// kept to be returned once the snapshot is done.
-struct BridgeShares<'a>(&'a mut Bridge, Option<BridgeError>);
-
-impl procs::Shares for BridgeShares<'_> {
-    fn samba_shares(&mut self) -> Option<Vec<String>> {
-        match self.0.call(&["gc_bridge_samba_shares"]) {
-            Ok(r) if r.ok() => Some(lines(&r.out).map(str::to_string).collect()),
-            Ok(_) => None,
-            Err(e) => {
-                self.1 = Some(e);
-                None
-            }
-        }
-    }
-}
-
 fn workspace_ids(roster: &str) -> Option<Vec<String>> {
     let v = json::parse(roster).ok()?;
     let Some(Value::Arr(ws)) = path(&v, &["result", "workspaces"]) else {
@@ -1603,18 +1692,27 @@ fn prune_due(common: &str) -> Option<Vec<String>> {
     Some(due)
 }
 
+/// `${XDG_STATE_HOME:-$HOME/.local/state}/cel`.
+pub(crate) fn state_dir() -> PathBuf {
+    let env = |k: &str| std::env::var(k).ok().filter(|v| !v.is_empty());
+    env("XDG_STATE_HOME")
+        .map(|x| PathBuf::from(x).join("cel"))
+        .unwrap_or_else(|| PathBuf::from(env("HOME").unwrap_or_default()).join(".local/state/cel"))
+}
+
+/// A gc state file: `var` when it is set, else `<state_dir>/<file>`.
+pub(crate) fn state_path(var: &str, file: &str) -> PathBuf {
+    match std::env::var(var) {
+        Ok(p) if !p.is_empty() => PathBuf::from(p),
+        _ => state_dir().join(file),
+    }
+}
+
 /// Where the reviewer pass writes what its last sweep stopped, one line
 /// (CEL_GC_IDLE_STOP_LAST, else `$XDG_STATE_HOME/cel/gc-idle-stop-last.txt`):
 /// the steward's memory pressure warning names it.
 pub fn idle_stop_last() -> PathBuf {
-    let var = |k: &str| std::env::var(k).ok().filter(|v| !v.is_empty());
-    if let Some(p) = var("CEL_GC_IDLE_STOP_LAST") {
-        return PathBuf::from(p);
-    }
-    var("XDG_STATE_HOME")
-        .map(|x| PathBuf::from(x).join("cel"))
-        .unwrap_or_else(|| PathBuf::from(var("HOME").unwrap_or_default()).join(".local/state/cel"))
-        .join("gc-idle-stop-last.txt")
+    state_path("CEL_GC_IDLE_STOP_LAST", "gc-idle-stop-last.txt")
 }
 
 /// The summary's " (n reason, ...)", reasons in check order, zeros omitted.

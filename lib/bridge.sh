@@ -38,16 +38,31 @@ _cel_bridge_env() { # <n> <NAME=VALUE...> <argv...>
   "$@"
 }
 
-# Two shapes a bash job wrote around a call, for the job that now asks it:
+# Three shapes a bash job wrote around a call, for the job that now asks it:
 # <text> as the function's input, as `printf '%s\n' "$text" | fn` gave it;
-# and a call with its output thrown away that still runs in this shell, as
-# `fn >/dev/null 2>&1 || ...` did (an `exit` inside ends the job, as it did).
+# a call with its output thrown away that still runs in this shell, as
+# `fn >/dev/null 2>&1 || ...` did (an `exit` inside ends the job, as it did);
+# and a call run in <dir>, as `(cd "$dir" && fn ...)` did (in a subshell:
+# use it as a `call`, never a `run`, or the bridge itself moves).
 cel_bridge_feed() { # <text> <fn> [args...]
   local _b_in="$1"; shift
   "$@" <<<"$_b_in"
 }
 cel_bridge_quiet() { # <fn> [args...]
   "$@" >/dev/null 2>&1
+}
+cel_bridge_in() { # <dir> <fn> [args...]
+  local _b_d="$1"; shift
+  cd -- "$_b_d" && "$@"
+}
+# The directories `"$dir"/<pattern>` names, one per line, in the shell's glob
+# order - sorted by the locale's collation, as `for d in "$dir"/*/*` gives
+# them - for a job whose bash walked a glob. `compgen -G` is no substitute:
+# bash 5.3 sorts its matches, but CI's bash 5.2 gave them in listing order.
+cel_bridge_dirs() { # <dir> <pattern, no spaces>
+  local _b_d
+  # shellcheck disable=SC2086 # the pattern is globbed, as the job's was
+  for _b_d in "$1"/$2; do [ ! -d "$_b_d" ] || printf '%s\n' "$_b_d"; done
 }
 
 cel_bridge_serve() {
