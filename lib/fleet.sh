@@ -89,8 +89,9 @@ _fleet_server_line() { # <name> <owner> <port> <mem> <ttl-hours|permanent>
 
 # WHERE THE PRODUCT AGENT STANDS, which is the directory its memory is
 # attributed to. A declared product has its own directory under products/; an
-# implicit product is only a repo checkout. The same derivation lib/steward.sh
-# makes for the same reason - identity in this plane comes from paths - and
+# implicit product is only a repo checkout. The same derivation the steward
+# makes (rust/crates/cel-steward/src/steps/mod.rs), for the same reason -
+# identity in this plane comes from paths - and
 # reading the wrong one reports zero for a live pane, which an operator cannot
 # tell apart from an agent that is not running.
 _fleet_orch_dir() { # <wsdir> <product>

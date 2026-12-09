@@ -846,7 +846,8 @@ _sub_direct_accounts() {
   return 0
 }
 
-# provider<TAB>account<TAB>token. FROZEN: lib/steward.sh reads exactly this.
+# provider<TAB>account<TAB>token. FROZEN: the steward's subscriptions step
+# (rust/crates/cel-steward/src/steps/subs.rs) reads exactly this.
 _subscription_accounts() {
   _sub_direct_accounts | cut -f1,2,3
 }

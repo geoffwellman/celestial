@@ -448,32 +448,6 @@ EOS
   _upd_cleanup
 }
 
-# The steward is the only thing that checks for a new release on its own, so
-# it is also the only thing that can tell the dashboard about one.
-test_steward_writes_and_clears_the_available_marker() {
-  # The channel fixture, not the bare one: with the box itself on the main
-  # channel, an unisolated CEL_CONFIG_FILE would make this test follow the REAL
-  # config and post "3 new commits" into every real root mailbox.
-  _upd_channel_fixture
-  printf 'update:\n  channel: release\n' >"$CEL_CONFIG_FILE"
-  source "$_UPD_REPO/lib/steward.sh"
-  CEL_ROOT="$ROOT"
-  _steward_update_check >/dev/null 2>&1
-  assert_eq "$(tr -d '[:space:]' <"$CEL_UPDATE_DIR/available")" '0.3.0' || {
-    _upd_cleanup
-    return 1
-  }
-
-  git -C "$ROOT" reset -q --hard v0.3.0
-  _steward_update_check >/dev/null 2>&1
-  [ -f "$CEL_UPDATE_DIR/available" ] && {
-    echo "marker survived a box that is current"
-    _upd_cleanup
-    return 1
-  }
-  _upd_cleanup
-}
-
 # The chip is read from disk per request: the steward writes that file hours
 # after the dashboard booted, and a dashboard that only reads it at startup
 # would never show an update at all.
@@ -1029,27 +1003,6 @@ test_reconcile_archive_waits_for_the_archive_lock() {
   wait "$holder"; wait "$pid"
   [ ! -e "$a/delegations.json" ] || { cat "$T/pass.out"; _upd_cleanup; return 1; }
   assert_eq "$(cat "$a/archive/delegations.json")" "ours" || { _upd_cleanup; return 1; }
-  _upd_cleanup
-}
-
-# What the steward writes is what the dashboard chip shows, so on main it has
-# to be the distance and the sha rather than a version that has not happened.
-test_steward_marks_main_commits_and_clears_when_caught_up() {
-  _upd_channel_fixture
-  printf 'update:\n  channel: main\n' >"$CEL_CONFIG_FILE"
-  source "$_UPD_REPO/lib/steward.sh"
-  CEL_ROOT="$ROOT"
-  _steward_update_check >/dev/null 2>&1
-  assert_contains "$(cat "$CEL_UPDATE_DIR/available")" 'main+3 ' || { _upd_cleanup; return 1; }
-
-  git -C "$ROOT" fetch -q origin main
-  git -C "$ROOT" reset -q --hard origin/main
-  _steward_update_check >/dev/null 2>&1
-  [ -f "$CEL_UPDATE_DIR/available" ] && {
-    echo "marker survived a box that is level with main"
-    _upd_cleanup
-    return 1
-  }
   _upd_cleanup
 }
 

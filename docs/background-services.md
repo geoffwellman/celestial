@@ -128,7 +128,10 @@ launch lines, box memory, orphans, declared services, the suite lock, the
 box's own servers, orphaned test servers, the serve and preview sweeps,
 idle build daemons, the orchestrators' saved sessions and the fleet cache
 warm-up. The rest run as bash functions in one bridge shell per tick, in
-the same order.
+the same order: the solo sweep, the team sweep and the duplicate-runtime
+check (`lib/steward-legacy.sh`), and the risk checkpoint's labels, the
+run engine and the product-image rebuild (`lib/steward.sh`, which also holds what the native steps still
+ask the bridge for). No other step has a bash copy.
 **A failing step ends the tick**, as it did under the bash tick's `set -e`:
 its line reads `steward step <name> <ms>ms failed (exit N)`, no later step
 starts, and the service exits N (a step already running beside it, below,
