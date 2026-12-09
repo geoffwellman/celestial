@@ -112,6 +112,10 @@ case "$method $path" in
   "POST $R/issues/"*/comments)
     [ "${STUB_FJ_WRITE:-ok}" = ok ] || say 403 "$(cat "$FJX/forbidden.json")"
     say 201 "$(jq -nc --argjson b "$body" '{id: 901, body: $b.body}')" ;;
+  # open issues, two a page whatever `limit` asks: STUB_FJ_ISSUES, a JSON
+  # array of the API's issues (a PR among them, as the endpoint lists PRs too)
+  "GET $R/issues")
+    say 200 "$(jq -c --argjson p "$page" '.[($p - 1) * 2:$p * 2]' <<<"${STUB_FJ_ISSUES:-[]}")" ;;
   # Actions: runs page by page (head_sha filters, as the server does); run 9
   # and its jobs; job 15's plain-text log; a job rerun answers 204.
   "GET $R/actions/runs")

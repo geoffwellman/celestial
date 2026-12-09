@@ -39,6 +39,7 @@ case "$1 $2" in
       *)                   cat "${FX_VIEW:-$FX/pr-view.json}" ;;
     esac ;;
   "pr list") cat "$FX/pr-list.json" ;;
+  "issue list") printf '%s\n' "${STUB_GH_ISSUES:-[]}" ;;
   "pr close") echo "✓ Closed pull request acme/widget#12" >&2 ;;
   "pr ready") echo "✓ Pull request acme/widget#12 is marked as \"ready for review\"" >&2 ;;
   "pr comment")
@@ -242,6 +243,27 @@ test_forge_pr_list_passes_filters_and_normalises_each_pr() {
     "12:clean:false:octo-bot 14:conflicting:true:app/dependabot" || { rm -rf "$T"; return 1; }
   assert_fails forge_pr_list "$T" widget opened || { rm -rf "$T"; return 1; }
   assert_fails forge_pr_list "$T" widget open --limit 0 || { rm -rf "$T"; return 1; }
+  rm -rf "$T"
+}
+
+# A repo's open issues, never its PRs, in one shape on either forge.
+test_forge_issue_list_reads_the_open_issues_on_either_forge() {
+  _forge_ws git@github.com:acme/widget.git; _forge_gh_stub
+  local out
+  out="$(STUB_GH_ISSUES='[{"number":7,"title":"It breaks","author":{"login":"octo"},"createdAt":"2026-12-01T00:00:00Z","url":"https://github.com/acme/widget/issues/7"}]' \
+    forge_issue_list "$T" widget --limit 40)" || { cat "$GH_LOG"; rm -rf "$T"; return 1; }
+  _json_eq "$out" '[{"number":7,"title":"It breaks","author":"octo","created_at":"2026-12-01T00:00:00Z","url":"https://github.com/acme/widget/issues/7"}]' || { rm -rf "$T"; return 1; }
+  assert_contains "$(cat "$GH_LOG")" "issue list --repo acme/widget --state open --limit 40 --json number,title,author,createdAt,url" || { rm -rf "$T"; return 1; }
+  assert_fails forge_issue_list "$T" widget --limit 0 || { rm -rf "$T"; return 1; }
+  rm -rf "$T"
+  _fj_ws
+  out="$(STUB_FJ_ISSUES='[{"number":9,"title":"Nine","user":{"login":"geoff"},"created_at":"2026-12-02T00:00:00Z","html_url":"http://forgejo.internal/geoff/gizmo/issues/9"},
+    {"number":8,"title":"A PR","user":{"login":"geoff"},"pull_request":{"merged":false}},
+    {"number":5,"title":"Five","user":{"login":"helper-bot"},"created_at":"2026-11-02T00:00:00Z","html_url":"http://forgejo.internal/geoff/gizmo/issues/5"}]' \
+    forge_issue_list "$T" widget)" || { cat "$FJ_LOG"; rm -rf "$T"; return 1; }
+  assert_eq "$(jq -r 'map("\(.number):\(.title):\(.author)") | join(" ")' <<<"$out")" "9:Nine:geoff 5:Five:helper-bot" || { rm -rf "$T"; return 1; }
+  assert_contains "$(cat "$FJ_LOG")" "issues?state=open&type=issues&limit=50&page=2" || { rm -rf "$T"; return 1; }
+  _fj_no_gh || { rm -rf "$T"; return 1; }
   rm -rf "$T"
 }
 

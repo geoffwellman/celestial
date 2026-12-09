@@ -18,6 +18,7 @@ use std::time::Instant;
 use serde_json::Value;
 
 use crate::load::{bash_in, READ_SECS};
+use crate::recurring::{AgentNow, JobAgent, JobStart, Jobs};
 use crate::steps::{
     lane, Hands, KeyAt, Launch, Mail, Place, Shutdown, Spawn, Spent, StepKey, LAUNCH_SECS,
     SHUTDOWN_SECS,
@@ -322,5 +323,143 @@ impl Hands for Host {
 
     fn out_of_time(&mut self) -> bool {
         self.until.is_some_and(|u| Instant::now() >= u)
+    }
+}
+
+/// The pairs a trigger read answers, `[{<a>: ..., <b>: ...}, ...]`.
+fn pairs(out: &str, a: &str, b: &str) -> Result<Vec<(String, String)>, String> {
+    let v: Value = serde_json::from_str(out.trim())
+        .map_err(|e| format!("its forge's answer does not parse: {e}"))?;
+    let s = |x: &Value, k: &str| x.get(k).and_then(Value::as_str).map(String::from);
+    v.as_array()
+        .ok_or("its forge's answer is not a list")?
+        .iter()
+        .map(|x| match (s(x, a), s(x, b)) {
+            (Some(p), Some(q)) => Ok((p, q)),
+            _ => Err(format!(
+                "its forge's answer has an entry with no {a} or {b}: {x}"
+            )),
+        })
+        .collect()
+}
+
+/// A recurring job's hands (src/recurring.rs), through `lib/pipeline.sh`.
+impl Jobs for Host {
+    fn heads(&mut self, product: &str) -> Result<Vec<(String, String)>, String> {
+        let ws = self.ws.display().to_string();
+        pairs(
+            &self.lib(READ_SECS, "pipeline_job_heads", &[&ws, product])?,
+            "pr",
+            "head",
+        )
+    }
+
+    fn issues(&mut self, product: &str) -> Result<Vec<(String, String)>, String> {
+        let ws = self.ws.display().to_string();
+        pairs(
+            &self.lib(READ_SECS, "pipeline_job_issues", &[&ws, product])?,
+            "issue",
+            "title",
+        )
+    }
+
+    fn agent(&mut self, a: &JobAgent, last: Option<&(i64, String)>) -> AgentNow {
+        let ws = self.ws.display().to_string();
+        let (pid, start) = last.map_or((String::new(), String::new()), |(p, s)| {
+            (p.to_string(), s.clone())
+        });
+        let out = match self.lib(
+            READ_SECS,
+            "pipeline_job_agent",
+            &[
+                &ws,
+                &a.product,
+                &a.lane,
+                a.sandbox.as_deref().unwrap_or(""),
+                &pid,
+                &start,
+            ],
+        ) {
+            Ok(o) => o,
+            Err(e) => return AgentNow::Unknown(e),
+        };
+        let line = out.lines().next().unwrap_or_default();
+        let (word, why) = line.split_once('\t').unwrap_or((line, ""));
+        match word.trim() {
+            "idle" => AgentNow::Idle,
+            "working" => AgentNow::Working,
+            "absent" => AgentNow::Absent,
+            "died" => AgentNow::Died(why.to_string()),
+            "stopped" => AgentNow::Stopped(why.to_string()),
+            "unknown" => AgentNow::Unknown(why.to_string()),
+            w => AgentNow::Unknown(format!("its state read \"{w}\"")),
+        }
+    }
+
+    fn runtime(&mut self, a: &JobAgent) -> Option<(i64, String)> {
+        let ws = self.ws.display().to_string();
+        let out = self
+            .lib(
+                READ_SECS,
+                "pipeline_job_runtime",
+                &[&ws, &a.product, &a.lane],
+            )
+            .ok()?;
+        let (pid, start) = out.trim().split_once('\t')?;
+        Some((pid.parse().ok()?, start.to_string()))
+    }
+
+    fn read(&mut self, to: &str, fp: &str) -> Option<bool> {
+        let ws = self.ws.display().to_string();
+        match self
+            .lib(READ_SECS, "pipeline_job_read", &[&ws, to, fp])
+            .ok()?
+            .trim()
+        {
+            "read" => Some(true),
+            "unread" => Some(false),
+            _ => None,
+        }
+    }
+
+    fn start(&mut self, s: &JobStart) -> Result<(), String> {
+        let (ws, dir) = (self.ws.display().to_string(), s.dir.display().to_string());
+        self.lib(
+            READ_SECS,
+            "pipeline_detach",
+            &[
+                &s.unit,
+                &dir,
+                &ws,
+                "launch",
+                &LAUNCH_SECS.to_string(),
+                &s.product,
+                &s.lane,
+                s.profile.as_deref().unwrap_or(""),
+                s.sandbox.as_deref().unwrap_or(""),
+                "--restart",
+                "--fresh",
+            ],
+        )
+        .map(|_| ())
+    }
+
+    fn task(&mut self, to: &str, fp: &str, text: &str) -> Result<(), String> {
+        bash_in(
+            READ_SECS,
+            Some(&self.ws),
+            &[],
+            r#"exec "$1/bin/cel" inbox send "$2" "$3" --from steward --fp "$4""#,
+            &[to, text, fp],
+        )
+        .map(|_| ())
+    }
+
+    fn tell(&mut self, to: &str, text: &str) -> Result<(), String> {
+        Hands::mail(self, to, text)
+    }
+
+    fn late(&mut self) -> bool {
+        Hands::out_of_time(self)
     }
 }

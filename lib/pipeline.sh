@@ -4,18 +4,19 @@
 # does outside its run's record, each through cel's own commands - no
 # launcher, mailer or sandbox of its own.
 #
-#   pipeline_launch <ws> <product> <lane> <profile|""> <provider|"">
+#   pipeline_launch <ws> <product> <lane> <profile|""> <provider|""> [--restart --fresh]
 #       a one-time step's agent: a lane of the product's agent, `cel agent
 #       start solo --lane`, on this host or in a sandbox (--sandbox, whose
-#       capped model token may use the profile's model)
+#       capped model token may use the profile's model); with --restart
+#       --fresh, a recurring job's agent in a fresh session
 #   pipeline_detach <unit> <dir> <cwd> exact <cmd> [K=V...]
 #   pipeline_detach <unit> <dir> <cwd> cel <cmd>
 #   pipeline_detach <unit> <dir> <cwd> dispatch <provider> <product> <max-usd> <ref|""> <timeout-secs> <cmd> [K=V...]
 #       a step's command, detached from the steward's tick
-#   pipeline_detach <unit> <dir> <cwd> launch <secs> <product> <lane> <profile|""> <provider|"">
+#   pipeline_detach <unit> <dir> <cwd> launch <secs> <product> <lane> <profile|""> <provider|""> [--restart --fresh]
 #   pipeline_detach <unit> <dir> <cwd> end <secs> <product> <lane>
-#       a one-time step's agent started (pipeline_launch), or shut down
-#       (pipeline_end_agent), detached the same way and stopped after <secs>
+#       an agent started (pipeline_launch), or a one-time step's agent shut
+#       down (pipeline_end_agent), detached the same way and stopped after <secs>
 #   pipeline_stop <unit> <dir>   a step's command stopped: its timeout passed
 #   pipeline_agent_gone <ws> <product> <lane> <provider|"">
 #       why a one-time step's agent is gone, or nothing while it is not
@@ -36,6 +37,14 @@
 #       the verdict recorded for the PR, and its forge's review decision
 #   pipeline_adopt_checks <ws> <repo> <n>    the PR's checks
 #       what `cel pipeline adopt` reads (adopt.rs calls these): reads only
+#   pipeline_job_heads <ws> <product>        its open PRs ready for review, with their heads
+#   pipeline_job_issues <ws> <product>       its open issues
+#   pipeline_job_agent <ws> <product> <lane> <provider|""> <pid|""> <pid-start|"">
+#       how a recurring job's agent is now: running (idle, working), never
+#       started, died, or stopped by the owner
+#   pipeline_job_runtime <ws> <product> <lane>   its running runtime's pid and start
+#   pipeline_job_read <ws> <agent> <fp>      has it read the mail of that key
+#       what a recurring job reads (recurring.rs calls these): reads only
 [ -n "${_CEL_PIPELINE:-}" ] && return 0
 _CEL_PIPELINE=1
 # shellcheck source=lib/common.sh
@@ -56,10 +65,11 @@ _CEL_PIPELINE=1
 # gets its own capped model token, and reaches models through its model
 # link); that token may use the step's profile's model - the step's
 # profile, else the one the product's agent starts on - named as the
-# sandbox's proxy serves it.
-pipeline_launch() { # <ws> <product> <lane> <profile|""> <provider|"">
+# sandbox's proxy serves it. A RECURRING JOB'S AGENT is started the same way,
+# with --restart --fresh (src/recurring.rs): a fresh session each job.
+pipeline_launch() { # <ws> <product> <lane> <profile|""> <provider|""> [--restart --fresh]
   local ws="$1" product="$2" lane="$3" profile="$4" provider="$5" p m
-  local -a args=(agent start solo --product "$product" --lane "$lane" --session-backend rex)
+  local -a args=(agent start solo --product "$product" --lane "$lane" --session-backend rex "${@:6}")
   [ -z "$profile" ] || args+=(--profile "$profile")
   if [ -n "$provider" ]; then
     p="${profile:-$(role_profile_for "$ws" orchestrator "$product")}"
@@ -512,4 +522,111 @@ pipeline_adopt_review() { # <ws> <repo> <n> <head>
     decision="$(jq -c '.decision // "none"' <<<"$decision")" || return 1
   fi
   jq -cn --argjson r "$rec" --argjson d "$decision" '{recorded: $r, decision: $d}'
+}
+
+# WHAT A RECURRING JOB READS (docs/pipelines.md "Recurring jobs";
+# rust/crates/cel-pipeline/src/recurring.rs calls these): its triggers from
+# the product's repos' forges through lib/forge.sh - its read operations
+# only - and how its agent is, from the agent list, its Rex record and its
+# sandbox. Nothing here writes, to the forge or to this host.
+
+# The product's repos that this workspace declares.
+_pipeline_job_repos() { # <ws> <product>
+  ws_product_repos "$1" "$2" | grep -xFf <(ws_repo_names "$1")
+}
+
+# Every open PR of <product>'s repos that is ready for review (not a draft),
+# with its head: [{pr: "<repo>#<n>", head}]. A repo with as many open PRs as
+# are read at once is refused, as adopt's is.
+pipeline_job_heads() { # <ws> <product>
+  local ws="$1" repo out all='[]'
+  for repo in $(_pipeline_job_repos "$ws" "$2"); do
+    out="$(pipeline_adopt_open "$ws" "$repo")" || { [ -z "$out" ] || echo "$out"; return 1; }
+    all="$(jq -c --arg r "$repo" --argjson o "$out" \
+      '. + [$o[] | select(.draft != true and (.head_sha // "") != "") | {pr: "\($r)#\(.number)", head: .head_sha}]' <<<"$all")" || return 1
+  done
+  printf '%s\n' "$all"
+}
+
+# Every open issue of <product>'s repos: [{issue: "<repo>#<n>", title}], each
+# repo's read whole or refused, as its PRs are.
+pipeline_job_issues() { # <ws> <product>
+  local ws="$1" repo out all='[]'
+  for repo in $(_pipeline_job_repos "$ws" "$2"); do
+    out="$(forge_issue_list "$ws" "$repo" --limit "$_PIPELINE_ADOPT_MAX")" || return 1
+    [ "$(jq 'length' <<<"$out")" -lt "$_PIPELINE_ADOPT_MAX" ] \
+      || { echo "$repo has $_PIPELINE_ADOPT_MAX or more open issues, more than are read at once: some would be left out, so none is read"; return 1; }
+    all="$(jq -c --arg r "$repo" --argjson o "$out" '. + [$o[] | {issue: "\($r)#\(.number)", title: (.title // "")}]' <<<"$all")" || return 1
+  done
+  printf '%s\n' "$all"
+}
+
+# HOW A RECURRING JOB'S AGENT IS NOW, one line:
+#   idle | working       running: its turn over, or in one (or blocked on a person)
+#   absent               not running, and no runtime of it is named: a fresh
+#                        session may start
+#   died<TAB><how>       not running: the runtime <pid> <pid-start> its last job
+#                        started died (killed, crashed) - a fresh session may start
+#   stopped<TAB><why>    the owner stopped it, and nothing starts it: on this
+#                        host, that runtime was closed from its own terminal, its
+#                        terminal was closed, or its Rex receipt is gone (`cel ws
+#                        down`, a retirement) - lib/rex.sh rex_death_check; in a
+#                        sandbox, its sandbox is his to resume (RUN_SANDBOX_OWNERS_JQ),
+#                        whatever its terminal did, as cel stops an idle one itself
+#   unknown<TAB><why>    it cannot be told now (asked again next tick)
+pipeline_job_agent() { # <ws> <product> <lane> <provider|""> <pid|""> <pid-start|"">
+  local ws="$1" product="$2" lane="$3" provider="$4" pid="$5" start="$6" name roster st id line
+  # shellcheck source=lib/run.sh
+  . "${BASH_SOURCE[0]%/*}/run.sh"
+  name="$(cel_alias_norm "$product/$lane")"
+  roster="$(cel_agent_list 2>/dev/null)" || { printf 'unknown\tthe agent list is unreadable\n'; return 0; }
+  st="$(jq -r --arg n "$name" 'first(.result.agents[] | select(.name == $n) | (.agent_status // "unknown")) // ""' <<<"$roster")" \
+    || { printf 'unknown\tthe agent list is unreadable\n'; return 0; }
+  case "$st" in
+    idle) echo idle; return 0 ;;
+    working|blocked) echo working; return 0 ;;
+    '') ;;
+    *) printf 'unknown\tit is on the agent list as %s\n' "$st"; return 0 ;;
+  esac
+  if [ -n "$provider" ]; then
+    id="$("$CEL_ROOT/bin/cel" sandbox list --owner "$name" --all 2>/dev/null)" \
+      && id="$(jq -er --arg w "$(ws_name "$ws")" --arg a "$name" \
+        'if type == "array" then [.[] | select(.purpose == "agent" and .workspace == $w and .agent == $a)] | sort_by(.created_at) | last | .id // ""
+         else error("not a list") end' <<<"$id" 2>/dev/null)" \
+      || { printf 'unknown\tits sandboxes could not be listed\n'; return 0; }
+    if [ -n "$id" ]; then
+      st="$("$CEL_ROOT/bin/cel" sandbox status "$id" 2>/dev/null)" || { printf 'unknown\tsandbox %s could not be read\n' "$id"; return 0; }
+      if jq -e "$RUN_SANDBOX_OWNERS_JQ" <<<"$st" >/dev/null 2>&1; then
+        printf 'stopped\tits sandbox %s is the owner'"'"'s to resume (he stopped it, or it was started at its provider by someone else)\n' "$id"
+        return 0
+      fi
+    fi
+    echo absent; return 0
+  fi
+  [ -n "$pid" ] || { echo absent; return 0; }
+  line="$(rex_death_check "$name" "$pid" "$start")"
+  case "${line%%$'\t'*}" in
+    stopped|gone) printf 'stopped\t%s\n' "$(cut -f2 <<<"$line")" ;;
+    dead) printf 'died\t%s\n' "$(cut -f2 <<<"$line")" ;;
+    *) printf 'unknown\t%s\n' "$(cut -f2 <<<"$line")" ;;
+  esac
+}
+
+# The pid and start time of its running runtime, from its Rex record, or
+# nothing while none runs.
+pipeline_job_runtime() { # <ws> <product> <lane>
+  local f
+  # shellcheck source=lib/run.sh
+  . "${BASH_SOURCE[0]%/*}/run.sh"
+  f="$(_rex_file "$(cel_alias_norm "$2/$3")")"
+  [ -f "$f" ] && _rex_receipt_valid "$f" && _rex_live "$f" || return 0
+  jq -r '[(.pid | tostring), .pid_start] | @tsv' "$f"
+}
+
+# `read` once <agent> has read the mail of condition key <fp> (its cursor is
+# past it), `unread` while it has not. Looking moves no cursor.
+pipeline_job_read() { # <ws> <agent> <fp>
+  local u
+  u="$(inbox_unread_json "$(ws_name "$1")" "$2")" || return 1
+  if jq -se --arg fp "$3" 'any(.[]; .fp == $fp)' <<<"$u" >/dev/null 2>&1; then echo unread; else echo read; fi
 }

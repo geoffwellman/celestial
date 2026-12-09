@@ -948,7 +948,7 @@ fn start(
             let owner = owner.as_deref().unwrap_or("product-agent");
             if owner != "product-agent" {
                 return fail(said, format!(
-                    "its owner, the recurring job {owner}, has no agent yet: recurring jobs start with factory plan P6, so a step one owns cannot run"
+                    "its owner is the recurring job {owner}, whose agent runs on its own triggers only: a run's step a recurring job owns does not run yet (factory plan P6 PR 3)"
                 ));
             }
             let Some(k) = step_key(st, i, round) else {
@@ -1131,7 +1131,7 @@ fn owner_card(
 
 /// How something started detached - a step's command, an agent's launch or
 /// its shutdown - ended, as its folder says.
-enum Exit {
+pub(crate) enum Exit {
     /// Still running (or not yet said so).
     Running,
     /// Ended with this code.
@@ -1142,7 +1142,7 @@ enum Exit {
 
 /// How the `what` (a command, a launch, a shutdown) whose pid, output and
 /// exit code go into `dir` ended; `started` is when it was started.
-fn exit_of(dir: &Path, started: Option<i64>, now: i64, what: &str) -> Exit {
+pub(crate) fn exit_of(dir: &Path, started: Option<i64>, now: i64, what: &str) -> Exit {
     if let Ok(t) = fs::read_to_string(dir.join("exit")) {
         return match t.trim().parse() {
             Ok(c) => Exit::Code(c),
@@ -1211,7 +1211,7 @@ fn last_line(dir: &Path, max: usize) -> Option<String> {
 }
 
 /// The last line a command wrote (stderr first), cut short, for a reason.
-fn last_words(dir: &Path) -> String {
+pub(crate) fn last_words(dir: &Path) -> String {
     last_line(dir, 200)
         .map(|l| format!(": {l}"))
         .unwrap_or_default()

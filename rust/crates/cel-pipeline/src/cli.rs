@@ -18,6 +18,7 @@ use crate::engine;
 use crate::hands::Host;
 use crate::load;
 use crate::model::Pipeline;
+use crate::recurring;
 use crate::run::{dur, Position, Run, RunState, StepStatus};
 use crate::steps::{self, Hands};
 
@@ -59,6 +60,10 @@ usage: cel pipeline validate [<product> | <file.yaml>]... [--json]
   decision card; a run a rule or a failed step sends to ask or park gets
   one card too; a waiting run whose card a person answers moves where the
   answer says; a run whose record has problems is halted, with one card.
+  Then its recurring jobs: each new trigger (a PR's new head, a new issue,
+  a minute of a schedule) queues one job, and the next waiting job starts
+  a fresh session of its long-lived agent once that agent is free - never
+  one the owner stopped, whose triggers are skipped and said once.
   The steward runs it every tick. It prints what it did, one line per
   thing.
   adopt makes a run of an open PR that was built before its product had
@@ -722,10 +727,32 @@ fn tick(args: &[String]) -> i32 {
             if t.left == 1 { "" } else { "s" }
         );
     }
+    let mut jobs = Vec::new();
+    for (product, job, did) in
+        recurring::tick(&ws, words.first().copied(), &mut hands, time::epoch_secs())
+    {
+        match did {
+            Ok(did) => {
+                if !json_out {
+                    for d in &did {
+                        println!("{product} job {job}: {d}");
+                    }
+                }
+                jobs.push(json!({"product": product, "job": job, "did": did}));
+            }
+            Err(e) => {
+                ok = false;
+                if !json_out {
+                    eprintln!("{product} job {job}: {e}");
+                }
+                jobs.push(json!({"product": product, "job": job, "error": e}));
+            }
+        }
+    }
     if json_out {
         println!(
             "{}",
-            json!({"runs": report, "done_skipped": t.done, "left": t.left})
+            json!({"runs": report, "done_skipped": t.done, "left": t.left, "jobs": jobs})
         );
     }
     i32::from(!ok)

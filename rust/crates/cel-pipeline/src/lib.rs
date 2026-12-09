@@ -14,7 +14,9 @@
 //! runs it each tick (`cel pipeline tick`). Runs are created from the file
 //! through [`check`], so what validates is exactly what runs. An open PR
 //! built before its product had runs becomes one through [`adopt`] (`cel
-//! pipeline adopt`), at the step its review and checks imply.
+//! pipeline adopt`), at the step its review and checks imply. Its recurring
+//! jobs ([`recurring`]) run in the same tick: each trigger starts a fresh
+//! session of the job's long-lived agent.
 //!
 //! The file is YAML, read through `lib/yaml.sh`'s JSON cache - the one YAML
 //! reader the plane has - so [`check`] takes the JSON it produces.
@@ -27,6 +29,7 @@ pub mod engine;
 mod hands;
 mod load;
 mod model;
+pub mod recurring;
 mod run;
 mod secret;
 pub mod steps;

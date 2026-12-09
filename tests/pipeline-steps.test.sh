@@ -637,6 +637,118 @@ YAML
   _ps_down
 }
 
+# A RECURRING JOB, FROM OUTSIDE (docs/pipelines.md "Recurring jobs"): the
+# real tick, a stand-in forge (a gh that lists the open PRs and reads
+# nothing else) and the stand-in Rex and runtime. Each new PR head is one
+# job, however many ticks see it, in a FRESH session of the job's agent
+# (lane job-reviewer): never the last job's conversation, though that one is
+# on record to resume; its memory file is kept. The owner closes it from its
+# own terminal: a later head is skipped, nothing starts it, and that is said
+# once.
+test_pipeline_steps_a_recurring_job_is_a_fresh_session_each_head_and_one_the_owner_stopped_stays_down() {
+  _ps_setup omp || return 1
+  mkdir -p "$WS/.cel/pipelines" "$CEL_INBOX_DIR" && : >"$CEL_INBOX_DIR/alpha.jsonl" || { _ps_down; return 1; }
+  cat >"$WS/.cel/pipelines/widget.yaml" <<'YAML'
+pipeline: widget
+version: 1
+limits: { budget_usd: 5, active_time: 2h }
+steps:
+  - id: land
+    kind: script
+    run: 'true'
+recurring:
+  - id: reviewer
+    about: Reviews each PR at its exact head.
+    trigger: pr_head
+YAML
+  cat >"$RT/gh" <<'SH'
+#!/usr/bin/env bash
+printf '%s\n' "$*" >>"${FAKE_REX_DIR%/*}/gh.log"
+[ "$1 $2" = "pr list" ] || { echo "the stand-in forge only lists PRs: $*" >&2; exit 9; }
+cat "${FAKE_REX_DIR%/*}/prs.json"
+SH
+  chmod +x "$RT/gh"
+  export CEL_FORGE_GH="$RT/gh"
+  _ps_prs() { # <n>:<head>...
+    local a; local -a o=()
+    for a in "$@"; do o+=("$(jq -cn --argjson n "${a%%:*}" --arg h "${a#*:}" \
+      '{number: $n, title: "Change \($n)", state: "OPEN", headRefOid: $h, headRefName: "c\($n)", baseRefName: "main",
+        author: {login: "octo"}, isDraft: false, mergeable: "MERGEABLE", mergeStateStatus: "CLEAN", url: "u", labels: []}')"); done
+    jq -cs . <<<"$(printf '%s\n' "${o[@]}")" >"$RT/prs.json"
+  }
+  local out agent=widget-job-reviewer jd="$WS/.cel/recurring/widget/reviewer" lanedir="$WS/.cel/solo/widget/lane-job-reviewer"
+  local pid1 pid2 h1 h2=cccccccccccccccccccccccccccccccccccccccc
+  h1=bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb
+  local down='{ unset CEL_FORGE_GH; _ps_down; }'
+
+  # first seen: PR 1, already open, fires nothing
+  _ps_prs 1:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa
+  out="$(_ps_tick 2>&1)" || { echo "$out"; eval "$down"; return 1; }
+  assert_contains "$out" "widget job reviewer: first seen: 1 trigger already there fires nothing" || { eval "$down"; return 1; }
+  # PR 2 opens: one job, its agent started; and ticks while it starts start nothing more
+  _ps_prs 1:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa "2:$h1"
+  out="$(_ps_tick 2>&1)" || { echo "$out"; eval "$down"; return 1; }
+  assert_contains "$out" "widget job reviewer: started widget#2@$h1" || { echo "$out"; eval "$down"; return 1; }
+  _ps_wait "$jd/1/launch/exit" || { eval "$down"; return 1; }
+  assert_eq "$(cat "$jd/1/launch/exit")" 0 || { cat "$jd/1/launch/stdout" "$jd/1/launch/stderr"; eval "$down"; return 1; }
+  out="$(_ps_tick 2>&1)" || { echo "$out"; eval "$down"; return 1; }
+  assert_contains "$out" "widget#2@$h1: its agent $agent is up in a fresh session, and mailed its job" || { echo "$out"; eval "$down"; return 1; }
+  pid1="$(jq -r .pid "$CEL_REX_STATE/$agent.json")"
+  ! grep -qx -- --resume "$TMUX_FAKE_DIR/args" || { echo "its first session resumed one"; eval "$down"; return 1; }
+  assert_eq "$(_ps_mail "select(.to == \"$agent\") | [.from, .fp]" alpha)" '[["steward","recurring:widget:reviewer:1"]]' || { eval "$down"; return 1; }
+  # it is long-lived, in its own folder, with its memory file
+  assert_eq "$(cd "$WS" && "$CEL_ROOT/bin/cel" agent list --json | jq -r --arg a "$agent" '.result.agents[] | select(.name == $a) | .class')" long-lived \
+    || { eval "$down"; return 1; }
+  printf '# Memory\n- the clock test is flaky\n' >"$lanedir/MEMORY.md"
+
+  # it reports its session, reads its job, and is idle: its job is done
+  jq --arg s "$RT/sessions/job-1.jsonl" '.agent_status = "idle" | .agent_session = {value: $s}' "$CEL_REX_STATE/$agent.json" >"$RT/r.json" \
+    && cat "$RT/r.json" >"$CEL_REX_STATE/$agent.json" && _ps_session_noted "$lanedir" "$RT/sessions/job-1.jsonl" || { eval "$down"; return 1; }
+  (cd "$WS" && "$CEL_ROOT/bin/cel" inbox read --for "$agent" --workspace alpha) >/dev/null || { eval "$down"; return 1; }
+  out="$(_ps_tick 2>&1)" || { echo "$out"; eval "$down"; return 1; }
+  assert_contains "$out" "widget#2@$h1 is done: its agent read its job and is idle" || { echo "$out"; eval "$down"; return 1; }
+  out="$(_ps_tick 2>&1)" || { echo "$out"; eval "$down"; return 1; }
+  assert_eq "$out" "" || { eval "$down"; return 1; }
+
+  # PR 2's next head: a second job, in a fresh session - not the first
+  # job's, which is on record to resume
+  _ps_prs 1:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa "2:$h2"
+  out="$(_ps_tick 2>&1)" || { echo "$out"; eval "$down"; return 1; }
+  assert_contains "$out" "widget job reviewer: started widget#2@$h2" || { echo "$out"; eval "$down"; return 1; }
+  _ps_wait "$jd/2/launch/exit" || { eval "$down"; return 1; }
+  assert_eq "$(cat "$jd/2/launch/exit")" 0 || { cat "$jd/2/launch/stdout" "$jd/2/launch/stderr"; eval "$down"; return 1; }
+  out="$(_ps_tick 2>&1)" || { echo "$out"; eval "$down"; return 1; }
+  assert_contains "$out" "widget#2@$h2: its agent $agent is up in a fresh session, and mailed its job" || { echo "$out"; eval "$down"; return 1; }
+  pid2="$(jq -r .pid "$CEL_REX_STATE/$agent.json")"
+  [ "$pid2" != "$pid1" ] && ! kill -0 "$pid1" 2>/dev/null || { echo "the first job's session ($pid1) was not replaced: $pid2"; eval "$down"; return 1; }
+  ! grep -qx -- --resume "$TMUX_FAKE_DIR/args" || { echo "its second session resumed the first: $(cat "$TMUX_FAKE_DIR/args")"; eval "$down"; return 1; }
+  assert_eq "$(cat "$lanedir/MEMORY.md")" "$(printf '# Memory\n- the clock test is flaky')" || { eval "$down"; return 1; }
+  assert_eq "$(_ps_mail "select(.to == \"$agent\") | .fp" alpha)" '["recurring:widget:reviewer:1","recurring:widget:reviewer:2"]' || { eval "$down"; return 1; }
+
+  # the owner closes it from its own terminal, mid-job
+  kill "$pid2" 2>/dev/null
+  _until '! kill -0 "$pid2" 2>/dev/null' || { eval "$down"; return 1; }
+  out="$(_ps_tick 2>&1)" || { echo "$out"; eval "$down"; return 1; }
+  assert_contains "$out" "widget#2@$h2 ended before it was done: its agent was stopped by the owner" || { echo "$out"; eval "$down"; return 1; }
+  # PR 3 and then PR 4 open: each skipped, nothing starts it, said once
+  _ps_prs 1:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa "2:$h2" 3:dddddddddddddddddddddddddddddddddddddddd
+  out="$(_ps_tick 2>&1)" || { echo "$out"; eval "$down"; return 1; }
+  assert_contains "$out" "skipped widget#3@dddddddddddddddddddddddddddddddddddddddd" || { echo "$out"; eval "$down"; return 1; }
+  assert_contains "$out" "told widget-orch, once" || { echo "$out"; eval "$down"; return 1; }
+  _ps_prs 1:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa "2:$h2" 3:dddddddddddddddddddddddddddddddddddddddd 4:eeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeee
+  out="$(_ps_tick 2>&1)$(_ps_tick 2>&1)" || { echo "$out"; eval "$down"; return 1; }
+  assert_contains "$out" "skipped widget#4@eeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeee" || { echo "$out"; eval "$down"; return 1; }
+  assert_eq "$(_ps_mail 'select(.to == "widget-orch" and .from == "steward") | .message' alpha | jq length)" 1 || { eval "$down"; return 1; }
+  assert_contains "$(_ps_mail 'select(.to == "widget-orch") | .message' alpha)" "was stopped by the owner" || { eval "$down"; return 1; }
+  [ ! -e "$jd/3" ] || { echo "a stopped agent was started again"; eval "$down"; return 1; }
+  assert_eq "$(cd "$WS" && "$CEL_ROOT/bin/cel" agent list --json | jq --arg a "$agent" '[.result.agents[] | select(.name == $a)] | length')" 0 || { eval "$down"; return 1; }
+  assert_eq "$(jq -sc '[.[] | select(.event == "skipped") | .key]' "$jd/events.jsonl")" \
+    '["widget#3@dddddddddddddddddddddddddddddddddddddddd","widget#4@eeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeee"]' || { eval "$down"; return 1; }
+  # and the forge was only read
+  ! grep -v '^pr list ' "$RT/gh.log" || { echo "the forge was asked more than a list"; eval "$down"; return 1; }
+  eval "$down"
+}
+
 # A STEP THAT PASSES ITS TIMEOUT FAILS, the reason naming the step and the
 # timeout; its command is stopped; the run goes to the step's unmatched and
 # waits there on the usual one card.

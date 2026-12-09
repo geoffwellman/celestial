@@ -1673,6 +1673,12 @@ _run_core() { # <profile> <model-opt> <thinking-opt> <dry-run> <restart> <fresh>
 # `cel sandbox attach <id>`.
 _run_sandbox_fail() { c_err "$*" >&2; exit 1; }
 
+# A SANDBOX THAT IS THE OWNER'S TO RESUME, from its `cel sandbox status`:
+# stopped by him (from his own shell, or by its provider on its own: his
+# dashboard, or a limit he set), or started at its provider by someone not
+# put to him. Never this host's to start again (OWNER RULE 2026-12-05).
+RUN_SANDBOX_OWNERS_JQ='.life.stopped_by == "owner" or .life.provider_stop != null or .life.provider_start != null or (.state == "running" and .provider_state == "stopped")'
+
 # With --continue (a sandbox it ran in before: reconnected, resumed), the
 # runtime takes up its conversation (launch.sh --continue);
 # agentlife::relaunch starts it the same way when the lifecycle resumes it.
@@ -1922,7 +1928,7 @@ _run_sandbox_up() ( # provider name ws inbox-me cwd runtime env-role models toke
     # someone not put to him: his to resume - at the provider's dashboard,
     # or with --owner from his own terminal - never this line's, --restart
     # or not.
-    if jq -e '.life.stopped_by == "owner" or .life.provider_stop != null or .life.provider_start != null or (.state == "running" and .provider_state == "stopped")' <<<"$st" >/dev/null; then
+    if jq -e "$RUN_SANDBOX_OWNERS_JQ" <<<"$st" >/dev/null; then
       _run_sandbox_fail "cel agent start --sandbox: sandbox $id was stopped by the owner: it stays stopped until the owner resumes it - by its start in the provider's dashboard (Daytona), or cel sandbox resume $id --owner from his own terminal"
     fi
     if [ "$state" = stopped ]; then

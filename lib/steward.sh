@@ -974,18 +974,20 @@ _steward_checkpoint_labels() {
   ) || true
 }
 
-# THE RUN ENGINE (docs/pipelines.md "Moving runs", "Running steps"), for
-# every workspace with run records: `cel pipeline tick` in each, one pass
-# over every run under its own lock - its step run by its kind and its
-# handover checked, moved by its pipeline's rules, parked at its limits,
-# halted when its record has problems, each waiting or halted run with one
-# card. Best effort: what it cannot do now it does next tick, so it never
-# ends the tick.
+# THE RUN ENGINE (docs/pipelines.md "Moving runs", "Running steps",
+# "Recurring jobs"), for every workspace with run records or pipelines:
+# `cel pipeline tick` in each, one pass over every run under its own lock -
+# its step run by its kind and its handover checked, moved by its
+# pipeline's rules, parked at its limits, halted when its record has
+# problems, each waiting or halted run with one card - and then over its
+# pipelines' recurring jobs, each trigger a job in a fresh session of its
+# long-lived agent. Best effort: what it cannot do now it does next tick, so
+# it never ends the tick.
 _steward_pipeline_runs() {
   local ws wsdir
   for ws in $(registry_names 2>/dev/null); do
     wsdir="$(registry_path "$ws" 2>/dev/null)" || continue
-    [ -d "$wsdir/.cel/runs" ] || continue
+    [ -d "$wsdir/.cel/runs" ] || [ -d "$wsdir/.cel/pipelines" ] || continue
     ( cd "$wsdir" && "$CEL_ROOT/bin/cel" pipeline tick ) \
       || c_warn "steward: the run engine did not pass over every run in $ws - it runs again next tick"
   done
