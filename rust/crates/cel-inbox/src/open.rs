@@ -148,8 +148,8 @@ pub fn open(ctx: &Ctx, args: &[String]) -> i32 {
 /// and whoever takes a condition down must take all of them. No key names
 /// nothing; a mailbox that does not parse is unknown, said, status 1.
 fn open_fp(ctx: &Ctx, ws: &str, fp: &str, from: &str, to: &str) -> i32 {
-    let f = mailbox::mailbox_path(&ctx.dir, ws);
-    let scan = match mailbox::load(&f, false) {
+    let f = ctx.mail.path(ws);
+    let scan = match ctx.mail.look(ws) {
         Ok(Some(s)) => s,
         Ok(None) => return 0,
         Err(e) => {
@@ -209,8 +209,8 @@ pub(crate) fn open_items(scan: &Scan, who: &str) -> Vec<Value> {
 
 /// One mailbox's open items into `out`; 1 (said on stderr) when corrupt.
 fn open_one(ctx: &Ctx, ws: &str, who: &str, json: bool, out: &mut Vec<u8>) -> i32 {
-    let f = mailbox::mailbox_path(&ctx.dir, ws);
-    let scan = match mailbox::load(&f, false) {
+    let f = ctx.mail.path(ws);
+    let scan = match ctx.mail.look(ws) {
         Ok(Some(s)) => s,
         _ => return 0,
     };
@@ -278,7 +278,7 @@ pub fn resolve(ctx: &Ctx, args: &[String]) -> i32 {
     if by.is_empty() {
         by = ctx.me().to_string();
     }
-    let f = mailbox::mailbox_path(&ctx.dir, &ws);
+    let f = ctx.mail.path(&ws);
     match resolve_id(&ctx.dir, &ws, id, &by) {
         Ok(()) => {
             sys::err(ok_line(&format!("resolved {id} (by {by})")).as_bytes());
@@ -331,15 +331,15 @@ pub enum Refused {
 /// Resolves item `id` in `ws`'s mailbox as `by`, saying nothing: `cel
 /// inbox resolve <id> --by <by> --workspace <ws>` without its lines.
 pub fn resolve_id(dir: &std::path::Path, ws: &str, id: &str, by: &str) -> Result<(), Refused> {
-    let f = mailbox::mailbox_path(dir, ws);
-    if !f.is_file() {
+    let mail = cel_format::mailboxes::open(dir);
+    if !mail.exists(ws) {
         return Err(Refused::NoMailbox);
     }
     // STILL OPEN NOW, UNDER THE LOCK: whoever got there first closed it.
     // `cel decide` checks and closes its questions under <ws>.decide.lock,
     // so a resolve takes that first, then the mailbox's (decide's order).
     let _decide = mail::decide_lock(dir, ws);
-    let mb = mailbox::lock_mailbox(dir, ws).map_err(Refused::Lock)?;
+    let mb = mail.hold(ws).map_err(Refused::Lock)?;
     let mut scan = mb.load().map_err(|_| Refused::Unreadable)?;
     if let Some(c) = scan.corrupt.take() {
         return Err(Refused::Corrupt(c));
@@ -417,8 +417,8 @@ fn resolve_all(ctx: &Ctx, args: &[String]) -> i32 {
     if by.is_empty() {
         by = ctx.me().to_string();
     }
-    let f = mailbox::mailbox_path(&ctx.dir, &ws);
-    if !f.is_file() {
+    let f = ctx.mail.path(&ws);
+    if !ctx.mail.exists(&ws) {
         sys::out(ok_line(&format!("resolved 0 (by {by})")).as_bytes());
         return 0;
     }
@@ -434,7 +434,7 @@ fn resolve_all(ctx: &Ctx, args: &[String]) -> i32 {
         }
     };
     let _decide = mail::decide_lock(&ctx.dir, &ws);
-    let mb = match mailbox::lock_mailbox(&ctx.dir, &ws) {
+    let mb = match ctx.mail.hold(&ws) {
         Ok(l) => l,
         Err(_) => return 1,
     };

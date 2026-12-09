@@ -241,6 +241,8 @@ pub fn shell_quote(s: &str) -> String {
 pub struct Ctx {
     /// Where mail is read: the inbox.
     pub dir: PathBuf,
+    /// The inbox's mailboxes.
+    pub mail: Box<dyn cel_format::mailboxes::Mailboxes>,
     /// Where `send` writes: the inbox itself on the host; inside a sandbox,
     /// the outbox the host's relay carries up.
     pub out: PathBuf,
@@ -257,6 +259,7 @@ impl Ctx {
         let dir = cel_format::mailbox::inbox_dir();
         Ctx {
             out: dir.clone(),
+            mail: cel_format::mailboxes::open(&dir),
             dir,
             pwd: pwd(),
             sandbox: None,
@@ -277,8 +280,10 @@ impl Ctx {
         need("CEL_INBOX_ME")?;
         need("CEL_INBOX_DIR")?;
         let out = PathBuf::from(need("CEL_OUTBOX_DIR")?);
+        let dir = cel_format::mailbox::inbox_dir();
         Ok(Ctx {
-            dir: cel_format::mailbox::inbox_dir(),
+            mail: cel_format::mailboxes::open(&dir),
+            dir,
             out,
             pwd: pwd(),
             sandbox: Some(ws),

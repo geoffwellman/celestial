@@ -47,7 +47,7 @@ impl Cursor {
     }
 
     /// None when there is no cursor file.
-    pub fn read(path: &Path) -> io::Result<Option<Cursor>> {
+    pub(crate) fn read(path: &Path) -> io::Result<Option<Cursor>> {
         match std::fs::read(path) {
             Ok(b) => Ok(Some(Cursor::parse(&String::from_utf8_lossy(&b)))),
             Err(e) if e.kind() == io::ErrorKind::NotFound => Ok(None),
@@ -85,16 +85,24 @@ pub fn unread_by_all(cursors: &[Cursor], id: &Value) -> bool {
     cursors.iter().all(|c| c.unread(id))
 }
 
-/// The cursors that exist among `paths`, in order.
-pub fn read_all(paths: &[std::path::PathBuf]) -> Vec<Cursor> {
-    paths
-        .iter()
-        .filter_map(|p| Cursor::read(p).ok().flatten())
-        .collect()
+/// A cursor's name, `<recipient>` or `<recipient>.<reader>` (as
+/// [`crate::mailboxes::Mailboxes::cursors`] lists them), as coordinates:
+/// (recipient, reader or ""). Names never hold a dot; anything else is not
+/// a cursor this reads.
+pub fn coord(name: &str) -> Option<(String, String)> {
+    if name.is_empty() || name.matches('.').count() >= 2 {
+        return None;
+    }
+    let (r, rd) = match name.split_once('.') {
+        Some((r, rd)) => (r.to_string(), rd.to_string()),
+        None => (name.to_string(), String::new()),
+    };
+    let rd = if rd == r { String::new() } else { rd };
+    Some((r, rd))
 }
 
 /// A plain cursor: the mark alone, no newline, written whole.
-pub fn write_plain(path: &Path, mark: &str) -> io::Result<()> {
+pub(crate) fn write_plain(path: &Path, mark: &str) -> io::Result<()> {
     if let Some(d) = path.parent() {
         std::fs::create_dir_all(d)?;
     }

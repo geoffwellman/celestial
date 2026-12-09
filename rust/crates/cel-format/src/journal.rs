@@ -2,7 +2,7 @@
 //! killed half way is finished by the next lock holder, before it touches
 //! the mailbox. The caller holds the mailbox lock throughout.
 
-use crate::cursor::Cursor;
+use crate::cursor::{coord, Cursor};
 use crate::json::{self, Value};
 use crate::mailbox::{cursor_path, mailbox_path};
 use std::collections::BTreeSet;
@@ -11,12 +11,12 @@ use std::io::{self, Write};
 use std::os::unix::fs::FileExt;
 use std::path::{Path, PathBuf};
 
-pub fn pending_path(dir: &Path, ws: &str) -> PathBuf {
+pub(crate) fn pending_path(dir: &Path, ws: &str) -> PathBuf {
     dir.join(format!("{ws}.migrate.pending"))
 }
 
 /// The test seam only (CEL_TESTING): die at `stage`, as a kill -9 would.
-pub fn fail_point(stage: &str) {
+pub(crate) fn fail_point(stage: &str) {
     if std::env::var("CEL_TESTING").is_ok_and(|v| !v.is_empty())
         && std::env::var("CEL_INBOX_MIGRATE_FAIL").is_ok_and(|v| v == stage)
     {
@@ -29,7 +29,7 @@ fn err(msg: String) -> io::Error {
 }
 
 /// Writes the journal: `map <json>` and `bak <dir>`, by rename.
-pub fn write_pending(dir: &Path, ws: &str, map: &Value, bak: &Path) -> io::Result<()> {
+pub(crate) fn write_pending(dir: &Path, ws: &str, map: &Value, bak: &Path) -> io::Result<()> {
     let p = pending_path(dir, ws);
     let tmp = dir.join(format!("{ws}.migrate.pending.tmp"));
     fs::write(
@@ -40,7 +40,7 @@ pub fn write_pending(dir: &Path, ws: &str, map: &Value, bak: &Path) -> io::Resul
 }
 
 /// Finishes the journal when there is one, then removes it.
-pub fn finish_pending(dir: &Path, ws: &str) -> io::Result<()> {
+pub(crate) fn finish_pending(dir: &Path, ws: &str) -> io::Result<()> {
     let p = pending_path(dir, ws);
     if !p.exists() {
         return Ok(());
@@ -60,25 +60,16 @@ fn pairs(map: &Value) -> Vec<(String, String)> {
     }
 }
 
-/// A cursor file's coordinates: (recipient, reader or ""). Names never hold
-/// a dot; anything else is not a cursor this reads.
-pub fn coord(ws: &str, file: &Path) -> Option<(String, String)> {
+/// A cursor file's name between `<ws>.` and `.cursor`: what
+/// [`crate::cursor::coord`] reads. None for a name that is not UTF-8.
+pub(crate) fn cursor_name(ws: &str, file: &Path) -> Option<String> {
     let name = file.file_name()?.to_str()?;
     let b = name.strip_prefix(&format!("{ws}.")).unwrap_or(name);
-    let b = b.strip_suffix(".cursor").unwrap_or(b);
-    if b.is_empty() || b.matches('.').count() >= 2 {
-        return None;
-    }
-    let (r, rd) = match b.split_once('.') {
-        Some((r, rd)) => (r.to_string(), rd.to_string()),
-        None => (b.to_string(), String::new()),
-    };
-    let rd = if rd == r { String::new() } else { rd };
-    Some((r, rd))
+    Some(b.strip_suffix(".cursor").unwrap_or(b).to_string())
 }
 
 /// Every `<ws>.*.cursor` in name order, as the shell glob lists them.
-pub fn cursor_files(dir: &Path, ws: &str) -> Vec<PathBuf> {
+pub(crate) fn cursor_files(dir: &Path, ws: &str) -> Vec<PathBuf> {
     let prefix = format!("{ws}.");
     let mut v: Vec<PathBuf> = fs::read_dir(dir)
         .map(|rd| {
@@ -100,7 +91,7 @@ pub fn cursor_files(dir: &Path, ws: &str) -> Vec<PathBuf> {
 /// The mailbox as the migration leaves it: each line whose `to` is a
 /// legacy name gets `legacy_to` and the canonical `to`; every other line
 /// byte for byte. Every line ends in a newline.
-pub fn rewrite(bytes: &[u8], map: &[(String, String)]) -> Vec<u8> {
+pub(crate) fn rewrite(bytes: &[u8], map: &[(String, String)]) -> Vec<u8> {
     let mut out = Vec::with_capacity(bytes.len() + 64);
     let body = bytes.strip_suffix(b"\n").unwrap_or(bytes);
     if bytes.is_empty() {
@@ -186,7 +177,7 @@ fn run(dir: &Path, ws: &str) -> io::Result<()> {
     let tgts: BTreeSet<String> = map.iter().map(|(_, t)| t.clone()).collect();
     let mut groups: BTreeSet<(String, String)> = BTreeSet::new();
     for cf in cursor_files(dir, ws) {
-        let Some((r, rd)) = coord(ws, &cf) else {
+        let Some((r, rd)) = cursor_name(ws, &cf).as_deref().and_then(coord) else {
             continue;
         };
         let key = match map.iter().find(|(s, _)| *s == r) {
@@ -338,18 +329,29 @@ mod tests {
     fn coords() {
         let p = |s: &str| PathBuf::from(s);
         assert_eq!(
-            coord("w", &p("/i/w.root.cursor")),
+            cursor_name("w", &p("/i/w.root.cursor"))
+                .as_deref()
+                .and_then(coord),
             Some(("root".into(), "".into()))
         );
         assert_eq!(
-            coord("w", &p("/i/w.root.monitor.cursor")),
+            cursor_name("w", &p("/i/w.root.monitor.cursor"))
+                .as_deref()
+                .and_then(coord),
             Some(("root".into(), "monitor".into()))
         );
         assert_eq!(
-            coord("w", &p("/i/w.a.a.cursor")),
+            cursor_name("w", &p("/i/w.a.a.cursor"))
+                .as_deref()
+                .and_then(coord),
             Some(("a".into(), "".into()))
         );
-        assert_eq!(coord("w", &p("/i/w.a.b.c.cursor")), None);
+        assert_eq!(
+            cursor_name("w", &p("/i/w.a.b.c.cursor"))
+                .as_deref()
+                .and_then(coord),
+            None
+        );
     }
 
     #[test]

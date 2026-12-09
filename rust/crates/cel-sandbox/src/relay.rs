@@ -372,8 +372,8 @@ pub async fn mail_waiting(r: &Receipt) -> Result<Option<String>> {
         .clone()
         .ok_or_else(|| Error(format!("sandbox {} has no agent", r.id)))?;
     let cur = load_cursors(r)?;
-    let host = mailbox::mailbox_path(&mailbox::inbox_dir(), &r.workspace);
-    let scan = tokio::task::spawn_blocking(move || mailbox::load(&host, false))
+    let (mail, ws) = (host_mailboxes(), r.workspace.clone());
+    let scan = tokio::task::spawn_blocking(move || mail.look(&ws))
         .await
         .map_err(|e| Error(e.to_string()))??;
     let entries = scan
@@ -386,9 +386,12 @@ pub async fn mail_waiting(r: &Receipt) -> Result<Option<String>> {
 
 /// When the host's mailbox for `ws` last changed; None when it has none.
 pub fn mailbox_mtime(ws: &str) -> Option<std::time::SystemTime> {
-    std::fs::metadata(mailbox::mailbox_path(&mailbox::inbox_dir(), ws))
-        .and_then(|m| m.modified())
-        .ok()
+    host_mailboxes().changed(ws)
+}
+
+/// The host's mailboxes: its inbox.
+fn host_mailboxes() -> Box<dyn cel_format::mailboxes::Mailboxes> {
+    cel_format::mailboxes::open(&mailbox::inbox_dir())
 }
 
 /// One pass of the relay for one sandbox (see the module comment).
@@ -405,8 +408,8 @@ pub async fn pass(p: &Any, r: &Receipt, pid: &str) -> Result<Moved> {
 
     // 1. DOWN: everything after the window behind the cursor that was not
     // carried yet; the sandbox's own inbox skips an id it holds.
-    let host = mailbox::mailbox_path(&dir, &ws);
-    let scan = tokio::task::spawn_blocking(move || mailbox::load(&host, false))
+    let (mail, host_ws) = (host_mailboxes(), ws.clone());
+    let scan = tokio::task::spawn_blocking(move || mail.look(&host_ws))
         .await
         .map_err(|e| Error(e.to_string()))??;
     let mine = format!("{}/", r.id);

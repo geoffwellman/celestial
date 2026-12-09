@@ -1,6 +1,7 @@
 //! The mailbox file (docs/mailbox-contract.md): where it lives, how a line
 //! is read (torn versus corrupt), the records written into it, and the lock
-//! every writer holds on the file itself.
+//! every writer holds on the file itself. Programs reach the file through
+//! [`crate::mailboxes`]; what is public here is the format alone.
 
 use crate::json::Value;
 use crate::{journal, lock};
@@ -26,22 +27,23 @@ pub fn box_inbox_dir() -> PathBuf {
     PathBuf::from(data).join("cel/inbox")
 }
 
-pub fn mailbox_path(dir: &Path, ws: &str) -> PathBuf {
+pub(crate) fn mailbox_path(dir: &Path, ws: &str) -> PathBuf {
     dir.join(format!("{ws}.jsonl"))
 }
 
 /// `<ws>.<recipient>.cursor`, or `<ws>.<recipient>.<reader>.cursor`.
-pub fn cursor_path(dir: &Path, ws: &str, recipient: &str, reader: Option<&str>) -> PathBuf {
+pub(crate) fn cursor_path(dir: &Path, ws: &str, recipient: &str, reader: Option<&str>) -> PathBuf {
     match reader {
         Some(r) if !r.is_empty() => dir.join(format!("{ws}.{recipient}.{r}.cursor")),
         _ => dir.join(format!("{ws}.{recipient}.cursor")),
     }
 }
 
-/// One record: its byte offset, its 1-based line number, the object.
+/// One record: its place in the mailbox (`seq`, its byte offset in the
+/// file), its 1-based line number, the object.
 #[derive(Clone, Debug)]
 pub struct Entry {
-    pub offset: u64,
+    pub seq: u64,
     pub line: usize,
     pub value: Value,
 }
@@ -66,6 +68,9 @@ pub struct Scan {
     /// The bytes after the last newline, when they are not just whitespace:
     /// a last line without its newline.
     pub tail: Option<Vec<u8>>,
+    /// A line was the literal `null`: no record (jq's selectors pass it
+    /// over), though `jq .to` streams it as one with no fields.
+    pub null_line: bool,
 }
 
 fn blank(b: &[u8]) -> bool {
@@ -99,9 +104,10 @@ pub fn scan(bytes: &[u8], base: u64, first_line: usize) -> Scan {
     while let Some(nl) = bytes[pos..].iter().position(|&b| b == b'\n') {
         let raw = &bytes[pos..pos + nl];
         let line = s.lines + 1;
+        s.null_line |= raw.trim_ascii() == b"null";
         match parse_line(raw) {
             Ok(Some(value)) => s.entries.push(Entry {
-                offset: base + pos as u64,
+                seq: base + pos as u64,
                 line,
                 value,
             }),
@@ -126,15 +132,16 @@ impl Scan {
     /// the lock free (or held by the reader itself) no writer can finish it,
     /// so it is read as jq reads it - a whole object is a record, anything
     /// else makes the mailbox corrupt.
-    pub fn settle_torn(&mut self, path: &Path, we_hold_the_lock: bool) {
+    pub(crate) fn settle_torn(&mut self, path: &Path, we_hold_the_lock: bool) {
         let Some(tail) = self.tail.take() else { return };
+        self.null_line |= tail.trim_ascii() == b"null";
         if self.corrupt.is_some() || !(we_hold_the_lock || !lock::is_held(path)) {
             return;
         }
         let line = self.lines + 1;
         match parse_line(&tail) {
             Ok(Some(value)) => self.entries.push(Entry {
-                offset: self.end,
+                seq: self.end,
                 line,
                 value,
             }),
@@ -150,7 +157,7 @@ impl Scan {
 }
 
 /// The whole mailbox, read and scanned; None when there is no file.
-pub fn load(path: &Path, we_hold_the_lock: bool) -> io::Result<Option<Scan>> {
+pub(crate) fn load(path: &Path, we_hold_the_lock: bool) -> io::Result<Option<Scan>> {
     let bytes = match std::fs::read(path) {
         Ok(b) => b,
         Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(None),
@@ -227,14 +234,14 @@ pub fn resolution(id: &str, ts: &str, r: &str, by: &str, to: &str) -> Value {
 
 /// A mailbox held under its lock: the file itself, opened for append, with
 /// any unfinished migration journal completed before it is handed out.
-pub struct Locked {
+pub(crate) struct Locked {
     pub file: File,
     pub path: PathBuf,
 }
 
 /// Takes the lock on `<dir>/<ws>.jsonl` (creating it) and finishes a
 /// pending `migrate` journal first.
-pub fn lock_mailbox(dir: &Path, ws: &str) -> io::Result<Locked> {
+pub(crate) fn lock_mailbox(dir: &Path, ws: &str) -> io::Result<Locked> {
     let path = mailbox_path(dir, ws);
     let file = lock::open_append(&path)?;
     lock::lock(&file)?;
@@ -257,13 +264,13 @@ impl Locked {
 }
 
 /// `<ws>.generation`: moved by every rewrite of the mailbox in place.
-pub fn generation_path(dir: &Path, ws: &str) -> PathBuf {
+pub(crate) fn generation_path(dir: &Path, ws: &str) -> PathBuf {
     dir.join(format!("{ws}.generation"))
 }
 
 /// The mailbox's generation: 0 until its first rewrite in place, None when
 /// the file is there but does not read as one (then nothing is trusted).
-pub fn generation(dir: &Path, ws: &str) -> Option<u64> {
+pub(crate) fn generation(dir: &Path, ws: &str) -> Option<u64> {
     match std::fs::read_to_string(generation_path(dir, ws)) {
         Ok(t) => t.trim_end().parse().ok(),
         Err(e) if e.kind() == io::ErrorKind::NotFound => Some(0),
@@ -293,7 +300,7 @@ fn move_generation(dir: &Path, ws: &str) -> io::Result<()> {
 /// file ends at, whatever line ends it, in whichever clock tick. A rewrite
 /// killed half way has still moved it once, past every index taken before
 /// it began.
-pub fn rewrite_in_place<T>(
+pub(crate) fn rewrite_in_place<T>(
     dir: &Path,
     ws: &str,
     rewrite: impl FnOnce() -> io::Result<T>,

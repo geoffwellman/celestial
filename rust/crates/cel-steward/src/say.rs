@@ -7,6 +7,7 @@
 
 use cel_format::json::Value;
 use cel_format::mailbox::{self, Scan};
+use cel_format::mailboxes::Mailboxes;
 use cel_format::time::{id_now, iso_now};
 use cel_inbox::send::{self, Message, Sent};
 use std::path::PathBuf;
@@ -29,19 +30,30 @@ pub fn record(pairs: &[(&str, &str)]) -> String {
 /// The mailboxes: `$CEL_INBOX_DIR`, else the data home's.
 pub struct Inbox {
     pub dir: PathBuf,
+    pub mail: Box<dyn Mailboxes>,
 }
 
 impl Default for Inbox {
     fn default() -> Self {
-        Inbox {
-            dir: mailbox::inbox_dir(),
-        }
+        Inbox::at(mailbox::inbox_dir())
     }
 }
 
 impl Inbox {
+    pub fn at(dir: PathBuf) -> Inbox {
+        Inbox {
+            mail: cel_format::mailboxes::open(&dir),
+            dir,
+        }
+    }
+
     pub fn file(&self, ws: &str) -> PathBuf {
-        mailbox::mailbox_path(&self.dir, ws)
+        self.mail.path(ws)
+    }
+
+    /// `[ -s <mailbox> ]`: there is a mailbox and it holds something.
+    pub fn has_mail(&self, ws: &str) -> bool {
+        self.mail.bytes(ws).is_ok_and(|b| !b.is_empty())
     }
 
     /// `cmd_inbox send <to> <message> --from steward --workspace <ws>
@@ -79,7 +91,7 @@ impl Inbox {
     /// there is no file.
     pub fn scan(&self, ws: &str, report: bool) -> Option<Scan> {
         let f = self.file(ws);
-        match mailbox::load(&f, false) {
+        match self.mail.look(ws) {
             Ok(None) => Some(Scan::default()),
             Ok(Some(s)) => match &s.corrupt {
                 None => Some(s),
@@ -97,7 +109,7 @@ impl Inbox {
     /// What the inbox's `open --fp <fp>` lists: every open item carrying
     /// the key, oldest first; None when the mailbox does not parse.
     pub fn open_fp_ids(&self, ws: &str, fp: &str, from: &str, to: &str) -> Option<Vec<String>> {
-        if !self.file(ws).is_file() || fp.is_empty() {
+        if !self.mail.exists(ws) || fp.is_empty() {
             return Some(Vec::new());
         }
         let s = self.scan(ws, true)?;
@@ -190,7 +202,7 @@ impl Inbox {
             "remind-unread" => "in your celestial inbox",
             _ => "",
         };
-        let Ok(mb) = mailbox::lock_mailbox(&self.dir, ws) else {
+        let Ok(mb) = self.mail.hold(ws) else {
             return false;
         };
         let new = id_now();
@@ -279,7 +291,7 @@ mod tests {
         cel_format::lock::lock(&held).unwrap();
         let dir = d.clone();
         let t = std::thread::spawn(move || {
-            Inbox { dir }.remind("demo", "root", "remind-open", "blocked", "steward reminder")
+            Inbox::at(dir).remind("demo", "root", "remind-open", "blocked", "steward reminder")
         });
         std::thread::sleep(std::time::Duration::from_millis(300));
         (&held)
@@ -289,7 +301,7 @@ mod tests {
             .unwrap();
         drop(held);
         assert!(t.join().unwrap());
-        let ib = Inbox { dir: d.clone() };
+        let ib = Inbox::at(d.clone());
         assert_eq!(
             ib.open_fp_ids("demo", "remind-open", "steward", "root")
                 .unwrap()

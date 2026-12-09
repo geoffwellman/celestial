@@ -7,11 +7,11 @@ use crate::mail;
 use crate::sys::{self, Fd, Parent};
 use crate::{die, Arg, Args};
 use cel_format::json::{self, Value};
-use cel_format::{lock, mailbox};
+use cel_format::lock;
+use cel_format::mailboxes::Follow;
 use std::fs::File;
-use std::os::unix::fs::{FileExt, MetadataExt};
 use std::os::unix::process::CommandExt;
-use std::path::{Path, PathBuf};
+use std::path::PathBuf;
 use std::process::Stdio;
 use std::time::{Duration, Instant};
 
@@ -24,61 +24,7 @@ fn runtime_dir() -> String {
 /// One mailbox followed from where it ended when the watch began.
 struct Followed {
     ws: String,
-    path: PathBuf,
-    ino: u64,
-    off: u64,
-    partial: Vec<u8>,
-}
-
-impl Followed {
-    fn new(ws: &str, path: PathBuf) -> Followed {
-        let (ino, off) = std::fs::metadata(&path).map_or((0, 0), |m| (m.ino(), m.size()));
-        Followed {
-            ws: ws.into(),
-            path,
-            ino,
-            off,
-            partial: Vec::new(),
-        }
-    }
-
-    /// The complete lines appended since the last look. A new file under
-    /// the name is read from its start (tail -F); a shrunk one (a prune's
-    /// in-place rewrite) from its new end.
-    fn new_lines(&mut self) -> Vec<Vec<u8>> {
-        let Ok(f) = File::open(&self.path) else {
-            return Vec::new();
-        };
-        let Ok(m) = f.metadata() else {
-            return Vec::new();
-        };
-        if m.ino() != self.ino {
-            self.ino = m.ino();
-            self.off = 0;
-            self.partial.clear();
-        }
-        if m.size() < self.off {
-            self.off = m.size();
-            self.partial.clear();
-        }
-        let mut lines = Vec::new();
-        while self.off < m.size() {
-            let mut buf = vec![0u8; ((m.size() - self.off) as usize).min(1 << 20)];
-            let n = match f.read_at(&mut buf, self.off) {
-                Ok(0) | Err(_) => break,
-                Ok(n) => n,
-            };
-            self.off += n as u64;
-            self.partial.extend_from_slice(&buf[..n]);
-        }
-        while let Some(i) = self.partial.iter().position(|&b| b == b'\n') {
-            let rest = self.partial.split_off(i + 1);
-            let mut line = std::mem::replace(&mut self.partial, rest);
-            line.pop();
-            lines.push(line);
-        }
-        lines
-    }
+    follow: Box<dyn Follow>,
 }
 
 /// jq's `@tsv` for one field.
@@ -301,16 +247,6 @@ fn sleep_for(ino: Option<&Fd>, sig: &Fd, parent: &Option<Parent>, timeout: Durat
     Woke::Timeout
 }
 
-fn dirs_of(paths: &[&Path]) -> Vec<PathBuf> {
-    let mut d: Vec<PathBuf> = paths
-        .iter()
-        .filter_map(|p| p.parent().map(Path::to_path_buf))
-        .collect();
-    d.sort();
-    d.dedup();
-    d
-}
-
 pub fn watch(ctx: &Ctx, args: &[String]) -> i32 {
     // INT/TERM end the watch with 130 from its first moment, however early.
     let Ok(sig) = sys::signals() else { return 1 };
@@ -368,13 +304,19 @@ pub fn watch(ctx: &Ctx, args: &[String]) -> i32 {
         (vec![ctx.ws(ws)], true)
     };
     let mut followed: Vec<Followed> = Vec::new();
+    let mut dirs: Vec<PathBuf> = Vec::new();
     for n in &names {
-        let p = mailbox::mailbox_path(&ctx.dir, n);
-        if lock::open_append(&p).is_err() {
+        if ctx.mail.create(n).is_err() {
             continue;
         }
-        followed.push(Followed::new(n, p));
+        followed.push(Followed {
+            ws: n.clone(),
+            follow: ctx.mail.follow(n),
+        });
+        dirs.push(ctx.mail.wake_dir(n));
     }
+    dirs.sort();
+    dirs.dedup();
     if followed.is_empty() {
         return 0;
     }
@@ -388,18 +330,12 @@ pub fn watch(ctx: &Ctx, args: &[String]) -> i32 {
         return 0;
     }
     let mut notices = Notices(Vec::new());
-    let paths: Vec<&Path> = followed.iter().map(|f| f.path.as_path()).collect();
-    let Ok(ino) = sys::inotify(
-        &dirs_of(&paths)
-            .iter()
-            .map(PathBuf::as_path)
-            .collect::<Vec<_>>(),
-    ) else {
+    let Ok(ino) = sys::inotify(&dirs.iter().map(PathBuf::as_path).collect::<Vec<_>>()) else {
         return 1;
     };
     loop {
         for f in followed.iter_mut() {
-            for raw in f.new_lines() {
+            for raw in f.follow.new_lines() {
                 if let Some((line, [kind, from, ws, msg, route])) =
                     render(&raw, &who, &f.ws, single)
                 {
@@ -574,14 +510,8 @@ pub fn wait(ctx: &Ctx, args: &[String]) -> i32 {
         return 0;
     }
     drop(gate);
-    let f = mailbox::mailbox_path(&ctx.dir, &ws);
-    let _ = lock::open_append(&f);
-    let Ok(ino) = sys::inotify(
-        &dirs_of(&[f.as_path()])
-            .iter()
-            .map(PathBuf::as_path)
-            .collect::<Vec<_>>(),
-    ) else {
+    let _ = ctx.mail.create(&ws);
+    let Ok(ino) = sys::inotify(&[ctx.mail.wake_dir(&ws).as_path()]) else {
         return 1;
     };
     let backstop = Duration::from_secs_f64(secs_env("CEL_INBOX_WAIT_POLL", 30.0).max(0.1));
@@ -722,29 +652,5 @@ mod tests {
             read_tab_fields("a\tb\tc\td\te\tf", 5),
             ["a", "b", "c", "d", "e\tf"]
         );
-    }
-
-    #[test]
-    fn follows_appends_and_survives_a_shrink() {
-        let d = std::env::temp_dir().join(format!("cel-watch-{}", std::process::id()));
-        std::fs::create_dir_all(&d).unwrap();
-        let p = d.join("w.jsonl");
-        std::fs::write(&p, "old\n").unwrap();
-        let mut f = Followed::new("w", p.clone());
-        let mut h = std::fs::OpenOptions::new().append(true).open(&p).unwrap();
-        use std::io::Write;
-        h.write_all(b"one\ntw").unwrap();
-        assert_eq!(f.new_lines(), vec![b"one".to_vec()]);
-        h.write_all(b"o\n").unwrap();
-        assert_eq!(f.new_lines(), vec![b"two".to_vec()]);
-        std::fs::OpenOptions::new()
-            .write(true)
-            .truncate(true)
-            .open(&p)
-            .unwrap();
-        assert!(f.new_lines().is_empty());
-        h.write_all(b"three\n").unwrap();
-        assert_eq!(f.new_lines(), vec![b"three".to_vec()]);
-        std::fs::remove_dir_all(d).unwrap();
     }
 }

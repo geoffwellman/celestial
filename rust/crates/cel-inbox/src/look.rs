@@ -9,7 +9,6 @@ use crate::mail::{self, count_cursors};
 use crate::open::open_items;
 use crate::{die, sys, Arg, Args};
 use cel_format::json::Value;
-use cel_format::mailbox;
 
 /// `cel inbox path [--workspace w | --dir] [--json]`.
 pub fn path(ctx: &Ctx, args: &[String]) -> i32 {
@@ -50,7 +49,7 @@ pub fn path(ctx: &Ctx, args: &[String]) -> i32 {
         }
         return 2;
     };
-    let file = mailbox::mailbox_path(&ctx.dir, &name).display().to_string();
+    let file = ctx.mail.path(&name).display().to_string();
     if json {
         let o = Value::obj([
             ("workspace", Value::str(&name)),
@@ -101,8 +100,8 @@ pub fn mail(ctx: &Ctx, args: &[String]) -> i32 {
             .map(|r| reader_in(r, who))
             .unwrap_or_default()
     };
-    let f = mailbox::mailbox_path(&ctx.dir, &wsname);
-    let scan = match mailbox::load(&f, false) {
+    let f = ctx.mail.path(&wsname);
+    let scan = match ctx.mail.look(&wsname) {
         Ok(s) => s,
         Err(e) => {
             sys::err(format!("cel inbox mail: {}: {e}\n", f.display()).as_bytes());
@@ -138,7 +137,7 @@ pub fn mail(ctx: &Ctx, args: &[String]) -> i32 {
                 let rows = mail::unread_rows(ctx, &wsname, who)
                     .map(|(r, _)| r)
                     .unwrap_or_default();
-                let count = mail::unread(ctx, &wsname, who, &count_cursors(ctx, &wsname, who))
+                let count = mail::unread(ctx, &wsname, who, &count_cursors(ctx, who))
                     .map_or(0, |u| u.items.len());
                 (
                     rows.len(),

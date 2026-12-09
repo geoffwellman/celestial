@@ -1,12 +1,13 @@
-//! The unread index (docs/mailbox-contract.md "The unread index"): per
-//! mailbox, the byte offset, id and recipient of every record that can be
+//! The unread index (docs/mailbox-contract.md "The unread index"), how
+//! [`crate::mailboxes::Files`] answers `unread_index`: per mailbox, the
+//! byte offset (`seq`), id and recipient of every record that can be
 //! unread, cached under ~/.cache/cel/inbox-index/ and keyed by the file's
 //! inode, size and generation (moved by every rewrite in place). A count
 //! reads the index, parses only what was appended since, and rebuilds it
 //! whenever the file changed any other way.
 
-use cel_format::json::{self, Value};
-use cel_format::mailbox::{self, Corrupt, Scan};
+use crate::json::{self, Value};
+use crate::mailbox::{self, Corrupt, Scan};
 use std::fs::File;
 use std::io::{self, Read, Seek, SeekFrom};
 use std::os::unix::fs::{FileExt, MetadataExt};
@@ -15,7 +16,7 @@ use std::path::{Path, PathBuf};
 /// One record that can be unread: not a resolution, addressed by a string.
 #[derive(Clone, Debug, PartialEq)]
 pub struct Item {
-    pub offset: u64,
+    pub seq: u64,
     pub id: Value,
     pub to: String,
 }
@@ -59,7 +60,9 @@ fn fnv(b: &[u8]) -> u64 {
 }
 
 fn cache_file(path: &Path, ws: &str) -> PathBuf {
-    let base = crate::ident::env("XDG_CACHE_HOME")
+    let base = std::env::var("XDG_CACHE_HOME")
+        .ok()
+        .filter(|v| !v.is_empty())
         .unwrap_or_else(|| format!("{}/.cache", std::env::var("HOME").unwrap_or_default()));
     PathBuf::from(base).join("cel/inbox-index").join(format!(
         "{ws}.{:016x}.idx",
@@ -91,7 +94,7 @@ fn render(path: &Path, s: &Saved) -> String {
     for it in &s.items {
         o.push_str(&format!(
             "{}\t{}\t{}\n",
-            it.offset,
+            it.seq,
             it.id.compact(),
             json::quote(&it.to)
         ));
@@ -126,7 +129,7 @@ fn parse_saved(path: &Path, text: &str) -> Option<Saved> {
     for e in l {
         let mut f = e.splitn(3, '\t');
         items.push(Item {
-            offset: f.next()?.parse().ok()?,
+            seq: f.next()?.parse().ok()?,
             id: json::parse(f.next()?).ok()?,
             to: json::parse(f.next()?).ok()?.as_str()?.to_string(),
         });
@@ -165,7 +168,7 @@ fn items_of(scan: &Scan) -> impl Iterator<Item = Item> + '_ {
             return None;
         }
         Some(Item {
-            offset: e.offset,
+            seq: e.seq,
             id: e.value.get("id").cloned().unwrap_or(Value::Null),
             to: e.value.get_str("to")?.to_string(),
         })
@@ -192,7 +195,7 @@ fn line_start_before(bytes: &[u8], end: usize) -> usize {
 
 /// The index for `<dir>/<ws>.jsonl`, refreshed; None when there is no
 /// mailbox. A torn tail is settled as every lock-free reader settles it.
-pub fn load(dir: &Path, ws: &str) -> io::Result<Option<Index>> {
+pub(crate) fn load(dir: &Path, ws: &str) -> io::Result<Option<Index>> {
     let path = mailbox::mailbox_path(dir, ws);
     // Read BEFORE the mailbox: a rewrite that begins after this moves it, so
     // what this look saves is not trusted once that rewrite has begun. None
@@ -301,7 +304,7 @@ fn save(cache: &Path, path: &Path, s: &Saved) {
 }
 
 /// The record at `offset`: the object on the line starting there.
-pub fn record_at(path: &Path, offset: u64) -> Option<Value> {
+pub(crate) fn record_at(path: &Path, offset: u64) -> Option<Value> {
     let f = File::open(path).ok()?;
     let mut line = Vec::new();
     let mut buf = [0u8; 4096];
@@ -384,6 +387,12 @@ mod tests {
     const Y: &str = "{\"to\":\"y\"}\n";
     const PAD: &str = "{\"a\":12}\n";
 
+    /// The relay's `ack` up to id 1: X cut from the mailbox, in place.
+    fn cut_x(d: &Path) {
+        let mb = crate::mailboxes::Files::open(d);
+        mb.hold("w").unwrap().rewrite(Y.as_bytes()).unwrap();
+    }
+
     #[test]
     fn a_rewrite_in_the_clock_tick_the_index_was_taken_in_is_not_served_stale() {
         let d = mailbox_dir("tick");
@@ -392,7 +401,7 @@ mod tests {
         assert_eq!(tos(&d), ["x", "y"]);
         // a rewrite in place cuts x; two appends restore the size and the
         // last line, all within the tick the index was taken in
-        assert_eq!(crate::relay::ack(&d, "w", "1").unwrap(), 1);
+        cut_x(&d);
         append(&f, &format!("{PAD}{Y}"));
         assert_eq!(
             std::fs::read_to_string(&f).unwrap().len(),
@@ -415,7 +424,7 @@ mod tests {
         assert_eq!(tos(&d), ["x", "y"]);
         // cut x in place, then grow past the old size with the old last
         // line back at its old offset: the only line the growth check reads
-        assert_eq!(crate::relay::ack(&d, "w", "1").unwrap(), 1);
+        cut_x(&d);
         append(&f, &format!("{PAD}{Y}{{\"id\":\"3\",\"to\":\"z\"}}\n"));
         assert_eq!(
             tos(&d),
@@ -483,7 +492,7 @@ mod tests {
             ["a", "b"]
         );
         assert_eq!(
-            record_at(&f, i.items[1].offset).unwrap().get_str("id"),
+            record_at(&f, i.items[1].seq).unwrap().get_str("id"),
             Some("3")
         );
         // an in-place rewrite that grows the file moves the last line

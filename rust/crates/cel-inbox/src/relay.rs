@@ -19,14 +19,16 @@ use std::path::Path;
 /// Appends each record of `batch` (JSON lines) that `<dir>/<ws>.jsonl` does
 /// not hold yet, by id. The count appended.
 pub fn accept(dir: &Path, ws: &str, batch: &[u8]) -> Result<usize, String> {
-    let mb = mailbox::lock_mailbox(dir, ws).map_err(|e| format!("{}: {e}", dir.display()))?;
-    let scan = mb
-        .load()
-        .map_err(|e| format!("{}: {e}", mb.path.display()))?;
+    let mail = cel_format::mailboxes::open(dir);
+    let path = mail.path(ws);
+    let mb = mail
+        .hold(ws)
+        .map_err(|e| format!("{}: {e}", dir.display()))?;
+    let scan = mb.load().map_err(|e| format!("{}: {e}", path.display()))?;
     if let Some(c) = &scan.corrupt {
         return Err(format!(
             "{} is corrupt ({}): nothing was added",
-            mb.path.display(),
+            path.display(),
             mailbox::corrupt_reason(c)
         ));
     }
@@ -47,7 +49,7 @@ pub fn accept(dir: &Path, ws: &str, batch: &[u8]) -> Result<usize, String> {
             continue;
         }
         mb.append(&v.compact())
-            .map_err(|e| format!("{}: {e}", mb.path.display()))?;
+            .map_err(|e| format!("{}: {e}", path.display()))?;
         n += 1;
     }
     Ok(n)
@@ -62,12 +64,17 @@ pub const LINE_MAX: usize = 256 << 10;
 /// lock (as `prune` does). Other lines that do not parse are kept. The count
 /// cut.
 pub fn ack(dir: &Path, ws: &str, upto: &str) -> Result<usize, String> {
-    let path = mailbox::mailbox_path(dir, ws);
-    if !path.is_file() {
+    let mail = cel_format::mailboxes::open(dir);
+    let path = mail.path(ws);
+    if !mail.exists(ws) {
         return Ok(0);
     }
-    let mb = mailbox::lock_mailbox(dir, ws).map_err(|e| format!("{}: {e}", path.display()))?;
-    let bytes = std::fs::read(&path).map_err(|e| format!("{}: {e}", path.display()))?;
+    let mb = mail
+        .hold(ws)
+        .map_err(|e| format!("{}: {e}", path.display()))?;
+    let bytes = mail
+        .bytes(ws)
+        .map_err(|e| format!("{}: {e}", path.display()))?;
     let (mut keep, mut cut) = (Vec::with_capacity(bytes.len()), 0);
     for raw in bytes.split_inclusive(|&b| b == b'\n') {
         let line = raw.strip_suffix(b"\n").unwrap_or(raw);
@@ -83,15 +90,9 @@ pub fn ack(dir: &Path, ws: &str, upto: &str) -> Result<usize, String> {
     if cut == 0 {
         return Ok(0);
     }
-    // In place, not a rename: a sender waiting on the lock holds this inode.
-    // A handle of its own: the lock's is O_APPEND, where pwrite appends.
-    use std::os::unix::fs::FileExt;
-    mailbox::rewrite_in_place(dir, ws, || {
-        let f = std::fs::OpenOptions::new().write(true).open(&path)?;
-        f.write_all_at(&keep, 0)?;
-        f.set_len(keep.len() as u64)
-    })
-    .map_err(|e| format!("{}: {e}", path.display()))?;
+    // In place: see Held::rewrite.
+    mb.rewrite(&keep)
+        .map_err(|e| format!("{}: {e}", path.display()))?;
     drop(mb);
     Ok(cut)
 }

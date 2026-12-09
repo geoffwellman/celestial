@@ -8,10 +8,12 @@
 
 pub mod build;
 pub mod cursor;
-pub mod journal;
+pub mod index;
+mod journal;
 pub mod json;
 pub mod lock;
 pub mod mailbox;
+pub mod mailboxes;
 pub mod term;
 pub mod time;
 pub mod version;

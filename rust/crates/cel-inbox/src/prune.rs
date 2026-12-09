@@ -4,7 +4,7 @@
 use crate::ident::{self, Ctx};
 use crate::{die, err_line, ok_line, sys, warn_line, Arg, Args};
 use cel_format::json::{self, Value};
-use cel_format::{lock, mailbox};
+use cel_format::mailboxes::Held;
 use std::io::Write;
 use std::process::Stdio;
 
@@ -25,8 +25,8 @@ pub fn prune(ctx: &Ctx, args: &[String]) -> i32 {
         }
     }
     let ws = ctx.ws(ws);
-    let f = mailbox::mailbox_path(&ctx.dir, &ws);
-    if !f.is_file() {
+    let f = ctx.mail.path(&ws);
+    if !ctx.mail.exists(&ws) {
         sys::out(ok_line(&format!("no mailbox for {ws}")).as_bytes());
         return 0;
     }
@@ -49,7 +49,7 @@ pub fn prune(ctx: &Ctx, args: &[String]) -> i32 {
     if dry {
         return run(ctx, &ws, &live, None);
     }
-    match mailbox::lock_mailbox(&ctx.dir, &ws) {
+    match ctx.mail.hold(&ws) {
         Ok(l) => run(ctx, &ws, &live, Some(l)),
         Err(e) => {
             sys::err(format!("cel inbox prune: {}: {e}\n", f.display()).as_bytes());
@@ -75,9 +75,9 @@ fn kept(line: &str, live: &[&str]) -> bool {
         || live.contains(&t.as_str())
 }
 
-fn run(ctx: &Ctx, ws: &str, live: &[&str], held: Option<mailbox::Locked>) -> i32 {
-    let f = mailbox::mailbox_path(&ctx.dir, ws);
-    let Ok(bytes) = std::fs::read(&f) else {
+fn run(ctx: &Ctx, ws: &str, live: &[&str], held: Option<Box<dyn Held + '_>>) -> i32 {
+    let f = ctx.mail.path(ws);
+    let Ok(bytes) = ctx.mail.bytes(ws) else {
         sys::out(
             err_line(&format!(
                 "{ws}: could not read the mailbox - nothing pruned"
@@ -111,7 +111,7 @@ fn run(ctx: &Ctx, ws: &str, live: &[&str], held: Option<mailbox::Locked>) -> i32
         sys::out(ok_line(&format!("{ws}: nothing to prune")).as_bytes());
         return 0;
     }
-    if held.is_none() {
+    let Some(held) = held else {
         sys::out(format!("would archive {n_a} message(s), by recipient:\n").as_bytes());
         // sort(1) and uniq(1) themselves, so the tally reads as it did
         let child = sys::command("sh")
@@ -128,12 +128,8 @@ fn run(ctx: &Ctx, ws: &str, live: &[&str], held: Option<mailbox::Locked>) -> i32
             }
         }
         return 0;
-    }
-    let arch = ctx.dir.join(format!("{ws}.archive.jsonl"));
-    if lock::open_append(&arch)
-        .and_then(|mut a| a.write_all(&archive))
-        .is_err()
-    {
+    };
+    if held.archive(&archive).is_err() {
         sys::out(
             err_line(&format!(
                 "{ws}: could not read the mailbox - nothing pruned"
@@ -142,17 +138,8 @@ fn run(ctx: &Ctx, ws: &str, live: &[&str], held: Option<mailbox::Locked>) -> i32
         );
         return 1;
     }
-    // In place, not a rename: senders waiting on the lock hold this inode.
-    // The kept lines are written over the start and only then is the file
-    // cut to their length, so it never looks empty: a watcher sees it shrink
-    // once (and announces nothing again), and a crash between the two steps
-    // leaves every kept line on disk.
-    let rewritten = mailbox::rewrite_in_place(&ctx.dir, ws, || {
-        use std::os::unix::fs::FileExt;
-        let m = std::fs::OpenOptions::new().write(true).open(&f)?;
-        m.write_all_at(&keep, 0)?;
-        m.set_len(keep.len() as u64)
-    });
+    // In place: see Held::rewrite.
+    let rewritten = held.rewrite(&keep);
     if let Err(e) = rewritten {
         sys::err(format!("cel inbox prune: {}: {e}\n", f.display()).as_bytes());
         return 1;

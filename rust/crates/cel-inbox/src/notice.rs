@@ -25,7 +25,7 @@ use crate::ident::Ctx;
 use crate::mail;
 use crate::{die, ok_line, sys, Arg, Args};
 use cel_format::json::Value;
-use cel_format::mailbox::{self, Scan};
+use cel_format::mailbox::Scan;
 use cel_format::time::{id_now, iso_now};
 use std::path::Path;
 
@@ -80,15 +80,16 @@ pub fn file(dir: &Path, ws: &str, n: &Notice) -> Result<Filed, String> {
         return Err("--group-key is one line".into());
     }
     let _decide = mail::decide_lock(dir, ws);
-    let mb = mailbox::lock_mailbox(dir, ws)
-        .map_err(|e| format!("{}: {e}", mailbox::mailbox_path(dir, ws).display()))?;
-    let scan = mb
-        .load()
-        .map_err(|e| format!("{}: {e}", mb.path.display()))?;
+    let mail = cel_format::mailboxes::open(dir);
+    let path = mail.path(ws);
+    let mb = mail
+        .hold(ws)
+        .map_err(|e| format!("{}: {e}", path.display()))?;
+    let scan = mb.load().map_err(|e| format!("{}: {e}", path.display()))?;
     if let Some(c) = &scan.corrupt {
         return Err(format!(
             "{} is corrupt ({}) - nothing was filed",
-            mb.path.display(),
+            path.display(),
             c.why
         ));
     }
@@ -134,7 +135,7 @@ pub fn file(dir: &Path, ws: &str, n: &Notice) -> Result<Filed, String> {
         }
     };
     mb.append(&rec.compact())
-        .map_err(|e| format!("{}: {e}", mb.path.display()))?;
+        .map_err(|e| format!("{}: {e}", path.display()))?;
     Ok(filed)
 }
 

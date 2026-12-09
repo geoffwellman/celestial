@@ -11,7 +11,6 @@
 //! stays inside `cel-agent`'s dependency fence (rust/deny-deps.toml).
 
 mod ident;
-mod index;
 mod look;
 mod mail;
 mod migrate;
@@ -57,10 +56,7 @@ pub fn open_quiet(ws: &str, who: &str) -> Vec<cel_format::json::Value> {
     if ctx.for_refused("open", &who).is_some() {
         return Vec::new();
     }
-    match cel_format::mailbox::load(
-        &cel_format::mailbox::mailbox_path(&ctx.dir, &ctx.ws(ws)),
-        false,
-    ) {
+    match ctx.mail.look(&ctx.ws(ws)) {
         Ok(Some(s)) if s.corrupt.is_none() => open::open_items(&s, &who),
         _ => Vec::new(),
     }
