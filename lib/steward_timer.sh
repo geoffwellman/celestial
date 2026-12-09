@@ -54,7 +54,13 @@ TimeoutStartSec=60
 # --wait` runs it under the tick's claim - a tick running when it fires is
 # waited for, never run beside - with the tick's login shell and PATH. Three
 # failed runs in a row file one notice, as the tick's do, on their own count.
-# The wait (up to CEL_STEWARD_CLAIM_WAIT, 300s) and a sweep fit its timeout.
+# IT WAITS AS LONG AS A TICK MAY RUN: the tick's unit stops it at 600 s
+# (TimeoutStartSec), so a timer's tick never outlasts the wait
+# (CEL_STEWARD_CLAIM_WAIT=660). A run that still waited the whole time (a run
+# by hand held the claim) did nothing: exit 75, a slot skipped - neither a
+# failure (SuccessExitStatus: no OnFailure, no count) nor a success (the
+# count is cleared only by a run that exits 0). The wait and a sweep fit its
+# timeout.
 steward_gc_service_unit() {
   printf '%s' "[Unit]
 Description=celestial steward - gc, on its own timer, never at the same moment as a tick
@@ -63,9 +69,11 @@ OnFailure=$STEWARD_GC_FAILED_UNIT.service
 
 [Service]
 Type=oneshot
+Environment=CEL_STEWARD_CLAIM_WAIT=660
 ExecStart=/bin/bash -lc 'export PATH=\"\$HOME/.local/share/mise/shims:\$HOME/.local/bin:\$PATH\"; exec \"$CEL_ROOT/bin/cel\" steward --step gc --wait'
-ExecStartPost=-/bin/rm -f %S/cel/steward-gc-failures
-TimeoutStartSec=900
+SuccessExitStatus=75
+ExecStopPost=-/bin/sh -c 'test \"\$\$EXIT_STATUS\" != 0 || exec rm -f %S/cel/steward-gc-failures'
+TimeoutStartSec=1500
 "
 }
 
@@ -191,6 +199,7 @@ steward_timer_upgrade() {
   [ -e "$g" ] && [ -e "$gs" ] && [ -e "$gfs" ] || gnew=1
   gold="$(cel_unit_foreign_cels "$gs"; cel_unit_foreign_cels "$gfs")"; gold="${gold%%$'\n'*}"
   { [ "$gnew" = 0 ] && [ -z "$gold" ] && steward_timer_rearms "$g" \
+    && grep -qx 'SuccessExitStatus=75' "$gs" \
     && [ "$(steward_timer_interval "$g")" = "$mins" ]; } || gc=1
   [ "$tick" = 1 ] || [ "$gc" = 1 ] || return 0
   if ! cel_box_units_writable; then
