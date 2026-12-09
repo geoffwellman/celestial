@@ -482,15 +482,18 @@ RULES = {
 }
 # FLOORS NARROWED, by rules version. Lowering a hard floor is the owner's to
 # approve, so each narrowing is kept here, beside the rules, with its reason
-# and the decision that approved it (the id `cel decide` gave his answer).
-# Nothing reads it: it is the record that goes with RULES.
+# and the decision that approved it (the id `cel decide` gave his answer, or,
+# where he answered in an agent's pane rather than on the card, his words, the
+# pane and the time). Nothing reads it: it is the record that goes with RULES.
+R2_APPROVED = ("the owner, in celestial-orch's pane, 2026-12-09 about 17:10 +11:00: \"Yes, go ahead\", "
+               "answering decision 1796796333970633561 (\"Let the PR risk checker stop two false alarms?\")")
 NARROWED = {
     "r2": [
         {"floors": ["money-invoices"],
          "reason": "A receipt whose path says it is a sandbox's, a run's, a delivery's or a read receipt, and names "
                    "no money, is not a money document. Every other receipt path fires as before, and so do "
                    "invoices, ledgers and payroll.",
-         "approved": None},
+         "approved": R2_APPROVED},
         {"floors": sorted(LINE_CASES),
          "reason": "A built file under a dist directory, a minified file, a source map and a lockfile are written "
                    "by a machine: a case seen by added or removed lines does not read one when the same change "
@@ -499,7 +502,7 @@ NARROWED = {
                    "below it), a code file in or below a minified file's or a source map's directory. With no "
                    "such source in the change the file is read in full. Path floors and the literal-secret scan "
                    "always read it.",
-         "approved": None},
+         "approved": R2_APPROVED},
     ],
 }
 FLOOR_TITLE = {"ui-no-qa": ("Shipping", "UI paths changed and no QA result", "T1"),
