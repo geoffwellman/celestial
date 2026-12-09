@@ -704,7 +704,7 @@ SH
   # it reports its session, reads its job, and is idle: its job is done
   jq --arg s "$RT/sessions/job-1.jsonl" '.agent_status = "idle" | .agent_session = {value: $s}' "$CEL_REX_STATE/$agent.json" >"$RT/r.json" \
     && cat "$RT/r.json" >"$CEL_REX_STATE/$agent.json" && _ps_session_noted "$lanedir" "$RT/sessions/job-1.jsonl" || { eval "$down"; return 1; }
-  (cd "$WS" && "$CEL_ROOT/bin/cel" inbox read --for "$agent" --workspace alpha) >/dev/null || { eval "$down"; return 1; }
+  (cd "$WS" && CEL_INBOX_ME="$agent" "$CEL_ROOT/bin/cel" inbox read --for "$agent" --workspace alpha) >/dev/null || { eval "$down"; return 1; }
   out="$(_ps_tick 2>&1)" || { echo "$out"; eval "$down"; return 1; }
   assert_contains "$out" "widget#2@$h1 is done: its agent read its job and is idle" || { echo "$out"; eval "$down"; return 1; }
   out="$(_ps_tick 2>&1)" || { echo "$out"; eval "$down"; return 1; }
