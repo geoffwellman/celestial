@@ -530,6 +530,7 @@ fn the_record_is_the_run_engines_own_events_each_marked_adopted() {
         now + 5,
         &Event::Started {
             step: "implement".into(),
+            image: None,
         },
     )
     .unwrap();
@@ -593,6 +594,7 @@ fn at_implement(ws: &Path) -> Run {
     for ev in [
         Event::Started {
             step: "intake".into(),
+            image: None,
         },
         Event::Returned {
             step: "intake".into(),
@@ -610,6 +612,7 @@ fn at_implement(ws: &Path) -> Run {
         },
         Event::Started {
             step: "implement".into(),
+            image: None,
         },
     ] {
         run.append("steward", &ev).unwrap();
@@ -1017,6 +1020,13 @@ impl Hands for Hand {
     fn launch(&mut self, l: &Launch) -> Result<(), String> {
         self.launched.push(l.clone());
         Ok(())
+    }
+    fn image(
+        &mut self,
+        _product: &str,
+        _variant: &str,
+    ) -> Result<Option<cel_pipeline::StepImage>, String> {
+        Ok(None)
     }
     fn gone(&mut self, _k: &StepKey) -> Option<String> {
         None

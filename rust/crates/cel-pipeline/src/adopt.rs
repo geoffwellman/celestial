@@ -773,8 +773,14 @@ fn place(
                 s.id
             )
         })?;
-        a.take(by, &Event::Started { step: s.id.clone() })
-            .map_err(refused)?;
+        a.take(
+            by,
+            &Event::Started {
+                step: s.id.clone(),
+                image: None,
+            },
+        )
+        .map_err(refused)?;
         a.take(
             by,
             &Event::Returned {
@@ -868,6 +874,7 @@ fn place(
         by,
         &Event::Started {
             step: rv.id.clone(),
+            image: None,
         },
     )
     .map_err(refused)?;

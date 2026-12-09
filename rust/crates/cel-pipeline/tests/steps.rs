@@ -21,7 +21,7 @@ use cel_pipeline::steps::{
     handover_key, lane, round_dir, Hands, KeyAt, Launch, Mail, Place, Shutdown, Spawn, Spent,
     StepKey,
 };
-use cel_pipeline::{Event, Position, Run, StepStatus};
+use cel_pipeline::{Event, Position, Run, StepImage, StepStatus};
 use serde_json::{json, Map, Value};
 
 struct Ws(PathBuf);
@@ -141,6 +141,11 @@ struct Fake {
     /// `cel sandbox cost` cannot be read.
     spent_fails: bool,
     out_of_time: bool,
+    /// Each product's current image, by (product, variant).
+    images: HashMap<(String, String), StepImage>,
+    /// The image records asked for, and whether reading them fails.
+    images_asked: Vec<(String, String)>,
+    images_fail: bool,
 }
 
 /// What was started detached into `dir` - a launch, a shutdown - ended
@@ -189,6 +194,16 @@ impl Hands for Fake {
             ends(&l.dir, 0, "");
         }
         Ok(())
+    }
+    fn image(&mut self, product: &str, variant: &str) -> Result<Option<StepImage>, String> {
+        self.images_asked.push((product.into(), variant.into()));
+        if self.images_fail {
+            return Err("the image record /x/widget/code.json cannot be read".into());
+        }
+        Ok(self
+            .images
+            .get(&(product.to_string(), variant.to_string()))
+            .cloned())
     }
     fn gone(&mut self, k: &StepKey) -> Option<String> {
         self.gone.get(&k.agent).cloned()
@@ -999,6 +1014,151 @@ fn a_sandbox_step_gets_no_host_key_and_a_script_only_its_declared_environment() 
     assert!(!log.contains(&kv), "{log}");
     assert_eq!(hands.forgotten[0].agent, agent);
     assert!(hands.keys.is_empty());
+}
+
+/// widget's current code image, as `cel image build` promoted it.
+fn widget_image() -> StepImage {
+    StepImage {
+        tag: "cel/widget-code:1a2b3c4d-5e6f7a8b".into(),
+        digest: format!("sha256:{}", "c".repeat(64)),
+        repo: "widget".into(),
+        commit: format!("0f1e2d3c4b5a{}", "7".repeat(28)),
+        setup_sha256: "9".repeat(64),
+    }
+}
+
+/// One one-time implement step, in a sandbox of `provider` with the code image.
+fn image_pipeline(provider: &str) -> Value {
+    json!({
+        "pipeline": "widget", "version": 1, "start": ["owner"],
+        "limits": {"budget_usd": 5, "active_time": "2h"},
+        "steps": [
+            {"id": "implement", "kind": "agent", "lifespan": "one-time", "profile": "opus",
+             "runs_on": {"sandbox": provider, "image": "code"},
+             "takes": {"request": "text"}, "returns": {"head": "sha"}}
+        ]
+    })
+}
+
+/// Its round's step_started lines.
+fn started(run: &Run) -> Vec<Value> {
+    lines(run)
+        .into_iter()
+        .filter(|e| e["event"] == "step_started")
+        .collect()
+}
+
+#[test]
+fn a_step_in_host_docker_starts_from_its_products_image_and_records_it() {
+    let ws = Ws::new("image");
+    let (mut cards, mut hands, now) = (Decide::default(), Fake::default(), t0());
+    hands
+        .images
+        .insert(("widget".into(), "code".into()), widget_image());
+    hands.launch_holds = true;
+    let run = new_run(&ws.0, &image_pipeline("local-docker"), "x");
+    let did = pass(&ws.0, &mut cards, &mut hands, now);
+    // its sandbox is made from the image's digest, which its launch is given
+    let l = hands.launched[0].clone();
+    assert_eq!(hands.images_asked, [("widget".into(), "code".into())]);
+    assert_eq!(
+        (l.sandbox.as_deref(), l.image.as_ref()),
+        (Some("local-docker"), Some(&widget_image()))
+    );
+    assert!(
+        did.contains(&format!(
+            "started implement (round 1): its agent {} is starting in a local-docker sandbox from its code image cel/widget-code:1a2b3c4d-5e6f7a8b (cccccccccccc), built from widget 0f1e2d3c4b5a",
+            l.agent
+        )),
+        "{did:?}"
+    );
+    // the run's record says what it started from: the image's tag and
+    // digest, the repo SHA it was built from and the setup scripts' hash
+    assert_eq!(
+        started(&run)[0]["image"],
+        json!({
+            "tag": "cel/widget-code:1a2b3c4d-5e6f7a8b",
+            "digest": format!("sha256:{}", "c".repeat(64)),
+            "repo": "widget",
+            "commit": format!("0f1e2d3c4b5a{}", "7".repeat(28)),
+            "setup_sha256": "9".repeat(64),
+        })
+    );
+    // once its launch has ended, the line that says it is up says how long
+    // the launch took, by its wrapper's own files: pid as it began, exit as
+    // it ended
+    let t = std::time::SystemTime::now();
+    std::fs::write(l.dir.join("pid"), "1\n").unwrap();
+    ends(&l.dir, 0, "");
+    let touch = |f: &str, at: std::time::SystemTime| {
+        std::fs::File::options()
+            .write(true)
+            .open(l.dir.join(f))
+            .unwrap()
+            .set_modified(at)
+            .unwrap();
+    };
+    touch("pid", t);
+    touch("exit", t + std::time::Duration::from_millis(12_300));
+    let did = pass(&ws.0, &mut cards, &mut hands, now + 20);
+    assert_eq!(
+        did,
+        [format!(
+            "implement: its agent {} is up in a local-docker sandbox, given its step key and mailed its task (it started in 12.3s)",
+            l.agent
+        )]
+    );
+}
+
+#[test]
+fn a_step_with_no_current_image_starts_from_the_general_one_and_one_on_daytona_asks_none() {
+    let ws = Ws::new("noimage");
+    let (mut cards, mut hands, now) = (Decide::default(), Fake::default(), t0());
+    let run = new_run(&ws.0, &image_pipeline("local-docker"), "x");
+    let did = pass(&ws.0, &mut cards, &mut hands, now);
+    assert_eq!(hands.launched[0].image, None);
+    assert!(
+        did.iter().any(|d| d.ends_with(
+            "is starting in a local-docker sandbox from the general image: widget has no current code image (cel image build widget --variant code)"
+        )),
+        "{did:?}"
+    );
+    assert!(started(&run)[0].get("image").is_none());
+    // Daytona boots its own agent image: no product image is there yet, so
+    // none is asked for, recorded or given to its launch
+    let ws = Ws::new("daytona-image");
+    let mut hands = Fake::default();
+    hands
+        .images
+        .insert(("widget".into(), "code".into()), widget_image());
+    let run = new_run(&ws.0, &image_pipeline("daytona"), "x");
+    let did = pass(&ws.0, &mut cards, &mut hands, now);
+    assert!(hands.images_asked.is_empty());
+    assert_eq!(hands.launched[0].image, None);
+    assert!(started(&run)[0].get("image").is_none());
+    assert!(
+        did.iter()
+            .any(|d| d.ends_with("is starting in a daytona sandbox")),
+        "{did:?}"
+    );
+}
+
+#[test]
+fn a_step_whose_image_record_cannot_be_read_fails_and_starts_nothing() {
+    let ws = Ws::new("badimage");
+    let (mut cards, mut hands, now) = (Decide::default(), Fake::default(), t0());
+    hands.images_fail = true;
+    let run = new_run(&ws.0, &image_pipeline("local-docker"), "x");
+    pass(&ws.0, &mut cards, &mut hands, now);
+    assert!(hands.launched.is_empty());
+    let failed: Vec<Value> = lines(&run)
+        .into_iter()
+        .filter(|e| e["event"] == "step_failed")
+        .collect();
+    assert_eq!(
+        failed[0]["reason"],
+        "its code image could not be read: the image record /x/widget/code.json cannot be read"
+    );
 }
 
 #[test]

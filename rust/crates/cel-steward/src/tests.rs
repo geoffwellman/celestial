@@ -3,7 +3,8 @@ use super::*;
 /// The bash tick's order, every line it timed (lib/steward.sh cmd_steward
 /// before the port), plus the untimed reap-window check and the native-only
 /// ci_runners after the ready tickets, mem_restart after the memory sweep and
-/// dead_agents after the roster is read.
+/// dead_agents after the roster is read, and the image rebuild after the
+/// pipeline runs.
 #[test]
 fn steps_run_in_the_bash_ticks_order() {
     let names: Vec<&str> = STEPS.iter().map(|s| s.name).collect();
@@ -33,6 +34,7 @@ fn steps_run_in_the_bash_ticks_order() {
             "page_feedback",
             "checkpoint_labels",
             "pipeline_runs",
+            "images",
             "update_check",
             "ready_tickets",
             "ci_runners",

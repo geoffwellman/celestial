@@ -4,19 +4,23 @@
 # does outside its run's record, each through cel's own commands - no
 # launcher, mailer or sandbox of its own.
 #
-#   pipeline_launch <ws> <product> <lane> <profile|""> <provider|""> [--restart --fresh]
+#   pipeline_launch <ws> <product> <lane> <profile|""> <provider|""> [--sandbox-image <digest>] [--restart --fresh]
 #       a one-time step's agent: a lane of the product's agent, `cel agent
 #       start solo --lane`, on this host or in a sandbox (--sandbox, whose
-#       capped model token may use the profile's model); with --restart
-#       --fresh, a recurring job's agent in a fresh session
+#       capped model token may use the profile's model), made from the
+#       product's image when the step starts from one (--sandbox-image);
+#       with --restart --fresh, a recurring job's agent in a fresh session
 #   pipeline_review_launch <ws> <product> <job> <repo> <pr> <profile|"">
 #       the repo reviewer's fresh session for one PR's review (`cel agent
 #       start reviewer --job`)
+#   pipeline_image <product> <variant>
+#       the product's current image of that variant, the one a one-time
+#       step in host Docker starts from: nothing when it has none
 #   pipeline_detach <unit> <dir> <cwd> exact <cmd> [K=V...]
 #   pipeline_detach <unit> <dir> <cwd> cel <cmd>
 #   pipeline_detach <unit> <dir> <cwd> dispatch <provider> <product> <max-usd> <ref|""> <timeout-secs> <cmd> [K=V...]
 #       a step's command, detached from the steward's tick
-#   pipeline_detach <unit> <dir> <cwd> launch <secs> <product> <lane> <profile|""> <provider|""> [--restart --fresh]
+#   pipeline_detach <unit> <dir> <cwd> launch <secs> <product> <lane> <profile|""> <provider|""> [pipeline_launch's options]
 #   pipeline_detach <unit> <dir> <cwd> review <secs> <product> <job> <repo> <pr> <profile|"">
 #   pipeline_detach <unit> <dir> <cwd> end <secs> <product> <lane>
 #       an agent started (pipeline_launch, pipeline_review_launch), or a
@@ -73,9 +77,13 @@ _CEL_PIPELINE=1
 # gets its own capped model token, and reaches models through its model
 # link); that token may use the step's profile's model - the step's
 # profile, else the one the product's agent starts on - named as the
-# sandbox's proxy serves it. A RECURRING JOB'S AGENT is started the same way,
-# with --restart --fresh (src/recurring.rs): a fresh session each job.
-pipeline_launch() { # <ws> <product> <lane> <profile|""> <provider|""> [--restart --fresh]
+# sandbox's proxy serves it. A STEP STARTED FROM ITS PRODUCT'S IMAGE
+# (docs/agent-images.md "Steps start from it") passes --sandbox-image with
+# that image's digest: its sandbox is made from it, and refused when its
+# provider says it runs another. A RECURRING JOB'S AGENT is started the
+# same way, with --restart --fresh (src/recurring.rs): a fresh session each
+# job.
+pipeline_launch() { # <ws> <product> <lane> <profile|""> <provider|""> [--sandbox-image <digest>] [--restart --fresh]
   local ws="$1" product="$2" lane="$3" profile="$4" provider="$5" p m
   local -a args=(agent start solo --product "$product" --lane "$lane" --session-backend rex "${@:6}")
   [ -z "$profile" ] || args+=(--profile "$profile")
@@ -103,6 +111,14 @@ pipeline_review_launch() { # <ws> <product> <job> <repo> <pr> <profile|"">
   [ "$(ws_product_of_repo "$ws" "$repo")" = "$product" ] \
     || { echo "$repo is not a repo of $product, so its repo reviewer does not review it"; return 1; }
   ( cd "$ws" && "$CEL_ROOT/bin/cel" "${args[@]}" ) </dev/null 2>&1
+}
+
+# The image a one-time step in host Docker starts from (docs/agent-images.md
+# "Steps start from it"): the product's current image of <variant>, as
+# `cel image build` promoted it - one JSON object with its tag, digest,
+# repo, commit and setup_sha256 - or nothing when it has none.
+pipeline_image() { # <product> <variant>
+  ( . "$CEL_ROOT/lib/image.sh" && image_current "$1" "$2" )
 }
 
 # '...', for any sh (a sandbox's sh may be dash, which has no $'...').

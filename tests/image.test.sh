@@ -712,3 +712,109 @@ test_image_smoke_check_that_hangs_times_out_and_its_container_is_removed() {
   # The check after it never ran (the one claude ran was the first build's).
   assert_eq "$(grep -c 'cel.image.smoke=claude --version' "$T/docker.log")" 1
 }
+
+# WHAT A ONE-TIME STEP STARTS FROM (docs/agent-images.md "Steps start from
+# it"; lib/pipeline.sh pipeline_image, which the run engine asks): the
+# current image's tag, digest, repo, commit and setup scripts' hash; nothing
+# before one is promoted; a record that cannot be read fails.
+_im_current() { _im_env /bin/bash -c '. "$CEL_ROOT/lib/pipeline.sh" && pipeline_image fixture code' 2>&1; }
+test_image_a_step_reads_the_current_image_it_starts_from() {
+  _im_fixture
+  local out rc=0
+  out="$(_im_current)" || { echo "$out"; return 1; }
+  assert_eq "$out" "" || return 1
+  _im_promoted one || return 1
+  out="$(_im_current)" || { echo "$out"; return 1; }
+  assert_eq "$out" "$(_im_rec | jq -c '.current | {tag, digest, repo, commit, setup_sha256}')" || return 1
+  assert_eq "$(jq -r '.repo + " " + .commit' <<<"$out")" "fixture $(git -C "$T/src" rev-parse HEAD)" || return 1
+  [[ "$(jq -r .setup_sha256 <<<"$out")" =~ ^[0-9a-f]{64}$ ]] || { echo "setup hash: $out"; return 1; }
+  printf 'garbage\n' >"$XDG_DATA_HOME/cel/images/fixture/code.json"
+  out="$(_im_current)" || rc=$?
+  [ "$rc" != 0 ] || { echo "an unreadable record read as: $out"; return 1; }
+  assert_contains "$out" "cannot be read" || return 1
+}
+
+# A LOCKFILE CHANGE REBUILDS AND PROMOTES WITHIN ONE STEWARD TICK PLUS THE
+# BUILD (docs/agent-images.md "The steward rebuilds it"): the steward's
+# images step fetches the default branch itself, sees the image's lockfiles
+# changed, and starts one `cel image build`, detached; the build promotes
+# it; the next tick says it is current and how long that took from the
+# change landing - once. Nothing is built before a person built the first
+# image, nor while nothing changed.
+_im_registry() { mkdir -p "$XDG_DATA_HOME/cel" && printf 'workspaces:\n  imgdemo: { path: %s }\n' "$T/ws" >"$XDG_DATA_HOME/cel/registry.yaml"; }
+_im_tick() { IM_OUT="$(_im_env /bin/bash -c '. "$CEL_ROOT/lib/image.sh" && image_steward_tick' 2>&1)"; }
+_im_land() { # <text> - a lockfile change lands on origin main, not fetched here
+  printf 'version = 4\n# %s\n' "$1" >"$T/src/Cargo.lock"
+  git -C "$T/src" -c user.name=t -c user.email=t@example.invalid commit -qam "lock: $1"
+}
+_im_rebuilt() { # -> 0 once the rebuild started by the tick has ended
+  local i
+  for i in $(seq 1 300); do [ -f "$XDG_DATA_HOME/cel/images/fixture/code.build.exit" ] && return 0; sleep 0.1; done
+  echo "the rebuild never ended:"; cat "$XDG_DATA_HOME/cel/images/fixture/code.build.log" 2>/dev/null; return 1
+}
+test_image_steward_rebuilds_and_promotes_an_image_whose_lockfile_changed() {
+  _im_fixture
+  _im_registry
+  _im_tick
+  assert_eq "$IM_OUT" "" || return 1
+  assert_eq "$(_im_builds)" 0 || { echo "the steward built a product's first image"; return 1; }
+  _im fixture
+  assert_eq "$IM_RC" 0 || { printf '%s\n' "$IM_OUT"; return 1; }
+  local first want
+  first="$(_im_rec | jq -r .current.tag)"
+  _im_tick
+  assert_eq "$IM_OUT" "" || return 1
+  assert_eq "$(_im_builds)" 2 || return 1
+  _im_land serde
+  _im_tick
+  want="$(grep -o "$first -> cel/fixture-code:[0-9a-f-]*" <<<"$IM_OUT" | sed 's/.* -> //')"
+  [ -n "$want" ] && [ "$want" != "$first" ] || { printf 'no rebuild started:\n%s\n' "$IM_OUT"; return 1; }
+  assert_contains "$IM_OUT" "image: fixture code: its lockfiles changed on fixture at $(git -C "$T/src" rev-parse --short=12 HEAD) ($first -> $want): rebuilding it - cel image build fixture --variant code, its log $XDG_DATA_HOME/cel/images/fixture/code.build.log" || return 1
+  _im_rebuilt || return 1
+  assert_eq "$(cat "$XDG_DATA_HOME/cel/images/fixture/code.build.exit")" 0 || { cat "$XDG_DATA_HOME/cel/images/fixture/code.build.log"; return 1; }
+  # promoted: current is the new image, previous the old one
+  assert_eq "$(_im_rec | jq -r '.current.tag + " " + .previous.tag')" "$want $first" || return 1
+  assert_eq "$(_im_rec | jq -r .current.commit)" "$(git -C "$T/src" rev-parse HEAD)" || return 1
+  # the next tick says so, with how long it took; once
+  _im_tick
+  [[ "$IM_OUT" =~ image:\ fixture\ code:\ ${want//./\\.}\ \([0-9a-f]{12}\)\ is\ current\ -\ promoted\ -?[0-9]+s\ after\ the\ change\ landed\ \(-?[0-9]+s\ to\ be\ seen,\ -?[0-9]+s\ to\ build,\ smoke-test\ and\ promote\) ]] \
+    || { printf 'not said current:\n%s\n' "$IM_OUT"; return 1; }
+  _im_tick
+  assert_eq "$IM_OUT" "" || return 1
+  assert_eq "$(_im_builds)" 3 || return 1
+}
+
+# A rebuild that fails its smoke test leaves current as it was, is said once
+# with the build's last line, and is not started again each tick: the next
+# change is.
+test_image_steward_rebuild_that_fails_is_said_once_and_not_retried_until_the_next_change() {
+  _im_fixture
+  _im_registry
+  _im fixture
+  assert_eq "$IM_RC" 0 || { printf '%s\n' "$IM_OUT"; return 1; }
+  local first builds
+  first="$(_im_rec | jq -r .current.tag)"
+  printf 'install\nerror: no matching package named `serde` found\n' >"$T/smoke-fail"
+  _im_land serde
+  _im_tick
+  assert_contains "$IM_OUT" "rebuilding it" || { printf '%s\n' "$IM_OUT"; return 1; }
+  _im_rebuilt || return 1
+  assert_eq "$(_im_rec | jq -r .current.tag)" "$first" || return 1
+  _im_tick
+  assert_contains "$IM_OUT" "image: fixture code: the rebuild as cel/fixture-code:" || { printf '%s\n' "$IM_OUT"; return 1; }
+  assert_contains "$IM_OUT" "ended (exit 1) and it is not current: cel image: cel/fixture-code:" || return 1
+  assert_contains "$IM_OUT" "failed the smoke test at install: error: no matching package named \`serde\` found - current stays $first" || return 1
+  builds="$(_im_builds)"
+  _im_tick
+  assert_eq "$IM_OUT" "" || return 1
+  assert_eq "$(_im_builds)" "$builds" || { echo "a failed rebuild was started again"; return 1; }
+  # the next change is rebuilt, and promoted
+  rm -f "$T/smoke-fail"
+  _im_land serde-fixed
+  _im_tick
+  assert_contains "$IM_OUT" "rebuilding it" || { printf '%s\n' "$IM_OUT"; return 1; }
+  _im_rebuilt || return 1
+  _im_tick
+  assert_contains "$IM_OUT" "is current - promoted" || { printf '%s\n' "$IM_OUT"; return 1; }
+  assert_eq "$(_im_rec | jq -r .previous.tag)" "$first" || return 1
+}

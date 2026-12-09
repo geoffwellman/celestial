@@ -10,11 +10,16 @@
 //! - AN AGENT STEP. A one-time step's agent is a lane of the product's
 //!   agent, started through `cel agent start solo --lane` - on this host, or
 //!   in a sandbox with `--sandbox`, where it holds no host key and reaches
-//!   models through its sandbox's model link. ITS LAUNCH RUNS DETACHED
+//!   models through its sandbox's model link. A step in this host's Docker
+//!   (`local-docker`) STARTS FROM ITS PRODUCT'S IMAGE: the current image of
+//!   its `image` variant (`cel image build`'s), whose warm stores hold its
+//!   dependencies - recorded on its `step_started` (tag, digest, repo,
+//!   commit, setup scripts' hash), its sandbox made from that digest and
+//!   refused when its provider says it runs another. ITS LAUNCH RUNS DETACHED
 //!   FROM THE TICK, as a step's command does, so a slow one holds up
-//!   nothing: a later tick reads how it ended, and gives a launched agent
-//!   its step key and mails it its task, or fails the step with the
-//!   launch's reason. A
+//!   nothing: a later tick reads how it ended - and how long it took - and
+//!   gives a launched agent its step key and mails it its task, or fails the
+//!   step with the launch's reason. A
 //!   long-lived step owned by the product agent is mailed to it. Each round
 //!   has a STEP KEY, a secret made for it and given to its agent alone -
 //!   put into its sandbox, or kept in a host-only folder from which `cel
@@ -78,7 +83,8 @@ use serde_json::{json, Map, Value};
 use crate::engine::{heard, is, not_a_person, CardAsk, Cards, Heard, ENGINE};
 use crate::model::{Decision, Kind, Lifespan, RunsOn, Step, SCOPE_DRIFT};
 use crate::run::{
-    dur, fields_problems, Event, Position, Run, RunError, RunState, StepStatus, SPEND_FLOOR_USD,
+    dur, fields_problems, Event, Position, Run, RunError, RunState, StepImage, StepStatus,
+    SPEND_FLOOR_USD,
 };
 use crate::ty::Ty;
 
@@ -90,6 +96,9 @@ pub trait Hands {
     /// writes its pid, its output and, when it ends, its exit code into
     /// `l.dir`, stopped when it has run [`LAUNCH_SECS`].
     fn launch(&mut self, l: &Launch) -> Result<(), String>;
+    /// The current image of `product`'s `variant`, as `cel image build`
+    /// promoted it: none when it has none.
+    fn image(&mut self, product: &str, variant: &str) -> Result<Option<StepImage>, String>;
     /// Why the one-time agent of `k`'s round is gone: no process of it
     /// runs on this host, or it has no sandbox left - and nothing of cel's
     /// is bringing it back. None while it runs, and when that cannot be
@@ -169,10 +178,25 @@ pub struct Launch {
     pub profile: Option<String>,
     /// The sandbox provider it runs in; none on this host.
     pub sandbox: Option<String>,
+    /// The product image its sandbox is made from; none for the general one.
+    pub image: Option<StepImage>,
     /// Where its launch writes its pid, output and exit code.
     pub dir: PathBuf,
     /// A name for its launch alone (its user unit's).
     pub unit: String,
+}
+
+/// The provider whose sandboxes are containers of this host's Docker, where
+/// `cel image build` keeps a product's images: a step there starts from its
+/// product's image. Elsewhere (Daytona) a step boots its provider's agent
+/// image: product images are not pushed to providers yet.
+const HOST_DOCKER: &str = "local-docker";
+
+/// Does a step in a sandbox of `provider` start from its product's image:
+/// one in this host's Docker - and, only under the test suite, one in
+/// cel-sandbox's fake, which stands in for it there (as check.rs lets it).
+fn from_host_image(provider: &str) -> bool {
+    provider == HOST_DOCKER || (provider == "fake" && cel_inbox::under_suite())
 }
 
 /// A one-time step's agent to shut down: lane `lane` of `product`'s agent,
@@ -864,7 +888,10 @@ fn start(
             )),
         }
     }
-    let started = eng(Event::Started { step: id.clone() });
+    let started = eng(Event::Started {
+        step: id.clone(),
+        image: None,
+    });
     let fail = |said: &mut Vec<String>, why: String| {
         said.push(format!(
             "started {id} (round {round}), and it failed: {why}"
@@ -910,6 +937,34 @@ fn start(
                     "its agent would be named {agent}, longer than the {AGENT_NAME_MAX} characters an agent's name may have: give the step a shorter id"
                 ));
             }
+            // In this host's Docker it starts from its product's current
+            // image of its variant, recorded on its step_started: what its
+            // sandbox is made from, and checked against.
+            let (image, from) = match &p.runs_on {
+                RunsOn::Sandbox {
+                    provider,
+                    image: variant,
+                    ..
+                } if from_host_image(provider) => match hands.image(&product, variant) {
+                    Ok(Some(img)) => {
+                        let from = format!(
+                            " from its {variant} image {} ({}), built from {} {}",
+                            img.tag,
+                            short_digest(&img.digest),
+                            img.repo,
+                            img.commit.get(..12).unwrap_or(&img.commit)
+                        );
+                        (Some(img), from)
+                    }
+                    Ok(None) => (None, format!(
+                        " from the general image: {product} has no current {variant} image (cel image build {product} --variant {variant})"
+                    )),
+                    Err(e) => {
+                        return fail(said, format!("its {variant} image could not be read: {e}"))
+                    }
+                },
+                _ => (None, String::new()),
+            };
             let ldir = dir.join(LAUNCH);
             if let Err(e) =
                 fs::create_dir_all(&ldir).and_then(|()| fs::write(ldir.join(AT), now.to_string()))
@@ -928,6 +983,7 @@ fn start(
                 agent: agent.clone(),
                 profile: profile.clone(),
                 sandbox: k.sandbox.clone(),
+                image: image.clone(),
                 dir: ldir.clone(),
                 unit: format!("{}-launch", unit(&st.product, &st.id, &id, round)),
             };
@@ -937,12 +993,15 @@ fn start(
                 return fail(said, format!("its agent {agent} could not be started: {e}"));
             }
             said.push(format!(
-                "started {id} (round {round}): its agent {agent} is starting{}",
+                "started {id} (round {round}): its agent {agent} is starting{}{from}",
                 k.sandbox
                     .map(|s| format!(" in a {s} sandbox"))
                     .unwrap_or_default()
             ));
-            vec![started]
+            vec![eng(Event::Started {
+                step: id.clone(),
+                image,
+            })]
         }
         Kind::Agent { owner, .. } => {
             let owner = owner.as_deref().unwrap_or("product-agent");
@@ -1498,13 +1557,35 @@ fn launched(
         return but(format!("that could not be noted in {}: {e}", dir.display()));
     }
     Launched::Tasked(format!(
-        "{}: its agent {agent} is up{}, given its step key and mailed its task",
+        "{}: its agent {agent} is up{}, given its step key and mailed its task{}",
         k.step,
         k.sandbox
             .as_ref()
             .map(|s| format!(" in a {s} sandbox"))
+            .unwrap_or_default(),
+        launch_secs(&ldir)
+            .map(|s| format!(" (it started in {s:.1}s)"))
             .unwrap_or_default()
     ))
+}
+
+/// HOW LONG A ONE-TIME AGENT TOOK TO START (docs/agent-images.md "How long
+/// a step takes to start"): its launch's wrapper wrote its pid as it began
+/// and its exit code once `cel agent start` had made its sandbox, put the
+/// checkout in and started its runtime - the seconds between the two, by
+/// the files' own times. None when either is missing.
+fn launch_secs(ldir: &Path) -> Option<f64> {
+    let at = |f: &str| fs::metadata(ldir.join(f)).and_then(|m| m.modified()).ok();
+    at("exit")?
+        .duration_since(at("pid")?)
+        .ok()
+        .map(|d| d.as_secs_f64())
+}
+
+/// An image's digest as it is said: its first 12 hex digits.
+fn short_digest(d: &str) -> &str {
+    let h = d.strip_prefix("sha256:").unwrap_or(d);
+    h.get(..12).unwrap_or(h)
 }
 
 /// A running step: taken in when it has ended.

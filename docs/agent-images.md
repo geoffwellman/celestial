@@ -1,9 +1,11 @@
 # Agent images
 
-A one-time agent step (implement, review, QA) should start from an image that
-already has the product's tools and package stores, not from a bare checkout
-that installs everything again. `cel image build` builds that image for one
-product, in host Docker, from a recipe the product's agent owns.
+A one-time agent step (implement, review, QA) in this host's Docker starts
+from an image that already has the product's tools and package stores, not
+from a bare checkout that installs everything again ("Steps start from it"
+below). `cel image build` builds that image for one product, in host
+Docker, from a recipe the product's agent owns, and the steward rebuilds it
+when its lockfiles change.
 
     cel image build <product> [--variant code|platform] [--workspace <ws>]
     cel image rollback <product> [--variant code|platform] [--workspace <ws>]
@@ -182,6 +184,103 @@ in one line, and so is a previous image no longer in Docker; either way
 nothing changes.
 
     cel image: cel/celestial-code rolled back - current is cel/celestial-code:9b1c0e2a-1a2b3c4d (0f1e2d3c4b5a) (built from celestial 1f2e3d4c5b6a), previous is cel/celestial-code:9b1c0e2a-77d0f3a1 (3c4d5e6f7a8b)
+
+## Steps start from it
+
+A one-time agent step that runs in this host's Docker -
+`runs_on: { sandbox: local-docker, image: code }`, or `image: platform` for
+QA ([pipelines.md](pipelines.md#where-a-step-runs)) - starts from its
+product's **current** image of that variant. That image is the step's warm
+store: its dependencies layer already holds the package stores the
+product's lockfiles name (cargo's registry and toolchain, bun's and npm's
+caches, pip's wheels), and its smoke test proved they install offline in a
+checkout of the default branch. So the agent's checkout installs from what
+is in the image, and fetches only what its branch added since.
+
+When the step starts, the run engine reads the image's record and writes
+what it starts from on the round's `step_started`, as `image`:
+
+| Field | What it holds |
+| --- | --- |
+| `tag` | The dependencies tag it was built as (`cel/<product>-<variant>:<recipe8>-<lock8>`) |
+| `digest` | Its image id, `sha256:…` |
+| `repo`, `commit` | The repo and the SHA its lockfiles were read at |
+| `setup_sha256` | The setup scripts every image is built with (`docker/image-tools`), by name and content |
+
+    started implement (round 1): its agent widget-a1b2-implement-r1 is starting in a local-docker sandbox from its code image cel/widget-code:9b1c0e2a-77d0f3a1 (3c4d5e6f7a8b), built from widget 1f2e3d4c5b6a
+
+Its sandbox is made from that digest (`cel agent start --sandbox
+local-docker --sandbox-image <digest>`: [sandboxes.md](sandboxes.md)
+"Agents"), and the image its provider says the
+sandbox runs must be that digest before anything goes in; a sandbox found
+again for the same agent is checked the same way. A sandbox that runs
+another is refused in one line, and the step fails to its `unmatched` with
+that reason:
+
+    implement failed: its agent widget-a1b2-implement-r1 could not be started: cel agent start exited 1: cel agent start --sandbox: refused - its provider says sandbox sbx-1765270000-0a1b2c3d runs image 0f1e2d3c4b5a, not 3c4d5e6f7a8b (sandbox sbx-1765270000-0a1b2c3d destroyed)
+
+The image is read when the round starts: a promotion or a rollback changes
+nothing of a round already running, and the next round starts from what is
+current then. A product with no current image of the variant starts the
+step from the general sandbox image (`cel-sandbox-base:local`), records
+none, and says so (`from the general image: widget has no current code
+image (cel image build widget --variant code)`). A record that cannot be
+read fails the step, naming it.
+
+Where the images are not: a step on Daytona boots its agent snapshot as
+before and records no image - product images are not pushed to providers
+yet - and a step on the host itself (`runs_on: host`) uses the host's own
+stores.
+
+### How long a step takes to start
+
+Once a one-time step's launch has ended and its agent is up, the line that
+says so says how long the launch took, by its own files: from its wrapper
+starting to `cel agent start` having made the sandbox from the image, put
+the checkout in and started the runtime.
+
+    implement: its agent widget-a1b2-implement-r1 is up in a local-docker sandbox, given its step key and mailed its task (it started in 14.2s)
+
+The steward's journal (`journalctl --user -u cel-steward`) keeps these
+lines.
+
+## The steward rebuilds it
+
+Every steward tick, its `images` step looks at each product image that is
+current (its record has one) and whose recipe is in its workspace. It
+fetches the default branch of the recipe's repo into the clone, works out
+the dependencies tag that branch makes, and when that is not the current
+image's - a lockfile, a manifest the recipe names, or the recipe itself
+changed - starts `cel image build` for it, detached from the tick. The build
+takes the build slot, smoke-tests the image and promotes it, or leaves
+current as it was.
+
+    image: widget code: its lockfiles changed on widget at 4d5e6f7a8b9c (cel/widget-code:9b1c0e2a-77d0f3a1 -> cel/widget-code:9b1c0e2a-1a2b3c4d): rebuilding it - cel image build widget --variant code, its log ~/.local/share/cel/images/widget/code.build.log
+
+A later tick says how it ended, once:
+
+    image: widget code: cel/widget-code:9b1c0e2a-1a2b3c4d (5e6f7a8b9c0d) is current - promoted 412s after the change landed (95s to be seen, 317s to build, smoke-test and promote)
+    image: widget code: the rebuild as cel/widget-code:9b1c0e2a-1a2b3c4d ended (exit 1) and it is not current: cel image: cel/widget-code:9b1c0e2a-1a2b3c4d failed the smoke test at install: … - current stays … (its log: …)
+
+"Landed" is the commit time of the default branch's commit, "seen" when the
+tick started the rebuild, "promoted" the record's `promoted_at`: the first
+span is at most one steward cycle (five minutes) and the fetch, the second
+the build.
+
+Each new tag is started once. What the steward started is kept beside the
+record, in `<product>/<variant>.rebuild` (its tag, the commit and when it
+landed, when it was seen, the build's log and exit file), so a rebuild that
+failed is not started again each tick: the next change is, and `cel image
+build` by hand always builds. A build of that tag already running (started
+by hand) is not started twice, and while an earlier rebuild of the image
+still runs a newer change waits for a later tick. A rollback stands: the
+steward does not rebuild the image that was rolled back from. A recipe that
+can no longer be planned (refused, its clone gone) is said once per reason,
+and a fetch that fails is said, the branch read as last fetched. A
+product's first image is a person's to build (`cel image build`): the
+steward rebuilds only an image that is current. Only the recipe and its
+inputs are watched; a new tools layer (a new base image from `cel update`,
+a new pin) is taken by the next build.
 
 ## Disk and the steward's sweep
 

@@ -132,8 +132,12 @@ fn io_err(what: &str, path: &Path, e: &io::Error) -> RunError {
 /// `step_skipped`, `verdict`, `cost`, `moved`, `decided` and `card`.
 #[derive(Clone, Debug, PartialEq)]
 pub enum Event {
-    /// The step the run is at starts a round.
-    Started { step: String },
+    /// The step the run is at starts a round - from its product's image,
+    /// when it starts from one.
+    Started {
+        step: String,
+        image: Option<StepImage>,
+    },
     /// The running step ended and handed over every field it returns, each
     /// of its declared type.
     Returned {
@@ -221,6 +225,60 @@ pub enum Event {
     Truncated { bytes: u64 },
 }
 
+/// The product image a step's round started from (docs/agent-images.md
+/// "Steps start from it"): its product's current image of the step's
+/// variant when it started, as `cel image build` promoted it - the image's
+/// tag and digest, the repo and commit its lockfiles were read at, and the
+/// sha256 of the setup scripts every image is built with. Its sandbox is
+/// made from that digest, and refused when its provider says it runs
+/// another.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct StepImage {
+    pub tag: String,
+    pub digest: String,
+    pub repo: String,
+    pub commit: String,
+    pub setup_sha256: String,
+}
+
+impl StepImage {
+    pub fn to_json(&self) -> Value {
+        let mut m = Map::new();
+        for (k, v) in [
+            ("tag", &self.tag),
+            ("digest", &self.digest),
+            ("repo", &self.repo),
+            ("commit", &self.commit),
+            ("setup_sha256", &self.setup_sha256),
+        ] {
+            m.insert(k.to_string(), Value::String(v.clone()));
+        }
+        Value::Object(m)
+    }
+
+    /// Its JSON: an object of those five fields, each text, its tag and
+    /// digest not empty.
+    pub fn from_json(v: &Value) -> Result<StepImage, String> {
+        let s = |k: &str| -> Result<String, String> {
+            match v.get(k) {
+                Some(Value::String(t)) => Ok(t.clone()),
+                _ => Err(format!("has no {k} as text")),
+            }
+        };
+        let i = StepImage {
+            tag: s("tag")?,
+            digest: s("digest")?,
+            repo: s("repo")?,
+            commit: s("commit")?,
+            setup_sha256: s("setup_sha256")?,
+        };
+        if i.tag.is_empty() || i.digest.is_empty() {
+            return Err("names no tag or no digest".into());
+        }
+        Ok(i)
+    }
+}
+
 /// How an answer reaches a card when a person gives it (lib/decide.sh's
 /// `via`): his shell, the dashboard, Focus Flow, his voice. An answer any
 /// other way (`core`, or none said) is not the owner's decision.
@@ -251,7 +309,13 @@ impl Event {
         };
         let opt = |s: &Option<String>| s.clone().map_or(Value::Null, Value::String);
         match self {
-            Event::Started { step } => put("step", step.clone().into()),
+            Event::Started { step, image } => {
+                put("step", step.clone().into());
+                put(
+                    "image",
+                    image.as_ref().map_or(Value::Null, StepImage::to_json),
+                );
+            }
             Event::Returned { step, handover } => {
                 put("step", step.clone().into());
                 put("handover", Value::Object(handover.clone()));
@@ -325,7 +389,16 @@ impl Event {
         };
         let opt = |k: &str| o.get(k).and_then(Value::as_str).map(String::from);
         Ok(match kind {
-            "step_started" => Event::Started { step: s("step")? },
+            "step_started" => Event::Started {
+                step: s("step")?,
+                image: match o.get("image") {
+                    None | Some(Value::Null) => None,
+                    Some(v) => Some(
+                        StepImage::from_json(v)
+                            .map_err(|e| format!("a step_started event's image {e}"))?,
+                    ),
+                },
+            },
             "step_returned" => Event::Returned {
                 step: s("step")?,
                 handover: match o.get("handover") {
@@ -1192,7 +1265,7 @@ impl RunState {
             ));
         }
         match ev {
-            Event::Started { step } => {
+            Event::Started { step, .. } => {
                 let i = self.step_index(step)?;
                 self.must_be_at(i, "starts")?;
                 let s = &mut self.steps[i];

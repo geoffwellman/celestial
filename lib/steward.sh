@@ -1010,6 +1010,16 @@ _steward_pipeline_runs() {
   return 0
 }
 
+# A PRODUCT IMAGE WHOSE LOCKFILES CHANGED IS REBUILT (lib/image.sh
+# image_steward_tick, docs/agent-images.md "The steward rebuilds it"): each
+# tick, every current image's default branch fetched and compared, and one
+# that changed gets one `cel image build`, detached from the tick - which
+# builds it in the build slot, smoke-tests it and promotes it. Best effort:
+# it never ends the tick.
+_steward_images() {
+  ( . "${BASH_SOURCE[0]%/*}/image.sh" && image_steward_tick ) || true
+}
+
 # Is this box behind its latest release? The steward is the only thing that
 # asks on its own, so it is also the only thing that can tell the dashboard:
 # the marker file it writes here is what the dash build chip reads per request,

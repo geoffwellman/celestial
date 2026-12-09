@@ -75,6 +75,11 @@ pub struct Info {
     /// into one (Daytona's `stopping` and `archived` are both `stopped`).
     #[serde(skip_serializing_if = "Option::is_none")]
     pub native: Option<String>,
+    /// The image the provider says the sandbox runs: local Docker's image
+    /// id (`sha256:...`), Daytona's snapshot name. A step started from a
+    /// product's image is checked against it (docs/agent-images.md).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub image: Option<String>,
 }
 
 /// What a destroy came to.
