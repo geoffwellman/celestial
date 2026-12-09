@@ -681,6 +681,21 @@ test_update_check_on_release_is_quiet_at_the_tag_while_main_runs_ahead() {
   _upd_cleanup
 }
 
+# What the steward's update check and `cel doctor` read, on a real checkout:
+# how many commits it is behind the main it last fetched, and the newest
+# release tag on its origin; level with main reads 0.
+test_version_reads_how_far_a_real_checkout_is_behind_main_and_the_newest_tag() {
+  _upd_channel_fixture
+  . "$_UPD_REPO/lib/version.sh"
+  CEL_ROOT="$ROOT"
+  git -C "$ROOT" fetch -q origin main
+  assert_eq "$(cel_commits_behind_main)" 3 || { _upd_cleanup; return 1; }
+  assert_eq "$(cel_latest_remote_version)" 0.3.0 || { _upd_cleanup; return 1; }
+  git -C "$ROOT" reset -q --hard origin/main
+  assert_eq "$(cel_commits_behind_main)" 0 || { _upd_cleanup; return 1; }
+  _upd_cleanup
+}
+
 test_update_check_on_main_channel_lists_the_commits_and_the_unreleased_notes() {
   _upd_channel_fixture
   printf 'update:\n  channel: main\n' >"$CEL_CONFIG_FILE"

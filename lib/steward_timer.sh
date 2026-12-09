@@ -274,7 +274,7 @@ _steward_timer_notice_isolated() { # -> 0 when the inbox a notice goes to is not
 }
 
 # ...and takes it down once a later check finds the condition gone: every open
-# item under the key, then one `cleared:` line (lib/steward.sh _steward_clear,
+# item under the key, then one `cleared:` line (lib/steward-legacy.sh _steward_clear,
 # for callers outside the steward). Nothing open, nothing said; the same
 # fence under the suite as the notice.
 _steward_timer_resolve() { # <key> <message>
