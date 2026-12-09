@@ -48,7 +48,7 @@ cmd_agent() {
               . "$CEL_ROOT/lib/run.sh"; cmd_run "$role" --restart "$@" ;;
     stop)     [ "${1:-}" = reviewer ] || die "cel agent stop: only a PR's reviewer is stopped here (cel agent stop reviewer <repo>#<pr>); cel ws down stops a workspace's agents"
               shift
-              . "$CEL_ROOT/lib/gc.sh"; cmd_reviewer_retire "$@" ;;
+              exec "$CEL_ROOT/bin/cel" gc retire-reviewer "$@" ;;
     list)     if [ "${1:-}" = --orchestrators ]; then
                 shift; . "$CEL_ROOT/lib/drive.sh"; cmd_drive list "$@"
               else

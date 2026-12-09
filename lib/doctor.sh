@@ -17,10 +17,10 @@ _CEL_DOCTOR=1
 . "${BASH_SOURCE[0]%/*}/install.sh"   # extensions_missing
 # shellcheck source=lib/run.sh
 . "${BASH_SOURCE[0]%/*}/run.sh"   # run_stale_orchestrators and the launch helpers
-# shellcheck source=lib/gc.sh
 # shellcheck source=lib/boxguard.sh
 . "${BASH_SOURCE[0]%/*}/boxguard.sh"
-. "${BASH_SOURCE[0]%/*}/gc.sh"   # gc_doctor_line, for the blind-GC line
+# shellcheck source=lib/afk.sh
+. "${BASH_SOURCE[0]%/*}/afk.sh"   # afk_state_json
 # shellcheck source=lib/box.sh
 . "${BASH_SOURCE[0]%/*}/box.sh"   # box_doctor_line, for the floor check
 # shellcheck source=lib/orphans.sh
@@ -1398,16 +1398,20 @@ cmd_doctor() {
   local dbline
   if dbline="$(decide_bridge_doctor_line)"; then c_ok "$dbline"; else c_warn "$dbline"; fi
 
-  # A GC that can identify nothing is invisible otherwise: it prints the same
-  # summary as one with nothing to do. This is the last sweep's reading, not a
-  # sweep of its own - doctor must not take the registry lock to run.
-  local gcline; gcline="$(gc_doctor_line)"
-  [ -z "$gcline" ] || c_warn "$gcline"
-  # A Rex reviewer gc keeps as protected, with the reason it keeps it for.
-  while IFS= read -r gcline; do [ -z "$gcline" ] || c_warn "$gcline"; done < <(gc_doctor_reviewer_lines)
-  # Per registered repo, wherever its clone lives: its worktrees, what the
-  # last sweep removed and why it kept the rest.
-  while IFS= read -r gcline; do [ -z "$gcline" ] || c_ok "$gcline"; done < <(gc_doctor_repo_lines)
+  # gc's lines (`cel gc doctor-lines`), from the last sweep's state, not a
+  # sweep of its own - doctor must not take the registry lock to run: a GC
+  # that can identify nothing, which is invisible otherwise (it prints the
+  # same summary as one with nothing to do); each Rex reviewer gc keeps as
+  # protected, with its reason; and per registered repo, wherever its clone
+  # lives, its worktrees, what the last sweep removed and why it kept the
+  # rest. When they cannot be had - no runtime built, or one that is not the
+  # checkout's - one warning says why: the command's first line on stderr.
+  local gcerr gcrc=0
+  { gcerr="$("$CEL_ROOT/bin/cel" gc doctor-lines 2>&1 >&3 3>&-)" || gcrc=$?; } 3>&1
+  if [ "$gcrc" -ne 0 ]; then
+    gcerr="${gcerr%%$'\n'*}"
+    c_warn "gc: no gc lines - ${gcerr:-the runtime is not built for this checkout}"
+  fi
 
   # Exec load is always one line, a failure over its bound. The suite lock is
   # one line only when the box-wide lock is held by something that is not

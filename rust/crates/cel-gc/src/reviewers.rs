@@ -1,4 +1,4 @@
-//! THE REVIEWER PASS (lib/gc.sh `_gc_reviewers`, ported). A reviewer exists
+//! THE REVIEWER PASS. A reviewer exists
 //! to review one pull request, and when that pull request closes the reviewer
 //! is done. Not idle-for-a-while, not probably-finished - done, by a fact
 //! about the world. The vetoes are the worktree pass's own: a reviewer
@@ -18,13 +18,13 @@
 //! file says by then.
 //!
 //! Through the bridge, because other bash owns them: the rows
-//! (reviewers_rows, reviewers_update), the candidates (_gc_reviewer_candidates),
-//! Rex retirement (rex_reviewer_retire, _gc_rex_row_runtime_gone,
-//! _gc_retire_note), checkouts (reviewer_checkout_release,
-//! reviewer_checkout_path), verdicts (solo_review_get, review_slot), the
-//! registry and workspaces (registry_path, ws_of_checkout, ws_name), memory
-//! (mem_tree_rss_mb, boxguard_pressure), config (cel_config_get) and the
-//! inbox (cmd_inbox).
+//! (reviewers_rows, reviewers_update), Rex retirement (rex_reviewer_retire),
+//! checkouts (reviewer_checkout_release, reviewer_checkout_path), verdicts
+//! (solo_review_get, review_slot), the registry and workspaces
+//! (registry_path, ws_of_checkout, ws_name), memory (mem_tree_rss_mb,
+//! boxguard_pressure), config (cel_config_get) and the inbox (cmd_inbox).
+//! The candidates, the retirement notes and a gone Rex row's runtime check
+//! are [`retire`]'s.
 //!
 //! DELIBERATELY KEPT FROM THE BASH: where the bash sweep's errexit ended it
 //! mid-sweep (a failed write of the unknown clock, an unreadable one, a Rex
@@ -33,7 +33,7 @@
 //! (checkouts.rs). The exit status is what the steward reads, so it stays
 //! the bash's.
 
-use crate::{path, state, sys, Gc, R};
+use crate::{path, retire, state, sys, Gc, R};
 use cel_format::json::{self, Value};
 use cel_proc::bridge::Error as BridgeError;
 use std::collections::HashMap;
@@ -135,7 +135,7 @@ fn tsv(v: Option<&Value>) -> String {
 /// `IFS=<sep> read -r v1 .. vn` with an IFS-whitespace separator: runs of it
 /// are one, leading and trailing ones dropped, the last name takes the rest.
 /// An empty field therefore shifts the ones after it, as it did in bash.
-fn read_ifs(line: &str, sep: char, n: usize) -> Vec<String> {
+pub(crate) fn read_ifs(line: &str, sep: char, n: usize) -> Vec<String> {
     let mut out = Vec::with_capacity(n);
     let mut rest = line.trim_matches(sep);
     for i in 0..n {
@@ -279,13 +279,9 @@ impl Gc {
             ("[]".to_string(), true)
         };
         let agents = self.agents.clone();
-        let cands = self
-            .b
-            .call(&["_gc_reviewer_candidates", &rows, &agents])?
-            .out;
+        let cands = retire::candidates(&mut self.b, &rows, &agents)?;
         let mut seen = Vec::new();
-        for line in cands.split('\n').filter(|l| !l.is_empty()) {
-            let v = json::parse(line).unwrap_or(Value::Null);
+        for v in cands {
             let field = |k: &str| v.get(k).cloned().unwrap_or(Value::Null);
             seen.push(Value::obj([
                 ("repo", field("repo")),
@@ -542,13 +538,18 @@ impl Gc {
                     "retired native {who} for {repo}#{pr} (pane {pane}; native evidence and checkout kept)"
                 ));
             }
-            self.b
-                .run(&["_gc_retire_note", "", repo, pr, pane, agent, "retired", ""])?;
-        } else if c.status == "gone"
-            && self
-                .b
-                .cond(&["_gc_rex_row_runtime_gone", agent, pane, &retirement])?
-                == 0
+            retire::note(
+                &mut self.b,
+                &retire::retire_file(),
+                "",
+                repo,
+                pr,
+                pane,
+                agent,
+                "retired",
+                "",
+            )?;
+        } else if c.status == "gone" && retire::runtime_gone(&mut self.b, agent, pane, &retirement)?
         {
             // Gone by other means, with no retirement of ours in flight: the
             // row is bookkeeping, and keeping it would refuse every relaunch
@@ -558,8 +559,17 @@ impl Gc {
             } else {
                 p.drop.push(Value::str(pane.as_str()));
                 sys::ok(&format!("dropped the stale row for {repo}#{pr} (Rex pane {pane} gone, runtime exited; evidence kept)"));
-                self.b
-                    .run(&["_gc_retire_note", "", repo, pr, pane, agent, "gone", ""])?;
+                retire::note(
+                    &mut self.b,
+                    &retire::retire_file(),
+                    "",
+                    repo,
+                    pr,
+                    pane,
+                    agent,
+                    "gone",
+                    "",
+                )?;
             }
         } else {
             self.adopt(p, c)?;
@@ -599,8 +609,17 @@ impl Gc {
                 } else {
                     "unknown"
                 };
-                self.b
-                    .run(&["_gc_retire_note", &ws, repo, pr, pane, agent, note, &reason])?;
+                retire::note(
+                    &mut self.b,
+                    &retire::retire_file(),
+                    &ws,
+                    repo,
+                    pr,
+                    pane,
+                    agent,
+                    note,
+                    &reason,
+                )?;
             }
         }
         Ok(())

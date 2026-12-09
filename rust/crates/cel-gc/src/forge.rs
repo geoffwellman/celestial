@@ -3,7 +3,7 @@
 //! update feed) and per reviewer or review checkout (`gh pr view <n>`), a
 //! second or more apiece. Before the row loop every one of them is asked in
 //! one aliased query per account, sent as `ws_gh <wsdir> api graphql` - the
-//! account `_gc_gh` / `_gc_forge_pr_json` would have used, as its own gh -
+//! account [`Gc::gc_gh`] / [`Gc::forge_pr_json`] would have used, as its own gh -
 //! and each answer is read here exactly as the per-call read was:
 //!   - a worktree's PRs: gh's `pr list --head B --state all --limit 100` is
 //!     `pullRequests(headRefName: B, states: [OPEN, CLOSED, MERGED],
@@ -19,9 +19,10 @@
 //! a field this query does not fetch - is asked as before, one call at a
 //! time, so the decisions are the per-call read's.
 
-use crate::sys::{git, git_status};
-use crate::{lines, Gc, R};
+use crate::sys::{git, git_status, readlink_f};
+use crate::{jq, lines, Gc, R};
 use cel_format::json::{self, Value};
+use cel_proc::bridge::Reply;
 use std::collections::{BTreeMap, HashMap};
 use std::path::{Path, PathBuf};
 
@@ -298,6 +299,55 @@ pub(crate) fn pr_json(
     Some(Some(o.compact()))
 }
 
+/// gh's own answer is exactly PR `pr` of `slug`: its number, and a url
+/// ending (in any case) in /<slug>/pull/<pr>.
+fn verified(v: &Value, slug: &str, pr: &str) -> bool {
+    let tail = format!("/{slug}/pull/{pr}").to_ascii_lowercase();
+    matches!(v, Value::Obj(_))
+        && v.get("number")
+            .is_some_and(|n| jq::eq(n, &Value::Num(pr.into())))
+        && v.get_str("url")
+            .is_some_and(|u| u.to_ascii_lowercase().ends_with(&tail))
+}
+
+/// A Forgejo PR (forge_pr_view) in the gh words this pass reads: {state:
+/// MERGED|CLOSED|OPEN, headRefOid, closedAt, mergedAt}. The answer must be
+/// exactly this PR - its number, and a url ending in `tail`
+/// (/<owner>/<name>/pulls/<n>) - with a full head; anything else is None,
+/// which every caller reads as UNKNOWN: kept.
+fn forgejo_pr(text: &str, tail: &str) -> Option<String> {
+    let v = json::parse(text).ok()?;
+    let n = tail.rsplit('/').next()?;
+    let state = v
+        .get_str("state")
+        .filter(|s| ["open", "merged", "closed"].contains(s))?;
+    let head = v
+        .get_str("head_sha")
+        .filter(|h| h.len() == 40 && h.bytes().all(|b| matches!(b, b'a'..=b'f' | b'0'..=b'9')))?;
+    if !v
+        .get("number")
+        .is_some_and(|x| jq::eq(x, &Value::Num(n.into())))
+        || !v.get_str("url").is_some_and(|u| u.ends_with(tail))
+    {
+        return None;
+    }
+    let opt = |k: &str| {
+        v.get(k)
+            .filter(|x| x.truthy())
+            .cloned()
+            .unwrap_or(Value::Null)
+    };
+    Some(
+        Value::obj([
+            ("state", Value::str(state.to_ascii_uppercase())),
+            ("headRefOid", Value::str(head)),
+            ("closedAt", opt("closed_at")),
+            ("mergedAt", opt("merged_at")),
+        ])
+        .compact(),
+    )
+}
+
 /// The worktree's git dir HEAD branch and its clone's common dir, read from
 /// the files git keeps (no process); None for anything else.
 fn head_of(d: &str) -> Option<(PathBuf, String)> {
@@ -476,7 +526,7 @@ impl Gc {
         } else {
             gh_hosts()
         };
-        let mut req = String::new();
+        let mut req: Vec<(String, String)> = Vec::new();
         for wts in per_clone.values() {
             let Some(url) = sole_remote(&wts[0].0) else {
                 continue;
@@ -487,46 +537,48 @@ impl Gc {
                     continue;
                 }
             }
-            req.push_str(&format!("{}\t{url}\n", wts[0].0));
+            req.push((wts[0].0.clone(), url));
         }
-        // The account `_gc_gh` asks as: `_gc_gh_ws` reads it from the clone's
-        // common git dir (ws_of_checkout, _gc_clone_wsdir), never from the
-        // worktree's own path, so one answer per clone is every worktree's.
-        if !req.is_empty() {
-            let r = self.b.call_quiet(&["gc_bridge_gh_accounts", &req])?;
-            for l in lines(&r.out) {
-                let f: Vec<&str> = l.split('\x1f').collect();
-                let [rep, wsdir, acct, slug] = f[..] else {
-                    continue;
-                };
-                let (Some((owner, name)), Some(wts)) = (
-                    slug.split_once('/'),
-                    per_clone.values().find(|w| w[0].0 == rep),
-                ) else {
-                    continue;
-                };
-                let key = slug_key(owner, name);
-                let e = by
-                    .entry(acct.to_string())
-                    .or_insert_with(|| (wsdir.to_string(), Vec::new()));
-                let has = |e: &Vec<Ask>, it: &Item| {
-                    e.iter()
-                        .any(|a| a.item == *it && slug_key(&a.owner, &a.name) == key)
-                };
-                for (d, b) in wts {
-                    for it in [Item::Feed, Item::Head(b.to_string())] {
-                        if !has(&e.1, &it) {
-                            e.1.push(Ask {
-                                owner: owner.into(),
-                                name: name.into(),
-                                item: it,
-                            });
-                        }
+        // The account [`Gc::gc_gh`] asks as: [`Gc::gh_ws`] reads it from the
+        // clone's common git dir (ws_of_checkout, the registered clones),
+        // never from the worktree's own path, so one answer per clone is
+        // every worktree's. A dir with no workspace, or two that disagree, is
+        // asked as before.
+        for (rep, url) in &req {
+            let Some(wsdir) = self.gh_ws(rep)?.filter(|w| !w.is_empty()) else {
+                continue;
+            };
+            let host = self.b.call_quiet(&["ws_github_ssh_host", &wsdir])?.out;
+            let s = self.b.call_quiet(&["github_slug_from_url", url, &host])?;
+            let slug = if s.ok() { s.out } else { String::new() };
+            let acct = self.b.call_quiet(&["ws_github_user", &wsdir])?.out;
+            let (Some((owner, name)), Some(wts)) = (
+                slug.split_once('/'),
+                per_clone.values().find(|w| w[0].0 == *rep),
+            ) else {
+                continue;
+            };
+            let key = slug_key(owner, name);
+            let e = by
+                .entry(acct.clone())
+                .or_insert_with(|| (wsdir.clone(), Vec::new()));
+            let has = |e: &Vec<Ask>, it: &Item| {
+                e.iter()
+                    .any(|a| a.item == *it && slug_key(&a.owner, &a.name) == key)
+            };
+            for (d, b) in wts {
+                for it in [Item::Feed, Item::Head(b.to_string())] {
+                    if !has(&e.1, &it) {
+                        e.1.push(Ask {
+                            owner: owner.into(),
+                            name: name.into(),
+                            item: it,
+                        });
                     }
-                    self.forge
-                        .dirs
-                        .insert(d.to_string(), (acct.to_string(), key.clone()));
                 }
+                self.forge
+                    .dirs
+                    .insert(d.to_string(), (acct.clone(), key.clone()));
             }
         }
 
@@ -560,18 +612,12 @@ impl Gc {
             }
         }
         let agents = self.agents.clone();
-        let rv = self.b.call_quiet(&["gc_bridge_reviewer_prs", &agents])?.out;
-        for l in lines(&rv) {
-            let mut f = l.split('\t');
-            let (Some(r), Some(pr)) = (f.next(), f.next()) else {
-                continue;
-            };
-            let rd = f.next().unwrap_or("");
+        for (r, pr, rd) in self.reviewer_prs(&agents)? {
             for (w, cr) in &clones {
-                if cr == &r {
-                    want(w, r, &format!("{w}/repos/{r}"), pr);
+                if *cr == r {
+                    want(w, &r, &format!("{w}/repos/{r}"), &pr);
                     if !rd.is_empty() {
-                        want(w, r, rd, pr);
+                        want(w, &r, &rd, &pr);
                     }
                 }
             }
@@ -582,41 +628,32 @@ impl Gc {
                 triples.push(k);
             }
         }
-        if !triples.is_empty() {
-            let req: String = triples
-                .iter()
-                .map(|(w, r, rd)| format!("{w}\t{r}\t{rd}\n"))
-                .collect();
-            let out = self.b.call_quiet(&["gc_bridge_forge_of", &req])?.out;
-            let ans: Vec<&str> = out.split('\n').collect();
-            for (i, t) in triples.iter().enumerate() {
-                let f: Vec<&str> = ans.get(i).copied().unwrap_or("").split('\t').collect();
-                let [prov, slug, acct] = f[..] else { continue };
-                let Some((o, n)) = slug.split_once('/') else {
-                    continue;
-                };
-                if prov != "github" || o.is_empty() || n.is_empty() {
-                    continue;
-                }
-                self.forge
-                    .github
-                    .insert((*t).clone(), (acct.to_string(), slug_key(o, n)));
-                let e = by
-                    .entry(acct.to_string())
-                    .or_insert_with(|| (t.0.clone(), Vec::new()));
-                for (k, pr) in &wants {
-                    if k == *t
-                        && !e.1.iter().any(|a| {
-                            a.item == Item::Pr(pr.clone())
-                                && slug_key(&a.owner, &a.name) == slug_key(o, n)
-                        })
-                    {
-                        e.1.push(Ask {
-                            owner: o.into(),
-                            name: n.into(),
-                            item: Item::Pr(pr.clone()),
-                        });
-                    }
+        for t in triples {
+            let Some((prov, slug, acct)) = self.forge_of(&t.0, &t.1, &t.2)? else {
+                continue;
+            };
+            let Some((o, n)) = slug.split_once('/') else {
+                continue;
+            };
+            if prov != "github" || o.is_empty() || n.is_empty() {
+                continue;
+            }
+            self.forge
+                .github
+                .insert((*t).clone(), (acct.clone(), slug_key(o, n)));
+            let e = by.entry(acct).or_insert_with(|| (t.0.clone(), Vec::new()));
+            for (k, pr) in &wants {
+                if k == t
+                    && !e.1.iter().any(|a| {
+                        a.item == Item::Pr(pr.clone())
+                            && slug_key(&a.owner, &a.name) == slug_key(o, n)
+                    })
+                {
+                    e.1.push(Ask {
+                        owner: o.into(),
+                        name: n.into(),
+                        item: Item::Pr(pr.clone()),
+                    });
                 }
             }
         }
@@ -712,10 +749,13 @@ impl Gc {
         } else {
             "state,updatedAt"
         };
-        let r = self.b.call_quiet(&[
-            "_gc_gh", d, "pr", "list", "--head", &b.out, "--state", "all", "--limit", "100",
-            "--json", fields,
-        ])?;
+        let r = self.gc_gh(
+            d,
+            &[
+                "pr", "list", "--head", &b.out, "--state", "all", "--limit", "100", "--json",
+                fields,
+            ],
+        )?;
         if !r.ok() {
             return Ok("UNKNOWN".into());
         }
@@ -731,18 +771,19 @@ impl Gc {
         if let Some(f) = self.forge.dirs.get(d).and_then(|k| self.forge.feeds.get(k)) {
             return Ok(Some(f.clone()));
         }
-        let r = self.b.call_quiet(&[
-            "_gc_gh",
+        let r = self.gc_gh(
             d,
-            "api",
-            "graphql",
-            "-F",
-            "owner={owner}",
-            "-F",
-            "name={repo}",
-            "-f",
-            &format!("query={FEED_QUERY}"),
-        ])?;
+            &[
+                "api",
+                "graphql",
+                "-F",
+                "owner={owner}",
+                "-F",
+                "name={repo}",
+                "-f",
+                &format!("query={FEED_QUERY}"),
+            ],
+        )?;
         if !r.ok() {
             return Ok(None);
         }
@@ -756,8 +797,9 @@ impl Gc {
         }))
     }
 
-    /// `_gc_forge_pr_json <wsdir> <repo> <repodir> <pr> <fields> [verify]`:
-    /// the PR in gh's words, None when the forge did not say.
+    /// The PR `pr` of the repo `forge_repo` names, in gh's words for
+    /// `fields` (with `verify`, also exactly this PR: its number, and a url
+    /// ending in /<owner>/<name>/pull/<n>); None when the forge did not say.
     pub(crate) fn forge_pr_json(
         &mut self,
         wsdir: &str,
@@ -781,11 +823,203 @@ impl Gc {
                 return Ok(a);
             }
         }
-        let v = if verify { "verify" } else { "" };
-        let r = self
-            .b
-            .call_quiet(&["_gc_forge_pr_json", wsdir, repo, repodir, pr, fields, v])?;
-        Ok(r.ok().then_some(r.out))
+        let d = self.b.call_quiet(&["forge_repo", wsdir, repo, repodir])?;
+        let Some(desc) = d.ok().then(|| json::parse(&d.out).ok()).flatten() else {
+            return Ok(None);
+        };
+        let (Some(owner), Some(name)) = (desc.get_str("owner"), desc.get_str("repo")) else {
+            return Ok(None);
+        };
+        let slug = format!("{owner}/{name}");
+        match desc
+            .get("provider")
+            .filter(|p| p.truthy())
+            .map(Value::interp)
+            .as_deref()
+        {
+            Some("forgejo") => {
+                if pr_number(pr).is_none() {
+                    return Ok(None);
+                }
+                let r = self.b.call_quiet(&["forge_pr_view", wsdir, repo, pr])?;
+                Ok(r.ok()
+                    .then(|| forgejo_pr(&r.out, &format!("/{slug}/pulls/{pr}")))
+                    .flatten())
+            }
+            Some("github") => {
+                if verify && pr_number(pr).is_none() {
+                    return Ok(None);
+                }
+                let f = if verify {
+                    format!("{fields},number,url")
+                } else {
+                    fields.to_string()
+                };
+                let r = self.b.call_quiet(&[
+                    "ws_gh", wsdir, "pr", "view", pr, "--repo", &slug, "--json", &f,
+                ])?;
+                if !r.ok() {
+                    return Ok(None);
+                }
+                if !verify {
+                    return Ok(Some(r.out));
+                }
+                Ok(json::parse(&r.out)
+                    .ok()
+                    .filter(|v| verified(v, &slug, pr))
+                    .map(|v| v.compact()))
+            }
+            _ => Ok(None),
+        }
+    }
+
+    /// `gh <args>` run in `d`, as its workspace's account ([`Gc::gh_ws`]):
+    /// `ws_gh` for a workspace, else the box's own gh (cel_gh_bin), never
+    /// one the caller's PATH offers. A clone two workspaces with different
+    /// accounts register is nobody's: the call fails, which every caller
+    /// reads as UNKNOWN - kept, never closed.
+    pub(crate) fn gc_gh(&mut self, d: &str, args: &[&str]) -> R<Reply> {
+        let fail = Reply {
+            status: 1,
+            out: String::new(),
+        };
+        let Some(w) = self.gh_ws(d)? else {
+            return Ok(fail);
+        };
+        let bin = if w.is_empty() {
+            let b = self.b.call_quiet(&["cel_gh_bin"])?;
+            if !b.ok() {
+                return Ok(fail);
+            }
+            b.out
+        } else {
+            String::new()
+        };
+        let mut argv: Vec<&str> = vec!["cel_bridge_in", d];
+        if w.is_empty() {
+            argv.extend(["cel_gh_run", bin.as_str()]);
+        } else {
+            argv.extend(["ws_gh", w.as_str()]);
+        }
+        argv.extend_from_slice(args);
+        self.b.call_quiet(&argv)
+    }
+
+    /// The workspace [`Gc::gc_gh`] asks about `d` as: Some("") when none,
+    /// None when two workspaces with different accounts register its clone.
+    /// ws_of_checkout first; else the workspace that registers the clone `d`
+    /// is a checkout of, by the real path of its repos/<r> (the sweep's one
+    /// reading of them).
+    pub(crate) fn gh_ws(&mut self, d: &str) -> R<Option<String>> {
+        let w = self.b.call_quiet(&["ws_of_checkout", d])?;
+        if w.ok() {
+            return Ok(Some(w.out));
+        }
+        let c = git(
+            d,
+            &["rev-parse", "--path-format=absolute", "--git-common-dir"],
+        );
+        let real =
+            c.ok.then(|| {
+                Path::new(&c.out)
+                    .parent()
+                    .map(|p| p.to_string_lossy().into_owned())
+            })
+            .flatten()
+            .and_then(|p| readlink_f(&p));
+        let Some(real) = real else {
+            return Ok(Some(String::new()));
+        };
+        let mut hit: Option<(String, String)> = None;
+        for l in lines(&self.clones.clone()) {
+            let mut f = l.split('\t');
+            let (Some(cl), Some(ws)) = (f.next(), f.next()) else {
+                continue;
+            };
+            if cl.is_empty() || cl != real {
+                continue;
+            }
+            let u = self.b.call_quiet(&["ws_github_user", ws])?;
+            if !u.ok() {
+                return Ok(None);
+            }
+            match &hit {
+                None => hit = Some((ws.to_string(), u.out)),
+                Some((_, user)) if *user != u.out => return Ok(None),
+                Some(_) => {}
+            }
+        }
+        Ok(Some(hit.map(|h| h.0).unwrap_or_default()))
+    }
+
+    /// forge_repo's answer for a repo: (provider, "<owner>/<name>", the
+    /// workspace's gh account); None when it refuses or names no repo.
+    pub(crate) fn forge_of(
+        &mut self,
+        w: &str,
+        r: &str,
+        rd: &str,
+    ) -> R<Option<(String, String, String)>> {
+        let d = self.b.call_quiet(&["forge_repo", w, r, rd])?;
+        if !d.ok() {
+            return Ok(None);
+        }
+        let Some(desc) = json::parse(&d.out).ok() else {
+            return Ok(None);
+        };
+        let (Some(owner), Some(name)) = (desc.get_str("owner"), desc.get_str("repo")) else {
+            return Ok(None);
+        };
+        let prov = desc
+            .get("provider")
+            .filter(|p| p.truthy())
+            .map(Value::interp)
+            .unwrap_or_default();
+        let slug = format!("{owner}/{name}");
+        let acct = self.b.call_quiet(&["ws_github_user", w])?.out;
+        Ok(Some((prov, slug, acct)))
+    }
+
+    /// The PR of every reviewer the sweep will ask the forge about - a Herdr
+    /// one, recorded or not, whose pane is on the roster (a gone row is
+    /// dropped unasked; a Rex one is rex_reviewer_retire's to read): (repo,
+    /// pr, recorded repodir).
+    pub(crate) fn reviewer_prs(&mut self, agents: &str) -> R<Vec<(String, String, String)>> {
+        let mut out = Vec::new();
+        let rows = self.b.call_quiet(&["reviewers_rows"])?;
+        if rows.ok() {
+            let text = crate::retire::jq_out(
+                &[
+                    "-r",
+                    "--argjson",
+                    "a",
+                    agents,
+                    r#"($a.result.agents // []) as $ag | .[]?
+                    | . as $r | ([$ag[] | select(.pane_id == $r.pane)][0]) as $live
+                    | select($live != null and ($live.backend // $r.backend // "herdr") != "rex" and ($r.pane | startswith("rex/") | not))
+                    | [.repo, (.pr | tostring), (.repodir // "")] | @tsv"#,
+                ],
+                &rows.out,
+            );
+            for l in lines(&text) {
+                let mut f = l.split('\t');
+                let (r, pr, rd) = (f.next(), f.next(), f.next());
+                out.push((
+                    r.unwrap_or_default().to_string(),
+                    pr.unwrap_or_default().to_string(),
+                    rd.unwrap_or_default().to_string(),
+                ));
+            }
+        }
+        let found = self.b.call_quiet(&["reviewers_discover", agents])?.out;
+        for l in lines(&found) {
+            let f: Vec<&str> = l.split('\t').collect();
+            let at = |i: usize| f.get(i).copied().unwrap_or("");
+            if at(5) != "rex" && !at(2).starts_with("rex/") {
+                out.push((at(0).to_string(), at(1).to_string(), String::new()));
+            }
+        }
+        Ok(out)
     }
 }
 

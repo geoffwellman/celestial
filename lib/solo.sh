@@ -902,14 +902,14 @@ Nothing merged."
 
 # THE MERGE ENDS THE REVIEW. That PR's Rex reviewers - the plain one and each
 # extra one (reviewer or QA agent) with a verdict or a policy requirement -
-# are retired through the one targeted path (gc.sh reviewer_retire_target):
+# are retired through the one targeted path (`cel gc retire-target`):
 # the same native proof and graceful shutdown `cel gc` uses, never a blind
 # close. It is not part of the land's result - the PR is merged whatever
 # happens here - and a reviewer kept now (mid-turn, mail owed, proof
 # unknown) is retried by every `cel gc` sweep. An unknown answer here is the
-# first attempt of the count gc carries on (gc.sh _gc_retire_note): a reason
-# that keeps coming back reaches the product agent, once. A Herdr reviewer,
-# or none, is left to that sweep as before.
+# first attempt of the count gc carries on: a reason that keeps coming back
+# reaches the product agent, once. A Herdr reviewer, or none, is left to that
+# sweep as before.
 _solo_land_retire_reviewer() { # <wsdir> <repo> <pr> [slot, one per line]
   local out rc reason pane slot who focus kind owner
   local -a slots=("")
@@ -919,9 +919,9 @@ _solo_land_retire_reviewer() { # <wsdir> <repo> <pr> [slot, one per line]
     [ -z "$slot" ] || { kind="$(review_slot_kind "$slot")"; focus="$(review_slot_focus "$slot")"; }
     who="$2#$3${slot:+ ($([ "$kind" = qa ] && printf 'qa ')$focus)}"
     if [ -n "$slot" ]; then
-      out="$(. "$CEL_ROOT/lib/gc.sh" && reviewer_retire_target "$1" "$2" "$3" 0 "$focus" "$kind")" || rc=$?
+      out="$("$CEL_ROOT/bin/cel" gc retire-target "$1" "$2" "$3" 0 "$focus" "$kind")" || rc=$?
     else
-      out="$(. "$CEL_ROOT/lib/gc.sh" && reviewer_retire_target "$1" "$2" "$3" 0)" || rc=$?
+      out="$("$CEL_ROOT/bin/cel" gc retire-target "$1" "$2" "$3" 0)" || rc=$?
     fi
     reason="$(printf '%s' "$out" | jq -r '.reason // empty' 2>/dev/null)" || reason=""
     pane="$(printf '%s' "$out" | jq -r '.pane // empty' 2>/dev/null)" || pane=""

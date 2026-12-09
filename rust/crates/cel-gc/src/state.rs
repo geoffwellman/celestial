@@ -62,7 +62,7 @@ pub(crate) fn locked<T>(file: &Path, body: impl FnOnce() -> T) -> io::Result<Opt
 }
 
 /// `mktemp`'s six characters.
-fn suffix() -> String {
+pub(crate) fn suffix() -> String {
     const CS: &[u8] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789";
     let mut r = RandomState::new().build_hasher().finish();
     (0..6)

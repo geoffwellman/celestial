@@ -1,9 +1,33 @@
 //! The programs gc asks (git, herdr, realpath) and the path questions it
 //! answers itself, each as the bash did.
 
+use std::ffi::{c_char, c_int, CString};
 use std::io::{self, Write};
+use std::os::unix::ffi::OsStrExt;
 use std::os::unix::fs::PermissionsExt;
+use std::path::Path;
 use std::process::{Command, Stdio};
+
+extern "C" {
+    fn access(path: *const c_char, mode: c_int) -> c_int;
+}
+
+/// `[ -r <p> ]`, `[ -x <p> ]`: access(2), as test(1) asks it.
+fn may(p: &Path, mode: c_int) -> bool {
+    let Ok(c) = CString::new(p.as_os_str().as_bytes()) else {
+        return false;
+    };
+    // SAFETY: c is a NUL-terminated path that outlives the call.
+    unsafe { access(c.as_ptr(), mode) == 0 }
+}
+
+pub fn readable(p: &Path) -> bool {
+    may(p, 4)
+}
+
+pub fn executable(p: &Path) -> bool {
+    may(p, 1)
+}
 
 /// Prints to stdout; a closed stdout ends the process as SIGPIPE ends a
 /// shell (141).
