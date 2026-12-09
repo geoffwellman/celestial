@@ -4,13 +4,15 @@ import { createAgent } from "@ui-sdk/react/agent"
 import { beforeEach, expect, test, vi } from "vitest"
 import { App } from "../App"
 import type { Checked, PipelineFile, PipelinesFeed } from "../pipelines"
-import { PIPELINE_TEXT, checked, home, pipeline, pipelineFile, pipelinesFeed } from "./fixture"
+import { EXAMPLE_TEXT, PIPELINE_TEXT, checked, examplePipeline, home, pipeline, pipelineFile, pipelinesFeed } from "./fixture"
 
 const agent = createAgent({ allow: (step) => !step.confirm })
 
 const FILE = "/ws/alpha/.cel/pipelines/widget.yaml"
 const UNKNOWN = { field: "steps.land.colour", reason: 'unknown key "colour" - did you mean run?; the keys here are id, kind, name, about, takes, next, run' }
 const UNREAD = { field: "(file)", reason: `is not YAML that can be read: yaml: line 2: did not find expected node content in "${FILE}"` }
+const MAYBE = { field: "steps.review.next[0].if", reason: "\"maybe\" is not one of verdict's choices (approved, changes)" }
+const BUDGET = { field: "limits.budget_usd", reason: "missing: every run needs a budget in US dollars; reaching it parks the run as a decision card" }
 
 let feed: PipelinesFeed = pipelinesFeed()
 let files: Record<string, PipelineFile> = {}
@@ -19,13 +21,16 @@ const asked: string[] = []
 const posted: { url: string; body: { ws: string; product: string; text: string }; csrf: string | null }[] = []
 
 // cel's word on a draft, as the server would pass it on: an unknown key, YAML
-// that does not read, or valid
+// that does not read, a rule's condition its step cannot meet (with a missing
+// budget), or valid
 const judge = (text: string): Checked =>
   text.includes("colour")
     ? checked({ valid: false, problems: [UNKNOWN], pipeline: null })
     : text.includes("steps: [")
       ? checked({ valid: false, problems: [UNREAD], pipeline: null })
-      : checked({ pipeline: pipeline({ about: "draft" }) })
+      : text.includes("verdict=maybe")
+        ? checked({ valid: false, problems: [MAYBE, BUDGET], pipeline: null })
+        : checked({ pipeline: text.includes("id: qa") ? examplePipeline() : pipeline({ about: "draft" }) })
 
 beforeEach(() => {
   feed = pipelinesFeed()
@@ -248,6 +253,264 @@ test("an agent finds every control by name, reads the steps and edits the draft,
   expect(result.ok, result.error?.message).toBe(true)
   result = await agent.act({ steps: [{ ref: "widget's pipeline file (YAML)", action: "setValue", args: [`${PIPELINE_TEXT}# from an agent`] }] })
   expect(result.ok, result.error?.message).toBe(true)
+  await waitFor(() => expect(screen.getByRole("button", { name: "Save" })).not.toHaveAttribute("aria-disabled"), { timeout: 3000 })
+  result = await agent.act({ steps: [{ ref: "Save", action: "press" }] })
+  expect(result.ok).toBe(false)
+  expect(saves()).toEqual([])
+})
+
+// THE CANVAS VIEW, on the documented example (widget's file here)
+const WIDGET = EXAMPLE_TEXT.replace(/^pipeline: celestial$/m, "pipeline: widget")
+const exampleFile = () => pipelineFile({ text: WIDGET, pipeline: examplePipeline() })
+const openCanvas = async (path = "/pipelines") => {
+  const user = userEvent.setup()
+  await open(path)
+  await user.click(screen.getByRole("tab", { name: "Canvas" }))
+  const canvas = screen.getByRole("group", { name: /^Canvas of / })
+  return { user, canvas, item: (name: string | RegExp) => within(screen.getByRole("group", { name: /^Canvas of / })).getByRole("button", { name }) }
+}
+const yamlNow = async (user: ReturnType<typeof userEvent.setup>) => {
+  await user.click(screen.getByRole("tab", { name: "YAML" }))
+  const t = (yaml() as HTMLTextAreaElement).value
+  await user.click(screen.getByRole("tab", { name: "Canvas" }))
+  return t
+}
+const status = () => document.querySelector(".notice[role=status]")!
+
+test("the canvas draws the documented example: each step with its kind and where it runs, each rule labelled, the back-edges with their limit, ask park and done once, and the file's own moves", async () => {
+  files["beta/gadget"] = { ...files["beta/gadget"], example: { text: EXAMPLE_TEXT, pipeline: examplePipeline() } }
+  const { canvas, item } = await openCanvas("/pipelines?pipeline=beta%2Fgadget")
+  expect(canvas).toHaveAccessibleName("Canvas of gadget's pipeline")
+  const names = within(canvas).getAllByRole("button").map((b) => b.getAttribute("aria-label"))
+  expect(names.filter((n) => n?.startsWith("Step "))).toEqual([
+    "Step 1, Intake (intake): agent, runs where its agent lives",
+    "Step 2, Implement (implement): agent, runs sandbox · daytona · code image",
+    "Step 3, Review (review): agent, runs where its agent lives",
+    "Step 4, QA (qa): agent, runs sandbox · daytona · platform image",
+    "Step 5, Risk checkpoint (checkpoint): decision, runs host, in the steward",
+    "Step 6, Land (land): script, runs on the host",
+  ])
+  expect(names.filter((n) => n?.startsWith("End: "))).toEqual(["End: ask, a decision card for you", "End: park, parked with the product agent", "End: done, the run ends"])
+  expect(names.filter((n) => n?.startsWith("From ") && !/otherwise|fails/.test(n))).toEqual([
+    "From Review, if verdict=changes, to Implement; goes back at most 3 times (implement's max_rounds)",
+    "From Review, if scope_drift!=none, to ask",
+    "From QA, if outcome=fail, to Implement; goes back at most 3 times (implement's max_rounds)",
+    "From QA, if outcome=untraceable, to ask",
+    "From Risk checkpoint, if call=ask, to ask",
+    "From Risk checkpoint, if call=block, to park",
+  ])
+  const back = item("From Review, if verdict=changes, to Implement; goes back at most 3 times (implement's max_rounds)")
+  expect(back).toHaveTextContent("verdict=changes → implementat most 3 · implement's max_rounds")
+  expect(back).toHaveAttribute("data-back")
+  expect(back).not.toHaveAttribute("data-implicit")
+  // the moves the file makes without a rule: on when none matches, the last to done; and each step's unmatched
+  expect(item("From Intake, otherwise, to Implement")).toHaveAttribute("data-implicit")
+  expect(item("From Land, otherwise, to done")).toHaveTextContent("otherwise → done")
+  expect(item("From Intake, when it fails or returns nothing, to ask")).toHaveTextContent("fails or returns nothing → ask")
+  expect(item("From QA, when it fails or returns nothing, to park")).toHaveAttribute("data-implicit")
+  expect(names).toHaveLength(6 + 3 + 6 + 6 + 6)
+  expect(within(canvas).queryAllByRole("button").filter((b) => b.hasAttribute("data-invalid"))).toEqual([])
+  // the example is drawn as it is, not as gadget's missing file
+  expect(screen.queryByRole("region", { name: /is not valid/ })).toBeNull()
+})
+
+test("canvas edits rewrite the same YAML the YAML tab shows, comments and flow style kept; cel's problems land on the rule and the step they name, the rest under the canvas", async () => {
+  files["alpha/widget"] = exampleFile()
+  const { user, item } = await openCanvas()
+  await user.click(item(/^From Review, if verdict=changes/))
+  const dialog = screen.getByRole("dialog", { name: "A rule of Review, to implement" })
+  const cond = within(dialog).getByRole("textbox", { name: "Condition" })
+  await user.clear(cond)
+  await user.type(cond, "verdict=maybe")
+  await user.click(within(dialog).getByRole("button", { name: "Apply" }))
+  const want = WIDGET.replace("- { if: verdict=changes, to: implement }", "- { if: verdict=maybe, to: implement }")
+  expect(want).not.toBe(WIDGET)
+  expect(screen.getByText("Changed review's rule: if verdict=maybe, to implement.")).toBeInTheDocument()
+  // cel's answer: the rule it names is marked, with its words; the budget names neither
+  const rule = await waitFor(() => {
+    const b = item(/^From Review, if verdict=maybe/)
+    expect(b).toHaveAttribute("data-invalid")
+    return b
+  }, { timeout: 3000 })
+  expect(rule).toHaveAccessibleDescription(`Problem: ${MAYBE.field}: ${MAYBE.reason}`)
+  expect(item(/^Step 3, Review/)).not.toHaveAttribute("data-invalid")
+  const listed = screen.getByRole("region", { name: /is not valid - 2 problems, 1 of them on the canvas/ })
+  expect(within(listed).getAllByRole("listitem").map((l) => l.textContent)).toEqual([` ${BUDGET.field}: ${BUDGET.reason}`])
+  expect(await yamlNow(user)).toBe(want)
+  expect(posted.at(-1)?.body.text).toBe(want)
+  // a problem that names a step marks the step
+  await user.click(screen.getByRole("tab", { name: "YAML" }))
+  await user.clear(yaml())
+  await user.click(yaml())
+  await user.paste(WIDGET.replace("    run: cel pr land {pr}\n", "    run: cel pr land {pr}\n    colour: blue\n"))
+  await user.click(screen.getByRole("tab", { name: "Canvas" }))
+  await waitFor(() => expect(within(screen.getByRole("group", { name: /^Canvas of / })).getByRole("button", { name: /^Step 6, Land/ })).toHaveAttribute("data-invalid"), { timeout: 3000 })
+  expect(screen.getByRole("button", { name: /^Step 6, Land/ })).toHaveAccessibleDescription(`Problem: ${UNKNOWN.field}: ${UNKNOWN.reason}`)
+  expect(screen.getByRole("region", { name: /is not valid - 1 problem, each on the canvas/ })).toBeInTheDocument()
+})
+
+test("add, connect, unmatched and remove from the canvas each change the YAML as written; a removed step takes the rules that went to it", async () => {
+  files["alpha/widget"] = exampleFile()
+  const { user, item } = await openCanvas()
+  // add a step after review
+  await user.click(item(/^Step 3, Review/))
+  await user.click(within(screen.getByRole("dialog", { name: "Step Review" })).getByRole("button", { name: "Close" }))
+  await user.click(screen.getByRole("button", { name: "Add step" }))
+  let dialog = screen.getByRole("dialog", { name: "Add a step" })
+  await user.type(within(dialog).getByRole("textbox", { name: "New step's id" }), "lint")
+  await user.click(within(dialog).getByRole("combobox", { name: "New step's kind" }))
+  await user.click(await screen.findByRole("option", { name: /^script/ }))
+  await user.type(within(dialog).getByRole("textbox", { name: "Command it runs" }), "make lint")
+  await user.click(within(dialog).getByRole("button", { name: "Add to the draft" }))
+  let want = WIDGET.replace("\n  - id: qa\n", "\n  - id: lint\n    kind: script\n    run: make lint\n\n  - id: qa\n")
+  expect(screen.getByText("Added step lint after review.")).toBeInTheDocument()
+  expect(await yamlNow(user)).toBe(want)
+  // connect land to done when it is told to stop
+  await user.click(screen.getByRole("button", { name: "Connect" }))
+  dialog = screen.getByRole("dialog", { name: "Connect: a new rule" })
+  await user.click(within(dialog).getByRole("combobox", { name: "Rule from" }))
+  await user.click(await screen.findByRole("option", { name: "checkpoint" }))
+  await user.click(within(dialog).getByRole("combobox", { name: "Rule goes to" }))
+  await user.click(await screen.findByRole("option", { name: /^done/ }))
+  await user.type(within(dialog).getByRole("textbox", { name: "Condition" }), "call=land")
+  await user.click(within(dialog).getByRole("button", { name: "Add the rule" }))
+  want = want.replace("      - { if: call=block, to: park }\n", "      - { if: call=block, to: park }\n      - { if: call=land, to: done }\n")
+  expect(await yamlNow(user)).toBe(want)
+  // intake's unmatched from ask to park
+  await user.click(item(/^From Intake, when it fails/))
+  dialog = screen.getByRole("dialog", { name: "Step Intake" })
+  await user.click(within(dialog).getByRole("combobox", { name: "When it fails or returns nothing" }))
+  await user.click(await screen.findByRole("option", { name: /^park/ }))
+  await user.click(within(screen.getByRole("dialog", { name: "Step Intake" })).getByRole("button", { name: "Close" }))
+  want = want.replace("    unmatched: ask\n", "    unmatched: park\n")
+  expect(await yamlNow(user)).toBe(want)
+  expect(item("From Intake, when it fails or returns nothing, to park")).toBeInTheDocument()
+  // remove a rule, then a step two rules went to
+  await user.click(item(/^From Review, if scope_drift/))
+  await user.click(within(screen.getByRole("dialog", { name: "A rule of Review, to ask" })).getByRole("button", { name: "Remove this rule" }))
+  want = want.replace("      - { if: scope_drift!=none, to: ask }\n", "")
+  expect(await yamlNow(user)).toBe(want)
+  await user.click(item(/^Step 2, Implement/))
+  await user.click(within(screen.getByRole("dialog", { name: "Step Implement" })).getByRole("button", { name: "Remove this step" }))
+  expect(screen.getByText("Removed step implement and 2 rules that went to it.")).toBeInTheDocument()
+  // implement's lines go, with review's last rule (and so its next:) and qa's rule back to it; every comment stays
+  want = want.slice(0, want.indexOf("  - id: implement\n")) + want.slice(want.indexOf("  - id: review\n"))
+  want = want.replace("    next:\n      - { if: verdict=changes, to: implement }\n", "").replace("      - { if: outcome=fail, to: implement }\n", "")
+  expect(await yamlNow(user)).toBe(want)
+  expect(want).toContain("    next:            # these apply once the checkpoint is live; a record-only call changes nothing\n")
+  expect(want).toContain("    # cel pr land writes no fields: land hands over none\n")
+})
+
+test("Save from a canvas edit is the same save through cel; nothing saves while the edit is unchecked", async () => {
+  files["alpha/widget"] = exampleFile()
+  const { user, item } = await openCanvas()
+  await user.click(item(/^From Land, when it fails/))
+  await user.click(within(screen.getByRole("dialog", { name: "Step Land" })).getByRole("combobox", { name: "When it fails or returns nothing" }))
+  await user.click(await screen.findByRole("option", { name: /^ask/ }))
+  await user.click(within(screen.getByRole("dialog", { name: "Step Land" })).getByRole("button", { name: "Close" }))
+  const want = WIDGET.replace("    # cel pr land writes no fields: land hands over none\n", "    # cel pr land writes no fields: land hands over none\n    unmatched: ask\n")
+  expect(saves()).toEqual([])
+  const save = screen.getByRole("button", { name: "Save" })
+  await waitFor(() => expect(save).not.toHaveAttribute("aria-disabled"), { timeout: 3000 })
+  await user.click(save)
+  expect(await screen.findByText(`Saved ${FILE}.`)).toBeInTheDocument()
+  expect(saves()).toEqual([{ url: "/api/v2/pipeline/save", body: { ws: "alpha", product: "widget", text: want }, csrf: "test-token" }])
+})
+
+test("the keyboard reaches every canvas action: arrows between steps and along their moves, Enter opens, Escape returns, Delete removes with focus kept close", async () => {
+  files["alpha/widget"] = exampleFile()
+  const { user, item, canvas } = await openCanvas()
+  const stops = within(canvas).getAllByRole("button").filter((b) => b.tabIndex === 0)
+  expect(stops).toEqual([item(/^Step 1, Intake/)])
+  item(/^Step 1, Intake/).focus()
+  await user.keyboard("{ArrowDown}{ArrowDown}")
+  expect(item(/^Step 3, Review/)).toHaveFocus()
+  await user.keyboard("{ArrowRight}")
+  expect(item(/^From Review, if verdict=changes/)).toHaveFocus()
+  await user.keyboard("{ArrowRight}{ArrowRight}{ArrowRight}{ArrowRight}")
+  expect(item("From Review, when it fails or returns nothing, to park")).toHaveFocus()
+  await user.keyboard("{ArrowLeft}{ArrowLeft}{ArrowLeft}{ArrowLeft}")
+  expect(item(/^Step 3, Review/)).toHaveFocus()
+  await user.keyboard("{End}")
+  expect(item("End: done, the run ends")).toHaveFocus()
+  await user.keyboard("{Home}{ArrowDown}{ArrowDown}{ArrowRight}")
+  // Enter opens the rule; Escape closes it and focus is back on the rule
+  await user.keyboard("{Enter}")
+  const dialog = await screen.findByRole("dialog", { name: "A rule of Review, to implement" })
+  expect(within(dialog).getByRole("textbox", { name: "Condition" })).toHaveFocus()
+  await user.keyboard("{Escape}")
+  await waitFor(() => expect(item(/^From Review, if verdict=changes/)).toHaveFocus())
+  // Delete takes the rule out; its place holds the next rule, and focus stays there
+  await user.keyboard("{Delete}")
+  expect(screen.getByText("Removed review's rule: if verdict=changes, to implement.")).toBeInTheDocument()
+  expect(item(/^From Review, if scope_drift!=none/)).toHaveFocus()
+  // the file's own moves are not rules: Delete says so and changes nothing
+  await user.keyboard("{ArrowRight}{Delete}")
+  expect(status()).toHaveTextContent('"Otherwise" is where review goes when no rule matches: it is not a rule, so it cannot be removed.')
+  // Delete on a step: it goes, and focus moves to the step after it
+  await user.keyboard("{ArrowUp}{ArrowDown}")
+  expect(item(/^Step 4, QA/)).toHaveFocus()
+  await user.keyboard("{Delete}")
+  expect(screen.getByText("Removed step qa; no rule went to it.")).toBeInTheDocument()
+  await waitFor(() => expect(item(/^Step 4, Risk checkpoint/)).toHaveFocus())
+  // the toolbar: Add step from the keyboard, the new step gets focus once it is in
+  await user.keyboard("{Shift>}{Tab}{/Shift}")
+  expect(screen.getByRole("button", { name: "Add step" })).toHaveFocus()
+  await user.keyboard("{Enter}")
+  const add = await screen.findByRole("dialog", { name: "Add a step" })
+  expect(within(add).getByRole("textbox", { name: "New step's id" })).toHaveFocus()
+  await user.keyboard("notes{Enter}")
+  await waitFor(() => expect(item(/^Step 5, notes: agent/)).toHaveFocus())
+  // opening a dialog and cancelling it returns to the toolbar button that opened it
+  screen.getByRole("button", { name: "Connect" }).focus()
+  await user.keyboard("{Enter}")
+  const connect = await screen.findByRole("dialog", { name: "Connect: a new rule" })
+  await user.click(within(connect).getByRole("button", { name: "Cancel" }))
+  await waitFor(() => expect(screen.getByRole("button", { name: "Connect" })).toHaveFocus())
+})
+
+test("an agent finds every canvas control by name, opens a rule and edits it, removes a step, and is still refused the save", async () => {
+  files["alpha/widget"] = exampleFile()
+  await openCanvas()
+  const components = agent.snapshot().filter((entry) => !entry.offPage && entry.component !== "more" && entry.component !== "closed")
+  for (const entry of components) expect(entry.label, `${entry.component} ${entry.ref} has no name`).toBeTruthy()
+  const labels = components.map((entry) => entry.label)
+  for (const label of ["Canvas of widget's pipeline", "Canvas actions", "Pipeline views", "Save"]) {
+    expect(labels, `${label} is missing from the snapshot`).toContain(label)
+  }
+  const found = await agent.query({ within: "Canvas of widget's pipeline" })
+  if ("error" in found) throw new Error(found.error)
+  expect(found[0].items?.map((i) => i.value)).toContain("steps.review.next[0]")
+  let result = await agent.act({ steps: [{ ref: "Canvas of widget's pipeline", action: "open", args: ["steps.review.next[0]"] }] })
+  expect(result.ok, result.error?.message).toBe(true)
+  result = await agent.act({
+    steps: [
+      { ref: "Condition", action: "setValue", args: ["verdict=changes"] },
+      { ref: "Limit", action: "setValue", args: [2] },
+      { ref: "Apply", action: "press" },
+    ],
+  })
+  expect(result.ok, result.error?.message).toBe(true)
+  await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull())
+  result = await agent.act({ steps: [{ ref: "Canvas of widget's pipeline", action: "remove", args: ["steps.qa"] }] })
+  expect(result.ok, result.error?.message).toBe(true)
+  result = await agent.act({ steps: [{ ref: "Canvas of widget's pipeline", action: "open", args: ["steps.nope"] }] })
+  expect(result.ok).toBe(false)
+  result = await agent.act({
+    steps: [
+      { ref: "Canvas actions", action: "press", args: ["Add step"] },
+      { ref: "New step's id", action: "setValue", args: ["notes"] },
+      { ref: "Add to the draft", action: "press" },
+    ],
+  })
+  expect(result.ok, result.error?.message).toBe(true)
+  await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull())
+  result = await agent.act({ steps: [{ ref: "Pipeline views", action: "setValue", args: ["yaml"] }] })
+  expect(result.ok, result.error?.message).toBe(true)
+  const t = ((await screen.findByRole("textbox", { name: /pipeline file \(YAML\)/ })) as HTMLTextAreaElement).value
+  expect(t).toContain("      - { if: verdict=changes, to: implement, limit: 2 }\n")
+  expect(t).not.toContain("id: qa")
+  expect(t).toContain("  - id: notes\n    kind: agent\n    lifespan: one-time\n")
   await waitFor(() => expect(screen.getByRole("button", { name: "Save" })).not.toHaveAttribute("aria-disabled"), { timeout: 3000 })
   result = await agent.act({ steps: [{ ref: "Save", action: "press" }] })
   expect(result.ok).toBe(false)

@@ -283,8 +283,29 @@ Save is pressed once the draft is valid, and the server refuses an invalid
 one anyway: it runs `cel pipeline save`, with the page's control token. An
 agent driving the page is refused Save. A product with no file yet shows
 the example above, and Start from the example puts it in the editor under
-the product's name. Nothing on the screen reads YAML itself: every value is
-what `cel pipeline validate --json` gives.
+the product's name.
+
+The **Canvas** tab draws the same draft as a graph: each step a node with
+its kind and where it runs, in file order, and `ask`, `park` and `done` as
+end nodes of their own; each `next` rule an edge labelled with its
+condition, a back-edge with its limit and where that limit comes from
+(`at most 3 · implement's max_rounds`); and, dashed, the moves the file makes
+without a rule - `otherwise` on to the next step (after the last, `done`),
+and `fails or returns nothing` to the step's `unmatched`. Add step, Connect
+(a new rule from a step to a step or an end, with its condition and
+limit), a rule's own condition, limit and Remove, and a step's `unmatched`
+and Remove each rewrite the draft the YAML tab shows - only the lines they
+change, so comments, key order and flow style stay as written - and cel
+checks it as it checks a typed edit. Removing a step removes the rules that
+went to it too, and the status line says how many. A problem validate
+finds is shown on the step or the rule its field names
+(`steps.review.next[0]`), and the rest are listed under the canvas. Every
+action has a key: Up and Down move between steps, Right and Left along a
+step's moves, Enter opens one and Delete removes it. The canvas draws the
+draft as written, so a draft cel finds invalid is still drawn, with cel's
+problems on it; draft text that is not YAML at all is not drawn. Saving is
+the same Save, the owner's alone. Besides the canvas reading the draft,
+every value on the screen is what `cel pipeline validate --json` gives.
 
 ## The file
 

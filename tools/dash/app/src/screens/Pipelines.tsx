@@ -4,7 +4,7 @@ import { Listbox, ListboxItem } from "@ui-sdk/react/listbox"
 import { Select, SelectContent, SelectItem, SelectLabel, SelectTrigger, SelectValue } from "@ui-sdk/react/select"
 import { Tabs, TabsList, TabsPanel, TabsTab } from "@ui-sdk/react/tabs"
 import { Textarea } from "@ui-sdk/react/textarea"
-import { useEffect, useRef, useState } from "react"
+import { useEffect, useId, useRef, useState } from "react"
 import { clock, plural } from "../format"
 import { hrefFor, navigate, useLocation } from "../router"
 import {
@@ -12,19 +12,21 @@ import {
   lineOf,
   parsePipelineKey,
   pipelineKey,
+  placeOf,
   productsOf,
   sendDraft,
   usePipelineFile,
   usePipelines,
+  whereOf,
   type Checked,
   type Pipeline,
   type PipelineFile,
   type PipelineJob,
   type PipelineStep,
   type Problem,
-  type RunsOn,
 } from "../pipelines"
 import type { RunsProduct } from "../runs"
+import { PipelineCanvas } from "./PipelineCanvas"
 
 const usd = (n: number | null | undefined) => (n == null ? "-" : `$${n.toFixed(2)}`)
 
@@ -35,8 +37,6 @@ function span(secs: number) {
   return h ? (m ? `${h} h ${m} min` : `${h} h`) : `${m} min`
 }
 
-const whereOf = (r: RunsOn) => (r === "host" ? "host" : `sandbox · ${r.sandbox} · ${r.image} image${r.size ? ` · ${r.size}` : ""}`)
-
 // Who does the step: its agent, its command or its decision.
 function ownerOf(s: PipelineStep, product: string) {
   if (s.kind === "script") return s.run ?? "a command"
@@ -44,9 +44,6 @@ function ownerOf(s: PipelineStep, product: string) {
   if (s.lifespan === "long-lived") return s.owner === "product-agent" ? `${product} product agent` : `${s.owner}, a recurring job`
   return "one-time agent"
 }
-
-// Where it runs: a decision runs in the steward; a long-lived step where its agent lives.
-const placeOf = (s: PipelineStep) => (s.kind === "decision" ? "host, in the steward" : s.lifespan === "long-lived" ? "where its agent lives" : whereOf(s.runs_on))
 
 function Life({ s }: { s: PipelineStep }) {
   if (s.kind !== "agent") return <span className="lifespan" data-rules="">{s.kind === "script" ? "command" : "rules"}</span>
@@ -180,7 +177,7 @@ function Steps({ p, label }: { p: Pipeline; label: string }) {
             </ListboxItem>
           ))}
         </Listbox>
-        <p className="meta">Kinds: agent for judgment, script for certainty, decision for control. Steps are added and changed in the YAML.</p>
+        <p className="meta">Kinds: agent for judgment, script for certainty, decision for control. Steps are added and changed in the Canvas or the YAML.</p>
         <Limits p={p} />
       </div>
       {s && <StepDetails s={s} product={p.product} />}
@@ -221,19 +218,25 @@ function Jobs({ jobs }: { jobs: PipelineJob[] }) {
   )
 }
 
-function Problems({ list, file }: { list: Problem[]; file: string }) {
+// cel's problems with the draft; `onCanvas` more are shown on the canvas, on
+// the step or the rule each names.
+function Problems({ list, file, onCanvas = 0 }: { list: Problem[]; file: string; onCanvas?: number }) {
+  const h = useId()
   return (
-    <section className="pipe-problems" aria-labelledby="pipe-problems-h">
-      <h3 id="pipe-problems-h">
-        cel pipeline validate: {file.split("/").pop()} is not valid - {plural(list.length, "problem")}
+    <section className="pipe-problems" aria-labelledby={h}>
+      <h3 id={h}>
+        cel pipeline validate: {file.split("/").pop()} is not valid - {plural(list.length + onCanvas, "problem")}
+        {onCanvas > 0 && (list.length ? `, ${onCanvas} of them on the canvas` : ", each on the canvas")}
       </h3>
-      <ul>
-        {list.map((p) => (
-          <li key={`${p.field}/${p.reason}`}>
-            {lineOf(p) != null && <span className="badge">line {lineOf(p)}</span>} {p.field}: {p.reason}
-          </li>
-        ))}
-      </ul>
+      {list.length > 0 && (
+        <ul>
+          {list.map((p) => (
+            <li key={`${p.field}/${p.reason}`}>
+              {lineOf(p) != null && <span className="badge">line {lineOf(p)}</span>} {p.field}: {p.reason}
+            </li>
+          ))}
+        </ul>
+      )}
     </section>
   )
 }
@@ -300,6 +303,7 @@ function Editor({ row, f }: { row: RunsProduct; f: PipelineFile }) {
     base.current = f.text
     setDraft(t)
   }
+  const edit = (t: string) => (draft === null ? start(t) : setDraft(t))
 
   // what the steps show: a valid draft, else the saved file, else (no file) the example
   const pipeline: Pipeline | null = (draft !== null && now?.valid ? now.pipeline : null) ?? saved?.c.pipeline ?? f.pipeline ?? (f.text === null ? (f.example?.pipeline ?? null) : null)
@@ -309,6 +313,9 @@ function Editor({ row, f }: { row: RunsProduct; f: PipelineFile }) {
   const bad = new Set(problems.map(lineOf).filter((n): n is number => n != null))
   const lines = text.split("\n").length
   const exampleText = f.example ? f.example.text.replace(/^pipeline: celestial$/m, `pipeline: ${row.name}`) : null
+  // the canvas draws the draft, else the saved file, else (no file) the example; cel's read of it when it has one
+  const drawn = draft === null && f.text === null ? (exampleText ?? "") : text
+  const read = draft !== null ? (now?.pipeline ?? null) : (saved?.c.pipeline ?? f.pipeline ?? (f.text === null ? (f.example?.pipeline ?? null) : null))
 
   return (
     <>
@@ -339,7 +346,7 @@ function Editor({ row, f }: { row: RunsProduct; f: PipelineFile }) {
           <h2 id="pipe-empty-h">{row.name} has no pipeline file yet</h2>
           <p>
             Without one, {row.name}'s changes go on as before: no run moves through steps. Shown below is Celestial's own pipeline, the example in
-            docs/pipelines.md. To start one: open YAML and press Start from the example (it is named {row.name}), change what you need, and Save.
+            docs/pipelines.md. To start one: open YAML or Canvas and press Start from the example (it is named {row.name}), change what you need, and Save.
             Or write <code>{f.file}</code> yourself and check it with <code>cel pipeline validate {row.name}</code>.
           </p>
         </section>
@@ -349,6 +356,7 @@ function Editor({ row, f }: { row: RunsProduct; f: PipelineFile }) {
           <TabsTab value="steps">Steps</TabsTab>
           <TabsTab value="jobs">Recurring jobs</TabsTab>
           <TabsTab value="yaml">YAML</TabsTab>
+          <TabsTab value="canvas">Canvas</TabsTab>
         </TabsList>
         <TabsPanel value="steps">
           {pipeline ? (
@@ -382,7 +390,7 @@ function Editor({ row, f }: { row: RunsProduct; f: PipelineFile }) {
                 value={text}
                 spellCheck={false}
                 rows={Math.min(40, Math.max(16, lines + 1))}
-                onValueChange={(v) => (draft === null ? start(v) : setDraft(v))}
+                onValueChange={edit}
                 onScroll={(e) => {
                   if (gutter.current) gutter.current.scrollTop = e.currentTarget.scrollTop
                 }}
@@ -395,6 +403,22 @@ function Editor({ row, f }: { row: RunsProduct; f: PipelineFile }) {
           </Field>
           {problems.length > 0 && <Problems list={problems} file={f.file} />}
           {now?.valid && dirty && <p className="meta">Valid. Save writes it to {f.file}.</p>}
+        </TabsPanel>
+        <TabsPanel value="canvas" className="pipe-canvas">
+          {f.text === null && draft === null && exampleText && (
+            <Button onClick={() => start(exampleText)}>Start from the example</Button>
+          )}
+          <PipelineCanvas
+            draft={drawn}
+            read={read}
+            problems={draft === null && f.text === null ? [] : problems}
+            product={row.name}
+            onEdit={(t, words) => {
+              edit(t)
+              setSaid(words)
+            }}
+            rest={(list, onCanvas) => <Problems list={list} file={f.file} onCanvas={onCanvas} />}
+          />
         </TabsPanel>
       </Tabs>
     </>

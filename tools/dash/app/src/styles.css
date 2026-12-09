@@ -2094,6 +2094,164 @@ td.meta {
   overflow-wrap: anywhere;
 }
 
+/* the Canvas view: steps as nodes, their moves as labelled lines, the end
+   nodes on the right; it scrolls inside its panel when wider than it */
+.pipe-canvas[data-slot="tabs-panel"],
+.cv {
+  display: grid;
+  gap: calc(var(--ui-spacing) * 3);
+  justify-items: start;
+  margin-top: calc(var(--ui-spacing) * 2);
+}
+
+.cv {
+  width: 100%;
+  margin-top: 0;
+}
+
+.cv-scroll {
+  width: 100%;
+  max-width: 100%;
+  overflow: auto;
+  border: 1px solid var(--ui-border);
+  background: var(--ui-background);
+}
+
+.cv-surface {
+  position: relative;
+}
+
+/* web.css sizes a part's svg child as an icon; this one is the whole surface */
+.cv-lines {
+  position: absolute;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+  fill: none;
+  stroke: var(--ui-muted-foreground);
+  stroke-width: 1.5;
+}
+
+.cv-lines marker path {
+  fill: var(--ui-muted-foreground);
+  stroke: none;
+}
+
+.cv-lines [data-implicit] path {
+  stroke-dasharray: 5 4;
+}
+
+.cv-lines [data-back] path {
+  stroke: var(--blocked);
+}
+
+.cv-lines [data-invalid] path {
+  stroke: var(--down);
+  stroke-width: 2;
+}
+
+.cv-node,
+.cv-chip {
+  position: absolute;
+  display: grid;
+  align-content: center;
+  gap: 2px;
+  margin: 0;
+  padding: 6px 10px;
+  border: 1px solid var(--ui-input);
+  background: var(--ui-background);
+  color: var(--ui-foreground);
+  font: inherit;
+  text-align: start;
+  cursor: pointer;
+}
+
+.cv-node {
+  border-color: var(--ui-foreground);
+  border-inline-start-width: 4px;
+}
+
+.cv-end {
+  border-style: dashed;
+  border-inline-start-width: 1px;
+  background: var(--ui-muted);
+}
+
+.cv-chip {
+  padding: 3px 8px;
+  font-size: 0.75rem;
+  line-height: 1.25;
+}
+
+.cv-chip[data-implicit] {
+  border-style: dashed;
+  color: var(--ui-muted-foreground);
+}
+
+.cv-down {
+  justify-items: center;
+  text-align: center;
+}
+
+.cv-node:hover,
+.cv-chip:hover {
+  background: var(--ui-muted);
+}
+
+.cv-node[data-invalid],
+.cv-chip[data-invalid] {
+  border-color: var(--down);
+  box-shadow: inset 0 0 0 1px var(--down);
+  color: var(--ui-foreground);
+}
+
+.cv-n,
+.cv-k,
+.cv-w,
+.cv-c,
+.cv-l {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.cv-n {
+  font-weight: 650;
+}
+
+.cv-k code,
+.cv-chip:not([data-implicit]) .cv-c {
+  font-family: var(--ui-font-mono);
+}
+
+.cv-end .cv-w {
+  white-space: normal;
+}
+
+.cv-w,
+.cv-l {
+  color: var(--ui-muted-foreground);
+  font-size: 0.75rem;
+}
+
+.cv-problem {
+  padding: calc(var(--ui-spacing) * 2);
+  border: 1px solid var(--down);
+  font-size: 0.8125rem;
+  overflow-wrap: anywhere;
+}
+
+.cv-dialog form {
+  display: grid;
+  gap: calc(var(--ui-spacing) * 3);
+}
+
+.cv-row {
+  display: flex;
+  flex-wrap: wrap;
+  gap: calc(var(--ui-spacing) * 2);
+}
+
 @media (max-width: 900px) {
   .pipe-grid,
   .pipe-limits dl {
