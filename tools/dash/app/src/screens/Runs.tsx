@@ -107,13 +107,16 @@ function Banner({ run, ws }: { run: Run; ws: string }) {
     return (
       <section className="run-banner" data-kind="halted" aria-labelledby="run-banner-h">
         <h2 id="run-banner-h">Halted: its record has a problem</h2>
-        <p>{run.halted}</p>
-        {run.problems.length > 0 && (
+        {/* the problems themselves, once; run.halted repeats the first, so it
+            is the words only for a halt with none (a card, or ended) */}
+        {run.problems.length > 0 ? (
           <ul>
             {run.problems.map((p) => (
               <li key={p}>{p}</li>
             ))}
           </ul>
+        ) : (
+          <p>{run.halted}</p>
         )}
         <p>
           Nothing is written to it and no step of it runs until you acknowledge it. Only you can: fix or remove the bad lines in{" "}
@@ -245,8 +248,10 @@ function StepDetails({ s }: { s: Step }) {
           <tbody>
             {s.takes.map((f) => (
               <tr key={f.name}>
-                <th scope="row">{f.name}</th>
-                <td className="meta">{f.type}</td>
+                <th scope="row">
+                  {f.name}
+                  <span className="meta">{f.type}</span>
+                </th>
                 <td>{f.from == null ? "not handed over yet" : shown(f.value)}</td>
                 <td className="meta">{f.from == null ? "" : f.from === "input" ? "from the run's input" : `from ${f.from}`}</td>
               </tr>
@@ -262,8 +267,10 @@ function StepDetails({ s }: { s: Step }) {
           <tbody>
             {s.returns.map((f) => (
               <tr key={f.name}>
-                <th scope="row">{f.name}</th>
-                <td className="meta">{f.type}</td>
+                <th scope="row">
+                  {f.name}
+                  <span className="meta">{f.type}</span>
+                </th>
                 <td>{out && f.name in out ? shown(out[f.name]) : s.state === "returned" ? "-" : "not yet"}</td>
               </tr>
             ))}
@@ -510,7 +517,8 @@ function RunView({ r, ws }: { r: RunRef; ws: string }) {
             <span className="dot" aria-hidden="true" /> not started
           </span>
           <span className="spacer" />
-          <span>{run.said}</span>
+          {/* a halted run's problem is told once, in the banner */}
+          <span>{run.status === "halted" ? "halted" : run.said}</span>
         </p>
         {run.steps.map((s) => (
           <TabsPanel key={s.id} value={s.id} className="run-panel">
@@ -598,7 +606,7 @@ function RunList({ ws }: { ws: string }) {
               {data.runs.map((r: RunRow) => (
                 <tr key={runKey(r)} data-live={LIVE(r.status) || undefined}>
                   <th scope="row">
-                    <Button render={<Link href={hrefFor("/runs", ws, { run: runKey(r) })} />}>
+                    <Button className="run-link" render={<Link href={hrefFor("/runs", ws, { run: runKey(r) })} />}>
                       {r.id}
                       {askOf(r.input) && ` · ${askOf(r.input)}`}
                     </Button>
@@ -611,8 +619,8 @@ function RunList({ ws }: { ws: string }) {
                   </td>
                   <td className="meta">{r.said}</td>
                   <td className="num">{usd(r.cost_usd)}</td>
-                  <td className="meta">{ago(r.created_at)}</td>
-                  <td className="meta">{ago(r.updated_at)}</td>
+                  <td className="meta when">{ago(r.created_at)}</td>
+                  <td className="meta when">{ago(r.updated_at)}</td>
                 </tr>
               ))}
             </tbody>

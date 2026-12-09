@@ -157,6 +157,12 @@ test_dash_app_keyboard_walk_and_both_schemes_in_a_real_browser() {
   assert_eq "$(j -c .backlog.drawerButtons)" '["Close"]'
   assert_eq "$(j -c .backlog.criteria)" '["The report downloads as CSV Evidence: test"]'
   assert_eq "$(j .backlog.afterEscape)" "button Export the report as CSV"
+  # the runs screen at 1280x800: one row of aligned cells per run, nothing
+  # scrolled sideways; every handover field clear of the terminal pane
+  assert_eq "$(j .runs.loaded)" "true"
+  assert_eq "$(j -c .runs.list)" '{"sideways":false,"rows":[1,1,1,1]}'
+  assert_eq "$(j .runs.view)" "true"
+  assert_eq "$(j -c .runs.fields)" '[]'
   if [ -n "${CEL_DASH_SHOTS:-}" ]; then cp "$T"/shots/app-*.png "$CEL_DASH_SHOTS"/ 2>/dev/null || true; fi
   assert_eq "$(j .room)" "/classic?ws=alpha#room=alpha-orch"
   assert_eq "$(j .roomFresh)" "/classic#room=bundle-orch"
@@ -421,7 +427,9 @@ SH
 # THE RUNS SCREEN'S FEEDS, on runs made through the real `cel pipeline`
 # (tests/lib/pipeline-sample-run.sh) and read back through it by the real
 # server: each run where the CLI says it is, a halted run's card, and a run
-# or workspace that is not there refused, never drawn as no runs.
+# or workspace that is not there refused, never drawn as no runs. A step's
+# terminal is its agent's in THE RUN'S workspace: Herdr (a stub here) holds a
+# widget-orch standing in another workspace, listed first, and the run's own.
 test_dash_app_runs_feed_reads_real_runs_through_cel() {
   source "$CEL_ROOT/tests/lib/rt-fixture.sh"
   source "$CEL_ROOT/tests/lib/pipeline-sample-run.sh"
@@ -431,10 +439,27 @@ test_dash_app_runs_feed_reads_real_runs_through_cel() {
   sample_runs "$T" || { rm -rf "$T"; return 1; }
   printf 'workspaces:\n  sample: {path: "%s"}\n' "$SAMPLE_WS" >"$T/registry.yaml"
   export CEL_REGISTRY="$T/registry.yaml"
+  mkdir -p "$T/bin" "$T/other/repos/widget" "$SAMPLE_WS/repos/widget"
+  _da_roster() { # <row>... : Herdr's agents, each <pane>=<cwd>, all named widget-orch
+    local r rows=()
+    for r in "$@"; do rows+=("$(jq -cn --arg p "${r%%=*}" --arg c "${r#*=}" '{name: "widget-orch", agent: "omp", agent_status: "working", cwd: $c, pane_id: $p, workspace_id: "w1"}')"); done
+    jq -cn '{result: {agents: $ARGS.positional | map(fromjson)}}' --args "${rows[@]}" >"$T/roster.json"
+  }
+  _da_roster "w2:p1=$T/other/repos/widget" "w1:p1=$SAMPLE_WS/repos/widget"
+  cat >"$T/bin/herdr" <<EOF
+#!/usr/bin/env bash
+case "\$1 \$2" in
+  'agent list') cat "$T/roster.json" ;;
+  'workspace list') printf '{"result":{"workspaces":[]}}\n' ;;
+  'pane read') if [ "\$3" = w1:p1 ]; then echo "the sample run's review"; else echo "another workspace's widget"; fi ;;
+  *) exit 1 ;;
+esac
+EOF
+  chmod +x "$T/bin/herdr"
   trap '_da_down' EXIT
   _dash_launch "$T/dash.log" \
     "{\"name\":\"sample\",\"wsdir\":\"$SAMPLE_WS\",\"host\":\"127.0.0.1\",\"port\":0,\"repos\":[{\"name\":\"widget\"}],\"services\":[]}" \
-    "$PATH" || return 1
+    "$T/bin:$PATH" || return 1
   local i body
   for i in $(seq 1 30); do
     curl -sf -m 1 -o /dev/null "http://127.0.0.1:$DASH_PORT/api/session" && break; sleep 0.3
@@ -459,6 +484,20 @@ test_dash_app_runs_feed_reads_real_runs_through_cel() {
   body="$(curl -s -m 20 "http://127.0.0.1:$DASH_PORT/api/v2/run?ws=sample&product=widget&id=$SAMPLE_HALTED")"
   assert_eq "$(jq -r .status <<<"$body")" halted
   assert_eq "$(jq -r .halt_card <<<"$body")" "$(_sample_card "$SAMPLE_HALTED")"
+  # the review step's terminal: the run's own widget-orch, never the other
+  # workspace's listed before it; with only that one, none is shown
+  local pane="http://127.0.0.1:$DASH_PORT/api/v2/run-pane?ws=sample&product=widget&id=$SAMPLE_LIVE&step=review"
+  for i in $(seq 1 40); do
+    body="$(curl -s -m 20 "$pane")"
+    [ "$(jq -r '.text // empty' <<<"$body")" != "" ] && break; sleep 0.5
+  done
+  assert_eq "$(jq -c '[.agent, .backend, .text, .open.command]' <<<"$body")" '["widget-orch","herdr","the sample run'"'"'s review","herdr pane focus w1:p1"]'
+  _da_roster "w2:p1=$T/other/repos/widget"
+  for i in $(seq 1 60); do
+    body="$(curl -s -m 20 "$pane")"
+    [ "$(jq -r '.text // empty' <<<"$body")" = "" ] && break; sleep 0.5
+  done
+  assert_eq "$(jq -c '[.agent, .text, .note, .open]' <<<"$body")" '["widget-orch",null,"widget-orch is not running on this box now.",null]'
   # a run that is not there, and a workspace that is not this box's
   assert_eq "$(curl -s -m 20 -o /dev/null -w '%{http_code}' "http://127.0.0.1:$DASH_PORT/api/v2/run?ws=sample&product=widget&id=261208-000000-ffff")" "404"
   assert_eq "$(curl -s -m 20 -o /dev/null -w '%{http_code}' "http://127.0.0.1:$DASH_PORT/api/v2/runs?ws=nope")" "400"

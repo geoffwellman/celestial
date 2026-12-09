@@ -57,20 +57,39 @@ test_hygiene_rejects_letter_and_mixed_ticket_keys() {
 
 # The dashboard's minified bundle is built from scanned source: a minifier
 # name minus a number there is not a ticket. The same text in its source is,
-# and a secret in the bundle is still found.
+# and a secret in the bundle is still found. Only the scripts the built
+# index.html loads are the bundle: a .js put in dist/assets by hand is read
+# like any file, and each commit is judged by its own index.html, never the
+# working tree's.
 test_hygiene_ticket_rule_skips_the_minified_dashboard_bundle() {
   _hygiene_fixture
-  mkdir -p "$T/repo/tools/dash/app/dist/assets" "$T/repo/tools/dash/app/src"
-  printf 'if(a<=%s-120)return z();\n' Y2 > "$T/repo/tools/dash/app/dist/assets/index-x.js"
+  local d="$T/repo/tools/dash/app/dist" code
+  code="$(printf 'if(a<=%s-120)return z();' Y2)"
+  mkdir -p "$d/assets" "$T/repo/tools/dash/app/src"
+  _hygiene_index() { printf '<script type="module" crossorigin src="/assets/%s"></script>\n' "$@" >"$d/index.html"; }
+  _hygiene_index index-x.js
+  printf '%s\n' "$code" >"$d/assets/index-x.js"
   git -C "$T/repo" add -A
   _hygiene_scan || { rm -rf "$T"; return 1; }
-  printf 'if(a<=%s-120)return z();\n' Y2 > "$T/repo/tools/dash/app/src/x.ts"
+  printf '%s\n' "$code" >"$T/repo/tools/dash/app/src/x.ts"
   git -C "$T/repo" add -A
   assert_fails _hygiene_scan || { rm -rf "$T"; return 1; }
-  rm "$T/repo/tools/dash/app/src/x.ts"
-  printf -- '-----BEGIN %s KEY-----\n' 'PRIVATE' >> "$T/repo/tools/dash/app/dist/assets/index-x.js"
+  git -C "$T/repo" rm -q --cached tools/dash/app/src/x.ts && rm "$T/repo/tools/dash/app/src/x.ts"
+  printf -- '-----BEGIN %s KEY-----\n' 'PRIVATE' >>"$d/assets/index-x.js"
+  assert_fails _hygiene_scan || { rm -rf "$T"; return 1; }
+  printf '%s\n' "$code" >"$d/assets/index-x.js"
+  # a script index.html does not load gets the ticket rule
+  printf '%s\n' "$code" >"$d/assets/extra.js"
   git -C "$T/repo" add -A
   assert_fails _hygiene_scan || { rm -rf "$T"; return 1; }
+  git -C "$T/repo" commit -qm 'a script index.html does not load'
+  # the working tree's index.html names it now; that commit's still does not
+  _hygiene_index index-x.js extra.js
+  _hygiene_scan || { rm -rf "$T"; return 1; }
+  assert_fails _hygiene_scan --history HEAD || { rm -rf "$T"; return 1; }
+  git -C "$T/repo" commit -qam 'index.html loads it'
+  _hygiene_scan --history HEAD~1..HEAD || { rm -rf "$T"; return 1; }
+  assert_fails _hygiene_scan --all-history || { rm -rf "$T"; return 1; }
   rm -rf "$T"
 }
 

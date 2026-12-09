@@ -552,6 +552,12 @@ td .meta {
   white-space: nowrap;
 }
 
+/* .meta is a muted line of its own (a block); a muted table cell stays a
+   cell of its row, or each one breaks out of the row as a box of its own */
+td.meta {
+  display: table-cell;
+}
+
 .decisions .toolbar,
 .risk .toolbar {
   display: flex;
@@ -1462,6 +1468,23 @@ td .meta {
   font-weight: 600;
 }
 
+/* the run list: one row of cells per run, the ask wrapping in its button */
+.runs tbody th:has(> .run-link) {
+  min-width: 16rem;
+}
+
+.runs [data-slot="button"].run-link {
+  height: auto;
+  min-height: 32px;
+  padding-block: 4px;
+  white-space: normal;
+  text-align: start;
+}
+
+.runs td.when {
+  white-space: nowrap;
+}
+
 .run-head > div {
   display: grid;
   gap: calc(var(--ui-spacing) * 1);
@@ -1693,12 +1716,18 @@ td .meta {
 }
 
 .run-left .fields td:not(.meta) {
-  min-width: 12rem;
+  min-width: 8rem;
 }
 
+/* a field's name with its type under it, so its value and where it came
+   from both fit beside the terminal at the pane's default size */
 .run-left .fields th {
   font-family: var(--ui-font-mono);
   font-size: 0.75rem;
+}
+
+.run-left .fields th .meta {
+  font-family: var(--ui-font-sans);
 }
 
 .rules {

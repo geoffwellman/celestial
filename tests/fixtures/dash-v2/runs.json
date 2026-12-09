@@ -1,0 +1,80 @@
+{
+  "at": "2026-12-09T00:43:52.527Z",
+  "workspaces": [
+    "alpha"
+  ],
+  "latest": 20,
+  "products": [
+    {
+      "ws": "alpha",
+      "name": "widget",
+      "state": "read",
+      "pipeline": "valid",
+      "problems": 0
+    }
+  ],
+  "runs": [
+    {
+      "ws": "alpha",
+      "product": "widget",
+      "id": "261208-090000-a1b2",
+      "status": "running",
+      "at": "review",
+      "cost_usd": 0,
+      "created_at": "2026-12-09T00:43:28.000Z",
+      "updated_at": "2026-12-09T00:43:31.000Z",
+      "input": {
+        "request": "Export the report as CSV"
+      },
+      "said": "running, review is running (round 2)",
+      "card": null
+    },
+    {
+      "ws": "alpha",
+      "product": "widget",
+      "id": "261208-092000-0b1c",
+      "status": "halted",
+      "at": "intake",
+      "cost_usd": 0,
+      "created_at": "2026-12-09T00:43:31.000Z",
+      "updated_at": "2026-12-09T00:43:31.000Z",
+      "input": {
+        "request": "Retire the legacy importer"
+      },
+      "said": "halted: its record has 1 problem (line 2 (seq 3): its seq should be 2, one more than the event before it): nothing is written to it until the record is repaired and the owner has answered the card about it",
+      "card": null
+    },
+    {
+      "ws": "alpha",
+      "product": "widget",
+      "id": "261208-091000-c3d4",
+      "status": "waiting",
+      "at": null,
+      "cost_usd": 0,
+      "created_at": "2026-12-09T00:43:28.000Z",
+      "updated_at": "2026-12-09T00:43:30.000Z",
+      "input": {
+        "request": "Add a dark mode to the settings page"
+      },
+      "said": "waiting on the owner's decision card 1796777010732439195",
+      "card": "1796777010732439195"
+    },
+    {
+      "ws": "alpha",
+      "product": "widget",
+      "id": "261208-080000-e5f6",
+      "status": "done",
+      "at": null,
+      "cost_usd": 0,
+      "created_at": "2026-12-09T00:43:28.000Z",
+      "updated_at": "2026-12-09T00:43:30.000Z",
+      "input": {
+        "request": "Rename the settings page"
+      },
+      "said": "done",
+      "card": null
+    }
+  ],
+  "loading": [],
+  "unavailable": []
+}
