@@ -1066,3 +1066,84 @@ fn a_stopped_repo_reviewer_is_resumed_by_the_owner_and_its_next_job_starts_it() 
     );
     assert_eq!(f.asked.last().unwrap(), &None);
 }
+
+/// A review that ends before it is done - its agent died, the owner
+/// stopped it, or its session was a resumed one - is screened all the
+/// same: what it copied of its PR into the memory file is gone, and the
+/// next review's baseline (and its handover) holds none of it.
+#[test]
+fn a_review_that_ends_before_it_is_done_leaves_none_of_its_pr_in_memory() {
+    for how in ["died", "stopped", "resumed"] {
+        let ws = Ws::new(&format!("ends-{how}"));
+        let (j, t) = (reviewer(), t0());
+        let mut f = Fake::new();
+        f.fresh = true;
+        let mut now = t;
+        let mem = job_dir(&ws.0, "widget", "reviewer").join(MEMORY);
+        go(&ws.0, &j, &mut f, now);
+        // a first review, done, in session-1
+        f.heads(&[("widget#1", "a1")]);
+        review_up(&ws.0, &j, &mut f, &mut now, "widget#1@a1");
+        f.read = Some(true);
+        now += 60;
+        go(&ws.0, &j, &mut f, now);
+        // the second copies its PR's diff into the memory file, beside a
+        // note of its own
+        f.heads(&[("widget#1", "a1"), ("widget#2", "b1")]);
+        f.diffs.insert(
+            "widget#2".into(),
+            vec![format!("let marker = \"{}\";", planted(2))],
+        );
+        review_up(&ws.0, &j, &mut f, &mut now, "widget#2@b1");
+        let m = std::fs::read_to_string(&mem).unwrap();
+        std::fs::write(
+            &mem,
+            format!(
+                "{m}- copied: let marker = \"{}\";\n- the build needs --locked\n",
+                planted(2)
+            ),
+        )
+        .unwrap();
+        match how {
+            "died" => f.now = AgentNow::Died("killed".into()),
+            "stopped" => f.now = AgentNow::Stopped("stopped in Rex".into()),
+            _ => {
+                f.runtime.as_mut().unwrap().session = Some("session-1".into());
+                f.read = Some(true);
+            }
+        }
+        now += 60;
+        let said = go(&ws.0, &j, &mut f, now);
+        assert!(
+            said.iter()
+                .any(|l| l.starts_with("widget#2@b1 ended before it was done")),
+            "{how}: {said:?}"
+        );
+        let after = std::fs::read_to_string(&mem).unwrap();
+        assert!(!after.contains(&planted(2)), "{how}: {after}");
+        assert!(
+            after.contains("- the build needs --locked"),
+            "{how}: {after}"
+        );
+        // the next review starts from it
+        if how == "stopped" {
+            resume(&ws.0, "widget", &j, now).unwrap();
+        }
+        f.now = AgentNow::Absent;
+        f.read = Some(false);
+        f.heads(&[("widget#1", "a1"), ("widget#2", "b1"), ("widget#3", "c1")]);
+        now += 60;
+        let said = go(&ws.0, &j, &mut f, now);
+        assert!(
+            said.iter().any(|l| l.starts_with("started widget#3@c1")),
+            "{how}: {said:?}"
+        );
+        let before =
+            std::fs::read_to_string(ws.0.join(".cel/recurring/widget/reviewer/3/memory.before"))
+                .unwrap();
+        assert!(!before.contains(&planted(2)), "{how}: {before}");
+        now += 60;
+        up(&ws.0, &j, &mut f, now);
+        assert!(!f.tasks.last().unwrap().2.contains(&planted(2)), "{how}");
+    }
+}

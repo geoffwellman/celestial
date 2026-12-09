@@ -3533,3 +3533,28 @@ test_repo_reviewer_job_launch_refuses_another_pr_none_and_a_live_own_reviewer() 
   [ ! -e "$T/.cel/solo/widget/lane-job-review/review" ] || { echo "a checkout was made"; rm -rf "$T"; return 1; }
   rm -rf "$T"
 }
+
+# What a review's screen matches (lib/pipeline.sh pipeline_job_reviewed):
+# each line of its PR's diff and of the mail its review alias sent since it
+# started - its findings - and nobody else's mail, nor its own from before.
+test_repo_reviewer_screen_text_holds_its_diff_and_the_findings_it_mailed() {
+  _ws
+  local g=(git -c user.email=t@t -c user.name=t) o="$T/origin" head out
+  mkdir -p "$o" && git -C "$o" init -q -b main
+  printf 'base\n' >"$o/a.txt" && git -C "$o" add a.txt && "${g[@]}" -C "$o" commit -q -m base
+  git -C "$o" checkout -q -b change
+  printf 'base\nthe one line this change adds to a.txt\n' >"$o/a.txt" && "${g[@]}" -C "$o" commit -q -am change
+  head="$(git -C "$o" rev-parse HEAD)"; git -C "$o" checkout -q main
+  rm -rf "$T/repos/widget"; git clone -q "$o" "$T/repos/widget"
+  export CEL_INBOX_DIR="$T/inbox"; mkdir -p "$CEL_INBOX_DIR"
+  {
+    jq -cn '{id:"1", ts:"2099-01-01T00:00:00Z", to:"widget-orch", from:"widget-pr-12-review", kind:"status", message:"finding: the retry loop in a.txt never backs off"}'
+    jq -cn '{id:"2", ts:"2099-01-01T00:00:01Z", to:"widget-orch", from:"widget-pr-13-review", kind:"status", message:"another PR finding that must not count here"}'
+    jq -cn '{id:"3", ts:"1970-01-01T00:00:01Z", to:"widget-orch", from:"widget-pr-12-review", kind:"status", message:"an older finding from before this review began"}'
+  } >"$CEL_INBOX_DIR/$(ws_name "$T").jsonl"
+  out="$( . "$CEL_ROOT/lib/pipeline.sh" && pipeline_job_reviewed "$T" widget 12 "$head" main 1000 )" \
+    || { echo "no text: $out"; unset CEL_INBOX_DIR; rm -rf "$T"; return 1; }
+  assert_eq "$(jq -c '.text' <<<"$out")" '["the one line this change adds to a.txt","finding: the retry loop in a.txt never backs off"]' \
+    || { unset CEL_INBOX_DIR; rm -rf "$T"; return 1; }
+  unset CEL_INBOX_DIR; rm -rf "$T"
+}

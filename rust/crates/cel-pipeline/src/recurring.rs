@@ -40,9 +40,11 @@
 //! is that PR's alone - its number, head, base and title, and its own
 //! earlier verdicts from this record - and its memory file, which carries
 //! the repo's conventions and recurring findings across PRs and NEVER a
-//! PR's text: when a review ends, every line added to it that copies the
-//! PR's diff, title or review is taken out ([`screen`]). A head asked for
-//! by hand (`cel agent start reviewer`, through [`ask`]) is a job too.
+//! PR's text: when a review ends, however it ends, every line it added that
+//! copies a line of the PR's diff, its title, its verdict's note or the
+//! findings its review alias mailed is taken out ([`screen_review`]). A head
+//! asked for by hand (`cel agent start reviewer`, through [`ask`]) is a job
+//! too.
 //!
 //! Each job's record is `<ws>/.cel/recurring/<product>/<job>/events.jsonl`,
 //! one JSON event a line, appended under its lock; what it is now is read
@@ -175,7 +177,8 @@ impl Review {
 
 /// What a review job left: the verdict its PR's reviewer recorded since the
 /// job started (word, the head it judged, its note), and the PR's own text -
-/// the lines of its diff and its review - that its memory file may not copy.
+/// the lines of its diff and of the mail its review alias sent since then
+/// (its findings) - that its memory file may not copy.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct Reviewed {
     pub verdict: Option<String>,
@@ -449,6 +452,10 @@ struct State {
     done: Vec<Done>,
     /// Each session a job ran in: (its job's seq, the session, its key).
     ran: Vec<(u32, String, String)>,
+    /// The seq of the last job that ended with its memory file not screened
+    /// (its end says no `screened`): a repo reviewer's next launch drops
+    /// every line that review added before it takes its baseline.
+    unscreened: Option<u32>,
 }
 
 fn s(v: &Value, k: &str) -> String {
@@ -558,9 +565,21 @@ impl State {
                     head: opt_s(e, "head"),
                     note: s(e, "note"),
                 });
+                self.unscreened = e.get("screened").is_none().then_some(seq);
                 self.ended(&key);
             }
-            "failed" | "ended" => self.ended(&key),
+            "failed" | "ended" => {
+                if let Some(n) = self
+                    .current
+                    .as_ref()
+                    .filter(|c| c.key == key)
+                    .map(|c| c.seq)
+                {
+                    self.unscreened = e.get("screened").is_none().then_some(n);
+                }
+                self.ended(&key);
+            }
+            "screened" => self.unscreened = None,
             "said" => self.said = true,
             "live" => self.said = false,
             // the owner starts a stopped agent's jobs again: its next job
@@ -846,8 +865,14 @@ pub fn pass(
                         failed(format!("cel agent start exited {n}{}", last_words(&ldir)))
                     }
                 };
-                rec.put("failed", json!({"key": c.key, "why": why}))?;
+                let mut ev = json!({"key": c.key, "why": why});
+                let mut more = Vec::new();
+                if job.role == JobRole::Reviewer {
+                    screen_review(ws, &dir, product, job, &c, hands, &mut ev, &mut more);
+                }
+                rec.put("failed", ev)?;
                 said.push(format!("{} failed: {why}", c.key));
+                said.extend(more);
             }
             Some(rt) => {
                 // a job a cel before the record named its mailbox started was mailed at its agent's own
@@ -871,8 +896,14 @@ pub fn pass(
                     }
                 };
                 if let Some(why) = ended {
-                    rec.put("ended", json!({"key": c.key, "why": why}))?;
+                    let mut ev = json!({"key": c.key, "why": why});
+                    let mut more = Vec::new();
+                    if job.role == JobRole::Reviewer {
+                        screen_review(ws, &dir, product, job, &c, hands, &mut ev, &mut more);
+                    }
+                    rec.put("ended", ev)?;
                     said.push(format!("{} ended before it was done: {why}", c.key));
+                    said.extend(more);
                 }
             }
         }
@@ -936,8 +967,8 @@ fn resumed(st: &State, session: Option<&str>, seq: u32) -> Option<String> {
 
 /// The job `c` is done - its agent read its job and is idle: recorded with
 /// the session it ran in, and, for a review, the verdict recorded for its PR
-/// and its memory file screened ([`screen`]). Why it ended instead, when its
-/// session is one an earlier job ran in.
+/// and its memory file screened ([`screen_review`]). Why it ended instead,
+/// when its session is one an earlier job ran in.
 #[allow(clippy::too_many_arguments)]
 fn finish(
     ws: &Path,
@@ -960,47 +991,12 @@ fn finish(
     }
     let mut more = Vec::new();
     if job.role == JobRole::Reviewer {
-        let mem = job_dir(ws, product, &job.id).join(MEMORY);
-        let before = dir.join(c.seq.to_string()).join(MEMORY_BEFORE);
-        let r = Review::of(&c.key).ok_or_else(|| format!("{} is not a PR's head", c.key));
-        match r.and_then(|r| hands.reviewed(&r, &c.base, c.at)) {
-            Ok(rv) => {
-                let mut text = rv.text;
-                text.extend([c.title.clone(), rv.note.clone()]);
-                match screen(&mem, &before, Some(&text)) {
-                    Ok(0) => {}
-                    Ok(n) => {
-                        ev["screened"] = n.into();
-                        more.push(format!(
-                            "took {} out of its memory file: {} copied {}'s text, which no other review may read",
-                            plural(n, "line"),
-                            if n == 1 { "it" } else { "they" },
-                            c.key
-                        ));
-                    }
-                    Err(e) => more.push(format!("its memory file could not be screened: {e}")),
-                }
-                if let Some(v) = rv.verdict {
-                    ev["verdict"] = v.into();
-                    ev["head"] = rv.head.unwrap_or_default().into();
-                    ev["note"] = rv.note.into();
-                }
+        if let Some(rv) = screen_review(ws, dir, product, job, c, hands, &mut ev, &mut more) {
+            if let Some(v) = rv.verdict {
+                ev["verdict"] = v.into();
+                ev["head"] = rv.head.unwrap_or_default().into();
+                ev["note"] = rv.note.into();
             }
-            // what the PR holds cannot be told, so nothing the job added
-            // to the memory file is kept
-            Err(e) => match screen(&mem, &before, None) {
-                Ok(n) => {
-                    ev["screened"] = n.into();
-                    more.push(format!(
-                        "its PR's text could not be read ({e}), so the {} the job added to its memory file {} taken out",
-                        plural(n, "line"),
-                        if n == 1 { "was" } else { "were" }
-                    ));
-                }
-                Err(e2) => more.push(format!(
-                    "its PR's text could not be read ({e}), and its memory file could not be screened: {e2}"
-                )),
-            },
         }
     }
     rec.put("done", ev)?;
@@ -1010,6 +1006,70 @@ fn finish(
     ));
     said.extend(more);
     Ok(None)
+}
+
+/// A REVIEW'S MEMORY FILE IS SCREENED AT EVERY END - done, ended before it
+/// was done (its agent died, the owner stopped it, its session was a
+/// resumed one) or failed - with what its PR holds ([`screen`]: its diff,
+/// its title, its verdict's note and the findings its review alias sent),
+/// or, when that cannot be read, with nothing: every line the review added
+/// goes. `ev`, the end's event, says how many went (`screened`) once the
+/// screen is done; when the screen itself fails it says nothing, and the
+/// next review's launch drops every line this one added ([`launch`]). What
+/// the PR's reviewer recorded, when its text could be read.
+#[allow(clippy::too_many_arguments)]
+fn screen_review(
+    ws: &Path,
+    dir: &Path,
+    product: &str,
+    job: &Job,
+    c: &Current,
+    hands: &mut dyn Jobs,
+    ev: &mut Value,
+    more: &mut Vec<String>,
+) -> Option<Reviewed> {
+    let mem = job_dir(ws, product, &job.id).join(MEMORY);
+    let before = dir.join(c.seq.to_string()).join(MEMORY_BEFORE);
+    let r = Review::of(&c.key).ok_or_else(|| format!("{} is not a PR's head", c.key));
+    match r.and_then(|r| hands.reviewed(&r, &c.base, c.at)) {
+        Ok(mut rv) => {
+            let mut text = std::mem::take(&mut rv.text);
+            text.extend([c.title.clone(), rv.note.clone()]);
+            match screen(&mem, &before, Some(&text)) {
+                Ok(n) => {
+                    ev["screened"] = n.into();
+                    if n > 0 {
+                        more.push(format!(
+                            "took {} out of its memory file: {} copied {}'s text, which no other review may read",
+                            plural(n, "line"),
+                            if n == 1 { "it" } else { "they" },
+                            c.key
+                        ));
+                    }
+                }
+                Err(e) => more.push(format!(
+                    "its memory file could not be screened ({e}): the next review drops every line this one added"
+                )),
+            }
+            Some(rv)
+        }
+        Err(e) => {
+            match screen(&mem, &before, None) {
+                Ok(n) => {
+                    ev["screened"] = n.into();
+                    more.push(format!(
+                        "its PR's text could not be read ({e}), so the {} the job added to its memory file {} taken out",
+                        plural(n, "line"),
+                        if n == 1 { "was" } else { "were" }
+                    ));
+                }
+                Err(e2) => more.push(format!(
+                    "its PR's text could not be read ({e}), and its memory file could not be screened ({e2}): the next review drops every line this one added"
+                )),
+            }
+            None
+        }
+    }
 }
 
 /// In a job's round folder: its launch's folder.
@@ -1067,9 +1127,25 @@ fn launch(
     if let Err(e) = memory(ws, product, job) {
         return fail(rec, e);
     }
-    // what the memory file holds as a review starts: the screen keeps it
+    // what the memory file holds as a review starts: the screen keeps it.
+    // A review before that ended unscreened has every line it added taken
+    // out first, so no baseline holds a review's unscreened lines.
     if review.is_some() {
         let mem = job_dir(ws, product, &job.id).join(MEMORY);
+        if let Some(prev) = rec.st.unscreened {
+            let pb = dir.join(prev.to_string()).join(MEMORY_BEFORE);
+            if pb.exists() {
+                match screen(&mem, &pb, None) {
+                    Ok(n) => rec.put("screened", json!({"seq": prev, "screened": n}))?,
+                    Err(e) => {
+                        return fail(
+                            rec,
+                            format!("the review before it left its memory file unscreened, and it cannot be screened now: {e}"),
+                        )
+                    }
+                }
+            }
+        }
         let before = dir.join(seq.to_string()).join(MEMORY_BEFORE);
         if let Err(e) = fs::copy(&mem, &before) {
             return fail(
@@ -1136,7 +1212,7 @@ fn memory(ws: &Path, product: &str, job: &Job) -> Result<(), String> {
             agent_name(product, &job.id)
         ),
         JobRole::Reviewer => format!(
-            "# Memory of {}\n\nThe repo reviewer's, kept across its reviews, each a fresh session for one PR. Only what holds for the repo beyond any one PR, in your own words: never a PR's diff, title, findings or its author's mail - cel takes out a line that copies one when its review ends. Keep it short.\n\n## Conventions\n\n## Recurring findings\n\n## Known flakes\n",
+            "# Memory of {}\n\nThe repo reviewer's, kept across its reviews, each a fresh session for one PR. Only what holds for the repo beyond any one PR, in your own words: never a PR's diff, title, findings or its author's mail. When a review ends, cel takes out each line it added that copies a line of that PR's diff, its title, its verdict's note or the findings it mailed. Keep it short.\n\n## Conventions\n\n## Recurring findings\n\n## Known flakes\n",
             agent_name(product, &job.id)
         ),
     };
@@ -1345,7 +1421,7 @@ fn task(ws: &Path, product: &str, job: &Job, c: &Current, inbox: &str, st: &Stat
         })
         .collect();
     format!(
-        "Review job {id} of {product} ({key}): {pr} at {head}{against}.{about}\n{title}{history}\n\nThis is a fresh session for {pr} alone, and nothing of another PR's review reaches it - no conversation, checkout or mail: your mailbox, {inbox}, is this PR's, and what its author sends there waits for this PR's reviews alone. A newer head of {pr} is a job of its own, in a session of its own.\n\nYour memory file carries over: {mem}. Read it first. Keep in it only what holds for the repo beyond any one PR - its conventions, the kinds of finding that recur, known flakes - in your own words; never this PR's diff, title, findings or its author's mail: when this review ends, each line added to it that copies this PR's diff, title or review is taken out.\n\nRecord your verdict with `cel pr review {pr} <approved|changes> --head <the sha you read> --by {inbox} --note \"<one line>\"`, send your findings to its author by `cel inbox send`, then stop and wait.",
+        "Review job {id} of {product} ({key}): {pr} at {head}{against}.{about}\n{title}{history}\n\nThis is a fresh session for {pr} alone, and nothing of another PR's review reaches it - no conversation, checkout or mail: your mailbox, {inbox}, is this PR's, and what its author sends there waits for this PR's reviews alone. A newer head of {pr} is a job of its own, in a session of its own.\n\nYour memory file carries over: {mem}. Read it first. Keep in it only what holds for the repo beyond any one PR - its conventions, the kinds of finding that recur, known flakes - in your own words; never this PR's diff, title, findings or its author's mail. When this review ends, however it ends, each line you added to it that copies a line of this PR's diff, its title, your verdict's note or the findings you mailed from {inbox} is taken out.\n\nRecord your verdict with `cel pr review {pr} <approved|changes> --head <the sha you read> --by {inbox} --note \"<one line>\"`, send your findings to its author by `cel inbox send`, then stop and wait.",
         id = job.id,
         key = c.key,
         head = r.head,

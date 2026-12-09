@@ -575,7 +575,9 @@ replaces the last review's runtime (never resumes it) and stands in
 head and made new for this review: the last review's checkout, of whatever
 PR, is removed first. It reads and signs as that PR's review alias,
 `<repo>-pr-<n>-review`, which its Rex receipt records, so only it can
-record that PR's verdict.
+record that PR's verdict. Its signing is bound to the receipt's repo, PR
+and alias, not to the head it was started at: `cel pr review` still takes
+the `--head` it read, and an approval counts only at the PR's current head.
 
 **Its handover is that PR's alone**: the PR, its head, base and title, and
 its own earlier verdicts on that PR from the job's record. It records its
@@ -585,13 +587,24 @@ its findings to the PR's author by inbox, as a PR's own reviewer does.
 **Its memory** is `MEMORY.md` in its job's folder, made with three
 sections - *Conventions*, *Recurring findings*, *Known flakes* - and
 written by the reviewer alone, in its own words: what holds for the repos
-beyond any one PR. It never holds a PR's diff, title, findings or its
-author's mail: when a review ends, each line the review added that copies
+beyond any one PR. It is told never to keep a PR's diff, title, findings
+or its author's mail there. What cel enforces: when a review ends, however
+it ends - done, its agent dead, stopped by the owner, its session a
+resumed one, or its start failed - each line the review added that copies
 a line of that PR's diff (added or removed, against its merge base with
-the base branch), its title or its verdict's note - one of at least 20
-characters, whitespace aside - is taken out, and said so. When the PR's
-text cannot be read, every line the review added is taken out. Lines it
-held before the review stay.
+the base branch), its title, its verdict's note or the mail its review
+alias sent while it ran (its findings) - one of at least 20 characters,
+whitespace aside - is taken out, and said so. When the PR's text cannot be
+read, every line the review added is taken out. Lines it held before the
+review stay. A review whose screen could not be done has every line it
+added taken out before the next review starts, so no review's baseline
+holds another's unscreened lines. The author's mail to the reviewer is not
+matched: only the reviewer's own words about it are, when it mails them.
+
+**A limit**: only `MEMORY.md` is screened. Pi keeps its own memory and
+daily logs in its shared agent directory (`PI_CODING_AGENT_DIR`), not in
+the job's folder, so a session can still load what an earlier session of
+another PR wrote there - as a PR's own reviewers can today.
 
 **Each job's record says the session it ran in**, from the runtime's Rex
 receipt; a job whose session an earlier job ran in was resumed, not fresh,

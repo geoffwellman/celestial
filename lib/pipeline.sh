@@ -667,11 +667,12 @@ pipeline_job_read() { # <ws> <mailbox> <fp>
 # plain slot: lib/solo.sh), and the PR's text its memory file may not copy -
 # each line its diff adds or takes out, from the workspace's own clone:
 # <head> against its merge base with origin/<base>, both commits, so nothing
-# the review did to its checkout changes them. {verdict, head, note, text}.
-# Fails, saying why, when that text cannot be read: then nothing the review
-# added to its memory file is kept.
+# the review did to its checkout changes them - and each line of the mail
+# its review alias sent since <since> (its findings). {verdict, head, note,
+# text}. Fails, saying why, when that text cannot be read: then nothing the
+# review added to its memory file is kept.
 pipeline_job_reviewed() { # <ws> <repo> <n> <head> <base> <since>
-  local ws="$1" repo="$2" n="$3" head="$4" base="$5" since="$6" repodir rec at mb
+  local ws="$1" repo="$2" n="$3" head="$4" base="$5" since="$6" repodir rec at mb box sent=""
   # shellcheck source=lib/solo.sh
   . "${BASH_SOURCE[0]%/*}/solo.sh"
   repodir="$ws/repos/$repo"
@@ -683,8 +684,15 @@ pipeline_job_reviewed() { # <ws> <repo> <n> <head> <base> <since>
   rec="$(solo_review_get "$ws" "$repo" "$n")"
   at="$(jq -r '.at // ""' <<<"${rec:-null}" 2>/dev/null)"
   if [ -z "$rec" ] || [ -z "$at" ] || [ "$(date -d "$at" +%s 2>/dev/null || echo 0)" -lt "$since" ]; then rec=null; fi
-  git -C "$repodir" diff --no-color --no-ext-diff -U0 "$mb" "$head" 2>/dev/null \
-    | sed -n '/^\(+++\|---\) \(a\/\|b\/\|\/dev\/null\)/d; s/^[-+]//p' \
+  box="$(_inbox_file "$(ws_name "$ws")")"
+  if [ -e "$box" ]; then
+    sent="$(jq -Rr --arg f "$(cel_alias_norm "$repo/pr-$n-review")" --arg s "$(date -u -d "@$since" +%Y-%m-%dT%H:%M:%S)" \
+      'fromjson? | select(type == "object" and .from == $f and ((.ts // "") >= $s)) | .message // empty | strings' "$box" 2>/dev/null)" \
+      || { echo "the mail its review alias sent cannot be read from $box"; return 1; }
+  fi
+  { git -C "$repodir" diff --no-color --no-ext-diff -U0 "$mb" "$head" 2>/dev/null \
+      | sed -n '/^\(+++\|---\) \(a\/\|b\/\|\/dev\/null\)/d; s/^[-+]//p'
+    [ -z "$sent" ] || printf '%s\n' "$sent"; } \
     | jq -Rn --argjson r "$rec" \
       '{verdict: ($r.verdict // null), head: ($r.head // null), note: ($r.note // ""), text: [inputs]}'
 }
