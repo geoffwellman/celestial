@@ -37,7 +37,7 @@ use crate::say::{ok, record};
 use crate::state::window;
 use crate::{died, End, Tick};
 use cel_format::json::{self, Value};
-use cel_format::mailbox::{self, Scan};
+use cel_format::mailbox::Scan;
 use cel_format::time::{id_now, iso_now};
 use std::collections::HashMap;
 use std::ffi::OsString;
@@ -514,11 +514,11 @@ fn live(agents: &str, name: &str) -> bool {
 /// and resolved under one mailbox lock; one `cleared:` line to root, and
 /// only when something was taken down.
 fn ready_clear(t: &Tick, ws: &str, id: &str, message: &str) {
-    if !t.inbox.file(ws).is_file() {
+    if !t.inbox.mail.exists(ws) {
         return;
     }
     let n = {
-        let Ok(mb) = mailbox::lock_mailbox(&t.inbox.dir, ws) else {
+        let Ok(mb) = t.inbox.mail.hold(ws) else {
             return;
         };
         let items = match mb.load() {

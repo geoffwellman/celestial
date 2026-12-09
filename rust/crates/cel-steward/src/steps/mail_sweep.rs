@@ -33,7 +33,7 @@ use crate::state::{num, window};
 use crate::{End, Tick};
 use cel_format::cursor::{self, Cursor};
 use cel_format::json::{self, Value};
-use cel_format::mailbox;
+use cel_format::mailboxes::Mailboxes;
 use cel_format::time::{epoch_secs, parse_iso};
 use std::cmp::Ordering;
 use std::path::Path;
@@ -68,10 +68,10 @@ fn sweep(t: &mut Tick) -> Step<()> {
 fn mailbox_sweep(t: &mut Tick, agents: &Agents, ws: &str, wsdir: &str) -> Step<()> {
     let f = t.inbox.file(ws);
     // [ -s "$f" ]
-    if !std::fs::metadata(&f).is_ok_and(|m| m.len() > 0) {
+    if !t.inbox.has_mail(ws) {
         return Ok(());
     }
-    let Some(msgs) = read_mailbox(&f) else {
+    let Some(msgs) = read_mailbox(&*t.inbox.mail, ws) else {
         warn(&format!(
             "{ws}: mailbox {} is corrupt - its unread mail is unknown",
             f.display()
@@ -79,7 +79,7 @@ fn mailbox_sweep(t: &mut Tick, agents: &Agents, ws: &str, wsdir: &str) -> Step<(
         return Ok(());
     };
     let whos = recipients(&msgs);
-    let rows = unread_actionable(&t.inbox.dir, ws, &whos, &msgs);
+    let rows = unread_actionable(&*t.inbox.mail, ws, &whos, &msgs);
     for who in &whos {
         // pane-addressed, not a mailbox; the owner's queue is `cel decide`
         if who.contains(':') || who == "owner" {
@@ -144,16 +144,14 @@ fn mailbox_sweep(t: &mut Tick, agents: &Agents, ws: &str, wsdir: &str) -> Step<(
 /// Every record of the mailbox, as jq streams it; None when it does not
 /// parse (or cannot be read). A literal `null` line is read as a record
 /// with no fields, as `.to` read it.
-fn read_mailbox(f: &Path) -> Option<Vec<Value>> {
-    let bytes = std::fs::read(f).ok()?;
-    let mut s = mailbox::scan(&bytes, 0, 1);
-    s.settle_torn(f, false);
+fn read_mailbox(mail: &dyn Mailboxes, ws: &str) -> Option<Vec<Value>> {
+    let s = mail.look(ws).ok()??;
     if s.corrupt.is_some() {
         return None;
     }
+    let null = s.null_line;
     let mut msgs: Vec<Value> = s.entries.into_iter().map(|e| e.value).collect();
-    let null = |l: &[u8]| l.trim_ascii() == b"null";
-    if bytes.split(|b| *b == b'\n').any(null) {
+    if null {
         msgs.push(Value::Null);
     }
     Some(msgs)
@@ -180,7 +178,7 @@ fn recipients(msgs: &[Value]) -> Vec<String> {
 /// Keyed by the recipient as its @tsv row spelled it; only recipients with
 /// any appear.
 fn unread_actionable(
-    dir: &Path,
+    mail: &dyn Mailboxes,
     ws: &str,
     whos: &[String],
     msgs: &[Value],
@@ -190,8 +188,8 @@ fn unread_actionable(
         if table.iter().any(|(w, _)| w == who) {
             continue;
         }
-        let paths = [mailbox::cursor_path(dir, ws, who, None)];
-        table.push((who, cursor::read_all(&paths)));
+        let cs = mail.cursor(ws, who, None).ok().flatten();
+        table.push((who, cs.into_iter().collect()));
     }
     let mut out: Vec<(String, Vec<String>)> = Vec::new();
     for m in msgs {
@@ -698,7 +696,7 @@ mod tests {
         .map(|s| v(s))
         .collect();
         let whos: Vec<String> = ["a-orch", "b", "root"].map(String::from).to_vec();
-        let rows = unread_actionable(&d, "w", &whos, &msgs);
+        let rows = unread_actionable(&*cel_format::mailboxes::Files::open(&d), "w", &whos, &msgs);
         let get = |w: &str| rows.iter().find(|(k, _)| k == w).map(|(_, t)| t.clone());
         assert_eq!(get("a-orch").unwrap(), ["t1", "t5"]);
         assert_eq!(get("b").unwrap(), ["t5", "null"]);

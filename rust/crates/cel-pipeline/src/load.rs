@@ -116,8 +116,9 @@ pub fn ws_current(start: &Path) -> Option<PathBuf> {
 pub fn mailbox_records(ws: &Path) -> Result<Vec<Value>, String> {
     let name =
         cel_inbox::workspace_at(&ws.to_string_lossy()).ok_or("this folder names no workspace")?;
-    let f = cel_format::mailbox::mailbox_path(&cel_format::mailbox::inbox_dir(), &name);
-    let bytes = match std::fs::read(&f) {
+    let mail = cel_format::mailboxes::open(&cel_format::mailbox::inbox_dir());
+    let f = mail.path(&name);
+    let bytes = match mail.bytes(&name) {
         Ok(b) => b,
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(Vec::new()),
         Err(e) => return Err(format!("cannot read the mailbox {}: {e}", f.display())),

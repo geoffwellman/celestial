@@ -6,9 +6,8 @@
 
 use crate::ident::{self, alias_norm, Ctx};
 use crate::{err_line, sys, Arg, Args};
-use cel_format::journal::{self, coord, cursor_files, fail_point};
+use cel_format::cursor::coord;
 use cel_format::json::{self, Value};
-use cel_format::{lock, mailbox};
 use std::collections::BTreeSet;
 
 const USAGE: &str = include_str!("migrate-usage.txt");
@@ -44,10 +43,9 @@ pub fn migrate(ctx: &Ctx, args: &[String]) -> i32 {
         );
         return 2;
     };
-    let dir = &ctx.dir;
-    let f = mailbox::mailbox_path(dir, &ws);
-    let pend = journal::pending_path(dir, &ws);
-    if !f.is_file() {
+    let mail = &ctx.mail;
+    let f = mail.path(&ws);
+    if !mail.exists(&ws) {
         sys::out(format!("no mailbox for {ws} - nothing to migrate\n").as_bytes());
         return 0;
     }
@@ -64,16 +62,16 @@ pub fn migrate(ctx: &Ctx, args: &[String]) -> i32 {
         .collect();
     let mut held = None;
     if apply {
-        match lock::open_append(&f).and_then(|h| lock::lock(&h).map(|_| h)) {
+        match mail.hold_as_left(&ws) {
             Ok(h) => held = Some(h),
             Err(_) => {
                 return crate::die(&format!("cel inbox migrate: cannot open {}", f.display()))
             }
         }
     }
-    if pend.exists() {
-        if apply {
-            if let Err(e) = journal::finish_pending(dir, &ws) {
+    if mail.interrupted(&ws) {
+        if let Some(h) = &held {
+            if let Err(e) = h.finish_interrupted() {
                 sys::err(format!("cel inbox migrate: {e}\n").as_bytes());
                 return 1;
             }
@@ -86,11 +84,8 @@ pub fn migrate(ctx: &Ctx, args: &[String]) -> i32 {
         }
     }
 
-    let coords: Vec<(String, String)> = cursor_files(dir, &ws)
-        .iter()
-        .filter_map(|c| coord(&ws, c))
-        .collect();
-    let bytes = std::fs::read(&f).unwrap_or_default();
+    let coords: Vec<(String, String)> = mail.cursors(&ws).iter().filter_map(|c| coord(c)).collect();
+    let bytes = mail.bytes(&ws).unwrap_or_default();
     let recs: Vec<Value> = String::from_utf8_lossy(&bytes)
         .split('\n')
         .filter_map(json::parse_object)
@@ -222,25 +217,14 @@ pub fn migrate(ctx: &Ctx, args: &[String]) -> i32 {
         ok.iter()
             .map(|&i| (pairs[i].0.clone(), Value::str(&pairs[i].1))),
     );
-    let bak = dir
-        .join("migrate-backup")
-        .join(format!("{ws}.{}", cel_format::time::epoch_secs()));
-    let step = || -> std::io::Result<()> {
-        std::fs::create_dir_all(&bak)?;
-        std::fs::copy(&f, bak.join(format!("{ws}.jsonl")))?;
-        for c in cursor_files(dir, &ws) {
-            if let Some(n) = c.file_name() {
-                std::fs::copy(&c, bak.join(n))?;
-            }
+    let held = held.expect("--apply holds the lock");
+    let bak = match held.migrate(&map) {
+        Ok(b) => b,
+        Err(e) => {
+            sys::err(format!("cel inbox migrate: {e}\n").as_bytes());
+            return 1;
         }
-        journal::write_pending(dir, &ws, &map, &bak)?;
-        fail_point("pending");
-        journal::finish_pending(dir, &ws)
     };
-    if let Err(e) = step() {
-        sys::err(format!("cel inbox migrate: {e}\n").as_bytes());
-        return 1;
-    }
     drop(held);
     sys::out(
         format!(

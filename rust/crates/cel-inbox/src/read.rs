@@ -100,9 +100,9 @@ fn read_one(
     quiet: bool,
     out: &mut Vec<u8>,
 ) -> i32 {
-    let f = mailbox::mailbox_path(&ctx.dir, ws);
-    let c = mail::caller_cursor(ctx, ws, who);
-    if !f.is_file() {
+    let f = ctx.mail.path(ws);
+    let c = mail::caller_cursor(ctx, who);
+    if !ctx.mail.exists(ws) {
         if quiet {
             return 0;
         }
@@ -115,7 +115,7 @@ fn read_one(
     let locked = if all {
         None
     } else {
-        match mailbox::lock_mailbox(&ctx.dir, ws) {
+        match ctx.mail.hold(ws) {
             Ok(l) => Some(l),
             Err(e) => {
                 sys::err(format!("cel inbox read: {}: {e}\n", f.display()).as_bytes());
@@ -123,7 +123,11 @@ fn read_one(
             }
         }
     };
-    let scan = match mailbox::load(&f, locked.is_some()) {
+    let loaded = match &locked {
+        Some(l) => l.load().map(Some),
+        None => ctx.mail.look(ws),
+    };
+    let scan = match loaded {
         Ok(Some(s)) => s,
         Ok(None) => mailbox::Scan::default(),
         Err(e) => {
@@ -149,7 +153,7 @@ fn read_one(
     let cs: Vec<Cursor> = if all {
         Vec::new()
     } else {
-        cursor::read_all(std::slice::from_ref(&c))
+        mail::read_cursors(ctx, ws, &[c])
     };
     let all_recs: Vec<&Value> = scan.entries.iter().map(|e| &e.value).collect();
     let who_v = Value::str(who);
@@ -225,12 +229,15 @@ fn read_one(
     }
     // The mark never moves back: a delivery made only of held-back (hole)
     // messages is older than the mark and must not rewind it.
-    let oldk = std::fs::read(&c)
+    let oldk = ctx
+        .mail
+        .cursor(ws, c.0, c.1)
         .ok()
-        .map(|b| {
-            let s = String::from_utf8_lossy(&b).into_owned();
-            let first = s.split('\n').next().unwrap_or("").to_string();
-            first.trim_matches(|ch| ch == ' ' || ch == '\t').to_string()
+        .flatten()
+        .map(|k| {
+            k.mark
+                .trim_matches(|ch| ch == ' ' || ch == '\t')
+                .to_string()
         })
         .unwrap_or_default();
     let mut newk = field(items.last().expect("items"), "id");
@@ -238,8 +245,11 @@ fn read_one(
         newk = oldk;
     }
     // (one plain line: every hole this cursor had was just delivered)
-    if let Err(e) = cursor::write_plain(&c, &newk) {
-        sys::err(format!("cel inbox read: {}: {e}\n", c.display()).as_bytes());
+    if let Err(e) = locked
+        .as_ref()
+        .map_or(Ok(()), |l| l.put_cursor(c.0, c.1, &newk))
+    {
+        sys::err(format!("cel inbox read: {e}\n").as_bytes());
         return 1;
     }
     drop(locked);
@@ -289,7 +299,7 @@ pub fn count(ctx: &Ctx, args: &[String]) -> i32 {
         None => (Vec::new(), false),
         Some((rows, corrupt)) => {
             if let Some(c) = &corrupt {
-                mail::corrupt_report(&mailbox::mailbox_path(&ctx.dir, n), c);
+                mail::corrupt_report(&ctx.mail.path(n), c);
             }
             (rows, corrupt.is_some())
         }

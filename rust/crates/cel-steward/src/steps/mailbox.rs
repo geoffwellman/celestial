@@ -179,7 +179,7 @@ fn unread(t: &mut Tick) -> Step<()> {
             .map_err(|e| End::Fail(crate::died(e)))?;
     for ws in t.registry_names()? {
         let f = t.inbox.file(&ws);
-        if !std::fs::metadata(&f).is_ok_and(|m| m.len() > 0) {
+        if !t.inbox.has_mail(&ws) {
             continue;
         }
         // Only what a person must answer, decide or unblock. A mailbox that

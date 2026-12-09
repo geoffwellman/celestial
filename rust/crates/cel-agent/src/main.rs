@@ -42,6 +42,8 @@ fn main() {
         .skip(1)
         .map(|a| a.to_string_lossy().into_owned())
         .collect();
+    // mail is kept as files (docs/mailbox-contract.md)
+    cel_format::mailboxes::keep(cel_format::mailboxes::Files::open);
     let code = match args.first().map(String::as_str) {
         Some("inbox") => cel_inbox::sandbox_main(&args[1..]),
         Some("agent" | "sessions") => sessions(&args[1..]),

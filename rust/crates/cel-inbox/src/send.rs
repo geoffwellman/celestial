@@ -104,12 +104,11 @@ fn append_as(dir: &Path, ws: &str, m: &Message, report: bool) -> Result<Sent, St
     // Mail to the owner (and any decision) can roll into a `cel decide`
     // question, which decide checks under <ws>.decide.lock: take it first.
     let _decide = (m.to == "owner" || m.kind == "decision").then(|| mail::decide_lock(dir, ws));
-    let mb = mailbox::lock_mailbox(dir, ws).map_err(|e| {
-        format!(
-            "cel inbox send: {}: {e}\n",
-            mailbox::mailbox_path(dir, ws).display()
-        )
-    })?;
+    let mail = cel_format::mailboxes::open(dir);
+    let path = mail.path(ws);
+    let mb = mail
+        .hold(ws)
+        .map_err(|e| format!("cel inbox send: {}: {e}\n", path.display()))?;
     let id = id_now();
     // An unknown roll-up target (a corrupt mailbox, said on stderr) opens a
     // new item rather than dropping the message.
@@ -130,7 +129,7 @@ fn append_as(dir: &Path, ws: &str, m: &Message, report: bool) -> Result<Sent, St
                 if !m.fp.is_empty() {
                     if let Some(c) = &s.corrupt {
                         if report {
-                            mail::corrupt_report(&mb.path, c);
+                            mail::corrupt_report(&path, c);
                         }
                     } else if let Some(last) = open_fp_ids(&s, m.fp, m.from, m.to).pop() {
                         r = last;
@@ -138,7 +137,7 @@ fn append_as(dir: &Path, ws: &str, m: &Message, report: bool) -> Result<Sent, St
                 }
             }
             Err(e) if report => {
-                sys::err(format!("cel inbox send: {}: {e}\n", mb.path.display()).as_bytes())
+                sys::err(format!("cel inbox send: {}: {e}\n", path.display()).as_bytes())
             }
             Err(_) => {}
         }
@@ -157,7 +156,7 @@ fn append_as(dir: &Path, ws: &str, m: &Message, report: bool) -> Result<Sent, St
         line.set("via", Value::str(via));
     }
     mb.append(&line.compact())
-        .map_err(|e| format!("cel inbox send: {}: {e}\n", mb.path.display()))?;
+        .map_err(|e| format!("cel inbox send: {}: {e}\n", path.display()))?;
     Ok(sent)
 }
 
@@ -232,7 +231,10 @@ pub(crate) fn send(ctx: &Ctx, args: &[String]) -> i32 {
         Some(_) => "outbox",
         None => "mailbox",
     };
-    let place = format!("{label} {}", mailbox::mailbox_path(&ctx.out, &ws).display());
+    let place = format!(
+        "{label} {}",
+        cel_format::mailboxes::open(&ctx.out).path(&ws).display()
+    );
     let (said, printed) = match append(&ctx.out, &ws, &m) {
         Ok(Sent::RolledUp(r)) => (format!("rolled up into {r} for {to} in {ws}, {place}"), r),
         Ok(Sent::New(id) | Sent::Already(id)) => (format!("queued for {to} in {ws}, {place}"), id),
@@ -292,15 +294,9 @@ pub(crate) fn append_records(ctx: &Ctx, args: &[String]) -> i32 {
             n + 1
         ));
     }
-    let written = mailbox::lock_mailbox(&ctx.dir, ws).and_then(|mb| mb.append(body));
+    let written = ctx.mail.hold(ws).and_then(|mb| mb.append(body));
     if let Err(e) = written {
-        sys::err(
-            format!(
-                "cel inbox append: {}: {e}\n",
-                mailbox::mailbox_path(&ctx.dir, ws).display()
-            )
-            .as_bytes(),
-        );
+        sys::err(format!("cel inbox append: {}: {e}\n", ctx.mail.path(ws).display()).as_bytes());
         return 1;
     }
     0

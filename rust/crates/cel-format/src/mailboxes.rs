@@ -1,0 +1,408 @@
+//! The mailboxes of one inbox directory, behind one interface: every program
+//! reads and writes mail through [`Mailboxes`] and, under a mailbox's lock,
+//! [`Held`]. [`Files`] keeps them as docs/mailbox-contract.md lays them out:
+//! `<ws>.jsonl` under the flock on the file itself, its cursors, its
+//! `migrate` journal and the unread index. A program's `main` chooses how
+//! its mailboxes are kept ([`keep`]); everything else asks [`open`].
+
+use crate::cursor::{self, Cursor};
+use crate::index::{self, Index};
+use crate::json::Value;
+use crate::mailbox::{self, Locked, Scan};
+use crate::{journal, lock};
+use std::fs::File;
+use std::io::{self, Write};
+use std::os::unix::fs::{FileExt, MetadataExt};
+use std::path::{Path, PathBuf};
+use std::sync::OnceLock;
+use std::time::SystemTime;
+
+/// The mailboxes of one inbox directory.
+pub trait Mailboxes: Send + Sync {
+    /// The mailbox of `ws` as messages (and `cel inbox path`) name it.
+    fn path(&self, ws: &str) -> PathBuf;
+    /// Whether `ws` has a mailbox; an empty one counts.
+    fn exists(&self, ws: &str) -> bool;
+    /// Gives `ws` an empty mailbox when it has none.
+    fn create(&self, ws: &str) -> io::Result<()>;
+    /// When the mailbox of `ws` last changed; None when it has none.
+    fn changed(&self, ws: &str) -> Option<SystemTime>;
+    /// The mailbox read and scanned without its lock (a torn last line is
+    /// settled as every lock-free reader settles it); None when there is none.
+    fn look(&self, ws: &str) -> io::Result<Option<Scan>>;
+    /// Every line as it is kept, whatever it holds, read without the lock;
+    /// Err NotFound when there is no mailbox.
+    fn bytes(&self, ws: &str) -> io::Result<Vec<u8>>;
+    /// The records that can be unread (not a resolution, addressed by a
+    /// string), with how far a corrupt mailbox was read; None when there is
+    /// no mailbox.
+    fn unread_index(&self, ws: &str) -> io::Result<Option<Index>>;
+    /// The record at `seq` (an [`crate::index::Item`]'s), when there is one.
+    fn record(&self, ws: &str, seq: u64) -> Option<Value>;
+    /// The cursor `recipient`'s mail is read by: its own, or `reader`'s on
+    /// it. None when there is none.
+    fn cursor(&self, ws: &str, recipient: &str, reader: Option<&str>)
+        -> io::Result<Option<Cursor>>;
+    /// The name of every cursor kept for `ws` (`<recipient>` or
+    /// `<recipient>.<reader>`, see [`cursor::coord`]), in name order.
+    fn cursors(&self, ws: &str) -> Vec<String>;
+    /// Whether a `migrate` of `ws` was interrupted and waits to be finished.
+    fn interrupted(&self, ws: &str) -> bool;
+    /// The mailbox of `ws` under its lock, created when missing; an
+    /// interrupted migration is finished first.
+    fn hold(&self, ws: &str) -> io::Result<Box<dyn Held + '_>>;
+    /// The same lock, an interrupted migration left for the holder to
+    /// finish and report (`migrate --apply`).
+    fn hold_as_left(&self, ws: &str) -> io::Result<Box<dyn Held + '_>>;
+    /// Follows the mailbox of `ws` from where it ends now.
+    fn follow(&self, ws: &str) -> Box<dyn Follow>;
+    /// The directory whose changes wake a watcher of `ws` (inotify).
+    fn wake_dir(&self, ws: &str) -> PathBuf;
+}
+
+/// One mailbox under its lock, until dropped.
+pub trait Held {
+    /// The mailbox as its holder reads it: a last line without its newline
+    /// can be nobody's write in progress, so it is a record or corrupt.
+    fn load(&self) -> io::Result<Scan>;
+    /// Appends `lines`, one or more whole lines without the last newline,
+    /// in one write.
+    fn append(&self, lines: &str) -> io::Result<()>;
+    /// Replaces the mailbox, in place, by `keep` (what a prune or the
+    /// relay's ack leaves of its lines).
+    fn rewrite(&self, keep: &[u8]) -> io::Result<()>;
+    /// Adds `lines` (whole lines, each ending in a newline) to the
+    /// mailbox's archive, `<ws>.archive.jsonl`.
+    fn archive(&self, lines: &[u8]) -> io::Result<()>;
+    /// Writes a plain cursor: the mark alone. An error names the cursor.
+    fn put_cursor(&self, recipient: &str, reader: Option<&str>, mark: &str) -> io::Result<()>;
+    /// Finishes an interrupted migration (see [`Mailboxes::hold_as_left`]).
+    fn finish_interrupted(&self) -> io::Result<()>;
+    /// Moves the mail and cursors of each legacy name in `map` (legacy ->
+    /// canonical) to its canonical name, the mailbox and its cursors saved
+    /// first. Where they were saved.
+    fn migrate(&self, map: &Value) -> io::Result<PathBuf>;
+}
+
+/// A mailbox followed from where it ended when the follow began.
+pub trait Follow: Send {
+    /// The complete lines appended since the last look. A mailbox made
+    /// anew under the name is read from its start (tail -F); a shrunk one
+    /// (a rewrite in place) from its new end.
+    fn new_lines(&mut self) -> Vec<Vec<u8>>;
+}
+
+type Opener = fn(&Path) -> Box<dyn Mailboxes>;
+
+static KEPT_BY: OnceLock<Opener> = OnceLock::new();
+
+/// How this program keeps its mailboxes, chosen once by its `main` before
+/// any mail is touched (`cel` and `cel-agent`: [`Files::open`]).
+pub fn keep(open: Opener) {
+    let _ = KEPT_BY.set(open);
+}
+
+/// The mailboxes of the inbox directory `dir`, kept as this program's
+/// `main` chose; as files where nothing was chosen (a test).
+pub fn open(dir: &Path) -> Box<dyn Mailboxes> {
+    (KEPT_BY.get().copied().unwrap_or(Files::open as Opener))(dir)
+}
+
+/// The mailboxes as files in one directory (docs/mailbox-contract.md).
+pub struct Files {
+    dir: PathBuf,
+}
+
+impl Files {
+    pub fn open(dir: &Path) -> Box<dyn Mailboxes> {
+        Box::new(Files {
+            dir: dir.to_path_buf(),
+        })
+    }
+
+    fn held(&self, ws: &str, locked: Locked) -> Box<dyn Held + '_> {
+        Box::new(FileHeld {
+            dir: &self.dir,
+            ws: ws.to_string(),
+            locked,
+        })
+    }
+}
+
+impl Mailboxes for Files {
+    fn path(&self, ws: &str) -> PathBuf {
+        mailbox::mailbox_path(&self.dir, ws)
+    }
+
+    fn exists(&self, ws: &str) -> bool {
+        self.path(ws).is_file()
+    }
+
+    fn create(&self, ws: &str) -> io::Result<()> {
+        lock::open_append(&self.path(ws)).map(drop)
+    }
+
+    fn changed(&self, ws: &str) -> Option<SystemTime> {
+        std::fs::metadata(self.path(ws))
+            .and_then(|m| m.modified())
+            .ok()
+    }
+
+    fn look(&self, ws: &str) -> io::Result<Option<Scan>> {
+        mailbox::load(&self.path(ws), false)
+    }
+
+    fn bytes(&self, ws: &str) -> io::Result<Vec<u8>> {
+        std::fs::read(self.path(ws))
+    }
+
+    fn unread_index(&self, ws: &str) -> io::Result<Option<Index>> {
+        index::load(&self.dir, ws)
+    }
+
+    fn record(&self, ws: &str, seq: u64) -> Option<Value> {
+        index::record_at(&self.path(ws), seq)
+    }
+
+    fn cursor(
+        &self,
+        ws: &str,
+        recipient: &str,
+        reader: Option<&str>,
+    ) -> io::Result<Option<Cursor>> {
+        Cursor::read(&mailbox::cursor_path(&self.dir, ws, recipient, reader))
+    }
+
+    fn cursors(&self, ws: &str) -> Vec<String> {
+        journal::cursor_files(&self.dir, ws)
+            .iter()
+            .filter_map(|f| journal::cursor_name(ws, f))
+            .collect()
+    }
+
+    fn interrupted(&self, ws: &str) -> bool {
+        journal::pending_path(&self.dir, ws).exists()
+    }
+
+    fn hold(&self, ws: &str) -> io::Result<Box<dyn Held + '_>> {
+        Ok(self.held(ws, mailbox::lock_mailbox(&self.dir, ws)?))
+    }
+
+    fn hold_as_left(&self, ws: &str) -> io::Result<Box<dyn Held + '_>> {
+        let path = self.path(ws);
+        let file = lock::open_append(&path)?;
+        lock::lock(&file)?;
+        Ok(self.held(ws, Locked { file, path }))
+    }
+
+    fn follow(&self, ws: &str) -> Box<dyn Follow> {
+        let path = self.path(ws);
+        let (ino, off) = std::fs::metadata(&path).map_or((0, 0), |m| (m.ino(), m.size()));
+        Box::new(Followed {
+            path,
+            ino,
+            off,
+            partial: Vec::new(),
+        })
+    }
+
+    fn wake_dir(&self, ws: &str) -> PathBuf {
+        self.path(ws)
+            .parent()
+            .map(Path::to_path_buf)
+            .unwrap_or_default()
+    }
+}
+
+struct FileHeld<'a> {
+    dir: &'a Path,
+    ws: String,
+    locked: Locked,
+}
+
+impl Held for FileHeld<'_> {
+    fn load(&self) -> io::Result<Scan> {
+        self.locked.load()
+    }
+
+    fn append(&self, lines: &str) -> io::Result<()> {
+        self.locked.append(lines)
+    }
+
+    // In place, not a rename: a sender waiting on the lock holds this inode.
+    // The kept lines are written over the start and only then is the file
+    // cut to their length, so it never looks empty: a watcher sees it shrink
+    // once (and announces nothing again), and a crash between the two steps
+    // leaves every kept line on disk. A handle of its own: the lock's is
+    // O_APPEND, where pwrite appends.
+    fn rewrite(&self, keep: &[u8]) -> io::Result<()> {
+        mailbox::rewrite_in_place(self.dir, &self.ws, || {
+            let f = std::fs::OpenOptions::new()
+                .write(true)
+                .open(&self.locked.path)?;
+            f.write_all_at(keep, 0)?;
+            f.set_len(keep.len() as u64)
+        })
+    }
+
+    fn archive(&self, lines: &[u8]) -> io::Result<()> {
+        lock::open_append(&self.dir.join(format!("{}.archive.jsonl", self.ws)))
+            .and_then(|mut a| a.write_all(lines))
+    }
+
+    fn put_cursor(&self, recipient: &str, reader: Option<&str>, mark: &str) -> io::Result<()> {
+        let c = mailbox::cursor_path(self.dir, &self.ws, recipient, reader);
+        cursor::write_plain(&c, mark)
+            .map_err(|e| io::Error::new(e.kind(), format!("{}: {e}", c.display())))
+    }
+
+    fn finish_interrupted(&self) -> io::Result<()> {
+        journal::finish_pending(self.dir, &self.ws)
+    }
+
+    fn migrate(&self, map: &Value) -> io::Result<PathBuf> {
+        let (dir, ws) = (self.dir, self.ws.as_str());
+        let bak = dir
+            .join("migrate-backup")
+            .join(format!("{ws}.{}", crate::time::epoch_secs()));
+        std::fs::create_dir_all(&bak)?;
+        std::fs::copy(&self.locked.path, bak.join(format!("{ws}.jsonl")))?;
+        for c in journal::cursor_files(dir, ws) {
+            if let Some(n) = c.file_name() {
+                std::fs::copy(&c, bak.join(n))?;
+            }
+        }
+        journal::write_pending(dir, ws, map, &bak)?;
+        journal::fail_point("pending");
+        journal::finish_pending(dir, ws)?;
+        Ok(bak)
+    }
+}
+
+struct Followed {
+    path: PathBuf,
+    ino: u64,
+    off: u64,
+    partial: Vec<u8>,
+}
+
+impl Follow for Followed {
+    fn new_lines(&mut self) -> Vec<Vec<u8>> {
+        let Ok(f) = File::open(&self.path) else {
+            return Vec::new();
+        };
+        let Ok(m) = f.metadata() else {
+            return Vec::new();
+        };
+        if m.ino() != self.ino {
+            self.ino = m.ino();
+            self.off = 0;
+            self.partial.clear();
+        }
+        if m.size() < self.off {
+            self.off = m.size();
+            self.partial.clear();
+        }
+        let mut lines = Vec::new();
+        while self.off < m.size() {
+            let mut buf = vec![0u8; ((m.size() - self.off) as usize).min(1 << 20)];
+            let n = match f.read_at(&mut buf, self.off) {
+                Ok(0) | Err(_) => break,
+                Ok(n) => n,
+            };
+            self.off += n as u64;
+            self.partial.extend_from_slice(&buf[..n]);
+        }
+        while let Some(i) = self.partial.iter().position(|&b| b == b'\n') {
+            let rest = self.partial.split_off(i + 1);
+            let mut line = std::mem::replace(&mut self.partial, rest);
+            line.pop();
+            lines.push(line);
+        }
+        lines
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn follows_appends_and_survives_a_shrink() {
+        let d = std::env::temp_dir().join(format!("cel-watch-{}", std::process::id()));
+        std::fs::create_dir_all(&d).unwrap();
+        let p = d.join("w.jsonl");
+        std::fs::write(&p, "old\n").unwrap();
+        let mut f = Files::open(&d).follow("w");
+        let mut h = std::fs::OpenOptions::new().append(true).open(&p).unwrap();
+        use std::io::Write;
+        h.write_all(b"one\ntw").unwrap();
+        assert_eq!(f.new_lines(), vec![b"one".to_vec()]);
+        h.write_all(b"o\n").unwrap();
+        assert_eq!(f.new_lines(), vec![b"two".to_vec()]);
+        std::fs::OpenOptions::new()
+            .write(true)
+            .truncate(true)
+            .open(&p)
+            .unwrap();
+        assert!(f.new_lines().is_empty());
+        h.write_all(b"three\n").unwrap();
+        assert_eq!(f.new_lines(), vec![b"three".to_vec()]);
+        std::fs::remove_dir_all(d).unwrap();
+    }
+
+    fn tmp(tag: &str) -> PathBuf {
+        let d = std::env::temp_dir().join(format!("cel-mbs-{tag}-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&d);
+        std::fs::create_dir_all(&d).unwrap();
+        d
+    }
+
+    #[test]
+    fn only_hold_finishes_an_interrupted_migration() {
+        let d = tmp("left");
+        let mb = Files::open(&d);
+        std::fs::write(d.join("w.jsonl"), "{\"id\":\"1\",\"to\":\"old\"}\n").unwrap();
+        let bak = d.join("bak");
+        std::fs::create_dir_all(&bak).unwrap();
+        std::fs::copy(d.join("w.jsonl"), bak.join("w.jsonl")).unwrap();
+        let map = Value::obj([("old", Value::str("new"))]);
+        journal::write_pending(&d, "w", &map, &bak).unwrap();
+        drop(mb.hold_as_left("w").unwrap());
+        assert!(mb.interrupted("w"));
+        drop(mb.hold("w").unwrap());
+        assert!(!mb.interrupted("w"));
+        assert!(String::from_utf8(mb.bytes("w").unwrap())
+            .unwrap()
+            .contains("\"to\":\"new\""));
+        std::fs::remove_dir_all(d).unwrap();
+    }
+
+    #[test]
+    fn a_cursor_put_reads_back_and_is_listed() {
+        let d = tmp("cursor");
+        let mb = Files::open(&d);
+        assert!(mb.cursor("w", "a", Some("b")).unwrap().is_none());
+        mb.hold("w")
+            .unwrap()
+            .put_cursor("a", Some("b"), "7")
+            .unwrap();
+        mb.hold("w").unwrap().put_cursor("a", None, "5").unwrap();
+        assert_eq!(mb.cursor("w", "a", Some("b")).unwrap().unwrap().mark, "7");
+        assert_eq!(mb.cursors("w"), ["a.b", "a"]); // file name order
+        std::fs::remove_dir_all(d).unwrap();
+    }
+
+    #[test]
+    fn a_null_line_is_no_record_but_is_seen() {
+        let d = tmp("null");
+        let mb = Files::open(&d);
+        std::fs::write(d.join("w.jsonl"), "{\"id\":\"1\"}\nnull\n").unwrap();
+        let s = mb.look("w").unwrap().unwrap();
+        assert_eq!(s.entries.len(), 1);
+        assert!(s.null_line);
+        assert!(mb.look("none").unwrap().is_none());
+        assert!(!mb.exists("none"));
+        std::fs::remove_dir_all(d).unwrap();
+    }
+}

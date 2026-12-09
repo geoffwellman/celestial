@@ -2,13 +2,13 @@
 //! corrupt report, and the report that says out loud what "no mail" was.
 
 use crate::ident::Ctx;
-use crate::index;
 use crate::{err_line, ok_line, sys, warn_line};
 use cel_format::cursor::{self, Cursor};
+use cel_format::index;
 use cel_format::json::Value;
 use cel_format::mailbox::{self, Corrupt};
 use std::cmp::Ordering;
-use std::path::{Path, PathBuf};
+use std::path::Path;
 
 /// `inbox: <file> is corrupt (...)` on stderr. The reason is jq's own
 /// parse error for the file, as the shell gave it, so the report reads the
@@ -47,17 +47,20 @@ pub fn corrupt_report(path: &Path, c: &Corrupt) {
     );
 }
 
-/// The caller's own cursor on `recipient`'s mailbox, the
-/// plain one when the caller is the recipient.
-pub fn caller_cursor(ctx: &Ctx, ws: &str, recipient: &str) -> PathBuf {
+/// The caller's own cursor on `recipient`'s mailbox, as (recipient,
+/// reader): the plain one when the caller is the recipient.
+pub fn caller_cursor<'a>(ctx: &'a Ctx, recipient: &'a str) -> (&'a str, Option<&'a str>) {
     let me = ctx.me();
     let reader = (!me.is_empty() && me != recipient).then_some(me);
-    mailbox::cursor_path(&ctx.dir, ws, recipient, reader)
+    (recipient, reader)
 }
 
-/// The recipient's own cursor.
-pub fn recipient_cursors(ctx: &Ctx, ws: &str, who: &str) -> Vec<PathBuf> {
-    vec![mailbox::cursor_path(&ctx.dir, ws, who, None)]
+/// The cursors that exist among `which`, in order.
+pub fn read_cursors(ctx: &Ctx, ws: &str, which: &[(&str, Option<&str>)]) -> Vec<Cursor> {
+    which
+        .iter()
+        .filter_map(|(r, rd)| ctx.mail.cursor(ws, r, *rd).ok().flatten())
+        .collect()
 }
 
 /// `cel decide`'s lock, `<dir>/<ws>.decide.lock` (lib/decide.sh
@@ -70,11 +73,8 @@ pub fn decide_lock(dir: &Path, ws: &str) -> Option<std::fs::File> {
 }
 
 /// The cursors a count honours: the recipient's and the caller's.
-pub fn count_cursors(ctx: &Ctx, ws: &str, who: &str) -> Vec<PathBuf> {
-    vec![
-        mailbox::cursor_path(&ctx.dir, ws, who, None),
-        caller_cursor(ctx, ws, who),
-    ]
+pub fn count_cursors<'a>(ctx: &'a Ctx, who: &'a str) -> Vec<(&'a str, Option<&'a str>)> {
+    vec![(who, None), caller_cursor(ctx, who)]
 }
 
 /// Unread items from the index: records addressed to `who` or `all` that
@@ -84,9 +84,9 @@ pub struct Unread {
     pub corrupt: Option<Corrupt>,
 }
 
-pub fn unread(ctx: &Ctx, ws: &str, who: &str, cursors: &[PathBuf]) -> Option<Unread> {
-    let idx = index::load(&ctx.dir, ws).ok()??;
-    let cs: Vec<Cursor> = cursor::read_all(cursors);
+pub fn unread(ctx: &Ctx, ws: &str, who: &str, cursors: &[(&str, Option<&str>)]) -> Option<Unread> {
+    let idx = ctx.mail.unread_index(ws).ok()??;
+    let cs: Vec<Cursor> = read_cursors(ctx, ws, cursors);
     let items = idx
         .items
         .into_iter()
@@ -104,14 +104,13 @@ pub fn unread(ctx: &Ctx, ws: &str, who: &str, cursors: &[PathBuf]) -> Option<Unr
 /// finds them; every record read back must be the one the index named, or
 /// the mailbox moved under it and the answer comes from a full scan.
 pub fn unread_rows(ctx: &Ctx, ws: &str, who: &str) -> Option<(Vec<Value>, Option<Corrupt>)> {
-    let cursors = recipient_cursors(ctx, ws, who);
+    let cursors = [(who, None)];
     let u = unread(ctx, ws, who, &cursors)?;
-    let p = mailbox::mailbox_path(&ctx.dir, ws);
     let read: Option<Vec<Value>> = u
         .items
         .iter()
         .map(|i| {
-            index::record_at(&p, i.offset).filter(|v| {
+            ctx.mail.record(ws, i.seq).filter(|v| {
                 v.get("id").unwrap_or(&Value::Null) == &i.id
                     && v.get_str("to") == Some(i.to.as_str())
             })
@@ -120,8 +119,8 @@ pub fn unread_rows(ctx: &Ctx, ws: &str, who: &str) -> Option<(Vec<Value>, Option
     if let Some(rows) = read {
         return Some((rows, u.corrupt));
     }
-    let scan = mailbox::load(&p, false).ok()??;
-    let cs: Vec<Cursor> = cursor::read_all(&cursors);
+    let scan = ctx.mail.look(ws).ok()??;
+    let cs: Vec<Cursor> = read_cursors(ctx, ws, &cursors);
     let rows = scan
         .entries
         .into_iter()
@@ -139,7 +138,7 @@ pub fn unread_json(ctx: &Ctx, ws: &str, who: &str) -> Result<Vec<Value>, ()> {
     match unread_rows(ctx, ws, who) {
         None => Ok(Vec::new()),
         Some((_, Some(c))) => {
-            corrupt_report(&mailbox::mailbox_path(&ctx.dir, ws), &c);
+            corrupt_report(&ctx.mail.path(ws), &c);
             Err(())
         }
         Some((rows, None)) => Ok(rows),
@@ -149,11 +148,11 @@ pub fn unread_json(ctx: &Ctx, ws: &str, who: &str) -> Result<Vec<Value>, ()> {
 /// The unread count, and whether the mailbox is corrupt (then
 /// the count is a floor and the report is on stderr).
 pub fn count_one(ctx: &Ctx, ws: &str, who: &str) -> (usize, Vec<index::Item>, bool) {
-    match unread(ctx, ws, who, &count_cursors(ctx, ws, who)) {
+    match unread(ctx, ws, who, &count_cursors(ctx, who)) {
         None => (0, Vec::new(), false),
         Some(u) => {
             if let Some(c) = &u.corrupt {
-                corrupt_report(&mailbox::mailbox_path(&ctx.dir, ws), c);
+                corrupt_report(&ctx.mail.path(ws), c);
             }
             (u.items.len(), u.items, u.corrupt.is_some())
         }
@@ -162,7 +161,7 @@ pub fn count_one(ctx: &Ctx, ws: &str, who: &str) -> (usize, Vec<index::Item>, bo
 
 /// Whether this box knows `ws`: it holds a mailbox file, or is registered.
 pub fn ws_known(ctx: &Ctx, ws: &str) -> bool {
-    mailbox::mailbox_path(&ctx.dir, ws).is_file() || ctx.registry().iter().any(|n| n == ws)
+    ctx.mail.exists(ws) || ctx.registry().iter().any(|n| n == ws)
 }
 
 /// Has `who` ever been a mailbox in `ws`?
@@ -173,21 +172,16 @@ pub fn known(ctx: &Ctx, ws: &str, who: &str) -> bool {
     if matches!(who, "root" | "all") {
         return true;
     }
-    if mailbox::cursor_path(&ctx.dir, ws, who, None).is_file() {
+    let prefix = format!("{who}.");
+    if ctx
+        .mail
+        .cursors(ws)
+        .iter()
+        .any(|n| n == who || n.starts_with(&prefix))
+    {
         return true;
     }
-    let prefix = format!("{ws}.{who}.");
-    if let Ok(rd) = std::fs::read_dir(&ctx.dir) {
-        for e in rd.flatten() {
-            let n = e.file_name();
-            let n = n.to_string_lossy();
-            if n.starts_with(&prefix) && n.ends_with(".cursor") && e.path().is_file() {
-                return true;
-            }
-        }
-    }
-    let p = mailbox::mailbox_path(&ctx.dir, ws);
-    match mailbox::load(&p, false) {
+    match ctx.mail.look(ws) {
         Ok(Some(s)) if s.corrupt.is_none() => {
             s.entries.iter().any(|e| e.value.get_str("to") == Some(who))
         }
