@@ -1,0 +1,2 @@
+### Fixed
+- An agent asked to stop at the memory ceiling whose restart in place is refused or fails is now tried again only once 15 minutes have passed since that attempt, the next time it is idle, instead of on every steward tick: a refusal that persists (such as a receipt that names no Rex terminal) no longer makes a restart attempt and a log line every five minutes. It is still not asked again, and root is still not told of the ceiling again.

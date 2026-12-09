@@ -67,7 +67,8 @@
 //! FRESH (`--restart --fresh`, lib/rex.sh), and pointed at the handoff it
 //! wrote since it was asked - with no such handoff it is left to the window.
 //! A restart that is refused or fails keeps the ask: it is tried again the
-//! next time the agent is idle, with no second ask and no second word to
+//! next time the agent is idle once RETRY_SECS have passed since that attempt
+//! (recorded in the episode), with no second ask and no second word to
 //! root. A restart whose follow-up cannot be recorded is said so, the agent
 //! told at once, and held to the window like any other. Core is told (root's
 //! mailbox is its own), never asked and never restarted; an agent its owner
@@ -107,6 +108,9 @@ const TAIL_BYTES: u64 = 4 << 20;
 /// How long a runtime restarted in its saved session runs before its memory
 /// is judged: until then it may still be loading that session.
 const SETTLE_SECS: i64 = 300;
+/// How long after a refused or failed restart of an asked agent it is tried
+/// again: a refusal that persists is not retried every tick.
+const RETRY_SECS: i64 = 900;
 
 /// An agent's ceiling episode in the steward's state: `mem-ceiling-<name>`.
 const EPISODE: &str = "mem-ceiling-";
@@ -124,8 +128,13 @@ struct Limits {
 /// `mem-ceiling-<name>`).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum Episode {
-    /// Asked at `at`, at `mb`, to hand off and stop.
-    Asked { at: i64, mb: u64 },
+    /// Asked at `at`, at `mb`, to hand off and stop; its last restart refused
+    /// or failed at `tried`, if one was.
+    Asked {
+        at: i64,
+        mb: u64,
+        tried: Option<i64>,
+    },
     /// Asked at `at` (at `mb`) and restarted in its saved session since: the
     /// first tick after its new runtime has run SETTLE_SECS says whether that
     /// gave the memory back.
@@ -139,7 +148,11 @@ impl Episode {
         let r = t.state.record(key);
         let n = |i: usize| r.get(i).and_then(|v| v.parse::<u64>().ok());
         match (r.first().map(String::as_str), n(1), n(2)) {
-            (Some("asked"), Some(at), Some(mb)) => Some(Episode::Asked { at: at as i64, mb }),
+            (Some("asked"), Some(at), Some(mb)) => Some(Episode::Asked {
+                at: at as i64,
+                mb,
+                tried: n(3).map(|v| v as i64),
+            }),
             (Some("resumed"), Some(at), Some(mb)) => Some(Episode::Resumed { at: at as i64, mb }),
             (Some("told"), _, _) => Some(Episode::Told),
             _ => None,
@@ -317,9 +330,9 @@ fn one(t: &mut Tick, a: &Agent, procs: &Procs, l: &Limits) -> Step<()> {
     if let Some(Episode::Resumed { at, mb: was }) = ep {
         return after_resume(t, a, procs, l, &key, at, was, mb);
     }
-    let asked_at = match ep {
-        Some(Episode::Asked { at, .. }) => Some(at),
-        _ => None,
+    let (asked_at, tried) = match ep {
+        Some(Episode::Asked { at, tried, .. }) => (Some(at), tried),
+        _ => (None, None),
     };
     let asked = asked_at.is_some();
     let rkey = format!("mem-restart-{}", a.name);
@@ -365,6 +378,13 @@ fn one(t: &mut Tick, a: &Agent, procs: &Procs, l: &Limits) -> Step<()> {
         window();
         return Ok(());
     }
+    if let Some(ago) = tried.map(|t| now - t).filter(|s| *s < RETRY_SECS) {
+        warn(&format!(
+            "{} is at {size} of memory (limit {limit}) - its restart was refused or failed {ago}s ago, and is tried again once {}s have passed",
+            a.name, RETRY_SECS
+        ));
+        return Ok(());
+    }
     // Recorded before it runs: a restart that fails is not retried
     // within the window either - and one that cannot be recorded does
     // not run, or it could run again every tick.
@@ -382,12 +402,21 @@ fn one(t: &mut Tick, a: &Agent, procs: &Procs, l: &Limits) -> Step<()> {
     if asked && outcome != "restarted" {
         if outcome == "gone" {
             t.state.forget(&key);
-        } else if last > 0 {
-            // the ask is kept, and the attempt does not hold the next one
-            // back: tried again the next time it is idle
-            let _ = t.state.set(&rkey, &[&last.to_string()]);
         } else {
-            t.state.forget(&rkey);
+            // the ask is kept, with this attempt's time, and the attempt does
+            // not hold the next one back to the window: tried again the next
+            // time it is idle, once RETRY_SECS have passed
+            if let Some(Episode::Asked { at, mb: was, .. }) = ep {
+                let _ = t.state.set(
+                    &key,
+                    &["asked", &at.to_string(), &was.to_string(), &now.to_string()],
+                );
+            }
+            if last > 0 {
+                let _ = t.state.set(&rkey, &[&last.to_string()]);
+            } else {
+                t.state.forget(&rkey);
+            }
         }
     }
     if outcome == "gone" {
@@ -399,7 +428,7 @@ fn one(t: &mut Tick, a: &Agent, procs: &Procs, l: &Limits) -> Step<()> {
         return Ok(());
     }
     let ws = ws_of(t, a)?;
-    let Some(Episode::Asked { at, mb: was }) = ep else {
+    let Some(Episode::Asked { at, mb: was, .. }) = ep else {
         if outcome == "restarted" {
             restarted(t, a, &ws, &size, &limit, l.hours, detail);
         } else {
@@ -428,7 +457,7 @@ fn one(t: &mut Tick, a: &Agent, procs: &Procs, l: &Limits) -> Step<()> {
             outcome,
             detail,
             "in-place restart",
-            "It was asked to stop for this restart, so the steward tries again the next time it finds it idle",
+            &format!("It was asked to stop for this restart, so the steward tries again the next time it finds it idle, once {} minutes have passed", RETRY_SECS / 60),
             &a.restart_cmd,
         );
         return Ok(());
