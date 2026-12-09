@@ -479,6 +479,10 @@ cel - the celestial plane
   cel inbox migrate [--apply]   one-time repair: fold mail and cursors filed
                                 under a legacy split alias into the canonical
                                 mailbox; a dry run unless --apply
+  cel inbox append|path|mail|open --fp   for scripts, moving no read position:
+                                file pre-formed records under the lock, say
+                                where a mailbox is, give recipients' counts as
+                                JSON, list one condition's open item ids
   cel decide ask|list|answer|drop|withdraw  the owner's one queue of decisions, every workspace
   cel decide notice <kind> --title t  a routine notice (landed, rebased, restart,
                                 spend...): told, never asked or counted as needing him
