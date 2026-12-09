@@ -539,7 +539,7 @@ fields:
 | `step_returned` | `step`, `handover` | The running step ended and handed over its fields: every field it `returns`, each of its type, and no other. A decision step's are its decision's (`call`, `score`, `reasons`; `answer`). An owner decision's is written by `owner`, and only by the run engine, from a person's answer to its card. |
 | `step_failed` | `step`, `reason` | The running step ended without returning its fields; its `unmatched` says where the run goes. |
 | `step_skipped` | `step`, `reason` | The step the run is at does not run (its `when` paths were not touched). |
-| `verdict` | `step`, `verdict`, `head`, `note` | A verdict on a step's work, such as a review's, at the head it was given at. |
+| `verdict` | `step`, `verdict`, `head`, `note`, `scope_drift` | A verdict on a step's work, such as a review's or QA's, at the head it was given at; a review's may say how far the change drifted from its handover (`scope_drift`). See [Review and QA in a run](#review-and-qa-in-a-run). |
 | `cost` | `step`, `usd`, `note` | Money spent, in US dollars, by a step or (with no `step`) by the run as a whole. |
 | `late_cost` | `step`, `usd`, `note` | A bill for a round of `step` that had already ended, arriving after the run moved on: it counts toward the run's cost and never moves the run. The only way a bill is recorded while the run waits at `ask` or `park`. |
 | `moved` | `from`, `to`, `rule`, `if`, `reason`, `limit`, `then` | The run moves: to a step, `ask` (it waits on the owner's decision card), `park` (parked with the product agent) or `done`. `rule` is the index of the `next` rule of the step it left that moved it, and `if` that rule's condition as the file says it (`verdict=changes`), so the line names its rule; there is none when it went on to the next step in file order, when its step failed and it went to the step's `unmatched`, when it left `ask` or `park` by the owner's decision, or when it moved for the engine's own `reason`. When that reason is a limit, `limit` names it as the file's field (`limits.budget_usd`, `limits.active_time`, `limits.back_edges`, `steps.<id>.max_rounds`, `steps.<id>.next[<n>].limit`) and `then` is the step the run was on its way to. |
@@ -611,6 +611,13 @@ One that does not fit is refused, says why, and nothing is written:
   to the run's cost, and moves nothing. A `late_cost` is refused for a step
   still running (its bill is a `cost`) or one that has not run.
 - Once a run is `done`, only a verdict, a cost or a late cost is recorded.
+- **A verdict is at the run's current head**: when anything has handed a
+  commit (a field of type `sha`) over before its step, the verdict names
+  that commit - the latest handed over, in full or its short form - and one
+  at any other head, or at none, is refused. A step that returns its
+  verdict in a choice (a review's `approved|changes`, QA's
+  `pass|fail|untraceable`) takes one of those words, and a `scope_drift`
+  only when the step returns one, as one of its words.
 - A cost is 0 dollars or more.
 - **Nothing is written to a halted run** ([Halted runs](#halted-runs)).
 
@@ -1162,6 +1169,54 @@ launch that failed, was stopped or is gone fails the step with its reason
 what it left behind is shut down. A tick stops passing over runs after 20
 seconds, and no step starts after that in the run it is on: the next tick
 starts it.
+
+## Review and QA in a run
+
+**A step that judges writes its verdict into the run's record**: a review
+step (one that returns a choice with `approved` and `changes`) and a QA
+step (one that returns a choice with `pass` and `fail`), whether an agent's
+or a command's. When such a step hands over - through its step key, as any
+agent step does ([Step keys](#step-keys)) - the engine writes, with its
+`step_returned`, a `verdict` on it: by its agent (the steward, for a
+command), its word from that choice, at the head it judged - the commit it
+returns when it returns one, else the one it was handed - and, for a
+review, its `scope_drift`. The record takes it only at the run's current
+head ([What a write checks](#what-a-write-checks)): a step that judged
+another head fails, the reason saying so, nothing of its handover taken,
+and the run goes to its `unmatched`.
+
+**`scope_drift`** is a review's word on how far the change has drifted from
+its handover: `none`, `scope` (out of the handover's scope), `size` (much
+larger than its size estimate) or `non_convergence` (rounds that do not
+converge). Validate takes it only on a review step, as a choice of those
+words that has `none`.
+
+**The plain reviewer's verdict reaches the run too, through one writer.**
+`cel pr review` (the PR's own reviewer, no `--focus` or `--qa`) takes
+`--scope-drift`, and when the PR has a run at a review step it writes the
+verdict into that run's record first, through `cel pipeline verdict`: a
+`verdict` on the review step, by the reviewer, under the run's lock and
+its checks. When the run refuses it - another head than the run's, a word
+the step does not have - nothing is recorded anywhere; only once the run
+has taken it does `cel pr review` write its own record,
+`.cel/solo-reviews.json`. That record stays the source `cel pr land`
+proves a head by, as it was before runs: it is the PR's, outlives any run,
+and is written only by the reviewer, an approval only for the head the
+forge says the PR is at. The
+run's record keeps the verdict as history of the step, so the two never
+disagree. A PR with no run at a review step is reviewed exactly as before.
+
+```
+cel pipeline verdict <product> <repo>#<n> <approved|changes> --head <sha> --by <alias> [--note <text>] [--scope-drift <word>] [--json]
+cel pipeline verdicts <product> <repo>#<n> --head <sha> [--json]
+```
+
+`verdict` is what `cel pr review` runs: by the agent named `--by`, or a
+person, never a solo agent or a lead. It exits 0 when the verdict is
+written, or the PR has no run at a review step (it says so), and 1 when a
+run refuses it. `verdicts` says what a PR's runs hold at a head: their ids,
+the latest review verdict there with its `scope_drift`, and the latest QA
+outcome. The risk checkpoint reads it ([checkpoint.md](checkpoint.md)).
 
 ## Adopting open PRs
 

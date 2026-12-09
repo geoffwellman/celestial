@@ -164,11 +164,56 @@ impl Pipeline {
     }
 }
 
+/// The field a review step may return beside its verdict: how far the
+/// change has drifted from its handover (factory plan 2.3).
+pub const SCOPE_DRIFT: &str = "scope_drift";
+
+/// Its words: no drift; out of the handover's scope; much larger than its
+/// size estimate; review rounds that do not converge.
+pub const DRIFTS: &[&str] = &["none", "scope", "size", "non_convergence"];
+
+/// What a step judges, by the choice it returns its verdict in.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Judges {
+    /// A review: a choice with both `approved` and `changes`, the words
+    /// `cel pr review` records.
+    Review,
+    /// QA: a choice with both `pass` and `fail`.
+    Qa,
+}
+
+impl Judges {
+    /// What a choice of `words` judges, when it is a verdict's.
+    pub fn of(words: &[String]) -> Option<Judges> {
+        let has = |w: &str| words.iter().any(|x| x == w);
+        if has("approved") && has("changes") {
+            Some(Judges::Review)
+        } else if has("pass") && has("fail") {
+            Some(Judges::Qa)
+        } else {
+            None
+        }
+    }
+}
+
 impl Step {
     /// Does it spend from the run's budget as it runs? A step in a sandbox
     /// does: the sandbox's spend is its cost.
     pub fn spends(&self) -> bool {
         matches!(self.runs_on, RunsOn::Sandbox { .. })
+    }
+
+    /// The field it returns its verdict in, and what it judges: the first
+    /// choice it returns that is a review's or QA's. Only an agent's or a
+    /// command's step judges; a decision's returns are its decision's.
+    pub fn judgement(&self) -> Option<(&Field, Judges)> {
+        if matches!(self.kind, Kind::Decision(_)) {
+            return None;
+        }
+        self.returns.iter().find_map(|f| match &f.ty {
+            Ty::Choice(w) => Judges::of(w).map(|j| (f, j)),
+            _ => None,
+        })
     }
 }
 

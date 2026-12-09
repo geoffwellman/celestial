@@ -359,8 +359,8 @@ _solo_resolve() { # <ref> <workspace-or-empty>
 # as lib/land.sh's do.
 _solo_forge() { CEL_FORGE_GH="${GH:-gh}" "$@"; }
 
-cmd_solo_review() { # <ref> <approved|changes|blocked> --head <sha> --by <alias> [--focus F | --qa F [--evidence FILE]...] [--note T] [--workspace W]
-  local usage="usage: cel pr review <repo>#<pr> <approved|changes|blocked> --head <full-40-char-sha> --by <reviewer-alias> [--focus FOCUS | --qa FOCUS [--evidence FILE]...] [--note TEXT] [--workspace NAME]"
+cmd_solo_review() { # <ref> <approved|changes|blocked> --head <sha> --by <alias> [--focus F | --qa F [--evidence FILE]...] [--scope-drift D] [--note T] [--workspace W]
+  local usage="usage: cel pr review <repo>#<pr> <approved|changes|blocked> --head <full-40-char-sha> --by <reviewer-alias> [--focus FOCUS | --qa FOCUS [--evidence FILE]...] [--scope-drift none|scope|size|non_convergence] [--note TEXT] [--workspace NAME]"
   [ $# -ge 2 ] || die "$usage"
   # THE AUTHOR DOES NOT APPROVE ITS OWN WORK. A solo agent wrote the PR; a
   # verdict it recorded itself would make the review a formality and let it
@@ -372,7 +372,7 @@ cmd_solo_review() { # <ref> <approved|changes|blocked> --head <sha> --by <alias>
   [ "${CEL_ROLE:-}" != lead ] \
     || die "cel pr review: a product lead does not review code - it judges acceptance with cel backlog accept|reject; the PR's reviewer records the review verdict"
   local ref="$1" verdict="$2"; shift 2
-  local by="" note="" workspace="" head="" head_given=0 focus="" qa=""
+  local by="" note="" workspace="" head="" head_given=0 focus="" qa="" drift=""
   local -a evidence=()
   while [ $# -gt 0 ]; do
     case "$1" in
@@ -382,6 +382,7 @@ cmd_solo_review() { # <ref> <approved|changes|blocked> --head <sha> --by <alias>
       --focus)     [ $# -ge 2 ] || die "$usage"; focus="$2"; shift 2 ;;
       --qa)        [ $# -ge 2 ] || die "$usage"; qa="$2"; shift 2 ;;
       --evidence)  [ $# -ge 2 ] || die "$usage"; evidence+=("$2"); shift 2 ;;
+      --scope-drift) [ $# -ge 2 ] || die "$usage"; drift="$2"; shift 2 ;;
       --workspace) [ $# -ge 2 ] || die "$usage"; workspace="$2"; shift 2 ;;
       *) die "cel pr review: unknown argument: $1" ;;
     esac
@@ -397,6 +398,13 @@ cmd_solo_review() { # <ref> <approved|changes|blocked> --head <sha> --by <alias>
     || die "cel pr review: blocked is a QA agent's verdict (--qa) - it could not run the change; a reviewer reads the code and says approved or changes. Nothing recorded"
   [ "${#evidence[@]}" -eq 0 ] || [ -n "$qa" ] \
     || die "cel pr review: --evidence is a QA agent's (--qa) - a reviewer's findings travel by inbox. Nothing recorded"
+  # SCOPE DRIFT is the plain reviewer's word on how far the change has
+  # drifted from its handover (docs/pipelines.md "Review and QA in a run").
+  if [ -n "$drift" ]; then
+    [ -z "$focus$qa" ] || die "cel pr review: --scope-drift is the PR's reviewer's word, not an extra reviewer's or a QA agent's (--focus, --qa). Nothing recorded"
+    case "$drift" in none|scope|size|non_convergence) ;;
+      *) die "cel pr review: --scope-drift is none, scope, size or non_convergence (got: $drift). Nothing recorded" ;; esac
+  fi
   [ -n "$by" ] || die "cel pr review: --by <reviewer-alias> is required - an unattributed verdict is not a review"
   [ "$head_given" -eq 1 ] || die "cel pr review: --head <full-40-char-commit-sha> is required - the verdict covers the commit you reviewed"
   [[ "$head" =~ ^[0-9a-f]{40}$ ]] || die "cel pr review: --head must be a full 40-character lowercase commit SHA (got: '$head')"
@@ -513,9 +521,26 @@ cmd_solo_review() { # <ref> <approved|changes|blocked> --head <sha> --by <alias>
       evjson="$(jq -c --arg p "$dest" --arg s "$sum" --argjson n "$size" '. + [{path:$p, sha256:$s, size:$n}]' <<<"$evjson")"
     done
   fi
+  # THE PR'S RUN HEARS IT FIRST. A plain verdict on a PR whose run is at a
+  # review step goes into that run's record too, through `cel pipeline
+  # verdict` (the run's lock and checks): the run takes it only at its
+  # current head, and when it refuses, nothing is recorded here either - so
+  # the run's record and this one never disagree. This record stays what
+  # `cel pr land` proves a head by; a PR of a product with no runs is as it
+  # was, and `cel pipeline` is not asked.
+  if [ -z "$slot" ] && [ -d "$SOLO_WSDIR/.cel/runs/$SOLO_PRODUCT" ]; then
+    local -a pv=(pipeline verdict "$SOLO_PRODUCT" "$SOLO_REPO#$SOLO_PR" "$verdict" --head "$head" --by "$by")
+    [ -z "$note" ] || pv+=(--note "$note")
+    [ -z "$drift" ] || pv+=(--scope-drift "$drift")
+    local ran
+    ran="$(cd "$SOLO_WSDIR" && "$CEL_ROOT/bin/cel" "${pv[@]}" 2>&1)" \
+      || die "cel pr review: ${ran#cel pipeline verdict: }"
+  fi
   _solo_reviews_update "$SOLO_WSDIR" --arg k "$(_solo_review_key "$SOLO_REPO" "$SOLO_PR" "$slot")" --arg v "$verdict" --arg by "$by" \
     --arg note "$note" --arg head "$head" --arg at "$(date -u +%Y-%m-%dT%H:%M:%SZ)" --argjson ev "$evjson" --arg qa "$qa" \
-    '.[$k] = ({verdict:$v, by:$by, note:$note, head:$head, at:$at} + (if $qa != "" then {evidence:$ev} else {} end))' \
+    --arg drift "$drift" \
+    '.[$k] = ({verdict:$v, by:$by, note:$note, head:$head, at:$at} + (if $qa != "" then {evidence:$ev} else {} end)
+              + (if $drift != "" then {scope_drift:$drift} else {} end))' \
     || die "cel pr review: could not write $(_solo_reviews "$SOLO_WSDIR")"
   c_ok "$SOLO_REPO#$SOLO_PR reviewed: $verdict by $by${focus:+ ($focus)}${qa:+ (qa $qa${evidence[0]:+, ${#evidence[@]} evidence file(s)})} (head ${head:0:12})"
 }

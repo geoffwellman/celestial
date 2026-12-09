@@ -142,6 +142,7 @@ fn a_run_record_holds_steps_handover_verdicts_and_costs_in_an_append_only_log() 
             verdict: "changes".into(),
             head: Some(HEAD1.into()),
             note: Some("a test is missing".into()),
+            scope_drift: None,
         },
         moved("implement", Some(0)),
         started("implement"),
@@ -468,6 +469,73 @@ fn at_review(ws: &Path, verdict: &str) -> Run {
     run
 }
 
+fn verdict(word: &str, head: Option<&str>, drift: Option<&str>) -> Event {
+    Event::Verdict {
+        step: "review".into(),
+        verdict: word.into(),
+        head: head.map(String::from),
+        note: None,
+        scope_drift: drift.map(String::from),
+    }
+}
+
+// A VERDICT IS AT THE RUN'S CURRENT HEAD: the latest commit handed over
+// before its step. One at another head (the change moved on: implement's
+// round 2 handed over HEAD2), one that names no head, a word the step does
+// not judge in, or a scope drift on a step that returns none is refused,
+// the log as it was; the current head is taken whole or in its short form.
+#[test]
+fn a_verdict_is_taken_only_at_the_runs_current_head_and_in_its_steps_words() {
+    let ws = Ws::new("verdict-head");
+    let run = at_review(&ws.0, "changes");
+    drive(
+        &run,
+        &[
+            moved("implement", Some(0)),
+            started("implement"),
+            returned("implement", json!({"pr": "widget#7", "head": HEAD2})),
+            moved("review", None),
+            started("review"),
+        ],
+    );
+    refused_by(
+        &run,
+        "widget-pr-7-review",
+        verdict("approved", Some(HEAD1), None),
+        "a verdict on review is at the run's current head, 111111111122 (the latest commit handed over before review), not at 0a1b2c3d4e5f",
+    );
+    refused_by(
+        &run,
+        "widget-pr-7-review",
+        verdict("approved", None, None),
+        "a verdict on review names the head it judged: the run's current head is 111111111122",
+    );
+    refused_by(
+        &run,
+        "widget-pr-7-review",
+        verdict("pass", Some(HEAD2), None),
+        "review returns its verdict in verdict (approved|changes), so a verdict on it is one of those, not \"pass\"",
+    );
+    refused_by(
+        &run,
+        "widget-pr-7-review",
+        verdict("approved", Some(HEAD2), Some("size")),
+        "review returns no scope_drift",
+    );
+    run.append(
+        "widget-pr-7-review",
+        &verdict("approved", Some(&HEAD2[..12]), None),
+    )
+    .unwrap();
+    let st = run.state().unwrap();
+    assert!(st.problems.is_empty(), "{:?}", st.problems);
+    let v = st.steps[2].verdicts.last().unwrap();
+    assert_eq!(
+        (v.verdict.as_str(), v.head.as_deref(), v.by.as_str()),
+        ("approved", Some(&HEAD2[..12]), "widget-pr-7-review")
+    );
+}
+
 #[test]
 fn a_run_moves_by_the_first_rule_that_holds_else_to_the_next_step_in_the_file() {
     let ws = Ws::new("moves");
@@ -606,6 +674,7 @@ fn only_the_engine_moves_a_waiting_run_and_a_waiting_run_records_no_new_cost() {
             verdict: "approved".into(),
             head: None,
             note: None,
+            scope_drift: None,
         },
         "no verdict is recorded while it waits",
     );

@@ -1021,6 +1021,7 @@ fn step(ck: &mut Ck, at: &str, label: &str, o: &Map<String, Value>, ctx: &Ctx) -
     } else {
         Vec::new()
     };
+    scope_drift(ck, &join(at, "returns"), &returns);
     let owner_decision =
         k == "decision" && o.get("decision").and_then(Value::as_str) == Some("owner");
     let card_v = match o.get("card") {
@@ -1230,6 +1231,38 @@ fn step(ck: &mut Ck, at: &str, label: &str, o: &Map<String, Value>, ctx: &Ctx) -
         max_rounds,
         rules: rules_v,
         step,
+    }
+}
+
+/// `scope_drift` IS A REVIEW'S WORD on how far the change has drifted from
+/// its handover: a step returns it only beside a review's verdict (a
+/// choice with approved and changes), as a choice of [`DRIFTS`] that has
+/// `none` - a review that finds no drift says so.
+fn scope_drift(ck: &mut Ck, at: &str, returns: &[Field]) {
+    let Some(f) = returns.iter().find(|f| f.name == SCOPE_DRIFT) else {
+        return;
+    };
+    let at = join(at, SCOPE_DRIFT);
+    let fits = matches!(&f.ty, Ty::Choice(w)
+        if w.iter().all(|x| DRIFTS.contains(&x.as_str())) && w.iter().any(|x| x == "none"));
+    if !fits {
+        ck.bad(
+            &at,
+            format!(
+                "is a review's word on how far the change has drifted from its handover: a choice of {} that has none (a review that finds no drift says so), not {}",
+                DRIFTS.join("|"),
+                f.ty
+            ),
+        );
+    }
+    let reviews = returns
+        .iter()
+        .any(|g| matches!(&g.ty, Ty::Choice(w) if Judges::of(w) == Some(Judges::Review)));
+    if !reviews {
+        ck.bad(
+            &at,
+            "is returned only by a review step: one that returns a review's verdict, a choice with approved and changes",
+        );
     }
 }
 

@@ -692,7 +692,8 @@ fn a_run_a_rule_sends_to_ask_gets_the_steps_card() {
         "pipeline": "widget", "version": 1, "start": ["owner"],
         "limits": {"budget_usd": 5, "active_time": "2h"},
         "steps": [
-            {"id": "review", "kind": "script", "run": "review", "returns": {"scope_drift": "none|scope"},
+            {"id": "review", "kind": "script", "run": "review",
+             "returns": {"verdict": "approved|changes", "scope_drift": "none|scope"},
              "next": [{"if": "scope_drift!=none", "to": "ask"}],
              "card": {"choice": "The change drifted from its handover - go on, review again, or stop?",
                       "group_key": "widget-scope-drift", "urgent": true}},
@@ -701,11 +702,16 @@ fn a_run_a_rule_sends_to_ask_gets_the_steps_card() {
     });
     let run = new_run(&ws.0, &p, "x");
     pass(&ws.0, &mut cards, &mut hands, now);
-    exits(&hands.spawned[0], 0, Some(json!({"scope_drift": "scope"})));
+    exits(
+        &hands.spawned[0],
+        0,
+        Some(json!({"verdict": "approved", "scope_drift": "scope"})),
+    );
     cards.log = Some(run.events_path());
     let did = pass(&ws.0, &mut cards, &mut hands, now);
-    assert_eq!(did[1], "moved review > ask by next[0] (scope_drift!=none)");
-    assert_eq!(did[2], "filed card card-1 for its wait at ask");
+    assert_eq!(did[1], "review's verdict, approved, is in the run's record");
+    assert_eq!(did[2], "moved review > ask by next[0] (scope_drift!=none)");
+    assert_eq!(did[3], "filed card card-1 for its wait at ask");
     let c = &cards.asked[0].1;
     assert_eq!(
         c.choice,
@@ -731,6 +737,169 @@ fn a_run_a_rule_sends_to_ask_gets_the_steps_card() {
     );
     assert_eq!(hands.spawned.len(), 2);
     assert_eq!(run.state().unwrap().at, Position::Step(1));
+}
+
+/// implement (the product agent makes the PR) > review > qa (each the
+/// product agent's) > land.
+fn judged(review_returns: Value) -> Value {
+    json!({
+        "pipeline": "widget", "version": 1, "start": ["owner"],
+        "limits": {"budget_usd": 5, "active_time": "2h", "back_edges": 3},
+        "steps": [
+            {"id": "implement", "kind": "agent", "lifespan": "long-lived", "owner": "product-agent",
+             "takes": {"request": "text"}, "returns": {"pr": "pr", "head": "sha"}},
+            {"id": "review", "kind": "agent", "lifespan": "long-lived", "owner": "product-agent",
+             "takes": {"pr": "pr", "head": "sha"}, "returns": review_returns,
+             "next": [{"if": "verdict=changes", "to": "implement"}]},
+            {"id": "qa", "kind": "agent", "lifespan": "long-lived", "owner": "product-agent",
+             "takes": {"head": "sha"}, "returns": {"outcome": "pass|fail|untraceable"}},
+            {"id": "land", "kind": "script", "run": "cel pr land {pr}", "takes": {"pr": "pr"}}
+        ]
+    })
+}
+
+const H1: &str = "4f2a9c1e0b7d3a5f6c8e9d0a1b2c3d4e5f607182";
+const H2: &str = "9b7d3e0f1a2c4b6d8e0f1a3c5b7d9e1f2a4c6b8d";
+
+// A REVIEW AND A QA STEP PUT THEIR VERDICT IN THE RUN'S RECORD through the
+// handover their agent sends with its step key: with the step's return, a
+// verdict by that agent at the head the step was handed - the review's
+// with its scope_drift, QA's its outcome - which is what the run says of
+// the PR at that head (cel_pipeline::verdicts::at_head, the checkpoint's
+// read), and nothing at any other head.
+#[test]
+fn a_review_and_a_qa_step_record_their_verdict_at_the_head_they_judged() {
+    let ws = Ws::new("judged");
+    let (mut cards, mut hands, now) = (Decide::default(), Fake::default(), t0());
+    let run = new_run(
+        &ws.0,
+        &judged(
+            json!({"verdict": "approved|changes", "findings": "finding[]",
+                       "scope_drift": "none|scope|size|non_convergence"}),
+        ),
+        "Add a widget",
+    );
+    pass(&ws.0, &mut cards, &mut hands, now);
+    hands.hand_over(
+        &run,
+        "implement",
+        1,
+        "widget-orch",
+        &json!({"pr": "widget#7", "head": H1}).to_string(),
+    );
+    pass(&ws.0, &mut cards, &mut hands, now);
+    hands.hand_over(
+        &run,
+        "review",
+        1,
+        "widget-orch",
+        r#"{"verdict": "approved", "findings": [], "scope_drift": "size"}"#,
+    );
+    let did = pass(&ws.0, &mut cards, &mut hands, now);
+    assert!(
+        did.iter()
+            .any(|d| d == "review's verdict, approved at 4f2a9c1e0b7d, is in the run's record"),
+        "{did:?}"
+    );
+    hands.hand_over(&run, "qa", 1, "widget-orch", r#"{"outcome": "fail"}"#);
+    pass(&ws.0, &mut cards, &mut hands, now);
+
+    let log = lines(&run);
+    let after = |step: &str| {
+        let i = log
+            .iter()
+            .position(|l| l["event"] == "step_returned" && l["step"] == step)
+            .unwrap_or_else(|| panic!("{step} did not return: {log:#?}"));
+        log[i + 1].clone()
+    };
+    let rv = after("review");
+    assert_eq!(
+        (
+            &rv["event"],
+            &rv["by"],
+            &rv["verdict"],
+            &rv["head"],
+            &rv["scope_drift"]
+        ),
+        (
+            &json!("verdict"),
+            &json!("widget-orch"),
+            &json!("approved"),
+            &json!(H1),
+            &json!("size")
+        )
+    );
+    let qa = after("qa");
+    assert_eq!(
+        (
+            &qa["event"],
+            &qa["verdict"],
+            &qa["head"],
+            qa.get("scope_drift")
+        ),
+        (&json!("verdict"), &json!("fail"), &json!(H1), None)
+    );
+    let st = run.state().unwrap();
+    assert!(st.problems.is_empty(), "{:?}", st.problems);
+
+    let said = cel_pipeline::verdicts::at_head(&ws.0, "widget", "widget#7", H1).unwrap();
+    assert_eq!(said["runs"], json!([run.id()]));
+    assert_eq!(
+        (
+            &said["review"]["verdict"],
+            &said["review"]["scope_drift"],
+            &said["review"]["by"]
+        ),
+        (&json!("approved"), &json!("size"), &json!("widget-orch"))
+    );
+    assert_eq!(said["qa"]["outcome"], "fail");
+    let other = cel_pipeline::verdicts::at_head(&ws.0, "widget", "widget#7", H2).unwrap();
+    assert_eq!(
+        (&other["review"], &other["qa"]),
+        (&Value::Null, &Value::Null)
+    );
+    let none = cel_pipeline::verdicts::at_head(&ws.0, "widget", "widget#8", H1).unwrap();
+    assert_eq!(none["runs"], json!([]));
+}
+
+// A review step that returns the head it judged has its verdict at that
+// head - and one that judged another head than the run's current one
+// fails: nothing of its handover is taken, and the run goes to its
+// unmatched, the reason saying why.
+#[test]
+fn a_step_that_judged_another_head_than_the_runs_fails() {
+    let ws = Ws::new("judged-other");
+    let (mut cards, mut hands, now) = (Decide::default(), Fake::default(), t0());
+    let run = new_run(
+        &ws.0,
+        &judged(json!({"verdict": "approved|changes", "head": "sha"})),
+        "Add a widget",
+    );
+    pass(&ws.0, &mut cards, &mut hands, now);
+    hands.hand_over(
+        &run,
+        "implement",
+        1,
+        "widget-orch",
+        &json!({"pr": "widget#7", "head": H1}).to_string(),
+    );
+    pass(&ws.0, &mut cards, &mut hands, now);
+    hands.hand_over(
+        &run,
+        "review",
+        1,
+        "widget-orch",
+        &json!({"verdict": "approved", "head": H2}).to_string(),
+    );
+    let did = pass(&ws.0, &mut cards, &mut hands, now);
+    assert!(
+        did.iter().any(|d| d.starts_with("review failed: its verdict cannot be recorded: a verdict on review is at the run's current head, 4f2a9c1e0b7d")),
+        "{did:?}"
+    );
+    let st = run.state().unwrap();
+    assert_eq!(st.steps[1].status, StepStatus::Failed);
+    assert!(st.steps[1].verdicts.is_empty());
+    assert_eq!(st.at, Position::Park);
 }
 
 #[test]

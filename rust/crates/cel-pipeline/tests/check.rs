@@ -444,6 +444,43 @@ fn a_rule_tests_a_field_the_step_returns_against_its_choices() {
     );
 }
 
+// scope_drift is a review's word: the example's review step returns it as
+// the plan's four words (base() passes), a review may return fewer of them
+// so long as none is one; a word of its own, a choice without none, any
+// other type, or a step that gives no review verdict is refused.
+#[test]
+fn scope_drift_is_a_review_steps_word_with_none_among_its_choices() {
+    let mut d = base();
+    step(&mut d, "review")["returns"]["scope_drift"] = json!("none|size");
+    step(&mut d, "review")["next"] = json!([{"if": "verdict=changes", "to": "implement"}]);
+    check(&d, Some("widget")).unwrap_or_else(|e| panic!("{e:#?}"));
+    for (ty, says) in [
+        ("none|scope|huge", "not none|scope|huge"),
+        ("scope|size", "not scope|size"),
+        ("text", "not text"),
+    ] {
+        let mut d = base();
+        step(&mut d, "review")["returns"]["scope_drift"] = json!(ty);
+        step(&mut d, "review")["next"] = json!([{"if": "verdict=changes", "to": "implement"}]);
+        refused(
+            &d,
+            "steps.review.returns.scope_drift",
+            &[
+                "a review's word on how far the change has drifted from its handover",
+                "none|scope|size|non_convergence",
+                says,
+            ],
+        );
+    }
+    let mut d = base();
+    step(&mut d, "qa")["returns"]["scope_drift"] = json!("none|scope");
+    refused(
+        &d,
+        "steps.qa.returns.scope_drift",
+        &["is returned only by a review step", "approved and changes"],
+    );
+}
+
 #[test]
 fn the_checkpoint_only_records_until_live_mode_lands() {
     let mut d = base();

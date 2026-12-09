@@ -8,7 +8,7 @@ The risk checkpoint looks at a pull request's head and makes a **call**:
 
 The call comes from three things, each listed with the call so it can be
 explained: **hard floors** from a base map of high-risk changes, **process
-signals**, and a **score**. The rules are version **r2**. Every number in
+signals**, and a **score**. The rules are version **r3**. Every number in
 them is a starting value, not a tuned one.
 
 ## Record-only mode
@@ -263,10 +263,10 @@ from there, so the screen and the command can never disagree.
 ## Rules versions and replay
 
 The rules are versioned: `RULES` in `tools/checkpoint/checkpoint.py` holds
-every case's effect and every number, with its version (**r2** now). Each call
+every case's effect and every number, with its version (**r3** now). Each call
 records the version it was made under (`rules`) and every signal it saw, so
 it can be made again from the record alone. Changing any value, or what a
-rule reads, means a new version (r3, ...), landed by hand like any change to
+rule reads, means a new version (r4, ...), landed by hand like any change to
 the checkpoint's rules.
 
 The versions so far:
@@ -303,6 +303,15 @@ The versions so far:
   The first two lower a hard floor, which is the owner's to approve. Each is
   kept beside the rules (`NARROWED` in `tools/checkpoint/checkpoint.py`) with
   its reason and the decision that approved it.
+- **r3**: a review's scope drift is a process signal. When the PR's
+  reviewer says, at the head called, that the change drifted from its
+  handover (`scope_drift` `scope`, `size` or `non_convergence`, read from
+  the PR's run), a land call is raised to ask, the reason naming the word
+  ([Process signals](#process-signals)). It never lowers a call and leaves
+  every floor, point and threshold as r2 had them, so it needs no approval.
+  Each call records the word (`signals.scope_drift`) and a replay reads it
+  back; a call made before r3 recorded none, so a replay remakes it exactly
+  as r2 or r1 made it.
 
 When the installed rules are a version some labelled calls of the last 90
 days were not made under, those calls are **replayed**: each is remade from
@@ -433,6 +442,16 @@ the screen draws the newest 100 calls with the rest a click away.
 - **Facts from the forge**: whose PR it is, its checks and approvals at this
   head, a QA agent's verdict, review rounds, and failed CI runs on the branch.
   These follow the same rules `cel pr land` uses.
+- **The PR's run**, when it has one ([pipelines.md](pipelines.md#review-and-qa-in-a-run),
+  `cel pipeline verdicts`): a QA step's outcome at this head, and the
+  review's `scope_drift` at this head. A QA step that returned `fail` at
+  the head called is QA failing it: the `qa-fail` block floor below, as a
+  QA agent's `changes` is. The scope drift is the `scope-drift` process
+  signal below, recorded with the call's signals (`signals.scope_drift`),
+  and the call names the PR's runs
+  (`runs`). A verdict in the run for another head counts for nothing, and
+  a PR with no run - or whose runs cannot be read - is judged exactly as
+  before, its `runs` and `signals.scope_drift` null.
 
 Inline suppression comments are **ignored**: `gitleaks:allow`, `nosec`,
 `noqa`, `pragma: allowlist secret`, `cel-checkpoint: ignore` and the like. A
@@ -598,7 +617,8 @@ any build starts. The record keeps that mode as `t0.mode`.
 Three floors come from the gates rather than from the change, and only when
 the gate has definitely failed at this head: `checks-red` (a check failed),
 `review-changes` (the reviewer asked for changes), `qa-fail` (a QA agent
-failed it). All three are blocks. A review or check that has not finished
+failed it, or a QA step of the PR's run returned `fail` at this head). All
+three are blocks. A review or check that has not finished
 yet is not a floor. It is recorded under `gates`, and `cel pr land` enforces
 it as it always has.
 
@@ -675,7 +695,13 @@ Each one raises a land call to ask, whatever the area:
   or adds no test to it. The name ground goes by a test file's path alone,
   as under r1. The call records what was read, as `tested`;
 - `review-disagreement`: three or more rounds of changes requested;
-- `gate-failed`: CI failed more than twice on the PR's branch.
+- `gate-failed`: CI failed more than twice on the PR's branch;
+- `scope-drift` (from r3): the PR's reviewer says, at this head, that the
+  change drifted from its handover - `scope_drift` `scope` (out of its
+  stated scope), `size` (much larger than it said) or `non_convergence`
+  (rounds that do not converge), read from the PR's run
+  ([What is judged](#what-is-judged)). `none`, a word given at another
+  head, or a PR with no run raises nothing.
 
 ## What is recorded
 
@@ -689,14 +715,15 @@ nothing new. A new push is a new head and gets its own line.
 | `kind`, `id` | `call`, and `<repo>#<n>@<head>`. A land step that ran out of time writes a line of kind `timeout` instead, with `status: "timed out"` and `budget_seconds`; it is not a call |
 | `at`, `workspace`, `product`, `repo`, `pr`, `head` | when and what was called |
 | `base`, `base_sha`, `merge_base`, `author`, `title` | what the diff was taken against, whose PR it is, and its title as the forge gave it (shown on the day's card) |
-| `mode`, `rules`, `via`, `by`, `role` | `record`, `r2`, `land` or `record`, and who made the call |
+| `mode`, `rules`, `via`, `by`, `role` | `record`, `r3`, `land` or `record`, and who made the call |
 | `call`, `score`, `band` | the call, its score, and the call the score alone gives |
 | `floors` | each floor: case, group, tier, `ask` or `block`, `decide_first`, and up to 20 pieces of evidence (file and what was seen) |
 | `points` | each scored signal with its points and why |
 | `process` | each process signal and why |
 | `t0` | the T0 mode (`ask` or `decide-first`) and the T0 cases hit |
 | `overlay` | whether the product has an overlay |
-| `gates` | checks, approval and QA as they stood at the call |
+| `gates` | checks, approval and QA as they stood at the call (QA `changes` too when the PR's run has a QA step's `fail` at this head) |
+| `runs` | the ids of the PR's runs, or null when it has none |
 | `signals` | every raw signal, including suppression comments added; the ones not read yet are `null` (below) |
 | `tested` | what `untested-area` read (from r2): `files`, each changed code file some test cleared as `{file, by}`, `by` listing every ground that held (`name`, `crate`, `module`), fewest grounds first, at most 20; `more`, how many cleared files are past those 20; `tests`, the test files of the change that were counted, at most 20. A file no test cleared is not here: it is in `process` |
 | `machine_written` | what the machine-written rule read (from r2): `read`, how many machine-written files had no source of their build in the change and were read in full; `skipped`, how many were not read; `by`, for the first 20 of those, `{file, source}`: the file and the changed source file of the same build that stood for it |
@@ -704,8 +731,10 @@ nothing new. A new push is a new head and gets its own line.
 
 Not read yet, and recorded as `null` until the work that provides them lands:
 coverage, CI reruns at the head, flaky tests, blocking findings fixed, the
-author's owned files, the handover's assumptions and size estimate, a
-contradicted decision, and `scope_drift`.
+author's owned files, the handover's assumptions and size estimate, and a
+contradicted decision. `scope_drift` is read from the PR's run (null with no
+run, or none there at this head); from r3 it is the `scope-drift` process
+signal when it is not `none`.
 
 Later lines in the same file, never editing a call ([Labels](#labels)):
 `outcome` (what happened: `outcome`, `happened`, `final`, `evidence`,
