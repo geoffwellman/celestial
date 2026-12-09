@@ -212,7 +212,7 @@ test_rt_seam_update_window_serves_mail_from_the_installed_runtime() {
   out="$("$CEL_ROOT/bin/cel" inbox read --for widget-orch --workspace demo 2>/dev/null)" || return 1
   assert_contains "$out" "during the update" || return 1
   # the library path every bash command mails by (decide, status, steward)
-  out="$(source "$CEL_ROOT/lib/inbox.sh"; cmd_inbox count --for widget-orch --workspace demo 2>/dev/null)" || return 1
+  out="$(source "$CEL_ROOT/lib/rt.sh"; cmd_inbox count --for widget-orch --workspace demo 2>/dev/null)" || return 1
   assert_eq "$out" 0 || return 1
   rm -rf "$CEL_INBOX_DIR"
 }

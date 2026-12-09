@@ -36,8 +36,9 @@ done
 unset _guard_e _guard_n _guard_w
 
 # Which role a process is playing, from where it is standing. The SAME
-# derivation lib/inbox.sh uses for mail identity, duplicated on purpose: the
-# guard must not import inbox state to decide whether to block a command.
+# derivation the Rust inbox (cel-inbox) uses for mail identity, duplicated
+# on purpose: the guard must not import inbox state to decide whether to
+# block a command.
 #   the core dir                  core         (coordinates; orchestrator-class,
 #                                 minus the product agent's verbs)
 #   <ws>/repos/<repo>[/...]       orchestrator (reads; the solo agent builds)

@@ -107,8 +107,25 @@ a person.
 exit statuses are the bash command's, byte for byte. The mailbox, cursor,
 lock and journal formats every implementation follows are written down in
 [mailbox-contract.md](mailbox-contract.md) (mailbox protocol version 1), and
-`tests/inbox-conformance.test.sh` runs one fixture set against the Rust
-command and the bash helpers other libraries still call.
+`tests/inbox-conformance.test.sh` holds the Rust command to fixtures the bash
+command wrote, and to the last bash mailbox helpers (pinned at the commit
+before they were deleted): the same records and cursors, and no mail lost or
+doubled while both write at once. No bash mailbox code is left: a bash
+library mails, looks and files through `cmd_inbox` (lib/rt.sh), the Rust
+command in a child.
+
+- **For a script that files or reads records itself** (`cel decide`, the
+  risk checkpoint, `cel fleet`, the steward's bash sweeps) there are four
+  more verbs, none of which moves a cursor:
+  `cel inbox append --workspace <w>` files records it was handed on stdin
+  (one JSON object a line, exactly as given, in one write under the mailbox
+  lock); `cel inbox path` says where a mailbox file is (`--dir` the folder,
+  `--json` whether the box knows the workspace); `cel inbox mail --for
+  <who>…` gives each recipient's unread, count, open, oldest wait and live
+  reader as one JSON line - counts, never a message; and `cel inbox open
+  --fp <key>` lists the ids of every open item carrying a condition key, so
+  the sender of a condition can take every copy of it down (`--from` and
+  `--for` narrow it; ids, never a message, so any agent may ask).
 
 - **`cel inbox watch … --parent N` is one process** with no children. It
   sleeps on inotify for the mailbox and on a pidfd for its parent, so it

@@ -6,7 +6,7 @@
 //! recipient may not have seen it: every mailbox is reminded by inbox, never
 //! by typing into a pane (delivery is runtime-specific). Only mail that needs
 //! someone counts - escalations, decisions and blockers from anyone but the
-//! steward - and unread is the inbox's rule (lib/inbox.sh `_INBOX_UNREAD_DEF`):
+//! steward - and unread is the inbox's rule (cel-format's cursor):
 //! unread when every cursor the recipient has says so; none at all means
 //! unread. ONE read of the mailbox answers it for every recipient. A mailbox
 //! that does not parse is unknown, never "nothing actionable": said once for

@@ -33,8 +33,18 @@
 # outcome is unknown stays reserved and is never relaunched blindly.
 [ -n "${_CEL_TEAM:-}" ] && return 0
 _CEL_TEAM=1
-# shellcheck source=lib/inbox.sh
-. "${BASH_SOURCE[0]%/*}/inbox.sh"   # common, workspace, registry, rex (cel_agent_list), _inbox_send
+# shellcheck source=lib/common.sh
+. "${BASH_SOURCE[0]%/*}/common.sh"
+# shellcheck source=lib/workspace.sh
+. "${BASH_SOURCE[0]%/*}/workspace.sh"
+# shellcheck source=lib/registry.sh
+. "${BASH_SOURCE[0]%/*}/registry.sh"
+# shellcheck source=lib/rex.sh
+. "${BASH_SOURCE[0]%/*}/rex.sh"     # cel_agent_list
+# shellcheck source=lib/manifest.sh
+. "${BASH_SOURCE[0]%/*}/manifest.sh"
+# shellcheck source=lib/rt.sh
+. "${BASH_SOURCE[0]%/*}/rt.sh"      # cmd_inbox: mail, through the Rust `cel inbox`
 # shellcheck source=lib/identity.sh
 . "${BASH_SOURCE[0]%/*}/identity.sh" # cel_launch_identity: a write acts as its launch
 
@@ -110,7 +120,7 @@ _team_event_locked() { # <dir> <by> <type> <data-json>  - under the lock
 _team_caller() {
   if [ -n "${CEL_TEAM_MEMBER:-}" ]; then cel_alias_norm "$CEL_TEAM_MEMBER"; return 0; fi
   if [ -n "${CEL_INBOX_ME:-}" ]; then cel_alias_norm "$CEL_INBOX_ME"; return 0; fi
-  _inbox_me
+  cmd_inbox whoami
 }
 
 # The product a solo/orchestrator agent was launched for: CEL_PRODUCT (lanes
@@ -612,8 +622,8 @@ _team_add() {
       else
         # Not every runtime gets a first turn from the launcher; mail wakes an
         # idle session on all of them, and says where the task is.
-        ( _inbox_send "$alias" "You are $alias on team $feature (lead $lead). Your scope packet: $dir/members/$alias.md. Run: cel team ack $feature - now, then start." \
-            --workspace "$(ws_name "$wsdir")" --from "$by" ) >/dev/null 2>&1 \
+        cmd_inbox send "$alias" "You are $alias on team $feature (lead $lead). Your scope packet: $dir/members/$alias.md. Run: cel team ack $feature - now, then start." \
+            --workspace "$(ws_name "$wsdir")" --from "$by" >/dev/null 2>&1 \
           || c_warn "could not mail $alias its kickoff - tell it: cel team ack $feature"
         c_ok "$alias is up; it becomes ready when it runs: cel team ack $feature"
       fi ;;
@@ -761,7 +771,7 @@ _team_event() {
   c_ok "team $feature: $type by $by"
   local t ws; ws="$(ws_name "$wsdir")"
   for t in "${to[@]}"; do
-    ( _inbox_send "$t" "team $feature: $type from $by $data" --workspace "$ws" --from "$by" ) >/dev/null \
+    cmd_inbox send "$t" "team $feature: $type from $by $data" --workspace "$ws" --from "$by" >/dev/null \
       || c_warn "could not notify $t"
   done
 }

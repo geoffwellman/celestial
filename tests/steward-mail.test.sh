@@ -121,7 +121,7 @@ test_mail_reports_a_corrupt_mailbox_as_unknown_not_empty() {
   sp_teardown
 }
 
-# The unread rule is the inbox's (lib/inbox.sh _INBOX_UNREAD_DEF), from ONE
+# The unread rule is the inbox's (docs/mailbox-contract.md "Cursors"), from ONE
 # read of the mailbox for every recipient: each one's cursor and its holes,
 # mail to "all" counted for every recipient, and only
 # escalations, decisions and blockers from someone other than the steward.

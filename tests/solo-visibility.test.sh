@@ -2,6 +2,7 @@
 source "$CEL_ROOT/lib/common.sh"
 source "$CEL_ROOT/lib/fleet.sh"
 source "$CEL_ROOT/lib/solo.sh"
+source "$CEL_ROOT/tests/lib/mail-record.sh"
 
 # A products workspace with `bundle` (widget+gadget) and `lone`; neither
 # declares a mode, so both are solo.
@@ -131,7 +132,7 @@ test_steward_nudges_a_solo_agent_once_per_ready_head() {
   export CEL_REGISTRY="$T/registry.yaml"; registry_add demo "$T" ""
   CEL_STEWARD_STATE="$T/state" _STEWARD_STATE="$T/state"
   solo_ready_prs() { [ "$2" = bundle ] && printf 'widget\t7\t%s\n' "${READY_HEAD:-$H}"; }
-  cmd_inbox() { printf '%s\n' "$*" >> "$T/mail"; }
+  mail_record_to "$T/mail"
   READY_HEAD="$H" _steward_solo_sweep >/dev/null
   assert_eq "$(grep -c . "$T/mail")" 1
   assert_contains "$(cat "$T/mail")" "send bundle-orch"
@@ -156,7 +157,7 @@ test_steward_holds_land_it_for_a_pr_linked_to_an_open_decision() {
   mkdir -p "$CEL_INBOX_DIR"
   CEL_STEWARD_STATE="$T/state" _STEWARD_STATE="$T/state"
   solo_ready_prs() { [ "$2" = bundle ] && printf 'widget\t7\t%s\nwidget\t8\t%s\n' "$H" "$H"; }
-  cmd_inbox() { printf '%s\n' "$*" >> "$T/mail"; }
+  mail_record_to "$T/mail"
   printf '%s\n' '{"id":"d1","ts":"2026-11-08T00:00:00+00:00","to":"owner","from":"bundle-orch","asker":"bundle-orch","kind":"decision","title":"which plan","options":[],"context":"x","blocks":"","prs":[{"ref":"someone/widget#7"}]}' \
     > "$CEL_INBOX_DIR/demo.jsonl"
   _steward_solo_sweep >/dev/null

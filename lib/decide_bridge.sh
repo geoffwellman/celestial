@@ -244,7 +244,7 @@ _db_answers() {
 _db_lookup() { # <id>
   local ws f r
   for ws in $(_decide_all_ws); do
-    f="$(_inbox_file "$ws")"; [ -f "$f" ] || continue
+    f="$(cmd_inbox path --workspace "$ws")" && [ -f "$f" ] || continue
     r="$(jq -cs --arg id "$1" --arg ws "$ws" '
       (map(select(.kind == "decision" and .to == "owner" and .id == $id)) | first) as $d
       | if $d == null then empty else
@@ -358,14 +358,14 @@ _db_undone() { # <id> <lookup json>
 
 _db_refile() { # <ws> <id> <the answer taken back> <who gave it> - under the decide lock
   local f new rec title asker msg
-  f="$(_inbox_file "$1")"
+  f="$(cmd_inbox path --workspace "$1")" || return 1
   # filed again already (a pass that did not save its cursor)
   ! jq -se --arg id "$2" 'any(.[]; .kind == "decision" and .reasked_from == $id)' "$f" >/dev/null 2>&1 || return 0
   rec="$(jq -cs --arg id "$2" "$_DECIDE_LATEST_JQ"' . as $all
     | [.[] | select(.kind == "decision" and .to == "owner" and .id == $id)] | first | if . then _latest($all) else empty end' "$f")"
   [ -n "$rec" ] || return 1
   new="$(date +%s%N)"
-  _inbox_append "$f" "$(jq -c --arg id "$new" --arg ts "$(date -Is)" --arg ref "$2" '
+  _decide_append "$1" "$(jq -c --arg id "$new" --arg ts "$(date -Is)" --arg ref "$2" '
     {id: $id, ts: $ts, to: "owner", from: .asker, kind: "decision", fp: ("decide:" + .title),
      title, options, recommended, context, blocks, asker, message: .title,
      prs: (.prs // []), topic: (.topic // "owner"), reasked_from: $ref}

@@ -1,9 +1,10 @@
 # The mailbox contract
 
 **Mailbox protocol version 1.** Every program that reads or writes a Celestial
-mailbox follows this text: the bash `lib/inbox.sh` helpers other libraries
-still call, the Rust `cel inbox` (crate `cel-inbox`, formats in `cel-format`),
-the sandbox relay and `cel-agent` inside a sandbox. `cel version --json`
+mailbox follows this text: the Rust `cel inbox` (crate `cel-inbox`, formats
+in `cel-format`) - which bash libraries reach through `cmd_inbox`, and which
+files the records `cel decide` forms itself (`cel inbox append`) - the
+sandbox relay and `cel-agent` inside a sandbox. `cel version --json`
 reports the version as `mailbox_protocol`. A change that an older reader
 would misread is a new version; adding a field readers ignore is not.
 
@@ -91,8 +92,8 @@ another width.
 
 * Every writer, and every `read` that moves a cursor, takes an exclusive
   `flock(2)` on the mailbox file `<ws>.jsonl` itself, opened for append
-  (creating it if absent). Rust takes it through `flock(2)` too, so bash and
-  Rust writers exclude each other.
+  (creating it if absent), so writers exclude each other whichever program
+  they run in.
 * The lock belongs to the file's **inode**. Nothing ever replaces the mailbox
   by `rename` or by unlink-and-create: a sender waiting on the lock holds the
   old inode and would append to a file nobody reads. Every rewrite (`prune`,
@@ -207,9 +208,9 @@ A cursor file is one atomic unit, read line by line:
   `resolve` exit 1. Nothing repairs the file: which lines to keep is a
   person's decision.
 
-The bash helpers (`jq` over the whole file) report a torn last line as
-corrupt even while a writer holds the lock; that is the one place the two
-implementations may differ, and only while a write is in flight.
+A script that reads the whole file with `jq` itself (`cel decide`, the risk
+checkpoint) sees a torn last line as unparseable while a write is in flight;
+`cel inbox` waits for it as above.
 
 Empty lines, and lines holding just `null`, are skipped by every reader.
 

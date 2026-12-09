@@ -1,6 +1,6 @@
 # shellcheck shell=bash
 source "$CEL_ROOT/lib/common.sh"
-source "$CEL_ROOT/lib/inbox.sh"   # cmd_inbox: what the steward left in the mailbox
+source "$CEL_ROOT/lib/rt.sh"   # cmd_inbox: what the steward left in the mailbox
 source "$CEL_ROOT/tests/lib/rt-fixture.sh"
 source "$CEL_ROOT/tests/lib/steward-parity.sh"
 # The last commit whose orchestrator steps were bash.
@@ -337,7 +337,7 @@ _stale() { # [second]: bundle-orch's difference, and lone-orch's too
   [ -z "${1:-}" ] || printf 'lone-orch\talpha\tmissing inbox hook\tcel agent start orchestrator --product lone --workspace alpha --restart\tidle\torchestrator\tlone\n' >> "$SP_FX/stale.tsv"
 }
 _stale_message() {
-  local id; id="$(_inbox_open_fp alpha orch-stale steward root)"
+  local id; id="$(cmd_inbox open --fp orch-stale --from steward --for root --workspace alpha | tail -n1)"
   jq -rs --arg id "$id" '[.[] | select(.id == $id or (.kind == "update" and .ref == $id)) | .message] | last // ""' "$CEL_INBOX_DIR/alpha.jsonl"
 }
 _stale_cleared() {
@@ -361,7 +361,7 @@ test_steward_launch_alert_waits_for_owner_then_reopens() {
   assert_eq "$(_rows)" "$rows" || { sp_teardown; return 1; }
   _card 1700000000000000001 "Keep bundle-orch on its chosen model" "bundle-orch model choice"
   _ob stale_orchestrators >/dev/null 2>&1
-  assert_eq "$(_inbox_open_fp alpha orch-stale steward root)" "" || { sp_teardown; return 1; }
+  assert_eq "$(cmd_inbox open --fp orch-stale --from steward --for root --workspace alpha | tail -n1)" "" || { sp_teardown; return 1; }
   rows="$(_rows)"
   _ob stale_orchestrators >/dev/null 2>&1
   # losing the report marker must not bypass an open owner card

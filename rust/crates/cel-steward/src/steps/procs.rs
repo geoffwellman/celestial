@@ -8,8 +8,9 @@
 //! `_orphans_kill`, `orphans_reaped_line`), who the kernel says holds the
 //! suite lock (`suite_lock_live_holder`) and a process's start tick
 //! (`_serve_pid_start_in`), who owns a directory (`_serve_owner_preload`,
-//! `_serve_dir_owner`), a mailbox name (`_inbox_sanitise`), a Java process's
-//! main class (`_serve_build_daemon_class`) and the registry. The /proc reads
+//! `_serve_dir_owner`), a Java process's main class
+//! (`_serve_build_daemon_class`) and the registry. A mailbox name is the
+//! inbox's alias rule, called in-process. The /proc reads
 //! are native, and of the REAL /proc: these steps kill what they find, so a
 //! fixture tree (`CEL_SERVE_PROC_ROOT`) is honoured only under this
 //! checkout's own suite ([`proc_root`]).
@@ -625,7 +626,7 @@ fn suite_lock_(t: &mut Tick) -> Step<()> {
         tell.push(format!("{first}\troot"));
     }
     if !ows.is_empty() {
-        let line = format!("{ows}\t{}", t.ask(&["_inbox_sanitise", &agent])?.out);
+        let line = format!("{ows}\t{}", cel_inbox::alias_norm(&agent));
         if tell.first().map_or("", String::as_str) != line {
             tell.push(line);
         }

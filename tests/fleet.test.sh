@@ -5,6 +5,8 @@
 # stub.
 source "$CEL_ROOT/lib/common.sh"
 source "$CEL_ROOT/lib/fleet.sh"
+source "$CEL_ROOT/tests/lib/rt-fixture.sh"
+rt_fixture_install  # the mail counts are `cel inbox mail`'s, the Rust runtime (lib/rt.sh)
 
 _fleet_ws_yaml() { # <name> <repo>...
   local name="$1"

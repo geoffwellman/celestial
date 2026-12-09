@@ -511,7 +511,7 @@ test('a replaced, git-tracked plane source file of the launch root, open read-on
   const base = fs.mkdtempSync(path.join(os.tmpdir(), 'retire-deleted-'));
   try {
     const launch = path.join(base, 'plane'), r = { name: 'widget-pr-7-review', workspace: '/tmp/widget-workspace' };
-    for (const file of ['bin/cel', 'bin/cel-guard', 'lib/inbox.sh', 'tools/reviewers/retire.mjs', 'lib/inbox.json', 'README.md']) {
+    for (const file of ['bin/cel', 'bin/cel-guard', 'lib/rt.sh', 'tools/reviewers/retire.mjs', 'lib/inbox.json', 'README.md']) {
       fs.mkdirSync(path.dirname(path.join(launch, file)), { recursive: true }); fs.writeFileSync(path.join(launch, file), 'new\n');
     }
     const git = (...a) => assert.equal(spawnSync('git', ['-C', launch, ...a], { stdio: 'ignore' }).status, 0);
@@ -523,7 +523,7 @@ test('a replaced, git-tracked plane source file of the launch root, open read-on
     const watcherArgs = ['bash', `${launch}/bin/cel`, 'inbox', 'watch', '--parent', '100'];
     const tree = (rootDeleted, watcherDeleted, watcherEnv = env) => [proc(100, 1, 100, ['pi'], rootDeleted), proc(200, 100, 200, watcherArgs, watcherDeleted, watcherEnv), proc(202, 200, 200, ['tail', '-n', '0', '-F', '-s', '5', '--pid=100', '/tmp/widget-inbox.jsonl'])];
     const clean = validatedProcessEvidence(tree([], []), r, [], launch);
-    for (const replaced of [`${launch}/bin/cel`, `${launch}/bin/cel-guard`, `${launch}/lib/inbox.sh`, `${launch}/tools/reviewers/retire.mjs`]) {
+    for (const replaced of [`${launch}/bin/cel`, `${launch}/bin/cel-guard`, `${launch}/lib/rt.sh`, `${launch}/tools/reviewers/retire.mjs`]) {
       assert.deepEqual(validatedProcessEvidence(tree([], [held(replaced)]), r, [], launch), clean, replaced);
       assert.deepEqual(validatedProcessEvidence(tree([held(replaced)], []), r, [], launch), clean, replaced);
     }

@@ -8,8 +8,18 @@
 # nothing is ever typed into a pane), and the steward stops nagging.
 [ -n "${_CEL_DECIDE:-}" ] && return 0
 _CEL_DECIDE=1
-# shellcheck source=lib/inbox.sh
-. "${BASH_SOURCE[0]%/*}/inbox.sh"
+# shellcheck source=lib/common.sh
+. "${BASH_SOURCE[0]%/*}/common.sh"
+# shellcheck source=lib/workspace.sh
+. "${BASH_SOURCE[0]%/*}/workspace.sh"
+# shellcheck source=lib/registry.sh
+. "${BASH_SOURCE[0]%/*}/registry.sh"
+# shellcheck source=lib/rex.sh
+. "${BASH_SOURCE[0]%/*}/rex.sh"
+# shellcheck source=lib/manifest.sh
+. "${BASH_SOURCE[0]%/*}/manifest.sh"
+# shellcheck source=lib/rt.sh
+. "${BASH_SOURCE[0]%/*}/rt.sh"   # cmd_inbox: the mailbox, which is the Rust `cel inbox`
 # shellcheck source=lib/identity.sh
 . "${BASH_SOURCE[0]%/*}/identity.sh"
 
@@ -107,7 +117,7 @@ _decide_by() { # <verb> <record> <--by value or ""> -> by
       || die "cel decide $verb: --by $by is not this login's person (me: $me) - an answer is recorded under who gave it"
     by="$me"
   fi
-  [ -n "$by" ] || by="$(_inbox_me)"
+  [ -n "$by" ] || by="$(cmd_inbox whoami)"
   if [ "$routed" = true ]; then
     where="$(jq -r '.route | "\(.role)\(if (.product // "") != "" then " for " + .product else "" end) (\(.people | join(", ")))"' <<< "$ann")"
     [ -n "$me" ] || die "cel decide $verb: $id is routed to $where; this login names no person (no me: in its workspace.local.yaml) - only they or an owner answer it"
@@ -345,7 +355,7 @@ _DECIDE_DETAIL_JQ='def _detail: [(.effect // ""), (.tradeoff // "")] | map(selec
 # The open owner decisions in one workspace, one JSON object per line, oldest
 # first, each as its latest version.
 decide_open_json() { # <ws>
-  local f; f="$(_inbox_file "$1")"
+  local f; f="$(cmd_inbox path --workspace "$1")" || return 1
   [ -f "$f" ] || return 0
   jq -cs --arg ws "$1" --arg now "$(date +%s)" "$_DECIDE_LATEST_JQ"'
     # date -Is carries a +HH:MM offset that fromdateiso8601 will not parse
@@ -375,7 +385,8 @@ decide_open_json() { # <ws>
 # Every registered workspace, plus any that holds a mailbox file but has not
 # reached the registry yet: a question filed there must not be invisible.
 _decide_all_ws() {
-  { _inbox_all_ws; local f; for f in "$(_inbox_dir)"/*.jsonl; do
+  local dir; dir="$(cmd_inbox path --dir)" || return 1
+  { registry_names 2>/dev/null || true; local f; for f in "$dir"/*.jsonl; do
       [ -f "$f" ] || continue
       f="$(basename "$f" .jsonl)"
       case "$f" in *.*) continue ;; esac   # x.archive.jsonl is not a mailbox
@@ -392,12 +403,35 @@ decide_all_json() {
 # a closed question both read the mailbox and then write it; two processes
 # (two orchestrators, a double-click, two dashboard tabs) could each read
 # "open" before either wrote. One flock per mailbox, held across both steps -
-# a separate file from the one _inbox_append locks, so the nested append does
-# not deadlock against it.
+# a separate file from the mailbox's own lock, which the append inside takes
+# (`cel inbox append`), so the two do not deadlock.
 _decide_locked() { # <ws> <cmd...>
-  local lock; lock="$(_inbox_dir)/$1.decide.lock"; shift
-  mkdir -p "$(_inbox_dir)"
+  local dir lock; dir="$(cmd_inbox path --dir)" || return 1
+  lock="$dir/$1.decide.lock"; shift
+  mkdir -p "$dir"
   if have flock; then ( flock 8; "$@" ) 8>>"$lock"; else "$@"; fi
+}
+
+# A record decide forms itself (a question, its update, an answer, a
+# withdrawal, a confirmation), filed in <ws>'s mailbox exactly as given by
+# the inbox (`cel inbox append`), under the mailbox lock. Lines that must
+# land together - a question and the resolution of the one it supersedes -
+# are one call, newline-separated, and one write.
+_decide_append() { # <ws> <record lines>
+  printf '%s\n' "$2" | cmd_inbox append --workspace "$1"
+}
+
+# Where a question is filed: --workspace, else the workspace this cwd names.
+# Sets _DECIDE_WS, or dies naming <verb>: standing here names none, or the
+# box does not know it (registered, or already holding mail) - a typo must
+# not create a fresh mailbox no list would ever read.
+_decide_where() { # <verb> <--workspace value, or "">
+  local where known
+  where="$(cmd_inbox path --json ${2:+--workspace "$2"} 2>/dev/null)"
+  [ -n "$where" ] || die "cel decide $1: the mailbox cannot be reached (cel inbox path failed)"
+  IFS=$'\t' read -r _DECIDE_WS known < <(jq -r '[.workspace // "", (.known | tostring)] | @tsv' <<<"$where")
+  [ -n "$_DECIDE_WS" ] || die "cel decide $1: standing here names no workspace - pass --workspace"
+  [ "$known" = true ] || die "cel decide $1: no workspace named '$_DECIDE_WS' is registered here (cel ws list)"
 }
 
 # THE DECIDE BRIDGE'S FOLDER (lib/decide_bridge.sh): its Focus Flow token, its
@@ -608,10 +642,8 @@ _decide_ask() {
   local noeff; noeff="$(jq -r '[to_entries[] | select((.value.effect // "") == "") | .key + 1 | tostring] | join(", ")' <<< "$opts")"
   case "$noeff" in "") ;; *,*) missing+=("--effect (options $noeff)") ;; *) missing+=("--effect (option $noeff)") ;; esac
   local wsname
-  wsname="$(_inbox_ws_here "$ws")" || die "cel decide ask: standing here names no workspace - pass --workspace"
-  # A typo must not create a fresh mailbox no list would ever read.
-  _inbox_ws_known "$wsname" || die "cel decide ask: no workspace named '$wsname' is registered here (cel ws list)"
-  local asker; asker="$(_inbox_me)"
+  _decide_where ask "$ws"; wsname="$_DECIDE_WS"
+  local asker; asker="$(cmd_inbox whoami)"
   prs="$(_decide_pr_urls "$wsname" "$prs")"
   # the route is fixed now, at ask time: a later change to people: does not
   # move a question already asked
@@ -642,7 +674,6 @@ _decide_ask() {
 
 _decide_ask_write() { # <ws> <asker> <title> <fields-json> [supersedes-id]
   local wsname="$1" asker="$2" title="$3" fields="$4" sup="${5:-}"
-  local f; f="$(_inbox_file "$wsname")"
   # SUPERSEDING IS CHECKED BEFORE ANYTHING IS WRITTEN, under the same lock: a
   # refused --supersedes must not leave the new question filed beside the old.
   # Only the asker's own open question in this mailbox can be replaced.
@@ -673,7 +704,7 @@ _decide_ask_write() { # <ws> <asker> <title> <fields-json> [supersedes-id]
     return 1
   fi
   if [ -n "$ref" ]; then
-    _inbox_append "$f" "$(jq -c --arg id "$id" --arg ts "$(date -Is)" --arg ref "$ref" --arg from "$asker" \
+    _decide_append "$wsname" "$(jq -c --arg id "$id" --arg ts "$(date -Is)" --arg ref "$ref" --arg from "$asker" \
       '. + {id: $id, ts: $ts, to: "owner", from: $from, kind: "update", ref: $ref}' <<< "$fields")"
     c_ok "updated open $noun $ref in $wsname" >&2
     printf '%s\n' "$ref"; return 0
@@ -689,7 +720,7 @@ _decide_ask_write() { # <ws> <asker> <title> <fields-json> [supersedes-id]
       '{id: $id, ts: $ts, kind: "resolution", ref: $ref, by: $by, to: "owner",
         superseded_by: $new, message: ("superseded by " + $new)}')"
   fi
-  _inbox_append "$f" "$rec"
+  _decide_append "$wsname" "$rec"
   c_ok "filed $([ "$noun" = to-do ] && printf 'a to-do' || printf decision) for the owner in $wsname$([ -n "$sup" ] && printf ' (supersedes %s)' "$sup")" >&2
   printf '%s\n' "$id"
 }
@@ -700,7 +731,7 @@ _decide_ask_write() { # <ws> <asker> <title> <fields-json> [supersedes-id]
 # names no open question of this asker. Run under _decide_locked.
 _decide_update_write() { # <ws> <asker> <id> <fields-json>
   decide_open_json "$1" | jq -e --arg id "$3" --arg a "$2" 'select(.id == $id and .asker == $a)' >/dev/null 2>&1 || return 1
-  _inbox_append "$(_inbox_file "$1")" "$(jq -c --arg id "$(date +%s%N)" --arg ts "$(date -Is)" --arg ref "$3" --arg from "$2" \
+  _decide_append "$1" "$(jq -c --arg id "$(date +%s%N)" --arg ts "$(date -Is)" --arg ref "$3" --arg from "$2" \
     '. + {id: $id, ts: $ts, to: "owner", from: $from, kind: "update", ref: $ref}' <<< "$4")"
 }
 
@@ -773,9 +804,8 @@ _decide_todo() {
   [ -z "$link" ] || [[ "$link" =~ ^https://[^[:space:]]+$ ]] || die "cel decide todo: --link takes one https:// URL, got '$link'"
   _decide_topic_role "$topic" >/dev/null || die "cel decide todo: --topic must be one of $_DECIDE_TOPICS (got '$topic')"
   local wsname
-  wsname="$(_inbox_ws_here "$ws")" || die "cel decide todo: standing here names no workspace - pass --workspace"
-  _inbox_ws_known "$wsname" || die "cel decide todo: no workspace named '$wsname' is registered here (cel ws list)"
-  local asker; asker="$(_inbox_me)"
+  _decide_where todo "$ws"; wsname="$_DECIDE_WS"
+  local asker; asker="$(cmd_inbox whoami)"
   prs="$(_decide_pr_urls "$wsname" "$prs")"
   local fields route; route="$(_decide_route "$wsname" "$asker" "$topic")"
   fields="$(jq -nc --arg title "$title" --arg happened "$happened" --arg action "$action" --arg link "$link" \
@@ -921,10 +951,9 @@ _decide_label_changed() { # <id> <n> <label now, or empty> <label given> -> the 
 }
 
 _decide_close_locked() {
-  local rec="$1" by="$2" field="$3" value="$4" msg="$5" extra="${6:-}" n="${7:-}" label="${8:-}" ws id asker f cur now
+  local rec="$1" by="$2" field="$3" value="$4" msg="$5" extra="${6:-}" n="${7:-}" label="${8:-}" ws id asker cur now
   [ -n "$extra" ] || extra='{}'
   ws="$(jq -r .workspace <<< "$rec")"; id="$(jq -r .id <<< "$rec")"; asker="$(jq -r .asker <<< "$rec")"
-  f="$(_inbox_file "$ws")"
   # still open NOW, under the lock: whoever got here first answered it
   cur="$(decide_open_json "$ws" | jq -c --arg id "$id" 'select(.id == $id)' 2>/dev/null | sed -n 1p)"
   [ -n "$cur" ] || { c_err "cel decide: $id was already answered or dropped" >&2; return 1; }
@@ -933,7 +962,7 @@ _decide_close_locked() {
     now="$(jq -r --argjson n "$n" '.options[$n - 1].label // ""' <<< "$cur")"
     [ "$now" = "$label" ] || { c_err "$(_decide_label_changed "$id" "$n" "$now" "$label")" >&2; return 1; }
   fi
-  _inbox_append "$f" "$(jq -nc --arg id "$(date +%s%N)" --arg ts "$(date -Is)" --arg ref "$id" \
+  _decide_append "$ws" "$(jq -nc --arg id "$(date +%s%N)" --arg ts "$(date -Is)" --arg ref "$id" \
     --arg by "$by" --arg k "$field" --arg v "$value" --argjson x "$extra" \
     '{id: $id, ts: $ts, kind: "resolution", ref: $ref, by: $by, to: "owner", message: ("resolved by " + $by)} + {($k): $v} + $x')"
   cmd_inbox send "$asker" "$msg" --from "$by" --workspace "$ws" --kind status >/dev/null 2>&1 \
@@ -1144,7 +1173,7 @@ _decide_withdraw() {
     esac
   done
   [ -n "$why" ] || die "cel decide withdraw: --why is required"
-  local me; me="$(_inbox_me)"
+  local me; me="$(cmd_inbox whoami)"
   local rec; rec="$(_decide_find "$id")"
   [ -n "$rec" ] || die "cel decide withdraw: no open owner decision with id $id"
   [ "$(jq -r .asker <<< "$rec")" = "$me" ] \
@@ -1154,11 +1183,10 @@ _decide_withdraw() {
 }
 
 _decide_withdraw_locked() { # <ws> <id> <asker> <why>
-  local f; f="$(_inbox_file "$1")"
   decide_open_json "$1" | jq -e --arg id "$2" 'select(.id == $id)' >/dev/null 2>&1 \
     || { c_err "cel decide: $2 was already answered or dropped" >&2; return 1; }
   # no mail: the asker is the one closing it
-  _inbox_append "$f" "$(jq -nc --arg id "$(date +%s%N)" --arg ts "$(date -Is)" --arg ref "$2" \
+  _decide_append "$1" "$(jq -nc --arg id "$(date +%s%N)" --arg ts "$(date -Is)" --arg ref "$2" \
     --arg by "$3" --arg why "$4" \
     '{id: $id, ts: $ts, kind: "resolution", ref: $ref, by: $by, to: "owner",
       withdrawn: $why, message: ("withdrawn by " + $by + ": " + $why)}')"
@@ -1177,7 +1205,7 @@ _decide_confirm() {
     esac
   done
   [ "${#ids[@]}" -ge 1 ] || die "usage: cel decide confirm <id>... [--why <text>]"
-  local me; me="$(_inbox_me)"
+  local me; me="$(cmd_inbox whoami)"
   local id rec asker ws rc=0
   for id in "${ids[@]}"; do
     rec="$(_decide_find "$id")"
@@ -1188,7 +1216,7 @@ _decide_confirm() {
       *) c_err "cel decide confirm: $id was asked by $asker, not $me" >&2; rc=1; continue ;;
     esac
     ws="$(jq -r .workspace <<< "$rec")"
-    _inbox_append "$(_inbox_file "$ws")" "$(jq -nc --arg id "$(date +%s%N)" --arg ts "$(date -Is)" \
+    _decide_append "$ws" "$(jq -nc --arg id "$(date +%s%N)" --arg ts "$(date -Is)" \
       --arg ref "$id" --arg by "$me" --arg why "$why" \
       '{id: $id, ts: $ts, kind: "confirm", ref: $ref, by: $by, to: "owner", message: ("still needed, per " + $by)}
        + (if $why != "" then {why: $why} else {} end)')" || { rc=1; continue; }
@@ -1212,14 +1240,17 @@ _decide_migrate() {
   done
   local ws f n=0 id to msg
   for ws in $(_decide_all_ws); do
-    f="$(_inbox_file "$ws")"
+    f="$(cmd_inbox path --workspace "$ws")" || continue
     [ -f "$f" ] || continue
     while IFS=$'\t' read -r id to msg; do
       [ -n "$id" ] || continue
       n=$((n + 1))
       if [ "$apply" -eq 1 ]; then
-        _inbox_append_resolution "$f" "$id" "$to" "cel-decide-migrate"
-        printf 'resolved [%s] %s %s: %s\n' "$ws" "$id" "$to" "$msg"
+        if cmd_inbox resolve "$id" --by cel-decide-migrate --workspace "$ws" </dev/null >/dev/null 2>&1; then
+          printf 'resolved [%s] %s %s: %s\n' "$ws" "$id" "$to" "$msg"
+        else
+          c_warn "could not resolve [$ws] $id (cel inbox resolve $id --workspace $ws says why)" >&2
+        fi
       else
         printf 'would resolve [%s] %s %s: %s\n' "$ws" "$id" "$to" "$msg"
       fi

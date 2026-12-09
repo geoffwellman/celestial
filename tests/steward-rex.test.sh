@@ -1,6 +1,6 @@
 # shellcheck shell=bash
 source "$CEL_ROOT/lib/common.sh"
-source "$CEL_ROOT/lib/inbox.sh"   # cmd_inbox: what the steward left in the mailbox
+source "$CEL_ROOT/lib/rt.sh"   # cmd_inbox: what the steward left in the mailbox
 source "$CEL_ROOT/tests/lib/rt-fixture.sh"
 source "$CEL_ROOT/tests/lib/steward-parity.sh"
 # The last commit whose Rex steps were bash.

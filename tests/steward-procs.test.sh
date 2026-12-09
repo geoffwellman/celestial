@@ -1,6 +1,6 @@
 # shellcheck shell=bash
 source "$CEL_ROOT/lib/common.sh"
-source "$CEL_ROOT/lib/inbox.sh"   # cmd_inbox, _inbox_open_fp: what the steward left in the mailbox
+source "$CEL_ROOT/lib/rt.sh"   # cmd_inbox: what the steward left in the mailbox
 source "$CEL_ROOT/lib/serve.sh"   # _serve_dir_owner, as the steward asks it
 source "$CEL_ROOT/tests/lib/rt-fixture.sh"
 source "$CEL_ROOT/tests/lib/steward-parity.sh"
@@ -442,7 +442,7 @@ test_steward_reports_a_suite_lock_held_past_the_warning_and_clears_it() {
   assert_contains "$mail" "cleared: the suite lock is free again" || { _sl_down; return 1; }
   # one word for one change, however many ticks see it free
   assert_eq "$(printf '%s\n' "$mail" | grep -c 'cleared: ' || true)" "1" || { _sl_down; return 1; }
-  assert_eq "$(_inbox_open_fp alpha suite-lock steward root)" "" || { _sl_down; return 1; }
+  assert_eq "$(cmd_inbox open --fp suite-lock --from steward --for root --workspace alpha | tail -n1)" "" || { _sl_down; return 1; }
   _sl_down
 }
 
@@ -488,7 +488,7 @@ test_steward_names_the_suite_lock_holder_and_tells_it_and_root_once() {
   root_a="$(cmd_inbox read --for root --workspace alpha --all)"
   assert_eq "$(printf '%s\n' "$own" | grep -c 'cleared: the suite lock is free again' || true)" "1" || { _sl_down; return 1; }
   assert_eq "$(printf '%s\n' "$root_a" | grep -c 'cleared: the suite lock is free again' || true)" "1" || { _sl_down; return 1; }
-  assert_eq "$(_inbox_open_fp beta suite-lock steward beta-orch)" "" || { _sl_down; return 1; }
+  assert_eq "$(cmd_inbox open --fp suite-lock --from steward --for beta-orch --workspace beta | tail -n1)" "" || { _sl_down; return 1; }
   _sl_down
 }
 
@@ -580,7 +580,7 @@ test_steward_tells_the_owner_of_a_foreign_suite_lock_holders_directory() {
   assert_eq "$(cmd_inbox read --for root --workspace beta --all)" "" || { _sl_down; return 1; }
   _sl_free; _sl
   assert_contains "$(cmd_inbox read --for gadget-orch --workspace beta --all)" "cleared: the suite lock is free again" || { _sl_down; return 1; }
-  assert_eq "$(_inbox_open_fp beta suite-lock steward gadget-orch)" "" || { _sl_down; return 1; }
+  assert_eq "$(cmd_inbox open --fp suite-lock --from steward --for gadget-orch --workspace beta | tail -n1)" "" || { _sl_down; return 1; }
   _sl_down
 }
 
@@ -631,7 +631,7 @@ test_steward_clears_every_workspace_an_older_steward_told_about_the_suite_lock()
   _sl
   _sl_free; _sl
   for ws in alpha beta; do
-    assert_eq "$(_inbox_open_fp "$ws" suite-lock steward root)" "" || { _sl_down; return 1; }
+    assert_eq "$(cmd_inbox open --fp suite-lock --from steward --for root --workspace "$ws" | tail -n1)" "" || { _sl_down; return 1; }
     assert_contains "$(cmd_inbox read --for root --workspace "$ws" --all)" "cleared: the suite lock is free again" || { _sl_down; return 1; }
   done
   _sl_down

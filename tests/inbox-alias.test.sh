@@ -36,18 +36,26 @@ _ia_tos() { jq -r .to "$CEL_INBOX_DIR/demo.jsonl" | sort -u | tr '\n' ' '; }
 
 # --- one normalisation rule -------------------------------------------------
 
+# The mailbox a name reaches: what `cel inbox send` files the mail under.
+_ia_mailbox_of() { # <name>
+  local d; d="$(mktemp -d)"
+  CEL_INBOX_DIR="$d" _ia_cel inbox send "$1" x --from orch --workspace demo >/dev/null 2>&1
+  jq -r .to "$d/demo.jsonl" 2>/dev/null
+  rm -rf "$d"
+}
+
 test_alias_normalisation_is_idempotent_and_keeps_established_aliases() {
   local s once twice
   for s in "$FULL" "widget-platform/workstream-0042-chat-launch" "Widget-Platform-Workstream-0042-" \
            "$CANON" "$PHANTOM" "abc--" "abc-" "---abc" "9lives/x" "a very (long) name with spaces and symbols-----------"; do
-    once="$(bash -c 'source "$1/lib/common.sh"; source "$1/lib/inbox.sh"; _inbox_sanitise "$2"' _ "$CEL_ROOT" "$s")"
-    twice="$(bash -c 'source "$1/lib/common.sh"; source "$1/lib/inbox.sh"; _inbox_sanitise "$2"' _ "$CEL_ROOT" "$once")"
+    once="$(_ia_mailbox_of "$s")"
+    [ -n "$once" ] || { echo "no mailbox for [$s]"; return 1; }
+    twice="$(_ia_mailbox_of "$once")"
     assert_eq "$twice" "$once" || { echo "not idempotent for [$s]"; return 1; }
     [ "${#once}" -le 32 ] || { echo "too long: $once"; return 1; }
   done
   # the 32-character alias herdr already holds is NOT trimmed to 31
-  assert_eq "$(bash -c 'source "$1/lib/common.sh"; source "$1/lib/inbox.sh"; _inbox_sanitise "$2"' _ "$CEL_ROOT" "$FULL")" \
-            "widget-platform-workstream-0042-"
+  assert_eq "$(_ia_mailbox_of "$FULL")" "widget-platform-workstream-0042-"
 }
 
 # (The steward names mailboxes' agents with the Rust inbox's alias_norm, the
@@ -56,7 +64,7 @@ test_alias_normalisation_is_idempotent_and_keeps_established_aliases() {
 test_alias_rule_is_one_rule_across_inbox_and_run() {
   local s a b
   for s in "$FULL" "widget-platform/workstream-0042-chat-launch" "$CANON"; do
-    a="$(bash -c 'source "$1/lib/common.sh"; source "$1/lib/inbox.sh"; _inbox_sanitise "$2"' _ "$CEL_ROOT" "$s")"
+    a="$(_ia_mailbox_of "$s")"
     b="$(bash -c 'source "$1/lib/common.sh"; source "$1/lib/run.sh"; _run_agent_name "$2"' _ "$CEL_ROOT" "$s")"
     assert_eq "$b" "$a" || { echo "policies diverge for [$s]"; return 1; }
   done

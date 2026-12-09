@@ -1,8 +1,9 @@
 //! `cel inbox`: messages between agents that never type into a pane.
 //!
-//! The port of lib/inbox.sh's command (phase R2). Every subcommand's output
-//! and exit status are the bash command's; the formats and locks are
-//! docs/mailbox-contract.md, implemented in `cel-format`.
+//! The bash command's port (phase R2): every subcommand's output and exit
+//! status are the bash command's; the formats and locks are
+//! docs/mailbox-contract.md, implemented in `cel-format`. Bash libraries
+//! reach it through `cmd_inbox` (lib/rt.sh); there is no bash mailbox code.
 //!
 //! The same code runs inside a sandbox as `cel-agent`'s inbox
 //! ([`sandbox_main`]), and the host's sandbox relay appends with it
@@ -11,6 +12,7 @@
 
 mod ident;
 mod index;
+mod look;
 mod mail;
 mod migrate;
 pub mod notice;
@@ -24,6 +26,9 @@ mod watch;
 
 pub use ident::alias_norm;
 use ident::Ctx;
+// Who is alive to read a mailbox (the steward's root-mail step), and the
+// workspace a folder names (the run engine's mailbox reads).
+pub use ident::{reader_of, workspace_at};
 // For ported jobs that mailed through `cmd_inbox` (the steward): the same
 // records under the same locks, called in-process.
 pub use ident::pwd;
@@ -33,7 +38,7 @@ pub use mail::corrupt_report;
 pub use mail::jq_cmp;
 pub use open::{resolve_id, Refused};
 
-/// For the steward: `inbox_unread_json <ws> <who> 2>/dev/null` - the unread
+/// For the steward: what `count --json` lists, said quietly - the unread
 /// records, None when the mailbox does not parse (nothing said about it).
 pub fn unread_quiet(ws: &str, who: &str) -> Option<Vec<cel_format::json::Value>> {
     match mail::unread_rows(&Ctx::new(), ws, who) {
@@ -135,7 +140,7 @@ pub fn main(args: &[String]) -> i32 {
         Some((s, r)) => (s.as_str(), r),
         None => ("help", &[][..]),
     };
-    if matches!(sub, "send" | "read" | "count") {
+    if matches!(sub, "send" | "append" | "read" | "count") {
         if let Some(e) = ident::leftover_inbox_dir(sub) {
             return die(&e);
         }
@@ -143,6 +148,9 @@ pub fn main(args: &[String]) -> i32 {
     let ctx = Ctx::new();
     let r = match sub {
         "send" => send::send(&ctx, rest),
+        "append" => send::append_records(&ctx, rest),
+        "path" => look::path(&ctx, rest),
+        "mail" => look::mail(&ctx, rest),
         "read" => read::read(&ctx, rest),
         "count" => read::count(&ctx, rest),
         "watch" => watch::watch(&ctx, rest),

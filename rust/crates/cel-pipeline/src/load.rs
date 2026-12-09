@@ -109,6 +109,25 @@ pub fn ws_current(start: &Path) -> Option<PathBuf> {
         .map(Path::to_path_buf)
 }
 
+/// The records of the mailbox of the workspace at `ws` (the inbox's own
+/// rules for which workspace and which file), each line that parses as
+/// JSON; none when it holds no mailbox yet. Fails when the folder names no
+/// workspace or the file cannot be read.
+pub fn mailbox_records(ws: &Path) -> Result<Vec<Value>, String> {
+    let name =
+        cel_inbox::workspace_at(&ws.to_string_lossy()).ok_or("this folder names no workspace")?;
+    let f = cel_format::mailbox::mailbox_path(&cel_format::mailbox::inbox_dir(), &name);
+    let bytes = match std::fs::read(&f) {
+        Ok(b) => b,
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(Vec::new()),
+        Err(e) => return Err(format!("cannot read the mailbox {}: {e}", f.display())),
+    };
+    Ok(String::from_utf8_lossy(&bytes)
+        .split('\n')
+        .filter_map(|l| serde_json::from_str(l).ok())
+        .collect())
+}
+
 /// The workspace a pipeline file belongs to: `<ws>/.cel/pipelines/<f>`
 /// with `<ws>/workspace.yaml` beside it.
 pub fn ws_of(file: &Path) -> Option<PathBuf> {

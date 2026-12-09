@@ -2,7 +2,10 @@
 # RANKING WHAT IS LEFT IN A MAILBOX.
 #
 # Runs over the UNREAD set only: ranking orders what is waiting, it is not a
-# way of living with an unread pile.
+# way of living with an unread pile. `cel inbox open --ranked` (Rust) hands
+# it that set - the reader's unread records, one JSON line each on stdin, a
+# look that moves no cursor - and names the score cache (CEL_TRIAGE_CACHE,
+# triage.cache in the inbox folder).
 #
 # WHAT THE MODEL DOES, AND ONLY THAT: it supplies a LEVEL per message. Counts,
 # ages, ordering, the cut and the fallback are the code's. A classifier that
@@ -24,8 +27,6 @@ _CEL_TRIAGE=1
 . "${BASH_SOURCE[0]%/*}/config.sh"
 # shellcheck source=lib/manifest.sh
 . "${BASH_SOURCE[0]%/*}/manifest.sh"
-# shellcheck source=lib/inbox.sh
-. "${BASH_SOURCE[0]%/*}/inbox.sh"
 
 # The levels, concrete and in order. Vague levels ("high", "medium") make a
 # classifier guess at the rubric; these say what a person would DO.
@@ -58,9 +59,10 @@ triage_top_n() {
 # dashboard polls every few seconds and the shell is a fresh process every
 # time, so an in-memory cache would be a score per draw - a provider bill per
 # operator per day. A message is scored once and never again; ids are
-# immutable and so is the text behind them.
+# immutable and so is the text behind them. Where it is is the inbox's to
+# say.
 _triage_cache_file() {
-  printf '%s' "${CEL_TRIAGE_CACHE:-$(_inbox_dir)/triage.cache}"
+  printf '%s' "${CEL_TRIAGE_CACHE:?cel inbox open --ranked names the triage cache}"
 }
 
 _triage_cached() { # <id> -> rank, or nothing
@@ -176,13 +178,11 @@ _triage_score() { # <json-lines on stdin>
   done <<< "$all_ids"
 }
 
-# The unread mail for a reader, each item carrying a `rank`, highest first.
+# The unread mail on stdin, each item carrying a `rank`, highest first.
 # THE ORDERING IS THE CODE'S: rank descending, then oldest first, so the line
 # at the top is the most urgent thing that has been waiting longest.
-# A corrupt mailbox is unknown, not empty: inbox_unread_json has named the
-# file on stderr, and this returns 1 with nothing ranked.
-triage_ranked() { # <ws> <who>
-  local items; items="$(inbox_unread_json "$1" "$2")" || return 1
+triage_ranked() { # <unread records on stdin>
+  local items; items="$(cat)"
   [ -n "$items" ] || return 0
   local cached unscored id
   unscored=""
@@ -217,9 +217,9 @@ triage_ranked() { # <ws> <who>
 # The top `inbox.top_n`, one line each, then `and N more`. The cut is here,
 # not in the model: a ranker that also decided how much to show would be able
 # to hide something by scoring it low AND shortening the list.
-triage_render() { # <ws> <who> [json]
-  local ws="$1" who="$2" json="${3:-0}" n top ranked
-  ranked="$(triage_ranked "$ws" "$who")" || return 1
+triage_render() { # [json] <unread records on stdin>
+  local json="${1:-0}" n top ranked
+  ranked="$(triage_ranked)" || return 1
   [ -n "$ranked" ] || return 0
   if [ "$json" = 1 ]; then printf '%s\n' "$ranked"; return 0; fi
   top="$(triage_top_n)"

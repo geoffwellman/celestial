@@ -550,6 +550,11 @@ case "$1 ${2:-}" in
       exit 1
     fi
     printf '  \033[32m✓\033[0m dash serves the installed commit\n' ;;
+  'inbox open')
+    # `cel inbox open --fp <key>`: the open ids the test planted for that key
+    # (FAKE_OPEN_FP="<key> <id>..."), none for any other key.
+    read -r k ids <<<"${FAKE_OPEN_FP:-}"
+    case " $* " in *" --fp $k "*) [ -z "$k" ] || printf '%s\n' $ids ;; esac ;;
   'pages --restart')
     if [ -n "${FAKE_STRAY:-}" ]; then sleep 30 & echo $! >"$FAKE_STRAY"; fi ;;
 esac
@@ -631,7 +636,7 @@ test_update_resolves_the_dashboard_notice_once_it_serves_the_install() {
     '{"id":"1000000000000000111","ts":"2026-12-07T09:00:00Z","from":"steward","to":"root","kind":"blocked","fp":"dash-not-current","message":"cel update installed abc1234, but the dashboard did not restart onto it"}' \
     '{"id":"1000000000000000112","ts":"2026-12-07T09:00:00Z","from":"steward","to":"root","kind":"blocked","fp":"something-else","message":"other"}' \
     >"$CEL_INBOX_DIR/alpha.jsonl"
-  out="$(cmd_update --skip-agents 2>&1)" || rc=$?
+  out="$(FAKE_OPEN_FP='dash-not-current 1000000000000000111' cmd_update --skip-agents 2>&1)" || rc=$?
   assert_eq "$rc" 0 || { echo "$out"; _upd_cleanup; return 1; }
   sha="$(git -C "$ROOT" rev-parse --short HEAD)"
   assert_contains "$(cat "$FAKE_CEL_LOG")" 'inbox resolve 1000000000000000111 --by steward --workspace alpha' || { cat "$FAKE_CEL_LOG"; _upd_cleanup; return 1; }

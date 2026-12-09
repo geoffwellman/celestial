@@ -19,10 +19,10 @@
 //! per condition through the fingerprint, and taken down when it stops being
 //! true.
 //!
-//! The mail is read in-process (cel-inbox: `inbox_unread_json`, `cel inbox
-//! open`). Through the bridge, because the rules live in other bash: the
-//! registry, which agent reads a mailbox (`inbox_reader_of`) and the AFK
-//! state (`afk_state_json`, the one place `expired` is decided).
+//! The mail is read in-process (cel-inbox: the unread rows, `cel inbox
+//! open`, and who is alive to read a mailbox). Through the bridge, because
+//! the rules live in other bash: the registry and the AFK state
+//! (`afk_state_json`, the one place `expired` is decided).
 
 use super::{done, raw_or, read_fields, Step};
 use crate::say::warn;
@@ -230,15 +230,14 @@ fn unread(t: &mut Tick) -> Step<()> {
         // says nothing this tick about this workspace. (The bash meant this
         // but read it as `reader="$(...)"; rc=$?` under errexit, which ended
         // the whole tick with exit 2 instead.)
-        let r = t.ask(&["inbox_reader_of", &ws, "root"])?;
-        if !r.ok() {
+        let Some(reader) = cel_inbox::reader_of("root") else {
             continue;
-        }
-        if !r.out.is_empty() {
+        };
+        if !reader.is_empty() {
             t.inbox.clear(
                 &ws,
                 &key,
-                &format!("{} is reading root's mail in {ws} again", r.out),
+                &format!("{reader} is reading root's mail in {ws} again"),
                 "root",
             );
             continue;
@@ -259,7 +258,7 @@ fn unread(t: &mut Tick) -> Step<()> {
     Ok(())
 }
 
-/// `inbox_oldest_unread_secs <ws> root 'escalation|decision|blocked'`: the
+/// How long root's oldest unread escalation, decision or blocker waited: the
 /// age of the first unread item (any sender, file order) of those kinds -
 /// jq's `test` on a kind that is not a string ends the stream - else 0.
 fn oldest_secs(rows: &[Value]) -> i64 {

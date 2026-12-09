@@ -14,7 +14,7 @@
 # CEL_ROLE (`env CEL_ROLE=solo CEL_PRODUCT=x bash -c ...`) is its own nearest
 # launch; that spelling is the guard's to refuse (_guard_cel_env_tamper).
 # The check always runs. Its one seam, CEL_PROC_DIR (the proc root a test
-# builds, as lib/inbox.sh's), is honoured only under this checkout's own
+# builds, as the Rust inbox's), is honoured only under this checkout's own
 # suite (cel_under_suite, lib/common.sh: decided by the process's ancestry,
 # never by a variable); anywhere else the root is /proc. So a test that runs
 # a writing verb as an agent gives it a launch fixture - nothing exported

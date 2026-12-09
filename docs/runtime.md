@@ -269,10 +269,11 @@ workspace crate) so a dependency added there cannot reach root unchecked.
 * **`cel inbox`** (R2), crate `cel-inbox` with the formats in `cel-format`:
   every subcommand, output and exit status unchanged. The on-disk contract is
   [mailbox-contract.md](mailbox-contract.md); the user-facing page is
-  [inbox.md](inbox.md#the-command-is-rust). `cel inbox open --ranked` still
-  asks `lib/triage.sh` through a bash bridge, and the workspace, registry
-  and roster lookups go through `lib/` helpers the same way. Bash libraries
-  that send or resolve call `cmd_inbox`, which now runs the Rust command.
+  [inbox.md](inbox.md#the-command-is-rust). `cel inbox open --ranked` hands
+  the reader's unread mail to `lib/triage.sh` through a bash bridge, and the
+  workspace, registry and agent-list lookups go through `lib/` helpers the
+  same way. No bash mailbox code is left: bash libraries that send, file,
+  resolve or look call `cmd_inbox` (lib/rt.sh), the Rust command in a child.
 * **`cel steward`** and **`cel gc`** (R1), crates `cel-steward` and `cel-gc`,
   with `/proc` reading and the bash bridge in `cel-proc`. Their unit, flags,
   output lines, tick claim, keep cache and state files are unchanged

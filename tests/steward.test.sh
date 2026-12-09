@@ -4,6 +4,7 @@ source "$CEL_ROOT/lib/steward.sh"
 source "$CEL_ROOT/tests/lib/rt-fixture.sh"
 source "$CEL_ROOT/tests/lib/steward-parity.sh"   # sp_snapshot
 source "$CEL_ROOT/tests/lib/ports.sh"
+source "$CEL_ROOT/tests/lib/mail-record.sh"
 rt_fixture_install  # `cel inbox` is the Rust runtime (lib/rt.sh)
 
 # THE STEP AS THE TICK RUNS IT. The subscription, usage-pace, root-mail and
@@ -117,14 +118,18 @@ test_steward_concurrent_note_forget_and_service_writes_lose_none() {
 
 # A worker's mailbox name and its herdr agent name are the same string by
 # construction - that identity is what lets the steward nudge a worker at all,
-# so it is asserted rather than assumed. Both go through the same sanitiser
-# from <repo>-<branch>; only the separator in the source differs.
+# so it is asserted rather than assumed. The mailbox is what `cel inbox send`
+# files mail under, from <repo>-<branch>; the agent name is the launcher's,
+# from <repo>/<branch>; only the separator in the source differs.
 test_worker_mailbox_name_is_its_agent_name() {
-  source "$CEL_ROOT/lib/inbox.sh"
   source "$CEL_ROOT/lib/run.sh"
-  assert_eq "$(_inbox_sanitise 'widget-WG-1-feature')" "$(_run_agent_name 'widget/WG-1-feature')"
+  local d; d="$(mktemp -d)"
+  CEL_INBOX_DIR="$d" "$CEL_ROOT/bin/cel" inbox send 'widget-WG-1-feature' x --from t --workspace w >/dev/null 2>&1
   # and a hyphenated repo name survives both intact
-  assert_eq "$(_inbox_sanitise 'long-product-name-ABCD-38-x')" "$(_run_agent_name 'long-product-name/ABCD-38-x')"
+  CEL_INBOX_DIR="$d" "$CEL_ROOT/bin/cel" inbox send 'long-product-name-ABCD-38-x' x --from t --workspace w >/dev/null 2>&1
+  assert_eq "$(jq -r .to "$d/w.jsonl")" "$(_run_agent_name 'widget/WG-1-feature')
+$(_run_agent_name 'long-product-name/ABCD-38-x')"
+  rm -rf "$d"
 }
 
 # --- an orchestrator's workspace ---------------------------------------------
@@ -208,7 +213,7 @@ test_steward_clear_takes_every_open_item_down_with_one_line() {
   local j
   for j in 1 2 3; do _steward_clear alpha orch-stale "stale launch differences in alpha are gone"; done
   assert_eq "$(_stale_cleared_count)" 1
-  assert_eq "$(_inbox_open_fp alpha orch-stale steward root)" ""
+  assert_eq "$(cmd_inbox open --fp orch-stale --from steward --for root --workspace alpha | tail -n1)" ""
   rm -rf "$T"
 }
 
@@ -222,7 +227,7 @@ test_steward_clear_says_nothing_when_the_item_could_not_be_resolved() {
   _steward_clear alpha orch-stale "stale launch differences in alpha are gone"
   eval "$real"
   assert_eq "$(_stale_cleared_count)" 0
-  assert_eq "$(_inbox_open_fp alpha orch-stale steward root)" 1690000000000000001
+  assert_eq "$(cmd_inbox open --fp orch-stale --from steward --for root --workspace alpha | tail -n1)" 1690000000000000001
   rm -rf "$T"
 }
 
@@ -535,12 +540,12 @@ test_cel96_afk_expired_is_one_item_counting_raises_and_resolves_when_cleared() {
   local f="$CEL_INBOX_DIR/alpha.jsonl" id
   # one item, two updates on it: a count of three on one unresolved condition
   assert_eq "$(jq -s '[.[] | select(.fp == "afk-expired" and .kind == "status")] | length' "$f")" "1"
-  id="$(_inbox_open_fp alpha afk-expired steward root)"
+  id="$(cmd_inbox open --fp afk-expired --from steward --for root --workspace alpha | tail -n1)"
   assert_eq "$(jq -s --arg i "$id" '1 + ([.[] | select(.kind == "update" and .ref == $i)] | length)' "$f")" "3"
   cmd_afk off >/dev/null 2>&1
   _step afk_sweep >/dev/null 2>&1
-  assert_eq "$(_inbox_open_fp alpha afk-expired steward root)" ""
-  assert_eq "$(_inbox_open_fp beta afk-expired steward root)" ""
+  assert_eq "$(cmd_inbox open --fp afk-expired --from steward --for root --workspace alpha | tail -n1)" ""
+  assert_eq "$(cmd_inbox open --fp afk-expired --from steward --for root --workspace beta | tail -n1)" ""
   assert_eq "$(jq -s --arg i "$id" '[.[] | select(.kind == "resolution" and .ref == $i)] | length' "$f")" "1"
   _afk_sweep_teardown
 }
@@ -608,14 +613,14 @@ test_steward_warns_once_about_an_account_on_pace_for_its_cap() {
   # a warning, not a blocker: one status item, the repeats roll up onto it
   local f="$CEL_INBOX_DIR/alpha.jsonl" id
   assert_eq "$(jq -s '[.[] | select(.fp == "usage-pace")] | length' "$f")" "1"
-  id="$(_inbox_open_fp alpha usage-pace steward root)"
+  id="$(cmd_inbox open --fp usage-pace --from steward --for root --workspace alpha | tail -n1)"
   [ -n "$id" ] || { echo "no open usage-pace item"; return 1; }
   assert_contains "$(jq -r 'select(.fp == "usage-pace") | .message' "$f")" "ana@alpha.test"
   assert_eq "$(jq -s --arg i "$id" '[.[] | select(.kind == "update" and .ref == $i)] | length' "$f")" "2"
   # off pace again: the steward takes its own item down
   _pace_set 20 172800
   _step usage_pace >/dev/null 2>&1
-  assert_eq "$(_inbox_open_fp alpha usage-pace steward root)" ""
+  assert_eq "$(cmd_inbox open --fp usage-pace --from steward --for root --workspace alpha | tail -n1)" ""
   assert_eq "$(jq -s --arg i "$id" '[.[] | select(.kind == "resolution" and .ref == $i)] | length' "$f")" "1"
   rm -rf "$T"
 }
@@ -642,13 +647,13 @@ test_steward_clears_the_pace_item_once_the_reset_passes_and_never_cites_it() {
   _pace_fixture 97 600
   _step usage_pace CEL_STEWARD_WINDOW=0 >/dev/null 2>&1
   local f="$CEL_INBOX_DIR/alpha.jsonl" id past i
-  id="$(_inbox_open_fp alpha usage-pace steward root)"
+  id="$(cmd_inbox open --fp usage-pace --from steward --for root --workspace alpha | tail -n1)"
   [ -n "$id" ] || { echo "no open usage-pace item"; return 1; }
   # the reset goes by; the cached reading still says 97%
   _pace_set 97 -3600
   past="$(jq -r '.[0].windows[0].resets_at' "$T/subs.json")"
   for i in 1 2 3; do _step usage_pace CEL_STEWARD_WINDOW=0 >/dev/null 2>&1; done
-  assert_eq "$(_inbox_open_fp alpha usage-pace steward root)" ""
+  assert_eq "$(cmd_inbox open --fp usage-pace --from steward --for root --workspace alpha | tail -n1)" ""
   assert_eq "$(jq -s --arg i "$id" '[.[] | select(.kind == "update" and .ref == $i)] | length' "$f")" "0"
   if grep -qF "$past" "$f"; then echo "cited a reset already past: $past"; return 1; fi
   rm -rf "$T"
@@ -694,14 +699,14 @@ _reset_pace_case() { # <window>
   local f="$CEL_INBOX_DIR/alpha.jsonl" id past i
   _reset_reading "$1" 97 5
   _step usage_pace >/dev/null 2>&1
-  id="$(_inbox_open_fp alpha usage-pace steward root)"
+  id="$(cmd_inbox open --fp usage-pace --from steward --for root --workspace alpha | tail -n1)"
   [ -n "$id" ] || { echo "97% of $1 raised no usage-pace item"; return 1; }
   # the reset passes and nothing re-reads the account - the incident: the
   # gateway's reading sat in the cache four hours past its reset
   _reset_passes
   past="$(jq -r '.windows[0].resets_at' "$(_sub_cache_file claude pi)")"
   for i in 1 2 3; do _step usage_pace CEL_STEWARD_WINDOW=0 >/dev/null 2>&1; done
-  assert_eq "$(_inbox_open_fp alpha usage-pace steward root)" ""
+  assert_eq "$(cmd_inbox open --fp usage-pace --from steward --for root --workspace alpha | tail -n1)" ""
   assert_eq "$(jq -s --arg i "$id" '[.[] | select(.kind == "update" and .ref == $i)] | length' "$f")" "0"
   assert_eq "$(jq -s --arg i "$id" '[.[] | select(.kind == "resolution" and .ref == $i)] | length' "$f")" "1"
   # the raise quoted it while it was ahead; nothing said since does
@@ -712,13 +717,13 @@ _reset_pace_case() { # <window>
     _step subscriptions CEL_STEWARD_WINDOW=0 >/dev/null 2>&1
     _step usage_pace CEL_STEWARD_WINDOW=0 >/dev/null 2>&1
   done
-  assert_eq "$(_inbox_open_fp alpha usage-pace steward root)" ""
+  assert_eq "$(cmd_inbox open --fp usage-pace --from steward --for root --workspace alpha | tail -n1)" ""
   assert_eq "$(jq -s '[.[] | select((.message // "") | startswith("cleared:"))] | length' "$f")" "1"
   assert_eq "$(_sub_line "$(subscription_list --cached | jq -c '.[0]')")" "$1 reset, no fresh reading   unreadable: the usage endpoint could not be read - not signed in here, or it is down"
   # the new window, read fresh and over the line: raised again, at once
   _reset_reading "$1" 97 600
   _step usage_pace >/dev/null 2>&1
-  [ -n "$(_inbox_open_fp alpha usage-pace steward root)" ] || {
+  [ -n "$(cmd_inbox open --fp usage-pace --from steward --for root --workspace alpha | tail -n1)" ] || {
     echo "a fresh post-reset reading at 97% of $1 raised nothing"; return 1; }
   rm -rf "$T"
 }
@@ -730,18 +735,18 @@ _reset_sub_case() { # <window>
   local f="$CEL_INBOX_DIR/alpha.jsonl" id i
   _reset_reading "$1" 97 5
   _step subscriptions >/dev/null 2>&1
-  id="$(_inbox_open_fp alpha sub-claude-pi steward root)"
+  id="$(cmd_inbox open --fp sub-claude-pi --from steward --for root --workspace alpha | tail -n1)"
   [ -n "$id" ] || { echo "97% of $1 raised no subscription item"; return 1; }
   _reset_passes
   for i in 1 2 3; do _step subscriptions CEL_STEWARD_WINDOW=0 >/dev/null 2>&1; done
-  assert_eq "$(_inbox_open_fp alpha sub-claude-pi steward root)" ""
+  assert_eq "$(cmd_inbox open --fp sub-claude-pi --from steward --for root --workspace alpha | tail -n1)" ""
   assert_eq "$(jq -s --arg i "$id" '[.[] | select(.kind == "update" and .ref == $i)] | length' "$f")" "0"
   assert_eq "$(jq -s '[.[] | select((.message // "") | startswith("cleared:"))] | length' "$f")" "1"
   assert_contains "$(jq -r 'select((.message // "") | startswith("cleared:")) | .message' "$f")" "$1 reset, no fresh reading"
   assert_eq "$(_sub_line "$(subscription_list --cached | jq -c '.[0]')")" "$1 reset, no fresh reading   unreadable: the usage endpoint could not be read - not signed in here, or it is down"
   _reset_reading "$1" 97 600
   _step subscriptions >/dev/null 2>&1
-  [ -n "$(_inbox_open_fp alpha sub-claude-pi steward root)" ] || {
+  [ -n "$(cmd_inbox open --fp sub-claude-pi --from steward --for root --workspace alpha | tail -n1)" ] || {
     echo "a fresh post-reset reading at 97% of $1 raised nothing"; return 1; }
   rm -rf "$T"
 }
@@ -781,12 +786,12 @@ test_steward_keeps_alerting_on_a_spent_week_a_failed_read_cannot_refresh() {
   local f="$CEL_INBOX_DIR/alpha.jsonl" id i
   _spent_week_reading
   _step subscriptions >/dev/null 2>&1
-  id="$(_inbox_open_fp alpha sub-claude-pi steward root)"
+  id="$(cmd_inbox open --fp sub-claude-pi --from steward --for root --workspace alpha | tail -n1)"
   [ -n "$id" ] || { echo "a spent week raised no item"; return 1; }
   # ten minutes on, the account's read fails
   touch -d "@$(( $(date +%s) - 600 ))" "$(_sub_cache_file claude pi)"
   for i in 1 2 3; do _step subscriptions CEL_STEWARD_WINDOW=0 >/dev/null 2>&1; done
-  assert_eq "$(_inbox_open_fp alpha sub-claude-pi steward root)" "$id"
+  assert_eq "$(cmd_inbox open --fp sub-claude-pi --from steward --for root --workspace alpha | tail -n1)" "$id"
   assert_eq "$(jq -s '[.[] | select((.message // "") | startswith("cleared:"))] | length' "$f")" "0"
   assert_contains "$(jq -s -r --arg i "$id" '[.[] | select(.kind == "update" and .ref == $i) | .message] | last // ""' "$f")" \
     "spent its 7d window (100%, last known reading"
@@ -813,11 +818,11 @@ test_steward_says_an_account_unread_for_hours_instead_of_forecasting_it() {
   msg="$(jq -r 'select(.fp == "usage-pace") | .message' "$f")"
   assert_contains "$msg" "ana@alpha.test (claude) not read since $old: needs login: cel gateway login claude - the gateway cannot refresh it (invalid grant) (last known 7d 73% not forecast)"
   if printf '%s' "$msg" | grep -q 'at reset'; then echo "forecast an unread account: $msg"; return 1; fi
-  [ -n "$(_inbox_open_fp alpha usage-pace steward root)" ] || { echo "no open usage-pace item"; return 1; }
+  [ -n "$(cmd_inbox open --fp usage-pace --from steward --for root --workspace alpha | tail -n1)" ] || { echo "no open usage-pace item"; return 1; }
   # a fresh reading under the line takes it down
   _pace_set 10 172800
   _step usage_pace >/dev/null 2>&1
-  assert_eq "$(_inbox_open_fp alpha usage-pace steward root)" ""
+  assert_eq "$(cmd_inbox open --fp usage-pace --from steward --for root --workspace alpha | tail -n1)" ""
   rm -rf "$T"
 }
 
@@ -1256,8 +1261,7 @@ esac
 exit 0
 SH
   chmod +x "$T/bin/gh" "$T/bin/herdr"
-  source "$CEL_ROOT/lib/inbox.sh"
-  _decision_card alpha d1 '[{"ref":"widget#7"},{"ref":"widget#9"},{"ref":"widget#11"},{"ref":"widget#12"}]' > "$(_inbox_file alpha)"
+  _decision_card alpha d1 '[{"ref":"widget#7"},{"ref":"widget#9"},{"ref":"widget#11"},{"ref":"widget#12"}]' > "$(cmd_inbox path --workspace alpha)"
 }
 _decision_card() { # <ws> <id> <prs-json>: an open owner decision, as `cel decide ask` records it
   jq -nc --arg id "$2" --argjson prs "$3" '{id: $id, ts: "2020-01-01T00:00:00+00:00", to: "owner", from: "bundle-orch",
@@ -1266,7 +1270,7 @@ _decision_card() { # <ws> <id> <prs-json>: an open owner decision, as `cel decid
 
 test_steward_pr_held_matches_the_repo_name_forms() {
   _decision_pr_fixture
-  _decision_card alpha d1 '[{"ref":"widget#7"}]' > "$(_inbox_file alpha)"
+  _decision_card alpha d1 '[{"ref":"widget#7"}]' > "$(cmd_inbox path --workspace alpha)"
   _steward_held_prs_load
   local wsdir="$T/alpha"
   _steward_pr_held alpha "$wsdir" widget 7 || { echo "declared name"; rm -rf "$T"; return 1; }
@@ -1482,7 +1486,7 @@ _solo_changes_fixture() {
   mkdir -p "$CEL_INBOX_DIR"
   CEL_STEWARD_STATE="$T/state" _STEWARD_STATE="$T/state"
   : > "$T/mail"; : > "$T/gh.log"
-  cmd_inbox() { printf '%s\n' "$*" >> "$T/mail"; }
+  mail_record_to "$T/mail"
   solo_ready_prs() { :; }   # the approved half: tests/solo-visibility.test.sh
   _sc_head "$SC_A"
   cat > "$T/gh" <<EOF

@@ -59,10 +59,10 @@ _drive_send() { # <orch> <message> [--workspace w] [--json]
   info="$(_drive_node find "$orch")" || die "cel agent send: refusing - '$orch' is not a running orchestrator"
   [ -n "$ws" ] || ws="$(jq -r '.workspace // ""' <<<"$info")"
   [ -n "$ws" ] || die "cel agent send: cannot tell $orch's workspace; pass --workspace"
-  # shellcheck source=lib/inbox.sh
-  . "$CEL_ROOT/lib/inbox.sh"
+  # shellcheck source=lib/rt.sh
+  . "${BASH_SOURCE[0]%/*}/rt.sh"
   local id
-  id="$(_inbox_send "$orch" "$msg" --from owner --kind owner --workspace "$ws")" || die "cel agent send: mail failed"
+  id="$(cmd_inbox send "$orch" "$msg" --from owner --kind owner --workspace "$ws")" || die "cel agent send: mail failed"
   if [ "$json" -eq 1 ]; then
     jq -nc --arg id "$id" --arg to "$orch" --arg ws "$ws" '{id: $id, to: $to, workspace: $ws, state: "queued"}'
   else
