@@ -31,6 +31,7 @@ mod run;
 mod secret;
 pub mod steps;
 mod ty;
+pub mod verdicts;
 
 pub use cards::Decide;
 pub use check::{check, Problem};

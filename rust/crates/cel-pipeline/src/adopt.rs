@@ -40,8 +40,8 @@ use serde_json::{json, Map, Value};
 use crate::check::check;
 use crate::hands::Host;
 use crate::load::{self, READ_SECS};
-use crate::model::{Kind, Pipeline, Step};
-use crate::run::{Adopted, Adopting, Creating, Event, Position, Run, RunState};
+use crate::model::{Judges, Kind, Pipeline, Step};
+use crate::run::{Adopted, Adopting, Creating, Event, Position, Run};
 use crate::ty::Ty;
 
 /// An open PR, as its forge gives it (lib/forge.sh's PR object).
@@ -401,34 +401,6 @@ pub fn adopt(ws: &Path, ask: &Ask, reads: &mut dyn Reads) -> Adoption {
     out
 }
 
-/// The PRs a run is of: the one it was adopted from, and every value of
-/// type `pr` in its input and in what its steps handed over.
-fn prs_of(st: &RunState) -> Vec<String> {
-    let is_pr = |t: &Ty| matches!(t, Ty::Named(n) if n == "pr");
-    let mut out: Vec<String> = st.adopted.iter().map(|a| a.pr.clone()).collect();
-    let fields = st
-        .pipeline
-        .input
-        .iter()
-        .map(|f| (f, Some(&st.input)))
-        .chain(
-            st.pipeline
-                .steps
-                .iter()
-                .zip(&st.steps)
-                .flat_map(|(p, s)| p.returns.iter().map(move |f| (f, s.handover.as_ref()))),
-        );
-    for (f, held) in fields {
-        if !is_pr(&f.ty) {
-            continue;
-        }
-        if let Some(v) = held.and_then(|h| h.get(&f.name)).and_then(Value::as_str) {
-            out.push(v.to_string());
-        }
-    }
-    out
-}
-
 /// WHAT ADOPT KNOWS OF A PRODUCT'S RUNS: every PR that has a run, with that
 /// run's id (the oldest, when it has several), from each run's log as long
 /// as it was when it was read.
@@ -452,7 +424,7 @@ impl Runs {
                 continue;
             }
             let st = r.state().map_err(|e| cannot(&e))?;
-            for pr in prs_of(&st) {
+            for pr in st.prs() {
                 match self.by_pr.entry(pr) {
                     Entry::Vacant(e) => {
                         e.insert(r.id().to_string());
@@ -586,9 +558,7 @@ enum Stage<'a> {
 /// A choice that is a review's verdict: it has both of the words `cel pr
 /// review` records.
 fn is_verdict(words: &[String]) -> bool {
-    ["approved", "changes"]
-        .iter()
-        .all(|w| words.iter().any(|x| x == w))
+    Judges::of(words) == Some(Judges::Review)
 }
 
 /// WHAT AN ADOPTED STEP HANDS OVER for a field of type `ty`: what the PR
@@ -858,6 +828,7 @@ fn place(
         verdict: verdict.into(),
         head: Some(pr.head.clone()),
         note: w.note.clone(),
+        scope_drift: None,
     };
     let h = match given {
         Ok(h) => h,

@@ -3,7 +3,9 @@
 //! `run show` read run records; `tick` is one pass of the run engine over
 //! this workspace's runs, moving them and running their steps (the steward
 //! runs it); `adopt` makes a run of an open PR ([`crate::adopt`]); `key`
-//! gives an agent step's agent its step key.
+//! gives an agent step's agent its step key; `verdict` writes a plain
+//! reviewer's verdict into the PR's run, and `verdicts` reads what a PR's
+//! runs hold at a head ([`crate::verdicts`]).
 
 use std::path::{Path, PathBuf};
 
@@ -27,6 +29,9 @@ usage: cel pipeline validate [<product> | <file.yaml>]... [--json]
        cel pipeline tick [<product>] [--json]
        cel pipeline adopt <repo>#<n> | <product> [--dry-run] [--json]
        cel pipeline key <product> <run-id> <step>
+       cel pipeline verdict <product> <repo>#<n> <approved|changes> --head <sha> --by <alias>
+                            [--note <text>] [--scope-drift <word>] [--json]
+       cel pipeline verdicts <product> <repo>#<n> --head <sha> [--json]
 
   validate checks pipeline files (docs/pipelines.md). With no argument:
   every file in this workspace's .cel/pipelines/. A product's name reads
@@ -74,11 +79,24 @@ usage: cel pipeline validate [<product> | <file.yaml>]... [--json]
   key prints the step key of an agent step that is running: an agent gets
   its own step's key only (as an agent reads only its own mail), a person
   any. The agent's handover carries it (docs/pipelines.md \"Step keys\").
+  verdict writes the plain reviewer's verdict on a PR into each run of the
+  PR that is at a review step (`cel pr review` runs it, before it records
+  the verdict itself): a verdict on that step at <sha>, with its note and
+  its scope drift (none, scope, size or non_convergence, where the step
+  returns one). The run takes it only at its current head - the latest
+  commit handed over before the step - so a verdict for any other head is
+  refused, and written nowhere. By the agent that gives it (--by) or a
+  person; never by a solo agent or a lead. A PR with no run at a review
+  step has nothing to write: it says so, and exits 0.
+  verdicts says what a PR's runs hold at <sha>: its runs, the latest
+  review verdict there (with its scope drift) and the latest QA outcome
+  there (the risk checkpoint reads it).
   --json prints JSON instead.
   Exit 0: every file is valid (saved, for save), the runs were read, every
-  run was passed over, or every PR was adopted or had a run; 1: a file is
-  not valid, an agent asked to save, a run or file cannot be read or
-  written, or a PR was not adopted; 2: a usage error.
+  run was passed over, every PR was adopted or had a run, or a verdict was
+  written (or had no run to go to); 1: a file is not valid, an agent asked
+  to save, a run or file cannot be read or written, a PR was not adopted,
+  or a run refused a verdict; 2: a usage error.
 ";
 
 pub fn main(args: &[String]) -> i32 {
@@ -93,6 +111,8 @@ pub fn main(args: &[String]) -> i32 {
         "tick" => tick(rest),
         "adopt" => crate::adopt::main(rest, USAGE),
         "key" => key(rest),
+        "verdict" => verdict(rest),
+        "verdicts" => verdicts(rest),
         "help" | "--help" | "-h" => {
             print!("{USAGE}");
             0
@@ -788,6 +808,199 @@ fn key(args: &[String]) -> i32 {
     }
 }
 
+/// The options `verdict` and `verdicts` take, and their words.
+#[derive(Default)]
+struct VerdictArgs<'a> {
+    words: Vec<&'a str>,
+    head: Option<&'a str>,
+    by: Option<&'a str>,
+    note: Option<&'a str>,
+    drift: Option<&'a str>,
+    json: bool,
+}
+
+fn verdict_args<'a>(verb: &str, args: &'a [String]) -> Result<VerdictArgs<'a>, i32> {
+    let usage = |why: &str| {
+        eprint!("cel pipeline {verb}: {why}\n\n{USAGE}");
+        Err(2)
+    };
+    let mut a = VerdictArgs::default();
+    let mut it = args.iter();
+    while let Some(w) = it.next() {
+        let slot = match w.as_str() {
+            "--json" => {
+                a.json = true;
+                continue;
+            }
+            "-h" | "--help" => {
+                print!("{USAGE}");
+                return Err(0);
+            }
+            "--head" => &mut a.head,
+            "--by" if verb == "verdict" => &mut a.by,
+            "--note" if verb == "verdict" => &mut a.note,
+            "--scope-drift" if verb == "verdict" => &mut a.drift,
+            s if s.starts_with('-') => return usage(&format!("unknown argument '{s}'")),
+            s => {
+                a.words.push(s);
+                continue;
+            }
+        };
+        match it.next() {
+            Some(v) => *slot = Some(v.as_str()),
+            None => return usage(&format!("{w} takes a value")),
+        }
+    }
+    let Some(h) = a.head else {
+        return usage("--head <sha> is required: a verdict is at the head it was given at");
+    };
+    if !(7..=64).contains(&h.len()) || !h.bytes().all(|c| c.is_ascii_hexdigit()) {
+        return usage(&format!("--head is a commit id, 7 to 64 hex digits, not '{h}'"));
+    }
+    if let Some(pr) = a.words.get(1) {
+        let n = pr.rsplit_once('#').and_then(|(r, n)| {
+            (!r.is_empty())
+                .then_some(n)
+                .and_then(|n| n.parse::<u64>().ok())
+        });
+        if n.is_none_or(|n| n == 0) {
+            return usage(&format!("'{pr}' is not <repo>#<pr-number>"));
+        }
+    }
+    Ok(a)
+}
+
+/// `cel pipeline verdict <product> <repo>#<n> <approved|changes> --head
+/// <sha> --by <alias> [--note <text>] [--scope-drift <word>] [--json]`:
+/// the plain reviewer's verdict, into each run of the PR at a review step
+/// ([`crate::verdicts::record`]).
+fn verdict(args: &[String]) -> i32 {
+    let a = match verdict_args("verdict", args) {
+        Ok(a) => a,
+        Err(rc) => return rc,
+    };
+    let [product, pr, word] = a.words.as_slice() else {
+        eprint!("cel pipeline verdict: it takes a product, a PR (<repo>#<n>) and the verdict\n\n{USAGE}");
+        return 2;
+    };
+    if !matches!(*word, "approved" | "changes") {
+        eprint!("cel pipeline verdict: a reviewer's verdict is approved or changes, not '{word}'\n\n{USAGE}");
+        return 2;
+    }
+    let Some(by) = a.by else {
+        eprint!("cel pipeline verdict: --by <alias> is required: an unattributed verdict is not a review\n\n{USAGE}");
+        return 2;
+    };
+    // A verdict is its giver's: an agent records only its own, and the
+    // author's agent (solo) and the product's lead record none - the rule
+    // `cel pr review` applies.
+    if let Ok(role) = std::env::var("CEL_ROLE") {
+        if matches!(role.as_str(), "solo" | "lead") {
+            eprintln!("cel pipeline verdict: a {role} agent does not review - the PR's reviewer records its verdict; nothing written");
+            return 1;
+        }
+    }
+    if let Some(own) = cel_inbox::agent_mailbox() {
+        if own != by {
+            eprintln!("cel pipeline verdict: this agent is {own}, not {by} - an agent records only its own verdict; nothing written");
+            return 1;
+        }
+    }
+    let cwd = std::env::current_dir().unwrap_or_else(|_| PathBuf::from("."));
+    let Some(ws) = load::ws_current(&cwd) else {
+        eprintln!("cel pipeline verdict: not in a workspace - runs are kept in a workspace's .cel/runs/");
+        return 2;
+    };
+    let v = crate::run::Verdict {
+        verdict: (*word).to_string(),
+        head: a.head.map(String::from),
+        note: a.note.filter(|n| !n.trim().is_empty()).map(String::from),
+        scope_drift: a.drift.map(String::from),
+        by: by.to_string(),
+        at: String::new(),
+    };
+    match crate::verdicts::record(&ws, product, pr, &v, time::epoch_secs()) {
+        Ok(runs) => {
+            if a.json {
+                println!("{}", json!({"pr": pr, "runs": runs}));
+            } else if runs.is_empty() {
+                println!("{pr}: no run of it is at a review step - no run's record to write");
+            } else {
+                println!(
+                    "{pr}: {word} at {}, in the record of run {} at its review step",
+                    a.head.unwrap_or_default().chars().take(12).collect::<String>(),
+                    runs.join(", ")
+                );
+            }
+            0
+        }
+        Err(e) => {
+            eprintln!("cel pipeline verdict: {e} - nothing written");
+            1
+        }
+    }
+}
+
+/// `cel pipeline verdicts <product> <repo>#<n> --head <sha> [--json]`:
+/// what the PR's runs hold at that head ([`crate::verdicts::at_head`]).
+fn verdicts(args: &[String]) -> i32 {
+    let a = match verdict_args("verdicts", args) {
+        Ok(a) => a,
+        Err(rc) => return rc,
+    };
+    let [product, pr] = a.words.as_slice() else {
+        eprint!("cel pipeline verdicts: it takes a product and a PR (<repo>#<n>)\n\n{USAGE}");
+        return 2;
+    };
+    let cwd = std::env::current_dir().unwrap_or_else(|_| PathBuf::from("."));
+    let Some(ws) = load::ws_current(&cwd) else {
+        eprintln!("cel pipeline verdicts: not in a workspace - runs are kept in a workspace's .cel/runs/");
+        return 2;
+    };
+    let head = a.head.unwrap_or_default();
+    match crate::verdicts::at_head(&ws, product, pr, head) {
+        Ok(v) if a.json => {
+            println!("{v}");
+            0
+        }
+        Ok(v) => {
+            let h12: String = head.chars().take(12).collect();
+            let runs: Vec<&str> = v["runs"]
+                .as_array()
+                .into_iter()
+                .flatten()
+                .filter_map(Value::as_str)
+                .collect();
+            if runs.is_empty() {
+                println!("{pr}: no run");
+                return 0;
+            }
+            println!("{pr} at {h12}: run {}", runs.join(", "));
+            let r = &v["review"];
+            match r["verdict"].as_str() {
+                Some(w) => println!(
+                    "  review: {w} by {}{}",
+                    r["by"].as_str().unwrap_or("?"),
+                    r["scope_drift"]
+                        .as_str()
+                        .map(|d| format!(", scope drift {d}"))
+                        .unwrap_or_default()
+                ),
+                None => println!("  review: none at this head"),
+            }
+            match v["qa"]["outcome"].as_str() {
+                Some(o) => println!("  qa: {o} by {}", v["qa"]["by"].as_str().unwrap_or("?")),
+                None => println!("  qa: none at this head"),
+            }
+            0
+        }
+        Err(e) => {
+            eprintln!("cel pipeline verdicts: {e}");
+            1
+        }
+    }
+}
+
 fn at_step(s: &RunState) -> Value {
     match s.at {
         Position::Step(i) => s.pipeline.steps[i].id.clone().into(),
@@ -924,7 +1137,11 @@ fn text(s: &RunState) -> String {
                 if let Some(h) = &v.head {
                     t += &format!(" at {}", h.chars().take(7).collect::<String>());
                 }
-                t + &format!(" by {}", v.by)
+                t += &format!(" by {}", v.by);
+                match v.scope_drift.as_deref() {
+                    Some(d) if d != "none" => t + &format!(", scope drift {d}"),
+                    _ => t,
+                }
             },
         );
         rows.push([

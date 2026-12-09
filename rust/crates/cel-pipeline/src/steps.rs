@@ -76,7 +76,7 @@ use cel_format::time;
 use serde_json::{json, Map, Value};
 
 use crate::engine::{heard, is, not_a_person, CardAsk, Cards, Heard, ENGINE};
-use crate::model::{Decision, Kind, Lifespan, RunsOn, Step};
+use crate::model::{Decision, Kind, Lifespan, RunsOn, Step, SCOPE_DRIFT};
 use crate::run::{
     dur, fields_problems, Event, Position, Run, RunError, RunState, StepStatus, SPEND_FLOOR_USD,
 };
@@ -591,28 +591,6 @@ fn at(
     start(run, st, i, now, cards, hands, said)
 }
 
-/// The latest handed-over value of a field of named type `ty` before step
-/// `i` (the nearest step first), else the run's input's.
-fn latest_of_type(st: &RunState, i: usize, ty: &str) -> Option<String> {
-    let named = |t: &Ty| matches!(t, Ty::Named(n) if n == ty);
-    for j in (0..i).rev() {
-        let Some(h) = &st.steps[j].handover else {
-            continue;
-        };
-        for f in st.pipeline.steps[j].returns.iter().filter(|f| named(&f.ty)) {
-            if let Some(v) = h.get(&f.name).and_then(Value::as_str) {
-                return Some(v.to_string());
-            }
-        }
-    }
-    st.pipeline
-        .input
-        .iter()
-        .filter(|f| named(&f.ty))
-        .find_map(|f| st.input.get(&f.name).and_then(Value::as_str))
-        .map(String::from)
-}
-
 /// What step `i` takes, from the steps before it (the nearest first, its
 /// latest round's handover) and the run's input; why not, naming the
 /// field, when one has not been handed over.
@@ -869,7 +847,7 @@ fn start(
     let round = st.steps[i].rounds + 1;
     if !p.when_paths.is_empty() {
         let globs = p.when_paths.join(", ");
-        match latest_of_type(st, i, "pr") {
+        match st.latest_of_type(i, "pr") {
             Some(pr) => match hands.touches(&pr, &p.when_paths) {
                 Ok(None) => {
                     let reason = format!("the change ({pr}) touches no path under {globs}");
@@ -1011,7 +989,7 @@ fn start(
                 RunsOn::Sandbox { provider, .. } => Place::Sandbox {
                     provider: provider.clone(),
                     max_usd: cap(st, p),
-                    git_ref: latest_of_type(st, i, "sha"),
+                    git_ref: st.latest_of_type(i, "sha"),
                     env: p.env.clone(),
                     timeout_secs: i64::from(st.pipeline.timeout_minutes(i).unwrap_or(0)) * 60,
                 },
@@ -1278,7 +1256,64 @@ fn ended_said(ev: &Event) -> String {
     match ev {
         Event::Returned { step, .. } => format!("{step} returned its fields"),
         Event::Failed { step, reason } => format!("{step} failed: {reason}"),
+        Event::Verdict {
+            step,
+            verdict,
+            head,
+            ..
+        } => format!(
+            "{step}'s verdict, {verdict}{}, is in the run's record",
+            head.as_deref()
+                .map(|h| format!(" at {}", h.chars().take(12).collect::<String>()))
+                .unwrap_or_default()
+        ),
         _ => String::new(),
+    }
+}
+
+/// A STEP THAT JUDGES - a review's verdict, QA's outcome
+/// ([`Step::judgement`]) - writes that verdict into the run's record with
+/// its return, through the handover its agent sent with its step key: a
+/// `verdict` on the step, by its agent (or the steward, for a command), at
+/// the head it judged - the commit it returns when it returns one, else
+/// the one it was handed - with its `scope_drift` when it returns one. The
+/// record takes a verdict only at the run's current head
+/// ([`RunState::head_at`]): one at another head fails the step, the reason
+/// saying so, and nothing of its handover is taken. Any other end is as it
+/// was. `before` are the events written ahead of it (its cost).
+fn with_verdict(
+    st: &RunState,
+    i: usize,
+    before: &[(String, Event)],
+    ended: Event,
+) -> Vec<(String, Event)> {
+    let p = &st.pipeline.steps[i];
+    let (Event::Returned { handover, .. }, Some((f, _))) = (&ended, p.judgement()) else {
+        return vec![eng(ended)];
+    };
+    let word = |name: &str| handover.get(name).and_then(Value::as_str).map(String::from);
+    let head = p
+        .returns
+        .iter()
+        .find(|r| matches!(&r.ty, Ty::Named(n) if n == "sha"))
+        .and_then(|r| word(&r.name))
+        .or_else(|| st.head_at(i));
+    let verdict = Event::Verdict {
+        step: p.id.clone(),
+        verdict: word(&f.name).unwrap_or_default(),
+        head,
+        note: None,
+        scope_drift: word(SCOPE_DRIFT),
+    };
+    let by = st.step_agent(i).unwrap_or_else(|| ENGINE.to_string());
+    let out = vec![eng(ended), (by, verdict)];
+    let all: Vec<(String, Event)> = before.iter().cloned().chain(out.iter().cloned()).collect();
+    match st.fits_after(&all) {
+        Ok(()) => out,
+        Err(why) => vec![eng(Event::Failed {
+            step: p.id.clone(),
+            reason: format!("its verdict cannot be recorded: {why}"),
+        })],
     }
 }
 
@@ -1611,8 +1646,9 @@ fn collect(
         }
         Kind::Decision(Decision::Owner) => return owner_answer(st, i, cards, said),
     };
-    said.push(ended_said(&ended));
-    out.push(eng(ended));
+    let ended = with_verdict(st, i, &out, ended);
+    said.extend(ended.iter().map(|(_, ev)| ended_said(ev)));
+    out.extend(ended);
     out
 }
 

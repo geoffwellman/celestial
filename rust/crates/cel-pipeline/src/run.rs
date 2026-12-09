@@ -43,7 +43,7 @@ use serde_json::{Map, Value};
 
 use crate::check::{check, Problem};
 use crate::model::{
-    cond, Decision, Field, Kind, Lifespan, Pipeline, Rule, Step, Target, Unmatched,
+    cond, Decision, Field, Kind, Lifespan, Pipeline, Rule, Step, Target, Unmatched, SCOPE_DRIFT,
 };
 use crate::ty::{is_word, Ty, NAMED};
 
@@ -147,11 +147,14 @@ pub enum Event {
     /// touched).
     Skipped { step: String, reason: String },
     /// A verdict on a step's work: a review's, QA's, the checkpoint's call.
+    /// A review's may say how far the change has drifted from its handover
+    /// (`scope_drift`, one of [`crate::model::DRIFTS`]).
     Verdict {
         step: String,
         verdict: String,
         head: Option<String>,
         note: Option<String>,
+        scope_drift: Option<String>,
     },
     /// Money spent, in US dollars: by a step, or by the run as a whole.
     Cost {
@@ -262,11 +265,13 @@ impl Event {
                 verdict,
                 head,
                 note,
+                scope_drift,
             } => {
                 put("step", step.clone().into());
                 put("verdict", verdict.clone().into());
                 put("head", opt(head));
                 put("note", opt(note));
+                put("scope_drift", opt(scope_drift));
             }
             Event::Cost { step, usd, note } => {
                 put("step", opt(step));
@@ -341,6 +346,7 @@ impl Event {
                 verdict: s("verdict")?,
                 head: opt("head"),
                 note: opt("note"),
+                scope_drift: opt("scope_drift"),
             },
             "cost" => Event::Cost {
                 step: opt("step"),
@@ -437,6 +443,8 @@ pub struct Verdict {
     /// The head it was given at, when it was given at one.
     pub head: Option<String>,
     pub note: Option<String>,
+    /// A review's word on how far the change has drifted from its handover.
+    pub scope_drift: Option<String>,
     pub by: String,
     pub at: String,
 }
@@ -632,6 +640,14 @@ pub struct RunState {
 /// empty sum of floats is (a run with no cost would show `USD -0.00`).
 fn micro(usd: f64) -> f64 {
     (usd * 1e6).round() / 1e6 + 0.0
+}
+
+/// Do two commit ids name the same commit? The same hex digits, or one the
+/// start of the other: a `sha` is 7 to 64 of them, so one handed over may
+/// be the short form of the other.
+pub(crate) fn same_commit(a: &str, b: &str) -> bool {
+    let (a, b) = (a.to_ascii_lowercase(), b.to_ascii_lowercase());
+    a.len() >= 7 && b.len() >= 7 && (a.starts_with(&b) || b.starts_with(&a))
 }
 
 impl RunState {
@@ -955,6 +971,131 @@ impl RunState {
             .or_else(|| self.input.get(name).map(|v| (v.clone(), None)))
     }
 
+    /// The latest handed-over value of a field of named type `ty` before
+    /// step `i` (the nearest step first, its latest round), else the run's
+    /// input's.
+    pub(crate) fn latest_of_type(&self, i: usize, ty: &str) -> Option<String> {
+        let named = |t: &Ty| matches!(t, Ty::Named(n) if n == ty);
+        for j in (0..i).rev() {
+            let Some(h) = &self.steps[j].handover else {
+                continue;
+            };
+            for f in self.pipeline.steps[j].returns.iter().filter(|f| named(&f.ty)) {
+                if let Some(v) = h.get(&f.name).and_then(Value::as_str) {
+                    return Some(v.to_string());
+                }
+            }
+        }
+        self.pipeline
+            .input
+            .iter()
+            .filter(|f| named(&f.ty))
+            .find_map(|f| self.input.get(&f.name).and_then(Value::as_str))
+            .map(String::from)
+    }
+
+    /// THE HEAD STEP `i` JUDGES, the run's current head as that step sees
+    /// it: the latest commit (a field of type `sha`) handed over before it,
+    /// else the run's input's. None when nothing has handed one over.
+    pub fn head_at(&self, i: usize) -> Option<String> {
+        self.latest_of_type(i, "sha")
+    }
+
+    /// The PRs the run is of: the one it was adopted from, and every value
+    /// of type `pr` in its input and in what its steps handed over.
+    pub fn prs(&self) -> Vec<String> {
+        let is_pr = |t: &Ty| matches!(t, Ty::Named(n) if n == "pr");
+        let mut out: Vec<String> = self.adopted.iter().map(|a| a.pr.clone()).collect();
+        let fields = self
+            .pipeline
+            .input
+            .iter()
+            .map(|f| (f, Some(&self.input)))
+            .chain(
+                self.pipeline
+                    .steps
+                    .iter()
+                    .zip(&self.steps)
+                    .flat_map(|(p, s)| p.returns.iter().map(move |f| (f, s.handover.as_ref()))),
+            );
+        for (f, held) in fields {
+            if !is_pr(&f.ty) {
+                continue;
+            }
+            if let Some(v) = held.and_then(|h| h.get(&f.name)).and_then(Value::as_str) {
+                out.push(v.to_string());
+            }
+        }
+        out
+    }
+
+    /// Would `events`, each with its writer, fit as the run's next events,
+    /// in turn? Why not, when one does not. Nothing changes either way.
+    pub(crate) fn fits_after(&self, events: &[(String, Event)]) -> Result<(), String> {
+        let mut st = self.clone();
+        let at = st.updated_at.clone();
+        for (by, ev) in events {
+            st.take(ev, by, &at)?;
+        }
+        Ok(())
+    }
+
+    /// A VERDICT ON STEP `i` IS AT THE RUN'S CURRENT HEAD: when anything has
+    /// handed a commit over before the step ([`RunState::head_at`]), the
+    /// verdict names exactly that head - one at another head (the change
+    /// moved on, or it was never this run's) is refused, and so is one that
+    /// names none. A step that returns its verdict in a choice (a review's
+    /// approved|changes, QA's pass|fail) takes one of those words, and a
+    /// `scope_drift` only on a step that returns one, as one of its words.
+    fn verdict_fits(
+        &self,
+        i: usize,
+        verdict: &str,
+        head: Option<&str>,
+        drift: Option<&str>,
+    ) -> Result<(), String> {
+        let p = &self.pipeline.steps[i];
+        let id = &p.id;
+        let h12 = |h: &str| h.chars().take(12).collect::<String>();
+        if let Some(cur) = self.head_at(i) {
+            match head {
+                Some(h) if same_commit(h, &cur) => {}
+                Some(h) => {
+                    return Err(format!(
+                        "a verdict on {id} is at the run's current head, {} (the latest commit handed over before {id}), not at {}: the change has moved on from that head, or it is not this run's - judge the current head",
+                        h12(&cur),
+                        h12(h)
+                    ))
+                }
+                None => {
+                    return Err(format!(
+                        "a verdict on {id} names the head it judged: the run's current head is {}",
+                        h12(&cur)
+                    ))
+                }
+            }
+        }
+        if let Some((f, _)) = p.judgement() {
+            fits(&f.ty, &Value::from(verdict)).map_err(|_| {
+                format!(
+                    "{id} returns its verdict in {} ({}), so a verdict on it is one of those, not \"{verdict}\"",
+                    f.name, f.ty
+                )
+            })?;
+        }
+        if let Some(d) = drift {
+            let Some(f) = p.returns.iter().find(|f| f.name == SCOPE_DRIFT) else {
+                return Err(format!(
+                    "{id} returns no {SCOPE_DRIFT}, so a verdict on it says nothing of one (\"{d}\")"
+                ));
+            };
+            fits(&f.ty, &Value::from(d)).map_err(|_| {
+                format!("{id}'s {SCOPE_DRIFT} is one of {}, not \"{d}\"", f.ty)
+            })?;
+        }
+        Ok(())
+    }
+
     /// The agent that does step `i`, as the run engine names it: a
     /// one-time step's lane for its latest round, once it has started, and
     /// the product's agent for a long-lived step it owns. None for any other
@@ -1125,12 +1266,15 @@ impl RunState {
                 verdict,
                 head,
                 note,
+                scope_drift,
             } => {
                 let i = self.step_index(step)?;
+                self.verdict_fits(i, verdict, head.as_deref(), scope_drift.as_deref())?;
                 self.steps[i].verdicts.push(Verdict {
                     verdict: verdict.clone(),
                     head: head.clone(),
                     note: note.clone(),
+                    scope_drift: scope_drift.clone(),
                     by: by.to_string(),
                     at: at.to_string(),
                 });
@@ -1636,7 +1780,8 @@ impl RunState {
                     .iter()
                     .map(|v| {
                         serde_json::json!({"verdict": v.verdict, "head": opt(&v.head),
-                            "note": opt(&v.note), "by": v.by, "at": v.at})
+                            "note": opt(&v.note), "scope_drift": opt(&v.scope_drift),
+                            "by": v.by, "at": v.at})
                     })
                     .collect();
                 let (kind, lifespan, owner) = p.kind.words();
@@ -2691,7 +2836,7 @@ fn logged(
 ) -> Value {
     const SHORT: &[&str] = &[
         "step", "to", "rule", "if", "reason", "limit", "then", "usd", "note", "verdict", "head",
-        "card", "via", "start", "bytes",
+        "scope_drift", "card", "via", "start", "bytes",
     ];
     let mut o = Map::new();
     o.insert("seq".into(), seq.into());
