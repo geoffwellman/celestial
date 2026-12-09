@@ -39,6 +39,24 @@ unreported native conversation unless `--fresh` is given. Rex sessions appear
 alongside Herdr agents in Celestial's inventory (`cel agent list`, `cel fleet`,
 the dashboard), and Herdr's pane cleanup never closes a Rex terminal.
 
+## Agent classes
+
+Every agent on `cel agent list` has a class - how long it lives - shown
+beside its name (and as `class` in `cel agent list --json`). It is read from
+what the agent is, so a Herdr pane has one as well as a Rex session:
+
+| Class | Who | How long it lives |
+|---|---|---|
+| `core` | core | Its resumable session, across every workspace. |
+| `product` | a product's own agent (`<product>-orch`), its lead, and a lane the owner started | Its conversation is its job: it keeps its resumable session. |
+| `long-lived` | a recurring job's agent, lane `job-<id>` of the product's agent ([pipelines.md](pipelines.md#recurring-jobs)) | Its role, its folder (a warm checkout) and its memory file outlive its jobs; **each job starts a fresh session**, never the last job's conversation. |
+| `one-time` | an agent made for one piece of work: a pipeline step's (lane `<run's 4 hex>-<step>-r<round>`), a PR's reviewer or QA agent, a team member, a direct pane | It goes when its work ends. A step's agent leaves nothing behind ([pipelines.md](pipelines.md#when-a-step-ends)). |
+
+A lane's class comes from its name alone: a step's lane and a job's lane
+have the shapes above, and any other lane is one the owner started. An agent
+standing in no lane folder is core by name or role, a product's own by role
+(or a name ending `-orch` or `-lead`), and otherwise one-time.
+
 ## Restarting a Rex agent
 
 A product agent's Rex session also holds its reviewers' and team members'

@@ -16,6 +16,9 @@
 #       [<the forge_pr_view object>, ...]
 #       --since keeps the PRs merged (for merged) or updated (otherwise) on or
 #       after that day, and stops reading pages once they are older.
+#   forge_issue_list <wsdir> <repo> [--limit N]
+#       [{number, title, author, created_at, url}, ...] - the repo's open
+#       issues (never its PRs), newest first, at most N (default 30).
 #   forge_pr_checks <wsdir> <repo> <number>
 #       {head_sha, base_ref, checks: [{name, status: queued|in_progress|completed,
 #        conclusion, url}], required: [name, ...],
@@ -140,6 +143,7 @@ _CEL_FORGE=1
 
 forge_pr_view()    { _forge_call pr_view "$@"; }
 forge_pr_list()    { _forge_call pr_list "$@"; }
+forge_issue_list() { _forge_call issue_list "$@"; }
 forge_pr_checks()  { _forge_call pr_checks "$@"; }
 forge_pr_reviews() { _forge_call pr_reviews "$@"; }
 forge_pr_files()   { _forge_call pr_files "$@"; }
@@ -412,6 +416,29 @@ _forge_github_pr_list() { # <wsdir> <slug> <state> [--author L] [--head B] [--li
   fi
   out="$(_forge_gh "$wsdir" "${args[@]}" --limit "$_FL_LIMIT" --json "$_FORGE_GH_PR_FIELDS")" || return 1
   printf '%s' "$out" | jq -c "$_FORGE_JQ_GH"' if type == "array" then map(gh_pr) else error("not a list") end'
+}
+
+# issue_list's argument, one reading for both backends: sets _IL_LIMIT.
+_forge_issue_args() { # [--limit N]
+  _IL_LIMIT=30
+  while [ $# -gt 0 ]; do
+    case "$1" in
+      --limit) [[ "${2:-}" =~ ^[1-9][0-9]*$ ]] || { printf "forge issue_list: --limit needs a positive number (got: '%s')\n" "${2:-}" >&2; return 1; }
+               _IL_LIMIT="$2"; shift 2 ;;
+      *) printf 'forge issue_list: unknown argument: %s\n' "$1" >&2; return 1 ;;
+    esac
+  done
+}
+
+_forge_github_issue_list() { # <wsdir> <slug> [--limit N]
+  local wsdir="$1" slug="$2" out _IL_LIMIT
+  shift 2
+  _forge_issue_args "$@" || return 1
+  out="$(_forge_gh "$wsdir" issue list --repo "$slug" --state open --limit "$_IL_LIMIT" --json number,title,author,createdAt,url)" || return 1
+  printf '%s' "$out" | jq -c "$_FORGE_JQ_GH"' if type == "array" then
+      map(if (.number | type) == "number" then . else error("not an issue") end
+        | {number, title: (.title | _s), author: (.author.login | _s), created_at: (.createdAt | _s), url: (.url | _s)})
+    else error("not a list") end'
 }
 
 # The PR's checks from its rollup (latest run of each, CEL_JQ_LATEST_CHECKS)
@@ -904,6 +931,19 @@ _forge_forgejo_pr_list() { # <wsdir> <desc> <state> [--author L] [--head B] [--l
          | select($a == "" or .user.login == $a)
          | select($h == "" or .head.ref == $h)]
     | unique_by(.number) | sort_by(-.number) | .[:$n] | map(fj_pr)'
+}
+
+# Its open issues: the issues endpoint lists PRs too, so they are asked out
+# (`type=issues`) and filtered out again here.
+_forge_forgejo_issue_list() { # <wsdir> <desc> [--limit N]
+  local desc="$2" issues _IL_LIMIT
+  shift 2
+  _forge_issue_args "$@" || return 1
+  issues="$(_forge_fj_pages issue_list "$(_forge_fj_host "$desc")" "$(_forge_fj_api "$desc")/issues?state=open&type=issues" . "$_IL_LIMIT")" || return 1
+  printf '%s' "$issues" | jq -c --argjson n "$_IL_LIMIT" "$_FORGE_JQ_FJ"'
+    [.[] | if (.number | type) == "number" then . else error("not an issue") end | select(.pull_request == null)]
+    | unique_by(.number) | sort_by(-.number) | .[:$n]
+    | map({number, title: (.title | _s), author: (.user.login | _s), created_at: (.created_at | _s), url: (.html_url | _s)})'
 }
 
 # The checks are the head commit's combined status - the latest status of

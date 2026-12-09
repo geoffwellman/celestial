@@ -277,6 +277,39 @@ SH
   chmod +x "$RT/bin/herdr"
 }
 
+# EVERY AGENT ON THE LIST HAS A CLASS, read from what it is (docs/sessions-
+# herdr-and-rex.md "Agent classes"): core; a product's own agent, which keeps
+# its resumable session - the product agent, its lead, a lane the owner
+# started; a recurring job's agent (lane job-<id>), long-lived with a fresh
+# session per job, standing in its folder or below it; and an agent made for
+# one piece of work - a pipeline step's lane, a PR's reviewer, a direct pane.
+test_rex_agent_list_says_each_agents_class() {
+  _rext_setup
+  local W="$RT/ws" out
+  cat > "$RT/bin/herdr" <<SH
+#!/bin/bash
+[ "\$*" = 'agent list' ] || exit 1
+jq -cn '{result: {agents: [
+  {name: "core", cwd: "$RT/core", pane_id: "w1:p1", agent: "omp", agent_status: "idle"},
+  {name: "widget-orch", cwd: "$W/repos/widget", pane_id: "w1:p2", agent: "omp", agent_status: "idle"},
+  {name: "widget-lead", cwd: "$W/.cel/leads/widget", pane_id: "w1:p3", agent: "omp", agent_status: "idle"},
+  {name: "widget-ui", cwd: "$W/.cel/solo/widget/lane-ui", pane_id: "w1:p4", agent: "omp", agent_status: "working"},
+  {name: "widget-job-reviewer", cwd: "$W/.cel/solo/widget/lane-job-reviewer/wt", pane_id: "w1:p5", agent: "omp", agent_status: "idle"},
+  {name: "widget-a1b2-build-r1", cwd: "$W/.cel/solo/widget/lane-a1b2-build-r1", pane_id: "w1:p6", agent: "omp", agent_status: "working"},
+  {name: "widget-pr-3-review", cwd: "$RT/reviews/widget-pr-3", pane_id: "w1:p7", agent: "omp", agent_status: "idle"},
+  {name: "widget-direct", cwd: "$W/repos/widget", pane_id: "w1:p8", agent: "omp", agent_status: "idle"}]}}'
+SH
+  out="$(cd "$W" && "$CEL_ROOT/bin/cel" agent list --json 2>&1)" || { echo "$out"; _rext_down; return 1; }
+  assert_eq "$(jq -c '[.result.agents[] | "\(.name)=\(.class)"]' <<<"$out")" \
+    '["core=core","widget-orch=product","widget-lead=product","widget-ui=product","widget-job-reviewer=long-lived","widget-a1b2-build-r1=one-time","widget-pr-3-review=one-time","widget-direct=one-time"]' \
+    || { _rext_down; return 1; }
+  # the table says it beside each name
+  out="$(cd "$W" && "$CEL_ROOT/bin/cel" agent list 2>&1)" || { echo "$out"; _rext_down; return 1; }
+  assert_contains "$out" $'widget-job-reviewer\tlong-lived\therdr\tomp\tidle\tw1:p5' || { echo "$out"; _rext_down; return 1; }
+  assert_contains "$out" $'core\tcore\therdr\tomp\tidle\tw1:p1' || { echo "$out"; _rext_down; return 1; }
+  _rext_down
+}
+
 # Nothing starts the herdr server after a reboot. Its "no server" is no herdr
 # agent, not an unreadable inventory: on 29-30 Nov 2026 reading it as
 # unreadable refused every Rex agent's resume for 15 hours.

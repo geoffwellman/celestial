@@ -2394,6 +2394,39 @@ rex_upgrade_round() {
   _rex_generation_unlock
 }
 
+# AN AGENT'S CLASS (docs/sessions-herdr-and-rex.md "Agent classes"): how long
+# it lives, read from what it is - its role, its name and the folder it stands
+# in - so every row of `cel agent list` has one, Herdr's as well as Rex's:
+#   core        core
+#   product     a product's own agent, which keeps its resumable session: the
+#               product agent (<product>-orch), its lead, and a lane the owner
+#               started
+#   long-lived  a recurring job's agent (docs/pipelines.md "Recurring jobs"),
+#               lane job-<id>: its role, its folder and its memory file outlive
+#               its jobs, and each job is a fresh session
+#   one-time    an agent made for one piece of work and gone when it ends: a
+#               pipeline step's (lane <run's 4 hex>-<step>-r<round>), a PR's
+#               reviewer or QA agent, a team member, a direct pane
+# A step's lane and a job's lane are told apart by name alone: these two
+# patterns are the only definition (lib/pipeline.sh shuts down only the first).
+CEL_STEP_LANE_RE='^[0-9a-f]{4}-[a-z0-9]+(-[a-z0-9]+)*-r[0-9]+$'
+CEL_JOB_LANE_PREFIX=job-
+_CEL_AGENT_CLASS_JQ='def agent_class:
+  (((.cwd // "") | [capture("/\\.cel/solo/[^/]+/lane-(?<l>[^/]+)(/|$)").l] | first) // "") as $lane
+  | (.role // "") as $r | (.name // "") as $n
+  | if $r == "core" or $n == "core" then "core"
+    elif $lane != "" then
+      (if ($lane | test($step_lane)) then "one-time" elif ($lane | startswith($job_lane)) then "long-lived" else "product" end)
+    elif $r == "solo" or $r == "orchestrator" or $r == "lead" or ($n | test("-(orch|lead)$")) then "product"
+    else "one-time" end;'
+# The roster (cel_agent_list) with each agent's class, through jq <filter>.
+cel_agent_classed() { # <jq filter over the roster, agent_class defined>
+  local roster
+  roster="$(cel_agent_list)" || return 1
+  jq "${@:2}" --arg step_lane "$CEL_STEP_LANE_RE" --arg job_lane "$CEL_JOB_LANE_PREFIX" \
+    "$_CEL_AGENT_CLASS_JQ $1" <<<"$roster"
+}
+
 cmd_sessions() {
   case "${1:-}" in
     note)
@@ -2434,9 +2467,9 @@ cmd_sessions() {
           CEL_REX_UPGRADE_FORCE=1 exec "$CEL_ROOT/bin/cel" steward --step rex_upgrade ;;
         *) die 'usage: cel agent rex-upgrade [--check | --force]' ;;
       esac ;;
-    --json) cel_agent_list ;;
+    --json) cel_agent_classed '.result.agents |= map(. + {class: agent_class})' -c ;;
     owed) shift; _rex_owed_cmd "$@" ;;
-    '') cel_agent_list | jq -r '.result.agents[] | [ .name, (.backend // "herdr"), .agent, (.agent_status // "unknown"), .pane_id ] | @tsv' ;;
+    '') cel_agent_classed '.result.agents[] | [ .name, agent_class, (.backend // "herdr"), .agent, (.agent_status // "unknown"), .pane_id ] | @tsv' -r ;;
     *) die 'usage: cel agent list [--json] | owed [--drop <name>] | retire-reviewer <repo>#<pr> [--focus F | --qa F] [--workspace W] [--dry-run] | rex-upgrade [--check | --force]' ;;
   esac
 }

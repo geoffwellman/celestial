@@ -1088,7 +1088,7 @@ export const createV2 = ({ cfg, run, cached, cache, CEL_ROOT, INBOX_DIR, REGISTR
         : 'A decision runs this step in the steward: it has no agent terminal.' } };
     }
     if (!base.agent) {
-      return { code: 200, v: { ...base, note: step.owner && step.owner !== 'product-agent' ? `Its owner, ${step.owner}, has no agent yet.` : 'Its agent is started with the step, and the step has not started.' } };
+      return { code: 200, v: { ...base, note: step.owner && step.owner !== 'product-agent' ? `Its owner is the recurring job ${step.owner}, whose agent runs on its own triggers only: a step it owns does not run yet.` : 'Its agent is started with the step, and the step has not started.' } };
     }
     const row = (await agents()).find((a) => a.name === base.agent && (a.workspace === q.ws.path || under(a.cwd, q.ws.path)));
     if (!row) {

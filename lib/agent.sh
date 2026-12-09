@@ -8,7 +8,8 @@
 #   cel agent stop reviewer <repo>#<pr> [...]
 #                                     retire a PR's reviewer (was cel sessions
 #                                     retire-reviewer)
-#   cel agent list [--json]           live Herdr and Rex agents (was cel sessions)
+#   cel agent list [--json]           live Herdr and Rex agents, each with its
+#                                     class (was cel sessions)
 #   cel agent list --orchestrators [--json]
 #                                     orchestrators and their session files
 #                                     (was cel drive list)
@@ -28,7 +29,7 @@ _agent_usage() {
 usage: cel agent start <role> [...]          start an agent pane (no role: Direct mode)
        cel agent restart <role> [...]        relaunch it on its session (start ... --restart)
        cel agent stop reviewer <repo>#<pr> [--focus f | --qa f] [--workspace w] [--dry-run]
-       cel agent list [--json]               live Herdr and Rex agents
+       cel agent list [--json]               live Herdr and Rex agents, each with its class
        cel agent list --orchestrators [--json]
        cel agent tail <orch> [--json] [--follow] [--since <entry-id>]
        cel agent send <orch> <message> [--workspace w] [--json]

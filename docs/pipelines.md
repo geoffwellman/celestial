@@ -481,10 +481,72 @@ fresh session for each job. A long-lived step names one as its `owner`.
 |---|---|---|
 | `id` | required | Unique; not `product-agent` (the product's own agent is built in). |
 | `trigger` | required | `pr_head` (each new head of each open PR), `issue_opened` (each new issue) or `cron <minute hour day month weekday>`. |
-| `about` | | One line on what it does. |
+| `about` | | One line on what it does; its agent is given it with each job. |
 | `runs_on`, `env` | | As a step's; `runs_on` defaults to `host`. |
 | `profile` | | Its profile; without one, the profile workspace.yaml gives its role. |
 | `budget_usd` | | The most one job may spend. |
+
+**How a job runs.** The steward's pipeline tick (`cel pipeline tick`, after
+the runs) passes over every job of every valid pipeline file; a file that
+is not valid runs no job (`cel pipeline validate` says why).
+
+- **Its agent** is lane `job-<id>` of the product's agent, named
+  `<product>-job-<id>` (`cel agent list` calls it `long-lived`), standing in
+  its own folder, `.cel/solo/<product>/lane-job-<id>`: a warm checkout that
+  outlives its jobs, with its **memory file**, `MEMORY.md`, made once and
+  never written over by cel - the agent keeps it short (decisions,
+  conventions, known flakes). Nothing shuts it down between jobs.
+- **Each trigger fires one job, once**, however many ticks see it, keyed:
+  `pr_head`, a new head of an open PR of the product's repos that is ready
+  for review (a draft is not), `<repo>#<n>@<head>`; `issue_opened`, a new
+  open issue, `<repo>#<n>`; a `cron` schedule, its latest minute (in this
+  host's local time) since the last it fired, `cron:<YYYY-MM-DDTHH:MM>` - a
+  minute missed while the host was down is made up once, up to a month back,
+  never one per minute missed. The forge is read through `lib/forge.sh`.
+- **The first time a job is seen, what is already there fires nothing**: the
+  open PRs' heads and the open issues of that moment are its baseline, and
+  a schedule starts from that minute. Only what comes after is a job.
+- **Triggers that cannot be read** (no forge named for a repo, a forge that
+  does not answer) queue nothing and take no baseline; they are read again
+  each tick, and the reason is said **once** - again only when it changes,
+  or once they can be read again.
+- **One job at a time.** A job waits while the agent is busy, or still on
+  its last job. A newer head of a PR whose older head is still waiting
+  replaces it (and a schedule's newer minute its older one): only the
+  latest of each runs.
+- **Each job is a fresh session**: `cel agent start solo --product
+  <product> --lane job-<id> --session-backend rex --restart --fresh` (with
+  its `profile`; in a sandbox, `--sandbox` as a step's), detached from the
+  tick as a step's agent is - never the last job's conversation. Once it is
+  up, the job is mailed to it from the steward, under the condition key
+  `recurring:<product>:<id>:<n>`: what fired it, its `about`, and its memory
+  file. The job has ended once the agent has read that mail and is idle
+  again; then the next starts.
+- **An agent the owner stopped stays stopped.** One closed from its own
+  terminal (`/exit`, Ctrl-C), whose terminal was closed, or whose Rex
+  record is gone (`cel ws down`, a retirement) - or, in a sandbox, whose
+  sandbox is his to resume (he stopped it, at its provider or with `cel
+  sandbox stop`) - is never started by a trigger, nor restarted. Each
+  trigger while it is stopped is recorded as **skipped**, and that is said
+  **once** - mailed to `<product>-orch` with the line that starts it again -
+  until it is running again, which is the owner's to do (`cel agent start
+  solo --product <product> --lane job-<id> --session-backend rex`). An agent
+  that died - killed, crashed - was not stopped: the next job starts it in
+  a fresh session.
+
+Each job's record is one append-only log,
+`<workspace>/.cel/recurring/<product>/<id>/events.jsonl`, written under its
+lock: `baseline`, then for each key `queued`, then `launching` and `started`
+(with its runtime), `done`, `ended` (its agent stopped or died first),
+`failed` (its start), `superseded` or `skipped`; `said` and `live` mark a
+stop told and over, `unreadable` and `readable` a read of its triggers that
+failed and one that worked again. Each job's launch keeps its output in `<n>/launch/`
+beside it.
+
+Not yet applied: a job's `env` and `budget_usd` are checked by validate,
+but its agent is started with the lane's own environment, and what a job
+spends is not capped. A long-lived step owned by a recurring job does not
+run yet either (factory plan P6, the repo reviewer).
 
 ### Cards
 
@@ -960,7 +1022,7 @@ is spent (it starts next tick):
 | Kind | How it runs | How it hands over |
 |---|---|---|
 | `agent`, `one-time` | Its agent is a lane of the product's agent, `<product>-<lane>` with the lane `<run's 4 hex>-<step>-r<round>` (`celestial-a1b2-implement-r1`), started by `cel agent start solo --product <p> --lane <lane> --session-backend rex`, with `--profile` when the step names one: its session is a Rex session whatever the workspace's `session_backend`, as that is the one its shutdown closes. In a sandbox (`runs_on: {sandbox: ...}`) it adds `--sandbox <provider> --sandbox-models <model>`, the model of the step's profile (else the one the product's agent starts on) as the sandbox's proxy serves it. Its start runs detached from the tick ([Time](#time)); once it is up, a later tick gives it its [step key](#step-keys) and mails it its task, from `steward`. It is shut down when its round ends ([When a step ends](#when-a-step-ends)). | One message, to `<product>-orch`, that is a JSON object of its fields, its condition key the step's, `pipeline:<product>:<run>:<step>:<round>`, followed by `:` and its step key: `cel inbox send <product>-orch --fp "pipeline:...:1:$(cel pipeline key <product> <run> <step>)" '{"pr": "celestial#460", ...}'` (in a sandbox, `$(cat /cel/state/step-key.<step>.<round>)`). Its task says so, with the fields and their types. Only mail with its step key, from its own agent, counts. |
-| `agent`, `long-lived` | Owned by `product-agent`: it is given its step key and its task is mailed to `<product>-orch`. Owned by a recurring job: it fails, as no recurring job has an agent yet (factory plan P6). | As a one-time agent's, from `<product>-orch`. |
+| `agent`, `long-lived` | Owned by `product-agent`: it is given its step key and its task is mailed to `<product>-orch`. Owned by a recurring job: it fails - the job's agent runs on its own triggers only ([Recurring jobs](#recurring-jobs)), and a run's step it owns does not run yet (factory plan P6, the repo reviewer). | As a one-time agent's, from `<product>-orch`. |
 | `script` | Its `run`, each `{field}` replaced by the field's value in single quotes (so a value is one word of the command, never code), runs detached from the steward's tick (a user unit of its own, as the tick's end would end it; `setsid` when there is no user manager), in the workspace's folder. On this host it runs with **exactly** `PATH` (cel's own `bin`, then `/usr/local/bin:/usr/bin:/bin`), `HOME`, `CEL_HANDOVER` and the step's `env` - no other variable of the steward's. In a sandbox it runs in a fresh one through `cel sandbox dispatch`, on the commit of the latest field of type `sha` handed over (else the checkout's `HEAD`), capped at what the run has left to spend (or the step's `budget_usd`, when that is less), with exactly `PATH`, `HOME`, `CEL_HANDOVER` and its `env` there. | It writes its fields to `$CEL_HANDOVER` as one JSON object; a command that exits 0 and writes nothing hands over no fields. One that exits non-zero fails, the reason its exit code and its last line of output. |
 | `decision`, `owner` | One card for the owner, the step's `card`: its choice and options (and `recommend`, `if_ignored`, `group_key`, `urgent`), what happened saying what it was handed over. | A person's answer, one of its options, is what it returns (`answer`), written as `owner`. An answer relayed by `core`, or one that is not an option, or a card closed with no answer, gets one new card saying so; the step keeps running meanwhile, and its time counts as active time. |
 | `decision`, `checkpoint` | `cel checkpoint record --json -- <pr>` on the PR it takes, detached as a script is, with the steward's environment (the checkpoint is cel's own). | Its call: `call`, `score`, and `reasons` - its floors, process signals and points, one line each. |
@@ -1041,15 +1103,21 @@ start` is still running (a timeout may be a minute; a launch may take 3):
 a shutdown then would find nothing, and the launch would make the agent
 after it. So the tick waits for the launch's exit code - a few minutes at
 most, as a launch is stopped after 3 - and only then shuts down what it
-made. Nothing of it is left running, and no session, sandbox or worktree
-of it is left behind:
+made. Nothing of it is left running, and no session, sandbox, worktree or
+record of it is left behind:
 
 - **its sandbox** is destroyed by `cel sandbox destroy`, which saves its
   work to the host first and keeps, stopped, a sandbox whose work cannot be
   saved ([sandboxes.md](sandboxes.md)); never with `--discard`, which is
   the owner's;
 - **its session** is closed - the terminal cel opened for it, nothing the
-  owner added beside it - and no resume is owed to it any more;
+  owner added beside it - and no resume is owed to it any more. Its Rex
+  record goes with it: the receipt, its lock files once nothing holds them,
+  and what a launch that never finished left (its pending markers), once
+  Rex shows no session under its name - one that provably runs nothing is
+  closed first;
+- **its session's row** in the map `cel agent start` resumes a folder's
+  last conversation from goes, so no launch can come back into it;
 - **its folder** (`.cel/solo/<product>/lane-<lane>`) goes, with every git
   worktree of the product's repos in it. Commits on a branch stay in the
   repo; what a worktree held uncommitted is kept there first, as a commit
@@ -1073,8 +1141,10 @@ is stopped after 10 minutes. A later tick reads how it ended:
   it was killed): it is safe to run again, so it is started again, up to 3
   starts in all. After the third, what follows applies.
 - **It ran and left something** - a sandbox kept because its work could
-  not be saved, a session that would not close, a folder that still holds
-  a checkout - or was stopped at its 10 minutes: that is said by the tick
+  not be saved, a session that would not close, a Rex session from a launch
+  that never finished that still runs something, a lock something still
+  holds, a folder that still holds a checkout - or was stopped at its 10
+  minutes: that is said by the tick
   and mailed to `<product>-orch`, **once, and the shutdown is not run
   again**: what it left needs a person, and the mail names it.
 
@@ -1082,8 +1152,9 @@ A finished run is passed over until every one-time agent it started is
 shut down, or what was left of one has been mailed.
 
 **A long-lived agent is never shut down by this**: the product's agent
-(`<product>-orch`) and its lead outlive every run, and only a step's own
-lane (`<run's 4 hex>-<step>-r<round>`) is ever ended.
+(`<product>-orch`), its lead and a recurring job's agent (`<product>-job-<id>`)
+outlive every run, and only a step's own lane (`<run's 4 hex>-<step>-r<round>`)
+is ever ended.
 
 ### Step keys
 
@@ -1450,8 +1521,9 @@ The schema already has a place for each of these; none is built here.
   runs its steps, moves them by the `next` rules, parks them at the limits,
   and halts a bad record. Until then a run begins by
   [adopting an open PR](#adopting-open-prs).
-- **Recurring jobs' agents** (P6): a long-lived step owned by a recurring
-  job (`owner: reviewer`) fails today, saying its owner has no agent yet.
+- **Steps owned by a recurring job** (P6, the repo reviewer): a recurring
+  job's agent runs on its own triggers today ([Recurring jobs](#recurring-jobs));
+  a long-lived step it owns (`owner: reviewer`) fails, saying so.
 - **The risk checkpoint** (P8) is a `decision: checkpoint` step; its live mode
   makes its `next` rules count.
 - **Images** (P6): a sandbox step's `image` and `size`. Today an agent step
