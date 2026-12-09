@@ -203,6 +203,62 @@ fn steps_beside_another_run_at_the_same_time_and_are_said_in_order() {
     assert!(matches!(held[1].end, End::Fail(3)));
 }
 
+/// With the serial switch (`CEL_STEWARD_SERIAL=1`), a step marked beside
+/// another runs after it, never while it runs: here the samples step, which
+/// the step before it watches for in the ring for two seconds. Without the
+/// switch the sample lands while that step is still watching. It runs either
+/// way.
+#[test]
+fn the_serial_switch_runs_a_step_beside_another_after_it() {
+    let root = std::env::temp_dir().join(format!("cel-steward-serial-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&root);
+    std::fs::create_dir_all(root.join("lib")).unwrap();
+    std::fs::write(root.join("lib/common.sh"), "").unwrap();
+    std::fs::write(
+        root.join("lib/bridge.sh"),
+        include_str!("../../../../lib/bridge.sh"),
+    )
+    .unwrap();
+    let steps = [
+        b("watch", "watch_step").uses(&[], &[Res::Shell]),
+        n("sample", Native::Sample)
+            .uses(&[Res::Roster], &[Res::Samples])
+            .beside(),
+    ];
+    for (serial, said) in [
+        (true, "start\nend\n"),
+        (false, "start\nsaw the sample\nend\n"),
+    ] {
+        let (log, ring) = (
+            root.join(format!("log-{serial}")),
+            root.join(format!("ring-{serial}")),
+        );
+        std::fs::write(
+            root.join("lib/steward.sh"),
+            format!(
+                "L={}\nS={}\nwatch_step() {{ echo start >> \"$L\"; for _ in {{1..100}}; do \
+                 if [ -s \"$S\" ]; then echo 'saw the sample' >> \"$L\"; break; fi; sleep 0.02; \
+                 done; echo end >> \"$L\"; }}\n",
+                log.display(),
+                ring.display()
+            ),
+        )
+        .unwrap();
+        let mut tick = Tick::new(Bridge::spawn(&root, &["steward"]).unwrap(), false);
+        tick.agents = r#"{"result":{"agents":[{"cwd":"/a","agent_status":"idle"}]}}"#.into();
+        tick.samples = ring.clone();
+        assert_eq!(tick.run(&steps, serial), 0);
+        tick.b.close();
+        assert_eq!(
+            std::fs::read_to_string(&log).unwrap(),
+            said,
+            "serial: {serial}"
+        );
+        assert_eq!(std::fs::read_to_string(&ring).unwrap().lines().count(), 1);
+    }
+    std::fs::remove_dir_all(root).unwrap();
+}
+
 /// A step beside another that fails still ends the tick with its status
 /// once its group is done, and nothing after the group runs; a failing step
 /// earlier in the group's order is the status whatever the later one did.
@@ -234,13 +290,13 @@ fn a_failing_step_beside_another_ends_the_tick_after_its_group() {
     let mut tick = Tick::new(Bridge::spawn(&root, &["steward"]).unwrap(), false);
     tick.agents = "{".into();
     let a = b("a", "a_step").uses(&[], &[Res::Shell]);
-    assert_eq!(tick.run(&[a, blocked, b("c", "c_step")]), 2);
+    assert_eq!(tick.run(&[a, blocked, b("c", "c_step")], false), 2);
     assert_eq!(std::fs::read_to_string(&log).unwrap(), "a\n");
     tick.b.close();
     let mut tick = Tick::new(Bridge::spawn(&root, &["steward"]).unwrap(), false);
     tick.agents = "{".into();
     let bad = b("bad", "bad_step").uses(&[], &[Res::Shell]);
-    assert_eq!(tick.run(&[bad, blocked, b("c", "c_step")]), 1);
+    assert_eq!(tick.run(&[bad, blocked, b("c", "c_step")], false), 1);
     assert_eq!(std::fs::read_to_string(&log).unwrap(), "a\nbad\n");
     std::fs::remove_dir_all(root).unwrap();
 }
@@ -300,7 +356,7 @@ fn a_failing_step_ends_the_tick_unstamped() {
     ];
     let bridge = Bridge::spawn(&root, &["steward"]).unwrap();
     let mut tick = Tick::new(bridge, false);
-    assert_eq!(tick.run(&steps), 1);
+    assert_eq!(tick.run(&steps, false), 1);
     assert_eq!(
         std::fs::read_to_string(&log).unwrap(),
         "due a\nrun ok\ndone a\ndue b\nrun bad\n"
@@ -337,7 +393,7 @@ fn a_background_child_lets_the_tick_end_and_release_its_claim() {
     };
     let t = Instant::now();
     let mut tick = Tick::new(Bridge::spawn(&root, &["steward"]).unwrap(), false);
-    assert_eq!(tick.run(&[b("bg", "bg_step")]), 0);
+    assert_eq!(tick.run(&[b("bg", "bg_step")], false), 0);
     tick.b.close();
     drop(held);
     assert!(

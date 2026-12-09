@@ -46,10 +46,18 @@ pub(crate) fn yaml_warm(t: &mut Tick) -> End {
 pub(crate) fn box_sweep(t: &mut Tick) -> End {
     done(sweep(t))
 }
-/// Over the tick's roster alone, so it can run beside another step.
-pub(crate) fn sample(roster: &str) -> End {
-    take_sample(roster);
+/// Over the tick's roster and its samples file alone, so it can run beside
+/// another step.
+pub(crate) fn sample(roster: &str, f: &Path) -> End {
+    take_sample(roster, f);
     End::Ok
+}
+/// The samples ring: CEL_SAMPLES_FILE, else the data home's.
+pub(crate) fn samples_file() -> PathBuf {
+    env("CEL_SAMPLES_FILE").map_or_else(
+        || xdg("XDG_DATA_HOME", ".local/share").join("cel/samples.jsonl"),
+        PathBuf::from,
+    )
 }
 pub(crate) fn update_check(t: &mut Tick) -> End {
     done(update(t))
@@ -192,11 +200,7 @@ fn sample_line(agents: &str, ts: &str, load: &str, mem: &str, swap: &str) -> Opt
     )
 }
 
-fn take_sample(agents: &str) {
-    let f = env("CEL_SAMPLES_FILE").map_or_else(
-        || xdg("XDG_DATA_HOME", ".local/share").join("cel/samples.jsonl"),
-        PathBuf::from,
-    );
+fn take_sample(agents: &str, f: &Path) {
     let keep = env("CEL_SAMPLES_KEEP").unwrap_or_else(|| "2000".into());
     let load = match std::fs::read_to_string("/proc/loadavg") {
         Ok(s) => s.split_whitespace().next().unwrap_or("").to_string(),
@@ -217,7 +221,7 @@ fn take_sample(agents: &str) {
     let Ok(mut file) = std::fs::OpenOptions::new()
         .create(true)
         .append(true)
-        .open(&f)
+        .open(f)
     else {
         return;
     };
@@ -240,7 +244,7 @@ fn take_sample(agents: &str) {
         }
     }
     drop(file);
-    trim(&f, &keep);
+    trim(f, &keep);
 }
 
 /// `[ "$(wc -l < f)" -gt keep ] && tail -n keep f > f.tmp && mv f.tmp f`.

@@ -492,7 +492,10 @@ pub fn main(args: &[String]) -> i32 {
     let mut tick = Tick::new(bridge, gc);
     let code = match only {
         Some(s) => tick.one(s),
-        None => tick.run(STEPS),
+        None => tick.run(
+            STEPS,
+            std::env::var("CEL_STEWARD_SERIAL").is_ok_and(|v| v == "1"),
+        ),
     };
     if code == 0 {
         if only.is_none() {
@@ -510,6 +513,8 @@ pub(crate) struct Tick {
     pub(crate) agents: String,
     pub(crate) state: state::State,
     pub(crate) inbox: say::Inbox,
+    /// The dashboard's samples ring.
+    samples: PathBuf,
 }
 
 /// How a step ended.
@@ -576,15 +581,16 @@ fn together<T>(sides: Vec<Side<'_>>, here: impl FnOnce() -> T) -> (T, Vec<Held>)
 }
 
 /// Whether a step can run off the tick's shell, beside another: it reads
-/// the roster alone and says what it says through [`out`].
+/// the roster (and the samples step writes its ring) and says what it says
+/// through [`out`].
 pub(crate) const fn detachable(k: Kind) -> bool {
     matches!(k, Kind::Native(Native::Sample | Native::BlockedAgents))
 }
 
 /// A [`detachable`] step, over the tick's roster.
-fn side(k: Kind, roster: &str) -> End {
+fn side(k: Kind, roster: &str, samples: &Path) -> End {
     match k {
-        Kind::Native(Native::Sample) => steps::small::sample(roster),
+        Kind::Native(Native::Sample) => steps::small::sample(roster, samples),
         Kind::Native(Native::BlockedAgents) => blocked_agents(roster),
         _ => unreachable!(
             "uses::refusal keeps a step that needs the tick's shell off a thread of its own"
@@ -625,6 +631,7 @@ impl Tick {
             agents: String::new(),
             state: state::State::new(state_file()),
             inbox: say::Inbox::default(),
+            samples: steps::small::samples_file(),
         }
     }
 
@@ -671,10 +678,10 @@ impl Tick {
         }
     }
 
-    /// Runs the steps, each with those marked beside it, or every step one
-    /// after another under `CEL_STEWARD_SERIAL=1`; the tick's exit status.
-    fn run(&mut self, steps: &[Step]) -> i32 {
-        let serial = std::env::var("CEL_STEWARD_SERIAL").is_ok_and(|v| v == "1");
+    /// Runs the steps, each with those marked beside it - or, `serial`
+    /// (`CEL_STEWARD_SERIAL=1`), every step one after another; the tick's
+    /// exit status.
+    fn run(&mut self, steps: &[Step], serial: bool) -> i32 {
         let mut i = 0;
         while i < steps.len() {
             let n = if serial {
@@ -702,12 +709,12 @@ impl Tick {
         if beside.is_empty() {
             return if runs { self.body(s) } else { 0 };
         }
-        let roster = self.agents.clone();
+        let (roster, samples) = (self.agents.clone(), self.samples.clone());
         let sides: Vec<Side> = beside
             .iter()
             .map(|b| -> Side<'_> {
-                let (k, r) = (b.kind, roster.as_str());
-                (b.name, Box::new(move || side(k, r)))
+                let (k, r, f) = (b.kind, roster.as_str(), samples.as_path());
+                (b.name, Box::new(move || side(k, r, f)))
             })
             .collect();
         let (mut code, held) = together(sides, || if runs { self.body(s) } else { 0 });
@@ -805,7 +812,9 @@ impl Tick {
                     f => f,
                 }
             }
-            Kind::Native(Native::BlockedAgents | Native::Sample) => side(s.kind, &self.agents),
+            Kind::Native(Native::BlockedAgents | Native::Sample) => {
+                side(s.kind, &self.agents, &self.samples)
+            }
             Kind::Native(Native::PageFeedback) => self.page_feedback(),
             Kind::Native(Native::ReviewSweep) => steps::review::run(self),
             Kind::Native(Native::MailSweep) => steps::mail_sweep::run(self),
