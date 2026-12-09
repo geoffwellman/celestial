@@ -52,13 +52,39 @@ exec "$CEL_ROOT/tests/lib/fake-rex" "$@"
 SH
   chmod +x "$RT/bin/rex"
   WS="$RT/ws"
+  # the map `cel agent start` resumes a folder's last session from, the
+  # test's own
+  export CEL_ORCH_SESSIONS="$RT/orch-sessions.json"
 }
 _ps_down() {
   local p rc=0
   rm -f "$RT/hold-launch"
   for p in $(jq -r '.pids[]?' "$FAKE_REX_DIR/state.json" 2>/dev/null); do _srun_end "$p" || rc=1; done
-  unset FAKE_REX_DIR
+  unset FAKE_REX_DIR CEL_ORCH_SESSIONS
   _srun_down && return "$rc"
+}
+
+# WHAT IS LEFT OF A ONE-TIME AGENT, one line each - nothing once it is shut
+# down (docs/pipelines.md "When a step ends"): its runtime, its Rex session
+# or any file of its Rex record, its folder, a worktree in it, its row in the
+# map `cel agent start` resumes sessions from, its row in `cel agent list`.
+_ps_left() { # <agent> <its folder> [<its runtime pid>]
+  local a="$1" d="$2" pid="${3:-}" f
+  [ -z "$pid" ] || ! kill -0 "$pid" 2>/dev/null || echo "its runtime $pid still runs"
+  jq -e --arg a "$a" 'any(.sessions[]; .label == $a)' "$FAKE_REX_DIR/state.json" >/dev/null 2>&1 && echo "its Rex session"
+  for f in "$CEL_REX_STATE/$a".*; do [ ! -e "$f" ] || echo "its Rex record's file $f"; done
+  [ ! -e "$d" ] || echo "its folder $d"
+  git -C "$WS/repos/widget" worktree list --porcelain | sed -n 's/^worktree //p' | grep -F -- "$d" | sed 's/^/its worktree /'
+  jq -e --arg d "$d" 'keys | any(. == $d or startswith($d + "/"))' "$CEL_ORCH_SESSIONS" >/dev/null 2>&1 \
+    && echo "its session's row in $CEL_ORCH_SESSIONS"
+  (cd "$WS" && "$CEL_ROOT/bin/cel" agent list --json) | jq -e --arg a "$a" 'any(.result.agents[]; .name == $a)' >/dev/null 2>&1 \
+    && echo "its row in cel agent list"
+  return 0
+}
+# What its runtime's hook records once it reports its session (`cel agent
+# note`): the stand-in runtime runs no hook, so the test writes it.
+_ps_session_noted() { # <its folder> <session>
+  (. "$CEL_ROOT/lib/run.sh" && _run_sessions_record "$1" "$2" omp)
 }
 
 # The steward's own environment holds keys a step must never see.
@@ -380,6 +406,17 @@ YAML
   kill -0 "$pid" 2>/dev/null && [ -d "$lanedir" ] || { echo "the agent is not up in its folder"; _ps_down; return 1; }
   out="$(_ps_tick 2>&1)" || { echo "$out"; _ps_down; return 1; }
   assert_eq "$out" "" || { _ps_down; return 1; }
+  # `cel agent list` says each one's class: the product's agent is its
+  # product's, build's is one-time
+  out="$(cd "$WS" && "$CEL_ROOT/bin/cel" agent list --json)" || { echo "$out"; _ps_down; return 1; }
+  assert_eq "$(jq -c '[.result.agents[] | [.name, .class]] | sort' <<<"$out")" \
+    "[[\"$agent\",\"one-time\"],[\"widget-orch\",\"product\"]]" || { _ps_down; return 1; }
+  out="$(cd "$WS" && "$CEL_ROOT/bin/cel" agent list)" || { echo "$out"; _ps_down; return 1; }
+  assert_contains "$out" "$agent"$'\tone-time\trex\t' || { echo "$out"; _ps_down; return 1; }
+  assert_contains "$out" $'widget-orch\tproduct\trex\t' || { echo "$out"; _ps_down; return 1; }
+  # each one's runtime has reported its session, as its hook does
+  _ps_session_noted "$lanedir" "$RT/sessions/$agent.jsonl" \
+    && _ps_session_noted "$(jq -r .cwd "$CEL_REX_STATE/widget-orch.json")" "$RT/sessions/widget-orch.jsonl" || { _ps_down; return 1; }
 
   # what it leaves in its folder: a worktree on a branch of its own, one
   # commit on it, one file not committed
@@ -397,10 +434,8 @@ YAML
   assert_contains "$out" "moved build > done" || { _ps_down; return 1; }
   _ps_wait "$edir/exit" || { _ps_down; return 1; }
   assert_eq "$(cat "$edir/exit")" 0 || { cat "$edir/stdout" "$edir/stderr"; _ps_down; return 1; }
-  # no process, no session, no folder and no worktree of it is left
-  ! kill -0 "$pid" 2>/dev/null || { echo "its runtime still runs"; _ps_down; return 1; }
-  [ ! -e "$CEL_REX_STATE/$agent.json" ] || { echo "its session's record is still there"; _ps_down; return 1; }
-  [ ! -e "$lanedir" ] || { echo "its folder is still there"; _ps_down; return 1; }
+  # nothing of it is left: no process, session, record, folder or worktree
+  assert_eq "$(_ps_left "$agent" "$lanedir" "$pid")" "" || { _ps_down; return 1; }
   assert_eq "$(git -C "$repo" worktree list --porcelain | grep -c '^worktree ')" 1 || { git -C "$repo" worktree list; _ps_down; return 1; }
   # its work is in the repo: its branch, and what it had not committed
   assert_eq "$(git -C "$repo" rev-parse feat)" "$tip" || { _ps_down; return 1; }
@@ -408,13 +443,16 @@ YAML
   wip="refs/cel-step/$agent/feat-$(printf feat | sha256sum | cut -c1-8)-wip"
   assert_eq "$(git -C "$repo" rev-parse "$wip^")" "$tip" || { _ps_down; return 1; }
   assert_eq "$(git -C "$repo" show "$wip:g")" three || { _ps_down; return 1; }
-  # the product's agent, whose step ended before: its runtime and its session, as they were
+  # the product's agent, whose step ended before: its runtime, its session
+  # and the session it resumes, as they were
   kill -0 "$orch" 2>/dev/null && [ -f "$CEL_REX_STATE/widget-orch.json" ] || { echo "the product's agent was shut down"; _ps_down; return 1; }
   assert_eq "$(jq -r '[.sessions[].label] | join(",")' "$FAKE_REX_DIR/state.json")" widget-orch || { _ps_down; return 1; }
+  assert_eq "$(jq -r '[.[] | .session] | join(",")' "$CEL_ORCH_SESSIONS")" "$RT/sessions/widget-orch.jsonl" || { _ps_down; return 1; }
   # and the shutdown itself takes no name but a step's own lane: asked for
-  # the product's agent or its lead, it refuses and closes nothing
+  # the product's agent, its lead or a recurring job's agent, it refuses and
+  # closes nothing
   local l rc
-  for l in orch lead; do
+  for l in orch lead job-reviewer; do
     rc=0
     out="$(cd "$WS" && bash -c '. "$CEL_ROOT/lib/pipeline.sh" && pipeline_end_agent "$@"' cel-end "$WS" widget "$l" 2>&1)" || rc=$?
     assert_eq "$rc" 2 || { echo "$out"; _ps_down; return 1; }
@@ -499,6 +537,9 @@ YAML
   assert_eq "$(jq length <<<"$cards")" 1 || { _ps_down; return 1; }
   assert_contains "$(jq -r '.[0].happened' <<<"$cards")" "its step build failed: its agent $a1 could not be started: cel agent start exited " || { _ps_down; return 1; }
   _ps_wait "$R/steps/build.1/end/exit" || { _ps_down; return 1; }
+  # its launch made nothing to keep, and nothing of it is left
+  assert_eq "$(cat "$R/steps/build.1/end/exit")" 0 || { cat "$R/steps/build.1/end/stderr"; _ps_down; return 1; }
+  assert_eq "$(_ps_left "$a1" "$WS/.cel/solo/widget/lane-a1b2-build-r1")" "" || { _ps_down; return 1; }
   rm -f "$RT/fail-launch"
 
   # a person answers retry: a new agent, which comes up
@@ -516,6 +557,7 @@ YAML
   # its process goes, with nothing handed over: the next tick fails the
   # step - an hour before its timeout would
   pid="$(jq -r .pid "$CEL_REX_STATE/$a2.json")"
+  _ps_session_noted "$WS/.cel/solo/widget/lane-a1b2-build-r2" "$RT/sessions/$a2.jsonl" || { _ps_down; return 1; }
   kill "$pid" 2>/dev/null || true
   for i in $(seq 1 100); do kill -0 "$pid" 2>/dev/null || break; sleep 0.1; done
   out="$(_ps_tick 2>&1)" || { echo "$out"; _ps_down; return 1; }
@@ -531,8 +573,7 @@ YAML
   # what was left of it is gone too
   _ps_wait "$R/steps/build.2/end/exit" || { _ps_down; return 1; }
   assert_eq "$(cat "$R/steps/build.2/end/exit")" 0 || { cat "$R/steps/build.2/end/stderr"; _ps_down; return 1; }
-  [ ! -e "$CEL_REX_STATE/$a2.json" ] && [ ! -e "$WS/.cel/solo/widget/lane-a1b2-build-r2" ] \
-    || { echo "something of $a2 is left"; _ps_down; return 1; }
+  assert_eq "$(_ps_left "$a2" "$WS/.cel/solo/widget/lane-a1b2-build-r2" "$pid")" "" || { _ps_down; return 1; }
   assert_eq "$(jq '.sessions | length' "$FAKE_REX_DIR/state.json")" 0 || { _ps_down; return 1; }
   _ps_down
 }
@@ -584,13 +625,12 @@ YAML
   assert_eq "$(cat "$ldir/exit")" 0 || { cat "$ldir/stdout" "$ldir/stderr"; _ps_down; return 1; }
   pid="$(jq -r .pid "$CEL_REX_STATE/$agent.json")"
   kill -0 "$pid" 2>/dev/null && [ -d "$lanedir" ] || { echo "the launch made no agent"; _ps_down; return 1; }
-  # the next tick shuts it down: no process, session or folder of it is left
+  # the next tick shuts it down: nothing of it is left
   out="$(_ps_tick 2>&1)" || { echo "$out"; _ps_down; return 1; }
   assert_contains "$out" "build: its round 1 has ended, so its agent $agent is shut down" || { echo "$out"; _ps_down; return 1; }
   _ps_wait "$edir/exit" || { _ps_down; return 1; }
   assert_eq "$(cat "$edir/exit")" 0 || { cat "$edir/stdout" "$edir/stderr"; _ps_down; return 1; }
-  ! kill -0 "$pid" 2>/dev/null || { echo "its runtime still runs"; _ps_down; return 1; }
-  [ ! -e "$CEL_REX_STATE/$agent.json" ] && [ ! -e "$lanedir" ] || { echo "something of $agent is left"; _ps_down; return 1; }
+  assert_eq "$(_ps_left "$agent" "$lanedir" "$pid")" "" || { _ps_down; return 1; }
   assert_eq "$(jq '.sessions | length' "$FAKE_REX_DIR/state.json")" 0 || { _ps_down; return 1; }
   # it was never given a key or a task
   assert_eq "$(_ps_mail "select(.to == \"$agent\")" alpha | jq length)" 0 || { _ps_down; return 1; }

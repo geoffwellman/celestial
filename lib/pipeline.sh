@@ -21,7 +21,8 @@
 #       why a one-time step's agent is gone, or nothing while it is not
 #   pipeline_end_agent <ws> <product> <lane>
 #       a one-time step's agent shut down: its session closed, its sandbox
-#       destroyed once its work is saved, its folder and worktrees removed
+#       destroyed once its work is saved, its folder and worktrees removed,
+#       and no record of it kept for a launch to come back into
 #   pipeline_handovers    the handover mail in this workspace's mailbox
 #   pipeline_key_dir <ws>   where this workspace's step keys are kept
 #   pipeline_give_key <ws> <agent> <key-file> <name>
@@ -282,32 +283,65 @@ _pipeline_drop_worktree() { # <repodir> <worktree> <agent> <agent's folder>
   git -C "$repodir" worktree remove --force "$wt" >/dev/null 2>&1 || { echo "git worktree remove refused"; return 1; }
 }
 
+# A lock file nobody holds goes; one somebody holds stays (0 when it is gone).
+_pipeline_drop_lock() { # <lock-file>
+  local fd
+  [ -e "$1" ] || return 0
+  exec {fd}>>"$1" || return 1
+  if flock -n "$fd"; then rm -f -- "$1"; exec {fd}>&-; return 0; fi
+  exec {fd}>&-; return 1
+}
+
+# A LAUNCH THAT NEVER WROTE ITS RECEIPT left its pending markers (lib/rex.sh
+# _rex_launch: `rex new` failed or was not answered, and a session it may
+# have made was never seen): <receipt>.pending, naming its launch script, and
+# <receipt>.pid. They go once Rex shows no session under the agent's name,
+# after one that provably runs nothing is closed (_rex_close_dead_duplicates);
+# a session that runs something, or a Rex that does not answer, keeps them,
+# saying so. 0 when nothing of that launch is left.
+_pipeline_drop_pending() { # <receipt> <agent>
+  local f="$1" name="$2" script j
+  [ -e "$f.pending" ] || [ -e "$f.pid" ] || return 0
+  _rex_close_dead_duplicates "$name" >/dev/null
+  j="$(_rex_cli --autostart=false ls --json 2>/dev/null)" \
+    || { echo "Rex did not say whether a launch of it that never finished left a session"; return 1; }
+  if jq -e --arg l "$name" 'any((.sessions? // .)[]?; .label == $l)' <<<"$j" >/dev/null 2>&1; then
+    echo "a Rex session labelled $name, from a launch of it that never finished, still runs something"; return 1
+  fi
+  script="$(head -n1 -- "$f.pending" 2>/dev/null)" || script=""
+  case "$script" in "$(_rex_state)"/.launch.*) rm -f -- "$script" ;; esac
+  rm -f -- "$f.pending" "$f.pid"
+}
+
 # A ONE-TIME STEP'S AGENT, SHUT DOWN WHEN ITS STEP ENDS (docs/pipelines.md
-# "When a step ends"): nothing of it is left running, and no session, sandbox
-# or worktree of it is left behind. In this order:
+# "When a step ends"): nothing of it is left running, and no session, sandbox,
+# worktree or record of it is left behind. In this order:
 #   its sandbox   destroyed by `cel sandbox destroy`, which saves its work to
 #                 the host first and keeps, stopped, a sandbox whose work
 #                 cannot be saved (docs/sandboxes.md "Saved before it stops
 #                 or goes") - never --discard, which is the owner's. First,
 #                 while its session's record still says which checkout its
 #                 work came from
-#   its session   closed (_pipeline_close_session), and no resume owed to it
+#   its session   closed (_pipeline_close_session), and no resume owed to it;
+#                 then its Rex record's lock files, once nothing holds them
 #   its folder    .cel/solo/<product>/lane-<lane>, with every worktree of the
 #                 product's repos in it, each one's work kept in its repo
 #                 first (_pipeline_drop_worktree). EVERYTHING ELSE IN IT GOES
 #                 WITH IT, kept nowhere: a file the agent wrote beside its
 #                 worktrees is in no repo, and its task says so
-# Only ever a step's own lane (<run's 4 hex>-<step>-r<round>): the product's
-# agent and its lead outlive every run, and no name of theirs is one. Safe
-# to run again. Exits 0 when nothing is left; else 1, saying on stderr, in
-# one line, what is left and why.
+#   its session's row in the map `cel agent start` resumes from (lib/run.sh
+#                 _run_sessions_record): no launch can come back into it
+# Only ever a step's own lane (CEL_STEP_LANE_RE: <run's 4 hex>-<step>-r<round>):
+# the product's agent, its lead and a recurring job's agent outlive every
+# run, and no name of theirs is one. Safe to run again. Exits 0 when nothing
+# is left; else 1, saying on stderr, in one line, what is left and why.
 pipeline_end_agent() { # <ws> <product> <lane>
-  local ws="$1" product="$2" lane="$3" name f id why dir real repo repodir wt out
+  local ws="$1" product="$2" lane="$3" name f id why dir real repo repodir wt out lk
   local -a left=()
-  [[ "$lane" =~ ^[0-9a-f]{4}-[a-z0-9]+(-[a-z0-9]+)*-r[0-9]+$ ]] \
-    || { echo "'$lane' is not a one-time step's lane, so nothing is shut down" >&2; return 2; }
   # shellcheck source=lib/run.sh
   . "${BASH_SOURCE[0]%/*}/run.sh"
+  [[ "$lane" =~ $CEL_STEP_LANE_RE ]] \
+    || { echo "'$lane' is not a one-time step's lane, so nothing is shut down" >&2; return 2; }
   name="$(cel_alias_norm "$product/$lane")"
   [ "$name" = "$product-$lane" ] || { echo "'$lane' makes the agent name $name, not $product-$lane" >&2; return 2; }
 
@@ -324,10 +358,19 @@ pipeline_end_agent() { # <ws> <product> <lane>
 
   rex_owed_cancel "$name" >/dev/null 2>&1 || true
   f="$(_rex_file "$name")"
-  _pipeline_close_session "$f" \
-    || left+=("its session could not be closed (close it by hand, then remove $f)")
+  if _pipeline_close_session "$f"; then
+    why="$(_pipeline_drop_pending "$f" "$name")" || left+=("its launch's markers are kept: $why")
+    for lk in "$f.lock" "$f.note.lock"; do
+      _pipeline_drop_lock "$lk" || left+=("its Rex record's lock $lk is held, so it stays")
+    done
+  else
+    left+=("its session could not be closed (close it by hand, then remove $f)")
+  fi
 
   dir="$(ws_solo_dir "$ws" "$product")/lane-$lane"
+  _run_sessions_forget "$dir" "$(realpath -m -- "$dir")" \
+    || left+=("its session's row in $(_run_sessions_file) could not be removed")
+
   if [ -d "$dir" ]; then
     real="$(realpath -- "$dir")"
     for repo in $(ws_product_repos "$ws" "$product"); do
@@ -347,7 +390,7 @@ pipeline_end_agent() { # <ws> <product> <lane>
   fi
 
   if [ "${#left[@]}" = 0 ]; then
-    echo "$name is shut down: no session, sandbox or worktree of it is left"
+    echo "$name is shut down: no session, sandbox, worktree or record of it is left"
     return 0
   fi
   ( IFS=';'; printf '%s\n' "${left[*]}" ) | sed 's/;/; /g' >&2

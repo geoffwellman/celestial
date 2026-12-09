@@ -1041,15 +1041,21 @@ start` is still running (a timeout may be a minute; a launch may take 3):
 a shutdown then would find nothing, and the launch would make the agent
 after it. So the tick waits for the launch's exit code - a few minutes at
 most, as a launch is stopped after 3 - and only then shuts down what it
-made. Nothing of it is left running, and no session, sandbox or worktree
-of it is left behind:
+made. Nothing of it is left running, and no session, sandbox, worktree or
+record of it is left behind:
 
 - **its sandbox** is destroyed by `cel sandbox destroy`, which saves its
   work to the host first and keeps, stopped, a sandbox whose work cannot be
   saved ([sandboxes.md](sandboxes.md)); never with `--discard`, which is
   the owner's;
 - **its session** is closed - the terminal cel opened for it, nothing the
-  owner added beside it - and no resume is owed to it any more;
+  owner added beside it - and no resume is owed to it any more. Its Rex
+  record goes with it: the receipt, its lock files once nothing holds them,
+  and what a launch that never finished left (its pending markers), once
+  Rex shows no session under its name - one that provably runs nothing is
+  closed first;
+- **its session's row** in the map `cel agent start` resumes a folder's
+  last conversation from goes, so no launch can come back into it;
 - **its folder** (`.cel/solo/<product>/lane-<lane>`) goes, with every git
   worktree of the product's repos in it. Commits on a branch stay in the
   repo; what a worktree held uncommitted is kept there first, as a commit
@@ -1073,8 +1079,10 @@ is stopped after 10 minutes. A later tick reads how it ended:
   it was killed): it is safe to run again, so it is started again, up to 3
   starts in all. After the third, what follows applies.
 - **It ran and left something** - a sandbox kept because its work could
-  not be saved, a session that would not close, a folder that still holds
-  a checkout - or was stopped at its 10 minutes: that is said by the tick
+  not be saved, a session that would not close, a Rex session from a launch
+  that never finished that still runs something, a lock something still
+  holds, a folder that still holds a checkout - or was stopped at its 10
+  minutes: that is said by the tick
   and mailed to `<product>-orch`, **once, and the shutdown is not run
   again**: what it left needs a person, and the mail names it.
 
@@ -1082,8 +1090,9 @@ A finished run is passed over until every one-time agent it started is
 shut down, or what was left of one has been mailed.
 
 **A long-lived agent is never shut down by this**: the product's agent
-(`<product>-orch`) and its lead outlive every run, and only a step's own
-lane (`<run's 4 hex>-<step>-r<round>`) is ever ended.
+(`<product>-orch`), its lead and a recurring job's agent (`<product>-job-<id>`)
+outlive every run, and only a step's own lane (`<run's 4 hex>-<step>-r<round>`)
+is ever ended.
 
 ### Step keys
 

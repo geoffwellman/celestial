@@ -2050,6 +2050,22 @@ _run_sessions_record() ( # <cwd> <session> [runtime]; lock the whole shared map 
   return 0
 )
 
+# An agent that is gone for good leaves no session to resume: its rows - each
+# folder given, and any below one - go from the map, under the same lock.
+_run_sessions_forget() ( # <dir>...; 0 once no row of them is left
+  local f tmp cur fd
+  f="$(_run_sessions_file)"
+  [ -f "$f" ] || return 0
+  exec {fd}>"$f.lock" || return 1
+  flock -w 10 "$fd" || return 1
+  cur="$(jq -c 'if type == "object" then . else {} end' "$f" 2>/dev/null)" || return 1
+  printf '%s' "$cur" | jq -e '[keys[] | select(. as $k | any($ARGS.positional[]; . as $d | $k == $d or ($k | startswith($d + "/"))))] | length == 0' \
+    --args "$@" >/dev/null && return 0
+  tmp="$(mktemp "$f.tmp.XXXXXX" 2>/dev/null)" || return 1
+  printf '%s' "$cur" | jq -c 'with_entries(select(.key as $k | all($ARGS.positional[]; . as $d | $k != $d and ($k | startswith($d + "/") | not))))' \
+    --args "$@" > "$tmp" && mv -f -- "$tmp" "$f" || { rm -f -- "$tmp"; return 1; }
+)
+
 _run_sessions_last() { # <cwd> -> session, or nothing
   jq -r --arg c "$1" '.[$c] // empty | if type == "object" then (.session // empty) else . end' "$(_run_sessions_file)" 2>/dev/null || true
 }

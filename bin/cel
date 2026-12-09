@@ -168,7 +168,8 @@ cel - the celestial plane
                                 [--all-workspaces] [--json]`: current version,
                                 commits since, runs in flight, newest Release
   cel agent runtimes            agent CLIs, install status and injection strategy
-  cel agent list [--json]       list live Herdr and managed Rex agent sessions
+  cel agent list [--json]       list live Herdr and managed Rex agent sessions, each
+                                with its class: core, product, long-lived or one-time
                                 cel agent start ... --session-backend herdr|rex
                                 (workspace default: session_backend: herdr)
                                 cel agent start solo ... --sandbox <provider> --sandbox-models a,b:
