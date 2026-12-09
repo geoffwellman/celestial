@@ -43,18 +43,19 @@ RESETS: an unsafe miss resets every count to 0: only calls made after it
 count. A cautious miss neither counts nor resets. A replay that finds an
 unsafe miss resets every count too: only calls made after the replay count.
 
-REPLAY ON A RULES CHANGE: the rules are versioned (checkpoint.RULES, r1, and
+REPLAY ON A RULES CHANGE: the rules are versioned (checkpoint.RULES, r2, and
 each call records the version it was made under). A replay is due when a
 labelled call of the last 90 days was made under another version and no
 replay under the installed version has covered it with the label it has now
 (a relabel makes it due again). It remakes every such call from its stored
-signals (checkpoint.seen_of, then checkpoint.decide under the new rules) and
-compares the new call with the label. No unsafe miss that no earlier replay
-under this version already found: the counts carry over (the calls keep
-counting as they were called). Otherwise every count resets. Its
-result is one line of kind "replay", appended to the record by
-lib/checkpoint.sh. A call whose record keeps no signals cannot be replayed:
-it is listed, and decides nothing.
+signals (checkpoint.seen_of; checkpoint.still_seen, which drops a floor the
+installed rules would not have seen, as far as the record's evidence can
+say; then checkpoint.decide under the new rules) and compares the new call
+with the label. No unsafe miss that no earlier replay under this version
+already found: the counts carry over (the calls keep counting as they were
+called). Otherwise every count resets. Its result is one line of kind
+"replay", appended to the record by lib/checkpoint.sh. A call whose record
+keeps no signals cannot be replayed: it is listed, and decides nothing.
 
 DEAD FLOORS: once the record covers 90 days, each floor of the installed
 rules that no call of the last 90 days fired is reported as possibly dead.
@@ -346,7 +347,7 @@ def replay(records, now, rules=None):
         if seen is None:
             unreplayable.append(c["id"])
             continue
-        made = checkpoint.decide(seen, rules)
+        made = checkpoint.decide(checkpoint.still_seen(seen), rules)
         label = labels[c["id"]]["label"]
         calls.append({"id": c["id"], "repo": c.get("repo"), "pr": c.get("pr"), "at": c["at"], "rules": c.get("rules"),
                       "was": c["call"], "now": made["call"], "score": made["score"], "label": label,

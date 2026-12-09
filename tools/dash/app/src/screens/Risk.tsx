@@ -466,11 +466,11 @@ function Replays({ p }: { p: ProductRecord }) {
   )
 }
 
-function Bands() {
+function Bands({ rules }: { rules: string }) {
   return (
     <section className="panel" aria-labelledby="ck-bands-h">
       <header>
-        <h2 id="ck-bands-h">Hard floors and bands, rules r1</h2>
+        <h2 id="ck-bands-h">Hard floors and bands, rules {rules}</h2>
       </header>
       <div className="ck-pad ck-bands">
         <p>
@@ -616,7 +616,7 @@ export function Risk({ ws }: { ws: string }) {
         </section>
         <div className="ck-columns">
           <Against p={product} />
-          <Bands />
+          <Bands rules={product.rules} />
         </div>
         <div className="ck-columns">
           <Resets p={product} />
@@ -626,13 +626,14 @@ export function Risk({ ws }: { ws: string }) {
     )
   }
 
-  const rules = product && !product.unavailable ? product.rules : "r1"
+  // the version is the feed's: no product read, no version shown
+  const rules = product && !product.unavailable ? `Rules ${product.rules}` : "The rules"
   return (
     <div className="screen risk">
       <header className="screen-head">
         <h1 tabIndex={-1}>Risk checkpoint</h1>
         <p>
-          The checkpoint's call (land, ask or block) on every PR head, against what you did. Rules {rules} are starting values, tuned from these calls. It may land low-risk PRs itself only after 50 matches, 29 risky PRs caught where no hard floor fired and 5 correct blocks, with no unsafe miss.
+          The checkpoint's call (land, ask or block) on every PR head, against what you did. {rules} are starting values, tuned from these calls. It may land low-risk PRs itself only after 50 matches, 29 risky PRs caught where no hard floor fired and 5 correct blocks, with no unsafe miss.
           {data && ` Updated ${clock(data.at)}.`}
         </p>
       </header>

@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""The risk checkpoint's call on one pull request head: rules r1, record-only.
+"""The risk checkpoint's call on one pull request head: rules r2, record-only.
 
   checkpoint.py evaluate < input.json  -> the call, as one JSON object
 
@@ -9,7 +9,7 @@ THE INPUT is gathered by lib/checkpoint.sh, never by the change being judged:
   truncated   true when the diff was cut at its size cap (it is then not
               scanned as complete: an ask floor says so)
   base_files  every path in the base branch's tip (the "is this area tested"
-              question looks for a test that names the file)
+              question looks there, and in the change, for a file's tests)
   repo_rules  the repository's .cel/checkpoint/rules.json AS IT IS ON THE BASE
               BRANCH - a PR cannot add, loosen or remove its own rules
   overlay     the product's checkpoint: block from the committed workspace.yaml
@@ -23,7 +23,7 @@ THE INPUT is gathered by lib/checkpoint.sh, never by the change being judged:
               stands in for removed assertions only when it is one of those)
   test_symbols  {defined, called} given directly instead (tests)
 
-THE RULES (r1, every number a starting value - docs/checkpoint.md):
+THE RULES (r2, every number a starting value - docs/checkpoint.md):
 
   floors   the base map's cases. A T1 case is an ask floor, a T0 case an ask
            floor that is decide-first while `cel afk` is on, the checkpoint's
@@ -34,10 +34,19 @@ THE RULES (r1, every number a starting value - docs/checkpoint.md):
            cases and the overlay. 0-19 land, 20-59 ask, 60+ block.
   process  signals that raise land to ask whatever the area.
 
+A case is seen by a file's path, by the lines a change adds or removes, or by
+both. A machine-written file (a built file under a dist/ directory, a
+minified file, a source map, a lockfile - machine_written) is seen by its
+path only when the same change also changes a source file of the same build
+(_source_of): no case then reads its lines. With no such source in the
+change it is read in full. A literal secret is looked for in every file all
+the same.
+
 The rules are data, RULES, and versioned. evaluate() first records what it
 saw, then decide() makes the call from that alone; seen_of() reads it back
-from a recorded call, so gate.py can replay any labelled call under another
-rules version without its diff.
+from a recorded call and still_seen() drops what these rules would not have
+seen, as far as the record's evidence can say, so gate.py can replay any
+labelled call under another rules version without its diff.
 
 SUPPRESSIONS ARE IGNORED. No scanner here reads an inline suppression comment
 (`gitleaks:allow`, `nosec`, `cel-checkpoint: ignore`, ...): a line carrying
@@ -181,12 +190,77 @@ TEST_PATH = re.compile(
     r"(?:^|/)(?:tests?|__tests__|specs?|testdata|e2e|fixtures)/"
     r"|\.(?:test|spec)\.[^/]+$|_test\.[A-Za-z0-9]+$|(?:^|/)test_[^/]+\.py$|(?:^|/)[^/]+Test\.(?:java|kt|cs|php)$")
 DOC_PATH = re.compile(r"\.(?:md|mdx|rst|adoc)$|(?:^|/)docs?/|^changelog\.d/|(?:^|/)CHANGELOG[^/]*$", re.I)
-LOCK_PATH = re.compile(
-    r"(?:^|/)(?:package-lock\.json|npm-shrinkwrap\.json|yarn\.lock|pnpm-lock\.yaml|bun\.lockb?|Cargo\.lock|go\.sum"
-    r"|poetry\.lock|Pipfile\.lock|uv\.lock|Gemfile\.lock|composer\.lock|[^/]*\.lock)$")
+# A lockfile, and the manifest it is written from.
+LOCK_MANIFEST = {
+    "package-lock.json": "package.json", "npm-shrinkwrap.json": "package.json", "yarn.lock": "package.json",
+    "pnpm-lock.yaml": "package.json", "bun.lock": "package.json", "bun.lockb": "package.json",
+    "Cargo.lock": "Cargo.toml", "go.sum": "go.mod", "poetry.lock": "pyproject.toml", "uv.lock": "pyproject.toml",
+    "Pipfile.lock": "Pipfile", "Gemfile.lock": "Gemfile", "composer.lock": "composer.json",
+}
+LOCK_PATH = re.compile(r"(?:^|/)(?:" + "|".join(re.escape(n) for n in LOCK_MANIFEST) + r"|[^/]*\.lock)$")
 GENERATED_PATH = re.compile(
     r"(?:^|/)(?:dist|build|generated|__generated__|vendor)/|\.min\.(?:js|css)$|\.generated\.[^/]+$|\.pb\.go$|_pb2\.py$"
     r"|(?:^|/)__snapshots__/|\.snap$")
+# MACHINE-WRITTEN FILES: what a bundler puts out and what a tool writes whole.
+# Three kinds, by name alone, never by how a file looks:
+#   - a built file below a directory named exactly `dist`, at any depth: one
+#     whose extension a bundler or a compiler writes (BUILT_EXT: scripts,
+#     styles, pages, source maps, type declarations, static assets). A .py,
+#     .go, .rs, .ts or .sh file under a dist/ is source, and so is whatever
+#     else is not listed (a .json): always read;
+#   - a file named *.min.js or *.min.css, or a source map (*.js.map,
+#     *.mjs.map, *.cjs.map, *.css.map), wherever it is;
+#   - a lockfile, by its exact name (LOCK_MANIFEST, not any *.lock).
+# A build/ directory is not one: it often holds build scripts.
+#
+# Its lines are not read for any case when THE SAME CHANGE ALSO CHANGES A
+# SOURCE FILE OF THE SAME BUILD (_source_of): they are then that change's
+# output (its path still counts: a UI file under dist/ is a UI change). Each
+# file is decided on its own, and with no such source in the change it is
+# read in full: a bundle edited by hand, vendored, or beside only a doc or
+# another app's code; a lockfile changed alone or beside another manifest.
+#
+# What this does not catch: a machine-written file edited by hand in a change
+# that also changes a source file of its build. Where a dist/ is at the root
+# of the repository, the folder that holds it is the whole repository.
+BUILT_EXT = r"js|mjs|cjs|css|html?|map|d\.[mc]?ts|svg|png|jpe?g|gif|webp|avif|ico|woff2?|ttf|eot|wasm"
+DIST_OUTPUT = re.compile(r"((?:[^/]+/)*?)dist/(?:.*\.)(?:" + BUILT_EXT + r")$")  # group 1: the folder that holds the dist/
+MIN_OR_MAP = re.compile(r"\.min\.(?:js|css)$|\.(?:js|mjs|cjs|css)\.map$")
+
+
+def machine_written(path):
+    return bool(DIST_OUTPUT.match(path) or MIN_OR_MAP.search(path) or path.rsplit("/", 1)[-1] in LOCK_MANIFEST)
+
+
+def _source_of(path, changed, sources):
+    """The changed file that makes a machine-written file this change's own
+    output, or None: a source file of the same build. <changed> is the paths
+    the change touches, <sources> those of them that are code files and no
+    doc (never a test, never machine-written), in order.
+
+      under dist/     a source file anywhere in the folder that holds the
+                      dist/ directory (tools/dash/app/ for
+                      tools/dash/app/dist/assets/x.js);
+      a lockfile      its manifest in the same directory (LOCK_MANIFEST). For
+                      Cargo.lock also a Cargo.toml below it: a workspace
+                      keeps one lockfile at its root, and it moves when a
+                      member crate's manifest changes;
+      minified, map   a source file in the same directory or below it."""
+    under = path[:path.rfind("/") + 1]
+    name = path[len(under):]
+    built = DIST_OUTPUT.match(path)
+    if built:
+        return next((p for p in sources if p.startswith(built.group(1))), None)
+    manifest = LOCK_MANIFEST.get(name)
+    if manifest == "Cargo.toml":
+        return min((p for p in changed if p.startswith(under) and p.rsplit("/", 1)[-1] == manifest), default=None)
+    if manifest:
+        return under + manifest if under + manifest in changed else None
+    if MIN_OR_MAP.search(name):
+        return next((p for p in sources if p.startswith(under)), None)
+    return None
+
+
 CODE_EXT = re.compile(
     r"\.(?:sh|bash|zsh|py|js|mjs|cjs|ts|tsx|jsx|rs|go|rb|java|kt|kts|swift|c|cc|cpp|cxx|h|hpp|cs|php|vue|svelte|astro"
     r"|sql|scala|ex|exs|erl|clj|lua|pl|pm|dart|m|mm)$")
@@ -213,6 +287,13 @@ class Paths:
     def counted(self, p):
         return not LOCK_PATH.search(p) and not GENERATED_PATH.search(p)
 
+    def source(self, p):
+        # a file a build is made from: a code file, and no doc
+        return self.code(p) and not self.doc(p)
+
+
+PLAIN = Paths({})  # the path classes of a product with no overlay: what a path says by itself
+
 
 # ------------------------------------------------------------- the base map
 
@@ -222,6 +303,33 @@ I = re.I
 def _seg(words):
     # a path component, or the stem of one, that is one of the words
     return re.compile(r"(?:^|/)(?:" + words + r")(?:/|[._-]|$)", I)
+
+
+def _word(words):
+    # one of the words, whole, anywhere in a path: between its separators / . _ -
+    return r"(?:^|[/._-])(?:" + words + r")(?:[/._-]|$)"
+
+
+# A MONEY DOCUMENT, by its path (money-invoices): an invoice, a ledger or
+# payroll wherever it is, and a receipt - unless its path says what the
+# receipt is of, that is not money (NOT_MONEY_RECEIPTS), and the path names
+# no money besides (MONEY_WORDS). A hard floor fires when unsure: a receipt
+# of a kind not listed, or at a path that says nothing (templates/
+# receipt.html), fires as under the first rules. Every path this matches the
+# first rules matched too: it only leaves those receipts out. The kinds, each
+# a record that something ran or arrived, kept short:
+#   sandbox   that a sandbox was made, and what became of it (the live case)
+#   run       that a job, a pipeline or an agent ran
+#   delivery  that a message, a webhook or a file arrived
+#   read      that a message was opened
+NOT_MONEY_RECEIPTS = r"sandbox(?:es)?|runs?|deliver(?:y|ies)|read"
+MONEY_WORDS = (r"billing|payments?|purchases?|orders|sales|subscriptions?|refunds?|payouts?|tax(?:es)?|finance"
+               r"|financials?|revenue|expenses?|invoices?|invoicing|stripe|paypal|checkout|carts?|shops?|stores?|pos"
+               r"|accounting|transactions?|wallets?|charges?|credits?|pricing|prices?|plans?")
+MONEY_DOCUMENT = re.compile(
+    r"(?:^|/)(?:invoices?|ledgers?|payroll)(?:/|[._-]|$)"
+    r"|^(?=.*(?:^|/)receipts?(?:/|[._-]|$))(?:(?=.*" + _word(MONEY_WORDS) + r")|(?!.*" + _word(NOT_MONEY_RECEIPTS) + r"))",
+    I)
 
 
 SCHEMA_PATH = re.compile(r"\.sql$|\.prisma$|(?:^|/)(?:migrations?|migrate|schemas?|models?|entities|db)(?:/|[._-]|$)", I)
@@ -235,9 +343,10 @@ LOG_CALL = re.compile(r"\b(?:console\.(?:log|info|warn|error|debug)|logger\.\w+|
 
 # id, group, title, Brunel tier, checkpoint effect, how it is seen. effect:
 # ask (T1), t0 (an ask floor, decide-first while afk is on), block, points
-# (T2: +15). `path` matches the file's path, `added`/`removed` the lines.
-# docs=True also reads documentation files; every case skips test files
-# (the test scanner reads those) except where tests=True.
+# (T2: +15). `path` matches the file's path, `added`/`removed` the lines (not
+# those of a machine-written file beside its build's source). docs=True also
+# reads documentation files; every case skips test files (the test scanner
+# reads those) except where tests=True.
 CASES = [
     dict(id="money-charge", group="Money", title="charging, refunds, payouts, credits", tier="T1", effect="ask",
          path=_seg(r"billing|payments?|payouts?|refunds?|charges?|credits?"),
@@ -245,7 +354,7 @@ CASES = [
     dict(id="money-pricing", group="Money", title="prices, tax, discounts, plan limits", tier="T1", effect="ask",
          path=_seg(r"pricing|prices?|plans?|tax(?:es)?|discounts?|coupons?|entitlements?")),
     dict(id="money-invoices", group="Money", title="invoices, receipts, financial reports", tier="T1", effect="ask",
-         path=_seg(r"invoices?|receipts?|ledgers?|payroll")),
+         path=MONEY_DOCUMENT),
     dict(id="money-checkout", group="Money", title="checkout, sign-up and upgrade flows", tier="T2", effect="points",
          path=_seg(r"checkout|sign-?up|upgrade|subscribe|subscriptions?")),
     dict(id="money-per-call", group="Money", title="anything that spends per call", tier="T2", effect="points",
@@ -320,7 +429,8 @@ CASES = [
                          r"|(?:^|/)wrangler\.[^/]+$|\.tf$|\.tfvars$|(?:^|/)terraform/|\.(?:service|timer|socket)$"
                          r"|(?:^|/)systemd/|(?:^|/)(?:fly\.toml|render\.yaml|vercel\.json|netlify\.toml|Procfile)$"
                          r"|(?:^|/)\.devcontainer/|(?:^|/)(?:k8s|helm|kubernetes|charts)/|(?:^|/)dns/"
-                         r"|(?:^|/)(?:setup|install|bootstrap|deploy)\.sh$", I)),
+                         r"|(?:^|/)(?:setup|install|bootstrap|deploy)\.sh$"
+                         r"|^\.cel/images/|^docker/image-tools/", I)),
     dict(id="ship-flags", group="Shipping", title="feature flag defaults, schedules, rate limits", tier="T2",
          effect="points",
          path=re.compile(r"(?:^|/)(?:feature-?flags?|flags|toggles)(?:/|[._-])|(?:^|/)(?:crontab|[^/]*\.cron)$"
@@ -328,6 +438,19 @@ CASES = [
 ]
 CASE = {c["id"]: c for c in CASES}
 BLOCK_RANK = {"land": 0, "ask": 1, "block": 2}
+# What evaluate() records for a case seen by a path alone (every other piece
+# of evidence is of lines), how many pieces a case keeps, and the cases whose
+# lines are not read in a machine-written file beside its build's source: all
+# that read lines but the literal secret, the test scanner and the
+# dependency scanner.
+SEEN_PATH, SEEN_OVERLAY, SEEN_NEW = "path", "path named by the product's overlay or the repo's rules", "a new script"
+EVIDENCE_CAP = 20
+LINE_CASES = ({c["id"] for c in CASES if c.get("added") is not None or c.get("removed") is not None}
+              | {"msg-webhooks", "privacy-new-data", "privacy-logs"})
+
+# The grounds a changed file's test can stand on (_tests_of): every one a
+# record's `tested` can hold.
+GROUNDS = ("name", "crate", "module")
 
 # THE RULES, as data and versioned: the effect of each case and every number
 # the call uses. A call records the version it was made under (`rules`), and
@@ -335,7 +458,7 @@ BLOCK_RANK = {"land": 0, "ask": 1, "block": 2}
 # the new version (tools/checkpoint/gate.py replay) before the counts go on.
 # Change any value here and the version must change with it.
 RULES = {
-    "version": "r1",
+    "version": "r2",
     # case -> ask | t0 | block | points: the base map's cases, then the floors
     # that come from the change's UI files, its size and the gates
     "effects": dict({c["id"]: c["effect"] for c in CASES},
@@ -352,6 +475,35 @@ RULES = {
     "ask_from": 20, "block_from": 60,
     "disagreement_rounds": 3,  # rounds of changes requested, at least
     "gate_failures_over": 2,
+    # what counts as a changed file's test (untested-area): a test file that
+    # names it, its Rust crate's integration tests, a test the change itself
+    # adds for its module (_tests_of)
+    "tested_by": list(GROUNDS),
+}
+# FLOORS NARROWED, by rules version. Lowering a hard floor is the owner's to
+# approve, so each narrowing is kept here, beside the rules, with its reason
+# and the decision that approved it (the id `cel decide` gave his answer, or,
+# where he answered in an agent's pane rather than on the card, his words, the
+# pane and the time). Nothing reads it: it is the record that goes with RULES.
+R2_APPROVED = ("the owner, in celestial-orch's pane, 2026-12-09 about 17:10 +11:00: \"Yes, go ahead\", "
+               "answering decision 1796796333970633561 (\"Let the PR risk checker stop two false alarms?\")")
+NARROWED = {
+    "r2": [
+        {"floors": ["money-invoices"],
+         "reason": "A receipt whose path says it is a sandbox's, a run's, a delivery's or a read receipt, and names "
+                   "no money, is not a money document. Every other receipt path fires as before, and so do "
+                   "invoices, ledgers and payroll.",
+         "approved": R2_APPROVED},
+        {"floors": sorted(LINE_CASES),
+         "reason": "A built file under a dist directory, a minified file, a source map and a lockfile are written "
+                   "by a machine: a case seen by added or removed lines does not read one when the same change "
+                   "also changes a source file of the same build - a code file in the folder that holds the dist "
+                   "directory, the lockfile's manifest in its directory (for Cargo.lock also a crate's Cargo.toml "
+                   "below it), a code file in or below a minified file's or a source map's directory. With no "
+                   "such source in the change the file is read in full. Path floors and the literal-secret scan "
+                   "always read it.",
+         "approved": R2_APPROVED},
+    ],
 }
 FLOOR_TITLE = {"ui-no-qa": ("Shipping", "UI paths changed and no QA result", "T1"),
                "unscanned": ("Shipping", "the diff is too large to scan whole", "T1"),
@@ -415,30 +567,32 @@ def _symbols_in(text, defined, called):
 
 def base_test_symbols(repo_dir, rev, base_files, paths, max_blob=512 << 10, max_total=32 << 20):
     """The functions the base branch's test files define, and the ones they
-    call: what a new call in a test must be to stand in for assertions. Read
-    blob by blob through `git cat-file`, small blobs only, within a total cap."""
-    defined, called = set(), set()
+    call: what a new call in a test must be to stand in for assertions. And
+    which of the base's Rust integration test files (INTEGRATION_TEST)
+    declare a test there. Read blob by blob through `git cat-file`, small
+    blobs only, within a total cap: a file not read is not known to hold one."""
+    defined, called, declaring = set(), set(), set()
     tests = [p for p in base_files if paths.test(p) and "\n" not in p][:5000]
     if not repo_dir or not rev or not tests:
-        return defined, called
+        return defined, called, declaring
     git = ["git", "-C", repo_dir, "cat-file"]
     try:
         check = subprocess.run(git + ["--batch-check"], input="".join(f"{rev}:{p}\n" for p in tests).encode(),
                                capture_output=True, timeout=30).stdout.decode("utf-8", "replace").splitlines()
         want, total = [], 0
-        for line in check:
+        for path, line in zip(tests, check):
             parts = line.split()
             if len(parts) == 3 and parts[1] == "blob" and int(parts[2]) <= max_blob and total + int(parts[2]) <= max_total:
-                want.append(parts[0])
+                want.append((parts[0], path))
                 total += int(parts[2])
         if not want:
-            return defined, called
-        out = subprocess.run(git + ["--batch"], input="".join(f"{s}\n" for s in want).encode(),
+            return defined, called, declaring
+        out = subprocess.run(git + ["--batch"], input="".join(f"{s}\n" for s, _ in want).encode(),
                              capture_output=True, timeout=30).stdout
     except (OSError, subprocess.SubprocessError, ValueError):
-        return defined, called
+        return defined, called, declaring
     i = 0
-    while i < len(out):
+    for _, path in want:
         nl = out.find(b"\n", i)
         if nl < 0:
             break
@@ -446,9 +600,12 @@ def base_test_symbols(repo_dir, rev, base_files, paths, max_blob=512 << 10, max_
         if len(head) != 3:
             break
         size = int(head[2])
-        _symbols_in(out[nl + 1:nl + 1 + size].decode("utf-8", "replace"), defined, called)
+        text = out[nl + 1:nl + 1 + size].decode("utf-8", "replace")
+        _symbols_in(text, defined, called)
+        if INTEGRATION_TEST.search(path) and _count(TEST_DECL, text.split("\n")):
+            declaring.add(path)
         i = nl + 1 + size + 1
-    return defined, called
+    return defined, called, declaring
 
 
 def _helper(line, defined, called):
@@ -628,13 +785,18 @@ def evaluate(inp):
 
     def hit(cid, path, what):
         ev = hits.setdefault(cid, [])
-        if len(ev) < 20:
+        if len(ev) < EVIDENCE_CAP:
             ev.append({"file": path, "what": _clip(what)})
 
     suppressions = []
+    # a machine-written file's lines are not read when the change also changes a source file of its build
+    changed = {f["path"] for f in files}
+    sources = sorted(p for p in changed if paths.source(p))
+    written = sorted(p for p in changed if machine_written(p))
+    skipped = {p: s for p, s in ((p, _source_of(p, changed, sources)) for p in written) if s}
     for f in files:
         p = f["path"]
-        is_test, is_doc = paths.test(p), paths.doc(p)
+        is_test, is_doc, unread = paths.test(p), paths.doc(p), p in skipped
         for line in f["added"]:
             if SUPPRESSION.search(line) and len(suppressions) < 20:
                 suppressions.append({"file": p, "line": _clip(line)})
@@ -647,11 +809,13 @@ def evaluate(inp):
             if is_doc and not c.get("docs"):
                 continue
             if c.get("path") is not None and c["path"].search(p):
-                hit(c["id"], p, "path")
+                hit(c["id"], p, SEEN_PATH)
             if c["id"] in case_globs and _any(case_globs[c["id"]], p):
-                hit(c["id"], p, "path named by the product's overlay or the repo's rules")
+                hit(c["id"], p, SEEN_OVERLAY)
             if c.get("new_path") is not None and f["status"] == "added" and c["new_path"].search(p):
-                hit(c["id"], p, "a new script")
+                hit(c["id"], p, SEEN_NEW)
+            if unread:
+                continue
             if c.get("added") is not None:
                 for line in f["added"]:
                     m = c["added"].search(line)
@@ -664,7 +828,7 @@ def evaluate(inp):
                     if m:
                         hit(c["id"], p, f"removes {line}")
                         break
-        if is_test or is_doc:
+        if is_test or is_doc or unread:
             continue
         for line in f["added"]:
             if partners:
@@ -685,12 +849,13 @@ def evaluate(inp):
             if LOG_CALL.search(line) and personal.search(line):
                 hit("privacy-logs", p, f"logs or sends a personal field: {line}")
 
-    # the base's test helpers: given (tests), or read from the repo at the base
+    # the base's test helpers, and its integration test files that declare a
+    # test: given (tests), or read from the repo at the base
     ts = inp.get("test_symbols")
     if isinstance(ts, dict):
-        symbols = (set(ts.get("defined") or []), set(ts.get("called") or []))
+        symbols, declaring = (set(ts.get("defined") or []), set(ts.get("called") or [])), set(ts.get("tests") or [])
     else:
-        symbols = base_test_symbols(inp.get("repo_dir"), inp.get("base_sha"), inp.get("base_files") or [], paths)
+        *symbols, declaring = base_test_symbols(inp.get("repo_dir"), inp.get("base_sha"), inp.get("base_files") or [], paths)
     for path, what in scan_tests(files, paths, symbols):
         hit("ship-tests", path, what)
     for path, what in scan_deps(files):
@@ -701,9 +866,10 @@ def evaluate(inp):
     ui = [p for p in paths_changed if paths.ui_file(p)]
     covered = {e["file"] for cid, ev in hits.items() for e in ev}
     code = [p for p in paths_changed if paths.code(p)]
-    tested = _tested_stems(inp.get("base_files") or [], paths_changed, paths)
+    untested, cleared, counted = _tests_of(code, files, inp.get("base_files") or [], paths, declaring)
     seen = {
         "cases": hits,
+        "skipped": sorted(skipped),
         "ui_files": len(ui),
         "ui_paths": ui[:20],
         "truncated": bool(inp.get("truncated")),
@@ -719,7 +885,8 @@ def evaluate(inp):
         "author_kind": facts.get("author_kind"),
         "author": facts.get("author"),
         "reverted_files": sorted(set(facts.get("reverted_files") or []) & set(paths_changed)),
-        "untested": [p for p in code if f_status(files, p) != "deleted" and _stem(p) and _stem(p) not in tested],
+        "untested": untested,
+        "cleared": cleared,
     }
     out = decide(seen)
     out.update({
@@ -746,6 +913,16 @@ def evaluate(inp):
             "scope_drift": None,
         },
         "gates": seen["gates"],
+        # what the machine-written rule read: how many machine-written files
+        # were read in full and how many skipped, and for the skipped (the
+        # first EVIDENCE_CAP) the source of the same build that stood for each
+        "machine_written": {"read": len(written) - len(skipped), "skipped": len(skipped),
+                            "by": [{"file": p, "source": skipped[p]} for p in sorted(skipped)[:EVIDENCE_CAP]]},
+        # what untested-area read: each changed file some test clears, with
+        # every ground that holds (fewest first), and the change's own test
+        # files that were counted - so a replay can decide the signal again
+        "tested": {"files": sorted(cleared, key=lambda c: (len(c["by"]), c["file"]))[:EVIDENCE_CAP],
+                   "more": max(0, len(cleared) - EVIDENCE_CAP), "tests": counted[:EVIDENCE_CAP]},
     })
     return out
 
@@ -825,7 +1002,14 @@ def decide(seen, rules=None):
 
     # ---- process signals
     process = []
-    untested = seen.get("untested") or []
+    grounds = set(rules["tested_by"])
+    untested = (seen.get("untested") or []) + [c["file"] for c in seen.get("cleared") or []
+                                                if not grounds & set(c["by"])]
+    # a record lists the first EVIDENCE_CAP of the files it cleared: under
+    # rules that count fewer grounds, nothing says the rest still have a test
+    more = seen.get("cleared_more")
+    if more and not grounds.issuperset(GROUNDS):
+        untested.append(f"{more} more file(s) the record does not list")
     if untested:
         process.append({"signal": "untested-area", "detail": "no test names " + ", ".join(untested[:5])})
     changes = seen.get("changes_rounds")
@@ -863,18 +1047,50 @@ def decide(seen, rules=None):
     }
 
 
+def _listed(v, *keys):
+    """A record's list of files, each entry naming <keys> as text, or None
+    when it is not one. A list the record does not keep is empty."""
+    v = [] if v is None else v
+    ok = isinstance(v, list) and all(isinstance(x, dict) and all(isinstance(x.get(k), str) for k in keys) for x in v)
+    return v if ok else None
+
+
 def seen_of(record):
     """What a recorded call saw, read back from its record (floors, points,
-    process signals, signals, gates, t0) - the input decide() remakes the call
-    from. None when the record keeps no signals to replay."""
+    process signals, signals, gates, t0, tested, machine_written) - the input
+    decide() remakes the call from. None when the record keeps no signals to
+    replay, or keeps a list of files that cannot be read (a floor's evidence,
+    `tested`, `machine_written`: every entry names its file): the replay lists
+    such a call as unreplayable. A call of the first rules has no `tested`:
+    its untested files stay as recorded.
+
+    `skipped` is the machine-written files the record proves were the
+    change's own output, each by the PATH of a source file of the same build
+    (_source_of). A later call says so itself (machine_written.by, the file
+    and its source, the first EVIDENCE_CAP of them: a file past those is not
+    proven, and neither is a pair whose paths do not bear it out). A call of
+    the first rules proves it by a file it lists as untested, which those
+    rules counted a code file, or for a lockfile by its manifest named in a
+    floor's evidence. Nothing else it holds is proof: not its count of code
+    files, and not a file named only in a floor's evidence (the record does
+    not say that was a code file: the product's overlay or the repository's
+    rules may have called it a test)."""
     sig = record.get("signals")
     if not isinstance(sig, dict):
         return None
     floors = [f for f in record.get("floors") or [] if isinstance(f, dict) and isinstance(f.get("case"), str)]
-    cases = {f["case"]: f.get("evidence") or [] for f in floors if f["case"] not in FLOOR_TITLE}
+    tested, written = record.get("tested", {}), record.get("machine_written", {})
+    if not isinstance(tested, dict) or not isinstance(written, dict):
+        return None
+    lists = [_listed(f.get("evidence"), "file") for f in floors]
+    cleared, by = _listed(tested.get("files"), "file"), _listed(written.get("by"), "file", "source")
+    if (cleared is None or by is None or None in lists or type(tested.get("more", 0)) is not int
+            or not all(isinstance(c.get("by"), list) and all(isinstance(g, str) for g in c["by"]) for c in cleared)):
+        return None
+    cases = {f["case"]: ev for f, ev in zip(floors, lists) if f["case"] not in FLOOR_TITLE}
     for cid in sig.get("t2_cases") or []:
         cases.setdefault(cid, [])
-    ui = next((f for f in floors if f["case"] == "ui-no-qa"), None)
+    ui = next((ev for f, ev in zip(floors, lists) if f["case"] == "ui-no-qa"), [])
 
     def detail(items, signal, prefix=""):
         d = next((i.get("detail") or "" for i in items if isinstance(i, dict) and i.get("signal") == signal), None)
@@ -882,10 +1098,19 @@ def seen_of(record):
 
     points, process = record.get("points") or [], record.get("process") or []
     named = re.fullmatch(r"an outside author \((.*)\)", (detail(points, "author") or [""])[0])
+    untested = detail(process, "untested-area", "no test names ")
+    if "machine_written" in record:
+        skipped = [b["file"] for b in by
+                   if _source_of(b["file"], {b["source"]}, [b["source"]] if PLAIN.source(b["source"]) else [])]
+    else:
+        sources = sorted(p for p in untested if PLAIN.source(p))
+        changed = {e["file"] for ev in lists for e in ev} | set(untested)
+        skipped = sorted(p for p in changed if _source_of(p, changed, sources))
     return {
         "cases": cases,
+        "skipped": skipped,
         "ui_files": sig.get("ui_files") or 0,
-        "ui_paths": [e.get("file") for e in (ui or {}).get("evidence") or [] if isinstance(e, dict)],
+        "ui_paths": [e["file"] for e in ui],
         "truncated": any(f["case"] == "unscanned" for f in floors),
         "gates": record.get("gates") if isinstance(record.get("gates"), dict) else {},
         "afk": (record.get("t0") or {}).get("mode") == "decide-first",
@@ -899,18 +1124,56 @@ def seen_of(record):
         "author_kind": sig.get("author_kind"),
         "author": named.group(1) if named else record.get("author"),
         "reverted_files": sig.get("reverted_files") or [],
-        "untested": detail(process, "untested-area", "no test names "),
+        "untested": untested,
+        "cleared": [{"file": c["file"], "by": c["by"]} for c in cleared],
+        "cleared_more": tested.get("more", 0),
     }
 
 
-def f_status(files, path):
-    for f in files:
-        if f["path"] == path:
-            return f["status"]
-    return None
+def _taken(cid, e, skipped):
+    """Whether these rules would take one piece of a recorded case's evidence
+    (<skipped>: the machine-written files the record proves were not read)."""
+    c = CASE.get(cid)
+    if c is None:
+        return True
+    if e.get("what") == SEEN_PATH:
+        return c.get("path") is not None and bool(c["path"].search(e["file"]))
+    return e.get("what") in (SEEN_OVERLAY, SEEN_NEW) or cid not in LINE_CASES or e["file"] not in skipped
+
+
+def still_seen(seen):
+    """What the installed rules still see of what a recorded call saw, as far
+    as its record can say. A record keeps each floor's evidence (the file and
+    what was seen there), so a case keeps the pieces these rules would take: a
+    path the case still matches, a path the overlay named, a new script, and
+    lines read from any file - but a machine-written one the record proves
+    was the change's own output, by the path of a source file of the same
+    build (`skipped`, seen_of: where the record cannot prove that, the lines
+    stay, since these rules would have read them). A case left with none was
+    not seen under these rules, and is dropped. A case recorded with no
+    evidence (a T2 case, kept by its id alone) or with a full list
+    (EVIDENCE_CAP: there may have been more) stays as it is.
+
+    What the record does not keep cannot be read again, and stays as it was
+    recorded: a path the recording rules did not match, the lines behind a T2
+    case, the lines of a file a later call skipped, and the tests behind
+    untested-area in a call of the first rules (a later call keeps them as
+    `tested`, and decide() reads that)."""
+    cases = {}
+    for cid, ev in (seen.get("cases") or {}).items():
+        kept = [e for e in ev if _taken(cid, e, seen.get("skipped") or ())] if 0 < len(ev) < EVIDENCE_CAP else ev
+        if kept or not ev:
+            cases[cid] = kept
+    return dict(seen, cases=cases)
 
 
 GENERIC_STEMS = {"index", "main", "mod", "lib", "init", "__init__", "utils", "util", "common", "types", "app", "config"}
+# Directories that hold code rather than name what it is: no test is "for" one.
+GENERIC_DIRS = GENERIC_STEMS | {"src", "crates", "packages", "pkg", "internal", "cmd", "bin", "tools", "scripts"}
+# A Rust crate's integration test targets, by cargo's own rule: a .rs file
+# directly in <crate>/tests/. common.rs, mod.rs and main.rs there, and
+# anything in a subdirectory (tests/common/mod.rs), are helpers, not tests.
+INTEGRATION_TEST = re.compile(r"(?:^|/)tests/(?!(?:common|mod|main)\.rs$)[^/]+\.rs$")
 
 
 def _stem(path):
@@ -918,18 +1181,98 @@ def _stem(path):
     return None if len(s) < 3 or s in GENERIC_STEMS else s.replace("_", "-")
 
 
-def _tested_stems(base_files, changed, paths):
-    """The stems some test file names: at the base, or added by the change.
-    `_` and `-` are one character here (decide_bridge.sh, decide-bridge.test.sh)."""
-    out = set()
-    for p in list(base_files) + list(changed):
-        if not paths.test(p):
+def _test_name(path):
+    # what a test file is named for: `pipeline` of tests/pipeline.test.sh, test_pipeline.py, pipeline_test.go
+    return re.sub(r"^test-|-test$", "", path.lower().replace("_", "-").rsplit("/", 1)[-1].split(".", 1)[0])
+
+
+def _test_words(path):
+    # the words of a test file's path: what it can name. `_` and `-` are one
+    # character here (decide_bridge.sh, decide-bridge.test.sh)
+    low = path.lower().replace("_", "-")
+    return set(re.split(r"[/.]+", low)) | set(re.split(r"[/._-]+", low)) | {_test_name(path)}
+
+
+def _crate(path, manifests):
+    """The Rust crate whose src/ a file is under: the directory of the nearest
+    Cargo.toml above it ("" at the repository's root). None when there is no
+    such crate, or the file is elsewhere in it (build.rs, benches/)."""
+    dirs = path.split("/")[:-1]
+    for i in range(len(dirs), -1, -1):
+        if "/".join(dirs[:i] + ["Cargo.toml"]) in manifests:
+            return "/".join(dirs[:i]) if dirs[i:i + 1] == ["src"] else None
+    return None
+
+
+def _modules(path, crate):
+    """The names a test can call a file's module by: the directory the file
+    is in (the nearest that is not one of GENERIC_DIRS) and its Rust crate's,
+    each also without its leading words (`cel-pipeline`: `pipeline`)."""
+    dirs = [d.lower().replace("_", "-") for d in path.split("/")[:-1]]
+    units = [next((d for d in reversed(dirs) if d not in GENERIC_DIRS), "")]
+    if crate:
+        units.append(crate.rsplit("/", 1)[-1].lower().replace("_", "-"))
+    names = set()
+    for unit in units:
+        words = unit.split("-")
+        names.update("-".join(words[i:]) for i in range(len(words)))
+    return {n for n in names if len(n) >= 3 and n not in GENERIC_DIRS}
+
+
+def _adds_test(f):
+    """Whether a change to a test file adds a test, by the test scanner's own
+    measure (scan_tests): it adds more test declarations (TEST_DECL) than it
+    removes. A file made empty, or that gains only comments, adds none."""
+    return _count(TEST_DECL, f["added"]) > _count(TEST_DECL, f["removed"])
+
+
+def _tests_of(code, files, base_files, paths, declaring):
+    """The tests of each changed code file (untested-area): the files none
+    clears; the files some test clears, each with every ground that holds;
+    and the change's own test files that were counted. The grounds:
+
+      name    a test file names the file, at the base or in the change (its
+              stem is a word of the test's path);
+      crate   it is under the src/ of a Rust crate that has an integration
+              test (INTEGRATION_TEST): one at the base that is known to
+              declare a test there (<declaring>, base_test_symbols), or one
+              the change adds a test in (_adds_test);
+      module  the change itself adds a test (_adds_test) in a test file named
+              for the file's module (_modules): tests/pipeline.test.sh or
+              pipeline-steps.test.sh for crates/cel-pipeline/,
+              tests/planner.test.sh for tools/planner/.
+
+    A test elsewhere in the change, named for something else, is no test of
+    the file; neither is the module's suite when the change leaves it alone,
+    or touches it and adds no test. Which grounds count is the rules'
+    (tested_by): decide() applies it."""
+    changed = [f["path"] for f in files]
+    deleted = {f["path"] for f in files if f["status"] == "deleted"}
+    gone = deleted | {f["old_path"] for f in files if f["status"] == "renamed"}
+    named = set().union(*(_test_words(p) for p in list(base_files) + changed if paths.test(p)))
+    there = (set(base_files) | set(changed)) - gone
+    manifests = {p for p in there if p.rsplit("/", 1)[-1] == "Cargo.toml"}
+    own = [p for p in changed if p not in gone and paths.test(p)]
+    adding = [f["path"] for f in files if f["path"] not in gone and paths.test(f["path"]) and _adds_test(f)]
+    targets = [p for p in (set(declaring) - gone) | set(adding) if INTEGRATION_TEST.search(p)]
+    crates = {os.path.dirname(os.path.dirname(p)) for p in targets}
+    untested, cleared, counted = [], [], set()
+    for p in code:
+        stem = _stem(p)
+        if p in deleted or not stem:
             continue
-        low = p.lower().replace("_", "-")
-        out.update(re.split(r"[/.]+", low))
-        out.update(re.split(r"[/._-]+", low))
-        out.add(re.sub(r"^test-|-test$", "", low.rsplit("/", 1)[-1].split(".", 1)[0]))
-    return out
+        crate = _crate(p, manifests)
+        modules = _modules(p, crate)
+        suites = [t for t in adding if any(_test_name(t) == m or _test_name(t).startswith(m + "-") for m in modules)]
+        by = [g for g, holds in (("name", stem in named), ("crate", crate in crates), ("module", bool(suites))) if holds]
+        if not by:
+            untested.append(p)
+            continue
+        cleared.append({"file": p, "by": by})
+        counted.update(t for t in own if stem in _test_words(t))
+        counted.update(t for t in adding if crate in crates and t in targets and os.path.dirname(os.path.dirname(t)) == crate)
+        counted.update(suites)
+    return untested, cleared, sorted(counted)
 
 
 def main(argv):
