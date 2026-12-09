@@ -157,6 +157,8 @@ sp_old() { # <out dir> <step>
       rex_agents_down) _steward_rex_agents_down ;;
       orch_pool) _steward_orch_pool ;;
       orchestrators) roster; _steward_orchestrators "$agents" ;;
+      # the lead step the orchestrators step asked through the bridge
+      leads) roster; _steward_leads "$agents" ;;
       stale_orchestrators) _steward_stale_orchestrators ;;
       memory) _steward_memory ;;
       orphans) _steward_orphans ;;
