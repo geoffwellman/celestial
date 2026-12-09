@@ -89,6 +89,218 @@ fn steps_run_in_the_bash_ticks_order() {
     );
 }
 
+/// Every step of the tick says what it reads and writes: one that does not
+/// shares everything, and could never run beside another.
+#[test]
+fn every_step_declares_what_it_reads_and_writes() {
+    let undeclared: Vec<&str> = STEPS
+        .iter()
+        .filter(|s| s.uses.is_none())
+        .map(|s| s.name)
+        .collect();
+    assert_eq!(undeclared, Vec::<&str>::new());
+}
+
+/// Two steps marked to run together are refused when one writes what the
+/// other reads or writes - the state file, the roster, the mailboxes,
+/// anything - or when one declares nothing or needs the tick's shell; the
+/// tick's own declarations are used where they show it.
+#[test]
+fn steps_that_share_a_write_cannot_run_side_by_side() {
+    use uses::{refusal, Refusal, Res::*};
+    let step = |name: &str| *STEPS.iter().find(|s| s.name == name).unwrap();
+    let (afk, blocked, sample) = (step("afk_sweep"), step("blocked_agents"), step("sample"));
+    let shared = |earlier, later, res| {
+        Some(Refusal::Shared {
+            earlier,
+            later,
+            res,
+        })
+    };
+    assert_eq!(refusal(&[afk, blocked]), None);
+    assert_eq!(refusal(&[sample, blocked.beside()]), None);
+    // both write the steward's state file
+    let writes_state = blocked.uses(&[Roster], &[State]);
+    assert_eq!(
+        refusal(&[step("mail_sweep"), writes_state]),
+        shared(0, 1, State)
+    );
+    // dead_agents reads the roster again after a restart: the samples, which
+    // read it, cannot run beside it
+    assert_eq!(
+        refusal(&[step("dead_agents"), sample.beside()]),
+        shared(0, 1, Roster)
+    );
+    // one reads the mail the other writes
+    let reads_mail = blocked.uses(&[Roster, Mail], &[]);
+    assert_eq!(refusal(&[afk, reads_mail]), shared(0, 1, Mail));
+    // two steps beside the same one, sharing between themselves
+    let reads_samples = blocked.uses(&[Samples], &[]);
+    assert_eq!(
+        refusal(&[afk, sample.beside(), reads_samples]),
+        shared(1, 2, Samples)
+    );
+    // what a step may reach unnamed is shared with everything it meets
+    assert_eq!(
+        refusal(&[step("pipeline_runs"), blocked]),
+        shared(0, 1, Unknown)
+    );
+    let undeclared = Step {
+        uses: None,
+        ..blocked
+    };
+    assert_eq!(refusal(&[afk, undeclared]), Some(Refusal::Undeclared(1)));
+    assert_eq!(
+        refusal(&[Step { uses: None, ..afk }, blocked]),
+        Some(Refusal::Undeclared(0))
+    );
+    // a step that asks bash, or is gated by it, needs the tick's shell
+    assert_eq!(
+        refusal(&[sample, step("memory").beside()]),
+        Some(Refusal::NeedsShell(1))
+    );
+    assert_eq!(
+        refusal(&[afk, gated(blocked, Gate::Every(None))]),
+        Some(Refusal::NeedsShell(1))
+    );
+}
+
+/// Steps beside another run while it runs, each on a thread of its own; what
+/// each says is held for its turn, in order, with how it ended.
+#[test]
+fn steps_beside_another_run_at_the_same_time_and_are_said_in_order() {
+    let (started, seen) = std::sync::mpsc::channel();
+    let sides: Vec<Side> = vec![
+        (
+            "first",
+            Box::new(move || {
+                out("first says\n");
+                started.send(()).unwrap();
+                End::Ok
+            }),
+        ),
+        (
+            "second",
+            Box::new(|| {
+                out("second says\n");
+                End::Fail(3)
+            }),
+        ),
+    ];
+    // the step here waits to see the first one beside it start: run one
+    // after the other, it would wait in vain
+    let (overlapped, held) = together(sides, || {
+        seen.recv_timeout(std::time::Duration::from_secs(10))
+            .is_ok()
+    });
+    assert!(overlapped, "a step beside another did not run while it ran");
+    let said: Vec<(&str, &str)> = held.iter().map(|h| (h.name, h.said.as_str())).collect();
+    assert_eq!(
+        said,
+        [("first", "first says\n"), ("second", "second says\n")]
+    );
+    assert!(matches!(held[0].end, End::Ok));
+    assert!(matches!(held[1].end, End::Fail(3)));
+}
+
+/// With the serial switch (`CEL_STEWARD_SERIAL=1`), a step marked beside
+/// another runs after it, never while it runs: here the samples step, which
+/// the step before it watches for in the ring for two seconds. Without the
+/// switch the sample lands while that step is still watching. It runs either
+/// way.
+#[test]
+fn the_serial_switch_runs_a_step_beside_another_after_it() {
+    let root = std::env::temp_dir().join(format!("cel-steward-serial-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&root);
+    std::fs::create_dir_all(root.join("lib")).unwrap();
+    std::fs::write(root.join("lib/common.sh"), "").unwrap();
+    std::fs::write(
+        root.join("lib/bridge.sh"),
+        include_str!("../../../../lib/bridge.sh"),
+    )
+    .unwrap();
+    let steps = [
+        b("watch", "watch_step").uses(&[], &[Res::Shell]),
+        n("sample", Native::Sample)
+            .uses(&[Res::Roster], &[Res::Samples])
+            .beside(),
+    ];
+    for (serial, said) in [
+        (true, "start\nend\n"),
+        (false, "start\nsaw the sample\nend\n"),
+    ] {
+        let (log, ring) = (
+            root.join(format!("log-{serial}")),
+            root.join(format!("ring-{serial}")),
+        );
+        std::fs::write(
+            root.join("lib/steward.sh"),
+            format!(
+                "L={}\nS={}\nwatch_step() {{ echo start >> \"$L\"; for _ in {{1..100}}; do \
+                 if [ -s \"$S\" ]; then echo 'saw the sample' >> \"$L\"; break; fi; sleep 0.02; \
+                 done; echo end >> \"$L\"; }}\n",
+                log.display(),
+                ring.display()
+            ),
+        )
+        .unwrap();
+        let mut tick = Tick::new(Bridge::spawn(&root, &["steward"]).unwrap(), false);
+        tick.agents = r#"{"result":{"agents":[{"cwd":"/a","agent_status":"idle"}]}}"#.into();
+        tick.samples = ring.clone();
+        assert_eq!(tick.run(&steps, serial), 0);
+        tick.b.close();
+        assert_eq!(
+            std::fs::read_to_string(&log).unwrap(),
+            said,
+            "serial: {serial}"
+        );
+        assert_eq!(std::fs::read_to_string(&ring).unwrap().lines().count(), 1);
+    }
+    std::fs::remove_dir_all(root).unwrap();
+}
+
+/// A step beside another that fails still ends the tick with its status
+/// once its group is done, and nothing after the group runs; a failing step
+/// earlier in the group's order is the status whatever the later one did.
+#[test]
+fn a_failing_step_beside_another_ends_the_tick_after_its_group() {
+    let root = std::env::temp_dir().join(format!("cel-steward-beside-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&root);
+    std::fs::create_dir_all(root.join("lib")).unwrap();
+    let log = root.join("log");
+    std::fs::write(root.join("lib/common.sh"), "").unwrap();
+    std::fs::write(
+        root.join("lib/bridge.sh"),
+        include_str!("../../../../lib/bridge.sh"),
+    )
+    .unwrap();
+    std::fs::write(
+        root.join("lib/steward.sh"),
+        format!(
+            "L={}\na_step() {{ echo a >> \"$L\"; }}\nc_step() {{ echo c >> \"$L\"; }}\n\
+             bad_step() {{ echo bad >> \"$L\"; false; }}\n",
+            log.display()
+        ),
+    )
+    .unwrap();
+    let blocked = n("blocked_agents", Native::BlockedAgents)
+        .uses(&[Res::Roster], &[])
+        .beside();
+    // a roster that is not JSON: the blocked-agents step fails with jq's 2
+    let mut tick = Tick::new(Bridge::spawn(&root, &["steward"]).unwrap(), false);
+    tick.agents = "{".into();
+    let a = b("a", "a_step").uses(&[], &[Res::Shell]);
+    assert_eq!(tick.run(&[a, blocked, b("c", "c_step")], false), 2);
+    assert_eq!(std::fs::read_to_string(&log).unwrap(), "a\n");
+    tick.b.close();
+    let mut tick = Tick::new(Bridge::spawn(&root, &["steward"]).unwrap(), false);
+    tick.agents = "{".into();
+    let bad = b("bad", "bad_step").uses(&[], &[Res::Shell]);
+    assert_eq!(tick.run(&[bad, blocked, b("c", "c_step")], false), 1);
+    assert_eq!(std::fs::read_to_string(&log).unwrap(), "a\nbad\n");
+    std::fs::remove_dir_all(root).unwrap();
+}
+
 #[test]
 fn blocked_agents_named_as_the_jq_pipeline_named_them() {
     let a = r#"{"result":{"agents":[{"pane_id":"w:1","cwd":"/a b","agent_status":"blocked"},{"pane_id":"w:2","cwd":"/c","agent_status":"idle"}]}}"#;
@@ -144,7 +356,7 @@ fn a_failing_step_ends_the_tick_unstamped() {
     ];
     let bridge = Bridge::spawn(&root, &["steward"]).unwrap();
     let mut tick = Tick::new(bridge, false);
-    assert_eq!(tick.run(&steps), 1);
+    assert_eq!(tick.run(&steps, false), 1);
     assert_eq!(
         std::fs::read_to_string(&log).unwrap(),
         "due a\nrun ok\ndone a\ndue b\nrun bad\n"
@@ -181,7 +393,7 @@ fn a_background_child_lets_the_tick_end_and_release_its_claim() {
     };
     let t = Instant::now();
     let mut tick = Tick::new(Bridge::spawn(&root, &["steward"]).unwrap(), false);
-    assert_eq!(tick.run(&[b("bg", "bg_step")]), 0);
+    assert_eq!(tick.run(&[b("bg", "bg_step")], false), 0);
     tick.b.close();
     drop(held);
     assert!(

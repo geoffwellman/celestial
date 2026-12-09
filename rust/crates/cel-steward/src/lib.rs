@@ -12,11 +12,25 @@
 //! keeps under the timer: `steward step <name> <ms>ms`; a stamp-gated step
 //! inside its interval says `steward step <name> skipped (runs every Ns)`.
 //!
+//! WHAT EACH STEP TOUCHES IS DECLARED beside its entry (`.uses(reads,
+//! writes)`, src/uses.rs). A step marked to run beside the
+//! one before it (`.beside()`) runs at the same time as it, on a thread
+//! of its own, and the table is refused as it is built when two steps that
+//! run together share anything one of them writes ([`uses::refusal`]). What
+//! a step beside another says is held and said after the steps before it,
+//! with its own step line, so the tick's output reads as it did when every
+//! step ran one after another. Few steps can: nearly all of them write the
+//! one state file or root's mailbox, or ask the tick's one bash shell, and
+//! those keep their order. `CEL_STEWARD_SERIAL=1` runs every step one after
+//! another, as before.
+//!
 //! A FAILING STEP ENDS THE TICK, as it did: the bash tick ran under bin/cel's
 //! `set -e`, so a step that returned non-zero (or hit an unguarded failure
 //! inside) ended it there, with that status, and no later step ran. A bridged
 //! step still runs under that errexit; its line now says
 //! `steward step <name> <ms>ms failed (exit N)` before the tick ends with N.
+//! A step that ran beside the failing one has run, and its lines are said
+//! too, in their place.
 //!
 //! THE NATIVE STEPS (src/steps/) are the bash step functions they replaced,
 //! decision for decision and message for message. Where a step depends on a
@@ -37,12 +51,15 @@ mod forge;
 mod say;
 mod state;
 mod steps;
+pub mod uses;
 
 use cel_format::json::{self, Value};
 use cel_proc::bridge::{Bridge, Error as BridgeError};
+use std::cell::RefCell;
 use std::io::Write;
 use std::path::{Path, PathBuf};
 use std::time::Instant;
+use uses::{Res, Uses};
 
 /// When a step runs.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -121,6 +138,28 @@ pub struct Step {
     pub name: &'static str,
     pub kind: Kind,
     pub gate: Gate,
+    /// What it reads and writes; None, until declared, shares everything.
+    pub uses: Option<Uses>,
+    /// It runs beside the step before it, at the same time, on a thread of
+    /// its own (src/uses.rs).
+    pub beside: bool,
+}
+
+impl Step {
+    /// Its declaration: what it reads, and what it writes (and so reads).
+    pub const fn uses(self, reads: &'static [Res], writes: &'static [Res]) -> Step {
+        Step {
+            uses: Some(Uses { reads, writes }),
+            ..self
+        }
+    }
+    /// It runs beside the step before it.
+    pub const fn beside(self) -> Step {
+        Step {
+            beside: true,
+            ..self
+        }
+    }
 }
 
 /// The environment the review and solo sweeps run under: the tick's one PR
@@ -143,6 +182,8 @@ const fn b(name: &'static str, f: &'static str) -> Step {
             env: &[],
         },
         gate: Gate::Always,
+        uses: None,
+        beside: false,
     }
 }
 const fn n(name: &'static str, x: Native) -> Step {
@@ -150,127 +191,171 @@ const fn n(name: &'static str, x: Native) -> Step {
         name,
         kind: Kind::Native(x),
         gate: Gate::Always,
+        uses: None,
+        beside: false,
     }
 }
 const fn gated(s: Step, gate: Gate) -> Step {
     Step { gate, ..s }
 }
 
-/// The tick, in order.
-pub const STEPS: &[Step] = &[
-    n("yaml_warm", Native::YamlWarm),
-    // FIRST: a Rex server that restarted took its agents with it, and every
-    // sweep below would read their absence as the truth. Then, at most every
-    // 30 minutes, the managed rex upgrade (skipped while any Rex agent is busy).
-    n("rex_generation", Native::RexGeneration),
-    gated(
-        n("rex_upgrade", Native::RexUpgrade),
-        Gate::Due("1800", "rex-upgrade"),
-    ),
-    // Then what neither brought back, and any agent running twice.
-    n("rex_agents_down", Native::RexAgentsDown),
-    b("lane_duplicates", "_steward_lane_duplicates"),
-    n("reap_window", Native::ReapWindow),
-    gated(n("gc", Native::Gc), Gate::Gc),
-    gated(n("box", Native::Box), Gate::Gc),
-    n("agent_list", Native::AgentList),
-    // Who was on that roster last tick and is not now: a product's agent or
-    // core that died is said to root once, and an `orchestrator: auto`
-    // product's is restarted in its saved session, at most once an hour
-    // (steps/dead.rs).
-    n("dead_agents", Native::DeadAgents),
-    n("sample", Native::Sample),
-    // one listing of our open PRs per repo for the whole tick: the review
-    // sweep reads it first, the solo sweep reuses it; and one read of the open
-    // owner decisions, whose linked PRs no sweep nudges
-    n("held_prs_load", Native::HeldPrsLoad),
-    n("review_sweep", Native::ReviewSweep),
-    Step {
-        name: "solo_sweep",
-        kind: Kind::Bridge {
-            f: "_steward_solo_sweep",
-            agents: true,
-            env: REUSE,
-        },
-        gate: Gate::Always,
-    },
-    // feature teams: reservations nobody confirmed, verdicts a newer candidate
-    // outdated - the lead is told; nothing is retired
-    b("team_sweep", "_steward_team_sweep"),
-    // An item naming a pane that no longer exists cannot be acted on by anyone.
-    n("clear_dead_panes", Native::ClearDeadPanes),
-    // And the mailbox itself: unread escalations with nobody alive to read them.
-    n("root_unread", Native::RootUnread),
-    n("afk_sweep", Native::AfkSweep),
-    // blocked agents are the human's queue - named every tick, no dedup
-    n("blocked_agents", Native::BlockedAgents),
-    // STALE ACTIONABLE MAIL GETS A RATE-LIMITED INBOX REMINDER.
-    n("mail_sweep", Native::MailSweep),
-    // page feedback whose publishing pane is gone queues here
-    n("page_feedback", Native::PageFeedback),
-    // the risk checkpoint's labels: outcomes, the owner's answers, and once a
-    // day per product the labelling card (the card itself is once a day; the
-    // step runs hourly so an answer becomes labels within the hour)
-    gated(
-        b("checkpoint_labels", "_steward_checkpoint_labels"),
-        Gate::Every(Some(("CEL_STEWARD_CHECKPOINT_LABELS_SECS", "3600"))),
-    ),
-    // pipeline runs: moved by their rules, parked at their limits, halted
-    // when their record has problems - each as one card (cel pipeline tick)
-    b("pipeline_runs", "_steward_pipeline_runs"),
-    // Once a day: is the plane itself behind its latest release?
-    gated(
-        n("update_check", Native::UpdateCheck),
-        Gate::Due("86400", "cel-update-check"),
-    ),
-    // The Linear board's trigger state, at most every 15 minutes.
-    gated(
-        n("ready_tickets", Native::ReadyTickets),
-        Gate::Every(Some(("CEL_STEWARD_READY_SECS", "900"))),
-    ),
-    // CI jobs that no online runner can take, told to the builder and root:
-    // at most every 10 minutes, one read of each repo's in-flight runs, and
-    // its runners only when a job has waited 30 minutes.
-    gated(
-        n("ci_runners", Native::CiRunners),
-        Gate::Every(Some(("CEL_STEWARD_RUNNERS_SECS", "600"))),
-    ),
-    n("quota", Native::Quota),
-    n("subscriptions", Native::Subscriptions),
-    n("orch_pool", Native::OrchPool),
-    n("usage_pace", Native::UsagePace),
-    // Before the server sweeps: a box at 5% available is why the next thing
-    // in this tick fails to start.
-    n("memory", Native::Memory),
-    // A long-running agent past the box's memory limit, restarted in place
-    // in its saved session while it is idle (steps/mem_restart.rs).
-    n("mem_restart", Native::MemRestart),
-    // AND WHAT HAS NO PANE AT ALL.
-    n("orphans", Native::Orphans),
-    n("services", Native::Services),
-    // one suite runs at a time: a queued gate is not a stuck one, if said
-    n("suite_lock", Native::SuiteLock),
-    n("servers", Native::Servers),
-    n("orphan_servers", Native::OrphanServers),
-    n("orchestrators", Native::Orchestrators),
-    n("inbox_hooks", Native::InboxHooks),
-    n("sessions_note_roster", Native::SessionsNoteRoster),
-    // HYGIENE THAT NEED NOT BE FIVE MINUTES FRESH: launch lines older than
-    // the installed build, previews of PRs that closed, long-lived servers
-    // nobody ledgered. Each reports a change once.
-    gated(
-        n("stale_orchestrators", Native::StaleOrchestrators),
-        Gate::Every(None),
-    ),
-    n("serve_sweep", Native::ServeSweep),
-    gated(n("preview_sweep", Native::PreviewSweep), Gate::Every(None)),
-    gated(
-        n("unledgered_report", Native::UnledgeredReport),
-        Gate::Every(None),
-    ),
-    n("build_daemons", Native::BuildDaemons),
-    n("fleet_cache_warm", Native::FleetCacheWarm),
-];
+/// The tick, in order, each step with what it reads and writes.
+pub const STEPS: &[Step] = {
+    use Res::*;
+    &[
+        n("yaml_warm", Native::YamlWarm).uses(&[Config], &[Shell]),
+        // FIRST: a Rex server that restarted took its agents with it, and every
+        // sweep below would read their absence as the truth. Then, at most every
+        // 30 minutes, the managed rex upgrade (skipped while any Rex agent is busy).
+        n("rex_generation", Native::RexGeneration).uses(&[Config], &[Shell, Rex, Agents, Mail]),
+        gated(
+            n("rex_upgrade", Native::RexUpgrade),
+            Gate::Due("1800", "rex-upgrade"),
+        )
+        .uses(&[Config], &[Shell, State, Rex, Agents, Mail]),
+        // Then what neither brought back, and any agent running twice.
+        n("rex_agents_down", Native::RexAgentsDown).uses(&[Config, Rex, Agents], &[Shell, Mail]),
+        b("lane_duplicates", "_steward_lane_duplicates")
+            .uses(&[Config, Rex, Agents, Procs], &[Shell, Mail]),
+        n("reap_window", Native::ReapWindow).uses(&[], &[Reap]),
+        // gc asks a bash shell of its own, not the tick's
+        gated(n("gc", Native::Gc), Gate::Gc).uses(
+            &[Reap, Config, Forge, Procs],
+            &[Worktrees, Agents, Mail, Caches],
+        ),
+        gated(n("box", Native::Box), Gate::Gc).uses(&[Config], &[Shell, State, Caches]),
+        n("agent_list", Native::AgentList).uses(&[Agents], &[Shell, Roster]),
+        // Who was on that roster last tick and is not now: a product's agent or
+        // core that died is said to root once, and an `orchestrator: auto`
+        // product's is restarted in its saved session, at most once an hour
+        // (steps/dead.rs) - and the roster read again after a restart.
+        n("dead_agents", Native::DeadAgents)
+            .uses(&[Config, Rex, Procs], &[Shell, State, Roster, Agents, Mail]),
+        // the samples ring reads the roster alone - but the roster dead_agents
+        // may have read again, so not beside it
+        n("sample", Native::Sample).uses(&[Roster], &[Samples]),
+        // one listing of our open PRs per repo for the whole tick: the review
+        // sweep reads it first, the solo sweep reuses it; and one read of the open
+        // owner decisions, whose linked PRs no sweep nudges
+        n("held_prs_load", Native::HeldPrsLoad).uses(&[Config, Mail], &[Shell]),
+        n("review_sweep", Native::ReviewSweep)
+            .uses(&[Config, Roster, Agents, Forge], &[Shell, State, Mail]),
+        Step {
+            kind: Kind::Bridge {
+                f: "_steward_solo_sweep",
+                agents: true,
+                env: REUSE,
+            },
+            ..b("solo_sweep", "_steward_solo_sweep")
+        }
+        .uses(
+            &[Config, Roster, Agents, Forge, Worktrees],
+            &[Shell, State, Mail],
+        ),
+        // feature teams: reservations nobody confirmed, verdicts a newer candidate
+        // outdated - the lead is told; nothing is retired
+        b("team_sweep", "_steward_team_sweep").uses(&[Config, Teams], &[Shell, State, Mail]),
+        // An item naming a pane that no longer exists cannot be acted on by anyone.
+        n("clear_dead_panes", Native::ClearDeadPanes).uses(&[Config, Agents], &[Shell, Mail]),
+        // And the mailbox itself: unread escalations with nobody alive to read them.
+        n("root_unread", Native::RootUnread).uses(&[Config, Agents], &[Shell, Mail]),
+        n("afk_sweep", Native::AfkSweep).uses(&[Config], &[Shell, Mail]),
+        // blocked agents are the human's queue - named every tick, no dedup;
+        // read from the roster alone, beside the AFK sweep
+        n("blocked_agents", Native::BlockedAgents)
+            .uses(&[Roster], &[])
+            .beside(),
+        // STALE ACTIONABLE MAIL GETS A RATE-LIMITED INBOX REMINDER.
+        n("mail_sweep", Native::MailSweep).uses(&[Config, Roster], &[Shell, State, Mail]),
+        // page feedback whose publishing pane is gone queues here
+        n("page_feedback", Native::PageFeedback).uses(&[Servers], &[Shell]),
+        // the risk checkpoint's labels: outcomes, the owner's answers, and once a
+        // day per product the labelling card (the card itself is once a day; the
+        // step runs hourly so an answer becomes labels within the hour)
+        gated(
+            b("checkpoint_labels", "_steward_checkpoint_labels"),
+            Gate::Every(Some(("CEL_STEWARD_CHECKPOINT_LABELS_SECS", "3600"))),
+        )
+        .uses(&[Config, Forge], &[Shell, State, Runs, Mail]),
+        // pipeline runs: moved by their rules, parked at their limits, halted
+        // when their record has problems - each as one card (cel pipeline tick);
+        // a run's step may be of any kind
+        b("pipeline_runs", "_steward_pipeline_runs").uses(&[Unknown], &[Shell, Unknown]),
+        // Once a day: is the plane itself behind its latest release?
+        gated(
+            n("update_check", Native::UpdateCheck),
+            Gate::Due("86400", "cel-update-check"),
+        )
+        .uses(&[Config, Forge], &[Shell, State, Mail, Update]),
+        // The Linear board's trigger state, at most every 15 minutes.
+        gated(
+            n("ready_tickets", Native::ReadyTickets),
+            Gate::Every(Some(("CEL_STEWARD_READY_SECS", "900"))),
+        )
+        .uses(
+            &[Config, Roster, Agents, Tickets, Forge, Worktrees],
+            &[Shell, State, Mail],
+        ),
+        // CI jobs that no online runner can take, told to the builder and root:
+        // at most every 10 minutes, one read of each repo's in-flight runs, and
+        // its runners only when a job has waited 30 minutes.
+        gated(
+            n("ci_runners", Native::CiRunners),
+            Gate::Every(Some(("CEL_STEWARD_RUNNERS_SECS", "600"))),
+        )
+        .uses(&[Config, Forge], &[Shell, State, Mail]),
+        n("quota", Native::Quota).uses(&[Config], &[Shell, State, Mail, Accounts]),
+        n("subscriptions", Native::Subscriptions).uses(&[Config], &[Shell, State, Mail, Accounts]),
+        n("orch_pool", Native::OrchPool).uses(&[Config, Accounts], &[Shell, State, Mail]),
+        n("usage_pace", Native::UsagePace).uses(&[Config, Accounts], &[Shell, State, Mail]),
+        // Before the server sweeps: a box at 5% available is why the next thing
+        // in this tick fails to start.
+        n("memory", Native::Memory).uses(&[Config, Procs, Servers, Worktrees], &[Shell, Mail]),
+        // A long-running agent past the box's memory limit, restarted in place
+        // in its saved session while it is idle (steps/mem_restart.rs).
+        n("mem_restart", Native::MemRestart)
+            .uses(&[Config, Roster, Rex, Procs], &[Shell, State, Agents, Mail]),
+        // AND WHAT HAS NO PANE AT ALL.
+        n("orphans", Native::Orphans).uses(&[Config], &[Shell, Procs, Mail]),
+        n("services", Native::Services).uses(&[Config], &[Shell, State, Servers, Mail]),
+        // one suite runs at a time: a queued gate is not a stuck one, if said
+        n("suite_lock", Native::SuiteLock).uses(&[Config, Procs], &[Shell, State, Mail]),
+        n("servers", Native::Servers).uses(&[Config], &[Shell, State, Servers]),
+        n("orphan_servers", Native::OrphanServers)
+            .uses(&[Config, Roster, Servers], &[Shell, Procs, Mail]),
+        n("orchestrators", Native::Orchestrators)
+            .uses(&[Config, Roster], &[Shell, State, Agents, Mail]),
+        n("inbox_hooks", Native::InboxHooks).uses(&[Config, Rex], &[Shell, State, Agents, Mail]),
+        n("sessions_note_roster", Native::SessionsNoteRoster).uses(&[Roster], &[Shell, Agents]),
+        // HYGIENE THAT NEED NOT BE FIVE MINUTES FRESH: launch lines older than
+        // the installed build, previews of PRs that closed, long-lived servers
+        // nobody ledgered. Each reports a change once.
+        gated(
+            n("stale_orchestrators", Native::StaleOrchestrators),
+            Gate::Every(None),
+        )
+        .uses(&[Config, Agents], &[Shell, State, Update, Mail]),
+        n("serve_sweep", Native::ServeSweep).uses(&[Config], &[Shell, Servers, Procs, Mail]),
+        gated(n("preview_sweep", Native::PreviewSweep), Gate::Every(None)).uses(
+            &[Config, Forge, Agents],
+            &[Shell, State, Servers, Worktrees],
+        ),
+        gated(
+            n("unledgered_report", Native::UnledgeredReport),
+            Gate::Every(None),
+        )
+        .uses(&[Config, Servers, Procs], &[Shell, State, Mail]),
+        n("build_daemons", Native::BuildDaemons).uses(&[Config, Procs], &[Shell, State, Mail]),
+        n("fleet_cache_warm", Native::FleetCacheWarm).uses(&[Config], &[Shell, Caches]),
+    ]
+};
+
+// Steps that run together share nothing one of them writes: the tick's own
+// table is checked as it is built, so a table that breaks it never ships.
+const _: () = assert!(
+    uses::refusal(STEPS).is_none(),
+    "two steps that run together share what one of them writes (uses::refusal)"
+);
 
 /// The steward's state file (`_STEWARD_STATE`): CEL_STEWARD_STATE, else
 /// `$XDG_DATA_HOME/cel/steward-state`.
@@ -287,7 +372,16 @@ pub fn state_file() -> PathBuf {
     data.join("cel/steward-state")
 }
 
+thread_local! {
+    /// What a step running beside another says, held on its own thread until
+    /// the steps before it have said theirs ([`Tick::group`]).
+    static HELD: RefCell<Option<String>> = const { RefCell::new(None) };
+}
+
 pub(crate) fn out(s: &str) {
+    if HELD.with(|h| h.borrow_mut().as_mut().map(|o| o.push_str(s)).is_some()) {
+        return;
+    }
     let mut o = std::io::stdout().lock();
     if o.write_all(s.as_bytes()).and_then(|_| o.flush()).is_err() {
         std::process::exit(141);
@@ -398,7 +492,10 @@ pub fn main(args: &[String]) -> i32 {
     let mut tick = Tick::new(bridge, gc);
     let code = match only {
         Some(s) => tick.one(s),
-        None => tick.run(STEPS),
+        None => tick.run(
+            STEPS,
+            std::env::var("CEL_STEWARD_SERIAL").is_ok_and(|v| v == "1"),
+        ),
     };
     if code == 0 {
         if only.is_none() {
@@ -416,6 +513,8 @@ pub(crate) struct Tick {
     pub(crate) agents: String,
     pub(crate) state: state::State,
     pub(crate) inbox: say::Inbox,
+    /// The dashboard's samples ring.
+    samples: PathBuf,
 }
 
 /// How a step ended.
@@ -425,14 +524,89 @@ pub(crate) enum End {
     Fail(i32),
 }
 
-fn step_line(name: &str, t0: Instant, end: &End) {
-    let ms = t0.elapsed().as_micros() / 1000;
+fn step_line(name: &str, ms: u128, end: &End) {
     let line = match end {
         End::Ok => format!("steward step {name} {ms}ms\n"),
         End::Fail(c) => format!("steward step {name} {ms}ms failed (exit {c})\n"),
     };
     let _ = std::io::stdout().flush();
     let _ = std::io::stderr().write_all(line.as_bytes());
+}
+
+fn ms(t0: Instant) -> u128 {
+    t0.elapsed().as_micros() / 1000
+}
+
+/// What a step that ran beside another said, and how it ended, kept for its
+/// turn.
+struct Held {
+    name: &'static str,
+    ms: u128,
+    said: String,
+    end: End,
+}
+
+/// A step for a thread of its own.
+type Side<'a> = (&'static str, Box<dyn FnOnce() -> End + Send + 'a>);
+
+/// Runs each side step on a thread of its own, holding what it says, while
+/// `here` runs on this one; then what `here` gave, and each side step's
+/// held words and end, in order.
+fn together<T>(sides: Vec<Side<'_>>, here: impl FnOnce() -> T) -> (T, Vec<Held>) {
+    std::thread::scope(|sc| {
+        let running: Vec<_> = sides
+            .into_iter()
+            .map(|(name, f)| {
+                sc.spawn(move || {
+                    let t0 = Instant::now();
+                    HELD.with(|h| *h.borrow_mut() = Some(String::new()));
+                    let end = f();
+                    let said = HELD.with(|h| h.borrow_mut().take()).unwrap_or_default();
+                    Held {
+                        name,
+                        ms: ms(t0),
+                        said,
+                        end,
+                    }
+                })
+            })
+            .collect();
+        let t = here();
+        let held = running
+            .into_iter()
+            .map(|r| r.join().unwrap_or_else(|p| std::panic::resume_unwind(p)))
+            .collect();
+        (t, held)
+    })
+}
+
+/// Whether a step can run off the tick's shell, beside another: it reads
+/// the roster (and the samples step writes its ring) and says what it says
+/// through [`out`].
+pub(crate) const fn detachable(k: Kind) -> bool {
+    matches!(k, Kind::Native(Native::Sample | Native::BlockedAgents))
+}
+
+/// A [`detachable`] step, over the tick's roster.
+fn side(k: Kind, roster: &str, samples: &Path) -> End {
+    match k {
+        Kind::Native(Native::Sample) => steps::small::sample(roster, samples),
+        Kind::Native(Native::BlockedAgents) => blocked_agents(roster),
+        _ => unreachable!(
+            "uses::refusal keeps a step that needs the tick's shell off a thread of its own"
+        ),
+    }
+}
+
+fn blocked_agents(roster: &str) -> End {
+    let (lines, end) = match blocked(roster) {
+        Ok(lines) => (lines, End::Ok),
+        Err((lines, c)) => (lines, End::Fail(c)),
+    };
+    for l in lines {
+        out(&cel_format::term::warn(&l));
+    }
+    end
 }
 
 pub(crate) fn bridged(r: Result<(), BridgeError>) -> End {
@@ -457,6 +631,7 @@ impl Tick {
             agents: String::new(),
             state: state::State::new(state_file()),
             inbox: say::Inbox::default(),
+            samples: steps::small::samples_file(),
         }
     }
 
@@ -496,43 +671,87 @@ impl Tick {
         }
         let t0 = Instant::now();
         let end = self.step(s);
-        step_line(s.name, t0, &end);
+        step_line(s.name, ms(t0), &end);
         match end {
             End::Ok => 0,
             End::Fail(c) => c,
         }
     }
 
-    /// Runs the steps; the tick's exit status.
-    fn run(&mut self, steps: &[Step]) -> i32 {
-        for s in steps {
-            match self.gate(s) {
-                Ok(true) => {}
-                Ok(false) => continue,
-                Err(c) => return c,
+    /// Runs the steps, each with those marked beside it - or, `serial`
+    /// (`CEL_STEWARD_SERIAL=1`), every step one after another; the tick's
+    /// exit status.
+    fn run(&mut self, steps: &[Step], serial: bool) -> i32 {
+        let mut i = 0;
+        while i < steps.len() {
+            let n = if serial {
+                1
+            } else {
+                1 + steps[i + 1..].iter().take_while(|s| s.beside).count()
+            };
+            let code = self.group(&steps[i], &steps[i + 1..i + n]);
+            if code != 0 {
+                return code;
             }
-            if s.kind == Kind::Native(Native::ReapWindow) {
-                self.reap_window();
-                continue;
-            }
-            let t0 = Instant::now();
-            let end = self.step(s);
-            step_line(s.name, t0, &end);
-            match end {
-                End::Ok => {
-                    if matches!(s.gate, Gate::Every(_)) {
-                        let env = every_env(s.gate);
-                        let envr: Vec<(&str, &str)> =
-                            env.iter().map(|(k, v)| (*k, v.as_str())).collect();
-                        if let Err(e) = self.b.cond_env(&envr, &["_steward_every_done", s.name]) {
-                            return died(e);
-                        }
-                    }
-                }
-                End::Fail(c) => return c,
-            }
+            i += n;
         }
         0
+    }
+
+    /// A step, and the steps beside it each on a thread of its own at the
+    /// same time; their held words and step lines are said after its own, in
+    /// order. 0, or the status of the first of them in order that failed.
+    fn group(&mut self, s: &Step, beside: &[Step]) -> i32 {
+        let runs = match self.gate(s) {
+            Ok(r) => r,
+            Err(c) => return c,
+        };
+        if beside.is_empty() {
+            return if runs { self.body(s) } else { 0 };
+        }
+        let (roster, samples) = (self.agents.clone(), self.samples.clone());
+        let sides: Vec<Side> = beside
+            .iter()
+            .map(|b| -> Side<'_> {
+                let (k, r, f) = (b.kind, roster.as_str(), samples.as_path());
+                (b.name, Box::new(move || side(k, r, f)))
+            })
+            .collect();
+        let (mut code, held) = together(sides, || if runs { self.body(s) } else { 0 });
+        for h in held {
+            out(&h.said);
+            step_line(h.name, h.ms, &h.end);
+            if let (0, End::Fail(c)) = (code, h.end) {
+                code = c;
+            }
+        }
+        code
+    }
+
+    /// One step past its gate: run, timed and said, and stamped when a
+    /// stamp-gated step succeeded. 0, or the status the tick ends with.
+    fn body(&mut self, s: &Step) -> i32 {
+        if s.kind == Kind::Native(Native::ReapWindow) {
+            self.reap_window();
+            return 0;
+        }
+        let t0 = Instant::now();
+        let end = self.step(s);
+        step_line(s.name, ms(t0), &end);
+        match end {
+            End::Ok => {
+                if matches!(s.gate, Gate::Every(_)) {
+                    let env = every_env(s.gate);
+                    let envr: Vec<(&str, &str)> =
+                        env.iter().map(|(k, v)| (*k, v.as_str())).collect();
+                    if let Err(e) = self.b.cond_env(&envr, &["_steward_every_done", s.name]) {
+                        return died(e);
+                    }
+                }
+                0
+            }
+            End::Fail(c) => c,
+        }
     }
 
     /// Whether the step runs this tick; Err ends the tick.
@@ -593,20 +812,9 @@ impl Tick {
                     f => f,
                 }
             }
-            Kind::Native(Native::BlockedAgents) => match blocked(&self.agents) {
-                Ok(lines) => {
-                    for l in lines {
-                        out(&cel_format::term::warn(&l));
-                    }
-                    End::Ok
-                }
-                Err((lines, c)) => {
-                    for l in lines {
-                        out(&cel_format::term::warn(&l));
-                    }
-                    End::Fail(c)
-                }
-            },
+            Kind::Native(Native::BlockedAgents | Native::Sample) => {
+                side(s.kind, &self.agents, &self.samples)
+            }
             Kind::Native(Native::PageFeedback) => self.page_feedback(),
             Kind::Native(Native::ReviewSweep) => steps::review::run(self),
             Kind::Native(Native::MailSweep) => steps::mail_sweep::run(self),
@@ -634,7 +842,6 @@ impl Tick {
             Kind::Native(Native::BuildDaemons) => steps::procs::build_daemons(self),
             Kind::Native(Native::YamlWarm) => steps::small::yaml_warm(self),
             Kind::Native(Native::Box) => steps::small::box_sweep(self),
-            Kind::Native(Native::Sample) => steps::small::sample(self),
             Kind::Native(Native::ClearDeadPanes) => steps::mailbox::clear_dead_panes(self),
             Kind::Native(Native::RootUnread) => steps::mailbox::root_unread(self),
             Kind::Native(Native::AfkSweep) => steps::mailbox::afk_sweep(self),
