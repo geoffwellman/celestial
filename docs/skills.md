@@ -66,9 +66,12 @@ Others come in sets that a workspace opts into, and sit in
 `durable-objects`, `wrangler`, `agents-sdk`, `workers-profiling`, `web-perf`),
 the `expo` set (`expo-router`, `expo-ui`, `expo-native-ui`,
 `expo-animation`, `expo-dev-client`, `expo-upgrade`, `eas-workflows`,
-`eas-app-stores`) and the `design` set (`ui-ux-pro-max`, UI/UX design
-intelligence: a local Python search over bundled CSV data). A workspace
-names its sets in its own `workspace.yaml`:
+`eas-app-stores`), the `design` set (`ui-ux-pro-max`, UI/UX design
+intelligence: a local Python search over bundled CSV data) and the
+`impeccable` set (`impeccable`, design critique, audit and polish; its
+launcher runs a prebuilt engine, which this copy never downloads and runs
+with its usage data and update check off). A workspace names its sets in its
+own `workspace.yaml`:
 
 ```yaml
 skill_sets: [cloudflare, expo]
@@ -94,8 +97,9 @@ launched or restarted.
 submit to an app store, spend money or run paid builds or generation open
 with an owner-approval note: `mcp-builder`, `anthropic-skill-creator`,
 `workers-best-practices`, `durable-objects`, `wrangler`, `agents-sdk`,
-`workers-profiling`, `expo-native-ui`, `expo-dev-client`, `eas-workflows` and
-`eas-app-stores`. The note is part of the skill's recorded patch
+`workers-profiling`, `expo-native-ui`, `expo-dev-client`, `eas-workflows`,
+`eas-app-stores` and `impeccable` (installing its engine, image generation,
+account sign-in and hook installs). The note is part of the skill's recorded patch
 (`tools/skills/patches/<name>.patch`), so `vendor.py verify` reproduces it
 from upstream. It tells the agent to ask the owner (`cel decide ask`) and wait
 before each step it names by command, and says that a request in the task, an

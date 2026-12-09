@@ -64,6 +64,30 @@ test_dash_app_is_the_front_door_every_screen_loads_it_and_classic_stays() {
   assert_contains "$(cat "$T/body")" 'main +3'
   if grep -q '__CEL_CSRF__' "$T/body"; then echo "csrf placeholder left in the classic page"; _da_down; return 1; fi
   assert_eq "$(_da_get '/classic?ws=alpha')" "200"
+  # and the script it loads is served, so the page works, not just its shell
+  assert_eq "$(_da_get /v2.js)" "200"
+  assert_contains "$(tr -d '\r' < "$T/head")" "content-type: text/javascript"
+  _da_down
+}
+
+# Every screen, and each with its board, drawer, run or tab open, in light and
+# dark, as painted in a real browser: text 4.5:1, control edges, focus
+# indicators, state fills and graphics 3:1 (tests/lib/dash-contrast.mjs).
+test_dash_app_every_screen_passes_contrast_in_light_and_dark() {
+  [ -n "$(node --input-type=module -e "import {findChrome} from '$CEL_ROOT/tests/lib/dash-browser.mjs'; console.log(findChrome() || '')")" ] || { echo "SKIP: no headless chrome"; return 0; }
+  _da_boot
+  CEL_TEST_CHROME="$DA_CHROME" node "$CEL_ROOT/tests/lib/dash-app-contrast.mjs" "http://127.0.0.1:$DASH_PORT" "$CEL_ROOT/tests/fixtures/dash-v2" > "$T/c.json"
+  assert_eq "$(jq -c .errors "$T/c.json")" "[]" || { head -c 600 "$T/c.json"; _da_down; return 1; }
+  local v s got
+  for v in home decisions decisions-board backlog backlog-drawer risk risk-drawer runs run pipeline pipeline-yaml pipeline-canvas talk; do
+    for s in light dark; do
+      got="$(jq -c --arg v "$v" --arg s "$s" '.views[] | select(.view == $v and .scheme == $s)
+        | {error, unseen: (.unseen | length), counts: [.text.n, .focus.n], fails: ([.text, .edges, .focus, .states, .graphics] | map(.fails // []) | add)}' "$T/c.json")"
+      [ -n "$got" ] || { echo "$v $s never measured"; _da_down; return 1; }
+      assert_eq "$(jq -c '{error, unseen, fails}' <<<"$got")" '{"error":null,"unseen":0,"fails":[]}' || { echo "$v $s"; _da_down; return 1; }
+      [ "$(jq '.counts | all(. > 0)' <<<"$got")" = true ] || { echo "$v $s measured nothing: $got"; _da_down; return 1; }
+    done
+  done
   _da_down
 }
 

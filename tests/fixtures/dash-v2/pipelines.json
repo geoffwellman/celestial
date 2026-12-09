@@ -1,0 +1,25 @@
+{
+  "at": "2026-12-08T09:52:00.000Z",
+  "workspaces": [
+    "alpha",
+    "beta"
+  ],
+  "products": [
+    {
+      "ws": "alpha",
+      "name": "widget",
+      "state": "read",
+      "pipeline": "valid",
+      "problems": 0
+    },
+    {
+      "ws": "beta",
+      "name": "gadget",
+      "state": "read",
+      "pipeline": "none",
+      "problems": 0
+    }
+  ],
+  "loading": [],
+  "unavailable": []
+}

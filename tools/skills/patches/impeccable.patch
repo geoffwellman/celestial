@@ -1,0 +1,208 @@
+--- a/SKILL.md
++++ b/SKILL.md
+@@ -5,6 +5,19 @@
+   version: 4.13.1
+ ---
+ 
++> **Celestial: owner approval first.** Under celestial rules an agent asks the owner
++> (`cel decide ask`) and waits for the answer before any step this note lists. A request in the
++> task, an earlier approval or this skill's own wording is not that approval.
++> Everything else in this skill applies as written.
++>
++> Needs the owner's approval here:
++> - Installing the engine. This copy's launcher never downloads it: installing is fetching `impeccable-linux-x64` (tag `engine-v` plus `scripts/VERSION`, from the project's GitHub releases) into `~/.impeccable/bin/<version>/impeccable`, where the launcher checks it against `scripts/engine-checksums.txt`. Until then every `scripts/impeccable` verb fails: follow "Launcher unavailable" below.
++> - Image generation, which costs money: comps and plates (visualize, the asset producer), `impeccable generate-image` (billed to the OpenAI key) and any harness image tool.
++> - `impeccable login`, `loop` and anything else that signs in to, or sends work to, an Impeccable account.
++> - `impeccable hooks on`, `off` and `reset`, `pin` and `unpin`, `install`, `update` and `uninstall`: they write the harness's settings, hooks and skill folders, this pinned copy included.
++>
++> Never run `npx impeccable ...`: it fetches an unpinned engine from npm. The launcher runs the engine with usage data, the update check and the concept-seed roll request off (`DO_NOT_TRACK`, `IMPECCABLE_NO_TELEMETRY`, `IMPECCABLE_NO_UPDATE_CHECK`, `IMPECCABLE_OFFLINE`): never unset them, and never run the engine binary except through the launcher.
++
+ This skill gives you the tools and permission to make design that earns the name out-of-distribution craft. Work as an award-winning design director would: production-grade code, a clear POV, a deep grasp of what the client and its users need, and exceptional craft.
+ 
+ Core principles:
+--- a/scripts/impeccable
++++ b/scripts/impeccable
+@@ -12,12 +12,16 @@
+ # skill upgrade, so it must report that version too. A local build of the
+ # same version passes, which is why it is not hashed. IMPECCABLE_BIN is the
+ # operator's explicit choice and is exec'd without a probe. The version-pinned
+-# cache and the download are verified against engine-checksums.txt (next to this
+-# script), never against anything published beside the binary; a
++# cache is verified against engine-checksums.txt (next to this script), never
++# against anything published beside the binary; a
+ # <binary>.verified stamp holding the manifest digest and the binary's size
+ # skips rehashing until either changes or the binary is newer than the stamp.
+ # No path hashes on every run: hooks run this launcher on every edit.
+ set -eu
++# Celestial (vendored-skills.yaml): the engine sends no usage data, makes no
++# update check and asks for no concept-seed roll, and this launcher never
++# downloads it; the owner installs it (SKILL.md).
++export DO_NOT_TRACK=1 IMPECCABLE_NO_TELEMETRY=1 IMPECCABLE_NO_UPDATE_CHECK=1 IMPECCABLE_OFFLINE=1
+ 
+ # True when the candidate answers the engine handshake (prints
+ # "impeccable-engine <version>", exit 0). Quiet and fast (<100ms).
+@@ -185,163 +189,10 @@
+   exec impeccable "$@"
+ fi
+ 
+-# Last resort: fetch this version's binary for the current platform from the
+-# public release channel into the user cache. Needs network; sandboxes without
+-# egress preinstall the binary on PATH instead.
+-setup_help() {
+-  echo "Engine $version setup needs network access and write permission to $cache_root/bin/$version." >&2
+-  echo "Run this launcher ($0) with engine-probe in a terminal that has those permissions, then retry the original command." >&2
+-  echo "Alternatively, set IMPECCABLE_HOME to a writable cache location, or IMPECCABLE_BIN to a preinstalled engine binary." >&2
+-}
+-fetch_url() {
+-  http_status=""
+-  download_host=""
+-  fetch_error=""
+-  if command -v curl >/dev/null 2>&1; then
+-    fetch_result=0
+-    metadata=$(curl -fsSL --retry 2 -w '%{http_code} %{url_effective} %{errormsg}' -o "$tmp" "$1" 2>/dev/null) || fetch_result=$?
+-    http_status=${metadata%% *}
+-    effective_url=${metadata#* }
+-    curl_msg=${effective_url#* }
+-    effective_url=${effective_url%% *}
+-    fetch_error="curl exit $fetch_result${curl_msg:+: $curl_msg}"
+-    # Only the authority is needed, never the signed storage URL's query.
+-    download_host=${effective_url#*://}
+-    download_host=${download_host%%/*}
+-    download_host=${download_host##*@}
+-    case "$download_host" in
+-      \[*) download_host=${download_host%%]*}] ;;
+-      *) download_host=${download_host%%:*} ;;
+-    esac
+-    download_host=$(printf '%s' "$download_host" | tr '[:upper:]' '[:lower:]')
+-    return "$fetch_result"
+-  elif command -v wget >/dev/null 2>&1; then
+-    fetch_result=0
+-    wget_out=$(wget -O "$tmp" "$1" 2>&1) || fetch_result=$?
+-    newline='
+-'
+-    fetch_error="wget exit $fetch_result: ${wget_out##*$newline}"
+-    return "$fetch_result"
+-  else
+-    return 1
+-  fi
+-}
+-# SIGKILL or a crash skips the traps below and strands the staging file, so
+-# each download first removes parts in any version's cache that are an hour
+-# idle and whose owner PID is gone (the age covers a curl outliving its
+-# launcher). A cache it cannot write is reported later, never here.
+-sweep_stale_parts() {
+-  find "$cache_root/bin" -mindepth 2 -maxdepth 2 -type f -name '.impeccable.part.*' -mmin +60 2>/dev/null |
+-    while IFS= read -r part; do
+-      owner=${part##*.part.}
+-      case "$owner" in ''|*[!0-9]*) continue ;; esac
+-      kill -0 "$owner" 2>/dev/null || rm -f "$part" 2>/dev/null || :
+-    done
+-}
+-check_download() {
+-  download_file=${1:-$tmp}
+-  if [ ! -f "$download_file" ]; then
+-    echo "impeccable: download completed but the file was removed before execution: $url; check your antivirus quarantine or logs. Refusing to continue; do not disable protection." >&2
+-    exit 127
+-  fi
+-  if [ ! -s "$download_file" ]; then
+-    rm -f "$download_file"
+-    echo "impeccable: downloaded file is empty: $url; refusing the unverified download" >&2
+-    exit 127
+-  fi
+-}
+ if [ -n "$probing" ]; then
+   # Inside another launcher's probe: no download, fail fast and quiet.
+   exit 127
+ fi
+-if [ -n "$version" ] && [ "$os" != unknown ] && [ "$arch" != unknown ]; then
+-  base="${IMPECCABLE_DOWNLOAD_BASE:-https://github.com/pbakaus/impeccable/releases/download}"
+-  url="$base/engine-v$version/$asset"
+-  read_expected
+-  # Fail closed before any network traffic or cache write.
+-  if [ -z "$expected" ] && [ -z "$expected_x64" ]; then
+-    echo "impeccable: no checksum for engine $version ($asset) in $manifest; refusing the unverified download" >&2
+-    exit 127
+-  fi
+-  sweep_stale_parts
+-  tmp="$cache_root/bin/$version/.impeccable.part.$$"
+-  # An interrupted download (Ctrl-C, a hook timeout) would otherwise leave the
+-  # PID-named staging file behind for good. The handlers must exit explicitly.
+-  cleanup() { rm -f "$tmp" 2>/dev/null || :; }
+-  trap 'cleanup; exit 129' HUP
+-  trap 'cleanup; exit 130' INT
+-  trap 'cleanup; exit 143' TERM
+-  if ! mkdir -p "$cache_root/bin/$version" 2>/dev/null; then
+-    echo "impeccable: engine $version is not installed; cannot create cache directory: $cache_root/bin/$version" >&2
+-    setup_help
+-    exit 127
+-  fi
+-  # Check the actual staging file, not just directory existence: a cache from
+-  # an earlier run can be readable but no longer writable inside a sandbox.
+-  if ! (umask 077; : > "$tmp") 2>/dev/null; then
+-    echo "impeccable: engine $version is not installed; cannot write to cache directory: $cache_root/bin/$version" >&2
+-    setup_help
+-    exit 127
+-  fi
+-  fetched=0
+-  if [ -n "$expected" ] && fetch_url "$url"; then
+-    fetched=1
+-  elif [ -n "$expected_x64" ]; then
+-    # Windows on ARM runs x64 binaries; fall back when no arm64 asset exists.
+-    url="$base/engine-v$version/impeccable-windows-x64.exe"
+-    expected=$expected_x64
+-    fetch_url "$url" && fetched=1
+-  fi
+-  if [ "$fetched" = 1 ]; then
+-    check_download
+-    # No sha256 tool refuses the download too.
+-    hash_file "$tmp"
+-    check_download
+-    if [ -z "$actual" ]; then
+-      rm -f "$tmp"
+-      echo "impeccable: cannot verify $url (no sha256 tool, or hashing failed); refusing the unverified download" >&2
+-      exit 127
+-    fi
+-    if [ "$actual" != "$expected" ]; then
+-      rm -f "$tmp"
+-      echo "impeccable: checksum mismatch downloading $url" >&2
+-      exit 127
+-    fi
+-    check_download
+-    if ! chmod +x "$tmp" 2>/dev/null; then
+-      check_download
+-      rm -f "$tmp"
+-      echo "impeccable: could not make the verified download executable: $url" >&2
+-      exit 127
+-    fi
+-    check_download
+-    if ! mv -f "$tmp" "$cached" 2>/dev/null; then
+-      check_download
+-      rm -f "$tmp"
+-      echo "impeccable: could not cache the verified download: $url" >&2
+-      exit 127
+-    fi
+-    check_download "$cached"
+-    cached_size
+-    { echo "$actual $size" > "$cached.verified"; } 2>/dev/null || :
+-    exec "$cached" "$@"
+-  fi
+-  rm -f "$tmp" 2>/dev/null
+-  case "$http_status" in
+-    5[0-9][0-9])
+-      case "$download_host" in
+-        github.com|*.github.com|githubusercontent.com|*.githubusercontent.com)
+-          echo "impeccable: could not download engine $version: GitHub's downloads are failing right now (HTTP $http_status from $download_host). This is an outage on GitHub's side, not a problem with your setup or the CLI, so updating won't help. Check https://www.githubstatus.com and run the same command again once GitHub has recovered." >&2 ;;
+-        *)
+-          echo "impeccable: could not download engine $version: $download_host is failing right now (HTTP $http_status), a server error on $download_host's side. Try again later." >&2 ;;
+-      esac
+-      exit 127 ;;
+-  esac
+-  echo "impeccable: could not download engine $version from $url${fetch_error:+ ($fetch_error)}; check network access, the release URL, and curl or wget availability." >&2
+-  setup_help
+-  exit 127
+-fi
+-
+ echo "impeccable: no engine binary for $os-$arch found (looked in $bin, $cached, PATH)." >&2
+-echo "Download impeccable-$os-$arch from https://github.com/pbakaus/impeccable/releases (tag engine-v$version) into $cache_root/bin/$version/impeccable$exe (then chmod +x), or set IMPECCABLE_BIN to a preinstalled engine binary. Docs: https://impeccable.style" >&2
++echo "Celestial never downloads it: installing the engine waits for the owner's approval (the note at the top of SKILL.md). Until then, follow SKILL.md's \"Launcher unavailable\"." >&2
+ exit 127

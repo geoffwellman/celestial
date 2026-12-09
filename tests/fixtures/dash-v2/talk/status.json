@@ -1,0 +1,21 @@
+{
+  "at": "2026-12-07T10:00:00.000Z",
+  "provider": "gemini",
+  "label": "Gemini Live",
+  "configured": true,
+  "line": null,
+  "budget": {"used": 1.5, "cap": 20, "resets": "2027-01-01", "rate": 0.023, "rate_source": "https://ai.google.dev/gemini-api/docs/pricing (Gemini 4 Live)", "session_minutes": 10, "session_usd": 0.23},
+  "check": null,
+  "products": [
+    {"ws": "alpha", "name": "widget", "lead": true, "to": ["lead", "orchestrator", "core"], "talks": [
+      {"id": "0a1b2c3d", "ws": "alpha", "product": "widget", "to": "lead", "at": "2026-12-06T09:00:00.000Z", "ended": "2026-12-06T09:05:00.000Z",
+       "minutes": 10, "test": false, "drafts": [], "sent": "1", "file": "/ws/alpha/.cel/products/widget/lead/talks/2026-12-06-0a1b2c3d.md",
+       "reply": {"text": "talk 0a1b2c3d: added b7 Magic link at rank 2", "at": "2026-12-06T09:20:00.000Z"}, "news": []},
+      {"id": "0c0de0c0", "ws": "alpha", "product": "widget", "to": "core", "at": "2026-12-05T09:00:00.000Z", "ended": "2026-12-05T09:04:00.000Z",
+       "minutes": 10, "test": false, "drafts": [{"title": "Put gadget first", "why": "Its launch comes first.", "criteria": [], "at": "2026-12-05T09:02:00.000Z"}],
+       "sent": "2", "file": "/ws/alpha/.cel/products/widget/core/talks/2026-12-05-0c0de0c0.md",
+       "reply": {"text": "talk 0c0de0c0: asked gadget-lead to rank the launch first", "at": "2026-12-05T09:30:00.000Z", "by": "core"}, "news": []}
+    ]},
+    {"ws": "alpha", "name": "plain", "lead": false, "to": ["orchestrator", "core"], "talks": []}
+  ]
+}

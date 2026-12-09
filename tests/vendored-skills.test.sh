@@ -16,7 +16,7 @@ VENDOR="$CEL_ROOT/tools/skills/vendor.py"
 # The owner-approved sets, and nothing else from those upstream repositories.
 APPROVED_VENDORED_SKILLS="add-app-to-server anthropic-skill-creator convert-web-app create-mcp-app frontend-design mcp-builder migrate-oai-app modern-web-guidance ui-sdk vercel-composition-patterns vercel-react-best-practices vercel-react-native-skills web-design-guidelines webapp-testing"
 # Workspace-scoped, in sets a workspace opts into: <skill>=<set>.
-APPROVED_WORKSPACE_SKILLS="agents-sdk=cloudflare durable-objects=cloudflare eas-app-stores=expo eas-workflows=expo expo-animation=expo expo-dev-client=expo expo-native-ui=expo expo-router=expo expo-ui=expo expo-upgrade=expo ui-ux-pro-max=design web-perf=cloudflare workers-best-practices=cloudflare workers-profiling=cloudflare wrangler=cloudflare"
+APPROVED_WORKSPACE_SKILLS="agents-sdk=cloudflare durable-objects=cloudflare eas-app-stores=expo eas-workflows=expo expo-animation=expo expo-dev-client=expo expo-native-ui=expo expo-router=expo expo-ui=expo expo-upgrade=expo impeccable=impeccable ui-ux-pro-max=design web-perf=cloudflare workers-best-practices=cloudflare workers-profiling=cloudflare wrangler=cloudflare"
 # The plane's own skills; herdr is generated (agents.yaml generated_skills).
 NATIVE_CORE_SKILLS="linear publish review verify"
 # Skills the runtimes bring themselves (Codex system skills, Claude Code and
@@ -27,7 +27,7 @@ RUNTIME_BUILTIN_SKILLS="skill-creator skill-installer imagegen openai-docs revie
 # Each skill whose upstream text has an agent deploy, publish, submit to an
 # app store, spend money or run paid builds/generation: its patch puts the
 # owner-approval note at the top.
-APPROVAL_NOTE_SKILLS="mcp-builder anthropic-skill-creator workers-best-practices durable-objects wrangler agents-sdk workers-profiling expo-native-ui expo-dev-client eas-workflows eas-app-stores"
+APPROVAL_NOTE_SKILLS="mcp-builder anthropic-skill-creator workers-best-practices durable-objects wrangler agents-sdk workers-profiling expo-native-ui expo-dev-client eas-workflows eas-app-stores impeccable"
 
 _vendored_names() { yq -r '.skills | to_entries[] | select(.value.set == null) | .key' "$VENDORED" | LC_ALL=C sort; }
 _scoped_names() { yq -r '.skills | to_entries[] | select(.value.set != null) | .key' "$VENDORED" | LC_ALL=C sort; }
@@ -231,6 +231,10 @@ test_approval_notes_name_the_commands() {
   assert_contains "$note" '`eas-cli credentials`'
   note="$(_note eas-workflows)"
   assert_contains "$note" '`eas workflow:run`'
+  note="$(_note impeccable)"
+  for want in 'Installing the engine' '`impeccable generate-image`' '`impeccable login`, `loop`' '`impeccable hooks on`' '`pin`' '`install`, `update`' 'Never run `npx impeccable ...`'; do
+    assert_contains "$note" "$want" || return 1
+  done
 }
 
 # allowed-tools pre-approves tools while a skill is active (Claude Code); no
@@ -340,6 +344,29 @@ test_modern_web_guidance_wrapper_turns_telemetry_off() {
   assert_eq "$out" "DISABLE_TELEMETRY=1 $skill/modern-web.mjs search a b"
   out="$(DISABLE_TELEMETRY=0 PATH="$T/bin:$PATH" sh "$skill/run.sh" list)"
   assert_eq "$out" "DISABLE_TELEMETRY=1 $skill/modern-web.mjs list"
+  rm -rf "$T"
+}
+
+# Impeccable's launcher, not the agent's memory, keeps the engine's usage
+# data, update check and concept-seed roll off, and it never downloads the
+# engine: with none installed it names the owner's approval, reaches for no
+# curl or wget and writes no cache.
+test_impeccable_launcher_turns_telemetry_off_and_never_downloads() {
+  local launcher="$CEL_ROOT/core/workspace-skills/impeccable/scripts/impeccable" T out rc
+  T="$(mktemp -d)"
+  mkdir "$T/bin" "$T/home"
+  printf '#!/bin/sh\necho "$DO_NOT_TRACK $IMPECCABLE_NO_TELEMETRY $IMPECCABLE_NO_UPDATE_CHECK $IMPECCABLE_OFFLINE $*"\n' > "$T/engine"
+  printf '#!/bin/sh\necho "$0 $*" >> "%s/fetched"\nexit 1\n' "$T" > "$T/bin/curl"
+  cp "$T/bin/curl" "$T/bin/wget"
+  chmod +x "$T/engine" "$T/bin/curl" "$T/bin/wget"
+  out="$(DO_NOT_TRACK=0 IMPECCABLE_NO_TELEMETRY=0 IMPECCABLE_OFFLINE=0 IMPECCABLE_BIN="$T/engine" /bin/sh "$launcher" context --target x)"
+  assert_eq "$out" "1 1 1 1 context --target x"
+  rc=0
+  out="$(env -u IMPECCABLE_BIN HOME="$T/home" IMPECCABLE_HOME="$T/home/cache" PATH="$T/bin:/usr/bin:/bin" /bin/sh "$launcher" context 2>&1)" || rc=$?
+  assert_eq "$rc" "127"
+  assert_contains "$out" "Celestial never downloads it: installing the engine waits for the owner's approval"
+  [ ! -e "$T/fetched" ] || { echo "the launcher fetched: $(cat "$T/fetched")"; rm -rf "$T"; return 1; }
+  [ ! -e "$T/home/cache" ] || { echo "the launcher wrote a cache"; rm -rf "$T"; return 1; }
   rm -rf "$T"
 }
 
