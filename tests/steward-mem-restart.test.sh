@@ -466,7 +466,8 @@ test_steward_waits_before_retrying_a_refused_restart_of_an_asked_agent() {
   _mr_tried alpha-orch 300
   out="$(_mr 2>&1)"
   assert_eq "$(_restarts)" "alpha-orch" || { echo "$out"; sp_teardown; return 1; }
-  assert_contains "$out" "alpha-orch is at 5.5G of memory (limit 2.5G) - its restart was refused or failed 300s ago, and is tried again once 900s have passed" || { echo "$out"; sp_teardown; return 1; }
+  # the attempt is backdated 300s, then the steward reads the clock: a second can pass in between
+  [[ "$out" =~ "alpha-orch is at 5.5G of memory (limit 2.5G) - its restart was refused or failed "30[0-2]"s ago, and is tried again once 900s have passed" ]] || { echo "no 'refused or failed 300-302s ago' line in: $out"; sp_teardown; return 1; }
   assert_eq "$(_mail alpha '.to == "root" and .fp == "mem-restart-alpha-orch"')" 1 || { echo "$out"; sp_teardown; return 1; }
   # 16 minutes later: tried again, and once it works the agent is resumed
   _mr_tried alpha-orch 960
