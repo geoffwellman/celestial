@@ -586,3 +586,188 @@ test_gc_passes_rust_matches_the_bridged_bash() {
   ! jq -e 'any(.[]; .pane == "w5:p9")' "$o/real/reviewers" >/dev/null || { echo "the gone row stayed"; _gpp_teardown; return 1; }
   _gpp_teardown
 }
+
+# ── the retirement evidence, read once per sweep ─────────────────────────────
+# THE REVIEW-CHECKOUT PASS READS EVERY RETAINED REX RETIREMENT PACKET ONCE PER
+# SWEEP, where it read them all again for each settled checkout (on a busy box
+# ~0.3-1s each, for over a hundred checkouts: most of a sweep). Its decisions
+# must not move: GC_EVIDENCE_PARITY_BASE, the last commit that asked once per
+# checkout, runs beside this one on copies of one fake box, and each run's
+# status, stdout, stderr, review-checkout state, doctor's summary and what was
+# left on disk must be the same byte for byte. The review checkouts are all
+# known settled ten days ago, so the pass's first look reads what each holds
+# (the read this changes), but one gc has never seen, whose first look asks
+# the forge and whose final check asks about it alone. Rows: cited by a
+# packet; cited and dirty; cited only by packets that do not count (another
+# agent, a cwd or artifacts cwd that is not the checkout, a receipt elsewhere,
+# a retired one, an unknown version or stage, one others can read); cited
+# after a file that is not JSON (passed over); cited after one that is JSON
+# null (the scan stops there - before it counts, after it does not; Node
+# lists the packets sorted by name, whatever the filesystem's order); cited
+# by nothing; and the unseen one, cited. Runs: a dry run and a real one (each
+# side's sweeps take most of the test's time limit; what a directory that is
+# not private leaves counted is node-tested, tools/reviewers/retire.test.mjs).
+# One more packet on this side alone shows the comparison sees a difference.
+GC_EVIDENCE_PARITY_BASE=6bc87cf2da965c6968dafacb74756457e25a3824
+
+_gpe_packet() { # <file name> <checkout> [jq edit]: a retained prepared packet citing it
+  jq -n --arg c "$2" --arg r "$CEL_REX_STATE/widget-review.json" \
+    "{version:1, stage:\"prepared\", identity:{backend:\"rex\", role:\"reviewer\", agent:\"pi\", name:\"widget-review\", cwd:\$c},
+      checkout:{path:\$c}, artifacts:{cwd:\$c}, receipt:{path:\$r}} ${3:+| $3}" > "$CEL_REX_STATE/retirements/$1"
+  chmod 600 "$CEL_REX_STATE/retirements/$1"
+}
+
+_gpe_fixture() {
+  T="$(mktemp -d)"
+  local fx="$T/fx" ws r rv n i=0 tgt
+  export HOME="$fx/home" CEL_REGISTRY="$fx/registry.yaml" XDG_DATA_HOME="$fx/data" XDG_STATE_HOME="$fx/state" \
+    CEL_REVIEW_DIR="$fx/reviews" CEL_REVIEWERS_STATE="$fx/reviewers.json" CEL_REX_STATE="$fx/rex" \
+    CEL_GC_LAUNCH_LOCK_WAIT=1
+  unset CEL_REVIEW_CHECKOUT_KEEP_DAYS CEL_GC_REVIEW_CHECKOUT_CAP CEL_GC_REVIEW_CHECKOUT_STATE
+  rt_fixture_install
+  ws="$fx/workspace" r="$fx/code/widget" rv="$fx/reviews"
+  mkdir -p "$ws/repos" "$r" "$rv" "$HOME" "$T/bin" "$XDG_STATE_HOME/cel"
+  (umask 077 && mkdir -p "$CEL_REX_STATE/retirements")
+  git -C "$r" init -q -b main
+  printf 'node_modules/\n' > "$r/.gitignore"; git -C "$r" add .gitignore
+  GIT_AUTHOR_DATE=@1700000000 GIT_COMMITTER_DATE=@1700000000 \
+    git -C "$r" -c user.email=t@t -c user.name=t commit -q -m base
+  git -C "$r" update-ref refs/remotes/origin/main HEAD
+  git -C "$r" remote add origin git@github.com:acme/widget.git
+  printf 'name: demo\nrepos:\n  - name: widget\n    url: git@github.com:acme/widget.git\n' > "$ws/workspace.yaml"
+  ln -s "$r" "$ws/repos/widget"
+  registry_add demo "$ws" ""
+  # review checkouts, oldest first in this order, each with ignored build output
+  for n in 71 72 73 74 75 76 77 78 79 80 81 82 83 84 90; do
+    git -C "$r" worktree add -q --detach "$rv/widget-pr-$n" HEAD
+    mkdir -p "$rv/widget-pr-$n/node_modules"; printf 'x\n' > "$rv/widget-pr-$n/node_modules/x.js"
+    touch -d "@$((1700000000 + i))" "$rv/widget-pr-$n"; i=$((i + 1))
+  done
+  printf 'mine\n' > "$rv/widget-pr-73/notes.txt"
+  # A PR closed long ago: one fixed instant, so both sides read the same one.
+  export GPE_FX="$fx" GPE_RV="$rv" GPE_CLONE="$r" GPE_PIDS="$T/pids" \
+    GPE_CLOSED="$(date -u -d "@$((EPOCHSECONDS - 10 * 86400))" +%FT%TZ)"
+  jq -n --arg rv "$rv" --argjson c "$((EPOCHSECONDS - 10 * 86400))" \
+    '[range(71; 85)] | map({key: "\($rv)/widget-pr-\(.)", value: {state: "MERGED", at: 0, closed: $c}}) | from_entries' \
+    > "$XDG_STATE_HOME/cel/gc-review-checkouts.json"
+  _gpe_packet a-71.json "$rv/widget-pr-71"
+  _gpe_packet a-73.json "$rv/widget-pr-73"
+  _gpe_packet a-90.json "$rv/widget-pr-90"
+  _gpe_packet b-74.json "$rv/widget-pr-74" '.identity.agent = "claude"'
+  _gpe_packet b-75.json "$rv/widget-pr-75" '.identity.cwd = "/elsewhere"'
+  _gpe_packet b-76.json "$rv/widget-pr-76" '.receipt.path = "/elsewhere/widget-review.json"'
+  _gpe_packet b-77.retired.json "$rv/widget-pr-77"
+  _gpe_packet b-78.json "$rv/widget-pr-78" '.version = 99'
+  _gpe_packet b-79.json "$rv/widget-pr-79"; chmod 640 "$CEL_REX_STATE/retirements/b-79.json"
+  _gpe_packet b-82.json "$rv/widget-pr-82" '.stage = "retired"'
+  _gpe_packet b-83.json "$rv/widget-pr-83" '.artifacts.cwd = "/elsewhere"'
+  printf 'not json\n' > "$CEL_REX_STATE/retirements/c-bad.json"; chmod 600 "$CEL_REX_STATE/retirements/c-bad.json"
+  _gpe_packet d-80.json "$rv/widget-pr-80"
+  printf 'null\n' > "$CEL_REX_STATE/retirements/m-null.json"; chmod 600 "$CEL_REX_STATE/retirements/m-null.json"
+  _gpe_packet z-81.json "$rv/widget-pr-81"
+  cat > "$T/bin/herdr" <<'SH'
+#!/usr/bin/env bash
+case "$1 $2" in
+  "workspace list") printf '{"result":{"workspaces":[]}}';;
+  "pane list") printf '{"result":{"panes":[]}}';;
+  "agent list") printf '{"result":{"agents":[]}}';;
+  *) exit 1;;
+esac
+SH
+  # One PR asked by number; the batched GraphQL lookup is refused, so the
+  # per-PR call answers: every PR merged at GPE_CLOSED.
+  cat > "$T/bin/gh" <<'SH'
+#!/usr/bin/env bash
+[ "$1 $2" = "pr view" ] || exit 1
+jq -n --arg at "$GPE_CLOSED" --arg h "$(git -C "$GPE_CLONE" rev-parse HEAD)" --argjson n "$3" \
+  '{state:"MERGED", closedAt:$at, mergedAt:$at, headRefOid:$h, number:$n, url:"https://github.com/acme/widget/pull/\($n)"}'
+SH
+  chmod +x "$T/bin/herdr" "$T/bin/gh"
+  PATH="$T/bin:$PATH"; export PATH
+  # The base's own checkout and runtime build, kept between runs in
+  # rust/target/gc-evidence-parity, installed beside this checkout's.
+  git -C "$CEL_ROOT" cat-file -e "$GC_EVIDENCE_PARITY_BASE^{commit}" 2>/dev/null \
+    || git -C "$CEL_ROOT" fetch -q origin "$GC_EVIDENCE_PARITY_BASE" 2>/dev/null || true
+  git clone -q --shared --no-checkout "$CEL_ROOT" "$T/old" \
+    && git -C "$T/old" checkout -q --detach "$GC_EVIDENCE_PARITY_BASE" || return 1
+  ln -sf "$CEL_ROOT/tests/run.sh" "$T/old/tests/run.sh"
+  tgt="$CEL_ROOT/rust/target/gc-evidence-parity"
+  ( cd "$T/old/rust" && CEL_BUILD_COMMIT="$GC_EVIDENCE_PARITY_BASE" CARGO_TARGET_DIR="$tgt" \
+      "$CEL_ROOT/bin/cel" box build-slot -- cargo build -q --locked --manifest-path Cargo.toml -p cel --bin cel ) >"$T/old-build.log" 2>&1 \
+    || { echo "the base's runtime did not build:"; tail -20 "$T/old-build.log"; return 1; }
+  GPE_NEW_RT="$(readlink "$XDG_DATA_HOME/cel/bin/current")"
+  [ "$GPE_NEW_RT" != "$GC_EVIDENCE_PARITY_BASE" ] || { echo "this checkout is the parity base: nothing to compare"; return 1; }
+  mkdir -p "$XDG_DATA_HOME/cel/bin/$GC_EVIDENCE_PARITY_BASE" \
+    && ln -sfn "$tgt/debug/cel" "$XDG_DATA_HOME/cel/bin/$GC_EVIDENCE_PARITY_BASE/cel" || return 1
+  tar -C "$T" -cf "$T/fx.tar" fx
+}
+
+_gpe_kill() { local p; for p in $(cat "$GPE_PIDS" 2>/dev/null); do kill "$p" 2>/dev/null; done; rm -f "$GPE_PIDS"; }
+_gpe_teardown() { _gpe_kill; rm -rf "$T"; }
+
+_gpe_restore() { # <runtime commit `current` names>
+  _gpe_kill
+  rm -rf "$GPE_FX" && tar -C "$T" -xf "$T/fx.tar"
+  ln -sfn "$1" "$XDG_DATA_HOME/cel/bin/current"
+}
+
+_gpe_sweep() { # <cel> <out dir> [gc args...]
+  local cel="$1" o="$2" rc=0; shift 2
+  mkdir -p "$o"
+  # its own session: the base's sweep signals its process group on the way out
+  setsid -w "$cel" gc "$@" >"$o/out" 2>"$o/err" || rc=$?
+  printf '%s\n' "$rc" > "$o/rc"
+  jq -S 'map_values(.at = "<clock>")' "$XDG_STATE_HOME/cel/gc-review-checkouts.json" > "$o/checkouts" 2>/dev/null || : > "$o/checkouts"
+  jq -S 'del(.at)' "$XDG_STATE_HOME/cel/gc-kept.json" > "$o/kept" 2>/dev/null || : > "$o/kept"
+  { git -C "$GPE_CLONE" worktree list --porcelain | grep '^worktree ' || :; ls -a "$GPE_RV"; } > "$o/left"
+}
+
+_gpe_side() { # <cel> <runtime commit> <out dir>
+  local cel="$1" rt="$2" o="$3"
+  _gpe_restore "$rt"; _gpe_sweep "$cel" "$o/dry" --reap 12 --dry-run
+  _gpe_restore "$rt"; _gpe_sweep "$cel" "$o/real" --reap 12
+}
+
+_gpe_same() { # <base's run dir> <this checkout's run dir>: the first difference, said
+  local f
+  for f in rc out err checkouts kept left; do
+    if ! diff -u "$1/$f" "$2/$f" > "$T/diff"; then
+      echo "${2##*/}: the base and this checkout differ in $f:"; cat "$T/diff"; return 1
+    fi
+  done
+}
+
+test_gc_reads_the_retirement_evidence_once_and_decides_as_before() {
+  _gpe_fixture || { _gpe_teardown; return 1; }
+  _gpe_side "$T/old/bin/cel" "$GC_EVIDENCE_PARITY_BASE" "$T/old/r"
+  _gpe_side "$CEL_ROOT/bin/cel" "$GPE_NEW_RT" "$T/new/r"
+  local run o="$T/new/r" rv="$GPE_RV" n want
+  for run in dry real; do
+    _gpe_same "$T/old/r/$run" "$o/$run" || { echo "-- base stderr:"; tail -n 20 "$T/old/r/$run/err"; _gpe_teardown; return 1; }
+    echo "$run: rc $(cat "$o/$run/rc"), $(wc -l < "$o/$run/out") out, $(wc -l < "$o/$run/err") err, $(wc -l < "$o/$run/left") left - same"
+  done
+  # every row reached, each with its decision
+  for want in "kept review checkout $rv/widget-pr-71: evidence" "kept review checkout $rv/widget-pr-73: unique" \
+      "kept review checkout $rv/widget-pr-80: evidence" "kept review checkout $rv/widget-pr-90: evidence" \
+      "review checkout kept - look at it: $rv/widget-pr-73 (1 untracked or modified: notes.txt)"; do
+    assert_contains "$(cat "$o/dry/out" "$o/dry/err")" "$want" || { _gpe_teardown; return 1; }
+  done
+  for n in 72 74 75 76 77 78 79 81 82 83 84; do
+    assert_contains "$(cat "$o/dry/out" "$o/dry/err")" "would remove review checkout $rv/widget-pr-$n (" || { _gpe_teardown; return 1; }
+    ! grep -qx "worktree $rv/widget-pr-$n" "$o/real/left" || { echo "the real run kept widget-pr-$n"; _gpe_teardown; return 1; }
+    grep -qx "worktree $rv/widget-pr-$n" "$o/dry/left" || { echo "a dry run removed widget-pr-$n"; _gpe_teardown; return 1; }
+  done
+  for n in 71 80 90; do
+    grep -qx "worktree $rv/widget-pr-$n" "$o/real/left" || { echo "the real run removed cited widget-pr-$n"; _gpe_teardown; return 1; }
+  done
+  # A planted difference: one more packet, on this side only, citing 72.
+  _gpe_restore "$GPE_NEW_RT"; _gpe_packet a-72.json "$rv/widget-pr-72"
+  _gpe_sweep "$CEL_ROOT/bin/cel" "$o/planted" --reap 12 --dry-run
+  if _gpe_same "$T/old/r/dry" "$o/planted" > "$T/planted"; then
+    echo "a packet planted on one side went unseen by the comparison"; _gpe_teardown; return 1
+  fi
+  assert_contains "$(cat "$T/planted")" "planted: the base and this checkout differ in out:" || { cat "$T/planted"; _gpe_teardown; return 1; }
+  assert_contains "$(cat "$T/planted")" "+  kept review checkout $rv/widget-pr-72: evidence" || { cat "$T/planted"; _gpe_teardown; return 1; }
+  echo "planted: $(grep -c '^[-+] ' "$T/planted") line(s) differ, first: $(grep -m1 '^[-+] ' "$T/planted")"
+  _gpe_teardown
+}
