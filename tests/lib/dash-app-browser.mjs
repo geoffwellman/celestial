@@ -184,6 +184,26 @@ const main = async () => {
     await sleep(300);
     bl.afterEscape = await focused();
     out.backlog = bl;
+    // the runs screen at 1280x800: each run one row of aligned cells and no
+    // sideways scroll; in the run view, the selected step's handover tables
+    // end left of the terminal pane at its default size
+    await send('Emulation.setDeviceMetricsOverride', { width: 1280, height: 800, deviceScaleFactor: 1, mobile: false });
+    await send('Page.navigate', { url: base + '/runs' });
+    const runRows = `document.querySelectorAll('table[aria-label=Runs] tbody tr')`;
+    const runs = { loaded: await until(`${runRows}.length`) };
+    await sleep(300);
+    runs.list = await ev(`(() => { const se = document.scrollingElement; const t = document.querySelector('table[aria-label=Runs]');
+      return { sideways: se.scrollWidth > se.clientWidth || t.scrollWidth > t.parentElement.clientWidth,
+        rows: [...${runRows}].map((r) => new Set([...r.children].map((c) => Math.round(c.getBoundingClientRect().top))).size) }; })()`);
+    await shot('app-runs-1280.png');
+    await ev(`document.querySelector('table[aria-label=Runs] tbody th a').click()`);
+    runs.view = await until(`document.querySelector('table[aria-label="review takes"]')`);
+    await sleep(300);
+    runs.fields = await ev(`(() => { const p = document.querySelector('[role=tabpanel]:not([hidden])'); const term = p.querySelector('.run-right').getBoundingClientRect().left;
+      return [...p.querySelectorAll('.run-left table.fields tr')].filter((r) => [...r.children].some((c) => c.getBoundingClientRect().right > term)).map((r) => r.querySelector('th').textContent); })()`);
+    await shot('app-run-1280.png');
+    await send('Emulation.clearDeviceMetricsOverride');
+    out.runs = runs;
     // an old room bookmark on / opens that room on the classic page
     const appErrors = [...out.errors];
     // typed over the open app (a hash change, no reload)

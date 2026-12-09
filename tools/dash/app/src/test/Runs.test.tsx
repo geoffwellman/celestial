@@ -210,17 +210,17 @@ test("a live step's box mails the step's agent through the run record, never an 
   expect(posted).toHaveLength(1)
 })
 
-test("a halted run says what halted it, that only you acknowledge it, and links its card", async () => {
-  one = run({
-    status: "halted",
-    halted: "its record has 1 problem (line 3 (seq 3): its seq should be 2, one more than the event before it): nothing is written to it until the record is repaired and the owner has answered the card about it",
-    problems: ["line 3 (seq 3): its seq should be 2, one more than the event before it"],
-    halt_card: "1002",
-  })
+test("a halted run says what halted it once, in the banner, that only you acknowledge it, and links its card", async () => {
+  const problem = "line 3 (seq 3): its seq should be 2, one more than the event before it"
+  const halted = `its record has 1 problem (${problem}): nothing is written to it until the record is repaired and the owner has answered the card about it`
+  one = run({ status: "halted", halted, said: `halted: ${halted}`, problems: [problem], halt_card: "1002" })
   await openRun()
   const banner = screen.getByRole("region", { name: "Halted: its record has a problem" })
-  expect(banner).toHaveTextContent("line 3 (seq 3): its seq should be 2, one more than the event before it")
+  expect(banner).toHaveTextContent(problem)
   expect(banner).toHaveTextContent("Only you can: fix or remove the bad lines in /ws/alpha/.cel/runs/widget/261208-090000-a1b2/events.jsonl by hand, then answer its card, repaired or end. No command repairs a record.")
+  // the line under the strip says the run is halted, and no more
+  expect(document.querySelector(".run-legend")?.lastElementChild).toHaveTextContent(/^halted$/)
+  expect(document.body.textContent?.split(problem).length).toBe(2)
   const link = within(banner).getByRole("link", { name: "Open its decision card" })
   expect(link).toHaveAttribute("href", "/decisions?card=1002")
   const user = userEvent.setup()

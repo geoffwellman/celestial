@@ -1050,7 +1050,10 @@ export const createV2 = ({ cfg, run, cached, cache, CEL_ROOT, INBOX_DIR, REGISTR
   // A STEP'S AGENT TERMINAL, read only, through what its session backend
   // offers: `rex capture` for a Rex terminal, `herdr pane read` for a Herdr
   // pane, the agent found by the name the run record gives it in `cel agent
-  // list` (server.mjs `agents`). Redacted as `cel agent tail` redacts
+  // list` (server.mjs `agents`) AND in the run's workspace - a Rex agent its
+  // receipt records there, a Herdr one standing in its folder, as server.mjs
+  // wsAgents reads a workspace's agents: a same-named agent of another
+  // workspace is not this run's. Redacted as `cel agent tail` redacts
   // (tools/drive/transcript.mjs), and sent as text, never markup.
   const PANE_LINES = 200;
   let redactor = null;
@@ -1087,7 +1090,7 @@ export const createV2 = ({ cfg, run, cached, cache, CEL_ROOT, INBOX_DIR, REGISTR
     if (!base.agent) {
       return { code: 200, v: { ...base, note: step.owner && step.owner !== 'product-agent' ? `Its owner, ${step.owner}, has no agent yet.` : 'Its agent is started with the step, and the step has not started.' } };
     }
-    const row = ((await agents()) || []).find((a) => a.name === base.agent);
+    const row = (await agents()).find((a) => a.name === base.agent && (a.workspace === q.ws.path || under(a.cwd, q.ws.path)));
     if (!row) {
       return { code: 200, v: { ...base, note: step.lifespan === 'one-time' && step.state !== 'running'
         ? `${base.agent} was shut down when its round ended.` : `${base.agent} is not running on this box now.` } };

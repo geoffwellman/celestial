@@ -1,0 +1,598 @@
+{
+  "active_secs": 22,
+  "active_time_secs": 10800,
+  "adopted": null,
+  "at": "review",
+  "budget_usd": 6,
+  "card": null,
+  "cost_usd": 0,
+  "costs": [],
+  "created_at": "2026-12-09T11:43:28+11:00",
+  "created_by": "owner",
+  "decisions": [],
+  "events": 14,
+  "grants": {},
+  "halt_card": null,
+  "halted": null,
+  "id": "261208-090000-a1b2",
+  "input": {
+    "request": "Export the report as CSV"
+  },
+  "limits": {
+    "active_time_secs": 10800,
+    "back_edges": {
+      "may": 3,
+      "used": 0
+    },
+    "budget_usd": 6
+  },
+  "log": [
+    {
+      "at": "2026-12-09T11:43:28+11:00",
+      "by": "owner",
+      "event": "run_created",
+      "seq": 1,
+      "start": "owner"
+    },
+    {
+      "at": "2026-12-09T11:43:28+11:00",
+      "by": "steward",
+      "event": "step_started",
+      "seq": 2,
+      "step": "intake"
+    },
+    {
+      "at": "2026-12-09T11:43:29+11:00",
+      "by": "steward",
+      "event": "step_returned",
+      "seq": 3,
+      "step": "intake"
+    },
+    {
+      "at": "2026-12-09T11:43:29+11:00",
+      "by": "steward",
+      "event": "moved",
+      "from": "intake",
+      "seq": 4,
+      "to": "implement"
+    },
+    {
+      "at": "2026-12-09T11:43:29+11:00",
+      "by": "steward",
+      "event": "step_started",
+      "seq": 5,
+      "step": "implement"
+    },
+    {
+      "at": "2026-12-09T11:43:30+11:00",
+      "by": "steward",
+      "event": "step_returned",
+      "seq": 6,
+      "step": "implement"
+    },
+    {
+      "at": "2026-12-09T11:43:30+11:00",
+      "by": "steward",
+      "event": "moved",
+      "from": "implement",
+      "seq": 7,
+      "to": "review"
+    },
+    {
+      "at": "2026-12-09T11:43:30+11:00",
+      "by": "steward",
+      "event": "step_started",
+      "seq": 8,
+      "step": "review"
+    },
+    {
+      "at": "2026-12-09T11:43:30+11:00",
+      "by": "steward",
+      "event": "step_returned",
+      "seq": 9,
+      "step": "review"
+    },
+    {
+      "at": "2026-12-09T11:43:30+11:00",
+      "by": "steward",
+      "event": "moved",
+      "from": "review",
+      "if": "verdict=changes",
+      "rule": 0,
+      "seq": 10,
+      "to": "implement"
+    },
+    {
+      "at": "2026-12-09T11:43:30+11:00",
+      "by": "steward",
+      "event": "step_started",
+      "seq": 11,
+      "step": "implement"
+    },
+    {
+      "at": "2026-12-09T11:43:31+11:00",
+      "by": "steward",
+      "event": "step_returned",
+      "seq": 12,
+      "step": "implement"
+    },
+    {
+      "at": "2026-12-09T11:43:31+11:00",
+      "by": "steward",
+      "event": "moved",
+      "from": "implement",
+      "seq": 13,
+      "to": "review"
+    },
+    {
+      "at": "2026-12-09T11:43:31+11:00",
+      "by": "steward",
+      "event": "step_started",
+      "seq": 14,
+      "step": "review"
+    }
+  ],
+  "moves": [
+    {
+      "at": "2026-12-09T11:43:29+11:00",
+      "by": "steward",
+      "from": "intake",
+      "if": null,
+      "limit": null,
+      "reason": null,
+      "rule": null,
+      "then": null,
+      "to": "implement"
+    },
+    {
+      "at": "2026-12-09T11:43:30+11:00",
+      "by": "steward",
+      "from": "implement",
+      "if": null,
+      "limit": null,
+      "reason": null,
+      "rule": null,
+      "then": null,
+      "to": "review"
+    },
+    {
+      "at": "2026-12-09T11:43:30+11:00",
+      "by": "steward",
+      "from": "review",
+      "if": "verdict=changes",
+      "limit": null,
+      "reason": null,
+      "rule": 0,
+      "then": null,
+      "to": "implement"
+    },
+    {
+      "at": "2026-12-09T11:43:31+11:00",
+      "by": "steward",
+      "from": "implement",
+      "if": null,
+      "limit": null,
+      "reason": null,
+      "rule": null,
+      "then": null,
+      "to": "review"
+    }
+  ],
+  "parked_at": null,
+  "problems": [],
+  "product": "widget",
+  "record": "/ws/alpha/.cel/runs/widget/261208-090000-a1b2/events.jsonl",
+  "said": "running, review is running (round 2)",
+  "start": "owner",
+  "status": "running",
+  "steps": [
+    {
+      "about": "The product agent turns the ask into a typed handover.",
+      "active_secs": 1,
+      "agent": "widget-orch",
+      "budget_usd": null,
+      "cost_usd": 0,
+      "decision": null,
+      "ended_at": "2026-12-09T11:43:29+11:00",
+      "handover": {
+        "acceptance_criteria": [
+          {
+            "id": "a1",
+            "text": "The report downloads as CSV"
+          },
+          {
+            "id": "a2",
+            "text": "Its columns match the table"
+          }
+        ],
+        "task": "Export the report as CSV"
+      },
+      "id": "intake",
+      "kind": "agent",
+      "lifespan": "long-lived",
+      "max_rounds": null,
+      "name": "Intake",
+      "next": [],
+      "owner": "product-agent",
+      "reason": null,
+      "returns": [
+        {
+          "name": "acceptance_criteria",
+          "type": "criterion[]"
+        },
+        {
+          "name": "task",
+          "type": "text"
+        }
+      ],
+      "rounds": 1,
+      "run": null,
+      "runs_on": "host",
+      "started_at": "2026-12-09T11:43:28+11:00",
+      "state": "returned",
+      "takes": [
+        {
+          "from": "input",
+          "name": "request",
+          "type": "text",
+          "value": "Export the report as CSV"
+        }
+      ],
+      "timeout_secs": 3600,
+      "unmatched": "park",
+      "verdicts": [],
+      "when_paths": []
+    },
+    {
+      "about": "The product agent builds the change on its own branch, test first.",
+      "active_secs": 2,
+      "agent": "widget-orch",
+      "budget_usd": null,
+      "cost_usd": 0,
+      "decision": null,
+      "ended_at": "2026-12-09T11:43:31+11:00",
+      "handover": {
+        "head": "9b7d3e0f1a2c4b6d8e0f1a3c5b7d9e1f2a4c6b8d",
+        "pr": "widget#7",
+        "summary": "Streams the rows instead of buffering them"
+      },
+      "id": "implement",
+      "kind": "agent",
+      "lifespan": "long-lived",
+      "max_rounds": 3,
+      "name": "Implement",
+      "next": [],
+      "owner": "product-agent",
+      "reason": null,
+      "returns": [
+        {
+          "name": "head",
+          "type": "sha"
+        },
+        {
+          "name": "pr",
+          "type": "pr"
+        },
+        {
+          "name": "summary",
+          "type": "text"
+        }
+      ],
+      "rounds": 2,
+      "run": null,
+      "runs_on": "host",
+      "started_at": "2026-12-09T11:43:30+11:00",
+      "state": "returned",
+      "takes": [
+        {
+          "from": "intake",
+          "name": "acceptance_criteria",
+          "type": "criterion[]",
+          "value": [
+            {
+              "id": "a1",
+              "text": "The report downloads as CSV"
+            },
+            {
+              "id": "a2",
+              "text": "Its columns match the table"
+            }
+          ]
+        },
+        {
+          "from": "intake",
+          "name": "task",
+          "type": "text",
+          "value": "Export the report as CSV"
+        }
+      ],
+      "timeout_secs": 7200,
+      "unmatched": "park",
+      "verdicts": [],
+      "when_paths": []
+    },
+    {
+      "about": "The change is reviewed at its exact head.",
+      "active_secs": 19,
+      "agent": "widget-orch",
+      "budget_usd": null,
+      "cost_usd": 0,
+      "decision": null,
+      "ended_at": null,
+      "handover": {
+        "findings": [
+          {
+            "place": "lib/export.ts",
+            "severity": "major",
+            "text": "The export buffers every row before it sends one"
+          }
+        ],
+        "scope_drift": "none",
+        "verdict": "changes"
+      },
+      "id": "review",
+      "kind": "agent",
+      "lifespan": "long-lived",
+      "max_rounds": null,
+      "name": "Review",
+      "next": [
+        {
+          "back_edge": true,
+          "if": "verdict=changes",
+          "limit": null,
+          "limit_key": "steps.implement.max_rounds",
+          "may": 3,
+          "to": "implement",
+          "used": 2
+        },
+        {
+          "back_edge": false,
+          "if": "scope_drift=scope",
+          "limit": null,
+          "limit_key": null,
+          "may": null,
+          "to": "done",
+          "used": null
+        },
+        {
+          "back_edge": false,
+          "if": "scope_drift=size",
+          "limit": null,
+          "limit_key": null,
+          "may": null,
+          "to": "ask",
+          "used": null
+        }
+      ],
+      "owner": "product-agent",
+      "reason": null,
+      "returns": [
+        {
+          "name": "findings",
+          "type": "finding[]"
+        },
+        {
+          "name": "scope_drift",
+          "type": "none|scope|size"
+        },
+        {
+          "name": "verdict",
+          "type": "approved|changes"
+        }
+      ],
+      "rounds": 2,
+      "run": null,
+      "runs_on": "host",
+      "started_at": "2026-12-09T11:43:31+11:00",
+      "state": "running",
+      "takes": [
+        {
+          "from": "intake",
+          "name": "acceptance_criteria",
+          "type": "criterion[]",
+          "value": [
+            {
+              "id": "a1",
+              "text": "The report downloads as CSV"
+            },
+            {
+              "id": "a2",
+              "text": "Its columns match the table"
+            }
+          ]
+        },
+        {
+          "from": "implement",
+          "name": "head",
+          "type": "sha",
+          "value": "9b7d3e0f1a2c4b6d8e0f1a3c5b7d9e1f2a4c6b8d"
+        },
+        {
+          "from": "implement",
+          "name": "pr",
+          "type": "pr",
+          "value": "widget#7"
+        }
+      ],
+      "timeout_secs": 3600,
+      "unmatched": "park",
+      "verdicts": [],
+      "when_paths": []
+    },
+    {
+      "about": "A short-lived agent checks each criterion in a browser.",
+      "active_secs": 0,
+      "agent": null,
+      "budget_usd": 1.5,
+      "cost_usd": 0,
+      "decision": null,
+      "ended_at": null,
+      "handover": null,
+      "id": "qa",
+      "kind": "agent",
+      "lifespan": "one-time",
+      "max_rounds": 2,
+      "name": "QA",
+      "next": [
+        {
+          "back_edge": true,
+          "if": "outcome=fail",
+          "limit": null,
+          "limit_key": "steps.implement.max_rounds",
+          "may": 3,
+          "to": "implement",
+          "used": 2
+        }
+      ],
+      "owner": null,
+      "reason": null,
+      "returns": [
+        {
+          "name": "outcome",
+          "type": "pass|fail|untraceable"
+        }
+      ],
+      "rounds": 0,
+      "run": null,
+      "runs_on": {
+        "image": "platform",
+        "sandbox": "daytona",
+        "size": null
+      },
+      "started_at": null,
+      "state": "pending",
+      "takes": [
+        {
+          "from": "intake",
+          "name": "acceptance_criteria",
+          "type": "criterion[]",
+          "value": [
+            {
+              "id": "a1",
+              "text": "The report downloads as CSV"
+            },
+            {
+              "id": "a2",
+              "text": "Its columns match the table"
+            }
+          ]
+        },
+        {
+          "from": "implement",
+          "name": "head",
+          "type": "sha",
+          "value": "9b7d3e0f1a2c4b6d8e0f1a3c5b7d9e1f2a4c6b8d"
+        },
+        {
+          "from": "implement",
+          "name": "pr",
+          "type": "pr",
+          "value": "widget#7"
+        }
+      ],
+      "timeout_secs": 3600,
+      "unmatched": "park",
+      "verdicts": [],
+      "when_paths": []
+    },
+    {
+      "about": null,
+      "active_secs": 0,
+      "agent": null,
+      "budget_usd": null,
+      "cost_usd": 0,
+      "decision": {
+        "call": "checkpoint",
+        "mode": "record-only",
+        "rules": "r1"
+      },
+      "ended_at": null,
+      "handover": null,
+      "id": "checkpoint",
+      "kind": "decision",
+      "lifespan": null,
+      "max_rounds": null,
+      "name": "Risk checkpoint",
+      "next": [],
+      "owner": null,
+      "reason": null,
+      "returns": [
+        {
+          "name": "call",
+          "type": "land|ask|block"
+        },
+        {
+          "name": "score",
+          "type": "number"
+        },
+        {
+          "name": "reasons",
+          "type": "text[]"
+        }
+      ],
+      "rounds": 0,
+      "run": null,
+      "runs_on": "host",
+      "started_at": null,
+      "state": "pending",
+      "takes": [
+        {
+          "from": "implement",
+          "name": "head",
+          "type": "sha",
+          "value": "9b7d3e0f1a2c4b6d8e0f1a3c5b7d9e1f2a4c6b8d"
+        },
+        {
+          "from": "implement",
+          "name": "pr",
+          "type": "pr",
+          "value": "widget#7"
+        }
+      ],
+      "timeout_secs": 3600,
+      "unmatched": "park",
+      "verdicts": [],
+      "when_paths": []
+    },
+    {
+      "about": null,
+      "active_secs": 0,
+      "agent": null,
+      "budget_usd": null,
+      "cost_usd": 0,
+      "decision": null,
+      "ended_at": null,
+      "handover": null,
+      "id": "land",
+      "kind": "script",
+      "lifespan": null,
+      "max_rounds": null,
+      "name": "Land",
+      "next": [],
+      "owner": null,
+      "reason": null,
+      "returns": [],
+      "rounds": 0,
+      "run": "cel pr land {pr}",
+      "runs_on": "host",
+      "started_at": null,
+      "state": "pending",
+      "takes": [
+        {
+          "from": "implement",
+          "name": "pr",
+          "type": "pr",
+          "value": "widget#7"
+        }
+      ],
+      "timeout_secs": 600,
+      "unmatched": "park",
+      "verdicts": [],
+      "when_paths": []
+    }
+  ],
+  "updated_at": "2026-12-09T11:43:31+11:00",
+  "ws": "alpha",
+  "earlier": 0,
+  "read_at": "2026-12-09T00:43:50.789Z"
+}

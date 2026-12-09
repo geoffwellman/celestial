@@ -63,10 +63,17 @@ def git(root, *args):
 
 # The dashboard's built bundle is minified from tools/dash/app/src, which is
 # scanned itself: its names are the minifier's, so a short name minus a number
-# is code, not a ticket. The ticket rule skips it; secrets and private
-# patterns read it all.
-def minified_bundle(name):
-    return name.startswith("tools/dash/app/dist/assets/") and name.endswith(".js")
+# is code, not a ticket. The ticket rule skips exactly the scripts the built
+# index.html loads - read from the same tree as the file it judges (the
+# working tree, or the commit) - so a .js added under dist/assets by hand is
+# read like any file. Secrets and private patterns read it all.
+DASH_INDEX = "tools/dash/app/dist/index.html"
+DASH_ASSETS = "tools/dash/app/dist/assets/"
+
+
+def bundle_names(index_html):
+    text = index_html.decode("utf-8", errors="replace")
+    return frozenset(DASH_ASSETS + name for name in re.findall(r'\b(?:src|href)="/assets/([^"/]+\.js)"', text))
 
 
 def scan_text(label, text, private_rules, findings, tickets=True):
@@ -102,14 +109,16 @@ def sensitive_path(name):
 
 
 def current_inputs(root):
-    names = git(root, "ls-files", "-z").decode().split("\0")
-    for name in filter(None, names):
+    names = [name for name in git(root, "ls-files", "-z").decode().split("\0") if name]
+    index = root / DASH_INDEX
+    bundle = bundle_names(index.read_bytes()) if DASH_INDEX in names and not index.is_symlink() and index.is_file() else frozenset()
+    for name in names:
         path = root / name
         if path.is_symlink():
             # Never follow links into the publisher's home or private workspace.
-            yield name, os.readlink(path).encode(), True
+            yield name, os.readlink(path).encode(), True, bundle
         elif path.exists():
-            yield name, path.read_bytes(), False
+            yield name, path.read_bytes(), False, bundle
         # A tracked deletion is deliberately absent from the proposed snapshot.
 
 
@@ -122,28 +131,36 @@ def history_inputs(root, revs=None):
     if git(root, "rev-parse", "--is-shallow-repository").strip() != b"false":
         raise ValueError("history scan requires a complete clone (fetch-depth: 0)")
     blobs = {}
+
+    def blob(oid):
+        # Blob reads are deduplicated; each path is still checked.
+        if oid not in blobs:
+            blobs[oid] = git(root, "cat-file", "blob", oid)
+        return blobs[oid]
+
     for commit in git(root, "rev-list", *(revs if revs else ["--all"])).decode().splitlines():
-        yield f"commit {commit}", git(root, "cat-file", "-p", commit), False
+        yield f"commit {commit}", git(root, "cat-file", "-p", commit), False, frozenset()
+        entries = []
         for entry in git(root, "ls-tree", "-rz", commit).split(b"\0"):
             if not entry:
                 continue
             metadata, raw_name = entry.split(b"\t", 1)
             mode, kind, oid = metadata.decode().split()
-            name = raw_name.decode("utf-8", errors="replace")
+            entries.append((mode, kind, oid, raw_name.decode("utf-8", errors="replace")))
+        # the scripts THIS commit's index.html loads
+        index = next((oid for mode, kind, oid, name in entries if name == DASH_INDEX and kind == "blob" and mode != "120000"), None)
+        bundle = bundle_names(blob(index)) if index else frozenset()
+        for mode, kind, oid, name in entries:
             if kind != "blob":
-                yield f"{commit}:{name}", b"", True
+                yield f"{commit}:{name}", b"", True, bundle
                 continue
-            # Each path is checked even when the bytes were already seen under
-            # another name. Blob reads themselves are deduplicated.
-            if oid not in blobs:
-                blobs[oid] = git(root, "cat-file", "blob", oid)
-            yield f"{commit}:{name}", blobs[oid], mode == "120000"
+            yield f"{commit}:{name}", blob(oid), mode == "120000", bundle
     if revs:
         return   # a range is about commits; ref and tag names belong to the all-refs scan
     for ref in git(root, "for-each-ref", "--format=%(refname)").decode().splitlines():
-        yield f"ref {ref}", ref.encode(), False
+        yield f"ref {ref}", ref.encode(), False, frozenset()
         if git(root, "cat-file", "-t", ref).strip() == b"tag":
-            yield f"tag {ref}", git(root, "cat-file", "-p", ref), False
+            yield f"tag {ref}", git(root, "cat-file", "-p", ref), False, frozenset()
 
 
 def main():
@@ -167,7 +184,7 @@ def main():
         elif args.history:
             sources.append(history_inputs(root, args.history.split()))
         for source in sources:
-            for label, content, link in source:
+            for label, content, link, bundle in source:
                 inputs += 1
                 name = label.split(":", 1)[-1] if re.match(r"^[0-9a-f]{40,64}:", label) else label
                 if not label.startswith(("commit ", "ref ", "tag ")) and sensitive_path(name):
@@ -175,7 +192,7 @@ def main():
                 if link:
                     findings.add((label, 0, "symlink or submodule requires explicit publication review"))
                 scan_text(label, label, rules, findings)
-                scan_text(label, content.decode("utf-8", errors="replace"), rules, findings, tickets=not minified_bundle(name))
+                scan_text(label, content.decode("utf-8", errors="replace"), rules, findings, tickets=name not in bundle)
         for label, line, category in sorted(findings):
             safe_label = label
             for rule in [*SECRET_RULES.values(), *rules]:
