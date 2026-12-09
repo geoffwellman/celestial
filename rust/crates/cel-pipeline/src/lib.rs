@@ -12,11 +12,14 @@
 //! is at by its kind ([`steps`]: an agent's, a command's, a decision's),
 //! checking what it hands over against the fields it declares; the steward
 //! runs it each tick (`cel pipeline tick`). Runs are created from the file
-//! through [`check`], so what validates is exactly what runs.
+//! through [`check`], so what validates is exactly what runs. An open PR
+//! built before its product had runs becomes one through [`adopt`] (`cel
+//! pipeline adopt`), at the step its review and checks imply.
 //!
 //! The file is YAML, read through `lib/yaml.sh`'s JSON cache - the one YAML
 //! reader the plane has - so [`check`] takes the JSON it produces.
 
+pub mod adopt;
 mod cards;
 mod check;
 pub mod cli;
@@ -34,7 +37,8 @@ pub use check::{check, Problem};
 pub use hands::Host;
 pub use model::*;
 pub use run::{
-    is_run_id, runs_dir, CostEntry, Event, Halt, Limit, Move, OwnerDecision, Parked, Position, Run,
-    RunError, RunState, StepState, StepStatus, Verdict, EVENTS, HALT, SPEND_FLOOR_USD,
+    is_run_id, runs_dir, Adopted, CostEntry, Event, Halt, Limit, Move, OwnerDecision, Parked,
+    Position, Run, RunError, RunState, StepState, StepStatus, Verdict, ADOPT, EVENTS, HALT,
+    SPEND_FLOOR_USD,
 };
 pub use ty::Ty;

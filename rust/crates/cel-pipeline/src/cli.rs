@@ -1,8 +1,8 @@
 //! `cel pipeline <verb>` (docs/pipelines.md): `validate` checks pipeline
 //! files; `run list` and `run show` read run records; `tick` is one pass
 //! of the run engine over this workspace's runs, moving them and running
-//! their steps (the steward runs it); `key` gives an agent step's agent its
-//! step key.
+//! their steps (the steward runs it); `adopt` makes a run of an open PR
+//! ([`crate::adopt`]); `key` gives an agent step's agent its step key.
 
 use std::path::{Path, PathBuf};
 
@@ -23,6 +23,7 @@ usage: cel pipeline validate [<product> | <file.yaml>]... [--json]
        cel pipeline run list [<product>] [--latest <n>] [--json]
        cel pipeline run show <product> <run-id> [--json]
        cel pipeline tick [<product>] [--json]
+       cel pipeline adopt <repo>#<n> | <product> [--dry-run] [--json]
        cel pipeline key <product> <run-id> <step>
 
   validate checks pipeline files (docs/pipelines.md). With no argument:
@@ -46,13 +47,29 @@ usage: cel pipeline validate [<product> | <file.yaml>]... [--json]
   answer says; a run whose record has problems is halted, with one card.
   The steward runs it every tick. It prints what it did, one line per
   thing.
+  adopt makes a run of an open PR that was built before its product had
+  runs (docs/pipelines.md \"Adopting open PRs\"): <repo>#<n> for one PR,
+  <product> for every open PR of that product. Each becomes a run at the
+  step its pipeline and the PR's state imply - no verdict for its head: at
+  the review step; changes asked for at its head: back where the review
+  step's rule sends it, that round counted; approved at its head with no
+  check failed: at the step after review - recorded as the run engine's
+  own events, each marked adopted. A PR that has a run already is left
+  exactly as it is; a draft, a PR approved at a head that cannot land (a
+  check failed, or it conflicts with its base), and one that fits no step
+  of the pipeline are not adopted, and say why. Every open PR is listed
+  with what became of it. Adopt starts no agent, mails nothing and does
+  not touch the PR: the run engine's next pass takes an adopted run on. A
+  product's PRs are adopted by its own agent or by a person. --dry-run
+  says what would be adopted, and writes nothing.
   key prints the step key of an agent step that is running: an agent gets
   its own step's key only (as an agent reads only its own mail), a person
   any. The agent's handover carries it (docs/pipelines.md \"Step keys\").
   --json prints JSON instead.
-  Exit 0: every file is valid, the runs were read, or every run was
-  passed over; 1: a file is not valid, or a run cannot be read or
-  written; 2: a usage error.
+  Exit 0: every file is valid, the runs were read, every run was passed
+  over, or every PR was adopted or had a run; 1: a file is not valid, a
+  run cannot be read or written, or a PR was not adopted; 2: a usage
+  error.
 ";
 
 pub fn main(args: &[String]) -> i32 {
@@ -64,6 +81,7 @@ pub fn main(args: &[String]) -> i32 {
         "validate" => validate(rest),
         "run" => run(rest),
         "tick" => tick(rest),
+        "adopt" => crate::adopt::main(rest, USAGE),
         "key" => key(rest),
         "help" | "--help" | "-h" => {
             print!("{USAGE}");
@@ -643,6 +661,16 @@ fn text(s: &RunState) -> String {
         s.events,
         if s.events == 1 { "" } else { "s" }
     );
+    if let Some(a) = &s.adopted {
+        out += &format!(
+            "adopted from {} at its head {} (review: {}; checks: {}): its first {} events were written by cel pipeline adopt, and no step ran for them\n",
+            a.pr,
+            a.head.chars().take(7).collect::<String>(),
+            a.review,
+            a.checks.as_deref().unwrap_or("not read"),
+            a.events
+        );
+    }
     let lim = &s.pipeline.limits;
     out += &format!(
         "cost USD {:.2} of its USD {:.2} budget; active {} of its {}\n",

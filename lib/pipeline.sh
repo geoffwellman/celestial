@@ -28,6 +28,13 @@
 #       a step key into its agent's sandbox, when it has one running
 #   pipeline_touches <ws> <repo>#<n> <glob>...   the first glob a PR touches
 #   pipeline_spent owner <agent> | id <sandbox-id>   USD its sandboxes spent
+#   pipeline_adopt_products <ws>             every product, with its repos
+#   pipeline_adopt_open <ws> <repo>          the repo's open PRs, every one
+#   pipeline_adopt_pr <ws> <repo> <n>        one PR
+#   pipeline_adopt_review <ws> <repo> <n> <head>
+#       the verdict recorded for the PR, and its forge's review decision
+#   pipeline_adopt_checks <ws> <repo> <n>    the PR's checks
+#       what `cel pipeline adopt` reads (adopt.rs calls these): reads only
 [ -n "${_CEL_PIPELINE:-}" ] && return 0
 _CEL_PIPELINE=1
 # shellcheck source=lib/common.sh
@@ -410,4 +417,56 @@ pipeline_spent() { # owner <agent> | id <sandbox-id>
     total="$(jq -n --argjson a "$total" --argjson b "$s" '$a + $b')"
   done
   printf '%s\n' "$total"
+}
+
+# WHAT `cel pipeline adopt` READS (docs/pipelines.md "Adopting open PRs";
+# rust/crates/cel-pipeline/src/adopt.rs calls these): a product's open PRs,
+# and a PR's checks and review decision, from its forge through lib/forge.sh
+# - its read operations only - and the plain reviewer's recorded verdict
+# (lib/solo.sh, the record `cel pr review` writes). Nothing here writes, to
+# the forge or to this host.
+
+# Every product of the workspace with its repos, as {"<product>": [...]}.
+pipeline_adopt_products() { # <ws>
+  local ws="$1" p out='{}'
+  local -a rs
+  while IFS= read -r p; do
+    [ -n "$p" ] || continue
+    mapfile -t rs < <(ws_product_repos "$ws" "$p" | grep -xFf <(ws_repo_names "$ws"))
+    out="$(jq -c --arg p "$p" '. + {($p): $ARGS.positional}' --args "${rs[@]}" <<<"$out")" || return 1
+  done < <(ws_product_names "$ws")
+  printf '%s\n' "$out"
+}
+
+# The most open PRs of one repo adopt reads. A list as long as this may have
+# been cut there, so it is refused: no PR is left out without a word.
+_PIPELINE_ADOPT_MAX=500
+pipeline_adopt_open() { # <ws> <repo> -> [<the forge_pr_view object>, ...]
+  local out n
+  out="$(forge_pr_list "$1" "$2" open --limit "$_PIPELINE_ADOPT_MAX")" || return 1
+  n="$(jq 'length' <<<"$out")" || return 1
+  [ "$n" -lt "$_PIPELINE_ADOPT_MAX" ] \
+    || { echo "$2 has $_PIPELINE_ADOPT_MAX or more open PRs, more than are read at once: some would be left out, so none is read"; return 1; }
+  printf '%s\n' "$out"
+}
+
+pipeline_adopt_pr() { forge_pr_view "$1" "$2" "$3"; } # <ws> <repo> <n>
+
+pipeline_adopt_checks() { forge_pr_checks "$1" "$2" "$3"; } # <ws> <repo> <n>
+
+# {recorded, decision}: the plain reviewer's recorded verdict on the PR (or
+# null), and its forge's own review decision - null, unasked, when the
+# recorded verdict already approves <head> (solo_plain_approval asks the
+# forge only then, too).
+pipeline_adopt_review() { # <ws> <repo> <n> <head>
+  local rec decision=null
+  # shellcheck source=lib/solo.sh
+  . "${BASH_SOURCE[0]%/*}/solo.sh"
+  rec="$(solo_review_get "$1" "$2" "$3")"
+  [ -n "$rec" ] || rec=null
+  if ! jq -e --arg h "$4" '.verdict == "approved" and .head == $h' <<<"$rec" >/dev/null 2>&1; then
+    decision="$(forge_pr_reviews "$1" "$2" "$3")" || return 1
+    decision="$(jq -c '.decision // "none"' <<<"$decision")" || return 1
+  fi
+  jq -cn --argjson r "$rec" --argjson d "$decision" '{recorded: $r, decision: $d}'
 }

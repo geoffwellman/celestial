@@ -58,7 +58,7 @@ impl Host {
 
     /// `lib/pipeline.sh`'s function `f`, with `args`, in the workspace,
     /// stopped after `secs`.
-    fn lib(&self, secs: u64, f: &str, args: &[&str]) -> Result<String, String> {
+    pub(crate) fn lib(&self, secs: u64, f: &str, args: &[&str]) -> Result<String, String> {
         let script = format!(r#". "$1/lib/pipeline.sh" || exit 3; {f} "${{@:2}}""#);
         bash_in(secs, Some(&self.ws), &[], &script, args)
     }
