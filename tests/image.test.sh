@@ -818,3 +818,103 @@ test_image_steward_rebuild_that_fails_is_said_once_and_not_retried_until_the_nex
   assert_contains "$IM_OUT" "is current - promoted" || { printf '%s\n' "$IM_OUT"; return 1; }
   assert_eq "$(_im_rec | jq -r .previous.tag)" "$first" || return 1
 }
+
+# A ROLLBACK STANDS against the steward: the image rolled back from is never
+# made current again by a tick, whether the steward built it (its mark keeps
+# the tag, so it is not started again) or a person did (the one rebuild the
+# tick starts is refused by the build as the rolled-back image, said once).
+test_image_steward_never_undoes_a_rollback_of_its_own_rebuild() {
+  _im_fixture
+  _im_registry
+  _im fixture
+  assert_eq "$IM_RC" 0 || { printf '%s\n' "$IM_OUT"; return 1; }
+  local first builds
+  first="$(_im_rec | jq -r .current.tag)"
+  _im_land serde
+  _im_tick
+  assert_contains "$IM_OUT" "rebuilding it" || { printf '%s\n' "$IM_OUT"; return 1; }
+  _im_rebuilt || return 1
+  _im_tick
+  assert_contains "$IM_OUT" "is current - promoted" || { printf '%s\n' "$IM_OUT"; return 1; }
+  _im_rollback fixture
+  assert_eq "$IM_RC" 0 || { printf '%s\n' "$IM_OUT"; return 1; }
+  builds="$(_im_builds)"
+  _im_tick
+  assert_eq "$IM_OUT" "" || return 1
+  _im_tick
+  assert_eq "$IM_OUT" "" || return 1
+  assert_eq "$(_im_builds)" "$builds" || { echo "the steward rebuilt the image rolled back from"; return 1; }
+  assert_eq "$(_im_rec | jq -r .current.tag)" "$first" || return 1
+}
+test_image_steward_never_undoes_a_rollback_of_a_hand_build() {
+  _im_fixture
+  _im_registry
+  _im_promoted one two || return 1
+  local first second builds
+  first="$(_im_rec | jq -r .previous.tag)"; second="$(_im_rec | jq -r .current.tag)"
+  _im_rollback fixture
+  assert_eq "$IM_RC" 0 || { printf '%s\n' "$IM_OUT"; return 1; }
+  _im_tick
+  assert_contains "$IM_OUT" "($first -> $second): rebuilding it" || { printf '%s\n' "$IM_OUT"; return 1; }
+  _im_rebuilt || return 1
+  assert_eq "$(_im_rec | jq -r .current.tag)" "$first" || return 1
+  _im_tick
+  assert_contains "$IM_OUT" "the rebuild as $second ended (exit 0) and it is not current: cel image: $second" || { printf '%s\n' "$IM_OUT"; return 1; }
+  assert_contains "$IM_OUT" "is the previous image, rolled back from" || return 1
+  builds="$(_im_builds)"
+  _im_tick
+  assert_eq "$IM_OUT" "" || return 1
+  assert_eq "$(_im_builds)" "$builds" || return 1
+  assert_eq "$(_im_rec | jq -r .current.tag)" "$first" || return 1
+}
+
+# A build of the changed tag a person started is not started twice by the
+# tick; when it ends without becoming current, that is said once.
+_im_want() { _im_env /bin/bash -c 'export IMG_WS="$1" IMG_PRODUCT=fixture IMG_VARIANT=code; . "$CEL_ROOT/lib/image.sh" && _image_plan_recipe && _image_plan_inputs && printf "%s" "$IMG_DEPS"' _ "$T/ws"; }
+_im_candidate() { # <tag> | "" - a build of it running now, or none
+  local f="$XDG_DATA_HOME/cel/images/fixture/code.json"
+  jq -c --arg t "$1" --arg s "$(date -u +%Y-%m-%dT%H:%M:%SZ)" \
+    '.candidates = (if $t == "" then [] else [{id: "hand", tag: $t, tools: "", since: $s}] end)' "$f" >"$f.tmp" && mv "$f.tmp" "$f"
+}
+test_image_steward_says_once_that_a_hand_build_of_the_change_ended_not_current() {
+  _im_fixture
+  _im_registry
+  _im fixture
+  assert_eq "$IM_RC" 0 || { printf '%s\n' "$IM_OUT"; return 1; }
+  local first want builds
+  first="$(_im_rec | jq -r .current.tag)"
+  _im_bump serde
+  want="$(_im_want)" && [ -n "$want" ] && [ "$want" != "$first" ] || { echo "want: $want"; return 1; }
+  _im_candidate "$want"
+  builds="$(_im_builds)"
+  _im_tick
+  assert_contains "$IM_OUT" "($first -> $want): a build of it is already running" || { printf '%s\n' "$IM_OUT"; return 1; }
+  _im_tick
+  assert_eq "$IM_OUT" "" || return 1
+  _im_candidate ""
+  _im_tick
+  assert_eq "$IM_OUT" "image: fixture code: the build of $want started by hand has ended and it is not current - current stays $first (cel image build fixture --variant code says why)" || return 1
+  _im_tick
+  assert_eq "$IM_OUT" "" || return 1
+  assert_eq "$(_im_builds)" "$builds" || { echo "the steward started a build of its own"; return 1; }
+}
+
+# An origin that cannot be fetched is said once, not every tick, until a
+# fetch works again.
+test_image_steward_says_an_unfetchable_origin_once_until_it_fetches_again() {
+  _im_fixture
+  _im_registry
+  _im fixture
+  assert_eq "$IM_RC" 0 || { printf '%s\n' "$IM_OUT"; return 1; }
+  mv "$T/src" "$T/src.away"
+  _im_tick
+  assert_contains "$IM_OUT" "could not be fetched from its origin" || { printf '%s\n' "$IM_OUT"; return 1; }
+  _im_tick
+  assert_eq "$IM_OUT" "" || return 1
+  mv "$T/src.away" "$T/src"
+  _im_tick
+  assert_eq "$IM_OUT" "" || return 1
+  mv "$T/src" "$T/src.away"
+  _im_tick
+  assert_contains "$IM_OUT" "could not be fetched from its origin" || { printf '%s\n' "$IM_OUT"; return 1; }
+}
